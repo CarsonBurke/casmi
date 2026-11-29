@@ -333,3 +333,16 @@ Test the first two on the existing signed finalist projection. [Preregistration]
 Select the width replay before investing in a new router. [Preregistration](../experiments/2026-11-28_ideate-system_joint-likelihood-width.md)
 
 **Result.** Exact W1 specialist wins fall from 115/349 at K5 to 82 at K10 and 44 at K25. Hindsight chooses among widths to reach 120/349 [.286,.398], just +.00385 weighted above the K5 oracle. Sixty-one K5 wins disappear from missing scores at K25 and thirteen disappear with full support. The width bet fails even with hindsight selection. Three hits, running 58/77 vs 53.80 expected, Brier .140. [Nested-shelf evidence](../experiments/2026-11-28_ideate-system_joint-likelihood-width.md)
+
+### Joint likelihood follow-up · Does optimizing reciprocal rank change the answer?
+
+1. Optimize exact expected RR on a stochastic ranking of the frozen finalists. This converts the original system question into a small controlled comparison between two objective functions on the same scores.
+2. Use the board's class mix in its sample weights. Separate this from the choice of metric so chemistry reweighting cannot take credit for an objective improvement.
+3. Use an action distribution that explicitly charges for displacing a high-probability incumbent winner. A stronger causal signal could make the stochastic ranking's conditional opportunities worth taking.
+4. Calibrate which contexts can supply an independent likelihood and use the current exact solver for deployment whenever that evidence materializes. Metric optimization alone cannot improve the available observations.
+
+Select the first two in one controlled fit. [Preregistration](../experiments/2026-11-28_ideate-system_direct-finalist-mrr.md)
+
+**Result.** Exact stochastic-RR fitting raises its held W1 expectation by .02377 on eligible groups and loses .00157 [−.00346,+.00025] deterministic board-weighted W1 MRR to the class-weighted categorical control. Absolute deterministic deltas are +.00083 W1, +.00565 H1 and −.00067 NP500. Its anchor grows from 2.06 to 2.79 and W1 first gains fall from twelve to four. All three preregistered forecasts held, running 61/80 vs 56.20 expected, Brier .137. [Direct metric read](../experiments/2026-11-28_ideate-system_direct-finalist-mrr.md)
+
+**Implication for frame 1.** The planned path through same-formula likelihood remains conditional on gaining a new, independently validated signal about individual candidates. Wider existing tapes, count-calibrated temperatures, score-shape reliability and direct RR cannot substantiate a gain of .01. The next test must change what supports the likelihood or the admissible finalist observations.

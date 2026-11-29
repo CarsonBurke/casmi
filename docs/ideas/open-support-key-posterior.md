@@ -91,3 +91,9 @@ Failure locus: inputs. The taped confidence measures do not identify when a chan
 The any-reader oracle on 349 exact same-formula W1 misses falls from 115 wins at K5 to 82 at K10 and 44 at K25. The any-width chooser reaches 120/349 [.286,.398], adding just +.00385 weighted RR. [Width replay](../experiments/2026-11-28_ideate-system_joint-likelihood-width.md)
 
 Failure locus: inputs. Wider lists introduce unscored rivals and scored alternatives that overturn the oracle's previous preference.
+
+### 2026-11-28: Exact expected reciprocal rank on five finalist keys
+
+With the same existing signals, class-weighted Plackett–Luce training improves its own W1 held expectation from .84509 to .86886, yet loses .00157 [−.00346,+.00025] deterministic weighted MRR relative to class-weighted categorical fitting. Final paired effects over the incumbent are +.00083 W1, +.00565 H1 and −.00067 NP500. A coherent exact-key posterior still determines the expected-MRR-optimal issued order under a fixed shelf. This empirical objective changes score sharpness without identifying the missing likelihood. [Direct ranking record](../experiments/2026-11-28_ideate-system_direct-finalist-mrr.md)
+
+Failure locus: objective. The chosen score-noise distribution rewards removal of stochastic uncertainty that the deterministic serving order never had.
