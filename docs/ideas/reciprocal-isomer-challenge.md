@@ -26,3 +26,9 @@ Failure locus: budget
 Archive matched-reference win fractions cover 21/1,017 W1 native finalist pairs with a known truth and no H1 pairs. Their weighted C1/C2 effect is .00095 with a .00383 upper paired endpoint. The scheme has some truth-side reference validity asymmetry and fails to establish the required prospective reciprocal comparison. [Finalist control](../experiments/2026-11-28_ideate-system_matched-finalist-reference.md)
 
 Failure locus: data
+
+### 2026-11-28: Measure right–foreign interactions on hard same-formula candidate pairs
+
+The NP500 fixed-drawing Forward and Physics margins improve under right spectra only .587 and .563 of hard comparisons. Easier nominated rivals give .781 and .792. Zero official acquisition partners share the exact formula, so the high contrasts still lack a reciprocal within-formula observation. [Native margin study](../experiments/2026-11-28_ideate-system_finalist-interaction-vs-rho.md)
+
+Failure locus: comparison
