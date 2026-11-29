@@ -398,3 +398,24 @@ vote comes from a wrong bag. This leaves **<1%** chance
 that the tested family contributes +.02, and no confidence
 that its parent peak can resolve a methylation site alone.
 [Methyl-ether assay](../experiments/2026-11-28_ideate-chem_methyl-ether-radicals.md)
+
+## Twelfth pass · Require two carrier states in the same scan
+
+A lower protonated or deprotonated product and a retained
+sodium, ammonium or chloride product can share one neutral
+formula. A second observed carrier state should strengthen
+the assignment and its candidate preference. Only **4/31**
+H1 physical graph-readable pairs show a candidate-supported
+true-spacing product pair. There were **zero** native truth
+promotions on W1/H1/NP500. W1 perfect observed coverage is
+**+.00025**. NP500 physical directional signed contrast is
+**.000 [−.051,+.051]** on 59 owners. The permissive lower
+product alone has +.237 [.017,.443] in that stratum, with
+a negative point estimate under metadata-matched foreign
+spectra. The extra partner provides no reproducible gain.
+Keep the ranking and assign **<1%** chance of +.02 to the
+tested paired-carrier intervention. Passes 10–12 had four
+of nine binary forecasts on the more probable side and
+mean Brier .144. The largest error was optimism about a
+methyl-ether direction that had almost no acquisition support.
+[Carrier product assay](../experiments/2026-11-28_ideate-chem_paired-carrier-products.md)
