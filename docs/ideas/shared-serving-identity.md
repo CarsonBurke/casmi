@@ -40,3 +40,14 @@ tautomer canonicalisation alone still exceeds the five-minute release
 budget for these inputs. [Experiment](../experiments/2026-11-28_makefast-eval_frozen-issuer-keys.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Cost of remaining archived keys
+
+A hash sample of 10,000 live misses averaged 24.53 CPU-ms, with
+98.28% in tautomer canonicalisation. Direct parent InChIKey14
+disagreed on 984 rows. Only 16 sample rows could use previously
+stored canonical-spelling aliases, and exactness beyond those cases
+remains open. Shared exact preparation continues with literal SMILES.
+[Experiment](../experiments/2026-11-28_makefast-eval_pool-key-preparation.md)
+
+Failure locus: implementation

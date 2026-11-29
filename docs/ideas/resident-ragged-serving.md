@@ -86,3 +86,12 @@ Full-panel device input and timing remain open.
 [Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Reuse directed cut messages
+
+Reusing 4,538 directed bond messages for 281,364 fragment requests cut
+encoding time by about 6% on a fixed 78-pair BF16 CUDA batch. The
+maximum score delta was .002115 nat, above the tight raw F0 bound.
+[Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
+
+Failure locus: implementation
