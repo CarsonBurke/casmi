@@ -233,10 +233,10 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
         raise ValueError("invalid shard of the signed fit roster")
     if quarter and (fold, first, stop, manifest["owners"]) != (0, 0, 60_941, 60_941):
         raise ValueError("the quarter-data fit must cover the entire signed fold 0")
-    if near is not None and (first, stop) != (0, manifest["owners"]):
-        raise ValueError("near-first geometry must account for its complete signed fold")
-    checked = open_fold(DATA, subdir, fold, development=development)
-    addresses = checked.owners
+    checked = open_fold(DATA, subdir, fold, development=development) if near is None else None
+    addresses = (checked.owners if checked is not None else pl.read_parquet(
+        inputs.bind(subdir / "owners.parquet", manifest["outputs"]["owners.parquet"]),
+    ))
     source = open_signed_fit(read_peak_features=False)
     slots, physical, route_proof = signed_slots(source, inputs, fold)
     if not addresses.select("qid").equals(physical.select("qid")):
@@ -253,7 +253,7 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
     route = route.join(slots.select("qid", "condition_scan", "swap_qid", "peak_scan"),
                        on=["qid", "condition_scan"], how="left", validate="1:1", maintain_order="left")
     store = None
-    if "catalogue" in manifest["sources"]:
+    if near is None and "catalogue" in manifest["sources"]:
         store = IsomerStore(unmasked=True)
         marker = store.path / "meta.json"
         inputs.bind(marker, manifest["inputs"][str(marker.resolve())])
@@ -265,12 +265,12 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
     near_source_owners = {}
     if near is not None:
         tape, tape_sha256, validation, validation_sha256, width = near
-        near_rows, near_digest, near_validation, forbidden_components, withheld = near_candidates(
+        near_rows, near_digest, near_validation, forbidden_components, withheld, held_qids = near_candidates(
             tape, tape_sha256, validation, validation_sha256, truth, source, inputs, fold, width,
         )
         truth = truth.filter(~pl.col("qid").is_in(withheld))
         route = route.join(truth.select("qid"), on="qid", how="semi", maintain_order="left")
-        held_swap = pl.col("swap_qid").is_in(withheld).fill_null(False)
+        held_swap = pl.col("swap_qid").is_in(held_qids).fill_null(False)
         withheld_swaps = int(route.select(held_swap.sum()).item())
         route = route.with_columns(pl.when(held_swap).then(None).otherwise(pl.col(name)).alias(name)
                                    for name in ("swap_qid", "peak_scan"))
@@ -343,7 +343,8 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
                     "unsupported_native_pairs": unsupported,
                     "slots": route_proof, "code": receipt.source_digests(), "pools": sorted(manifest["sources"]),
                     "fold": fold, "first": first, "stop": stop, "roster": receipt.file_digest(roster_manifest),
-                    "checked_roster": checked.binding, "near_roster": near_digest, "near_validation": near_validation,
+                    "checked_roster": checked.binding if checked is not None else receipt.file_digest(subdir / "manifest.json"),
+                    "near_roster": near_digest, "near_validation": near_validation,
                     "forbidden_components": forbidden_components, "withheld": withheld,
                     "withheld_swap_recipients": withheld_swaps, "near_source_owners": near_source_owners,
                     "staging_wall_s": staging_seconds, "prepare_attempt_wall_s": time.perf_counter() - began}
@@ -364,7 +365,7 @@ def near_candidates(tape, tape_sha256, validation, validation_sha256, truth, sou
     forbidden_components = sorted(anchors["component"].unique().to_list())
     siblings = donors.filter(pl.col("component").is_in(forbidden_components))
     withheld = sorted(siblings.join(truth_ids, on="qid", how="semi")["qid"].to_list())
-    rows = rows.filter(~pl.col("qid").is_in(withheld))
+    rows = rows.join(truth_ids.select("qid"), on="qid", how="semi").filter(~pl.col("qid").is_in(withheld))
     truth_ids = truth_ids.filter(~pl.col("qid").is_in(withheld))
     joined = rows.join(truth_ids, on="qid", how="left", validate="m:1")
     if (rows.select("qid", "key").is_duplicated().any() or rows["qid"].n_unique() != len(truth_ids)
@@ -379,7 +380,8 @@ def near_candidates(tape, tape_sha256, validation, validation_sha256, truth, sou
     banned = donors.filter((pl.col("fold") != fold) | pl.col("component").is_in(forbidden_components))
     rows = (rows.join(banned.select(key="metric_key"), on="key", how="anti").sort("qid", "rank", "key")
             .group_by("qid", maintain_order=True).head(width - 1).sort("qid", "key"))
-    return rows, receipt.file_digest(tape), receipt.file_digest(proof), forbidden_components, withheld
+    return (rows, receipt.file_digest(tape), receipt.file_digest(proof), forbidden_components, withheld,
+            siblings["qid"].to_list())
 
 
 def geometry_context(source, inputs, fold, *, forbidden_components=(), forbidden_qids=()):
