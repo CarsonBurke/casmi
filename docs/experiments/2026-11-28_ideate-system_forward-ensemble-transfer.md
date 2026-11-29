@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ideate-system
 arm: forward-ensemble-transfer
-status: running
-result: "External replay 30067 and 30088–30090 with paired and SwapGuard reducer 30091. Replay in progress."
+status: completed
+result: 'Fixed five vs stock on competitive same-formula H1 +.00073 [−.04037,.04187], NP500 K128 +.02854 [.01200,.04512]. Official K64 SwapGuard perm .09736 and rho .18945 pass. Full-data independent replacements unavailable.'
 topics: forward-model, eval-protocol, shortcut-leakage, instrument-shift
 ---
 
@@ -26,3 +26,19 @@ Jobs 30064–30067 run the four exact endpoint comparisons at priority 3. CPU jo
 ### Archive path recovery
 
 Jobs 30064–30066 stopped before scoring because an archived corpus path was relative to the main checkout. The replay launcher now resolves data first and uses that checkout as cwd while retaining pinned scorer imports. Job 30067 started under the corrected launcher. Replacements 30088–30090 retain the authorized resources and outcome bindings. CPU analysis is 30091. Keep the separate K64 right inference. It overlaps 24,704/24,787 locked K128 dictionary rows but stock scores across those inputs are not bit-identical, with max difference .55212.
+
+## 2026-11-28 · Matched external transfer and SwapGuard
+
+| Fixed Forward score | H1 competitive K128 Δ [95% family] | NP500 competitive K128 Δ [95% family] | NP500 K64 right | K64 perm | Common-key median rho |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock | .00000 | .00000 | .59727 | .09589 | .20140 |
+| Four 75% endpoints | −.01365 [−.05924,+.03140] | +.02598 [+.00707,+.04464] | .62057 | .09710 | .20000 |
+| Stock plus four endpoints | **+.00073 [−.04037,+.04187]** | **+.02854 [+.01200,+.04512]** | **.62430** | **.09736** | **.18945** |
+
+The 126 competitive H1 lists move .26429→.26503, with four first places gained and six lost. Across all 154 H1 owners Forward moves +.00060 [−.03385,+.03409]. On 475 competitive NP500 K128 lists it moves .61737→.64591, with 33 first gains and 14 losses. All 500 NP500 K128 owners gain +.02711 [+.01163,+.04268]. The K64 right and permuted outcomes include their frozen tails. Both guard limits pass on the same 500 wrong-view owners. The rho computation has 416 usable paired queries and 9,629 finite common drawing scores. No equivalent outside-panel consistency test was performed on H2.
+
+Both positive-point forecasts held. The H1 estimate is near zero and does not support the predicted +.020 effect size. NP500's +.02854 is near the high end of its preregistered range. The prediction of a SwapGuard failure missed. The five-member pool passes the recorded external gate because NP500 has a positive lower bound and H1 has a nonnegative point. The four-member pool fails on H1. This supports the five-member scorer as a paired composition candidate. The data do not estimate the submitted ranker's actual gain or expected T4 end-to-end runtime.
+
+The four GPU jobs scored every registered item with peaks 3.04–3.53 GiB host anon and up to 3.87 GiB PyTorch reserved device. Panel wall sums ranged from 162 to 361 s per checkpoint. The fastest sum was below the preregistered lease forecast and the slowest within it. CPU reduction 30091 used 6.09 scoped CPU-s and .927 GiB anon. The initial archive-path failures ran no inference. The matched four full-data replacement inputs were absent. The current ideate-prior stock continuation is an EMA continuation rather than an independent initialization, so it cannot resolve the seed-ensemble question. [Score and timing receipts](../../data/tmp/ideate_system_20261128/) · [Paired results and guard](../../data/tmp/ideate_system_20261128/forward-ensemble-transfer.json) · [W1 replacement reducer](../../data/tmp/ideate_system_20261128/forward_full_member_w1.py)
+
+Failure locus: none
