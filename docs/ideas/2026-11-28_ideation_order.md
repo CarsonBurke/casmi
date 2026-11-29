@@ -673,3 +673,35 @@ one-cut dual-polarity implementation from 7% to 2% for +.02.
 The signal is much more interesting as a shared graph assembly
 constraint than as a finalist veto.
 [Cycle 10](../experiments/2026-11-28_ideate-order_opposite-polarity-cut.md)
+
+## Continuous ideation · cycle 11
+
+1. **Recover activation order rather than absolute energy.** One
+   domain's 20 need not equal another's. Ask if observable fragment
+   depth orders activations within matched acquisition cells. A
+   response model may need the direction of change rather than
+   numeric CE for each record. Prior 8% for +.02 if portable.
+2. **Use appearance and disappearance as inequalities.** A
+   proposed fragmentation graph must support a partial order of
+   parent depletion and daughter appearance, even if absolute
+   cross-scan response drifts. Prior 8% for +.02. Check whether
+   acquired spectra supply enough comparable scan pairs.
+3. **Separate repeated interventions from repeated measurements.**
+   The variation of a peak at fixed CE defines expected measurement
+   noise. The change across CE can reveal a structure-specific
+   pathway only above that variation. Prior 7% for +.02.
+4. **Use a nonmonotonic response as evidence against a candidate
+   transition rather than against a whole spectrum.** Distinct
+   paths can produce the same peak from different ancestors and
+   attain maxima at different energies. Prior 6% for +.02 with
+   sufficient held path witnesses and adequate energy coverage.
+
+**Read.** A simple within-cell activation proxy works. Observed
+fractional neutral-loss depth gets CE order .979 [.902,1] across
+679 W1 owners and .945 [.903,.979] across 145 NP500. Raw precursor
+survival gets .904 and .845. H1 CE cannot be assessed. The eligible
+W1 all-rank oracle is +.03655. I raise the broader ordinal
+activation-response mechanism from 8% to 12% for +.02, conditional
+on proving candidate-specific response rather than merely inferring
+which scan fragmented more. No ranking gain is measured here.
+[Cycle 11](../experiments/2026-11-28_ideate-order_ordinal-activation.md)
