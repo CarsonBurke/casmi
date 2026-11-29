@@ -271,3 +271,68 @@ warm-up and .084 GiB Torch reserve. The combined parity profile took
 50.14 s. Keep the production shards on the validated parallel CPU
 path for this fixed cache. The measured CUDA gain applies to retrieval
 within a lane and leaves graph and reference preparation on the host.
+
+### 2026-11-28 — Stage reuse across pool revisions
+
+The lead stopped the one-time full staging plan until Arm B's 29577
+read gives a reason to size the Arm C fit. Cancelled 29642 and 29643
+before either published a recoverable prefix. The former reached
+retrieval at 119.97 s and graph lookup at 127.02 s on its first
+1,024 owners. The other six shards are held. Compact assembly and
+training skipped on the cancelled prerequisites. Nearest-63 geometry
+is held. Arm B awaited MLQ admission at this decision.
+
+Case import 29653 did complete in 7.40 s and used 11.63 CPU-s and
+2.88 GiB peak anon. It binds 12,787 nearest-63 rows on 200 owners.
+Its W1 witness has 12,595 rows and Forward-v4 .583294, with just 47
+bags and 1,637 physical drawings in common with the frozen .602322
+witness. Keep the earlier W1 witness and the full 1,181-bag read as
+comparison anchors. The final-case import carries the identical
+full validation-owner tape.
+
+The old 29654 wrapper required the previous W1 digest from the final
+nearest-case folder, so it was cancelled while held. A replacement
+nearest-63 job can bind that cell and the full validation-owner role
+directly. Its output has no dependency on which W1 witness the fit uses.
+
+Use selectable CUDA retrieval with one upload and one download per
+acquisition lane. Cache eligible owner arrays across requests with the
+same immutable acquisition condition. Measure a pool-independent donor
+reference tape separately. It builds one native fragment index per
+drawing, stores measured peak/mask rows by signed scan, then gathers
+reference arrays for an entire tile. Keep the atom-order check on the
+candidate-side geometry path. The cache is independent of pool digest
+and binds the signed V4 source.
+
+Profile 4,096 actual V4 acquisitions sampled from the signed scan
+inventory. The minimum is one clean spectrum read per scan, one fragment
+index per distinct native drawing, and one compact output write per scan.
+The earlier profile attributed about 6.45 s to 13,859 spectrum reads
+and 13.60 s to 12,324 fragment-index builds under contention. Forecast
+10–50 CPU-s and 1–3 GiB peak anon for intake, the sample and parity.
+Declare one CPU, 4 GiB host and a 120 s cap. Publish no trainable data.
+
+Job 29658 built 4,096 native references on 3,982 drawings in 6.24 s.
+Intake took 2.22 s and the complete profile took 8.67 s, with 4.12
+CPU-s and 1.03 GiB peak anon. A warmed 4,096-row gather took .81 ms;
+128 direct recomputations were exact. The signed inventory has
+1,601,698 scans. A complete cache would occupy about 5.4 GB and is
+deferred while Arm B awaits admission.
+
+Check cache integration through geometry on 64 real routed owners
+at width 64. Keep one in-memory exact neighbour result per condition
+for the second pass. Require identical emitted tile digests across
+direct and cache-backed references. The work is two projections over
+the same at-most-4,096 candidate acquisitions, with one cached
+reference build per distinct used scan. Use one CPU, 4.5 GiB and
+a 240 s cap under host contention. Keep all benchmark files private.
+
+Job 29661 matched both tile digests over 3,746 candidate acquisitions
+and 4,491 donor lanes. Building the 3,290 needed reference rows took
+5.43 s. With the benchmark's old timing split, reference planning plus
+projection took 16.58 s direct and 10.33 s with the cache. The second
+pass reused neighbour results and warmed data, so the 102.09 s total
+does not estimate an end-to-end or cold-cache speedup. The timing
+boundary now reports actual reference gather separately. The product
+binds the peak-processing recipe and V4 data. Same-inode reuse verifies
+sealed file identity and avoids hashing the full tape on every shard.

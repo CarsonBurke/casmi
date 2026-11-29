@@ -1,5 +1,9 @@
-import numpy as np
+from types import SimpleNamespace
 
+import numpy as np
+import pytest
+
+from casmi import receipt
 from casmi.analog_ctx.alignment import FragmentIndex
 from casmi.chem import parse_adduct
 from scripts.diffspec_align.peaks import (
@@ -45,6 +49,35 @@ def test_compiled_reference_preserves_duplicate_mask_ties_and_carrier_alternativ
     actual = np.stack((result.low[:result.supported], result.high[:result.supported]), axis=-1)
     np.testing.assert_array_equal(actual, expected)
     np.testing.assert_array_equal(result.mz[:result.supported], measured[[2, 0, 1, 3]])
+
+
+def test_native_reference_tape_gathers_by_signed_scan_and_drawing(tmp_path):
+    from scripts.frag_physics.roster import Inputs
+    from scripts.specworld.analog_donor_references import FORMAT, RECORD, DonorReferenceTape, reference_recipe
+
+    records = np.zeros(2, dtype=RECORD)
+    records["drawing"] = [2, 3]
+    records["compatible"] = True
+    records["mz"][:, 0] = [100., 150.]
+    np.save(tmp_path / "references.npy", records)
+    np.save(tmp_path / "scans.npy", np.array([[7, 1], [11, 0]], np.int64))
+    files = list(tmp_path.glob("*.npy"))
+    source = SimpleNamespace(binding={"signed": "fixture"})
+    manifest = {"format": FORMAT, "fit": source.binding, "recipe": reference_recipe(),
+                "outputs": {path.name: receipt.file_digest(path) for path in files},
+                "file_identities": {path.name: receipt.file_identity(path) for path in files}}
+    receipt.write(tmp_path / "manifest.json", manifest)
+    tape = DonorReferenceTape(tmp_path, source, Inputs())
+    mz, weight, low, high = tape.gather(np.array([3, 2, 3]), np.array([7, 11, 7]))
+    np.testing.assert_array_equal(mz[:, 0], [150., 100., 150.])
+    assert weight.shape == (3, PEAKS) and low.shape == high.shape == (3, PEAKS, ALTERNATIVES)
+    with pytest.raises(ValueError, match="substituted drawing"):
+        tape.gather(np.array([2]), np.array([7]))
+    with pytest.raises(ValueError, match="missing"):
+        tape.gather(np.array([2]), np.array([12]))
+    receipt.write(tmp_path / "manifest.json", manifest | {"recipe": {}})
+    with pytest.raises(ValueError, match="peak recipe"):
+        DonorReferenceTape(tmp_path, source, Inputs())
 
 
 def test_same_formula_can_have_local_shift_and_no_peaks_implies_exact_zero():
