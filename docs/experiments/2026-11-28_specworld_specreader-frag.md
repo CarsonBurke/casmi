@@ -358,3 +358,61 @@ startup averaged 10.62%. The captured window returned no warm GPU
 activity samples. Peak host anon was 2.45 GiB. The check completed
 zero V4 epochs and issued no held or SwapGuard scores.
 [CUDA receipt](../../data/tmp/specreader_frag_20261128/fold0-mixed-debug.json).
+
+### Sealed full V4 intake and preparation
+
+Ranker-union sealed all four folds with 11,190,696 exact negative
+owner/key pairs and 240,400 owners. The independent Arm A roster
+reader admitted each fold, including every source flag, target
+formula, owner offset and veto key. The root SHA-256 is
+`5ca2e6ab882f144d214c5eb04fe20c93d76c0363a3e73db43d74cf3ceaaf1c63`.
+[Shared manifest](../../data/tmp/ranker_union_20261128/specreader-hard-negatives/packed/manifest.json).
+
+Reuse the qualified quarter treatment on all four signed routes.
+The 1,200 component-closed fold 0 owners remain the fixed selection
+set. Veto their exact keys from gradient proposal cells on every
+fold. All 240,400 owners enter either the update or selection path
+with their complete signed acquisitions. Bind the full endpoint to
+the root seal and all eight drawing and acquisition receipts. Keep the
+quarter checkpoint and read separate.
+
+Reuse the physically sealed fold 0 banks. Prepare folds 1–3 once
+with compact acquisition banks and exact three-cut drawings. The
+drawing floor is one cache lookup per unique selected drawing, one
+exact enumeration for each new overflow graph, and one packed
+record copy per reused draw. The 1,918 additional truth repairs and
+proposal pack forecast 1,380–2,450 CPU-s, 3–4 GiB peak anon and
+48–64 GiB of packed drawings, with four CPUs and 6G cap. The
+acquisition floor is one feature pass per physical scan and one
+formula-matching pass per distinct right or conditioned wrong slot.
+Fold 0 cost 340.74 CPU-s and 1.19 GiB peak anon. Forecast 850–1,400
+CPU-s across the three additional folds on four CPUs, 7G cap
+including reclaimable mapped pages, and 48–58 GiB of mapped banks.
+Stream folds one at a time in the producers.
+
+Reuse the sealed quarter held banks for W1 and both SwapGuard
+views. The NP500 and H1 K128 lanes add 546,196 candidate/acquisition
+terms. Their preparation forecast is 25–100 CPU-s and .9–2.5 GiB
+peak anon under four CPUs, 5G cap and 180 s admitted wall. Full held
+scoring covers 1,213,070 physical candidate/acquisition terms.
+Budget 25–120 useful GPU-s and compiler/IO variance, three CPUs,
+5G host scope, 6G mlq cap, 5 GiB device and 360 s admitted wall.
+
+### Folds 1–3 bank receipts and hold
+
+Drawing preparation reuses fold 0's exact proposal repairs by SMILES. It
+then enumerates only the repairs it still lacks. All three folds were
+written to uncompressed extents.
+
+| Fold | Drawings job | Wall | CPU-s | Peak anon | Repairs reused / new | Acquisitions job | Wall | CPU-s | Peak anon |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 29622 | 334 s | 384 | 4.59 GiB | 263 / 5,637 | 29623 | 199 s | 378 | 1.17 GiB |
+| 2 | 29624 | 556 s | 371 | 4.85 GiB | 267 / 6,565 | 29625 | 144 s | 377 | 1.07 GiB |
+| 3 | 29626 | 525 s | 360 | 4.71 GiB | 237 / 5,942 | 29627 | — | 349 | 1.16 GiB |
+
+Each drawing bank holds 19–21 GB and each acquisition bank about 18 GB.
+All four folds open through `open_drawings` and `open_acquisitions`.
+The full fit is on hold. The
+[quarter read](2026-11-28_specworld_specreader-frag-quarter.md#rosterw1-gap-diagnosis)
+found that the bank under-samples same-formula catalogue rivals, and
+these banks share that bounded challenger design.

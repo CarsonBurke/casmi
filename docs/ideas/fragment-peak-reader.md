@@ -67,3 +67,19 @@ for every selected proposal. The epoch descriptor census covers
 Failure locus: pending. Input preparation is complete and the live
 GPU qualification and plateau fit are queued. Ranking, throughput,
 and the shortcut gates still need measurements on this path.
+
+### 2026-11-28: Quarter-data plateau read
+
+The [quarter fit](../experiments/2026-11-28_specworld_specreader-frag-quarter.md#rosterw1-gap-diagnosis)
+reached a plateau at epoch 26 and scored W1 MRR@25 .258 against .457
+for Forward-v4.0, a paired -.200 [-.224, -.176]. SwapGuard perm
+was .111 against the .090 limit. The reader falls to chance under donor
+spectra and scores W1 queries at .639 when their pools are cut to ten
+random rivals. Its deficit to Forward grows from -.07 at four rivals
+to -.20 at the full 111.
+
+Failure locus: data. The training bank keeps four catalogue isomers per
+owner, and half of its rivals are graph edits that the reader already
+separates (3.1% loss rate). W1 catalogue rivals beat the truth 16.1% of
+the time, against 7.2% for roster catalogue rivals. The negatives must
+carry the full same-formula catalogue breadth before another fit.

@@ -27,6 +27,7 @@ COLUMNS = (*PHYSICAL, "formula", "key", "scan_count", "forward_v4")
 V5_REPORT = "e89184fb7e0b0d9415eed090f56a84de638dbc1734d8408214d2100bf87fa3d9"
 V6_REPORT = "90872b82821828dd40b35bdb87fa02926847f6c91a6f8e09d2ed1cc6685dec2e"
 QUARTER_PANELS = ("w1", RIGHT, PERM)
+FULL_PANELS = (*PANELS, PERM)
 
 
 def _release(root, expected, digest=None):
@@ -93,7 +94,7 @@ def quarter_w1(rows, queries):
         pl.col("is_true").any().alias("truth"), (~pl.col("is_true")).any().alias("rival"),
     ).filter(pl.col("truth") & pl.col("rival"))
     if len(competitive) != 1181:
-        raise ValueError("quarter W1 requires the signed 1,181 competitive bags")
+        raise ValueError("locked W1 requires the signed 1,181 competitive bags")
     return same.join(competitive.select("bag_id"), on="bag_id", how="semi").drop("truth_formula")
 
 
@@ -103,7 +104,7 @@ def stage_positions(rows, cell_index, scope):
         raise ValueError("physical drawing rows are outside signed cell order")
     cells = rows.join(scope.select(*PHYSICAL), on=PHYSICAL, how="semi")["cell_index"].to_numpy()
     if len(cells) != len(scope):
-        raise ValueError("quarter drawings differ from the signed physical stage")
+        raise ValueError("selected drawings differ from the signed physical stage")
     return np.flatnonzero(np.isin(cell_index, cells)), cells
 
 
@@ -134,14 +135,17 @@ def read(v5, v6, reader=None):
     legacy, legacy_digest = _release(v5, "casmi-specworld-physics-v5-held", V5_REPORT)
     current, current_digest = _release(v6, "casmi-specworld-physics-v6-held", V6_REPORT)
     arm, arm_digest = (None, None) if reader is None else _release(reader, "casmi-specreader-frag-held-v1")
-    quarter = arm is not None and arm.get("scope") == "quarter"
-    if quarter and (arm["v6"] != current_digest or set(arm["stages"]) != set(QUARTER_PANELS)
-                    or set(arm["outputs"]) != {f"{name}-scans.parquet" for name in QUARTER_PANELS}):
-        raise ValueError("quarter reader release does not bind the locked lanes and comparator")
+    scope = arm.get("scope") if arm is not None else None
+    if scope not in (None, "quarter", "full-v4"):
+        raise ValueError("unrecognized held reader scope")
+    panels = QUARTER_PANELS if scope == "quarter" else FULL_PANELS
+    if scope is not None and (arm["v6"] != current_digest or set(arm["stages"]) != set(panels)
+                              or set(arm["outputs"]) != {f"{name}-scans.parquet" for name in panels}):
+        raise ValueError("held reader release does not bind the locked lanes and comparator")
     names = ("forward_v4", "physics_v5") if arm is None else ("forward_v4", "physics_v5", "reader")
     result = {}
     guard = {}
-    for name in QUARTER_PANELS if quarter else (*PANELS, PERM):
+    for name in panels:
         filename = f"{name}.parquet"
         base = _read(v6, current, filename, [*COLUMNS, "is_true"])
         physics = _read(v5, legacy, filename, [*COLUMNS, "physics"]).rename({"physics": "physics_v5"})
@@ -152,11 +156,11 @@ def read(v5, v6, reader=None):
             if name == "w1":
                 columns.append("disjoint_1713")
             queries = _read(v6, current, f"{name}-rr.parquet", columns)
-        scope = quarter_w1(rows, queries) if quarter and name == "w1" else None
-        if scope is not None:
-            rows = scope
+        locked_w1 = quarter_w1(rows, queries) if scope is not None and name == "w1" else None
+        if locked_w1 is not None:
+            rows = locked_w1
         if arm is not None:
-            values = _reader_scores(reader, arm, name, current, scope).cast(
+            values = _reader_scores(reader, arm, name, current, locked_w1).cast(
                 {key: rows.schema[key] for key in (*PHYSICAL, "scan_count")},
             )
             exact_identity(rows, values, (*PHYSICAL, "scan_count"), f"{name}: fragment reader")

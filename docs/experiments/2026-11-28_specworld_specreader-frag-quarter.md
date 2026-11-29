@@ -2,10 +2,10 @@
 date: 2026-11-28
 line: specworld
 arm: specreader-frag-quarter
-status: planned
-result: unknown
+status: completed
+result: "W1 MRR@25 .258 vs Forward-v4.0 .457 (paired -.200 [-.224, -.176]); SwapGuard perm .111 fails. The reader reads the spectrum (donor scores at chance) and generalizes to W1 queries at roster pool size, but its per-rival loss rate on W1 catalogue isomers is 16.1% vs 7.2% on roster catalogue rivals."
 topics: architecture, forward-model, neural-ranker, shortcut-leakage, eval-protocol, speed
-code: scripts/specworld/train_fragment_reader.py, scripts/specworld/score_fragment_reader.py
+code: scripts/specworld/train_fragment_reader.py, scripts/specworld/score_fragment_reader.py, scripts/specworld/diagnose_fragment_reader.py, scripts/specworld/gap_fragment_reader.py
 scratch: data/tmp/specreader_frag_quarter_20261128
 ---
 
@@ -152,3 +152,155 @@ on the 1,181 competitive bags. The right and permuted NP500 views
 bind 171,915 and 167,285 terms. All three lanes now have exact
 three-cut geometry and every measured peak.
 [Held-plan manifest](../../data/tmp/specreader_frag_quarter_20261128/held-plan/manifest.json).
+
+### Live profile failure and host collation repair
+
+Live profile 29382 completed 384 zero-rate updates but missed admission.
+Warm steps took 115.2 ms wall with 12.8% warm GPU activity, projecting
+a 556 s quarter epoch against the 182.5 s limit. Fit 29393 therefore
+refused to start, and held scoring (29394) and the read (29395) were
+skipped. The GPU carried about 15 ms of work per step and spent the rest
+waiting on host collation.
+
+A serial CPU profile (29443) found 260 ms of wall per tile against
+95 ms of CPU, with 560–1,250 major faults per tile that persisted when
+the same 60 tiles were re-read. Both banks sit on btrfs with zstd, and
+every extent of the drawing and annotation columns was compressed. The
+trainer advises these maps as random-access, so each 4 KiB fault
+decompresses a whole 128 KiB extent and caches only one page. The
+per-owner Python expansion and memmap slicing cost about 15 ms more per tile.
+
+The repair has three parts:
+- `disk.mkdir_uncompressed` marks bank directories no-compress (`chattr +m`),
+  and all three producers now use it.
+- `relocate_fragment_reader_bank.py` rewrote both quarter banks byte for byte.
+  It verified every file's SHA-256 and resealed the identities. The run took
+  98 s of wall and 59 CPU-s for 37.2 GB.
+- A compiled `expand_instances` replaces the per-owner loop. Roster columns
+  are loaded into memory, and `prefetch` issues `MADV_WILLNEED` for the
+  records and annotations of tiles 16 positions ahead of collation.
+
+| Bank | Serial cold | Serial warm | 3-worker prefetch | 4-worker prefetch |
+|---|---|---|---|---|
+| zstd (29462) | 190.2 | 49.5 | 74.2 | 62.5 |
+| uncompressed (29461) | 17.7 | 2.1 | 6.1 | 7.5 |
+
+Values are milliseconds of wall per tile. The uncompressed bank had no
+major faults in the serial passes. Its pages may still have been cached
+from the rewrite, so the live profile measures the steady state. The
+live profile (29466) uses the relocated banks. It chains to fit 29467,
+held scoring 29468 and the paired read 29469.
+
+### Plateau fit receipt
+
+Profile 29484 on the relocated banks measured 15.75 ms per warm step and
+88.9% GPU activity over 2,000 zero-rate updates. That projects a 76 s
+quarter epoch. The earlier 384-step window ended inside warmup once
+steps were six times shorter. Fit 29519 reached the plateau at epoch 26
+after 125,267 AdamW and EMA updates. Best validation listwise loss was
+1.0463 at epoch 23; uniform over seven cells is 1.95. The fit used
+5,131 s of wall, 5,151 CPU-s and 3.49 GiB peak anon.
+
+Throughput depended on GPU co-tenants. An uncontended epoch (25) took
+77.2 s at 15.79 ms per step and 92.2% busy. Epochs that shared the GPU
+with up to four processes took 98–473 s. Over the whole run, warm
+process activity averaged 37.4%, below the 70% target. Pressure
+harness 29582 kept collation at 9–12 ms per tile under that load, so
+the shortfall was GPU time-slicing, not host staging.
+
+### Held score and paired read
+
+Held score 29520 failed before scoring. The scorer passed numpy int64
+capacities into `RaggedShape`, and dynamo traced them as symbolic sizes.
+The guard `Eq(u4//(8*s31), 0)` then failed inside the fragment encoder's
+RMS norm. The trainer already passed Python ints. The fix (31a7e277)
+does the same. Rerun 29682 scored all three lanes with 2.5 GiB peak anon
+and 1.3 GiB device. Read 29683 used .83 GiB anon.
+
+| W1 disjoint, 1,181 bags | MRR@25 | Paired vs Forward-v4.0 |
+|---|---|---|
+| Forward-v4.0 | .457 | |
+| Physics v5 | .412 | -.045 [-.062, -.029] |
+| Reader | .258 | -.200 [-.224, -.176] |
+
+On the 470 NP500 table bags the reader scored .461, against .625 for
+Forward-v4.0 (paired -.163 [-.201, -.126]). SwapGuard fails on perm
+MRR, .111 against the .090 limit. Median rho is .114, which passes the
+.12 limit. The prediction of .500 was off by .24.
+
+### Roster/W1 gap diagnosis
+
+SpecReader B reached validation MRR .59 and W1 .24 on the same shared
+roster. That pattern suggests the reader learned the roster rather than
+the spectrum. The fit's validation bag holds the truth and two rivals
+per source, so its loss cannot be compared with W1 MRR.
+`diagnose_fragment_reader.py` (job 29686) instead scored the whole bank
+of every validation owner. The bank has at most four catalogue, three
+Writer and three edit rivals. It also scored 1,200 sampled training
+owners, under both their own spectra and a signed donor's spectra. A
+candidate's score never depends on its bag mates, so two audition
+visits cover the bank. Revisited drawings agree within .14 on scores of
+median magnitude 14. The job took 15 CPU-s and 2.0 GiB anon.
+`gap_fragment_reader.py` then ran the CPU 2x2 in 7 s.
+
+| Panel | Rivals | MRR | Chance | Rivals beating truth |
+|---|---|---|---|---|
+| Training owners | whole bank | .725 | .290 | 8.8% |
+| Validation owners | whole bank | .681 | .290 | 10.4% |
+| Validation owners | catalogue | .881 | .455 | 7.2% |
+| Validation owners | Writer | .720 | .556 | 27.7% |
+| Validation owners | edits | .960 | .521 | 3.1% |
+
+Under donor spectra the training-owner bank falls to chance: .273
+against .290 for the whole bank, and .456 against .454 for catalogue.
+Only 22 validation owners have a held donor, and they agree (.249
+against .290). The reader therefore ranks from the spectrum, not
+from a pool prior alone. Its training and validation figures differ by
+.044, so it does not overfit the training queries.
+
+W1 bags average 111 distinct rival keys of the truth formula. Cutting
+each bag to uniformly drawn rival keys separates pool size from the
+query set. Values are means over 20 draws.
+
+| W1 rivals per bag | Chance | Forward-v4.0 | Physics v5 | Reader | Reader minus Forward |
+|---|---|---|---|---|---|
+| 4 | .457 | .844 | .827 | .778 | -.066 |
+| 10 | .276 | .746 | .720 | .639 | -.107 |
+| 32 | .120 | .602 | .568 | .443 | -.160 |
+| all (111) | .042 | .457 | .412 | .258 | -.200 |
+
+With ten rivals the reader reaches .639 on W1 queries. That is close to
+its .681 on validation banks of the same size, so most of the
+val-minus-W1 gap comes from pool size rather than a query shift. The
+deficit to Forward still grows with the pool. The size-free rate shows
+why: W1 rivals beat the reader's truth 16.1% of the time, against 11.7%
+for Forward-v4.0 and 12.8% for Physics v5. Roster catalogue rivals beat
+it only 7.2% of the time, and graph edits 3.1%.
+
+The bank therefore under-samples the rivals W1 asks about. It keeps four
+of the roster's forty same-formula catalogue isomers per owner. Half of
+its rivals are edits, and the reader already separates nearly all of
+them. Writer rivals are the only hard ones, and they are not
+catalogue-like. The listwise loss over seven cells never sees the
+breadth of a 111-rival same-formula pool.
+The proposed next fit is a fix to the negatives, not more compute:
+- Bank the roster's full catalogue depth (V7 head 32 plus tail 8 per
+  owner).
+- Widen each owner's training bag so that most rivals are same-formula
+  catalogue isomers.
+- Keep Writer rivals and drop most edits.
+
+Do not run the full-V4 fit on the current bank. It would reproduce this
+failure at four times the cost.
+
+### Shared paired sample and Arm B's cause
+
+Arm B found the same cause with a near-truth cut. W1 slates sit near
+their truth, with median WL similarity .38. The training rosters sit
+at .16–.22. On a validation owner's own 63 nearest same-formula rivals,
+Arm B's reader falls from .82 to .39. On Arm B's deterministic 200-bag W1
+sample (`66099cb7…`), this quarter reader scores .333 against .583 for
+Forward-v4.0, a paired -.251 [-.308, -.196] over 196 formula clusters.
+Of the 200 nearest-63 validation owners, 57 belong to fold 0 and 54 of
+those were training owners in this quarter fit. Only the other 143 are
+held queries for this checkpoint.

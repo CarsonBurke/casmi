@@ -189,6 +189,20 @@ def listwise_loss(scores, positive, valid, *, wrong=None, wrong_valid=None, null
     return loss
 
 
+def reciprocal_ranks(scores, positive, valid):
+    """Expected reciprocal rank of the best-scored truth in each competitive bag, ties broken uniformly as
+    `casmi.metric.grouped_rr` does, and the competitive mask. Bags are narrower than the @25 cutoff."""
+    scores = scores.float()
+    rival = valid & ~positive
+    competitive = (positive & valid).any(-1) & rival.any(-1)
+    truth = scores.masked_fill(~(positive & valid), -torch.inf).amax(-1, keepdim=True)
+    better = (rival & (scores > truth)).sum(-1).float()
+    tied = (rival & (scores == truth)).sum(-1).float()
+    # Mean of 1/r over r = better+1 .. better+tied+1.
+    rr = (torch.digamma(better + tied + 2) - torch.digamma(better + 1)) / (tied + 1)
+    return rr.masked_fill(~competitive, 0.), competitive
+
+
 def pool_acquisitions(score, cell, n_cells):
     """Sum all admitted acquisitions of each candidate drawing."""
     return segment_pool(score.float()[:, None], cell, n_cells).squeeze(-1)

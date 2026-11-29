@@ -1,4 +1,4 @@
-"""Stage the V4 fold 0 reader's full peaks and signed recipient-conditioned swaps."""
+"""Stage one V4 reader fold's full peaks and signed recipient-conditioned swaps."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import numpy as np
 import polars as pl
 from numba import njit
 
-from casmi import receipt, usage
+from casmi import disk, receipt, usage
 from casmi.aligned.feedback_contract import require_digest
 from casmi.chem import ELEMENTS
 from casmi.compile_cache import grant
@@ -27,10 +27,11 @@ from scripts.forward_v3.peak_features import _features_chunk, scan_features
 from scripts.specworld.physics_data import open_signed_fit
 from scripts.specworld.union_spectrum_views import CONDITIONS, _condition_features, open_v4_slots
 
-FORMAT = "casmi-specreader-frag-quarter-acquisitions-v1"
+FORMAT = "casmi-specreader-frag-v4-acquisitions-v1"
+QUARTER_FORMAT = "casmi-specreader-frag-quarter-acquisitions-v1"
 ROOT = Path("data/tmp/ranker_union_20261128")
 PEAKS = Path("data/e2s/kmine2512/spectra")
-OWNERS = 60_941
+FOLD_OWNERS = (60_941, 59_370, 61_107, 58_982)
 N_ANNOTATIONS = 2 * len(ELEMENTS) + 1
 CHUNK = 2048
 OWNER_FIELDS = ("qids", "right_offsets", "right_scans", "wrong_offsets", "wrong_scans",
@@ -49,6 +50,7 @@ class PreparedAcquisitions:
     donor_keys: np.ndarray
     donor_qids: np.ndarray
     binding: dict
+    fold: int = 0
 
 
 @njit(cache=True, nogil=True)
@@ -92,7 +94,7 @@ def _layout(members, wrong):
     wrong_qid = wrong["qid"].to_numpy()
     wrong_owner = np.searchsorted(qids, wrong_qid)
     if not np.array_equal(qids[wrong_owner], wrong_qid):
-        raise ValueError("signed wrong slots refer to an owner outside fold 0")
+        raise ValueError("signed wrong slots refer to an owner outside their fold")
     wrong_counts = np.bincount(wrong_owner, minlength=len(qids))
     wrong_offsets = np.r_[0, np.cumsum(wrong_counts, dtype=np.int64)]
     wrong_scans = np.arange(len(physical), len(physical) + len(wrong), dtype=np.int64)
@@ -102,7 +104,7 @@ def _layout(members, wrong):
     donors = np.searchsorted(qids, donor)
     if (not np.array_equal(qids[donors], donor) or len(recipients) != np.count_nonzero(wrong_counts)
             or np.any(wrong_counts > right_counts)):
-        raise ValueError("signed wrong slots do not have one legal fold 0 partner per recipient")
+        raise ValueError("signed wrong slots do not have one legal partner per recipient")
     donor_qids = np.full(len(qids), -1, np.int64)
     donor_qids[recipients] = donor
     donor_keys = np.full(len(qids), "", dtype="U14")
@@ -215,7 +217,9 @@ def _write_annotations(path, spectra, formula, owner, adducts, workers):
     annotations.flush()
 
 
-def prepare(out: Path) -> dict:
+def prepare(out: Path, fold: int = 0) -> dict:
+    if fold not in range(len(FOLD_OWNERS)):
+        raise ValueError("expected a V4 training fold")
     out = check_unsealed(out)
     if out.exists():
         raise FileExistsError(out)
@@ -223,14 +227,15 @@ def prepare(out: Path) -> dict:
     workers = min(8, grant())
     with usage.Scope() as scope, TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as temp:
         stage = Path(temp) / "acquisitions"
-        stage.mkdir()
+        disk.mkdir_uncompressed(stage)
         source = open_signed_fit(read_peak_features=False)
-        wrong, slots = open_v4_slots(ROOT / "formula-recipients", ROOT / "family-routes", 0)
+        wrong, slots = open_v4_slots(ROOT / "formula-recipients", ROOT / "family-routes", fold)
         role_path = require_digest(check_unsealed(ROOT / "family-routes/keys.parquet"), slots["roles"])
-        role = pl.read_parquet(role_path, columns=["qid", "fold"]).filter(pl.col("fold") == 0).sort("qid")
+        role = pl.read_parquet(role_path, columns=["qid", "fold"]).filter(pl.col("fold") == fold).sort("qid")
         members = source.members.join(role, left_on="mol_id", right_on="qid", validate="1:1").sort("mol_id")
-        if len(members) != OWNERS or not np.array_equal(members["mol_id"].to_numpy(), role["qid"].to_numpy()):
-            raise ValueError("the acquisition bank must cover all signed fold 0 owners")
+        if len(members) != FOLD_OWNERS[fold] or not np.array_equal(
+                members["mol_id"].to_numpy(), role["qid"].to_numpy()):
+            raise ValueError(f"the acquisition bank must cover all signed fold {fold} owners")
         owner_fields, peak_scan, condition_scan, owner = _layout(members, wrong)
         n_right = len(owner_fields["right_scans"])
         if (not np.array_equal(source.raw.mol_id[condition_scan], owner_fields["qids"][owner])
@@ -256,7 +261,7 @@ def prepare(out: Path) -> dict:
             raise ValueError("the native physical peak bank changed during preparation")
         files = {str(p.relative_to(stage)): receipt.file_identity(p) for p in sorted(stage.rglob("*.npy"))}
         manifest = {
-            "format": FORMAT, "fold": 0, "workers": workers, "owners": len(members),
+            "format": FORMAT, "fold": fold, "workers": workers, "owners": len(members),
             "right_scans": n_right, "wrong_scans": len(peak_scan) - n_right,
             "right_peaks": int(spectra.off[n_right]), "wrong_peaks": int(spectra.off[-1] - spectra.off[n_right]),
             "max_peaks": int(np.diff(spectra.off).max()), "files": files, "fit": source.binding, "swaps": slots,
@@ -267,47 +272,55 @@ def prepare(out: Path) -> dict:
     return manifest
 
 
-def open_acquisitions(path: Path) -> PreparedAcquisitions:
+def open_acquisitions(path: Path, *, fold: int | None = None) -> PreparedAcquisitions:
     path = check_unsealed(path)
     stamp = check_unsealed(path / "manifest.json")
     seal = json.loads(stamp.read_text())
-    if seal["format"] != FORMAT or seal["fold"] != 0 or seal["owners"] != OWNERS:
-        raise ValueError("expected a sealed fold 0 acquisition bank")
+    actual = seal["fold"]
+    if (actual not in range(len(FOLD_OWNERS)) or seal["swaps"]["fold"] != actual
+            or fold is not None and actual != fold
+            or seal["format"] != FORMAT and (seal["format"] != QUARTER_FORMAT or actual != 0)
+            or seal["owners"] != FOLD_OWNERS[actual]):
+        raise ValueError("expected a sealed V4 acquisition bank for the requested fold")
+    owners = FOLD_OWNERS[actual]
     names = {*[f"{name}.npy" for name in OWNER_FIELDS], "annotations.npy",
              *[f"spectra/{name}.npy" for name in PackedSpectra.__dataclass_fields__]}
     if names != seal["files"].keys() or any(
             not receipt.matches_file_identity(check_unsealed(path / name), identity)
             for name, identity in seal["files"].items()):
         raise ValueError("a sealed acquisition column changed")
-    fields = {name: np.load(path / f"{name}.npy", mmap_mode="r", allow_pickle=False) for name in OWNER_FIELDS}
+    fields = {name: np.load(path / f"{name}.npy", allow_pickle=False) for name in OWNER_FIELDS}
+    for column in fields.values():
+        column.flags.writeable = False
     spectra = PackedSpectra.load(path / "spectra")
     annotations = np.load(path / "annotations.npy", mmap_mode="r", allow_pickle=False)
     expected = seal["right_scans"] + seal["wrong_scans"]
     if (len(spectra.kept) != expected or not spectra.kept.all()
             or len(spectra.off) != expected + 1 or np.any(np.diff(spectra.off) <= 0)
-            or fields["qids"].shape != (OWNERS,) or np.any(np.diff(fields["qids"]) <= 0)
-            or fields["donor_keys"].shape != (OWNERS,) or fields["donor_qids"].shape != (OWNERS,)
+            or fields["qids"].shape != (owners,) or np.any(np.diff(fields["qids"]) <= 0)
+            or fields["donor_keys"].shape != (owners,) or fields["donor_qids"].shape != (owners,)
             or spectra.off[-1] != seal["right_peaks"] + seal["wrong_peaks"]
             or annotations.shape != (spectra.off[-1], N_ANNOTATIONS) or annotations.dtype != np.float32):
         raise ValueError("the acquisition bank contradicts its sealed layout")
     n_right = seal["right_scans"]
     for direction, low, high in (("right", 0, n_right), ("wrong", n_right, expected)):
         offsets, scans = fields[f"{direction}_offsets"], fields[f"{direction}_scans"]
-        if (offsets.shape != (OWNERS + 1,) or offsets[0] != 0 or offsets[-1] != len(scans)
+        if (offsets.shape != (owners + 1,) or offsets[0] != 0 or offsets[-1] != len(scans)
                 or not np.array_equal(np.sort(scans), np.arange(low, high))
                 or (np.diff(offsets) < (1 if direction == "right" else 0)).any()):
             raise ValueError(f"the sealed {direction} acquisition offsets changed")
     if not np.array_equal(fields["donor_qids"] < 0, np.diff(fields["wrong_offsets"]) == 0):
         raise ValueError("wrong acquisition ranges have no signed donors")
-    return PreparedAcquisitions(spectra, annotations, binding=receipt.file_digest(stamp), **fields)
+    return PreparedAcquisitions(spectra, annotations, binding=receipt.file_digest(stamp), fold=actual, **fields)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--fold", type=int, choices=range(len(FOLD_OWNERS)), default=0)
     args = parser.parse_args()
-    result = prepare(args.out)
-    print(json.dumps({k: result[k] for k in ("owners", "right_scans", "wrong_scans", "right_peaks",
+    result = prepare(args.out, args.fold)
+    print(json.dumps({k: result[k] for k in ("fold", "owners", "right_scans", "wrong_scans", "right_peaks",
                                               "wrong_peaks", "max_peaks", "usage")}), flush=True)
 
 

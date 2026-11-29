@@ -113,6 +113,17 @@ def clone(src: Path | str, dst: Path | str, *, keep_times: bool = False, fallbac
         raise CloneError(e.returncode, e.cmd, e.output, e.stderr) from None
 
 
+def mkdir_uncompressed(path: Path | str, *, parents: bool = False) -> Path:
+    """Create directory `path` whose new files and subdirectories btrfs stores uncompressed (`chattr +m`; elsewhere a
+    no-op). For banks read at random in small pieces: a 4 KiB fault on a zstd extent decompresses all of its 128 KiB
+    and, without readahead (`casmi.cache.random_access`), caches only the one page, so every read is a decompression
+    and a reread faults again. Data written later inherits the flag; a reflinked `clone` keeps its source's extents."""
+    path = Path(path)
+    path.mkdir(parents=parents)
+    subprocess.run(["chattr", "+m", str(path)], capture_output=True)
+    return path
+
+
 class CloneError(subprocess.CalledProcessError):
     def __str__(self) -> str:
         return f"{super().__str__()}: {(self.stderr or '').strip()}"

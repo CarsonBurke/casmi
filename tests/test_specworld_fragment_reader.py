@@ -139,3 +139,18 @@ def test_native_reader_gradients_and_padding(packed):  # noqa: F811
     assert sparse["edges"] == counters["edges"]
     assert sparse["edge_overflow"] == sparse["hit_overflow"] == 0
     torch.testing.assert_close(scores, unseen_source, atol=0., rtol=0.)
+
+
+def test_validation_reciprocal_ranks_match_the_metric_tie_policy():
+    from casmi.metric import grouped_rr
+    from casmi.specworld.fragment_reader import reciprocal_ranks
+
+    scores = torch.tensor([[3., 5., 3., 1.], [2., 2., 2., 0.], [1., 4., 0., 0.], [9., 0., 0., 0.]])
+    positive = torch.tensor([[1, 0, 0, 0], [0, 1, 0, 0], [1, 0, 1, 0], [1, 0, 0, 0]], dtype=torch.bool)
+    valid = torch.tensor([[1, 1, 1, 1], [1, 1, 1, 0], [1, 1, 1, 0], [1, 0, 0, 0]], dtype=torch.bool)
+    rr, competitive = reciprocal_ranks(scores, positive, valid)
+    assert competitive.tolist() == [True, True, True, False]
+    for row in range(3):
+        keep = valid[row].numpy()
+        expected = grouped_rr(np.array([0]), positive[row].numpy()[keep], scores[row].numpy()[keep])
+        assert rr[row].item() == pytest.approx(float(expected[0]))
