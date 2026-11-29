@@ -34,3 +34,9 @@ Failure locus: inputs
 Agreement among frozen whole-list readers loses .01596 weighted W1 C1/C2 and .03139 H1, while gaining .01000 on NP500 against a weaker M1 parent. Gross W1 rescue .00574 falls below the .01 gate even before damage. [Matched replay](../experiments/2026-11-28_ideate-system_consensus-challenger.md)
 
 Failure locus: inputs
+
+### 2026-11-28: Candidate null confined to top-two reordering
+
+On the fixed NP500 blend, cached background subtraction only for top-two order still loses .0180 MRR. Requiring at least four same-formula controls for both candidates reduces coverage to 49/500 and gives −.0010. Right–wrong fixed-drawing rho stays near .138 with either local variant. [Local correction](../experiments/2026-11-28_ideate-system_local-null-challenge.md)
+
+Failure locus: inputs

@@ -5295,3 +5295,8 @@ single unmeasurable z_np owner. [Residual scan audit](experiments/2026-11-28_ide
 CSV to price historical sign decisions, with a declared anchor-chain
 exclusion. The output binds the archive digest and three fixed mappings
 plus the tied policy. [Transfer regret read](experiments/2026-11-28_ideate-system_transfer-regret.md)
+
+`local_null.py` and `local_null.json` project the signed 49,763-drawing
+NP500 native scorer and background bank. The output reports exact top-two
+exchange counts, RR and fixed-drawing wrong-view rank correlation.
+[Local null replay](experiments/2026-11-28_ideate-system_local-null-challenge.md)
