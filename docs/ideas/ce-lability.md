@@ -40,3 +40,13 @@ acquisition geometry. Candidate-specific response is untested.
 [Record](../experiments/2026-11-28_ideate-order_ordinal-activation.md)
 
 Failure locus: none
+
+### 2026-11-28: predict common-product turnover at two exact endpoints
+
+W1 frozen Forward-v2 turnover margin yields .615 directional
+AUROC versus .483 after observed product order rotation. The
+native top-two swap loses −.00174 [−.00256,−.00056], with no
+rescues. The rank-two oracle on measured support is +.00430.
+[Record](../experiments/2026-11-28_ideate-order_kinetic-turnover.md)
+
+Failure locus: inputs
