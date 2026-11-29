@@ -85,3 +85,9 @@ Failure locus: objective. The oracle chooses the correct specialist with labels,
 A family-held listwise combiner using reader agreement and contrast concentration gives +.00227 W1, +.00473 H1 and −.00073 NP500. Its W1 delta versus the scalar incumbent-anchored combiner is −.00061 [−.00214,+.00092]. A 2:1 override helps just three W1 first places and harms one. Of 196 uncovered W1 misranks, only 62 are literal scoring misses inside the decided horizon. [Coverage and calibration](../experiments/2026-11-28_ideate-system_joint-likelihood-reliability.md)
 
 Failure locus: inputs. The taped confidence measures do not identify when a changed ranking is more trustworthy than the original.
+
+### 2026-11-28: Nested exact finalist support
+
+The any-reader oracle on 349 exact same-formula W1 misses falls from 115 wins at K5 to 82 at K10 and 44 at K25. The any-width chooser reaches 120/349 [.286,.398], adding just +.00385 weighted RR. [Width replay](../experiments/2026-11-28_ideate-system_joint-likelihood-width.md)
+
+Failure locus: inputs. Wider lists introduce unscored rivals and scored alternatives that overturn the oracle's previous preference.
