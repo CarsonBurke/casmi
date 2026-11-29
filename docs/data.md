@@ -5407,3 +5407,7 @@ geometry and family rank bounds. [Fixed-anchor audit](experiments/2026-11-28_ide
 keys and the existing independent-reference comparisons. The output
 reports matched coverage and RR changes on complete W1/H1 owners.
 [Matched-reference replay](experiments/2026-11-28_ideate-system_matched-finalist-reference.md)
+
+`background.py` and `background.json` use the original signed W1/H1
+peak array windows to check the censoring ceiling for a cross-precursor
+background observation. [Censoring audit](experiments/2026-11-28_ideate-system_cross-precursor-background.md)
