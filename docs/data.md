@@ -5232,3 +5232,7 @@ skeleton caches. Its `audit.parquet` holds per-query distance bounds and motif i
 `summarize.py` joins signed Writer, physics, formula and source archives for
 `summary.json`. These ledgers contain truth-side information used for evaluation.
 [Experiment and receipt links](experiments/2026-11-28_ideate-reach_admitted-np-support.md)
+
+The same scratch directory holds `challenge.json`, produced by `summarize.py --second`.
+It binds the archived formula swaps, MassSpecGym support, clean Writer offers and
+product-ion core controls. [Matched read](experiments/2026-11-28_ideate-reach_fragment-localization-challenge.md)
