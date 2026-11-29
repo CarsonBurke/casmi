@@ -107,3 +107,16 @@ in the paired W1 physical comparison occurs on the wrong
 view. [Methyl-ether assay](../experiments/2026-11-28_ideate-chem_methyl-ether-radicals.md)
 
 Failure locus: data
+
+### 2026-11-28: retained acidic groups (ideate-chem)
+
+A cached connected product with the sulfate or phosphate
+ester intact can localize a site on the carbon scaffold.
+The elemental W1 oracle is +.01637 across 50 native losses.
+Only one W1 and zero H1 or NP500 pairs meet both the graph
+contrast and high-resolution deprotonated-scan gates. No
+native truth vote fires at the exact masses.
+[Site-retaining assay](../experiments/2026-11-28_ideate-chem_acid-retaining-ions.md)
+
+Failure locus: data — sparse suitable acquisitions among
+fixed pairs with differing intact-conjugate products.
