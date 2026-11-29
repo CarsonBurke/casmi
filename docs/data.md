@@ -90,6 +90,13 @@ pairs to `methyl-ether-pairs.parquet` and `methyl-ether.log`.
 It reads existing graph components and signed raw scans.
 [Radical-loss assay](experiments/2026-11-28_ideate-chem_methyl-ether-radicals.md)
 
+`carrier_products.py` projects the same pair owners through cached
+neutral fragment formulas and the recorded adduct. Its scratch tape
+`carrier-product-pairs.parquet` keeps matched and signed directions,
+plus exact Forward-v4 and provenance fields. `carrier-products.log`
+holds the paired reduction.
+[Carrier product assay](experiments/2026-11-28_ideate-chem_paired-carrier-products.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1
