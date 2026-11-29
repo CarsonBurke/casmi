@@ -5605,3 +5605,10 @@ fitted coefficients (<30 KiB).
 reuse the same signed seven reader joins on all 25 issued drawings to report
 nested per-formula specialist coverage and weighted perfect placement (about
 20 KiB). [Consumer](experiments/2026-11-28_ideate-system_joint-likelihood-width.md)
+
+`direct_finalist_mrr.py` and `direct-finalist-mrr.json` under
+`data/tmp/ideate_system_20261128/` use the signed seven-reader finalist
+projection to compare exact stochastic reciprocal-rank optimization against
+categorical calibration within the same held-family folds. The receipt stores
+parameters, analytic verification and deterministic shelf deltas (<20 KiB).
+[Consumer](experiments/2026-11-28_ideate-system_direct-finalist-mrr.md)
