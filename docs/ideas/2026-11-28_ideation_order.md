@@ -309,3 +309,45 @@ already-correlated features. The second pass and cycle 1 correctly
 anticipated coverage or discrimination failures. None of these tests
 resolves the broader +.02 endpoint, so the idea priors cannot yet be
 scored against realized board gains.
+
+## Continuous ideation · cycle 2
+
+1. **Carrier independence as a coverage test.** Two different
+   cations on the same measured molecule can validate neutral-loss
+   assignments. This requires actually measured carrier diversity.
+   A mask on nominal ion types is too generous. Prior 6% for +.02.
+2. **Put single-carrier bags in a common coordinate system.** Build
+   matched reference distributions over neutral losses by molecular
+   family and precursor mass. Integrate product-carrier uncertainty
+   instead of subtracting the carrier mass blindly. This borrows
+   from multicarrier translation without requiring multiple ions at
+   serve time. Prior 8% for +.02. Hold out the reference source and
+   compare against the common-loss frequency as a placebo.
+3. **Score fragment genealogy.** Pairs of intense losses observed
+   together can violate a specific candidate's connected fragmentation
+   paths even if each loss is independently feasible. The method
+   distinguishes a path that fits masses from a joint explanation.
+   Prior 8% for +.02. Watch overlap with the existing cascade and
+   confirm path-specific gain on the exact higher rivals.
+4. **Treat diagnostic peaks as competing explanations from two molecules.**
+   An intense peak may belong to a coisolated precursor or to the
+   visible candidate. Demand that the two explanations account for
+   the full spectrum with consistent adduct, precursor window and
+   fragment response, and reduce the evidence of peaks assigned to
+   the nuisance component. Prior 5% for +.02. Bounds from the
+   off-lattice regime alone cannot establish coisolation.
+
+**Read.** My prediction that different measured positive carriers
+would leave less than +.010 ordering room was too pessimistic.
+The adjusted W1 ceiling is +.0212–.0231 across all ranks, but only
++.0063–.0064 for same-formula top two. The strict gate covers 195 W1
+and 156 NP500 owners. It covers zero H1 owners. Even at 20%
+conversion, the all-rank version adds only +.0042–.0046 before harm.
+I move the dual-carrier-only +.02 probability from 6% to 4%. The
+single-carrier transfer hypothesis retains 8% while it lacks a test.
+[Cycle 2](../experiments/2026-11-28_ideate-order_carrier-coverage.md)
+
+**Calibration.** The first explicitly probabilistic proxy forecast
+assigned 80% to a <+.010 adjusted ceiling and was wrong. Brier
+loss .64 on that one binary forecast. The error was equating
+carrier diversity with the much narrower pure-carrier deficit.
