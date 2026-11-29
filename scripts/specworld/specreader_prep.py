@@ -479,12 +479,12 @@ POOL = 192
 DERIVED = (3, 4, 5)  # per-owner sources derived from that owner's truth
 
 
-def _mine(o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold, u_tval, u_generic, u_gfmin,
+def _mine(fold_rule, o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold, u_tval, u_generic, u_gfmin,
           u_gfmax, u_gval, u_tie, buf, start, count):
     from numba import njit, prange
 
     @njit(cache=False, parallel=True)
-    def run(o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold, u_tval, u_generic, u_gfmin,
+    def run(fold_rule, o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold, u_tval, u_generic, u_gfmin,
             u_gfmax, u_gval, u_tie, buf, start, count):
         n = len(o_group)
         idx = np.full((n, NEAR + FAR), -1, np.int64)
@@ -498,16 +498,16 @@ def _mine(o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold,
             for j in range(lo, hi):
                 if u_key[j] == o_key[o]:
                     continue
-                # exposure rule: a V4 truth stays a rival only inside its own fold, and a validation truth
-                # never enters a training owner's pool
-                if u_tfold[j] >= 0 and (u_tfold[j] != o_fold[o] or (u_tval[j] and not o_val[o])):
+                # exposure rule: a validation truth never enters a training owner's pool, and with the fold rule
+                # (pools for cross-fitted priors) a V4 truth stays a rival only inside its own fold
+                if u_tfold[j] >= 0 and ((u_tval[j] and not o_val[o]) or (fold_rule and u_tfold[j] != o_fold[o])):
                     dropped[o] += 1
                     continue
-                # the same rule for rivals derived from a truth (V7 K40, Writer, edits): unless the molecule is
-                # also in the formula's generic catalogue, every owner it was generated for must share this
-                # owner's fold, and none may be a validation owner when this owner trains
-                if not u_generic[j] and (u_gfmin[j] != o_fold[o] or u_gfmax[j] != o_fold[o]
-                                         or (u_gval[j] and not o_val[o])):
+                # the same rule for rivals derived from a truth (V7 K40, Writer, edits), unless the molecule is also
+                # in the formula's generic catalogue: none of the owners it was generated for may be a validation
+                # owner when this owner trains, and with the fold rule all must share this owner's fold
+                if not u_generic[j] and ((u_gval[j] and not o_val[o])
+                                         or (fold_rule and (u_gfmin[j] != o_fold[o] or u_gfmax[j] != o_fold[o]))):
                     dropped[o] += 1
                     continue
                 c = u_pack[j]
@@ -550,7 +550,7 @@ def _mine(o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold,
                     f += 1
         return idx, sim, dropped
 
-    return run(o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold, u_tval, u_generic, u_gfmin,
+    return run(fold_rule, o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold, u_tval, u_generic, u_gfmin,
                u_gfmax, u_gval, u_tie, buf, start, count)
 
 
@@ -608,7 +608,7 @@ def remine(args):
                                         arrays["bond_off"])
     del arrays
     t_fp = time.time() - t0 - t_prep
-    idx, sim, dropped = _mine(own["fid"].to_numpy(), truth, own["kid"].to_numpy(), own["fold"].to_numpy(),
+    idx, sim, dropped = _mine(args.fold_rule, own["fid"].to_numpy(), truth, own["kid"].to_numpy(), own["fold"].to_numpy(),
                               own["o_val"].to_numpy(), g_off, u_pack, u_kid, u_tfold, u_tval, u_generic, u_gfmin,
                               u_gfmax, u_gval, u_tie, buf, start, count)
     t_mine = time.time() - t0 - t_prep - t_fp
@@ -621,7 +621,8 @@ def remine(args):
     # the owner's own generated rivals, whole, under the same exposure rule (they are never V4 truths in practice)
     own_rows = own_rows.join(truths, on="kid", how="left").join(
         own.select("owner", o_fold="fold", o_val="o_val", own_kid="kid"), on="owner")
-    bad = pl.col("t_fold").is_not_null() & ((pl.col("t_fold") != pl.col("o_fold")) | (pl.col("t_val") & ~pl.col("o_val")))
+    bad = pl.col("t_fold").is_not_null() & ((pl.col("t_val") & ~pl.col("o_val"))
+                                            | (pl.lit(args.fold_rule) & (pl.col("t_fold") != pl.col("o_fold"))))
     own_rows = own_rows.filter(~bad & (pl.col("kid") != pl.col("own_kid")))
     own_sim = jaccard_pairs(buf, start, count, truth[own_rows["owner"].to_numpy()], own_rows["pack"].to_numpy())
     own_rows = own_rows.select("owner", "kid", "pack", "source").with_columns(
@@ -635,7 +636,7 @@ def remine(args):
     pools_.write_parquet(pack / "pools.parquet")
     c = np.bincount(pools_["owner"].to_numpy(), minlength=own.height)
     q = [.1, .25, .5, .75, .9]
-    report = {"near": NEAR, "far": FAR, "union_entries": n_union, "formulas": n_formula,
+    report = {"near": NEAR, "far": FAR, "fold_rule": args.fold_rule, "union_entries": n_union, "formulas": n_formula,
               "exposure": {"dropped_pairs": int(dropped.sum())},
               "pool_size_quantiles": np.quantile(c, [.1, .5, .9, 1]).tolist(), "mean_pool": float(c.mean()),
               "sim_quantiles": np.quantile(pools_["sim"].to_numpy(), q).round(3).tolist(),
@@ -723,6 +724,8 @@ def main():
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--folds", type=int, nargs="+", default=[0, 1, 2, 3], help="shared roster folds to read")
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--fold-rule", action="store_true", help="remine: keep V4-truth and truth-derived rivals inside "
+                    "the owner's family fold, as cross-fitted priors need; without priors only the validation rule binds")
     args = ap.parse_args()
     {"units-v4": units_v4, "units-held": units_held, "decoys": decoys, "shared": shared, "remine": remine,
      "pools": pools}[args.stage](args)

@@ -294,6 +294,8 @@ def _fit_prior_fold(args, data: V4, cfg, out: Path, fold: int, k: int, sizes) ->
 
 
 def fit_prior(args):
+    if not json.loads((args.data / "pack/pools.json").read_text())["fold_rule"]:
+        raise ValueError("priors need pools mined with the fold rule (prep remine --fold-rule)")
     device = training_device()
     data = V4(args.data, device, decoys=False)
     cfg = sr.ReaderConfig()
@@ -422,6 +424,8 @@ def fit_reader(args):
     device = training_device()
     data = V4(args.data, device, decoys=True)
     if args.prior and not args.profile and args.phase != "pretrain":
+        if not json.loads((args.data / "pack/pools.json").read_text())["fold_rule"]:
+            raise ValueError("priors need pools mined with the fold rule (prep remine --fold-rule)")
         priors = torch.load(args.out / "prior/priors.pt")
         if priors.get("pools") != data.pool_id:
             raise ValueError(f"prior/priors.pt scored pools {priors.get('pools')}, not the current {data.pool_id}")
