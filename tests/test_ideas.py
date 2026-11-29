@@ -224,3 +224,10 @@ def test_a_git_failure_raises_rather_than_passing(repo, monkeypatch):
     (root / ".git" / "HEAD").write_text("garbage\n")
     with pytest.raises(RuntimeError):
         ideas.revisions(root)
+
+
+def test_dated_ideation_report_does_not_enter_registry(repo):
+    root, path = repo
+    path.with_name("2026-11-28_ideation_system.md").write_text("# Ranked research directions\n")
+    assert list(ideas.ideas(root)) == [path.name]
+    assert ideas.problems(root) == []

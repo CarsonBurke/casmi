@@ -58,6 +58,7 @@ from casmi import records
 DIR = "docs/ideas"
 INDEX = f"{DIR}/README.md"
 NAME = re.compile(r"^([a-z0-9][a-z0-9-]*)\.md$")
+REPORT_NAME = re.compile(r"\d{4}-\d{2}-\d{2}_ideation_[a-z0-9][a-z0-9_-]*\.md")
 FIELDS = ("idea", "title", "status", "since", "pitch")  # required, in this order
 OPTIONAL = ("topics", "parked", "supersedes", "records", "code")
 STATUSES = ("open", "building", "parked")
@@ -89,7 +90,7 @@ def header(fields: dict[str, str]) -> str:
 def ideas(root: Path | None = None) -> dict[str, tuple[dict[str, str], str]]:
     """Every idea under `root` (the repository's by default), by file name: its header fields and body."""
     d = (root or records.ROOT) / DIR
-    return {p.name: records.parse(p.read_text()) for p in sorted(d.glob("*.md")) if p.name != "README.md"}
+    return {p.name: records.parse(p.read_text()) for p in sorted(d.glob("*.md")) if p.name != "README.md" and not REPORT_NAME.fullmatch(p.name)}
 
 
 def attempts(body: str) -> list[tuple[str, str]]:
