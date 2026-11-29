@@ -265,3 +265,47 @@ The [shelf audit record](../experiments/2026-11-28_ideate-order_shelf-audit.md)
 binds the artifact scopes and predeclared checks. The checks do not access
 H2, introduce V4 exposures or add any trained weights. Producer exposure
 in historical tapes remains a limit on interpreting the results.
+
+## Continuous ideation · cycle 1
+
+1. **Conserved-ion disproof.** Penalize only missing products that
+   distinguish two structures after integrating over carrier and
+   energy. The failed observed-support override never saw this
+   negative evidence. Scope the archived differential penalty against
+   the native control before reading a new reader. Prior 10% for +.02.
+2. **Adduct agreement on neutral losses.** Fragments that retain
+   different carriers can represent the same elemental loss. Collapse
+   that common chemistry before looking for conflicting structural
+   evidence, then use agreement across carriers to rule out peaks from
+   coisolates. This could make acquisition consensus informative even
+   when CE is missing. Prior 6% for +.02. Count existing mixed-carrier
+   opportunities before seeking ions.
+3. **Precursor survival as a calibration reference.** An isolated
+   precursor and fragments from the same scan can carry a relative
+   fragmentation depth measurement. Transfer a breakdown curve
+   by survival and several conserved losses, keeping adduct explicit.
+   This differs from reading CE from metadata or assigning a weight
+   to the scan. Prior 6% for +.02. An equal-energy replicate check
+   should establish whether the axis is stable.
+4. **Chemical precursor inference independent of catalogue labels.**
+   Infer which attached group was lost under multiple observations,
+   then use a prior on transformations of the surviving scaffold.
+   This couples the plausible part of biosynthesis to the conserved
+   ion evidence. Bind parent witnesses and disallow same-key donors.
+   Prior 6% for +.02. A wrong-adduct or reversed-edge control must
+   remove the effect.
+
+**Read.** Conserved-ion disproof lost −.00074 [−.00239,0] when the
+archived penalty introduced new top-two flips against native W1.
+Zero rescues, three demotions. Its exact coverage ceiling is +.00130
+[0,+.00259], even with perfect selection. PP NP500 pair wins stayed
+16/37. This kills the archived penalty as a native intervention.
+Disproof with appropriate ion detectability and wider coverage stays
+open. I revise the broader +.02 odds from 10% to 7%.
+[Cycle 1](../experiments/2026-11-28_ideate-order_missing-ion-transport.md)
+
+**Calibration.** The first audit overestimated the value of combining
+already-correlated features. The second pass and cycle 1 correctly
+anticipated coverage or discrimination failures. None of these tests
+resolves the broader +.02 endpoint, so the idea priors cannot yet be
+scored against realized board gains.

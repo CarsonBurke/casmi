@@ -51,3 +51,13 @@ sensitivity remains +.017–.020.
 [Record](../experiments/2026-11-28_ideate-order_shelf-audit.md#2026-11-28-attack-result)
 
 Failure locus: comparison
+
+### 2026-11-28: transport the differential penalty to native top two
+
+The archived Forward-v4 penalty applies to five W1 rank-two truths
+with exact drawing and owner coverage. Rank rescue is capped at
++.00130 [0,+.00259], and the incremental decision replay loses
+−.00074 [−.00239,0]. The earlier positive PP/PA comparisons read
+other slates. [Record](../experiments/2026-11-28_ideate-order_missing-ion-transport.md)
+
+Failure locus: inputs
