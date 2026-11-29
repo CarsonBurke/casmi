@@ -5300,3 +5300,8 @@ plus the tied policy. [Transfer regret read](experiments/2026-11-28_ideate-syste
 NP500 native scorer and background bank. The output reports exact top-two
 exchange counts, RR and fixed-drawing wrong-view rank correlation.
 [Local null replay](experiments/2026-11-28_ideate-system_local-null-challenge.md)
+
+`placement.py` and `placement.json` reduce the 739-owner frozen v7-fix
+paired tape into exact accepted-key counts and five protected-slot oracle
+bounds. The receipt binds the released paired output digest.
+[Protected issuance frontier](experiments/2026-11-28_ideate-system_protected-issuance-frontier.md)
