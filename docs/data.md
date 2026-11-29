@@ -5740,6 +5740,14 @@ and seals likelihood ratios before reading the outcome map.
 and writes `optimization-check.json`.
 [Consumer](experiments/2026-11-29_ideate-chem_common-null-absence-recovery.md)
 
+`data/tmp/c3_issued_census_20261129/` binds the 1,146 exact
+W1 C3 owner outcomes and all above-truth issued rivals across
+the seven v2 lanes. `census.py` traces candidate coordinates
+through signed slot-fill and wide-pool archives. The V5
+proposal audit and nominal headroom are in `report.json`,
+and `stage2-control.json` preserves the distinct held reference.
+[Consumer](experiments/2026-11-29_ideate-chem_c3-issued-location-census.md)
+
 ### v7-fix catalogue-present truth locations
 
 `tmp/retrieval_tail_20261129/` contains the 48 KiB `owners.parquet`
