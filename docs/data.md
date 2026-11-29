@@ -5331,6 +5331,11 @@ pilot and source projection are `network-transport-pilot.json` and
 views. `weak-ion-tail.json` binds paired band support and scope.
 [Weak-ion locality](experiments/2026-11-28_ideate-reach_weak-ion-locality.md)
 
+`isotope_availability.py` projects M+1 and sideband spacing from the same
+matched views, then joins cached graph fragment compositions.
+`fragment-isotope-availability.json` retains query and anchor counts.
+[Residual isotope opportunity](experiments/2026-11-28_ideate-reach_fragment-isotope-availability.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only
