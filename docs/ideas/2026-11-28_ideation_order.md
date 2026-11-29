@@ -1157,3 +1157,51 @@ keeps it from failing the literal predeclared kill rule.
 38.65 expected, Brier .177. This remains apparent
 underconfidence in predictions of small gains and failures.
 It does not validate the upside priors of untested designs.
+
+## Continuous ideation · cycle 24
+
+1. **Quantify publication repeatability under changed
+   recipient identity.** The rekeyed NP500 wrong lane
+   becomes a useful same-acquisition repeat when scored
+   against its physical source. Compare first-key churn,
+   new offers and score drift separately. Prior 9% for
+   +.02 if identity-independent publication removes a
+   large source of avoidable errors.
+2. **Make whole-slate scores invariant to irrelevant
+   additional offers.** A new candidate that never issues
+   should leave odds among existing hypotheses unchanged
+   when it adds no physical evidence. Use the existing
+   append tape to audit relative-feature failure. Prior
+   11% for +.02 if the effect extends beyond the observed
+   slot-fill appendix.
+3. **Emit a stable family posterior then spend slots
+   within each family.** The one-lock native alternate
+   revealed a rank-two oracle even though no static
+   source order realizes it. The second slot could
+   hedge a different believed family only when members
+   have correlated spectral ambiguity. Prior 12% for
+   +.02 given reliable family-level disagreement.
+4. **Audit failure dependence between two candidate
+   menus at equal recall.** After holding reach and
+   formula fixed, estimate whether attacks against
+   the publisher rely on shared Forward errors.
+   A third evidence channel is valuable if it breaks
+   these specific dependencies. Prior 14% for +.02
+   if a signed same-candidate spectral control qualifies.
+
+**Read.** The NP500 source-rekeyed same-acquisition
+comparison changes the first key on 4/376 sources.
+Three of the four new firsts were absent from the right
+issued list. Source-weighted RR changes by +.0000063
+[0,+.0000192]. Shared q, prior and A′ values are exact.
+The finding prices observed workflow instability near
+zero on this NP500 geometry. Lower that mechanism to
+1% for +.02 board. It does not explain the H1 publication
+regret, for which we have one issuance only.
+[Cycle 24](../experiments/2026-11-28_ideate-order_writer-physical-aa.md)
+
+**Calibration through cycle 24.** 47/59 events occurred
+against 40.60 expected, Brier .179. We remain
+underconfident on bounded downside forecasts. The missed
+composition forecast overestimated shared-key reordering
+among just four cases.
