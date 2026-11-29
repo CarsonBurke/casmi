@@ -29,3 +29,14 @@ The read used metadata energies, which are unreliable across instruments and pro
 `latent-collision-energy`), and a lability model on hand features rather than a learned breakdown curve.
 
 Failure locus: inputs
+
+### 2026-11-28: within-condition ordinal activation check
+
+On the widest matched scalar CE contrast per owner, fractional
+neutral-loss depth orders the endpoints .979 W1 (679) and .945
+NP500 (145), ahead of raw precursor survival (.904/.845).
+H1 supplies no CE labels. The proxy verifies part of the
+acquisition geometry. Candidate-specific response is untested.
+[Record](../experiments/2026-11-28_ideate-order_ordinal-activation.md)
+
+Failure locus: none
