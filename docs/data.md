@@ -5422,3 +5422,7 @@ reports matched coverage and RR changes on complete W1/H1 owners.
 `background.py` and `background.json` use the original signed W1/H1
 peak array windows to check the censoring ceiling for a cross-precursor
 background observation. [Censoring audit](experiments/2026-11-28_ideate-system_cross-precursor-background.md)
+
+`recurring_peaks.py` and `recurring_peaks.json` check family-disjoint
+in-window recurrence against the existing isotope-box feasibility
+operator for the original W1/H1 scans. [Recurrence read](experiments/2026-11-28_ideate-system_recurring-incompatible-peaks.md)
