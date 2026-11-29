@@ -3,7 +3,7 @@ date: 2026-11-29
 line: board-anatomy
 arm: score-probe-design
 status: running
-result: Both exact v7-fix probes pass the 400-row visible parity and official metric checks. Preregistered H=.450, S=.476 and reach=.675. Awaiting restored runtime and public scores.
+result: Both exact v7-fix probes pass the 400-row visible parity and official metric checks. Preregistered H=.450, S=.476 and reach=.675. Private v1 rehearsals pushed after verified runtime restore. Scored runs await visible replay parity.
 topics: board-probes, eval-protocol, kaggle-serving, prior-shift
 ---
 
@@ -244,3 +244,34 @@ The original .518 scoring-run ledger remains unavailable.
 The runtime source inventory matched all 30 payload checksums.
 Its private upload is MLQ job 30195, pending the protected v8
 gate's admission. The two Kaggle scripts are staged locally.
+
+## 2026-11-29 · Private rehearsals launched
+
+Upload 30195 finished at priority 2 with a 51 MiB anonymous peak.
+Kaggle's restored private runtime v1 reproduced the archived manifest
+byte for byte and listed all 30 expected payload paths at their
+original sizes. The archived notebook also verifies the runtime
+payload hashes before installing it.
+
+Kaggle accepted both private notebook commits as version 1.
+Pulling them back confirmed byte-identical staged source, the
+frozen Docker image and T4 shape, the original competition
+attachment and the five verified private inputs. Their source
+digests are `5f35db76e37b66e2774190f280df4f4a363cf10f1ddaacd3cd6730d2f247739d`
+for head and `96ba1fc0131825e405f7d22056bff0f913b0a65774dcfb84320294228d970198`
+for tail. Head was running and tail was queued at the first receipt.
+Five daily submissions remained and none of these notebook pushes
+used one.
+
+The local `casmi-board-rank-probe-watch.service` waits for each
+version's successful visible commit. It verifies all 400 issued
+heads and, for the shuffle, each per-query multiset before using a
+slot. It rechecks a minimum of three available slots before every
+submission, thereby preserving two for v8. It records submission
+IDs and the first terminal score pair and reports the frozen read
+to the lead. The public scores are pending.
+
+[Private head notebook](https://www.kaggle.com/code/marvintmb/casmi-v7fix-rank-head)
+· [Private tail notebook](https://www.kaggle.com/code/marvintmb/casmi-v7fix-rank-tail)
+· [Version receipt](../../data/tmp/board_anatomy_20261129/kernels.json)
+· [Run monitor](../../data/tmp/board_anatomy_20261129/cloud-watch.log)
