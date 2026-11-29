@@ -244,3 +244,57 @@ throughput targets require their own measurements.
 
 [Current-source assay receipt](../../data/tmp/kaggle_v8_composition_20261128/w1-oof-c3-bridge-r2/scores/scores.json) ·
 [Repeated-run audit](../../data/tmp/makefast_eval_20261128/w1-f0-order-gate.json).
+
+### 2026-11-28 — Deterministic slot ranking at exact ties
+
+Use descending score and ascending exact metric key for tied
+release and hypothesis placements. Resolve keys only for tied
+rows through the shared store. Audit raw F0 ranking separately
+with the same tie rule. Retain the minimum-rank evidence features
+that the pinned weights were fitted on. The issuer and
+frozen comparator code stay pinned. Adopt the release score gate
+of max 1e-5 nat, equal finite masks and byte-equal issued artifacts.
+
+Replay all three signed W1 base slot files and compare before and
+after input to the issuer. If any top-100 input changes, issue
+the affected queries through the frozen overlay and compare the
+result. Predict under 45 CPU-s for the three signed slot passes,
+cache lookups and changed-query projections. Estimate 1.9 GiB anon
+against a 0.6 GiB minimum for two slot tables and the verified
+answer projection. Use 2.8 GiB, two CPUs, zero GPU and 115 s.
+
+[Metric-order replay driver](../../data/tmp/makefast_eval_20261128/verify_slot_metric_order.py).
+
+Job 29690 measured the effect of ordinal evidence features as a
+separate treatment. It changed 1,458 slot scores in 17 queries and
+205 candidate positions in the issuer shortlist. Do not adopt it
+with weights fitted on minimum ranks. Job 29692 held those
+features fixed and changed placement tie-breaking only. It
+verified the signed manifests and recovered all 390,143
+archived slot scores in each of three releases. No slot score
+or issuer input changed. The exact-key F0 order put
+LPRYXTGWYFZGFA at 435 and ODTTULMJKJGJMN at 436 across
+all three arms.
+
+Reissue both unchanged answer tapes through the pinned overlay
+in scratch and compare the signed issued hashes. The original
+assay spent about 14 s outside its writer. Declare two CPUs,
+2.8 GiB and 65 s for a cache-only warm replay, with 10–30 CPU-s
+expected against a 3 CPU-s projection floor and .8–2.5 GiB
+anonymous memory.
+
+[Placement parity receipt](../../data/tmp/makefast_eval_20261128/slot-metric-order-compatible.json) ·
+[Pinned issuer replay](../../data/tmp/makefast_eval_20261128/verify_tie_issued.sh).
+
+Job 29694 finished the base issue, then hit memory reclaim near
+its 2.8 GiB cap and timed out during the append issue. The measured
+anon peak was 2.69 GiB and consumed 28.11 CPU-s. Use 3.6 GiB host,
+two CPUs and 70 s for the retry. The earlier issuer runs measured
+2.90–3.00 GiB anon while replaying both arms. Job 29695.
+
+Job 29695 reproduced both signed issued files byte-for-byte.
+The warm retry used 5.63 CPU-s in 4.03 s and peaked at 3.16 GiB
+anonymous. The tracked placement uses deterministic exact-key
+ties while the frozen issuer keeps its pinned input and law.
+
+[Issued digests](../../data/tmp/makefast_eval_20261128/slot-metric-order-issuer/issued.sha256).

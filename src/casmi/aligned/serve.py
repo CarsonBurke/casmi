@@ -482,14 +482,14 @@ def distinct_rows(raw: pl.DataFrame, workers: int, *,
     return kept.drop("skeleton", "key"), dropped, report
 
 
-def slot_filled(out: pl.DataFrame, raw: pl.DataFrame, weights: Path) -> tuple[pl.DataFrame, dict]:
+def slot_filled(out: pl.DataFrame, raw: pl.DataFrame, weights: Path, workers: int = 1) -> tuple[pl.DataFrame, dict]:
     """`out` (`interleave`'s answers) with the rows of `raw` given their slot-filled scores, and what moved."""
     from casmi.absent.slotfill import Weights, serve
 
     w = Weights.load(weights)
     if any(n.startswith("f0") for n in w.names) and raw["f0"].null_count() == raw.height:
         raise ValueError("the slot fill's weights read F0 and no row has an F0 score (--f0)")
-    filled = serve(raw, w)
+    filled = serve(raw, w, metric_ties=True, workers=workers)
     moved = filled.filter(pl.col("slot_fill") != pl.col("release"))
     top = filled.filter(pl.col("release") >= -MAX_RANK)
     report = {"variant": w.variant, "rows": filled.height, "hypotheses": int(filled["hyp"].sum()),
@@ -551,7 +551,7 @@ def served_slot_fill(fill: SlotFill, queries: pl.DataFrame, spectra: SpectrumSto
         f0, report["f0"] = served_f0(fill.f0, raw, queries, spectra, device, work / "f0", workers)
         raw = raw.join(f0, on=KEYS, how="left", validate="1:1")
     raw.write_parquet(work / "slot_fill.parquet")
-    filled, fill_report = slot_filled(out, raw, fill.weights)
+    filled, fill_report = slot_filled(out, raw, fill.weights, workers)
     return filled, fill_report | report
 
 

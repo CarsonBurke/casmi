@@ -77,3 +77,31 @@ def test_check_stage_refuses_weights_without_a_full_stage_and_a_release_of_anoth
             slotfill.check_stage(weights(provenance), stage)
     with pytest.raises(ValueError, match="stage differs"):
         slotfill.check_stage(weights({"stage": stage}), stage | {"insert": 40})
+
+
+def test_served_ties_keep_fitted_rank_features_and_refill_by_exact_key(monkeypatch):
+    from casmi.eval import candidates
+
+    keys = {"first": "B", "member": "C", "second": "A", "other": "D"}
+    looked_up = []
+
+    def metric_keys(smiles, workers):
+        assert workers == 2
+        names = sorted(set(smiles))
+        looked_up.extend(names)
+        return pl.DataFrame({"smiles": names, "key": [keys[s] for s in names]})
+
+    monkeypatch.setattr(candidates, "metric_keys", metric_keys)
+    frame = raw(
+        ik14=["X", "Y", "Z", "Q", "L", "M"],
+        smiles=["first", "member", "second", "other", "fifth", "sixth"],
+        f0=[10.0, 10.0, 10.0, None, -5.0, -6.0],
+    )
+    w = slotfill.Weights.of("tie", ("is_write",), np.array([0.0]), np.zeros(1), np.ones(1), 0., {})
+    left = slotfill.serve(frame, w, metric_ties=True, workers=2)
+    right = slotfill.serve(frame.reverse(), w, metric_ties=True, workers=2)
+    assert left.equals(right)
+    q0 = left.filter(pl.col("qid") == 0)
+    assert q0["f0_rank"].to_list() == [0.0, 0.0, 0.0, None]
+    assert q0["slot_fill"].to_list() == [-3.0, -2.0, -1.0, -4.0]
+    assert set(looked_up) == {"first", "second", "other"}

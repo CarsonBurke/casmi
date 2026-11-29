@@ -77,3 +77,15 @@ the exact canonicalisation cost.
 [Experiment](../experiments/2026-11-28_makefast-eval_frozen-issuer-keys.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Metric-key ties in placement
+
+Ordering the depth-435 F0 tie witness by score and exact
+metric key restored the same order in three signed replays.
+Replacing minimum-rank features with ordinal ones changed
+205 issuer shortlist positions. Keeping the fitted feature
+law and ordering tied placements by exact metric key left
+all 390,143 slot scores unchanged in each replay.
+[Experiment](../experiments/2026-11-28_makefast-eval_c2-identity.md)
+
+Failure locus: implementation

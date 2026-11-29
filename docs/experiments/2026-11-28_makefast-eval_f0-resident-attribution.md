@@ -424,3 +424,33 @@ full-panel parity and timing.
 [Resident packer](../../src/casmi/one/fread_resident.py) ·
 [CUDA packing receipt](../../data/tmp/makefast_eval_20261128/f0-resident-pack.json) ·
 [Library replay driver](../../data/tmp/makefast_eval_20261128/profile_f0_resident_pack_library.py).
+
+### 2026-11-28 — Whole NP500 resident F0 replay
+
+Reuse all 115 stock descriptors on the signed 21,151-pair NP500
+tape and retain the original atom buckets. Stage the whole panel's
+drawings and scans once. For each of the four shapes, compile
+fixed-capacity device packing and stock F0 scoring. Require all 38
+wire fields to match over the full tape, all overflow counts zero,
+each pair ID scored once, matching finite masks and max 1e-5 nat
+against the streamed raw-wire reference. Alternate stock resident
+and compact resident graphs and time the streamed stock lane
+separately. Record the cost of building the native reference
+schedule separately. This profile amortizes an already-built
+schedule and cannot qualify cold release planning.
+
+Prior resident kernels used 9–10 GPU-s per pass on the shared
+5090. Predict 35–75 useful GPU-s for timed loops and qualification,
+and up to 75 s of compilation and staging. The stock wire reference
+needs 1.365 GiB device payload, the compact table .322 GiB and the
+one-bucket comparison took 3.39 GiB reserve. Allow 8.5 GiB device
+for all four captured shapes, 5.5 GiB host against a 2 GiB floor,
+two CPUs and 195 s including I/O and compile variance. Job 29693.
+
+The library-bound fixed-batch replay 29684 passed all 38 wire
+fields with zero overflows and max 7.15e-7 nat F0 error.
+Packing took 1.005–1.080 ms. The full-panel run 29693 awaits
+admission behind the protected GPU job.
+
+[Library replay receipt](../../data/tmp/makefast_eval_20261128/f0-resident-pack-library.json) ·
+[Full panel replay driver](../../data/tmp/makefast_eval_20261128/profile_f0_resident_full.py).
