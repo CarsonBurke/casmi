@@ -365,3 +365,14 @@ A fixed five-checkpoint mean improves Forward's locked same-formula MRR from .45
 **External result.** The fixed all-five Forward pool gains +.02854 [+.01200,+.04512] on competitive NP500 K128 and +.00073 [−.04037,+.04187] H1. Official K64 SwapGuard passes at .09736 wrong MRR and .18945 median rho. The four 75%-only alternative loses .01365 H1. This passes the stated external gate for all five, with an uncertain H1 effect and no issued composition result. Independent full-data score tapes remain a dependency for the replacement test. Two prediction hits of three, running 68/89 vs 62.42 expected, Brier .140. [Transfer and SwapGuard](../experiments/2026-11-28_ideate-system_forward-ensemble-transfer.md)
 
 **v8.1 tape handoff.** Published the full signed external ensemble feature and ordered acquisition tables, with the stock-v4 reference in its own column. The valid v2 W1 slate needs 16.87M inference terms across five checkpoints. Its 8.98% exact overlap with the locked W1 study was selected by truth formula, so the old scores cannot be handed to the residual fit as a sparse feature. Two preregistered hits, running 70/91 vs 64.12 expected, Brier .137. [Handoff and cost](../experiments/2026-11-28_ideate-system_forward-ensemble-v2-handoff.md)
+
+### Forward ensemble follow-up · Where do the extra passes pay?
+
+1. Gate extra passes on the gap between distinct top keys under stock. This is available before new scores and preserves a single scoring law within every query.
+2. Compare confidence under stock and under Stage-2. They encode different uncertainties. Either may choose many shelves where a new read is unlikely to affect the issued head.
+3. Use candidate-acquisition work as the budget. An owner count overweights short shelves and single scans. Per-query selection keeps full score profiles for residual features and avoids partially scored final comparisons.
+4. Benchmark two mechanisms for a future cheaper replay. Low stock separation tests decision instability. Disagreement between acquisition conditions, evaluated under stock, tests an observation ambiguity that correlated checkpoints may compound.
+
+Test the fixed half-work version of the first hypothesis, with the large-margin reverse control. [Preregistration and replay](../experiments/2026-11-29_ideate-system_forward-margin-serve.md)
+
+**Result.** The fixed small-margin rule retains 87% of locked W1 gain (+.02166 [.01047,.03331]) and 74% of whole NP500 K128 gain (+.02000 [.00660,.03350]) using about half the added Forward terms. H1 is +.01301 [−.00576,.03334]. Whole W1 candidate availability and native Stage-2 response are different estimands. Pass-equivalent Forward work falls from five to approximately three on these tapes. All three forecasts held, cumulative 73/94 against 65.77 expected, Brier .139. These diagnostic forecasts remain modestly pessimistic on aggregate. [Selective-serving evidence](../experiments/2026-11-29_ideate-system_forward-margin-serve.md)
