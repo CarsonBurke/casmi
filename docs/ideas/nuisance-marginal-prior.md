@@ -17,3 +17,7 @@ Marginalize the collection, compound family and assay selection mechanisms that 
 ### 2026-11-28: Context gate and board mix
 
 Failure locus: inputs. Acquisition polarity and carrier do not identify whether to attenuate the learned prior. Fixed archive-rank tempering loses .03357 W1 and .06221 H1. A fixed gate on the exact archived release/nopop blend loses .01284 W1. The visible 400 bags are Enveda-180 training copies and only support an instrument/poststratification sensitivity. Structure occurrence under a distinct sampling process remains unidentified. [Context tilt](../experiments/2026-11-28_ideate-prior_fixed-shelf.md) · [Matched blend](../experiments/2026-11-28_ideate-prior_matched-nopop.md)
+
+### 2026-11-28: Spectrum-selected broad chemistry class
+
+Failure locus: inputs. Even giving the exact broad graph class for each truth raises W1 top-eight MRR by at most .00495, or .00389–.00417 with zero genuine-absence transfer. The copy-closed donor rule loses .00330 W1. The mass/ion placebo is inconclusive and valid exact-formula controls are rare. Class tags need to distinguish competing isomers, with physical witnesses more specific than coarse family. [Held class replay](../experiments/2026-11-28_ideate-prior_donor-class.md)

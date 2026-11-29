@@ -17,3 +17,7 @@ Rank each metric key by its occurrence odds times the incremental likelihood of 
 ### 2026-11-28: Rank-based product and muted release
 
 Failure locus: inputs. Percentile ranks are uncalibrated and reuse evidence that can reflect the frequency of a structure. The fixed reader × popularity product loses .24652 on W1, and its residual form loses .00681. They show stronger H1 directions with incompatible transfer. An oracle scalar blend of held full and nopop legacy model ranks gives +.01901–.02099 assuming zero hidden-absence transfer, before any harm. Different evidence, such as a matched candidate-independent null and a spectrum-conditioned likelihood contrast, is needed. [Fixed product](../experiments/2026-11-28_ideate-prior_fixed-shelf.md) · [Mixture capacity](../experiments/2026-11-28_ideate-prior_matched-nopop.md)
+
+### 2026-11-28: Exact drawing support in native foreign acquisitions
+
+Failure locus: comparison. The official NP500 foreign archive has four eligible common truth drawings, all already first in their available formula slots. The subtraction loses .00150. The closest distinct-family same-winning-formula plus ion matcher has zero qualified owners. A released-score likelihood decomposition needs matched full candidate coverage. [Native wrong acquisition](../experiments/2026-11-28_ideate-prior_common-drawing-null.md)
