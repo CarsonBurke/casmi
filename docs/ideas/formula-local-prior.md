@@ -25,3 +25,9 @@ Failure locus: data. Distinct DOI reporting after exact source and popularity ma
 ### 2026-11-28: Discount reports mentioning several formula peers
 
 Failure locus: inputs. Assigning one unit of occurrence to a DOI and spreading it across all its formula peers yields W1 −.00042, H1 zero and native NP500 −.00686. Index breadth only weakly proxies specimen observation. W1's +.01278 oracle requires perfect choices and the simple score changes seven W1 truth ranks. [Report-width experiment](../experiments/2026-11-28_ideate-prior_report-width.md)
+
+### 2026-11-28: Global formula census and alternate-drawing annotations
+
+Failure locus: objective. Full-formula occupancy does not identify the probability of NP selection. Equal class mass improves legacy W1 C1/C2 +.00748, and reverses on H1 and NP500. A within-formula density ratio based on a nomination-conditioned shelf hurts all panels. [Census](../experiments/2026-11-28_ideate-prior_formula-census.md)
+
+Failure locus: inputs. OR across representations adds +.00046 W1 and increases few truth offsets. The targeted W1 registry rescue bound is +.00142–.00192 at zero true-absence transfer. [Metric-key aggregation](../experiments/2026-11-28_ideate-prior_key-union.md)
