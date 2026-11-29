@@ -32,3 +32,4 @@ On served non-W1-ranker features it scores nominal board +.0072 [+.0038, +.0109]
 It reads mostly c2/A′/F0 likelihoods of the hypothesis.
 Failure locus: inputs. The gate's absence signal is dominated by writer likelihoods that W1's masked PubChem
 truths may inflate. A single binary promotion of one row is also a narrow action set, not a full interleave.
+Cost: under one CPU-minute, an exact permutation of the archived issued lists; no GPU, H2 or board read.
