@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 PARENT_SHA256 = "84cb3b32b77a67454d2513e9467d131e5b350fae46d1b60cf49909aba634c18b"
+PARENT_METADATA_SHA256 = "7ba11b3d67965521b3bdf572922169e1ce755aa81200c8ff2fe17be5e5d3f1fd"
 SEED = 20261129
 
 
@@ -104,7 +105,10 @@ def transform(path, sample, mode, seed):
 
 
 def stage(parent: Path, destination: Path, mode: str, runtime: str) -> None:
-    metadata = json.loads((parent / "kernel-metadata.json").read_text())
+    raw_metadata = (parent / "kernel-metadata.json").read_bytes()
+    if hashlib.sha256(raw_metadata).hexdigest() != PARENT_METADATA_SHA256:
+        raise ValueError("Parent metadata differs from the archived v7-fix pull")
+    metadata = json.loads(raw_metadata)
     original = (parent / metadata["code_file"]).read_bytes()
     if hashlib.sha256(original).hexdigest() != PARENT_SHA256:
         raise ValueError("Parent notebook differs from scored v7-fix v1")
@@ -118,6 +122,12 @@ def stage(parent: Path, destination: Path, mode: str, runtime: str) -> None:
     appendix = (
         "\n\n" + inspect.getsource(transform)
         + f'\n\nif __name__ == "__main__":\n'
+        + '    ledger = events(TREE / "ledger.jsonl")\n'
+        + '    reached = [entry["stage"] for entry in ledger if entry.get("event") == "reached"]\n'
+        + '    if reached != ["prior", "stage1", "guided", "stage2"] or any(\n'
+        + '        entry.get("event") in {"fell_back", "raised"} for entry in ledger\n'
+        + '    ):\n'
+        + '        raise RuntimeError("The v7-fix parent did not complete its serving route")\n'
         + f'    transform(WORK / "submission.csv", find("test.parquet").parent / "sample_submission.csv",'
         + f" {mode!r}, {SEED})\n"
     )
