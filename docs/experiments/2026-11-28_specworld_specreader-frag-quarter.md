@@ -3,7 +3,7 @@ date: 2026-11-28
 line: specworld
 arm: specreader-frag-quarter
 status: completed
-result: "W1 MRR@25 .258 vs Forward-v4.0 .457 (paired -.200 [-.224, -.176]); SwapGuard perm .111 fails. The reader reads the spectrum (donor scores at chance) and generalizes to W1 queries at roster pool size, but its per-rival loss rate on W1 catalogue isomers is 16.1% vs 7.2% on roster catalogue rivals."
+result: "W1 MRR@25 .258 vs Forward-v4.0 .457 (paired -.200 [-.224, -.176]); SwapGuard perm .111 fails. Training rivals are far from their truths, but the reader also loses 13.2% of the W1 rivals Forward ranks below the truth; the donor null does not show spectrum reading."
 topics: architecture, forward-model, neural-ranker, shortcut-leakage, eval-protocol, speed
 code: scripts/specworld/train_fragment_reader.py, scripts/specworld/score_fragment_reader.py, scripts/specworld/diagnose_fragment_reader.py, scripts/specworld/gap_fragment_reader.py
 scratch: data/tmp/specreader_frag_quarter_20261128
@@ -254,8 +254,8 @@ median magnitude 14. The job took 15 CPU-s and 2.0 GiB anon.
 Under donor spectra the training-owner bank falls to chance: .273
 against .290 for the whole bank, and .456 against .454 for catalogue.
 Only 22 validation owners have a held donor, and they agree (.249
-against .290). The reader therefore ranks from the spectrum, not
-from a pool prior alone. Its training and validation figures differ by
+against .290). The red-team correction below shows this
+is the null loss's target, not evidence of spectrum reading. Its training and validation figures differ by
 .044, so it does not overfit the training queries.
 
 W1 bags average 111 distinct rival keys of the truth formula. Cutting
@@ -304,3 +304,37 @@ Forward-v4.0, a paired -.251 [-.308, -.196] over 196 formula clusters.
 Of the 200 nearest-63 validation owners, 57 belong to fold 0 and 54 of
 those were training owners in this quarter fit. Only the other 143 are
 held queries for this checkpoint.
+
+### Red-team correction to the gap diagnosis
+
+An independent review found three overclaims in the diagnosis above.
+
+- **The donor test does not show that the reader reads the spectrum.**
+  The null loss trains donor-spectrum scores toward uniform. Under donor
+  spectra the reader's per-owner score spread is .04, against 2.0 under
+  right spectra. "At chance" is therefore the training objective being
+  met. A reader that detects a mismatched spectrum and then outputs a
+  constant could still use a pool prior under right spectra. Only 22
+  validation owners have a held donor, which is too few to read. The held
+  test is SwapGuard. There the reader's permuted-spectrum MRR (.111) is
+  above Forward-v4.0 (.096) and Physics v5 (.090), although its
+  right-spectrum MRR is far lower.
+- **The cut does not separate queries from rivals.** It varies only pool
+  size. Validation banks are half graph edits, while W1 cuts are
+  same-formula catalogue keys, and Forward-v4.0 was never scored on the
+  banks. Arm B's full 2x2 is the better evidence on query shift: about
+  .04 for its reader.
+- **The failure is not confined to hard near rivals.** Forward-v4.0 ranks
+  114,765 W1 rival keys below the truth. The reader loses to 13.2% of
+  them, which is 15,202 of its 21,086 losses. Median per-bag loss is .074
+  for the reader and .024 for Forward-v4.0. The truth falls in the bottom
+  half of 8.0% of W1 bags, against 1.1% of validation banks.
+
+The reader is broadly weaker than Forward-v4.0 on W1, not only on
+near-truth isomers. Near-first negatives are still the next data change,
+because both arms trained on rivals far from their truths. They are not
+expected to close the gap on their own.
+- The next fit must report the reader's per-source right- and
+  wrong-spectrum MRR. Generated rivals are always negatives, so a reader
+  that separates generated from catalogue drawings has a shortcut.
+- It must also report the same-precursor donor guard on held owners.

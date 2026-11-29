@@ -74,12 +74,14 @@ The [quarter fit](../experiments/2026-11-28_specworld_specreader-frag-quarter.md
 reached a plateau at epoch 26 and scored W1 MRR@25 .258 against .457
 for Forward-v4.0, a paired -.200 [-.224, -.176]. SwapGuard perm
 was .111 against the .090 limit. The reader falls to chance under donor
-spectra and scores W1 queries at .639 when their pools are cut to ten
-random rivals. Its deficit to Forward grows from -.07 at four rivals
+spectra by construction of its null loss. It scores W1 queries at .639
+when their pools are cut to ten random rivals. Its deficit to Forward grows from -.07 at four rivals
 to -.20 at the full 111.
 
-Failure locus: data. The training bank keeps four catalogue isomers per
-owner, and half of its rivals are graph edits that the reader already
-separates (3.1% loss rate). W1 catalogue rivals beat the truth 16.1% of
-the time, against 7.2% for roster catalogue rivals. The negatives must
-carry the full same-formula catalogue breadth before another fit.
+Failure locus: data and model. The training rivals sit far from their
+truths, and half of them are graph edits that the reader already
+separates. The reader also loses to 13.2% of the W1 rivals that
+Forward-v4.0 ranks below the truth, so it is broadly weaker on W1.
+Its donor null is flat by construction and does not show that it reads
+the spectrum. Near-first negatives are necessary but not expected to be
+sufficient.
