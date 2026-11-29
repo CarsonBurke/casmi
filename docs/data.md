@@ -5397,6 +5397,11 @@ and its JSON receipt hold global distance intervals and verified edit parts
 without storing proposed product structures.
 [Admitted near frontier](experiments/2026-11-28_ideate-reach_admitted-near-frontier.md)
 
+`admitted_complete_frontier.py` checks every categorical survivor at six
+on both residual cohorts. Its matching Parquet and JSON retain only certified
+distance intervals, operation counts and binding receipts.
+[Complete admitted frontier](experiments/2026-11-28_ideate-reach_admitted-complete-frontier.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~1.5 MiB) contains the CPU-only

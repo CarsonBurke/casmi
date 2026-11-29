@@ -14,7 +14,7 @@ The census joins the 204 z_np truths and 739 donor-disjoint W1 C3 truths to the 
 | W1 C3 parent misses | 416 | .395 | 16–22 | 9 / 18 / 29 / 57 / 184 | 381 |
 | W1 far-donor cohort | 410 | .457 | 15–20 | 41 / 65 / 87 / 117 / 209 | 326 |
 
-Graph distance charges unmatched heavy atoms and changed bonds, hydrogen counts and charge labels after element-preserving alignment. The top-four bounds apply to the nearest of the four inspected graphs. Upper witnesses bound the distance to the whole roster from above. The initial heavy-element screen certifies zero truths farther than six. The later whole-roster graph bound certifies 108/193 z_np V5 misses and 165/416 W1 historical parent misses beyond six drawn-graph changes. [Whole-roster certificate](../experiments/2026-11-28_ideate-reach_whole-roster-graph-bounds.md) Morgan rank does not order this distance. These counts use the labelled truth and measure geometry only. [Distance and tailoring record](../experiments/2026-11-28_ideate-reach_admitted-np-support.md)
+Graph distance charges unmatched heavy atoms and changed bonds, hydrogen counts and charge labels after element-preserving alignment. The top-four bounds apply to the nearest of the four inspected graphs. Upper witnesses bound the distance to the whole roster from above. The complete ≤6 frontier over all 320,401 admitted drawings gives 5 verified near, 161 certified far and 27 unresolved for V5 K48 z_np misses. Beyond both V5 and MSG those counts are 3 / 150 / 21. W1 historical parent misses give 31 / 326 / 59. Distances are exact for four near z_np and 19 near W1 misses, and interval-censored elsewhere. All categorical survivors were visited. A bounded per-pair exact solver leaves some global intervals open at six. Morgan rank does not order this distance. These counts use the labelled truth and measure geometry only. [Complete frontier](../experiments/2026-11-28_ideate-reach_admitted-complete-frontier.md) · [Distance and tailoring record](../experiments/2026-11-28_ideate-reach_admitted-np-support.md)
 
 The z_np V5 misses include 68 nitrogen-ring, 36 long aliphatic-chain, 18 catechol, nine steroid-like, three exact menu glycoside and one chromone-scaffold matches. The W1 parent misses include 343 nitrogen-ring and five menu glycoside matches. These are overlapping structural motifs. Nitrogen in a ring does not establish alkaloid biosynthesis, and a hydrocarbon chain can occur in many families. W1's nitrogen-ring skew is a transfer risk. Shared nonempty Murcko scaffolds are outside the admitted prior by construction, so the scaffold comparison tests what remains after enforcing family transfer.
 
@@ -641,3 +641,40 @@ or spectral input has repeatedly overpredicted exact structural constraint.
 The corrected all-roster distance proof also changes the interpretation
 of the first negative Morgan result. Failure within four neighbours no
 longer explains most of the witnessed short-edit scarcity.
+
+## Continuous ideation · Sixteenth cycle
+
+1. **Complete the six-edit frontier across both residual cohorts.** The
+   full signature census cut the search to a few thousand pairs in z_np
+   and tens of thousands in W1. Certify censored nearest distances with
+   the exact solver rather than treating unvisited donors as impossible.
+2. **Estimate uncertainty with competing fragment-lattice allocations.**
+   Compare agreement of exact product formulas across acquisition views
+   after separating common ambiguous losses from near-unique assignments.
+   This can expose observation degrees of freedom at the missing truth's
+   formula before learning a graph proposal.
+3. **Group pretraining reuse by local mass-balanced transformation.** Use
+   exact incidence differences to decide when a query benefits from many
+   globally distant NP structures carrying the same partial chemistry.
+   This treats transfer as support for subgraphs under the family veto.
+4. **Let a generator hedge its entire graph before conditioning on a seed.**
+   Test current archived de novo candidates for distinct classes of
+   thermodynamic or ionization errors. A seed prior can improve support
+   only in the constrained classes and should remain an optional latent.
+
+Select the complete threshold replay. The cheap full sparse census
+can now decide whether significant admitted local supply is hidden in
+unseen ranks. Start with only 3% probability for +.01 on hidden absence.
+
+**Cycle 16 result.** The complete ≤6 frontier yields 5 near, 161 far
+and 27 unresolved among the 193 z_np V5 misses. Beyond both V5 and MSG
+it yields 3, 150 and 21. All 416 W1 historical C3 parent misses give
+31, 326 and 59, with 13 near witnesses beyond Morgan K4. The new z_np
+witness takes one atom, two bond and two node-label edits. The W1 and
+new-near forecasts pass. The unresolved count exceeds forecast because
+of the per-pair branch cap. Even all 21 post-MSG unknowns joining
+the three witnesses would project only +.0071–.0095 at .30 net RR.
+P(+.01) falls below 2% for strict admitted z_np repair. W1 remains
+a simulated omission and needs a join to clean V5 before assigning
+any additional reach.
+[Complete admitted frontier](../experiments/2026-11-28_ideate-reach_admitted-complete-frontier.md)

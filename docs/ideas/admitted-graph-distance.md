@@ -37,3 +37,16 @@ conditional geometry result independent of blind parent retrieval.
 Failure locus: inputs for known near supply
 
 [Admitted near frontier](../experiments/2026-11-28_ideate-reach_admitted-near-frontier.md)
+
+### 2026-11-28: Sweep every graph within the categorical threshold
+
+Across all 193 z_np K48 misses, 5 have an admitted ≤6 witness, 161 are
+certified farther and 27 are unresolved at the per-pair exact solver
+cap. Beyond MSG this is 3/150/21. W1 historical C3 parent misses give
+31/326/59. No query reached the shared loop cap. Even treating all 21
+post-MSG unresolved z_np queries as near, at .30 net RR the strict
+admitted one-seed route projects under +.01.
+
+Failure locus: inputs for local admitted repair
+
+[Complete admitted frontier](../experiments/2026-11-28_ideate-reach_admitted-complete-frontier.md)
