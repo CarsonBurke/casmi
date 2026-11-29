@@ -5397,3 +5397,8 @@ and exact rank-roster digests. [Isotope eligibility](experiments/2026-11-28_idea
 finalists to existing packed fragment-formula tables and signed
 centroids. The receipt records exact graph availability, isotope
 geometry and family rank bounds. [Fixed-anchor audit](experiments/2026-11-28_ideate-system_isotope-assignment-contrast.md)
+
+`finalist_ref.py` and `finalist_ref.json` bind native first and second
+keys and the existing independent-reference comparisons. The output
+reports matched coverage and RR changes on complete W1/H1 owners.
+[Matched-reference replay](experiments/2026-11-28_ideate-system_matched-finalist-reference.md)

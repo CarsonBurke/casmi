@@ -20,3 +20,9 @@ Acquire both sides of real incumbent isomer decisions under the same physical pr
 At a hypothetical 60% full rescue and 2% wrong-promotion rate, price a +.01 lower-bound test at 72 error pairs and 138 correct-first controls under an optimistic sampling model. A +.02 claim is underpowered through 240+240. The W1 scope and same-formula, availability and acquisition constraints motivate another independent cohort. [Prospective assay and power](../experiments/2026-11-28_ideate-system_reciprocal-challenge-size.md)
 
 Failure locus: budget
+
+### 2026-11-28: Nearest available reciprocal-coverage proxy
+
+Archive matched-reference win fractions cover 21/1,017 W1 native finalist pairs with a known truth and no H1 pairs. Their weighted C1/C2 effect is .00095 with a .00383 upper paired endpoint. The scheme has some truth-side reference validity asymmetry and fails to establish the required prospective reciprocal comparison. [Finalist control](../experiments/2026-11-28_ideate-system_matched-finalist-reference.md)
+
+Failure locus: data
