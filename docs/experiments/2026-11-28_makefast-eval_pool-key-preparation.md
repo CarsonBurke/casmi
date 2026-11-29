@@ -312,3 +312,72 @@ frozen issuer for kaggle-v8 and measure hidden miss counts
 and physical T4 wall before applying any cold-budget estimate.
 
 [Signed issuer-depth receipt](../../data/tmp/makefast_eval_20261128/release-key-depth.json).
+
+### 2026-11-28 — Complete-panel gated parity
+
+Extend the configured issuer prefix audit to both H1 arms. For
+each W1, NP500 and H1 arm, compare complete full-head distinct
+issuance with exact depth-lazy issuance and the signed output
+bytes, then evaluate both ordered lists with the same signed
+truths and stereo-free key law. Require equal reciprocal-rank
+bytes per owner. The issuer enumerates the live prefix because
+a unique skeleton does not certify that InChI can return a key.
+The writer uses skeletons as a duplicate filter, for which
+unique skeletons are enough. Keep the frozen issuer and its
+separate stereo-retaining key law.
+
+Replay the entire signed z_np proposal producer without preparing
+all exact keys. In an empty cache compare the target-gated truth
+read to the complete-key reference, and verify both original
+ordered proposal Parquets. Also compare exact and skeleton-gated
+deduplication across all 41,797 rows in both orders. Since z_np's
+historical released artifact is the drawing tape, separately
+compare derived distinct top-25 bytes without changing how the
+historical MRR counts drawing rank.
+
+The archive audit projects the signed answers and retrieves exact
+keys from the frozen caches. Expect under 45 CPU-s if the brief
+stereo-free issued prefixes are warm, 2.5–3.6 GiB anon versus
+a .65 GiB floor. Use four CPUs, 4.5 GiB and 100 s. The z_np
+producer requires one decode-tape verification and at most 843
+dedup key requests plus the truth-matching rows. Expect 30–100
+CPU-s, 0.85 GiB anon versus a .45 GiB floor. Use four CPUs,
+2.2 GiB and 150 s.
+
+[Release-depth and MRR driver](../../data/tmp/makefast_eval_20261128/audit_release_key_depth_mrr.py) ·
+[z_np cold gate driver](../../data/tmp/makefast_eval_20261128/verify_znp_gated.py).
+
+The cross-panel metric audit found a cold NP500 issued-key
+batch even though the frozen issuer had its own warm keys.
+Price the stereo-free metric lookup separately. Extend 29719
+to 240 s from the measured four-worker completion rate.
+
+Job 29719 completed the W1 comparison and committed the cold
+NP500 base issued-key batch. Its second arm exposed a variable
+collision between the frozen key table and the evaluation lookup.
+Retry with separate variables, keeping the committed keys and
+the 240 s limit. The repair costs no repeated cold chemistry.
+
+The first successful replay used NP500's source answer qids for
+label association. That is the wrong key for the blind lane.
+Job 29725 joined the signed physical owner roster to labels by
+molecule ID, then compared the row-aligned metric vectors again.
+Its 4.86 s replay used 7.17 CPU-s and 2.61 GiB peak anon after
+the issued spellings were warm.
+
+| Signed panel | Maximum issuer depth | Exact prefix drawings, base / append | MRR@25, base / append |
+| --- | ---: | ---: | ---: |
+| W1 C3, 739 owners | 26 | 18,446 / 18,446 | .544234474 / .544234474 |
+| NP500-right, 500 owners | 25 | 12,500 / 12,500 | .821257526 / .823257526 |
+| H1, 154 owners | 25 | 3,760 / 3,755 | .485231344 / .485231344 |
+
+All six signed issued Parquets reproduced byte-for-byte. All
+per-owner reciprocal-rank buffers were byte-equal between the
+depth-lazy and full-head paths. The W1 and H1 buffers additionally
+match their archived paired score files. H1's configured 100-row
+head held 14,949/14,962 distinct base/append drawings. Scoring
+these panels still uses the frozen issued order and a separate
+stereo-free metric. No issuer data or code in the frozen release
+was replaced.
+
+[Three-panel issued and MRR receipt](../../data/tmp/makefast_eval_20261128/release-key-depth-mrr.json).

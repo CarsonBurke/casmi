@@ -101,3 +101,17 @@ archive prime is unnecessary for these release paths.
 [Experiment](../experiments/2026-11-28_makefast-eval_pool-key-preparation.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Put full z_np key receipts off the read path
+
+Cold truth matching computed 34 exact keys on both 41,797-row
+drawing orders and reproduced every owner rank and the historical
+MRR. The actual skeleton deduper reproduced all 105 duplicate
+decisions and both derived distinct top-25 files. The shared
+scratch namespace used 856 keys for scoring and dedup together.
+The proposal producer preserved the signed bytes with zero keys.
+The frozen W1 C3, NP500-right and H1 issuer prefixes reproduced
+all six issued files and the per-owner reciprocal-rank buffers.
+[Experiment](../experiments/2026-11-28_makefast-eval_znp-key-routes.md)
+
+Failure locus: implementation

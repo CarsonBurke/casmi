@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 from pathlib import Path
 from time import perf_counter
 
@@ -59,6 +60,15 @@ def prepare(path: Path, workers: int, *, require_cached: bool = False) -> dict:
     }
 
 
+def verify(path: Path, expected: dict, workers: int) -> dict:
+    """Recheck a full ordered key receipt without running chemistry."""
+    result = prepare(path, workers, require_cached=True)
+    for name in ("format", "input", "store_generation", "rdkit", "keys_sha256", "rows"):
+        if result[name] != expected[name]:
+            raise ValueError(f"candidate-pool key receipt mismatch: {name}")
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tape", type=Path)
@@ -66,14 +76,9 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--verify", type=Path, help="Verify a prior receipt with cache-only lookups")
     args = parser.parse_args()
-    result = prepare(args.tape, pool_size(args.workers, 4), require_cached=args.verify is not None)
-    if args.verify is not None:
-        import json
-
-        expected = json.loads(args.verify.read_text())
-        for name in ("format", "input", "store_generation", "rdkit", "keys_sha256", "rows"):
-            if result[name] != expected[name]:
-                raise ValueError(f"candidate-pool key receipt mismatch: {name}")
+    workers = pool_size(args.workers, 4)
+    result = (prepare(args.tape, workers) if args.verify is None else
+              verify(args.tape, json.loads(args.verify.read_text()), workers))
     receipt.write(args.out, result)
 
 

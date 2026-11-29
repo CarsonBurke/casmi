@@ -105,3 +105,35 @@ keying on newly generated rows.
 [Per-drawing timings](../../data/tmp/makefast_eval_20261128/znp-key-routes.parquet) ·
 [Truth-rank comparison](../../data/tmp/makefast_eval_20261128/znp-truth-key-routes.json) ·
 [Truth-rank driver](../../data/tmp/makefast_eval_20261128/check_znp_truth_key_routes.py).
+
+### 2026-11-28 — Make the full key receipt optional
+
+The producer now emits drawing tapes without exact key preparation.
+The read matches the signed truth by query and uses `keys_sharing`
+to gate the candidate–truth comparisons by composition and heavy
+skeleton. It treats the empty key as a nonmatch. This checks all
+drawn formulas. The signed tapes contained no exact matches outside
+the previous same-formula branch. Run `proposals --audit-full-keys`
+to publish full key receipts offline and `read --audit-full-keys`
+to verify them cache-only when needed.
+
+Job 29726 started with an empty scratch key store. Both complete
+41,797-row proposal tapes remained byte-identical. The producer
+took 10.79 s with zero keys. Truth reading took 2.37 s for both
+orders together and computed 34 exact keys. Both per-owner rank
+buffers matched the complete-key reference exactly. Historical
+MRR@25 was .019644086 for `logp` and .032780768 for `log_joint`,
+with no changes to other archived metrics.
+
+Separately, `key_duplicates` found exactly the same 105 rows to
+drop as complete keying in each order. The derived distinct top-25
+Parquet bytes matched in both orders. The scratch store ended
+with 856 keys across both operations, including the truth pass.
+All drawings on this signed tape have valid exact keys. A
+skeleton gate proves duplicate equivalence, while validity for
+arbitrary future issuer drawings still needs its own check.
+The offline read verified both prior receipts and rejected a
+mismatched ordered-key digest.
+
+[Cold gated parity](../../data/tmp/makefast_eval_20261128/znp-gated-full-parity.json) ·
+[Offline verification driver](../../data/tmp/makefast_eval_20261128/verify_znp_offline_audit.py).

@@ -6,7 +6,6 @@ import argparse
 import json
 import math
 import time
-from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -151,7 +150,7 @@ def decode() -> None:
     print(results, flush=True)
 
 
-def proposals() -> None:
+def proposals(*, audit_full_keys: bool = False) -> None:
     from rdkit import RDLogger
 
     from casmi.chem import parse_formula
@@ -205,35 +204,42 @@ def proposals() -> None:
             "qid": pl.Int64, "formula_rank": pl.UInt32, "formula": pl.String, "smiles": pl.String,
             "logp": pl.Float64, "log_joint": pl.Float64,
         }, orient="row")
-        from casmi.compile_cache import pool_size
-        from casmi.eval.pool_keys import prepare as prepare_keys
-
         paths = []
         keys_by_tape = {}
-        workers = pool_size(4, 4)
         for field in ("logp", "log_joint"):
             ordered = table.sort(["qid", field, "formula_rank", "smiles"],
                                  descending=[False, True, False, False]).with_columns(
                 drawing_rank=pl.int_range(1, pl.len() + 1).over("qid"))
             path = Path(temporary) / f"{field}.parquet"
             ordered.write_parquet(path)
-            # Both orders contain the same drawings. Only the first may compute keys.
-            keys_by_tape[path.name] = prepare_keys(path, workers, require_cached=bool(paths))
+            if audit_full_keys:
+                from casmi.compile_cache import pool_size
+                from casmi.eval.pool_keys import prepare as prepare_keys
+
+                # Both orders contain the same drawings. Only the first may compute keys.
+                keys_by_tape[path.name] = prepare_keys(path, pool_size(4, 4), require_cached=bool(paths))
             paths.append(path)
         paths = [path.replace(OUT / path.name) for path in paths]
     stats = {"attempts": attempts, "completed": completed, "completed_tokens": complete_positions,
              "active_positions_upper": complete_positions + incomplete_positions,
-             "max_positions": attempts * (max_len - 1), "drawings": len(table), "scope": scope.report(),
-             "metric_keys": keys_by_tape}
+             "max_positions": attempts * (max_len - 1), "drawings": len(table), "scope": scope.report()}
+    if audit_full_keys:
+        stats["metric_keys"] = keys_by_tape
     seal("proposals.json", {"decode": spec, "vocab": vocab_path}, paths, stats)
     print(stats, flush=True)
 
 
-def read() -> None:
-    import rdkit
+def first_hit_ranks(visible: pl.DataFrame, keys: np.ndarray, qids: pl.Series) -> np.ndarray:
+    rank = {}
+    for (qid, place, truth_key), key in zip(visible.select("qid", "drawing_rank", "key").iter_rows(), keys, strict=True):
+        if key and key.decode("ascii") == truth_key:
+            rank.setdefault(qid, place)
+    return np.array([rank.get(q, 0) for q in qids])
 
-    from casmi.chem import MetricKeys
-    from casmi.structure.skeleton import skeleton_digest
+
+def read(*, audit_full_keys: bool = False) -> None:
+    from casmi.chem import keys_sharing
+    from casmi.compile_cache import pool_size
 
     spec = OUT / "proposals.json"
     meta = load_json(spec)
@@ -243,7 +249,7 @@ def read() -> None:
     require(panel, plan_meta["inputs"]["panel"])
     labels = require(PANEL / "truths.parquet", load_json(panel)["outputs"]["truths.parquet"])
     reference = WRITER / "c3_portfolio_v4_24k/portfolio/clean_z_w0p00_reach.parquet"
-    truth = pl.read_parquet(labels, columns=["qid", "panel", "pool", "formula", "smiles", "mkey"]).filter(
+    truth = pl.read_parquet(labels, columns=["qid", "panel", "pool", "smiles", "mkey"]).filter(
         panel="clean_z", pool="z_np").drop("panel", "pool").join(
         roster, on="qid", validate="1:1").rename({"smiles": "truth_smiles", "mkey": "key"})
     if truth.height != 204:
@@ -253,29 +259,24 @@ def read() -> None:
     live = pl.read_parquet(require(OUT / "plan.parquet", plan_meta["outputs"]["plan.parquet"]))["qid"].unique().implode()
     base = (comparator["rank_cond"].is_not_null() & comparator["qid"].is_in(live)).to_numpy()
     assert base.sum() == 25
-    skeleton, store = cache(skeleton_digest), MetricKeys()
     boot = np.random.default_rng(20261126).integers(204, size=(5000, 204))
     results = {}
+    workers = pool_size(4, 4)
     for field in ("logp", "log_joint"):
         name = f"{field}.parquet"
-        proof = meta["config"].get("metric_keys", {}).get(name)
-        if proof is not None and (proof["input"] != meta["outputs"][name]
-                                  or proof["store_generation"] != store.generation()
-                                  or proof["rdkit"] != rdkit.__version__):
-            raise ValueError(f"candidate metric-key receipt mismatch: {name}")
-        visible = pl.read_parquet(require(OUT / name, meta["outputs"][name])).join(
-            truth, on=["qid", "formula"], maintain_order="left").select(
-            "qid", "drawing_rank", "smiles", "truth_smiles", "key")
-        matching = visible.filter(pl.Series([
-            skeleton(drawing) == skeleton(t_smiles)
-            for drawing, t_smiles in visible.select("smiles", "truth_smiles").iter_rows()
-        ], dtype=pl.Boolean))
-        keys = store.keys(matching["smiles"].to_list(), require_cached=True)
-        rank = {}
-        for (qid, place, truth_key), key in zip(matching.select("qid", "drawing_rank", "key").iter_rows(), keys, strict=True):
-            if key.decode("ascii") == truth_key:
-                rank.setdefault(qid, place)
-        ranks = np.array([rank.get(q, 0) for q in comparator["qid"]])
+        path = require(OUT / name, meta["outputs"][name])
+        if audit_full_keys:
+            from casmi.eval.pool_keys import verify as verify_keys
+
+            proof = meta["config"].get("metric_keys", {}).get(name)
+            if proof is None:
+                raise ValueError(f"no full metric-key audit receipt for {name}")
+            verify_keys(path, proof, workers)
+        visible = pl.read_parquet(path).join(truth, on="qid", maintain_order="left").select(
+            "qid", "drawing_rank", "smiles", "key")
+        keys = keys_sharing(visible["smiles"], truth["truth_smiles"], workers,
+                            groups=visible["qid"], target_groups=truth["qid"])
+        ranks = first_hit_ranks(visible, keys, comparator["qid"])
         raw, issued = ranks > 0, (ranks > 0) & (ranks <= 25)
         rr = np.divide(1, ranks, out=np.zeros_like(ranks, dtype=float), where=issued)
         delta = raw.astype(np.int8) - base
@@ -290,7 +291,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     stages = {"plan": plan, "decode": decode, "proposals": proposals, "read": read}
     parser.add_argument("stage", choices=stages)
-    stages[parser.parse_args().stage]()
+    parser.add_argument("--audit-full-keys", action="store_true", help="prepare or verify complete key receipts offline")
+    args = parser.parse_args()
+    if args.stage == "proposals":
+        proposals(audit_full_keys=args.audit_full_keys)
+    elif args.stage == "read":
+        read(audit_full_keys=args.audit_full_keys)
+    elif args.audit_full_keys:
+        parser.error("--audit-full-keys applies to proposals and read")
+    else:
+        stages[args.stage]()
 
 
 if __name__ == "__main__":
