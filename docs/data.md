@@ -5195,3 +5195,16 @@ clean offers to the frozen 410-query W1 C3 and 204-query z_np truth
 rosters. It stores aggregate exact-key counts and family-bootstrap
 intervals at K16/K48. The separate reader uses the existing evaluator
 and `casmi.specworld.union_metrics.paired_report`.
+
+### Fixed-panel F0 fragment states
+
+The optional `casmi.one.fread_states.build_panel` builder writes
+`f0_fragment_states/<digest>/` beside the shared MolStore. Each
+complete directory contains sorted MolStore drawing IDs, capped
+fragment offsets and compact state values, with source, runtime,
+checkpoint and file digests in its manifest. States use the
+encoder's native precision. The signed NP500 21,151-pair tape
+needs 2.115 GB for 8,238 drawings. The `read_panel` consumer
+reopens the matching state table for the native F0 likelihood.
+The staged reader requires the table to fit on the device.
+Use `resident=False` for bounded per-batch mmap gathers.
