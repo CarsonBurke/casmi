@@ -94,3 +94,9 @@ independent review of its gap diagnosis.
 W1 C1/C2 M+1 true-spacing support has .02309 of top-five opportunity above mean nearby offsets. H1 is much weaker, and this read provides no candidate-level attribution. Compare exact candidate fragment formulas at the same observed anchor mass before using the channel. [Spacing audit](../experiments/2026-11-28_ideate-system_fragment-isotope-eligibility.md)
 
 Failure locus: pending
+
+### 2026-11-28: Fix the monoisotopic anchor and compare candidate isotope geometry
+
+Among 1,449 W1 and 134 H1 exact packed finalist pairs, one per panel has disjoint natural M+1/mono ratios for a fragment both candidates can explain. Only one supports a visible satellite and none recovers a rank-two truth. [Fixed-anchor audit](../experiments/2026-11-28_ideate-system_isotope-assignment-contrast.md)
+
+Failure locus: inputs
