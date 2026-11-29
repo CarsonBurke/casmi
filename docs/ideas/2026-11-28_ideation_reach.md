@@ -228,3 +228,40 @@ leave broader local signal unresolved. Reduce the probability of +.02 with the
 specific fragment-conditioned route from 10% to 5% pending a higher-coverage
 positive localization result. Failure locus is input support for the hard
 edge condition. [Cycle 4 assay](../experiments/2026-11-28_ideate-reach_nested-fragment-localization.md)
+
+## Continuous ideation · Fifth cycle
+
+Four ways to infer structure from unlabelled measurements around the unknown:
+
+1. **Infer a shared scaffold among unresolved query molecules.** Existing network
+   propagation needs a confidently identified seed. If independent unresolved
+   spectra share enough atom-specific fragments, fit the common structure directly.
+   First test coverage of both-missing edges and their structural validity.
+2. **Let measurements invalidate a reported precursor.** A better neutral formula
+   may be recoverable within a joint isotope/adduct model, even when the top pool
+   started from the wrong monoisotopic precursor. Bound current misses attributable
+   to mass windows and compare rescues against matched precursor perturbations.
+3. **Find a shared fragment family across otherwise dissimilar natural products.**
+   A library of small, recurring local fragmentation environments could be useful
+   even when exact core lookup fails. Test transfer at fixed formula and fragment
+   composition, with same-library and family-disjoint controls.
+4. **Infer formula and topology regime together from recurring fragment deficits.**
+   If a spectrum's unmatched region moves under alternative formula assignments,
+   generation could allocate by posterior uncertainty rather than a fixed formula
+   menu. A viable read must preserve physical scan identity and a matched negative.
+
+Select unresolved-series edges. Its optimistic upside is +.02 at 10% given the
+old e180 failure, and a small coverage test separates a lack of measured families
+from an inadequate decoder.
+
+**Cycle 5 result.** The copy-closed unknown-query graph links 35 residual z_np
+endpoints, including 30 with a shared exact half-core and 25 whose top spectral
+peer is structurally closer than the best admitted NP. The paired top-neighbour
+comparison finds a shared half-core on 26/32 source queries versus 12/32 for a
+same-cell mass-only control. The enabled cohort is much larger than predicted,
+and 11 components reduce the risk that a single family drives all the gain.
+All qualified z_np endpoints come from GNPS or Spectraverse acquisitions.
+At net .30 RR on all 30 measured supports, the board sensitivity is
++.0088–.0119. Raise the subjective +.01 probability for shared unknown-scaffold
+generation from 10% to 15%. Exact assembly and source transport remain
+unmeasured. [Cycle 5 network read](../experiments/2026-11-28_ideate-reach_unknown-series-sharing.md)

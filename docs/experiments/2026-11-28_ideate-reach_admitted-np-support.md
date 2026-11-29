@@ -72,3 +72,23 @@ K48, above the 15-key prediction. All ranks use one exact metric key per query. 
 Focused idea-validator checks require one test file and repository validation. Forecast under 20 CPU-s per
 command, floor 3 CPU-s each for test and Git history startup, <.7 GiB peak anon. No experiment code or
 serving paths change.
+
+### Shared-cache parity prediction
+
+The later nested-fragment test exposed that explicitly choosing the worktree source also
+chose a worktree-local default cache for the first census. The first measurements use the
+same chemistry functions, but a small duplicate cache was filled instead of reusing the main
+cache. Replay the unchanged assay with `CASMI_CACHE_ROOT` bound to the main cache.
+Predict identical per-query and operation tapes. A difference in any metric or witness
+requires localizing the cache/code discrepancy before using either result. Keep both receipts.
+The known floor is ~25 CPU-s for the exact packed fingerprint scan and projected comparisons.
+Forecast 20–65 CPU-s and under 1.3 GiB peak anon with two CPU slots, a 2.5 GiB cap and 100s.
+Zero GPU and no fits.
+
+Shared-cache job 29853 hit its 100s attempt limit after 400 rows with .97 GB anon
+and frequent file-cache reclaim. It did not produce a result. Batch the skeleton-filtered
+reverse metric-key lookups, and batch each of the two forward verification stages.
+Use the same graph bounds and identical stored representatives. This removes repeated
+value-store lookup and lock overhead without changing the lookup keys or forward path.
+Expect identical outputs, 20–70 CPU-s and .9–1.4 GiB anon. Allow 175 wall seconds and
+a 4 GiB cap to avoid eager reclaim of mapped pages. The floor is ~25 CPU-s.
