@@ -342,3 +342,29 @@ mapped scaffold and none of the fixed W1/H1/NP500 pairs
 qualifies for the directional test. The weighted oracle is
 zero and the tested rule has **<1%** chance of +.02.
 [Acyl-site assay](../experiments/2026-11-28_ideate-chem_quinic-ester-position.md)
+
+## Ninth pass · Compose the observed evidence without double counting
+
+A perfect choice among all eight tested chemical and calibration
+assays can promote only **3/349 W1** and **2/78 H1** native
+same-formula losses. NP500 has **0/118**. The W1 gross oracle
+is **+.00130 [.00055,.00237]**, or **+.00093–.00103** after
+zero-transfer absence stress. Allowing a vote only when two
+different process groups agree removes every native positive.
+No rule rescues any of the 24 W1 or seven H1 native loss
+pairs where exact Forward-v4 and synonym margins both favor
+the rival or tie. NP500's exact comparator overlap has no
+adverse pair.
+
+The native NP500 signed control gives paired direction
+−.0481 [−.0943,−.0096] on 104 graph-readable losses. W1
+physical matched direction is +.00163 [−.00654,+.00984].
+The multiple-assay union shows no transferable ordering
+gain, even under hindsight selection of the best rule.
+After composing evidence, keep the current four research
+directions and attach **<1%** to a +.02 gain from the measured
+static portfolio. Coverage-based probability calls in passes
+seven through nine were slightly conservative. Earlier
+optimism about the *direction* of spectra-conditioned
+preference remains unsupported.
+[Portfolio assay](../experiments/2026-11-28_ideate-chem_diagnostic-union.md)
