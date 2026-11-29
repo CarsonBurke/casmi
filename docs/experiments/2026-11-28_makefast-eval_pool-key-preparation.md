@@ -219,3 +219,20 @@ its four-worker pass until that handoff.
 
 [Live profile receipt](../../data/tmp/makefast_eval_20261128/archive-key-miss-profile.json) ·
 [Per-drawing timings](../../data/tmp/makefast_eval_20261128/archive-key-miss-profile.parquet).
+
+### 2026-11-28 — Resumable archive job moved behind GPU work
+
+At the lead's direction, cancel 29538 to release its four CPUs and
+running job slot. Its W1 stderr recorded 30 completed work groups
+containing 29,688 tasks of up to 64 drawings, about 1.90M keys in
+completed groups. A cache-only probe after cancellation read the
+first 131,072 W1 drawings with zero misses under the original
+generation. Full-tape receipts for W1, NP500 and H1 are still pending.
+
+Replacement 29674 supersedes the unstarted job 29651. It requests
+16 CPUs at priority 2 and leaves `maxParallelRuns` on `auto`.
+It waits for the currently protected CleanRL GPU job 29673 to
+finish, then the shared controller determines admission. The
+resume driver checks the signed tapes and store generation before
+skipping the cached keys. It verifies each completed tape with
+chemistry disabled.
