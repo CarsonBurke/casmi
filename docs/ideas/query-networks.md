@@ -36,3 +36,9 @@ Query-to-query links fail on the data (e180's queries are not families); library
 duplicate what the analog search already returns. Joint inference over the graph was not tried.
 
 Failure locus: data
+
+### 2026-11-28: Board arithmetic for the archived transform-edge support
+
+The .60 transform edge policy links 19 of the 400 visible training-copy queries. At +.30 conditional RR per linked query, the implied aggregate improvement is +.01425. The hidden link population is unknown. Directional formula agreement among eval edges is 279/289 and does not establish shared scaffold. [System oracle reduction](../experiments/2026-11-28_ideate-system_tape-headroom.md)
+
+Failure locus: data

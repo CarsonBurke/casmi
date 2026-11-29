@@ -5211,3 +5211,9 @@ needs 2.115 GB for 8,238 drawings. The `read_panel` consumer
 reopens the matching state table for the native F0 likelihood.
 The staged reader requires the table to fit on the device.
 Use `resident=False` for bounded per-batch mmap gathers.
+
+`data/tmp/ideate_system_20261128/` contains the tiny tape-headroom reduction script and JSON receipt.
+It projects signed W1 and H1 query outcomes and rival keys, the W1 clean Writer trace and paired scores,
+and the existing formula, transfer and network receipts. It has no new per-structure data. The output
+records input SHA-256 digests, family bootstrap intervals and process usage.
+[System ideation read](experiments/2026-11-28_ideate-system_tape-headroom.md)
