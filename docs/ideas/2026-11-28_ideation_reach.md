@@ -996,3 +996,30 @@ validity constraint, with no reason to treat this renormalization
 as a de novo reach lever. Match strict grammar between spectral
 arms in the plateau experiment.
 [Masked prior support](../experiments/2026-11-28_ideate-reach_masked-prior-support.md)
+
+## Bounded decode-law pass · Twenty-fourth cycle
+
+1. **Separate no-formula and no-draw losses on the far-only cohort.**
+2. **Protect early sampled truths where prefixes evict exact keys.**
+   The earlier complete-prefix test tied on the full panel. The newer
+   far-only count supplies the maximum reach any revision can retain.
+3. **Test alternative graph factorization at the same issued budget.**
+   The full formula inventory strongly constrains correctness. A
+   different representation should increase reach inside that inventory.
+4. **Require raw key progress before scoring wider slates.**
+   A treatment that changes only issue ranks should be priced against
+   the three-key archival ceiling before using any run for board potential.
+
+Choose attribution since the existing far exact tape leaves a cheap
+scope ambiguity. No extra decoding, fitting or scoring is needed.
+
+**Cycle 24 result.** On 109 certified-far residuals, the losses
+partition into nine missing formula prompts, 97 with the right
+prompt but no exact draw, and three exact draws lost at K48.
+The correct prompts get 28,288 attempts, median 320. At the central
++.02 scenario of 39 new K48 keys and .73 retention, this cohort
+alone would require 25.9× its existing per-attempt equivalent.
+Perfect ordering of the observed draws would contribute only
++.0029–.0040. The qualified spectrum-conditioned comparison is
+the next decision point.
+[Far loss attribution](../experiments/2026-11-28_ideate-reach_far-loss-attribution.md)
