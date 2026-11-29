@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ideate-chem
 arm: forward-tautomer-aggregation
-status: planned
-result: unknown
+status: completed
+result: "Family-held max over up to eight exact-key tautomers lowers locked W1 MRR@25 .45740→.45510 (−.00229 [−.00994,+.00547]); NP500 SwapGuard passes (perm .09190, rho .20000). Fails W1 gate."
 topics: forward-model, metric-key, eval-protocol, shortcut-leakage
 ---
 
@@ -144,3 +144,123 @@ replacement gain below +.005 even if the stock-only change passes
 (P=.65, conditional on the stock-only guard passing). The external
 stack adds fewer than 50,000 projected coordinates, one pass across
 each of four archived tapes per lane, and no GPU work.
+
+### 2026-11-29 · Sealed preparations and GPU admission
+
+The preparation keeps 467,607 of 469,239 proposed literal-to-state
+links after exact metric-key verification. The stock scorer receives
+893,989 W1 terms, 519,823 K64 right terms and 499,152 K64 wrong
+terms, including 437 sampled stock anchors across the three lanes.
+Every requested graph has a supported Forward record. The 24
+requests separate same-query equal-key drawings into distinct
+scoring lanes. All 1,181 W1 acquisition lists match the archived
+physical IDs. The K64 wrong replay uses the same 2,796 donor
+acquisitions, with identical conditions, packed peaks and native14
+features, as the separately packed wrong archive.
+
+Preparation job 30092 took 15,514 scoped CPU-s and peaked at
+3.97 GiB anon. Key verification dominates. The graph pass over
+the cache misses took 187 elapsed seconds. The added 1,912,964
+physical terms exceed the initial estimate. The exact term count,
+the archived replay rate and per-lane capture allowance set a
+1,430 s lease, with 5 GiB gpuscope host memory, 6 GiB VRAM and
+two CPUs. Replay 30197 runs at priority 3. Reducer 30198 depends
+on the sealed score session. Both use the stock checkpoint.
+[Preparation receipt](../../data/tmp/forward_tautomer_20261128/prepared.json) ·
+[Preparation code](../../data/tmp/forward_tautomer_20261128/prepare.py) ·
+[Admission receipt](../../data/tmp/forward_tautomer_20261128/admission.json)
+
+### 2026-11-29 · Numerical control correction before ranking
+
+The first sealed W1 replay part has 87 original-form anchors.
+Eighteen differ from the archived score by more than .006,
+already enough to fail the full 237-anchor p95 gate.
+Its maximum difference is .02445 and its p95 is .01334.
+No candidate ranks or alternate-versus-truth outcomes have been
+read. Before ranking, replay the exact original for each origin
+receiving a newly computed form in all three lanes. Keep the
+archived stock score for the original and transfer the
+native alternate-minus-native original difference onto that
+scale. Continue to use the exact archived score for an alternate
+whose literal already has one for this query. This keeps the stock
+reference at .457396 and removes between-reader numerical
+offsets from each treated candidate. Report copied-original parity
+for both passes and the native corrected comparison. An
+unmatched origin or a change of signed physical scope invalidates
+its comparison. The model, metric, folds and promotion thresholds
+remain fixed.
+
+At most the 666,874 stock candidate-acquisition terms need to be
+read. Include only origins that have a newly scored form. All
+archived acquisition and model checks remain active through
+the original request protocol. The baseline replay's lower-bound
+work is one lookup per such origin, one per absent exact record
+and one likelihood per required physical pair. Pin the actual
+lease to the sealed count, using the measured native replay
+capacity. This is a numerical control for the authorized stock
+intervention and uses the same compute path. It adds no new arms
+or training.
+
+The original-form control seals 513,305 physical terms. They use
+existing graph-cache rows and took 1.50 scoped CPU-s to prepare.
+Jobs 30222 and 30223 replace the old reducer with the matched
+native control. The W1 family-held read also stresses each
+multistate score by ±.025 in the favorable and unfavorable truth
+directions. Keep the fold choices fixed in this sensitivity. The
+original maximum-anchor tolerance supplies the scale, with no claim
+that all numerical errors are bounded by it.
+
+## 2026-11-29 · Held results
+
+| W1 score on 1,181 bags | MRR@25 | Paired Δ [95% family interval] |
+| --- | ---: | ---: |
+| Stock Forward-v4.0 | .45740 | |
+| Family-held max | .45510 | −.00229 [−.00994,+.00547] |
+| Log-mean-exp | .42945 | −.02794 [−.03981,−.01608] |
+| Arithmetic mean | .41789 | −.03951 [−.05310,−.02624] |
+| Raw logsumexp | .32167 | −.13573 [−.15456,−.11772] |
+
+Five of five training folds select max. It gains 16 first places
+and loses 19. The 1,020-family interval crosses zero and the point
+estimate is below the +.005 threshold. There are 106,586 multistate
+candidates across 1,166 of the 1,181 bags. Max raises 63,849
+candidate scores, including 55,302 by more than the largest
+observed W1 disagreement between native passes. The failure
+persists across all four aggregators. The predeclared ensemble
+test stops at the W1 gate.
+
+| Official NP500 K64 | Right MRR@25 | Wrong MRR@25 | Common-row median rho |
+| --- | ---: | ---: | ---: |
+| Stock Forward-v4.0 | .59727 | .09589 | .20140 |
+| W1-selected max | .59871 | .09190 | .20000 |
+
+Right and wrong MRR each agree with their frozen-tail variants
+to the digits shown. Both SwapGuard limits pass on the 500 wrong
+owners and 9,629 common drawing scores. The +.006 W1 prediction
+and the preference for normalized or mean pooling missed.
+The SwapGuard result was less likely than failure in the prior
+(.45). The joint W1 gate was assigned .30 and failed.
+
+All 437 copied anchors replayed. The W1 alternate-versus-original
+native runs differ at p95 .01206 and maximum .03218 after
+replacing the archived-to-native comparison. Native p95 across
+the two NP500 lanes is .04480 right and .03646 wrong.
+The ±.025 W1 stress yields −.08534 to +.10555 under two
+deliberately truth-directed perturbations. It moves even
+multistate candidates whose max came from the original. This
+demonstrates sensitivity to tightly spaced scores and is broader
+than a perturbation of the measured alternate likelihoods.
+
+Both GPU jobs completed with no unsupported graph or missing
+original; peak reserved device memory was 3.49 GiB for
+alternates and 1.82 GiB for originals, with sampled peaks of
+3.14 and 2.46 GiB host anon. CPU reduction took 4.61 scoped
+CPU-s and 1.19 GiB anon. No fit or H2 read.
+[Paired results](../../data/tmp/forward_tautomer_20261128/report.json) ·
+[Reducer](../../data/tmp/forward_tautomer_20261128/read.py) ·
+[Matched original scorer witness](../../data/tmp/forward_tautomer_20261128/replay-original/prepared.json)
+
+Failure locus: objective. Pooling exact-key neutral tautomers
+with fixed arithmetic, maximum, or equal-prior likelihood rules
+did not meet the held ranking gate. The tested score has no
+protonation-site input or learned physical state distribution.
