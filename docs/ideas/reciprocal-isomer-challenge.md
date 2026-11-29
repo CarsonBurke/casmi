@@ -44,3 +44,9 @@ Failure locus: inputs. The measured-owner inventory and mutual access to literal
 V4 has 4,375,939 compatible distinct-key pairs after family/copy component closure, with a feasible 41,073 component-disjoint same-fold set. The pinned Forward complement provides one complete pair. Both margins are correct, leaving the aggregate crossed versus single-direction gap unresolved. Exact-condition measured wrong winners cover 14 of 1,713 held W1 owners for at most +.00849 weighted MRR under perfect rescue. Broad formula-mate availability would need a different transport argument. [V4 census and held comparison](../experiments/2026-11-29_ideate-system_v4-reciprocal-isomer-census.md)
 
 Failure locus: comparison. Park a reciprocal fine-tune until a scored evaluation supports it.
+
+### 2026-11-29: Both directions under held stock-recipe Forward
+
+On 1,512 e180/timsTOF pairs, single-direction accuracy is 99.40% and both-correct is 98.81%. The gap is .60 pp [.34,.88], well below the 10-point gate. Public pooled gap is 5.23 pp [3.88,6.65], with a harder QTOF cell at 14.23 pp [10.39,18.08]. The measured gaps closely match the independent directional reference within those cells. [Held four-cell read](../experiments/2026-11-29_ideate-system_forward-reciprocal-held.md)
+
+Failure locus: comparison. Easy cross-family pairs already saturate the primary domain. A benchmark of nearest confusable drawings would address a different question.

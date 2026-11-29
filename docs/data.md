@@ -5809,3 +5809,12 @@ identities, a stock margin student comparison and projected T4 costs.
 The adjacent Python reducer reads the existing candidate/score tapes and
 produces no new shelf or fit checkpoint.
 [Allocation record](experiments/2026-11-29_ideate-system_forward-value-of-information.md)
+
+### Held reciprocal Forward score tape
+
+`data/tmp/ideate_system_20261128/forward-reciprocal-held/` retains
+2,000 signed measured isomer pairs, 8,000 score cells, four checkpoint
+and fold receipts, and the formula-block statistics. The compact fold
+shards preserve restart progress. The scripts beside the directory
+reuse the signed V4 member drawing index and frozen physical spectra.
+[Scoring record](experiments/2026-11-29_ideate-system_forward-reciprocal-held.md)
