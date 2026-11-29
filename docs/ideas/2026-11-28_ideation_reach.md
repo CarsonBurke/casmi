@@ -265,3 +265,48 @@ At net .30 RR on all 30 measured supports, the board sensitivity is
 +.0088–.0119. Raise the subjective +.01 probability for shared unknown-scaffold
 generation from 10% to 15%. Exact assembly and source transport remain
 unmeasured. [Cycle 5 network read](../experiments/2026-11-28_ideate-reach_unknown-series-sharing.md)
+
+## Continuous ideation · Sixth cycle
+
+The network result gives more structurally related unresolved spectra than the
+admitted nearest-NP context. Four mechanisms could turn that context into proposals:
+
+1. **Intersect different Writer shelves at the level of exact one-port cores.**
+   Coincidence across two independently decoded full graphs can identify a common
+   subgraph while neither complete candidate is right. Measure this on held
+   spectral and mass-matched edges before building a remnant search.
+2. **Learn a shared latent core to explain two residual spectra simultaneously.**
+   Use mutually consistent product-ion compositions to condition a partial graph
+   without requiring a complete proposal at either endpoint. A decoder should
+   retain a per-query branch when the link is wrong.
+3. **Let shifted peaks vote on the attachment region.** Unshifted peaks can anchor
+   an unknown shared core while consistently shifted counterparts indicate a
+   different tail. Require multiple peak pairs and candidate geometry before
+   copying any structural information.
+4. **Describe interacting precursor fragments by a shared emission process.**
+   Infer which peak groups should recur across several linked spectra, discount
+   ubiquitous loss chemistry, and price cores by likelihood over the full component.
+   Compare against the two strongest independent spectra at equal peak support.
+
+Select the first hypothesis because its inputs exist and exact-core availability
+sets a direct ceiling on reusing these shelves. The clean graph relation raised
+the generic joint-network possibility to 15% for +.01. The narrower shelf-reuse
+version starts at 10% given hard-anchor and cap losses.
+
+**Cycle 6 result.** Among 33 linked V5/MSG residual queries, the unrestricted
+intersection of both archived Writer shelves finds zero true shared half-cores.
+Two uncapped partner-only core witnesses appear and K8 contributes zero. Five
+of 54 full-roster query sources have correct K8 intersections versus three
+for the mass-only route, but those counts include existing exact outcomes.
+The K8 reuse gate fails on residuals. Reduce the probability of +.01 for
+shelf reuse to below 2%, and for newly generated joint cores to 10%. The
+failure locus is upstream input support, even with copy-closed edges that
+show real structural relatedness.
+[Partnered-core assay](../experiments/2026-11-28_ideate-reach_partnered-core-offers.md)
+
+Cycles 4–6 were mixed on predictive calibration. Joint fragment support
+was much sparser than predicted, then independent unresolved structural
+links were much more common than predicted. The compound forecast remained
+too optimistic about converting linked spectra into offered exact cores.
+The next informative read is whether both measured spectra directly carry
+the linked core or whether the similarity comes from smaller subfragments.

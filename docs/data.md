@@ -5293,6 +5293,12 @@ copy guards. `unknown-series.json` and its pilot hold shared scaffold, half-core
 and same-cell mass-control aggregate counts.
 [Unknown-series read](experiments/2026-11-28_ideate-reach_unknown-series-sharing.md)
 
+`partnered_core_offers.py` checks candidate-shelf one-port core intersection and
+partner-only support on the frozen query graph. `partnered-cores.json` retains
+aggregate blind-menu and late truth-join results. The `main-cache-parity/`
+receipt and projected output proofs reproduce the original admitted NP census.
+[Partnered core read](experiments/2026-11-28_ideate-reach_partnered-core-offers.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only

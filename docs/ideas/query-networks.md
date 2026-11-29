@@ -64,3 +64,15 @@ experiment has validated candidate generation or hidden transport from it.
 Failure locus: none
 
 [Unknown-series audit](../experiments/2026-11-28_ideate-reach_unknown-series-sharing.md)
+
+### 2026-11-28: Common core support in both archived Writer shelves
+
+The two blind V5 shelves have no common correct half-core on 33
+V5/MSG residual source queries with selected spectral neighbours.
+Uncapped partner-only cores supply two new endpoints. None surfaces
+in eight offers. The whole-pool exact output prior therefore cannot
+be reused as a broad core source with this intersection policy.
+
+Failure locus: inputs
+
+[Partnered core read](../experiments/2026-11-28_ideate-reach_partnered-core-offers.md)

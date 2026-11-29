@@ -92,3 +92,12 @@ Use the same graph bounds and identical stored representatives. This removes rep
 value-store lookup and lock overhead without changing the lookup keys or forward path.
 Expect identical outputs, 20–70 CPU-s and .9–1.4 GiB anon. Allow 175 wall seconds and
 a 4 GiB cap to avoid eager reclaim of mapped pages. The floor is ~25 CPU-s.
+
+### Shared-cache parity result
+
+CPU 29868 reproduces both `audit.parquet` and `paths.parquet` byte for byte with
+the main shared cache. The batched work used 24.95 scoped CPU-s and .97 GB sampled
+anon, with 3.80 GB including mapped pages. The first result and its evidence
+survive the cache-binding correction. The duplicate 3.7 MB task-local cache
+was removed after verification. All new jobs pass the main cache root explicitly.
+[Parity receipt](../../data/tmp/ideate_reach_20261128/main-cache-parity/audit.json)
