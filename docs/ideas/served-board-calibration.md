@@ -47,3 +47,9 @@ gate. [Protocol-cell panel](../experiments/2026-11-28_kaggle_board-protocol-cell
 Chemistry mixture alone shrinks the .498-to-.510 unweighted W1 effect by 75.2%. The protocol gate's strongest robustness criterion rejects this known-positive historical move because its lower endpoint is zero. Use held-contrast prediction to test model selection before combining the slope and mixture adjustments. [Oracle reduction and archive scope](../experiments/2026-11-28_ideate-system_tape-headroom.md)
 
 Failure locus: comparison
+
+### 2026-11-28: Fixed source weighting as historical arm selector
+
+Among eight archived near-incumbent arms after dropping the W1/c2/.510 anchor chain, direct fixed chemistry transfer gives .08851 mean absolute error and .20 pairwise sign accuracy at an observed contrast threshold of .01. The .25 uniform counterpart gives .02744 and .35. The full family picks the known highest release in both cases. [Retrospective selector test](../experiments/2026-11-28_ideate-system_transfer-regret.md)
+
+Failure locus: comparison
