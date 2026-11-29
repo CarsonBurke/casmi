@@ -5678,3 +5678,10 @@ Each slate keeps its original stage row order and hash. The manifest also record
 literal coverage of the full v7-fix H1 and NP500 Stage-2 comparison shelves
 and per-candidate cost from archived T4 fixtures (about 2.4 MiB).
 [Consumer](experiments/2026-11-28_ideate-system_forward-ensemble-v81-contract.md)
+
+`v8_forward_ens_live.py` and `forward-ensemble-v2-source.json` under
+`data/tmp/ideate_system_20261128/` bind the full, label-free seven-lane native
+v2 W1 Forward replay to sealed checkpoint and corpus geometry. Its row-ordered
+`fwd_ens_ll` and stock tapes land in
+`data/tmp/kaggle_v8_composition_20261128/w1-features-fwdens/lane-N/`.
+[Experimental scope](experiments/2026-11-28_ideate-system_forward-ensemble-full-v2.md)
