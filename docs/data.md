@@ -85,6 +85,11 @@ and save seventeen candidate scaffold rows in `ortho-pairs.parquet`,
 plus standard checks in `ortho.log`.
 [Ortho transfer](experiments/2026-11-28_ideate-chem_ortho-hydrogen-transfer.md)
 
+`methyl_ether.py` saves 131 differently mapped aryl ether
+pairs to `methyl-ether-pairs.parquet` and `methyl-ether.log`.
+It reads existing graph components and signed raw scans.
+[Radical-loss assay](experiments/2026-11-28_ideate-chem_methyl-ether-radicals.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1

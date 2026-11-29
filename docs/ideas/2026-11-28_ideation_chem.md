@@ -383,3 +383,18 @@ This bounds the specific geometry intervention at **<1%**
 for +.02 and distinguishes a missing measurement from a
 failure of its chemical premise.
 [Hydrogen-transfer assay](../experiments/2026-11-28_ideate-chem_ortho-hydrogen-transfer.md)
+
+## Eleventh pass · Separate a methyl-ether marker from site evidence
+
+A 15.023475 Da methyl-radical loss can support an aromatic
+methoxy group. When an A/B ring fragment retains the methoxy,
+its own radical-loss partner better localizes the substituent.
+The fixed assay also tests a second CH3 loss as evidence
+for two methoxy groups. Across W1/H1/NP500, differing
+profiles admit only two, zero and two negative native loss
+owners. No right rule fires. W1 perfect coverage is
+**+.00084**. The only matched W1 physical parent-radical
+vote comes from a wrong bag. This leaves **<1%** chance
+that the tested family contributes +.02, and no confidence
+that its parent peak can resolve a methylation site alone.
+[Methyl-ether assay](../experiments/2026-11-28_ideate-chem_methyl-ether-radicals.md)
