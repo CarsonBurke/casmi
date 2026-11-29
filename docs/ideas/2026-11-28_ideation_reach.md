@@ -55,3 +55,22 @@ Generate legal products of admitted donors using group and site priors. The full
 The matched foreign control still loses 7 formula successes on the 123 z_np bags that miss both V5 K48 and MassSpecGym and have a matched view. The paired difference is +5.69 pp [1.48, 10.57]. With the correct formula already in the five slots, the 131 residual bags yield two exact spectral top-five cores, two disjoint mass-only cores and only one spectral one-cut witness. The paired spectral core advantage is 0 pp [−2.75, +3.15]. Even a perfect judge could turn two extra exact graph hypotheses into only +.0020–.0026 board MRR at the stated absent weight. A mandatory exact measured core fails the coverage requirement. [Matched localization challenge](../experiments/2026-11-28_ideate-reach_fragment-localization-challenge.md)
 
 Open generation remains first. Revise the probability of this **specific fragment-conditioned mechanism** delivering +.02 from 20% to **10%**. Its distinctive promise depends on multiple individually ambiguous product ions localizing the same bond arrangement. The archive shows formula signal at that operating point and does not establish graph-local signal. Register the cheapest comparison as fixed-formula same-family decoys against the same stored exact-key truths. Match fragment support and formula across rivals, then use matched foreign spectra and within-formula product-ion label reassignment. A positive paired localization interval advances the mechanism to the blinded K48 ordering gate. A null at decision-grade precision sends effort back to the independently measured NP-prior generation result.
+
+## Rank 2 provenance challenge · shared public sources
+
+MassSpecGym v1/v1.5 is on the project allowlist. The source records qualify the neutral
+drawings and formulas for catalogue analysis. Acquisition lineage and copy status are
+unresolved for the released spectra, and this task excludes third-party pretrained weights.
+The z_np constructor does not select on MSG membership. It selects previously measured
+corpus molecules, many from GNPS, which also supplies MSG.
+
+The 19 clean-V5 incremental keys are concentrated in GNPS-only queries (18/150). The other
+is Spectraverse-only (1/44). The timsTOF Enveda-180 slice is 0/4, and the separate W1
+native-index-absent census is 0/22, mostly e180. Fourteen of the 19 keys are in MSG's official
+train fold. Shared public-library coverage can account for the observed enrichment, and
+there is no independent rate estimate for hidden PubChem-absent timsTOF targets. If only
+half have GNPS-like coverage and the rest have zero, the board scenario shrinks to
++.006–.008 at .50 mean RR before losses. Zero remains plausible. Keep the source as a
+cheap paired-replay candidate. Hold deployment and board credit until an independent
+source-matched read shows coverage and net issuance gains.
+[Provenance and transport record](../experiments/2026-11-28_ideate-reach_msg-provenance-transfer.md)
