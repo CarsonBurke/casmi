@@ -5847,3 +5847,20 @@ and fold receipts, and the formula-block statistics. The compact fold
 shards preserve restart progress. The scripts beside the directory
 reuse the signed V4 member drawing index and frozen physical spectra.
 [Scoring record](experiments/2026-11-29_ideate-system_forward-reciprocal-held.md)
+
+### c2-next frozen top-formula order
+
+`data/tmp/c2_next_20261129/` stores the signed V4 common slates, teacher reads
+and literal held slot replays. `signed/slate-{0,1,2,3}/` binds 1,369,642
+truth and rival drawings and their cross-fitted V7 posterior. The stock
+Forward ledgers under `signed/forward-*/` use 9,148,096 physical terms,
+then publish one score per common slate drawing. The combined slate and
+Forward outputs occupy about 78 MiB. Writer token and q ledgers declare
+unsupported exact rows before mining. The miner retains V4 owner coverage
+and writes hard-rival margins and signed physical scan pointers. It reuses
+the original fragment, peak and acquisition-condition stores. The fit
+writes only the small residual head and its optimizer state. The held
+target export binds the frozen top-formula hypothesis drawings, and the
+CPU oracle writes literal issuer and rank outputs with no model fit.
+Builders live in `scripts/c2_next/`.
+[Experiment](experiments/2026-11-29_c2-next_final-order.md)

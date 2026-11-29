@@ -103,3 +103,15 @@ Failure locus: objective. The chosen score-noise distribution rewards removal of
 The three new proposed composition channels take 85/153 old covered K5 cases to first. Only 13 of 196 uncovered native misses have a usable exact observed comparison at their required horizon, with three winners. Scenarios with nonincreasing borrowed depth rates give 23–57 additional firsts and +.010–.025 gross W1-weighted RR after absent-C3 stress, before realized conversion or displacement. The existing full-shelf held refit can adjudicate that interval. [Coverage transport](../experiments/2026-11-28_ideate-system_composition-coverage-headroom.md)
 
 Failure locus: comparison. A seven-source complete-case rescue rate does not identify performance where the three-source intervention adds coverage.
+
+### 2026-11-29: Train the top-formula hypothesis order on incumbent hard rivals
+
+A pinned literal issuer oracle measures +.04756 issued W1 MRR over all
+2,736 archived owners and +.16998 on the 23 genuinely PubChem-absent C3
+owners. This comparison grants knowledge of the truth among the existing
+hypothesis slots. The experiment trains a Forward-pathway residual for
+those choices with actual rival margins and native reciprocal or matched
+foreign observations. The fit and independent issued gain remain pending.
+[Record](../experiments/2026-11-29_c2-next_final-order.md)
+
+Failure locus: pending. The oracle measures room within the fixed support.
