@@ -25,3 +25,7 @@ Failure locus: inputs. Even giving the exact broad graph class for each truth ra
 ### 2026-11-28: Joint class and acquisition mixture stress
 
 Failure locus: data. Neither acquisition proxy, combined in any joint distribution with the given class marginals, brings any of the eight frozen prior corrections to +.02 using fixed W1 cell means. The best broad-registry case is +.01811 and lacks H1/capped transfer. Variable acquisition composition alone is insufficient to explain the portability failure. [Mixture bounds](../experiments/2026-11-28_ideate-prior_joint-mixture.md)
+
+### 2026-11-28: Use the broad spectrum class only to choose a prior dose
+
+Failure locus: inputs. The copy-closed natural class gate cannot consistently select which catalogue prior transfers. W1 −.00147, H1 −.00440 and NP500 +.00389, with no precise positive right-minus-shuffled class contrast. Broad graph classes do not identify the sample selection mechanism. [Class-conditioned replay](../experiments/2026-11-28_ideate-prior_class-dose.md)
