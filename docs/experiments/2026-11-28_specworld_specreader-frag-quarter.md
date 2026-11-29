@@ -338,3 +338,64 @@ expected to close the gap on their own.
   wrong-spectrum MRR. Generated rivals are always negatives, so a reader
   that separates generated from catalogue drawings has a shortcut.
 - It must also report the same-precursor donor guard on held owners.
+
+### Where the W1 deficit sits, and the contingency
+
+The lead held the near-first bank until Arm B's near-first refit (29577)
+reports. If near rivals do not close most of the W1-200 gap, this reader
+family needs a different idea. These CPU reads of the quarter W1 scores
+locate the remaining deficit.
+
+**Fragment count is not the cause.** The reader's score sums
+fragment-peak explanations, so drawings with more fragments could win
+on that alone. They do not. The median per-bag Spearman between score
+and log fragment count is -.057 for the reader, against .047 for
+Forward-v4.0. The reader loses to 16.0% of rivals with more fragments
+than the truth and 18.3% of rivals with fewer. Forward-v4.0 loses to
+9.5% and 9.2%.
+
+**The deficit grows with the number of acquisitions.**
+
+| Truth acquisitions (median) | Bags | Forward-v4.0 | Reader | Delta |
+|---|---|---|---|---|
+| 1 | 308 | .277 | .154 | -.123 |
+| 2 | 324 | .444 | .269 | -.175 |
+| 3 | 297 | .553 | .318 | -.236 |
+| 4 | 252 | .582 | .301 | -.281 |
+
+Forward-v4.0 gains .31 from one acquisition to four, and the reader
+gains .15. By atom quartile (medians 19/23/27/44.5) the delta is
+-.237/-.251/-.218/-.075, so large molecules are not the problem. The
+reader sums uncalibrated per-acquisition logits, and its bag-level
+listwise loss never asks those logits to be comparable across
+collision energies. That reading is confounded with whatever else
+differs between bags with many and few acquisitions.
+
+A fixed fusion, the within-bag z-score of Forward-v4.0 plus .25 times
+the reader's, scores .476 against .457. The weight was chosen from three
+values on W1 itself, so this is an optimistic diagnostic and not a
+result. The complementary signal is about .02, far below the +.10 bar.
+
+**Contingency: a normalized fragment-assignment likelihood.**
+- **Score.** Replace the discriminative per-acquisition logit with a
+  per-peak mixture. Each observed peak's intensity is explained by the
+  candidate's enumerated fragment ions. Their weights come from a
+  softmax conditioned on collision energy and the encoder, plus one
+  learned rearrangement or background slot. Each weight is multiplied
+  by the native mass kernel. A candidate's acquisition score is the
+  intensity-weighted log-likelihood of its peaks.
+- **Why it should help.** The weights sum to one per candidate, so
+  extra fragments dilute mass instead of explaining peaks for free.
+  Per-acquisition log-likelihoods then add correctly across collision
+  energies, which targets the acquisition-count deficit directly.
+- **Training.** The same likelihood gives dense peak-level supervision:
+  91M signed peaks in the quarter bank, against one bag label per owner.
+  Pretrain on the truth's peak likelihood, then fine-tune with the
+  listwise loss on summed log-likelihoods.
+- **Prediction.** W1 MRR within .05 of Forward-v4.0, with the
+  acquisition-count trend in the delta gone. It would gain over
+  Forward-v4.0 only where enumerated cuts separate isomers that
+  Forward-v4.0's spectrum prediction blurs.
+- **Kill criterion.** If the gain cannot reach the +.10 bar, the
+  fragment signal belongs in ranker-union as a residual on
+  Forward-v4.0, not in a standalone reader.
