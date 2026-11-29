@@ -12,6 +12,14 @@ ions that keep the distinguishing part of the molecule**. It needs a
 positive same-formula spectrum swap and a verified fragment assignment.
 [First assay](../experiments/2026-11-28_ideate-chem_diagnostic-pairs.md)
 
+Current ranking for a net +.02 on the hidden board is constrained
+open subgraph generation (5%), site-retaining fragment inference
+(4%), identifiable reaction order across CE (2%), and explicit
+charge-local pathways (1%). The short, hand-coded motif rules
+have no promotion case. The table and ranked mechanisms below
+record the original forecasts. Subsequent passes give the
+measured updates.
+
 ## Expert interpretation and what the shelves support
 
 | Cue | Interpretation used by an expert | First fixed-shelf evidence |
@@ -270,3 +278,34 @@ bounds the specialist to **<1%** chance of +.02 and leaves
 the established acquisition-specific chemistry intact.
 [Cholic ring evidence](https://doi.org/10.1038/s41598-022-06692-9) ·
 [Fixed-shelf assay](../experiments/2026-11-28_ideate-chem_steroid-regiochemistry.md)
+
+## Sixth pass · Hold aglycone mass fixed and test the preceding loss
+
+The ordered-loss assay validates rutin’s cumulative
+146.057909 → 308.110732 Da sequence from cached structure.
+It also permits a sugar to leave after an attached acyl group.
+The primary rule compares candidates with the same final loss
+and asks which has a unique intermediate supported by a peak.
+A two-step path can separate some attachment classes even when
+a singleton sugar loss and a nominal aglycone read cannot.
+
+Among native losses W1/H1/NP500 have **9/7/6** differing
+equal-final profiles. Truth:rival votes are **0:0, 1:0, 0:2**.
+NP500 physical direction versus the signed wrong spectrum is
+−.111 [−.375,.000] on nine profiles. The same H1 owner
+provides the positive in the physical and loss roles, with
+a positive physical Forward-v4 margin and higher synonyms for
+truth. W1’s adjusted perfect-conversion ceiling is
+**+.00473–.00525**, before harm. It has zero truth-directed
+observed headroom. Give this bounded rule **<1%** at +.02.
+[Two-step assay](../experiments/2026-11-28_ideate-chem_glyco-acyl-ladders.md)
+
+Through six passes, coverage bounds for narrow chemistry and
+weak directional transfer have held consistently. I was too
+optimistic about the direction of the measured spectral votes,
+and too pessimistic about how often internally coherent mass
+offsets occur. The coverage-to-usefulness distinction explains
+the update. Many correct chemical observations are shared by
+same-formula finalists. The odds for a full model remain
+judgments until a broader intervention shows new, independent
+exact-key discrimination.
