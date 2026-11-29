@@ -5402,6 +5402,11 @@ on both residual cohorts. Its matching Parquet and JSON retain only certified
 distance intervals, operation counts and binding receipts.
 [Complete admitted frontier](experiments/2026-11-28_ideate-reach_admitted-complete-frontier.md)
 
+`clean_w1_near_overlap.py` projects current signed clean Writer exact ranks
+on the 416 historical W1 parent misses and established graph intervals.
+`clean-w1-near-overlap.json` keeps group sizes, source labels and scope.
+[Clean W1 near overlap](experiments/2026-11-28_ideate-reach_clean-w1-near-overlap.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~1.5 MiB) contains the CPU-only

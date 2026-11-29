@@ -678,3 +678,36 @@ P(+.01) falls below 2% for strict admitted z_np repair. W1 remains
 a simulated omission and needs a join to clean V5 before assigning
 any additional reach.
 [Complete admitted frontier](../experiments/2026-11-28_ideate-reach_admitted-complete-frontier.md)
+
+## Continuous ideation · Seventeenth cycle
+
+1. **Remove W1 geometric reach that clean all-query writing already covers.**
+   Close analogues could identify a part of W1 suitable for local repair,
+   or simply identify historical misses that the clean Writer solves.
+2. **Offer several conditional priors at one total writer budget.** Older
+   issued graphs may retain distinct exact support. Verify role and formula
+   coordinates and separate diversity of key supply from rank tie effects.
+3. **Give the sparse-regime decoder an explicit uncertainty posterior.**
+   Calibrate on archived structures that explain different peak subsets,
+   and test whether uncertainty predicts misses after formula control.
+   Use uncertainty to widen the graph hypothesis family rather than to
+   rerank unsupported exact keys.
+4. **Measure transferable mass defects instead of catalogue membership.**
+   Partition inferred product elemental regimes by what remains unidentified
+   under exact precursor and isotope controls. This may expose families
+   that need an open generation route even when many registry entries
+   happen to share a formula.
+
+Choose the signed Writer overlap. It can remove the practical W1 upper
+opportunity at negligible cost, before considering a new local model.
+P(+.01) for a W1-specific local repair remains 8% until the overlap read.
+
+**Cycle 17 result.** Clean all-query writing reaches only 11/31 W1
+near historical misses at K48, versus 262/326 certified-far misses.
+The near-minus-far difference is −44.88 pp [−61.82,−27.57].
+Both forecasts miss decisively. The 20 near residuals are 19 `pub`
+and one `np`, with zero Enveda-180. They give +.0032 at .30 net RR
+using the W1 C3 weight. Treat the surviving local edit difficulty as
+a W1 diagnostic. The result does not support hidden absent NP transfer.
+Lower W1 conditional repair P(+.01) below 5%.
+[Clean W1 near overlap](../experiments/2026-11-28_ideate-reach_clean-w1-near-overlap.md)
