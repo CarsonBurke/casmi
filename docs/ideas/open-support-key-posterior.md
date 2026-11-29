@@ -28,3 +28,9 @@ Failure locus: comparison
 W1 rank 2–5 C1/C2 promotions offer +.05886 of weighted headroom, of which only +.00771 is on owners with any qualified archived replicate comparison to a higher rival. Clean K48 reaches just six unique z_np owners beyond the expanded catalogue and local-edit support. Neither the available repeat evidence nor wider draws from the existing writer suffice for +.02 on the stipulated mixture. [Independent stress tests](../experiments/2026-11-28_ideate-system_ordering-redteam.md)
 
 Failure locus: inputs
+
+### 2026-11-28: Two archived readers nominate a top-five challenger
+
+Agreement among frozen whole-list readers loses .01596 weighted W1 C1/C2 and .03139 H1, while gaining .01000 on NP500 against a weaker M1 parent. Gross W1 rescue .00574 falls below the .01 gate even before damage. [Matched replay](../experiments/2026-11-28_ideate-system_consensus-challenger.md)
+
+Failure locus: inputs
