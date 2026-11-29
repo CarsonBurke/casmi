@@ -524,3 +524,38 @@ availability in the earlier exact witness archive. The archive experiment
 confirmed why those favorable misses leave board odds low. Guarded actions
 exist on paper for far more queries than either the score or proposal
 menu can realize. No result in this batch meets +.01 with P ≥20%.
+
+## Continuous ideation · Thirteenth cycle
+
+1. **Test exclusive ions for known corrective switches.** Quantify whether
+   the actual spectrum prefers the structure after a verified graph
+   correction over the graph before it. Give the same test a real sibling
+   product to distinguish separation from a general preference for editing.
+2. **Anchor candidate likelihoods to invariant product ions.** Common ion
+   support may reveal how much of the structure is genuinely observed and
+   set the expected intensity of the new ion channel under an edit.
+   Estimate the prediction error on disjoint common and exclusive ions.
+3. **Split a graph into observed and hidden bonds with observable consequences.**
+   Many two-switches preserve standard cuts. Deduplicate graph proposals
+   by fragment signatures within formula until the observation recovers
+   a distinction. Distribute the remaining rank mass by a chemistry prior.
+4. **Use repeated scans as a check on predicted repair direction.** Ask
+   whether physically distinct acquisitions favor the same local graph
+   correction when top ions change. Compare acquisition groups against
+   copy-closed foreign replacements matched for peak count and carrier.
+
+Choose exclusive masses first. Earlier head tests addressed unrelated same-
+formula alternatives and the held site predictor learned a small prior.
+Here the wrong parent is a mechanically verified immediate neighbour.
+The same-parent sibling control is smaller but harder. Start at 10% for
++.01 if the observations can drive a new proposer.
+
+**Cycle 13 result.** Four of ten comparable exact switches have any
+right-exclusive peak against the parent. Right-minus-foreign accuracy is
++.025 [−.175,+.275] and +.050 [−.150,+.300] after density correction.
+Four sibling queries are insufficient for the harder generalization.
+Even before graph binding, only 14 of 28 have matched protonated views.
+Kill this simple exclusive-ion matcher as a standalone switch selector.
+Its observed .30 net RR ceiling is +.0029–.0040. Set P(+.01) below 5%
+for the matcher. A more complete observation model remains open.
+[Switch-exclusive ions](../experiments/2026-11-28_ideate-reach_switch-exclusive-ions.md)

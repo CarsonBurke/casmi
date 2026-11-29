@@ -43,3 +43,15 @@ frozen emitted product menus and the older formula and custody scope.
 Failure locus: inputs and objective
 
 [Residual edit portfolio](../experiments/2026-11-28_ideate-reach_edit-portfolio-residual.md)
+
+### 2026-11-28: Compare measured exclusive ions before and after exact switches
+
+Among 28 verified one-switch residuals, 14 have paired protonated scans
+and 10 qualify after reading cached graph fragments. Right-spectrum
+accuracy exceeds foreign by +.025 [−.175,+.275] against the parent.
+Only four same-parent siblings are comparable. This selection assay
+leaves the different-carrier and arbitrary sibling mechanisms unmeasured.
+
+Failure locus: inputs
+
+[Switch-exclusive ions](../experiments/2026-11-28_ideate-reach_switch-exclusive-ions.md)
