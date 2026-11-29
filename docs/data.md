@@ -5624,3 +5624,10 @@ parameters, analytic verification and deterministic shelf deltas (<20 KiB).
 the existing seven-source finalist projections. They record 349 per-owner
 supports and depth-transport scenarios restricted to E2E, TreeCross and
 CasReadout (about 300 KiB). [Consumer](experiments/2026-11-28_ideate-system_composition-coverage-headroom.md)
+
+`forward_checkpoint_ensemble.py`, `forward-checkpoint-ensemble.json` and
+`forward-ensemble-t4-cost.json` under `data/tmp/ideate_system_20261128/` bind the
+stock and four stock-recipe 75% Forward likelihoods on the locked W1 same-formula
+scope. They give fixed and family-held subset MRR plus arithmetic from archived
+physical T4 timings (<20 KiB).
+[Consumer](experiments/2026-11-28_ideate-system_forward-checkpoint-ensemble.md)
