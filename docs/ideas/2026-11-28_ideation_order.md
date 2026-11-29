@@ -887,3 +887,36 @@ conditional prior subtraction did. I revise the static policy
 from 12% to 4% for +.01. A directly evidenced core is still a
 useful intervention target.
 [Cycle 16](../experiments/2026-11-28_ideate-order_scaffold-preserving-issuance.md)
+
+## Continuous ideation · cycle 17
+
+1. **Use publication's other conditional witnesses to audit its
+   switch.** Two archived scorers can challenge the q-driven
+   preference without a new predictor or extra drawing. Prior
+   10% for +.01 at the actual publication seam.
+2. **Reallocate trust based on absolute false-rejection evidence.**
+   A score that assigns tiny probability to both finalists is
+   unreliable even with a large relative advantage. A principled
+   alternative is a calibrated null spectrum with the same
+   acquisition and precursor. Prior 10% for +.02 if the correct
+   scan has substantially better absolute coverage.
+3. **Run an independent candidate-specific counterfactual before
+   deciding movement.** The ranking context may repeatedly give
+   the same candidate high support no matter which input spectrum
+   is given. Selectively authorize switches where that tendency
+   can be subtracted as an acquisition-local prior. Prior 10%
+   for +.02 on a matched published candidate set.
+4. **Keep alternative branch explanations when the available
+   physical evidence refuses a binary decision.** Replace a
+   brittle point estimate with uncertainty over a small set of
+   tree paths that reach the same fragments. Weight downstream
+   slots by the supported explanations they add. Prior 7%
+   for +.02 after accounting for the cost of demoting a correct
+   incumbent.
+
+**Read.** A′ and F0 agree on only one H1 native restoration
+and it changes no truth rank. F0 alone gains +.02642 on H1
+and costs −.00611 on NP500, with intervals crossing zero.
+A′ behaves like the earlier raw q comparison. I lower the
+dual-head publication rule from 10% to ≤2% for +.01.
+[Cycle 17](../experiments/2026-11-28_ideate-order_writer-finalist-independent-read.md)
