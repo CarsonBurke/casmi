@@ -5310,3 +5310,8 @@ exchange counts, RR and fixed-drawing wrong-view rank correlation.
 paired tape into exact accepted-key counts and five protected-slot oracle
 bounds. The receipt binds the released paired output digest.
 [Protected issuance frontier](experiments/2026-11-28_ideate-system_protected-issuance-frontier.md)
+
+`one_sided.py` and `one_sided.json` join the signed ceiling-audit
+higher rival and copy-closed reference coverage tapes by exact key.
+The result is family-resampled top-five regret stratified by which
+higher rivals have measured evidence. [One-sided reference test](experiments/2026-11-28_ideate-system_one-sided-reference.md)
