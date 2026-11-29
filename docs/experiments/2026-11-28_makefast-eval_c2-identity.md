@@ -3,7 +3,7 @@ date: 2026-11-28
 line: makefast-eval
 arm: c2-identity
 status: completed
-result: "On 739 fixed W1 C3 owners the bridge cut assay wall 955 to 472 s and slot identity 423.74 to 31.99 s. Both issued tapes byte-equal. Slot F0 deltas max 3.81e-6 nat, so strict full-frame parity failed."
+result: "On 739 fixed W1 C3 owners the bridge cut assay wall 955 to 472 s; issued tapes were byte-equal. F0 had zero strict within-query inversions, one tie merger at depth 435, and 487 deltas above the proposed 1.43e-6 nat bound, with a 3.81e-6 nat maximum."
 topics: speed, metric-key, kaggle-serving
 ---
 
@@ -139,3 +139,85 @@ proposed frozen launcher on three cold and repeated drawings.
 [W1 verification](../../data/tmp/makefast_eval_20261128/w1-bridge-verification.json) ·
 [F0 deltas](../../data/tmp/makefast_eval_20261128/w1-bridge-f0-delta.json) ·
 [Receipt probe](../../data/tmp/makefast_eval_20261128/bridge-receipt-proposal/probe-receipt.json).
+
+### 2026-11-28 — F0 tolerance and all-depth order
+
+Across all 390,142 finite scores in each arm, the absolute F0 delta had
+median, P90 and P95 zero, P99 4.7684e-7 nat, P99.9 1.9073e-6 nat
+and maximum 3.8147e-6 nat. Of these, 487 exceeded the proposed
+1.4305e-6 nat threshold, the NP500 wire/plain maximum per scan. Every
+one had at least two scans. All 106,692 single-scan rows were within
+that bound. The NP500 comparison also measured 3.8147e-6 nat after
+aggregation, equal to the observed W1 maximum at bag scale.
+
+No two candidates reversed strict F0 order within any of the 739
+queries. One new tie at query 1764 changed stable order at depths
+435–436 and changed one minimum-rank feature on a listed member.
+No hypothesis's minimum-rank feature changed. Both full scored answer
+tables and both issued tables are byte-equal. Every non-F0 slot field
+agrees. The proposed absolute-error and all-depth stable F0 order
+gate fails.
+
+The signed F0 source and weights, precision, 954,485 read instances and
+batch counts match. The frozen F0 code constructs a plain stream with
+`wire=False`. Comparing the two bridge-enabled runs 29478 and 29529
+gives the same maximum and quantiles, 481 over-bound values, zero
+strict inversions, and a tie merger at depth 437. The control and 29529
+also agree in issued bytes and reach the same maximum. These differences
+occur on repeated use of the same plain BF16 path. Its fragment and
+peak likelihoods use FP32 scatter-add reductions. The persisted F0
+column sums per-scan scores in float32 across each query's acquisitions.
+The earlier step-4737 plain CUDA trace contains the corresponding
+fragment and peak scatter kernels, whose generated Triton calls use
+relaxed atomic addition. That trace used the NP500 input, so it
+supports a mechanism for the W1 differences without locating which
+W1 scan and reduction produced them.
+The archives identify where the largest errors accumulate. They contain
+only the summed score, so a fixed-input replay is needed to locate the
+per-scan nondeterminism.
+
+Trace W1 C3 query 8, an over-bound witness with six scans and 540
+candidates, on the signed frozen reader. Use a cache-only structure
+lookup and verify source, checkpoint and archived tape digests. Read the
+same prepared scan pairs twice per mode with native settings and with
+PyTorch deterministic algorithms. Capture a separate native CUDA-only
+trace and compare per-scan likelihoods and their bag sums. The witness
+needs 3,240 pairs per pass and about 4 GPU-s of useful work across five
+reads. Predict .035 CPU-h versus .003 CPU-h for packing, 105 s overall
+including compilation, 3.6 GiB anonymous memory versus a 1.2 GiB floor,
+and 3.0 GiB device reserve versus a 1.1 GiB floor. Declare 4.8 GiB host,
+4.3 GiB device, two CPUs and 130 s. Job 29593.
+
+F0 took 122.97 s including preparation in the 472 s W1 assay, and the
+read was 120.19 s for 954,485 pairs. The read reported 45.90 s of input
+wait. At the lead's linear extrapolation of this replay, the 739-owner
+budget is 443.4 s. Saving 28.6 s in F0 alone would close that gap if the
+other stages took the same time. The second bridge-enabled replay's
+read took 172.54 s, so timings from the two leases differ substantially.
+
+[Signed all-depth audit](../../data/tmp/makefast_eval_20261128/w1-f0-order-gate.json) ·
+[Audit driver](../../data/tmp/makefast_eval_20261128/w1_f0_order_gate.py) ·
+[Frozen replay trace driver](../../data/tmp/makefast_eval_20261128/trace_w1_f0_repeat.py).
+
+### 2026-11-28 — Reproduced F0 scan and bag variation
+
+Job 29593 scored all 3,240 pairs of W1 C3 query 8. On the same inputs
+and plain frozen BF16 path, 12 scan likelihoods changed across the first
+two passes, at most 4.7684e-7 nat per scan. Their float32 bag sums
+differed by up to 3.8147e-6 nat, the same maximum as the complete W1
+replay. Summing the same scan scores in float64 kept the maximum
+difference at 4.7684e-7 nat. The CUDA trace contains both likelihood
+scatter-add kernels.
+
+With deterministic algorithms enabled, both scan and bag arrays were
+bit-identical across repeats. The native and deterministic algorithms
+differ by up to 9.5367e-7 nat per scan and 7.6294e-6 nat after float32
+aggregation. The repeated deterministic read took 5.85 s versus
+2.46 s native. This trace establishes native variation within identical
+batches and shows how summation rounds it to the observed bag-scale
+maximum. The query-only batch schedule is a separate numerical witness.
+Absolute differences against the archived full-panel scores reached
+.02852 nat, so those scores cannot serve as the query-only baseline.
+
+[Repeatability receipt](../../data/tmp/makefast_eval_20261128/w1-f0-repeat-q8/trace-result.json) ·
+[Frozen CUDA trace](../../data/tmp/makefast_eval_20261128/w1-f0-repeat-q8/torch-profiler.json).

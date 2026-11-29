@@ -3,7 +3,7 @@ date: 2026-11-28
 line: makefast-eval
 arm: f0-resident-attribution
 status: running
-result: On 21,151 NP500 pairs, host-only collation took 12.09 s including 5.64 s read-ahead, 3.82 s match and pack, and 2.39 s record projection. Unpadded trunk FFNs require 17.16 TFLOP. The 7-pair fixture passed ragged parity. Paired CUDA profiling is queued.
+result: On 21,151 NP500 pairs, resident wire took 9.90 s vs 11.64 s plus 5.43 s to stage. A separate 78-pair CUDA batch cut likelihood from 9.99–11.08 ms to 2.98–3.83 ms with 1.43e-6 nat score error. Encoding took 78.34–80.62 ms.
 topics: speed, forward-model, kaggle-serving
 ---
 
@@ -116,3 +116,84 @@ run's 5.55 s of loader wait is a separate measurement.
 
 [Host receipt](../../data/tmp/makefast_eval_20261128/f0-host-attribution.json) ·
 [py-spy samples](../../data/tmp/makefast_eval_20261128/f0-host-pyspy.raw).
+
+### 2026-11-28 — Matched padded resident replay
+
+Job 29553 warmed and read the same 21,151 NP500 pairs through all 115
+wire batches, then read the same batches preloaded on the device. Both
+finite masks agreed. Maximum paired difference was 1.1921e-6 nat. The
+run shared the GPU with other workloads.
+
+| Quantity | Ordinary wire | Resident wire |
+|---|---:|---:|
+| Untraced warm wall | 11.64 s | 9.90 s |
+| Warm pairs/s | 1,818 | 2,137 |
+| Loader wait | 3.26 s | 0.00016 s |
+| Worker record projection | 1.53 s | 0 s |
+| Worker match and pack | 2.23 s | 0 s |
+| Worker read-ahead | 0.78 s | 0 s |
+| Traced H2D | 0.030 s | 0 s |
+| Traced D2D | 0.0094 s | 0.0104 s |
+| Traced GPU kernels | 9.18 s | 9.38 s |
+
+The worker, loader and CUDA timings have overlapping intervals. The
+traced passes launched the same 123,250 GPU kernels. CUTLASS GEMMs
+accounted for 3.99 and 4.29 s respectively. The 1.365 GiB of padded
+resident buffers took 5.43 s to stage, with .054 s measured by per-copy
+CUDA events. Including staging, the repeated-device trial cost 15.33 s.
+This excludes fresh model loading and graph compilation. The job peaked
+at 2.86 GiB anonymous memory and 2.81 GiB of Torch reserve.
+
+The same matched pairs used 18.63M real fragment–scan rows across 56.89M
+slots, 6.72M real formula–scan rows across 56.89M slots, and 4.24M peak
+edges across 9.87M slots. This experiment removes the repeated host
+collation and upload, with padded device math retained. The separate
+ragged CUDA kernel comparison remains 29562.
+
+[Matched receipt](../../data/tmp/makefast_eval_20261128/f0-resident-attribution.json) ·
+[Ordinary CUDA trace](../../data/tmp/makefast_eval_20261128/f0-host.cuda.json) ·
+[Resident CUDA trace](../../data/tmp/makefast_eval_20261128/f0-resident.cuda.json).
+
+### 2026-11-28 — Fixed-batch ragged CUDA
+
+Job 29562 used 78 real pairs in a 192-pair slot batch from the signed
+NP500 tape. With the same structure state buffer, the original
+likelihood took 9.99 and 11.08 ms in the two timed windows. Ragged
+likelihood took 3.83 and 2.98 ms. Its maximum scan error was 1.4305e-6
+nat against both the split dense reader and the unsplit serving
+function. Encoding the same structures took 80.62 and 78.34 ms.
+
+On the same batch, the device matcher took 2.40 and 2.33 ms. All 33,741
+real edges matched bit-for-bit, including residuals and item deltas.
+The matcher and likelihood timed separately. The ragged likelihood
+consumed the host match edges and reused the ready item validity
+table. Whole-panel runtime and the T4 gate remain open.
+
+[Ragged CUDA receipt](../../data/tmp/makefast_eval_20261128/f0-ragged-fixed-batch.json).
+
+### 2026-11-28 — Reuse directed cut messages during encoding
+
+The state encoder took about 79 ms on the fixed 64-atom batch. Each
+fragment's cut slot computes the same neural activation for a given
+oriented bond. Compute it once per directed bond, index it from each
+original cut slot, and keep each fragment's three slots in the same
+reduction order. The old encoding and the treatment use the same trunk,
+fragment masks, capacities, parameters and BF16 context. Compare both
+against the unmodified F0 likelihood on exactly the 78 pairs from the
+CUDA attribution. Report both the state error and the maximum scan
+error against the unsplit serving scorer.
+
+Predict a 10–25% encoding service reduction. The trunk's existing
+attention and feed-forward arithmetic stays in the measured encoding
+time. Expect 3–5 useful GPU-s, .030 CPU-h including compilation versus
+.002 CPU-h for the fixed input and its bond lookup, 3.5 GiB anonymous
+host memory versus a 1.3 GiB minimum, and 4.0 GiB device reserve versus a
+1.3 GiB minimum. Use 4.8 GiB host and GPU declarations, two CPUs and a
+115 s lease. Initially require a maximum pair error of .006 nat, with
+the exact observed maximum in the result.
+
+The fixed CPU fixture replaced 1,885 fragment cut requests with 108
+directed bond messages. All states and likelihoods in that fixture
+were bit-identical. The paired BF16 CUDA job is 29604.
+
+[Directed cut message driver](../../data/tmp/makefast_eval_20261128/profile_f0_shared_cuts.py).
