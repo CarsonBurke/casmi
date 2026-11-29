@@ -213,7 +213,10 @@ class W1Gate:
         joined = self.rows.select("cell_index").join(residual, on="cell_index", how="left", maintain_order="left")
         if joined["residual"].null_count():
             raise RuntimeError("a W1-200 drawing has no scored acquisition")
-        anchored = float(self.runner.model.anchor_scale()) * self.forward + joined["residual"].to_numpy()
+        scale = float(self.runner.model.anchor_scale())
+        self.residual = self.rows.select("bag_id", "row", "cell_index").with_columns(
+            joined["residual"], anchor_scale=pl.lit(scale))
+        anchored = scale * self.forward + joined["residual"].to_numpy()
         rr = grouped_rr(self.starts, self.truth, anchored, self.keys)
         return {"mrr": float(rr.mean()), "forward_mrr": float(self.forward_rr.mean()),
                 "paired": paired(rr - self.forward_rr, self.families, draws=5000), "tiles": timing["tiles"]}
@@ -368,6 +371,8 @@ def fit(drawings, acquisitions, anchor_dir, held_plan, out):
                     evaluation.add(*totals, assess[tier].batch.views, n)
                 val = evaluation.report()
                 w1 = gate.read()
+                # Per-drawing residuals, for stacking on other frozen anchors.
+                gate.residual.write_parquet(out / f"w1-200-residual-epoch{epoch}.parquet")
                 gated = {"gate": float(model.gate.detach()), "anchor_scale": float(model.anchor_scale())}
                 if not math.isfinite(val["val_loss"]) or val["owners"] != len(val_owners):
                     raise RuntimeError("incomplete or nonfinite validation")
