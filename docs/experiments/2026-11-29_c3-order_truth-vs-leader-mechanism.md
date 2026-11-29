@@ -136,3 +136,26 @@ in the promotion gate's read are optimistic for C1 and C2 as well as for C3. The
 all seven lanes from the held base through the trace, keeping the `exact` flag. Then refit and re-read the gate on
 those lists. The trace's per-query output (rank, rr) is not enough for a channel permutation, so the reread needs
 each query's issued literals with their member and hypothesis flags.
+
+## 2026-11-29 · Genuine-absence stratum
+
+ideate-chem's [membership counterfactual](2026-11-29_ideate-chem_c3-membership-counterfactual.md) finds that
+restoring the masked truths' catalogue metadata resolves 86 of the 376 losses. Since the host defines C3 by PubChem
+absence, the board-relevant stratum is the 23 W1 C3 owners whose truth is genuinely absent from PubChem
+(`pc_true` false). Gate (served features, p>.5) and slot-fill arm B (F0 × 1.5, deployed slot fill otherwise), by stratum:
+
+| Stratum | Owners | Issued MRR | Slot 1 a member (with an issued hypothesis) | Gate promoted | Gate ΔRR mean | Arm B ΔRR mean (moved) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Masked, PubChem-present | 1,123 | .641 | 334 (30%) | 87 | +.0287 | +.0041 (92) |
+| Genuinely absent | 23 | .399 | 12 (52%) | 1 | +.0217 | +.0037 (5) |
+
+The channel block is more common on genuine absence, at 52% against 30%. The gate barely fires there: it promotes
+1 of the 12 blocked owners. Its p is mostly .005–.03, including .027 on an owner where promotion was worth +.75.
+So the gate's C3 recognition is largely a recognition of masked PubChem compounds. This matches the
+feature-group read, where writer likelihoods dominated. On the board the gate should be expected to promote rarely
+and to transfer little of its +.0285 W1 C3 gain. Arm B's per-owner gain is similar across strata, but 5 moved owners
+is too few to call it transferred. Both reads are n=23, observational.
+
+For the interleave sketch, this means π must be fit or validated on genuine absence. Masked W1 C3 can only serve
+as a mechanism diagnostic. Extending the genuine-absence panel (for example, W1 queries whose truths are absent
+from PubChem but present in COCONUT/LOTUS, or the z_np panel) is a precondition, not a refinement.
