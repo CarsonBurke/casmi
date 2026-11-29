@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: specworld
 arm: specreader-cross
-status: planned
-result: unknown
+status: stopped
+result: negative. Read 1 is void (bf16 mass rounding). Read 2, with exact masses, reached W1-disjoint f .244 after 2 epochs. A CPU 2x2 traced the gap to the rivals: held slates are truth-near isomers, training pools far. Read 3, on near-first re-mined pools with online hardest-k, is worse: W1 .221, -.237 [-.259, -.214] vs Forward-v4 .457, falling to .210. On one paired 200-bag sample it scores .271 vs read 2 .332 and Forward .584. Held SwapGuard fails (perm .125, rho .41)
 topics: architecture, neural-ranker, shortcut-leakage, training-recipe, speed
 code: src/casmi/specworld/specreader.py, src/casmi/specworld/specreader_batch.py, src/casmi/specworld/specreader_data.py, scripts/specworld/specreader_prep.py, scripts/specworld/specreader_fit.py
 scratch: data/tmp/specreader_cross_20261128
@@ -104,3 +104,224 @@ the profile on the fold-0 pack: K = 16 if an epoch fits in 720 s, else K = 12.
 - *Held scoring.* About 530k (unit, row) forwards, under 5 GPU-min.
 - *Prep (CPU).* Units took 26 s. Shared-roster featurisation
   (8.53M graphs) is about 1.5 CPU-h. Pools need 16 GiB.
+
+## Results: the 3-epoch first read (job 29420; diagnosis jobs 29423, 29426). INVALID, an implementation bug
+
+**Invalidated after the read.** A red-team of the held scoring path found that precursor m/z
+(`Units.gather`) and the hidden- and decoy-ion masses (`_exact_mass`) were float32 matmuls inside bf16 autocast.
+They were rounded to 2 Da between 256 and 512 Da and to 4 Da between 512 and 1024. That corrupted every
+neutral-loss feature (Fourier, log1p), the m/z ratio and the CLS precursor features. Training and held data were
+hit alike, but held precursors are heavier. The share above 512 Da is 6% in V4, 16% in W1, 47% in NP500 and 32%
+in H1. Fixed in 87081561: float64 element-wise sums, plus a regression test under autocast. The read below is
+kept as a record of the broken model, not of the idea. The identical cut read was rerun with the fix (job 29427,
+below). Artefacts are in `run1-bf16-pmz/`.
+
+
+**Throughput.** Measured on the RTX 5090 with this job alone on the card, NVML 97% busy.
+- Pretraining: 65.9 ms per 40k-token step, 63.5 s per V4 epoch, 14 epochs in the 20-min budget. Validation
+  presence BCE went .521 → .228, and P(real) − P(decoy) among hidden ions .196 → .710.
+- Listwise ranking at K = 12: 45.5 ms per step, 427 s per V4 epoch (epoch 0 took 633 s including compile).
+  235,891 training owners, 9,368 steps per epoch.
+
+**Per epoch.** Validation is pool MRR of f on 4,509 owners, with SwapGuard on the same pools. W1 is held,
+read for monitoring only.
+
+| epoch | train loss | val MRR | val perm MRR | val median rho | W1 f | W1 − Forward-v4 (95%) |
+|---|---|---|---|---|---|---|
+| 0 | 2.265 | .534 | .078 | .193 | .190 | −.268 [−.291, −.245] |
+| 1 | 1.607 | .584 | .080 | .193 | .240 | −.218 [−.241, −.194] |
+| 2 | 1.327 | .604 | .080 | .193 | .268 | −.189 [−.213, −.164] |
+
+No epoch met the validation rho cap of .12, so nothing is selected. The held reads below use
+`reader-unconstrained.pt` (epoch 2), for diagnosis only.
+
+**Held same-formula MRR of f**, with 5,000 family bootstraps. Without priors, reader + prior equals reader.
+
+| panel | bags | f | Forward-v4.0 | Physics v5 | f − Forward | f − v5 |
+|---|---|---|---|---|---|---|
+| W1-disjoint | 1,181 | .268 | .457 | .412 | −.189 [−.213, −.165] | −.144 [−.168, −.121] |
+| NP500-table | 470 | .485 | .625 | .611 | −.140 [−.175, −.103] | −.126 [−.164, −.088] |
+| NP500-k128 | 475 | .464 | .617 | .603 | −.153 [−.190, −.115] | −.138 [−.177, −.099] |
+| H1-k128 | 126 | .108 | .264 | .220 | −.156 [−.213, −.103] | −.112 [−.166, −.059] |
+
+The W1 controls reproduce exactly. 128 bags of the full W1 panel (before the disjoint filter) have no spectral unit; their rows tie at f = 0.
+
+**Held SwapGuard** (NP500-table against its perm, v5's `eval_report`/`swap_report`): f fails with perm@25
+.140 (gate .090) and median rho .527 (gate .12). Forward-v4 gives .096 and .201 on the same rows.
+
+**Where it fails (probe `probe/source_mrr.py`).** Validation truth MRR against each negative source alone,
+right vs wrong spectrum. Random is about .04 at 132 negatives, .11 at 37, .43 at 4.7 and .60 at 2.9.
+
+| source | negatives per owner | right | wrong |
+|---|---|---|---|
+| legacy catalogue | 131.9 | .899 | .124 |
+| measured V4 truths | 4.0 | .971 | .543 |
+| V7 catalogue K40 | 36.9 | .707 | .173 |
+| clean Writer V5 | 4.7 | .582 | .457 |
+| graph edits (1–3 moves) | 2.9 | .930 | .663 |
+
+- **No structure shortcut.** f is spectrum-conditioned and is not a "measured compound" detector: it beats
+  measured rivals .971 vs .543 under the wrong spectrum.
+- **Coarse compatibility only.** It reads coarse spectrum–structure compatibility, which separates the
+  catalogue and the edits.
+- **Near chance on near-isomers.** It is close to chance against Writer V5's spectrum-conditioned
+  near-isomers (.582 vs .457 under the wrong spectrum, random .43).
+- **Held slates fall back to structure.** The held K≈128 slates are all near-isomers of that kind, so f's
+  ranking there falls back on a structure term (held rho .53 against .19 on validation pools, which are 77%
+  easy legacy catalogue).
+
+**Reading.**
+- **W1 is far from Forward.** It rose +.050 then +.028 per epoch. A plateau near .30–.33 would still sit
+  about .13 under Forward-v4. This was not run, by the lead's rule: continue only if clearly rising and
+  already above .457.
+- **The prediction (.44 at three epochs) was too high.** Its 80% interval (.38–.50) missed. The
+  SwapGuard-pass probability (55%) was also wrong in direction.
+- **What failed.** Fragment-free attention, at this depth and with 3 epochs of listwise training, learned a
+  compatibility score rather than the fine fragment-intensity evidence that orders near-isomers.
+  Pretraining's masked-ion presence, AUC proxy .71, did not transfer to that.
+- **Untested here** (each costs more than this read): much longer listwise training on Writer-heavy pools;
+  near-isomer-only slates; the priors.
+
+Code at the first read: c7cba3c8 (+ the score/report `--checkpoint`/`--held` options for diagnosis).
+
+## Results: read 2, exact masses (job 29427, cancelled by the lead during epoch 3)
+
+The identical cut read with the mass fix. Pretraining ran 14 epochs (63.5 s each): validation presence BCE
+.519 → .226, P(real) − P(decoy) .197 → .711. Rank epochs took 526 s and 482 s.
+
+| epoch | val MRR | val perm | val rho | W1 f | W1 − Forward-v4 (95%) |
+|---|---|---|---|---|---|
+| 0 | .548 | .079 | .189 | .195 | −.262 [−.286, −.238] |
+| 1 | .592 | .080 | .196 | .244 | −.213 [−.236, −.188] |
+
+The lead cancelled it during epoch 2: the W1 score could not change the decision, and its 14 GiB was blocking
+the queue. Artefacts are in `run2-cancelled/`.
+
+## Diagnosis on CPU (lead's 2x2, read 2 epoch-1 checkpoint)
+
+**Featurisation is not an artifact.** 534,552 metric keys exist in both pack blocks (kmine2 store and the
+shared roster featuriser). On a 400-graph sample their atom and bond features are identical. W1-vs-pack
+differences (1.5–3%) are alternate H/charge forms under one connectivity key (`probe/featurizer_match.py`).
+
+**Pools differ from deployment.** WL radius-2 environment Jaccard of each rival to its truth, computed the
+same way for every store:
+
+| pool | sim median |
+|---|---|
+| W1 same-formula slates | .387 |
+| H1-k128 | .359 |
+| NP500-table | .117 |
+| V4 training candidates | .146 |
+
+- Legacy lists are already each formula's whole catalogue.
+- The near rivals are the few Writer V5 (≤ 8, sim .50) and edits (≤ 3, .46) per owner.
+- The miner gave every unseen entry the same top priority. With 11 draws per visit, 3 epochs explored about 33
+  of 190 entries per owner, uniformly, so the "model-mined" negatives were effectively random.
+
+**2x2.** 200 queries per cell, truth plus 63 sampled rivals, one spectral unit per query, 95% bootstrap
+(`probe/swap2x2.py`). This was the first, non-deterministic sample. Its W1 cases are kept as a historical
+receipt, Forward .6023 @25.
+
+| cell | MRR | rival sim |
+|---|---|---|
+| W1 query × W1 slate | .323 [.274, .374] (Forward-v4 .603) | .378 |
+| W1 query × training roster (a same-formula V4 owner's catalogue) | .785 [.735, .830] | .182 |
+| val query × training roster | .824 [.778, .866] | .160 |
+| val query (single acquisition) × training roster | .686 [.635, .737] | .160 |
+| val query × a borrowed same-formula W1 slate | .917 [.883, .949] | .142 |
+| val query × its 63 most truth-similar union rivals | .392 [.351, .436] | .335 |
+
+**Reading.**
+- Swapping queries costs .04; truth-near rivals cost .43. The cause is near-isomer density.
+- A borrowed W1 slate is far from another truth (.142), so W1 slates are built around their own truth.
+- Single acquisitions cost .14 on validation, but W1's own query mix costs only .04 overall.
+- Single views cut from merged units keep 28 peaks against 34–37 in native singles. So the query
+  augmentation stayed off.
+- Run 1's per-stratum W1 gap (−.08 to −.22 in every acquisition, CE and mass stratum, largest at many keys)
+  fits the same cause.
+
+## Results: read 3, near-first pools with online hardest-k (job 29577)
+
+**Treatment.** Prep stage `remine` (CPU, 6.3 min, 14.3 GiB peak) re-mines every owner's pool:
+- from the union of every owner's lists for its formula, ranked by WL Jaccard to its truth;
+- keeping its own Writer and edit rivals whole and 31 per-owner-random far rivals;
+- filling the rest with the nearest, up to 192 per owner.
+
+The validation exposure rule extends to rivals generated for validation owners. A red-team found that leak.
+The fold rule is opt-in, because only cross-fitted priors need it. A job gate showed no rival shares its
+owner's metric key (40.1M entries). Pool sim median is .217 and the mean pool 167.
+
+Each step:
+- draws 24 entries, with unseen ones proposed near-first (UNSEEN + 12 × sim);
+- scores them without gradient, remembering every score;
+- trains a hard-negative listwise softmax, with no sampling offsets, on the truth against the hardest 11.
+
+Read 2's `pretrain.pt` was reused. There were no priors, no query mix and 2 epochs.
+
+**Wall-clock.**
+- Pool key gate: 19 s.
+- Rank phase: 47.5 min, epoch 0 at 1,413 s including compile and epoch 1 at 975 s, at 104–140 ms per step
+  against 45.5 ms in read 2. The screen cost 2.3× per step, not the 1.7× projected.
+- Held scoring: 1.7 min.
+- Probes: 4.7 min.
+- Total: 54 min launch to result, against the 30-min target.
+
+| epoch | train top-1 vs mined | val MRR (near pools) | val perm | val rho | val single-acq | W1 f | W1 − Forward-v4 (95%) |
+|---|---|---|---|---|---|---|---|
+| 0 | .312 | .356 | .043 | .212 | .310 | .221 | −.237 [−.258, −.214] |
+| 1 | .855 | .320 | .038 | .245 | .285 | .210 | −.248 [−.268, −.226] |
+
+Nothing met the rho cap. The held read uses `reader-unconstrained.pt` (epoch 0, best val), for diagnosis
+only.
+
+| panel | bags | f | Forward-v4 | f − Forward (95%) |
+|---|---|---|---|---|
+| W1-disjoint | 1,181 | .221 | .457 | −.237 [−.259, −.214] |
+| NP500-table | 470 | .378 | .625 | −.247 [−.282, −.210] |
+| NP500-k128 | 475 | .353 | .617 | −.264 [−.301, −.227] |
+| H1-k128 | 126 | .093 | .264 | −.171 [−.227, −.118] |
+
+Held SwapGuard fails: perm@25 .125, median rho .41. Forward-v4 gives .096 and .20 on the same rows.
+
+**Paired 2x2** on the deterministic sample (cases sha256 66099cb7…, shared with Arm C):
+- 200 W1-disjoint bags, Forward-v4 .584 on these slates (Arm C's canonical RR@25 .5833);
+- 200 validation owners.
+
+| cell | read 2 (epoch 1) | read 3 (epoch 0) |
+|---|---|---|
+| W1 query × W1 slate | .332 [.283, .383] | .271 [.227, .318] |
+| W1 query × training roster | .792 | .690 |
+| val query × training roster | .856 | .794 |
+| val query (single) × training roster | .730 | .607 |
+| val query × borrowed W1 slate | .933 | .887 |
+| val query × nearest-63 | .441 [.395, .486] | .378 [.342, .416] |
+
+**Per source, read 3** (validation, right vs wrong spectrum):
+
+| source | negatives | right | wrong |
+|---|---|---|---|
+| legacy catalogue | 31.0 | .781 | .183 |
+| measured V4 truths | 3.9 | .909 | .489 |
+| V7 K40 | 107.9 | .636 | .085 |
+| own Writer V5 | 4.6 | .522 | .423 |
+| own edits | 2.9 | .891 | .653 |
+| a formula-mate's Writer or edit isomer | 31.4 | .799 | .186 |
+
+**Reading.**
+- **Worse everywhere.** Near negatives made the reader worse in every cell, near and far, not just failing to
+  help. Training top-1 against the mined set rose .31 → .86 while validation on near pools fell .356 → .320,
+  so the hardest near isomers were fitted rather than generalised from.
+- **No "generated" shortcut.** Generated isomers of formula-mates are rejected only with the right spectrum
+  (.80 vs .19).
+- **Near isomers stay at chance.** The reader is still near chance against Writer V5 isomers (.52 vs .42), as
+  in reads 1 and 2.
+- **Confound.** The hard-negative softmax dropped the Horvitz–Thompson offsets in the same read, so the
+  negatives and the objective changed together.
+- **Budget miss.** It ran 54 min, not 30. The screen forward was profiled only by estimate.
+- **Prediction miss.** Plateau W1 .47 (.42–.52) was never in reach. The best read is .244.
+
+Code: c7cba3c8, 87081561, da827ba7 (remine, hardest-k, query mix flag), e9a4a6b1 (fold rule opt-in).
+
+Failure locus: negatives. Near-isomer negatives (the diagnosed cause) with online hardest-k made every cell
+worse. The objective change (no offsets) is confounded with them.
+
