@@ -787,3 +787,184 @@ The near-count forecast and 25-witness gate fail. P(+.01) falls below
 5% for short editing of the archived drafts. A different partial
 graph mechanism and unresolved geometric support remain distinct.
 [Current z_np Writer geometry](../experiments/2026-11-28_ideate-reach_current-z-writer-geometry.md)
+
+## Bounded de novo pass · Twentieth cycle
+
+1. **Measure the admitted prior on the missing structures.** Teacher-force
+   the audited NP 12M/36M and measured-owner 36M decoders at fixed truth
+   formula and compare against already-issued same-formula rivals.
+2. **Train a formula-conserving graph prior with a tractable sequence
+   probability.** Use an atom-inventory bond and valence trajectory,
+   preserving a path to every graph and removing invalid probability
+   mass at each action. Compare with the exact trained SMILES prior.
+3. **Condition the prior on the spectra by predicting changes to the
+   distribution over subgraph decisions.** Train on measured controls
+   and predicted spectra from admissible structures. Require the
+   same candidates to respond differently to matched foreign spectra.
+4. **Use a small proposal bank to cover multiple distinct connectivity modes.**
+   Allocate decode budget by a formula-conditioned posterior over
+   graph motifs instead of refining the most frequent partial path.
+
+Choose the held prior likelihood assay as a necessary read on the
+starting distribution. The selected z_np panel is repeatedly inspected,
+and the held likelihood only measures how the model allocates probability
+on named spellings. It cannot establish the outer spectral treatment gain.
+
+## Bounded de novo pass · Twenty-first cycle
+
+1. **Quantify the proposal probability needed under actual formula budgets.**
+   Price the raw-to-issued losses and the nats-per-exact-key change that
+   a stronger generative prior would have to produce at fixed compute.
+2. **Divert a limited draw budget to fallback formula hypotheses.** A new
+   route can recover some observations without improving the graph prior.
+   Measure the closed ceiling independently of novel candidate generation.
+3. **Allocate attempts adaptively among prefixes with different uncertainty.**
+   A prefix that burns many attempts on canonical aliases should release
+   budget to a chemically different latent mode, while retaining incumbent keys.
+4. **Separate graph likelihood from decoder-search recall.** A near
+   posterior can have meaningful exact mass and never pass native top-K
+   under the same string sampling strategy. Contrast fixed keys before
+   changing either the prior or candidate ranking.
+
+Select the first because the actual route ledger sets absolute targets
+for the screened prior, even if the current incomplete spectral fits
+never finish. This complements the formula-only likelihood read.
+
+## Bounded de novo pass · Twenty-second cycle
+
+1. **Check whether the NP-specific likelihood advantage belongs to truly
+   far truths and persists against their own formula competitors.**
+2. **Replace a canonical SMILES decision with a graph edge decision.**
+   Preserve exact formula and track uncertainty over connectivity and
+   attachment independent of which spelling the sampler happened to emit.
+3. **Use predicted fragments as a differentiable posterior check at
+   construction time.** Separate admissible fragment hypotheses from
+   a hard constraint and evaluate sensitivity on the same frozen graphs.
+4. **Allocate graph search effort by the measured spectral contribution.**
+   If the same spectrum is ambiguous among near alternatives, carry a
+   larger posterior over structures rather than chasing one low-ranked
+   sequence. Require held, instrument-matched calibration.
+
+Select the far subset before specifying the next generative comparison.
+The full-panel likelihood improvement was already observed. This check
+can show whether the learned transfer is absolute or structure-selective
+among the strongest target cases.
+
+**Cycles 20–22 result.** NP 12M→36M improves residual truth
+canonical likelihood by median 13.34 sequence nats, and NP36 beats
+measured36 by 2.24 nats. On all z_np, NP36 readout is .697 vs
+.797 nats/token for measured36 despite its worse .790 vs .373
+on the measured internal selection. Yet the 122 qualified
+same-formula menus rank truths median fifth of five. Pair-win
+drops 25.20%→18.24%, and measured36 gives 19.88%. On the 109
+certified-far truths, NP36 improves median likelihood over
+measured36 by 1.80 [.05,3.80] nats, with −2.50 pp
+[−8.71,+3.54] relative pair-win on the 100 matched menus. The
+matched-dose difference vs NP12 is −7.25 pp [−13.33,−.79].
+No evaluated prior spelling mass reaches .00044. The visited
+spellings do not upper-bound all representations of a key.
+[Held sequence support](../experiments/2026-11-28_ideate-reach_formula-prior-support.md) · [Far selectivity](../experiments/2026-11-28_ideate-reach_far-prior-selectivity.md)
+
+The actual Writer prompts give the right formula to 122/131
+routed residuals, at median 320 attempts. The archived raw 3/131
+at 512 amounts to a scale-equivalent .0000865 probability per
+right-formula attempt, with zero issued K48 matches in that slice.
+At .45 net RR, .73 raw-to-K48 retention and .20–.27 board
+weight, +.01 needs 17–23 new K48 keys and 8.6–12.1× that
+probability. +.02 needs 34–46 new keys and 19.6–30.0× that
+probability. Perfect formula or perfect ordering alone leaves a
+substantial deficit. The baseline .73 retention comes from 11
+of 15 full-panel raw successes and is especially optimistic for
+the harder residuals. Four additional keys, the current np-denovo
+treatment prediction against V5, would imply +.0018–.0024.
+[Fixed-budget projection](../experiments/2026-11-28_ideate-reach_de-novo-throughput-target.md)
+
+**Calibration after 22 cycles.** Eight of the nine preregistered
+checks in this bounded pass hold. The measured-owner prior's
+internal NLL advantage did not transfer to broad z_np absolute
+sequence likelihood, where the prior exposure direction reversed.
+The fixed-rival comparison avoided the stronger but incorrect
+inference that absolute likelihood improvement should imply better
+top-48 reach.
+
+## De novo decision after the matched-dose read
+
+Use the formula-constrained V5 autoregressive decoder as the
+first qualified structural-prior experiment. It already represents
+almost the entire admitted 320k pool and gives a much stronger
+exact baseline than the archived whole-graph bridge. Keep all
+three calibrated formula lanes, an open graph branch, and exact
+key deduplication. Compare the 36M measured-free NP initializer
+with equal-dose measured and zero-dose controls. Use the NP prior
+for broad reachable chemistry, adding learned spectrum evidence to
+connectivity and attachment choices. The generator must represent
+graphs without any matching whole seed or exact fragment. An
+immutable transfer control should keep the exact same proposal
+keys for actual, matched foreign and formula-only rescoring.
+
+The larger architectural bet is a formula-conserving generative
+prior over connected atom, bond and attachment trajectories.
+Pretrain legal graph actions on the 320,401 admitted structures,
+using several traversals of each graph and an exact atom inventory.
+A graph with one canonical answer can be followed through multiple
+construction orders. Marginalize their mass or pool it at the key
+level. A connectivity-first expansion supplies the grammar and
+coarse topology. A spectrum-conditioned head reads a posterior
+over product compositions and softly rescales each legal bond
+decision. Include unobserved ions and an explicit unresolved
+branch, so fragmentation ambiguity never makes a graph
+unrepresentable. Condition using internal V4-acquisition supervision
+and full copy closure. Judge exact generation without seed graphs.
+The earlier bridge could scarcely copy a correct graph, and the
+prior graph-flow/AR controls failed under their locked edit or
+connectivity conditions. A state representation that preserves
+supported bonds, tracks legal new bonds and separates graph mass
+from spelling is the change. The existing spectra-only posterior
+and V5 score are fixed controls.
+
+**Reach estimate and odds.** For the matched-dose Writer, 3–10
+additional independently issued K48 keys is a judgement range,
+with 4 the registered prediction and no outer treatment outcomes
+yet. From 11/204 clean K48, that implies roughly 7–10% total reach
+if the baseline keys are retained. Those additions would give
++.0013–.0060 at .45 net RR on the hidden absent share. K16 currently
+reaches 6/204, and the registered hope is a smaller +2 keys versus
+matched measured dose. A +.02 break-through at the same operating
+point requires roughly 22–28% total K48 reach if all incremental
+keys are orthogonal and none are displaced. My current P(+.01)
+is 8% for the matched-dose Writer and P(+.02) is 3%. The broader
+graph-action factorization has room to exceed that requirement,
+with P(+.02) 10% contingent on an independent spectral contrast.
+No measured reach curve yet qualifies its expected gain.
+
+**Decisive experiment.** Use np-denovo's plateau-qualified
+NP36, matched measured36 and zero-dose tapes from identical
+formula routes, query spectra, donors, acquisition budgets and
+nested attempts. Require exact/copy demarcation and use
+current held chemistry families as bootstrap clusters. Read
+64/128/256/512 attempts and K8/16/32/48, including raw graph
+validity, raw exact key appearance, first issuing rank, retained
+keys, displacement, and net RR versus the served key union.
+Report all 204 z_np, the 174 V5/MSG misses, the certified-far
+routed subset, and W1 as a different proxy. Use a matched
+spectral permutation with unchanged candidates and donor
+geometry for the score intervention. A redraw with changed
+donors answers a different question. Lock all score rules before
+late joins. For a +.01 research go require at least 17–23
+genuinely complementary additions at K48 depending on absent
+weight, net RR consistent with .45, and a positive paired
+actual-spectrum advantage over both formula-only and
+matched foreign on the independent same-key test. If real
+reach rises only with correct formula disclosure or changed
+donors, the distinct spectrum mechanism fails. Fewer than
+ten incremental raw keys together with a flat dose-corrected
+reach curve kills current dose extension as the board bet.
+A stronger factorization then needs a separate guarded
+matched-budget experiment.
+
+The CPU read is roughly 8–45 CPU-s per already-issued tape,
+minimum ~8 for one projected token/key scan, plus at most
+20 CPU-s for paired intervals. The previously scored control
+spent about 45 GPU-s on z_np decode and 70 on W1 at 512,
+before exact chemistry and setup. Reuse a treatment publication
+from the np-denovo line. No GPU or fit was dispatched in this pass.

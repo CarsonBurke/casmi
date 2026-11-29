@@ -37,3 +37,21 @@ Failure locus: implementation. 3,794 family-admitted structures lack a supported
 Writer spelling under its vocabulary and length cap. This census
 establishes structure-prior training custody. It measures no
 spectrum-conditioned reach. [Role admission](../experiments/2026-11-28_np-denovo_formula-only-roles.md)
+
+### 2026-11-28: Measure exact string likelihood and fixed same-formula rival rank
+
+At fixed qualified graph-only checkpoints NP36 improves z_np routed
+residual canonical truth likelihood by median 13.34 nats over NP12
+and 2.24 over measured36. On the 109 certified-far residuals, the
+NP36 advantage over measured36 is 1.80 [.05,3.80] nats. Fixed-rival
+pair wins on the far group fall −7.25 pp [−13.33,−.79] versus NP12
+and −2.50 [−8.71,+3.54] versus measured36. The fixed 122-menu
+full-residual comparison ranks the truth median fifth of five
+under NP36. Three or fewer evaluated traversals per truth place
+no inspected key over .00044 under unconstrained likelihood.
+This is a lower bound on its represented strings. The treatment
+has no comparable plateau-qualified spectral reach tape yet.
+
+Failure locus: objective for selecting a prior by token NLL alone
+
+[Likelihood and rank](../experiments/2026-11-28_ideate-reach_formula-prior-support.md) · [Far-only read](../experiments/2026-11-28_ideate-reach_far-prior-selectivity.md)
