@@ -220,3 +220,20 @@ Failure locus: implementation and measurement. Warm keys remove most
 of the exact-chemistry work on repeated draws. Previously unseen
 spellings require exact normalization. The replay establishes output
 parity and the warm floor. The cold treatment wall and reach are pending.
+
+### 2026-11-28: measure ordering headroom at fixed formula
+
+The signed z_np shelf holds 9 exact truths across 204 bags at
+128 attempts, with 6 in the first 16. Keeping the same keys and
+ordering by the frozen formula route alone yields 4.85 expected
+hits, giving the signed order a paired +0.56 pp [−0.52, +1.76].
+Among the 131 clean V5 and MassSpecGym misses with the correct
+formula in the reference top five, two exact keys exist below
+rank 16 on the 128-attempt shelf. The 512-attempt shelf has zero
+truth keys on that residual.
+[Fixed-shelf comparison](../experiments/2026-11-28_np-denovo_prior-dose.md)
+
+Failure locus: inputs. The residual shelves limit exact support. Ordering can
+move two truths up the smaller shelf. A claim about graph-specific
+conditioning needs the same offer keys scored under matched
+foreign spectra and fragment-label controls.

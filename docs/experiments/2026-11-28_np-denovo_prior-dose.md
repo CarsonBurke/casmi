@@ -3,7 +3,7 @@ date: 2026-11-28
 line: np-denovo
 arm: prior-dose
 status: running
-result: Matched 12M/36M priors finished in 18m31s NP and 20m04s measured-owner. Spectral profile passed at 89.2 ms/update and 87.0% warm GPU activity in 11m48s launch-to-receipt.
+result: "Fixed z_np K16 clean shelf gives 6/204 vs 4.85 expected under formula-route-only order, +0.56 pp [−0.52,+1.76]. Of 131 correctly routed V5/MSG misses, only two exact keys exist at 128 attempts and zero at 512. Treatment fit in progress."
 topics: writer, np-chemistry, generation, c3-absent-truth, analogs, training-recipe, eval-protocol
 scratch: data/tmp/np_denovo_20261128
 ---
@@ -342,3 +342,85 @@ capture, 5.92s on worker startup and 7.69s on held scoring. Loading
 the trained 129 MiB decoder is the only additional input. Predict
 190–245s after admission with a six-minute cap. Continue the fixed
 held-loss plateau rule.
+
+### 2026-11-28 · Recovery and fixed-shelf localization prediction
+
+Jobs 29541 and 29534 reached held reads at steps 960 and 2,880
+before the 360 s attempt limits. Respectively, custody/capture took
+7.48/36.43 and 7.39/36.38 s, the first full pass took 242.30 and
+239.16 s, and the held reads took 5.42 and 8.80 s. The jobs waited
+4,359.64 and 5,110.14 s before admission. Both left atomic restart
+checkpoints. Resume with the same data and plateau rule in 29824
+and 29825. Two observed passes plus custody, capture and held work
+require about 550 s before variance. Set a 15-minute attempt limit
+with the same host, CPU and VRAM declarations. This restores the
+expected work per tranche without changing selection.
+
+The [fragment localization red-team](2026-11-28_ideate-reach_fragment-localization-challenge.md)
+measures core reach and formula changes, leaving fixed-offer
+specificity open. Read the existing signed clean z_np offer tables
+(128 draws at K16 and 512 at K48). Freeze the same candidates,
+draw positions, donor rows and scheduled formula routes first.
+Then measure exact reach and MRR against the route-order-only
+control with uniform ties within formula. On the family-level
+paired bootstrap, predict a nonnegative K16 difference with a
+confidence interval that includes zero. At K48 the archived
+offer cap is 48, so order alone leaves K48 reach fixed. On the
+174 clean V5 K48 and MSG misses and the 131 correctly top-five
+routed residuals this is an archive support bound. The shortlist
+was proposed by the observed spectrum, which makes the rerank
+conditional on that proposal mechanism. The route order still
+contains the spectrum signal used upstream by the formula head.
+The recipe uses one digest pass and small table joins over at
+most 2 × 204 × 48 offers, plus 5,000 query-family resamples.
+The floor is ~1 CPU-s, predict 3–10 CPU-s, <.6 GiB anon, zero GPU.
+The full specificity contrast needs scores for those same keys
+under an independently matched foreign acquisition and fragment
+label control, plus a family-matched rival admission ledger.
+
+### 2026-11-28 · Fixed-shelf localization read
+
+CPU job 29828 bound and froze 9,061 and 9,743 signed z_np candidate
+rows from the 128- and 512-attempt tapes before opening truth labels.
+The blind freeze took 0.018 s and the truth join with paired family
+resampling took 0.179 s. The attempt took 1.50 s and waited 0.04 s.
+All 204 bags, including the empty acquisition bag, stayed in the
+full read. The discarded launch 29827 failed at import in 1 s and
+opened no tapes.
+
+| Panel | K / attempts | Shelf exact support | Clean V5 exact reach | Formula-route-only expected reach |
+|---|---:|---:|---:|---:|
+| All z_np (204) | 16 / 128 | 9 | 6 | 4.848 |
+| All z_np (204) | 48 / 512 | 11 | 11 | 11 |
+| V5 K48 and MSG misses (174) | 16 / 128 | 2 | 0 | 0.992 |
+| V5 K48 and MSG misses (174) | 48 / 512 | 0 | 0 | 0 |
+| Above misses with a correct archived top-five formula (131) | 16 / 128 | 2 | 0 | 0.992 |
+| Above misses with a correct archived top-five formula (131) | 48 / 512 | 0 | 0 | 0 |
+
+On all 204, the signed V5 order beats the route-only expected
+K16 reach by +0.56 pp [−0.52, +1.76]. MRR@16 is .01152 versus .00502
+(paired delta +.00650 [−.00284, +.02081]). MRR@48 is .01358 versus
+.00757 (+.00601 [−.00324, +.02007]). These family intervals include
+zero. Among the 131 routed residuals, 122 carry the exact truth
+formula in this Writer's three routes. The two truths in the
+128-attempt shelf both rank below K16. Moving every shelf truth to
+rank one would recover two from that prefix. The 512-attempt shelf
+contains none of the 131 truth keys, so reordering its existing
+offers cannot recover those misses.
+
+The paired replay holds candidates, donors, formula routes,
+attempts and K fixed. The control orders across formulas by native
+route priority and uses uniform ties within each formula. The formula
+prior still comes from the observed spectrum upstream. The archive supplies one observed-spectrum
+score per key, with no family-matched rival assignment, foreign
+score on the same key, or fragment-label reassignment score.
+The registered whole-evidence permutation changes spectral and donor
+context together and redraws offers. It tests generation sensitivity
+to that joint perturbation and cannot identify fixed-offer graph
+specificity. The requested contrast needs blind rescoring of the
+same frozen keys under acquisition, precursor and adduct-matched
+foreign spectra and a fragment-label control.
+
+[Blind freeze](../../data/tmp/np_denovo_20261128/specificity-archive-freeze.json) ·
+[Audit script](../../data/tmp/np_denovo_20261128/specificity_archive.py) ·
+[Paired result](../../data/tmp/np_denovo_20261128/specificity-archive.json)
