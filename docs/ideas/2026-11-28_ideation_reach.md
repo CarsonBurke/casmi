@@ -341,3 +341,75 @@ a plausible small component of joint core inference. Keep its standalone
 +.01 probability below 5% and use the ion as an optional constraint. No known
 truth core or mass entered the edge search.
 [Core ion visibility](../experiments/2026-11-28_ideate-reach_linked-core-ion-visibility.md)
+
+## Continuous ideation · Eighth cycle
+
+Four ways to make the newly linked structural context useful under source shift:
+
+1. **Route joint generation only where independent related spectra exist.**
+   Replicate the blind relation screen on W1 parent misses in the host
+   acquisition domain. A source-limited opportunity calls for a small specialist.
+2. **Infer a formula difference jointly.** A known homologous mass shift
+   constrains two uncertain formulas even when neither individual spectrum
+   determines its formula. Apply a soft relation over frozen formula posteriors
+   and compare mass-matched foreign edges before changing generation budgets.
+3. **Use source-invariant small-subgraph recurrence.** Held GNPS and Spectraverse
+   inputs may carry related structures from the same campaigns. Test whether
+   separately acquired spectra across sources still agree on several
+   subfragments after matching neutral mass and adduct.
+4. **Adapt the generator budget by which ambiguity survives.** Cluster only
+   independent graph hypotheses that explain complementary same-formula ion
+   subsets and distribute attempts across remaining unresolved subgraphs. This
+   tests connectivity after the cycle-count quota failed.
+
+Select transport because a simple source census can invalidate the needed board
+share even if the joint core mechanism itself works. The z_np relationship is
+strong, while a hidden +.01 from the same route remains at 10%.
+
+**Cycle 8 result.** Timstof spectral links are five times more frequent than
+the upper prediction. There are 91 linked residual endpoints, all Enveda-180,
+at median Morgan .143. None reaches .70 or shares a nonempty Murcko scaffold,
+and the sole additional Orbitrap pair also fails. The rate and structural
+quality of links decouple. This kills transfer of strong core route coverage
+using the current relation rule. Set generic joint generation P(+.01) at 6%
+pending a structural bridge under a host-like acquisition regime.
+[Network transport](../experiments/2026-11-28_ideate-reach_network-transport.md)
+
+## Continuous ideation · Ninth cycle
+
+1. **Let weak ions decide among graphs tied on strong peaks.** Reuse fixed
+   same-formula rivals and foreign spectra. Read independently of training
+   and evaluate the rank 41–128 window apart from the post-128 window.
+2. **Estimate scan mass calibration from held anchors.** Use shared
+   unambiguous fragments to estimate one bounded ppm correction, then test
+   exclusive ions on a disjoint set of masses against zero and reversed offsets.
+3. **Measure fragment isotope co-transmission.** Test whether small peak
+   pairs at the isotope spacing occur above offset controls where acquisition
+   metadata permits co-isolation. Their abundance may help constrain retained
+   carbon counts independently of graph fragmentation.
+4. **Model in-lattice co-isolation within one scan.** Existing out-of-lattice
+   diagnostics miss a competing same-formula precursor. Stress authentic
+   residual discrimination with additions from a matched foreign scan.
+
+Select weak ions because fixed rival and foreign views already exist. Equal
+strong-ion evidence tests the weak portion directly, complementing the earlier
+inverse near-isomer read and the null trained 512-peak extension. Prior P(+.01)
+is 8%, given uncertain physical coverage and graph specificity.
+
+**Cycle 9 result.** Ranks 41–128 have 21 eligible pairs, giving +.021
+[−.084,+.127] right-versus-foreign accuracy and −.018 after the mass-density
+control. The physical count already falls below the forecast before any
+drawing gate. At ranks 129–512 the six eligible queries give an inconclusive
+interval. The .30 net RR stretch on 21 residuals is +.0062–.0083 board,
+conditional on successful completion, so P(+.01) falls below 3%. Prior W1
+near-isomer evidence leaves a role for learned within-cap weak features.
+[Weak-ion locality](../experiments/2026-11-28_ideate-reach_weak-ion-locality.md)
+
+**Calibration after nine cycles.** Cycle 7 hit the upper forecast for shared
+core observability. Cycle 8 over fivefold underpredicted available host-like
+spectral links and correctly predicted sparse structural links and both
+follow-up source checks. Cycle 9 overpredicted physical paired coverage and
+right-spectrum advantage, and correctly forecast sparse, inconclusive
+post-128 coverage. The principal overestimate remains conversion from an
+available observation to structure-specific exact reach. Audit that conversion
+with matched controls before raising board odds.

@@ -89,3 +89,14 @@ can use this optional cue. A hard intact-ion branch covers too few.
 Failure locus: inputs
 
 [Core ion visibility](../experiments/2026-11-28_ideate-reach_linked-core-ion-visibility.md)
+
+### 2026-11-28: Replicate the residual query graph in W1 timsTOF
+
+Among 299 eligible W1 timsTOF parent misses, the copy-closed blind rule joins
+91 Enveda-180 endpoints. Linked pairs have median Morgan .143, with none
+sharing a nonempty Murcko scaffold or Morgan ≥.70. The z_np graph's apparent
+strength has no source replication under this edge policy.
+
+Failure locus: inputs
+
+[W1 acquisition transport](../experiments/2026-11-28_ideate-reach_network-transport.md)
