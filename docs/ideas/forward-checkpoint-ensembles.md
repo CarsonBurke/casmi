@@ -31,3 +31,9 @@ Failure locus: none
 The five-member external feature tapes are signed on H1 and NP500, including official K64 SwapGuard controls. Only 8.98% of the valid v2 W1 Stage-2 shelf overlaps the old literal Forward study. Selection into that study depended on the truth formula, so it cannot provide a sparse feature. The full v2 W1 replay requires 16.87M candidate-acquisition terms across five passes. [Tape handoff](../experiments/2026-11-28_ideate-system_forward-ensemble-v2-handoff.md)
 
 Failure locus: data. A clean full-shelf score matrix must replace label-conditioned cache support before residual training.
+
+### 2026-11-28: v8.1 feature and serving contract
+
+The two scalar feature columns are available on the signed K128 and fixed K64 slates. Full matched W1/H1/NP500 shelf inference would cost 30.75M candidate-acquisition terms across five Forward passes. The legacy readout depends on per-peak densities that the scalar archive does not retain. T4 projects 39 ms/candidate on the small live fixture and 178–267 ms on the heavy H1 fixture. [v8.1 feasibility and file contract](../experiments/2026-11-28_ideate-system_forward-ensemble-v81-contract.md)
+
+Failure locus: inputs. The desired third channel needs an explicitly defined and validated per-peak treatment. Full-shelf two-channel coverage needs a new scoring run.
