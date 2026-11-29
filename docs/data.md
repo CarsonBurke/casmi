@@ -5425,6 +5425,13 @@ masses from cached exact one-cut masks. `same-carrier-complement.json`
 holds right, foreign, and same-sum shifted control reductions.
 [Same-carrier complement](experiments/2026-11-28_ideate-reach_same-carrier-complement.md)
 
+`current_z_writer_geometry.py` prices short graph-edit distances on
+the actual clean V5 prefixes. `current-z-writer-geometry-cache-only.json`
+records the earlier cache projection, and the final JSON binds an
+interval Parquet of the same basename. The graph rows missing at first
+are populated in the existing drawn graph store.
+[Current z_np Writer geometry](experiments/2026-11-28_ideate-reach_current-z-writer-geometry.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~1.5 MiB) contains the CPU-only

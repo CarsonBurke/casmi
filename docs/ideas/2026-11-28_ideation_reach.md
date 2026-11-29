@@ -753,3 +753,37 @@ mixtures. Same-carrier partition availability behaved as forecast.
 Coverage predictions remain better calibrated than claims about which
 cases a given generator will solve or how often a cue selects a specific
 graph. No new mechanism reached the +.01 at P ≥20% escalation gate.
+
+## Continuous ideation · Nineteenth cycle
+
+1. **Use generated drafts as a broader structural source for refinement.**
+   A clean Writer can supply an exact nearby graph even when every
+   admitted natural product lacks the scaffold. Determine its short-edit
+   witness frontier on the true PubChem-absent misses.
+2. **Price the missing degrees of freedom before generating.** Compare
+   same-formula graphical ambiguity from strong, independent mass-balanced
+   fragments to partial queries where even product formula is uncertain.
+   Fit-free diagnostics can indicate where the graph prior dominates.
+3. **Express a rare structure by an editing path between two draft modes.**
+   Two imperfect same-formula candidates may expose separate supported
+   portions. Search observed crossover compatibility after a paired
+   wrong-spectrum check, and keep a no-anchor path for unseen motifs.
+4. **Treat library independence as one latent uncertainty.** Fixed
+   z_np recall varies by original source. Compare which families remain
+   missed when mechanical catalogue supply and all signed open candidate
+   channels have been exhausted.
+
+Select the draft frontier because it decides whether local moves have
+substantial input supply from a genuinely different source. Prior P(+.01)
+is 7% following the W1 null learned bridge and equal-budget refinement.
+
+**Cycle 19 result.** Current clean V5 K48 supplies a verified ≤6-edit
+draft on 12/131 routed V5/MSG misses, with 60 far and 59 unresolved.
+The near curve is 8 / 11 / 12 / 12 at K8/16/32/48 in the deep tape,
+and 8 at native K16/128. All 12 near cases have same-formula parents.
+The full 174 V5/MSG residuals have 14 verified near, giving a
++.0041–.0056 board ceiling at .30 net RR for those witnesses.
+The near-count forecast and 25-witness gate fail. P(+.01) falls below
+5% for short editing of the archived drafts. A different partial
+graph mechanism and unresolved geometric support remain distinct.
+[Current z_np Writer geometry](../experiments/2026-11-28_ideate-reach_current-z-writer-geometry.md)

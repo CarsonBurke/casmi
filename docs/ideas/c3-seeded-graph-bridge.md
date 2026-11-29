@@ -39,3 +39,16 @@ Failure locus: training-signal. One-pass copy calibration suppressed collateral 
 Fit one bridge to a signed V4 mixture of identities, swaps and observed wrong labels, using real fit seed errors to weight the corruptions. At the held-loss plateau, the combined fit copied 736/768 untouched oracle seeds and recovered 146/377 fully observed four-label switches. The switch gain over Gen-v4 was +19.36 pp (paired 95% CI [14.06, 24.67]). On 55 historical W1 queries with a retrospectively selected Writer V5 graph within six edits, the combined bridge recovered zero truths at K16. The parent recovered one raw and two after projection. [Experiment and receipts](../experiments/2026-11-28_specworld_gen-v5-combined-repair.md)
 
 Failure locus: training-signal. The keep head retained 45 known non-exact Writer seeds, including both parent-hit cases. The fit used measured near analogs and issued AR proxy draws alongside synthetic corruptions. Calibration on exact signed identities did not transfer to the historical Writer error distribution. The gated W1 assay leaves the unconditional repair reach on retained seeds unresolved.
+
+### 2026-11-28: Actual clean z_np draft distance after V5 and MSG
+
+Among 131 formula-routed V5/MSG misses, 12 have a verified ≤6-change
+clean V5 parent, and 11 already have it at K16 in the deep tape.
+The same 12 have a same-formula witness. The full K48 gives 12 near,
+60 far and 59 unresolved. All 174 V5/MSG misses give 14 near.
+The current geometry input census fails the 25-query witness gate
+and assigns no edit or ranking credit.
+
+Failure locus: inputs for witnessed short-draft reach
+
+[Current z_np Writer geometry](../experiments/2026-11-28_ideate-reach_current-z-writer-geometry.md)
