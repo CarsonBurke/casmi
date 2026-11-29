@@ -31,3 +31,7 @@ Failure locus: inputs. Assigning one unit of occurrence to a DOI and spreading i
 Failure locus: objective. Full-formula occupancy does not identify the probability of NP selection. Equal class mass improves legacy W1 C1/C2 +.00748, and reverses on H1 and NP500. A within-formula density ratio based on a nomination-conditioned shelf hurts all panels. [Census](../experiments/2026-11-28_ideate-prior_formula-census.md)
 
 Failure locus: inputs. OR across representations adds +.00046 W1 and increases few truth offsets. The targeted W1 registry rescue bound is +.00142–.00192 at zero true-absence transfer. [Metric-key aggregation](../experiments/2026-11-28_ideate-prior_key-union.md)
+
+### 2026-11-28: Test what survives final issuance and what frozen trees do under clipping
+
+Failure locus: data. Six-registry promotion of exact issued keys gives NP500 +.00794 and H1 −.04773. H1 local popularity gives +.02267 after issuance, while its stronger raw-count clipping replay gives +.01212 on the native top five and W1 −.00237. These separate controls expose opposing prior effects across standards and the mixed development set. [Issued order](../experiments/2026-11-28_ideate-prior_issued-transfer.md) · [Frozen clipping](../experiments/2026-11-28_ideate-prior_fixed-counterfactual-cap.md)

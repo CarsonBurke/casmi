@@ -21,3 +21,7 @@ Failure locus: inputs. Percentile ranks are uncalibrated and reuse evidence that
 ### 2026-11-28: Exact drawing support in native foreign acquisitions
 
 Failure locus: comparison. The official NP500 foreign archive has four eligible common truth drawings, all already first in their available formula slots. The subtraction loses .00150. The closest distinct-family same-winning-formula plus ion matcher has zero qualified owners. A released-score likelihood decomposition needs matched full candidate coverage. [Native wrong acquisition](../experiments/2026-11-28_ideate-prior_common-drawing-null.md)
+
+### 2026-11-28: Dampen the actual v7-fix catalogue contribution
+
+Failure locus: comparison. The exact deployed TreeSHAP catalogue arithmetic reproduces raw scores to <2e-14. Its half-damping loses .02371 W1 and .03333 H1. Even a truth-aware damping choice gives only +.00900–.01125 in top-five formula slots after absence sensitivity. A true likelihood ratio would change which evidence enters the posterior. [Exact deployed attribution](../experiments/2026-11-28_ideate-prior_release-attribution.md)
