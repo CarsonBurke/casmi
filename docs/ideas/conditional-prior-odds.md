@@ -25,3 +25,18 @@ Failure locus: comparison. The official NP500 foreign archive has four eligible 
 ### 2026-11-28: Dampen the actual v7-fix catalogue contribution
 
 Failure locus: comparison. The exact deployed TreeSHAP catalogue arithmetic reproduces raw scores to <2e-14. Its half-damping loses .02371 W1 and .03333 H1. Even a truth-aware damping choice gives only +.00900–.01125 in top-five formula slots after absence sensitivity. A true likelihood ratio would change which evidence enters the posterior. [Exact deployed attribution](../experiments/2026-11-28_ideate-prior_release-attribution.md)
+
+### 2026-11-29: Fit occurrence channels to an unlabeled cohort
+
+Blind mixture weights with stock Forward-v4 on the signed
+exact issued shelves lose to v7-fix on H1, NP500, W1-e180 and
+W1-NP. The H1 ordinal prior-ratio tilt gains +.03634
+[+.02033,+.05525]. A fixed synonym channel produces the same
+ordered lists. All four deletion recoveries fail. Adapted
+NP500 K64 wrong-view MRR is .24424 and median rho is .31721.
+[Experiment](../experiments/2026-11-29_ideate-chem_blind-cohort-empirical-bayes.md)
+
+Failure locus: objective and inputs. The exchangeable
+conditional reference cannot distinguish the absent channel
+from a uniform candidate prior. The archived reader has no
+separately calibrated missing-truth density.
