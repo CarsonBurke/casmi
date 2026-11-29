@@ -434,3 +434,39 @@ fixed margin auction is flat on W1 and −.00325 on H1. NP500's issued
 winners contain zero collisions. The exact-key lever moves from 7%
 to ≤1% for +.02. Grouped inference over looser motifs is a separate
 bet. [Cycle 4](../experiments/2026-11-28_ideate-order_cross-query-key-collisions.md)
+
+## Continuous ideation · cycle 5
+
+1. **Let two candidates compete on relative abundance of shared
+   products.** A shared ion's availability is weak evidence, but
+   its intensity relative to other shared ions can test whether the
+   candidate predicted the observed fragmentation. Trace whether
+   removing occupancy and total mass improves the exact native
+   decision rather than the forward reader alone. Prior 8% for +.02.
+2. **Use within-bag intensity ranks when normalization is unreliable.**
+   Learn which products consistently outrank which other products
+   under the same precursor. Ordinal shape could survive changes in
+   acquisition dynamic range and make missing CE less important.
+   Prior 6% for +.02. Use raw, normalized and order-only shared products
+   on the same pairs.
+3. **Expose model disagreement in physically identical coordinates.**
+   Normalize two emission readers to identical observed support
+   and ask which direction survives when structure disappears from
+   the shared product masses. Disagreement can locate which response
+   channel needs missing evidence. Prior 7% for +.02. A raw vote
+   already failed and this retains the actual disagreement locus.
+4. **Use intensity errors to revise a structure rather than a score.**
+   If both candidates give the same shared products but make opposite
+   abundance errors, infer the local branch change required to
+   explain the observed products, then feed it to the proposal
+   process. Prior 6% for +.02. A candidate edit needs a repeated
+   error associated with the same site, above shuffled-spectrum rate.
+
+**Read.** The shared-peak shape AUROC rises from .563 uniform and
+.554 rotated to .596 with measured weights on exact native W1
+pairs, but falls to .524 from .576/.622 on H1. Using measured
+shape to reorder costs −.03576 [−.04616,−.02695] on W1 and
+−.03571 [−.06536,−.00649] on H1. The W1 direction effect is
+real relative to these controls. The frozen overlay is killed,
+and I reduce the broader common-ion intensity intervention
+from 8% to 5% for +.02. [Cycle 5](../experiments/2026-11-28_ideate-order_common-intensity-decision.md)

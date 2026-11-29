@@ -37,3 +37,13 @@ absent-emission evidence.
 [Record](../experiments/2026-11-28_ideate-order_shelf-audit.md#2026-11-28-attack-result)
 
 Failure locus: inputs
+
+### 2026-11-28: retain only shared-ion relative intensity
+
+A normalized shape contrast at shared occupied peaks improves
+W1 directional AUROC over uniform and rotated weights, at
+.596 vs .563/.554. It fails that control on H1. Fixed native
+swaps lose −.03576 W1 and −.03571 H1.
+[Record](../experiments/2026-11-28_ideate-order_common-intensity-decision.md)
+
+Failure locus: inputs
