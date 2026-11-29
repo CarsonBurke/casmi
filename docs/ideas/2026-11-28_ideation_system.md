@@ -322,3 +322,14 @@ The first test is an all-misrank oracle with coverage and pairwise overlap, foll
 Test the first two on the existing signed finalist projection. [Preregistration](../experiments/2026-11-28_ideate-system_joint-likelihood-reliability.md)
 
 **Result.** Of the 196 uncovered W1 losses, 58 lie beyond rank 25, 76 lie after their formula's fifth finalist, and 62 have incomplete score support inside it. The conditional listwise combiner adds +.00227 weighted W1 [.00019,.00449], +.00473 H1 and −.00073 NP500. It loses −.00061 [−.00214,.00092] versus the scalar W1 arm. The conservative 2:1 override reduces W1 first-place harm from four to one at the cost of six of nine gains. Four preregistered hits out of five, running 55/74 vs 51.55 expected, Brier .143. [Coverage and calibration](../experiments/2026-11-28_ideate-system_joint-likelihood-reliability.md)
+
+### Joint likelihood follow-up · Does opening the finalist horizon help?
+
+1. Enlarge the formula horizon while freezing the exact native positions. An oracle already on the shelf should improve if missing truth support dominates the loss from additional uncertain rivals.
+2. Use a two-stage conditional likelihood for whether the winner lies inside a comparison group and which exact key it is. The nested width tests measure scope dependence without pretending the locally normalized answers are comparable.
+3. Set decision width by a detection rule for whether any expert has successfully scored all relevant contenders. Test the union of nested coverage as a ceiling on selecting width before any fitted router.
+4. Use separate budget for direct pair evidence and same-formula forecast so a promising challenger outside five can ask for a targeted comparison rather than full reranking.
+
+Select the width replay before investing in a new router. [Preregistration](../experiments/2026-11-28_ideate-system_joint-likelihood-width.md)
+
+**Result.** Exact W1 specialist wins fall from 115/349 at K5 to 82 at K10 and 44 at K25. Hindsight chooses among widths to reach 120/349 [.286,.398], just +.00385 weighted above the K5 oracle. Sixty-one K5 wins disappear from missing scores at K25 and thirteen disappear with full support. The width bet fails even with hindsight selection. Three hits, running 58/77 vs 53.80 expected, Brier .140. [Nested-shelf evidence](../experiments/2026-11-28_ideate-system_joint-likelihood-width.md)

@@ -5600,3 +5600,8 @@ a family-held CPU listwise combiner and its fixed 2:1 override. The receipt bind
 the preceding oracle and records per-panel unsupported strata, effects and
 fitted coefficients (<30 KiB).
 [Consumer](experiments/2026-11-28_ideate-system_joint-likelihood-reliability.md)
+
+`joint_width.py` and `joint-width.json` under `data/tmp/ideate_system_20261128/`
+reuse the same signed seven reader joins on all 25 issued drawings to report
+nested per-formula specialist coverage and weighted perfect placement (about
+20 KiB). [Consumer](experiments/2026-11-28_ideate-system_joint-likelihood-width.md)
