@@ -746,3 +746,37 @@ on decision-target forecasts. The later events are more closely
 tied to eligibility and physical controls and share underlying
 data. Neither the aggregate hit rate nor the Brier score calibrates
 the +.02 board probability.
+
+## Continuous ideation · cycle 13
+
+1. **Use the energy trajectory to reconsider more than two finalists.**
+   The previous reader sees real direction but too few rank-two
+   truths. Hold the physical test fixed and let it select among ten
+   native keys. A deeper shelf also adds false extremes. Prior 8% for
+   +.02 for the broad activation-conditioned approach.
+2. **Partition the trajectory into bonds affected by structural
+   differences.** One matched fragment pair can contain many
+   shared components. Summarize changes by candidate-exclusive
+   fragment ancestry so twenty generic ions do not outweigh one
+   distinguishing feature. Prior 8% for +.02 with a transferable
+   ancestry definition and an independent placebo.
+3. **Treat extra candidates as posterior structure hypotheses with
+   per-branch quotas.** One scaffold family can create hundreds of
+   helpful minor variants that drown a chemically rare trunk.
+   Buy additional evidence across distinct trunks, then localize
+   the winning group's candidate. Prior 8% for +.02. Count distinct
+   topology support at equal request budgets first.
+4. **Measure uncertainty in the wrong-observation response rather
+   than between models.** Two iid evaluations of the wrong
+   spectrum can reveal a highly unstable feature. Require
+   real-minus-wrong spectrum evidence to be calibrated by family,
+   peak density and candidate count. Prior 9% for +.02 if it
+   reliably prices false promotion.
+
+**Read.** The top-ten kinetic oracle grows to +.01348 across
+33 covered truths. The frozen rule realizes one rescue and 36
+harms, −.00862 [−.01160,−.00564]. The rotation is worse, but right
+turnover still misses the native decision. All proxy forecasts
+hit. Stop widening the frozen overlay. I leave the broader
+acquisition-conditioned mechanism at 6% for +.02.
+[Cycle 13](../experiments/2026-11-28_ideate-order_kinetic-wide-challenge.md)

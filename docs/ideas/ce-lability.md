@@ -50,3 +50,14 @@ rescues. The rank-two oracle on measured support is +.00430.
 [Record](../experiments/2026-11-28_ideate-order_kinetic-turnover.md)
 
 Failure locus: inputs
+
+### 2026-11-28: widen the fixed trajectory challenger to ten
+
+Matched throughput covers 33 reachable truth challengers and
++.01348 oracle on W1. The measured widest-margin policy loses
+−.00862 [−.01160,−.00564] with one rescue and 36 harms.
+The measured trajectory is more specific than rotation and
+still too weak for this decision.
+[Record](../experiments/2026-11-28_ideate-order_kinetic-wide-challenge.md)
+
+Failure locus: inputs
