@@ -5528,3 +5528,10 @@ study (<30 KiB). [Consumer](experiments/2026-11-28_ideate-system_existing-recipr
 projections. The report gives 400-owner and full-panel exact exclusion headroom for
 transductive key uniqueness, and stores input digests and clustered intervals (7 KiB).
 [Consumer](experiments/2026-11-28_ideate-system_batch-key-exclusion.md)
+
+`shortlist_context.py` and `shortlist_context.json` in
+`data/tmp/ideate_system_20261128/` bind the 184-feature H1 native booster,
+physical candidate source, 3,850 archived finalist drawings and their cached
+keys. The report measures effects of recomputing relative features under different
+candidate contexts without changing finalist evidence or membership (<15 KiB).
+[Consumer](experiments/2026-11-28_ideate-system_shortlist-context-invariance.md)
