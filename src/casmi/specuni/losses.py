@@ -185,11 +185,13 @@ def build_specuni_param_groups(
     *,
     base_lr: float = 3e-4,
     backbone_lr_scale: float = 0.15,
+    bottom_gnn_lr_scale: float | None = None,
+    bottom_gnn_layers: int = 3,
     cascade_lr_scale: float = 0.05,
     weight_decay: float = 0.02,
     freeze_bottom_gnn_layers: int = 0,
 ) -> list[dict]:
-    """Parameter groups enforcing `backbone_lr_scale=0.15` (`0.05x` on cascade/`item_out`)."""
+    """Parameter groups enforcing layer-wise GNN LR (`bottom_gnn_lr_scale` / `backbone_lr_scale`, `0.05x` on cascade/`item_out`)."""
     if freeze_bottom_gnn_layers > 0:
         for idx, layer in enumerate(model.forward_v5.mol.layers):
             if idx < freeze_bottom_gnn_layers:
@@ -198,7 +200,14 @@ def build_specuni_param_groups(
 
     head_decay, head_nodecay = [], []
     bb_decay, bb_nodecay = [], []
+    bot_decay, bot_nodecay = [], []
     cas_decay, cas_nodecay = [], []
+
+    bottom_prefixes = tuple(f"forward_v5.mol.layers.{i}." for i in range(max(0, int(bottom_gnn_layers)))) + (
+        "forward_v5.mol.atom_emb.",
+        "forward_v5.mol.spd_bias.",
+        "forward_v5.mol.bond_bias.",
+    )
 
     for name, p in model.named_parameters():
         if not p.requires_grad:
@@ -212,20 +221,30 @@ def build_specuni_param_groups(
             )
             if is_cas:
                 (cas_nodecay if is_nodecay else cas_decay).append(p)
+            elif bottom_gnn_lr_scale is not None and name.startswith(bottom_prefixes):
+                (bot_nodecay if is_nodecay else bot_decay).append(p)
             else:
                 (bb_nodecay if is_nodecay else bb_decay).append(p)
         else:
             (head_nodecay if is_nodecay else head_decay).append(p)
 
     groups = []
-    for params, lr, wd in (
+    specs: list[tuple[list[nn.Parameter], float, float]] = [
         (head_decay, base_lr, weight_decay),
         (head_nodecay, base_lr, 0.0),
         (bb_decay, base_lr * backbone_lr_scale, weight_decay),
         (bb_nodecay, base_lr * backbone_lr_scale, 0.0),
         (cas_decay, base_lr * cascade_lr_scale, weight_decay),
         (cas_nodecay, base_lr * cascade_lr_scale, 0.0),
-    ):
+    ]
+    if bottom_gnn_lr_scale is not None:
+        specs.extend(
+            [
+                (bot_decay, base_lr * bottom_gnn_lr_scale, weight_decay),
+                (bot_nodecay, base_lr * bottom_gnn_lr_scale, 0.0),
+            ]
+        )
+    for params, lr, wd in specs:
         if params:
             groups.append({"params": params, "lr": lr, "weight_decay": wd})
     return groups

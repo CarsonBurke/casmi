@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from casmi.data.domains import DOMAINS
 from casmi.e2s.gpumatch import expand, segments
 from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.inverse.annotate import A_MATCHED, N_ANN
@@ -29,6 +30,74 @@ from casmi.spectra import MAX_CE_VALUES
 from casmi.specuni.ionize_head import N_BAG_ION_FEATURES
 
 ROOT = Path(__file__).resolve().parents[3]
+
+# Stage-2a domain-rebalanced sampling weights (matching Forward-v5-Physics-v3's winning domain balance).
+# Applied ONLY to training bag sampling order; SpecUni itself stays 100% domain-free (zero domain_id inputs).
+DOMAIN_REBALANCE_WEIGHTS: dict[str, float] = {
+    "timstof": 0.85,
+    "qtof": 1.40,
+    "orbitrap": 1.15,
+    "itft": 1.25,
+}
+
+
+def compute_domain_bag_weights(
+    bags: list[dict],
+    spectra: PackedSpectra,
+    domain_weights: dict[str, float] | None = None,
+) -> tuple[np.ndarray, dict[str, dict[str, float]]]:
+    """Compute per-bag sampling weights normalized to mean 1.0, plus domain summary stats."""
+    w_map = dict(DOMAIN_REBALANCE_WEIGHTS if domain_weights is None else domain_weights)
+    dom_ids = np.asarray(spectra.domain_id, dtype=np.int64)
+    n_sp = len(dom_ids)
+    weights = np.ones(len(bags), dtype=np.float64)
+    raw_counts: dict[str, int] = {}
+    eff_sums: dict[str, float] = {}
+    for i, bag in enumerate(bags):
+        scans = bag.get("spectra", ())
+        dom_name = "unknown"
+        for s in scans:
+            si = int(s)
+            if 0 <= si < n_sp:
+                did = int(dom_ids[si])
+                dom_name = DOMAINS[did] if 0 <= did < len(DOMAINS) else "other"
+                break
+        wi = float(w_map.get(dom_name, 1.0))
+        weights[i] = wi
+        raw_counts[dom_name] = raw_counts.get(dom_name, 0) + 1
+        eff_sums[dom_name] = eff_sums.get(dom_name, 0.0) + wi
+    mean_w = float(weights.mean()) if len(weights) > 0 else 1.0
+    if mean_w > 0:
+        weights /= mean_w
+    tot_n = max(1, len(bags))
+    tot_w = max(1e-12, sum(eff_sums.values()))
+    summary = {
+        dom: {
+            "count": int(cnt),
+            "raw_share": round(cnt / tot_n, 4),
+            "eff_share": round(eff_sums[dom] / tot_w, 4),
+            "weight": round(float(w_map.get(dom, 1.0)), 4),
+        }
+        for dom, cnt in sorted(raw_counts.items())
+    }
+    return weights, summary
+
+
+def sample_weighted_epoch_order(weights: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Low-variance residual resampling of bag indices for one epoch given mean-1.0 weights."""
+    w = np.asarray(weights, dtype=np.float64)
+    n = len(w)
+    if n == 0:
+        return np.empty(0, dtype=np.int64)
+    base = np.floor(w).astype(np.int64)
+    frac = w - base
+    extra = (rng.random(n) < frac).astype(np.int64)
+    counts = base + extra
+    if counts.sum() == 0:
+        return rng.permutation(n)
+    order = np.repeat(np.arange(n, dtype=np.int64), counts)
+    rng.shuffle(order)
+    return order
 
 
 def extract_physchem_batch_from_raw(raw_cpu: dict[str, torch.Tensor], n_mols: int) -> torch.Tensor:
