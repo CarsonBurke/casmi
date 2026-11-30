@@ -79,11 +79,12 @@ class V5ScoreTile(RaggedForwardV5):
         )
 
 
-def panel_paths(data: Path, seals: native_report.Inputs):
+def panel_paths(data: Path, seals: native_report.Inputs, *, full_w1: bool = False):
     _, lanes, peaks, _ = fit_eval.registered_inputs(data, seals)
     stages = {lane.name: lane for lane in lanes}
-    # Use the locked 1,181-bag compact W1 stage (exact same denominator as stock75 / scaling-sweep).
-    stages["w1"] = STOCK75_DIR / "stock75-stage/w1"
+    if not full_w1:
+        # Use the locked 1,181-bag compact W1 stage (exact same denominator as stock75 / scaling-sweep).
+        stages["w1"] = STOCK75_DIR / "stock75-stage/w1"
     return stages, peaks
 
 
@@ -164,7 +165,15 @@ def score_panel_v5(
     }
 
 
-def score_all(data: Path, run_dir: Path, out: Path, workers: int) -> None:
+def score_all(
+    data: Path,
+    run_dir: Path,
+    out: Path,
+    workers: int,
+    *,
+    full_w1: bool = False,
+    panels: tuple[str, ...] = PANELS,
+) -> None:
     audit = data / fit_eval.GUARD
     saved, finish = checked_v5_endpoint(run_dir, audit)
     vocab = tuple(saved["config"]["adducts"])
@@ -175,7 +184,7 @@ def score_all(data: Path, run_dir: Path, out: Path, workers: int) -> None:
     model.load_state_dict(saved["weights"], strict=True)
 
     seals = native_report.Inputs()
-    stages, peaks = panel_paths(data, seals)
+    stages, peaks = panel_paths(data, seals, full_w1=full_w1)
     out.mkdir(parents=True, exist_ok=True)
     release = {
         "format": SCORE_FORMAT,
@@ -184,9 +193,16 @@ def score_all(data: Path, run_dir: Path, out: Path, workers: int) -> None:
         "guard": finish["guard"],
         "endpoint_admission": saved["config"]["endpoint_admission"],
     }
-    results = {}
+    manifest_path = out / "scores.json"
+    results: dict[str, dict] = {}
+    if manifest_path.is_file():
+        prev = json.loads(manifest_path.read_text())
+        if prev.get("binding") == release:
+            results.update(prev.get("panels", {}))
     with usage.Scope() as scope:
-        for pname in PANELS:
+        for pname in panels:
+            if pname not in PANELS:
+                raise ValueError(f"unknown panel {pname!r}; expected one of {PANELS}")
             started = time.monotonic()
             stage_path = stages[pname]
             sidecar_path = peaks[pname]
@@ -219,7 +235,7 @@ def score_all(data: Path, run_dir: Path, out: Path, workers: int) -> None:
             print(json.dumps(rec), flush=True)
             del panel, values
             torch.cuda.empty_cache()
-    receipt.write(out / "scores.json", {"format": SCORE_FORMAT, "binding": release, "panels": results, "usage": scope.report()})
+    receipt.write(manifest_path, {"format": SCORE_FORMAT, "binding": release, "panels": results, "usage": scope.report()})
 
 
 def _bag_meta(stage_path: Path) -> pl.DataFrame:
@@ -361,9 +377,91 @@ def _locked_w1(data: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
     return rows, bags, receipt.file_digest(path / "report.json")
 
 
-def report_all(data: Path, run_dir: Path, score_dir: Path, out: Path) -> dict:
+def _full_w1(data: Path) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Load the full sealed W1 evaluation ledger (`351,632` rows, `2,749` bags including all `250` enveda-np-examples)."""
+    from casmi.aligned.feedback_contract import require_digest
+
+    path = data / LOCKED_W1
+    rep = json.loads((path / "report.json").read_text())
+    score_path = require_digest(path / "w1.parquet", rep["outputs"]["w1.parquet"])
+    bags_path = require_digest(path / "w1-rr.parquet", rep["outputs"]["w1-rr.parquet"])
+    bags = pl.read_parquet(bags_path, columns=["bag_id", "qid", "disjoint_1713", "truth_formula", "spectra"])
+    cols = list(dict.fromkeys([*IDENTITY, "formula", "key", "scan_count", "is_true", "forward_v4"]))
+    rows = pl.read_parquet(score_path, columns=cols).sort(["bag_id", "ik14"])
+    return rows, bags
+
+
+def _w1_library_map(stage_path: Path, data: Path) -> pl.DataFrame:
+    """Deterministic per-bag majority library name (`enveda-np-examples`, `enveda-180`, etc.) from staged spectra."""
+    panel = open_staged(stage_path)
+    sp = panel.spectra
+    inst_bags = panel.rows["bag_id"].to_numpy()[panel.cell_index]
+    df = pl.DataFrame({"bag_id": inst_bags, "scan": panel.i_spec}).unique().sort(["bag_id", "scan"])
+    df = df.with_columns(pl.Series("lib_id", sp.lib_id[df["scan"].to_numpy()]))
+    meta = pl.read_parquet(data / "corpus/spectra_store/meta.parquet", columns=["lib_id", "lib"]).unique()
+    return (
+        df.group_by("bag_id", maintain_order=True)
+        .agg(pl.col("lib_id").mode().sort().first().alias("lib_id"))
+        .join(meta, on="lib_id", how="left")
+        .select("bag_id", "lib")
+    )
+
+
+def export_v8_unify(arm_tapes: dict[str, pl.DataFrame], export_dir: Path, finish: dict) -> dict:
+    """Export clean v8-unify-ready parquets (`w1`, `h1`, `np500`, `sg_right`, `sg_perm`) keyed uniquely on `(qid, ik14)`."""
+    export_dir.mkdir(parents=True, exist_ok=True)
+    mapping = {
+        "w1": "w1",
+        "h1": native_report.H1,
+        "np500": native_report.NP500,
+        "sg_right": native_report.RIGHT,
+        "sg_perm": native_report.PERM,
+    }
+    outputs = {}
+    for dst_name, src_name in mapping.items():
+        df = arm_tapes[src_name]
+        out_df = df.select(
+            pl.col("qid").cast(pl.Int64).alias("qid"),
+            pl.col("ik14").cast(pl.String).alias("ik14"),
+            pl.col("spec_ll").cast(pl.Float64).alias("fwd_v5_ll"),
+            pl.col("bilateral_ll").cast(pl.Float64).alias("fwd_v5_bilat"),
+            pl.col("bilateral_ll").cast(pl.Float64).alias("fwd5_ll"),
+            pl.col("smooth_log_m").cast(pl.Float64).alias("smooth_log_m"),
+            pl.col("mean_unmatched").cast(pl.Float64).alias("mean_unmatched"),
+            pl.col("mean_explained").cast(pl.Float64).alias("mean_explained"),
+        )
+        if out_df.select("qid", "ik14").unique().height != out_df.height:
+            raise ValueError(f"export {dst_name}: duplicate (qid, ik14) keys")
+        if any("pc_sid" in c.lower() for c in out_df.columns):
+            raise ValueError(f"export {dst_name}: forbidden pc_sid column")
+        for c in ("fwd_v5_ll", "fwd_v5_bilat", "fwd5_ll", "smooth_log_m", "mean_unmatched", "mean_explained"):
+            if out_df[c].is_null().any() or out_df[c].is_nan().any() or out_df[c].is_infinite().any():
+                raise ValueError(f"export {dst_name}: non-finite values in {c}")
+        dst = export_dir / f"{dst_name}.parquet"
+        tmp = dst.with_suffix(".tmp")
+        out_df.write_parquet(tmp)
+        tmp.replace(dst)
+        outputs[f"{dst_name}.parquet"] = {"rows": out_df.height, "digest": receipt.file_digest(dst)}
+    manifest = {
+        "format": "casmi-forward-v5-v8-unify-export-v1",
+        "checkpoint": finish["checkpoint"],
+        "guard": finish["guard"],
+        "columns": ["qid", "ik14", "fwd_v5_ll", "fwd_v5_bilat", "fwd5_ll", "smooth_log_m", "mean_unmatched", "mean_explained"],
+        "files": outputs,
+    }
+    receipt.write(export_dir / "export_manifest.json", manifest)
+    return manifest
+
+
+def report_all(
+    data: Path,
+    run_dir: Path,
+    score_dir: Path,
+    out: Path,
+    *,
+    export_v8: Path | None = None,
+) -> dict:
     seals = native_report.Inputs()
-    stages, _ = panel_paths(data, seals)
     saved, finish = checked_v5_endpoint(run_dir, data / fit_eval.GUARD)
 
     # Verify score-tape receipts bind cleanly to `run_dir`'s sealed checkpoint before loading.
@@ -388,6 +486,9 @@ def report_all(data: Path, run_dir: Path, score_dir: Path, out: Path) -> dict:
         tape_path = require_digest(score_dir / f"{p}.parquet", marker["output"])
         arm_tapes[p] = pl.read_parquet(tape_path)
 
+    full_w1 = arm_tapes["w1"].height == stock_tapes["w1"].height
+    stages, _ = panel_paths(data, seals, full_w1=full_w1)
+
     # Load exact locked W1, H1, NP500 labels
     w1_rows, w1_bags, _ = _locked_w1(data)
     w1_rows = w1_rows.with_columns(panel=pl.lit("w1"))
@@ -396,19 +497,45 @@ def report_all(data: Path, run_dir: Path, score_dir: Path, out: Path) -> dict:
 
     metas = {p: _bag_meta(stages[p]) for p in ("w1", native_report.H1, native_report.NP500)}
 
-    def _align(rows: pl.DataFrame, st_df: pl.DataFrame, ar_df: pl.DataFrame, *, subset_stock: bool = False) -> pl.DataFrame:
+    def _align(rows: pl.DataFrame, st_df: pl.DataFrame, ar_df: pl.DataFrame, *, subset: bool = False) -> pl.DataFrame:
         st_sel = st_df.select(*IDENTITY, pl.col(scorer.LL).alias("stock"))
-        if subset_stock:
-            st_sel = st_sel.join(rows.select(IDENTITY), on=IDENTITY, how="semi")
         ar_sel = ar_df.select(*IDENTITY, "spec_ll", "bilateral_ll", "smooth_log_m", "mean_unmatched")
+        if subset:
+            keys_id = rows.select(IDENTITY)
+            st_sel = st_sel.join(keys_id, on=IDENTITY, how="semi")
+            ar_sel = ar_sel.join(keys_id, on=IDENTITY, how="semi")
         out_df = rows.join(st_sel, on=IDENTITY, how="left", validate="1:1")
         out_df = out_df.join(ar_sel, on=IDENTITY, how="left", validate="1:1")
         if not out_df["stock"].equals(out_df["forward_v4"]):
             raise ValueError("stock scores disagree with signed Forward-v4.0 comparator")
         return out_df
 
-    w1_df = _align(w1_rows, stock_tapes["w1"], arm_tapes["w1"], subset_stock=True)
+    w1_df = _align(w1_rows, stock_tapes["w1"], arm_tapes["w1"], subset=True)
     panel_dfs = {"w1": (w1_df, w1_bags, True)}
+
+    # If full W1 was scored, also evaluate ALL 250 enveda-np-examples (timsTOF NPs) and full/disjoint W1!
+    extra_w1: dict[str, tuple[pl.DataFrame, pl.DataFrame, bool]] = {}
+    if full_w1:
+        fw_rows, fw_bags = _full_w1(data)
+        fw_rows = fw_rows.with_columns(panel=pl.lit("w1"))
+        fw_df = _align(fw_rows, stock_tapes["w1"], arm_tapes["w1"], subset=False)
+        lib_map = _w1_library_map(stages["w1"], data)
+        np_ex_bags = fw_bags.join(lib_map.filter(pl.col("lib") == "enveda-np-examples"), on="bag_id", how="semi")
+        np_ex_df = fw_df.join(np_ex_bags.select("bag_id"), on="bag_id", how="semi")
+        extra_w1["enveda_np_examples"] = (np_ex_df, np_ex_bags, False)
+        np_ex_sf = (
+            np_ex_df.join(np_ex_bags.select("bag_id", "truth_formula"), on="bag_id", validate="m:1")
+            .filter(pl.col("formula") == pl.col("truth_formula"))
+            .filter(pl.col("is_true").any().over("bag_id") & (~pl.col("is_true")).any().over("bag_id"))
+            .drop("truth_formula")
+        )
+        np_ex_sf_bags = np_ex_bags.join(np_ex_sf.select("bag_id").unique(), on="bag_id", how="semi")
+        extra_w1["enveda_np_examples_sf"] = (np_ex_sf, np_ex_sf_bags, True)
+        disj_bags = fw_bags.filter("disjoint_1713")
+        disj_df = fw_df.join(disj_bags.select("bag_id"), on="bag_id", how="semi")
+        extra_w1["w1_disjoint_all"] = (disj_df, disj_bags, False)
+        extra_w1["w1_all"] = (fw_df, fw_bags, False)
+
     for p in (native_report.H1, native_report.NP500):
         rows = pl.read_parquet(
             seals.bind(labels_root / f"{p}.parquet", seal["outputs"][f"{p}.parquet"]),
@@ -425,6 +552,7 @@ def report_all(data: Path, run_dir: Path, score_dir: Path, out: Path) -> dict:
         "format": REPORT_FORMAT,
         "checkpoint": finish["checkpoint"],
         "stock_sha256": STOCK_SHA,
+        "full_w1": full_w1,
         "model": saved["config"]["model"],
         "ema_observation_head": finish.get("ema_observation_head"),
         "score_modes": {},
@@ -445,6 +573,8 @@ def report_all(data: Path, run_dir: Path, score_dir: Path, out: Path) -> dict:
                 )
                 sf_bags = bags.join(sf.select("bag_id"), on="bag_id", how="semi")
                 mode_res[pname]["same_formula"] = _reduction(sf, sf_bags, col, competitive=True)
+        for ename, (df, bags, comp) in extra_w1.items():
+            mode_res[ename] = _reduction(df, bags, col, competitive=comp)
         # SwapGuard on NP500 table / table_perm using native_report.perm_read
         renamed = {
             k: arm_tapes[k].select(*IDENTITY, pl.col(col).alias(scorer.LL))
@@ -460,6 +590,9 @@ def report_all(data: Path, run_dir: Path, score_dir: Path, out: Path) -> dict:
     )
     results["stock_swap_guard"] = stock_swap
 
+    if export_v8 is not None:
+        results["v8_unify_export"] = export_v8_unify(arm_tapes, export_v8, finish)
+
     receipt.write(out, results)
     # Compact console summary
     for col in ("spec_ll", "bilateral_ll"):
@@ -468,10 +601,14 @@ def report_all(data: Path, run_dir: Path, score_dir: Path, out: Path) -> dict:
         np5 = m[native_report.NP500]["overall"]
         h1 = m[native_report.H1]["overall"]
         sg = m["swap_guard"]
+        extra_s = ""
+        if "enveda_np_examples" in m:
+            enp = m["enveda_np_examples"]
+            extra_s = f" | NP250={enp['arm_mrr25']:.5f} (d={enp['arm_minus_stock']['delta']:+.5f}, n={enp['bags']})"
         print(
             f"[{col:12s}] W1={w1['arm_mrr25']:.5f} (d={w1['arm_minus_stock']['delta']:+.5f} CI={w1['arm_minus_stock']['ci95']}) | "
             f"NP500={np5['arm_mrr25']:.5f} (d={np5['arm_minus_stock']['delta']:+.5f} CI={np5['arm_minus_stock']['ci95']}) | "
-            f"H1={h1['arm_mrr25']:.5f} (d={h1['arm_minus_stock']['delta']:+.5f} CI={h1['arm_minus_stock']['ci95']}) | "
+            f"H1={h1['arm_mrr25']:.5f} (d={h1['arm_minus_stock']['delta']:+.5f} CI={h1['arm_minus_stock']['ci95']}){extra_s} | "
             f"SwapGuard perm={sg['np500-table_perm']['mrr_at_25']['forward_v3_ll']:.5f} rho={sg['right_vs_perm']['median_rho']:.4f}",
             flush=True,
         )
@@ -486,19 +623,28 @@ def main():
     s.add_argument("--run", type=Path, required=True)
     s.add_argument("--out", type=Path, required=True)
     s.add_argument("--workers", type=int, default=2)
+    s.add_argument("--full-w1", action="store_true", help="Score full 5,737-tile W1 stage (incl. all 250 enveda-np-examples)")
+    s.add_argument("--panels", nargs="+", default=list(PANELS), choices=PANELS, help="Subset of panels to score")
 
     r = sub.add_parser("report")
     r.add_argument("--data", type=Path, default=Path("data"))
     r.add_argument("--run", type=Path, required=True)
     r.add_argument("--scores", type=Path, required=True)
     r.add_argument("--out", type=Path, required=True)
+    r.add_argument("--export-v8", type=Path, default=None, help="Export v8-unify-ready parquets to this directory")
 
     args = p.parse_args()
     data = args.data.resolve()
     if args.cmd == "score":
-        score_all(data, args.run.resolve(), args.out.resolve(), args.workers)
+        score_all(data, args.run.resolve(), args.out.resolve(), args.workers, full_w1=args.full_w1, panels=tuple(args.panels))
     else:
-        report_all(data, args.run.resolve(), args.scores.resolve(), args.out.resolve())
+        report_all(
+            data,
+            args.run.resolve(),
+            args.scores.resolve(),
+            args.out.resolve(),
+            export_v8=args.export_v8.resolve() if args.export_v8 is not None else None,
+        )
 
 
 if __name__ == "__main__":
