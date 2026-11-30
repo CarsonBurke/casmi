@@ -444,6 +444,15 @@ def main() -> None:
     ap.add_argument("--work", type=Path, default=ROOT / "data/test/work", help="intermediate files")
     ap.add_argument("--exclusions", type=Path, default=None,
                     help="held-out rehearsal only: what each query must not see (casmi.exclusions)")
+    ap.add_argument("--formula-rescue", action="store_true",
+                    help="enable FormulaHead +-20ppm Stage-1 window rescue for top-K high-prob missing formulas")
+    ap.add_argument("--formula-rescue-writer", type=Path, default=None,
+                    help="analog_v5_24k writer checkpoint carrying FormulaHead (required with --formula-rescue)")
+    ap.add_argument("--formula-rescue-index", type=Path, default=None,
+                    help="FormulaIndex directory containing group_mass.npy & group_formula.npy")
+    ap.add_argument("--formula-rescue-ppm", type=float, default=20.0)
+    ap.add_argument("--formula-rescue-top-k", type=int, default=3)
+    ap.add_argument("--formula-rescue-min-prob", type=float, default=0.05)
     args = ap.parse_args()
     if args.workers is None:
         args.workers = int(os.environ.get("CASMI_THREADS") or compile_cache.grant())
@@ -472,7 +481,29 @@ def main() -> None:
     exclusions = None if args.exclusions is None else Exclusions.read(args.exclusions, queries)
     masses = query_masses(queries, qstore.meta.select("adduct", "precursor_mz"))
     variants = None if args.no_drawing_variants else drawing_variants(args.drawing_variants)
-    cands = build_candidates(masses, library_structures(), args.ppm, threads=args.workers, exclusions=exclusions, variants=variants)
+    lib_structs = library_structures()
+    cands = build_candidates(masses, lib_structs, args.ppm, threads=args.workers, exclusions=exclusions, variants=variants)
+    if args.formula_rescue:
+        if args.formula_rescue_writer is None or args.formula_rescue_index is None:
+            ap.error("--formula-rescue requires --formula-rescue-writer and --formula-rescue-index")
+        from casmi.v8_unify.formula_recall import rescue_candidates_with_formula_head
+
+        cands, resc_rep = rescue_candidates_with_formula_head(
+            cands,
+            queries,
+            qstore,
+            masses,
+            lib_structs,
+            writer_ckpt=args.formula_rescue_writer,
+            formula_index_dir=args.formula_rescue_index,
+            tol_ppm=args.formula_rescue_ppm,
+            top_k=args.formula_rescue_top_k,
+            min_prob=args.formula_rescue_min_prob,
+            threads=args.workers,
+            exclusions=exclusions,
+            variants=variants,
+        )
+        print(f"formula rescue: {resc_rep}", flush=True)
     print(f"candidates: {cands.height} rows for {cands['qid'].n_unique()} of {queries.height} queries")
     if args.mode == "ranker":
         cands = ranker_scores(queries, qstore, cands, inverse, args.unseen_lib,

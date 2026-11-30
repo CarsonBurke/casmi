@@ -336,3 +336,127 @@ def select_shelf_with_quotas(
         chosen.drop("_row_id")
         .sort(["qid", score_col, "ik14"], descending=[False, True, False], nulls_last=True)
     )
+
+
+def rescue_candidates_with_formula_head(
+    cands: pl.DataFrame,
+    queries: pl.DataFrame,
+    qstore,
+    masses: pl.DataFrame,
+    library: pl.DataFrame,
+    *,
+    writer_ckpt,
+    formula_index_dir,
+    tol_ppm: float = 20.0,
+    tol_min_da: float = 0.005,
+    top_k: int = 3,
+    min_prob: float = 0.05,
+    max_cands: int = 512,
+    threads: int = 4,
+    exclusions=None,
+    variants=None,
+    database=None,
+    device: torch.device | None = None,
+) -> tuple[pl.DataFrame, dict]:
+    """Append ``±tol_ppm`` DB candidates ONLY for ``FormulaHead`` top-K formulas missing from ``cands``.
+
+    Strictly zero-leak, zero-``pc_sids``, Kaggle-servable Stage-1 window rescue:
+      1. Runs blind ``FormulaHead`` (`score_formula_head_blind`) from measured ``precursor_mz`` +
+         ``adduct`` over ``±tol_ppm`` (`±20 ppm` default).
+      2. Selects only ``(qid, formula)`` with ``fh_rank <= top_k`` and ``fh_prob >= min_prob``
+         absent from ``cands``'s existing ``±10 ppm`` formula set.
+      3. Calls ``build_candidates`` ONLY on the rescued queries at ``tol_ppm``, semi-joins to
+         the rescued ``(qid, formula)`` targets, anti-joins existing ``(qid, ik14)`` rows, and
+         concatenates with exact schema parity.
+    """
+    import gc
+    import time
+    from pathlib import Path
+
+    from casmi.aligned.analog import acquired_bags
+    from casmi.aligned.writer import Writer, config_of
+    from casmi.denovo.tokens import Vocab
+    from casmi.eval.candidates import build_candidates
+
+    t0 = time.monotonic()
+    dev = device if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ckpt_p = Path(writer_ckpt)
+    fidx_p = Path(formula_index_dir)
+    if not ckpt_p.is_file():
+        raise FileNotFoundError(f"FormulaHead writer checkpoint not found: {ckpt_p}")
+    state = torch.load(ckpt_p, map_location="cpu", weights_only=False)
+    cfg = config_of(state["config"])
+    vocab = Vocab(tuple(state["vocab"]))
+    model = Writer(cfg, len(vocab.tokens)).to(dev)
+    model.load_state_dict(state["model"])
+    model.eval()
+    del state
+
+    f_mass = np.load(fidx_p / "group_mass.npy", mmap_mode="r")
+    f_formula = np.load(fidx_p / "group_formula.npy", mmap_mode="r")
+    fidx = FormulaIndex(f_mass, f_formula)
+
+    q_ord = queries.select(pl.col("qid").cast(pl.Int64), "spectra").sort("qid")
+    acquired, own = acquired_bags(qstore, q_ord["spectra"].to_list(), vocab)
+    qids_arr = q_ord["qid"].to_numpy()
+    fh_df = score_formula_head_blind(
+        model,
+        acquired,
+        fidx,
+        qids_arr,
+        own,
+        tol_ppm=tol_ppm,
+        tol_min_da=tol_min_da,
+        max_cands=max_cands,
+        top_k=max(top_k, 10),
+        device=dev,
+    )
+    del model, acquired, own
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    existing_qf = cands.select(pl.col("qid").cast(pl.Int64), pl.col("formula").cast(pl.String)).unique()
+    resc_qf = select_window_rescue_formulas(fh_df, existing_qf, top_k=top_k, min_prob=min_prob)
+    if resc_qf.is_empty():
+        return cands, {
+            "queries_scored": int(len(qids_arr)),
+            "rescued_formulas": 0,
+            "rescued_queries": 0,
+            "rescued_rows": 0,
+            "wall_s": round(time.monotonic() - t0, 2),
+        }
+
+    qid_dtype = cands.schema["qid"]
+    resc_qids = resc_qf["qid"].unique().cast(masses.schema["qid"])
+    resc_masses = masses.filter(pl.col("qid").is_in(resc_qids))
+    wide_resc = build_candidates(
+        resc_masses,
+        library,
+        tol_ppm,
+        threads=threads,
+        exclusions=exclusions,
+        database=database,
+        variants=variants,
+    )
+    resc_targets = resc_qf.select(pl.col("qid").cast(qid_dtype), "formula").unique()
+    added = (
+        wide_resc.with_columns(pl.col("qid").cast(qid_dtype))
+        .join(resc_targets, on=["qid", "formula"], how="semi")
+        .join(cands.select("qid", "ik14"), on=["qid", "ik14"], how="anti")
+    )
+    if added.is_empty():
+        merged = cands
+    else:
+        merged = pl.concat([cands, added.select(cands.columns)], how="vertical_relaxed")
+
+    return merged, {
+        "queries_scored": int(len(qids_arr)),
+        "rescued_formulas": int(resc_qf.height),
+        "rescued_queries": int(added["qid"].n_unique()) if added.height else 0,
+        "rescued_rows": int(added.height),
+        "tol_ppm": float(tol_ppm),
+        "top_k": int(top_k),
+        "min_prob": float(min_prob),
+        "wall_s": round(time.monotonic() - t0, 2),
+    }

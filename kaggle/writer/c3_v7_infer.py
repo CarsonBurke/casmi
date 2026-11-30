@@ -198,6 +198,8 @@ def infer_v7(
     allocator_gib: float = 13.5,
     alternate_v5_ckpt: Path | None = None,
     v5_issue_cap: int | None = None,
+    strict_smiles: str = "none",
+    temperature: float = 1.0,
 ) -> dict:
     """Run live C3, issue V5-only candidates, or save an alternate decoder tape."""
     import torch
@@ -401,8 +403,10 @@ def infer_v7(
             [formula_counts(fl) for fl in v5_f], v5_k,
             [[[t_to_id[t] for t in row] for row in sl] for sl in v5_st], db_bank, seed_cands,
         )
+        strict_arg: bool | str = False if strict_smiles in ("none", "", None) else strict_smiles
         v5_ids, v5_sc, done_v5, rep_v5 = _decode_slices(
             model_v5, *v5_plan, draws_per_slice=WAVE_WIDTH, q_batch=Q_BATCH, tag="v7_live_v5",
+            strict_smiles=strict_arg, temperature=temperature,
         )
         del model_v5
         gc.collect()
@@ -451,6 +455,7 @@ def infer_v7(
                 _cast_decoder_bf16(alternative, dtype)
             alt_ids, alt_sc, _, alt_report = _decode_slices(
                 alternative, *v5_plan, draws_per_slice=WAVE_WIDTH, q_batch=Q_BATCH, tag="v7_replay_alt_v5",
+                strict_smiles=strict_arg, temperature=temperature,
             )
             del alternative
             gc.collect()
@@ -466,6 +471,7 @@ def infer_v7(
             [formula_counts(fl) for fl in v4_f], v4_k,
             [[[t_to_id[t] for t in row] for row in sl] for sl in v4_st],
             db_bank, seed_cands, draws_per_slice=WAVE_WIDTH, q_batch=Q_BATCH, tag="v7_live_v4",
+            strict_smiles=strict_arg, temperature=temperature,
         )
         del model_v4, db_bank
         gc.collect()
@@ -790,6 +796,8 @@ def main() -> None:
     ap.add_argument("--force-fp16", action="store_true")
     ap.add_argument("--allocator-gib", type=float, default=13.5)
     ap.add_argument("--v5-issue-cap", type=int, help="issue up to this many V5-only novel keys per query")
+    ap.add_argument("--strict-smiles", choices=("none", "grammar", "constrained"), default="none")
+    ap.add_argument("--temperature", type=float, default=1.0)
     args = ap.parse_args()
     res = infer_v7(**vars(args))
     print(json.dumps(res, indent=2), flush=True)
