@@ -29,7 +29,7 @@ from casmi.aligned.holdout import queries as holdout_queries
 from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, STRUCTURES, Acquired, WriterPack
 from casmi.aligned.score import Candidates, ListReader, _cuda, plan
 from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows
-from casmi.aligned.writer import c_feat_dim, context_fields, context_len, evidence_fields
+from casmi.aligned.writer import c_feat_dim, context_len, evidence_fields
 from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES
 from casmi.cuda_graph import compiled
 from casmi.denovo.fast_decode import GuidedDecodeWorkspace
@@ -162,7 +162,8 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                  out_dir: Path, panel_name: str, ws_cache: dict, *,
                  an_store: AnalogStore | None = None, an_list: list[tuple[np.ndarray, np.ndarray]] | None = None,
                  prior_on_w0: bool = False, seed: int = 0, grouped_cross: bool = False,
-                 strict_smiles: bool = False, posterior: torch.Tensor | None = None,
+                 strict_smiles: bool | str = False, temperature: float = 1.0,
+                 posterior: torch.Tensor | None = None,
                  prefix_draws: tuple[int, ...] = (), group_formula_size: bool = False,
                  on_draw_batch=None) -> dict:
     device = next(model.parameters()).device
@@ -175,7 +176,8 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
         encode_cond = ws_cache.setdefault("encode_cond", compiled(model.encode, variants=8, fullgraph=True, dynamic=None))
     counts = torch.as_tensor(formula, device=device)
     heavy = model.heavy(counts)
-    hydrogens = counts[:, ELEMENT_INDEX["H"]] if strict_smiles else None
+    use_grammar = strict_smiles not in (False, "none", None)
+    hydrogens = counts[:, ELEMENT_INDEX["H"]] if use_grammar else None
     rounds = -(-draws // width)
     actual_draws = rounds * width
     if prefix_draws and (tuple(sorted(set(prefix_draws))) != prefix_draws
@@ -245,7 +247,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
             stats["arms"][tag] = {"skipped": True}
             continue
         use_prior = bool(w != 0.0 or prior_on_w0)
-        ws_key = ("gws", q_batch, width, use_prior, has_ctx, grouped_cross, strict_smiles)
+        ws_key = ("gws", q_batch, width, use_prior, has_ctx, grouped_cross, strict_smiles, temperature)
         gws: GuidedDecodeWorkspace | None = ws_cache.get(ws_key)
         ids_out = np.empty((n, actual_draws, L), dtype=np.uint8)
         sc_out = np.empty((n, actual_draws), dtype=np.float32)
@@ -276,7 +278,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                     torch.cuda.empty_cache()
                 gws = GuidedDecodeWorkspace(
                     model, vocab, mc_b, mkc_b, mp_b, mkp_b, model.token_atoms,
-                    width=width, length=L, guidance=w, temperature=1.0, graph_chunk=CHUNK,
+                    width=width, length=L, guidance=w, temperature=temperature, graph_chunk=CHUNK,
                     ctx_mem=cm_b, ctx_mask=cmk_b, use_prior=use_prior, compact_cross=(q_batch > 1),
                     grouped_cross=(grouped_cross and q_batch > 1), strict_smiles=strict_smiles,
                 )
@@ -286,11 +288,11 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                 gws.update_memory(mc_b, mkc_b, mp_b, mkp_b, cm_b, cmk_b)
             batch_out = tuple(x[a:z] for x in (ids_out, sc_out, sp_out, done_out))
             if prefix_draws:
-                _sample_prefixes(gws, hv_b, hydrogens[idx] if strict_smiles else None,
+                _sample_prefixes(gws, hv_b, hydrogens[idx] if use_grammar else None,
                                  stops, batch_out, timings)
             else:
                 block = gws.sample_rounds(
-                    hv_b, rounds, hydrogens=hydrogens[idx] if strict_smiles else None,
+                    hv_b, rounds, hydrogens=hydrogens[idx] if use_grammar else None,
                 )
                 for target, value in zip(batch_out, block, strict=True):
                     target[:] = value.numpy().reshape(q_batch, actual_draws, *target.shape[2:])[:bs]
@@ -374,6 +376,8 @@ def main() -> None:
     ap.add_argument("--prior-on-w0", action="store_true", help="also run autoregressive prior pass when w=0")
     ap.add_argument("--analog-store", type=Path, default=None)
     ap.add_argument("--analog-mode", choices=("none", "mixed", "noe180", "placebo"), default="none")
+    ap.add_argument("--strict-smiles", choices=("none", "grammar", "constrained"), default="none")
+    ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--rescore-dir", type=Path, default=None, help="if set, rescore canonicalized generated cands instead")
     args = ap.parse_args()
 
@@ -398,6 +402,7 @@ def main() -> None:
             report: dict = {"run": str(args.run), "step": int(state["step"]), "lossless": bool(model.config.lossless),
                             "context": int(model.config.context), "analog_mode": args.analog_mode,
                             "draws": args.draws, "q_batch": args.q_batch, "ws": ws_list, "panels": {}}
+            strict_arg: bool | str = False if args.strict_smiles == "none" else args.strict_smiles
             if "clean_z" in panels:
                 qids, formula, spectra, meta = _load_clean_z(pack, model.config.spectra)
                 meta.write_parquet(args.out / "clean_z_meta.parquet")
@@ -405,6 +410,7 @@ def main() -> None:
                 report["panels"]["clean_z"] = decode_panel(
                     model, pack.vocab, pack, pack, qids, formula, spectra, ws_list, args.draws, args.width, args.q_batch,
                     args.out, "clean_z", ws_cache, an_store=an_store, an_list=an_list, prior_on_w0=args.prior_on_w0,
+                    strict_smiles=strict_arg, temperature=args.temperature,
                 )
             if "np500" in panels:
                 cap = PEAKS_LOSSLESS if model.config.lossless else PEAKS
@@ -414,6 +420,7 @@ def main() -> None:
                 report["panels"]["np500"] = decode_panel(
                     model, pack.vocab, acq, pack, qids, formula, spectra, ws_list, args.draws, args.width, args.q_batch,
                     args.out, "np500", ws_cache, an_store=an_store, an_list=an_list, prior_on_w0=args.prior_on_w0,
+                    strict_smiles=strict_arg, temperature=args.temperature,
                 )
             for k in list(ws_cache):
                 if isinstance(k, tuple) and k[0] == "gws":

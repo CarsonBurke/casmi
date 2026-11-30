@@ -17,6 +17,7 @@ from casmi.denovo.model import DecodeCache, Generator
 from casmi.denovo.smiles_grammar import SmilesGrammar
 from casmi.denovo.tokens import Vocab
 from casmi.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
+from casmi.writer.constrained import FormulaConstrainedGrammar
 
 
 class DecodeWorkspace:
@@ -270,7 +271,7 @@ class GuidedDecodeWorkspace:
                  length: int, guidance: float = 0.0, temperature: float = 1.0, graph_chunk: int = 1, *,
                  fp32: bool = False, ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
                  use_prior: bool = True, compact_cross: bool = False, grouped_cross: bool = False,
-                 strict_smiles: bool = False):
+                 strict_smiles: bool | str = False):
         _validate_graph_chunk(graph_chunk, length)
         if not use_prior and guidance != 0.0:
             raise ValueError('use_prior=False requires guidance == 0.0')
@@ -347,7 +348,14 @@ class GuidedDecodeWorkspace:
         self.score_cond = torch.zeros(self.total, device=device, dtype=torch.float32)
         self.score_prior = torch.zeros(self.total, device=device, dtype=torch.float32)
         self.ids = torch.full((self.total, length), vocab.pad, device=device, dtype=torch.long)
-        self.grammar = SmilesGrammar(vocab, self.total, length, device) if strict_smiles else None
+        if strict_smiles == "constrained":
+            self.grammar = FormulaConstrainedGrammar(vocab, self.total, length, device)
+        elif strict_smiles in (True, "grammar"):
+            self.grammar = SmilesGrammar(vocab, self.total, length, device)
+        elif strict_smiles in (False, "none", None):
+            self.grammar = None
+        else:
+            raise ValueError(f"unknown strict_smiles mode: {strict_smiles!r}")
         self.forward_cond = compiled(model.step, variants=8, fullgraph=True, dynamic=None) if use_compile else model.step
         self.forward_prior = (compiled(model.step, variants=8, fullgraph=True, dynamic=None) if use_compile else model.step) if self.use_prior else None
         self.guided_probs = compiled(self._guided_probs, variants=8, fullgraph=True, dynamic=None) if use_compile else self._guided_probs
@@ -372,7 +380,10 @@ class GuidedDecodeWorkspace:
             allowed[:, self.vocab.eos] = heavy_complete
             failed = torch.zeros_like(inactive)
         else:
-            allowed = self.grammar.mask(allowed, heavy_complete)
+            if isinstance(self.grammar, FormulaConstrainedGrammar):
+                allowed = self.grammar.mask(allowed, heavy_complete, self.remaining, self.cond_cache.position)
+            else:
+                allowed = self.grammar.mask(allowed, heavy_complete)
             failed = ~allowed.any(-1) & ~inactive
         return allowed, inactive | failed, failed
 
