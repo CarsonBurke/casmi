@@ -169,6 +169,13 @@ class Stage3TrainConfig:
     s3_gauge_weight: float = 0.0
     s3_con_perm_gauge_weight: float = 0.0
     s3_perm_weight: float = 0.0
+    s3_perm_p_sd_floor: float = 0.05
+    s3_perm_var_weight: float = 1.0
+    s3_perm_truth_weight: float = 1.0
+    s3_perm_cov_weight: float = 0.5
+    s3_perm_z_clip: float = 0.0
+    dead_scan_safe_smin: bool = False
+    grass_tau: float = 0.0
     ema_epochs: float = 0.25
     val_every_steps: int = 0
     log_every: int = 50
@@ -406,6 +413,8 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         con_init_scale=cfg.con_init_scale,
         use_omni_readout=cfg.use_omni_readout,
         omni_r_dropout=cfg.omni_r_dropout,
+        dead_scan_safe_smin=cfg.dead_scan_safe_smin,
+        grass_tau=cfg.grass_tau,
     )
     model = IsoFormer(mcfg).to(device)
     if cfg.init_qbag:
@@ -669,6 +678,8 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         ("fp_hidden", 0), ("fp_mlp_dropout", 0.0), ("con_zero_init_mol", False), ("con_init_scale", 0.0),
         ("use_omni_readout", False), ("omni_r_dropout", 0.0), ("init_qbag", ""), ("scalar_lr_mult", 1.0),
         ("backbone_max_grad_norm", 0.0), ("s2_accum", 1), ("shuffle_s2", False),
+        ("s3_perm_p_sd_floor", 0.05), ("s3_perm_var_weight", 1.0), ("s3_perm_truth_weight", 1.0),
+        ("s3_perm_cov_weight", 0.5), ("s3_perm_z_clip", 0.0), ("dead_scan_safe_smin", False), ("grass_tau", 0.0),
     ):
         if getattr(cfg, k) == default:
             optimizer_config.pop(k, None)
@@ -950,6 +961,11 @@ def _stage3_objective(model, out3, bag3, meta3, parts, cfg, mcfg, *, fast_anchor
         l_s3_perm = s3_r_iso_perm_loss(
             out3.r_iso, out3.r_iso_perm, out3.perm_cols,
             bag3.cand_mol, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
+            var_weight=cfg.s3_perm_var_weight,
+            truth_contrast_weight=cfg.s3_perm_truth_weight,
+            cov_weight=cfg.s3_perm_cov_weight,
+            p_sd_floor=cfg.s3_perm_p_sd_floor,
+            z_clip=cfg.s3_perm_z_clip,
         )
         l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.s3_perm_weight * l_s3_perm
     if cfg.lib_aux_weight > 0.0 and out3.lib_out is not None and model.library_donor is not None:
@@ -1655,6 +1671,13 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--con-init-scale", type=float, default=0.0)
         sp.add_argument("--use-omni-readout", action="store_true")
         sp.add_argument("--omni-r-dropout", type=float, default=0.0)
+        sp.add_argument("--s3-perm-p-sd-floor", type=float, default=0.05)
+        sp.add_argument("--s3-perm-var-weight", type=float, default=1.0)
+        sp.add_argument("--s3-perm-truth-weight", type=float, default=1.0)
+        sp.add_argument("--s3-perm-cov-weight", type=float, default=0.5)
+        sp.add_argument("--s3-perm-z-clip", type=float, default=0.0)
+        sp.add_argument("--dead-scan-safe-smin", action="store_true")
+        sp.add_argument("--grass-tau", type=float, default=0.0)
         sp.add_argument("--init-qbag", default="")
         sp.add_argument("--qbag-lr-scale", type=float, default=0.20)
         sp.add_argument("--qbag-l2-sp-weight", type=float, default=1e-2)
@@ -1711,6 +1734,13 @@ def main(argv: list[str] | None = None) -> None:
         s3_gauge_weight=args.s3_gauge_weight,
         s3_con_perm_gauge_weight=args.s3_con_perm_gauge_weight,
         s3_perm_weight=args.s3_perm_weight,
+        s3_perm_p_sd_floor=args.s3_perm_p_sd_floor,
+        s3_perm_var_weight=args.s3_perm_var_weight,
+        s3_perm_truth_weight=args.s3_perm_truth_weight,
+        s3_perm_cov_weight=args.s3_perm_cov_weight,
+        s3_perm_z_clip=args.s3_perm_z_clip,
+        dead_scan_safe_smin=args.dead_scan_safe_smin,
+        grass_tau=args.grass_tau,
         ev_dropout=args.ev_dropout,
         use_cand_ev=not args.no_cand_ev,
         library_sidecar=args.library_sidecar,

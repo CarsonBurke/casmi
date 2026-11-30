@@ -18,7 +18,7 @@ import json
 import math
 import time
 from contextlib import ExitStack
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +32,13 @@ from casmi.forward.model import ForwardConfig
 from casmi.forward.train import TrainConfig
 from casmi.omni import startup, train
 from casmi.omni.contracts import OmniShape
-from casmi.omni.model import OmniLoss, OmniModel, cascade_optimizers, load_cascade_warm_start
+from casmi.omni.model import (
+    OmniLoss,
+    OmniModel,
+    cascade_optimizers,
+    load_cascade_warm_start,
+    load_physics_warm_start,
+)
 from casmi.training import EMA, Waited, ema_decay, lr_at
 
 FORMAT = "omni-v5-cascade-v1"
@@ -84,7 +90,18 @@ def load_warm_checkpoints(net: OmniModel, fwd_ckpt: Path, omni_ckpt: Path | None
             "digest": receipt.file_digest(omni_ckpt),
             "step": ock.get("step"),
         }
-    info = load_cascade_warm_start(net, fwd_sd, omni_sd)
+    use_physics = (
+        not net.cfg.neutral_domain
+        or net.cfg.no_ce_quadrature
+        or net.cfg.learned_stepped_weights
+        or net.cfg.domain_blind_r
+        or any(k.startswith("obs.") for k in fwd_sd)
+    )
+    info = (
+        load_physics_warm_start(net, fwd_sd, omni_sd)
+        if use_physics
+        else load_cascade_warm_start(net, fwd_sd, omni_sd)
+    )
     return {
         "format": FORMAT,
         "forward_init": fwd_meta | {
@@ -92,6 +109,7 @@ def load_warm_checkpoints(net: OmniModel, fwd_ckpt: Path, omni_ckpt: Path | None
             "n_encoder_keys": info["n_encoder_keys"],
         },
         "omni_init": (omni_meta | {"loaded_params": info["loaded_qer_params"]}) if omni_meta is not None else None,
+        "transplanted_obs": info.get("transplanted_obs", []),
         "fresh_modules": info["fresh_modules"],
     }
 
@@ -141,12 +159,20 @@ def verified_v4_inputs(args: argparse.Namespace):
         frag_layers=args.frag_layers,
         frag_cascade=args.frag_cascade,
         ce_missing=args.ce_missing,
+        neutral_domain=args.neutral_domain,
+        no_ce_quadrature=args.ce_quadrature,
+        learned_stepped_weights=args.learned_stepped_weights,
+        domain_blind_r=args.domain_blind_r,
+        grass_tau=args.grass_tau,
+        absence_weight=args.absence_weight,
         schedule="cosine",
     ).sized(plan)
     held.check(plan, cfg)
 
     fwd_ck = torch.load(args.fwd_ckpt, map_location="cpu", weights_only=False)
-    fwd_mcfg = fwd_ck["config"]["model"]
+    fwd_mcfg_raw = fwd_ck["config"]["model"]
+    fc_fields = {f.name for f in fields(ForwardConfig)}
+    fwd_mcfg = {k: v for k, v in fwd_mcfg_raw.items() if k in fc_fields}
     adducts = tuple(fwd_ck["config"].get("adducts") or train.kinetics_adducts(cfg, ForwardConfig(**fwd_mcfg)))
     model_cfg = ForwardConfig(
         **{
@@ -549,6 +575,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--frag-cascade", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--cascade-checkpoint", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--ce-missing", type=float, default=0.35)
+    ap.add_argument("--neutral-domain", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--ce-quadrature", action=argparse.BooleanOptionalAction, default=False)
+    ap.add_argument("--learned-stepped-weights", action=argparse.BooleanOptionalAction, default=False)
+    ap.add_argument("--domain-blind-r", action=argparse.BooleanOptionalAction, default=False)
+    ap.add_argument("--grass-tau", type=float, default=0.0)
+    ap.add_argument("--absence-weight", type=float, default=0.0)
     ap.add_argument("--lr", type=float, default=4e-4)
     ap.add_argument("--muon-lr", type=float, default=4e-3)
     ap.add_argument("--weight-decay", type=float, default=0.05)

@@ -245,11 +245,13 @@ class Query(nn.Module):
     where neither R nor G reads it, so no projection goes untrained); n_adducts: the adduct vocabulary (s_adduct's); heads: attention heads (head width d / heads, at least 16 for
     flex attention, rotary pairs a quarter of it)."""
 
-    def __init__(self, d: int, layers: int, d_z: int, d_q: int, n_adducts: int, heads: int):
+    def __init__(self, d: int, layers: int, d_z: int, d_q: int, n_adducts: int, heads: int, *,
+                 domain_blind_r: bool = False):
         super().__init__()
         if d % heads or d // heads < 16 or (d // heads) % 4:
             raise ValueError("Q's head width d / heads must be a multiple of 4 and at least 16")
         self.d, self.layers, self.d_z, self.d_q, self.n_adducts, self.heads = d, layers, d_z, d_q, n_adducts, heads
+        self.domain_blind_r = bool(domain_blind_r)
         self.fourier = Fourier(N_FOURIER)
         self.peak_in = nn.Sequential(nn.Linear(PEAK_IN, d), ReLU2(), nn.Linear(d, d))
         self.cond = ConditionEncoder(ForwardConfig(d_model=d, n_adducts=n_adducts, library=False), domain=False)
@@ -266,7 +268,9 @@ class Query(nn.Module):
         self.spec_out = nn.Linear(d + d_z, SPEC_OUT)
         self.gate_out = nn.Linear(d, 1)
         self.state_out = nn.Linear(d, d_q) if d_q else None
-        self.domain_out = nn.Embedding(len(DOMAINS), SPEC_OUT)  # the calibration heads' per-domain offsets
+        # Calibration heads' per-domain offsets: when domain_blind_r=True, only the 4 physical scalars
+        # (du1, du2, floor_shift, log_rho) have per-domain rows; dr stays strictly domain-blind (zero).
+        self.domain_out = nn.Embedding(len(DOMAINS), 4 if self.domain_blind_r else SPEC_OUT)
         nn.init.zeros_(self.domain_out.weight)
         nn.init.zeros_(self.spec_out.weight)
         nn.init.zeros_(self.spec_out.bias)
@@ -348,7 +352,11 @@ class Query(nn.Module):
         mean = torch.zeros(shape.queries, self.d, device=h.device).index_add(0, qi, tok * sv[:, None].float())
         mean = mean / cnt.clamp(min=1)[:, None]
         z = torch.where((cnt > 0)[:, None], self.z_out(mean), 0.0)
-        so = self.spec_out(torch.cat([tok, z[qi]], -1)) + self.domain_out(dom)
+        dom_off = self.domain_out(dom)
+        if self.domain_blind_r:
+            zeros_r = dom_off.new_zeros((dom_off.shape[0], R_DIM))
+            dom_off = torch.cat([dom_off[:, :2], zeros_r, dom_off[:, 2:]], dim=-1)
+        so = self.spec_out(torch.cat([tok, z[qi]], -1)) + dom_off
         so = torch.where(sv[:, None], so, 0.0)
         raw = self.gate_out(pk).squeeze(-1)
         gate = NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND)

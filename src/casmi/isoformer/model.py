@@ -156,6 +156,9 @@ class IsoFormerConfig:
     con_init_scale: float = 0.0  # initial scalar value of MolContrastiveHead.direct_con_scale
     use_omni_readout: bool = False  # True: fuse frozen pretrained Omni v4 Readout R_cell as gated anchor + ctx gaps
     omni_r_dropout: float = 0.0  # training query-level dropout on omni_r_cell (blocks crutch collapse of axial trunk!)
+    # Stage 5 / E2E v11 physics-native upgrades (default False/0.0 for 100% v10 checkpoint parity)
+    dead_scan_safe_smin: bool = False  # candidate-permutation-invariant dead/ringing scan veto before scan_smin
+    grass_tau: float = 0.0  # >0: soft <1% grass peak reweighting on PeakBag.w (matches Omni-v6-Physics / Forward-v5-v3)
 
 
 class PeakBag(NamedTuple):
@@ -237,6 +240,54 @@ class IsoFormerOut(NamedTuple):
     s_con_perm: torch.Tensor | None = None  # optional (B_q, K_cand) training-only cross-bag permuted-spectrum cosine
     r_iso_perm: torch.Tensor | None = None  # optional (B_q, K_p) training-only wrong-spectrum S3 r_iso anti-prior probe
     perm_cols: torch.Tensor | None = None  # optional (B_q, K_p) int64 candidate column indices for r_iso_perm
+
+
+def _soft_grass_bag_w(
+    w: torch.Tensor, scan_idx: torch.Tensor, valid: torch.Tensor, s_bag: int, tau: float
+) -> torch.Tensor:
+    """Soft `<1%` grass reweighting on `PeakBag.w` `(B_q, P)` normalized per `(bag, scan)` (matches Forward-v5-v3)."""
+    if tau <= 0.0:
+        return w
+    wf = torch.where(valid, w.float().clamp(min=0.0), torch.zeros_like(w, dtype=torch.float32))
+    s_oh = F.one_hot(scan_idx.clamp(0, s_bag - 1), s_bag).float() * valid[..., None].float()  # (B_q, P, S_bag)
+    # Max peak weight per (bag, scan)
+    w_per_s = wf[..., None] * s_oh  # (B_q, P, S_bag)
+    max_w_s = w_per_s.amax(dim=1).clamp(min=1e-12)  # (B_q, S_bag)
+    max_w_p = (s_oh * max_w_s[:, None, :]).sum(dim=-1).clamp(min=1e-12)  # (B_q, P)
+    rel = (wf / max_w_p).square()  # linear relative intensity (since w ~ sqrt(I))
+    raw = torch.where(valid, wf * (rel / (rel + float(tau))), torch.zeros_like(wf))
+    tot_s = (raw[..., None] * s_oh).sum(dim=1).clamp(min=1e-12)  # (B_q, S_bag)
+    tot_p = (s_oh * tot_s[:, None, :]).sum(dim=-1).clamp(min=1e-12)  # (B_q, P)
+    return torch.where(valid, raw / tot_p, torch.zeros_like(wf)).to(w.dtype)
+
+
+def _dead_scan_veto_mask(
+    s_has: torch.Tensor,
+    s_onehot: torch.Tensor,
+    has_grid: torch.Tensor,
+    w_bag: torch.Tensor,
+    *,
+    min_expl: float = 0.10,
+    good_thresh: float = 0.25,
+) -> torch.Tensor:
+    """Candidate-permutation-invariant dead/ringing scan mask `(B_q, K, S_bag)` protecting `scan_smin`.
+
+    A scan `s` is marked dead if the MAXIMUM explained peak weight across ALL valid candidates is `< min_expl`
+    while the bag has at least one clean scan with max explained weight `>= good_thresh`.
+    Strictly symmetric in candidate order (`amax(dim=1)`), with safe fallback to `s_has` if all scans are dead.
+    """
+    with torch.no_grad():
+        w_p = w_bag.float()[:, None, :, None]  # (B_q, 1, P, 1)
+        scan_w_tot = (s_onehot * w_p).sum(dim=2)  # (B_q, K, S_bag)
+        scan_w_exp = (s_onehot * w_p * has_grid[..., None].float()).sum(dim=2)  # (B_q, K, S_bag)
+        scan_expl = scan_w_exp / scan_w_tot.clamp(min=1e-8)  # (B_q, K, S_bag)
+        scan_expl_v = torch.where(s_has, scan_expl, torch.full_like(scan_expl, -1.0))
+        scan_expl_max = scan_expl_v.amax(dim=1)  # (B_q, S_bag) symmetric over K!
+        bag_max_expl = scan_expl_max.amax(dim=1, keepdim=True)  # (B_q, 1)
+        is_dead = (scan_expl_max >= 0.0) & (scan_expl_max < min_expl) & (bag_max_expl >= good_thresh)
+        s_clean = s_has & (~is_dead[:, None, :])
+        use_clean = s_clean.any(dim=2, keepdim=True)
+        return torch.where(use_clean, s_clean, s_has)
 
 
 def p_absent_from_scores(
@@ -2191,6 +2242,11 @@ class IsoFormer(nn.Module):
         B_q, K, P = bag.inst_peak.shape
         d, H = self.cfg.d_model, self.cfg.n_heads
         dev = bag.mz.device
+        if self.cfg.grass_tau > 0.0:
+            w_grass = _soft_grass_bag_w(
+                bag.w, bag.scan_idx, bag.valid, bag.scan_valid.shape[1], self.cfg.grass_tau
+            )
+            bag = bag._replace(w=w_grass)
 
         # 1. O(M) Graph Adapter + dynamic molecule token unpacking + O(F) fragment-atom binding & row context
         tok_adapt, mol_tokens, mol_valid, mol_n_tok = self._unpack_molecules(bb, max_atoms_hint=bag.max_atoms)
@@ -2312,11 +2368,16 @@ class IsoFormer(nn.Module):
             s_has = (s_onehot.sum(dim=2) > 0) & bag.cand_valid[:, :, None]  # (B_q, K, S_bag)
             s_mean_emb = torch.matmul(s_onehot.transpose(-1, -2), s_emb) / s_cnt[..., None]
 
-            n_s = s_has.sum(dim=2, keepdim=True).clamp(min=1).float()
-            scan_mean = (s_mean_emb * s_has[..., None].float()).sum(dim=2) / n_s
-            s_for_min = torch.where(s_has[..., None], s_mean_emb, torch.full_like(s_mean_emb, 1e4))
+            s_pool_mask = (
+                _dead_scan_veto_mask(s_has, s_onehot, has_grid, bag.w)
+                if self.cfg.dead_scan_safe_smin
+                else s_has
+            )
+            n_s = s_pool_mask.sum(dim=2, keepdim=True).clamp(min=1).float()
+            scan_mean = (s_mean_emb * s_pool_mask[..., None].float()).sum(dim=2) / n_s
+            s_for_min = torch.where(s_pool_mask[..., None], s_mean_emb, torch.full_like(s_mean_emb, 1e4))
             s_for_max = torch.where(s_has[..., None], s_mean_emb, torch.full_like(s_mean_emb, -1e4))
-            has_any_s = s_has.any(dim=2, keepdim=True).float()
+            has_any_s = s_pool_mask.any(dim=2, keepdim=True).float()
             # Smooth soft-min / soft-max across scans (temperature 1.0) for differentiable veto gradients
             scan_smin = -torch.logsumexp(-s_for_min, dim=2) * has_any_s
             scan_smax = torch.logsumexp(s_for_max, dim=2) * has_any_s
@@ -2610,11 +2671,16 @@ class IsoFormer(nn.Module):
             s_cnt = s_onehot.sum(dim=2).clamp(min=1.0)
             s_has = (s_onehot.sum(dim=2) > 0) & cand_valid_p[:, :, None]
             s_mean_emb = torch.matmul(s_onehot.transpose(-1, -2), s_emb) / s_cnt[..., None]
-            n_s = s_has.sum(dim=2, keepdim=True).clamp(min=1).float()
-            scan_mean = (s_mean_emb * s_has[..., None].float()).sum(dim=2) / n_s
-            s_for_min = torch.where(s_has[..., None], s_mean_emb, torch.full_like(s_mean_emb, 1e4))
+            s_pool_mask = (
+                _dead_scan_veto_mask(s_has, s_onehot, has_grid_p, w_p)
+                if self.cfg.dead_scan_safe_smin
+                else s_has
+            )
+            n_s = s_pool_mask.sum(dim=2, keepdim=True).clamp(min=1).float()
+            scan_mean = (s_mean_emb * s_pool_mask[..., None].float()).sum(dim=2) / n_s
+            s_for_min = torch.where(s_pool_mask[..., None], s_mean_emb, torch.full_like(s_mean_emb, 1e4))
             s_for_max = torch.where(s_has[..., None], s_mean_emb, torch.full_like(s_mean_emb, -1e4))
-            has_any_s = s_has.any(dim=2, keepdim=True).float()
+            has_any_s = s_pool_mask.any(dim=2, keepdim=True).float()
             scan_smin = -torch.logsumexp(-s_for_min, dim=2) * has_any_s
             scan_smax = torch.logsumexp(s_for_max, dim=2) * has_any_s
 
