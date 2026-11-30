@@ -659,7 +659,15 @@ class CrossAttn(nn.Module):
 class BondNeighborAttn(nn.Module):
     """1-layer bond-biased atom self-attention propagating corroboration/falsification along chemical bonds."""
 
-    def __init__(self, d: int, heads: int, dropout: float = 0.0, *, use_ssmax: bool = False):
+    def __init__(
+        self,
+        d: int,
+        heads: int,
+        dropout: float = 0.0,
+        *,
+        use_ssmax: bool = False,
+        layerscale_init: float = 0.0,
+    ):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
@@ -678,6 +686,7 @@ class BondNeighborAttn(nn.Module):
         self.drop = nn.Dropout(dropout)
         nn.init.normal_(self.out.weight, std=0.02)
         nn.init.zeros_(self.out.bias)
+        self.ls = nn.Parameter(torch.full((d,), float(layerscale_init))) if layerscale_init > 0.0 else None
 
     def forward(self, a: torch.Tensor, atom_valid: torch.Tensor, bond_adj: torch.Tensor) -> torch.Tensor:
         N, A, d = a.shape
@@ -693,7 +702,10 @@ class BondNeighborAttn(nn.Module):
         eye = torch.eye(A, device=a.device, dtype=torch.bool)[None, None, :, :]
         bias = bias.masked_fill(~(atom_valid[:, None, None, :] | eye), _neg_mask(bias.dtype))
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
-        return a + self.drop(self.out(out.transpose(1, 2).reshape(N, A, d))) * atom_valid[..., None].to(a.dtype)
+        upd = self.drop(self.out(out.transpose(1, 2).reshape(N, A, d)))
+        if self.ls is not None:
+            upd = upd * self.ls.to(upd.dtype)
+        return a + upd * atom_valid[..., None].to(a.dtype)
 
 
 def _formula_group_mask(cand_valid: torch.Tensor, cand_formula_id: torch.Tensor | None) -> torch.Tensor:
@@ -831,6 +843,7 @@ class TreeCrossAxialLayer(nn.Module):
         comp_same_formula_only: bool = True,
         use_ssmax: bool = False,
         use_p2a_hit_bias: bool = False,
+        layerscale_init: float = 0.0,
     ):
         super().__init__()
         self.heads = heads
@@ -857,7 +870,11 @@ class TreeCrossAxialLayer(nn.Module):
         self.a2p = CrossAttn(d, heads, dropout, use_ssmax=use_ssmax) if atom_update else None
         a2p_init = 1.5 if use_p2a_hit_bias else 0.0
         self.a2p_hit_bias = nn.Parameter(torch.full((1, heads, 1, 1), a2p_init)) if atom_update else None
-        self.bond_prop = BondNeighborAttn(d, heads, dropout, use_ssmax=use_ssmax) if atom_update else None
+        self.bond_prop = (
+            BondNeighborAttn(d, heads, dropout, use_ssmax=use_ssmax, layerscale_init=layerscale_init)
+            if atom_update
+            else None
+        )
         self.ln_af = nn.LayerNorm(d) if atom_update else None
         self.ffn_a = (
             nn.Sequential(nn.Linear(d, 2 * d), ReLU2(), nn.Dropout(dropout), nn.Linear(2 * d, d))
@@ -867,6 +884,20 @@ class TreeCrossAxialLayer(nn.Module):
         if self.ffn_a is not None:
             nn.init.normal_(self.ffn_a[-1].weight, std=0.02)
             nn.init.zeros_(self.ffn_a[-1].bias)
+
+        if layerscale_init > 0.0:
+            ls_val = float(layerscale_init)
+            self.ls_p2a = nn.Parameter(torch.full((d,), ls_val))
+            self.ls_p_attn = nn.Parameter(torch.full((d,), ls_val))
+            self.ls_p_ffn = nn.Parameter(torch.full((d,), ls_val))
+            self.ls_a2p = nn.Parameter(torch.full((d,), ls_val)) if atom_update else None
+            self.ls_a_ffn = nn.Parameter(torch.full((d,), ls_val)) if atom_update else None
+        else:
+            self.ls_p2a = None
+            self.ls_p_attn = None
+            self.ls_p_ffn = None
+            self.ls_a2p = None
+            self.ls_a_ffn = None
 
         self.cand = None
         if comparative:
@@ -899,9 +930,12 @@ class TreeCrossAxialLayer(nn.Module):
             fm_p2a = frag_mask.contiguous().view(N, 1, -1).to(x.dtype)
             w_p2a = self.p2a_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
             p2a_bias = torch.bmm(w_p2a, fm_p2a).view(N, H, P, a.shape[1])
-            x = x + self.p2a(x, a, atom_valid, attn_bias=p2a_bias)
+            p2a_upd = self.p2a(x, a, atom_valid, attn_bias=p2a_bias)
         else:
-            x = x + self.p2a(x, a, atom_valid)
+            p2a_upd = self.p2a(x, a, atom_valid)
+        if self.ls_p2a is not None:
+            p2a_upd = p2a_upd * self.ls_p2a.to(p2a_upd.dtype)
+        x = x + p2a_upd
 
         q, k, v = self.qkv_p(self.ln_p(x)).view(N, P, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)).to(v.dtype), F.rms_norm(k, (hd,)).to(v.dtype)
@@ -911,8 +945,14 @@ class TreeCrossAxialLayer(nn.Module):
         k = rope.apply(k, cos, sin).to(v.dtype)
         pa_bias = peak_pair_bias.clamp(min=_neg_mask(q.dtype)).to(q.dtype).contiguous()
         pa = F.scaled_dot_product_attention(q, k, v, attn_mask=pa_bias)
-        x = x + self.drop(self.out_p(pa.transpose(1, 2).reshape(N, P, d)))
-        x = x + self.drop(self.ffn_p(self.ln_pf(x)))
+        pa_upd = self.drop(self.out_p(pa.transpose(1, 2).reshape(N, P, d)))
+        if self.ls_p_attn is not None:
+            pa_upd = pa_upd * self.ls_p_attn.to(pa_upd.dtype)
+        x = x + pa_upd
+        ffn_p_upd = self.drop(self.ffn_p(self.ln_pf(x)))
+        if self.ls_p_ffn is not None:
+            ffn_p_upd = ffn_p_upd * self.ls_p_ffn.to(ffn_p_upd.dtype)
+        x = x + ffn_p_upd
         x = x * peak_valid[..., None].to(x.dtype)
 
         if self.a2p is not None:
@@ -920,9 +960,15 @@ class TreeCrossAxialLayer(nn.Module):
             fm_t = frag_mask.transpose(1, 2).contiguous().view(N, 1, -1).to(x.dtype)
             w_hit = self.a2p_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
             hit_bias = torch.bmm(w_hit, fm_t).view(N, H, a.shape[1], P)
-            a = a + self.a2p(a, x, peak_valid, attn_bias=hit_bias)
+            a2p_upd = self.a2p(a, x, peak_valid, attn_bias=hit_bias)
+            if self.ls_a2p is not None:
+                a2p_upd = a2p_upd * self.ls_a2p.to(a2p_upd.dtype)
+            a = a + a2p_upd
             a = self.bond_prop(a, atom_valid, bond_adj)
-            a = a + self.drop(self.ffn_a(self.ln_af(a)))
+            ffn_a_upd = self.drop(self.ffn_a(self.ln_af(a)))
+            if self.ls_a_ffn is not None:
+                ffn_a_upd = ffn_a_upd * self.ls_a_ffn.to(ffn_a_upd.dtype)
+            a = a + ffn_a_upd
             a = a * atom_valid[..., None].to(a.dtype)
 
         if self.cand is not None:

@@ -82,6 +82,7 @@ class SpecUniConfig:
     rag_direct_gate_scale: float = 2.0
     grad_checkpoint_layers: bool = True
     dropout: float = 0.10
+    layerscale_init: float = 0.0  # >0 enables per-channel learnable LayerScale in TreeCrossAxialLayer & SpecDuel
 
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128

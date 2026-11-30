@@ -165,6 +165,42 @@ def _parse_domain_weights(spec: str | None) -> dict[str, float]:
     return out
 
 
+def _load_writer_hn_bags(
+    hn_dir: Path,
+    *,
+    max_cands: int = 24,
+    max_scans: int = 12,
+    seed: int = 42,
+) -> list[dict]:
+    """Load strictly V4-clean writer-generated same-formula hard-negative bags."""
+    df = pl.read_parquet(Path(hn_dir) / "bags.parquet")
+    rng = np.random.default_rng(seed)
+    bags: list[dict] = []
+    for row in df.iter_rows(named=True):
+        rows_l = list(row["rows"])[:max_cands]
+        fids_l = list(row["formula_ids"])[:max_cands]
+        t_idx_orig = int(row["truth_idx"])
+        scans = list(row["spectra"])[:max_scans]
+        if len(rows_l) < 2 or not scans or t_idx_orig < 0 or t_idx_orig >= len(rows_l):
+            continue
+        perm = rng.permutation(len(rows_l))
+        rows_s = [rows_l[i] for i in perm]
+        fids_s = [fids_l[i] for i in perm]
+        t_idx = int(np.where(perm == t_idx_orig)[0][0])
+        bags.append(
+            {
+                "bag_id": int(row["bag_id"]),
+                "qid": int(row["qid"]),
+                "rows": rows_s,
+                "formula_ids": fids_s,
+                "spectra": scans,
+                "truth_idx": t_idx,
+                "bag_has_truth": True,
+            }
+        )
+    return bags
+
+
 class _PrefetchBatches:
     """Background multi-threaded prefetcher using FastBagPacker with pinned host buffers (0 ms main-thread wait)."""
 
@@ -182,6 +218,9 @@ class _PrefetchBatches:
         q_size: int = 8,
         pin: bool = True,
         bag_weights: np.ndarray | None = None,
+        hn_packer: FastBagPacker | None = None,
+        hn_bags: list[dict] | None = None,
+        hn_frac: float = 0.0,
     ):
         import queue
         import threading
@@ -190,26 +229,57 @@ class _PrefetchBatches:
         self._q: queue.Queue = queue.Queue(maxsize=q_size)
         self._stop = threading.Event()
         self._pool = ThreadPoolExecutor(max_workers=n_workers)
+        use_hn = hn_packer is not None and hn_bags is not None and len(hn_bags) >= batch_bags and hn_frac > 0.0
 
         def _next_order(rng: np.random.Generator) -> np.ndarray:
             if bag_weights is not None:
                 return sample_weighted_epoch_order(bag_weights, rng)
             return rng.permutation(len(bags))
 
+        def _shuffle_bag_cands(bag: dict, rng: np.random.Generator) -> dict:
+            rows_l = bag["rows"]
+            n_c = len(rows_l)
+            if n_c <= 1:
+                return bag
+            perm = rng.permutation(n_c)
+            t_orig = bag["truth_idx"]
+            t_new = int(np.where(perm == t_orig)[0][0]) if 0 <= t_orig < n_c else t_orig
+            return {
+                **bag,
+                "rows": [rows_l[i] for i in perm],
+                "formula_ids": [bag["formula_ids"][i] for i in perm],
+                "truth_idx": t_new,
+            }
+
         def _producer():
             rng = np.random.default_rng(seed)
             order = _next_order(rng)
             ptr = 0
+            hn_order = rng.permutation(len(hn_bags)) if use_hn else None
+            hn_ptr = 0
             futs = []
             try:
                 while not self._stop.is_set():
                     while len(futs) < n_workers * 2 and not self._stop.is_set():
-                        if ptr + batch_bags > len(order):
-                            order = _next_order(rng)
-                            ptr = 0
-                        bb = [bags[int(i)] for i in order[ptr : ptr + batch_bags]]
-                        ptr += batch_bags
-                        futs.append(self._pool.submit(packer.pack, bb, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin))
+                        if use_hn and rng.random() < hn_frac:
+                            assert hn_order is not None and hn_bags is not None and hn_packer is not None
+                            if hn_ptr + batch_bags > len(hn_order):
+                                hn_order = rng.permutation(len(hn_bags))
+                                hn_ptr = 0
+                            bb = [_shuffle_bag_cands(hn_bags[int(i)], rng) for i in hn_order[hn_ptr : hn_ptr + batch_bags]]
+                            hn_ptr += batch_bags
+                            futs.append(
+                                self._pool.submit(hn_packer.pack, bb, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin)
+                            )
+                        else:
+                            if ptr + batch_bags > len(order):
+                                order = _next_order(rng)
+                                ptr = 0
+                            bb = [bags[int(i)] for i in order[ptr : ptr + batch_bags]]
+                            ptr += batch_bags
+                            futs.append(
+                                self._pool.submit(packer.pack, bb, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin)
+                            )
                     if futs:
                         res = futs.pop(0).result()
                         while not self._stop.is_set():
@@ -257,6 +327,7 @@ def run_profile(args: argparse.Namespace) -> None:
         V5_RUN_DIR,
         cross_layers=args.cross_layers,
         duel_axial_layers=args.duel_axial_layers,
+        layerscale_init=args.layerscale_init,
     )
     model = SpecUni(cfg).to(device)
     model.load_forward_v5_warm_start(V5_CKPT)
@@ -668,6 +739,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             V5_RUN_DIR,
             cross_layers=args.cross_layers,
             duel_axial_layers=args.duel_axial_layers,
+            layerscale_init=args.layerscale_init,
         )
         model = SpecUni(cfg).to(device)
         ema = copy.deepcopy(model).eval()
@@ -731,11 +803,28 @@ def run_stage2a(args: argparse.Namespace) -> None:
 
     _maybe_compile_model(model, enable=args.compile)
     packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max)
+    hn_packer = None
+    hn_bags = None
+    hn_frac = float(args.writer_hn_frac)
+    if args.writer_hn_pack is not None and Path(args.writer_hn_pack).is_dir() and hn_frac > 0.0:
+        hn_dir = Path(args.writer_hn_pack)
+        hn_store = PackedStore(hn_dir / "packed")
+        hn_spectra = PackedSpectra.load(hn_dir / "spectra")
+        hn_adduct_map = _build_adduct_map(hn_spectra, cfg.adducts)
+        hn_bags = _load_writer_hn_bags(hn_dir, max_cands=args.cands, max_scans=train_s_max, seed=args.seed + 997)
+        hn_packer = FastBagPacker(hn_store, hn_spectra, adduct_map=hn_adduct_map, p_max=cfg.p_max)
+        print(
+            f"[stage2a] loaded {len(hn_bags):,} V4-clean writer hard-negative bags from {hn_dir} (hn_frac={hn_frac:.2f})",
+            flush=True,
+        )
     perm_b = max(2, B // 2)
     pf = _PrefetchBatches(
         packer, fit_bags, batch_bags=B, c_max=args.cands, s_max=train_s_max, perm_b=perm_b,
         seed=args.seed + start_step, n_workers=4, q_size=8, pin=(device.type == "cuda"),
         bag_weights=bag_weights,
+        hn_packer=hn_packer,
+        hn_bags=hn_bags,
+        hn_frac=hn_frac,
     )
     model.train()
     try:
@@ -1086,6 +1175,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--train-s-max", type=int, default=6)
     sp_p.add_argument("--cross-layers", type=int, default=3)
     sp_p.add_argument("--duel-axial-layers", type=int, default=2)
+    sp_p.add_argument("--layerscale-init", type=float, default=0.0)
     sp_p.add_argument("--freeze-bottom-gnn", type=int, default=4)
     sp_p.add_argument("--backbone-lr-scale", type=float, default=0.15)
     sp_p.add_argument("--bottom-gnn-lr-scale", type=float, default=None)
@@ -1110,6 +1200,9 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--train-s-max", type=int, default=6)
     sp_2a.add_argument("--cross-layers", type=int, default=3)
     sp_2a.add_argument("--duel-axial-layers", type=int, default=2)
+    sp_2a.add_argument("--layerscale-init", type=float, default=0.0)
+    sp_2a.add_argument("--writer-hn-pack", type=Path, default=None)
+    sp_2a.add_argument("--writer-hn-frac", type=float, default=0.18)
     sp_2a.add_argument("--backbone-lr-scale", type=float, default=0.15)
     sp_2a.add_argument("--bottom-gnn-lr-scale", type=float, default=None)
     sp_2a.add_argument("--bottom-gnn-layers", type=int, default=3)

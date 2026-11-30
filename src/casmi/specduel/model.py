@@ -176,7 +176,7 @@ class ChemAdapter(nn.Module):
 class CandidateAxisBlock(nn.Module):
     """Permutation-equivariant candidate-axis contrast attention + zero-mean centering + FFN."""
 
-    def __init__(self, d: int, n_heads: int):
+    def __init__(self, d: int, n_heads: int, *, layerscale_init: float = 0.0):
         super().__init__()
         self.d = d
         self.n_heads = n_heads
@@ -189,6 +189,12 @@ class CandidateAxisBlock(nn.Module):
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.ffn[-1].weight)
         nn.init.zeros_(self.ffn[-1].bias)
+        if layerscale_init > 0.0:
+            self.ls_attn = nn.Parameter(torch.full((d,), float(layerscale_init)))
+            self.ls_ffn = nn.Parameter(torch.full((d,), float(layerscale_init)))
+        else:
+            self.ls_attn = None
+            self.ls_ffn = None
 
     def forward(self, x: torch.Tensor, cand_valid: torch.Tensor) -> torch.Tensor:
         """Args: x (..., K, d), cand_valid (..., K) bool."""
@@ -211,10 +217,16 @@ class CandidateAxisBlock(nn.Module):
         att = att.masked_fill(~key_ok, -1e9)
         w = torch.softmax(att.float(), dim=-1).to(v.dtype)
         y = torch.matmul(w, v).transpose(1, 2).reshape(N, K, d)
-        x2 = x2 + self.out(y)
+        upd_attn = self.out(y)
+        if self.ls_attn is not None:
+            upd_attn = upd_attn * self.ls_attn.to(upd_attn.dtype)
+        x2 = x2 + upd_attn
         # Strip shared candidate baseline at every channel.
         x2 = (x2 - _masked_mean_k(x2, v2, dim=1)) * v2[:, :, None].to(x2.dtype)
-        x2 = x2 + self.ffn(self.norm2(x2))
+        upd_ffn = self.ffn(self.norm2(x2))
+        if self.ls_ffn is not None:
+            upd_ffn = upd_ffn * self.ls_ffn.to(upd_ffn.dtype)
+        x2 = x2 + upd_ffn
         x2 = (x2 - _masked_mean_k(x2, v2, dim=1)) * v2[:, :, None].to(x2.dtype)
         return x2.view(orig_shape)
 
