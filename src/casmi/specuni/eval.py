@@ -1,0 +1,416 @@
+"""Evaluation, Early Kill Gate, paired 5,000-draw family-bootstrap CIs, and v8-unify parquet export for SpecUni v1.
+
+NEVER touches sealed H2 (`data/splits/h2_frozen_20261127/`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+from scipy.stats import spearmanr
+
+from casmi.e2s.kpack import PackedSpectra, PackedStore
+from casmi.isoformer.library_data import LibrarySidecar, move_library
+from casmi.specuni.config import SpecUniConfig
+from casmi.specuni.data import ROOT, run_unified_step_from_raw
+from casmi.specuni.model import SpecUni
+from casmi.specuni.train import _build_adduct_map, _move_to_dev
+
+
+def mrr25_per_query(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str) -> pl.DataFrame:
+    """Return `(q_col, mrr25)` per query in `df` (exact tie-aware ordinal rank, 0 if >25 or no truth)."""
+    r = df.with_columns(
+        pl.col(sc_col).fill_null(-1e9).rank(method="ordinal", descending=True).over(q_col).alias("_rk")
+    )
+    t = r.filter(pl.col(t_col)).group_by(q_col).agg(pl.col("_rk").min().alias("_rk"))
+    q_all = df.select(q_col).unique()
+    out = q_all.join(t, on=q_col, how="left").with_columns(
+        pl.when(pl.col("_rk").is_not_null() & (pl.col("_rk") <= 25))
+        .then(1.0 / pl.col("_rk").cast(pl.Float64))
+        .otherwise(0.0)
+        .alias("mrr25")
+    )
+    return out.select(q_col, "mrr25")
+
+
+def mrr25_denom(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str, denom: int) -> float:
+    pq = mrr25_per_query(df, q_col, t_col, sc_col)
+    return float(pq["mrr25"].sum()) / float(max(1, denom))
+
+
+def paired_family_bootstrap(
+    mrr_new: np.ndarray,
+    mrr_ref: np.ndarray,
+    families: np.ndarray,
+    *,
+    draws: int = 5000,
+    seed: int = 20261129,
+) -> dict:
+    """Paired 5,000-draw family-cluster bootstrap 95% CI of `(mrr_new - mrr_ref)`."""
+    diff = np.asarray(mrr_new, dtype=np.float64) - np.asarray(mrr_ref, dtype=np.float64)
+    fams = np.asarray(families)
+    uniq, inv = np.unique(fams, return_inverse=True)
+    n_fam = len(uniq)
+    n_q = len(diff)
+    fam_sum = np.bincount(inv, weights=diff, minlength=n_fam)
+    fam_cnt = np.bincount(inv, minlength=n_fam).astype(np.float64)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, n_fam, size=(draws, n_fam))
+    boot = fam_sum[idx].sum(axis=1) / np.maximum(fam_cnt[idx].sum(axis=1), 1.0)
+    lo, hi = np.quantile(boot, [0.025, 0.975])
+    return {
+        "n": int(n_q),
+        "n_families": int(n_fam),
+        "new_mrr25": round(float(np.mean(mrr_new)), 5),
+        "ref_mrr25": round(float(np.mean(mrr_ref)), 5),
+        "delta": round(float(np.mean(diff)), 5),
+        "ci95": [round(float(lo), 5), round(float(hi), 5)],
+        "sig": bool(lo > 0.0 or hi < 0.0),
+    }
+
+
+def score_specuni_panel(
+    model: SpecUni,
+    qdf: pl.DataFrame,
+    cdf: pl.DataFrame,
+    spectra_dir: Path,
+    packed_dir: Path,
+    device: torch.device,
+    *,
+    id_col: str = "qid",
+    batch_queries: int = 4,
+    chunk_k: int = 32,
+    s_max: int = 12,
+    library_sidecar: LibrarySidecar | None = None,
+) -> pl.DataFrame:
+    """Score a panel in FP16 with `K_chunk=32`, returning per-candidate unified & component scores."""
+    store = PackedStore(packed_dir)
+    spectra = PackedSpectra.load(spectra_dir)
+    adduct_map = _build_adduct_map(spectra, model.cfg.adducts)
+    model.eval()
+
+    # Build formula_id vocabulary
+    if "formula" in cdf.columns:
+        f_vocab = cdf.select("formula").unique(maintain_order=True).with_row_index("_fid")
+        c_work = cdf.join(f_vocab, on="formula", how="left")
+    else:
+        c_work = cdf.with_columns(pl.lit(0, dtype=pl.Int64).alias("_fid"))
+
+    # Group candidates by id_col
+    [c for c in (id_col, "qid", "ik14", "row", "is_true") if c in c_work.columns]
+    if "qid" not in c_work.columns and id_col == "qid":
+        pass
+    agg_exprs = [
+        pl.col("row").alias("_rows"),
+        pl.col("_fid").alias("_fids"),
+        pl.col("ik14").alias("_ik14"),
+    ]
+    if "is_true" in c_work.columns:
+        agg_exprs.append(pl.col("is_true").alias("_is_true"))
+    if "qid" in c_work.columns and id_col != "qid":
+        agg_exprs.append(pl.col("qid").first().alias("_qid"))
+
+    cg = c_work.group_by(id_col, maintain_order=True).agg(agg_exprs)
+    spec_col = "spectra" if "spectra" in qdf.columns else "scans"
+    q_sub = qdf.select(id_col, pl.col(spec_col).alias("_spectra"))
+    joined = cg.join(q_sub, on=id_col, how="inner")
+
+    bags_meta = []
+    for r in joined.iter_rows(named=True):
+        scans = [int(s) for s in r["_spectra"] if 0 <= int(s) < len(spectra.kept) and spectra.kept[int(s)]][:s_max]
+        if not scans:
+            continue
+        bags_meta.append(
+            {
+                "id": int(r[id_col]),
+                "qid": int(r["_qid"]) if "_qid" in r else int(r[id_col]),
+                "rows": [int(x) for x in r["_rows"]],
+                "formula_ids": [int(x) for x in r["_fids"]],
+                "ik14": list(r["_ik14"]),
+                "is_true": list(r["_is_true"]) if "_is_true" in r else [False] * len(r["_rows"]),
+                "spectra": scans,
+            }
+        )
+
+    out_rows: dict[str, list] = {
+        id_col: [],
+        "qid": [],
+        "ik14": [],
+        "row": [],
+        "is_true": [],
+        "specuni_score": [],
+        "specuni_ll_fwd": [],
+        "specuni_ll_ion": [],
+        "specuni_r_cross": [],
+        "specuni_s_duel": [],
+        "specuni_p_absent": [],
+        "specuni_gate": [],
+    }
+    if library_sidecar is not None and model.lib_readout is not None:
+        out_rows["specuni_rag"] = []
+
+    from casmi.specuni.data import FastBagPacker
+    from casmi.treecross.rag import assemble_sidecar_for_treecross
+
+    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max)
+    use_fp16 = device.type == "cuda"
+    with torch.no_grad():
+        for step_idx, i0 in enumerate(range(0, len(bags_meta), batch_queries)):
+            if use_fp16 and step_idx > 0 and step_idx % 20 == 0:
+                torch.cuda.empty_cache()
+            chunk = bags_meta[i0 : i0 + batch_queries]
+            c_max = max(len(b["rows"]) for b in chunk)
+            raw_cpu, shape, meta_cpu = packer.pack(chunk, c_max=c_max, s_max=s_max, perm_b=0)
+            raw = _move_to_dev(raw_cpu, device)
+            meta = _move_to_dev(meta_cpu, device)
+
+            with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
+                out_nr, _ = run_unified_step_from_raw(
+                    model, raw, shape, meta, chunk_k=chunk_k, library=None, compute_perm=False
+                )
+            sc_np = out_nr.score.float().cpu().numpy()
+            ll_np = out_nr.ll_fwd.float().cpu().numpy()
+            ion_np = out_nr.ll_ion.float().cpu().numpy()
+            rc_np = out_nr.r_cross.float().cpu().numpy()
+            sd_np = out_nr.s_duel.float().cpu().numpy()
+            pa_np = out_nr.p_absent.float().cpu().numpy() if out_nr.p_absent is not None else np.zeros(len(chunk), dtype=np.float32)
+            gt_np = out_nr.bag_spec_gate.float().cpu().numpy()
+            del out_nr
+
+            rg_np = sc_np
+            if library_sidecar is not None and model.lib_readout is not None:
+                b_ids = np.asarray([b["id"] for b in chunk], dtype=np.int64)
+                lib_ev = assemble_sidecar_for_treecross(
+                    library_sidecar,
+                    b_ids,
+                    meta_cpu["cand_row_global"],
+                    meta_cpu["peak_sid"],
+                    meta_cpu["peak_scan_local"][..., 1].numpy(),
+                    meta_cpu["sb_peak_valid"].numpy(),
+                )
+                lib_ev = move_library(lib_ev, device)
+                with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
+                    out_rg, _ = run_unified_step_from_raw(
+                        model, raw, shape, meta, chunk_k=chunk_k, library=lib_ev, compute_perm=False
+                    )
+                rg_np = out_rg.score.float().cpu().numpy()
+                del out_rg, lib_ev
+
+            for b_i, b in enumerate(chunk):
+                n_c = len(b["rows"])
+                out_rows[id_col].extend([b["id"]] * n_c)
+                if id_col != "qid":
+                    out_rows["qid"].extend([b["qid"]] * n_c)
+                out_rows["ik14"].extend(b["ik14"])
+                out_rows["row"].extend(b["rows"])
+                out_rows["is_true"].extend(b["is_true"])
+                out_rows["specuni_score"].extend(sc_np[b_i, :n_c].tolist())
+                out_rows["specuni_ll_fwd"].extend(ll_np[b_i, :n_c].tolist())
+                out_rows["specuni_ll_ion"].extend(ion_np[b_i, :n_c].tolist())
+                out_rows["specuni_r_cross"].extend(rc_np[b_i, :n_c].tolist())
+                out_rows["specuni_s_duel"].extend(sd_np[b_i, :n_c].tolist())
+                out_rows["specuni_p_absent"].extend([float(pa_np[b_i])] * n_c)
+                out_rows["specuni_gate"].extend([float(gt_np[b_i])] * n_c)
+                if "specuni_rag" in out_rows:
+                    out_rows["specuni_rag"].extend(rg_np[b_i, :n_c].tolist())
+
+    return pl.DataFrame(out_rows)
+
+
+def _eval_swapguard(model: SpecUni, out_dir: Path, device: torch.device, *, batch_queries: int = 4) -> dict:
+    """Official NP500-table & NP500-table_perm (kin2 top-64) SwapGuard gate."""
+    arch = ROOT / "data/tmp/verifier_20261122/np500"
+    scored = {}
+    for name in ("table", "table_perm"):
+        tdir = arch / name
+        qdf = pl.read_parquet(tdir / "queries.parquet")
+        tdf = pl.read_parquet(tdir / "table.parquet").filter(pl.col("pool") == "db")
+        prop = pl.read_parquet(tdir / "scores/kin2.parquet")
+        sc_col = "score" if "score" in prop.columns else [c for c in prop.columns if c not in ("qid", "ik14", "row", "key")][0]
+        jcols = [c for c in ("qid", "row", "ik14") if c in tdf.columns and c in prop.columns]
+        sub = (
+            tdf.join(prop.select(*jcols, pl.col(sc_col).alias("_prop")), on=jcols, how="inner")
+            .with_columns(pl.col("_prop").rank(method="ordinal", descending=True).over("qid").alias("_prk"))
+            .filter(pl.col("_prk") <= 64)
+        )
+        sc = score_specuni_panel(model, qdf, sub, tdir / "spectra", tdir / "packed", device, id_col="qid", batch_queries=batch_queries)
+        sc.write_parquet(out_dir / f"np500_{name}_k64.parquet")
+        scored[name] = sc
+
+    rt = scored["table"]
+    pm = scored["table_perm"]
+    rp = rt.select("qid", "ik14", "is_true", pl.col("specuni_score").alias("sc_r")).join(
+        pm.select("qid", "ik14", pl.col("specuni_score").alias("sc_p")), on=["qid", "ik14"], how="inner"
+    )
+    rhos = []
+    for _q, g in rp.group_by("qid"):
+        if g.height >= 10:
+            a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
+            if np.std(a) > 1e-8 and np.std(b) > 1e-8:
+                rhos.append(float(spearmanr(a, b).statistic))
+    med_rho = float(np.median(rhos)) if rhos else 0.0
+    mrr_r = mrr25_denom(rt, "qid", "is_true", "specuni_score", 500)
+    mrr_p = mrr25_denom(pm, "qid", "is_true", "specuni_score", 500)
+    mrr_fwd_r = mrr25_denom(rt, "qid", "is_true", "specuni_ll_fwd", 500)
+    mrr_fwd_p = mrr25_denom(pm, "qid", "is_true", "specuni_ll_fwd", 500)
+    gate_pass = bool(mrr_p <= 0.098 and med_rho <= 0.16)
+    return {
+        "right": round(mrr_r, 5),
+        "perm": round(mrr_p, 5),
+        "median_rho": round(med_rho, 5),
+        "head1_fwd_right": round(mrr_fwd_r, 5),
+        "head1_fwd_perm": round(mrr_fwd_p, 5),
+        "gate_pass": gate_pass,
+        "right_df": rt,
+        "perm_df": pm,
+    }
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description="SpecUni v1 evaluation & v8-unify export CLI")
+    p.add_argument("--ckpt", type=Path, required=True)
+    p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--mode", choices=("kill_gate", "full"), default="kill_gate")
+    p.add_argument("--batch-queries", type=int, default=4)
+    p.add_argument("--rag-eval", action="store_true")
+    p.add_argument("--export-dir", type=Path, default=None)
+    args = p.parse_args(argv)
+
+    t0 = time.monotonic()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
+    cfg = SpecUniConfig(**ck["config"])
+    model = SpecUni(cfg).to(device)
+    model.load_state_dict(ck["model"], strict=True)
+    model.eval()
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results: dict = {"ckpt": str(args.ckpt), "step": ck.get("step"), "mode": args.mode}
+
+    # 1. Official SwapGuard (mandatory in both kill_gate & full!)
+    sg = _eval_swapguard(model, out_dir, device, batch_queries=args.batch_queries)
+    results["swapguard_k64"] = {k: v for k, v in sg.items() if not k.endswith("_df")}
+    print("SWAPGUARD:", json.dumps(results["swapguard_k64"], indent=2), flush=True)
+
+    if args.mode == "full":
+        flash_root = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars"
+        use_rag = bool(args.rag_eval and model.lib_readout is not None)
+
+        # 2. NP500-k128
+        np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
+        np_ev = ROOT / "data/tmp/iso_unified_20261124/eval/np500-k128"
+        np_lbl_b = pl.read_parquet(np_ev / "bags.parquet").filter(pl.col("variant") == "primary")
+        np_lbl_c = pl.read_parquet(np_ev / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
+        p_ids = np_lbl_b["bag_id"].implode()
+        np_b = pl.read_parquet(np_in / "bags.parquet").filter(pl.col("bag_id").is_in(p_ids))
+        np_c = (
+            pl.read_parquet(np_in / "lists_s3.parquet")
+            .filter(pl.col("bag_id").is_in(p_ids))
+            .join(np_lbl_c, on=["bag_id", "qid", "ik14"], how="left")
+            .with_columns(pl.col("is_true").fill_null(False))
+        )
+        np_lib = (
+            LibrarySidecar.open(flash_root / "np500-k128-r25", np_in, np_in / "read-table/spectra", np_in / "read-table/packed", donor_readout=True, flash_analog=True)
+            if use_rag
+            else None
+        )
+        np_sc = score_specuni_panel(model, np_b, np_c, np_in / "read-table/spectra", np_in / "read-table/packed", device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=np_lib)
+        np_sc.write_parquet(out_dir / "np500_k128.parquet")
+        results["np500_k128"] = {
+            "norag": round(mrr25_denom(np_sc, "bag_id", "is_true", "specuni_score", np_lbl_b.height), 5),
+            "head1_fwd": round(mrr25_denom(np_sc, "bag_id", "is_true", "specuni_ll_fwd", np_lbl_b.height), 5),
+            "rag": round(mrr25_denom(np_sc, "bag_id", "is_true", "specuni_rag", np_lbl_b.height), 5) if "specuni_rag" in np_sc.columns else None,
+        }
+
+        # 3. H1-k128 (154 primary bags)
+        h1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/h1-k128-input"
+        h1_ev = ROOT / "data/tmp/iso_unified_20261124/eval/h1-k128"
+        h1_lbl_b = pl.read_parquet(h1_ev / "bags.parquet").filter(pl.col("variant") == "primary")
+        h1_lbl_c = pl.read_parquet(h1_ev / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
+        h1_ids = h1_lbl_b["bag_id"].implode()
+        h1_b = pl.read_parquet(h1_in / "bags.parquet").filter(pl.col("bag_id").is_in(h1_ids))
+        h1_c = (
+            pl.read_parquet(h1_in / "lists_s3.parquet")
+            .filter(pl.col("bag_id").is_in(h1_ids))
+            .join(h1_lbl_c, on=["bag_id", "qid", "ik14"], how="left")
+            .with_columns(pl.col("is_true").fill_null(False))
+        )
+        h1_lib = (
+            LibrarySidecar.open(flash_root / "h1-k128-r25", h1_in, h1_in / "read-table/spectra", h1_in / "read-table/packed", donor_readout=True, flash_analog=True)
+            if use_rag
+            else None
+        )
+        h1_sc = score_specuni_panel(model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed", device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=h1_lib)
+        h1_sc.write_parquet(out_dir / "h1_k128.parquet")
+        results["h1_k128"] = {
+            "norag": round(mrr25_denom(h1_sc, "bag_id", "is_true", "specuni_score", h1_lbl_b.height), 5),
+            "head1_fwd": round(mrr25_denom(h1_sc, "bag_id", "is_true", "specuni_ll_fwd", h1_lbl_b.height), 5),
+            "rag": round(mrr25_denom(h1_sc, "bag_id", "is_true", "specuni_rag", h1_lbl_b.height), 5) if "specuni_rag" in h1_sc.columns else None,
+        }
+
+        # 4. W1 (2,736 strict + 1,713 disjoint + locked W1 1,181 + enveda-np-examples)
+        w1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input"
+        w1_pk = ROOT / "data/tmp/iso_unified_20261124/w1-packed"
+        w1_b = pl.read_parquet(w1_in / "bags.parquet")
+        w1_c = pl.read_parquet(w1_in / "lists_s3.parquet")
+        w1_lib = (
+            LibrarySidecar.open(flash_root / "w1-r25", w1_in, w1_pk / "spectra", w1_pk / "packed", donor_readout=True, flash_analog=True)
+            if use_rag
+            else None
+        )
+        w1_sc = score_specuni_panel(model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed", device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib)
+        w1_sc.write_parquet(out_dir / "w1.parquet")
+
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from scripts.w1_autopsy.inputs import load
+        from scripts.w1_autopsy.report import rank
+
+        pack = load(ROOT / "data", include_v3=True)
+        for col in [c for c in ("specuni_score", "specuni_ll_fwd", "specuni_rag") if c in w1_sc.columns]:
+            agg = w1_sc.group_by(["bag_id", "ik14"]).agg(pl.col(col).max().alias("_sc"))
+            df = pack.rows.join(agg, on=["bag_id", "ik14"], how="left").with_columns(pl.col("_sc").fill_null(-10.0))
+            per = rank(pack.queries, df, ("_sc",))
+            strict = per.filter("guarded")
+            disj = strict.filter(~pl.col("any_candidate_identity_donor"))
+            results[f"w1_{col}"] = {
+                "strict_2736": round(float(strict["_sc"].mean()), 5),
+                "disjoint_1713": round(float(disj["_sc"].mean()), 5),
+            }
+
+        # 5. Export v8-unify parquets if requested
+        if args.export_dir is not None:
+            exp = Path(args.export_dir)
+            exp.mkdir(parents=True, exist_ok=True)
+            def _export_one(df: pl.DataFrame, path: Path, has_rag: bool) -> None:
+                aggs = [
+                    pl.col("specuni_score").max().alias("specuni_v1_norag"),
+                    pl.col("specuni_ll_fwd").max().alias("specuni_v1_fwd"),
+                    pl.col("specuni_p_absent").first().alias("specuni_v1_p_absent"),
+                ]
+                if has_rag and "specuni_rag" in df.columns:
+                    aggs.append(pl.col("specuni_rag").max().alias("specuni_v1_rag"))
+                df.group_by(["qid", "ik14"]).agg(aggs).write_parquet(path)
+
+            _export_one(w1_sc, exp / "w1.parquet", use_rag)
+            _export_one(h1_sc, exp / "h1.parquet", use_rag)
+            _export_one(np_sc, exp / "np500.parquet", use_rag)
+            _export_one(sg["right_df"], exp / "sg_right.parquet", False)
+            _export_one(sg["perm_df"], exp / "sg_perm.parquet", False)
+            results["v8_export_dir"] = str(exp)
+
+    results["elapsed_s"] = round(time.monotonic() - t0, 1)
+    (out_dir / "eval_report.json").write_text(json.dumps(results, indent=2) + "\n")
+    print("EVAL REPORT:", json.dumps(results, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()

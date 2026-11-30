@@ -1,0 +1,1757 @@
+"""SpecUni v1: Unified domain-free MS/MS molecular identification model.
+
+Architecture (~27.8M parameters, 100% pure-graph chemistry, ZERO domain_id/lib_id/CountFP in chemistry):
+  1. Shared Molecule & Fragment-Tree Trunk (O(N_mol), computed ONCE per unique candidate):
+     - Pure-graph 6L Graphormer (`MoleculeEncoder`, d_mol=256, n_heads=8)
+     - `FragmentEncoding` + 2L `FragmentCascadeBlock` (warm-started from Forward-v5-Physics-v3)
+     - `IonizeSubHead` (`MultiSiteGraphPool` + 54 zero-RDKit `physchem` -> 33-float coupled-latent `theta_ion`)
+     - Zero-RDKit WL-subtree uniqueness `u_k(a)` (r=0..3) projected onto fragments `(F, 16)` AND 4-dim on `A_states`
+  2. Shared Multi-Scan Spectrum Trunk (O(B_q), computed ONCE per query bag):
+     - Candidate-independent `dead_scan_veto` (`min_expl=0.10, good_thresh=0.25`)
+     - Soft `<1%` grass (`tau=0.0005` in Head 1, `tau=0.01` in Head 2/3)
+     - `MultiScanBagEncoder` (`s_max=12, p_max=160, d_spec=384, n_fourier=64`, Mass-RoPE, stepped flag)
+     - Scale-invariant within-bag `BagObservation` (zero raw BPI) -> zero-init bag conditioning to `MultiScanBagEncoder`
+  3. Four Jointly-Trained Heads with strict anti-interference detach firewalls:
+     - Head 1: `ForwardPhysicsV5` bilateral `LL_fwd` + per-peak residuals + top-32 absent `U[g, j, k]` + `LL_ion`
+     - Head 2: 3L `TreeCrossAxialLayer` + `PeakCompHead` + `FormulaCandComparativeBlock` + `CleavedBond`
+               + `IntensityBudget` + Flash v3 `LibraryDonorReadout` -> `h_cand (B_q, C, 256)` & `r_cross`
+     - Head 3: `SpecDuel` antisymmetric pairwise arbitrator over detached `O[p, k]` + `U[g, j, k]` + `h_cand` diffs
+               -> bounded spectrum-gated `A_neural(i, j | S)` -> zero-sum `s_duel(i)`
+     - Head 4: Calibrated `p_absent` null-candidate head over pooled `qp` + top-candidate fit summary
+  4. Unified score: `beta_fwd * LL_fwd + beta_ion * LL_ion + r_cross + s_duel` (`beta_fwd >= 1.0`).
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import NamedTuple
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+from torch.utils.checkpoint import checkpoint as grad_checkpoint
+
+from casmi.e2s.gpumatch import columns, item_mz
+from casmi.forward.data import ITEMS, N_PEAK_FEATURES
+from casmi.forward.model import INDEX_FIELDS, multi_hot
+from casmi.forward.physics_v5 import (
+    ForwardPhysicsV5,
+    grass_safe_weights,
+    segment_lse_2d,
+)
+from casmi.inverse.annotate import A_MATCHED
+from casmi.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
+from casmi.inverse.model import N_ANN_FEATURES, annotation_features
+from casmi.isoformer.library import LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
+from casmi.isoformer.model import MassRoPE, _neg_mask
+from casmi.kernels.frag_pool import fragment_pool
+from casmi.kernels.gather import gather
+from casmi.kernels.match_lik import match_likelihood
+from casmi.specduel.model import (
+    CandidateAxisBlock,
+    _gather_nd,
+    _masked_max_k,
+    _masked_mean_k,
+    _seg_max,
+    _seg_softmax,
+    _seg_sum,
+    build_comparative_absent_tensor,
+)
+from casmi.specduel.wl import N_WL_FEATURES, WL_RADII
+from casmi.spectra import MAX_CE_VALUES
+from casmi.specuni.config import SpecUniConfig
+from casmi.specuni.ionize_head import N_BAG_ION_FEATURES, IonizeSubHead, score_ionize_bag_torch
+from casmi.treecross.model import (
+    N_BUDGET_FEATURES,
+    N_CLEAVED_FEATURES,
+    FormulaCandComparativeBlock,
+    MISTPairBias,
+    MultiScanBagEncoder,
+    PeakCompHead,
+    TreeCrossAxialLayer,
+    _allow_self,
+    _apply_dead_scan_veto,
+    _apply_soft_grass_and_energy,
+    _formula_group_mask,
+)
+
+
+class MolTrunkOut(NamedTuple):
+    """Outputs of the shared molecule & fragment-tree trunk (computed ONCE per unique molecule)."""
+
+    atom_states: torch.Tensor  # (N_mol, A_max, d_mol) heavy atoms only (glob strictly excluded!)
+    atom_valid: torch.Tensor  # (N_mol, A_max) bool
+    glob: torch.Tensor  # (N_mol, d_mol)
+    projected: torch.Tensor  # (SL, d_pair) post-cascade fragment states
+    theta_ion: torch.Tensor  # (N_mol, 33) float32 IonizeBayes coupled-latent parameters
+
+
+class Head1Out(NamedTuple):
+    """Outputs of Head 1 (Forward-v5-v3 Emission + IonizeBayes)."""
+
+    ll_fwd: torch.Tensor  # (B_q, C) float32 bilateral forward LL aggregated per bag
+    ll_ion: torch.Tensor  # (B_q, C) float32 IonizeBayes LL (0.0 on absent channels)
+    spec_ll: torch.Tensor  # (S,) float32 per-(cand, scan) forward LL
+    bilateral_ll: torch.Tensor  # (S,) float32 per-(cand, scan) bilateral LL
+    explained: torch.Tensor  # (S,) float32 per-(cand, scan) explained intensity
+    unmatched_mass: torch.Tensor  # (S,) float32 per-(cand, scan) unmatched predicted mass
+    # Per-instance-peak physical residuals (all detached when passed to Head 2 / Head 3!)
+    gain: torch.Tensor  # (Q,) float32
+    resp: torch.Tensor  # (Q,) float32
+    supported: torch.Tensor  # (Q,) float32
+    dmz_ppm: torch.Tensor  # (Q,) float32
+    log_p_det_peak: torch.Tensor  # (Q,) float32
+    noise: torch.Tensor  # (Q,) float32
+    u_obs: torch.Tensor  # (Q, 16) float32
+    e_obs: torch.Tensor  # (Q, d_frag_emb) float32
+    # Top-T predicted-but-ABSENT ions per instance (S, T)
+    top_mz: torch.Tensor  # (S, T) float64
+    top_p: torch.Tensor  # (S, T) float32
+    top_valid: torch.Tensor  # (S, T) bool
+    top_u: torch.Tensor  # (S, T, 16) float32
+    top_e: torch.Tensor  # (S, T, d_frag_emb) float32
+    # Scan features for Head 3
+    scan_feat: torch.Tensor  # (S, 2*MAX_CE_VALUES + 8) float32
+    ce_vals: torch.Tensor  # (S, MAX_CE_VALUES) float32
+    ce_known: torch.Tensor  # (S, MAX_CE_VALUES) bool
+    scan_min_w: torch.Tensor  # (S,) float32
+    precursor_mz: torch.Tensor  # (S,) float32
+    peak_w: torch.Tensor  # (Q,) float32
+    peak_mz: torch.Tensor  # (Q,) float32
+    peak_feat: torch.Tensor  # (Q, 14) float32
+    peak_spec: torch.Tensor  # (Q,) int64
+
+
+class SpecUniOut(NamedTuple):
+    """Complete output of SpecUni v1."""
+
+    score: torch.Tensor  # (B_q, C) float32 unified score
+    ll_fwd: torch.Tensor  # (B_q, C) float32 Head 1 Forward-v5-v3 bilateral LL
+    ll_ion: torch.Tensor  # (B_q, C) float32 Head 1 IonizeBayes LL
+    r_cross: torch.Tensor  # (B_q, C) float32 Head 2 TreeCross residual
+    s_duel: torch.Tensor  # (B_q, C) float32 Head 3 SpecDuel zero-sum antisymmetric residual
+    A_neural: torch.Tensor  # (B_q, C, C) float32 Head 3 antisymmetric pairwise matrix
+    bag_spec_gate: torch.Tensor  # (B_q,) float32 candidate-symmetric spectrum-support gate
+    z_absent: torch.Tensor | None  # (B_q,) float32 Head 4 null-candidate logit
+    p_absent: torch.Tensor | None  # (B_q,) float32 Head 4 calibrated P(truth absent | S)
+    h_cand: torch.Tensor  # (B_q, C, d_cross) candidate representations from Head 2
+    explained_bag: torch.Tensor  # (B_q, C) float32 mean explained intensity per candidate
+    unmatched_bag: torch.Tensor  # (B_q, C) float32 mean unmatched predicted mass per candidate
+    rel_logit: torch.Tensor | None = None  # (G,) scan-reliability logits for mild L2 reg
+    lib_out: LibraryReadoutOut | None = None  # Flash v3 RAG readout
+    bilateral_ll_inst: torch.Tensor | None = None  # (S,) per-instance bilateral LL for truth anchor
+    theta_ion: torch.Tensor | None = None  # (N_mol, 33) molecular ionization parameters
+    z_spec: torch.Tensor | None = None  # (B_q, d_embed) bag spectrum embedding
+
+
+class SpecUniDuelHead(nn.Module):
+    """Head 3: Spectrum-gated antisymmetric pairwise arbitrator over detached O[p,k], U[g,j,k], and h_cand diffs.
+
+    Guarantees:
+      - Exact algebraic antisymmetry: `A_neural(i, j | S) == -A_neural(j, i | S)`
+      - Exact candidate-permutation equivariance
+      - Bounded by `duel_bound = 3.0` and gated by candidate-symmetric `bag_spec_gate(S)`
+      - Zero-init last layer -> exact step-0 parity (`s_duel == 0`)
+    """
+
+    def __init__(self, cfg: SpecUniConfig):
+        super().__init__()
+        self.cfg = cfg
+        d = cfg.d_duel
+        de = cfg.d_frag_emb
+        dh = cfg.d_h_proj
+        uw = N_WL_FEATURES  # 16
+        scan_dim = 2 * MAX_CE_VALUES + 8
+
+        obs_in = 9 + (N_PEAK_FEATURES + 4) + 2 * uw + 2 * de
+        abs_in = 10 + 2 * uw + 2 * de
+
+        self.scan_enc = nn.Sequential(nn.Linear(scan_dim, d), nn.SiLU(), nn.Linear(d, d), nn.LayerNorm(d))
+        self.obs_in = nn.Sequential(nn.Linear(obs_in, d), nn.LayerNorm(d), nn.SiLU())
+        self.abs_in = nn.Sequential(nn.Linear(abs_in, d), nn.LayerNorm(d), nn.SiLU())
+
+        self.obs_axial = nn.ModuleList(CandidateAxisBlock(d, cfg.duel_heads) for _ in range(cfg.duel_axial_layers))
+        self.abs_axial = nn.ModuleList(CandidateAxisBlock(d, cfg.duel_heads) for _ in range(cfg.duel_axial_layers))
+
+        self.obs_pool_q = nn.Linear(d, 1)
+        self.abs_pool_q = nn.Linear(d, 1)
+        self.scan_fuse = nn.Sequential(nn.Linear(2 * d + 6, d), nn.LayerNorm(d), nn.SiLU(), nn.Linear(d, d))
+
+        self.ce_centers = nn.Parameter(torch.tensor([10.0, 25.0, 45.0]), requires_grad=False)
+        self.ce_log_width = nn.Parameter(torch.tensor(math.log(12.0)))
+        self.kinetics = nn.Sequential(nn.Linear(4 * d, 2 * d), nn.SiLU(), nn.Linear(2 * d, d))
+        nn.init.zeros_(self.kinetics[-1].weight)
+        nn.init.zeros_(self.kinetics[-1].bias)
+        self.kinetics_norm = nn.LayerNorm(d)
+
+        self.rel_gate = nn.Sequential(nn.Linear(scan_dim + 2 * d + 3, d), nn.SiLU(), nn.Linear(d, 1))
+        nn.init.zeros_(self.rel_gate[-1].weight)
+        nn.init.zeros_(self.rel_gate[-1].bias)
+
+        self.spec_gate = nn.Sequential(nn.Linear(5, 16), nn.SiLU(), nn.Linear(16, 1))
+        nn.init.zeros_(self.spec_gate[-1].weight)
+        nn.init.constant_(self.spec_gate[-1].bias, 1.0)  # sigmoid(1.0) = 0.73 open at init
+
+        # Projected Head-2 h_cand diffs: Linear(256 -> 64)
+        self.h_proj = nn.Sequential(nn.LayerNorm(cfg.d_cross), nn.Linear(cfg.d_cross, dh))
+
+        # Pairwise duel MLP: 5*d (Z_i, Z_j, Z_i-Z_j, Z_i*Z_j, Zmax_i-Zmax_j) + 4*dh (h_i, h_j, h_i-h_j, h_i*h_j) + 12 D_ij
+        pair_in = 5 * d + 4 * dh + 12
+        self.duel_mlp = nn.Sequential(
+            nn.Linear(pair_in, 2 * d),
+            nn.LayerNorm(2 * d),
+            nn.SiLU(),
+            nn.Linear(2 * d, d),
+            nn.SiLU(),
+            nn.Linear(d, 1, bias=False),
+        )
+        nn.init.zeros_(self.duel_mlp[-1].weight)
+
+    def forward(
+        self,
+        *,
+        group_bag: torch.Tensor,
+        group_valid: torch.Tensor,
+        group_real: torch.Tensor,
+        n_bags: int,
+        bag_cand_valid: torch.Tensor,
+        spec_ll: torch.Tensor,
+        explained: torch.Tensor,
+        scan_feat: torch.Tensor,
+        ce_vals: torch.Tensor,
+        ce_known: torch.Tensor,
+        scan_min_w: torch.Tensor,
+        prec_mz: torch.Tensor,
+        gpeak_group: torch.Tensor,
+        gpeak_valid: torch.Tensor,
+        gain: torch.Tensor,
+        resp: torch.Tensor,
+        supported: torch.Tensor,
+        dmz_ppm: torch.Tensor,
+        u_obs: torch.Tensor,
+        e_obs: torch.Tensor,
+        peak_w: torch.Tensor,
+        peak_mz: torch.Tensor,
+        peak_noise: torch.Tensor,
+        peak_feat: torch.Tensor,
+        top_mz: torch.Tensor,
+        top_p: torch.Tensor,
+        top_valid: torch.Tensor,
+        top_u: torch.Tensor,
+        top_e: torch.Tensor,
+        h_cand: torch.Tensor,  # (B, K, d_cross)
+        chunk_k: int = 32,
+    ) -> dict[str, torch.Tensor]:
+        G, K = group_valid.shape
+        B = n_bags
+        dev = spec_ll.device
+        dtype = torch.get_autocast_dtype(dev.type) if torch.is_autocast_enabled(dev.type) else self.scan_enc[0].weight.dtype
+
+        # Strict detach firewall on all Head-1 physical evidence entering Head 3!
+        spec_ll = spec_ll.detach()
+        explained = explained.detach()
+        gain = gain.detach()
+        resp = resp.detach()
+        supported = supported.detach()
+        dmz_ppm = dmz_ppm.detach()
+        top_p = top_p.detach()
+
+        scan_emb = self.scan_enc(scan_feat.to(dtype))  # (G, d)
+
+        # 1. Observed Peak Differential Tensor O[p, k]
+        pk_cand_ok = group_valid[gpeak_group] & gpeak_valid[:, None]
+        gain_m = gain - _masked_mean_k(gain, pk_cand_ok, dim=1)
+        gain_mx = gain - _masked_max_k(gain, pk_cand_ok, dim=1)
+        resp_m = resp - _masked_mean_k(resp, pk_cand_ok, dim=1)
+        supp_m = supported - _masked_mean_k(supported, pk_cand_ok, dim=1)
+        dmz_m = dmz_ppm - _masked_mean_k(dmz_ppm, pk_cand_ok, dim=1)
+        u_obs_m = u_obs - _masked_mean_k(u_obs, pk_cand_ok, dim=1)
+        e_obs_m = e_obs - _masked_mean_k(e_obs, pk_cand_ok, dim=1)
+
+        pmz_g = prec_mz[gpeak_group].clamp_min(1.0)
+        p_meta = torch.cat(
+            (
+                peak_feat.float(),
+                torch.stack((peak_w, peak_mz / 500.0, peak_mz / pmz_g, peak_noise / 6.0), dim=-1),
+            ),
+            dim=-1,
+        )
+        p_meta_k = p_meta[:, None, :].expand(-1, K, -1)
+        obs_scalars = torch.stack(
+            (gain.asinh(), gain_m.asinh(), gain_mx.asinh(), resp, resp_m, supported, supp_m, dmz_ppm, dmz_m),
+            dim=-1,
+        )
+        O_raw = torch.cat((obs_scalars, p_meta_k, u_obs, u_obs_m, e_obs.float(), e_obs_m.float()), dim=-1)
+        O_raw = O_raw.masked_fill(~pk_cand_ok[:, :, None], 0.0)
+        H_obs = self.obs_in(O_raw.to(dtype)) + _gather_nd(scan_emb, gpeak_group, presorted=True)[:, None, :]
+        H_obs = H_obs.masked_fill(~pk_cand_ok[:, :, None], 0.0)
+        # Run CandidateAxisBlock in FP32 to avoid FP16 overflow on -1e9 attention mask (zero VRAM impact at d=128)
+        with torch.autocast(dev.type, enabled=False):
+            H_obs_32 = H_obs.float()
+            for layer in self.obs_axial:
+                H_obs_32 = layer(H_obs_32, pk_cand_ok)
+            H_obs = H_obs_32.to(dtype)
+
+        obs_q = self.obs_pool_q(H_obs).squeeze(-1).float() + torch.log(peak_w.clamp_min(1e-5))[:, None]
+        obs_att = _seg_softmax(obs_q, gpeak_group, G, pk_cand_ok)
+        z_obs = _seg_sum(obs_att[:, :, None].to(H_obs.dtype) * H_obs, gpeak_group, G, presorted=True)
+
+        # 2. Comparative Predicted-ABSENT Falsification Tensor U[g, j, k]
+        absent = build_comparative_absent_tensor(
+            top_mz,
+            top_p,
+            top_valid,
+            top_u,
+            top_e,
+            group_valid,
+            prec_mz,
+            absent_per_cand=self.cfg.absent_per_cand,
+            prob_floor=self.cfg.absent_prob_floor,
+            tol_ppm=self.cfg.absent_tol_ppm,
+            tol_abs=self.cfg.absent_tol_abs,
+            max_channels=self.cfg.max_absent_channels,
+        )
+        P_k = absent["P_k"]
+        P_dm = absent["P_diff_mean"]
+        P_dmin = absent["P_diff_min"]
+        chan_w = absent["chan_w"]
+        chan_valid = absent["chan_valid"]
+        chan_mz = absent["chan_mz"]
+        u_abs = absent["u_abs"]
+        e_abs = absent["e_abs"]
+
+        abs_cand_ok = group_valid[:, None, :] & chan_valid[:, :, None]
+        floor_g = scan_min_w[:, None, None]
+        P_above = (P_k - floor_g).clamp_min(0.0)
+        P_above_m = torch.where(abs_cand_ok, P_above - _masked_mean_k(P_above, abs_cand_ok, dim=2), torch.zeros_like(P_above))
+        logP = torch.log1p(P_k / 0.01)
+        logP_m = logP - _masked_mean_k(logP, abs_cand_ok, dim=2)
+        u_abs_m = u_abs - _masked_mean_k(u_abs, abs_cand_ok, dim=2)
+        e_abs_m = e_abs - _masked_mean_k(e_abs, abs_cand_ok, dim=2)
+        mz_500 = (chan_mz / 500.0)[:, :, None].expand(-1, -1, K)
+        mz_rel = (chan_mz / prec_mz.clamp_min(1.0)[:, None])[:, :, None].expand(-1, -1, K)
+        floor_b = floor_g.expand(-1, P_k.shape[1], K)
+
+        abs_scalars = torch.stack((P_k, P_dm, P_dmin, P_above, P_above_m, logP, logP_m, mz_500, mz_rel, floor_b), dim=-1)
+        U_raw = torch.cat((abs_scalars, u_abs, u_abs_m, e_abs.float(), e_abs_m.float()), dim=-1)
+        U_raw = U_raw.masked_fill(~abs_cand_ok[:, :, :, None], 0.0)
+        H_abs = self.abs_in(U_raw.to(dtype)) + scan_emb[:, None, None, :]
+        H_abs = H_abs.masked_fill(~abs_cand_ok[:, :, :, None], 0.0)
+        with torch.autocast(dev.type, enabled=False):
+            H_abs_32 = H_abs.float()
+            for layer in self.abs_axial:
+                H_abs_32 = layer(H_abs_32, abs_cand_ok)
+            H_abs = H_abs_32.to(dtype)
+
+        p_max_j = _masked_max_k(P_k, abs_cand_ok, dim=2).squeeze(-1)
+        abs_prior = torch.log((chan_w * p_max_j).clamp_min(1e-7))[:, :, None]
+        abs_q = self.abs_pool_q(H_abs).squeeze(-1).float() + abs_prior
+        any_abs_j = abs_cand_ok.any(dim=1, keepdim=True)
+        abs_att = torch.softmax(abs_q.masked_fill(~(abs_cand_ok | ~any_abs_j), -1e9), dim=1)
+        abs_att = torch.where(abs_cand_ok, abs_att, torch.zeros_like(abs_att))
+        z_abs = (abs_att[:, :, :, None].to(H_abs.dtype) * H_abs).sum(dim=1)
+
+        # 3. Candidate-Symmetric Spectrum-Support Gate
+        gv = group_valid & group_real[:, None]
+        expl_max_g = _masked_max_k(explained, gv, dim=1).squeeze(1)
+        expl_mean_g = _masked_mean_k(explained, gv, dim=1).squeeze(1)
+        ll_max_g = _masked_max_k(spec_ll, gv, dim=1).squeeze(1)
+        ll_mean_g = _masked_mean_k(spec_ll, gv, dim=1).squeeze(1)
+        obs_gain_g = _seg_sum((peak_w[:, None] * gain).masked_fill(~pk_cand_ok, 0.0), gpeak_group, G, presorted=True)
+        gain_max_g = _masked_max_k(obs_gain_g, gv, dim=1).squeeze(1)
+        gate_in = torch.stack(
+            (
+                expl_max_g,
+                expl_mean_g,
+                (ll_max_g / 10.0).clamp(-3.0, 3.0),
+                ((ll_max_g - ll_mean_g) / 10.0).clamp(0.0, 3.0),
+                gain_max_g.asinh(),
+            ),
+            dim=-1,
+        )
+        spec_gate_g = torch.sigmoid(self.spec_gate(gate_in.to(dtype)).squeeze(-1).float())
+        spec_gate_g = torch.where(group_real, spec_gate_g, torch.zeros_like(spec_gate_g))
+        z_abs = z_abs * spec_gate_g[:, None, None].to(z_abs.dtype)
+
+        ll_diff = torch.where(gv, spec_ll - ll_mean_g[:, None], torch.zeros_like(spec_ll))
+        expl_diff = torch.where(gv, explained - expl_mean_g[:, None], torch.zeros_like(explained))
+        abs_mass_g = (chan_w[:, :, None] * P_k).sum(dim=1) * spec_gate_g[:, None]
+        abs_mass_diff = torch.where(gv, abs_mass_g - _masked_mean_k(abs_mass_g, gv, dim=1), torch.zeros_like(abs_mass_g))
+        abs_max_diff = torch.where(gv, P_dmin.amax(dim=1) * spec_gate_g[:, None], torch.zeros_like(abs_mass_g))
+
+        u_obs_scalar = u_obs[:, :, :4].mean(dim=-1)
+        uniq_obs_g = _seg_sum((peak_w[:, None] * gain * u_obs_scalar).masked_fill(~pk_cand_ok, 0.0), gpeak_group, G)
+        uniq_obs_diff = torch.where(gv, uniq_obs_g - _masked_mean_k(uniq_obs_g, gv, dim=1), torch.zeros_like(uniq_obs_g))
+        u_abs_scalar = u_abs[:, :, :, :4].mean(dim=-1)
+        uniq_abs_g = (chan_w[:, :, None] * P_k * u_abs_scalar).sum(dim=1) * spec_gate_g[:, None]
+        uniq_abs_diff = torch.where(gv, uniq_abs_g - _masked_mean_k(uniq_abs_g, gv, dim=1), torch.zeros_like(uniq_abs_g))
+
+        phys_g = torch.stack(
+            (ll_diff.asinh(), expl_diff, abs_mass_diff, abs_max_diff, uniq_obs_diff.asinh(), uniq_abs_diff),
+            dim=-1,
+        )
+        z_scan = self.scan_fuse(torch.cat((z_obs, z_abs, phys_g.to(dtype)), dim=-1))
+        z_scan = (z_scan - _masked_mean_k(z_scan, gv, dim=1)) * gv[:, :, None].to(dtype)
+
+        # 4. 2D Multi-Scan Breakdown Kinetics & Scan-Reliability Gate
+        ce_width = self.ce_log_width.exp().clamp(2.0, 50.0)
+        rbf = torch.exp(-0.5 * ((ce_vals[:, :, None] - self.ce_centers[None, None, :]) / ce_width) ** 2)
+        rbf = rbf * ce_known[:, :, None].float()
+        ce_w = rbf.sum(dim=1)
+        has_any_ce = ce_known.any(dim=-1, keepdim=True)
+        ce_w = torch.where(has_any_ce, ce_w / ce_w.sum(dim=-1, keepdim=True).clamp_min(1e-6), torch.full_like(ce_w, 1.0 / 3.0))
+        ce_w = ce_w * group_real[:, None].float()
+
+        bag_cnt = _seg_sum(group_real.float(), group_bag, B).clamp_min(1.0)
+        bag_mean = _seg_sum(z_scan.float() * group_real[:, None, None].float(), group_bag, B) / bag_cnt[:, None, None]
+        ce_reg = []
+        for r_idx in range(3):
+            rw = ce_w[:, r_idx]
+            r_den = _seg_sum(rw, group_bag, B).clamp_min(1e-6)
+            r_pool = _seg_sum(z_scan.float() * rw[:, None, None], group_bag, B) / r_den[:, None, None]
+            ce_reg.append(r_pool)
+        b_low, b_mid, b_high = ce_reg
+        kin_in = torch.cat(
+            (
+                z_scan.float(),
+                _gather_nd(bag_mean, group_bag),
+                _gather_nd(b_low - b_high, group_bag),
+                _gather_nd(b_mid - b_high, group_bag),
+            ),
+            dim=-1,
+        ).to(dtype)
+        z_kin = self.kinetics_norm(z_scan + self.kinetics(kin_in))
+        z_kin = (z_kin - _masked_mean_k(z_kin, gv, dim=1)) * gv[:, :, None].to(dtype)
+
+        z_kin_f = z_kin.float()
+        z_mean_k = _masked_mean_k(z_kin_f, gv, dim=1).squeeze(1)
+        z_var_k = _masked_mean_k((z_kin_f - z_mean_k[:, None, :]) ** 2, gv, dim=1).squeeze(1).clamp_min(1e-8).sqrt()
+        ll_std_k = _masked_mean_k(ll_diff ** 2, gv, dim=1).squeeze(1).clamp_min(1e-8).sqrt()
+        expl_mean_k = _masked_mean_k(explained, gv, dim=1).squeeze(1)
+        abs_std_k = _masked_mean_k(abs_mass_diff ** 2, gv, dim=1).squeeze(1).clamp_min(1e-8).sqrt()
+        rel_in = torch.cat(
+            (
+                scan_feat.float(),
+                z_mean_k,
+                z_var_k,
+                torch.stack((ll_std_k.asinh(), expl_mean_k, abs_std_k), dim=-1),
+            ),
+            dim=-1,
+        ).to(dtype)
+        rel_logit = self.rel_gate(rel_in).squeeze(-1).float()
+        alpha_g = _seg_softmax(rel_logit, group_bag, B, group_real)
+        ll_weight_g = alpha_g * bag_cnt[group_bag]
+
+        Z = _seg_sum(alpha_g[:, None, None] * z_kin_f, group_bag, B)
+        Z_max = _seg_max(alpha_g[:, None, None] * z_kin_f, group_bag, B, group_real)
+        Z = (Z - _masked_mean_k(Z, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
+        Z_max = (Z_max - _masked_mean_k(Z_max, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
+        LL = _seg_sum(ll_weight_g[:, None] * ll_diff, group_bag, B)
+        LL = (LL - _masked_mean_k(LL, bag_cand_valid, dim=1)) * bag_cand_valid.float()
+        abs_mass_bag = _seg_sum(alpha_g[:, None] * abs_mass_diff, group_bag, B)
+        expl_bag = _seg_sum(alpha_g[:, None] * expl_diff, group_bag, B)
+
+        # Projected Head-2 candidate states (centered per bag for permutation equivariance)
+        H_p = self.h_proj(h_cand.to(dtype)).float()
+        H_p = (H_p - _masked_mean_k(H_p, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
+
+        # 5. Pairwise Differential Vector D_ij (chunked along K)
+        pw_obs_win = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
+        pw_obs_uniq = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
+        pw_abs_pen = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
+        pw_abs_uniq = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
+
+        pk_alpha = _gather_nd(alpha_g, gpeak_group, presorted=True) * peak_w * gpeak_valid.float()
+        pk_bag = group_bag[gpeak_group]
+        abs_w_g = alpha_g[:, None] * spec_gate_g[:, None] * chan_w
+
+        for i0 in range(0, K, chunk_k):
+            i1 = min(i0 + chunk_k, K)
+            dg = F.relu(gain[:, i0:i1, None] - gain[:, None, :])
+            w_dg = pk_alpha[:, None, None] * dg
+            pw_obs_win[:, i0:i1, :] = _seg_sum(w_dg, pk_bag, B)
+            pw_obs_uniq[:, i0:i1, :] = _seg_sum(w_dg * u_obs_scalar[:, i0:i1, None], pk_bag, B)
+            dp = F.relu(P_k[:, :, i0:i1, None] - P_k[:, :, None, :])
+            w_dp = (abs_w_g[:, :, None, None] * dp).sum(dim=1)
+            w_dp_u = (abs_w_g[:, :, None, None] * dp * u_abs_scalar[:, :, i0:i1, None]).sum(dim=1)
+            pw_abs_pen[:, i0:i1, :] = _seg_sum(w_dp, group_bag, B)
+            pw_abs_uniq[:, i0:i1, :] = _seg_sum(w_dp_u, group_bag, B)
+
+        ll_ij = LL[:, :, None] - LL[:, None, :]
+        D_ij = torch.stack(
+            (
+                ll_ij.asinh(),
+                ll_ij / 10.0,
+                pw_obs_win.asinh(),
+                pw_obs_win.transpose(1, 2).asinh(),
+                pw_obs_uniq.asinh(),
+                pw_obs_uniq.transpose(1, 2).asinh(),
+                pw_abs_pen,
+                pw_abs_pen.transpose(1, 2),
+                pw_abs_uniq,
+                pw_abs_uniq.transpose(1, 2),
+                abs_mass_bag[:, :, None] - abs_mass_bag[:, None, :],
+                expl_bag[:, :, None] - expl_bag[:, None, :],
+            ),
+            dim=-1,
+        )
+
+        # 6. Strictly Spectrum-Gated Antisymmetric Pairwise Arbitration A_neural(i, j | S)
+        pair_ok = bag_cand_valid[:, :, None] & bag_cand_valid[:, None, :]
+        eye_k = torch.eye(K, dtype=torch.bool, device=dev)[None, :, :]
+        pair_off = pair_ok & ~eye_k
+
+        g_raw = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
+        for i0 in range(0, K, chunk_k):
+            i1 = min(i0 + chunk_k, K)
+            zi = Z[:, i0:i1, None, :].expand(-1, -1, K, -1)
+            zj = Z[:, None, :, :].expand(-1, i1 - i0, -1, -1)
+            zmi = Z_max[:, i0:i1, None, :] - Z_max[:, None, :, :]
+            hi = H_p[:, i0:i1, None, :].expand(-1, -1, K, -1)
+            hj = H_p[:, None, :, :].expand(-1, i1 - i0, -1, -1)
+            feat_ij = torch.cat(
+                (zi, zj, zi - zj, zi * zj, zmi, hi, hj, hi - hj, hi * hj, D_ij[:, i0:i1, :, :]),
+                dim=-1,
+            )
+            g_raw[:, i0:i1, :] = self.duel_mlp(feat_ij.to(dtype)).squeeze(-1).float()
+
+        bag_spec_gate = _seg_sum(alpha_g * spec_gate_g, group_bag, B)
+        bound = float(self.cfg.duel_bound)
+        raw_anti = g_raw - g_raw.transpose(1, 2)
+        A_neural = (bound * torch.tanh(raw_anti / bound) * bag_spec_gate[:, None, None]).masked_fill(~pair_off, 0.0)
+
+        n_rivals = (bag_cand_valid.sum(dim=1, keepdim=True) - 1).clamp_min(1).float()
+        s_duel = A_neural.sum(dim=-1) / n_rivals
+        s_duel = torch.where(bag_cand_valid, s_duel, torch.zeros_like(s_duel))
+        return {
+            "s_duel": s_duel,
+            "A_neural": A_neural,
+            "bag_spec_gate": bag_spec_gate,
+            "rel_logit": rel_logit,
+        }
+
+
+class SpecUni(nn.Module):
+    """SpecUni v1: One unified 27.8M-param domain-free MS/MS identification model."""
+
+    def __init__(self, cfg: SpecUniConfig):
+        super().__init__()
+        self.cfg = cfg
+
+        # 1. Shared Molecule & Fragment-Tree Trunk + Head 1 (Forward-v5-Physics-v3)
+        self.forward_v5 = ForwardPhysicsV5(cfg.to_physics_v5_config())
+        self.atom_ln = nn.LayerNorm(cfg.d_mol)
+
+        # Shared IonizeBayes sub-head on A_states + 54 zero-RDKit physchem descriptors
+        self.ionize_head = IonizeSubHead(
+            d_mol=cfg.d_mol,
+            n_physchem=cfg.n_physchem,
+            d_phys=cfg.d_ion_phys,
+            d_trunk=cfg.d_ion_trunk,
+            n_attn_heads=cfg.ion_attn_heads,
+            hetero_clamp=cfg.ion_hetero_clamp,
+            coupled_latent=cfg.ion_coupled_latent,
+            dropout=cfg.ion_dropout,
+            n_train_libs=cfg.n_train_libs,
+        )
+
+        # 2. Shared Multi-Scan Spectrum Trunk (O(B_q))
+        tc_cfg = cfg.to_treecross_spec_config()
+        self.spec = MultiScanBagEncoder(tc_cfg)
+        self.bag_ion_cond = nn.Linear(N_BAG_ION_FEATURES, cfg.d_spec)
+        nn.init.zeros_(self.bag_ion_cond.weight)
+        nn.init.zeros_(self.bag_ion_cond.bias)
+
+        # Fragment embedding adapter for Head 3 (detached projected -> d_frag_emb=32)
+        self.duel_frag_proj = nn.Sequential(
+            nn.LayerNorm(cfg.d_pair),
+            nn.Linear(cfg.d_pair, cfg.d_frag_emb),
+        )
+
+        # 3. Head 2: TreeCross-v8-phys Bidirectional Cross-Attention + Flash v3 RAG
+        d = cfg.d_cross
+        self.q_in = nn.Linear(cfg.d_spec, d)
+        self.ann_in = nn.Linear(N_ANN_FEATURES, d)
+        self.frag_code_emb = nn.Embedding(N_FRAGMENT_CODES, d)
+        self.frag_stat_in = nn.Linear(N_FRAGMENT_STATS, d)
+        self.frag_pool_ln = nn.LayerNorm(cfg.d_mol)
+        pool_blocks = 4 if cfg.use_cleaved_bond else 2
+        self.frag_pool_proj = nn.Linear(pool_blocks * cfg.d_mol, d)
+        self.cleaved_in = (
+            nn.Sequential(nn.Linear(N_CLEAVED_FEATURES, d), nn.GELU(), nn.Linear(d, d))
+            if cfg.use_cleaved_bond
+            else None
+        )
+        if self.cleaved_in is not None:
+            nn.init.zeros_(self.cleaved_in[-1].weight)
+            nn.init.zeros_(self.cleaved_in[-1].bias)
+
+        self.atom_in = nn.Linear(cfg.d_mol, d) if cfg.d_mol != d else nn.Identity()
+        # 4-dim WL structural-diff channel on A_states (zero-init residual)
+        self.wl_atom_in = nn.Linear(WL_RADII, d, bias=False)
+        nn.init.zeros_(self.wl_atom_in.weight)
+
+        # Detached Head-1 physical residuals (log_p_det_peak, gain, resp, supported, dmz_ppm) into Head 2
+        self.phys_res_in = nn.Sequential(nn.Linear(5, 32), nn.GELU(), nn.Linear(32, d))
+        nn.init.zeros_(self.phys_res_in[-1].weight)
+        nn.init.zeros_(self.phys_res_in[-1].bias)
+
+        self.mist_bias = MISTPairBias(cfg.cross_heads) if cfg.use_mist_bias else None
+        self.cross_rope = MassRoPE(cfg.cross_heads, d // cfg.cross_heads)
+        self.cross_layers = nn.ModuleList(
+            TreeCrossAxialLayer(
+                d,
+                cfg.cross_heads,
+                cfg.cross_ffn_mult,
+                cfg.dropout,
+                atom_update=cfg.use_atom_update and (i < cfg.cross_layers - 1),
+                comparative=cfg.use_comparative and (i >= 1),
+                comp_same_formula_only=cfg.comp_same_formula_only,
+                use_ssmax=cfg.use_ssmax,
+                use_p2a_hit_bias=cfg.use_p2a_hit_bias,
+            )
+            for i in range(cfg.cross_layers)
+        )
+        self.peak_comp = PeakCompHead(d) if cfg.use_peak_comp else None
+        self.peak_ln = nn.LayerNorm(d)
+        self.peak_pool = nn.Linear(d, 4)
+        self.peak_out = nn.Linear(4 * d, d)
+        self.atom_delta_proj = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d))
+        nn.init.normal_(self.atom_delta_proj[-1].weight, std=0.02)
+        nn.init.zeros_(self.atom_delta_proj[-1].bias)
+
+        # IntensityBudget + 3 detached Head-1 bag scalars (LL_fwd_diff, explained, unmatched)
+        self.budget_proj = (
+            nn.Sequential(nn.Linear(N_BUDGET_FEATURES + 3, 64), nn.GELU(), nn.Linear(64, d))
+            if cfg.use_intensity_budget
+            else None
+        )
+        if self.budget_proj is not None:
+            nn.init.zeros_(self.budget_proj[-1].weight)
+            nn.init.zeros_(self.budget_proj[-1].bias)
+
+        self.post_cand = (
+            FormulaCandComparativeBlock(d, cfg.cross_heads) if cfg.use_comparative else None
+        )
+        self.lib_readout = (
+            LibraryDonorReadout(
+                d_model=d,
+                d_lib=64,
+                n_heads=4,
+                dropout=cfg.rag_dropout,
+                flash_analog=True,
+                direct_logit=True,
+                direct_gate_scale=cfg.rag_direct_gate_scale,
+            )
+            if cfg.use_library_rag
+            else None
+        )
+        self.cross_final_ln = nn.LayerNorm(d)
+        self.cross_score_head = nn.Linear(d, 1)
+        nn.init.zeros_(self.cross_score_head.weight)
+        nn.init.zeros_(self.cross_score_head.bias)
+
+        # 4. Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
+        self.duel_head = SpecUniDuelHead(cfg)
+
+        # 5. Head 4: Calibrated p_absent null-candidate head
+        if cfg.use_absent_head:
+            self.absent_q_att = nn.Linear(cfg.d_spec, 1)
+            self.absent_q_proj = nn.Linear(cfg.d_spec, 128)
+            # 128 (pooled qp) + 8 fit summary scalars
+            self.absent_mlp = nn.Sequential(
+                nn.LayerNorm(128 + 8),
+                nn.Linear(128 + 8, 128),
+                nn.GELU(),
+                nn.Linear(128, 1),
+            )
+            nn.init.zeros_(self.absent_mlp[-1].weight)
+            nn.init.zeros_(self.absent_mlp[-1].bias)
+        else:
+            self.absent_q_att = None
+            self.absent_q_proj = None
+            self.absent_mlp = None
+
+        # 6. Unified score combination weights:
+        #    beta_fwd = 1.0 + softplus(raw) >= 1.0 (init 1.0 so step 0 == Forward-v5-v3!)
+        #    beta_ion = softplus(raw) (init 0.35)
+        self.beta_fwd_raw = nn.Parameter(torch.tensor(-15.0))
+        self.beta_ion_raw = nn.Parameter(torch.tensor(math.log(math.exp(0.35) - 1.0)))
+
+    @property
+    def beta_fwd(self) -> torch.Tensor:
+        return 1.0 + F.softplus(self.beta_fwd_raw)
+
+    @property
+    def beta_ion(self) -> torch.Tensor:
+        return F.softplus(self.beta_ion_raw)
+
+    def load_forward_v5_warm_start(self, ckpt_path: Path) -> None:
+        """Warm-start the shared molecule/fragment trunk & Head 1 from Forward-v5-Physics-v3."""
+        ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        sd = ck["weights"] if isinstance(ck, dict) and "weights" in ck else (
+            ck["model"] if isinstance(ck, dict) and "model" in ck else ck
+        )
+        missing, unexpected = self.forward_v5.load_state_dict(sd, strict=True)
+        if missing or unexpected:
+            raise RuntimeError(f"Forward-v5 warm-start mismatch: missing={missing}, unexpected={unexpected}")
+
+    def enable_library_rag(self) -> None:
+        """Attach Flash v3 LibraryDonorReadout (Stage 2b) if not already enabled."""
+        if self.lib_readout is None:
+            self.cfg.use_library_rag = True
+            self.lib_readout = LibraryDonorReadout(
+                d_model=self.cfg.d_cross,
+                d_lib=64,
+                n_heads=4,
+                dropout=self.cfg.rag_dropout,
+                flash_analog=True,
+                direct_logit=True,
+                direct_gate_scale=self.cfg.rag_direct_gate_scale,
+            )
+
+    def encode_molecules_once(
+        self,
+        mol_batch: dict[str, torch.Tensor],
+        physchem: torch.Tensor,  # (N_mol, 54) float32
+    ) -> MolTrunkOut:
+        """Run shared pure-graph MoleculeEncoder + FragmentCascade + IonizeSubHead ONCE (`O(N_mol)`).
+
+        ZERO `domain_id`, ZERO `lib_id`, ZERO `CountFP` enter this method.
+        """
+        fwd = self.forward_v5
+        indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in mol_batch.items()}
+        atom_mask = indexed["tok_kind"] == 2
+        atom_h, glob = fwd.mol(
+            indexed["tok_feat"],
+            indexed["tok_kind"],
+            indexed["pair_code"],
+            indexed["mol_tok"],
+        )
+        # Zero global and padding tokens so downstream pooling sees heavy atoms ONLY.
+        atom_h = atom_h * atom_mask[:, None].to(atom_h.dtype)
+
+        # 1. Gather dense heavy-atom states A_states (N_mol, A_max, d_mol) — strictly excluding glob!
+        n_mols = glob.shape[0]
+        A_max = self.cfg.a_max
+        dev = atom_h.device
+        mol_tok = indexed["mol_tok"]  # (N_mol,) index of global token; heavy atoms are +1..+mol_atoms
+        mol_atoms = indexed["mol_atoms"]  # (N_mol,)
+        a_ar = torch.arange(A_max, device=dev)[None, :]  # (1, A_max)
+        atom_valid = a_ar < mol_atoms[:, None].clamp(max=A_max)  # (N_mol, A_max)
+        T = atom_h.shape[0]
+        tok_idx = (mol_tok[:, None] + 1 + a_ar).clamp(0, T - 1)
+        atom_states = self.atom_ln(atom_h[tok_idx]) * atom_valid[..., None].to(atom_h.dtype)
+
+        # 2. FragmentEncoding pooling + cut_mlp + formula_lin + frag_mlp + 2L FragmentCascadeBlock
+        d = fwd.cfg.d_model
+        rows, L = indexed["pair_code"].shape[:2]
+        indexed["chunk_row"].shape[0]
+        lo, hi = indexed["frag_lo"], indexed["frag_hi"]
+        fm = indexed["frag_mol"]
+        chunk_row = indexed["chunk_row"]
+        act = torch.get_autocast_dtype(dev.type) if torch.is_autocast_enabled(dev.type) else atom_h.dtype
+
+        with torch.autocast(dev.type, enabled=False):
+            h32 = atom_h.float()
+            base = 10.0 * torch.tanh(fwd.pool_q(h32) / 10.0)
+            P_heads = base.shape[-1]
+            value = fwd.pool_v(h32).view(T, P_heads, d // P_heads)
+            w_p = torch.exp(base) * atom_mask[:, None]
+            wv = (w_p[..., None] * value).view(T, d)
+            pooled = fragment_pool(
+                h32.view(rows, L, d),
+                w_p.view(rows, L, P_heads),
+                wv.view(rows, L, d),
+                lo,
+                hi,
+                indexed["frag_base"],
+                chunk_row,
+                fm,
+                indexed["tok_mol"],
+                mol_atoms,
+                output_dtype=act,
+            )
+
+        first, second = fwd.cut_mlp[0], fwd.cut_mlp[2]
+        w_in, w_out, w_bond = first.weight.split(d, 1)
+        bond_tok = indexed["bond_tok"]
+        B_bnd = bond_tok.shape[0]
+        a_in, a_out = bond_tok.flatten(), bond_tok.flip(1).flatten()
+        bond_table = torch.cat([e.weight for e in fwd.bond_feat_emb]) @ w_bond.T
+        bond_emb = multi_hot(indexed["bond_feat"], [e.num_embeddings for e in fwd.bond_feat_emb]).to(act) @ bond_table.to(act)
+        ends = F.linear(gather(atom_h.to(act), a_in), w_in.to(act)) + F.linear(gather(atom_h.to(act), a_out), w_out.to(act))
+        g_cut = fwd.cut_mlp[1](ends + bond_emb.repeat_interleave(2, 0) + first.bias.to(act))
+        with torch.autocast(dev.type, enabled=False):
+            cut_db = F.linear(g_cut.float(), second.weight, second.bias)
+        cb = indexed["frag_cut_bonds"]
+        cb_valid = cb >= 0
+        cbs = cb.clamp(min=0)
+        bu = indexed["bond_u"][cbs]
+        u_in = ((torch.where(bu < 64, lo[:, None], hi[:, None]) >> (bu & 63)) & 1) == 1
+        directed = torch.where(cb_valid, 2 * cbs + (~u_in).long(), 2 * B_bnd)
+
+        with torch.autocast(dev.type, enabled=False):
+            fv = indexed["formula_vec"].float()
+            form_feat = fwd.formula_lin(torch.cat([torch.log1p(fv), (fv > 0).float()], dim=-1))
+        cuts_feat = fwd.cuts_emb(indexed["frag_cuts"].clamp(0, 3))
+        cut_pad = torch.cat([cut_db, cut_db.new_zeros(1, d)], dim=0)
+        cut_sum = gather(cut_pad, directed.flatten()).view(lo.shape[0], directed.shape[1], d).sum(dim=1)
+        form_slot = gather(form_feat, indexed["frag_formula"])
+        frag_in = torch.cat(
+            [pooled.to(act), cut_sum.to(act), form_slot.to(act), cuts_feat.to(act), glob[fm].to(act)],
+            dim=-1,
+        )
+        frag = fwd.frag_mlp(frag_in)
+        projected = fwd.frag_proj(frag)
+        if fwd.cfg.frag_layers:
+            projected = fwd.fragment_context(projected, indexed, glob)
+
+        # 3. IonizeSubHead directly on shared heavy-atom states + 54 zero-RDKit physchem descriptors
+        flat_a = atom_states[atom_valid]  # (N_real_atoms, d_mol)
+        flat_m = torch.arange(n_mols, device=dev)[:, None].expand(n_mols, A_max)[atom_valid]
+        theta_ion = self.ionize_head(flat_a, flat_m, physchem[:n_mols])
+
+        return MolTrunkOut(
+            atom_states=atom_states,
+            atom_valid=atom_valid,
+            glob=glob,
+            projected=projected,
+            theta_ion=theta_ion,
+        )
+
+    def encode_spectrum_once(
+        self,
+        spec_batch: dict[str, torch.Tensor],
+        bag_ion_feat: torch.Tensor | None = None,  # (B_q, 16) scale-invariant BagObservation summary
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Run candidate-independent dead-scan veto, soft grass (tau=0.01), and MultiScanBagEncoder ONCE (`O(B_q)`)."""
+        mz = spec_batch["mz"]
+        w_in = spec_batch["w"]
+        pv_in = spec_batch["peak_valid"]
+        sv_in = spec_batch["s_valid"]
+        se_in = spec_batch["s_energy"]
+
+        if self.cfg.cross_grass_tau > 0.0:
+            w_in, se_in = _apply_soft_grass_and_energy(
+                mz, spec_batch["pmz"], w_in, pv_in, spec_batch["scan_idx"], sv_in, self.cfg.cross_grass_tau
+            )
+        if self.cfg.use_dead_scan_veto and "ann" in spec_batch:
+            pv_in, sv_in, se_in = _apply_dead_scan_veto(
+                w_in,
+                pv_in,
+                spec_batch["scan_idx"],
+                sv_in,
+                se_in,
+                spec_batch["ann"],
+                min_expl=self.cfg.dead_scan_min_expl,
+                good_thresh=self.cfg.dead_scan_good_thresh,
+            )
+
+        qp, z_spec, _, _, _ = self.spec(
+            mz,
+            spec_batch["pmz"],
+            w_in,
+            pv_in,
+            spec_batch["scan_idx"],
+            spec_batch["adduct"],
+            spec_batch["polarity"],
+            spec_batch["ce"],
+            sv_in,
+            spec_batch["s_add"],
+            spec_batch["s_pol"],
+            spec_batch["s_ce"],
+            se_in,
+        )
+        if bag_ion_feat is not None:
+            qp = qp + self.bag_ion_cond(bag_ion_feat.to(qp.dtype))[:, None, :] * pv_in[..., None].to(qp.dtype)
+        return qp, z_spec, w_in, pv_in, sv_in, se_in
+
+    def run_head1_forward(
+        self,
+        mol_out: MolTrunkOut,
+        fwd_batch: dict[str, torch.Tensor],
+        fwd_physical: dict[str, torch.Tensor],
+        *,
+        edges: int,
+        hits: int = 4,
+        row_wl_u: torch.Tensor | None = None,
+        presorted: bool = True,
+    ) -> dict[str, torch.Tensor]:
+        """Head 1: Domain-blind Forward-v5-v3 emission + single fused match_likelihood + top-32 absent ions."""
+        fwd = self.forward_v5
+        indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in fwd_batch.items()}
+        full = fwd_batch | fwd_physical
+        row_spec = indexed["row_spec"]
+        pair_row = indexed["pair_row"]
+        pair_spec = row_spec[pair_row]
+        R = row_spec.shape[0]
+        S = fwd_batch["spec_valid"].shape[0]
+        Q = indexed["peak_spec"].shape[0]
+        dev = row_spec.device
+
+        with torch.autocast(dev.type, enabled=False):
+            ce_eff, live, log_pi, has_ce = fwd.obs.calibrate_ce(
+                indexed["ce"], indexed["precursor_mz"], indexed["domain_id"]
+            )
+            w_safe, f_obs = grass_safe_weights(
+                fwd_batch["peak_w"], fwd_batch["peak_spec"], fwd_batch["spec_valid"], fwd.cfg.grass_tau, presorted=presorted
+            )
+            cond_base = fwd.base_cond(indexed["adduct_id"], indexed["mode"], indexed["precursor_mz"])
+            gamma_base, beta_base = fwd.film(cond_base).chunk(2, dim=-1)
+            gamma_e, beta_e = fwd.energy_cond(ce_eff, has_ce)
+
+        projected = mol_out.projected
+        pair_x = projected[indexed["pair_frag"]]
+        h_pair = pair_x * (1.0 + torch.tanh(gamma_base[pair_spec])) + beta_base[pair_spec]
+        h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
+
+        K_E = ce_eff.shape[1]
+        use_ckpt = fwd.cfg.checkpoint_energies and self.training and torch.is_grad_enabled()
+        n_pairs = h_in.shape[0]
+        pair_chunk = 400_000
+        if not self.training and n_pairs > pair_chunk:
+            # Stream pair chunks directly into (R, ITEMS) via logaddexp -> <0.3 GiB VRAM even on 12-scan H1-k128!
+            with torch.autocast(dev.type, enabled=False):
+                row_logits_k = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
+                for k in range(K_E):
+                    gk, bk = gamma_e[:, k], beta_e[:, k]
+                    acc = torch.full((R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
+                    for p0 in range(0, n_pairs, pair_chunk):
+                        p1 = min(p0 + pair_chunk, n_pairs)
+                        ck = fwd._energy_capped(h_in[p0:p1], gk, bk, pair_spec[p0:p1])
+                        sub = segment_lse_2d(ck, pair_row[p0:p1], R, presorted=False, all_finite=False)
+                        acc = torch.logaddexp(acc, sub)
+                    row_logits_k[k] = acc
+        else:
+            per_k = []
+            for k in range(K_E):
+                gk, bk = gamma_e[:, k], beta_e[:, k]
+                if use_ckpt:
+                    ck = grad_checkpoint(fwd._energy_capped, h_in, gk, bk, pair_spec, use_reentrant=False)
+                else:
+                    ck = fwd._energy_capped(h_in, gk, bk, pair_spec)
+                per_k.append(ck)
+            with torch.autocast(dev.type, enabled=False):
+                capped_all = per_k[0] if K_E == 1 else torch.cat(per_k, dim=-1)
+                pooled = segment_lse_2d(capped_all, pair_row, R, presorted=presorted, all_finite=True)
+                row_logits_k = pooled.view(R, K_E, ITEMS).permute(1, 0, 2)
+
+        noise = fwd.noise_logits(indexed, cond_base, ce_eff=ce_eff, live=live, has_ce=has_ce).contiguous()
+
+        # Single fused match_likelihood -> spec_ll, explained, peak_signal, edge_table
+        with torch.autocast(dev.type, enabled=False):
+            # Combine energies & transmission into calibrated log_p_det (R, ITEMS)
+            # First run match_likelihood on a dummy? No: we need item_valid from matching!
+            # We call combine_energies_and_observe with all-valid bitmask to get exact log_p_det,
+            # or use match_likelihood directly after combine_energies_and_observe:
+            # Wait: combine_energies_and_observe uses item_valid from matching! Let's check exact order:
+            # On CPU/CUDA, match_likelihood accepts row_logits (R, ITEMS) and computes item_valid internally,
+            # OR we combine energies using exact row_logits_k -> log_p_raw -> match_likelihood!
+            # Note: In ForwardPhysicsV5, `censored_floor=False`, so log_p_det == log_p_raw masked by item_valid.
+            # When we pass `log_p_raw` (normalized per (spec, k) over valid items) into `match_likelihood`,
+            # let's compute exact item_valid first via `match` or pass `log_p_det` directly!
+            all_bits = torch.full((R,), (1 << ITEMS) - 1, dtype=torch.int64, device=dev)
+            log_p_all, _ = fwd.combine_energies_and_observe(
+                row_logits_k,
+                all_bits,
+                full["row_mass"],
+                full["spec_pmz"],
+                row_spec,
+                full["domain_id"],
+                live,
+                log_pi,
+                f_obs,
+                presorted=presorted,
+            )
+            measured = match_likelihood(
+                full | {"peak_w": w_safe},
+                log_p_all.contiguous(),
+                noise,
+                fwd.obs.offset_ppm,
+                fwd.obs.log_sigma_ppm,
+                fwd.obs.log_sigma_abs,
+                edges=edges,
+                hits=hits,
+                per_peak=True,
+                peak_signal=True,
+                edge_table=True,
+            )
+            iv = measured["item_valid"]
+            log_p_det, item_valid = fwd.combine_energies_and_observe(
+                row_logits_k,
+                iv,
+                full["row_mass"],
+                full["spec_pmz"],
+                row_spec,
+                full["domain_id"],
+                live,
+                log_pi,
+                f_obs,
+                presorted=presorted,
+            )
+            e_peak = measured["e_peak"].long()
+            e_item = measured["e_item"].long()
+            e_dmz = measured["e_dmz"].float()
+            e_mz = measured["e_mz"].float()
+            n_edges = measured["edges"]
+            smooth_log_m, unmatched_mass = fwd.censored_absence_score(
+                log_p_det, item_valid, e_item, n_edges, row_spec, full["spec_valid"], presorted=presorted
+            )
+            spec_ll = measured["spec_ll"]
+            bilateral_ll = spec_ll + fwd.cfg.absence_weight * smooth_log_m
+            explained = measured["explained"]
+
+            # Per-observed-peak physical residuals (all detached for Head 2 & Head 3!)
+            peak_spec = indexed["peak_spec"]
+            spec_valid = fwd_batch["spec_valid"]
+            peak_valid = spec_valid[peak_spec] & (peak_spec < S - 1)
+            signal = measured["peak_signal"]
+            supported = signal.isfinite() & peak_valid
+            log_ratio = torch.where(supported, signal + fwd_batch["log_range"][peak_spec], torch.full_like(signal, -40.0))
+            gain = torch.where(supported, F.softplus(log_ratio - noise), torch.zeros_like(signal))
+            resp = torch.where(supported, torch.sigmoid(log_ratio - noise), torch.zeros_like(signal))
+
+            real_e = torch.arange(e_peak.shape[0], device=dev) < n_edges
+            e_row = torch.where(real_e, e_item // ITEMS, R - 1)
+            e_col = torch.where(real_e, e_item % ITEMS, 0)
+            e_logp = log_p_det.detach()[e_row, e_col].clamp(min=-30.0, max=0.0)
+            e_ppm = (e_dmz.abs() / e_mz.clamp_min(1.0) * 1e6).clamp(max=30.0)
+            e_score = e_logp - 0.05 * e_ppm
+            ew = _seg_softmax(e_score, e_peak, Q, real_e)
+
+            log_p_det_peak = _seg_sum(ew * e_logp, e_peak, Q)
+            log_p_det_peak = torch.where(supported, log_p_det_peak, torch.full_like(log_p_det_peak, -15.0))
+            dmz_ppm = _seg_sum(ew * (e_ppm / 15.0), e_peak, Q)
+            dmz_ppm = torch.where(supported, dmz_ppm, torch.zeros_like(dmz_ppm))
+
+            # Fragment embeddings for Head 3 (detached trunk -> trainable duel_frag_proj)
+            slot_form = fwd_physical["slot_formula"].long()
+            U = int(fwd_physical.get("n_formulas", fwd_batch["formula_vec"].shape[0]))
+            slot_real = slot_form < U
+            frag_emb = self.duel_frag_proj(projected.detach())
+            form_cnt = _seg_sum(slot_real.float(), slot_form.clamp(max=U - 1), U).clamp_min(1.0)
+            form_emb = _seg_sum(frag_emb.masked_fill(~slot_real[:, None], 0.0), slot_form.clamp(max=U - 1), U) / form_cnt[:, None].to(frag_emb.dtype)
+            row_emb = _gather_nd(form_emb, fwd_physical["row_formula"].long())
+
+            e_obs = _seg_sum(ew[:, None].to(row_emb.dtype) * _gather_nd(row_emb, e_row), e_peak, Q, presorted=True)
+            e_obs = e_obs.masked_fill(~supported[:, None], 0.0)
+            if row_wl_u is None:
+                row_wl_u = torch.zeros((R, N_WL_FEATURES), dtype=torch.float32, device=dev)
+            u_obs = _seg_sum(ew[:, None] * row_wl_u[e_row], e_peak, Q)
+            u_obs = u_obs.masked_fill(~supported[:, None], 0.0)
+
+            # Top-T predicted-but-ABSENT ions per instance via exact int64 radix sort (detached log_p_det!)
+            item_ok = item_valid & (spec_valid[row_spec] & (row_spec < S - 1))[:, None]
+            item_obs = torch.zeros(R * ITEMS, dtype=torch.bool, device=dev)
+            safe_item = torch.where(real_e, e_item, 0)
+            item_obs.scatter_(0, safe_item, real_e)
+            absent_ok = item_ok & ~item_obs.view(R, ITEMS)
+
+            abs_logp = log_p_det.detach().masked_fill(~absent_ok, -torch.inf)
+            best_abs_logp, best_abs_col = abs_logp.max(dim=-1)
+            row_has_abs = absent_ok.any(dim=-1) & best_abs_logp.isfinite()
+            best_abs_logp = torch.where(row_has_abs, best_abs_logp.clamp(-31.0, 0.0), torch.full_like(best_abs_logp, -31.0))
+
+            shift_c, loss_c, carrier_c = columns(dev, torch.float64)
+            best_abs_mz = item_mz(
+                full["row_mass"],
+                full["spec_charge"][row_spec].to(torch.float64),
+                full["spec_carrier_mass"][row_spec],
+                shift_c[best_abs_col],
+                loss_c[best_abs_col],
+                carrier_c[best_abs_col],
+            )
+
+            T_ion = self.cfg.top_ions
+            neg_lp_q = ((-best_abs_logp.clamp(-31.0, 0.0)) * 65536.0).to(torch.int64)
+            neg_lp_q = torch.where(row_has_abs, neg_lp_q, torch.full_like(neg_lp_q, (1 << 31) - 1))
+            sort_key = (row_spec.to(torch.int64) << 32) | neg_lp_q
+            order = torch.argsort(sort_key)
+
+            row_counts = _seg_sum(torch.ones(R, dtype=torch.int64, device=dev), row_spec, S)
+            row_starts = torch.cumsum(row_counts, dim=0) - row_counts
+            t_ar = torch.arange(T_ion, device=dev)[None, :]
+            in_seg = (t_ar < row_counts[:, None]) & spec_valid[:, None]
+            pos = (row_starts[:, None] + t_ar).clamp(max=R - 1)
+            top_row = order[pos]
+            top_valid = in_seg & row_has_abs[top_row]
+            top_logp = torch.where(top_valid, _gather_nd(best_abs_logp, top_row), torch.full((S, T_ion), -31.0, device=dev))
+            top_p = torch.where(top_valid, torch.exp(top_logp.clamp(max=0.0)), torch.zeros_like(top_logp))
+            top_mz = torch.where(top_valid, best_abs_mz[top_row], torch.zeros((S, T_ion), dtype=torch.float64, device=dev))
+            top_u = row_wl_u[top_row].masked_fill(~top_valid[:, :, None], 0.0)
+            top_e = _gather_nd(row_emb, top_row).masked_fill(~top_valid[:, :, None], 0.0)
+
+            # Scan features for Head 3
+            ce = fwd_batch["ce"]
+            ce_known = ce.isfinite()
+            ce_clean = ce.masked_fill(~ce_known, 0.0).float()
+            ce_cnt = ce_known.sum(dim=-1).float()
+            ce_mean = ce_clean.sum(dim=-1) / ce_cnt.clamp_min(1.0)
+            has_ce_f = (ce_cnt > 0.5).float()
+            ce_lo = torch.where(ce_known, ce.float(), torch.full_like(ce_clean, 1e4)).amin(dim=-1) * has_ce_f
+            ce_hi = torch.where(ce_known, ce.float(), torch.full_like(ce_clean, -1e4)).amax(dim=-1) * has_ce_f
+            ce_span = ((ce_hi - ce_lo).clamp_min(0.0) * has_ce_f) / 100.0
+            is_stepped = (ce_cnt > 1.5).float()
+
+            pw_valid = torch.where(peak_valid, w_safe, torch.full_like(w_safe, 1e4))
+            scan_min_w = _seg_max(-pw_valid, peak_spec, S, peak_valid)
+            scan_min_w = torch.where(scan_min_w < 0.0, (-scan_min_w).clamp(0.0, 1.0), torch.zeros_like(scan_min_w))
+            pw_sq = torch.where(peak_valid, w_safe.square(), torch.zeros_like(w_safe))
+            scan_conc = _seg_sum(pw_sq, peak_spec, S).clamp(0.0, 1.0)
+
+            scan_feat = torch.cat(
+                (
+                    ce_clean / 100.0,
+                    ce_known.float(),
+                    full["spec_charge"][:, None].float(),
+                    fwd_batch["precursor_mz"][:, None] / 500.0,
+                    has_ce_f[:, None],
+                    (ce_mean * has_ce_f)[:, None] / 100.0,
+                    ce_span[:, None],
+                    is_stepped[:, None],
+                    scan_min_w[:, None],
+                    scan_conc[:, None],
+                ),
+                dim=-1,
+            )
+
+        return {
+            "spec_ll": spec_ll,
+            "bilateral_ll": bilateral_ll,
+            "smooth_log_m": smooth_log_m,
+            "explained": explained,
+            "unmatched_mass": unmatched_mass,
+            "gain": gain,
+            "resp": resp,
+            "supported": supported.float(),
+            "dmz_ppm": dmz_ppm,
+            "log_p_det_peak": log_p_det_peak,
+            "noise": noise,
+            "u_obs": u_obs,
+            "e_obs": e_obs,
+            "top_mz": top_mz,
+            "top_p": top_p,
+            "top_valid": top_valid,
+            "top_u": top_u,
+            "top_e": top_e,
+            "scan_feat": scan_feat,
+            "ce_vals": ce_clean,
+            "ce_known": ce_known,
+            "scan_min_w": scan_min_w,
+            "precursor_mz": fwd_batch["precursor_mz"],
+            "peak_w": w_safe,
+            "peak_mz": full["peak_mz"].float(),
+            "peak_feat": fwd_batch["peak_feat"],
+            "peak_spec": peak_spec,
+        }
+
+    def _cleaved_bond_features(
+        self,
+        frag_mask: torch.Tensor,
+        a_raw: torch.Tensor,
+        a_valid: torch.Tensor,
+        b_adj: torch.Tensor,
+        is_hetero: torch.Tensor,
+        n_atoms: torch.Tensor,
+        frag_code: torch.Tensor,
+        frag_stat: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        dtype = a_raw.dtype
+        m = frag_mask.to(dtype)
+        m_cnt = m.float().sum(dim=-1)
+        matched = m_cnt > 0.5
+        not_full_union = matched & (m_cnt < (n_atoms[:, None] - 0.5))
+        not_m = (a_valid[:, None, :] & (~(m > 0.5))).to(dtype)
+
+        a_all = ((b_adj >= 1) & (b_adj <= 4)).to(dtype)
+        ma = torch.bmm(m, a_all)
+        deg = a_all.sum(dim=-1)
+        out_border = ((ma > 0.5) & (not_m > 0.5) & not_full_union[..., None]).to(dtype)
+        in_border = (((deg[:, None, :] - ma) > 0.5) & (m > 0.5) & not_full_union[..., None]).to(dtype)
+
+        in_b_mean = torch.bmm(in_border, a_raw) / in_border.sum(dim=-1, keepdim=True).clamp(min=1.0)
+        out_b_mean = torch.bmm(out_border, a_raw) / out_border.sum(dim=-1, keepdim=True).clamp(min=1.0)
+
+        a_s = (b_adj == 1).to(dtype)
+        a_m = ((b_adj == 2) | (b_adj == 3)).to(dtype)
+        a_ar = (b_adj == 4).to(dtype)
+        a_het = a_all * (is_hetero[:, :, None] | is_hetero[:, None, :]).to(dtype)
+
+        c_s = (torch.bmm(m, a_s) * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_m = (torch.bmm(m, a_m) * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_ar = (torch.bmm(m, a_ar) * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_het = (torch.bmm(m, a_het) * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_tot = (c_s + c_m + c_ar).clamp(min=0.0)
+
+        g_nf = not_full_union.float()
+        is_hit = (frag_code > 0) & matched
+        best_cuts = torch.where(is_hit, (frag_code - 1).clamp(min=0) // 10, 0).float()
+        cleaved_ratio = (c_tot / best_cuts.clamp(min=1.0)).clamp(max=4.0) * g_nf
+        is_unambig = torch.exp(-frag_stat[..., 0].float().clamp(min=0.0)) * is_hit.float()
+        het_frac = (c_het / c_tot.clamp(min=1.0)).clamp(max=1.0) * g_nf
+
+        c_feat = torch.stack(
+            [
+                torch.log1p(c_s) * g_nf,
+                torch.log1p(c_m) * g_nf,
+                torch.log1p(c_ar) * g_nf,
+                torch.log1p(c_het) * g_nf,
+                cleaved_ratio,
+                is_unambig,
+                g_nf,
+                het_frac,
+            ],
+            dim=-1,
+        )
+        return in_b_mean, out_b_mean, c_feat
+
+    def _intensity_budget_features(
+        self,
+        w_pair: torch.Tensor,
+        pmz_pair: torch.Tensor,
+        p_valid: torch.Tensor,
+        scan_idx_pair: torch.Tensor,
+        n_scans_cap: int,
+        ann_matched: torch.Tensor,
+        frag_code: torch.Tensor,
+        frag_stat: torch.Tensor,
+        n_frags_pair: torch.Tensor,
+    ) -> torch.Tensor:
+        with torch.autocast(w_pair.device.type, enabled=False):
+            w_p = w_pair.float().clamp(min=0.0) * p_valid.float()
+            w_sum = w_p.sum(dim=-1, keepdim=True).clamp(min=1e-6)
+            w_bag = w_p / w_sum
+
+            is_hit = (frag_code > 0) & p_valid
+            c_m1 = (frag_code - 1).clamp(min=0)
+            cuts = c_m1 // 10
+            abs_dh = ((c_m1 % 10) // 2 - 2).abs()
+
+            hit_0 = is_hit & (cuts == 0)
+            hit_1 = is_hit & (cuts == 1)
+            hit_2c = is_hit & (cuts >= 2) & (abs_dh <= 1)
+            hit_2h = is_hit & (cuts >= 2) & (abs_dh >= 2)
+            sub_only = (~is_hit) & ann_matched & p_valid
+            unmatched = (~is_hit) & (~ann_matched) & p_valid
+
+            w_0 = (w_bag * hit_0.float()).sum(dim=-1)
+            w_1 = (w_bag * hit_1.float()).sum(dim=-1)
+            w_2c = (w_bag * hit_2c.float()).sum(dim=-1)
+            w_2h = (w_bag * hit_2h.float()).sum(dim=-1)
+            w_sub = (w_bag * sub_only.float()).sum(dim=-1)
+            w_unm = (w_bag * unmatched.float()).sum(dim=-1)
+
+            pmz_m = (pmz_pair.float() * p_valid.float()).sum(dim=-1) / p_valid.float().sum(dim=-1).clamp(min=1.0)
+            exp_rand = (n_frags_pair.float() * 0.04 / pmz_m.clamp(min=100.0)).clamp(0.0, 0.5)
+            w_2c_excess = (w_2c - exp_rand).clamp(min=0.0)
+
+            is_unambig = torch.exp(-frag_stat[..., 0].float().clamp(min=0.0)) * is_hit.float()
+            w_hit_tot = (w_bag * is_hit.float()).sum(dim=-1)
+            w_abs_err = (w_bag * frag_stat[..., 2].float().abs() * is_hit.float()).sum(dim=-1) / w_hit_tot.clamp(min=1e-4)
+            w_unambig = (w_bag * is_unambig).sum(dim=-1)
+
+            N = w_p.shape[0]
+            S = max(1, int(n_scans_cap))
+            si = scan_idx_pair.clamp(0, S - 1)
+            sc_tot = torch.zeros((N, S), dtype=torch.float32, device=w_p.device).scatter_add_(1, si, w_p)
+            sc_hit = torch.zeros((N, S), dtype=torch.float32, device=w_p.device).scatter_add_(1, si, w_p * is_hit.float())
+            sc_ok = sc_tot > 1e-5
+            e_s = torch.where(sc_ok, sc_hit / sc_tot.clamp(min=1e-6), 0.0)
+            n_sc = sc_ok.float().sum(dim=-1).clamp(min=1.0)
+            e_mean = e_s.sum(dim=-1) / n_sc
+            e_min = torch.where(sc_ok, e_s, 1e9).amin(dim=-1)
+            e_min = torch.where(sc_ok.any(dim=-1), e_min, 0.0)
+            e_max = torch.where(sc_ok, e_s, -1e9).amax(dim=-1)
+            e_max = torch.where(sc_ok.any(dim=-1), e_max, 0.0)
+            e_var = (torch.where(sc_ok, (e_s - e_mean[:, None]).square(), 0.0).sum(dim=-1) / n_sc).clamp(min=0.0)
+            e_std = torch.sqrt(e_var + 1e-6)
+
+            return torch.stack(
+                [w_0, w_1, w_2c, w_2h, w_sub, w_unm, w_2c_excess, w_abs_err, w_unambig, e_min, e_mean, e_max, e_std],
+                dim=-1,
+            )
+
+    def run_head2_cross(
+        self,
+        qp: torch.Tensor,  # (B_q, P, d_spec)
+        mz: torch.Tensor,
+        pmz: torch.Tensor,
+        w: torch.Tensor,
+        peak_valid: torch.Tensor,
+        scan_idx: torch.Tensor,
+        ce: torch.Tensor,
+        ann: torch.Tensor,
+        n_scans_cap: int,
+        mol_atoms: torch.Tensor,  # (N_mol, A, d_mol)
+        mol_atom_valid: torch.Tensor,
+        mol_bond_adj: torch.Tensor,
+        mol_is_hetero: torch.Tensor,
+        mol_n_frags: torch.Tensor,
+        cand_mol: torch.Tensor,  # (B_q, C)
+        cand_valid: torch.Tensor,  # (B_q, C)
+        frag_code: torch.Tensor,  # (B_q, C, P)
+        frag_stat: torch.Tensor,  # (B_q, C, P, 3)
+        frag_atoms: torch.Tensor,  # (B_q, C, P, A)
+        phys_res_peak: torch.Tensor,  # (B_q, C, P, 5) DETACHED Head-1 (log_p_det, gain, resp, supported, dmz_ppm)
+        phys_bag_summary: torch.Tensor,  # (B_q, C, 3) DETACHED Head-1 (ll_fwd_diff, explained, unmatched)
+        u_atom_cand: torch.Tensor | None = None,  # (B_q, C, A, 4) zero-RDKit WL uniqueness
+        cand_formula_id: torch.Tensor | None = None,
+        library: LibraryEvidence | None = None,
+        checkpoint_layers: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, LibraryReadoutOut | None]:
+        """Head 2: 3L TreeCrossAxialLayer + PeakCompHead + FormulaCandComparativeBlock + Flash v3 RAG."""
+        B_q, P = mz.shape
+        C = cand_mol.shape[1]
+        N_mol = mol_atoms.shape[0]
+        A = frag_atoms.shape[-1]
+        N_pair = B_q * C
+
+        # Strict detach firewall on Head-1 physical residuals entering Head 2!
+        phys_res_peak = phys_res_peak.detach()
+        phys_bag_summary = phys_bag_summary.detach()
+
+        flat_cm = cand_mol.clamp(0, N_mol - 1).reshape(-1)
+        a_raw = mol_atoms[flat_cm]
+        a_valid = mol_atom_valid[flat_cm]
+        b_adj = mol_bond_adj[flat_cm]
+        is_het = mol_is_hetero[flat_cm]
+        n_frags_p = mol_n_frags[flat_cm]
+        n_atoms = a_valid.float().sum(dim=-1)
+
+        frag_mask = (frag_atoms.reshape(N_pair, P, A).bool() & a_valid[:, None, :]).to(a_raw.dtype)
+        matched = frag_mask.sum(dim=-1, keepdim=True) > 0.5
+        rest_mask = ((a_valid[:, None, :] & (~(frag_mask > 0.5))) & matched).to(a_raw.dtype)
+        in_mean = torch.bmm(frag_mask, a_raw) / frag_mask.sum(dim=-1, keepdim=True).clamp(min=1.0)
+        out_mean = torch.bmm(rest_mask, a_raw) / rest_mask.sum(dim=-1, keepdim=True).clamp(min=1.0)
+
+        fc_flat = frag_code.reshape(N_pair, P).long().clamp(0, N_FRAGMENT_CODES - 1)
+        fs_flat = frag_stat.reshape(N_pair, P, N_FRAGMENT_STATS).float()
+
+        if self.cfg.use_cleaved_bond and self.cleaved_in is not None:
+            in_b, out_b, c_feat = self._cleaved_bond_features(
+                frag_mask, a_raw, a_valid, b_adj, is_het, n_atoms, fc_flat, fs_flat
+            )
+            frag_pool = self.frag_pool_proj(
+                torch.cat(
+                    [
+                        self.frag_pool_ln(in_mean),
+                        self.frag_pool_ln(out_mean),
+                        self.frag_pool_ln(in_b),
+                        self.frag_pool_ln(out_b),
+                    ],
+                    dim=-1,
+                )
+            )
+            cleaved_emb = self.cleaved_in(c_feat.to(in_mean.dtype))
+        else:
+            frag_pool = self.frag_pool_proj(
+                torch.cat([self.frag_pool_ln(in_mean), self.frag_pool_ln(out_mean)], dim=-1)
+            )
+            cleaved_emb = None
+
+        qp_proj = self.q_in(qp).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
+        if ann.dim() == 3:
+            ann_feat_q = annotation_features(ann)
+            ann_proj = self.ann_in(ann_feat_q).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
+            ann_matched_p = (ann[..., A_MATCHED] > 0).unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+        else:
+            ann_flat = ann.reshape(N_pair, P, -1)
+            ann_proj = self.ann_in(annotation_features(ann_flat))
+            ann_matched_p = ann_flat[..., A_MATCHED] > 0
+
+        fc_oh = F.one_hot(fc_flat, N_FRAGMENT_CODES).to(qp_proj.dtype)
+        f_code = fc_oh @ self.frag_code_emb.weight.to(qp_proj.dtype)
+        f_stat = self.frag_stat_in(fs_flat.to(qp_proj.dtype))
+        p_valid_pair = peak_valid.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+        w_pair = w.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+        si_pair = scan_idx.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+
+        # Detached Head-1 physical residuals on each peak
+        pr_flat = phys_res_peak.reshape(N_pair, P, 5).to(qp_proj.dtype)
+        phys_emb = self.phys_res_in(pr_flat)
+
+        x = qp_proj + ann_proj + f_code + f_stat + frag_pool + phys_emb
+        if cleaved_emb is not None:
+            x = x + cleaved_emb
+        x = x * p_valid_pair[..., None].to(qp_proj.dtype)
+
+        eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
+        pair_bias = torch.zeros((N_pair, self.cfg.cross_heads, P, P), dtype=torch.float32, device=x.device)
+        if self.mist_bias is not None:
+            if ann.dim() == 3:
+                bm = self.mist_bias(ann, w, ce, peak_valid)
+                pair_bias = pair_bias + bm.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P)
+            else:
+                ce_p = ce.unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
+                pair_bias = pair_bias + self.mist_bias(ann.reshape(N_pair, P, -1), w_pair, ce_p, p_valid_pair)
+        pair_bias = pair_bias.to(x.dtype).masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), _neg_mask(x.dtype)).contiguous()
+
+        cos_q, sin_q = self.cross_rope.angles(mz)
+        cos_p = cos_q.repeat_interleave(C, dim=0)
+        sin_p = sin_q.repeat_interleave(C, dim=0)
+
+        a_init = self.atom_in(a_raw)
+        if u_atom_cand is not None:
+            u_flat = u_atom_cand.reshape(N_pair, A, WL_RADII).to(a_init.dtype)
+            a_init = a_init + self.wl_atom_in(u_flat)
+        a_init = a_init * a_valid[..., None].to(x.dtype)
+        a = a_init
+
+        formula_attention = self.cfg.use_comparative and self.cfg.comp_same_formula_only
+        peers = (
+            _formula_group_mask(cand_valid, cand_formula_id)
+            if formula_attention or (self.peak_comp is not None and cand_formula_id is not None)
+            else None
+        )
+        cand_attn_mask = _allow_self(peers) if formula_attention else None
+
+        if self.peak_comp is not None:
+            valid = cand_valid[..., None] & p_valid_pair.view(B_q, C, P)
+            lq_d = phys_res_peak[..., 0].float()  # detached log_p_det_peak!
+            comp = self.peak_comp(
+                frag_code, frag_stat, valid, lq_d, peers if cand_formula_id is not None else None, x.dtype
+            )
+            x = x + comp.reshape_as(x).to(x.dtype)
+
+        for layer in self.cross_layers:
+            if checkpoint_layers and self.training and torch.is_grad_enabled():
+                def _run_layer(_x, _a, _pv, _av, _ba, _fm, _pb, _c, _s, _cv, _lay=layer):
+                    return _lay(
+                        _x, _a, _pv, _av, _ba, _fm, _pb, self.cross_rope, _c, _s, B_q, C, _cv, cand_attn_mask
+                    )
+
+                x, a = grad_checkpoint(
+                    _run_layer,
+                    x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p, cand_valid,
+                    use_reentrant=False,
+                )
+            else:
+                x, a = layer(
+                    x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope,
+                    cos_p, sin_p, B_q, C, cand_valid, cand_attn_mask,
+                )
+
+        x_ln = self.peak_ln(x)
+        att = self.peak_pool(x_ln).float().masked_fill(~p_valid_pair[..., None], -1e9)
+        pw = F.softmax(att, dim=1).to(x_ln.dtype)
+        h_peak = self.peak_out(torch.einsum("nph,npd->nhd", pw, x_ln).reshape(N_pair, -1))
+        h_atom_delta = ((a - a_init) * a_valid[..., None].to(a.dtype)).sum(dim=1) / n_atoms.clamp(min=1.0)[:, None].to(a.dtype)
+        h_flat = h_peak + self.atom_delta_proj(h_atom_delta)
+
+        if self.cfg.use_intensity_budget and self.budget_proj is not None:
+            pmz_pair = pmz.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+            b_feat = self._intensity_budget_features(
+                w_pair, pmz_pair, p_valid_pair, si_pair, n_scans_cap, ann_matched_p, fc_flat, fs_flat, n_frags_p
+            )
+            b_feat = torch.cat([b_feat, phys_bag_summary.reshape(N_pair, 3).float()], dim=-1)
+            h_flat = h_flat + self.budget_proj(b_feat.to(h_flat.dtype))
+
+        h = h_flat.view(B_q, C, -1)
+        lib_out: LibraryReadoutOut | None = None
+        if self.lib_readout is not None and library is not None:
+            lib_out = self.lib_readout.forward_detailed(
+                library, peak_valid, cand_valid, cand_valid, w, cand_formula_id=cand_formula_id
+            )
+            h = h + lib_out.pooled.to(h.dtype)
+        if self.post_cand is not None:
+            if cand_attn_mask is None:
+                cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, cand_formula_id))
+            h = self.post_cand(h, cand_valid, cand_attn_mask)
+
+        with torch.autocast(x.device.type, enabled=False):
+            r_cross = self.cross_score_head(self.cross_final_ln(h.float())).squeeze(-1)
+            if lib_out is not None and lib_out.r_lib is not None:
+                r_cross = r_cross + lib_out.r_lib.float()
+            r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
+        return h, r_cross, lib_out
+
+    def run_head4_absent(
+        self,
+        qp: torch.Tensor,  # (B_q, P, d_spec)
+        peak_valid: torch.Tensor,  # (B_q, P)
+        score: torch.Tensor,  # (B_q, C)
+        cand_valid: torch.Tensor,  # (B_q, C)
+        explained_bag: torch.Tensor,  # (B_q, C)
+        unmatched_bag: torch.Tensor,  # (B_q, C)
+        bag_spec_gate: torch.Tensor,  # (B_q,)
+        max_lib_sim: torch.Tensor | None = None,  # (B_q,)
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        """Head 4: Calibrated null-candidate logit `z_absent` and `p_absent = sigmoid(z_absent - lse_cand)`."""
+        if self.absent_q_att is None or self.absent_q_proj is None or self.absent_mlp is None:
+            return None, None
+        dev = qp.device
+        with torch.autocast(dev.type, enabled=False):
+            qp_f = qp.float()
+            att_l = self.absent_q_att(qp.to(self.absent_q_att.weight.dtype)).squeeze(-1).float()
+            att_l = att_l.masked_fill(~peak_valid, -1e9)
+            att_w = F.softmax(att_l, dim=1) * peak_valid.float()
+            q_pool = self.absent_q_proj((att_w[:, :, None] * qp_f).sum(dim=1).to(self.absent_q_proj.weight.dtype)).float()
+
+            has_any = cand_valid.any(dim=1)
+            sc_f = score.detach().float()
+            sc_m = sc_f.masked_fill(~cand_valid, -1e9)
+            max_sc = torch.where(has_any, sc_m.amax(dim=1), torch.zeros((qp.shape[0],), device=dev))
+            lse_sc = torch.where(has_any, torch.logsumexp(sc_m, dim=1), torch.zeros((qp.shape[0],), device=dev))
+            # Gap between top-1 and top-2 candidate score
+            if sc_f.shape[1] >= 2:
+                top2 = sc_m.topk(2, dim=1).values
+                gap_sc = torch.where(cand_valid.sum(dim=1) >= 2, (top2[:, 0] - top2[:, 1]).clamp(0.0, 20.0), torch.zeros_like(max_sc))
+            else:
+                gap_sc = torch.zeros_like(max_sc)
+
+            max_expl = torch.where(
+                has_any,
+                explained_bag.detach().float().masked_fill(~cand_valid, -1e9).amax(dim=1),
+                torch.zeros_like(max_sc),
+            )
+            min_unm = torch.where(
+                has_any,
+                unmatched_bag.detach().float().masked_fill(~cand_valid, 1e9).amin(dim=1),
+                torch.ones_like(max_sc),
+            )
+            lib_s = (
+                max_lib_sim.detach().float()
+                if max_lib_sim is not None
+                else torch.zeros_like(max_sc)
+            )
+            n_c = torch.log1p(cand_valid.float().sum(dim=1))
+
+            fit_summary = torch.stack(
+                [
+                    (max_sc / 10.0).clamp(-3.0, 3.0),
+                    (lse_sc / 10.0).clamp(-3.0, 3.0),
+                    gap_sc / 5.0,
+                    max_expl.clamp(0.0, 1.0),
+                    min_unm.clamp(0.0, 1.0),
+                    bag_spec_gate.detach().float(),
+                    lib_s.clamp(0.0, 1.0),
+                    n_c / 5.0,
+                ],
+                dim=-1,
+            )
+            delta_abs = self.absent_mlp(torch.cat([q_pool, fit_summary], dim=-1).to(self.absent_mlp[0].weight.dtype)).squeeze(-1).float()
+            z_absent = lse_sc + delta_abs
+            logit_abs = torch.where(has_any, z_absent - lse_sc, torch.full_like(lse_sc, 20.0))
+            p_absent = torch.sigmoid(logit_abs)
+        return z_absent, p_absent
+
+    def combine_scores(
+        self,
+        ll_fwd: torch.Tensor,
+        ll_ion: torch.Tensor,
+        r_cross: torch.Tensor,
+        s_duel: torch.Tensor,
+        cand_valid: torch.Tensor,
+    ) -> torch.Tensor:
+        """Unified score: `beta_fwd * LL_fwd + beta_ion * LL_ion + r_cross + s_duel`."""
+        sc = self.beta_fwd * ll_fwd.float() + self.beta_ion * ll_ion.float() + r_cross.float() + s_duel.float()
+        return torch.where(cand_valid, sc, torch.zeros_like(sc))
+
+    def score_ionize(
+        self,
+        theta_ion: torch.Tensor,  # (N_mol, 33)
+        cand_mol: torch.Tensor,  # (B_q, C)
+        cand_valid: torch.Tensor,  # (B_q, C)
+        ion_obs: dict[str, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """Compute `LL_ion (B_q, C)` from `theta_ion` and scale-invariant `BagObservation` tensors."""
+        B_q, C = cand_mol.shape
+        if ion_obs is None or not ion_obs:
+            return torch.zeros((B_q, C), dtype=torch.float32, device=cand_mol.device)
+        N_mol = theta_ion.shape[0]
+        th_c = theta_ion[cand_mol.clamp(0, N_mol - 1)]  # (B_q, C, 33)
+        ll_ion = score_ionize_bag_torch(
+            th_c,
+            self.ionize_head.log_sigma_base,
+            self.ionize_head.get_nu(),
+            **ion_obs,
+        )
+        return torch.where(cand_valid, ll_ion, torch.zeros_like(ll_ion))
+
+    def forward_unified(
+        self,
+        *,
+        mol_out: MolTrunkOut,
+        spec_batch: dict[str, torch.Tensor],
+        fwd_ev: dict[str, torch.Tensor],
+        # Alignment between ragged instances (S,) / peaks (Q,) and bag grid (B_q, C) / (B_q, P)
+        cand_mol: torch.Tensor,  # (B_q, C)
+        cand_valid: torch.Tensor,  # (B_q, C)
+        cand_formula_id: torch.Tensor | None,
+        mol_bond_adj: torch.Tensor,  # (N_mol, A, A)
+        mol_is_hetero: torch.Tensor,  # (N_mol, A)
+        mol_n_frags: torch.Tensor,  # (N_mol,)
+        frag_code: torch.Tensor,  # (B_q, C, P)
+        frag_stat: torch.Tensor,  # (B_q, C, P, 3)
+        frag_atoms: torch.Tensor,  # (B_q, C, P, A)
+        u_atom_cand: torch.Tensor | None,  # (B_q, C, A, 4)
+        # Head 1 -> Head 2 peak residual mapping & bag-level LL_fwd aggregation
+        inst_to_bag: torch.Tensor,  # (S,) int64 in [0, B_q)
+        inst_to_cand: torch.Tensor,  # (S,) int64 in [0, C)
+        inst_valid: torch.Tensor,  # (S,) bool
+        grid_peak_idx: torch.Tensor,  # (B_q, C, P) int64 flat index into Q (-1 where unmatched/pad)
+        # Head 3 group alignment
+        group_bag: torch.Tensor,  # (G,) int64 in [0, B_q)
+        group_inst: torch.Tensor,  # (G, C) int64 instance index in [0, S)
+        group_valid: torch.Tensor,  # (G, C) bool
+        group_real: torch.Tensor,  # (G,) bool
+        gpeak_group: torch.Tensor,  # (P_grp,) int64
+        gpeak_valid: torch.Tensor,  # (P_grp,) bool
+        gp_idx: torch.Tensor,  # (P_grp, C) int64 flat index into Q
+        rep_inst: torch.Tensor,  # (G,) int64
+        rep_gp: torch.Tensor,  # (P_grp,) int64
+        bag_ion_feat: torch.Tensor | None = None,
+        ion_obs: dict[str, torch.Tensor] | None = None,
+        library: LibraryEvidence | None = None,
+        chunk_k: int = 32,
+        qp_precomputed: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    ) -> SpecUniOut:
+        """Full unified forward pass combining Shared Trunks + Heads 1, 2, 3, 4."""
+        B_q, C = cand_mol.shape
+        spec_batch["mz"].shape[1]
+        dev = cand_mol.device
+
+        # 1. Shared Spectrum Trunk (O(B_q))
+        if qp_precomputed is not None:
+            qp, z_spec, w_in, pv_in, sv_in, _ = qp_precomputed
+        else:
+            qp, z_spec, w_in, pv_in, sv_in, _ = self.encode_spectrum_once(spec_batch, bag_ion_feat=bag_ion_feat)
+        n_scans_cap = int(sv_in.shape[1])
+
+        # 2. Aggregate Head-1 bilateral LL, explained, unmatched across scans of each (bag, cand)
+        with torch.autocast(dev.type, enabled=False):
+            flat_bc = (inst_to_bag.clamp(0, B_q - 1) * C + inst_to_cand.clamp(0, C - 1)).long()
+            iv_f = inst_valid.float()
+            cnt_bc = torch.zeros(B_q * C, dtype=torch.float32, device=dev).scatter_add_(0, flat_bc, iv_f).clamp(min=1.0)
+            ll_fwd_sum = torch.zeros(B_q * C, dtype=torch.float32, device=dev).scatter_add_(
+                0, flat_bc, fwd_ev["bilateral_ll"].float() * iv_f
+            )
+            expl_sum = torch.zeros(B_q * C, dtype=torch.float32, device=dev).scatter_add_(
+                0, flat_bc, fwd_ev["explained"].float() * iv_f
+            )
+            unm_sum = torch.zeros(B_q * C, dtype=torch.float32, device=dev).scatter_add_(
+                0, flat_bc, fwd_ev["unmatched_mass"].float() * iv_f
+            )
+            ll_fwd = (ll_fwd_sum / cnt_bc).view(B_q, C)
+            ll_fwd = torch.where(cand_valid, ll_fwd, torch.zeros_like(ll_fwd))
+            explained_bag = (expl_sum / cnt_bc).view(B_q, C)
+            unmatched_bag = (unm_sum / cnt_bc).view(B_q, C)
+
+            # Head 1b: IonizeBayes LL (0.0 on absent channels)
+            ll_ion = self.score_ionize(mol_out.theta_ion, cand_mol, cand_valid, ion_obs=ion_obs)
+
+            # Gather DETACHED per-peak physical residuals onto (B_q, C, P, 5) for Head 2!
+            Q = fwd_ev["gain"].shape[0]
+            gp_valid = grid_peak_idx >= 0
+            gp_safe = grid_peak_idx.clamp(0, Q - 1)
+            lpd_p = fwd_ev["log_p_det_peak"].detach()[gp_safe] / 10.0
+            gain_p = fwd_ev["gain"].detach()[gp_safe].asinh()
+            resp_p = fwd_ev["resp"].detach()[gp_safe]
+            supp_p = fwd_ev["supported"].detach()[gp_safe]
+            dmz_p = fwd_ev["dmz_ppm"].detach()[gp_safe]
+            phys_res_peak = torch.stack([lpd_p, gain_p, resp_p, supp_p, dmz_p], dim=-1) * gp_valid[..., None].float()
+
+            ll_mean_q = _masked_mean_k(ll_fwd.detach(), cand_valid, dim=1)
+            ll_diff_q = torch.where(cand_valid, (ll_fwd.detach() - ll_mean_q).asinh(), torch.zeros_like(ll_fwd))
+            phys_bag_summary = torch.stack([ll_diff_q, explained_bag.detach(), unmatched_bag.detach()], dim=-1)
+
+        # 3. Head 2: TreeCross-v8-phys Bidirectional Cross-Attention + Flash v3 RAG
+        h_cand, r_cross, lib_out = self.run_head2_cross(
+            qp,
+            spec_batch["mz"],
+            spec_batch["pmz"],
+            w_in,
+            pv_in,
+            spec_batch["scan_idx"],
+            spec_batch["ce"],
+            spec_batch["ann"],
+            n_scans_cap,
+            mol_out.atom_states,
+            mol_out.atom_valid,
+            mol_bond_adj,
+            mol_is_hetero,
+            mol_n_frags,
+            cand_mol,
+            cand_valid,
+            frag_code,
+            frag_stat,
+            frag_atoms,
+            phys_res_peak,
+            phys_bag_summary,
+            u_atom_cand=u_atom_cand,
+            cand_formula_id=cand_formula_id,
+            library=library,
+            checkpoint_layers=self.cfg.grad_checkpoint_layers,
+        )
+
+        # 4. Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
+        duel_out = self.duel_head(
+            group_bag=group_bag,
+            group_valid=group_valid,
+            group_real=group_real,
+            n_bags=B_q,
+            bag_cand_valid=cand_valid,
+            spec_ll=fwd_ev["spec_ll"].detach()[group_inst],
+            explained=fwd_ev["explained"].detach()[group_inst],
+            scan_feat=fwd_ev["scan_feat"][rep_inst],
+            ce_vals=fwd_ev["ce_vals"][rep_inst],
+            ce_known=fwd_ev["ce_known"][rep_inst],
+            scan_min_w=fwd_ev["scan_min_w"][rep_inst],
+            prec_mz=fwd_ev["precursor_mz"][rep_inst],
+            gpeak_group=gpeak_group,
+            gpeak_valid=gpeak_valid,
+            gain=fwd_ev["gain"].detach()[gp_idx],
+            resp=fwd_ev["resp"].detach()[gp_idx],
+            supported=fwd_ev["supported"].detach()[gp_idx],
+            dmz_ppm=fwd_ev["dmz_ppm"].detach()[gp_idx],
+            u_obs=fwd_ev["u_obs"][gp_idx],
+            e_obs=fwd_ev["e_obs"][gp_idx],
+            peak_w=fwd_ev["peak_w"][rep_gp],
+            peak_mz=fwd_ev["peak_mz"][rep_gp],
+            peak_noise=fwd_ev["noise"].detach()[rep_gp],
+            peak_feat=fwd_ev["peak_feat"][rep_gp],
+            top_mz=fwd_ev["top_mz"][group_inst],
+            top_p=fwd_ev["top_p"].detach()[group_inst],
+            top_valid=fwd_ev["top_valid"][group_inst],
+            top_u=fwd_ev["top_u"][group_inst],
+            top_e=fwd_ev["top_e"][group_inst],
+            h_cand=h_cand,
+            chunk_k=chunk_k,
+        )
+        s_duel = duel_out["s_duel"]
+        A_neural = duel_out["A_neural"]
+        bag_spec_gate = duel_out["bag_spec_gate"]
+
+        # 5. Unified score
+        score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid)
+
+        # 6. Head 4: Calibrated p_absent
+        max_lib_sim = None
+        if library is not None and hasattr(library, "donor") and library.donor is not None:
+            # library.donor: (B_q, R, DONOR_FEATURES), col 0 is max spectral similarity
+            max_lib_sim = library.donor[..., 0].float().amax(dim=1)
+        z_absent, p_absent = self.run_head4_absent(
+            qp, pv_in, score, cand_valid, explained_bag, unmatched_bag, bag_spec_gate, max_lib_sim=max_lib_sim
+        )
+
+        return SpecUniOut(
+            score=score,
+            ll_fwd=ll_fwd,
+            ll_ion=ll_ion,
+            r_cross=r_cross,
+            s_duel=s_duel,
+            A_neural=A_neural,
+            bag_spec_gate=bag_spec_gate,
+            z_absent=z_absent,
+            p_absent=p_absent,
+            h_cand=h_cand,
+            explained_bag=explained_bag,
+            unmatched_bag=unmatched_bag,
+            rel_logit=duel_out["rel_logit"],
+            lib_out=lib_out,
+            bilateral_ll_inst=fwd_ev["bilateral_ll"],
+            theta_ion=mol_out.theta_ion,
+            z_spec=z_spec,
+        )
