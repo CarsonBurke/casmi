@@ -60,6 +60,7 @@ from casmi.v8_unify.serve_engines import (
     select_top64_union,
     upgrade_live_library_to_v3,
 )
+from casmi.v8_unify.serve_specuni import score_specuni_live  # noqa: E402
 
 
 def _load_v7_stage2_module(package_v7: Path):
@@ -168,6 +169,10 @@ def _run_live_engines(
     e2e_max_candidates: int = 64,
     e2e_anchor: int = 16,
     resume_live: bool = False,
+    enable_fwd40: bool = True,
+    specuni_ckpts: list[Path] | None = None,
+    specuni_tta: bool = False,
+    specuni_chunk_k: int = 32,
 ) -> tuple[list[EnginePlugin], dict]:
     """Run all requested live FP16/BF16 engines on the exact top-K union slate and return EnginePlugins + telemetry."""
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -241,36 +246,37 @@ def _run_live_engines(
     q_to_spectra = {int(q): [int(x) for x in sp] for q, sp in fwd_queries.select("qid", "spectra").iter_rows()}
 
     # 1. Forward-TTA v1_fast on Forward-v4.0 (+ exact zero-FLOP bilat_log unmatched_sum!)
-    f40_path = check_unsealed(fwd40_ckpt) if fwd40_ckpt is not None else check_unsealed(package_v7 / eng_cfg["forward"]["bundle_relpath"])
-    if not f40_path.is_file():
-        raise FileNotFoundError(f"Forward-v4.0 checkpoint not found: {f40_path}")
-    p40 = out_scores_dir / "forward_v4_0_tta.parquet"
-    if resume_live and p40.is_file():
-        rep40 = {"reused": True, "rows_scored": pl.read_parquet(p40).height}
-    else:
-        tta40, st40, unm40, rep40 = score_forward_tta_live(
-            f40_path, slate_cands, q_to_spectra, spectra_store, device, amp_dtype, workers, with_bilat=True
+    if enable_fwd40:
+        f40_path = check_unsealed(fwd40_ckpt) if fwd40_ckpt is not None else check_unsealed(package_v7 / eng_cfg["forward"]["bundle_relpath"])
+        if not f40_path.is_file():
+            raise FileNotFoundError(f"Forward-v4.0 checkpoint not found: {f40_path}")
+        p40 = out_scores_dir / "forward_v4_0_tta.parquet"
+        if resume_live and p40.is_file():
+            rep40 = {"reused": True, "rows_scored": pl.read_parquet(p40).height}
+        else:
+            tta40, st40, unm40, rep40 = score_forward_tta_live(
+                f40_path, slate_cands, q_to_spectra, spectra_store, device, amp_dtype, workers, with_bilat=True
+            )
+            slate_cands.select("qid", "ik14").with_columns(
+                fwd40_tta_ll=pl.Series(tta40),
+                fwd40_stock_ll=pl.Series(st40),
+                fwd40_ll=pl.Series(st40),
+                fwd40_unm_sum=pl.Series(unm40),
+            ).write_parquet(p40)
+        plugins.append(
+            EnginePlugin(
+                name="live_forward_v4_0_tta",
+                paths=(p40,),
+                column_map={
+                    "fwd40_tta_ll": "fwd40_tta_ll",
+                    "fwd40_stock_ll": "fwd40_stock_ll",
+                    "fwd40_ll": "fwd40_ll",
+                    "fwd40_unm_sum": "fwd40_unm_sum",
+                },
+            )
         )
-        slate_cands.select("qid", "ik14").with_columns(
-            fwd40_tta_ll=pl.Series(tta40),
-            fwd40_stock_ll=pl.Series(st40),
-            fwd40_ll=pl.Series(st40),
-            fwd40_unm_sum=pl.Series(unm40),
-        ).write_parquet(p40)
-    plugins.append(
-        EnginePlugin(
-            name="live_forward_v4_0_tta",
-            paths=(p40,),
-            column_map={
-                "fwd40_tta_ll": "fwd40_tta_ll",
-                "fwd40_stock_ll": "fwd40_stock_ll",
-                "fwd40_ll": "fwd40_ll",
-                "fwd40_unm_sum": "fwd40_unm_sum",
-            },
-        )
-    )
-    telemetry["engines"]["forward_v4_0_tta"] = rep40
-    print(f"  [LIVE forward_v4_0_tta] {rep40}", flush=True)
+        telemetry["engines"]["forward_v4_0_tta"] = rep40
+        print(f"  [LIVE forward_v4_0_tta] {rep40}", flush=True)
 
     # 2. Optional Forward-TTA v1_fast on Forward-v4.5
     if fwd45_ckpt is not None:
@@ -320,8 +326,8 @@ def _run_live_engines(
         telemetry["engines"]["forward_v5"] = rep5
         print(f"  [LIVE forward_v5] {rep5}", flush=True)
 
-    # 4. Pack materialization + shared FP sidecar + LibrarySidecar v3 for E2E-TTA & TreeCross-TTA
-    if enable_e2e or enable_tc:
+    # 4. Pack materialization + shared FP sidecar + LibrarySidecar v3 for E2E-TTA, TreeCross-TTA & SpecUni
+    if enable_e2e or enable_tc or specuni_ckpts:
         t_prep = time.monotonic()
         table_all = pl.read_parquet(check_unsealed(iso_pack / "table.parquet"), columns=["qid", "ik14", "formula", "row", "ok"]).with_columns(
             pl.col("qid").cast(pl.Int64)
@@ -364,23 +370,25 @@ def _run_live_engines(
                 ).sort("qid", "ik14")
                 n_packed = int(mat_tbl["row"].max()) + 1 if mat_tbl.height else 0
 
-            # Shared CountFP sidecar for E2E & TreeCross
-            t_fp = time.monotonic()
-            if prebuilt_pack and (iso_pack.parent / "fp/manifest.json").is_file():
-                fp_dir = iso_pack.parent / "fp"
-            else:
-                fp_dir = tmp_p / "fp_sidecar"
-                uniq_mol = mat_cands.select("row", "smiles").unique("row").sort("row")
-                build_fp_sidecar(
-                    fp_dir,
-                    n_packed,
-                    uniq_mol["row"].to_numpy(),
-                    uniq_mol["smiles"].to_list(),
-                    compute_missing=True,
-                    workers=workers,
-                    packed_header=mat_dir / "packed/packed.json",
-                )
-            fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
+            # Shared CountFP sidecar for E2E & TreeCross (skipped when running SpecUni-only!)
+            fp_dir: Path | None = None
+            fp_sha = ""
+            if enable_e2e or enable_tc:
+                if prebuilt_pack and (iso_pack.parent / "fp/manifest.json").is_file():
+                    fp_dir = iso_pack.parent / "fp"
+                else:
+                    fp_dir = tmp_p / "fp_sidecar"
+                    uniq_mol = mat_cands.select("row", "smiles").unique("row").sort("row")
+                    build_fp_sidecar(
+                        fp_dir,
+                        n_packed,
+                        uniq_mol["row"].to_numpy(),
+                        uniq_mol["smiles"].to_list(),
+                        compute_missing=True,
+                        workers=workers,
+                        packed_header=mat_dir / "packed/packed.json",
+                    )
+                fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
 
             # Shared LibrarySidecar v3 + topology companion (+ anchored <=64 E2E chunking for 15 GiB T4 safety!)
             lib_opts: dict = {}
@@ -646,6 +654,61 @@ def _run_live_engines(
                 gc.collect()
                 torch.cuda.empty_cache()
 
+            # 4c. Live SpecUni v2/v3 (FP16, K_chunk=32, <= 5 GiB VRAM, shared LibrarySidecar v3)
+            if specuni_ckpts:
+                psu = out_scores_dir / "specuni.parquet"
+                if resume_live and psu.is_file():
+                    rep_su = {"reused": True, "rows_scored": pl.read_parquet(psu).height}
+                else:
+                    if tc_lib_paths is None and use_live_lib:
+                        su_opts = _build_chunk_live_lib(slate_path, tmp_p / "live_library_specuni")
+                        tc_lib_paths = (su_opts["library_sidecar"], su_opts["library_inputs"])
+                    su_sidecar = (
+                        LibrarySidecar.open(
+                            tc_lib_paths[0], tc_lib_paths[1], mat_dir / "spectra", mat_dir / "packed",
+                            donor_readout=True, flash_analog=True, topology=False,
+                        )
+                        if tc_lib_paths is not None
+                        else None
+                    )
+                    try:
+                        su_sc, su_nr, su_fw, su_pa, rep_su = score_specuni_live(
+                            specuni_ckpts,
+                            mat_dir / "packed",
+                            mat_dir / "spectra",
+                            mat_cands.select("qid", "ik14", "formula", "row"),
+                            pack_queries,
+                            su_sidecar,
+                            device,
+                            id_col="qid",
+                            chunk_k=specuni_chunk_k,
+                            use_tta=specuni_tta,
+                        )
+                    finally:
+                        del su_sidecar
+                        gc.collect()
+                        torch.cuda.empty_cache()
+                    mat_cands.select("qid", "ik14").with_columns(
+                        specuni_score=pl.Series(su_sc),
+                        specuni_norag=pl.Series(su_nr),
+                        specuni_fwd=pl.Series(su_fw),
+                        specuni_p_absent=pl.Series(su_pa),
+                    ).write_parquet(psu)
+                plugins.append(
+                    EnginePlugin(
+                        name="live_specuni",
+                        paths=(psu,),
+                        column_map={
+                            "specuni_score": "specuni_score",
+                            "specuni_norag": "specuni_norag",
+                            "specuni_fwd": "specuni_fwd",
+                            "specuni_p_absent": "specuni_p_absent",
+                        },
+                    )
+                )
+                telemetry["engines"]["specuni"] = rep_su
+                print(f"  [LIVE specuni] {rep_su}", flush=True)
+
     telemetry["total_live_s"] = round(time.monotonic() - t_slate, 2)
     return plugins, telemetry
 
@@ -688,6 +751,10 @@ def run_v8_on_v7fix(
     e2e_anchor: int = 16,
     qids_filter: set[int] | None = None,
     resume_live: bool = False,
+    enable_fwd40: bool = True,
+    specuni_ckpts: list[Path] | None = None,
+    specuni_tta: bool = False,
+    specuni_chunk_k: int = 32,
 ) -> dict:
     """Execute the complete `v8-release` decision stage on top of `v7-fix`."""
     t0 = time.monotonic()
@@ -733,6 +800,10 @@ def run_v8_on_v7fix(
                 e2e_max_candidates=e2e_max_candidates,
                 e2e_anchor=e2e_anchor,
                 resume_live=resume_live,
+                enable_fwd40=enable_fwd40,
+                specuni_ckpts=specuni_ckpts,
+                specuni_tta=specuni_tta,
+                specuni_chunk_k=specuni_chunk_k,
             )
             all_plugins.extend(live_plugins)
         if extra_plugins:
@@ -815,9 +886,18 @@ def main() -> None:
     ap.add_argument("--no-tc-tta", action="store_true")
     ap.add_argument("--no-e2e", action="store_true")
     ap.add_argument("--no-tc", action="store_true")
+    ap.add_argument("--no-fwd40", action="store_true", help="Skip Forward-v4.0 (e.g. for pure SpecUni v2+v3 + c2 serving)")
     ap.add_argument("--fwd40-ckpt", type=Path, default=None)
     ap.add_argument("--fwd45-ckpt", type=Path, default=None)
     ap.add_argument("--fwd5-ckpt", type=Path, default=None)
+    ap.add_argument(
+        "--specuni-ckpt",
+        action="append",
+        default=None,
+        help="SpecUni v2/v3 EMA checkpoint path (repeatable or comma-separated for v2+v3 ensemble)",
+    )
+    ap.add_argument("--specuni-tta", action="store_true", help="Enable SpecUni-TTA during live SpecUni scoring")
+    ap.add_argument("--specuni-chunk-k", type=int, default=32, help="Candidate chunk size for T4-safe SpecUni FP16 VRAM")
     ap.add_argument("--prebuilt-pack", action="store_true")
     ap.add_argument("--drawings", type=Path, default=None)
     ap.add_argument("--library-sidecar", type=Path, default=None)
@@ -836,6 +916,14 @@ def main() -> None:
     workers = compile_cache.pool_size(args.workers)
     extra = load_plugin_specs(args.extra_plugins)
     e2e_mode = None if args.e2e_tta_mode == "none" else args.e2e_tta_mode
+    specuni_ckpts: list[Path] | None = None
+    if args.specuni_ckpt:
+        specuni_ckpts = [
+            Path(part.strip())
+            for item in args.specuni_ckpt
+            for part in str(item).split(",")
+            if part.strip()
+        ] or None
 
     # Optional multi-GPU 2xT4 query sharding (shards live GPU scoring across devices, merges cleanly before score_bundle)
     if args.live_engines and args.devices and "," in args.devices:
@@ -884,6 +972,14 @@ def main() -> None:
                 cmd.append("--no-e2e")
             if args.no_tc:
                 cmd.append("--no-tc")
+            if args.no_fwd40:
+                cmd.append("--no-fwd40")
+            if args.specuni_tta:
+                cmd.append("--specuni-tta")
+            if specuni_ckpts:
+                for ck_p in specuni_ckpts:
+                    cmd.extend(["--specuni-ckpt", str(ck_p)])
+                cmd.extend(["--specuni-chunk-k", str(args.specuni_chunk_k)])
             for flag, val in (
                 ("--fwd40-ckpt", args.fwd40_ckpt),
                 ("--fwd45-ckpt", args.fwd45_ckpt),
@@ -939,6 +1035,16 @@ def main() -> None:
             ("forward_v5.parquet", "merged_fwd5", {"fwd5_ll": "fwd5_ll"}),
             ("e2e_tta.parquet", "merged_e2e_tta", {"e2e_score": "e2e_score", "e2e_p_absent": "e2e_p_absent"}),
             ("treecross_tta.parquet", "merged_tc_tta", {"tc_rag": "tc_rag", "tc_norag": "tc_norag", "tc_bi": "tc_bi"}),
+            (
+                "specuni.parquet",
+                "merged_specuni",
+                {
+                    "specuni_score": "specuni_score",
+                    "specuni_norag": "specuni_norag",
+                    "specuni_fwd": "specuni_fwd",
+                    "specuni_p_absent": "specuni_p_absent",
+                },
+            ),
         ):
             parts = [sd / "live_scores" / fname for sd in shard_dirs if (sd / "live_scores" / fname).is_file()]
             if parts:
@@ -1000,6 +1106,10 @@ def main() -> None:
             full_queries_path=args.queries,
             e2e_max_candidates=args.e2e_max_candidates,
             e2e_anchor=args.e2e_anchor,
+            enable_fwd40=not args.no_fwd40,
+            specuni_ckpts=specuni_ckpts,
+            specuni_tta=args.specuni_tta,
+            specuni_chunk_k=args.specuni_chunk_k,
         )
         receipt.write(args.out / "live_telemetry.json", live_tel)
         return
@@ -1040,6 +1150,10 @@ def main() -> None:
         out_dir=args.out,
         qids_filter=qids_filter,
         resume_live=args.resume_live,
+        enable_fwd40=not args.no_fwd40,
+        specuni_ckpts=specuni_ckpts,
+        specuni_tta=args.specuni_tta,
+        specuni_chunk_k=args.specuni_chunk_k,
     )
     print(json.dumps(summary, indent=2), flush=True)
 
