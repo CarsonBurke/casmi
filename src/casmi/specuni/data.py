@@ -193,26 +193,32 @@ def build_gpu_mol_graph_aux(
     am, al, av, astart = segments(na, shape.atoms)
     bm, _, bv, _ = segments(nb, shape.bonds)
 
-    # Heavy-atom heteroatom mask (element 0 = Carbon in casmi.chem.ELEMENTS)
-    mol_is_hetero = torch.zeros((M, a_max), dtype=torch.bool, device=dev)
-    in_a = av & (al < a_max)
+    # Heavy-atom heteroatom mask (element 0 = Carbon in casmi.chem.ELEMENTS) — zero GPU->CPU sync!
+    mol_is_hetero_pad = torch.zeros((M + 1, a_max), dtype=torch.bool, device=dev)
+    in_a = av & (al < a_max) & (am < M)
     elem = raw["atom_feat"][:, 0].long()
-    mol_is_hetero[am[in_a], al[in_a]] = elem[in_a] != 0
+    am_s = torch.where(in_a, am, M)
+    al_s = torch.where(in_a, al, 0)
+    mol_is_hetero_pad[am_s, al_s] = (elem != 0) & in_a
+    mol_is_hetero = mol_is_hetero_pad[:M]
 
-    # Bond adjacency (1..4 = bond types, 5 = self diagonal)
-    mol_bond_adj = torch.zeros((M, a_max, a_max), dtype=torch.long, device=dev)
+    # Bond adjacency (1..4 = bond types, 5 = self diagonal) — zero GPU->CPU sync!
+    mol_bond_adj_pad = torch.zeros((M + 1, a_max, a_max), dtype=torch.long, device=dev)
     ar = torch.arange(a_max, device=dev)
     diag_ok = ar[None, :] < na[:, None].clamp(max=a_max)
-    mol_bond_adj[:, ar, ar] = torch.where(diag_ok, torch.tensor(5, device=dev), torch.tensor(0, device=dev))
+    mol_bond_adj_pad[:M, ar, ar] = torch.where(diag_ok, torch.tensor(5, device=dev), torch.tensor(0, device=dev))
 
     u = raw["bonds"][:, 0].long()
     v = raw["bonds"][:, 1].long()
     bt = raw["bond_feat"][:, 0].long().clamp(1, 4)
     in_b = bv & (u < a_max) & (v < a_max) & (bm < M)
-    if in_b.any():
-        bm_i, u_i, v_i, bt_i = bm[in_b], u[in_b], v[in_b], bt[in_b]
-        mol_bond_adj[bm_i, u_i, v_i] = bt_i
-        mol_bond_adj[bm_i, v_i, u_i] = bt_i
+    bm_s = torch.where(in_b, bm, M)
+    u_s = torch.where(in_b, u, 0)
+    v_s = torch.where(in_b, v, 0)
+    bt_s = torch.where(in_b, bt, 0)
+    mol_bond_adj_pad[bm_s, u_s, v_s] = bt_s
+    mol_bond_adj_pad[bm_s, v_s, u_s] = bt_s
+    mol_bond_adj = mol_bond_adj_pad[:M]
 
     mol_n_frags = raw["m_frags"][:M].float()
     return mol_bond_adj, mol_is_hetero, mol_n_frags

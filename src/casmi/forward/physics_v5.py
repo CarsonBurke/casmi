@@ -523,7 +523,9 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         beta_k: torch.Tensor,
         pair_spec: torch.Tensor,
     ) -> torch.Tensor:
-        mod = h_in * (1.0 + torch.tanh(gamma_k[pair_spec])) + beta_k[pair_spec]
+        gb = gather(torch.cat((gamma_k, beta_k), dim=-1), pair_spec)
+        gk, bk = gb.chunk(2, dim=-1)
+        mod = h_in * (1.0 + torch.tanh(gk)) + bk
         hk = F.gelu(self.item_hidden_pre(mod)) if self.cfg.energy_before_hidden else F.gelu(mod)
         with torch.autocast(hk.device.type, enabled=False):
             raw = self.item_out(hk.float())
@@ -638,7 +640,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         z_safe = torch.where(torch.isfinite(spec_z), spec_z, torch.zeros_like(spec_z))
         row_z = gather(z_safe, rs, presorted=presorted).transpose(0, 1)  # (K, R)
         row_live = live[rs].transpose(0, 1)  # (K, R)
-        row_log_pi = log_pi[rs].transpose(0, 1)  # (K, R)
+        row_log_pi = gather(log_pi, rs, presorted=presorted).transpose(0, 1)  # (K, R)
         live_k = row_live[:, :, None] & vk  # (K, R, ITEMS)
         pi_k = torch.where(row_live, row_log_pi, torch.zeros_like(row_log_pi))[:, :, None]
         term_k = lk - row_z[:, :, None] + pi_k

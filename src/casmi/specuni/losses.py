@@ -50,9 +50,8 @@ def absent_bce_loss(
     if z_absent is None:
         return score.new_zeros((), dtype=torch.float32)
     act = active.bool() & cand_valid.any(dim=-1)
-    if not act.any():
-        return score.new_zeros((), dtype=torch.float32)
     lse_c = torch.logsumexp(score.detach().float().masked_fill(~cand_valid, -1e9), dim=-1)
+    lse_c = torch.where(act, lse_c, torch.zeros_like(lse_c))
     logit_abs = z_absent.float() - lse_c
     target_abs = (~bag_has_truth.bool()).float()
     bce = F.binary_cross_entropy_with_logits(logit_abs, target_abs, reduction="none")
@@ -77,8 +76,6 @@ def r_cross_swapguard_loss(
         return r_right.new_zeros((), dtype=torch.float32)
     B_p, C = r_perm.shape
     act = active[:B_p].bool() & cand_valid[:B_p].any(dim=-1)
-    if int(act.sum().item()) < 1:
-        return r_right.new_zeros((), dtype=torch.float32)
     cv = cand_valid[:B_p] & act[:, None]
     r_r = r_right[:B_p].detach().float()
     r_p = r_perm.float()
@@ -158,26 +155,41 @@ def specduel_foreign_null_loss(
     return 1.5 * l_null_ent + 3.0 * l_null_quad, l_gate
 
 
+class _L2SPAnchors(list):
+    """List of `(param, ref)` pairs with a cached flat float32 reference vector for 2-kernel L2-SP."""
+
+    def __init__(self, pairs: list[tuple[nn.Parameter, torch.Tensor]]):
+        super().__init__(pairs)
+        self._ref_flat: torch.Tensor | None = None
+        self._ref_dev: torch.device | None = None
+        if pairs:
+            self._ref_flat = torch.cat([r.detach().float().reshape(-1) for _, r in pairs])
+            self._ref_dev = self._ref_flat.device
+
+
 def build_l2sp_anchors(model: SpecUni) -> list[tuple[nn.Parameter, torch.Tensor]]:
     """Snapshot warm-started ForwardPhysicsV5 parameters for L2-SP regularization."""
     anchors: list[tuple[nn.Parameter, torch.Tensor]] = []
     for p in model.forward_v5.parameters():
         if p.requires_grad:
-            anchors.append((p, p.detach().clone()))
-    return anchors
+            anchors.append((p, p.detach().float().clone()))
+    return _L2SPAnchors(anchors)
 
 
 def compute_l2sp(anchors: list[tuple[nn.Parameter, torch.Tensor]]) -> torch.Tensor:
-    """Mean squared deviation from warm-start anchors."""
+    """Mean squared deviation from warm-start anchors (2 fused kernels instead of ~500 per-param launches)."""
     if not anchors:
         return torch.tensor(0.0)
-    acc = anchors[0][0].new_zeros((), dtype=torch.float32)
-    n_el = 0
-    for p, ref in anchors:
-        diff = p.float() - ref.to(p.device, dtype=torch.float32)
-        acc = acc + diff.square().sum()
-        n_el += diff.numel()
-    return acc / max(1, n_el)
+    dev = anchors[0][0].device
+    p_flat = torch.cat([p.reshape(-1) for p, _ in anchors]).float()
+    if isinstance(anchors, _L2SPAnchors) and anchors._ref_flat is not None:
+        if anchors._ref_dev != dev:
+            anchors._ref_flat = anchors._ref_flat.to(dev)
+            anchors._ref_dev = dev
+        ref_flat = anchors._ref_flat
+    else:
+        ref_flat = torch.cat([ref.to(dev, dtype=torch.float32).reshape(-1) for _, ref in anchors])
+    return (p_flat - ref_flat).square().mean()
 
 
 def build_specuni_param_groups(
@@ -299,9 +311,10 @@ def compute_specuni_loss(
         )
     l_absent = absent_bce_loss(out.score, out.z_absent, cand_valid, bag_has_truth, active)
 
-    # Live 0.25 * L_bilat_gen truth-scan anchor keeping Forward-v5-v3 calibrated!
-    if out.bilateral_ll_inst is not None and truth_inst_mask is not None and truth_inst_mask.any():
-        l_bilat_gen = -(out.bilateral_ll_inst.float() * truth_inst_mask.float()).sum() / truth_inst_mask.float().sum().clamp(min=1.0)
+    # Live 0.25 * L_bilat_gen truth-scan anchor keeping Forward-v5-v3 calibrated! (zero GPU->CPU sync)
+    if out.bilateral_ll_inst is not None and truth_inst_mask is not None:
+        tm = truth_inst_mask.bool()
+        l_bilat_gen = -torch.where(tm, out.bilateral_ll_inst.float(), torch.zeros_like(out.bilateral_ll_inst, dtype=torch.float32)).sum() / tm.float().sum().clamp(min=1.0)
     else:
         l_bilat_gen = out.score.new_zeros((), dtype=torch.float32)
 

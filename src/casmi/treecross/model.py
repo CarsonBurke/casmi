@@ -646,10 +646,8 @@ class CrossAttn(nn.Module):
         safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
         if attn_bias is not None:
             neg = _neg_mask(q.dtype)
-            bias = torch.where(safe_kv[:, None, None, :], attn_bias.to(q.dtype).clamp(min=neg), neg)
-            scores = torch.matmul(q, k.transpose(-2, -1)) * (hd**-0.5) + bias
-            probs = F.softmax(scores, dim=-1, dtype=torch.float32).to(v.dtype)
-            a = torch.matmul(probs, v)
+            bias = torch.where(safe_kv[:, None, None, :], attn_bias.to(q.dtype).clamp(min=neg), neg).contiguous()
+            a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
         else:
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_kv[:, None, None, :])
         out = self.drop(self.out(a.transpose(1, 2).reshape(N, Lq, d)))
@@ -910,7 +908,16 @@ class TreeCrossAxialLayer(nn.Module):
         q = rope.apply(q, cos, sin).to(v.dtype)
         k = rope.apply(k, cos, sin).to(v.dtype)
         pa_bias = peak_pair_bias.clamp(min=_neg_mask(q.dtype)).to(q.dtype).contiguous()
-        pa = F.scaled_dot_product_attention(q, k, v, attn_mask=pa_bias)
+        if q.is_cuda and P >= 64:
+            from torch.nn.attention import SDPBackend, sdpa_kernel
+
+            with sdpa_kernel(
+                [SDPBackend.CUDNN_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH],
+                set_priority=True,
+            ):
+                pa = F.scaled_dot_product_attention(q, k, v, attn_mask=pa_bias)
+        else:
+            pa = F.scaled_dot_product_attention(q, k, v, attn_mask=pa_bias)
         x = x + self.drop(self.out_p(pa.transpose(1, 2).reshape(N, P, d)))
         x = x + self.drop(self.ffn_p(self.ln_pf(x)))
         x = x * peak_valid[..., None].to(x.dtype)
