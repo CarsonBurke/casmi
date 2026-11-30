@@ -1,0 +1,894 @@
+"""Exact, zero-regression, drop-in `v8-release` Kaggle 2xT4 serving stage on top of `v7-fix`.
+
+Runs strictly AFTER `v7-fix`'s proven `c2 + A' + F0 + slot_fill` stage without altering a single
+candidate, `c2` draw, `A'`, `F0`, or `slot_fill` input:
+  1. Loads `slot_fill.parquet` + `ranked.parquet` (+ optional `flags.parquet`), attaches exact
+     pre-writer `s2`, `formula`, `pmi`, and `hyp` flags, and verifies zero `pc_sids` + sealed H2.
+  2. Selects the top-64 union (`release` U `s2`, ~85 rows/query, preserving BOTH `member=True`
+     AND written/generated listed hypotheses).
+  3. Runs live FP16 (T4 SM75) or BF16 physics readers with clean GPU memory reclamation between
+     engines (and optional dual-T4 query sharding via `--devices 0,1`):
+       - `Forward-TTA v1_fast` on `Forward-v4.0` (+ zero-FLOP 15ppm `unmatched_sum` for `bilat_log`)
+         and optional `Forward-v4.5`,
+       - `E2E-TTA` (`prod_v1` or `fast_v1`) on `E2E v10.2` (+ live `LibrarySidecar` v3),
+       - `TreeCross-TTA` (or stock) on `TreeCross-v7b` (+ shared `LibrarySidecar` v3),
+       - Optional `Forward-v5-Physics` (`--fwd5-ckpt`), optional `Writer V5`, optional `IonizeBayes`,
+       - Clean `--extra-plugins` JSON slot for `Forward-v5` / `SpecDuel` with zero code changes!
+  4. Applies `casmi.v8_unify.decision.score_bundle(..., arm="arm2")` and emits exact distinct
+     `metric_key` top-25 `answers.parquet`, `top25.parquet`, optional `submission.csv`, and
+     SHA-256 `v8_release_receipt.json`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+import numpy as np
+import polars as pl
+
+from casmi import compile_cache, receipt, usage
+from casmi.absent import slotfill
+from casmi.specworld.data import check_unsealed
+from casmi.v8_unify import assert_no_forbidden_features
+from casmi.v8_unify.decision import UnifiedBundle, load_bundle, score_bundle
+from casmi.v8_unify.replay import (
+    KEYS,
+    EnginePlugin,
+    _attach_served_formula_and_s2,
+    apply_plugins,
+    issue_top25_from_scores,
+)
+from casmi.v8_unify.serve_engines import (
+    score_forward_tta_live,
+    score_forward_v5_live,
+    score_treecross_tta_live,
+    select_top64_union,
+)
+
+
+def _load_v7_stage2_module(package_v7: Path):
+    path = package_v7 / "kaggle/writer/v7_stage2_infer.py"
+    if not path.is_file():
+        path = Path(_REPO_ROOT) / "kaggle/writer/v7_stage2_infer.py"
+    spec = importlib.util.spec_from_file_location("_v8_rel_stage2_helpers", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["_v8_rel_stage2_helpers"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def prepare_v7fix_slots(
+    slots_path: Path,
+    ranked_path: Path,
+    *,
+    flags_path: Path | None = None,
+    qids_filter: set[int] | None = None,
+) -> pl.DataFrame:
+    """Attach exact pre-writer ``s2``, ``formula``, ``pmi``, and ``hyp`` onto ``v7-fix`` ``slot_fill.parquet``."""
+    slots = pl.read_parquet(check_unsealed(slots_path)).with_columns(pl.col("qid").cast(pl.Int64))
+    assert_no_forbidden_features(slots.columns, context="serve-v7fix-slots")
+    if qids_filter is not None:
+        slots = slots.filter(pl.col("qid").is_in(sorted(qids_filter)))
+
+    ranked_lf = pl.scan_parquet(check_unsealed(ranked_path)).with_columns(pl.col("qid").cast(pl.Int64))
+    if qids_filter is not None:
+        ranked_lf = ranked_lf.filter(pl.col("qid").is_in(sorted(qids_filter)))
+    r_cols = ranked_lf.collect_schema().names()
+    score_col = "score" if "score" in r_cols else ("stage2_score" if "stage2_score" in r_cols else "s2")
+
+    if flags_path is not None and flags_path.is_file():
+        served_formulas = (
+            pl.read_parquet(check_unsealed(flags_path), columns=["qid", "formula"])
+            .with_columns(pl.col("qid").cast(pl.Int64))
+        )
+    else:
+        served_formulas = (
+            ranked_lf.with_columns(pl.col(score_col).cast(pl.Float64).fill_nan(None).alias("__s_sort"))
+            .group_by("qid")
+            .agg(pl.col("formula").sort_by("__s_sort", "ik14", descending=[True, False], nulls_last=True).first())
+            .collect()
+        )
+
+    listed_keys = slots.filter(~pl.col("written")).select(KEYS).lazy()
+    listed_meta = (
+        ranked_lf.select("qid", "ik14", "formula", pl.col(score_col).cast(pl.Float64).alias("s2"))
+        .join(listed_keys, on=list(KEYS), how="semi")
+        .collect(engine="streaming")
+    )
+    slots = _attach_served_formula_and_s2(slots, listed_meta, served_formulas)
+    if "in_library" not in slots.columns:
+        slots = slots.with_columns(in_library=pl.lit(False))
+    return slots
+
+
+def load_plugin_specs(spec_path: Path | None) -> list[EnginePlugin]:
+    if spec_path is None:
+        return []
+    raw = json.loads(check_unsealed(spec_path).read_text())
+    items = raw if isinstance(raw, list) else raw.get("plugins", [])
+    out = []
+    for item in items:
+        out.append(
+            EnginePlugin(
+                name=str(item["name"]),
+                paths=tuple(Path(p) for p in item["paths"]),
+                column_map=dict(item["column_map"]),
+                higher_is_better=bool(item.get("higher_is_better", True)),
+                is_pure_physics=bool(item.get("is_pure_physics", True)),
+                dedupe_strategy=str(item.get("dedupe_strategy", "first")),
+                replace_existing=bool(item.get("replace_existing", False)),
+            )
+        )
+    return out
+
+
+def _run_live_engines(
+    *,
+    slots: pl.DataFrame,
+    top_k: int,
+    package_v7: Path,
+    iso_pack: Path,
+    query_store_dir: Path,
+    out_scores_dir: Path,
+    workers: int,
+    force_fp16: bool,
+    e2e_tta_mode: str | None,
+    tc_tta: bool,
+    fwd40_ckpt: Path | None,
+    fwd45_ckpt: Path | None,
+    fwd5_ckpt: Path | None,
+    enable_e2e: bool,
+    enable_tc: bool,
+    prebuilt_pack: bool,
+    drawings_path: Path | None,
+    library_sidecar: Path | None,
+    library_inputs: Path | None,
+    library_topology: Path | None,
+    reference_root: Path | None,
+    hybrid_hits: Path | None,
+    hybrid_queries: Path | None,
+    resume_live: bool = False,
+) -> tuple[list[EnginePlugin], dict]:
+    """Run all requested live FP16/BF16 engines on the exact top-K union slate and return EnginePlugins + telemetry."""
+    import torch
+
+    import casmi.device as precision
+    import casmi.forward.cascade as fwd_cascade
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("Live v8-release engine scoring requires CUDA")
+    if force_fp16:
+        precision.amp_dtype = lambda _device=None: torch.float16
+        precision.inference_autocast_dtype = lambda _device=None, fp32=False: None if fp32 else torch.float16
+        torch.backends.cuda.enable_flash_sdp(False)
+        torch.backends.cuda.enable_cudnn_sdp(False)
+        fwd_cascade._can_flex_cascade = lambda _dev: False
+        if hasattr(fwd_cascade, "_can_flex_dag"):
+            fwd_cascade._can_flex_dag = lambda _dev: False
+
+    from casmi.isoformer.fp_sidecar import build_fp_sidecar
+    from casmi.isoformer.kaggle_serve import configure_fp16
+    from casmi.isoformer.library_data import LibrarySidecar
+    from casmi.isoformer.library_live import build_live_library, hybrid_binding
+    from casmi.isoformer.serve import score_packed
+    from casmi.spectra import SpectrumStore
+
+    if force_fp16:
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        torch.use_deterministic_algorithms(False)
+
+    device = torch.device("cuda")
+    amp_dtype = torch.float16 if force_fp16 else torch.bfloat16
+    stage2_mod = _load_v7_stage2_module(package_v7)
+    eng_cfg = json.loads((package_v7 / "engines.json").read_text())["engines"]
+    out_scores_dir.mkdir(parents=True, exist_ok=True)
+
+    t_slate = time.monotonic()
+    slate_keys = select_top64_union(slots, k=top_k)
+    listed_smiles = slots.filter(~pl.col("written")).select("qid", "ik14", "smiles", "formula").unique(["qid", "ik14"])
+    slate_cands = slate_keys.join(listed_smiles, on=["qid", "ik14"], how="left", validate="1:1").sort("qid", "ik14")
+    sel_qids = sorted(slate_cands["qid"].unique().to_list())
+    telemetry: dict = {
+        "precision": "fp16" if force_fp16 else "bf16",
+        "top_k": top_k,
+        "queries": len(sel_qids),
+        "union_rows": slate_cands.height,
+        "rows_per_query": round(slate_cands.height / max(1, len(sel_qids)), 2),
+        "engines": {},
+    }
+    plugins: list[EnginePlugin] = []
+
+    spectra_store = SpectrumStore(check_unsealed(query_store_dir))
+    pack_queries = pl.read_parquet(check_unsealed(iso_pack / "queries.parquet"), columns=["qid", "spectra"]).with_columns(
+        pl.col("qid").cast(pl.Int64)
+    ).filter(pl.col("qid").is_in(sel_qids)).sort("qid")
+    q_to_spectra = {int(q): [int(x) for x in sp] for q, sp in pack_queries.select("qid", "spectra").iter_rows()}
+
+    # 1. Forward-TTA v1_fast on Forward-v4.0 (+ exact zero-FLOP bilat_log unmatched_sum!)
+    f40_path = check_unsealed(fwd40_ckpt) if fwd40_ckpt is not None else check_unsealed(package_v7 / eng_cfg["forward"]["bundle_relpath"])
+    if not f40_path.is_file():
+        raise FileNotFoundError(f"Forward-v4.0 checkpoint not found: {f40_path}")
+    p40 = out_scores_dir / "forward_v4_0_tta.parquet"
+    if resume_live and p40.is_file():
+        rep40 = {"reused": True, "rows_scored": pl.read_parquet(p40).height}
+    else:
+        tta40, st40, unm40, rep40 = score_forward_tta_live(
+            f40_path, slate_cands, q_to_spectra, spectra_store, device, amp_dtype, workers, with_bilat=True
+        )
+        slate_cands.select("qid", "ik14").with_columns(
+            fwd40_tta_ll=pl.Series(tta40),
+            fwd40_stock_ll=pl.Series(st40),
+            fwd40_ll=pl.Series(st40),
+            fwd40_unm_sum=pl.Series(unm40),
+        ).write_parquet(p40)
+    plugins.append(
+        EnginePlugin(
+            name="live_forward_v4_0_tta",
+            paths=(p40,),
+            column_map={
+                "fwd40_tta_ll": "fwd40_tta_ll",
+                "fwd40_stock_ll": "fwd40_stock_ll",
+                "fwd40_ll": "fwd40_ll",
+                "fwd40_unm_sum": "fwd40_unm_sum",
+            },
+        )
+    )
+    telemetry["engines"]["forward_v4_0_tta"] = rep40
+    print(f"  [LIVE forward_v4_0_tta] {rep40}", flush=True)
+
+    # 2. Optional Forward-TTA v1_fast on Forward-v4.5
+    if fwd45_ckpt is not None:
+        f45_path = check_unsealed(fwd45_ckpt)
+        if not f45_path.is_file():
+            raise FileNotFoundError(f"Forward-v4.5 checkpoint not found: {f45_path}")
+        p45 = out_scores_dir / "forward_v4_5_tta.parquet"
+        if resume_live and p45.is_file():
+            rep45 = {"reused": True, "rows_scored": pl.read_parquet(p45).height}
+        else:
+            tta45, st45, _, rep45 = score_forward_tta_live(
+                f45_path, slate_cands, q_to_spectra, spectra_store, device, amp_dtype, workers, with_bilat=False
+            )
+            slate_cands.select("qid", "ik14").with_columns(
+                fwd45_tta_ll=pl.Series(tta45),
+                fwd45_stock_ll=pl.Series(st45),
+                fwd45_ll=pl.Series(st45),
+            ).write_parquet(p45)
+        plugins.append(
+            EnginePlugin(
+                name="live_forward_v4_5_tta",
+                paths=(p45,),
+                column_map={
+                    "fwd45_tta_ll": "fwd45_tta_ll",
+                    "fwd45_stock_ll": "fwd45_stock_ll",
+                    "fwd45_ll": "fwd45_ll",
+                },
+            )
+        )
+        telemetry["engines"]["forward_v4_5_tta"] = rep45
+        print(f"  [LIVE forward_v4_5_tta] {rep45}", flush=True)
+
+    # 3. Optional Forward-v5-Physics (bilateral_ll, domain-blind!)
+    if fwd5_ckpt is not None:
+        f5_path = check_unsealed(fwd5_ckpt)
+        if not f5_path.is_file():
+            raise FileNotFoundError(f"Forward-v5 checkpoint not found: {f5_path}")
+        p5 = out_scores_dir / "forward_v5.parquet"
+        if resume_live and p5.is_file():
+            rep5 = {"reused": True, "rows_scored": pl.read_parquet(p5).height}
+        else:
+            ll5, rep5 = score_forward_v5_live(
+                f5_path, slate_cands, q_to_spectra, spectra_store, device, amp_dtype, workers
+            )
+            slate_cands.select("qid", "ik14").with_columns(fwd5_ll=pl.Series(ll5)).write_parquet(p5)
+        plugins.append(EnginePlugin(name="live_forward_v5", paths=(p5,), column_map={"fwd5_ll": "fwd5_ll"}))
+        telemetry["engines"]["forward_v5"] = rep5
+        print(f"  [LIVE forward_v5] {rep5}", flush=True)
+
+    # 4. Pack materialization + shared FP sidecar + LibrarySidecar v3 for E2E-TTA & TreeCross-TTA
+    if enable_e2e or enable_tc:
+        t_prep = time.monotonic()
+        table_all = pl.read_parquet(check_unsealed(iso_pack / "table.parquet"), columns=["qid", "ik14", "formula", "row", "ok"]).with_columns(
+            pl.col("qid").cast(pl.Int64)
+        )
+        readable_cands = table_all.filter(pl.col("ok")).join(slate_keys, on=["qid", "ik14"], how="semi").sort("qid", "ik14")
+        max_w = int(readable_cands.group_by("qid").len()["len"].max()) if readable_cands.height else 1
+        with TemporaryDirectory(prefix="v8rel-pack-", dir=out_scores_dir) as tmp:
+            tmp_p = Path(tmp)
+            slate_path = tmp_p / "slate.parquet"
+            # Preserve iso_pack's native qid dtype for materialize_nominees / score_packed
+            raw_qid_dtype = pl.read_parquet_schema(iso_pack / "table.parquet")["qid"]
+            readable_cands.select(pl.col("qid").cast(raw_qid_dtype), "ik14").write_parquet(slate_path)
+
+            if prebuilt_pack:
+                mat_dir = iso_pack
+                if drawings_path is None:
+                    raise ValueError("--prebuilt-pack requires --drawings")
+                drawings = pl.read_parquet(check_unsealed(drawings_path), columns=["row", "smiles"]).unique("row")
+                mat_cands = readable_cands.join(drawings, on="row", how="left", validate="m:1").sort("qid", "ik14")
+                n_packed = int(json.loads((mat_dir / "packed/packed.json").read_text())["molecules"])
+            else:
+                mat_dir = tmp_p / "materialized"
+                stage2_mod._materialize_nominees_safe(
+                    iso_pack,
+                    mat_dir,
+                    readable_cands.select(pl.col("qid").cast(raw_qid_dtype), "ik14"),
+                    workers,
+                    drawings=slate_cands.with_columns(pl.col("qid").cast(raw_qid_dtype)),
+                )
+                mat_tbl = pl.read_parquet(mat_dir / "table.parquet").with_columns(pl.col("qid").cast(pl.Int64))
+                mat_cands = mat_tbl.join(
+                    slate_cands.select("qid", "ik14", "smiles"), on=["qid", "ik14"], how="left", validate="1:1"
+                ).sort("qid", "ik14")
+                n_packed = int(mat_tbl["row"].max()) + 1 if mat_tbl.height else 0
+
+            # Shared CountFP sidecar for E2E & TreeCross
+            t_fp = time.monotonic()
+            if prebuilt_pack and (iso_pack.parent / "fp/manifest.json").is_file():
+                fp_dir = iso_pack.parent / "fp"
+            else:
+                fp_dir = tmp_p / "fp_sidecar"
+                uniq_mol = mat_cands.select("row", "smiles").unique("row").sort("row")
+                build_fp_sidecar(
+                    fp_dir,
+                    n_packed,
+                    uniq_mol["row"].to_numpy(),
+                    uniq_mol["smiles"].to_list(),
+                    compute_missing=True,
+                    workers=workers,
+                    packed_header=mat_dir / "packed/packed.json",
+                )
+            fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
+
+            # Shared LibrarySidecar v3 + topology companion
+            lib_opts: dict = {}
+            tc_lib_paths: tuple[Path, Path] | None = None
+            e2e_slate_path = slate_path
+            e2e_max_w = max_w
+            if library_sidecar is not None and library_inputs is not None:
+                lib_sc = check_unsealed(library_sidecar)
+                lib_in = check_unsealed(library_inputs)
+                lib_view = tmp_p / "lib_view"
+                lib_view.mkdir(parents=True, exist_ok=True)
+                for item in lib_sc.iterdir():
+                    if item.name != "topology":
+                        (lib_view / item.name).symlink_to(item.resolve())
+                topo_src = check_unsealed(library_topology) if library_topology is not None else (lib_sc / "topology")
+                if topo_src.exists():
+                    (lib_view / "topology").symlink_to(topo_src.resolve())
+                lib_opts = {
+                    "library_sidecar": lib_view,
+                    "library_inputs": lib_in,
+                    "library_sha": receipt.file_digest(lib_view / "manifest.json")["sha256"],
+                }
+                if (lib_view / "topology/manifest.json").is_file():
+                    lib_opts["library_topology_sha"] = receipt.file_digest(lib_view / "topology/manifest.json")["sha256"]
+                tc_lib_paths = (lib_view, lib_in)
+                # Prebuilt sidecars require exact roster & rank order matching library_inputs/lists_s3.parquet
+                lists_s3 = lib_in / "lists_s3.parquet"
+                if prebuilt_pack and lists_s3.is_file():
+                    ls3 = (
+                        pl.read_parquet(lists_s3, columns=["qid", "ik14", "rank"])
+                        .with_columns(pl.col("qid").cast(pl.Int64))
+                        .filter(pl.col("qid").is_in(sel_qids))
+                        .sort(["qid", "rank"])
+                    )
+                    e2e_slate_path = tmp_p / "e2e_slate_prebuilt.parquet"
+                    ls3.select(pl.col("qid").cast(raw_qid_dtype), "ik14").write_parquet(e2e_slate_path)
+                    e2e_max_w = int(ls3.group_by("qid").len()["len"].max()) if ls3.height else 1
+            elif reference_root is not None and hybrid_hits is not None and hybrid_queries is not None:
+                ref_r = check_unsealed(reference_root)
+                h_hits = check_unsealed(hybrid_hits)
+                h_q = check_unsealed(hybrid_queries)
+                lib_dir = tmp_p / "live_library"
+                h_manifest = tmp_p / "hybrid_manifest.json"
+                receipt.write(h_manifest, hybrid_binding(query_store_dir, ref_r / "spectra_store", h_hits, h_q))
+                lib_opts, _ = build_live_library(
+                    mat_dir, slate_path, slate_cands.with_columns(pl.col("qid").cast(raw_qid_dtype)),
+                    query_store_dir, ref_r, h_hits, h_q, lib_dir, workers,
+                    hybrid_manifest=h_manifest, donor_width=25,
+                )
+                v3_sha, topo_sha = stage2_mod._upgrade_live_library_to_v3(lib_opts["library_sidecar"], lib_opts["library_inputs"], workers)
+                lib_opts["library_sha"] = v3_sha
+                lib_opts["library_topology_sha"] = topo_sha
+                tc_lib_paths = (lib_opts["library_sidecar"], lib_opts["library_inputs"])
+            telemetry["pack_prep_s"] = round(time.monotonic() - t_prep, 2)
+            telemetry["readable_rows"] = mat_cands.height
+            telemetry["max_width"] = max_w
+
+            # 4a. Live E2E-TTA (`prod_v1` / `fast_v1` / stock)
+            if enable_e2e:
+                if not (mat_dir / "edges.npz").is_file():
+                    raise FileNotFoundError(f"E2E-TTA enabled but edges.npz missing in {mat_dir}")
+                if force_fp16:
+                    configure_fp16()
+                e2e_raw_p = tmp_p / "e2e_raw.parquet"
+                rep_e2e = score_packed(
+                    package_v7 / eng_cfg["e2e"]["bundle_relpath"],
+                    mat_dir,
+                    e2e_raw_p,
+                    slate=e2e_slate_path,
+                    backbone=package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"],
+                    backbone_sha=eng_cfg["e2e_backbone"]["sha256"],
+                    allow_tuned_backbone=True,
+                    p_max_eval=256,
+                    max_candidates=e2e_max_w,
+                    max_units=1,
+                    workers=workers,
+                    compile_iso=False,
+                    graph_backbone=False,
+                    fp_sidecar=fp_dir,
+                    fp_sidecar_sha=fp_sha,
+                    also_norag=False,
+                    tta_mode=e2e_tta_mode,
+                    **lib_opts,
+                )
+                eraw = pl.read_parquet(e2e_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
+                # Restrict to exact top-K union slate for clean serving parity
+                eraw_top = eraw.join(slate_keys, on=["qid", "ik14"], how="semi")
+                pe2e = out_scores_dir / "e2e_tta.parquet"
+                ecols = [
+                    "qid",
+                    "ik14",
+                    pl.col("score").cast(pl.Float64).alias("e2e_score"),
+                ]
+                if "p_absent" in eraw_top.columns:
+                    ecols.append(pl.col("p_absent").cast(pl.Float64).alias("e2e_p_absent"))
+                eraw_top.select(ecols).write_parquet(pe2e)
+                plugins.append(
+                    EnginePlugin(
+                        name="live_e2e_tta",
+                        paths=(pe2e,),
+                        column_map={"e2e_score": "e2e_score", "e2e_p_absent": "e2e_p_absent"},
+                    )
+                )
+                telemetry["engines"]["e2e_tta"] = {
+                    "wall_s": round(float(rep_e2e["wall_s"]), 2),
+                    "peak_vram_gib": round(float(rep_e2e["reserved_bytes"]) / 2**30, 3),
+                    "rows_scored": eraw.height,
+                    "union_rows_kept": eraw_top.height,
+                    "tta_mode": e2e_tta_mode,
+                }
+                print(f"  [LIVE e2e_tta] {telemetry['engines']['e2e_tta']}", flush=True)
+                gc.collect()
+                torch.cuda.empty_cache()
+
+            # 4b. Live TreeCross-TTA (or stock) — open LibrarySidecar lazily after E2E releases VRAM!
+            if enable_tc:
+                tc_sidecar = (
+                    LibrarySidecar.open(
+                        tc_lib_paths[0], tc_lib_paths[1], mat_dir / "spectra", mat_dir / "packed",
+                        donor_readout=True, flash_analog=True, topology=False,
+                    )
+                    if tc_lib_paths is not None
+                    else None
+                )
+                tc_norag, tc_rag, tc_bi, rep_tc = score_treecross_tta_live(
+                    package_v7 / eng_cfg["treecross"]["bundle_relpath"],
+                    mat_dir / "packed",
+                    mat_dir / "spectra",
+                    fp_dir,
+                    query_store_dir / "adducts.txt",
+                    mat_cands.select("qid", "ik14", "formula", "row"),
+                    pack_queries,
+                    tc_sidecar,
+                    device,
+                    tta_enabled=tc_tta,
+                )
+                ptc = out_scores_dir / "treecross_tta.parquet"
+                mat_cands.select("qid", "ik14").with_columns(
+                    tc_rag=pl.Series(tc_rag),
+                    tc_norag=pl.Series(tc_norag),
+                    tc_bi=pl.Series(tc_bi),
+                ).write_parquet(ptc)
+                plugins.append(
+                    EnginePlugin(
+                        name="live_treecross_tta",
+                        paths=(ptc,),
+                        column_map={"tc_rag": "tc_rag", "tc_norag": "tc_norag", "tc_bi": "tc_bi"},
+                    )
+                )
+                telemetry["engines"]["treecross_tta"] = rep_tc
+                print(f"  [LIVE treecross_tta] {rep_tc}", flush=True)
+                del tc_sidecar
+                gc.collect()
+                torch.cuda.empty_cache()
+
+    telemetry["total_live_s"] = round(time.monotonic() - t_slate, 2)
+    return plugins, telemetry
+
+
+def run_v8_on_v7fix(
+    *,
+    slots_path: Path,
+    ranked_path: Path,
+    bundle_json: Path,
+    out_dir: Path,
+    flags_path: Path | None = None,
+    slot_fill_weights_path: Path | None = None,
+    arm: str = "arm2",
+    top_k: int = 64,
+    workers: int = 4,
+    extra_plugins: list[EnginePlugin] | None = None,
+    live_engines: bool = False,
+    package_v7: Path | None = None,
+    iso_pack: Path | None = None,
+    query_store_dir: Path | None = None,
+    force_fp16: bool = True,
+    e2e_tta_mode: str | None = "prod_v1",
+    tc_tta: bool = True,
+    fwd40_ckpt: Path | None = None,
+    fwd45_ckpt: Path | None = None,
+    fwd5_ckpt: Path | None = None,
+    enable_e2e: bool = True,
+    enable_tc: bool = True,
+    prebuilt_pack: bool = False,
+    drawings_path: Path | None = None,
+    library_sidecar: Path | None = None,
+    library_inputs: Path | None = None,
+    library_topology: Path | None = None,
+    reference_root: Path | None = None,
+    hybrid_hits: Path | None = None,
+    hybrid_queries: Path | None = None,
+    queries_path: Path | None = None,
+    sample_path: Path | None = None,
+    qids_filter: set[int] | None = None,
+    resume_live: bool = False,
+) -> dict:
+    """Execute the complete `v8-release` decision stage on top of `v7-fix`."""
+    t0 = time.monotonic()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bundle: UnifiedBundle = load_bundle(check_unsealed(bundle_json))
+    sf_path = slot_fill_weights_path
+    if sf_path is None:
+        sf_path = Path(_REPO_ROOT) / "data" / bundle.slot_fill_weights_rel
+    sf_weights = slotfill.Weights.load(check_unsealed(sf_path))
+
+    with usage.Scope() as scope:
+        slots = prepare_v7fix_slots(slots_path, ranked_path, flags_path=flags_path, qids_filter=qids_filter)
+        all_plugins: list[EnginePlugin] = []
+        live_telemetry: dict = {}
+        if live_engines:
+            if package_v7 is None or iso_pack is None or query_store_dir is None:
+                raise ValueError("--live-engines requires --package-v7, --iso-pack, and --query-store")
+            live_plugins, live_telemetry = _run_live_engines(
+                slots=slots,
+                top_k=top_k,
+                package_v7=package_v7,
+                iso_pack=iso_pack,
+                query_store_dir=query_store_dir,
+                out_scores_dir=out_dir / "live_scores",
+                workers=workers,
+                force_fp16=force_fp16,
+                e2e_tta_mode=e2e_tta_mode,
+                tc_tta=tc_tta,
+                fwd40_ckpt=fwd40_ckpt,
+                fwd45_ckpt=fwd45_ckpt,
+                fwd5_ckpt=fwd5_ckpt,
+                enable_e2e=enable_e2e,
+                enable_tc=enable_tc,
+                prebuilt_pack=prebuilt_pack,
+                drawings_path=drawings_path,
+                library_sidecar=library_sidecar,
+                library_inputs=library_inputs,
+                library_topology=library_topology,
+                reference_root=reference_root,
+                hybrid_hits=hybrid_hits,
+                hybrid_queries=hybrid_queries,
+                resume_live=resume_live,
+            )
+            all_plugins.extend(live_plugins)
+        if extra_plugins:
+            all_plugins.extend(extra_plugins)
+        if all_plugins:
+            slots, attached = apply_plugins(slots, all_plugins)
+        else:
+            attached = []
+        assert_no_forbidden_features(slots.columns, context="serve-v8-final-slots")
+
+        t_dec = time.monotonic()
+        final_scores, diag = score_bundle(slots, bundle, sf_weights, arm=arm)
+        n_nonfinite = int((~np.isfinite(final_scores)).sum())
+        if n_nonfinite > 0:
+            raise RuntimeError(f"score_bundle produced {n_nonfinite} nonfinite (NaN/inf) scores")
+        issued, _ = issue_top25_from_scores(slots, final_scores, workers=workers)
+        decision_s = round(time.monotonic() - t_dec, 2)
+
+        answers = slots.select("qid", "ik14", "smiles").with_columns(
+            pl.Series("score", np.asarray(final_scores, dtype=np.float64))
+        )
+        answers_p = out_dir / "answers.parquet"
+        top25_p = out_dir / "top25.parquet"
+        answers.write_parquet(answers_p)
+        issued.write_parquet(top25_p)
+
+        sub_p = None
+        if queries_path is not None and sample_path is not None:
+            from casmi.queries import read_queries
+            from casmi.submit import write_submission
+
+            sub_p = out_dir / "submission.csv"
+            q_df = read_queries(check_unsealed(queries_path)).with_columns(pl.col("qid").cast(pl.Int64))
+            write_submission(issued.with_columns(pl.col("qid").cast(pl.Int64)), q_df, check_unsealed(sample_path), sub_p)
+
+    wall_s = round(time.monotonic() - t0, 2)
+    summary = {
+        "format": "casmi-v8-release-serve-v1",
+        "bundle_version": bundle.version,
+        "arm": arm,
+        "queries": issued.height,
+        "slot_rows": slots.height,
+        "attached_plugins": attached,
+        "decision_s": decision_s,
+        "wall_s": wall_s,
+        "nan_scores": n_nonfinite,
+        "diagnostics": diag,
+        "live": live_telemetry,
+        "usage": scope.report(),
+        "outputs": {
+            "answers": receipt.file_digest(answers_p),
+            "top25": receipt.file_digest(top25_p),
+            **({"submission": receipt.file_digest(sub_p)} if sub_p is not None else {}),
+        },
+    }
+    receipt.write(out_dir / "v8_release_receipt.json", summary)
+    return summary
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--slots", type=Path, required=True, help="v7-fix slot_fill.parquet")
+    ap.add_argument("--ranked", type=Path, required=True, help="v7-fix Stage-2 ranked.parquet")
+    ap.add_argument("--flags", type=Path, default=None, help="Optional v7-fix flags.parquet (served formulas)")
+    ap.add_argument("--bundle-json", type=Path, required=True, help="v8-unify model_bundle.json")
+    ap.add_argument("--slot-fill-weights", type=Path, default=None)
+    ap.add_argument("--arm", choices=("arm1a", "arm1b", "arm2"), default="arm2")
+    ap.add_argument("--top-k", type=int, default=64)
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--extra-plugins", type=Path, default=None, help="JSON plugin manifest (e.g. Forward-v5, SpecDuel, or parity tapes)")
+    ap.add_argument("--live-engines", action="store_true", help="Run live GPU physics readers on top-K union")
+    ap.add_argument("--package-v7", type=Path, default=None)
+    ap.add_argument("--iso-pack", type=Path, default=None)
+    ap.add_argument("--query-store", type=Path, default=None)
+    ap.add_argument("--native-bf16", action="store_true", help="Use BF16 instead of T4-FP16 autocast")
+    ap.add_argument("--e2e-tta-mode", choices=("prod_v1", "fast_v1", "none"), default="prod_v1")
+    ap.add_argument("--no-tc-tta", action="store_true")
+    ap.add_argument("--no-e2e", action="store_true")
+    ap.add_argument("--no-tc", action="store_true")
+    ap.add_argument("--fwd40-ckpt", type=Path, default=None)
+    ap.add_argument("--fwd45-ckpt", type=Path, default=None)
+    ap.add_argument("--fwd5-ckpt", type=Path, default=None)
+    ap.add_argument("--prebuilt-pack", action="store_true")
+    ap.add_argument("--drawings", type=Path, default=None)
+    ap.add_argument("--library-sidecar", type=Path, default=None)
+    ap.add_argument("--library-inputs", type=Path, default=None)
+    ap.add_argument("--library-topology", type=Path, default=None)
+    ap.add_argument("--reference-root", type=Path, default=None)
+    ap.add_argument("--hybrid-hits", type=Path, default=None)
+    ap.add_argument("--hybrid-queries", type=Path, default=None)
+    ap.add_argument("--queries", type=Path, default=None)
+    ap.add_argument("--sample", type=Path, default=None)
+    ap.add_argument("--devices", type=str, default=None, help="Optional comma-separated CUDA devices for 2xT4 sharding (e.g. 0,1)")
+    ap.add_argument("--resume-live", action="store_true", help="Reuse already-scored live_scores/*.parquet checkpoints in --out")
+    ap.add_argument("--scores-only", action="store_true", help=argparse.SUPPRESS)
+    args = ap.parse_args()
+
+    workers = compile_cache.pool_size(args.workers)
+    extra = load_plugin_specs(args.extra_plugins)
+    e2e_mode = None if args.e2e_tta_mode == "none" else args.e2e_tta_mode
+
+    # Optional multi-GPU 2xT4 query sharding (shards live GPU scoring across devices, merges cleanly before score_bundle)
+    if args.live_engines and args.devices and "," in args.devices:
+        devs = [d.strip().removeprefix("cuda:") for d in args.devices.split(",") if d.strip()]
+        slots_all = pl.read_parquet(check_unsealed(args.slots), columns=["qid"]).with_columns(pl.col("qid").cast(pl.Int64))
+        uniq_q = sorted(slots_all["qid"].unique().to_list())
+        shards = [uniq_q[i :: len(devs)] for i in range(len(devs))]
+        active_pairs = [(d, qs) for d, qs in zip(devs, shards, strict=True) if qs]
+        args.out.mkdir(parents=True, exist_ok=True)
+        procs = []
+        shard_dirs = []
+        for idx, (dev_id, q_shard) in enumerate(active_pairs):
+            sd = args.out / f"shard_{idx}"
+            sd.mkdir(parents=True, exist_ok=True)
+            qf = sd / "qids.json"
+            qf.write_text(json.dumps(q_shard))
+            shard_dirs.append(sd)
+            cmd = [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--slots", str(args.slots),
+                "--ranked", str(args.ranked),
+                "--bundle-json", str(args.bundle_json),
+                "--arm", args.arm,
+                "--top-k", str(args.top_k),
+                "--workers", str(max(1, workers // len(active_pairs))),
+                "--out", str(sd),
+                "--live-engines",
+                "--scores-only",
+                "--package-v7", str(args.package_v7),
+                "--iso-pack", str(args.iso_pack),
+                "--query-store", str(args.query_store),
+                "--e2e-tta-mode", args.e2e_tta_mode,
+            ]
+            if args.flags:
+                cmd.extend(["--flags", str(args.flags)])
+            if args.slot_fill_weights:
+                cmd.extend(["--slot-fill-weights", str(args.slot_fill_weights)])
+            if args.native_bf16:
+                cmd.append("--native-bf16")
+            if args.no_tc_tta:
+                cmd.append("--no-tc-tta")
+            if args.no_e2e:
+                cmd.append("--no-e2e")
+            if args.no_tc:
+                cmd.append("--no-tc")
+            for flag, val in (
+                ("--fwd40-ckpt", args.fwd40_ckpt),
+                ("--fwd45-ckpt", args.fwd45_ckpt),
+                ("--fwd5-ckpt", args.fwd5_ckpt),
+                ("--drawings", args.drawings),
+                ("--library-sidecar", args.library_sidecar),
+                ("--library-inputs", args.library_inputs),
+                ("--library-topology", args.library_topology),
+                ("--reference-root", args.reference_root),
+                ("--hybrid-hits", args.hybrid_hits),
+                ("--hybrid-queries", args.hybrid_queries),
+            ):
+                if val is not None:
+                    cmd.extend([flag, str(val)])
+            if args.prebuilt_pack:
+                cmd.append("--prebuilt-pack")
+            env = {**os.environ, "CUDA_VISIBLE_DEVICES": dev_id, "V8REL_QIDS_JSON": str(qf)}
+            procs.append(subprocess.Popen(cmd, env=env))
+        try:
+            for p in procs:
+                rc = p.wait()
+                if rc != 0:
+                    raise RuntimeError(f"2xT4 shard worker exited with code {rc}")
+        except BaseException:
+            for p in procs:
+                if p.poll() is None:
+                    p.terminate()
+            for p in procs:
+                try:
+                    p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+            raise
+        # Merge per-shard live_scores parquets BEFORE extra_plugins (matching single-GPU precedence)
+        merged_plugins: list[EnginePlugin] = []
+        for fname, cname, colmap in (
+            (
+                "forward_v4_0_tta.parquet",
+                "merged_fwd40_tta",
+                {
+                    "fwd40_tta_ll": "fwd40_tta_ll",
+                    "fwd40_stock_ll": "fwd40_stock_ll",
+                    "fwd40_ll": "fwd40_ll",
+                    "fwd40_unm_sum": "fwd40_unm_sum",
+                },
+            ),
+            (
+                "forward_v4_5_tta.parquet",
+                "merged_fwd45_tta",
+                {"fwd45_tta_ll": "fwd45_tta_ll", "fwd45_stock_ll": "fwd45_stock_ll", "fwd45_ll": "fwd45_ll"},
+            ),
+            ("forward_v5.parquet", "merged_fwd5", {"fwd5_ll": "fwd5_ll"}),
+            ("e2e_tta.parquet", "merged_e2e_tta", {"e2e_score": "e2e_score", "e2e_p_absent": "e2e_p_absent"}),
+            ("treecross_tta.parquet", "merged_tc_tta", {"tc_rag": "tc_rag", "tc_norag": "tc_norag", "tc_bi": "tc_bi"}),
+        ):
+            parts = [sd / "live_scores" / fname for sd in shard_dirs if (sd / "live_scores" / fname).is_file()]
+            if parts:
+                merged_plugins.append(EnginePlugin(name=cname, paths=tuple(parts), column_map=colmap))
+        merged_plugins.extend(extra)
+        shard_telemetry = [
+            json.loads((sd / "live_telemetry.json").read_text())
+            for sd in shard_dirs
+            if (sd / "live_telemetry.json").is_file()
+        ]
+        summary = run_v8_on_v7fix(
+            slots_path=args.slots,
+            ranked_path=args.ranked,
+            flags_path=args.flags,
+            bundle_json=args.bundle_json,
+            slot_fill_weights_path=args.slot_fill_weights,
+            arm=args.arm,
+            top_k=args.top_k,
+            workers=workers,
+            extra_plugins=merged_plugins,
+            live_engines=False,
+            queries_path=args.queries,
+            sample_path=args.sample,
+            out_dir=args.out,
+        )
+        summary["live"] = {"sharded_devices": [d for d, _ in active_pairs], "shards": shard_telemetry}
+        receipt.write(args.out / "v8_release_receipt.json", summary)
+        print(json.dumps(summary, indent=2), flush=True)
+        return
+
+    qids_env = os.environ.get("V8REL_QIDS_JSON")
+    qids_filter = set(json.loads(Path(qids_env).read_text())) if qids_env else None
+    if args.scores_only:
+        slots = prepare_v7fix_slots(args.slots, args.ranked, flags_path=args.flags, qids_filter=qids_filter)
+        _, live_tel = _run_live_engines(
+            slots=slots,
+            top_k=args.top_k,
+            package_v7=args.package_v7,
+            iso_pack=args.iso_pack,
+            query_store_dir=args.query_store,
+            out_scores_dir=args.out / "live_scores",
+            workers=workers,
+            force_fp16=not args.native_bf16,
+            e2e_tta_mode=e2e_mode,
+            tc_tta=not args.no_tc_tta,
+            fwd40_ckpt=args.fwd40_ckpt,
+            fwd45_ckpt=args.fwd45_ckpt,
+            fwd5_ckpt=args.fwd5_ckpt,
+            enable_e2e=not args.no_e2e,
+            enable_tc=not args.no_tc,
+            prebuilt_pack=args.prebuilt_pack,
+            drawings_path=args.drawings,
+            library_sidecar=args.library_sidecar,
+            library_inputs=args.library_inputs,
+            library_topology=args.library_topology,
+            reference_root=args.reference_root,
+            hybrid_hits=args.hybrid_hits,
+            hybrid_queries=args.hybrid_queries,
+        )
+        receipt.write(args.out / "live_telemetry.json", live_tel)
+        return
+    summary = run_v8_on_v7fix(
+        slots_path=args.slots,
+        ranked_path=args.ranked,
+        flags_path=args.flags,
+        bundle_json=args.bundle_json,
+        slot_fill_weights_path=args.slot_fill_weights,
+        arm=args.arm,
+        top_k=args.top_k,
+        workers=workers,
+        extra_plugins=extra,
+        live_engines=args.live_engines,
+        package_v7=args.package_v7,
+        iso_pack=args.iso_pack,
+        query_store_dir=args.query_store,
+        force_fp16=not args.native_bf16,
+        e2e_tta_mode=e2e_mode,
+        tc_tta=not args.no_tc_tta,
+        fwd40_ckpt=args.fwd40_ckpt,
+        fwd45_ckpt=args.fwd45_ckpt,
+        fwd5_ckpt=args.fwd5_ckpt,
+        enable_e2e=not args.no_e2e,
+        enable_tc=not args.no_tc,
+        prebuilt_pack=args.prebuilt_pack,
+        drawings_path=args.drawings,
+        library_sidecar=args.library_sidecar,
+        library_inputs=args.library_inputs,
+        library_topology=args.library_topology,
+        reference_root=args.reference_root,
+        hybrid_hits=args.hybrid_hits,
+        hybrid_queries=args.hybrid_queries,
+        queries_path=args.queries,
+        sample_path=args.sample,
+        out_dir=args.out,
+        qids_filter=qids_filter,
+        resume_live=args.resume_live,
+    )
+    print(json.dumps(summary, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -415,13 +415,19 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  graph_backbone: bool = False,
                  p_max_eval: int | None = None,
                  max_candidates: int = DEFAULT_MAX_CANDIDATES,
-                 also_norag: bool = False) -> dict:
+                 also_norag: bool = False,
+                 tta_mode: str | None = None) -> dict:
     """Joint fp16 read and optional numeric comparison to a native score table.
 
     Report timing by head with CUDA events, device/host peaks, preprocessing wall
     time and whole-call wall time. A nominated slate can bound the measured workload.
     The width limit validates whole units and never truncates the comparative context.
     """
+    if tta_mode is not None and tta_mode not in ("prod_v1", "fast_v1"):
+        raise ValueError(f"unknown tta_mode={tta_mode!r}; expected None, 'prod_v1', or 'fast_v1'")
+    if tta_mode is not None:
+        graph_backbone = False
+        native_parity = False
     if p_max_eval is not None and (isinstance(p_max_eval, bool) or not isinstance(p_max_eval, int) or p_max_eval <= 0):
         raise ValueError("p_max_eval must be a positive integer when provided")
     if (guarded_evidence is None) != (guarded_evidence_sha is None):
@@ -601,24 +607,66 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             begin, midpoint, end = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
             with cuda_autocast(dev, torch.float16):
                 begin.record()
-                read = (graphs[bk](device_buf) if graphs else
-                        shared_backbone(net, v, shape, hits, carrier, carrier_product=cfg.use_carrier_product,
-                                        intensity_physics=cfg.intensity_physics))
-                a, b, c = _omni_batch(read.omni, net, v, shape, unique_scans=unique_scans)
-                midpoint.record()
-                limit = int(edge_limits[i])
-                out = iso_head(model, read.backbone, v, shape, pre, gpu_meta, active_rows=active_rows, edge_limit=limit,
-                               library_features=gpu_library, p_max=eff_p_max)
-                columns = _iso_columns(out)
-                columns_nr = None
-                if emit_norag:
-                    pre_nr = pre._replace(route_plan=None) if pre.route_plan is not None else pre
-                    out_nr = iso_head(model, read.backbone, v, shape, pre_nr, gpu_meta, active_rows=active_rows,
-                                      edge_limit=limit, library_features=None, p_max=eff_p_max)
-                    columns_nr = _iso_columns(out_nr)
-                end.record()
-            overflow += read.omni.e.edge_overflow + read.omni.e.hit_overflow
-            overflow += (read.backbone.table.n > limit).to(overflow.dtype)
+                if tta_mode is not None:
+                    from casmi.isoformer.tta import score_e2e_tta_prod_v1
+
+                    midpoint.record()
+                    cfid = gpu_meta.formula if gpu_meta is not None else None
+                    out = score_e2e_tta_prod_v1(
+                        net,
+                        model,
+                        v,
+                        shape,
+                        hits,
+                        pre,
+                        enabled=True,
+                        mode=tta_mode,
+                        p_max=eff_p_max,
+                        library_features=gpu_library,
+                        route_plan=pre.route_plan,
+                        cand_formula_id=cfid,
+                    )
+                    columns = _iso_columns(out)
+                    columns_nr = None
+                    if emit_norag:
+                        pre_nr = pre._replace(route_plan=None) if pre.route_plan is not None else pre
+                        out_nr = score_e2e_tta_prod_v1(
+                            net,
+                            model,
+                            v,
+                            shape,
+                            hits,
+                            pre_nr,
+                            enabled=True,
+                            mode=tta_mode,
+                            p_max=eff_p_max,
+                            library_features=None,
+                            route_plan=None,
+                            cand_formula_id=cfid,
+                        )
+                        columns_nr = _iso_columns(out_nr)
+                    read = a = b = c = None
+                    end.record()
+                else:
+                    read = (graphs[bk](device_buf) if graphs else
+                            shared_backbone(net, v, shape, hits, carrier, carrier_product=cfg.use_carrier_product,
+                                            intensity_physics=cfg.intensity_physics))
+                    a, b, c = _omni_batch(read.omni, net, v, shape, unique_scans=unique_scans)
+                    midpoint.record()
+                    limit = int(edge_limits[i])
+                    out = iso_head(model, read.backbone, v, shape, pre, gpu_meta, active_rows=active_rows, edge_limit=limit,
+                                   library_features=gpu_library, p_max=eff_p_max)
+                    columns = _iso_columns(out)
+                    columns_nr = None
+                    if emit_norag:
+                        pre_nr = pre._replace(route_plan=None) if pre.route_plan is not None else pre
+                        out_nr = iso_head(model, read.backbone, v, shape, pre_nr, gpu_meta, active_rows=active_rows,
+                                          edge_limit=limit, library_features=None, p_max=eff_p_max)
+                        columns_nr = _iso_columns(out_nr)
+                    end.record()
+            if read is not None:
+                overflow += read.omni.e.edge_overflow + read.omni.e.hit_overflow
+                overflow += (read.backbone.table.n > limit).to(overflow.dtype)
             timing.append((bk, begin, midpoint, end))
             ids.append(ci)
             if len(columns) != len(names):
@@ -627,14 +675,15 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             if emit_norag:
                 assert columns_nr is not None
                 iso_nr_list.append(torch.stack(columns_nr, dim=-1).reshape(-1, len(names))[pos])
-            omni.append(a[pos])
-            rc.append(b[pos])
-            rl.append(c[pos])
-            ia, ie = rs.instances(i)
-            raw_ll.append(read.omni.e.spec_ll[:ie - ia].float().clone())
-            mols, _ = odata.first_unique(rs.i_mol[ia:ie])
-            mol_ids.append(mols)
-            priors.append(read.omni.prior[:len(mols)].float().clone())
+            if read is not None:
+                omni.append(a[pos])
+                rc.append(b[pos])
+                rl.append(c[pos])
+                ia, ie = rs.instances(i)
+                raw_ll.append(read.omni.e.spec_ll[:ie - ia].float().clone())
+                mols, _ = odata.first_unique(rs.i_mol[ia:ie])
+                mol_ids.append(mols)
+                priors.append(read.omni.prior[:len(mols)].float().clone())
             replay = bool(graphs and graphs[bk].graph is not None)
             probe = native_parity and bk not in checked_buckets and (not graphs or replay or i == last_in_bucket[bk])
             if probe:
@@ -670,17 +719,24 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         raise RuntimeError("joint read did not score every candidate exactly once")
     restore = np.argsort(ci)
     iso_cols = torch.cat(iso).cpu().numpy()[restore]
-    score0, cell, listed = [torch.cat(k).cpu().numpy()[restore].astype(np.float64) for k in (omni, rc, rl)]
-    if not np.isfinite(iso_cols).all() or not np.isfinite(score0 + listed).all():
+    if not np.isfinite(iso_cols).all():
         raise RuntimeError("joint read produced a nonfinite score")
-    original = oeval.channels(rows, rs.i_cell, {
-        "score": score0 + listed, "r_cell": cell, "r_list": listed,
-        "prior": dict(zip(np.concatenate(mol_ids).tolist(), torch.cat(priors).cpu().tolist(), strict=True)),
-        "ll": torch.cat(raw_ll).cpu().numpy(),
-    })
-    result = original.rename({k: f"omni_{k}" for k in original.columns if k not in KEY}).with_columns(
-        **{name: pl.Series(iso_cols[:, i]) for i, name in enumerate(names)}
-    )
+    if tta_mode is not None:
+        result = rows.select(*KEY).with_columns(
+            **{name: pl.Series(iso_cols[:, i]) for i, name in enumerate(names)}
+        )
+    else:
+        score0, cell, listed = [torch.cat(k).cpu().numpy()[restore].astype(np.float64) for k in (omni, rc, rl)]
+        if not np.isfinite(score0 + listed).all():
+            raise RuntimeError("joint read produced a nonfinite score")
+        original = oeval.channels(rows, rs.i_cell, {
+            "score": score0 + listed, "r_cell": cell, "r_list": listed,
+            "prior": dict(zip(np.concatenate(mol_ids).tolist(), torch.cat(priors).cpu().tolist(), strict=True)),
+            "ll": torch.cat(raw_ll).cpu().numpy(),
+        })
+        result = original.rename({k: f"omni_{k}" for k in original.columns if k not in KEY}).with_columns(
+            **{name: pl.Series(iso_cols[:, i]) for i, name in enumerate(names)}
+        )
     if absent:
         qids = rows["qid"].to_numpy()
         _, first = np.unique(qids, return_index=True)
