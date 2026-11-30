@@ -625,10 +625,12 @@ def score_forward_tta_live(
             return (all_o, has_n, has_s)
 
         units.sort(key=_unit_regime)
-        # Hybrid-DAG models (e.g. Forward-v4.5 with frag_cascade_modes > 0) materialize O(SL^2)
-        # fallback DAG attention under T4-FP16 (_can_flex_dag=False); clamp pair_budget to 128k
-        # so peak VRAM stays < 2.5 GiB on 16 GiB T4 instead of spiking to ~15.8 GiB!
-        eff_budget = min(pair_budget, 128_000) if train_cfg.model.frag_cascade_modes > 0 else pair_budget
+        # Hybrid/exact-DAG models (e.g. Forward-v4.5 with frag_cascade_dag="hybrid" or
+        # frag_cascade_modes > 0) materialize O(SL^2) fallback DAG attention under T4-FP16
+        # (_can_flex_dag=False); clamp pair_budget to 128k so peak VRAM stays < 3.5 GiB on
+        # 15 GiB Kaggle T4 instead of spiking to ~16.5 GiB!
+        needs_dag_clamp = bool(train_cfg.model.frag_cascade_dag) or (train_cfg.model.frag_cascade_modes > 0)
+        eff_budget = min(pair_budget, 128_000) if needs_dag_clamp else pair_budget
         n_peaks = np.diff(spectra_store.peak_off)
         costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
         shape = fit_batch_shape(costs, train_cfg, min(train_cfg.pair_budget, eff_budget))
