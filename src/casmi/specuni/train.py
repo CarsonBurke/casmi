@@ -230,12 +230,23 @@ def run_profile(args: argparse.Namespace) -> None:
     import subprocess
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    cfg = SpecUniConfig.from_v5_run_dir(V5_RUN_DIR)
+    cfg = SpecUniConfig.from_v5_run_dir(
+        V5_RUN_DIR,
+        cross_layers=args.cross_layers,
+        duel_axial_layers=args.duel_axial_layers,
+    )
     model = SpecUni(cfg).to(device)
     model.load_forward_v5_warm_start(V5_CKPT)
     _maybe_compile_model(model, enable=args.compile)
     anchors = build_l2sp_anchors(model)
-    opt = torch.optim.AdamW(build_specuni_param_groups(model, base_lr=3e-4, freeze_bottom_gnn_layers=4))
+    opt = torch.optim.AdamW(
+        build_specuni_param_groups(
+            model,
+            base_lr=3e-4,
+            backbone_lr_scale=args.backbone_lr_scale,
+            freeze_bottom_gnn_layers=args.freeze_bottom_gnn,
+        )
+    )
 
     store = PackedStore(KMINE2_PACKED)
     spectra = PackedSpectra.load(KMINE2_SPECTRA)
@@ -610,34 +621,45 @@ def run_stage2a(args: argparse.Namespace) -> None:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    cfg = SpecUniConfig.from_v5_run_dir(V5_RUN_DIR)
-    model = SpecUni(cfg).to(device)
-    ema = copy.deepcopy(model).eval()
-
     ckpt_last = out_dir / "ckpt_last.pt"
     start_step = 0
     if ckpt_last.is_file() and not args.fresh:
         ck = torch.load(ckpt_last, map_location="cpu", weights_only=False)
+        cfg = SpecUniConfig(**ck["config"])
+        model = SpecUni(cfg).to(device)
+        ema = copy.deepcopy(model).eval()
         model.load_state_dict(ck["model"])
         ema.load_state_dict(ck["ema"])
         start_step = int(ck["step"])
-        print(f"[stage2a] resumed from {ckpt_last} at step {start_step}", flush=True)
-    elif args.init_ckpt is not None and Path(args.init_ckpt).is_file():
-        ck = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
-        sd = ck.get("model", ck)
-        model.load_state_dict(sd, strict=False)
-        ema.load_state_dict(model.state_dict())
-        print(f"[stage2a] initialized from {args.init_ckpt}", flush=True)
+        print(f"[stage2a] resumed from {ckpt_last} at step {start_step} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})", flush=True)
     else:
-        model.load_forward_v5_warm_start(V5_CKPT)
-        ema.load_state_dict(model.state_dict())
-        print(f"[stage2a] initialized from {V5_CKPT}", flush=True)
+        cfg = SpecUniConfig.from_v5_run_dir(
+            V5_RUN_DIR,
+            cross_layers=args.cross_layers,
+            duel_axial_layers=args.duel_axial_layers,
+        )
+        model = SpecUni(cfg).to(device)
+        ema = copy.deepcopy(model).eval()
+        if args.init_ckpt is not None and Path(args.init_ckpt).is_file():
+            ck = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
+            sd = ck.get("model", ck)
+            missing, unexpected = model.load_state_dict(sd, strict=False)
+            ema.load_state_dict(model.state_dict())
+            print(
+                f"[stage2a] initialized from {args.init_ckpt} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers}, "
+                f"missing={len(missing)}, unexpected={len(unexpected)})",
+                flush=True,
+            )
+        else:
+            model.load_forward_v5_warm_start(V5_CKPT)
+            ema.load_state_dict(model.state_dict())
+            print(f"[stage2a] initialized from {V5_CKPT} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})", flush=True)
 
     anchors = build_l2sp_anchors(model)
     param_groups = build_specuni_param_groups(
         model,
         base_lr=args.lr,
-        backbone_lr_scale=0.15,
+        backbone_lr_scale=args.backbone_lr_scale,
         cascade_lr_scale=0.05,
         weight_decay=0.02,
         freeze_bottom_gnn_layers=args.freeze_bottom_gnn,
@@ -1020,6 +1042,10 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--batch-bags", type=int, default=8)
     sp_p.add_argument("--cands", type=int, default=16)
     sp_p.add_argument("--train-s-max", type=int, default=6)
+    sp_p.add_argument("--cross-layers", type=int, default=3)
+    sp_p.add_argument("--duel-axial-layers", type=int, default=2)
+    sp_p.add_argument("--freeze-bottom-gnn", type=int, default=4)
+    sp_p.add_argument("--backbone-lr-scale", type=float, default=0.15)
     sp_p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     sp_p.add_argument("--out-dir", type=Path, default=None)
 
@@ -1036,6 +1062,9 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--batch-bags", type=int, default=4)
     sp_2a.add_argument("--cands", type=int, default=16)
     sp_2a.add_argument("--train-s-max", type=int, default=6)
+    sp_2a.add_argument("--cross-layers", type=int, default=3)
+    sp_2a.add_argument("--duel-axial-layers", type=int, default=2)
+    sp_2a.add_argument("--backbone-lr-scale", type=float, default=0.15)
     sp_2a.add_argument("--total-steps", type=int, default=8000)
     sp_2a.add_argument("--stop-step", type=int, default=0)
     sp_2a.add_argument("--wall-budget-s", type=float, default=1450.0)
