@@ -579,3 +579,92 @@ def test_physics_v2_config_domain_invariance_and_verify_optimizers(monkeypatch):
         out_b = model.forward_matched(batch_b, matching, edges=128, hits=4)
     for k in ("spec_ll", "smooth_log_m", "bilateral_ll", "unmatched_mass", "explained"):
         assert torch.allclose(out_a[k], out_b[k], atol=1e-6), f"v2 leaked domain_id in {k}"
+
+
+def test_physics_v3_quadrature_and_stepped_weights(monkeypatch):
+    """v3 quadrature (has_ce==0) and learned stepped-CE weights are permutation-invariant, normalized, differentiable, and domain-clean."""
+    from casmi.training import EMA
+    from scripts.fwd_cascade.train import verify_optimizers
+
+    monkeypatch.setattr("casmi.optim._compiled", lambda fn, tuned=False: fn)
+    torch.manual_seed(23)
+    cfg = _tiny_cfg(
+        frag_cascade_dag=False,
+        grass_tau=0.0005,
+        censored_floor=False,
+        absence_weight=0.15,
+        energy_before_hidden=True,
+        ce_noise_summary=True,
+        ce_param_temp=4.0,
+        no_ce_quadrature=True,
+        learned_stepped_weights=True,
+        checkpoint_energies=True,
+    )
+    model = ForwardPhysicsV5(cfg).train()
+    # Non-zero energy weights + stepped weights so all energy paths are active from step 1
+    with torch.no_grad():
+        model.energy_cond.net[-1].weight.normal_(0.0, 0.15)
+        model.obs.step_pi_w.normal_(0.0, 0.4)
+        model.obs.quad_pi_logits.normal_(0.0, 0.3)
+
+    batch, matching = _synthetic_batch(include_unmatched_spec=False)
+    ce_eff, live, log_pi, has_ce = model.obs.calibrate_ce(batch["ce"], batch["precursor_mz"], batch["domain_id"])
+    # Spec 0: single CE -> live [T, F, F], log_pi[0, 0] == 0.0 identically
+    assert live[0].tolist() == [True, False, False]
+    assert math.isclose(log_pi[0, 0].item(), 0.0, abs_tol=1e-6)
+    # Spec 1: 3 stepped CEs -> live [T, T, T], normalized weights sum to 1
+    assert live[1].tolist() == [True, True, True]
+    assert math.isclose(torch.exp(log_pi[1]).sum().item(), 1.0, abs_tol=1e-5)
+    # Spec 2: 2 stepped CEs -> live [T, T, F], normalized weights sum to 1
+    assert live[2].tolist() == [True, True, False]
+    assert math.isclose(torch.exp(log_pi[2, :2]).sum().item(), 1.0, abs_tol=1e-5)
+    # Spec 3: missing CE -> ALL 3 quadrature nodes live, strictly ascending >= 5 eV, normalized
+    assert live[3].tolist() == [True, True, True]
+    assert ce_eff[3, 1] - ce_eff[3, 0] >= 5.0 - 1e-4
+    assert ce_eff[3, 2] - ce_eff[3, 1] >= 5.0 - 1e-4
+    assert math.isclose(torch.exp(log_pi[3]).sum().item(), 1.0, abs_tol=1e-5)
+
+    # Permutation invariance on stepped-CE scans with non-zero step_pi_w
+    model.eval()
+    ce_perm = batch["ce"].clone()
+    ce_perm[1, :3] = torch.tensor([60.0, 20.0, 40.0])
+    ce_perm[2, :2] = torch.tensor([45.0, 15.0])
+    with torch.no_grad():
+        out_a = model.forward_matched(batch, matching, edges=128, hits=4)
+        out_p = model.forward_matched(batch | {"ce": ce_perm}, matching, edges=128, hits=4)
+    assert torch.allclose(out_a["spec_ll"], out_p["spec_ll"], atol=1e-6)
+    assert torch.allclose(out_a["bilateral_ll"], out_p["bilateral_ll"], atol=1e-6)
+
+    # Verify non-zero gradients into ce_quad_raw, quad_pi_logits, step_pi_w and full verify_optimizers pass
+    model.train()
+    params = [p for p in model.parameters() if p.requires_grad]
+    hidden = [p for p in hidden_matrices(model) if p.requires_grad]
+    opts = make_optimizers(model, hidden, _OptCfg(), stacked=False)
+    ema = EMA(params, decay=0.9, fused=False)
+    for step in (1, 2):
+        for o in opts:
+            o.zero_grad(set_to_none=True)
+        out = model.forward_matched(batch, matching, edges=128, hits=4)
+        (-out["bilateral_ll"].sum()).backward()
+        if step == 1:
+            for pname in ("obs.ce_quad_raw", "obs.quad_pi_logits", "obs.step_pi_w"):
+                p = dict(model.named_parameters())[pname]
+                assert p.grad is not None and torch.isfinite(p.grad).all() and p.grad.abs().sum().item() > 0, (
+                    f"Expected finite non-zero grad for {pname}"
+                )
+        for o in opts:
+            o.step()
+        ema.update()
+        res = verify_optimizers(opts, ema, step)
+        assert res["adamw_step"] == step and res["ema"] == step
+
+    # Domain invariance when obs parameters are tied
+    model.eval()
+    with torch.no_grad():
+        for p in model.obs.parameters():
+            p.copy_(p[:1].expand_as(p))
+        batch_b = batch | {"domain_id": torch.tensor([2, 3, 1, 2, 0], dtype=torch.int32)}
+        out_1 = model.forward_matched(batch, matching, edges=128, hits=4)
+        out_2 = model.forward_matched(batch_b, matching, edges=128, hits=4)
+    for k in ("spec_ll", "smooth_log_m", "bilateral_ll", "unmatched_mass", "explained"):
+        assert torch.allclose(out_1[k], out_2[k], atol=1e-6), f"v3 leaked domain_id in {k}"

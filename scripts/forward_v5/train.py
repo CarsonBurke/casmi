@@ -178,8 +178,16 @@ def observation_summary(net: ForwardPhysicsV5) -> dict:
         off = obs.offset_ppm.cpu().tolist()
         sppm = torch.exp(obs.log_sigma_ppm).cpu().tolist()
         sabs = torch.exp(obs.log_sigma_abs).cpu().tolist()
-    return {
-        DOMAINS[i]: {
+        quad_ce = quad_pi = step_w = None
+        if obs.no_ce_quadrature:
+            qc, qlp = obs.quadrature_nodes()
+            quad_ce = qc.cpu().tolist()
+            quad_pi = torch.exp(qlp).cpu().tolist()
+        if obs.learned_stepped_weights and obs.step_pi_w is not None:
+            step_w = obs.step_pi_w.cpu().tolist()
+    out = {}
+    for i in range(4):
+        d = {
             "ce_scale": round(scale[i], 4),
             "ce_gamma": round(gamma[i], 4),
             "ce_shift": round(shift[i], 3),
@@ -191,8 +199,13 @@ def observation_summary(net: ForwardPhysicsV5) -> dict:
             "sigma_ppm": round(sppm[i], 3),
             "sigma_abs": round(sabs[i], 6),
         }
-        for i in range(4)
-    }
+        if quad_ce is not None and quad_pi is not None:
+            d["ce_quad"] = [round(x, 2) for x in quad_ce[i]]
+            d["quad_pi"] = [round(x, 4) for x in quad_pi[i]]
+        if step_w is not None:
+            d["step_pi_w"] = [round(x, 4) for x in step_w[i]]
+        out[DOMAINS[i]] = d
+    return out
 
 
 def save_resume_state(
@@ -276,6 +289,8 @@ def run(
     energy_before_hidden: bool = False,
     ce_noise_summary: bool = False,
     ce_param_temp: float = 1.0,
+    no_ce_quadrature: bool = False,
+    learned_stepped_weights: bool = False,
     domain_mults: dict[str, float] | None = None,
     data_root: Path = Path("data"),
     profile: bool = False,
@@ -305,6 +320,8 @@ def run(
         energy_before_hidden=energy_before_hidden,
         ce_noise_summary=ce_noise_summary,
         ce_param_temp=ce_param_temp,
+        no_ce_quadrature=no_ce_quadrature,
+        learned_stepped_weights=learned_stepped_weights,
     )
     opt_cfg = OptCfg()
     max_updates = epochs * per_epoch
@@ -501,6 +518,13 @@ def run(
                 waits=waits,
                 wall_s=total_wall_s,
             )
+            if (
+                resume is not None
+                and resume.resolve() != resume_out.resolve()
+                and resume.parent.resolve() == out.resolve()
+                and resume.is_file()
+            ):
+                resume.unlink()
             tranche_report = {
                 "format": FORMAT,
                 "status": "tranche_complete",
@@ -608,6 +632,8 @@ def main():
     p.add_argument("--energy-before-hidden", action="store_true")
     p.add_argument("--ce-noise-summary", action="store_true")
     p.add_argument("--ce-param-temp", type=float, default=1.0)
+    p.add_argument("--no-ce-quadrature", action="store_true")
+    p.add_argument("--learned-stepped-weights", action="store_true")
     p.add_argument("--domain-weights", type=str, default=None, help="comma-sep dom=w, e.g. timstof=0.8,orbitrap=1.15,qtof=1.4,itft=1.25")
     p.add_argument("--unweighted", action="store_true")
     p.add_argument("--workers", type=int, choices=(1, 2), default=2)
@@ -639,6 +665,8 @@ def main():
         energy_before_hidden=args.energy_before_hidden,
         ce_noise_summary=args.ce_noise_summary,
         ce_param_temp=args.ce_param_temp,
+        no_ce_quadrature=args.no_ce_quadrature,
+        learned_stepped_weights=args.learned_stepped_weights,
         domain_mults=dom_w,
         data_root=args.data,
         profile=args.profile,

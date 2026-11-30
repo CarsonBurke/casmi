@@ -76,6 +76,8 @@ class PhysicsV5Config(ForwardConfig):
     energy_before_hidden: bool = False
     ce_noise_summary: bool = False
     ce_param_temp: float = 1.0
+    no_ce_quadrature: bool = False
+    learned_stepped_weights: bool = False
 
     def __post_init__(self):
         super().__post_init__()
@@ -99,6 +101,8 @@ class PhysicsV5Config(ForwardConfig):
             raise ValueError("ForwardPhysicsV5 does not support frag_cascade_modes != 0")
         if self.rearrangement_terms != 0:
             raise ValueError("ForwardPhysicsV5 does not support rearrangement_terms != 0")
+        if self.no_ce_quadrature and self.n_energies < 2:
+            raise ValueError("no_ce_quadrature requires n_energies >= 2")
 
 
 def safe_row_lse(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -253,8 +257,12 @@ def _dom_lookup(table: torch.Tensor, dom: torch.Tensor) -> torch.Tensor:
     return out.view(*dom.shape, *table.shape[1:])
 
 
+def _inv_softplus(y: float) -> float:
+    return math.log(math.expm1(y)) if y < 20.0 else y
+
+
 class InstrumentObservationHead(nn.Module):
-    """Low-DOF physical instrument observation model (14 scalars per domain, ZERO high-dim embeddings)."""
+    """Low-DOF physical instrument observation model (12–20 scalars per domain, ZERO high-dim embeddings)."""
 
     def __init__(
         self,
@@ -262,11 +270,15 @@ class InstrumentObservationHead(nn.Module):
         n_energies: int = 3,
         ce_param_temp: float = 1.0,
         censored_floor: bool = True,
+        no_ce_quadrature: bool = False,
+        learned_stepped_weights: bool = False,
     ):
         super().__init__()
         self.n_domains = n_domains
         self.n_energies = n_energies
         self.ce_param_temp = float(ce_param_temp)
+        self.no_ce_quadrature = bool(no_ce_quadrature)
+        self.learned_stepped_weights = bool(learned_stepped_weights)
         ev = torch.tensor([d in EV_DOMAINS for d in DOMAINS[:n_domains]], dtype=torch.bool)
         # 1. Effective CE calibration (4 scalars/domain): softplus(scale_raw) * (pmz/500)^(-gamma) * CE + shift.
         # Inverse softplus of 0.75 (eV) vs 1.0 (NCE):
@@ -284,7 +296,26 @@ class InstrumentObservationHead(nn.Module):
         self.ce_scale_raw = nn.Parameter(scale_init)
         self.ce_gamma_raw = nn.Parameter(gamma_init)
         self.ce_shift_raw = nn.Parameter(torch.zeros(n_domains))
-        self.ce_default_raw = nn.Parameter(torch.zeros(n_domains))
+        self.ce_default_raw = nn.Parameter(torch.zeros(n_domains), requires_grad=not no_ce_quadrature)
+        # Optional v3: learned K-point quadrature for missing-CE scans (`[15, 35, 65]` init, strictly ascending >=5 eV gap)
+        if no_ce_quadrature:
+            if n_energies == 3:
+                targets = (15.0, 35.0, 65.0)
+            else:
+                targets = tuple(15.0 + 50.0 * k / (n_energies - 1) for k in range(n_energies))
+            gaps = [targets[0]] + [targets[k] - targets[k - 1] for k in range(1, n_energies)]
+            # inc = 5.0 + 4.0 * softplus(raw) => softplus(raw) = (gap - 5.0) / 4.0
+            raw_init = torch.tensor([_inv_softplus(max((g - 5.0) / 4.0, 0.25)) for g in gaps], dtype=torch.float32)
+            self.ce_quad_raw = nn.Parameter(raw_init[None, :].expand(n_domains, n_energies).clone())
+            self.quad_pi_logits = nn.Parameter(torch.zeros(n_domains, n_energies))
+        else:
+            self.ce_quad_raw = None
+            self.quad_pi_logits = None
+        # Optional v3: learned energy-dependent mixture weights for stepped-CE scans (2 scalars/domain, zero-init = uniform)
+        if learned_stepped_weights:
+            self.step_pi_w = nn.Parameter(torch.zeros(n_domains, 2))
+        else:
+            self.step_pi_w = None
         # 2. Smooth 4-DOF mass transmission T_dom(rho) anchored T(0.5) = 0 (4 scalars/domain, zero-init).
         self.trans_w = nn.Parameter(torch.zeros(n_domains, N_TRANS_BASIS))
         # 3. Censored detection floor (2 scalars/domain; frozen when censored_floor=False).
@@ -295,12 +326,22 @@ class InstrumentObservationHead(nn.Module):
         self.log_sigma_ppm = nn.Parameter(torch.full((n_domains,), math.log(4.0)))
         self.log_sigma_abs = nn.Parameter(torch.full((n_domains,), math.log(5e-4)))
 
+    def quadrature_nodes(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return `(ce_quad (D, K), log_pi_quad (D, K))` for `no_ce_quadrature=True`."""
+        assert self.ce_quad_raw is not None and self.quad_pi_logits is not None
+        inc = 5.0 + 4.0 * F.softplus(self.ce_quad_raw)
+        ce_quad = torch.cumsum(inc, dim=-1).clamp(max=180.0)
+        log_pi_quad = F.log_softmax(self.quad_pi_logits, dim=-1)
+        return ce_quad, log_pi_quad
+
     def calibrate_ce(
         self, ce: torch.Tensor, precursor_mz: torch.Tensor, domain_id: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Map raw NaN-padded `ce` `(S, MAX_CE_VALUES)` to `(ce_eff, live, log_pi, has_ce)` for `K_E` slots.
 
         Exact for `n_ce in {1, 2, 3}`; evenly spaced `[min, mid, max]` for `n_ce > 3`; permutation-invariant.
+        When `no_ce_quadrature=True`, missing-CE scans marginalize across all `K_E` learned quadrature nodes.
+        When `learned_stepped_weights=True`, stepped-CE scans weight energies smoothly by `ce_eff`.
         """
         K = self.n_energies
         dev = ce.device
@@ -319,15 +360,38 @@ class InstrumentObservationHead(nn.Module):
         scale = _dom_lookup(F.softplus(self.ce_scale_raw), dom)
         gamma = _dom_lookup(1.2 * torch.sigmoid(self.ce_gamma_raw), dom)
         shift_div = 20.0 / self.ce_param_temp
-        ce0_div = 30.0 / self.ce_param_temp
         shift = _dom_lookup(20.0 * torch.tanh(self.ce_shift_raw / shift_div), dom)
-        ce0 = _dom_lookup(30.0 + 30.0 * torch.tanh(self.ce_default_raw / ce0_div), dom)
         mass_fac = (precursor_mz.float().clamp(min=50.0) / 500.0).pow(-gamma)
-        calibrated = (scale * mass_fac)[:, None] * e_raw + shift[:, None]
-        ce_eff = torch.where(has_any[:, None], calibrated, ce0[:, None]).clamp(min=0.0, max=200.0)
-        live = torch.where(has_any[:, None], k[None, :] < n.clamp(max=K)[:, None], k[None, :] == 0)
-        n_act = live.sum(dim=1).clamp(min=1).float()
-        log_pi = torch.where(live, -torch.log(n_act)[:, None], torch.full_like(ce_eff, -torch.inf))
+        calibrated = ((scale * mass_fac)[:, None] * e_raw + shift[:, None]).clamp(min=0.0, max=200.0)
+
+        live_known = k[None, :] < n.clamp(max=K)[:, None]
+        if self.learned_stepped_weights:
+            assert self.step_pi_w is not None
+            u_e = (calibrated - 40.0) / 40.0
+            sw = _dom_lookup(self.step_pi_w, dom)  # (S, 2)
+            raw_pi = 2.0 * torch.tanh((sw[:, 0:1] * u_e + sw[:, 1:2] * u_e.square()) / 2.0)
+            z_pi = safe_row_lse(raw_pi, live_known)
+            z_safe = torch.where(torch.isfinite(z_pi), z_pi, torch.zeros_like(z_pi))
+            log_pi_known = torch.where(live_known, raw_pi - z_safe[:, None], torch.full_like(calibrated, -torch.inf))
+        else:
+            n_act_k = live_known.sum(dim=1).clamp(min=1).float()
+            log_pi_known = torch.where(live_known, -torch.log(n_act_k)[:, None], torch.full_like(calibrated, -torch.inf))
+
+        if self.no_ce_quadrature:
+            ce_quad_tbl, log_pi_quad_tbl = self.quadrature_nodes()
+            ce_missing = _dom_lookup(ce_quad_tbl, dom)  # (S, K)
+            log_pi_missing = _dom_lookup(log_pi_quad_tbl, dom)  # (S, K)
+            live_missing = torch.ones_like(live_known)
+        else:
+            ce0_div = 30.0 / self.ce_param_temp
+            ce0 = _dom_lookup(30.0 + 30.0 * torch.tanh(self.ce_default_raw / ce0_div), dom).clamp(min=0.0, max=200.0)
+            ce_missing = ce0[:, None].expand_as(calibrated)
+            live_missing = (k[None, :] == 0).expand_as(live_known)
+            log_pi_missing = torch.where(live_missing, torch.zeros_like(calibrated), torch.full_like(calibrated, -torch.inf))
+
+        ce_eff = torch.where(has_any[:, None], calibrated, ce_missing)
+        live = torch.where(has_any[:, None], live_known, live_missing)
+        log_pi = torch.where(has_any[:, None], log_pi_known, log_pi_missing)
         return ce_eff, live, log_pi, has_any.float()
 
     def transmission(
@@ -378,6 +442,8 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             n_energies=cfg.n_energies,
             ce_param_temp=cfg.ce_param_temp,
             censored_floor=cfg.censored_floor,
+            no_ce_quadrature=cfg.no_ce_quadrature,
+            learned_stepped_weights=cfg.learned_stepped_weights,
         )
         if cfg.ce_noise_summary:
             d = cfg.d_model
