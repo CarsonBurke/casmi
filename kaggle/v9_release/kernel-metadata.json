@@ -13,6 +13,7 @@
   ],
   "dataset_sources": [
     "marvintmb/casmi-assets",
+    "marvintmb/casmi-inverse-catalogue-v1",
     "marvintmb/casmi-isomers-morgan2",
     "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix",
     "marvintmb/casmi-torch-site",

@@ -127,7 +127,7 @@ SCHEMA = {"molecule_id": "str", "spectrum_id": "str", "ms2_mzs": "list", "ms2_no
           "collision_energy_orig_units": "str"}
 # Run in a fresh interpreter after the runtime's install: what it serves under, against what the runtime pins.
 RUNTIME_REPORT = r"""
-import ctypes, importlib.metadata, json, sys, time
+import ctypes, importlib.metadata, json, platform, sys, time
 
 
 def driver_version():  # the CUDA version the driver supports, by the driver API's own call (13000 for 13.0)
@@ -139,12 +139,20 @@ start = time.monotonic()
 import torch
 seconds = time.monotonic() - start
 devices = [torch.cuda.get_device_properties(i) for i in range(torch.cuda.device_count())]
+try:  # where this torch's compilers keep their caches when the environment names none (`compile_roots`)
+    from torch._inductor.runtime.cache_dir_utils import default_cache_dir
+    from triton import knobs
+    caches = {"inductor": default_cache_dir(), "triton": str(knobs.cache.dir)}
+except Exception as error:  # an older runtime: the run goes on, with no compile caches restored or harvested
+    caches = {"error": f"{type(error).__name__}: {error}"}
 print(json.dumps({
     "packages": {name: importlib.metadata.version(name) for name in json.loads(sys.argv[1])},
     "torch": torch.__version__, "torch_file": torch.__file__,
     "import_s": round(seconds, 2), "cuda": torch.version.cuda, "arch": torch.cuda.get_arch_list(),
     "driver": driver_version() if devices else None,
-    "devices": [{"name": d.name, "capability": [d.major, d.minor]} for d in devices]}))
+    "devices": [{"name": d.name, "capability": [d.major, d.minor]} for d in devices],
+    "torch_git": torch.version.git_version, "python": sys.implementation.cache_tag, "machine": platform.machine(),
+    "caches": caches}))
 """
 
 
@@ -156,6 +164,76 @@ def find(name: str, required: bool = True) -> Path | None:
     if required and not hits:
         raise FileNotFoundError(f"{name} not found under {INPUT}")
     return Path(hits[0]) if hits else None
+
+
+class MountLane:
+    """The one lane every read of the input mount takes. Kaggle's mount (gcsfuse, measured by marvintmb/casmi-io-probe)
+    serves one read at a time: one stream reads at 200 MB/s, while 4-16 concurrent readers collapse to 2.4-2.8 MB/s.
+    So the run's mount reads are serial, each holding the lane: setup (`localize`), inverse catalogue mirror,
+    isomers copy, and qualification. Pipeline stages read local copies only."""
+
+    def __init__(self, root: Path):
+        self.root = str(root).rstrip("/") + "/"
+        self._lock = threading.Lock()
+        self._holder: int | None = None
+        self.spans: list[tuple[str, float, float]] = []
+        self.strays: list[str] = []
+
+    @contextlib.contextmanager
+    def held(self, what: str, timeout: float | None = None):
+        if not self._lock.acquire(timeout=-1 if timeout is None else timeout):
+            raise TimeoutError(f"{what}: the mount lane was still held after {timeout:.0f} s")
+        self._holder, t0 = threading.get_ident(), time.monotonic()
+        try:
+            yield
+        finally:
+            self._holder = None
+            self.spans.append((what, t0, time.monotonic()))
+            self._lock.release()
+
+    def audit(self, event: str, args: tuple) -> None:
+        if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)) and self._holder != threading.get_ident():
+            path = os.fsdecode(args[0])
+            if path.startswith(self.root):
+                self.strays.append(path)
+
+
+LANE = MountLane(INPUT)
+
+
+def localize(bundles: dict[str, Path], skip: dict[str, tuple[str, ...]] | None = None,
+             only: dict[str, tuple[str, ...]] | None = None) -> dict[str, Path]:
+    """Each attached bundle copied whole to `TREE / "input" / name`, one file at a time in one sequential read each,
+    with its modes; files under a `skip` prefix are left out, and `only` keeps just those files (e.g. competition
+    test.parquet + sample_submission.csv, skipping 3 GB train.parquet)."""
+    skip, only = skip or {}, only or {}
+    local, moved, t0 = {}, 0, time.monotonic()
+    for name, root in bundles.items():
+        dst = TREE / "input" / name
+        dst.mkdir(parents=True, exist_ok=True)
+        files = sorted(root.rglob("*")) if name not in only else [root / rel for rel in only[name] if (root / rel).exists()]
+        for f in files:
+            rel = f.relative_to(root)
+            if any(rel.as_posix().startswith(prefix) for prefix in skip.get(name, ())):
+                continue
+            if f.is_dir():
+                (dst / rel).mkdir(parents=True, exist_ok=True)
+                continue
+            (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(f, dst / rel)
+            moved += f.stat().st_size
+        local[name] = dst
+    seconds = time.monotonic() - t0
+    stamp(f"bundles localized: {', '.join(local)}, {moved / 1e9:.1f} GB in {seconds:.0f} s "
+          f"({moved / max(seconds, 1e-3) / 1e6:.0f} MB/s)")
+    return local
+
+
+def unlocalized(tree: Path, values: list[str] = ()) -> list[str]:
+    """Paths into the input mount a stage could read behind the lane."""
+    root = LANE.root
+    hits = [str(p) for p in tree.rglob("*") if p.is_symlink() and str(p.resolve()).startswith(root)]
+    return hits + [v for v in values if root in v or v == root.rstrip("/")]
 
 
 def verify(root: Path, what: str = "writer release", streamed: frozenset[str] = frozenset()) -> None:
@@ -428,9 +506,8 @@ def copy_hashed(src: Path, dst: Path) -> str:
 
 # The inverse catalogue's local mirror (`start_mirror`): its spans are the database rows within MIRROR_PPM of a query's
 # neutral mass (the pool's window is the frozen pipeline's 10 ppm; a hit outside them is computed, never wrong),
-# read in MIRROR_THREADS concurrent requests (`casmi.inverse.catalogue.mirror`).
+# read on one thread in offset order (`casmi.inverse.catalogue.mirror`: the mount serves one read at a time).
 MIRROR_PPM = 20
-MIRROR_THREADS = 8
 MIRROR = r"""
 import json, sys
 from pathlib import Path
@@ -442,7 +519,7 @@ import pyarrow.parquet as pq
 from casmi.chem import parse_adduct
 from casmi.inverse.catalogue import mirror
 
-source, dest, pin, test, db, ppm, threads = sys.argv[1:]
+source, dest, pin, test, db, ppm = sys.argv[1:]
 w = float(ppm) * 1e-6
 
 
@@ -470,27 +547,28 @@ order = np.argsort(a, kind="stable")
 a, b = a[order], b[order]
 new = np.r_[True, a[1:] > np.maximum.accumulate(b)[:-1]] if len(a) else np.zeros(0, bool)
 spans = np.stack([a[new], np.maximum.reduceat(b, np.flatnonzero(new))], 1) if len(a) else np.zeros((0, 2), np.int64)
-tally = mirror(Path(source), Path(dest), pin, spans, threads=int(threads))
+tally = mirror(Path(source), Path(dest), pin, spans)
 print(json.dumps({"queries": len(m), **tally}))
 """
 
 
 def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading.Thread | None, dict[str, str]]:
     """Start mirroring the inverse catalogue `env` names (`inverse_catalogue_env`, a Kaggle mount) to local disk,
-    only the records of the test's mass windows (`MIRROR`): the mount reads scattered pages at a small fraction of
-    its sequential rate, and the catalogue is read record by record. Returns the thread and the env the pipeline
-    gets, filled once the thread ends: the mirror's, or none if it failed (the records are computed, as without a
-    catalogue). Join the thread before reading the env."""
+    only the records of the test's mass windows (`MIRROR`), holding `LANE` so gcsfuse serves one sequential stream."""
     ready: dict[str, str] = {}
     if not env:
         return None, ready
     dest = tree / "data/inverse-catalogue"
 
     def copy() -> None:
+        with LANE.held("inverse catalogue mirror"):
+            _copy()
+
+    def _copy() -> None:
         t0 = time.monotonic()
         done = subprocess.run([sys.executable, "-c", MIRROR, env["CASMI_INVERSE_CATALOGUE"], str(dest),
                                env["CASMI_INVERSE_CATALOGUE_SHA256"], str(test), str(tree / "data/db/structures.parquet"),
-                               str(MIRROR_PPM), str(MIRROR_THREADS)], cwd=tree, capture_output=True, text=True,
+                               str(MIRROR_PPM)], cwd=tree, capture_output=True, text=True,
                               env={**os.environ, "PYTHONPATH": str(tree / "src")})
         seconds = time.monotonic() - t0
         if done.returncode:
@@ -500,7 +578,7 @@ def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading
         tally = json.loads(done.stdout.strip().splitlines()[-1])
         ready.update(env, CASMI_INVERSE_CATALOGUE=str(dest))
         moved = tally["bytes"]
-        stamp(f"inverse catalogue mirror LOADED: {moved / 1e9:.1f} GB in {seconds:.0f} s ({moved / seconds / 1e6:.0f} "
+        stamp(f"inverse catalogue mirror LOADED: {moved / 1e9:.1f} GB in {seconds:.0f} s ({moved / max(seconds, 1e-3) / 1e6:.0f} "
               f"MB/s; {json.dumps(tally)})")
 
     thread = threading.Thread(target=copy, name="catalogue-mirror", daemon=True)
@@ -508,22 +586,21 @@ def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading
     return thread, ready
 
 
-def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threading.Thread | None:
-    """Start copying an attached isomers catalogue (`ISOMERS`) to `tree`'s `data/e2s/isomers`, where the frozen
-    guided stage looks for it; the thread, or None without one. The copy lands whole or not at all (a staging
-    directory renamed once every file matches its receipt), and nothing it meets raises: whatever fails is logged
-    and the guided seeds are computed as v7's were. It also hashes the database as mounted against the one the
-    catalogue was built from, the check the frozen reader makes before it reads the store, and says which way that
-    goes. It starts once `after` (the inverse catalogue's mirror, which the pipeline waits on) has ended."""
-    marker = find(ISOMERS, required=False)
+def mount_isomers(tree: Path, marker: Path | None, after: threading.Thread | None = None) -> threading.Thread | None:
+    """Start copying an attached isomers catalogue (`marker`, found on `LANE`) to `tree`'s `data/e2s/isomers`,
+    holding `LANE` after `after` ends so gcsfuse streams at full sequential speed."""
     if marker is None:
         stamp("isomers catalogue: not attached; the guided seeds compute their fingerprints (as v7)")
         return None
 
     def copy() -> None:
-        staging = tree / "data/e2s/.isomers-partial"
         if after is not None:
             after.join()
+        with LANE.held("isomers copy"):
+            _copy()
+
+    def _copy() -> None:
+        staging = tree / "data/e2s/.isomers-partial"
         try:
             header = json.loads(marker.read_text())
             root = marker.parent
@@ -543,13 +620,16 @@ def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threadin
             with (tree / header["database"]).open("rb") as db:
                 mounted = hashlib.file_digest(db, "sha256").hexdigest()
             built = json.loads((staging / "meta.json").read_text())["database"]["sha256"]
-            (staging.parent / "isomers").unlink(missing_ok=True)
+            if (old := staging.parent / "isomers").is_dir() and not old.is_symlink():
+                shutil.rmtree(old)
+            else:
+                old.unlink(missing_ok=True)
             staging.rename(staging.parent / "isomers")
             seconds = time.monotonic() - t0
             if mounted == built:
                 stamp(f"isomers catalogue LOADED: {need / 1e9:.1f} GB copied in {seconds:.0f} s "
-                      f"({need / seconds / 1e6:.0f} MB/s); database {mounted[:8]} is the catalogue's, so the guided "
-                      "seeds read it")
+                      f"({need / max(seconds, 1e-3) / 1e6:.0f} MB/s); database {mounted[:8]} is the catalogue's, so the guided "
+                      "seeds and Morgan2 cache read it")
             else:
                 stamp(f"isomers catalogue IGNORED: the mounted database is {mounted[:8]}, the catalogue's "
                       f"{built[:8]}; the guided seeds compute their fingerprints (as v7)")
@@ -563,13 +643,9 @@ def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threadin
     return thread
 
 
-def install_runtime() -> None:
-    """The torch the release serves under: the runtime dataset's (`RUNTIME`), over the image's. A runtime staged as a
-    site directory (`site`: a tar of its packages installed, bytecode compiled) is unpacked under the tree and put
-    first on every interpreter's path (`SITE_PTH`); one staged as wheels (`wheels`) is pip-installed, which took 223 s
-    of v7's run. Its version, CUDA, kernels and the devices are logged; the run fails if the runtime is not attached,
-    if an installed package or the torch a fresh interpreter imports is not the runtime's pin, or if no device has
-    kernels in this torch."""
+def install_runtime() -> dict:
+    """The torch the release serves under: the runtime dataset's (`RUNTIME`), over the image's. Returns the runtime
+    report (also used by `restore_compile_caches` and `harvest_compile_caches`)."""
     manifest = find(RUNTIME)
     runtime = json.loads(manifest.read_text())
     pinned = runtime["packages"]
@@ -603,6 +679,181 @@ def install_runtime() -> None:
         if f"sm_{major}{minor}" not in report["arch"] and not any(p <= 10 * major + minor for p in ptx):
             raise ValueError(f"torch {report['torch']} has no kernels for {device['name']} "
                              f"(sm_{major}{minor}; built for {report['arch']})")
+    return report
+
+
+COMPILE_CACHE = "casmi-compile-cache.json"
+COMPILE_OUT = "compile-cache"
+COMPILE_CAP = 8 << 30
+TREE_CACHES = "data/cache/torchinductor_*"
+
+
+def compile_binding(report: dict) -> dict:
+    """What a compile cache is valid under: the compilers, the interpreter, the machine and the devices."""
+    return {"torch": report["torch"], "torch_git": report.get("torch_git"), "cuda": report["cuda"],
+            "triton": report["packages"].get("triton"), "python": report.get("python"),
+            "machine": report.get("machine"), "devices": report["devices"]}
+
+
+def compile_roots(report: dict, tree: Path) -> dict[str, Path]:
+    caches = report.get("caches", {})
+    if "error" in caches:
+        raise ValueError(f"the runtime does not say where its compilers cache ({caches['error']})")
+    roots = {"inductor": Path(os.environ.get("TORCHINDUCTOR_CACHE_DIR") or caches["inductor"]),
+             "triton": Path(os.environ.get("TRITON_CACHE_DIR") or caches["triton"])}
+    roots |= {f"tree/{p.name}": p for p in sorted(tree.glob(TREE_CACHES))}
+    unique = {}
+    for name, path in roots.items():
+        if path not in unique.values():
+            unique[name] = path
+    return {n: p for n, p in unique.items() if not any(o != p and p.is_relative_to(o) for o in unique.values())}
+
+
+def harvest_compile_caches(report: dict | None, tree: Path, out: Path) -> None:
+    """Tar each compile cache root into `out` (`COMPILE_OUT`) on commit runs so later runs skip cold compiles."""
+    try:
+        if report is None:
+            raise ValueError("no runtime report")
+        roots = compile_roots(report, tree)
+        t0, total, written = time.monotonic(), 0, {}
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir(parents=True)
+        for i, (name, root) in enumerate(roots.items()):
+            if not root.is_dir():
+                continue
+            archive = out / f"{i}.bin"
+            digest, size = hashlib.sha256(), 0
+            with archive.open("wb") as sink, subprocess.Popen(
+                    ["tar", "-c", "-f", "-", "--exclude=*.lock", "-C", str(root), "."], stdout=subprocess.PIPE) as tar:
+                while chunk := tar.stdout.read(1 << 24):
+                    size += len(chunk)
+                    if total + size > COMPILE_CAP:
+                        tar.kill()
+                        raise ValueError(f"over {COMPILE_CAP / 2**30:.0f} GiB at {name}")
+                    digest.update(chunk)
+                    sink.write(chunk)
+                if code := tar.wait():
+                    raise ValueError(f"tar exited {code} on {name}")
+            total += size
+            written[name] = {"archive": archive.name, "path": str(root), "bytes": size, "sha256": digest.hexdigest()}
+        (out / COMPILE_CACHE).write_text(json.dumps(
+            {"binding": compile_binding(report), "roots": written,
+             "kernel": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}, indent=1) + "\n")
+        sizes = ", ".join(f"{n} {r['bytes'] / 1e6:.0f} MB" for n, r in written.items())
+        stamp(f"compile caches harvested: {total / 1e6:.0f} MB in {time.monotonic() - t0:.0f} s into {out} ({sizes})")
+    except Exception as error:  # noqa: BLE001 - the submission is written; a harvest only saves a later run time
+        shutil.rmtree(out, ignore_errors=True)
+        stamp(f"compile caches NOT HARVESTED ({type(error).__name__}: {error})")
+
+
+def _merge_tree(source: Path, destination: Path) -> None:
+    for entry in source.iterdir():
+        target = destination / entry.name
+        if not target.exists() and not target.is_symlink():
+            entry.rename(target)
+        elif entry.is_dir() and not entry.is_symlink() and target.is_dir() and not target.is_symlink():
+            _merge_tree(entry, target)
+
+
+def restore_compile_caches(report: dict | None, tree: Path) -> None:
+    """Restore an attached `COMPILE_CACHE` dataset into this run's Inductor/Triton cache roots if runtime matches."""
+    staging = None
+    try:
+        if (manifest := find(COMPILE_CACHE, required=False)) is None:
+            stamp("compile caches: not attached; every compile is built (as v7)")
+            return
+        if report is None:
+            raise ValueError("no runtime report")
+        header = json.loads(manifest.read_text())
+        binding = compile_binding(report)
+        if header["binding"] != binding:
+            differs = {k: (header["binding"].get(k), v) for k, v in binding.items() if header["binding"].get(k) != v}
+            stamp(f"compile caches IGNORED: built under another runtime {differs}; every compile is built")
+            return
+        root = manifest.parent
+        verify(root, "compile caches", streamed=frozenset(r["archive"] for r in header["roots"].values()))
+        roots = compile_roots(report, tree)
+        need = sum(entry.get("expanded_bytes", entry["bytes"]) for entry in header["roots"].values())
+        if (free := shutil.disk_usage(next(p for p in (tree, *tree.parents) if p.exists())).free) < need + (16 << 30):
+            stamp(f"compile caches NOT RESTORED: {free / 2**30:.0f} GiB free for {need / 2**30:.1f} GiB")
+            return
+        t0, total, skipped = time.monotonic(), 0, []
+        for name, entry in header["roots"].items():
+            if name.startswith("tree/"):
+                destination = tree / "data/cache" / name.removeprefix("tree/")
+            elif (destination := roots.get(name)) is None:
+                skipped.append(name)
+                continue
+            staging = destination.with_name(f".{destination.name}.restoring")
+            shutil.rmtree(staging, ignore_errors=True)
+            staging.parent.mkdir(parents=True, exist_ok=True)
+            unpack(root / entry["archive"], entry["sha256"], staging)
+            destination.mkdir(parents=True, exist_ok=True)
+            _merge_tree(staging, destination)
+            shutil.rmtree(staging)
+            staging = None
+            total += entry["bytes"]
+        stamp(f"compile caches LOADED: {total / 1e6:.0f} MB in {time.monotonic() - t0:.0f} s "
+              f"({', '.join(n for n in header['roots'] if n not in skipped)})")
+    except Exception as error:  # noqa: BLE001 - a cache only saves time; the run compiles what it lacks
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+        stamp(f"compile caches FAILED ({type(error).__name__}: {error}); what they did not restore is built")
+
+
+def apply_stage_a_fast_patches(
+    v9_local: Path | None,
+    tree_src: Path,
+    writer_src: Path,
+    w1_header: dict,
+    writer_dir: Path,
+    *,
+    catalogue_attached: bool,
+) -> Path:
+    """Apply SHA-256-verified `stage_a_fast/` patches staged in `casmi-v9-release` to Stage A's copied source trees.
+
+    Upgrades `TREE/src` (catalogue mirror + Morgan2 cache hook + 2.6x molgraph.encode + 15.6x Numba tanimoto +
+    2-GPU `scored_on_devices` + 2-GPU concurrent `omni_on_peer`), `TREE/src-writer` (per-query RNG seed +
+    null-safe `spectra.py`), and returns the 2-GPU `w1.py` entrypoint when staged.
+    """
+    w1_script = writer_dir / "w1.py"
+    if v9_local is None:
+        return w1_script
+    fast_root = v9_local / "stage_a_fast"
+    if not fast_root.is_dir():
+        return w1_script
+    patched_overlay = 0
+    overlay_src = fast_root / "overlay/src"
+    if overlay_src.is_dir():
+        for src_f in sorted(overlay_src.rglob("*")):
+            if not src_f.is_file():
+                continue
+            dst_f = tree_src / src_f.relative_to(overlay_src)
+            dst_f.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_f, dst_f)
+            patched_overlay += 1
+    patched_writer = 0
+    writer_patch_src = fast_root / "writer/src"
+    if writer_patch_src.is_dir():
+        for src_f in sorted(writer_patch_src.rglob("*")):
+            if not src_f.is_file():
+                continue
+            dst_f = writer_src / src_f.relative_to(writer_patch_src)
+            dst_f.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_f, dst_f)
+            patched_writer += 1
+    if (patched_w1 := fast_root / "writer/w1.py").is_file():
+        w1_script = patched_w1
+    manifest_p = fast_root / "manifest.json"
+    pinned_cat = False
+    if manifest_p.is_file() and catalogue_attached and w1_header.get("inverse_catalogue_sha256") is None:
+        manifest = json.loads(manifest_p.read_text())
+        if pin := manifest.get("inverse_catalogue_sha256"):
+            w1_header["inverse_catalogue_sha256"] = pin
+            pinned_cat = True
+    stamp(f"stage_a_fast applied: overlay={patched_overlay} files, writer={patched_writer} files, "
+          f"w1={w1_script.name}, catalogue_pin={pinned_cat}")
+    return w1_script
 
 
 def reported(value: object, key: str):
@@ -740,6 +991,8 @@ def run_v9_release_stage(
     workers: int,
     ledger: Path,
     rerun: bool,
+    v9_local: Path | None = None,
+    v7_root: Path | None = None,
 ) -> None:
     """Run Stage B (`v9-release` SpecUni FP16 + `v9` decision bundle) on top of `fsi-fix`."""
     earlier_fallbacks = [e["stage"] for e in events(ledger) if e.get("event") in ("fell_back", "raised")]
@@ -747,13 +1000,44 @@ def run_v9_release_stage(
         stamp(f"v9-release skipped because earlier stage fell back: {earlier_fallbacks}")
         return
     try:
-        v9_marker = find(V9_RELEASE)
-        v7_marker = find(V7_PACKAGE)
-        assert v9_marker is not None and v7_marker is not None
-        v9_root = v9_marker.parent
-        v7_root = v7_marker.parent
-        verify(v9_root, "v9-release bundle")
-        v9_header = json.loads(v9_marker.read_text())
+        if v9_local is None:
+            with LANE.held("v9-release localize"):
+                v9_marker = find(V9_RELEASE)
+                v7_marker = find(V7_PACKAGE)
+                assert v9_marker is not None and v7_marker is not None
+                v9_root = v9_marker.parent
+                v7_root = v7_marker.parent
+                verify(v9_root, "v9-release bundle")
+                pkg_local, v9_local = localize_v8_assets(v7_root, v9_root)
+        else:
+            if v7_root is None:
+                with LANE.held("package-v7 locate"):
+                    v7_marker = find(V7_PACKAGE)
+                    assert v7_marker is not None
+                    v7_root = v7_marker.parent
+            with LANE.held("package-v7 localize"):
+                t0 = time.monotonic()
+                moved = 0
+                v7_files_manifest = json.loads((v7_root / V7_PACKAGE).read_text()).get("files", {})
+                pkg_local = TREE / "input/package-v7"
+                pkg_local.mkdir(parents=True, exist_ok=True)
+                for rel in V7_NEEDED:
+                    src = v7_root / rel
+                    if not src.is_file():
+                        raise FileNotFoundError(f"Missing required package-v7 file: {src}")
+                    dst = pkg_local / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                    if rel in v7_files_manifest:
+                        expected = v7_files_manifest[rel]
+                        with dst.open("rb") as fh:
+                            obs_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+                        if dst.stat().st_size != expected["bytes"] or obs_sha != expected["sha256"]:
+                            raise ValueError(f"package-v7 SHA256 mismatch after localize for {rel}")
+                    moved += dst.stat().st_size
+                dt = max(time.monotonic() - t0, 1e-3)
+                stamp(f"package-v7 localized & verified: {moved / 1e6:.1f} MB in {dt:.1f} s ({moved / dt / 1e6:.0f} MB/s)")
+        v9_header = json.loads((v9_local / V9_RELEASE).read_text())
         stamp(
             "v9-release bundle verified: "
             + json.dumps(
@@ -765,7 +1049,6 @@ def run_v9_release_stage(
             )
         )
 
-        pkg_local, v9_local = localize_v8_assets(v7_root, v9_root)
         v9_work = TREE / "v9"
         v9_src = v9_local / "src"
         budget_s = LIMIT_S - 20 * 60 - (time.monotonic() - START)
@@ -841,39 +1124,64 @@ def run_v9_release_stage(
 
 
 def main() -> None:
-    test = find("test.parquet")
-    assets, overlay, writer = (find(name).parent for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json"))
-    check = find("casmi-ranked.json", required=False)
-    archive = find("casmi-writer-compiler.json", required=False)
-    marker = find("casmi-probe.json", required=False)
-    probe = None if marker is None else json.loads(marker.read_text())["probe"]
-    token = find(TOKEN_PROBE, required=False)
-    if (probe is not None or token is not None) and check is not None:
-        raise ValueError("a probe cuts a submission; a writer-stage check writes none")
-    verify(writer)
-    header = json.loads((writer / "casmi-writer.json").read_text())
-    wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
-    subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
-    install_runtime()
+    with LANE.held("setup"):
+        raw_test = find("test.parquet")
+        raw_assets, raw_overlay, raw_writer = (
+            find(name).parent for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json")
+        )
+        check = find("casmi-ranked.json", required=False)
+        archive = find("casmi-writer-compiler.json", required=False)
+        marker = find("casmi-probe.json", required=False)
+        probe = None if marker is None else json.loads(marker.read_text())["probe"]
+        token = find(TOKEN_PROBE, required=False)
+        if (probe is not None or token is not None) and check is not None:
+            raise ValueError("a probe cuts a submission; a writer-stage check writes none")
+        marked = find(MARKER, required=False) is not None
+        isomers_marker = find(ISOMERS, required=False)
+        v9_marker = find(V9_RELEASE, required=False)
+        v7_marker = find(V7_PACKAGE, required=False)
+        v7_root = v7_marker.parent if v7_marker is not None else None
+        catalogue_attached = find(CATALOGUE_MANIFEST, required=False) is not None
 
-    # W1's tree, as its own kernel laid it out: the overlay's source, the assets' data under the overlay's models.
-    shutil.copytree(overlay / "src", TREE / "src")
-    own_models = (overlay / "data/models").exists()
-    for root in (assets, overlay):
-        for f in (root / "data").rglob("*"):
-            if not f.is_file() or (root == assets and own_models and "models" in f.relative_to(root / "data").parts[:1]):
-                continue
-            dst = TREE / f.relative_to(root)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.unlink(missing_ok=True)
-            dst.symlink_to(f)
-    w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
+        bundles = {"competition": raw_test.parent, "assets": raw_assets, "overlay": raw_overlay, "writer": raw_writer}
+        if v9_marker is not None:
+            bundles["v9-release"] = v9_marker.parent
+        local = localize(
+            bundles,
+            only={"competition": ("test.parquet", "sample_submission.csv")},
+            skip={"assets": ("data/models/",)} if (raw_overlay / "data/models").exists() else None,
+        )
+        test = local["competition"] / "test.parquet"
+        assets, overlay, writer = local["assets"], local["overlay"], local["writer"]
+        v9_local = local.get("v9-release")
+        verify(writer)
+        if v9_local is not None:
+            verify(v9_local, "v9-release bundle")
+        header = json.loads((writer / "casmi-writer.json").read_text())
+        wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
+        subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
+        runtime = install_runtime()
+        restore_compile_caches(runtime, TREE)
+        w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
+        # W1's tree: localized overlay source + localized assets/overlay data (zero gcsfuse symlinks!).
+        shutil.copytree(overlay / "src", TREE / "src")
+        own_models = (overlay / "data/models").exists()
+        for root in (assets, overlay):
+            for f in (root / "data").rglob("*"):
+                if not f.is_file() or (root == assets and own_models and "models" in f.relative_to(root / "data").parts[:1]):
+                    continue
+                dst = TREE / f.relative_to(root)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.unlink(missing_ok=True)
+                dst.symlink_to(f)
+        source = TREE / "src-writer"
+        shutil.copytree(writer / "src", source)
+        w1_script = apply_stage_a_fast_patches(
+            v9_local, TREE / "src", source, w1_header, writer, catalogue_attached=catalogue_attached
+        )
+        catalogue_env = inverse_catalogue_env(w1_header, overlay, assets)
+
     mode = w1_header["mode"]
-    # The writer's source beside W1's, copied so that its compiled caches have somewhere to go. Its modules find their
-    # data from their own location (`casmi.cache.ROOT`, two levels up), so beside W1's `src` that is W1's tree: one
-    # molecule cache and drawn-graph store for W1, omni and the writer, and F0 reads the records omni made in place.
-    source = TREE / "src-writer"
-    shutil.copytree(writer / "src", source)
     rerun = bool(os.environ.get(RERUN))
     workers = int(os.environ.get("CASMI_WORKERS", min(len(os.sched_getaffinity(0)), 8)))
     compiler = writer / "compile_cache.py"
@@ -901,27 +1209,27 @@ def main() -> None:
     out = WORK / "submission.csv"
     full, domains = (False, {}) if token is None else token_env(token, w1_header)
     if check is not None or (token is not None and not full):
-        # A writer-stage check or an inverse-only token probe: diagnostics, which fail as they fail.
         diagnostic(header, test, rerun, check, keep, writer, source, compiler, work, workers, domains, w1_header,
                    overlay, assets, sample, out, run)
         return
-    marked = find(MARKER, required=False) is not None
     ledger = TREE / "ledger.jsonl"
     ledger.unlink(missing_ok=True)
     writer_env[LEDGER] = str(ledger)
     isomers = None
     try:
-        # The catalogues are copied beside the early stages: the inverse catalogue's mirror first (the pipeline waits
-        # for it), then the guided seeds' (read hours later).
-        mirroring, catalogue = start_mirror(inverse_catalogue_env(w1_header, overlay, assets), test, TREE)
-        isomers = mount_isomers(TREE, after=mirroring)
+        # The catalogues copy on MountLane beside the early stages: inverse catalogue mirror first (the pipeline
+        # waits for it), then the isomers Morgan2 catalogue (read by analog Morgan2 hook and guided seeds).
+        mirroring, catalogue = start_mirror(catalogue_env, test, TREE)
+        isomers = mount_isomers(TREE, isomers_marker, after=mirroring)
         hardened = harden(test, TREE / "hardened/test.parquet")
         run("casmi.data.test_set", "--src", commit_subset(header, hardened, rerun, check))
         stamp("test set converted")
         mount_entropy_reference(w1_header, overlay, assets, TREE)
         if mirroring is not None:
             mirroring.join()
-        run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
+        if strays := unlocalized(TREE):
+            stamp(f"WARNING: unlocalized mount symlinks ({len(strays)}): {strays[:3]}")
+        run(w1_script, "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
             "--workers", workers, *([] if probe is None else ["--probe", probe]),
             *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
             "--workers", workers, "--out", out, module=False,
@@ -935,6 +1243,8 @@ def main() -> None:
             workers=workers,
             ledger=ledger,
             rerun=rerun,
+            v9_local=v9_local,
+            v7_root=v7_root,
         )
     except Exception as error:  # noqa: BLE001 - whatever raised, the last level written is the answer
         reached = [e["stage"] for e in events(ledger) if e.get("event") == "reached"]
@@ -952,6 +1262,8 @@ def main() -> None:
     stamp(f"submission written: {json.dumps(report)}")
     if (report_file := keep / "report.json").is_file():  # F0 sums a query's spectra of known adduct only
         stamp(f"writer stage: spectra of unknown adduct {list(reported(json.loads(report_file.read_text()), 'spectra_unknown_adduct'))}")
+    if not rerun:
+        harvest_compile_caches(runtime, TREE, WORK / COMPILE_OUT)
     qualify(rerun)
     if report["fell_back"] and not rerun:
         raise SystemExit(f"a commit run fell back ({report['fell_back']}): its submission is not the release's")
