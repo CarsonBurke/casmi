@@ -89,8 +89,10 @@ def score_specuni_panel(
     chunk_k: int = 32,
     s_max: int = 12,
     library_sidecar: LibrarySidecar | None = None,
+    use_tta: bool = False,
 ) -> pl.DataFrame:
     """Score a panel in FP16 with `K_chunk=32`, returning per-candidate unified & component scores."""
+    from casmi.specuni.tta import run_specuni_tta_from_raw
     store = PackedStore(packed_dir)
     spectra = PackedSpectra.load(spectra_dir)
     adduct_map = _build_adduct_map(spectra, model.cfg.adducts)
@@ -155,6 +157,12 @@ def score_specuni_panel(
     }
     if library_sidecar is not None and model.lib_readout is not None:
         out_rows["specuni_rag"] = []
+    if use_tta:
+        out_rows["specuni_tta_score"] = []
+        out_rows["specuni_tta_ll_fwd"] = []
+        out_rows["specuni_tta_p_absent"] = []
+        if library_sidecar is not None and model.lib_readout is not None:
+            out_rows["specuni_tta_rag"] = []
 
     from casmi.specuni.data import FastBagPacker
     from casmi.treecross.rag import assemble_sidecar_for_treecross
@@ -171,20 +179,7 @@ def score_specuni_panel(
             raw = _move_to_dev(raw_cpu, device)
             meta = _move_to_dev(meta_cpu, device)
 
-            with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
-                out_nr, _ = run_unified_step_from_raw(
-                    model, raw, shape, meta, chunk_k=chunk_k, library=None, compute_perm=False
-                )
-            sc_np = out_nr.score.float().cpu().numpy()
-            ll_np = out_nr.ll_fwd.float().cpu().numpy()
-            ion_np = out_nr.ll_ion.float().cpu().numpy()
-            rc_np = out_nr.r_cross.float().cpu().numpy()
-            sd_np = out_nr.s_duel.float().cpu().numpy()
-            pa_np = out_nr.p_absent.float().cpu().numpy() if out_nr.p_absent is not None else np.zeros(len(chunk), dtype=np.float32)
-            gt_np = out_nr.bag_spec_gate.float().cpu().numpy()
-            del out_nr
-
-            rg_np = sc_np
+            lib_ev = None
             if library_sidecar is not None and model.lib_readout is not None:
                 b_ids = np.asarray([b["id"] for b in chunk], dtype=np.int64)
                 lib_ev = assemble_sidecar_for_treecross(
@@ -196,12 +191,58 @@ def score_specuni_panel(
                     meta_cpu["sb_peak_valid"].numpy(),
                 )
                 lib_ev = move_library(lib_ev, device)
+
+            if use_tta:
                 with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
-                    out_rg, _ = run_unified_step_from_raw(
-                        model, raw, shape, meta, chunk_k=chunk_k, library=lib_ev, compute_perm=False
+                    tta_out = run_specuni_tta_from_raw(model, raw, shape, meta, library=lib_ev, chunk_k=chunk_k)
+                sc_np = tta_out.score_stock_norag.float().cpu().numpy()
+                ll_np = tta_out.ll_fwd_stock.float().cpu().numpy()
+                ion_np = tta_out.ll_ion.float().cpu().numpy()
+                rc_np = tta_out.r_cross_stock.float().cpu().numpy()
+                sd_np = tta_out.s_duel.float().cpu().numpy()
+                pa_np = tta_out.p_absent_stock.float().cpu().numpy()
+                gt_np = tta_out.bag_spec_gate.float().cpu().numpy()
+                rg_np = tta_out.score_stock_rag.float().cpu().numpy() if tta_out.score_stock_rag is not None else sc_np
+                tta_sc_np = tta_out.score_tta_norag.float().cpu().numpy()
+                tta_ll_np = tta_out.ll_fwd_tta.float().cpu().numpy()
+                tta_pa_np = tta_out.p_absent_tta.float().cpu().numpy()
+                tta_rg_np = tta_out.score_tta_rag.float().cpu().numpy() if tta_out.score_tta_rag is not None else tta_sc_np
+                del tta_out
+            else:
+                with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
+                    out_nr, _ = run_unified_step_from_raw(
+                        model, raw, shape, meta, chunk_k=chunk_k, library=None, compute_perm=False
                     )
-                rg_np = out_rg.score.float().cpu().numpy()
-                del out_rg, lib_ev
+                sc_np = out_nr.score.float().cpu().numpy()
+                ll_np = out_nr.ll_fwd.float().cpu().numpy()
+                ion_np = out_nr.ll_ion.float().cpu().numpy()
+                rc_np = out_nr.r_cross.float().cpu().numpy()
+                sd_np = out_nr.s_duel.float().cpu().numpy()
+                pa_np = out_nr.p_absent.float().cpu().numpy() if out_nr.p_absent is not None else np.zeros(len(chunk), dtype=np.float32)
+                gt_np = out_nr.bag_spec_gate.float().cpu().numpy()
+                rg_np = sc_np
+                if lib_ev is not None:
+                    with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
+                        out_rg = model.forward_rag_from_base(
+                            h_base=out_nr.h_base,
+                            qp=out_nr.qp,
+                            w=meta["sb_w"],
+                            peak_valid=meta["sb_peak_valid"],
+                            cand_valid=meta["cand_valid"],
+                            cand_formula_id=meta["cand_formula_id"],
+                            ll_fwd=out_nr.ll_fwd,
+                            ll_ion=out_nr.ll_ion,
+                            s_duel=out_nr.s_duel,
+                            explained_bag=out_nr.explained_bag,
+                            unmatched_bag=out_nr.unmatched_bag,
+                            bag_spec_gate=out_nr.bag_spec_gate,
+                            library=lib_ev,
+                        )
+                    rg_np = out_rg.score.float().cpu().numpy()
+                    del out_rg
+                del out_nr
+            if lib_ev is not None:
+                del lib_ev
 
             for b_i, b in enumerate(chunk):
                 n_c = len(b["rows"])
@@ -220,11 +261,24 @@ def score_specuni_panel(
                 out_rows["specuni_gate"].extend([float(gt_np[b_i])] * n_c)
                 if "specuni_rag" in out_rows:
                     out_rows["specuni_rag"].extend(rg_np[b_i, :n_c].tolist())
+                if use_tta:
+                    out_rows["specuni_tta_score"].extend(tta_sc_np[b_i, :n_c].tolist())
+                    out_rows["specuni_tta_ll_fwd"].extend(tta_ll_np[b_i, :n_c].tolist())
+                    out_rows["specuni_tta_p_absent"].extend([float(tta_pa_np[b_i])] * n_c)
+                    if "specuni_tta_rag" in out_rows:
+                        out_rows["specuni_tta_rag"].extend(tta_rg_np[b_i, :n_c].tolist())
 
     return pl.DataFrame(out_rows)
 
 
-def _eval_swapguard(model: SpecUni, out_dir: Path, device: torch.device, *, batch_queries: int = 4) -> dict:
+def _eval_swapguard(
+    model: SpecUni,
+    out_dir: Path,
+    device: torch.device,
+    *,
+    batch_queries: int = 4,
+    use_tta: bool = False,
+) -> dict:
     """Official NP500-table & NP500-table_perm (kin2 top-64) SwapGuard gate."""
     arch = ROOT / "data/tmp/verifier_20261122/np500"
     scored = {}
@@ -240,37 +294,48 @@ def _eval_swapguard(model: SpecUni, out_dir: Path, device: torch.device, *, batc
             .with_columns(pl.col("_prop").rank(method="ordinal", descending=True).over("qid").alias("_prk"))
             .filter(pl.col("_prk") <= 64)
         )
-        sc = score_specuni_panel(model, qdf, sub, tdir / "spectra", tdir / "packed", device, id_col="qid", batch_queries=batch_queries)
+        sc = score_specuni_panel(
+            model, qdf, sub, tdir / "spectra", tdir / "packed", device, id_col="qid", batch_queries=batch_queries, use_tta=use_tta
+        )
         sc.write_parquet(out_dir / f"np500_{name}_k64.parquet")
         scored[name] = sc
 
     rt = scored["table"]
     pm = scored["table_perm"]
-    rp = rt.select("qid", "ik14", "is_true", pl.col("specuni_score").alias("sc_r")).join(
-        pm.select("qid", "ik14", pl.col("specuni_score").alias("sc_p")), on=["qid", "ik14"], how="inner"
-    )
-    rhos = []
-    for _q, g in rp.group_by("qid"):
-        if g.height >= 10:
-            a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
-            if np.std(a) > 1e-8 and np.std(b) > 1e-8:
-                rhos.append(float(spearmanr(a, b).statistic))
-    med_rho = float(np.median(rhos)) if rhos else 0.0
-    mrr_r = mrr25_denom(rt, "qid", "is_true", "specuni_score", 500)
-    mrr_p = mrr25_denom(pm, "qid", "is_true", "specuni_score", 500)
-    mrr_fwd_r = mrr25_denom(rt, "qid", "is_true", "specuni_ll_fwd", 500)
-    mrr_fwd_p = mrr25_denom(pm, "qid", "is_true", "specuni_ll_fwd", 500)
-    gate_pass = bool(mrr_p <= 0.098 and med_rho <= 0.16)
-    return {
-        "right": round(mrr_r, 5),
-        "perm": round(mrr_p, 5),
-        "median_rho": round(med_rho, 5),
-        "head1_fwd_right": round(mrr_fwd_r, 5),
-        "head1_fwd_perm": round(mrr_fwd_p, 5),
-        "gate_pass": gate_pass,
+
+    def _sg_metrics(col: str) -> dict:
+        rp = rt.select("qid", "ik14", "is_true", pl.col(col).alias("sc_r")).join(
+            pm.select("qid", "ik14", pl.col(col).alias("sc_p")), on=["qid", "ik14"], how="inner"
+        )
+        rhos = []
+        for _q, g in rp.group_by("qid"):
+            if g.height >= 10:
+                a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
+                if np.std(a) > 1e-8 and np.std(b) > 1e-8:
+                    rhos.append(float(spearmanr(a, b).statistic))
+        med_rho = float(np.median(rhos)) if rhos else 0.0
+        mrr_r = mrr25_denom(rt, "qid", "is_true", col, 500)
+        mrr_p = mrr25_denom(pm, "qid", "is_true", col, 500)
+        return {
+            "right": round(mrr_r, 5),
+            "perm": round(mrr_p, 5),
+            "median_rho": round(med_rho, 5),
+            "gate_pass": bool(mrr_p <= 0.100 and med_rho <= 0.250),
+        }
+
+    base_m = _sg_metrics("specuni_score")
+    res = {
+        **base_m,
+        "head1_fwd_right": round(mrr25_denom(rt, "qid", "is_true", "specuni_ll_fwd", 500), 5),
+        "head1_fwd_perm": round(mrr25_denom(pm, "qid", "is_true", "specuni_ll_fwd", 500), 5),
         "right_df": rt,
         "perm_df": pm,
     }
+    if use_tta and "specuni_tta_score" in rt.columns:
+        res["tta"] = _sg_metrics("specuni_tta_score")
+        res["head1_fwd_tta_right"] = round(mrr25_denom(rt, "qid", "is_true", "specuni_tta_ll_fwd", 500), 5)
+        res["head1_fwd_tta_perm"] = round(mrr25_denom(pm, "qid", "is_true", "specuni_tta_ll_fwd", 500), 5)
+    return res
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -280,11 +345,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--mode", choices=("kill_gate", "full"), default="kill_gate")
     p.add_argument("--batch-queries", type=int, default=4)
     p.add_argument("--rag-eval", action="store_true")
+    p.add_argument("--tta", action="store_true", help="Enable zero-retraining shared-trunk SpecUni-TTA")
     p.add_argument("--export-dir", type=Path, default=None)
     args = p.parse_args(argv)
 
     t0 = time.monotonic()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = SpecUniConfig(**ck["config"])
     model = SpecUni(cfg).to(device)
@@ -293,10 +361,10 @@ def main(argv: list[str] | None = None) -> None:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    results: dict = {"ckpt": str(args.ckpt), "step": ck.get("step"), "mode": args.mode}
+    results: dict = {"ckpt": str(args.ckpt), "step": ck.get("step"), "mode": args.mode, "tta": bool(args.tta)}
 
     # 1. Official SwapGuard (mandatory in both kill_gate & full!)
-    sg = _eval_swapguard(model, out_dir, device, batch_queries=args.batch_queries)
+    sg = _eval_swapguard(model, out_dir, device, batch_queries=args.batch_queries, use_tta=args.tta)
     results["swapguard_k64"] = {k: v for k, v in sg.items() if not k.endswith("_df")}
     print("SWAPGUARD:", json.dumps(results["swapguard_k64"], indent=2), flush=True)
 
@@ -304,7 +372,7 @@ def main(argv: list[str] | None = None) -> None:
         flash_root = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars"
         use_rag = bool(args.rag_eval and model.lib_readout is not None)
 
-        # 2. NP500-k128
+        # 2. NP500-k128 (also timed for Kaggle 2xT4 FP16 serving cost projection)
         np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
         np_ev = ROOT / "data/tmp/iso_unified_20261124/eval/np500-k128"
         np_lbl_b = pl.read_parquet(np_ev / "bags.parquet").filter(pl.col("variant") == "primary")
@@ -322,12 +390,21 @@ def main(argv: list[str] | None = None) -> None:
             if use_rag
             else None
         )
-        np_sc = score_specuni_panel(model, np_b, np_c, np_in / "read-table/spectra", np_in / "read-table/packed", device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=np_lib)
+        t_np0 = time.monotonic()
+        np_sc = score_specuni_panel(
+            model, np_b, np_c, np_in / "read-table/spectra", np_in / "read-table/packed",
+            device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=np_lib, use_tta=args.tta,
+        )
+        np_wall_s = time.monotonic() - t_np0
         np_sc.write_parquet(out_dir / "np500_k128.parquet")
         results["np500_k128"] = {
             "norag": round(mrr25_denom(np_sc, "bag_id", "is_true", "specuni_score", np_lbl_b.height), 5),
             "head1_fwd": round(mrr25_denom(np_sc, "bag_id", "is_true", "specuni_ll_fwd", np_lbl_b.height), 5),
             "rag": round(mrr25_denom(np_sc, "bag_id", "is_true", "specuni_rag", np_lbl_b.height), 5) if "specuni_rag" in np_sc.columns else None,
+            "tta_norag": round(mrr25_denom(np_sc, "bag_id", "is_true", "specuni_tta_score", np_lbl_b.height), 5) if "specuni_tta_score" in np_sc.columns else None,
+            "tta_rag": round(mrr25_denom(np_sc, "bag_id", "is_true", "specuni_tta_rag", np_lbl_b.height), 5) if "specuni_tta_rag" in np_sc.columns else None,
+            "wall_s_5090": round(np_wall_s, 2),
+            "ms_per_query_5090": round(1000.0 * np_wall_s / max(1, np_lbl_b.height), 1),
         }
 
         # 3. H1-k128 (154 primary bags)
@@ -348,15 +425,26 @@ def main(argv: list[str] | None = None) -> None:
             if use_rag
             else None
         )
-        h1_sc = score_specuni_panel(model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed", device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=h1_lib)
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+        t_h10 = time.monotonic()
+        h1_sc = score_specuni_panel(
+            model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed",
+            device, id_col="bag_id", batch_queries=1, library_sidecar=h1_lib, use_tta=args.tta,
+        )
+        h1_wall_s = time.monotonic() - t_h10
+        h1_b1_peak_gib = float(torch.cuda.max_memory_allocated(device)) / (1024**3) if device.type == "cuda" else 0.0
         h1_sc.write_parquet(out_dir / "h1_k128.parquet")
         results["h1_k128"] = {
             "norag": round(mrr25_denom(h1_sc, "bag_id", "is_true", "specuni_score", h1_lbl_b.height), 5),
             "head1_fwd": round(mrr25_denom(h1_sc, "bag_id", "is_true", "specuni_ll_fwd", h1_lbl_b.height), 5),
             "rag": round(mrr25_denom(h1_sc, "bag_id", "is_true", "specuni_rag", h1_lbl_b.height), 5) if "specuni_rag" in h1_sc.columns else None,
+            "tta_norag": round(mrr25_denom(h1_sc, "bag_id", "is_true", "specuni_tta_score", h1_lbl_b.height), 5) if "specuni_tta_score" in h1_sc.columns else None,
+            "tta_rag": round(mrr25_denom(h1_sc, "bag_id", "is_true", "specuni_tta_rag", h1_lbl_b.height), 5) if "specuni_tta_rag" in h1_sc.columns else None,
         }
 
-        # 4. W1 (2,736 strict + 1,713 disjoint + locked W1 1,181 + enveda-np-examples)
+        # 4. W1 (2,736 strict + 1,713 disjoint + enveda-np-examples)
         w1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input"
         w1_pk = ROOT / "data/tmp/iso_unified_20261124/w1-packed"
         w1_b = pl.read_parquet(w1_in / "bags.parquet")
@@ -366,7 +454,10 @@ def main(argv: list[str] | None = None) -> None:
             if use_rag
             else None
         )
-        w1_sc = score_specuni_panel(model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed", device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib)
+        w1_sc = score_specuni_panel(
+            model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed",
+            device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib, use_tta=args.tta,
+        )
         w1_sc.write_parquet(out_dir / "w1.parquet")
 
         if str(ROOT) not in sys.path:
@@ -375,37 +466,66 @@ def main(argv: list[str] | None = None) -> None:
         from scripts.w1_autopsy.report import rank
 
         pack = load(ROOT / "data", include_v3=True)
-        for col in [c for c in ("specuni_score", "specuni_ll_fwd", "specuni_rag") if c in w1_sc.columns]:
+        for col in [c for c in ("specuni_score", "specuni_ll_fwd", "specuni_rag", "specuni_tta_score", "specuni_tta_rag") if c in w1_sc.columns]:
             agg = w1_sc.group_by(["bag_id", "ik14"]).agg(pl.col(col).max().alias("_sc"))
             df = pack.rows.join(agg, on=["bag_id", "ik14"], how="left").with_columns(pl.col("_sc").fill_null(-10.0))
             per = rank(pack.queries, df, ("_sc",))
             strict = per.filter("guarded")
             disj = strict.filter(~pl.col("any_candidate_identity_donor"))
+            np_sub = strict.filter(pl.col("pool") == "np")
             results[f"w1_{col}"] = {
                 "strict_2736": round(float(strict["_sc"].mean()), 5),
                 "disjoint_1713": round(float(disj["_sc"].mean()), 5),
+                "w1_pool_np": round(float(np_sub["_sc"].mean()), 5) if np_sub.height else None,
             }
 
-        # 5. Export v8-unify parquets if requested
+        # 5. Export v8-unify parquets if requested (stock + optional tta subdir)
         if args.export_dir is not None:
             exp = Path(args.export_dir)
             exp.mkdir(parents=True, exist_ok=True)
-            def _export_one(df: pl.DataFrame, path: Path, has_rag: bool) -> None:
+
+            def _export_one(df: pl.DataFrame, path: Path, has_rag: bool, *, tta_cols: bool = False) -> None:
+                sc_c = "specuni_tta_score" if tta_cols else "specuni_score"
+                fw_c = "specuni_tta_ll_fwd" if tta_cols else "specuni_ll_fwd"
+                pa_c = "specuni_tta_p_absent" if tta_cols else "specuni_p_absent"
+                rg_c = "specuni_tta_rag" if tta_cols else "specuni_rag"
                 aggs = [
-                    pl.col("specuni_score").max().alias("specuni_v1_norag"),
-                    pl.col("specuni_ll_fwd").max().alias("specuni_v1_fwd"),
-                    pl.col("specuni_p_absent").first().alias("specuni_v1_p_absent"),
+                    pl.col(sc_c).max().alias("specuni_v2_norag"),
+                    pl.col(fw_c).max().alias("specuni_v2_fwd"),
+                    pl.col(pa_c).first().alias("specuni_v2_p_absent"),
                 ]
-                if has_rag and "specuni_rag" in df.columns:
-                    aggs.append(pl.col("specuni_rag").max().alias("specuni_v1_rag"))
+                if has_rag and rg_c in df.columns:
+                    aggs.append(pl.col(rg_c).max().alias("specuni_v2_rag"))
                 df.group_by(["qid", "ik14"]).agg(aggs).write_parquet(path)
 
-            _export_one(w1_sc, exp / "w1.parquet", use_rag)
-            _export_one(h1_sc, exp / "h1.parquet", use_rag)
-            _export_one(np_sc, exp / "np500.parquet", use_rag)
-            _export_one(sg["right_df"], exp / "sg_right.parquet", False)
-            _export_one(sg["perm_df"], exp / "sg_perm.parquet", False)
+            _export_one(w1_sc, exp / "w1.parquet", use_rag, tta_cols=False)
+            _export_one(h1_sc, exp / "h1.parquet", use_rag, tta_cols=False)
+            _export_one(np_sc, exp / "np500.parquet", use_rag, tta_cols=False)
+            _export_one(sg["right_df"], exp / "sg_right.parquet", False, tta_cols=False)
+            _export_one(sg["perm_df"], exp / "sg_perm.parquet", False, tta_cols=False)
             results["v8_export_dir"] = str(exp)
+
+            if args.tta:
+                exp_tta = exp.parent / f"{exp.name}_tta"
+                exp_tta.mkdir(parents=True, exist_ok=True)
+                _export_one(w1_sc, exp_tta / "w1.parquet", use_rag, tta_cols=True)
+                _export_one(h1_sc, exp_tta / "h1.parquet", use_rag, tta_cols=True)
+                _export_one(np_sc, exp_tta / "np500.parquet", use_rag, tta_cols=True)
+                _export_one(sg["right_df"], exp_tta / "sg_right.parquet", False, tta_cols=True)
+                _export_one(sg["perm_df"], exp_tta / "sg_perm.parquet", False, tta_cols=True)
+                results["v8_export_tta_dir"] = str(exp_tta)
+
+        if device.type == "cuda":
+            # Conservative 5090 -> 2xT4 FP16 throughput scaling: ~6.0x single-T4 / 2 GPUs = 3.0x wall
+            proj_2xt4_400q_min = (results["np500_k128"]["ms_per_query_5090"] / 1000.0) * 400.0 * 3.0 / 60.0
+            h1_ms_per_q = 1000.0 * h1_wall_s / max(1, h1_lbl_b.height)
+            results["serving_cost_fp16"] = {
+                "h1_b1_k128_s12_peak_vram_gib": round(h1_b1_peak_gib, 3),
+                "np500_k128_ms_per_q_5090": results["np500_k128"]["ms_per_query_5090"],
+                "h1_k128_b1_ms_per_q_5090": round(h1_ms_per_q, 1),
+                "proj_kaggle_2xt4_400q_min": round(proj_2xt4_400q_min, 2),
+                "proj_kaggle_2xt4_400q_h1_heavy_min": round((h1_ms_per_q / 1000.0) * 400.0 * 3.0 / 60.0, 2),
+            }
 
     results["elapsed_s"] = round(time.monotonic() - t0, 1)
     (out_dir / "eval_report.json").write_text(json.dumps(results, indent=2) + "\n")

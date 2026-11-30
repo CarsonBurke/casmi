@@ -392,6 +392,7 @@ class PurePhysicsModel:
     tc_v8_phys_weight: float = 0.0
     e2e_v11_weight: float = 0.0
     w_specduel_resid: float = 0.0
+    specuni_blend_weight: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -439,6 +440,13 @@ class PurePhysicsModel:
             sd_c = (x - x.mean().over(grp)).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0)
             sd_arr = work.select(sd_c).to_series().to_numpy()
             base = np.where(np.isfinite(base), base + self.w_specduel_resid * sd_arr, base)
+        if self.specuni_blend_weight > 0.0 and "specuni_score" in work.columns:
+            # Zero-bias centered z-blend of SpecUni with the PurePhysics consensus base:
+            # exact (1 - w)*z(base) + w*z(specuni) at 100% overlap, 0.000-sigma bias on uncovered rows.
+            w_tmp = work.with_columns(pl.Series("__pp_base", base, dtype=pl.Float64))
+            expr_su = _centered_z_upgrade_expr(w_tmp, "__pp_base", "specuni_score", list(group), self.specuni_blend_weight)
+            if expr_su is not None:
+                base = w_tmp.select(expr_su).to_series().to_numpy()
         return base
 
     @classmethod
@@ -460,6 +468,7 @@ class PurePhysicsModel:
         tc_v8_phys_weight: float = 0.0,
         e2e_v11_weight: float = 0.0,
         w_specduel_resid: float = 0.0,
+        specuni_blend_weight: float = 0.0,
     ) -> PurePhysicsModel:
         """Fit strictly positive, diversified physics consensus weights on W1 disjoint listed rows."""
         assert_no_forbidden_features(df.columns, context="pure-physics-fit")
@@ -519,10 +528,25 @@ class PurePhysicsModel:
         w_a = np.asarray(g_w, dtype=np.float64)
 
         # Principled family-balanced prior: Forward family (v4.0+bilat, v4.4, v4.5; perm=0.0956) carries 0.50,
-        # E2E v10.2 (perm=0.0994) carries 0.34, TreeCross-v7b (perm=0.1066) carries 0.16.
-        prior_map = {"e2e_score": 0.34, "tc_rag": 0.16, "fwd_family": 0.50}
+        # E2E v10.2 (perm=0.0994) carries 0.34, TreeCross-v7b (perm=0.1066) carries 0.16, SpecUni carries 0.40.
+        prior_map = {"e2e_score": 0.34, "tc_rag": 0.16, "fwd_family": 0.50, "specuni_score": 0.40}
         prior_w = np.array([prior_map.get(c, 0.20) for c in present], dtype=np.float64)
         prior_w = prior_w / prior_w.sum()
+
+        # Single-engine shortcut (e.g., standalone SpecUni replacing the legacy multi-engine stack)
+        if len(present) == 1:
+            return cls(
+                engine_cols=present,
+                weights=(1.0,),
+                alpha_bilat=alpha_bilat,
+                w_neg_unm=w_neg_unm,
+                pct_mix=pct_mix,
+                include_fwd5_in_family=include_fwd5_in_family,
+                tc_v8_phys_weight=tc_v8_phys_weight,
+                e2e_v11_weight=e2e_v11_weight,
+                w_specduel_resid=w_specduel_resid,
+                specuni_blend_weight=specuni_blend_weight,
+            )
 
         # Optimize on the exact simplex around the family-balanced prior with explicit bounds per engine
         # so W1's missing bilat_log never collapses the Forward family's share.
@@ -569,6 +593,7 @@ class PurePhysicsModel:
             tc_v8_phys_weight=tc_v8_phys_weight,
             e2e_v11_weight=e2e_v11_weight,
             w_specduel_resid=w_specduel_resid,
+            specuni_blend_weight=specuni_blend_weight,
         )
 
 

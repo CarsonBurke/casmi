@@ -753,7 +753,13 @@ def run_stage2a(args: argparse.Namespace) -> None:
 
 
 def run_stage2b(args: argparse.Namespace) -> None:
-    """Stage 2b (~0.15 GPU-h): Frozen-trunk Flash v3 RAG + p_absent polish on V4 fit-r25."""
+    """Stage 2b (~0.08 GPU-h): Fast cached frozen-trunk Flash v3 RAG + p_absent for full epochs on V4 fit-r25.
+
+    Precomputes the 100%-frozen shared trunk + Head 1 + Head 2 base (`h_base`) + Head 3 (`s_duel`)
+    ONCE across all V4-embargoed `fit-r25` bags (~3.5 min on 5090), then trains ONLY `lib_readout.*`
+    and `absent_*` for `args.epochs` full epochs (~30 s on 5090). Because `post_cand`, `cross_score_head`,
+    `duel_head`, and both trunks remain strictly frozen, `norag` and SwapGuard `table_perm` stay bit-exact.
+    """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -772,7 +778,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
         train_p = name.startswith(("lib_readout.", "absent_"))
         p.requires_grad_(train_p)
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"[stage2b] frozen-trunk RAG + absent trainable params: {n_train:,}", flush=True)
+    print(f"[stage2b] frozen-trunk RAG + absent trainable params: {n_train:,} (rag_dropout={cfg.rag_dropout})", flush=True)
 
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.02)
     ema = copy.deepcopy(model).eval()
@@ -819,52 +825,165 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 "bag_has_truth": bool(r["bag_has_truth"]) and (t_idx >= 0),
             }
         )
-    print(f"[stage2b] V4-embargoed fit-r25 bags: {len(bags):,}", flush=True)
+    N_bags = len(bags)
+    C = int(args.cands)
+    P = int(cfg.p_max)
+    print(f"[stage2b] V4-embargoed fit-r25 bags: {N_bags:,} (C={C}, P={P}, epochs={args.epochs})", flush=True)
 
+    # Pass 0: Precompute frozen trunk + Head 1 + Head 2 base (`h_base`) + Head 3 (`s_duel`) ONCE!
+    t0 = time.monotonic()
+    c_h_base = torch.empty((N_bags, C, cfg.d_cross), dtype=torch.float16)
+    c_qp = torch.empty((N_bags, P, cfg.d_spec), dtype=torch.float16)
+    c_ll_fwd = torch.empty((N_bags, C), dtype=torch.float32)
+    c_ll_ion = torch.empty((N_bags, C), dtype=torch.float32)
+    c_s_duel = torch.empty((N_bags, C), dtype=torch.float32)
+    c_expl = torch.empty((N_bags, C), dtype=torch.float32)
+    c_unm = torch.empty((N_bags, C), dtype=torch.float32)
+    c_gate = torch.empty((N_bags,), dtype=torch.float32)
+    c_cvalid = torch.zeros((N_bags, C), dtype=torch.bool)
+    c_cfid = torch.zeros((N_bags, C), dtype=torch.int64)
+    c_truth = torch.full((N_bags,), -1, dtype=torch.int64)
+    c_has_t = torch.zeros((N_bags,), dtype=torch.bool)
+    c_w = torch.zeros((N_bags, P), dtype=torch.float32)
+    c_pvalid = torch.zeros((N_bags, P), dtype=torch.bool)
+    c_bag_ids = np.asarray([b["bag_id"] for b in bags], dtype=np.int64)
+    c_row_glob = np.full((N_bags, C), -1, dtype=np.int64)
+    c_peak_sid = np.full((N_bags, P), -1, dtype=np.int64)
+    c_peak_loc = np.full((N_bags, P), -1, dtype=np.int64)
+
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+
+    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=P)
+    B_cache = int(args.cache_batch_bags)
+    slices = [(i0, min(i0 + B_cache, N_bags)) for i0 in range(0, N_bags, B_cache)]
+
+    def _pack_slice(sl: tuple[int, int]):
+        a, b = sl
+        return a, b, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=False)
+
+    model.eval()
+    with torch.no_grad(), ThreadPoolExecutor(max_workers=4) as ex:
+        futs: deque = deque(ex.submit(_pack_slice, sl) for sl in slices[:6])
+        next_sub = 6
+        idx_s = 0
+        while futs:
+            fut = futs.popleft()
+            i0, i1, (raw_cpu, shape, meta_cpu) = fut.result()
+            if next_sub < len(slices):
+                futs.append(ex.submit(_pack_slice, slices[next_sub]))
+                next_sub += 1
+            raw = _move_to_dev(raw_cpu, device)
+            meta = _move_to_dev(meta_cpu, device)
+            del raw_cpu
+            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
+                out, _ = run_unified_step_from_raw(model, raw, shape, meta, library=None, compute_perm=False)
+            c_h_base[i0:i1] = out.h_base.half().cpu()
+            c_qp[i0:i1] = out.qp.half().cpu()
+            c_ll_fwd[i0:i1] = out.ll_fwd.float().cpu()
+            c_ll_ion[i0:i1] = out.ll_ion.float().cpu()
+            c_s_duel[i0:i1] = out.s_duel.float().cpu()
+            c_expl[i0:i1] = out.explained_bag.float().cpu()
+            c_unm[i0:i1] = out.unmatched_bag.float().cpu()
+            c_gate[i0:i1] = out.bag_spec_gate.float().cpu()
+            c_cvalid[i0:i1] = meta_cpu["cand_valid"]
+            c_cfid[i0:i1] = meta_cpu["cand_formula_id"]
+            c_truth[i0:i1] = meta_cpu["truth_idx"]
+            c_has_t[i0:i1] = meta_cpu["bag_has_truth"]
+            c_w[i0:i1] = meta_cpu["sb_w"]
+            c_pvalid[i0:i1] = meta_cpu["sb_peak_valid"]
+            c_row_glob[i0:i1] = meta_cpu["cand_row_global"]
+            c_peak_sid[i0:i1] = meta_cpu["peak_sid"]
+            c_peak_loc[i0:i1] = meta_cpu["peak_scan_local"][..., 1].numpy()
+            del out, raw, meta, meta_cpu
+            idx_s += 1
+            if (idx_s % 200 == 0) or (i1 == N_bags):
+                print(f"[stage2b cache] {i1:,}/{N_bags:,} bags cached in {time.monotonic()-t0:.1f}s", flush=True)
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    # Pass 1: Train ONLY lib_readout + absent_* for full `args.epochs` epochs!
     from casmi.treecross.rag import assemble_sidecar_for_treecross
 
     rng = np.random.default_rng(args.seed)
-    B = args.batch_bags
-    total_steps = args.steps
-    t0 = time.monotonic()
-    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max)
-    order = rng.permutation(len(bags))
+    B = int(args.rag_batch_bags)
+    steps_per_epoch = max(1, N_bags // B)
+    total_steps = args.steps if args.steps > 0 else int(args.epochs * steps_per_epoch)
+    warmup = min(200, total_steps // 10)
+    t_tr = time.monotonic()
+    print(f"[stage2b train] B={B}, steps/epoch={steps_per_epoch}, total_steps={total_steps} ({args.epochs} epochs)", flush=True)
+
+    # Keep frozen trunk/post_cand in eval mode; ONLY lib_readout + absent_* in train mode!
+    model.eval()
+    if model.lib_readout is not None:
+        model.lib_readout.train()
+    for mod in (model.absent_q_att, model.absent_q_proj, model.absent_mlp):
+        if mod is not None:
+            mod.train()
+
+    order = rng.permutation(N_bags)
     ptr = 0
-    model.train()
     for step in range(1, total_steps + 1):
-        if ptr + B > len(order):
-            order = rng.permutation(len(bags))
+        if ptr + B > N_bags:
+            order = rng.permutation(N_bags)
             ptr = 0
-        batch_bags = [bags[int(i)] for i in order[ptr : ptr + B]]
+        idx = order[ptr : ptr + B]
         ptr += B
 
-        lr_fac = max(0.05, 0.5 * (1.0 + math.cos(math.pi * step / max(1, total_steps))))
+        if step <= warmup:
+            lr_fac = step / max(1, warmup)
+        else:
+            prog = (step - warmup) / max(1, total_steps - warmup)
+            lr_fac = 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
         opt.param_groups[0]["lr"] = args.lr * lr_fac
 
-        raw_cpu, shape, meta_cpu = packer.pack(
-            batch_bags, c_max=args.cands, s_max=cfg.s_max, perm_b=0, pin=(device.type == "cuda")
-        )
-        bag_ids_np = np.asarray([b["bag_id"] for b in batch_bags], dtype=np.int64)
         lib_ev = assemble_sidecar_for_treecross(
             lib_sc,
-            bag_ids_np,
-            meta_cpu["cand_row_global"],
-            meta_cpu["peak_sid"],
-            meta_cpu["peak_scan_local"][..., 1].numpy(),
-            meta_cpu["sb_peak_valid"].numpy(),
+            c_bag_ids[idx],
+            c_row_glob[idx],
+            c_peak_sid[idx],
+            c_peak_loc[idx],
+            c_pvalid[idx].numpy(),
         )
-        raw = _move_to_dev(raw_cpu, device)
-        meta = _move_to_dev(meta_cpu, device)
         lib_ev = move_library(lib_ev, device)
+        idx_t = torch.from_numpy(idx)
+        h_base_b = c_h_base[idx_t].to(device, non_blocking=True)
+        qp_b = c_qp[idx_t].to(device, non_blocking=True)
+        w_b = c_w[idx_t].to(device, non_blocking=True)
+        pv_b = c_pvalid[idx_t].to(device, non_blocking=True)
+        cv_b = c_cvalid[idx_t].to(device, non_blocking=True)
+        cfid_b = c_cfid[idx_t].to(device, non_blocking=True)
+        ll_fwd_b = c_ll_fwd[idx_t].to(device, non_blocking=True)
+        ll_ion_b = c_ll_ion[idx_t].to(device, non_blocking=True)
+        s_duel_b = c_s_duel[idx_t].to(device, non_blocking=True)
+        expl_b = c_expl[idx_t].to(device, non_blocking=True)
+        unm_b = c_unm[idx_t].to(device, non_blocking=True)
+        gate_b = c_gate[idx_t].to(device, non_blocking=True)
+        truth_b = c_truth[idx_t].to(device, non_blocking=True)
+        has_t_b = c_has_t[idx_t].to(device, non_blocking=True)
 
         opt.zero_grad(set_to_none=True)
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
-            out, _ = run_unified_step_from_raw(model, raw, shape, meta, library=lib_ev, compute_perm=False)
+            out = model.forward_rag_from_base(
+                h_base=h_base_b,
+                qp=qp_b,
+                w=w_b,
+                peak_valid=pv_b,
+                cand_valid=cv_b,
+                cand_formula_id=cfid_b,
+                ll_fwd=ll_fwd_b,
+                ll_ion=ll_ion_b,
+                s_duel=s_duel_b,
+                explained_bag=expl_b,
+                unmatched_bag=unm_b,
+                bag_spec_gate=gate_b,
+                library=lib_ev,
+            )
             loss_out = compute_specuni_loss(
                 out,
-                truth_idx=meta["truth_idx"],
-                cand_valid=meta["cand_valid"],
-                bag_has_truth=meta["bag_has_truth"],
+                truth_idx=truth_b,
+                cand_valid=cv_b,
+                bag_has_truth=has_t_b,
                 active=torch.ones(B, dtype=torch.bool, device=device),
                 absent_weight=0.40,
                 bilat_gen_weight=0.0,
@@ -879,16 +998,17 @@ def run_stage2b(args: argparse.Namespace) -> None:
         opt.step()
         _ema_update(ema, model, decay=0.995)
 
-        if step % 100 == 0 or step == total_steps:
+        if step % 200 == 0 or step == total_steps:
+            ep_now = step / steps_per_epoch
             print(
-                f"[stage2b {step:04d}/{total_steps}] tot={loss_out.total.item():.4f} "
-                f"list={loss_out.l_list.item():.4f} abs={loss_out.l_absent.item():.4f} "
-                f"elapsed={time.monotonic()-t0:.1f}s",
+                f"[stage2b ep={ep_now:.2f} {step:04d}/{total_steps}] lr={opt.param_groups[0]['lr']:.6f} "
+                f"tot={loss_out.total.item():.4f} list={loss_out.l_list.item():.4f} abs={loss_out.l_absent.item():.4f} "
+                f"train_s={time.monotonic()-t_tr:.1f}s total_s={time.monotonic()-t0:.1f}s",
                 flush=True,
             )
 
     save_atomic({"config": asdict(cfg), "step": total_steps, "model": ema.state_dict()}, out_dir / "ema_stage2b.pt")
-    print(f"[stage2b] saved {out_dir / 'ema_stage2b.pt'}", flush=True)
+    print(f"[stage2b] saved {out_dir / 'ema_stage2b.pt'} (total {time.monotonic()-t0:.1f}s)", flush=True)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -929,9 +1049,11 @@ def main(argv: list[str] | None = None) -> None:
     sp_2b = sub.add_parser("stage2b")
     sp_2b.add_argument("--out-dir", type=Path, required=True)
     sp_2b.add_argument("--init-ckpt", type=Path, required=True)
-    sp_2b.add_argument("--batch-bags", type=int, default=4)
+    sp_2b.add_argument("--cache-batch-bags", type=int, default=8)
+    sp_2b.add_argument("--rag-batch-bags", type=int, default=32)
     sp_2b.add_argument("--cands", type=int, default=24)
-    sp_2b.add_argument("--steps", type=int, default=1500)
+    sp_2b.add_argument("--epochs", type=int, default=6)
+    sp_2b.add_argument("--steps", type=int, default=0, help="Override total steps (0 = epochs * steps_per_epoch)")
     sp_2b.add_argument("--lr", type=float, default=3e-4)
     sp_2b.add_argument("--rag-dropout", type=float, default=0.35)
     sp_2b.add_argument("--seed", type=int, default=42)
