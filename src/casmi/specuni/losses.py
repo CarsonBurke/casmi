@@ -1,0 +1,327 @@
+"""Unified training losses, dual SwapGuard regularization, L2-SP anchor, and LR parameter groups for SpecUni v1."""
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from casmi.specuni.model import SpecUni, SpecUniOut
+
+
+class SpecUniLossOut(NamedTuple):
+    total: torch.Tensor
+    l_list: torch.Tensor
+    l_absent: torch.Tensor
+    l_bilat_gen: torch.Tensor
+    l_rcross_perm: torch.Tensor
+    l_duel_null: torch.Tensor
+    l_duel_gate: torch.Tensor
+    l_rel: torch.Tensor
+    l_l2sp: torch.Tensor
+
+
+def listwise_present_loss(
+    score: torch.Tensor,  # (B_q, C)
+    truth_idx: torch.Tensor,  # (B_q,) int64 (-1 if absent)
+    cand_valid: torch.Tensor,  # (B_q, C) bool
+    bag_has_truth: torch.Tensor,  # (B_q,) bool
+    active: torch.Tensor,  # (B_q,) bool
+) -> torch.Tensor:
+    """Conditional listwise NLL over present bags with >= 2 valid candidates."""
+    B_q, C = score.shape
+    has_t = active.bool() & bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < C) & (cand_valid.sum(dim=-1) >= 2)
+    tgt = truth_idx.clamp(0, C - 1)
+    masked = score.float().masked_fill(~cand_valid, -1e9)
+    ce = F.cross_entropy(masked, tgt, reduction="none")
+    return (ce * has_t.float()).sum() / has_t.float().sum().clamp(min=1.0)
+
+
+def absent_bce_loss(
+    score: torch.Tensor,  # (B_q, C)
+    z_absent: torch.Tensor | None,  # (B_q,)
+    cand_valid: torch.Tensor,  # (B_q, C)
+    bag_has_truth: torch.Tensor,  # (B_q,) bool (True = present, False = absent)
+    active: torch.Tensor,  # (B_q,) bool
+) -> torch.Tensor:
+    """Calibrated BCE on `logit_absent = z_absent - lse(score)` over present + absent bags."""
+    if z_absent is None:
+        return score.new_zeros((), dtype=torch.float32)
+    act = active.bool() & cand_valid.any(dim=-1)
+    if not act.any():
+        return score.new_zeros((), dtype=torch.float32)
+    lse_c = torch.logsumexp(score.detach().float().masked_fill(~cand_valid, -1e9), dim=-1)
+    logit_abs = z_absent.float() - lse_c
+    target_abs = (~bag_has_truth.bool()).float()
+    bce = F.binary_cross_entropy_with_logits(logit_abs, target_abs, reduction="none")
+    return (bce * act.float()).sum() / act.float().sum().clamp(min=1.0)
+
+
+def r_cross_swapguard_loss(
+    r_right: torch.Tensor,  # (B_q, C)
+    r_perm: torch.Tensor | None,  # (B_p, C)
+    cand_valid: torch.Tensor,  # (B_p, C)
+    truth_idx: torch.Tensor,  # (B_p,)
+    bag_has_truth: torch.Tensor,  # (B_p,)
+    active: torch.Tensor,  # (B_p,)
+    *,
+    p_sd_floor: float = 0.05,
+    var_weight: float = 1.0,
+    truth_contrast_weight: float = 1.0,
+    cov_weight: float = 0.5,
+) -> torch.Tensor:
+    """Scale-normalized SwapGuard anti-prior loss (`s3_r_iso_perm_loss` with `p_sd_floor=0.05, var_weight=1.0, z_clip=0.0`)."""
+    if r_perm is None:
+        return r_right.new_zeros((), dtype=torch.float32)
+    B_p, C = r_perm.shape
+    act = active[:B_p].bool() & cand_valid[:B_p].any(dim=-1)
+    if int(act.sum().item()) < 1:
+        return r_right.new_zeros((), dtype=torch.float32)
+    cv = cand_valid[:B_p] & act[:, None]
+    r_r = r_right[:B_p].detach().float()
+    r_p = r_perm.float()
+
+    cnt = cv.float().sum(dim=-1, keepdim=True)
+    cnt_c = cnt.clamp(min=1.0)
+    has_two = cnt.squeeze(-1) >= 2.0
+
+    r_mean = torch.where(cv, r_r, 0.0).sum(dim=-1, keepdim=True) / cnt_c
+    r_var = (torch.where(cv, (r_r - r_mean).square(), 0.0).sum(dim=-1, keepdim=True) / cnt_c).clamp(min=0.0)
+    row_scale = torch.sqrt(r_var + 1e-6).detach().clamp(min=0.35)
+
+    p_mean = torch.where(cv, r_p, 0.0).sum(dim=-1, keepdim=True) / cnt_c
+    p_var = (torch.where(cv, (r_p - p_mean).square(), 0.0).sum(dim=-1, keepdim=True) / cnt_c).clamp(min=0.0)
+    p_sd = torch.sqrt(p_var + 1e-8).detach().clamp(min=float(p_sd_floor))
+
+    # 1. Scale-normalized variance & offset
+    dev_sq = torch.where(cv, ((r_p - p_mean) / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
+    off_sq = torch.where(cv, (r_p / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
+    l_var = torch.where(act, dev_sq + 0.25 * off_sq, 0.0).sum() / act.float().sum().clamp(min=1.0)
+
+    # 2. Scale-normalized truth-vs-decoy contrast under wrong spectrum
+    has_t = act & bag_has_truth[:B_p].bool() & (truth_idx[:B_p] >= 0) & (truth_idx[:B_p] < C)
+    tgt = truth_idx[:B_p].clamp(0, C - 1)
+    col_ar = torch.arange(C, device=r_p.device)[None, :]
+    is_t = has_t[:, None] & (col_ar == tgt[:, None]) & cv
+    is_d = cv & (~is_t)
+    d_cnt = is_d.float().sum(dim=-1)
+    t_ok = is_t.any(dim=-1) & (d_cnt >= 1.0)
+    t_val = torch.where(is_t, r_p, 0.0).sum(dim=-1)
+    d_mean = torch.where(is_d, r_p, 0.0).sum(dim=-1) / d_cnt.clamp(min=1.0)
+    t_z = (t_val - d_mean) / p_sd.squeeze(-1)
+    l_truth = (t_z.square() * t_ok.float()).sum() / t_ok.float().sum().clamp(min=1.0)
+
+    # 3. Squared correlation between detached real r_right and r_perm
+    r_z = torch.where(cv, (r_r - r_mean) / row_scale, 0.0)
+    p_z = torch.where(cv, (r_p - p_mean) / p_sd, 0.0)
+    cov = (r_z * p_z).sum(dim=-1) / cnt_c.squeeze(-1)
+    l_cov = (cov.square() * has_two.float()).sum() / has_two.float().sum().clamp(min=1.0)
+
+    return float(var_weight) * l_var + float(truth_contrast_weight) * l_truth + float(cov_weight) * l_cov
+
+
+def specduel_foreign_null_loss(
+    s_duel_perm: torch.Tensor | None,  # (B_p, C)
+    A_neural_perm: torch.Tensor | None,  # (B_p, C, C)
+    cand_valid_perm: torch.Tensor,  # (B_p, C)
+    bag_spec_gate_right: torch.Tensor,  # (B_q,)
+    bag_spec_gate_perm: torch.Tensor | None,  # (B_p,)
+    cand_valid_right: torch.Tensor,  # (B_q, C)
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """SpecDuel foreign-null (`1.5*l_null_ent + 3.0*l_null_quad`) + `l_gate` strictly on A_neural & bag_spec_gate."""
+    dev = bag_spec_gate_right.device
+    if s_duel_perm is None or A_neural_perm is None or bag_spec_gate_perm is None:
+        z = bag_spec_gate_right.new_zeros((), dtype=torch.float32)
+        return z, z
+    B_p, C = s_duel_perm.shape
+    foreign = cand_valid_perm.sum(dim=-1) > 1
+    f_supp = cand_valid_perm & foreign[:, None]
+    f_size = f_supp.sum(dim=-1).clamp_min(1)
+
+    f_logits = s_duel_perm.float().masked_fill(~f_supp, 0.0)
+    f_avg = f_logits.sum(dim=-1) / f_size.float()
+    f_lse = f_logits.masked_fill(~(f_supp | ~foreign[:, None]), -torch.inf).logsumexp(dim=-1)
+    l_null_ent = (f_lse - f_avg - f_size.float().log()).masked_fill(~foreign, 0.0).sum() / foreign.sum().clamp_min(1)
+
+    eye = torch.eye(C, dtype=torch.bool, device=dev)[None, :, :]
+    f_pairs = f_supp[:, :, None] & f_supp[:, None, :] & ~eye
+    l_null_quad = (A_neural_perm.float().square() * f_pairs.float()).sum() / f_pairs.float().sum().clamp_min(1.0)
+
+    r_act = (cand_valid_right.sum(dim=-1) > 1).float()
+    f_act = foreign.float()
+    l_gate_f = (bag_spec_gate_perm.float().square() * f_act).sum() / f_act.sum().clamp_min(1.0)
+    l_gate_r = ((1.0 - bag_spec_gate_right.float()).square() * r_act).sum() / r_act.sum().clamp_min(1.0)
+    l_gate = 0.75 * l_gate_f + 0.50 * l_gate_r
+
+    return 1.5 * l_null_ent + 3.0 * l_null_quad, l_gate
+
+
+def build_l2sp_anchors(model: SpecUni) -> list[tuple[nn.Parameter, torch.Tensor]]:
+    """Snapshot warm-started ForwardPhysicsV5 parameters for L2-SP regularization."""
+    anchors: list[tuple[nn.Parameter, torch.Tensor]] = []
+    for p in model.forward_v5.parameters():
+        if p.requires_grad:
+            anchors.append((p, p.detach().clone()))
+    return anchors
+
+
+def compute_l2sp(anchors: list[tuple[nn.Parameter, torch.Tensor]]) -> torch.Tensor:
+    """Mean squared deviation from warm-start anchors."""
+    if not anchors:
+        return torch.tensor(0.0)
+    acc = anchors[0][0].new_zeros((), dtype=torch.float32)
+    n_el = 0
+    for p, ref in anchors:
+        diff = p.float() - ref.to(p.device, dtype=torch.float32)
+        acc = acc + diff.square().sum()
+        n_el += diff.numel()
+    return acc / max(1, n_el)
+
+
+def build_specuni_param_groups(
+    model: SpecUni,
+    *,
+    base_lr: float = 3e-4,
+    backbone_lr_scale: float = 0.15,
+    cascade_lr_scale: float = 0.05,
+    weight_decay: float = 0.02,
+    freeze_bottom_gnn_layers: int = 0,
+) -> list[dict]:
+    """Parameter groups enforcing `backbone_lr_scale=0.15` (`0.05x` on cascade/`item_out`)."""
+    if freeze_bottom_gnn_layers > 0:
+        for idx, layer in enumerate(model.forward_v5.mol.layers):
+            if idx < freeze_bottom_gnn_layers:
+                for p in layer.parameters():
+                    p.requires_grad_(False)
+
+    head_decay, head_nodecay = [], []
+    bb_decay, bb_nodecay = [], []
+    cas_decay, cas_nodecay = [], []
+
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        is_nodecay = p.ndim <= 1 or name.endswith(".bias") or "norm" in name or "ln" in name
+        if name.startswith("forward_v5."):
+            is_cas = (
+                name.startswith("forward_v5.frag_set.")
+                or name.startswith("forward_v5.item_out.")
+                or name.startswith("forward_v5.obs.")
+            )
+            if is_cas:
+                (cas_nodecay if is_nodecay else cas_decay).append(p)
+            else:
+                (bb_nodecay if is_nodecay else bb_decay).append(p)
+        else:
+            (head_nodecay if is_nodecay else head_decay).append(p)
+
+    groups = []
+    for params, lr, wd in (
+        (head_decay, base_lr, weight_decay),
+        (head_nodecay, base_lr, 0.0),
+        (bb_decay, base_lr * backbone_lr_scale, weight_decay),
+        (bb_nodecay, base_lr * backbone_lr_scale, 0.0),
+        (cas_decay, base_lr * cascade_lr_scale, weight_decay),
+        (cas_nodecay, base_lr * cascade_lr_scale, 0.0),
+    ):
+        if params:
+            groups.append({"params": params, "lr": lr, "weight_decay": wd})
+    return groups
+
+
+def compute_specuni_loss(
+    out: SpecUniOut,
+    *,
+    truth_idx: torch.Tensor,
+    cand_valid: torch.Tensor,
+    bag_has_truth: torch.Tensor,
+    active: torch.Tensor,
+    truth_inst_mask: torch.Tensor | None = None,
+    # Wrong-spectrum SwapGuard pass outputs (optional)
+    r_cross_perm: torch.Tensor | None = None,
+    s_duel_perm: torch.Tensor | None = None,
+    A_neural_perm: torch.Tensor | None = None,
+    bag_spec_gate_perm: torch.Tensor | None = None,
+    cand_valid_perm: torch.Tensor | None = None,
+    l2sp_anchors: list[tuple[nn.Parameter, torch.Tensor]] | None = None,
+    # Weights
+    absent_weight: float = 0.25,
+    bilat_gen_weight: float = 0.25,
+    s3_perm_weight: float = 0.25,
+    p_sd_floor: float = 0.05,
+    var_weight: float = 1.0,
+    duel_null_weight: float = 1.0,
+    rel_weight: float = 0.01,
+    l2sp_weight: float = 1e-2,
+    aux_rcross_weight: float = 0.35,
+    aux_duel_weight: float = 0.20,
+    detach_fwd_from_list: bool = True,
+) -> SpecUniLossOut:
+    """Complete anti-interference SpecUni v1 training objective.
+
+    Anti-interference firewall:
+      - `detach_fwd_from_list=True` blocks discriminative `L_list` from injecting corpus-prior drift
+        into Head 1's calibrated generative emission (`LL_fwd` stays supervised strictly by `L_bilat_gen`).
+      - Auxiliary `listwise(r_cross)` & `listwise(s_duel)` prevent residual collapse under SwapGuard reg.
+    """
+    score_list = (
+        (out.score - out.ll_fwd + out.ll_fwd.detach()) if detach_fwd_from_list else out.score
+    )
+    l_list = listwise_present_loss(score_list, truth_idx, cand_valid, bag_has_truth, active)
+    if aux_rcross_weight > 0.0:
+        l_list = l_list + float(aux_rcross_weight) * listwise_present_loss(
+            out.r_cross, truth_idx, cand_valid, bag_has_truth, active
+        )
+    if aux_duel_weight > 0.0:
+        l_list = l_list + float(aux_duel_weight) * listwise_present_loss(
+            out.s_duel, truth_idx, cand_valid, bag_has_truth, active
+        )
+    l_absent = absent_bce_loss(out.score, out.z_absent, cand_valid, bag_has_truth, active)
+
+    # Live 0.25 * L_bilat_gen truth-scan anchor keeping Forward-v5-v3 calibrated!
+    if out.bilateral_ll_inst is not None and truth_inst_mask is not None and truth_inst_mask.any():
+        l_bilat_gen = -(out.bilateral_ll_inst.float() * truth_inst_mask.float()).sum() / truth_inst_mask.float().sum().clamp(min=1.0)
+    else:
+        l_bilat_gen = out.score.new_zeros((), dtype=torch.float32)
+
+    # Dual SwapGuard regularization:
+    #   (a) s3_r_iso_perm_loss on r_cross
+    cv_p = cand_valid if cand_valid_perm is None else cand_valid_perm
+    l_rcross_perm = r_cross_swapguard_loss(
+        out.r_cross, r_cross_perm, cv_p, truth_idx, bag_has_truth, active,
+        p_sd_floor=p_sd_floor, var_weight=var_weight,
+    )
+    #   (b) SpecDuel foreign-null strictly on A_neural, s_duel_perm, and bag_spec_gate
+    l_duel_null, l_duel_gate = specduel_foreign_null_loss(
+        s_duel_perm, A_neural_perm, cv_p, out.bag_spec_gate, bag_spec_gate_perm, cand_valid
+    )
+
+    if out.rel_logit is not None and out.rel_logit.numel() > 0:
+        l_rel = out.rel_logit.float().square().mean()
+    else:
+        l_rel = out.score.new_zeros((), dtype=torch.float32)
+
+    l_l2sp = compute_l2sp(l2sp_anchors) if l2sp_anchors else out.score.new_zeros((), dtype=torch.float32)
+
+    total = (
+        l_list
+        + float(absent_weight) * l_absent
+        + float(bilat_gen_weight) * l_bilat_gen
+        + float(s3_perm_weight) * l_rcross_perm
+        + float(duel_null_weight) * (l_duel_null + l_duel_gate)
+        + float(rel_weight) * l_rel
+        + float(l2sp_weight) * l_l2sp
+    )
+    return SpecUniLossOut(
+        total=total,
+        l_list=l_list,
+        l_absent=l_absent,
+        l_bilat_gen=l_bilat_gen,
+        l_rcross_perm=l_rcross_perm,
+        l_duel_null=l_duel_null,
+        l_duel_gate=l_duel_gate,
+        l_rel=l_rel,
+        l_l2sp=l_l2sp,
+    )

@@ -1,0 +1,200 @@
+"""Configuration for SpecUni v1."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from casmi.forward.physics_v5 import PhysicsV5Config
+from casmi.treecross.model import TreeCrossConfig
+
+
+@dataclass
+class SpecUniConfig:
+    """Complete configuration for SpecUni v1 (~27.8M params, 100% domain-free chemistry)."""
+
+    # Shared pure-graph MoleculeEncoder + FragmentCascade (matches Forward-v5-Physics-v3)
+    d_mol: int = 256
+    mol_layers: int = 6
+    mol_heads: int = 8
+    mol_ffn_mult: int = 4
+    d_pair: int = 128
+    frag_layers: int = 2
+    frag_heads: int = 4
+    n_adducts: int = 22
+    n_energies: int = 3
+    noise_dim: int = 128
+    noise_layers: int = 2
+    noise_ffn: int = 4
+    absence_weight: float = 0.15
+    absence_floor_nats: float = -6.0
+    ce_param_temp: float = 4.0
+    fwd_grass_tau: float = 0.0005
+    no_ce_quadrature: bool = True
+    learned_stepped_weights: bool = True
+    ce_noise_summary: bool = True
+    censored_floor: bool = False
+    energy_before_hidden: bool = True
+    checkpoint_energies: bool = True
+
+    # IonizeBayes sub-head on shared A_states + 54 zero-RDKit physchem descriptors
+    n_physchem: int = 54
+    d_ion_phys: int = 128
+    d_ion_trunk: int = 256
+    ion_attn_heads: int = 4
+    ion_hetero_clamp: float = 1.5
+    ion_coupled_latent: bool = True
+    ion_dropout: float = 0.10
+    n_train_libs: int = 10
+
+    # Shared Multi-Scan Spectrum Trunk (O(B_q))
+    d_spec: int = 384
+    spec_layers: int = 6
+    spec_heads: int = 8
+    spec_ffn_mult: int = 4
+    n_fourier: int = 64
+    s_max: int = 12
+    p_max: int = 160
+    a_max: int = 80
+    use_stepped_flag: bool = True
+    use_dead_scan_veto: bool = True
+    dead_scan_min_expl: float = 0.10
+    dead_scan_good_thresh: float = 0.25
+    cross_grass_tau: float = 0.01
+
+    # Head 2: TreeCross-v8-phys Bidirectional Cross-Attention + Flash v3 RAG
+    d_cross: int = 256
+    cross_layers: int = 3
+    cross_heads: int = 8
+    cross_ffn_mult: int = 4
+    use_mist_bias: bool = True
+    use_atom_update: bool = True
+    use_comparative: bool = True
+    use_peak_comp: bool = True
+    comp_same_formula_only: bool = True
+    use_cleaved_bond: bool = True
+    use_intensity_budget: bool = True
+    use_ssmax: bool = True
+    use_p2a_hit_bias: bool = True
+    use_library_rag: bool = False
+    rag_dropout: float = 0.35
+    rag_direct_gate_scale: float = 2.0
+    grad_checkpoint_layers: bool = True
+    dropout: float = 0.10
+
+    # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
+    d_duel: int = 128
+    d_frag_emb: int = 32
+    d_h_proj: int = 64
+    duel_axial_layers: int = 2
+    duel_heads: int = 4
+    top_ions: int = 32
+    absent_per_cand: int = 5
+    absent_prob_floor: float = 0.005
+    absent_tol_ppm: float = 15.0
+    absent_tol_abs: float = 0.003
+    max_absent_channels: int = 32
+    duel_bound: float = 3.0
+
+    # Head 4: Calibrated p_absent null-candidate head
+    use_absent_head: bool = True
+
+    # Adduct vocabulary (matches Forward-v5-Physics-v3)
+    adducts: list[str] = field(default_factory=list)
+
+    def to_physics_v5_config(self) -> PhysicsV5Config:
+        """Build the exact domain-blind PhysicsV5Config for Head 1."""
+        return PhysicsV5Config(
+            d_model=self.d_mol,
+            n_layers=self.mol_layers,
+            n_heads=self.mol_heads,
+            ffn_mult=self.mol_ffn_mult,
+            dropout=0.0,
+            d_pair=self.d_pair,
+            n_adducts=self.n_adducts,
+            library=False,
+            qk_norm=True,
+            zero_init=True,
+            relu2=True,
+            attn_pool_heads=4,
+            noise_gate="peak",
+            noise_dim=self.noise_dim,
+            noise_layers=self.noise_layers,
+            noise_ffn=self.noise_ffn,
+            frag_layers=self.frag_layers,
+            frag_heads=self.frag_heads,
+            frag_cascade=True,
+            frag_cascade_scale=False,
+            frag_cascade_asym=False,
+            frag_cascade_dag=False,
+            n_energies=self.n_energies,
+            absence_weight=self.absence_weight,
+            absence_floor_nats=self.absence_floor_nats,
+            ce_param_temp=self.ce_param_temp,
+            grass_tau=self.fwd_grass_tau,
+            censored_floor=self.censored_floor,
+            energy_before_hidden=self.energy_before_hidden,
+            checkpoint_energies=self.checkpoint_energies,
+            no_ce_quadrature=self.no_ce_quadrature,
+            learned_stepped_weights=self.learned_stepped_weights,
+            ce_noise_summary=self.ce_noise_summary,
+        )
+
+    def to_treecross_spec_config(self) -> TreeCrossConfig:
+        """Build the MultiScanBagEncoder config for the shared spectrum trunk."""
+        return TreeCrossConfig(
+            d_spec=self.d_spec,
+            spec_layers=self.spec_layers,
+            spec_heads=self.spec_heads,
+            spec_ffn_mult=self.spec_ffn_mult,
+            n_fourier=self.n_fourier,
+            n_adducts=max(32, self.n_adducts),
+            p_max=self.p_max,
+            s_max=self.s_max,
+            d_mol=self.d_mol,
+            d_cross=self.d_cross,
+            cross_layers=self.cross_layers,
+            cross_heads=self.cross_heads,
+            cross_ffn_mult=self.cross_ffn_mult,
+            use_fp_seed=False,
+            use_stepped_flag=self.use_stepped_flag,
+            grass_tau=self.cross_grass_tau,
+            use_dead_scan_veto=self.use_dead_scan_veto,
+            dead_scan_min_expl=self.dead_scan_min_expl,
+            dead_scan_good_thresh=self.dead_scan_good_thresh,
+            dropout=self.dropout,
+        )
+
+    @classmethod
+    def from_v5_run_dir(cls, run_dir: Path, **overrides) -> SpecUniConfig:
+        """Create a SpecUniConfig aligned with a Forward-v5-Physics-v3 run directory."""
+        cfg_path = Path(run_dir) / "config.json"
+        meta = json.loads(cfg_path.read_text()) if cfg_path.is_file() else {}
+        mc = meta.get("model", {})
+        kw: dict = {
+            "d_mol": int(mc.get("d_model", 256)),
+            "mol_layers": int(mc.get("n_layers", 6)),
+            "mol_heads": int(mc.get("n_heads", 8)),
+            "mol_ffn_mult": int(mc.get("ffn_mult", 4)),
+            "d_pair": int(mc.get("d_pair", 128)),
+            "frag_layers": int(mc.get("frag_layers", 2)),
+            "frag_heads": int(mc.get("frag_heads", 4)),
+            "n_adducts": int(mc.get("n_adducts", 22)),
+            "n_energies": int(mc.get("n_energies", 3)),
+            "noise_dim": int(mc.get("noise_dim", 128)),
+            "noise_layers": int(mc.get("noise_layers", 2)),
+            "noise_ffn": int(mc.get("noise_ffn", 4)),
+            "absence_weight": float(mc.get("absence_weight", 0.15)),
+            "absence_floor_nats": float(mc.get("absence_floor_nats", -6.0)),
+            "ce_param_temp": float(mc.get("ce_param_temp", 4.0)),
+            "fwd_grass_tau": float(mc.get("grass_tau", 0.0005)),
+            "no_ce_quadrature": bool(mc.get("no_ce_quadrature", True)),
+            "learned_stepped_weights": bool(mc.get("learned_stepped_weights", True)),
+            "ce_noise_summary": bool(mc.get("ce_noise_summary", True)),
+            "censored_floor": bool(mc.get("censored_floor", False)),
+            "energy_before_hidden": bool(mc.get("energy_before_hidden", True)),
+            "adducts": list(meta.get("adducts", [])),
+        }
+        kw.update(overrides)
+        return cls(**kw)

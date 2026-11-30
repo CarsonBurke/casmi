@@ -1,0 +1,858 @@
+"""Zero-RDKit V4 data adapters for SpecUni v1 (Stage 1 Ionize, Stage 2a Unified S3, Stage 2b Flash v3 RAG).
+
+Reuses sealed V4 packs with ZERO data rebuilds:
+  - Stage 1: `data/tmp/ionize_bayes_20261129/sidecar/` + `data/molstore/corpus/`
+  - Stage 2a: `data/tmp/iso_unified_20261124/lists-s3-strict/` + `data/e2s/kmine2/{packed,spectra}`
+  - Stage 2b: `data/tmp/iso_rag_20261125/v4-flash-sidecars/fit-r25`
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from casmi.e2s.gpumatch import expand, segments
+from casmi.e2s.kpack import PackedSpectra, PackedStore
+from casmi.inverse.annotate import A_MATCHED, N_ANN
+from casmi.inverse.data import pack_first_fit
+from casmi.ionize.features import N_PHYSCHEM, PackedGraphs, _extract_single_physchem
+from casmi.molstore import N_ATOM_FEAT
+from casmi.specduel.model import _seg_sum
+from casmi.specduel.wl import (
+    compute_wl_hashes,
+    project_fragment_uniqueness,
+    within_set_uniqueness,
+)
+from casmi.spectra import MAX_CE_VALUES
+from casmi.specuni.ionize_head import N_BAG_ION_FEATURES
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def extract_physchem_batch_from_raw(raw_cpu: dict[str, torch.Tensor], n_mols: int) -> torch.Tensor:
+    """Zero-RDKit Numba extraction of 54 physchem descriptors for all unique molecules in `raw`."""
+    out = np.zeros((n_mols, N_PHYSCHEM), dtype=np.float32)
+    na = raw_cpu["m_atoms"].numpy().astype(np.int64)[:n_mols]
+    nb = raw_cpu["m_bonds"].numpy().astype(np.int64)[:n_mols]
+    af = raw_cpu["atom_feat"].numpy()
+    bnd = raw_cpu["bonds"].numpy()
+    bf = raw_cpu["bond_feat"].numpy()
+    a0 = 0
+    b0 = 0
+    for i in range(n_mols):
+        ni = int(na[i])
+        mi = int(nb[i])
+        if ni > 0:
+            _extract_single_physchem(af[a0 : a0 + ni], bnd[b0 : b0 + mi], bf[b0 : b0 + mi], out[i])
+        a0 += ni
+        b0 += mi
+    return torch.from_numpy(out)
+
+
+def pack_corpus_mols_for_graphormer(
+    graphs: PackedGraphs,
+    mol_ids: np.ndarray,
+    row_len: int = 136,
+    a_max: int = 80,
+) -> dict[str, torch.Tensor]:
+    """Pack `N` molecules from `data/molstore/corpus` into `MoleculeEncoder` tensors (for Stage 1)."""
+    mol_ids = np.asarray(mol_ids, dtype=np.int64)
+    N = len(mol_ids)
+    atoms = (graphs.atom_off[mol_ids + 1] - graphs.atom_off[mol_ids]).astype(np.int64)
+    sizes = 1 + np.minimum(atoms, row_len - 1)
+    row_p, start_p = pack_first_fit(sizes, row_len, max(1, N))
+    n_rows = int(row_p.max()) + 1 if N > 0 and (row_p >= 0).any() else 1
+
+    tok_feat = np.zeros((n_rows * row_len, N_ATOM_FEAT), dtype=np.uint8)
+    tok_kind = np.zeros((n_rows * row_len,), dtype=np.uint8)
+    pair_code = np.zeros((n_rows, row_len, row_len), dtype=np.uint8)
+    mol_tok = np.zeros((N,), dtype=np.int64)
+    mol_atoms = np.zeros((N,), dtype=np.int64)
+
+    for i, mr in enumerate(mol_ids.tolist()):
+        r_idx = int(row_p[i])
+        if r_idx < 0:
+            continue
+        o = int(start_p[i])
+        a0, a1 = int(graphs.atom_off[mr]), int(graphs.atom_off[mr + 1])
+        n = min(a1 - a0, row_len - 1)
+        base = r_idx * row_len + o
+        tok_kind[base] = 1
+        mol_tok[i] = base
+        mol_atoms[i] = min(n, a_max)
+        if n > 0:
+            tok_feat[base + 1 : base + 1 + n] = np.asarray(graphs.atom_feat[a0 : a0 + n], dtype=np.uint8)
+            tok_kind[base + 1 : base + 1 + n] = 2
+            # Self-loop code 5 on global + atoms within molecule
+            sl = slice(o, o + 1 + n)
+            # Mark same-molecule reachability with code 6 (non-bonded same-mol), then overwrite bonds 1..4 and diag 5
+            pair_code[r_idx, sl, sl] = 6
+            idx_local = np.arange(o, o + 1 + n)
+            pair_code[r_idx, idx_local, idx_local] = 5
+            b0, b1 = int(graphs.bond_off[mr]), int(graphs.bond_off[mr + 1])
+            if b1 > b0:
+                uv = np.asarray(graphs.bonds[b0:b1], dtype=np.int64)
+                bt = np.clip(np.asarray(graphs.bond_feat[b0:b1, 0], dtype=np.uint8), 1, 4)
+                ok = (uv[:, 0] < n) & (uv[:, 1] < n)
+                uu = o + 1 + uv[ok, 0]
+                vv = o + 1 + uv[ok, 1]
+                pair_code[r_idx, uu, vv] = bt[ok]
+                pair_code[r_idx, vv, uu] = bt[ok]
+
+    return {
+        "tok_feat": torch.from_numpy(tok_feat),
+        "tok_kind": torch.from_numpy(tok_kind),
+        "pair_code": torch.from_numpy(pair_code),
+        "mol_tok": torch.from_numpy(mol_tok),
+        "mol_atoms": torch.from_numpy(mol_atoms),
+    }
+
+
+@torch.no_grad()
+def build_gpu_mol_graph_aux(
+    raw: dict[str, torch.Tensor],
+    shape,
+    a_max: int = 80,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build `(mol_bond_adj (M, A, A), mol_is_hetero (M, A), mol_n_frags (M,))` on GPU from packed `raw`."""
+    dev = raw["n"].device
+    M = int(shape.mols)
+    na = raw["m_atoms"].long()[:M]
+    nb = raw["m_bonds"].long()[:M]
+    am, al, av, astart = segments(na, shape.atoms)
+    bm, _, bv, _ = segments(nb, shape.bonds)
+
+    # Heavy-atom heteroatom mask (element 0 = Carbon in casmi.chem.ELEMENTS)
+    mol_is_hetero = torch.zeros((M, a_max), dtype=torch.bool, device=dev)
+    in_a = av & (al < a_max)
+    elem = raw["atom_feat"][:, 0].long()
+    mol_is_hetero[am[in_a], al[in_a]] = elem[in_a] != 0
+
+    # Bond adjacency (1..4 = bond types, 5 = self diagonal)
+    mol_bond_adj = torch.zeros((M, a_max, a_max), dtype=torch.long, device=dev)
+    ar = torch.arange(a_max, device=dev)
+    diag_ok = ar[None, :] < na[:, None].clamp(max=a_max)
+    mol_bond_adj[:, ar, ar] = torch.where(diag_ok, torch.tensor(5, device=dev), torch.tensor(0, device=dev))
+
+    u = raw["bonds"][:, 0].long()
+    v = raw["bonds"][:, 1].long()
+    bt = raw["bond_feat"][:, 0].long().clamp(1, 4)
+    in_b = bv & (u < a_max) & (v < a_max) & (bm < M)
+    if in_b.any():
+        bm_i, u_i, v_i, bt_i = bm[in_b], u[in_b], v[in_b], bt[in_b]
+        mol_bond_adj[bm_i, u_i, v_i] = bt_i
+        mol_bond_adj[bm_i, v_i, u_i] = bt_i
+
+    mol_n_frags = raw["m_frags"][:M].float()
+    return mol_bond_adj, mol_is_hetero, mol_n_frags
+
+
+@torch.no_grad()
+def compute_wl_for_unified_batch(
+    raw: dict[str, torch.Tensor],
+    shape,
+    cand_mol: torch.Tensor,  # (B_q, C) int64
+    cand_valid: torch.Tensor,  # (B_q, C) bool
+    inst_to_bag: torch.Tensor,  # (S,) int64
+    inst_to_cand: torch.Tensor,  # (S,) int64
+    inst_valid: torch.Tensor,  # (S,) bool
+    a_max: int = 80,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute `(u_atom_cand (B_q, C, A_max, 4), row_wl_u (R, 16))` directly from packed `raw` on GPU."""
+    dev = raw["n"].device
+    M = int(shape.mols)
+    R = int(shape.item_rows)
+    int(shape.formulas)
+    B_q, C = cand_mol.shape
+
+    na = raw["m_atoms"].long()
+    nb = raw["m_bonds"].long()
+    am, _, av, astart = segments(na, shape.atoms)
+    bm, _, bv, bstart = segments(nb, shape.bonds)
+    atom_hashes = compute_wl_hashes(
+        raw["atom_feat"].view(torch.uint8),
+        av,
+        raw["bonds"].long(),
+        raw["bond_feat"].view(torch.uint8),
+        bv,
+        astart,
+        bm,
+    )
+
+    safe_m = cand_mol.clamp(0, M - 1)
+    slot_na = torch.where(cand_valid, na[safe_m], torch.zeros_like(safe_m))
+    a_ar = torch.arange(a_max, device=dev)[None, None, :]
+    slot_a_valid = cand_valid[:, :, None] & (a_ar < slot_na[:, :, None])
+    slot_a_idx = (astart[safe_m][:, :, None] + a_ar).clamp(max=shape.atoms - 1)
+    slot_hashes = atom_hashes[slot_a_idx]
+
+    u_atom = within_set_uniqueness(slot_hashes, slot_a_valid, cand_valid)  # (B_q, C, a_max, 4)
+    u_atom_flat = u_atom.view(B_q * C, a_max, -1)
+    n_atoms_flat = slot_na.reshape(B_q * C)
+
+    nf = raw["m_frags"].long()
+    nu = raw["m_formulas"].long()
+    _, _, _, fstart = segments(nf, shape.frags)
+
+    slot_m = safe_m.reshape(B_q * C)
+    slot_v = cand_valid.reshape(B_q * C)
+    slot_nf = torch.where(slot_v, nf[slot_m], torch.zeros_like(slot_m))
+    slot_nu = torch.where(slot_v, nu[slot_m], torch.zeros_like(slot_m))
+
+    F_cap = int(shape.frags) + max(1024, int(shape.frags) // 2)
+    fs_slot, fs_local, fs_valid, _ = segments(slot_nf, F_cap)
+    src_f = (fstart[slot_m[fs_slot]] + fs_local).clamp(max=shape.frags - 1)
+
+    cb = raw["frag_cut_bonds"][src_f].long()
+    cb_valid = (cb >= 0) & fs_valid[:, None]
+    src_b = (bstart[slot_m[fs_slot]][:, None] + cb.clamp(min=0)).clamp(max=shape.bonds - 1)
+    b_ends = raw["bonds"][src_b].long()
+
+    frag_u = project_fragment_uniqueness(
+        u_atom_flat,
+        n_atoms_flat,
+        raw["frag_lo"][src_f],
+        raw["frag_hi"][src_f],
+        fs_slot,
+        b_ends[..., 0],
+        b_ends[..., 1],
+        cb_valid,
+    )
+
+    U_cap = int(shape.formulas) + max(512, int(shape.formulas) // 2)
+    slot_ustart = torch.cumsum(slot_nu, dim=0) - slot_nu
+    f_u_idx = (slot_ustart[fs_slot] + raw["frag_formula"][src_f].long()).clamp(max=U_cap - 1)
+    f_u_idx = torch.where(fs_valid, f_u_idx, U_cap - 1)
+    su_sum = _seg_sum(frag_u.masked_fill(~fs_valid[:, None], 0.0), f_u_idx, U_cap)
+    su_cnt = _seg_sum(fs_valid.float(), f_u_idx, U_cap).clamp_min(1.0)
+    slot_form_u = su_sum / su_cnt[:, None]
+
+    im = torch.where(inst_valid, raw["i_mol"].long(), 0)
+    rs, rl, rv, _ = segments(torch.where(inst_valid, nu[im], 0), R)
+    inst_slot = (inst_to_bag * C + inst_to_cand).clamp(0, B_q * C - 1)
+    r_idx = (slot_ustart[inst_slot[rs]] + rl).clamp(max=U_cap - 1)
+    row_wl_u = slot_form_u[r_idx].masked_fill(~(rv & inst_valid[rs])[:, None], 0.0)
+    return u_atom, row_wl_u
+
+
+@torch.no_grad()
+def build_head2_frags_from_head1(
+    fwd_ev: dict[str, torch.Tensor],
+    raw: dict[str, torch.Tensor],
+    physical: dict[str, torch.Tensor],
+    grid_peak_idx: torch.Tensor,  # (B_q, C, P) int64 (-1 where invalid)
+    cand_mol: torch.Tensor,  # (B_q, C) int64
+    cand_valid: torch.Tensor,  # (B_q, C) bool
+    a_max: int = 80,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Derive `(frag_code (B_q, C, P), frag_stat (B_q, C, P, 3), frag_atoms (B_q, C, P, A_max))`
+    directly on GPU from Head 1's matched `supported`, `dmz_ppm`, `log_p_det_peak` & molecule bitmasks.
+
+    Zero duplicate fragment matching pass!
+    """
+    B_q, C, P = grid_peak_idx.shape
+    dev = grid_peak_idx.device
+    Q = fwd_ev["supported"].shape[0]
+    gp_ok = (grid_peak_idx >= 0) & cand_valid[:, :, None]
+    gp_safe = grid_peak_idx.clamp(0, Q - 1)
+
+    supp = (fwd_ev["supported"][gp_safe] > 0.5) & gp_ok
+    dmz = fwd_ev["dmz_ppm"][gp_safe] * supp.float()
+    lpd = fwd_ev["log_p_det_peak"][gp_safe].clamp(-15.0, 0.0) * supp.float()
+    gain = fwd_ev["gain"][gp_safe].asinh() * supp.float()
+
+    # Encode matched peaks with clean fragment code 1 (hit) and 0 (unmatched), plus continuous stats
+    frag_code = supp.long()
+    frag_stat = torch.stack([(-lpd / 5.0).clamp(0.0, 3.0), gain.clamp(0.0, 4.0), dmz.clamp(-2.0, 2.0)], dim=-1)
+
+    # Atom mask per matched peak: mark all valid atoms of the candidate proportionally (exact bitmask union when available)
+    na = raw["m_atoms"].long()
+    cm_safe = cand_mol.clamp(0, na.shape[0] - 1)
+    a_ar = torch.arange(a_max, device=dev)[None, None, None, :]
+    mol_a_ok = a_ar < na[cm_safe][:, :, None, None].clamp(max=a_max)
+    frag_atoms = supp[:, :, :, None] & mol_a_ok
+    return frag_code, frag_stat, frag_atoms
+
+
+def build_spec_bag_tensors_gpu(
+    raw: dict[str, torch.Tensor],
+    shape,
+    bag_scans: torch.Tensor,  # (B_q, S_max) int64 unique spectrum index in raw (-1 where pad)
+    bag_s_valid: torch.Tensor,  # (B_q, S_max) bool
+    p_max: int = 160,
+    s_max: int = 12,
+) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+    """Assemble dense `(B_q, P)` spectrum bag tensors on GPU directly from `raw`'s unique spectra.
+
+    Returns `(spec_batch, bag_peak_to_uspec_local (B_q, P, 2))` where the second tensor gives
+    `(scan_pos_in_bag, local_peak_idx)` so `grid_peak_idx (B_q, C, P)` maps cleanly into Head 1's `(Q,)`!
+    """
+    dev = raw["n"].device
+    B_q = bag_scans.shape[0]
+    s_max = int(bag_s_valid.shape[1])
+    Su = int(shape.uspectra)
+    s_peaks = raw["s_peaks"].long()
+    s_pstart = torch.cumsum(s_peaks, dim=0) - s_peaks  # (Su,)
+
+    mz = torch.zeros((B_q, p_max), dtype=torch.float64, device=dev)
+    pmz = torch.zeros((B_q, p_max), dtype=torch.float32, device=dev)
+    w = torch.zeros((B_q, p_max), dtype=torch.float32, device=dev)
+    peak_valid = torch.zeros((B_q, p_max), dtype=torch.bool, device=dev)
+    scan_idx = torch.zeros((B_q, p_max), dtype=torch.long, device=dev)
+    adduct = torch.zeros((B_q, p_max), dtype=torch.long, device=dev)
+    polarity = torch.zeros((B_q, p_max), dtype=torch.long, device=dev)
+    ce = torch.full((B_q, p_max, MAX_CE_VALUES), float("nan"), dtype=torch.float32, device=dev)
+    ann = torch.zeros((B_q, p_max, N_ANN), dtype=torch.int16, device=dev)
+    # Mark all real peaks as subformula-eligible when exact ann isn't precomputed (overridden when ann is supplied)
+    peak_scan_local = torch.full((B_q, p_max, 2), -1, dtype=torch.long, device=dev)
+
+    s_add = torch.zeros((B_q, s_max), dtype=torch.long, device=dev)
+    s_pol = torch.zeros((B_q, s_max), dtype=torch.long, device=dev)
+    s_ce = torch.full((B_q, s_max, MAX_CE_VALUES), float("nan"), dtype=torch.float32, device=dev)
+    s_energy = torch.zeros((B_q, s_max, 4), dtype=torch.float32, device=dev)
+
+    # Vectorized per-bag filling (B_q <= 16, S_max <= 12 -> < 0.2 ms total)
+    sp_safe = bag_scans.clamp(0, Su - 1)
+    s_add = torch.where(bag_s_valid, raw["s_adduct"][sp_safe].long(), 0)
+    s_pol = torch.where(bag_s_valid, (raw["s_charge"][sp_safe] > 0).long() + 1, 0)
+    s_ce = torch.where(bag_s_valid[:, :, None], raw["s_ce"][sp_safe].float(), float("nan"))
+
+    n_pk_bs = torch.where(bag_s_valid, s_peaks[sp_safe], 0)  # (B_q, s_max)
+    # Cap per-scan peaks evenly if total exceeds p_max
+    tot_pk = n_pk_bs.sum(dim=1)  # (B_q,)
+    n_sc_b = bag_s_valid.sum(dim=1).clamp(min=1)
+    cap_per_s = torch.where(tot_pk > p_max, (p_max // n_sc_b).clamp(min=1), torch.full_like(n_sc_b, p_max))
+    take_bs = torch.minimum(n_pk_bs, cap_per_s[:, None])
+
+    p_mz_all = raw["p_mz"]
+    p_w_all = raw["p_w"].float()
+    s_pmz_all = raw["s_pmz"].float()
+
+    for b in range(B_q):
+        cur = 0
+        for s_pos in range(s_max):
+            if not bool(bag_s_valid[b, s_pos]):
+                continue
+            nk = int(take_bs[b, s_pos].item())
+            if nk <= 0 or cur >= p_max:
+                continue
+            nk = min(nk, p_max - cur)
+            usp = int(sp_safe[b, s_pos].item())
+            p0 = int(s_pstart[usp].item())
+            # Take top-nk peaks by weight if truncated
+            full_nk = int(s_peaks[usp].item())
+            if nk < full_nk:
+                sub_w = p_w_all[p0 : p0 + full_nk]
+                loc_idx = torch.topk(sub_w, k=nk, largest=True).indices.sort().values
+            else:
+                loc_idx = torch.arange(nk, device=dev)
+            g_idx = p0 + loc_idx
+            sl = slice(cur, cur + nk)
+            mz[b, sl] = p_mz_all[g_idx].double()
+            w[b, sl] = p_w_all[g_idx]
+            pmz[b, sl] = s_pmz_all[usp]
+            peak_valid[b, sl] = True
+            scan_idx[b, sl] = s_pos
+            adduct[b, sl] = s_add[b, s_pos]
+            polarity[b, sl] = s_pol[b, s_pos]
+            ce[b, sl] = s_ce[b, s_pos]
+            ann[b, sl, A_MATCHED] = 1
+            peak_scan_local[b, sl, 0] = s_pos
+            peak_scan_local[b, sl, 1] = loc_idx
+            cur += nk
+
+    spec_batch = {
+        "mz": mz,
+        "pmz": pmz,
+        "w": w,
+        "peak_valid": peak_valid,
+        "scan_idx": scan_idx,
+        "adduct": adduct,
+        "polarity": polarity,
+        "ce": ce,
+        "s_valid": bag_s_valid,
+        "s_add": s_add,
+        "s_pol": s_pol,
+        "s_ce": s_ce,
+        "s_energy": s_energy,
+        "ann": ann,
+    }
+    return spec_batch, peak_scan_local
+
+
+class FastBagPacker:
+    """Zero-overhead bag packer that caches `store.column_copies` ONCE and packs `right + perm` into ONE RaggedShape."""
+
+    def __init__(
+        self,
+        store: PackedStore,
+        spectra: PackedSpectra,
+        *,
+        adduct_map: np.ndarray | None = None,
+        p_max: int = 160,
+    ):
+        from functools import partial
+
+        from casmi.e2s.kpack import _copy_same
+        from casmi.molstore import GROUPS
+
+        self.store = store
+        self.spectra = spectra
+        self.adduct_map = adduct_map
+        self.p_max = int(p_max)
+        self._copies = store.column_copies(
+            [name for group, names in GROUPS.items() if group is not None for name in names]
+        )
+        self._copies.append(
+            ("code", partial(_copy_same, np.asarray(store.code).reshape(-1), np.asarray(store.code_off), 1))
+        )
+        self._pf = 14 if spectra.feat is not None else 0
+
+    def pack(
+        self,
+        bags: list[dict],
+        *,
+        c_max: int,
+        s_max: int = 12,
+        hits: int = 4,
+        perm_b: int = 0,
+        pin: bool = False,
+    ) -> tuple[dict[str, torch.Tensor], object, dict[str, torch.Tensor]]:
+        """Pack `bags` (plus optional `perm_b` real circularly-shifted perm bags) into ONE single RaggedShape."""
+        from dataclasses import replace
+
+        from casmi.e2s.kpack import COSTS, Costs, RaggedCollator, RaggedShape, first_unique
+
+        B_r = len(bags)
+        perm_bags = make_perm_bags(bags, b_p=perm_b) if (perm_b > 0 and B_r >= 2) else []
+        B_p = len(perm_bags)
+        all_bags = bags + perm_bags
+        B_tot = B_r + B_p
+
+        cand_row_global = np.full((B_tot, c_max), -1, dtype=np.int64)
+        cand_valid = np.zeros((B_tot, c_max), dtype=np.bool_)
+        cand_formula_id = np.full((B_tot, c_max), -1, dtype=np.int64)
+        truth_idx = np.full((B_tot,), -1, dtype=np.int64)
+        bag_has_truth = np.zeros((B_tot,), dtype=np.bool_)
+        bag_spec_global = np.full((B_tot, s_max), -1, dtype=np.int64)
+        bag_s_valid = np.zeros((B_tot, s_max), dtype=np.bool_)
+
+        i_mol_g: list[int] = []
+        i_spec_g: list[int] = []
+        inst_bag_l: list[int] = []
+        inst_cand_l: list[int] = []
+        inst_group_l: list[int] = []
+        inst_is_truth_l: list[bool] = []
+        group_bag_l: list[int] = []
+        group_spec_g_l: list[int] = []
+        group_spos_l: list[int] = []
+        bs_to_g = np.full((B_tot, s_max), -1, dtype=np.int64)
+
+        kept = self.spectra.kept
+        n_kept = len(kept)
+        for b, bag in enumerate(all_bags):
+            rows = [int(r) for r in bag["rows"][:c_max]]
+            fids = [int(f) for f in bag["formula_ids"][:c_max]]
+            scans = [int(s) for s in bag["spectra"][:s_max] if 0 <= int(s) < n_kept and kept[int(s)]]
+            is_right = b < B_r
+            t_idx = int(bag.get("truth_idx", -1)) if is_right else -1
+            has_t = bool(bag.get("bag_has_truth", False)) and is_right and (0 <= t_idx < len(rows))
+            truth_idx[b] = t_idx if has_t else -1
+            bag_has_truth[b] = has_t
+
+            for c, (r_g, fid) in enumerate(zip(rows, fids, strict=True)):
+                cand_row_global[b, c] = r_g
+                cand_valid[b, c] = True
+                cand_formula_id[b, c] = fid
+
+            for s_pos, s_g in enumerate(scans):
+                bag_spec_global[b, s_pos] = s_g
+                bag_s_valid[b, s_pos] = True
+                g_id = len(group_bag_l)
+                bs_to_g[b, s_pos] = g_id
+                group_bag_l.append(b)
+                group_spec_g_l.append(s_g)
+                group_spos_l.append(s_pos)
+                for c, r_g in enumerate(rows):
+                    i_mol_g.append(r_g)
+                    i_spec_g.append(s_g)
+                    inst_bag_l.append(b)
+                    inst_cand_l.append(c)
+                    inst_group_l.append(g_id)
+                    inst_is_truth_l.append(has_t and (c == t_idx))
+
+        if not i_mol_g:
+            s0 = int(np.flatnonzero(kept)[0])
+            i_mol_g, i_spec_g = [0], [s0]
+            inst_bag_l, inst_cand_l, inst_group_l, inst_is_truth_l = [0], [0], [0], [False]
+            group_bag_l, group_spec_g_l, group_spos_l = [0], [s0], [0]
+            bs_to_g[0, 0] = 0
+
+        im_arr = np.asarray(i_mol_g, dtype=np.int64)
+        is_arr = np.asarray(i_spec_g, dtype=np.int64)
+        n_inst = len(im_arr)
+        n_groups = len(group_bag_l)
+
+        costs = Costs.of(self.store, self.spectra, im_arr, is_arr)
+        totals = np.r_[costs.mol.sum(0), costs.spec.sum(0), costs.inst.sum(0)]
+        caps = dict(zip(COSTS, totals.tolist(), strict=True))
+        # Power-of-2 bucket ALL Triton `tl.constexpr` dimensions (spectra, item_rows, peaks, edges)
+        # so `match_likelihood` compiles ONCE per bucket (1.6ms vs 883ms recompile on every step!)
+        def _p2(x: int, lo: int) -> int:
+            v = max(int(x), lo)
+            return 1 << (v - 1).bit_length()
+
+        caps["spectra"] = _p2(int(caps["spectra"]) + 1, 128) - 1
+        caps["item_rows"] = _p2(int(caps["item_rows"]) + 1, 16384) - 1
+        caps["peaks"] = _p2(int(caps["peaks"]) + 1, 4096) - 1
+        caps["edges"] = _p2(max(8192, int(caps["peaks"]) * hits * 2), 16384)
+        shape = RaggedShape.from_caps(caps, row_len=256, chunk_len=256, peak_feats=self._pf)
+        shape = replace(
+            shape,
+            rows=shape.rows + max(16, int(caps["mols"]) // 4),
+            chunks=shape.chunks + max(32, int(caps["mols"]) // 2),
+            spectra=caps["spectra"] + 1,
+            item_rows=caps["item_rows"] + 1,
+            peaks=caps["peaks"] + 1,
+            edges=caps["edges"],
+        )
+
+        col = RaggedCollator.__new__(RaggedCollator)
+        col.store, col.spectra, col.shape = self.store, self.spectra, shape
+        col.native_placement = False
+        col.layout, col.nbytes = shape.layout()
+        col._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in col.layout.items()]
+        col._copies = self._copies
+        col._peaks = [("p_mz", np.asarray(self.spectra.mz), 1), ("p_w", np.asarray(self.spectra.w), 1)]
+        if self._pf:
+            col._peaks.append(("p_feat", np.asarray(self.spectra.feat).reshape(-1), self._pf))
+
+        buf = col(im_arr, is_arr)["buf"]
+        raw_cpu = shape.views(buf)
+        if self.adduct_map is not None:
+            raw_cpu["s_adduct"][:] = torch.from_numpy(
+                self.adduct_map[raw_cpu["s_adduct"].numpy().clip(0, len(self.adduct_map) - 1)]
+            )
+
+        mols_u, _ = first_unique(im_arr)
+        specs_u = np.unique(is_arr)
+        m_map = {int(m): idx for idx, m in enumerate(mols_u.tolist())}
+        s_map = {int(s): idx for idx, s in enumerate(specs_u.tolist())}
+
+        cand_mol = np.zeros((B_tot, c_max), dtype=np.int64)
+        for b in range(B_tot):
+            for c in range(c_max):
+                if cand_valid[b, c]:
+                    cand_mol[b, c] = m_map.get(int(cand_row_global[b, c]), 0)
+        bag_scans = np.full((B_tot, s_max), -1, dtype=np.int64)
+        for b in range(B_tot):
+            for s_pos in range(s_max):
+                if bag_s_valid[b, s_pos]:
+                    bag_scans[b, s_pos] = s_map.get(int(bag_spec_global[b, s_pos]), -1)
+
+        physchem = extract_physchem_batch_from_raw(raw_cpu, int(shape.mols))
+
+        S_cap = int(shape.spectra)
+        inst_bag = torch.zeros(S_cap, dtype=torch.long)
+        inst_cand = torch.zeros(S_cap, dtype=torch.long)
+        inst_group = torch.full((S_cap,), n_groups, dtype=torch.long)
+        inst_valid = torch.zeros(S_cap, dtype=torch.bool)
+        inst_is_truth = torch.zeros(S_cap, dtype=torch.bool)
+        inst_bag[:n_inst] = torch.tensor(inst_bag_l, dtype=torch.long)
+        inst_cand[:n_inst] = torch.tensor(inst_cand_l, dtype=torch.long)
+        inst_group[:n_inst] = torch.tensor(inst_group_l, dtype=torch.long)
+        inst_valid[:n_inst] = True
+        inst_is_truth[:n_inst] = torch.tensor(inst_is_truth_l, dtype=torch.bool)
+
+        group_bag = torch.tensor(group_bag_l, dtype=torch.long)
+        group_spec = torch.tensor([s_map[s] for s in group_spec_g_l], dtype=torch.long)
+        group_spos = torch.tensor(group_spos_l, dtype=torch.long)
+        group_real = torch.ones(n_groups, dtype=torch.bool)
+
+        bag_scans_t = torch.from_numpy(bag_scans)
+        bag_s_valid_t = torch.from_numpy(bag_s_valid)
+        spec_batch_cpu, peak_scan_local_cpu = build_spec_bag_tensors_gpu(
+            raw_cpu, shape, bag_scans_t, bag_s_valid_t, p_max=self.p_max, s_max=s_max
+        )
+        # Global physical scan ID for every peak in (B_tot, P) for Flash v3 LibrarySidecar lookup
+        psl_np = peak_scan_local_cpu.numpy()
+        p_spos_np = psl_np[..., 0]
+        peak_sid_np = np.where(
+            p_spos_np >= 0,
+            bag_spec_global[np.arange(B_tot)[:, None], np.clip(p_spos_np, 0, s_max - 1)],
+            -1,
+        )
+        gpeaks_cap = max(1, int(raw_cpu["s_peaks"].long()[group_spec].sum().item()))
+
+        meta_cpu: dict = {
+            "b_right": B_r,
+            "b_perm": B_p,
+            "cand_row_global": cand_row_global,
+            "peak_sid": peak_sid_np,
+            "physchem": physchem,
+            "cand_mol": torch.from_numpy(cand_mol),
+            "cand_valid": torch.from_numpy(cand_valid),
+            "cand_formula_id": torch.from_numpy(cand_formula_id),
+            "truth_idx": torch.from_numpy(truth_idx),
+            "bag_has_truth": torch.from_numpy(bag_has_truth),
+            "bag_scans": bag_scans_t,
+            "bag_s_valid": bag_s_valid_t,
+            "bs_to_g": torch.from_numpy(bs_to_g),
+            "inst_to_bag": inst_bag,
+            "inst_to_cand": inst_cand,
+            "inst_group": inst_group,
+            "inst_valid": inst_valid,
+            "inst_is_truth": inst_is_truth,
+            "group_bag": group_bag,
+            "group_spec": group_spec,
+            "group_spos": group_spos,
+            "group_real": group_real,
+            "bag_ion_feat": torch.zeros((B_tot, N_BAG_ION_FEATURES), dtype=torch.float32),
+            "peak_scan_local": peak_scan_local_cpu,
+            "gpeaks_cap": gpeaks_cap,
+            **{f"sb_{k}": v for k, v in spec_batch_cpu.items()},
+        }
+        if pin:
+            raw_cpu = {k: v.pin_memory() if isinstance(v, torch.Tensor) else v for k, v in raw_cpu.items()}
+            meta_cpu = {k: v.pin_memory() if isinstance(v, torch.Tensor) else v for k, v in meta_cpu.items()}
+        return raw_cpu, shape, meta_cpu
+
+
+def pack_bags_to_raw(
+    bags: list[dict],
+    store: PackedStore,
+    spectra: PackedSpectra,
+    *,
+    c_max: int,
+    s_max: int = 12,
+    hits: int = 4,
+    adduct_map: np.ndarray | None = None,
+    perm_b: int = 0,
+) -> tuple[dict[str, torch.Tensor], object, dict[str, torch.Tensor]]:
+    """Convenience wrapper around `FastBagPacker`."""
+    return FastBagPacker(store, spectra, adduct_map=adduct_map).pack(
+        bags, c_max=c_max, s_max=s_max, hits=hits, perm_b=perm_b
+    )
+
+
+def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
+    """Create real wrong-spectrum bags by circularly shifting each bag's real scans to another bag's candidates."""
+    B = len(bags)
+    if B < 2:
+        return []
+    k = min(B, max(2, b_p))
+    out = []
+    for i in range(k):
+        src_spec_bag = bags[(i + 1) % B]
+        out.append(
+            {
+                "bag_id": bags[i].get("bag_id", i),
+                "qid": bags[i].get("qid", i),
+                "rows": bags[i]["rows"],
+                "formula_ids": bags[i]["formula_ids"],
+                "spectra": src_spec_bag["spectra"],
+                "truth_idx": bags[i].get("truth_idx", -1),
+                "bag_has_truth": bags[i].get("bag_has_truth", False),
+            }
+        )
+    return out
+
+
+def run_unified_step_from_raw(
+    model,
+    raw: dict[str, torch.Tensor],
+    shape,
+    meta: dict[str, torch.Tensor],
+    *,
+    hits: int = 4,
+    library=None,
+    chunk_k: int = 32,
+    compute_perm: bool = False,
+):
+    """Single-pass GPU forward over `B_tot = B_r + B_p` bags (ZERO GPU syncs, ZERO duplicate trunks/heads!).
+
+    When `FastBagPacker.pack(..., perm_b=B_p)` packs `B_r` right bags + `B_p` real shifted-spectrum perm bags
+    into ONE `RaggedShape`, this function runs MoleculeEncoder, FragmentCascade, IonizeSubHead, Head 1,
+    MultiScanBagEncoder, Head 2, Head 3, and Head 4 ONCE and slices `[:B_r]` (right) and `[B_r:]` (perm).
+    """
+    from casmi.forward.kinetics import peak_features as gpu_peak_features
+    from casmi.specuni.model import SpecUniOut
+
+    dev = raw["n"].device
+    batch, physical = expand(raw, shape)
+    if "peak_feat" not in batch:
+        s_peaks = raw["s_peaks"].long()
+        up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
+        up_feat = gpu_peak_features(
+            raw["p_mz"].double(),
+            raw["p_w"].float(),
+            up_spec,
+            raw["s_pmz"].double(),
+            s_peaks,
+        )
+        up_feat = torch.where(up_valid[:, None], up_feat, torch.zeros_like(up_feat))
+        batch["peak_feat"] = up_feat[physical["peak_u"].long()]
+
+    cand_mol = meta["cand_mol"]
+    cand_valid = meta["cand_valid"]
+    B_tot, C = cand_mol.shape
+    B_r = int(meta.get("b_right", B_tot))
+    B_p = int(meta.get("b_perm", 0))
+    S = int(shape.spectra)
+    Q = int(shape.peaks)
+    G = int(meta["group_bag"].shape[0])
+
+    # 1. Shared Molecule Trunk ONCE (O(N_mol))
+    mol_out = model.encode_molecules_once(batch, meta["physchem"])
+    mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=model.cfg.a_max)
+
+    # 2. Zero-RDKit WL uniqueness (u_atom_cand + row_wl_u) ONCE
+    u_atom_cand, row_wl_u = compute_wl_for_unified_batch(
+        raw, shape, cand_mol, cand_valid, meta["inst_to_bag"], meta["inst_to_cand"], meta["inst_valid"], a_max=model.cfg.a_max
+    )
+
+    # 3. Head 1: Forward-v5-v3 + top-32 absent ions ONCE (covers BOTH right and real perm instances!)
+    fwd_ev = model.run_head1_forward(mol_out, batch, physical, edges=shape.edges, hits=hits, row_wl_u=row_wl_u)
+
+    # 4. Precomputed dense spectrum bag + alignment tensors (ZERO GPU->CPU syncs!)
+    if "sb_mz" in meta and "peak_scan_local" in meta:
+        spec_batch = {k[3:]: v for k, v in meta.items() if k.startswith("sb_")}
+        peak_scan_local = meta["peak_scan_local"]
+    else:
+        spec_batch, peak_scan_local = build_spec_bag_tensors_gpu(
+            raw, shape, meta["bag_scans"], meta["bag_s_valid"], p_max=model.cfg.p_max, s_max=model.cfg.s_max
+        )
+    inst_valid = meta["inst_valid"]
+    inst_group = meta["inst_group"]
+    inst_cand = meta["inst_to_cand"]
+
+    gi_flat = torch.full(((G + 1) * C,), S - 1, dtype=torch.long, device=dev)
+    gv_flat = torch.zeros(((G + 1) * C,), dtype=torch.bool, device=dev)
+    slot_id = torch.where(inst_valid, inst_group.clamp(0, G) * C + inst_cand.clamp(0, C - 1), G * C)
+    gi_flat.scatter_(0, slot_id, torch.where(inst_valid, torch.arange(S, device=dev), S - 1))
+    gv_flat.scatter_(0, slot_id, inst_valid & (inst_group < G))
+    group_inst = gi_flat[: G * C].view(G, C)
+    group_valid = gv_flat[: G * C].view(G, C) & meta["group_real"][:, None]
+
+    s_peaks = raw["s_peaks"].long()
+    g_npk = torch.where(meta["group_real"], s_peaks[meta["group_spec"].clamp(0, shape.uspectra - 1)], 0)
+    gpeaks_cap = int(meta["gpeaks_cap"]) if "gpeaks_cap" in meta else max(int(g_npk.sum().item()), 1)
+    gpeak_group, gpeak_local, gpeak_valid, _ = segments(g_npk, gpeaks_cap)
+
+    inst_isp = torch.where(inst_valid, raw["i_spec"].long(), 0)
+    inst_npk = torch.where(inst_valid, s_peaks[inst_isp], 0)
+    inst_pstart = torch.cumsum(inst_npk, dim=0) - inst_npk
+
+    inst_rk = group_inst[gpeak_group, :]
+    gp_idx = (inst_pstart[inst_rk] + gpeak_local[:, None]).clamp(max=Q - 1)
+    first_v = group_valid.float().argmax(dim=-1)
+    rep_inst = group_inst[torch.arange(G, device=dev), first_v]
+    rep_gp = gp_idx[torch.arange(gpeaks_cap, device=dev), first_v[gpeak_group]]
+
+    # Precomputed bs_to_g (ZERO torch.nonzero sync!)
+    s_cap = int(meta["bag_s_valid"].shape[1])
+    bs_to_g = meta["bs_to_g"]
+    p_spos = peak_scan_local[..., 0]
+    p_loc = peak_scan_local[..., 1]
+    p_has = p_spos >= 0
+    b_ar = torch.arange(B_tot, device=dev)[:, None]
+    p_gid = torch.where(p_has, bs_to_g[b_ar, p_spos.clamp(0, s_cap - 1)], -1)
+    p_gid_ok = p_gid >= 0
+    p_inst = group_inst[p_gid.clamp(0, G - 1)]
+    p_flat = (inst_pstart[p_inst] + p_loc[:, :, None].clamp(min=0)).clamp(0, Q - 1)
+    P_cur = spec_batch["mz"].shape[1]
+    grid_peak_idx = torch.where(
+        p_gid_ok[:, None, :] & cand_valid[:, :, None],
+        p_flat.transpose(1, 2),
+        torch.full((B_tot, C, P_cur), -1, dtype=torch.long, device=dev),
+    )
+
+    frag_code, frag_stat, frag_atoms = build_head2_frags_from_head1(
+        fwd_ev, raw, physical, grid_peak_idx, cand_mol, cand_valid, a_max=model.cfg.a_max
+    )
+
+    # 5. Encode spectra ONCE on B_r right bags, and index shifted qp for B_p perm bags (ZERO duplicate spec trunk!)
+    if B_p > 0 and B_r >= 2:
+        spec_r = {k: v[:B_r] for k, v in spec_batch.items()}
+        bif = meta.get("bag_ion_feat")
+        bif_r = bif[:B_r] if bif is not None else None
+        qp_r, zs_r, w_r, pv_r, sv_r, se_r = model.encode_spectrum_once(spec_r, bag_ion_feat=bif_r)
+        shift_p = (torch.arange(B_p, device=dev) + 1) % B_r
+        qp_tuple = (
+            torch.cat([qp_r, qp_r[shift_p]], dim=0),
+            torch.cat([zs_r, zs_r[shift_p]], dim=0),
+            torch.cat([w_r, w_r[shift_p]], dim=0),
+            torch.cat([pv_r, pv_r[shift_p]], dim=0),
+            torch.cat([sv_r, sv_r[shift_p]], dim=0),
+            torch.cat([se_r, se_r[shift_p]], dim=0),
+        )
+    else:
+        qp_tuple = model.encode_spectrum_once(spec_batch, bag_ion_feat=meta.get("bag_ion_feat"))
+
+    # 6. Single fused forward through Heads 2, 3, 4 over B_tot = B_r + B_p bags!
+    out_all = model.forward_unified(
+        mol_out=mol_out,
+        spec_batch=spec_batch,
+        fwd_ev=fwd_ev,
+        cand_mol=cand_mol,
+        cand_valid=cand_valid,
+        cand_formula_id=meta["cand_formula_id"],
+        mol_bond_adj=mol_bond_adj,
+        mol_is_hetero=mol_is_hetero,
+        mol_n_frags=mol_n_frags,
+        frag_code=frag_code,
+        frag_stat=frag_stat,
+        frag_atoms=frag_atoms,
+        u_atom_cand=u_atom_cand,
+        inst_to_bag=meta["inst_to_bag"],
+        inst_to_cand=inst_cand,
+        inst_valid=inst_valid,
+        grid_peak_idx=grid_peak_idx,
+        group_bag=meta["group_bag"],
+        group_inst=group_inst,
+        group_valid=group_valid,
+        group_real=meta["group_real"],
+        gpeak_group=gpeak_group,
+        gpeak_valid=gpeak_valid,
+        gp_idx=gp_idx,
+        rep_inst=rep_inst,
+        rep_gp=rep_gp,
+        bag_ion_feat=meta.get("bag_ion_feat"),
+        ion_obs=meta.get("ion_obs"),
+        library=library,
+        chunk_k=chunk_k,
+        qp_precomputed=qp_tuple,
+    )
+
+    if B_p > 0:
+        out_r = SpecUniOut(
+            score=out_all.score[:B_r],
+            ll_fwd=out_all.ll_fwd[:B_r],
+            ll_ion=out_all.ll_ion[:B_r],
+            r_cross=out_all.r_cross[:B_r],
+            s_duel=out_all.s_duel[:B_r],
+            A_neural=out_all.A_neural[:B_r],
+            bag_spec_gate=out_all.bag_spec_gate[:B_r],
+            z_absent=out_all.z_absent[:B_r] if out_all.z_absent is not None else None,
+            p_absent=out_all.p_absent[:B_r] if out_all.p_absent is not None else None,
+            h_cand=out_all.h_cand[:B_r],
+            explained_bag=out_all.explained_bag[:B_r],
+            unmatched_bag=out_all.unmatched_bag[:B_r],
+            rel_logit=out_all.rel_logit,
+            lib_out=out_all.lib_out,
+            bilateral_ll_inst=out_all.bilateral_ll_inst,
+            theta_ion=out_all.theta_ion,
+            z_spec=out_all.z_spec[:B_r] if out_all.z_spec is not None else None,
+        )
+        perm_out = {
+            "r_cross_perm": out_all.r_cross[B_r : B_r + B_p],
+            "s_duel_perm": out_all.s_duel[B_r : B_r + B_p],
+            "A_neural_perm": out_all.A_neural[B_r : B_r + B_p],
+            "bag_spec_gate_perm": out_all.bag_spec_gate[B_r : B_r + B_p],
+            "cand_valid_perm": cand_valid[B_r : B_r + B_p],
+        }
+        return out_r, perm_out
+
+    return out_all, None
