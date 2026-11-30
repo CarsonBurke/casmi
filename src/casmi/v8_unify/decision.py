@@ -23,9 +23,9 @@ Factorizes final issuance cleanly into three orthogonal, zero-pc_sids pillars:
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Sequence
 
 import numpy as np
 import polars as pl
@@ -90,6 +90,57 @@ def _centered_tta_upgrade_expr(
     )
 
 
+def _centered_z_upgrade_expr(
+    work: pl.DataFrame,
+    base_col: str,
+    new_col: str,
+    grp: list[str],
+    weight: float,
+    *,
+    clip_val: float = 4.5,
+) -> pl.Expr | None:
+    """Zero-offset-bias within-group z-score upgrade / blend of ``base_col`` with ``new_col``.
+
+    Computes ``z(base) + weight * (z_new_on_overlap - z_base_on_overlap)``:
+      - At 100% coverage & ``weight=1.0``: exact ``z(new_col)`` (replacement).
+      - At 100% coverage & ``weight in (0, 1)``: exact ``(1-w)*z(base) + w*z(new)`` (blend).
+      - At partial coverage: exact 0.000-sigma mean shift between covered and uncovered rows,
+        falling back cleanly to ``z(base)`` on uncovered rows and ``z(new)`` where base is null.
+    """
+    has_base = base_col in work.columns
+    has_new = new_col in work.columns
+    if not has_new or weight <= 0.0:
+        return None
+    n_v = pl.when(pl.col(new_col).is_finite()).then(pl.col(new_col).cast(pl.Float64)).otherwise(None)
+    if not has_base:
+        return ((n_v - n_v.mean().over(grp)) / n_v.std().over(grp).fill_null(0.0).replace(0.0, 1.0)).clip(
+            -clip_val, clip_val
+        )
+    b_v = pl.when(pl.col(base_col).is_finite()).then(pl.col(base_col).cast(pl.Float64)).otherwise(None)
+    z_b = ((b_v - b_v.mean().over(grp)) / b_v.std().over(grp).fill_null(0.0).replace(0.0, 1.0)).clip(
+        -clip_val, clip_val
+    )
+    both = b_v.is_not_null() & n_v.is_not_null()
+    n_ov = pl.when(both).then(n_v).otherwise(None)
+    b_ov = pl.when(both).then(b_v).otherwise(None)
+    z_n_ov = ((n_ov - n_ov.mean().over(grp)) / n_ov.std().over(grp).fill_null(0.0).replace(0.0, 1.0)).clip(
+        -clip_val, clip_val
+    )
+    z_b_ov = ((b_ov - b_ov.mean().over(grp)) / b_ov.std().over(grp).fill_null(0.0).replace(0.0, 1.0)).clip(
+        -clip_val, clip_val
+    )
+    z_n_all = ((n_v - n_v.mean().over(grp)) / n_v.std().over(grp).fill_null(0.0).replace(0.0, 1.0)).clip(
+        -clip_val, clip_val
+    )
+    return (
+        pl.when(both)
+        .then(z_b + weight * (z_n_ov - z_b_ov).fill_null(0.0))
+        .when(b_v.is_not_null())
+        .then(z_b)
+        .otherwise(z_n_all)
+    )
+
+
 def add_bilat_forward_column(
     df: pl.DataFrame,
     *,
@@ -97,13 +148,15 @@ def add_bilat_forward_column(
     alpha_bilat: float = 1.0,
     eps: float = 1e-3,
     include_fwd5_in_family: bool = False,
+    tc_v8_phys_weight: float = 0.0,
+    e2e_v11_weight: float = 0.0,
 ) -> pl.DataFrame:
-    """Apply zero-offset-bias TTA upgrades (E2E, TreeCross, Forward v4.0/v4.5) and compute ``fwd40_bilat`` & ``fwd_family``.
+    """Apply zero-offset-bias TTA/v8.1 upgrades (E2E, TreeCross, Forward v4.0/v4.5) and compute ``fwd40_bilat`` & ``fwd_family``.
 
-    ``log_seen = log(clamp(1 - fwd40_unm_sum, eps, 1))`` and every partial-coverage TTA delta
-    ``(tta - tta_stock)`` are centered within the finite subset of each ``group`` before addition
-    so partial coverage induces **exact zero** offset bias against uncovered rows, while remaining
-    mathematically identical to raw TTA + ``bilat_log`` under 100% group coverage.
+    ``log_seen = log(clamp(1 - fwd40_unm_sum, eps, 1))`` and every partial-coverage TTA/v8.1 delta
+    are centered within the finite subset of each ``group`` before addition so partial coverage
+    induces **exact zero** offset bias against uncovered rows, while remaining mathematically
+    identical to raw TTA + ``bilat_log`` under 100% group coverage.
     """
     work = df
     grp = list(group) if group is not None else (["qid", "formula"] if "formula" in work.columns else ["qid"])
@@ -117,6 +170,20 @@ def add_bilat_forward_column(
             expr_u = _centered_tta_upgrade_expr(work, base_c, tta_c, st_c, grp)
             if expr_u is not None:
                 work = work.with_columns(expr_u.cast(pl.Float64).alias(base_c))
+
+    # Zero-bias centered z-upgrade / blend for TreeCross-v8-phys and E2E v11.1 (no-op when weight == 0)
+    if tc_v8_phys_weight > 0.0 and "tc_v8_phys_rag" in work.columns:
+        expr_tc8 = _centered_z_upgrade_expr(work, "tc_rag", "tc_v8_phys_rag", grp, tc_v8_phys_weight)
+        if expr_tc8 is not None:
+            work = work.with_columns(expr_tc8.cast(pl.Float64).alias("tc_rag"))
+    if e2e_v11_weight > 0.0 and "e2e_v11_score" in work.columns:
+        expr_e11 = _centered_z_upgrade_expr(work, "e2e_score", "e2e_v11_score", grp, e2e_v11_weight)
+        if expr_e11 is not None:
+            work = work.with_columns(expr_e11.cast(pl.Float64).alias("e2e_score"))
+
+    # Derive SpecDuel comparative physics residual on SwapGuard tables if raw (specduel, specduel_ll) provided
+    if "sd_phys_resid" not in work.columns and "sd_sg_specduel" in work.columns and "sd_sg_ll" in work.columns:
+        work = work.with_columns((pl.col("sd_sg_specduel") - pl.col("sd_sg_ll")).cast(pl.Float64).alias("sd_phys_resid"))
 
     # Resolve effective v4.0 base (centered TTA delta over stock when fwd40_stock_ll present)
     v40_expr: pl.Expr | None = None
@@ -322,6 +389,9 @@ class PurePhysicsModel:
     w_neg_unm: float = 0.0
     pct_mix: float = 0.0
     include_fwd5_in_family: bool = False
+    tc_v8_phys_weight: float = 0.0
+    e2e_v11_weight: float = 0.0
+    w_specduel_resid: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -333,7 +403,12 @@ class PurePhysicsModel:
     def score(self, df: pl.DataFrame, *, group: Sequence[str] = ("qid",)) -> np.ndarray:
         assert_no_forbidden_features(df.columns, context="pure-physics-score")
         work = add_bilat_forward_column(
-            df, group=group, alpha_bilat=self.alpha_bilat, include_fwd5_in_family=self.include_fwd5_in_family
+            df,
+            group=group,
+            alpha_bilat=self.alpha_bilat,
+            include_fwd5_in_family=self.include_fwd5_in_family,
+            tc_v8_phys_weight=self.tc_v8_phys_weight,
+            e2e_v11_weight=self.e2e_v11_weight,
         )
         num = np.zeros(work.height, dtype=np.float64)
         den = np.zeros(work.height, dtype=np.float64)
@@ -355,7 +430,16 @@ class PurePhysicsModel:
             z_u = z_within_group(neg, "__neg_unm", group=group, clip_val=4.5)
             num += np.where(fin, self.w_neg_unm * z_u, 0.0)
             den += np.where(fin, self.w_neg_unm, 0.0)
-        return np.where(den > 0.0, num / np.maximum(den, 1e-12), np.nan)
+        base = np.where(den > 0.0, num / np.maximum(den, 1e-12), np.nan)
+        if self.w_specduel_resid > 0.0 and "sd_phys_resid" in work.columns:
+            # Native bag_spec_gate-gated comparative residual: center on finite rows (0-sigma partial-coverage bias)
+            # without dividing by std so bag_spec_gate cleanly suppresses foreign/SwapGuard-perm spectra.
+            grp = list(group)
+            x = pl.when(pl.col("sd_phys_resid").is_finite()).then(pl.col("sd_phys_resid").cast(pl.Float64)).otherwise(None)
+            sd_c = (x - x.mean().over(grp)).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0)
+            sd_arr = work.select(sd_c).to_series().to_numpy()
+            base = np.where(np.isfinite(base), base + self.w_specduel_resid * sd_arr, base)
+        return base
 
     @classmethod
     def fit(
@@ -373,11 +457,19 @@ class PurePhysicsModel:
         l2: float = 0.35,
         min_weight_share: float = 0.15,
         include_fwd5_in_family: bool = False,
+        tc_v8_phys_weight: float = 0.0,
+        e2e_v11_weight: float = 0.0,
+        w_specduel_resid: float = 0.0,
     ) -> PurePhysicsModel:
         """Fit strictly positive, diversified physics consensus weights on W1 disjoint listed rows."""
         assert_no_forbidden_features(df.columns, context="pure-physics-fit")
         work = add_bilat_forward_column(
-            df, group=group, alpha_bilat=alpha_bilat, include_fwd5_in_family=include_fwd5_in_family
+            df,
+            group=group,
+            alpha_bilat=alpha_bilat,
+            include_fwd5_in_family=include_fwd5_in_family,
+            tc_v8_phys_weight=tc_v8_phys_weight,
+            e2e_v11_weight=e2e_v11_weight,
         )
         present = tuple(dict.fromkeys(c for c in (*engine_cols, *extra_plugin_cols) if c in work.columns))
         if not present:
@@ -474,6 +566,9 @@ class PurePhysicsModel:
             w_neg_unm=w_neg_unm,
             pct_mix=pct_mix,
             include_fwd5_in_family=include_fwd5_in_family,
+            tc_v8_phys_weight=tc_v8_phys_weight,
+            e2e_v11_weight=e2e_v11_weight,
+            w_specduel_resid=w_specduel_resid,
         )
 
 
@@ -583,6 +678,26 @@ class Arm1WithinFormulaModel:
                     active = c_std > 1e-4
                     gate = np.exp(-self.ionize_margin_gate * s2_grp_margin_z) if self.ionize_margin_gate > 0.0 else 1.0
                     r_c = np.where(active, gate * z_c, 0.0)
+                else:
+                    r_c = np.zeros(work.height, dtype=np.float64)
+            elif c == "sd_neural_resid":
+                # Native bag_spec_gate-gated comparative residual: center to exact zero mean on finite
+                # rows within (qid, formula) (0.000-sigma partial-coverage bias, zero on unscored rows)
+                # WITHOUT subtracting z_s2 and WITHOUT dividing by std (preserving bag_spec_gate!).
+                if c in work.columns:
+                    x = pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None)
+                    r_c = (
+                        work.select((x - x.mean().over("qid", "formula")).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0))
+                        .to_series()
+                        .to_numpy()
+                    )
+                else:
+                    r_c = np.zeros(work.height, dtype=np.float64)
+            elif c == "sd_copeland":
+                # Comparative pairwise Copeland score: zero-mean within-formula standardized on finite rows
+                # WITHOUT subtracting z_s2 so continuous s2 + s2_gap_z + c2 margins stay intact.
+                if c in work.columns:
+                    r_c = z_within_group(work, c, clip_val=3.5)
                 else:
                     r_c = np.zeros(work.height, dtype=np.float64)
             else:

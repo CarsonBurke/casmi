@@ -8,10 +8,16 @@ uniquely keyed on ``(qid, ik14)``, pass ``check_unsealed`` (H2 sealed), and cont
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Mapping
 
 from casmi.v8_unify.replay import EnginePlugin
+
+
+def _as_paths(val: Path | Sequence[Path]) -> tuple[Path, ...]:
+    if isinstance(val, (str, Path)):
+        return (Path(val),)
+    return tuple(Path(p) for p in val)
 
 
 def build_plugin_manifest(
@@ -20,13 +26,17 @@ def build_plugin_manifest(
     np500_top64_tta_dir: Path | None = None,
     e2e_tta: Mapping[str, Path] | None = None,
     e2e_tta_mode: str = "prod_v1",
+    e2e_v11: Mapping[str, Path] | None = None,
     treecross_tta: Mapping[str, Path] | None = None,
+    treecross_v8_phys: Mapping[str, Path] | None = None,
     forward_tta: Mapping[str, Path] | None = None,
     forward_tta_v40: Mapping[str, Path] | None = None,
     forward_tta_v45: Mapping[str, Path] | None = None,
     ionize_bayes: Mapping[str, Path] | None = None,
     forward_v5: Mapping[str, Path] | None = None,
     specduel: Mapping[str, Path] | None = None,
+    specduel_v5: Mapping[str, Path | Sequence[Path]] | None = None,
+    specduel_mode: str = "neural_resid",
 ) -> dict[str, list[EnginePlugin]]:
     """Build per-panel ``EnginePlugin`` lists for ``fit_eval.py`` and live serving.
 
@@ -246,6 +256,18 @@ def build_plugin_manifest(
             {"bilateral_ll": "fwd5_ll", "score": "fwd5_ll", "forward_v5_ll": "fwd5_ll", "fwd5_ll": "fwd5_ll"},
             True,
         ),
+        (
+            "e2e_v11",
+            e2e_v11,
+            {
+                "e2e_v11_score": "e2e_v11_score",
+                "e2e_score": "e2e_v11_score",
+                "score": "e2e_v11_score",
+                "e2e_v11_norag": "e2e_v11_norag",
+                "p_absent": "e2e_v11_p_absent",
+            },
+            True,
+        ),
         ("specduel", specduel, {"score": "specduel_score", "specduel_score": "specduel_score", "duel_score": "specduel_score"}, True),
     )
     for eng_name, mapping, col_map, is_phys in specs:
@@ -259,8 +281,84 @@ def build_plugin_manifest(
             out[panel_key].append(
                 EnginePlugin(
                     name=eng_name,
-                    paths=(Path(path),),
+                    paths=_as_paths(path),
                     column_map=dict(col_map),
+                    is_pure_physics=is_phys,
+                )
+            )
+
+    if treecross_v8_phys:
+        for panel_key, path in treecross_v8_phys.items():
+            if panel_key not in out:
+                raise ValueError(f"unknown panel key {panel_key!r} for plugin treecross_v8_phys")
+            # SwapGuard tables have no RAG (only tc_v8_phys_norag & tc_v8_phys_bi); map norag -> tc_v8_phys_rag
+            # when tc_v8_phys_rag is absent so PurePhysicsModel scores TreeCross-v8-phys directly on SwapGuard!
+            if panel_key in ("sg_right", "sg_perm"):
+                tc8_map = {
+                    "tc_v8_phys_rag": "tc_v8_phys_rag",
+                    "tc_v8_phys_norag": "tc_v8_phys_rag",
+                    "tc_v8_phys_bi": "tc_v8_phys_bi",
+                }
+            else:
+                tc8_map = {
+                    "tc_v8_phys_rag": "tc_v8_phys_rag",
+                    "tc_v8_phys_norag": "tc_v8_phys_norag",
+                    "tc_v8_phys_bi": "tc_v8_phys_bi",
+                }
+            out[panel_key].append(
+                EnginePlugin(
+                    name="treecross_v8_phys",
+                    paths=_as_paths(path),
+                    column_map=tc8_map,
+                    is_pure_physics=True,
+                )
+            )
+
+    if specduel_v5:
+        if specduel_mode not in ("neural_resid", "copeland", "both", "phys_resid", "phys_and_arm1"):
+            raise ValueError(f"unknown specduel_mode={specduel_mode!r}")
+        for panel_key, path_val in specduel_v5.items():
+            if panel_key not in out:
+                raise ValueError(f"unknown panel key {panel_key!r} for plugin specduel_v5")
+            if panel_key in ("sg_right", "sg_perm"):
+                if specduel_mode in ("phys_resid", "phys_and_arm1"):
+                    out[panel_key].append(
+                        EnginePlugin(
+                            name="specduel_v5_sg",
+                            paths=_as_paths(path_val),
+                            column_map={"specduel": "sd_sg_specduel", "specduel_ll": "sd_sg_ll"},
+                            is_pure_physics=True,
+                        )
+                    )
+                continue
+            if specduel_mode == "neural_resid":
+                sd_map = {"neural_resid": "sd_neural_resid"}
+                is_phys = False
+            elif specduel_mode == "copeland":
+                sd_map = {"copeland": "sd_copeland"}
+                is_phys = False
+            elif specduel_mode == "both":
+                sd_map = {"neural_resid": "sd_neural_resid", "copeland": "sd_copeland"}
+                is_phys = False
+            elif specduel_mode == "phys_resid":
+                sd_map = {"neural_resid": "sd_phys_resid"}
+                is_phys = True
+            else:  # phys_and_arm1
+                out[panel_key].append(
+                    EnginePlugin(
+                        name="specduel_v5_phys",
+                        paths=_as_paths(path_val),
+                        column_map={"neural_resid": "sd_phys_resid"},
+                        is_pure_physics=True,
+                    )
+                )
+                sd_map = {"neural_resid": "sd_neural_resid"}
+                is_phys = False
+            out[panel_key].append(
+                EnginePlugin(
+                    name="specduel_v5",
+                    paths=_as_paths(path_val),
+                    column_map=sd_map,
                     is_pure_physics=is_phys,
                 )
             )

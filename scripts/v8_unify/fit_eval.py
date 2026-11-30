@@ -16,20 +16,20 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-import numpy as np
-import polars as pl
+import numpy as np  # noqa: E402
+import polars as pl  # noqa: E402
 
-from casmi import compile_cache, usage
-from casmi.absent import slotfill
-from casmi.v8_unify.decision import (
+from casmi import compile_cache, usage  # noqa: E402
+from casmi.absent import slotfill  # noqa: E402
+from casmi.v8_unify.decision import (  # noqa: E402
     Arm1WithinFormulaModel,
     Arm2CrossChannelInterleave,
     PurePhysicsModel,
     make_family_folds,
     save_artifact,
 )
-from casmi.v8_unify.plugins import build_plugin_manifest
-from casmi.v8_unify.replay import (
+from casmi.v8_unify.plugins import build_plugin_manifest  # noqa: E402
+from casmi.v8_unify.replay import (  # noqa: E402
     SLOT_WEIGHTS_REL,
     EnginePlugin,
     UnifiedPanel,
@@ -225,11 +225,25 @@ def main() -> None:
     ap.add_argument("--alpha-bilat", type=float, default=1.0)
     ap.add_argument("--e2e-tta-dir", type=Path, default=None)
     ap.add_argument("--e2e-tta-mode", choices=("prod_v1", "fast_v1"), default="prod_v1")
+    ap.add_argument("--e2e-v11-dir", type=Path, default=None, help="Drop-in E2E v11.1 v8_export dir")
+    ap.add_argument("--e2e-v11-weight", type=float, default=None, help="Zero-bias z-upgrade weight for E2E v11.1 (1.0=replace, (0,1)=blend; default 1.0 when dir set)")
     ap.add_argument("--tc-tta-dir", type=Path, default=None)
+    ap.add_argument("--tc-v8-phys-dir", type=Path, default=None, help="Drop-in TreeCross-v8-phys v8_export dir")
+    ap.add_argument("--tc-v8-phys-weight", type=float, default=None, help="Zero-bias z-upgrade weight for TreeCross-v8-phys (1.0=replace, (0,1)=blend; default 1.0 when dir set and not --tc-v8-phys-sep)")
+    ap.add_argument("--tc-v8-phys-sep", action="store_true", help="Include tc_v8_phys_rag as a separate physics pillar instead of upgrading tc_rag")
     ap.add_argument("--fwd40-tta-dir", type=Path, default=None)
     ap.add_argument("--fwd45-tta-dir", type=Path, default=None)
     ap.add_argument("--fwd5-dir", type=Path, default=None)
     ap.add_argument("--fwd5-in-family", action="store_true", help="Blend fwd5_ll inside fwd_family instead of separate 4th pillar")
+    ap.add_argument("--specduel-v7fix-dir", type=Path, default=None, help="SpecDuel v5 v5-v7fix dir (lane-{0..6}, h1, np500 finalist parquets)")
+    ap.add_argument("--specduel-sg-dir", type=Path, default=None, help="SpecDuel v5 standalone SwapGuard dir (np500-table[-_perm]-scores.parquet)")
+    ap.add_argument(
+        "--specduel-mode",
+        choices=("neural_resid", "copeland", "both", "phys_resid", "phys_and_arm1"),
+        default="neural_resid",
+        help="How to inject SpecDuel v5 into v8-unify",
+    )
+    ap.add_argument("--specduel-phys-weight", type=float, default=0.35, help="Weight on sd_phys_resid inside PurePhysicsModel when phys_resid/phys_and_arm1")
     ap.add_argument("--ionize-bayes-dir", type=Path, default=None)
     ap.add_argument("--ionize-margin-gate", type=float, default=0.0)
     ap.add_argument("--drop-fwd44", action="store_true", help="Drop archived fwd44_ll to test lean serving parity")
@@ -293,6 +307,60 @@ def main() -> None:
         ("sg_perm", "sg_perm.parquet"),
         ("sg_perm", "np500-table_perm.parquet"),
     ))
+    e2e_v11_map = _dir_map(args.e2e_v11_dir, (
+        ("w1", "w1.parquet"),
+        ("h1", "h1.parquet"),
+        ("h1", "h1-k128.parquet"),
+        ("np500", "np500.parquet"),
+        ("np500", "np500-k128.parquet"),
+        ("sg_right", "sg_right.parquet"),
+        ("sg_right", "np500-table.parquet"),
+        ("sg_perm", "sg_perm.parquet"),
+        ("sg_perm", "np500-table_perm.parquet"),
+    ))
+    tc_v8_phys_map = _dir_map(args.tc_v8_phys_dir, (
+        ("w1", "w1.parquet"),
+        ("h1", "h1.parquet"),
+        ("np500", "np500.parquet"),
+        ("sg_right", "sg_right.parquet"),
+        ("sg_perm", "sg_perm.parquet"),
+    ))
+    specduel_v5_map: dict[str, Path | tuple[Path, ...]] | None = None
+    if args.specduel_v7fix_dir is not None or args.specduel_sg_dir is not None:
+        sd_m: dict[str, Path | tuple[Path, ...]] = {}
+        if args.specduel_v7fix_dir is not None:
+            sd_d = Path(args.specduel_v7fix_dir)
+            w1_lanes = tuple(sorted(sd_d.glob("lane-*-finalist-scores.parquet")))
+            if w1_lanes:
+                sd_m["w1"] = w1_lanes
+            elif (sd_d / "w1.parquet").is_file():
+                sd_m["w1"] = sd_d / "w1.parquet"
+            for k, fn in (("h1", "h1-finalist-scores.parquet"), ("np500", "np500-finalist-scores.parquet")):
+                if (sd_d / fn).is_file():
+                    sd_m[k] = sd_d / fn
+        if args.specduel_sg_dir is not None:
+            sg_d = Path(args.specduel_sg_dir)
+            for k, fn in (("sg_right", "np500-table-scores.parquet"), ("sg_perm", "np500-table_perm-scores.parquet")):
+                if (sg_d / fn).is_file():
+                    sd_m[k] = sg_d / fn
+        specduel_v5_map = sd_m or None
+
+    tc_v8_phys_weight = (
+        0.0
+        if (tc_v8_phys_map is None or args.tc_v8_phys_sep)
+        else (1.0 if args.tc_v8_phys_weight is None else float(args.tc_v8_phys_weight))
+    )
+    e2e_v11_weight = (
+        0.0
+        if e2e_v11_map is None
+        else (1.0 if args.e2e_v11_weight is None else float(args.e2e_v11_weight))
+    )
+    w_specduel_resid = (
+        float(args.specduel_phys_weight)
+        if (specduel_v5_map is not None and args.specduel_mode in ("phys_resid", "phys_and_arm1"))
+        else 0.0
+    )
+
     ionize_map = _dir_map(args.ionize_bayes_dir, (
         ("w1", "w1_ionize_scores.parquet"),
         ("h1", "h1_k128_ionize_scores.parquet"),
@@ -300,16 +368,35 @@ def main() -> None:
     ))
     np500_top64_dir = args.np500_top64_dir if (args.np500_top64_dir and args.np500_top64_dir.is_dir()) else None
     np500_top64_tta_dir = args.np500_top64_tta_dir if (args.np500_top64_tta_dir and args.np500_top64_tta_dir.is_dir()) else None
-    if any(x is not None for x in (np500_top64_dir, np500_top64_tta_dir, e2e_tta_map, tc_tta_map, fwd40_tta_map, fwd45_tta_map, fwd5_map, ionize_map)):
+    if any(
+        x is not None
+        for x in (
+            np500_top64_dir,
+            np500_top64_tta_dir,
+            e2e_tta_map,
+            e2e_v11_map,
+            tc_tta_map,
+            tc_v8_phys_map,
+            fwd40_tta_map,
+            fwd45_tta_map,
+            fwd5_map,
+            specduel_v5_map,
+            ionize_map,
+        )
+    ):
         m_extra = build_plugin_manifest(
             np500_top64_dir=np500_top64_dir,
             np500_top64_tta_dir=np500_top64_tta_dir,
             e2e_tta=e2e_tta_map,
             e2e_tta_mode=args.e2e_tta_mode,
+            e2e_v11=e2e_v11_map,
             treecross_tta=tc_tta_map,
+            treecross_v8_phys=tc_v8_phys_map,
             forward_tta_v40=fwd40_tta_map,
             forward_tta_v45=fwd45_tta_map,
             forward_v5=fwd5_map,
+            specduel_v5=specduel_v5_map,
+            specduel_mode=args.specduel_mode,
             ionize_bayes=ionize_map,
         )
         for k, plist in m_extra.items():
@@ -368,11 +455,16 @@ def main() -> None:
         # Pure-physics extra plugin cols (excluding standard core overrides)
         core_known = {"e2e_score", "e2e_ll", "e2e_r_iso", "e2e_p_absent", "e2e_norag",
                       "e2e_tta_score", "e2e_tta_stock",
+                      "e2e_v11_score", "e2e_v11_norag", "e2e_v11_p_absent",
                       "tc_rag", "tc_norag", "tc_bi", "tc_tta_rag", "tc_tta_stock", "tc_tta_norag",
+                      "tc_v8_phys_norag", "tc_v8_phys_bi",
+                      "sd_phys_resid", "sd_sg_specduel", "sd_sg_ll",
                       "fwd40_ll", "fwd40_expl", "fwd40_unm_sum", "fwd40_unm_max", "fwd40_stock_ll",
                       "fwd44_ll", "fwd44_expl",
                       "fwd45_ll", "fwd45_expl", "fwd45_stock_ll",
                       "fwd40_tta_ll", "fwd45_tta_ll", "fwd_tta_ll", "w5_q", "w5_pmi", "w5_prior", "n_scans"}
+        if not args.tc_v8_phys_sep:
+            core_known = core_known | {"tc_v8_phys_rag"}
         if args.fwd5_in_family:
             core_known = core_known | {"fwd5_ll"}
         extra_phys_cols = tuple(
@@ -410,6 +502,9 @@ def main() -> None:
                 group=("qid", "formula"),
                 alpha_bilat=args.alpha_bilat,
                 include_fwd5_in_family=args.fwd5_in_family,
+                tc_v8_phys_weight=tc_v8_phys_weight,
+                e2e_v11_weight=e2e_v11_weight,
+                w_specduel_resid=w_specduel_resid,
             )
             fold_phys.append(pm)
 
@@ -445,10 +540,15 @@ def main() -> None:
             va_2, _ = m2.score(va_mod, va_1b, va_m)
             oof_scores_2[va_row] = va_2
 
+            ext_str = (
+                " ext=" + str(dict(zip(m1.extra_plugin_cols, [round(x, 3) for x in m1.extra_plugin_weights], strict=True)))
+                if m1.extra_plugin_cols
+                else ""
+            )
             print(
-                f"  Fold {f}: phys={dict(zip(pm.engine_cols, [round(x,2) for x in pm.weights]))} | "
+                f"  Fold {f}: phys={dict(zip(pm.engine_cols, [round(x,2) for x in pm.weights], strict=True))} | "
                 f"s2_gap={m1.w_s2_gap_z:.2f} c2=[{m1.w_c2_lo:.2f},{m1.w_c2_hi:.2f}](a={m1.alpha_q:.2f}) "
-                f"w_phys={m1.w_phys:.2f} w_w5={m1.w_w5:.2f} w_c2_med={va_diag['w_c2_p50']:.2f}",
+                f"w_phys={m1.w_phys:.2f} w_w5={m1.w_w5:.2f}{ext_str} w_c2_med={va_diag['w_c2_p50']:.2f}",
                 flush=True,
             )
 
@@ -460,10 +560,13 @@ def main() -> None:
             w_neg_unm=fold_phys[0].w_neg_unm,
             pct_mix=fold_phys[0].pct_mix,
             include_fwd5_in_family=fold_phys[0].include_fwd5_in_family,
+            tc_v8_phys_weight=fold_phys[0].tc_v8_phys_weight,
+            e2e_v11_weight=fold_phys[0].e2e_v11_weight,
+            w_specduel_resid=fold_phys[0].w_specduel_resid,
         )
         sg_res = evaluate_swapguard(sg_right, sg_perm, sg_queries, avg_phys.score(sg_right), avg_phys.score(sg_perm))
         print(
-            f"\n[SWAPGUARD Pure-Physics] weights={dict(zip(avg_phys.engine_cols, [round(x, 4) for x in avg_phys.weights]))}\n"
+            f"\n[SWAPGUARD Pure-Physics] weights={dict(zip(avg_phys.engine_cols, [round(x, 4) for x in avg_phys.weights], strict=True))}\n"
             f"  right_mrr={sg_res['right_mrr']:.5f} | perm_mrr={sg_res['perm_mrr']:.5f} (<= {sg_res['perm_cap']}) | "
             f"median_rho={sg_res['median_rho']:.5f} (<= {sg_res['rho_cap']}) | PASSED={sg_res['passed']}",
             flush=True,
