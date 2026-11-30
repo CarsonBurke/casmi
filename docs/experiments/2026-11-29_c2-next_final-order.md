@@ -2,8 +2,8 @@
 date: 2026-11-29
 line: c2-next
 arm: final-order
-status: running
-result: "Frozen writer W1 +.00709 [.00331,.01087] on 2,736 owners, below the +.010 point gate. H1 flat, W1 absent C3 +.06658, z_np log-joint +.00843. NP500 exact read pending."
+status: completed
+result: "Frozen writer W1 +.00709 [.00331,.01087] on 2,736 owners, below the +.010 point gate. NP500 and H1 flat. W1 absent C3 +.06658, z_np log-joint +.00843. No ship."
 topics: likelihood-q, forward-model, neural-ranker, training-recipe, c3-absent-truth, shortcut-leakage, eval-protocol
 code: src/casmi/c2_next/reader.py, scripts/c2_next/slate.py, scripts/c2_next/teacher_q.py, scripts/c2_next/teacher_forward.py, scripts/c2_next/mine.py, scripts/c2_next/fit.py, scripts/c2_next/score.py, scripts/c2_next/replay.py
 scratch: data/tmp/c2_next_20261129
@@ -138,3 +138,11 @@ The z_np treatment preserves the five-formula writer's occupied ranks and its co
 Damage to the 19 incumbent correct heads costs 11.72 of the 17.44 gross RR lost. Eleven fall to rank two, four to rank three, two outside the 25 issued metric keys, and one each to ranks four and five. The checkpoint would need 7.97 more net RR across W1 to meet the point criterion. The hard-present and absent-cell gains establish order signal within the fixed support, with the aggregate constrained by how the read treats otherwise-correct decisions. The result applies to this yielded endpoint and the fixed scope of eligible hypotheses.
 
 CPU attempt 30772 completed W1 and H1, then hit its 250-s cap in the frozen NP500 top-100 key stage. The frozen key retains input stereochemistry during tautomer enumeration, so the current stereo-free cache cannot directly stand in. The NP500 retry warms both frozen top-100 arms together with the identical archived key function and transactional 4,096-literal parts. Smaller 32-literal tasks reduce ordered-worker tail stalls. The fixed CPU writer still selects the two literal outputs, including its tie order. Price at most about 50k cold baseline keys plus changed-arm keys, roughly 500–3,600 CPU-s and 250–1,050 s wall with four CPUs, 4G cap and 1,200 s time limit. Prior peak was 2.3 GiB anon.
+
+### 2026-11-29 · Completed external read and release decision
+
+NP500 is flat at .82126 issued MRR@25, delta .00000 [.00000,.00000] over 500 owners and 485 families. There are no rescues, harms, new heads or damage to the 372 correct heads. All 142,555 eligible candidates scored. The control matches its archived literals and the treatment preserves the two pinned nonmember library heads. Ordered answer lists differ for 462 NP500 and 145 H1 owners, while their truth ranks are identical in both arms.
+
+NP500 job 30782 keyed 54,469 distinct top-100 literals across both arms, then ran the pinned CPU writer as recorded. It took 853 s, about 2,545 CPU-s and 3.64 GiB charged including file pages. The in-scope sampler recorded 3.03 GiB peak anon. [Combined report and file digests](../../data/tmp/c2_next_20261129/issued/report.json) · [Exact NP500 replay receipt](../../data/tmp/c2_next_20261129/issued-np500/report.json)
+
+The lower-bound and NP500 gates pass. The W1 point estimate misses +.010, so retain the infrastructure and results as a completed experiment. Further training is held for the lead's architecture review. No Kaggle candidate was created. The T4 cost range above remains a projection, with the exact online geometry work and T4 runtime unmeasured.
