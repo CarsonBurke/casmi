@@ -173,8 +173,14 @@ class SpecUniDuelHead(nn.Module):
         self.obs_in = nn.Sequential(nn.Linear(obs_in, d), nn.LayerNorm(d), nn.SiLU())
         self.abs_in = nn.Sequential(nn.Linear(abs_in, d), nn.LayerNorm(d), nn.SiLU())
 
-        self.obs_axial = nn.ModuleList(CandidateAxisBlock(d, cfg.duel_heads) for _ in range(cfg.duel_axial_layers))
-        self.abs_axial = nn.ModuleList(CandidateAxisBlock(d, cfg.duel_heads) for _ in range(cfg.duel_axial_layers))
+        self.obs_axial = nn.ModuleList(
+            CandidateAxisBlock(d, cfg.duel_heads, layerscale_init=cfg.layerscale_init)
+            for _ in range(cfg.duel_axial_layers)
+        )
+        self.abs_axial = nn.ModuleList(
+            CandidateAxisBlock(d, cfg.duel_heads, layerscale_init=cfg.layerscale_init)
+            for _ in range(cfg.duel_axial_layers)
+        )
 
         self.obs_pool_q = nn.Linear(d, 1)
         self.abs_pool_q = nn.Linear(d, 1)
@@ -612,6 +618,7 @@ class SpecUni(nn.Module):
                 comp_same_formula_only=cfg.comp_same_formula_only,
                 use_ssmax=cfg.use_ssmax,
                 use_p2a_hit_bias=cfg.use_p2a_hit_bias,
+                layerscale_init=cfg.layerscale_init,
             )
             for i in range(cfg.cross_layers)
         )
