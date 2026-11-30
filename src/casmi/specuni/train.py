@@ -42,10 +42,13 @@ from casmi.ionize.train import _adduct_ce_term_torch, _load_csr, _within_formula
 from casmi.isoformer.library_data import LibrarySidecar, move_library
 from casmi.specuni.config import SpecUniConfig
 from casmi.specuni.data import (
+    DOMAIN_REBALANCE_WEIGHTS,
     ROOT,
     FastBagPacker,
+    compute_domain_bag_weights,
     pack_corpus_mols_for_graphormer,
     run_unified_step_from_raw,
+    sample_weighted_epoch_order,
 )
 from casmi.specuni.losses import (
     build_l2sp_anchors,
@@ -148,6 +151,20 @@ def _ema_update(ema: SpecUni, model: SpecUni, decay: float) -> None:
             be.data.copy_(bm.data)
 
 
+def _parse_domain_weights(spec: str | None) -> dict[str, float]:
+    """Parse `'timstof=0.85,qtof=1.40,orbitrap=1.15,itft=1.25'` over defaults."""
+    out = dict(DOMAIN_REBALANCE_WEIGHTS)
+    if not spec:
+        return out
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        k, v = part.split("=", 1)
+        out[k.strip()] = float(v.strip())
+    return out
+
+
 class _PrefetchBatches:
     """Background multi-threaded prefetcher using FastBagPacker with pinned host buffers (0 ms main-thread wait)."""
 
@@ -164,6 +181,7 @@ class _PrefetchBatches:
         n_workers: int = 4,
         q_size: int = 8,
         pin: bool = True,
+        bag_weights: np.ndarray | None = None,
     ):
         import queue
         import threading
@@ -173,16 +191,21 @@ class _PrefetchBatches:
         self._stop = threading.Event()
         self._pool = ThreadPoolExecutor(max_workers=n_workers)
 
+        def _next_order(rng: np.random.Generator) -> np.ndarray:
+            if bag_weights is not None:
+                return sample_weighted_epoch_order(bag_weights, rng)
+            return rng.permutation(len(bags))
+
         def _producer():
             rng = np.random.default_rng(seed)
-            order = rng.permutation(len(bags))
+            order = _next_order(rng)
             ptr = 0
             futs = []
             try:
                 while not self._stop.is_set():
                     while len(futs) < n_workers * 2 and not self._stop.is_set():
                         if ptr + batch_bags > len(order):
-                            order = rng.permutation(len(bags))
+                            order = _next_order(rng)
                             ptr = 0
                         bb = [bags[int(i)] for i in order[ptr : ptr + batch_bags]]
                         ptr += batch_bags
@@ -244,6 +267,8 @@ def run_profile(args: argparse.Namespace) -> None:
             model,
             base_lr=3e-4,
             backbone_lr_scale=args.backbone_lr_scale,
+            bottom_gnn_lr_scale=args.bottom_gnn_lr_scale,
+            bottom_gnn_layers=args.bottom_gnn_layers,
             freeze_bottom_gnn_layers=args.freeze_bottom_gnn,
         )
     )
@@ -253,12 +278,18 @@ def run_profile(args: argparse.Namespace) -> None:
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     train_s_max = min(cfg.s_max, args.train_s_max)
     bags = _load_s3_bags(S3_STRICT_DIR, split="fit", max_cands=args.cands, max_scans=train_s_max, seed=42)
+    bag_weights = None
+    if args.domain_rebalance:
+        bag_weights, dom_summary = compute_domain_bag_weights(
+            bags, spectra, _parse_domain_weights(args.domain_weights)
+        )
+        print(f"[profile] domain-rebalanced sampling: {json.dumps(dom_summary)}", flush=True)
     packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max)
     B = args.batch_bags
     perm_b = max(2, B // 2)
     pf = _PrefetchBatches(
         packer, bags, batch_bags=B, c_max=args.cands, s_max=train_s_max, perm_b=perm_b,
-        seed=42, n_workers=4, q_size=8, pin=(device.type == "cuda"),
+        seed=42, n_workers=4, q_size=8, pin=(device.type == "cuda"), bag_weights=bag_weights,
     )
 
     if device.type == "cuda":
@@ -660,6 +691,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
         model,
         base_lr=args.lr,
         backbone_lr_scale=args.backbone_lr_scale,
+        bottom_gnn_lr_scale=args.bottom_gnn_lr_scale,
+        bottom_gnn_layers=args.bottom_gnn_layers,
         cascade_lr_scale=0.05,
         weight_decay=0.02,
         freeze_bottom_gnn_layers=args.freeze_bottom_gnn,
@@ -674,6 +707,12 @@ def run_stage2a(args: argparse.Namespace) -> None:
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     train_s_max = min(cfg.s_max, args.train_s_max)
     fit_bags = _load_s3_bags(S3_STRICT_DIR, split="fit", max_cands=args.cands, max_scans=train_s_max, seed=args.seed)
+    bag_weights = None
+    if args.domain_rebalance:
+        bag_weights, dom_summary = compute_domain_bag_weights(
+            fit_bags, spectra, _parse_domain_weights(args.domain_weights)
+        )
+        print(f"[stage2a] domain-rebalanced sampling: {json.dumps(dom_summary)}", flush=True)
     print(f"[stage2a] loaded {len(fit_bags):,} fit bags (cands<={args.cands}, train_s_max={train_s_max})", flush=True)
 
     np.random.default_rng(args.seed + start_step)
@@ -696,6 +735,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
     pf = _PrefetchBatches(
         packer, fit_bags, batch_bags=B, c_max=args.cands, s_max=train_s_max, perm_b=perm_b,
         seed=args.seed + start_step, n_workers=4, q_size=8, pin=(device.type == "cuda"),
+        bag_weights=bag_weights,
     )
     model.train()
     try:
@@ -713,8 +753,10 @@ def run_stage2a(args: argparse.Namespace) -> None:
             meta = _move_to_dev(meta_cpu, device)
 
             opt.zero_grad(set_to_none=True)
-            # Ramp s3_perm_weight smoothly over steps 400..1200 so r_cross builds healthy amplitude before SwapGuard tightening
-            perm_ramp = min(1.0, max(0.05, (step - 400) / 800.0)) if step > 400 else 0.05
+            # Ramp s3_perm_weight smoothly after r_cross builds healthy amplitude so SwapGuard never collapses r_cross
+            p_start = int(args.perm_ramp_start)
+            p_span = max(1, int(args.perm_ramp_steps))
+            perm_ramp = min(1.0, max(0.05, (step - p_start) / float(p_span))) if step > p_start else 0.05
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
                 out, perm_out = run_unified_step_from_raw(model, raw, shape, meta, compute_perm=True)
                 loss_out = compute_specuni_loss(
@@ -1046,6 +1088,10 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--duel-axial-layers", type=int, default=2)
     sp_p.add_argument("--freeze-bottom-gnn", type=int, default=4)
     sp_p.add_argument("--backbone-lr-scale", type=float, default=0.15)
+    sp_p.add_argument("--bottom-gnn-lr-scale", type=float, default=None)
+    sp_p.add_argument("--bottom-gnn-layers", type=int, default=3)
+    sp_p.add_argument("--domain-rebalance", action=argparse.BooleanOptionalAction, default=False)
+    sp_p.add_argument("--domain-weights", type=str, default="")
     sp_p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     sp_p.add_argument("--out-dir", type=Path, default=None)
 
@@ -1065,11 +1111,17 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--cross-layers", type=int, default=3)
     sp_2a.add_argument("--duel-axial-layers", type=int, default=2)
     sp_2a.add_argument("--backbone-lr-scale", type=float, default=0.15)
+    sp_2a.add_argument("--bottom-gnn-lr-scale", type=float, default=None)
+    sp_2a.add_argument("--bottom-gnn-layers", type=int, default=3)
+    sp_2a.add_argument("--domain-rebalance", action=argparse.BooleanOptionalAction, default=False)
+    sp_2a.add_argument("--domain-weights", type=str, default="")
     sp_2a.add_argument("--total-steps", type=int, default=8000)
     sp_2a.add_argument("--stop-step", type=int, default=0)
     sp_2a.add_argument("--wall-budget-s", type=float, default=1450.0)
     sp_2a.add_argument("--lr", type=float, default=3e-4)
     sp_2a.add_argument("--s3-perm-weight", type=float, default=0.25)
+    sp_2a.add_argument("--perm-ramp-start", type=int, default=400)
+    sp_2a.add_argument("--perm-ramp-steps", type=int, default=800)
     sp_2a.add_argument("--freeze-bottom-gnn", type=int, default=0)
     sp_2a.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     sp_2a.add_argument("--fresh", action="store_true")
