@@ -143,6 +143,8 @@ class SpecUniOut(NamedTuple):
     bilateral_ll_inst: torch.Tensor | None = None  # (S,) per-instance bilateral LL for truth anchor
     theta_ion: torch.Tensor | None = None  # (N_mol, 33) molecular ionization parameters
     z_spec: torch.Tensor | None = None  # (B_q, d_embed) bag spectrum embedding
+    h_base: torch.Tensor | None = None  # (B_q, C, d_cross) pre-RAG/pre-post_cand representation
+    qp: torch.Tensor | None = None  # (B_q, P, d_spec) spectrum peak embeddings for Head 4
 
 
 class SpecUniDuelHead(nn.Module):
@@ -878,6 +880,8 @@ class SpecUni(nn.Module):
         hits: int = 4,
         row_wl_u: torch.Tensor | None = None,
         presorted: bool = True,
+        delta_ppm: float = 0.0,
+        return_tta_cache: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Head 1: Domain-blind Forward-v5-v3 emission + single fused match_likelihood + top-32 absent ions."""
         fwd = self.forward_v5
@@ -965,11 +969,12 @@ class SpecUni(nn.Module):
                 f_obs,
                 presorted=presorted,
             )
+            offset_eff = fwd.obs.offset_ppm if delta_ppm == 0.0 else (fwd.obs.offset_ppm + float(delta_ppm))
             measured = match_likelihood(
                 full | {"peak_w": w_safe},
                 log_p_all.contiguous(),
                 noise,
-                fwd.obs.offset_ppm,
+                offset_eff,
                 fwd.obs.log_sigma_ppm,
                 fwd.obs.log_sigma_abs,
                 edges=edges,
@@ -1117,7 +1122,7 @@ class SpecUni(nn.Module):
                 dim=-1,
             )
 
-        return {
+        out_d = {
             "spec_ll": spec_ll,
             "bilateral_ll": bilateral_ll,
             "smooth_log_m": smooth_log_m,
@@ -1146,6 +1151,68 @@ class SpecUni(nn.Module):
             "peak_feat": fwd_batch["peak_feat"],
             "peak_spec": peak_spec,
         }
+        if return_tta_cache:
+            out_d["_tta_log_p_all"] = log_p_all
+            out_d["_tta_row_logits_k"] = row_logits_k
+            out_d["_tta_live"] = live
+            out_d["_tta_log_pi"] = log_pi
+            out_d["_tta_f_obs"] = f_obs
+        return out_d
+
+    @torch.no_grad()
+    def score_head1_delta_ppm_only(
+        self,
+        fwd_ev: dict[str, torch.Tensor],
+        fwd_batch: dict[str, torch.Tensor],
+        fwd_physical: dict[str, torch.Tensor],
+        *,
+        delta_ppm: float,
+        edges: int,
+        hits: int = 4,
+        presorted: bool = True,
+    ) -> torch.Tensor:
+        """Ultra-fast (~1.5 ms) Head-1 bilateral_ll at shifted `delta_ppm`, reusing cached `log_p_all` & `noise`."""
+        fwd = self.forward_v5
+        full = fwd_batch | fwd_physical
+        row_spec = fwd_batch["row_spec"].long()
+        dev = row_spec.device
+        with torch.autocast(dev.type, enabled=False):
+            offset_eff = fwd.obs.offset_ppm + float(delta_ppm)
+            measured = match_likelihood(
+                full | {"peak_w": fwd_ev["peak_w"]},
+                fwd_ev["_tta_log_p_all"].contiguous(),
+                fwd_ev["noise"],
+                offset_eff,
+                fwd.obs.log_sigma_ppm,
+                fwd.obs.log_sigma_abs,
+                edges=edges,
+                hits=hits,
+                per_peak=True,
+                peak_signal=False,
+                edge_table=True,
+            )
+            log_p_det, item_valid = fwd.combine_energies_and_observe(
+                fwd_ev["_tta_row_logits_k"],
+                measured["item_valid"],
+                full["row_mass"],
+                full["spec_pmz"],
+                row_spec,
+                full["domain_id"],
+                fwd_ev["_tta_live"],
+                fwd_ev["_tta_log_pi"],
+                fwd_ev["_tta_f_obs"],
+                presorted=presorted,
+            )
+            smooth_log_m, _ = fwd.censored_absence_score(
+                log_p_det,
+                item_valid,
+                measured["e_item"].long(),
+                measured["edges"],
+                row_spec,
+                full["spec_valid"],
+                presorted=presorted,
+            )
+            return measured["spec_ll"] + fwd.cfg.absence_weight * smooth_log_m
 
     def _cleaved_bond_features(
         self,
@@ -1448,7 +1515,8 @@ class SpecUni(nn.Module):
             b_feat = torch.cat([b_feat, phys_bag_summary.reshape(N_pair, 3).float()], dim=-1)
             h_flat = h_flat + self.budget_proj(b_feat.to(h_flat.dtype))
 
-        h = h_flat.view(B_q, C, -1)
+        h_base = h_flat.view(B_q, C, -1)
+        h = h_base
         lib_out: LibraryReadoutOut | None = None
         if self.lib_readout is not None and library is not None:
             lib_out = self.lib_readout.forward_detailed(
@@ -1465,7 +1533,66 @@ class SpecUni(nn.Module):
             if lib_out is not None and lib_out.r_lib is not None:
                 r_cross = r_cross + lib_out.r_lib.float()
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
-        return h, r_cross, lib_out
+        return h, r_cross, lib_out, h_base
+
+    def forward_rag_from_base(
+        self,
+        *,
+        h_base: torch.Tensor,  # (B_q, C, d_cross)
+        qp: torch.Tensor,  # (B_q, P, d_spec)
+        w: torch.Tensor,  # (B_q, P)
+        peak_valid: torch.Tensor,  # (B_q, P)
+        cand_valid: torch.Tensor,  # (B_q, C)
+        cand_formula_id: torch.Tensor | None,
+        ll_fwd: torch.Tensor,  # (B_q, C)
+        ll_ion: torch.Tensor,  # (B_q, C)
+        s_duel: torch.Tensor,  # (B_q, C)
+        explained_bag: torch.Tensor,  # (B_q, C)
+        unmatched_bag: torch.Tensor,  # (B_q, C)
+        bag_spec_gate: torch.Tensor,  # (B_q,)
+        library: LibraryEvidence | None,
+    ) -> SpecUniOut:
+        """Fast frozen-trunk Stage-2b / RAG readout directly from cached `h_base` + Head 1/3 outputs."""
+        h = h_base
+        lib_out: LibraryReadoutOut | None = None
+        if self.lib_readout is not None and library is not None:
+            lib_out = self.lib_readout.forward_detailed(
+                library, peak_valid, cand_valid, cand_valid, w, cand_formula_id=cand_formula_id
+            )
+            h = h + lib_out.pooled.to(h.dtype)
+        if self.post_cand is not None:
+            cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, cand_formula_id))
+            h = self.post_cand(h, cand_valid, cand_attn_mask)
+
+        with torch.autocast(h.device.type, enabled=False):
+            r_cross = self.cross_score_head(self.cross_final_ln(h.float())).squeeze(-1)
+            if lib_out is not None and lib_out.r_lib is not None:
+                r_cross = r_cross + lib_out.r_lib.float()
+            r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
+            score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid)
+            max_lib_sim = None
+            if library is not None and hasattr(library, "donor") and library.donor is not None:
+                max_lib_sim = library.donor[..., 0].float().amax(dim=1)
+            z_absent, p_absent = self.run_head4_absent(
+                qp, peak_valid, score, cand_valid, explained_bag, unmatched_bag, bag_spec_gate, max_lib_sim=max_lib_sim
+            )
+        B_q, C = cand_valid.shape
+        return SpecUniOut(
+            score=score,
+            ll_fwd=ll_fwd,
+            ll_ion=ll_ion,
+            r_cross=r_cross,
+            s_duel=s_duel,
+            A_neural=torch.zeros((B_q, C, C), dtype=torch.float32, device=h.device),
+            bag_spec_gate=bag_spec_gate,
+            z_absent=z_absent,
+            p_absent=p_absent,
+            h_cand=h,
+            explained_bag=explained_bag,
+            unmatched_bag=unmatched_bag,
+            lib_out=lib_out,
+            h_base=h_base,
+        )
 
     def run_head4_absent(
         self,
@@ -1658,7 +1785,7 @@ class SpecUni(nn.Module):
             phys_bag_summary = torch.stack([ll_diff_q, explained_bag.detach(), unmatched_bag.detach()], dim=-1)
 
         # 3. Head 2: TreeCross-v8-phys Bidirectional Cross-Attention + Flash v3 RAG
-        h_cand, r_cross, lib_out = self.run_head2_cross(
+        h_cand, r_cross, lib_out, h_base = self.run_head2_cross(
             qp,
             spec_batch["mz"],
             spec_batch["pmz"],
@@ -1754,4 +1881,6 @@ class SpecUni(nn.Module):
             bilateral_ll_inst=fwd_ev["bilateral_ll"],
             theta_ion=mol_out.theta_ion,
             z_spec=z_spec,
+            h_base=h_base,
+            qp=qp,
         )

@@ -244,6 +244,10 @@ def main() -> None:
         help="How to inject SpecDuel v5 into v8-unify",
     )
     ap.add_argument("--specduel-phys-weight", type=float, default=0.35, help="Weight on sd_phys_resid inside PurePhysicsModel when phys_resid/phys_and_arm1")
+    ap.add_argument("--specuni-dir", type=Path, default=None, help="Drop-in SpecUni v1/v2 v8_export dir ({w1,h1,np500,sg_right,sg_perm}.parquet)")
+    ap.add_argument("--specuni-blend-weight", type=float, default=0.35, help="Zero-bias centered z-blend weight of specuni_score into PurePhysicsModel (default 0.35 when --specuni-dir set and not --specuni-sep/--specuni-only-physics)")
+    ap.add_argument("--specuni-sep", action="store_true", help="Include specuni_score as a separate simplex pillar in PurePhysicsModel instead of zero-bias blend")
+    ap.add_argument("--specuni-only-physics", action="store_true", help="Replace all legacy multi-engine physics pillars in PurePhysicsModel with SpecUni alone")
     ap.add_argument("--ionize-bayes-dir", type=Path, default=None)
     ap.add_argument("--ionize-margin-gate", type=float, default=0.0)
     ap.add_argument("--drop-fwd44", action="store_true", help="Drop archived fwd44_ll to test lean serving parity")
@@ -325,6 +329,13 @@ def main() -> None:
         ("sg_right", "sg_right.parquet"),
         ("sg_perm", "sg_perm.parquet"),
     ))
+    specuni_map = _dir_map(args.specuni_dir, (
+        ("w1", "w1.parquet"),
+        ("h1", "h1.parquet"),
+        ("np500", "np500.parquet"),
+        ("sg_right", "sg_right.parquet"),
+        ("sg_perm", "sg_perm.parquet"),
+    ))
     specduel_v5_map: dict[str, Path | tuple[Path, ...]] | None = None
     if args.specduel_v7fix_dir is not None or args.specduel_sg_dir is not None:
         sd_m: dict[str, Path | tuple[Path, ...]] = {}
@@ -357,7 +368,12 @@ def main() -> None:
     )
     w_specduel_resid = (
         float(args.specduel_phys_weight)
-        if (specduel_v5_map is not None and args.specduel_mode in ("phys_resid", "phys_and_arm1"))
+        if (specduel_v5_map is not None and args.specduel_mode in ("phys_resid", "phys_and_arm1") and not args.specuni_only_physics)
+        else 0.0
+    )
+    specuni_blend_weight = (
+        float(args.specuni_blend_weight)
+        if (specuni_map is not None and not args.specuni_sep and not args.specuni_only_physics)
         else 0.0
     )
 
@@ -381,6 +397,7 @@ def main() -> None:
             fwd45_tta_map,
             fwd5_map,
             specduel_v5_map,
+            specuni_map,
             ionize_map,
         )
     ):
@@ -397,6 +414,7 @@ def main() -> None:
             forward_v5=fwd5_map,
             specduel_v5=specduel_v5_map,
             specduel_mode=args.specduel_mode,
+            specuni=specuni_map,
             ionize_bayes=ionize_map,
         )
         for k, plist in m_extra.items():
@@ -459,6 +477,7 @@ def main() -> None:
                       "tc_rag", "tc_norag", "tc_bi", "tc_tta_rag", "tc_tta_stock", "tc_tta_norag",
                       "tc_v8_phys_norag", "tc_v8_phys_bi",
                       "sd_phys_resid", "sd_sg_specduel", "sd_sg_ll",
+                      "specuni_norag", "specuni_fwd", "specuni_p_absent",
                       "fwd40_ll", "fwd40_expl", "fwd40_unm_sum", "fwd40_unm_max", "fwd40_stock_ll",
                       "fwd44_ll", "fwd44_expl",
                       "fwd45_ll", "fwd45_expl", "fwd45_stock_ll",
@@ -467,11 +486,15 @@ def main() -> None:
             core_known = core_known | {"tc_v8_phys_rag"}
         if args.fwd5_in_family:
             core_known = core_known | {"fwd5_ll"}
+        if not args.specuni_sep:
+            core_known = core_known | {"specuni_score"}
         extra_phys_cols = tuple(
             dict.fromkeys(
                 col for p in extra["w1"] if p.is_pure_physics for col in p.column_map.values() if col not in core_known
             )
         )
+        if args.specuni_only_physics:
+            extra_phys_cols = ()
         extra_nonphys_cols = tuple(
             dict.fromkeys(
                 col for p in extra["w1"] if not p.is_pure_physics for col in p.column_map.values() if col not in core_known
@@ -495,9 +518,11 @@ def main() -> None:
 
             # Fit PurePhysics strictly on training fold's disjoint listed rows!
             pm_mask = tr_row & is_disj_row & is_listed_row
+            pm_engine_cols = ("specuni_score",) if args.specuni_only_physics else ("e2e_score", "tc_rag", "fwd_family")
             pm = PurePhysicsModel.fit(
                 w1.slots.filter(pl.Series(pm_mask)),
                 w1_truth_mask[pm_mask],
+                engine_cols=pm_engine_cols,
                 extra_plugin_cols=extra_phys_cols,
                 group=("qid", "formula"),
                 alpha_bilat=args.alpha_bilat,
@@ -505,6 +530,7 @@ def main() -> None:
                 tc_v8_phys_weight=tc_v8_phys_weight,
                 e2e_v11_weight=e2e_v11_weight,
                 w_specduel_resid=w_specduel_resid,
+                specuni_blend_weight=specuni_blend_weight,
             )
             fold_phys.append(pm)
 
@@ -563,6 +589,7 @@ def main() -> None:
             tc_v8_phys_weight=fold_phys[0].tc_v8_phys_weight,
             e2e_v11_weight=fold_phys[0].e2e_v11_weight,
             w_specduel_resid=fold_phys[0].w_specduel_resid,
+            specuni_blend_weight=fold_phys[0].specuni_blend_weight,
         )
         sg_res = evaluate_swapguard(sg_right, sg_perm, sg_queries, avg_phys.score(sg_right), avg_phys.score(sg_perm))
         print(

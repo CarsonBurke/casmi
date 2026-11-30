@@ -37,6 +37,7 @@ def build_plugin_manifest(
     specduel: Mapping[str, Path] | None = None,
     specduel_v5: Mapping[str, Path | Sequence[Path]] | None = None,
     specduel_mode: str = "neural_resid",
+    specuni: Mapping[str, Path] | None = None,
 ) -> dict[str, list[EnginePlugin]]:
     """Build per-panel ``EnginePlugin`` lists for ``fit_eval.py`` and live serving.
 
@@ -360,6 +361,48 @@ def build_plugin_manifest(
                     paths=_as_paths(path_val),
                     column_map=sd_map,
                     is_pure_physics=is_phys,
+                )
+            )
+
+    if specuni:
+        for panel_key, path in specuni.items():
+            if panel_key not in out:
+                raise ValueError(f"unknown panel key {panel_key!r} for plugin specuni")
+            # SwapGuard tables have no RAG (only *_norag & *_fwd); map norag -> specuni_score on SG
+            # and rag -> specuni_score (fallback norag) on W1/H1/NP500 so PurePhysicsModel scores SpecUni uniformly.
+            if panel_key in ("sg_right", "sg_perm"):
+                su_map = {
+                    "specuni_v2_norag": "specuni_score",
+                    "specuni_v1_norag": "specuni_score",
+                    "specuni_norag": "specuni_score",
+                    "specuni_v2_fwd": "specuni_fwd",
+                    "specuni_v1_fwd": "specuni_fwd",
+                    "specuni_fwd": "specuni_fwd",
+                    "specuni_v2_p_absent": "specuni_p_absent",
+                    "specuni_v1_p_absent": "specuni_p_absent",
+                    "specuni_p_absent": "specuni_p_absent",
+                }
+            else:
+                su_map = {
+                    "specuni_v2_rag": "specuni_score",
+                    "specuni_v1_rag": "specuni_score",
+                    "specuni_rag": "specuni_score",
+                    "specuni_v2_norag": "specuni_norag",
+                    "specuni_v1_norag": "specuni_norag",
+                    "specuni_norag": "specuni_norag",
+                    "specuni_v2_fwd": "specuni_fwd",
+                    "specuni_v1_fwd": "specuni_fwd",
+                    "specuni_fwd": "specuni_fwd",
+                    "specuni_v2_p_absent": "specuni_p_absent",
+                    "specuni_v1_p_absent": "specuni_p_absent",
+                    "specuni_p_absent": "specuni_p_absent",
+                }
+            out[panel_key].append(
+                EnginePlugin(
+                    name="specuni",
+                    paths=_as_paths(path),
+                    column_map=su_map,
+                    is_pure_physics=True,
                 )
             )
     return out
