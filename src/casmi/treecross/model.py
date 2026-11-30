@@ -95,6 +95,11 @@ class TreeCrossConfig:
     dropout: float = 0.10
     use_peak_comp: bool = False
     comp_same_formula_only: bool = True
+    use_stepped_flag: bool = False
+    grass_tau: float = 0.0
+    use_dead_scan_veto: bool = False
+    dead_scan_min_expl: float = 0.10
+    dead_scan_good_thresh: float = 0.25
 
     @classmethod
     def from_checkpoint(cls, config: dict) -> TreeCrossConfig:
@@ -108,10 +113,117 @@ def load_warm_start(model: nn.Module, state_dict: dict[str, torch.Tensor]) -> No
     missing, unexpected = model.load_state_dict(state_dict, strict=False)
     missing_base = [
         k for k in missing
-        if not (k.startswith(("peak_comp.", "post_cand.")) or (k.startswith("layers.") and ".cand." in k))
+        if not (
+            k.startswith((
+                "peak_comp.",
+                "post_cand.",
+                "spec.stepped_cond.",
+                "spec.scan_stepped_bias.",
+                "peak_coord_stepped.",
+            ))
+            or (k.startswith("layers.") and ".cand." in k)
+        )
     ]
     if missing_base or unexpected:
         raise RuntimeError(f"Incompatible warm start: missing base keys={missing_base}, unexpected keys={unexpected}")
+
+
+def _recompute_scan_energy_dense(
+    mz: torch.Tensor,
+    pmz: torch.Tensor,
+    w: torch.Tensor,
+    peak_valid: torch.Tensor,
+    scan_idx: torch.Tensor,
+    s_valid: torch.Tensor,
+) -> torch.Tensor:
+    """Compile-friendly FP32 per-scan spectral energy summary `(B, S, 4)` without scatter_reduce."""
+    S = s_valid.shape[1]
+    dev = mz.device
+    with torch.autocast(dev.type, enabled=False):
+        si = scan_idx.clamp(0, S - 1)
+        ar_s = torch.arange(S, device=dev)
+        in_s = peak_valid[:, :, None] & (si[:, :, None] == ar_s[None, None, :])  # (B, P, S)
+        wv = torch.where(peak_valid, w.float().clamp(min=0.0), 0.0)
+        w_s = torch.where(in_s, wv[:, :, None], 0.0)  # (B, P, S)
+        mz32 = mz.float()
+        pmz32 = pmz.float().clamp(min=1.0)
+        rel_mz = (mz32 / pmz32).clamp(0.0, 1.2)
+        is_prec = ((mz32 - pmz32).abs() <= 1.5).float()
+        neg_wlw = -wv * torch.log(wv.clamp(min=1e-8))
+
+        w_sum = w_s.sum(dim=1).clamp(min=1e-8)  # (B, S)
+        n_pk = in_s.float().sum(dim=1).clamp(min=2.0)
+        f_prec = ((w_s * is_prec[:, :, None]).sum(dim=1) / w_sum).clamp(0.0, 1.0)
+        mean_rmz = ((w_s * rel_mz[:, :, None]).sum(dim=1) / w_sum).clamp(0.0, 1.2)
+        mean_rmz2 = (w_s * rel_mz.square()[:, :, None]).sum(dim=1) / w_sum
+        std_rmz = torch.sqrt((mean_rmz2 - mean_rmz.square()).clamp(min=0.0) + 1e-6)
+        h_raw = (torch.where(in_s, neg_wlw[:, :, None], 0.0).sum(dim=1) / w_sum + torch.log(w_sum)).clamp(min=0.0)
+        w_ent = (h_raw / torch.log(n_pk)).clamp(0.0, 1.0)
+        return torch.stack([f_prec, mean_rmz, std_rmz, w_ent], dim=-1) * s_valid[..., None].float()
+
+
+def _apply_soft_grass_and_energy(
+    mz: torch.Tensor,
+    pmz: torch.Tensor,
+    w: torch.Tensor,
+    peak_valid: torch.Tensor,
+    scan_idx: torch.Tensor,
+    s_valid: torch.Tensor,
+    grass_tau: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Soft `<1%` noise-grass downweighting `w * rel_i / (rel_i + tau)` per scan + exact recomputed `s_energy`."""
+    S = s_valid.shape[1]
+    dev = w.device
+    with torch.autocast(dev.type, enabled=False):
+        si = scan_idx.clamp(0, S - 1)
+        ar_s = torch.arange(S, device=dev)
+        in_s = peak_valid[:, :, None] & (si[:, :, None] == ar_s[None, None, :])
+        wv = torch.where(peak_valid, w.float().clamp(min=0.0), 0.0)
+        sc_max = torch.where(in_s, wv[:, :, None], 0.0).amax(dim=1)  # (B, S)
+        denom = sc_max.gather(1, si).clamp(min=1e-12)
+        rel_i = (wv / denom).square()  # exact I / I_max since w ~ sqrt(I)
+        w_new = wv * (rel_i / (rel_i + float(grass_tau)))
+        sc_sum = torch.where(in_s, w_new[:, :, None], 0.0).sum(dim=1)  # (B, S)
+        norm = sc_sum.gather(1, si)
+        w_out = torch.where(peak_valid & (norm > 1e-12), w_new / norm.clamp(min=1e-12), wv)
+        s_energy_out = _recompute_scan_energy_dense(mz, pmz, w_out, peak_valid, scan_idx, s_valid)
+        return w_out.to(w.dtype), s_energy_out
+
+
+def _apply_dead_scan_veto(
+    w: torch.Tensor,
+    peak_valid: torch.Tensor,
+    scan_idx: torch.Tensor,
+    s_valid: torch.Tensor,
+    s_energy: torch.Tensor,
+    ann: torch.Tensor,
+    *,
+    min_expl: float = 0.10,
+    good_thresh: float = 0.25,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Strictly candidate-independent dead/ringing scan veto using query-formula subformula annotation `ann`."""
+    if ann.dim() != 3:
+        return peak_valid, s_valid, s_energy
+    S = s_valid.shape[1]
+    dev = w.device
+    with torch.autocast(dev.type, enabled=False):
+        si = scan_idx.clamp(0, S - 1)
+        ar_s = torch.arange(S, device=dev)
+        in_s = peak_valid[:, :, None] & (si[:, :, None] == ar_s[None, None, :])
+        wv = torch.where(peak_valid, w.float().clamp(min=0.0), 0.0)
+        matched = (ann[..., A_MATCHED] > 0) & peak_valid
+        sc_w = torch.where(in_s, wv[:, :, None], 0.0).sum(dim=1)
+        sc_m = torch.where(in_s & matched[:, :, None], wv[:, :, None], 0.0).sum(dim=1)
+        expl = torch.where(s_valid & (sc_w > 1e-8), sc_m / sc_w.clamp(min=1e-8), torch.full_like(sc_w, -1.0))
+        best = expl.amax(dim=1, keepdim=True)
+        n_sv = s_valid.sum(dim=1, keepdim=True)
+        is_dead = s_valid & (n_sv >= 2) & (best >= float(good_thresh)) & (expl < float(min_expl))
+        keep_s = s_valid & ~is_dead
+        keep_s = torch.where(keep_s.any(dim=1, keepdim=True), keep_s, s_valid)
+        keep_p = peak_valid & keep_s.gather(1, si)
+        keep_p = torch.where(keep_p.any(dim=1, keepdim=True), keep_p, peak_valid)
+        s_energy_out = s_energy * keep_s[..., None].to(s_energy.dtype)
+        return keep_p, keep_s, s_energy_out
 
 
 class TreeCrossOut(NamedTuple):
@@ -246,9 +358,20 @@ class MultiScanBagEncoder(nn.Module):
         self.adduct_emb = nn.Embedding(cfg.n_adducts + 2, d)
         self.pol_emb = nn.Embedding(3, d)
         self.scan_cond = nn.Sequential(nn.Linear(2 * cfg.n_fourier + 8, d), nn.GELU(), nn.Linear(d, d))
+        self.stepped_cond = nn.Linear(1, d, bias=False) if cfg.use_stepped_flag else None
+        if self.stepped_cond is not None:
+            nn.init.zeros_(self.stepped_cond.weight)
         self.scan_pair_mlp = nn.Sequential(nn.Linear(6, 32), nn.GELU(), nn.Linear(32, cfg.spec_heads))
         nn.init.zeros_(self.scan_pair_mlp[-1].weight)
         nn.init.zeros_(self.scan_pair_mlp[-1].bias)
+        self.scan_stepped_bias = (
+            nn.Sequential(nn.Linear(3, 16), nn.GELU(), nn.Linear(16, cfg.spec_heads))
+            if cfg.use_stepped_flag
+            else None
+        )
+        if self.scan_stepped_bias is not None:
+            nn.init.zeros_(self.scan_stepped_bias[-1].weight)
+            nn.init.zeros_(self.scan_stepped_bias[-1].bias)
         self.rope = MassRoPE(cfg.spec_heads, d // cfg.spec_heads)
         self.blocks = nn.ModuleList(
             PeakAttnBlock(d, cfg.spec_heads, cfg.spec_ffn_mult, cfg.dropout) for _ in range(cfg.spec_layers)
@@ -281,7 +404,17 @@ class MultiScanBagEncoder(nn.Module):
         h = self.scan_pair_mlp[1](self.scan_pair_mlp[0](feat))  # (B, S, S, 32)
         w2 = self.scan_pair_mlp[2].weight.to(h.dtype).expand(B, -1, -1)  # (B, H, 32)
         b2 = self.scan_pair_mlp[2].bias.to(h.dtype)[None, :, None]
-        return (torch.bmm(w2, h.flatten(1, 2).transpose(1, 2)) + b2).view(B, self.cfg.spec_heads, S, S)
+        sb = (torch.bmm(w2, h.flatten(1, 2).transpose(1, 2)) + b2).view(B, self.cfg.spec_heads, S, S)
+        if self.scan_stepped_bias is not None:
+            is_step = (known.sum(-1) >= 2).float()  # (B, S)
+            si_f = is_step[:, :, None].expand(B, S, S)
+            sj_f = is_step[:, None, :].expand(B, S, S)
+            s_feat = torch.stack([si_f, sj_f, si_f * sj_f], dim=-1)
+            hs = self.scan_stepped_bias[1](self.scan_stepped_bias[0](s_feat))
+            ws2 = self.scan_stepped_bias[2].weight.to(hs.dtype).expand(B, -1, -1)
+            bs2 = self.scan_stepped_bias[2].bias.to(hs.dtype)[None, :, None]
+            sb = sb + (torch.bmm(ws2, hs.flatten(1, 2).transpose(1, 2)) + bs2).view(B, self.cfg.spec_heads, S, S)
+        return sb
 
     def forward(
         self,
@@ -330,6 +463,9 @@ class MultiScanBagEncoder(nn.Module):
         add_c = adduct.clamp(0, self.cfg.n_adducts + 1)
         pol_c = polarity.clamp(0, 2)
         x = x + self.scan_cond(c_feat) + self.adduct_emb(add_c) + self.pol_emb(pol_c)
+        if self.stepped_cond is not None:
+            is_stepped = (known.sum(-1, keepdim=True) >= 2).float().to(x.dtype)
+            x = x + self.stepped_cond(is_stepped)
         x = x * valid[..., None].to(x.dtype)
 
         cos, sin = self.rope.angles(mz)
@@ -870,6 +1006,9 @@ class TreeCrossFormer(nn.Module):
             n_yf = max(8, cfg.n_fourier // 2)
             self.peak_coord_fourier = Fourier(n_yf)
             self.peak_coord_mlp = nn.Sequential(nn.Linear(6 * n_yf + 4, d), nn.GELU(), nn.Linear(d, d))
+            self.peak_coord_stepped = nn.Linear(1, d, bias=False) if cfg.use_stepped_flag else None
+            if self.peak_coord_stepped is not None:
+                nn.init.zeros_(self.peak_coord_stepped.weight)
             self.peak_coord_add_emb = nn.Embedding(cfg.n_adducts + 2, d)
             self.peak_coord_pol_emb = nn.Embedding(3, d)
             self.yield_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
@@ -879,6 +1018,7 @@ class TreeCrossFormer(nn.Module):
         else:
             self.peak_coord_fourier = None
             self.peak_coord_mlp = None
+            self.peak_coord_stepped = None
             self.peak_coord_add_emb = None
             self.peak_coord_pol_emb = None
             self.yield_head = None
@@ -1094,6 +1234,9 @@ class TreeCrossFormer(nn.Module):
         add_c = adduct.clamp(0, self.cfg.n_adducts + 1)
         pol_c = polarity.clamp(0, 2)
         h = self.peak_coord_mlp(feat) + self.peak_coord_add_emb(add_c) + self.peak_coord_pol_emb(pol_c)
+        if self.peak_coord_stepped is not None:
+            is_stepped = (known.sum(-1, keepdim=True) >= 2).float().to(h.dtype)
+            h = h + self.peak_coord_stepped(is_stepped)
         return h * valid[..., None].to(h.dtype)
 
     def _score_cross(
@@ -1382,21 +1525,42 @@ class TreeCrossFormer(nn.Module):
         N_mol = batch["g_len"].shape[0]
         n_scans_cap = int(batch["s_valid"].shape[1])
 
+        # 0. Optional domain-free physical preprocessing: soft `<1%` grass downweighting + dead-scan veto
+        w_in = batch["w"]
+        pv_in = batch["peak_valid"]
+        sv_in = batch["s_valid"]
+        se_in = batch["s_energy"]
+        if self.cfg.grass_tau > 0.0:
+            w_in, se_in = _apply_soft_grass_and_energy(
+                mz, batch["pmz"], w_in, pv_in, batch["scan_idx"], sv_in, self.cfg.grass_tau
+            )
+        if self.cfg.use_dead_scan_veto:
+            pv_in, sv_in, se_in = _apply_dead_scan_veto(
+                w_in,
+                pv_in,
+                batch["scan_idx"],
+                sv_in,
+                se_in,
+                batch["ann"],
+                min_expl=self.cfg.dead_scan_min_expl,
+                good_thresh=self.cfg.dead_scan_good_thresh,
+            )
+
         # 1. Encode all query bags ONCE (`O(B_q)`) and all unique molecules ONCE (`O(N_mol)`)
         qp, z_spec, _, _, _ = self.spec(
             mz,
             batch["pmz"],
-            batch["w"],
-            batch["peak_valid"],
+            w_in,
+            pv_in,
             batch["scan_idx"],
             batch["adduct"],
             batch["polarity"],
             batch["ce"],
-            batch["s_valid"],
+            sv_in,
             batch["s_add"],
             batch["s_pol"],
             batch["s_ce"],
-            batch["s_energy"],
+            se_in,
         )
         z_mol, mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero = self.mol(batch, N_mol)
         if "mol_n_frags" in batch:
@@ -1426,8 +1590,8 @@ class TreeCrossFormer(nn.Module):
             qp,
             mz,
             batch["pmz"],
-            batch["w"],
-            batch["peak_valid"],
+            w_in,
+            pv_in,
             batch["scan_idx"],
             batch["adduct"],
             batch["polarity"],
@@ -1465,8 +1629,8 @@ class TreeCrossFormer(nn.Module):
             qp_p = qp[p_idx]
             mz_p = mz[p_idx]
             pmz_p = batch["pmz"][p_idx]
-            w_p = batch["w"][p_idx]
-            pv_p = batch["peak_valid"][p_idx]
+            w_p = w_in[p_idx]
+            pv_p = pv_in[p_idx]
             si_p = batch["scan_idx"][p_idx]
             add_p = batch["adduct"][p_idx]
             pol_p = batch["polarity"][p_idx]
