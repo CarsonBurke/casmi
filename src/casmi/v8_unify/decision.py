@@ -48,29 +48,82 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-np.clip(x, -30.0, 30.0)))
 
 
+def _centered_tta_upgrade_expr(
+    work: pl.DataFrame,
+    base_col: str,
+    tta_col: str,
+    stock_col: str,
+    grp: list[str],
+) -> pl.Expr | None:
+    """Zero-offset-bias centered TTA upgrade within ``grp``.
+
+    When both ``tta_col`` and ``stock_col`` are present alongside ``base_col``, adds the
+    within-group centered TTA shift ``(tta - tta_stock) - mean(tta - tta_stock).over(grp)``
+    to ``base_col`` on overlapping rows (and falls back to ``tta_col`` where ``base_col`` is null).
+    Properties:
+      - Exact zero mean shift (0.000 sigma) between TTA-covered and stock-only rows under partial coverage.
+      - Eliminates cross-run / cross-sidecar calibration offsets between ``tta_stock`` and ``base_col``.
+      - Mathematically identical to raw ``tta_col`` (up to an irrelevant group constant) under 100% group coverage.
+    """
+    has_base = base_col in work.columns
+    has_tta = tta_col in work.columns
+    has_stock = stock_col in work.columns
+    if not has_tta and not has_base:
+        return None
+    if has_tta and has_stock and has_base:
+        t_v = pl.when(pl.col(tta_col).is_finite()).then(pl.col(tta_col).cast(pl.Float64)).otherwise(None)
+        s_v = pl.when(pl.col(stock_col).is_finite()).then(pl.col(stock_col).cast(pl.Float64)).otherwise(None)
+        b_v = pl.when(pl.col(base_col).is_finite()).then(pl.col(base_col).cast(pl.Float64)).otherwise(None)
+        delta = t_v - s_v
+        delta_on_base = pl.when(b_v.is_not_null()).then(delta).otherwise(None)
+        delta_c = delta - delta_on_base.mean().over(grp)
+        return (
+            pl.when(b_v.is_not_null() & delta.is_not_null())
+            .then(b_v + delta_c.fill_null(0.0))
+            .when(b_v.is_not_null())
+            .then(b_v)
+            .otherwise(t_v)
+        )
+    cands = [c for c in (tta_col, base_col) if c in work.columns]
+    return pl.coalesce(
+        [pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None) for c in cands]
+    )
+
+
 def add_bilat_forward_column(
     df: pl.DataFrame,
     *,
     group: Sequence[str] | None = None,
     alpha_bilat: float = 1.0,
     eps: float = 1e-3,
+    include_fwd5_in_family: bool = False,
 ) -> pl.DataFrame:
-    """Add ``fwd40_bilat`` (zero-offset-bias bilateral Forward score) and ``fwd_family``.
+    """Apply zero-offset-bias TTA upgrades (E2E, TreeCross, Forward v4.0/v4.5) and compute ``fwd40_bilat`` & ``fwd_family``.
 
-    When ``fwd40_tta_ll`` / ``fwd_tta_ll`` or ``fwd45_tta_ll`` plugin columns are attached, they
-    upgrade ``fwd40_ll`` / ``fwd45_ll`` per row (coalescing back to stock where absent).
-    ``log_seen = log(clamp(1 - fwd40_unm_sum, eps, 1))`` is centered within the finite subset of
-    each ``group`` before addition so partial ``fwd40_unm_sum`` coverage induces **exact zero**
-    offset bias against uncovered rows, while remaining mathematically identical to raw
-    ``fwd40_ll + alpha_bilat * log_seen`` under full group coverage.
+    ``log_seen = log(clamp(1 - fwd40_unm_sum, eps, 1))`` and every partial-coverage TTA delta
+    ``(tta - tta_stock)`` are centered within the finite subset of each ``group`` before addition
+    so partial coverage induces **exact zero** offset bias against uncovered rows, while remaining
+    mathematically identical to raw TTA + ``bilat_log`` under 100% group coverage.
     """
     work = df
     grp = list(group) if group is not None else (["qid", "formula"] if "formula" in work.columns else ["qid"])
 
-    # Resolve effective v4.0 base (TTA upgrades stock per row when attached)
-    v40_candidates = [c for c in ("fwd40_tta_ll", "fwd_tta_ll", "fwd40_ll") if c in work.columns]
+    # Zero-bias centered TTA upgrades for E2E and TreeCross (no-op when *_tta_* columns absent)
+    for base_c, tta_c, st_c in (
+        ("e2e_score", "e2e_tta_score", "e2e_tta_stock"),
+        ("tc_rag", "tc_tta_rag", "tc_tta_stock"),
+    ):
+        if tta_c in work.columns:
+            expr_u = _centered_tta_upgrade_expr(work, base_c, tta_c, st_c, grp)
+            if expr_u is not None:
+                work = work.with_columns(expr_u.cast(pl.Float64).alias(base_c))
+
+    # Resolve effective v4.0 base (centered TTA delta over stock when fwd40_stock_ll present)
     v40_expr: pl.Expr | None = None
-    if v40_candidates:
+    if "fwd40_tta_ll" in work.columns:
+        v40_expr = _centered_tta_upgrade_expr(work, "fwd40_ll", "fwd40_tta_ll", "fwd40_stock_ll", grp)
+    elif "fwd_tta_ll" in work.columns or "fwd40_ll" in work.columns:
+        v40_candidates = [c for c in ("fwd_tta_ll", "fwd40_ll") if c in work.columns]
         v40_expr = pl.coalesce(
             [pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None) for c in v40_candidates]
         )
@@ -88,18 +141,18 @@ def add_bilat_forward_column(
             expr = v40_expr
         work = work.with_columns(expr.cast(pl.Float64).alias("fwd40_bilat"))
 
-    # Resolve effective v4.5 base (TTA upgrades stock per row when attached)
-    v45_candidates = [c for c in ("fwd45_tta_ll", "fwd45_ll") if c in work.columns]
+    # Resolve effective v4.5 base (centered TTA delta over stock when fwd45_stock_ll present)
     v45_col = "__fwd45_eff"
-    if v45_candidates:
-        work = work.with_columns(
-            pl.coalesce(
-                [pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None) for c in v45_candidates]
-            ).alias(v45_col)
-        )
+    if "fwd45_tta_ll" in work.columns or "fwd45_ll" in work.columns:
+        v45_expr = _centered_tta_upgrade_expr(work, "fwd45_ll", "fwd45_tta_ll", "fwd45_stock_ll", grp)
+        if v45_expr is not None:
+            work = work.with_columns(v45_expr.cast(pl.Float64).alias(v45_col))
 
-    # Combine collinear Forward-v4 family into one clean consensus with per-row finite weight renorm
-    candidates = [("fwd40_bilat", 0.55), ("fwd44_ll", 0.20), (v45_col, 0.25)]
+    # Combine collinear Forward-v4/v5 family into one clean consensus with per-row finite weight renorm
+    if include_fwd5_in_family and "fwd5_ll" in work.columns:
+        candidates = [("fwd40_bilat", 0.45), ("fwd44_ll", 0.15), (v45_col, 0.15), ("fwd5_ll", 0.25)]
+    else:
+        candidates = [("fwd40_bilat", 0.55), ("fwd44_ll", 0.20), (v45_col, 0.25)]
     avail = [(c, w) for c, w in candidates if c in work.columns]
     if avail:
         num_parts = []
@@ -268,6 +321,7 @@ class PurePhysicsModel:
     alpha_bilat: float = 1.0
     w_neg_unm: float = 0.0
     pct_mix: float = 0.0
+    include_fwd5_in_family: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -278,7 +332,9 @@ class PurePhysicsModel:
 
     def score(self, df: pl.DataFrame, *, group: Sequence[str] = ("qid",)) -> np.ndarray:
         assert_no_forbidden_features(df.columns, context="pure-physics-score")
-        work = add_bilat_forward_column(df, group=group, alpha_bilat=self.alpha_bilat)
+        work = add_bilat_forward_column(
+            df, group=group, alpha_bilat=self.alpha_bilat, include_fwd5_in_family=self.include_fwd5_in_family
+        )
         num = np.zeros(work.height, dtype=np.float64)
         den = np.zeros(work.height, dtype=np.float64)
         for col, w in zip(self.engine_cols, self.weights, strict=True):
@@ -316,10 +372,13 @@ class PurePhysicsModel:
         pct_mix: float = 0.0,
         l2: float = 0.35,
         min_weight_share: float = 0.15,
+        include_fwd5_in_family: bool = False,
     ) -> PurePhysicsModel:
         """Fit strictly positive, diversified physics consensus weights on W1 disjoint listed rows."""
         assert_no_forbidden_features(df.columns, context="pure-physics-fit")
-        work = add_bilat_forward_column(df, group=group, alpha_bilat=alpha_bilat)
+        work = add_bilat_forward_column(
+            df, group=group, alpha_bilat=alpha_bilat, include_fwd5_in_family=include_fwd5_in_family
+        )
         present = tuple(dict.fromkeys(c for c in (*engine_cols, *extra_plugin_cols) if c in work.columns))
         if not present:
             raise ValueError("no physics columns present to fit PurePhysicsModel")
@@ -414,6 +473,7 @@ class PurePhysicsModel:
             alpha_bilat=alpha_bilat,
             w_neg_unm=w_neg_unm,
             pct_mix=pct_mix,
+            include_fwd5_in_family=include_fwd5_in_family,
         )
 
 
@@ -458,6 +518,7 @@ class Arm1WithinFormulaModel:
     hyp_f0_extra: float = 0.0
     hyp_f0_rank_extra: float = 0.0
     hyp_phys_weight: float = 0.0
+    ionize_margin_gate: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -475,13 +536,14 @@ class Arm1WithinFormulaModel:
         z_s2 = z_within_group(work, "s2", clip_val=6.0)
         # Top-1-only normalized margin: positive ONLY on the Stage-2 leader of each formula
         # (protects clear C1/easy-C2 heads WITHOUT double-counting z_s2 across the rest of the list!).
+        s2_clean = pl.col("s2").cast(pl.Float64).fill_nan(None)
         s2_sd = (
-            work.select(pl.col("s2").std().over("qid", "formula").fill_null(1.0).replace(0.0, 1.0))
+            work.select(s2_clean.std().over("qid", "formula").fill_null(1.0).fill_nan(1.0).replace(0.0, 1.0))
             .to_series()
             .to_numpy()
         )
         top2 = (
-            work.select("qid", "formula", pl.col("s2").cast(pl.Float64).fill_nan(None).alias("s2"))
+            work.select("qid", "formula", s2_clean.alias("s2"))
             .sort(["qid", "formula", "s2"], descending=[False, False, True], nulls_last=True)
             .group_by(["qid", "formula"])
             .agg(
@@ -489,21 +551,46 @@ class Arm1WithinFormulaModel:
                 __s2_second=pl.col("s2").slice(1, 1).first(),
             )
         )
-        t2 = work.select("qid", "formula", "s2").join(top2, on=["qid", "formula"], how="left", maintain_order="left")
-        lead = (t2["s2"] - t2["__s2_second"]).clip(0.0, None).fill_null(0.0).to_numpy()
+        t2 = work.select("qid", "formula", s2_clean.alias("s2")).join(top2, on=["qid", "formula"], how="left", maintain_order="left")
+        lead = (t2["s2"] - t2["__s2_second"]).clip(0.0, None).fill_null(0.0).fill_nan(0.0).to_numpy()
         is_first = (t2["s2"] >= t2["__s2_first"] - 1e-12).fill_null(False).to_numpy()
         s2_gap_z = np.where(is_first, np.clip(lead / np.maximum(s2_sd, 1e-6), 0.0, 4.0), 0.0)
+        grp_margin = (t2["__s2_first"] - t2["__s2_second"]).clip(0.0, None).fill_null(0.0).fill_nan(0.0).to_numpy()
+        s2_grp_margin_z = np.clip(grp_margin / np.maximum(s2_sd, 1e-6), 0.0, 4.0)
         z_q = z_within_group(work, "q", clip_val=5.0)
         z_pmi = z_within_group(work, "pmi", clip_val=5.0)
         R_c2 = query_c2_reliability_features(work)
         resid_phys = centered_residual_within_group(work, "__p_phys", ref_col="s2", clip_val=4.0)
         resid_w5 = centered_residual_within_group(work, "w5_q", ref_col="s2", clip_val=4.0)
+        extra_vecs = []
+        for c in self.extra_plugin_cols:
+            if c.startswith("ionize_"):
+                # Orthogonal weak Bayes factor: use pure zero-mean z_within_group (never subtract z_s2!)
+                # gated on active multi-view variance and optional low incumbent margin.
+                if c in work.columns:
+                    z_c = z_within_group(work, c, clip_val=3.0)
+                    c_std = (
+                        work.select(
+                            pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None)
+                            .std()
+                            .over("qid", "formula")
+                            .fill_null(0.0)
+                            .fill_nan(0.0)
+                        )
+                        .to_series()
+                        .to_numpy()
+                    )
+                    active = c_std > 1e-4
+                    gate = np.exp(-self.ionize_margin_gate * s2_grp_margin_z) if self.ionize_margin_gate > 0.0 else 1.0
+                    r_c = np.where(active, gate * z_c, 0.0)
+                else:
+                    r_c = np.zeros(work.height, dtype=np.float64)
+            else:
+                r_c = centered_residual_within_group(work, c, ref_col="s2", clip_val=4.0)
+            extra_vecs.append(r_c)
         P_extra = (
-            np.column_stack([
-                centered_residual_within_group(work, c, ref_col="s2", clip_val=4.0)
-                for c in self.extra_plugin_cols
-            ])
-            if self.extra_plugin_cols
+            np.column_stack(extra_vecs)
+            if extra_vecs
             else np.zeros((work.height, 0), dtype=np.float64)
         )
         return {
@@ -618,6 +705,7 @@ class Arm1WithinFormulaModel:
         l2_gate: float = 0.10,
         use_class_weights: bool = True,
         fit_hyp_upgrade: bool = True,
+        ionize_margin_gate: float = 0.0,
     ) -> Arm1WithinFormulaModel:
         """Fit Arm 1 strictly on W1 held-fold training rows (exact listwise softmax NLL)."""
         assert_no_forbidden_features(slots.columns, context="arm1-fit")
@@ -639,6 +727,7 @@ class Arm1WithinFormulaModel:
         dummy = cls(
             0.2, 0.5, 2.0, 0.75, 0.0, (0.5, 0.5, 0.5, 0.3), 0.7, 0.3,
             extra_cols, tuple(0.0 for _ in extra_cols), physics_model,
+            ionize_margin_gate=ionize_margin_gate,
         )
         d = dummy._design_listed(listed)
 
@@ -741,7 +830,8 @@ class Arm1WithinFormulaModel:
                 grad[12:] = P_ext_a.T @ dU
 
             # Mild L2 prior centered on natural uninformative monotone anchor (zero H1/NP500 constants)
-            prior = np.array([1.0, 0.2, 0.5, 1.5, 0.85, 0.0, 0.3, 0.3, 0.3, 0.2, 0.4, 0.1] + [0.0] * n_ext)
+            w5_prior = 0.1 if float(np.max(np.abs(r_w5_a))) > 0.0 else 0.0
+            prior = np.array([1.0, 0.2, 0.5, 1.5, 0.85, 0.0, 0.3, 0.3, 0.3, 0.2, 0.4, w5_prior] + [0.0] * n_ext)
             reg = np.full_like(p, l2)
             reg[5:10] = l2_gate
             diff = p - prior
@@ -779,6 +869,7 @@ class Arm1WithinFormulaModel:
             extra_plugin_cols=extra_cols,
             extra_plugin_weights=tuple(float(v) for v in p[12:]),
             physics_model=physics_model,
+            ionize_margin_gate=ionize_margin_gate,
         )
         if not fit_hyp_upgrade:
             return model_1a
@@ -852,6 +943,7 @@ class Arm1WithinFormulaModel:
             hyp_f0_extra=float(hp[0]),
             hyp_f0_rank_extra=float(hp[1]),
             hyp_phys_weight=float(hp[2]),
+            ionize_margin_gate=model_1a.ionize_margin_gate,
         )
 
 

@@ -8,8 +8,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from time import monotonic
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 import numpy as np
 import polars as pl
@@ -84,6 +89,7 @@ def _average_arm1(models: list[Arm1WithinFormulaModel], avg_phys: PurePhysicsMod
         hyp_f0_extra=float(np.mean([m.hyp_f0_extra for m in models])),
         hyp_f0_rank_extra=float(np.mean([m.hyp_f0_rank_extra for m in models])),
         hyp_phys_weight=float(np.mean([m.hyp_phys_weight for m in models])),
+        ionize_margin_gate=ref.ionize_margin_gate,
     )
 
 
@@ -150,7 +156,40 @@ def _w1_strata_report(owners: pl.DataFrame, base_rr: np.ndarray, arm_rr: np.ndar
         out["c3_masked_present"] = paired_family_bootstrap(
             base_rr[masked_c3], arm_rr[masked_c3], fams[masked_c3], draws=draws
         )
+
+    # enveda-np-examples (W1 pool == "np", 250 real Enveda timsTOF NPs — exact hidden instrument x chemistry proxy!)
+    if "pool" in owners.columns:
+        np_m = (owners["pool"] == "np").to_numpy()
+        if np_m.any():
+            out["enveda_np_250"] = paired_family_bootstrap(base_rr[np_m], arm_rr[np_m], fams[np_m], draws=draws)
+            for cls in ("C1", "C2", "C3"):
+                mc = np_m & (owners["cls"] == cls).to_numpy()
+                if mc.any():
+                    out[f"enveda_np_{cls}"] = paired_family_bootstrap(base_rr[mc], arm_rr[mc], fams[mc], draws=draws)
+            if "is_stepped_ce" in owners.columns:
+                step_m = np_m & owners["is_stepped_ce"].fill_null(False).to_numpy().astype(bool)
+                sing_m = np_m & (~owners["is_stepped_ce"].fill_null(False).to_numpy().astype(bool))
+                if step_m.any():
+                    out["enveda_np_stepped"] = paired_family_bootstrap(base_rr[step_m], arm_rr[step_m], fams[step_m], draws=draws)
+                if sing_m.any():
+                    out["enveda_np_single"] = paired_family_bootstrap(base_rr[sing_m], arm_rr[sing_m], fams[sing_m], draws=draws)
     return out
+
+
+def _attach_w1_ce_regime(owners: pl.DataFrame) -> pl.DataFrame:
+    """Attach strictly query-metadata ``is_stepped_ce`` flag onto W1 owners for enveda-np stratification."""
+    q_path = DATA / "tmp/iso_unified_20261124/w1-packed/queries.parquet"
+    ce_path = DATA / "tmp/iso_unified_20261124/w1-packed/spectra/ce.npy"
+    if not (q_path.is_file() and ce_path.is_file()):
+        return owners
+    ce = np.load(ce_path, mmap_mode="r")
+    n_ce = np.isfinite(ce).sum(axis=1)
+    q_df = pl.read_parquet(q_path, columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
+    step_flags = [bool(len(sp) and (n_ce[np.asarray(sp, dtype=np.int64)] >= 2).any()) for sp in q_df["spectra"].to_list()]
+    ce_map = pl.DataFrame({"qid": q_df["qid"], "is_stepped_ce": step_flags})
+    return owners.join(ce_map, on="qid", how="left", validate="1:1", maintain_order="left").with_columns(
+        pl.col("is_stepped_ce").fill_null(False)
+    )
 
 
 def _load_extra_plugins(spec_path: Path | None) -> dict[str, list[EnginePlugin]]:
@@ -177,8 +216,24 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=DATA / "tmp/v8_unify_20261129/v6_final")
     ap.add_argument("--extra-plugins", type=Path, default=None)
-    ap.add_argument("--np500-top64-dir", type=Path, default=None)
+    ap.add_argument(
+        "--np500-top64-dir",
+        type=Path,
+        default=DATA / "tmp/v8_unify_20261129/np500_top64",
+    )
+    ap.add_argument("--np500-top64-tta-dir", type=Path, default=None)
+    ap.add_argument("--alpha-bilat", type=float, default=1.0)
+    ap.add_argument("--e2e-tta-dir", type=Path, default=None)
+    ap.add_argument("--e2e-tta-mode", choices=("prod_v1", "fast_v1"), default="prod_v1")
+    ap.add_argument("--tc-tta-dir", type=Path, default=None)
+    ap.add_argument("--fwd40-tta-dir", type=Path, default=None)
+    ap.add_argument("--fwd45-tta-dir", type=Path, default=None)
+    ap.add_argument("--fwd5-dir", type=Path, default=None)
+    ap.add_argument("--fwd5-in-family", action="store_true", help="Blend fwd5_ll inside fwd_family instead of separate 4th pillar")
     ap.add_argument("--ionize-bayes-dir", type=Path, default=None)
+    ap.add_argument("--ionize-margin-gate", type=float, default=0.0)
+    ap.add_argument("--drop-fwd44", action="store_true", help="Drop archived fwd44_ll to test lean serving parity")
+    ap.add_argument("--drop-w5", action="store_true", help="Drop archived w5_q to test writer-free serving parity")
     ap.add_argument("--draws", type=int, default=5000)
     ap.add_argument("--c3-damping", type=float, default=1.0)
     ap.add_argument("--l2", type=float, default=0.05)
@@ -188,20 +243,75 @@ def main() -> None:
     t0 = monotonic()
     workers = min(compile_cache.grant(), 4)
     extra = _load_extra_plugins(args.extra_plugins)
-    ionize_map = None
-    if args.ionize_bayes_dir is not None:
-        ibd = Path(args.ionize_bayes_dir)
-        ionize_map = {
-            k: ibd / fn
-            for k, fn in (
-                ("w1", "w1_ionize_scores.parquet"),
-                ("h1", "h1_k128_ionize_scores.parquet"),
-                ("np500", "np500_k128_ionize_scores.parquet"),
-            )
-            if (ibd / fn).is_file()
-        }
-    if args.np500_top64_dir is not None or ionize_map:
-        m_extra = build_plugin_manifest(np500_top64_dir=args.np500_top64_dir, ionize_bayes=ionize_map)
+
+    def _dir_map(base: Path | None, pairs: tuple[tuple[str, str], ...]) -> dict[str, Path] | None:
+        if base is None:
+            return None
+        b = Path(base)
+        m: dict[str, Path] = {}
+        for k, fn in pairs:
+            if k not in m and (b / fn).is_file():
+                m[k] = b / fn
+        return m or None
+
+    e2e_tta_map = _dir_map(args.e2e_tta_dir, (
+        ("w1", "w1.parquet"),
+        ("h1", "h1-k128.parquet"),
+        ("np500", "np500-k128.parquet"),
+        ("sg_right", "np500-table-k64.parquet"),
+        ("sg_perm", "np500-table_perm-k64.parquet"),
+    ))
+    tc_tta_map = _dir_map(args.tc_tta_dir, (
+        ("w1", "w1.parquet"),
+        ("h1", "h1-k128.parquet"),
+        ("np500", "np500-k128.parquet"),
+        ("sg_right", "np500-table-k64.parquet"),
+        ("sg_perm", "np500-table_perm-k64.parquet"),
+    ))
+    fwd40_tta_map = _dir_map(args.fwd40_tta_dir, (
+        ("w1", "w1.parquet"),
+        ("h1", "h1-k128.parquet"),
+        ("np500", "np500-k128.parquet"),
+        ("sg_right", "np500-table.parquet"),
+        ("sg_perm", "np500-table_perm.parquet"),
+    ))
+    fwd45_tta_map = _dir_map(args.fwd45_tta_dir, (
+        ("w1", "w1.parquet"),
+        ("h1", "h1-k128.parquet"),
+        ("np500", "np500-k128.parquet"),
+        ("sg_right", "np500-table.parquet"),
+        ("sg_perm", "np500-table_perm.parquet"),
+    ))
+    fwd5_map = _dir_map(args.fwd5_dir, (
+        ("w1", "w1.parquet"),
+        ("h1", "h1.parquet"),
+        ("h1", "h1-k128.parquet"),
+        ("np500", "np500.parquet"),
+        ("np500", "np500-k128.parquet"),
+        ("sg_right", "sg_right.parquet"),
+        ("sg_right", "np500-table.parquet"),
+        ("sg_perm", "sg_perm.parquet"),
+        ("sg_perm", "np500-table_perm.parquet"),
+    ))
+    ionize_map = _dir_map(args.ionize_bayes_dir, (
+        ("w1", "w1_ionize_scores.parquet"),
+        ("h1", "h1_k128_ionize_scores.parquet"),
+        ("np500", "np500_k128_ionize_scores.parquet"),
+    ))
+    np500_top64_dir = args.np500_top64_dir if (args.np500_top64_dir and args.np500_top64_dir.is_dir()) else None
+    np500_top64_tta_dir = args.np500_top64_tta_dir if (args.np500_top64_tta_dir and args.np500_top64_tta_dir.is_dir()) else None
+    if any(x is not None for x in (np500_top64_dir, np500_top64_tta_dir, e2e_tta_map, tc_tta_map, fwd40_tta_map, fwd45_tta_map, fwd5_map, ionize_map)):
+        m_extra = build_plugin_manifest(
+            np500_top64_dir=np500_top64_dir,
+            np500_top64_tta_dir=np500_top64_tta_dir,
+            e2e_tta=e2e_tta_map,
+            e2e_tta_mode=args.e2e_tta_mode,
+            treecross_tta=tc_tta_map,
+            forward_tta_v40=fwd40_tta_map,
+            forward_tta_v45=fwd45_tta_map,
+            forward_v5=fwd5_map,
+            ionize_bayes=ionize_map,
+        )
         for k, plist in m_extra.items():
             extra.setdefault(k, []).extend(plist)
     sf_weights = slotfill.Weights.load(DATA / SLOT_WEIGHTS_REL)
@@ -209,11 +319,24 @@ def main() -> None:
     with usage.Scope() as scope:
         print("Loading panels...", flush=True)
         w1 = load_w1_held_panel(DATA, extra_plugins=extra["w1"])
+        w1.owners = _attach_w1_ce_regime(w1.owners)
         h1 = load_h1_panel(DATA, extra_plugins=extra["h1"])
         np500 = load_np500_panel(DATA, extra_plugins=extra["np500"])
         sg_right, sg_perm, sg_queries = load_swapguard_tables(
             DATA, extra_right_plugins=extra["sg_right"], extra_perm_plugins=extra["sg_perm"]
         )
+        if args.drop_fwd44:
+            for p in (w1, h1, np500):
+                drop_c = [c for c in ("fwd44_ll", "fwd44_expl") if c in p.slots.columns]
+                if drop_c:
+                    p.slots = p.slots.drop(drop_c)
+            sg_right = sg_right.drop([c for c in ("fwd44_ll", "fwd44_expl") if c in sg_right.columns])
+            sg_perm = sg_perm.drop([c for c in ("fwd44_ll", "fwd44_expl") if c in sg_perm.columns])
+        if args.drop_w5:
+            for p in (w1, h1, np500):
+                drop_c = [c for c in ("w5_q", "w5_pmi", "w5_prior") if c in p.slots.columns]
+                if drop_c:
+                    p.slots = p.slots.drop(drop_c)
         print(
             f"Loaded W1 ({w1.slots.height} rows, {w1.owners.height}q), H1 ({h1.slots.height} rows, {h1.owners.height}q), "
             f"NP500 ({np500.slots.height} rows, {np500.owners.height}q) in {monotonic()-t0:.1f}s",
@@ -243,9 +366,15 @@ def main() -> None:
         is_listed_row = (~w1.slots["written"]).to_numpy()
 
         # Pure-physics extra plugin cols (excluding standard core overrides)
-        core_known = {"e2e_score", "e2e_ll", "e2e_r_iso", "e2e_p_absent", "e2e_norag", "tc_rag", "tc_norag", "tc_bi",
-                      "fwd40_ll", "fwd40_expl", "fwd40_unm_sum", "fwd40_unm_max", "fwd44_ll", "fwd44_expl",
-                      "fwd45_ll", "fwd45_expl", "fwd40_tta_ll", "fwd45_tta_ll", "fwd_tta_ll", "w5_q", "w5_pmi", "w5_prior", "n_scans"}
+        core_known = {"e2e_score", "e2e_ll", "e2e_r_iso", "e2e_p_absent", "e2e_norag",
+                      "e2e_tta_score", "e2e_tta_stock",
+                      "tc_rag", "tc_norag", "tc_bi", "tc_tta_rag", "tc_tta_stock", "tc_tta_norag",
+                      "fwd40_ll", "fwd40_expl", "fwd40_unm_sum", "fwd40_unm_max", "fwd40_stock_ll",
+                      "fwd44_ll", "fwd44_expl",
+                      "fwd45_ll", "fwd45_expl", "fwd45_stock_ll",
+                      "fwd40_tta_ll", "fwd45_tta_ll", "fwd_tta_ll", "w5_q", "w5_pmi", "w5_prior", "n_scans"}
+        if args.fwd5_in_family:
+            core_known = core_known | {"fwd5_ll"}
         extra_phys_cols = tuple(
             dict.fromkeys(
                 col for p in extra["w1"] if p.is_pure_physics for col in p.column_map.values() if col not in core_known
@@ -279,6 +408,8 @@ def main() -> None:
                 w1_truth_mask[pm_mask],
                 extra_plugin_cols=extra_phys_cols,
                 group=("qid", "formula"),
+                alpha_bilat=args.alpha_bilat,
+                include_fwd5_in_family=args.fwd5_in_family,
             )
             fold_phys.append(pm)
 
@@ -292,6 +423,7 @@ def main() -> None:
                 l2=args.l2,
                 l2_gate=args.l2_gate,
                 fit_hyp_upgrade=True,
+                ionize_margin_gate=args.ionize_margin_gate,
             )
             fold_arm1.append(m1)
 
@@ -327,6 +459,7 @@ def main() -> None:
             alpha_bilat=fold_phys[0].alpha_bilat,
             w_neg_unm=fold_phys[0].w_neg_unm,
             pct_mix=fold_phys[0].pct_mix,
+            include_fwd5_in_family=fold_phys[0].include_fwd5_in_family,
         )
         sg_res = evaluate_swapguard(sg_right, sg_perm, sg_queries, avg_phys.score(sg_right), avg_phys.score(sg_perm))
         print(
@@ -338,6 +471,7 @@ def main() -> None:
 
         # Evaluate W1 OOF exact literal top-25 issuance!
         w1_results = {}
+        w1_arm2_rr: np.ndarray | None = None
         for arm_name, sc in (
             ("arm1a_within_formula", oof_scores_1a),
             ("arm1b_joint_hyp", oof_scores_1b),
@@ -346,6 +480,8 @@ def main() -> None:
             iss, w1.key_map = issue_top25_from_scores(w1.slots, sc, w1.key_map, workers=workers)
             rr, _, w1.key_map = eval_issued_rr(iss, w1.owners, w1.key_map, workers=workers)
             w1_results[arm_name] = _w1_strata_report(w1.owners, baselines["w1"], rr, draws=args.draws)
+            if arm_name == "arm2_cross_channel":
+                w1_arm2_rr = rr
 
         # Zero-shot evaluation on H1 (154q) and NP500-right (500q)!
         avg_arm1 = _average_arm1(fold_arm1, avg_phys)
@@ -387,6 +523,12 @@ def main() -> None:
                 "all_C3",
                 "c3_genuinely_absent",
                 "c3_masked_present",
+                "enveda_np_250",
+                "enveda_np_stepped",
+                "enveda_np_single",
+                "enveda_np_C1",
+                "enveda_np_C2",
+                "enveda_np_C3",
                 *[c for c in w1r if "chemistry" in c],
             ):
                 if k in w1r:
@@ -413,6 +555,14 @@ def main() -> None:
             "zero_shot": zs_results,
         }
         save_artifact(args.out / "report.json", report)
+        if w1_arm2_rr is not None:
+            pl.DataFrame(
+                {
+                    "qid": w1.owners["qid"].cast(pl.Int64),
+                    "control_rr": np.asarray(baselines["w1"], dtype=np.float64),
+                    "candidate_rr": np.asarray(w1_arm2_rr, dtype=np.float64),
+                }
+            ).write_parquet(args.out / "w1_paired_rr.parquet")
         save_artifact(
             args.out / "model_bundle.json",
             {
