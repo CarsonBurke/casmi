@@ -121,6 +121,11 @@ class TreeCrossTrainConfig:
     use_yield_head: bool = True
     use_ssmax: bool = False
     use_p2a_hit_bias: bool = False
+    use_stepped_flag: bool = False
+    grass_tau: float = 0.0
+    use_dead_scan_veto: bool = False
+    dead_scan_min_expl: float = 0.10
+    dead_scan_good_thresh: float = 0.25
     perm_scale_norm: bool = False
     frag_dropout: float | None = None
     use_v4_copy_veto: bool = True
@@ -276,6 +281,11 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         use_view_bridge=(cfg.bridge_pairs > 0 or cfg.cv_groups > 0 or cfg.view_bridge_weight > 0.0),
         use_ssmax=cfg.use_ssmax,
         use_p2a_hit_bias=cfg.use_p2a_hit_bias,
+        use_stepped_flag=cfg.use_stepped_flag,
+        grass_tau=cfg.grass_tau,
+        use_dead_scan_veto=cfg.use_dead_scan_veto,
+        dead_scan_min_expl=cfg.dead_scan_min_expl,
+        dead_scan_good_thresh=cfg.dead_scan_good_thresh,
         frag_dropout=0.08 if cfg.frag_dropout is None else cfg.frag_dropout,
         dropout=cfg.dropout,
     )
@@ -291,6 +301,11 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             use_comparative=mcfg.use_comparative if resume is None else base.use_comparative,
             use_peak_comp=mcfg.use_peak_comp if resume is None else base.use_peak_comp,
             comp_same_formula_only=mcfg.comp_same_formula_only if resume is None else base.comp_same_formula_only,
+            use_stepped_flag=mcfg.use_stepped_flag if resume is None else base.use_stepped_flag,
+            grass_tau=mcfg.grass_tau if resume is None else base.grass_tau,
+            use_dead_scan_veto=mcfg.use_dead_scan_veto if resume is None else base.use_dead_scan_veto,
+            dead_scan_min_expl=mcfg.dead_scan_min_expl if resume is None else base.dead_scan_min_expl,
+            dead_scan_good_thresh=mcfg.dead_scan_good_thresh if resume is None else base.dead_scan_good_thresh,
         )
     del checkpoint
 
@@ -724,6 +739,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-yield-head", action="store_true")
     p.add_argument("--use-ssmax", action="store_true")
     p.add_argument("--use-p2a-hit-bias", action="store_true")
+    p.add_argument("--use-stepped-flag", action="store_true")
+    p.add_argument("--grass-tau", type=float, default=0.0)
+    p.add_argument("--use-dead-scan-veto", action="store_true")
+    p.add_argument("--dead-scan-min-expl", type=float, default=0.10)
+    p.add_argument("--dead-scan-good-thresh", type=float, default=0.25)
     p.add_argument("--perm-scale-norm", action="store_true")
     p.add_argument("--ce-dropout", type=float, default=0.50)
     p.add_argument("--mo-mass-probs", type=str, default="0.70,0.20,0.035,0.065")
@@ -807,6 +827,11 @@ def main(argv: list[str] | None = None) -> None:
         use_yield_head=not args.no_yield_head,
         use_ssmax=args.use_ssmax,
         use_p2a_hit_bias=args.use_p2a_hit_bias,
+        use_stepped_flag=args.use_stepped_flag,
+        grass_tau=args.grass_tau,
+        use_dead_scan_veto=args.use_dead_scan_veto,
+        dead_scan_min_expl=args.dead_scan_min_expl,
+        dead_scan_good_thresh=args.dead_scan_good_thresh,
         perm_scale_norm=args.perm_scale_norm,
         ce_dropout=args.ce_dropout,
         mo_mass_bin_probs=tuple(float(x) for x in args.mo_mass_probs.split(",")),
