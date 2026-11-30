@@ -35,6 +35,8 @@ DEFAULT_SU2 = ROOT / "runs/specuni/v2_rag6ep/ema_stage2b.pt"
 DEFAULT_SU3 = ROOT / "runs/specuni/v3_rag6ep/ema_stage2b.pt"
 DEFAULT_SU4 = ROOT / "runs/specuni/v4_rag6ep/ema_stage2b.pt"
 DEFAULT_OUT = ROOT / "data/kaggle/casmi-v9-release"
+DEFAULT_WRITER_PARTS = ROOT / "data/kaggle/casmi-writer-c2-slotfill-parts"
+INVERSE_CATALOGUE_SHA256 = "d52f708b7f562da9de26d5d2a0f50ed1a4183703885c8ce2c4db1604706a50a4"
 DATASET_SLUG = "marvintmb/casmi-v9-release"
 
 
@@ -119,6 +121,45 @@ def stage_v9_dataset(
         dst_p = staging / rel_p
         dst_p.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src_p, dst_p)
+
+    # 2b. Stage zero-loss Stage-A MakeFast overlay & writer patches (verified in casmi-release.json)
+    fast_overlay_sources = {
+        "casmi/cache.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/cache.py",
+        "casmi/inverse/catalogue.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/inverse/catalogue.py",
+        "casmi/molgraph.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/molgraph.py",
+        "casmi/chem.py": repo_root / "kaggle/overlay_s2o/src/casmi/chem.py",
+        "casmi/submit.py": repo_root / "kaggle/overlay_s2o/src/casmi/submit.py",
+        "casmi/forward/score.py": repo_root / "kaggle/overlay_s2o/src/casmi/forward/score.py",
+    }
+    staged_fast_overlay: list[str] = []
+    for rel_mod, src_p in fast_overlay_sources.items():
+        if src_p.is_file():
+            dst_p = staging / "stage_a_fast/overlay/src" / rel_mod
+            dst_p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_p, dst_p)
+            staged_fast_overlay.append(rel_mod)
+    staged_fast_writer: list[str] = []
+    if (w1_fast := repo_root / "kaggle/writer/w1.py").is_file():
+        dst_w1 = staging / "stage_a_fast/writer/w1.py"
+        dst_w1.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(w1_fast, dst_w1)
+        staged_fast_writer.append("w1.py")
+    if DEFAULT_WRITER_PARTS.is_dir():
+        for rel_w in ("src/casmi/aligned/reach.py", "src/casmi/aligned/serve.py"):
+            src_w = DEFAULT_WRITER_PARTS / rel_w
+            if src_w.is_file():
+                dst_w = staging / "stage_a_fast/writer" / rel_w
+                dst_w.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_w, dst_w)
+                staged_fast_writer.append(rel_w)
+    if staged_fast_overlay or staged_fast_writer:
+        fast_manifest = {
+            "format": "casmi-stage-a-fast-v1",
+            "inverse_catalogue_sha256": INVERSE_CATALOGUE_SHA256,
+            "overlay_files": staged_fast_overlay,
+            "writer_files": staged_fast_writer,
+        }
+        (staging / "stage_a_fast/manifest.json").write_text(json.dumps(fast_manifest, indent=2, sort_keys=True) + "\n")
 
     # 3. Copy model_bundle.json + checkpoints
     shutil.copy2(bundle_json, staging / "model_bundle.json")
