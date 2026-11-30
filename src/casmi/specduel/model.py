@@ -209,14 +209,11 @@ class CandidateAxisBlock(nn.Module):
         q = q.view(N, K, self.n_heads, self.hd).transpose(1, 2)  # (N, H, K, hd)
         k = k.view(N, K, self.n_heads, self.hd).transpose(1, 2)
         v = v.view(N, K, self.n_heads, self.hd).transpose(1, 2)
-        scale = 1.0 / math.sqrt(self.hd)
-        att = torch.matmul(q, k.transpose(-2, -1)) * scale  # (N, H, K, K)
         # Mask invalid keys; if a row has no valid keys, allow self so softmax is finite.
+        # Uses F.scaled_dot_product_attention with boolean mask -> safe in BF16, FP16, and FP32 (no -1e9 overflow!).
         any_v = v2.any(dim=-1, keepdim=True)  # (N, 1)
         key_ok = v2[:, None, None, :] | ~any_v[:, None, None, :]
-        att = att.masked_fill(~key_ok, -1e9)
-        w = torch.softmax(att.float(), dim=-1).to(v.dtype)
-        y = torch.matmul(w, v).transpose(1, 2).reshape(N, K, d)
+        y = F.scaled_dot_product_attention(q, k, v, attn_mask=key_ok).transpose(1, 2).reshape(N, K, d)
         upd_attn = self.out(y)
         if self.ls_attn is not None:
             upd_attn = upd_attn * self.ls_attn.to(upd_attn.dtype)

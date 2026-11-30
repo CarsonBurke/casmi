@@ -132,15 +132,7 @@ class IonizeSubHead(nn.Module):
     def get_nu(self) -> torch.Tensor:
         return 3.0 + F.softplus(self.raw_nu)
 
-    def forward(
-        self,
-        atom_h: torch.Tensor,  # (N_atoms, d_mol) flat heavy atoms
-        atom_mol: torch.Tensor,  # (N_atoms,) int64 molecule id in [0, n_mols)
-        physchem: torch.Tensor,  # (n_mols, 54) float32
-    ) -> torch.Tensor:
-        """Return `(n_mols, 33)` physical ionization parameter tensor in fp32."""
-        n_mols = physchem.shape[0]
-        g_emb = self.pool(atom_h, atom_mol, n_mols)
+    def _head_from_pooled(self, g_emb: torch.Tensor, physchem: torch.Tensor) -> torch.Tensor:
         p_emb = self.phys_in(physchem.to(g_emb.dtype))
         z = self.trunk_in(torch.cat([g_emb, p_emb], dim=-1))
         z = self.trunk_norm(self.trunk_blocks(z))
@@ -166,6 +158,56 @@ class IonizeSubHead(nn.Module):
             theta = torch.cat([alpha, ce_bpi, prec_logit, prec_bpi, pres, dlogsig], dim=-1)
         assert theta.shape[-1] == PARAM_DIM
         return theta
+
+    def forward_dense(
+        self,
+        atom_states: torch.Tensor,  # (n_mols, A_max, d_mol)
+        atom_valid: torch.Tensor,  # (n_mols, A_max) bool
+        physchem: torch.Tensor,  # (n_mols, 54) float32
+    ) -> torch.Tensor:
+        """Zero-sync dense equivalent of `forward(atom_states[atom_valid], flat_m, physchem)`."""
+        dtype = atom_states.dtype
+        v_f = atom_valid.float()  # (N, A)
+        cnt = v_f.sum(dim=1, keepdim=True)  # (N, 1)
+        cnt_safe = cnt.clamp(min=1.0)
+        has_any = cnt > 0.5
+
+        h_f = atom_states.float() * v_f[..., None]
+        h_sum = h_f.sum(dim=1)  # (N, d)
+        h_mean = h_sum / cnt_safe
+        h_lsum = h_sum / torch.sqrt(cnt_safe)
+
+        h_max = h_f.masked_fill(~atom_valid[..., None], -1e4).amax(dim=1)
+        h_max = torch.where(has_any, h_max, torch.zeros_like(h_max))
+
+        logits = self.pool.attn_logits(atom_states).float()  # (N, A, H)
+        vals = self.pool.attn_vals(atom_states).float()  # (N, A, d)
+        l_masked = logits.masked_fill(~atom_valid[..., None], -1e4)
+        l_max = l_masked.amax(dim=1, keepdim=True)  # (N, 1, H)
+        exp_l = torch.where(
+            atom_valid[..., None],
+            torch.exp((logits - l_max).clamp(-20.0, 0.0)),
+            torch.zeros_like(logits),
+        )
+        denom = exp_l.sum(dim=1, keepdim=True).clamp(min=1e-6)
+        w = exp_l / denom  # (N, A, H)
+        # (N, H, d) -> (N, H*d) matching [hk for k in range(H)]
+        head_outs = torch.einsum("nah,nad->nhd", w, vals).reshape(atom_states.shape[0], -1)
+
+        cat = torch.cat([h_mean, h_max, h_lsum, head_outs], dim=-1).to(dtype)
+        g_emb = self.pool.proj(cat)
+        return self._head_from_pooled(g_emb, physchem)
+
+    def forward(
+        self,
+        atom_h: torch.Tensor,  # (N_atoms, d_mol) flat heavy atoms
+        atom_mol: torch.Tensor,  # (N_atoms,) int64 molecule id in [0, n_mols)
+        physchem: torch.Tensor,  # (n_mols, 54) float32
+    ) -> torch.Tensor:
+        """Return `(n_mols, 33)` physical ionization parameter tensor in fp32."""
+        n_mols = physchem.shape[0]
+        g_emb = self.pool(atom_h, atom_mol, n_mols)
+        return self._head_from_pooled(g_emb, physchem)
 
 
 def extract_bag_ion_features(obs: BagObservation) -> np.ndarray:

@@ -143,10 +143,19 @@ def _move_to_dev(d: dict[str, torch.Tensor], device: torch.device) -> dict[str, 
     return {k: v.to(device, non_blocking=True) if isinstance(v, torch.Tensor) else v for k, v in d.items()}
 
 
+def _enable_cuda_fast_math(device: torch.device) -> None:
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.set_float32_matmul_precision("high")
+
+
 def _ema_update(ema: SpecUni, model: SpecUni, decay: float) -> None:
     with torch.no_grad():
-        for pe, pm in zip(ema.parameters(), model.parameters(), strict=True):
-            pe.data.mul_(decay).add_(pm.data, alpha=1.0 - decay)
+        ema_p = [p.data for p in ema.parameters()]
+        mod_p = [p.data for p in model.parameters()]
+        if ema_p:
+            torch._foreach_lerp_(ema_p, mod_p, 1.0 - decay)
         for be, bm in zip(ema.buffers(), model.buffers(), strict=True):
             be.data.copy_(bm.data)
 
@@ -304,7 +313,7 @@ class _PrefetchBatches:
 
 
 def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
-    """Compile the dense spectrum/cross/duel modules with dynamic shapes (zero ragged graph breaks)."""
+    """Compile all dense trunk/cross/duel modules with dynamic shapes (zero ragged graph breaks)."""
     if not enable or not torch.cuda.is_available():
         return
     try:
@@ -313,9 +322,21 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
         _patch_inductor_sdpa_bias_constraint()
     except Exception:
         pass
+    for i in range(len(model.forward_v5.mol.layers)):
+        model.forward_v5.mol.layers[i] = torch.compile(model.forward_v5.mol.layers[i], dynamic=True)  # type: ignore[assignment]
     model.spec = torch.compile(model.spec, dynamic=True)  # type: ignore[assignment]
     for i in range(len(model.cross_layers)):
         model.cross_layers[i] = torch.compile(model.cross_layers[i], dynamic=True)  # type: ignore[assignment]
+    if model.mist_bias is not None:
+        model.mist_bias = torch.compile(model.mist_bias, dynamic=True)  # type: ignore[assignment]
+    if model.peak_comp is not None:
+        model.peak_comp = torch.compile(model.peak_comp, dynamic=True)  # type: ignore[assignment]
+    if model.post_cand is not None:
+        model.post_cand = torch.compile(model.post_cand, dynamic=True)  # type: ignore[assignment]
+    for i in range(len(model.duel_head.obs_axial)):
+        model.duel_head.obs_axial[i] = torch.compile(model.duel_head.obs_axial[i], dynamic=True)  # type: ignore[assignment]
+    for i in range(len(model.duel_head.abs_axial)):
+        model.duel_head.abs_axial[i] = torch.compile(model.duel_head.abs_axial[i], dynamic=True)  # type: ignore[assignment]
 
 
 def run_profile(args: argparse.Namespace) -> None:
@@ -323,11 +344,14 @@ def run_profile(args: argparse.Namespace) -> None:
     import subprocess
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    _enable_cuda_fast_math(device)
     cfg = SpecUniConfig.from_v5_run_dir(
         V5_RUN_DIR,
         cross_layers=args.cross_layers,
         duel_axial_layers=args.duel_axial_layers,
         layerscale_init=args.layerscale_init,
+        grad_checkpoint_layers=args.grad_checkpoint_layers,
+        checkpoint_energies=args.checkpoint_energies,
     )
     model = SpecUni(cfg).to(device)
     model.load_forward_v5_warm_start(V5_CKPT)
@@ -341,8 +365,10 @@ def run_profile(args: argparse.Namespace) -> None:
             bottom_gnn_lr_scale=args.bottom_gnn_lr_scale,
             bottom_gnn_layers=args.bottom_gnn_layers,
             freeze_bottom_gnn_layers=args.freeze_bottom_gnn,
-        )
+        ),
+        fused=(device.type == "cuda"),
     )
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
 
     store = PackedStore(KMINE2_PACKED)
     spectra = PackedSpectra.load(KMINE2_SPECTRA)
@@ -397,7 +423,7 @@ def run_profile(args: argparse.Namespace) -> None:
                     var_weight=1.0,
                 )
             loss_out.total.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+            torch.nn.utils.clip_grad_norm_(trainable_params, 2.0)
             opt.step()
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
@@ -486,6 +512,7 @@ def run_profile(args: argparse.Namespace) -> None:
 def run_stage1(args: argparse.Namespace) -> None:
     """Stage 1 (~0.12 GPU-h): Warm-start from Forward-v5-v3, jointly calibrate IonizeSubHead + A_states."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    _enable_cuda_fast_math(device)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -500,7 +527,8 @@ def run_stage1(args: argparse.Namespace) -> None:
 
     anchors = [(p, p.detach().clone()) for p in model.forward_v5.mol.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(
-        build_specuni_param_groups(model, base_lr=args.lr, backbone_lr_scale=0.15, cascade_lr_scale=0.05, weight_decay=0.02)
+        build_specuni_param_groups(model, base_lr=args.lr, backbone_lr_scale=0.15, cascade_lr_scale=0.05, weight_decay=0.02),
+        fused=(device.type == "cuda"),
     )
     ema = copy.deepcopy(model).eval()
 
@@ -720,6 +748,7 @@ def run_stage1(args: argparse.Namespace) -> None:
 def run_stage2a(args: argparse.Namespace) -> None:
     """Stage 2a: Joint unified training on sealed V4 lists-s3-strict with dual SwapGuard & <28m resume."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    _enable_cuda_fast_math(device)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -740,6 +769,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
             cross_layers=args.cross_layers,
             duel_axial_layers=args.duel_axial_layers,
             layerscale_init=args.layerscale_init,
+            grad_checkpoint_layers=args.grad_checkpoint_layers,
+            checkpoint_energies=args.checkpoint_energies,
         )
         model = SpecUni(cfg).to(device)
         ema = copy.deepcopy(model).eval()
@@ -769,7 +800,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
         weight_decay=0.02,
         freeze_bottom_gnn_layers=args.freeze_bottom_gnn,
     )
-    opt = torch.optim.AdamW(param_groups)
+    opt = torch.optim.AdamW(param_groups, fused=(device.type == "cuda"))
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
     base_lrs = [g["lr"] for g in opt.param_groups]
     if ckpt_last.is_file() and not args.fresh and "opt" in ck:
         opt.load_state_dict(ck["opt"])
@@ -866,7 +898,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     var_weight=1.0,
                 )
             loss_out.total.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+            torch.nn.utils.clip_grad_norm_(trainable_params, 2.0)
             opt.step()
             _ema_update(ema, model, decay=0.997)
 
@@ -914,6 +946,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
     `duel_head`, and both trunks remain strictly frozen, `norag` and SwapGuard `table_perm` stay bit-exact.
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    _enable_cuda_fast_math(device)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -933,7 +966,12 @@ def run_stage2b(args: argparse.Namespace) -> None:
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"[stage2b] frozen-trunk RAG + absent trainable params: {n_train:,} (rag_dropout={cfg.rag_dropout})", flush=True)
 
-    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.02)
+    opt = torch.optim.AdamW(
+        [p for p in model.parameters() if p.requires_grad],
+        lr=args.lr,
+        weight_decay=0.02,
+        fused=(device.type == "cuda"),
+    )
     ema = copy.deepcopy(model).eval()
 
     # Load V4-embargoed fit-r25 sidecar against S3_STRICT_DIR
@@ -1183,6 +1221,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--domain-rebalance", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--domain-weights", type=str, default="")
     sp_p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
+    sp_p.add_argument("--grad-checkpoint-layers", action=argparse.BooleanOptionalAction, default=True)
+    sp_p.add_argument("--checkpoint-energies", action=argparse.BooleanOptionalAction, default=True)
     sp_p.add_argument("--out-dir", type=Path, default=None)
 
     sp_1 = sub.add_parser("stage1")
@@ -1217,6 +1257,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--perm-ramp-steps", type=int, default=800)
     sp_2a.add_argument("--freeze-bottom-gnn", type=int, default=0)
     sp_2a.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
+    sp_2a.add_argument("--grad-checkpoint-layers", action=argparse.BooleanOptionalAction, default=True)
+    sp_2a.add_argument("--checkpoint-energies", action=argparse.BooleanOptionalAction, default=True)
     sp_2a.add_argument("--fresh", action="store_true")
     sp_2a.add_argument("--seed", type=int, default=42)
 

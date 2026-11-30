@@ -294,12 +294,8 @@ class SpecUniDuelHead(nn.Module):
         O_raw = O_raw.masked_fill(~pk_cand_ok[:, :, None], 0.0)
         H_obs = self.obs_in(O_raw.to(dtype)) + _gather_nd(scan_emb, gpeak_group, presorted=True)[:, None, :]
         H_obs = H_obs.masked_fill(~pk_cand_ok[:, :, None], 0.0)
-        # Run CandidateAxisBlock in FP32 to avoid FP16 overflow on -1e9 attention mask (zero VRAM impact at d=128)
-        with torch.autocast(dev.type, enabled=False):
-            H_obs_32 = H_obs.float()
-            for layer in self.obs_axial:
-                H_obs_32 = layer(H_obs_32, pk_cand_ok)
-            H_obs = H_obs_32.to(dtype)
+        for layer in self.obs_axial:
+            H_obs = layer(H_obs, pk_cand_ok)
 
         obs_q = self.obs_pool_q(H_obs).squeeze(-1).float() + torch.log(peak_w.clamp_min(1e-5))[:, None]
         obs_att = _seg_softmax(obs_q, gpeak_group, G, pk_cand_ok)
@@ -346,11 +342,8 @@ class SpecUniDuelHead(nn.Module):
         U_raw = U_raw.masked_fill(~abs_cand_ok[:, :, :, None], 0.0)
         H_abs = self.abs_in(U_raw.to(dtype)) + scan_emb[:, None, None, :]
         H_abs = H_abs.masked_fill(~abs_cand_ok[:, :, :, None], 0.0)
-        with torch.autocast(dev.type, enabled=False):
-            H_abs_32 = H_abs.float()
-            for layer in self.abs_axial:
-                H_abs_32 = layer(H_abs_32, abs_cand_ok)
-            H_abs = H_abs_32.to(dtype)
+        for layer in self.abs_axial:
+            H_abs = layer(H_abs, abs_cand_ok)
 
         p_max_j = _masked_max_k(P_k, abs_cand_ok, dim=2).squeeze(-1)
         abs_prior = torch.log((chan_w * p_max_j).clamp_min(1e-7))[:, :, None]
@@ -478,13 +471,19 @@ class SpecUniDuelHead(nn.Module):
             i1 = min(i0 + chunk_k, K)
             dg = F.relu(gain[:, i0:i1, None] - gain[:, None, :])
             w_dg = pk_alpha[:, None, None] * dg
-            pw_obs_win[:, i0:i1, :] = _seg_sum(w_dg, pk_bag, B)
-            pw_obs_uniq[:, i0:i1, :] = _seg_sum(w_dg * u_obs_scalar[:, i0:i1, None], pk_bag, B)
+            obs_pair = _seg_sum(
+                torch.stack((w_dg, w_dg * u_obs_scalar[:, i0:i1, None]), dim=-1),
+                pk_bag,
+                B,
+            )
+            pw_obs_win[:, i0:i1, :] = obs_pair[..., 0]
+            pw_obs_uniq[:, i0:i1, :] = obs_pair[..., 1]
             dp = F.relu(P_k[:, :, i0:i1, None] - P_k[:, :, None, :])
             w_dp = (abs_w_g[:, :, None, None] * dp).sum(dim=1)
             w_dp_u = (abs_w_g[:, :, None, None] * dp * u_abs_scalar[:, :, i0:i1, None]).sum(dim=1)
-            pw_abs_pen[:, i0:i1, :] = _seg_sum(w_dp, group_bag, B)
-            pw_abs_uniq[:, i0:i1, :] = _seg_sum(w_dp_u, group_bag, B)
+            abs_pair = _seg_sum(torch.stack((w_dp, w_dp_u), dim=-1), group_bag, B)
+            pw_abs_pen[:, i0:i1, :] = abs_pair[..., 0]
+            pw_abs_uniq[:, i0:i1, :] = abs_pair[..., 1]
 
         ll_ij = LL[:, :, None] - LL[:, None, :]
         D_ij = torch.stack(
@@ -751,7 +750,7 @@ class SpecUni(nn.Module):
         atom_valid = a_ar < mol_atoms[:, None].clamp(max=A_max)  # (N_mol, A_max)
         T = atom_h.shape[0]
         tok_idx = (mol_tok[:, None] + 1 + a_ar).clamp(0, T - 1)
-        atom_states = self.atom_ln(atom_h[tok_idx]) * atom_valid[..., None].to(atom_h.dtype)
+        atom_states = self.atom_ln(_gather_nd(atom_h, tok_idx)) * atom_valid[..., None].to(atom_h.dtype)
 
         # 2. FragmentEncoding pooling + cut_mlp + formula_lin + frag_mlp + 2L FragmentCascadeBlock
         d = fwd.cfg.d_model
@@ -809,7 +808,7 @@ class SpecUni(nn.Module):
         cut_sum = gather(cut_pad, directed.flatten()).view(lo.shape[0], directed.shape[1], d).sum(dim=1)
         form_slot = gather(form_feat, indexed["frag_formula"])
         frag_in = torch.cat(
-            [pooled.to(act), cut_sum.to(act), form_slot.to(act), cuts_feat.to(act), glob[fm].to(act)],
+            [pooled.to(act), cut_sum.to(act), form_slot.to(act), cuts_feat.to(act), gather(glob, fm).to(act)],
             dim=-1,
         )
         frag = fwd.frag_mlp(frag_in)
@@ -817,10 +816,8 @@ class SpecUni(nn.Module):
         if fwd.cfg.frag_layers:
             projected = fwd.fragment_context(projected, indexed, glob)
 
-        # 3. IonizeSubHead directly on shared heavy-atom states + 54 zero-RDKit physchem descriptors
-        flat_a = atom_states[atom_valid]  # (N_real_atoms, d_mol)
-        flat_m = torch.arange(n_mols, device=dev)[:, None].expand(n_mols, A_max)[atom_valid]
-        theta_ion = self.ionize_head(flat_a, flat_m, physchem[:n_mols])
+        # 3. IonizeSubHead directly on shared dense heavy-atom states + 54 zero-RDKit physchem descriptors (zero sync!)
+        theta_ion = self.ionize_head.forward_dense(atom_states, atom_valid, physchem[:n_mols])
 
         return MolTrunkOut(
             atom_states=atom_states,
@@ -914,8 +911,10 @@ class SpecUni(nn.Module):
             gamma_e, beta_e = fwd.energy_cond(ce_eff, has_ce)
 
         projected = mol_out.projected
-        pair_x = projected[indexed["pair_frag"]]
-        h_pair = pair_x * (1.0 + torch.tanh(gamma_base[pair_spec])) + beta_base[pair_spec]
+        pair_x = gather(projected, indexed["pair_frag"])
+        gb_base = gather(torch.cat((gamma_base, beta_base), dim=-1), pair_spec, presorted=presorted)
+        g_base, b_base = gb_base.chunk(2, dim=-1)
+        h_pair = pair_x * (1.0 + torch.tanh(g_base)) + b_base
         h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
 
         K_E = ce_eff.shape[1]
@@ -1387,7 +1386,7 @@ class SpecUni(nn.Module):
         phys_bag_summary = phys_bag_summary.detach()
 
         flat_cm = cand_mol.clamp(0, N_mol - 1).reshape(-1)
-        a_raw = mol_atoms[flat_cm]
+        a_raw = _gather_nd(mol_atoms, flat_cm)
         a_valid = mol_atom_valid[flat_cm]
         b_adj = mol_bond_adj[flat_cm]
         is_het = mol_is_hetero[flat_cm]
@@ -1452,15 +1451,20 @@ class SpecUni(nn.Module):
         x = x * p_valid_pair[..., None].to(qp_proj.dtype)
 
         eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
-        pair_bias = torch.zeros((N_pair, self.cfg.cross_heads, P, P), dtype=torch.float32, device=x.device)
+        neg_p = _neg_mask(x.dtype)
         if self.mist_bias is not None:
             if ann.dim() == 3:
-                bm = self.mist_bias(ann, w, ce, peak_valid)
-                pair_bias = pair_bias + bm.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P)
+                bm = self.mist_bias(ann, w, ce, peak_valid).to(x.dtype)
+                bm = bm.masked_fill(~(peak_valid[:, None, None, :] | eye_p), neg_p)
+                pair_bias = bm.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P).contiguous()
             else:
                 ce_p = ce.unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
-                pair_bias = pair_bias + self.mist_bias(ann.reshape(N_pair, P, -1), w_pair, ce_p, p_valid_pair)
-        pair_bias = pair_bias.to(x.dtype).masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), _neg_mask(x.dtype)).contiguous()
+                bm = self.mist_bias(ann.reshape(N_pair, P, -1), w_pair, ce_p, p_valid_pair).to(x.dtype)
+                pair_bias = bm.masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), neg_p).contiguous()
+        else:
+            pair_bias = torch.zeros((B_q, self.cfg.cross_heads, P, P), dtype=x.dtype, device=x.device)
+            pair_bias = pair_bias.masked_fill(~(peak_valid[:, None, None, :] | eye_p), neg_p)
+            pair_bias = pair_bias.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P).contiguous()
 
         cos_q, sin_q = self.cross_rope.angles(mz)
         cos_p = cos_q.repeat_interleave(C, dim=0)
@@ -1841,7 +1845,7 @@ class SpecUni(nn.Module):
             supported=fwd_ev["supported"].detach()[gp_idx],
             dmz_ppm=fwd_ev["dmz_ppm"].detach()[gp_idx],
             u_obs=fwd_ev["u_obs"][gp_idx],
-            e_obs=fwd_ev["e_obs"][gp_idx],
+            e_obs=_gather_nd(fwd_ev["e_obs"], gp_idx),
             peak_w=fwd_ev["peak_w"][rep_gp],
             peak_mz=fwd_ev["peak_mz"][rep_gp],
             peak_noise=fwd_ev["noise"].detach()[rep_gp],
@@ -1850,7 +1854,7 @@ class SpecUni(nn.Module):
             top_p=fwd_ev["top_p"].detach()[group_inst],
             top_valid=fwd_ev["top_valid"][group_inst],
             top_u=fwd_ev["top_u"][group_inst],
-            top_e=fwd_ev["top_e"][group_inst],
+            top_e=_gather_nd(fwd_ev["top_e"], group_inst),
             h_cand=h_cand,
             chunk_k=chunk_k,
         )
