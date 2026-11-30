@@ -1,0 +1,30 @@
+{
+  "id": "marvintmb/casmi-arm-v9-release",
+  "title": "casmi-arm-v9-release",
+  "code_file": "casmi_arm_v9_release.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": false,
+  "keywords": [
+    "gpu"
+  ],
+  "dataset_sources": [
+    "marvintmb/casmi-assets",
+    "marvintmb/casmi-isomers-morgan2",
+    "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix",
+    "marvintmb/casmi-torch-site",
+    "marvintmb/casmi-writer-c2-slotfill-safe-nr",
+    "marvintmb/casmi-package-v7",
+    "marvintmb/casmi-v9-release"
+  ],
+  "kernel_sources": [],
+  "competition_sources": [
+    "enveda-CASMI26-molecule-id-mass-spectra"
+  ],
+  "model_sources": [],
+  "docker_image": "gcr.io/kaggle-private-byod/python@sha256:37c64f7dd9c54116ecd1bcc88817c5469b88387388fade02bfa8bf3fc647d461",
+  "machine_shape": "NvidiaTeslaT4"
+}

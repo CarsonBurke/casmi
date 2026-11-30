@@ -40,7 +40,7 @@ from casmi.aligned.pack import WriterPack  # noqa: E402
 from casmi.aligned.score import CANDS, Candidates, ListReader, _cuda, plan, write_candidates  # noqa: E402
 from casmi.aligned.wdata import hypothesis_rows  # noqa: E402
 from casmi.aligned.writer import evidence_fields  # noqa: E402
-from casmi.chem import ELEMENTS, hill, metric_key  # noqa: E402
+from casmi.chem import ELEMENT_INDEX, ELEMENTS, hill, metric_key  # noqa: E402
 from casmi.denovo.fast_decode import GuidedDecodeWorkspace  # noqa: E402
 from casmi.device import cuda_autocast, inference_autocast_dtype  # noqa: E402
 from casmi.e2s.evaluate import SPLIT_QUERIES  # noqa: E402
@@ -165,6 +165,8 @@ def _decode_slices(
     tag: str,
     *,
     slice_indices: tuple[int, ...] | None = None,
+    strict_smiles: bool | str = False,
+    temperature: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     device = next(model.parameters()).device
     dtype = inference_autocast_dtype(device, fp32=False)
@@ -199,6 +201,8 @@ def _decode_slices(
         chunks = hyp_cache[fkey]
         counts = torch.as_tensor(f_mat, device=device)
         heavy = model.heavy(counts)
+        use_grammar = strict_smiles not in (False, "none", None)
+        hydrogens = counts[:, ELEMENT_INDEX["H"]] if use_grammar else None
 
         mem_c_all, msk_c_all, cm_all, cmk_all = [], [], [], []
         for a, z, rows in chunks:
@@ -238,14 +242,17 @@ def _decode_slices(
             if gws is None:
                 gws = GuidedDecodeWorkspace(
                     model, vocab, mc_b, mkc_b, None, None, model.token_atoms,
-                    width=draws_per_slice, length=L, guidance=0.0, temperature=1.0, graph_chunk=CHUNK,
+                    width=draws_per_slice, length=L, guidance=0.0, temperature=temperature, graph_chunk=CHUNK,
                     ctx_mem=cm_b, ctx_mask=cmk_b, use_prior=False,
                     compact_cross=(q_batch > 1), grouped_cross=(q_batch > 1),
+                    strict_smiles=strict_smiles,
                 )
                 gws.rng.manual_seed(sid * 10007 + 13)
             else:
                 gws.update_memory(mc_b, mkc_b, None, None, cm_b, cmk_b)
-            ids_b, sc_b, _, dn_b = gws.sample_rounds(hv_b, 1)
+            ids_b, sc_b, _, dn_b = gws.sample_rounds(
+                hv_b, 1, hydrogens=hydrogens[idx] if use_grammar else None,
+            )
             ids_out[a:z, dst] = ids_b[:bs].numpy()
             sc_out[a:z, dst] = sc_b[:bs].numpy()
             done_out[a:z, dst] = dn_b[:bs].numpy()

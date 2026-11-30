@@ -58,7 +58,11 @@ def _split_heavy_bags_by_frags(
 
     normal_df = mat_cands.filter(~pl.col(id_col).is_in(sorted(heavy_ids)))
     heavy_df = work.filter(pl.col(id_col).is_in(sorted(heavy_ids)))
-    chunks: list[pl.DataFrame] = []
+    # Group chunks by per-bag chunk index (c_idx = 0, 1, ...) so each returned DataFrame has
+    # unique id_col values across bags. This cuts score_specuni_panel calls from O(n_heavy_bags * C)
+    # (~200+ store-reopens) down to O(max_C) (~8-10 calls) while keeping every bag strictly
+    # <= max_frags_per_unit when scored at batch_queries=1!
+    by_slot: list[list[pl.DataFrame]] = []
     for _bid, g in heavy_df.group_by(id_col, maintain_order=True):
         n = g.height
         frags = g["__nfrags"].to_numpy()
@@ -69,17 +73,15 @@ def _split_heavy_bags_by_frags(
             anc_n -= 1
             anc_frags = int(frags[:anc_n].sum())
         idx = 0
-        first_chunk = True
+        slot = 0
         while idx < n:
-            if first_chunk:
+            if slot == 0:
                 cur_indices = []
                 cur_f = 0
                 while idx < n and (not cur_indices or cur_f + int(frags[idx]) <= max_frags_per_unit):
                     cur_indices.append(idx)
                     cur_f += int(frags[idx])
                     idx += 1
-                chunks.append(g[cur_indices].drop("__nfrags"))
-                first_chunk = False
             else:
                 cur_indices = list(range(anc_n))
                 cur_f = anc_frags
@@ -89,7 +91,11 @@ def _split_heavy_bags_by_frags(
                     cur_f += int(frags[idx])
                     idx += 1
                     added += 1
-                chunks.append(g[cur_indices].drop("__nfrags"))
+            if slot >= len(by_slot):
+                by_slot.append([])
+            by_slot[slot].append(g[cur_indices].drop("__nfrags"))
+            slot += 1
+    chunks = [pl.concat(parts, how="vertical_relaxed") for parts in by_slot]
     return normal_df, chunks
 
 
@@ -188,7 +194,7 @@ def score_specuni_live(
     *,
     id_col: str = "qid",
     chunk_k: int = 32,
-    batch_queries: int = 4,
+    batch_queries: int = 1,
     s_max: int = 12,
     use_tta: bool = False,
     weights: Sequence[float] | None = None,
