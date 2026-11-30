@@ -55,8 +55,10 @@ from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM,
 from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
 from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, cap_stats, merge_cap
 from casmi.forward.peak_mass import bright_absence, retained_peak_mass
+from casmi.forward.physics_v5 import _inv_softplus, grass_safe_weights, safe_row_lse, segment_lse_1d
 from casmi.kernels import kinetic_rows
 from casmi.kernels.gather import gather, segment_amax, segment_pool
+from casmi.kernels.item_presence import item_presence
 from casmi.kernels.kinetic_rows import FLOOR, kinetic_row_logits
 from casmi.kernels.match_lik import match_likelihood
 from casmi.spectra import MAX_CE_VALUES
@@ -324,12 +326,24 @@ class Acquisition(nn.Module):
     the curve is fitted from depth variation within domains, not from the depth differences between them (cut
     spectra are mostly one instrument's), so it does not relearn the domain."""
 
-    def __init__(self, adducts: tuple[str, ...], max_peaks: int = MAX_PEAKS, floor: str = "domain"):
+    def __init__(
+        self,
+        adducts: tuple[str, ...],
+        max_peaks: int = MAX_PEAKS,
+        floor: str = "domain",
+        *,
+        no_ce_quadrature: bool = False,
+        learned_stepped_weights: bool = False,
+        domain_blind_r: bool = False,
+    ):
         super().__init__()
         D, C, K = len(DOMAINS), len(ADDUCT_CLASSES), len(ENERGY_KNOTS)
         if floor not in FLOORS:
             raise ValueError(f"floor in {FLOORS}")
         self.max_peaks, self.floor_by = max_peaks, floor
+        self.no_ce_quadrature = bool(no_ce_quadrature)
+        self.learned_stepped_weights = bool(learned_stepped_weights)
+        self.domain_blind_r = bool(domain_blind_r)
         ev = torch.tensor([d in EV_DOMAINS for d in DOMAINS])
         self.register_buffer("knots", torch.tensor(ENERGY_KNOTS), persistent=False)
         self.register_buffer("adduct_cls", torch.as_tensor(adduct_tables(adducts)["cls"]), persistent=False)
@@ -339,13 +353,31 @@ class Acquisition(nn.Module):
         self.beta = nn.Parameter(torch.tensor([0.0] + [-3.0] * (K - 1)).repeat(D, C, 1))
         self.scale = nn.Parameter(torch.where(ev, math.log(0.75), 0.0))
         self.gamma = nn.Parameter(torch.where(ev, 0.7, 0.0))
-        self.u1_unknown = nn.Parameter(torch.ones(D, C))
         # u2: increasing in the energy (no mass scaling).
         self.beta2 = nn.Parameter(torch.tensor([0.0] + [-3.0] * (K - 1)).repeat(D, 1))
         self.scale2 = nn.Parameter(torch.where(ev, math.log(0.75), 0.0))
-        self.u2_unknown = nn.Parameter(torch.full((D,), 0.5))
+        if self.no_ce_quadrature:
+            targets = (15.0, 35.0, 65.0)
+            gaps = [targets[0], targets[1] - targets[0], targets[2] - targets[1]]
+            raw_init = torch.tensor([_inv_softplus(max((g - 5.0) / 4.0, 0.25)) for g in gaps], dtype=torch.float32)
+            self.ce_quad_raw = nn.Parameter(raw_init[None, :].expand(D, 3).clone())
+            self.quad_pi_logits = nn.Parameter(torch.zeros(D, 3))
+            self.u1_unknown = None
+            self.u2_unknown = None
+        else:
+            self.u1_unknown = nn.Parameter(torch.ones(D, C))
+            self.u2_unknown = nn.Parameter(torch.full((D,), 0.5))
+            self.ce_quad_raw = None
+            self.quad_pi_logits = None
+        if self.learned_stepped_weights:
+            self.step_pi_w = nn.Parameter(torch.zeros(D, 2))
+        else:
+            self.step_pi_w = None
         # r(x): domain and adduct embeddings, each with its own unknown row (the last).
-        self.r_domain = nn.Parameter(torch.randn(D + 1, R_DIM) / math.sqrt(3 * R_DIM))
+        # When domain_blind_r=True, r_domain has 1 shared row (zero domain_id leakage into <w_f, r(x)>).
+        self.r_domain = nn.Parameter(
+            torch.zeros(1, R_DIM) if self.domain_blind_r else torch.randn(D + 1, R_DIM) / math.sqrt(3 * R_DIM)
+        )
         self.r_adduct = nn.Parameter(torch.randn(len(adducts) + 1, R_DIM) / math.sqrt(3 * R_DIM))
         self.tau = nn.Parameter(torch.zeros(D, RHO_KNOTS))
         self.tau_slope = nn.Parameter(torch.zeros(D, RHO_KNOTS))
@@ -363,11 +395,20 @@ class Acquisition(nn.Module):
         ramps = F.softplus((e[..., None] - self.knots) / 10) * (10 / 60)
         return torch.exp(t0)[:, None] + (torch.exp(beta)[:, None, :] * ramps).sum(-1)
 
+    def quadrature_nodes(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return `(ce_quad (D, 3), log_pi_quad (D, 3))` for `no_ce_quadrature=True`."""
+        assert self.ce_quad_raw is not None and self.quad_pi_logits is not None
+        inc = 5.0 + 4.0 * F.softplus(self.ce_quad_raw)
+        ce_quad = torch.cumsum(inc, dim=-1).clamp(max=180.0)
+        log_pi_quad = F.log_softmax(self.quad_pi_logits, dim=-1)
+        return ce_quad, log_pi_quad
+
     def energies(self, ce: torch.Tensor, pmz: torch.Tensor, dom: torch.Tensor, cls: torch.Tensor):
         """Per spectrum (ce (S, MAX_CE_VALUES) NaN-padded, float64 pmz, domain, class): u1, u2 and log mixture weights
         (S, N_ENERGIES). Up to N_ENERGIES distinct energies are kept as they are; of more, the evenly spaced order
-        statistics (the lowest and highest included). A spectrum without a reported energy has one component at its
-        (domain, class)'s learned unknown u1 and its domain's unknown u2."""
+        statistics (the lowest and highest included). When `no_ce_quadrature=True`, a spectrum without a reported
+        energy marginalizes across 3 learned ascending quadrature nodes (slots 0..2); otherwise it uses a single
+        component at its (domain, class)'s learned unknown u1 and domain's unknown u2."""
         D, C = len(DOMAINS), len(ADDUCT_CLASSES)
         known = torch.isfinite(ce)
         n = known.sum(1)
@@ -379,24 +420,53 @@ class Acquisition(nn.Module):
         e = torch.where(real, torch.take_along_dim(srt, pick, 1), 0.0)
         dc = dom * C + cls
         lmz = torch.log(pmz.clamp(min=1.0) / 500).float()
-        e1 = e * torch.exp(lookup(self.scale, dom) - lookup(self.gamma, dom) * lmz)[:, None]
+        has = n > 0
+        if self.no_ce_quadrature:
+            ce_quad_tbl, log_pi_quad_tbl = self.quadrature_nodes()
+            e_quad_3 = lookup(ce_quad_tbl, dom)  # (S, 3)
+            e_quad = F.pad(e_quad_3, (0, N_ENERGIES - 3), value=0.0)
+            e_in = torch.where(has[:, None], e, e_quad)
+        else:
+            e_in = e
+        e1 = e_in * torch.exp(lookup(self.scale, dom) - lookup(self.gamma, dom) * lmz)[:, None]
         u1 = 1 / self.temperature(e1, lookup(self.t0.view(-1), dc), lookup(self.beta.view(D * C, -1), dc))
-        e2 = e * torch.exp(lookup(self.scale2, dom))[:, None]
+        e2 = e_in * torch.exp(lookup(self.scale2, dom))[:, None]
         ramps = F.softplus((e2[..., None] - self.knots) / 10) * (10 / 60)
         u2 = (torch.exp(lookup(self.beta2, dom))[:, None, :] * ramps).sum(-1)
-        has = n > 0
-        first = k == 0
-        u1 = torch.where(has[:, None], u1, lookup(self.u1_unknown.view(-1), dc)[:, None])
-        u2 = torch.where(has[:, None], u2, lookup(self.u2_unknown, dom)[:, None])
-        live = torch.where(has[:, None], real, first)
-        log_pi = torch.where(live, -torch.log(n.clamp(1, N_ENERGIES).float())[:, None], INVALID)
+
+        if self.learned_stepped_weights:
+            assert self.step_pi_w is not None
+            u_e = (e1 - 40.0) / 40.0
+            sw = lookup(self.step_pi_w, dom)  # (S, 2)
+            raw_pi = 2.0 * torch.tanh((sw[:, 0:1] * u_e + sw[:, 1:2] * u_e.square()) / 2.0)
+            z_pi = safe_row_lse(raw_pi, real)
+            z_safe = torch.where(torch.isfinite(z_pi), z_pi, torch.zeros_like(z_pi))
+            log_pi_known = torch.where(real, raw_pi - z_safe[:, None], INVALID)
+        else:
+            log_pi_known = torch.where(real, -torch.log(n.clamp(1, N_ENERGIES).float())[:, None], INVALID)
+
+        if self.no_ce_quadrature:
+            lp_q3 = lookup(log_pi_quad_tbl, dom)  # (S, 3)
+            log_pi_missing = F.pad(lp_q3, (0, N_ENERGIES - 3), value=INVALID)
+            log_pi = torch.where(has[:, None], log_pi_known, log_pi_missing)
+        else:
+            first = k == 0
+            u1 = torch.where(has[:, None], u1, lookup(self.u1_unknown.view(-1), dc)[:, None])
+            u2 = torch.where(has[:, None], u2, lookup(self.u2_unknown, dom)[:, None])
+            log_pi_missing = torch.where(first[None, :], torch.zeros_like(u1), INVALID)
+            log_pi = torch.where(has[:, None], log_pi_known, log_pi_missing)
         return u1, u2, log_pi
 
     def embedding(self, dom: torch.Tensor, adduct: torch.Tensor, drop: torch.Tensor) -> torch.Tensor:
         """r(x) (S, R_DIM); `drop` bits 2, 4: the domain, adduct replaced by its unknown vector (rung 2's bit 1, the
-        library's, has no reader)."""
+        library's, has no reader). When `domain_blind_r=True`, domain_id never enters r(x)."""
         unk = lambda t, i, bit: torch.where((drop & bit) > 0, t.shape[0] - 1, i)  # noqa: E731
-        return lookup(self.r_domain, unk(self.r_domain, dom, 2)) + lookup(self.r_adduct, unk(self.r_adduct, adduct, 4))
+        r_dom = (
+            self.r_domain.expand(dom.shape[0], -1)
+            if self.domain_blind_r
+            else lookup(self.r_domain, unk(self.r_domain, dom, 2))
+        )
+        return r_dom + lookup(self.r_adduct, unk(self.r_adduct, adduct, 4))
 
     def density_weights(self, peaks: torch.Tensor) -> torch.Tensor:
         """(S, DENSITY_KNOTS) float32 piecewise-linear (hat) weights of each spectrum's log2 peak count over the
@@ -549,9 +619,20 @@ class Emission(nn.Module):
     their detected mass the likelihood's item normaliser (`match_likelihood`'s `log_extra`), times the row's weight,
     with no matching: a row shipped there weighs what it would as an item row that explains no peak."""
 
-    def __init__(self, adducts: tuple[str, ...], fused: bool = True):
+    def __init__(
+        self,
+        adducts: tuple[str, ...],
+        fused: bool = True,
+        *,
+        grass_tau: float = 0.0,
+        absence_weight: float = 0.0,
+        absence_floor_nats: float = -6.0,
+    ):
         super().__init__()
         self.fused = fused  # the item rows' fused kernels on CUDA (`casmi.kernels.kinetic_rows`); else the dense path
+        self.grass_tau = float(grass_tau)
+        self.absence_weight = float(absence_weight)
+        self.absence_floor_nats = float(absence_floor_nats)
         for k, t in adduct_tables(adducts).items():
             self.register_buffer(f"adduct_{k}", torch.as_tensor(t), persistent=False)
         self.register_buffer("isotopes", torch.as_tensor(ISOTOPES, dtype=torch.float32), persistent=False)
@@ -572,21 +653,48 @@ class Emission(nn.Module):
         Optional `b["physics_inst"]` selects valid candidate-scan instances for the bilateral and veto readouts,
         without changing the original likelihood, edge table or normalisers."""
         rows, logits, extra, absmax, cap = self.row_logits(terms, spec, b, norm)
-        out = match_likelihood(b | rows, logits, gate, *measure, edges=edges, hits=hits, per_peak=True,
-                               edge_table=table or bilateral, log_extra=extra)
-        noise = segment_pool((b["peak_w"] * gate.detach())[:, None], b["peak_spec"], b["spec_valid"].shape[0])[:, 0]
+        match_b = b | rows
+        if self.grass_tau > 0.0:
+            w_safe, _ = grass_safe_weights(b["peak_w"], b["peak_spec"], b["spec_valid"], self.grass_tau, presorted=True)
+            match_b = match_b | {"peak_w": w_safe}
+        need_edges = table or bilateral or self.absence_weight > 0.0
+        out = match_likelihood(match_b, logits, gate, *measure, edges=edges, hits=hits, per_peak=True,
+                               edge_table=need_edges, log_extra=extra)
+        pw_for_noise = match_b["peak_w"]
+        noise = segment_pool((pw_for_noise * gate.detach())[:, None], b["peak_spec"], b["spec_valid"].shape[0])[:, 0]
         res = {k: out[k] for k in ("spec_ll", "explained", "noise_gate", "edges", "edge_overflow", "hit_overflow")}
         res |= {"noise_gate": noise, "logit_absmax": absmax, "logit_cap": cap}
-        if table or bilateral:
+        if need_edges:
             t, z = self.edge_table(b, rows, logits, extra, gate, measure, out, terms.shape[0])
             if table:
                 res["table"] = t
+            if self.absence_weight > 0.0:
+                S = b["spec_valid"].shape[0]
+                rs_sub = rows["row_spec"].long()
+                j = torch.arange(ITEMS, device=logits.device)
+                item_valid = ((out["item_valid"][:, None] >> j[None, :]) & 1) != 0
+                present_bits = item_presence(out["e_item"], out["edges"], logits.shape[0], ITEMS)
+                matched = (((present_bits[:, None] >> j[None, :]) & 1) != 0) & item_valid
+                log_p_det = logits - gather(z[:, None], rs_sub, presorted=True)
+                row_match_lse = safe_row_lse(log_p_det, matched)
+                raw_log_m = segment_lse_1d(row_match_lse, rs_sub, S, presorted=True)
+                has_match = torch.isfinite(raw_log_m) & b["spec_valid"]
+                floor_v = self.absence_floor_nats
+                shift = math.log1p(math.exp(floor_v))
+                raw_safe = torch.where(has_match, raw_log_m.clamp(max=0.0), torch.full_like(raw_log_m, -100.0))
+                smooth_log_m = torch.where(
+                    b["spec_valid"],
+                    torch.logaddexp(raw_safe, torch.full_like(raw_log_m, floor_v)) - shift,
+                    torch.zeros_like(raw_log_m),
+                )
+                res["smooth_log_m"] = smooth_log_m
+                res["spec_ll"] = res["spec_ll"] + self.absence_weight * smooth_log_m
             if bilateral:
                 physics_valid = b["spec_valid"]
                 if "physics_inst" in b:
                     physics_valid = physics_valid & b["physics_inst"]
                 res["bilateral"] = retained_peak_mass(out["e_item"], t["peak"], t["log_share"], t["dmz"], t["n"],
-                                                       b["peak_mz"], b["peak_spec"], physics_valid, b["peak_w"])
+                                                       b["peak_mz"], b["peak_spec"], physics_valid, pw_for_noise)
                 if veto:
                     res["bright_absence"] = bright_absence(logits, out["item_valid"], rows["row_spec"].long(), z,
                                                            out["e_item"], t["n"], res["bilateral"],
@@ -691,9 +799,15 @@ class Emission(nn.Module):
         cls = self.adduct_cls[b["u_adduct"]][b["inst_spec"]]
         # The detection floor: the distinct spectrum's weakest kept peak weight, shifted.
         npk = b["u_peaks"]
-        w_min = torch.full((npk.shape[0] + 1,), torch.inf, device=npk.device).scatter_reduce(
-            0, b["up_spec"], torch.where(b["up_valid"], b["up_w"], torch.inf), "amin")[: npk.shape[0]]
-        log_floor = torch.log(w_min.clamp(min=1e-30)) + spec.floor_shift
+        if self.grass_tau > 0.0:
+            up_spec_safe = torch.where(b["up_valid"], b["up_spec"].long(), 0)
+            up_w_safe = torch.where(b["up_valid"], b["up_w"], 0.0)
+            _, f_obs = grass_safe_weights(up_w_safe, up_spec_safe, b["u_valid"], self.grass_tau, presorted=True)
+            log_floor = torch.log(f_obs.clamp(min=1e-30)) + spec.floor_shift
+        else:
+            w_min = torch.full((npk.shape[0] + 1,), torch.inf, device=npk.device).scatter_reduce(
+                0, b["up_spec"], torch.where(b["up_valid"], b["up_w"], torch.inf), "amin")[: npk.shape[0]]
+            log_floor = torch.log(w_min.clamp(min=1e-30)) + spec.floor_shift
         per_u = torch.cat([spec.u1, spec.u2, spec.log_pi, spec.r, spec.tau, spec.tau_slope, spec.precursor[:, None],
                            spec.precursor_slope[:, None], log_floor[:, None], spec.log_detect[:, None], spec.log_t], -1)
         if "row_price" in b and norm is not None and not (isinstance(norm, NormaliserRows) and "row_price" in norm.nb):

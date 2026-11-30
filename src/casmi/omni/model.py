@@ -112,6 +112,11 @@ class OmniConfig:
     inverse_dim: int = 128
     inverse_heads: int = 4
     neutral_domain: bool = False
+    no_ce_quadrature: bool = False  # 3-point learned monotonic quadrature for CE=NaN scans
+    learned_stepped_weights: bool = False  # learned energy-dependent mixture weights for stepped-CE scans
+    domain_blind_r: bool = False  # remove domain_id from r(x) & Q.dr so domain enters ONLY low-DOF measurement/CE calibration
+    grass_tau: float = 0.0  # >0: soft <1% grass peak reweighting in Emission (Forward-v5-Physics-v3 style)
+    absence_weight: float = 0.0  # >0: bilateral absent-peak matching weight (c * smooth_log_m via item_presence)
     intensity_scale: float = 0.0  # conditional relative-intensity score from the existing kinetic edges
     bilateral_scale: float = 0.0  # divergence of conserved detected ion mass and linear retained intensities
     missing_peak_scale: float = 0.0  # penalty of a high-intensity predicted ion outside retained peak windows
@@ -219,10 +224,14 @@ class OmniModel(nn.Module):
         self.emission = (_fresh(True, Emission, cfg.adducts, cfg.lattice, cfg.readout or intensity,
                                 None if cfg.query else cfg.model, price=pathway, floor=cfg.floor,
                                 bilateral=bool(cfg.bilateral_scale), veto=bool(cfg.missing_peak_scale),
-                                energy_pathways=energy_pathway)
+                                energy_pathways=energy_pathway, no_ce_quadrature=cfg.no_ce_quadrature,
+                                learned_stepped_weights=cfg.learned_stepped_weights,
+                                domain_blind_r=cfg.domain_blind_r, grass_tau=cfg.grass_tau,
+                                absence_weight=cfg.absence_weight)
                          if kinetics else pair)
         self.query = _fresh(cfg.query, Query, cfg.query_dim, cfg.query_layers, cfg.d_z,
-                            cfg.d_q if cfg.readout or cfg.edit else 0, cfg.model.n_adducts, cfg.query_heads)
+                            cfg.d_q if cfg.readout or cfg.edit else 0, cfg.model.n_adducts, cfg.query_heads,
+                            domain_blind_r=cfg.domain_blind_r)
         self.readout = _fresh(cfg.readout, Readout, cfg.d_row, cfg.d_q, cfg.readout_dim, cfg.readout_heads,
                               cfg.readout_list)
         self.edit = _fresh(cfg.edit, EditHead, cfg.d_row, cfg.d_q, cfg.edit_dim)
@@ -454,6 +463,90 @@ def load_cascade_warm_start(
         "loaded_encoder_params": loaded_enc,
         "n_encoder_keys": len(enc_keys),
         "loaded_qer_params": loaded_qer,
+        "fresh_modules": ["structure.rows"] + ([] if omni_state is not None else ["query", "emission", "readout"]),
+    }
+
+
+def load_physics_warm_start(
+    net: OmniModel,
+    fwd_state: dict[str, torch.Tensor],
+    omni_state: dict[str, torch.Tensor] | None = None,
+) -> dict[str, int | dict[str, int] | list[str]]:
+    """Warm-start `Omni-v6-Physics` from `Forward-v5-Physics-v3` (100% of `structure.encoder` + low-DOF `obs.*`
+    mass/CE calibration) and an optional kinetic `OmniModel` (`query`/`emission`/`readout`), broadcasting
+    `DOMAIN_UNKNOWN` rows across domains when transitioning from `neutral_domain=True`."""
+    if net.cfg.emission != "kinetics" or not net.cfg.model.frag_layers:
+        raise ValueError("Omni-v6-Physics requires emission='kinetics' and frag_layers > 0")
+    enc_keys = set(net.structure.encoder.state_dict())
+    if missing := sorted(enc_keys - set(fwd_state)):
+        raise ValueError(f"forward checkpoint missing encoder/cascade keys: {missing[:5]}")
+    net.structure.encoder.load_state_dict({k: fwd_state[k] for k in enc_keys}, strict=True)
+    loaded_enc = sum(t.numel() for t in net.structure.encoder.state_dict().values())
+
+    loaded_qer: dict[str, int] = {}
+    if omni_state is not None:
+        # 1. Readout: strict load
+        if net.readout is not None:
+            sub = {k.removeprefix("readout."): v for k, v in omni_state.items() if k.startswith("readout.")}
+            net.readout.load_state_dict(sub, strict=True)
+            loaded_qer["readout"] = sum(t.numel() for t in net.readout.state_dict().values())
+        # 2. Query: adapt domain_out if domain_blind_r
+        if net.query is not None:
+            sub = {k.removeprefix("query."): v for k, v in omni_state.items() if k.startswith("query.")}
+            if net.cfg.domain_blind_r and "domain_out.weight" in sub:
+                w = sub["domain_out.weight"]  # (D, 12) -> (D, 4) for [du1, du2, floor_shift, log_rho]
+                if w.shape[1] != 4:
+                    row = w[DOMAIN_UNKNOWN, [0, 1, w.shape[1] - 2, w.shape[1] - 1]]
+                    sub["domain_out.weight"] = row[None, :].expand(w.shape[0], 4).clone()
+            net.query.load_state_dict(sub, strict=True)
+            loaded_qer["query"] = sum(t.numel() for t in net.query.state_dict().values())
+        # 3. Emission: load compatible keys, broadcast DOMAIN_UNKNOWN across D rows for neutral->per-domain transition
+        sub = {k.removeprefix("emission."): v for k, v in omni_state.items() if k.startswith("emission.")}
+        em_sd = net.emission.state_dict()
+        adapted: dict[str, torch.Tensor] = {}
+        dom_bcast_keys = {
+            "acquisition.t0", "acquisition.beta", "acquisition.scale", "acquisition.gamma",
+            "acquisition.beta2", "acquisition.scale2", "acquisition.tau", "acquisition.tau_slope",
+            "acquisition.precursor", "acquisition.precursor_slope", "acquisition.floor",
+            "acquisition.log_detect", "acquisition.log_t_domain",
+        }
+        for k, target in em_sd.items():
+            if k not in sub:
+                continue
+            src = sub[k]
+            if k == "acquisition.r_domain" and net.cfg.domain_blind_r and src.shape[0] > 1:
+                adapted[k] = src[DOMAIN_UNKNOWN : DOMAIN_UNKNOWN + 1].clone()
+            elif src.shape == target.shape:
+                if k in dom_bcast_keys and not net.cfg.neutral_domain and src.shape[0] > DOMAIN_UNKNOWN:
+                    row = src[DOMAIN_UNKNOWN : DOMAIN_UNKNOWN + 1]
+                    adapted[k] = row.expand_as(src).clone()
+                else:
+                    adapted[k] = src
+        net.emission.load_state_dict(adapted, strict=False)
+        loaded_qer["emission"] = sum(t.numel() for t in adapted.values())
+
+    # 4. Transplant Forward-v5-Physics-v3's trained low-DOF measurement & CE quadrature/stepped weights!
+    transplanted: list[str] = []
+    obs_map = {
+        "obs.offset_ppm": "offset_ppm",
+        "obs.log_sigma_ppm": "log_sigma_ppm",
+        "obs.log_sigma_abs": "log_sigma_abs",
+        "obs.ce_quad_raw": "acquisition.ce_quad_raw",
+        "obs.quad_pi_logits": "acquisition.quad_pi_logits",
+        "obs.step_pi_w": "acquisition.step_pi_w",
+    }
+    em_params = dict(net.emission.named_parameters())
+    with torch.no_grad():
+        for src_k, dst_k in obs_map.items():
+            if src_k in fwd_state and dst_k in em_params and fwd_state[src_k].shape == em_params[dst_k].shape:
+                em_params[dst_k].copy_(fwd_state[src_k].to(em_params[dst_k].dtype))
+                transplanted.append(dst_k)
+
+    return {
+        "loaded_encoder_params": loaded_enc,
+        "n_encoder_keys": len(enc_keys),
+        "loaded_qer_params": loaded_qer,
+        "transplanted_obs": transplanted,
         "fresh_modules": ["structure.rows"] + ([] if omni_state is not None else ["query", "emission", "readout"]),
     }
 

@@ -262,6 +262,11 @@ class OConfig(KConfig):
     frag_layers: int = 0  # >0: override base ForwardConfig.frag_layers (e.g. 2 for Omni-v5-Cascade)
     frag_cascade: bool = False  # True: use FragmentCascadeBlock inside FragmentEncoder
     neutral_domain: bool = False  # one calibration row in training and scoring
+    no_ce_quadrature: bool = False  # 3-point learned monotonic quadrature for CE=NaN scans
+    learned_stepped_weights: bool = False  # learned energy-dependent mixture weights for stepped-CE scans
+    domain_blind_r: bool = False  # keep r(x) & Q.dr strictly domain-blind; domain enters only low-DOF calibration
+    grass_tau: float = 0.0  # >0: soft <1% grass peak reweighting in Emission
+    absence_weight: float = 0.0  # >0: bilateral absent-peak matching weight (c * smooth_log_m)
     # The kinetics acquisition's detection floor (`OmniConfig.floor`): "domain" rung 2's per-domain rows, "density"
     # a function of the raw peak count alone (seeded from the warm start's domain rows: `load_kinetics`).
     floor: str = "domain"
@@ -550,7 +555,9 @@ class OConfig(KConfig):
                           readout_dim=self.readout_dim, readout_heads=self.readout_heads,
                           readout_list=self.readout_list, inverse=self.inverse, inverse_grad=self.inverse_grad,
                           inverse_dim=self.inverse_dim, inverse_heads=self.inverse_heads, floor=self.floor,
-                          neutral_domain=self.neutral_domain)
+                          neutral_domain=self.neutral_domain, no_ce_quadrature=self.no_ce_quadrature,
+                          learned_stepped_weights=self.learned_stepped_weights, domain_blind_r=self.domain_blind_r,
+                          grass_tau=self.grass_tau, absence_weight=self.absence_weight)
 
     def edges_path(self) -> Path:
         """`edges`, else: with lattice rows the `lattice` stage's (the lattice rows' edges too); group units' counts

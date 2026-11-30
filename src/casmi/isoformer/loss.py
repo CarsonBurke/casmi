@@ -477,15 +477,19 @@ def s3_r_iso_perm_loss(
     bag_has_truth: torch.Tensor,
     active: torch.Tensor,
     *,
+    var_weight: float = 1.0,
     truth_contrast_weight: float = 1.0,
     cov_weight: float = 0.5,
+    p_sd_floor: float = 0.05,
+    z_clip: float = 0.0,
 ) -> torch.Tensor:
     """Scale-normalized wrong-spectrum anti-prior loss on S3 `r_iso_perm` `(B_q, K_p)` (TreeCross-v7 `perm_scale_norm`).
 
     Zero downward shrinkage on real `r_iso_right` (scales are detached). Combines:
       1. `l_var`: wrong-spectrum variance + offset normalized by detached real `r_iso_right` per-bag std (floor 0.35).
-      2. `l_truth`: wrong-spectrum truth-vs-decoy z-score squared normalized by detached `r_iso_perm` std (floor 0.05),
-         directly driving the NP-vs-PubChem truth z-score under wrong spectra from +0.21 SD toward 0.00 SD.
+      2. `l_truth`: wrong-spectrum truth-vs-decoy z-score squared normalized by detached `r_iso_perm` std
+         (floor `p_sd_floor`, optional smooth `z_clip * tanh(z_t / z_clip)` bound), directly driving the
+         NP-vs-PubChem truth z-score under wrong spectra toward 0.00 SD without `1/p_sd^2` gradient spikes.
       3. `l_cov`: squared correlation between normalized `r_iso_right` (detached) and normalized `r_iso_perm`,
          directly suppressing right-vs-permuted Spearman correlation (`median_rho_r_iso`).
     Excludes any candidate whose `cand_mol` equals another active bag's truth molecule in the batch.
@@ -521,7 +525,7 @@ def s3_r_iso_perm_loss(
 
     p_mean = torch.where(safe, r_p, 0.0).sum(dim=-1, keepdim=True) / cnt_c
     p_var = (torch.where(safe, (r_p - p_mean).square(), 0.0).sum(dim=-1, keepdim=True) / cnt_c).clamp(min=0.0)
-    p_sd = torch.sqrt(p_var + 1e-8).detach().clamp(min=0.05)
+    p_sd = torch.sqrt(p_var + 1e-8).detach().clamp(min=float(p_sd_floor))
 
     # 1. Scale-normalized variance & offset (against detached real scale)
     dev_sq = torch.where(safe, ((r_p - p_mean) / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
@@ -537,6 +541,8 @@ def s3_r_iso_perm_loss(
     t_val = torch.where(is_t_p, r_p, 0.0).sum(dim=-1) / is_t_p.float().sum(dim=-1).clamp(min=1.0)
     d_mean = torch.where(is_d_p, r_p, 0.0).sum(dim=-1) / d_cnt.clamp(min=1.0)
     z_t = (t_val - d_mean) / p_sd.squeeze(-1)
+    if z_clip > 0.0:
+        z_t = float(z_clip) * torch.tanh(z_t / float(z_clip))
     l_truth = torch.where(has_td, z_t.square(), 0.0).sum() / has_td.float().sum().clamp(min=1.0)
 
     # 3. Squared correlation between normalized right (detached) and normalized permuted r_iso
@@ -545,4 +551,4 @@ def s3_r_iso_perm_loss(
     corr = (r_z * p_z).sum(dim=-1) / cnt_c.squeeze(-1)
     l_cov = torch.where(has_two, corr.square(), 0.0).sum() / has_two.float().sum().clamp(min=1.0)
 
-    return l_var + truth_contrast_weight * l_truth + cov_weight * l_cov
+    return var_weight * l_var + truth_contrast_weight * l_truth + cov_weight * l_cov

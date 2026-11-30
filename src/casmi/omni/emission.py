@@ -115,7 +115,9 @@ class Emission(nn.Module):
 
     def __init__(self, adducts: tuple[str, ...], lattice: bool, table: bool, gate: ForwardConfig | None = None,
                  price: ItemPrice | None = None, floor: str = "domain", *, bilateral: bool = False, veto: bool = False,
-                 energy_pathways: FragmentEnergyPathways | None = None):
+                 energy_pathways: FragmentEnergyPathways | None = None, no_ce_quadrature: bool = False,
+                 learned_stepped_weights: bool = False, domain_blind_r: bool = False, grass_tau: float = 0.0,
+                 absence_weight: float = 0.0):
         super().__init__()
         if energy_pathways is not None and (price is not None or lattice):
             raise ValueError("energy pathways require their own unmodified native row layout")
@@ -125,8 +127,11 @@ class Emission(nn.Module):
         self.bilateral = bilateral
         self.veto = veto
         self.output_layers: tuple[nn.Linear, ...] = ()  # no learned projection: S's row terms are the numbers
-        self.acquisition = Acquisition(self.adducts, floor=floor)
-        self.observe = KineticEmission(self.adducts)
+        self.acquisition = Acquisition(
+            self.adducts, floor=floor, no_ce_quadrature=no_ce_quadrature,
+            learned_stepped_weights=learned_stepped_weights, domain_blind_r=domain_blind_r,
+        )
+        self.observe = KineticEmission(self.adducts, grass_tau=grass_tau, absence_weight=absence_weight)
         D = len(DOMAINS)
         self.offset_ppm = nn.Parameter(torch.zeros(D, 2))
         self.log_sigma_ppm = nn.Parameter(torch.full((D,), math.log(4.0)))
