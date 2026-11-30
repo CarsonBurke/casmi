@@ -1,0 +1,405 @@
+"""Standalone `v8-release` Stage-B Kaggle serving runner (invoked after proven `fsi-fix` `w1.py`).
+
+Given the directory layout left on disk by `casmi-arm-fsi-fix` (`w1.py`):
+  1. Locates (or concatenates across 2xT4 `part*/` shards) `slot_fill.parquet` + `ranked.parquet`.
+  2. Selects exact top-64 union (`release` U `s2`) and builds a compact `iso_pack` (`omni.pack` +
+     `omni.count`) with extreme multi-scan bags (>32 scans) deterministically stratified for
+     E2E/TreeCross VRAM safety while keeping 100% of all scans for Forward-TTA v4.0/v4.5!
+  3. Runs `serve_v8_on_v7fix.py` (`--live-engines --prebuilt-pack --e2e-tta-mode fast_v1
+     --e2e-max-candidates 64 --e2e-anchor 16`) across all visible GPUs (`--devices 0,1` on 2xT4).
+  4. Validates `v8_release_receipt.json` + `submission.csv` (zero NaNs, exact sample IDs/count,
+     zero duplicate `metric_key`s per row) before returning exit 0.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from casmi import compile_cache, receipt
+from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack, select_top64_union
+
+
+def collect_slot_fill(writer_work: Path, out_path: Path) -> Path:
+    """Locate single-GPU `slot_fill.parquet` or concat 2xT4 `part*/slot_fill.parquet` shards."""
+    direct = writer_work / "slot_fill.parquet"
+    if direct.is_file():
+        return direct
+    parts = sorted(writer_work.glob("part*/slot_fill.parquet"))
+    if not parts:
+        raise FileNotFoundError(f"No slot_fill.parquet found under {writer_work} or {writer_work}/part*/")
+    dfs = [pl.read_parquet(p) for p in parts]
+    combined = pl.concat(dfs, how="vertical_relaxed")
+    if combined.select("qid", "ik14").is_duplicated().any():
+        raise ValueError("Concatenated part*/slot_fill.parquet contains duplicate (qid, ik14) rows")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    combined.write_parquet(out_path)
+    return out_path
+
+
+def build_compact_iso_pack(
+    *,
+    slots_path: Path,
+    ranked_path: Path,
+    queries_path: Path,
+    spectra_store_dir: Path,
+    package_v7: Path,
+    pack_dir: Path,
+    drawings_path: Path,
+    top_k: int = 64,
+    max_scans: int = 32,
+    workers: int = 4,
+    force_fp16: bool = True,
+) -> dict:
+    """Build compact top-K union `iso_pack` (`omni.pack` + `omni.count`) and `drawings.parquet`."""
+    import torch
+
+    from casmi.config import apply_overrides
+    from casmi.e2s.ktrain import keys_of
+    from casmi.forward.train import TrainConfig
+    from casmi.isoformer.kaggle_serve import configure_fp16
+    from casmi.omni import evaluate as omni
+    from casmi.queries import read_queries
+    from casmi.spectra import SpectrumStore
+
+    t0 = time.monotonic()
+    slots = pl.read_parquet(slots_path).with_columns(pl.col("qid").cast(pl.Int64))
+    ranked = pl.scan_parquet(ranked_path).with_columns(pl.col("qid").cast(pl.Int64))
+    r_cols = ranked.collect_schema().names()
+    score_col = "score" if "score" in r_cols else ("stage2_score" if "stage2_score" in r_cols else "s2")
+
+    listed_keys = slots.filter(~pl.col("written")).select("qid", "ik14").unique(["qid", "ik14"]).lazy()
+    listed_meta = (
+        ranked.select("qid", "ik14", "formula", pl.col(score_col).cast(pl.Float64).alias("s2"))
+        .join(listed_keys, on=["qid", "ik14"], how="semi")
+        .collect(engine="streaming")
+    )
+    slots_s2 = slots.join(listed_meta, on=["qid", "ik14"], how="left", validate="m:1")
+    union_keys = select_top64_union(slots_s2, k=top_k)
+
+    listed_smiles = (
+        slots_s2.filter(~pl.col("written"))
+        .select("qid", "ik14", "smiles", pl.col("formula").fill_null("").alias("formula"))
+        .unique(["qid", "ik14"])
+    )
+    nominees = (
+        union_keys.join(listed_smiles, on=["qid", "ik14"], how="left", validate="1:1")
+        .sort("qid", "ik14")
+        .with_columns(is_true=pl.lit(False))
+    )
+    pack_dir.parent.mkdir(parents=True, exist_ok=True)
+    nominees_path = pack_dir.parent / "union_nominees.parquet"
+    nominees.write_parquet(nominees_path)
+
+    store = SpectrumStore(spectra_store_dir)
+    raw_queries = read_queries(queries_path).select(pl.col("qid").cast(pl.Int64), "spectra").sort("qid")
+    capped_queries = cap_query_spectra_for_pack(raw_queries, store, max_scans=max_scans)
+    n_capped = int(
+        (raw_queries["spectra"].list.len() > capped_queries["spectra"].list.len()).sum()
+    )
+
+    eng_cfg = json.loads((package_v7 / "engines.json").read_text())["engines"]
+    fwd_ckpt = package_v7 / eng_cfg["forward"]["bundle_relpath"]
+    state = torch.load(fwd_ckpt, map_location="cpu", mmap=True, weights_only=False)
+    fwd_cfg = TrainConfig()
+    apply_overrides(fwd_cfg, state["config"], ignore_unknown=True)
+    del state
+
+    workers = compile_cache.pool_size(workers)
+    omni.pack(
+        pack_dir,
+        nominees.select("qid", "ik14", "smiles", "formula", "is_true"),
+        capped_queries,
+        store,
+        fwd_cfg,
+        {"nominees": nominees_path, "queries": queries_path},
+        workers=workers,
+    )
+    row_id = hashlib.sha256((pack_dir / "table.parquet").read_bytes()).hexdigest()
+    for entry in ("build.json", "packed/packed.json"):
+        p = pack_dir / entry
+        if p.is_file():
+            receipt.write(p, json.loads(p.read_text()) | {"rows_id": row_id})
+    table = pl.read_parquet(pack_dir / "table.parquet")
+    # Preserve smiles for drawings.parquet & rewrite table digest if needed (table already has qid, ik14, formula, row, ok)
+    table_with_sm = table.join(
+        nominees.select(pl.col("qid").cast(table.schema["qid"]), "ik14", "smiles"),
+        on=["qid", "ik14"],
+        how="left",
+        validate="1:1",
+    )
+    unique_drawings = table_with_sm.filter("ok").select("row", "smiles").unique("row").sort("row")
+    drawings_path.parent.mkdir(parents=True, exist_ok=True)
+    unique_drawings.write_parquet(drawings_path)
+
+    # Edge count on GPU (FP16-safe on T4)
+    bb_ckpt = package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"]
+    bb_cfg = omni.network_config(bb_ckpt, None)
+    adducts = tuple(torch.load(bb_ckpt, map_location="cpu", mmap=True, weights_only=False)["omni"]["adducts"])
+    rows = (
+        table.filter("ok")
+        .select("qid", "row")
+        .join(pl.read_parquet(pack_dir / "queries.parquet"), on="qid", validate="m:1")
+        .explode("spectra", empty_as_null=False)
+    )
+    if force_fp16:
+        configure_fp16()
+    omni.count(pack_dir, bb_cfg, adducts, np.unique(keys_of(rows["row"], rows["spectra"])), print)
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    return {
+        "wall_s": round(time.monotonic() - t0, 2),
+        "queries_total": raw_queries.height,
+        "queries_scan_capped": n_capped,
+        "max_scans": max_scans,
+        "union_rows": nominees.height,
+        "ok_rows": int(table["ok"].sum()),
+        "unique_drawings": unique_drawings.height,
+    }
+
+
+def verify_submission_csv(sub_path: Path, sample_path: Path, *, workers: int = 4) -> dict:
+    """Strictly verify submission CSV: exact sample IDs & order, 1..25 valid SMILES, 0 duplicate metric_keys.
+
+    Resolves unique SMILES once through the cached parallel `casmi.eval.candidates.metric_keys` helper
+    (<1s cache hit instead of single-threaded RDKit tautomer enumeration across 50k+ rows).
+    """
+    from casmi.eval.candidates import metric_keys
+
+    with sample_path.open(newline="") as f:
+        s_reader = csv.reader(f)
+        s_hdr = next(s_reader)
+        s_idx = s_hdr.index("molecule_id")
+        expected_ids = [r[s_idx] for r in s_reader]
+
+    got_ids: list[str] = []
+    parsed_rows: list[tuple[str, list[str]]] = []
+    uniq_smiles: set[str] = set()
+    min_k = 10**9
+    max_k = 0
+    with sub_path.open(newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames != ["molecule_id", "smiles"]:
+            raise ValueError(f"Unexpected submission header: {reader.fieldnames}")
+        for row in reader:
+            mid = row["molecule_id"]
+            sm_str = (row["smiles"] or "").strip()
+            if not sm_str:
+                raise ValueError(f"Empty SMILES for molecule_id={mid}")
+            parts = [p.strip() for p in sm_str.split(";") if p.strip()]
+            if not (1 <= len(parts) <= 25):
+                raise ValueError(f"Invalid prediction count {len(parts)} for molecule_id={mid}")
+            uniq_smiles.update(parts)
+            parsed_rows.append((mid, parts))
+            min_k = min(min_k, len(parts))
+            max_k = max(max_k, len(parts))
+            got_ids.append(mid)
+
+    if got_ids != expected_ids:
+        raise ValueError(f"Submission molecule_id mismatch: got {len(got_ids)}, expected {len(expected_ids)}")
+
+    mk_df = metric_keys(sorted(uniq_smiles), workers=compile_cache.pool_size(workers))
+    mk_map = dict(mk_df.select("smiles", "key").iter_rows())
+    total_dups = 0
+    for mid, parts in parsed_rows:
+        mkeys = [mk_map.get(p) for p in parts]
+        if any(mk is None for mk in mkeys):
+            raise ValueError(f"Unparseable SMILES in submission for molecule_id={mid}")
+        if len(set(mkeys)) != len(mkeys):
+            total_dups += len(mkeys) - len(set(mkeys))
+    if total_dups > 0:
+        raise ValueError(f"Submission contains {total_dups} duplicate metric_keys within top-25 lists")
+    return {
+        "rows": len(got_ids),
+        "min_answers": min_k,
+        "max_answers": max_k,
+        "duplicate_metric_keys": total_dups,
+        "sha256": hashlib.sha256(sub_path.read_bytes()).hexdigest(),
+        "bytes": sub_path.stat().st_size,
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--writer-work", type=Path, required=True, help="TREE/writer/work (ranked.parquet + slot_fill.parquet)")
+    ap.add_argument("--test-dir", type=Path, required=True, help="TREE/data/test (queries.parquet, spectra_store, work/analogs.parquet)")
+    ap.add_argument("--corpus-dir", type=Path, required=True, help="TREE/data/corpus (spectra_store, structures.parquet)")
+    ap.add_argument("--package-v7", type=Path, required=True, help="Localized casmi-package-v7 root")
+    ap.add_argument("--bundle-json", type=Path, required=True, help="e0_all3_fast_lean model_bundle.json")
+    ap.add_argument("--slot-fill-weights", type=Path, required=True, help="writer/slot_fill.json")
+    ap.add_argument("--fwd45-ckpt", type=Path, required=True, help="Forward-v4.5 ema_fixed.pt")
+    ap.add_argument("--sample", type=Path, required=True, help="sample_submission.csv")
+    ap.add_argument("--work", type=Path, required=True, help="Working directory (TREE/v8)")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--top-k", type=int, default=64)
+    ap.add_argument("--e2e-max-candidates", type=int, default=96)
+    ap.add_argument("--e2e-anchor", type=int, default=16)
+    ap.add_argument("--max-scans", type=int, default=16)
+    ap.add_argument("--e2e-tta-mode", choices=("prod_v1", "fast_v1", "none"), default="fast_v1")
+    ap.add_argument("--devices", type=str, default=None, help="Explicit CUDA devices (default: auto-detect all GPUs)")
+    ap.add_argument("--native-bf16", action="store_true")
+    ap.add_argument("--qids-json", type=Path, default=None, help="Optional subset of qids for local dry runs")
+    ap.add_argument("--pack-only", action="store_true", help=argparse.SUPPRESS)
+    args = ap.parse_args()
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+    t0 = time.monotonic()
+    args.work.mkdir(parents=True, exist_ok=True)
+    ranked_path = args.writer_work / "ranked.parquet"
+    if not ranked_path.is_file():
+        raise FileNotFoundError(f"Missing ranked.parquet: {ranked_path}")
+    slots_path = collect_slot_fill(args.writer_work, args.work / "slot_fill.parquet")
+    queries_path = args.test_dir / "queries.parquet"
+    spectra_store_dir = args.test_dir / "spectra_store"
+
+    # Optional qids subsetting for fast local dry runs
+    if args.qids_json is not None:
+        keep_q = set(json.loads(args.qids_json.read_text()))
+        sub_slots = args.work / "sub_slot_fill.parquet"
+        pl.read_parquet(slots_path).with_columns(pl.col("qid").cast(pl.Int64)).filter(
+            pl.col("qid").is_in(sorted(keep_q))
+        ).write_parquet(sub_slots)
+        slots_path = sub_slots
+
+    pack_dir = args.work / "iso_pack"
+    drawings_path = args.work / "drawings.parquet"
+    pack_rep_path = args.work / "pack_report.json"
+
+    if args.pack_only:
+        pack_rep = build_compact_iso_pack(
+            slots_path=slots_path,
+            ranked_path=ranked_path,
+            queries_path=queries_path,
+            spectra_store_dir=spectra_store_dir,
+            package_v7=args.package_v7,
+            pack_dir=pack_dir,
+            drawings_path=drawings_path,
+            top_k=args.top_k,
+            max_scans=args.max_scans,
+            workers=args.workers,
+            force_fp16=not args.native_bf16,
+        )
+        receipt.write(pack_rep_path, pack_rep)
+        print(f"[v8-stage] compact iso_pack ready: {json.dumps(pack_rep)}", flush=True)
+        return
+
+    # Run omni.pack + omni.count in a short child subprocess so 100% of GPU-0 CUDA context is freed
+    # before launching serve_v8_on_v7fix.py (critical for 15 GiB T4 headroom!).
+    pack_cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--writer-work", str(args.writer_work),
+        "--test-dir", str(args.test_dir),
+        "--corpus-dir", str(args.corpus_dir),
+        "--package-v7", str(args.package_v7),
+        "--bundle-json", str(args.bundle_json),
+        "--slot-fill-weights", str(args.slot_fill_weights),
+        "--fwd45-ckpt", str(args.fwd45_ckpt),
+        "--sample", str(args.sample),
+        "--work", str(args.work),
+        "--workers", str(args.workers),
+        "--top-k", str(args.top_k),
+        "--max-scans", str(args.max_scans),
+        "--pack-only",
+    ]
+    if args.native_bf16:
+        pack_cmd.append("--native-bf16")
+    if args.qids_json is not None:
+        pack_cmd.extend(["--qids-json", str(args.qids_json)])
+    print("+", *pack_cmd, flush=True)
+    subprocess.run(pack_cmd, check=True)
+    pack_rep = json.loads(pack_rep_path.read_text())
+
+    # Auto-detect devices (2xT4 -> "0,1", 1 GPU -> None)
+    import torch
+
+    devices_arg = args.devices
+    if devices_arg is None:
+        n_gpu = torch.cuda.device_count()
+        if n_gpu >= 2:
+            devices_arg = ",".join(str(i) for i in range(n_gpu))
+    print(f"[v8-stage] launching serve_v8_on_v7fix.py (devices={devices_arg!r}, e2e_tta={args.e2e_tta_mode})", flush=True)
+
+    eng_cfg = json.loads((args.package_v7 / "engines.json").read_text())["engines"]
+    fwd40_ckpt = args.package_v7 / eng_cfg["forward"]["bundle_relpath"]
+
+    out_dir = args.work / "out"
+    serve_script = Path(__file__).resolve().with_name("serve_v8_on_v7fix.py")
+    cmd = [
+        sys.executable,
+        str(serve_script),
+        "--slots", str(slots_path),
+        "--ranked", str(ranked_path),
+        "--bundle-json", str(args.bundle_json),
+        "--slot-fill-weights", str(args.slot_fill_weights),
+        "--arm", "arm2",
+        "--top-k", str(args.top_k),
+        "--workers", str(args.workers),
+        "--out", str(out_dir),
+        "--live-engines",
+        "--prebuilt-pack",
+        "--drawings", str(drawings_path),
+        "--package-v7", str(args.package_v7),
+        "--iso-pack", str(pack_dir),
+        "--query-store", str(spectra_store_dir),
+        "--fwd40-ckpt", str(fwd40_ckpt),
+        "--fwd45-ckpt", str(args.fwd45_ckpt),
+        "--e2e-tta-mode", args.e2e_tta_mode,
+        "--e2e-max-candidates", str(args.e2e_max_candidates),
+        "--e2e-anchor", str(args.e2e_anchor),
+        "--queries", str(queries_path),
+        "--sample", str(args.sample),
+    ]
+    if args.native_bf16:
+        cmd.append("--native-bf16")
+    if devices_arg:
+        cmd.extend(["--devices", devices_arg])
+
+    # Attach live hybrid analogs for Iso-RAG + TreeCross-RAG if present (filtering to pack_queries qids)
+    analogs_path = args.test_dir / "work/analogs.parquet"
+    if analogs_path.is_file() and (args.corpus_dir / "spectra_store").is_dir():
+        pack_qids = pl.read_parquet(pack_dir / "queries.parquet", columns=["qid"]).with_columns(pl.col("qid").cast(pl.Int64))
+        ana_df = pl.read_parquet(analogs_path).with_columns(pl.col("qid").cast(pl.Int64))
+        ana_clean = ana_df.join(pack_qids, on="qid", how="semi")
+        clean_ana_p = args.work / "analogs_clean.parquet"
+        ana_clean.write_parquet(clean_ana_p)
+        cmd.extend([
+            "--reference-root", str(args.corpus_dir),
+            "--hybrid-hits", str(clean_ana_p),
+            "--hybrid-queries", str(pack_dir / "queries.parquet"),
+        ])
+
+    print("+", *cmd, flush=True)
+    subprocess.run(cmd, check=True)
+
+    rec_p = out_dir / "v8_release_receipt.json"
+    rec = json.loads(rec_p.read_text())
+    if int(rec.get("nan_scores", -1)) != 0:
+        raise RuntimeError(f"v8-release produced nan_scores={rec.get('nan_scores')}")
+    sub_p = out_dir / "submission.csv"
+    sub_check = verify_submission_csv(sub_p, args.sample, workers=args.workers)
+    stage_summary = {
+        "format": "casmi-v8-stage-v1",
+        "wall_s": round(time.monotonic() - t0, 2),
+        "devices": devices_arg or "0",
+        "pack": pack_rep,
+        "submission": sub_check,
+        "receipt": rec,
+    }
+    receipt.write(args.work / "v8_stage_receipt.json", stage_summary)
+    print(f"[v8-stage] COMPLETE ({stage_summary['wall_s']}s): {json.dumps(sub_check)}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

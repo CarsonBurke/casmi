@@ -52,10 +52,13 @@ from casmi.v8_unify.replay import (
     issue_top25_from_scores,
 )
 from casmi.v8_unify.serve_engines import (
+    chunk_e2e_slate,
+    merge_chunked_e2e_scores,
     score_forward_tta_live,
     score_forward_v5_live,
     score_treecross_tta_live,
     select_top64_union,
+    upgrade_live_library_to_v3,
 )
 
 
@@ -161,9 +164,13 @@ def _run_live_engines(
     reference_root: Path | None,
     hybrid_hits: Path | None,
     hybrid_queries: Path | None,
+    full_queries_path: Path | None = None,
+    e2e_max_candidates: int = 64,
+    e2e_anchor: int = 16,
     resume_live: bool = False,
 ) -> tuple[list[EnginePlugin], dict]:
     """Run all requested live FP16/BF16 engines on the exact top-K union slate and return EnginePlugins + telemetry."""
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
 
     import casmi.device as precision
@@ -172,6 +179,9 @@ def _run_live_engines(
     if not torch.cuda.is_available():
         raise RuntimeError("Live v8-release engine scoring requires CUDA")
     if force_fp16:
+        from casmi.isoformer.kaggle_serve import configure_fp16
+
+        configure_fp16()
         precision.amp_dtype = lambda _device=None: torch.float16
         precision.inference_autocast_dtype = lambda _device=None, fp32=False: None if fp32 else torch.float16
         torch.backends.cuda.enable_flash_sdp(False)
@@ -193,7 +203,6 @@ def _run_live_engines(
 
     device = torch.device("cuda")
     amp_dtype = torch.float16 if force_fp16 else torch.bfloat16
-    stage2_mod = _load_v7_stage2_module(package_v7)
     eng_cfg = json.loads((package_v7 / "engines.json").read_text())["engines"]
     out_scores_dir.mkdir(parents=True, exist_ok=True)
 
@@ -216,7 +225,20 @@ def _run_live_engines(
     pack_queries = pl.read_parquet(check_unsealed(iso_pack / "queries.parquet"), columns=["qid", "spectra"]).with_columns(
         pl.col("qid").cast(pl.Int64)
     ).filter(pl.col("qid").is_in(sel_qids)).sort("qid")
-    q_to_spectra = {int(q): [int(x) for x in sp] for q, sp in pack_queries.select("qid", "spectra").iter_rows()}
+    # Forward-TTA / Forward-v5 read ALL scans from full_queries_path (e.g. un-capped test/queries.parquet)
+    # when provided, so capping extreme multi-scan bags in iso_pack for E2E never drops scans from Forward!
+    if full_queries_path is not None and check_unsealed(full_queries_path).is_file():
+        from casmi.queries import read_queries
+
+        fwd_queries = (
+            read_queries(check_unsealed(full_queries_path))
+            .select(pl.col("qid").cast(pl.Int64), "spectra")
+            .filter(pl.col("qid").is_in(sel_qids))
+            .sort("qid")
+        )
+    else:
+        fwd_queries = pack_queries
+    q_to_spectra = {int(q): [int(x) for x in sp] for q, sp in fwd_queries.select("qid", "spectra").iter_rows()}
 
     # 1. Forward-TTA v1_fast on Forward-v4.0 (+ exact zero-FLOP bilat_log unmatched_sum!)
     f40_path = check_unsealed(fwd40_ckpt) if fwd40_ckpt is not None else check_unsealed(package_v7 / eng_cfg["forward"]["bundle_relpath"])
@@ -305,7 +327,13 @@ def _run_live_engines(
             pl.col("qid").cast(pl.Int64)
         )
         readable_cands = table_all.filter(pl.col("ok")).join(slate_keys, on=["qid", "ik14"], how="semi").sort("qid", "ik14")
-        max_w = int(readable_cands.group_by("qid").len()["len"].max()) if readable_cands.height else 1
+        if readable_cands.height == 0:
+            telemetry["pack_prep_s"] = round(time.monotonic() - t_prep, 2)
+            telemetry["readable_rows"] = 0
+            telemetry["max_width"] = 0
+            telemetry["total_live_s"] = round(time.monotonic() - t_slate, 2)
+            return plugins, telemetry
+        max_w = int(readable_cands.group_by("qid").len()["len"].max())
         with TemporaryDirectory(prefix="v8rel-pack-", dir=out_scores_dir) as tmp:
             tmp_p = Path(tmp)
             slate_path = tmp_p / "slate.parquet"
@@ -322,6 +350,7 @@ def _run_live_engines(
                 n_packed = int(json.loads((mat_dir / "packed/packed.json").read_text())["molecules"])
             else:
                 mat_dir = tmp_p / "materialized"
+                stage2_mod = _load_v7_stage2_module(package_v7)
                 stage2_mod._materialize_nominees_safe(
                     iso_pack,
                     mat_dir,
@@ -353,11 +382,49 @@ def _run_live_engines(
                 )
             fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
 
-            # Shared LibrarySidecar v3 + topology companion
+            # Shared LibrarySidecar v3 + topology companion (+ anchored <=64 E2E chunking for 15 GiB T4 safety!)
             lib_opts: dict = {}
             tc_lib_paths: tuple[Path, Path] | None = None
             e2e_slate_path = slate_path
             e2e_max_w = max_w
+            use_live_lib = (
+                library_sidecar is None
+                and reference_root is not None
+                and hybrid_hits is not None
+                and hybrid_queries is not None
+            )
+            h_manifest: Path | None = None
+            ref_r = h_hits = h_q = None
+            if use_live_lib:
+                assert reference_root is not None and hybrid_hits is not None and hybrid_queries is not None
+                ref_r = check_unsealed(reference_root)
+                h_hits = check_unsealed(hybrid_hits)
+                h_q = check_unsealed(hybrid_queries)
+                h_manifest = tmp_p / "hybrid_manifest.json"
+                receipt.write(h_manifest, hybrid_binding(query_store_dir, ref_r / "spectra_store", h_hits, h_q))
+
+            def _build_chunk_live_lib(chunk_slate_p: Path, out_lib_dir: Path) -> dict:
+                assert ref_r is not None and h_hits is not None and h_q is not None and h_manifest is not None
+                opts, _ = build_live_library(
+                    mat_dir,
+                    chunk_slate_p,
+                    slate_cands.with_columns(pl.col("qid").cast(raw_qid_dtype)),
+                    query_store_dir,
+                    ref_r,
+                    h_hits,
+                    h_q,
+                    out_lib_dir,
+                    workers,
+                    hybrid_manifest=h_manifest,
+                    donor_width=25,
+                )
+                v3_sha, topo_sha = upgrade_live_library_to_v3(
+                    opts["library_sidecar"], opts["library_inputs"], workers
+                )
+                opts["library_sha"] = v3_sha
+                opts["library_topology_sha"] = topo_sha
+                return opts
+
             if library_sidecar is not None and library_inputs is not None:
                 lib_sc = check_unsealed(library_sidecar)
                 lib_in = check_unsealed(library_inputs)
@@ -389,54 +456,119 @@ def _run_live_engines(
                     e2e_slate_path = tmp_p / "e2e_slate_prebuilt.parquet"
                     ls3.select(pl.col("qid").cast(raw_qid_dtype), "ik14").write_parquet(e2e_slate_path)
                     e2e_max_w = int(ls3.group_by("qid").len()["len"].max()) if ls3.height else 1
-            elif reference_root is not None and hybrid_hits is not None and hybrid_queries is not None:
-                ref_r = check_unsealed(reference_root)
-                h_hits = check_unsealed(hybrid_hits)
-                h_q = check_unsealed(hybrid_queries)
-                lib_dir = tmp_p / "live_library"
-                h_manifest = tmp_p / "hybrid_manifest.json"
-                receipt.write(h_manifest, hybrid_binding(query_store_dir, ref_r / "spectra_store", h_hits, h_q))
-                lib_opts, _ = build_live_library(
-                    mat_dir, slate_path, slate_cands.with_columns(pl.col("qid").cast(raw_qid_dtype)),
-                    query_store_dir, ref_r, h_hits, h_q, lib_dir, workers,
-                    hybrid_manifest=h_manifest, donor_width=25,
+
+            # Build anchored candidate chunks (<= e2e_max_candidates) when scoring live without a fixed prebuilt sidecar
+            e2e_chunks: list[pl.DataFrame] | None = None
+            if enable_e2e and library_sidecar is None and e2e_max_candidates > 0:
+                slot_ord = (
+                    slots.filter(~pl.col("written"))
+                    .select("qid", "ik14", "release", "s2")
+                    .unique(["qid", "ik14"])
                 )
-                v3_sha, topo_sha = stage2_mod._upgrade_live_library_to_v3(lib_opts["library_sidecar"], lib_opts["library_inputs"], workers)
-                lib_opts["library_sha"] = v3_sha
-                lib_opts["library_topology_sha"] = topo_sha
+                readable_ordered = readable_cands.select("qid", "ik14").join(
+                    slot_ord, on=["qid", "ik14"], how="left", validate="1:1"
+                )
+                e2e_chunks = chunk_e2e_slate(
+                    readable_ordered,
+                    max_chunk=e2e_max_candidates,
+                    anchor=min(e2e_anchor, max(0, e2e_max_candidates - 1)),
+                )
+                # If single chunk covers all rows (max_w <= e2e_max_candidates), build one shared live_library
+                if len(e2e_chunks) == 1:
+                    e2e_slate_path = tmp_p / "e2e_slate_c0.parquet"
+                    e2e_chunks[0].select(pl.col("qid").cast(raw_qid_dtype), "ik14").write_parquet(e2e_slate_path)
+                    e2e_max_w = int(e2e_chunks[0].group_by("qid").len()["len"].max()) if e2e_chunks[0].height else 1
+                    if use_live_lib:
+                        lib_opts = _build_chunk_live_lib(e2e_slate_path, tmp_p / "live_library")
+                        tc_lib_paths = (lib_opts["library_sidecar"], lib_opts["library_inputs"])
+                    e2e_chunks = None
+            elif use_live_lib:
+                lib_opts = _build_chunk_live_lib(slate_path, tmp_p / "live_library")
                 tc_lib_paths = (lib_opts["library_sidecar"], lib_opts["library_inputs"])
+
             telemetry["pack_prep_s"] = round(time.monotonic() - t_prep, 2)
             telemetry["readable_rows"] = mat_cands.height
             telemetry["max_width"] = max_w
 
-            # 4a. Live E2E-TTA (`prod_v1` / `fast_v1` / stock)
+            # 4a. Live E2E-TTA (`prod_v1` / `fast_v1` / stock) — strictly <= e2e_max_candidates per unit!
             if enable_e2e:
                 if not (mat_dir / "edges.npz").is_file():
                     raise FileNotFoundError(f"E2E-TTA enabled but edges.npz missing in {mat_dir}")
                 if force_fp16:
                     configure_fp16()
-                e2e_raw_p = tmp_p / "e2e_raw.parquet"
-                rep_e2e = score_packed(
-                    package_v7 / eng_cfg["e2e"]["bundle_relpath"],
-                    mat_dir,
-                    e2e_raw_p,
-                    slate=e2e_slate_path,
-                    backbone=package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"],
-                    backbone_sha=eng_cfg["e2e_backbone"]["sha256"],
-                    allow_tuned_backbone=True,
-                    p_max_eval=256,
-                    max_candidates=e2e_max_w,
-                    max_units=1,
-                    workers=workers,
-                    compile_iso=False,
-                    graph_backbone=False,
-                    fp_sidecar=fp_dir,
-                    fp_sidecar_sha=fp_sha,
-                    also_norag=False,
-                    tta_mode=e2e_tta_mode,
-                    **lib_opts,
-                )
-                eraw = pl.read_parquet(e2e_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
+                if e2e_chunks is not None:
+                    chunk_dfs: list[pl.DataFrame] = []
+                    total_e2e_wall = 0.0
+                    peak_e2e_res = 0
+                    total_e2e_scored = 0
+                    for ci, cdf in enumerate(e2e_chunks):
+                        c_slate_p = tmp_p / f"e2e_slate_c{ci}.parquet"
+                        cdf.select(pl.col("qid").cast(raw_qid_dtype), "ik14").write_parquet(c_slate_p)
+                        c_max_w = int(cdf.group_by("qid").len()["len"].max()) if cdf.height else 1
+                        c_lib_opts = (
+                            _build_chunk_live_lib(c_slate_p, tmp_p / f"live_library_c{ci}")
+                            if use_live_lib
+                            else {}
+                        )
+                        c_raw_p = tmp_p / f"e2e_raw_c{ci}.parquet"
+                        rep_c = score_packed(
+                            package_v7 / eng_cfg["e2e"]["bundle_relpath"],
+                            mat_dir,
+                            c_raw_p,
+                            slate=c_slate_p,
+                            backbone=package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"],
+                            backbone_sha=eng_cfg["e2e_backbone"]["sha256"],
+                            allow_tuned_backbone=True,
+                            p_max_eval=256,
+                            max_candidates=c_max_w,
+                            max_units=1,
+                            workers=workers,
+                            compile_iso=False,
+                            graph_backbone=False,
+                            fp_sidecar=fp_dir,
+                            fp_sidecar_sha=fp_sha,
+                            also_norag=False,
+                            tta_mode=e2e_tta_mode,
+                            **c_lib_opts,
+                        )
+                        c_out = pl.read_parquet(c_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
+                        chunk_dfs.append(c_out)
+                        total_e2e_wall += float(rep_c["wall_s"])
+                        peak_e2e_res = max(peak_e2e_res, int(rep_c["reserved_bytes"]))
+                        total_e2e_scored += c_out.height
+                        gc.collect()
+                        torch.cuda.empty_cache()
+                    eraw = merge_chunked_e2e_scores(chunk_dfs, score_col="score", absent_col="p_absent")
+                    rep_e2e = {
+                        "wall_s": total_e2e_wall,
+                        "reserved_bytes": peak_e2e_res,
+                        "chunks": len(e2e_chunks),
+                        "chunk_max_candidates": e2e_max_candidates,
+                        "chunk_rows_total": total_e2e_scored,
+                    }
+                else:
+                    e2e_raw_p = tmp_p / "e2e_raw.parquet"
+                    rep_e2e = score_packed(
+                        package_v7 / eng_cfg["e2e"]["bundle_relpath"],
+                        mat_dir,
+                        e2e_raw_p,
+                        slate=e2e_slate_path,
+                        backbone=package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"],
+                        backbone_sha=eng_cfg["e2e_backbone"]["sha256"],
+                        allow_tuned_backbone=True,
+                        p_max_eval=256,
+                        max_candidates=e2e_max_w,
+                        max_units=1,
+                        workers=workers,
+                        compile_iso=False,
+                        graph_backbone=False,
+                        fp_sidecar=fp_dir,
+                        fp_sidecar_sha=fp_sha,
+                        also_norag=False,
+                        tta_mode=e2e_tta_mode,
+                        **lib_opts,
+                    )
+                    eraw = pl.read_parquet(e2e_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
                 # Restrict to exact top-K union slate for clean serving parity
                 eraw_top = eraw.join(slate_keys, on=["qid", "ik14"], how="semi")
                 pe2e = out_scores_dir / "e2e_tta.parquet"
@@ -461,13 +593,20 @@ def _run_live_engines(
                     "rows_scored": eraw.height,
                     "union_rows_kept": eraw_top.height,
                     "tta_mode": e2e_tta_mode,
+                    "chunks": int(rep_e2e.get("chunks", 1)),
+                    "e2e_max_candidates": int(e2e_max_candidates),
                 }
                 print(f"  [LIVE e2e_tta] {telemetry['engines']['e2e_tta']}", flush=True)
+                if force_fp16:
+                    torch.use_deterministic_algorithms(False)
                 gc.collect()
                 torch.cuda.empty_cache()
 
             # 4b. Live TreeCross-TTA (or stock) — open LibrarySidecar lazily after E2E releases VRAM!
             if enable_tc:
+                if tc_lib_paths is None and use_live_lib:
+                    tc_opts = _build_chunk_live_lib(slate_path, tmp_p / "live_library_tc")
+                    tc_lib_paths = (tc_opts["library_sidecar"], tc_opts["library_inputs"])
                 tc_sidecar = (
                     LibrarySidecar.open(
                         tc_lib_paths[0], tc_lib_paths[1], mat_dir / "spectra", mat_dir / "packed",
@@ -545,6 +684,8 @@ def run_v8_on_v7fix(
     hybrid_queries: Path | None = None,
     queries_path: Path | None = None,
     sample_path: Path | None = None,
+    e2e_max_candidates: int = 64,
+    e2e_anchor: int = 16,
     qids_filter: set[int] | None = None,
     resume_live: bool = False,
 ) -> dict:
@@ -588,6 +729,9 @@ def run_v8_on_v7fix(
                 reference_root=reference_root,
                 hybrid_hits=hybrid_hits,
                 hybrid_queries=hybrid_queries,
+                full_queries_path=queries_path,
+                e2e_max_candidates=e2e_max_candidates,
+                e2e_anchor=e2e_anchor,
                 resume_live=resume_live,
             )
             all_plugins.extend(live_plugins)
@@ -666,6 +810,8 @@ def main() -> None:
     ap.add_argument("--query-store", type=Path, default=None)
     ap.add_argument("--native-bf16", action="store_true", help="Use BF16 instead of T4-FP16 autocast")
     ap.add_argument("--e2e-tta-mode", choices=("prod_v1", "fast_v1", "none"), default="prod_v1")
+    ap.add_argument("--e2e-max-candidates", type=int, default=64, help="Max candidates per E2E comparative chunk (15 GiB T4 guard)")
+    ap.add_argument("--e2e-anchor", type=int, default=16, help="Shared top anchor count across E2E overflow chunks")
     ap.add_argument("--no-tc-tta", action="store_true")
     ap.add_argument("--no-e2e", action="store_true")
     ap.add_argument("--no-tc", action="store_true")
@@ -723,6 +869,8 @@ def main() -> None:
                 "--iso-pack", str(args.iso_pack),
                 "--query-store", str(args.query_store),
                 "--e2e-tta-mode", args.e2e_tta_mode,
+                "--e2e-max-candidates", str(args.e2e_max_candidates),
+                "--e2e-anchor", str(args.e2e_anchor),
             ]
             if args.flags:
                 cmd.extend(["--flags", str(args.flags)])
@@ -747,6 +895,7 @@ def main() -> None:
                 ("--reference-root", args.reference_root),
                 ("--hybrid-hits", args.hybrid_hits),
                 ("--hybrid-queries", args.hybrid_queries),
+                ("--queries", args.queries),
             ):
                 if val is not None:
                     cmd.extend([flag, str(val)])
@@ -848,6 +997,9 @@ def main() -> None:
             reference_root=args.reference_root,
             hybrid_hits=args.hybrid_hits,
             hybrid_queries=args.hybrid_queries,
+            full_queries_path=args.queries,
+            e2e_max_candidates=args.e2e_max_candidates,
+            e2e_anchor=args.e2e_anchor,
         )
         receipt.write(args.out / "live_telemetry.json", live_tel)
         return
@@ -883,6 +1035,8 @@ def main() -> None:
         hybrid_queries=args.hybrid_queries,
         queries_path=args.queries,
         sample_path=args.sample,
+        e2e_max_candidates=args.e2e_max_candidates,
+        e2e_anchor=args.e2e_anchor,
         out_dir=args.out,
         qids_filter=qids_filter,
         resume_live=args.resume_live,

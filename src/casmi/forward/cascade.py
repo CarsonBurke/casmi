@@ -661,29 +661,51 @@ def _packed_dag_sdpa(
     large = [(s, c) for s, c in zip(starts_list, counts_list, strict=True) if c > 512]
 
     if small:
-        r_cnt = len(small)
-        l_max = max(c for _, c in small)
-        c_t = torch.tensor([c for _, c in small], device=dev, dtype=torch.long)
-        s_t = torch.tensor([s for s, _ in small], device=dev, dtype=torch.long)
-        pos = torch.arange(l_max, device=dev, dtype=torch.long)[None, :]
-        valid_k = pos < c_t[:, None]  # (R, L)
-        src_idx = (s_t[:, None] + pos.clamp(max=l_max - 1)).clamp(max=N - 1)
-        flat_src = src_idx[valid_k]
-        q_b = q.new_zeros((r_cnt, l_max, H, hd))
-        k_b = k.new_zeros((r_cnt, l_max, H, hd))
-        v_b = v.new_zeros((r_cnt, l_max, H, hd))
-        lo_b = torch.zeros((r_cnt, l_max), device=dev, dtype=torch.int64)
-        hi_b = torch.zeros((r_cnt, l_max), device=dev, dtype=torch.int64)
-        q_b[valid_k] = q[0].transpose(0, 1)[flat_src]
-        k_b[valid_k] = k[0].transpose(0, 1)[flat_src]
-        v_b[valid_k] = v[0].transpose(0, 1)[flat_src]
-        lo_b[valid_k] = ctx.lo[flat_src]
-        hi_b[valid_k] = ctx.hi[flat_src]
-        amask = _run_mask(lo_b, hi_b, valid_k)
-        out_b = F.scaled_dot_product_attention(
-            q_b.transpose(1, 2), k_b.transpose(1, 2), v_b.transpose(1, 2), attn_mask=amask
-        )
-        out_flat[flat_src] = out_b.to(out_flat.dtype).transpose(1, 2)[valid_k]
+        # Length-bucket and chunk along r_cnt so (r_chunk * H * l_max^2) <= 16M elems (~256 MiB peak)
+        # under SM75 T4 FP16 Math-SDPA fallback — eliminating any O(R * H * 512^2) OOM risk!
+        max_elems = 16_777_216
+        q_t = q[0].transpose(0, 1)  # (N, H, hd)
+        k_t = k[0].transpose(0, 1)
+        v_t = v[0].transpose(0, 1)
+        buckets: dict[int, list[tuple[int, int]]] = {}
+        for s, c in small:
+            if c <= 64:
+                bk = 64
+            elif c <= 128:
+                bk = 128
+            elif c <= 256:
+                bk = 256
+            else:
+                bk = 512
+            buckets.setdefault(bk, []).append((s, c))
+        for _bk, grp in buckets.items():
+            l_max = max(c for _, c in grp)
+            denom = max(1, H * l_max * l_max)
+            r_step = max(1, max_elems // denom)
+            pos = torch.arange(l_max, device=dev, dtype=torch.long)[None, :]
+            for start_i in range(0, len(grp), r_step):
+                sub = grp[start_i : start_i + r_step]
+                r_cnt = len(sub)
+                c_t = torch.tensor([c for _, c in sub], device=dev, dtype=torch.long)
+                s_t = torch.tensor([s for s, _ in sub], device=dev, dtype=torch.long)
+                valid_k = pos < c_t[:, None]  # (R, L)
+                src_idx = (s_t[:, None] + pos.clamp(max=l_max - 1)).clamp(max=N - 1)
+                flat_src = src_idx[valid_k]
+                q_b = q.new_zeros((r_cnt, l_max, H, hd))
+                k_b = k.new_zeros((r_cnt, l_max, H, hd))
+                v_b = v.new_zeros((r_cnt, l_max, H, hd))
+                lo_b = torch.zeros((r_cnt, l_max), device=dev, dtype=torch.int64)
+                hi_b = torch.zeros((r_cnt, l_max), device=dev, dtype=torch.int64)
+                q_b[valid_k] = q_t[flat_src]
+                k_b[valid_k] = k_t[flat_src]
+                v_b[valid_k] = v_t[flat_src]
+                lo_b[valid_k] = ctx.lo[flat_src]
+                hi_b[valid_k] = ctx.hi[flat_src]
+                amask = _run_mask(lo_b, hi_b, valid_k)
+                out_b = F.scaled_dot_product_attention(
+                    q_b.transpose(1, 2), k_b.transpose(1, 2), v_b.transpose(1, 2), attn_mask=amask
+                )
+                out_flat[flat_src] = out_b.to(out_flat.dtype).transpose(1, 2)[valid_k]
 
     for s, c in large:
         sl = slice(s, s + c)

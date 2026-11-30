@@ -1505,6 +1505,7 @@ def score_e2e_tta_prod_v1(
     anchor = capture_stock_anchor(
         model, scache, bb_stock, res_stock, shape, pre, p_max=p_max, ctx_mask_override=ctx_mask_override
     )
+    del bb_stock
 
     # Determine per-query CE regime strictly from query-only `s_ce` (zero candidate dependence!)
     s_ce = scache.v_base["s_ce"]
