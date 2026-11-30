@@ -76,13 +76,14 @@ def _pool_forward(H, W, V, LO, HI, BASE, ROW, FM, NA, MS, OUT, A32, DEN, COUNT,
     total = tl.load(MS + m[:, None] * D + d[None, :], valid[:, None] & (tl.arange(0, BD)[None, :] < HD), 0)
     a = sv / tl.maximum(den[:, None], 1.1754943508222875e-38)
     outmask = valid[:, None] & (tl.arange(0, BD)[None, :] < HD)
-    out = OUT + f[:, None] * (3 * D) + d[None, :]
+    f64 = f.to(tl.int64)
+    out = OUT + f64[:, None] * (3 * D) + d[None, :]
     tl.store(out, sh / tl.maximum(n[:, None], 1), outmask)
     tl.store(out + D, a, outmask)
     tl.store(out + 2 * D, (total - sh) / tl.maximum((atoms - n)[:, None], 1), outmask)
     if SAVE:
-        tl.store(A32 + f[:, None] * D + d[None, :], a, outmask)
-        tl.store(DEN + f * P + head, den, valid)
+        tl.store(A32 + f64[:, None] * D + d[None, :], a, outmask)
+        tl.store(DEN + f64 * P + head, den, valid)
         if head == 0:
             tl.store(COUNT + f, n, valid)
 
@@ -104,7 +105,8 @@ def _molecule_grad(GO, N, NA, ORDER, START, OUT, D: tl.constexpr, BD: tl.constex
     for start in range(begin + part * BF, end, PARTS * BF):
         slot = tl.load(ORDER + start + f, start + f < end, 0)
         n = tl.load(N + slot, start + f < end, 0)
-        g = tl.load(GO + slot[:, None] * GS0 + d[None, :] * GS1,
+        slot64 = slot.to(tl.int64)
+        g = tl.load(GO + slot64[:, None] * GS0 + d[None, :] * GS1,
                     (start + f[:, None] < end) & (d[None, :] < D), 0)
         acc += tl.sum(g / tl.maximum((atoms - n)[:, None], 1), 0)
     tl.store(OUT + (m * PARTS + part) * D + d, acc, d < D)
@@ -148,13 +150,14 @@ def _pool_backward(GI, GA, GO, A, DEN, N, LO, HI, BASE, FM, NA, TM, ORDER, START
                 n = tl.load(N + f, valid, 0)
                 m = tl.load(FM + f, valid, 0)
                 atoms = tl.load(NA + m).to(tl.float32)
-                den = tl.load(DEN + f * P + head, valid, 0)
+                f64 = f.to(tl.int64)
+                den = tl.load(DEN + f64 * P + head, valid, 0)
                 denom = tl.maximum(den, 1.1754943508222875e-38)
                 fmask = valid[:, None] & (tl.arange(0, BD)[None, :] < HD)
-                gi = tl.load(GI + f[:, None] * GI0 + d[None, :] * GI1, fmask, 0).to(tl.float32)
-                ga = tl.load(GA + f[:, None] * GA0 + d[None, :] * GA1, fmask, 0).to(tl.float32)
-                go = tl.load(GO + f[:, None] * GO0 + d[None, :] * GO1, fmask, 0).to(tl.float32)
-                a = tl.load(A + f[:, None] * D + d[None, :], fmask, 0)
+                gi = tl.load(GI + f64[:, None] * GI0 + d[None, :] * GI1, fmask, 0).to(tl.float32)
+                ga = tl.load(GA + f64[:, None] * GA0 + d[None, :] * GA1, fmask, 0).to(tl.float32)
+                go = tl.load(GO + f64[:, None] * GO0 + d[None, :] * GO1, fmask, 0).to(tl.float32)
+                a = tl.load(A + f64[:, None] * D + d[None, :], fmask, 0)
                 gs = gi / tl.maximum(n[:, None], 1) - go / tl.maximum((atoms - n)[:, None], 1)
                 # Empty slots contain no edges. Mask before the dot to prevent an
                 # otherwise irrelevant 0 * inf when a gradient / FP32.tiny overflows.
