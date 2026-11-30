@@ -621,31 +621,62 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         f_obs: torch.Tensor,
         *,
         presorted: bool = True,
+        chunk_r: int = 250_000,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Apply smooth 4-DOF transmission, stepped-CE mixture, and censored detection floor.
 
         Returns `(log_P_det (R, ITEMS), item_valid_mask (R, ITEMS))` in float32.
         """
         dev = row_logits_k.device
+        K, R, _ = row_logits_k.shape
         S = domain_id.shape[0]
         rs = row_spec.long()
         j = torch.arange(ITEMS, device=dev)
         item_valid = ((iv[:, None] >> j[None, :]) & 1) != 0
         # Dummy row R-1 keeps bit 0 valid for safe padding.
         trans = self.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)  # (R,)
-        vk = item_valid[None, :, :] & torch.isfinite(row_logits_k)  # (K, R, ITEMS)
-        lk = torch.where(vk, row_logits_k, torch.zeros_like(row_logits_k)) + trans[None, :, None]
-        row_lse_k = safe_row_lse(lk, vk)  # (K, R)
-        spec_z = segment_lse_2d(row_lse_k.transpose(0, 1), rs, S, presorted=presorted, all_finite=False)  # (S, K)
-        z_safe = torch.where(torch.isfinite(spec_z), spec_z, torch.zeros_like(spec_z))
-        row_z = gather(z_safe, rs, presorted=presorted).transpose(0, 1)  # (K, R)
-        row_live = live[rs].transpose(0, 1)  # (K, R)
-        row_log_pi = gather(log_pi, rs, presorted=presorted).transpose(0, 1)  # (K, R)
-        live_k = row_live[:, :, None] & vk  # (K, R, ITEMS)
-        pi_k = torch.where(row_live, row_log_pi, torch.zeros_like(row_log_pi))[:, :, None]
-        term_k = lk - row_z[:, :, None] + pi_k
-        log_p_raw = safe_dim_lse(term_k, live_k, dim=0)  # (R, ITEMS)
-        valid_out = live_k.any(dim=0)
+        if not torch.is_grad_enabled() and chunk_r < R:
+            # Exact chunked inference along independent row axis R to avoid >20 GiB (K, R, ITEMS) intermediates
+            # on giant heavy-NP bags (e.g. H1 bag_id=13 with ~925k fragments x 12 scans).
+            row_lse_k = torch.empty((K, R), device=dev, dtype=row_logits_k.dtype)
+            for r0 in range(0, R, chunk_r):
+                r1 = min(R, r0 + chunk_r)
+                rl_c = row_logits_k[:, r0:r1, :]
+                vk_c = item_valid[None, r0:r1, :] & torch.isfinite(rl_c)
+                lk_c = torch.where(vk_c, rl_c, torch.zeros_like(rl_c)) + trans[None, r0:r1, None]
+                row_lse_k[:, r0:r1] = safe_row_lse(lk_c, vk_c)
+            spec_z = segment_lse_2d(row_lse_k.transpose(0, 1), rs, S, presorted=presorted, all_finite=False)
+            z_safe = torch.where(torch.isfinite(spec_z), spec_z, torch.zeros_like(spec_z))
+            log_p_raw = torch.empty((R, ITEMS), device=dev, dtype=row_logits_k.dtype)
+            valid_out = torch.empty((R, ITEMS), device=dev, dtype=torch.bool)
+            for r0 in range(0, R, chunk_r):
+                r1 = min(R, r0 + chunk_r)
+                rl_c = row_logits_k[:, r0:r1, :]
+                rs_c = rs[r0:r1]
+                vk_c = item_valid[None, r0:r1, :] & torch.isfinite(rl_c)
+                lk_c = torch.where(vk_c, rl_c, torch.zeros_like(rl_c)) + trans[None, r0:r1, None]
+                row_z_c = z_safe[rs_c].transpose(0, 1)
+                row_live_c = live[rs_c].transpose(0, 1)
+                row_log_pi_c = log_pi[rs_c].transpose(0, 1)
+                live_k_c = row_live_c[:, :, None] & vk_c
+                pi_k_c = torch.where(row_live_c, row_log_pi_c, torch.zeros_like(row_log_pi_c))[:, :, None]
+                term_k_c = lk_c - row_z_c[:, :, None] + pi_k_c
+                log_p_raw[r0:r1] = safe_dim_lse(term_k_c, live_k_c, dim=0)
+                valid_out[r0:r1] = live_k_c.any(dim=0)
+        else:
+            vk = item_valid[None, :, :] & torch.isfinite(row_logits_k)  # (K, R, ITEMS)
+            lk = torch.where(vk, row_logits_k, torch.zeros_like(row_logits_k)) + trans[None, :, None]
+            row_lse_k = safe_row_lse(lk, vk)  # (K, R)
+            spec_z = segment_lse_2d(row_lse_k.transpose(0, 1), rs, S, presorted=presorted, all_finite=False)  # (S, K)
+            z_safe = torch.where(torch.isfinite(spec_z), spec_z, torch.zeros_like(spec_z))
+            row_z = gather(z_safe, rs, presorted=presorted).transpose(0, 1)  # (K, R)
+            row_live = live[rs].transpose(0, 1)  # (K, R)
+            row_log_pi = gather(log_pi, rs, presorted=presorted).transpose(0, 1)  # (K, R)
+            live_k = row_live[:, :, None] & vk  # (K, R, ITEMS)
+            pi_k = torch.where(row_live, row_log_pi, torch.zeros_like(row_log_pi))[:, :, None]
+            term_k = lk - row_z[:, :, None] + pi_k
+            log_p_raw = safe_dim_lse(term_k, live_k, dim=0)  # (R, ITEMS)
+            valid_out = live_k.any(dim=0)
 
         if not self.cfg.censored_floor:
             return log_p_raw, valid_out
