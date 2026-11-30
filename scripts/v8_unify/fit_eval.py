@@ -90,6 +90,9 @@ def _average_arm1(models: list[Arm1WithinFormulaModel], avg_phys: PurePhysicsMod
         hyp_f0_rank_extra=float(np.mean([m.hyp_f0_rank_extra for m in models])),
         hyp_phys_weight=float(np.mean([m.hyp_phys_weight for m in models])),
         ionize_margin_gate=ref.ionize_margin_gate,
+        w_specuni=float(np.mean([m.w_specuni for m in models])),
+        hyp_specuni_weight=float(np.mean([m.hyp_specuni_weight for m in models])),
+        specuni_anchor=ref.specuni_anchor,
     )
 
 
@@ -248,6 +251,9 @@ def main() -> None:
     ap.add_argument("--specuni-blend-weight", type=float, default=0.35, help="Zero-bias centered z-blend weight of specuni_score into PurePhysicsModel (default 0.35 when --specuni-dir set and not --specuni-sep/--specuni-only-physics)")
     ap.add_argument("--specuni-sep", action="store_true", help="Include specuni_score as a separate simplex pillar in PurePhysicsModel instead of zero-bias blend")
     ap.add_argument("--specuni-only-physics", action="store_true", help="Replace all legacy multi-engine physics pillars in PurePhysicsModel with SpecUni alone")
+    ap.add_argument("--specuni-direct", action="store_true", help="Give SpecUni its own learned continuous weight w_specuni in Arm 1 and hyp_specuni_weight in Arm 1b")
+    ap.add_argument("--specuni-anchor", action="store_true", help="Anchor Arm 1 directly on SpecUni + c2 (zero z_s2 on scored rows, 0-sigma tail fallback)")
+    ap.add_argument("--drop-legacy-physics", action="store_true", help="Drop all legacy Forward/E2E/TreeCross/SpecDuel/W5 columns (pure SpecUni + c2 evaluation)")
     ap.add_argument("--ionize-bayes-dir", type=Path, default=None)
     ap.add_argument("--ionize-margin-gate", type=float, default=0.0)
     ap.add_argument("--drop-fwd44", action="store_true", help="Drop archived fwd44_ll to test lean serving parity")
@@ -442,6 +448,19 @@ def main() -> None:
                 drop_c = [c for c in ("w5_q", "w5_pmi", "w5_prior") if c in p.slots.columns]
                 if drop_c:
                     p.slots = p.slots.drop(drop_c)
+        if args.drop_legacy_physics:
+            legacy_prefixes = ("e2e_", "tc_", "fwd40_", "fwd44_", "fwd45_", "fwd5_", "sd_", "w5_")
+            for p in (w1, h1, np500):
+                drop_c = [c for c in p.slots.columns if c.startswith(legacy_prefixes)]
+                if drop_c:
+                    p.slots = p.slots.drop(drop_c)
+            for name_sg, df_sg in (("sg_right", sg_right), ("sg_perm", sg_perm)):
+                drop_c = [c for c in df_sg.columns if c.startswith(legacy_prefixes)]
+                if drop_c:
+                    if name_sg == "sg_right":
+                        sg_right = sg_right.drop(drop_c)
+                    else:
+                        sg_perm = sg_perm.drop(drop_c)
         print(
             f"Loaded W1 ({w1.slots.height} rows, {w1.owners.height}q), H1 ({h1.slots.height} rows, {h1.owners.height}q), "
             f"NP500 ({np500.slots.height} rows, {np500.owners.height}q) in {monotonic()-t0:.1f}s",
@@ -545,6 +564,8 @@ def main() -> None:
                 l2_gate=args.l2_gate,
                 fit_hyp_upgrade=True,
                 ionize_margin_gate=args.ionize_margin_gate,
+                fit_direct_specuni=args.specuni_direct,
+                specuni_anchor=args.specuni_anchor,
             )
             fold_arm1.append(m1)
 
@@ -574,7 +595,8 @@ def main() -> None:
             print(
                 f"  Fold {f}: phys={dict(zip(pm.engine_cols, [round(x,2) for x in pm.weights], strict=True))} | "
                 f"s2_gap={m1.w_s2_gap_z:.2f} c2=[{m1.w_c2_lo:.2f},{m1.w_c2_hi:.2f}](a={m1.alpha_q:.2f}) "
-                f"w_phys={m1.w_phys:.2f} w_w5={m1.w_w5:.2f}{ext_str} w_c2_med={va_diag['w_c2_p50']:.2f}",
+                f"w_phys={m1.w_phys:.2f} w_su={m1.w_specuni:.2f} hyp_phys={m1.hyp_phys_weight:.2f} "
+                f"hyp_su={m1.hyp_specuni_weight:.2f} w_w5={m1.w_w5:.2f}{ext_str} w_c2_med={va_diag['w_c2_p50']:.2f}",
                 flush=True,
             )
 

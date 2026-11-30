@@ -372,27 +372,36 @@ def build_plugin_manifest(
             # and rag -> specuni_score (fallback norag) on W1/H1/NP500 so PurePhysicsModel scores SpecUni uniformly.
             if panel_key in ("sg_right", "sg_perm"):
                 su_map = {
+                    "specuni_v3_norag": "specuni_score",
                     "specuni_v2_norag": "specuni_score",
                     "specuni_v1_norag": "specuni_score",
                     "specuni_norag": "specuni_score",
+                    "specuni_score": "specuni_score",
+                    "specuni_v3_fwd": "specuni_fwd",
                     "specuni_v2_fwd": "specuni_fwd",
                     "specuni_v1_fwd": "specuni_fwd",
                     "specuni_fwd": "specuni_fwd",
+                    "specuni_v3_p_absent": "specuni_p_absent",
                     "specuni_v2_p_absent": "specuni_p_absent",
                     "specuni_v1_p_absent": "specuni_p_absent",
                     "specuni_p_absent": "specuni_p_absent",
                 }
             else:
                 su_map = {
+                    "specuni_score": "specuni_score",
+                    "specuni_v3_rag": "specuni_score",
                     "specuni_v2_rag": "specuni_score",
                     "specuni_v1_rag": "specuni_score",
                     "specuni_rag": "specuni_score",
+                    "specuni_v3_norag": "specuni_norag",
                     "specuni_v2_norag": "specuni_norag",
                     "specuni_v1_norag": "specuni_norag",
                     "specuni_norag": "specuni_norag",
+                    "specuni_v3_fwd": "specuni_fwd",
                     "specuni_v2_fwd": "specuni_fwd",
                     "specuni_v1_fwd": "specuni_fwd",
                     "specuni_fwd": "specuni_fwd",
+                    "specuni_v3_p_absent": "specuni_p_absent",
                     "specuni_v2_p_absent": "specuni_p_absent",
                     "specuni_v1_p_absent": "specuni_p_absent",
                     "specuni_p_absent": "specuni_p_absent",
