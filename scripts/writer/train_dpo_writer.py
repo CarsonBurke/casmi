@@ -27,7 +27,12 @@ from casmi import usage  # noqa: E402
 from casmi.aligned import writer  # noqa: E402
 from casmi.aligned.preference import CONTEXT_FIELDS, CanonicalReader, QueryEncoder  # noqa: E402
 from casmi.cuda_graph import use_expandable_segments  # noqa: E402
-from casmi.writer.dpo import DECODER_DPO_PREFIXES, dpo_nll_loss  # noqa: E402
+from casmi.writer.dpo import (  # noqa: E402
+    DECODER_DPO_PREFIXES,
+    compute_grammar_valid_masks,
+    dpo_nll_loss,
+    grammar_smoothed_nll_loss,
+)
 
 DEFAULT_RUN = DATA_ROOT / "data/tmp/writer_analog_20261124/runs/analog_v5_24k"
 
@@ -201,6 +206,23 @@ def main() -> None:
     ap.add_argument("--grad-clip", type=float, default=1.0)
     ap.add_argument("--hard-only", action="store_true", help="keep only queries where ref_logq(truth) < max(decoy)")
     ap.add_argument("--label-smooth", type=float, default=0.0, help="label smoothing epsilon on truth NLL anchor")
+    ap.add_argument(
+        "--grammar-smooth",
+        action="store_true",
+        help="restrict label smoothing mass strictly to FormulaConstrainedGrammar valid tokens M_valid(t)",
+    )
+    ap.add_argument(
+        "--ref-smooth-temp",
+        type=float,
+        default=0.0,
+        help="if > 0 with --grammar-smooth, distribute eps along tempered ref logits softmax(ref/T) masked to M_valid(t)",
+    )
+    ap.add_argument(
+        "--analog-drop-prob",
+        type=float,
+        default=0.0,
+        help="per-query probability of dropping analog context mask during DPO training",
+    )
     ap.add_argument("--seed", type=int, default=20261130)
     args = ap.parse_args()
 
@@ -321,6 +343,64 @@ def main() -> None:
         )
         print(f"[STEP 0 DEV] {dev0} (cache_s={cache_s}s)", flush=True)
 
+        # Precompute exact no-analog reference scores if analog dropout is enabled
+        ref_scores_no_ctx_t: torch.Tensor | None = None
+        if args.analog_drop_prob > 0.0 and len(cached_mem) > 2:
+            ref_scores_no_ctx_t = torch.empty_like(ref_scores_t)
+            with torch.no_grad():
+                for bi in range(len(b_q_np)):
+                    q = b_queries[bi]
+                    rows = b_rows[bi]
+                    own = b_owners[bi]
+                    val = b_valid[bi]
+                    ev_nc = (cached_mem[0][q], cached_mem[1][q], cached_mem[2][q], torch.zeros_like(cached_mem[3][q]))
+                    with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+                        terms_nc = reader(tokens_t[rows], own, formula_t[q], ev_nc)
+                    n_real = int(val.sum().item())
+                    ref_scores_no_ctx_t[rows[:n_real]] = terms_nc[:n_real, 0].float()
+            print(f"[ANALOG-DROP] cached no-ctx ref scores (drop_prob={args.analog_drop_prob})", flush=True)
+
+        # Precompute FormulaConstrainedGrammar valid-token masks (and optional ref logits) for all truth rows once
+        truth_valid_masks: torch.Tensor | None = None
+        truth_ref_logits: torch.Tensor | None = None
+        row_to_truth_idx: torch.Tensor | None = None
+        if args.grammar_smooth and args.label_smooth > 0.0:
+            t_gm = time.monotonic()
+            truth_rows_idx = torch.nonzero(is_truth_t, as_tuple=False).squeeze(-1)
+            owner_t = torch.from_numpy(owner_np).to(device=device, dtype=torch.long)
+            truth_q_idx = owner_t[truth_rows_idx]
+            truth_valid_masks = compute_grammar_valid_masks(
+                tokens_t[truth_rows_idx], formula_t[truth_q_idx], vocab
+            )
+            row_to_truth_idx = torch.full((tokens_t.shape[0],), -1, dtype=torch.long, device=device)
+            row_to_truth_idx[truth_rows_idx] = torch.arange(len(truth_rows_idx), device=device, dtype=torch.long)
+            mean_k = float(
+                truth_valid_masks.sum(dim=-1)[tokens_t[truth_rows_idx, 1:] != vocab.pad].float().mean().item()
+            )
+            if args.ref_smooth_temp > 0.0:
+                n_tr = len(truth_rows_idx)
+                truth_ref_logits = torch.empty(
+                    (n_tr, tokens_t.shape[1] - 1, len(vocab.tokens)), dtype=torch.bfloat16, device=device
+                )
+                with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+                    for a in range(0, n_tr, 64):
+                        z = min(a + 64, n_tr)
+                        r_sub = truth_rows_idx[a:z]
+                        q_sub = truth_q_idx[a:z]
+                        inp_sub = tokens_t[r_sub, :-1].long()
+                        rem_sub = model.heavy(formula_t[q_sub])[:, None] - model.token_atoms[inp_sub].cumsum(1)
+                        ev_sub = tuple(m[q_sub] for m in cached_mem)
+                        ctx_m, ctx_mk = (ev_sub[2], ev_sub[3]) if len(ev_sub) > 2 else (None, None)
+                        loc_own = torch.arange(z - a, device=device, dtype=torch.long)
+                        lg = model.decode(inp_sub, rem_sub, ev_sub[0], ev_sub[1], ctx_m, ctx_mk, None, loc_own)
+                        truth_ref_logits[a:z] = lg.to(torch.bfloat16)
+            print(
+                f"[GRAMMAR-MASK] precomputed {tuple(truth_valid_masks.shape)} in "
+                f"{time.monotonic() - t_gm:.2f}s (mean |M_valid|={mean_k:.2f} / {len(vocab.tokens)}, "
+                f"ref_temp={args.ref_smooth_temp})",
+                flush=True,
+            )
+
         optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=args.weight_decay, fused=True)
         history = [{"step": 0, "dev": dev0}]
         best_score = -1e9
@@ -357,6 +437,13 @@ def main() -> None:
             own = b_owners[bi]
             val = b_valid[bi]
             ev = tuple(m[q] for m in cached_mem)
+            ref_batch = ref_scores_t[rows]
+            if ref_scores_no_ctx_t is not None and args.analog_drop_prob > 0.0:
+                drop_q = torch.from_numpy(rng.random(len(q)) < args.analog_drop_prob).to(device)
+                if bool(drop_q.any()):
+                    ev = (ev[0], ev[1], ev[2], ev[3].masked_fill(drop_q[:, None], False))
+                    drop_row = drop_q[own]
+                    ref_batch = torch.where(drop_row, ref_scores_no_ctx_t[rows], ref_batch)
 
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
@@ -373,7 +460,7 @@ def main() -> None:
                     logits = None
                     terms = reader(tokens_t[rows], own, formula_t[q], ev)
             loss, met = dpo_nll_loss(
-                terms[:, 0], ref_scores_t[rows], terms[:, 1], is_truth_t[rows], own, val,
+                terms[:, 0], ref_batch, terms[:, 1], is_truth_t[rows], own, val,
                 args.batch_queries, beta=args.beta,
                 sft_weight=0.0 if args.label_smooth > 0.0 else args.sft_weight,
                 pos_weight=args.pos_weight,
@@ -381,12 +468,25 @@ def main() -> None:
             if args.label_smooth > 0.0 and args.sft_weight > 0.0:
                 w_m = val & is_truth_t[rows]
                 if w_m.any():
-                    ls_nll = torch.nn.functional.cross_entropy(
-                        logits[w_m].float().reshape(-1, logits.shape[-1]),
-                        targets[w_m].reshape(-1),
-                        ignore_index=model.config.pad,
-                        label_smoothing=args.label_smooth,
-                    )
+                    if truth_valid_masks is not None and row_to_truth_idx is not None:
+                        t_idx = row_to_truth_idx[rows[w_m]]
+                        ref_lg = truth_ref_logits[t_idx] if truth_ref_logits is not None else None
+                        ls_nll = grammar_smoothed_nll_loss(
+                            logits[w_m],
+                            targets[w_m],
+                            truth_valid_masks[t_idx],
+                            model.config.pad,
+                            args.label_smooth,
+                            ref_logits=ref_lg,
+                            ref_temp=args.ref_smooth_temp if args.ref_smooth_temp > 0.0 else 1.5,
+                        )
+                    else:
+                        ls_nll = torch.nn.functional.cross_entropy(
+                            logits[w_m].float().reshape(-1, logits.shape[-1]),
+                            targets[w_m].reshape(-1),
+                            ignore_index=model.config.pad,
+                            label_smoothing=args.label_smooth,
+                        )
                     loss = loss + args.sft_weight * ls_nll
                     met["l_nll"] = ls_nll.detach()
             loss.backward()
@@ -434,6 +534,11 @@ def main() -> None:
         "beta": args.beta,
         "sft_weight": args.sft_weight,
         "pos_weight": args.pos_weight,
+        "label_smooth": args.label_smooth,
+        "grammar_smooth": bool(args.grammar_smooth),
+        "ref_smooth_temp": args.ref_smooth_temp,
+        "analog_drop_prob": args.analog_drop_prob,
+        "hard_only": bool(args.hard_only),
         "trainable_params": n_trainable,
         "total_params": n_total,
         "cache_s": cache_s,

@@ -22,6 +22,9 @@ from torch.nn import functional as F
 from casmi.aligned import writer
 from casmi.aligned.analog_store import AnalogStore
 from casmi.aligned.pack import WriterPack
+from casmi.chem import ELEMENT_INDEX
+from casmi.denovo.tokens import HEAVY
+from casmi.writer.constrained import FormulaConstrainedGrammar
 
 DECODER_DPO_PREFIXES: tuple[str, ...] = (
     "token.",
@@ -312,3 +315,140 @@ def pad_canonical_sequences(
         out[i, 1 : 1 + n] = t[:n]
         out[i, 1 + n] = vocab.eos
     return out
+
+
+@torch.no_grad()
+def compute_grammar_valid_masks(
+    tokens: torch.Tensor,
+    formula: torch.Tensor,
+    vocab: writer.Vocab,
+) -> torch.Tensor:
+    """Compute exact `FormulaConstrainedGrammar` valid-token masks `M_valid(t)` for teacher-forced sequences.
+
+    Parameters
+    ----------
+    tokens:
+        Padded canonical token sequences `[B, L]` starting with `vocab.bos` and ending with `vocab.eos` + `vocab.pad`.
+    formula:
+        Full element-count matrix `[B, N_ELEMENTS]` (aligned with `casmi.chem.ELEMENTS`).
+    vocab:
+        Writer token vocabulary.
+
+    Returns
+    -------
+    torch.Tensor
+        Boolean mask `[B, L - 1, V]` where `valid_mask[b, t, v]` is True iff token `v` is strictly
+        grammar-, formula-, H-budget-, charge-, and length-valid when predicting `tokens[b, t + 1]`.
+    """
+    bsz, seq_len = tokens.shape
+    v_size = len(vocab.tokens)
+    device = tokens.device
+    targets = tokens[:, 1:].long()
+
+    heavy_cols = [ELEMENT_INDEX[e] for e in HEAVY]
+    h_col = ELEMENT_INDEX["H"]
+    remaining = formula[:, heavy_cols].to(device=device, dtype=torch.int32).clone()
+    target_h = formula[:, h_col].to(device=device, dtype=torch.int32)
+
+    grammar = FormulaConstrainedGrammar(vocab, bsz, seq_len, device)
+    non_pad = targets != vocab.pad
+    target_charge = grammar.charge[targets].masked_fill(~non_pad, 0).sum(dim=1).to(torch.int32)
+    grammar.reset(target_h, target_charge)
+
+    atoms = grammar.token_atoms
+    valid_mask = torch.zeros((bsz, seq_len - 1, v_size), dtype=torch.bool, device=device)
+    done = torch.zeros(bsz, dtype=torch.bool, device=device)
+    rows = torch.arange(bsz, device=device)
+
+    for t in range(seq_len - 1):
+        tok_t = targets[:, t]
+        active = ~done & (tok_t != vocab.pad)
+        if not bool(active.any()):
+            break
+        heavy_allowed = (atoms[None] <= remaining[:, None]).all(-1)
+        heavy_complete = (remaining == 0).all(-1)
+        m_t = grammar.mask(heavy_allowed, heavy_complete, remaining, pos=t + 1)
+        m_t = m_t & active[:, None]
+        # Guarantee the true non-pad token itself is always marked valid.
+        m_t[rows[active], tok_t[active]] = True
+        valid_mask[:, t] = m_t
+
+        adv_active = active & (tok_t != vocab.eos)
+        grammar.advance(tok_t, adv_active)
+        remaining.sub_(atoms[tok_t] * adv_active.int()[:, None])
+        done.logical_or_(active & (tok_t == vocab.eos))
+
+    return valid_mask
+
+
+def grammar_smoothed_target_probs(
+    targets: torch.Tensor,
+    valid_mask: torch.Tensor,
+    pad_id: int,
+    eps: float,
+    *,
+    ref_logits: torch.Tensor | None = None,
+    ref_temp: float = 1.5,
+) -> torch.Tensor:
+    """Build target probability distribution with `eps` smoothing mass strictly over grammar-valid tokens.
+
+    For every non-pad position:
+      - Invalid tokens (`~valid_mask`) receive exactly `0.0` probability.
+      - When `ref_logits` is None: smoothing mass `eps` is uniform over `M_valid(t)`:
+        `q[v] = (1 - eps) * 1[v == target] + (eps / |M_valid|) * 1[v in M_valid]`.
+      - When `ref_logits` is provided: smoothing mass `eps` follows the tempered reference distribution
+        restricted strictly to `M_valid(t)`:
+        `q[v] = (1 - eps) * 1[v == target] + eps * softmax(ref_logits / ref_temp, masked to M_valid)[v]`.
+      - Total probability sums to `1.0`.
+    """
+    if not (0.0 <= eps <= 1.0):
+        raise ValueError(f"eps must be in [0, 1], got {eps}")
+    if ref_temp <= 0.0:
+        raise ValueError(f"ref_temp must be > 0, got {ref_temp}")
+    targets_l = targets.long()
+    non_pad = targets_l != pad_id
+    safe_idx = targets_l.clamp_min(0).unsqueeze(-1)
+
+    m = valid_mask.bool().clone()
+    m.scatter_(-1, safe_idx, non_pad.unsqueeze(-1))
+    m = m & non_pad.unsqueeze(-1)
+
+    if ref_logits is None:
+        k_valid = m.sum(dim=-1, keepdim=True).float().clamp_min(1.0)
+        smooth_dist = m.float() / k_valid
+    else:
+        scaled = ref_logits.float() / float(ref_temp)
+        masked_logits = scaled.masked_fill(~m, -torch.inf)
+        # Avoid NaN on all-False pad rows by placing 0.0 at index 0 before softmax, then zeroing pad rows.
+        all_false = ~non_pad.unsqueeze(-1)
+        safe_logits = torch.where(all_false, torch.zeros_like(masked_logits), masked_logits)
+        smooth_dist = F.softmax(safe_logits, dim=-1) * m.float()
+
+    probs = smooth_dist * float(eps)
+    src = non_pad.float().unsqueeze(-1) * (1.0 - float(eps))
+    probs.scatter_add_(-1, safe_idx, src)
+    return probs
+
+
+def grammar_smoothed_nll_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    valid_mask: torch.Tensor,
+    pad_id: int,
+    eps: float,
+    *,
+    ref_logits: torch.Tensor | None = None,
+    ref_temp: float = 1.5,
+) -> torch.Tensor:
+    """Token-averaged cross-entropy with label smoothing restricted strictly to `valid_mask` tokens."""
+    non_pad = targets != pad_id
+    denom = non_pad.sum().float()
+    if float(denom.item()) == 0.0:
+        return logits.sum() * 0.0
+    target_probs = grammar_smoothed_target_probs(
+        targets, valid_mask, pad_id, eps, ref_logits=ref_logits, ref_temp=ref_temp
+    )
+    log_p = F.log_softmax(logits.float(), dim=-1)
+    # Zero out any -inf * 0 edge cases explicitly via where
+    terms = torch.where(target_probs > 0.0, -target_probs * log_p, torch.zeros_like(log_p))
+    return terms.sum() / denom
