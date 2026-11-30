@@ -157,3 +157,20 @@ def test_near_proposals_sample_distinct_admissible_rivals_in_bank_order():
     assert (first[2] == -1).all()
     seen = {tuple(near_proposals(offsets, owners, 3, veto, seed)[0]) for seed in range(40)}
     assert len(seen) > 1 and all(2 not in s for s in seen)
+
+
+def test_owner_tiler_handles_empty_capacity_tier(monkeypatch):
+    from scripts.specworld import train_fragment_reader
+
+    feed = Feed.__new__(Feed)
+    feed.base = np.array([5, 5])
+    feed.wrong = np.zeros(3, dtype=bool)
+    feed.draws, feed.acqs = None, None
+    feed.specs = (SimpleNamespace(owners=3), SimpleNamespace(owners=3))
+    owners = np.array([0, 1, 2])
+    proposals = np.arange(3).reshape(-1, 1)
+    for cap, expected_tier in ((2, 0), (8, 1)):
+        monkeypatch.setattr(train_fragment_reader, "owner_costs", lambda *args, cap=cap: np.full((3, 2), cap))
+        tiles = feed.tiles(owners, proposals, 0, validate=False)
+        assert {tier for tier, *_ in tiles} == {expected_tier}
+        assert sorted(q for _, rows, *_ in tiles for q in rows) == owners.tolist()

@@ -5847,3 +5847,35 @@ and fold receipts, and the formula-block statistics. The compact fold
 shards preserve restart progress. The scripts beside the directory
 reuse the signed V4 member drawing index and frozen physical spectra.
 [Scoring record](experiments/2026-11-29_ideate-system_forward-reciprocal-held.md)
+
+### c2-next frozen top-formula order
+
+`data/tmp/c2_next_20261129/` stores the signed V4 common slates, teacher reads
+and literal held slot replays. `signed/slate-{0,1,2,3}/` binds 1,369,642
+truth and rival drawings and their cross-fitted V7 posterior. The stock
+Forward ledgers under `signed/forward-*/` use 9,148,096 physical terms,
+then publish one score per common slate drawing. The combined slate and
+Forward outputs occupy about 78 MiB. Writer token and q ledgers declare
+unsupported exact rows before mining. The miner retains V4 owner coverage
+and writes hard-rival margins and signed physical scan pointers. It reuses
+the original fragment, peak and acquisition-condition stores. The fit
+writes only the small residual head and its optimizer state. The held
+target export binds the frozen top-formula hypothesis drawings, and the
+CPU oracle writes literal issuer and rank outputs with no model fit.
+Builders live in `scripts/c2_next/`.
+[Experiment](experiments/2026-11-29_c2-next_final-order.md)
+
+The blind `held-geometry/` artifact maps 894,130 native candidate spellings
+to existing packed or shared molecule records. It carries 56,332 previously
+capped draws in exact three-cut form and their existing raw observations
+remain elsewhere. The map is 11.5 MB and the compressed-filesystem geometry
+is 23 GiB on disk. Build with `scripts.c2_next.score --prepare-geometry`.
+The same module's held scorer reads the prepared mapping and publishes an
+atomic per-panel score receipt that can resume across CUDA attempts.
+
+`held-scores/` holds the 14 MiB sealed epoch-twelve tape for 915,185
+top-formula candidates from the seven W1 lanes, H1, NP500 and z_np.
+`scripts.c2_next.replay` applies it to the exact frozen CPU writer and
+publishes ordered literals and owner-level ranks. The separate
+`scripts.c2_next.z_np` reads the archived five-formula drawing order.
+Both bind a fixed checkpoint and preserve the original slot scope.
