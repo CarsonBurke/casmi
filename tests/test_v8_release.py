@@ -31,7 +31,12 @@ from casmi.v8_unify.replay import (
     issue_top25_from_scores,
     load_h1_panel,
 )
-from casmi.v8_unify.serve_engines import select_top64_union
+from casmi.v8_unify.serve_engines import (
+    cap_query_spectra_for_pack,
+    chunk_e2e_slate,
+    merge_chunked_e2e_scores,
+    select_top64_union,
+)
 from scripts.v8_release.serve_v8_on_v7fix import run_v8_on_v7fix
 
 DATA = Path("/home/marvin/Documents/repositories/casmi/data")
@@ -342,6 +347,102 @@ def test_serve_submission_csv_contract_and_qid_dtype_safety(tmp_path: Path):
         assert len(parts) == 8
         mkeys = [metric_key(s) for s in parts]
         assert len(set(mkeys)) == len(parts)
+
+
+def test_chunk_e2e_slate_and_merge_parity():
+    """Verify <=64 E2E chunking enforces max_chunk strictly and matches unchunked scores (<1e-4) under gauge shift."""
+    rng = np.random.default_rng(20261130)
+    rows = []
+    # qid 1: K=40 (fits in 1 chunk), qid 2: K=95 (2 chunks), qid 3: K=140 (3 chunks)
+    for qid, k_q in ((1, 40), (2, 95), (3, 140)):
+        for i in range(k_q):
+            rows.append({
+                "qid": qid,
+                "ik14": f"Q{qid:02d}IK{i:04d}AAAAAA",
+                "release": float(100.0 - i),
+                "s2": float(50.0 - 0.5 * i),
+                "true_score": float(rng.normal(0.0, 2.5)),
+            })
+    df = pl.DataFrame(rows)
+    chunks = chunk_e2e_slate(df.select("qid", "ik14", "release", "s2"), max_chunk=64, anchor=16)
+    assert len(chunks) == 3
+    for c in chunks:
+        assert int(c.group_by("qid").len()["len"].max()) <= 64
+    # qid 1 only in chunk 0; qid 2 in chunks 0..1; qid 3 in chunks 0..2
+    assert set(chunks[0]["qid"].unique().to_list()) == {1, 2, 3}
+    assert set(chunks[1]["qid"].unique().to_list()) == {2, 3}
+    assert set(chunks[2]["qid"].unique().to_list()) == {3}
+
+    # Simulate per-chunk gauge shifts (different constant logit offset + noisy p_absent in overflow chunks)
+    truth_map = {(int(q), ik): float(s) for q, ik, s in df.select("qid", "ik14", "true_score").iter_rows()}
+    q_pa0 = {1: 0.12, 2: 0.34, 3: 0.78}
+    chunk_scored = []
+    for ci, c in enumerate(chunks):
+        shifts = {1: 0.0, 2: -3.25 * ci, 3: 4.75 * ci}
+        sc_vals = [truth_map[(int(q), ik)] + shifts[int(q)] for q, ik in c.iter_rows()]
+        pa_vals = [q_pa0[int(q)] if ci == 0 else 0.99 for q, _ in c.iter_rows()]
+        chunk_scored.append(c.with_columns(score=pl.Series(sc_vals), p_absent=pl.Series(pa_vals)))
+
+    merged = merge_chunked_e2e_scores(chunk_scored, score_col="score", absent_col="p_absent")
+    assert merged.height == df.height
+    assert not merged.select("qid", "ik14").is_duplicated().any()
+    joined = df.join(merged, on=["qid", "ik14"], how="inner", validate="1:1")
+    max_abs = float(np.abs(joined["score"].to_numpy() - joined["true_score"].to_numpy()).max())
+    assert max_abs < 1e-4
+    # Chunk-0 p_absent preserved for every row of each query
+    for qid, pa_exp in q_pa0.items():
+        pa_got = joined.filter(pl.col("qid") == qid)["p_absent"].to_numpy()
+        np.testing.assert_allclose(pa_got, pa_exp, atol=1e-12)
+
+    # K <= 64 produces 1 chunk with exact 0.0 diff
+    small = df.filter(pl.col("qid") == 1)
+    c_small = chunk_e2e_slate(small.select("qid", "ik14", "release", "s2"), max_chunk=64, anchor=16)
+    assert len(c_small) == 1
+    assert c_small[0].height == small.height
+
+
+def test_cap_query_spectra_for_pack():
+    """Verify extreme multi-scan bags are deterministically stratified to <= max_scans while normal bags stay untouched."""
+    from types import SimpleNamespace
+
+    n_scans = 100
+    fake_store = SimpleNamespace(
+        adducts=SimpleNamespace(charge=np.array([1, -1, 1], dtype=np.int8)),
+        adduct_id=np.array([i % 3 for i in range(n_scans)], dtype=np.int16),
+        ce=np.column_stack([np.linspace(10.0, 60.0, n_scans), np.full(n_scans, np.nan)]),
+        peak_off=np.cumsum(np.r_[0, np.arange(10, 10 + n_scans)], dtype=np.int64),
+    )
+    qdf = pl.DataFrame({
+        "qid": [1, 2],
+        "spectra": [list(range(8)), list(range(8, 100))],
+    })
+    out = cap_query_spectra_for_pack(qdf, fake_store, max_scans=32)
+    assert out["spectra"][0].to_list() == list(range(8))
+    capped = out["spectra"][1].to_list()
+    assert len(capped) == 32
+    assert len(set(capped)) == 32
+    assert all(8 <= s < 100 for s in capped)
+    # Deterministic on repeat
+    assert cap_query_spectra_for_pack(qdf, fake_store, max_scans=32)["spectra"][1].to_list() == capped
+
+
+def test_verify_submission_csv_cached_and_dedup_check(tmp_path: Path):
+    """Verify run_v8_stage.verify_submission_csv validates schema, cached metric_keys, and catches duplicates."""
+    from scripts.v8_release.run_v8_stage import verify_submission_csv
+
+    samp = tmp_path / "sample.csv"
+    pl.DataFrame({"molecule_id": ["M1", "M2"], "smiles": ["C", "C"]}).write_csv(samp)
+    good = tmp_path / "good.csv"
+    pl.DataFrame({"molecule_id": ["M1", "M2"], "smiles": ["CCO;CCC", "CCN;CC=O"]}).write_csv(good)
+    rep = verify_submission_csv(good, samp, workers=1)
+    assert rep["rows"] == 2
+    assert rep["duplicate_metric_keys"] == 0
+    assert rep["min_answers"] == 2 and rep["max_answers"] == 2
+
+    dup = tmp_path / "dup.csv"
+    pl.DataFrame({"molecule_id": ["M1", "M2"], "smiles": ["CCO;OCC", "CCN"]}).write_csv(dup)
+    with pytest.raises(ValueError, match="duplicate metric_keys"):
+        verify_submission_csv(dup, samp, workers=1)
 
 
 @pytest.mark.slow(reason="Reads archived H1 154q slot table to prove 0.00e+00 offline/serving parity")

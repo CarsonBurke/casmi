@@ -86,6 +86,295 @@ def select_top64_union(slots: pl.DataFrame, *, k: int = 64) -> pl.DataFrame:
     return pl.concat([by_rel, by_s2]).unique(["qid", "ik14"]).sort("qid", "ik14")
 
 
+def chunk_e2e_slate(
+    cands_df: pl.DataFrame,
+    *,
+    max_chunk: int = 64,
+    anchor: int = 16,
+) -> list[pl.DataFrame]:
+    """Split a candidate slate into anchored chunks of at most ``max_chunk`` candidates per query.
+
+    Guarantees `E2E-TTA` never receives more than ``max_chunk`` candidates in any comparative unit
+    (bounding 15 GiB T4 VRAM safely below 12 GiB even on heavy multi-scan bags):
+      - Within each query, candidates are ordered deterministically by ``release`` desc, ``s2`` desc,
+        ``ik14`` asc (when present) so chunk 0 contains the exact top-``max_chunk`` incumbent roster.
+      - Queries with ``K <= max_chunk`` appear only in chunk 0 (exact zero-diff unchunked path).
+      - Queries with ``K > max_chunk`` emit overflow chunks ``[0:anchor] + [start:start+step]``
+        (``step = max_chunk - anchor``) sharing the top ``anchor`` candidates with chunk 0 so
+        per-query logit gauge offsets can be aligned cleanly in :func:`merge_chunked_e2e_scores`.
+    """
+    if max_chunk < 2:
+        raise ValueError(f"max_chunk must be >= 2, got {max_chunk}")
+    if not (0 <= anchor < max_chunk):
+        raise ValueError(f"anchor must satisfy 0 <= anchor < max_chunk, got anchor={anchor}, max_chunk={max_chunk}")
+    if cands_df.is_empty():
+        return [cands_df.select("qid", "ik14")]
+    if cands_df.select("qid", "ik14").is_duplicated().any():
+        raise ValueError("chunk_e2e_slate requires unique (qid, ik14) rows")
+
+    sort_cols: list[str] = ["qid"]
+    sort_desc: list[bool] = [False]
+    work = cands_df
+    if "release" in work.columns:
+        work = work.with_columns(pl.col("release").cast(pl.Float64).fill_nan(None).alias("__rel"))
+        sort_cols.append("__rel")
+        sort_desc.append(True)
+    if "s2" in work.columns:
+        work = work.with_columns(pl.col("s2").cast(pl.Float64).fill_nan(None).alias("__s2"))
+        sort_cols.append("__s2")
+        sort_desc.append(True)
+    sort_cols.append("ik14")
+    sort_desc.append(False)
+    ordered = work.sort(sort_cols, descending=sort_desc, nulls_last=True).select("qid", "ik14")
+
+    step = max_chunk - anchor
+    buckets: list[list[tuple[object, str]]] = []
+    for part in ordered.partition_by("qid", maintain_order=True):
+        rows = list(part.iter_rows())
+        n = len(rows)
+        if not buckets:
+            buckets.append([])
+        buckets[0].extend(rows[:max_chunk])
+        if n > max_chunk:
+            anchors = rows[:anchor]
+            chunk_idx = 1
+            for start in range(max_chunk, n, step):
+                while len(buckets) <= chunk_idx:
+                    buckets.append([])
+                buckets[chunk_idx].extend(anchors)
+                buckets[chunk_idx].extend(rows[start : start + step])
+                chunk_idx += 1
+
+    schema = ordered.schema
+    return [pl.DataFrame(b, schema=schema, orient="row") for b in buckets if b]
+
+
+def merge_chunked_e2e_scores(
+    chunk_dfs: list[pl.DataFrame],
+    *,
+    score_col: str = "score",
+    absent_col: str | None = "p_absent",
+) -> pl.DataFrame:
+    """Merge anchored ``E2E-TTA`` chunk score tables onto chunk 0's per-query logit gauge.
+
+    - Chunk 0 scores (top-``max_chunk`` per query) are kept bit-for-bit untouched.
+    - For chunk ``j >= 1``, each query's overflow candidates are shifted by
+      ``median(chunk0_score[anchors] - chunkj_score[anchors])`` over shared finite anchor keys,
+      and inherit chunk 0's ``absent_col`` probability when present.
+    """
+    if not chunk_dfs:
+        raise ValueError("merge_chunked_e2e_scores requires at least one chunk DataFrame")
+    if len(chunk_dfs) == 1:
+        return chunk_dfs[0]
+
+    has_absent = absent_col is not None and absent_col in chunk_dfs[0].columns
+    keep_cols = ["qid", "ik14", score_col] + ([absent_col] if has_absent else [])
+    base = chunk_dfs[0].select(keep_cols).with_columns(pl.col(score_col).cast(pl.Float64))
+    if has_absent and absent_col is not None:
+        base = base.with_columns(pl.col(absent_col).cast(pl.Float64))
+    if base.select("qid", "ik14").is_duplicated().any():
+        raise ValueError("chunk 0 has duplicate (qid, ik14) rows")
+
+    q_absent: dict[object, float] = {}
+    if has_absent and absent_col is not None:
+        for q, pa in base.group_by("qid").agg(pl.col(absent_col).first()).iter_rows():
+            q_absent[q] = float(pa) if pa is not None else float("nan")
+
+    # Lookup map of chunk-0 anchor scores per (qid, ik14)
+    base_scores: dict[tuple[object, str], float] = {
+        (q, ik): (float(sc) if sc is not None else float("nan"))
+        for q, ik, sc in base.select("qid", "ik14", score_col).iter_rows()
+    }
+    seen_keys: set[tuple[object, str]] = set(base_scores.keys())
+
+    extra_rows: list[tuple] = []
+    for cdf in chunk_dfs[1:]:
+        sub = cdf.select("qid", "ik14", pl.col(score_col).cast(pl.Float64))
+        for part in sub.partition_by("qid", maintain_order=True):
+            q = part["qid"][0]
+            diffs: list[float] = []
+            overflow: list[tuple[str, float]] = []
+            for _, ik, sc in part.iter_rows():
+                key = (q, ik)
+                sc_f = float(sc) if sc is not None else float("nan")
+                if key in base_scores:
+                    b_sc = base_scores[key]
+                    if math.isfinite(b_sc) and math.isfinite(sc_f):
+                        diffs.append(b_sc - sc_f)
+                elif key not in seen_keys:
+                    overflow.append((ik, sc_f))
+                    seen_keys.add(key)
+            shift = float(np.median(diffs)) if diffs else 0.0
+            for ik, sc_f in overflow:
+                aligned = sc_f + shift
+                if has_absent:
+                    extra_rows.append((q, ik, aligned, q_absent.get(q, float("nan"))))
+                else:
+                    extra_rows.append((q, ik, aligned))
+
+    if not extra_rows:
+        return base
+    extra_df = pl.DataFrame(extra_rows, schema=base.schema, orient="row")
+    merged = pl.concat([base, extra_df], how="vertical")
+    if merged.select("qid", "ik14").is_duplicated().any():
+        raise ValueError("merge_chunked_e2e_scores produced duplicate (qid, ik14) rows")
+    return merged
+
+
+def cap_query_spectra_for_pack(
+    queries_df: pl.DataFrame,
+    spectra_store,
+    *,
+    max_scans: int = 32,
+) -> pl.DataFrame:
+    """Deterministically cap extreme multi-scan query bags for compact ``iso_pack`` E2E/TreeCross serving.
+
+    Queries with ``<= max_scans`` spectra are returned untouched. Queries with ``> max_scans`` scans
+    are stratified using the exact same ``(polarity, adduct_id, mean_finite_ce, -n_peaks, scan_id)``
+    order as ``casmi.isoformer.data.precompute_peak_bag_cpu`` so E2E's ``s_max=12`` and TreeCross's
+    ``S_MAX=16`` preserve full polarity/adduct/CE diversity while bounding peak T4 VRAM safely.
+    """
+    if max_scans < 1:
+        raise ValueError(f"max_scans must be >= 1, got {max_scans}")
+    add_arr = np.asarray(spectra_store.adduct_id)
+    if hasattr(spectra_store, "adducts") and hasattr(spectra_store.adducts, "charge"):
+        charges = np.asarray(spectra_store.adducts.charge, dtype=np.int8)
+        safe_idx = np.clip(add_arr, 0, max(0, len(charges) - 1))
+        pol_arr = np.where((add_arr >= 0) & (add_arr < len(charges)), np.sign(charges[safe_idx]), 0)
+    elif hasattr(spectra_store, "meta") and "mode" in spectra_store.meta.columns:
+        pol_arr = np.where(spectra_store.meta["mode"].to_numpy() == "positive", 1, -1)
+    else:
+        pol_arr = np.zeros(len(add_arr), dtype=np.int8)
+    ce_arr = spectra_store.ce
+    npk_arr = np.diff(spectra_store.peak_off)
+
+    capped: list[list[int]] = []
+    for sp in queries_df["spectra"].to_list():
+        uniq = list(dict.fromkeys(int(s) for s in sp))
+        if len(uniq) <= max_scans:
+            capped.append(uniq)
+            continue
+        keys = []
+        for s in uniq:
+            ce_row = ce_arr[s]
+            fin = ce_row[np.isfinite(ce_row)]
+            mce = float(fin.mean()) if len(fin) else -1.0
+            keys.append((int(pol_arr[s]), int(add_arr[s]), mce, -int(npk_arr[s]), s))
+        keys.sort()
+        idx = np.linspace(0, len(keys) - 1, max_scans).round().astype(int)
+        chosen = list(dict.fromkeys(keys[i][-1] for i in idx.tolist()))
+        capped.append(chosen)
+    return queries_df.with_columns(pl.Series("spectra", capped, dtype=queries_df.schema["spectra"]))
+
+
+def _write_live_topology_companion(sidecar_dir: Path) -> str:
+    """Create a valid signed ``iso-rag-topology-v2`` companion binding a live v3 ``LibrarySidecar``."""
+    from casmi import receipt
+
+    base_manifest = sidecar_dir / "manifest.json"
+    base_sha = receipt.file_digest(base_manifest)["sha256"]
+    cand_keys = np.load(sidecar_dir / "candidate_keys.npy", mmap_mode="r")
+    count = int(len(cand_keys))
+    topo_dir = sidecar_dir / "topology"
+    topo_dir.mkdir(parents=True, exist_ok=True)
+    arrays = {
+        "site_keys": np.zeros((0, 2), dtype=np.int64),
+        "mcs_core": np.zeros((0, 2), dtype=np.int64),
+        "mcs_modified": np.zeros((0, 2), dtype=np.int64),
+        "ion_keys": np.zeros((0, 4), dtype=np.int64),
+        "ion": np.zeros((0, 3), dtype=np.float32),
+        "exact_scan_score": np.zeros((count,), dtype=np.float32),
+        "exact_scan_valid": np.zeros((count,), dtype=bool),
+    }
+    outputs = {}
+    for name, arr in arrays.items():
+        p = topo_dir / f"{name}.npy"
+        np.save(p, arr, allow_pickle=False)
+        outputs[p.name] = receipt.file_digest(p)
+    manifest = {
+        "format": "iso-rag-topology-v2",
+        "purpose": "evaluation",
+        "base_sha256": base_sha,
+        "outputs": outputs,
+        "config": {"live_minimal": True, "candidates": count},
+    }
+    mpath = topo_dir / "manifest.json"
+    receipt.write(mpath, manifest)
+    return receipt.file_digest(mpath)["sha256"]
+
+
+def upgrade_live_library_to_v3(sidecar_dir: Path, inputs_dir: Path, workers: int) -> tuple[str, str]:
+    """Upgrade a live v2 ``LibrarySidecar`` into signed ``iso-rag-sidecar-v3`` + ``iso-rag-topology-v2``.
+
+    Preserves exact ``candidate_keys.npy`` row order via ``maintain_order="left"`` and verifies
+    literal alignment before writing ``same_metric_key.npy``.
+    """
+    import json
+
+    from casmi import receipt
+    from casmi.chem import keys_sharing
+
+    manifest_path = sidecar_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    bag_ids = np.load(sidecar_dir / "bag_ids.npy", mmap_mode="r")
+    cand_keys = np.load(sidecar_dir / "candidate_keys.npy", mmap_mode="r")
+    presence = np.load(sidecar_dir / "donor_present.npy", mmap_mode="r")
+    width = int(manifest["width"])
+    shape = (len(bag_ids), width)
+
+    donors = pl.read_parquet(inputs_dir / "donors.parquet").sort("bag_id", "rank")
+    lists = pl.read_parquet(inputs_dir / "lists_s3.parquet").unique(["bag_id", "row"], keep="first").sort("bag_id", "row")
+    drawings = pl.read_parquet(inputs_dir / "drawings.parquet")
+    refs = pl.read_parquet(inputs_dir / "reference_structures.parquet", columns=["mol_id", "smiles", "metric_key"])
+
+    donor_bags = np.searchsorted(bag_ids, donors["bag_id"].to_numpy())
+    ranks = donors["rank"].to_numpy().astype(np.int64)
+    donor_keys = np.full(shape, b"", dtype="S14")
+    donor_keys[donor_bags, ranks] = donors["key"].to_numpy().astype("S14")
+
+    flash = np.zeros(shape, dtype=np.float32)
+    sim = np.clip(donors["sim"].cast(pl.Float32).to_numpy(), 0.0, 1.0)
+    flash[donor_bags, ranks] = sim
+    flash[~presence] = 0.0
+
+    # Strict order-preserving join aligned 1-to-1 with candidate_keys.npy
+    c_draw = lists.select("bag_id", "row").join(drawings, on="row", how="left", validate="m:1", maintain_order="left")
+    if len(c_draw) != len(cand_keys) or (
+        len(c_draw) > 0 and not np.array_equal(c_draw.select("bag_id", "row").to_numpy(), cand_keys)
+    ):
+        raise ValueError("upgrade_live_library_to_v3: candidate drawing rows misaligned with candidate_keys.npy")
+
+    d_draw = donors.select("bag_id", "key").join(
+        refs.select(pl.col("metric_key").alias("key"), "smiles").unique("key"),
+        on="key",
+        how="inner",
+        maintain_order="left",
+    )
+    if d_draw.height and c_draw.height:
+        ck = keys_sharing(
+            c_draw["smiles"].to_list(),
+            d_draw["smiles"].to_list(),
+            workers,
+            groups=c_draw["bag_id"].to_numpy(),
+            target_groups=d_draw["bag_id"].to_numpy(),
+        )
+    else:
+        ck = np.full(len(c_draw), b"", dtype="S14")
+    cand_bags = np.searchsorted(bag_ids, cand_keys[:, 0])
+    same_mk = (donor_keys[cand_bags] == ck[:, None]) & (ck[:, None] != b"")
+
+    for name, arr in (("flash_entropy.npy", flash), ("same_metric_key.npy", same_mk)):
+        p = sidecar_dir / name
+        np.save(p, arr, allow_pickle=False)
+        manifest["outputs"][name] = receipt.file_digest(p)
+    manifest["format"] = "iso-rag-sidecar-v3"
+    manifest["peak_width"] = manifest.get("peak_width", width)
+    receipt.write(manifest_path, manifest)
+    v3_sha = receipt.file_digest(manifest_path)["sha256"]
+    topo_sha = _write_live_topology_companion(sidecar_dir)
+    return v3_sha, topo_sha
+
+
 def _sum_peak_ll(
     peak_ll: torch.Tensor,
     peak_w: torch.Tensor,
