@@ -388,6 +388,8 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
     model.spec = torch.compile(model.spec, dynamic=True)  # type: ignore[assignment]
     # Compile Head-2 pre-loop (inlines mist_bias, peak_comp, _cleaved_bond_features) & post-loop (_intensity_budget)
     model._head2_pre = torch.compile(model._head2_pre, dynamic=True)  # type: ignore[method-assign]
+    if model.grammar_free_nl is not None:
+        model.grammar_free_nl = torch.compile(model.grammar_free_nl, dynamic=True)  # type: ignore[assignment]
     if model.in_ctx_fusion is not None:
         model._apply_in_context_library = torch.compile(model._apply_in_context_library, dynamic=True)  # type: ignore[method-assign]
     model._head2_post = torch.compile(model._head2_post, dynamic=True)  # type: ignore[method-assign]
@@ -422,6 +424,9 @@ def run_profile(args: argparse.Namespace) -> None:
         use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
         use_mol_graphormer=bool(getattr(args, "use_mol_graphormer", False)),
         mol_graphormer_layers=int(getattr(args, "mol_graphormer_layers", 2)),
+        use_grammar_free_nl=bool(getattr(args, "use_grammar_free_nl", False)),
+        grammar_free_dim=int(getattr(args, "grammar_free_dim", 128)),
+        grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
         use_in_context_library=args.in_context_library,
         in_ctx_drop_prob=args.in_ctx_drop_prob,
         use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -867,6 +872,9 @@ def run_stage2a(args: argparse.Namespace) -> None:
             use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
             use_mol_graphormer=bool(getattr(args, "use_mol_graphormer", False)),
             mol_graphormer_layers=int(getattr(args, "mol_graphormer_layers", 2)),
+            use_grammar_free_nl=bool(getattr(args, "use_grammar_free_nl", False)),
+            grammar_free_dim=int(getattr(args, "grammar_free_dim", 128)),
+            grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
             use_in_context_library=args.in_context_library,
             in_ctx_drop_prob=args.in_ctx_drop_prob,
             use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -896,9 +904,12 @@ def run_stage2a(args: argparse.Namespace) -> None:
             print(f"[stage2a] initialized from {V5_CKPT} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})", flush=True)
 
     anchors = build_l2sp_anchors(model)
+    new_prefixes = ("grammar_free_nl.",) if cfg.use_grammar_free_nl else ()
     param_groups = build_specuni_param_groups(
         model,
         base_lr=args.lr,
+        head_lr_scale=float(getattr(args, "head_lr_scale", 1.0)),
+        new_module_prefixes=new_prefixes,
         backbone_lr_scale=args.backbone_lr_scale,
         bottom_gnn_lr_scale=args.bottom_gnn_lr_scale,
         bottom_gnn_layers=args.bottom_gnn_layers,
@@ -1042,6 +1053,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     "duel_gate": round(float(loss_out.l_duel_gate.item()), 4),
                     "beta_fwd": round(float(model.beta_fwd.item()), 4),
                     "beta_ion": round(float(model.beta_ion.item()), 4),
+                    "alpha_gf": round(float(model.grammar_free_nl.alpha_gf.item()), 4) if model.grammar_free_nl is not None else None,
                     "elapsed_s": round(time.monotonic() - t0, 1),
                 }
                 with log_path.open("a") as f:
@@ -1374,6 +1386,9 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--use-attn-pooling", action="store_true")
     sp_p.add_argument("--use-mol-graphormer", action="store_true")
     sp_p.add_argument("--mol-graphormer-layers", type=int, default=2)
+    sp_p.add_argument("--use-grammar-free-nl", action="store_true")
+    sp_p.add_argument("--grammar-free-dim", type=int, default=128)
+    sp_p.add_argument("--grammar-free-heads", type=int, default=4)
     sp_p.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_p.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
@@ -1402,6 +1417,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--writer-hn-pack", type=Path, default=None)
     sp_2a.add_argument("--writer-hn-frac", type=float, default=0.18)
     sp_2a.add_argument("--backbone-lr-scale", type=float, default=0.15)
+    sp_2a.add_argument("--head-lr-scale", type=float, default=1.0)
     sp_2a.add_argument("--bottom-gnn-lr-scale", type=float, default=None)
     sp_2a.add_argument("--bottom-gnn-layers", type=int, default=3)
     sp_2a.add_argument("--domain-rebalance", action=argparse.BooleanOptionalAction, default=False)
@@ -1424,6 +1440,9 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--use-attn-pooling", action="store_true")
     sp_2a.add_argument("--use-mol-graphormer", action="store_true")
     sp_2a.add_argument("--mol-graphormer-layers", type=int, default=2)
+    sp_2a.add_argument("--use-grammar-free-nl", action="store_true")
+    sp_2a.add_argument("--grammar-free-dim", type=int, default=128)
+    sp_2a.add_argument("--grammar-free-heads", type=int, default=4)
     sp_2a.add_argument("--eval-after-dir", type=Path, default=None)
     sp_2a.add_argument("--eval-after-mode", choices=("kill_gate", "fast", "full"), default="fast")
     sp_2a.add_argument("--eval-batch-queries", type=int, default=2)

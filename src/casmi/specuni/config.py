@@ -102,6 +102,11 @@ class SpecUniConfig:
     use_mol_graphormer: bool = False
     mol_graphormer_layers: int = 2
 
+    # SpecUni v11-grammarfree: Grammar-Free Peak-to-Atom & Neutral-Loss Scoring Channel (default False for 100% compat)
+    use_grammar_free_nl: bool = False
+    grammar_free_dim: int = 128
+    grammar_free_heads: int = 4
+
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32
