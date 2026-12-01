@@ -853,6 +853,9 @@ def apply_stage_a_fast_patches(
             pinned_cat = True
     stamp(f"stage_a_fast applied: overlay={patched_overlay} files, writer={patched_writer} files, "
           f"w1={w1_script.name}, catalogue_pin={pinned_cat}")
+    for req_rel in ("casmi/generate/morgan_rows.py", "casmi/spectral_tail.py"):
+        if not (tree_src / req_rel).is_file():
+            raise RuntimeError(f"stage_a_fast stale dataset mount: missing {req_rel} (overlay={patched_overlay})")
     return w1_script
 
 
