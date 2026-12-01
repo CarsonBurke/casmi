@@ -98,6 +98,10 @@ class SpecUniConfig:
     recycle_temp: float = 1.0
     recycle_aux_w: float = 0.25
 
+    # SpecUni v10-graphformer: Global Atom Graph-Transformer on top of local MPNN atom states (O(N_mol))
+    use_mol_graphormer: bool = False
+    mol_graphormer_layers: int = 2
+
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32

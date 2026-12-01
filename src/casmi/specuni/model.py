@@ -731,6 +731,162 @@ class SpecUniDuelHead(nn.Module):
         }
 
 
+@torch.no_grad()
+def compute_mol_spd_and_arom(
+    mol_bond_adj: torch.Tensor,  # (N_mol, A, A) int64 (0=none, 1..4=bond types, 5=self)
+    atom_valid: torch.Tensor,  # (N_mol, A) bool
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute exact clamped shortest-path distance `spd in {0..7}` and `same_arom_sys` on GPU via batched BMM.
+
+    Zero RDKit, zero host-GPU syncs, `torch.compile(..., dynamic=True)` friendly.
+    `spd == 0` for valid self-pairs, `1..6` for exact shortest path length, `7` for `>= 7` / unreachable / padded.
+    """
+    dev = mol_bond_adj.device
+    A = mol_bond_adj.shape[1]
+    valid_pair = atom_valid[:, :, None] & atom_valid[:, None, :]
+    eye = torch.eye(A, device=dev, dtype=torch.bool)[None, :, :]
+    r0 = eye & valid_pair
+    adj1_b = (mol_bond_adj >= 1) & (mol_bond_adj <= 4) & valid_pair
+    r1 = r0 | adj1_b
+
+    with torch.autocast(dev.type, enabled=False):
+        a1 = adj1_b.float()
+        r2 = r1 | (torch.bmm(a1, a1) > 0.5)
+        r2_f = r2.float()
+        r3 = r2 | (torch.bmm(r2_f, a1) > 0.5)
+        r4 = r3 | (torch.bmm(r2_f, r2_f) > 0.5)
+        r4_f = r4.float()
+        r5 = r4 | (torch.bmm(r4_f, a1) > 0.5)
+        r6 = r5 | (torch.bmm(r4_f, r2_f) > 0.5)
+
+        # Same aromatic ring or fused aromatic ring system (within <= 4 aromatic hops)
+        ar1_b = (mol_bond_adj == 4) & valid_pair
+        ar1 = ar1_b.float()
+        ar2_b = ar1_b | (torch.bmm(ar1, ar1) > 0.5)
+        ar2 = ar2_b.float()
+        same_arom = (ar2_b | (torch.bmm(ar2, ar2) > 0.5)) & valid_pair & (~eye)
+
+    spd = (
+        7
+        - r6.long()
+        - r5.long()
+        - r4.long()
+        - r3.long()
+        - r2.long()
+        - r1.long()
+        - r0.long()
+    )
+    spd = torch.where(valid_pair, spd, torch.full_like(spd, 7))
+    return spd, same_arom
+
+
+class AtomGraphormerBlock(nn.Module):
+    """Pre-Norm Global Atom Self-Attention with QK-Norm, additive pair bias, and zero-init SwiGLU FFN."""
+
+    def __init__(self, d_model: int, n_heads: int = 8, ffn_mult: int = 4, dropout: float = 0.10):
+        super().__init__()
+        if d_model % n_heads != 0:
+            raise ValueError(f"d_model={d_model} must be divisible by n_heads={n_heads}")
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.d_head = d_model // n_heads
+        self.dropout = float(dropout)
+
+        self.norm1 = nn.LayerNorm(d_model)
+        self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
+        self.q_norm = nn.LayerNorm(self.d_head)
+        self.k_norm = nn.LayerNorm(self.d_head)
+        self.out_proj = nn.Linear(d_model, d_model)
+        nn.init.zeros_(self.out_proj.weight)
+        nn.init.zeros_(self.out_proj.bias)
+
+        d_ff = max(64, ((d_model * ffn_mult * 2 // 3 + 63) // 64) * 64)
+        self.norm2 = nn.LayerNorm(d_model)
+        self.w12 = nn.Linear(d_model, 2 * d_ff)
+        self.w3 = nn.Linear(d_ff, d_model)
+        nn.init.zeros_(self.w3.weight)
+        nn.init.zeros_(self.w3.bias)
+        self.drop = nn.Dropout(dropout)
+
+    def forward(
+        self,
+        x: torch.Tensor,  # (N_mol, A, d_model)
+        atom_valid: torch.Tensor,  # (N_mol, A) bool
+        attn_bias: torch.Tensor,  # (N_mol, H, A, A) float (already masked with -1e4 on invalid keys)
+    ) -> torch.Tensor:
+        N, A, D = x.shape
+        q, k, v = self.qkv(self.norm1(x)).view(N, A, 3, self.n_heads, self.d_head).unbind(dim=2)
+        q = self.q_norm(q).to(v.dtype).transpose(1, 2)
+        k = self.k_norm(k).to(v.dtype).transpose(1, 2)
+        v = v.transpose(1, 2)
+        attn = F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=attn_bias.to(v.dtype),
+            dropout_p=self.dropout if self.training else 0.0,
+        )
+        attn = attn.transpose(1, 2).contiguous().view(N, A, D)
+        x = x + self.drop(self.out_proj(attn))
+
+        h1, h2 = self.w12(self.norm2(x)).chunk(2, dim=-1)
+        x = x + self.drop(self.w3(F.silu(h1) * h2))
+        return x * atom_valid[..., None].to(x.dtype)
+
+
+class MolGraphormer(nn.Module):
+    """Global Graph-Transformer on dense heavy-atom states `(N_mol, A_max, d_mol)` with SPD + bond + aromatic + hetero pair bias.
+
+    Exact identity at initialization (all block residual output projections are zero-initialized), so warm-starting
+    a converged SpecUni checkpoint with `use_mol_graphormer=True` is bit-exact at step 0.
+    """
+
+    def __init__(self, d_model: int, n_layers: int = 2, n_heads: int = 8, ffn_mult: int = 4, dropout: float = 0.10):
+        super().__init__()
+        self.n_heads = n_heads
+        self.spd_emb = nn.Embedding(8, n_heads)
+        self.bond_emb = nn.Embedding(6, n_heads)
+        self.hetero_pair_emb = nn.Embedding(4, n_heads)
+        self.arom_sys_emb = nn.Embedding(2, n_heads)
+        self.layers = nn.ModuleList(
+            AtomGraphormerBlock(d_model=d_model, n_heads=n_heads, ffn_mult=ffn_mult, dropout=dropout)
+            for _ in range(n_layers)
+        )
+
+    def forward(
+        self,
+        atom_states: torch.Tensor,  # (N_mol, A, d_mol)
+        atom_valid: torch.Tensor,  # (N_mol, A) bool
+        mol_bond_adj: torch.Tensor,  # (N_mol, A, A) int64
+        mol_is_hetero: torch.Tensor | None = None,  # (N_mol, A) bool
+    ) -> torch.Tensor:
+        dev = atom_states.device
+        N, A, _ = atom_states.shape
+        spd, same_arom = compute_mol_spd_and_arom(mol_bond_adj, atom_valid)
+        bond_code = mol_bond_adj.clamp(0, 5)
+        if mol_is_hetero is None:
+            het = torch.zeros((N, A), dtype=torch.long, device=dev)
+        else:
+            het = (mol_is_hetero & atom_valid).long()
+        hetero_pair = het[:, :, None] * 2 + het[:, None, :]
+
+        pair_bias = (
+            self.spd_emb(spd)
+            + self.bond_emb(bond_code)
+            + self.hetero_pair_emb(hetero_pair)
+            + self.arom_sys_emb(same_arom.long())
+        ).permute(0, 3, 1, 2)  # (N, H, A, A)
+
+        eye = torch.eye(A, device=dev, dtype=torch.bool)[None, None, :, :]
+        attn_ok = atom_valid[:, None, None, :] | eye
+        attn_bias = torch.where(attn_ok, pair_bias, pair_bias.new_tensor(-1e4))
+
+        x = atom_states
+        for layer in self.layers:
+            x = layer(x, atom_valid, attn_bias)
+        return x
+
+
 class SpecUni(nn.Module):
     """SpecUni v1: One unified 27.8M-param domain-free MS/MS identification model."""
 
@@ -741,6 +897,17 @@ class SpecUni(nn.Module):
         # 1. Shared Molecule & Fragment-Tree Trunk + Head 1 (Forward-v5-Physics-v3)
         self.forward_v5 = ForwardPhysicsV5(cfg.to_physics_v5_config())
         self.atom_ln = nn.LayerNorm(cfg.d_mol)
+        self.mol_graphormer: MolGraphormer | None = (
+            MolGraphormer(
+                d_model=cfg.d_mol,
+                n_layers=cfg.mol_graphormer_layers,
+                n_heads=cfg.mol_heads,
+                ffn_mult=cfg.mol_ffn_mult,
+                dropout=cfg.dropout,
+            )
+            if cfg.use_mol_graphormer
+            else None
+        )
 
         # Shared IonizeBayes sub-head on A_states + 54 zero-RDKit physchem descriptors
         self.ionize_head = IonizeSubHead(
@@ -975,8 +1142,11 @@ class SpecUni(nn.Module):
         self,
         mol_batch: dict[str, torch.Tensor],
         physchem: torch.Tensor,  # (N_mol, 54) float32
+        *,
+        mol_bond_adj: torch.Tensor | None = None,  # (N_mol, A_max, A_max) int64
+        mol_is_hetero: torch.Tensor | None = None,  # (N_mol, A_max) bool
     ) -> MolTrunkOut:
-        """Run shared pure-graph MoleculeEncoder + FragmentCascade + IonizeSubHead ONCE (`O(N_mol)`).
+        """Run shared pure-graph MoleculeEncoder + optional MolGraphormer + FragmentCascade + IonizeSubHead ONCE (`O(N_mol)`).
 
         ZERO `domain_id`, ZERO `lib_id`, ZERO `CountFP` enter this method.
         """
@@ -1002,7 +1172,28 @@ class SpecUni(nn.Module):
         atom_valid = a_ar < mol_atoms[:, None].clamp(max=A_max)  # (N_mol, A_max)
         T = atom_h.shape[0]
         tok_idx = (mol_tok[:, None] + 1 + a_ar).clamp(0, T - 1)
-        atom_states = self.atom_ln(_gather_nd(atom_h, tok_idx)) * atom_valid[..., None].to(atom_h.dtype)
+        atom_states_in = self.atom_ln(_gather_nd(atom_h, tok_idx)) * atom_valid[..., None].to(atom_h.dtype)
+
+        if self.mol_graphormer is not None:
+            if mol_bond_adj is None:
+                raise ValueError("mol_bond_adj must be provided to encode_molecules_once when use_mol_graphormer=True")
+            atom_states = self.mol_graphormer(
+                atom_states_in,
+                atom_valid,
+                mol_bond_adj[:n_mols],
+                mol_is_hetero[:n_mols] if mol_is_hetero is not None else None,
+            )
+            # Zero-init residual back into packed atom_h so Head 1 (fragment_pool + cut_mlp -> projected)
+            # also receives global topology while remaining bit-exact at step 0.
+            delta_atoms = (atom_states - atom_states_in) * atom_valid[..., None].to(atom_states.dtype)
+            atom_h = atom_h.index_add(
+                0,
+                tok_idx.reshape(-1),
+                delta_atoms.reshape(-1, atom_h.shape[-1]).to(atom_h.dtype),
+            )
+            atom_h = atom_h * atom_mask[:, None].to(atom_h.dtype)
+        else:
+            atom_states = atom_states_in
 
         # 2. FragmentEncoding pooling + cut_mlp + formula_lin + frag_mlp + 2L FragmentCascadeBlock
         d = fwd.cfg.d_model

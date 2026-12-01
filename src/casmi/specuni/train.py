@@ -376,6 +376,8 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
         pass
     for i in range(len(model.forward_v5.mol.layers)):
         model.forward_v5.mol.layers[i] = torch.compile(model.forward_v5.mol.layers[i], dynamic=True)  # type: ignore[assignment]
+    if model.mol_graphormer is not None:
+        model.mol_graphormer = torch.compile(model.mol_graphormer, dynamic=True)  # type: ignore[assignment]
     if model.forward_v5.cfg.frag_layers:
         model.forward_v5.fragment_context = torch.compile(model.forward_v5.fragment_context, dynamic=True)  # type: ignore[method-assign]
     model.forward_v5._energy_capped = torch.compile(model.forward_v5._energy_capped, dynamic=True)  # type: ignore[method-assign]
@@ -418,6 +420,8 @@ def run_profile(args: argparse.Namespace) -> None:
         use_nl_pair_bias=v7 or bool(getattr(args, "use_nl_pair_bias", False)),
         use_nl_triangle=v7 or bool(getattr(args, "use_nl_triangle", False)),
         use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
+        use_mol_graphormer=bool(getattr(args, "use_mol_graphormer", False)),
+        mol_graphormer_layers=int(getattr(args, "mol_graphormer_layers", 2)),
         use_in_context_library=args.in_context_library,
         in_ctx_drop_prob=args.in_ctx_drop_prob,
         use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -861,6 +865,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
             use_nl_pair_bias=v7 or bool(getattr(args, "use_nl_pair_bias", False)),
             use_nl_triangle=v7 or bool(getattr(args, "use_nl_triangle", False)),
             use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
+            use_mol_graphormer=bool(getattr(args, "use_mol_graphormer", False)),
+            mol_graphormer_layers=int(getattr(args, "mol_graphormer_layers", 2)),
             use_in_context_library=args.in_context_library,
             in_ctx_drop_prob=args.in_ctx_drop_prob,
             use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -1052,6 +1058,22 @@ def run_stage2a(args: argparse.Namespace) -> None:
         print(f"[stage2a] finished step {stop_step}/{total_steps}", flush=True)
     finally:
         pf.close()
+
+    if getattr(args, "eval_after_dir", None) is not None and stop_step >= total_steps:
+        import gc
+
+        final_ckpt = out_dir / "ema_stage2a.pt"
+        eval_dir = Path(args.eval_after_dir)
+        eval_mode = str(getattr(args, "eval_after_mode", "fast"))
+        eval_bq = int(getattr(args, "eval_batch_queries", 2))
+        del model, ema, opt, anchors, trainable_params, fit_bags, store, spectra, packer, pf
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        from casmi.specuni.eval import main as eval_main
+
+        print(f"[stage2a] launching in-process eval ({eval_mode}) on {final_ckpt} -> {eval_dir}", flush=True)
+        eval_main(["--ckpt", str(final_ckpt), "--out-dir", str(eval_dir), "--mode", eval_mode, "--batch-queries", str(eval_bq)])
 
 
 def run_stage2b(args: argparse.Namespace) -> None:
@@ -1350,6 +1372,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--use-nl-pair-bias", action="store_true")
     sp_p.add_argument("--use-nl-triangle", action="store_true")
     sp_p.add_argument("--use-attn-pooling", action="store_true")
+    sp_p.add_argument("--use-mol-graphormer", action="store_true")
+    sp_p.add_argument("--mol-graphormer-layers", type=int, default=2)
     sp_p.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_p.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
@@ -1398,6 +1422,11 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--use-nl-pair-bias", action="store_true")
     sp_2a.add_argument("--use-nl-triangle", action="store_true")
     sp_2a.add_argument("--use-attn-pooling", action="store_true")
+    sp_2a.add_argument("--use-mol-graphormer", action="store_true")
+    sp_2a.add_argument("--mol-graphormer-layers", type=int, default=2)
+    sp_2a.add_argument("--eval-after-dir", type=Path, default=None)
+    sp_2a.add_argument("--eval-after-mode", choices=("kill_gate", "fast", "full"), default="fast")
+    sp_2a.add_argument("--eval-batch-queries", type=int, default=2)
     sp_2a.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_2a.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_2a.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)

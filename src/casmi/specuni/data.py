@@ -29,7 +29,8 @@ from casmi.specduel.wl import (
 from casmi.spectra import MAX_CE_VALUES
 from casmi.specuni.ionize_head import N_BAG_ION_FEATURES
 
-ROOT = Path(__file__).resolve().parents[3]
+_HERE = Path(__file__).resolve().parents[3]
+ROOT = _HERE if (_HERE / "data").exists() else Path.cwd()
 
 # Stage-2a domain-rebalanced sampling weights (matching Forward-v5-Physics-v3's winning domain balance).
 # Applied ONLY to training bag sampling order; SpecUni itself stays 100% domain-free (zero domain_id inputs).
@@ -937,8 +938,13 @@ def run_unified_step_from_raw(
     G = int(meta["group_bag"].shape[0])
 
     # 1. Shared Molecule Trunk ONCE (O(N_mol))
-    mol_out = model.encode_molecules_once(batch, meta["physchem"])
     mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=model.cfg.a_max)
+    mol_out = model.encode_molecules_once(
+        batch,
+        meta["physchem"],
+        mol_bond_adj=mol_bond_adj,
+        mol_is_hetero=mol_is_hetero,
+    )
 
     # 2. Zero-RDKit WL uniqueness (u_atom_cand + row_wl_u) ONCE
     u_atom_cand, row_wl_u = compute_wl_for_unified_batch(
