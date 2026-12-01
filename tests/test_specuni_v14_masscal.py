@@ -203,14 +203,29 @@ def test_adduct_rebalance_weights_and_param_groups() -> None:
     assert summary["[M+Na]+"]["count"] == 1
     assert summary["[M+H]+"]["count"] == 2
 
-    cfg = _tiny_cfg(use_mass_self_cal=True)
+    cfg = _tiny_cfg(use_latent_ce=True, use_mass_self_cal=True)
     m = SpecUni(cfg)
-    new_prefixes = ("mass_cal_peak_in.", "mass_cal_bag_in.", "duel_head.scan_mass_cal_in.", "duel_head.obs_mass_cal_in.")
-    groups = build_specuni_param_groups(m, base_lr=2e-4, head_lr_scale=0.25, new_module_prefixes=new_prefixes)
+    new_prefixes = (
+        "latent_ce_est.",
+        "mass_cal_peak_in.",
+        "mass_cal_bag_in.",
+        "duel_head.scan_mass_cal_in.",
+        "duel_head.obs_mass_cal_in.",
+    )
+    groups = build_specuni_param_groups(m, base_lr=3e-4, head_lr_scale=0.25, new_module_prefixes=new_prefixes)
     lr_by_id = {id(p): g["lr"] for g in groups for p in g["params"]}
+    matched_lce = 0
+    matched_mc = 0
     for name, p in m.named_parameters():
-        if name.startswith(new_prefixes):
-            assert abs(lr_by_id[id(p)] - 2e-4) < 1e-9, f"{name} expected full base_lr"
+        if name.startswith("latent_ce_est."):
+            matched_lce += 1
+            assert abs(lr_by_id[id(p)] - 3e-4) < 1e-9, f"{name} expected full base_lr 3e-4"
+        elif name.startswith(new_prefixes):
+            matched_mc += 1
+            assert abs(lr_by_id[id(p)] - 3e-4) < 1e-9, f"{name} expected full base_lr 3e-4"
+        elif name == "cross_score_head.weight":
+            assert abs(lr_by_id[id(p)] - 7.5e-5) < 1e-9, f"{name} expected 0.25x head LR 7.5e-5"
+    assert matched_lce > 0 and matched_mc > 0
 
 
 def test_v16_clean_phys_composition_gradients_and_perm_equivariance() -> None:

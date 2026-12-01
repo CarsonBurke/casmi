@@ -947,6 +947,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
     new_prefix_list: list[str] = []
     if cfg.use_grammar_free_nl and not reg_prefixes:
         new_prefix_list.append("grammar_free_nl.")
+    if cfg.use_latent_ce:
+        new_prefix_list.append("latent_ce_est.")
     if cfg.use_mass_self_cal:
         new_prefix_list.extend(
             ("mass_cal_peak_in.", "mass_cal_bag_in.", "duel_head.scan_mass_cal_in.", "duel_head.obs_mass_cal_in.")
