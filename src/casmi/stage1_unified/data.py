@@ -200,7 +200,19 @@ class UnifiedScanDataset(IterableDataset):
     ):
         super().__init__()
         self.plan_dir = Path(plan_dir)
-        self.spectra_part_dir = Path(spectra_part_dir)
+        sp_dir = Path(spectra_part_dir)
+        if not sp_dir.is_dir():
+            repo_root = Path(__file__).resolve().parents[3]
+            if (
+                not (repo_root / "data/cache").is_dir()
+                and len(repo_root.parents) >= 2
+                and (repo_root.parents[1] / "data/cache").is_dir()
+                and sp_dir.is_relative_to(repo_root)
+            ):
+                cand = repo_root.parents[1] / sp_dir.relative_to(repo_root)
+                if cand.is_dir():
+                    sp_dir = cand
+        self.spectra_part_dir = sp_dir
         self.batch_size = int(batch_size)
         self.k_neg = int(k_neg)
         self.n_corpus = int(n_corpus)

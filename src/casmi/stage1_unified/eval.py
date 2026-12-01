@@ -120,9 +120,16 @@ def encode_scans_packed(
         q_ranges[int(qid)] = (a, len(flat_sids))
 
     if not flat_sids:
-        return {int(q): torch.zeros((0, model.cfg.n_spec_slots, model.cfg.d_sub), device=device) for q in qids}
+        return {
+            int(q): (
+                torch.zeros((0, model.cfg.n_spec_slots, model.cfg.d_sub), device=device),
+                torch.zeros((0, model.cfg.d_form), device=device) if model.cfg.d_form > 0 else None,
+            )
+            for q in qids
+        }
 
     outs = []
+    f_outs = []
     for a0 in range(0, len(flat_sids), batch_size):
         chunk = flat_sids[a0 : a0 + batch_size]
         B = len(chunk)
@@ -165,7 +172,7 @@ def encode_scans_packed(
                 ce[bi, :lc] = ce_raw[:lc]
 
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            z_s = model.encode_spec(
+            z_s, z_sf, _ = model.encode_spec_full(
                 torch.from_numpy(mz).to(device),
                 torch.from_numpy(w).to(device),
                 torch.from_numpy(valid).to(device),
@@ -176,9 +183,12 @@ def encode_scans_packed(
                 torch.from_numpy(energy).to(device),
             )
         outs.append(z_s.float())
+        if z_sf is not None:
+            f_outs.append(z_sf.float())
 
     z_all = torch.cat(outs, dim=0)
-    return {qid: z_all[a:b] for qid, (a, b) in q_ranges.items()}
+    zf_all = torch.cat(f_outs, dim=0) if f_outs else None
+    return {qid: (z_all[a:b], zf_all[a:b] if zf_all is not None else None) for qid, (a, b) in q_ranges.items()}
 
 
 @torch.no_grad()
@@ -222,9 +232,16 @@ def encode_scans_spectrum_store(
         q_ranges[int(qid)] = (a, len(flat_sids))
 
     if not flat_sids:
-        return {int(q): torch.zeros((0, model.cfg.n_spec_slots, model.cfg.d_sub), device=device) for q in qids}
+        return {
+            int(q): (
+                torch.zeros((0, model.cfg.n_spec_slots, model.cfg.d_sub), device=device),
+                torch.zeros((0, model.cfg.d_form), device=device) if model.cfg.d_form > 0 else None,
+            )
+            for q in qids
+        }
 
     outs = []
+    f_outs = []
     for a0 in range(0, len(flat_sids), batch_size):
         chunk = flat_sids[a0 : a0 + batch_size]
         B = len(chunk)
@@ -266,7 +283,7 @@ def encode_scans_spectrum_store(
                 ce[bi, :lc] = ce_raw[:lc]
 
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            z_s = model.encode_spec(
+            z_s, z_sf, _ = model.encode_spec_full(
                 torch.from_numpy(mz).to(device),
                 torch.from_numpy(w).to(device),
                 torch.from_numpy(valid).to(device),
@@ -277,9 +294,12 @@ def encode_scans_spectrum_store(
                 torch.from_numpy(energy).to(device),
             )
         outs.append(z_s.float())
+        if z_sf is not None:
+            f_outs.append(z_sf.float())
 
     z_all = torch.cat(outs, dim=0)
-    return {qid: z_all[a:b] for qid, (a, b) in q_ranges.items()}
+    zf_all = torch.cat(f_outs, dim=0) if f_outs else None
+    return {qid: (z_all[a:b], zf_all[a:b] if zf_all is not None else None) for qid, (a, b) in q_ranges.items()}
 
 
 @torch.no_grad()
@@ -314,6 +334,7 @@ def encode_molecules_cached(
     bounds = chunk_plan(shape, graphs.atoms(g_r) + 1, fps.lengths(fp_r))
     buf_host = empty_batch(shape).copy()
     z_out = torch.empty((N, model.cfg.n_mol_slots, model.cfg.d_sub), dtype=torch.float16, device=device)
+    zf_out = torch.empty((N, model.cfg.d_form), dtype=torch.float16, device=device) if model.cfg.d_form > 0 else None
     gpu_s = 0.0
 
     for ci, (a, b) in enumerate(zip(bounds[:-1], bounds[1:], strict=True)):
@@ -335,16 +356,19 @@ def encode_molecules_cached(
             torch.cuda.synchronize()
         t0 = time.monotonic()
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            z_m = model.encode_mol(
-                g_feat, g_kind, g_mol, g_bond_pos, g_bond, g_mol_tok, fp_idx, fp_val, fp_row, m, graph_fn=graph_fn
+            z_m, z_mf, _, _, _ = model.encode_mol(
+                g_feat, g_kind, g_mol, g_bond_pos, g_bond, g_mol_tok, fp_idx, fp_val, fp_row, m,
+                graph_fn=graph_fn, return_formula=True,
             )
         if device.type == "cuda":
             torch.cuda.synchronize()
         gpu_s += time.monotonic() - t0
         z_out[a:b] = z_m.to(torch.float16)
+        if zf_out is not None and z_mf is not None:
+            zf_out[a:b] = z_mf.to(torch.float16)
         if (ci + 1) % 32 == 0:
             release_random()
-    return z_out, gpu_s
+    return z_out, zf_out, gpu_s
 
 
 @torch.no_grad()
@@ -356,15 +380,16 @@ def encode_molecules_packed_eval(
     device: torch.device,
     *,
     chunk: int = 1024,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, torch.Tensor | None]:
     pm = PackedEvalMols(packed_dir, fp_sidecar_dir)
     z_m_list = []
+    zf_m_list = []
     for a in range(0, len(uniq_rows), chunk):
         sub_r = uniq_rows[a : a + chunk]
         g = pm.gather_molecules(sub_r, a_max=80, max_cuts=0, row_len=136)
         n_m = len(sub_r)
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            zm = model.encode_mol(
+            zm, zmf, _, _, _ = model.encode_mol(
                 torch.from_numpy(g["g_feat"]).to(device),
                 torch.from_numpy(g["g_kind"]).to(device),
                 torch.from_numpy(g["g_mol"]).to(device),
@@ -375,22 +400,27 @@ def encode_molecules_packed_eval(
                 torch.from_numpy(g["fp_val"]).to(device),
                 torch.from_numpy(g["fp_row"]).to(device),
                 n_m,
+                return_formula=True,
             )
         z_m_list.append(zm.float())
-    return torch.cat(z_m_list, dim=0)
+        if zmf is not None:
+            zf_m_list.append(zmf.float())
+    return torch.cat(z_m_list, dim=0), (torch.cat(zf_m_list, dim=0) if zf_m_list else None)
 
 
 def _score_df_per_scan(
     df: pl.DataFrame,
     id_col: str,
     row_col: str,
-    z_q_map: dict[int, torch.Tensor],
+    z_q_map: dict[int, tuple[torch.Tensor, torch.Tensor | None]],
     z_m: torch.Tensor,
+    z_mf: torch.Tensor | None,
     r2m: dict[int, int],
     tau: float,
     agg: str = "max",
+    alpha_form: float = 0.0,
 ) -> np.ndarray:
-    """Compute per-scan `max`/`mean`/`lse` scores for every row in `df`."""
+    """Compute per-scan `max`/`mean`/`lse`/`colbert` (+ formula) scores for every row in `df`."""
     q_arr = df[id_col].to_numpy()
     r_arr = df[row_col].to_numpy()
     scores = np.empty(len(q_arr), dtype=np.float32)
@@ -403,7 +433,13 @@ def _score_df_per_scan(
     for b, e in zip(beg, end, strict=True):
         qid = int(q_s[b])
         m_idx = torch.tensor([r2m[int(r)] for r in r_s[b:e].tolist()], device=device, dtype=torch.long)
-        sc = score_scans_against_mols(z_q_map[qid], z_m[m_idx], tau, agg=agg)
+        zq, zqf = z_q_map[qid]
+        sc = score_scans_against_mols(
+            zq, z_m[m_idx], tau, agg=agg,
+            z_scans_form=zqf,
+            z_mols_form=(z_mf[m_idx] if z_mf is not None else None),
+            alpha_form=alpha_form,
+        )
         scores[ord_q[b:e]] = sc.cpu().numpy()
     return scores
 
@@ -438,8 +474,9 @@ def eval_np500_swapguard_and_full(model: Stage1UnifiedModel, device: torch.devic
 
         uniq_rows = eval_df["row"].unique().sort().to_numpy().astype(np.int64)
         r2m = {int(r): i for i, r in enumerate(uniq_rows.tolist())}
-        z_m = encode_molecules_packed_eval(model, tdir / "packed", fp_sidecar, uniq_rows, device)
-        sc = _score_df_per_scan(eval_df, "qid", "row", z_q_map, z_m, r2m, tau, agg=agg)
+        z_m, z_mf = encode_molecules_packed_eval(model, tdir / "packed", fp_sidecar, uniq_rows, device)
+        alpha_f = float(model.cfg.alpha_form) if model.cfg.d_form > 0 else 0.0
+        sc = _score_df_per_scan(eval_df, "qid", "row", z_q_map, z_m, z_mf, r2m, tau, agg=agg, alpha_form=alpha_f)
         eval_df = eval_df.with_columns(pl.Series("s1_score", sc))
 
         if name == "table":
@@ -516,8 +553,9 @@ def eval_h1_k128_and_wide(model: Stage1UnifiedModel, graph_fn, device: torch.dev
     z_q_map = encode_scans_packed(model, b_ids, b_to_sids, h1_in / "read-table/spectra", device)
     uniq_r = h1_c["row"].unique().sort().to_numpy().astype(np.int64)
     r2m = {int(r): i for i, r in enumerate(uniq_r.tolist())}
-    z_m = encode_molecules_packed_eval(model, h1_in / "read-table/packed", ROOT / "data/tmp/gemini_20261125/fp_sidecars/h1-k128", uniq_r, device)
-    sc = _score_df_per_scan(h1_c, "bag_id", "row", z_q_map, z_m, r2m, tau, agg=agg)
+    z_m, z_mf = encode_molecules_packed_eval(model, h1_in / "read-table/packed", ROOT / "data/tmp/gemini_20261125/fp_sidecars/h1-k128", uniq_r, device)
+    alpha_f = float(model.cfg.alpha_form) if model.cfg.d_form > 0 else 0.0
+    sc = _score_df_per_scan(h1_c, "bag_id", "row", z_q_map, z_m, z_mf, r2m, tau, agg=agg, alpha_form=alpha_f)
     h1_sc = h1_c.with_columns(pl.Series("s1_score", sc))
     res["h1_k128_all"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "s1_score", h1_lbl_b.height), 5)
     heavy_b = h1_lbl_b.filter(pl.col("mass") >= 550)
@@ -556,7 +594,7 @@ def eval_h1_k128_and_wide(model: Stage1UnifiedModel, graph_fn, device: torch.dev
     _, first_idx, inv_g = np.unique(pair_key, return_index=True, return_inverse=True)
     uniq_fp = h1_df["fp_row"].to_numpy().astype(np.int64)[first_idx]
     uniq_gr = h1_df["g_row"].to_numpy().astype(np.int64)[first_idx]
-    z_mh, h1_gpu_s = encode_molecules_cached(model, graph_fn, fps, graphs, uniq_fp, uniq_gr, device)
+    z_mh, z_mfh, h1_gpu_s = encode_molecules_cached(model, graph_fn, fps, graphs, uniq_fp, uniq_gr, device)
     print(f"[H1 wide] Encoded {len(uniq_fp):,} unique mols in {h1_gpu_s:.1f}s ({len(uniq_fp)/max(h1_gpu_s,1e-6):,.0f} mols/s)", flush=True)
 
     q_arr = h1_df["qid"].to_numpy()
@@ -575,7 +613,13 @@ def eval_h1_k128_and_wide(model: Stage1UnifiedModel, graph_fn, device: torch.dev
         ik = ik_arr[b:e]
         leg = leg_arr[b:e]
         m_idx = torch.from_numpy(inv_g[b:e]).to(device, dtype=torch.long)
-        s1_sc = score_scans_against_mols(z_qh_map[qid], z_mh[m_idx], tau, agg=agg).cpu().numpy()
+        zqh, zqfh = z_qh_map[qid]
+        s1_sc = score_scans_against_mols(
+            zqh, z_mh[m_idx], tau, agg=agg,
+            z_scans_form=zqfh,
+            z_mols_form=(z_mfh[m_idx] if z_mfh is not None else None),
+            alpha_form=alpha_f,
+        ).cpu().numpy()
         leg_rk = np.maximum(-leg.astype(np.float64), 1.0)
         s1_ord = np.argsort(-s1_sc, kind="stable")
         s1_rk = np.empty_like(leg_rk)
@@ -727,7 +771,8 @@ def eval_w1_full_db(
         b_gr = gr_arr[blk_idx]
         pkey = b_fp * 1_000_000_000 + b_gr
         _, first_i, inv_i = np.unique(pkey, return_index=True, return_inverse=True)
-        z_m, gpu_s = encode_molecules_cached(model, graph_fn, fps, graphs, b_fp[first_i], b_gr[first_i], device)
+        z_m, z_mf, gpu_s = encode_molecules_cached(model, graph_fn, fps, graphs, b_fp[first_i], b_gr[first_i], device)
+        alpha_f = float(model.cfg.alpha_form) if model.cfg.d_form > 0 else 0.0
         total_mols_scored += len(first_i)
         total_gpu_s += gpu_s
 
@@ -744,25 +789,29 @@ def eval_w1_full_db(
             jnt_s = jnt_arr[b:e]
             s1n_s = s1n_arr[b:e]
 
-            # Compute (N_c, M, S, Q) similarity ONCE per query for all 4 aggregations
-            z_sc = z_q_map[q]
+            # Compute (N_c, M, S, Q) similarity ONCE per query for all 4 aggregations (+ formula consistency term)
+            z_sc, z_scf = z_q_map[q]
             S_q, Q_s, D_s = z_sc.shape
             z_mc = z_m[m_idx]
             N_c, M_s, _ = z_mc.shape
             if S_q == 0:
                 sc_colbert = sc_max = sc_mean = sc_lse = np.zeros(N_c, dtype=np.float32)
             else:
+                form_add = 0.0
+                if z_scf is not None and z_mf is not None and alpha_f > 0.0:
+                    zf_q = torch.nn.functional.normalize(z_scf.float().mean(dim=0, keepdim=True), dim=-1, eps=1e-6)
+                    form_add = ((z_mf[m_idx].float() @ zf_q.T).squeeze(-1) * (alpha_f * tau)).cpu().numpy()
                 sim_q = (z_mc.float().reshape(N_c * M_s, D_s) @ z_sc.float().reshape(S_q * Q_s, D_s).T).view(N_c, M_s, S_q, Q_s)
                 per_sc = 0.5 * (sim_q.amax(dim=1).mean(dim=-1) + sim_q.amax(dim=-1).mean(dim=1)) * tau
-                sc_max = per_sc.amax(dim=-1).cpu().numpy()
-                sc_mean = per_sc.mean(dim=-1).cpu().numpy()
+                sc_max = per_sc.amax(dim=-1).cpu().numpy() + form_add
+                sc_mean = per_sc.mean(dim=-1).cpu().numpy() + form_add
                 if S_q == 1:
                     sc_colbert = sc_max
                     sc_lse = sc_max
                 else:
                     sim_f = sim_q.reshape(N_c, M_s, S_q * Q_s)
-                    sc_colbert = (0.5 * (sim_f.amax(dim=-1).mean(dim=-1) + sim_f.amax(dim=1).mean(dim=-1)) * tau).cpu().numpy()
-                    sc_lse = ((torch.logsumexp(per_sc * 4.0, dim=-1) - np.log(S_q)) / 4.0).cpu().numpy()
+                    sc_colbert = (0.5 * (sim_f.amax(dim=-1).mean(dim=-1) + sim_f.amax(dim=1).mean(dim=-1)) * tau).cpu().numpy() + form_add
+                    sc_lse = ((torch.logsumexp(per_sc * 4.0, dim=-1) - np.log(S_q)) / 4.0).cpu().numpy() + form_add
             sc_main = sc_colbert if agg == "colbert" else (sc_max if agg == "max" else (sc_mean if agg == "mean" else sc_lse))
 
             scorers = {
@@ -787,7 +836,7 @@ def eval_w1_full_db(
                     row_d["s1u_colbert_n_above_diff"] = m["n_above_diff"]
             per_q.append(row_d)
 
-        del z_m
+        del z_m, z_mf
         release_random()
         if device.type == "cuda":
             torch.cuda.empty_cache()

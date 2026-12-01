@@ -92,6 +92,73 @@ def build_adduct_shift_lut(n_adducts: int = 32) -> torch.Tensor:
     return lut
 
 
+N_ELEMENTS = 16  # casmi.chem.ELEMENTS: C, H, N, O, P, S, F, Cl, Br, I, Si, B, Se, Na, K, As
+N_FORM_FEATS = 32  # 16 log1p counts + 10 hetero presence (N..B) + rdbe/10 + n_parity + heavy/50 + 3 ratios
+N_FORM_CONT = 17   # 16 log1p counts + rdbe/10
+N_FORM_BIN = 11    # 10 hetero presence (N..B) + n_parity
+
+
+def extract_mol_formula_features(
+    g_feat: torch.Tensor,  # (R*L, 9) uint8/int
+    g_kind: torch.Tensor,  # (R, L) or (R*L,) uint8/int
+    g_mol: torch.Tensor,   # (R, L) or (R*L,) int
+    m_cap: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Extract exact physics molecular-formula features on GPU from packed GraphStore atom tokens.
+
+    100% deterministic, zero RDKit, zero extra storage, and `torch.compile(fullgraph=True)`-safe.
+    Returns `(f_mol [m_cap, 32], target_cont [m_cap, 17], target_bin [m_cap, 11], has_graph [m_cap])`.
+    """
+    dev = g_feat.device
+    feat = g_feat.reshape(-1, g_feat.shape[-1])
+    is_atom = (g_kind.reshape(-1) == 2).float()
+    mol_idx = g_mol.reshape(-1).long().clamp(0, m_cap - 1)
+    elem_idx = feat[:, 0].long().clamp(0, N_ELEMENTS - 1)
+    h_att = feat[:, 2].float() * is_atom
+
+    elem_oh = F.one_hot(elem_idx, num_classes=N_ELEMENTS).float() * is_atom[:, None]
+    counts = torch.zeros((m_cap, N_ELEMENTS), dtype=torch.float32, device=dev)
+    counts.index_add_(0, mol_idx, elem_oh)
+    h_sum = torch.zeros(m_cap, dtype=torch.float32, device=dev)
+    h_sum.index_add_(0, mol_idx, h_att)
+    h_add = torch.zeros((m_cap, N_ELEMENTS), dtype=torch.float32, device=dev)
+    h_add[:, 1] = h_sum
+    counts = counts + h_add
+
+    heavy_cnt = counts.sum(dim=-1) - counts[:, 1]
+    has_graph = heavy_cnt > 0.5
+    hg = has_graph.float()[:, None]
+
+    log_counts = torch.log1p(counts)  # (m_cap, 16)
+    # Contiguous slice 2:12 = (N, O, P, S, F, Cl, Br, I, Si, B)
+    hetero_pres = (counts[:, 2:12] > 0.5).float()  # (m_cap, 10)
+    # Exact RDBE = C + Si - 0.5*(H + F + Cl + Br + I) + 0.5*(N + P) + 1
+    rdbe = (
+        counts[:, 0]
+        + counts[:, 10]
+        - 0.5 * (counts[:, 1] + counts[:, 6] + counts[:, 7] + counts[:, 8] + counts[:, 9])
+        + 0.5 * (counts[:, 2] + counts[:, 4])
+        + 1.0
+    )
+    rdbe_scaled = (rdbe.clamp(-5.0, 60.0) / 10.0).unsqueeze(-1)  # (m_cap, 1)
+    n_parity = torch.remainder(counts[:, 2].round(), 2.0).unsqueeze(-1)  # (m_cap, 1)
+    heavy_scaled = (heavy_cnt / 50.0).unsqueeze(-1)  # (m_cap, 1)
+    c_safe = counts[:, 0].clamp(min=1.0)
+    ratios = torch.stack(
+        [
+            (counts[:, 1] / c_safe).clamp(0.0, 4.0) / 2.0,
+            (counts[:, 3] / c_safe).clamp(0.0, 2.0),
+            (counts[:, 2] / c_safe).clamp(0.0, 2.0),
+        ],
+        dim=-1,
+    )  # (m_cap, 3)
+
+    target_cont = torch.cat([log_counts, rdbe_scaled], dim=-1) * hg  # (m_cap, 17)
+    target_bin = torch.cat([hetero_pres, n_parity], dim=-1) * hg    # (m_cap, 11)
+    f_mol = torch.cat([log_counts, hetero_pres, rdbe_scaled, n_parity, heavy_scaled, ratios], dim=-1) * hg
+    return f_mol, target_cont, target_bin, has_graph
+
+
 @dataclass
 class Stage1UnifiedConfig:
     d_spec: int = 384
@@ -110,6 +177,8 @@ class Stage1UnifiedConfig:
     mol_hidden: int = 1024
     n_mol_slots: int = 4    # M=4 learned PMA atom/FP slots per molecule
     d_sub: int = 128        # 4 x 128 = 512 total dims (same 1 KiB/mol fp16 storage as 1x512!)
+    d_form: int = 0         # v4: formula-consistency embedding dim (e.g. 32; 0 disables for v1-v3 compatibility)
+    alpha_form: float = 0.25  # v4: formula cosine weight added to ColBERT similarity
     fp_bit_dropout: float = 0.10
     dropout: float = 0.10
     init_tau: float = 16.0
@@ -161,7 +230,21 @@ class UnifiedSpectrumEncoder(nn.Module):
         for s in range(cfg.n_spec_slots):
             nn.init.orthogonal_(self.slot_out_w[s])
 
-    def forward(
+        # v4: auxiliary supervised formula prediction + formula-consistency embedding head
+        if cfg.d_form > 0:
+            n_pred = N_FORM_CONT + N_FORM_BIN
+            self.form_pred = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, n_pred))
+            self.spec_form_out = nn.Sequential(
+                nn.Linear(d + n_pred, 128),
+                nn.GELU(),
+                nn.LayerNorm(128),
+                nn.Linear(128, cfg.d_form),
+            )
+        else:
+            self.form_pred = None
+            self.spec_form_out = None
+
+    def forward_with_formula(
         self,
         mz: torch.Tensor,        # (B, P) float64
         w: torch.Tensor,         # (B, P) float32
@@ -171,8 +254,8 @@ class UnifiedSpectrumEncoder(nn.Module):
         polarity: torch.Tensor,  # (B,) int64
         ce: torch.Tensor,        # (B, MAX_CE) float32
         energy: torch.Tensor,    # (B, 4) float32
-    ) -> torch.Tensor:
-        """Returns `(B, n_spec_slots, d_sub)` L2-normalized multi-query scan embeddings."""
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """Returns `(z_spec [B, Q, d_sub], z_spec_form [B, d_form] | None, form_pred_raw [B, 28] | None)`."""
         B = mz.shape[0]
         Q = self.cfg.n_spec_slots
         add_idx = torch.where(
@@ -250,11 +333,39 @@ class UnifiedSpectrumEncoder(nn.Module):
             x = layer(x, attn_mask)
         h_slots = self.ln(x[:, :Q])  # (B, Q, d)
         with torch.autocast(mz.device.type, enabled=False):
+            h_f = h_slots.float()
             out = (
-                torch.einsum("bqd,qdo->bqo", h_slots.float(), self.slot_out_w.float())
+                torch.einsum("bqd,qdo->bqo", h_f, self.slot_out_w.float())
                 + self.slot_out_b.float()[None, :, :]
             )
-            return F.normalize(out, dim=-1, eps=1e-6)
+            z_spec = F.normalize(out, dim=-1, eps=1e-6)
+            if self.form_pred is None or self.spec_form_out is None:
+                return z_spec, None, None
+            h_pool = h_f.mean(dim=1)  # (B, d)
+            form_raw = self.form_pred(h_pool)  # (B, 28)
+            pred_cont = form_raw[:, :N_FORM_CONT]
+            pred_prob = torch.sigmoid(form_raw[:, N_FORM_CONT:])
+            z_spec_form = F.normalize(
+                self.spec_form_out(torch.cat([h_pool, pred_cont, pred_prob], dim=-1)),
+                dim=-1,
+                eps=1e-6,
+            )
+            return z_spec, z_spec_form, form_raw
+
+    def forward(
+        self,
+        mz: torch.Tensor,        # (B, P) float64
+        w: torch.Tensor,         # (B, P) float32
+        valid: torch.Tensor,     # (B, P) bool
+        pmz: torch.Tensor,       # (B,) float64
+        adduct: torch.Tensor,    # (B,) int64
+        polarity: torch.Tensor,  # (B,) int64
+        ce: torch.Tensor,        # (B, MAX_CE) float32
+        energy: torch.Tensor,    # (B, 4) float32
+    ) -> torch.Tensor:
+        """Returns `(B, n_spec_slots, d_sub)` L2-normalized multi-query scan embeddings."""
+        z_spec, _, _ = self.forward_with_formula(mz, w, valid, pmz, adduct, polarity, ce, energy)
+        return z_spec
 
 
 class MoleculePMAPool(nn.Module):
@@ -354,7 +465,37 @@ class Stage1UnifiedModel(nn.Module):
             global_input=True,
         )
         self.mol_pma = MoleculePMAPool(cfg.d_mol, cfg.n_mol_slots, cfg.d_sub)
+        if cfg.d_form > 0:
+            self.mol_form_embed = nn.Sequential(
+                nn.Linear(N_FORM_FEATS, cfg.d_mol),
+                nn.GELU(),
+                nn.Linear(cfg.d_mol, cfg.d_mol),
+            )
+            nn.init.zeros_(self.mol_form_embed[-1].weight)
+            nn.init.zeros_(self.mol_form_embed[-1].bias)
+            self.mol_form_out = nn.Sequential(
+                nn.Linear(N_FORM_FEATS, 128),
+                nn.GELU(),
+                nn.LayerNorm(128),
+                nn.Linear(128, cfg.d_form),
+            )
+        else:
+            self.mol_form_embed = None
+            self.mol_form_out = None
         self.log_tau = nn.Parameter(torch.tensor(math.log(cfg.init_tau), dtype=torch.float32))
+
+    def encode_spec_full(
+        self,
+        mz: torch.Tensor,
+        w: torch.Tensor,
+        valid: torch.Tensor,
+        pmz: torch.Tensor,
+        adduct: torch.Tensor,
+        polarity: torch.Tensor,
+        ce: torch.Tensor,
+        energy: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        return self.spec.forward_with_formula(mz, w, valid, pmz, adduct, polarity, ce, energy)
 
     def encode_spec(
         self,
@@ -378,7 +519,7 @@ class Stage1UnifiedModel(nn.Module):
         g_bond: torch.Tensor,
         g_mol_tok: torch.Tensor,
         glob: torch.Tensor,
-    ) -> torch.Tensor:
+    ):
         """Static-shape Graphormer + PMA atom pooling pass (suitable for `torch.compile(fullgraph=True)`)."""
         pair = graph_pairs({"g_bond_pos": g_bond_pos, "g_bond": g_bond, "g_kind": g_kind, "g_mol": g_mol}).long()
         M_cap = g_mol_tok.shape[0]
@@ -390,7 +531,14 @@ class Stage1UnifiedModel(nn.Module):
             glob,
             g_mol.long().clamp(0, M_cap - 1),
         )
-        return self.mol_pma(x_flat, g_full, g_kind, g_mol)  # (M_cap, M_slots, d_sub)
+        if self.mol_form_embed is None or self.mol_form_out is None:
+            return self.mol_pma(x_flat, g_full, g_kind, g_mol)  # (M_cap, M_slots, d_sub)
+        f_mol, target_cont, target_bin, has_graph = extract_mol_formula_features(g_feat, g_kind, g_mol, M_cap)
+        g_full_aug = g_full + self.mol_form_embed(f_mol.to(g_full.dtype))
+        slots = self.mol_pma(x_flat, g_full_aug, g_kind, g_mol)  # (M_cap, M_slots, d_sub)
+        with torch.autocast(g_feat.device.type, enabled=False):
+            z_mol_form = F.normalize(self.mol_form_out(f_mol), dim=-1, eps=1e-6) * has_graph.float()[:, None]
+        return slots, z_mol_form, target_cont, target_bin, has_graph
 
     def encode_mol(
         self,
@@ -406,8 +554,9 @@ class Stage1UnifiedModel(nn.Module):
         n_mols: int,
         *,
         graph_fn=None,
-    ) -> torch.Tensor:
-        """Returns `(n_mols, n_mol_slots, d_sub)` L2-normalized molecule slot embeddings."""
+        return_formula: bool = False,
+    ):
+        """Returns `(n_mols, n_mol_slots, d_sub)` L2-normalized molecule slot embeddings (or tuple with formula outputs)."""
         M_cap = g_mol_tok.shape[0]
         glob_small = self.fp(fp_idx, fp_val, fp_row, n_mols)
         if n_mols < M_cap:
@@ -416,10 +565,26 @@ class Stage1UnifiedModel(nn.Module):
         else:
             glob = glob_small
         fn = self.encode_mol_graph if graph_fn is None else graph_fn
-        slots_full = fn(g_feat, g_kind, g_mol, g_bond_pos, g_bond, g_mol_tok, glob)
+        out = fn(g_feat, g_kind, g_mol, g_bond_pos, g_bond, g_mol_tok, glob)
+        if isinstance(out, tuple):
+            slots_full, z_form_full, target_cont_full, target_bin_full, has_graph_full = out
+        else:
+            slots_full = out
+            z_form_full = target_cont_full = target_bin_full = has_graph_full = None
         slots_act = slots_full[:n_mols]
         with torch.autocast(g_feat.device.type, enabled=False):
-            return F.normalize(slots_act.float(), dim=-1, eps=1e-6)
+            z_mol = F.normalize(slots_act.float(), dim=-1, eps=1e-6)
+        if not return_formula:
+            return z_mol
+        if z_form_full is None:
+            return z_mol, None, None, None, None
+        return (
+            z_mol,
+            z_form_full[:n_mols],
+            target_cont_full[:n_mols],
+            target_bin_full[:n_mols],
+            has_graph_full[:n_mols],
+        )
 
     def tau(self) -> torch.Tensor:
         return torch.exp(self.log_tau.float().clamp(math.log(2.0), math.log(self.cfg.max_tau)))
@@ -449,6 +614,10 @@ def score_scans_against_mols(
     tau: float,
     agg: str = "colbert",
     lse_beta: float = 4.0,
+    *,
+    z_scans_form: torch.Tensor | None = None,  # (S, d_form) float32
+    z_mols_form: torch.Tensor | None = None,   # (N_cand, d_form) float16/float32
+    alpha_form: float = 0.0,
 ) -> torch.Tensor:
     """Multi-scan ColBERT late-interaction scoring of `N_cand` molecules against `S` query scans.
 
@@ -474,12 +643,12 @@ def score_scans_against_mols(
     per_scan = 0.5 * (per_scan_q2m + per_scan_m2q) * float(tau)  # (N_cand, S)
 
     if S == 1 or agg == "max":
-        return per_scan.amax(dim=-1)
-    if agg == "mean":
-        return per_scan.mean(dim=-1)
-    if agg == "lse":
-        return (torch.logsumexp(per_scan * lse_beta, dim=-1) - math.log(S)) / lse_beta
-    if agg == "colbert":
+        base = per_scan.amax(dim=-1)
+    elif agg == "mean":
+        base = per_scan.mean(dim=-1)
+    elif agg == "lse":
+        base = (torch.logsumexp(per_scan * lse_beta, dim=-1) - math.log(S)) / lse_beta
+    elif agg == "colbert":
         # True symmetric cross-scan ColBERT across ALL (S * Q) query slots and M molecule slots:
         #   - cross_m2q: every molecule slot m finds its best spectral evidence across all scans & slots
         #   - cross_q2m: every scan slot (s, q) finds its best matching molecule slot m
@@ -487,8 +656,15 @@ def score_scans_against_mols(
         sim_flat = sim.reshape(N_cand, M, S * Q)
         cross_m2q = sim_flat.amax(dim=-1).mean(dim=-1)
         cross_q2m = sim_flat.amax(dim=1).mean(dim=-1)
-        return 0.5 * (cross_m2q + cross_q2m) * float(tau)
-    raise ValueError(f"Unknown scan aggregation: {agg}")
+        base = 0.5 * (cross_m2q + cross_q2m) * float(tau)
+    else:
+        raise ValueError(f"Unknown scan aggregation: {agg}")
+
+    if z_scans_form is not None and z_mols_form is not None and alpha_form > 0.0:
+        zf_q = F.normalize(z_scans_form.float().mean(dim=0, keepdim=True), dim=-1, eps=1e-6)  # (1, d_form)
+        form_term = (z_mols_form.float() @ zf_q.T).squeeze(-1) * (float(alpha_form) * float(tau))
+        base = base + form_term
+    return base
 
 
 def _masked_pearson_sq(a: torch.Tensor, b: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -541,6 +717,14 @@ def compute_stage1_unified_loss(
     polarity: torch.Tensor,   # (B,)
     tau: torch.Tensor,
     *,
+    z_spec_form: torch.Tensor | None = None,    # (B, d_form)
+    z_mol_form: torch.Tensor | None = None,     # (N, d_form)
+    form_pred_raw: torch.Tensor | None = None,  # (B, 28)
+    mol_form_cont: torch.Tensor | None = None,  # (N, 17)
+    mol_form_bin: torch.Tensor | None = None,   # (N, 11)
+    mol_has_graph: torch.Tensor | None = None,  # (N,) bool
+    alpha_form: float = 0.0,
+    w_form_aux: float = 0.0,
     w_local: float = 0.55,
     w_global: float = 0.45,
     csls_alpha: float = 0.0,
@@ -568,9 +752,21 @@ def compute_stage1_unified_loss(
         N = zm.shape[0]
         t = tau.float()
 
-        # 1. Local (B, 1+K) 10-ppm hard-DB ColBERT CE
+        use_form = z_spec_form is not None and z_mol_form is not None and alpha_form > 0.0
+        zsf = z_spec_form.float() if use_form else None
+        zmf = z_mol_form.float() if use_form else None
+
+        # 1. Local (B, 1+K) 10-ppm hard-DB ColBERT (+ formula consistency) CE
         c_emb = zm[cand_slot]  # (B, 1+K, M, D)
         local_cos = colbert_sim_local(zs, c_emb)  # (B, 1+K)
+        pos_form_cos = zs.new_zeros(())
+        if use_form and zsf is not None and zmf is not None:
+            cf_emb = zmf[cand_slot]  # (B, 1+K, d_form)
+            local_form_cos = torch.einsum("bd,bkd->bk", zsf, cf_emb)
+            local_cos = local_cos + float(alpha_form) * local_form_cos
+            pos_form_cos = local_form_cos[:, 0].mean()
+        else:
+            cf_emb = None
         local_logits = local_cos * t
         neg_coll = (cand_hash[:, 1:] == truth_hash[:, None]) | (~cand_valid[:, 1:])
         local_mask = torch.cat([torch.zeros((B, 1), dtype=torch.bool, device=zs.device), neg_coll], dim=1)
@@ -578,8 +774,10 @@ def compute_stage1_unified_loss(
         target_zero = torch.zeros(B, dtype=torch.long, device=zs.device)
         loss_local = F.cross_entropy(local_logits_m, target_zero)
 
-        # 2. Global (B, N) in-batch ColBERT InfoNCE with CSLS column-hub subtraction
+        # 2. Global (B, N) in-batch ColBERT (+ formula consistency) InfoNCE
         glob_cos = colbert_sim_global(zs, zm)  # (B, N)
+        if use_form and zsf is not None and zmf is not None:
+            glob_cos = glob_cos + float(alpha_form) * (zsf @ zmf.T)
         glob_logits = glob_cos * t
         ar_b = torch.arange(B, device=zs.device)
         ar_n = torch.arange(N, device=zs.device)
@@ -629,7 +827,7 @@ def compute_stage1_unified_loss(
             loss_cond_hub_var = (cond_hub_dev * cond_hub_dev).sum() / vf_cand.sum().clamp(min=1.0)
             loss_cond_hub_corr, cond_rho = _masked_pearson_sq(local_cos, cond_hub, valid_cand)
 
-        # 3. Direct SwapGuard decorrelation on ColBERT scores (100% branchless / zero host syncs; detach tau on aux terms!)
+        # 3. Direct SwapGuard decorrelation on full (ColBERT + formula) scores (zero host syncs; detach tau on aux terms!)
         loss_swap_corr = zs.new_zeros(())
         loss_swap_margin = zs.new_zeros(())
         loss_swap_var = zs.new_zeros(())
@@ -644,8 +842,15 @@ def compute_stage1_unified_loss(
             ok_far = truth_hash != torch.roll(truth_hash, shifts=half, dims=0)
             ok_near = truth_hash != torch.roll(truth_hash, shifts=1, dims=0)
 
-            s_far = colbert_sim_local(zs_far, c_emb) * t_det
-            s_near = colbert_sim_local(zs_near, c_emb) * t_det
+            cos_far = colbert_sim_local(zs_far, c_emb)
+            cos_near = colbert_sim_local(zs_near, c_emb)
+            if use_form and zsf is not None and cf_emb is not None:
+                zsf_far = torch.roll(zsf, shifts=half, dims=0)
+                zsf_near = torch.roll(zsf, shifts=1, dims=0)
+                cos_far = cos_far + float(alpha_form) * torch.einsum("bd,bkd->bk", zsf_far, cf_emb)
+                cos_near = cos_near + float(alpha_form) * torch.einsum("bd,bkd->bk", zsf_near, cf_emb)
+            s_far = cos_far * t_det
+            s_near = cos_near * t_det
 
             vf_far = valid_cand & ok_far[:, None]
             vf_near = valid_cand & ok_near[:, None]
@@ -686,6 +891,29 @@ def compute_stage1_unified_loss(
         # 5. Mild slot diversity regularization so Q=4 and M=4 slots specialize cleanly
         loss_slot_div = _slot_diversity_loss(zs) + _slot_diversity_loss(zm)
 
+        # 6. Auxiliary supervised formula-composition prediction loss on the spectrum tower (truths 0..B-1)
+        loss_form_aux = zs.new_zeros(())
+        if (
+            w_form_aux > 0.0
+            and form_pred_raw is not None
+            and mol_form_cont is not None
+            and mol_form_bin is not None
+            and mol_has_graph is not None
+        ):
+            hg_b = mol_has_graph[:B].float()
+            hg_den = hg_b.sum().clamp(min=1.0)
+            fp_f = form_pred_raw.float()
+            l_cont = (
+                F.smooth_l1_loss(fp_f[:, :N_FORM_CONT], mol_form_cont[:B].float(), reduction="none").mean(dim=-1) * hg_b
+            ).sum() / hg_den
+            l_bin = (
+                F.binary_cross_entropy_with_logits(
+                    fp_f[:, N_FORM_CONT:], mol_form_bin[:B].float(), reduction="none"
+                ).mean(dim=-1)
+                * hg_b
+            ).sum() / hg_den
+            loss_form_aux = l_cont + l_bin
+
         total = (
             float(w_local) * loss_local
             + float(w_global) * loss_global
@@ -699,6 +927,7 @@ def compute_stage1_unified_loss(
             + float(w_spec_center) * loss_spec_center
             + float(w_mol_mean_corr) * loss_mol_mean_corr
             + float(w_slot_div) * loss_slot_div
+            + float(w_form_aux) * loss_form_aux
         )
 
         if not return_metrics:
@@ -716,6 +945,8 @@ def compute_stage1_unified_loss(
             "loss": float(total.item()),
             "l_local": float(loss_local.item()),
             "l_global": float(loss_global.item()),
+            "l_form_aux": float(loss_form_aux.item()),
+            "pos_form_cos": float(pos_form_cos.item()),
             "l_swap_corr": float(loss_swap_corr.item()),
             "l_swap_margin": float(loss_swap_margin.item()),
             "l_swap_var": float(loss_swap_var.item()),

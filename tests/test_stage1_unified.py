@@ -16,6 +16,7 @@ from casmi.stage1_unified.model import (
     Stage1UnifiedConfig,
     Stage1UnifiedModel,
     compute_stage1_unified_loss,
+    extract_mol_formula_features,
     score_scans_against_mols,
     slot_offdiag_abs_cos,
 )
@@ -295,3 +296,124 @@ def test_build_corpus_negatives_v4_clean_and_mass_prioritized(tmp_path):
 
     # Owner 6 (500.0000) has no neighbors within 0.5 Da -> 0 edges
     assert c_off[6] == c_off[7]
+
+
+def test_extract_mol_formula_features_exact_physics():
+    """Verify exact elemental counts, H-sum, RDBE, N-parity, heteroatom presence, and empty-graph masking."""
+    # Mol 0: pyridine C5H5N -> 5 C (elem 0, 1 H each = 5 H) + 1 N (elem 2, 0 H) -> RDBE = 5 - 2.5 + 0.5 + 1 = 4.0, N_parity = 1
+    # Mol 1: empty graph (no atoms) -> has_graph=False, all features zero
+    M_cap, R, L = 3, 1, 10
+    g_feat = torch.zeros((R * L, 9), dtype=torch.uint8)
+    g_kind = torch.zeros((R, L), dtype=torch.uint8)
+    g_mol = torch.full((R, L), M_cap - 1, dtype=torch.int16)
+
+    g_kind[0, 0] = 1
+    g_mol[0, 0] = 0
+    for a in range(5):
+        g_kind[0, 1 + a] = 2
+        g_mol[0, 1 + a] = 0
+        g_feat[1 + a, 0] = 0  # C
+        g_feat[1 + a, 2] = 1  # 1 attached H
+    g_kind[0, 6] = 2
+    g_mol[0, 6] = 0
+    g_feat[6, 0] = 2  # N
+    g_feat[6, 2] = 0  # 0 attached H
+
+    f_mol, t_cont, t_bin, has_graph = extract_mol_formula_features(g_feat, g_kind, g_mol, M_cap)
+    assert f_mol.shape == (M_cap, 32)
+    assert t_cont.shape == (M_cap, 17)
+    assert t_bin.shape == (M_cap, 11)
+    assert bool(has_graph[0].item()) is True
+    assert bool(has_graph[1].item()) is False
+    # Exact log1p counts: C=5, H=5, N=1, O=0
+    assert abs(t_cont[0, 0].item() - np.log1p(5.0)) < 1e-5
+    assert abs(t_cont[0, 1].item() - np.log1p(5.0)) < 1e-5
+    assert abs(t_cont[0, 2].item() - np.log1p(1.0)) < 1e-5
+    assert abs(t_cont[0, 3].item() - 0.0) < 1e-5
+    # Exact RDBE / 10 = 0.4
+    assert abs(t_cont[0, 16].item() - 0.4) < 1e-5
+    # Heteroatom presence: N (idx 0 of hetero) = 1, O (idx 1) = 0; N_parity (idx 10) = 1
+    assert t_bin[0, 0].item() == 1.0
+    assert t_bin[0, 1].item() == 0.0
+    assert t_bin[0, 10].item() == 1.0
+    # Empty graph is strictly zeroed
+    assert (f_mol[1] == 0.0).all()
+    assert (t_cont[1] == 0.0).all()
+    assert (t_bin[1] == 0.0).all()
+
+
+def test_v4_formula_head_end_to_end_and_scoring():
+    """Verify v4 formula-consistency head gradients, aux loss, SwapGuard integration, and multi-scan scoring."""
+    torch.manual_seed(11)
+    cfg = _tiny_cfg()
+    cfg.d_form = 16
+    cfg.alpha_form = 0.25
+    model = Stage1UnifiedModel(cfg)
+    mz, w, valid, pmz, adduct, polarity, ce, energy = _dummy_scans(B=8, P=cfg.p_max)
+
+    z_spec, z_spec_form, form_raw = model.encode_spec_full(mz, w, valid, pmz, adduct, polarity, ce, energy)
+    assert z_spec.shape == (8, cfg.n_spec_slots, cfg.d_sub)
+    assert z_spec_form is not None and z_spec_form.shape == (8, 16)
+    assert form_raw is not None and form_raw.shape == (8, 28)
+    assert torch.allclose(z_spec_form.norm(dim=-1), torch.ones(8), atol=1e-4)
+
+    # Build minimal synthetic packed graph for 12 molecules (8 truths + 4 decoys)
+    N, M_cap, R, L = 12, 13, 3, 24
+    g_feat = torch.zeros((R * L, 9), dtype=torch.uint8)
+    g_kind = torch.zeros((R, L), dtype=torch.uint8)
+    g_mol = torch.full((R, L), M_cap - 1, dtype=torch.int16)
+    g_bond_pos = torch.zeros((R, 3 * L, 2), dtype=torch.uint8)
+    g_bond = torch.zeros((R, 3 * L), dtype=torch.uint8)
+    g_mol_tok = torch.zeros(M_cap, dtype=torch.int32)
+    for m_i in range(N):
+        r = m_i // 4
+        c0 = (m_i % 4) * 5
+        g_kind[r, c0] = 1
+        g_mol[r, c0] = m_i
+        g_mol_tok[m_i] = r * L + c0
+        for a in range(3):
+            g_kind[r, c0 + 1 + a] = 2
+            g_mol[r, c0 + 1 + a] = m_i
+            g_feat[r * L + c0 + 1 + a, 0] = 0 if a < 2 else (2 + (m_i % 3))  # C, C, N/O/P
+            g_feat[r * L + c0 + 1 + a, 2] = 2
+    fp_idx = torch.arange(N, dtype=torch.long) % 64
+    fp_val = torch.ones(N, dtype=torch.float32)
+    fp_row = torch.arange(N, dtype=torch.long)
+
+    z_mol, z_mol_form, m_cont, m_bin, m_hg = model.encode_mol(
+        g_feat, g_kind.reshape(-1), g_mol.reshape(-1), g_bond_pos, g_bond, g_mol_tok, fp_idx, fp_val, fp_row, N, return_formula=True
+    )
+    assert z_mol.shape == (N, cfg.n_mol_slots, cfg.d_sub)
+    assert z_mol_form is not None and z_mol_form.shape == (N, 16)
+    assert bool(m_hg.all().item()) is True
+
+    cand_slot = torch.zeros((8, 4), dtype=torch.long)
+    cand_slot[:, 0] = torch.arange(8)
+    cand_slot[:, 1:] = torch.tensor([[8, 9, 10]] * 8)
+    cand_valid = torch.ones((8, 4), dtype=torch.bool)
+    mol_hash = torch.arange(100, 100 + N, dtype=torch.long)
+    truth_hash = mol_hash[:8]
+    cand_hash = mol_hash[cand_slot]
+
+    loss, metrics = compute_stage1_unified_loss(
+        z_spec, z_mol, cand_slot, cand_valid, cand_hash, mol_hash, truth_hash, polarity, model.tau(),
+        z_spec_form=z_spec_form, z_mol_form=z_mol_form, form_pred_raw=form_raw,
+        mol_form_cont=m_cont, mol_form_bin=m_bin, mol_has_graph=m_hg,
+        alpha_form=cfg.alpha_form, w_form_aux=0.30, return_metrics=True,
+    )
+    assert torch.isfinite(loss)
+    assert "l_form_aux" in metrics and "pos_form_cos" in metrics
+    loss.backward()
+    assert model.spec.form_pred[0].weight.grad is not None
+    assert model.mol_form_out[0].weight.grad is not None
+
+    # Formula cosine term in score_scans_against_mols must boost matching formula
+    s_same = score_scans_against_mols(
+        z_spec[:2].detach(), z_mol[:2].detach(), tau=16.0, agg="colbert",
+        z_scans_form=torch.tensor([[1.0, 0.0], [1.0, 0.0]]),
+        z_mols_form=torch.tensor([[1.0, 0.0], [0.0, 1.0]]),
+        alpha_form=0.25,
+    )
+    s_no_f = score_scans_against_mols(z_spec[:2].detach(), z_mol[:2].detach(), tau=16.0, agg="colbert")
+    assert (s_same[0] - s_no_f[0]).item() > 3.5  # +0.25 * 16.0 = +4.0
+    assert abs((s_same[1] - s_no_f[1]).item()) < 1e-4
