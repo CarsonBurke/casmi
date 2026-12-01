@@ -141,9 +141,11 @@ def stage_v9_dataset(
     # 2b. Stage zero-loss Stage-A MakeFast overlay & writer patches (verified in casmi-release.json)
     fast_overlay_sources = {
         "casmi/cache.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/cache.py",
+        "casmi/generate/morgan_rows.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/generate/morgan_rows.py",
         "casmi/inverse/catalogue.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/inverse/catalogue.py",
         "casmi/molgraph.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/molgraph.py",
         "casmi/chem.py": repo_root / "kaggle/overlay_s2o/src/casmi/chem.py",
+        "casmi/spectral_tail.py": repo_root / "kaggle/overlay_s2o/src/casmi/spectral_tail.py",
         "casmi/submit.py": repo_root / "kaggle/overlay_s2o/src/casmi/submit.py",
         "casmi/forward/score.py": repo_root / "kaggle/overlay_s2o/src/casmi/forward/score.py",
     }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import py_compile
@@ -172,3 +173,157 @@ def test_stage_v91_su3467_with_c1_matcher(tmp_path: Path) -> None:
     assert "c1_matcher/v2/best.pt" in manifest["files"]
     assert "src/casmi/v8_unify/serve_c1_matcher.py" in manifest["files"]
     assert (out_dir / "stage_a_fast/manifest.json").is_file()
+
+
+def _parse_casmi_imports(path: Path, cur_mod: str) -> list[tuple[int, str, str | None]]:
+    tree = ast.parse(path.read_text(), filename=str(path))
+    imports: list[tuple[int, str, str | None]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "casmi" or alias.name.startswith("casmi."):
+                    imports.append((node.lineno, alias.name, None))
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if node.level > 0:
+                pkg = cur_mod.split(".")
+                if path.name != "__init__.py":
+                    pkg = pkg[:-1]
+                base = pkg[: len(pkg) - (node.level - 1)]
+                full_mod = ".".join(base + ([mod] if mod else []))
+            else:
+                full_mod = mod
+            if full_mod == "casmi" or full_mod.startswith("casmi."):
+                for alias in node.names:
+                    imports.append((node.lineno, full_mod, alias.name))
+    return imports
+
+
+def _defined_names(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(), filename=str(path))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                for sub in ast.walk(target):
+                    if isinstance(sub, ast.Name):
+                        names.add(sub.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                names.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    names.add(alias.asname or alias.name)
+    return names
+
+
+def _audit_transitive_casmi_imports(
+    roots: list[tuple[str, Path]],
+    merged: dict[str, Path],
+) -> tuple[list[tuple[str, int, str, str | None]], list[tuple[str, int, str, str]]]:
+    def resolve_mod(mod: str) -> str | None:
+        parts = mod.split(".")
+        for cand in ("/".join(parts) + ".py", "/".join(parts) + "/__init__.py"):
+            if cand in merged:
+                return cand
+        return None
+
+    queue: list[tuple[str, Path]] = list(roots)
+    seen: set[str] = {label for label, _ in roots}
+    missing_mods: list[tuple[str, int, str, str | None]] = []
+    missing_syms: list[tuple[str, int, str, str]] = []
+    sym_cache: dict[str, set[str]] = {}
+
+    while queue:
+        label, path = queue.pop(0)
+        cur_mod = label[:-3].replace("/", ".") if label.endswith(".py") and not label.startswith("EXTRA:") else ""
+        if cur_mod.endswith(".__init__"):
+            cur_mod = cur_mod[:-9]
+        for lineno, mod, sym in _parse_casmi_imports(path, cur_mod):
+            target_rel = resolve_mod(mod)
+            if target_rel is None:
+                missing_mods.append((label, lineno, mod, sym))
+                continue
+            if target_rel not in seen:
+                seen.add(target_rel)
+                queue.append((target_rel, merged[target_rel]))
+            if sym and sym != "*":
+                sub_rel = resolve_mod(f"{mod}.{sym}")
+                if sub_rel is not None:
+                    if sub_rel not in seen:
+                        seen.add(sub_rel)
+                        queue.append((sub_rel, merged[sub_rel]))
+                    continue
+                if target_rel not in sym_cache:
+                    sym_cache[target_rel] = _defined_names(merged[target_rel])
+                if sym not in sym_cache[target_rel]:
+                    missing_syms.append((label, lineno, mod, sym))
+    return missing_mods, missing_syms
+
+
+def test_stage_a_fast_overlay_transitive_imports_complete(tmp_path: Path) -> None:
+    ckpt = tmp_path / "su3.pt"
+    ckpt.write_bytes(b"tiny-ckpt")
+    bundle = tmp_path / "b/model_bundle.json"
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    bundle.write_text(json.dumps({"version": "v8-unify-v1"}))
+
+    out_dir = tmp_path / "ds_v91_imports"
+    stage_v9_dataset(
+        repo_root=REPO_ROOT,
+        serve_mode="clean_su3467",
+        bundle_json=bundle,
+        specuni_ckpts=[("v3", ckpt)],
+        out_dir=out_dir,
+    )
+
+    manifest = json.loads((out_dir / "casmi-release.json").read_text())["files"]
+    assert "stage_a_fast/overlay/src/casmi/generate/morgan_rows.py" in manifest
+    assert "stage_a_fast/overlay/src/casmi/spectral_tail.py" in manifest
+
+    fast_overlay = out_dir / "stage_a_fast/overlay/src"
+    fast_writer_src = out_dir / "stage_a_fast/writer/src"
+    fast_w1 = out_dir / "stage_a_fast/writer/w1.py"
+    assert (fast_overlay / "casmi/generate/morgan_rows.py").is_file()
+    assert (fast_overlay / "casmi/spectral_tail.py").is_file()
+
+    # Prefer the exact frozen Kaggle base overlay/writer datasets when present locally; fall back to out_dir/src.
+    main_repo = Path("/home/marvin/Documents/repositories/casmi")
+    base_overlay = main_repo / "data/kaggle/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix/src"
+    if not base_overlay.is_dir():
+        base_overlay = out_dir / "src"
+    merged_overlay = {p.relative_to(base_overlay).as_posix(): p for p in base_overlay.rglob("*.py")}
+    overlay_patched = {p.relative_to(fast_overlay).as_posix(): p for p in fast_overlay.rglob("*.py")}
+    merged_overlay.update(overlay_patched)
+
+    overlay_roots = list(sorted(overlay_patched.items()))
+    if fast_w1.is_file():
+        overlay_roots.append(("EXTRA:w1.py", fast_w1))
+    miss_m, miss_s = _audit_transitive_casmi_imports(overlay_roots, merged_overlay)
+    # Pre-existing offline store builder `build()` in frozen base overlay `casmi/structure/graph.py` (never called in serving).
+    preexisting_offline = {("casmi/structure/graph.py", "casmi.e2s.isomers")}
+    unexpected_miss_m = [m for m in miss_m if (m[0], m[2]) not in preexisting_offline]
+    assert unexpected_miss_m == [], f"Missing transitive casmi.* modules in stage_a_fast overlay: {unexpected_miss_m}"
+    assert miss_s == [], f"Missing transitive casmi.* symbols in stage_a_fast overlay: {miss_s}"
+
+    if fast_writer_src.is_dir():
+        base_writer = main_repo / "data/kaggle/casmi-writer-c2-slotfill-safe-nr/src"
+        if not base_writer.is_dir():
+            base_writer = out_dir / "src"
+        merged_writer = {p.relative_to(base_writer).as_posix(): p for p in base_writer.rglob("*.py")}
+        writer_patched = {p.relative_to(fast_writer_src).as_posix(): p for p in fast_writer_src.rglob("*.py")}
+        merged_writer.update(writer_patched)
+        w_miss_m, w_miss_s = _audit_transitive_casmi_imports(list(sorted(writer_patched.items())), merged_writer)
+        # Pre-existing offline evaluation modules in frozen base writer (`casmi.studies.*` is not shipped on Kaggle).
+        writer_preexisting = {
+            ("casmi/e2s/evaluate.py", "casmi.studies.fgate_standalone"),
+            ("casmi/omni/evaluate.py", "casmi.studies.fgate_standalone"),
+        }
+        unexpected_w_miss = [m for m in w_miss_m if (m[0], m[2]) not in writer_preexisting]
+        assert unexpected_w_miss == [], f"Missing transitive casmi.* modules in stage_a_fast writer: {unexpected_w_miss}"
+        assert w_miss_s == [], f"Missing transitive casmi.* symbols in stage_a_fast writer: {w_miss_s}"
