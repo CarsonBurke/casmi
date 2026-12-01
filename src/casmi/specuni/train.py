@@ -66,6 +66,7 @@ S3_STRICT_DIR = ROOT / "data/tmp/iso_unified_20261124/lists-s3-strict"
 KMINE2_PACKED = ROOT / "data/tmp/iso_unified_20261124/switch-pack/packed"
 KMINE2_SPECTRA = ROOT / "data/e2s/kmine2/spectra"
 FIT_R25_SIDECAR = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/fit-r25"
+FIT_R4_SIDECAR = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/fit-r4"
 
 
 def _build_adduct_map(spectra: PackedSpectra, target_adducts: list[str]) -> np.ndarray | None:
@@ -385,6 +386,8 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
     model.spec = torch.compile(model.spec, dynamic=True)  # type: ignore[assignment]
     # Compile Head-2 pre-loop (inlines mist_bias, peak_comp, _cleaved_bond_features) & post-loop (_intensity_budget)
     model._head2_pre = torch.compile(model._head2_pre, dynamic=True)  # type: ignore[method-assign]
+    if model.in_ctx_fusion is not None:
+        model._apply_in_context_library = torch.compile(model._apply_in_context_library, dynamic=True)  # type: ignore[method-assign]
     model._head2_post = torch.compile(model._head2_post, dynamic=True)  # type: ignore[method-assign]
     for i in range(len(model.cross_layers)):
         model.cross_layers[i] = torch.compile(model.cross_layers[i], dynamic=True)  # type: ignore[assignment]
@@ -413,6 +416,8 @@ def run_profile(args: argparse.Namespace) -> None:
         use_nl_pair_bias=v7 or bool(getattr(args, "use_nl_pair_bias", False)),
         use_nl_triangle=v7 or bool(getattr(args, "use_nl_triangle", False)),
         use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
+        use_in_context_library=args.in_context_library,
+        in_ctx_drop_prob=args.in_ctx_drop_prob,
     )
     model = SpecUni(cfg).to(device)
     model.load_forward_v5_warm_start(V5_CKPT)
@@ -436,13 +441,23 @@ def run_profile(args: argparse.Namespace) -> None:
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     train_s_max = min(cfg.s_max, args.train_s_max)
     bags = _load_s3_bags(S3_STRICT_DIR, split="fit", max_cands=args.cands, max_scans=train_s_max, seed=42)
+    fit_lib_sc = None
+    if cfg.use_in_context_library:
+        blk_path = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
+        if blk_path.is_file():
+            blk_set = set(pl.read_parquet(blk_path)["bag_id"].to_list())
+            bags = [b for b in bags if int(b["bag_id"]) not in blk_set]
+        fit_lib_sc = LibrarySidecar.open(
+            args.in_ctx_sidecar, S3_STRICT_DIR, KMINE2_SPECTRA, KMINE2_PACKED, donor_readout=True, flash_analog=True
+        )
+        print(f"[profile] enabled In-Context Library from {args.in_ctx_sidecar} (drop={cfg.in_ctx_drop_prob}, bags={len(bags):,})", flush=True)
     bag_weights = None
     if args.domain_rebalance:
         bag_weights, dom_summary = compute_domain_bag_weights(
             bags, spectra, _parse_domain_weights(args.domain_weights)
         )
         print(f"[profile] domain-rebalanced sampling: {json.dumps(dom_summary)}", flush=True)
-    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max)
+    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max, library_sidecar=fit_lib_sc)
     B = args.batch_bags
     perm_b = max(2, B // 2)
     pf = _AsyncDevicePrefetcher(
@@ -531,7 +546,8 @@ def run_profile(args: argparse.Namespace) -> None:
     b0["formula_ids"] = b0["formula_ids"][:128]
     b0["spectra"] = b0["spectra"][:12]
 
-    raw_inf_cpu, shape_inf, meta_inf_cpu = packer.pack([b0], c_max=128, s_max=12, perm_b=0)
+    inf_packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max)
+    raw_inf_cpu, shape_inf, meta_inf_cpu = inf_packer.pack([b0], c_max=128, s_max=12, perm_b=0)
     raw_inf = _move_to_dev(raw_inf_cpu, device)
     meta_inf = _move_to_dev(meta_inf_cpu, device)
 
@@ -838,6 +854,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
             use_nl_pair_bias=v7 or bool(getattr(args, "use_nl_pair_bias", False)),
             use_nl_triangle=v7 or bool(getattr(args, "use_nl_triangle", False)),
             use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
+            use_in_context_library=args.in_context_library,
+            in_ctx_drop_prob=args.in_ctx_drop_prob,
         )
         model = SpecUni(cfg).to(device)
         ema = copy.deepcopy(model).eval()
@@ -882,6 +900,20 @@ def run_stage2a(args: argparse.Namespace) -> None:
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     train_s_max = min(cfg.s_max, args.train_s_max)
     fit_bags = _load_s3_bags(S3_STRICT_DIR, split="fit", max_cands=args.cands, max_scans=train_s_max, seed=args.seed)
+    fit_lib_sc = None
+    if cfg.use_in_context_library:
+        blk_path = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
+        if blk_path.is_file():
+            blk_set = set(pl.read_parquet(blk_path)["bag_id"].to_list())
+            fit_bags = [b for b in fit_bags if int(b["bag_id"]) not in blk_set]
+        fit_lib_sc = LibrarySidecar.open(
+            args.in_ctx_sidecar, S3_STRICT_DIR, KMINE2_SPECTRA, KMINE2_PACKED, donor_readout=True, flash_analog=True
+        )
+        print(
+            f"[stage2a] enabled In-Context Library from {args.in_ctx_sidecar} "
+            f"(drop={cfg.in_ctx_drop_prob}, unblocked_fit_bags={len(fit_bags):,})",
+            flush=True,
+        )
     bag_weights = None
     if args.domain_rebalance:
         bag_weights, dom_summary = compute_domain_bag_weights(
@@ -905,7 +937,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
         save_atomic({"config": asdict(cfg), "step": step_now, "model": raw_e}, out_dir / (f"ema_step{step_now}.pt" if not final else "ema_stage2a.pt"))
 
     _maybe_compile_model(model, enable=args.compile)
-    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max)
+    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max, library_sidecar=fit_lib_sc)
     hn_packer = None
     hn_bags = None
     hn_frac = float(args.writer_hn_frac)
@@ -1301,6 +1333,9 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--use-nl-pair-bias", action="store_true")
     sp_p.add_argument("--use-nl-triangle", action="store_true")
     sp_p.add_argument("--use-attn-pooling", action="store_true")
+    sp_p.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
+    sp_p.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
+    sp_p.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
     sp_p.add_argument("--out-dir", type=Path, default=None)
 
     sp_1 = sub.add_parser("stage1")
@@ -1342,6 +1377,9 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--use-nl-pair-bias", action="store_true")
     sp_2a.add_argument("--use-nl-triangle", action="store_true")
     sp_2a.add_argument("--use-attn-pooling", action="store_true")
+    sp_2a.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
+    sp_2a.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
+    sp_2a.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
     sp_2a.add_argument("--fresh", action="store_true")
     sp_2a.add_argument("--seed", type=int, default=42)
 

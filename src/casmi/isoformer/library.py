@@ -91,6 +91,7 @@ class LibraryAnalogFusion(nn.Module):
     def _read_alignments(
         self, q: torch.Tensor, peak: torch.Tensor, donor: torch.Tensor, pair: torch.Tensor,
         measured: torch.Tensor, cand_valid: torch.Tensor,
+        *, analog_ok: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compete over distinct measured donor alignments, sharing token values across candidates."""
         # Reuse the same coefficients for the shared query intensity and the two
@@ -108,18 +109,27 @@ class LibraryAnalogFusion(nn.Module):
         logits = logits + F.linear(pair, self.alignment_bias).float()[:, :, None, :, :]
         strength = peak[..., :1] * fields[..., 0]
         readable = measured[..., None] & (strength > 0)
-        logits = logits.masked_fill(~(readable[:, None] & cand_valid[:, :, None, None, None]), -torch.inf)
+        if analog_ok is not None:
+            logits = logits.masked_fill(~(readable[:, None] & analog_ok[:, :, None, :, None]), -torch.inf)
+        else:
+            logits = logits.masked_fill(~(readable[:, None] & cand_valid[:, :, None, None, None]), -torch.inf)
         weight = F.softmax(F.pad(logits.flatten(-2), (0, 1)), dim=-1)[..., :-1].to(value.dtype)
         analog = torch.einsum("bkpa,bpah->bkph", weight, value * strength.flatten(-2)[..., None].to(value.dtype))
         return analog, weight.unflatten(-1, (peak.shape[2], N_ALIGNMENTS))[..., 0]
 
-    def forward(self, h: torch.Tensor, evidence: LibraryEvidence, peak_valid: torch.Tensor,
-                cand_valid: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, h: torch.Tensor, evidence: LibraryEvidence, peak_valid: torch.Tensor,
+        cand_valid: torch.Tensor, *,
+        analog_ok: torch.Tensor | None = None,
+        exact_ok: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         r_peak = evidence.peak.shape[2]
         if r_peak == 0:
             return torch.zeros_like(h)
         measured = evidence.peak_valid & peak_valid[:, :, None]
-        if self.training and self.dropout:
+        if evidence.donor_valid is not None:
+            measured = measured & evidence.donor_valid[:, None, :r_peak].bool()
+        if analog_ok is None and exact_ok is None and self.training and self.dropout:
             keep = torch.rand((measured.shape[0], 1, 1), device=h.device) >= self.dropout
             measured = measured & keep
         peak = evidence.peak.to(h.dtype).masked_fill(~measured[..., None], 0)
@@ -134,18 +144,22 @@ class LibraryAnalogFusion(nn.Module):
         q = self.query(h.masked_fill(~cell_valid[..., None], 0))
         donor = evidence.donor[:, :r_peak].to(h.dtype).masked_fill(~donor_valid[..., None], 0)
         pair_valid = cand_valid[:, :, None] & donor_valid[:, None, :]
-        pair = evidence.pair[:, :, :r_peak].to(h.dtype).masked_fill(~pair_valid[..., None], 0)
+        a_mask = pair_valid if analog_ok is None else (pair_valid & analog_ok[:, :, :r_peak])
+        pair = evidence.pair[:, :, :r_peak].to(h.dtype).masked_fill(~a_mask[..., None], 0)
         delta = pair[..., 1:]
         pair = torch.cat((pair[..., :1], delta.sign() * torch.log1p(delta.abs()) / 4), dim=-1)
 
         if self.alignment_bias is not None:
-            analog, weight = self._read_alignments(q, peak, donor, pair, measured, cand_valid)
+            analog, weight = self._read_alignments(
+                q, peak, donor, pair, measured, cand_valid,
+                analog_ok=a_mask if analog_ok is not None else None,
+            )
         else:
             key, value = self.peak_kv(peak).chunk(2, dim=-1)
             logits = torch.einsum("bkph,bprh->bkpr", q, key).float() * self.scale
             logits = logits + self.donor_bias(donor).float().squeeze(-1)[:, None, None, :]
             logits = logits + self.pair_bias(pair).float().squeeze(-1)[:, :, None, :]
-            readable = matched[:, None, :, :] & cand_valid[:, :, None, None]
+            readable = matched[:, None, :, :] & a_mask[:, :, None, :]
             logits = logits.masked_fill(~readable, -torch.inf)
             weight = F.softmax(F.pad(logits, (0, 1)), dim=-1)[..., :-1].to(value.dtype)
             analog = torch.einsum("bkpr,bprh->bkph", weight, value * overlap[..., None].to(value.dtype))
@@ -153,7 +167,18 @@ class LibraryAnalogFusion(nn.Module):
         # The identity path reads only the direct alignment and cannot turn a
         # shifted fragment into exact-reference evidence.
         exact = self.direct_value(peak[..., :3])
-        exact_weight = weight * evidence.same_key[:, :, None, :r_peak]
+        if exact_ok is not None:
+            e_mask = pair_valid & exact_ok[:, :, :r_peak]
+            shared = F.linear(peak[..., :1], self.peak_kv.weight[:, :1])
+            kv_dir = shared + F.linear(peak[..., 1:3], self.peak_kv.weight[:, 1:3])
+            key_dir, _ = kv_dir.chunk(2, dim=-1)
+            e_logits = torch.einsum("bkph,bprh->bkpr", q, key_dir).float() * self.scale
+            e_logits = e_logits + self.donor_bias(donor).float().squeeze(-1)[:, None, None, :]
+            e_readable = (evidence.direct & matched)[:, None, :, :] & e_mask[:, :, None, :]
+            e_logits = e_logits.masked_fill(~e_readable, -torch.inf)
+            exact_weight = F.softmax(F.pad(e_logits, (0, 1)), dim=-1)[..., :-1].to(exact.dtype)
+        else:
+            exact_weight = weight * evidence.same_key[:, :, None, :r_peak]
         direct = torch.einsum("bkpr,bprh->bkph", exact_weight, exact * exact_overlap[..., None].to(exact.dtype))
         return self.out(torch.cat((analog, direct), dim=-1)).to(h.dtype)
 
