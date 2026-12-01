@@ -55,3 +55,9 @@ same-formula gain is real on two panels; whether the permutation leak and the H1
 learning a structure prior or from this implementation's anchors is not known.
 
 Failure locus: unexplained
+
+### 2026-12-01: Forward-v5-Contrastive v1 (mlq 31281, 31282)
+
+[Record](../experiments/2026-12-01_forward-v5_contrastive-v1.md). Warm-started Head-1-only `ForwardPhysicsV5` (`7.73M`) + `LatentCEEstimator` from `v5-physics-v3/ema_fixed.pt` for 8k steps (`B=4, perm_b=2, K=24, S<=6`) on `lists-s3-strict` with `L_list=1.0` + `L_peak_contrast=0.35` (`margin=1.5`) + `L_bilat_gen=0.35` + `L_fwd_perm=0.50` + `L2-SP=0.02`. Regressed significantly vs in-process `v5-physics-v3` across all 5 panels: SwapGuard `.58294/.11206/rho=.19570` FAIL vs `.63075/.10591/.11675` (`-0.04780*`), `NP500-k128 .57463` vs `.62102` (`-0.04640*`), `H1-k128 .12811` vs `.20372` (`-0.07561*`), `W1 strict .27048` vs `.31504` (`-0.04456*`), `W1 disj .27895` vs `.32177` (`-0.04282*`). Root cause: unscaled `cross_entropy(ll_fwd)` (no learnable temperature) + `margin=1.5` peak hinge at high `chem_lr=1.5e-4` with negligible L2-SP (`8.8e-7` weighted) inflated within-bag `ll_fwd` std by `+34%..+92%` and collapsed generative mean LL by `~2.0` nats (`-4.38 -> -6.40`), reproducing `Forward-v4.1-disc`'s over-sharpening failure.
+
+Failure locus: implementation
