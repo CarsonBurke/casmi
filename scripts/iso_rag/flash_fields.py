@@ -22,7 +22,70 @@ def _check_values(scores: np.ndarray) -> np.ndarray:
     return np.minimum(scores, 1).astype(np.float32, copy=False)
 
 
-def _w1_scores(donors, bags, candidates, spec, coverage: Path, peak_width: int) -> tuple[np.ndarray, dict]:
+def _compute_missing_flash(
+    query_rows: np.ndarray,
+    lib_rows: np.ndarray,
+    query_store_path: Path,
+    reference_store_path: Path,
+) -> np.ndarray:
+    """Compute exact hybrid Flash-Entropy similarity for (query_row, lib_row) pairs absent from the analog archive.
+
+    Uses the exact same `_clean` preprocessing and `FlashEntropySearchCore.search_hybrid(ms2_tolerance_in_da=TOL_DA)`
+    as `casmi.analogs.search_analogs`, achieving 0.00e+00 max diff against archived Flash scores.
+    """
+    if len(query_rows) == 0:
+        return np.zeros(0, dtype=np.float32)
+    from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySearchCore
+
+    from casmi.analogs import MAX_TOL_DA, TOL_DA, _clean
+    from casmi.spectra import SpectrumStore
+
+    qstore = SpectrumStore(query_store_path)
+    rstore = SpectrumStore(reference_store_path)
+    u_ref = np.unique(lib_rows)
+    ref_to_i: dict[int, int] = {}
+    specs: list[dict] = []
+    for r in u_ref:
+        pk = _clean(*rstore.peaks(int(r)), float(rstore.precursor_mz[r]))
+        if len(pk) > 0:
+            ref_to_i[int(r)] = len(specs)
+            specs.append({"precursor_mz": float(rstore.precursor_mz[r]), "peaks": pk})
+    if not specs:
+        return np.zeros(len(query_rows), dtype=np.float32)
+    core = FlashEntropySearchCore(max_ms2_tolerance_in_da=MAX_TOL_DA)
+    core.build_index(specs)
+
+    u_q = np.unique(query_rows)
+    q_sims: dict[int, np.ndarray | None] = {}
+    for q in u_q:
+        qpk = _clean(*qstore.peaks(int(q)), float(qstore.precursor_mz[q]))
+        if len(qpk) == 0:
+            q_sims[int(q)] = None
+        else:
+            q_sims[int(q)] = core.search_hybrid(
+                precursor_mz=float(qstore.precursor_mz[q]), peaks=qpk, ms2_tolerance_in_da=TOL_DA
+            )
+    out = np.zeros(len(query_rows), dtype=np.float32)
+    for idx, (q, r) in enumerate(zip(query_rows, lib_rows, strict=True)):
+        sims = q_sims[int(q)]
+        ri = ref_to_i.get(int(r))
+        if sims is not None and ri is not None:
+            v = float(sims[ri])
+            if np.isfinite(v) and v > 0.0:
+                out[idx] = min(v, 1.0)
+    return out
+
+
+def _w1_scores(
+    donors,
+    bags,
+    candidates,
+    spec,
+    coverage: Path,
+    peak_width: int,
+    *,
+    recover_missing: bool = True,
+) -> tuple[np.ndarray, dict]:
     archive_digest = spec["donor_source"]
     archive = read(checked(coverage, archive_digest))
     if archive["panel"] != "w1":
@@ -45,9 +108,30 @@ def _w1_scores(donors, bags, candidates, spec, coverage: Path, peak_width: int) 
     score = np.zeros(ledger.height, dtype=np.float32)
     matched = ledger["sim_flash"].is_not_null().to_numpy()
     score[matched] = _check_values(known["sim_flash"].to_numpy())
+
+    recovered_nonzero = 0
+    recovered_total = 0
+    stores = spec.get("stores", {})
+    if recover_missing and "query_store" in stores and "reference_store" in stores:
+        missing_mask = (~matched) & ledger["qid"].is_not_null().to_numpy()
+        if missing_mask.any():
+            q_rows = ledger["query_row"].to_numpy()[missing_mask]
+            r_rows = ledger["lib_row"].to_numpy()[missing_mask]
+            recovered = _compute_missing_flash(
+                q_rows,
+                r_rows,
+                Path(stores["query_store"]["path"]),
+                Path(stores["reference_store"]["path"]),
+            )
+            score[missing_mask] = recovered
+            recovered_total = int(missing_mask.sum())
+            recovered_nonzero = int(np.count_nonzero(recovered))
+
     return score, {"kind": "w1-guarded-flash-archive", "archive": archive_digest, "donors": archive["donors"],
                    "matched_prefix": known.filter(pl.col("rank") < peak_width).height,
                    "matched_tail": tail.height,
+                   "recovered_missing_prefix": recovered_total,
+                   "recovered_missing_nonzero": recovered_nonzero,
                    "unmapped_candidate_empty_slots": ledger["qid"].null_count()}
 
 

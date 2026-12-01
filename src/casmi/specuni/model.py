@@ -1254,6 +1254,7 @@ class SpecUni(nn.Module):
                 gain, resp, supported, dmz_ppm, log_p_det_peak, u_obs, e_obs,
                 top_mz, top_p, top_valid, top_u, top_e,
                 scan_feat, ce_clean, ce_known, scan_min_w,
+                e_row, ew, real_e,
             ) = self._head1_post(
                 indexed["peak_spec"],
                 fwd_batch["spec_valid"],
@@ -1475,6 +1476,7 @@ class SpecUni(nn.Module):
             gain, resp, supported, dmz_ppm, log_p_det_peak, u_obs, e_obs,
             top_mz, top_p, top_valid, top_u, top_e,
             scan_feat, ce_clean, ce_known, scan_min_w,
+            e_row, ew, real_e,
         )
 
     @torch.no_grad()
