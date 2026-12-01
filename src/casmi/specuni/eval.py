@@ -17,6 +17,7 @@ import torch
 from scipy.stats import spearmanr
 
 from casmi.e2s.kpack import PackedSpectra, PackedStore
+from casmi.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
 from casmi.isoformer.library_data import LibrarySidecar, move_library
 from casmi.specuni.config import SpecUniConfig
 from casmi.specuni.data import ROOT, run_unified_step_from_raw
@@ -89,6 +90,7 @@ def score_specuni_panel(
     chunk_k: int = 32,
     s_max: int = 12,
     library_sidecar: LibrarySidecar | None = None,
+    c1_store: C1CandidateStore | None = None,
     use_tta: bool = False,
 ) -> pl.DataFrame:
     """Score a panel in FP16 with `K_chunk=32`, returning per-candidate unified & component scores."""
@@ -201,6 +203,8 @@ def score_specuni_panel(
                     meta_cpu["peak_scan_local"][..., 1].numpy(),
                     meta_cpu["sb_peak_valid"].numpy(),
                 )
+                if c1_store is not None:
+                    lib_ev = attach_c1_features(lib_ev, c1_store.assemble(b_ids, meta_cpu["cand_row_global"]))
                 lib_ev = move_library(lib_ev, device)
 
             if use_tta:
@@ -255,6 +259,7 @@ def score_specuni_panel(
                                 library=lib_ev,
                                 r_rec=out_nr.r_rec,
                                 r_gf=out_nr.r_gf,
+                                score_0=out_nr.score,
                             )
                     rg_np = out_rg.score.float().cpu().numpy()
                     del out_rg
@@ -362,6 +367,7 @@ def _eval_rag_swapguard(
     device: torch.device,
     *,
     batch_queries: int = 4,
+    c1_store: C1CandidateStore | None = None,
 ) -> dict:
     """RAG SwapGuard stress-test on NP500-k128 using `np500-k128-r4` sidecar.
 
@@ -455,10 +461,23 @@ def _eval_rag_swapguard(
                 meta_r_cpu["peak_scan_local"][..., 1].numpy(),
                 meta_r_cpu["sb_peak_valid"].numpy(),
             )
+            if c1_store is not None:
+                lib_r_cpu = attach_c1_features(lib_r_cpu, c1_store.assemble(bids_r, meta_r_cpu["cand_row_global"]))
             lib_r = move_library(lib_r_cpu, device)
             with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
                 out_r_nr, _ = run_unified_step_from_raw(model, raw_r, shape_r, meta_r, chunk_k=32, library=None)
-                out_r_rg, _ = run_unified_step_from_raw(model, raw_r, shape_r, meta_r, chunk_k=32, library=lib_r)
+                if model.cfg.use_in_context_library:
+                    out_r_rg, _ = run_unified_step_from_raw(model, raw_r, shape_r, meta_r, chunk_k=32, library=lib_r)
+                else:
+                    out_r_rg = model.forward_rag_from_base(
+                        h_base=out_r_nr.h_base, qp=out_r_nr.qp, w=meta_r["sb_w"],
+                        peak_valid=meta_r["sb_peak_valid"], cand_valid=meta_r["cand_valid"],
+                        cand_formula_id=meta_r["cand_formula_id"], ll_fwd=out_r_nr.ll_fwd,
+                        ll_ion=out_r_nr.ll_ion, s_duel=out_r_nr.s_duel,
+                        explained_bag=out_r_nr.explained_bag, unmatched_bag=out_r_nr.unmatched_bag,
+                        bag_spec_gate=out_r_nr.bag_spec_gate, library=lib_r,
+                        r_rec=out_r_nr.r_rec, r_gf=out_r_nr.r_gf, score_0=out_r_nr.score,
+                    )
             r_nr_np = out_r_nr.score.float().cpu().numpy()
             r_rg_np = out_r_rg.score.float().cpu().numpy()
             del out_r_nr, out_r_rg, raw_r, meta_r, lib_r
@@ -487,11 +506,23 @@ def _eval_rag_swapguard(
                 donor_valid=lib_shift_cpu.donor_valid,
                 flash_entropy=lib_shift_cpu.flash_entropy,
                 same_metric_key=torch.zeros_like(lib_r_cpu.same_metric_key) if lib_r_cpu.same_metric_key is not None else None,
+                c1_feat=torch.zeros_like(lib_r_cpu.c1_feat) if lib_r_cpu.c1_feat is not None else None,
             )
             lib_p = move_library(lib_p_cpu, device)
             with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
                 out_p_nr, _ = run_unified_step_from_raw(model, raw_p, shape_p, meta_p, chunk_k=32, library=None)
-                out_p_rg, _ = run_unified_step_from_raw(model, raw_p, shape_p, meta_p, chunk_k=32, library=lib_p)
+                if model.cfg.use_in_context_library:
+                    out_p_rg, _ = run_unified_step_from_raw(model, raw_p, shape_p, meta_p, chunk_k=32, library=lib_p)
+                else:
+                    out_p_rg = model.forward_rag_from_base(
+                        h_base=out_p_nr.h_base, qp=out_p_nr.qp, w=meta_p["sb_w"],
+                        peak_valid=meta_p["sb_peak_valid"], cand_valid=meta_p["cand_valid"],
+                        cand_formula_id=meta_p["cand_formula_id"], ll_fwd=out_p_nr.ll_fwd,
+                        ll_ion=out_p_nr.ll_ion, s_duel=out_p_nr.s_duel,
+                        explained_bag=out_p_nr.explained_bag, unmatched_bag=out_p_nr.unmatched_bag,
+                        bag_spec_gate=out_p_nr.bag_spec_gate, library=lib_p,
+                        r_rec=out_p_nr.r_rec, r_gf=out_p_nr.r_gf, score_0=out_p_nr.score,
+                    )
             p_nr_np = out_p_nr.score.float().cpu().numpy()
             p_rg_np = out_p_rg.score.float().cpu().numpy()
             del out_p_nr, out_p_rg, raw_p, meta_p, lib_p
@@ -542,6 +573,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--mode", choices=("kill_gate", "fast", "full"), default="kill_gate")
     p.add_argument("--batch-queries", type=int, default=4)
     p.add_argument("--rag-eval", action="store_true")
+    p.add_argument("--c1-cache-dir", type=Path, default=None, help="Directory with V4-clean C1Matcher v3 score parquets")
     p.add_argument("--tta", action="store_true", help="Enable zero-retraining shared-trunk SpecUni-TTA")
     p.add_argument("--eval-p-max", type=int, default=0, help="Override model.cfg.p_max during eval (0 = use checkpoint p_max)")
     p.add_argument("--export-dir", type=Path, default=None)
@@ -578,6 +610,12 @@ def main(argv: list[str] | None = None) -> None:
         use_rag = bool(args.rag_eval and (model.lib_readout is not None or model.cfg.use_in_context_library))
         sc_suffix = "r4" if (model.lib_readout is None and model.cfg.use_in_context_library) else "r25"
 
+        def _load_c1(name: str) -> C1CandidateStore | None:
+            if args.c1_cache_dir is None:
+                return None
+            fp = Path(args.c1_cache_dir) / name
+            return C1CandidateStore.load(fp) if fp.is_file() else None
+
         # 2. NP500-k128 (also timed for Kaggle 2xT4 FP16 serving cost projection)
         np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
         np_ev = ROOT / "data/tmp/iso_unified_20261124/eval/np500-k128"
@@ -596,10 +634,11 @@ def main(argv: list[str] | None = None) -> None:
             if use_rag
             else None
         )
+        np_c1 = _load_c1("np500_c1_scores.parquet") if use_rag else None
         t_np0 = time.monotonic()
         np_sc = score_specuni_panel(
             model, np_b, np_c, np_in / "read-table/spectra", np_in / "read-table/packed",
-            device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=np_lib, use_tta=args.tta,
+            device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=np_lib, c1_store=np_c1, use_tta=args.tta,
         )
         np_wall_s = time.monotonic() - t_np0
         np_sc.write_parquet(out_dir / "np500_k128.parquet")
@@ -634,10 +673,11 @@ def main(argv: list[str] | None = None) -> None:
         if device.type == "cuda":
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
+        h1_c1 = _load_c1("h1_c1_scores.parquet") if use_rag else None
         t_h10 = time.monotonic()
         h1_sc = score_specuni_panel(
             model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed",
-            device, id_col="bag_id", batch_queries=1, library_sidecar=h1_lib, use_tta=args.tta,
+            device, id_col="bag_id", batch_queries=1, library_sidecar=h1_lib, c1_store=h1_c1, use_tta=args.tta,
         )
         h1_wall_s = time.monotonic() - t_h10
         h1_b1_peak_gib = float(torch.cuda.max_memory_allocated(device)) / (1024**3) if device.type == "cuda" else 0.0
@@ -661,9 +701,10 @@ def main(argv: list[str] | None = None) -> None:
                 if use_rag
                 else None
             )
+            w1_c1 = _load_c1("w1_c1_scores.parquet") if use_rag else None
             w1_sc = score_specuni_panel(
                 model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed",
-                device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib, use_tta=args.tta,
+                device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib, c1_store=w1_c1, use_tta=args.tta,
             )
             w1_sc.write_parquet(out_dir / "w1.parquet")
 
@@ -673,6 +714,16 @@ def main(argv: list[str] | None = None) -> None:
             from scripts.w1_autopsy.report import rank
 
             pack = load(ROOT / "data", include_v3=True)
+            truth_in_ca_bags: set[int] = set()
+            if args.c1_cache_dir is not None and (Path(args.c1_cache_dir) / "w1_c1_scores.parquet").is_file():
+                w1_c1_df = pl.read_parquet(Path(args.c1_cache_dir) / "w1_c1_scores.parquet")
+                strict_q = pack.queries.filter("guarded")
+                truth_in_ca_bags = set(
+                    w1_c1_df.join(strict_q.select("bag_id", key=pl.col("truth_key")), on=["bag_id", "key"], how="inner")
+                    .select("bag_id")
+                    .unique()["bag_id"]
+                    .to_list()
+                )
             for col in [c for c in ("specuni_score", "specuni_ll_fwd", "specuni_rag", "specuni_tta_score", "specuni_tta_rag") if c in w1_sc.columns]:
                 agg = w1_sc.group_by(["bag_id", "ik14"]).agg(pl.col(col).max().alias("_sc"))
                 df = pack.rows.join(agg, on=["bag_id", "ik14"], how="left").with_columns(pl.col("_sc").fill_null(-10.0))
@@ -680,11 +731,26 @@ def main(argv: list[str] | None = None) -> None:
                 strict = per.filter("guarded")
                 disj = strict.filter(~pl.col("any_candidate_identity_donor"))
                 np_sub = strict.filter(pl.col("pool") == "np")
-                results[f"w1_{col}"] = {
+                e180_sub = strict.filter(pl.col("pool") == "e180")
+                c1_sub = strict.filter(pl.col("cls") == "C1")
+                c2_sub = strict.filter(pl.col("cls") == "C2")
+                c3_sub = strict.filter(pl.col("cls") == "C3")
+                row_m = {
                     "strict_2736": round(float(strict["_sc"].mean()), 5),
+                    "strict_top1": round(float((strict["_sc"] == 1.0).mean()), 5),
                     "disjoint_1713": round(float(disj["_sc"].mean()), 5),
+                    "C1_175": round(float(c1_sub["_sc"].mean()), 5) if c1_sub.height else None,
+                    "C1_top1": round(float((c1_sub["_sc"] == 1.0).mean()), 5) if c1_sub.height else None,
+                    "C2_1420": round(float(c2_sub["_sc"].mean()), 5) if c2_sub.height else None,
+                    "C3_1141": round(float(c3_sub["_sc"].mean()), 5) if c3_sub.height else None,
+                    "e180": round(float(e180_sub["_sc"].mean()), 5) if e180_sub.height else None,
                     "w1_pool_np": round(float(np_sub["_sc"].mean()), 5) if np_sub.height else None,
                 }
+                if truth_in_ca_bags:
+                    tca = strict.filter(pl.col("bag_id").is_in(list(truth_in_ca_bags)))
+                    row_m["truth_IN_ca"] = round(float(tca["_sc"].mean()), 5)
+                    row_m["truth_IN_ca_top1"] = round(float((tca["_sc"] == 1.0).mean()), 5)
+                results[f"w1_{col}"] = row_m
 
             # 5. Export v8-unify parquets if requested (stock + optional tta subdir)
             if args.export_dir is not None:

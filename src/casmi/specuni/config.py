@@ -80,6 +80,10 @@ class SpecUniConfig:
     use_library_rag: bool = False
     rag_dropout: float = 0.35
     rag_direct_gate_scale: float = 2.0
+    use_exact_flash_feat: bool = False
+    use_c1_readout: bool = False
+    c1_dropout: float = 0.35
+    c1_gate_scale: float = 5.0
     use_in_context_library: bool = False
     in_ctx_drop_prob: float = 0.45
     grad_checkpoint_layers: bool = True
