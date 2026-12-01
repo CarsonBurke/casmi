@@ -118,6 +118,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--train-s-max", type=int, default=4)
     p.add_argument("--expanded-v4-frac", type=float, default=0.80)
     p.add_argument("--expanded-absent-frac", type=float, default=0.15)
+    p.add_argument("--expanded-min-same-formula", type=int, default=0)
+    p.add_argument("--expanded-sf-weight-target", type=int, default=0)
+    p.add_argument("--expanded-cross-formula-prob", type=float, default=0.50)
+    p.add_argument("--domain-weights", type=str, default=None)
     p.add_argument("--denoise-mode", type=str, default="ABC")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args(argv)
@@ -132,35 +136,39 @@ def main(argv: list[str] | None = None) -> None:
     ckpt_2a = Path(args.out_2a) / "ema_stage2a.pt"
     if not ckpt_2a.is_file():
         print(f"[data10x] === Step 1: Stage-2a ({args.total_steps} steps, B={args.batch_bags}, K={args.cands}, S={args.train_s_max}, denoise={args.denoise_mode}) ===", flush=True)
-        train_main(
-            [
-                "stage2a",
-                "--out-dir", str(args.out_2a),
-                "--v7-arch",
-                "--cross-layers", "4",
-                "--duel-axial-layers", "3",
-                "--layerscale-init", "0.28",
-                "--freeze-bottom-gnn", "0",
-                "--bottom-gnn-lr-scale", "0.05",
-                "--backbone-lr-scale", "0.10",
-                "--bottom-gnn-layers", "3",
-                "--domain-rebalance",
-                "--expanded-v4-data",
-                "--expanded-v4-frac", str(args.expanded_v4_frac),
-                "--expanded-absent-frac", str(args.expanded_absent_frac),
-                "--denoise-mode", str(args.denoise_mode),
-                "--batch-bags", str(args.batch_bags),
-                "--cands", str(args.cands),
-                "--train-s-max", str(args.train_s_max),
-                "--total-steps", str(args.total_steps),
-                "--wall-budget-s", "0",
-                "--lr", "3e-4",
-                "--s3-perm-weight", "0.25",
-                "--perm-ramp-start", "400",
-                "--perm-ramp-steps", "800",
-                "--seed", str(args.seed),
-            ]
-        )
+        s2a_argv = [
+            "stage2a",
+            "--out-dir", str(args.out_2a),
+            "--v7-arch",
+            "--cross-layers", "4",
+            "--duel-axial-layers", "3",
+            "--layerscale-init", "0.28",
+            "--freeze-bottom-gnn", "0",
+            "--bottom-gnn-lr-scale", "0.05",
+            "--backbone-lr-scale", "0.10",
+            "--bottom-gnn-layers", "3",
+            "--domain-rebalance",
+            "--expanded-v4-data",
+            "--expanded-v4-frac", str(args.expanded_v4_frac),
+            "--expanded-absent-frac", str(args.expanded_absent_frac),
+            "--expanded-min-same-formula", str(args.expanded_min_same_formula),
+            "--expanded-sf-weight-target", str(args.expanded_sf_weight_target),
+            "--expanded-cross-formula-prob", str(args.expanded_cross_formula_prob),
+            "--denoise-mode", str(args.denoise_mode),
+            "--batch-bags", str(args.batch_bags),
+            "--cands", str(args.cands),
+            "--train-s-max", str(args.train_s_max),
+            "--total-steps", str(args.total_steps),
+            "--wall-budget-s", "0",
+            "--lr", "3e-4",
+            "--s3-perm-weight", "0.25",
+            "--perm-ramp-start", "400",
+            "--perm-ramp-steps", "800",
+            "--seed", str(args.seed),
+        ]
+        if args.domain_weights:
+            s2a_argv.extend(["--domain-weights", str(args.domain_weights)])
+        train_main(s2a_argv)
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -226,6 +234,9 @@ def main(argv: list[str] | None = None) -> None:
     v7_c1_eval = DATA / "tmp/specuni_c1_unified_20261201/eval_full"
     if v7_c1_eval.is_dir():
         comp["vs_v7_arch_c1_v3"] = _paired_vs(eval_dir, v7_c1_eval, "v7_arch_c1_unified_v3")
+    d10x_v1_eval = DATA / "tmp/specuni_data10x_v1_20261201/eval_full"
+    if d10x_v1_eval.is_dir() and d10x_v1_eval.resolve() != eval_dir.resolve():
+        comp["vs_data10x_v1"] = _paired_vs(eval_dir, d10x_v1_eval, "data10x_v1")
     (work / "bootstrap_comparison.json").write_text(json.dumps(comp, indent=2) + "\n")
     print("BOOTSTRAP COMPARISON:", json.dumps(comp, indent=2), flush=True)
 

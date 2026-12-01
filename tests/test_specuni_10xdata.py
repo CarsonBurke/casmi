@@ -10,7 +10,7 @@ from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.specuni.config import SpecUniConfig
 from casmi.specuni.data import ROOT, FastBagPacker
 from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
-from casmi.specuni.expanded_data import V4ExpandedBagSource, _build_group_csr
+from casmi.specuni.expanded_data import V4ExpandedBagSource, _build_group_csr, compute_same_formula_weights
 
 
 def _make_synthetic_expanded_source() -> V4ExpandedBagSource:
@@ -189,6 +189,30 @@ def test_fast_bag_packer_on_the_fly_denoise_bit_exact():
     # Verify per-scan renormalized weights sum to 1.0
     assert abs(float(meta_otf["sb_w"][0, :4].sum()) - 1.0) < 1e-5
     assert abs(float(meta_otf["sb_w"][0, 4:7].sum()) - 1.0) < 1e-5
+
+
+def test_same_formula_weighting_and_threshold():
+    """compute_same_formula_weights zeroes sparse owners, scales up to target, and normalizes active mean to 1.0."""
+    from casmi.specuni.data import sample_weighted_epoch_order
+
+    base_w = np.array([0.5, 2.5, 2.0, 0.5, 2.5], dtype=np.float64)
+    n_sf = np.array([0, 9, 12, 24, 50], dtype=np.int32)
+    w = compute_same_formula_weights(base_w, n_sf, min_same_formula=10, same_formula_weight_target=24)
+
+    # Owners with n_sf < 10 must be zeroed
+    assert w[0] == 0.0 and w[1] == 0.0
+    # Owners with n_sf >= 10 remain positive and normalized to mean 1.0 over active set
+    active = w > 0.0
+    assert active.tolist() == [False, False, True, True, True]
+    assert abs(float(w[active].mean()) - 1.0) < 1e-12
+    # Relative scaling: idx 2 has base 2.0 * (12/24)=1.0, idx 3 has 0.5 * (24/24)=0.5, idx 4 has 2.5 * (24/24)=2.5
+    assert abs(w[2] / w[3] - 2.0) < 1e-12
+    assert abs(w[4] / w[3] - 5.0) < 1e-12
+    # Residual resampling never draws zero-weight owners
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        order = sample_weighted_epoch_order(w, rng)
+        assert 0 not in order and 1 not in order
 
 
 @pytest.mark.slow(reason="Loads full 235k V4 corpus & 3M universe index (~4s) to verify strict V4 zero-exposure")

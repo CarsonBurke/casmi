@@ -289,6 +289,7 @@ class _PrefetchBatches:
         expanded_source=None,
         expanded_frac: float = 0.0,
         expanded_absent_frac: float = 0.15,
+        expanded_cross_formula_prob: float = 0.50,
     ):
         import queue
         import threading
@@ -381,6 +382,7 @@ class _PrefetchBatches:
                                                 c_max=c_max,
                                                 s_max=s_max,
                                                 absent_frac=expanded_absent_frac,
+                                                cross_formula_prob=expanded_cross_formula_prob,
                                             )
                                         )
                                     else:
@@ -1090,6 +1092,9 @@ def run_stage2a(args: argparse.Namespace) -> None:
     expanded_source = None
     expanded_frac = float(getattr(args, "expanded_v4_frac", 0.80))
     expanded_absent_frac = float(getattr(args, "expanded_absent_frac", 0.15))
+    expanded_min_sf = int(getattr(args, "expanded_min_same_formula", 0))
+    expanded_sf_target = int(getattr(args, "expanded_sf_weight_target", 0))
+    expanded_cf_prob = float(getattr(args, "expanded_cross_formula_prob", 0.50))
     if bool(getattr(args, "expanded_v4_data", False)) and expanded_frac > 0.0:
         from casmi.specuni.expanded_data import V4ExpandedBagSource
 
@@ -1099,9 +1104,12 @@ def run_stage2a(args: argparse.Namespace) -> None:
             spectra=spectra,
             domain_rebalance=args.domain_rebalance,
             domain_weights=_parse_domain_weights(args.domain_weights),
+            min_same_formula=expanded_min_sf,
+            same_formula_weight_target=expanded_sf_target,
         )
         print(
-            f"[stage2a] enabled V4ExpandedBagSource (frac={expanded_frac:.2f}, absent_frac={expanded_absent_frac:.2f}): "
+            f"[stage2a] enabled V4ExpandedBagSource (frac={expanded_frac:.2f}, absent_frac={expanded_absent_frac:.2f}, "
+            f"min_sf={expanded_min_sf}, sf_target={expanded_sf_target}, cf_prob={expanded_cf_prob:.2f}): "
             f"{json.dumps(expanded_source.audit_receipt)}",
             flush=True,
         )
@@ -1131,6 +1139,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             expanded_source=expanded_source,
             expanded_frac=expanded_frac,
             expanded_absent_frac=expanded_absent_frac,
+            expanded_cross_formula_prob=expanded_cf_prob,
         ),
         device,
     )
@@ -1762,6 +1771,9 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--expanded-v4-data", action=argparse.BooleanOptionalAction, default=False, help="Stream 235k strictly V4-clean owners + 3.0M unblocked rivals")
     sp_2a.add_argument("--expanded-v4-frac", type=float, default=0.80, help="Per-bag probability of sampling from V4ExpandedBagSource vs S3")
     sp_2a.add_argument("--expanded-absent-frac", type=float, default=0.15, help="Fraction of V4ExpandedBagSource bags with truth dropped for Head 4")
+    sp_2a.add_argument("--expanded-min-same-formula", type=int, default=0, help="Minimum same-formula rivals required for V4ExpandedBagSource owner sampling")
+    sp_2a.add_argument("--expanded-sf-weight-target", type=int, default=0, help="Weight V4ExpandedBagSource owners by min(n_sf, target)/target when > 0")
+    sp_2a.add_argument("--expanded-cross-formula-prob", type=float, default=0.50, help="Probability of reserving 10-ppm cross-formula rivals in V4ExpandedBagSource bags")
     sp_2a.add_argument("--eval-after-dir", type=Path, default=None)
     sp_2a.add_argument("--eval-after-mode", choices=("kill_gate", "fast", "full"), default="fast")
     sp_2a.add_argument("--eval-batch-queries", type=int, default=2)

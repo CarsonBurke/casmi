@@ -39,6 +39,26 @@ def _hash_keys_array(keys: list[str]) -> np.ndarray:
     return out
 
 
+def compute_same_formula_weights(
+    base_weights: np.ndarray,
+    owner_n_sf: np.ndarray,
+    *,
+    min_same_formula: int = 0,
+    same_formula_weight_target: int = 0,
+) -> np.ndarray:
+    """Apply same-formula-rich weighting and optional minimum isomer threshold, normalized to mean 1.0 over active owners."""
+    w = np.asarray(base_weights, dtype=np.float64).copy()
+    n_sf = np.asarray(owner_n_sf, dtype=np.int64)
+    if same_formula_weight_target > 0:
+        w *= np.minimum(n_sf, int(same_formula_weight_target)) / float(same_formula_weight_target)
+    if min_same_formula > 0:
+        w[n_sf < int(min_same_formula)] = 0.0
+    active = w > 0.0
+    if np.any(active):
+        w /= float(w[active].mean())
+    return w
+
+
 def _build_group_csr(
     groups: np.ndarray,
     rows: np.ndarray,
@@ -126,6 +146,8 @@ class V4ExpandedBagSource:
         spectra: PackedSpectra | None = None,
         domain_rebalance: bool = True,
         domain_weights: dict[str, float] | None = None,
+        min_same_formula: int = 0,
+        same_formula_weight_target: int = 0,
     ) -> V4ExpandedBagSource:
         """Load strictly V4-clean 235k owners + 3.0M unblocked candidates from existing disk stores (~4s, ~130 MB)."""
         import pyarrow as pa
@@ -291,18 +313,53 @@ class V4ExpandedBagSource:
         mass_sorted_grp = p_grps[ord_m]
         mass_sorted_kh = p_kh[ord_m]
 
+        # 7. Exact same-formula rival count per owner & optional same-formula-rich weighting/filtering
+        max_p_grp = int(max(p_grps.max() if len(p_grps) else 0, owner_group.max() if len(owner_group) else 0)) + 1
+        grp_uniq_counts = np.bincount(p_grps, minlength=max_p_grp)
+        owner_n_sf = np.maximum(0, grp_uniq_counts[owner_group] - 1).astype(np.int32)
+
+        if min_same_formula > 0 or same_formula_weight_target > 0:
+            owner_weights = compute_same_formula_weights(
+                owner_weights,
+                owner_n_sf,
+                min_same_formula=min_same_formula,
+                same_formula_weight_target=same_formula_weight_target,
+            )
+            # Recompute effective domain share after same-formula weighting/filtering
+            eff_dom_sums = {d: 0.0 for d in raw_dom_counts}
+            for i in range(len(owner_row)):
+                wi = float(owner_weights[i])
+                if wi <= 0.0:
+                    continue
+                s_first = int(o_scans[o_scan_off[i]])
+                did = int(dom_ids[s_first])
+                dom_name = DOMAINS[did] if 0 <= did < len(DOMAINS) else "other"
+                eff_dom_sums[dom_name] = eff_dom_sums.get(dom_name, 0.0) + wi
+
+        n_active_owners = int(np.count_nonzero(owner_weights > 0.0))
         tot_n = max(1, len(owner_row))
         tot_w = max(1e-12, sum(eff_dom_sums.values()))
+        eff_mean_sf = (
+            float(np.dot(owner_weights, owner_n_sf) / max(1e-12, float(owner_weights.sum())))
+            if len(owner_row) > 0
+            else 0.0
+        )
         dom_summary = {
             d: {
                 "count": int(cnt),
                 "raw_share": round(cnt / tot_n, 4),
-                "eff_share": round(eff_dom_sums[d] / tot_w, 4),
+                "eff_share": round(eff_dom_sums.get(d, 0.0) / tot_w, 4),
             }
             for d, cnt in sorted(raw_dom_counts.items())
         }
         receipt = {
             "n_owners": int(len(owner_row)),
+            "n_active_owners": n_active_owners,
+            "n_owners_sf_ge10": int(np.count_nonzero(owner_n_sf >= 10)),
+            "n_owners_sf_ge23": int(np.count_nonzero(owner_n_sf >= 23)),
+            "min_same_formula": int(min_same_formula),
+            "same_formula_weight_target": int(same_formula_weight_target),
+            "eff_mean_same_formula": round(eff_mean_sf, 2),
             "n_scans": int(len(o_scans)),
             "n_universe_rivals": int(len(u_rows)),
             "n_mass_pool_mols": int(len(mass_sorted_row)),
@@ -310,6 +367,7 @@ class V4ExpandedBagSource:
             "n_blocked_owners": int(blk_receipt["total_blocked_owners"]),
             "n_blocked_copy_scans": int(blk_receipt["v4_copy_scans_count"]),
             "domain_rebalance": bool(domain_rebalance),
+            "domain_weights": {k: round(float(v), 4) for k, v in w_map.items()},
             "domain_summary": dom_summary,
             "load_s": round(time.monotonic() - t0, 2),
         }
