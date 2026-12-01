@@ -1062,6 +1062,7 @@ class GrammarFreeNLChannel(nn.Module):
         n_adducts: int = 22,
         n_fourier: int = 32,
         dropout: float = 0.10,
+        unexplained_only: bool = False,
     ):
         super().__init__()
         if d_gf % n_heads != 0:
@@ -1070,6 +1071,7 @@ class GrammarFreeNLChannel(nn.Module):
         self.n_heads = n_heads
         self.hd = d_gf // n_heads
         self.n_add_slots = max(32, int(n_adducts)) + 2
+        self.unexplained_only = bool(unexplained_only)
 
         self.fourier = Fourier(n_fourier)
         peak_in_dim = 4 * n_fourier + 8
@@ -1129,6 +1131,7 @@ class GrammarFreeNLChannel(nn.Module):
         cand_mol: torch.Tensor,  # (B_q, C)
         cand_valid: torch.Tensor,  # (B_q, C)
         out_dtype: torch.dtype,
+        supported_mask: torch.Tensor | None = None,  # (B_q, C, P) float in [0, 1]; 1 = 2-cut supported
     ) -> tuple[torch.Tensor, torch.Tensor]:
         B_q, P = mz.shape
         C = cand_mol.shape[1]
@@ -1212,6 +1215,9 @@ class GrammarFreeNLChannel(nn.Module):
             inter = torch.cat([q_ctx, h_f, q_ctx * h_f], dim=-1)
             ll_dt = self.ll_head[0].weight.dtype
             delta_ll = 5.0 * torch.tanh(self.ll_head(inter.to(ll_dt)).float().squeeze(-1) / 5.0).view(B_q, C, P)
+            if self.unexplained_only and supported_mask is not None:
+                unexpl = 1.0 - supported_mask.float().clamp(0.0, 1.0)
+                delta_ll = delta_ll * unexpl
             w_m = torch.where(peak_valid, w.float().clamp(min=0.0), torch.zeros_like(w, dtype=torch.float32))
             w_norm = w_m / w_m.sum(dim=-1, keepdim=True).clamp(min=1e-6)
             ll_bag_raw = (delta_ll * w_norm[:, None, :]).sum(dim=-1)
@@ -1315,6 +1321,7 @@ class SpecUni(nn.Module):
                 n_adducts=cfg.n_adducts,
                 n_fourier=min(32, cfg.n_fourier),
                 dropout=cfg.dropout,
+                unexplained_only=cfg.gf_unexplained_only,
             )
             if cfg.use_grammar_free_nl
             else None
@@ -2679,6 +2686,7 @@ class SpecUni(nn.Module):
                 cand_mol=cand_mol,
                 cand_valid=cand_valid,
                 out_dtype=x.dtype,
+                supported_mask=phys_res_peak[..., 3],
             )
             x = x + dx_gf
         if self.in_ctx_fusion is not None and library is not None:
