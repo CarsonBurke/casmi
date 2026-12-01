@@ -90,11 +90,15 @@ def score_specuni_panel(
     s_max: int = 12,
     library_sidecar: LibrarySidecar | None = None,
     use_tta: bool = False,
+    denoise_mode: str = "raw",
 ) -> pl.DataFrame:
     """Score a panel in FP16 with `K_chunk=32`, returning per-candidate unified & component scores."""
+    from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
     from casmi.specuni.tta import run_specuni_tta_from_raw
     store = PackedStore(packed_dir)
-    spectra = PackedSpectra.load(spectra_dir)
+    spectra_raw = PackedSpectra.load(spectra_dir)
+    denoise_cfg = DenoiseConfig.from_mode(denoise_mode)
+    spectra, orig_local_idx, _ = denoise_packed_spectra(spectra_raw, denoise_cfg)
     adduct_map = _build_adduct_map(spectra, model.cfg.adducts)
     model.eval()
 
@@ -170,7 +174,7 @@ def score_specuni_panel(
     from casmi.specuni.data import FastBagPacker
     from casmi.treecross.rag import assemble_sidecar_for_treecross
 
-    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max)
+    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max, orig_local_idx=orig_local_idx)
     use_fp16 = device.type == "cuda"
     chunks = [bags_meta[i0 : i0 + batch_queries] for i0 in range(0, len(bags_meta), batch_queries)]
 
@@ -198,7 +202,7 @@ def score_specuni_panel(
                     b_ids,
                     meta_cpu["cand_row_global"],
                     meta_cpu["peak_sid"],
-                    meta_cpu["peak_scan_local"][..., 1].numpy(),
+                    meta_cpu["peak_orig_local"],
                     meta_cpu["sb_peak_valid"].numpy(),
                 )
                 lib_ev = move_library(lib_ev, device)

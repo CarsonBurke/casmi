@@ -623,6 +623,7 @@ class FastBagPacker:
         adduct_map: np.ndarray | None = None,
         p_max: int = 160,
         library_sidecar=None,
+        orig_local_idx: np.ndarray | None = None,
     ):
         from functools import partial
 
@@ -634,6 +635,7 @@ class FastBagPacker:
         self.adduct_map = adduct_map
         self.p_max = int(p_max)
         self.library_sidecar = library_sidecar
+        self.orig_local_idx = orig_local_idx
         self._copies = store.column_copies(
             [name for group, names in GROUPS.items() if group is not None for name in names]
         )
@@ -816,6 +818,16 @@ class FastBagPacker:
             bag_spec_global[np.arange(B_tot)[:, None], np.clip(p_spos_np, 0, s_max - 1)],
             -1,
         )
+        p_loc_new = psl_np[..., 1]
+        if self.orig_local_idx is not None:
+            valid_p = (peak_sid_np >= 0) & (p_loc_new >= 0)
+            peak_orig_local_np = np.full_like(p_loc_new, -1)
+            if valid_p.any():
+                peak_orig_local_np[valid_p] = self.orig_local_idx[
+                    self.spectra.off[peak_sid_np[valid_p]] + p_loc_new[valid_p]
+                ]
+        else:
+            peak_orig_local_np = p_loc_new
         gpeaks_cap = max(1, int(raw_cpu["s_peaks"].long()[group_spec].sum().item()))
 
         meta_cpu: dict = {
@@ -823,6 +835,7 @@ class FastBagPacker:
             "b_perm": B_p,
             "cand_row_global": cand_row_global,
             "peak_sid": peak_sid_np,
+            "peak_orig_local": peak_orig_local_np,
             "physchem": physchem,
             "cand_mol": torch.from_numpy(cand_mol),
             "cand_valid": torch.from_numpy(cand_valid),
@@ -855,7 +868,7 @@ class FastBagPacker:
                 bag_ids_r,
                 cand_row_global[:B_r],
                 peak_sid_np[:B_r],
-                psl_np[:B_r, :, 1],
+                peak_orig_local_np[:B_r],
                 spec_batch_cpu["peak_valid"][:B_r].numpy(),
             )
             lib_all = assemble_perm_library_evidence(lib_r, B_p) if B_p > 0 else lib_r
