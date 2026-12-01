@@ -1,0 +1,236 @@
+"""Unit tests for C1NeuralMatcher: 3-coordinate alignment, permutation invariance, FP16 finiteness, and V4 embargo."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+
+from casmi.isoformer.c1_matcher import (
+    C1MatcherConfig,
+    C1NeuralMatcher,
+    ZERO_MATCH_FLOOR,
+    build_adduct_carrier_table,
+    extract_scan_pair_features,
+    score_candidate_pairs_neural,
+)
+from casmi.spectra import SpectrumStore
+from scripts.iso_rag.reference_guard import c1_pairs, copy_components, eligible_reference_rows
+
+
+def _write_mini_store(
+    path: Path,
+    *,
+    precursors: list[float],
+    peaks_list: list[list[tuple[float, float]]],
+    adducts: list[str],
+    modes: list[str],
+    libs: list[str],
+    mol_ids: list[int],
+    ces: list[float] | None = None,
+    high_res: list[bool] | None = None,
+) -> SpectrumStore:
+    path.mkdir(parents=True, exist_ok=True)
+    n = len(precursors)
+    if high_res is None:
+        high_res = [True] * n
+    if ces is None:
+        ces = [20.0] * n
+    mz_parts = [np.array([p[0] for p in pks], dtype=np.float32) for pks in peaks_list]
+    in_parts = [np.array([p[1] for p in pks], dtype=np.float32) for pks in peaks_list]
+    off = np.zeros(n + 1, dtype=np.int64)
+    for i, m in enumerate(mz_parts):
+        off[i + 1] = off[i] + len(m)
+    mz = np.concatenate(mz_parts) if any(len(m) for m in mz_parts) else np.zeros(0, dtype=np.float32)
+    inten = np.concatenate(in_parts) if any(len(x) for x in in_parts) else np.zeros(0, dtype=np.float32)
+
+    adduct_vocab = sorted(set(adducts))
+    adduct_idx = {a: i for i, a in enumerate(adduct_vocab)}
+    (path / "adducts.txt").write_text("\n".join(adduct_vocab))
+    np.save(path / "peak_off.npy", off)
+    np.save(path / "mz.npy", mz)
+    np.save(path / "intensity.npy", inten)
+    np.save(path / "ce.npy", np.array(ces, dtype=np.float32))
+    meta = pl.DataFrame({
+        "spec_row": np.arange(n, dtype=np.int64),
+        "spec_id": [f"S{i}" for i in range(n)],
+        "mol_id": np.array(mol_ids, dtype=np.int64),
+        "precursor_mz": np.array(precursors, dtype=np.float64),
+        "adduct_id": np.array([adduct_idx[a] for a in adducts], dtype=np.int16),
+        "lib_id": np.zeros(n, dtype=np.int8),
+        "domain_id": np.zeros(n, dtype=np.int8),
+        "mode": modes,
+        "adduct": adducts,
+        "lib": libs,
+        "high_res": high_res,
+    })
+    meta.write_parquet(path / "meta.parquet")
+    return SpectrumStore(path)
+
+
+def test_three_coordinate_alignment_and_drift_coherence(tmp_path: Path):
+    """Verify direct, neutral-loss, and exact carrier-shift alignment + signed ppm coherence."""
+    car, pol = build_adduct_carrier_table(["[M+H]+", "[M+Na]+", "[M-H]-"])
+    assert np.isclose(car[1] - car[0], 21.981942, atol=1e-4)
+    assert pol.tolist() == [1, 1, -1]
+
+    # Neutral mass M = 300.142724 -> [M+H]+ = 301.1500, [M+Na]+ = 323.131942
+    mh = 301.1500
+    mna = mh + (car[1] - car[0])
+    q_peaks = [(105.034, 0.5), (149.060, 0.8), (205.090, 1.0), (241.110, 0.6)]
+    # Ref [M+Na]+: two direct fragments + two Na-carrier-shifted fragments with coherent +12 ppm drift
+    drift = 1.0 + 12e-6
+    r_cross = [
+        (105.034 / drift, 0.4),
+        (149.060 / drift, 0.7),
+        ((205.090 + (mna - mh)) / drift, 0.9),
+        ((241.110 + (mna - mh)) / drift, 0.5),
+    ]
+    # Decoy with random +/-20 ppm errors on the same masses
+    r_noisy = [
+        (105.034 * (1.0 + 20e-6), 0.4),
+        (149.060 * (1.0 - 20e-6), 0.7),
+        ((205.090 + (mna - mh)) * (1.0 + 18e-6), 0.9),
+        ((241.110 + (mna - mh)) * (1.0 - 18e-6), 0.5),
+    ]
+    r_empty = [(322.9, 1.0)]  # above prec - 1.6 -> 0 fragment peaks
+
+    store = _write_mini_store(
+        tmp_path / "s",
+        precursors=[mh, mna, mna, mna],
+        peaks_list=[q_peaks, r_cross, r_noisy, r_empty],
+        adducts=["[M+H]+", "[M+Na]+", "[M+Na]+", "[M+Na]+"],
+        modes=["positive"] * 4,
+        libs=["massbank", "gnps", "gnps", "gnps"],
+        mol_ids=[1, 1, 2, 3],
+        ces=[20.0, 40.0, 40.0, 40.0],
+    )
+    pf, pm, ctx, nm = extract_scan_pair_features(
+        np.array([0, 0, 0]), np.array([1, 2, 3]), store, store
+    )
+    assert nm[0] == 4
+    assert nm[1] == 4
+    assert nm[2] == 0
+    assert pm[0].sum() == 4
+    assert pm[2].sum() == 0
+    # Cross-adduct carrier_cos > 0.3 and same_adduct == 0, same_pol == 1
+    assert ctx[0, 5] > 0.3
+    assert ctx[0, 21] == 0.0
+    assert ctx[0, 22] == 1.0
+    # Coherent +12 ppm drift has MUCH smaller signed_ppm_std (ctx[:, 18]) than random +/-20 ppm decoy!
+    assert ctx[0, 18] < ctx[1, 18] * 0.25
+
+
+def test_permutation_invariance_and_zero_match_floor():
+    """Verify exact permutation invariance over peak-pair tokens and scan pairs, plus zero-match floor."""
+    torch.manual_seed(42)
+    cfg = C1MatcherConfig(d_model=64, n_heads=4, n_layers=2, d_ff=128, dropout=0.0, t_max=8, m_max=6)
+    model = C1NeuralMatcher(cfg).eval()
+
+    b, m, t = 3, 6, 8
+    pf = torch.randn(b, m, t, cfg.peak_feat_dim)
+    pm = torch.zeros(b, m, t, dtype=torch.bool)
+    pm[0, :4, :5] = True
+    pm[1, :3, :3] = True
+    # Bag 2 has 0 peak matches across all pairs
+    pc = torch.randn(b, m, cfg.pair_ctx_dim)
+    pair_mask = torch.zeros(b, m, dtype=torch.bool)
+    pair_mask[0, :4] = True
+    pair_mask[1, :3] = True
+    pair_mask[2, :2] = True
+    has_pk = torch.tensor([True, True, False])
+
+    with torch.no_grad():
+        bl0, mpl0 = model(pf, pm, pc, pair_mask, has_any_peak_match=has_pk)
+
+    # Hard zero-match floor on bag 2
+    assert float(bl0[2]) == ZERO_MATCH_FLOOR
+    assert float(mpl0[2]) == ZERO_MATCH_FLOOR
+
+    # Permute peak tokens within each scan pair AND permute scan pairs within each bag
+    perm_t = torch.tensor([4, 2, 0, 7, 1, 6, 3, 5])
+    perm_m = torch.tensor([3, 0, 5, 1, 4, 2])
+    pf_p = pf[:, perm_m][:, :, perm_t]
+    pm_p = pm[:, perm_m][:, :, perm_t]
+    pc_p = pc[:, perm_m]
+    pair_mask_p = pair_mask[:, perm_m]
+
+    with torch.no_grad():
+        bl1, mpl1 = model(pf_p, pm_p, pc_p, pair_mask_p, has_any_peak_match=has_pk)
+
+    torch.testing.assert_close(bl0, bl1, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(mpl0, mpl1, atol=1e-5, rtol=1e-5)
+
+
+def test_fp16_finiteness_and_param_budget():
+    """Verify FP16/BF16 finiteness on empty, partial, and full bags + compact parameter budget."""
+    torch.manual_seed(7)
+    model = C1NeuralMatcher(C1MatcherConfig()).eval()
+    n_params = sum(p.numel() for p in model.parameters())
+    assert 300_000 < n_params < 800_000, f"Unexpected param count: {n_params}"
+
+    b, m, t = 4, 5, 16
+    pf = torch.randn(b, m, t, 14)
+    pm = torch.zeros(b, m, t, dtype=torch.bool)
+    pm[0, :3, :8] = True
+    pm[1, 0, :1] = True  # single peak
+    # bag 2: valid pair_mask but 0 peaks; bag 3: all pair_mask False
+    pc = torch.randn(b, m, 24)
+    pair_mask = torch.zeros(b, m, dtype=torch.bool)
+    pair_mask[0, :3] = True
+    pair_mask[1, 0] = True
+    pair_mask[2, :2] = True
+
+    with torch.no_grad(), torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        bl, mpl = model(pf, pm, pc, pair_mask, has_any_peak_match=torch.tensor([True, True, False, False]))
+    assert torch.isfinite(bl).all()
+    assert torch.isfinite(mpl).all()
+    assert float(bl[2]) == ZERO_MATCH_FLOOR
+    assert float(bl[3]) == ZERO_MATCH_FLOOR
+
+
+def test_v4_embargo_and_neural_scoring_pipeline(tmp_path: Path):
+    """End-to-end test: V4 embargo (copy component, same-lib, held-key) + score_candidate_pairs_neural."""
+    mh = 301.1500
+    mnh4 = mh + 17.02655
+    q_peaks = [(105.034, 0.5), (149.060, 0.8), (205.090, 1.0), (241.110, 0.6)]
+    r_cross = [(105.048, 0.4), (149.072, 0.7), (205.090 + 17.02655, 0.9), (241.110 + 17.02655, 0.5)]
+    r_decoy = [(88.111, 0.9), (133.222, 0.8), (191.333, 1.0)]
+
+    store = _write_mini_store(
+        tmp_path / "store",
+        precursors=[mh, mnh4, mh, mh, mh, mh],
+        peaks_list=[q_peaks, r_cross, q_peaks, q_peaks, q_peaks, r_decoy],
+        adducts=["[M+H]+", "[M+NH4]+", "[M+H]+", "[M+H]+", "[M+H]+", "[M+H]+"],
+        modes=["positive"] * 6,
+        libs=["massbank", "gnps", "massbank", "gnps", "gnps", "gnps"],
+        mol_ids=[10, 10, 10, 10, 20, 30],
+    )
+    key_t, key_h, key_d = "T" * 14, "H" * 14, "D" * 14
+    meta = store.meta.with_columns(
+        key=pl.Series([key_t, key_t, key_t, key_t, key_h, key_d], dtype=pl.String)
+    )
+    components = copy_components(np.arange(6, dtype=np.int64), np.array([[0, 3]], dtype=np.int64))
+    eligible = eligible_reference_rows(
+        meta.filter(pl.col("spec_row") > 0),
+        role_rows=np.arange(1, 6, dtype=np.int64),
+        held_keys=[key_t, key_h],
+        lane="w1",
+        blocked_rows=[],
+        w1_held_keys=[key_t],
+    )
+    bags = pl.DataFrame({"bag_id": [1], "spectra": [[0]]})
+    cands = pl.DataFrame({"bag_id": [1, 1, 1], "row": [100, 101, 102], "key": [key_t, key_h, key_d]})
+    pairs = c1_pairs(bags, cands, meta, eligible, components, precursor_da=0.02, cross_adduct=True)
+    assert set(pairs["lib_row"].to_list()) == {1, 5}
+    assert key_h not in pairs["key"].to_list()
+
+    model = C1NeuralMatcher(C1MatcherConfig(d_model=64, n_heads=4, n_layers=2, d_ff=128, dropout=0.0)).eval()
+    out = score_candidate_pairs_neural(pairs, store, store, model, torch.device("cpu"), use_fp16=False)
+    by_key = {r["key"]: r for r in out.iter_rows(named=True)}
+    assert by_key[key_t]["c1_max_n_matched"] == 4
+    assert np.isfinite(by_key[key_t]["c1_logit"])
+    assert by_key[key_d]["c1_max_n_matched"] == 0
+    assert by_key[key_d]["c1_logit"] == ZERO_MATCH_FLOOR
+    assert by_key[key_d]["c1_prob"] < 1e-5
