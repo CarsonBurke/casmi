@@ -54,7 +54,7 @@ def build_blocked_keys(root: Path = ROOT) -> tuple[set[str], dict]:
     sources: dict[str, int] = {}
     splits_dir = root / "data/splits"
     if (splits_dir / "queries.parquet").is_file():
-        ks = held_out_keys(splits_dir).tolist()
+        ks = held_out_keys(splits_dir, structures=root / "data/corpus/structures.parquet").tolist()
         blocked.update(ks)
         sources["data/splits"] = len(ks)
     for label, rel, col in (

@@ -324,12 +324,20 @@ def compute_bienc_loss(
 def _build_strict_v4_blocked(
     root: Path = ROOT,
     *,
-    s1p_excl_path: Path = DEFAULT_S1P_EXCL,
-    v4_blocked_keys_path: Path = DEFAULT_V4_BLOCKED_KEYS,
-    v4_blocked_owners_path: Path = DEFAULT_V4_BLOCKED_OWNERS,
-    v4_copy_scans_path: Path = DEFAULT_V4_COPY_SCANS,
+    s1p_excl_path: Path | None = None,
+    v4_blocked_keys_path: Path | None = None,
+    v4_blocked_owners_path: Path | None = None,
+    v4_copy_scans_path: Path | None = None,
 ) -> tuple[set[str], set[int], np.ndarray | None, np.ndarray | None, dict]:
     """Strictest V4 zero-exposure closure across splits, CLEAN_SERIES, NP500, H1, W1, and Omni-V4."""
+    if s1p_excl_path is None:
+        s1p_excl_path = root / "data/tmp/inverse2_20261121/refit/s1-novel-z/inverse-prepared/splits/train_excluded_mols.npy"
+    if v4_blocked_keys_path is None:
+        v4_blocked_keys_path = root / "data/tmp/omni_np_v4_20261125/corpus/blocked-keys.parquet"
+    if v4_blocked_owners_path is None:
+        v4_blocked_owners_path = root / "data/tmp/omni_np_v4_20261125/corpus/blocked-owners.npy"
+    if v4_copy_scans_path is None:
+        v4_copy_scans_path = root / "data/tmp/omni_np_v4_20261125/corpus/blocked-copy-scans.npy"
     blocked_keys, blk_rec = build_blocked_keys(root)
     blocked_owners: set[int] = set(np.load(s1p_excl_path).tolist()) if s1p_excl_path.is_file() else set()
     cs_excl = None
