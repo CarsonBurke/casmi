@@ -725,6 +725,8 @@ def compute_stage1_unified_loss(
     mol_has_graph: torch.Tensor | None = None,  # (N,) bool
     alpha_form: float = 0.0,
     w_form_aux: float = 0.0,
+    w_form_ce: float = 0.0,
+    w_form_cond_hub: float = 0.0,
     w_local: float = 0.55,
     w_global: float = 0.45,
     csls_alpha: float = 0.0,
@@ -760,6 +762,7 @@ def compute_stage1_unified_loss(
         c_emb = zm[cand_slot]  # (B, 1+K, M, D)
         local_cos = colbert_sim_local(zs, c_emb)  # (B, 1+K)
         pos_form_cos = zs.new_zeros(())
+        local_form_cos: torch.Tensor | None = None
         if use_form and zsf is not None and zmf is not None:
             cf_emb = zmf[cand_slot]  # (B, 1+K, d_form)
             local_form_cos = torch.einsum("bd,bkd->bk", zsf, cf_emb)
@@ -774,10 +777,36 @@ def compute_stage1_unified_loss(
         target_zero = torch.zeros(B, dtype=torch.long, device=zs.device)
         loss_local = F.cross_entropy(local_logits_m, target_zero)
 
+        # 1b. Direct local wrong-formula CE on `form_sim` (masks out same-formula isomers which share identical z_mol_form)
+        loss_form_ce = zs.new_zeros(())
+        if use_form and w_form_ce > 0.0 and local_form_cos is not None:
+            if mol_form_cont is not None:
+                truth_fc = mol_form_cont[cand_slot[:, :1]]  # (B, 1, 17)
+                neg_fc = mol_form_cont[cand_slot[:, 1:]]    # (B, K, 17)
+                same_form_neg = (neg_fc - truth_fc).abs().sum(dim=-1) < 1e-3
+                if mol_has_graph is not None:
+                    cand_hg = mol_has_graph[cand_slot]
+                    row_hg = cand_hg[:, 0]
+                    neg_no_g = ~cand_hg[:, 1:]
+                else:
+                    row_hg = torch.ones(B, dtype=torch.bool, device=zs.device)
+                    neg_no_g = torch.zeros_like(neg_coll)
+                form_neg_mask = neg_coll | same_form_neg | neg_no_g
+            else:
+                row_hg = torch.ones(B, dtype=torch.bool, device=zs.device)
+                form_neg_mask = neg_coll
+            has_wf = row_hg & (~form_neg_mask).any(dim=-1)
+            form_mask = torch.cat([torch.zeros((B, 1), dtype=torch.bool, device=zs.device), form_neg_mask], dim=1)
+            t_form = t.detach().clamp(max=16.0)
+            form_logits_m = (local_form_cos * t_form).masked_fill(form_mask, -1e9)
+            ce_per_row = F.cross_entropy(form_logits_m, target_zero, reduction="none")
+            loss_form_ce = (ce_per_row * has_wf.float()).sum() / has_wf.float().sum().clamp(min=1.0)
+
         # 2. Global (B, N) in-batch ColBERT (+ formula consistency) InfoNCE
         glob_cos = colbert_sim_global(zs, zm)  # (B, N)
-        if use_form and zsf is not None and zmf is not None:
-            glob_cos = glob_cos + float(alpha_form) * (zsf @ zmf.T)
+        glob_form_cos = (zsf @ zmf.T) if (use_form and zsf is not None and zmf is not None) else None
+        if glob_form_cos is not None:
+            glob_cos = glob_cos + float(alpha_form) * glob_form_cos
         glob_logits = glob_cos * t
         ar_b = torch.arange(B, device=zs.device)
         ar_n = torch.arange(N, device=zs.device)
@@ -796,10 +825,11 @@ def compute_stage1_unified_loss(
         glob_logits_m = glob_logits_adj.masked_fill(glob_coll, -1e9)
         loss_global = F.cross_entropy(glob_logits_m, ar_b)
 
-        # 2b. Direct molecule-hubness equalization (surgically removes spectrum-independent b(m) = E_{s'}[cos(s', m)]
-        #     averaged over all B-1 wrong spectra, without crushing tau or legitimate pos_cos!)
+        # 2b. Direct molecule-hubness equalization (zero-mean variance across molecules so positive ColBERT mean offset
+        #     never forces z_spec_form · z_mol_form negative!)
         valid_cand = ~local_mask
-        loss_hub_global = (col_hub_cos * col_hub_cos).mean()
+        col_hub_dev = col_hub_cos - col_hub_cos.mean()
+        loss_hub_global = (col_hub_dev * col_hub_dev).mean()
         cand_hub = col_hub_cos[cand_slot]  # (B, 1+K)
         vf_cand = valid_cand.float()
         vf_cnt = vf_cand.sum(dim=-1, keepdim=True).clamp(min=1.0)
@@ -807,15 +837,18 @@ def compute_stage1_unified_loss(
         cand_hub_dev = (cand_hub - cand_hub_mean) * vf_cand
         loss_hub_local = (cand_hub_dev * cand_hub_dev).sum() / vf_cand.sum().clamp(min=1.0)
 
-        # 2c. Nearest-wrong-spectrum conditional hubness (surgically kills domain/class priors like v_NP that cancel
-        #     globally across NP+e180 but survive inside 100%-NP SwapGuard panels! Zero metadata, pure geometry.)
+        # 2c. Nearest-wrong-spectrum conditional hubness (includes z_spec_form in neighbor metric + direct formula
+        #     conditional-hubness variance so wrong-spectrum NP O/C,N priors zero-center on NP500!)
         loss_cond_hub_var = zs.new_zeros(())
         loss_cond_hub_corr = zs.new_zeros(())
+        loss_form_cond_hub = zs.new_zeros(())
         cond_rho = zs.new_zeros(())
-        if B >= 4 and (w_cond_hub_var > 0.0 or w_cond_hub_corr > 0.0):
+        if B >= 4 and (w_cond_hub_var > 0.0 or w_cond_hub_corr > 0.0 or w_form_cond_hub > 0.0):
             with torch.no_grad():
                 zs_mean = F.normalize(zs.detach().mean(dim=1), dim=-1, eps=1e-6)  # (B, D)
                 s_ss = zs_mean @ zs_mean.T  # (B, B)
+                if use_form and zsf is not None:
+                    s_ss = s_ss + 0.5 * (zsf.detach() @ zsf.detach().T)
                 same_owner = truth_hash[:, None] == truth_hash[None, :]
                 s_ss = s_ss.masked_fill(same_owner, -1e9)
                 k_nn = min(int(cond_hub_k), max(B - 1, 1))
@@ -826,6 +859,12 @@ def compute_stage1_unified_loss(
             cond_hub_dev = (cond_hub - cond_hub_mean) * vf_cand
             loss_cond_hub_var = (cond_hub_dev * cond_hub_dev).sum() / vf_cand.sum().clamp(min=1.0)
             loss_cond_hub_corr, cond_rho = _masked_pearson_sq(local_cos, cond_hub, valid_cand)
+            if use_form and glob_form_cos is not None and w_form_cond_hub > 0.0:
+                cond_f_scores = glob_form_cos[nn_idx[:, :, None], cand_slot[:, None, :]]  # (B, k_nn, 1+K)
+                cond_f_hub = cond_f_scores.mean(dim=1)  # (B, 1+K)
+                cond_f_mean = (cond_f_hub * vf_cand).sum(dim=-1, keepdim=True) / vf_cnt
+                cond_f_dev = (cond_f_hub - cond_f_mean) * vf_cand
+                loss_form_cond_hub = (cond_f_dev * cond_f_dev).sum() / vf_cand.sum().clamp(min=1.0)
 
         # 3. Direct SwapGuard decorrelation on full (ColBERT + formula) scores (zero host syncs; detach tau on aux terms!)
         loss_swap_corr = zs.new_zeros(())
@@ -874,9 +913,12 @@ def compute_stage1_unified_loss(
             s_var = (((s_far - s_mean) ** 2) * vf_f).sum(dim=-1) / vc.squeeze(-1).clamp(min=1.0)
             loss_swap_var = (s_var * v_ok).sum() / v_ok.sum().clamp(min=1.0)
 
-        # 4. E[z_spec] centering (per slot, global + per-polarity) & explicit E[(z_mol · E[z_spec])^2]
+        # 4. E[z_spec] centering (per slot, global + per-polarity) + E[z_spec_form] centering & explicit E[(z_mol · E[z_spec])^2]
         mu_spec = zs.mean(dim=0)  # (Q, D)
         loss_spec_center = (mu_spec * mu_spec).sum(dim=-1).mean()
+        if use_form and zsf is not None:
+            mu_form = zsf.mean(dim=0)  # (d_form,)
+            loss_spec_center = loss_spec_center + 0.5 * (mu_form * mu_form).sum()
         for pol_val in (0, 1):
             pm = (polarity == pol_val).float()
             p_cnt = pm.sum()
@@ -928,6 +970,8 @@ def compute_stage1_unified_loss(
             + float(w_mol_mean_corr) * loss_mol_mean_corr
             + float(w_slot_div) * loss_slot_div
             + float(w_form_aux) * loss_form_aux
+            + float(w_form_ce) * loss_form_ce
+            + float(w_form_cond_hub) * loss_form_cond_hub
         )
 
         if not return_metrics:
@@ -946,6 +990,8 @@ def compute_stage1_unified_loss(
             "l_local": float(loss_local.item()),
             "l_global": float(loss_global.item()),
             "l_form_aux": float(loss_form_aux.item()),
+            "l_form_ce": float(loss_form_ce.item()),
+            "l_form_chub": float(loss_form_cond_hub.item()),
             "pos_form_cos": float(pos_form_cos.item()),
             "l_swap_corr": float(loss_swap_corr.item()),
             "l_swap_margin": float(loss_swap_margin.item()),

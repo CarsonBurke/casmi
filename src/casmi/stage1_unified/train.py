@@ -226,6 +226,8 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
                 mol_has_graph=mol_has_graph,
                 alpha_form=cfg.alpha_form if cfg.d_form > 0 else 0.0,
                 w_form_aux=args.w_form_aux if cfg.d_form > 0 else 0.0,
+                w_form_ce=args.w_form_ce if cfg.d_form > 0 else 0.0,
+                w_form_cond_hub=(args.w_form_cond_hub * aux_scale) if cfg.d_form > 0 else 0.0,
                 w_local=args.w_local,
                 w_global=args.w_global,
                 csls_alpha=args.csls_alpha,
@@ -274,8 +276,8 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
                 fh.write(json.dumps(row) + "\n")
             print(
                 f"[step {step+1:5d}/{total_steps}] loss={metrics['loss']:.4f} loc={metrics['l_local']:.3f} "
-                f"glob={metrics['l_global']:.3f} faux={metrics['l_form_aux']:.3f} fcos={metrics['pos_form_cos']:.3f} "
-                f"chub={metrics['cond_hub_std']:.4f} crho={metrics['cond_rho']:+.3f} "
+                f"glob={metrics['l_global']:.3f} faux={metrics['l_form_aux']:.3f} fce={metrics['l_form_ce']:.3f} "
+                f"fcos={metrics['pos_form_cos']:.3f} chub={metrics['cond_hub_std']:.4f} crho={metrics['cond_rho']:+.3f} "
                 f"top1={metrics['top1_loc']:.3f}/{metrics['top1_glob']:.3f} "
                 f"tau={metrics['tau']:.1f} pos={metrics['pos_cos']:.3f} "
                 f"scos={metrics['spec_slot_cos']:.3f} mcos={metrics['mol_slot_cos']:.3f} "
@@ -374,6 +376,8 @@ def main() -> None:
     p_tr.add_argument("--d-form", type=int, default=32)
     p_tr.add_argument("--alpha-form", type=float, default=0.25)
     p_tr.add_argument("--w-form-aux", type=float, default=0.30)
+    p_tr.add_argument("--w-form-ce", type=float, default=0.25)
+    p_tr.add_argument("--w-form-cond-hub", type=float, default=10.0)
     p_tr.add_argument("--fp-bit-dropout", type=float, default=0.20)
     p_tr.add_argument("--dropout", type=float, default=0.12)
     p_tr.add_argument("--init-tau", type=float, default=16.0)

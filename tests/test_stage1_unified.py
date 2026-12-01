@@ -417,3 +417,70 @@ def test_v4_formula_head_end_to_end_and_scoring():
     s_no_f = score_scans_against_mols(z_spec[:2].detach(), z_mol[:2].detach(), tau=16.0, agg="colbert")
     assert (s_same[0] - s_no_f[0]).item() > 3.5  # +0.25 * 16.0 = +4.0
     assert abs((s_same[1] - s_no_f[1]).item()) < 1e-4
+
+
+def test_v5_variance_centered_hub_global_and_form_ce_and_form_cond_hub():
+    """Verify v5 fixes: (1) loss_hub_global is zero-mean variance (ignores constant ColBERT mean offset),
+    (2) loss_form_ce masks same-formula isomers and supervises wrong-formula decoys cleanly,
+    (3) loss_form_cond_hub penalizes wrong-spectrum formula variance with finite gradients."""
+    torch.manual_seed(19)
+    B, K, N, Q, M, D, Df = 8, 3, 12, 2, 2, 8, 6
+    # All spectra and molecules share the exact same constant unit vector -> constant positive col_hub_cos = +1.0,
+    # zero variance across molecules -> variance-centered loss_hub_global MUST be 0 (not 1.0 as in v4!).
+    z_spec_const = F.normalize(torch.ones(B, Q, D), dim=-1)
+    z_mol_const = F.normalize(torch.ones(N, M, D), dim=-1)
+    cand_slot = torch.zeros(B, 1 + K, dtype=torch.long)
+    cand_slot[:, 0] = torch.arange(B)
+    cand_slot[:, 1] = (torch.arange(B) + 1) % B  # decoy 1: same formula as truth (will be masked in form_ce)
+    cand_slot[:, 2] = 8                          # decoy 2: wrong formula
+    cand_slot[:, 3] = 9                          # decoy 3: wrong formula
+    cand_valid = torch.ones(B, 1 + K, dtype=torch.bool)
+    mol_hash = torch.arange(200, 200 + N, dtype=torch.long)
+    truth_hash = mol_hash[:B]
+    cand_hash = mol_hash[cand_slot]
+    polarity = torch.tensor([0, 1, 0, 1, 0, 1, 0, 1], dtype=torch.long)
+    tau = torch.tensor(16.0)
+
+    _, m_const = compute_stage1_unified_loss(
+        z_spec_const, z_mol_const, cand_slot, cand_valid, cand_hash, mol_hash, truth_hash, polarity, tau,
+        w_hub_global=20.0, return_metrics=True,
+    )
+    assert m_const["l_hub_glob"] < 1e-6, f"Expected 0 variance-centered hub_global for constant embeddings, got {m_const['l_hub_glob']}"
+
+    # Now test form_ce (with same-formula masking) and form_cond_hub with learnable embeddings
+    z_spec = F.normalize(torch.randn(B, Q, D), dim=-1).requires_grad_(True)
+    z_mol = F.normalize(torch.randn(N, M, D), dim=-1).requires_grad_(True)
+    z_sf = F.normalize(torch.randn(B, Df), dim=-1).requires_grad_(True)
+    z_mf = F.normalize(torch.randn(N, Df), dim=-1).requires_grad_(True)
+    # Truths 0..B-1 share formula A; decoys 8..11 have distinct formula B
+    mol_form_cont = torch.zeros(N, 17)
+    mol_form_cont[:B, 0] = 2.0
+    mol_form_cont[B:, 0] = 3.5
+    mol_has_graph = torch.ones(N, dtype=torch.bool)
+
+    loss, metrics = compute_stage1_unified_loss(
+        z_spec, z_mol, cand_slot, cand_valid, cand_hash, mol_hash, truth_hash, polarity, tau,
+        z_spec_form=z_sf, z_mol_form=z_mf,
+        mol_form_cont=mol_form_cont, mol_has_graph=mol_has_graph,
+        alpha_form=0.25, w_form_ce=0.25, w_form_cond_hub=10.0,
+        return_metrics=True,
+    )
+    assert torch.isfinite(loss)
+    assert metrics["l_form_ce"] > 0.0
+    assert metrics["l_form_chub"] >= 0.0
+    loss.backward()
+    assert z_sf.grad is not None and torch.isfinite(z_sf.grad).all()
+    assert z_mf.grad is not None and torch.isfinite(z_mf.grad).all()
+
+    # If truth perfectly matches z_sf (+1) and wrong-formula decoys are orthogonal (0), l_form_ce must be tiny
+    # even though same-formula decoy 1 ALSO has cosine +1 (proving same-formula masking works!)
+    z_sf_perf = torch.zeros(B, Df); z_sf_perf[:, 0] = 1.0
+    z_mf_perf = torch.zeros(N, Df); z_mf_perf[:B, 0] = 1.0; z_mf_perf[B:, 1] = 1.0
+    _, m_perf = compute_stage1_unified_loss(
+        z_spec.detach(), z_mol.detach(), cand_slot, cand_valid, cand_hash, mol_hash, truth_hash, polarity, tau,
+        z_spec_form=z_sf_perf, z_mol_form=z_mf_perf,
+        mol_form_cont=mol_form_cont, mol_has_graph=mol_has_graph,
+        alpha_form=0.25, w_form_ce=0.25, w_form_cond_hub=10.0,
+        return_metrics=True,
+    )
+    assert m_perf["l_form_ce"] < 1e-4, f"Same-formula decoy was not masked in form_ce: l_form_ce={m_perf['l_form_ce']}"
