@@ -281,7 +281,14 @@ def run_specuni_tta_from_raw(
     )
 
     frag_code, frag_stat, frag_atoms = build_head2_frags_from_head1(
-        fwd_ev, raw, physical, grid_peak_idx, cand_mol, cand_valid, a_max=model.cfg.a_max
+        fwd_ev,
+        raw,
+        physical,
+        grid_peak_idx,
+        cand_mol,
+        cand_valid,
+        a_max=model.cfg.a_max,
+        use_real_frag_atoms=model.cfg.use_real_frag_atoms,
     )
 
     # 5. Stock forward (NoRAG) ONCE

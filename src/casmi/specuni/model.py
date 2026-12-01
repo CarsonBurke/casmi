@@ -65,9 +65,11 @@ from casmi.specuni.ionize_head import N_BAG_ION_FEATURES, IonizeSubHead, score_i
 from casmi.treecross.model import (
     N_BUDGET_FEATURES,
     N_CLEAVED_FEATURES,
+    CrossAttn,
     FormulaCandComparativeBlock,
     MISTPairBias,
     MultiScanBagEncoder,
+    NeutralLossPairBias,
     PeakCompHead,
     TreeCrossAxialLayer,
     _allow_self,
@@ -182,8 +184,38 @@ class SpecUniDuelHead(nn.Module):
             for _ in range(cfg.duel_axial_layers)
         )
 
-        self.obs_pool_q = nn.Linear(d, 1)
-        self.abs_pool_q = nn.Linear(d, 1)
+        if cfg.use_attn_pooling:
+            self.obs_pool_q = nn.Linear(d, 4)
+            self.obs_pool_alpha = nn.Parameter(torch.tensor([1.0, 0.5, 0.1, 0.0]))
+            self.obs_pool_v = nn.Linear(d, d)
+            self.obs_pool_out = nn.Linear(d, d)
+            self.abs_pool_q = nn.Linear(d, 4)
+            self.abs_pool_alpha = nn.Parameter(torch.tensor([1.0, 0.5, 0.1, 0.0]))
+            self.abs_pool_v = nn.Linear(d, d)
+            self.abs_pool_out = nn.Linear(d, d)
+            # 1-layer Pre-Norm Cross-Scan Self-Attention (H=4) + 2-slot PMA
+            self.xscan_heads = 4
+            self.xscan_pair_mlp = nn.Sequential(nn.Linear(7, 16), nn.GELU(), nn.Linear(16, self.xscan_heads))
+            nn.init.zeros_(self.xscan_pair_mlp[-1].weight)
+            nn.init.zeros_(self.xscan_pair_mlp[-1].bias)
+            self.xscan_ln = nn.LayerNorm(d)
+            self.xscan_qkv = nn.Linear(d, 3 * d)
+            self.xscan_out = nn.Linear(d, d)
+            nn.init.zeros_(self.xscan_out.weight)
+            nn.init.zeros_(self.xscan_out.bias)
+            self.pma_q_scan = nn.Parameter(torch.randn(1, 2, d) * 0.02)
+            self.pma_ln_kv = nn.LayerNorm(d)
+            self.pma_q = nn.Linear(d, d)
+            self.pma_kv = nn.Linear(d, 2 * d)
+            self.pma_out = nn.Linear(d, d)
+        else:
+            self.obs_pool_q = nn.Linear(d, 1)
+            self.abs_pool_q = nn.Linear(d, 1)
+            self.obs_pool_alpha = self.obs_pool_v = self.obs_pool_out = None
+            self.abs_pool_alpha = self.abs_pool_v = self.abs_pool_out = None
+            self.xscan_heads = 0
+            self.xscan_pair_mlp = self.xscan_ln = self.xscan_qkv = self.xscan_out = None
+            self.pma_q_scan = self.pma_ln_kv = self.pma_q = self.pma_kv = self.pma_out = None
         self.scan_fuse = nn.Sequential(nn.Linear(2 * d + 6, d), nn.LayerNorm(d), nn.SiLU(), nn.Linear(d, d))
 
         self.ce_centers = nn.Parameter(torch.tensor([10.0, 25.0, 45.0]), requires_grad=False)
@@ -249,6 +281,7 @@ class SpecUniDuelHead(nn.Module):
         top_u: torch.Tensor,
         top_e: torch.Tensor,
         h_cand: torch.Tensor,  # (B, K, d_cross)
+        scan_adduct: torch.Tensor | None = None,
         chunk_k: int = 32,
         presorted: bool = False,
     ) -> dict[str, torch.Tensor]:
@@ -298,9 +331,26 @@ class SpecUniDuelHead(nn.Module):
         for layer in self.obs_axial:
             H_obs = layer(H_obs, pk_cand_ok)
 
-        obs_q = self.obs_pool_q(H_obs).squeeze(-1).float() + torch.log(peak_w.clamp_min(1e-5))[:, None]
-        obs_att = _seg_softmax(obs_q, gpeak_group, G, pk_cand_ok, presorted=True)
-        z_obs = _seg_sum(obs_att[:, :, None].to(H_obs.dtype) * H_obs, gpeak_group, G, presorted=True)
+        if self.cfg.use_attn_pooling and self.obs_pool_alpha is not None:
+            d_duel = H_obs.shape[-1]
+            hd_pool = d_duel // 4
+            log_pw = torch.log(peak_w.clamp_min(1e-5))[:, None, None]
+            obs_q = self.obs_pool_q(H_obs).float() + self.obs_pool_alpha[None, None, :] * log_pw
+            obs_att = _seg_softmax(
+                obs_q.reshape(-1, K * 4), gpeak_group, G, pk_cand_ok.repeat_interleave(4, dim=1), presorted=True
+            ).view(-1, K, 4)
+            v_obs = self.obs_pool_v(H_obs).view(-1, K, 4, hd_pool)
+            z_obs = _seg_sum(
+                (obs_att[:, :, :, None].to(v_obs.dtype) * v_obs).reshape(-1, K, d_duel),
+                gpeak_group,
+                G,
+                presorted=True,
+            )
+            z_obs = self.obs_pool_out(z_obs)
+        else:
+            obs_q = self.obs_pool_q(H_obs).squeeze(-1).float() + torch.log(peak_w.clamp_min(1e-5))[:, None]
+            obs_att = _seg_softmax(obs_q, gpeak_group, G, pk_cand_ok, presorted=True)
+            z_obs = _seg_sum(obs_att[:, :, None].to(H_obs.dtype) * H_obs, gpeak_group, G, presorted=True)
 
         # 2. Comparative Predicted-ABSENT Falsification Tensor U[g, j, k]
         absent = build_comparative_absent_tensor(
@@ -348,11 +398,21 @@ class SpecUniDuelHead(nn.Module):
 
         p_max_j = _masked_max_k(P_k, abs_cand_ok, dim=2).squeeze(-1)
         abs_prior = torch.log((chan_w * p_max_j).clamp_min(1e-7))[:, :, None]
-        abs_q = self.abs_pool_q(H_abs).squeeze(-1).float() + abs_prior
         any_abs_j = abs_cand_ok.any(dim=1, keepdim=True)
-        abs_att = torch.softmax(abs_q.masked_fill(~(abs_cand_ok | ~any_abs_j), -1e9), dim=1)
-        abs_att = torch.where(abs_cand_ok, abs_att, torch.zeros_like(abs_att))
-        z_abs = (abs_att[:, :, :, None].to(H_abs.dtype) * H_abs).sum(dim=1)
+        if self.cfg.use_attn_pooling and self.abs_pool_alpha is not None:
+            d_duel = H_abs.shape[-1]
+            hd_pool = d_duel // 4
+            abs_q = self.abs_pool_q(H_abs).float() + self.abs_pool_alpha[None, None, None, :] * abs_prior[..., None]
+            abs_att = torch.softmax(abs_q.masked_fill(~(abs_cand_ok | ~any_abs_j)[..., None], -1e9), dim=1)
+            abs_att = torch.where(abs_cand_ok[..., None], abs_att, torch.zeros_like(abs_att))
+            v_abs = self.abs_pool_v(H_abs).view(G, -1, K, 4, hd_pool)
+            z_abs = (abs_att[:, :, :, :, None].to(v_abs.dtype) * v_abs).sum(dim=1).reshape(G, K, d_duel)
+            z_abs = self.abs_pool_out(z_abs)
+        else:
+            abs_q = self.abs_pool_q(H_abs).squeeze(-1).float() + abs_prior
+            abs_att = torch.softmax(abs_q.masked_fill(~(abs_cand_ok | ~any_abs_j), -1e9), dim=1)
+            abs_att = torch.where(abs_cand_ok, abs_att, torch.zeros_like(abs_att))
+            z_abs = (abs_att[:, :, :, None].to(H_abs.dtype) * H_abs).sum(dim=1)
 
         # 3. Candidate-Symmetric Spectrum-Support Gate
         gv = group_valid & group_real[:, None]
@@ -443,10 +503,111 @@ class SpecUniDuelHead(nn.Module):
         alpha_g = _seg_softmax(rel_logit, group_bag, B, group_real, presorted=presorted)
         ll_weight_g = alpha_g * bag_cnt[group_bag]
 
-        Z = _seg_sum(alpha_g[:, None, None] * z_kin_f, group_bag, B, presorted=presorted)
-        Z_max = _seg_max(alpha_g[:, None, None] * z_kin_f, group_bag, B, group_real)
-        Z = (Z - _masked_mean_k(Z, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
-        Z_max = (Z_max - _masked_mean_k(Z_max, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
+        if self.cfg.use_attn_pooling and self.xscan_qkv is not None and self.pma_q_scan is not None:
+            # Cross-Scan Transformer (H=4) + 2-slot PMA over dense (B, S_max, K, d)
+            S_max = int(self.cfg.s_max)
+            d_duel = z_kin.shape[-1]
+            H_xs = self.xscan_heads
+            hd_xs = d_duel // H_xs
+
+            b_ar_g = torch.arange(B, device=dev)[None, :]
+            g_ar = torch.arange(G, device=dev)
+            bag_oh = (group_bag[:, None] == b_ar_g) & group_real[:, None]  # (G, B)
+            g_spos = (bag_oh.long().cumsum(dim=0) - 1)[g_ar, group_bag.clamp(0, B - 1)]
+            g_in_range = group_real & (g_spos >= 0) & (g_spos < S_max)
+            flat_bs = torch.where(g_in_range, group_bag.clamp(0, B - 1) * S_max + g_spos.clamp(0, S_max - 1), B * S_max)
+
+            z_dense = torch.zeros((B * S_max + 1, K, d_duel), dtype=z_kin.dtype, device=dev)
+            z_dense.index_add_(0, flat_bs, z_kin.masked_fill(~g_in_range[:, None, None], 0.0))
+            z_dense = z_dense[: B * S_max].view(B, S_max, K, d_duel)
+
+            sv_dense = torch.zeros((B * S_max + 1,), dtype=torch.float32, device=dev)
+            sv_dense.index_add_(0, flat_bs, g_in_range.float())
+            s_valid_dense = sv_dense[: B * S_max].view(B, S_max) > 0.5
+
+            rel_dense = torch.zeros((B * S_max + 1,), dtype=torch.float32, device=dev)
+            rel_dense.index_add_(0, flat_bs, torch.where(g_in_range, rel_logit, torch.zeros_like(rel_logit)))
+            rel_dense = rel_dense[: B * S_max].view(B, S_max)
+
+            # Build scan-pair bias (B, 4, S_max, S_max) from (dCE, |dCE|, both_ce, same_pol, same_add, step_i, step_j)
+            ce_cnt_g = ce_known.float().sum(dim=-1)
+            ce_m_g = (ce_vals.float() * ce_known.float()).sum(dim=-1) / ce_cnt_g.clamp_min(1.0)
+            has_ce_g = (ce_cnt_g > 0.5).float()
+            pol_g = scan_feat[:, 2 * MAX_CE_VALUES].float()
+            step_g = scan_feat[:, 2 * MAX_CE_VALUES + 5].float()
+            add_g = scan_adduct.float() if scan_adduct is not None else torch.zeros((G,), dtype=torch.float32, device=dev)
+            s_meta_g = torch.stack((ce_m_g, has_ce_g, pol_g, add_g, step_g), dim=-1)
+            s_meta_dense = torch.zeros((B * S_max + 1, 5), dtype=torch.float32, device=dev)
+            s_meta_dense.index_add_(0, flat_bs, s_meta_g * g_in_range[:, None].float())
+            s_meta_dense = s_meta_dense[: B * S_max].view(B, S_max, 5)
+            ce_m_d = s_meta_dense[..., 0]
+            has_ce_d = s_meta_dense[..., 1] > 0.5
+            pol_d = s_meta_dense[..., 2]
+            add_d = s_meta_dense[..., 3]
+            step_d = s_meta_dense[..., 4]
+
+            both_ce_d = (has_ce_d[:, :, None] & has_ce_d[:, None, :]).float()
+            dce_d = torch.where(both_ce_d > 0.5, (ce_m_d[:, None, :] - ce_m_d[:, :, None]) / 50.0, 0.0).clamp(-3.0, 3.0)
+            same_pol_d = ((pol_d[:, :, None] - pol_d[:, None, :]).abs() < 0.5).float()
+            same_add_d = ((add_d[:, :, None] - add_d[:, None, :]).abs() < 0.5).float()
+            sp_feat = torch.stack(
+                (
+                    dce_d,
+                    dce_d.abs(),
+                    both_ce_d,
+                    same_pol_d,
+                    same_add_d,
+                    step_d[:, :, None].expand(B, S_max, S_max),
+                    step_d[:, None, :].expand(B, S_max, S_max),
+                ),
+                dim=-1,
+            ).to(dtype)
+            sp_bias = self.xscan_pair_mlp(sp_feat).permute(0, 3, 1, 2)  # (B, 4, S_max, S_max)
+
+            z_bk = z_dense.permute(0, 2, 1, 3).reshape(B * K, S_max, d_duel)
+            q_xs, k_xs, v_xs = (
+                self.xscan_qkv(self.xscan_ln(z_bk))
+                .view(B * K, S_max, 3, H_xs, hd_xs)
+                .permute(2, 0, 3, 1, 4)
+                .unbind(0)
+            )
+            q_xs, k_xs = F.rms_norm(q_xs, (hd_xs,)).to(v_xs.dtype), F.rms_norm(k_xs, (hd_xs,)).to(v_xs.dtype)
+            eye_s = torch.eye(S_max, device=dev, dtype=torch.bool)[None, None, :, :]
+            neg_xs = _neg_mask(q_xs.dtype)
+            xs_bias = sp_bias.to(q_xs.dtype).masked_fill(~(s_valid_dense[:, None, None, :] | eye_s), neg_xs)
+            xs_bias_bk = xs_bias[:, None].expand(B, K, H_xs, S_max, S_max).reshape(B * K, H_xs, S_max, S_max).contiguous()
+            a_xs = F.scaled_dot_product_attention(q_xs, k_xs, v_xs, attn_mask=xs_bias_bk)
+            z_bk = z_bk + self.xscan_out(a_xs.transpose(1, 2).reshape(B * K, S_max, d_duel))
+            sv_bk = s_valid_dense[:, None, :].expand(B, K, S_max).reshape(B * K, S_max)
+            z_bk = z_bk * sv_bk[:, :, None].to(z_bk.dtype)
+
+            # 2-slot PMA cross-attending over scans with rel_logit as additive key bias
+            q_pma = self.pma_q(self.pma_q_scan.to(z_bk.dtype)).expand(B * K, -1, -1)
+            q_pma = q_pma.view(B * K, 2, H_xs, hd_xs).transpose(1, 2)
+            k_pma, v_pma = (
+                self.pma_kv(self.pma_ln_kv(z_bk))
+                .view(B * K, S_max, 2, H_xs, hd_xs)
+                .permute(2, 0, 3, 1, 4)
+                .unbind(0)
+            )
+            q_pma, k_pma = F.rms_norm(q_pma, (hd_xs,)).to(v_pma.dtype), F.rms_norm(k_pma, (hd_xs,)).to(v_pma.dtype)
+            any_s = s_valid_dense.any(dim=-1, keepdim=True)
+            safe_s = s_valid_dense | (~any_s & (torch.arange(S_max, device=dev)[None, :] == 0))
+            pma_bias = torch.where(safe_s, rel_dense, torch.full_like(rel_dense, neg_xs)).to(q_pma.dtype)
+            pma_bias_bk = pma_bias[:, None, None, None, :].expand(B, K, H_xs, 2, S_max).reshape(B * K, H_xs, 2, S_max).contiguous()
+            out_pma = F.scaled_dot_product_attention(q_pma, k_pma, v_pma, attn_mask=pma_bias_bk)
+            out_pma = self.pma_out(out_pma.transpose(1, 2).reshape(B * K, 2, d_duel)).view(B, K, 2, d_duel).float()
+            out_pma = out_pma * any_s[:, None, None].float()
+
+            Z = out_pma[:, :, 0, :]
+            Z_max = out_pma[:, :, 1, :]
+            Z = (Z - _masked_mean_k(Z, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
+            Z_max = (Z_max - _masked_mean_k(Z_max, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
+        else:
+            Z = _seg_sum(alpha_g[:, None, None] * z_kin_f, group_bag, B, presorted=presorted)
+            Z_max = _seg_max(alpha_g[:, None, None] * z_kin_f, group_bag, B, group_real)
+            Z = (Z - _masked_mean_k(Z, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
+            Z_max = (Z_max - _masked_mean_k(Z_max, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
         LL = _seg_sum(ll_weight_g[:, None] * ll_diff, group_bag, B, presorted=presorted)
         LL = (LL - _masked_mean_k(LL, bag_cand_valid, dim=1)) * bag_cand_valid.float()
         abs_mass_bag = _seg_sum(alpha_g[:, None] * abs_mass_diff, group_bag, B, presorted=presorted)
@@ -629,6 +790,11 @@ class SpecUni(nn.Module):
         nn.init.zeros_(self.phys_res_in[-1].bias)
 
         self.mist_bias = MISTPairBias(cfg.cross_heads) if cfg.use_mist_bias else None
+        self.cross_nl_bias = (
+            NeutralLossPairBias(cfg.cross_heads, use_triangle=cfg.use_nl_triangle)
+            if cfg.use_nl_pair_bias
+            else None
+        )
         self.cross_rope = MassRoPE(cfg.cross_heads, d // cfg.cross_heads)
         self.cross_layers = nn.ModuleList(
             TreeCrossAxialLayer(
@@ -647,11 +813,30 @@ class SpecUni(nn.Module):
         )
         self.peak_comp = PeakCompHead(d) if cfg.use_peak_comp else None
         self.peak_ln = nn.LayerNorm(d)
-        self.peak_pool = nn.Linear(d, 4)
-        self.peak_out = nn.Linear(4 * d, d)
-        self.atom_delta_proj = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d))
-        nn.init.normal_(self.atom_delta_proj[-1].weight, std=0.02)
-        nn.init.zeros_(self.atom_delta_proj[-1].bias)
+        if cfg.use_attn_pooling:
+            self.peak_pool = None
+            self.peak_pma_q = nn.Parameter(torch.randn(1, 4, d) * 0.02)
+            self.peak_pma_cross = CrossAttn(d, cfg.cross_heads, dropout=cfg.dropout, use_ssmax=False)
+            self.peak_pma_sa_ln = nn.LayerNorm(d)
+            self.peak_pma_sa_qkv = nn.Linear(d, 3 * d)
+            self.peak_pma_sa_out = nn.Linear(d, d)
+            nn.init.zeros_(self.peak_pma_sa_out.weight)
+            nn.init.zeros_(self.peak_pma_sa_out.bias)
+            self.peak_out = nn.Linear(4 * d, d)
+            self.atom_delta_ln = nn.LayerNorm(d)
+            self.atom_delta_pool = nn.Linear(d, 4)
+            self.atom_delta_proj = nn.Sequential(nn.LayerNorm(4 * d), nn.Linear(4 * d, d))
+            nn.init.normal_(self.atom_delta_proj[-1].weight, std=0.02)
+            nn.init.zeros_(self.atom_delta_proj[-1].bias)
+        else:
+            self.peak_pool = nn.Linear(d, 4)
+            self.peak_pma_q = self.peak_pma_cross = None
+            self.peak_pma_sa_ln = self.peak_pma_sa_qkv = self.peak_pma_sa_out = None
+            self.peak_out = nn.Linear(4 * d, d)
+            self.atom_delta_ln = self.atom_delta_pool = None
+            self.atom_delta_proj = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d))
+            nn.init.normal_(self.atom_delta_proj[-1].weight, std=0.02)
+            nn.init.zeros_(self.atom_delta_proj[-1].bias)
 
         # IntensityBudget + 3 detached Head-1 bag scalars (LL_fwd_diff, explained, unmatched)
         self.budget_proj = (
@@ -942,17 +1127,26 @@ class SpecUni(nn.Module):
         K_E = ce_eff.shape[1]
         use_ckpt = fwd.cfg.checkpoint_energies and self.training and torch.is_grad_enabled()
         n_pairs = h_in.shape[0]
+        SL = projected.shape[0]
+        pair_frag_idx = indexed["pair_frag"]
+        slot_max_logit: torch.Tensor | None = None
         pair_chunk = 400_000
         if not self.training and n_pairs > pair_chunk:
             # Stream pair chunks directly into (R, ITEMS) via logaddexp -> <0.3 GiB VRAM even on 12-scan H1-k128!
             with torch.autocast(dev.type, enabled=False):
                 row_logits_k = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
+                if self.cfg.use_attn_pooling:
+                    slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
                 for k in range(K_E):
                     gk, bk = gamma_e[:, k], beta_e[:, k]
                     acc = torch.full((R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
                     for p0 in range(0, n_pairs, pair_chunk):
                         p1 = min(p0 + pair_chunk, n_pairs)
                         ck = fwd._energy_capped(h_in[p0:p1], gk, bk, pair_spec[p0:p1])
+                        if slot_max_logit is not None:
+                            slot_max_logit.scatter_reduce_(
+                                0, pair_frag_idx[p0:p1], ck.detach().float().amax(dim=-1), reduce="amax", include_self=True
+                            )
                         sub = segment_lse_2d(ck, pair_row[p0:p1], R, presorted=False, all_finite=False)
                         acc = torch.logaddexp(acc, sub)
                     row_logits_k[k] = acc
@@ -967,6 +1161,11 @@ class SpecUni(nn.Module):
                 per_k.append(ck)
             with torch.autocast(dev.type, enabled=False):
                 capped_all = per_k[0] if K_E == 1 else torch.cat(per_k, dim=-1)
+                if self.cfg.use_attn_pooling:
+                    slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
+                    slot_max_logit.scatter_reduce_(
+                        0, pair_frag_idx, capped_all.detach().float().amax(dim=-1), reduce="amax", include_self=True
+                    )
                 pooled = segment_lse_2d(capped_all, pair_row, R, presorted=presorted, all_finite=True)
                 row_logits_k = pooled.view(R, K_E, ITEMS).permute(1, 0, 2)
 
@@ -1066,6 +1265,7 @@ class SpecUni(nn.Module):
                 fwd_batch["ce"],
                 fwd_batch["precursor_mz"],
                 w_safe,
+                slot_max_logit=slot_max_logit,
             )
             peak_spec = indexed["peak_spec"]
 
@@ -1097,6 +1297,11 @@ class SpecUni(nn.Module):
             "peak_mz": full["peak_mz"].float(),
             "peak_feat": fwd_batch["peak_feat"],
             "peak_spec": peak_spec,
+            "e_peak": e_peak,
+            "e_row": e_row,
+            "ew": ew,
+            "real_e": real_e,
+            "adduct_id": indexed["adduct_id"],
         }
         if return_tta_cache:
             out_d["_tta_log_p_all"] = log_p_all
@@ -1132,6 +1337,7 @@ class SpecUni(nn.Module):
         ce: torch.Tensor,
         precursor_mz: torch.Tensor,
         w_safe: torch.Tensor,
+        slot_max_logit: torch.Tensor | None = None,
     ):
         """Compiled Head-1 post-processing: per-peak residuals, fragment emb, top-T absent ions, scan features."""
         dev = peak_spec.device
@@ -1161,8 +1367,14 @@ class SpecUni(nn.Module):
         # Fragment embeddings for Head 3 (detached trunk -> trainable duel_frag_proj)
         slot_real = slot_form < U
         frag_emb = self.duel_frag_proj(projected_d)
-        form_cnt = _seg_sum(slot_real.float(), slot_form.clamp(max=U - 1), U).clamp_min(1.0)
-        form_emb = _seg_sum(frag_emb.masked_fill(~slot_real[:, None], 0.0), slot_form.clamp(max=U - 1), U) / form_cnt[:, None].to(frag_emb.dtype)
+        if self.cfg.use_attn_pooling and slot_max_logit is not None:
+            # Emission-weighted pooling per formula instead of uniform 1 / form_cnt
+            slot_score = torch.where(slot_max_logit.isfinite(), slot_max_logit.clamp(-30.0, 30.0), torch.zeros_like(slot_max_logit))
+            slot_w = _seg_softmax(slot_score, slot_form.clamp(max=U - 1), U, slot_real)
+            form_emb = _seg_sum(slot_w[:, None].to(frag_emb.dtype) * frag_emb, slot_form.clamp(max=U - 1), U)
+        else:
+            form_cnt = _seg_sum(slot_real.float(), slot_form.clamp(max=U - 1), U).clamp_min(1.0)
+            form_emb = _seg_sum(frag_emb.masked_fill(~slot_real[:, None], 0.0), slot_form.clamp(max=U - 1), U) / form_cnt[:, None].to(frag_emb.dtype)
         row_emb = _gather_nd(form_emb, row_formula)
 
         e_obs = _seg_sum(ew[:, None].to(row_emb.dtype) * _gather_nd(row_emb, e_row), e_peak, Q, presorted=True)
@@ -1459,6 +1671,7 @@ class SpecUni(nn.Module):
         phys_res_peak: torch.Tensor,
         u_atom_cand: torch.Tensor | None,
         cand_formula_id: torch.Tensor | None,
+        pmz: torch.Tensor | None = None,
     ):
         B_q, P = mz.shape
         C = cand_mol.shape[1]
@@ -1533,17 +1746,24 @@ class SpecUni(nn.Module):
 
         eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
         neg_p = _neg_mask(x.dtype)
+        bnl = self.cross_nl_bias(mz, pmz, w, peak_valid).to(x.dtype) if self.cross_nl_bias is not None else None
         if self.mist_bias is not None:
             if ann.dim() == 3:
-                bm = self.mist_bias(ann, w, ce, peak_valid).to(x.dtype).clamp(min=neg_p)
+                bm = self.mist_bias(ann, w, ce, peak_valid).to(x.dtype)
+                if bnl is not None:
+                    bm = bm + bnl
+                bm = bm.clamp(min=neg_p)
                 bm = bm.masked_fill(~(peak_valid[:, None, None, :] | eye_p), neg_p)
                 pair_bias = bm.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P).contiguous()
             else:
                 ce_p = ce.unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
-                bm = self.mist_bias(ann.reshape(N_pair, P, -1), w_pair, ce_p, p_valid_pair).to(x.dtype).clamp(min=neg_p)
+                bm = self.mist_bias(ann.reshape(N_pair, P, -1), w_pair, ce_p, p_valid_pair).to(x.dtype)
+                if bnl is not None:
+                    bm = bm + bnl.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P)
+                bm = bm.clamp(min=neg_p)
                 pair_bias = bm.masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), neg_p).contiguous()
         else:
-            pair_bias = torch.zeros((B_q, self.cfg.cross_heads, P, P), dtype=x.dtype, device=x.device)
+            pair_bias = bnl if bnl is not None else torch.zeros((B_q, self.cfg.cross_heads, P, P), dtype=x.dtype, device=x.device)
             pair_bias = pair_bias.masked_fill(~(peak_valid[:, None, None, :] | eye_p), neg_p)
             pair_bias = pair_bias.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P).contiguous()
 
@@ -1600,11 +1820,38 @@ class SpecUni(nn.Module):
     ) -> torch.Tensor:
         N_pair, P = p_valid_pair.shape
         x_ln = self.peak_ln(x)
-        att = self.peak_pool(x_ln).float().masked_fill(~p_valid_pair[..., None], -1e9)
-        pw = F.softmax(att, dim=1).to(x_ln.dtype)
-        h_peak = self.peak_out(torch.einsum("nph,npd->nhd", pw, x_ln).reshape(N_pair, -1))
-        h_atom_delta = ((a - a_init) * a_valid[..., None].to(a.dtype)).sum(dim=1) / n_atoms.clamp(min=1.0)[:, None].to(a.dtype)
-        h_flat = h_peak + self.atom_delta_proj(h_atom_delta)
+        if self.cfg.use_attn_pooling and self.peak_pma_q is not None and self.peak_pma_cross is not None:
+            # 4-slot Peak PMA + tiny 4-token self-attention
+            q_slots = self.peak_pma_q.to(x_ln.dtype).expand(N_pair, -1, -1)
+            slots = self.peak_pma_cross(q_slots, x_ln, p_valid_pair)  # (N_pair, 4, d)
+            H_s = self.cfg.cross_heads
+            hd_s = slots.shape[-1] // H_s
+            q_s, k_s, v_s = (
+                self.peak_pma_sa_qkv(self.peak_pma_sa_ln(slots))
+                .view(N_pair, 4, 3, H_s, hd_s)
+                .permute(2, 0, 3, 1, 4)
+                .unbind(0)
+            )
+            q_s, k_s = F.rms_norm(q_s, (hd_s,)).to(v_s.dtype), F.rms_norm(k_s, (hd_s,)).to(v_s.dtype)
+            sa_s = F.scaled_dot_product_attention(q_s, k_s, v_s).transpose(1, 2).reshape(N_pair, 4, -1)
+            slots = slots + self.peak_pma_sa_out(sa_s)
+            h_peak = self.peak_out(slots.reshape(N_pair, -1))
+
+            # 4-head attention pooling over atom_delta = a - a_init
+            delta_a = (a - a_init) * a_valid[..., None].to(a.dtype)
+            da_ln = self.atom_delta_ln(delta_a)
+            att_a = self.atom_delta_pool(da_ln).float().masked_fill(~a_valid[..., None], -1e9)
+            any_a = a_valid.any(dim=1, keepdim=True)
+            att_a = att_a.masked_fill(~any_a[..., None], 0.0)
+            aw = F.softmax(att_a, dim=1).to(da_ln.dtype) * a_valid[..., None].to(da_ln.dtype)
+            h_atom_delta = torch.einsum("nah,nad->nhd", aw, da_ln).reshape(N_pair, -1)
+            h_flat = h_peak + self.atom_delta_proj(h_atom_delta)
+        else:
+            att = self.peak_pool(x_ln).float().masked_fill(~p_valid_pair[..., None], -1e9)
+            pw = F.softmax(att, dim=1).to(x_ln.dtype)
+            h_peak = self.peak_out(torch.einsum("nph,npd->nhd", pw, x_ln).reshape(N_pair, -1))
+            h_atom_delta = ((a - a_init) * a_valid[..., None].to(a.dtype)).sum(dim=1) / n_atoms.clamp(min=1.0)[:, None].to(a.dtype)
+            h_flat = h_peak + self.atom_delta_proj(h_atom_delta)
 
         if self.cfg.use_intensity_budget and self.budget_proj is not None:
             pmz_pair = pmz.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
@@ -1658,7 +1905,7 @@ class SpecUni(nn.Module):
             qp, mz, w, peak_valid, scan_idx, ce, ann,
             mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero, mol_n_frags,
             cand_mol, cand_valid, frag_code, frag_stat, frag_atoms,
-            phys_res_peak, u_atom_cand, cand_formula_id,
+            phys_res_peak, u_atom_cand, cand_formula_id, pmz=pmz,
         )
         a = a_init
 
@@ -2016,6 +2263,7 @@ class SpecUni(nn.Module):
             top_u=fwd_ev["top_u"][group_inst],
             top_e=_gather_nd(fwd_ev["top_e"], group_inst),
             h_cand=h_cand,
+            scan_adduct=fwd_ev["adduct_id"][rep_inst] if "adduct_id" in fwd_ev else None,
             chunk_k=chunk_k,
             presorted=presorted,
         )

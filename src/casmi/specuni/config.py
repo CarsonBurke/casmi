@@ -84,6 +84,12 @@ class SpecUniConfig:
     dropout: float = 0.10
     layerscale_init: float = 0.0  # >0 enables per-channel learnable LayerScale in TreeCrossAxialLayer & SpecDuel
 
+    # SpecUni v7-arch upgrades (all default False for 100% v1..v6 checkpoint backward compatibility)
+    use_real_frag_atoms: bool = False  # Upgrade 0: project real Head-1 fragment atom bitmasks onto (B, C, P, A)
+    use_nl_pair_bias: bool = False  # Upgrade 1: FP64 neutral-loss bank + Fourier + complementarity pair bias
+    use_nl_triangle: bool = False  # Upgrade 1b: Rank-8 soft triangle update inside NeutralLossPairBias
+    use_attn_pooling: bool = False  # Upgrade 2: Cross-Scan Transformer + 2-slot PMA + 4-head obs/abs/atom + 4-slot peak PMA + emission-weighted form_emb
+
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32
@@ -164,6 +170,8 @@ class SpecUniConfig:
             use_dead_scan_veto=self.use_dead_scan_veto,
             dead_scan_min_expl=self.dead_scan_min_expl,
             dead_scan_good_thresh=self.dead_scan_good_thresh,
+            use_nl_pair_bias=self.use_nl_pair_bias,
+            use_nl_triangle=self.use_nl_triangle,
             dropout=self.dropout,
         )
 

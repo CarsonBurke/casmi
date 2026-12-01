@@ -401,6 +401,7 @@ def run_profile(args: argparse.Namespace) -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     _enable_cuda_fast_math(device)
+    v7 = bool(getattr(args, "v7_arch", False))
     cfg = SpecUniConfig.from_v5_run_dir(
         V5_RUN_DIR,
         cross_layers=args.cross_layers,
@@ -408,6 +409,10 @@ def run_profile(args: argparse.Namespace) -> None:
         layerscale_init=args.layerscale_init,
         grad_checkpoint_layers=args.grad_checkpoint_layers,
         checkpoint_energies=args.checkpoint_energies,
+        use_real_frag_atoms=v7 or bool(getattr(args, "use_real_frag_atoms", False)),
+        use_nl_pair_bias=v7 or bool(getattr(args, "use_nl_pair_bias", False)),
+        use_nl_triangle=v7 or bool(getattr(args, "use_nl_triangle", False)),
+        use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
     )
     model = SpecUni(cfg).to(device)
     model.load_forward_v5_warm_start(V5_CKPT)
@@ -821,6 +826,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
         start_step = int(ck["step"])
         print(f"[stage2a] resumed from {ckpt_last} at step {start_step} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})", flush=True)
     else:
+        v7 = bool(getattr(args, "v7_arch", False))
         cfg = SpecUniConfig.from_v5_run_dir(
             V5_RUN_DIR,
             cross_layers=args.cross_layers,
@@ -828,17 +834,25 @@ def run_stage2a(args: argparse.Namespace) -> None:
             layerscale_init=args.layerscale_init,
             grad_checkpoint_layers=args.grad_checkpoint_layers,
             checkpoint_energies=args.checkpoint_energies,
+            use_real_frag_atoms=v7 or bool(getattr(args, "use_real_frag_atoms", False)),
+            use_nl_pair_bias=v7 or bool(getattr(args, "use_nl_pair_bias", False)),
+            use_nl_triangle=v7 or bool(getattr(args, "use_nl_triangle", False)),
+            use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
         )
         model = SpecUni(cfg).to(device)
         ema = copy.deepcopy(model).eval()
         if args.init_ckpt is not None and Path(args.init_ckpt).is_file():
             ck = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
             sd = ck.get("model", ck)
+            cur_sd = model.state_dict()
+            skipped = [k for k, v in sd.items() if k in cur_sd and cur_sd[k].shape != v.shape]
+            if skipped:
+                sd = {k: v for k, v in sd.items() if k not in skipped}
             missing, unexpected = model.load_state_dict(sd, strict=False)
             ema.load_state_dict(model.state_dict())
             print(
                 f"[stage2a] initialized from {args.init_ckpt} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers}, "
-                f"missing={len(missing)}, unexpected={len(unexpected)})",
+                f"missing={len(missing)}, unexpected={len(unexpected)}, shape_skipped={len(skipped)})",
                 flush=True,
             )
         else:
@@ -1282,6 +1296,11 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     sp_p.add_argument("--grad-checkpoint-layers", action=argparse.BooleanOptionalAction, default=True)
     sp_p.add_argument("--checkpoint-energies", action=argparse.BooleanOptionalAction, default=True)
+    sp_p.add_argument("--v7-arch", action="store_true", help="Enable all SpecUni v7-arch upgrades (0+1+2)")
+    sp_p.add_argument("--use-real-frag-atoms", action="store_true")
+    sp_p.add_argument("--use-nl-pair-bias", action="store_true")
+    sp_p.add_argument("--use-nl-triangle", action="store_true")
+    sp_p.add_argument("--use-attn-pooling", action="store_true")
     sp_p.add_argument("--out-dir", type=Path, default=None)
 
     sp_1 = sub.add_parser("stage1")
@@ -1318,6 +1337,11 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     sp_2a.add_argument("--grad-checkpoint-layers", action=argparse.BooleanOptionalAction, default=True)
     sp_2a.add_argument("--checkpoint-energies", action=argparse.BooleanOptionalAction, default=True)
+    sp_2a.add_argument("--v7-arch", action="store_true", help="Enable all SpecUni v7-arch upgrades (0+1+2)")
+    sp_2a.add_argument("--use-real-frag-atoms", action="store_true")
+    sp_2a.add_argument("--use-nl-pair-bias", action="store_true")
+    sp_2a.add_argument("--use-nl-triangle", action="store_true")
+    sp_2a.add_argument("--use-attn-pooling", action="store_true")
     sp_2a.add_argument("--fresh", action="store_true")
     sp_2a.add_argument("--seed", type=int, default=42)
 
