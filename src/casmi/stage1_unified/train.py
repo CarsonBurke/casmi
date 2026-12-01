@@ -18,7 +18,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from casmi.optim import Muon
-from casmi.stage1_unified.data import GpuFpStore, UnifiedScanDataset, prepare_bienc_plan
+from casmi.stage1_unified.data import GpuFpStore, UnifiedScanDataset, build_corpus_negatives, prepare_bienc_plan
 from casmi.stage1_unified.model import (
     Stage1UnifiedConfig,
     Stage1UnifiedModel,
@@ -45,6 +45,7 @@ def _build_optimizers(
             or "fp_weight" in name
             or "mol_pma" in name
             or "spec.out" in name
+            or "slot_out" in name
         )
         if is_matrix and not is_embed_or_out:
             muon_params.append(p)
@@ -85,6 +86,7 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
 
     cfg = Stage1UnifiedConfig(
         mol_hidden=args.mol_hidden,
+        d_sub=args.d_sub,
         fp_bit_dropout=args.fp_bit_dropout,
         dropout=args.dropout,
         init_tau=args.init_tau,
@@ -110,6 +112,7 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
         plan_dir,
         batch_size=args.batch_size,
         k_neg=args.k_neg,
+        n_corpus=args.n_corpus,
         n_mined=args.n_mined,
         n_foreign=args.n_foreign,
         n_hard=args.n_hard,
@@ -200,6 +203,10 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
         opt_adam.zero_grad(set_to_none=True)
 
         do_log = (step + 1) % args.log_every == 0 or step == 0 or (step + 1) == total_steps
+        if args.aux_ramp > 0:
+            aux_scale = min(max(float(step - args.aux_warmup) / float(args.aux_ramp), 0.0), 1.0)
+        else:
+            aux_scale = 1.0 if step >= args.aux_warmup else 0.0
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             z_spec = spec_fn(mz, w, valid, pmz, adduct, polarity, ce, energy)
             z_mol = model.encode_mol(
@@ -211,11 +218,16 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
                 w_local=args.w_local,
                 w_global=args.w_global,
                 csls_alpha=args.csls_alpha,
-                w_swap_corr=args.w_swap_corr,
-                w_swap_margin=args.w_swap_margin,
-                w_swap_var=args.w_swap_var,
+                w_swap_corr=args.w_swap_corr * aux_scale,
+                w_swap_margin=args.w_swap_margin * aux_scale,
+                w_swap_var=args.w_swap_var * aux_scale,
+                w_hub_local=args.w_hub_local * aux_scale,
+                w_hub_global=args.w_hub_global * aux_scale,
+                w_cond_hub_var=args.w_cond_hub_var * aux_scale,
+                w_cond_hub_corr=args.w_cond_hub_corr * aux_scale,
+                cond_hub_k=args.cond_hub_k,
                 w_spec_center=args.w_spec_center,
-                w_mol_mean_corr=args.w_mol_mean_corr,
+                w_mol_mean_corr=args.w_mol_mean_corr * aux_scale,
                 w_slot_div=args.w_slot_div,
                 return_metrics=do_log,
             )
@@ -251,12 +263,26 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
                 fh.write(json.dumps(row) + "\n")
             print(
                 f"[step {step+1:5d}/{total_steps}] loss={metrics['loss']:.4f} loc={metrics['l_local']:.3f} "
-                f"glob={metrics['l_global']:.3f} sw_c={metrics['l_swap_corr']:.4f} sw_m={metrics['l_swap_margin']:.3f} "
-                f"rho={metrics['swap_rho']:+.3f} top1={metrics['top1_loc']:.3f}/{metrics['top1_glob']:.3f} "
-                f"tau={metrics['tau']:.1f} pos={metrics['pos_cos']:.3f} ctr={metrics['spec_mean_norm']:.3f} "
+                f"glob={metrics['l_global']:.3f} chub={metrics['cond_hub_std']:.4f} crho={metrics['cond_rho']:+.3f} "
+                f"top1={metrics['top1_loc']:.3f}/{metrics['top1_glob']:.3f} "
+                f"tau={metrics['tau']:.1f} pos={metrics['pos_cos']:.3f} "
+                f"scos={metrics['spec_slot_cos']:.3f} mcos={metrics['mol_slot_cos']:.3f} "
                 f"{ms_step:.1f}ms/st (ld {ld_pct:.1f}%) vram={vram_gb:.1f}G",
                 flush=True,
             )
+            if args.profile_steps == 0 and args.slot_check_step > 0 and (step + 1) == args.slot_check_step:
+                sc = metrics["spec_slot_cos"]
+                mc = metrics["mol_slot_cos"]
+                if sc >= args.max_slot_cos or mc >= args.max_slot_cos:
+                    raise RuntimeError(
+                        f"SLOT COLLAPSE KILL GATE at step {step+1}: spec_slot_cos={sc:.4f}, mol_slot_cos={mc:.4f} "
+                        f"(limit < {args.max_slot_cos:.2f})"
+                    )
+                print(
+                    f"[gate step {step+1}] SLOT DIVERSITY PASS: spec_slot_cos={sc:.4f} < {args.max_slot_cos:.2f}, "
+                    f"mol_slot_cos={mc:.4f} < {args.max_slot_cos:.2f}",
+                    flush=True,
+                )
 
         if args.profile_steps == 0 and args.save_every > 0 and (step + 1) % args.save_every == 0:
             with ema.applied():
@@ -316,22 +342,24 @@ def main() -> None:
     p_prep.add_argument("--minor-owner-boost", type=float, default=1.5)
     p_prep.add_argument("--minor-adduct-scan-boost", type=float, default=2.5)
 
-    p_tr = sub.add_parser("train", help="Profile or train Stage1-Unified v1")
+    p_tr = sub.add_parser("train", help="Profile or train Stage1-Unified v3")
     p_tr.add_argument("--plan", type=Path, required=True)
     p_tr.add_argument("--out", type=Path, required=True)
     p_tr.add_argument("--resume", type=Path, default=None)
-    p_tr.add_argument("--steps", type=int, default=10000)
+    p_tr.add_argument("--steps", type=int, default=14000)
     p_tr.add_argument("--profile-steps", type=int, default=0)
     p_tr.add_argument("--warmup", type=int, default=500)
     p_tr.add_argument("--batch-size", type=int, default=256)
-    p_tr.add_argument("--k-neg", type=int, default=12)
-    p_tr.add_argument("--n-mined", type=int, default=4)
-    p_tr.add_argument("--n-foreign", type=int, default=4)
-    p_tr.add_argument("--n-hard", type=int, default=4)
-    p_tr.add_argument("--mols-cap", type=int, default=3392)
-    p_tr.add_argument("--graph-rows", type=int, default=832)
-    p_tr.add_argument("--mol-hidden", type=int, default=1024)
-    p_tr.add_argument("--fp-bit-dropout", type=float, default=0.10)
+    p_tr.add_argument("--k-neg", type=int, default=14)
+    p_tr.add_argument("--n-corpus", type=int, default=6)
+    p_tr.add_argument("--n-mined", type=int, default=3)
+    p_tr.add_argument("--n-foreign", type=int, default=3)
+    p_tr.add_argument("--n-hard", type=int, default=2)
+    p_tr.add_argument("--mols-cap", type=int, default=3648)
+    p_tr.add_argument("--graph-rows", type=int, default=896)
+    p_tr.add_argument("--mol-hidden", type=int, default=2048)
+    p_tr.add_argument("--d-sub", type=int, default=256)
+    p_tr.add_argument("--fp-bit-dropout", type=float, default=0.15)
     p_tr.add_argument("--dropout", type=float, default=0.10)
     p_tr.add_argument("--init-tau", type=float, default=16.0)
     p_tr.add_argument("--max-tau", type=float, default=32.0)
@@ -345,16 +373,25 @@ def main() -> None:
     p_tr.add_argument("--ema-decay", type=float, default=0.997)
     p_tr.add_argument("--w-local", type=float, default=0.55)
     p_tr.add_argument("--w-global", type=float, default=0.45)
-    p_tr.add_argument("--csls-alpha", type=float, default=0.85)
-    p_tr.add_argument("--w-swap-corr", type=float, default=1.50)
-    p_tr.add_argument("--w-swap-margin", type=float, default=0.20)
-    p_tr.add_argument("--w-swap-var", type=float, default=0.15)
-    p_tr.add_argument("--w-spec-center", type=float, default=2.00)
-    p_tr.add_argument("--w-mol-mean-corr", type=float, default=0.50)
-    p_tr.add_argument("--w-slot-div", type=float, default=0.05)
+    p_tr.add_argument("--csls-alpha", type=float, default=0.0)
+    p_tr.add_argument("--w-swap-corr", type=float, default=1.00)
+    p_tr.add_argument("--w-swap-margin", type=float, default=0.15)
+    p_tr.add_argument("--w-swap-var", type=float, default=0.0)
+    p_tr.add_argument("--w-hub-local", type=float, default=30.0)
+    p_tr.add_argument("--w-hub-global", type=float, default=20.0)
+    p_tr.add_argument("--w-cond-hub-var", type=float, default=60.0)
+    p_tr.add_argument("--w-cond-hub-corr", type=float, default=1.50)
+    p_tr.add_argument("--cond-hub-k", type=int, default=16)
+    p_tr.add_argument("--aux-warmup", type=int, default=1000)
+    p_tr.add_argument("--aux-ramp", type=int, default=1500)
+    p_tr.add_argument("--w-spec-center", type=float, default=1.50)
+    p_tr.add_argument("--w-mol-mean-corr", type=float, default=0.25)
+    p_tr.add_argument("--w-slot-div", type=float, default=0.10)
+    p_tr.add_argument("--slot-check-step", type=int, default=500)
+    p_tr.add_argument("--max-slot-cos", type=float, default=0.35)
     p_tr.add_argument("--workers", type=int, default=2)
     p_tr.add_argument("--log-every", type=int, default=50)
-    p_tr.add_argument("--save-every", type=int, default=2500)
+    p_tr.add_argument("--save-every", type=int, default=2000)
     p_tr.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     p_tr.add_argument("--seed", type=int, default=0)
 
@@ -384,6 +421,9 @@ def main() -> None:
         )
         assert manifest["exclusion"]["total_blocked_keys"] >= 70_000, f"V4 closure incomplete: {manifest['exclusion']}"
         assert manifest["zero_overlap_verified"] is True
+        cneg = build_corpus_negatives(args.out)
+        manifest["corpus_negatives"] = cneg
+        (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     else:
         train_stage1_unified(args)
 
