@@ -9,7 +9,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from casmi.stage1_unified.data import build_corpus_negatives
+from casmi.stage1_unified.data import build_corpus_negatives, compute_minor_adduct_sampling_weights
 from casmi.stage1_unified.model import (
     ADDUCT_MASS_SHIFT,
     CORPUS_ADDUCT_ORDER,
@@ -484,3 +484,48 @@ def test_v5_variance_centered_hub_global_and_form_ce_and_form_cond_hub():
         return_metrics=True,
     )
     assert m_perf["l_form_ce"] < 1e-4, f"Same-formula decoy was not masked in form_ce: l_form_ce={m_perf['l_form_ce']}"
+
+
+def test_minor_adduct_sampling_weights():
+    """Verify non-[M+H]+/non-[M-H]- adducts get exact minor_adduct_mult upweight on scans & owners without leaking zero-weight owners."""
+    import pytest
+
+    idx_h = CORPUS_ADDUCT_ORDER.index("[M+H]+")
+    idx_mh = CORPUS_ADDUCT_ORDER.index("[M-H]-")
+    idx_na = CORPUS_ADDUCT_ORDER.index("[M+Na]+")
+    idx_nh4 = CORPUS_ADDUCT_ORDER.index("[M+NH4]+")
+
+    # 5 owners:
+    #   0: [M+H]+ only (active, w=1.0)
+    #   1: [M-H]- only (active, w=1.0)
+    #   2: [M+H]+ and [M+Na]+ (active, w=1.0) -> minor owner!
+    #   3: [M+NH4]+ only (excluded, w=0.0) -> MUST stay 0.0!
+    #   4: 0 scans (active, w=1.0) -> handled cleanly, not boosted
+    owner_w = np.array([1.0, 1.0, 1.0, 0.0, 1.0], dtype=np.float64)
+    owner_spec_off = np.array([0, 1, 2, 4, 5, 5], dtype=np.int64)
+    owner_spec_rows = np.array([0, 1, 2, 3, 4], dtype=np.int64)
+    sp_add = np.array([idx_h, idx_mh, idx_h, idx_na, idx_nh4], dtype=np.int32)
+    sp_add_w = np.array([1.0, 1.4, 1.0, 2.5, 2.5], dtype=np.float32)
+
+    # mult=1.0 preserves relative weights
+    ow1, sw1 = compute_minor_adduct_sampling_weights(
+        owner_w, owner_spec_off, owner_spec_rows, sp_add, sp_add_w, minor_adduct_mult=1.0
+    )
+    assert np.allclose(ow1, [0.25, 0.25, 0.25, 0.0, 0.25])
+    assert np.allclose(sw1, sp_add_w)
+
+    # mult=2.0 doubles scan weight for [M+Na]+ & [M+NH4]+ and doubles owner 2 relative to major-only owners
+    ow2, sw2 = compute_minor_adduct_sampling_weights(
+        owner_w, owner_spec_off, owner_spec_rows, sp_add, sp_add_w, minor_adduct_mult=2.0
+    )
+    assert np.isclose(ow2.sum(), 1.0)
+    assert ow2[3] == 0.0, "Zero-weight excluded owner must remain strictly zero"
+    assert np.isclose(ow2[2] / ow2[0], 2.0)
+    assert np.isclose(ow2[1] / ow2[0], 1.0)
+    assert np.isclose(ow2[4] / ow2[0], 1.0)
+    assert np.allclose(sw2, [1.0, 1.4, 1.0, 5.0, 5.0])
+
+    with pytest.raises(ValueError):
+        compute_minor_adduct_sampling_weights(
+            owner_w, owner_spec_off, owner_spec_rows, sp_add, sp_add_w, minor_adduct_mult=0.0
+        )

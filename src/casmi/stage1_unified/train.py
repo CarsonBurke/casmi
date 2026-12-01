@@ -125,6 +125,7 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
         ce_dropout=args.ce_dropout,
         peak_dropout=args.peak_dropout,
         mass_sort_prob=args.mass_sort_prob,
+        minor_adduct_mult=args.minor_adduct_mult,
         gpu_fp=use_gpu_fp,
         seed=args.seed,
     )
@@ -356,7 +357,7 @@ def main() -> None:
     p_prep.add_argument("--minor-owner-boost", type=float, default=1.5)
     p_prep.add_argument("--minor-adduct-scan-boost", type=float, default=2.5)
 
-    p_tr = sub.add_parser("train", help="Profile or train Stage1-Unified v4")
+    p_tr = sub.add_parser("train", help="Profile or train Stage1-Unified")
     p_tr.add_argument("--plan", type=Path, required=True)
     p_tr.add_argument("--out", type=Path, required=True)
     p_tr.add_argument("--resume", type=Path, default=None)
@@ -378,6 +379,7 @@ def main() -> None:
     p_tr.add_argument("--w-form-aux", type=float, default=0.30)
     p_tr.add_argument("--w-form-ce", type=float, default=0.25)
     p_tr.add_argument("--w-form-cond-hub", type=float, default=10.0)
+    p_tr.add_argument("--minor-adduct-mult", type=float, default=1.0)
     p_tr.add_argument("--fp-bit-dropout", type=float, default=0.20)
     p_tr.add_argument("--dropout", type=float, default=0.12)
     p_tr.add_argument("--init-tau", type=float, default=16.0)
@@ -419,7 +421,8 @@ def main() -> None:
         import os
         import casmi.treecross.bienc as _bienc
 
-        repo_root = Path(__file__).resolve().parents[3]
+        tree_root = Path(__file__).resolve().parents[3]
+        repo_root = tree_root
         if not (repo_root / "data/corpus").is_dir() and (repo_root.parents[1] / "data/corpus").is_dir():
             repo_root = repo_root.parents[1]
         # Ensure all V4 exclusion paths & cache roots resolve to the main repo's data/ even from a git worktree
@@ -429,9 +432,13 @@ def main() -> None:
         _bienc.DEFAULT_V4_BLOCKED_OWNERS = repo_root / "data/tmp/omni_np_v4_20261125/corpus/blocked-owners.npy"
         _bienc.DEFAULT_V4_COPY_SCANS = repo_root / "data/tmp/omni_np_v4_20261125/corpus/blocked-copy-scans.npy"
         _bienc.DEFAULT_S1P_EXCL = repo_root / "data/tmp/inverse2_20261121/refit/s1-novel-z/inverse-prepared/excluded-owners.npy"
+        sp_part_dir = repo_root / _bienc.DEFAULT_SPECTRA_PART.relative_to(tree_root)
+        mols0_dir = repo_root / _bienc.DEFAULT_MOLS0.relative_to(tree_root)
         manifest = prepare_bienc_plan(
             args.out,
             root=repo_root,
+            spectra_part_dir=sp_part_dir,
+            mols0_dir=mols0_dir,
             e180_weight=args.e180_weight,
             heavy_550_boost=args.heavy_550_boost,
             heavy_650_boost=args.heavy_650_boost,

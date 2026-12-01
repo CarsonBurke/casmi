@@ -29,7 +29,55 @@ from casmi.treecross.bienc import (
 )
 from casmi.treecross.data import _scan_energy_features
 
-__all__ = ["GpuFpStore", "UnifiedScanDataset", "build_corpus_negatives", "prepare_bienc_plan"]
+__all__ = [
+    "GpuFpStore",
+    "UnifiedScanDataset",
+    "build_corpus_negatives",
+    "compute_minor_adduct_sampling_weights",
+    "prepare_bienc_plan",
+]
+
+_MAJOR_ADDUCT_IDS: tuple[int, ...] = (
+    CORPUS_ADDUCT_ORDER.index("[M+H]+"),
+    CORPUS_ADDUCT_ORDER.index("[M-H]-"),
+)
+
+
+def compute_minor_adduct_sampling_weights(
+    owner_w: np.ndarray,
+    owner_spec_off: np.ndarray,
+    owner_spec_rows: np.ndarray,
+    sp_add: np.ndarray,
+    sp_add_w: np.ndarray,
+    minor_adduct_mult: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return normalized owner weights and per-scan adduct weights with minor-adduct upweighting.
+
+    Scans whose adduct is neither `[M+H]+` nor `[M-H]-` (e.g. `[M+Na]+`, `[M+NH4]+`, `[M+CH2O2-H]-`) have their
+    within-owner scan weight scaled by `minor_adduct_mult`, and active owners possessing at least one minor-adduct
+    scan have their owner sampling weight scaled by `minor_adduct_mult` (zero-weight owners stay strictly zero).
+    """
+    ow = np.asarray(owner_w, dtype=np.float64).copy()
+    sw = np.asarray(sp_add_w, dtype=np.float64).copy()
+    mult = float(minor_adduct_mult)
+    if mult <= 0.0:
+        raise ValueError(f"minor_adduct_mult must be > 0, got {mult}")
+    if mult != 1.0:
+        is_minor = ~np.isin(sp_add, _MAJOR_ADDUCT_IDS)
+        sw = np.where(is_minor, sw * mult, sw)
+        n_owners = len(ow)
+        if n_owners > 0 and len(owner_spec_rows) > 0:
+            counts = np.diff(owner_spec_off)
+            owner_ids = np.repeat(np.arange(n_owners, dtype=np.int64), counts)
+            minor_owner_ids = owner_ids[is_minor[owner_spec_rows]]
+            if len(minor_owner_ids) > 0:
+                has_minor = np.zeros(n_owners, dtype=np.bool_)
+                has_minor[minor_owner_ids] = True
+                ow = np.where(has_minor, ow * mult, ow)
+    ow_sum = float(ow.sum())
+    if ow_sum > 0.0:
+        ow = ow / ow_sum
+    return ow, sw
 
 
 def build_corpus_negatives(
@@ -195,6 +243,7 @@ class UnifiedScanDataset(IterableDataset):
         ce_dropout: float = 0.35,
         peak_dropout: float = 0.05,
         mass_sort_prob: float = 0.50,
+        minor_adduct_mult: float = 1.0,
         gpu_fp: bool = True,
         seed: int = 0,
     ):
@@ -226,6 +275,7 @@ class UnifiedScanDataset(IterableDataset):
         self.ce_dropout = float(ce_dropout)
         self.peak_dropout = float(peak_dropout)
         self.mass_sort_prob = float(mass_sort_prob)
+        self.minor_adduct_mult = float(minor_adduct_mult)
         self.gpu_fp = bool(gpu_fp)
         self.seed = int(seed)
 
@@ -237,15 +287,22 @@ class UnifiedScanDataset(IterableDataset):
         pd = self.plan_dir
         owner_uid = np.load(pd / "owner_uid.npy")
         owner_hash = np.load(pd / "owner_hash.npy")
-        owner_w = np.load(pd / "owner_weight.npy").astype(np.float64)
-        owner_w = owner_w / owner_w.sum()
+        owner_w_raw = np.load(pd / "owner_weight.npy").astype(np.float64)
         owner_spec_off = np.load(pd / "owner_spec_off.npy")
         owner_spec_rows = np.load(pd / "owner_spec_rows.npy")
         sp_pmz = np.load(pd / "sp_pmz.npy")
         sp_add = np.load(pd / "sp_add.npy")
         sp_pol = np.load(pd / "sp_pol.npy")
         sp_ce = np.load(pd / "sp_ce.npy")
-        sp_add_w = np.load(pd / "sp_add_w.npy")
+        sp_add_w_raw = np.load(pd / "sp_add_w.npy")
+        owner_w, sp_add_w = compute_minor_adduct_sampling_weights(
+            owner_w_raw,
+            owner_spec_off,
+            owner_spec_rows,
+            sp_add,
+            sp_add_w_raw,
+            minor_adduct_mult=self.minor_adduct_mult,
+        )
 
         mined_off = np.load(pd / "mined_off.npy")
         mined_uid = np.load(pd / "mined_uid.npy", mmap_mode="r")
