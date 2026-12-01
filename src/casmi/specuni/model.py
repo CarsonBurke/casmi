@@ -147,6 +147,8 @@ class SpecUniOut(NamedTuple):
     z_spec: torch.Tensor | None = None  # (B_q, d_embed) bag spectrum embedding
     h_base: torch.Tensor | None = None  # (B_q, C, d_cross) pre-RAG/pre-post_cand representation
     qp: torch.Tensor | None = None  # (B_q, P, d_spec) spectrum peak embeddings for Head 4
+    r_cross_0: torch.Tensor | None = None  # (B_q, C) Pass-0 r_cross when use_recycle=True
+    r_rec: torch.Tensor | None = None  # (B_q, C) Recycled delta (r_cross_1 - r_cross_0) when use_recycle=True
 
 
 class SpecUniDuelHead(nn.Module):
@@ -869,6 +871,33 @@ class SpecUni(nn.Module):
         nn.init.zeros_(self.cross_score_head.weight)
         nn.init.zeros_(self.cross_score_head.bias)
 
+        # 3b. Optional 1-Step Analysis-by-Synthesis Recycling (SpecUni v8-recycle)
+        if cfg.use_recycle:
+            self.recycle_in = nn.Sequential(nn.Linear(6, 32), nn.GELU(), nn.Linear(32, d))
+            nn.init.zeros_(self.recycle_in[-1].weight)
+            nn.init.zeros_(self.recycle_in[-1].bias)
+            self.recycle_layer = TreeCrossAxialLayer(
+                d,
+                cfg.cross_heads,
+                cfg.cross_ffn_mult,
+                cfg.dropout,
+                atom_update=False,
+                comparative=cfg.use_comparative,
+                comp_same_formula_only=cfg.comp_same_formula_only,
+                use_ssmax=cfg.use_ssmax,
+                use_p2a_hit_bias=cfg.use_p2a_hit_bias,
+                layerscale_init=cfg.layerscale_init,
+            )
+            self.recycle_ln = nn.LayerNorm(d)
+            self.recycle_head = nn.Linear(d, 1)
+            nn.init.zeros_(self.recycle_head.weight)
+            nn.init.zeros_(self.recycle_head.bias)
+        else:
+            self.recycle_in = None
+            self.recycle_layer = None
+            self.recycle_ln = None
+            self.recycle_head = None
+
         # 4. Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
         self.duel_head = SpecUniDuelHead(cfg)
 
@@ -1240,6 +1269,7 @@ class SpecUni(nn.Module):
                 gain, resp, supported, dmz_ppm, log_p_det_peak, u_obs, e_obs,
                 top_mz, top_p, top_valid, top_u, top_e,
                 scan_feat, ce_clean, ce_known, scan_min_w,
+                e_row, ew, real_e,
             ) = self._head1_post(
                 indexed["peak_spec"],
                 fwd_batch["spec_valid"],
@@ -1461,6 +1491,7 @@ class SpecUni(nn.Module):
             gain, resp, supported, dmz_ppm, log_p_det_peak, u_obs, e_obs,
             top_mz, top_p, top_valid, top_u, top_e,
             scan_feat, ce_clean, ce_known, scan_min_w,
+            e_row, ew, real_e,
         )
 
     @torch.no_grad()
@@ -1798,6 +1829,29 @@ class SpecUni(nn.Module):
             cand_attn_mask, w_pair, si_pair, ann_matched_p, fc_flat, fs_flat, n_frags_p, n_atoms,
         )
 
+    def _pool_peaks(self, x: torch.Tensor, p_valid_pair: torch.Tensor) -> torch.Tensor:
+        """Pool peak states `(N_pair, P, d)` -> `(N_pair, d)` via 4-slot Peak PMA or 4-head peak_pool."""
+        N_pair = p_valid_pair.shape[0]
+        x_ln = self.peak_ln(x)
+        if self.cfg.use_attn_pooling and self.peak_pma_q is not None and self.peak_pma_cross is not None:
+            q_slots = self.peak_pma_q.to(x_ln.dtype).expand(N_pair, -1, -1)
+            slots = self.peak_pma_cross(q_slots, x_ln, p_valid_pair)  # (N_pair, 4, d)
+            H_s = self.cfg.cross_heads
+            hd_s = slots.shape[-1] // H_s
+            q_s, k_s, v_s = (
+                self.peak_pma_sa_qkv(self.peak_pma_sa_ln(slots))
+                .view(N_pair, 4, 3, H_s, hd_s)
+                .permute(2, 0, 3, 1, 4)
+                .unbind(0)
+            )
+            q_s, k_s = F.rms_norm(q_s, (hd_s,)).to(v_s.dtype), F.rms_norm(k_s, (hd_s,)).to(v_s.dtype)
+            sa_s = F.scaled_dot_product_attention(q_s, k_s, v_s).transpose(1, 2).reshape(N_pair, 4, -1)
+            slots = slots + self.peak_pma_sa_out(sa_s)
+            return self.peak_out(slots.reshape(N_pair, -1))
+        att = self.peak_pool(x_ln).float().masked_fill(~p_valid_pair[..., None], -1e9)
+        pw = F.softmax(att, dim=1).to(x_ln.dtype)
+        return self.peak_out(torch.einsum("nph,npd->nhd", pw, x_ln).reshape(N_pair, -1))
+
     def _head2_post(
         self,
         x: torch.Tensor,
@@ -1819,24 +1873,8 @@ class SpecUni(nn.Module):
         C: int,
     ) -> torch.Tensor:
         N_pair, P = p_valid_pair.shape
-        x_ln = self.peak_ln(x)
+        h_peak = self._pool_peaks(x, p_valid_pair)
         if self.cfg.use_attn_pooling and self.peak_pma_q is not None and self.peak_pma_cross is not None:
-            # 4-slot Peak PMA + tiny 4-token self-attention
-            q_slots = self.peak_pma_q.to(x_ln.dtype).expand(N_pair, -1, -1)
-            slots = self.peak_pma_cross(q_slots, x_ln, p_valid_pair)  # (N_pair, 4, d)
-            H_s = self.cfg.cross_heads
-            hd_s = slots.shape[-1] // H_s
-            q_s, k_s, v_s = (
-                self.peak_pma_sa_qkv(self.peak_pma_sa_ln(slots))
-                .view(N_pair, 4, 3, H_s, hd_s)
-                .permute(2, 0, 3, 1, 4)
-                .unbind(0)
-            )
-            q_s, k_s = F.rms_norm(q_s, (hd_s,)).to(v_s.dtype), F.rms_norm(k_s, (hd_s,)).to(v_s.dtype)
-            sa_s = F.scaled_dot_product_attention(q_s, k_s, v_s).transpose(1, 2).reshape(N_pair, 4, -1)
-            slots = slots + self.peak_pma_sa_out(sa_s)
-            h_peak = self.peak_out(slots.reshape(N_pair, -1))
-
             # 4-head attention pooling over atom_delta = a - a_init
             delta_a = (a - a_init) * a_valid[..., None].to(a.dtype)
             da_ln = self.atom_delta_ln(delta_a)
@@ -1847,9 +1885,6 @@ class SpecUni(nn.Module):
             h_atom_delta = torch.einsum("nah,nad->nhd", aw, da_ln).reshape(N_pair, -1)
             h_flat = h_peak + self.atom_delta_proj(h_atom_delta)
         else:
-            att = self.peak_pool(x_ln).float().masked_fill(~p_valid_pair[..., None], -1e9)
-            pw = F.softmax(att, dim=1).to(x_ln.dtype)
-            h_peak = self.peak_out(torch.einsum("nph,npd->nhd", pw, x_ln).reshape(N_pair, -1))
             h_atom_delta = ((a - a_init) * a_valid[..., None].to(a.dtype)).sum(dim=1) / n_atoms.clamp(min=1.0)[:, None].to(a.dtype)
             h_flat = h_peak + self.atom_delta_proj(h_atom_delta)
 
@@ -1889,7 +1924,8 @@ class SpecUni(nn.Module):
         cand_formula_id: torch.Tensor | None = None,
         library: LibraryEvidence | None = None,
         checkpoint_layers: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor, LibraryReadoutOut | None, torch.Tensor]:
+        return_recycle_ctx: bool = False,
+    ) -> tuple:
         """Head 2: TreeCrossAxialLayer + PeakCompHead + FormulaCandComparativeBlock + Flash v3 RAG."""
         B_q = mz.shape[0]
         C = cand_mol.shape[1]
@@ -1950,7 +1986,162 @@ class SpecUni(nn.Module):
             if lib_out is not None and lib_out.r_lib is not None:
                 r_cross = r_cross + lib_out.r_lib.float()
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
+        if return_recycle_ctx:
+            rec_ctx = {
+                "x_last": x,
+                "a_last": a,
+                "p_valid_pair": p_valid_pair,
+                "a_valid": a_valid,
+                "b_adj": b_adj,
+                "frag_mask": frag_mask,
+                "pair_bias": pair_bias,
+                "cos_p": cos_p,
+                "sin_p": sin_p,
+                "cand_attn_mask": cand_attn_mask,
+            }
+            return h, r_cross, lib_out, h_base, rec_ctx
         return h, r_cross, lib_out, h_base
+
+    def run_recycle(
+        self,
+        *,
+        rec_ctx: dict[str, torch.Tensor | None],
+        h_cand_0: torch.Tensor,  # (B_q, C, d_cross)
+        r_cross_0: torch.Tensor,  # (B_q, C)
+        ll_fwd: torch.Tensor,  # (B_q, C)
+        ll_ion: torch.Tensor,  # (B_q, C)
+        w_in: torch.Tensor,  # (B_q, P)
+        pv_in: torch.Tensor,  # (B_q, P)
+        resp_p: torch.Tensor,  # (B_q, C, P) detached float32 (0 where unmatched/pad)
+        gain_p: torch.Tensor,  # (B_q, C, P) detached float32 (0 where unmatched/pad)
+        lpd_p: torch.Tensor,  # (B_q, C, P) detached float32 (0 where unmatched/pad)
+        cand_valid: torch.Tensor,  # (B_q, C)
+        cand_formula_id: torch.Tensor | None,
+        checkpoint_layers: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """1-Step Analysis-by-Synthesis Recycling (SpecUni v8-recycle).
+
+        Computes the detached Pass-0 posterior & consensus peak explanation, feeds the 6-dim
+        unexplained/rival residual into one comparative `TreeCrossAxialLayer` (with strict
+        stop-grad on Pass-0 states), and returns `(h_rec, r_rec)`. At eval time when
+        `C > recycle_eval_k > 0`, runs only on the top-`recycle_eval_k` finalists by `score_0`.
+        """
+        assert self.recycle_in is not None and self.recycle_layer is not None
+        assert self.recycle_ln is not None and self.recycle_head is not None
+        B_q, C, P = resp_p.shape
+        N_pair = B_q * C
+        dev = h_cand_0.device
+
+        # 1. Detached Pass-0 posterior & consensus peak explanation in FP32
+        with torch.autocast(dev.type, enabled=False):
+            score_0 = (self.beta_fwd * ll_fwd + self.beta_ion * ll_ion + r_cross_0).detach().float()
+            temp = max(float(self.cfg.recycle_temp), 1e-4)
+            p_0 = F.softmax(score_0.masked_fill(~cand_valid, -1e9) / temp, dim=-1)
+            p_0 = torch.where(cand_valid, p_0, torch.zeros_like(p_0))
+
+            resp_cons = (p_0[:, :, None] * resp_p).sum(dim=1)  # (B_q, P)
+            gain_cons = (p_0[:, :, None] * gain_p).sum(dim=1)  # (B_q, P)
+            lpd_cons = (p_0[:, :, None] * lpd_p).sum(dim=1)  # (B_q, P)
+
+            unexpl_res = (w_in.float()[:, None, :] * (1.0 - resp_cons[:, None, :])).expand(B_q, C, P)
+            rival_gain = (gain_p - gain_cons[:, None, :]).asinh()
+            rival_resp = resp_p - resp_cons[:, None, :]
+            rival_lpd = ((lpd_p - lpd_cons[:, None, :]) / 5.0).clamp(-2.0, 2.0)
+            p0_cand = p_0[:, :, None].expand(B_q, C, P)
+            ent = -(p_0 * p_0.clamp_min(1e-8).log()).sum(dim=-1) / math.log(max(C, 2))
+            p0_ent = ent[:, None, None].expand(B_q, C, P)
+
+            pair_mask = (pv_in[:, None, :] & cand_valid[:, :, None])[..., None].float()
+            R_rec = torch.stack([unexpl_res, rival_gain, rival_resp, rival_lpd, p0_cand, p0_ent], dim=-1) * pair_mask
+
+        x_last = rec_ctx["x_last"].detach()
+        a_last = rec_ctx["a_last"].detach()
+        p_valid_pair = rec_ctx["p_valid_pair"]
+        a_valid = rec_ctx["a_valid"]
+        b_adj = rec_ctx["b_adj"]
+        frag_mask = rec_ctx["frag_mask"]
+        pair_bias = rec_ctx["pair_bias"].detach()
+        cos_p = rec_ctx["cos_p"]
+        sin_p = rec_ctx["sin_p"]
+        cand_attn_mask = rec_ctx["cand_attn_mask"]
+
+        # 2. Optional Top-K_rec eval slicing (runs only on top finalists when not training)
+        k_eval = int(self.cfg.recycle_eval_k)
+        use_slice = (not self.training) and (k_eval > 0) and (k_eval < C)
+        if use_slice:
+            top_idx = torch.topk(score_0.masked_fill(~cand_valid, -1e9), k=k_eval, dim=1).indices  # (B_q, K_rec)
+            flat_idx = (torch.arange(B_q, device=dev)[:, None] * C + top_idx).reshape(-1)
+            x_sub = x_last[flat_idx]
+            a_sub = a_last[flat_idx]
+            R_sub = R_rec.reshape(N_pair, P, 6)[flat_idx]
+            pv_sub = p_valid_pair[flat_idx]
+            av_sub = a_valid[flat_idx]
+            ba_sub = b_adj[flat_idx]
+            fm_sub = frag_mask[flat_idx]
+            pb_sub = pair_bias[flat_idx]
+            cos_sub = cos_p[flat_idx]
+            sin_sub = sin_p[flat_idx]
+            cv_sub = cand_valid.gather(1, top_idx)
+            cfid_sub = cand_formula_id.gather(1, top_idx) if cand_formula_id is not None else None
+            cam_sub = (
+                _allow_self(_formula_group_mask(cv_sub, cfid_sub))
+                if (self.cfg.use_comparative and self.cfg.comp_same_formula_only)
+                else None
+            )
+            C_run = k_eval
+        else:
+            top_idx = None
+            x_sub = x_last
+            a_sub = a_last
+            R_sub = R_rec.reshape(N_pair, P, 6)
+            pv_sub = p_valid_pair
+            av_sub = a_valid
+            ba_sub = b_adj
+            fm_sub = frag_mask
+            pb_sub = pair_bias
+            cos_sub = cos_p
+            sin_sub = sin_p
+            cv_sub = cand_valid
+            cam_sub = cand_attn_mask
+            C_run = C
+
+        # 3. 1-Layer Recycled Refinement
+        x_rec = x_sub + self.recycle_in(R_sub.to(x_sub.dtype))
+        x_rec = x_rec * pv_sub[..., None].to(x_rec.dtype)
+
+        if checkpoint_layers and self.training and torch.is_grad_enabled():
+            def _run_rec(_x, _a, _pv, _av, _ba, _fm, _pb, _c, _s, _cv):
+                return self.recycle_layer(
+                    _x, _a, _pv, _av, _ba, _fm, _pb, self.cross_rope, _c, _s, B_q, C_run, _cv, cam_sub,
+                    pair_bias_preclamped=True,
+                )
+
+            x_rec_out, _ = grad_checkpoint(
+                _run_rec,
+                x_rec, a_sub, pv_sub, av_sub, ba_sub, fm_sub, pb_sub, cos_sub, sin_sub, cv_sub,
+                use_reentrant=False,
+            )
+        else:
+            x_rec_out, _ = self.recycle_layer(
+                x_rec, a_sub, pv_sub, av_sub, ba_sub, fm_sub, pb_sub, self.cross_rope,
+                cos_sub, sin_sub, B_q, C_run, cv_sub, cam_sub, pair_bias_preclamped=True,
+            )
+
+        h_rec_sub = self._pool_peaks(x_rec_out, pv_sub).view(B_q, C_run, -1)
+        h_rec_sub = h_rec_sub * cv_sub[..., None].to(h_rec_sub.dtype)
+
+        with torch.autocast(dev.type, enabled=False):
+            r_rec_sub = self.recycle_head(self.recycle_ln(h_rec_sub.float())).squeeze(-1)
+            r_rec_sub = torch.where(cv_sub, r_rec_sub, torch.zeros_like(r_rec_sub))
+
+        if use_slice and top_idx is not None:
+            h_rec = torch.zeros_like(h_cand_0)
+            h_rec.scatter_(1, top_idx[..., None].expand(-1, -1, h_cand_0.shape[-1]), h_rec_sub.to(h_cand_0.dtype))
+            r_rec = torch.zeros_like(r_cross_0)
+            r_rec.scatter_(1, top_idx, r_rec_sub.to(r_cross_0.dtype))
+            return h_rec, r_rec
+
+        return h_rec_sub.to(h_cand_0.dtype), r_rec_sub.to(r_cross_0.dtype)
 
     def forward_rag_from_base(
         self,
@@ -1968,6 +2159,7 @@ class SpecUni(nn.Module):
         unmatched_bag: torch.Tensor,  # (B_q, C)
         bag_spec_gate: torch.Tensor,  # (B_q,)
         library: LibraryEvidence | None,
+        r_rec: torch.Tensor | None = None,  # (B_q, C) cached recycled delta when use_recycle=True
     ) -> SpecUniOut:
         """Fast frozen-trunk Stage-2b / RAG readout directly from cached `h_base` + Head 1/3 outputs."""
         h = h_base
@@ -1985,6 +2177,8 @@ class SpecUni(nn.Module):
             r_cross = self.cross_score_head(self.cross_final_ln(h.float())).squeeze(-1)
             if lib_out is not None and lib_out.r_lib is not None:
                 r_cross = r_cross + lib_out.r_lib.float()
+            if r_rec is not None:
+                r_cross = r_cross + r_rec.float()
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
             score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid)
             max_lib_sim = None
@@ -2191,45 +2385,99 @@ class SpecUni(nn.Module):
             Q = fwd_ev["gain"].shape[0]
             gp_valid = grid_peak_idx >= 0
             gp_safe = grid_peak_idx.clamp(0, Q - 1)
-            lpd_p = fwd_ev["log_p_det_peak"].detach()[gp_safe] / 10.0
-            gain_p = fwd_ev["gain"].detach()[gp_safe].asinh()
-            resp_p = fwd_ev["resp"].detach()[gp_safe]
+            gp_valid_f = gp_valid.float()
+            lpd_raw = fwd_ev["log_p_det_peak"].detach()[gp_safe]
+            gain_raw = fwd_ev["gain"].detach()[gp_safe]
+            resp_raw = fwd_ev["resp"].detach()[gp_safe]
+            lpd_p = lpd_raw / 10.0
+            gain_p = gain_raw.asinh()
+            resp_p = resp_raw
             supp_p = fwd_ev["supported"].detach()[gp_safe]
             dmz_p = fwd_ev["dmz_ppm"].detach()[gp_safe]
-            phys_res_peak = torch.stack([lpd_p, gain_p, resp_p, supp_p, dmz_p], dim=-1) * gp_valid[..., None].float()
+            phys_res_peak = torch.stack([lpd_p, gain_p, resp_p, supp_p, dmz_p], dim=-1) * gp_valid_f[..., None]
 
             ll_mean_q = _masked_mean_k(ll_fwd.detach(), cand_valid, dim=1)
             ll_diff_q = torch.where(cand_valid, (ll_fwd.detach() - ll_mean_q).asinh(), torch.zeros_like(ll_fwd))
             phys_bag_summary = torch.stack([ll_diff_q, explained_bag.detach(), unmatched_bag.detach()], dim=-1)
 
         # 3. Head 2: TreeCross-v8-phys Bidirectional Cross-Attention + Flash v3 RAG
-        h_cand, r_cross, lib_out, h_base = self.run_head2_cross(
-            qp,
-            spec_batch["mz"],
-            spec_batch["pmz"],
-            w_in,
-            pv_in,
-            spec_batch["scan_idx"],
-            spec_batch["ce"],
-            spec_batch["ann"],
-            n_scans_cap,
-            mol_out.atom_states,
-            mol_out.atom_valid,
-            mol_bond_adj,
-            mol_is_hetero,
-            mol_n_frags,
-            cand_mol,
-            cand_valid,
-            frag_code,
-            frag_stat,
-            frag_atoms,
-            phys_res_peak,
-            phys_bag_summary,
-            u_atom_cand=u_atom_cand,
-            cand_formula_id=cand_formula_id,
-            library=library,
-            checkpoint_layers=self.cfg.grad_checkpoint_layers,
-        )
+        if self.cfg.use_recycle:
+            h_cand_0, r_cross_0, lib_out, h_base, rec_ctx = self.run_head2_cross(
+                qp,
+                spec_batch["mz"],
+                spec_batch["pmz"],
+                w_in,
+                pv_in,
+                spec_batch["scan_idx"],
+                spec_batch["ce"],
+                spec_batch["ann"],
+                n_scans_cap,
+                mol_out.atom_states,
+                mol_out.atom_valid,
+                mol_bond_adj,
+                mol_is_hetero,
+                mol_n_frags,
+                cand_mol,
+                cand_valid,
+                frag_code,
+                frag_stat,
+                frag_atoms,
+                phys_res_peak,
+                phys_bag_summary,
+                u_atom_cand=u_atom_cand,
+                cand_formula_id=cand_formula_id,
+                library=library,
+                checkpoint_layers=self.cfg.grad_checkpoint_layers,
+                return_recycle_ctx=True,
+            )
+            # 3b. 1-Step Analysis-by-Synthesis Recycling (between Head 2 and Head 3!)
+            h_rec, r_rec = self.run_recycle(
+                rec_ctx=rec_ctx,
+                h_cand_0=h_cand_0,
+                r_cross_0=r_cross_0,
+                ll_fwd=ll_fwd,
+                ll_ion=ll_ion,
+                w_in=w_in,
+                pv_in=pv_in,
+                resp_p=(resp_raw.float() * gp_valid_f),
+                gain_p=(gain_raw.float() * gp_valid_f),
+                lpd_p=(lpd_raw.float() * gp_valid_f),
+                cand_valid=cand_valid,
+                cand_formula_id=cand_formula_id,
+                checkpoint_layers=self.cfg.grad_checkpoint_layers,
+            )
+            h_cand = h_cand_0 + h_rec
+            r_cross = r_cross_0 + r_rec
+        else:
+            h_cand, r_cross, lib_out, h_base = self.run_head2_cross(
+                qp,
+                spec_batch["mz"],
+                spec_batch["pmz"],
+                w_in,
+                pv_in,
+                spec_batch["scan_idx"],
+                spec_batch["ce"],
+                spec_batch["ann"],
+                n_scans_cap,
+                mol_out.atom_states,
+                mol_out.atom_valid,
+                mol_bond_adj,
+                mol_is_hetero,
+                mol_n_frags,
+                cand_mol,
+                cand_valid,
+                frag_code,
+                frag_stat,
+                frag_atoms,
+                phys_res_peak,
+                phys_bag_summary,
+                u_atom_cand=u_atom_cand,
+                cand_formula_id=cand_formula_id,
+                library=library,
+                checkpoint_layers=self.cfg.grad_checkpoint_layers,
+            )
+            r_cross_0 = None
+            r_rec = None
 
         # 4. Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
         duel_out = self.duel_head(
@@ -2303,4 +2551,6 @@ class SpecUni(nn.Module):
             z_spec=z_spec,
             h_base=h_base,
             qp=qp,
+            r_cross_0=r_cross_0,
+            r_rec=r_rec,
         )

@@ -1001,6 +1001,8 @@ def run_unified_step_from_raw(
             bilateral_ll_inst=out_all.bilateral_ll_inst,
             theta_ion=out_all.theta_ion,
             z_spec=out_all.z_spec[:B_r] if out_all.z_spec is not None else None,
+            r_cross_0=out_all.r_cross_0[:B_r] if out_all.r_cross_0 is not None else None,
+            r_rec=out_all.r_rec[:B_r] if out_all.r_rec is not None else None,
         )
         perm_out = {
             "r_cross_perm": out_all.r_cross[B_r : B_r + B_p],

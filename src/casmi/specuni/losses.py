@@ -287,6 +287,7 @@ def compute_specuni_loss(
     rel_weight: float = 0.01,
     l2sp_weight: float = 1e-2,
     aux_rcross_weight: float = 0.35,
+    aux_rcross0_weight: float = 0.0,
     aux_duel_weight: float = 0.20,
     detach_fwd_from_list: bool = True,
 ) -> SpecUniLossOut:
@@ -304,6 +305,10 @@ def compute_specuni_loss(
     if aux_rcross_weight > 0.0:
         l_list = l_list + float(aux_rcross_weight) * listwise_present_loss(
             out.r_cross, truth_idx, cand_valid, bag_has_truth, active
+        )
+    if aux_rcross0_weight > 0.0 and out.r_cross_0 is not None:
+        l_list = l_list + float(aux_rcross0_weight) * listwise_present_loss(
+            out.r_cross_0, truth_idx, cand_valid, bag_has_truth, active
         )
     if aux_duel_weight > 0.0:
         l_list = l_list + float(aux_duel_weight) * listwise_present_loss(
