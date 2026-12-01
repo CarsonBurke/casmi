@@ -41,10 +41,21 @@ from casmi.spectra import SpectrumStore
 from casmi.spectral import entropy_similarity
 
 PEAK_FEAT_DIM = 14
-PAIR_CTX_DIM = 24
+PAIR_CTX_DIM = 28
+BAG_STAT_DIM = 6
 DEFAULT_T_MAX = 32
-DEFAULT_M_MAX = 24
+DEFAULT_M_MAX = 16
 ZERO_MATCH_FLOOR = -15.0
+
+
+def pre_rank_score(pair_ctx: np.ndarray) -> np.ndarray:
+    """Symmetric, count-invariant pre-ranking score for selecting top `m_max` scan pairs per bag."""
+    return (
+        pair_ctx[:, 1]
+        + pair_ctx[:, 2]
+        + 0.05 * pair_ctx[:, 10]
+        - 0.15 * (pair_ctx[:, 24] + pair_ctx[:, 25])
+    )
 
 
 def build_adduct_carrier_table(adduct_names: list[str] | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -275,6 +286,11 @@ def _extract_scan_pair_features_kernel(
         pair_ctx[t, 21] = same_adduct
         pair_ctx[t, 22] = same_pol
         pair_ctx[t, 23] = prec_res_ppm
+        # Default unmatched-peak negative evidence (overwritten below when >=1 peak matches)
+        pair_ctx[t, 24] = 1.0
+        pair_ctx[t, 25] = 1.0
+        pair_ctx[t, 26] = 0.0
+        pair_ctx[t, 27] = 1.0
 
         ma_raw = mz_q[off_q[a] : off_q[a + 1]]
         ia_raw = in_q[off_q[a] : off_q[a + 1]]
@@ -308,6 +324,7 @@ def _extract_scan_pair_features_kernel(
 
         # Compute sqrt-intensity cosines & matched intensity fractions
         denom = math.sqrt(q_sum * r_sum)
+        used_q_any = np.zeros(nq, dtype=np.uint8)
         used_r_any = np.zeros(nr, dtype=np.uint8)
         used_r_dir = np.zeros(nr, dtype=np.uint8)
         used_r_nl = np.zeros(nr, dtype=np.uint8)
@@ -381,6 +398,7 @@ def _extract_scan_pair_features_kernel(
                     best_da = da_car[i]
 
             if best_j >= 0:
+                used_q_any[i] = 1
                 if jd == best_j:
                     f_dir = 1
                 if jn == best_j:
@@ -435,6 +453,44 @@ def _extract_scan_pair_features_kernel(
         pair_ctx[t, 12] = math.log1p(n_nl) / 4.0
         pair_ctx[t, 15] = float(top5_q_hit) / float(max(1, top5_q_tot))
         pair_ctx[t, 16] = float(top5_r_hit) / float(max(1, top5_r_tot))
+
+        # Unmatched intense-peak negative evidence (critical for rejecting close structural isomers)
+        q_top10_tot = 0.0
+        q_top10_unm = 0.0
+        max_unm_q = 0.0
+        top15_q_hit = 0
+        top15_q_tot = min(15, nq)
+        for i in range(nq):
+            if qrk[i] < 10:
+                q_top10_tot += qi[i]
+                if used_q_any[i] == 0:
+                    q_top10_unm += qi[i]
+            if used_q_any[i] == 0 and qi[i] > max_unm_q:
+                max_unm_q = qi[i]
+            if qrk[i] < 15 and used_q_any[i] != 0:
+                top15_q_hit += 1
+
+        r_top10_tot = 0.0
+        r_top10_unm = 0.0
+        max_unm_r = 0.0
+        top15_r_hit = 0
+        top15_r_tot = min(15, nr)
+        for j in range(nr):
+            if rrk[j] < 10:
+                r_top10_tot += ri[j]
+                if used_r_any[j] == 0:
+                    r_top10_unm += ri[j]
+            if used_r_any[j] == 0 and ri[j] > max_unm_r:
+                max_unm_r = ri[j]
+            if rrk[j] < 15 and used_r_any[j] != 0:
+                top15_r_hit += 1
+
+        pair_ctx[t, 24] = q_top10_unm / q_top10_tot if q_top10_tot > 0.0 else 1.0
+        pair_ctx[t, 25] = r_top10_unm / r_top10_tot if r_top10_tot > 0.0 else 1.0
+        top15_hit = min(top15_q_hit, top15_r_hit)
+        jac_den = top15_q_tot + top15_r_tot - top15_hit
+        pair_ctx[t, 26] = min(1.0, float(top15_hit) / float(max(1, jac_den)))
+        pair_ctx[t, 27] = 0.5 * (max_unm_q + max_unm_r)
 
         # Calibration coherence stats over matched peaks
         p_abs_slice = np.sort(ppm_abs[:n_tok])
@@ -552,6 +608,7 @@ class C1MatcherConfig:
     dropout: float = 0.10
     peak_feat_dim: int = PEAK_FEAT_DIM
     pair_ctx_dim: int = PAIR_CTX_DIM
+    bag_stat_dim: int = BAG_STAT_DIM
     t_max: int = DEFAULT_T_MAX
     m_max: int = DEFAULT_M_MAX
     n_bag_seeds: int = 2
@@ -647,16 +704,31 @@ class C1NeuralMatcher(nn.Module):
             nn.Linear(d // 2, 1),
         )
 
-        # Bag-level learned attention pooling over (Q_scan, R_scan) pairs
+        # Bag-level learned attention pooling over (Q_scan, R_scan) pairs + library-consistency stats
         self.bag_pma = _PMA(d, self.cfg.n_heads, n_seeds=self.cfg.n_bag_seeds, dropout=self.cfg.dropout)
+        bag_in_dim = self.cfg.n_bag_seeds * d + self.cfg.bag_stat_dim
         self.bag_head = nn.Sequential(
-            nn.LayerNorm(self.cfg.n_bag_seeds * d + 2),
-            nn.Linear(self.cfg.n_bag_seeds * d + 2, d),
+            nn.LayerNorm(bag_in_dim),
+            nn.Linear(bag_in_dim, d),
             nn.GELU(),
             nn.Dropout(self.cfg.dropout),
             nn.Linear(d, 1),
         )
         self.pair_logit_scale = nn.Parameter(torch.tensor(0.5))
+        # V4-clean selection Platt/temperature calibration buffers (identity until calibrated)
+        self.register_buffer("cal_temp", torch.tensor(1.0, dtype=torch.float32))
+        self.register_buffer("cal_bias", torch.tensor(0.0, dtype=torch.float32))
+
+    def calibrated_logit(self, bag_logit: torch.Tensor) -> torch.Tensor:
+        """Apply V4-clean selection temperature/bias calibration while preserving zero-match floor."""
+        cal = (bag_logit.float() + self.cal_bias) / self.cal_temp.clamp_min(0.05)
+        return torch.where(bag_logit <= ZERO_MATCH_FLOOR + 1e-3, torch.full_like(cal, ZERO_MATCH_FLOOR), cal)
+
+    def calibrated_prob(self, bag_logit: torch.Tensor) -> torch.Tensor:
+        """Calibrated posterior `P(same_molecule | Q, R)` (exact 0.0 on zero-match floor)."""
+        cal = self.calibrated_logit(bag_logit)
+        prob = torch.sigmoid(cal.clamp(-30.0, 30.0))
+        return torch.where(bag_logit <= ZERO_MATCH_FLOOR + 1e-3, torch.zeros_like(prob), prob)
 
     def encode_scan_pairs(
         self,
@@ -686,26 +758,49 @@ class C1NeuralMatcher(nn.Module):
         pair_logit: torch.Tensor,
         pair_mask: torch.Tensor,
         has_any_peak_match: torch.Tensor | None = None,
+        bag_match_frac: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Pool `(B, M, d)` scan-pair embeddings into `(bag_logit, max_pair_logit)`.
 
-        Strictly permutation-invariant across the `M` scan pairs.
+        Strictly permutation-invariant across the `M` scan pairs and strictly count-invariant
+        (depends only on ratios/means/max, never raw library scan count).
         """
         b = pair_emb.shape[0]
         pooled, weights = self.bag_pma(pair_emb, pair_mask)  # (B, n_seeds, d), (B, n_seeds, M)
 
-        # Attention-weighted and max scan-pair logits (both count-normalized & permutation-invariant!)
+        # Attention-weighted, unweighted mean, max, and library-consistency fraction
+        mask_f = pair_mask.to(pair_logit.dtype)
+        cnt = mask_f.sum(dim=-1).clamp_min(1.0)
+
         w_avg = weights.mean(dim=1)  # (B, M), sums to 1 over valid pairs
         w_avg = w_avg * pair_mask.to(w_avg.dtype)
         w_denom = w_avg.sum(dim=-1, keepdim=True).clamp_min(1e-6)
         attn_logit = (w_avg / w_denom * pair_logit).sum(dim=-1)
+
+        mean_logit = (pair_logit * mask_f).sum(dim=-1) / cnt
+        match_consistency_frac = (
+            (torch.sigmoid(pair_logit.float().clamp(-20.0, 20.0)) * pair_mask.float()).sum(dim=-1)
+            / cnt.float()
+        ).to(pair_logit.dtype)
+        bmf = bag_match_frac.to(pair_logit.dtype) if bag_match_frac is not None else match_consistency_frac
 
         neg_fill = torch.full_like(pair_logit, ZERO_MATCH_FLOOR)
         masked_logits = torch.where(pair_mask, pair_logit, neg_fill)
         max_logit = masked_logits.max(dim=-1).values
 
         flat = pooled.reshape(b, -1)
-        bag_in = torch.cat([flat, attn_logit.unsqueeze(-1), (max_logit - attn_logit).unsqueeze(-1)], dim=-1)
+        stats = torch.stack(
+            [
+                attn_logit,
+                max_logit - attn_logit,
+                mean_logit,
+                max_logit - mean_logit,
+                match_consistency_frac,
+                bmf,
+            ],
+            dim=-1,
+        )
+        bag_in = torch.cat([flat, stats], dim=-1)
         bag_logit = self.bag_head(bag_in).squeeze(-1) + self.pair_logit_scale * attn_logit
 
         # Hard zero-match guard: if 0 peaks matched across all scan pairs, emit ZERO_MATCH_FLOOR
@@ -724,6 +819,7 @@ class C1NeuralMatcher(nn.Module):
         pair_ctx: torch.Tensor,
         pair_mask: torch.Tensor,
         has_any_peak_match: torch.Tensor | None = None,
+        bag_match_frac: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """End-to-end forward for batched bags `(B, M, T, F_p)` -> `(bag_logit, max_pair_logit)`."""
         b, m, t, fp = peak_feats.shape
@@ -748,6 +844,7 @@ class C1NeuralMatcher(nn.Module):
             pair_logit.reshape(b, m),
             pair_mask,
             has_any_peak_match=has_any_peak_match,
+            bag_match_frac=bag_match_frac,
         )
 
 
@@ -777,6 +874,7 @@ def score_candidate_pairs_neural(
         "c1_prob": pl.Float32,
         "c1_max_pair_logit": pl.Float32,
         "c1_max_n_matched": pl.Int32,
+        "c1_match_frac": pl.Float32,
         "c1_n_pairs": pl.UInt32,
     }
     if pairs.is_empty():
@@ -790,7 +888,7 @@ def score_candidate_pairs_neural(
         qa, rb, qstore, rstore, t_max=model.cfg.t_max
     )
     # Pre-ranking score for selecting top m_max scan pairs per candidate bag (deterministic, symmetric)
-    pre_rank = pair_ctx[:, 1] + pair_ctx[:, 2] + 0.05 * pair_ctx[:, 10]
+    pre_rank = pre_rank_score(pair_ctx)
 
     n_uniq = len(qa)
     d = model.cfg.d_model
@@ -830,6 +928,7 @@ def score_candidate_pairs_neural(
         .agg(
             pl.col("_pid").head(m_max).alias("_pids"),
             pl.col("_nm").max().alias("c1_max_n_matched"),
+            (pl.col("_nm") >= 2).mean().cast(pl.Float32).alias("c1_match_frac"),
             pl.len().cast(pl.UInt32).alias("c1_n_pairs"),
         )
     )
@@ -837,7 +936,9 @@ def score_candidate_pairs_neural(
     n_bags = grouped.height
     pids_list = grouped["_pids"].to_list()
     max_nm = grouped["c1_max_n_matched"].to_numpy()
+    match_frac = grouped["c1_match_frac"].to_numpy().astype(np.float32)
     bag_logits = np.empty(n_bags, dtype=np.float32)
+    bag_probs = np.empty(n_bags, dtype=np.float32)
     max_pair_logits = np.empty(n_bags, dtype=np.float32)
 
     for b0 in range(0, n_bags, bag_batch_size):
@@ -854,19 +955,32 @@ def score_candidate_pairs_neural(
             log_b[i, :k] = all_logit[idx]
             msk_b[i, :k] = True
         has_pk = torch.from_numpy(max_nm[b0:b1] > 0).to(device, non_blocking=True)
+        bmf_t = torch.from_numpy(match_frac[b0:b1]).to(device, non_blocking=True)
         with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
             bl, mpl = model.pool_bags(
                 torch.from_numpy(emb_b).to(device, non_blocking=True),
                 torch.from_numpy(log_b).to(device, non_blocking=True),
                 torch.from_numpy(msk_b).to(device, non_blocking=True),
                 has_any_peak_match=has_pk,
+                bag_match_frac=bmf_t,
             )
+            bp = model.calibrated_prob(bl)
         bag_logits[b0:b1] = bl.float().cpu().numpy()
+        bag_probs[b0:b1] = bp.float().cpu().numpy()
         max_pair_logits[b0:b1] = mpl.float().cpu().numpy()
 
-    probs = (1.0 / (1.0 + np.exp(-np.clip(bag_logits, -30.0, 30.0)))).astype(np.float32)
-    return grouped.select("bag_id", "row", "key", "c1_max_n_matched", "c1_n_pairs").with_columns(
+    return grouped.select("bag_id", "row", "key", "c1_max_n_matched", "c1_match_frac", "c1_n_pairs").with_columns(
         pl.Series("c1_logit", bag_logits),
-        pl.Series("c1_prob", probs),
+        pl.Series("c1_prob", bag_probs),
         pl.Series("c1_max_pair_logit", max_pair_logits),
-    ).select("bag_id", "row", "key", "c1_logit", "c1_prob", "c1_max_pair_logit", "c1_max_n_matched", "c1_n_pairs")
+    ).select(
+        "bag_id",
+        "row",
+        "key",
+        "c1_logit",
+        "c1_prob",
+        "c1_max_pair_logit",
+        "c1_max_n_matched",
+        "c1_match_frac",
+        "c1_n_pairs",
+    )

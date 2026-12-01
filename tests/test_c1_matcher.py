@@ -10,12 +10,15 @@ import torch
 from casmi.isoformer.c1_matcher import (
     C1MatcherConfig,
     C1NeuralMatcher,
+    PAIR_CTX_DIM,
+    PEAK_FEAT_DIM,
     ZERO_MATCH_FLOOR,
     build_adduct_carrier_table,
     extract_scan_pair_features,
     score_candidate_pairs_neural,
 )
 from casmi.spectra import SpectrumStore
+from scripts.c1_matcher.train_eval import _mine_tanimoto_hard_neighbors
 from scripts.iso_rag.reference_guard import c1_pairs, copy_components, eligible_reference_rows
 
 
@@ -120,6 +123,59 @@ def test_three_coordinate_alignment_and_drift_coherence(tmp_path: Path):
     assert ctx[0, 22] == 1.0
     # Coherent +12 ppm drift has MUCH smaller signed_ppm_std (ctx[:, 18]) than random +/-20 ppm decoy!
     assert ctx[0, 18] < ctx[1, 18] * 0.25
+    # v2 unmatched-peak negative evidence: full 4/4 match vs empty 0/4 match
+    assert ctx.shape[1] == PAIR_CTX_DIM == 28
+    assert ctx[0, 24] == 0.0 and ctx[0, 25] == 0.0
+    assert np.isclose(ctx[0, 26], 1.0, atol=1e-5)
+    assert ctx[0, 27] == 0.0
+    assert ctx[2, 24] == 1.0 and ctx[2, 25] == 1.0
+    assert ctx[2, 26] == 0.0 and ctx[2, 27] == 1.0
+
+
+def test_unmatched_intense_peak_negative_evidence(tmp_path: Path):
+    """Verify unmatched top-10 fraction and max unmatched intensity flag missing diagnostic base peaks."""
+    mh = 301.1500
+    q_peaks = [(105.034, 0.5), (149.060, 0.8), (205.090, 1.0)]
+    # Close structural isomer shares 105 & 149, but has a completely different base peak at 255.120!
+    r_isomer = [(105.034, 0.4), (149.060, 0.5), (255.120, 1.0)]
+    store = _write_mini_store(
+        tmp_path / "iso",
+        precursors=[mh, mh],
+        peaks_list=[q_peaks, r_isomer],
+        adducts=["[M+H]+", "[M+H]+"],
+        modes=["positive", "positive"],
+        libs=["massbank", "gnps"],
+        mol_ids=[1, 2],
+    )
+    _, _, ctx, nm = extract_scan_pair_features(np.array([0]), np.array([1]), store, store)
+    assert nm[0] == 2
+    assert ctx[0, 24] > 0.40  # query base peak (1.0 / 2.3 = 0.435) unmatched
+    assert ctx[0, 25] > 0.50  # ref base peak (1.0 / 1.9 = 0.526) unmatched
+    assert np.isclose(ctx[0, 26], 0.5, atol=1e-5)  # 2 / (3 + 3 - 2) = 0.5
+    assert np.isclose(ctx[0, 27], 1.0, atol=1e-5)  # both base peaks (1.0) unmatched
+
+
+def test_tanimoto_hard_neighbor_miner():
+    """Verify Numba popcount Tanimoto miner selects [0.55, 0.98] different-key neighbors and skips others."""
+    fp = np.zeros((4, 32), dtype=np.uint64)
+    # g0: 8 bits set (0..7)
+    fp[0, 0] = np.uint64(0xFF)
+    # g1: same key as g0, 8 bits (Tan=1.0 -> must be skipped!)
+    fp[1, 0] = np.uint64(0xFF)
+    # g2: different key, 6 shared + 2 diff -> inter=6, union=10, Tan=0.60 (must be selected!)
+    fp[2, 0] = np.uint64(0x3F | (0x3 << 8))
+    # g3: different key, 1 shared + 7 diff -> inter=1, union=15, Tan=0.067 (too low -> skipped)
+    fp[3, 0] = np.uint64(0x1 | (0x7F << 16))
+    pop = np.array([8, 8, 8, 8], dtype=np.int32)
+    key_id = np.array([10, 10, 20, 30], dtype=np.int32)
+    ord_m = np.array([0, 1, 2, 3], dtype=np.int32)
+    lo = np.array([0, 0, 0, 0], dtype=np.int32)
+    hi = np.array([4, 4, 4, 4], dtype=np.int32)
+    anchors = np.array([0, 3], dtype=np.int32)
+
+    g1, g2, tan = _mine_tanimoto_hard_neighbors(ord_m, lo, hi, fp, pop, key_id, anchors, 0.55, 0.98)
+    assert g1[0] == 0 and g2[0] == 2 and np.isclose(tan[0], 0.60, atol=1e-4)
+    assert g1[1] == -1 and g2[1] == -1
 
 
 def test_permutation_invariance_and_zero_match_floor():
@@ -140,13 +196,16 @@ def test_permutation_invariance_and_zero_match_floor():
     pair_mask[1, :3] = True
     pair_mask[2, :2] = True
     has_pk = torch.tensor([True, True, False])
+    bmf = torch.tensor([0.75, 0.33, 0.0])
 
     with torch.no_grad():
-        bl0, mpl0 = model(pf, pm, pc, pair_mask, has_any_peak_match=has_pk)
+        bl0, mpl0 = model(pf, pm, pc, pair_mask, has_any_peak_match=has_pk, bag_match_frac=bmf)
+        p0 = model.calibrated_prob(bl0)
 
-    # Hard zero-match floor on bag 2
+    # Hard zero-match floor on bag 2 (and calibrated_prob == 0.0)
     assert float(bl0[2]) == ZERO_MATCH_FLOOR
     assert float(mpl0[2]) == ZERO_MATCH_FLOOR
+    assert float(p0[2]) == 0.0
 
     # Permute peak tokens within each scan pair AND permute scan pairs within each bag
     perm_t = torch.tensor([4, 2, 0, 7, 1, 6, 3, 5])
@@ -157,7 +216,7 @@ def test_permutation_invariance_and_zero_match_floor():
     pair_mask_p = pair_mask[:, perm_m]
 
     with torch.no_grad():
-        bl1, mpl1 = model(pf_p, pm_p, pc_p, pair_mask_p, has_any_peak_match=has_pk)
+        bl1, mpl1 = model(pf_p, pm_p, pc_p, pair_mask_p, has_any_peak_match=has_pk, bag_match_frac=bmf)
 
     torch.testing.assert_close(bl0, bl1, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(mpl0, mpl1, atol=1e-5, rtol=1e-5)
@@ -171,19 +230,26 @@ def test_fp16_finiteness_and_param_budget():
     assert 300_000 < n_params < 800_000, f"Unexpected param count: {n_params}"
 
     b, m, t = 4, 5, 16
-    pf = torch.randn(b, m, t, 14)
+    pf = torch.randn(b, m, t, PEAK_FEAT_DIM)
     pm = torch.zeros(b, m, t, dtype=torch.bool)
     pm[0, :3, :8] = True
     pm[1, 0, :1] = True  # single peak
     # bag 2: valid pair_mask but 0 peaks; bag 3: all pair_mask False
-    pc = torch.randn(b, m, 24)
+    pc = torch.randn(b, m, PAIR_CTX_DIM)
     pair_mask = torch.zeros(b, m, dtype=torch.bool)
     pair_mask[0, :3] = True
     pair_mask[1, 0] = True
     pair_mask[2, :2] = True
 
     with torch.no_grad(), torch.amp.autocast("cpu", dtype=torch.bfloat16):
-        bl, mpl = model(pf, pm, pc, pair_mask, has_any_peak_match=torch.tensor([True, True, False, False]))
+        bl, mpl = model(
+            pf,
+            pm,
+            pc,
+            pair_mask,
+            has_any_peak_match=torch.tensor([True, True, False, False]),
+            bag_match_frac=torch.tensor([0.67, 1.0, 0.0, 0.0]),
+        )
     assert torch.isfinite(bl).all()
     assert torch.isfinite(mpl).all()
     assert float(bl[2]) == ZERO_MATCH_FLOOR
@@ -230,7 +296,9 @@ def test_v4_embargo_and_neural_scoring_pipeline(tmp_path: Path):
     out = score_candidate_pairs_neural(pairs, store, store, model, torch.device("cpu"), use_fp16=False)
     by_key = {r["key"]: r for r in out.iter_rows(named=True)}
     assert by_key[key_t]["c1_max_n_matched"] == 4
+    assert by_key[key_t]["c1_match_frac"] == 1.0
     assert np.isfinite(by_key[key_t]["c1_logit"])
     assert by_key[key_d]["c1_max_n_matched"] == 0
+    assert by_key[key_d]["c1_match_frac"] == 0.0
     assert by_key[key_d]["c1_logit"] == ZERO_MATCH_FLOOR
-    assert by_key[key_d]["c1_prob"] < 1e-5
+    assert by_key[key_d]["c1_prob"] == 0.0
