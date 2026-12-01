@@ -409,6 +409,7 @@ def run_profile(args: argparse.Namespace) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     _enable_cuda_fast_math(device)
     v7 = bool(getattr(args, "v7_arch", False))
+    v9o = bool(getattr(args, "v9_obs", False))
     cfg = SpecUniConfig.from_v5_run_dir(
         V5_RUN_DIR,
         cross_layers=args.cross_layers,
@@ -416,12 +417,17 @@ def run_profile(args: argparse.Namespace) -> None:
         layerscale_init=args.layerscale_init,
         grad_checkpoint_layers=args.grad_checkpoint_layers,
         checkpoint_energies=args.checkpoint_energies,
+        p_max=int(getattr(args, "p_max", 160)),
         use_real_frag_atoms=v7 or bool(getattr(args, "use_real_frag_atoms", False)),
         use_nl_pair_bias=v7 or bool(getattr(args, "use_nl_pair_bias", False)),
         use_nl_triangle=v7 or bool(getattr(args, "use_nl_triangle", False)),
         use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
         use_mol_graphormer=bool(getattr(args, "use_mol_graphormer", False)),
         mol_graphormer_layers=int(getattr(args, "mol_graphormer_layers", 2)),
+        use_latent_ce=v9o or bool(getattr(args, "use_latent_ce", False)),
+        use_prec_iso_obs=v9o or bool(getattr(args, "use_prec_iso_obs", False)),
+        ce_drop_prob=(float(args.ce_drop_prob) if float(getattr(args, "ce_drop_prob", 0.0)) > 0.0 else (0.40 if v9o else 0.0)),
+        ce_aux_weight=(float(args.ce_aux_weight) if float(getattr(args, "ce_aux_weight", 0.0)) > 0.0 else (0.15 if v9o else 0.0)),
         use_in_context_library=args.in_context_library,
         in_ctx_drop_prob=args.in_ctx_drop_prob,
         use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -854,6 +860,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
         print(f"[stage2a] resumed from {ckpt_last} at step {start_step} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})", flush=True)
     else:
         v7 = bool(getattr(args, "v7_arch", False))
+        v9o = bool(getattr(args, "v9_obs", False))
         cfg = SpecUniConfig.from_v5_run_dir(
             V5_RUN_DIR,
             cross_layers=args.cross_layers,
@@ -861,12 +868,17 @@ def run_stage2a(args: argparse.Namespace) -> None:
             layerscale_init=args.layerscale_init,
             grad_checkpoint_layers=args.grad_checkpoint_layers,
             checkpoint_energies=args.checkpoint_energies,
+            p_max=int(getattr(args, "p_max", 160)),
             use_real_frag_atoms=v7 or bool(getattr(args, "use_real_frag_atoms", False)),
             use_nl_pair_bias=v7 or bool(getattr(args, "use_nl_pair_bias", False)),
             use_nl_triangle=v7 or bool(getattr(args, "use_nl_triangle", False)),
             use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
             use_mol_graphormer=bool(getattr(args, "use_mol_graphormer", False)),
             mol_graphormer_layers=int(getattr(args, "mol_graphormer_layers", 2)),
+            use_latent_ce=v9o or bool(getattr(args, "use_latent_ce", False)),
+            use_prec_iso_obs=v9o or bool(getattr(args, "use_prec_iso_obs", False)),
+            ce_drop_prob=float(getattr(args, "ce_drop_prob", 0.40 if v9o else 0.0)),
+            ce_aux_weight=float(getattr(args, "ce_aux_weight", 0.15 if v9o else 0.0)),
             use_in_context_library=args.in_context_library,
             in_ctx_drop_prob=args.in_ctx_drop_prob,
             use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -1019,6 +1031,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     p_sd_floor=0.05,
                     var_weight=1.0,
                     aux_rcross0_weight=(cfg.recycle_aux_w if cfg.use_recycle else 0.0),
+                    ce_aux_weight=cfg.ce_aux_weight,
                 )
             loss_out.total.backward()
             torch.nn.utils.clip_grad_norm_(trainable_params, 2.0)
@@ -1040,6 +1053,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     "rc_perm": round(float(loss_out.l_rcross_perm.item()), 4),
                     "duel_null": round(float(loss_out.l_duel_null.item()), 4),
                     "duel_gate": round(float(loss_out.l_duel_gate.item()), 4),
+                    "ce_aux": round(float(loss_out.l_ce_aux.item()), 4) if loss_out.l_ce_aux is not None else 0.0,
                     "beta_fwd": round(float(model.beta_fwd.item()), 4),
                     "beta_ion": round(float(model.beta_ion.item()), 4),
                     "elapsed_s": round(time.monotonic() - t0, 1),
@@ -1374,6 +1388,12 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--use-attn-pooling", action="store_true")
     sp_p.add_argument("--use-mol-graphormer", action="store_true")
     sp_p.add_argument("--mol-graphormer-layers", type=int, default=2)
+    sp_p.add_argument("--v9-obs", action="store_true", help="Enable SpecUni v9-obs (latent CE + prec/iso obs)")
+    sp_p.add_argument("--use-latent-ce", action="store_true")
+    sp_p.add_argument("--use-prec-iso-obs", action="store_true")
+    sp_p.add_argument("--ce-drop-prob", type=float, default=0.0)
+    sp_p.add_argument("--ce-aux-weight", type=float, default=0.0)
+    sp_p.add_argument("--p-max", type=int, default=160)
     sp_p.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_p.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
@@ -1427,6 +1447,12 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--eval-after-dir", type=Path, default=None)
     sp_2a.add_argument("--eval-after-mode", choices=("kill_gate", "fast", "full"), default="fast")
     sp_2a.add_argument("--eval-batch-queries", type=int, default=2)
+    sp_2a.add_argument("--v9-obs", action="store_true", help="Enable SpecUni v9-obs (latent CE + prec/iso obs)")
+    sp_2a.add_argument("--use-latent-ce", action="store_true")
+    sp_2a.add_argument("--use-prec-iso-obs", action="store_true")
+    sp_2a.add_argument("--ce-drop-prob", type=float, default=0.0)
+    sp_2a.add_argument("--ce-aux-weight", type=float, default=0.0)
+    sp_2a.add_argument("--p-max", type=int, default=160)
     sp_2a.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_2a.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_2a.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)

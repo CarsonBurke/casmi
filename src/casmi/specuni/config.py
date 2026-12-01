@@ -102,6 +102,12 @@ class SpecUniConfig:
     use_mol_graphormer: bool = False
     mol_graphormer_layers: int = 2
 
+    # SpecUni v9-obs upgrades (all default False for 100% v1..v7 checkpoint backward compatibility)
+    use_latent_ce: bool = False  # Amortized latent CE_eff inference from per-scan observable breakdown statistics
+    use_prec_iso_obs: bool = False  # Zero-init Precursor & M+1/M+2 Isotope + BPI summary in spec trunk & duel head
+    ce_drop_prob: float = 0.0  # Training-only CE=NaN dropout probability on known-CE scans
+    ce_aux_weight: float = 0.0  # Auxiliary Huber loss weight supervising latent CE_hat against calibrated CE_eff
+
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32
@@ -184,6 +190,7 @@ class SpecUniConfig:
             dead_scan_good_thresh=self.dead_scan_good_thresh,
             use_nl_pair_bias=self.use_nl_pair_bias,
             use_nl_triangle=self.use_nl_triangle,
+            use_prec_iso_obs=self.use_prec_iso_obs,
             dropout=self.dropout,
         )
 

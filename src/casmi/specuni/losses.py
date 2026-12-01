@@ -21,6 +21,7 @@ class SpecUniLossOut(NamedTuple):
     l_duel_gate: torch.Tensor
     l_rel: torch.Tensor
     l_l2sp: torch.Tensor
+    l_ce_aux: torch.Tensor | None = None
 
 
 def listwise_present_loss(
@@ -289,6 +290,7 @@ def compute_specuni_loss(
     aux_rcross_weight: float = 0.35,
     aux_rcross0_weight: float = 0.0,
     aux_duel_weight: float = 0.20,
+    ce_aux_weight: float = 0.0,
     detach_fwd_from_list: bool = True,
 ) -> SpecUniLossOut:
     """Complete anti-interference SpecUni v1 training objective.
@@ -342,6 +344,23 @@ def compute_specuni_loss(
 
     l_l2sp = compute_l2sp(l2sp_anchors) if l2sp_anchors else out.score.new_zeros((), dtype=torch.float32)
 
+    if (
+        ce_aux_weight > 0.0
+        and out.ce_hat is not None
+        and out.ce_true_eff is not None
+        and out.ce_has_true is not None
+    ):
+        ce_m = out.ce_has_true.float()
+        ce_err = F.smooth_l1_loss(
+            out.ce_hat.float() / 25.0,
+            out.ce_true_eff.detach().float() / 25.0,
+            beta=0.4,
+            reduction="none",
+        )
+        l_ce_aux = (ce_err * ce_m).sum() / ce_m.sum().clamp(min=1.0)
+    else:
+        l_ce_aux = out.score.new_zeros((), dtype=torch.float32)
+
     total = (
         l_list
         + float(absent_weight) * l_absent
@@ -350,6 +369,7 @@ def compute_specuni_loss(
         + float(duel_null_weight) * (l_duel_null + l_duel_gate)
         + float(rel_weight) * l_rel
         + float(l2sp_weight) * l_l2sp
+        + float(ce_aux_weight) * l_ce_aux
     )
     return SpecUniLossOut(
         total=total,
@@ -361,4 +381,5 @@ def compute_specuni_loss(
         l_duel_gate=l_duel_gate,
         l_rel=l_rel,
         l_l2sp=l_l2sp,
+        l_ce_aux=l_ce_aux,
     )

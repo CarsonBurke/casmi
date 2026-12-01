@@ -70,6 +70,7 @@ from casmi.specuni.ionize_head import N_BAG_ION_FEATURES, IonizeSubHead, score_i
 from casmi.treecross.model import (
     N_BUDGET_FEATURES,
     N_CLEAVED_FEATURES,
+    N_PREC_ISO_FEATURES,
     CrossAttn,
     FormulaCandComparativeBlock,
     MISTPairBias,
@@ -154,6 +155,147 @@ class SpecUniOut(NamedTuple):
     qp: torch.Tensor | None = None  # (B_q, P, d_spec) spectrum peak embeddings for Head 4
     r_cross_0: torch.Tensor | None = None  # (B_q, C) Pass-0 r_cross when use_recycle=True
     r_rec: torch.Tensor | None = None  # (B_q, C) Recycled delta (r_cross_1 - r_cross_0) when use_recycle=True
+    ce_hat: torch.Tensor | None = None  # (S,) float32 amortized latent CE_eff prediction
+    ce_true_eff: torch.Tensor | None = None  # (S,) float32 target calibrated CE_eff for aux supervision
+    ce_has_true: torch.Tensor | None = None  # (S,) float32 mask of valid known-CE scans for aux loss
+
+
+N_BREAKDOWN_FEATURES = 9
+
+
+def compute_scan_obs_stats(
+    peak_mz: torch.Tensor,  # (Q,) float64/float32
+    peak_w: torch.Tensor,  # (Q,) float32
+    peak_valid: torch.Tensor,  # (Q,) bool
+    peak_spec: torch.Tensor,  # (Q,) int64 in [0, n_specs)
+    precursor_mz: torch.Tensor,  # (S,) float32/float64
+    spec_charge: torch.Tensor,  # (S,) int64/float32
+    n_specs: int,
+    rel_log_bpi: torch.Tensor | None = None,  # (S,) float32 or None
+    *,
+    presorted: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute candidate-independent, domain-free per-scan breakdown (9) & precursor/isotope (6) stats.
+
+    Returns `(breakdown_feat (S, 9), prec_iso_feat (S, 6))` in float32, guaranteed finite on empty/pad scans.
+    """
+    dev = peak_mz.device
+    ps = peak_spec.long().clamp(0, max(0, n_specs - 1))
+    pv = peak_valid.bool()
+    w = torch.where(pv, peak_w.float().clamp(min=0.0), torch.zeros_like(peak_w.float()))
+    w_tot = _seg_sum(w, ps, n_specs, presorted=presorted).clamp(min=1e-8)
+
+    mz_d = peak_mz.double()
+    pmz_d = precursor_mz.double()
+    pmz_p = pmz_d[ps]
+
+    # Exact precursor (M+0) and M+1 / M+2 isotope windows (covers 13C, 15N, 34S, 37Cl, 81Br, 18O, 13C2)
+    is_m0 = pv & ((mz_d - pmz_p).abs() <= 0.015)
+    is_m1 = pv & ((mz_d - (pmz_p + 1.003355)).abs() <= 0.015)
+    is_m2 = pv & ((mz_d - (pmz_p + 2.0025)).abs() <= 0.015)
+
+    w_m0 = _seg_sum(torch.where(is_m0, w, torch.zeros_like(w)), ps, n_specs, presorted=presorted)
+    w_m1 = _seg_sum(torch.where(is_m1, w, torch.zeros_like(w)), ps, n_specs, presorted=presorted)
+    w_m2 = _seg_sum(torch.where(is_m2, w, torch.zeros_like(w)), ps, n_specs, presorted=presorted)
+
+    prec_surv = (w_m0 / w_tot).clamp(0.0, 1.0)
+    has_m1 = (w_m1 > 1e-6).float()
+    m1_ratio = torch.where(
+        (w_m0 > 1e-6) & (w_m1 > 1e-6),
+        (w_m1 / w_m0.clamp(min=1e-6)).square().clamp(0.0, 2.0),
+        torch.zeros_like(w_m0),
+    )
+    has_m2 = (w_m2 > 1e-6).float()
+    m2_ratio = torch.where(
+        (w_m0 > 1e-6) & (w_m2 > 1e-6),
+        (w_m2 / w_m0.clamp(min=1e-6)).square().clamp(0.0, 2.0),
+        torch.zeros_like(w_m0),
+    )
+    bpi_f = (
+        rel_log_bpi.float().clamp(-1.0, 1.0)
+        if rel_log_bpi is not None
+        else torch.zeros(n_specs, dtype=torch.float32, device=dev)
+    )
+    prec_iso_feat = torch.stack((prec_surv, has_m1, m1_ratio, has_m2, m2_ratio, bpi_f), dim=-1)
+
+    # Observable fragmentation breakdown statistics for amortized latent CE_eff estimation
+    pmz_s = precursor_mz.float().clamp(min=50.0)
+    mean_mz = _seg_sum(w * peak_mz.float(), ps, n_specs, presorted=presorted) / w_tot
+    w_mean_ratio = (mean_mz / pmz_s).clamp(0.0, 1.2)
+
+    is_frag = pv & (mz_d < (pmz_p - 0.5))
+    max_frag_mz = _seg_max(
+        torch.where(is_frag, peak_mz.float(), torch.zeros_like(w)), ps, n_specs, is_frag
+    )
+    max_frag_mz = torch.where(max_frag_mz > 0.0, max_frag_mz, torch.zeros_like(max_frag_mz))
+    max_frag_ratio = (max_frag_mz / pmz_s).clamp(0.0, 1.0)
+
+    n_pk = _seg_sum(pv.float(), ps, n_specs, presorted=presorted)
+    log_npk = torch.log1p(n_pk) / 5.0
+
+    p_norm = (w / w_tot[ps]).clamp(min=1e-8)
+    spec_ent = (
+        _seg_sum(torch.where(pv, -p_norm * torch.log(p_norm), torch.zeros_like(w)), ps, n_specs, presorted=presorted)
+        .clamp(0.0, 10.0)
+        / 5.0
+    )
+
+    is_lo = pv & (mz_d < (0.5 * pmz_p))
+    frac_below_half = (_seg_sum(torch.where(is_lo, w, torch.zeros_like(w)), ps, n_specs, presorted=presorted) / w_tot).clamp(0.0, 1.0)
+
+    breakdown_feat = torch.stack(
+        (
+            prec_surv,
+            w_mean_ratio,
+            max_frag_ratio,
+            log_npk,
+            spec_ent,
+            frac_below_half,
+            bpi_f,
+            (pmz_s / 500.0).clamp(0.0, 4.0),
+            spec_charge.float().clamp(-2.0, 2.0),
+        ),
+        dim=-1,
+    )
+    return breakdown_feat, prec_iso_feat
+
+
+class LatentCEEstimator(nn.Module):
+    """Amortized per-scan latent CE_eff quadrature estimator from observable breakdown statistics.
+
+    Zero-initialized residual heads guarantee exact step-0 parity with fixed quadrature nodes/weights.
+    """
+
+    def __init__(self, n_energies: int = 3, in_dim: int = N_BREAKDOWN_FEATURES, hidden: int = 64):
+        super().__init__()
+        self.n_energies = int(n_energies)
+        self.trunk = nn.Sequential(
+            nn.Linear(in_dim, hidden),
+            nn.LayerNorm(hidden),
+            nn.SiLU(),
+            nn.Linear(hidden, hidden),
+            nn.SiLU(),
+        )
+        self.delta_ce_head = nn.Linear(hidden, self.n_energies)
+        self.delta_pi_head = nn.Linear(hidden, self.n_energies)
+        nn.init.zeros_(self.delta_ce_head.weight)
+        nn.init.zeros_(self.delta_ce_head.bias)
+        nn.init.zeros_(self.delta_pi_head.weight)
+        nn.init.zeros_(self.delta_pi_head.bias)
+
+    def forward(
+        self,
+        breakdown_feat: torch.Tensor,  # (S, 9) float32
+        base_ce_quad: torch.Tensor,  # (S, K_E) float32
+        base_log_pi: torch.Tensor,  # (S, K_E) float32
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        h = self.trunk(breakdown_feat.float())
+        delta_ce = 45.0 * torch.tanh(self.delta_ce_head(h) / 45.0)
+        delta_pi = 4.0 * torch.tanh(self.delta_pi_head(h) / 4.0)
+        ce_latent = (base_ce_quad.detach() + delta_ce).clamp(min=2.0, max=180.0)
+        log_pi_latent = F.log_softmax(base_log_pi.detach() + delta_pi, dim=-1)
+        ce_hat = (torch.exp(log_pi_latent) * ce_latent).sum(dim=-1)
+        return ce_latent, log_pi_latent, ce_hat
 
 
 class SpecUniDuelHead(nn.Module):
@@ -179,6 +321,9 @@ class SpecUniDuelHead(nn.Module):
         abs_in = 10 + 2 * uw + 2 * de
 
         self.scan_enc = nn.Sequential(nn.Linear(scan_dim, d), nn.SiLU(), nn.Linear(d, d), nn.LayerNorm(d))
+        self.scan_obs_enc = nn.Linear(N_PREC_ISO_FEATURES, d, bias=False) if cfg.use_prec_iso_obs else None
+        if self.scan_obs_enc is not None:
+            nn.init.zeros_(self.scan_obs_enc.weight)
         self.obs_in = nn.Sequential(nn.Linear(obs_in, d), nn.LayerNorm(d), nn.SiLU())
         self.abs_in = nn.Sequential(nn.Linear(abs_in, d), nn.LayerNorm(d), nn.SiLU())
 
@@ -289,6 +434,7 @@ class SpecUniDuelHead(nn.Module):
         top_e: torch.Tensor,
         h_cand: torch.Tensor,  # (B, K, d_cross)
         scan_adduct: torch.Tensor | None = None,
+        scan_obs_feat: torch.Tensor | None = None,
         chunk_k: int = 32,
         presorted: bool = False,
     ) -> dict[str, torch.Tensor]:
@@ -307,6 +453,8 @@ class SpecUniDuelHead(nn.Module):
         top_p = top_p.detach()
 
         scan_emb = self.scan_enc(scan_feat.to(dtype))  # (G, d)
+        if self.scan_obs_enc is not None and scan_obs_feat is not None:
+            scan_emb = scan_emb + self.scan_obs_enc(scan_obs_feat.to(dtype))
 
         # 1. Observed Peak Differential Tensor O[p, k]
         pk_cand_ok = group_valid[gpeak_group] & gpeak_valid[:, None]
@@ -908,6 +1056,11 @@ class SpecUni(nn.Module):
             if cfg.use_mol_graphormer
             else None
         )
+        self.latent_ce_est = (
+            LatentCEEstimator(n_energies=cfg.n_energies, in_dim=N_BREAKDOWN_FEATURES, hidden=64)
+            if cfg.use_latent_ce
+            else None
+        )
 
         # Shared IonizeBayes sub-head on A_states + 54 zero-RDKit physchem descriptors
         self.ionize_head = IonizeSubHead(
@@ -1312,6 +1465,7 @@ class SpecUni(nn.Module):
             spec_batch["s_pol"],
             spec_batch["s_ce"],
             se_in,
+            s_prec_iso=spec_batch.get("s_prec_iso"),
         )
         if bag_ion_feat is not None:
             qp = qp + self.bag_ion_cond(bag_ion_feat.to(qp.dtype))[:, None, :] * pv_in[..., None].to(qp.dtype)
@@ -1329,6 +1483,8 @@ class SpecUni(nn.Module):
         presorted: bool = True,
         delta_ppm: float = 0.0,
         return_tta_cache: bool = False,
+        ce_orig: torch.Tensor | None = None,
+        rel_log_bpi: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Head 1: Domain-blind Forward-v5-v3 emission + single fused match_likelihood + top-32 absent ions."""
         fwd = self.forward_v5
@@ -1340,6 +1496,11 @@ class SpecUni(nn.Module):
         R = row_spec.shape[0]
         dev = row_spec.device
 
+        ce_hat: torch.Tensor | None = None
+        ce_true_eff: torch.Tensor | None = None
+        ce_has_true: torch.Tensor | None = None
+        scan_obs_feat: torch.Tensor | None = None
+
         with torch.autocast(dev.type, enabled=False):
             ce_eff, live, log_pi, has_ce = fwd.obs.calibrate_ce(
                 indexed["ce"], indexed["precursor_mz"], indexed["domain_id"]
@@ -1347,44 +1508,92 @@ class SpecUni(nn.Module):
             w_safe, f_obs = grass_safe_weights(
                 fwd_batch["peak_w"], fwd_batch["peak_spec"], fwd_batch["spec_valid"], fwd.cfg.grass_tau, presorted=presorted
             )
+            if self.latent_ce_est is not None or self.cfg.use_prec_iso_obs:
+                S_inst = int(fwd_batch["spec_valid"].shape[0])
+                ps_inst = indexed["peak_spec"]
+                pv_inst = (
+                    (ps_inst >= 0)
+                    & (ps_inst < S_inst)
+                    & fwd_batch["spec_valid"][ps_inst.clamp(0, max(0, S_inst - 1))]
+                    & (fwd_batch["peak_w"] > 0)
+                )
+                breakdown_feat, prec_iso_feat = compute_scan_obs_stats(
+                    full["peak_mz"],
+                    fwd_batch["peak_w"],
+                    pv_inst,
+                    ps_inst,
+                    fwd_batch["precursor_mz"],
+                    full["spec_charge"],
+                    S_inst,
+                    rel_log_bpi=rel_log_bpi,
+                    presorted=presorted,
+                )
+                if self.cfg.use_prec_iso_obs:
+                    scan_obs_feat = prec_iso_feat
+                if self.latent_ce_est is not None:
+                    # Base missing-CE quadrature nodes & weights from obs model (exact step-0 parity when delta == 0)
+                    nan_ce = torch.full_like(indexed["ce"], float("nan"))
+                    base_ce_quad, _, base_log_pi, _ = fwd.obs.calibrate_ce(
+                        nan_ce, indexed["precursor_mz"], indexed["domain_id"]
+                    )
+                    ce_latent, log_pi_latent, ce_hat = self.latent_ce_est(
+                        breakdown_feat, base_ce_quad, base_log_pi
+                    )
+                    is_known_ce = has_ce > 0.5
+                    ce_eff = torch.where(is_known_ce[:, None], ce_eff, ce_latent)
+                    log_pi = torch.where(is_known_ce[:, None], log_pi, log_pi_latent)
+                    # Auxiliary target calibrated CE_eff from original un-dropped ce (strictly detached)
+                    ce_ref = indexed["ce"] if ce_orig is None else ce_orig
+                    with torch.no_grad():
+                        ce_eff_o, live_o, log_pi_o, has_ce_o = fwd.obs.calibrate_ce(
+                            ce_ref, indexed["precursor_mz"], indexed["domain_id"]
+                        )
+                        pi_o = torch.where(live_o, torch.exp(log_pi_o.clamp(min=-30.0)), torch.zeros_like(ce_eff_o))
+                        ce_true_eff = (pi_o * torch.where(live_o, ce_eff_o, torch.zeros_like(ce_eff_o))).sum(dim=-1)
+                        ce_has_true = (has_ce_o > 0.5).float() * fwd_batch["spec_valid"].float()
             cond_base = fwd.base_cond(indexed["adduct_id"], indexed["mode"], indexed["precursor_mz"])
             gamma_base, beta_base = fwd.film(cond_base).chunk(2, dim=-1)
             gamma_e, beta_e = fwd.energy_cond(ce_eff, has_ce)
 
         projected = mol_out.projected
-        pair_x = gather(projected, indexed["pair_frag"])
-        gb_base = gather(torch.cat((gamma_base, beta_base), dim=-1), pair_spec, presorted=presorted)
-        g_base, b_base = gb_base.chunk(2, dim=-1)
-        h_pair = pair_x * (1.0 + torch.tanh(g_base)) + b_base
-        h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
-
         K_E = ce_eff.shape[1]
         use_ckpt = fwd.cfg.checkpoint_energies and self.training and torch.is_grad_enabled()
-        n_pairs = h_in.shape[0]
-        SL = projected.shape[0]
         pair_frag_idx = indexed["pair_frag"]
+        n_pairs = int(pair_frag_idx.shape[0])
+        SL = projected.shape[0]
         slot_max_logit: torch.Tensor | None = None
         pair_chunk = 400_000
+        gb_spec = torch.cat((gamma_base, beta_base), dim=-1)
         if not self.training and n_pairs > pair_chunk:
-            # Stream pair chunks directly into (R, ITEMS) via logaddexp -> <0.3 GiB VRAM even on 12-scan H1-k128!
-            with torch.autocast(dev.type, enabled=False):
-                row_logits_k = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
-                if self.cfg.use_attn_pooling:
-                    slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
-                for k in range(K_E):
-                    gk, bk = gamma_e[:, k], beta_e[:, k]
-                    acc = torch.full((R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
-                    for p0 in range(0, n_pairs, pair_chunk):
-                        p1 = min(p0 + pair_chunk, n_pairs)
-                        ck = fwd._energy_capped(h_in[p0:p1], gk, bk, pair_spec[p0:p1])
+            # Stream pair chunks (including gather/FiLM/pre-hidden) -> <1 GiB VRAM even on 12-scan H1-k128!
+            row_logits_k = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
+            if self.cfg.use_attn_pooling:
+                slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
+            for p0 in range(0, n_pairs, pair_chunk):
+                p1 = min(p0 + pair_chunk, n_pairs)
+                ps_c = pair_spec[p0:p1]
+                pf_c = pair_frag_idx[p0:p1]
+                pr_c = pair_row[p0:p1]
+                px_c = gather(projected, pf_c)
+                gb_c = gather(gb_spec, ps_c, presorted=False)
+                g_c, b_c = gb_c.chunk(2, dim=-1)
+                hp_c = px_c * (1.0 + torch.tanh(g_c)) + b_c
+                hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
+                with torch.autocast(dev.type, enabled=False):
+                    for k in range(K_E):
+                        ck = fwd._energy_capped(hi_c, gamma_e[:, k], beta_e[:, k], ps_c)
                         if slot_max_logit is not None:
                             slot_max_logit.scatter_reduce_(
-                                0, pair_frag_idx[p0:p1], ck.detach().float().amax(dim=-1), reduce="amax", include_self=True
+                                0, pf_c, ck.detach().float().amax(dim=-1), reduce="amax", include_self=True
                             )
-                        sub = segment_lse_2d(ck, pair_row[p0:p1], R, presorted=False, all_finite=False)
-                        acc = torch.logaddexp(acc, sub)
-                    row_logits_k[k] = acc
+                        sub = segment_lse_2d(ck, pr_c, R, presorted=False, all_finite=False)
+                        row_logits_k[k] = torch.logaddexp(row_logits_k[k], sub)
         else:
+            pair_x = gather(projected, pair_frag_idx)
+            gb_base = gather(gb_spec, pair_spec, presorted=presorted)
+            g_base, b_base = gb_base.chunk(2, dim=-1)
+            h_pair = pair_x * (1.0 + torch.tanh(g_base)) + b_base
+            h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
             per_k = []
             for k in range(K_E):
                 gk, bk = gamma_e[:, k], beta_e[:, k]
@@ -1538,6 +1747,12 @@ class SpecUni(nn.Module):
             "real_e": real_e,
             "adduct_id": indexed["adduct_id"],
         }
+        if scan_obs_feat is not None:
+            out_d["scan_obs_feat"] = scan_obs_feat
+        if ce_hat is not None:
+            out_d["ce_hat"] = ce_hat
+            out_d["ce_true_eff"] = ce_true_eff
+            out_d["ce_has_true"] = ce_has_true
         if return_tta_cache:
             out_d["_tta_log_p_all"] = log_p_all
             out_d["_tta_row_logits_k"] = row_logits_k
@@ -2828,6 +3043,7 @@ class SpecUni(nn.Module):
             top_e=_gather_nd(fwd_ev["top_e"], group_inst),
             h_cand=h_cand,
             scan_adduct=fwd_ev["adduct_id"][rep_inst] if "adduct_id" in fwd_ev else None,
+            scan_obs_feat=fwd_ev["scan_obs_feat"][rep_inst] if "scan_obs_feat" in fwd_ev else None,
             chunk_k=chunk_k,
             presorted=presorted,
         )
@@ -2869,4 +3085,7 @@ class SpecUni(nn.Module):
             qp=qp,
             r_cross_0=r_cross_0,
             r_rec=r_rec,
+            ce_hat=fwd_ev.get("ce_hat"),
+            ce_true_eff=fwd_ev.get("ce_true_eff"),
+            ce_has_true=fwd_ev.get("ce_has_true"),
         )

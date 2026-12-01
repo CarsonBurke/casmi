@@ -541,6 +541,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--batch-queries", type=int, default=4)
     p.add_argument("--rag-eval", action="store_true")
     p.add_argument("--tta", action="store_true", help="Enable zero-retraining shared-trunk SpecUni-TTA")
+    p.add_argument("--eval-p-max", type=int, default=0, help="Override model.cfg.p_max during eval (0 = use checkpoint p_max)")
     p.add_argument("--export-dir", type=Path, default=None)
     args = p.parse_args(argv)
 
@@ -550,6 +551,8 @@ def main(argv: list[str] | None = None) -> None:
         torch.cuda.reset_peak_memory_stats(device)
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     cfg = SpecUniConfig(**ck["config"])
+    if int(args.eval_p_max) > 0:
+        cfg.p_max = int(args.eval_p_max)
     model = SpecUni(cfg).to(device)
     model.load_state_dict(ck["model"], strict=True)
     model.eval()

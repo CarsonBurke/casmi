@@ -47,6 +47,7 @@ _HAL_ELEM_IDX = (6, 7, 8, 9)  # F, Cl, Br, I
 N_CLEAVED_FEATURES = 8
 N_BUDGET_FEATURES = 13
 N_YIELD_BUDGET_FEATURES = 3
+N_PREC_ISO_FEATURES = 6
 
 
 @dataclass
@@ -102,6 +103,7 @@ class TreeCrossConfig:
     dead_scan_good_thresh: float = 0.25
     use_nl_pair_bias: bool = False
     use_nl_triangle: bool = False
+    use_prec_iso_obs: bool = False
 
     @classmethod
     def from_checkpoint(cls, config: dict) -> TreeCrossConfig:
@@ -363,6 +365,9 @@ class MultiScanBagEncoder(nn.Module):
         self.stepped_cond = nn.Linear(1, d, bias=False) if cfg.use_stepped_flag else None
         if self.stepped_cond is not None:
             nn.init.zeros_(self.stepped_cond.weight)
+        self.prec_iso_cond = nn.Linear(N_PREC_ISO_FEATURES, d, bias=False) if cfg.use_prec_iso_obs else None
+        if self.prec_iso_cond is not None:
+            nn.init.zeros_(self.prec_iso_cond.weight)
         self.scan_pair_mlp = nn.Sequential(nn.Linear(6, 32), nn.GELU(), nn.Linear(32, cfg.spec_heads))
         nn.init.zeros_(self.scan_pair_mlp[-1].weight)
         nn.init.zeros_(self.scan_pair_mlp[-1].bias)
@@ -438,6 +443,7 @@ class MultiScanBagEncoder(nn.Module):
         s_pol: torch.Tensor,
         s_ce: torch.Tensor,
         s_energy: torch.Tensor,
+        s_prec_iso: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         B, P = mz.shape
         loss = (pmz.double() - mz).clamp(min=-50.0)
@@ -473,6 +479,9 @@ class MultiScanBagEncoder(nn.Module):
         if self.stepped_cond is not None:
             is_stepped = (known.sum(-1, keepdim=True) >= 2).float().to(x.dtype)
             x = x + self.stepped_cond(is_stepped)
+        if self.prec_iso_cond is not None and s_prec_iso is not None:
+            pi_p = s_prec_iso.gather(1, si[..., None].expand(B, P, N_PREC_ISO_FEATURES))
+            x = x + self.prec_iso_cond(pi_p.to(x.dtype))
         x = x * valid[..., None].to(x.dtype)
 
         cos, sin = self.rope.angles(mz)

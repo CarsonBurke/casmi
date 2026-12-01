@@ -468,6 +468,35 @@ def build_spec_bag_tensors_gpu(
     s_pol = torch.where(bag_s_valid, (raw["s_charge"][sp_safe] > 0).long() + 1, 0)
     s_ce = torch.where(bag_s_valid[:, :, None], raw["s_ce"][sp_safe].float(), float("nan"))
 
+    # Full untruncated per-scan Precursor & M+1/M+2 Isotope + BPI summary (100% candidate-independent & domain-free)
+    from casmi.specuni.model import compute_scan_obs_stats
+
+    up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
+    u_bpi_rel = None
+    if "s_bpi" in raw:
+        bpi_u = torch.log1p(raw["s_bpi"].float().clamp(min=0.0))
+        bpi_bs = torch.where(bag_s_valid, bpi_u[sp_safe], torch.zeros((B_q, s_max), dtype=torch.float32, device=dev))
+        bpi_cnt = bag_s_valid.float().sum(dim=1, keepdim=True).clamp(min=1.0)
+        bpi_mean = bpi_bs.sum(dim=1, keepdim=True) / bpi_cnt
+        rel_bpi_bs = torch.where(bag_s_valid, ((bpi_bs - bpi_mean) / 5.0).clamp(-1.0, 1.0), torch.zeros_like(bpi_bs))
+    else:
+        rel_bpi_bs = None
+    _, u_prec_iso = compute_scan_obs_stats(
+        raw["p_mz"],
+        raw["p_w"],
+        up_valid & (raw["p_w"] > 0),
+        up_spec,
+        raw["s_pmz"],
+        raw["s_charge"],
+        Su,
+        rel_log_bpi=u_bpi_rel,
+        presorted=True,
+    )
+    s_prec_iso = torch.where(bag_s_valid[:, :, None], u_prec_iso[sp_safe], torch.zeros((B_q, s_max, 6), dtype=torch.float32, device=dev))
+    if rel_bpi_bs is not None:
+        s_prec_iso = s_prec_iso.clone()
+        s_prec_iso[..., 5] = rel_bpi_bs
+
     n_pk_bs = torch.where(bag_s_valid, s_peaks[sp_safe], 0)  # (B_q, s_max)
     # Cap per-scan peaks evenly if total exceeds p_max
     tot_pk = n_pk_bs.sum(dim=1)  # (B_q,)
@@ -526,6 +555,7 @@ def build_spec_bag_tensors_gpu(
         "s_pol": s_pol,
         "s_ce": s_ce,
         "s_energy": s_energy,
+        "s_prec_iso": s_prec_iso,
         "ann": ann,
     }
     return spec_batch, peak_scan_local
@@ -952,7 +982,22 @@ def run_unified_step_from_raw(
     )
 
     # 3. Head 1: Forward-v5-v3 + top-32 absent ions ONCE (covers BOTH right and real perm instances!)
-    fwd_ev = model.run_head1_forward(mol_out, batch, physical, edges=shape.edges, hits=hits, row_wl_u=row_wl_u)
+    # Training-only consistent per-unique-scan CE=NaN dropout for amortized latent CE_eff training
+    ce_orig: torch.Tensor | None = None
+    drop_u: torch.Tensor | None = None
+    ce_drop_p = float(getattr(model.cfg, "ce_drop_prob", 0.0))
+    if model.training and ce_drop_p > 0.0:
+        Su_n = int(shape.uspectra)
+        drop_u = torch.rand(Su_n, device=dev) < ce_drop_p
+        ce_orig = batch["ce"]
+        i_spec_s = raw["i_spec"].long().clamp(0, max(0, Su_n - 1))
+        drop_inst = drop_u[i_spec_s]
+        batch = dict(batch)
+        batch["ce"] = torch.where(drop_inst[:, None], torch.full_like(ce_orig, float("nan")), ce_orig)
+
+    fwd_ev = model.run_head1_forward(
+        mol_out, batch, physical, edges=shape.edges, hits=hits, row_wl_u=row_wl_u, ce_orig=ce_orig
+    )
 
     # 4. Precomputed dense spectrum bag + alignment tensors (ZERO GPU->CPU syncs!)
     if "sb_mz" in meta and "peak_scan_local" in meta:
@@ -961,6 +1006,18 @@ def run_unified_step_from_raw(
     else:
         spec_batch, peak_scan_local = build_spec_bag_tensors_gpu(
             raw, shape, meta["bag_scans"], meta["bag_s_valid"], p_max=model.cfg.p_max, s_max=model.cfg.s_max
+        )
+    if drop_u is not None:
+        spec_batch = dict(spec_batch)
+        bs_u = meta["bag_scans"].clamp(0, max(0, int(shape.uspectra) - 1))
+        drop_bs = drop_u[bs_u] & meta["bag_s_valid"]  # (B_tot, s_max)
+        spec_batch["s_ce"] = torch.where(
+            drop_bs[:, :, None], torch.full_like(spec_batch["s_ce"], float("nan")), spec_batch["s_ce"]
+        )
+        p_si = spec_batch["scan_idx"].clamp(0, max(0, drop_bs.shape[1] - 1))
+        drop_bp = drop_bs.gather(1, p_si) & spec_batch["peak_valid"]
+        spec_batch["ce"] = torch.where(
+            drop_bp[:, :, None], torch.full_like(spec_batch["ce"], float("nan")), spec_batch["ce"]
         )
     inst_valid = meta["inst_valid"]
     inst_group = meta["inst_group"]
@@ -1107,6 +1164,9 @@ def run_unified_step_from_raw(
             z_spec=out_all.z_spec[:B_r] if out_all.z_spec is not None else None,
             r_cross_0=out_all.r_cross_0[:B_r] if out_all.r_cross_0 is not None else None,
             r_rec=out_all.r_rec[:B_r] if out_all.r_rec is not None else None,
+            ce_hat=out_all.ce_hat,
+            ce_true_eff=out_all.ce_true_eff,
+            ce_has_true=out_all.ce_has_true,
         )
         perm_out = {
             "r_cross_perm": out_all.r_cross[B_r : B_r + B_p],
