@@ -211,3 +211,115 @@ def test_adduct_rebalance_weights_and_param_groups() -> None:
     for name, p in m.named_parameters():
         if name.startswith(new_prefixes):
             assert abs(lr_by_id[id(p)] - 2e-4) < 1e-9, f"{name} expected full base_lr"
+
+
+def test_v16_clean_phys_composition_gradients_and_perm_equivariance() -> None:
+    """v16-clean-phys: v7-arch + Head-1-only LatentCE + mass self-cal (NO prec_iso_obs/GF-NL/MolGraphormer)."""
+    from casmi.specuni.losses import compute_specuni_loss
+
+    torch.manual_seed(1616)
+    cfg = _tiny_cfg(
+        use_real_frag_atoms=True,
+        use_nl_pair_bias=True,
+        use_nl_triangle=True,
+        use_attn_pooling=True,
+        use_latent_ce=True,
+        ce_drop_prob=0.20,
+        ce_drop_head1_only=True,
+        ce_aux_weight=0.15,
+        use_mass_self_cal=True,
+        use_prec_iso_obs=False,
+        use_grammar_free_nl=False,
+        use_mol_graphormer=False,
+    )
+    m = SpecUni(cfg).train()
+    assert m.latent_ce_est is not None
+    assert m.mass_cal_peak_in is not None and m.mass_cal_bag_in is not None
+    assert m.duel_head.obs_mass_cal_in is not None and m.duel_head.scan_mass_cal_in is not None
+    assert m.grammar_free_nl is None
+    assert m.mol_graphormer is None
+    assert m.spec.prec_iso_cond is None
+    assert m.duel_head.scan_obs_enc is None
+
+    # Non-zero init on zero-init output layers so gradients & permutation equivariance are non-trivial
+    with torch.no_grad():
+        m.cross_score_head.weight.normal_(std=0.05)
+        m.mass_cal_peak_in[-1].weight.normal_(std=0.05)
+        m.mass_cal_bag_in[-1].weight.normal_(std=0.05)
+        m.duel_head.obs_mass_cal_in.weight.normal_(std=0.05)
+        m.duel_head.scan_mass_cal_in[-1].weight.normal_(std=0.05)
+        m.duel_head.duel_mlp[-1].weight.normal_(std=0.05)
+
+    batch = _make_synthetic_batch(cfg, B_q=2, C=4, P=12, S_scans=3, seed=161)
+    Q = batch["fwd_ev"]["dmz_ppm"].shape[0]
+    S = batch["fwd_ev"]["spec_ll"].shape[0]
+    batch["fwd_ev"]["dmz_ppm_cal"] = torch.rand(Q) * 0.5
+    batch["fwd_ev"]["mass_cal_inst"] = torch.randn(S, 3) * 0.5
+    base_ce = torch.tensor([[15.0, 35.0, 65.0], [15.0, 35.0, 65.0]])
+    base_lp = torch.log_softmax(torch.zeros(2, 3), dim=-1)
+    _, _, ce_hat = m.latent_ce_est(torch.randn(2, 9), base_ce, base_lp)
+    batch["fwd_ev"]["ce_hat"] = ce_hat
+    batch["fwd_ev"]["ce_true_eff"] = torch.tensor([25.0, 50.0])
+    batch["fwd_ev"]["ce_has_true"] = torch.tensor([1.0, 1.0])
+
+    # 1. Forward + backward finite gradients across LatentCE + mass_cal + unified heads
+    out = m.forward_unified(**batch)
+    assert out.r_gf is None
+    assert torch.isfinite(out.score).all()
+    assert torch.isfinite(out.r_cross).all()
+    assert torch.isfinite(out.s_duel).all()
+
+    loss_out = compute_specuni_loss(
+        out,
+        truth_idx=torch.tensor([0, 1], dtype=torch.long),
+        cand_valid=batch["cand_valid"],
+        bag_has_truth=torch.tensor([True, True], dtype=torch.bool),
+        active=torch.tensor([True, True], dtype=torch.bool),
+        ce_aux_weight=cfg.ce_aux_weight,
+    )
+    assert torch.isfinite(loss_out.total)
+    loss_out.total.backward()
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() and float(p.grad.abs().sum()) > 0 for p in m.latent_ce_est.parameters())
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() and float(p.grad.abs().sum()) > 0 for p in m.mass_cal_peak_in.parameters())
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() and float(p.grad.abs().sum()) > 0 for p in m.mass_cal_bag_in.parameters())
+    assert m.duel_head.obs_mass_cal_in.weight.grad is not None and torch.isfinite(m.duel_head.obs_mass_cal_in.weight.grad).all()
+
+    # 2. Exact candidate permutation equivariance in eval mode
+    m.eval()
+    B_q, C = batch["cand_mol"].shape
+    P = batch["spec_batch"]["mz"].shape[1]
+    perm = torch.tensor([3, 1, 0, 2], dtype=torch.long)
+    with torch.no_grad():
+        qp, _, w_in, pv_in, sv_in, _ = m.encode_spectrum_once(batch["spec_batch"])
+        n_scans_cap = int(sv_in.shape[1])
+        phys_res_peak = torch.randn((B_q, C, P, 5))
+        phys_bag_summary = torch.randn((B_q, C, 3))
+        mass_cal_peak = torch.randn((B_q, C, P, 2))
+        mass_cal_bag = torch.randn((B_q, C, 3))
+
+        h1, r1, _, _ = m.run_head2_cross(
+            qp, batch["spec_batch"]["mz"], batch["spec_batch"]["pmz"], w_in, pv_in,
+            batch["spec_batch"]["scan_idx"], batch["spec_batch"]["ce"], batch["spec_batch"]["ann"], n_scans_cap,
+            batch["mol_out"].atom_states, batch["mol_out"].atom_valid,
+            batch["mol_bond_adj"], batch["mol_is_hetero"], batch["mol_n_frags"],
+            batch["cand_mol"], batch["cand_valid"], batch["frag_code"], batch["frag_stat"], batch["frag_atoms"],
+            phys_res_peak, phys_bag_summary,
+            u_atom_cand=batch["u_atom_cand"], cand_formula_id=batch["cand_formula_id"],
+            adduct=batch["spec_batch"]["adduct"], polarity=batch["spec_batch"]["polarity"],
+            mass_cal_peak=mass_cal_peak, mass_cal_bag=mass_cal_bag,
+        )
+        h2, r2, _, _ = m.run_head2_cross(
+            qp, batch["spec_batch"]["mz"], batch["spec_batch"]["pmz"], w_in, pv_in,
+            batch["spec_batch"]["scan_idx"], batch["spec_batch"]["ce"], batch["spec_batch"]["ann"], n_scans_cap,
+            batch["mol_out"].atom_states, batch["mol_out"].atom_valid,
+            batch["mol_bond_adj"], batch["mol_is_hetero"], batch["mol_n_frags"],
+            batch["cand_mol"][:, perm], batch["cand_valid"][:, perm],
+            batch["frag_code"][:, perm], batch["frag_stat"][:, perm], batch["frag_atoms"][:, perm],
+            phys_res_peak[:, perm], phys_bag_summary[:, perm],
+            u_atom_cand=batch["u_atom_cand"][:, perm], cand_formula_id=batch["cand_formula_id"][:, perm],
+            adduct=batch["spec_batch"]["adduct"], polarity=batch["spec_batch"]["polarity"],
+            mass_cal_peak=mass_cal_peak[:, perm], mass_cal_bag=mass_cal_bag[:, perm],
+        )
+    assert float((r2 - r1[:, perm]).abs().max()) < 1e-4
+    assert float((h2 - h1[:, perm]).abs().max()) < 1e-4
+
