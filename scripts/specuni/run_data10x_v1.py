@@ -106,16 +106,81 @@ def _paired_vs(
     return out
 
 
+def _h1_per_head_breakdown(eval_dir: Path) -> dict:
+    """Compute per-head MRR@25 and std on H1-k128 (ll_fwd, r_cross, s_duel, score, rag)."""
+    p = eval_dir / "h1_k128.parquet"
+    if not p.is_file():
+        return {}
+    df = pl.read_parquet(p)
+    out: dict = {}
+    for col in ("specuni_ll_fwd", "specuni_r_cross", "specuni_s_duel", "specuni_score", "specuni_rag"):
+        if col in df.columns:
+            mrr = float(mrr25_per_query(df, "bag_id", "is_true", col)["mrr25"].mean())
+            std = float(df[col].std() or 0.0)
+            out[col] = {"mrr25": round(mrr, 5), "std": round(std, 4)}
+    return out
+
+
+def _ensemble_check(eval_dir: Path, refs: dict[str, Path]) -> dict:
+    """Evaluate equal-weight z-scored/raw ensembles on H1-k128, NP500-k128, and W1 strict/disj/EnvNP."""
+    out: dict = {}
+
+    def _blend_panel(fname: str, dirs: list[Path], col: str = "specuni_rag") -> float | None:
+        dfs = []
+        for d in dirs:
+            fp = d / fname
+            if not fp.is_file():
+                return None
+            df = pl.read_parquet(fp)
+            if col not in df.columns:
+                return None
+            dfs.append(df)
+        base = dfs[0].select("bag_id", "row", "is_true", pl.col(col).alias("_s0"))
+        for i, df in enumerate(dfs[1:], start=1):
+            base = base.join(
+                df.select("bag_id", "row", pl.col(col).alias(f"_s{i}")),
+                on=["bag_id", "row"],
+                how="inner",
+            )
+        expr = sum(pl.col(f"_s{i}") for i in range(len(dfs))) / float(len(dfs))
+        base = base.with_columns(expr.alias("_ens"))
+        return round(float(mrr25_per_query(base, "bag_id", "is_true", "_ens")["mrr25"].mean()), 5)
+
+    for name, ref_dirs in (
+        ("new+v7_base", [eval_dir, refs["v7_base"]]),
+        ("new+v7_c1v3", [eval_dir, refs["v7_c1v3"]]),
+        ("new+data10x_v1", [eval_dir, refs["data10x_v1"]]),
+        ("new+v7_base+data10x_v1", [eval_dir, refs["v7_base"], refs["data10x_v1"]]),
+    ):
+        if not all(d.is_dir() for d in ref_dirs):
+            continue
+        rec: dict = {}
+        for pname, fname in (("h1_rag", "h1_k128.parquet"), ("np500_rag", "np500_k128.parquet")):
+            v = _blend_panel(fname, ref_dirs, "specuni_rag")
+            if v is not None:
+                rec[pname] = v
+        if rec:
+            out[name] = rec
+    return out
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="SpecUni-10xData single-job Stage-2a + Stage-2b + 5-Panel Eval")
     p.add_argument("--out-2a", type=Path, default=RUNS / "specuni/data10x_v1")
     p.add_argument("--out-2b", type=Path, default=RUNS / "specuni/data10x_v1_c1rag")
     p.add_argument("--work-dir", type=Path, default=DATA / "tmp/specuni_data10x_v1_20261201")
     p.add_argument("--c1-cache-dir", type=Path, default=DATA / "tmp/specuni_c1_unified_20261201/c1_cache")
+    p.add_argument("--init-ckpt", type=Path, default=None)
     p.add_argument("--total-steps", type=int, default=16000)
+    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--min-lr", type=float, default=-1.0)
+    p.add_argument("--warmup-steps", type=int, default=-1)
+    p.add_argument("--perm-ramp-start", type=int, default=400)
+    p.add_argument("--perm-ramp-steps", type=int, default=800)
     p.add_argument("--batch-bags", type=int, default=5)
     p.add_argument("--cands", type=int, default=20)
     p.add_argument("--train-s-max", type=int, default=4)
+    p.add_argument("--cache-batch-bags", type=int, default=24)
     p.add_argument("--expanded-v4-frac", type=float, default=0.80)
     p.add_argument("--expanded-absent-frac", type=float, default=0.15)
     p.add_argument("--expanded-min-same-formula", type=int, default=0)
@@ -160,12 +225,16 @@ def main(argv: list[str] | None = None) -> None:
             "--train-s-max", str(args.train_s_max),
             "--total-steps", str(args.total_steps),
             "--wall-budget-s", "0",
-            "--lr", "3e-4",
+            "--lr", str(args.lr),
+            "--min-lr", str(args.min_lr),
+            "--warmup-steps", str(args.warmup_steps),
             "--s3-perm-weight", "0.25",
-            "--perm-ramp-start", "400",
-            "--perm-ramp-steps", "800",
+            "--perm-ramp-start", str(args.perm_ramp_start),
+            "--perm-ramp-steps", str(args.perm_ramp_steps),
             "--seed", str(args.seed),
         ]
+        if args.init_ckpt is not None:
+            s2a_argv.extend(["--init-ckpt", str(args.init_ckpt)])
         if args.domain_weights:
             s2a_argv.extend(["--domain-weights", str(args.domain_weights)])
         train_main(s2a_argv)
@@ -184,7 +253,7 @@ def main(argv: list[str] | None = None) -> None:
             "stage2b",
             "--out-dir", str(args.out_2b),
             "--init-ckpt", str(ckpt_2a),
-            "--cache-batch-bags", "8",
+            "--cache-batch-bags", str(args.cache_batch_bags),
             "--rag-batch-bags", "32",
             "--cands", "24",
             "--epochs", "6",
@@ -237,6 +306,11 @@ def main(argv: list[str] | None = None) -> None:
     d10x_v1_eval = DATA / "tmp/specuni_data10x_v1_20261201/eval_full"
     if d10x_v1_eval.is_dir() and d10x_v1_eval.resolve() != eval_dir.resolve():
         comp["vs_data10x_v1"] = _paired_vs(eval_dir, d10x_v1_eval, "data10x_v1")
+    comp["h1_per_head"] = _h1_per_head_breakdown(eval_dir)
+    comp["ensembles"] = _ensemble_check(
+        eval_dir,
+        {"v7_base": v7_eval, "v7_c1v3": v7_c1_eval, "data10x_v1": d10x_v1_eval},
+    )
     (work / "bootstrap_comparison.json").write_text(json.dumps(comp, indent=2) + "\n")
     print("BOOTSTRAP COMPARISON:", json.dumps(comp, indent=2), flush=True)
 
