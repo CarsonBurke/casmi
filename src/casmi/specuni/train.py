@@ -433,6 +433,7 @@ def run_profile(args: argparse.Namespace) -> None:
         use_grammar_free_nl=bool(getattr(args, "use_grammar_free_nl", False)),
         grammar_free_dim=int(getattr(args, "grammar_free_dim", 128)),
         grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
+        gf_unexplained_only=bool(getattr(args, "gf_unexplained_only", False)),
         use_in_context_library=args.in_context_library,
         in_ctx_drop_prob=args.in_ctx_drop_prob,
         use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -887,6 +888,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             use_grammar_free_nl=bool(getattr(args, "use_grammar_free_nl", False)),
             grammar_free_dim=int(getattr(args, "grammar_free_dim", 128)),
             grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
+            gf_unexplained_only=bool(getattr(args, "gf_unexplained_only", False)),
             use_in_context_library=args.in_context_library,
             in_ctx_drop_prob=args.in_ctx_drop_prob,
             use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -916,12 +918,22 @@ def run_stage2a(args: argparse.Namespace) -> None:
             print(f"[stage2a] initialized from {V5_CKPT} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})", flush=True)
 
     anchors = build_l2sp_anchors(model)
-    new_prefixes = ("grammar_free_nl.",) if cfg.use_grammar_free_nl else ()
+    aux_lr_scale = float(getattr(args, "aux_mod_lr_scale", 1.0))
+    aux_wd = getattr(args, "aux_mod_weight_decay", None)
+    reg_prefixes = (
+        ("mol_graphormer.", "grammar_free_nl.")
+        if (aux_lr_scale != 1.0 or aux_wd is not None)
+        else ()
+    )
+    new_prefixes = ("grammar_free_nl.",) if (cfg.use_grammar_free_nl and not reg_prefixes) else ()
     param_groups = build_specuni_param_groups(
         model,
         base_lr=args.lr,
         head_lr_scale=float(getattr(args, "head_lr_scale", 1.0)),
         new_module_prefixes=new_prefixes,
+        reg_module_prefixes=reg_prefixes,
+        reg_lr_scale=aux_lr_scale,
+        reg_weight_decay=aux_wd,
         backbone_lr_scale=args.backbone_lr_scale,
         bottom_gnn_lr_scale=args.bottom_gnn_lr_scale,
         bottom_gnn_layers=args.bottom_gnn_layers,
@@ -1134,7 +1146,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
     opt = torch.optim.AdamW(
         [p for p in model.parameters() if p.requires_grad],
         lr=args.lr,
-        weight_decay=0.02,
+        weight_decay=float(getattr(args, "weight_decay", 0.02)),
         fused=(device.type == "cuda"),
     )
     ema = copy.deepcopy(model).eval()
@@ -1414,6 +1426,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--use-grammar-free-nl", action="store_true")
     sp_p.add_argument("--grammar-free-dim", type=int, default=128)
     sp_p.add_argument("--grammar-free-heads", type=int, default=4)
+    sp_p.add_argument("--gf-unexplained-only", action="store_true")
     sp_p.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_p.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
@@ -1443,6 +1456,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--writer-hn-frac", type=float, default=0.18)
     sp_2a.add_argument("--backbone-lr-scale", type=float, default=0.15)
     sp_2a.add_argument("--head-lr-scale", type=float, default=1.0)
+    sp_2a.add_argument("--aux-mod-lr-scale", type=float, default=1.0)
+    sp_2a.add_argument("--aux-mod-weight-decay", type=float, default=None)
     sp_2a.add_argument("--bottom-gnn-lr-scale", type=float, default=None)
     sp_2a.add_argument("--bottom-gnn-layers", type=int, default=3)
     sp_2a.add_argument("--domain-rebalance", action=argparse.BooleanOptionalAction, default=False)
@@ -1468,6 +1483,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--use-grammar-free-nl", action="store_true")
     sp_2a.add_argument("--grammar-free-dim", type=int, default=128)
     sp_2a.add_argument("--grammar-free-heads", type=int, default=4)
+    sp_2a.add_argument("--gf-unexplained-only", action="store_true")
     sp_2a.add_argument("--eval-after-dir", type=Path, default=None)
     sp_2a.add_argument("--eval-after-mode", choices=("kill_gate", "fast", "full"), default="fast")
     sp_2a.add_argument("--eval-batch-queries", type=int, default=2)
@@ -1496,6 +1512,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2b.add_argument("--epochs", type=int, default=6)
     sp_2b.add_argument("--steps", type=int, default=0, help="Override total steps (0 = epochs * steps_per_epoch)")
     sp_2b.add_argument("--lr", type=float, default=3e-4)
+    sp_2b.add_argument("--weight-decay", type=float, default=0.02)
     sp_2b.add_argument("--rag-dropout", type=float, default=0.35)
     sp_2b.add_argument("--seed", type=int, default=42)
 

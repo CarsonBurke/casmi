@@ -199,6 +199,9 @@ def build_specuni_param_groups(
     base_lr: float = 3e-4,
     head_lr_scale: float = 1.0,
     new_module_prefixes: tuple[str, ...] = (),
+    reg_module_prefixes: tuple[str, ...] = (),
+    reg_lr_scale: float = 1.0,
+    reg_weight_decay: float | None = None,
     backbone_lr_scale: float = 0.15,
     bottom_gnn_lr_scale: float | None = None,
     bottom_gnn_layers: int = 3,
@@ -213,6 +216,7 @@ def build_specuni_param_groups(
                 for p in layer.parameters():
                     p.requires_grad_(False)
 
+    reg_decay, reg_nodecay = [], []
     new_decay, new_nodecay = [], []
     head_decay, head_nodecay = [], []
     bb_decay, bb_nodecay = [], []
@@ -229,7 +233,9 @@ def build_specuni_param_groups(
         if not p.requires_grad:
             continue
         is_nodecay = p.ndim <= 1 or name.endswith(".bias") or "norm" in name or "ln" in name
-        if new_module_prefixes and name.startswith(new_module_prefixes):
+        if reg_module_prefixes and name.startswith(reg_module_prefixes):
+            (reg_nodecay if is_nodecay else reg_decay).append(p)
+        elif new_module_prefixes and name.startswith(new_module_prefixes):
             (new_nodecay if is_nodecay else new_decay).append(p)
         elif name.startswith("forward_v5."):
             is_cas = (
@@ -246,8 +252,11 @@ def build_specuni_param_groups(
         else:
             (head_nodecay if is_nodecay else head_decay).append(p)
 
+    reg_wd = weight_decay if reg_weight_decay is None else float(reg_weight_decay)
     groups = []
     specs: list[tuple[list[nn.Parameter], float, float]] = [
+        (reg_decay, base_lr * reg_lr_scale, reg_wd),
+        (reg_nodecay, base_lr * reg_lr_scale, 0.0),
         (new_decay, base_lr, weight_decay),
         (new_nodecay, base_lr, 0.0),
         (head_decay, base_lr * head_lr_scale, weight_decay),

@@ -112,6 +112,7 @@ class SpecUniConfig:
     use_grammar_free_nl: bool = False
     grammar_free_dim: int = 128
     grammar_free_heads: int = 4
+    gf_unexplained_only: bool = False  # Gate delta_ll_gf onto 2-cut-unexplained peaks ((1 - supported) * w_norm_p)
 
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128

@@ -264,3 +264,68 @@ def test_v12_omni_fp16_bf16_finiteness() -> None:
             )
             assert torch.isfinite(g_out).all()
         m.float()
+
+
+def test_v13_gf_unexplained_only_masking_and_param_groups() -> None:
+    """gf_unexplained_only=True zeroes delta_ll_gf on supported peaks and preserves gradients on unsupported peaks."""
+    from casmi.specuni.losses import build_specuni_param_groups
+
+    torch.manual_seed(55)
+    cfg = _v12_tiny_cfg(ce_drop_prob=0.0, gf_unexplained_only=True)
+    m = SpecUni(cfg).eval()
+    assert m.grammar_free_nl is not None
+    with torch.no_grad():
+        m.grammar_free_nl.alpha_gf.fill_(1.0)
+        m.grammar_free_nl.ll_head[-1].weight.normal_(std=0.2)
+
+    B_q, C, P, A = 2, 4, 12, 10
+    qp = torch.randn(B_q, P, cfg.d_spec)
+    mz = torch.linspace(100.0, 400.0, P).unsqueeze(0).expand(B_q, P).clone()
+    pmz = torch.full((B_q, P), 450.0)
+    w = torch.ones(B_q, P)
+    peak_valid = torch.ones(B_q, P, dtype=torch.bool)
+    adduct = torch.zeros(B_q, P, dtype=torch.long)
+    polarity = torch.ones(B_q, P, dtype=torch.long)
+    ce = torch.full((B_q, P, 1), 35.0)
+    mol_atoms = torch.randn(6, A, cfg.d_mol)
+    mol_atom_valid = torch.ones(6, A, dtype=torch.bool)
+    cand_mol = torch.tensor([[0, 1, 2, 3], [2, 3, 4, 5]], dtype=torch.long)
+    cand_valid = torch.ones(B_q, C, dtype=torch.bool)
+
+    # Case 1: All peaks 2-cut supported -> gf_ll_bag must be strictly zero
+    supp_all = torch.ones(B_q, C, P)
+    _, gf_ll_all = m.grammar_free_nl(
+        qp=qp, mz=mz, pmz=pmz, w=w, peak_valid=peak_valid, adduct=adduct, polarity=polarity, ce=ce,
+        mol_atoms=mol_atoms, mol_atom_valid=mol_atom_valid, cand_mol=cand_mol, cand_valid=cand_valid,
+        out_dtype=torch.float32, supported_mask=supp_all,
+    )
+    assert float(gf_ll_all.detach().abs().max()) == 0.0
+
+    # Case 2: Half supported, half unsupported -> non-zero gf_ll_bag and finite non-zero gradients on ll_head
+    supp_half = torch.zeros(B_q, C, P)
+    supp_half[:, :, : P // 2] = 1.0
+    m.zero_grad(set_to_none=True)
+    _, gf_ll_half = m.grammar_free_nl(
+        qp=qp, mz=mz, pmz=pmz, w=w, peak_valid=peak_valid, adduct=adduct, polarity=polarity, ce=ce,
+        mol_atoms=mol_atoms, mol_atom_valid=mol_atom_valid, cand_mol=cand_mol, cand_valid=cand_valid,
+        out_dtype=torch.float32, supported_mask=supp_half,
+    )
+    assert float(gf_ll_half.detach().abs().max()) > 1e-4
+    gf_ll_half.square().sum().backward()
+    assert m.grammar_free_nl.ll_head[-1].weight.grad is not None
+    assert float(m.grammar_free_nl.ll_head[-1].weight.grad.abs().sum()) > 0.0
+
+    # Case 3: Verify build_specuni_param_groups routes mol_graphormer & grammar_free_nl to 0.4x LR & wd=0.05
+    groups = build_specuni_param_groups(
+        m,
+        base_lr=3e-4,
+        reg_module_prefixes=("mol_graphormer.", "grammar_free_nl."),
+        reg_lr_scale=0.4,
+        reg_weight_decay=0.05,
+        weight_decay=0.02,
+    )
+    reg_decay_g = [g for g in groups if abs(g["lr"] - 1.2e-4) < 1e-9 and abs(g["weight_decay"] - 0.05) < 1e-9]
+    assert len(reg_decay_g) == 1
+    reg_param_ids = {id(p) for p in reg_decay_g[0]["params"]}
+    assert id(m.grammar_free_nl.gf_to_x.weight) in reg_param_ids
+    assert m.mol_graphormer is not None and id(m.mol_graphormer.layers[0].out_proj.weight) in reg_param_ids
