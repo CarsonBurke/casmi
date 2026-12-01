@@ -150,14 +150,64 @@ def _enable_cuda_fast_math(device: torch.device) -> None:
         torch.set_float32_matmul_precision("high")
 
 
-def _ema_update(ema: SpecUni, model: SpecUni, decay: float) -> None:
+def _ema_update(
+    ema: SpecUni,
+    model: SpecUni,
+    decay: float,
+    *,
+    _cache: tuple[list[torch.Tensor], list[torch.Tensor], list[tuple[torch.Tensor, torch.Tensor]]] | None = None,
+) -> tuple[list[torch.Tensor], list[torch.Tensor], list[tuple[torch.Tensor, torch.Tensor]]]:
     with torch.no_grad():
-        ema_p = [p.data for p in ema.parameters()]
-        mod_p = [p.data for p in model.parameters()]
+        if _cache is None:
+            ema_p = [p.data for p in ema.parameters()]
+            mod_p = [p.data for p in model.parameters()]
+            bufs = list(zip(ema.buffers(), model.buffers(), strict=True))
+            _cache = (ema_p, mod_p, bufs)
+        ema_p, mod_p, bufs = _cache
         if ema_p:
             torch._foreach_lerp_(ema_p, mod_p, 1.0 - decay)
-        for be, bm in zip(ema.buffers(), model.buffers(), strict=True):
+        for be, bm in bufs:
             be.data.copy_(bm.data)
+    return _cache
+
+
+class _AsyncDevicePrefetcher:
+    """Double-buffered async H2D prefetcher on a dedicated CUDA transfer stream (0 ms H2D wait)."""
+
+    def __init__(self, cpu_prefetcher: _PrefetchBatches, device: torch.device):
+        self._pf = cpu_prefetcher
+        self._dev = device
+        self._stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
+        self._next: tuple[dict[str, torch.Tensor], object, dict[str, torch.Tensor]] | None = None
+        if self._stream is not None:
+            self._enqueue()
+
+    def _enqueue(self) -> None:
+        raw_cpu, shape, meta_cpu = self._pf.next_batch()
+        assert self._stream is not None
+        with torch.cuda.stream(self._stream):
+            raw = _move_to_dev(raw_cpu, self._dev)
+            meta = _move_to_dev(meta_cpu, self._dev)
+        self._next = (raw, shape, meta)
+
+    def next_batch(self) -> tuple[dict[str, torch.Tensor], object, dict[str, torch.Tensor]]:
+        if self._stream is None:
+            raw_cpu, shape, meta_cpu = self._pf.next_batch()
+            return _move_to_dev(raw_cpu, self._dev), shape, _move_to_dev(meta_cpu, self._dev)
+        cur_stream = torch.cuda.current_stream(self._dev)
+        cur_stream.wait_stream(self._stream)
+        assert self._next is not None
+        raw, shape, meta = self._next
+        for d in (raw, meta):
+            for v in d.values():
+                if isinstance(v, torch.Tensor):
+                    v.record_stream(cur_stream)
+        self._enqueue()
+        return raw, shape, meta
+
+    def close(self) -> None:
+        self._next = None
+        self._pf.close()
 
 
 def _parse_domain_weights(spec: str | None) -> dict[str, float]:
@@ -313,9 +363,10 @@ class _PrefetchBatches:
 
 
 def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
-    """Compile all dense trunk/cross/duel modules with dynamic shapes (zero ragged graph breaks)."""
+    """Full-graph compile all dense trunk, Head-2 pre/layers/post, full SpecUniDuelHead, Head-4, and IonizeSubHead."""
     if not enable or not torch.cuda.is_available():
         return
+    torch._dynamo.config.recompile_limit = max(getattr(torch._dynamo.config, "recompile_limit", 8), 32)
     try:
         from casmi.treecross.train import _patch_inductor_sdpa_bias_constraint
 
@@ -324,19 +375,24 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
         pass
     for i in range(len(model.forward_v5.mol.layers)):
         model.forward_v5.mol.layers[i] = torch.compile(model.forward_v5.mol.layers[i], dynamic=True)  # type: ignore[assignment]
+    if model.forward_v5.cfg.frag_layers:
+        model.forward_v5.fragment_context = torch.compile(model.forward_v5.fragment_context, dynamic=True)  # type: ignore[method-assign]
+    model.forward_v5._energy_capped = torch.compile(model.forward_v5._energy_capped, dynamic=True)  # type: ignore[method-assign]
+    model.forward_v5.combine_energies_and_observe = torch.compile(model.forward_v5.combine_energies_and_observe, dynamic=True)  # type: ignore[method-assign]
+    model.forward_v5.censored_absence_score = torch.compile(model.forward_v5.censored_absence_score, dynamic=True)  # type: ignore[method-assign]
+    model.forward_v5.noise_logits = torch.compile(model.forward_v5.noise_logits, dynamic=True)  # type: ignore[method-assign]
+    model.ionize_head.forward_dense = torch.compile(model.ionize_head.forward_dense, dynamic=True)  # type: ignore[method-assign]
     model.spec = torch.compile(model.spec, dynamic=True)  # type: ignore[assignment]
+    # Compile Head-2 pre-loop (inlines mist_bias, peak_comp, _cleaved_bond_features) & post-loop (_intensity_budget)
+    model._head2_pre = torch.compile(model._head2_pre, dynamic=True)  # type: ignore[method-assign]
+    model._head2_post = torch.compile(model._head2_post, dynamic=True)  # type: ignore[method-assign]
     for i in range(len(model.cross_layers)):
         model.cross_layers[i] = torch.compile(model.cross_layers[i], dynamic=True)  # type: ignore[assignment]
-    if model.mist_bias is not None:
-        model.mist_bias = torch.compile(model.mist_bias, dynamic=True)  # type: ignore[assignment]
-    if model.peak_comp is not None:
-        model.peak_comp = torch.compile(model.peak_comp, dynamic=True)  # type: ignore[assignment]
     if model.post_cand is not None:
         model.post_cand = torch.compile(model.post_cand, dynamic=True)  # type: ignore[assignment]
-    for i in range(len(model.duel_head.obs_axial)):
-        model.duel_head.obs_axial[i] = torch.compile(model.duel_head.obs_axial[i], dynamic=True)  # type: ignore[assignment]
-    for i in range(len(model.duel_head.abs_axial)):
-        model.duel_head.abs_axial[i] = torch.compile(model.duel_head.abs_axial[i], dynamic=True)  # type: ignore[assignment]
+    # Compile the ENTIRE SpecUniDuelHead as ONE graph (eliminates ~150 eager ops + 8 Dynamo dispatches per step!)
+    model.duel_head = torch.compile(model.duel_head, dynamic=True)  # type: ignore[assignment]
+    model.run_head4_absent = torch.compile(model.run_head4_absent, dynamic=True)  # type: ignore[method-assign]
 
 
 def run_profile(args: argparse.Namespace) -> None:
@@ -384,9 +440,12 @@ def run_profile(args: argparse.Namespace) -> None:
     packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max)
     B = args.batch_bags
     perm_b = max(2, B // 2)
-    pf = _PrefetchBatches(
-        packer, bags, batch_bags=B, c_max=args.cands, s_max=train_s_max, perm_b=perm_b,
-        seed=42, n_workers=4, q_size=8, pin=(device.type == "cuda"), bag_weights=bag_weights,
+    pf = _AsyncDevicePrefetcher(
+        _PrefetchBatches(
+            packer, bags, batch_bags=B, c_max=args.cands, s_max=train_s_max, perm_b=perm_b,
+            seed=42, n_workers=4, q_size=8, pin=(device.type == "cuda"), bag_weights=bag_weights,
+        ),
+        device,
     )
 
     if device.type == "cuda":
@@ -397,10 +456,8 @@ def run_profile(args: argparse.Namespace) -> None:
     try:
         for step in range(args.steps):
             t0 = time.perf_counter()
-            raw_cpu, shape, meta_cpu = pf.next_batch()
+            raw, shape, meta = pf.next_batch()
             t_wait = time.perf_counter() - t0
-            raw = _move_to_dev(raw_cpu, device)
-            meta = _move_to_dev(meta_cpu, device)
 
             opt.zero_grad(set_to_none=True)
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
@@ -850,14 +907,18 @@ def run_stage2a(args: argparse.Namespace) -> None:
             flush=True,
         )
     perm_b = max(2, B // 2)
-    pf = _PrefetchBatches(
-        packer, fit_bags, batch_bags=B, c_max=args.cands, s_max=train_s_max, perm_b=perm_b,
-        seed=args.seed + start_step, n_workers=4, q_size=8, pin=(device.type == "cuda"),
-        bag_weights=bag_weights,
-        hn_packer=hn_packer,
-        hn_bags=hn_bags,
-        hn_frac=hn_frac,
+    pf = _AsyncDevicePrefetcher(
+        _PrefetchBatches(
+            packer, fit_bags, batch_bags=B, c_max=args.cands, s_max=train_s_max, perm_b=perm_b,
+            seed=args.seed + start_step, n_workers=4, q_size=8, pin=(device.type == "cuda"),
+            bag_weights=bag_weights,
+            hn_packer=hn_packer,
+            hn_bags=hn_bags,
+            hn_frac=hn_frac,
+        ),
+        device,
     )
+    ema_cache = None
     model.train()
     try:
         for step in range(start_step + 1, stop_step + 1):
@@ -869,9 +930,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             for pg, blr in zip(opt.param_groups, base_lrs, strict=True):
                 pg["lr"] = blr * lr_fac
 
-            raw_cpu, shape, meta_cpu = pf.next_batch()
-            raw = _move_to_dev(raw_cpu, device)
-            meta = _move_to_dev(meta_cpu, device)
+            raw, shape, meta = pf.next_batch()
 
             opt.zero_grad(set_to_none=True)
             # Ramp s3_perm_weight smoothly after r_cross builds healthy amplitude so SwapGuard never collapses r_cross
@@ -900,7 +959,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             loss_out.total.backward()
             torch.nn.utils.clip_grad_norm_(trainable_params, 2.0)
             opt.step()
-            _ema_update(ema, model, decay=0.997)
+            ema_cache = _ema_update(ema, model, decay=0.997, _cache=ema_cache)
 
             if step % 100 == 0 and device.type == "cuda" and torch.cuda.memory_reserved(device) > 20 * (1024**3):
                 torch.cuda.empty_cache()

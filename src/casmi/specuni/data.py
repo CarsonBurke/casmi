@@ -899,6 +899,7 @@ def run_unified_step_from_raw(
         library=library,
         chunk_k=chunk_k,
         qp_precomputed=qp_tuple,
+        presorted=True,
     )
 
     if B_p > 0:

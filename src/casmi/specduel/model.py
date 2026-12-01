@@ -100,7 +100,13 @@ def _seg_max(x: torch.Tensor, seg: torch.Tensor, n_seg: int, valid: torch.Tensor
     return torch.where(torch.isfinite(out), out, torch.zeros_like(out))
 
 
-def _seg_softmax(logits: torch.Tensor, seg: torch.Tensor, n_seg: int, valid: torch.Tensor) -> torch.Tensor:
+def _seg_softmax(
+    logits: torch.Tensor,
+    seg: torch.Tensor,
+    n_seg: int,
+    valid: torch.Tensor,
+    presorted: bool = False,
+) -> torch.Tensor:
     """Numerically stable segmented softmax along dim 0; invalid entries get weight 0."""
     masked = logits.float().masked_fill(~valid, -torch.inf)
     idx = seg.view(-1, *([1] * (logits.ndim - 1))).expand_as(masked)
@@ -108,8 +114,8 @@ def _seg_softmax(logits: torch.Tensor, seg: torch.Tensor, n_seg: int, valid: tor
     mx = mx.scatter_reduce(0, idx, masked, reduce="amax", include_self=True)
     mx_safe = torch.where(torch.isfinite(mx), mx, torch.zeros_like(mx)).detach()
     ex = torch.where(valid, torch.exp((masked - mx_safe[seg]).clamp(max=0.0)), torch.zeros_like(masked))
-    denom = _seg_sum(ex, seg, n_seg).clamp_min(1e-12)
-    return torch.where(valid, ex / _gather_nd(denom, seg), torch.zeros_like(ex))
+    denom = _seg_sum(ex, seg, n_seg, presorted=presorted).clamp_min(1e-12)
+    return torch.where(valid, ex / _gather_nd(denom, seg, presorted=presorted), torch.zeros_like(ex))
 
 
 def _masked_mean_k(x: torch.Tensor, valid: torch.Tensor, dim: int = -2) -> torch.Tensor:

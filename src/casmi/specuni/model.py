@@ -250,6 +250,7 @@ class SpecUniDuelHead(nn.Module):
         top_e: torch.Tensor,
         h_cand: torch.Tensor,  # (B, K, d_cross)
         chunk_k: int = 32,
+        presorted: bool = False,
     ) -> dict[str, torch.Tensor]:
         G, K = group_valid.shape
         B = n_bags
@@ -298,7 +299,7 @@ class SpecUniDuelHead(nn.Module):
             H_obs = layer(H_obs, pk_cand_ok)
 
         obs_q = self.obs_pool_q(H_obs).squeeze(-1).float() + torch.log(peak_w.clamp_min(1e-5))[:, None]
-        obs_att = _seg_softmax(obs_q, gpeak_group, G, pk_cand_ok)
+        obs_att = _seg_softmax(obs_q, gpeak_group, G, pk_cand_ok, presorted=True)
         z_obs = _seg_sum(obs_att[:, :, None].to(H_obs.dtype) * H_obs, gpeak_group, G, presorted=True)
 
         # 2. Comparative Predicted-ABSENT Falsification Tensor U[g, j, k]
@@ -382,7 +383,7 @@ class SpecUniDuelHead(nn.Module):
         abs_max_diff = torch.where(gv, P_dmin.amax(dim=1) * spec_gate_g[:, None], torch.zeros_like(abs_mass_g))
 
         u_obs_scalar = u_obs[:, :, :4].mean(dim=-1)
-        uniq_obs_g = _seg_sum((peak_w[:, None] * gain * u_obs_scalar).masked_fill(~pk_cand_ok, 0.0), gpeak_group, G)
+        uniq_obs_g = _seg_sum((peak_w[:, None] * gain * u_obs_scalar).masked_fill(~pk_cand_ok, 0.0), gpeak_group, G, presorted=True)
         uniq_obs_diff = torch.where(gv, uniq_obs_g - _masked_mean_k(uniq_obs_g, gv, dim=1), torch.zeros_like(uniq_obs_g))
         u_abs_scalar = u_abs[:, :, :, :4].mean(dim=-1)
         uniq_abs_g = (chan_w[:, :, None] * P_k * u_abs_scalar).sum(dim=1) * spec_gate_g[:, None]
@@ -404,21 +405,19 @@ class SpecUniDuelHead(nn.Module):
         ce_w = torch.where(has_any_ce, ce_w / ce_w.sum(dim=-1, keepdim=True).clamp_min(1e-6), torch.full_like(ce_w, 1.0 / 3.0))
         ce_w = ce_w * group_real[:, None].float()
 
-        bag_cnt = _seg_sum(group_real.float(), group_bag, B).clamp_min(1.0)
-        bag_mean = _seg_sum(z_scan.float() * group_real[:, None, None].float(), group_bag, B) / bag_cnt[:, None, None]
-        ce_reg = []
-        for r_idx in range(3):
-            rw = ce_w[:, r_idx]
-            r_den = _seg_sum(rw, group_bag, B).clamp_min(1e-6)
-            r_pool = _seg_sum(z_scan.float() * rw[:, None, None], group_bag, B) / r_den[:, None, None]
-            ce_reg.append(r_pool)
-        b_low, b_mid, b_high = ce_reg
+        z_scan_f = z_scan.float()
+        bag_cnt = _seg_sum(group_real.float(), group_bag, B, presorted=presorted).clamp_min(1.0)
+        bag_mean = _seg_sum(z_scan_f * group_real[:, None, None].float(), group_bag, B, presorted=presorted) / bag_cnt[:, None, None]
+        ce_den = _seg_sum(ce_w, group_bag, B, presorted=presorted).clamp_min(1e-6)  # (B, 3)
+        b_low = _seg_sum(z_scan_f * ce_w[:, 0:1, None], group_bag, B, presorted=presorted) / ce_den[:, 0:1, None]
+        b_mid = _seg_sum(z_scan_f * ce_w[:, 1:2, None], group_bag, B, presorted=presorted) / ce_den[:, 1:2, None]
+        b_high = _seg_sum(z_scan_f * ce_w[:, 2:3, None], group_bag, B, presorted=presorted) / ce_den[:, 2:3, None]
         kin_in = torch.cat(
             (
-                z_scan.float(),
-                _gather_nd(bag_mean, group_bag),
-                _gather_nd(b_low - b_high, group_bag),
-                _gather_nd(b_mid - b_high, group_bag),
+                z_scan_f,
+                _gather_nd(bag_mean, group_bag, presorted=presorted),
+                _gather_nd(b_low - b_high, group_bag, presorted=presorted),
+                _gather_nd(b_mid - b_high, group_bag, presorted=presorted),
             ),
             dim=-1,
         ).to(dtype)
@@ -441,49 +440,65 @@ class SpecUniDuelHead(nn.Module):
             dim=-1,
         ).to(dtype)
         rel_logit = self.rel_gate(rel_in).squeeze(-1).float()
-        alpha_g = _seg_softmax(rel_logit, group_bag, B, group_real)
+        alpha_g = _seg_softmax(rel_logit, group_bag, B, group_real, presorted=presorted)
         ll_weight_g = alpha_g * bag_cnt[group_bag]
 
-        Z = _seg_sum(alpha_g[:, None, None] * z_kin_f, group_bag, B)
+        Z = _seg_sum(alpha_g[:, None, None] * z_kin_f, group_bag, B, presorted=presorted)
         Z_max = _seg_max(alpha_g[:, None, None] * z_kin_f, group_bag, B, group_real)
         Z = (Z - _masked_mean_k(Z, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
         Z_max = (Z_max - _masked_mean_k(Z_max, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
-        LL = _seg_sum(ll_weight_g[:, None] * ll_diff, group_bag, B)
+        LL = _seg_sum(ll_weight_g[:, None] * ll_diff, group_bag, B, presorted=presorted)
         LL = (LL - _masked_mean_k(LL, bag_cand_valid, dim=1)) * bag_cand_valid.float()
-        abs_mass_bag = _seg_sum(alpha_g[:, None] * abs_mass_diff, group_bag, B)
-        expl_bag = _seg_sum(alpha_g[:, None] * expl_diff, group_bag, B)
+        abs_mass_bag = _seg_sum(alpha_g[:, None] * abs_mass_diff, group_bag, B, presorted=presorted)
+        expl_bag = _seg_sum(alpha_g[:, None] * expl_diff, group_bag, B, presorted=presorted)
 
         # Projected Head-2 candidate states (centered per bag for permutation equivariance)
         H_p = self.h_proj(h_cand.to(dtype)).float()
         H_p = (H_p - _masked_mean_k(H_p, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
 
-        # 5. Pairwise Differential Vector D_ij (chunked along K)
-        pw_obs_win = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
-        pw_obs_uniq = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
-        pw_abs_pen = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
-        pw_abs_uniq = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
-
+        # 5. Pairwise Differential Vector D_ij (direct when K <= chunk_k, chunked along K for wide K=128)
         pk_alpha = _gather_nd(alpha_g, gpeak_group, presorted=True) * peak_w * gpeak_valid.float()
         pk_bag = group_bag[gpeak_group]
         abs_w_g = alpha_g[:, None] * spec_gate_g[:, None] * chan_w
 
-        for i0 in range(0, K, chunk_k):
-            i1 = min(i0 + chunk_k, K)
-            dg = F.relu(gain[:, i0:i1, None] - gain[:, None, :])
+        if chunk_k >= K:
+            dg = F.relu(gain[:, :, None] - gain[:, None, :])
             w_dg = pk_alpha[:, None, None] * dg
             obs_pair = _seg_sum(
-                torch.stack((w_dg, w_dg * u_obs_scalar[:, i0:i1, None]), dim=-1),
+                torch.stack((w_dg, w_dg * u_obs_scalar[:, :, None]), dim=-1),
                 pk_bag,
                 B,
+                presorted=presorted,
             )
-            pw_obs_win[:, i0:i1, :] = obs_pair[..., 0]
-            pw_obs_uniq[:, i0:i1, :] = obs_pair[..., 1]
-            dp = F.relu(P_k[:, :, i0:i1, None] - P_k[:, :, None, :])
+            pw_obs_win, pw_obs_uniq = obs_pair[..., 0], obs_pair[..., 1]
+            dp = F.relu(P_k[:, :, :, None] - P_k[:, :, None, :])
             w_dp = (abs_w_g[:, :, None, None] * dp).sum(dim=1)
-            w_dp_u = (abs_w_g[:, :, None, None] * dp * u_abs_scalar[:, :, i0:i1, None]).sum(dim=1)
-            abs_pair = _seg_sum(torch.stack((w_dp, w_dp_u), dim=-1), group_bag, B)
-            pw_abs_pen[:, i0:i1, :] = abs_pair[..., 0]
-            pw_abs_uniq[:, i0:i1, :] = abs_pair[..., 1]
+            w_dp_u = (abs_w_g[:, :, None, None] * dp * u_abs_scalar[:, :, :, None]).sum(dim=1)
+            abs_pair = _seg_sum(torch.stack((w_dp, w_dp_u), dim=-1), group_bag, B, presorted=presorted)
+            pw_abs_pen, pw_abs_uniq = abs_pair[..., 0], abs_pair[..., 1]
+        else:
+            pw_obs_win = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
+            pw_obs_uniq = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
+            pw_abs_pen = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
+            pw_abs_uniq = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
+            for i0 in range(0, K, chunk_k):
+                i1 = min(i0 + chunk_k, K)
+                dg = F.relu(gain[:, i0:i1, None] - gain[:, None, :])
+                w_dg = pk_alpha[:, None, None] * dg
+                obs_pair = _seg_sum(
+                    torch.stack((w_dg, w_dg * u_obs_scalar[:, i0:i1, None]), dim=-1),
+                    pk_bag,
+                    B,
+                    presorted=presorted,
+                )
+                pw_obs_win[:, i0:i1, :] = obs_pair[..., 0]
+                pw_obs_uniq[:, i0:i1, :] = obs_pair[..., 1]
+                dp = F.relu(P_k[:, :, i0:i1, None] - P_k[:, :, None, :])
+                w_dp = (abs_w_g[:, :, None, None] * dp).sum(dim=1)
+                w_dp_u = (abs_w_g[:, :, None, None] * dp * u_abs_scalar[:, :, i0:i1, None]).sum(dim=1)
+                abs_pair = _seg_sum(torch.stack((w_dp, w_dp_u), dim=-1), group_bag, B, presorted=presorted)
+                pw_abs_pen[:, i0:i1, :] = abs_pair[..., 0]
+                pw_abs_uniq[:, i0:i1, :] = abs_pair[..., 1]
 
         ll_ij = LL[:, :, None] - LL[:, None, :]
         D_ij = torch.stack(
@@ -509,21 +524,30 @@ class SpecUniDuelHead(nn.Module):
         eye_k = torch.eye(K, dtype=torch.bool, device=dev)[None, :, :]
         pair_off = pair_ok & ~eye_k
 
-        g_raw = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
-        for i0 in range(0, K, chunk_k):
-            i1 = min(i0 + chunk_k, K)
-            zi = Z[:, i0:i1, None, :].expand(-1, -1, K, -1)
-            zj = Z[:, None, :, :].expand(-1, i1 - i0, -1, -1)
-            zmi = Z_max[:, i0:i1, None, :] - Z_max[:, None, :, :]
-            hi = H_p[:, i0:i1, None, :].expand(-1, -1, K, -1)
-            hj = H_p[:, None, :, :].expand(-1, i1 - i0, -1, -1)
-            feat_ij = torch.cat(
-                (zi, zj, zi - zj, zi * zj, zmi, hi, hj, hi - hj, hi * hj, D_ij[:, i0:i1, :, :]),
-                dim=-1,
-            )
-            g_raw[:, i0:i1, :] = self.duel_mlp(feat_ij.to(dtype)).squeeze(-1).float()
+        if chunk_k >= K:
+            zi = Z[:, :, None, :].expand(-1, -1, K, -1)
+            zj = Z[:, None, :, :].expand(-1, K, -1, -1)
+            zmi = Z_max[:, :, None, :] - Z_max[:, None, :, :]
+            hi = H_p[:, :, None, :].expand(-1, -1, K, -1)
+            hj = H_p[:, None, :, :].expand(-1, K, -1, -1)
+            feat_ij = torch.cat((zi, zj, zi - zj, zi * zj, zmi, hi, hj, hi - hj, hi * hj, D_ij), dim=-1)
+            g_raw = self.duel_mlp(feat_ij.to(dtype)).squeeze(-1).float()
+        else:
+            g_raw = torch.zeros((B, K, K), dtype=torch.float32, device=dev)
+            for i0 in range(0, K, chunk_k):
+                i1 = min(i0 + chunk_k, K)
+                zi = Z[:, i0:i1, None, :].expand(-1, -1, K, -1)
+                zj = Z[:, None, :, :].expand(-1, i1 - i0, -1, -1)
+                zmi = Z_max[:, i0:i1, None, :] - Z_max[:, None, :, :]
+                hi = H_p[:, i0:i1, None, :].expand(-1, -1, K, -1)
+                hj = H_p[:, None, :, :].expand(-1, i1 - i0, -1, -1)
+                feat_ij = torch.cat(
+                    (zi, zj, zi - zj, zi * zj, zmi, hi, hj, hi - hj, hi * hj, D_ij[:, i0:i1, :, :]),
+                    dim=-1,
+                )
+                g_raw[:, i0:i1, :] = self.duel_mlp(feat_ij.to(dtype)).squeeze(-1).float()
 
-        bag_spec_gate = _seg_sum(alpha_g * spec_gate_g, group_bag, B)
+        bag_spec_gate = _seg_sum(alpha_g * spec_gate_g, group_bag, B, presorted=presorted)
         bound = float(self.cfg.duel_bound)
         raw_anti = g_raw - g_raw.transpose(1, 2)
         A_neural = (bound * torch.tanh(raw_anti / bound) * bag_spec_gate[:, None, None]).masked_fill(~pair_off, 0.0)
@@ -895,8 +919,6 @@ class SpecUni(nn.Module):
         pair_row = indexed["pair_row"]
         pair_spec = row_spec[pair_row]
         R = row_spec.shape[0]
-        S = fwd_batch["spec_valid"].shape[0]
-        Q = indexed["peak_spec"].shape[0]
         dev = row_spec.device
 
         with torch.autocast(dev.type, enabled=False):
@@ -1014,119 +1036,38 @@ class SpecUni(nn.Module):
             bilateral_ll = spec_ll + fwd.cfg.absence_weight * smooth_log_m
             explained = measured["explained"]
 
-            # Per-observed-peak physical residuals (all detached for Head 2 & Head 3!)
-            peak_spec = indexed["peak_spec"]
-            spec_valid = fwd_batch["spec_valid"]
-            peak_valid = spec_valid[peak_spec] & (peak_spec < S - 1)
-            signal = measured["peak_signal"]
-            supported = signal.isfinite() & peak_valid
-            log_ratio = torch.where(supported, signal + fwd_batch["log_range"][peak_spec], torch.full_like(signal, -40.0))
-            gain = torch.where(supported, F.softplus(log_ratio - noise), torch.zeros_like(signal))
-            resp = torch.where(supported, torch.sigmoid(log_ratio - noise), torch.zeros_like(signal))
-
-            real_e = torch.arange(e_peak.shape[0], device=dev) < n_edges
-            e_row = torch.where(real_e, e_item // ITEMS, R - 1)
-            e_col = torch.where(real_e, e_item % ITEMS, 0)
-            e_logp = log_p_det.detach()[e_row, e_col].clamp(min=-30.0, max=0.0)
-            e_ppm = (e_dmz.abs() / e_mz.clamp_min(1.0) * 1e6).clamp(max=30.0)
-            e_score = e_logp - 0.05 * e_ppm
-            ew = _seg_softmax(e_score, e_peak, Q, real_e)
-
-            log_p_det_peak = _seg_sum(ew * e_logp, e_peak, Q)
-            log_p_det_peak = torch.where(supported, log_p_det_peak, torch.full_like(log_p_det_peak, -15.0))
-            dmz_ppm = _seg_sum(ew * (e_ppm / 15.0), e_peak, Q)
-            dmz_ppm = torch.where(supported, dmz_ppm, torch.zeros_like(dmz_ppm))
-
-            # Fragment embeddings for Head 3 (detached trunk -> trainable duel_frag_proj)
-            slot_form = fwd_physical["slot_formula"].long()
-            U = int(fwd_physical.get("n_formulas", fwd_batch["formula_vec"].shape[0]))
-            slot_real = slot_form < U
-            frag_emb = self.duel_frag_proj(projected.detach())
-            form_cnt = _seg_sum(slot_real.float(), slot_form.clamp(max=U - 1), U).clamp_min(1.0)
-            form_emb = _seg_sum(frag_emb.masked_fill(~slot_real[:, None], 0.0), slot_form.clamp(max=U - 1), U) / form_cnt[:, None].to(frag_emb.dtype)
-            row_emb = _gather_nd(form_emb, fwd_physical["row_formula"].long())
-
-            e_obs = _seg_sum(ew[:, None].to(row_emb.dtype) * _gather_nd(row_emb, e_row), e_peak, Q, presorted=True)
-            e_obs = e_obs.masked_fill(~supported[:, None], 0.0)
-            if row_wl_u is None:
-                row_wl_u = torch.zeros((R, N_WL_FEATURES), dtype=torch.float32, device=dev)
-            u_obs = _seg_sum(ew[:, None] * row_wl_u[e_row], e_peak, Q)
-            u_obs = u_obs.masked_fill(~supported[:, None], 0.0)
-
-            # Top-T predicted-but-ABSENT ions per instance via exact int64 radix sort (detached log_p_det!)
-            item_ok = item_valid & (spec_valid[row_spec] & (row_spec < S - 1))[:, None]
-            item_obs = torch.zeros(R * ITEMS, dtype=torch.bool, device=dev)
-            safe_item = torch.where(real_e, e_item, 0)
-            item_obs.scatter_(0, safe_item, real_e)
-            absent_ok = item_ok & ~item_obs.view(R, ITEMS)
-
-            abs_logp = log_p_det.detach().masked_fill(~absent_ok, -torch.inf)
-            best_abs_logp, best_abs_col = abs_logp.max(dim=-1)
-            row_has_abs = absent_ok.any(dim=-1) & best_abs_logp.isfinite()
-            best_abs_logp = torch.where(row_has_abs, best_abs_logp.clamp(-31.0, 0.0), torch.full_like(best_abs_logp, -31.0))
-
-            shift_c, loss_c, carrier_c = columns(dev, torch.float64)
-            best_abs_mz = item_mz(
+            # Per-observed-peak physical residuals + top-T absent ions + scan features
+            (
+                gain, resp, supported, dmz_ppm, log_p_det_peak, u_obs, e_obs,
+                top_mz, top_p, top_valid, top_u, top_e,
+                scan_feat, ce_clean, ce_known, scan_min_w,
+            ) = self._head1_post(
+                indexed["peak_spec"],
+                fwd_batch["spec_valid"],
+                measured["peak_signal"],
+                fwd_batch["log_range"],
+                noise,
+                e_peak,
+                e_item,
+                e_dmz,
+                e_mz,
+                n_edges,
+                log_p_det.detach(),
+                item_valid,
+                row_spec,
+                projected.detach(),
+                fwd_physical["slot_formula"].long(),
+                int(fwd_physical.get("n_formulas", fwd_batch["formula_vec"].shape[0])),
+                fwd_physical["row_formula"].long(),
+                row_wl_u,
                 full["row_mass"],
-                full["spec_charge"][row_spec].to(torch.float64),
-                full["spec_carrier_mass"][row_spec],
-                shift_c[best_abs_col],
-                loss_c[best_abs_col],
-                carrier_c[best_abs_col],
+                full["spec_charge"],
+                full["spec_carrier_mass"],
+                fwd_batch["ce"],
+                fwd_batch["precursor_mz"],
+                w_safe,
             )
-
-            T_ion = self.cfg.top_ions
-            neg_lp_q = ((-best_abs_logp.clamp(-31.0, 0.0)) * 65536.0).to(torch.int64)
-            neg_lp_q = torch.where(row_has_abs, neg_lp_q, torch.full_like(neg_lp_q, (1 << 31) - 1))
-            sort_key = (row_spec.to(torch.int64) << 32) | neg_lp_q
-            order = torch.argsort(sort_key)
-
-            row_counts = _seg_sum(torch.ones(R, dtype=torch.int64, device=dev), row_spec, S)
-            row_starts = torch.cumsum(row_counts, dim=0) - row_counts
-            t_ar = torch.arange(T_ion, device=dev)[None, :]
-            in_seg = (t_ar < row_counts[:, None]) & spec_valid[:, None]
-            pos = (row_starts[:, None] + t_ar).clamp(max=R - 1)
-            top_row = order[pos]
-            top_valid = in_seg & row_has_abs[top_row]
-            top_logp = torch.where(top_valid, _gather_nd(best_abs_logp, top_row), torch.full((S, T_ion), -31.0, device=dev))
-            top_p = torch.where(top_valid, torch.exp(top_logp.clamp(max=0.0)), torch.zeros_like(top_logp))
-            top_mz = torch.where(top_valid, best_abs_mz[top_row], torch.zeros((S, T_ion), dtype=torch.float64, device=dev))
-            top_u = row_wl_u[top_row].masked_fill(~top_valid[:, :, None], 0.0)
-            top_e = _gather_nd(row_emb, top_row).masked_fill(~top_valid[:, :, None], 0.0)
-
-            # Scan features for Head 3
-            ce = fwd_batch["ce"]
-            ce_known = ce.isfinite()
-            ce_clean = ce.masked_fill(~ce_known, 0.0).float()
-            ce_cnt = ce_known.sum(dim=-1).float()
-            ce_mean = ce_clean.sum(dim=-1) / ce_cnt.clamp_min(1.0)
-            has_ce_f = (ce_cnt > 0.5).float()
-            ce_lo = torch.where(ce_known, ce.float(), torch.full_like(ce_clean, 1e4)).amin(dim=-1) * has_ce_f
-            ce_hi = torch.where(ce_known, ce.float(), torch.full_like(ce_clean, -1e4)).amax(dim=-1) * has_ce_f
-            ce_span = ((ce_hi - ce_lo).clamp_min(0.0) * has_ce_f) / 100.0
-            is_stepped = (ce_cnt > 1.5).float()
-
-            pw_valid = torch.where(peak_valid, w_safe, torch.full_like(w_safe, 1e4))
-            scan_min_w = _seg_max(-pw_valid, peak_spec, S, peak_valid)
-            scan_min_w = torch.where(scan_min_w < 0.0, (-scan_min_w).clamp(0.0, 1.0), torch.zeros_like(scan_min_w))
-            pw_sq = torch.where(peak_valid, w_safe.square(), torch.zeros_like(w_safe))
-            scan_conc = _seg_sum(pw_sq, peak_spec, S).clamp(0.0, 1.0)
-
-            scan_feat = torch.cat(
-                (
-                    ce_clean / 100.0,
-                    ce_known.float(),
-                    full["spec_charge"][:, None].float(),
-                    fwd_batch["precursor_mz"][:, None] / 500.0,
-                    has_ce_f[:, None],
-                    (ce_mean * has_ce_f)[:, None] / 100.0,
-                    ce_span[:, None],
-                    is_stepped[:, None],
-                    scan_min_w[:, None],
-                    scan_conc[:, None],
-                ),
-                dim=-1,
-            )
+            peak_spec = indexed["peak_spec"]
 
         out_d = {
             "spec_ll": spec_ll,
@@ -1164,6 +1105,151 @@ class SpecUni(nn.Module):
             out_d["_tta_log_pi"] = log_pi
             out_d["_tta_f_obs"] = f_obs
         return out_d
+
+    def _head1_post(
+        self,
+        peak_spec: torch.Tensor,
+        spec_valid: torch.Tensor,
+        signal: torch.Tensor,
+        log_range: torch.Tensor,
+        noise: torch.Tensor,
+        e_peak: torch.Tensor,
+        e_item: torch.Tensor,
+        e_dmz: torch.Tensor,
+        e_mz: torch.Tensor,
+        n_edges: torch.Tensor,
+        log_p_det_d: torch.Tensor,
+        item_valid: torch.Tensor,
+        row_spec: torch.Tensor,
+        projected_d: torch.Tensor,
+        slot_form: torch.Tensor,
+        U: int,
+        row_formula: torch.Tensor,
+        row_wl_u: torch.Tensor | None,
+        row_mass: torch.Tensor,
+        spec_charge: torch.Tensor,
+        spec_carrier_mass: torch.Tensor,
+        ce: torch.Tensor,
+        precursor_mz: torch.Tensor,
+        w_safe: torch.Tensor,
+    ):
+        """Compiled Head-1 post-processing: per-peak residuals, fragment emb, top-T absent ions, scan features."""
+        dev = peak_spec.device
+        S = spec_valid.shape[0]
+        Q = peak_spec.shape[0]
+        R = row_spec.shape[0]
+
+        peak_valid = spec_valid[peak_spec] & (peak_spec < S - 1)
+        supported = signal.isfinite() & peak_valid
+        log_ratio = torch.where(supported, signal + log_range[peak_spec], torch.full_like(signal, -40.0))
+        gain = torch.where(supported, F.softplus(log_ratio - noise), torch.zeros_like(signal))
+        resp = torch.where(supported, torch.sigmoid(log_ratio - noise), torch.zeros_like(signal))
+
+        real_e = torch.arange(e_peak.shape[0], device=dev) < n_edges
+        e_row = torch.where(real_e, e_item // ITEMS, R - 1)
+        e_col = torch.where(real_e, e_item % ITEMS, 0)
+        e_logp = log_p_det_d[e_row, e_col].clamp(min=-30.0, max=0.0)
+        e_ppm = (e_dmz.abs() / e_mz.clamp_min(1.0) * 1e6).clamp(max=30.0)
+        e_score = e_logp - 0.05 * e_ppm
+        ew = _seg_softmax(e_score, e_peak, Q, real_e, presorted=True)
+
+        log_p_det_peak = _seg_sum(ew * e_logp, e_peak, Q, presorted=True)
+        log_p_det_peak = torch.where(supported, log_p_det_peak, torch.full_like(log_p_det_peak, -15.0))
+        dmz_ppm = _seg_sum(ew * (e_ppm / 15.0), e_peak, Q, presorted=True)
+        dmz_ppm = torch.where(supported, dmz_ppm, torch.zeros_like(dmz_ppm))
+
+        # Fragment embeddings for Head 3 (detached trunk -> trainable duel_frag_proj)
+        slot_real = slot_form < U
+        frag_emb = self.duel_frag_proj(projected_d)
+        form_cnt = _seg_sum(slot_real.float(), slot_form.clamp(max=U - 1), U).clamp_min(1.0)
+        form_emb = _seg_sum(frag_emb.masked_fill(~slot_real[:, None], 0.0), slot_form.clamp(max=U - 1), U) / form_cnt[:, None].to(frag_emb.dtype)
+        row_emb = _gather_nd(form_emb, row_formula)
+
+        e_obs = _seg_sum(ew[:, None].to(row_emb.dtype) * _gather_nd(row_emb, e_row), e_peak, Q, presorted=True)
+        e_obs = e_obs.masked_fill(~supported[:, None], 0.0)
+        if row_wl_u is None:
+            row_wl_u = torch.zeros((R, N_WL_FEATURES), dtype=torch.float32, device=dev)
+        u_obs = _seg_sum(ew[:, None] * row_wl_u[e_row], e_peak, Q, presorted=True)
+        u_obs = u_obs.masked_fill(~supported[:, None], 0.0)
+
+        # Top-T predicted-but-ABSENT ions per instance via exact int64 radix sort (detached log_p_det!)
+        item_ok = item_valid & (spec_valid[row_spec] & (row_spec < S - 1))[:, None]
+        item_obs = torch.zeros(R * ITEMS, dtype=torch.bool, device=dev)
+        safe_item = torch.where(real_e, e_item, 0)
+        item_obs.scatter_(0, safe_item, real_e)
+        absent_ok = item_ok & ~item_obs.view(R, ITEMS)
+
+        abs_logp = log_p_det_d.masked_fill(~absent_ok, -torch.inf)
+        best_abs_logp, best_abs_col = abs_logp.max(dim=-1)
+        row_has_abs = absent_ok.any(dim=-1) & best_abs_logp.isfinite()
+        best_abs_logp = torch.where(row_has_abs, best_abs_logp.clamp(-31.0, 0.0), torch.full_like(best_abs_logp, -31.0))
+
+        shift_c, loss_c, carrier_c = columns(dev, torch.float64)
+        best_abs_mz = item_mz(
+            row_mass,
+            spec_charge[row_spec].to(torch.float64),
+            spec_carrier_mass[row_spec],
+            shift_c[best_abs_col],
+            loss_c[best_abs_col],
+            carrier_c[best_abs_col],
+        )
+
+        T_ion = self.cfg.top_ions
+        neg_lp_q = ((-best_abs_logp.clamp(-31.0, 0.0)) * 65536.0).to(torch.int64)
+        neg_lp_q = torch.where(row_has_abs, neg_lp_q, torch.full_like(neg_lp_q, (1 << 31) - 1))
+        sort_key = (row_spec.to(torch.int64) << 32) | neg_lp_q
+        order = torch.argsort(sort_key)
+
+        row_counts = _seg_sum(torch.ones(R, dtype=torch.int64, device=dev), row_spec, S, presorted=True)
+        row_starts = torch.cumsum(row_counts, dim=0) - row_counts
+        t_ar = torch.arange(T_ion, device=dev)[None, :]
+        in_seg = (t_ar < row_counts[:, None]) & spec_valid[:, None]
+        pos = (row_starts[:, None] + t_ar).clamp(max=R - 1)
+        top_row = order[pos]
+        top_valid = in_seg & row_has_abs[top_row]
+        top_logp = torch.where(top_valid, _gather_nd(best_abs_logp, top_row), torch.full((S, T_ion), -31.0, device=dev))
+        top_p = torch.where(top_valid, torch.exp(top_logp.clamp(max=0.0)), torch.zeros_like(top_logp))
+        top_mz = torch.where(top_valid, best_abs_mz[top_row], torch.zeros((S, T_ion), dtype=torch.float64, device=dev))
+        top_u = row_wl_u[top_row].masked_fill(~top_valid[:, :, None], 0.0)
+        top_e = _gather_nd(row_emb, top_row).masked_fill(~top_valid[:, :, None], 0.0)
+
+        # Scan features for Head 3
+        ce_known = ce.isfinite()
+        ce_clean = ce.masked_fill(~ce_known, 0.0).float()
+        ce_cnt = ce_known.sum(dim=-1).float()
+        ce_mean = ce_clean.sum(dim=-1) / ce_cnt.clamp_min(1.0)
+        has_ce_f = (ce_cnt > 0.5).float()
+        ce_lo = torch.where(ce_known, ce.float(), torch.full_like(ce_clean, 1e4)).amin(dim=-1) * has_ce_f
+        ce_hi = torch.where(ce_known, ce.float(), torch.full_like(ce_clean, -1e4)).amax(dim=-1) * has_ce_f
+        ce_span = ((ce_hi - ce_lo).clamp_min(0.0) * has_ce_f) / 100.0
+        is_stepped = (ce_cnt > 1.5).float()
+
+        pw_valid = torch.where(peak_valid, w_safe, torch.full_like(w_safe, 1e4))
+        scan_min_w = _seg_max(-pw_valid, peak_spec, S, peak_valid)
+        scan_min_w = torch.where(scan_min_w < 0.0, (-scan_min_w).clamp(0.0, 1.0), torch.zeros_like(scan_min_w))
+        pw_sq = torch.where(peak_valid, w_safe.square(), torch.zeros_like(w_safe))
+        scan_conc = _seg_sum(pw_sq, peak_spec, S, presorted=True).clamp(0.0, 1.0)
+
+        scan_feat = torch.cat(
+            (
+                ce_clean / 100.0,
+                ce_known.float(),
+                spec_charge[:, None].float(),
+                precursor_mz[:, None] / 500.0,
+                has_ce_f[:, None],
+                (ce_mean * has_ce_f)[:, None] / 100.0,
+                ce_span[:, None],
+                is_stepped[:, None],
+                scan_min_w[:, None],
+                scan_conc[:, None],
+            ),
+            dim=-1,
+        )
+        return (
+            gain, resp, supported, dmz_ppm, log_p_det_peak, u_obs, e_obs,
+            top_mz, top_p, top_valid, top_u, top_e,
+            scan_feat, ce_clean, ce_known, scan_min_w,
+        )
 
     @torch.no_grad()
     def score_head1_delta_ppm_only(
@@ -1238,8 +1324,18 @@ class SpecUni(nn.Module):
         not_full_union = matched & (m_cnt < (n_atoms[:, None] - 0.5))
         not_m = (a_valid[:, None, :] & (~(m > 0.5))).to(dtype)
 
-        a_all = ((b_adj >= 1) & (b_adj <= 4)).to(dtype)
-        ma = torch.bmm(m, a_all)
+        a_s = (b_adj == 1).to(dtype)
+        a_m = ((b_adj == 2) | (b_adj == 3)).to(dtype)
+        a_ar = (b_adj == 4).to(dtype)
+        a_all = a_s + a_m + a_ar
+        a_het = a_all * (is_hetero[:, :, None] | is_hetero[:, None, :]).to(dtype)
+
+        # Single packed bmm replaces 5 separate (N, P, A) @ (N, A, A) launches!
+        m_all4 = torch.bmm(m, torch.cat([a_s, a_m, a_ar, a_het], dim=-1)).view(
+            m.shape[0], m.shape[1], 4, m.shape[2]
+        )
+        ms, mm, mar, mhet = m_all4.unbind(dim=2)
+        ma = ms + mm + mar
         deg = a_all.sum(dim=-1)
         out_border = ((ma > 0.5) & (not_m > 0.5) & not_full_union[..., None]).to(dtype)
         in_border = (((deg[:, None, :] - ma) > 0.5) & (m > 0.5) & not_full_union[..., None]).to(dtype)
@@ -1247,15 +1343,10 @@ class SpecUni(nn.Module):
         in_b_mean = torch.bmm(in_border, a_raw) / in_border.sum(dim=-1, keepdim=True).clamp(min=1.0)
         out_b_mean = torch.bmm(out_border, a_raw) / out_border.sum(dim=-1, keepdim=True).clamp(min=1.0)
 
-        a_s = (b_adj == 1).to(dtype)
-        a_m = ((b_adj == 2) | (b_adj == 3)).to(dtype)
-        a_ar = (b_adj == 4).to(dtype)
-        a_het = a_all * (is_hetero[:, :, None] | is_hetero[:, None, :]).to(dtype)
-
-        c_s = (torch.bmm(m, a_s) * not_m).float().sum(dim=-1).clamp(min=0.0)
-        c_m = (torch.bmm(m, a_m) * not_m).float().sum(dim=-1).clamp(min=0.0)
-        c_ar = (torch.bmm(m, a_ar) * not_m).float().sum(dim=-1).clamp(min=0.0)
-        c_het = (torch.bmm(m, a_het) * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_s = (ms * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_m = (mm * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_ar = (mar * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_het = (mhet * not_m).float().sum(dim=-1).clamp(min=0.0)
         c_tot = (c_s + c_m + c_ar).clamp(min=0.0)
 
         g_nf = not_full_union.float()
@@ -1346,44 +1437,34 @@ class SpecUni(nn.Module):
                 dim=-1,
             )
 
-    def run_head2_cross(
+    def _head2_pre(
         self,
-        qp: torch.Tensor,  # (B_q, P, d_spec)
+        qp: torch.Tensor,
         mz: torch.Tensor,
-        pmz: torch.Tensor,
         w: torch.Tensor,
         peak_valid: torch.Tensor,
         scan_idx: torch.Tensor,
         ce: torch.Tensor,
         ann: torch.Tensor,
-        n_scans_cap: int,
-        mol_atoms: torch.Tensor,  # (N_mol, A, d_mol)
+        mol_atoms: torch.Tensor,
         mol_atom_valid: torch.Tensor,
         mol_bond_adj: torch.Tensor,
         mol_is_hetero: torch.Tensor,
         mol_n_frags: torch.Tensor,
-        cand_mol: torch.Tensor,  # (B_q, C)
-        cand_valid: torch.Tensor,  # (B_q, C)
-        frag_code: torch.Tensor,  # (B_q, C, P)
-        frag_stat: torch.Tensor,  # (B_q, C, P, 3)
-        frag_atoms: torch.Tensor,  # (B_q, C, P, A)
-        phys_res_peak: torch.Tensor,  # (B_q, C, P, 5) DETACHED Head-1 (log_p_det, gain, resp, supported, dmz_ppm)
-        phys_bag_summary: torch.Tensor,  # (B_q, C, 3) DETACHED Head-1 (ll_fwd_diff, explained, unmatched)
-        u_atom_cand: torch.Tensor | None = None,  # (B_q, C, A, 4) zero-RDKit WL uniqueness
-        cand_formula_id: torch.Tensor | None = None,
-        library: LibraryEvidence | None = None,
-        checkpoint_layers: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor, LibraryReadoutOut | None]:
-        """Head 2: 3L TreeCrossAxialLayer + PeakCompHead + FormulaCandComparativeBlock + Flash v3 RAG."""
+        cand_mol: torch.Tensor,
+        cand_valid: torch.Tensor,
+        frag_code: torch.Tensor,
+        frag_stat: torch.Tensor,
+        frag_atoms: torch.Tensor,
+        phys_res_peak: torch.Tensor,
+        u_atom_cand: torch.Tensor | None,
+        cand_formula_id: torch.Tensor | None,
+    ):
         B_q, P = mz.shape
         C = cand_mol.shape[1]
         N_mol = mol_atoms.shape[0]
         A = frag_atoms.shape[-1]
         N_pair = B_q * C
-
-        # Strict detach firewall on Head-1 physical residuals entering Head 2!
-        phys_res_peak = phys_res_peak.detach()
-        phys_bag_summary = phys_bag_summary.detach()
 
         flat_cm = cand_mol.clamp(0, N_mol - 1).reshape(-1)
         a_raw = _gather_nd(mol_atoms, flat_cm)
@@ -1454,12 +1535,12 @@ class SpecUni(nn.Module):
         neg_p = _neg_mask(x.dtype)
         if self.mist_bias is not None:
             if ann.dim() == 3:
-                bm = self.mist_bias(ann, w, ce, peak_valid).to(x.dtype)
+                bm = self.mist_bias(ann, w, ce, peak_valid).to(x.dtype).clamp(min=neg_p)
                 bm = bm.masked_fill(~(peak_valid[:, None, None, :] | eye_p), neg_p)
                 pair_bias = bm.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P).contiguous()
             else:
                 ce_p = ce.unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
-                bm = self.mist_bias(ann.reshape(N_pair, P, -1), w_pair, ce_p, p_valid_pair).to(x.dtype)
+                bm = self.mist_bias(ann.reshape(N_pair, P, -1), w_pair, ce_p, p_valid_pair).to(x.dtype).clamp(min=neg_p)
                 pair_bias = bm.masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), neg_p).contiguous()
         else:
             pair_bias = torch.zeros((B_q, self.cfg.cross_heads, P, P), dtype=x.dtype, device=x.device)
@@ -1475,7 +1556,6 @@ class SpecUni(nn.Module):
             u_flat = u_atom_cand.reshape(N_pair, A, WL_RADII).to(a_init.dtype)
             a_init = a_init + self.wl_atom_in(u_flat)
         a_init = a_init * a_valid[..., None].to(x.dtype)
-        a = a_init
 
         formula_attention = self.cfg.use_comparative and self.cfg.comp_same_formula_only
         peers = (
@@ -1493,24 +1573,32 @@ class SpecUni(nn.Module):
             )
             x = x + comp.reshape_as(x).to(x.dtype)
 
-        for layer in self.cross_layers:
-            if checkpoint_layers and self.training and torch.is_grad_enabled():
-                def _run_layer(_x, _a, _pv, _av, _ba, _fm, _pb, _c, _s, _cv, _lay=layer):
-                    return _lay(
-                        _x, _a, _pv, _av, _ba, _fm, _pb, self.cross_rope, _c, _s, B_q, C, _cv, cand_attn_mask
-                    )
+        return (
+            x, a_init, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p,
+            cand_attn_mask, w_pair, si_pair, ann_matched_p, fc_flat, fs_flat, n_frags_p, n_atoms,
+        )
 
-                x, a = grad_checkpoint(
-                    _run_layer,
-                    x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p, cand_valid,
-                    use_reentrant=False,
-                )
-            else:
-                x, a = layer(
-                    x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope,
-                    cos_p, sin_p, B_q, C, cand_valid, cand_attn_mask,
-                )
-
+    def _head2_post(
+        self,
+        x: torch.Tensor,
+        a: torch.Tensor,
+        a_init: torch.Tensor,
+        p_valid_pair: torch.Tensor,
+        a_valid: torch.Tensor,
+        n_atoms: torch.Tensor,
+        w_pair: torch.Tensor,
+        pmz: torch.Tensor,
+        si_pair: torch.Tensor,
+        n_scans_cap: int,
+        ann_matched_p: torch.Tensor,
+        fc_flat: torch.Tensor,
+        fs_flat: torch.Tensor,
+        n_frags_p: torch.Tensor,
+        phys_bag_summary: torch.Tensor,
+        B_q: int,
+        C: int,
+    ) -> torch.Tensor:
+        N_pair, P = p_valid_pair.shape
         x_ln = self.peak_ln(x)
         att = self.peak_pool(x_ln).float().masked_fill(~p_valid_pair[..., None], -1e9)
         pw = F.softmax(att, dim=1).to(x_ln.dtype)
@@ -1525,8 +1613,79 @@ class SpecUni(nn.Module):
             )
             b_feat = torch.cat([b_feat, phys_bag_summary.reshape(N_pair, 3).float()], dim=-1)
             h_flat = h_flat + self.budget_proj(b_feat.to(h_flat.dtype))
+        return h_flat.view(B_q, C, -1)
 
-        h_base = h_flat.view(B_q, C, -1)
+    def run_head2_cross(
+        self,
+        qp: torch.Tensor,  # (B_q, P, d_spec)
+        mz: torch.Tensor,
+        pmz: torch.Tensor,
+        w: torch.Tensor,
+        peak_valid: torch.Tensor,
+        scan_idx: torch.Tensor,
+        ce: torch.Tensor,
+        ann: torch.Tensor,
+        n_scans_cap: int,
+        mol_atoms: torch.Tensor,  # (N_mol, A, d_mol)
+        mol_atom_valid: torch.Tensor,
+        mol_bond_adj: torch.Tensor,
+        mol_is_hetero: torch.Tensor,
+        mol_n_frags: torch.Tensor,
+        cand_mol: torch.Tensor,  # (B_q, C)
+        cand_valid: torch.Tensor,  # (B_q, C)
+        frag_code: torch.Tensor,  # (B_q, C, P)
+        frag_stat: torch.Tensor,  # (B_q, C, P, 3)
+        frag_atoms: torch.Tensor,  # (B_q, C, P, A)
+        phys_res_peak: torch.Tensor,  # (B_q, C, P, 5) DETACHED Head-1 (log_p_det, gain, resp, supported, dmz_ppm)
+        phys_bag_summary: torch.Tensor,  # (B_q, C, 3) DETACHED Head-1 (ll_fwd_diff, explained, unmatched)
+        u_atom_cand: torch.Tensor | None = None,  # (B_q, C, A, 4) zero-RDKit WL uniqueness
+        cand_formula_id: torch.Tensor | None = None,
+        library: LibraryEvidence | None = None,
+        checkpoint_layers: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, LibraryReadoutOut | None, torch.Tensor]:
+        """Head 2: TreeCrossAxialLayer + PeakCompHead + FormulaCandComparativeBlock + Flash v3 RAG."""
+        B_q = mz.shape[0]
+        C = cand_mol.shape[1]
+
+        # Strict detach firewall on Head-1 physical residuals entering Head 2!
+        phys_res_peak = phys_res_peak.detach()
+        phys_bag_summary = phys_bag_summary.detach()
+
+        (
+            x, a_init, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p,
+            cand_attn_mask, w_pair, si_pair, ann_matched_p, fc_flat, fs_flat, n_frags_p, n_atoms,
+        ) = self._head2_pre(
+            qp, mz, w, peak_valid, scan_idx, ce, ann,
+            mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero, mol_n_frags,
+            cand_mol, cand_valid, frag_code, frag_stat, frag_atoms,
+            phys_res_peak, u_atom_cand, cand_formula_id,
+        )
+        a = a_init
+
+        for layer in self.cross_layers:
+            if checkpoint_layers and self.training and torch.is_grad_enabled():
+                def _run_layer(_x, _a, _pv, _av, _ba, _fm, _pb, _c, _s, _cv, _lay=layer):
+                    return _lay(
+                        _x, _a, _pv, _av, _ba, _fm, _pb, self.cross_rope, _c, _s, B_q, C, _cv, cand_attn_mask,
+                        pair_bias_preclamped=True,
+                    )
+
+                x, a = grad_checkpoint(
+                    _run_layer,
+                    x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p, cand_valid,
+                    use_reentrant=False,
+                )
+            else:
+                x, a = layer(
+                    x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope,
+                    cos_p, sin_p, B_q, C, cand_valid, cand_attn_mask, pair_bias_preclamped=True,
+                )
+
+        h_base = self._head2_post(
+            x, a, a_init, p_valid_pair, a_valid, n_atoms,
+            w_pair, pmz, si_pair, n_scans_cap, ann_matched_p, fc_flat, fs_flat, n_frags_p,
+            phys_bag_summary, B_q, C,
+        )
         h = h_base
         lib_out: LibraryReadoutOut | None = None
         if self.lib_readout is not None and library is not None:
@@ -1745,6 +1904,7 @@ class SpecUni(nn.Module):
         library: LibraryEvidence | None = None,
         chunk_k: int = 32,
         qp_precomputed: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        presorted: bool = False,
     ) -> SpecUniOut:
         """Full unified forward pass combining Shared Trunks + Heads 1, 2, 3, 4."""
         B_q, C = cand_mol.shape
@@ -1857,6 +2017,7 @@ class SpecUni(nn.Module):
             top_e=_gather_nd(fwd_ev["top_e"], group_inst),
             h_cand=h_cand,
             chunk_k=chunk_k,
+            presorted=presorted,
         )
         s_duel = duel_out["s_duel"]
         A_neural = duel_out["A_neural"]
