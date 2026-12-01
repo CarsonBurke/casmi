@@ -93,6 +93,7 @@ def _average_arm1(models: list[Arm1WithinFormulaModel], avg_phys: PurePhysicsMod
         w_specuni=float(np.mean([m.w_specuni for m in models])),
         hyp_specuni_weight=float(np.mean([m.hyp_specuni_weight for m in models])),
         specuni_anchor=ref.specuni_anchor,
+        base_anchor_col=ref.base_anchor_col,
     )
 
 
@@ -107,6 +108,7 @@ def _average_arm2(models: list[Arm2CrossChannelInterleave]) -> Arm2CrossChannelI
         pi_weights=tuple(float(np.mean([m.pi_weights[i] for m in models])) for i in range(len(ref.pi_weights))),
         pi_feature_names=ref.pi_feature_names,
         channel_norm_k=ref.channel_norm_k,
+        anchor_col=ref.anchor_col,
     )
 
 
@@ -253,6 +255,9 @@ def main() -> None:
     ap.add_argument("--specuni-only-physics", action="store_true", help="Replace all legacy multi-engine physics pillars in PurePhysicsModel with SpecUni alone")
     ap.add_argument("--specuni-direct", action="store_true", help="Give SpecUni its own learned continuous weight w_specuni in Arm 1 and hyp_specuni_weight in Arm 1b")
     ap.add_argument("--specuni-anchor", action="store_true", help="Anchor Arm 1 directly on SpecUni + c2 (zero z_s2 on scored rows, 0-sigma tail fallback)")
+    ap.add_argument("--s1u-dir", type=Path, default=None, help="Drop-in Stage1-Unified v5 v8_export dir ({w1,h1,np500,sg_right,sg_perm}.parquet)")
+    ap.add_argument("--s1u-anchor", action="store_true", help="Replace legacy Stage-2 LightGBM s2 everywhere in Arm 1 & Arm 2 with pure-neural s1u_v5")
+    ap.add_argument("--s1u-in-physics", action="store_true", help="Include s1u_v5 alongside specuni_score inside PurePhysicsModel")
     ap.add_argument("--drop-legacy-physics", action="store_true", help="Drop all legacy Forward/E2E/TreeCross/SpecDuel/W5 columns (pure SpecUni + c2 evaluation)")
     ap.add_argument("--ionize-bayes-dir", type=Path, default=None)
     ap.add_argument("--ionize-margin-gate", type=float, default=0.0)
@@ -342,6 +347,13 @@ def main() -> None:
         ("sg_right", "sg_right.parquet"),
         ("sg_perm", "sg_perm.parquet"),
     ))
+    s1u_map = _dir_map(args.s1u_dir, (
+        ("w1", "w1.parquet"),
+        ("h1", "h1.parquet"),
+        ("np500", "np500.parquet"),
+        ("sg_right", "sg_right.parquet"),
+        ("sg_perm", "sg_perm.parquet"),
+    ))
     specduel_v5_map: dict[str, Path | tuple[Path, ...]] | None = None
     if args.specduel_v7fix_dir is not None or args.specduel_sg_dir is not None:
         sd_m: dict[str, Path | tuple[Path, ...]] = {}
@@ -404,6 +416,7 @@ def main() -> None:
             fwd5_map,
             specduel_v5_map,
             specuni_map,
+            s1u_map,
             ionize_map,
         )
     ):
@@ -421,6 +434,7 @@ def main() -> None:
             specduel_v5=specduel_v5_map,
             specduel_mode=args.specduel_mode,
             specuni=specuni_map,
+            s1u=s1u_map,
             ionize_bayes=ionize_map,
         )
         for k, plist in m_extra.items():
@@ -507,13 +521,15 @@ def main() -> None:
             core_known = core_known | {"fwd5_ll"}
         if not args.specuni_sep:
             core_known = core_known | {"specuni_score"}
+        if not args.s1u_in_physics:
+            core_known = core_known | {"s1u_v5"}
         extra_phys_cols = tuple(
             dict.fromkeys(
                 col for p in extra["w1"] if p.is_pure_physics for col in p.column_map.values() if col not in core_known
             )
         )
         if args.specuni_only_physics:
-            extra_phys_cols = ()
+            extra_phys_cols = ("s1u_v5",) if (args.s1u_in_physics and s1u_map is not None) else ()
         extra_nonphys_cols = tuple(
             dict.fromkeys(
                 col for p in extra["w1"] if not p.is_pure_physics for col in p.column_map.values() if col not in core_known
@@ -553,6 +569,7 @@ def main() -> None:
             )
             fold_phys.append(pm)
 
+            base_anchor_col = "s1u_v5" if args.s1u_anchor else "s2"
             m1 = Arm1WithinFormulaModel.fit(
                 tr_slots,
                 w1_truth_mask[tr_row],
@@ -566,6 +583,7 @@ def main() -> None:
                 ionize_margin_gate=args.ionize_margin_gate,
                 fit_direct_specuni=args.specuni_direct,
                 specuni_anchor=args.specuni_anchor,
+                base_anchor_col=base_anchor_col,
             )
             fold_arm1.append(m1)
 
@@ -582,6 +600,7 @@ def main() -> None:
                 w1_truth_mask[tr_row],
                 tr_owners,
                 c3_absence_damping=args.c3_damping,
+                anchor_col=base_anchor_col,
             )
             fold_arm2.append(m2)
             va_2, _ = m2.score(va_mod, va_1b, va_m)

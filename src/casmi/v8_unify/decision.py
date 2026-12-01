@@ -537,7 +537,7 @@ class PurePhysicsModel:
 
         # Principled family-balanced prior: Forward family (v4.0+bilat, v4.4, v4.5; perm=0.0956) carries 0.50,
         # E2E v10.2 (perm=0.0994) carries 0.34, TreeCross-v7b (perm=0.1066) carries 0.16, SpecUni carries 0.40.
-        prior_map = {"e2e_score": 0.34, "tc_rag": 0.16, "fwd_family": 0.50, "specuni_score": 0.40}
+        prior_map = {"e2e_score": 0.34, "tc_rag": 0.16, "fwd_family": 0.50, "specuni_score": 0.40, "s1u_v5": 0.25}
         prior_w = np.array([prior_map.get(c, 0.20) for c in present], dtype=np.float64)
         prior_w = prior_w / prior_w.sum()
 
@@ -650,6 +650,7 @@ class Arm1WithinFormulaModel:
     w_specuni: float = 0.0
     hyp_specuni_weight: float = 0.0
     specuni_anchor: bool = False
+    base_anchor_col: str = "s2"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -664,16 +665,17 @@ class Arm1WithinFormulaModel:
     def _design_listed(self, listed: pl.DataFrame) -> dict[str, np.ndarray]:
         p_phys = self.physics_model.score(listed, group=("qid", "formula"))
         work = listed.with_columns(pl.Series("__p_phys", p_phys))
+        base_col = self.base_anchor_col if (self.base_anchor_col in work.columns) else "s2"
         use_su_anchor = self.specuni_anchor and ("specuni_score" in work.columns)
         if use_su_anchor:
-            # Pure SpecUni anchor on scored rows with exact 0.000-sigma tail fallback to s2
-            expr_a = _centered_z_upgrade_expr(work, "s2", "specuni_score", ["qid", "formula"], 1.0, clip_val=6.0)
+            # Pure SpecUni anchor on scored rows with exact 0.000-sigma tail fallback to base_col
+            expr_a = _centered_z_upgrade_expr(work, base_col, "specuni_score", ["qid", "formula"], 1.0, clip_val=6.0)
             assert expr_a is not None
             z_s2 = work.select(expr_a.fill_null(0.0).fill_nan(0.0)).to_series().to_numpy()
             anchor_col = "specuni_score"
         else:
-            z_s2 = z_within_group(work, "s2", clip_val=6.0)
-            anchor_col = "s2"
+            z_s2 = z_within_group(work, base_col, clip_val=6.0)
+            anchor_col = base_col
         # Top-1-only normalized margin: positive ONLY on the anchor leader of each formula
         # (protects clear C1/easy-C2 heads WITHOUT double-counting z_s2 across the rest of the list!).
         s2_clean = pl.col(anchor_col).cast(pl.Float64).fill_nan(None)
@@ -703,14 +705,14 @@ class Arm1WithinFormulaModel:
         resid_phys = (
             np.zeros(work.height, dtype=np.float64)
             if use_su_anchor
-            else centered_residual_within_group(work, "__p_phys", ref_col="s2", clip_val=4.0)
+            else centered_residual_within_group(work, "__p_phys", ref_col=base_col, clip_val=4.0)
         )
         resid_specuni = (
             np.zeros(work.height, dtype=np.float64)
             if use_su_anchor
-            else centered_residual_within_group(work, "specuni_score", ref_col="s2", clip_val=4.0)
+            else centered_residual_within_group(work, "specuni_score", ref_col=base_col, clip_val=4.0)
         )
-        resid_w5 = centered_residual_within_group(work, "w5_q", ref_col="s2", clip_val=4.0)
+        resid_w5 = centered_residual_within_group(work, "w5_q", ref_col=base_col, clip_val=4.0)
         extra_vecs = []
         for c in self.extra_plugin_cols:
             if c.startswith("ionize_"):
@@ -755,7 +757,7 @@ class Arm1WithinFormulaModel:
                 else:
                     r_c = np.zeros(work.height, dtype=np.float64)
             else:
-                r_c = centered_residual_within_group(work, c, ref_col="s2", clip_val=4.0)
+                r_c = centered_residual_within_group(work, c, ref_col=base_col, clip_val=4.0)
             extra_vecs.append(r_c)
         P_extra = (
             np.column_stack(extra_vecs)
@@ -837,11 +839,12 @@ class Arm1WithinFormulaModel:
                 # Compute strictly on hypothesis rows using query-level physics (exact train/serve parity!)
                 hf = feat.filter(pl.Series(hyp))
                 is_lh = (~hf["written"]).to_numpy()
+                h_ref = self.base_anchor_col if (self.base_anchor_col in hf.columns) else "s2"
                 if self.hyp_phys_weight != 0.0:
-                    r_p_h = centered_residual_within_group(hf, "__p_phys_q", ref_col="s2", group=("qid",), clip_val=3.5)
+                    r_p_h = centered_residual_within_group(hf, "__p_phys_q", ref_col=h_ref, group=("qid",), clip_val=3.5)
                     m[hyp] = m[hyp] + np.where(is_lh, self.hyp_phys_weight * r_p_h, 0.0)
                 if self.hyp_specuni_weight != 0.0 and "specuni_score" in hf.columns:
-                    r_su_h = centered_residual_within_group(hf, "specuni_score", ref_col="s2", group=("qid",), clip_val=3.5)
+                    r_su_h = centered_residual_within_group(hf, "specuni_score", ref_col=h_ref, group=("qid",), clip_val=3.5)
                     m[hyp] = m[hyp] + np.where(is_lh, self.hyp_specuni_weight * r_su_h, 0.0)
         else:
             m = m_base
@@ -883,6 +886,7 @@ class Arm1WithinFormulaModel:
         ionize_margin_gate: float = 0.0,
         fit_direct_specuni: bool = False,
         specuni_anchor: bool = False,
+        base_anchor_col: str = "s2",
     ) -> Arm1WithinFormulaModel:
         """Fit Arm 1 strictly on W1 held-fold training rows (exact listwise softmax NLL)."""
         assert_no_forbidden_features(slots.columns, context="arm1-fit")
@@ -907,6 +911,7 @@ class Arm1WithinFormulaModel:
             extra_cols, tuple(0.0 for _ in extra_cols), physics_model,
             ionize_margin_gate=ionize_margin_gate,
             specuni_anchor=specuni_anchor,
+            base_anchor_col=base_anchor_col,
         )
         d = dummy._design_listed(listed)
 
@@ -1061,6 +1066,7 @@ class Arm1WithinFormulaModel:
             ionize_margin_gate=ionize_margin_gate,
             w_specuni=float(p[12]),
             specuni_anchor=specuni_anchor,
+            base_anchor_col=base_anchor_col,
         )
         if not fit_hyp_upgrade:
             return model_1a
@@ -1080,10 +1086,11 @@ class Arm1WithinFormulaModel:
         h_f0_gap = hf["f0_gap"].fill_null(0.0).fill_nan(0.0).to_numpy()
         h_f0_rank = hf["f0_rank"].fill_null(0.0).fill_nan(0.0).to_numpy()
         is_lh = (~hf["written"]).to_numpy()
-        r_p = centered_residual_within_group(hf, "__p_phys_q", ref_col="s2", group=("qid",), clip_val=3.5)
+        h_ref = base_anchor_col if (base_anchor_col in hf.columns) else "s2"
+        r_p = centered_residual_within_group(hf, "__p_phys_q", ref_col=h_ref, group=("qid",), clip_val=3.5)
         use_hyp_su = bool(fit_direct_specuni and ("specuni_score" in hf.columns))
         r_su = (
-            centered_residual_within_group(hf, "specuni_score", ref_col="s2", group=("qid",), clip_val=3.5)
+            centered_residual_within_group(hf, "specuni_score", ref_col=h_ref, group=("qid",), clip_val=3.5)
             if use_hyp_su
             else np.zeros(hf.height, dtype=np.float64)
         )
@@ -1145,6 +1152,7 @@ class Arm1WithinFormulaModel:
             w_specuni=model_1a.w_specuni,
             hyp_specuni_weight=float(hp[3]),
             specuni_anchor=model_1a.specuni_anchor,
+            base_anchor_col=model_1a.base_anchor_col,
         )
 
 
@@ -1177,6 +1185,7 @@ class Arm2CrossChannelInterleave:
         "h1_m_level",
     )
     channel_norm_k: int = 25
+    anchor_col: str = "s2"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -1208,8 +1217,10 @@ class Arm2CrossChannelInterleave:
         arm1_scores: np.ndarray,
         hyp_m: np.ndarray,
         feature_names: Sequence[str],
+        anchor_col: str = "s2",
     ) -> dict[str, np.ndarray]:
         n = mod_slots.height
+        a_col = anchor_col if (anchor_col in mod_slots.columns) else "s2"
         df = mod_slots.select(
             "qid",
             "ik14",
@@ -1217,7 +1228,7 @@ class Arm2CrossChannelInterleave:
             "written",
             pl.col("release").cast(pl.Float64).fill_nan(None).alias("release"),
             pl.col("s").cast(pl.Float64).fill_nan(None).alias("s"),
-            pl.col("s2").cast(pl.Float64).fill_nan(None).alias("s2"),
+            pl.col(a_col).cast(pl.Float64).fill_nan(None).alias("s2"),
             pl.col("f0").cast(pl.Float64).fill_nan(None).alias("f0"),
             pl.coalesce(
                 [
@@ -1335,7 +1346,7 @@ class Arm2CrossChannelInterleave:
         hyp_m: np.ndarray,
     ) -> tuple[np.ndarray, pl.DataFrame]:
         assert_no_forbidden_features(mod_slots.columns, context="arm2-score")
-        arr = self._extract_channel_arrays(mod_slots, arm1_scores, hyp_m, self.pi_feature_names)
+        arr = self._extract_channel_arrays(mod_slots, arm1_scores, hyp_m, self.pi_feature_names, anchor_col=self.anchor_col)
         qid = arr["qid"]
         hyp = arr["hyp"]
         log_r = np.log(np.maximum(arr["rank_ch"], 1.0))
@@ -1391,6 +1402,7 @@ class Arm2CrossChannelInterleave:
         head_per_channel: int = 25,
         l2_pi: float = 0.02,
         c3_absence_damping: float = 1.0,
+        anchor_col: str = "s2",
     ) -> Arm2CrossChannelInterleave:
         assert_no_forbidden_features(mod_slots.columns, context="arm2-fit")
         fnames = (
@@ -1401,7 +1413,7 @@ class Arm2CrossChannelInterleave:
             "s2_m1_margin_z",
             "h1_m_level",
         )
-        arr = cls._extract_channel_arrays(mod_slots, arm1_scores, hyp_m, fnames)
+        arr = cls._extract_channel_arrays(mod_slots, arm1_scores, hyp_m, fnames, anchor_col=anchor_col)
         qid = arr["qid"]
         hyp = arr["hyp"]
         rank_ch = arr["rank_ch"]
@@ -1509,6 +1521,7 @@ class Arm2CrossChannelInterleave:
             pi_weights=tuple(float(v) for v in p[5:]),
             pi_feature_names=fnames,
             channel_norm_k=head_per_channel,
+            anchor_col=anchor_col,
         )
 
 

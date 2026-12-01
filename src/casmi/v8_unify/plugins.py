@@ -38,6 +38,7 @@ def build_plugin_manifest(
     specduel_v5: Mapping[str, Path | Sequence[Path]] | None = None,
     specduel_mode: str = "neural_resid",
     specuni: Mapping[str, Path] | None = None,
+    s1u: Mapping[str, Path] | None = None,
 ) -> dict[str, list[EnginePlugin]]:
     """Build per-panel ``EnginePlugin`` lists for ``fit_eval.py`` and live serving.
 
@@ -411,6 +412,19 @@ def build_plugin_manifest(
                     name="specuni",
                     paths=_as_paths(path),
                     column_map=su_map,
+                    is_pure_physics=True,
+                )
+            )
+
+    if s1u:
+        for panel_key, path in s1u.items():
+            if panel_key not in out:
+                raise ValueError(f"unknown panel key {panel_key!r} for plugin s1u")
+            out[panel_key].append(
+                EnginePlugin(
+                    name="s1u_v5",
+                    paths=_as_paths(path),
+                    column_map={"s1u_v5": "s1u_v5", "s1_score": "s1u_v5"},
                     is_pure_physics=True,
                 )
             )
