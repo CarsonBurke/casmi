@@ -45,6 +45,7 @@ from casmi.specuni.data import (
     DOMAIN_REBALANCE_WEIGHTS,
     ROOT,
     FastBagPacker,
+    compute_adduct_bag_weights,
     compute_domain_bag_weights,
     pack_corpus_mols_for_graphormer,
     run_unified_step_from_raw,
@@ -105,6 +106,9 @@ def _load_s3_bags(
         .drop("_pos")
     )
     # Group candidate lists by bag_id
+    b_cols = ["bag_id", "spectra", "bag_has_truth", "qid"]
+    if "adduct" in b_df.columns:
+        b_cols.append("adduct")
     grouped = (
         l_df.group_by("bag_id", maintain_order=True)
         .agg(
@@ -112,7 +116,7 @@ def _load_s3_bags(
             pl.col("_fid").alias("fids"),
             pl.col("is_true").alias("is_true"),
         )
-        .join(b_df.select("bag_id", "spectra", "bag_has_truth", "qid"), on="bag_id", how="inner")
+        .join(b_df.select(b_cols), on="bag_id", how="inner")
     )
     rng = np.random.default_rng(seed)
     bags: list[dict] = []
@@ -126,17 +130,18 @@ def _load_s3_bags(
         fids_s = [fids_l[i] for i in perm]
         true_s = [true_l[i] for i in perm]
         t_idx = next((i for i, t in enumerate(true_s) if t), -1)
-        bags.append(
-            {
-                "bag_id": int(row["bag_id"]),
-                "qid": int(row["qid"]),
-                "rows": rows_s,
-                "formula_ids": fids_s,
-                "spectra": list(row["spectra"])[:max_scans],
-                "truth_idx": t_idx,
-                "bag_has_truth": bool(row["bag_has_truth"]) and (t_idx >= 0),
-            }
-        )
+        bag_d = {
+            "bag_id": int(row["bag_id"]),
+            "qid": int(row["qid"]),
+            "rows": rows_s,
+            "formula_ids": fids_s,
+            "spectra": list(row["spectra"])[:max_scans],
+            "truth_idx": t_idx,
+            "bag_has_truth": bool(row["bag_has_truth"]) and (t_idx >= 0),
+        }
+        if "adduct" in row and row["adduct"] is not None:
+            bag_d["adduct"] = str(row["adduct"])
+        bags.append(bag_d)
     return bags
 
 
@@ -434,6 +439,7 @@ def run_profile(args: argparse.Namespace) -> None:
         grammar_free_dim=int(getattr(args, "grammar_free_dim", 128)),
         grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
         gf_unexplained_only=bool(getattr(args, "gf_unexplained_only", False)),
+        use_mass_self_cal=bool(getattr(args, "use_mass_self_cal", False)),
         use_in_context_library=args.in_context_library,
         in_ctx_drop_prob=args.in_ctx_drop_prob,
         use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -479,6 +485,16 @@ def run_profile(args: argparse.Namespace) -> None:
             bags, spectra, _parse_domain_weights(args.domain_weights)
         )
         print(f"[profile] domain-rebalanced sampling: {json.dumps(dom_summary)}", flush=True)
+    if getattr(args, "adduct_rebalance", False):
+        add_w, add_summary = compute_adduct_bag_weights(
+            bags, spectra, cfg.adducts, minor_weight=float(getattr(args, "minor_adduct_weight", 2.0))
+        )
+        if bag_weights is None:
+            bag_weights = add_w
+        else:
+            bag_weights = bag_weights * add_w
+            bag_weights = bag_weights / max(1e-12, float(bag_weights.mean()))
+        print(f"[profile] adduct-rebalanced sampling: {json.dumps(add_summary)}", flush=True)
     packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max, library_sidecar=fit_lib_sc)
     B = args.batch_bags
     perm_b = max(2, B // 2)
@@ -889,6 +905,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             grammar_free_dim=int(getattr(args, "grammar_free_dim", 128)),
             grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
             gf_unexplained_only=bool(getattr(args, "gf_unexplained_only", False)),
+            use_mass_self_cal=bool(getattr(args, "use_mass_self_cal", False)),
             use_in_context_library=args.in_context_library,
             in_ctx_drop_prob=args.in_ctx_drop_prob,
             use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -925,7 +942,14 @@ def run_stage2a(args: argparse.Namespace) -> None:
         if (aux_lr_scale != 1.0 or aux_wd is not None)
         else ()
     )
-    new_prefixes = ("grammar_free_nl.",) if (cfg.use_grammar_free_nl and not reg_prefixes) else ()
+    new_prefix_list: list[str] = []
+    if cfg.use_grammar_free_nl and not reg_prefixes:
+        new_prefix_list.append("grammar_free_nl.")
+    if cfg.use_mass_self_cal:
+        new_prefix_list.extend(
+            ("mass_cal_peak_in.", "mass_cal_bag_in.", "duel_head.scan_mass_cal_in.", "duel_head.obs_mass_cal_in.")
+        )
+    new_prefixes = tuple(new_prefix_list)
     param_groups = build_specuni_param_groups(
         model,
         base_lr=args.lr,
@@ -972,6 +996,16 @@ def run_stage2a(args: argparse.Namespace) -> None:
             fit_bags, spectra, _parse_domain_weights(args.domain_weights)
         )
         print(f"[stage2a] domain-rebalanced sampling: {json.dumps(dom_summary)}", flush=True)
+    if getattr(args, "adduct_rebalance", False):
+        add_w, add_summary = compute_adduct_bag_weights(
+            fit_bags, spectra, cfg.adducts, minor_weight=float(getattr(args, "minor_adduct_weight", 2.0))
+        )
+        if bag_weights is None:
+            bag_weights = add_w
+        else:
+            bag_weights = bag_weights * add_w
+            bag_weights = bag_weights / max(1e-12, float(bag_weights.mean()))
+        print(f"[stage2a] adduct-rebalanced sampling: {json.dumps(add_summary)}", flush=True)
     print(f"[stage2a] loaded {len(fit_bags):,} fit bags (cands<={args.cands}, train_s_max={train_s_max})", flush=True)
 
     np.random.default_rng(args.seed + start_step)
@@ -1407,6 +1441,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--bottom-gnn-layers", type=int, default=3)
     sp_p.add_argument("--domain-rebalance", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--domain-weights", type=str, default="")
+    sp_p.add_argument("--adduct-rebalance", action=argparse.BooleanOptionalAction, default=False)
+    sp_p.add_argument("--minor-adduct-weight", type=float, default=2.0)
     sp_p.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     sp_p.add_argument("--grad-checkpoint-layers", action=argparse.BooleanOptionalAction, default=True)
     sp_p.add_argument("--checkpoint-energies", action=argparse.BooleanOptionalAction, default=True)
@@ -1427,6 +1463,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--grammar-free-dim", type=int, default=128)
     sp_p.add_argument("--grammar-free-heads", type=int, default=4)
     sp_p.add_argument("--gf-unexplained-only", action="store_true")
+    sp_p.add_argument("--use-mass-self-cal", action="store_true")
     sp_p.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_p.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
@@ -1462,6 +1499,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--bottom-gnn-layers", type=int, default=3)
     sp_2a.add_argument("--domain-rebalance", action=argparse.BooleanOptionalAction, default=False)
     sp_2a.add_argument("--domain-weights", type=str, default="")
+    sp_2a.add_argument("--adduct-rebalance", action=argparse.BooleanOptionalAction, default=False)
+    sp_2a.add_argument("--minor-adduct-weight", type=float, default=2.0)
     sp_2a.add_argument("--total-steps", type=int, default=8000)
     sp_2a.add_argument("--stop-step", type=int, default=0)
     sp_2a.add_argument("--wall-budget-s", type=float, default=1450.0)
@@ -1484,6 +1523,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--grammar-free-dim", type=int, default=128)
     sp_2a.add_argument("--grammar-free-heads", type=int, default=4)
     sp_2a.add_argument("--gf-unexplained-only", action="store_true")
+    sp_2a.add_argument("--use-mass-self-cal", action="store_true")
     sp_2a.add_argument("--eval-after-dir", type=Path, default=None)
     sp_2a.add_argument("--eval-after-mode", choices=("kill_gate", "fast", "full"), default="fast")
     sp_2a.add_argument("--eval-batch-queries", type=int, default=2)

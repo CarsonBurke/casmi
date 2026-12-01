@@ -159,6 +159,7 @@ class SpecUniOut(NamedTuple):
     ce_hat: torch.Tensor | None = None  # (S,) float32 amortized latent CE_eff prediction
     ce_true_eff: torch.Tensor | None = None  # (S,) float32 target calibrated CE_eff for aux supervision
     ce_has_true: torch.Tensor | None = None  # (S,) float32 mask of valid known-CE scans for aux loss
+    mass_cal_bag: torch.Tensor | None = None  # (B_q, C, 3) float32 (delta_s_hat/10, ppm_mad/10, cal_gain/10)
 
 
 N_BREAKDOWN_FEATURES = 9
@@ -299,6 +300,58 @@ class LatentCEEstimator(nn.Module):
         return ce_latent, log_pi_latent, ce_hat
 
 
+def compute_mass_self_cal(
+    e_dmz: torch.Tensor,
+    e_mz: torch.Tensor,
+    e_peak: torch.Tensor,
+    real_e: torch.Tensor,
+    ew: torch.Tensor,
+    peak_spec: torch.Tensor,
+    w_safe: torch.Tensor,
+    supported: torch.Tensor,
+    spec_valid: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Per-(candidate, scan) robust intensity-and-probability-weighted signed-PPM self-calibration.
+
+    100% torch.compile-friendly (zero .item(), zero host-GPU syncs, strictly detached).
+    Returns:
+        dmz_ppm_cal:  (Q,) float32 calibrated |ppm| / 15.0 per peak (same scale as dmz_ppm)
+        delta_s_hat:  (S,) float32 estimated signed ppm shift in [-15, +15] (0 when <2 supported peaks)
+        ppm_mad:      (S,) float32 weighted MAD of calibrated residual in [0, 30] (0 when <2 supported peaks)
+        ppm_cal_gain: (S,) float32 raw_ppm_inst - ppm_mad in [-15, +15] (0 when <2 supported peaks)
+    """
+    Q = peak_spec.shape[0]
+    S = spec_valid.shape[0]
+    e_peak_s = e_peak.clamp(0, max(0, Q - 1))
+    e_ppm_signed = (e_dmz.float() / e_mz.float().clamp_min(1.0) * 1e6).clamp(-30.0, 30.0).detach()
+    e_ppm_raw = e_ppm_signed.abs()
+    ew_d = ew.detach().float()
+    w_cal = torch.where(
+        real_e,
+        ew_d * w_safe[e_peak_s].detach().float() * supported[e_peak_s].float(),
+        torch.zeros_like(ew_d),
+    )
+    e_spec = peak_spec[e_peak_s].clamp(0, max(0, S - 1))
+    n_supp_inst = _seg_sum(supported.float(), peak_spec, S, presorted=True)
+    w_sum_inst = _seg_sum(w_cal, e_spec, S, presorted=False)
+    has_cal = (n_supp_inst >= 2.0) & (w_sum_inst > 1e-6) & spec_valid
+
+    delta_raw = _seg_sum(w_cal * e_ppm_signed, e_spec, S, presorted=False) / w_sum_inst.clamp_min(1e-6)
+    delta_s_hat = torch.where(has_cal, delta_raw.clamp(-15.0, 15.0), torch.zeros_like(delta_raw))
+
+    e_ppm_cal = (e_ppm_signed - delta_s_hat[e_spec]).abs().clamp(max=30.0)
+    raw_ppm_inst = _seg_sum(w_cal * e_ppm_raw, e_spec, S, presorted=False) / w_sum_inst.clamp_min(1e-6)
+    ppm_mad = _seg_sum(w_cal * e_ppm_cal, e_spec, S, presorted=False) / w_sum_inst.clamp_min(1e-6)
+
+    raw_ppm_inst = torch.where(has_cal, raw_ppm_inst, torch.zeros_like(raw_ppm_inst))
+    ppm_mad = torch.where(has_cal, ppm_mad, torch.zeros_like(ppm_mad))
+    ppm_cal_gain = (raw_ppm_inst - ppm_mad).clamp(-15.0, 15.0)
+
+    dmz_ppm_cal = _seg_sum(ew_d * (e_ppm_cal / 15.0), e_peak_s, Q, presorted=True)
+    dmz_ppm_cal = torch.where(supported, dmz_ppm_cal, torch.zeros_like(dmz_ppm_cal))
+    return dmz_ppm_cal, delta_s_hat, ppm_mad, ppm_cal_gain
+
+
 class SpecUniDuelHead(nn.Module):
     """Head 3: Spectrum-gated antisymmetric pairwise arbitrator over detached O[p,k], U[g,j,k], and h_cand diffs.
 
@@ -325,6 +378,17 @@ class SpecUniDuelHead(nn.Module):
         self.scan_obs_enc = nn.Linear(N_PREC_ISO_FEATURES, d, bias=False) if cfg.use_prec_iso_obs else None
         if self.scan_obs_enc is not None:
             nn.init.zeros_(self.scan_obs_enc.weight)
+        if cfg.use_mass_self_cal:
+            self.obs_mass_cal_in: nn.Linear | None = nn.Linear(4, d, bias=False)
+            nn.init.zeros_(self.obs_mass_cal_in.weight)
+            self.scan_mass_cal_in: nn.Sequential | None = nn.Sequential(
+                nn.Linear(3, 32), nn.GELU(), nn.Linear(32, d)
+            )
+            nn.init.zeros_(self.scan_mass_cal_in[-1].weight)
+            nn.init.zeros_(self.scan_mass_cal_in[-1].bias)
+        else:
+            self.obs_mass_cal_in = None
+            self.scan_mass_cal_in = None
         self.obs_in = nn.Sequential(nn.Linear(obs_in, d), nn.LayerNorm(d), nn.SiLU())
         self.abs_in = nn.Sequential(nn.Linear(abs_in, d), nn.LayerNorm(d), nn.SiLU())
 
@@ -436,6 +500,8 @@ class SpecUniDuelHead(nn.Module):
         h_cand: torch.Tensor,  # (B, K, d_cross)
         scan_adduct: torch.Tensor | None = None,
         scan_obs_feat: torch.Tensor | None = None,
+        dmz_ppm_cal: torch.Tensor | None = None,
+        scan_mass_cal: torch.Tensor | None = None,
         chunk_k: int = 32,
         presorted: bool = False,
     ) -> dict[str, torch.Tensor]:
@@ -483,6 +549,13 @@ class SpecUniDuelHead(nn.Module):
         O_raw = torch.cat((obs_scalars, p_meta_k, u_obs, u_obs_m, e_obs.float(), e_obs_m.float()), dim=-1)
         O_raw = O_raw.masked_fill(~pk_cand_ok[:, :, None], 0.0)
         H_obs = self.obs_in(O_raw.to(dtype)) + _gather_nd(scan_emb, gpeak_group, presorted=True)[:, None, :]
+        if self.obs_mass_cal_in is not None and dmz_ppm_cal is not None:
+            dmz_c = dmz_ppm_cal.detach()
+            dmz_c_m = dmz_c - _masked_mean_k(dmz_c, pk_cand_ok, dim=1)
+            cal_d = dmz_ppm - dmz_c
+            cal_d_m = cal_d - _masked_mean_k(cal_d, pk_cand_ok, dim=1)
+            obs_cal = torch.stack((dmz_c, dmz_c_m, cal_d, cal_d_m), dim=-1).masked_fill(~pk_cand_ok[:, :, None], 0.0)
+            H_obs = H_obs + self.obs_mass_cal_in(obs_cal.to(dtype))
         H_obs = H_obs.masked_fill(~pk_cand_ok[:, :, None], 0.0)
         for layer in self.obs_axial:
             H_obs = layer(H_obs, pk_cand_ok)
@@ -610,6 +683,9 @@ class SpecUniDuelHead(nn.Module):
             dim=-1,
         )
         z_scan = self.scan_fuse(torch.cat((z_obs, z_abs, phys_g.to(dtype)), dim=-1))
+        if self.scan_mass_cal_in is not None and scan_mass_cal is not None:
+            smc = scan_mass_cal.detach().masked_fill(~gv[:, :, None], 0.0)
+            z_scan = z_scan + self.scan_mass_cal_in(smc.to(dtype))
         z_scan = (z_scan - _masked_mean_k(z_scan, gv, dim=1)) * gv[:, :, None].to(dtype)
 
         # 4. 2D Multi-Scan Breakdown Kinetics & Scan-Reliability Gate
@@ -1310,6 +1386,18 @@ class SpecUni(nn.Module):
         nn.init.zeros_(self.phys_res_in[-1].weight)
         nn.init.zeros_(self.phys_res_in[-1].bias)
 
+        # SpecUni v14-masscal: Per-Scan Signed-PPM Self-Calibration zero-init projections into Head 2
+        if cfg.use_mass_self_cal:
+            self.mass_cal_peak_in: nn.Sequential | None = nn.Sequential(nn.Linear(2, 16), nn.GELU(), nn.Linear(16, d))
+            nn.init.zeros_(self.mass_cal_peak_in[-1].weight)
+            nn.init.zeros_(self.mass_cal_peak_in[-1].bias)
+            self.mass_cal_bag_in: nn.Sequential | None = nn.Sequential(nn.Linear(3, 32), nn.GELU(), nn.Linear(32, d))
+            nn.init.zeros_(self.mass_cal_bag_in[-1].weight)
+            nn.init.zeros_(self.mass_cal_bag_in[-1].bias)
+        else:
+            self.mass_cal_peak_in = None
+            self.mass_cal_bag_in = None
+
         # SpecUni v11-grammarfree: Grammar-Free Peak-to-Atom & Neutral-Loss Scoring Channel
         self.grammar_free_nl: GrammarFreeNLChannel | None = (
             GrammarFreeNLChannel(
@@ -1923,6 +2011,13 @@ class SpecUni(nn.Module):
                 slot_max_logit=slot_max_logit,
             )
             peak_spec = indexed["peak_spec"]
+            if self.cfg.use_mass_self_cal:
+                dmz_ppm_cal, delta_s_hat, ppm_mad, ppm_cal_gain = compute_mass_self_cal(
+                    e_dmz, e_mz, e_peak, real_e, ew, peak_spec, w_safe, supported, fwd_batch["spec_valid"]
+                )
+                mass_cal_inst = torch.stack((delta_s_hat / 10.0, ppm_mad / 10.0, ppm_cal_gain / 10.0), dim=-1)
+            else:
+                dmz_ppm_cal = delta_s_hat = ppm_mad = ppm_cal_gain = mass_cal_inst = None
 
         out_d = {
             "spec_ll": spec_ll,
@@ -1960,6 +2055,12 @@ class SpecUni(nn.Module):
         }
         if scan_obs_feat is not None:
             out_d["scan_obs_feat"] = scan_obs_feat
+        if dmz_ppm_cal is not None:
+            out_d["dmz_ppm_cal"] = dmz_ppm_cal
+            out_d["delta_s_hat"] = delta_s_hat
+            out_d["ppm_mad"] = ppm_mad
+            out_d["ppm_cal_gain"] = ppm_cal_gain
+            out_d["mass_cal_inst"] = mass_cal_inst
         if ce_hat is not None:
             out_d["ce_hat"] = ce_hat
             out_d["ce_true_eff"] = ce_true_eff
@@ -2334,6 +2435,7 @@ class SpecUni(nn.Module):
         u_atom_cand: torch.Tensor | None,
         cand_formula_id: torch.Tensor | None,
         pmz: torch.Tensor | None = None,
+        mass_cal_peak: torch.Tensor | None = None,
     ):
         B_q, P = mz.shape
         C = cand_mol.shape[1]
@@ -2402,6 +2504,8 @@ class SpecUni(nn.Module):
         phys_emb = self.phys_res_in(pr_flat)
 
         x = qp_proj + ann_proj + f_code + f_stat + frag_pool + phys_emb
+        if self.mass_cal_peak_in is not None and mass_cal_peak is not None:
+            x = x + self.mass_cal_peak_in(mass_cal_peak.reshape(N_pair, P, 2).to(qp_proj.dtype))
         if cleaved_emb is not None:
             x = x + cleaved_emb
         x = x * p_valid_pair[..., None].to(qp_proj.dtype)
@@ -2502,6 +2606,7 @@ class SpecUni(nn.Module):
         phys_bag_summary: torch.Tensor,
         B_q: int,
         C: int,
+        mass_cal_bag: torch.Tensor | None = None,
     ) -> torch.Tensor:
         N_pair, P = p_valid_pair.shape
         h_peak = self._pool_peaks(x, p_valid_pair)
@@ -2526,6 +2631,8 @@ class SpecUni(nn.Module):
             )
             b_feat = torch.cat([b_feat, phys_bag_summary.reshape(N_pair, 3).float()], dim=-1)
             h_flat = h_flat + self.budget_proj(b_feat.to(h_flat.dtype))
+        if self.mass_cal_bag_in is not None and mass_cal_bag is not None:
+            h_flat = h_flat + self.mass_cal_bag_in(mass_cal_bag.reshape(N_pair, 3).to(h_flat.dtype))
         return h_flat.view(B_q, C, -1)
 
     def _apply_in_context_library(
@@ -2649,6 +2756,8 @@ class SpecUni(nn.Module):
         library: LibraryEvidence | None = None,
         adduct: torch.Tensor | None = None,
         polarity: torch.Tensor | None = None,
+        mass_cal_peak: torch.Tensor | None = None,
+        mass_cal_bag: torch.Tensor | None = None,
         checkpoint_layers: bool = False,
         return_recycle_ctx: bool = False,
     ) -> tuple:
@@ -2659,6 +2768,10 @@ class SpecUni(nn.Module):
         # Strict detach firewall on Head-1 physical residuals entering Head 2!
         phys_res_peak = phys_res_peak.detach()
         phys_bag_summary = phys_bag_summary.detach()
+        if mass_cal_peak is not None:
+            mass_cal_peak = mass_cal_peak.detach()
+        if mass_cal_bag is not None:
+            mass_cal_bag = mass_cal_bag.detach()
 
         (
             x, a_init, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p,
@@ -2667,7 +2780,7 @@ class SpecUni(nn.Module):
             qp, mz, w, peak_valid, scan_idx, ce, ann,
             mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero, mol_n_frags,
             cand_mol, cand_valid, frag_code, frag_stat, frag_atoms,
-            phys_res_peak, u_atom_cand, cand_formula_id, pmz=pmz,
+            phys_res_peak, u_atom_cand, cand_formula_id, pmz=pmz, mass_cal_peak=mass_cal_peak,
         )
         gf_ll_bag: torch.Tensor | None = None
         self._last_gf_ll_bag = None
@@ -2731,7 +2844,7 @@ class SpecUni(nn.Module):
         h_base = self._head2_post(
             x, a, a_init, p_valid_pair, a_valid, n_atoms,
             w_pair, pmz, si_pair, n_scans_cap, ann_matched_p, fc_flat, fs_flat, n_frags_p,
-            phys_bag_summary, B_q, C,
+            phys_bag_summary, B_q, C, mass_cal_bag=mass_cal_bag,
         )
         h = h_base
         lib_out: LibraryReadoutOut | None = None
@@ -3170,6 +3283,18 @@ class SpecUni(nn.Module):
             ll_diff_q = torch.where(cand_valid, (ll_fwd.detach() - ll_mean_q).asinh(), torch.zeros_like(ll_fwd))
             phys_bag_summary = torch.stack([ll_diff_q, explained_bag.detach(), unmatched_bag.detach()], dim=-1)
 
+            mass_cal_peak: torch.Tensor | None = None
+            mass_cal_bag: torch.Tensor | None = None
+            if self.cfg.use_mass_self_cal and "dmz_ppm_cal" in fwd_ev:
+                dmz_cal_p = fwd_ev["dmz_ppm_cal"].detach()[gp_safe]
+                mass_cal_peak = torch.stack([dmz_cal_p, dmz_p - dmz_cal_p], dim=-1) * gp_valid_f[..., None]
+                mc_inst = fwd_ev["mass_cal_inst"].detach().float() * iv_f[:, None]
+                mc_sum = torch.zeros((B_q * C, 3), dtype=torch.float32, device=dev).scatter_add_(
+                    0, flat_bc[:, None].expand(-1, 3), mc_inst
+                )
+                mass_cal_bag = (mc_sum / cnt_bc[:, None]).view(B_q, C, 3)
+                mass_cal_bag = mass_cal_bag * cand_valid[..., None].float()
+
         # 3. Head 2: TreeCross-v8-phys Bidirectional Cross-Attention + Flash v3 RAG
         if self.cfg.use_recycle:
             h_cand_0, r_cross_0, lib_out, h_base, rec_ctx = self.run_head2_cross(
@@ -3199,6 +3324,8 @@ class SpecUni(nn.Module):
                 library=library,
                 adduct=spec_batch["adduct"],
                 polarity=spec_batch["polarity"],
+                mass_cal_peak=mass_cal_peak,
+                mass_cal_bag=mass_cal_bag,
                 checkpoint_layers=self.cfg.grad_checkpoint_layers,
                 return_recycle_ctx=True,
             )
@@ -3248,6 +3375,8 @@ class SpecUni(nn.Module):
                 library=library,
                 adduct=spec_batch["adduct"],
                 polarity=spec_batch["polarity"],
+                mass_cal_peak=mass_cal_peak,
+                mass_cal_bag=mass_cal_bag,
                 checkpoint_layers=self.cfg.grad_checkpoint_layers,
             )
             r_cross_0 = None
@@ -3287,6 +3416,8 @@ class SpecUni(nn.Module):
             h_cand=h_cand,
             scan_adduct=fwd_ev["adduct_id"][rep_inst] if "adduct_id" in fwd_ev else None,
             scan_obs_feat=fwd_ev["scan_obs_feat"][rep_inst] if "scan_obs_feat" in fwd_ev else None,
+            dmz_ppm_cal=fwd_ev["dmz_ppm_cal"].detach()[gp_idx] if "dmz_ppm_cal" in fwd_ev else None,
+            scan_mass_cal=fwd_ev["mass_cal_inst"].detach()[group_inst] if "mass_cal_inst" in fwd_ev else None,
             chunk_k=chunk_k,
             presorted=presorted,
         )
@@ -3332,4 +3463,5 @@ class SpecUni(nn.Module):
             ce_hat=fwd_ev.get("ce_hat"),
             ce_true_eff=fwd_ev.get("ce_true_eff"),
             ce_has_true=fwd_ev.get("ce_has_true"),
+            mass_cal_bag=mass_cal_bag,
         )

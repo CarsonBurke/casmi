@@ -114,6 +114,9 @@ class SpecUniConfig:
     grammar_free_heads: int = 4
     gf_unexplained_only: bool = False  # Gate delta_ll_gf onto 2-cut-unexplained peaks ((1 - supported) * w_norm_p)
 
+    # SpecUni v14-masscal: Per-Scan Signed-PPM Mass-Error Self-Calibration (default False for 100% compat)
+    use_mass_self_cal: bool = False
+
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32
