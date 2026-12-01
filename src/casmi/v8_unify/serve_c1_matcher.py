@@ -1,0 +1,360 @@
+"""T4-safe FP16 live serving adapter for `C1NeuralMatcher v2`.
+
+Performs V4-clean candidate-anchored cross-instrument library matching against the
+attached open spectral library (`TREE/data/corpus/{spectra_store,structures.parquet}`),
+using `casmi.isoformer.c1_matcher.score_candidate_pairs_neural` (~0.50s for 400q,
+< 0.1 GiB FP16 VRAM, 0/2,736 SwapGuard FP).
+
+Strict zero-leakage & SwapGuard invariants:
+  - Uses ONLY physical high-res open-library spectra (`n_peaks >= 2`, `adduct_id >= 0`),
+    copy-quarantined against the query store (`quarantine_donors`) and excluding same-library
+    acquisitions when query library metadata is present.
+  - Emits exact `0.0` boost whenever `c1_max_n_matched < min_peaks` or `c1_prob < prob_thresh`
+    (zero catalog-count prior, zero boost on unmatched/permuted spectra).
+"""
+
+from __future__ import annotations
+
+import gc
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+
+from casmi.chem import parse_adduct
+from casmi.isoformer.c1_matcher import (
+    DEFAULT_M_MAX,
+    C1MatcherConfig,
+    C1NeuralMatcher,
+    score_candidate_pairs_neural,
+)
+from casmi.isoformer.library_copy import quarantine_donors
+from casmi.spectra import LIB_ALIASES, SpectrumStore
+from casmi.specworld.data import check_unsealed
+from casmi.v8_unify import assert_no_forbidden_features
+
+
+def load_c1_matcher_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[C1NeuralMatcher, dict]:
+    """Load a `C1NeuralMatcher` checkpoint onto `device` in strict eval mode."""
+    p = check_unsealed(Path(ckpt_path))
+    if not p.is_file():
+        raise FileNotFoundError(f"C1NeuralMatcher checkpoint not found: {p}")
+    ck = torch.load(p, map_location="cpu", weights_only=False)
+    cfg = C1MatcherConfig(**ck["cfg"])
+    model = C1NeuralMatcher(cfg).to(device)
+    sd = ck["state_dict"] if "state_dict" in ck else ck["model"]
+    model.load_state_dict(sd, strict=True)
+    model.eval()
+    meta = {
+        "ckpt": str(p),
+        "params": int(sum(param.numel() for param in model.parameters())),
+        "cal_temp": round(float(model.cal_temp.item()), 4),
+        "cal_bias": round(float(model.cal_bias.item()), 4),
+        "t_max": int(cfg.t_max),
+        "m_max": int(cfg.m_max),
+    }
+    return model, meta
+
+
+def _adduct_neutral_offsets(adducts: pl.Series) -> dict[str, float]:
+    """Map singly charged monomer adduct names to `neutral_mass(0)` offsets (`prec + offset = neutral_mass`)."""
+    out: dict[str, float] = {}
+    for name in adducts.drop_nulls().unique().to_list():
+        s = str(name)
+        if not s:
+            continue
+        ion = parse_adduct(s)
+        if ion is not None and ion.n_mol == 1 and abs(ion.charge) == 1:
+            out[s] = float(ion.neutral_mass(0.0))
+    return out
+
+
+def build_live_c1_pairs(
+    cands: pl.DataFrame,
+    queries_df: pl.DataFrame,
+    query_store: SpectrumStore,
+    ref_store: SpectrumStore,
+    ref_structures: pl.DataFrame,
+    *,
+    precursor_da: float = 0.02,
+    quarantine: bool = True,
+    exclude_same_lib: bool = True,
+    exclude_keys: set[str] | None = None,
+) -> tuple[pl.DataFrame, dict]:
+    """Build V4-clean candidate-anchored `(bag_id, row, key, query_row, lib_row)` pairs."""
+    empty_schema = {
+        "bag_id": pl.Int64,
+        "row": pl.Int64,
+        "key": pl.String,
+        "query_row": pl.Int64,
+        "lib_row": pl.Int64,
+    }
+    key_col = "key" if "key" in ref_structures.columns else "metric_key"
+    if key_col not in ref_structures.columns or "mol_id" not in ref_structures.columns:
+        raise ValueError(f"ref_structures missing required columns (mol_id, key/metric_key): {ref_structures.columns}")
+
+    cand_keys = (
+        cands.select(
+            pl.col("qid").cast(pl.Int64).alias("bag_id"),
+            pl.col("ik14").cast(pl.String).alias("key"),
+        )
+        .filter(pl.col("key").is_not_null() & (pl.col("key").str.len_bytes() == 14))
+        .unique(["bag_id", "key"])
+        .sort(["bag_id", "key"])
+        .with_row_index("row")
+        .with_columns(pl.col("row").cast(pl.Int64))
+    )
+    if exclude_keys:
+        cand_keys = cand_keys.filter(~pl.col("key").is_in(pl.Series(sorted(exclude_keys), dtype=pl.String).implode()))
+    if cand_keys.is_empty():
+        return pl.DataFrame(schema=empty_schema), {"n_cand_keys": 0, "n_ref_scans": 0, "n_quarantined": 0, "n_pairs": 0}
+
+    wanted_keys = cand_keys.select("key").unique()
+    ref_owners = (
+        ref_structures.select(pl.col("mol_id").cast(pl.Int64), pl.col(key_col).cast(pl.String).alias("key"))
+        .filter(pl.col("key").is_not_null() & (pl.col("key").str.len_bytes() == 14))
+        .join(wanted_keys, on="key", how="semi")
+    )
+    if ref_owners.is_empty():
+        return pl.DataFrame(schema=empty_schema), {
+            "n_cand_keys": cand_keys.height,
+            "n_ref_scans": 0,
+            "n_quarantined": 0,
+            "n_pairs": 0,
+        }
+
+    rmeta = ref_store.meta.with_row_index("lib_row").with_columns(
+        pl.col("lib_row").cast(pl.Int64),
+        pl.col("mol_id").cast(pl.Int64),
+    )
+    ref_filt = (
+        rmeta.join(ref_owners, on="mol_id", how="inner")
+        .filter(
+            pl.col("high_res").fill_null(False)
+            & (pl.col("n_peaks") >= 2)
+            & (pl.col("adduct_id") >= 0)
+            & pl.col("precursor_mz").is_finite()
+            & (pl.col("precursor_mz") > 0.0)
+        )
+    )
+    if "lib" in ref_filt.columns:
+        ref_filt = ref_filt.with_columns(r_lib=pl.col("lib").cast(pl.String).replace(LIB_ALIASES))
+    else:
+        ref_filt = ref_filt.with_columns(r_lib=pl.lit(None, dtype=pl.String))
+    ref_df = ref_filt.select(
+        "key",
+        "mode",
+        pl.col("adduct").cast(pl.String).alias("r_adduct"),
+        "lib_row",
+        pl.col("precursor_mz").cast(pl.Float64).alias("r_prec"),
+        "r_lib",
+    )
+    if ref_df.is_empty():
+        return pl.DataFrame(schema=empty_schema), {
+            "n_cand_keys": cand_keys.height,
+            "n_ref_scans": 0,
+            "n_quarantined": 0,
+            "n_pairs": 0,
+        }
+
+    qmeta = query_store.meta.with_row_index("query_row").with_columns(pl.col("query_row").cast(pl.Int64))
+    if "lib" in qmeta.columns:
+        qmeta = qmeta.with_columns(q_lib=pl.col("lib").cast(pl.String).replace(LIB_ALIASES))
+    else:
+        qmeta = qmeta.with_columns(q_lib=pl.lit(None, dtype=pl.String))
+    qmeta_sel = qmeta.select(
+        "query_row",
+        "mode",
+        pl.col("adduct").cast(pl.String).alias("q_adduct"),
+        pl.col("precursor_mz").cast(pl.Float64).alias("q_prec"),
+        "q_lib",
+    )
+
+    q_df = (
+        queries_df.select(pl.col("qid").cast(pl.Int64).alias("bag_id"), "spectra")
+        .join(cand_keys.select("bag_id").unique(), on="bag_id", how="semi")
+        .explode("spectra", empty_as_null=False)
+        .rename({"spectra": "query_row"})
+        .with_columns(pl.col("query_row").cast(pl.Int64))
+        .filter(pl.col("query_row").is_not_null())
+        .join(qmeta_sel, on="query_row", how="left")
+        .filter(pl.col("q_prec").is_finite() & (pl.col("q_prec") > 0.0))
+    )
+    if q_df.is_empty():
+        return pl.DataFrame(schema=empty_schema), {
+            "n_cand_keys": cand_keys.height,
+            "n_ref_scans": ref_df.height,
+            "n_quarantined": 0,
+            "n_pairs": 0,
+        }
+
+    # Exact cross-adduct + same-adduct precursor/neutral mass matching
+    ad_offsets = _adduct_neutral_offsets(pl.concat([q_df["q_adduct"], ref_df["r_adduct"]]))
+    q_df = q_df.with_columns(
+        q_neu=pl.col("q_prec") + pl.col("q_adduct").replace_strict(ad_offsets, default=None, return_dtype=pl.Float64)
+    )
+    ref_df = ref_df.with_columns(
+        r_neu=pl.col("r_prec") + pl.col("r_adduct").replace_strict(ad_offsets, default=None, return_dtype=pl.Float64)
+    )
+
+    matched = (
+        cand_keys.join(q_df, on="bag_id", how="inner")
+        .join(ref_df, on=["key", "mode"], how="inner")
+        .filter(
+            ((pl.col("q_adduct") == pl.col("r_adduct")) & ((pl.col("q_prec") - pl.col("r_prec")).abs() <= precursor_da))
+            | ((pl.col("q_neu") - pl.col("r_neu")).abs() <= precursor_da)
+        )
+    )
+    if exclude_same_lib:
+        matched = matched.filter(
+            pl.col("q_lib").is_null() | pl.col("r_lib").is_null() | (pl.col("q_lib") != pl.col("r_lib"))
+        )
+
+    pairs = matched.select("bag_id", "row", "key", "query_row", "lib_row").unique()
+    n_quarantined = 0
+    if quarantine and not pairs.is_empty() and query_store.path.resolve() != ref_store.path.resolve():
+        used_q = pairs["query_row"].unique().to_numpy().astype(np.int64)
+        used_r = pairs["lib_row"].unique().to_numpy().astype(np.int64)
+        veto = quarantine_donors(query_store, ref_store, used_q, used_r)
+        if len(veto) > 0:
+            n_quarantined = int(len(veto))
+            pairs = pairs.filter(~pl.col("lib_row").is_in(pl.Series(veto, dtype=pl.Int64).implode()))
+
+    return pairs, {
+        "n_cand_keys": cand_keys.height,
+        "n_ref_scans": ref_df.height,
+        "n_quarantined": n_quarantined,
+        "n_pairs": pairs.height,
+    }
+
+
+def score_c1_matcher_live(
+    ckpt_path: Path,
+    slots: pl.DataFrame,
+    queries_df: pl.DataFrame,
+    query_store: SpectrumStore,
+    corpus_dir: Path,
+    device: torch.device,
+    *,
+    prob_thresh: float = 0.80,
+    weight: float = 35.0,
+    min_peaks: int = 2,
+    use_fp16: bool = True,
+    quarantine: bool = True,
+    exclude_same_lib: bool = True,
+    exclude_keys: set[str] | None = None,
+) -> tuple[np.ndarray, pl.DataFrame, dict]:
+    """Run live FP16 `C1NeuralMatcher v2` on `slots` against `corpus_dir` and return per-row additive boost.
+
+    Returns
+    -------
+    `(boost, c1_scores_df, telemetry)` where `boost` is a float64 array aligned 1:1 with `slots`
+    (`0.0` for unmatched or below-threshold rows; strictly finite).
+    """
+    assert_no_forbidden_features(slots.columns, context="serve-c1-matcher-slots")
+    t0 = time.monotonic()
+    n_rows = slots.height
+    zero_boost = np.zeros(n_rows, dtype=np.float64)
+    if n_rows == 0 or weight <= 0.0:
+        return zero_boost, pl.DataFrame(), {"wall_s": 0.0, "n_pairs": 0, "n_boosted_rows": 0, "n_boosted_qids": 0}
+
+    ref_root = check_unsealed(Path(corpus_dir))
+    ref_store_dir = ref_root / "spectra_store"
+    ref_struct_p = ref_root / "structures.parquet"
+    if not ref_store_dir.is_dir() or not ref_struct_p.is_file():
+        raise FileNotFoundError(
+            f"C1NeuralMatcher corpus missing spectra_store or structures.parquet in {ref_root}"
+        )
+
+    ref_store = SpectrumStore(ref_store_dir)
+    ref_structs = pl.read_parquet(ref_struct_p)
+    pairs, pair_stats = build_live_c1_pairs(
+        slots,
+        queries_df,
+        query_store,
+        ref_store,
+        ref_structs,
+        quarantine=quarantine,
+        exclude_same_lib=exclude_same_lib,
+        exclude_keys=exclude_keys,
+    )
+    if pairs.is_empty():
+        return zero_boost, pl.DataFrame(), {
+            "wall_s": round(time.monotonic() - t0, 3),
+            **pair_stats,
+            "n_cand_bags": 0,
+            "n_boosted_rows": 0,
+            "n_boosted_qids": 0,
+            "prob_thresh": float(prob_thresh),
+            "weight": float(weight),
+            "min_peaks": int(min_peaks),
+        }
+
+    if device.type == "cuda":
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+
+    model, meta = load_c1_matcher_checkpoint(ckpt_path, device)
+    peak_vram_bytes = 0
+    try:
+        c1_df = score_candidate_pairs_neural(
+            pairs,
+            query_store,
+            ref_store,
+            model,
+            device,
+            m_max=int(getattr(model.cfg, "m_max", DEFAULT_M_MAX)),
+            use_fp16=use_fp16,
+        )
+        if device.type == "cuda":
+            peak_vram_bytes = int(torch.cuda.max_memory_allocated(device))
+    finally:
+        del model
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    c1_boost = (
+        c1_df.with_columns(
+            pl.when((pl.col("c1_max_n_matched") >= min_peaks) & (pl.col("c1_prob") >= prob_thresh))
+            .then((pl.col("c1_prob").cast(pl.Float64) - float(prob_thresh)) * float(weight))
+            .otherwise(0.0)
+            .alias("_c1_boost")
+        )
+        .group_by(["bag_id", "key"])
+        .agg(
+            pl.col("_c1_boost").max().alias("_c1_boost"),
+            pl.col("c1_prob").max().alias("c1_prob"),
+            pl.col("c1_max_n_matched").max().alias("c1_max_n_matched"),
+        )
+        .rename({"bag_id": "qid", "key": "ik14"})
+    )
+
+    aligned = (
+        slots.select(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String))
+        .join(c1_boost.select("qid", "ik14", "_c1_boost"), on=["qid", "ik14"], how="left", maintain_order="left")
+    )
+    boost_arr = aligned["_c1_boost"].fill_null(0.0).to_numpy().astype(np.float64, copy=True)
+    if not np.isfinite(boost_arr).all():
+        raise RuntimeError("C1NeuralMatcher live scoring produced non-finite boost values")
+
+    n_boosted_rows = int((boost_arr > 0.0).sum())
+    n_boosted_qids = int(c1_boost.filter(pl.col("_c1_boost") > 0.0)["qid"].n_unique())
+    telemetry = {
+        "wall_s": round(time.monotonic() - t0, 3),
+        "peak_vram_gib": round(peak_vram_bytes / (1024**3), 4),
+        "model": meta,
+        **pair_stats,
+        "n_cand_bags": int(c1_df.height),
+        "n_boosted_rows": n_boosted_rows,
+        "n_boosted_qids": n_boosted_qids,
+        "max_boost": round(float(boost_arr.max()), 4) if n_rows else 0.0,
+        "prob_thresh": float(prob_thresh),
+        "weight": float(weight),
+        "min_peaks": int(min_peaks),
+        "use_fp16": bool(use_fp16),
+    }
+    return boost_arr, c1_boost, telemetry

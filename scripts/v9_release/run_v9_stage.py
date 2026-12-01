@@ -168,17 +168,21 @@ def main() -> None:
     ap.add_argument("--slot-fill-weights", type=Path, required=True, help="writer/slot_fill.json")
     ap.add_argument(
         "--serve-mode",
-        choices=("clean_su234", "hybrid_e0_fwd5_su23"),
-        default="hybrid_e0_fwd5_su23",
+        choices=("clean_su234", "clean_su3467", "hybrid_e0_fwd5_su23", "hybrid_e0_fwd5_su3467"),
+        default="clean_su3467",
     )
     ap.add_argument(
         "--specuni-ckpt",
         action="append",
         required=True,
-        help="SpecUni EMA checkpoint path (repeatable or comma-separated for v2+v3 / v2+v3+v4)",
+        help="SpecUni EMA checkpoint path (repeatable or comma-separated for v3+v4+v6+v7-arch)",
     )
     ap.add_argument("--specuni-tta", action="store_true")
     ap.add_argument("--specuni-chunk-k", type=int, default=32)
+    ap.add_argument("--c1-ckpt", type=Path, default=None, help="Optional C1NeuralMatcher v2 checkpoint")
+    ap.add_argument("--c1-prob-thresh", type=float, default=0.80)
+    ap.add_argument("--c1-weight", type=float, default=35.0)
+    ap.add_argument("--c1-min-peaks", type=int, default=2)
     ap.add_argument("--fwd45-ckpt", type=Path, default=None, help="Forward-v4.5 ema_fixed.pt (required for hybrid mode)")
     ap.add_argument("--fwd5-ckpt", type=Path, default=None, help="Forward-v5-Physics-v3 ema_fixed.pt (optional for hybrid mode)")
     ap.add_argument("--sample", type=Path, required=True, help="sample_submission.csv")
@@ -204,9 +208,9 @@ def main() -> None:
     ]
     if not specuni_ckpts:
         raise ValueError("At least one --specuni-ckpt is required")
-    is_clean = args.serve_mode == "clean_su234"
+    is_clean = args.serve_mode.startswith("clean_")
     if not is_clean and args.fwd45_ckpt is None:
-        raise ValueError("hybrid_e0_fwd5_su23 mode requires --fwd45-ckpt")
+        raise ValueError(f"{args.serve_mode} mode requires --fwd45-ckpt")
 
     t0 = time.monotonic()
     args.work.mkdir(parents=True, exist_ok=True)
@@ -312,6 +316,14 @@ def main() -> None:
     ]
     if args.specuni_tta:
         cmd.append("--specuni-tta")
+    if args.c1_ckpt is not None:
+        cmd.extend([
+            "--c1-ckpt", str(args.c1_ckpt),
+            "--c1-corpus-dir", str(args.corpus_dir),
+            "--c1-prob-thresh", str(args.c1_prob_thresh),
+            "--c1-weight", str(args.c1_weight),
+            "--c1-min-peaks", str(args.c1_min_peaks),
+        ])
     if is_clean:
         cmd.extend(["--no-fwd40", "--no-e2e", "--no-tc"])
     else:
