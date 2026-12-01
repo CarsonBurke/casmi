@@ -130,3 +130,45 @@ def test_v9_kaggle_kernel_and_metadata_valid() -> None:
     assert meta["enable_internet"] is False
     assert meta["machine_shape"] == "NvidiaTeslaT4"
     assert "marvintmb/casmi-v9-release" in meta["dataset_sources"]
+
+
+def test_stage_v91_su3467_with_c1_matcher(tmp_path: Path) -> None:
+    ckpts = {}
+    for name in ("su3", "su4", "su6", "su7", "c1"):
+        p = tmp_path / f"{name}.pt"
+        p.write_bytes(b"tiny-ckpt-v91")
+        ckpts[name] = p
+    bundle = tmp_path / "v91_clean_su3467_s2anchor/model_bundle.json"
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    bundle.write_text(json.dumps({"version": "v8-unify-v1", "arm1": {"w_phys": 0.25}}))
+
+    out_dir = tmp_path / "ds_v91"
+    rep = stage_v9_dataset(
+        repo_root=REPO_ROOT,
+        serve_mode="clean_su3467",
+        bundle_json=bundle,
+        specuni_ckpts=[("v3", ckpts["su3"]), ("v4", ckpts["su4"]), ("v6", ckpts["su6"]), ("v7_arch", ckpts["su7"])],
+        c1_ckpt=ckpts["c1"],
+        c1_prob_thresh=0.80,
+        c1_weight=35.0,
+        c1_min_peaks=2,
+        out_dir=out_dir,
+    )
+    assert rep["serve_mode"] == "clean_su3467"
+    hdr = json.loads((out_dir / "casmi-v9-release.json").read_text())
+    assert hdr["specuni_relpaths"] == [
+        "specuni/v3/ema_stage2b.pt",
+        "specuni/v4/ema_stage2b.pt",
+        "specuni/v6/ema_stage2b.pt",
+        "specuni/v7_arch/ema_stage2b.pt",
+    ]
+    assert hdr["c1_matcher"] == {
+        "relpath": "c1_matcher/v2/best.pt",
+        "prob_thresh": 0.80,
+        "weight": 35.0,
+        "min_peaks": 2,
+    }
+    manifest = json.loads((out_dir / "casmi-release.json").read_text())
+    assert "c1_matcher/v2/best.pt" in manifest["files"]
+    assert "src/casmi/v8_unify/serve_c1_matcher.py" in manifest["files"]
+    assert (out_dir / "stage_a_fast/manifest.json").is_file()

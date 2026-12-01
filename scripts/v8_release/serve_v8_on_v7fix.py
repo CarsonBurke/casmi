@@ -36,22 +36,23 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-import numpy as np
-import polars as pl
+import numpy as np  # noqa: E402
+import polars as pl  # noqa: E402
 
-from casmi import compile_cache, receipt, usage
-from casmi.absent import slotfill
-from casmi.specworld.data import check_unsealed
-from casmi.v8_unify import assert_no_forbidden_features
-from casmi.v8_unify.decision import UnifiedBundle, load_bundle, score_bundle
-from casmi.v8_unify.replay import (
+from casmi import compile_cache, receipt, usage  # noqa: E402
+from casmi.absent import slotfill  # noqa: E402
+from casmi.specworld.data import check_unsealed  # noqa: E402
+from casmi.v8_unify import assert_no_forbidden_features  # noqa: E402
+from casmi.v8_unify.decision import UnifiedBundle, load_bundle, score_bundle  # noqa: E402
+from casmi.v8_unify.replay import (  # noqa: E402
     KEYS,
     EnginePlugin,
     _attach_served_formula_and_s2,
     apply_plugins,
     issue_top25_from_scores,
 )
-from casmi.v8_unify.serve_engines import (
+from casmi.v8_unify.serve_c1_matcher import score_c1_matcher_live  # noqa: E402
+from casmi.v8_unify.serve_engines import (  # noqa: E402
     chunk_e2e_slate,
     merge_chunked_e2e_scores,
     score_forward_tta_live,
@@ -755,6 +756,11 @@ def run_v8_on_v7fix(
     specuni_ckpts: list[Path] | None = None,
     specuni_tta: bool = False,
     specuni_chunk_k: int = 32,
+    c1_ckpt: Path | None = None,
+    c1_corpus_dir: Path | None = None,
+    c1_prob_thresh: float = 0.80,
+    c1_weight: float = 35.0,
+    c1_min_peaks: int = 2,
 ) -> dict:
     """Execute the complete `v8-release` decision stage on top of `v7-fix`."""
     t0 = time.monotonic()
@@ -816,6 +822,35 @@ def run_v8_on_v7fix(
 
         t_dec = time.monotonic()
         final_scores, diag = score_bundle(slots, bundle, sf_weights, arm=arm)
+        c1_telemetry: dict = {}
+        c1_root = c1_corpus_dir or reference_root
+        if c1_ckpt is not None and c1_root is not None and query_store_dir is not None and queries_path is not None:
+            import torch
+
+            from casmi.queries import read_queries as _read_c1_queries
+            from casmi.spectra import SpectrumStore as _C1SpectrumStore
+
+            c1_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            c1_qdf = _read_c1_queries(check_unsealed(queries_path)).select(
+                pl.col("qid").cast(pl.Int64), "spectra"
+            )
+            c1_qstore = _C1SpectrumStore(check_unsealed(query_store_dir))
+            c1_boost, c1_df_out, c1_telemetry = score_c1_matcher_live(
+                c1_ckpt,
+                slots,
+                c1_qdf,
+                c1_qstore,
+                c1_root,
+                c1_dev,
+                prob_thresh=c1_prob_thresh,
+                weight=c1_weight,
+                min_peaks=c1_min_peaks,
+                use_fp16=force_fp16,
+            )
+            final_scores = np.asarray(final_scores, dtype=np.float64) + c1_boost
+            if not c1_df_out.is_empty():
+                c1_df_out.write_parquet(out_dir / "c1_matcher_scores.parquet")
+            print(f"  [LIVE c1_matcher] {c1_telemetry}", flush=True)
         n_nonfinite = int((~np.isfinite(final_scores)).sum())
         if n_nonfinite > 0:
             raise RuntimeError(f"score_bundle produced {n_nonfinite} nonfinite (NaN/inf) scores")
@@ -851,6 +886,7 @@ def run_v8_on_v7fix(
         "wall_s": wall_s,
         "nan_scores": n_nonfinite,
         "diagnostics": diag,
+        "c1_matcher": c1_telemetry,
         "live": live_telemetry,
         "usage": scope.report(),
         "outputs": {
@@ -898,6 +934,11 @@ def main() -> None:
     )
     ap.add_argument("--specuni-tta", action="store_true", help="Enable SpecUni-TTA during live SpecUni scoring")
     ap.add_argument("--specuni-chunk-k", type=int, default=32, help="Candidate chunk size for T4-safe SpecUni FP16 VRAM")
+    ap.add_argument("--c1-ckpt", type=Path, default=None, help="Optional C1NeuralMatcher v2 checkpoint for open-library C1 boost")
+    ap.add_argument("--c1-corpus-dir", type=Path, default=None, help="Open spectral library dir for C1NeuralMatcher (defaults to --reference-root)")
+    ap.add_argument("--c1-prob-thresh", type=float, default=0.80, help="C1NeuralMatcher calibrated probability threshold")
+    ap.add_argument("--c1-weight", type=float, default=35.0, help="C1NeuralMatcher additive boost slope above threshold")
+    ap.add_argument("--c1-min-peaks", type=int, default=2, help="Minimum matched fragment peaks for C1NeuralMatcher boost")
     ap.add_argument("--prebuilt-pack", action="store_true")
     ap.add_argument("--drawings", type=Path, default=None)
     ap.add_argument("--library-sidecar", type=Path, default=None)
@@ -1066,8 +1107,16 @@ def main() -> None:
             workers=workers,
             extra_plugins=merged_plugins,
             live_engines=False,
+            query_store_dir=args.query_store,
+            force_fp16=not args.native_bf16,
+            reference_root=args.reference_root,
             queries_path=args.queries,
             sample_path=args.sample,
+            c1_ckpt=args.c1_ckpt,
+            c1_corpus_dir=args.c1_corpus_dir,
+            c1_prob_thresh=args.c1_prob_thresh,
+            c1_weight=args.c1_weight,
+            c1_min_peaks=args.c1_min_peaks,
             out_dir=args.out,
         )
         summary["live"] = {"sharded_devices": [d for d, _ in active_pairs], "shards": shard_telemetry}
@@ -1154,6 +1203,11 @@ def main() -> None:
         specuni_ckpts=specuni_ckpts,
         specuni_tta=args.specuni_tta,
         specuni_chunk_k=args.specuni_chunk_k,
+        c1_ckpt=args.c1_ckpt,
+        c1_corpus_dir=args.c1_corpus_dir,
+        c1_prob_thresh=args.c1_prob_thresh,
+        c1_weight=args.c1_weight,
+        c1_min_peaks=args.c1_min_peaks,
     )
     print(json.dumps(summary, indent=2), flush=True)
 

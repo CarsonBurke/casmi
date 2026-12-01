@@ -29,11 +29,20 @@ DEFAULT_HYBRID_BUNDLE = (
 DEFAULT_CLEAN_BUNDLE = (
     ROOT / "data/tmp/v9_release_20261130/ablations/v9_clean_su234_s2anchor/model_bundle.json"
 )
+DEFAULT_CLEAN_SU3467_BUNDLE = (
+    ROOT / "data/tmp/v91_release_20261201/ablations/v91_clean_su3467_s2anchor/model_bundle.json"
+)
+DEFAULT_HYBRID_SU3467_BUNDLE = (
+    ROOT / "data/tmp/v91_release_20261201/ablations/v91_lean_e0_fwd5_su3467_b65_direct/model_bundle.json"
+)
 DEFAULT_FWD45 = ROOT / "runs/forward/v45-hybrid-dag/ema_fixed.pt"
 DEFAULT_FWD5 = ROOT / "runs/forward/v5-physics-v3/ema_fixed.pt"
 DEFAULT_SU2 = ROOT / "runs/specuni/v2_rag6ep/ema_stage2b.pt"
 DEFAULT_SU3 = ROOT / "runs/specuni/v3_rag6ep/ema_stage2b.pt"
 DEFAULT_SU4 = ROOT / "runs/specuni/v4_rag6ep/ema_stage2b.pt"
+DEFAULT_SU6 = ROOT / "runs/specuni/v6_rag6ep/ema_stage2b.pt"
+DEFAULT_SU7 = ROOT / "runs/specuni/v7_arch_rag6ep/ema_stage2b.pt"
+DEFAULT_C1_CKPT = ROOT / "runs/c1_matcher/v2/best.pt"
 DEFAULT_OUT = ROOT / "data/kaggle/casmi-v9-release"
 DEFAULT_WRITER_PARTS = ROOT / "data/kaggle/casmi-writer-c2-slotfill-parts"
 INVERSE_CATALOGUE_SHA256 = "d52f708b7f562da9de26d5d2a0f50ed1a4183703885c8ce2c4db1604706a50a4"
@@ -81,9 +90,13 @@ def stage_v9_dataset(
     out_dir: Path,
     fwd45_ckpt: Path | None = None,
     fwd5_ckpt: Path | None = None,
+    c1_ckpt: Path | None = None,
+    c1_prob_thresh: float = 0.80,
+    c1_weight: float = 35.0,
+    c1_min_peaks: int = 2,
     dataset_slug: str = DATASET_SLUG,
 ) -> dict:
-    if serve_mode not in {"clean_su234", "hybrid_e0_fwd5_su23"}:
+    if serve_mode not in {"clean_su234", "clean_su3467", "hybrid_e0_fwd5_su23", "hybrid_e0_fwd5_su3467"}:
         raise ValueError(f"Unsupported serve_mode: {serve_mode}")
     if not bundle_json.is_file():
         raise FileNotFoundError(f"Missing bundle_json: {bundle_json}")
@@ -94,11 +107,14 @@ def stage_v9_dataset(
     for tag, p in specuni_ckpts:
         if not p.is_file():
             raise FileNotFoundError(f"Missing SpecUni checkpoint ({tag}): {p}")
-    if serve_mode == "hybrid_e0_fwd5_su23":
+    is_hybrid = serve_mode.startswith("hybrid_")
+    if is_hybrid:
         if fwd45_ckpt is None or not fwd45_ckpt.is_file():
             raise FileNotFoundError(f"Missing fwd45_ckpt: {fwd45_ckpt}")
         if fwd5_ckpt is not None and not fwd5_ckpt.is_file():
             raise FileNotFoundError(f"Missing fwd5_ckpt: {fwd5_ckpt}")
+    if c1_ckpt is not None and not c1_ckpt.is_file():
+        raise FileNotFoundError(f"Missing c1_ckpt: {c1_ckpt}")
 
     staging = out_dir.with_name(f".{out_dir.name}.staging")
     shutil.rmtree(staging, ignore_errors=True)
@@ -179,7 +195,7 @@ def stage_v9_dataset(
 
     fwd45_rel = None
     fwd5_rel = None
-    if serve_mode == "hybrid_e0_fwd5_su23":
+    if is_hybrid:
         assert fwd45_ckpt is not None
         fwd45_rel = "fwd45/ema_fixed.pt"
         (staging / "fwd45").mkdir(parents=True, exist_ok=True)
@@ -190,6 +206,20 @@ def stage_v9_dataset(
             (staging / "fwd5").mkdir(parents=True, exist_ok=True)
             shutil.copy2(fwd5_ckpt, staging / fwd5_rel)
             artifacts[fwd5_rel] = _sha256_file(staging / fwd5_rel)
+
+    c1_header = None
+    if c1_ckpt is not None:
+        c1_rel = "c1_matcher/v2/best.pt"
+        dst_c1 = staging / c1_rel
+        dst_c1.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(c1_ckpt, dst_c1)
+        artifacts[c1_rel] = _sha256_file(dst_c1)
+        c1_header = {
+            "relpath": c1_rel,
+            "prob_thresh": float(c1_prob_thresh),
+            "weight": float(c1_weight),
+            "min_peaks": int(c1_min_peaks),
+        }
 
     # 4. Write casmi-v9-release.json header
     header = {
@@ -203,6 +233,7 @@ def stage_v9_dataset(
         "specuni_tta": False,
         "fwd45_relpath": fwd45_rel,
         "fwd5_relpath": fwd5_rel,
+        "c1_matcher": c1_header,
         "e2e_tta_mode": "fast_v1",
         "e2e_max_candidates": 64,
         "e2e_anchor": 16,
@@ -259,10 +290,19 @@ def stage_v9_dataset(
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
-    ap.add_argument("--serve-mode", choices=("clean_su234", "hybrid_e0_fwd5_su23"), default="hybrid_e0_fwd5_su23")
+    ap.add_argument(
+        "--serve-mode",
+        choices=("clean_su234", "clean_su3467", "hybrid_e0_fwd5_su23", "hybrid_e0_fwd5_su3467"),
+        default="clean_su3467",
+    )
     ap.add_argument("--bundle-json", type=Path, default=None)
     ap.add_argument("--fwd45-ckpt", type=Path, default=DEFAULT_FWD45)
     ap.add_argument("--fwd5-ckpt", type=Path, default=DEFAULT_FWD5)
+    ap.add_argument("--c1-ckpt", type=Path, default=DEFAULT_C1_CKPT)
+    ap.add_argument("--no-c1", action="store_true")
+    ap.add_argument("--c1-prob-thresh", type=float, default=0.90)
+    ap.add_argument("--c1-weight", type=float, default=35.0)
+    ap.add_argument("--c1-min-peaks", type=int, default=3)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--slug", type=str, default=DATASET_SLUG)
     args = ap.parse_args()
@@ -271,12 +311,22 @@ def main() -> None:
         bundle = args.bundle_json or DEFAULT_CLEAN_BUNDLE
         su_list = [("v2", DEFAULT_SU2), ("v3", DEFAULT_SU3), ("v4", DEFAULT_SU4)]
         f45 = f5 = None
+    elif args.serve_mode == "clean_su3467":
+        bundle = args.bundle_json or DEFAULT_CLEAN_SU3467_BUNDLE
+        su_list = [("v3", DEFAULT_SU3), ("v4", DEFAULT_SU4), ("v6", DEFAULT_SU6), ("v7_arch", DEFAULT_SU7)]
+        f45 = f5 = None
+    elif args.serve_mode == "hybrid_e0_fwd5_su3467":
+        bundle = args.bundle_json or DEFAULT_HYBRID_SU3467_BUNDLE
+        su_list = [("v3", DEFAULT_SU3), ("v4", DEFAULT_SU4), ("v6", DEFAULT_SU6), ("v7_arch", DEFAULT_SU7)]
+        f45 = args.fwd45_ckpt.resolve() if args.fwd45_ckpt is not None else None
+        f5 = args.fwd5_ckpt.resolve() if args.fwd5_ckpt is not None else None
     else:
         bundle = args.bundle_json or DEFAULT_HYBRID_BUNDLE
         su_list = [("v2", DEFAULT_SU2), ("v3", DEFAULT_SU3)]
         f45 = args.fwd45_ckpt.resolve() if args.fwd45_ckpt is not None else None
         f5 = args.fwd5_ckpt.resolve() if args.fwd5_ckpt is not None else None
 
+    c1_p = None if args.no_c1 else (args.c1_ckpt.resolve() if args.c1_ckpt is not None else None)
     stage_v9_dataset(
         repo_root=args.repo.resolve(),
         serve_mode=args.serve_mode,
@@ -285,6 +335,10 @@ def main() -> None:
         out_dir=args.out.resolve(),
         fwd45_ckpt=f45,
         fwd5_ckpt=f5,
+        c1_ckpt=c1_p,
+        c1_prob_thresh=args.c1_prob_thresh,
+        c1_weight=args.c1_weight,
+        c1_min_peaks=args.c1_min_peaks,
         dataset_slug=args.slug,
     )
 

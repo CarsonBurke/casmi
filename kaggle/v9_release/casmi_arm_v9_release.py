@@ -1085,6 +1085,14 @@ def run_v9_release_stage(
             cmd.extend(["--fwd45-ckpt", str(v9_local / v9_header["fwd45_relpath"])])
         if v9_header.get("fwd5_relpath"):
             cmd.extend(["--fwd5-ckpt", str(v9_local / v9_header["fwd5_relpath"])])
+        c1_cfg = v9_header.get("c1_matcher")
+        if isinstance(c1_cfg, dict) and c1_cfg.get("relpath"):
+            cmd.extend([
+                "--c1-ckpt", str(v9_local / c1_cfg["relpath"]),
+                "--c1-prob-thresh", str(c1_cfg.get("prob_thresh", 0.80)),
+                "--c1-weight", str(c1_cfg.get("weight", 35.0)),
+                "--c1-min-peaks", str(c1_cfg.get("min_peaks", 2)),
+            ])
 
         env = {
             **os.environ,
