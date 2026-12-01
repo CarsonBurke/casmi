@@ -1,0 +1,307 @@
+"""V4-clean per-scan + 10-ppm hard-DB dataset for Stage1-Unified v1.
+
+Reuses `casmi.treecross.bienc.prepare_bienc_plan` (100% V4 zero-exposure closure on BOTH owners and decoys,
+compact contiguous CountFP + GraphStore) and `GpuFpStore` (zero host I/O FP gathers on GPU).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import IterableDataset
+
+from casmi.inverse.data import FingerprintStore
+from casmi.inverse.store import SpectrumPart
+from casmi.molgraph import GraphStore
+from casmi.spectra import MAX_CE_VALUES
+from casmi.treecross.bienc import (
+    DEFAULT_SPECTRA_PART,
+    GpuFpStore,
+    _madvise_random,
+    pack_bienc_molecules,
+    prepare_bienc_plan,
+)
+from casmi.treecross.data import _scan_energy_features
+
+__all__ = ["GpuFpStore", "UnifiedScanDataset", "prepare_bienc_plan"]
+
+
+def _sample_from_csr(
+    off: np.ndarray,
+    uids: np.ndarray,
+    hashes: np.ndarray,
+    oid: int,
+    n_want: int,
+    rng: np.random.Generator,
+) -> tuple[list[int], list[int]]:
+    lo, hi = int(off[oid]), int(off[oid + 1])
+    avail = hi - lo
+    if avail <= 0 or n_want <= 0:
+        return [], []
+    if avail <= n_want:
+        idx = np.arange(lo, hi)
+    else:
+        idx = lo + rng.choice(avail, size=n_want, replace=False)
+    return uids[idx].tolist(), hashes[idx].tolist()
+
+
+class UnifiedScanDataset(IterableDataset):
+    """Per-scan + 10-ppm hard-DB batch generator with CE=NaN dropout and optional mass-sorting."""
+
+    def __init__(
+        self,
+        plan_dir: Path,
+        spectra_part_dir: Path = DEFAULT_SPECTRA_PART,
+        *,
+        batch_size: int = 256,
+        k_neg: int = 12,
+        n_mined: int = 4,
+        n_foreign: int = 4,
+        n_hard: int = 4,
+        p_max: int = 92,
+        mols_cap: int = 3392,
+        graph_rows: int = 832,
+        graph_row_len: int = 136,
+        ce_dropout: float = 0.35,
+        peak_dropout: float = 0.05,
+        mass_sort_prob: float = 0.50,
+        gpu_fp: bool = True,
+        seed: int = 0,
+    ):
+        super().__init__()
+        self.plan_dir = Path(plan_dir)
+        self.spectra_part_dir = Path(spectra_part_dir)
+        self.batch_size = int(batch_size)
+        self.k_neg = int(k_neg)
+        self.n_mined = int(n_mined)
+        self.n_foreign = int(n_foreign)
+        self.n_hard = int(n_hard)
+        self.p_max = int(p_max)
+        self.mols_cap = int(mols_cap)
+        self.graph_rows = int(graph_rows)
+        self.graph_row_len = int(graph_row_len)
+        self.ce_dropout = float(ce_dropout)
+        self.peak_dropout = float(peak_dropout)
+        self.mass_sort_prob = float(mass_sort_prob)
+        self.gpu_fp = bool(gpu_fp)
+        self.seed = int(seed)
+
+    def __iter__(self):
+        info = torch.utils.data.get_worker_info()
+        wid = info.id if info is not None else 0
+        rng = np.random.default_rng(self.seed + 10007 * (wid + 1))
+
+        pd = self.plan_dir
+        owner_uid = np.load(pd / "owner_uid.npy")
+        owner_hash = np.load(pd / "owner_hash.npy")
+        owner_w = np.load(pd / "owner_weight.npy").astype(np.float64)
+        owner_w = owner_w / owner_w.sum()
+        owner_spec_off = np.load(pd / "owner_spec_off.npy")
+        owner_spec_rows = np.load(pd / "owner_spec_rows.npy")
+        sp_pmz = np.load(pd / "sp_pmz.npy")
+        sp_add = np.load(pd / "sp_add.npy")
+        sp_pol = np.load(pd / "sp_pol.npy")
+        sp_ce = np.load(pd / "sp_ce.npy")
+        sp_add_w = np.load(pd / "sp_add_w.npy")
+
+        mined_off = np.load(pd / "mined_off.npy")
+        mined_uid = np.load(pd / "mined_uid.npy", mmap_mode="r")
+        mined_hash = np.load(pd / "mined_hash.npy", mmap_mode="r")
+        foreign_off = np.load(pd / "foreign_off.npy")
+        foreign_uid = np.load(pd / "foreign_uid.npy", mmap_mode="r")
+        foreign_hash = np.load(pd / "foreign_hash.npy", mmap_mode="r")
+        hard_off = np.load(pd / "hard_off.npy")
+        hard_uid = np.load(pd / "hard_uid.npy", mmap_mode="r")
+        hard_hash = np.load(pd / "hard_hash.npy", mmap_mode="r")
+
+        sp_part = SpectrumPart.open(self.spectra_part_dir)
+        sp_off = sp_part.peak_off
+        sp_mz_arr = sp_part.mz
+        sp_int_arr = sp_part.inten
+        _madvise_random(sp_mz_arr)
+        _madvise_random(sp_int_arr)
+
+        fps = None
+        if not self.gpu_fp:
+            fp_dir = pd / "fp"
+            fps = FingerprintStore(
+                np.load(fp_dir / "idx.npy", mmap_mode="r"),
+                np.load(fp_dir / "val.npy", mmap_mode="r"),
+                np.load(fp_dir / "off.npy", mmap_mode="r"),
+            )
+            _madvise_random(fps.idx)
+            _madvise_random(fps.val)
+
+        gr_dir = pd / "graph"
+        graphs = GraphStore(
+            np.load(gr_dir / "data.npy", mmap_mode="r"),
+            np.load(gr_dir / "off.npy", mmap_mode="r"),
+        )
+        _madvise_random(graphs.data)
+
+        n_owners = len(owner_uid)
+        B = self.batch_size
+        K = self.k_neg
+        P = self.p_max
+
+        while True:
+            # 1. Sample B distinct owners (weighted by public/NP, heavy, minor-adduct boosts)
+            oids = rng.choice(n_owners, size=B, replace=False, p=owner_w)
+
+            # Pick 1 scan per owner (weighted by sp_add_w)
+            p_rows = np.empty(B, dtype=np.int64)
+            batch_pmz = np.empty(B, dtype=np.float64)
+            for bi, oid in enumerate(oids.tolist()):
+                s0, s1 = int(owner_spec_off[oid]), int(owner_spec_off[oid + 1])
+                cands = owner_spec_rows[s0:s1]
+                if len(cands) == 1:
+                    pr = int(cands[0])
+                else:
+                    sw = sp_add_w[cands].astype(np.float64)
+                    sw_sum = float(sw.sum())
+                    if sw_sum > 0:
+                        pr = int(cands[rng.choice(len(cands), p=sw / sw_sum)])
+                    else:
+                        pr = int(cands[rng.integers(0, len(cands))])
+                p_rows[bi] = pr
+                batch_pmz[bi] = float(sp_pmz[pr])
+
+            # With prob mass_sort_prob, sort batch by precursor_mz so roll(1) is mass-local and roll(B//2) is far-mass!
+            if rng.random() < self.mass_sort_prob:
+                ord_m = np.argsort(batch_pmz, kind="mergesort")
+                oids = oids[ord_m]
+                p_rows = p_rows[ord_m]
+                batch_pmz = batch_pmz[ord_m]
+
+            # 2. Build per-scan peak arrays (B, P)
+            mz = np.zeros((B, P), dtype=np.float64)
+            w = np.zeros((B, P), dtype=np.float32)
+            valid = np.zeros((B, P), dtype=np.bool_)
+            adduct = np.zeros(B, dtype=np.int64)
+            polarity = np.zeros(B, dtype=np.int64)
+            ce = np.full((B, MAX_CE_VALUES), np.nan, dtype=np.float32)
+            energy = np.zeros((B, 4), dtype=np.float32)
+
+            drop_ce = rng.random(B) < self.ce_dropout
+
+            for bi in range(B):
+                pr = int(p_rows[bi])
+                lo, hi = int(sp_off[pr]), int(sp_off[pr + 1])
+                if hi > lo:
+                    p_mz = np.asarray(sp_mz_arr[lo:hi], dtype=np.float64)
+                    # SpectrumPart.inten is ALREADY sqrt(I / I_max); do NOT sqrt again!
+                    p_w = np.maximum(np.asarray(sp_int_arr[lo:hi], dtype=np.float32), 0.0)
+                    if self.peak_dropout > 0.0 and len(p_w) > 4:
+                        keep = rng.random(len(p_w)) >= self.peak_dropout
+                        if keep.any():
+                            p_mz = p_mz[keep]
+                            p_w = p_w[keep]
+                    if len(p_w) > P:
+                        sel = np.argpartition(p_w, -P)[-P:]
+                        sel.sort()
+                        p_mz = p_mz[sel]
+                        p_w = p_w[sel]
+                    s_w = float(p_w.sum())
+                    if s_w > 0.0:
+                        p_w = p_w / s_w
+                        n_pk = len(p_w)
+                        mz[bi, :n_pk] = p_mz
+                        w[bi, :n_pk] = p_w
+                        valid[bi, :n_pk] = True
+                        energy[bi] = _scan_energy_features(p_mz, p_w, float(batch_pmz[bi]))
+
+                adduct[bi] = max(int(sp_add[pr]), 0)
+                polarity[bi] = int(sp_pol[pr])
+                if not drop_ce[bi]:
+                    ce[bi] = sp_ce[pr]
+
+            # 3. Assemble unique molecule table: indices 0..B-1 are truths, B..N-1 are deduplicated 10-ppm DB decoys
+            truth_uids = owner_uid[oids].astype(np.int64)
+            truth_hashes = owner_hash[oids].astype(np.int64)
+
+            mol_uids: list[int] = truth_uids.tolist()
+            mol_hashes: list[int] = truth_hashes.tolist()
+            uid_to_slot: dict[int, int] = {}
+            for bi, u in enumerate(mol_uids):
+                if u not in uid_to_slot:
+                    uid_to_slot[u] = bi
+
+            cand_slot = np.zeros((B, 1 + K), dtype=np.int64)
+            cand_valid = np.zeros((B, 1 + K), dtype=np.bool_)
+            cand_hash = np.zeros((B, 1 + K), dtype=np.int64)
+            cand_slot[:, 0] = np.arange(B, dtype=np.int64)
+            cand_valid[:, 0] = True
+            cand_hash[:, 0] = truth_hashes
+
+            max_mols = self.mols_cap - 1
+            for bi, oid in enumerate(oids.tolist()):
+                u_m, h_m = _sample_from_csr(mined_off, mined_uid, mined_hash, oid, self.n_mined, rng)
+                u_f, h_f = _sample_from_csr(foreign_off, foreign_uid, foreign_hash, oid, self.n_foreign, rng)
+                u_h, h_h = _sample_from_csr(hard_off, hard_uid, hard_hash, oid, self.n_hard, rng)
+                d_uids = u_m + u_f + u_h
+                d_hashes = h_m + h_f + h_h
+                k_cur = 1
+                seen_local = {int(truth_uids[bi])}
+                for du, dh in zip(d_uids, d_hashes, strict=True):
+                    if k_cur > K:
+                        break
+                    if du in seen_local:
+                        continue
+                    seen_local.add(du)
+                    slot = uid_to_slot.get(du)
+                    if slot is None:
+                        if len(mol_uids) >= max_mols:
+                            continue
+                        slot = len(mol_uids)
+                        uid_to_slot[du] = slot
+                        mol_uids.append(du)
+                        mol_hashes.append(dh)
+                    cand_slot[bi, k_cur] = slot
+                    cand_valid[bi, k_cur] = True
+                    cand_hash[bi, k_cur] = dh
+                    k_cur += 1
+
+            mol_uids_arr = np.asarray(mol_uids, dtype=np.int64)
+            mol_hashes_arr = np.asarray(mol_hashes, dtype=np.int64)
+            g_pack, fitted = pack_bienc_molecules(
+                mol_uids_arr,
+                fps,
+                graphs,
+                mols_cap=self.mols_cap,
+                graph_rows=self.graph_rows,
+                graph_row_len=self.graph_row_len,
+            )
+            # Mask any decoy whose graph didn't fit graph_rows (rare very large batch)
+            if not fitted.all():
+                cand_valid[:, 1:] &= fitted[cand_slot[:, 1:]]
+
+            batch = {
+                "mz": torch.from_numpy(mz),
+                "w": torch.from_numpy(w),
+                "valid": torch.from_numpy(valid),
+                "pmz": torch.from_numpy(batch_pmz),
+                "adduct": torch.from_numpy(adduct),
+                "polarity": torch.from_numpy(polarity),
+                "ce": torch.from_numpy(ce),
+                "energy": torch.from_numpy(energy),
+                "cand_slot": torch.from_numpy(cand_slot),
+                "cand_valid": torch.from_numpy(cand_valid),
+                "cand_hash": torch.from_numpy(cand_hash),
+                "mol_hash": torch.from_numpy(mol_hashes_arr),
+                "truth_hash": torch.from_numpy(truth_hashes),
+                "mol_uids": torch.from_numpy(mol_uids_arr),
+                "n_mols": int(len(mol_uids_arr)),
+                "g_feat": torch.from_numpy(g_pack["g_feat"]),
+                "g_kind": torch.from_numpy(g_pack["g_kind"]),
+                "g_mol": torch.from_numpy(g_pack["g_mol"]),
+                "g_bond_pos": torch.from_numpy(g_pack["g_bond_pos"]),
+                "g_bond": torch.from_numpy(g_pack["g_bond"]),
+                "g_mol_tok": torch.from_numpy(g_pack["g_mol_tok"]),
+            }
+            if not self.gpu_fp:
+                batch["fp_idx"] = torch.from_numpy(g_pack["fp_idx"])
+                batch["fp_val"] = torch.from_numpy(g_pack["fp_val"])
+                batch["fp_row"] = torch.from_numpy(g_pack["fp_row"])
+            yield batch
