@@ -1988,7 +1988,7 @@ class SpecUni(nn.Module):
             # Per-observed-peak physical residuals + top-T absent ions + scan features
             (
                 gain, resp, supported, dmz_ppm, log_p_det_peak, u_obs, e_obs,
-                top_mz, top_p, top_valid, top_u, top_e,
+                top_mz, top_p, top_valid, top_u, top_e, top_row,
                 scan_feat, ce_clean, ce_known, scan_min_w,
                 e_row, ew, real_e,
             ) = self._head1_post(
@@ -2046,6 +2046,7 @@ class SpecUni(nn.Module):
             "top_valid": top_valid,
             "top_u": top_u,
             "top_e": top_e,
+            "top_row": top_row,
             "scan_feat": scan_feat,
             "ce_vals": ce_clean,
             "ce_known": ce_known,
@@ -2229,7 +2230,7 @@ class SpecUni(nn.Module):
         )
         return (
             gain, resp, supported, dmz_ppm, log_p_det_peak, u_obs, e_obs,
-            top_mz, top_p, top_valid, top_u, top_e,
+            top_mz, top_p, top_valid, top_u, top_e, top_row,
             scan_feat, ce_clean, ce_known, scan_min_w,
             e_row, ew, real_e,
         )
