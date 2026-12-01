@@ -42,7 +42,7 @@ from casmi.spectral import entropy_similarity
 
 PEAK_FEAT_DIM = 14
 PAIR_CTX_DIM = 28
-BAG_STAT_DIM = 6
+BAG_STAT_DIM = 7
 DEFAULT_T_MAX = 32
 DEFAULT_M_MAX = 16
 ZERO_MATCH_FLOOR = -15.0
@@ -56,6 +56,31 @@ def pre_rank_score(pair_ctx: np.ndarray) -> np.ndarray:
         + 0.05 * pair_ctx[:, 10]
         - 0.15 * (pair_ctx[:, 24] + pair_ctx[:, 25])
     )
+
+
+def compute_compat_match_fracs(
+    n_matched: np.ndarray,
+    same_pol: np.ndarray,
+    same_adduct: np.ndarray,
+) -> tuple[float, float]:
+    """Compute pre-truncation `(compat_pol_match_frac, compat_add_match_frac)` over compatible scans.
+
+    Never penalizes a query for failing to match opposite-polarity (or incompatible-adduct) library scans:
+      - `compat_pol_match_frac`: fraction of same-polarity pairs with `n_matched >= 2`
+        (falls back to all pairs if 0 same-polarity pairs exist).
+      - `compat_add_match_frac`: fraction of same-adduct pairs with `n_matched >= 2`
+        (falls back to `compat_pol_match_frac` if 0 same-adduct pairs exist).
+    Strictly permutation-invariant and library-count-invariant.
+    """
+    n = len(n_matched)
+    if n == 0:
+        return 0.0, 0.0
+    hit = n_matched >= 2
+    pol_m = same_pol > 0.5
+    add_m = same_adduct > 0.5
+    pol_frac = float(hit[pol_m].mean()) if bool(pol_m.any()) else float(hit.mean())
+    add_frac = float(hit[add_m].mean()) if bool(add_m.any()) else pol_frac
+    return pol_frac, add_frac
 
 
 def build_adduct_carrier_table(adduct_names: list[str] | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -758,31 +783,48 @@ class C1NeuralMatcher(nn.Module):
         pair_logit: torch.Tensor,
         pair_mask: torch.Tensor,
         has_any_peak_match: torch.Tensor | None = None,
+        compat_pol_match_frac: torch.Tensor | None = None,
+        compat_add_match_frac: torch.Tensor | None = None,
+        same_pol_mask: torch.Tensor | None = None,
         bag_match_frac: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Pool `(B, M, d)` scan-pair embeddings into `(bag_logit, max_pair_logit)`.
 
         Strictly permutation-invariant across the `M` scan pairs and strictly count-invariant
-        (depends only on ratios/means/max, never raw library scan count).
+        (depends only on compatible-scan ratios/means/max, never raw library scan count or
+        cross-polarity denominators).
         """
         b = pair_emb.shape[0]
         pooled, weights = self.bag_pma(pair_emb, pair_mask)  # (B, n_seeds, d), (B, n_seeds, M)
 
-        # Attention-weighted, unweighted mean, max, and library-consistency fraction
-        mask_f = pair_mask.to(pair_logit.dtype)
-        cnt = mask_f.sum(dim=-1).clamp_min(1.0)
+        # Attention-weighted logit over all valid pairs; mean & consistency strictly over
+        # polarity-compatible pairs (falling back to all valid pairs when 0 same-polarity pairs exist)
+        if same_pol_mask is not None:
+            cm = pair_mask & same_pol_mask
+            compat_mask = torch.where(cm.any(dim=-1, keepdim=True), cm, pair_mask)
+        else:
+            compat_mask = pair_mask
+        compat_f = compat_mask.to(pair_logit.dtype)
+        compat_cnt = compat_f.sum(dim=-1).clamp_min(1.0)
 
         w_avg = weights.mean(dim=1)  # (B, M), sums to 1 over valid pairs
         w_avg = w_avg * pair_mask.to(w_avg.dtype)
         w_denom = w_avg.sum(dim=-1, keepdim=True).clamp_min(1e-6)
         attn_logit = (w_avg / w_denom * pair_logit).sum(dim=-1)
 
-        mean_logit = (pair_logit * mask_f).sum(dim=-1) / cnt
-        match_consistency_frac = (
-            (torch.sigmoid(pair_logit.float().clamp(-20.0, 20.0)) * pair_mask.float()).sum(dim=-1)
-            / cnt.float()
+        compat_mean_logit = (pair_logit * compat_f).sum(dim=-1) / compat_cnt
+        compat_consistency_frac = (
+            (torch.sigmoid(pair_logit.float().clamp(-20.0, 20.0)) * compat_mask.float()).sum(dim=-1)
+            / compat_cnt.float()
         ).to(pair_logit.dtype)
-        bmf = bag_match_frac.to(pair_logit.dtype) if bag_match_frac is not None else match_consistency_frac
+
+        if compat_pol_match_frac is not None:
+            pol_mf = compat_pol_match_frac.to(pair_logit.dtype)
+        elif bag_match_frac is not None:
+            pol_mf = bag_match_frac.to(pair_logit.dtype)
+        else:
+            pol_mf = compat_consistency_frac
+        add_mf = compat_add_match_frac.to(pair_logit.dtype) if compat_add_match_frac is not None else pol_mf
 
         neg_fill = torch.full_like(pair_logit, ZERO_MATCH_FLOOR)
         masked_logits = torch.where(pair_mask, pair_logit, neg_fill)
@@ -793,10 +835,11 @@ class C1NeuralMatcher(nn.Module):
             [
                 attn_logit,
                 max_logit - attn_logit,
-                mean_logit,
-                max_logit - mean_logit,
-                match_consistency_frac,
-                bmf,
+                compat_mean_logit,
+                max_logit - compat_mean_logit,
+                compat_consistency_frac,
+                pol_mf,
+                add_mf,
             ],
             dim=-1,
         )
@@ -819,6 +862,8 @@ class C1NeuralMatcher(nn.Module):
         pair_ctx: torch.Tensor,
         pair_mask: torch.Tensor,
         has_any_peak_match: torch.Tensor | None = None,
+        compat_pol_match_frac: torch.Tensor | None = None,
+        compat_add_match_frac: torch.Tensor | None = None,
         bag_match_frac: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """End-to-end forward for batched bags `(B, M, T, F_p)` -> `(bag_logit, max_pair_logit)`."""
@@ -839,11 +884,15 @@ class C1NeuralMatcher(nn.Module):
             pair_emb[valid_idx] = emb_v.to(pair_emb.dtype)
             pair_logit[valid_idx] = log_v.to(pair_logit.dtype)
 
+        same_pol_mask = pair_ctx[..., 22] > 0.5
         return self.pool_bags(
             pair_emb.reshape(b, m, d),
             pair_logit.reshape(b, m),
             pair_mask,
             has_any_peak_match=has_any_peak_match,
+            compat_pol_match_frac=compat_pol_match_frac,
+            compat_add_match_frac=compat_add_match_frac,
+            same_pol_mask=same_pol_mask,
             bag_match_frac=bag_match_frac,
         )
 
@@ -875,6 +924,8 @@ def score_candidate_pairs_neural(
         "c1_max_pair_logit": pl.Float32,
         "c1_max_n_matched": pl.Int32,
         "c1_match_frac": pl.Float32,
+        "c1_compat_pol_match_frac": pl.Float32,
+        "c1_compat_add_match_frac": pl.Float32,
         "c1_n_pairs": pl.UInt32,
     }
     if pairs.is_empty():
@@ -889,6 +940,8 @@ def score_candidate_pairs_neural(
     )
     # Pre-ranking score for selecting top m_max scan pairs per candidate bag (deterministic, symmetric)
     pre_rank = pre_rank_score(pair_ctx)
+    all_same_add = (pair_ctx[:, 21] > 0.5).astype(np.bool_)
+    all_same_pol = (pair_ctx[:, 22] > 0.5).astype(np.bool_)
 
     n_uniq = len(qa)
     d = model.cfg.d_model
@@ -907,10 +960,12 @@ def score_candidate_pairs_neural(
         all_emb[i0:i1] = emb_t.float().cpu().numpy()
         all_logit[i0:i1] = log_t.float().cpu().numpy()
 
-    # Map each (bag_id, row, key) to its scan pair indices
+    # Map each (bag_id, row, key) to its scan pair indices & pre-truncation compatible-scan fractions
     uniq_meta = uniq.with_columns(
         pl.Series("_pre", pre_rank),
         pl.Series("_nm", n_matched),
+        pl.Series("_same_pol", all_same_pol),
+        pl.Series("_same_add", all_same_add),
     )
     joined = (
         pairs.select(
@@ -929,14 +984,33 @@ def score_candidate_pairs_neural(
             pl.col("_pid").head(m_max).alias("_pids"),
             pl.col("_nm").max().alias("c1_max_n_matched"),
             (pl.col("_nm") >= 2).mean().cast(pl.Float32).alias("c1_match_frac"),
+            ((pl.col("_nm") >= 2) & pl.col("_same_pol")).sum().alias("_pol_hit"),
+            pl.col("_same_pol").sum().alias("_pol_tot"),
+            ((pl.col("_nm") >= 2) & pl.col("_same_add")).sum().alias("_add_hit"),
+            pl.col("_same_add").sum().alias("_add_tot"),
             pl.len().cast(pl.UInt32).alias("c1_n_pairs"),
+        )
+        .with_columns(
+            pl.when(pl.col("_pol_tot") > 0)
+            .then(pl.col("_pol_hit") / pl.col("_pol_tot"))
+            .otherwise(pl.col("c1_match_frac"))
+            .cast(pl.Float32)
+            .alias("c1_compat_pol_match_frac"),
+        )
+        .with_columns(
+            pl.when(pl.col("_add_tot") > 0)
+            .then(pl.col("_add_hit") / pl.col("_add_tot"))
+            .otherwise(pl.col("c1_compat_pol_match_frac"))
+            .cast(pl.Float32)
+            .alias("c1_compat_add_match_frac"),
         )
     )
 
     n_bags = grouped.height
     pids_list = grouped["_pids"].to_list()
     max_nm = grouped["c1_max_n_matched"].to_numpy()
-    match_frac = grouped["c1_match_frac"].to_numpy().astype(np.float32)
+    compat_pol_mf = grouped["c1_compat_pol_match_frac"].to_numpy().astype(np.float32)
+    compat_add_mf = grouped["c1_compat_add_match_frac"].to_numpy().astype(np.float32)
     bag_logits = np.empty(n_bags, dtype=np.float32)
     bag_probs = np.empty(n_bags, dtype=np.float32)
     max_pair_logits = np.empty(n_bags, dtype=np.float32)
@@ -948,39 +1022,163 @@ def score_candidate_pairs_neural(
         emb_b = np.zeros((bs, m_cur, d), dtype=np.float32)
         log_b = np.full((bs, m_cur), ZERO_MATCH_FLOOR, dtype=np.float32)
         msk_b = np.zeros((bs, m_cur), dtype=np.bool_)
+        sp_b = np.zeros((bs, m_cur), dtype=np.bool_)
         for i, pids in enumerate(pids_list[b0:b1]):
             k = len(pids)
             idx = np.asarray(pids, dtype=np.int64)
             emb_b[i, :k] = all_emb[idx]
             log_b[i, :k] = all_logit[idx]
             msk_b[i, :k] = True
+            sp_b[i, :k] = all_same_pol[idx]
         has_pk = torch.from_numpy(max_nm[b0:b1] > 0).to(device, non_blocking=True)
-        bmf_t = torch.from_numpy(match_frac[b0:b1]).to(device, non_blocking=True)
+        pol_t = torch.from_numpy(compat_pol_mf[b0:b1]).to(device, non_blocking=True)
+        add_t = torch.from_numpy(compat_add_mf[b0:b1]).to(device, non_blocking=True)
+        sp_t = torch.from_numpy(sp_b).to(device, non_blocking=True)
         with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
             bl, mpl = model.pool_bags(
                 torch.from_numpy(emb_b).to(device, non_blocking=True),
                 torch.from_numpy(log_b).to(device, non_blocking=True),
                 torch.from_numpy(msk_b).to(device, non_blocking=True),
                 has_any_peak_match=has_pk,
-                bag_match_frac=bmf_t,
+                compat_pol_match_frac=pol_t,
+                compat_add_match_frac=add_t,
+                same_pol_mask=sp_t,
             )
             bp = model.calibrated_prob(bl)
         bag_logits[b0:b1] = bl.float().cpu().numpy()
         bag_probs[b0:b1] = bp.float().cpu().numpy()
         max_pair_logits[b0:b1] = mpl.float().cpu().numpy()
 
-    return grouped.select("bag_id", "row", "key", "c1_max_n_matched", "c1_match_frac", "c1_n_pairs").with_columns(
-        pl.Series("c1_logit", bag_logits),
-        pl.Series("c1_prob", bag_probs),
-        pl.Series("c1_max_pair_logit", max_pair_logits),
-    ).select(
-        "bag_id",
-        "row",
-        "key",
-        "c1_logit",
-        "c1_prob",
-        "c1_max_pair_logit",
-        "c1_max_n_matched",
-        "c1_match_frac",
-        "c1_n_pairs",
+    return (
+        grouped.select(
+            "bag_id",
+            "row",
+            "key",
+            "c1_max_n_matched",
+            "c1_match_frac",
+            "c1_compat_pol_match_frac",
+            "c1_compat_add_match_frac",
+            "c1_n_pairs",
+        )
+        .with_columns(
+            pl.Series("c1_logit", bag_logits),
+            pl.Series("c1_prob", bag_probs),
+            pl.Series("c1_max_pair_logit", max_pair_logits),
+        )
+        .select(
+            "bag_id",
+            "row",
+            "key",
+            "c1_logit",
+            "c1_prob",
+            "c1_max_pair_logit",
+            "c1_max_n_matched",
+            "c1_match_frac",
+            "c1_compat_pol_match_frac",
+            "c1_compat_add_match_frac",
+            "c1_n_pairs",
+        )
+    )
+
+
+def compute_c1_fusion_boost(
+    c1_ik_df: pl.DataFrame,
+    *,
+    prob_thresh: float,
+    weight: float,
+    min_peaks: int = 2,
+    margin_mode: str = "none",
+    margin_thresh: float = 0.0,
+    margin_scale: float = 0.20,
+    id_col: str = "ik14",
+) -> pl.DataFrame:
+    """Compute per-`(bag_id, id_col)` C1 fusion boost with optional within-bag relative-margin gating.
+
+    For each candidate `c` in a bag (after aggregating max eligible `c1_prob` per `(bag_id, id_col)`):
+      - `p_c = c1_prob` if `c1_max_n_matched >= min_peaks` else `0.0`
+      - `p_other_max(c) = max_{c' != c} p_{c'}` (exact 0.0 if `c` is the sole library candidate)
+      - `margin_c = p_c - p_other_max(c)`
+
+    Modes:
+      - `"none"`: `weight * relu(p_c - prob_thresh)` (additive v2 baseline)
+      - `"gate"`: `weight * relu(p_c - prob_thresh)` iff `(p_c >= prob_thresh) & (margin_c >= margin_thresh)`
+      - `"soft"`: `weight * relu(p_c - prob_thresh) * clip(relu(margin_c) / margin_scale, 0, 1)`
+                  iff `(p_c >= prob_thresh) & (margin_c >= margin_thresh)`
+      - `"excess"`: `weight * relu(margin_c - margin_thresh)` iff `p_c >= prob_thresh`
+    """
+    out_schema = {"bag_id": pl.Int64, id_col: pl.String, "_boost": pl.Float64}
+    if c1_ik_df.is_empty() or weight <= 0.0:
+        return pl.DataFrame(schema=out_schema)
+
+    agg = (
+        c1_ik_df.with_columns(
+            pl.when(pl.col("c1_max_n_matched") >= min_peaks)
+            .then(pl.col("c1_prob").cast(pl.Float64))
+            .otherwise(0.0)
+            .alias("_p")
+        )
+        .group_by(["bag_id", id_col])
+        .agg(pl.col("_p").max().alias("_p"))
+    )
+
+    if margin_mode == "none":
+        return agg.select(
+            pl.col("bag_id").cast(pl.Int64),
+            pl.col(id_col),
+            pl.when(pl.col("_p") >= prob_thresh)
+            .then((pl.col("_p") - prob_thresh) * float(weight))
+            .otherwise(0.0)
+            .alias("_boost"),
+        )
+
+    # Exact O(N) within-bag second-best `p_other_max`:
+    # If c is the unique max in its bag, p_other_max = max of strictly smaller p in the bag (else 0.0);
+    # otherwise (non-max or tied for max), p_other_max = p_max1.
+    bag_stats = (
+        agg.with_columns(pl.col("_p").max().over("bag_id").alias("_p_max1"))
+        .with_columns(
+            (pl.col("_p") == pl.col("_p_max1")).sum().over("bag_id").alias("_n_max1"),
+            pl.when(pl.col("_p") < pl.col("_p_max1"))
+            .then(pl.col("_p"))
+            .otherwise(0.0)
+            .max()
+            .over("bag_id")
+            .alias("_p_max2"),
+        )
+        .with_columns(
+            pl.when((pl.col("_p") == pl.col("_p_max1")) & (pl.col("_n_max1") == 1))
+            .then(pl.col("_p_max2"))
+            .otherwise(pl.col("_p_max1"))
+            .alias("_p_other")
+        )
+        .with_columns((pl.col("_p") - pl.col("_p_other")).alias("_margin"))
+    )
+
+    if margin_mode == "gate":
+        boost_expr = (
+            pl.when((pl.col("_p") >= prob_thresh) & (pl.col("_margin") >= margin_thresh))
+            .then((pl.col("_p") - prob_thresh) * float(weight))
+            .otherwise(0.0)
+        )
+    elif margin_mode == "soft":
+        scale = max(float(margin_scale), 1e-6)
+        soft_w = (pl.col("_margin").clip(lower_bound=0.0) / scale).clip(upper_bound=1.0)
+        boost_expr = (
+            pl.when((pl.col("_p") >= prob_thresh) & (pl.col("_margin") >= margin_thresh))
+            .then((pl.col("_p") - prob_thresh) * float(weight) * soft_w)
+            .otherwise(0.0)
+        )
+    elif margin_mode == "excess":
+        boost_expr = (
+            pl.when((pl.col("_p") >= prob_thresh) & (pl.col("_margin") > margin_thresh))
+            .then((pl.col("_margin") - margin_thresh) * float(weight))
+            .otherwise(0.0)
+        )
+    else:
+        raise ValueError(f"Unknown margin_mode: {margin_mode!r}")
+
+    return bag_stats.select(
+        pl.col("bag_id").cast(pl.Int64),
+        pl.col(id_col),
+        boost_expr.alias("_boost"),
     )
