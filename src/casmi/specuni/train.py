@@ -348,32 +348,46 @@ class _PrefetchBatches:
                             )
                         elif use_exp:
                             assert exp_order is not None and expanded_source is not None
-                            bb = []
+                            picks: list[tuple[bool, int]] = []
                             for _ in range(batch_bags):
                                 if rng.random() < expanded_frac:
                                     if exp_ptr >= len(exp_order):
                                         exp_order = _next_exp_order(rng)
                                         exp_ptr = 0
-                                    oid = int(exp_order[exp_ptr])
+                                    picks.append((True, int(exp_order[exp_ptr])))
                                     exp_ptr += 1
-                                    bb.append(
-                                        expanded_source.sample_bag(
-                                            oid,
-                                            rng,
-                                            c_max=c_max,
-                                            s_max=s_max,
-                                            absent_frac=expanded_absent_frac,
-                                        )
-                                    )
                                 else:
                                     if ptr >= len(order):
                                         order = _next_order(rng)
                                         ptr = 0
-                                    bb.append(_shuffle_bag_cands(bags[int(order[ptr])], rng))
+                                    picks.append((False, int(order[ptr])))
                                     ptr += 1
-                            futs.append(
-                                self._pool.submit(packer.pack, bb, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin)
-                            )
+                            worker_seed = int(rng.integers(0, 2**63 - 1))
+
+                            def _sample_and_pack(
+                                picks_=picks,
+                                seed_=worker_seed,
+                                _exp=expanded_source,
+                                _bags=bags,
+                            ):
+                                w_rng = np.random.default_rng(seed_)
+                                bb_local = []
+                                for is_exp_bag, idx_val in picks_:
+                                    if is_exp_bag:
+                                        bb_local.append(
+                                            _exp.sample_bag(
+                                                idx_val,
+                                                w_rng,
+                                                c_max=c_max,
+                                                s_max=s_max,
+                                                absent_frac=expanded_absent_frac,
+                                            )
+                                        )
+                                    else:
+                                        bb_local.append(_shuffle_bag_cands(_bags[idx_val], w_rng))
+                                return packer.pack(bb_local, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin)
+
+                            futs.append(self._pool.submit(_sample_and_pack))
                         else:
                             if ptr + batch_bags > len(order):
                                 order = _next_order(rng)
@@ -1359,9 +1373,11 @@ def run_stage2b(args: argparse.Namespace) -> None:
     B_cache = int(args.cache_batch_bags)
     slices = [(i0, min(i0 + B_cache, N_bags)) for i0 in range(0, N_bags, B_cache)]
 
+    pin_cache = device.type == "cuda"
+
     def _pack_slice(sl: tuple[int, int]):
         a, b = sl
-        return a, b, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=False)
+        return a, b, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=pin_cache)
 
     model.eval()
     with torch.no_grad(), ThreadPoolExecutor(max_workers=4) as ex:
@@ -1379,20 +1395,36 @@ def run_stage2b(args: argparse.Namespace) -> None:
             del raw_cpu
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
                 out, _ = run_unified_step_from_raw(model, raw, shape, meta, library=None, compute_perm=False)
+            scalar_list = [
+                out.ll_fwd.float(),
+                out.ll_ion.float(),
+                out.s_duel.float(),
+                out.score.float(),
+                out.r_cross.float(),
+                out.explained_bag.float(),
+                out.unmatched_bag.float(),
+            ]
+            if c_r_rec is not None and out.r_rec is not None:
+                scalar_list.append(out.r_rec.float())
+            if c_r_gf is not None and out.r_gf is not None:
+                scalar_list.append(out.r_gf.float())
+            scalars_cpu = torch.stack(scalar_list, dim=0).cpu()
             c_h_base[i0:i1] = out.h_base.half().cpu()
             c_qp[i0:i1] = out.qp.half().cpu()
-            c_ll_fwd[i0:i1] = out.ll_fwd.float().cpu()
-            c_ll_ion[i0:i1] = out.ll_ion.float().cpu()
-            c_s_duel[i0:i1] = out.s_duel.float().cpu()
-            c_score_0[i0:i1] = out.score.float().cpu()
-            c_r_cross_0[i0:i1] = out.r_cross.float().cpu()
-            if c_r_rec is not None and out.r_rec is not None:
-                c_r_rec[i0:i1] = out.r_rec.float().cpu()
-            if c_r_gf is not None and out.r_gf is not None:
-                c_r_gf[i0:i1] = out.r_gf.float().cpu()
-            c_expl[i0:i1] = out.explained_bag.float().cpu()
-            c_unm[i0:i1] = out.unmatched_bag.float().cpu()
             c_gate[i0:i1] = out.bag_spec_gate.float().cpu()
+            c_ll_fwd[i0:i1] = scalars_cpu[0]
+            c_ll_ion[i0:i1] = scalars_cpu[1]
+            c_s_duel[i0:i1] = scalars_cpu[2]
+            c_score_0[i0:i1] = scalars_cpu[3]
+            c_r_cross_0[i0:i1] = scalars_cpu[4]
+            c_expl[i0:i1] = scalars_cpu[5]
+            c_unm[i0:i1] = scalars_cpu[6]
+            s_idx = 7
+            if c_r_rec is not None and out.r_rec is not None:
+                c_r_rec[i0:i1] = scalars_cpu[s_idx]
+                s_idx += 1
+            if c_r_gf is not None and out.r_gf is not None:
+                c_r_gf[i0:i1] = scalars_cpu[s_idx]
             c_cvalid[i0:i1] = meta_cpu["cand_valid"]
             c_cfid[i0:i1] = meta_cpu["cand_formula_id"]
             c_truth[i0:i1] = meta_cpu["truth_idx"]
@@ -1753,7 +1785,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2b = sub.add_parser("stage2b")
     sp_2b.add_argument("--out-dir", type=Path, required=True)
     sp_2b.add_argument("--init-ckpt", type=Path, required=True)
-    sp_2b.add_argument("--cache-batch-bags", type=int, default=8)
+    sp_2b.add_argument("--cache-batch-bags", type=int, default=24)
     sp_2b.add_argument("--rag-batch-bags", type=int, default=32)
     sp_2b.add_argument("--cands", type=int, default=24)
     sp_2b.add_argument("--epochs", type=int, default=6)
