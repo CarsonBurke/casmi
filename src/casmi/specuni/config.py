@@ -122,6 +122,10 @@ class SpecUniConfig:
     # SpecUni v14-masscal: Per-Scan Signed-PPM Mass-Error Self-Calibration (default False for 100% compat)
     use_mass_self_cal: bool = False
 
+    # Pure-physics MS/MS spectrum denoising mode ("raw", "A", "B", "C", "AB", "AC", "BC", "ABC")
+    # Persisted in checkpoint config so Stage-2a, Stage-2b, and Eval always maintain exact parity!
+    denoise_mode: str = "raw"
+
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32

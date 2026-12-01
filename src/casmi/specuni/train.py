@@ -286,6 +286,9 @@ class _PrefetchBatches:
         hn_packer: FastBagPacker | None = None,
         hn_bags: list[dict] | None = None,
         hn_frac: float = 0.0,
+        expanded_source=None,
+        expanded_frac: float = 0.0,
+        expanded_absent_frac: float = 0.15,
     ):
         import queue
         import threading
@@ -295,11 +298,16 @@ class _PrefetchBatches:
         self._stop = threading.Event()
         self._pool = ThreadPoolExecutor(max_workers=n_workers)
         use_hn = hn_packer is not None and hn_bags is not None and len(hn_bags) >= batch_bags and hn_frac > 0.0
+        use_exp = expanded_source is not None and len(expanded_source) > 0 and expanded_frac > 0.0
 
         def _next_order(rng: np.random.Generator) -> np.ndarray:
             if bag_weights is not None:
                 return sample_weighted_epoch_order(bag_weights, rng)
             return rng.permutation(len(bags))
+
+        def _next_exp_order(rng: np.random.Generator) -> np.ndarray:
+            assert expanded_source is not None
+            return sample_weighted_epoch_order(expanded_source.owner_weights, rng)
 
         def _shuffle_bag_cands(bag: dict, rng: np.random.Generator) -> dict:
             rows_l = bag["rows"]
@@ -320,6 +328,8 @@ class _PrefetchBatches:
             rng = np.random.default_rng(seed)
             order = _next_order(rng)
             ptr = 0
+            exp_order = _next_exp_order(rng) if use_exp else None
+            exp_ptr = 0
             hn_order = rng.permutation(len(hn_bags)) if use_hn else None
             hn_ptr = 0
             futs = []
@@ -335,6 +345,34 @@ class _PrefetchBatches:
                             hn_ptr += batch_bags
                             futs.append(
                                 self._pool.submit(hn_packer.pack, bb, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin)
+                            )
+                        elif use_exp:
+                            assert exp_order is not None and expanded_source is not None
+                            bb = []
+                            for _ in range(batch_bags):
+                                if rng.random() < expanded_frac:
+                                    if exp_ptr >= len(exp_order):
+                                        exp_order = _next_exp_order(rng)
+                                        exp_ptr = 0
+                                    oid = int(exp_order[exp_ptr])
+                                    exp_ptr += 1
+                                    bb.append(
+                                        expanded_source.sample_bag(
+                                            oid,
+                                            rng,
+                                            c_max=c_max,
+                                            s_max=s_max,
+                                            absent_frac=expanded_absent_frac,
+                                        )
+                                    )
+                                else:
+                                    if ptr >= len(order):
+                                        order = _next_order(rng)
+                                        ptr = 0
+                                    bb.append(_shuffle_bag_cands(bags[int(order[ptr])], rng))
+                                    ptr += 1
+                            futs.append(
+                                self._pool.submit(packer.pack, bb, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin)
                             )
                         else:
                             if ptr + batch_bags > len(order):
@@ -908,6 +946,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
             gf_unexplained_only=bool(getattr(args, "gf_unexplained_only", False)),
             use_mass_self_cal=bool(getattr(args, "use_mass_self_cal", False)),
+            denoise_mode=str(getattr(args, "denoise_mode", "raw")),
             use_in_context_library=args.in_context_library,
             in_ctx_drop_prob=args.in_ctx_drop_prob,
             use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -1027,7 +1066,31 @@ def run_stage2a(args: argparse.Namespace) -> None:
         save_atomic({"config": asdict(cfg), "step": step_now, "model": raw_e}, out_dir / (f"ema_step{step_now}.pt" if not final else "ema_stage2a.pt"))
 
     _maybe_compile_model(model, enable=args.compile)
-    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=cfg.p_max, library_sidecar=fit_lib_sc)
+    from casmi.specuni.denoise import DenoiseConfig
+
+    denoise_cfg = DenoiseConfig.from_mode(getattr(cfg, "denoise_mode", "raw"))
+    print(f"[stage2a] SpecDenoise mode={denoise_cfg.name} (enabled={denoise_cfg.enabled})", flush=True)
+    packer = FastBagPacker(
+        store, spectra, adduct_map=adduct_map, p_max=cfg.p_max, library_sidecar=fit_lib_sc, denoise_cfg=denoise_cfg
+    )
+    expanded_source = None
+    expanded_frac = float(getattr(args, "expanded_v4_frac", 0.80))
+    expanded_absent_frac = float(getattr(args, "expanded_absent_frac", 0.15))
+    if bool(getattr(args, "expanded_v4_data", False)) and expanded_frac > 0.0:
+        from casmi.specuni.expanded_data import V4ExpandedBagSource
+
+        expanded_source = V4ExpandedBagSource.load(
+            root=ROOT,
+            packed_dir=KMINE2_PACKED,
+            spectra=spectra,
+            domain_rebalance=args.domain_rebalance,
+            domain_weights=_parse_domain_weights(args.domain_weights),
+        )
+        print(
+            f"[stage2a] enabled V4ExpandedBagSource (frac={expanded_frac:.2f}, absent_frac={expanded_absent_frac:.2f}): "
+            f"{json.dumps(expanded_source.audit_receipt)}",
+            flush=True,
+        )
     hn_packer = None
     hn_bags = None
     hn_frac = float(args.writer_hn_frac)
@@ -1037,7 +1100,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
         hn_spectra = PackedSpectra.load(hn_dir / "spectra")
         hn_adduct_map = _build_adduct_map(hn_spectra, cfg.adducts)
         hn_bags = _load_writer_hn_bags(hn_dir, max_cands=args.cands, max_scans=train_s_max, seed=args.seed + 997)
-        hn_packer = FastBagPacker(hn_store, hn_spectra, adduct_map=hn_adduct_map, p_max=cfg.p_max)
+        hn_packer = FastBagPacker(hn_store, hn_spectra, adduct_map=hn_adduct_map, p_max=cfg.p_max, denoise_cfg=denoise_cfg)
         print(
             f"[stage2a] loaded {len(hn_bags):,} V4-clean writer hard-negative bags from {hn_dir} (hn_frac={hn_frac:.2f})",
             flush=True,
@@ -1051,6 +1114,9 @@ def run_stage2a(args: argparse.Namespace) -> None:
             hn_packer=hn_packer,
             hn_bags=hn_bags,
             hn_frac=hn_frac,
+            expanded_source=expanded_source,
+            expanded_frac=expanded_frac,
+            expanded_absent_frac=expanded_absent_frac,
         ),
         device,
     )
@@ -1285,7 +1351,11 @@ def run_stage2b(args: argparse.Namespace) -> None:
     from collections import deque
     from concurrent.futures import ThreadPoolExecutor
 
-    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=P)
+    from casmi.specuni.denoise import DenoiseConfig
+
+    denoise_cfg_2b = DenoiseConfig.from_mode(getattr(cfg, "denoise_mode", "raw"))
+    print(f"[stage2b] SpecDenoise mode={denoise_cfg_2b.name} (enabled={denoise_cfg_2b.enabled})", flush=True)
+    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=P, denoise_cfg=denoise_cfg_2b)
     B_cache = int(args.cache_batch_bags)
     slices = [(i0, min(i0 + B_cache, N_bags)) for i0 in range(0, N_bags, B_cache)]
 
@@ -1331,7 +1401,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
             c_pvalid[i0:i1] = meta_cpu["sb_peak_valid"]
             c_row_glob[i0:i1] = meta_cpu["cand_row_global"]
             c_peak_sid[i0:i1] = meta_cpu["peak_sid"]
-            c_peak_loc[i0:i1] = meta_cpu["peak_scan_local"][..., 1].numpy()
+            c_peak_loc[i0:i1] = meta_cpu["peak_orig_local"]
             del out, raw, meta, meta_cpu
             idx_s += 1
             if (idx_s % 200 == 0) or (i1 == N_bags):
@@ -1656,6 +1726,10 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--grammar-free-heads", type=int, default=4)
     sp_2a.add_argument("--gf-unexplained-only", action="store_true")
     sp_2a.add_argument("--use-mass-self-cal", action="store_true")
+    sp_2a.add_argument("--denoise-mode", type=str, default="raw", help="Pure-physics SpecDenoise mode (raw, A, B, C, AB, AC, BC, ABC)")
+    sp_2a.add_argument("--expanded-v4-data", action=argparse.BooleanOptionalAction, default=False, help="Stream 235k strictly V4-clean owners + 3.0M unblocked rivals")
+    sp_2a.add_argument("--expanded-v4-frac", type=float, default=0.80, help="Per-bag probability of sampling from V4ExpandedBagSource vs S3")
+    sp_2a.add_argument("--expanded-absent-frac", type=float, default=0.15, help="Fraction of V4ExpandedBagSource bags with truth dropped for Head 4")
     sp_2a.add_argument("--eval-after-dir", type=Path, default=None)
     sp_2a.add_argument("--eval-after-mode", choices=("kill_gate", "fast", "full"), default="fast")
     sp_2a.add_argument("--eval-batch-queries", type=int, default=2)
