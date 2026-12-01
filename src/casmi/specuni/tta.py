@@ -181,8 +181,13 @@ def run_specuni_tta_from_raw(
     G = int(meta["group_bag"].shape[0])
 
     # 1. Shared Molecule Trunk ONCE (O(N_mol))
-    mol_out = model.encode_molecules_once(batch, meta["physchem"])
     mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=model.cfg.a_max)
+    mol_out = model.encode_molecules_once(
+        batch,
+        meta["physchem"],
+        mol_bond_adj=mol_bond_adj,
+        mol_is_hetero=mol_is_hetero,
+    )
 
     # 2. Zero-RDKit WL uniqueness ONCE
     u_atom_cand, row_wl_u = compute_wl_for_unified_batch(

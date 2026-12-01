@@ -92,6 +92,10 @@ class SpecUniConfig:
     use_nl_triangle: bool = False  # Upgrade 1b: Rank-8 soft triangle update inside NeutralLossPairBias
     use_attn_pooling: bool = False  # Upgrade 2: Cross-Scan Transformer + 2-slot PMA + 4-head obs/abs/atom + 4-slot peak PMA + emission-weighted form_emb
 
+    # SpecUni v10-graphformer: Global Atom Graph-Transformer on top of local MPNN atom states (O(N_mol))
+    use_mol_graphormer: bool = False
+    mol_graphormer_layers: int = 2
+
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32

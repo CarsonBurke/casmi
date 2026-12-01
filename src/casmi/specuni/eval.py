@@ -537,7 +537,7 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="SpecUni v1 evaluation & v8-unify export CLI")
     p.add_argument("--ckpt", type=Path, required=True)
     p.add_argument("--out-dir", type=Path, required=True)
-    p.add_argument("--mode", choices=("kill_gate", "full"), default="kill_gate")
+    p.add_argument("--mode", choices=("kill_gate", "fast", "full"), default="kill_gate")
     p.add_argument("--batch-queries", type=int, default=4)
     p.add_argument("--rag-eval", action="store_true")
     p.add_argument("--tta", action="store_true", help="Enable zero-retraining shared-trunk SpecUni-TTA")
@@ -568,7 +568,7 @@ def main(argv: list[str] | None = None) -> None:
         results["swapguard_rag_np500_k128"] = sg_rag
         print("SWAPGUARD_RAG:", json.dumps(sg_rag, indent=2), flush=True)
 
-    if args.mode == "full":
+    if args.mode in ("fast", "full"):
         flash_root = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars"
         use_rag = bool(args.rag_eval and (model.lib_readout is not None or model.cfg.use_in_context_library))
         sc_suffix = "r4" if (model.lib_readout is None and model.cfg.use_in_context_library) else "r25"
@@ -646,75 +646,76 @@ def main(argv: list[str] | None = None) -> None:
         }
 
         # 4. W1 (2,736 strict + 1,713 disjoint + enveda-np-examples)
-        w1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input"
-        w1_pk = ROOT / "data/tmp/iso_unified_20261124/w1-packed"
-        w1_b = pl.read_parquet(w1_in / "bags.parquet")
-        w1_c = pl.read_parquet(w1_in / "lists_s3.parquet")
-        w1_lib = (
-            LibrarySidecar.open(flash_root / f"w1-{sc_suffix}", w1_in, w1_pk / "spectra", w1_pk / "packed", donor_readout=True, flash_analog=True)
-            if use_rag
-            else None
-        )
-        w1_sc = score_specuni_panel(
-            model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed",
-            device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib, use_tta=args.tta,
-        )
-        w1_sc.write_parquet(out_dir / "w1.parquet")
+        if args.mode == "full":
+            w1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input"
+            w1_pk = ROOT / "data/tmp/iso_unified_20261124/w1-packed"
+            w1_b = pl.read_parquet(w1_in / "bags.parquet")
+            w1_c = pl.read_parquet(w1_in / "lists_s3.parquet")
+            w1_lib = (
+                LibrarySidecar.open(flash_root / f"w1-{sc_suffix}", w1_in, w1_pk / "spectra", w1_pk / "packed", donor_readout=True, flash_analog=True)
+                if use_rag
+                else None
+            )
+            w1_sc = score_specuni_panel(
+                model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed",
+                device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib, use_tta=args.tta,
+            )
+            w1_sc.write_parquet(out_dir / "w1.parquet")
 
-        if str(ROOT) not in sys.path:
-            sys.path.insert(0, str(ROOT))
-        from scripts.w1_autopsy.inputs import load
-        from scripts.w1_autopsy.report import rank
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            from scripts.w1_autopsy.inputs import load
+            from scripts.w1_autopsy.report import rank
 
-        pack = load(ROOT / "data", include_v3=True)
-        for col in [c for c in ("specuni_score", "specuni_ll_fwd", "specuni_rag", "specuni_tta_score", "specuni_tta_rag") if c in w1_sc.columns]:
-            agg = w1_sc.group_by(["bag_id", "ik14"]).agg(pl.col(col).max().alias("_sc"))
-            df = pack.rows.join(agg, on=["bag_id", "ik14"], how="left").with_columns(pl.col("_sc").fill_null(-10.0))
-            per = rank(pack.queries, df, ("_sc",))
-            strict = per.filter("guarded")
-            disj = strict.filter(~pl.col("any_candidate_identity_donor"))
-            np_sub = strict.filter(pl.col("pool") == "np")
-            results[f"w1_{col}"] = {
-                "strict_2736": round(float(strict["_sc"].mean()), 5),
-                "disjoint_1713": round(float(disj["_sc"].mean()), 5),
-                "w1_pool_np": round(float(np_sub["_sc"].mean()), 5) if np_sub.height else None,
-            }
+            pack = load(ROOT / "data", include_v3=True)
+            for col in [c for c in ("specuni_score", "specuni_ll_fwd", "specuni_rag", "specuni_tta_score", "specuni_tta_rag") if c in w1_sc.columns]:
+                agg = w1_sc.group_by(["bag_id", "ik14"]).agg(pl.col(col).max().alias("_sc"))
+                df = pack.rows.join(agg, on=["bag_id", "ik14"], how="left").with_columns(pl.col("_sc").fill_null(-10.0))
+                per = rank(pack.queries, df, ("_sc",))
+                strict = per.filter("guarded")
+                disj = strict.filter(~pl.col("any_candidate_identity_donor"))
+                np_sub = strict.filter(pl.col("pool") == "np")
+                results[f"w1_{col}"] = {
+                    "strict_2736": round(float(strict["_sc"].mean()), 5),
+                    "disjoint_1713": round(float(disj["_sc"].mean()), 5),
+                    "w1_pool_np": round(float(np_sub["_sc"].mean()), 5) if np_sub.height else None,
+                }
 
-        # 5. Export v8-unify parquets if requested (stock + optional tta subdir)
-        if args.export_dir is not None:
-            exp = Path(args.export_dir)
-            exp.mkdir(parents=True, exist_ok=True)
+            # 5. Export v8-unify parquets if requested (stock + optional tta subdir)
+            if args.export_dir is not None:
+                exp = Path(args.export_dir)
+                exp.mkdir(parents=True, exist_ok=True)
 
-            def _export_one(df: pl.DataFrame, path: Path, has_rag: bool, *, tta_cols: bool = False) -> None:
-                sc_c = "specuni_tta_score" if tta_cols else "specuni_score"
-                fw_c = "specuni_tta_ll_fwd" if tta_cols else "specuni_ll_fwd"
-                pa_c = "specuni_tta_p_absent" if tta_cols else "specuni_p_absent"
-                rg_c = "specuni_tta_rag" if tta_cols else "specuni_rag"
-                aggs = [
-                    pl.col(sc_c).max().alias("specuni_v2_norag"),
-                    pl.col(fw_c).max().alias("specuni_v2_fwd"),
-                    pl.col(pa_c).first().alias("specuni_v2_p_absent"),
-                ]
-                if has_rag and rg_c in df.columns:
-                    aggs.append(pl.col(rg_c).max().alias("specuni_v2_rag"))
-                df.group_by(["qid", "ik14"]).agg(aggs).write_parquet(path)
+                def _export_one(df: pl.DataFrame, path: Path, has_rag: bool, *, tta_cols: bool = False) -> None:
+                    sc_c = "specuni_tta_score" if tta_cols else "specuni_score"
+                    fw_c = "specuni_tta_ll_fwd" if tta_cols else "specuni_ll_fwd"
+                    pa_c = "specuni_tta_p_absent" if tta_cols else "specuni_p_absent"
+                    rg_c = "specuni_tta_rag" if tta_cols else "specuni_rag"
+                    aggs = [
+                        pl.col(sc_c).max().alias("specuni_v2_norag"),
+                        pl.col(fw_c).max().alias("specuni_v2_fwd"),
+                        pl.col(pa_c).first().alias("specuni_v2_p_absent"),
+                    ]
+                    if has_rag and rg_c in df.columns:
+                        aggs.append(pl.col(rg_c).max().alias("specuni_v2_rag"))
+                    df.group_by(["qid", "ik14"]).agg(aggs).write_parquet(path)
 
-            _export_one(w1_sc, exp / "w1.parquet", use_rag, tta_cols=False)
-            _export_one(h1_sc, exp / "h1.parquet", use_rag, tta_cols=False)
-            _export_one(np_sc, exp / "np500.parquet", use_rag, tta_cols=False)
-            _export_one(sg["right_df"], exp / "sg_right.parquet", False, tta_cols=False)
-            _export_one(sg["perm_df"], exp / "sg_perm.parquet", False, tta_cols=False)
-            results["v8_export_dir"] = str(exp)
+                _export_one(w1_sc, exp / "w1.parquet", use_rag, tta_cols=False)
+                _export_one(h1_sc, exp / "h1.parquet", use_rag, tta_cols=False)
+                _export_one(np_sc, exp / "np500.parquet", use_rag, tta_cols=False)
+                _export_one(sg["right_df"], exp / "sg_right.parquet", False, tta_cols=False)
+                _export_one(sg["perm_df"], exp / "sg_perm.parquet", False, tta_cols=False)
+                results["v8_export_dir"] = str(exp)
 
-            if args.tta:
-                exp_tta = exp.parent / f"{exp.name}_tta"
-                exp_tta.mkdir(parents=True, exist_ok=True)
-                _export_one(w1_sc, exp_tta / "w1.parquet", use_rag, tta_cols=True)
-                _export_one(h1_sc, exp_tta / "h1.parquet", use_rag, tta_cols=True)
-                _export_one(np_sc, exp_tta / "np500.parquet", use_rag, tta_cols=True)
-                _export_one(sg["right_df"], exp_tta / "sg_right.parquet", False, tta_cols=True)
-                _export_one(sg["perm_df"], exp_tta / "sg_perm.parquet", False, tta_cols=True)
-                results["v8_export_tta_dir"] = str(exp_tta)
+                if args.tta:
+                    exp_tta = exp.parent / f"{exp.name}_tta"
+                    exp_tta.mkdir(parents=True, exist_ok=True)
+                    _export_one(w1_sc, exp_tta / "w1.parquet", use_rag, tta_cols=True)
+                    _export_one(h1_sc, exp_tta / "h1.parquet", use_rag, tta_cols=True)
+                    _export_one(np_sc, exp_tta / "np500.parquet", use_rag, tta_cols=True)
+                    _export_one(sg["right_df"], exp_tta / "sg_right.parquet", False, tta_cols=True)
+                    _export_one(sg["perm_df"], exp_tta / "sg_perm.parquet", False, tta_cols=True)
+                    results["v8_export_tta_dir"] = str(exp_tta)
 
         if device.type == "cuda":
             # Conservative 5090 -> 2xT4 FP16 throughput scaling: ~6.0x single-T4 / 2 GPUs = 3.0x wall
