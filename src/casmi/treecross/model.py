@@ -100,6 +100,8 @@ class TreeCrossConfig:
     use_dead_scan_veto: bool = False
     dead_scan_min_expl: float = 0.10
     dead_scan_good_thresh: float = 0.25
+    use_nl_pair_bias: bool = False
+    use_nl_triangle: bool = False
 
     @classmethod
     def from_checkpoint(cls, config: dict) -> TreeCrossConfig:
@@ -372,6 +374,11 @@ class MultiScanBagEncoder(nn.Module):
         if self.scan_stepped_bias is not None:
             nn.init.zeros_(self.scan_stepped_bias[-1].weight)
             nn.init.zeros_(self.scan_stepped_bias[-1].bias)
+        self.nl_bias = (
+            NeutralLossPairBias(cfg.spec_heads, use_triangle=cfg.use_nl_triangle)
+            if cfg.use_nl_pair_bias
+            else None
+        )
         self.rope = MassRoPE(cfg.spec_heads, d // cfg.spec_heads)
         self.blocks = nn.ModuleList(
             PeakAttnBlock(d, cfg.spec_heads, cfg.spec_ffn_mult, cfg.dropout) for _ in range(cfg.spec_layers)
@@ -475,6 +482,8 @@ class MultiScanBagEncoder(nn.Module):
         idx_j = si[:, None, None, :].expand(B, H, P, P)
         pair_idx = (idx_i * S + idx_j).reshape(B * H, P * P)
         p_bias = sb.reshape(B * H, S * S).gather(1, pair_idx).view(B, H, P, P)
+        if self.nl_bias is not None:
+            p_bias = p_bias + self.nl_bias(mz, pmz, w, valid).to(p_bias.dtype)
         eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
         p_bias = p_bias.masked_fill(~(valid[:, None, None, :] | eye_p), _neg_mask(p_bias.dtype))
 
@@ -487,6 +496,160 @@ class MultiScanBagEncoder(nn.Module):
         pooled = torch.einsum("bph,bpd->bhd", pw, qp).reshape(B, -1)
         z_spec = F.normalize(self.embed_out(pooled.float()), dim=-1, eps=1e-6)
         return qp, z_spec, cos, sin, sb
+
+
+# 32 exact monoisotopic chemical neutral-loss masses (Da):
+# 18 universal + 14 NP / glycoside / acyl / conjugate
+_NEUTRAL_LOSS_MASSES: tuple[float, ...] = (
+    # 18 universal: H2, CH2, CH3, CH4, NH3, H2O, HF, C2H2, HCN, CO, C2H4, CH2O, CH3OH, H2S, HCl, C2H2O, C3H6, CO2
+    2.0156500645,
+    14.0156500645,
+    15.0234750967,
+    16.0313001289,
+    17.0265491011,
+    18.0105646840,
+    20.0062281950,
+    26.0156500645,
+    27.0108990367,
+    27.9949146196,
+    28.0313001289,
+    30.0105646840,
+    32.0262147485,
+    33.9877212389,
+    35.9766777142,
+    42.0105646840,
+    42.0469501934,
+    43.9898292391,
+    # 14 NP/glyco/acyl/conjugate: CH2O2, C2H4O2, SO3, HPO3, malonyl(C3H2O3), H3PO4, C7H6O2,
+    # pentose(C5H8O4), deoxyhex(C6H10O4), coumaroyl(C9H6O2), hexose(C6H10O5), caffeoyl(C9H6O3),
+    # glucuronide(C6H8O6), feruloyl(C10H8O3)
+    46.0054793036,
+    60.0211293681,
+    79.9568150331,
+    79.9663308894,
+    86.0003939232,
+    97.9768955734,
+    122.0367794325,
+    132.0422587361,
+    146.0579088006,
+    146.0367794325,
+    162.0528234202,
+    162.0316940521,
+    176.0320879753,
+    176.0473441166,
+)
+_PROTON_MASS = 1.007276466621
+
+
+class NeutralLossPairBias(nn.Module):
+    """Exact FP64 neutral-loss bank + multi-scale Fourier + precursor complementarity + optional Rank-8 Soft Triangle Update.
+
+    Computed O(B_q) ONCE per spectrum bag. Strictly candidate-independent (SwapGuard-safe) and zero-init at step 0.
+    """
+
+    N_FEAT = 55  # 3 (dir/log_dmz/same_ion) + 32 (NL RBF) + 16 (Fourier) + 3 (prec comp) + 1 (log_w_ratio)
+
+    def __init__(self, n_heads: int, *, use_triangle: bool = True):
+        super().__init__()
+        self.n_heads = int(n_heads)
+        self.use_triangle = bool(use_triangle)
+        self.register_buffer("nl_masses", torch.tensor(_NEUTRAL_LOSS_MASSES, dtype=torch.float64), persistent=False)
+        # 8 log-spaced period scales from 0.01 Da to 500 Da -> angular frequencies 2*pi/scale
+        scales = torch.logspace(math.log10(0.01), math.log10(500.0), 8, dtype=torch.float64)
+        self.register_buffer("fourier_w", (2.0 * math.pi) / scales, persistent=False)
+
+        self.in_proj = nn.Linear(self.N_FEAT, 32)
+        if self.use_triangle:
+            self.tri_l = nn.Linear(32, 8)
+            self.tri_lg = nn.Linear(32, 8)
+            self.tri_r = nn.Linear(32, 8)
+            self.tri_rg = nn.Linear(32, 8)
+            self.tri_ln = nn.LayerNorm(8)
+            self.tri_out = nn.Linear(8, 32)
+            nn.init.zeros_(self.tri_out.weight)
+            nn.init.zeros_(self.tri_out.bias)
+        else:
+            self.tri_l = self.tri_lg = self.tri_r = self.tri_rg = self.tri_ln = self.tri_out = None
+
+        self.out_proj = nn.Linear(32, self.n_heads)
+        nn.init.zeros_(self.out_proj.weight)
+        nn.init.zeros_(self.out_proj.bias)
+
+    def forward(
+        self,
+        mz: torch.Tensor,  # (B, P) float64
+        pmz: torch.Tensor,  # (B, P) float32/float64
+        w: torch.Tensor,  # (B, P) float32
+        valid: torch.Tensor,  # (B, P) bool
+    ) -> torch.Tensor:
+        dev = mz.device
+        both_v = valid[:, :, None] & valid[:, None, :]  # (B, P, P)
+        with torch.autocast(dev.type, enabled=False):
+            mz64 = mz.double()
+            pmz64 = pmz.double()
+            dmz_signed = mz64[:, :, None] - mz64[:, None, :]  # (B, P, P)
+            abs_dmz = dmz_signed.abs()
+            max_mz = torch.maximum(mz64[:, :, None], mz64[:, None, :]).clamp(min=1.0)
+
+            # 1. 3-dim directional exact mass diff & cross-CE same-ion link
+            tol_same = torch.clamp(15e-6 * max_mz, min=0.005)
+            same_ion = torch.exp(-0.5 * (abs_dmz / tol_same).square())
+            dir_sign = torch.tanh(dmz_signed / 0.05)
+            log_dmz = torch.log1p(abs_dmz) / 6.0
+
+            # 2. 32-dim exact monoisotopic chemical neutral-loss bank
+            sigma_nl = torch.clamp(15e-6 * max_mz, min=0.004)
+            nl_diff = (abs_dmz[..., None] - self.nl_masses[None, None, None, :]) / sigma_nl[..., None]
+            nl_rbf = torch.exp(-0.5 * nl_diff.square())
+
+            # 3. 16-dim multi-scale Fourier encoding of |dmz_signed|
+            ang = abs_dmz[..., None] * self.fourier_w[None, None, None, :]
+            fourier_feat = torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1)
+
+            # 4. 3-dim precursor-loss complementarity (pos / neg / radical)
+            mz_sum = mz64[:, :, None] + mz64[:, None, :]
+            pmz_ref = 0.5 * (pmz64[:, :, None] + pmz64[:, None, :])
+            tol_comp = torch.clamp(20e-6 * pmz_ref.clamp(min=1.0), min=0.006)
+            comp_pos = torch.exp(-0.5 * ((mz_sum - (pmz_ref + _PROTON_MASS)) / tol_comp).square())
+            comp_neg = torch.exp(-0.5 * ((mz_sum - (pmz_ref - _PROTON_MASS)) / tol_comp).square())
+            comp_rad = torch.exp(-0.5 * ((mz_sum - pmz_ref) / tol_comp).square())
+
+            # 5. 1-dim log-intensity ratio
+            lw = torch.log(w.float().clamp(min=1e-4))
+            log_w_ratio = ((lw[:, None, :] - lw[:, :, None]) / 5.0).clamp(-3.0, 3.0)
+
+            feat = torch.cat(
+                [
+                    dir_sign.float()[..., None],
+                    log_dmz.float()[..., None],
+                    same_ion.float()[..., None],
+                    nl_rbf.float(),
+                    fourier_feat.float(),
+                    comp_pos.float()[..., None],
+                    comp_neg.float()[..., None],
+                    comp_rad.float()[..., None],
+                    log_w_ratio[..., None],
+                ],
+                dim=-1,
+            )
+            feat = feat.masked_fill(~both_v[..., None], 0.0)
+
+        dtype = torch.get_autocast_dtype(dev.type) if torch.is_autocast_enabled(dev.type) else self.in_proj.weight.dtype
+        z = F.gelu(self.in_proj(feat.to(dtype)))
+        if self.use_triangle and self.tri_l is not None:
+            l_t = self.tri_l(z) * torch.sigmoid(self.tri_lg(z))
+            r_t = self.tri_r(z) * torch.sigmoid(self.tri_rg(z))
+            mask_f = both_v[..., None].to(z.dtype)
+            l_t = l_t * mask_f
+            r_t = r_t * mask_f
+            p_valid_cnt = valid.float().sum(dim=-1).clamp(min=1.0)
+            # Compute triangle contraction in FP32 for FP16 safety (B*8 tiny PxP GEMMs)
+            l_32 = l_t.float().permute(0, 3, 1, 2)  # (B, 8, P, P)
+            r_32 = r_t.float().permute(0, 3, 1, 2)  # (B, 8, P, P)
+            tri = torch.matmul(l_32, r_32).permute(0, 2, 3, 1) / torch.sqrt(p_valid_cnt)[:, None, None, None]
+            z = z + self.tri_out(self.tri_ln(tri.to(z.dtype)))
+            z = z * mask_f
+        return self.out_proj(z).permute(0, 3, 1, 2).contiguous()
 
 
 class MISTPairBias(nn.Module):

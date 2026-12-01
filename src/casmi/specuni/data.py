@@ -321,11 +321,16 @@ def build_head2_frags_from_head1(
     cand_mol: torch.Tensor,  # (B_q, C) int64
     cand_valid: torch.Tensor,  # (B_q, C) bool
     a_max: int = 80,
+    *,
+    use_real_frag_atoms: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Derive `(frag_code (B_q, C, P), frag_stat (B_q, C, P, 3), frag_atoms (B_q, C, P, A_max))`
     directly on GPU from Head 1's matched `supported`, `dmz_ppm`, `log_p_det_peak` & molecule bitmasks.
 
     Zero duplicate fragment matching pass!
+    When `use_real_frag_atoms=True` (SpecUni v7-arch Upgrade 0), projects the actual Head-1 matched
+    fragment atom bitmasks (`raw["frag_lo"]` / `raw["frag_hi"]`, probability-weighted by `ew`) onto
+    `(B_q, C, P, A_max)` instead of marking all heavy atoms of the molecule.
     """
     B_q, C, P = grid_peak_idx.shape
     dev = grid_peak_idx.device
@@ -342,12 +347,80 @@ def build_head2_frags_from_head1(
     frag_code = supp.long()
     frag_stat = torch.stack([(-lpd / 5.0).clamp(0.0, 3.0), gain.clamp(0.0, 4.0), dmz.clamp(-2.0, 2.0)], dim=-1)
 
-    # Atom mask per matched peak: mark all valid atoms of the candidate proportionally (exact bitmask union when available)
     na = raw["m_atoms"].long()
     cm_safe = cand_mol.clamp(0, na.shape[0] - 1)
     a_ar = torch.arange(a_max, device=dev)[None, None, None, :]
     mol_a_ok = a_ar < na[cm_safe][:, :, None, None].clamp(max=a_max)
-    frag_atoms = supp[:, :, :, None] & mol_a_ok
+
+    if (
+        not use_real_frag_atoms
+        or "e_peak" not in fwd_ev
+        or "e_row" not in fwd_ev
+        or "ew" not in fwd_ev
+        or "real_e" not in fwd_ev
+        or "frag_lo" not in raw
+        or "row_formula" not in physical
+    ):
+        frag_atoms = supp[:, :, :, None] & mol_a_ok
+        return frag_code, frag_stat, frag_atoms
+
+    # Upgrade 0: exact Head-1 matched fragment atom bitmask projection (zero GPU->CPU sync!)
+    if "formula_mol" in physical:
+        U = int(physical["formula_mol"].shape[0])
+    elif "n_formulas" in physical:
+        U = int(physical["n_formulas"])
+    else:
+        U = max(1, int(physical["row_formula"].max().item()) + 1)
+
+    f_lo = raw["frag_lo"]
+    f_hi = raw["frag_hi"]
+    F_tot = f_lo.shape[0]
+    fm, _, fv, _ = segments(raw["m_frags"].long(), F_tot)
+    nu = raw["m_formulas"].long()
+    ustart = torch.cumsum(nu, dim=0) - nu
+    f_u = (ustart[fm] + raw["frag_formula"].long()).clamp(0, U - 1)
+
+    # Chunked bitmask unpack -> per-formula atom union (U, a_max) to bound peak VRAM on giant H1 bags
+    form_cnt = torch.zeros((U, a_max), dtype=torch.float32, device=dev)
+    n_lo = min(a_max, 64)
+    bits_lo = torch.arange(n_lo, device=dev, dtype=torch.int64)
+    bits_hi = torch.arange(max(0, a_max - 64), device=dev, dtype=torch.int64)
+    chunk = 65536
+    for f0 in range(0, F_tot, chunk):
+        f1 = min(f0 + chunk, F_tot)
+        fv_c = fv[f0:f1]
+        fu_c = f_u[f0:f1]
+        lo_m = ((f_lo[f0:f1, None] >> bits_lo[None, :]) & 1).float()
+        if a_max > 64:
+            hi_m = ((f_hi[f0:f1, None] >> bits_hi[None, :]) & 1).float()
+            bits_c = torch.cat((lo_m, hi_m), dim=-1)
+        else:
+            bits_c = lo_m
+        form_cnt.index_add_(0, fu_c, bits_c * fv_c[:, None].float())
+    form_atoms = (form_cnt > 0.5).float()  # (U, a_max)
+
+    # Probability-weighted projection of matched edges onto each observed peak q in [0, Q)
+    e_peak = fwd_ev["e_peak"].long()
+    e_row = fwd_ev["e_row"].long()
+    ew = fwd_ev["ew"].float()
+    real_e = fwd_ev["real_e"].bool()
+    row_form = physical["row_formula"].long().clamp(0, U - 1)
+    e_form = row_form[e_row.clamp(0, row_form.shape[0] - 1)]
+    e_w = torch.where(real_e, ew, torch.zeros_like(ew))
+    ep_safe = torch.where(real_e, e_peak.clamp(0, Q - 1), torch.zeros_like(e_peak))
+
+    peak_atom_prob = torch.zeros((Q, a_max), dtype=torch.float32, device=dev)
+    E_tot = e_peak.shape[0]
+    for e0 in range(0, E_tot, chunk):
+        e1 = min(e0 + chunk, E_tot)
+        peak_atom_prob.index_add_(0, ep_safe[e0:e1], e_w[e0:e1, None] * form_atoms[e_form[e0:e1]])
+
+    gp_prob = peak_atom_prob[gp_safe]  # (B_q, C, P, a_max)
+    p_max_prob = gp_prob.amax(dim=-1, keepdim=True)
+    thresh = (0.5 * p_max_prob).clamp(min=1e-6, max=0.25)
+    real_mask = (gp_prob >= thresh) & (p_max_prob > 1e-6)
+    has_bits = real_mask.any(dim=-1, keepdim=True)
+    frag_atoms = torch.where(has_bits, real_mask, mol_a_ok) & supp[:, :, :, None] & mol_a_ok
     return frag_code, frag_stat, frag_atoms
 
 
@@ -845,7 +918,14 @@ def run_unified_step_from_raw(
     )
 
     frag_code, frag_stat, frag_atoms = build_head2_frags_from_head1(
-        fwd_ev, raw, physical, grid_peak_idx, cand_mol, cand_valid, a_max=model.cfg.a_max
+        fwd_ev,
+        raw,
+        physical,
+        grid_peak_idx,
+        cand_mol,
+        cand_valid,
+        a_max=model.cfg.a_max,
+        use_real_frag_atoms=model.cfg.use_real_frag_atoms,
     )
 
     # 5. Encode spectra ONCE on B_r right bags, and index shifted qp for B_p perm bags (ZERO duplicate spec trunk!)
