@@ -923,6 +923,32 @@ def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
     return out
 
 
+def _apply_spec_bag_ce_dropout(
+    spec_batch: dict[str, torch.Tensor],
+    drop_u: torch.Tensor | None,
+    bag_scans: torch.Tensor,
+    bag_s_valid: torch.Tensor,
+    n_uspectra: int,
+    *,
+    head1_only: bool = False,
+) -> dict[str, torch.Tensor]:
+    """Apply per-unique-scan CE=NaN dropout to dense spec_batch unless head1_only=True."""
+    if drop_u is None or head1_only:
+        return spec_batch
+    out = dict(spec_batch)
+    bs_u = bag_scans.clamp(0, max(0, int(n_uspectra) - 1))
+    drop_bs = drop_u[bs_u] & bag_s_valid  # (B_tot, s_max)
+    out["s_ce"] = torch.where(
+        drop_bs[:, :, None], torch.full_like(out["s_ce"], float("nan")), out["s_ce"]
+    )
+    p_si = out["scan_idx"].clamp(0, max(0, drop_bs.shape[1] - 1))
+    drop_bp = drop_bs.gather(1, p_si) & out["peak_valid"]
+    out["ce"] = torch.where(
+        drop_bp[:, :, None], torch.full_like(out["ce"], float("nan")), out["ce"]
+    )
+    return out
+
+
 def run_unified_step_from_raw(
     model,
     raw: dict[str, torch.Tensor],
@@ -1007,18 +1033,14 @@ def run_unified_step_from_raw(
         spec_batch, peak_scan_local = build_spec_bag_tensors_gpu(
             raw, shape, meta["bag_scans"], meta["bag_s_valid"], p_max=model.cfg.p_max, s_max=model.cfg.s_max
         )
-    if drop_u is not None:
-        spec_batch = dict(spec_batch)
-        bs_u = meta["bag_scans"].clamp(0, max(0, int(shape.uspectra) - 1))
-        drop_bs = drop_u[bs_u] & meta["bag_s_valid"]  # (B_tot, s_max)
-        spec_batch["s_ce"] = torch.where(
-            drop_bs[:, :, None], torch.full_like(spec_batch["s_ce"], float("nan")), spec_batch["s_ce"]
-        )
-        p_si = spec_batch["scan_idx"].clamp(0, max(0, drop_bs.shape[1] - 1))
-        drop_bp = drop_bs.gather(1, p_si) & spec_batch["peak_valid"]
-        spec_batch["ce"] = torch.where(
-            drop_bp[:, :, None], torch.full_like(spec_batch["ce"], float("nan")), spec_batch["ce"]
-        )
+    spec_batch = _apply_spec_bag_ce_dropout(
+        spec_batch,
+        drop_u,
+        meta["bag_scans"],
+        meta["bag_s_valid"],
+        int(shape.uspectra),
+        head1_only=bool(getattr(model.cfg, "ce_drop_head1_only", False)),
+    )
     inst_valid = meta["inst_valid"]
     inst_group = meta["inst_group"]
     inst_cand = meta["inst_to_cand"]

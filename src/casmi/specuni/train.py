@@ -429,6 +429,7 @@ def run_profile(args: argparse.Namespace) -> None:
         use_latent_ce=v9o or bool(getattr(args, "use_latent_ce", False)),
         use_prec_iso_obs=v9o or bool(getattr(args, "use_prec_iso_obs", False)),
         ce_drop_prob=(float(args.ce_drop_prob) if float(getattr(args, "ce_drop_prob", 0.0)) > 0.0 else (0.40 if v9o else 0.0)),
+        ce_drop_head1_only=bool(getattr(args, "ce_drop_head1_only", False)),
         ce_aux_weight=(float(args.ce_aux_weight) if float(getattr(args, "ce_aux_weight", 0.0)) > 0.0 else (0.15 if v9o else 0.0)),
         use_grammar_free_nl=bool(getattr(args, "use_grammar_free_nl", False)),
         grammar_free_dim=int(getattr(args, "grammar_free_dim", 128)),
@@ -884,6 +885,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             use_latent_ce=v9o or bool(getattr(args, "use_latent_ce", False)),
             use_prec_iso_obs=v9o or bool(getattr(args, "use_prec_iso_obs", False)),
             ce_drop_prob=float(getattr(args, "ce_drop_prob", 0.40 if v9o else 0.0)),
+            ce_drop_head1_only=bool(getattr(args, "ce_drop_head1_only", False)),
             ce_aux_weight=float(getattr(args, "ce_aux_weight", 0.15 if v9o else 0.0)),
             use_grammar_free_nl=bool(getattr(args, "use_grammar_free_nl", False)),
             grammar_free_dim=int(getattr(args, "grammar_free_dim", 128)),
@@ -1421,6 +1423,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--use-latent-ce", action="store_true")
     sp_p.add_argument("--use-prec-iso-obs", action="store_true")
     sp_p.add_argument("--ce-drop-prob", type=float, default=0.0)
+    sp_p.add_argument("--ce-drop-head1-only", action="store_true")
     sp_p.add_argument("--ce-aux-weight", type=float, default=0.0)
     sp_p.add_argument("--p-max", type=int, default=160)
     sp_p.add_argument("--use-grammar-free-nl", action="store_true")
@@ -1491,6 +1494,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--use-latent-ce", action="store_true")
     sp_2a.add_argument("--use-prec-iso-obs", action="store_true")
     sp_2a.add_argument("--ce-drop-prob", type=float, default=0.0)
+    sp_2a.add_argument("--ce-drop-head1-only", action="store_true")
     sp_2a.add_argument("--ce-aux-weight", type=float, default=0.0)
     sp_2a.add_argument("--p-max", type=int, default=160)
     sp_2a.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)

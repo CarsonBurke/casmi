@@ -329,3 +329,68 @@ def test_v13_gf_unexplained_only_masking_and_param_groups() -> None:
     reg_param_ids = {id(p) for p in reg_decay_g[0]["params"]}
     assert id(m.grammar_free_nl.gf_to_x.weight) in reg_param_ids
     assert m.mol_graphormer is not None and id(m.mol_graphormer.layers[0].out_proj.weight) in reg_param_ids
+
+
+def test_v15_clean_ce_head1_only_dropout_and_no_prec_iso() -> None:
+    """v15-clean-ce: Head-1-only LatentCE + gf_unexplained_only, no prec_iso_obs/MolGraphormer, spec_batch CE intact."""
+    from casmi.specuni.data import _apply_spec_bag_ce_dropout
+
+    torch.manual_seed(77)
+    cfg = _v12_tiny_cfg(
+        use_latent_ce=True,
+        use_prec_iso_obs=False,
+        use_mol_graphormer=False,
+        use_grammar_free_nl=True,
+        gf_unexplained_only=True,
+        ce_drop_prob=0.20,
+        ce_drop_head1_only=True,
+        ce_aux_weight=0.15,
+    )
+    m = SpecUni(cfg).train()
+    assert m.latent_ce_est is not None
+    assert m.grammar_free_nl is not None
+    assert m.mol_graphormer is None
+    assert m.spec.prec_iso_cond is None
+    assert m.duel_head.scan_obs_enc is None
+
+    batch = _make_synthetic_batch(cfg, B_q=2, C=4, P=12, S_scans=3, seed=79)
+    sb = batch["spec_batch"]
+    drop_u = torch.ones(8, dtype=torch.bool)
+    bag_scans = torch.tensor([[0, 1, 2, 0], [3, 4, 5, 0]], dtype=torch.long)
+    bag_s_valid = sb["s_valid"]
+
+    # head1_only=True leaves spec_batch s_ce & ce untouched (no NaNs injected into MultiScanBagEncoder)
+    sb_h1_only = _apply_spec_bag_ce_dropout(sb, drop_u, bag_scans, bag_s_valid, 8, head1_only=True)
+    assert torch.equal(sb_h1_only["s_ce"].nan_to_num(-999.0), sb["s_ce"].nan_to_num(-999.0))
+    assert torch.equal(sb_h1_only["ce"].nan_to_num(-999.0), sb["ce"].nan_to_num(-999.0))
+    assert torch.isfinite(sb_h1_only["s_ce"][bag_s_valid][:, 0]).all()
+
+    # head1_only=False (default compat) drops valid scans & peaks to NaN
+    sb_both = _apply_spec_bag_ce_dropout(sb, drop_u, bag_scans, bag_s_valid, 8, head1_only=False)
+    assert torch.isnan(sb_both["s_ce"][bag_s_valid]).all()
+    assert torch.isnan(sb_both["ce"][sb["peak_valid"]]).all()
+
+    # Forward + backward with Head-1 CE aux loss produces finite gradients
+    base_ce = torch.tensor([[15.0, 35.0, 65.0], [15.0, 35.0, 65.0]])
+    base_lp = torch.log_softmax(torch.zeros(2, 3), dim=-1)
+    _, _, ce_hat = m.latent_ce_est(torch.randn(2, 9), base_ce, base_lp)
+    batch["fwd_ev"]["ce_hat"] = ce_hat
+    batch["fwd_ev"]["ce_true_eff"] = torch.tensor([25.0, 50.0])
+    batch["fwd_ev"]["ce_has_true"] = torch.tensor([1.0, 1.0])
+
+    out = m.forward_unified(**batch)
+    assert out.r_gf is not None
+    assert torch.isfinite(out.score).all()
+    loss_out = compute_specuni_loss(
+        out,
+        truth_idx=torch.tensor([0, 1], dtype=torch.long),
+        cand_valid=batch["cand_valid"],
+        bag_has_truth=torch.tensor([True, True], dtype=torch.bool),
+        active=torch.tensor([True, True], dtype=torch.bool),
+        ce_aux_weight=cfg.ce_aux_weight,
+    )
+    assert torch.isfinite(loss_out.total)
+    loss_out.total.backward()
+    assert m.grammar_free_nl.gf_to_x.weight.grad is not None
+    assert torch.isfinite(m.grammar_free_nl.gf_to_x.weight.grad).all()
+    assert any(p.grad is not None and float(p.grad.abs().sum()) > 0 for p in m.latent_ce_est.parameters())
