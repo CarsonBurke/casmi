@@ -155,13 +155,14 @@ def score_specuni_panel(
         "specuni_p_absent": [],
         "specuni_gate": [],
     }
-    if library_sidecar is not None and model.lib_readout is not None:
+    has_rag_cap = (model.lib_readout is not None) or bool(model.cfg.use_in_context_library)
+    if library_sidecar is not None and has_rag_cap:
         out_rows["specuni_rag"] = []
     if use_tta:
         out_rows["specuni_tta_score"] = []
         out_rows["specuni_tta_ll_fwd"] = []
         out_rows["specuni_tta_p_absent"] = []
-        if library_sidecar is not None and model.lib_readout is not None:
+        if library_sidecar is not None and has_rag_cap:
             out_rows["specuni_tta_rag"] = []
 
     from concurrent.futures import ThreadPoolExecutor
@@ -190,7 +191,7 @@ def score_specuni_panel(
             meta = _move_to_dev(meta_cpu, device)
 
             lib_ev = None
-            if library_sidecar is not None and model.lib_readout is not None:
+            if library_sidecar is not None and has_rag_cap:
                 b_ids = np.asarray([b["id"] for b in chunk], dtype=np.int64)
                 lib_ev = assemble_sidecar_for_treecross(
                     library_sidecar,
@@ -233,21 +234,26 @@ def score_specuni_panel(
                 rg_np = sc_np
                 if lib_ev is not None:
                     with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
-                        out_rg = model.forward_rag_from_base(
-                            h_base=out_nr.h_base,
-                            qp=out_nr.qp,
-                            w=meta["sb_w"],
-                            peak_valid=meta["sb_peak_valid"],
-                            cand_valid=meta["cand_valid"],
-                            cand_formula_id=meta["cand_formula_id"],
-                            ll_fwd=out_nr.ll_fwd,
-                            ll_ion=out_nr.ll_ion,
-                            s_duel=out_nr.s_duel,
-                            explained_bag=out_nr.explained_bag,
-                            unmatched_bag=out_nr.unmatched_bag,
-                            bag_spec_gate=out_nr.bag_spec_gate,
-                            library=lib_ev,
-                        )
+                        if model.cfg.use_in_context_library:
+                            out_rg, _ = run_unified_step_from_raw(
+                                model, raw, shape, meta, chunk_k=chunk_k, library=lib_ev, compute_perm=False
+                            )
+                        else:
+                            out_rg = model.forward_rag_from_base(
+                                h_base=out_nr.h_base,
+                                qp=out_nr.qp,
+                                w=meta["sb_w"],
+                                peak_valid=meta["sb_peak_valid"],
+                                cand_valid=meta["cand_valid"],
+                                cand_formula_id=meta["cand_formula_id"],
+                                ll_fwd=out_nr.ll_fwd,
+                                ll_ion=out_nr.ll_ion,
+                                s_duel=out_nr.s_duel,
+                                explained_bag=out_nr.explained_bag,
+                                unmatched_bag=out_nr.unmatched_bag,
+                                bag_spec_gate=out_nr.bag_spec_gate,
+                                library=lib_ev,
+                            )
                     rg_np = out_rg.score.float().cpu().numpy()
                     del out_rg
                 del out_nr
@@ -348,6 +354,185 @@ def _eval_swapguard(
     return res
 
 
+def _eval_rag_swapguard(
+    model: SpecUni,
+    out_dir: Path,
+    device: torch.device,
+    *,
+    batch_queries: int = 4,
+) -> dict:
+    """RAG SwapGuard stress-test on NP500-k128 using `np500-k128-r4` sidecar.
+
+    Right pass: each bag gets its own spectrum + own `np500-k128-r4` `LibraryEvidence`.
+    Perm pass: circularly shifts each bag's spectrum AND `peak`/`donor` from bag `(i+1)%N`
+    (`same_key=False, same_metric_key=False`) while keeping bag `i`'s candidates and `pair`
+    features, verifying `perm <= 0.100, median_rho <= 0.250` under RAG!
+    """
+    from casmi.isoformer.library import LibraryEvidence
+    from casmi.specuni.data import FastBagPacker
+    from casmi.treecross.rag import assemble_sidecar_for_treecross
+
+    flash_root = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars"
+    np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
+    np_ev = ROOT / "data/tmp/iso_unified_20261124/eval/np500-k128"
+    np_lbl_b = pl.read_parquet(np_ev / "bags.parquet").filter(pl.col("variant") == "primary")
+    np_lbl_c = pl.read_parquet(np_ev / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
+    p_ids = np_lbl_b["bag_id"].implode()
+    qdf = pl.read_parquet(np_in / "bags.parquet").filter(pl.col("bag_id").is_in(p_ids))
+    cdf = (
+        pl.read_parquet(np_in / "lists_s3.parquet")
+        .filter(pl.col("bag_id").is_in(p_ids))
+        .join(np_lbl_c, on=["bag_id", "qid", "ik14"], how="left")
+        .with_columns(pl.col("is_true").fill_null(False))
+    )
+    sc_name = "np500-k128-r4" if model.lib_readout is None else "np500-k128-r25"
+    lib_sc = LibrarySidecar.open(
+        flash_root / sc_name, np_in, np_in / "read-table/spectra", np_in / "read-table/packed",
+        donor_readout=True, flash_analog=True,
+    )
+    store = PackedStore(np_in / "read-table/packed")
+    spectra = PackedSpectra.load(np_in / "read-table/spectra")
+    adduct_map = _build_adduct_map(spectra, model.cfg.adducts)
+    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max)
+    model.eval()
+
+    f_vocab = cdf.select("formula").unique(maintain_order=True).with_row_index("_fid")
+    c_work = cdf.join(f_vocab, on="formula", how="left")
+    cg = c_work.group_by("bag_id", maintain_order=True).agg(
+        pl.col("row").alias("_rows"),
+        pl.col("_fid").alias("_fids"),
+        pl.col("ik14").alias("_ik14"),
+        pl.col("is_true").alias("_is_true"),
+        pl.col("qid").first().alias("_qid"),
+    )
+    joined = cg.join(qdf.select("bag_id", pl.col("spectra").alias("_spectra")), on="bag_id", how="inner")
+    bags_meta = []
+    for r in joined.iter_rows(named=True):
+        scans = [int(s) for s in r["_spectra"] if 0 <= int(s) < len(spectra.kept) and spectra.kept[int(s)]][:12]
+        if not scans:
+            continue
+        bags_meta.append(
+            {
+                "bag_id": int(r["bag_id"]),
+                "qid": int(r["_qid"]),
+                "rows": [int(x) for x in r["_rows"]],
+                "formula_ids": [int(x) for x in r["_fids"]],
+                "ik14": list(r["_ik14"]),
+                "is_true": list(r["_is_true"]),
+                "spectra": scans,
+            }
+        )
+
+    N = len(bags_meta)
+    use_fp16 = device.type == "cuda"
+    right_rows: dict[str, list] = {"bag_id": [], "ik14": [], "is_true": [], "rag": [], "norag": []}
+    perm_rows: dict[str, list] = {"bag_id": [], "ik14": [], "is_true": [], "rag": [], "norag": []}
+
+    with torch.no_grad():
+        for i0 in range(0, N, batch_queries):
+            ch_r = bags_meta[i0 : i0 + batch_queries]
+            b_len = len(ch_r)
+            ch_p = []
+            shift_bids = []
+            for k in range(b_len):
+                src = bags_meta[(i0 + k + 1) % N]
+                shift_bids.append(src["bag_id"])
+                ch_p.append({**ch_r[k], "spectra": src["spectra"]})
+
+            c_max = max(len(b["rows"]) for b in ch_r)
+            # 1. Right pass
+            raw_r_cpu, shape_r, meta_r_cpu = packer.pack(ch_r, c_max=c_max, s_max=12, perm_b=0, pin=use_fp16)
+            raw_r = _move_to_dev(raw_r_cpu, device)
+            meta_r = _move_to_dev(meta_r_cpu, device)
+            bids_r = np.asarray([b["bag_id"] for b in ch_r], dtype=np.int64)
+            lib_r_cpu = assemble_sidecar_for_treecross(
+                lib_sc,
+                bids_r,
+                meta_r_cpu["cand_row_global"],
+                meta_r_cpu["peak_sid"],
+                meta_r_cpu["peak_scan_local"][..., 1].numpy(),
+                meta_r_cpu["sb_peak_valid"].numpy(),
+            )
+            lib_r = move_library(lib_r_cpu, device)
+            with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
+                out_r_nr, _ = run_unified_step_from_raw(model, raw_r, shape_r, meta_r, chunk_k=32, library=None)
+                out_r_rg, _ = run_unified_step_from_raw(model, raw_r, shape_r, meta_r, chunk_k=32, library=lib_r)
+            r_nr_np = out_r_nr.score.float().cpu().numpy()
+            r_rg_np = out_r_rg.score.float().cpu().numpy()
+            del out_r_nr, out_r_rg, raw_r, meta_r, lib_r
+
+            # 2. Perm pass (shifted spectrum + shifted peak/donor, bag i's candidates & pair, same_key=False)
+            raw_p_cpu, shape_p, meta_p_cpu = packer.pack(ch_p, c_max=c_max, s_max=12, perm_b=0, pin=use_fp16)
+            raw_p = _move_to_dev(raw_p_cpu, device)
+            meta_p = _move_to_dev(meta_p_cpu, device)
+            # Assemble shifted bag's peak & donor using shifted bag_ids (cand_rows = -1 so pair isn't looked up on wrong bag)
+            dummy_cands = np.full_like(meta_p_cpu["cand_row_global"], -1)
+            lib_shift_cpu = assemble_sidecar_for_treecross(
+                lib_sc,
+                np.asarray(shift_bids, dtype=np.int64),
+                dummy_cands,
+                meta_p_cpu["peak_sid"],
+                meta_p_cpu["peak_scan_local"][..., 1].numpy(),
+                meta_p_cpu["sb_peak_valid"].numpy(),
+            )
+            lib_p_cpu = LibraryEvidence(
+                peak=lib_shift_cpu.peak,
+                peak_valid=lib_shift_cpu.peak_valid,
+                direct=lib_shift_cpu.direct,
+                donor=lib_shift_cpu.donor,
+                pair=lib_r_cpu.pair,
+                same_key=torch.zeros_like(lib_r_cpu.same_key),
+                donor_valid=lib_shift_cpu.donor_valid,
+                flash_entropy=lib_shift_cpu.flash_entropy,
+                same_metric_key=torch.zeros_like(lib_r_cpu.same_metric_key) if lib_r_cpu.same_metric_key is not None else None,
+            )
+            lib_p = move_library(lib_p_cpu, device)
+            with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
+                out_p_nr, _ = run_unified_step_from_raw(model, raw_p, shape_p, meta_p, chunk_k=32, library=None)
+                out_p_rg, _ = run_unified_step_from_raw(model, raw_p, shape_p, meta_p, chunk_k=32, library=lib_p)
+            p_nr_np = out_p_nr.score.float().cpu().numpy()
+            p_rg_np = out_p_rg.score.float().cpu().numpy()
+            del out_p_nr, out_p_rg, raw_p, meta_p, lib_p
+
+            for b_i, b in enumerate(ch_r):
+                n_c = len(b["rows"])
+                right_rows["bag_id"].extend([b["bag_id"]] * n_c)
+                right_rows["ik14"].extend(b["ik14"])
+                right_rows["is_true"].extend(b["is_true"])
+                right_rows["rag"].extend(r_rg_np[b_i, :n_c].tolist())
+                right_rows["norag"].extend(r_nr_np[b_i, :n_c].tolist())
+                perm_rows["bag_id"].extend([b["bag_id"]] * n_c)
+                perm_rows["ik14"].extend(b["ik14"])
+                perm_rows["is_true"].extend(b["is_true"])
+                perm_rows["rag"].extend(p_rg_np[b_i, :n_c].tolist())
+                perm_rows["norag"].extend(p_nr_np[b_i, :n_c].tolist())
+
+    rt = pl.DataFrame(right_rows)
+    pm = pl.DataFrame(perm_rows)
+
+    def _metrics(col: str) -> dict:
+        rp = rt.select("bag_id", "ik14", pl.col(col).alias("sc_r")).join(
+            pm.select("bag_id", "ik14", pl.col(col).alias("sc_p")), on=["bag_id", "ik14"], how="inner"
+        )
+        rhos = []
+        for _q, g in rp.group_by("bag_id"):
+            if g.height >= 10:
+                a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
+                if np.std(a) > 1e-8 and np.std(b) > 1e-8:
+                    rhos.append(float(spearmanr(a, b).statistic))
+        med_rho = float(np.median(rhos)) if rhos else 0.0
+        mrr_r = mrr25_denom(rt, "bag_id", "is_true", col, np_lbl_b.height)
+        mrr_p = mrr25_denom(pm, "bag_id", "is_true", col, np_lbl_b.height)
+        return {
+            "right": round(mrr_r, 5),
+            "perm": round(mrr_p, 5),
+            "median_rho": round(med_rho, 5),
+            "gate_pass": bool(mrr_p <= 0.100 and med_rho <= 0.250),
+        }
+
+    return {"rag": _metrics("rag"), "norag": _metrics("norag")}
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="SpecUni v1 evaluation & v8-unify export CLI")
     p.add_argument("--ckpt", type=Path, required=True)
@@ -378,9 +563,15 @@ def main(argv: list[str] | None = None) -> None:
     results["swapguard_k64"] = {k: v for k, v in sg.items() if not k.endswith("_df")}
     print("SWAPGUARD:", json.dumps(results["swapguard_k64"], indent=2), flush=True)
 
+    if model.cfg.use_in_context_library:
+        sg_rag = _eval_rag_swapguard(model, out_dir, device, batch_queries=args.batch_queries)
+        results["swapguard_rag_np500_k128"] = sg_rag
+        print("SWAPGUARD_RAG:", json.dumps(sg_rag, indent=2), flush=True)
+
     if args.mode == "full":
         flash_root = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars"
-        use_rag = bool(args.rag_eval and model.lib_readout is not None)
+        use_rag = bool(args.rag_eval and (model.lib_readout is not None or model.cfg.use_in_context_library))
+        sc_suffix = "r4" if (model.lib_readout is None and model.cfg.use_in_context_library) else "r25"
 
         # 2. NP500-k128 (also timed for Kaggle 2xT4 FP16 serving cost projection)
         np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
@@ -396,7 +587,7 @@ def main(argv: list[str] | None = None) -> None:
             .with_columns(pl.col("is_true").fill_null(False))
         )
         np_lib = (
-            LibrarySidecar.open(flash_root / "np500-k128-r25", np_in, np_in / "read-table/spectra", np_in / "read-table/packed", donor_readout=True, flash_analog=True)
+            LibrarySidecar.open(flash_root / f"np500-k128-{sc_suffix}", np_in, np_in / "read-table/spectra", np_in / "read-table/packed", donor_readout=True, flash_analog=True)
             if use_rag
             else None
         )
@@ -431,7 +622,7 @@ def main(argv: list[str] | None = None) -> None:
             .with_columns(pl.col("is_true").fill_null(False))
         )
         h1_lib = (
-            LibrarySidecar.open(flash_root / "h1-k128-r25", h1_in, h1_in / "read-table/spectra", h1_in / "read-table/packed", donor_readout=True, flash_analog=True)
+            LibrarySidecar.open(flash_root / f"h1-k128-{sc_suffix}", h1_in, h1_in / "read-table/spectra", h1_in / "read-table/packed", donor_readout=True, flash_analog=True)
             if use_rag
             else None
         )
@@ -460,7 +651,7 @@ def main(argv: list[str] | None = None) -> None:
         w1_b = pl.read_parquet(w1_in / "bags.parquet")
         w1_c = pl.read_parquet(w1_in / "lists_s3.parquet")
         w1_lib = (
-            LibrarySidecar.open(flash_root / "w1-r25", w1_in, w1_pk / "spectra", w1_pk / "packed", donor_readout=True, flash_analog=True)
+            LibrarySidecar.open(flash_root / f"w1-{sc_suffix}", w1_in, w1_pk / "spectra", w1_pk / "packed", donor_readout=True, flash_analog=True)
             if use_rag
             else None
         )

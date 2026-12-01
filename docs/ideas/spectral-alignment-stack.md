@@ -33,3 +33,10 @@ Source: [notepad](../history/ideas-notepad-2026-11-23.md), verbatim.
 Verdict: survives on the energy axis only (co-variation across the query's own energies = breakdown curves; analog library rows add little: median 2 of 25 seeds reach the truth).
 
 Failure locus: review
+
+
+### 2026-11-30: `specuni` `incontext-v1` (Rank-4 Co-Variation Pair Bias `C_dir, C_shf, C_cross` jointly with `LibraryAnalogFusion` inside `SpecUni.run_head2_cross`, 12k Stage-2a on V4-clean `fit-r4`)
+
+Added `C_dir = S_dir @ S_dir.T`, `C_shf = S_shf @ S_shf.T`, `C_cross = S_dir @ S_shf.T` projected `3 -> H` via zero-init linear into `pair_bias` before `cross_layers[0]` alongside `LibraryAnalogFusion`. `in_ctx_cov_proj.weight` learned cleanly (`norm=0.030`, `max=0.014`) with `<0.01 ms` cost and zero SwapGuard leak, but the joint arm suffered bimodal `r_cross` collapse from permuted-`pair` SwapGuard regularization during from-scratch Stage-2a (`W1 disj .33621` vs `SpecUni v3 .43333`, `H1 .22680` vs `.31791`). Record: `docs/experiments/2026-11-30_specuni_incontext-v1.md`.
+
+Failure locus: training-signal, comparison (confounded with `LibraryAnalogFusion` + permuted-`pair` SwapGuard collapse in from-scratch Stage-2a; standalone candidate-independent Rank-4 co-variation pair bias on a healthy NoRAG trunk remains untested)

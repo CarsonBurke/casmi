@@ -43,7 +43,12 @@ from casmi.forward.physics_v5 import (
 from casmi.inverse.annotate import A_MATCHED
 from casmi.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
 from casmi.inverse.model import N_ANN_FEATURES, annotation_features
-from casmi.isoformer.library import LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
+from casmi.isoformer.library import (
+    LibraryAnalogFusion,
+    LibraryDonorReadout,
+    LibraryEvidence,
+    LibraryReadoutOut,
+)
 from casmi.isoformer.model import MassRoPE, _neg_mask
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather
@@ -629,6 +634,15 @@ class SpecUni(nn.Module):
         nn.init.zeros_(self.phys_res_in[-1].bias)
 
         self.mist_bias = MISTPairBias(cfg.cross_heads) if cfg.use_mist_bias else None
+        if cfg.use_in_context_library:
+            self.in_ctx_fusion: LibraryAnalogFusion | None = LibraryAnalogFusion(
+                d_model=d, width=32, dropout=0.1, separate_alignments=True
+            )
+            self.in_ctx_cov_proj: nn.Linear | None = nn.Linear(3, cfg.cross_heads, bias=False)
+            nn.init.zeros_(self.in_ctx_cov_proj.weight)
+        else:
+            self.in_ctx_fusion = None
+            self.in_ctx_cov_proj = None
         self.cross_rope = MassRoPE(cfg.cross_heads, d // cfg.cross_heads)
         self.cross_layers = nn.ModuleList(
             TreeCrossAxialLayer(
@@ -1615,6 +1629,99 @@ class SpecUni(nn.Module):
             h_flat = h_flat + self.budget_proj(b_feat.to(h_flat.dtype))
         return h_flat.view(B_q, C, -1)
 
+    def _apply_in_context_library(
+        self,
+        x: torch.Tensor,  # (B_q * C, P, d)
+        pair_bias: torch.Tensor,  # (B_q * C, H, P, P)
+        p_valid_pair: torch.Tensor,  # (B_q * C, P)
+        peak_valid: torch.Tensor,  # (B_q, P)
+        cand_valid: torch.Tensor,  # (B_q, C)
+        lib_peak: torch.Tensor,  # (B_q, P, R_peak, 7)
+        lib_peak_valid: torch.Tensor,  # (B_q, P, R_peak)
+        lib_direct: torch.Tensor,  # (B_q, P, R_peak)
+        lib_donor: torch.Tensor,  # (B_q, R, 6)
+        lib_pair: torch.Tensor,  # (B_q, C, R, 17)
+        lib_same_key: torch.Tensor,  # (B_q, C, R)
+        lib_donor_valid: torch.Tensor | None,  # (B_q, R) | None
+        lib_same_metric_key: torch.Tensor | None,  # (B_q, C, R) | None
+        B_q: int,
+        C: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Peak-level In-Context Library cross-attention + Rank-4 Co-Variation pair bias.
+
+        Fully torch.compile-friendly (zero .item(), zero host-GPU syncs):
+          - Independent bag-level conditioning dropout (p=in_ctx_drop_prob) on analog_ok and exact_ok.
+          - Strict same_metric_key masking on the analog branch (`analog_ok &= ~same_metric_key`).
+          - Exact NoRAG parity when donor_valid=False or step-0 zero-init.
+        """
+        assert self.in_ctx_fusion is not None and self.in_ctx_cov_proj is not None
+        P = peak_valid.shape[1]
+        r_peak = lib_peak.shape[2]
+        if r_peak == 0:
+            return x, pair_bias
+        dev = x.device
+
+        measured = lib_peak_valid.bool() & peak_valid[:, :, None]  # (B_q, P, R_peak)
+        if lib_donor_valid is not None:
+            measured = measured & lib_donor_valid[:, None, :r_peak].bool()
+        donor_valid_p = measured.any(dim=1)  # (B_q, R_peak)
+        pair_valid = cand_valid[:, :, None] & donor_valid_p[:, None, :]  # (B_q, C, R_peak)
+
+        if self.training and self.cfg.in_ctx_drop_prob > 0.0:
+            p_drop = float(self.cfg.in_ctx_drop_prob)
+            keep_analog = torch.rand((B_q, 1, 1), device=dev) >= p_drop
+            keep_exact = torch.rand((B_q, 1, 1), device=dev) >= p_drop
+        else:
+            keep_analog = torch.ones((B_q, 1, 1), dtype=torch.bool, device=dev)
+            keep_exact = keep_analog
+
+        same_key_p = lib_same_key[:, :, :r_peak].bool() & pair_valid
+        analog_ok = pair_valid & (~same_key_p) & keep_analog
+        if lib_same_metric_key is not None:
+            analog_ok = analog_ok & (~lib_same_metric_key[:, :, :r_peak].bool())
+        exact_ok = same_key_p & keep_exact
+
+        ev = LibraryEvidence(
+            peak=lib_peak,
+            peak_valid=measured,
+            direct=lib_direct.bool(),
+            donor=lib_donor,
+            pair=lib_pair,
+            same_key=lib_same_key.bool(),
+            donor_valid=lib_donor_valid,
+            same_metric_key=lib_same_metric_key,
+        )
+        dx = self.in_ctx_fusion(
+            x.view(B_q, C, P, -1),
+            ev,
+            peak_valid,
+            cand_valid,
+            analog_ok=analog_ok,
+            exact_ok=exact_ok,
+        )
+        x = (x + dx.reshape_as(x)) * p_valid_pair[..., None].to(x.dtype)
+
+        # Rank-4 Co-Variation Pair Bias (O(B_q), <0.01 ms): C_dir, C_shf, C_cross
+        cov_mask = measured & keep_analog  # (B_q, P, R_peak)
+        peak_cov = lib_peak.float().masked_fill(~cov_mask[..., None], 0.0)
+        s_dir = peak_cov[..., 1]  # (B_q, P, R_peak)
+        s_shf = peak_cov[..., 3]  # (B_q, P, R_peak)
+        r_scale = 1.0 / float(max(1, r_peak))
+        c_dir = torch.bmm(s_dir, s_dir.transpose(1, 2)) * r_scale
+        c_shf = torch.bmm(s_shf, s_shf.transpose(1, 2)) * r_scale
+        c_cross = torch.bmm(s_dir, s_shf.transpose(1, 2)) * r_scale
+        cov_feat = torch.stack((c_dir, c_shf, c_cross), dim=-1)  # (B_q, P, P, 3)
+        cov_bias = (
+            self.in_ctx_cov_proj(cov_feat.to(self.in_ctx_cov_proj.weight.dtype))
+            .permute(0, 3, 1, 2)
+            .to(pair_bias.dtype)
+        )  # (B_q, H, P, P)
+        pp_valid = peak_valid[:, None, :, None] & peak_valid[:, None, None, :]
+        cov_bias = cov_bias.masked_fill(~pp_valid, 0.0)
+        neg_p = _neg_mask(pair_bias.dtype)
+        pair_bias = (pair_bias.view(B_q, C, -1, P, P) + cov_bias[:, None]).clamp(min=neg_p).reshape(B_q * C, -1, P, P)
+        return x, pair_bias
+
     def run_head2_cross(
         self,
         qp: torch.Tensor,  # (B_q, P, d_spec)
@@ -1660,6 +1767,24 @@ class SpecUni(nn.Module):
             cand_mol, cand_valid, frag_code, frag_stat, frag_atoms,
             phys_res_peak, u_atom_cand, cand_formula_id,
         )
+        if self.in_ctx_fusion is not None and library is not None:
+            x, pair_bias = self._apply_in_context_library(
+                x,
+                pair_bias,
+                p_valid_pair,
+                peak_valid,
+                cand_valid,
+                library.peak,
+                library.peak_valid,
+                library.direct,
+                library.donor,
+                library.pair,
+                library.same_key,
+                library.donor_valid,
+                library.same_metric_key,
+                B_q,
+                C,
+            )
         a = a_init
 
         for layer in self.cross_layers:

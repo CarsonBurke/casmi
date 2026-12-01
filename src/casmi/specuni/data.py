@@ -467,6 +467,7 @@ class FastBagPacker:
         *,
         adduct_map: np.ndarray | None = None,
         p_max: int = 160,
+        library_sidecar=None,
     ):
         from functools import partial
 
@@ -477,6 +478,7 @@ class FastBagPacker:
         self.spectra = spectra
         self.adduct_map = adduct_map
         self.p_max = int(p_max)
+        self.library_sidecar = library_sidecar
         self._copies = store.column_copies(
             [name for group, names in GROUPS.items() if group is not None for name in names]
         )
@@ -689,10 +691,92 @@ class FastBagPacker:
             "gpeaks_cap": gpeaks_cap,
             **{f"sb_{k}": v for k, v in spec_batch_cpu.items()},
         }
+        if self.library_sidecar is not None:
+            from casmi.treecross.rag import assemble_sidecar_for_treecross
+
+            bag_ids_r = np.asarray([int(b.get("bag_id", -1)) for b in bags], dtype=np.int64)
+            lib_r = assemble_sidecar_for_treecross(
+                self.library_sidecar,
+                bag_ids_r,
+                cand_row_global[:B_r],
+                peak_sid_np[:B_r],
+                psl_np[:B_r, :, 1],
+                spec_batch_cpu["peak_valid"][:B_r].numpy(),
+            )
+            lib_all = assemble_perm_library_evidence(lib_r, B_p) if B_p > 0 else lib_r
+            meta_cpu["lib_peak"] = lib_all.peak
+            meta_cpu["lib_peak_valid"] = lib_all.peak_valid
+            meta_cpu["lib_direct"] = lib_all.direct
+            meta_cpu["lib_donor"] = lib_all.donor
+            meta_cpu["lib_pair"] = lib_all.pair
+            meta_cpu["lib_same_key"] = lib_all.same_key
+            if lib_all.donor_valid is not None:
+                meta_cpu["lib_donor_valid"] = lib_all.donor_valid
+            if lib_all.flash_entropy is not None:
+                meta_cpu["lib_flash_entropy"] = lib_all.flash_entropy
+            if lib_all.same_metric_key is not None:
+                meta_cpu["lib_same_metric_key"] = lib_all.same_metric_key
         if pin:
             raw_cpu = {k: v.pin_memory() if isinstance(v, torch.Tensor) else v for k, v in raw_cpu.items()}
             meta_cpu = {k: v.pin_memory() if isinstance(v, torch.Tensor) else v for k, v in meta_cpu.items()}
         return raw_cpu, shape, meta_cpu
+
+
+def assemble_perm_library_evidence(lib_r, b_p: int):
+    """Concatenate `B_r` right `LibraryEvidence` with `b_p` SwapGuard perm bags.
+
+    On 50% of perm bags (`i % 2 == 0`), pairs shifted bag `j = (i + 1) % B_r`'s `peak`/`donor`
+    with bag `i`'s candidates (`pair[i]`, `same_key=False`, `same_metric_key=False`) so
+    `r_cross_swapguard_loss` actively crushes any candidate-popularity leak from `pair` Tanimoto.
+    On the other 50% (`i % 2 == 1`), zeroes `peak_valid` and `donor_valid` (exact `library=None` parity).
+    """
+    from casmi.isoformer.library import LibraryEvidence
+
+    b_r = int(lib_r.peak.shape[0])
+    if b_p <= 0 or b_r < 2:
+        return lib_r
+    shift_j = [(i + 1) % b_r for i in range(b_p)]
+    use_lib = torch.tensor([(i % 2 == 0) for i in range(b_p)], dtype=torch.bool, device=lib_r.peak.device)
+
+    p_peak = lib_r.peak[shift_j].clone()
+    p_pv = lib_r.peak_valid[shift_j] & use_lib[:, None, None]
+    p_dir = lib_r.direct[shift_j] & use_lib[:, None, None]
+    p_don = lib_r.donor[shift_j].clone()
+    p_pair = lib_r.pair[:b_p].clone()
+    p_sk = torch.zeros_like(lib_r.same_key[:b_p])
+
+    p_peak = p_peak.masked_fill(~use_lib[:, None, None, None], 0)
+    p_don = p_don.masked_fill(~use_lib[:, None, None], 0)
+    p_pair = p_pair.masked_fill(~use_lib[:, None, None, None], 0)
+
+    r_dv = (
+        lib_r.donor_valid
+        if lib_r.donor_valid is not None
+        else torch.ones((b_r, lib_r.donor.shape[1]), dtype=torch.bool, device=lib_r.peak.device)
+    )
+    p_dv = r_dv[shift_j] & use_lib[:, None]
+    p_fl = (
+        lib_r.flash_entropy[shift_j].masked_fill(~use_lib[:, None], 0)
+        if lib_r.flash_entropy is not None
+        else None
+    )
+    p_smk = (
+        torch.zeros_like(lib_r.same_metric_key[:b_p])
+        if lib_r.same_metric_key is not None
+        else None
+    )
+
+    return LibraryEvidence(
+        peak=torch.cat([lib_r.peak, p_peak], dim=0),
+        peak_valid=torch.cat([lib_r.peak_valid, p_pv], dim=0),
+        direct=torch.cat([lib_r.direct, p_dir], dim=0),
+        donor=torch.cat([lib_r.donor, p_don], dim=0),
+        pair=torch.cat([lib_r.pair, p_pair], dim=0),
+        same_key=torch.cat([lib_r.same_key, p_sk], dim=0),
+        donor_valid=torch.cat([r_dv, p_dv], dim=0),
+        flash_entropy=torch.cat([lib_r.flash_entropy, p_fl], dim=0) if p_fl is not None else None,
+        same_metric_key=torch.cat([lib_r.same_metric_key, p_smk], dim=0) if p_smk is not None else None,
+    )
 
 
 def pack_bags_to_raw(
@@ -867,6 +951,20 @@ def run_unified_step_from_raw(
         qp_tuple = model.encode_spectrum_once(spec_batch, bag_ion_feat=meta.get("bag_ion_feat"))
 
     # 6. Single fused forward through Heads 2, 3, 4 over B_tot = B_r + B_p bags!
+    if library is None and "lib_peak" in meta:
+        from casmi.isoformer.library import LibraryEvidence
+
+        library = LibraryEvidence(
+            peak=meta["lib_peak"],
+            peak_valid=meta["lib_peak_valid"],
+            direct=meta["lib_direct"],
+            donor=meta["lib_donor"],
+            pair=meta["lib_pair"],
+            same_key=meta["lib_same_key"],
+            donor_valid=meta.get("lib_donor_valid"),
+            flash_entropy=meta.get("lib_flash_entropy"),
+            same_metric_key=meta.get("lib_same_metric_key"),
+        )
     out_all = model.forward_unified(
         mol_out=mol_out,
         spec_batch=spec_batch,

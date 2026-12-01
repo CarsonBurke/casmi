@@ -80,6 +80,8 @@ class SpecUniConfig:
     use_library_rag: bool = False
     rag_dropout: float = 0.35
     rag_direct_gate_scale: float = 2.0
+    use_in_context_library: bool = False
+    in_ctx_drop_prob: float = 0.45
     grad_checkpoint_layers: bool = True
     dropout: float = 0.10
     layerscale_init: float = 0.0  # >0 enables per-channel learnable LayerScale in TreeCrossAxialLayer & SpecDuel

@@ -320,29 +320,69 @@ def run_specuni_tta_from_raw(
         qp_precomputed=qp_tuple_0,
     )
 
-    # Stock RAG directly from cached out_0.h_base (ZERO duplicate trunk!)
-    has_rag = bool(library is not None and model.lib_readout is not None)
+    # Stock RAG directly from cached out_0.h_base (or full forward_unified when in-context library is active)
+    has_rag = bool(library is not None and (model.lib_readout is not None or model.cfg.use_in_context_library))
     if has_rag:
-        out_0_rag = model.forward_rag_from_base(
-            h_base=out_0.h_base,
-            qp=qp_tuple_0[0],
-            w=qp_tuple_0[2],
-            peak_valid=qp_tuple_0[3],
-            cand_valid=cand_valid,
-            cand_formula_id=meta["cand_formula_id"],
-            ll_fwd=out_0.ll_fwd,
-            ll_ion=out_0.ll_ion,
-            s_duel=out_0.s_duel,
-            explained_bag=out_0.explained_bag,
-            unmatched_bag=out_0.unmatched_bag,
-            bag_spec_gate=out_0.bag_spec_gate,
-            library=library,
-        )
-        r_cross_0_rag = out_0_rag.r_cross
-        score_stock_rag = out_0_rag.score
+        if model.cfg.use_in_context_library:
+            out_0_rag = model.forward_unified(
+                mol_out=mol_out,
+                spec_batch=spec_batch,
+                fwd_ev=fwd_ev,
+                cand_mol=cand_mol,
+                cand_valid=cand_valid,
+                cand_formula_id=meta["cand_formula_id"],
+                mol_bond_adj=mol_bond_adj,
+                mol_is_hetero=mol_is_hetero,
+                mol_n_frags=mol_n_frags,
+                frag_code=frag_code,
+                frag_stat=frag_stat,
+                frag_atoms=frag_atoms,
+                u_atom_cand=u_atom_cand,
+                inst_to_bag=meta["inst_to_bag"],
+                inst_to_cand=inst_cand,
+                inst_valid=inst_valid,
+                grid_peak_idx=grid_peak_idx,
+                group_bag=meta["group_bag"],
+                group_inst=group_inst,
+                group_valid=group_valid,
+                group_real=meta["group_real"],
+                gpeak_group=gpeak_group,
+                gpeak_valid=gpeak_valid,
+                gp_idx=gp_idx,
+                rep_inst=rep_inst,
+                rep_gp=rep_gp,
+                bag_ion_feat=meta.get("bag_ion_feat"),
+                ion_obs=meta.get("ion_obs"),
+                library=library,
+                chunk_k=chunk_k,
+                qp_precomputed=qp_tuple_0,
+            )
+            r_cross_0_rag = out_0_rag.r_cross
+            score_stock_rag = out_0_rag.score
+            s_duel_rag = out_0_rag.s_duel
+        else:
+            out_0_rag = model.forward_rag_from_base(
+                h_base=out_0.h_base,
+                qp=qp_tuple_0[0],
+                w=qp_tuple_0[2],
+                peak_valid=qp_tuple_0[3],
+                cand_valid=cand_valid,
+                cand_formula_id=meta["cand_formula_id"],
+                ll_fwd=out_0.ll_fwd,
+                ll_ion=out_0.ll_ion,
+                s_duel=out_0.s_duel,
+                explained_bag=out_0.explained_bag,
+                unmatched_bag=out_0.unmatched_bag,
+                bag_spec_gate=out_0.bag_spec_gate,
+                library=library,
+            )
+            r_cross_0_rag = out_0_rag.r_cross
+            score_stock_rag = out_0_rag.score
+            s_duel_rag = out_0.s_duel
     else:
         r_cross_0_rag = None
         score_stock_rag = None
+        s_duel_rag = out_0.s_duel
 
     # 6. Head-2 Shared-Trunk Nuisance Views (grass_soft_01 + ce_nuisance_grass)
     # Build detached per-peak & bag physical summaries ONCE for reuse across views
@@ -413,28 +453,58 @@ def run_specuni_tta_from_raw(
         )
         r_cross_tta_norag = r_cross_tta_norag + float(vw) * rc_v_nr.float()
         if has_rag:
-            out_v_rag = model.forward_rag_from_base(
-                h_base=hb_v,
-                qp=qp_v,
-                w=w_v,
-                peak_valid=pv_v,
-                cand_valid=cand_valid,
-                cand_formula_id=meta["cand_formula_id"],
-                ll_fwd=ll_fwd_tta,
-                ll_ion=out_0.ll_ion,
-                s_duel=out_0.s_duel,
-                explained_bag=out_0.explained_bag,
-                unmatched_bag=out_0.unmatched_bag,
-                bag_spec_gate=out_0.bag_spec_gate,
-                library=library,
-            )
-            r_cross_tta_rag = r_cross_tta_rag + float(vw) * out_v_rag.r_cross.float()
+            if model.cfg.use_in_context_library:
+                _hc_vr, rc_v_rg, _lo_vr, _hb_vr = model.run_head2_cross(
+                    qp_v,
+                    sb_v["mz"],
+                    sb_v["pmz"],
+                    w_v,
+                    pv_v,
+                    sb_v["scan_idx"],
+                    sb_v["ce"],
+                    sb_v["ann"],
+                    n_scans_cap,
+                    mol_out.atom_states,
+                    mol_out.atom_valid,
+                    mol_bond_adj,
+                    mol_is_hetero,
+                    mol_n_frags,
+                    cand_mol,
+                    cand_valid,
+                    frag_code,
+                    frag_stat,
+                    frag_atoms,
+                    phys_res_peak,
+                    phys_bag_summary,
+                    u_atom_cand=u_atom_cand,
+                    cand_formula_id=meta["cand_formula_id"],
+                    library=library,
+                    checkpoint_layers=False,
+                )
+                r_cross_tta_rag = r_cross_tta_rag + float(vw) * rc_v_rg.float()
+            else:
+                out_v_rag = model.forward_rag_from_base(
+                    h_base=hb_v,
+                    qp=qp_v,
+                    w=w_v,
+                    peak_valid=pv_v,
+                    cand_valid=cand_valid,
+                    cand_formula_id=meta["cand_formula_id"],
+                    ll_fwd=ll_fwd_tta,
+                    ll_ion=out_0.ll_ion,
+                    s_duel=out_0.s_duel,
+                    explained_bag=out_0.explained_bag,
+                    unmatched_bag=out_0.unmatched_bag,
+                    bag_spec_gate=out_0.bag_spec_gate,
+                    library=library,
+                )
+                r_cross_tta_rag = r_cross_tta_rag + float(vw) * out_v_rag.r_cross.float()
 
     # 8. Combine final TTA scores & calibrated p_absent
     with torch.autocast(dev.type, enabled=False):
         score_tta_norag = model.combine_scores(ll_fwd_tta, out_0.ll_ion, r_cross_tta_norag, out_0.s_duel, cand_valid)
         score_tta_rag = (
-            model.combine_scores(ll_fwd_tta, out_0.ll_ion, r_cross_tta_rag, out_0.s_duel, cand_valid)
+            model.combine_scores(ll_fwd_tta, out_0.ll_ion, r_cross_tta_rag, s_duel_rag, cand_valid)
             if has_rag and r_cross_tta_rag is not None
             else None
         )
