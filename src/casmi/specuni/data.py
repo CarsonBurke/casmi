@@ -628,6 +628,7 @@ class FastBagPacker:
         p_max: int = 160,
         library_sidecar=None,
         orig_local_idx: np.ndarray | None = None,
+        denoise_cfg=None,
     ):
         from functools import partial
 
@@ -640,13 +641,73 @@ class FastBagPacker:
         self.p_max = int(p_max)
         self.library_sidecar = library_sidecar
         self.orig_local_idx = orig_local_idx
+        self.denoise_cfg = denoise_cfg if (denoise_cfg is not None and denoise_cfg.enabled) else None
         self._copies = store.column_copies(
             [name for group, names in GROUPS.items() if group is not None for name in names]
         )
         self._copies.append(
             ("code", partial(_copy_same, np.asarray(store.code).reshape(-1), np.asarray(store.code_off), 1))
         )
-        self._pf = 14 if spectra.feat is not None else 0
+        # When denoising on the fly, drop precomputed peak feats so Head 1 recomputes exact features on denoised peaks
+        self._pf = 0 if self.denoise_cfg is not None else (14 if spectra.feat is not None else 0)
+
+    def _denoise_batch_spectra(self, specs_u: np.ndarray) -> tuple[PackedSpectra, np.ndarray]:
+        """Denoise ONLY the unique scans in this batch (zero extra global RAM, bit-identical to denoise_packed_spectra)."""
+        from casmi.specuni.denoise import denoise_scan
+
+        sp = self.spectra
+        off = sp.off
+        mz_all = sp.mz
+        w_all = sp.w
+        pmz_all = sp.precursor_mz
+        chg_all = sp.charge
+        cfg = self.denoise_cfg
+
+        n_u = len(specs_u)
+        new_lens = np.zeros(n_u, dtype=np.int64)
+        mz_chunks: list[np.ndarray] = []
+        w_chunks: list[np.ndarray] = []
+        idx_chunks: list[np.ndarray] = []
+        for idx_u, s_g in enumerate(specs_u.tolist()):
+            p0, p1 = int(off[s_g]), int(off[s_g + 1])
+            if p1 <= p0:
+                continue
+            mz_o, w_o, loc_o = denoise_scan(
+                mz_all[p0:p1],
+                w_all[p0:p1],
+                float(pmz_all[s_g]),
+                cfg,
+                charge=int(chg_all[s_g]),
+            )
+            new_lens[idx_u] = len(loc_o)
+            mz_chunks.append(mz_o)
+            w_chunks.append(w_o)
+            idx_chunks.append(loc_o)
+
+        new_off = np.r_[0, np.cumsum(new_lens)].astype(np.int64)
+        new_mz = np.concatenate(mz_chunks).astype(np.float64) if mz_chunks else np.zeros(0, dtype=np.float64)
+        new_w = np.concatenate(w_chunks).astype(np.float32) if w_chunks else np.zeros(0, dtype=np.float32)
+        orig_loc = np.concatenate(idx_chunks).astype(np.int64) if idx_chunks else np.zeros(0, dtype=np.int64)
+
+        def _sl(arr):
+            return None if arr is None else np.asarray(arr)[specs_u]
+
+        mini_sp = PackedSpectra(
+            mz=new_mz,
+            w=new_w,
+            off=new_off,
+            feat=None,
+            adduct_id=_sl(sp.adduct_id),
+            lib_id=_sl(sp.lib_id),
+            domain_id=_sl(sp.domain_id),
+            ce=_sl(sp.ce),
+            precursor_mz=_sl(sp.precursor_mz),
+            charge=_sl(sp.charge),
+            carrier_mass=_sl(sp.carrier_mass),
+            carrier_h=_sl(sp.carrier_h),
+            kept=_sl(sp.kept),
+        )
+        return mini_sp, orig_loc
 
     def pack(
         self,
@@ -733,7 +794,20 @@ class FastBagPacker:
         n_inst = len(im_arr)
         n_groups = len(group_bag_l)
 
-        costs = Costs.of(self.store, self.spectra, im_arr, is_arr)
+        mols_u, _ = first_unique(im_arr)
+        specs_u = np.unique(is_arr)
+        m_map = {int(m): idx for idx, m in enumerate(mols_u.tolist())}
+        s_map = {int(s): idx for idx, s in enumerate(specs_u.tolist())}
+
+        batch_orig_local: np.ndarray | None = None
+        if self.denoise_cfg is not None:
+            pack_spectra, batch_orig_local = self._denoise_batch_spectra(specs_u)
+            is_arr_pack = np.fromiter((s_map[int(s)] for s in is_arr.tolist()), dtype=np.int64, count=n_inst)
+        else:
+            pack_spectra = self.spectra
+            is_arr_pack = is_arr
+
+        costs = Costs.of(self.store, pack_spectra, im_arr, is_arr_pack)
         totals = np.r_[costs.mol.sum(0), costs.spec.sum(0), costs.inst.sum(0)]
         caps = dict(zip(COSTS, totals.tolist(), strict=True))
         # Power-of-2 bucket ALL Triton `tl.constexpr` dimensions (spectra, item_rows, peaks, edges)
@@ -758,26 +832,21 @@ class FastBagPacker:
         )
 
         col = RaggedCollator.__new__(RaggedCollator)
-        col.store, col.spectra, col.shape = self.store, self.spectra, shape
+        col.store, col.spectra, col.shape = self.store, pack_spectra, shape
         col.native_placement = False
         col.layout, col.nbytes = shape.layout()
         col._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in col.layout.items()]
         col._copies = self._copies
-        col._peaks = [("p_mz", np.asarray(self.spectra.mz), 1), ("p_w", np.asarray(self.spectra.w), 1)]
+        col._peaks = [("p_mz", np.asarray(pack_spectra.mz), 1), ("p_w", np.asarray(pack_spectra.w), 1)]
         if self._pf:
-            col._peaks.append(("p_feat", np.asarray(self.spectra.feat).reshape(-1), self._pf))
+            col._peaks.append(("p_feat", np.asarray(pack_spectra.feat).reshape(-1), self._pf))
 
-        buf = col(im_arr, is_arr)["buf"]
+        buf = col(im_arr, is_arr_pack)["buf"]
         raw_cpu = shape.views(buf)
         if self.adduct_map is not None:
             raw_cpu["s_adduct"][:] = torch.from_numpy(
                 self.adduct_map[raw_cpu["s_adduct"].numpy().clip(0, len(self.adduct_map) - 1)]
             )
-
-        mols_u, _ = first_unique(im_arr)
-        specs_u = np.unique(is_arr)
-        m_map = {int(m): idx for idx, m in enumerate(mols_u.tolist())}
-        s_map = {int(s): idx for idx, s in enumerate(specs_u.tolist())}
 
         cand_mol = np.zeros((B_tot, c_max), dtype=np.int64)
         for b in range(B_tot):
@@ -823,7 +892,15 @@ class FastBagPacker:
             -1,
         )
         p_loc_new = psl_np[..., 1]
-        if self.orig_local_idx is not None:
+        if batch_orig_local is not None:
+            valid_p = (p_spos_np >= 0) & (p_loc_new >= 0)
+            peak_orig_local_np = np.full_like(p_loc_new, -1)
+            if valid_p.any():
+                s_loc_np = bag_scans[np.arange(B_tot)[:, None], np.clip(p_spos_np, 0, s_max - 1)]
+                peak_orig_local_np[valid_p] = batch_orig_local[
+                    pack_spectra.off[s_loc_np[valid_p]] + p_loc_new[valid_p]
+                ]
+        elif self.orig_local_idx is not None:
             valid_p = (peak_sid_np >= 0) & (p_loc_new >= 0)
             peak_orig_local_np = np.full_like(p_loc_new, -1)
             if valid_p.any():

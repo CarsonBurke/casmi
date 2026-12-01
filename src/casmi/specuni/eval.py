@@ -305,6 +305,7 @@ def _eval_swapguard(
     *,
     batch_queries: int = 4,
     use_tta: bool = False,
+    denoise_mode: str = "raw",
 ) -> dict:
     """Official NP500-table & NP500-table_perm (kin2 top-64) SwapGuard gate."""
     arch = ROOT / "data/tmp/verifier_20261122/np500"
@@ -322,7 +323,8 @@ def _eval_swapguard(
             .filter(pl.col("_prk") <= 64)
         )
         sc = score_specuni_panel(
-            model, qdf, sub, tdir / "spectra", tdir / "packed", device, id_col="qid", batch_queries=batch_queries, use_tta=use_tta
+            model, qdf, sub, tdir / "spectra", tdir / "packed", device, id_col="qid",
+            batch_queries=batch_queries, use_tta=use_tta, denoise_mode=denoise_mode,
         )
         sc.write_parquet(out_dir / f"np500_{name}_k64.parquet")
         scored[name] = sc
@@ -372,6 +374,7 @@ def _eval_rag_swapguard(
     *,
     batch_queries: int = 4,
     c1_store: C1CandidateStore | None = None,
+    denoise_mode: str = "raw",
 ) -> dict:
     """RAG SwapGuard stress-test on NP500-k128 using `np500-k128-r4` sidecar.
 
@@ -382,6 +385,7 @@ def _eval_rag_swapguard(
     """
     from casmi.isoformer.library import LibraryEvidence
     from casmi.specuni.data import FastBagPacker
+    from casmi.specuni.denoise import DenoiseConfig
     from casmi.treecross.rag import assemble_sidecar_for_treecross
 
     flash_root = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars"
@@ -405,7 +409,8 @@ def _eval_rag_swapguard(
     store = PackedStore(np_in / "read-table/packed")
     spectra = PackedSpectra.load(np_in / "read-table/spectra")
     adduct_map = _build_adduct_map(spectra, model.cfg.adducts)
-    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max)
+    denoise_cfg = DenoiseConfig.from_mode(denoise_mode)
+    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max, denoise_cfg=denoise_cfg)
     model.eval()
 
     f_vocab = cdf.select("formula").unique(maintain_order=True).with_row_index("_fid")
@@ -462,7 +467,7 @@ def _eval_rag_swapguard(
                 bids_r,
                 meta_r_cpu["cand_row_global"],
                 meta_r_cpu["peak_sid"],
-                meta_r_cpu["peak_scan_local"][..., 1].numpy(),
+                meta_r_cpu["peak_orig_local"],
                 meta_r_cpu["sb_peak_valid"].numpy(),
             )
             if c1_store is not None:
@@ -497,7 +502,7 @@ def _eval_rag_swapguard(
                 np.asarray(shift_bids, dtype=np.int64),
                 dummy_cands,
                 meta_p_cpu["peak_sid"],
-                meta_p_cpu["peak_scan_local"][..., 1].numpy(),
+                meta_p_cpu["peak_orig_local"],
                 meta_p_cpu["sb_peak_valid"].numpy(),
             )
             lib_p_cpu = LibraryEvidence(
@@ -580,6 +585,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--c1-cache-dir", type=Path, default=None, help="Directory with V4-clean C1Matcher v3 score parquets")
     p.add_argument("--tta", action="store_true", help="Enable zero-retraining shared-trunk SpecUni-TTA")
     p.add_argument("--eval-p-max", type=int, default=0, help="Override model.cfg.p_max during eval (0 = use checkpoint p_max)")
+    p.add_argument("--denoise-mode", type=str, default="", help="Override denoise mode (empty = use checkpoint cfg.denoise_mode)")
     p.add_argument("--export-dir", type=Path, default=None)
     args = p.parse_args(argv)
 
@@ -591,21 +597,28 @@ def main(argv: list[str] | None = None) -> None:
     cfg = SpecUniConfig(**ck["config"])
     if int(args.eval_p_max) > 0:
         cfg.p_max = int(args.eval_p_max)
+    denoise_mode = args.denoise_mode.strip() if args.denoise_mode.strip() else str(getattr(cfg, "denoise_mode", "raw"))
     model = SpecUni(cfg).to(device)
     model.load_state_dict(ck["model"], strict=True)
     model.eval()
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    results: dict = {"ckpt": str(args.ckpt), "step": ck.get("step"), "mode": args.mode, "tta": bool(args.tta)}
+    results: dict = {
+        "ckpt": str(args.ckpt),
+        "step": ck.get("step"),
+        "mode": args.mode,
+        "tta": bool(args.tta),
+        "denoise_mode": denoise_mode,
+    }
 
     # 1. Official SwapGuard (mandatory in both kill_gate & full!)
-    sg = _eval_swapguard(model, out_dir, device, batch_queries=args.batch_queries, use_tta=args.tta)
+    sg = _eval_swapguard(model, out_dir, device, batch_queries=args.batch_queries, use_tta=args.tta, denoise_mode=denoise_mode)
     results["swapguard_k64"] = {k: v for k, v in sg.items() if not k.endswith("_df")}
     print("SWAPGUARD:", json.dumps(results["swapguard_k64"], indent=2), flush=True)
 
     if model.cfg.use_in_context_library:
-        sg_rag = _eval_rag_swapguard(model, out_dir, device, batch_queries=args.batch_queries)
+        sg_rag = _eval_rag_swapguard(model, out_dir, device, batch_queries=args.batch_queries, denoise_mode=denoise_mode)
         results["swapguard_rag_np500_k128"] = sg_rag
         print("SWAPGUARD_RAG:", json.dumps(sg_rag, indent=2), flush=True)
 
@@ -642,7 +655,8 @@ def main(argv: list[str] | None = None) -> None:
         t_np0 = time.monotonic()
         np_sc = score_specuni_panel(
             model, np_b, np_c, np_in / "read-table/spectra", np_in / "read-table/packed",
-            device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=np_lib, c1_store=np_c1, use_tta=args.tta,
+            device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=np_lib, c1_store=np_c1,
+            use_tta=args.tta, denoise_mode=denoise_mode,
         )
         np_wall_s = time.monotonic() - t_np0
         np_sc.write_parquet(out_dir / "np500_k128.parquet")
@@ -681,7 +695,8 @@ def main(argv: list[str] | None = None) -> None:
         t_h10 = time.monotonic()
         h1_sc = score_specuni_panel(
             model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed",
-            device, id_col="bag_id", batch_queries=1, library_sidecar=h1_lib, c1_store=h1_c1, use_tta=args.tta,
+            device, id_col="bag_id", batch_queries=1, library_sidecar=h1_lib, c1_store=h1_c1,
+            use_tta=args.tta, denoise_mode=denoise_mode,
         )
         h1_wall_s = time.monotonic() - t_h10
         h1_b1_peak_gib = float(torch.cuda.max_memory_allocated(device)) / (1024**3) if device.type == "cuda" else 0.0
@@ -708,7 +723,8 @@ def main(argv: list[str] | None = None) -> None:
             w1_c1 = _load_c1("w1_c1_scores.parquet") if use_rag else None
             w1_sc = score_specuni_panel(
                 model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed",
-                device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib, c1_store=w1_c1, use_tta=args.tta,
+                device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib, c1_store=w1_c1,
+                use_tta=args.tta, denoise_mode=denoise_mode,
             )
             w1_sc.write_parquet(out_dir / "w1.parquet")
 

@@ -1,0 +1,234 @@
+"""Single-job pipeline for SpecUni-10xData (`v7-arch` + `SpecDenoise ABC` + 235k V4-clean owners).
+
+Runs in ONE combined GPU job (~55 min on 5090):
+  1. Stage 2a (`16,000` steps, `B=5, K=24, S=6`, `v7-arch`, `SpecDenoise ABC`,
+     `80%` V4ExpandedBagSource [235,183 V4-clean owners, 1.58M scans, 2.98M unblocked rivals] / `20%` S3,
+     domain-rebalanced sampling).
+  2. Stage 2b (`SpecUni-C1-Unified v3` readout on frozen Stage-2a trunk + `SpecDenoise ABC` parity,
+     reusing V4-clean C1 score cache from `data/tmp/specuni_c1_unified_20261201/c1_cache`).
+  3. Full 5-Panel Eval (`SwapGuard NP500-k64`, `NP500-k128`, `H1-k128`, `W1 strict`, `W1 disj`,
+     `W1 EnvNP`, `SpecUni-TTA`, `v8-unify` export) with automatic `SpecDenoise ABC` parity.
+  4. Paired 5,000-draw family-cluster bootstrap vs `v7-arch` (`20k S3` control) & `v7-arch C1-Unified v3`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import time
+from pathlib import Path
+
+import polars as pl
+import torch
+
+from casmi.specuni.data import ROOT
+from casmi.specuni.eval import main as eval_main
+from casmi.specuni.eval import mrr25_per_query, paired_family_bootstrap
+from casmi.specuni.train import main as train_main
+
+DATA = ROOT / "data"
+RUNS = ROOT / "runs"
+
+
+def _paired_vs(
+    new_eval: Path,
+    base_eval: Path,
+    label: str,
+) -> dict:
+    """5,000-draw paired family-cluster bootstrap on NP500-k128, H1-k128, and W1 strict/disj/EnvNP."""
+    out: dict = {"vs": label}
+    def _align_mrr(df: pl.DataFrame, ids: list[int], col: str) -> list[float]:
+        mp = dict(mrr25_per_query(df, "bag_id", "is_true", col).iter_rows())
+        return [float(mp.get(i, 0.0)) for i in ids]
+
+    # 1. NP500-k128
+    np_ev = DATA / "tmp/iso_unified_20261124/eval/np500-k128"
+    np_b = pl.read_parquet(np_ev / "bags.parquet").filter(pl.col("variant") == "primary")
+    np_fams = np_b["truth_key"].to_list() if "truth_key" in np_b.columns else [str(x) for x in np_b["bag_id"].to_list()]
+    np_ids = np_b["bag_id"].to_list()
+    if (new_eval / "np500_k128.parquet").is_file() and (base_eval / "np500_k128.parquet").is_file():
+        df_n = pl.read_parquet(new_eval / "np500_k128.parquet")
+        df_b = pl.read_parquet(base_eval / "np500_k128.parquet")
+        for col in ("specuni_score", "specuni_rag", "specuni_ll_fwd"):
+            if col in df_n.columns and col in df_b.columns:
+                mn = _align_mrr(df_n, np_ids, col)
+                mb = _align_mrr(df_b, np_ids, col)
+                out[f"np500_{col}"] = paired_family_bootstrap(mn, mb, np_fams)
+
+    # 2. H1-k128
+    h1_ev = DATA / "tmp/iso_unified_20261124/eval/h1-k128"
+    h1_b = pl.read_parquet(h1_ev / "bags.parquet").filter(pl.col("variant") == "primary")
+    h1_fams = h1_b["truth_key"].to_list() if "truth_key" in h1_b.columns else [str(x) for x in h1_b["bag_id"].to_list()]
+    h1_ids = h1_b["bag_id"].to_list()
+    if (new_eval / "h1_k128.parquet").is_file() and (base_eval / "h1_k128.parquet").is_file():
+        df_n = pl.read_parquet(new_eval / "h1_k128.parquet")
+        df_b = pl.read_parquet(base_eval / "h1_k128.parquet")
+        for col in ("specuni_score", "specuni_rag", "specuni_ll_fwd"):
+            if col in df_n.columns and col in df_b.columns:
+                mn = _align_mrr(df_n, h1_ids, col)
+                mb = _align_mrr(df_b, h1_ids, col)
+                out[f"h1_{col}"] = paired_family_bootstrap(mn, mb, h1_fams)
+
+    # 3. W1 strict / disjoint / EnvNP
+    if (new_eval / "w1.parquet").is_file() and (base_eval / "w1.parquet").is_file():
+        import sys
+
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from scripts.w1_autopsy.inputs import load
+        from scripts.w1_autopsy.report import rank
+
+        pack = load(DATA, include_v3=True)
+        w1_n = pl.read_parquet(new_eval / "w1.parquet")
+        w1_b = pl.read_parquet(base_eval / "w1.parquet")
+        for col in ("specuni_score", "specuni_rag", "specuni_ll_fwd"):
+            if col not in w1_n.columns or col not in w1_b.columns:
+                continue
+            an = w1_n.group_by(["bag_id", "ik14"]).agg(pl.col(col).max().alias("_n"))
+            ab = w1_b.group_by(["bag_id", "ik14"]).agg(pl.col(col).max().alias("_b"))
+            df = (
+                pack.rows.join(an, on=["bag_id", "ik14"], how="left")
+                .join(ab, on=["bag_id", "ik14"], how="left")
+                .with_columns(pl.col("_n").fill_null(-10.0), pl.col("_b").fill_null(-10.0))
+            )
+            per = rank(pack.queries, df, ("_n", "_b"))
+            strict = per.filter("guarded")
+            disj = strict.filter(~pl.col("any_candidate_identity_donor"))
+            np_sub = strict.filter(pl.col("pool") == "np")
+            for sname, sub in (("strict", strict), ("disj", disj), ("envnp", np_sub)):
+                if sub.height == 0:
+                    continue
+                fams = sub["truth_key"].to_list() if "truth_key" in sub.columns else [str(x) for x in sub["bag_id"].to_list()]
+                out[f"w1_{sname}_{col}"] = paired_family_bootstrap(
+                    sub["_n"].to_numpy(), sub["_b"].to_numpy(), fams
+                )
+    return out
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description="SpecUni-10xData single-job Stage-2a + Stage-2b + 5-Panel Eval")
+    p.add_argument("--out-2a", type=Path, default=RUNS / "specuni/data10x_v1")
+    p.add_argument("--out-2b", type=Path, default=RUNS / "specuni/data10x_v1_c1rag")
+    p.add_argument("--work-dir", type=Path, default=DATA / "tmp/specuni_data10x_v1_20261201")
+    p.add_argument("--c1-cache-dir", type=Path, default=DATA / "tmp/specuni_c1_unified_20261201/c1_cache")
+    p.add_argument("--total-steps", type=int, default=16000)
+    p.add_argument("--batch-bags", type=int, default=5)
+    p.add_argument("--cands", type=int, default=20)
+    p.add_argument("--train-s-max", type=int, default=4)
+    p.add_argument("--expanded-v4-frac", type=float, default=0.80)
+    p.add_argument("--expanded-absent-frac", type=float, default=0.15)
+    p.add_argument("--denoise-mode", type=str, default="ABC")
+    p.add_argument("--seed", type=int, default=42)
+    args = p.parse_args(argv)
+
+    t0 = time.monotonic()
+    work = Path(args.work_dir)
+    work.mkdir(parents=True, exist_ok=True)
+    eval_dir = work / "eval_full"
+    export_dir = work / "v8_export"
+
+    # 1. Stage 2a: 16k steps v7-arch + SpecDenoise ABC + 80% V4ExpandedBagSource (235k owners) / 20% S3
+    ckpt_2a = Path(args.out_2a) / "ema_stage2a.pt"
+    if not ckpt_2a.is_file():
+        print(f"[data10x] === Step 1: Stage-2a ({args.total_steps} steps, B={args.batch_bags}, K={args.cands}, S={args.train_s_max}, denoise={args.denoise_mode}) ===", flush=True)
+        train_main(
+            [
+                "stage2a",
+                "--out-dir", str(args.out_2a),
+                "--v7-arch",
+                "--cross-layers", "4",
+                "--duel-axial-layers", "3",
+                "--layerscale-init", "0.28",
+                "--freeze-bottom-gnn", "0",
+                "--bottom-gnn-lr-scale", "0.05",
+                "--backbone-lr-scale", "0.10",
+                "--bottom-gnn-layers", "3",
+                "--domain-rebalance",
+                "--expanded-v4-data",
+                "--expanded-v4-frac", str(args.expanded_v4_frac),
+                "--expanded-absent-frac", str(args.expanded_absent_frac),
+                "--denoise-mode", str(args.denoise_mode),
+                "--batch-bags", str(args.batch_bags),
+                "--cands", str(args.cands),
+                "--train-s-max", str(args.train_s_max),
+                "--total-steps", str(args.total_steps),
+                "--wall-budget-s", "0",
+                "--lr", "3e-4",
+                "--s3-perm-weight", "0.25",
+                "--perm-ramp-start", "400",
+                "--perm-ramp-steps", "800",
+                "--seed", str(args.seed),
+            ]
+        )
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    else:
+        print(f"[data10x] reusing existing Stage-2a checkpoint: {ckpt_2a}", flush=True)
+
+    # 2. Stage 2b: SpecUni-C1-Unified v3 readout on frozen Stage-2a trunk + SpecDenoise ABC parity
+    ckpt_2b = Path(args.out_2b) / "ema_stage2b.pt"
+    c1_s3_path = Path(args.c1_cache_dir) / "s3_fit_c1_scores.parquet"
+    if not ckpt_2b.is_file():
+        print(f"[data10x] === Step 2: Stage-2b SpecUni-C1-Unified v3 (c1_scores={c1_s3_path}) ===", flush=True)
+        s2b_argv = [
+            "stage2b",
+            "--out-dir", str(args.out_2b),
+            "--init-ckpt", str(ckpt_2a),
+            "--cache-batch-bags", "8",
+            "--rag-batch-bags", "32",
+            "--cands", "24",
+            "--epochs", "6",
+            "--lr", "3e-4",
+            "--weight-decay", "0.03",
+            "--rag-dropout", "0.35",
+            "--use-exact-flash-feat",
+            "--use-c1-readout",
+            "--c1-dropout", "0.45",
+            "--c1-gate-scale", "24.0",
+            "--c1-lr-scale", "3.0",
+            "--c1-oos-weight", "1.0",
+            "--sg-perm-bags", "0",
+            "--sg-perm-weight", "0.0",
+            "--seed", str(args.seed),
+        ]
+        if c1_s3_path.is_file():
+            s2b_argv.extend(["--c1-scores-path", str(c1_s3_path)])
+        train_main(s2b_argv)
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    else:
+        print(f"[data10x] reusing existing Stage-2b checkpoint: {ckpt_2b}", flush=True)
+
+    # 3. Full 5-Panel Eval + TTA + Export (denoise_mode automatically read from ckpt cfg!)
+    print(f"[data10x] === Step 3: Full 5-Panel Eval -> {eval_dir} ===", flush=True)
+    ev_argv = [
+        "--ckpt", str(ckpt_2b),
+        "--out-dir", str(eval_dir),
+        "--mode", "full",
+        "--batch-queries", "2",
+        "--rag-eval",
+        "--tta",
+        "--export-dir", str(export_dir),
+    ]
+    if Path(args.c1_cache_dir).is_dir():
+        ev_argv.extend(["--c1-cache-dir", str(args.c1_cache_dir)])
+    eval_main(ev_argv)
+
+    # 4. Paired 5,000-draw family-cluster bootstrap vs v7-arch controls
+    print("[data10x] === Step 4: Paired 5,000-Draw Family-Cluster Bootstrap ===", flush=True)
+    comp: dict = {"elapsed_total_s": round(time.monotonic() - t0, 1)}
+    v7_eval = DATA / "tmp/specuni_v7_arch_20261130/eval_full"
+    if v7_eval.is_dir():
+        comp["vs_v7_arch_base"] = _paired_vs(eval_dir, v7_eval, "v7_arch_base_20kS3")
+    v7_c1_eval = DATA / "tmp/specuni_c1_unified_20261201/eval_full"
+    if v7_c1_eval.is_dir():
+        comp["vs_v7_arch_c1_v3"] = _paired_vs(eval_dir, v7_c1_eval, "v7_arch_c1_unified_v3")
+    (work / "bootstrap_comparison.json").write_text(json.dumps(comp, indent=2) + "\n")
+    print("BOOTSTRAP COMPARISON:", json.dumps(comp, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()
