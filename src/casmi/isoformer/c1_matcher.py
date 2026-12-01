@@ -843,6 +843,9 @@ class C1NeuralMatcher(nn.Module):
             ],
             dim=-1,
         )
+        n_stats = int(self.bag_head[0].normalized_shape[0]) - flat.shape[-1]
+        if n_stats < stats.shape[-1]:
+            stats = stats[..., :n_stats]
         bag_in = torch.cat([flat, stats], dim=-1)
         bag_logit = self.bag_head(bag_in).squeeze(-1) + self.pair_logit_scale * attn_logit
 

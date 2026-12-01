@@ -42,7 +42,7 @@ DEFAULT_SU3 = ROOT / "runs/specuni/v3_rag6ep/ema_stage2b.pt"
 DEFAULT_SU4 = ROOT / "runs/specuni/v4_rag6ep/ema_stage2b.pt"
 DEFAULT_SU6 = ROOT / "runs/specuni/v6_rag6ep/ema_stage2b.pt"
 DEFAULT_SU7 = ROOT / "runs/specuni/v7_arch_rag6ep/ema_stage2b.pt"
-DEFAULT_C1_CKPT = ROOT / "runs/c1_matcher/v2/best.pt"
+DEFAULT_C1_CKPT = ROOT / "runs/c1_matcher/v3/best.pt"
 DEFAULT_OUT = ROOT / "data/kaggle/casmi-v9-release"
 DEFAULT_WRITER_PARTS = ROOT / "data/kaggle/casmi-writer-c2-slotfill-parts"
 INVERSE_CATALOGUE_SHA256 = "d52f708b7f562da9de26d5d2a0f50ed1a4183703885c8ce2c4db1604706a50a4"
@@ -211,7 +211,7 @@ def stage_v9_dataset(
 
     c1_header = None
     if c1_ckpt is not None:
-        c1_rel = "c1_matcher/v2/best.pt"
+        c1_rel = "c1_matcher/v3/best.pt"
         dst_c1 = staging / c1_rel
         dst_c1.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(c1_ckpt, dst_c1)

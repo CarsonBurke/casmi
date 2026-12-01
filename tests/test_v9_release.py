@@ -164,13 +164,13 @@ def test_stage_v91_su3467_with_c1_matcher(tmp_path: Path) -> None:
         "specuni/v7_arch/ema_stage2b.pt",
     ]
     assert hdr["c1_matcher"] == {
-        "relpath": "c1_matcher/v2/best.pt",
+        "relpath": "c1_matcher/v3/best.pt",
         "prob_thresh": 0.80,
         "weight": 35.0,
         "min_peaks": 2,
     }
     manifest = json.loads((out_dir / "casmi-release.json").read_text())
-    assert "c1_matcher/v2/best.pt" in manifest["files"]
+    assert "c1_matcher/v3/best.pt" in manifest["files"]
     assert "src/casmi/v8_unify/serve_c1_matcher.py" in manifest["files"]
     assert (out_dir / "stage_a_fast/manifest.json").is_file()
 
