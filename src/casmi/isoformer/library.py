@@ -22,6 +22,10 @@ PAIR_FIELDS = ("tanimoto", *(f"delta_{element}" for element in ELEMENTS))
 PEAK_FEATURES = len(PEAK_FIELDS)
 DONOR_FEATURES = len(DONOR_FIELDS)
 PAIR_FEATURES = len(PAIR_FIELDS)
+C1_FIELDS = (
+    "c1_logit", "c1_prob", "c1_n_matched_log", "c1_compat_pol_frac", "c1_has_match",
+)
+C1_FEATURES = len(C1_FIELDS)
 MAX_PEAK_DONORS = 4
 MAX_LIBRARY_DONORS = 25
 
@@ -59,6 +63,7 @@ class LibraryEvidence(NamedTuple):
 
     mcs_slot: torch.Tensor | None = None   # (B, K, L), native donor slot for each sparse site, -1 when absent
     topology_ion: torch.Tensor | None = None  # (B, P, R_donor, 3), direct strength, shifted strength, neutral Da
+    c1_feat: torch.Tensor | None = None  # (B, K, C1_FEATURES), detached V4-clean C1NeuralMatcher candidate features
 
 
 class LibraryAnalogFusion(nn.Module):
@@ -195,6 +200,7 @@ class LibraryReadoutOut(NamedTuple):
     has_analog: torch.Tensor | None = None  # (B,) bool post-dropout query mask with >=1 live analog pair
     has_exact: torch.Tensor | None = None  # (B,) bool post-dropout query mask with >=1 live exact pair
     q_conf: torch.Tensor | None = None  # (B, 2) [anb_s1_max (donor_valid), exact_cos_max (exact_ok)]
+    r_lib_c1: torch.Tensor | None = None  # (B, K) candidate-anchored C1NeuralMatcher gated scalar residual
 
 
 def _neighbor_aggregates(
@@ -278,14 +284,20 @@ class LibraryDonorReadout(nn.Module):
     ANALOG_IN = DONOR_FEATURES + 6 + PAIR_FEATURES + 4 + 5 + 3  # 41
     EXACT_IN = DONOR_FEATURES + 6 + 3  # 15
     AGG_DIM = 13  # w4, max_st, t1, tmax5, s1_q, ctx_gap(4), ctx_fgap(4)
+    EXACT_FLASH_DIM = 3  # flash, has_flash, flash * same_adduct
+    C1_GATE_IN = 11  # c1(6) + specuni_ctx(5)
 
     def __init__(
         self, d_model: int, d_lib: int = 64, n_heads: int = 4, dropout: float = 0.20, *,
         flash_analog: bool = False, direct_logit: bool = False, direct_gate_scale: float = 1.0,
+        use_exact_flash_feat: bool = False, use_c1_readout: bool = False,
+        c1_dropout: float = 0.35, c1_gate_scale: float = 5.0,
     ):
         super().__init__()
         if d_model < 1 or d_lib < n_heads or d_lib % n_heads != 0 or not 0 <= dropout <= 1:
             raise ValueError("d_model >= 1, d_lib divisible by n_heads, and dropout in [0, 1] are required")
+        if not 0 <= c1_dropout <= 1:
+            raise ValueError("c1_dropout in [0, 1] is required")
         self.d_model = d_model
         self.d_lib = d_lib
         self.n_heads = n_heads
@@ -293,6 +305,10 @@ class LibraryDonorReadout(nn.Module):
         self.dropout = dropout
         self.direct_logit = direct_logit
         self.direct_gate_scale = float(direct_gate_scale)
+        self.use_exact_flash_feat = bool(use_exact_flash_feat)
+        self.use_c1_readout = bool(use_c1_readout)
+        self.c1_dropout = float(c1_dropout)
+        self.c1_gate_scale = float(c1_gate_scale)
         self.register_buffer(
             "_elem_mass_100",
             torch.as_tensor(ELEMENT_MASSES, dtype=torch.float32) / 100.0,
@@ -368,6 +384,28 @@ class LibraryDonorReadout(nn.Module):
                 self.log_tau_analog = nn.Parameter(torch.zeros(()))
                 self.log_tau_exact = nn.Parameter(torch.zeros(()))
                 outs.extend((self.direct_gate[-1], self.absent_lib_head[-1]))
+
+        self.exact_flash_proj: nn.Linear | None = None
+        if self.use_exact_flash_feat:
+            with torch.random.fork_rng(devices=[]):
+                self.exact_flash_proj = nn.Linear(self.EXACT_FLASH_DIM, d_lib, bias=False)
+                nn.init.zeros_(self.exact_flash_proj.weight)
+
+        self.c1_readout_net: nn.Sequential | None = None
+        if self.use_c1_readout:
+            with torch.random.fork_rng(devices=[]):
+                self.c1_readout_net = nn.Sequential(
+                    nn.Linear(self.C1_GATE_IN, 32),
+                    nn.GELU(),
+                    nn.Linear(32, 16),
+                    nn.GELU(),
+                    nn.Linear(16, 1),
+                )
+                nn.init.zeros_(self.c1_readout_net[-1].weight)
+                nn.init.zeros_(self.c1_readout_net[-1].bias)
+                self.c1_readout_net[-1].weight.scalar = True
+                self.c1_readout_net[-1].bias.scalar = True
+                outs.append(self.c1_readout_net[-1])
         self.output_layers: tuple[nn.Linear, ...] = tuple(outs)
 
     def _pool_branch_vec(
@@ -379,18 +417,103 @@ class LibraryDonorReadout(nn.Module):
         val_head: nn.Linear,
         *,
         flash_feat: torch.Tensor | None = None,
+        flash_proj: nn.Linear | None = None,
     ) -> torch.Tensor:
         B, K, R, _ = feat.shape
         H, hd = self.n_heads, self.hd
         h = enc(feat)  # (B, K, R, d_lib)
         if flash_feat is not None:
-            h = h + self.analog_flash_proj(flash_feat)
+            proj = self.analog_flash_proj if flash_proj is None else flash_proj
+            h = h + proj(flash_feat)
         logits = logit_head(h).masked_fill(~ok[..., None], -torch.inf)  # (B, K, R, H)
         # Zero-valued null donor slot along dim=2 lets every head abstain cleanly when all donors are masked/weak.
         padded = F.pad(logits, (0, 0, 0, 1), value=0.0)
         weights = F.softmax(padded, dim=2)[:, :, :-1, :] * ok[..., None].float()  # (B, K, R, H)
         vals = val_head(h).view(B, K, R, H, hd)
         return (weights[..., None] * vals).sum(dim=2).reshape(B, K, self.d_lib)
+
+    def _compute_c1_residual(
+        self,
+        c1_feat: torch.Tensor | None,
+        cand_valid: torch.Tensor,
+        specuni_ctx: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None,
+    ) -> torch.Tensor | None:
+        """Compute zero-init candidate-anchored C1NeuralMatcher residual `(B, K)` jointly calibrated with SpecUni."""
+        if self.c1_readout_net is None or c1_feat is None:
+            return None
+        B, K = cand_valid.shape
+        dev = cand_valid.device
+        with torch.autocast(dev.type, enabled=False):
+            cf = c1_feat.float()
+            c1_logit = cf[..., 0].clamp(-15.0, 15.0)
+            c1_prob = cf[..., 1].clamp(0.0, 1.0)
+            c1_n_log = cf[..., 2].clamp(0.0, 2.0)
+            c1_pol = cf[..., 3].clamp(0.0, 1.0)
+            c1_has = cf[..., 4] > 0.5
+
+            if self.training and self.c1_dropout > 0.0:
+                keep_c1 = torch.rand((B, 1), device=dev) >= self.c1_dropout
+            else:
+                keep_c1 = torch.ones((B, 1), dtype=torch.bool, device=dev)
+
+            c1_ok = cand_valid & c1_has & (c1_prob > 0.0) & keep_c1
+            if self.training:
+                # Mild training-only calibration jitter to guard against fit->eval calibration drift
+                c1_prob_j = (c1_prob + 0.02 * torch.randn_like(c1_prob)).clamp(0.0, 1.0)
+                c1_logit_j = (c1_logit + 0.15 * torch.randn_like(c1_logit)).clamp(-15.0, 15.0)
+            else:
+                c1_prob_j = c1_prob
+                c1_logit_j = c1_logit
+
+            p_eff = torch.where(c1_ok, c1_prob_j, torch.zeros_like(c1_prob_j))
+            # Exact O(K) K-equivariant within-bag margin: p_c - max_{c' != c} p_{c'}
+            p_max1 = p_eff.amax(dim=1, keepdim=True)
+            is_max1 = (p_eff == p_max1) & c1_ok
+            n_max1 = is_max1.sum(dim=1, keepdim=True)
+            p_max2 = torch.where(c1_ok & (p_eff < p_max1), p_eff, torch.zeros_like(p_eff)).amax(dim=1, keepdim=True)
+            p_other = torch.where(is_max1 & (n_max1 == 1), p_max2, p_max1)
+            c1_margin = torch.where(c1_ok, p_eff - p_other, torch.zeros_like(p_eff))
+            c1_margin_pos = F.relu(c1_margin)
+
+            if specuni_ctx is not None:
+                score_0, explained_bag, bag_spec_gate = specuni_ctx
+                s0 = score_0.detach().float()
+                s0_masked = s0.masked_fill(~cand_valid, -1e9)
+                if K >= 2:
+                    top2 = torch.topk(s0_masked, k=2, dim=1).values
+                    s0_max1, s0_max2 = top2[:, :1], top2[:, 1:2]
+                else:
+                    s0_max1 = s0_masked[:, :1]
+                    s0_max2 = s0_max1
+                s0_gap = torch.where(cand_valid, (s0 - s0_max1).clamp(-20.0, 0.0) / 5.0, torch.zeros_like(s0))
+                s0_margin = ((s0_max1 - s0_max2).clamp(0.0, 20.0) / 5.0).expand(B, K)
+                s0_prob = F.softmax(s0_masked, dim=-1) * cand_valid.float()
+                expl_k = explained_bag.detach().float().clamp(0.0, 1.0)
+                gate_q = bag_spec_gate.detach().float().clamp(0.0, 1.0)[:, None].expand(B, K)
+            else:
+                z = torch.zeros((B, K), dtype=torch.float32, device=dev)
+                s0_gap = s0_margin = s0_prob = expl_k = gate_q = z
+
+            c1_in = torch.stack(
+                [
+                    p_eff,
+                    torch.where(c1_ok, c1_logit_j / 5.0, torch.zeros_like(c1_logit_j)),
+                    c1_margin,
+                    c1_margin_pos,
+                    torch.where(c1_ok, c1_n_log, torch.zeros_like(c1_n_log)),
+                    torch.where(c1_ok, c1_pol, torch.zeros_like(c1_pol)),
+                    s0_gap,
+                    s0_margin,
+                    s0_prob,
+                    expl_k,
+                    gate_q,
+                ],
+                dim=-1,
+            ) * c1_ok[..., None].float()
+
+            raw_c1 = self.c1_readout_net(c1_in).squeeze(-1)
+            # Structurally 0.0 when c1_has_match=False OR c1_prob==0 (zero catalog-existence prior, SwapGuard safe!)
+            return self.c1_gate_scale * raw_c1 * c1_ok.float() * p_eff
 
     def _pool_branch(
         self,
@@ -437,6 +560,8 @@ class LibraryDonorReadout(nn.Module):
         ctx_mask: torch.Tensor,
         w_peak: torch.Tensor,
         cand_formula_id: torch.Tensor | None = None,
+        *,
+        specuni_ctx: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ) -> LibraryReadoutOut:
         B, K = cand_valid.shape
         R_peak = evidence.peak.shape[2]
@@ -451,12 +576,14 @@ class LibraryDonorReadout(nn.Module):
                 raise ValueError("Flash analog readout requires float flash_entropy [B,R] and bool same_metric_key [B,K,R]")
         if R == 0:
             z_p = torch.zeros((B, K, self.d_model), dtype=torch.float32, device=dev)
+            r_lib_c1 = self._compute_c1_residual(evidence.c1_feat, cand_valid, specuni_ctx)
             if not self.direct_logit:
-                return LibraryReadoutOut(z_p)
+                return LibraryReadoutOut(z_p, r_lib=r_lib_c1, r_lib_c1=r_lib_c1)
             z_k = torch.zeros((B, K), dtype=torch.float32, device=dev)
             z_b = torch.zeros((B,), dtype=torch.bool, device=dev)
             z_c = torch.zeros((B, 2), dtype=torch.float32, device=dev)
-            return LibraryReadoutOut(z_p, z_k, z_k, z_k, z_k, z_k, z_b, z_b, z_c)
+            r_lib = r_lib_c1 if r_lib_c1 is not None else z_k
+            return LibraryReadoutOut(z_p, r_lib, z_k, z_k, z_k, z_k, z_b, z_b, z_c, r_lib_c1=r_lib_c1)
         if R < R_peak:
             raise ValueError(f"donor width {R} cannot be smaller than peak alignment width {R_peak}")
 
@@ -618,13 +745,23 @@ class LibraryDonorReadout(nn.Module):
                 dim=-1,
             ) * exact_ok[..., None].float()
 
+            exact_flash_feat = None
+            if self.exact_flash_proj is not None and evidence.flash_entropy is not None and R_peak > 0:
+                efl = evidence.flash_entropy.float()[:, None, :R_peak].expand(B, K, R_peak).masked_fill(~exact_ok, 0.0)
+                exact_flash_feat = torch.stack(
+                    (efl, (efl > 0).float(), efl * exact_donor[..., 4]),
+                    dim=-1,
+                ) * exact_ok[..., None].float()
+
             vec_exact = self._pool_branch_vec(
                 exact_feat, exact_ok, self.exact_enc, self.exact_logit, self.exact_val,
+                flash_feat=exact_flash_feat, flash_proj=self.exact_flash_proj,
             )
             out_exact = self.exact_out(vec_exact)
             pooled = (out_analog + out_exact) * cand_valid[..., None].float()
+            r_lib_c1 = self._compute_c1_residual(evidence.c1_feat, cand_valid, specuni_ctx)
             if not self.direct_logit:
-                return LibraryReadoutOut(pooled)
+                return LibraryReadoutOut(pooled, r_lib=r_lib_c1, r_lib_c1=r_lib_c1)
 
             # Direct zero-prior scalar residual path (decoupled from post_cand LayerNorm & in-sample ll starvation)
             mc_agg, s1_mc = _neighbor_aggregates(
@@ -659,7 +796,10 @@ class LibraryDonorReadout(nn.Module):
             alpha_e = (gates[:, 1] * e_mult)[:, None]
             r_lib_analog = alpha_a * s_analog
             r_lib_exact = alpha_e * s_exact
-            r_lib = (r_lib_analog + r_lib_exact) * cand_valid.float()
+            r_lib = r_lib_analog + r_lib_exact
+            if r_lib_c1 is not None:
+                r_lib = r_lib + r_lib_c1
+            r_lib = r_lib * cand_valid.float()
 
             has_analog = has_a_cell.any(dim=-1)
             has_exact = has_e_cell.any(dim=-1)
@@ -674,4 +814,5 @@ class LibraryDonorReadout(nn.Module):
                 has_analog=has_analog,
                 has_exact=has_exact,
                 q_conf=q_conf,
+                r_lib_c1=r_lib_c1,
             )

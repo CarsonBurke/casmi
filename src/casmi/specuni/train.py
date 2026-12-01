@@ -1168,6 +1168,10 @@ def run_stage2b(args: argparse.Namespace) -> None:
     ck = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
     cfg = SpecUniConfig(**ck["config"])
     cfg.rag_dropout = args.rag_dropout
+    cfg.use_exact_flash_feat = bool(getattr(args, "use_exact_flash_feat", False))
+    cfg.use_c1_readout = bool(getattr(args, "use_c1_readout", False))
+    cfg.c1_dropout = float(getattr(args, "c1_dropout", 0.35))
+    cfg.c1_gate_scale = float(getattr(args, "c1_gate_scale", 5.0))
     model = SpecUni(cfg).to(device)
     model.load_state_dict(ck["model"], strict=True)
     model.enable_library_rag()
@@ -1179,10 +1183,27 @@ def run_stage2b(args: argparse.Namespace) -> None:
         train_p = name.startswith(("lib_readout.", "absent_"))
         p.requires_grad_(train_p)
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"[stage2b] frozen-trunk RAG + absent trainable params: {n_train:,} (rag_dropout={cfg.rag_dropout})", flush=True)
+    print(
+        f"[stage2b] frozen-trunk RAG + absent trainable params: {n_train:,} "
+        f"(rag_dropout={cfg.rag_dropout}, exact_flash={cfg.use_exact_flash_feat}, "
+        f"c1_readout={cfg.use_c1_readout}, c1_dropout={cfg.c1_dropout}, c1_gate_scale={cfg.c1_gate_scale})",
+        flush=True,
+    )
 
+    c1_lr_scale = float(getattr(args, "c1_lr_scale", 3.0))
+    c1_params, base_params = [], []
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if name.startswith(("lib_readout.c1_readout_net.", "lib_readout.exact_flash_proj.")):
+            c1_params.append(p)
+        else:
+            base_params.append(p)
+    param_groups = [{"params": base_params, "lr": args.lr}]
+    if c1_params:
+        param_groups.append({"params": c1_params, "lr": args.lr * c1_lr_scale})
     opt = torch.optim.AdamW(
-        [p for p in model.parameters() if p.requires_grad],
+        param_groups,
         lr=args.lr,
         weight_decay=float(getattr(args, "weight_decay", 0.02)),
         fused=(device.type == "cuda"),
@@ -1243,6 +1264,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
     c_ll_fwd = torch.empty((N_bags, C), dtype=torch.float32)
     c_ll_ion = torch.empty((N_bags, C), dtype=torch.float32)
     c_s_duel = torch.empty((N_bags, C), dtype=torch.float32)
+    c_score_0 = torch.empty((N_bags, C), dtype=torch.float32)
+    c_r_cross_0 = torch.empty((N_bags, C), dtype=torch.float32)
     c_r_rec = torch.zeros((N_bags, C), dtype=torch.float32) if cfg.use_recycle else None
     c_r_gf = torch.zeros((N_bags, C), dtype=torch.float32) if cfg.use_grammar_free_nl else None
     c_expl = torch.empty((N_bags, C), dtype=torch.float32)
@@ -1291,6 +1314,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
             c_ll_fwd[i0:i1] = out.ll_fwd.float().cpu()
             c_ll_ion[i0:i1] = out.ll_ion.float().cpu()
             c_s_duel[i0:i1] = out.s_duel.float().cpu()
+            c_score_0[i0:i1] = out.score.float().cpu()
+            c_r_cross_0[i0:i1] = out.r_cross.float().cpu()
             if c_r_rec is not None and out.r_rec is not None:
                 c_r_rec[i0:i1] = out.r_rec.float().cpu()
             if c_r_gf is not None and out.r_gf is not None:
@@ -1315,7 +1340,22 @@ def run_stage2b(args: argparse.Namespace) -> None:
         torch.cuda.empty_cache()
 
     # Pass 1: Train ONLY lib_readout + absent_* for full `args.epochs` epochs!
+    from casmi.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
+    from casmi.isoformer.library import LibraryEvidence
+    from casmi.specuni.losses import listwise_present_loss, r_cross_swapguard_loss
     from casmi.treecross.rag import assemble_sidecar_for_treecross
+
+    c1_store: C1CandidateStore | None = None
+    c1_path = getattr(args, "c1_scores_path", None)
+    if cfg.use_c1_readout and c1_path is not None and Path(c1_path).is_file():
+        c1_store = C1CandidateStore.load(Path(c1_path))
+        print(f"[stage2b] loaded C1CandidateStore from {c1_path}: {len(c1_store.keys):,} (bag_id, row) entries", flush=True)
+    elif cfg.use_c1_readout:
+        raise ValueError("--use-c1-readout requires a valid --c1-scores-path parquet file")
+
+    sg_perm_bags = int(getattr(args, "sg_perm_bags", 0))
+    sg_perm_weight = float(getattr(args, "sg_perm_weight", 0.0))
+    c1_oos_weight = float(getattr(args, "c1_oos_weight", 1.0 if cfg.use_c1_readout else 0.0))
 
     rng = np.random.default_rng(args.seed)
     B = int(args.rag_batch_bags)
@@ -1323,7 +1363,11 @@ def run_stage2b(args: argparse.Namespace) -> None:
     total_steps = args.steps if args.steps > 0 else int(args.epochs * steps_per_epoch)
     warmup = min(200, total_steps // 10)
     t_tr = time.monotonic()
-    print(f"[stage2b train] B={B}, steps/epoch={steps_per_epoch}, total_steps={total_steps} ({args.epochs} epochs)", flush=True)
+    print(
+        f"[stage2b train] B={B}, sg_perm_bags={sg_perm_bags}, sg_perm_weight={sg_perm_weight}, "
+        f"c1_oos_weight={c1_oos_weight}, steps/epoch={steps_per_epoch}, total_steps={total_steps} ({args.epochs} epochs)",
+        flush=True,
+    )
 
     # Keep frozen trunk/post_cand in eval mode; ONLY lib_readout + absent_* in train mode!
     model.eval()
@@ -1348,6 +1392,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
             prog = (step - warmup) / max(1, total_steps - warmup)
             lr_fac = 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
         opt.param_groups[0]["lr"] = args.lr * lr_fac
+        if len(opt.param_groups) > 1:
+            opt.param_groups[1]["lr"] = args.lr * c1_lr_scale * lr_fac
 
         lib_ev = assemble_sidecar_for_treecross(
             lib_sc,
@@ -1357,6 +1403,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
             c_peak_loc[idx],
             c_pvalid[idx].numpy(),
         )
+        if c1_store is not None:
+            lib_ev = attach_c1_features(lib_ev, c1_store.assemble(c_bag_ids[idx], c_row_glob[idx]))
         lib_ev = move_library(lib_ev, device)
         idx_t = torch.from_numpy(idx)
         h_base_b = c_h_base[idx_t].to(device, non_blocking=True)
@@ -1368,6 +1416,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
         ll_fwd_b = c_ll_fwd[idx_t].to(device, non_blocking=True)
         ll_ion_b = c_ll_ion[idx_t].to(device, non_blocking=True)
         s_duel_b = c_s_duel[idx_t].to(device, non_blocking=True)
+        score0_b = c_score_0[idx_t].to(device, non_blocking=True)
+        rc0_b = c_r_cross_0[idx_t].to(device, non_blocking=True)
         r_rec_b = c_r_rec[idx_t].to(device, non_blocking=True) if c_r_rec is not None else None
         r_gf_b = c_r_gf[idx_t].to(device, non_blocking=True) if c_r_gf is not None else None
         expl_b = c_expl[idx_t].to(device, non_blocking=True)
@@ -1377,6 +1427,12 @@ def run_stage2b(args: argparse.Namespace) -> None:
         has_t_b = c_has_t[idx_t].to(device, non_blocking=True)
 
         opt.zero_grad(set_to_none=True)
+        # Simulate realistic full-span out-of-sample score_0 uncertainty (matching W1's ~16.8-nat span & ~50% Top-1)
+        # so c1_readout_net learns the true Bayesian log-odds scale (+15..+25 nats) without in-sample starvation!
+        s0_mean = torch.where(cv_b, score0_b, torch.zeros_like(score0_b)).sum(dim=-1, keepdim=True) / cv_b.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
+        score0_oos = torch.where(cv_b, 0.60 * (score0_b - s0_mean) + 4.5 * torch.randn_like(score0_b), torch.zeros_like(score0_b))
+        score0_ctx = score0_oos if c1_oos_weight > 0.0 else score0_b
+
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
             out = model.forward_rag_from_base(
                 h_base=h_base_b,
@@ -1394,6 +1450,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 library=lib_ev,
                 r_rec=r_rec_b,
                 r_gf=r_gf_b,
+                score_0=score0_ctx,
             )
             loss_out = compute_specuni_loss(
                 out,
@@ -1409,7 +1466,76 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 aux_rcross_weight=0.25,
                 aux_duel_weight=0.0,
             )
-        loss_out.total.backward()
+            l_c1_oos = out.score.new_zeros((), dtype=torch.float32)
+            if c1_oos_weight > 0.0 and out.lib_out is not None and out.lib_out.r_lib_c1 is not None and lib_ev.c1_feat is not None:
+                has_c1_bag = ((lib_ev.c1_feat[..., 4] > 0.5) & cv_b).any(dim=-1)
+                if has_c1_bag.any():
+                    l_c1_oos = listwise_present_loss(
+                        score0_oos.detach() + out.lib_out.r_lib_c1.float(),
+                        truth_b,
+                        cv_b,
+                        has_t_b,
+                        has_c1_bag,
+                    )
+            if (
+                c1_oos_weight > 0.0
+                and cfg.use_exact_flash_feat
+                and out.lib_out is not None
+                and out.lib_out.r_lib_exact is not None
+                and out.lib_out.has_exact is not None
+                and out.lib_out.has_exact.any()
+            ):
+                l_c1_oos = l_c1_oos + 0.15 * listwise_present_loss(
+                    score0_oos.detach() + out.lib_out.r_lib_exact.float(),
+                    truth_b,
+                    cv_b,
+                    has_t_b,
+                    out.lib_out.has_exact,
+                )
+            l_sg = out.score.new_zeros((), dtype=torch.float32)
+            if sg_perm_bags > 0 and sg_perm_weight > 0.0 and B >= 2:
+                pb = min(sg_perm_bags, B)
+                sh = (torch.arange(pb, device=device) + 1) % B
+                lib_perm = LibraryEvidence(
+                    peak=lib_ev.peak[sh],
+                    peak_valid=lib_ev.peak_valid[sh],
+                    direct=lib_ev.direct[sh],
+                    donor=lib_ev.donor[sh],
+                    pair=lib_ev.pair[:pb],
+                    same_key=torch.zeros_like(lib_ev.same_key[:pb]),
+                    donor_valid=lib_ev.donor_valid[sh] if lib_ev.donor_valid is not None else None,
+                    flash_entropy=lib_ev.flash_entropy[sh] if lib_ev.flash_entropy is not None else None,
+                    same_metric_key=torch.zeros_like(lib_ev.same_metric_key[:pb]) if lib_ev.same_metric_key is not None else None,
+                    c1_feat=torch.zeros_like(lib_ev.c1_feat[:pb]) if lib_ev.c1_feat is not None else None,
+                )
+                out_perm = model.forward_rag_from_base(
+                    h_base=h_base_b[:pb],
+                    qp=qp_b[sh],
+                    w=w_b[sh],
+                    peak_valid=pv_b[sh],
+                    cand_valid=cv_b[:pb],
+                    cand_formula_id=cfid_b[:pb],
+                    ll_fwd=ll_fwd_b[:pb],
+                    ll_ion=ll_ion_b[:pb],
+                    s_duel=s_duel_b[:pb],
+                    explained_bag=expl_b[:pb],
+                    unmatched_bag=unm_b[:pb],
+                    bag_spec_gate=gate_b[sh],
+                    library=lib_perm,
+                    r_rec=r_rec_b[:pb] if r_rec_b is not None else None,
+                    r_gf=r_gf_b[:pb] if r_gf_b is not None else None,
+                    score_0=score0_ctx[:pb],
+                )
+                l_sg = r_cross_swapguard_loss(
+                    out.r_cross[:pb] - rc0_b[:pb],
+                    out_perm.r_cross - rc0_b[:pb],
+                    cv_b[:pb],
+                    truth_b[:pb],
+                    has_t_b[:pb],
+                    torch.ones(pb, dtype=torch.bool, device=device),
+                )
+            total_loss = loss_out.total + c1_oos_weight * l_c1_oos + sg_perm_weight * l_sg
+        total_loss.backward()
         torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 2.0)
         opt.step()
         _ema_update(ema, model, decay=0.995)
@@ -1418,7 +1544,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
             ep_now = step / steps_per_epoch
             print(
                 f"[stage2b ep={ep_now:.2f} {step:04d}/{total_steps}] lr={opt.param_groups[0]['lr']:.6f} "
-                f"tot={loss_out.total.item():.4f} list={loss_out.l_list.item():.4f} abs={loss_out.l_absent.item():.4f} "
+                f"tot={total_loss.item():.4f} list={loss_out.l_list.item():.4f} c1_oos={l_c1_oos.item():.4f} "
+                f"abs={loss_out.l_absent.item():.4f} sg={l_sg.item():.4f} "
                 f"train_s={time.monotonic()-t_tr:.1f}s total_s={time.monotonic()-t0:.1f}s",
                 flush=True,
             )
@@ -1560,6 +1687,15 @@ def main(argv: list[str] | None = None) -> None:
     sp_2b.add_argument("--lr", type=float, default=3e-4)
     sp_2b.add_argument("--weight-decay", type=float, default=0.02)
     sp_2b.add_argument("--rag-dropout", type=float, default=0.35)
+    sp_2b.add_argument("--use-exact-flash-feat", action="store_true")
+    sp_2b.add_argument("--use-c1-readout", action="store_true")
+    sp_2b.add_argument("--c1-dropout", type=float, default=0.35)
+    sp_2b.add_argument("--c1-gate-scale", type=float, default=8.0)
+    sp_2b.add_argument("--c1-lr-scale", type=float, default=3.0)
+    sp_2b.add_argument("--c1-oos-weight", type=float, default=1.0)
+    sp_2b.add_argument("--c1-scores-path", type=Path, default=None)
+    sp_2b.add_argument("--sg-perm-bags", type=int, default=0)
+    sp_2b.add_argument("--sg-perm-weight", type=float, default=0.0)
     sp_2b.add_argument("--seed", type=int, default=42)
 
     args = p.parse_args(argv)

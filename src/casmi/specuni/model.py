@@ -1495,6 +1495,10 @@ class SpecUni(nn.Module):
                 flash_analog=True,
                 direct_logit=True,
                 direct_gate_scale=cfg.rag_direct_gate_scale,
+                use_exact_flash_feat=cfg.use_exact_flash_feat,
+                use_c1_readout=cfg.use_c1_readout,
+                c1_dropout=cfg.c1_dropout,
+                c1_gate_scale=cfg.c1_gate_scale,
             )
             if cfg.use_library_rag
             else None
@@ -1588,6 +1592,10 @@ class SpecUni(nn.Module):
                 flash_analog=True,
                 direct_logit=True,
                 direct_gate_scale=self.cfg.rag_direct_gate_scale,
+                use_exact_flash_feat=self.cfg.use_exact_flash_feat,
+                use_c1_readout=self.cfg.use_c1_readout,
+                c1_dropout=self.cfg.c1_dropout,
+                c1_gate_scale=self.cfg.c1_gate_scale,
             )
 
     def encode_molecules_once(
@@ -3041,17 +3049,34 @@ class SpecUni(nn.Module):
         library: LibraryEvidence | None,
         r_rec: torch.Tensor | None = None,  # (B_q, C) cached recycled delta when use_recycle=True
         r_gf: torch.Tensor | None = None,  # (B_q, C) cached Grammar-Free NL residual when use_grammar_free_nl=True
+        score_0: torch.Tensor | None = None,  # (B_q, C) detached norag score for unified C1 readout calibration
     ) -> SpecUniOut:
         """Fast frozen-trunk Stage-2b / RAG readout directly from cached `h_base` + Head 1/3 outputs."""
+        cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, cand_formula_id)) if self.post_cand is not None else None
+        specuni_ctx = None
+        if self.lib_readout is not None and library is not None and self.lib_readout.use_c1_readout:
+            if score_0 is None:
+                with torch.no_grad():
+                    h_nr = self.post_cand(h_base, cand_valid, cand_attn_mask) if self.post_cand is not None else h_base
+                    with torch.autocast(h_base.device.type, enabled=False):
+                        rc_nr = self.cross_score_head(self.cross_final_ln(h_nr.float())).squeeze(-1)
+                        if r_rec is not None:
+                            rc_nr = rc_nr + r_rec.float()
+                        if r_gf is not None:
+                            rc_nr = rc_nr + r_gf.float()
+                        rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
+                        score_0 = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid)
+            specuni_ctx = (score_0.detach(), explained_bag.detach(), bag_spec_gate.detach())
+
         h = h_base
         lib_out: LibraryReadoutOut | None = None
         if self.lib_readout is not None and library is not None:
             lib_out = self.lib_readout.forward_detailed(
-                library, peak_valid, cand_valid, cand_valid, w, cand_formula_id=cand_formula_id
+                library, peak_valid, cand_valid, cand_valid, w,
+                cand_formula_id=cand_formula_id, specuni_ctx=specuni_ctx,
             )
             h = h + lib_out.pooled.to(h.dtype)
         if self.post_cand is not None:
-            cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, cand_formula_id))
             h = self.post_cand(h, cand_valid, cand_attn_mask)
 
         with torch.autocast(h.device.type, enabled=False):
@@ -3065,8 +3090,11 @@ class SpecUni(nn.Module):
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
             score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid)
             max_lib_sim = None
-            if library is not None and hasattr(library, "donor") and library.donor is not None:
+            if library is not None and hasattr(library, "donor") and library.donor is not None and library.donor.shape[1] > 0:
                 max_lib_sim = library.donor[..., 0].float().amax(dim=1)
+            if library is not None and getattr(library, "c1_feat", None) is not None:
+                c1_p = library.c1_feat[..., 1].float().masked_fill(~cand_valid, 0.0).amax(dim=1)
+                max_lib_sim = c1_p if max_lib_sim is None else torch.maximum(max_lib_sim, c1_p)
             z_absent, p_absent = self.run_head4_absent(
                 qp, peak_valid, score, cand_valid, explained_bag, unmatched_bag, bag_spec_gate, max_lib_sim=max_lib_sim
             )

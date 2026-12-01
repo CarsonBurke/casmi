@@ -30,7 +30,11 @@ from casmi.spectra import MAX_CE_VALUES
 from casmi.specuni.ionize_head import N_BAG_ION_FEATURES
 
 _HERE = Path(__file__).resolve().parents[3]
-ROOT = _HERE if (_HERE / "data").exists() else Path.cwd()
+ROOT = (
+    _HERE
+    if (_HERE / "data/library").exists()
+    else (_HERE.parents[1] if len(_HERE.parents) > 1 and (_HERE.parents[1] / "data/library").exists() else Path.cwd())
+)
 
 # Stage-2a domain-rebalanced sampling weights (matching Forward-v5-Physics-v3's winning domain balance).
 # Applied ONLY to training bag sampling order; SpecUni itself stays 100% domain-free (zero domain_id inputs).
