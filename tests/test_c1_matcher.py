@@ -8,12 +8,15 @@ import polars as pl
 import torch
 
 from casmi.isoformer.c1_matcher import (
+    BAG_STAT_DIM,
     C1MatcherConfig,
     C1NeuralMatcher,
     PAIR_CTX_DIM,
     PEAK_FEAT_DIM,
     ZERO_MATCH_FLOOR,
     build_adduct_carrier_table,
+    compute_c1_fusion_boost,
+    compute_compat_match_fracs,
     extract_scan_pair_features,
     score_candidate_pairs_neural,
 )
@@ -300,5 +303,94 @@ def test_v4_embargo_and_neural_scoring_pipeline(tmp_path: Path):
     assert np.isfinite(by_key[key_t]["c1_logit"])
     assert by_key[key_d]["c1_max_n_matched"] == 0
     assert by_key[key_d]["c1_match_frac"] == 0.0
+    assert by_key[key_d]["c1_compat_pol_match_frac"] == 0.0
+    assert by_key[key_d]["c1_compat_add_match_frac"] == 0.0
     assert by_key[key_d]["c1_logit"] == ZERO_MATCH_FLOOR
     assert by_key[key_d]["c1_prob"] == 0.0
+
+
+def test_compatible_scan_consistency_ignores_opposite_polarity_and_cross_adduct(tmp_path: Path):
+    """Verify compat_pol_match_frac never penalizes [M+H]+ query for [M-H]- scans, and compat_add_match_frac isolates same-adduct."""
+    assert BAG_STAT_DIM == 7
+    # Pure helper check: 1 matching [M+H]+, 1 non-matching [M+Na]+, 3 non-matching [M-H]-
+    nm = np.array([5, 0, 0, 0, 0], dtype=np.int32)
+    same_pol = np.array([1.0, 1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    same_add = np.array([1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    pol_mf, add_mf = compute_compat_match_fracs(nm, same_pol, same_add)
+    assert np.isclose(pol_mf, 0.5, atol=1e-6)
+    assert np.isclose(add_mf, 1.0, atol=1e-6)
+
+    # Fallback when 0 same-adduct scans exist -> compat_add == compat_pol
+    pol_mf2, add_mf2 = compute_compat_match_fracs(
+        np.array([4, 0, 0], dtype=np.int32),
+        np.array([1.0, 0.0, 0.0], dtype=np.float32),
+        np.array([0.0, 0.0, 0.0], dtype=np.float32),
+    )
+    assert np.isclose(pol_mf2, 1.0, atol=1e-6)
+    assert np.isclose(add_mf2, 1.0, atol=1e-6)
+
+    # End-to-end check through score_candidate_pairs_neural with [M+H]+ query and mixed [M+H]+ / [M+Na]+ / [M-H]- library
+    mh = 301.1500
+    mna = 323.131942
+    mneg = 299.1354
+    q_peaks = [(105.034, 0.5), (149.060, 0.8), (205.090, 1.0)]
+    r_nomatch = [(77.111, 0.9), (121.222, 0.8), (188.333, 1.0)]
+    store = _write_mini_store(
+        tmp_path / "compat",
+        precursors=[mh, mh, mna, mneg, mneg, mneg],
+        peaks_list=[q_peaks, q_peaks, r_nomatch, r_nomatch, r_nomatch, r_nomatch],
+        adducts=["[M+H]+", "[M+H]+", "[M+Na]+", "[M-H]-", "[M-H]-", "[M-H]-"],
+        modes=["positive", "positive", "positive", "negative", "negative", "negative"],
+        libs=["massbank", "gnps", "gnps", "gnps", "gnps", "gnps"],
+        mol_ids=[1, 1, 1, 1, 1, 1],
+    )
+    pairs = pl.DataFrame({
+        "bag_id": [1, 1, 1, 1, 1],
+        "row": [10, 10, 10, 10, 10],
+        "key": ["A" * 14] * 5,
+        "query_row": [0, 0, 0, 0, 0],
+        "lib_row": [1, 2, 3, 4, 5],
+    })
+    model = C1NeuralMatcher(C1MatcherConfig(d_model=64, n_heads=4, n_layers=2, d_ff=128, dropout=0.0)).eval()
+    out = score_candidate_pairs_neural(pairs, store, store, model, torch.device("cpu"), use_fp16=False)
+    row = out.row(0, named=True)
+    assert np.isclose(row["c1_match_frac"], 0.20, atol=1e-5)
+    assert np.isclose(row["c1_compat_pol_match_frac"], 0.50, atol=1e-5)
+    assert np.isclose(row["c1_compat_add_match_frac"], 1.00, atol=1e-5)
+
+
+def test_within_bag_relative_margin_fusion():
+    """Verify gate, soft, and excess margin fusion suppress close-isomer/tied FPs while keeping clear winners."""
+    df = pl.DataFrame({
+        "bag_id": [1, 1, 2, 2, 3, 3, 4, 5, 5],
+        "ik14": ["WIN", "LOSE", "ISO1", "ISO2", "TIE1", "TIE2", "SOLO", "GOOD", "LOWPK"],
+        "c1_prob": [0.85, 0.20, 0.62, 0.58, 0.80, 0.80, 0.75, 0.75, 0.90],
+        "c1_max_n_matched": [5, 4, 4, 4, 5, 5, 4, 4, 1],  # LOWPK has <2 peaks -> ineligible (p=0.0)
+    })
+
+    # Hard gate: prob >= 0.50, margin >= 0.10, w = 20.0
+    g = compute_c1_fusion_boost(df, prob_thresh=0.50, weight=20.0, min_peaks=2, margin_mode="gate", margin_thresh=0.10)
+    gb = {(r["bag_id"], r["ik14"]): r["_boost"] for r in g.iter_rows(named=True)}
+    assert np.isclose(gb[(1, "WIN")], (0.85 - 0.50) * 20.0)
+    assert gb[(1, "LOSE")] == 0.0
+    assert gb[(2, "ISO1")] == 0.0  # close isomer margin 0.04 < 0.10 -> suppressed!
+    assert gb[(2, "ISO2")] == 0.0
+    assert gb[(3, "TIE1")] == 0.0  # exact tie margin 0.0 < 0.10 -> suppressed!
+    assert gb[(3, "TIE2")] == 0.0
+    assert np.isclose(gb[(4, "SOLO")], (0.75 - 0.50) * 20.0)  # sole candidate -> margin=0.75
+    assert np.isclose(gb[(5, "GOOD")], (0.75 - 0.50) * 20.0)  # LOWPK ineligible -> GOOD margin=0.75
+    assert gb[(5, "LOWPK")] == 0.0
+
+    # Soft margin: prob >= 0.50, scale = 0.20, w = 20.0
+    s = compute_c1_fusion_boost(df, prob_thresh=0.50, weight=20.0, min_peaks=2, margin_mode="soft", margin_scale=0.20)
+    sb = {(r["bag_id"], r["ik14"]): r["_boost"] for r in s.iter_rows(named=True)}
+    assert np.isclose(sb[(1, "WIN")], (0.85 - 0.50) * 20.0)  # margin 0.65 >= 0.20 -> full weight
+    assert np.isclose(sb[(2, "ISO1")], (0.62 - 0.50) * 20.0 * (0.04 / 0.20))  # attenuated 5x!
+    assert sb[(3, "TIE1")] == 0.0  # tie margin 0.0 -> 0 boost
+
+    # Excess margin: prob >= 0.50, margin_thresh = 0.10, w = 20.0
+    e = compute_c1_fusion_boost(df, prob_thresh=0.50, weight=20.0, min_peaks=2, margin_mode="excess", margin_thresh=0.10)
+    eb = {(r["bag_id"], r["ik14"]): r["_boost"] for r in e.iter_rows(named=True)}
+    assert np.isclose(eb[(1, "WIN")], (0.65 - 0.10) * 20.0)
+    assert eb[(2, "ISO1")] == 0.0
+    assert eb[(3, "TIE1")] == 0.0

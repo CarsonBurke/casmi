@@ -1,15 +1,15 @@
-"""Single-job V4-clean training + in-process W1/v9_clean/NP500/SwapGuard eval for C1NeuralMatcher v2.
+"""Single-job V4-clean training + in-process W1/v9_clean/NP500/SwapGuard eval for C1NeuralMatcher v3.
 
-Upgrades over v1:
-  1. Tanimoto-high structural isomer hard negatives (`0.55 <= Tan <= 0.98`, within 20 mDa,
-     different `ik14`, ~40% of negatives) mined in Numba from the cached `morgan2-2048` store
-     (ZERO RDKit calls).
-  2. 28-dim scan-pair context with unmatched intense-peak negative evidence (`frac_q_unmatched_top10`,
-     `frac_r_unmatched_top10`, `jaccard_top15_peaks`, `max_unmatched_int_both`) + 6-dim bag-level
-     library-consistency features (`mean_pair_logit`, `max - mean`, `match_consistency_frac`,
-     pre-truncation `bag_match_frac`) + exact train/eval top-`m_max` pre-selection parity.
-  3. V4-clean selection Platt/temperature calibration `(cal_temp, cal_bias)` for sharp zero-fit
-     fusion on `SpecUni v7-arch`, `SpecUni v8-recycle`, and `v9_clean` (`v8_unify`).
+Upgrades over v2:
+  1. Compatible-scan consistency (`compat_pol_match_frac`, `compat_add_match_frac`, plus
+     polarity-compatible bag mean/consistency stats): never penalizes a query scan for failing
+     to match opposite-polarity or incompatible cross-adduct library scans.
+  2. Within-bag relative-margin fusion (`compute_c1_fusion_boost`: `gate`, `soft`, `excess`
+     alongside additive `none` baseline) to eliminate close-isomer false boosts on `NP500-k128`
+     while preserving full recall on clear true `C1` matches.
+  3. Retains v2's Tanimoto-high structural isomer hard negatives (`0.55 <= Tan <= 0.98`),
+     28-dim scan-pair context with unmatched intense-peak negative evidence, exact top-`m_max`
+     pre-selection parity, and V4-clean selection Platt/temperature calibration.
 
 Strict compliance:
   - ZERO NIST, ZERO third-party weights, ZERO pc_sids, ZERO catalog prior, NEVER touches sealed H2.
@@ -46,6 +46,8 @@ from casmi.isoformer.c1_matcher import (
     DEFAULT_M_MAX,
     ZERO_MATCH_FLOOR,
     build_adduct_carrier_table,
+    compute_c1_fusion_boost,
+    compute_compat_match_fracs,
     extract_scan_pair_features,
     pre_rank_score,
     scalar_ce_from_store,
@@ -578,15 +580,21 @@ class _PackedBagDataset:
         pf, pm, pc, nm = extract_scan_pair_features(u_qa, u_rb, store, store, t_max=t_max)
         pre = pre_rank_score(pc)
 
-        # Exact train/eval parity: compute pre-truncation `bag_match_frac`, then keep top `m_max` by `pre_rank_score`
-        self.bag_match_frac = np.zeros(self.n_bags, dtype=np.float32)
+        # Exact train/eval parity: compute pre-truncation compatible-scan consistency fractions,
+        # then keep top `m_max` by `pre_rank_score`
+        self.compat_pol_match_frac = np.zeros(self.n_bags, dtype=np.float32)
+        self.compat_add_match_frac = np.zeros(self.n_bags, dtype=np.float32)
         self.bag_off = np.zeros(self.n_bags + 1, dtype=np.int64)
         kept_pids: list[np.ndarray] = []
+        same_add_all = pc[:, 21]
+        same_pol_all = pc[:, 22]
         for i in range(self.n_bags):
             s = raw_off[i]
             e = raw_off[i + 1]
             pids = raw_pids[s:e]
-            self.bag_match_frac[i] = float((nm[pids] >= 2).mean()) if len(pids) else 0.0
+            pol_mf, add_mf = compute_compat_match_fracs(nm[pids], same_pol_all[pids], same_add_all[pids])
+            self.compat_pol_match_frac[i] = pol_mf
+            self.compat_add_match_frac[i] = add_mf
             if len(pids) > m_max:
                 order = np.argsort(-pre[pids])[:m_max]
                 pids = pids[order]
@@ -630,7 +638,8 @@ class _PackedBagDataset:
             torch.from_numpy(pc_b).to(device, dtype=torch.float32, non_blocking=True),
             torch.from_numpy(msk_b).to(device, non_blocking=True),
             torch.from_numpy(has_pk).to(device, non_blocking=True),
-            torch.from_numpy(self.bag_match_frac[idxs]).to(device, non_blocking=True),
+            torch.from_numpy(self.compat_pol_match_frac[idxs]).to(device, non_blocking=True),
+            torch.from_numpy(self.compat_add_match_frac[idxs]).to(device, non_blocking=True),
             torch.from_numpy(self.labels[idxs]).to(device, non_blocking=True),
             torch.from_numpy(self.kinds[idxs]).to(device, non_blocking=True),
         )
@@ -658,9 +667,17 @@ def _predict_val_logits(model: C1NeuralMatcher, ds: _PackedBagDataset, device: t
     amp = device.type == "cuda"
     for i0 in range(0, ds.n_bags, batch_size):
         idxs = np.arange(i0, min(i0 + batch_size, ds.n_bags))
-        pf, pm, pc, msk, hpk, bmf, _, _ = ds.get_batch(idxs, device)
+        pf, pm, pc, msk, hpk, pol_mf, add_mf, _, _ = ds.get_batch(idxs, device)
         with torch.amp.autocast("cuda", enabled=amp, dtype=torch.bfloat16):
-            bl, _ = model(pf, pm, pc, msk, has_any_peak_match=hpk, bag_match_frac=bmf)
+            bl, _ = model(
+                pf,
+                pm,
+                pc,
+                msk,
+                has_any_peak_match=hpk,
+                compat_pol_match_frac=pol_mf,
+                compat_add_match_frac=add_mf,
+            )
         logits[i0 : i0 + len(idxs)] = bl.float().cpu().numpy()
     return logits
 
@@ -749,18 +766,20 @@ def _eval_w1_fusion(
     prob_thresh: float,
     weight: float,
     min_peaks: int = 2,
+    margin_mode: str = "none",
+    margin_thresh: float = 0.0,
+    margin_scale: float = 0.20,
 ) -> dict:
-    """Evaluate additive zero-unmatched fusion `base + weight * relu(c1_prob - prob_thresh)` on W1."""
+    """Evaluate zero-unmatched C1 fusion (additive or within-bag margin gated/soft) on W1."""
     base_agg = base_df.group_by(["bag_id", "ik14"]).agg(pl.col(base_col).max().alias("_base"))
-    c1_agg = (
-        c1_ik_df.with_columns(
-            pl.when((pl.col("c1_max_n_matched") >= min_peaks) & (pl.col("c1_prob") >= prob_thresh))
-            .then((pl.col("c1_prob") - prob_thresh) * weight)
-            .otherwise(0.0)
-            .alias("_boost")
-        )
-        .group_by(["bag_id", "ik14"])
-        .agg(pl.col("_boost").max().alias("_boost"))
+    c1_agg = compute_c1_fusion_boost(
+        c1_ik_df,
+        prob_thresh=prob_thresh,
+        weight=weight,
+        min_peaks=min_peaks,
+        margin_mode=margin_mode,
+        margin_thresh=margin_thresh,
+        margin_scale=margin_scale,
     )
     df = (
         pack.rows.join(base_agg, on=["bag_id", "ik14"], how="left")
@@ -792,8 +811,8 @@ def _eval_w1_fusion(
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/c1_matcher_v2_20261201")
-    ap.add_argument("--ckpt-dir", type=Path, default=RUNS / "c1_matcher/v2")
+    ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/c1_matcher_v3_20261201")
+    ap.add_argument("--ckpt-dir", type=Path, default=RUNS / "c1_matcher/v3")
     ap.add_argument("--epochs", type=int, default=20)
     ap.add_argument("--batch-size", type=int, default=512)
     ap.add_argument("--lr", type=float, default=1.5e-3)
@@ -801,7 +820,7 @@ def main() -> None:
     ap.add_argument("--n-tan-neg", type=int, default=40000)
     ap.add_argument("--n-iso-neg", type=int, default=40000)
     ap.add_argument("--n-sg-neg", type=int, default=20000)
-    ap.add_argument("--seed", type=int, default=20261202)
+    ap.add_argument("--seed", type=int, default=20261203)
     args = ap.parse_args()
 
     t0 = time.monotonic()
@@ -812,7 +831,7 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     args.out_dir.mkdir(parents=True, exist_ok=True)
     args.ckpt_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[c1_matcher v2] device={device} threads={n_threads}", flush=True)
+    print(f"[c1_matcher v3] device={device} threads={n_threads}", flush=True)
 
     # 1. Load V4-clean pools
     store = SpectrumStore(DATA / census.LIBRARY)
@@ -903,10 +922,18 @@ def main() -> None:
         n_steps = 0
         for i0 in range(0, tr_ds.n_bags, args.batch_size):
             idxs = perm[i0 : i0 + args.batch_size]
-            pf, pm, pc, msk, hpk, bmf, y, kind = tr_ds.get_batch(idxs, device)
+            pf, pm, pc, msk, hpk, pol_mf, add_mf, y, kind = tr_ds.get_batch(idxs, device)
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=amp, dtype=torch.bfloat16):
-                bl, mpl = model(pf, pm, pc, msk, has_any_peak_match=hpk, bag_match_frac=bmf)
+                bl, mpl = model(
+                    pf,
+                    pm,
+                    pc,
+                    msk,
+                    has_any_peak_match=hpk,
+                    compat_pol_match_frac=pol_mf,
+                    compat_add_match_frac=add_mf,
+                )
                 bce_bag = F.binary_cross_entropy_with_logits(bl, y, reduction="none")
                 # Kind-aware asymmetric hard-FP penalty: stronger on Tanimoto-high isomers & SwapGuard
                 fp_w = torch.where(
@@ -1011,11 +1038,20 @@ def main() -> None:
     ).with_columns((pl.col("key") == pl.col("truth_key")).alias("is_true"))
     w1_stand_auroc = float(roc_auc_score(w1_strict_cands["is_true"].to_numpy(), w1_strict_cands["c1_logit"].to_numpy()))
     w1_stand_ap = float(average_precision_score(w1_strict_cands["is_true"].to_numpy(), w1_strict_cands["c1_logit"].to_numpy()))
+    w1_stand_bag = (
+        w1_strict_cands.group_by("bag_id")
+        .agg(
+            pl.col("c1_logit").filter("is_true").max().alias("t_logit"),
+            pl.col("c1_logit").filter(~pl.col("is_true")).max().fill_null(ZERO_MATCH_FLOOR - 1.0).alias("f_logit"),
+        )
+        .filter(pl.col("t_logit").is_not_null())
+    )
+    w1_stand_win_rate = float((w1_stand_bag["t_logit"] > w1_stand_bag["f_logit"]).mean()) if w1_stand_bag.height else 0.0
 
     print(
         f"[w1] scored {w1_pairs.height:,} pairs ({w1_c1.height:,} cand-bags, {len(truth_in_ca_bags)} truth_IN_ca) "
         f"in {w1_score_s:.2f}s (est Kaggle 400q: {w1_score_s * 400 / 2736:.2f}s) | "
-        f"standalone AUROC={w1_stand_auroc:.5f} AP={w1_stand_ap:.5f}",
+        f"standalone AUROC={w1_stand_auroc:.5f} AP={w1_stand_ap:.5f} win_rate={w1_stand_win_rate*100:.2f}%",
         flush=True,
     )
 
@@ -1036,13 +1072,30 @@ def main() -> None:
         }
     )
 
+    # (name, prob_thresh, weight, min_peaks, margin_mode, margin_thresh, margin_scale)
     sweeps = [
-        ("p2_prob0.25_w15", 0.25, 15.0, 2),
-        ("p2_prob0.35_w18", 0.35, 18.0, 2),
-        ("p2_prob0.50_w20", 0.50, 20.0, 2),
-        ("p2_prob0.65_w25", 0.65, 25.0, 2),
-        ("p2_prob0.80_w35", 0.80, 35.0, 2),
-        ("p2_prob0.90_w60", 0.90, 60.0, 2),
+        # Additive v2-compatible baselines
+        ("add_p0.25_w15", 0.25, 15.0, 2, "none", 0.0, 0.20),
+        ("add_p0.50_w20", 0.50, 20.0, 2, "none", 0.0, 0.20),
+        ("add_p0.65_w25", 0.65, 25.0, 2, "none", 0.0, 0.20),
+        ("add_p0.80_w35", 0.80, 35.0, 2, "none", 0.0, 0.20),
+        # Hard within-bag relative-margin gated fusion
+        ("gate_p0.35_m0.10_w25", 0.35, 25.0, 2, "gate", 0.10, 0.20),
+        ("gate_p0.45_m0.10_w30", 0.45, 30.0, 2, "gate", 0.10, 0.20),
+        ("gate_p0.50_m0.10_w30", 0.50, 30.0, 2, "gate", 0.10, 0.20),
+        ("gate_p0.50_m0.15_w30", 0.50, 30.0, 2, "gate", 0.15, 0.20),
+        ("gate_p0.60_m0.10_w35", 0.60, 35.0, 2, "gate", 0.10, 0.20),
+        ("gate_p0.60_m0.15_w35", 0.60, 35.0, 2, "gate", 0.15, 0.20),
+        ("gate_p0.65_m0.15_w40", 0.65, 40.0, 2, "gate", 0.15, 0.20),
+        ("gate_p0.70_m0.15_w45", 0.70, 45.0, 2, "gate", 0.15, 0.20),
+        # Soft within-bag relative-margin weighted fusion
+        ("soft_p0.30_s0.20_w25", 0.30, 25.0, 2, "soft", 0.0, 0.20),
+        ("soft_p0.40_s0.20_w30", 0.40, 30.0, 2, "soft", 0.0, 0.20),
+        ("soft_p0.50_s0.20_w35", 0.50, 35.0, 2, "soft", 0.0, 0.20),
+        ("soft_p0.60_s0.25_w40", 0.60, 40.0, 2, "soft", 0.0, 0.25),
+        # Pure margin-excess fusion
+        ("exc_p0.50_m0.10_w30", 0.50, 30.0, 2, "excess", 0.10, 0.20),
+        ("exc_p0.60_m0.15_w40", 0.60, 40.0, 2, "excess", 0.15, 0.20),
     ]
 
     v7_results = {
@@ -1055,11 +1108,24 @@ def main() -> None:
         "baseline": _eval_w1_fusion(pack, v9_w1, "v9_clean", w1_c1_ik.head(0), truth_in_ca_bags, prob_thresh=1.0, weight=0.0)
     }
     sg_results = {}
-    for name, p_thr, w, mp in sweeps:
-        v7_results[name] = _eval_w1_fusion(pack, v7_w1, "specuni_rag", w1_c1_ik, truth_in_ca_bags, prob_thresh=p_thr, weight=w, min_peaks=mp)
-        v8_results[name] = _eval_w1_fusion(pack, v8_w1, "specuni_rag", w1_c1_ik, truth_in_ca_bags, prob_thresh=p_thr, weight=w, min_peaks=mp)
-        v9_results[name] = _eval_w1_fusion(pack, v9_w1, "v9_clean", w1_c1_ik, truth_in_ca_bags, prob_thresh=p_thr, weight=w, min_peaks=mp)
-        fp_bags = sg_strict.filter((pl.col("c1_prob") >= p_thr) & (pl.col("c1_max_n_matched") >= mp))["bag_id"].n_unique()
+    for name, p_thr, w, mp, mmode, mthr, mscale in sweeps:
+        v7_results[name] = _eval_w1_fusion(
+            pack, v7_w1, "specuni_rag", w1_c1_ik, truth_in_ca_bags,
+            prob_thresh=p_thr, weight=w, min_peaks=mp, margin_mode=mmode, margin_thresh=mthr, margin_scale=mscale,
+        )
+        v8_results[name] = _eval_w1_fusion(
+            pack, v8_w1, "specuni_rag", w1_c1_ik, truth_in_ca_bags,
+            prob_thresh=p_thr, weight=w, min_peaks=mp, margin_mode=mmode, margin_thresh=mthr, margin_scale=mscale,
+        )
+        v9_results[name] = _eval_w1_fusion(
+            pack, v9_w1, "v9_clean", w1_c1_ik, truth_in_ca_bags,
+            prob_thresh=p_thr, weight=w, min_peaks=mp, margin_mode=mmode, margin_thresh=mthr, margin_scale=mscale,
+        )
+        sg_boost = compute_c1_fusion_boost(
+            sg_strict, prob_thresh=p_thr, weight=w, min_peaks=mp,
+            margin_mode=mmode, margin_thresh=mthr, margin_scale=mscale, id_col="key",
+        )
+        fp_bags = sg_boost.filter(pl.col("_boost") > 0.0)["bag_id"].n_unique() if not sg_boost.is_empty() else 0
         sg_results[name] = {"fp_bags": int(fp_bags), "fp_pct": round(100.0 * fp_bags / strict_q.height, 4)}
 
     # 5. NP500-k128 zero-degradation check (V4-clean: eval_blocked keys excluded from reference library)
@@ -1110,19 +1176,27 @@ def main() -> None:
     np_c1 = score_candidate_pairs_neural(np_pairs, np_qstore, store, ema, device, m_max=DEFAULT_M_MAX)
     np_c1_ik = np_c1.join(np_lists.select("bag_id", "row", "ik14").unique(), on=["bag_id", "row"], how="left")
 
-    def _mrr_np500(base_df: pl.DataFrame, c1_ik_df: pl.DataFrame, p_thr: float, w: float, mp: int) -> dict:
-        c1_agg = (
-            c1_ik_df.with_columns(
-                pl.when((pl.col("c1_max_n_matched") >= mp) & (pl.col("c1_prob") >= p_thr))
-                .then((pl.col("c1_prob") - p_thr) * w)
-                .otherwise(0.0)
-                .alias("_b")
-            )
-            .group_by(["bag_id", "ik14"])
-            .agg(pl.col("_b").max().alias("_b"))
+    def _mrr_np500(
+        base_df: pl.DataFrame,
+        c1_ik_df: pl.DataFrame,
+        p_thr: float,
+        w: float,
+        mp: int,
+        mmode: str = "none",
+        mthr: float = 0.0,
+        mscale: float = 0.20,
+    ) -> dict:
+        c1_agg = compute_c1_fusion_boost(
+            c1_ik_df,
+            prob_thresh=p_thr,
+            weight=w,
+            min_peaks=mp,
+            margin_mode=mmode,
+            margin_thresh=mthr,
+            margin_scale=mscale,
         )
         df = base_df.join(c1_agg, on=["bag_id", "ik14"], how="left").with_columns(
-            (pl.col("specuni_rag") + pl.col("_b").fill_null(0.0)).alias("_sc")
+            (pl.col("specuni_rag") + pl.col("_boost").fill_null(0.0)).alias("_sc")
         )
         r = df.with_columns(pl.col("_sc").rank(method="ordinal", descending=True).over("bag_id").alias("_rk"))
         t = r.filter("is_true").group_by("bag_id").agg(pl.col("_rk").min().alias("_rk"))
@@ -1138,9 +1212,9 @@ def main() -> None:
         "v7_baseline": _mrr_np500(v7_np, np_c1_ik.head(0), 1.0, 0.0, 2),
         "v8_baseline": _mrr_np500(v8_np, np_c1_ik.head(0), 1.0, 0.0, 2),
     }
-    for name, p_thr, w, mp in sweeps:
-        np500_res[f"v7_{name}"] = _mrr_np500(v7_np, np_c1_ik, p_thr, w, mp)
-        np500_res[f"v8_{name}"] = _mrr_np500(v8_np, np_c1_ik, p_thr, w, mp)
+    for name, p_thr, w, mp, mmode, mthr, mscale in sweeps:
+        np500_res[f"v7_{name}"] = _mrr_np500(v7_np, np_c1_ik, p_thr, w, mp, mmode, mthr, mscale)
+        np500_res[f"v8_{name}"] = _mrr_np500(v8_np, np_c1_ik, p_thr, w, mp, mmode, mthr, mscale)
 
     report = {
         "n_params": n_params,
@@ -1158,7 +1232,11 @@ def main() -> None:
         "calibration": cal_info,
         "w1_pairs": int(w1_pairs.height),
         "w1_cand_bags": int(w1_c1.height),
-        "w1_standalone": {"auroc": round(w1_stand_auroc, 5), "ap": round(w1_stand_ap, 5)},
+        "w1_standalone": {
+            "auroc": round(w1_stand_auroc, 5),
+            "ap": round(w1_stand_ap, 5),
+            "truth_in_ca_win_rate": round(w1_stand_win_rate, 5),
+        },
         "truth_IN_ca_n": len(truth_in_ca_bags),
         "swapguard_perm_fp": sg_results,
         "v7_arch": v7_results,
@@ -1175,7 +1253,7 @@ def main() -> None:
         sg = sg_results.get(k, {"fp_bags": 0, "fp_pct": 0.0})
         np_m = np500_res.get(f"v7_{k}", np500_res["v7_baseline"])["mrr"]
         print(
-            f"  {k:16s} | strict={r['strict_2736']['mrr']:.5f} (T1 {r['strict_2736']['top1']*100:.2f}%) "
+            f"  {k:22s} | strict={r['strict_2736']['mrr']:.5f} (T1 {r['strict_2736']['top1']*100:.2f}%) "
             f"| C1={r['C1_175']['mrr']:.5f} (T1 {r['C1_175']['top1']*100:.2f}%) "
             f"| IN_ca={r['truth_IN_ca']['mrr']:.5f} (T1 {r['truth_IN_ca']['top1']*100:.2f}%) "
             f"| disj0={r['disjoint_exact0']['mrr']:.5f} | e180={r['e180']['mrr']:.5f} "
@@ -1184,17 +1262,19 @@ def main() -> None:
         )
     print("\n=== SUMMARY (v9_clean / v8_unify W1) ===", flush=True)
     for k, r in v9_results.items():
+        np_m = np500_res.get(f"v7_{k}", np500_res["v7_baseline"])["mrr"]
         print(
-            f"  {k:16s} | strict={r['strict_2736']['mrr']:.5f} (T1 {r['strict_2736']['top1']*100:.2f}%) "
+            f"  {k:22s} | strict={r['strict_2736']['mrr']:.5f} (T1 {r['strict_2736']['top1']*100:.2f}%) "
             f"| C1={r['C1_175']['mrr']:.5f} (T1 {r['C1_175']['top1']*100:.2f}%) "
             f"| IN_ca={r['truth_IN_ca']['mrr']:.5f} (T1 {r['truth_IN_ca']['top1']*100:.2f}%) "
-            f"| disj0={r['disjoint_exact0']['mrr']:.5f} | e180={r['e180']['mrr']:.5f}",
+            f"| disj0={r['disjoint_exact0']['mrr']:.5f} | e180={r['e180']['mrr']:.5f} "
+            f"| NP500_d={np_m - v7_np_base:+.5f}",
             flush=True,
         )
     print("\n=== SUMMARY (SpecUni v8-recycle W1) ===", flush=True)
     for k, r in v8_results.items():
         print(
-            f"  {k:16s} | strict={r['strict_2736']['mrr']:.5f} (T1 {r['strict_2736']['top1']*100:.2f}%) "
+            f"  {k:22s} | strict={r['strict_2736']['mrr']:.5f} (T1 {r['strict_2736']['top1']*100:.2f}%) "
             f"| C1={r['C1_175']['mrr']:.5f} (T1 {r['C1_175']['top1']*100:.2f}%) "
             f"| IN_ca={r['truth_IN_ca']['mrr']:.5f} (T1 {r['truth_IN_ca']['top1']*100:.2f}%) "
             f"| disj0={r['disjoint_exact0']['mrr']:.5f} | e180={r['e180']['mrr']:.5f}",
