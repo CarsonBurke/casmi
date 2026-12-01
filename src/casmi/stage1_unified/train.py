@@ -46,6 +46,7 @@ def _build_optimizers(
             or "mol_pma" in name
             or "spec.out" in name
             or "slot_out" in name
+            or "form_" in name
         )
         if is_matrix and not is_embed_or_out:
             muon_params.append(p)
@@ -87,6 +88,8 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
     cfg = Stage1UnifiedConfig(
         mol_hidden=args.mol_hidden,
         d_sub=args.d_sub,
+        d_form=args.d_form,
+        alpha_form=args.alpha_form,
         fp_bit_dropout=args.fp_bit_dropout,
         dropout=args.dropout,
         init_tau=args.init_tau,
@@ -135,10 +138,10 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
     )
     it = iter(dl)
 
-    spec_fn = model.encode_spec
+    spec_fn = model.encode_spec_full
     graph_fn = model.encode_mol_graph
     if args.compile and device.type == "cuda":
-        spec_fn = torch.compile(model.encode_spec, fullgraph=True)
+        spec_fn = torch.compile(model.encode_spec_full, fullgraph=True)
         graph_fn = torch.compile(model.encode_mol_graph, fullgraph=True)
 
     opt_muon, opt_adam = _build_optimizers(
@@ -208,13 +211,21 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
         else:
             aux_scale = 1.0 if step >= args.aux_warmup else 0.0
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            z_spec = spec_fn(mz, w, valid, pmz, adduct, polarity, ce, energy)
-            z_mol = model.encode_mol(
+            z_spec, z_spec_form, form_pred_raw = spec_fn(mz, w, valid, pmz, adduct, polarity, ce, energy)
+            z_mol, z_mol_form, mol_form_cont, mol_form_bin, mol_has_graph = model.encode_mol(
                 g_feat, g_kind, g_mol, g_bond_pos, g_bond, g_mol_tok,
-                fp_idx, fp_val, fp_row, n_mols, graph_fn=graph_fn,
+                fp_idx, fp_val, fp_row, n_mols, graph_fn=graph_fn, return_formula=True,
             )
             loss, metrics = compute_stage1_unified_loss(
                 z_spec, z_mol, cand_slot, cand_valid, cand_hash, mol_hash, truth_hash, polarity, model.tau(),
+                z_spec_form=z_spec_form,
+                z_mol_form=z_mol_form,
+                form_pred_raw=form_pred_raw,
+                mol_form_cont=mol_form_cont,
+                mol_form_bin=mol_form_bin,
+                mol_has_graph=mol_has_graph,
+                alpha_form=cfg.alpha_form if cfg.d_form > 0 else 0.0,
+                w_form_aux=args.w_form_aux if cfg.d_form > 0 else 0.0,
                 w_local=args.w_local,
                 w_global=args.w_global,
                 csls_alpha=args.csls_alpha,
@@ -263,7 +274,8 @@ def train_stage1_unified(args: argparse.Namespace) -> dict:
                 fh.write(json.dumps(row) + "\n")
             print(
                 f"[step {step+1:5d}/{total_steps}] loss={metrics['loss']:.4f} loc={metrics['l_local']:.3f} "
-                f"glob={metrics['l_global']:.3f} chub={metrics['cond_hub_std']:.4f} crho={metrics['cond_rho']:+.3f} "
+                f"glob={metrics['l_global']:.3f} faux={metrics['l_form_aux']:.3f} fcos={metrics['pos_form_cos']:.3f} "
+                f"chub={metrics['cond_hub_std']:.4f} crho={metrics['cond_rho']:+.3f} "
                 f"top1={metrics['top1_loc']:.3f}/{metrics['top1_glob']:.3f} "
                 f"tau={metrics['tau']:.1f} pos={metrics['pos_cos']:.3f} "
                 f"scos={metrics['spec_slot_cos']:.3f} mcos={metrics['mol_slot_cos']:.3f} "
@@ -342,25 +354,28 @@ def main() -> None:
     p_prep.add_argument("--minor-owner-boost", type=float, default=1.5)
     p_prep.add_argument("--minor-adduct-scan-boost", type=float, default=2.5)
 
-    p_tr = sub.add_parser("train", help="Profile or train Stage1-Unified v3")
+    p_tr = sub.add_parser("train", help="Profile or train Stage1-Unified v4")
     p_tr.add_argument("--plan", type=Path, required=True)
     p_tr.add_argument("--out", type=Path, required=True)
     p_tr.add_argument("--resume", type=Path, default=None)
-    p_tr.add_argument("--steps", type=int, default=14000)
+    p_tr.add_argument("--steps", type=int, default=10000)
     p_tr.add_argument("--profile-steps", type=int, default=0)
     p_tr.add_argument("--warmup", type=int, default=500)
     p_tr.add_argument("--batch-size", type=int, default=256)
-    p_tr.add_argument("--k-neg", type=int, default=14)
+    p_tr.add_argument("--k-neg", type=int, default=16)
     p_tr.add_argument("--n-corpus", type=int, default=6)
-    p_tr.add_argument("--n-mined", type=int, default=3)
-    p_tr.add_argument("--n-foreign", type=int, default=3)
+    p_tr.add_argument("--n-mined", type=int, default=2)
+    p_tr.add_argument("--n-foreign", type=int, default=6)
     p_tr.add_argument("--n-hard", type=int, default=2)
-    p_tr.add_argument("--mols-cap", type=int, default=3648)
-    p_tr.add_argument("--graph-rows", type=int, default=896)
+    p_tr.add_argument("--mols-cap", type=int, default=4096)
+    p_tr.add_argument("--graph-rows", type=int, default=1024)
     p_tr.add_argument("--mol-hidden", type=int, default=2048)
     p_tr.add_argument("--d-sub", type=int, default=256)
-    p_tr.add_argument("--fp-bit-dropout", type=float, default=0.15)
-    p_tr.add_argument("--dropout", type=float, default=0.10)
+    p_tr.add_argument("--d-form", type=int, default=32)
+    p_tr.add_argument("--alpha-form", type=float, default=0.25)
+    p_tr.add_argument("--w-form-aux", type=float, default=0.30)
+    p_tr.add_argument("--fp-bit-dropout", type=float, default=0.20)
+    p_tr.add_argument("--dropout", type=float, default=0.12)
     p_tr.add_argument("--init-tau", type=float, default=16.0)
     p_tr.add_argument("--max-tau", type=float, default=32.0)
     p_tr.add_argument("--ce-dropout", type=float, default=0.35)
@@ -368,7 +383,7 @@ def main() -> None:
     p_tr.add_argument("--mass-sort-prob", type=float, default=0.50)
     p_tr.add_argument("--muon-lr", type=float, default=4.0e-3)
     p_tr.add_argument("--adam-lr", type=float, default=4.0e-4)
-    p_tr.add_argument("--weight-decay", type=float, default=0.04)
+    p_tr.add_argument("--weight-decay", type=float, default=0.06)
     p_tr.add_argument("--grad-clip", type=float, default=1.0)
     p_tr.add_argument("--ema-decay", type=float, default=0.997)
     p_tr.add_argument("--w-local", type=float, default=0.55)
@@ -379,8 +394,8 @@ def main() -> None:
     p_tr.add_argument("--w-swap-var", type=float, default=0.0)
     p_tr.add_argument("--w-hub-local", type=float, default=30.0)
     p_tr.add_argument("--w-hub-global", type=float, default=20.0)
-    p_tr.add_argument("--w-cond-hub-var", type=float, default=60.0)
-    p_tr.add_argument("--w-cond-hub-corr", type=float, default=1.50)
+    p_tr.add_argument("--w-cond-hub-var", type=float, default=95.0)
+    p_tr.add_argument("--w-cond-hub-corr", type=float, default=2.00)
     p_tr.add_argument("--cond-hub-k", type=int, default=16)
     p_tr.add_argument("--aux-warmup", type=int, default=1000)
     p_tr.add_argument("--aux-ramp", type=int, default=1500)
