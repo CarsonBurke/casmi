@@ -1,11 +1,14 @@
-"""V4-clean per-scan + 10-ppm hard-DB dataset for Stage1-Unified v1.
+"""V4-clean per-scan + 10-ppm hard-DB + corpus-vs-corpus dataset for Stage1-Unified v3.
 
 Reuses `casmi.treecross.bienc.prepare_bienc_plan` (100% V4 zero-exposure closure on BOTH owners and decoys,
-compact contiguous CountFP + GraphStore) and `GpuFpStore` (zero host I/O FP gathers on GPU).
+compact contiguous CountFP + GraphStore) and `GpuFpStore` (zero host I/O FP gathers on GPU), and adds
+`build_corpus_negatives` to mix V4-clean corpus-vs-corpus mass-matched hard negatives directly into the
+local negative pool so the model cannot exploit a corpus-vs-PubChem shortcut.
 """
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +19,7 @@ from casmi.inverse.data import FingerprintStore
 from casmi.inverse.store import SpectrumPart
 from casmi.molgraph import GraphStore
 from casmi.spectra import MAX_CE_VALUES
+from casmi.stage1_unified.model import ADDUCT_MASS_SHIFT, CORPUS_ADDUCT_ORDER
 from casmi.treecross.bienc import (
     DEFAULT_SPECTRA_PART,
     GpuFpStore,
@@ -25,7 +29,130 @@ from casmi.treecross.bienc import (
 )
 from casmi.treecross.data import _scan_energy_features
 
-__all__ = ["GpuFpStore", "UnifiedScanDataset", "prepare_bienc_plan"]
+__all__ = ["GpuFpStore", "UnifiedScanDataset", "build_corpus_negatives", "prepare_bienc_plan"]
+
+
+def build_corpus_negatives(
+    plan_dir: Path,
+    *,
+    max_neg: int = 24,
+    ppm_tight: float = 15.0,
+    ppm_wide: float = 100.0,
+    fallback_da: float = 0.5,
+) -> dict:
+    """Build V4-clean corpus-vs-corpus mass-matched hard-negative CSR solely from clean training owners.
+
+    Every negative is another clean training owner (`owner_weight > 0`, `key != self_key`, `uid != self_uid`),
+    which has already passed `prepare_bienc_plan`'s strict V4 zero-exposure closure (`zero_overlap_verified`).
+    Prioritizes closest `|neutral_mass_j - neutral_mass_i|` (same-formula isomers first, then 15-ppm,
+    100-ppm, and 0.5-Da fallback). Zero extra molecules added to `fp`/`graph` stores.
+    """
+    t0 = time.monotonic()
+    pd = Path(plan_dir)
+    owner_uid = np.load(pd / "owner_uid.npy").astype(np.int32)
+    owner_hash = np.load(pd / "owner_hash.npy").astype(np.int64)
+    owner_w = np.load(pd / "owner_weight.npy").astype(np.float64)
+    owner_spec_off = np.load(pd / "owner_spec_off.npy").astype(np.int64)
+    owner_spec_rows = np.load(pd / "owner_spec_rows.npy").astype(np.int64)
+    sp_pmz = np.load(pd / "sp_pmz.npy").astype(np.float64)
+    sp_add = np.load(pd / "sp_add.npy").astype(np.int64)
+    sp_pol = np.load(pd / "sp_pol.npy").astype(np.int64)
+
+    n_owners = len(owner_uid)
+    n_add = len(CORPUS_ADDUCT_ORDER)
+    shift_lut = np.array([ADDUCT_MASS_SHIFT[nm] for nm in CORPUS_ADDUCT_ORDER], dtype=np.float64)
+
+    # Compute exact neutral mass per owner from its clean scans (median over up to 5 scans)
+    owner_mass = np.zeros(n_owners, dtype=np.float64)
+    for oid in range(n_owners):
+        s0, s1 = int(owner_spec_off[oid]), int(owner_spec_off[oid + 1])
+        if s1 <= s0:
+            continue
+        rows = owner_spec_rows[s0 : min(s1, s0 + 5)]
+        pmz_r = sp_pmz[rows]
+        add_r = sp_add[rows]
+        pol_r = sp_pol[rows]
+        known = (add_r >= 0) & (add_r < n_add)
+        fb = np.where(pol_r == 1, 1.007276, np.where(pol_r == 0, -1.007276, 0.0))
+        sh = np.where(known, shift_lut[np.clip(add_r, 0, n_add - 1)], fb)
+        nm = pmz_r - sh
+        ok = np.isfinite(nm) & (nm > 10.0)
+        if ok.any():
+            owner_mass[oid] = float(np.median(nm[ok]))
+
+    active = np.flatnonzero((owner_w > 0.0) & (owner_mass > 10.0))
+    act_mass = owner_mass[active]
+    ord_m = np.argsort(act_mass, kind="mergesort")
+    sorted_oids = active[ord_m]
+    sorted_mass = act_mass[ord_m]
+    sorted_uid = owner_uid[sorted_oids]
+    sorted_hash = owner_hash[sorted_oids]
+
+    off = np.zeros(n_owners + 1, dtype=np.int64)
+    out_uids: list[np.ndarray] = []
+    out_hashes: list[np.ndarray] = []
+    n_with_tight = 0
+
+    for oid in range(n_owners):
+        m = float(owner_mass[oid])
+        if m <= 10.0 or owner_w[oid] <= 0.0:
+            off[oid + 1] = off[oid]
+            continue
+        self_h = int(owner_hash[oid])
+        self_u = int(owner_uid[oid])
+
+        chosen_u: list[int] = []
+        chosen_h: list[int] = []
+        seen_h = {self_h}
+        seen_u = {self_u}
+
+        for wi, tol in enumerate((max(m * ppm_tight * 1e-6, 0.002), max(m * ppm_wide * 1e-6, 0.02), float(fallback_da))):
+            lo = int(np.searchsorted(sorted_mass, m - tol, side="left"))
+            hi = int(np.searchsorted(sorted_mass, m + tol, side="right"))
+            if hi <= lo:
+                continue
+            cand_m = sorted_mass[lo:hi]
+            cand_u = sorted_uid[lo:hi]
+            cand_h = sorted_hash[lo:hi]
+            dm = np.abs(cand_m - m)
+            order = np.argsort(dm, kind="mergesort")
+            for idx in order:
+                ch = int(cand_h[idx])
+                cu = int(cand_u[idx])
+                if ch in seen_h or cu in seen_u:
+                    continue
+                seen_h.add(ch)
+                seen_u.add(cu)
+                chosen_u.append(cu)
+                chosen_h.append(ch)
+                if len(chosen_u) >= max_neg:
+                    break
+            if wi == 0 and len(chosen_u) > 0:
+                n_with_tight += 1
+            if len(chosen_u) >= max_neg:
+                break
+
+        if chosen_u:
+            out_uids.append(np.asarray(chosen_u, dtype=np.int32))
+            out_hashes.append(np.asarray(chosen_h, dtype=np.int64))
+        off[oid + 1] = off[oid] + len(chosen_u)
+
+    c_uid = np.concatenate(out_uids) if out_uids else np.zeros(0, dtype=np.int32)
+    c_hash = np.concatenate(out_hashes) if out_hashes else np.zeros(0, dtype=np.int64)
+    np.save(pd / "corpus_neg_off.npy", off)
+    np.save(pd / "corpus_neg_uid.npy", c_uid)
+    np.save(pd / "corpus_neg_hash.npy", c_hash)
+
+    dt = time.monotonic() - t0
+    stats = {
+        "n_owners": int(n_owners),
+        "n_corpus_neg_edges": int(len(c_uid)),
+        "owners_with_tight_15ppm": int(n_with_tight),
+        "mean_deg": round(float(len(c_uid)) / max(n_owners, 1), 2),
+        "seconds": round(dt, 2),
+    }
+    print(f"[prepare] Built V4-clean corpus-vs-corpus hard negatives: {stats}", flush=True)
+    return stats
 
 
 def _sample_from_csr(
@@ -56,13 +183,14 @@ class UnifiedScanDataset(IterableDataset):
         spectra_part_dir: Path = DEFAULT_SPECTRA_PART,
         *,
         batch_size: int = 256,
-        k_neg: int = 12,
-        n_mined: int = 4,
-        n_foreign: int = 4,
-        n_hard: int = 4,
+        k_neg: int = 14,
+        n_corpus: int = 6,
+        n_mined: int = 3,
+        n_foreign: int = 3,
+        n_hard: int = 2,
         p_max: int = 92,
-        mols_cap: int = 3392,
-        graph_rows: int = 832,
+        mols_cap: int = 3648,
+        graph_rows: int = 896,
         graph_row_len: int = 136,
         ce_dropout: float = 0.35,
         peak_dropout: float = 0.05,
@@ -75,6 +203,7 @@ class UnifiedScanDataset(IterableDataset):
         self.spectra_part_dir = Path(spectra_part_dir)
         self.batch_size = int(batch_size)
         self.k_neg = int(k_neg)
+        self.n_corpus = int(n_corpus)
         self.n_mined = int(n_mined)
         self.n_foreign = int(n_foreign)
         self.n_hard = int(n_hard)
@@ -115,6 +244,17 @@ class UnifiedScanDataset(IterableDataset):
         hard_off = np.load(pd / "hard_off.npy")
         hard_uid = np.load(pd / "hard_uid.npy", mmap_mode="r")
         hard_hash = np.load(pd / "hard_hash.npy", mmap_mode="r")
+
+        corpus_off = corpus_uid = corpus_hash = None
+        if self.n_corpus > 0:
+            c_off_p = pd / "corpus_neg_off.npy"
+            if not c_off_p.is_file():
+                raise FileNotFoundError(
+                    f"n_corpus={self.n_corpus} requested but {c_off_p} not found; run prepare with build_corpus_negatives"
+                )
+            corpus_off = np.load(c_off_p)
+            corpus_uid = np.load(pd / "corpus_neg_uid.npy", mmap_mode="r")
+            corpus_hash = np.load(pd / "corpus_neg_hash.npy", mmap_mode="r")
 
         sp_part = SpectrumPart.open(self.spectra_part_dir)
         sp_off = sp_part.peak_off
@@ -237,11 +377,15 @@ class UnifiedScanDataset(IterableDataset):
 
             max_mols = self.mols_cap - 1
             for bi, oid in enumerate(oids.tolist()):
+                if corpus_off is not None and self.n_corpus > 0:
+                    u_c, h_c = _sample_from_csr(corpus_off, corpus_uid, corpus_hash, oid, self.n_corpus, rng)
+                else:
+                    u_c, h_c = [], []
                 u_m, h_m = _sample_from_csr(mined_off, mined_uid, mined_hash, oid, self.n_mined, rng)
                 u_f, h_f = _sample_from_csr(foreign_off, foreign_uid, foreign_hash, oid, self.n_foreign, rng)
                 u_h, h_h = _sample_from_csr(hard_off, hard_uid, hard_hash, oid, self.n_hard, rng)
-                d_uids = u_m + u_f + u_h
-                d_hashes = h_m + h_f + h_h
+                d_uids = u_c + u_m + u_f + u_h
+                d_hashes = h_c + h_m + h_f + h_h
                 k_cur = 1
                 seen_local = {int(truth_uids[bi])}
                 for du, dh in zip(d_uids, d_hashes, strict=True):

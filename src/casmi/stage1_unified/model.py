@@ -137,8 +137,10 @@ class UnifiedSpectrumEncoder(nn.Module):
         self.adduct_emb = nn.Embedding(cfg.n_adducts + 1, d)
         self.polarity_emb = nn.Embedding(3, d)  # 0=neg, 1=pos, 2=unknown
 
-        # Q learned multi-query slot embeddings added to the scan condition token
-        self.slot_emb = nn.Parameter(torch.randn(1, cfg.n_spec_slots, d) * 0.02)
+        # Q learned multi-query slot embeddings (orthogonalized so query slots start genuinely distinct)
+        slot_init = torch.empty(cfg.n_spec_slots, d)
+        nn.init.orthogonal_(slot_init)
+        self.slot_emb = nn.Parameter(slot_init.unsqueeze(0) * (0.5 * math.sqrt(d)))
 
         self.layers = nn.ModuleList(
             TransformerBlock(
@@ -153,7 +155,11 @@ class UnifiedSpectrumEncoder(nn.Module):
             for _ in range(cfg.spec_layers)
         )
         self.ln = nn.LayerNorm(d)
-        self.out = nn.Linear(d, cfg.d_sub)
+        # Per-slot independent orthogonal output projections (Q, d, d_sub) to prevent spectrum-slot collapse
+        self.slot_out_w = nn.Parameter(torch.empty(cfg.n_spec_slots, d, cfg.d_sub))
+        self.slot_out_b = nn.Parameter(torch.zeros(cfg.n_spec_slots, cfg.d_sub))
+        for s in range(cfg.n_spec_slots):
+            nn.init.orthogonal_(self.slot_out_w[s])
 
     def forward(
         self,
@@ -244,13 +250,22 @@ class UnifiedSpectrumEncoder(nn.Module):
             x = layer(x, attn_mask)
         h_slots = self.ln(x[:, :Q])  # (B, Q, d)
         with torch.autocast(mz.device.type, enabled=False):
-            return F.normalize(self.out(h_slots.float()), dim=-1, eps=1e-6)
+            out = (
+                torch.einsum("bqd,qdo->bqo", h_slots.float(), self.slot_out_w.float())
+                + self.slot_out_b.float()[None, :, :]
+            )
+            return F.normalize(out, dim=-1, eps=1e-6)
 
 
 class MoleculePMAPool(nn.Module):
     """Multi-query attention pooling (PMA, M slots) over packed Graphormer atom & global token states.
 
-    Static-shape and `torch.compile(fullgraph=True)` compatible.
+    v3 anti-collapse design:
+      - Orthogonalized slot queries `(M, d_mol)`
+      - Independent per-slot `v_proj` (`d_mol -> M * d_sub`, block-orthogonal init)
+      - Independent per-slot `glob_proj` (`d_mol -> M * d_sub`, block-orthogonal init) replacing shared `g_full`
+      - Per-slot affine LayerNorm (`slot_gamma`, `slot_beta`)
+      - Single fused BF16 `index_add_` over `(T, M * d_sub)` and `torch.compile(fullgraph=True)` compatible.
     """
 
     def __init__(self, d_mol: int, n_slots: int, d_sub: int):
@@ -259,12 +274,21 @@ class MoleculePMAPool(nn.Module):
         self.n_slots = n_slots
         self.d_sub = d_sub
         self.k_proj = nn.Linear(d_mol, d_mol, bias=False)
-        self.v_proj = nn.Linear(d_mol, d_mol, bias=False)
-        self.queries = nn.Parameter(torch.randn(n_slots, d_mol) * (d_mol ** -0.5))
-        self.ln = nn.LayerNorm(d_mol)
-        # Per-slot projection (M, d_mol, d_sub) so each slot maps its attended atom view + global state cleanly
-        self.slot_w = nn.Parameter(torch.randn(n_slots, d_mol, d_sub) * (d_mol ** -0.5))
-        self.slot_b = nn.Parameter(torch.zeros(n_slots, d_sub))
+        self.queries = nn.Parameter(torch.empty(n_slots, d_mol))
+        nn.init.orthogonal_(self.queries)
+
+        self.v_proj = nn.Linear(d_mol, n_slots * d_sub, bias=False)
+        self.glob_proj = nn.Linear(d_mol, n_slots * d_sub, bias=True)
+        with torch.no_grad():
+            w_v = self.v_proj.weight.view(n_slots, d_sub, d_mol)
+            w_g = self.glob_proj.weight.view(n_slots, d_sub, d_mol)
+            for s in range(n_slots):
+                nn.init.orthogonal_(w_v[s])
+                nn.init.orthogonal_(w_g[s])
+            nn.init.zeros_(self.glob_proj.bias)
+
+        self.slot_gamma = nn.Parameter(torch.ones(n_slots, d_sub))
+        self.slot_beta = nn.Parameter(torch.zeros(n_slots, d_sub))
 
     def forward(
         self,
@@ -277,6 +301,7 @@ class MoleculePMAPool(nn.Module):
         M_cap = g_full.shape[0]
         S = self.n_slots
         d = self.d_mol
+        D_sub = self.d_sub
         mol_idx = g_mol.reshape(-1).long().clamp(0, M_cap - 1)
         valid = g_kind.reshape(-1) > 0  # (T,)
 
@@ -294,16 +319,17 @@ class MoleculePMAPool(nn.Module):
         denom.index_add_(0, mol_idx, w_unnorm)
         w_norm = w_unnorm / denom[mol_idx].clamp(min=1e-6)  # (T, S)
 
-        v = self.v_proj(x_flat)  # (T, d)
-        # Single fused index_add_ over (T, S*d) in native compute dtype (4x fewer launches, 2x less bandwidth)
-        vw = (w_norm.to(v.dtype)[:, :, None] * v[:, None, :]).reshape(v.shape[0], S * d)
-        pooled = torch.zeros((M_cap, S * d), dtype=v.dtype, device=x_flat.device)
+        # Per-slot independent value projection -> single fused BF16 index_add_ over (T, S*D_sub)
+        v = self.v_proj(x_flat).view(-1, S, D_sub)  # (T, S, D_sub)
+        vw = (w_norm.to(v.dtype)[:, :, None] * v).reshape(v.shape[0], S * D_sub)
+        pooled = torch.zeros((M_cap, S * D_sub), dtype=v.dtype, device=x_flat.device)
         pooled.index_add_(0, mol_idx, vw)
-        pooled = pooled.view(M_cap, S, d).float()
+        pooled = pooled.view(M_cap, S, D_sub).float()
 
-        # Residual connection from global token (which carries CountFP + global Graphormer context)
-        h = self.ln(pooled + g_full.float()[:, None, :])  # (M_cap, S, d)
-        return torch.einsum("msd,sdo->mso", h, self.slot_w.float()) + self.slot_b.float()[None, :, :]
+        # Per-slot independent global projection (fuses CountFP + Graphormer global state without slot collapse)
+        g_slot = self.glob_proj(g_full).view(M_cap, S, D_sub).float()
+        h = F.layer_norm(pooled + g_slot, (D_sub,))
+        return h * self.slot_gamma.float()[None, :, :] + self.slot_beta.float()[None, :, :]
 
 
 class Stage1UnifiedModel(nn.Module):
@@ -483,6 +509,16 @@ def _masked_pearson_sq(a: torch.Tensor, b: torch.Tensor, valid: torch.Tensor) ->
     return (rho_ok * rho_ok).sum() / n_ok, rho_ok.sum() / n_ok
 
 
+def slot_offdiag_abs_cos(z: torch.Tensor) -> torch.Tensor:
+    """Mean absolute off-diagonal cosine similarity between slots of the same item `(N, S, D)`."""
+    S = z.shape[1]
+    if S <= 1:
+        return z.new_zeros(())
+    gram = torch.bmm(z, z.transpose(1, 2)).abs()
+    eye = torch.eye(S, dtype=torch.bool, device=z.device)[None, :, :]
+    return gram.masked_fill(eye, 0.0).sum(dim=(1, 2)).mean() / float(S * (S - 1))
+
+
 def _slot_diversity_loss(z: torch.Tensor) -> torch.Tensor:
     """Penalize off-diagonal cosine^2 between slots of the same item `(N, S, D)`."""
     S = z.shape[1]
@@ -507,13 +543,18 @@ def compute_stage1_unified_loss(
     *,
     w_local: float = 0.55,
     w_global: float = 0.45,
-    csls_alpha: float = 0.85,
-    w_swap_corr: float = 1.50,
-    w_swap_margin: float = 0.20,
-    w_swap_var: float = 0.15,
-    w_spec_center: float = 2.00,
-    w_mol_mean_corr: float = 0.50,
-    w_slot_div: float = 0.05,
+    csls_alpha: float = 0.0,
+    w_swap_corr: float = 1.00,
+    w_swap_margin: float = 0.15,
+    w_swap_var: float = 0.0,
+    w_hub_local: float = 50.0,
+    w_hub_global: float = 30.0,
+    w_cond_hub_var: float = 250.0,
+    w_cond_hub_corr: float = 2.00,
+    cond_hub_k: int = 16,
+    w_spec_center: float = 1.50,
+    w_mol_mean_corr: float = 0.25,
+    w_slot_div: float = 0.10,
     return_metrics: bool = True,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """10-ppm hard-DB local ColBERT CE + CSLS global ColBERT InfoNCE + direct SwapGuard decorrelation loss.
@@ -545,25 +586,57 @@ def compute_stage1_unified_loss(
         is_pos = ar_b[:, None] == ar_n[None, :]
         glob_coll = (mol_hash[None, :] == truth_hash[:, None]) & (~is_pos)
 
+        ref_mask = (~is_pos) & (~glob_coll)
+        ref_cnt = ref_mask.float().sum(dim=0).clamp(min=1.0)
+        col_hub_cos = (glob_cos * ref_mask.float()).sum(dim=0) / ref_cnt  # (N,) exact wrong-spectrum mean cosine
+
         if csls_alpha > 0.0 and B >= 4:
-            ref_mask = (~is_pos) & (~glob_coll)
-            ref_cnt = ref_mask.float().sum(dim=0).clamp(min=1.0)
-            col_hub = (glob_logits * ref_mask.float()).sum(dim=0) / ref_cnt
-            glob_logits_adj = glob_logits - float(csls_alpha) * col_hub[None, :]
+            glob_logits_adj = glob_logits - float(csls_alpha) * (col_hub_cos * t)[None, :]
         else:
             glob_logits_adj = glob_logits
 
         glob_logits_m = glob_logits_adj.masked_fill(glob_coll, -1e9)
         loss_global = F.cross_entropy(glob_logits_m, ar_b)
 
-        # 3. Direct SwapGuard decorrelation on ColBERT scores (100% branchless / zero host syncs)
+        # 2b. Direct molecule-hubness equalization (surgically removes spectrum-independent b(m) = E_{s'}[cos(s', m)]
+        #     averaged over all B-1 wrong spectra, without crushing tau or legitimate pos_cos!)
+        valid_cand = ~local_mask
+        loss_hub_global = (col_hub_cos * col_hub_cos).mean()
+        cand_hub = col_hub_cos[cand_slot]  # (B, 1+K)
+        vf_cand = valid_cand.float()
+        vf_cnt = vf_cand.sum(dim=-1, keepdim=True).clamp(min=1.0)
+        cand_hub_mean = (cand_hub * vf_cand).sum(dim=-1, keepdim=True) / vf_cnt
+        cand_hub_dev = (cand_hub - cand_hub_mean) * vf_cand
+        loss_hub_local = (cand_hub_dev * cand_hub_dev).sum() / vf_cand.sum().clamp(min=1.0)
+
+        # 2c. Nearest-wrong-spectrum conditional hubness (surgically kills domain/class priors like v_NP that cancel
+        #     globally across NP+e180 but survive inside 100%-NP SwapGuard panels! Zero metadata, pure geometry.)
+        loss_cond_hub_var = zs.new_zeros(())
+        loss_cond_hub_corr = zs.new_zeros(())
+        cond_rho = zs.new_zeros(())
+        if B >= 4 and (w_cond_hub_var > 0.0 or w_cond_hub_corr > 0.0):
+            with torch.no_grad():
+                zs_mean = F.normalize(zs.detach().mean(dim=1), dim=-1, eps=1e-6)  # (B, D)
+                s_ss = zs_mean @ zs_mean.T  # (B, B)
+                same_owner = truth_hash[:, None] == truth_hash[None, :]
+                s_ss = s_ss.masked_fill(same_owner, -1e9)
+                k_nn = min(int(cond_hub_k), max(B - 1, 1))
+                nn_idx = s_ss.topk(k_nn, dim=-1).indices  # (B, k_nn)
+            cond_scores = glob_cos[nn_idx[:, :, None], cand_slot[:, None, :]]  # (B, k_nn, 1+K)
+            cond_hub = cond_scores.mean(dim=1)  # (B, 1+K)
+            cond_hub_mean = (cond_hub * vf_cand).sum(dim=-1, keepdim=True) / vf_cnt
+            cond_hub_dev = (cond_hub - cond_hub_mean) * vf_cand
+            loss_cond_hub_var = (cond_hub_dev * cond_hub_dev).sum() / vf_cand.sum().clamp(min=1.0)
+            loss_cond_hub_corr, cond_rho = _masked_pearson_sq(local_cos, cond_hub, valid_cand)
+
+        # 3. Direct SwapGuard decorrelation on ColBERT scores (100% branchless / zero host syncs; detach tau on aux terms!)
         loss_swap_corr = zs.new_zeros(())
         loss_swap_margin = zs.new_zeros(())
         loss_swap_var = zs.new_zeros(())
         rho_far = zs.new_zeros(())
         perm_margin_t = zs.new_zeros(())
+        t_det = t.detach()
 
-        valid_cand = ~local_mask
         if B >= 4:
             half = B // 2
             zs_far = torch.roll(zs, shifts=half, dims=0)
@@ -571,13 +644,13 @@ def compute_stage1_unified_loss(
             ok_far = truth_hash != torch.roll(truth_hash, shifts=half, dims=0)
             ok_near = truth_hash != torch.roll(truth_hash, shifts=1, dims=0)
 
-            s_far = colbert_sim_local(zs_far, c_emb) * t
-            s_near = colbert_sim_local(zs_near, c_emb) * t
+            s_far = colbert_sim_local(zs_far, c_emb) * t_det
+            s_near = colbert_sim_local(zs_near, c_emb) * t_det
 
             vf_far = valid_cand & ok_far[:, None]
             vf_near = valid_cand & ok_near[:, None]
-            corr_far_sq, rho_far = _masked_pearson_sq(local_logits, s_far, vf_far)
-            corr_near_sq, _ = _masked_pearson_sq(local_logits, s_near, vf_near)
+            corr_far_sq, rho_far = _masked_pearson_sq(local_cos * t_det, s_far, vf_far)
+            corr_near_sq, _ = _masked_pearson_sq(local_cos * t_det, s_near, vf_near)
             loss_swap_corr = corr_far_sq + 0.5 * corr_near_sq
 
             neg_valid = (~neg_coll).float()
@@ -587,7 +660,7 @@ def compute_stage1_unified_loss(
             diff = (s_far[:, 0] - neg_mean) * row_ok
             row_den = row_ok.sum().clamp(min=1.0)
             loss_swap_margin = (diff * diff).sum() / row_den
-            perm_margin_t = (diff / t.clamp(min=1.0)).sum() / row_den
+            perm_margin_t = (diff / t_det.clamp(min=1.0)).sum() / row_den
 
             vf_f = vf_far.float()
             vc = vf_f.sum(dim=-1, keepdim=True)
@@ -606,8 +679,8 @@ def compute_stage1_unified_loss(
             p_norm_sq = (mu_p * mu_p).sum(dim=-1).mean()
             loss_spec_center = loss_spec_center + torch.where(p_cnt >= 4.0, 0.5 * p_norm_sq, zs.new_zeros(()))
 
-        # Penalize alignment of ANY molecule slot with ANY spectrum slot mean
-        mol_proj = torch.einsum("nmd,qd->nmq", zm, mu_spec) * t
+        # Penalize alignment of ANY molecule slot with ANY spectrum slot mean (detached tau)
+        mol_proj = torch.einsum("nmd,qd->nmq", zm, mu_spec) * t_det
         loss_mol_mean_corr = (mol_proj * mol_proj).mean()
 
         # 5. Mild slot diversity regularization so Q=4 and M=4 slots specialize cleanly
@@ -619,6 +692,10 @@ def compute_stage1_unified_loss(
             + float(w_swap_corr) * loss_swap_corr
             + float(w_swap_margin) * loss_swap_margin
             + float(w_swap_var) * loss_swap_var
+            + float(w_hub_local) * loss_hub_local
+            + float(w_hub_global) * loss_hub_global
+            + float(w_cond_hub_var) * loss_cond_hub_var
+            + float(w_cond_hub_corr) * loss_cond_hub_corr
             + float(w_spec_center) * loss_spec_center
             + float(w_mol_mean_corr) * loss_mol_mean_corr
             + float(w_slot_div) * loss_slot_div
@@ -631,6 +708,10 @@ def compute_stage1_unified_loss(
         glob_top1 = float((glob_logits_m.argmax(dim=-1) == ar_b).float().mean().item())
         off_cos = float(glob_cos[~is_pos].mean().item()) if N > 1 else 0.0
         pos_cos = float(local_cos[:, 0].mean().item())
+        spec_slot_cos = float(slot_offdiag_abs_cos(zs).item())
+        mol_slot_cos = float(slot_offdiag_abs_cos(zm).item())
+        hub_std = float(loss_hub_local.clamp(min=0.0).sqrt().item())
+        cond_hub_std = float(loss_cond_hub_var.clamp(min=0.0).sqrt().item())
         metrics = {
             "loss": float(total.item()),
             "l_local": float(loss_local.item()),
@@ -638,9 +719,17 @@ def compute_stage1_unified_loss(
             "l_swap_corr": float(loss_swap_corr.item()),
             "l_swap_margin": float(loss_swap_margin.item()),
             "l_swap_var": float(loss_swap_var.item()),
+            "l_hub_loc": float(loss_hub_local.item()),
+            "l_hub_glob": float(loss_hub_global.item()),
+            "hub_std": hub_std,
+            "cond_hub_std": cond_hub_std,
+            "cond_rho": float(cond_rho.item()),
+            "l_cond_corr": float(loss_cond_hub_corr.item()),
             "l_spec_ctr": float(loss_spec_center.item()),
             "l_mol_mc": float(loss_mol_mean_corr.item()),
             "l_div": float(loss_slot_div.item()),
+            "spec_slot_cos": spec_slot_cos,
+            "mol_slot_cos": mol_slot_cos,
             "top1_loc": local_top1,
             "top1_glob": glob_top1,
             "tau": float(t.item()),

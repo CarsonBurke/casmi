@@ -5,8 +5,11 @@ from __future__ import annotations
 import ast
 import inspect
 
+import numpy as np
 import torch
+import torch.nn.functional as F
 
+from casmi.stage1_unified.data import build_corpus_negatives
 from casmi.stage1_unified.model import (
     ADDUCT_MASS_SHIFT,
     CORPUS_ADDUCT_ORDER,
@@ -14,6 +17,7 @@ from casmi.stage1_unified.model import (
     Stage1UnifiedModel,
     compute_stage1_unified_loss,
     score_scans_against_mols,
+    slot_offdiag_abs_cos,
 )
 
 
@@ -172,13 +176,122 @@ def test_swapguard_colbert_loss_gradients_and_sync_free_path():
 
 
 def test_no_pc_sids_no_domain_no_lib_in_model():
+    import casmi.stage1_unified.data as data_mod
     import casmi.stage1_unified.model as mod
 
-    tree = ast.parse(inspect.getsource(mod))
-    names = (
-        {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
-        | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-        | {node.arg for node in ast.walk(tree) if isinstance(node, ast.arg)}
+    for m in (mod, data_mod):
+        tree = ast.parse(inspect.getsource(m))
+        names = (
+            {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+            | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+            | {node.arg for node in ast.walk(tree) if isinstance(node, ast.arg)}
+        )
+        for banned in ("pc_sids", "domain_id", "lib_id", "in_coconut", "in_lotus", "pc_literature"):
+            assert banned not in names, f"Banned feature/shortcut '{banned}' referenced in {m.__name__}!"
+
+
+def test_pma_and_spectrum_slots_non_collapsed():
+    """Verify orthogonal slot init + independent per-slot projections prevent v1/v2 slot collapse."""
+    torch.manual_seed(7)
+    cfg = Stage1UnifiedConfig(
+        d_spec=128,
+        spec_layers=2,
+        spec_heads=4,
+        spec_ffn_mult=2,
+        n_fourier=16,
+        n_adducts=32,
+        n_spec_slots=4,
+        p_max=12,
+        d_mol=128,
+        mol_layers=2,
+        mol_heads=4,
+        mol_ffn_mult=2,
+        mol_hidden=256,
+        n_mol_slots=4,
+        d_sub=128,
+        fp_bit_dropout=0.1,
+        dropout=0.0,
     )
-    for banned in ("pc_sids", "domain_id", "lib_id", "in_coconut", "in_lotus", "pc_literature"):
-        assert banned not in names, f"Banned feature/shortcut '{banned}' referenced in Stage1UnifiedModel!"
+    model = Stage1UnifiedModel(cfg).eval()
+
+    # 1. Orthogonal PMA queries
+    q_norm = F.normalize(model.mol_pma.queries, dim=-1)
+    q_gram = (q_norm @ q_norm.T) - torch.eye(cfg.n_mol_slots)
+    assert q_gram.abs().max().item() < 1e-4
+
+    # 2. Spectrum slot non-collapse
+    mz, w, valid, pmz, adduct, polarity, ce, energy = _dummy_scans(B=8, P=cfg.p_max)
+    z_spec = model.encode_spec(mz, w, valid, pmz, adduct, polarity, ce, energy)
+    spec_cos = float(slot_offdiag_abs_cos(z_spec).item())
+    assert spec_cos < 0.35, f"Spectrum slots collapsed at init: off-diag |cos|={spec_cos:.4f}"
+
+    # 3. Molecule PMA slot non-collapse (even with identical atom states across a molecule)
+    M_cap, R, L = 8, 2, 16
+    x_flat = torch.randn(R * L, cfg.d_mol)
+    g_full = torch.randn(M_cap, cfg.d_mol)
+    g_kind = torch.zeros((R, L), dtype=torch.long)
+    g_mol = torch.full((R, L), M_cap - 1, dtype=torch.long)
+    for m_i in range(6):
+        r = m_i // 3
+        c0 = (m_i % 3) * 5
+        g_kind[r, c0] = 1
+        g_kind[r, c0 + 1 : c0 + 5] = 2
+        g_mol[r, c0 : c0 + 5] = m_i
+    raw_mol = model.mol_pma(x_flat, g_full, g_kind, g_mol)[:6]
+    z_mol = F.normalize(raw_mol, dim=-1)
+    mol_cos = float(slot_offdiag_abs_cos(z_mol).item())
+    assert mol_cos < 0.35, f"Molecule PMA slots collapsed at init: off-diag |cos|={mol_cos:.4f}"
+
+
+def test_build_corpus_negatives_v4_clean_and_mass_prioritized(tmp_path):
+    """Verify corpus-vs-corpus hard negatives strictly respect active clean owners, zero self-collisions, and 15-ppm priority."""
+    # 6 owners:
+    #   0, 1, 2: exact same neutral mass 300.1000 (isomers, active)
+    #   3: neutral mass 300.1020 (~6.7 ppm from 300.1000, active)
+    #   4: neutral mass 300.1000 BUT owner_weight=0 (excluded/uncached -> MUST NEVER appear as negative!)
+    #   5: neutral mass 300.2500 (~500 ppm -> fallback, active)
+    #   6: neutral mass 500.0000 (far mass, active -> must NOT appear for 300 Da within 0.5 Da!)
+    n_owners = 7
+    owner_uid = np.array([10, 11, 12, 13, 14, 15, 16], dtype=np.int32)
+    owner_hash = np.array([100, 101, 102, 103, 104, 105, 106], dtype=np.int64)
+    owner_w = np.array([1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0], dtype=np.float64)
+    owner_spec_off = np.arange(n_owners + 1, dtype=np.int64)
+    owner_spec_rows = np.arange(n_owners, dtype=np.int64)
+    h_shift = ADDUCT_MASS_SHIFT["[M+H]+"]
+    neutral_masses = np.array([300.1000, 300.1000, 300.1000, 300.1020, 300.1000, 300.2500, 500.0000], dtype=np.float64)
+    sp_pmz = neutral_masses + h_shift
+    sp_add = np.full(n_owners, CORPUS_ADDUCT_ORDER.index("[M+H]+"), dtype=np.int32)
+    sp_pol = np.ones(n_owners, dtype=np.int8)
+
+    np.save(tmp_path / "owner_uid.npy", owner_uid)
+    np.save(tmp_path / "owner_hash.npy", owner_hash)
+    np.save(tmp_path / "owner_weight.npy", owner_w)
+    np.save(tmp_path / "owner_spec_off.npy", owner_spec_off)
+    np.save(tmp_path / "owner_spec_rows.npy", owner_spec_rows)
+    np.save(tmp_path / "sp_pmz.npy", sp_pmz)
+    np.save(tmp_path / "sp_add.npy", sp_add)
+    np.save(tmp_path / "sp_pol.npy", sp_pol)
+
+    stats = build_corpus_negatives(tmp_path, max_neg=4, ppm_tight=15.0, ppm_wide=100.0, fallback_da=0.5)
+    assert stats["n_owners"] == n_owners
+
+    c_off = np.load(tmp_path / "corpus_neg_off.npy")
+    c_uid = np.load(tmp_path / "corpus_neg_uid.npy")
+    c_hash = np.load(tmp_path / "corpus_neg_hash.npy")
+
+    active_uids = set(owner_uid[owner_w > 0].tolist())
+    assert set(c_uid.tolist()).issubset(active_uids), "Excluded/zero-weight owner leaked into corpus negatives!"
+    assert 14 not in c_uid.tolist(), "Zero-weight owner uid=14 appeared as corpus negative!"
+
+    # Owner 0 (300.1000) must get isomers 11, 12 + 6.7ppm neighbor 13 + 0.15 Da neighbor 15, never self (10), never excluded (14), never far (16)
+    o0_uids = c_uid[c_off[0] : c_off[1]].tolist()
+    o0_hashes = c_hash[c_off[0] : c_off[1]].tolist()
+    assert 10 not in o0_uids and 100 not in o0_hashes
+    assert 14 not in o0_uids and 16 not in o0_uids
+    # First two must be the exact isomers (11, 12), third must be 6.7-ppm (13), fourth 0.15-Da (15)
+    assert set(o0_uids[:2]) == {11, 12}
+    assert o0_uids[2] == 13
+    assert o0_uids[3] == 15
+
+    # Owner 6 (500.0000) has no neighbors within 0.5 Da -> 0 edges
+    assert c_off[6] == c_off[7]
