@@ -458,6 +458,8 @@ def run_specuni_tta_from_raw(
             library=None,
             checkpoint_layers=False,
         )
+        if out_0.r_rec is not None:
+            rc_v_nr = rc_v_nr + out_0.r_rec.to(rc_v_nr.dtype)
         r_cross_tta_norag = r_cross_tta_norag + float(vw) * rc_v_nr.float()
         if has_rag:
             if model.cfg.use_in_context_library:
@@ -504,6 +506,7 @@ def run_specuni_tta_from_raw(
                     unmatched_bag=out_0.unmatched_bag,
                     bag_spec_gate=out_0.bag_spec_gate,
                     library=library,
+                    r_rec=out_0.r_rec,
                 )
                 r_cross_tta_rag = r_cross_tta_rag + float(vw) * out_v_rag.r_cross.float()
 

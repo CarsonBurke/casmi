@@ -391,6 +391,8 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
     model._head2_post = torch.compile(model._head2_post, dynamic=True)  # type: ignore[method-assign]
     for i in range(len(model.cross_layers)):
         model.cross_layers[i] = torch.compile(model.cross_layers[i], dynamic=True)  # type: ignore[assignment]
+    if model.recycle_layer is not None:
+        model.recycle_layer = torch.compile(model.recycle_layer, dynamic=True)  # type: ignore[assignment]
     if model.post_cand is not None:
         model.post_cand = torch.compile(model.post_cand, dynamic=True)  # type: ignore[assignment]
     # Compile the ENTIRE SpecUniDuelHead as ONE graph (eliminates ~150 eager ops + 8 Dynamo dispatches per step!)
@@ -418,6 +420,10 @@ def run_profile(args: argparse.Namespace) -> None:
         use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
         use_in_context_library=args.in_context_library,
         in_ctx_drop_prob=args.in_ctx_drop_prob,
+        use_recycle=bool(getattr(args, "use_recycle", False)),
+        recycle_eval_k=int(getattr(args, "recycle_eval_k", 16)),
+        recycle_temp=float(getattr(args, "recycle_temp", 1.0)),
+        recycle_aux_w=float(getattr(args, "recycle_aux_w", 0.25)),
     )
     model = SpecUni(cfg).to(device)
     model.load_forward_v5_warm_start(V5_CKPT)
@@ -498,6 +504,7 @@ def run_profile(args: argparse.Namespace) -> None:
                     s3_perm_weight=0.50,
                     p_sd_floor=0.05,
                     var_weight=1.0,
+                    aux_rcross0_weight=(cfg.recycle_aux_w if cfg.use_recycle else 0.0),
                 )
             loss_out.total.backward()
             torch.nn.utils.clip_grad_norm_(trainable_params, 2.0)
@@ -856,6 +863,10 @@ def run_stage2a(args: argparse.Namespace) -> None:
             use_attn_pooling=v7 or bool(getattr(args, "use_attn_pooling", False)),
             use_in_context_library=args.in_context_library,
             in_ctx_drop_prob=args.in_ctx_drop_prob,
+            use_recycle=bool(getattr(args, "use_recycle", False)),
+            recycle_eval_k=int(getattr(args, "recycle_eval_k", 16)),
+            recycle_temp=float(getattr(args, "recycle_temp", 1.0)),
+            recycle_aux_w=float(getattr(args, "recycle_aux_w", 0.25)),
         )
         model = SpecUni(cfg).to(device)
         ema = copy.deepcopy(model).eval()
@@ -1001,6 +1012,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     s3_perm_weight=args.s3_perm_weight * perm_ramp,
                     p_sd_floor=0.05,
                     var_weight=1.0,
+                    aux_rcross0_weight=(cfg.recycle_aux_w if cfg.use_recycle else 0.0),
                 )
             loss_out.total.backward()
             torch.nn.utils.clip_grad_norm_(trainable_params, 2.0)
@@ -1133,6 +1145,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
     c_ll_fwd = torch.empty((N_bags, C), dtype=torch.float32)
     c_ll_ion = torch.empty((N_bags, C), dtype=torch.float32)
     c_s_duel = torch.empty((N_bags, C), dtype=torch.float32)
+    c_r_rec = torch.zeros((N_bags, C), dtype=torch.float32) if cfg.use_recycle else None
     c_expl = torch.empty((N_bags, C), dtype=torch.float32)
     c_unm = torch.empty((N_bags, C), dtype=torch.float32)
     c_gate = torch.empty((N_bags,), dtype=torch.float32)
@@ -1179,6 +1192,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
             c_ll_fwd[i0:i1] = out.ll_fwd.float().cpu()
             c_ll_ion[i0:i1] = out.ll_ion.float().cpu()
             c_s_duel[i0:i1] = out.s_duel.float().cpu()
+            if c_r_rec is not None and out.r_rec is not None:
+                c_r_rec[i0:i1] = out.r_rec.float().cpu()
             c_expl[i0:i1] = out.explained_bag.float().cpu()
             c_unm[i0:i1] = out.unmatched_bag.float().cpu()
             c_gate[i0:i1] = out.bag_spec_gate.float().cpu()
@@ -1252,6 +1267,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
         ll_fwd_b = c_ll_fwd[idx_t].to(device, non_blocking=True)
         ll_ion_b = c_ll_ion[idx_t].to(device, non_blocking=True)
         s_duel_b = c_s_duel[idx_t].to(device, non_blocking=True)
+        r_rec_b = c_r_rec[idx_t].to(device, non_blocking=True) if c_r_rec is not None else None
         expl_b = c_expl[idx_t].to(device, non_blocking=True)
         unm_b = c_unm[idx_t].to(device, non_blocking=True)
         gate_b = c_gate[idx_t].to(device, non_blocking=True)
@@ -1274,6 +1290,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 unmatched_bag=unm_b,
                 bag_spec_gate=gate_b,
                 library=lib_ev,
+                r_rec=r_rec_b,
             )
             loss_out = compute_specuni_loss(
                 out,
@@ -1336,6 +1353,10 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_p.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
+    sp_p.add_argument("--use-recycle", action="store_true", help="Enable 1-step analysis-by-synthesis recycling")
+    sp_p.add_argument("--recycle-eval-k", type=int, default=16)
+    sp_p.add_argument("--recycle-temp", type=float, default=1.0)
+    sp_p.add_argument("--recycle-aux-w", type=float, default=0.25)
     sp_p.add_argument("--out-dir", type=Path, default=None)
 
     sp_1 = sub.add_parser("stage1")
@@ -1380,6 +1401,10 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_2a.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_2a.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
+    sp_2a.add_argument("--use-recycle", action="store_true", help="Enable 1-step analysis-by-synthesis recycling")
+    sp_2a.add_argument("--recycle-eval-k", type=int, default=16)
+    sp_2a.add_argument("--recycle-temp", type=float, default=1.0)
+    sp_2a.add_argument("--recycle-aux-w", type=float, default=0.25)
     sp_2a.add_argument("--fresh", action="store_true")
     sp_2a.add_argument("--seed", type=int, default=42)
 

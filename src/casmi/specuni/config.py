@@ -92,6 +92,12 @@ class SpecUniConfig:
     use_nl_triangle: bool = False  # Upgrade 1b: Rank-8 soft triangle update inside NeutralLossPairBias
     use_attn_pooling: bool = False  # Upgrade 2: Cross-Scan Transformer + 2-slot PMA + 4-head obs/abs/atom + 4-slot peak PMA + emission-weighted form_emb
 
+    # SpecUni v8-recycle: 1-Step Analysis-by-Synthesis Recycling (default False for 100% v1..v7 backward compat)
+    use_recycle: bool = False
+    recycle_eval_k: int = 16
+    recycle_temp: float = 1.0
+    recycle_aux_w: float = 0.25
+
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32
