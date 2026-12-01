@@ -1073,7 +1073,9 @@ def run_stage2a(args: argparse.Namespace) -> None:
     B = args.batch_bags
     total_steps = args.total_steps
     stop_step = args.stop_step if args.stop_step > 0 else total_steps
-    warmup = min(400, total_steps // 10)
+    warmup = int(args.warmup_steps) if int(getattr(args, "warmup_steps", -1)) >= 0 else min(400, total_steps // 10)
+    min_lr_arg = float(getattr(args, "min_lr", -1.0))
+    min_lr_fac = max(0.0, min(1.0, min_lr_arg / max(1e-12, float(args.lr)))) if min_lr_arg >= 0.0 else 0.05
 
     def _save(step_now: int, final: bool = False) -> None:
         raw_m = {k.replace("_orig_mod.", ""): v for k, v in model.state_dict().items()}
@@ -1147,11 +1149,11 @@ def run_stage2a(args: argparse.Namespace) -> None:
     model.train()
     try:
         for step in range(start_step + 1, stop_step + 1):
-            if step <= warmup:
+            if step <= warmup and warmup > 0:
                 lr_fac = step / max(1, warmup)
             else:
                 prog = (step - warmup) / max(1, total_steps - warmup)
-                lr_fac = 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
+                lr_fac = min_lr_fac + (1.0 - min_lr_fac) * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
             for pg, blr in zip(opt.param_groups, base_lrs, strict=True):
                 pg["lr"] = blr * lr_fac
 
@@ -1348,8 +1350,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
 
     # Pass 0: Precompute frozen trunk + Head 1 + Head 2 base (`h_base`) + Head 3 (`s_duel`) ONCE!
     t0 = time.monotonic()
-    c_h_base = torch.empty((N_bags, C, cfg.d_cross), dtype=torch.float16)
-    c_qp = torch.empty((N_bags, P, cfg.d_spec), dtype=torch.float16)
+    c_h_base = torch.empty((N_bags, C, cfg.d_cross), dtype=torch.bfloat16)
+    c_qp = torch.empty((N_bags, P, cfg.d_spec), dtype=torch.bfloat16)
     c_ll_fwd = torch.empty((N_bags, C), dtype=torch.float32)
     c_ll_ion = torch.empty((N_bags, C), dtype=torch.float32)
     c_s_duel = torch.empty((N_bags, C), dtype=torch.float32)
@@ -1382,11 +1384,9 @@ def run_stage2b(args: argparse.Namespace) -> None:
     B_cache = int(args.cache_batch_bags)
     slices = [(i0, min(i0 + B_cache, N_bags)) for i0 in range(0, N_bags, B_cache)]
 
-    pin_cache = device.type == "cuda"
-
     def _pack_slice(sl: tuple[int, int]):
         a, b = sl
-        return a, b, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=pin_cache)
+        return a, b, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=False)
 
     model.eval()
     with torch.no_grad(), ThreadPoolExecutor(max_workers=4) as ex:
@@ -1417,10 +1417,10 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 scalar_list.append(out.r_rec.float())
             if c_r_gf is not None and out.r_gf is not None:
                 scalar_list.append(out.r_gf.float())
-            scalars_cpu = torch.stack(scalar_list, dim=0).cpu()
-            c_h_base[i0:i1] = out.h_base.half().cpu()
-            c_qp[i0:i1] = out.qp.half().cpu()
-            c_gate[i0:i1] = out.bag_spec_gate.float().cpu()
+            scalars_cpu = torch.stack(scalar_list, dim=0).nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).cpu()
+            c_h_base[i0:i1] = out.h_base.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().cpu()
+            c_qp[i0:i1] = out.qp.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().cpu()
+            c_gate[i0:i1] = out.bag_spec_gate.float().nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).cpu()
             c_ll_fwd[i0:i1] = scalars_cpu[0]
             c_ll_ion[i0:i1] = scalars_cpu[1]
             c_s_duel[i0:i1] = scalars_cpu[2]
@@ -1646,6 +1646,10 @@ def run_stage2b(args: argparse.Namespace) -> None:
                     torch.ones(pb, dtype=torch.bool, device=device),
                 )
             total_loss = loss_out.total + c1_oos_weight * l_c1_oos + sg_perm_weight * l_sg
+        if not torch.isfinite(total_loss):
+            print(f"[stage2b WARNING step {step}] non-finite loss ({total_loss.item()}); skipping step", flush=True)
+            opt.zero_grad(set_to_none=True)
+            continue
         total_loss.backward()
         torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 2.0)
         opt.step()
@@ -1748,6 +1752,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--stop-step", type=int, default=0)
     sp_2a.add_argument("--wall-budget-s", type=float, default=1450.0)
     sp_2a.add_argument("--lr", type=float, default=3e-4)
+    sp_2a.add_argument("--min-lr", type=float, default=-1.0, help="Cosine floor LR (<0 uses 0.05 * lr)")
+    sp_2a.add_argument("--warmup-steps", type=int, default=-1, help="Linear warmup steps (<0 uses min(400, total_steps // 10))")
     sp_2a.add_argument("--s3-perm-weight", type=float, default=0.25)
     sp_2a.add_argument("--perm-ramp-start", type=int, default=400)
     sp_2a.add_argument("--perm-ramp-steps", type=int, default=800)
