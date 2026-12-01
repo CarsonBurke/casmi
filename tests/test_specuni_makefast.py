@@ -270,3 +270,170 @@ def test_build_gpu_mol_graph_aux_zero_sync_parity() -> None:
     assert het[1].tolist() == [False, True, False, False, False, False]
     assert het[2].sum() == 0
     assert nf.tolist() == [5.0, 3.0, 0.0]
+
+
+def test_scan_bias_bilinear_gather_parity() -> None:
+    """Zero-atomic M @ sb @ M.T must match gather(1, pair_idx) in both forward and backward."""
+    torch.manual_seed(10)
+    B, H, S, P = 3, 4, 6, 32
+    sb_ref = torch.randn(B, H, S, S, requires_grad=True)
+    sb_fast = sb_ref.detach().clone().requires_grad_(True)
+    si = torch.randint(0, S, (B, P))
+    grad_out = torch.randn(B, H, P, P)
+
+    idx_i = si[:, None, :, None].expand(B, H, P, P)
+    idx_j = si[:, None, None, :].expand(B, H, P, P)
+    pair_idx = (idx_i * S + idx_j).reshape(B * H, P * P)
+    p_ref = sb_ref.reshape(B * H, S * S).gather(1, pair_idx).view(B, H, P, P)
+    (p_ref * grad_out).sum().backward()
+
+    m_si = F.one_hot(si, S).to(sb_fast.dtype)
+    p_fast = torch.matmul(torch.matmul(m_si[:, None], sb_fast), m_si[:, None].transpose(-2, -1))
+    (p_fast * grad_out).sum().backward()
+
+    assert torch.allclose(p_fast, p_ref, atol=1e-6, rtol=1e-5), (p_fast - p_ref).abs().max()
+    assert torch.allclose(sb_fast.grad, sb_ref.grad, atol=1e-5, rtol=1e-5), (sb_fast.grad - sb_ref.grad).abs().max()
+
+
+def test_cleaved_bond_packed_bmm_parity() -> None:
+    """Single packed bmm in _cleaved_bond_features must match 5-bmm reference in forward and backward."""
+    torch.manual_seed(11)
+    cfg = SpecUniConfig(
+        d_mol=16, mol_layers=1, mol_heads=2, mol_ffn_mult=2, d_pair=16, frag_layers=1, frag_heads=2,
+        n_adducts=4, noise_dim=16, noise_layers=1, noise_ffn=2, d_ion_phys=16, d_ion_trunk=16,
+        ion_attn_heads=2, d_spec=16, spec_layers=1, spec_heads=2, spec_ffn_mult=2, n_fourier=4,
+        s_max=2, p_max=8, a_max=8, d_cross=16, cross_layers=1, cross_heads=2, cross_ffn_mult=2,
+        d_duel=16, d_frag_emb=8, d_h_proj=8, duel_axial_layers=1, duel_heads=2, top_ions=4,
+        max_absent_channels=4, grad_checkpoint_layers=False,
+    )
+    m = SpecUni(cfg)
+    N, P, A, d = 4, 8, 8, 16
+    frag_mask = (torch.rand(N, P, A) > 0.5).float()
+    a_raw_fast = torch.randn(N, A, d, requires_grad=True)
+    a_raw_ref = a_raw_fast.detach().clone().requires_grad_(True)
+    a_valid = torch.ones(N, A, dtype=torch.bool)
+    a_valid[0, 6:] = False
+    b_adj = torch.randint(0, 6, (N, A, A))
+    b_adj = torch.triu(b_adj, 1)
+    b_adj = b_adj + b_adj.transpose(1, 2)
+    is_hetero = torch.rand(N, A) > 0.6
+    n_atoms = a_valid.float().sum(dim=-1)
+    frag_code = torch.randint(0, 30, (N, P))
+    frag_stat = torch.rand(N, P, 3)
+
+    in_b, out_b, c_feat = m._cleaved_bond_features(
+        frag_mask, a_raw_fast, a_valid, b_adj, is_hetero, n_atoms, frag_code, frag_stat
+    )
+    (in_b.sum() + out_b.sum() + c_feat.sum()).backward()
+
+    # Reference 5-bmm math
+    dtype = a_raw_ref.dtype
+    mm = frag_mask.to(dtype)
+    m_cnt = mm.float().sum(dim=-1)
+    matched = m_cnt > 0.5
+    not_full_union = matched & (m_cnt < (n_atoms[:, None] - 0.5))
+    not_m = (a_valid[:, None, :] & (~(mm > 0.5))).to(dtype)
+    a_all = ((b_adj >= 1) & (b_adj <= 4)).to(dtype)
+    ma = torch.bmm(mm, a_all)
+    deg = a_all.sum(dim=-1)
+    out_border = ((ma > 0.5) & (not_m > 0.5) & not_full_union[..., None]).to(dtype)
+    in_border = (((deg[:, None, :] - ma) > 0.5) & (mm > 0.5) & not_full_union[..., None]).to(dtype)
+    in_b_ref = torch.bmm(in_border, a_raw_ref) / in_border.sum(dim=-1, keepdim=True).clamp(min=1.0)
+    out_b_ref = torch.bmm(out_border, a_raw_ref) / out_border.sum(dim=-1, keepdim=True).clamp(min=1.0)
+    a_s = (b_adj == 1).to(dtype)
+    a_m = ((b_adj == 2) | (b_adj == 3)).to(dtype)
+    a_ar = (b_adj == 4).to(dtype)
+    a_het = a_all * (is_hetero[:, :, None] | is_hetero[:, None, :]).to(dtype)
+    c_s = (torch.bmm(mm, a_s) * not_m).float().sum(dim=-1).clamp(min=0.0)
+    c_m = (torch.bmm(mm, a_m) * not_m).float().sum(dim=-1).clamp(min=0.0)
+    c_ar = (torch.bmm(mm, a_ar) * not_m).float().sum(dim=-1).clamp(min=0.0)
+    c_het = (torch.bmm(mm, a_het) * not_m).float().sum(dim=-1).clamp(min=0.0)
+    c_tot = (c_s + c_m + c_ar).clamp(min=0.0)
+    g_nf = not_full_union.float()
+    is_hit = (frag_code > 0) & matched
+    best_cuts = torch.where(is_hit, (frag_code - 1).clamp(min=0) // 10, 0).float()
+    c_feat_ref = torch.stack(
+        [
+            torch.log1p(c_s) * g_nf,
+            torch.log1p(c_m) * g_nf,
+            torch.log1p(c_ar) * g_nf,
+            torch.log1p(c_het) * g_nf,
+            (c_tot / best_cuts.clamp(min=1.0)).clamp(max=4.0) * g_nf,
+            torch.exp(-frag_stat[..., 0].float().clamp(min=0.0)) * is_hit.float(),
+            g_nf,
+            (c_het / c_tot.clamp(min=1.0)).clamp(max=1.0) * g_nf,
+        ],
+        dim=-1,
+    )
+    (in_b_ref.sum() + out_b_ref.sum() + c_feat_ref.sum()).backward()
+
+    assert torch.allclose(in_b, in_b_ref, atol=1e-5, rtol=1e-5)
+    assert torch.allclose(out_b, out_b_ref, atol=1e-5, rtol=1e-5)
+    assert torch.allclose(c_feat, c_feat_ref, atol=1e-5, rtol=1e-5)
+    assert torch.allclose(a_raw_fast.grad, a_raw_ref.grad, atol=1e-5, rtol=1e-5)
+
+
+def test_duel_head_presorted_and_direct_k_parity() -> None:
+    """SpecUniDuelHead presorted=True & K<=chunk_k direct path must match presorted=False chunked path."""
+    torch.manual_seed(12)
+    cfg = SpecUniConfig(
+        d_mol=16, mol_layers=1, mol_heads=2, mol_ffn_mult=2, d_pair=16, frag_layers=1, frag_heads=2,
+        n_adducts=4, noise_dim=16, noise_layers=1, noise_ffn=2, d_ion_phys=16, d_ion_trunk=16,
+        ion_attn_heads=2, d_spec=16, spec_layers=1, spec_heads=2, spec_ffn_mult=2, n_fourier=4,
+        s_max=2, p_max=8, a_max=8, d_cross=16, cross_layers=1, cross_heads=2, cross_ffn_mult=2,
+        d_duel=16, d_frag_emb=8, d_h_proj=8, duel_axial_layers=1, duel_heads=2, top_ions=4,
+        max_absent_channels=4, grad_checkpoint_layers=False,
+    )
+    m = SpecUni(cfg)
+    # Non-zero init on duel_mlp last layer to exercise full backward gradient
+    with torch.no_grad():
+        m.duel_head.duel_mlp[-1].weight.normal_(std=0.05)
+        m.duel_head.kinetics[-1].weight.normal_(std=0.05)
+        m.duel_head.rel_gate[-1].weight.normal_(std=0.05)
+
+    from casmi.spectra import MAX_CE_VALUES
+
+    B, G, K, P_grp, T = 2, 4, 6, 12, 4
+    group_bag = torch.tensor([0, 0, 1, 1], dtype=torch.long)
+    gpeak_group = torch.tensor([0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], dtype=torch.long)
+    kw = dict(
+        group_bag=group_bag,
+        group_valid=torch.ones((G, K), dtype=torch.bool),
+        group_real=torch.ones((G,), dtype=torch.bool),
+        n_bags=B,
+        bag_cand_valid=torch.ones((B, K), dtype=torch.bool),
+        spec_ll=torch.randn(G, K),
+        explained=torch.rand(G, K),
+        scan_feat=torch.randn(G, 2 * MAX_CE_VALUES + 8),
+        ce_vals=torch.full((G, MAX_CE_VALUES), 25.0),
+        ce_known=torch.ones((G, MAX_CE_VALUES), dtype=torch.bool),
+        scan_min_w=torch.full((G,), 0.01),
+        prec_mz=torch.full((G,), 300.0),
+        gpeak_group=gpeak_group,
+        gpeak_valid=torch.ones((P_grp,), dtype=torch.bool),
+        gain=torch.rand(P_grp, K),
+        resp=torch.rand(P_grp, K),
+        supported=torch.ones(P_grp, K),
+        dmz_ppm=torch.randn(P_grp, K),
+        u_obs=torch.rand(P_grp, K, 16),
+        e_obs=torch.randn(P_grp, K, 8),
+        peak_w=torch.rand(P_grp),
+        peak_mz=torch.rand(P_grp) * 200.0 + 50.0,
+        peak_noise=torch.randn(P_grp),
+        peak_feat=torch.randn(P_grp, 14),
+        top_mz=torch.rand(G, K, T, dtype=torch.float64) * 200.0 + 50.0,
+        top_p=torch.rand(G, K, T) * 0.2,
+        top_valid=torch.ones((G, K, T), dtype=torch.bool),
+        top_u=torch.rand(G, K, T, 16),
+        top_e=torch.randn(G, K, T, 8),
+    )
+    h1 = torch.randn(B, K, 16, requires_grad=True)
+    h2 = h1.detach().clone().requires_grad_(True)
+    out_ref = m.duel_head(**kw, h_cand=h1, chunk_k=3, presorted=False)
+    out_ref["s_duel"].sum().backward()
+    out_fast = m.duel_head(**kw, h_cand=h2, chunk_k=32, presorted=True)
+    out_fast["s_duel"].sum().backward()
+
+    assert torch.allclose(out_fast["s_duel"], out_ref["s_duel"], atol=1e-5, rtol=1e-5)
+    assert torch.allclose(out_fast["A_neural"], out_ref["A_neural"], atol=1e-5, rtol=1e-5)
+    assert torch.allclose(h2.grad, h1.grad, atol=1e-5, rtol=1e-5)

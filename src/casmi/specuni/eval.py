@@ -164,18 +164,28 @@ def score_specuni_panel(
         if library_sidecar is not None and model.lib_readout is not None:
             out_rows["specuni_tta_rag"] = []
 
+    from concurrent.futures import ThreadPoolExecutor
+
     from casmi.specuni.data import FastBagPacker
     from casmi.treecross.rag import assemble_sidecar_for_treecross
 
     packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max)
     use_fp16 = device.type == "cuda"
-    with torch.no_grad():
-        for step_idx, i0 in enumerate(range(0, len(bags_meta), batch_queries)):
+    chunks = [bags_meta[i0 : i0 + batch_queries] for i0 in range(0, len(bags_meta), batch_queries)]
+
+    def _pack_chunk(ch: list[dict]):
+        c_max = max(len(b["rows"]) for b in ch)
+        return packer.pack(ch, c_max=c_max, s_max=s_max, perm_b=0, pin=use_fp16)
+
+    with torch.no_grad(), ThreadPoolExecutor(max_workers=1) as pack_pool:
+        next_fut = pack_pool.submit(_pack_chunk, chunks[0]) if chunks else None
+        for step_idx, chunk in enumerate(chunks):
             if use_fp16 and step_idx > 0 and step_idx % 20 == 0:
                 torch.cuda.empty_cache()
-            chunk = bags_meta[i0 : i0 + batch_queries]
-            c_max = max(len(b["rows"]) for b in chunk)
-            raw_cpu, shape, meta_cpu = packer.pack(chunk, c_max=c_max, s_max=s_max, perm_b=0)
+            assert next_fut is not None
+            raw_cpu, shape, meta_cpu = next_fut.result()
+            if step_idx + 1 < len(chunks):
+                next_fut = pack_pool.submit(_pack_chunk, chunks[step_idx + 1])
             raw = _move_to_dev(raw_cpu, device)
             meta = _move_to_dev(meta_cpu, device)
 
