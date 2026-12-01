@@ -84,6 +84,57 @@ def compute_domain_bag_weights(
     return weights, summary
 
 
+MAJOR_ADDUCTS: frozenset[str] = frozenset({"[M+H]+", "[M-H]-"})
+
+
+def compute_adduct_bag_weights(
+    bags: list[dict],
+    spectra: PackedSpectra | None = None,
+    adducts: list[str] | None = None,
+    minor_weight: float = 2.0,
+) -> tuple[np.ndarray, dict[str, dict[str, float]]]:
+    """Compute per-bag sampling weights upweighting non-[M+H]+/non-[M-H]- minor adducts, normalized to mean 1.0."""
+    add_ids = np.asarray(spectra.adduct_id, dtype=np.int64) if (spectra is not None and spectra.adduct_id is not None) else None
+    n_sp = len(add_ids) if add_ids is not None else 0
+    add_names = list(adducts) if adducts else []
+    weights = np.ones(len(bags), dtype=np.float64)
+    raw_counts: dict[str, int] = {}
+    eff_sums: dict[str, float] = {}
+    mw = float(minor_weight)
+    for i, bag in enumerate(bags):
+        add_name = bag.get("adduct")
+        if not add_name and add_ids is not None and add_names:
+            for s in bag.get("spectra", ()):
+                si = int(s)
+                if 0 <= si < n_sp:
+                    aid = int(add_ids[si])
+                    if 0 <= aid < len(add_names):
+                        add_name = add_names[aid]
+                        break
+        if not add_name:
+            add_name = "unknown"
+        is_minor = (add_name != "unknown") and (add_name not in MAJOR_ADDUCTS)
+        wi = mw if is_minor else 1.0
+        weights[i] = wi
+        bucket = add_name if (add_name in MAJOR_ADDUCTS or add_name in {"[M+Na]+", "[M+NH4]+", "[M-H2O+H]+", "[M+CH2O2-H]-"}) else ("other_minor" if is_minor else "unknown")
+        raw_counts[bucket] = raw_counts.get(bucket, 0) + 1
+        eff_sums[bucket] = eff_sums.get(bucket, 0.0) + wi
+    mean_w = float(weights.mean()) if len(weights) > 0 else 1.0
+    if mean_w > 0:
+        weights /= mean_w
+    tot_n = max(1, len(bags))
+    tot_w = max(1e-12, sum(eff_sums.values()))
+    summary = {
+        k: {
+            "count": int(cnt),
+            "raw_share": round(cnt / tot_n, 4),
+            "eff_share": round(eff_sums[k] / tot_w, 4),
+        }
+        for k, cnt in sorted(raw_counts.items())
+    }
+    return weights, summary
+
+
 def sample_weighted_epoch_order(weights: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     """Low-variance residual resampling of bag indices for one epoch given mean-1.0 weights."""
     w = np.asarray(weights, dtype=np.float64)
