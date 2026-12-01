@@ -253,6 +253,8 @@ def score_specuni_panel(
                                 unmatched_bag=out_nr.unmatched_bag,
                                 bag_spec_gate=out_nr.bag_spec_gate,
                                 library=lib_ev,
+                                r_rec=out_nr.r_rec,
+                                r_gf=out_nr.r_gf,
                             )
                     rg_np = out_rg.score.float().cpu().numpy()
                     del out_rg

@@ -155,6 +155,7 @@ class SpecUniOut(NamedTuple):
     qp: torch.Tensor | None = None  # (B_q, P, d_spec) spectrum peak embeddings for Head 4
     r_cross_0: torch.Tensor | None = None  # (B_q, C) Pass-0 r_cross when use_recycle=True
     r_rec: torch.Tensor | None = None  # (B_q, C) Recycled delta (r_cross_1 - r_cross_0) when use_recycle=True
+    r_gf: torch.Tensor | None = None  # (B_q, C) Grammar-Free NL residual when use_grammar_free_nl=True
     ce_hat: torch.Tensor | None = None  # (S,) float32 amortized latent CE_eff prediction
     ce_true_eff: torch.Tensor | None = None  # (S,) float32 target calibrated CE_eff for aux supervision
     ce_has_true: torch.Tensor | None = None  # (S,) float32 mask of valid known-CE scans for aux loss
@@ -2662,6 +2663,7 @@ class SpecUni(nn.Module):
             phys_res_peak, u_atom_cand, cand_formula_id, pmz=pmz,
         )
         gf_ll_bag: torch.Tensor | None = None
+        self._last_gf_ll_bag = None
         if self.grammar_free_nl is not None:
             dx_gf, gf_ll_bag = self.grammar_free_nl(
                 qp=qp,
@@ -2741,6 +2743,7 @@ class SpecUni(nn.Module):
                 r_cross = r_cross + lib_out.r_lib.float()
             if gf_ll_bag is not None:
                 r_cross = r_cross + gf_ll_bag
+                self._last_gf_ll_bag = gf_ll_bag
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
         if return_recycle_ctx:
             rec_ctx = {
@@ -2916,6 +2919,7 @@ class SpecUni(nn.Module):
         bag_spec_gate: torch.Tensor,  # (B_q,)
         library: LibraryEvidence | None,
         r_rec: torch.Tensor | None = None,  # (B_q, C) cached recycled delta when use_recycle=True
+        r_gf: torch.Tensor | None = None,  # (B_q, C) cached Grammar-Free NL residual when use_grammar_free_nl=True
     ) -> SpecUniOut:
         """Fast frozen-trunk Stage-2b / RAG readout directly from cached `h_base` + Head 1/3 outputs."""
         h = h_base
@@ -2935,6 +2939,8 @@ class SpecUni(nn.Module):
                 r_cross = r_cross + lib_out.r_lib.float()
             if r_rec is not None:
                 r_cross = r_cross + r_rec.float()
+            if r_gf is not None:
+                r_cross = r_cross + r_gf.float()
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
             score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid)
             max_lib_sim = None
@@ -3314,6 +3320,7 @@ class SpecUni(nn.Module):
             qp=qp,
             r_cross_0=r_cross_0,
             r_rec=r_rec,
+            r_gf=getattr(self, "_last_gf_ll_bag", None),
             ce_hat=fwd_ev.get("ce_hat"),
             ce_true_eff=fwd_ev.get("ce_true_eff"),
             ce_has_true=fwd_ev.get("ce_has_true"),

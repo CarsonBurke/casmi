@@ -1164,6 +1164,7 @@ def run_unified_step_from_raw(
             z_spec=out_all.z_spec[:B_r] if out_all.z_spec is not None else None,
             r_cross_0=out_all.r_cross_0[:B_r] if out_all.r_cross_0 is not None else None,
             r_rec=out_all.r_rec[:B_r] if out_all.r_rec is not None else None,
+            r_gf=out_all.r_gf[:B_r] if out_all.r_gf is not None else None,
             ce_hat=out_all.ce_hat,
             ce_true_eff=out_all.ce_true_eff,
             ce_has_true=out_all.ce_has_true,

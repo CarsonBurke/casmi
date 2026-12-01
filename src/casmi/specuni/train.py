@@ -1194,6 +1194,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
     c_ll_ion = torch.empty((N_bags, C), dtype=torch.float32)
     c_s_duel = torch.empty((N_bags, C), dtype=torch.float32)
     c_r_rec = torch.zeros((N_bags, C), dtype=torch.float32) if cfg.use_recycle else None
+    c_r_gf = torch.zeros((N_bags, C), dtype=torch.float32) if cfg.use_grammar_free_nl else None
     c_expl = torch.empty((N_bags, C), dtype=torch.float32)
     c_unm = torch.empty((N_bags, C), dtype=torch.float32)
     c_gate = torch.empty((N_bags,), dtype=torch.float32)
@@ -1242,6 +1243,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
             c_s_duel[i0:i1] = out.s_duel.float().cpu()
             if c_r_rec is not None and out.r_rec is not None:
                 c_r_rec[i0:i1] = out.r_rec.float().cpu()
+            if c_r_gf is not None and out.r_gf is not None:
+                c_r_gf[i0:i1] = out.r_gf.float().cpu()
             c_expl[i0:i1] = out.explained_bag.float().cpu()
             c_unm[i0:i1] = out.unmatched_bag.float().cpu()
             c_gate[i0:i1] = out.bag_spec_gate.float().cpu()
@@ -1316,6 +1319,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
         ll_ion_b = c_ll_ion[idx_t].to(device, non_blocking=True)
         s_duel_b = c_s_duel[idx_t].to(device, non_blocking=True)
         r_rec_b = c_r_rec[idx_t].to(device, non_blocking=True) if c_r_rec is not None else None
+        r_gf_b = c_r_gf[idx_t].to(device, non_blocking=True) if c_r_gf is not None else None
         expl_b = c_expl[idx_t].to(device, non_blocking=True)
         unm_b = c_unm[idx_t].to(device, non_blocking=True)
         gate_b = c_gate[idx_t].to(device, non_blocking=True)
@@ -1339,6 +1343,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 bag_spec_gate=gate_b,
                 library=lib_ev,
                 r_rec=r_rec_b,
+                r_gf=r_gf_b,
             )
             loss_out = compute_specuni_loss(
                 out,
