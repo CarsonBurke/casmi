@@ -108,6 +108,11 @@ class SpecUniConfig:
     ce_drop_prob: float = 0.0  # Training-only CE=NaN dropout probability on known-CE scans
     ce_aux_weight: float = 0.0  # Auxiliary Huber loss weight supervising latent CE_hat against calibrated CE_eff
 
+    # SpecUni v11-grammarfree: Grammar-Free Peak-to-Atom & Neutral-Loss Scoring Channel (default False for 100% compat)
+    use_grammar_free_nl: bool = False
+    grammar_free_dim: int = 128
+    grammar_free_heads: int = 4
+
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32

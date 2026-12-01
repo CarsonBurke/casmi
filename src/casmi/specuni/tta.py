@@ -461,6 +461,8 @@ def run_specuni_tta_from_raw(
             u_atom_cand=u_atom_cand,
             cand_formula_id=meta["cand_formula_id"],
             library=None,
+            adduct=sb_v["adduct"],
+            polarity=sb_v["polarity"],
             checkpoint_layers=False,
         )
         if out_0.r_rec is not None:
@@ -493,6 +495,8 @@ def run_specuni_tta_from_raw(
                     u_atom_cand=u_atom_cand,
                     cand_formula_id=meta["cand_formula_id"],
                     library=library,
+                    adduct=sb_v["adduct"],
+                    polarity=sb_v["polarity"],
                     checkpoint_layers=False,
                 )
                 r_cross_tta_rag = r_cross_tta_rag + float(vw) * rc_v_rg.float()

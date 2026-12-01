@@ -42,7 +42,7 @@ from casmi.forward.physics_v5 import (
 )
 from casmi.inverse.annotate import A_MATCHED
 from casmi.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.inverse.model import N_ANN_FEATURES, annotation_features
+from casmi.inverse.model import N_ANN_FEATURES, Fourier, annotation_features
 from casmi.isoformer.library import (
     LibraryAnalogFusion,
     LibraryDonorReadout,
@@ -1035,6 +1035,193 @@ class MolGraphormer(nn.Module):
         return x
 
 
+class GrammarFreeNLChannel(nn.Module):
+    """Grammar-Free Peak-to-Atom & Neutral-Loss Scoring Channel (`SpecUni v11-grammarfree`).
+
+    Attacks 2-cut enumerator blindness (3+-cut cascades, ring rearrangements, retro-Diels-Alder,
+    `[M+Na]+`/`[M+NH4]+` carrier-retaining losses, M+1/M+2 isotopes) via:
+      1. `O(B_q)` rich continuous peak-loss query (`mz`, exact FP64 `nl = pmz - mz`, `mz/pmz`,
+         exact Fourier features, `adduct`, `polarity`, `ce`, and multi-scan `qp` context).
+      2. `O(N_mol)` K/V projection on `mol_atoms` + unmasked 4-head peak-to-atom SDPA over ALL
+         valid candidate atoms (ZERO 2-cut `frag_atoms` mask!).
+      3. Dual zero-init injection (exact step-0 warm-start parity):
+         (a) `gf_to_x(h_gf)` residual into `x` right before `cross_layers[0]`;
+         (b) `alpha_gf * sum_p(w_norm_p * delta_ll_gf)` candidate-centered log-likelihood
+             residual into `r_cross` (automatically SwapGuard-regularized via `r_cross_perm`).
+    """
+
+    def __init__(
+        self,
+        d_spec: int,
+        d_mol: int,
+        d_cross: int,
+        *,
+        d_gf: int = 128,
+        n_heads: int = 4,
+        n_adducts: int = 22,
+        n_fourier: int = 32,
+        dropout: float = 0.10,
+    ):
+        super().__init__()
+        if d_gf % n_heads != 0:
+            raise ValueError(f"d_gf ({d_gf}) must be divisible by n_heads ({n_heads})")
+        self.d_gf = d_gf
+        self.n_heads = n_heads
+        self.hd = d_gf // n_heads
+        self.n_add_slots = max(32, int(n_adducts)) + 2
+
+        self.fourier = Fourier(n_fourier)
+        peak_in_dim = 4 * n_fourier + 8
+        self.peak_q_mlp = nn.Sequential(
+            nn.Linear(peak_in_dim, 2 * d_gf),
+            nn.GELU(),
+            nn.Linear(2 * d_gf, d_gf),
+        )
+        self.qp_proj = nn.Linear(d_spec, d_gf, bias=False)
+        self.adduct_emb = nn.Embedding(self.n_add_slots, d_gf)
+        self.pol_emb = nn.Embedding(3, d_gf)
+        self.q_ln = nn.LayerNorm(d_gf)
+        self.q_proj = nn.Linear(d_gf, d_gf)
+
+        self.mol_ln = nn.LayerNorm(d_mol)
+        self.mol_kv_proj = nn.Linear(d_mol, 2 * d_gf)
+        self.o_proj = nn.Linear(d_gf, d_gf)
+        self.drop = nn.Dropout(dropout)
+        self.ffn_ln = nn.LayerNorm(d_gf)
+        self.ffn = nn.Sequential(
+            nn.Linear(d_gf, 2 * d_gf),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(2 * d_gf, d_gf),
+        )
+        self.h_ln = nn.LayerNorm(d_gf)
+
+        # Injection (a): zero-init peak residual into x before cross_layers[0]
+        self.gf_to_x = nn.Linear(d_gf, d_cross)
+        nn.init.zeros_(self.gf_to_x.weight)
+        nn.init.zeros_(self.gf_to_x.bias)
+
+        # Injection (b): calibrated per-peak compatibility residual gated by zero-init alpha_gf
+        self.ll_head = nn.Sequential(
+            nn.LayerNorm(3 * d_gf),
+            nn.Linear(3 * d_gf, d_gf),
+            nn.GELU(),
+            nn.Linear(d_gf, 1),
+        )
+        nn.init.normal_(self.ll_head[-1].weight, std=0.02)
+        nn.init.zeros_(self.ll_head[-1].bias)
+        self.alpha_gf = nn.Parameter(torch.zeros(()))
+
+    def forward(
+        self,
+        *,
+        qp: torch.Tensor,  # (B_q, P, d_spec)
+        mz: torch.Tensor,  # (B_q, P)
+        pmz: torch.Tensor,  # (B_q, P)
+        w: torch.Tensor,  # (B_q, P)
+        peak_valid: torch.Tensor,  # (B_q, P)
+        adduct: torch.Tensor,  # (B_q, P)
+        polarity: torch.Tensor,  # (B_q, P)
+        ce: torch.Tensor,  # (B_q, P, MAX_CE_VALUES)
+        mol_atoms: torch.Tensor,  # (N_mol, A, d_mol)
+        mol_atom_valid: torch.Tensor,  # (N_mol, A)
+        cand_mol: torch.Tensor,  # (B_q, C)
+        cand_valid: torch.Tensor,  # (B_q, C)
+        out_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        B_q, P = mz.shape
+        C = cand_mol.shape[1]
+        N_mol, A, _ = mol_atoms.shape
+        N_pair = B_q * C
+        H, hd = self.n_heads, self.hd
+        dev = mz.device
+
+        # 1. O(B_q) continuous peak-loss query in FP64/FP32 for exact mDa precision
+        with torch.autocast(dev.type, enabled=False):
+            mz_d = mz.double().clamp(0.0, 2000.0)
+            pmz_d = pmz.double().clamp(0.0, 2500.0)
+            nl_d = (pmz_d - mz_d).clamp(-5.0, 2000.0)
+            mass_ratio = (mz.float() / pmz.float().clamp_min(50.0)).clamp(0.0, 2.0)
+            w_pos = w.float().clamp(min=0.0)
+            log_w = torch.log(w_pos.clamp(min=1e-4)) / 10.0
+            known_ce = torch.isfinite(ce)
+            has_ce = known_ce.any(dim=-1).float()
+            ce_mean = torch.where(known_ce, ce.float(), 0.0).sum(dim=-1) / known_ce.sum(dim=-1).clamp(min=1).float()
+            ce_norm = (ce_mean / 100.0).clamp(-1.0, 3.0)
+            is_iso = ((nl_d < 1.5) & (nl_d > -3.5)).float()
+            p_feat = torch.cat(
+                [
+                    self.fourier(mz_d),
+                    self.fourier(nl_d),
+                    (mz_d / 1000.0).float()[..., None],
+                    (nl_d / 1000.0).float()[..., None],
+                    mass_ratio[..., None],
+                    w_pos[..., None],
+                    log_w[..., None],
+                    has_ce[..., None],
+                    ce_norm[..., None],
+                    is_iso[..., None],
+                ],
+                dim=-1,
+            )
+
+        add_c = adduct.long().clamp(0, self.n_add_slots - 1)
+        pol_c = polarity.long().clamp(0, 2)
+        q_raw = (
+            self.peak_q_mlp(p_feat.to(out_dtype))
+            + self.qp_proj(qp.to(out_dtype))
+            + self.adduct_emb(add_c).to(out_dtype)
+            + self.pol_emb(pol_c).to(out_dtype)
+        )
+        q_gf = self.q_ln(q_raw) * peak_valid[..., None].to(out_dtype)  # (B_q, P, d_gf)
+        q_proj_q = self.q_proj(q_gf)  # O(B_q): (B_q, P, d_gf)
+
+        # 2. O(N_mol) K/V projection on mol_atoms + unmasked 4-head peak-to-atom SDPA
+        kv_mol = self.mol_kv_proj(self.mol_ln(mol_atoms.to(out_dtype))) * mol_atom_valid[..., None].to(out_dtype)
+        k_mol, v_mol = kv_mol.chunk(2, dim=-1)
+
+        flat_cm = cand_mol.clamp(0, N_mol - 1).reshape(-1)
+        k_pair = _gather_nd(k_mol, flat_cm)  # (N_pair, A, d_gf)
+        v_pair = _gather_nd(v_mol, flat_cm)  # (N_pair, A, d_gf)
+        a_valid = mol_atom_valid[flat_cm]  # (N_pair, A)
+
+        q_pair = q_proj_q.unsqueeze(1).expand(B_q, C, P, self.d_gf).reshape(N_pair, P, self.d_gf)
+        q_h = q_pair.view(N_pair, P, H, hd).transpose(1, 2)
+        k_h = k_pair.view(N_pair, A, H, hd).transpose(1, 2)
+        v_h = v_pair.view(N_pair, A, H, hd).transpose(1, 2)
+        q_h = F.rms_norm(q_h, (hd,)).to(v_h.dtype)
+        k_h = F.rms_norm(k_h, (hd,)).to(v_h.dtype)
+
+        any_a = a_valid.any(dim=-1, keepdim=True)
+        safe_a = a_valid | (~any_a & (torch.arange(A, device=dev)[None, :] == 0))
+        h_attn = F.scaled_dot_product_attention(q_h, k_h, v_h, attn_mask=safe_a[:, None, None, :])
+
+        p_valid_pair = peak_valid.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+        pair_mask = (any_a[:, None, :] & p_valid_pair[..., None]).to(out_dtype)
+        h_gf = self.drop(self.o_proj(h_attn.transpose(1, 2).reshape(N_pair, P, self.d_gf))) * pair_mask
+        h_gf = (h_gf + self.ffn(self.ffn_ln(h_gf))) * pair_mask
+
+        # 3a. Peak-level residual into x before cross_layers[0] (exact 0.0 at step 0)
+        dx_gf = self.gf_to_x(self.h_ln(h_gf)) * pair_mask
+
+        # 3b. Calibrated per-peak compatibility residual into r_cross (exact 0.0 at step 0)
+        with torch.autocast(dev.type, enabled=False):
+            q_ctx = q_gf.float().unsqueeze(1).expand(B_q, C, P, self.d_gf).reshape(N_pair, P, self.d_gf)
+            h_f = h_gf.float()
+            inter = torch.cat([q_ctx, h_f, q_ctx * h_f], dim=-1)
+            ll_dt = self.ll_head[0].weight.dtype
+            delta_ll = 5.0 * torch.tanh(self.ll_head(inter.to(ll_dt)).float().squeeze(-1) / 5.0).view(B_q, C, P)
+            w_m = torch.where(peak_valid, w.float().clamp(min=0.0), torch.zeros_like(w, dtype=torch.float32))
+            w_norm = w_m / w_m.sum(dim=-1, keepdim=True).clamp(min=1e-6)
+            ll_bag_raw = (delta_ll * w_norm[:, None, :]).sum(dim=-1)
+            ll_bag_raw = torch.where(cand_valid, ll_bag_raw, torch.zeros_like(ll_bag_raw))
+            ll_mean = _masked_mean_k(ll_bag_raw, cand_valid, dim=1)
+            ll_bag = torch.where(cand_valid, ll_bag_raw - ll_mean, torch.zeros_like(ll_bag_raw))
+            gf_ll_bag = self.alpha_gf.float() * ll_bag
+
+        return dx_gf.to(out_dtype), gf_ll_bag
+
+
 class SpecUni(nn.Module):
     """SpecUni v1: One unified 27.8M-param domain-free MS/MS identification model."""
 
@@ -1115,6 +1302,22 @@ class SpecUni(nn.Module):
         self.phys_res_in = nn.Sequential(nn.Linear(5, 32), nn.GELU(), nn.Linear(32, d))
         nn.init.zeros_(self.phys_res_in[-1].weight)
         nn.init.zeros_(self.phys_res_in[-1].bias)
+
+        # SpecUni v11-grammarfree: Grammar-Free Peak-to-Atom & Neutral-Loss Scoring Channel
+        self.grammar_free_nl: GrammarFreeNLChannel | None = (
+            GrammarFreeNLChannel(
+                d_spec=cfg.d_spec,
+                d_mol=cfg.d_mol,
+                d_cross=d,
+                d_gf=cfg.grammar_free_dim,
+                n_heads=cfg.grammar_free_heads,
+                n_adducts=cfg.n_adducts,
+                n_fourier=min(32, cfg.n_fourier),
+                dropout=cfg.dropout,
+            )
+            if cfg.use_grammar_free_nl
+            else None
+        )
 
         self.mist_bias = MISTPairBias(cfg.cross_heads) if cfg.use_mist_bias else None
         self.cross_nl_bias = (
@@ -2436,6 +2639,8 @@ class SpecUni(nn.Module):
         u_atom_cand: torch.Tensor | None = None,  # (B_q, C, A, 4) zero-RDKit WL uniqueness
         cand_formula_id: torch.Tensor | None = None,
         library: LibraryEvidence | None = None,
+        adduct: torch.Tensor | None = None,
+        polarity: torch.Tensor | None = None,
         checkpoint_layers: bool = False,
         return_recycle_ctx: bool = False,
     ) -> tuple:
@@ -2456,6 +2661,24 @@ class SpecUni(nn.Module):
             cand_mol, cand_valid, frag_code, frag_stat, frag_atoms,
             phys_res_peak, u_atom_cand, cand_formula_id, pmz=pmz,
         )
+        gf_ll_bag: torch.Tensor | None = None
+        if self.grammar_free_nl is not None:
+            dx_gf, gf_ll_bag = self.grammar_free_nl(
+                qp=qp,
+                mz=mz,
+                pmz=pmz,
+                w=w,
+                peak_valid=peak_valid,
+                adduct=adduct if adduct is not None else torch.zeros_like(scan_idx),
+                polarity=polarity if polarity is not None else torch.zeros_like(scan_idx),
+                ce=ce,
+                mol_atoms=mol_atoms,
+                mol_atom_valid=mol_atom_valid,
+                cand_mol=cand_mol,
+                cand_valid=cand_valid,
+                out_dtype=x.dtype,
+            )
+            x = x + dx_gf
         if self.in_ctx_fusion is not None and library is not None:
             x, pair_bias = self._apply_in_context_library(
                 x,
@@ -2516,6 +2739,8 @@ class SpecUni(nn.Module):
             r_cross = self.cross_score_head(self.cross_final_ln(h.float())).squeeze(-1)
             if lib_out is not None and lib_out.r_lib is not None:
                 r_cross = r_cross + lib_out.r_lib.float()
+            if gf_ll_bag is not None:
+                r_cross = r_cross + gf_ll_bag
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
         if return_recycle_ctx:
             rec_ctx = {
@@ -2958,6 +3183,8 @@ class SpecUni(nn.Module):
                 u_atom_cand=u_atom_cand,
                 cand_formula_id=cand_formula_id,
                 library=library,
+                adduct=spec_batch["adduct"],
+                polarity=spec_batch["polarity"],
                 checkpoint_layers=self.cfg.grad_checkpoint_layers,
                 return_recycle_ctx=True,
             )
@@ -3005,6 +3232,8 @@ class SpecUni(nn.Module):
                 u_atom_cand=u_atom_cand,
                 cand_formula_id=cand_formula_id,
                 library=library,
+                adduct=spec_batch["adduct"],
+                polarity=spec_batch["polarity"],
                 checkpoint_layers=self.cfg.grad_checkpoint_layers,
             )
             r_cross_0 = None
