@@ -271,6 +271,18 @@ def _evaluate_arms_on_panel(
     return arm_results
 
 
+def _save_per_model_npz(out_path: Path, ckpt_paths: list[Path], per_model: dict[str, dict[str, np.ndarray]]) -> None:
+    pm_by_res = {str(Path(k).resolve()): v for k, v in per_model.items()}
+    arrays: dict[str, np.ndarray] = {
+        "ckpt_names": np.asarray([p.parent.name for p in ckpt_paths]),
+    }
+    for idx, p in enumerate(ckpt_paths):
+        d = pm_by_res[str(p.resolve())]
+        for field in ("rag", "norag", "fwd", "p_absent"):
+            arrays[f"m{idx}__{field}"] = np.asarray(d[field], dtype=np.float32)
+    np.savez_compressed(out_path, **arrays)
+
+
 def _eval_h1(
     data_root: Path,
     ckpt_paths: list[Path],
@@ -286,6 +298,7 @@ def _eval_h1(
     specembed_ckpt: Path | None = None,
     specembed_index_dir: Path | None = None,
     library_gnps_dir: Path | None = None,
+    save_per_model: bool = False,
 ) -> dict:
     h1_out = out_dir / "h1"
     h1_out.mkdir(parents=True, exist_ok=True)
@@ -322,6 +335,8 @@ def _eval_h1(
         extra_c1_out=extra_c1_out,
         force_fp16=True,
     )
+    if save_per_model and per_model:
+        _save_per_model_npz(h1_out / "per_model.npz", ckpt_paths, per_model)
     scored_slate = pl.read_parquet(h1_out / "scored_slate.parquet")
     top25 = pl.read_parquet(h1_out / "top25.parquet")
     rr, ranks, _ = eval_issued_rr(top25, panel.owners, workers=workers)
@@ -397,6 +412,7 @@ def _eval_np500(
     specembed_ckpt: Path | None = None,
     specembed_index_dir: Path | None = None,
     library_gnps_dir: Path | None = None,
+    save_per_model: bool = False,
 ) -> dict:
     np_out = out_dir / "np500"
     np_out.mkdir(parents=True, exist_ok=True)
@@ -440,6 +456,8 @@ def _eval_np500(
         extra_c1_out=extra_c1_out,
         force_fp16=True,
     )
+    if save_per_model and per_model:
+        _save_per_model_npz(np_out / "per_model.npz", ckpt_paths, per_model)
     scored_slate = pl.read_parquet(np_out / "scored_slate.parquet")
     top25 = pl.read_parquet(np_out / "top25.parquet")
     rr, ranks, _ = eval_issued_rr(top25, panel.owners, workers=workers)
@@ -533,6 +551,8 @@ def _eval_swapguard(
     device: torch.device,
     cfg: V10NativeConfig,
     arms: dict[str, list[Path]] | None = None,
+    *,
+    save_per_model: bool = False,
 ) -> dict:
     sg_out = out_dir / "swapguard"
     sg_out.mkdir(parents=True, exist_ok=True)
@@ -572,6 +592,8 @@ def _eval_swapguard(
             per_model_out=pm_out,
         )
         per_model_by_split[name] = pm_out
+        if save_per_model and pm_out:
+            _save_per_model_npz(sg_out / f"per_model_{name}.npz", ckpt_paths, pm_out)
         peak_vram = max(peak_vram, float(tel["peak_vram_gib"]))
         total_wall += float(tel["wall_s"])
         df_sc = sub.select("qid", "ik14", "row", "is_true").with_columns(pl.Series("specuni_norag", su_norag))
@@ -652,6 +674,7 @@ def main() -> None:
     ap.add_argument("--chunk-k", type=int, default=32)
     ap.add_argument("--batch-queries", type=int, default=1)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--save-per-model", action="store_true", help="Save per-model raw scores to per_model.npz per panel")
     args = ap.parse_args()
 
     workers = compile_cache.pool_size(args.workers)
@@ -746,6 +769,7 @@ def main() -> None:
                     specembed_ckpt=se_ckpt,
                     specembed_index_dir=se_idx,
                     library_gnps_dir=gnps_dir,
+                    save_per_model=args.save_per_model,
                 )
             elif panel_name == "np500":
                 results["panels"]["np500"] = _eval_np500(
@@ -762,9 +786,12 @@ def main() -> None:
                     specembed_ckpt=se_ckpt,
                     specembed_index_dir=se_idx,
                     library_gnps_dir=gnps_dir,
+                    save_per_model=args.save_per_model,
                 )
             elif panel_name == "swapguard":
-                results["panels"]["swapguard"] = _eval_swapguard(args.data_root, ckpt_paths, args.out, device, cfg, arms=arms)
+                results["panels"]["swapguard"] = _eval_swapguard(
+                    args.data_root, ckpt_paths, args.out, device, cfg, arms=arms, save_per_model=args.save_per_model
+                )
             else:
                 raise ValueError(f"unknown panel {panel_name!r}")
             gc.collect()
