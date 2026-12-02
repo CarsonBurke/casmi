@@ -290,6 +290,7 @@ class _PrefetchBatches:
         expanded_frac: float = 0.0,
         expanded_absent_frac: float = 0.15,
         expanded_cross_formula_prob: float = 0.50,
+        expanded_tanimoto_hard_frac: float = 0.50,
     ):
         import queue
         import threading
@@ -383,6 +384,7 @@ class _PrefetchBatches:
                                                 s_max=s_max,
                                                 absent_frac=expanded_absent_frac,
                                                 cross_formula_prob=expanded_cross_formula_prob,
+                                                tanimoto_hard_frac=expanded_tanimoto_hard_frac,
                                             )
                                         )
                                     else:
@@ -452,6 +454,8 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
     if model.in_ctx_fusion is not None:
         model._apply_in_context_library = torch.compile(model._apply_in_context_library, dynamic=True)  # type: ignore[method-assign]
     model._head2_post = torch.compile(model._head2_post, dynamic=True)  # type: ignore[method-assign]
+    if model.atom_peak is not None:
+        model.atom_peak = torch.compile(model.atom_peak, dynamic=True)  # type: ignore[assignment]
     for i in range(len(model.cross_layers)):
         model.cross_layers[i] = torch.compile(model.cross_layers[i], dynamic=True)  # type: ignore[assignment]
     if model.recycle_layer is not None:
@@ -495,6 +499,11 @@ def run_profile(args: argparse.Namespace) -> None:
         grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
         gf_unexplained_only=bool(getattr(args, "gf_unexplained_only", False)),
         use_mass_self_cal=bool(getattr(args, "use_mass_self_cal", False)),
+        use_atom_peak=bool(getattr(args, "use_atom_peak", False)),
+        atom_peak_dim=int(getattr(args, "atom_peak_dim", 128)),
+        atom_peak_heads=int(getattr(args, "atom_peak_heads", 4)),
+        use_peak_duel=bool(getattr(args, "use_peak_duel", False)),
+        peak_duel_dim=int(getattr(args, "peak_duel_dim", 64)),
         use_in_context_library=args.in_context_library,
         in_ctx_drop_prob=args.in_ctx_drop_prob,
         use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -962,6 +971,11 @@ def run_stage2a(args: argparse.Namespace) -> None:
             grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
             gf_unexplained_only=bool(getattr(args, "gf_unexplained_only", False)),
             use_mass_self_cal=bool(getattr(args, "use_mass_self_cal", False)),
+            use_atom_peak=bool(getattr(args, "use_atom_peak", False)),
+            atom_peak_dim=int(getattr(args, "atom_peak_dim", 128)),
+            atom_peak_heads=int(getattr(args, "atom_peak_heads", 4)),
+            use_peak_duel=bool(getattr(args, "use_peak_duel", False)),
+            peak_duel_dim=int(getattr(args, "peak_duel_dim", 64)),
             denoise_mode=str(getattr(args, "denoise_mode", "raw")),
             use_in_context_library=args.in_context_library,
             in_ctx_drop_prob=args.in_ctx_drop_prob,
@@ -1008,6 +1022,10 @@ def run_stage2a(args: argparse.Namespace) -> None:
         new_prefix_list.extend(
             ("mass_cal_peak_in.", "mass_cal_bag_in.", "duel_head.scan_mass_cal_in.", "duel_head.obs_mass_cal_in.")
         )
+    if cfg.use_atom_peak:
+        new_prefix_list.append("atom_peak.")
+    if cfg.use_peak_duel:
+        new_prefix_list.append("duel_head.peak_duel.")
     new_prefixes = tuple(new_prefix_list)
     param_groups = build_specuni_param_groups(
         model,
@@ -1097,6 +1115,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
     expanded_min_sf = int(getattr(args, "expanded_min_same_formula", 0))
     expanded_sf_target = int(getattr(args, "expanded_sf_weight_target", 0))
     expanded_cf_prob = float(getattr(args, "expanded_cross_formula_prob", 0.50))
+    expanded_th = bool(getattr(args, "expanded_tanimoto_hard", False))
+    expanded_th_frac = float(getattr(args, "expanded_tanimoto_hard_frac", 0.50))
     if bool(getattr(args, "expanded_v4_data", False)) and expanded_frac > 0.0:
         from casmi.specuni.expanded_data import V4ExpandedBagSource
 
@@ -1108,10 +1128,12 @@ def run_stage2a(args: argparse.Namespace) -> None:
             domain_weights=_parse_domain_weights(args.domain_weights),
             min_same_formula=expanded_min_sf,
             same_formula_weight_target=expanded_sf_target,
+            use_tanimoto_hard=expanded_th,
         )
         print(
             f"[stage2a] enabled V4ExpandedBagSource (frac={expanded_frac:.2f}, absent_frac={expanded_absent_frac:.2f}, "
-            f"min_sf={expanded_min_sf}, sf_target={expanded_sf_target}, cf_prob={expanded_cf_prob:.2f}): "
+            f"min_sf={expanded_min_sf}, sf_target={expanded_sf_target}, cf_prob={expanded_cf_prob:.2f}, "
+            f"tanimoto_hard={expanded_th}@{expanded_th_frac:.2f}): "
             f"{json.dumps(expanded_source.audit_receipt)}",
             flush=True,
         )
@@ -1142,6 +1164,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             expanded_frac=expanded_frac,
             expanded_absent_frac=expanded_absent_frac,
             expanded_cross_formula_prob=expanded_cf_prob,
+            expanded_tanimoto_hard_frac=expanded_th_frac,
         ),
         device,
     )
@@ -1773,6 +1796,11 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--grammar-free-heads", type=int, default=4)
     sp_2a.add_argument("--gf-unexplained-only", action="store_true")
     sp_2a.add_argument("--use-mass-self-cal", action="store_true")
+    sp_2a.add_argument("--use-atom-peak", action="store_true", help="Enable AtomPeak fine-grained atom-to-peak cross-attention")
+    sp_2a.add_argument("--atom-peak-dim", type=int, default=128)
+    sp_2a.add_argument("--atom-peak-heads", type=int, default=4)
+    sp_2a.add_argument("--use-peak-duel", action="store_true", help="Enable PeakDuel per-peak competitive differential in SpecUniDuelHead")
+    sp_2a.add_argument("--peak-duel-dim", type=int, default=64)
     sp_2a.add_argument("--denoise-mode", type=str, default="raw", help="Pure-physics SpecDenoise mode (raw, A, B, C, AB, AC, BC, ABC)")
     sp_2a.add_argument("--expanded-v4-data", action=argparse.BooleanOptionalAction, default=False, help="Stream 235k strictly V4-clean owners + 3.0M unblocked rivals")
     sp_2a.add_argument("--expanded-v4-frac", type=float, default=0.80, help="Per-bag probability of sampling from V4ExpandedBagSource vs S3")
@@ -1780,6 +1808,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--expanded-min-same-formula", type=int, default=0, help="Minimum same-formula rivals required for V4ExpandedBagSource owner sampling")
     sp_2a.add_argument("--expanded-sf-weight-target", type=int, default=0, help="Weight V4ExpandedBagSource owners by min(n_sf, target)/target when > 0")
     sp_2a.add_argument("--expanded-cross-formula-prob", type=float, default=0.50, help="Probability of reserving 10-ppm cross-formula rivals in V4ExpandedBagSource bags")
+    sp_2a.add_argument("--expanded-tanimoto-hard", action=argparse.BooleanOptionalAction, default=False, help="Sample Tanimoto-hard same-formula near-isomers in V4ExpandedBagSource")
+    sp_2a.add_argument("--expanded-tanimoto-hard-frac", type=float, default=0.50, help="Fraction of same-formula negatives drawn from top-24 Tanimoto-hard rivals")
     sp_2a.add_argument("--eval-after-dir", type=Path, default=None)
     sp_2a.add_argument("--eval-after-mode", choices=("kill_gate", "fast", "full"), default="fast")
     sp_2a.add_argument("--eval-batch-queries", type=int, default=2)
