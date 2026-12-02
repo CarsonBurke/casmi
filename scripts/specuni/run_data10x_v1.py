@@ -174,6 +174,161 @@ def _ensemble_check(eval_dir: Path, refs: dict[str, Path]) -> dict:
     return out
 
 
+def _run_zeroce_diagnostic(
+    new_ckpt: Path,
+    new_eval_dir: Path,
+    ref_ckpt: Path,
+    ref_eval_dir: Path,
+    c1_cache_dir: Path,
+    out_dir: Path,
+) -> dict:
+    """Evaluate H1-ZeroCE and NP500-ZeroCE (query CE masked to NaN) for new + ref models."""
+    from casmi.isoformer.c1_sidecar import C1CandidateStore
+    from casmi.specuni.config import SpecUniConfig
+    from casmi.specuni.eval import mrr25_denom, score_specuni_panel
+    from casmi.specuni.model import SpecUni
+    from casmi.treecross.rag import LibrarySidecar
+
+    t_z0 = time.monotonic()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    flash_root = DATA / "tmp/iso_rag_20261125/v4-flash-sidecars"
+
+    # Load H1-k128 and NP500-k128 panel metadata once
+    panels: dict[str, dict] = {}
+    for pname, in_sub, ev_sub, sc_name, c1_name, bq in (
+        (
+            "h1_zeroce",
+            "data/tmp/iso_rag_20261125/wide-donors/h1-k128-input",
+            "data/tmp/iso_unified_20261124/eval/h1-k128",
+            "h1-k128-r25",
+            "h1_c1_scores.parquet",
+            1,
+        ),
+        (
+            "np500_zeroce",
+            "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input",
+            "data/tmp/iso_unified_20261124/eval/np500-k128",
+            "np500-k128-r25",
+            "np500_c1_scores.parquet",
+            2,
+        ),
+    ):
+        p_in = ROOT / in_sub
+        p_ev = ROOT / ev_sub
+        lbl_b = pl.read_parquet(p_ev / "bags.parquet").filter(pl.col("variant") == "primary")
+        lbl_c = pl.read_parquet(p_ev / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
+        p_ids = lbl_b["bag_id"].implode()
+        qdf = pl.read_parquet(p_in / "bags.parquet").filter(pl.col("bag_id").is_in(p_ids))
+        cdf = (
+            pl.read_parquet(p_in / "lists_s3.parquet")
+            .filter(pl.col("bag_id").is_in(p_ids))
+            .join(lbl_c, on=["bag_id", "qid", "ik14"], how="left")
+            .with_columns(pl.col("is_true").fill_null(False))
+        )
+        lib = LibrarySidecar.open(
+            flash_root / sc_name, p_in, p_in / "read-table/spectra", p_in / "read-table/packed",
+            donor_readout=True, flash_analog=True,
+        )
+        c1_fp = c1_cache_dir / c1_name
+        c1_store = C1CandidateStore.load(c1_fp) if c1_fp.is_file() else None
+        fams = lbl_b["truth_key"].to_list() if "truth_key" in lbl_b.columns else [str(x) for x in lbl_b["bag_id"].to_list()]
+        panels[pname] = {
+            "in_dir": p_in,
+            "qdf": qdf,
+            "cdf": cdf,
+            "lbl_b": lbl_b,
+            "ids": lbl_b["bag_id"].to_list(),
+            "fams": fams,
+            "lib": lib,
+            "c1": c1_store,
+            "bq": bq,
+            "norm_fname": "h1_k128.parquet" if pname == "h1_zeroce" else "np500_k128.parquet",
+        }
+
+    def _load_model(ckpt_path: Path) -> tuple[SpecUni, str]:
+        ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        cfg = SpecUniConfig(**ck["config"])
+        m = SpecUni(cfg)
+        m.load_state_dict(ck["model"], strict=True)
+        m.to(device).eval()
+        return m, str(getattr(cfg, "denoise_mode", "raw"))
+
+    def _align_mrr(df: pl.DataFrame, ids: list[int], col: str) -> list[float]:
+        mp = dict(mrr25_per_query(df, "bag_id", "is_true", col).iter_rows())
+        return [float(mp.get(i, 0.0)) for i in ids]
+
+    scored: dict[str, dict[str, pl.DataFrame]] = {"new": {}, "ref": {}}
+    report: dict = {"models": {}}
+    for tag, ck_p, norm_dir in (("new", new_ckpt, new_eval_dir), ("ref", ref_ckpt, ref_eval_dir)):
+        if not ck_p.is_file():
+            continue
+        m, dmode = _load_model(ck_p)
+        m_rep: dict = {"ckpt": str(ck_p), "denoise_mode": dmode, "use_latent_ce": bool(m.cfg.use_latent_ce)}
+        for pname, pinfo in panels.items():
+            df_z = score_specuni_panel(
+                m,
+                pinfo["qdf"],
+                pinfo["cdf"],
+                pinfo["in_dir"] / "read-table/spectra",
+                pinfo["in_dir"] / "read-table/packed",
+                device,
+                id_col="bag_id",
+                batch_queries=pinfo["bq"],
+                library_sidecar=pinfo["lib"],
+                c1_store=pinfo["c1"],
+                use_tta=False,
+                denoise_mode=dmode,
+                mask_zero_ce=True,
+            )
+            df_z.write_parquet(out_dir / f"{tag}_{pname}.parquet")
+            scored[tag][pname] = df_z
+            n_nan = sum(
+                int(df_z[c].is_nan().sum() + df_z[c].is_null().sum())
+                for c in ("specuni_score", "specuni_rag", "specuni_ll_fwd", "specuni_r_cross", "specuni_s_duel")
+                if c in df_z.columns
+            )
+            n_q = pinfo["lbl_b"].height
+            p_rep: dict = {"n_nan": n_nan}
+            for col in ("specuni_rag", "specuni_score", "specuni_ll_fwd", "specuni_r_cross", "specuni_s_duel"):
+                if col in df_z.columns:
+                    p_rep[col] = round(mrr25_denom(df_z, "bag_id", "is_true", col, n_q), 5)
+            norm_fp = norm_dir / pinfo["norm_fname"]
+            if norm_fp.is_file():
+                df_norm = pl.read_parquet(norm_fp)
+                p_rep["delta_vs_normal_ce"] = {}
+                for col in ("specuni_rag", "specuni_score", "specuni_ll_fwd"):
+                    if col in df_z.columns and col in df_norm.columns:
+                        mz = _align_mrr(df_z, pinfo["ids"], col)
+                        mn = _align_mrr(df_norm, pinfo["ids"], col)
+                        p_rep["delta_vs_normal_ce"][col] = paired_family_bootstrap(mz, mn, pinfo["fams"])
+            m_rep[pname] = p_rep
+        report["models"][tag] = m_rep
+        del m
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    if "new" in scored and "ref" in scored:
+        report["new_vs_ref_zeroce"] = {}
+        for pname, pinfo in panels.items():
+            if pname in scored["new"] and pname in scored["ref"]:
+                dn = scored["new"][pname]
+                dr = scored["ref"][pname]
+                comp_p: dict = {}
+                for col in ("specuni_rag", "specuni_score", "specuni_ll_fwd", "specuni_r_cross", "specuni_s_duel"):
+                    if col in dn.columns and col in dr.columns:
+                        comp_p[col] = paired_family_bootstrap(
+                            _align_mrr(dn, pinfo["ids"], col),
+                            _align_mrr(dr, pinfo["ids"], col),
+                            pinfo["fams"],
+                        )
+                report["new_vs_ref_zeroce"][pname] = comp_p
+
+    report["elapsed_s"] = round(time.monotonic() - t_z0, 1)
+    return report
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="SpecUni-10xData single-job Stage-2a + Stage-2b + 5-Panel Eval")
     p.add_argument("--out-2a", type=Path, default=RUNS / "specuni/data10x_v1")
@@ -203,6 +358,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--atom-peak-gate-init", type=float, default=0.0)
     p.add_argument("--use-peak-duel", action="store_true")
     p.add_argument("--use-mass-self-cal", action="store_true")
+    p.add_argument("--use-latent-ce", action="store_true")
+    p.add_argument("--ce-drop-prob", type=float, default=0.0)
+    p.add_argument("--ce-aux-weight", type=float, default=0.0)
+    p.add_argument("--zeroce-diag", action=argparse.BooleanOptionalAction, default=False)
+    p.add_argument("--zeroce-ref-ckpt", type=Path, default=RUNS / "specuni/v19_peakduel_s3_c1rag/ema_stage2b.pt")
+    p.add_argument("--zeroce-ref-eval", type=Path, default=DATA / "tmp/specuni_v19_peakduel_s3_20261201/eval_full")
     p.add_argument("--head-lr-scale", type=float, default=1.0)
     p.add_argument("--domain-weights", type=str, default=None)
     p.add_argument("--denoise-mode", type=str, default="ABC")
@@ -277,6 +438,12 @@ def main(argv: list[str] | None = None) -> None:
             s2a_argv.append("--use-peak-duel")
         if args.use_mass_self_cal:
             s2a_argv.append("--use-mass-self-cal")
+        if args.use_latent_ce:
+            s2a_argv.append("--use-latent-ce")
+        if args.ce_drop_prob > 0.0:
+            s2a_argv.extend(["--ce-drop-prob", str(args.ce_drop_prob)])
+        if args.ce_aux_weight > 0.0:
+            s2a_argv.extend(["--ce-aux-weight", str(args.ce_aux_weight)])
         if args.head_lr_scale != 1.0:
             s2a_argv.extend(["--head-lr-scale", str(args.head_lr_scale)])
         train_main(s2a_argv)
@@ -383,6 +550,20 @@ def main(argv: list[str] | None = None) -> None:
             comp["gate_norms"] = gates
     (work / "bootstrap_comparison.json").write_text(json.dumps(comp, indent=2) + "\n")
     print("BOOTSTRAP COMPARISON:", json.dumps(comp, indent=2), flush=True)
+
+    # 5. Optional Unsealed Zero-CE Diagnostic (H1-ZeroCE + NP500-ZeroCE for new vs ref)
+    if args.zeroce_diag:
+        print("[data10x] === Step 5: Unsealed Zero-CE Diagnostic (H1-ZeroCE & NP500-ZeroCE) ===", flush=True)
+        z_rep = _run_zeroce_diagnostic(
+            new_ckpt=ckpt_2b,
+            new_eval_dir=eval_dir,
+            ref_ckpt=args.zeroce_ref_ckpt,
+            ref_eval_dir=args.zeroce_ref_eval,
+            c1_cache_dir=Path(args.c1_cache_dir),
+            out_dir=work / "zeroce_diag",
+        )
+        (work / "zeroce_diagnostic.json").write_text(json.dumps(z_rep, indent=2) + "\n")
+        print("ZEROCE DIAGNOSTIC:", json.dumps(z_rep, indent=2), flush=True)
 
 
 if __name__ == "__main__":

@@ -211,6 +211,7 @@ def score_specuni_panel(
     prepacked_chunks: list[tuple] | None = None,
     collect_prepacked: list[tuple] | None = None,
     sort_by_cands: bool = True,
+    mask_zero_ce: bool = False,
 ) -> pl.DataFrame:
     """Score a panel in FP16 with `K_chunk=32`, returning per-candidate unified & component scores."""
     from concurrent.futures import ThreadPoolExecutor
@@ -337,6 +338,14 @@ def score_specuni_panel(
     ) -> tuple:
         raw = _move_to_dev(raw_cpu, device)
         meta = _move_to_dev(meta_cpu, device)
+        if mask_zero_ce:
+            raw = dict(raw)
+            if "s_ce" in raw:
+                raw["s_ce"] = torch.full_like(raw["s_ce"], float("nan"))
+            meta = dict(meta)
+            for _ce_k in ("sb_s_ce", "sb_ce"):
+                if _ce_k in meta:
+                    meta[_ce_k] = torch.full_like(meta[_ce_k], float("nan"))
 
         lib_ev = None
         if want_rag and lib_base_cpu is not None:
