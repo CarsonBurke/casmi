@@ -165,8 +165,13 @@ def _ema_update(
 ) -> tuple[list[torch.Tensor], list[torch.Tensor], list[tuple[torch.Tensor, torch.Tensor]]]:
     with torch.no_grad():
         if _cache is None:
-            ema_p = [p.data for p in ema.parameters()]
-            mod_p = [p.data for p in model.parameters()]
+            pairs = [
+                (ep.data, mp.data)
+                for ep, mp in zip(ema.parameters(), model.parameters(), strict=True)
+                if mp.requires_grad
+            ]
+            ema_p = [e for e, _ in pairs]
+            mod_p = [m for _, m in pairs]
             bufs = list(zip(ema.buffers(), model.buffers(), strict=True))
             _cache = (ema_p, mod_p, bufs)
         ema_p, mod_p, bufs = _cache
@@ -505,7 +510,17 @@ def run_profile(args: argparse.Namespace) -> None:
     model = SpecUni(cfg).to(device)
     model.load_forward_v5_warm_start(V5_CKPT)
     _maybe_compile_model(model, enable=args.compile)
-    anchors = build_l2sp_anchors(model)
+    if bool(getattr(args, "freeze_head1", False)):
+        n_f = model.freeze_head1()
+        n_tr = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        print(
+            f"[stage2a] --freeze-head1 enabled: froze forward_v5 ({n_f:,} params, eval+no_grad); "
+            f"trainable Heads 2/3/4/spec/ion = {n_tr:,} params",
+            flush=True,
+        )
+
+    l2sp_weight = float(getattr(args, "l2sp_weight", 1e-2))
+    anchors = build_l2sp_anchors(model) if l2sp_weight > 0.0 else []
     opt = torch.optim.AdamW(
         build_specuni_param_groups(
             model,
@@ -991,7 +1006,17 @@ def run_stage2a(args: argparse.Namespace) -> None:
             ema.load_state_dict(model.state_dict())
             print(f"[stage2a] initialized from {V5_CKPT} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})", flush=True)
 
-    anchors = build_l2sp_anchors(model)
+    if bool(getattr(args, "freeze_head1", False)):
+        n_f = model.freeze_head1()
+        n_tr = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        print(
+            f"[stage2a] --freeze-head1 enabled: froze forward_v5 ({n_f:,} params, eval+no_grad); "
+            f"trainable Heads 2/3/4/spec/ion = {n_tr:,} params",
+            flush=True,
+        )
+
+    l2sp_weight = float(getattr(args, "l2sp_weight", 1e-2))
+    anchors = build_l2sp_anchors(model) if l2sp_weight > 0.0 else []
     aux_lr_scale = float(getattr(args, "aux_mod_lr_scale", 1.0))
     aux_wd = getattr(args, "aux_mod_weight_decay", None)
     reg_prefixes = (
@@ -1179,6 +1204,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     bag_spec_gate_perm=perm_out["bag_spec_gate_perm"] if perm_out else None,
                     cand_valid_perm=perm_out.get("cand_valid_perm") if perm_out else None,
                     l2sp_anchors=anchors,
+                    l2sp_weight=l2sp_weight,
                     s3_perm_weight=args.s3_perm_weight * perm_ramp,
                     p_sd_floor=0.05,
                     var_weight=1.0,
@@ -1758,6 +1784,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--perm-ramp-start", type=int, default=400)
     sp_2a.add_argument("--perm-ramp-steps", type=int, default=800)
     sp_2a.add_argument("--freeze-bottom-gnn", type=int, default=0)
+    sp_2a.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False, help="Freeze Head-1 (forward_v5) completely (eval + no_grad + bit-identical EMA)")
+    sp_2a.add_argument("--l2sp-weight", type=float, default=1e-2, help="L2-SP anchor weight on trainable forward_v5 params (0 disables)")
     sp_2a.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     sp_2a.add_argument("--grad-checkpoint-layers", action=argparse.BooleanOptionalAction, default=True)
     sp_2a.add_argument("--checkpoint-energies", action=argparse.BooleanOptionalAction, default=True)
