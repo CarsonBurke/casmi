@@ -406,3 +406,178 @@ def test_zero_pc_sids_in_specuni():
     for p in specuni_dir.glob("*.py"):
         text = p.read_text()
         assert "pc_sids" not in text, f"Found disallowed pc_sids in {p}"
+
+
+def test_water_fill_peak_budgets_zero_wasted_padding():
+    """Water-filling uses 100% of p_max whenever sum(lens) >= p_max and preserves exact lens when <= p_max."""
+    from casmi.specuni.data import water_fill_peak_budgets
+
+    # Bag 0: skewed scans [5, 5, 10, 120, 100] (sum=240 >= 160). Naive 160//5=32 wastes 76 slots!
+    # Bag 1: sum=40 <= 160 -> exact preservation
+    # Bag 2: invalid scan with 200 peaks must be masked out; valid [10, 100, 100] -> sum=160
+    n_pk = torch.tensor(
+        [
+            [5, 5, 10, 120, 100],
+            [10, 15, 15, 0, 0],
+            [10, 100, 100, 200, 0],
+        ],
+        dtype=torch.long,
+    )
+    valid = torch.tensor(
+        [
+            [True, True, True, True, True],
+            [True, True, True, False, False],
+            [True, True, True, False, False],
+        ],
+        dtype=torch.bool,
+    )
+    take = water_fill_peak_budgets(n_pk, valid, p_max=160)
+    assert take.shape == n_pk.shape
+    # Bag 0: 5 + 5 + 10 = 20, remaining 140 split across 120 and 100 -> 70 and 70 -> sum == 160!
+    assert int(take[0].sum()) == 160
+    assert take[0].tolist() == [5, 5, 10, 70, 70]
+    assert bool((take[0] <= n_pk[0]).all())
+    # Bag 1: sum <= p_max -> exact preservation
+    assert take[1].tolist() == [10, 15, 15, 0, 0]
+    # Bag 2: invalid scan 3 masked to 0; 10 + 75 + 75 = 160
+    assert int(take[2].sum()) == 160
+    assert take[2].tolist() == [10, 75, 75, 0, 0]
+
+
+def test_select_diverse_scans_covers_adducts_and_ces():
+    """Diverse scan selection covers all adducts and (adduct, CE) buckets by peak count before taking duplicates."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from casmi.specuni.eval import select_diverse_scans
+
+    # 8 scans:
+    #   scans 0..4: adduct 0, CE 20 (peaks: 10, 50, 30, 5, 20)
+    #   scans 5..6: adduct 0, CE 40 (peaks: 15, 40)
+    #   scan 7:     adduct 1, CE 20 (peaks: 35)
+    lens = [10, 50, 30, 5, 20, 15, 40, 35]
+    off = np.cumsum([0] + lens, dtype=np.int64)
+    spectra = SimpleNamespace(
+        kept=np.ones(len(lens), dtype=bool),
+        adduct_id=np.array([0, 0, 0, 0, 0, 0, 0, 1], dtype=np.int64),
+        ce=np.array([20.0, 20.0, 20.0, 20.0, 20.0, 40.0, 40.0, 20.0], dtype=np.float32),
+        off=off,
+    )
+    # s_max=4: must pick scan 1 (add 0, CE 20, 50pk), scan 7 (add 1, CE 20, 35pk),
+    # scan 6 (add 0, CE 40, 40pk), then 2nd best from add 0 CE 20 -> scan 2 (30pk)
+    sel = select_diverse_scans(list(range(8)), spectra, s_max=4)
+    assert len(sel) == 4
+    assert set(sel[:3]) == {1, 6, 7}  # All 3 unique (adduct, CE) buckets covered first!
+    assert sel[3] == 2  # Next highest peak count in first bucket
+    # When len(valid) <= s_max, preserve exact order
+    assert select_diverse_scans([3, 1, 7], spectra, s_max=5) == [3, 1, 7]
+
+
+def test_score_specuni_panel_uses_rag_p_absent(monkeypatch, tmp_path: Path):
+    """When RAG is active, score_specuni_panel writes out_rg.p_absent to specuni_p_absent and preserves norag."""
+    from types import SimpleNamespace
+
+    import numpy as np
+    import polars as pl
+
+    import casmi.specuni.data as su_data
+    import casmi.specuni.denoise as su_denoise
+    import casmi.specuni.eval as su_eval
+    import casmi.treecross.rag as tc_rag
+    from casmi.specuni.model import SpecUniOut
+
+    dummy_spectra = SimpleNamespace(
+        kept=np.array([True], dtype=bool),
+        adduct_id=np.array([0], dtype=np.int64),
+        ce=np.array([20.0], dtype=np.float32),
+        off=np.array([0, 3], dtype=np.int64),
+    )
+
+    class _DummyPacker:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def pack(self, chunk, c_max, s_max, perm_b=0, pin=False):
+            B_q = len(chunk)
+            raw = {"n": torch.zeros(1)}
+            shape = SimpleNamespace()
+            meta = {
+                "cand_row_global": np.zeros((B_q, c_max), dtype=np.int64),
+                "peak_sid": np.zeros((B_q, 4), dtype=np.int64),
+                "peak_orig_local": np.zeros((B_q, 4), dtype=np.int64),
+                "sb_peak_valid": torch.ones((B_q, 4), dtype=torch.bool),
+                "sb_w": torch.ones((B_q, 4), dtype=torch.float32),
+                "cand_valid": torch.ones((B_q, c_max), dtype=torch.bool),
+                "cand_formula_id": torch.zeros((B_q, c_max), dtype=torch.long),
+            }
+            return raw, shape, meta
+
+    class _DummyModel:
+        def __init__(self):
+            self.cfg = SimpleNamespace(adducts=["[M+H]+"], p_max=16, use_in_context_library=False)
+            self.lib_readout = object()
+
+        def eval(self):
+            return self
+
+        def forward_rag_from_base(self, **kwargs):
+            return SpecUniOut(
+                score=torch.tensor([[2.5, 0.5]]),
+                ll_fwd=kwargs["ll_fwd"],
+                ll_ion=kwargs["ll_ion"],
+                r_cross=torch.zeros((1, 2)),
+                s_duel=kwargs["s_duel"],
+                A_neural=torch.zeros((1, 2, 2)),
+                bag_spec_gate=kwargs["bag_spec_gate"],
+                z_absent=torch.tensor([-2.0]),
+                p_absent=torch.tensor([0.12]),  # RAG/C1-calibrated low absence!
+                h_cand=kwargs["h_base"],
+                explained_bag=kwargs["explained_bag"],
+                unmatched_bag=kwargs["unmatched_bag"],
+            )
+
+    def _fake_unified_step(model, raw, shape, meta, **kwargs):
+        out_nr = SpecUniOut(
+            score=torch.tensor([[1.0, 0.2]]),
+            ll_fwd=torch.zeros((1, 2)),
+            ll_ion=torch.zeros((1, 2)),
+            r_cross=torch.zeros((1, 2)),
+            s_duel=torch.zeros((1, 2)),
+            A_neural=torch.zeros((1, 2, 2)),
+            bag_spec_gate=torch.tensor([0.8]),
+            z_absent=torch.tensor([1.5]),
+            p_absent=torch.tensor([0.83]),  # Blind NoRAG high absence!
+            h_cand=torch.zeros((1, 2, 4)),
+            explained_bag=torch.zeros((1, 2)),
+            unmatched_bag=torch.zeros((1, 2)),
+            h_base=torch.zeros((1, 2, 4)),
+            qp=torch.zeros((1, 4, 4)),
+        )
+        return out_nr, None
+
+    monkeypatch.setattr(su_eval, "PackedStore", lambda _p: object())
+    monkeypatch.setattr(su_eval.PackedSpectra, "load", lambda _p: dummy_spectra)
+    monkeypatch.setattr(su_denoise, "denoise_packed_spectra", lambda sp, _cfg: (sp, None, None))
+    monkeypatch.setattr(su_eval, "_build_adduct_map", lambda _sp, _ad: {})
+    monkeypatch.setattr(su_data, "FastBagPacker", _DummyPacker)
+    monkeypatch.setattr(su_eval, "run_unified_step_from_raw", _fake_unified_step)
+    monkeypatch.setattr(tc_rag, "assemble_sidecar_for_treecross", lambda *a, **k: {"dummy": True})
+    monkeypatch.setattr(su_eval, "move_library", lambda lib, _dev: lib)
+
+    qdf = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+    cdf = pl.DataFrame({"qid": [1, 1], "ik14": ["A" * 14, "B" * 14], "row": [0, 1], "is_true": [True, False]})
+    out_df = su_eval.score_specuni_panel(
+        _DummyModel(),
+        qdf,
+        cdf,
+        tmp_path,
+        tmp_path,
+        torch.device("cpu"),
+        library_sidecar=object(),
+    )
+    assert "specuni_p_absent" in out_df.columns
+    assert "specuni_p_absent_norag" in out_df.columns
+    assert np.allclose(out_df["specuni_p_absent"].to_numpy(), 0.12, atol=1e-5)
+    assert np.allclose(out_df["specuni_p_absent_norag"].to_numpy(), 0.83, atol=1e-5)
+    assert np.allclose(out_df["specuni_rag"].to_numpy(), [2.5, 0.5], atol=1e-5)

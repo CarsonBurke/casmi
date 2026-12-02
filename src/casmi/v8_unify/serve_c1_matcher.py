@@ -82,6 +82,7 @@ def build_live_c1_pairs(
     quarantine: bool = True,
     exclude_same_lib: bool = True,
     exclude_keys: set[str] | None = None,
+    allow_cross_polarity: bool = True,
 ) -> tuple[pl.DataFrame, dict]:
     """Build V4-clean candidate-anchored `(bag_id, row, key, query_row, lib_row)` pairs."""
     empty_schema = {
@@ -199,9 +200,10 @@ def build_live_c1_pairs(
         r_neu=pl.col("r_prec") + pl.col("r_adduct").replace_strict(ad_offsets, default=None, return_dtype=pl.Float64)
     )
 
+    join_keys = ["key"] if allow_cross_polarity else ["key", "mode"]
     matched = (
         cand_keys.join(q_df, on="bag_id", how="inner")
-        .join(ref_df, on=["key", "mode"], how="inner")
+        .join(ref_df, on=join_keys, how="inner")
         .filter(
             ((pl.col("q_adduct") == pl.col("r_adduct")) & ((pl.col("q_prec") - pl.col("r_prec")).abs() <= precursor_da))
             | ((pl.col("q_neu") - pl.col("r_neu")).abs() <= precursor_da)
@@ -245,6 +247,7 @@ def score_c1_matcher_live(
     quarantine: bool = True,
     exclude_same_lib: bool = True,
     exclude_keys: set[str] | None = None,
+    allow_cross_polarity: bool = True,
 ) -> tuple[np.ndarray, pl.DataFrame, dict]:
     """Run live FP16 `C1NeuralMatcher v2` on `slots` against `corpus_dir` and return per-row additive boost.
 
@@ -279,6 +282,7 @@ def score_c1_matcher_live(
         quarantine=quarantine,
         exclude_same_lib=exclude_same_lib,
         exclude_keys=exclude_keys,
+        allow_cross_polarity=allow_cross_polarity,
     )
     if pairs.is_empty():
         return zero_boost, pl.DataFrame(), {

@@ -9,11 +9,11 @@ import torch
 
 from casmi.isoformer.c1_matcher import (
     BAG_STAT_DIM,
-    C1MatcherConfig,
-    C1NeuralMatcher,
     PAIR_CTX_DIM,
     PEAK_FEAT_DIM,
     ZERO_MATCH_FLOOR,
+    C1MatcherConfig,
+    C1NeuralMatcher,
     build_adduct_carrier_table,
     compute_c1_fusion_boost,
     compute_compat_match_fracs,
@@ -70,6 +70,7 @@ def _write_mini_store(
         "adduct": adducts,
         "lib": libs,
         "high_res": high_res,
+        "n_peaks": np.array([len(m) for m in mz_parts], dtype=np.int32),
     })
     meta.write_parquet(path / "meta.parquet")
     return SpectrumStore(path)
@@ -394,3 +395,65 @@ def test_within_bag_relative_margin_fusion():
     assert np.isclose(eb[(1, "WIN")], (0.65 - 0.10) * 20.0)
     assert eb[(2, "ISO1")] == 0.0
     assert eb[(3, "TIE1")] == 0.0
+
+
+def test_build_live_c1_pairs_cross_polarity_neutral_mass_and_swapguard(tmp_path: Path):
+    """Fix #4: build_live_c1_pairs matches neutral mass across polarities by default and stays SwapGuard-clean."""
+    from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs
+
+    # Neutral mass M = 300.142724 -> [M+H]+ = 301.1500, [M-H]- = 299.135448
+    mh = 301.1500
+    mneg = 299.135448
+    q_peaks = [(105.034, 0.5), (149.060, 0.8), (205.090, 1.0)]
+    r_nomatch = [(77.111, 0.9), (121.222, 0.8), (188.333, 1.0)]
+    q_store = _write_mini_store(
+        tmp_path / "q_store",
+        precursors=[mh],
+        peaks_list=[q_peaks],
+        adducts=["[M+H]+"],
+        modes=["positive"],
+        libs=["massbank"],
+        mol_ids=[10],
+    )
+    r_store = _write_mini_store(
+        tmp_path / "r_store",
+        precursors=[mneg, mneg],
+        peaks_list=[r_nomatch, q_peaks],
+        adducts=["[M-H]-", "[M-H]-"],
+        modes=["negative", "negative"],
+        libs=["gnps", "gnps"],
+        mol_ids=[10, 20],
+    )
+    ref_structs = pl.DataFrame({"mol_id": [10, 20], "key": ["A" * 14, "B" * 14]})
+    cands = pl.DataFrame({"qid": [1, 1], "ik14": ["A" * 14, "B" * 14]})
+    queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+
+    # Default allow_cross_polarity=True matches both neutral-mass cross-polarity pairs
+    pairs_on, stats_on = build_live_c1_pairs(
+        cands, queries_df, q_store, r_store, ref_structs, quarantine=False, exclude_same_lib=True
+    )
+    assert stats_on["n_pairs"] == 2
+    assert set(pairs_on["key"].to_list()) == {"A" * 14, "B" * 14}
+
+    # Explicit allow_cross_polarity=False excludes opposite-polarity references
+    pairs_off, stats_off = build_live_c1_pairs(
+        cands,
+        queries_df,
+        q_store,
+        r_store,
+        ref_structs,
+        quarantine=False,
+        exclude_same_lib=True,
+        allow_cross_polarity=False,
+    )
+    assert stats_off["n_pairs"] == 0
+    assert pairs_off.is_empty()
+
+    # SwapGuard check: 0-matched-peak cross-polarity decoy gets hard ZERO_MATCH_FLOOR and c1_prob == 0.0
+    model = C1NeuralMatcher(C1MatcherConfig(d_model=64, n_heads=4, n_layers=2, d_ff=128, dropout=0.0)).eval()
+    out = score_candidate_pairs_neural(pairs_on, q_store, r_store, model, torch.device("cpu"), use_fp16=False)
+    by_key = {r["key"]: r for r in out.iter_rows(named=True)}
+    assert by_key["A" * 14]["c1_max_n_matched"] == 0
+    assert by_key["A" * 14]["c1_logit"] == ZERO_MATCH_FLOOR
+    assert by_key["A" * 14]["c1_prob"] == 0.0
+    assert np.isfinite(by_key["B" * 14]["c1_logit"])

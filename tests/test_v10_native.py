@@ -7,7 +7,9 @@ import polars as pl
 import pytest
 
 from casmi.v10_native.serve import (
+    V10NativeConfig,
     V10NativeDecisionParams,
+    _z_col,
     allocate_v10_native_slots,
     combine_specuni_ensemble,
     sanitize_v10_slots,
@@ -182,4 +184,53 @@ def test_combine_specuni_ensemble_zscore_parity() -> None:
     out_b = combine_specuni_ensemble([3.5 * r1 + 99.0, r2], [r1, r2], [r1, r2], [p1, p2], qids)
     np.testing.assert_allclose(out_a[0], out_b[0], rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(out_a[3], 0.5 * (p1 + p2), rtol=1e-12, atol=1e-12)
+
+
+def test_null_q_imputation_winsorized_and_per_channel_z_su() -> None:
+    """Fix #3: lower-tail NULL-q imputation, Winsorized qid z_q, per-channel z_su, and k_member=80 default."""
+    cfg = V10NativeConfig()
+    assert cfg.k_member == 80
+    assert cfg.top_k == 96
+
+    # 1. NULL q must be imputed to -1.5 (NOT 0.0 mean), and extreme -200 outlier clipped to -3.0
+    #    Singleton secondary formula must NOT be zeroed out (grouped by qid, not formula).
+    df_q = pl.DataFrame(
+        {
+            "qid": [1, 1, 1, 1, 1, 1],
+            "formula": ["F1", "F1", "F1", "F1", "F1", "F_SINGLETON"],
+            "q": [-5.0, -6.0, -10.0, -12.0, None, -4.0],
+        }
+    )
+    zq = _z_col(df_q, "q", ("qid",), clip_val=3.0, null_z=-1.5)
+    assert np.isclose(zq[4], -1.5, atol=1e-12)  # NULL q gets lower-tail -1.5, NOT 0.0
+    assert zq[4] < zq[3] or zq[4] < 0.0  # Strictly below mean (never boosted to 0.0)
+    assert zq[5] > 0.5  # Singleton secondary formula retains its positive z-score!
+
+    # Extreme outlier clipped to [-3.0, +3.0]
+    df_out = pl.DataFrame({"qid": [1] * 12, "q": [-10.0] * 11 + [-200.0]})
+    z_out = _z_col(df_out, "q", ("qid",), clip_val=3.0, null_z=-1.5)
+    assert float(z_out[-1]) == -3.0
+
+    # All-NULL query falls back cleanly to 0.0
+    df_all_null = pl.DataFrame({"qid": [1, 1, 1], "q": pl.Series([None, None, None], dtype=pl.Float64)})
+    np.testing.assert_allclose(_z_col(df_all_null, "q", ("qid",), clip_val=3.0, null_z=-1.5), 0.0)
+
+    # 2. Per-channel z_su: adding a +10.0 offset ONLY to hyp specuni_rag leaves within-member
+    #    z_su and relative member scores strictly invariant!
+    base = _make_synthetic_slots(n_queries=1, n_per_q=32)
+    sl, km = select_v10_native_slate(base, k=32, k_member=18, k_written=7, k_edit=7, workers=1)
+    params = V10NativeDecisionParams(w_c2_lo=0.30, w_c2_hi=0.30)
+    sc_a, _, _, _ = allocate_v10_native_slots(sl, params=params, key_map=km, workers=1)
+    shifted_hyp = sl.with_columns(
+        pl.when(pl.col("hyp"))
+        .then(pl.col("specuni_rag") + 10.0)
+        .otherwise(pl.col("specuni_rag"))
+        .alias("specuni_rag")
+    )
+    sc_b, _, _, _ = allocate_v10_native_slots(shifted_hyp, params=params, key_map=km, workers=1)
+    m_mask = ~sl["hyp"].to_numpy().astype(bool)
+    # Differences between any two members are identical (within-member log_softmax is invariant to hyp shift)
+    m_diff_a = sc_a[m_mask] - sc_a[m_mask][0]
+    m_diff_b = sc_b[m_mask] - sc_b[m_mask][0]
+    np.testing.assert_allclose(m_diff_a, m_diff_b, rtol=1e-10, atol=1e-10)
 

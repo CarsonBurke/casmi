@@ -480,6 +480,53 @@ def build_head2_frags_from_head1(
     return frag_code, frag_stat, frag_atoms
 
 
+def water_fill_peak_budgets(
+    n_pk_bs: torch.Tensor,
+    bag_s_valid: torch.Tensor,
+    p_max: int,
+) -> torch.Tensor:
+    """Exact discrete water-filling of `p_max` peak slots across valid scans in each bag.
+
+    Guarantees `0 <= take[b, s] <= n_pk_bs[b, s]` and `take[b].sum() == min(n_pk_bs[b].sum(), p_max)`
+    with zero wasted padding slots whenever total peaks >= `p_max`.
+    """
+    n_pk_masked = torch.where(bag_s_valid, n_pk_bs.clamp(min=0), torch.zeros_like(n_pk_bs))
+    B_q, s_max = n_pk_masked.shape
+    if p_max <= 0 or B_q == 0 or s_max == 0:
+        return torch.zeros_like(n_pk_masked)
+    n_pk_cpu = n_pk_masked.detach().cpu().tolist()
+    val_cpu = bag_s_valid.detach().cpu().tolist()
+    out_rows: list[list[int]] = []
+    for b in range(B_q):
+        lens = n_pk_cpu[b]
+        vrow = val_cpu[b]
+        valid_pos = [s for s in range(s_max) if vrow[s] and lens[s] > 0]
+        tot = sum(lens[s] for s in valid_pos)
+        if tot <= p_max:
+            out_rows.append([lens[s] if vrow[s] else 0 for s in range(s_max)])
+            continue
+        take = [0] * s_max
+        order = sorted(valid_pos, key=lambda s: (lens[s], s))
+        rem_budget = int(p_max)
+        m = len(order)
+        for k, s_pos in enumerate(order):
+            rem_scans = m - k
+            share = rem_budget // rem_scans
+            if lens[s_pos] <= share:
+                take[s_pos] = lens[s_pos]
+                rem_budget -= lens[s_pos]
+            else:
+                extra = rem_budget - share * rem_scans
+                cutoff = m - extra
+                for j in range(k, m):
+                    sj = order[j]
+                    take[sj] = share + (1 if j >= cutoff else 0)
+                rem_budget = 0
+                break
+        out_rows.append(take)
+    return torch.tensor(out_rows, dtype=n_pk_bs.dtype, device=n_pk_bs.device)
+
+
 def build_spec_bag_tensors_gpu(
     raw: dict[str, torch.Tensor],
     shape,
@@ -553,11 +600,8 @@ def build_spec_bag_tensors_gpu(
         s_prec_iso[..., 5] = rel_bpi_bs
 
     n_pk_bs = torch.where(bag_s_valid, s_peaks[sp_safe], 0)  # (B_q, s_max)
-    # Cap per-scan peaks evenly if total exceeds p_max
-    tot_pk = n_pk_bs.sum(dim=1)  # (B_q,)
-    n_sc_b = bag_s_valid.sum(dim=1).clamp(min=1)
-    cap_per_s = torch.where(tot_pk > p_max, (p_max // n_sc_b).clamp(min=1), torch.full_like(n_sc_b, p_max))
-    take_bs = torch.minimum(n_pk_bs, cap_per_s[:, None])
+    # Exact water-filling so sum(take) == min(sum(lens), p_max) with zero wasted padding slots
+    take_bs = water_fill_peak_budgets(n_pk_bs, bag_s_valid, p_max)
 
     p_mz_all = raw["p_mz"]
     p_w_all = raw["p_w"].float()
