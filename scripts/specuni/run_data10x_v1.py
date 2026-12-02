@@ -188,6 +188,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--expanded-cross-formula-prob", type=float, default=0.50)
     p.add_argument("--domain-weights", type=str, default=None)
     p.add_argument("--denoise-mode", type=str, default="ABC")
+    p.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False)
+    p.add_argument("--l2sp-weight", type=float, default=1e-2)
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args(argv)
 
@@ -231,8 +233,11 @@ def main(argv: list[str] | None = None) -> None:
             "--s3-perm-weight", "0.25",
             "--perm-ramp-start", str(args.perm_ramp_start),
             "--perm-ramp-steps", str(args.perm_ramp_steps),
+            "--l2sp-weight", str(args.l2sp_weight),
             "--seed", str(args.seed),
         ]
+        if args.freeze_head1:
+            s2a_argv.append("--freeze-head1")
         if args.init_ckpt is not None:
             s2a_argv.extend(["--init-ckpt", str(args.init_ckpt)])
         if args.domain_weights:

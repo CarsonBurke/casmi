@@ -247,3 +247,146 @@ def test_v4_expanded_source_strict_zero_exposure():
             assert s not in copy_set
             if cs_spec_mask is not None and s < len(cs_spec_mask):
                 assert not bool(cs_spec_mask[s])
+
+
+def test_freeze_head1_bit_identical_after_optimizer_steps():
+    """--freeze-head1 keeps forward_v5 bit-identical in model & EMA across 2 optimizer steps while Heads 2 & 3 update."""
+    import copy
+
+    from casmi.specuni.losses import build_l2sp_anchors, build_specuni_param_groups, compute_specuni_loss
+    from casmi.specuni.model import SpecUni
+    from casmi.specuni.train import _ema_update, run_unified_step_from_raw
+
+    packed_dir = ROOT / "data/tmp/iso_unified_20261124/switch-pack/packed"
+    if not packed_dir.is_dir():
+        pytest.skip("switch-pack not present")
+
+    from casmi.spectra import MAX_CE_VALUES
+
+    store = PackedStore(packed_dir)
+    mz0 = np.array([100.0757, 150.0913, 200.1069, 300.1000], dtype=np.float64)
+    w0 = np.array([0.25, 0.30, 0.25, 0.20], dtype=np.float32)
+    mz1 = np.array([85.0648, 180.1019, 250.1438], dtype=np.float64)
+    w1 = np.array([0.35, 0.40, 0.25], dtype=np.float32)
+    ce_arr = np.full((2, MAX_CE_VALUES), np.nan, dtype=np.float32)
+    ce_arr[0, 0] = 20.0
+    ce_arr[1, 0] = 40.0
+    spectra = PackedSpectra(
+        mz=np.concatenate([mz0, mz1]),
+        w=np.concatenate([w0, w1]),
+        off=np.array([0, len(mz0), len(mz0) + len(mz1)], dtype=np.int64),
+        feat=None,
+        adduct_id=np.array([0, 0], dtype=np.int32),
+        lib_id=np.array([0, 0], dtype=np.int32),
+        domain_id=np.array([0, 0], dtype=np.int32),
+        ce=ce_arr,
+        precursor_mz=np.array([300.1000, 250.1438], dtype=np.float64),
+        charge=np.array([1, 1], dtype=np.int8),
+        carrier_mass=np.array([1.007276, 1.007276], dtype=np.float64),
+        carrier_h=np.array([1, 1], dtype=np.int8),
+        kept=np.array([True, True], dtype=np.bool_),
+    )
+    cfg = SpecUniConfig(
+        d_mol=32,
+        mol_layers=2,
+        mol_heads=4,
+        mol_ffn_mult=2,
+        d_pair=32,
+        frag_layers=1,
+        frag_heads=4,
+        n_energies=3,
+        noise_dim=32,
+        noise_layers=1,
+        noise_ffn=2,
+        d_ion_phys=32,
+        d_ion_trunk=32,
+        ion_attn_heads=2,
+        d_spec=32,
+        spec_layers=2,
+        spec_heads=4,
+        spec_ffn_mult=2,
+        n_fourier=8,
+        s_max=4,
+        p_max=24,
+        a_max=16,
+        d_cross=32,
+        cross_layers=2,
+        cross_heads=4,
+        cross_ffn_mult=2,
+        d_duel=32,
+        d_frag_emb=16,
+        d_h_proj=16,
+        duel_axial_layers=1,
+        duel_heads=4,
+        top_ions=6,
+        absent_per_cand=2,
+        max_absent_channels=8,
+        grad_checkpoint_layers=False,
+        checkpoint_energies=False,
+        dropout=0.0,
+        ion_dropout=0.0,
+    )
+    torch.manual_seed(0)
+    model = SpecUni(cfg)
+    ema = copy.deepcopy(model).eval()
+
+    n_frozen = model.freeze_head1()
+    assert n_frozen > 0
+    assert all(not p.requires_grad for p in model.forward_v5.parameters())
+    assert not model.forward_v5.training
+    # model.train() must preserve forward_v5.eval()
+    model.train()
+    assert not model.forward_v5.training
+    assert model.cross_layers.training
+    assert model.duel_head.training
+    # L2-SP anchors must be empty when forward_v5 is frozen
+    assert build_l2sp_anchors(model) == []
+
+    param_groups = build_specuni_param_groups(model, base_lr=1e-2, weight_decay=0.0)
+    opt = torch.optim.AdamW(param_groups)
+
+    fwd_snap = {k: v.detach().clone() for k, v in model.forward_v5.state_dict().items()}
+    cross_snap = {k: v.detach().clone() for k, v in model.cross_layers.state_dict().items()}
+    duel_snap = {k: v.detach().clone() for k, v in model.duel_head.state_dict().items()}
+    spec_snap = {k: v.detach().clone() for k, v in model.spec.state_dict().items()}
+
+    packer = FastBagPacker(store, spectra, p_max=cfg.p_max)
+    bags = [
+        {"bag_id": 1, "qid": 1, "rows": [0, 1, 2], "formula_ids": [0, 0, 0], "spectra": [0], "truth_idx": 0, "bag_has_truth": True},
+        {"bag_id": 2, "qid": 2, "rows": [1, 2, 3], "formula_ids": [0, 0, 0], "spectra": [1], "truth_idx": 1, "bag_has_truth": True},
+    ]
+    raw, shape, meta = packer.pack(bags, c_max=3, s_max=2, perm_b=2)
+
+    ema_cache = None
+    for _ in range(2):
+        opt.zero_grad(set_to_none=True)
+        out, perm_out = run_unified_step_from_raw(model, raw, shape, meta, compute_perm=True)
+        assert not out.ll_fwd.requires_grad, "Head-1 ll_fwd must run under torch.no_grad() when frozen"
+        loss_out = compute_specuni_loss(
+            out,
+            truth_idx=meta["truth_idx"][:2],
+            cand_valid=meta["cand_valid"][:2],
+            bag_has_truth=meta["bag_has_truth"][:2],
+            active=torch.ones(2, dtype=torch.bool),
+            truth_inst_mask=meta["inst_is_truth"],
+            r_cross_perm=perm_out["r_cross_perm"],
+            s_duel_perm=perm_out["s_duel_perm"],
+            A_neural_perm=perm_out["A_neural_perm"],
+            bag_spec_gate_perm=perm_out["bag_spec_gate_perm"],
+            cand_valid_perm=perm_out.get("cand_valid_perm"),
+            l2sp_anchors=[],
+            l2sp_weight=0.0,
+        )
+        loss_out.total.backward()
+        opt.step()
+        ema_cache = _ema_update(ema, model, decay=0.9, _cache=ema_cache)
+
+    # Every forward_v5 tensor in BOTH model and EMA must be 100% bit-identical
+    for k, ref in fwd_snap.items():
+        assert torch.equal(model.forward_v5.state_dict()[k], ref), f"model.forward_v5.{k} drifted!"
+        assert torch.equal(ema.forward_v5.state_dict()[k], ref), f"ema.forward_v5.{k} drifted!"
+
+    # Heads 2 & 3 and shared spectrum encoder must genuinely update
+    assert any(not torch.equal(model.cross_layers.state_dict()[k], ref) for k, ref in cross_snap.items())
+    assert any(not torch.equal(model.duel_head.state_dict()[k], ref) for k, ref in duel_snap.items())
+    assert any(not torch.equal(model.spec.state_dict()[k], ref) for k, ref in spec_snap.items())

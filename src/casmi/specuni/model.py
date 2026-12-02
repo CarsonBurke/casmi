@@ -23,6 +23,7 @@ Architecture (~27.8M parameters, 100% pure-graph chemistry, ZERO domain_id/lib_i
 
 from __future__ import annotations
 
+import contextlib
 import math
 from pathlib import Path
 from typing import NamedTuple
@@ -1561,6 +1562,23 @@ class SpecUni(nn.Module):
         #    beta_ion = softplus(raw) (init 0.35)
         self.beta_fwd_raw = nn.Parameter(torch.tensor(-15.0))
         self.beta_ion_raw = nn.Parameter(torch.tensor(math.log(math.exp(0.35) - 1.0)))
+        self._head1_frozen = False
+
+    def freeze_head1(self) -> int:
+        """Freeze Head-1 (`self.forward_v5`) parameters and eval mode so `ll_fwd` is bit-identical and runs under `torch.no_grad()`."""
+        n_frozen = 0
+        for p in self.forward_v5.parameters():
+            p.requires_grad_(False)
+            n_frozen += p.numel()
+        self.forward_v5.eval()
+        self._head1_frozen = True
+        return n_frozen
+
+    def train(self, mode: bool = True) -> SpecUni:
+        super().train(mode)
+        if getattr(self, "_head1_frozen", False):
+            self.forward_v5.eval()
+        return self
 
     @property
     def beta_fwd(self) -> torch.Tensor:
@@ -1611,16 +1629,18 @@ class SpecUni(nn.Module):
         ZERO `domain_id`, ZERO `lib_id`, ZERO `CountFP` enter this method.
         """
         fwd = self.forward_v5
+        head1_frozen = bool(getattr(self, "_head1_frozen", False))
         indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in mol_batch.items()}
         atom_mask = indexed["tok_kind"] == 2
-        atom_h, glob = fwd.mol(
-            indexed["tok_feat"],
-            indexed["tok_kind"],
-            indexed["pair_code"],
-            indexed["mol_tok"],
-        )
-        # Zero global and padding tokens so downstream pooling sees heavy atoms ONLY.
-        atom_h = atom_h * atom_mask[:, None].to(atom_h.dtype)
+        with torch.no_grad() if head1_frozen else contextlib.nullcontext():
+            atom_h, glob = fwd.mol(
+                indexed["tok_feat"],
+                indexed["tok_kind"],
+                indexed["pair_code"],
+                indexed["mol_tok"],
+            )
+            # Zero global and padding tokens so downstream pooling sees heavy atoms ONLY.
+            atom_h = atom_h * atom_mask[:, None].to(atom_h.dtype)
 
         # 1. Gather dense heavy-atom states A_states (N_mol, A_max, d_mol) — strictly excluding glob!
         n_mols = glob.shape[0]
@@ -1656,68 +1676,70 @@ class SpecUni(nn.Module):
             atom_states = atom_states_in
 
         # 2. FragmentEncoding pooling + cut_mlp + formula_lin + frag_mlp + 2L FragmentCascadeBlock
-        d = fwd.cfg.d_model
-        rows, L = indexed["pair_code"].shape[:2]
-        indexed["chunk_row"].shape[0]
-        lo, hi = indexed["frag_lo"], indexed["frag_hi"]
-        fm = indexed["frag_mol"]
-        chunk_row = indexed["chunk_row"]
-        act = torch.get_autocast_dtype(dev.type) if torch.is_autocast_enabled(dev.type) else atom_h.dtype
+        frag_ctx = torch.no_grad() if (head1_frozen and self.mol_graphormer is None) else contextlib.nullcontext()
+        with frag_ctx:
+            d = fwd.cfg.d_model
+            rows, L = indexed["pair_code"].shape[:2]
+            indexed["chunk_row"].shape[0]
+            lo, hi = indexed["frag_lo"], indexed["frag_hi"]
+            fm = indexed["frag_mol"]
+            chunk_row = indexed["chunk_row"]
+            act = torch.get_autocast_dtype(dev.type) if torch.is_autocast_enabled(dev.type) else atom_h.dtype
 
-        with torch.autocast(dev.type, enabled=False):
-            h32 = atom_h.float()
-            base = 10.0 * torch.tanh(fwd.pool_q(h32) / 10.0)
-            P_heads = base.shape[-1]
-            value = fwd.pool_v(h32).view(T, P_heads, d // P_heads)
-            w_p = torch.exp(base) * atom_mask[:, None]
-            wv = (w_p[..., None] * value).view(T, d)
-            pooled = fragment_pool(
-                h32.view(rows, L, d),
-                w_p.view(rows, L, P_heads),
-                wv.view(rows, L, d),
-                lo,
-                hi,
-                indexed["frag_base"],
-                chunk_row,
-                fm,
-                indexed["tok_mol"],
-                mol_atoms,
-                output_dtype=act,
+            with torch.autocast(dev.type, enabled=False):
+                h32 = atom_h.float()
+                base = 10.0 * torch.tanh(fwd.pool_q(h32) / 10.0)
+                P_heads = base.shape[-1]
+                value = fwd.pool_v(h32).view(T, P_heads, d // P_heads)
+                w_p = torch.exp(base) * atom_mask[:, None]
+                wv = (w_p[..., None] * value).view(T, d)
+                pooled = fragment_pool(
+                    h32.view(rows, L, d),
+                    w_p.view(rows, L, P_heads),
+                    wv.view(rows, L, d),
+                    lo,
+                    hi,
+                    indexed["frag_base"],
+                    chunk_row,
+                    fm,
+                    indexed["tok_mol"],
+                    mol_atoms,
+                    output_dtype=act,
+                )
+
+            first, second = fwd.cut_mlp[0], fwd.cut_mlp[2]
+            w_in, w_out, w_bond = first.weight.split(d, 1)
+            bond_tok = indexed["bond_tok"]
+            B_bnd = bond_tok.shape[0]
+            a_in, a_out = bond_tok.flatten(), bond_tok.flip(1).flatten()
+            bond_table = torch.cat([e.weight for e in fwd.bond_feat_emb]) @ w_bond.T
+            bond_emb = multi_hot(indexed["bond_feat"], [e.num_embeddings for e in fwd.bond_feat_emb]).to(act) @ bond_table.to(act)
+            ends = F.linear(gather(atom_h.to(act), a_in), w_in.to(act)) + F.linear(gather(atom_h.to(act), a_out), w_out.to(act))
+            g_cut = fwd.cut_mlp[1](ends + bond_emb.repeat_interleave(2, 0) + first.bias.to(act))
+            with torch.autocast(dev.type, enabled=False):
+                cut_db = F.linear(g_cut.float(), second.weight, second.bias)
+            cb = indexed["frag_cut_bonds"]
+            cb_valid = cb >= 0
+            cbs = cb.clamp(min=0)
+            bu = indexed["bond_u"][cbs]
+            u_in = ((torch.where(bu < 64, lo[:, None], hi[:, None]) >> (bu & 63)) & 1) == 1
+            directed = torch.where(cb_valid, 2 * cbs + (~u_in).long(), 2 * B_bnd)
+
+            with torch.autocast(dev.type, enabled=False):
+                fv = indexed["formula_vec"].float()
+                form_feat = fwd.formula_lin(torch.cat([torch.log1p(fv), (fv > 0).float()], dim=-1))
+            cuts_feat = fwd.cuts_emb(indexed["frag_cuts"].clamp(0, 3))
+            cut_pad = torch.cat([cut_db, cut_db.new_zeros(1, d)], dim=0)
+            cut_sum = gather(cut_pad, directed.flatten()).view(lo.shape[0], directed.shape[1], d).sum(dim=1)
+            form_slot = gather(form_feat, indexed["frag_formula"])
+            frag_in = torch.cat(
+                [pooled.to(act), cut_sum.to(act), form_slot.to(act), cuts_feat.to(act), gather(glob, fm).to(act)],
+                dim=-1,
             )
-
-        first, second = fwd.cut_mlp[0], fwd.cut_mlp[2]
-        w_in, w_out, w_bond = first.weight.split(d, 1)
-        bond_tok = indexed["bond_tok"]
-        B_bnd = bond_tok.shape[0]
-        a_in, a_out = bond_tok.flatten(), bond_tok.flip(1).flatten()
-        bond_table = torch.cat([e.weight for e in fwd.bond_feat_emb]) @ w_bond.T
-        bond_emb = multi_hot(indexed["bond_feat"], [e.num_embeddings for e in fwd.bond_feat_emb]).to(act) @ bond_table.to(act)
-        ends = F.linear(gather(atom_h.to(act), a_in), w_in.to(act)) + F.linear(gather(atom_h.to(act), a_out), w_out.to(act))
-        g_cut = fwd.cut_mlp[1](ends + bond_emb.repeat_interleave(2, 0) + first.bias.to(act))
-        with torch.autocast(dev.type, enabled=False):
-            cut_db = F.linear(g_cut.float(), second.weight, second.bias)
-        cb = indexed["frag_cut_bonds"]
-        cb_valid = cb >= 0
-        cbs = cb.clamp(min=0)
-        bu = indexed["bond_u"][cbs]
-        u_in = ((torch.where(bu < 64, lo[:, None], hi[:, None]) >> (bu & 63)) & 1) == 1
-        directed = torch.where(cb_valid, 2 * cbs + (~u_in).long(), 2 * B_bnd)
-
-        with torch.autocast(dev.type, enabled=False):
-            fv = indexed["formula_vec"].float()
-            form_feat = fwd.formula_lin(torch.cat([torch.log1p(fv), (fv > 0).float()], dim=-1))
-        cuts_feat = fwd.cuts_emb(indexed["frag_cuts"].clamp(0, 3))
-        cut_pad = torch.cat([cut_db, cut_db.new_zeros(1, d)], dim=0)
-        cut_sum = gather(cut_pad, directed.flatten()).view(lo.shape[0], directed.shape[1], d).sum(dim=1)
-        form_slot = gather(form_feat, indexed["frag_formula"])
-        frag_in = torch.cat(
-            [pooled.to(act), cut_sum.to(act), form_slot.to(act), cuts_feat.to(act), gather(glob, fm).to(act)],
-            dim=-1,
-        )
-        frag = fwd.frag_mlp(frag_in)
-        projected = fwd.frag_proj(frag)
-        if fwd.cfg.frag_layers:
-            projected = fwd.fragment_context(projected, indexed, glob)
+            frag = fwd.frag_mlp(frag_in)
+            projected = fwd.frag_proj(frag)
+            if fwd.cfg.frag_layers:
+                projected = fwd.fragment_context(projected, indexed, glob)
 
         # 3. IonizeSubHead directly on shared dense heavy-atom states + 54 zero-RDKit physchem descriptors (zero sync!)
         theta_ion = self.ionize_head.forward_dense(atom_states, atom_valid, physchem[:n_mols])
@@ -1794,6 +1816,50 @@ class SpecUni(nn.Module):
         rel_log_bpi: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Head 1: Domain-blind Forward-v5-v3 emission + single fused match_likelihood + top-32 absent ions."""
+        if getattr(self, "_head1_frozen", False) and self.latent_ce_est is None:
+            with torch.no_grad():
+                return self._run_head1_forward_impl(
+                    mol_out,
+                    fwd_batch,
+                    fwd_physical,
+                    edges=edges,
+                    hits=hits,
+                    row_wl_u=row_wl_u,
+                    presorted=presorted,
+                    delta_ppm=delta_ppm,
+                    return_tta_cache=return_tta_cache,
+                    ce_orig=ce_orig,
+                    rel_log_bpi=rel_log_bpi,
+                )
+        return self._run_head1_forward_impl(
+            mol_out,
+            fwd_batch,
+            fwd_physical,
+            edges=edges,
+            hits=hits,
+            row_wl_u=row_wl_u,
+            presorted=presorted,
+            delta_ppm=delta_ppm,
+            return_tta_cache=return_tta_cache,
+            ce_orig=ce_orig,
+            rel_log_bpi=rel_log_bpi,
+        )
+
+    def _run_head1_forward_impl(
+        self,
+        mol_out: MolTrunkOut,
+        fwd_batch: dict[str, torch.Tensor],
+        fwd_physical: dict[str, torch.Tensor],
+        *,
+        edges: int,
+        hits: int = 4,
+        row_wl_u: torch.Tensor | None = None,
+        presorted: bool = True,
+        delta_ppm: float = 0.0,
+        return_tta_cache: bool = False,
+        ce_orig: torch.Tensor | None = None,
+        rel_log_bpi: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
         fwd = self.forward_v5
         indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in fwd_batch.items()}
         full = fwd_batch | fwd_physical
