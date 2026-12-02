@@ -232,6 +232,23 @@ def ripo_kl_loss(
     return total_loss, metrics
 
 
+def supervised_ce_replay_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    pad_id: int,
+) -> torch.Tensor:
+    """Pure hard teacher-forced CE replay loss on ground-truth V4-clean SMILES tokens.
+
+    Anchors the policy's log-likelihood calibration during RL so logits do not sharpen and
+    collapse multi-temperature Pass@K / union diversity.
+    """
+    return F.cross_entropy(
+        logits.float().reshape(-1, logits.shape[-1]),
+        targets.reshape(-1).long(),
+        ignore_index=int(pad_id),
+    )
+
+
 # ---------------------------------------------------------------------------
 # 3. Zero-Disk In-Memory `PackedStore` + `PackedSpectra` + `SpecUni` Verifier
 # ---------------------------------------------------------------------------
@@ -658,6 +675,7 @@ class V4CleanRLQueryPool:
         self.pack = pack
         self.heavy_mass_da = float(heavy_mass_da)
         self.heavy_share = float(heavy_share)
+        self.max_len = int(max_len)
         self.rng = np.random.default_rng(seed)
 
         mols, off, rows, audit = build_v4_clean_wpack_filter(
@@ -722,7 +740,8 @@ class V4CleanRLQueryPool:
         is_heavy: list[bool] = []
 
         vocab = self.pack.vocab
-        for idx in chosen.tolist():
+        truth_tokens = np.full((batch_size, self.max_len), vocab.pad, dtype=np.uint8)
+        for i, idx in enumerate(chosen.tolist()):
             m = int(self.mols[idx])
             a, b = int(self.off[idx]), int(self.off[idx + 1])
             sc_rows = self.rows[a:b]
@@ -738,6 +757,8 @@ class V4CleanRLQueryPool:
 
             sp_i = int(self.pack.m_sp[m])
             ta, tb = int(self.pack.sp_off[sp_i]), int(self.pack.sp_off[sp_i + 1])
+            n_tok = min(tb - ta, self.max_len)
+            truth_tokens[i, :n_tok] = self.pack.sp_tok[ta : ta + n_tok]
             truth_smiles.append(vocab.decode(self.pack.sp_tok[ta:tb].tolist()))
             mass = float(f.astype(np.float64) @ np.asarray(ELEMENT_MASSES, dtype=np.float64))
             is_heavy.append(mass >= self.heavy_mass_da)
@@ -749,5 +770,6 @@ class V4CleanRLQueryPool:
             "formula": np.stack(formulas, axis=0),
             "truth_keys": truth_keys,
             "truth_smiles": truth_smiles,
+            "truth_tokens": truth_tokens,
             "is_heavy": np.asarray(is_heavy, dtype=np.bool_),
         }

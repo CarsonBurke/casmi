@@ -19,10 +19,9 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-DATA_ROOT = ROOT if (ROOT / "data/cache").exists() else ROOT.parents[1]
+DATA_ROOT = ROOT if (ROOT / "data/corpus/spectra_store").exists() else ROOT.parents[1]
 
 from casmi import usage  # noqa: E402
-from casmi.aligned.holdout import NOVEL_Z  # noqa: E402
 from casmi.aligned.holdout import queries as holdout_queries  # noqa: E402
 from casmi.aligned.pack import WriterPack  # noqa: E402
 from casmi.cuda_graph import use_expandable_segments  # noqa: E402
@@ -72,10 +71,10 @@ def main() -> None:
     with usage.Scope() as scope:
         for panel, arm_map in arms_spec.items():
             if panel == "z_np":
-                hq = holdout_queries(pack, NOVEL_Z).filter(pl.col("pool") == "z_np").sort("qid")
+                hq = holdout_queries(pack, DATA_ROOT / "data/aligned/holdouts/novel_z.parquet").filter(pl.col("pool") == "z_np").sort("qid")
                 sp_map = pl.read_parquet(pack.path / "spectra.parquet", columns=["spec_id"])["spec_id"].to_numpy()
                 q_to_sp = {int(q): [int(sp_map[int(x)]) for x in sp] for q, sp in hq.select("qid", "spectra").iter_rows()}
-                sp_store = SpectrumStore()
+                sp_store = SpectrumStore(DATA_ROOT / "data/corpus/spectra_store")
                 meta = pl.read_parquet(Path(next(iter(arm_map.values()))[0]).parents[1] / "z_np_meta.parquet")
             elif panel == "np500":
                 np_q = pl.read_parquet(NP500_DIR / "queries.parquet").sort("qid")

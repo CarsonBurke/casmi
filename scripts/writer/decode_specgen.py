@@ -19,7 +19,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-DATA_ROOT = ROOT if (ROOT / "data/cache").exists() else ROOT.parents[1]
+DATA_ROOT = ROOT if (ROOT / "data/corpus/spectra_store").exists() else ROOT.parents[1]
 
 from casmi import usage  # noqa: E402
 from casmi.aligned.analog_store import AnalogStore  # noqa: E402

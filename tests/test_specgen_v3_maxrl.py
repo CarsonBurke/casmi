@@ -16,6 +16,7 @@ from casmi.writer.maxrl import (
     dense_physics_advantage,
     ripo_kl_loss,
     ripo_ratio_bounds,
+    supervised_ce_replay_loss,
 )
 
 
@@ -163,3 +164,21 @@ def test_zero_exposure_guard_and_zero_dpo_compliance() -> None:
     code_only = maxrl_src.split('"""', 2)[-1]
     for banned in ("dpo_loss", "dpo_margin", "dpo_beta", "pc_sids"):
         assert banned not in code_only
+
+
+def test_supervised_ce_replay_loss_ignores_pad_and_has_finite_grad() -> None:
+    torch.manual_seed(42)
+    B, L, V = 4, 10, 32
+    pad_id = 0
+    logits = torch.randn(B, L, V, requires_grad=True)
+    targets = torch.randint(1, V, (B, L))
+    targets[:, -3:] = pad_id
+
+    loss = supervised_ce_replay_loss(logits, targets, pad_id)
+    assert torch.isfinite(loss)
+    assert loss.item() > 0.0
+    loss.backward()
+    assert logits.grad is not None and torch.isfinite(logits.grad).all()
+    # Padding positions must receive exact zero gradient
+    assert torch.allclose(logits.grad[:, -3:, :], torch.zeros(B, 3, V))
+    assert logits.grad[:, :-3, :].abs().sum().item() > 0.0

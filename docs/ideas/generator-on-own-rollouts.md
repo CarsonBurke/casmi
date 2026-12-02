@@ -69,3 +69,19 @@ new `z_np` hits (`21 -> 23/204`). Union `T=0.85 U T=1.0` trailed `v2_best_union`
 Failure locus: objective (RL sharpened logits enough to raise `z_np` NLL `31.07 -> 37.30` and
 collapse `T=0.85/T=1.0` union diversity gain from `+6/+2` to `+1/0`; decoding at `T=1.0 U T=1.15` or adding a small
 supervised CE replay term alongside Jeffreys KL remains untested).
+
+### 2026-12-02: SpecGen v3 (`T=1.0 U T=1.15`) & SpecGen v3.1 (`alpha_ce=0.12` GT CE Replay, Zero DPO)
+
+1. Decoding `v3_best` at `T=1.0 U T=1.15` restored `NP500` union diversity (`reach@48` `179 -> 185`) and beat
+`v2_best_union` across every `NP500` rerank metric (`SpecUni v3` `.18880 -> .19249` [`t1=73`], `SpecUni data10x`
+`.19034 -> .19264`, `Blend` `.19158 -> .19609`), adding `+17` brand-new `NP500` hits (`185 -> 202/500`) and `+2`
+`z_np` hits (`21 -> 23/204`), though standalone `z_np` `reach@48` stayed `18` vs `21`.
+2. Adding `alpha_ce=0.12` hard GT CE replay (`SpecGen v3.1`) lifted `valid@512` to all-time highs (`z_np 76.41%`,
+`NP500 76.96%`), set new `NP500 T=1.0` single-T records (`writer_cond .15826`, `Fwd5 .16969` [`t1=60`], `SpecUni v3`
+`.19120` [`t1=72`]), and hit `z_np` `Fwd5 .05396` (`t1=9`) / `Blend .04353`, but in-distribution GT CE was tiny
+(`0.044–0.064`), so `alpha_ce=0.12` left `z_np` NLL at `36.05` (`>32.0`) and `z_np` `reach@48` at `17–18`
+([v31-cereplay record](../experiments/2026-12-02_specgen_v31-cereplay.md)). Follow-up `v3.1b` (`alpha_ce=1.0,
+beta_kl=0.50`) pinned `z_np` NLL at `31.80` (`valid=0.904`, `kl=0.0059`), pending held-out decode.
+
+Failure locus: objective weighting (`alpha_ce=0.12` on already-low-CE training owners contributed `~0.006` loss,
+under-anchoring held-out NLL; `alpha_ce=1.0, beta_kl=0.50` fixed NLL drift at `31.80`, decode pending).
