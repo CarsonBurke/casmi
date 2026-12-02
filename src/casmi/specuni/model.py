@@ -3401,16 +3401,17 @@ class SpecUni(nn.Module):
 
         h = h_base
         lib_out: LibraryReadoutOut | None = None
-        if self.lib_readout is not None and library is not None:
-            lib_out = self.lib_readout.forward_detailed(
-                library, peak_valid, cand_valid, cand_valid, w,
-                cand_formula_id=cand_formula_id, specuni_ctx=specuni_ctx,
-            )
-            h = h + lib_out.pooled.to(h.dtype)
-        if self.post_cand is not None:
-            h = self.post_cand(h, cand_valid, cand_attn_mask)
-
-        with torch.autocast(h.device.type, enabled=False):
+        with torch.autocast(h_base.device.type, enabled=False):
+            h_f = h.float()
+            if self.lib_readout is not None and library is not None:
+                lib_out = self.lib_readout.forward_detailed(
+                    library, peak_valid, cand_valid, cand_valid, w.float(),
+                    cand_formula_id=cand_formula_id, specuni_ctx=specuni_ctx,
+                )
+                h_f = h_f + lib_out.pooled.float()
+            if self.post_cand is not None:
+                h_f = self.post_cand(h_f, cand_valid, cand_attn_mask)
+            h = h_f
             r_cross = self.cross_score_head(self.cross_final_ln(h.float())).squeeze(-1)
             if lib_out is not None and lib_out.r_lib is not None:
                 r_cross = r_cross + lib_out.r_lib.float()

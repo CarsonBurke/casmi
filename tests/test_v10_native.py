@@ -234,3 +234,168 @@ def test_null_q_imputation_winsorized_and_per_channel_z_su() -> None:
     m_diff_b = sc_b[m_mask] - sc_b[m_mask][0]
     np.testing.assert_allclose(m_diff_a, m_diff_b, rtol=1e-10, atol=1e-10)
 
+
+def test_c1_peakformer_live_store_and_zero_match_decoy(tmp_path) -> None:
+    """Live `C1PeakFormer` auto-detection & `C1CandidateStore` emits finite probs and 0.0 on 0-peak decoys."""
+    import torch
+
+    from casmi.isoformer.c1_peakformer import C1PeakFormer, C1PeakFormerConfig
+    from casmi.spectra import SpectrumStore
+    from casmi.v8_unify.serve_c1_matcher import build_live_c1_store, load_c1_matcher_checkpoint
+
+    def _write_store(root, scans: list[dict]) -> SpectrumStore:
+        root.mkdir(parents=True, exist_ok=True)
+        n = len(scans)
+        mz_parts = [np.asarray(sc["mz"], dtype=np.float32) for sc in scans]
+        in_parts = [np.asarray(sc["inten"], dtype=np.float32) for sc in scans]
+        off = np.zeros(n + 1, dtype=np.int64)
+        for i, m in enumerate(mz_parts):
+            off[i + 1] = off[i] + len(m)
+        mz = np.concatenate(mz_parts) if any(len(m) for m in mz_parts) else np.zeros(0, dtype=np.float32)
+        inten = np.concatenate(in_parts) if any(len(x) for x in in_parts) else np.zeros(0, dtype=np.float32)
+        adducts = [str(sc.get("adduct", "[M+H]+")) for sc in scans]
+        vocab = sorted(set(adducts))
+        aidx = {a: i for i, a in enumerate(vocab)}
+        (root / "adducts.txt").write_text("\n".join(vocab))
+        np.save(root / "peak_off.npy", off)
+        np.save(root / "mz.npy", mz)
+        np.save(root / "intensity.npy", inten)
+        np.save(root / "ce.npy", np.array([float(sc.get("ce", 20.0)) for sc in scans], dtype=np.float32))
+        pl.DataFrame(
+            {
+                "spec_row": np.arange(n, dtype=np.int64),
+                "spec_id": [f"S{i}" for i in range(n)],
+                "mol_id": np.array([int(sc["mol_id"]) for sc in scans], dtype=np.int64),
+                "precursor_mz": np.array([float(sc["pmz"]) for sc in scans], dtype=np.float64),
+                "adduct_id": np.array([aidx[a] for a in adducts], dtype=np.int16),
+                "lib_id": np.zeros(n, dtype=np.int8),
+                "domain_id": np.zeros(n, dtype=np.int8),
+                "mode": ["pos"] * n,
+                "adduct": adducts,
+                "lib": [str(sc.get("lib", "qlib")) for sc in scans],
+                "n_peaks": np.array([len(sc["mz"]) for sc in scans], dtype=np.int32),
+                "high_res": [True] * n,
+            }
+        ).write_parquet(root / "meta.parquet")
+        return SpectrumStore(root)
+
+    # Save a tiny C1PeakFormer checkpoint
+    pf_cfg = C1PeakFormerConfig(d_model=32, n_heads=2, n_self_layers=1, n_cross_layers=1, d_ff=64, p_max=16)
+    pf_model = C1PeakFormer(pf_cfg).eval()
+    ckpt_p = tmp_path / "peakformer_tiny.pt"
+    torch.save({"cfg": pf_cfg.to_dict(), "state_dict": pf_model.state_dict()}, ckpt_p)
+
+    loaded, meta = load_c1_matcher_checkpoint(ckpt_p, torch.device("cpu"))
+    assert isinstance(loaded, C1PeakFormer)
+    assert meta["arch"] == "c1_peakformer"
+    assert meta["suppress_only"] is True
+
+    # Query spectrum with 3 fragments; ref 0 matches all 3, ref 1 has disjoint peaks (0 matched), ref 2 is empty
+    q_store = _write_store(
+        tmp_path / "qstore",
+        [{"mol_id": 10, "pmz": 301.107, "mz": [100.05, 150.08, 200.12], "inten": [100.0, 60.0, 40.0], "lib": "qlib"}],
+    )
+    r_store = _write_store(
+        tmp_path / "rstore",
+        [
+            {"mol_id": 100, "pmz": 301.107, "mz": [100.051, 150.079, 200.121], "inten": [95.0, 55.0, 35.0], "lib": "rlib"},
+            {"mol_id": 101, "pmz": 301.107, "mz": [71.02, 85.04, 123.09], "inten": [100.0, 80.0, 50.0], "lib": "rlib"},
+            {"mol_id": 102, "pmz": 301.107, "mz": [], "inten": [], "lib": "rlib"},
+        ],
+    )
+    ref_structs = pl.DataFrame(
+        {"mol_id": [100, 101, 102], "key": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC"]}
+    )
+    mat_slate = pl.DataFrame(
+        {"qid": [1, 1, 1], "ik14": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC"], "row": [10, 20, 30]}
+    )
+    queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+
+    c1_store, tel = build_live_c1_store(
+        ckpt_p,
+        mat_slate,
+        queries_df,
+        q_store,
+        r_store,
+        ref_structs,
+        torch.device("cpu"),
+        use_fp16=False,
+        quarantine=False,
+        exclude_same_lib=True,
+        id_col="qid",
+    )
+    assert c1_store is not None
+    assert tel["arch"] == "c1_peakformer"
+    feat = c1_store.assemble(np.array([1], dtype=np.int64), np.array([[10, 20, 30]], dtype=np.int64))
+    assert feat.shape == (1, 3, 5)
+    assert torch.isfinite(feat).all()
+    # Row 10 (matched candidate): finite calibrated probability in (0, 1] and c1_has_match == 1.0
+    assert 0.0 < float(feat[0, 0, 1]) <= 1.0
+    assert float(feat[0, 0, 4]) == 1.0
+    # Row 20 (0-matched-peak decoy) & Row 30 (empty ref scan): exact 0.0 probability and c1_has_match == 0.0
+    assert float(feat[0, 1, 1]) == 0.0
+    assert float(feat[0, 1, 4]) == 0.0
+    assert float(feat[0, 2, 1]) == 0.0
+    assert float(feat[0, 2, 4]) == 0.0
+
+
+def test_forward_rag_from_base_fp32_upcast_handles_extreme_magnitudes() -> None:
+    """`forward_rag_from_base` upcasts `lib_readout` & `post_cand` to FP32 so extreme magnitudes never NaN."""
+    import torch
+
+    from casmi.specuni.model import SpecUni, SpecUniConfig
+    from casmi.v10_native.serve import DEFAULT_C1_CKPT, DEFAULT_SPECUNI_CKPTS
+
+    assert len(DEFAULT_SPECUNI_CKPTS) == 4
+    assert DEFAULT_C1_CKPT == "runs/c1_matcher/peakformer_v2/best.pt"
+
+    cfg = SpecUniConfig(
+        d_mol=32,
+        mol_layers=1,
+        mol_heads=2,
+        frag_layers=1,
+        frag_heads=2,
+        noise_layers=1,
+        d_spec=32,
+        spec_layers=1,
+        spec_heads=2,
+        d_cross=32,
+        cross_layers=1,
+        cross_heads=2,
+        d_duel=32,
+        duel_axial_layers=1,
+        duel_heads=2,
+        use_library_rag=True,
+        use_c1_readout=True,
+        use_absent_head=True,
+    )
+    model = SpecUni(cfg).eval()
+    b, c, p = 1, 4, 8
+    # Extreme magnitudes (3e4 would overflow FP16 when squared/dot-producted inside attention)
+    h_base = torch.full((b, c, cfg.d_cross), 3e4, dtype=torch.float32)
+    qp = torch.randn(b, p, cfg.d_spec)
+    w = torch.full((b, p), 1.0 / p)
+    peak_valid = torch.ones((b, p), dtype=torch.bool)
+    cand_valid = torch.ones((b, c), dtype=torch.bool)
+    zeros_c = torch.zeros((b, c), dtype=torch.float32)
+    with torch.no_grad(), torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        out = model.forward_rag_from_base(
+            h_base=h_base,
+            qp=qp,
+            w=w,
+            peak_valid=peak_valid,
+            cand_valid=cand_valid,
+            cand_formula_id=torch.zeros((b, c), dtype=torch.long),
+            ll_fwd=zeros_c,
+            ll_ion=zeros_c,
+            s_duel=zeros_c,
+            explained_bag=torch.full((b, c), 0.5),
+            unmatched_bag=torch.full((b, c), 0.5),
+            bag_spec_gate=torch.ones((b,)),
+            library=None,
+        )
+    assert torch.isfinite(out.score).all()
+    assert torch.isfinite(out.p_absent).all()
+
+
+

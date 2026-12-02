@@ -1,16 +1,18 @@
-"""T4-safe FP16 live serving adapter for `C1NeuralMatcher v2`.
+"""T4-safe FP16 live serving adapter for `C1NeuralMatcher` (v2/v3) and `C1PeakFormer` (v1/v2).
 
 Performs V4-clean candidate-anchored cross-instrument library matching against the
 attached open spectral library (`TREE/data/corpus/{spectra_store,structures.parquet}`),
-using `casmi.isoformer.c1_matcher.score_candidate_pairs_neural` (~0.50s for 400q,
-< 0.1 GiB FP16 VRAM, 0/2,736 SwapGuard FP).
+auto-detecting `C1NeuralMatcher` vs `C1PeakFormer` checkpoints and emitting the exact
+same `(bag_id, row, key, c1_logit, c1_prob, ...)` schema for both additive live scoring
+and `SpecUni` Stage-2b `C1CandidateStore` readout.
 
 Strict zero-leakage & SwapGuard invariants:
   - Uses ONLY physical high-res open-library spectra (`n_peaks >= 2`, `adduct_id >= 0`),
     copy-quarantined against the query store (`quarantine_donors`) and excluding same-library
     acquisitions when query library metadata is present.
-  - Emits exact `0.0` boost whenever `c1_max_n_matched < min_peaks` or `c1_prob < prob_thresh`
-    (zero catalog-count prior, zero boost on unmatched/permuted spectra).
+  - Emits exact `0.0` probability on 0-matched-peak decoys and exact `0.0` boost whenever
+    `c1_max_n_matched < min_peaks` or `c1_prob < prob_thresh` (zero catalog-count prior,
+    zero boost on unmatched/permuted spectra).
 """
 
 from __future__ import annotations
@@ -30,32 +32,96 @@ from casmi.isoformer.c1_matcher import (
     C1NeuralMatcher,
     score_candidate_pairs_neural,
 )
+from casmi.isoformer.c1_peakformer import (
+    C1PeakFormer,
+    C1PeakFormerConfig,
+    score_candidate_pairs_peakformer,
+)
+from casmi.isoformer.c1_sidecar import C1CandidateStore
 from casmi.isoformer.library_copy import quarantine_donors
 from casmi.spectra import LIB_ALIASES, SpectrumStore
 from casmi.specworld.data import check_unsealed
 from casmi.v8_unify import assert_no_forbidden_features
 
 
-def load_c1_matcher_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[C1NeuralMatcher, dict]:
-    """Load a `C1NeuralMatcher` checkpoint onto `device` in strict eval mode."""
+def _is_peakformer_cfg(cfg_dict: dict) -> bool:
+    """Return True iff `cfg_dict` belongs to a `C1PeakFormer` checkpoint."""
+    return "n_cross_layers" in cfg_dict or "p_max" in cfg_dict
+
+
+def load_c1_matcher_checkpoint(
+    ckpt_path: Path, device: torch.device
+) -> tuple[C1NeuralMatcher | C1PeakFormer, dict]:
+    """Load a `C1NeuralMatcher` or `C1PeakFormer` checkpoint onto `device` in strict eval mode."""
     p = check_unsealed(Path(ckpt_path))
     if not p.is_file():
-        raise FileNotFoundError(f"C1NeuralMatcher checkpoint not found: {p}")
+        raise FileNotFoundError(f"C1 matcher checkpoint not found: {p}")
     ck = torch.load(p, map_location="cpu", weights_only=False)
-    cfg = C1MatcherConfig(**ck["cfg"])
-    model = C1NeuralMatcher(cfg).to(device)
+    cfg_raw = ck["cfg"]
     sd = ck["state_dict"] if "state_dict" in ck else ck["model"]
+    if _is_peakformer_cfg(cfg_raw):
+        cfg_pf = C1PeakFormerConfig.from_dict(cfg_raw)
+        model: C1NeuralMatcher | C1PeakFormer = C1PeakFormer(cfg_pf).to(device)
+        model.load_state_dict(sd, strict=True)
+        model.eval()
+        meta = {
+            "arch": "c1_peakformer",
+            "ckpt": str(p),
+            "params": int(sum(param.numel() for param in model.parameters())),
+            "cal_temp": round(float(model.cal_temp.item()), 4),
+            "cal_bias": round(float(model.cal_bias.item()), 4),
+            "p_max": int(cfg_pf.p_max),
+            "m_max": int(cfg_pf.m_max),
+            "suppress_only": bool(cfg_pf.suppress_only),
+        }
+        return model, meta
+
+    cfg_nm = C1MatcherConfig(**cfg_raw)
+    model = C1NeuralMatcher(cfg_nm).to(device)
     model.load_state_dict(sd, strict=True)
     model.eval()
     meta = {
+        "arch": "c1_neural_matcher",
         "ckpt": str(p),
         "params": int(sum(param.numel() for param in model.parameters())),
         "cal_temp": round(float(model.cal_temp.item()), 4),
         "cal_bias": round(float(model.cal_bias.item()), 4),
-        "t_max": int(cfg.t_max),
-        "m_max": int(cfg.m_max),
+        "t_max": int(cfg_nm.t_max),
+        "m_max": int(cfg_nm.m_max),
     }
     return model, meta
+
+
+def score_live_c1_pairs(
+    pairs: pl.DataFrame,
+    query_store: SpectrumStore,
+    ref_store: SpectrumStore,
+    model: C1NeuralMatcher | C1PeakFormer,
+    device: torch.device,
+    *,
+    use_fp16: bool = True,
+) -> pl.DataFrame:
+    """Score live `(bag_id, row, key, query_row, lib_row)` pairs with `C1NeuralMatcher` or `C1PeakFormer`."""
+    m_max = int(getattr(model.cfg, "m_max", DEFAULT_M_MAX))
+    if isinstance(model, C1PeakFormer):
+        return score_candidate_pairs_peakformer(
+            pairs,
+            query_store,
+            ref_store,
+            model,
+            device,
+            m_max=m_max,
+            use_fp16=use_fp16,
+        )
+    return score_candidate_pairs_neural(
+        pairs,
+        query_store,
+        ref_store,
+        model,
+        device,
+        m_max=m_max,
+        use_fp16=use_fp16,
+    )
 
 
 def _adduct_neutral_offsets(adducts: pl.Series) -> dict[str, float]:
@@ -304,13 +370,12 @@ def score_c1_matcher_live(
     model, meta = load_c1_matcher_checkpoint(ckpt_path, device)
     peak_vram_bytes = 0
     try:
-        c1_df = score_candidate_pairs_neural(
+        c1_df = score_live_c1_pairs(
             pairs,
             query_store,
             ref_store,
             model,
             device,
-            m_max=int(getattr(model.cfg, "m_max", DEFAULT_M_MAX)),
             use_fp16=use_fp16,
         )
         if device.type == "cuda":
@@ -362,3 +427,105 @@ def score_c1_matcher_live(
         "use_fp16": bool(use_fp16),
     }
     return boost_arr, c1_boost, telemetry
+
+
+def build_live_c1_store(
+    ckpt_path: Path,
+    mat_slate: pl.DataFrame,
+    queries_df: pl.DataFrame,
+    query_store: SpectrumStore,
+    ref_store: SpectrumStore,
+    ref_structures: pl.DataFrame,
+    device: torch.device,
+    *,
+    use_fp16: bool = True,
+    quarantine: bool = True,
+    exclude_same_lib: bool = True,
+    exclude_keys: set[str] | None = None,
+    allow_cross_polarity: bool = True,
+    id_col: str = "qid",
+    precomputed_pairs: pl.DataFrame | None = None,
+    precomputed_pair_stats: dict | None = None,
+) -> tuple[C1CandidateStore | None, dict]:
+    """Build a live V4-clean `C1CandidateStore` for `SpecUni` Stage-2b using `C1NeuralMatcher` or `C1PeakFormer`.
+
+    Maps `(bag_id, key) -> (id_col, row)` onto `mat_slate`'s packed row IDs and returns
+    `(c1_store, telemetry)`. Zero-matched-peak candidates retain exact `0.0` probability.
+    """
+    assert_no_forbidden_features(mat_slate.columns, context="serve-c1-store-slate")
+    t0 = time.monotonic()
+    if precomputed_pairs is not None:
+        pairs = precomputed_pairs
+        pair_stats = dict(precomputed_pair_stats or {"n_pairs": int(pairs.height)})
+    else:
+        pairs, pair_stats = build_live_c1_pairs(
+            mat_slate,
+            queries_df,
+            query_store,
+            ref_store,
+            ref_structures,
+            quarantine=quarantine,
+            exclude_same_lib=exclude_same_lib,
+            exclude_keys=exclude_keys,
+            allow_cross_polarity=allow_cross_polarity,
+        )
+    if pairs.is_empty():
+        return None, {
+            "wall_s": round(time.monotonic() - t0, 3),
+            "peak_vram_gib": 0.0,
+            "arch": None,
+            "n_cand_bags": 0,
+            "n_mapped_rows": 0,
+            **pair_stats,
+        }
+
+    if device.type == "cuda":
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+
+    model, meta = load_c1_matcher_checkpoint(ckpt_path, device)
+    peak_vram_bytes = 0
+    try:
+        c1_df = score_live_c1_pairs(
+            pairs,
+            query_store,
+            ref_store,
+            model,
+            device,
+            use_fp16=use_fp16,
+        )
+        if device.type == "cuda":
+            peak_vram_bytes = int(torch.cuda.max_memory_allocated(device))
+    finally:
+        del model
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    store: C1CandidateStore | None = None
+    n_mapped = 0
+    if not c1_df.is_empty():
+        c1_mapped = (
+            c1_df.drop("row")
+            .rename({"bag_id": id_col, "key": "ik14"})
+            .join(
+                mat_slate.select(id_col, "ik14", "row").unique([id_col, "ik14"]),
+                on=[id_col, "ik14"],
+                how="inner",
+            )
+        )
+        n_mapped = int(c1_mapped.height)
+        if not c1_mapped.is_empty():
+            store = C1CandidateStore.from_dataframe(c1_mapped, id_col=id_col)
+
+    telemetry = {
+        "wall_s": round(time.monotonic() - t0, 3),
+        "peak_vram_gib": round(peak_vram_bytes / (1024**3), 4),
+        "arch": meta.get("arch"),
+        "model": meta,
+        "n_cand_bags": int(c1_df.height),
+        "n_mapped_rows": n_mapped,
+        **pair_stats,
+    }
+    return store, telemetry

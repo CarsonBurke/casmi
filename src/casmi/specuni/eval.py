@@ -294,7 +294,9 @@ def score_specuni_panel(
     def _flush_pending(pending_item: tuple | None) -> None:
         if pending_item is None:
             return
-        p_chunk, cand_cpu, bag_cpu, has_rg_item, is_tta_item = pending_item
+        p_chunk, cand_cpu, bag_cpu, done_ev, has_rg_item, is_tta_item = pending_item
+        if done_ev is not None:
+            done_ev.synchronize()
         cand_np = cand_cpu.numpy()
         bag_np = bag_cpu.numpy()
         for b_i, b in enumerate(p_chunk):
@@ -375,34 +377,53 @@ def score_specuni_panel(
             bag_cpu = torch.stack(bag_tensors, dim=0).to("cpu", non_blocking=use_fp16)
             del tta_out
         else:
-            with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
-                out_nr, out_rg = run_unified_step_from_raw(
-                    model, raw, shape, meta, chunk_k=chunk_k, library=None, rag_library=lib_ev, compute_perm=False
+            def _eval_step(fp16_flag: bool) -> tuple[torch.Tensor, torch.Tensor]:
+                with torch.autocast(device.type, dtype=torch.float16, enabled=fp16_flag):
+                    out_nr, out_rg = run_unified_step_from_raw(
+                        model, raw, shape, meta, chunk_k=chunk_k, library=None, rag_library=lib_ev, compute_perm=False
+                    )
+                c_list = [
+                    out_nr.score.float(),
+                    out_nr.ll_fwd.float(),
+                    out_nr.ll_ion.float(),
+                    out_nr.r_cross.float(),
+                    out_nr.s_duel.float(),
+                ]
+                if want_rag:
+                    c_list.append(out_rg.score.float() if out_rg is not None else out_nr.score.float())
+                pa_nr_t = (
+                    out_nr.p_absent.float()
+                    if out_nr.p_absent is not None
+                    else torch.zeros(len(chunk), dtype=torch.float32, device=device)
                 )
-            cand_tensors = [
-                out_nr.score.float(),
-                out_nr.ll_fwd.float(),
-                out_nr.ll_ion.float(),
-                out_nr.r_cross.float(),
-                out_nr.s_duel.float(),
-            ]
-            if want_rag:
-                cand_tensors.append(out_rg.score.float() if out_rg is not None else out_nr.score.float())
-            pa_nr_t = (
-                out_nr.p_absent.float()
-                if out_nr.p_absent is not None
-                else torch.zeros(len(chunk), dtype=torch.float32, device=device)
-            )
-            pa_t = out_rg.p_absent.float() if (out_rg is not None and out_rg.p_absent is not None) else pa_nr_t
-            bag_tensors = [pa_t, out_nr.bag_spec_gate.float()]
-            if want_rag:
-                bag_tensors.append(pa_nr_t)
-            cand_cpu = torch.stack(cand_tensors, dim=0).to("cpu", non_blocking=use_fp16)
-            bag_cpu = torch.stack(bag_tensors, dim=0).to("cpu", non_blocking=use_fp16)
-            del out_nr, out_rg
+                pa_t = out_rg.p_absent.float() if (out_rg is not None and out_rg.p_absent is not None) else pa_nr_t
+                b_list = [pa_t, out_nr.bag_spec_gate.float()]
+                if want_rag:
+                    b_list.append(pa_nr_t)
+                c_stk = torch.stack(c_list, dim=0)
+                b_stk = torch.stack(b_list, dim=0)
+                del out_nr, out_rg
+                return c_stk, b_stk
+
+            cand_stk, bag_stk = _eval_step(use_fp16)
+            if use_fp16 and not bool((torch.isfinite(cand_stk).all() & torch.isfinite(bag_stk).all()).item()):
+                qids_bad = [b["id"] for b in chunk]
+                cand_stk, bag_stk = _eval_step(False)
+                ok_fp32 = bool((torch.isfinite(cand_stk).all() & torch.isfinite(bag_stk).all()).item())
+                print(
+                    f"[SpecUni][FP16-fallback] qids={qids_bad} denoise={denoise_mode} retried in FP32 -> finite={ok_fp32}",
+                    flush=True,
+                )
+            cand_cpu = cand_stk.to("cpu", non_blocking=use_fp16)
+            bag_cpu = bag_stk.to("cpu", non_blocking=use_fp16)
+            del cand_stk, bag_stk
+        done_ev = None
+        if use_fp16:
+            done_ev = torch.cuda.Event()
+            done_ev.record()
         if lib_ev is not None:
             del lib_ev
-        return (chunk, cand_cpu, bag_cpu, want_rag, use_tta)
+        return (chunk, cand_cpu, bag_cpu, done_ev, want_rag, use_tta)
 
     with torch.inference_mode():
         pending = None

@@ -53,17 +53,18 @@ from casmi.v8_unify.serve_specuni import (
     load_specuni_checkpoint,
 )
 
-# Default 4-model Stage-2b FP16 SpecUni ensemble (`v10-Native v2` / `arm_a_10x4`, relative to repo root):
-#   - data10x_v1_c1rag:       235k V4-clean physics + SpecDenoise ABC + C1NeuralMatcher v3 (all-time solo NP500)
-#   - data10x_v3_c1rag:       hard-mined S3 FT + SpecDenoise ABC + C1NeuralMatcher v3 (all-time solo SwapGuard & EnvNP)
-#   - v7_arch_c1_unified_v3:  hard-isomer H1 anchor + C1NeuralMatcher v3 + exact flash_entropy
-#   - v15_clean_ce_rag6ep:    strongest clean-CE SwapGuard + NP500 diversity
+# Default 4-model Stage-2b FP16 All-C1 SpecUni ensemble (`v10-Native v3` / Arm C, relative to repo root):
+#   - v19_peakduel_s3_c1rag:  AtomPeak + PeakDuel + SpecDenoise ABC + C1 readout (all-time solo H1 r_cross & W1)
+#   - data10x_v4_c1rag:       frozen Head-1 + high-LR S3 FT + SpecDenoise ABC + C1 readout (all-time solo SwapGuard)
+#   - data10x_v1_c1rag:       235k V4-clean physics + SpecDenoise ABC + C1 readout (all-time solo NP500 & W1 strict)
+#   - v7_arch_c1_unified_v3:  hard-isomer S3 raw-spectrum anchor + C1 readout + exact flash_entropy
 DEFAULT_SPECUNI_CKPTS: tuple[str, ...] = (
+    "runs/specuni/v19_peakduel_s3_c1rag/ema_stage2b.pt",
+    "runs/specuni/data10x_v4_c1rag/ema_stage2b.pt",
     "runs/specuni/data10x_v1_c1rag/ema_stage2b.pt",
-    "runs/specuni/data10x_v3_c1rag/ema_stage2b.pt",
     "runs/specuni/v7_arch_c1_unified_v3/ema_stage2b.pt",
-    "runs/specuni/v15_clean_ce_rag6ep/ema_stage2b.pt",
 )
+DEFAULT_C1_CKPT: str = "runs/c1_matcher/peakformer_v2/best.pt"
 
 # Legacy Stage-2 LightGBM / e0 / Forward-v4/v5 columns explicitly stripped on entry
 LEGACY_FORBIDDEN_SCORE_COLS: frozenset[str] = frozenset(
@@ -521,7 +522,7 @@ def score_v10_native_specuni(
     shared_spectra_raw = PackedSpectra.load(unsealed_spec)
     denoised_cache: dict[str, tuple[PackedSpectra, np.ndarray | None]] = {}
     bags_meta_cache: dict[tuple[str, int], list[dict]] = {}
-    can_cache_packed = bool(share_packed_inputs and len(paths) > 1 and n_unique_q <= 600)
+    can_cache_packed = bool(share_packed_inputs and len(paths) > 1 and n_unique_q <= 600 and n_rows <= 20_000)
     prepacked_cache: dict[tuple, list[tuple]] = {}
 
     def _get_denoised(dmode: str) -> tuple[PackedSpectra, np.ndarray | None]:
@@ -975,6 +976,8 @@ def serve_v10_native(
     c1_corpus_dir: Path | None = None,
     c1_exclude_keys: set[str] | None = None,
     per_model_out: dict[str, dict[str, np.ndarray]] | None = None,
+    extra_c1_passes: Sequence[tuple[str, Path, Sequence[Path]]] | None = None,
+    extra_c1_out: dict[str, dict] | None = None,
     force_fp16: bool = True,
 ) -> dict:
     """End-to-end `v10-Native` Zero-LGBM 100%-coverage Stage-2 serving pipeline.
@@ -1094,78 +1097,65 @@ def serve_v10_native(
             )
             lib_wall_s = round(time.monotonic() - t_lib, 2)
 
-        # 4. Optional live V4-clean C1CandidateStore for SpecUni-C1-Unified v3
+        # 4. Optional live V4-clean C1CandidateStore (`C1NeuralMatcher` or `C1PeakFormer`, auto-detected)
         active_c1 = c1_store
         c1_wall_s = 0.0
-        if active_c1 is None and c1_ckpt is not None and query_store_dir is not None:
-            c1_root = c1_corpus_dir or reference_root
-            if c1_root is not None:
-                t_c1 = time.monotonic()
-                from casmi.isoformer.c1_matcher import DEFAULT_M_MAX, score_candidate_pairs_neural
-                from casmi.spectra import SpectrumStore
-                from casmi.v8_unify.serve_c1_matcher import (
-                    build_live_c1_pairs,
-                    load_c1_matcher_checkpoint,
-                )
+        c1_tel: dict | None = None
+        c1_shared_ctx: tuple | None = None
+        c1_root = c1_corpus_dir or reference_root
+        if query_store_dir is not None and c1_root is not None and (
+            (active_c1 is None and c1_ckpt is not None) or bool(extra_c1_passes)
+        ):
+            from casmi.spectra import SpectrumStore
+            from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs, build_live_c1_store
 
-                q_store = SpectrumStore(check_unsealed(query_store_dir))
-                r_root = check_unsealed(c1_root)
-                r_store = SpectrumStore(r_root / "spectra_store")
-                r_struct = pl.read_parquet(r_root / "structures.parquet")
-                pairs, _ = build_live_c1_pairs(
+            q_store = SpectrumStore(check_unsealed(query_store_dir))
+            r_root = check_unsealed(c1_root)
+            r_store = SpectrumStore(r_root / "spectra_store")
+            r_struct = pl.read_parquet(r_root / "structures.parquet")
+            shared_pairs, shared_pair_stats = build_live_c1_pairs(
+                mat_slate,
+                q_sub.select("qid", "spectra"),
+                q_store,
+                r_store,
+                r_struct,
+                quarantine=True,
+                exclude_same_lib=True,
+                exclude_keys=c1_exclude_keys,
+            )
+            c1_shared_ctx = (q_store, r_store, r_struct, shared_pairs, shared_pair_stats)
+            if active_c1 is None and c1_ckpt is not None:
+                active_c1, c1_tel = build_live_c1_store(
+                    check_unsealed(c1_ckpt),
                     mat_slate,
                     q_sub.select("qid", "spectra"),
                     q_store,
                     r_store,
                     r_struct,
+                    device,
+                    use_fp16=force_fp16,
                     quarantine=True,
                     exclude_same_lib=True,
                     exclude_keys=c1_exclude_keys,
+                    id_col="qid",
+                    precomputed_pairs=shared_pairs,
+                    precomputed_pair_stats=shared_pair_stats,
                 )
-                if not pairs.is_empty():
-                    c1_model, _ = load_c1_matcher_checkpoint(check_unsealed(c1_ckpt), device)
-                    try:
-                        c1_df = score_candidate_pairs_neural(
-                            pairs,
-                            q_store,
-                            r_store,
-                            c1_model,
-                            device,
-                            m_max=int(getattr(c1_model.cfg, "m_max", DEFAULT_M_MAX)),
-                            use_fp16=force_fp16,
-                        )
-                    finally:
-                        del c1_model
-                        gc.collect()
-                        if device.type == "cuda":
-                            torch.cuda.empty_cache()
-                    if not c1_df.is_empty():
-                        # Map (bag_id, key) -> (qid, row) onto packed mat_slate row IDs
-                        c1_mapped = (
-                            c1_df.drop("row")
-                            .rename({"bag_id": "qid", "key": "ik14"})
-                            .join(
-                                mat_slate.select("qid", "ik14", "row").unique(["qid", "ik14"]),
-                                on=["qid", "ik14"],
-                                how="inner",
-                            )
-                        )
-                        if not c1_mapped.is_empty():
-                            active_c1 = C1CandidateStore.from_dataframe(c1_mapped, id_col="qid")
-                c1_wall_s = round(time.monotonic() - t_c1, 2)
+                c1_wall_s = round(float(c1_tel["wall_s"]), 2)
 
         # 5. Fused FP16 SpecUni pass over 100.0% of mat_slate
+        mat_cands_sel = mat_slate.select(
+            "qid",
+            "ik14",
+            "row",
+            *(["formula"] if "formula" in mat_slate.columns else []),
+        )
         try:
             su_rag, su_norag, su_fwd, su_pabs, su_tel = score_v10_native_specuni(
                 ckpt_paths,
                 packed_dir,
                 check_unsealed(spectra_dir),
-                mat_slate.select(
-                    "qid",
-                    "ik14",
-                    "row",
-                    *(["formula"] if "formula" in mat_slate.columns else []),
-                ),
+                mat_cands_sel,
                 q_sub,
                 lib_sidecar,
                 device,
@@ -1179,6 +1169,52 @@ def serve_v10_native(
                 anchor_k=cfg.anchor_k,
                 per_model_out=per_model_out,
             )
+            if extra_c1_passes and c1_shared_ctx is not None:
+                from casmi.v8_unify.serve_c1_matcher import build_live_c1_store
+
+                q_store, r_store, r_struct, shared_pairs, shared_pair_stats = c1_shared_ctx
+                for tag, alt_c1_ckpt, alt_ckpts in extra_c1_passes:
+                    alt_c1, alt_c1_tel = build_live_c1_store(
+                        check_unsealed(alt_c1_ckpt),
+                        mat_slate,
+                        q_sub.select("qid", "spectra"),
+                        q_store,
+                        r_store,
+                        r_struct,
+                        device,
+                        use_fp16=force_fp16,
+                        quarantine=True,
+                        exclude_same_lib=True,
+                        exclude_keys=c1_exclude_keys,
+                        id_col="qid",
+                        precomputed_pairs=shared_pairs,
+                        precomputed_pair_stats=shared_pair_stats,
+                    )
+                    alt_pm: dict[str, dict[str, np.ndarray]] = {}
+                    _, _, _, _, alt_tel = score_v10_native_specuni(
+                        alt_ckpts,
+                        packed_dir,
+                        check_unsealed(spectra_dir),
+                        mat_cands_sel,
+                        q_sub,
+                        lib_sidecar,
+                        device,
+                        c1_store=alt_c1,
+                        id_col="qid",
+                        chunk_k=cfg.chunk_k,
+                        batch_queries=cfg.batch_queries,
+                        s_max=cfg.s_max,
+                        use_tta=cfg.use_tta,
+                        max_frags_per_unit=cfg.max_frags_per_unit,
+                        anchor_k=cfg.anchor_k,
+                        per_model_out=alt_pm,
+                    )
+                    if extra_c1_out is not None:
+                        extra_c1_out[tag] = {
+                            "per_model": alt_pm,
+                            "specuni": alt_tel,
+                            "c1_live": alt_c1_tel,
+                        }
         finally:
             if lib_sidecar is not None:
                 del lib_sidecar
@@ -1223,6 +1259,7 @@ def serve_v10_native(
         "pack": pack_stats,
         "library_sidecar_s": lib_wall_s,
         "c1_live_s": c1_wall_s,
+        "c1_live": c1_tel,
         "specuni": su_tel,
         "decision_s": dec_s,
         "decision": dec_diag,
