@@ -210,6 +210,8 @@ def _evaluate_arms_on_panel(
             [pm_by_res[s]["fwd"] for s in p_strs],
             [pm_by_res[s]["p_absent"] for s in p_strs],
             grp_ids,
+            rag_delta_cap=cfg.rag_delta_cap,
+            rag_delta_floor=cfg.rag_delta_floor,
         )
         arm_slate = scored_slate.with_columns(
             pl.Series("specuni_rag", su_rag),
@@ -360,6 +362,7 @@ def _eval_h1(
         "specuni_wall_s": su_wall,
         "union_rag_s": summary.get("union_rag_s", 0.0),
         "union_rag": summary.get("union_rag"),
+        "ana_c2": summary.get("ana_c2"),
         "library_sidecar_s": summary["library_sidecar_s"],
         "c1_live_s": summary["c1_live_s"],
         "c1_live": summary.get("c1_live"),
@@ -481,6 +484,7 @@ def _eval_np500(
         "specuni_wall_s": su_wall,
         "union_rag_s": summary.get("union_rag_s", 0.0),
         "union_rag": summary.get("union_rag"),
+        "ana_c2": summary.get("ana_c2"),
         "library_sidecar_s": summary["library_sidecar_s"],
         "c1_live_s": summary["c1_live_s"],
         "c1_live": summary.get("c1_live"),
@@ -639,6 +643,140 @@ def _eval_swapguard(
     return res
 
 
+def _eval_w1(
+    data_root: Path,
+    ckpt_paths: list[Path],
+    out_dir: Path,
+    device: torch.device,
+    cfg: V10NativeConfig,
+    *,
+    w1_c1_scores: Path | None = None,
+    save_per_model: bool = False,
+) -> dict:
+    """Score full W1 (`strict_2736` + `C1_175` + `truth_IN_ca`) once per model with Flash v3 + PF3 C1."""
+    from casmi.isoformer.c1_sidecar import C1CandidateStore
+    from casmi.isoformer.kaggle_serve import configure_fp16
+    from casmi.isoformer.library_data import LibrarySidecar
+    from scripts.w1_autopsy.inputs import load as load_w1
+    from scripts.w1_autopsy.report import rank as rank_w1
+
+    if device.type == "cuda":
+        configure_fp16()
+        torch.backends.cuda.enable_flash_sdp(False)
+        torch.backends.cuda.enable_cudnn_sdp(False)
+        torch.use_deterministic_algorithms(False)
+
+    w1_out = out_dir / "w1"
+    w1_out.mkdir(parents=True, exist_ok=True)
+    w1_in = check_unsealed(data_root / "tmp/iso_rag_20261125/wide-donors/w1-input")
+    w1_pk = check_unsealed(data_root / "tmp/iso_unified_20261124/w1-packed")
+    flash_dir = check_unsealed(data_root / "tmp/iso_rag_20261125/v4-flash-sidecars/w1-r25")
+    c1_path = (
+        check_unsealed(w1_c1_scores)
+        if w1_c1_scores is not None
+        else check_unsealed(data_root / "tmp/c1_peakformer_v3_20261202/w1_gnps_xpol_c1_scores.parquet")
+    )
+
+    w1_b = pl.read_parquet(w1_in / "bags.parquet")
+    w1_c = pl.read_parquet(w1_in / "lists_s3.parquet")
+    w1_lib = LibrarySidecar.open(
+        flash_dir,
+        w1_in,
+        w1_pk / "spectra",
+        w1_pk / "packed",
+        donor_readout=True,
+        flash_analog=True,
+        topology=False,
+    )
+    w1_c1 = C1CandidateStore.load(c1_path, id_col="bag_id", min_prob=cfg.c1_min_prob) if c1_path.is_file() else None
+    pm_out: dict[str, dict[str, np.ndarray]] = {}
+    try:
+        su_rag, su_norag, su_fwd, su_pabs, tel = score_v10_native_specuni(
+            ckpt_paths,
+            w1_pk / "packed",
+            w1_pk / "spectra",
+            w1_c.select("bag_id", "ik14", "row", *(["formula"] if "formula" in w1_c.columns else [])),
+            w1_b,
+            w1_lib,
+            device,
+            c1_store=w1_c1,
+            id_col="bag_id",
+            chunk_k=cfg.chunk_k,
+            batch_queries=cfg.batch_queries,
+            s_max=cfg.s_max,
+            use_tta=cfg.use_tta,
+            max_frags_per_unit=cfg.max_frags_per_unit,
+            anchor_k=cfg.anchor_k,
+            per_model_out=pm_out,
+            rag_delta_cap=cfg.rag_delta_cap,
+            rag_delta_floor=cfg.rag_delta_floor,
+        )
+    finally:
+        del w1_lib
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    w1_keys = w1_c.select("bag_id", "ik14", "row")
+    if save_per_model and pm_out:
+        w1_keys.write_parquet(w1_out / "cands_keys.parquet")
+        _save_per_model_npz(w1_out / "per_model.npz", ckpt_paths, pm_out)
+
+    pack = load_w1(data_root, include_v3=True)
+    strict_q = pack.queries.filter("guarded")
+    truth_in_ca_bags: set[int] = set()
+    if c1_path.is_file():
+        w1_c1_df = pl.read_parquet(c1_path)
+        truth_in_ca_bags = set(
+            w1_c1_df.join(strict_q.select("bag_id", key=pl.col("truth_key")), on=["bag_id", "key"], how="inner")
+            .select("bag_id")
+            .unique()["bag_id"]
+            .to_list()
+        )
+
+    def _score_slices(arr: np.ndarray) -> dict:
+        agg = w1_keys.with_columns(pl.Series("_v", arr)).group_by(["bag_id", "ik14"]).agg(pl.col("_v").max().alias("_sc"))
+        df = pack.rows.join(agg, on=["bag_id", "ik14"], how="left").with_columns(pl.col("_sc").fill_null(-10.0))
+        per = rank_w1(pack.queries, df, ("_sc",))
+        strict = per.filter("guarded")
+        disj = strict.filter(~pl.col("any_candidate_identity_donor"))
+        c1_sub = strict.filter(pl.col("cls") == "C1")
+        c2_sub = strict.filter(pl.col("cls") == "C2")
+        c3_sub = strict.filter(pl.col("cls") == "C3")
+        np_sub = strict.filter(pl.col("pool") == "np")
+        e180_sub = strict.filter(pl.col("pool") == "e180")
+        out_m = {
+            "strict_2736": round(float(strict["_sc"].mean()), 5),
+            "strict_top1": round(float((strict["_sc"] == 1.0).mean()), 5),
+            "disjoint_1713": round(float(disj["_sc"].mean()), 5),
+            "C1_175": round(float(c1_sub["_sc"].mean()), 5) if c1_sub.height else None,
+            "C1_top1": round(float((c1_sub["_sc"] == 1.0).mean()), 5) if c1_sub.height else None,
+            "C2_1420": round(float(c2_sub["_sc"].mean()), 5) if c2_sub.height else None,
+            "C3_1141": round(float(c3_sub["_sc"].mean()), 5) if c3_sub.height else None,
+            "envnp": round(float(np_sub["_sc"].mean()), 5) if np_sub.height else None,
+            "e180": round(float(e180_sub["_sc"].mean()), 5) if e180_sub.height else None,
+        }
+        if truth_in_ca_bags:
+            tca = strict.filter(pl.col("bag_id").is_in(list(truth_in_ca_bags)))
+            out_m["truth_IN_ca"] = round(float(tca["_sc"].mean()), 5)
+            out_m["truth_IN_ca_top1"] = round(float((tca["_sc"] == 1.0).mean()), 5)
+        return out_m
+
+    res = {
+        "panel": "w1_strict_2736",
+        "c1_scores_path": str(c1_path),
+        "c1_min_prob": float(cfg.c1_min_prob),
+        "rag_delta_cap": cfg.rag_delta_cap,
+        "w1_rag": _score_slices(su_rag),
+        "w1_norag": _score_slices(su_norag),
+        "peak_vram_gib": tel["peak_vram_gib"],
+        "specuni_wall_s": tel["wall_s"],
+        "models": tel["models"],
+    }
+    print(f"[W1] {json.dumps(res)}", flush=True)
+    return res
+
+
 def main() -> None:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     ap = argparse.ArgumentParser(description=__doc__)
@@ -674,6 +812,14 @@ def main() -> None:
     ap.add_argument("--chunk-k", type=int, default=32)
     ap.add_argument("--batch-queries", type=int, default=1)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--rag-delta-cap", type=float, default=None, help="Optional upper cap on per-model (rag - norag)")
+    ap.add_argument("--c1-min-prob", type=float, default=0.0, help="Optional min C1 probability threshold for Stage-2b")
+    ap.add_argument(
+        "--w1-c1-scores",
+        type=Path,
+        default=None,
+        help="Optional precomputed W1 C1 scores parquet (defaults to data/tmp/c1_peakformer_v3_20261202/w1_gnps_xpol_c1_scores.parquet)",
+    )
     ap.add_argument("--save-per-model", action="store_true", help="Save per-model raw scores to per_model.npz per panel")
     args = ap.parse_args()
 
@@ -733,6 +879,8 @@ def main() -> None:
         k_edit=args.k_edit,
         chunk_k=args.chunk_k,
         batch_queries=args.batch_queries,
+        rag_delta_cap=args.rag_delta_cap,
+        c1_min_prob=args.c1_min_prob,
         decision=V10NativeDecisionParams(),
     )
     args.out.mkdir(parents=True, exist_ok=True)
@@ -791,6 +939,16 @@ def main() -> None:
             elif panel_name == "swapguard":
                 results["panels"]["swapguard"] = _eval_swapguard(
                     args.data_root, ckpt_paths, args.out, device, cfg, arms=arms, save_per_model=args.save_per_model
+                )
+            elif panel_name == "w1":
+                results["panels"]["w1"] = _eval_w1(
+                    args.data_root,
+                    ckpt_paths,
+                    args.out,
+                    device,
+                    cfg,
+                    w1_c1_scores=args.w1_c1_scores,
+                    save_per_model=args.save_per_model,
                 )
             else:
                 raise ValueError(f"unknown panel {panel_name!r}")

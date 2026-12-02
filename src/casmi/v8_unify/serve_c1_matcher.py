@@ -444,6 +444,7 @@ def build_live_c1_store(
     exclude_keys: set[str] | None = None,
     allow_cross_polarity: bool = True,
     id_col: str = "qid",
+    min_prob: float = 0.0,
     precomputed_pairs: pl.DataFrame | None = None,
     precomputed_pair_stats: dict | None = None,
 ) -> tuple[C1CandidateStore | None, dict]:
@@ -505,6 +506,10 @@ def build_live_c1_store(
 
     store: C1CandidateStore | None = None
     n_mapped = 0
+    n_active = 0
+    n_ge_050 = 0
+    n_ge_070 = 0
+    n_ge_080 = 0
     if not c1_df.is_empty():
         c1_mapped = (
             c1_df.drop("row")
@@ -517,15 +522,25 @@ def build_live_c1_store(
         )
         n_mapped = int(c1_mapped.height)
         if not c1_mapped.is_empty():
-            store = C1CandidateStore.from_dataframe(c1_mapped, id_col=id_col)
+            store = C1CandidateStore.from_dataframe(c1_mapped, id_col=id_col, min_prob=min_prob)
+            probs = c1_mapped["c1_prob"].to_numpy()
+            n_ge_050 = int((probs >= 0.50).sum())
+            n_ge_070 = int((probs >= 0.70).sum())
+            n_ge_080 = int((probs >= 0.80).sum())
+            n_active = int((store.feats[:, 4] > 0.5).sum())
 
     telemetry = {
         "wall_s": round(time.monotonic() - t0, 3),
         "peak_vram_gib": round(peak_vram_bytes / (1024**3), 4),
         "arch": meta.get("arch"),
         "model": meta,
+        "min_prob": float(min_prob),
         "n_cand_bags": int(c1_df.height),
         "n_mapped_rows": n_mapped,
+        "n_active_c1": n_active,
+        "n_ge_050": n_ge_050,
+        "n_ge_070": n_ge_070,
+        "n_ge_080": n_ge_080,
         **pair_stats,
     }
     return store, telemetry

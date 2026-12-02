@@ -45,7 +45,13 @@ class C1CandidateStore:
         return cls(np.zeros((0, 2), dtype=np.int64), np.zeros((0, C1_FEATURES), dtype=np.float32))
 
     @classmethod
-    def from_dataframe(cls, df: pl.DataFrame, *, id_col: str = "bag_id") -> C1CandidateStore:
+    def from_dataframe(
+        cls,
+        df: pl.DataFrame,
+        *,
+        id_col: str = "bag_id",
+        min_prob: float = 0.0,
+    ) -> C1CandidateStore:
         if df.is_empty():
             return cls.empty()
         pol_col = "c1_compat_pol_match_frac" if "c1_compat_pol_match_frac" in df.columns else "c1_match_frac"
@@ -67,7 +73,8 @@ class C1CandidateStore:
         prob = np.clip(agg["_prob"].to_numpy().astype(np.float32), 0.0, 1.0)
         nm = np.maximum(agg["_nm"].to_numpy().astype(np.float32), 0.0)
         pol = np.clip(agg["_pol"].to_numpy().astype(np.float32), 0.0, 1.0)
-        has_m = (nm >= 1.0) & (prob > 0.0)
+        p_thr = float(min_prob)
+        has_m = (nm >= 1.0) & (prob >= p_thr if p_thr > 0.0 else prob > 0.0)
         feats = np.zeros((len(keys), C1_FEATURES), dtype=np.float32)
         feats[has_m, 0] = logit[has_m]
         feats[has_m, 1] = prob[has_m]
@@ -77,8 +84,8 @@ class C1CandidateStore:
         return cls(keys, feats)
 
     @classmethod
-    def load(cls, path: Path, *, id_col: str = "bag_id") -> C1CandidateStore:
-        return cls.from_dataframe(pl.read_parquet(path), id_col=id_col)
+    def load(cls, path: Path, *, id_col: str = "bag_id", min_prob: float = 0.0) -> C1CandidateStore:
+        return cls.from_dataframe(pl.read_parquet(path), id_col=id_col, min_prob=min_prob)
 
     def assemble(self, bag_ids: np.ndarray, cand_rows: np.ndarray) -> torch.Tensor:
         """Assemble `(B, K, 5)` float32 C1 feature tensor for `(bag_ids[b], cand_rows[b, k])`."""
