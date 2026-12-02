@@ -9,15 +9,20 @@ whose cosine similarity directly approximates Morgan2-2048 Tanimoto similarity.
 
 from __future__ import annotations
 
+import gc
 import math
+import time
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
+import polars as pl
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from casmi.chem import parse_adduct
+from casmi.spectra import SpectrumStore
 from casmi.specuni.denoise import DenoiseConfig, denoise_scan
 
 DENOISE_ABC = DenoiseConfig.from_mode("ABC")
@@ -457,3 +462,387 @@ def merge_union_rankings(
         ranked = sorted(scores.items(), key=lambda kv: -kv[1])[:out_top]
         merged.append([k for k, _ in ranked])
     return merged
+
+
+def load_specembed_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[SpecEmbedEncoder, dict]:
+    """Load a trained `SpecEmbedEncoder` checkpoint onto `device` in strict eval mode."""
+    p = Path(ckpt_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"SpecEmbed checkpoint not found: {p}")
+    ck = torch.load(p, map_location="cpu", weights_only=False)
+    cfg = SpecEmbedConfig(**ck["cfg"])
+    sd = ck["state_dict"] if "state_dict" in ck else ck["model"]
+    model = SpecEmbedEncoder(cfg).to(device)
+    model.load_state_dict(sd, strict=True)
+    model.eval()
+    meta = {
+        "arch": "specembed_ann_v1",
+        "ckpt": str(p),
+        "params": int(sum(param.numel() for param in model.parameters())),
+        "d_model": int(cfg.d_model),
+        "max_peaks": int(cfg.max_peaks),
+    }
+    return model, meta
+
+
+@torch.no_grad()
+def encode_query_bags_specembed(
+    model: SpecEmbedEncoder,
+    pack_queries: pl.DataFrame,
+    query_store: SpectrumStore,
+    device: torch.device,
+    *,
+    max_peaks: int | None = None,
+    batch_size: int = 2048,
+    use_fp16: bool = True,
+) -> tuple[torch.Tensor, np.ndarray, np.ndarray]:
+    """Encode query scan bags into L2-normalized FP16 `(Q, D)` embeddings on `device`.
+
+    Handles empty bags (`0` scans), empty spectra (`0` peaks), unknown adducts, and
+    non-finite precursors without NaNs.
+
+    Returns ``(z_q_fp16, qids, q_is_neg_only)``.
+    """
+    n_q = pack_queries.height
+    d = int(model.cfg.d_model)
+    p_max = int(max_peaks if max_peaks is not None else model.cfg.max_peaks)
+    qids = pack_queries["qid"].cast(pl.Int64).to_numpy()
+    if n_q == 0:
+        return (
+            torch.zeros((0, d), device=device, dtype=torch.float16),
+            qids,
+            np.zeros(0, dtype=np.bool_),
+        )
+
+    adducts = list(query_store.adducts.names)
+    add_off_lut, add_pol_lut = adduct_neutral_offset_lut(adducts)
+    n_lut = len(add_off_lut)
+    n_store = len(query_store)
+
+    q_modes = query_store.meta["mode"].to_list()
+    q_add_ids = query_store.meta["adduct_id"].to_numpy().astype(np.int64)
+    q_pmz_all = query_store.precursor_mz
+    off = query_store.peak_off
+    mz_all = query_store.mz
+    int_all = query_store.intensity
+
+    q_rows: list[int] = []
+    q_bidx: list[int] = []
+    q_is_neg_only = np.zeros(n_q, dtype=np.bool_)
+    spectra_lists = pack_queries["spectra"].to_list()
+    for i, sl in enumerate(spectra_lists):
+        if not sl:
+            continue
+        modes_i: set[str] = set()
+        for r in sl:
+            if r is None:
+                continue
+            r_i = int(r)
+            if 0 <= r_i < n_store:
+                q_rows.append(r_i)
+                q_bidx.append(i)
+                m_str = str(q_modes[r_i] or "")
+                if m_str:
+                    modes_i.add(m_str)
+        if "negative" in modes_i and "positive" not in modes_i:
+            q_is_neg_only[i] = True
+
+    if not q_rows:
+        return (
+            torch.zeros((n_q, d), device=device, dtype=torch.float16),
+            qids,
+            q_is_neg_only,
+        )
+
+    n_scans = len(q_rows)
+    z_scans = torch.empty((n_scans, d), dtype=torch.float32)
+    g_scans = torch.empty(n_scans, dtype=torch.float32)
+    amp_dtype = torch.float16 if (use_fp16 and device.type == "cuda") else torch.float32
+
+    for start in range(0, n_scans, batch_size):
+        end = min(start + batch_size, n_scans)
+        sl_rows = q_rows[start:end]
+        b = len(sl_rows)
+        mz_list: list[np.ndarray] = []
+        int_list: list[np.ndarray] = []
+        pmz_arr = np.zeros(b, dtype=np.float32)
+        neu_arr = np.zeros(b, dtype=np.float32)
+        aid_arr = np.zeros(b, dtype=np.int64)
+        pol_arr = np.zeros(b, dtype=np.int64)
+        chg_arr = np.ones(b, dtype=np.int32)
+        for j, r_i in enumerate(sl_rows):
+            lo, hi = int(off[r_i]), int(off[r_i + 1])
+            mz_list.append(mz_all[lo:hi])
+            int_list.append(int_all[lo:hi])
+            pmz = float(q_pmz_all[r_i])
+            if not np.isfinite(pmz) or pmz <= 0.0:
+                pmz = 0.0
+            aid = int(q_add_ids[r_i])
+            m_str = str(q_modes[r_i] or "")
+            chg = 1 if m_str == "positive" else (-1 if m_str == "negative" else 0)
+            chg_arr[j] = abs(chg) if chg != 0 else 1
+            if 0 <= aid < n_lut:
+                aid_c = min(aid, MAX_ADDUCT_ID)
+                a_off = float(add_off_lut[aid])
+                pol = int(add_pol_lut[aid])
+                if pol == 0:
+                    pol = 1 if chg > 0 else (2 if chg < 0 else 0)
+            else:
+                aid_c = 0
+                a_off = 0.0
+                pol = 1 if chg > 0 else (2 if chg < 0 else 0)
+            pmz_arr[j] = np.float32(pmz)
+            neu_arr[j] = np.float32(pmz + a_off if pmz > 0.0 else 0.0)
+            aid_arr[j] = aid_c
+            pol_arr[j] = pol
+
+        batch = pack_scans_batch(
+            mz_list,
+            int_list,
+            pmz_arr,
+            aid_arr,
+            pol_arr,
+            neu_arr,
+            max_peaks=p_max,
+            charge_arr=chg_arr,
+        )
+        with torch.amp.autocast(device.type, dtype=amp_dtype, enabled=(device.type == "cuda" and use_fp16)):
+            z_b, g_b = model(
+                torch.from_numpy(batch["p_mz"]).to(device, non_blocking=True),
+                torch.from_numpy(batch["p_nl"]).to(device, non_blocking=True),
+                torch.from_numpy(batch["p_int"]).to(device, non_blocking=True),
+                torch.from_numpy(batch["p_mask"]).to(device, non_blocking=True),
+                torch.from_numpy(batch["pmz"]).to(device, non_blocking=True),
+                torch.from_numpy(batch["neutral_mass"]).to(device, non_blocking=True),
+                torch.from_numpy(batch["adduct_id"]).to(device, non_blocking=True),
+                torch.from_numpy(batch["polarity_id"]).to(device, non_blocking=True),
+            )
+        z_b_f = torch.nan_to_num(z_b.float(), nan=0.0, posinf=0.0, neginf=0.0)
+        g_b_f = torch.nan_to_num(g_b.float(), nan=0.0, posinf=0.0, neginf=0.0)
+        z_scans[start:end] = z_b_f.cpu()
+        g_scans[start:end] = g_b_f.cpu()
+
+    z_q = pool_bag_embeddings(
+        z_scans.to(device, dtype=torch.float32),
+        g_scans.to(device, dtype=torch.float32),
+        torch.tensor(q_bidx, device=device, dtype=torch.long),
+        n_bags=n_q,
+    )
+    z_q = torch.nan_to_num(z_q, nan=0.0, posinf=0.0, neginf=0.0).to(torch.float16)
+    return z_q, qids, q_is_neg_only
+
+
+def build_union_rag_hits(
+    pack_queries: pl.DataFrame,
+    query_store: SpectrumStore,
+    specembed_ckpt: Path,
+    specembed_index_dir: Path,
+    reference_root: Path,
+    out_hits_path: Path,
+    device: torch.device,
+    *,
+    flash_hits: Path | None = None,
+    flash_reference_root: Path | None = None,
+    exclude_keys: set[str] | None = None,
+    se_top: int = 32,
+    fl_top: int = 16,
+    out_top: int = 32,
+    rrf_k: float = 10.0,
+    use_fp16: bool = True,
+) -> tuple[Path, dict]:
+    """Build V4-clean Union RAG hits (`SpecEmbed-ANN v1` top-32 + `FlashHybrid` top-16 -> top-`out_top`).
+
+    Writes a `build_live_library`-compatible `(qid, mol_id, lib_row, sim)` parquet referencing
+    `reference_root` (`data/library_gnps` 404k), strictly enforcing `exclude_keys` (`v4_leak_check == 0`)
+    and selecting polarity-matched `lib_row`s when available.
+    """
+    t0 = time.monotonic()
+    idx_dir = Path(specembed_index_dir)
+    emb_path = idx_dir / "embeddings.npy"
+    keys_path = idx_dir / "keys.parquet"
+    if not emb_path.is_file() or not keys_path.is_file():
+        raise FileNotFoundError(f"SpecEmbed library cache missing embeddings.npy or keys.parquet in {idx_dir}")
+
+    keys_df = pl.read_parquet(keys_path)
+    lib_keys = keys_df["key"].to_list()
+    lib_mol_ids = keys_df["mol_id"].to_numpy().astype(np.int64)
+    lib_rep_rows = keys_df["rep_lib_row"].to_numpy().astype(np.int64)
+    lib_pos_rows = (
+        keys_df["pos_lib_row"].to_numpy().astype(np.int64)
+        if "pos_lib_row" in keys_df.columns
+        else lib_rep_rows
+    )
+    lib_neg_rows = (
+        keys_df["neg_lib_row"].to_numpy().astype(np.int64)
+        if "neg_lib_row" in keys_df.columns
+        else lib_rep_rows
+    )
+    key_to_idx = {k: i for i, k in enumerate(lib_keys)}
+    excl = set(exclude_keys) if exclude_keys else set()
+
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
+    model, model_meta = load_specembed_checkpoint(specembed_ckpt, device)
+    z_q, qids, q_is_neg_only = encode_query_bags_specembed(
+        model, pack_queries, query_store, device, use_fp16=use_fp16
+    )
+    del model
+
+    emb_mm = np.load(emb_path, mmap_mode="r")
+    if emb_mm.shape[0] != len(lib_keys):
+        raise ValueError(
+            f"SpecEmbed cache mismatch: embeddings rows {emb_mm.shape[0]} != keys.parquet {len(lib_keys)}"
+        )
+    search_dtype = torch.float16 if (use_fp16 and device.type == "cuda") else torch.float32
+    z_q_s = z_q.to(device=device, dtype=search_dtype)
+    z_lib = torch.from_numpy(np.array(emb_mm, dtype=np.float16, copy=True)).to(device=device, dtype=search_dtype)
+    overfetch = min(max(se_top * 2, 64), z_lib.shape[0])
+    se_idx, se_sims = search_specembed_ann(z_q_s, z_lib, top_k=overfetch)
+    peak_vram_gib = (
+        round(float(torch.cuda.max_memory_allocated(device)) / (1024**3), 3)
+        if device.type == "cuda"
+        else 0.0
+    )
+    del z_lib, z_q, z_q_s
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    # Load optional FlashHybrid hits and map mol_id -> key in reference_root
+    fl_by_qid: dict[int, tuple[list[str], list[float]]] = {}
+    fl_raw_rows = 0
+    fl_mapped_rows = 0
+    if flash_hits is not None and Path(flash_hits).is_file():
+        fh_df = pl.read_parquet(flash_hits, columns=["qid", "mol_id", "sim"]).with_columns(
+            pl.col("qid").cast(pl.Int64),
+            pl.col("mol_id").cast(pl.Int64),
+            pl.col("sim").cast(pl.Float64),
+        )
+        fl_raw_rows = fh_df.height
+        fl_ref = Path(flash_reference_root) if flash_reference_root is not None else Path(reference_root)
+        fl_struct_p = fl_ref / "structures.parquet"
+        fl_struct = pl.read_parquet(fl_struct_p, columns=["mol_id", "key"]).with_columns(
+            pl.col("mol_id").cast(pl.Int64), pl.col("key").cast(pl.String)
+        )
+        fh_k = (
+            fh_df.filter(pl.col("sim").is_finite() & (pl.col("sim") > 0.0))
+            .join(fl_struct, on="mol_id", how="inner")
+            .filter(pl.col("key").is_not_null() & (pl.col("key").str.len_bytes() == 14))
+            .sort(["qid", "sim"], descending=[False, True])
+            .unique(["qid", "key"], keep="first", maintain_order=True)
+        )
+        for q_key, grp in fh_k.group_by("qid", maintain_order=True):
+            qid_i = int(q_key[0])
+            fk_list: list[str] = []
+            fs_list: list[float] = []
+            for k_str, s_val in zip(grp["key"].to_list(), grp["sim"].to_list(), strict=True):
+                if k_str in excl or k_str not in key_to_idx:
+                    continue
+                fk_list.append(k_str)
+                fs_list.append(float(s_val))
+                if len(fk_list) >= fl_top:
+                    break
+            if fk_list:
+                fl_by_qid[qid_i] = (fk_list, fs_list)
+                fl_mapped_rows += len(fk_list)
+
+    # Merge SpecEmbed top-se_top + FlashHybrid top-fl_top via RRF into top-out_top unique keys per query
+    out_qids: list[int] = []
+    out_mol_ids: list[int] = []
+    out_lib_rows: list[int] = []
+    out_sims: list[float] = []
+    out_keys: list[str] = []
+
+    n_se_only = 0
+    n_fl_only = 0
+    n_both = 0
+    for i in range(len(qids)):
+        qid_i = int(qids[i])
+        neg_only = bool(q_is_neg_only[i])
+
+        se_k: list[str] = []
+        se_s: list[float] = []
+        for idx_l, s_val in zip(se_idx[i].tolist(), se_sims[i].tolist(), strict=True):
+            lk = lib_keys[idx_l]
+            if lk in excl:
+                continue
+            se_k.append(lk)
+            se_s.append(float(s_val))
+            if len(se_k) >= se_top:
+                break
+
+        fl_k, fl_s = fl_by_qid.get(qid_i, ([], []))
+        se_set = set(se_k)
+        fl_set = set(fl_k)
+
+        scores: dict[str, float] = {}
+        for r, (k, s) in enumerate(zip(se_k, se_s, strict=True)):
+            scores[k] = scores.get(k, 0.0) + 1.0 / (rrf_k + r + 1.0) + 0.15 * max(0.0, s)
+        for r, (k, s) in enumerate(zip(fl_k, fl_s, strict=True)):
+            scores[k] = scores.get(k, 0.0) + 1.0 / (rrf_k + r + 1.0) + 0.15 * max(0.0, s)
+
+        ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:out_top]
+        seen_mols: set[int] = set()
+        for k, sc in ranked:
+            li = key_to_idx[k]
+            mid = int(lib_mol_ids[li])
+            if mid in seen_mols:
+                continue
+            seen_mols.add(mid)
+            if neg_only and lib_neg_rows[li] >= 0:
+                lrow = int(lib_neg_rows[li])
+            elif (not neg_only) and lib_pos_rows[li] >= 0:
+                lrow = int(lib_pos_rows[li])
+            else:
+                lrow = int(lib_rep_rows[li])
+            # Strictly positive finite score in (0, 0.999] preserving exact RRF rank order
+            sim_val = float(min(0.999, max(1e-4, sc * 2.0)))
+            out_qids.append(qid_i)
+            out_mol_ids.append(mid)
+            out_lib_rows.append(lrow)
+            out_sims.append(sim_val)
+            out_keys.append(k)
+            in_se = k in se_set
+            in_fl = k in fl_set
+            if in_se and in_fl:
+                n_both += 1
+            elif in_se:
+                n_se_only += 1
+            else:
+                n_fl_only += 1
+
+    # Hard V4 embargo invariant check
+    n_leak = sum(1 for k in out_keys if k in excl)
+    if n_leak > 0:
+        raise RuntimeError(f"Union RAG embargo violation: {n_leak} excluded keys leaked")
+
+    hits_df = pl.DataFrame(
+        {
+            "qid": pl.Series(out_qids, dtype=pl.Int64),
+            "mol_id": pl.Series(out_mol_ids, dtype=pl.Int64),
+            "lib_row": pl.Series(out_lib_rows, dtype=pl.Int64),
+            "sim": pl.Series(out_sims, dtype=pl.Float64),
+        }
+    )
+    out_hits_path.parent.mkdir(parents=True, exist_ok=True)
+    hits_df.write_parquet(out_hits_path)
+
+    stats = {
+        "model": model_meta,
+        "lib_keys": len(lib_keys),
+        "queries": len(qids),
+        "se_top": int(se_top),
+        "fl_top": int(fl_top),
+        "out_top": int(out_top),
+        "flash_raw_rows": int(fl_raw_rows),
+        "flash_mapped_rows": int(fl_mapped_rows),
+        "hits_written": int(hits_df.height),
+        "n_se_only": int(n_se_only),
+        "n_fl_only": int(n_fl_only),
+        "n_both": int(n_both),
+        "v4_leak_check": int(n_leak),
+        "peak_vram_gib": peak_vram_gib,
+        "wall_s": round(time.monotonic() - t0, 2),
+    }
+    return out_hits_path, stats

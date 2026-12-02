@@ -19,6 +19,10 @@ Conventions:
 - The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
   readers.
 
+## SpecEmbed-ANN v1 Library Cache (`data/library_gnps`)
+
+`data/cache/specembed_ann_v1_library_gnps/` (204 MiB, **V**, built 2026-12-01 by `scripts/v10_release/build_specembed_cache.py`, mlq 31386, 26.07s on RTX 5090): precomputed L2-normalized FP16 `SpecEmbed-ANN v1` (`runs/analogs/specembed_ann_v1/best.pt`) per-key bag embeddings over all 403,932 high-res Zero-NIST keys of `data/library_gnps` (`1,580,540` scans encoded, `<=8` scans/key). Contains `embeddings.npy` (`(403932, 256)` float16, 206.8 MB), `keys.parquet` (`key`, `mol_id`, `rep_lib_row`, `pos_lib_row`, `neg_lib_row`, `has_pos`, `has_neg`, `n_scans_used`, 7.1 MB), and `meta.json` (SHA-256 provenance). Consumed by `casmi.analogs_embed.build_union_rag_hits`, `casmi.v10_native.serve.serve_v10_native`, and the Kaggle `v10-release` bundle.
+
 ## Public-board transfer audit
 
 `data/tmp/board_transfer_20261128/` (under 300 KiB) retains the

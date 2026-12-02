@@ -53,18 +53,21 @@ from casmi.v8_unify.serve_specuni import (
     load_specuni_checkpoint,
 )
 
-# Default 4-model Stage-2b FP16 All-C1 SpecUni ensemble (`v10-Native v3` / Arm C, relative to repo root):
+# Default 4-model Stage-2b FP16 All-C1 SpecUni ensemble (`v10-release rc1` / locked Arm D, relative to repo root):
 #   - v19_peakduel_s3_c1rag:  AtomPeak + PeakDuel + SpecDenoise ABC + C1 readout (all-time solo H1 r_cross & W1)
-#   - data10x_v4_c1rag:       frozen Head-1 + high-LR S3 FT + SpecDenoise ABC + C1 readout (all-time solo SwapGuard)
+#   - data10x_v3_c1rag:       235k V4-clean + S3 FT + SpecDenoise ABC + C1 readout (H1 +0.00491 & NP500 pure-RAG +0.00276 vs v4)
 #   - data10x_v1_c1rag:       235k V4-clean physics + SpecDenoise ABC + C1 readout (all-time solo NP500 & W1 strict)
 #   - v7_arch_c1_unified_v3:  hard-isomer S3 raw-spectrum anchor + C1 readout + exact flash_entropy
 DEFAULT_SPECUNI_CKPTS: tuple[str, ...] = (
     "runs/specuni/v19_peakduel_s3_c1rag/ema_stage2b.pt",
-    "runs/specuni/data10x_v4_c1rag/ema_stage2b.pt",
+    "runs/specuni/data10x_v3_c1rag/ema_stage2b.pt",
     "runs/specuni/data10x_v1_c1rag/ema_stage2b.pt",
     "runs/specuni/v7_arch_c1_unified_v3/ema_stage2b.pt",
 )
 DEFAULT_C1_CKPT: str = "runs/c1_matcher/peakformer_v2/best.pt"
+DEFAULT_SPECEMBED_CKPT: str = "runs/analogs/specembed_ann_v1/best.pt"
+DEFAULT_SPECEMBED_INDEX: str = "data/cache/specembed_ann_v1_library_gnps"
+DEFAULT_LIBRARY_GNPS: str = "data/library_gnps"
 
 # Legacy Stage-2 LightGBM / e0 / Forward-v4/v5 columns explicitly stripped on entry
 LEGACY_FORBIDDEN_SCORE_COLS: frozenset[str] = frozenset(
@@ -957,6 +960,52 @@ def allocate_v10_native_slots(
     return final_scores, top25, km, diag
 
 
+def _ensure_nonnull_formulas(mat_slate: pl.DataFrame) -> pl.DataFrame:
+    """Guarantee every packed row in `mat_slate` has a consistent, non-null molecular formula.
+
+    `pack_live_library` requires every candidate to bind a non-null `formula` and requires
+    every packed graph `row` (unique SMILES) to map to a single consistent `formula`.
+    Written/edit hypotheses absent from Stage-2 `ranked.parquet` often arrive with null
+    `formula`, so we first propagate any existing non-null formula by `row` and compute
+    RDKit `CalcMolFormula` once per remaining unique SMILES.
+    """
+    from rdkit import Chem
+    from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+    if "formula" in mat_slate.columns:
+        row_form = (
+            mat_slate.filter(pl.col("formula").is_not_null() & (pl.col("formula").cast(pl.String).str.len_bytes() > 0))
+            .group_by("row")
+            .agg(pl.col("formula").cast(pl.String).first().alias("_row_formula"))
+        )
+        base = mat_slate.join(row_form, on="row", how="left")
+    else:
+        base = mat_slate.with_columns(pl.lit(None, dtype=pl.String).alias("_row_formula"))
+
+    missing_rows = (
+        base.filter(pl.col("_row_formula").is_null())
+        .select("row", "smiles")
+        .unique("row", keep="first")
+    )
+    if missing_rows.height > 0:
+        row_ids: list[int] = []
+        formulas: list[str] = []
+        for r_id, smi in missing_rows.iter_rows():
+            mol = Chem.MolFromSmiles(str(smi)) if smi else None
+            form = CalcMolFormula(mol) if mol is not None else ""
+            row_ids.append(int(r_id))
+            formulas.append(form)
+        computed = pl.DataFrame(
+            {"row": pl.Series(row_ids, dtype=base.schema["row"]), "_calc_formula": pl.Series(formulas, dtype=pl.String)}
+        )
+        base = base.join(computed, on="row", how="left").with_columns(
+            pl.coalesce(["_row_formula", "_calc_formula"]).fill_null("").alias("formula")
+        ).drop("_row_formula", "_calc_formula")
+    else:
+        base = base.with_columns(pl.col("_row_formula").fill_null("").alias("formula")).drop("_row_formula")
+    return base
+
+
 def serve_v10_native(
     *,
     slots: pl.DataFrame,
@@ -971,10 +1020,17 @@ def serve_v10_native(
     reference_root: Path | None = None,
     hybrid_hits: Path | None = None,
     hybrid_queries: Path | None = None,
+    specembed_ckpt: Path | None = None,
+    specembed_index_dir: Path | None = None,
+    flash_reference_root: Path | None = None,
+    rag_exclude_keys: set[str] | None = None,
+    union_se_top: int = 32,
+    union_fl_top: int = 16,
     c1_store: C1CandidateStore | None = None,
     c1_ckpt: Path | None = None,
     c1_corpus_dir: Path | None = None,
     c1_exclude_keys: set[str] | None = None,
+    c1_allow_cross_polarity: bool = True,
     per_model_out: dict[str, dict[str, np.ndarray]] | None = None,
     extra_c1_passes: Sequence[tuple[str, Path, Sequence[Path]]] | None = None,
     extra_c1_out: dict[str, dict] | None = None,
@@ -1033,9 +1089,19 @@ def serve_v10_native(
         )
 
         # 3. Optional live LibrarySidecar v3 over the exact 100%-covered packed slate
+        #    Supports Union RAG (`SpecEmbed-ANN v1` top-32 + `FlashHybrid` top-16 -> top-25 V4-clean donors)
+        #    against `reference_root` (`data/library_gnps` 404k), or direct `hybrid_hits`.
         lib_sidecar: LibrarySidecar | None = None
         lib_wall_s = 0.0
-        if (
+        union_rag_s = 0.0
+        union_rag_tel: dict | None = None
+        use_union_rag = bool(
+            query_store_dir is not None
+            and reference_root is not None
+            and specembed_ckpt is not None
+            and specembed_index_dir is not None
+        )
+        if use_union_rag or (
             query_store_dir is not None
             and reference_root is not None
             and hybrid_hits is not None
@@ -1046,6 +1112,8 @@ def serve_v10_native(
             from casmi.e2s.kpack import rows_id as _kpack_rows_id
             from casmi.isoformer.library_live import build_live_library, hybrid_binding
             from casmi.v8_unify.serve_engines import upgrade_live_library_to_v3
+
+            mat_slate = _ensure_nonnull_formulas(mat_slate)
 
             # Symlink spectra and write minimal build.json so pack_live_library verifies row identity
             (mat_dir / "spectra").symlink_to(check_unsealed(spectra_dir).resolve())
@@ -1067,10 +1135,36 @@ def serve_v10_native(
             q_sub.write_parquet(mat_dir / "queries.parquet")
             slate_p = tmp_p / "slate_keys.parquet"
             mat_slate.select("qid", "ik14").unique(["qid", "ik14"]).write_parquet(slate_p)
-            h_manifest = tmp_p / "hybrid_manifest.json"
             ref_r = check_unsealed(reference_root)
-            h_hits = check_unsealed(hybrid_hits)
-            h_q = check_unsealed(hybrid_queries)
+            if use_union_rag:
+                from casmi.analogs_embed import build_union_rag_hits
+                from casmi.spectra import SpectrumStore
+
+                q_store_rag = SpectrumStore(check_unsealed(query_store_dir))
+                h_hits, union_rag_tel = build_union_rag_hits(
+                    q_sub.select("qid", "spectra"),
+                    q_store_rag,
+                    check_unsealed(specembed_ckpt),
+                    check_unsealed(specembed_index_dir),
+                    ref_r,
+                    tmp_p / "union_rag_hits.parquet",
+                    device,
+                    flash_hits=check_unsealed(hybrid_hits) if hybrid_hits is not None else None,
+                    flash_reference_root=(
+                        check_unsealed(flash_reference_root) if flash_reference_root is not None else None
+                    ),
+                    exclude_keys=rag_exclude_keys,
+                    se_top=union_se_top,
+                    fl_top=union_fl_top,
+                    out_top=32,
+                    use_fp16=force_fp16,
+                )
+                union_rag_s = round(float(union_rag_tel["wall_s"]), 2)
+                h_q = check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet")
+            else:
+                h_hits = check_unsealed(hybrid_hits)
+                h_q = check_unsealed(hybrid_queries)
+            h_manifest = tmp_p / "hybrid_manifest.json"
             receipt.write(h_manifest, hybrid_binding(check_unsealed(query_store_dir), ref_r / "spectra_store", h_hits, h_q))
             lib_opts, _ = build_live_library(
                 mat_dir,
@@ -1122,6 +1216,7 @@ def serve_v10_native(
                 quarantine=True,
                 exclude_same_lib=True,
                 exclude_keys=c1_exclude_keys,
+                allow_cross_polarity=c1_allow_cross_polarity,
             )
             c1_shared_ctx = (q_store, r_store, r_struct, shared_pairs, shared_pair_stats)
             if active_c1 is None and c1_ckpt is not None:
@@ -1257,6 +1352,8 @@ def serve_v10_native(
         "config": cfg.to_dict(),
         "selection_s": sel_s,
         "pack": pack_stats,
+        "union_rag_s": union_rag_s,
+        "union_rag": union_rag_tel,
         "library_sidecar_s": lib_wall_s,
         "c1_live_s": c1_wall_s,
         "c1_live": c1_tel,
