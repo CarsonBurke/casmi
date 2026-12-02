@@ -126,9 +126,12 @@ class V10NativeDecisionParams:
     gate_bias: float = -0.25
     gate_weights: tuple[float, float, float, float] = (0.35, 0.35, 0.50, 0.25)
 
-    # Cross-formula prior & hypothesis A' writer prior
+    # Cross-formula prior, hypothesis A' writer prior, & gated spectral-analog Tanimoto channel
     w_f0: float = 0.45
     w_a_hyp: float = 0.35
+    w_ana_tan: float = 0.15
+    ana_s1_thresh: float = 0.50
+    ana_s1_scale: float = 0.10
 
     # Calibrated cross-channel posterior: (1 - pi(q)) * softmax(u_M / tau_m) vs pi(q) * softmax(u_H / tau_h)
     tau_m: float = 0.85
@@ -866,8 +869,21 @@ def allocate_v10_native_slots(
     else:
         a_term = np.zeros(n, dtype=np.float64)
 
+    # Optional gated spectral-analog Tanimoto channel (`ana_tan`, `ana_s1` from `casmi.analogs_c2`,
+    # hinge-thresholded `t_min=0.30` + `withhold_own=True` for SwapGuard hubness immunity; 0 where absent)
+    if "ana_tan" in clean.columns and p.w_ana_tan != 0.0:
+        z_ana = _z_col(clean, "ana_tan", ("qid",), clip_val=3.0, null_z=-1.0)
+        if "ana_s1" in clean.columns and p.ana_s1_scale > 0.0:
+            s1_arr = clean["ana_s1"].cast(pl.Float64).fill_null(0.0).fill_nan(0.0).to_numpy()
+            g_ana = _sigmoid((s1_arr - p.ana_s1_thresh) / p.ana_s1_scale)
+        else:
+            g_ana = np.ones(n, dtype=np.float64)
+        ana_term = p.w_ana_tan * g_ana * z_ana
+    else:
+        ana_term = np.zeros(n, dtype=np.float64)
+
     # Within-channel unified logit (100% SpecUni-anchored)
-    u = z_su + w_c2 * c2_sig + p.w_f0 * f0_gap + a_term
+    u = z_su + w_c2 * c2_sig + p.w_f0 * f0_gap + a_term + ana_term
 
     # Calibrated cross-channel posterior allocation: (1 - pi(q)) * p^M_i vs pi(q) * p^H_j
     qids = clean["qid"].to_numpy()
@@ -1352,6 +1368,33 @@ def serve_v10_native(
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
+    # Optional explicit FlashEntropySearch Tanimoto analog channel (`ana_tan`, `ana_s1`, withhold_own=True, t_min=0.30)
+    ana_c2_tel: dict | None = None
+    if hybrid_hits is not None and (flash_reference_root is not None or reference_root is not None):
+        from casmi.analogs_c2 import load_flash_c2_donors, score_c2_tanimoto
+
+        fl_ref_root = check_unsealed(flash_reference_root if flash_reference_root is not None else reference_root)
+        fl_donors = load_flash_c2_donors(
+            check_unsealed(hybrid_hits),
+            fl_ref_root,
+            qids=set(int(q) for q in mat_slate["qid"].unique().to_list()),
+            exclude_keys=rag_exclude_keys,
+            top_k=32,
+        )
+        ana_tan, ana_s1, ana_c2_tel = score_c2_tanimoto(
+            mat_slate,
+            fl_donors,
+            agg="max_st",
+            t_min=0.30,
+            withhold_own=True,
+            key_col="metric_key",
+            workers=workers,
+        )
+        mat_slate = mat_slate.with_columns(
+            pl.Series("ana_tan", ana_tan, dtype=pl.Float64),
+            pl.Series("ana_s1", ana_s1, dtype=pl.Float64),
+        )
+
     scored_slate = mat_slate.with_columns(
         pl.Series("specuni_rag", su_rag),
         pl.Series("specuni_norag", su_norag),
@@ -1389,6 +1432,7 @@ def serve_v10_native(
         "pack": pack_stats,
         "union_rag_s": union_rag_s,
         "union_rag": union_rag_tel,
+        "ana_c2": ana_c2_tel,
         "library_sidecar_s": lib_wall_s,
         "c1_live_s": c1_wall_s,
         "c1_live": c1_tel,
