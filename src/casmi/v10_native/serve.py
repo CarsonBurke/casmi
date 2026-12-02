@@ -173,6 +173,9 @@ class V10NativeConfig:
     max_frags_per_unit: int = 120_000
     anchor_k: int = 8
     use_tta: bool = False
+    rag_delta_cap: float | None = None
+    rag_delta_floor: float | None = None
+    c1_min_prob: float = 0.0
     decision: V10NativeDecisionParams = V10NativeDecisionParams()
 
     def to_dict(self) -> dict:
@@ -452,6 +455,35 @@ def _center_global_scale(arr: np.ndarray, grp_ids: np.ndarray) -> np.ndarray:
     return centered / sd
 
 
+def _apply_rag_delta_guard(
+    rag: np.ndarray,
+    norag: np.ndarray,
+    *,
+    cap: float | None = None,
+    floor: float | None = None,
+) -> np.ndarray:
+    """Bound a single model's RAG residual `rag - norag` before ensemble combination.
+
+    Prevents nuclear Stage-2b C1/RAG false-positive logit spikes (`+10..+21`) from
+    overriding physics scores or distorting per-model `global_sd` temperature scaling,
+    while preserving exact shift invariance (`(rag + c) - (norag + c) == rag - norag`).
+    """
+    r = np.asarray(rag, dtype=np.float64)
+    if cap is None and floor is None:
+        return r
+    nr = np.asarray(norag, dtype=np.float64)
+    delta = r - nr
+    if cap is not None:
+        if float(cap) < 0.0:
+            raise ValueError(f"rag_delta_cap must be >= 0, got {cap}")
+        delta = np.minimum(delta, float(cap))
+    if floor is not None:
+        if float(floor) > 0.0:
+            raise ValueError(f"rag_delta_floor must be <= 0, got {floor}")
+        delta = np.maximum(delta, float(floor))
+    return nr + delta
+
+
 def combine_specuni_ensemble(
     per_rag: Sequence[np.ndarray],
     per_norag: Sequence[np.ndarray],
@@ -461,6 +493,8 @@ def combine_specuni_ensemble(
     weights: Sequence[float] | None = None,
     *,
     mode: str = "global_sd",
+    rag_delta_cap: float | None = None,
+    rag_delta_floor: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Combine per-model SpecUni outputs via shift-centered global-scale averaging (or legacy per-query z-score)."""
     n_models = len(per_rag)
@@ -475,15 +509,19 @@ def combine_specuni_ensemble(
         if len(w_arr) != n_models or np.any(w_arr < 0) or float(w_arr.sum()) <= 0.0:
             raise ValueError(f"invalid SpecUni ensemble weights: {weights}")
         w_arr = w_arr / float(w_arr.sum())
+    guarded_rag = [
+        _apply_rag_delta_guard(r, nr, cap=rag_delta_cap, floor=rag_delta_floor)
+        for r, nr in zip(per_rag, per_norag, strict=True)
+    ]
     if n_models == 1:
         return (
-            np.asarray(per_rag[0], dtype=np.float64),
+            np.asarray(guarded_rag[0], dtype=np.float64),
             np.asarray(per_norag[0], dtype=np.float64),
             np.asarray(per_fwd[0], dtype=np.float64),
             np.asarray(per_pabs[0], dtype=np.float64),
         )
     norm_fn = _center_global_scale if mode == "global_sd" else _z_per_group
-    out_rag = sum(w * norm_fn(a, grp_ids) for w, a in zip(w_arr, per_rag, strict=True))
+    out_rag = sum(w * norm_fn(a, grp_ids) for w, a in zip(w_arr, guarded_rag, strict=True))
     out_norag = sum(w * norm_fn(a, grp_ids) for w, a in zip(w_arr, per_norag, strict=True))
     out_fwd = sum(w * norm_fn(a, grp_ids) for w, a in zip(w_arr, per_fwd, strict=True))
     out_pabs = sum(w * a for w, a in zip(w_arr, per_pabs, strict=True))
@@ -522,6 +560,8 @@ def score_v10_native_specuni(
     compile_model: bool = False,
     share_packed_inputs: bool = True,
     max_prepack_bytes: int = 900 * 1024 * 1024,
+    rag_delta_cap: float | None = None,
+    rag_delta_floor: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
     """Fused T4-safe FP16 `SpecUni` ensemble scoring over 100.0% of `mat_cands`.
 
@@ -846,7 +886,14 @@ def score_v10_native_specuni(
             }
 
     out_rag, out_norag, out_fwd, out_pabs = combine_specuni_ensemble(
-        per_rag_fin, per_norag_fin, per_fwd_fin, per_pabs_fin, grp_ids, weights=w_arr
+        per_rag_fin,
+        per_norag_fin,
+        per_fwd_fin,
+        per_pabs_fin,
+        grp_ids,
+        weights=w_arr,
+        rag_delta_cap=rag_delta_cap,
+        rag_delta_floor=rag_delta_floor,
     )
 
     rows_scored = int(np.isfinite(out_rag).sum())
@@ -862,6 +909,8 @@ def score_v10_native_specuni(
         "batch_queries": int(eff_bq),
         "s_max": int(s_max),
         "use_tta": bool(use_tta),
+        "rag_delta_cap": float(rag_delta_cap) if rag_delta_cap is not None else None,
+        "rag_delta_floor": float(rag_delta_floor) if rag_delta_floor is not None else None,
         "has_library_sidecar": bool(library_sidecar is not None),
         "has_c1_store": bool(c1_store is not None),
         "max_frags_per_unit": int(max_frags_per_unit),
@@ -1655,6 +1704,7 @@ def serve_v10_native(
                     exclude_same_lib=True,
                     exclude_keys=c1_exclude_keys,
                     id_col="qid",
+                    min_prob=cfg.c1_min_prob,
                     precomputed_pairs=shared_pairs,
                     precomputed_pair_stats=shared_pair_stats,
                 )
@@ -1688,6 +1738,8 @@ def serve_v10_native(
                 max_frags_per_unit=cfg.max_frags_per_unit,
                 anchor_k=cfg.anchor_k,
                 per_model_out=pm_local,
+                rag_delta_cap=cfg.rag_delta_cap,
+                rag_delta_floor=cfg.rag_delta_floor,
             )
             if extra_c1_passes and c1_shared_ctx is not None:
                 from casmi.v8_unify.serve_c1_matcher import build_live_c1_store
@@ -1707,6 +1759,7 @@ def serve_v10_native(
                         exclude_same_lib=True,
                         exclude_keys=c1_exclude_keys,
                         id_col="qid",
+                        min_prob=cfg.c1_min_prob,
                         precomputed_pairs=shared_pairs,
                         precomputed_pair_stats=shared_pair_stats,
                     )
@@ -1728,6 +1781,8 @@ def serve_v10_native(
                         max_frags_per_unit=cfg.max_frags_per_unit,
                         anchor_k=cfg.anchor_k,
                         per_model_out=alt_pm,
+                        rag_delta_cap=cfg.rag_delta_cap,
+                        rag_delta_floor=cfg.rag_delta_floor,
                     )
                     if extra_c1_out is not None:
                         extra_c1_out[tag] = {

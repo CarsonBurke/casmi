@@ -428,4 +428,78 @@ def test_forward_rag_from_base_fp32_upcast_handles_extreme_magnitudes() -> None:
     assert torch.isfinite(out.p_absent).all()
 
 
+def test_rag_delta_cap_clamps_nuclear_spikes_and_preserves_shift_invariance() -> None:
+    """`rag_delta_cap` bounds per-model `rag - norag` before ensemble combination, including single-model."""
+    qids = np.array([1, 1, 1, 2, 2, 2], dtype=np.int64)
+    # Model 1: candidate 2 has a nuclear +18.0 FP C1/RAG spike over a terrible -5.0 NoRAG physics score
+    nr1 = np.array([3.0, 1.0, -5.0, 2.0, 0.0, -2.0])
+    r1 = np.array([3.5, 1.0, 13.0, 2.5, 0.0, -2.0])  # delta[2] = +18.0
+    # Model 2: clean physics-agreeing model
+    nr2 = np.array([3.0, 1.0, -4.0, 2.0, 0.0, -2.0])
+    r2 = np.array([3.5, 1.0, -4.0, 2.5, 0.0, -2.0])
+    p = np.full(6, 0.2)
+
+    # Without cap, nuclear +18.0 spike on Model 1 beats candidate 0 in single-model AND distorts ensemble
+    r_uncap_1, _, _, _ = combine_specuni_ensemble([r1], [nr1], [nr1], [p], qids, rag_delta_cap=None)
+    assert r_uncap_1[2] > r_uncap_1[0]
+
+    # With cap=4.0, candidate 2 is bounded to nr1[2] + 4.0 = -1.0, so true candidate 0 (+3.5) wins!
+    r_cap_1, _, _, _ = combine_specuni_ensemble([r1], [nr1], [nr1], [p], qids, rag_delta_cap=4.0)
+    assert np.isclose(r_cap_1[2], -1.0, atol=1e-12)
+    assert np.isclose(r_cap_1[0], 3.5, atol=1e-12)
+    assert r_cap_1[0] > r_cap_1[2]
+
+    # Multi-model ensemble: cap=4.0 prevents nuclear spike from overriding Model 2 and preserves shift invariance
+    r_ens_a, _, _, _ = combine_specuni_ensemble([r1, r2], [nr1, nr2], [nr1, nr2], [p, p], qids, rag_delta_cap=4.0)
+    r_ens_b, _, _, _ = combine_specuni_ensemble(
+        [r1 + 50.0, r2 - 12.0], [nr1 + 50.0, nr2 - 12.0], [nr1, nr2], [p, p], qids, rag_delta_cap=4.0
+    )
+    assert r_ens_a[0] > r_ens_a[2] + 1.0
+    np.testing.assert_allclose(r_ens_a, r_ens_b, rtol=1e-12, atol=1e-12)
+
+    # Optional floor bounds extreme negative RAG shifts
+    r_neg = np.array([3.0, -15.0, -5.0, 2.0, 0.0, -2.0])
+    r_fl, _, _, _ = combine_specuni_ensemble([r_neg], [nr1], [nr1], [p], qids, rag_delta_cap=4.0, rag_delta_floor=-4.0)
+    assert np.isclose(r_fl[1], nr1[1] - 4.0, atol=1e-12)
+
+    # Invalid negative cap / positive floor raises ValueError
+    with pytest.raises(ValueError, match="rag_delta_cap"):
+        combine_specuni_ensemble([r1], [nr1], [nr1], [p], qids, rag_delta_cap=-1.0)
+    with pytest.raises(ValueError, match="rag_delta_floor"):
+        combine_specuni_ensemble([r1], [nr1], [nr1], [p], qids, rag_delta_floor=1.0)
+
+
+def test_c1_candidate_store_min_prob_gate() -> None:
+    """`C1CandidateStore.from_dataframe(..., min_prob=...)` zeros all features for low-probability pairs."""
+    from casmi.isoformer.c1_sidecar import C1CandidateStore
+
+    df = pl.DataFrame(
+        {
+            "qid": [1, 1, 1],
+            "row": [10, 20, 30],
+            "c1_logit": [3.5, 0.2, -1.0],
+            "c1_prob": [0.92, 0.55, 0.15],
+            "c1_max_n_matched": [8, 4, 2],
+            "c1_compat_pol_match_frac": [1.0, 0.5, 0.5],
+        }
+    )
+    st_all = C1CandidateStore.from_dataframe(df, id_col="qid", min_prob=0.0)
+    st_gate = C1CandidateStore.from_dataframe(df, id_col="qid", min_prob=0.70)
+
+    f_all = st_all.assemble(np.array([1], dtype=np.int64), np.array([[10, 20, 30]], dtype=np.int64))
+    f_gate = st_gate.assemble(np.array([1], dtype=np.int64), np.array([[10, 20, 30]], dtype=np.int64))
+
+    # Without gate, all 3 rows have c1_has_match == 1.0
+    assert float(f_all[0, 0, 4]) == 1.0
+    assert float(f_all[0, 1, 4]) == 1.0
+    assert float(f_all[0, 2, 4]) == 1.0
+
+    # With min_prob=0.70, ONLY row 10 (prob=0.92) passes; rows 20 & 30 are zeroed cleanly
+    assert float(f_gate[0, 0, 4]) == 1.0
+    assert np.isclose(float(f_gate[0, 0, 1]), 0.92, atol=1e-6)
+    assert float(f_gate[0, 1].abs().sum()) == 0.0
+    assert float(f_gate[0, 2].abs().sum()) == 0.0
+
+
+
 
