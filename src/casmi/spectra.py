@@ -29,7 +29,7 @@ LIBS = (
 # library, take "unknown". GNPS's libraries (`casmi.data.gnps`) take the corpus's GNPS row.
 LIB_ALIASES = {"massbank_ext": "massbank", "enveda-180_ext": "enveda-180", "hmdb-massbank_ext": "massbank",
                "hmdb-mona_ext": "mona", "hmdb-gnps_ext": "gnps", "hmdb_ext": "unknown", "gnps_ext": "gnps",
-               "gnps-multiplex_ext": "gnps"}
+               "gnps-multiplex_ext": "gnps", "mona_ext": "mona", "massspecgym_ext": "unknown"}
 LIB_INDEX = {lib: i for i, lib in enumerate(LIBS)} | {alias: LIBS.index(lib) for alias, lib in LIB_ALIASES.items()}
 MAX_CE_VALUES = 6
 

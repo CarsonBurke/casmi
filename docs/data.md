@@ -19,6 +19,12 @@ Conventions:
 - The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
   readers.
 
+## Unified Open Spectral Library v2 (`data/library_open_v2`) & SpecEmbed-ANN v1 Cache
+
+`data/library_open_v2/` (3.5 GiB, **V**, built 2026-12-02 by `python -m casmi.data.library_build --base data/library_gnps --skip-massbank --enveda180 --hmdb --mona --massspecgym --out data/library_open_v2 --workers 4`, `cpujob` mlq 31411, 319s wall, 3.41 GB peak anon): strictly Zero-NIST, Zero-Proprietary, provenance-audited extension of `data/library_gnps` adding `enveda180_zenodo` (CC-BY-4.0, +13,834 spectra), `MassSpecGym1.5.tsv` (MIT, +7,845 spectra), and traced open `hmdb` (+172 spectra; `mona_ext` had 0 net-new surviving dedup/copy filters). Holds `413,901` structures (+3,713), `406,198` HR keys (+2,266), `2,579,713` spectra (+21,851; `2,432,069` HR, +16,133). 100% drop-in compatible with `data/library_gnps` (`structures.parquet`, `spectra.parquet`, `spectra_store/`, `library.json` with `provenance_audit`). [Experiment](experiments/2026-12-02_analogs_reflib-open-v2.md)
+
+`data/cache/specembed_ann_v1_library_open_v2/` (206 MiB, **V**, built 2026-12-02 by `scripts/v10_release/build_specembed_cache.py`, mlq 31413, 36.91s on RTX 5090, 4.44 GiB peak VRAM, 3.05 GB peak anon): precomputed L2-normalized FP16 `SpecEmbed-ANN v1` (`runs/analogs/specembed_ann_v1/best.pt`) per-key bag embeddings over all `406,198` HR Zero-NIST keys of `data/library_open_v2` (`1,589,946` scans encoded, `<=8` scans/key). Contains `embeddings.npy` (`(406198, 256)` float16, 208.0 MB), `keys.parquet` (7.1 MB), and `meta.json`.
+
 ## SpecEmbed-ANN v1 Library Cache (`data/library_gnps`)
 
 `data/cache/specembed_ann_v1_library_gnps/` (204 MiB, **V**, built 2026-12-01 by `scripts/v10_release/build_specembed_cache.py`, mlq 31386, 26.07s on RTX 5090): precomputed L2-normalized FP16 `SpecEmbed-ANN v1` (`runs/analogs/specembed_ann_v1/best.pt`) per-key bag embeddings over all 403,932 high-res Zero-NIST keys of `data/library_gnps` (`1,580,540` scans encoded, `<=8` scans/key). Contains `embeddings.npy` (`(403932, 256)` float16, 206.8 MB), `keys.parquet` (`key`, `mol_id`, `rep_lib_row`, `pos_lib_row`, `neg_lib_row`, `has_pos`, `has_neg`, `n_scans_used`, 7.1 MB), and `meta.json` (SHA-256 provenance). Consumed by `casmi.analogs_embed.build_union_rag_hits`, `casmi.v10_native.serve.serve_v10_native`, and the Kaggle `v10-release` bundle.
