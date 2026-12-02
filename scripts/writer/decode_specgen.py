@@ -195,7 +195,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--specuni-ckpt", type=Path, default=DATA_ROOT / DEFAULT_SPECUNI_V7)
+    ap.add_argument("--specuni-ckpt", type=Path, default=None, help="Defaults to checkpoint's specuni_ckpt")
     ap.add_argument("--no-specuni", action="store_true", help="Disable SpecUni trunk (e.g. Stage 1 kill-gate)")
     ap.add_argument("--prior-only", action="store_true", help="Decode from formula prior only")
     ap.add_argument("--pack", type=Path, default=DATA_ROOT / DEFAULT_WPACK)
@@ -217,7 +217,15 @@ def main() -> None:
 
     model, state = SpecGenWriter.from_checkpoint(args.ckpt, device=device)
     model.eval()
-    trunk = None if (args.no_specuni or args.prior_only) else SpecUniTrunkWrapper(args.specuni_ckpt).to(device).eval()
+    resolved_specuni = args.specuni_ckpt
+    if resolved_specuni is None:
+        saved_su = state.get("specuni_ckpt")
+        resolved_specuni = Path(saved_su) if saved_su else (DATA_ROOT / DEFAULT_SPECUNI_V7)
+        if not resolved_specuni.is_absolute():
+            resolved_specuni = DATA_ROOT / resolved_specuni
+    trunk = None if (args.no_specuni or args.prior_only) else SpecUniTrunkWrapper(resolved_specuni).to(device).eval()
+    if trunk is not None:
+        print(f"[SpecGen decode] Loaded trunk={resolved_specuni} denoise={trunk.denoise_cfg.name}", flush=True)
     pack = WriterPack(args.pack)
     an_store = AnalogStore(args.analog_store) if (not args.prior_only and args.analog_mode != "none") else None
 
