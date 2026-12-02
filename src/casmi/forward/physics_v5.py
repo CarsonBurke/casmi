@@ -345,7 +345,7 @@ class InstrumentObservationHead(nn.Module):
         """
         K = self.n_energies
         dev = ce.device
-        known = torch.isfinite(ce)
+        known = torch.isfinite(ce) & (ce > 0.0)
         n = known.sum(dim=1)  # (S,)
         srt = torch.sort(torch.where(known, ce.float(), torch.full_like(ce.float(), float("inf"))), dim=1).values
         k = torch.arange(K, device=dev)

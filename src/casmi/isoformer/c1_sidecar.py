@@ -102,11 +102,16 @@ def attach_c1_features(ev: LibraryEvidence, c1_feat: torch.Tensor | None) -> Lib
     return ev._replace(c1_feat=c1_feat)
 
 
-def load_c1_matcher(ckpt_path: Path, device: torch.device) -> C1NeuralMatcher:
-    """Load a trained `C1NeuralMatcher` checkpoint onto `device` in eval mode."""
+def load_c1_matcher(ckpt_path: Path, device: torch.device) -> torch.nn.Module:
+    """Load a trained `C1NeuralMatcher` or `C1PeakFormer` checkpoint onto `device` in eval mode."""
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    cfg = C1MatcherConfig(**ck["cfg"])
-    model = C1NeuralMatcher(cfg).to(device)
+    cfg_d = ck["cfg"]
+    if "p_max" in cfg_d:
+        from casmi.isoformer.c1_peakformer import C1PeakFormer, C1PeakFormerConfig
+
+        model: torch.nn.Module = C1PeakFormer(C1PeakFormerConfig(**cfg_d)).to(device)
+    else:
+        model = C1NeuralMatcher(C1MatcherConfig(**cfg_d)).to(device)
     model.load_state_dict(ck["state_dict"], strict=True)
     model.eval()
     return model
@@ -376,14 +381,21 @@ def score_and_cache_c1_pairs(
     pairs: pl.DataFrame,
     qstore: SpectrumStore,
     rstore: SpectrumStore,
-    matcher: C1NeuralMatcher,
+    matcher: torch.nn.Module,
     device: torch.device,
     out_path: Path | None = None,
     *,
     m_max: int = DEFAULT_M_MAX,
 ) -> pl.DataFrame:
-    """Score V4-clean pairs with `C1NeuralMatcher` and optionally write to parquet."""
-    df = score_candidate_pairs_neural(pairs, qstore, rstore, matcher, device, m_max=m_max)
+    """Score V4-clean pairs with `C1NeuralMatcher` or `C1PeakFormer` and optionally write to parquet."""
+    if isinstance(matcher, C1NeuralMatcher):
+        df = score_candidate_pairs_neural(pairs, qstore, rstore, matcher, device, m_max=m_max)
+    else:
+        from casmi.isoformer.c1_peakformer import C1PeakFormer, score_candidate_pairs_peakformer
+
+        if not isinstance(matcher, C1PeakFormer):
+            raise TypeError(f"Unsupported C1 matcher type: {type(matcher)!r}")
+        df = score_candidate_pairs_peakformer(pairs, qstore, rstore, matcher, device, m_max=m_max)
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         df.write_parquet(out_path)
