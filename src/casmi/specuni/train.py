@@ -507,6 +507,7 @@ def run_profile(args: argparse.Namespace) -> None:
         use_atom_peak=bool(getattr(args, "use_atom_peak", False)),
         atom_peak_dim=int(getattr(args, "atom_peak_dim", 128)),
         atom_peak_heads=int(getattr(args, "atom_peak_heads", 4)),
+        atom_peak_gate_init=float(getattr(args, "atom_peak_gate_init", 0.0)),
         use_peak_duel=bool(getattr(args, "use_peak_duel", False)),
         peak_duel_dim=int(getattr(args, "peak_duel_dim", 64)),
         use_in_context_library=args.in_context_library,
@@ -989,6 +990,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             use_atom_peak=bool(getattr(args, "use_atom_peak", False)),
             atom_peak_dim=int(getattr(args, "atom_peak_dim", 128)),
             atom_peak_heads=int(getattr(args, "atom_peak_heads", 4)),
+            atom_peak_gate_init=float(getattr(args, "atom_peak_gate_init", 0.0)),
             use_peak_duel=bool(getattr(args, "use_peak_duel", False)),
             peak_duel_dim=int(getattr(args, "peak_duel_dim", 64)),
             denoise_mode=str(getattr(args, "denoise_mode", "raw")),
@@ -1002,19 +1004,28 @@ def run_stage2a(args: argparse.Namespace) -> None:
         model = SpecUni(cfg).to(device)
         ema = copy.deepcopy(model).eval()
         if args.init_ckpt is not None and Path(args.init_ckpt).is_file():
-            ck = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
-            sd = ck.get("model", ck)
-            cur_sd = model.state_dict()
-            skipped = [k for k, v in sd.items() if k in cur_sd and cur_sd[k].shape != v.shape]
-            if skipped:
-                sd = {k: v for k, v in sd.items() if k not in skipped}
-            missing, unexpected = model.load_state_dict(sd, strict=False)
-            ema.load_state_dict(model.state_dict())
-            print(
-                f"[stage2a] initialized from {args.init_ckpt} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers}, "
-                f"missing={len(missing)}, unexpected={len(unexpected)}, shape_skipped={len(skipped)})",
-                flush=True,
-            )
+            if bool(getattr(args, "init_head1_only", False)):
+                n_loaded = model.load_head1_from_specuni_ckpt(Path(args.init_ckpt))
+                ema.load_state_dict(model.state_dict())
+                print(
+                    f"[stage2a] --init-head1-only: loaded ONLY forward_v5 ({n_loaded} tensors) from {args.init_ckpt}; "
+                    f"all other modules freshly initialized (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})",
+                    flush=True,
+                )
+            else:
+                ck = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
+                sd = ck.get("model", ck)
+                cur_sd = model.state_dict()
+                skipped = [k for k, v in sd.items() if k in cur_sd and cur_sd[k].shape != v.shape]
+                if skipped:
+                    sd = {k: v for k, v in sd.items() if k not in skipped}
+                missing, unexpected = model.load_state_dict(sd, strict=False)
+                ema.load_state_dict(model.state_dict())
+                print(
+                    f"[stage2a] initialized from {args.init_ckpt} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers}, "
+                    f"missing={len(missing)}, unexpected={len(unexpected)}, shape_skipped={len(skipped)})",
+                    flush=True,
+                )
         else:
             model.load_forward_v5_warm_start(V5_CKPT)
             ema.load_state_dict(model.state_dict())
@@ -1825,6 +1836,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--perm-ramp-steps", type=int, default=800)
     sp_2a.add_argument("--freeze-bottom-gnn", type=int, default=0)
     sp_2a.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False, help="Freeze Head-1 (forward_v5) completely (eval + no_grad + bit-identical EMA)")
+    sp_2a.add_argument("--init-head1-only", action=argparse.BooleanOptionalAction, default=False, help="When --init-ckpt is set, load ONLY forward_v5.* weights and keep all other modules freshly initialized")
     sp_2a.add_argument("--l2sp-weight", type=float, default=1e-2, help="L2-SP anchor weight on trainable forward_v5 params (0 disables)")
     sp_2a.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     sp_2a.add_argument("--grad-checkpoint-layers", action=argparse.BooleanOptionalAction, default=True)
@@ -1844,6 +1856,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--use-atom-peak", action="store_true", help="Enable AtomPeak fine-grained atom-to-peak cross-attention")
     sp_2a.add_argument("--atom-peak-dim", type=int, default=128)
     sp_2a.add_argument("--atom-peak-heads", type=int, default=4)
+    sp_2a.add_argument("--atom-peak-gate-init", type=float, default=0.0, help="Initial LayerScale value for AtomPeak res_gate (default 0.0)")
     sp_2a.add_argument("--use-peak-duel", action="store_true", help="Enable PeakDuel per-peak competitive differential in SpecUniDuelHead")
     sp_2a.add_argument("--peak-duel-dim", type=int, default=64)
     sp_2a.add_argument("--denoise-mode", type=str, default="raw", help="Pure-physics SpecDenoise mode (raw, A, B, C, AB, AC, BC, ABC)")

@@ -126,6 +126,7 @@ class SpecUniConfig:
     use_atom_peak: bool = False
     atom_peak_dim: int = 128
     atom_peak_heads: int = 4
+    atom_peak_gate_init: float = 0.0
     use_peak_duel: bool = False
     peak_duel_dim: int = 64
 
