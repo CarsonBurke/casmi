@@ -172,18 +172,41 @@ def test_p_absent_monotonicity_and_shift_invariance() -> None:
 
 
 def test_combine_specuni_ensemble_zscore_parity() -> None:
-    """Per-model z-score combination is invariant to per-model affine shifts and preserves p_absent mean."""
+    """Per-model global_sd & z_per_query combination are invariant to per-model affine transforms and preserve p_absent mean."""
     qids = np.array([1, 1, 1, 2, 2, 2], dtype=np.int64)
     r1 = np.array([1.0, 2.0, 3.0, 10.0, 20.0, 30.0])
     r2 = np.array([4.0, 2.0, 0.0, 5.0, 15.0, 25.0])
     p1 = np.array([0.2, 0.2, 0.2, 0.8, 0.8, 0.8])
     p2 = np.array([0.4, 0.4, 0.4, 0.6, 0.6, 0.6])
 
-    out_a = combine_specuni_ensemble([r1, r2], [r1, r2], [r1, r2], [p1, p2], qids)
-    # Scaling & shifting model 1 linearly does not change z-scored rag/norag/fwd
-    out_b = combine_specuni_ensemble([3.5 * r1 + 99.0, r2], [r1, r2], [r1, r2], [p1, p2], qids)
-    np.testing.assert_allclose(out_a[0], out_b[0], rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(out_a[3], 0.5 * (p1 + p2), rtol=1e-12, atol=1e-12)
+    for mode in ("global_sd", "z_per_query"):
+        out_a = combine_specuni_ensemble([r1, r2], [r1, r2], [r1, r2], [p1, p2], qids, mode=mode)
+        # Scaling & shifting model 1 linearly does not change normalized rag/norag/fwd
+        out_b = combine_specuni_ensemble([3.5 * r1 + 99.0, r2], [r1, r2], [r1, r2], [p1, p2], qids, mode=mode)
+        np.testing.assert_allclose(out_a[0], out_b[0], rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(out_a[3], 0.5 * (p1 + p2), rtol=1e-12, atol=1e-12)
+
+
+def test_combine_specuni_ensemble_preserves_confident_margin() -> None:
+    """`global_sd` preserves sharp Rank-1 margins when one model is confident and another is uncertain."""
+    # Query 1: Model 1 is confident (cand 0 leads by +8.0); Model 2 is nearly flat (cand 1 leads by +0.1).
+    # Query 2: Both models have normal spread (~4.0) so both models have similar global_sd.
+    qids = np.array([1, 1, 1, 2, 2, 2], dtype=np.int64)
+    m1 = np.array([8.0, 0.0, 0.0, 4.0, 0.0, -4.0])
+    m2 = np.array([0.0, 0.1, 0.0, 4.0, 0.0, -4.0])
+    p = np.full(6, 0.2)
+
+    rag_glob, _, _, _ = combine_specuni_ensemble([m1, m2], [m1, m2], [m1, m2], [p, p], qids, mode="global_sd")
+    rag_z, _, _, _ = combine_specuni_ensemble([m1, m2], [m1, m2], [m1, m2], [p, p], qids, mode="z_per_query")
+    # Under global_sd, confident Model 1 decisively picks cand 0 on query 1
+    assert rag_glob[0] > rag_glob[1] + 0.5
+    # Under z_per_query, flat Model 2 gets amplified to cancel Model 1's +8.0 lead
+    assert (rag_glob[0] - rag_glob[1]) > (rag_z[0] - rag_z[1]) + 0.5
+
+    # Default calibrated cross-channel prior parameters
+    dp = V10NativeDecisionParams()
+    assert dp.pi_bias == -2.40
+    assert dp.w_hm_adv == 0.35
 
 
 def test_null_q_imputation_winsorized_and_per_channel_z_su() -> None:

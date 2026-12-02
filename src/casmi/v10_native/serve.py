@@ -133,9 +133,9 @@ class V10NativeDecisionParams:
     # Calibrated cross-channel posterior: (1 - pi(q)) * softmax(u_M / tau_m) vs pi(q) * softmax(u_H / tau_h)
     tau_m: float = 0.85
     tau_h: float = 0.90
-    pi_bias: float = -1.60
+    pi_bias: float = -2.40
     w_pabs: float = 1.80
-    w_hm_adv: float = 0.65
+    w_hm_adv: float = 0.35
     w_m1_margin: float = 0.55
     w_f0_hm: float = 0.35
     pi_min: float = 0.01
@@ -401,6 +401,36 @@ def pack_v10_native_candidates(
     return out_df, stats
 
 
+def _center_global_scale(arr: np.ndarray, grp_ids: np.ndarray) -> np.ndarray:
+    """Shift-center per query and divide by global std (preserves per-query Rank-1 confidence margins).
+
+    Unlike per-query unit-variance z-scoring (`_z_per_group`), dividing by a single model-global
+    temperature (`std(x - mean_q(x))`) retains exact per-model affine shift/scale invariance while
+    preventing uncertain queries from being amplified to the same voting weight as confident ones.
+    """
+    a = np.asarray(arr, dtype=np.float64)
+    n = len(a)
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+    centered = np.empty(n, dtype=np.float64)
+    order = np.argsort(grp_ids, kind="mergesort")
+    g_ord = grp_ids[order]
+    a_ord = a[order]
+    i = 0
+    while i < n:
+        j = i + 1
+        gi = g_ord[i]
+        while j < n and g_ord[j] == gi:
+            j += 1
+        seg = a_ord[i:j]
+        centered[order[i:j]] = seg - float(np.mean(seg))
+        i = j
+    sd = float(np.std(centered))
+    if not np.isfinite(sd) or sd <= 1e-12:
+        return np.zeros(n, dtype=np.float64)
+    return centered / sd
+
+
 def combine_specuni_ensemble(
     per_rag: Sequence[np.ndarray],
     per_norag: Sequence[np.ndarray],
@@ -408,11 +438,15 @@ def combine_specuni_ensemble(
     per_pabs: Sequence[np.ndarray],
     grp_ids: np.ndarray,
     weights: Sequence[float] | None = None,
+    *,
+    mode: str = "global_sd",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Combine per-model SpecUni outputs via within-query z-score averaging (exact parity with serving)."""
+    """Combine per-model SpecUni outputs via shift-centered global-scale averaging (or legacy per-query z-score)."""
     n_models = len(per_rag)
     if n_models == 0:
         raise ValueError("combine_specuni_ensemble requires at least one model")
+    if mode not in ("global_sd", "z_per_query"):
+        raise ValueError(f"unsupported combine_specuni_ensemble mode: {mode!r}")
     if weights is None:
         w_arr = np.full(n_models, 1.0 / n_models, dtype=np.float64)
     else:
@@ -427,9 +461,10 @@ def combine_specuni_ensemble(
             np.asarray(per_fwd[0], dtype=np.float64),
             np.asarray(per_pabs[0], dtype=np.float64),
         )
-    out_rag = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_rag, strict=True))
-    out_norag = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_norag, strict=True))
-    out_fwd = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_fwd, strict=True))
+    norm_fn = _center_global_scale if mode == "global_sd" else _z_per_group
+    out_rag = sum(w * norm_fn(a, grp_ids) for w, a in zip(w_arr, per_rag, strict=True))
+    out_norag = sum(w * norm_fn(a, grp_ids) for w, a in zip(w_arr, per_norag, strict=True))
+    out_fwd = sum(w * norm_fn(a, grp_ids) for w, a in zip(w_arr, per_fwd, strict=True))
     out_pabs = sum(w * a for w, a in zip(w_arr, per_pabs, strict=True))
     return out_rag, out_norag, out_fwd, out_pabs
 
