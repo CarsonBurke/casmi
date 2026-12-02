@@ -38,7 +38,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from numba import njit, prange
 
-from casmi.data import corpus, enveda180, gnps, hmdb, massbank, mirrors
+from casmi.data import corpus, enveda180, gnps, hmdb, massbank, massspecgym, mirrors, mona
 from casmi.data.library import ADDED, RECEIPT, STORE, STRUCTURES
 from casmi.eval.library import MIRROR_SIM
 from casmi.receipt import file_digest
@@ -202,7 +202,7 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
     new = (corpus.identities(per_smiles).join(known, on="key", how="anti").join(release, on="key")
            .sort("release", "key").drop("release").with_row_index("mol_id", offset=corpus_structures.height))
     keys = pl.concat([known.with_columns(pl.col("mol_id").cast(pl.UInt32)), new.select("key", "mol_id")])
-    smiles_to_mol = per_smiles.select("normalized_smiles", "key").join(keys, on="key").drop("key")
+    smiles_to_mol = per_smiles.select("normalized_smiles", "key").unique("normalized_smiles", keep="first").join(keys, on="key").drop("key")
     masses = pl.concat([corpus_structures.select("mol_id", pl.col("mass").alias("mol_mass")).cast({"mol_id": pl.UInt32}),
                         new.select("mol_id", pl.col("mass").alias("mol_mass"))])
     meta = corpus.acquisition(
@@ -300,9 +300,12 @@ def write_store(reference: Path, added: Path, out: Path) -> None:
 
 
 def build(records: pl.DataFrame, out: Path = LIBRARY, corpus_root: Path = CORPUS, workers: int = 16,
-          inputs: dict | None = None) -> dict:
+          inputs: dict | None = None, provenance_audit: dict | None = None) -> dict:
     """Write the library (module docstring) to `out`, replacing any previous one once complete; the receipt, which
-    records `inputs` (e.g. the release files' digests)."""
+    records `inputs` (e.g. the release files' digests).
+
+    `corpus_root` may be `CORPUS` or an existing library (e.g. `data/library_gnps`), in which case existing rows,
+    mol_ids, spec_ids, and `spectra.parquet` additions are preserved and extended cleanly."""
     corpus_structures = pl.read_parquet(corpus_root / STRUCTURES)
     if not (corpus_structures["mol_id"].to_numpy() == np.arange(corpus_structures.height)).all():
         raise ValueError(f"{corpus_root / STRUCTURES} is not indexed by mol id")
@@ -313,8 +316,21 @@ def build(records: pl.DataFrame, out: Path = LIBRARY, corpus_root: Path = CORPUS
     staging = out.with_name(f".{out.name}.staging")
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
-    pq.write_table(added, staging / ADDED, compression="zstd")
-    write_store(corpus_root / STORE, staging / ADDED, staging / STORE)
+    step_added_path = staging / ".step_added.parquet"
+    pq.write_table(added, step_added_path, compression="zstd")
+    write_store(corpus_root / STORE, step_added_path, staging / STORE)
+
+    base_receipt = json.loads((corpus_root / RECEIPT).read_text()) if (corpus_root / RECEIPT).exists() else None
+    base_added_path = corpus_root / ADDED
+    if base_receipt is not None and base_added_path.exists():
+        base_tbl = pq.read_table(base_added_path)
+        combined_added = pa.concat_tables([base_tbl, added.cast(base_tbl.schema)])
+        pq.write_table(combined_added, staging / ADDED, compression="zstd")
+        step_added_path.unlink()
+        del base_tbl, combined_added
+    else:
+        step_added_path.rename(staging / ADDED)
+
     added_meta = pl.from_arrow(added.select(["mol_id", "lib", "release_row"]))
     ik14 = added_meta.join(records.with_row_index("release_row").cast({"release_row": added_meta.schema["release_row"]})
                            .select("release_row", "inchikey14"), on="release_row")
@@ -328,19 +344,39 @@ def build(records: pl.DataFrame, out: Path = LIBRARY, corpus_root: Path = CORPUS
     spec_ids = library.meta["spec_id"]
     assert not spec_ids.slice(len(reference)).is_in(spec_ids.head(len(reference)).implode()).any(), \
         "added spec ids are disjoint from the corpus's"
+
+    all_added_meta = pl.read_parquet(staging / ADDED, columns=["lib", "high_res", "mode"])
     receipt = {
-        "format": 3,  # 2: added spec ids continue past the corpus's; 3: several releases, counted in `added.by_lib`
-        "corpus": {"structures": corpus_structures.height, "spectra": len(reference),
-                   "files": {name: file_digest(corpus_root / name) for name in (STRUCTURES, f"{STORE}/meta.parquet")}},
-        "first_added_row": len(reference), "first_new_mol_id": corpus_structures.height,
-        "first_added_spec_id": int(reference.meta["spec_id"].max()) + 1,
-        "added": {"by_lib": dict(added_meta.group_by("lib", maintain_order=True).len().iter_rows()),
-                  "spectra": added.num_rows, "new_structures": new.height,
-                  "high_res": int(pl.from_arrow(added.select(["high_res"]))["high_res"].sum()),
-                  "by_mode": dict(pl.from_arrow(added.select(["mode"])).group_by("mode").len().iter_rows())},
+        "format": 3,
+        "corpus": base_receipt["corpus"] if base_receipt else {
+            "structures": corpus_structures.height, "spectra": len(reference),
+            "files": {name: file_digest(corpus_root / name) for name in (STRUCTURES, f"{STORE}/meta.parquet")},
+        },
+        "first_added_row": base_receipt["first_added_row"] if base_receipt else len(reference),
+        "first_new_mol_id": base_receipt["first_new_mol_id"] if base_receipt else corpus_structures.height,
+        "first_added_spec_id": base_receipt["first_added_spec_id"] if base_receipt else int(reference.meta["spec_id"].max()) + 1,
+        "added": {
+            "by_lib": dict(all_added_meta.group_by("lib", maintain_order=True).len().iter_rows()),
+            "spectra": all_added_meta.height,
+            "new_structures": table.height - (base_receipt["corpus"]["structures"] if base_receipt else corpus_structures.height),
+            "high_res": int(all_added_meta["high_res"].sum()),
+            "by_mode": dict(all_added_meta.group_by("mode").len().iter_rows()),
+        },
         "filters": counts,
-        "inputs": inputs,
+        "inputs": (base_receipt.get("inputs", {}) | (inputs or {})) if base_receipt else inputs,
     }
+    if base_receipt is not None:
+        receipt["base_library"] = {
+            "path": str(corpus_root),
+            "structures": corpus_structures.height,
+            "spectra": len(reference),
+            "step_added_by_lib": dict(added_meta.group_by("lib", maintain_order=True).len().iter_rows()),
+            "step_added_spectra": added.num_rows,
+            "step_new_structures": new.height,
+            "step_high_res": int(pl.from_arrow(added.select(["high_res"]))["high_res"].sum()),
+        }
+    if provenance_audit is not None:
+        receipt["provenance_audit"] = provenance_audit
     (staging / RECEIPT).write_text(json.dumps(receipt, indent=1) + "\n")
     previous = out.with_name(f".{out.name}.previous")
     shutil.rmtree(previous, ignore_errors=True)
@@ -353,12 +389,20 @@ def build(records: pl.DataFrame, out: Path = LIBRARY, corpus_root: Path = CORPUS
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--base", type=Path, default=CORPUS,
+                    help="base corpus or existing library (e.g. data/library_gnps) to extend")
+    ap.add_argument("--skip-massbank", action="store_true",
+                    help="skip reading MassBank (when --base already includes it)")
     ap.add_argument("--msp", type=Path, default=massbank.MSP)
     ap.add_argument("--catalog", type=Path, default=massbank.CATALOG)
     ap.add_argument("--enveda180", type=Path, nargs="?", const=enveda180.PARQUET,
                     help="also add the Enveda-180 Zenodo release's molecules the competition file lacks")
     ap.add_argument("--hmdb", type=Path, nargs="?", const=hmdb.ZIP,
                     help="also add HMDB's experimental MS/MS (after MassBank and Enveda-180)")
+    ap.add_argument("--mona", type=Path, nargs="?", const=mona.ZIP,
+                    help="also add strictly open-licensed, Zero-NIST MoNA LC-MS/MS spectra")
+    ap.add_argument("--massspecgym", type=Path, nargs="?", const=massspecgym.TSV,
+                    help="also add MassSpecGym v1.5 MIT-licensed high-res MS/MS spectra")
     ap.add_argument("--gnps", type=Path, nargs="?", const=gnps.RAW,
                     help="also add GNPS's admitted libraries (`casmi.data.gnps`; after HMDB): a directory of downloads")
     ap.add_argument("--gnps-libraries", nargs="*", default=None,
@@ -369,31 +413,57 @@ def main() -> None:
     t0 = time.time()
     spellings = pl.read_parquet(CORPUS / STORE / "meta.parquet", columns=["adduct"])["adduct"].value_counts(sort=True)
     spellings = spellings["adduct"].to_list()
-    records = massbank.read_release(args.msp, args.catalog, spellings)
-    print(json.dumps(massbank.admissibility(records), indent=1), flush=True)
-    inputs = {"msp": file_digest(args.msp), "catalog": file_digest(args.catalog)}
+    parts: list[pl.DataFrame] = []
+    inputs: dict = {}
+    audit: dict = {}
+    mb_records: pl.DataFrame | None = None
+    if not args.skip_massbank or args.hmdb:
+        mb_records = massbank.read_release(args.msp, args.catalog, spellings)
+        audit["massbank"] = massbank.admissibility(mb_records)
+        if not args.skip_massbank:
+            print(json.dumps(audit["massbank"], indent=1), flush=True)
+            parts.append(mb_records)
+            inputs |= {"msp": file_digest(args.msp), "catalog": file_digest(args.catalog)}
     if args.enveda180:
         known = pl.read_parquet(corpus.RAW, columns=["inchikey14"])["inchikey14"].unique()
-        records = pl.concat([records, enveda180.read_release(args.enveda180, known, spellings)], how="diagonal_relaxed")
+        env_df = enveda180.read_release(args.enveda180, known, spellings)
+        parts.append(env_df)
         inputs["enveda180"] = file_digest(args.enveda180)
+        audit["enveda180"] = {"records": env_df.height, "admissible": env_df.height, "license": enveda180.LICENSE}
+        print(f"enveda180: {env_df.height} records", flush=True)
     if args.hmdb:
-        release = hmdb.read_release(args.hmdb, massbank=records.filter(pl.col("ingest_lib") == massbank.LIB),
-                                    adduct_spellings=spellings)
-        print(json.dumps(hmdb.admissibility(release), indent=1), flush=True)
-        records = pl.concat([records, release], how="diagonal_relaxed")
+        release = hmdb.read_release(args.hmdb, massbank=mb_records, adduct_spellings=spellings)
+        audit["hmdb"] = hmdb.admissibility(release)
+        print(json.dumps(audit["hmdb"], indent=1), flush=True)
+        parts.append(release)
         inputs |= {"hmdb": file_digest(args.hmdb), "hmdb_structures": file_digest(hmdb.STRUCTURES),
                    "mona": file_digest(hmdb.MONA)}
+    if args.mona:
+        mona_df, mona_audit = mona.read_release(args.mona, spellings)
+        audit["mona"] = mona_audit
+        print(json.dumps(mona_audit, indent=1), flush=True)
+        parts.append(mona_df)
+        inputs["mona"] = file_digest(args.mona)
+    if args.massspecgym:
+        msg_df, msg_audit = massspecgym.read_release(args.massspecgym, spellings)
+        audit["massspecgym"] = msg_audit
+        print(json.dumps(msg_audit, indent=1), flush=True)
+        parts.append(msg_df)
+        inputs["massspecgym"] = file_digest(args.massspecgym)
     if args.gnps:
         paths = gnps.library_files(args.gnps)
         paths = [p for p in paths if (p.parent.name in args.gnps_libraries if args.gnps_libraries is not None
                                       else gnps.LIBRARIES.get(p.parent.name) == gnps.ADMIT)]
         release = gnps.read_release(paths, spellings, workers=args.workers)
-        print(json.dumps(gnps.admissibility(release), indent=1), flush=True)
-        records = pl.concat([records, release], how="diagonal_relaxed")
+        audit["gnps"] = gnps.admissibility(release)
+        print(json.dumps(audit["gnps"], indent=1), flush=True)
+        parts.append(release)
         sources = gnps.receipts(args.gnps)
         inputs["gnps"] = {p.parent.name: {k: sources[p.parent.name][k] for k in ("url", "sha256", "bytes")}
                           for p in paths}
-    receipt = build(records, args.out, workers=args.workers, inputs=inputs)
+    records = pl.concat(parts, how="diagonal_relaxed")
+    receipt = build(records, args.out, corpus_root=args.base, workers=args.workers, inputs=inputs,
+                    provenance_audit=audit)
     print(json.dumps(receipt["added"] | {"filters": receipt["filters"]}, indent=1))
     print(f"library written to {args.out} in {time.time() - t0:.0f}s")
 
