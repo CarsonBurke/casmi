@@ -186,6 +186,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--expanded-min-same-formula", type=int, default=0)
     p.add_argument("--expanded-sf-weight-target", type=int, default=0)
     p.add_argument("--expanded-cross-formula-prob", type=float, default=0.50)
+    p.add_argument("--expanded-tanimoto-hard", action=argparse.BooleanOptionalAction, default=False)
+    p.add_argument("--expanded-tanimoto-hard-frac", type=float, default=0.50)
+    p.add_argument("--use-atom-peak", action="store_true")
+    p.add_argument("--use-peak-duel", action="store_true")
+    p.add_argument("--use-mass-self-cal", action="store_true")
+    p.add_argument("--head-lr-scale", type=float, default=1.0)
     p.add_argument("--domain-weights", type=str, default=None)
     p.add_argument("--denoise-mode", type=str, default="ABC")
     p.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False)
@@ -242,6 +248,16 @@ def main(argv: list[str] | None = None) -> None:
             s2a_argv.extend(["--init-ckpt", str(args.init_ckpt)])
         if args.domain_weights:
             s2a_argv.extend(["--domain-weights", str(args.domain_weights)])
+        if args.expanded_tanimoto_hard:
+            s2a_argv.extend(["--expanded-tanimoto-hard", "--expanded-tanimoto-hard-frac", str(args.expanded_tanimoto_hard_frac)])
+        if args.use_atom_peak:
+            s2a_argv.append("--use-atom-peak")
+        if args.use_peak_duel:
+            s2a_argv.append("--use-peak-duel")
+        if args.use_mass_self_cal:
+            s2a_argv.append("--use-mass-self-cal")
+        if args.head_lr_scale != 1.0:
+            s2a_argv.extend(["--head-lr-scale", str(args.head_lr_scale)])
         train_main(s2a_argv)
         gc.collect()
         if torch.cuda.is_available():

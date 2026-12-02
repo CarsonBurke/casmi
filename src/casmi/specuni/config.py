@@ -122,6 +122,13 @@ class SpecUniConfig:
     # SpecUni v14-masscal: Per-Scan Signed-PPM Mass-Error Self-Calibration (default False for 100% compat)
     use_mass_self_cal: bool = False
 
+    # SpecUni v18-stepchange: AtomPeak cross-attention + PeakDuel per-peak competitive differential (default False for 100% compat)
+    use_atom_peak: bool = False
+    atom_peak_dim: int = 128
+    atom_peak_heads: int = 4
+    use_peak_duel: bool = False
+    peak_duel_dim: int = 64
+
     # Pure-physics MS/MS spectrum denoising mode ("raw", "A", "B", "C", "AB", "AC", "BC", "ABC")
     # Persisted in checkpoint config so Stage-2a, Stage-2b, and Eval always maintain exact parity!
     denoise_mode: str = "raw"

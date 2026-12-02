@@ -5879,3 +5879,15 @@ top-formula candidates from the seven W1 lanes, H1, NP500 and z_np.
 publishes ordered literals and owner-level ranks. The separate
 `scripts.c2_next.z_np` reads the archived five-formula drawing order.
 Both bind a fixed checkpoint and preserve the original slot scope.
+
+## SpecUni Tanimoto-Hard V4 Same-Formula Rival Index
+
+`data/cache/specuni_tanimoto_hard_v4_k24/` (~37 MiB: `owner_row.npy`, `owner_mol_id.npy`,
+`hard_rows.npy` `(235183, 24) int32`, `hard_tan.npy` `(235183, 24) float16`, `meta.json`)
+stores the exact top-24 highest-Tanimoto (`morgan2-2048`) strictly V4-clean same-formula rivals
+for all 235,183 unblocked corpus owners (from `data/e2s/isomers/fp.npy` +
+`data/cache/rdkit-2026.03.3/morgan2-2048`, ZERO RDKit, 2,722,185 FP-bearing unblocked candidates).
+Built by `casmi.specuni.expanded_data.build_tanimoto_hard_index` (`31.3s` wall, `0.13s` Numba mine,
+`2.64 GiB` peak anon) and consumed by `V4ExpandedBagSource.load(use_tanimoto_hard=True)`
+(`SpecUni v18-stepchange`, [Experiment](experiments/2026-12-01_specuni_v18-stepchange.md)).
+

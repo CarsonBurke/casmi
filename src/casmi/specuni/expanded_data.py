@@ -13,15 +13,440 @@ and 10-ppm mass-matched cross-formula negatives, plus calibrated ABSENT bags for
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
+from numba import njit, prange
 
 from casmi.data.domains import DOMAINS
 from casmi.e2s.kpack import PackedSpectra
 from casmi.specuni.data import DOMAIN_REBALANCE_WEIGHTS, ROOT
+
+TANIMOTO_HARD_K = 24
+DEFAULT_TANIMOTO_HARD_DIR = Path("data/cache/specuni_tanimoto_hard_v4_k24")
+
+
+@njit(cache=True)
+def _popcnt64(x: np.uint64) -> np.int32:
+    x = x - ((x >> np.uint64(1)) & np.uint64(0x5555555555555555))
+    x = (x & np.uint64(0x3333333333333333)) + ((x >> np.uint64(2)) & np.uint64(0x3333333333333333))
+    x = (x + (x >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
+    return np.int32((x * np.uint64(0x0101010101010101)) >> np.uint64(56))
+
+
+@njit(parallel=True, cache=True)
+def _popcount_fp_matrix(fp: np.ndarray) -> np.ndarray:
+    """Compute exact bit popcount for `(N, 32)` packed uint64 Morgan2-2048 fingerprints."""
+    n = fp.shape[0]
+    out = np.empty(n, dtype=np.int32)
+    for i in prange(n):
+        c = np.int32(0)
+        for w in range(32):
+            c += _popcnt64(fp[i, w])
+        out[i] = c
+    return out
+
+
+@njit(parallel=True, cache=True)
+def _mine_topk_tanimoto_same_formula(
+    owner_row: np.ndarray,
+    owner_kh: np.ndarray,
+    owner_grp_idx: np.ndarray,
+    owner_fp: np.ndarray,
+    owner_pop: np.ndarray,
+    cand_grp_off: np.ndarray,
+    cand_row: np.ndarray,
+    cand_kh: np.ndarray,
+    cand_fp: np.ndarray,
+    cand_pop: np.ndarray,
+    k: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact Numba-parallel top-K highest-Tanimoto same-formula rivals per owner (deduped by key_hash & row)."""
+    n_owners = owner_row.shape[0]
+    out_rows = np.full((n_owners, k), -1, dtype=np.int32)
+    out_tan = np.zeros((n_owners, k), dtype=np.float32)
+
+    for i in prange(n_owners):
+        g_idx = owner_grp_idx[i]
+        if g_idx < 0:
+            continue
+        opop = owner_pop[i]
+        if opop <= 0:
+            continue
+        lo = cand_grp_off[g_idx]
+        hi = cand_grp_off[g_idx + 1]
+        if hi <= lo:
+            continue
+
+        o_r = owner_row[i]
+        o_k = owner_kh[i]
+        top_r = np.full(k, -1, dtype=np.int32)
+        top_k = np.zeros(k, dtype=np.int64)
+        top_t = np.full(k, -1.0, dtype=np.float32)
+        n_fill = 0
+        min_pos = 0
+        min_val = -1.0
+
+        for j in range(lo, hi):
+            cr = cand_row[j]
+            ck = cand_kh[j]
+            if cr == o_r or ck == o_k:
+                continue
+            cpop = cand_pop[j]
+            if cpop <= 0:
+                continue
+            inter = np.int32(0)
+            for w in range(32):
+                inter += _popcnt64(owner_fp[i, w] & cand_fp[j, w])
+            denom = opop + cpop - inter
+            tan = np.float32(inter) / np.float32(denom) if denom > 0 else np.float32(0.0)
+
+            # Check key_hash deduplication in current top-k buffer
+            dup_pos = -1
+            for t in range(n_fill):
+                if top_k[t] == ck:
+                    dup_pos = t
+                    break
+            if dup_pos >= 0:
+                if tan > top_t[dup_pos]:
+                    top_t[dup_pos] = tan
+                    top_r[dup_pos] = cr
+                    if n_fill == k and dup_pos == min_pos:
+                        # Recompute minimum
+                        mp = 0
+                        mv = top_t[0]
+                        for t in range(1, k):
+                            if top_t[t] < mv:
+                                mv = top_t[t]
+                                mp = t
+                        min_pos = mp
+                        min_val = mv
+                continue
+
+            if n_fill < k:
+                top_r[n_fill] = cr
+                top_k[n_fill] = ck
+                top_t[n_fill] = tan
+                n_fill += 1
+                if n_fill == k:
+                    mp = 0
+                    mv = top_t[0]
+                    for t in range(1, k):
+                        if top_t[t] < mv:
+                            mv = top_t[t]
+                            mp = t
+                    min_pos = mp
+                    min_val = mv
+            elif tan > min_val:
+                top_r[min_pos] = cr
+                top_k[min_pos] = ck
+                top_t[min_pos] = tan
+                mp = 0
+                mv = top_t[0]
+                for t in range(1, k):
+                    if top_t[t] < mv:
+                        mv = top_t[t]
+                        mp = t
+                min_pos = mp
+                min_val = mv
+
+        # Insertion sort descending by Tanimoto (k <= 24)
+        for a in range(1, n_fill):
+            kr = top_r[a]
+            kt = top_t[a]
+            b = a - 1
+            while b >= 0 and top_t[b] < kt:
+                top_r[b + 1] = top_r[b]
+                top_t[b + 1] = top_t[b]
+                b -= 1
+            top_r[b + 1] = kr
+            top_t[b + 1] = kt
+
+        for a in range(n_fill):
+            out_rows[i, a] = top_r[a]
+            out_tan[i, a] = top_t[a]
+
+    return out_rows, out_tan
+
+
+def build_tanimoto_hard_index(
+    *,
+    root: Path = ROOT,
+    out_dir: Path | None = None,
+    k: int = TANIMOTO_HARD_K,
+    packed_dir: Path | None = None,
+    spectra: PackedSpectra | None = None,
+) -> dict:
+    """Build & persist strictly V4-clean top-K Tanimoto same-formula rival index (~15s CPU, ZERO RDKit).
+
+    Uses ONLY precomputed `data/e2s/isomers/fp.npy` (`prow >= 0`) and
+    `data/cache/rdkit-2026.03.3/morgan2-2048` (`FingerprintCache`) under the exact same
+    `_build_strict_v4_blocked` closure as `V4ExpandedBagSource.load`.
+    """
+    import polars as pl
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    from casmi.cache import FingerprintCache
+    from casmi.inverse.catalogue import _morgan_chunk
+    from casmi.isoformer.querynet import pack_morgan
+    from casmi.treecross.bienc import _build_strict_v4_blocked
+
+    t0 = time.monotonic()
+    root = Path(root)
+    if out_dir is None:
+        out_dir = root / DEFAULT_TANIMOTO_HARD_DIR
+    out_dir = Path(out_dir)
+    if packed_dir is None:
+        packed_dir = root / "data/tmp/iso_unified_20261124/switch-pack/packed"
+    if spectra is None:
+        spectra = PackedSpectra.load(root / "data/e2s/kmine2/spectra")
+
+    status = np.load(packed_dir / "status.npy", mmap_mode="r")
+    blocked_keys, blocked_owners, cs_spec_mask, v4_copy_scans, blk_receipt = _build_strict_v4_blocked(root)
+    n_spec = len(spectra.kept)
+    scan_ok = np.asarray(spectra.kept, dtype=np.bool_).copy()
+    if cs_spec_mask is not None:
+        m_len = min(n_spec, len(cs_spec_mask))
+        scan_ok[:m_len] &= ~np.asarray(cs_spec_mask[:m_len], dtype=np.bool_)
+    if v4_copy_scans is not None and len(v4_copy_scans) > 0:
+        vc = v4_copy_scans[(v4_copy_scans >= 0) & (v4_copy_scans < n_spec)]
+        scan_ok[vc] = False
+
+    # 1. Exact V4-clean owner list (identical order & filter to V4ExpandedBagSource.load)
+    mols_pq = pq.read_table(root / "data/corpus/structures.parquet", columns=["mol_id", "key", "smiles"])
+    m_ids_all = mols_pq["mol_id"].to_numpy()
+    mid_to_key = dict(zip(m_ids_all.tolist(), mols_pq["key"].to_pylist(), strict=True))
+    mid_to_smi = dict(zip(m_ids_all.tolist(), mols_pq["smiles"].to_pylist(), strict=True))
+    del mols_pq, m_ids_all
+
+    v4_members = pq.read_table(
+        root / "data/tmp/omni_np_v4_20261125/corpus/members.parquet",
+        columns=["mol_id", "group", "row", "spectra"],
+    )
+    m_mids = v4_members["mol_id"].to_numpy()
+    m_grps = v4_members["group"].to_numpy()
+    m_rows = v4_members["row"].to_numpy()
+    m_sp_list = v4_members["spectra"].to_pylist()
+    del v4_members
+
+    o_rows: list[int] = []
+    o_grps: list[int] = []
+    o_mids: list[int] = []
+    o_keys: list[str] = []
+    o_smis: list[str] = []
+    for i in range(len(m_rows)):
+        r = int(m_rows[i])
+        if r < 0 or r >= len(status) or status[r] != 0:
+            continue
+        mid = int(m_mids[i])
+        if mid in blocked_owners:
+            continue
+        key = mid_to_key.get(mid)
+        if not key or key in blocked_keys:
+            continue
+        raw_ss = m_sp_list[i]
+        if not raw_ss:
+            continue
+        if not any(0 <= int(s) < n_spec and scan_ok[int(s)] for s in raw_ss):
+            continue
+        o_rows.append(r)
+        o_grps.append(int(m_grps[i]))
+        o_mids.append(mid)
+        o_keys.append(key)
+        o_smis.append(str(mid_to_smi.get(mid, "") or ""))
+    del m_sp_list, mid_to_key, mid_to_smi
+
+    owner_row = np.asarray(o_rows, dtype=np.int32)
+    owner_grp = np.asarray(o_grps, dtype=np.int32)
+    owner_mol_id = np.asarray(o_mids, dtype=np.int64)
+    owner_kh = _hash_keys_array(o_keys)
+    del o_rows, o_grps, o_mids, o_keys
+
+    # 2. Load owner Morgan2-2048 fingerprints from persistent cache (ZERO RDKit)
+    morgan_root = root / "data/cache/rdkit-2026.03.3/morgan2-2048"
+    mc = FingerprintCache(morgan_root, _morgan_chunk, val_dtype=None)
+    idx_arr, _, off_arr = mc.arrays()
+
+    def _lookup_morgan_for_smiles(smis: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        n = len(smis)
+        fp_out = np.zeros((n, 32), dtype=np.uint64)
+        pop_out = np.zeros(n, dtype=np.int32)
+        uniq = list(dict.fromkeys(s for s in smis if s))
+        if not uniq:
+            return fp_out, pop_out
+        found = mc.found(pl.Series("smiles", uniq, dtype=pl.String))
+        if found.is_empty():
+            return fp_out, pop_out
+        f_rows = found["row"].to_numpy().astype(np.int64)
+        f_smis = found["smiles"].to_list()
+        n_u = len(f_rows)
+        u_fp = np.zeros((n_u, 32), dtype=np.uint64)
+        u_pop = (off_arr[f_rows + 1] - off_arr[f_rows]).astype(np.int32)
+        for c0 in range(0, n_u, 32768):
+            c1 = min(c0 + 32768, n_u)
+            u_fp[c0:c1] = pack_morgan(idx_arr, off_arr, f_rows[c0:c1])
+        s2u = {s: idx for idx, s in enumerate(f_smis)}
+        for i, s in enumerate(smis):
+            ui = s2u.get(s)
+            if ui is not None:
+                fp_out[i] = u_fp[ui]
+                pop_out[i] = u_pop[ui]
+        return fp_out, pop_out
+
+    owner_fp, owner_pop = _lookup_morgan_for_smiles(o_smis)
+    del o_smis
+
+    # 3. Load unblocked kmine2/pool rows (exact same V4 blocked_keys + status==0 filter as universe.parquet)
+    pool_pq = pq.read_table(root / "data/e2s/kmine2/pool.parquet", columns=["group", "row", "key", "prow", "smiles"])
+    blk_pa = pa.array(list(blocked_keys), type=pa.string())
+    not_blk = pc.invert(pc.is_in(pool_pq["key"], value_set=blk_pa)).to_numpy(zero_copy_only=False)
+    p_rows_raw = pool_pq["row"].to_numpy()
+    row_ok = (p_rows_raw >= 0) & (p_rows_raw < len(status))
+    st_ok = np.zeros(len(p_rows_raw), dtype=np.bool_)
+    st_ok[row_ok] = status[p_rows_raw[row_ok]] == 0
+    # Only keep groups that contain at least one clean owner!
+    owner_grp_set = set(owner_grp.tolist())
+    p_grps_raw = pool_pq["group"].to_numpy()
+    grp_pa = pa.array(sorted(owner_grp_set), type=pa.int64())
+    in_ogrp = pc.is_in(pool_pq["group"], value_set=grp_pa).to_numpy(zero_copy_only=False)
+
+    u_ok = np.asarray(not_blk, dtype=np.bool_) & st_ok & np.asarray(in_ogrp, dtype=np.bool_)
+    u_idx = np.flatnonzero(u_ok)
+    u_grps = p_grps_raw[u_idx].astype(np.int32)
+    u_rows = p_rows_raw[u_idx].astype(np.int32)
+    u_prows = pool_pq["prow"].to_numpy()[u_idx].astype(np.int64)
+    u_key_col = pool_pq["key"].take(pa.array(u_idx, type=pa.int64()))
+    u_smi_col = pool_pq["smiles"].take(pa.array(u_idx, type=pa.int64()))
+    del pool_pq, blk_pa, not_blk, row_ok, st_ok, grp_pa, in_ogrp, u_ok, u_idx
+
+    u_kh = np.empty(len(u_rows), dtype=np.int64)
+    for c0 in range(0, len(u_rows), 65536):
+        c1 = min(c0 + 65536, len(u_rows))
+        u_kh[c0:c1] = _hash_keys_array(u_key_col.slice(c0, c1 - c0).to_pylist())
+    del u_key_col
+
+    # 3a. Direct packed uint64 lookup from isomers/fp.npy for prow >= 0 (sorted sequential read!)
+    u_fp = np.zeros((len(u_rows), 32), dtype=np.uint64)
+    u_pop = np.zeros(len(u_rows), dtype=np.int32)
+    has_prow = np.flatnonzero(u_prows >= 0)
+    if len(has_prow) > 0:
+        iso_fp = np.load(root / "data/e2s/isomers/fp.npy", mmap_mode="r")
+        pr_vals = u_prows[has_prow]
+        ord_pr = np.argsort(pr_vals, kind="mergesort")
+        sorted_idx = has_prow[ord_pr]
+        sorted_pr = pr_vals[ord_pr]
+        for c0 in range(0, len(sorted_pr), 65536):
+            c1 = min(c0 + 65536, len(sorted_pr))
+            blk_fp = np.asarray(iso_fp[sorted_pr[c0:c1]], dtype=np.uint64)
+            u_fp[sorted_idx[c0:c1]] = blk_fp
+            u_pop[sorted_idx[c0:c1]] = _popcount_fp_matrix(blk_fp)
+        del iso_fp, pr_vals, ord_pr, sorted_idx, sorted_pr
+
+    # 3b. Morgan2-2048 cache lookup for prow < 0
+    no_prow = np.flatnonzero(u_prows < 0)
+    if len(no_prow) > 0:
+        np_smis = [str(s or "") for s in u_smi_col.take(pa.array(no_prow, type=pa.int64())).to_pylist()]
+        np_fp, np_pop = _lookup_morgan_for_smiles(np_smis)
+        u_fp[no_prow] = np_fp
+        u_pop[no_prow] = np_pop
+        del np_smis, np_fp, np_pop
+    del u_smi_col, u_prows
+
+    # Keep only universe rows with valid FP (pop > 0) and merge with clean corpus owners
+    u_has_fp = u_pop > 0
+    c_grp = np.concatenate([u_grps[u_has_fp], owner_grp])
+    c_row = np.concatenate([u_rows[u_has_fp], owner_row])
+    c_kh = np.concatenate([u_kh[u_has_fp], owner_kh])
+    c_fp = np.concatenate([u_fp[u_has_fp], owner_fp], axis=0)
+    c_pop = np.concatenate([u_pop[u_has_fp], owner_pop])
+    del u_grps, u_rows, u_kh, u_fp, u_pop, u_has_fp
+
+    # Deduplicate by (group, row) and sort by group for CSR
+    order = np.lexsort((c_row, c_grp))
+    c_grp = c_grp[order]
+    c_row = c_row[order]
+    c_kh = c_kh[order]
+    c_fp = c_fp[order]
+    c_pop = c_pop[order]
+    keep = np.ones(len(c_row), dtype=np.bool_)
+    if len(c_row) > 1:
+        keep[1:] = (c_grp[1:] != c_grp[:-1]) | (c_row[1:] != c_row[:-1])
+    c_grp = c_grp[keep]
+    c_row = c_row[keep]
+    c_kh = c_kh[keep]
+    c_fp = np.ascontiguousarray(c_fp[keep])
+    c_pop = np.ascontiguousarray(c_pop[keep])
+    del order, keep
+
+    uniq_g, counts = np.unique(c_grp, return_counts=True)
+    cand_grp_off = np.zeros(len(uniq_g) + 1, dtype=np.int64)
+    np.cumsum(counts, out=cand_grp_off[1:])
+    grp_to_idx = {int(g): idx for idx, g in enumerate(uniq_g.tolist())}
+    owner_grp_idx = np.asarray([grp_to_idx.get(int(g), -1) for g in owner_grp.tolist()], dtype=np.int64)
+
+    # 4. Run Numba-parallel exact Top-K Tanimoto same-formula mining
+    t_mine = time.monotonic()
+    hard_rows, hard_tan_f32 = _mine_topk_tanimoto_same_formula(
+        owner_row,
+        owner_kh,
+        owner_grp_idx,
+        np.ascontiguousarray(owner_fp),
+        np.ascontiguousarray(owner_pop),
+        cand_grp_off,
+        np.ascontiguousarray(c_row),
+        np.ascontiguousarray(c_kh),
+        c_fp,
+        c_pop,
+        int(k),
+    )
+    mine_s = time.monotonic() - t_mine
+    hard_tan = hard_tan_f32.astype(np.float16)
+
+    # 5. Persist compactly to disk
+    out_dir.mkdir(parents=True, exist_ok=True)
+    np.save(out_dir / "owner_row.npy", owner_row)
+    np.save(out_dir / "owner_mol_id.npy", owner_mol_id)
+    np.save(out_dir / "hard_rows.npy", hard_rows)
+    np.save(out_dir / "hard_tan.npy", hard_tan)
+
+    valid_mask = hard_rows >= 0
+    n_valid_per_owner = valid_mask.sum(axis=1)
+    top1_tan = hard_tan_f32[:, 0][n_valid_per_owner > 0]
+    receipt_hash = hashlib.sha256(
+        json.dumps(
+            {
+                "k": int(blk_receipt["total_blocked_keys"]),
+                "o": int(blk_receipt["total_blocked_owners"]),
+                "s": int(blk_receipt["v4_copy_scans_count"]),
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()[:16]
+    meta = {
+        "version": "specuni_tanimoto_hard_v4_k24_v1",
+        "k": int(k),
+        "n_owners": int(len(owner_row)),
+        "n_owners_with_fp": int(np.count_nonzero(owner_pop > 0)),
+        "n_pool_with_fp": int(len(c_row)),
+        "n_owners_ge1_hard": int(np.count_nonzero(n_valid_per_owner >= 1)),
+        "n_owners_ge8_hard": int(np.count_nonzero(n_valid_per_owner >= 8)),
+        "n_owners_ge24_hard": int(np.count_nonzero(n_valid_per_owner >= k)),
+        "mean_hard_per_owner": round(float(n_valid_per_owner.mean()), 2) if len(owner_row) else 0.0,
+        "mean_top1_tanimoto": round(float(top1_tan.mean()), 4) if len(top1_tan) else 0.0,
+        "median_top1_tanimoto": round(float(np.median(top1_tan)), 4) if len(top1_tan) else 0.0,
+        "n_blocked_keys": int(blk_receipt["total_blocked_keys"]),
+        "n_blocked_owners": int(blk_receipt["total_blocked_owners"]),
+        "n_blocked_copy_scans": int(blk_receipt["v4_copy_scans_count"]),
+        "v4_receipt_sha256": receipt_hash,
+        "mine_s": round(mine_s, 2),
+        "total_build_s": round(time.monotonic() - t0, 2),
+    }
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    return meta
 
 
 def _hash_key64(key: str) -> int:
@@ -105,6 +530,8 @@ class V4ExpandedBagSource:
         mass_sorted_row: np.ndarray,
         mass_sorted_grp: np.ndarray,
         mass_sorted_kh: np.ndarray,
+        hard_rows: np.ndarray | None = None,
+        hard_kh: np.ndarray | None = None,
         audit_receipt: dict | None = None,
     ):
         self.owner_row = np.asarray(owner_row, dtype=np.int32)
@@ -132,6 +559,9 @@ class V4ExpandedBagSource:
         self.mass_sorted_grp = np.asarray(mass_sorted_grp, dtype=np.int32)
         self.mass_sorted_kh = np.asarray(mass_sorted_kh, dtype=np.int64)
 
+        self.hard_rows = np.asarray(hard_rows, dtype=np.int32) if hard_rows is not None else None
+        self.hard_kh = np.asarray(hard_kh, dtype=np.int64) if hard_kh is not None else None
+
         self.audit_receipt = dict(audit_receipt or {})
 
     def __len__(self) -> int:
@@ -148,6 +578,8 @@ class V4ExpandedBagSource:
         domain_weights: dict[str, float] | None = None,
         min_same_formula: int = 0,
         same_formula_weight_target: int = 0,
+        use_tanimoto_hard: bool = False,
+        tanimoto_hard_dir: Path | None = None,
     ) -> V4ExpandedBagSource:
         """Load strictly V4-clean 235k owners + 3.0M unblocked candidates from existing disk stores (~4s, ~130 MB)."""
         import pyarrow as pa
@@ -352,6 +784,44 @@ class V4ExpandedBagSource:
             }
             for d, cnt in sorted(raw_dom_counts.items())
         }
+        hard_rows: np.ndarray | None = None
+        hard_kh: np.ndarray | None = None
+        th_meta: dict | None = None
+        if use_tanimoto_hard:
+            th_dir = Path(tanimoto_hard_dir) if tanimoto_hard_dir is not None else (root / DEFAULT_TANIMOTO_HARD_DIR)
+            if not (th_dir / "hard_rows.npy").is_file() or not (th_dir / "meta.json").is_file():
+                build_tanimoto_hard_index(
+                    root=root,
+                    out_dir=th_dir,
+                    k=TANIMOTO_HARD_K,
+                    packed_dir=packed_dir,
+                    spectra=spectra,
+                )
+            th_meta = json.loads((th_dir / "meta.json").read_text())
+            th_orow = np.load(th_dir / "owner_row.npy")
+            if len(th_orow) != len(owner_row) or not np.array_equal(th_orow, owner_row):
+                # Rebuild cleanly if owner ordering or V4 blocked closure changed
+                th_meta = build_tanimoto_hard_index(
+                    root=root,
+                    out_dir=th_dir,
+                    k=TANIMOTO_HARD_K,
+                    packed_dir=packed_dir,
+                    spectra=spectra,
+                )
+            raw_hr = np.load(th_dir / "hard_rows.npy").astype(np.int32, copy=True)
+            # Defense-in-depth V4 guard + fast row -> key_hash map via unblocked mass_sorted_row
+            max_row_id = int(max(mass_sorted_row.max() if len(mass_sorted_row) else 0, raw_hr.max() if raw_hr.size else 0)) + 1
+            row_to_kh_lut = np.zeros(max_row_id, dtype=np.int64)
+            row_unblocked = np.zeros(max_row_id, dtype=np.bool_)
+            row_to_kh_lut[mass_sorted_row] = mass_sorted_kh
+            row_unblocked[mass_sorted_row] = True
+            valid_hr = (raw_hr >= 0) & (raw_hr < max_row_id)
+            safe_hr = np.where(valid_hr, raw_hr, 0)
+            ok_hr = valid_hr & row_unblocked[safe_hr]
+            hard_rows = np.where(ok_hr, raw_hr, -1).astype(np.int32, copy=False)
+            hard_kh = np.where(ok_hr, row_to_kh_lut[safe_hr], 0).astype(np.int64, copy=False)
+            del th_orow, raw_hr, row_to_kh_lut, row_unblocked, valid_hr, safe_hr, ok_hr
+
         receipt = {
             "n_owners": int(len(owner_row)),
             "n_active_owners": n_active_owners,
@@ -366,6 +836,8 @@ class V4ExpandedBagSource:
             "n_blocked_keys": int(blk_receipt["total_blocked_keys"]),
             "n_blocked_owners": int(blk_receipt["total_blocked_owners"]),
             "n_blocked_copy_scans": int(blk_receipt["v4_copy_scans_count"]),
+            "use_tanimoto_hard": bool(use_tanimoto_hard),
+            "tanimoto_hard_meta": th_meta,
             "domain_rebalance": bool(domain_rebalance),
             "domain_weights": {k: round(float(v), 4) for k, v in w_map.items()},
             "domain_summary": dom_summary,
@@ -393,6 +865,8 @@ class V4ExpandedBagSource:
             mass_sorted_row=mass_sorted_row,
             mass_sorted_grp=mass_sorted_grp,
             mass_sorted_kh=mass_sorted_kh,
+            hard_rows=hard_rows,
+            hard_kh=hard_kh,
             audit_receipt=receipt,
         )
 
@@ -508,6 +982,7 @@ class V4ExpandedBagSource:
         absent_frac: float = 0.15,
         max_corpus_neg: int = 6,
         cross_formula_prob: float = 0.50,
+        tanimoto_hard_frac: float = 0.50,
     ) -> dict:
         """Stream one V4-clean multi-scan bag ready for `FastBagPacker.pack(...)`."""
         oid = int(owner_idx)
@@ -541,7 +1016,7 @@ class V4ExpandedBagSource:
             else:
                 chosen_scans = scans_all[rng.choice(n_s, size=s_max, replace=False)].tolist()
 
-        # 2. Sample K=c_max candidates: truth + hard same-formula (corpus + DB) + 10-ppm mass-matched rivals
+        # 2. Sample K=c_max candidates: truth + Tanimoto-hard & diverse same-formula + 10-ppm mass-matched rivals
         is_absent = bool(absent_frac > 0.0 and rng.random() < absent_frac)
         n_neg_want = c_max if is_absent else max(1, c_max - 1)
         n_cross_reserve = int(rng.integers(3, 8)) if (n_neg_want >= 8 and rng.random() < cross_formula_prob) else 0
@@ -552,6 +1027,33 @@ class V4ExpandedBagSource:
         neg_rows: list[int] = []
         neg_grps: list[int] = []
 
+        # (a0) Tanimoto-hard near-isomer same-formula rivals (50% of same-formula slots by default)
+        n_hard_got = 0
+        if self.hard_rows is not None and tanimoto_hard_frac > 0.0 and n_same_f_want > 0:
+            n_hard_want = max(1, int(round(float(tanimoto_hard_frac) * n_same_f_want)))
+            hr_row = self.hard_rows[oid]
+            valid_pos = np.flatnonzero(hr_row >= 0)
+            if len(valid_pos) > 0:
+                if len(valid_pos) > n_hard_want:
+                    pick_pos = valid_pos[rng.choice(len(valid_pos), size=n_hard_want, replace=False)]
+                else:
+                    pick_pos = valid_pos
+                hkh_row = self.hard_kh[oid] if self.hard_kh is not None else None
+                for pos in pick_pos.tolist():
+                    r = int(hr_row[pos])
+                    kh = int(hkh_row[pos]) if hkh_row is not None else 0
+                    if r in seen_rows or (hkh_row is not None and kh in seen_kh):
+                        continue
+                    seen_rows.add(r)
+                    if hkh_row is not None:
+                        seen_kh.add(kh)
+                    neg_rows.append(r)
+                    neg_grps.append(t_grp)
+                    n_hard_got += 1
+                    if n_hard_got >= n_hard_want:
+                        break
+
+        n_div_sf_want = max(0, n_same_f_want - n_hard_got)
         # (a) Corpus-vs-corpus same-formula hard negatives (eliminates corpus-vs-DB shortcut)
         n_corp = self._sample_from_group(
             self.corp_grp_map,
@@ -559,21 +1061,21 @@ class V4ExpandedBagSource:
             self.corp_grp_rows,
             self.corp_grp_kh,
             t_grp,
-            min(max_corpus_neg, n_same_f_want),
+            min(max_corpus_neg, n_div_sf_want),
             seen_kh,
             seen_rows,
             rng,
             neg_rows,
             neg_grps,
         )
-        # (b) DB same-formula hard negatives from kmine2/universe
+        # (b) DB same-formula diverse negatives from kmine2/universe
         self._sample_from_group(
             self.univ_grp_map,
             self.univ_grp_off,
             self.univ_grp_rows,
             self.univ_grp_kh,
             t_grp,
-            n_same_f_want - n_corp,
+            n_div_sf_want - n_corp,
             seen_kh,
             seen_rows,
             rng,
