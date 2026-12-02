@@ -521,7 +521,7 @@ def score_v10_native_specuni(
     shared_spectra_raw = PackedSpectra.load(unsealed_spec)
     denoised_cache: dict[str, tuple[PackedSpectra, np.ndarray | None]] = {}
     bags_meta_cache: dict[tuple[str, int], list[dict]] = {}
-    can_cache_packed = bool(share_packed_inputs and len(paths) > 1 and n_unique_q <= 600)
+    can_cache_packed = bool(share_packed_inputs and len(paths) > 1 and n_unique_q <= 600 and mat_cands.height <= 20_000)
     prepacked_cache: dict[tuple, list[tuple]] = {}
 
     def _get_denoised(dmode: str) -> tuple[PackedSpectra, np.ndarray | None]:
