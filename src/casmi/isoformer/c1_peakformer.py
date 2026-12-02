@@ -321,9 +321,17 @@ class C1PeakFormerConfig:
     bag_stat_dim: int = PF_BAG_STAT_DIM
     m_max: int = DEFAULT_M_MAX
     n_bag_seeds: int = 2
+    suppress_only: bool = True
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> C1PeakFormerConfig:
+        """Load config from a checkpoint dict, defaulting `suppress_only=False` for v1 checkpoints."""
+        d = dict(data)
+        d.setdefault("suppress_only", False)
+        return cls(**d)
 
 
 class _SDPASelfAttnBlock(nn.Module):
@@ -464,64 +472,66 @@ def _compute_pairwise_mass_features(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute exact 14-dim pairwise `(Delta_mz, Delta_nl, Delta_carrier)` features for `Q->R` and `R->Q`.
 
-    Differences are computed in float32 for exact mDa/ppm resolution, then cast to `out_dtype`
-    (BF16/FP16 on GPU) to halve memory bandwidth in the pairwise bias MLP.
+    Differences are computed in float32 for exact mDa/ppm resolution under `torch.no_grad()` (inputs are
+    non-differentiable mass/adduct constants, avoiding autograd retention of intermediate `(B, P, P)` tensors),
+    then cast to `out_dtype` (BF16/FP16 on GPU) to halve memory bandwidth in the pairwise bias MLP.
     """
-    qm = q_mz.float().unsqueeze(2)  # (B, P_q, 1)
-    rm = r_mz.float().unsqueeze(1)  # (B, 1, P_r)
-    qnl = q_nl.float().unsqueeze(2)
-    rnl = r_nl.float().unsqueeze(1)
+    with torch.no_grad():
+        qm = q_mz.float().unsqueeze(2)  # (B, P_q, 1)
+        rm = r_mz.float().unsqueeze(1)  # (B, 1, P_r)
+        qnl = q_nl.float().unsqueeze(2)
+        rnl = r_nl.float().unsqueeze(1)
 
-    diff_mz = qm - rm
-    abs_mz = diff_mz.abs()
-    denom = torch.maximum(qm, rm).clamp_min(100.0)
-    ppm_mz = abs_mz / denom * 1e6
-    drift_mz = (diff_mz / 0.030).clamp(-1.0, 1.0) * (abs_mz < 0.035).float()
+        diff_mz = qm - rm
+        abs_mz = diff_mz.abs()
+        denom = torch.maximum(qm, rm).clamp_min(100.0)
+        ppm_mz = abs_mz / denom * 1e6
+        drift_mz = (diff_mz / 0.030).clamp(-1.0, 1.0) * (abs_mz < 0.035).float()
 
-    diff_nl = qnl - rnl
-    abs_nl = diff_nl.abs()
-    ppm_nl = abs_nl / denom * 1e6
-    drift_nl = (diff_nl / 0.030).clamp(-1.0, 1.0) * (abs_nl < 0.035).float()
+        diff_nl = qnl - rnl
+        abs_nl = diff_nl.abs()
+        ppm_nl = abs_nl / denom * 1e6
+        drift_nl = (diff_nl / 0.030).clamp(-1.0, 1.0) * (abs_nl < 0.035).float()
 
-    dc = delta_carrier.float().view(-1, 1, 1)
-    hc = has_carrier.float().view(-1, 1, 1)
-    abs_car = (diff_mz - dc).abs()
+        dc = delta_carrier.float().view(-1, 1, 1)
+        hc = has_carrier.float().view(-1, 1, 1)
+        abs_car = (diff_mz - dc).abs()
 
-    dt = out_dtype if out_dtype is not None else torch.float32
-    f_mz_4 = torch.exp(-(abs_mz * (1.0 / 0.004)).pow(2)).to(dt)
-    f_mz_12 = torch.exp(-(abs_mz * (1.0 / 0.012)).pow(2)).to(dt)
-    f_mz_30 = torch.exp(-(abs_mz * (1.0 / 0.030)).pow(2)).to(dt)
-    f_mz_ppm = torch.exp(-(ppm_mz * (1.0 / 15.0)).pow(2)).to(dt)
-    f_mz_log = (torch.log1p(abs_mz * 50.0) * 0.1).to(dt)
-    d_mz = drift_mz.to(dt)
+        dt = out_dtype if out_dtype is not None else torch.float32
+        f_mz_4 = torch.exp(-(abs_mz * (1.0 / 0.004)).pow(2)).to(dt)
+        f_mz_12 = torch.exp(-(abs_mz * (1.0 / 0.012)).pow(2)).to(dt)
+        f_mz_30 = torch.exp(-(abs_mz * (1.0 / 0.030)).pow(2)).to(dt)
+        f_mz_ppm = torch.exp(-(ppm_mz * (1.0 / 15.0)).pow(2)).to(dt)
+        f_mz_log = (torch.log1p(abs_mz * 50.0) * 0.1).to(dt)
+        d_mz = drift_mz.to(dt)
 
-    f_nl_4 = torch.exp(-(abs_nl * (1.0 / 0.004)).pow(2)).to(dt)
-    f_nl_12 = torch.exp(-(abs_nl * (1.0 / 0.012)).pow(2)).to(dt)
-    f_nl_30 = torch.exp(-(abs_nl * (1.0 / 0.030)).pow(2)).to(dt)
-    f_nl_ppm = torch.exp(-(ppm_nl * (1.0 / 15.0)).pow(2)).to(dt)
-    f_nl_log = (torch.log1p(abs_nl * 50.0) * 0.1).to(dt)
-    d_nl = drift_nl.to(dt)
+        f_nl_4 = torch.exp(-(abs_nl * (1.0 / 0.004)).pow(2)).to(dt)
+        f_nl_12 = torch.exp(-(abs_nl * (1.0 / 0.012)).pow(2)).to(dt)
+        f_nl_30 = torch.exp(-(abs_nl * (1.0 / 0.030)).pow(2)).to(dt)
+        f_nl_ppm = torch.exp(-(ppm_nl * (1.0 / 15.0)).pow(2)).to(dt)
+        f_nl_log = (torch.log1p(abs_nl * 50.0) * 0.1).to(dt)
+        d_nl = drift_nl.to(dt)
 
-    f_car_15 = (torch.exp(-(abs_car * (1.0 / 0.015)).pow(2)) * hc).to(dt)
-    f_car_35 = (torch.exp(-(abs_car * (1.0 / 0.035)).pow(2)) * hc).to(dt)
+        f_car_15 = (torch.exp(-(abs_car * (1.0 / 0.015)).pow(2)) * hc).to(dt)
+        f_car_35 = (torch.exp(-(abs_car * (1.0 / 0.035)).pow(2)) * hc).to(dt)
 
-    feat_qr = torch.stack(
-        [
-            f_mz_4, f_mz_12, f_mz_30, f_mz_ppm, d_mz, f_mz_log,
-            f_nl_4, f_nl_12, f_nl_30, f_nl_ppm, d_nl, f_nl_log,
-            f_car_15, f_car_35,
-        ],
-        dim=-1,
-    )
-    # Exact R->Q symmetry: flip signed drifts and transpose (P_q, P_r) -> (P_r, P_q)
-    feat_rq = torch.stack(
-        [
-            f_mz_4, f_mz_12, f_mz_30, f_mz_ppm, -d_mz, f_mz_log,
-            f_nl_4, f_nl_12, f_nl_30, f_nl_ppm, -d_nl, f_nl_log,
-            f_car_15, f_car_35,
-        ],
-        dim=-1,
-    ).transpose(1, 2).contiguous()
+        feat_qr = torch.stack(
+            [
+                f_mz_4, f_mz_12, f_mz_30, f_mz_ppm, d_mz, f_mz_log,
+                f_nl_4, f_nl_12, f_nl_30, f_nl_ppm, d_nl, f_nl_log,
+                f_car_15, f_car_35,
+            ],
+            dim=-1,
+        )
+        # Exact R->Q symmetry: flip signed drifts and transpose (P_q, P_r) -> (P_r, P_q)
+        feat_rq = torch.stack(
+            [
+                f_mz_4, f_mz_12, f_mz_30, f_mz_ppm, -d_mz, f_mz_log,
+                f_nl_4, f_nl_12, f_nl_30, f_nl_ppm, -d_nl, f_nl_log,
+                f_car_15, f_car_35,
+            ],
+            dim=-1,
+        ).transpose(1, 2).contiguous()
     return feat_qr, feat_rq
 
 
@@ -801,7 +811,14 @@ class C1PeakFormer(nn.Module):
 
         h = self.comp_block(h, safe_active)
         delta_comp = self.comp_head(h).squeeze(-1)
-        comp_logit = marg_logit + delta_comp
+        if self.cfg.suppress_only:
+            # Pure competitive suppression: rivals can ONLY suppress weaker isomers and can NEVER
+            # inflate any candidate above its own spectral match evidence `marg_logit` (exact equality when M=1).
+            has_other = (n_active > 1).to(marg_logit.dtype)
+            suppression = F.softplus(delta_comp.float()).to(marg_logit.dtype)
+            comp_logit = marg_logit - has_other * suppression
+        else:
+            comp_logit = marg_logit + delta_comp
 
         floor = torch.full_like(comp_logit, ZERO_MATCH_FLOOR)
         return torch.where(active, comp_logit, floor)
