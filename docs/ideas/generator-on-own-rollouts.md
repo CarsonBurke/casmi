@@ -53,3 +53,19 @@ retaining SFT ([v3 record](../experiments/2026-11-27_specrefine-rl_grpo-v3.md),
 
 Failure locus: objective (Euclidean PPO/GRPO clipping and uniform prompt weighting still traded W1 precision/DB
 calibration for slight NP diversity; MaxRL + RIPO or AF3 supervised rollout confidence remain untested)
+
+
+### 2026-12-02: SpecGen v3-maxrl (Centered MaxRL + Frozen `SpecUni`-Verifier Dual-Clip RIPO + Jeffreys KL, Zero DPO)
+
+Warm-started from `SpecGen v2` `best.pt` on 2,000 unique strictly V4-clean real MS/MS owners (`50% >=450 Da`, `G=16`
+`FormulaConstrainedGrammar` v2 rollouts, zero-disk in-memory `SpecUni data10x` `ll_fwd + r_cross` verifier, `184.85s` /
+`6.92G` VRAM). Beat `v2_best` on standalone `NP500` `Hits@512` (`195 -> 198/500` at `T=1.0`, `187 -> 192` at `T=0.85`),
+`valid@512` across all 4 panel/T cells (`+1.0%` to `+2.3%`, `uniq@512 >= 220` at `T=1.0`), single-temperature reranking
+(`NP500 T=1.0` `SpecUni v3` `.18325 -> .18673`, `blend .18418 -> .18901`; `z_np T=0.85` `SpecUni v3` `.03346 -> .04170`),
+and added `+14` brand-new `NP500` hits over `v2_best` (`185 -> 199/500`; `+11` over `v2_all`, `199 -> 210/500`) and `+2`
+new `z_np` hits (`21 -> 23/204`). Union `T=0.85 U T=1.0` trailed `v2_best_union` (`NP500` `SpecUni v3 .18679` vs `.18880`,
+`z_np` `reach@48 18` vs `21`, `Fwd5 .04686` vs `.05155`) ([v3-maxrl record](../experiments/2026-12-02_specgen_v3-maxrl.md)).
+
+Failure locus: objective (RL sharpened logits enough to raise `z_np` NLL `31.07 -> 37.30` and
+collapse `T=0.85/T=1.0` union diversity gain from `+6/+2` to `+1/0`; decoding at `T=1.0 U T=1.15` or adding a small
+supervised CE replay term alongside Jeffreys KL remains untested).
