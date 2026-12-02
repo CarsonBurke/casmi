@@ -501,5 +501,62 @@ def test_c1_candidate_store_min_prob_gate() -> None:
     assert float(f_gate[0, 2].abs().sum()) == 0.0
 
 
+def test_eval_h1_np500_w1_specembed_v2_cli_plumbing(tmp_path) -> None:
+    """`eval_h1_np500_w1.py` cleanly wires `--specembed-v2`, overrides, and `batch_queries=2`."""
+    import importlib.util
+    from pathlib import Path
+
+    from casmi.v10_native.serve import (
+        DEFAULT_LIBRARY_OPEN,
+        DEFAULT_SPECEMBED_CKPT,
+        DEFAULT_SPECEMBED_INDEX,
+        DEFAULT_SPECEMBED_V2_CKPT,
+        DEFAULT_SPECEMBED_V2_INDEX,
+    )
+
+    script_p = Path(__file__).resolve().parents[1] / "scripts/v10_native/eval_h1_np500_w1.py"
+    spec = importlib.util.spec_from_file_location("eval_h1_np500_w1_testmod", script_p)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    ap = mod._build_arg_parser()
+    base = tmp_path / "repo"
+    args_v1 = ap.parse_args(["--out", str(tmp_path / "o1"), "--data-root", str(base / "data"), "--use-union-rag"])
+    assert args_v1.batch_queries == 2
+    se_c1, se_i1, lib1 = mod._resolve_union_rag_paths(args_v1, base)
+    assert se_c1 == base / DEFAULT_SPECEMBED_CKPT
+    assert se_i1 == base / DEFAULT_SPECEMBED_INDEX
+    assert lib1 == base / DEFAULT_LIBRARY_OPEN
+
+    args_v2 = ap.parse_args(
+        ["--out", str(tmp_path / "o2"), "--data-root", str(base / "data"), "--use-union-rag", "--specembed-v2"]
+    )
+    se_c2, se_i2, lib2 = mod._resolve_union_rag_paths(args_v2, base)
+    assert se_c2 == base / DEFAULT_SPECEMBED_V2_CKPT
+    assert se_i2 == base / DEFAULT_SPECEMBED_V2_INDEX
+    assert lib2 == base / DEFAULT_LIBRARY_OPEN
+
+    custom_ckpt = tmp_path / "custom_se.pt"
+    custom_idx = tmp_path / "custom_idx"
+    args_ov = ap.parse_args(
+        [
+            "--out",
+            str(tmp_path / "o3"),
+            "--data-root",
+            str(base / "data"),
+            "--use-union-rag",
+            "--specembed-v2",
+            "--specembed-ckpt",
+            str(custom_ckpt),
+            "--specembed-index",
+            str(custom_idx),
+        ]
+    )
+    se_c3, se_i3, _ = mod._resolve_union_rag_paths(args_ov, base)
+    assert se_c3 == custom_ckpt
+    assert se_i3 == custom_idx
+
+
 
 
