@@ -355,3 +355,47 @@ def test_end_to_end_scoring_and_compat_fracs(tmp_path: Path) -> None:
     assert pol_mf == pytest.approx(0.5)
     assert add_mf == pytest.approx(0.5)
     assert ce_mf == pytest.approx(1.0)
+
+
+def test_cross_polarity_and_min_rel_001_diagnostic_ions(tmp_path: Path) -> None:
+    # Verify:
+    # 1. min_rel=0.001 retains low-intensity (0.15% of base peak) diagnostic fragments while dropping <0.1% noise.
+    # 2. Cross-polarity [M+H]+ (pmz=301.107) vs [M-H]- (pmz=299.092, delta_carrier=+2.01455 Da) aligns both
+    #    neutral losses and carrier-shifted fragments and scores cleanly without zero-match flooring.
+    store = _make_tiny_store(
+        tmp_path,
+        [
+            {
+                "mol_id": 1,
+                "mode": "positive",
+                "adduct": "[M+H]+",
+                "pmz": 301.1073,
+                "mz": [139.0545, 178.0680, 211.0750, 225.0900, 301.1073],
+                "inten": [1.0, 0.5, 0.0015, 0.0004, 0.3],
+            },
+            {
+                "mol_id": 1,
+                "mode": "negative",
+                "adduct": "[M-H]-",
+                "pmz": 299.0927,
+                "mz": [137.0399, 176.0534, 299.0927],
+                "inten": [1.0, 0.6, 0.2],
+            },
+        ],
+    )
+    _, mz_t, _, mask_t = extract_denoised_scan_peaks(np.array([0], dtype=np.int64), store, p_max=16, min_rel=0.001)
+    kept = np.sort(mz_t[0, mask_t[0]])
+    # 211.0750 (rel=0.0015 >= 0.001) MUST be retained; 225.0900 (rel=0.0004 < 0.001) MUST be dropped
+    assert any(abs(float(x) - 211.0750) < 1e-3 for x in kept), f"Low-int diagnostic ion dropped: {kept}"
+    assert not any(abs(float(x) - 225.0900) < 1e-3 for x in kept), f"Below min_rel noise retained: {kept}"
+
+    pairs = pl.DataFrame(
+        {"bag_id": [1], "row": [0], "key": ["AAAAAAAAAAAAAA"], "query_row": [0], "lib_row": [1]}
+    )
+    cfg = C1PeakFormerConfig(d_model=64, n_heads=4, d_ff=128, dropout=0.0, p_max=16, suppress_only=True)
+    model = C1PeakFormer(cfg).eval()
+    out = score_candidate_pairs_peakformer(pairs, store, store, model, torch.device("cpu"), use_fp16=False)
+    assert out.height == 1
+    assert int(out["c1_max_n_matched"][0]) >= 2
+    assert float(out["c1_logit"][0]) > ZERO_MATCH_FLOOR + 1.0
+    assert 0.0 < float(out["c1_prob"][0]) < 1.0
