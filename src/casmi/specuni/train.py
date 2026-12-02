@@ -1429,19 +1429,52 @@ def run_stage2b(args: argparse.Namespace) -> None:
 
     denoise_cfg_2b = DenoiseConfig.from_mode(getattr(cfg, "denoise_mode", "raw"))
     print(f"[stage2b] SpecDenoise mode={denoise_cfg_2b.name} (enabled={denoise_cfg_2b.enabled})", flush=True)
+    _maybe_compile_model(model, enable=bool(getattr(args, "compile", True)))
     packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=P, denoise_cfg=denoise_cfg_2b)
     B_cache = int(args.cache_batch_bags)
+    use_cuda = device.type == "cuda"
     slices = [(i0, min(i0 + B_cache, N_bags)) for i0 in range(0, N_bags, B_cache)]
 
     def _pack_slice(sl: tuple[int, int]):
         a, b = sl
-        return a, b, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=False)
+        return a, b, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=use_cuda)
+
+    def _commit_cached(pending_item: tuple | None) -> None:
+        if pending_item is None:
+            return
+        pi0, pi1, sc_c, hb_c, qp_c, gt_c, m_cpu, has_rec, has_gf = pending_item
+        c_h_base[pi0:pi1] = hb_c
+        c_qp[pi0:pi1] = qp_c
+        c_gate[pi0:pi1] = gt_c
+        c_ll_fwd[pi0:pi1] = sc_c[0]
+        c_ll_ion[pi0:pi1] = sc_c[1]
+        c_s_duel[pi0:pi1] = sc_c[2]
+        c_score_0[pi0:pi1] = sc_c[3]
+        c_r_cross_0[pi0:pi1] = sc_c[4]
+        c_expl[pi0:pi1] = sc_c[5]
+        c_unm[pi0:pi1] = sc_c[6]
+        s_idx = 7
+        if has_rec and c_r_rec is not None:
+            c_r_rec[pi0:pi1] = sc_c[s_idx]
+            s_idx += 1
+        if has_gf and c_r_gf is not None:
+            c_r_gf[pi0:pi1] = sc_c[s_idx]
+        c_cvalid[pi0:pi1] = m_cpu["cand_valid"]
+        c_cfid[pi0:pi1] = m_cpu["cand_formula_id"]
+        c_truth[pi0:pi1] = m_cpu["truth_idx"]
+        c_has_t[pi0:pi1] = m_cpu["bag_has_truth"]
+        c_w[pi0:pi1] = m_cpu["sb_w"]
+        c_pvalid[pi0:pi1] = m_cpu["sb_peak_valid"]
+        c_row_glob[pi0:pi1] = m_cpu["cand_row_global"]
+        c_peak_sid[pi0:pi1] = m_cpu["peak_sid"]
+        c_peak_loc[pi0:pi1] = m_cpu["peak_orig_local"]
 
     model.eval()
-    with torch.no_grad(), ThreadPoolExecutor(max_workers=4) as ex:
+    with torch.inference_mode(), ThreadPoolExecutor(max_workers=4) as ex:
         futs: deque = deque(ex.submit(_pack_slice, sl) for sl in slices[:6])
         next_sub = 6
         idx_s = 0
+        pending = None
         while futs:
             fut = futs.popleft()
             i0, i1, (raw_cpu, shape, meta_cpu) = fut.result()
@@ -1451,7 +1484,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
             raw = _move_to_dev(raw_cpu, device)
             meta = _move_to_dev(meta_cpu, device)
             del raw_cpu
-            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
+            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_cuda):
                 out, _ = run_unified_step_from_raw(model, raw, shape, meta, library=None, compute_perm=False)
             scalar_list = [
                 out.ll_fwd.float(),
@@ -1462,41 +1495,25 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 out.explained_bag.float(),
                 out.unmatched_bag.float(),
             ]
-            if c_r_rec is not None and out.r_rec is not None:
+            has_rec = (c_r_rec is not None) and (out.r_rec is not None)
+            has_gf = (c_r_gf is not None) and (out.r_gf is not None)
+            if has_rec:
                 scalar_list.append(out.r_rec.float())
-            if c_r_gf is not None and out.r_gf is not None:
+            if has_gf:
                 scalar_list.append(out.r_gf.float())
-            scalars_cpu = torch.stack(scalar_list, dim=0).nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).cpu()
-            c_h_base[i0:i1] = out.h_base.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().cpu()
-            c_qp[i0:i1] = out.qp.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().cpu()
-            c_gate[i0:i1] = out.bag_spec_gate.float().nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).cpu()
-            c_ll_fwd[i0:i1] = scalars_cpu[0]
-            c_ll_ion[i0:i1] = scalars_cpu[1]
-            c_s_duel[i0:i1] = scalars_cpu[2]
-            c_score_0[i0:i1] = scalars_cpu[3]
-            c_r_cross_0[i0:i1] = scalars_cpu[4]
-            c_expl[i0:i1] = scalars_cpu[5]
-            c_unm[i0:i1] = scalars_cpu[6]
-            s_idx = 7
-            if c_r_rec is not None and out.r_rec is not None:
-                c_r_rec[i0:i1] = scalars_cpu[s_idx]
-                s_idx += 1
-            if c_r_gf is not None and out.r_gf is not None:
-                c_r_gf[i0:i1] = scalars_cpu[s_idx]
-            c_cvalid[i0:i1] = meta_cpu["cand_valid"]
-            c_cfid[i0:i1] = meta_cpu["cand_formula_id"]
-            c_truth[i0:i1] = meta_cpu["truth_idx"]
-            c_has_t[i0:i1] = meta_cpu["bag_has_truth"]
-            c_w[i0:i1] = meta_cpu["sb_w"]
-            c_pvalid[i0:i1] = meta_cpu["sb_peak_valid"]
-            c_row_glob[i0:i1] = meta_cpu["cand_row_global"]
-            c_peak_sid[i0:i1] = meta_cpu["peak_sid"]
-            c_peak_loc[i0:i1] = meta_cpu["peak_orig_local"]
-            del out, raw, meta, meta_cpu
+            scalars_cpu = torch.stack(scalar_list, dim=0).nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).to("cpu", non_blocking=use_cuda)
+            hb_cpu = out.h_base.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().to("cpu", non_blocking=use_cuda)
+            qp_cpu = out.qp.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().to("cpu", non_blocking=use_cuda)
+            gt_cpu = out.bag_spec_gate.float().nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).to("cpu", non_blocking=use_cuda)
+            del out, raw, meta
+            _commit_cached(pending)
+            pending = (i0, i1, scalars_cpu, hb_cpu, qp_cpu, gt_cpu, meta_cpu, has_rec, has_gf)
             idx_s += 1
             if (idx_s % 200 == 0) or (i1 == N_bags):
                 print(f"[stage2b cache] {i1:,}/{N_bags:,} bags cached in {time.monotonic()-t0:.1f}s", flush=True)
-    if device.type == "cuda":
+        _commit_cached(pending)
+    release_random()
+    if use_cuda:
         torch.cuda.empty_cache()
 
     # Pass 1: Train ONLY lib_readout + absent_* for full `args.epochs` epochs!
@@ -1878,6 +1895,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2b.add_argument("--c1-scores-path", type=Path, default=None)
     sp_2b.add_argument("--sg-perm-bags", type=int, default=0)
     sp_2b.add_argument("--sg-perm-weight", type=float, default=0.0)
+    sp_2b.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     sp_2b.add_argument("--seed", type=int, default=42)
 
     args = p.parse_args(argv)

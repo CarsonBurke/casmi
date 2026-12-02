@@ -632,6 +632,7 @@ class FastBagPacker:
     ):
         from functools import partial
 
+        from casmi.cache import random_access
         from casmi.e2s.kpack import _copy_same
         from casmi.molstore import GROUPS
 
@@ -642,6 +643,28 @@ class FastBagPacker:
         self.library_sidecar = library_sidecar
         self.orig_local_idx = orig_local_idx
         self.denoise_cfg = denoise_cfg if (denoise_cfg is not None and denoise_cfg.enabled) else None
+        self._pack_count = 0
+
+        # Advise MADV_RANDOM on all read-only memmaps so random molecule/scan reads do not trigger
+        # 128 KB kernel readahead across 94 GB stores, and register them with `casmi.cache.release_random()`.
+        mapped_bytes = 0
+        for arr in getattr(store, "_mapped", {}).values():
+            if isinstance(arr, np.memmap):
+                random_access(arr)
+                mapped_bytes += int(arr.nbytes)
+        part = getattr(store, "part", None)
+        if part is not None:
+            for arr in getattr(part, "mapped", {}).values():
+                if isinstance(arr, np.memmap):
+                    random_access(arr)
+                    mapped_bytes += int(arr.nbytes)
+        for attr in ("mz", "w", "feat"):
+            arr = getattr(spectra, attr, None)
+            if isinstance(arr, np.memmap):
+                random_access(arr)
+                mapped_bytes += int(arr.nbytes)
+        self._large_store = mapped_bytes > (512 * 1024 * 1024)
+
         self._copies = store.column_copies(
             [name for group, names in GROUPS.items() if group is not None for name in names]
         )
@@ -842,6 +865,11 @@ class FastBagPacker:
             col._peaks.append(("p_feat", np.asarray(pack_spectra.feat).reshape(-1), self._pf))
 
         buf = col(im_arr, is_arr_pack)["buf"]
+        self._pack_count += 1
+        if self._large_store and (self._pack_count % 32 == 0):
+            from casmi.cache import release_random
+
+            release_random()
         raw_cpu = shape.views(buf)
         if self.adduct_map is not None:
             raw_cpu["s_adduct"][:] = torch.from_numpy(
@@ -1102,6 +1130,7 @@ def run_unified_step_from_raw(
     *,
     hits: int = 4,
     library=None,
+    rag_library=None,
     chunk_k: int = 32,
     compute_perm: bool = False,
 ):
@@ -1344,5 +1373,62 @@ def run_unified_step_from_raw(
             "cand_valid_perm": cand_valid[B_r : B_r + B_p],
         }
         return out_r, perm_out
+
+    if rag_library is not None:
+        if getattr(model.cfg, "use_in_context_library", False):
+            out_rag = model.forward_unified(
+                mol_out=mol_out,
+                spec_batch=spec_batch,
+                fwd_ev=fwd_ev,
+                cand_mol=cand_mol,
+                cand_valid=cand_valid,
+                cand_formula_id=meta["cand_formula_id"],
+                mol_bond_adj=mol_bond_adj,
+                mol_is_hetero=mol_is_hetero,
+                mol_n_frags=mol_n_frags,
+                frag_code=frag_code,
+                frag_stat=frag_stat,
+                frag_atoms=frag_atoms,
+                u_atom_cand=u_atom_cand,
+                inst_to_bag=meta["inst_to_bag"],
+                inst_to_cand=inst_cand,
+                inst_valid=inst_valid,
+                grid_peak_idx=grid_peak_idx,
+                group_bag=meta["group_bag"],
+                group_inst=group_inst,
+                group_valid=group_valid,
+                group_real=meta["group_real"],
+                gpeak_group=gpeak_group,
+                gpeak_valid=gpeak_valid,
+                gp_idx=gp_idx,
+                rep_inst=rep_inst,
+                rep_gp=rep_gp,
+                bag_ion_feat=meta.get("bag_ion_feat"),
+                ion_obs=meta.get("ion_obs"),
+                library=rag_library,
+                chunk_k=chunk_k,
+                qp_precomputed=qp_tuple,
+                presorted=True,
+            )
+        else:
+            out_rag = model.forward_rag_from_base(
+                h_base=out_all.h_base,
+                qp=out_all.qp,
+                w=meta["sb_w"],
+                peak_valid=meta["sb_peak_valid"],
+                cand_valid=meta["cand_valid"],
+                cand_formula_id=meta["cand_formula_id"],
+                ll_fwd=out_all.ll_fwd,
+                ll_ion=out_all.ll_ion,
+                s_duel=out_all.s_duel,
+                explained_bag=out_all.explained_bag,
+                unmatched_bag=out_all.unmatched_bag,
+                bag_spec_gate=out_all.bag_spec_gate,
+                library=rag_library,
+                r_rec=out_all.r_rec,
+                r_gf=out_all.r_gf,
+                score_0=out_all.score,
+            )
+        return out_all, out_rag
 
     return out_all, None

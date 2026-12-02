@@ -37,9 +37,12 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.isoformer.c1_sidecar import C1CandidateStore
 from casmi.isoformer.library_data import LibrarySidecar
-from casmi.specuni.eval import score_specuni_panel
+from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
+from casmi.specuni.eval import build_panel_bags_meta, score_specuni_panel
+from casmi.specuni.train import _enable_cuda_fast_math, _maybe_compile_model
 from casmi.specworld.data import check_unsealed
 from casmi.v8_unify import assert_no_forbidden_features
 from casmi.v8_unify.replay import issue_top25_from_scores, resolve_metric_keys
@@ -444,6 +447,8 @@ def score_v10_native_specuni(
     max_frags_per_unit: int = 120_000,
     anchor_k: int = 8,
     per_model_out: dict[str, dict[str, np.ndarray]] | None = None,
+    compile_model: bool = False,
+    share_packed_inputs: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
     """Fused T4-safe FP16 `SpecUni` ensemble scoring over 100.0% of `mat_cands`.
 
@@ -479,6 +484,7 @@ def score_v10_native_specuni(
         }
 
     t0 = time.monotonic()
+    _enable_cuda_fast_math(device)
     if device.type == "cuda":
         gc.collect()
         torch.cuda.empty_cache()
@@ -488,6 +494,7 @@ def score_v10_native_specuni(
     key_cols = [id_col, "row"]
     keys_df = mat_cands.select(key_cols)
     grp_ids = mat_cands[id_col].to_numpy()
+    n_unique_q = int(mat_cands[id_col].n_unique())
 
     per_rag: list[np.ndarray] = []
     per_norag: list[np.ndarray] = []
@@ -503,6 +510,31 @@ def score_v10_native_specuni(
         max_frags_per_unit=max_frags_per_unit,
         anchor_k=anchor_k,
     )
+
+    # Open PackedStore & PackedSpectra ONCE across the entire ensemble and share denoised spectra,
+    # bag metadata, and (when len(paths) > 1 and panel size <= 600q) packed chunks per denoise_mode.
+    unsealed_spec = check_unsealed(spectra_dir)
+    unsealed_pack = check_unsealed(packed_dir)
+    shared_store = PackedStore(unsealed_pack)
+    shared_spectra_raw = PackedSpectra.load(unsealed_spec)
+    denoised_cache: dict[str, tuple[PackedSpectra, np.ndarray | None]] = {}
+    bags_meta_cache: dict[tuple[str, int], list[dict]] = {}
+    can_cache_packed = bool(share_packed_inputs and len(paths) > 1 and n_unique_q <= 600)
+    prepacked_cache: dict[tuple, list[tuple]] = {}
+
+    def _get_denoised(dmode: str) -> tuple[PackedSpectra, np.ndarray | None]:
+        if dmode not in denoised_cache:
+            dcfg = DenoiseConfig.from_mode(dmode)
+            sp_d, orig_loc, _ = denoise_packed_spectra(shared_spectra_raw, dcfg)
+            denoised_cache[dmode] = (sp_d, orig_loc)
+        return denoised_cache[dmode]
+
+    def _get_bags_meta(dmode: str, part_idx: int, part_df: pl.DataFrame) -> list[dict]:
+        key = (dmode, part_idx)
+        if key not in bags_meta_cache:
+            sp_d, _ = _get_denoised(dmode)
+            bags_meta_cache[key] = build_panel_bags_meta(pack_queries, part_df, sp_d, id_col=id_col, s_max=s_max)
+        return bags_meta_cache[key]
 
     def _agg_scored(sc_df: pl.DataFrame) -> pl.DataFrame:
         norag_col = "specuni_tta_score" if (use_tta and "specuni_tta_score" in sc_df.columns) else "specuni_score"
@@ -525,21 +557,28 @@ def score_v10_native_specuni(
         if device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(device)
         model, meta = load_specuni_checkpoint(ckpt_p, device)
+        if compile_model:
+            _maybe_compile_model(model, enable=True)
         uses_c1 = bool(getattr(model.cfg, "use_c1_readout", False))
         denoise_mode = str(getattr(model.cfg, "denoise_mode", "raw") or "raw")
         meta["use_c1_readout"] = uses_c1
         meta["denoise_mode"] = denoise_mode
         active_c1 = c1_store if uses_c1 else None
+        sp_denoised = _get_denoised(denoise_mode)
+        pack_sig = (denoise_mode, int(model.cfg.p_max), tuple(model.cfg.adducts))
         model_peak_bytes = 0
         try:
             agg_parts: list[pl.DataFrame] = []
             if not normal_df.is_empty():
+                pk_norm = (*pack_sig, -1, int(batch_queries))
+                cached_norm = prepacked_cache.get(pk_norm)
+                collect_norm: list[tuple] | None = [] if (can_cache_packed and cached_norm is None) else None
                 sc_norm = score_specuni_panel(
                     model,
                     pack_queries,
                     normal_df,
-                    check_unsealed(spectra_dir),
-                    check_unsealed(packed_dir),
+                    unsealed_spec,
+                    unsealed_pack,
                     device,
                     id_col=id_col,
                     batch_queries=batch_queries,
@@ -549,17 +588,27 @@ def score_v10_native_specuni(
                     c1_store=active_c1,
                     use_tta=use_tta,
                     denoise_mode=denoise_mode,
+                    store=shared_store,
+                    spectra_denoised=sp_denoised,
+                    bags_meta=_get_bags_meta(denoise_mode, -1, normal_df),
+                    prepacked_chunks=cached_norm,
+                    collect_prepacked=collect_norm,
                 )
+                if collect_norm is not None:
+                    prepacked_cache[pk_norm] = collect_norm
                 agg_parts.append(_agg_scored(sc_norm))
             if heavy_chunks:
                 hc_aggs: list[pl.DataFrame] = []
-                for h_cdf in heavy_chunks:
+                for h_idx, h_cdf in enumerate(heavy_chunks):
+                    pk_h = (*pack_sig, h_idx, 1)
+                    cached_h = prepacked_cache.get(pk_h)
+                    collect_h: list[tuple] | None = [] if (can_cache_packed and cached_h is None) else None
                     sc_h = score_specuni_panel(
                         model,
                         pack_queries,
                         h_cdf,
-                        check_unsealed(spectra_dir),
-                        check_unsealed(packed_dir),
+                        unsealed_spec,
+                        unsealed_pack,
                         device,
                         id_col=id_col,
                         batch_queries=1,
@@ -569,10 +618,15 @@ def score_v10_native_specuni(
                         c1_store=active_c1,
                         use_tta=use_tta,
                         denoise_mode=denoise_mode,
+                        store=shared_store,
+                        spectra_denoised=sp_denoised,
+                        bags_meta=_get_bags_meta(denoise_mode, h_idx, h_cdf),
+                        prepacked_chunks=cached_h,
+                        collect_prepacked=collect_h,
                     )
+                    if collect_h is not None:
+                        prepacked_cache[pk_h] = collect_h
                     hc_aggs.append(_agg_scored(sc_h))
-                    if device.type == "cuda":
-                        torch.cuda.empty_cache()
                 agg_parts.append(
                     _merge_heavy_chunk_scores(hc_aggs, key_cols, id_col, ("__rag", "__norag", "__fwd", "__pabs"))
                 )
@@ -613,6 +667,10 @@ def score_v10_native_specuni(
                 "fwd": fw_arr,
                 "p_absent": pa_arr,
             }
+
+    prepacked_cache.clear()
+    denoised_cache.clear()
+    bags_meta_cache.clear()
 
     out_rag, out_norag, out_fwd, out_pabs = combine_specuni_ensemble(
         per_rag, per_norag, per_fwd, per_pabs, grp_ids, weights=w_arr

@@ -22,7 +22,7 @@ from casmi.isoformer.library_data import LibrarySidecar, move_library
 from casmi.specuni.config import SpecUniConfig
 from casmi.specuni.data import ROOT, run_unified_step_from_raw
 from casmi.specuni.model import SpecUni
-from casmi.specuni.train import _build_adduct_map, _move_to_dev
+from casmi.specuni.train import _build_adduct_map, _enable_cuda_fast_math, _maybe_compile_model, _move_to_dev
 
 
 def mrr25_per_query(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str) -> pl.DataFrame:
@@ -77,6 +77,57 @@ def paired_family_bootstrap(
     }
 
 
+def build_panel_bags_meta(
+    qdf: pl.DataFrame,
+    cdf: pl.DataFrame,
+    spectra: PackedSpectra,
+    *,
+    id_col: str = "qid",
+    s_max: int = 12,
+) -> list[dict]:
+    """Group candidate rows and query scans into per-bag metadata dicts (reusable across ensemble models)."""
+    if "formula" in cdf.columns:
+        f_vocab = cdf.select("formula").unique(maintain_order=True).with_row_index("_fid")
+        c_work = cdf.join(f_vocab, on="formula", how="left")
+    else:
+        c_work = cdf.with_columns(pl.lit(0, dtype=pl.Int64).alias("_fid"))
+
+    agg_exprs = [
+        pl.col("row").alias("_rows"),
+        pl.col("_fid").alias("_fids"),
+        pl.col("ik14").alias("_ik14"),
+    ]
+    if "is_true" in c_work.columns:
+        agg_exprs.append(pl.col("is_true").alias("_is_true"))
+    if "qid" in c_work.columns and id_col != "qid":
+        agg_exprs.append(pl.col("qid").first().alias("_qid"))
+
+    cg = c_work.group_by(id_col, maintain_order=True).agg(agg_exprs)
+    spec_col = "spectra" if "spectra" in qdf.columns else "scans"
+    q_sub = qdf.select(id_col, pl.col(spec_col).alias("_spectra"))
+    joined = cg.join(q_sub, on=id_col, how="inner")
+
+    kept = spectra.kept
+    n_kept = len(kept)
+    bags_meta = []
+    for r in joined.iter_rows(named=True):
+        scans = [int(s) for s in r["_spectra"] if 0 <= int(s) < n_kept and kept[int(s)]][:s_max]
+        if not scans:
+            continue
+        bags_meta.append(
+            {
+                "id": int(r[id_col]),
+                "qid": int(r["_qid"]) if "_qid" in r else int(r[id_col]),
+                "rows": [int(x) for x in r["_rows"]],
+                "formula_ids": [int(x) for x in r["_fids"]],
+                "ik14": list(r["_ik14"]),
+                "is_true": list(r["_is_true"]) if "_is_true" in r else [False] * len(r["_rows"]),
+                "spectra": scans,
+            }
+        )
+    return bags_meta
+
+
 def score_specuni_panel(
     model: SpecUni,
     qdf: pl.DataFrame,
@@ -93,59 +144,24 @@ def score_specuni_panel(
     c1_store: C1CandidateStore | None = None,
     use_tta: bool = False,
     denoise_mode: str = "raw",
+    store: PackedStore | None = None,
+    spectra_denoised: tuple[PackedSpectra, np.ndarray | None] | None = None,
+    bags_meta: list[dict] | None = None,
+    prepacked_chunks: list[tuple] | None = None,
+    collect_prepacked: list[tuple] | None = None,
+    sort_by_cands: bool = True,
 ) -> pl.DataFrame:
     """Score a panel in FP16 with `K_chunk=32`, returning per-candidate unified & component scores."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from casmi.specuni.data import FastBagPacker
     from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
     from casmi.specuni.tta import run_specuni_tta_from_raw
-    store = PackedStore(packed_dir)
-    spectra_raw = PackedSpectra.load(spectra_dir)
-    denoise_cfg = DenoiseConfig.from_mode(denoise_mode)
-    spectra, orig_local_idx, _ = denoise_packed_spectra(spectra_raw, denoise_cfg)
-    adduct_map = _build_adduct_map(spectra, model.cfg.adducts)
+    from casmi.treecross.rag import assemble_sidecar_for_treecross
+
     model.eval()
-
-    # Build formula_id vocabulary
-    if "formula" in cdf.columns:
-        f_vocab = cdf.select("formula").unique(maintain_order=True).with_row_index("_fid")
-        c_work = cdf.join(f_vocab, on="formula", how="left")
-    else:
-        c_work = cdf.with_columns(pl.lit(0, dtype=pl.Int64).alias("_fid"))
-
-    # Group candidates by id_col
-    [c for c in (id_col, "qid", "ik14", "row", "is_true") if c in c_work.columns]
-    if "qid" not in c_work.columns and id_col == "qid":
-        pass
-    agg_exprs = [
-        pl.col("row").alias("_rows"),
-        pl.col("_fid").alias("_fids"),
-        pl.col("ik14").alias("_ik14"),
-    ]
-    if "is_true" in c_work.columns:
-        agg_exprs.append(pl.col("is_true").alias("_is_true"))
-    if "qid" in c_work.columns and id_col != "qid":
-        agg_exprs.append(pl.col("qid").first().alias("_qid"))
-
-    cg = c_work.group_by(id_col, maintain_order=True).agg(agg_exprs)
-    spec_col = "spectra" if "spectra" in qdf.columns else "scans"
-    q_sub = qdf.select(id_col, pl.col(spec_col).alias("_spectra"))
-    joined = cg.join(q_sub, on=id_col, how="inner")
-
-    bags_meta = []
-    for r in joined.iter_rows(named=True):
-        scans = [int(s) for s in r["_spectra"] if 0 <= int(s) < len(spectra.kept) and spectra.kept[int(s)]][:s_max]
-        if not scans:
-            continue
-        bags_meta.append(
-            {
-                "id": int(r[id_col]),
-                "qid": int(r["_qid"]) if "_qid" in r else int(r[id_col]),
-                "rows": [int(x) for x in r["_rows"]],
-                "formula_ids": [int(x) for x in r["_fids"]],
-                "ik14": list(r["_ik14"]),
-                "is_true": list(r["_is_true"]) if "_is_true" in r else [False] * len(r["_rows"]),
-                "spectra": scans,
-            }
-        )
+    has_rag_cap = (model.lib_readout is not None) or bool(model.cfg.use_in_context_library)
+    want_rag = bool(library_sidecar is not None and has_rag_cap)
 
     out_rows: dict[str, list] = {
         id_col: [],
@@ -161,139 +177,184 @@ def score_specuni_panel(
         "specuni_p_absent": [],
         "specuni_gate": [],
     }
-    has_rag_cap = (model.lib_readout is not None) or bool(model.cfg.use_in_context_library)
-    if library_sidecar is not None and has_rag_cap:
+    if want_rag:
         out_rows["specuni_rag"] = []
     if use_tta:
         out_rows["specuni_tta_score"] = []
         out_rows["specuni_tta_ll_fwd"] = []
         out_rows["specuni_tta_p_absent"] = []
-        if library_sidecar is not None and has_rag_cap:
+        if want_rag:
             out_rows["specuni_tta_rag"] = []
 
-    from concurrent.futures import ThreadPoolExecutor
-
-    from casmi.specuni.data import FastBagPacker
-    from casmi.treecross.rag import assemble_sidecar_for_treecross
-
-    packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max, orig_local_idx=orig_local_idx)
     use_fp16 = device.type == "cuda"
-    chunks = [bags_meta[i0 : i0 + batch_queries] for i0 in range(0, len(bags_meta), batch_queries)]
+    use_pin = use_fp16 and (collect_prepacked is None)
+
+    packer: FastBagPacker | None = None
+    chunks: list[list[dict]] = []
+    if prepacked_chunks is None:
+        if store is None:
+            store = PackedStore(packed_dir)
+        if spectra_denoised is not None:
+            spectra, orig_local_idx = spectra_denoised
+        else:
+            spectra_raw = PackedSpectra.load(spectra_dir)
+            denoise_cfg = DenoiseConfig.from_mode(denoise_mode)
+            spectra, orig_local_idx, _ = denoise_packed_spectra(spectra_raw, denoise_cfg)
+        adduct_map = _build_adduct_map(spectra, model.cfg.adducts)
+        if bags_meta is None:
+            bags_meta = build_panel_bags_meta(qdf, cdf, spectra, id_col=id_col, s_max=s_max)
+        if sort_by_cands and batch_queries > 1 and len(bags_meta) > batch_queries:
+            ordered_bags = sorted(bags_meta, key=lambda b: len(b["rows"]))
+        else:
+            ordered_bags = bags_meta
+        packer = FastBagPacker(
+            store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max, orig_local_idx=orig_local_idx
+        )
+        chunks = [ordered_bags[i0 : i0 + batch_queries] for i0 in range(0, len(ordered_bags), batch_queries)]
 
     def _pack_chunk(ch: list[dict]):
+        assert packer is not None
         c_max = max(len(b["rows"]) for b in ch)
-        return packer.pack(ch, c_max=c_max, s_max=s_max, perm_b=0, pin=use_fp16)
+        raw_cpu, shape, meta_cpu = packer.pack(ch, c_max=c_max, s_max=s_max, perm_b=0, pin=use_pin)
+        lib_base_cpu = None
+        if library_sidecar is not None and (has_rag_cap or collect_prepacked is not None):
+            b_ids = np.asarray([b["id"] for b in ch], dtype=np.int64)
+            lib_base_cpu = assemble_sidecar_for_treecross(
+                library_sidecar,
+                b_ids,
+                meta_cpu["cand_row_global"],
+                meta_cpu["peak_sid"],
+                meta_cpu["peak_orig_local"],
+                meta_cpu["sb_peak_valid"].numpy(),
+            )
+        return ch, raw_cpu, shape, meta_cpu, lib_base_cpu
 
-    with torch.no_grad(), ThreadPoolExecutor(max_workers=1) as pack_pool:
-        next_fut = pack_pool.submit(_pack_chunk, chunks[0]) if chunks else None
-        for step_idx, chunk in enumerate(chunks):
-            if use_fp16 and step_idx > 0 and step_idx % 20 == 0:
-                torch.cuda.empty_cache()
-            assert next_fut is not None
-            raw_cpu, shape, meta_cpu = next_fut.result()
-            if step_idx + 1 < len(chunks):
-                next_fut = pack_pool.submit(_pack_chunk, chunks[step_idx + 1])
-            raw = _move_to_dev(raw_cpu, device)
-            meta = _move_to_dev(meta_cpu, device)
+    def _flush_pending(pending_item: tuple | None) -> None:
+        if pending_item is None:
+            return
+        p_chunk, cand_cpu, bag_cpu, has_rg_item, is_tta_item = pending_item
+        cand_np = cand_cpu.numpy()
+        bag_np = bag_cpu.numpy()
+        for b_i, b in enumerate(p_chunk):
+            n_c = len(b["rows"])
+            out_rows[id_col].extend([b["id"]] * n_c)
+            if id_col != "qid":
+                out_rows["qid"].extend([b["qid"]] * n_c)
+            out_rows["ik14"].extend(b["ik14"])
+            out_rows["row"].extend(b["rows"])
+            out_rows["is_true"].extend(b["is_true"])
+            out_rows["specuni_score"].extend(cand_np[0, b_i, :n_c].tolist())
+            out_rows["specuni_ll_fwd"].extend(cand_np[1, b_i, :n_c].tolist())
+            out_rows["specuni_ll_ion"].extend(cand_np[2, b_i, :n_c].tolist())
+            out_rows["specuni_r_cross"].extend(cand_np[3, b_i, :n_c].tolist())
+            out_rows["specuni_s_duel"].extend(cand_np[4, b_i, :n_c].tolist())
+            out_rows["specuni_p_absent"].extend([float(bag_np[0, b_i])] * n_c)
+            out_rows["specuni_gate"].extend([float(bag_np[1, b_i])] * n_c)
+            c_idx = 5
+            if has_rg_item:
+                out_rows["specuni_rag"].extend(cand_np[c_idx, b_i, :n_c].tolist())
+                c_idx += 1
+            if is_tta_item:
+                out_rows["specuni_tta_score"].extend(cand_np[c_idx, b_i, :n_c].tolist())
+                out_rows["specuni_tta_ll_fwd"].extend(cand_np[c_idx + 1, b_i, :n_c].tolist())
+                out_rows["specuni_tta_p_absent"].extend([float(bag_np[2, b_i])] * n_c)
+                if has_rg_item:
+                    out_rows["specuni_tta_rag"].extend(cand_np[c_idx + 2, b_i, :n_c].tolist())
 
-            lib_ev = None
-            if library_sidecar is not None and has_rag_cap:
+    def _run_one_chunk(
+        chunk: list[dict],
+        raw_cpu: dict,
+        shape,
+        meta_cpu: dict,
+        lib_base_cpu,
+    ) -> tuple:
+        raw = _move_to_dev(raw_cpu, device)
+        meta = _move_to_dev(meta_cpu, device)
+
+        lib_ev = None
+        if want_rag and lib_base_cpu is not None:
+            lib_cpu = lib_base_cpu
+            if c1_store is not None:
                 b_ids = np.asarray([b["id"] for b in chunk], dtype=np.int64)
-                lib_ev = assemble_sidecar_for_treecross(
-                    library_sidecar,
-                    b_ids,
-                    meta_cpu["cand_row_global"],
-                    meta_cpu["peak_sid"],
-                    meta_cpu["peak_orig_local"],
-                    meta_cpu["sb_peak_valid"].numpy(),
+                lib_cpu = attach_c1_features(lib_cpu, c1_store.assemble(b_ids, meta_cpu["cand_row_global"]))
+            lib_ev = move_library(lib_cpu, device)
+
+        if use_tta:
+            with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
+                tta_out = run_specuni_tta_from_raw(model, raw, shape, meta, library=lib_ev, chunk_k=chunk_k)
+            cand_tensors = [
+                tta_out.score_stock_norag.float(),
+                tta_out.ll_fwd_stock.float(),
+                tta_out.ll_ion.float(),
+                tta_out.r_cross_stock.float(),
+                tta_out.s_duel.float(),
+            ]
+            if want_rag:
+                cand_tensors.append(
+                    tta_out.score_stock_rag.float() if tta_out.score_stock_rag is not None else tta_out.score_stock_norag.float()
                 )
-                if c1_store is not None:
-                    lib_ev = attach_c1_features(lib_ev, c1_store.assemble(b_ids, meta_cpu["cand_row_global"]))
-                lib_ev = move_library(lib_ev, device)
+            cand_tensors.append(tta_out.score_tta_norag.float())
+            cand_tensors.append(tta_out.ll_fwd_tta.float())
+            if want_rag:
+                cand_tensors.append(
+                    tta_out.score_tta_rag.float() if tta_out.score_tta_rag is not None else tta_out.score_tta_norag.float()
+                )
+            bag_tensors = [
+                tta_out.p_absent_stock.float(),
+                tta_out.bag_spec_gate.float(),
+                tta_out.p_absent_tta.float(),
+            ]
+            cand_cpu = torch.stack(cand_tensors, dim=0).to("cpu", non_blocking=use_fp16)
+            bag_cpu = torch.stack(bag_tensors, dim=0).to("cpu", non_blocking=use_fp16)
+            del tta_out
+        else:
+            with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
+                out_nr, out_rg = run_unified_step_from_raw(
+                    model, raw, shape, meta, chunk_k=chunk_k, library=None, rag_library=lib_ev, compute_perm=False
+                )
+            cand_tensors = [
+                out_nr.score.float(),
+                out_nr.ll_fwd.float(),
+                out_nr.ll_ion.float(),
+                out_nr.r_cross.float(),
+                out_nr.s_duel.float(),
+            ]
+            if want_rag:
+                cand_tensors.append(out_rg.score.float() if out_rg is not None else out_nr.score.float())
+            pa_t = (
+                out_nr.p_absent.float()
+                if out_nr.p_absent is not None
+                else torch.zeros(len(chunk), dtype=torch.float32, device=device)
+            )
+            bag_tensors = [pa_t, out_nr.bag_spec_gate.float()]
+            cand_cpu = torch.stack(cand_tensors, dim=0).to("cpu", non_blocking=use_fp16)
+            bag_cpu = torch.stack(bag_tensors, dim=0).to("cpu", non_blocking=use_fp16)
+            del out_nr, out_rg
+        if lib_ev is not None:
+            del lib_ev
+        return (chunk, cand_cpu, bag_cpu, want_rag, use_tta)
 
-            if use_tta:
-                with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
-                    tta_out = run_specuni_tta_from_raw(model, raw, shape, meta, library=lib_ev, chunk_k=chunk_k)
-                sc_np = tta_out.score_stock_norag.float().cpu().numpy()
-                ll_np = tta_out.ll_fwd_stock.float().cpu().numpy()
-                ion_np = tta_out.ll_ion.float().cpu().numpy()
-                rc_np = tta_out.r_cross_stock.float().cpu().numpy()
-                sd_np = tta_out.s_duel.float().cpu().numpy()
-                pa_np = tta_out.p_absent_stock.float().cpu().numpy()
-                gt_np = tta_out.bag_spec_gate.float().cpu().numpy()
-                rg_np = tta_out.score_stock_rag.float().cpu().numpy() if tta_out.score_stock_rag is not None else sc_np
-                tta_sc_np = tta_out.score_tta_norag.float().cpu().numpy()
-                tta_ll_np = tta_out.ll_fwd_tta.float().cpu().numpy()
-                tta_pa_np = tta_out.p_absent_tta.float().cpu().numpy()
-                tta_rg_np = tta_out.score_tta_rag.float().cpu().numpy() if tta_out.score_tta_rag is not None else tta_sc_np
-                del tta_out
-            else:
-                with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
-                    out_nr, _ = run_unified_step_from_raw(
-                        model, raw, shape, meta, chunk_k=chunk_k, library=None, compute_perm=False
-                    )
-                sc_np = out_nr.score.float().cpu().numpy()
-                ll_np = out_nr.ll_fwd.float().cpu().numpy()
-                ion_np = out_nr.ll_ion.float().cpu().numpy()
-                rc_np = out_nr.r_cross.float().cpu().numpy()
-                sd_np = out_nr.s_duel.float().cpu().numpy()
-                pa_np = out_nr.p_absent.float().cpu().numpy() if out_nr.p_absent is not None else np.zeros(len(chunk), dtype=np.float32)
-                gt_np = out_nr.bag_spec_gate.float().cpu().numpy()
-                rg_np = sc_np
-                if lib_ev is not None:
-                    with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
-                        if model.cfg.use_in_context_library:
-                            out_rg, _ = run_unified_step_from_raw(
-                                model, raw, shape, meta, chunk_k=chunk_k, library=lib_ev, compute_perm=False
-                            )
-                        else:
-                            out_rg = model.forward_rag_from_base(
-                                h_base=out_nr.h_base,
-                                qp=out_nr.qp,
-                                w=meta["sb_w"],
-                                peak_valid=meta["sb_peak_valid"],
-                                cand_valid=meta["cand_valid"],
-                                cand_formula_id=meta["cand_formula_id"],
-                                ll_fwd=out_nr.ll_fwd,
-                                ll_ion=out_nr.ll_ion,
-                                s_duel=out_nr.s_duel,
-                                explained_bag=out_nr.explained_bag,
-                                unmatched_bag=out_nr.unmatched_bag,
-                                bag_spec_gate=out_nr.bag_spec_gate,
-                                library=lib_ev,
-                                r_rec=out_nr.r_rec,
-                                r_gf=out_nr.r_gf,
-                                score_0=out_nr.score,
-                            )
-                    rg_np = out_rg.score.float().cpu().numpy()
-                    del out_rg
-                del out_nr
-            if lib_ev is not None:
-                del lib_ev
-
-            for b_i, b in enumerate(chunk):
-                n_c = len(b["rows"])
-                out_rows[id_col].extend([b["id"]] * n_c)
-                if id_col != "qid":
-                    out_rows["qid"].extend([b["qid"]] * n_c)
-                out_rows["ik14"].extend(b["ik14"])
-                out_rows["row"].extend(b["rows"])
-                out_rows["is_true"].extend(b["is_true"])
-                out_rows["specuni_score"].extend(sc_np[b_i, :n_c].tolist())
-                out_rows["specuni_ll_fwd"].extend(ll_np[b_i, :n_c].tolist())
-                out_rows["specuni_ll_ion"].extend(ion_np[b_i, :n_c].tolist())
-                out_rows["specuni_r_cross"].extend(rc_np[b_i, :n_c].tolist())
-                out_rows["specuni_s_duel"].extend(sd_np[b_i, :n_c].tolist())
-                out_rows["specuni_p_absent"].extend([float(pa_np[b_i])] * n_c)
-                out_rows["specuni_gate"].extend([float(gt_np[b_i])] * n_c)
-                if "specuni_rag" in out_rows:
-                    out_rows["specuni_rag"].extend(rg_np[b_i, :n_c].tolist())
-                if use_tta:
-                    out_rows["specuni_tta_score"].extend(tta_sc_np[b_i, :n_c].tolist())
-                    out_rows["specuni_tta_ll_fwd"].extend(tta_ll_np[b_i, :n_c].tolist())
-                    out_rows["specuni_tta_p_absent"].extend([float(tta_pa_np[b_i])] * n_c)
-                    if "specuni_tta_rag" in out_rows:
-                        out_rows["specuni_tta_rag"].extend(tta_rg_np[b_i, :n_c].tolist())
+    with torch.inference_mode():
+        pending = None
+        if prepacked_chunks is not None:
+            for item in prepacked_chunks:
+                chunk, raw_cpu, shape, meta_cpu, lib_base_cpu = item
+                next_pending = _run_one_chunk(chunk, raw_cpu, shape, meta_cpu, lib_base_cpu)
+                _flush_pending(pending)
+                pending = next_pending
+        elif chunks:
+            with ThreadPoolExecutor(max_workers=2) as pack_pool:
+                next_fut = pack_pool.submit(_pack_chunk, chunks[0])
+                for step_idx in range(len(chunks)):
+                    chunk, raw_cpu, shape, meta_cpu, lib_base_cpu = next_fut.result()
+                    if step_idx + 1 < len(chunks):
+                        next_fut = pack_pool.submit(_pack_chunk, chunks[step_idx + 1])
+                    if collect_prepacked is not None:
+                        collect_prepacked.append((chunk, raw_cpu, shape, meta_cpu, lib_base_cpu))
+                    next_pending = _run_one_chunk(chunk, raw_cpu, shape, meta_cpu, lib_base_cpu)
+                    _flush_pending(pending)
+                    pending = next_pending
+        _flush_pending(pending)
 
     return pl.DataFrame(out_rows)
 
@@ -445,7 +506,7 @@ def _eval_rag_swapguard(
     right_rows: dict[str, list] = {"bag_id": [], "ik14": [], "is_true": [], "rag": [], "norag": []}
     perm_rows: dict[str, list] = {"bag_id": [], "ik14": [], "is_true": [], "rag": [], "norag": []}
 
-    with torch.no_grad():
+    with torch.inference_mode():
         for i0 in range(0, N, batch_queries):
             ch_r = bags_meta[i0 : i0 + batch_queries]
             b_len = len(ch_r)
@@ -474,21 +535,10 @@ def _eval_rag_swapguard(
                 lib_r_cpu = attach_c1_features(lib_r_cpu, c1_store.assemble(bids_r, meta_r_cpu["cand_row_global"]))
             lib_r = move_library(lib_r_cpu, device)
             with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
-                out_r_nr, _ = run_unified_step_from_raw(model, raw_r, shape_r, meta_r, chunk_k=32, library=None)
-                if model.cfg.use_in_context_library:
-                    out_r_rg, _ = run_unified_step_from_raw(model, raw_r, shape_r, meta_r, chunk_k=32, library=lib_r)
-                else:
-                    out_r_rg = model.forward_rag_from_base(
-                        h_base=out_r_nr.h_base, qp=out_r_nr.qp, w=meta_r["sb_w"],
-                        peak_valid=meta_r["sb_peak_valid"], cand_valid=meta_r["cand_valid"],
-                        cand_formula_id=meta_r["cand_formula_id"], ll_fwd=out_r_nr.ll_fwd,
-                        ll_ion=out_r_nr.ll_ion, s_duel=out_r_nr.s_duel,
-                        explained_bag=out_r_nr.explained_bag, unmatched_bag=out_r_nr.unmatched_bag,
-                        bag_spec_gate=out_r_nr.bag_spec_gate, library=lib_r,
-                        r_rec=out_r_nr.r_rec, r_gf=out_r_nr.r_gf, score_0=out_r_nr.score,
-                    )
-            r_nr_np = out_r_nr.score.float().cpu().numpy()
-            r_rg_np = out_r_rg.score.float().cpu().numpy()
+                out_r_nr, out_r_rg = run_unified_step_from_raw(
+                    model, raw_r, shape_r, meta_r, chunk_k=32, library=None, rag_library=lib_r
+                )
+            r_scores_cpu = torch.stack([out_r_nr.score.float(), out_r_rg.score.float()], dim=0).to("cpu", non_blocking=use_fp16)
             del out_r_nr, out_r_rg, raw_r, meta_r, lib_r
 
             # 2. Perm pass (shifted spectrum + shifted peak/donor, bag i's candidates & pair, same_key=False)
@@ -519,21 +569,13 @@ def _eval_rag_swapguard(
             )
             lib_p = move_library(lib_p_cpu, device)
             with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
-                out_p_nr, _ = run_unified_step_from_raw(model, raw_p, shape_p, meta_p, chunk_k=32, library=None)
-                if model.cfg.use_in_context_library:
-                    out_p_rg, _ = run_unified_step_from_raw(model, raw_p, shape_p, meta_p, chunk_k=32, library=lib_p)
-                else:
-                    out_p_rg = model.forward_rag_from_base(
-                        h_base=out_p_nr.h_base, qp=out_p_nr.qp, w=meta_p["sb_w"],
-                        peak_valid=meta_p["sb_peak_valid"], cand_valid=meta_p["cand_valid"],
-                        cand_formula_id=meta_p["cand_formula_id"], ll_fwd=out_p_nr.ll_fwd,
-                        ll_ion=out_p_nr.ll_ion, s_duel=out_p_nr.s_duel,
-                        explained_bag=out_p_nr.explained_bag, unmatched_bag=out_p_nr.unmatched_bag,
-                        bag_spec_gate=out_p_nr.bag_spec_gate, library=lib_p,
-                        r_rec=out_p_nr.r_rec, r_gf=out_p_nr.r_gf, score_0=out_p_nr.score,
-                    )
-            p_nr_np = out_p_nr.score.float().cpu().numpy()
-            p_rg_np = out_p_rg.score.float().cpu().numpy()
+                out_p_nr, out_p_rg = run_unified_step_from_raw(
+                    model, raw_p, shape_p, meta_p, chunk_k=32, library=None, rag_library=lib_p
+                )
+            p_scores_cpu = torch.stack([out_p_nr.score.float(), out_p_rg.score.float()], dim=0).cpu().numpy()
+            r_scores_np = r_scores_cpu.numpy()
+            r_nr_np, r_rg_np = r_scores_np[0], r_scores_np[1]
+            p_nr_np, p_rg_np = p_scores_cpu[0], p_scores_cpu[1]
             del out_p_nr, out_p_rg, raw_p, meta_p, lib_p
 
             for b_i, b in enumerate(ch_r):
@@ -586,11 +628,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--tta", action="store_true", help="Enable zero-retraining shared-trunk SpecUni-TTA")
     p.add_argument("--eval-p-max", type=int, default=0, help="Override model.cfg.p_max during eval (0 = use checkpoint p_max)")
     p.add_argument("--denoise-mode", type=str, default="", help="Override denoise mode (empty = use checkpoint cfg.denoise_mode)")
+    p.add_argument("--no-compile", action="store_true", help="Disable torch.compile on CUDA during eval")
     p.add_argument("--export-dir", type=Path, default=None)
     args = p.parse_args(argv)
 
     t0 = time.monotonic()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    _enable_cuda_fast_math(device)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
     ck = torch.load(args.ckpt, map_location="cpu", weights_only=False)
@@ -601,6 +645,7 @@ def main(argv: list[str] | None = None) -> None:
     model = SpecUni(cfg).to(device)
     model.load_state_dict(ck["model"], strict=True)
     model.eval()
+    _maybe_compile_model(model, enable=(not args.no_compile))
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
