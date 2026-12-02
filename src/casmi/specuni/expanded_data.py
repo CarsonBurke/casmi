@@ -484,6 +484,23 @@ def compute_same_formula_weights(
     return w
 
 
+def apply_min_mass_filter(
+    base_weights: np.ndarray,
+    owner_mass: np.ndarray,
+    *,
+    min_mass: float = 0.0,
+) -> np.ndarray:
+    """Zero out owners with neutral mass `< min_mass` and renormalize active weights to mean 1.0."""
+    w = np.asarray(base_weights, dtype=np.float64).copy()
+    if min_mass > 0.0:
+        m = np.asarray(owner_mass, dtype=np.float64)
+        w[m < float(min_mass)] = 0.0
+        active = w > 0.0
+        if np.any(active):
+            w /= float(w[active].mean())
+    return w
+
+
 def _build_group_csr(
     groups: np.ndarray,
     rows: np.ndarray,
@@ -578,6 +595,7 @@ class V4ExpandedBagSource:
         domain_weights: dict[str, float] | None = None,
         min_same_formula: int = 0,
         same_formula_weight_target: int = 0,
+        min_mass: float = 0.0,
         use_tanimoto_hard: bool = False,
         tanimoto_hard_dir: Path | None = None,
     ) -> V4ExpandedBagSource:
@@ -750,14 +768,17 @@ class V4ExpandedBagSource:
         grp_uniq_counts = np.bincount(p_grps, minlength=max_p_grp)
         owner_n_sf = np.maximum(0, grp_uniq_counts[owner_group] - 1).astype(np.int32)
 
-        if min_same_formula > 0 or same_formula_weight_target > 0:
-            owner_weights = compute_same_formula_weights(
-                owner_weights,
-                owner_n_sf,
-                min_same_formula=min_same_formula,
-                same_formula_weight_target=same_formula_weight_target,
-            )
-            # Recompute effective domain share after same-formula weighting/filtering
+        if min_same_formula > 0 or same_formula_weight_target > 0 or min_mass > 0.0:
+            if min_same_formula > 0 or same_formula_weight_target > 0:
+                owner_weights = compute_same_formula_weights(
+                    owner_weights,
+                    owner_n_sf,
+                    min_same_formula=min_same_formula,
+                    same_formula_weight_target=same_formula_weight_target,
+                )
+            if min_mass > 0.0:
+                owner_weights = apply_min_mass_filter(owner_weights, owner_mass, min_mass=min_mass)
+            # Recompute effective domain share after same-formula / mass filtering
             eff_dom_sums = {d: 0.0 for d in raw_dom_counts}
             for i in range(len(owner_row)):
                 wi = float(owner_weights[i])
@@ -773,6 +794,11 @@ class V4ExpandedBagSource:
         tot_w = max(1e-12, sum(eff_dom_sums.values()))
         eff_mean_sf = (
             float(np.dot(owner_weights, owner_n_sf) / max(1e-12, float(owner_weights.sum())))
+            if len(owner_row) > 0
+            else 0.0
+        )
+        eff_mean_mass = (
+            float(np.dot(owner_weights, owner_mass) / max(1e-12, float(owner_weights.sum())))
             if len(owner_row) > 0
             else 0.0
         )
@@ -829,7 +855,9 @@ class V4ExpandedBagSource:
             "n_owners_sf_ge23": int(np.count_nonzero(owner_n_sf >= 23)),
             "min_same_formula": int(min_same_formula),
             "same_formula_weight_target": int(same_formula_weight_target),
+            "min_mass": float(min_mass),
             "eff_mean_same_formula": round(eff_mean_sf, 2),
+            "eff_mean_mass": round(eff_mean_mass, 2),
             "n_scans": int(len(o_scans)),
             "n_universe_rivals": int(len(u_rows)),
             "n_mass_pool_mols": int(len(mass_sorted_row)),

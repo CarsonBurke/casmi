@@ -1004,7 +1004,16 @@ def run_stage2a(args: argparse.Namespace) -> None:
         model = SpecUni(cfg).to(device)
         ema = copy.deepcopy(model).eval()
         if args.init_ckpt is not None and Path(args.init_ckpt).is_file():
-            if bool(getattr(args, "init_head1_only", False)):
+            if bool(getattr(args, "init_head1_and_duel", False)):
+                n_fwd, n_duel, duel_missing = model.load_head1_and_duel_from_specuni_ckpt(Path(args.init_ckpt))
+                ema.load_state_dict(model.state_dict())
+                print(
+                    f"[stage2a] --init-head1-and-duel: loaded forward_v5 ({n_fwd} tensors) + compatible duel_head "
+                    f"({n_duel} tensors, fresh_duel_missing={len(duel_missing)}) from {args.init_ckpt}; "
+                    f"all other modules freshly initialized (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})",
+                    flush=True,
+                )
+            elif bool(getattr(args, "init_head1_only", False)):
                 n_loaded = model.load_head1_from_specuni_ckpt(Path(args.init_ckpt))
                 ema.load_state_dict(model.state_dict())
                 print(
@@ -1150,6 +1159,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
     expanded_absent_frac = float(getattr(args, "expanded_absent_frac", 0.15))
     expanded_min_sf = int(getattr(args, "expanded_min_same_formula", 0))
     expanded_sf_target = int(getattr(args, "expanded_sf_weight_target", 0))
+    expanded_min_mass = float(getattr(args, "expanded_min_mass", 0.0))
     expanded_cf_prob = float(getattr(args, "expanded_cross_formula_prob", 0.50))
     expanded_th = bool(getattr(args, "expanded_tanimoto_hard", False))
     expanded_th_frac = float(getattr(args, "expanded_tanimoto_hard_frac", 0.50))
@@ -1164,12 +1174,13 @@ def run_stage2a(args: argparse.Namespace) -> None:
             domain_weights=_parse_domain_weights(args.domain_weights),
             min_same_formula=expanded_min_sf,
             same_formula_weight_target=expanded_sf_target,
+            min_mass=expanded_min_mass,
             use_tanimoto_hard=expanded_th,
         )
         print(
             f"[stage2a] enabled V4ExpandedBagSource (frac={expanded_frac:.2f}, absent_frac={expanded_absent_frac:.2f}, "
-            f"min_sf={expanded_min_sf}, sf_target={expanded_sf_target}, cf_prob={expanded_cf_prob:.2f}, "
-            f"tanimoto_hard={expanded_th}@{expanded_th_frac:.2f}): "
+            f"min_sf={expanded_min_sf}, sf_target={expanded_sf_target}, min_mass={expanded_min_mass:.1f}, "
+            f"cf_prob={expanded_cf_prob:.2f}, tanimoto_hard={expanded_th}@{expanded_th_frac:.2f}): "
             f"{json.dumps(expanded_source.audit_receipt)}",
             flush=True,
         )
@@ -1837,6 +1848,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--freeze-bottom-gnn", type=int, default=0)
     sp_2a.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False, help="Freeze Head-1 (forward_v5) completely (eval + no_grad + bit-identical EMA)")
     sp_2a.add_argument("--init-head1-only", action=argparse.BooleanOptionalAction, default=False, help="When --init-ckpt is set, load ONLY forward_v5.* weights and keep all other modules freshly initialized")
+    sp_2a.add_argument("--init-head1-and-duel", action=argparse.BooleanOptionalAction, default=False, help="When --init-ckpt is set, load forward_v5.* and compatible duel_head.* weights while keeping new peak_duel/cross_layers/atom_peak/spec/absent freshly initialized")
     sp_2a.add_argument("--l2sp-weight", type=float, default=1e-2, help="L2-SP anchor weight on trainable forward_v5 params (0 disables)")
     sp_2a.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     sp_2a.add_argument("--grad-checkpoint-layers", action=argparse.BooleanOptionalAction, default=True)
@@ -1865,6 +1877,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--expanded-absent-frac", type=float, default=0.15, help="Fraction of V4ExpandedBagSource bags with truth dropped for Head 4")
     sp_2a.add_argument("--expanded-min-same-formula", type=int, default=0, help="Minimum same-formula rivals required for V4ExpandedBagSource owner sampling")
     sp_2a.add_argument("--expanded-sf-weight-target", type=int, default=0, help="Weight V4ExpandedBagSource owners by min(n_sf, target)/target when > 0")
+    sp_2a.add_argument("--expanded-min-mass", type=float, default=0.0, help="Minimum neutral mass (Da) for active V4ExpandedBagSource owners (0 = no filter)")
     sp_2a.add_argument("--expanded-cross-formula-prob", type=float, default=0.50, help="Probability of reserving 10-ppm cross-formula rivals in V4ExpandedBagSource bags")
     sp_2a.add_argument("--expanded-tanimoto-hard", action=argparse.BooleanOptionalAction, default=False, help="Sample Tanimoto-hard same-formula near-isomers in V4ExpandedBagSource")
     sp_2a.add_argument("--expanded-tanimoto-hard-frac", type=float, default=0.50, help="Fraction of same-formula negatives drawn from top-24 Tanimoto-hard rivals")

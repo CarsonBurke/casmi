@@ -106,9 +106,9 @@ def _paired_vs(
     return out
 
 
-def _h1_per_head_breakdown(eval_dir: Path) -> dict:
-    """Compute per-head MRR@25 and std on H1-k128 (ll_fwd, r_cross, s_duel, score, rag)."""
-    p = eval_dir / "h1_k128.parquet"
+def _per_head_breakdown(eval_dir: Path, fname: str = "h1_k128.parquet") -> dict:
+    """Compute per-head MRR@25 and std on a panel (ll_fwd, r_cross, s_duel, score, rag)."""
+    p = eval_dir / fname
     if not p.is_file():
         return {}
     df = pl.read_parquet(p)
@@ -122,7 +122,7 @@ def _h1_per_head_breakdown(eval_dir: Path) -> dict:
 
 
 def _ensemble_check(eval_dir: Path, refs: dict[str, Path]) -> dict:
-    """Evaluate equal-weight z-scored/raw ensembles on H1-k128, NP500-k128, and W1 strict/disj/EnvNP."""
+    """Evaluate equal-weight ensembles on H1-k128 and NP500-k128."""
     out: dict = {}
 
     def _blend_panel(fname: str, dirs: list[Path], col: str = "specuni_rag") -> float | None:
@@ -146,12 +146,22 @@ def _ensemble_check(eval_dir: Path, refs: dict[str, Path]) -> dict:
         base = base.with_columns(expr.alias("_ens"))
         return round(float(mrr25_per_query(base, "bag_id", "is_true", "_ens")["mrr25"].mean()), 5)
 
-    for name, ref_dirs in (
+    combos: list[tuple[str, list[Path]]] = [
         ("new+v7_base", [eval_dir, refs["v7_base"]]),
         ("new+v7_c1v3", [eval_dir, refs["v7_c1v3"]]),
         ("new+data10x_v1", [eval_dir, refs["data10x_v1"]]),
         ("new+v7_base+data10x_v1", [eval_dir, refs["v7_base"], refs["data10x_v1"]]),
-    ):
+    ]
+    if "data10x_v4" in refs:
+        combos.append(("new+data10x_v4", [eval_dir, refs["data10x_v4"]]))
+        combos.append(("new+v7_base+data10x_v1+data10x_v4", [eval_dir, refs["v7_base"], refs["data10x_v1"], refs["data10x_v4"]]))
+    if "v19" in refs:
+        combos.append(("new+v19", [eval_dir, refs["v19"]]))
+        combos.append(("new+v7_base+data10x_v1+v19", [eval_dir, refs["v7_base"], refs["data10x_v1"], refs["v19"]]))
+    if "data10x_v4" in refs and "v19" in refs:
+        combos.append(("new+v7_base+data10x_v4+v19", [eval_dir, refs["v7_base"], refs["data10x_v4"], refs["v19"]]))
+
+    for name, ref_dirs in combos:
         if not all(d.is_dir() for d in ref_dirs):
             continue
         rec: dict = {}
@@ -185,6 +195,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--expanded-absent-frac", type=float, default=0.15)
     p.add_argument("--expanded-min-same-formula", type=int, default=0)
     p.add_argument("--expanded-sf-weight-target", type=int, default=0)
+    p.add_argument("--expanded-min-mass", type=float, default=0.0)
     p.add_argument("--expanded-cross-formula-prob", type=float, default=0.50)
     p.add_argument("--expanded-tanimoto-hard", action=argparse.BooleanOptionalAction, default=False)
     p.add_argument("--expanded-tanimoto-hard-frac", type=float, default=0.50)
@@ -197,6 +208,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--denoise-mode", type=str, default="ABC")
     p.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False)
     p.add_argument("--init-head1-only", action=argparse.BooleanOptionalAction, default=False)
+    p.add_argument("--init-head1-and-duel", action=argparse.BooleanOptionalAction, default=False)
     p.add_argument("--l2sp-weight", type=float, default=1e-2)
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args(argv)
@@ -228,6 +240,7 @@ def main(argv: list[str] | None = None) -> None:
             "--expanded-absent-frac", str(args.expanded_absent_frac),
             "--expanded-min-same-formula", str(args.expanded_min_same_formula),
             "--expanded-sf-weight-target", str(args.expanded_sf_weight_target),
+            "--expanded-min-mass", str(args.expanded_min_mass),
             "--expanded-cross-formula-prob", str(args.expanded_cross_formula_prob),
             "--denoise-mode", str(args.denoise_mode),
             "--batch-bags", str(args.batch_bags),
@@ -246,7 +259,9 @@ def main(argv: list[str] | None = None) -> None:
         ]
         if args.freeze_head1:
             s2a_argv.append("--freeze-head1")
-        if args.init_head1_only:
+        if args.init_head1_and_duel:
+            s2a_argv.append("--init-head1-and-duel")
+        elif args.init_head1_only:
             s2a_argv.append("--init-head1-only")
         if args.init_ckpt is not None:
             s2a_argv.extend(["--init-ckpt", str(args.init_ckpt)])
@@ -315,6 +330,7 @@ def main(argv: list[str] | None = None) -> None:
         "--batch-queries", "2",
         "--rag-eval",
         "--tta",
+        "--no-compile",
         "--export-dir", str(export_dir),
     ]
     if Path(args.c1_cache_dir).is_dir():
@@ -336,10 +352,20 @@ def main(argv: list[str] | None = None) -> None:
     d10x_v4_eval = DATA / "tmp/specuni_data10x_v4_20261201/eval_full"
     if d10x_v4_eval.is_dir() and d10x_v4_eval.resolve() != eval_dir.resolve():
         comp["vs_data10x_v4"] = _paired_vs(eval_dir, d10x_v4_eval, "data10x_v4")
-    comp["h1_per_head"] = _h1_per_head_breakdown(eval_dir)
+    v19_eval = DATA / "tmp/specuni_v19_peakduel_s3_20261201/eval_full"
+    if v19_eval.is_dir() and v19_eval.resolve() != eval_dir.resolve():
+        comp["vs_v19_peakduel_s3"] = _paired_vs(eval_dir, v19_eval, "v19_peakduel_s3")
+    comp["h1_per_head"] = _per_head_breakdown(eval_dir, "h1_k128.parquet")
+    comp["np500_per_head"] = _per_head_breakdown(eval_dir, "np500_k128.parquet")
     comp["ensembles"] = _ensemble_check(
         eval_dir,
-        {"v7_base": v7_eval, "v7_c1v3": v7_c1_eval, "data10x_v1": d10x_v1_eval},
+        {
+            "v7_base": v7_eval,
+            "v7_c1v3": v7_c1_eval,
+            "data10x_v1": d10x_v1_eval,
+            "data10x_v4": d10x_v4_eval,
+            "v19": v19_eval,
+        },
     )
     if ckpt_2a.is_file():
         ck2a = torch.load(ckpt_2a, map_location="cpu", weights_only=False)
