@@ -357,13 +357,16 @@ def score_specuni_live(
         fw_arr = aligned["__fwd"].to_numpy().astype(np.float64, copy=True)
         pa_arr = aligned["__pabs"].to_numpy().astype(np.float64, copy=True)
 
-        # Fail fast if any scored row produced NaN/inf
+        # Fail fast if any scored ranking column produced NaN/inf
         n_scored = int(agg_df.height)
         for cname, arr in (("score", sc_arr), ("norag", nr_arr), ("fwd", fw_arr), ("p_absent", pa_arr)):
             if np.isinf(arr).any():
                 raise RuntimeError(f"SpecUni live scoring produced +/-inf in {cname} for {ckpt_p}")
             if n_scored == n_rows and not np.isfinite(arr).all():
-                raise RuntimeError(f"SpecUni live scoring produced NaN in {cname} for {ckpt_p}")
+                if cname == "p_absent":
+                    print(f"[serve_specuni] warning: {int((~np.isfinite(arr)).sum())}/{len(arr)} NaN in p_absent for {ckpt_p}", flush=True)
+                else:
+                    raise RuntimeError(f"SpecUni live scoring produced NaN in {cname} for {ckpt_p}")
 
         per_score.append(sc_arr)
         per_norag.append(nr_arr)

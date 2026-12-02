@@ -38,8 +38,11 @@ from casmi.inverse.annotate import formula_counts
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[2]
-NP500_DIR = ROOT / "data/tmp/verifier_20261122/np500"
-NP500_SPECTRA = ROOT / "data/bench/np-series/input-v1/input/spectra_store"
+DATA_ROOT = ROOT if (ROOT / "data/cache").exists() else ROOT.parents[1]
+NP500_DIR = DATA_ROOT / "data/tmp/verifier_20261122/np500"
+NP500_SPECTRA = DATA_ROOT / "data/bench/np-series/input-v1/input/spectra_store"
+NOVEL_Z_PATH = DATA_ROOT / "data/aligned/holdouts/novel_z.parquet"
+STRUCTURES_PATH = DATA_ROOT / "data/corpus/structures.parquet"
 ENCODE = 64
 CHUNK = 23
 PLACEBO_SHIFT = 17
@@ -80,8 +83,8 @@ def _external_acquired(spectra: SpectrumStore, q_spectra: list[np.ndarray], voca
 
 
 def _load_clean_z(pack: WriterPack, max_spectra: int) -> tuple[np.ndarray, np.ndarray, list[np.ndarray], pl.DataFrame]:
-    hq = holdout_queries(pack, NOVEL_Z).filter(pl.col("pool").is_in(["z_np", "z_other"])).sort("qid")
-    truths = pl.read_parquet(STRUCTURES, columns=["mol_id", "smiles", "key", "formula"]).join(
+    hq = holdout_queries(pack, NOVEL_Z_PATH).filter(pl.col("pool").is_in(["z_np", "z_other"])).sort("qid")
+    truths = pl.read_parquet(STRUCTURES_PATH, columns=["mol_id", "smiles", "key", "formula"]).join(
         hq.select(pl.col("mol_id").cast(pl.UInt32)), on="mol_id", how="right", maintain_order="right"
     )
     qids = hq["qid"].to_numpy().astype(np.int64)
