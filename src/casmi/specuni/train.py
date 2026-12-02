@@ -467,8 +467,17 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
         model.recycle_layer = torch.compile(model.recycle_layer, dynamic=True)  # type: ignore[assignment]
     if model.post_cand is not None:
         model.post_cand = torch.compile(model.post_cand, dynamic=True)  # type: ignore[assignment]
-    # Compile the ENTIRE SpecUniDuelHead as ONE graph (eliminates ~150 eager ops + 8 Dynamo dispatches per step!)
-    model.duel_head = torch.compile(model.duel_head, dynamic=True)  # type: ignore[assignment]
+    # Compile SpecUniDuelHead (at d_cross!=256, compile heavy inner blocks to avoid Inductor CantSplit on symbolic G*K*d_duel)
+    if int(model.cfg.d_cross) == 256:
+        model.duel_head = torch.compile(model.duel_head, dynamic=True)  # type: ignore[assignment]
+    else:
+        for i in range(len(model.duel_head.obs_axial)):
+            model.duel_head.obs_axial[i] = torch.compile(model.duel_head.obs_axial[i], dynamic=True)  # type: ignore[assignment]
+        for i in range(len(model.duel_head.abs_axial)):
+            model.duel_head.abs_axial[i] = torch.compile(model.duel_head.abs_axial[i], dynamic=True)  # type: ignore[assignment]
+        if model.duel_head.peak_duel is not None:
+            model.duel_head.peak_duel = torch.compile(model.duel_head.peak_duel, dynamic=True)  # type: ignore[assignment]
+        model.duel_head.duel_mlp = torch.compile(model.duel_head.duel_mlp, dynamic=True)  # type: ignore[assignment]
     model.run_head4_absent = torch.compile(model.run_head4_absent, dynamic=True)  # type: ignore[method-assign]
 
 
@@ -482,6 +491,7 @@ def run_profile(args: argparse.Namespace) -> None:
     v9o = bool(getattr(args, "v9_obs", False))
     cfg = SpecUniConfig.from_v5_run_dir(
         V5_RUN_DIR,
+        d_cross=int(getattr(args, "d_cross", 256)),
         cross_layers=args.cross_layers,
         duel_axial_layers=args.duel_axial_layers,
         layerscale_init=args.layerscale_init,
@@ -965,6 +975,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
         v9o = bool(getattr(args, "v9_obs", False))
         cfg = SpecUniConfig.from_v5_run_dir(
             V5_RUN_DIR,
+            d_cross=int(getattr(args, "d_cross", 256)),
             cross_layers=args.cross_layers,
             duel_axial_layers=args.duel_axial_layers,
             layerscale_init=args.layerscale_init,
@@ -1766,10 +1777,13 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--batch-bags", type=int, default=8)
     sp_p.add_argument("--cands", type=int, default=16)
     sp_p.add_argument("--train-s-max", type=int, default=6)
+    sp_p.add_argument("--d-cross", type=int, default=256)
     sp_p.add_argument("--cross-layers", type=int, default=3)
     sp_p.add_argument("--duel-axial-layers", type=int, default=2)
     sp_p.add_argument("--layerscale-init", type=float, default=0.0)
     sp_p.add_argument("--freeze-bottom-gnn", type=int, default=4)
+    sp_p.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False)
+    sp_p.add_argument("--l2sp-weight", type=float, default=1e-2)
     sp_p.add_argument("--backbone-lr-scale", type=float, default=0.15)
     sp_p.add_argument("--bottom-gnn-lr-scale", type=float, default=None)
     sp_p.add_argument("--bottom-gnn-layers", type=int, default=3)
@@ -1799,6 +1813,12 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--grammar-free-heads", type=int, default=4)
     sp_p.add_argument("--gf-unexplained-only", action="store_true")
     sp_p.add_argument("--use-mass-self-cal", action="store_true")
+    sp_p.add_argument("--use-atom-peak", action="store_true")
+    sp_p.add_argument("--atom-peak-dim", type=int, default=128)
+    sp_p.add_argument("--atom-peak-heads", type=int, default=4)
+    sp_p.add_argument("--atom-peak-gate-init", type=float, default=0.0)
+    sp_p.add_argument("--use-peak-duel", action="store_true")
+    sp_p.add_argument("--peak-duel-dim", type=int, default=64)
     sp_p.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_p.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
@@ -1821,6 +1841,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--batch-bags", type=int, default=4)
     sp_2a.add_argument("--cands", type=int, default=16)
     sp_2a.add_argument("--train-s-max", type=int, default=6)
+    sp_2a.add_argument("--d-cross", type=int, default=256)
     sp_2a.add_argument("--cross-layers", type=int, default=3)
     sp_2a.add_argument("--duel-axial-layers", type=int, default=2)
     sp_2a.add_argument("--layerscale-init", type=float, default=0.0)
