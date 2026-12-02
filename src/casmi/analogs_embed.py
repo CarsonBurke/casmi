@@ -49,6 +49,27 @@ class SpecEmbedConfig:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class SpecEmbedV2Config:
+    """Architecture configuration for SpecEmbed-ANN v2 (Mass-Invariant Dual-Channel Encoder, ~6.9M params)."""
+
+    d_model: int = 256
+    n_layers: int = 3
+    n_heads: int = 8
+    ffn_mult: int = 4
+    n_pma_slots: int = 2
+    max_peaks: int = 96
+    n_adducts: int = 64
+    n_polarities: int = 3
+    n_freq: int = 32
+    dropout: float = 0.05
+    init_temp: float = 0.07
+    prec_mask_da: float = 1.5
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
 def adduct_neutral_offset_lut(adduct_names: list[str] | tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
     """Build `(offset_lut, polarity_lut)` indexed by `adduct_id` (`0..len-1`).
 
@@ -402,6 +423,164 @@ class SpecEmbedEncoder(nn.Module):
         return z, gate
 
 
+class SpecEmbedEncoderV2(nn.Module):
+    """SpecEmbed-ANN v2: Mass-Invariant Dual-Channel (Fragment-m/z + Neutral-Loss) Transformer Encoder.
+
+    Eliminates the `p_mz + p_nl = pmz` exact-mass shortcut of v1 by:
+      1. Taking ZERO precursor mass (`pmz`) or `neutral_mass` global features.
+      2. Masking unfragmented precursor peaks (`p_nl <= prec_mask_da`, fallback to all peaks if <2 remain)
+         and re-normalizing fragment intensities over kept peaks for collision-energy invariance.
+      3. Encoding fragment m/z (`p_mz`) and neutral losses (`p_nl`) in two completely separate Transformer
+         streams (no token ever sees both `p_mz` and `p_nl` together), fused only after PMA pooling.
+    """
+
+    def __init__(self, cfg: SpecEmbedV2Config | None = None) -> None:
+        super().__init__()
+        self.cfg = cfg or SpecEmbedV2Config()
+        d = self.cfg.d_model
+        nf = self.cfg.n_freq
+
+        self.mz_enc = SinusoidalMassEncoder(n_freq=nf, min_period=0.02, max_period=1000.0)
+        self.nl_enc = SinusoidalMassEncoder(n_freq=nf, min_period=0.02, max_period=1000.0)
+
+        self.adduct_emb = nn.Embedding(self.cfg.n_adducts, d)
+        self.polarity_emb = nn.Embedding(self.cfg.n_polarities, d)
+
+        # Single-channel peak features: 2*nf (mass) + 5 scalars (mass/1000, log_int, rel_int, sqrt_int, rank)
+        ch_in = 2 * nf + 5
+        self.frag_in_proj = nn.Sequential(
+            nn.Linear(ch_in, d),
+            nn.LayerNorm(d),
+            nn.SiLU(),
+            nn.Linear(d, d),
+        )
+        self.nl_in_proj = nn.Sequential(
+            nn.Linear(ch_in, d),
+            nn.LayerNorm(d),
+            nn.SiLU(),
+            nn.Linear(d, d),
+        )
+
+        # Mass-free global summary tokens (only log peak count + adduct/polarity context)
+        self.frag_cls = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+        self.nl_cls = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+        self.npeak_proj = nn.Linear(1, d)
+
+        self.frag_blocks = nn.ModuleList(
+            [
+                _TransformerBlock(d, self.cfg.n_heads, self.cfg.ffn_mult, self.cfg.dropout)
+                for _ in range(self.cfg.n_layers)
+            ]
+        )
+        self.nl_blocks = nn.ModuleList(
+            [
+                _TransformerBlock(d, self.cfg.n_heads, self.cfg.ffn_mult, self.cfg.dropout)
+                for _ in range(self.cfg.n_layers)
+            ]
+        )
+        self.frag_norm = nn.LayerNorm(d)
+        self.nl_norm = nn.LayerNorm(d)
+        self.frag_pma = _PMAPooling(d, self.cfg.n_heads, self.cfg.n_pma_slots, self.cfg.ffn_mult)
+        self.nl_pma = _PMAPooling(d, self.cfg.n_heads, self.cfg.n_pma_slots, self.cfg.ffn_mult)
+
+        fused_dim = 2 * self.cfg.n_pma_slots * d
+        self.head = nn.Sequential(
+            nn.Linear(fused_dim, 2 * d),
+            nn.LayerNorm(2 * d),
+            nn.SiLU(),
+            nn.Linear(2 * d, d),
+        )
+        self.scan_gate = nn.Linear(d, 1)
+        self.log_temp = nn.Parameter(torch.tensor(math.log(1.0 / self.cfg.init_temp), dtype=torch.float32))
+
+    @property
+    def logit_scale(self) -> torch.Tensor:
+        return self.log_temp.exp().clamp(1.0, 50.0)
+
+    def forward(
+        self,
+        p_mz: torch.Tensor,
+        p_nl: torch.Tensor,
+        p_int: torch.Tensor,
+        p_mask: torch.Tensor,
+        pmz: torch.Tensor,  # noqa: ARG002 - intentionally ignored for strict mass invariance
+        neutral_mass: torch.Tensor,  # noqa: ARG002 - intentionally ignored for strict mass invariance
+        adduct_id: torch.Tensor,
+        polarity_id: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        b, p = p_mz.shape
+        dtype = p_mz.dtype
+
+        # Strip unfragmented precursor peaks (p_nl <= prec_mask_da) when >= 2 fragment peaks remain
+        non_prec = p_mask & (p_nl > float(self.cfg.prec_mask_da))
+        use_non_prec = non_prec.sum(dim=-1, keepdim=True) >= 2
+        eff_mask = torch.where(use_non_prec, non_prec, p_mask)
+
+        # Re-normalize peak intensities over eff_mask (collision-energy invariance)
+        w_eff = p_int.clamp_min(0.0) * eff_mask.to(dtype)
+        w_sum = w_eff.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+        rel_int = w_eff / w_sum
+        log_int = torch.log1p(rel_int * 100.0) / math.log(101.0)
+        sqrt_int = torch.sqrt(rel_int.clamp_min(0.0))
+        rank = torch.arange(p, device=p_mz.device, dtype=dtype).unsqueeze(0).expand(b, -1) / float(max(p, 1))
+
+        ctx = self.adduct_emb(adduct_id) + self.polarity_emb(polarity_id)  # (B, D)
+        n_peaks_log = (torch.log1p(eff_mask.sum(dim=-1).to(dtype)) / 5.0).unsqueeze(-1)
+        npeak_emb = self.npeak_proj(n_peaks_log)  # (B, D)
+        eff_f = eff_mask.unsqueeze(-1).to(dtype)
+
+        # Stream A: Fragment m/z ONLY
+        frag_feats = torch.cat(
+            [
+                self.mz_enc(p_mz),
+                (p_mz / 1000.0).unsqueeze(-1),
+                log_int.unsqueeze(-1),
+                rel_int.unsqueeze(-1),
+                sqrt_int.unsqueeze(-1),
+                rank.unsqueeze(-1),
+            ],
+            dim=-1,
+        )
+        frag_tok = (self.frag_in_proj(frag_feats) + ctx.unsqueeze(1)) * eff_f
+        frag_g = self.frag_cls.expand(b, -1, -1) + (ctx + npeak_emb).unsqueeze(1)
+        x_frag = torch.cat([frag_g, frag_tok], dim=1)
+
+        # Stream B: Neutral loss ONLY
+        nl_feats = torch.cat(
+            [
+                self.nl_enc(p_nl),
+                (p_nl / 1000.0).unsqueeze(-1),
+                log_int.unsqueeze(-1),
+                rel_int.unsqueeze(-1),
+                sqrt_int.unsqueeze(-1),
+                rank.unsqueeze(-1),
+            ],
+            dim=-1,
+        )
+        nl_tok = (self.nl_in_proj(nl_feats) + ctx.unsqueeze(1)) * eff_f
+        nl_g = self.nl_cls.expand(b, -1, -1) + (ctx + npeak_emb).unsqueeze(1)
+        x_nl = torch.cat([nl_g, nl_tok], dim=1)
+
+        valid = torch.cat([torch.ones((b, 1), device=p_mask.device, dtype=torch.bool), eff_mask], dim=1)
+        key_bias = torch.where(
+            valid,
+            torch.zeros((), device=x_frag.device, dtype=x_frag.dtype),
+            torch.full((), -1e4, device=x_frag.device, dtype=x_frag.dtype),
+        )[:, None, None, :]
+
+        for blk in self.frag_blocks:
+            x_frag = blk(x_frag, key_bias)
+        for blk in self.nl_blocks:
+            x_nl = blk(x_nl, key_bias)
+
+        p_frag = self.frag_pma(self.frag_norm(x_frag), key_bias)
+        p_nl_out = self.nl_pma(self.nl_norm(x_nl), key_bias)
+        raw_z = self.head(torch.cat([p_frag, p_nl_out], dim=-1))
+        z = F.normalize(raw_z.float(), dim=-1)
+        gate = self.scan_gate(raw_z).squeeze(-1).float()
+        return z, gate
+
+
 def pool_bag_embeddings(
     z_scans: torch.Tensor,
     gate_scans: torch.Tensor,
@@ -464,19 +643,24 @@ def merge_union_rankings(
     return merged
 
 
-def load_specembed_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[SpecEmbedEncoder, dict]:
-    """Load a trained `SpecEmbedEncoder` checkpoint onto `device` in strict eval mode."""
+def load_specembed_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[nn.Module, dict]:
+    """Load a trained `SpecEmbedEncoder` (v1) or `SpecEmbedEncoderV2` (v2) checkpoint onto `device` in eval mode."""
     p = Path(ckpt_path)
     if not p.is_file():
         raise FileNotFoundError(f"SpecEmbed checkpoint not found: {p}")
     ck = torch.load(p, map_location="cpu", weights_only=False)
-    cfg = SpecEmbedConfig(**ck["cfg"])
+    arch = str(ck.get("arch", "specembed_ann_v1"))
     sd = ck["state_dict"] if "state_dict" in ck else ck["model"]
-    model = SpecEmbedEncoder(cfg).to(device)
+    if arch == "specembed_ann_v2":
+        cfg = SpecEmbedV2Config(**ck["cfg"])
+        model: nn.Module = SpecEmbedEncoderV2(cfg).to(device)
+    else:
+        cfg = SpecEmbedConfig(**ck["cfg"])
+        model = SpecEmbedEncoder(cfg).to(device)
     model.load_state_dict(sd, strict=True)
     model.eval()
     meta = {
-        "arch": "specembed_ann_v1",
+        "arch": arch,
         "ckpt": str(p),
         "params": int(sum(param.numel() for param in model.parameters())),
         "d_model": int(cfg.d_model),
