@@ -53,6 +53,9 @@ from casmi.v8_unify.replay import (  # noqa: E402
 )
 from casmi.v10_native.serve import (  # noqa: E402
     DEFAULT_C1_CKPT,
+    DEFAULT_LIBRARY_GNPS,
+    DEFAULT_SPECEMBED_CKPT,
+    DEFAULT_SPECEMBED_INDEX,
     DEFAULT_SPECUNI_CKPTS,
     V10NativeConfig,
     V10NativeDecisionParams,
@@ -76,9 +79,21 @@ V3_FLAGSHIP_ALLC1_CKPTS: tuple[str, ...] = (
     "runs/specuni/v7_arch_c1_unified_v3/ema_stage2b.pt",
 )
 
+V10_ARM_D_ALLC1_CKPTS: tuple[str, ...] = (
+    "runs/specuni/v19_peakduel_s3_c1rag/ema_stage2b.pt",
+    "runs/specuni/data10x_v3_c1rag/ema_stage2b.pt",
+    "runs/specuni/data10x_v1_c1rag/ema_stage2b.pt",
+    "runs/specuni/v7_arch_c1_unified_v3/ema_stage2b.pt",
+)
+
 ARM_PRESETS: dict[str, tuple[str, ...]] = {
     "arm_a_v2_ceil": V2_ARM_A_CKPTS,
     "arm_b_flagship_c1v3": V3_FLAGSHIP_ALLC1_CKPTS,
+}
+
+V10_RC_ARM_PRESETS: dict[str, tuple[str, ...]] = {
+    "arm_c_v4": V3_FLAGSHIP_ALLC1_CKPTS,
+    "arm_d_v3": V10_ARM_D_ALLC1_CKPTS,
 }
 
 WC2_SWEEP_PROFILES: dict[str, dict[str, float]] = {
@@ -180,19 +195,20 @@ def _evaluate_arms_on_panel(
     workers: int,
 ) -> dict[str, dict]:
     """Re-combine per-model scores into each arm and sweep decision-layer w_c2 (zero extra GPU work)."""
-    meta_by_ckpt = {m["ckpt"]: m for m in model_metas}
+    meta_by_ckpt = {str(Path(m["ckpt"]).resolve()): m for m in model_metas}
+    pm_by_res = {str(Path(k).resolve()): v for k, v in per_model.items()}
     grp_ids = scored_slate["qid"].to_numpy()
     n_queries = int(owners.height)
     arm_results: dict[str, dict] = {}
     key_map: dict[str, str] | None = None
 
     for arm_name, arm_paths in arms.items():
-        p_strs = [str(p) for p in arm_paths]
+        p_strs = [str(p.resolve()) for p in arm_paths]
         su_rag, su_norag, su_fwd, su_pabs = combine_specuni_ensemble(
-            [per_model[s]["rag"] for s in p_strs],
-            [per_model[s]["norag"] for s in p_strs],
-            [per_model[s]["fwd"] for s in p_strs],
-            [per_model[s]["p_absent"] for s in p_strs],
+            [pm_by_res[s]["rag"] for s in p_strs],
+            [pm_by_res[s]["norag"] for s in p_strs],
+            [pm_by_res[s]["fwd"] for s in p_strs],
+            [pm_by_res[s]["p_absent"] for s in p_strs],
             grp_ids,
         )
         arm_slate = scored_slate.with_columns(
@@ -265,6 +281,11 @@ def _eval_h1(
     workers: int,
     arms: dict[str, list[Path]] | None = None,
     extra_c1_passes: list[tuple[str, Path, list[Path]]] | None = None,
+    *,
+    use_union_rag: bool = False,
+    specembed_ckpt: Path | None = None,
+    specembed_index_dir: Path | None = None,
+    library_gnps_dir: Path | None = None,
 ) -> dict:
     h1_out = out_dir / "h1"
     h1_out.mkdir(parents=True, exist_ok=True)
@@ -275,6 +296,8 @@ def _eval_h1(
     )
     per_model: dict[str, dict[str, np.ndarray]] = {}
     extra_c1_out: dict[str, dict] = {}
+    h1_corpus = data_root / "tmp/lead/h1e2e/run/tree/data/corpus"
+    ref_root = library_gnps_dir if (use_union_rag and library_gnps_dir is not None) else h1_corpus
     summary = serve_v10_native(
         slots=panel.slots,
         pack_queries=pack_queries,
@@ -285,11 +308,15 @@ def _eval_h1(
         config=cfg,
         workers=workers,
         query_store_dir=data_root / "tmp/lead/h1e2e/run/tree/data/test/spectra_store",
-        reference_root=data_root / "tmp/lead/h1e2e/run/tree/data/corpus",
+        reference_root=ref_root,
         hybrid_hits=data_root / "tmp/lead/h1e2e/run/tree/data/test/work/analogs.parquet",
         hybrid_queries=pack_dir / "queries.parquet",
+        specembed_ckpt=specembed_ckpt if use_union_rag else None,
+        specembed_index_dir=specembed_index_dir if use_union_rag else None,
+        flash_reference_root=h1_corpus if use_union_rag else None,
         c1_ckpt=c1_ckpt,
-        c1_corpus_dir=data_root / "tmp/lead/h1e2e/run/tree/data/corpus",
+        c1_corpus_dir=ref_root,
+        c1_allow_cross_polarity=True,
         per_model_out=per_model,
         extra_c1_passes=extra_c1_passes,
         extra_c1_out=extra_c1_out,
@@ -316,6 +343,8 @@ def _eval_h1(
         "dup_metric_key_qids": summary["decision"]["dup_metric_key_qids"],
         "peak_vram_gib": summary["specuni"]["peak_vram_gib"],
         "specuni_wall_s": su_wall,
+        "union_rag_s": summary.get("union_rag_s", 0.0),
+        "union_rag": summary.get("union_rag"),
         "library_sidecar_s": summary["library_sidecar_s"],
         "c1_live_s": summary["c1_live_s"],
         "c1_live": summary.get("c1_live"),
@@ -363,6 +392,11 @@ def _eval_np500(
     workers: int,
     arms: dict[str, list[Path]] | None = None,
     extra_c1_passes: list[tuple[str, Path, list[Path]]] | None = None,
+    *,
+    use_union_rag: bool = False,
+    specembed_ckpt: Path | None = None,
+    specembed_index_dir: Path | None = None,
+    library_gnps_dir: Path | None = None,
 ) -> dict:
     np_out = out_dir / "np500"
     np_out.mkdir(parents=True, exist_ok=True)
@@ -379,6 +413,7 @@ def _eval_np500(
 
     per_model: dict[str, dict[str, np.ndarray]] = {}
     extra_c1_out: dict[str, dict] = {}
+    ref_root = library_gnps_dir if (use_union_rag and library_gnps_dir is not None) else (data_root / "library")
     summary = serve_v10_native(
         slots=panel.slots,
         pack_queries=pack_queries,
@@ -389,12 +424,17 @@ def _eval_np500(
         config=cfg,
         workers=workers,
         query_store_dir=data_root / "bench/np-series/input-v1/input/spectra_store",
-        reference_root=data_root / "library",
+        reference_root=ref_root,
         hybrid_hits=v4_hits_p,
         hybrid_queries=np_tdir / "queries.parquet",
+        specembed_ckpt=specembed_ckpt if use_union_rag else None,
+        specembed_index_dir=specembed_index_dir if use_union_rag else None,
+        flash_reference_root=(data_root / "library") if use_union_rag else None,
+        rag_exclude_keys=v4_exclude_keys if use_union_rag else None,
         c1_ckpt=c1_ckpt,
-        c1_corpus_dir=data_root / "library",
+        c1_corpus_dir=ref_root,
         c1_exclude_keys=v4_exclude_keys,
+        c1_allow_cross_polarity=True,
         per_model_out=per_model,
         extra_c1_passes=extra_c1_passes,
         extra_c1_out=extra_c1_out,
@@ -421,6 +461,8 @@ def _eval_np500(
         "dup_metric_key_qids": summary["decision"]["dup_metric_key_qids"],
         "peak_vram_gib": summary["specuni"]["peak_vram_gib"],
         "specuni_wall_s": su_wall,
+        "union_rag_s": summary.get("union_rag_s", 0.0),
+        "union_rag": summary.get("union_rag"),
         "library_sidecar_s": summary["library_sidecar_s"],
         "c1_live_s": summary["c1_live_s"],
         "c1_live": summary.get("c1_live"),
@@ -546,21 +588,23 @@ def _eval_swapguard(
     if arms:
         arm_sg: dict[str, dict] = {}
         for arm_name, arm_paths in arms.items():
-            p_strs = [str(p) for p in arm_paths]
+            pm_tbl = {str(Path(k).resolve()): v for k, v in per_model_by_split["table"].items()}
+            pm_prm = {str(Path(k).resolve()): v for k, v in per_model_by_split["table_perm"].items()}
+            p_strs = [str(p.resolve()) for p in arm_paths]
             rt_q = scored["table"]["qid"].to_numpy()
             pm_q = scored["table_perm"]["qid"].to_numpy()
             _, rt_nr, _, _ = combine_specuni_ensemble(
-                [per_model_by_split["table"][s]["rag"] for s in p_strs],
-                [per_model_by_split["table"][s]["norag"] for s in p_strs],
-                [per_model_by_split["table"][s]["fwd"] for s in p_strs],
-                [per_model_by_split["table"][s]["p_absent"] for s in p_strs],
+                [pm_tbl[s]["rag"] for s in p_strs],
+                [pm_tbl[s]["norag"] for s in p_strs],
+                [pm_tbl[s]["fwd"] for s in p_strs],
+                [pm_tbl[s]["p_absent"] for s in p_strs],
                 rt_q,
             )
             _, pm_nr, _, _ = combine_specuni_ensemble(
-                [per_model_by_split["table_perm"][s]["rag"] for s in p_strs],
-                [per_model_by_split["table_perm"][s]["norag"] for s in p_strs],
-                [per_model_by_split["table_perm"][s]["fwd"] for s in p_strs],
-                [per_model_by_split["table_perm"][s]["p_absent"] for s in p_strs],
+                [pm_prm[s]["rag"] for s in p_strs],
+                [pm_prm[s]["norag"] for s in p_strs],
+                [pm_prm[s]["fwd"] for s in p_strs],
+                [pm_prm[s]["p_absent"] for s in p_strs],
                 pm_q,
             )
             arm_sg[arm_name] = _compute_swapguard_metrics(
@@ -585,6 +629,19 @@ def main() -> None:
         action="store_true",
         help="Score 6 unique models once/panel with C1 v3 (Arm A vs Arm B) + 4 flagship models with C1PeakFormer v2 (Arm C)",
     )
+    ap.add_argument(
+        "--compare-v10-rc",
+        action="store_true",
+        help="Score 5 unique All-C1 models once/panel with C1PeakFormer v2 comparing Arm C (data10x_v4) vs Arm D (data10x_v3)",
+    )
+    ap.add_argument(
+        "--use-union-rag",
+        action="store_true",
+        help="Wire SpecEmbed-ANN v1 Union RAG + data/library_gnps (404k) for both LibrarySidecar v3 and C1PeakFormer v2",
+    )
+    ap.add_argument("--specembed-ckpt", type=Path, default=None)
+    ap.add_argument("--specembed-index", type=Path, default=None)
+    ap.add_argument("--library-gnps", type=Path, default=None)
     ap.add_argument("--specuni-ckpt", action="append", default=None, help="Override SpecUni checkpoint list")
     ap.add_argument("--c1-ckpt", type=Path, default=None)
     ap.add_argument("--c1-peakformer-ckpt", type=Path, default=None, help="Optional C1PeakFormer v2 checkpoint for Arm C")
@@ -605,10 +662,17 @@ def main() -> None:
     )
     arms: dict[str, list[Path]] | None = None
     extra_c1_passes: list[tuple[str, Path, list[Path]]] | None = None
-    if args.compare_arms:
+    if args.compare_v10_rc:
+        arms = {name: [runs_base / rel for rel in rels] for name, rels in V10_RC_ARM_PRESETS.items()}
+        seen: dict[str, Path] = {}
+        for plist in arms.values():
+            for p in plist:
+                seen.setdefault(str(p), p)
+        ckpt_paths = list(seen.values())
+    elif args.compare_arms:
         arms = {name: [runs_base / rel for rel in rels] for name, rels in ARM_PRESETS.items()}
         # Deduplicated union of all checkpoints across Arms A & B (6 unique checkpoints)
-        seen: dict[str, Path] = {}
+        seen = {}
         for plist in arms.values():
             for p in plist:
                 seen.setdefault(str(p), p)
@@ -635,6 +699,9 @@ def main() -> None:
     default_c1 = runs_base / ("runs/c1_matcher/v3/best.pt" if args.compare_arms else DEFAULT_C1_CKPT)
     c1_candidate = args.c1_ckpt if args.c1_ckpt is not None else default_c1
     c1_ckpt = c1_candidate if c1_candidate.is_file() else None
+    se_ckpt = args.specembed_ckpt if args.specembed_ckpt is not None else (runs_base / DEFAULT_SPECEMBED_CKPT)
+    se_idx = args.specembed_index if args.specembed_index is not None else (args.data_root.parent / DEFAULT_SPECEMBED_INDEX)
+    gnps_dir = args.library_gnps if args.library_gnps is not None else (args.data_root.parent / DEFAULT_LIBRARY_GNPS)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     cfg = V10NativeConfig(
         top_k=args.top_k,
@@ -666,13 +733,35 @@ def main() -> None:
         for panel_name in panels:
             if panel_name == "h1":
                 results["panels"]["h1"] = _eval_h1(
-                    args.data_root, ckpt_paths, c1_ckpt, args.out, device, cfg, workers,
-                    arms=arms, extra_c1_passes=extra_c1_passes,
+                    args.data_root,
+                    ckpt_paths,
+                    c1_ckpt,
+                    args.out,
+                    device,
+                    cfg,
+                    workers,
+                    arms=arms,
+                    extra_c1_passes=extra_c1_passes,
+                    use_union_rag=args.use_union_rag,
+                    specembed_ckpt=se_ckpt,
+                    specembed_index_dir=se_idx,
+                    library_gnps_dir=gnps_dir,
                 )
             elif panel_name == "np500":
                 results["panels"]["np500"] = _eval_np500(
-                    args.data_root, ckpt_paths, c1_ckpt, args.out, device, cfg, workers,
-                    arms=arms, extra_c1_passes=extra_c1_passes,
+                    args.data_root,
+                    ckpt_paths,
+                    c1_ckpt,
+                    args.out,
+                    device,
+                    cfg,
+                    workers,
+                    arms=arms,
+                    extra_c1_passes=extra_c1_passes,
+                    use_union_rag=args.use_union_rag,
+                    specembed_ckpt=se_ckpt,
+                    specembed_index_dir=se_idx,
+                    library_gnps_dir=gnps_dir,
                 )
             elif panel_name == "swapguard":
                 results["panels"]["swapguard"] = _eval_swapguard(args.data_root, ckpt_paths, args.out, device, cfg, arms=arms)
