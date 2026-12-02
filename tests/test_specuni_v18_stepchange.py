@@ -12,6 +12,7 @@ from casmi.specuni.expanded_data import (
     _build_group_csr,
     _mine_topk_tanimoto_same_formula,
     _popcount_fp_matrix,
+    apply_min_mass_filter,
 )
 from casmi.specuni.model import AtomPeakCrossAttn, PeakDuelBlock, SpecUni, _leave_one_out_max
 
@@ -456,5 +457,95 @@ def test_init_head1_only_and_atom_peak_gate_init_frozen_training(tmp_path):
     assert any(not torch.equal(tgt_model.duel_head.state_dict()[k], ref) for k, ref in duel_snap.items())
     assert any(not torch.equal(tgt_model.atom_peak.state_dict()[k], ref) for k, ref in ap_snap.items())
     assert not torch.equal(tgt_model.atom_peak.q_proj.weight, ap_snap["q_proj.weight"]), "AtomPeak q_proj must get step-0 grads with gate_init=0.05"
+
+
+def test_init_head1_and_duel_and_min_mass_filter(tmp_path):
+    """--init-head1-and-duel loads forward_v5 (frozen bit-exact) + compatible duel_head, leaving peak_duel/cross_layers/atom_peak/spec/absent fresh; --expanded-min-mass 450.0 strictly filters light owners."""
+    import copy
+
+    from casmi.specuni.data import sample_weighted_epoch_order
+
+    # 1. Build a source checkpoint (like data10x_v1: no atom_peak, no peak_duel) with sentinel weights
+    torch.manual_seed(31)
+    src_cfg = _tiny_cfg(use_atom_peak=False, use_peak_duel=False)
+    src_model = SpecUni(src_cfg)
+    with torch.no_grad():
+        for p in src_model.cross_layers.parameters():
+            p.fill_(0.1111)
+        for p in src_model.spec.parameters():
+            p.fill_(0.2222)
+        for p in src_model.absent_mlp.parameters():
+            p.fill_(0.3333)
+        for p in src_model.duel_head.parameters():
+            p.fill_(-0.4444)
+    src_fwd_snap = {k: v.detach().clone() for k, v in src_model.forward_v5.state_dict().items()}
+    src_duel_snap = {k: v.detach().clone() for k, v in src_model.duel_head.state_dict().items()}
+    ckpt_path = tmp_path / "data10x_like_ema.pt"
+    torch.save({"model": src_model.state_dict()}, ckpt_path)
+
+    # 2. Target model with AtomPeak(gate_init=0.05) + PeakDuel initialized via load_head1_and_duel_from_specuni_ckpt
+    torch.manual_seed(42)
+    tgt_cfg = _tiny_cfg(
+        use_atom_peak=True,
+        atom_peak_dim=16,
+        atom_peak_heads=2,
+        atom_peak_gate_init=0.05,
+        use_peak_duel=True,
+        peak_duel_dim=16,
+        checkpoint_energies=False,
+        ion_dropout=0.0,
+    )
+    tgt_model = SpecUni(tgt_cfg)
+    n_fwd, n_duel, duel_missing = tgt_model.load_head1_and_duel_from_specuni_ckpt(ckpt_path)
+    assert n_fwd == len(src_fwd_snap)
+    assert n_duel == len(src_duel_snap)
+    assert len(duel_missing) > 0
+    assert all(k.startswith("peak_duel.") for k in duel_missing)
+
+    # forward_v5 bit-identical to src
+    for k, ref in src_fwd_snap.items():
+        assert torch.equal(tgt_model.forward_v5.state_dict()[k], ref), f"forward_v5.{k} mismatch"
+
+    # compatible duel_head tensors bit-identical to src
+    tgt_duel_sd = tgt_model.duel_head.state_dict()
+    for k, ref in src_duel_snap.items():
+        assert torch.equal(tgt_duel_sd[k], ref), f"duel_head.{k} mismatch"
+
+    # new peak_duel stays fresh (res_gate == 0.0, not overwritten with -0.4444)
+    assert tgt_model.duel_head.peak_duel is not None
+    assert torch.allclose(tgt_model.duel_head.peak_duel.res_gate, torch.zeros_like(tgt_model.duel_head.peak_duel.res_gate))
+
+    # cross_layers, atom_peak, spec, absent_mlp stay freshly initialized
+    assert not any(torch.allclose(p, torch.full_like(p, 0.1111)) for p in tgt_model.cross_layers.parameters())
+    assert not any(torch.allclose(p, torch.full_like(p, 0.2222)) for p in tgt_model.spec.parameters())
+    assert not any(torch.allclose(p, torch.full_like(p, 0.3333)) for p in tgt_model.absent_mlp.parameters())
+    assert tgt_model.atom_peak is not None
+    assert torch.allclose(tgt_model.atom_peak.res_gate, torch.full((tgt_cfg.d_cross,), 0.05))
+
+    # freeze_head1 locks forward_v5 while leaving duel_head trainable
+    ema = copy.deepcopy(tgt_model).eval()
+    duel_trainable_before = {n for n, p in tgt_model.duel_head.named_parameters() if p.requires_grad}
+    assert len(duel_trainable_before) > 0
+    assert tgt_model.freeze_head1() > 0
+    assert all(not p.requires_grad for p in tgt_model.forward_v5.parameters())
+    assert {n for n, p in tgt_model.duel_head.named_parameters() if p.requires_grad} == duel_trainable_before
+    assert all(torch.equal(ema.forward_v5.state_dict()[k], ref) for k, ref in src_fwd_snap.items())
+
+    # 3. Verify --expanded-min-mass 450.0 filtering zeroes <450 Da owners & renormalizes active mean to 1.0
+    masses = np.array([180.1, 312.2, 449.99, 450.0, 512.4, 780.5], dtype=np.float64)
+    base_w = np.array([2.0, 1.5, 1.0, 0.5, 1.0, 1.5], dtype=np.float64)
+    w_filt = apply_min_mass_filter(base_w, masses, min_mass=450.0)
+    assert np.all(w_filt[:3] == 0.0)
+    assert np.all(w_filt[3:] > 0.0)
+    assert pytest.approx(float(w_filt[3:].mean()), abs=1e-12) == 1.0
+    assert pytest.approx(float(w_filt[5] / w_filt[3]), abs=1e-12) == 3.0  # relative weights preserved
+
+    # Residual resampling never draws any owner with mass < 450.0
+    rng = np.random.default_rng(7)
+    for _ in range(5):
+        order = sample_weighted_epoch_order(w_filt, rng)
+        assert len(order) > 0
+        assert np.all(masses[order] >= 450.0)
+
 
 

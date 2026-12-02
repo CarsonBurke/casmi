@@ -1851,6 +1851,48 @@ class SpecUni(nn.Module):
             raise RuntimeError(f"Head-1 load mismatch from {ckpt_path}: missing={missing}, unexpected={unexpected}")
         return len(fwd_sd)
 
+    def load_head1_and_duel_from_specuni_ckpt(self, ckpt_path: Path) -> tuple[int, int, list[str]]:
+        """Load `forward_v5.*` (strictly) AND compatible `duel_head.*` weights from a SpecUni checkpoint.
+
+        New submodules (e.g. `duel_head.peak_duel.*`) and all other modules (`cross_layers.*`, `atom_peak.*`,
+        `spec.*`, `absent_*`, `ionize_head.*`, etc.) remain freshly initialized.
+        """
+        ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        sd = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
+
+        # 1. Strict bit-exact Head-1 (forward_v5.*) load
+        fwd_prefix = "forward_v5."
+        fwd_sd: dict[str, torch.Tensor] = {}
+        for k, v in sd.items():
+            if k.startswith(fwd_prefix):
+                sub_k = k[len(fwd_prefix) :]
+                if sub_k.startswith("_orig_mod."):
+                    sub_k = sub_k[len("_orig_mod.") :]
+                fwd_sd[sub_k] = v
+        if not fwd_sd:
+            raise RuntimeError(f"No '{fwd_prefix}*' keys found in SpecUni checkpoint {ckpt_path}")
+        missing_f, unexpected_f = self.forward_v5.load_state_dict(fwd_sd, strict=True)
+        if missing_f or unexpected_f:
+            raise RuntimeError(f"Head-1 load mismatch from {ckpt_path}: missing={missing_f}, unexpected={unexpected_f}")
+
+        # 2. Compatible duel_head.* load (shape-matched, leaving new peak_duel.* fresh)
+        duel_prefix = "duel_head."
+        cur_duel = self.duel_head.state_dict()
+        duel_sd: dict[str, torch.Tensor] = {}
+        for k, v in sd.items():
+            if k.startswith(duel_prefix):
+                sub_k = k[len(duel_prefix) :]
+                if sub_k.startswith("_orig_mod."):
+                    sub_k = sub_k[len("_orig_mod.") :]
+                if sub_k in cur_duel and cur_duel[sub_k].shape == v.shape:
+                    duel_sd[sub_k] = v
+        if not duel_sd:
+            raise RuntimeError(f"No compatible '{duel_prefix}*' keys found in SpecUni checkpoint {ckpt_path}")
+        missing_d, unexpected_d = self.duel_head.load_state_dict(duel_sd, strict=False)
+        if unexpected_d:
+            raise RuntimeError(f"Duel-head unexpected keys from {ckpt_path}: {unexpected_d}")
+        return len(fwd_sd), len(duel_sd), list(missing_d)
+
     def enable_library_rag(self) -> None:
         """Attach Flash v3 LibraryDonorReadout (Stage 2b) if not already enabled."""
         if self.lib_readout is None:
