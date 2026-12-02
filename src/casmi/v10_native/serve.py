@@ -50,16 +50,16 @@ from casmi.v8_unify.serve_specuni import (
     load_specuni_checkpoint,
 )
 
-# Default 4-model Stage-2b FP16 SpecUni ensemble (relative to repo root):
-#   - v7_arch_c1_unified_v3: integrates C1NeuralMatcher v3 + exact flash_entropy
-#   - v15_clean_ce_rag6ep:   strongest clean-CE SwapGuard + NP500
-#   - v17_warm_phys_rag6ep:  lowest SwapGuard rho (0.0843) + strong H1
-#   - v6_rag6ep:             strong RAG + H1 diversity
+# Default 4-model Stage-2b FP16 SpecUni ensemble (`v10-Native v2` / `arm_a_10x4`, relative to repo root):
+#   - data10x_v1_c1rag:       235k V4-clean physics + SpecDenoise ABC + C1NeuralMatcher v3 (all-time solo NP500)
+#   - data10x_v3_c1rag:       hard-mined S3 FT + SpecDenoise ABC + C1NeuralMatcher v3 (all-time solo SwapGuard & EnvNP)
+#   - v7_arch_c1_unified_v3:  hard-isomer H1 anchor + C1NeuralMatcher v3 + exact flash_entropy
+#   - v15_clean_ce_rag6ep:    strongest clean-CE SwapGuard + NP500 diversity
 DEFAULT_SPECUNI_CKPTS: tuple[str, ...] = (
+    "runs/specuni/data10x_v1_c1rag/ema_stage2b.pt",
+    "runs/specuni/data10x_v3_c1rag/ema_stage2b.pt",
     "runs/specuni/v7_arch_c1_unified_v3/ema_stage2b.pt",
     "runs/specuni/v15_clean_ce_rag6ep/ema_stage2b.pt",
-    "runs/specuni/v17_warm_phys_rag6ep/ema_stage2b.pt",
-    "runs/specuni/v6_rag6ep/ema_stage2b.pt",
 )
 
 # Legacy Stage-2 LightGBM / e0 / Forward-v4/v5 columns explicitly stripped on entry
@@ -392,6 +392,39 @@ def pack_v10_native_candidates(
     return out_df, stats
 
 
+def combine_specuni_ensemble(
+    per_rag: Sequence[np.ndarray],
+    per_norag: Sequence[np.ndarray],
+    per_fwd: Sequence[np.ndarray],
+    per_pabs: Sequence[np.ndarray],
+    grp_ids: np.ndarray,
+    weights: Sequence[float] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Combine per-model SpecUni outputs via within-query z-score averaging (exact parity with serving)."""
+    n_models = len(per_rag)
+    if n_models == 0:
+        raise ValueError("combine_specuni_ensemble requires at least one model")
+    if weights is None:
+        w_arr = np.full(n_models, 1.0 / n_models, dtype=np.float64)
+    else:
+        w_arr = np.asarray(weights, dtype=np.float64)
+        if len(w_arr) != n_models or np.any(w_arr < 0) or float(w_arr.sum()) <= 0.0:
+            raise ValueError(f"invalid SpecUni ensemble weights: {weights}")
+        w_arr = w_arr / float(w_arr.sum())
+    if n_models == 1:
+        return (
+            np.asarray(per_rag[0], dtype=np.float64),
+            np.asarray(per_norag[0], dtype=np.float64),
+            np.asarray(per_fwd[0], dtype=np.float64),
+            np.asarray(per_pabs[0], dtype=np.float64),
+        )
+    out_rag = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_rag, strict=True))
+    out_norag = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_norag, strict=True))
+    out_fwd = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_fwd, strict=True))
+    out_pabs = sum(w * a for w, a in zip(w_arr, per_pabs, strict=True))
+    return out_rag, out_norag, out_fwd, out_pabs
+
+
 def score_v10_native_specuni(
     ckpt_paths: Path | Sequence[Path],
     packed_dir: Path,
@@ -410,6 +443,7 @@ def score_v10_native_specuni(
     weights: Sequence[float] | None = None,
     max_frags_per_unit: int = 120_000,
     anchor_k: int = 8,
+    per_model_out: dict[str, dict[str, np.ndarray]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
     """Fused T4-safe FP16 `SpecUni` ensemble scoring over 100.0% of `mat_cands`.
 
@@ -487,11 +521,16 @@ def score_v10_native_specuni(
         )
 
     for ckpt_p in paths:
+        t_m0 = time.monotonic()
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
         model, meta = load_specuni_checkpoint(ckpt_p, device)
         uses_c1 = bool(getattr(model.cfg, "use_c1_readout", False))
+        denoise_mode = str(getattr(model.cfg, "denoise_mode", "raw") or "raw")
         meta["use_c1_readout"] = uses_c1
-        model_metas.append(meta)
+        meta["denoise_mode"] = denoise_mode
         active_c1 = c1_store if uses_c1 else None
+        model_peak_bytes = 0
         try:
             agg_parts: list[pl.DataFrame] = []
             if not normal_df.is_empty():
@@ -509,6 +548,7 @@ def score_v10_native_specuni(
                     library_sidecar=library_sidecar,
                     c1_store=active_c1,
                     use_tta=use_tta,
+                    denoise_mode=denoise_mode,
                 )
                 agg_parts.append(_agg_scored(sc_norm))
             if heavy_chunks:
@@ -528,6 +568,7 @@ def score_v10_native_specuni(
                         library_sidecar=library_sidecar,
                         c1_store=active_c1,
                         use_tta=use_tta,
+                        denoise_mode=denoise_mode,
                     )
                     hc_aggs.append(_agg_scored(sc_h))
                     if device.type == "cuda":
@@ -536,12 +577,16 @@ def score_v10_native_specuni(
                     _merge_heavy_chunk_scores(hc_aggs, key_cols, id_col, ("__rag", "__norag", "__fwd", "__pabs"))
                 )
             if device.type == "cuda":
-                peak_vram_bytes = max(peak_vram_bytes, int(torch.cuda.max_memory_allocated(device)))
+                model_peak_bytes = int(torch.cuda.max_memory_allocated(device))
+                peak_vram_bytes = max(peak_vram_bytes, model_peak_bytes)
         finally:
             del model
             gc.collect()
             if device.type == "cuda":
                 torch.cuda.empty_cache()
+        meta["wall_s"] = round(time.monotonic() - t_m0, 2)
+        meta["peak_vram_gib"] = round(model_peak_bytes / (1024**3), 3)
+        model_metas.append(meta)
 
         agg_df = pl.concat(agg_parts, how="vertical_relaxed") if len(agg_parts) > 1 else agg_parts[0]
         aligned = keys_df.join(agg_df, on=key_cols, how="left", maintain_order="left")
@@ -561,14 +606,17 @@ def score_v10_native_specuni(
         per_norag.append(nr_arr)
         per_fwd.append(fw_arr)
         per_pabs.append(pa_arr)
+        if per_model_out is not None:
+            per_model_out[str(ckpt_p)] = {
+                "rag": rg_arr,
+                "norag": nr_arr,
+                "fwd": fw_arr,
+                "p_absent": pa_arr,
+            }
 
-    if len(paths) == 1:
-        out_rag, out_norag, out_fwd, out_pabs = per_rag[0], per_norag[0], per_fwd[0], per_pabs[0]
-    else:
-        out_rag = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_rag, strict=True))
-        out_norag = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_norag, strict=True))
-        out_fwd = sum(w * _z_per_group(a, grp_ids) for w, a in zip(w_arr, per_fwd, strict=True))
-        out_pabs = sum(w * a for w, a in zip(w_arr, per_pabs, strict=True))
+    out_rag, out_norag, out_fwd, out_pabs = combine_specuni_ensemble(
+        per_rag, per_norag, per_fwd, per_pabs, grp_ids, weights=w_arr
+    )
 
     rows_scored = int(np.isfinite(out_rag).sum())
     wall_s = round(time.monotonic() - t0, 2)
@@ -846,6 +894,8 @@ def serve_v10_native(
     c1_store: C1CandidateStore | None = None,
     c1_ckpt: Path | None = None,
     c1_corpus_dir: Path | None = None,
+    c1_exclude_keys: set[str] | None = None,
+    per_model_out: dict[str, dict[str, np.ndarray]] | None = None,
     force_fp16: bool = True,
 ) -> dict:
     """End-to-end `v10-Native` Zero-LGBM 100%-coverage Stage-2 serving pipeline.
@@ -991,6 +1041,7 @@ def serve_v10_native(
                     r_struct,
                     quarantine=True,
                     exclude_same_lib=True,
+                    exclude_keys=c1_exclude_keys,
                 )
                 if not pairs.is_empty():
                     c1_model, _ = load_c1_matcher_checkpoint(check_unsealed(c1_ckpt), device)
@@ -1047,6 +1098,7 @@ def serve_v10_native(
                 use_tta=cfg.use_tta,
                 max_frags_per_unit=cfg.max_frags_per_unit,
                 anchor_k=cfg.anchor_k,
+                per_model_out=per_model_out,
             )
         finally:
             if lib_sidecar is not None:

@@ -9,6 +9,7 @@ import pytest
 from casmi.v10_native.serve import (
     V10NativeDecisionParams,
     allocate_v10_native_slots,
+    combine_specuni_ensemble,
     sanitize_v10_slots,
     select_v10_native_slate,
 )
@@ -166,3 +167,19 @@ def test_p_absent_monotonicity_and_shift_invariance() -> None:
     sc_shift, top_shift, _, _ = allocate_v10_native_slots(shifted, params=params, key_map=km, workers=1)
     np.testing.assert_allclose(sc_orig, sc_shift, rtol=1e-10, atol=1e-10)
     assert top_orig.equals(top_shift)
+
+
+def test_combine_specuni_ensemble_zscore_parity() -> None:
+    """Per-model z-score combination is invariant to per-model affine shifts and preserves p_absent mean."""
+    qids = np.array([1, 1, 1, 2, 2, 2], dtype=np.int64)
+    r1 = np.array([1.0, 2.0, 3.0, 10.0, 20.0, 30.0])
+    r2 = np.array([4.0, 2.0, 0.0, 5.0, 15.0, 25.0])
+    p1 = np.array([0.2, 0.2, 0.2, 0.8, 0.8, 0.8])
+    p2 = np.array([0.4, 0.4, 0.4, 0.6, 0.6, 0.6])
+
+    out_a = combine_specuni_ensemble([r1, r2], [r1, r2], [r1, r2], [p1, p2], qids)
+    # Scaling & shifting model 1 linearly does not change z-scored rag/norag/fwd
+    out_b = combine_specuni_ensemble([3.5 * r1 + 99.0, r2], [r1, r2], [r1, r2], [p1, p2], qids)
+    np.testing.assert_allclose(out_a[0], out_b[0], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(out_a[3], 0.5 * (p1 + p2), rtol=1e-12, atol=1e-12)
+
