@@ -77,6 +77,69 @@ def paired_family_bootstrap(
     }
 
 
+def _scan_ce_bucket(ce_val: object) -> tuple[int, ...]:
+    arr = np.asarray(ce_val, dtype=np.float64).ravel()
+    finite = [int(round(float(v))) for v in arr if np.isfinite(v)]
+    return tuple(sorted(finite)) if finite else (-1,)
+
+
+def select_diverse_scans(
+    scan_ids: list[int] | tuple[int, ...],
+    spectra: PackedSpectra,
+    s_max: int,
+) -> list[int]:
+    """Select up to `s_max` valid kept scans maximizing `(adduct, CE)` coverage and peak count."""
+    if s_max <= 0:
+        return []
+    n_kept = len(spectra.kept)
+    valid = [int(s) for s in scan_ids if 0 <= int(s) < n_kept and bool(spectra.kept[int(s)])]
+    if len(valid) <= s_max:
+        return valid
+
+    by_add: dict[int, dict[tuple[int, ...], list[tuple[int, int]]]] = {}
+    for s in valid:
+        aid = int(spectra.adduct_id[s]) if spectra.adduct_id is not None else 0
+        ce_k = _scan_ce_bucket(spectra.ce[s]) if spectra.ce is not None else (-1,)
+        npk = int(spectra.off[s + 1] - spectra.off[s]) if spectra.off is not None else 0
+        by_add.setdefault(aid, {}).setdefault(ce_k, []).append((s, npk))
+
+    add_bucket_lists: list[tuple[int, int, list[list[int]]]] = []
+    for aid, ce_map in by_add.items():
+        ce_buckets: list[tuple[int, tuple[int, ...], list[int]]] = []
+        add_max_pk = 0
+        for ce_k, items in ce_map.items():
+            items.sort(key=lambda t: (-t[1], t[0]))
+            max_pk = items[0][1]
+            if max_pk > add_max_pk:
+                add_max_pk = max_pk
+            ce_buckets.append((max_pk, ce_k, [t[0] for t in items]))
+        ce_buckets.sort(key=lambda t: (-t[0], t[1]))
+        add_bucket_lists.append((add_max_pk, aid, [b[2] for b in ce_buckets]))
+    add_bucket_lists.sort(key=lambda t: (-t[0], t[1]))
+
+    ordered_buckets: list[list[int]] = []
+    max_ce_per_add = max(len(x[2]) for x in add_bucket_lists)
+    for round_i in range(max_ce_per_add):
+        for _, _, b_list in add_bucket_lists:
+            if round_i < len(b_list):
+                ordered_buckets.append(b_list[round_i])
+
+    selected: list[int] = []
+    pos = [0] * len(ordered_buckets)
+    while len(selected) < s_max:
+        progressed = False
+        for bi, bucket in enumerate(ordered_buckets):
+            if pos[bi] < len(bucket):
+                selected.append(bucket[pos[bi]])
+                pos[bi] += 1
+                progressed = True
+                if len(selected) >= s_max:
+                    break
+        if not progressed:
+            break
+    return selected
+
+
 def build_panel_bags_meta(
     qdf: pl.DataFrame,
     cdf: pl.DataFrame,
@@ -107,11 +170,9 @@ def build_panel_bags_meta(
     q_sub = qdf.select(id_col, pl.col(spec_col).alias("_spectra"))
     joined = cg.join(q_sub, on=id_col, how="inner")
 
-    kept = spectra.kept
-    n_kept = len(kept)
     bags_meta = []
     for r in joined.iter_rows(named=True):
-        scans = [int(s) for s in r["_spectra"] if 0 <= int(s) < n_kept and kept[int(s)]][:s_max]
+        scans = select_diverse_scans(r["_spectra"], spectra, s_max)
         if not scans:
             continue
         bags_meta.append(
@@ -179,6 +240,7 @@ def score_specuni_panel(
     }
     if want_rag:
         out_rows["specuni_rag"] = []
+        out_rows["specuni_p_absent_norag"] = []
     if use_tta:
         out_rows["specuni_tta_score"] = []
         out_rows["specuni_tta_ll_fwd"] = []
@@ -251,13 +313,16 @@ def score_specuni_panel(
             out_rows["specuni_p_absent"].extend([float(bag_np[0, b_i])] * n_c)
             out_rows["specuni_gate"].extend([float(bag_np[1, b_i])] * n_c)
             c_idx = 5
+            b_idx = 2
             if has_rg_item:
                 out_rows["specuni_rag"].extend(cand_np[c_idx, b_i, :n_c].tolist())
+                out_rows["specuni_p_absent_norag"].extend([float(bag_np[b_idx, b_i])] * n_c)
                 c_idx += 1
+                b_idx += 1
             if is_tta_item:
                 out_rows["specuni_tta_score"].extend(cand_np[c_idx, b_i, :n_c].tolist())
                 out_rows["specuni_tta_ll_fwd"].extend(cand_np[c_idx + 1, b_i, :n_c].tolist())
-                out_rows["specuni_tta_p_absent"].extend([float(bag_np[2, b_i])] * n_c)
+                out_rows["specuni_tta_p_absent"].extend([float(bag_np[b_idx, b_i])] * n_c)
                 if has_rg_item:
                     out_rows["specuni_tta_rag"].extend(cand_np[c_idx + 2, b_i, :n_c].tolist())
 
@@ -302,8 +367,10 @@ def score_specuni_panel(
             bag_tensors = [
                 tta_out.p_absent_stock.float(),
                 tta_out.bag_spec_gate.float(),
-                tta_out.p_absent_tta.float(),
             ]
+            if want_rag:
+                bag_tensors.append(tta_out.p_absent_stock.float())
+            bag_tensors.append(tta_out.p_absent_tta.float())
             cand_cpu = torch.stack(cand_tensors, dim=0).to("cpu", non_blocking=use_fp16)
             bag_cpu = torch.stack(bag_tensors, dim=0).to("cpu", non_blocking=use_fp16)
             del tta_out
@@ -321,12 +388,15 @@ def score_specuni_panel(
             ]
             if want_rag:
                 cand_tensors.append(out_rg.score.float() if out_rg is not None else out_nr.score.float())
-            pa_t = (
+            pa_nr_t = (
                 out_nr.p_absent.float()
                 if out_nr.p_absent is not None
                 else torch.zeros(len(chunk), dtype=torch.float32, device=device)
             )
+            pa_t = out_rg.p_absent.float() if (out_rg is not None and out_rg.p_absent is not None) else pa_nr_t
             bag_tensors = [pa_t, out_nr.bag_spec_gate.float()]
+            if want_rag:
+                bag_tensors.append(pa_nr_t)
             cand_cpu = torch.stack(cand_tensors, dim=0).to("cpu", non_blocking=use_fp16)
             bag_cpu = torch.stack(bag_tensors, dim=0).to("cpu", non_blocking=use_fp16)
             del out_nr, out_rg

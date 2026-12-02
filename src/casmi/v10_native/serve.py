@@ -117,6 +117,8 @@ class V10NativeDecisionParams:
     w_c2_lo: float = 0.55
     w_c2_hi: float = 1.65
     alpha_q: float = 0.80
+    z_q_clip: float = 3.0
+    z_q_null: float = -1.5
     gate_bias: float = -0.25
     gate_weights: tuple[float, float, float, float] = (0.35, 0.35, 0.50, 0.25)
 
@@ -150,8 +152,8 @@ class V10NativeDecisionParams:
 class V10NativeConfig:
     """Configuration for the `v10-Native` 100%-coverage Stage-2 serving engine."""
 
-    top_k: int = 64
-    k_member: int = 48
+    top_k: int = 96
+    k_member: int = 80
     k_written: int = 8
     k_edit: int = 8
     top_slots: int = 25
@@ -247,8 +249,8 @@ def _proposal_rank_expr(df: pl.DataFrame) -> pl.Expr:
 def select_v10_native_slate(
     slots: pl.DataFrame,
     *,
-    k: int = 64,
-    k_member: int = 48,
+    k: int = 96,
+    k_member: int = 80,
     k_written: int = 8,
     k_edit: int = 8,
     key_map: dict[str, str] | None = None,
@@ -697,13 +699,31 @@ def score_v10_native_specuni(
     return out_rag, out_norag, out_fwd, out_pabs, telemetry
 
 
-def _z_col(df: pl.DataFrame, col: str, group: Sequence[str], *, clip_val: float = 5.0) -> np.ndarray:
+def _z_col(
+    df: pl.DataFrame,
+    col: str,
+    group: Sequence[str],
+    *,
+    clip_val: float = 5.0,
+    null_z: float | None = None,
+) -> np.ndarray:
     if col not in df.columns:
         return np.zeros(df.height, dtype=np.float64)
     grp = list(group)
     x = pl.when(pl.col(col).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
     z = (x - x.mean().over(grp)) / x.std().over(grp).fill_null(0.0).replace(0.0, 1.0)
-    return df.select(z.clip(-clip_val, clip_val).fill_null(0.0).fill_nan(0.0)).to_series().to_numpy()
+    z_clipped = z.clip(-clip_val, clip_val)
+    if null_z is not None:
+        has_any = x.is_not_null().any().over(grp)
+        z_out = (
+            pl.when(x.is_not_null())
+            .then(z_clipped)
+            .when(has_any)
+            .then(pl.lit(float(null_z)))
+            .otherwise(pl.lit(0.0))
+        )
+        return df.select(z_out.fill_null(0.0).fill_nan(0.0)).to_series().to_numpy()
+    return df.select(z_clipped.fill_null(0.0).fill_nan(0.0)).to_series().to_numpy()
 
 
 def allocate_v10_native_slots(
@@ -741,10 +761,11 @@ def allocate_v10_native_slots(
         empty_df = pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))})
         return np.zeros(0, dtype=np.float64), empty_df, dict(key_map or {}), {"rows": 0, "queries": 0}
 
-    grp_f = ("qid", "formula") if "formula" in clean.columns else ("qid",)
-    z_su = _z_col(clean, "specuni_rag", ("qid",), clip_val=5.0)
-    z_q = _z_col(clean, "q", grp_f, clip_val=5.0)
-    z_pmi = _z_col(clean, "pmi", grp_f, clip_val=5.0)
+    # Normalize specuni_rag per-channel (member vs hyp) so hyp offset does not compress member spread.
+    # Normalize q/pmi within qid (not formula) with lower-tail null imputation and Winsorized clipping.
+    z_su = _z_col(clean, "specuni_rag", ("qid", "hyp"), clip_val=5.0)
+    z_q = _z_col(clean, "q", ("qid",), clip_val=p.z_q_clip, null_z=p.z_q_null)
+    z_pmi = _z_col(clean, "pmi", ("qid",), clip_val=p.z_q_clip, null_z=p.z_q_null)
 
     # Query-level shift-invariant c2 reliability gate using corr(specuni_rag, q) (ZERO s2!)
     has_q = "q" in clean.columns
