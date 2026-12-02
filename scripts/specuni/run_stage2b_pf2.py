@@ -92,16 +92,22 @@ def _build_pf2_c1_caches(c1_ckpt: Path, cache_dir: Path, device: torch.device) -
         s3_df = pl.read_parquet(s3_out, columns=["bag_id"])
         stats["s3_fit"] = {"cached": True, "cand_bags": int(s3_df.height)}
 
-    # 2. W1 (reuse exact V4-clean C1PeakFormer v2 w1_c1_scores.parquet if present,
+    # 2. W1 (reuse exact V4-clean C1PeakFormer w1_c1_scores.parquet ONLY if it matches c1_ckpt,
     #    remapping `row` via `(bag_id, key)` onto `w1-input/lists_s3.parquet`)
     w1_out = cache_dir / "w1_c1_scores.parquet"
-    w1_existing = DATA / "tmp/c1_peakformer_v2_20261201/w1_c1_scores.parquet"
+    ckpt_str = str(c1_ckpt)
+    if "peakformer_v3" in ckpt_str:
+        w1_existing = DATA / "tmp/c1_peakformer_v3_20261202/w1_c1_scores.parquet"
+    elif "peakformer_v2" in ckpt_str:
+        w1_existing = DATA / "tmp/c1_peakformer_v2_20261201/w1_c1_scores.parquet"
+    else:
+        w1_existing = None
     if not w1_out.is_file():
         w1_in_lists = pl.read_parquet(
             DATA / "tmp/iso_rag_20261125/wide-donors/w1-input/lists_s3.parquet",
             columns=["bag_id", "row", "key"],
         ).cast({"bag_id": pl.Int64, "row": pl.Int64})
-        if w1_existing.is_file():
+        if w1_existing is not None and w1_existing.is_file():
             w1_raw = pl.read_parquet(w1_existing).drop("row")
             w1_df = w1_in_lists.join(w1_raw, on=["bag_id", "key"], how="inner")
             w1_df.write_parquet(w1_out)

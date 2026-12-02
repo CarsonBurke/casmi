@@ -181,6 +181,7 @@ def _run_zeroce_diagnostic(
     ref_eval_dir: Path,
     c1_cache_dir: Path,
     out_dir: Path,
+    ref_c1_cache_dir: Path | None = None,
 ) -> dict:
     """Evaluate H1-ZeroCE and NP500-ZeroCE (query CE masked to NaN) for new + ref models."""
     from casmi.isoformer.c1_sidecar import C1CandidateStore
@@ -193,6 +194,7 @@ def _run_zeroce_diagnostic(
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     flash_root = DATA / "tmp/iso_rag_20261125/v4-flash-sidecars"
+    ref_c1_dir = ref_c1_cache_dir if ref_c1_cache_dir is not None else c1_cache_dir
 
     # Load H1-k128 and NP500-k128 panel metadata once
     panels: dict[str, dict] = {}
@@ -232,6 +234,12 @@ def _run_zeroce_diagnostic(
         )
         c1_fp = c1_cache_dir / c1_name
         c1_store = C1CandidateStore.load(c1_fp) if c1_fp.is_file() else None
+        ref_c1_fp = ref_c1_dir / c1_name
+        ref_c1_store = (
+            c1_store
+            if ref_c1_fp.resolve() == c1_fp.resolve()
+            else (C1CandidateStore.load(ref_c1_fp) if ref_c1_fp.is_file() else None)
+        )
         fams = lbl_b["truth_key"].to_list() if "truth_key" in lbl_b.columns else [str(x) for x in lbl_b["bag_id"].to_list()]
         panels[pname] = {
             "in_dir": p_in,
@@ -241,7 +249,8 @@ def _run_zeroce_diagnostic(
             "ids": lbl_b["bag_id"].to_list(),
             "fams": fams,
             "lib": lib,
-            "c1": c1_store,
+            "c1_new": c1_store,
+            "c1_ref": ref_c1_store,
             "bq": bq,
             "norm_fname": "h1_k128.parquet" if pname == "h1_zeroce" else "np500_k128.parquet",
         }
@@ -276,7 +285,7 @@ def _run_zeroce_diagnostic(
                 id_col="bag_id",
                 batch_queries=pinfo["bq"],
                 library_sidecar=pinfo["lib"],
-                c1_store=pinfo["c1"],
+                c1_store=pinfo["c1_new"] if tag == "new" else pinfo["c1_ref"],
                 use_tta=False,
                 denoise_mode=dmode,
                 mask_zero_ce=True,
@@ -335,6 +344,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out-2b", type=Path, default=RUNS / "specuni/data10x_v1_c1rag")
     p.add_argument("--work-dir", type=Path, default=DATA / "tmp/specuni_data10x_v1_20261201")
     p.add_argument("--c1-cache-dir", type=Path, default=DATA / "tmp/specuni_c1_unified_20261201/c1_cache")
+    p.add_argument("--c1-ckpt", type=Path, default=None)
+    p.add_argument("--c1-gate-scale", type=float, default=24.0)
+    p.add_argument("--c1-lr-scale", type=float, default=3.0)
     p.add_argument("--init-ckpt", type=Path, default=None)
     p.add_argument("--total-steps", type=int, default=16000)
     p.add_argument("--lr", type=float, default=3e-4)
@@ -364,6 +376,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--zeroce-diag", action=argparse.BooleanOptionalAction, default=False)
     p.add_argument("--zeroce-ref-ckpt", type=Path, default=RUNS / "specuni/v19_peakduel_s3_c1rag/ema_stage2b.pt")
     p.add_argument("--zeroce-ref-eval", type=Path, default=DATA / "tmp/specuni_v19_peakduel_s3_20261201/eval_full")
+    p.add_argument("--zeroce-ref-c1-cache-dir", type=Path, default=None)
     p.add_argument("--head-lr-scale", type=float, default=1.0)
     p.add_argument("--domain-weights", type=str, default=None)
     p.add_argument("--denoise-mode", type=str, default="ABC")
@@ -379,6 +392,20 @@ def main(argv: list[str] | None = None) -> None:
     work.mkdir(parents=True, exist_ok=True)
     eval_dir = work / "eval_full"
     export_dir = work / "v8_export"
+
+    # 0. Optional C1PeakFormer cache build/reuse
+    if args.c1_ckpt is not None:
+        import sys as _sys
+
+        _tree_root = str(Path(__file__).resolve().parents[2])
+        if _tree_root not in _sys.path:
+            _sys.path.insert(0, _tree_root)
+        from scripts.specuni.run_stage2b_pf2 import _build_pf2_c1_caches
+
+        print(f"[data10x] === Step 0: Build/Reuse C1 Cache ({args.c1_ckpt} -> {args.c1_cache_dir}) ===", flush=True)
+        _dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        c1_stats = _build_pf2_c1_caches(Path(args.c1_ckpt), Path(args.c1_cache_dir), _dev)
+        (work / "c1_cache_stats.json").write_text(json.dumps(c1_stats, indent=2) + "\n")
 
     # 1. Stage 2a: 16k steps v7-arch + SpecDenoise ABC + 80% V4ExpandedBagSource (235k owners) / 20% S3
     ckpt_2a = Path(args.out_2a) / "ema_stage2a.pt"
@@ -472,8 +499,8 @@ def main(argv: list[str] | None = None) -> None:
             "--use-exact-flash-feat",
             "--use-c1-readout",
             "--c1-dropout", "0.45",
-            "--c1-gate-scale", "24.0",
-            "--c1-lr-scale", "3.0",
+            "--c1-gate-scale", str(args.c1_gate_scale),
+            "--c1-lr-scale", str(args.c1_lr_scale),
             "--c1-oos-weight", "1.0",
             "--sg-perm-bags", "0",
             "--sg-perm-weight", "0.0",
@@ -561,6 +588,7 @@ def main(argv: list[str] | None = None) -> None:
             ref_eval_dir=args.zeroce_ref_eval,
             c1_cache_dir=Path(args.c1_cache_dir),
             out_dir=work / "zeroce_diag",
+            ref_c1_cache_dir=args.zeroce_ref_c1_cache_dir,
         )
         (work / "zeroce_diagnostic.json").write_text(json.dumps(z_rep, indent=2) + "\n")
         print("ZEROCE DIAGNOSTIC:", json.dumps(z_rep, indent=2), flush=True)
