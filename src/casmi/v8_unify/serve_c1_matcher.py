@@ -510,7 +510,7 @@ def build_live_c1_store(
             c1_df.drop("row")
             .rename({"bag_id": id_col, "key": "ik14"})
             .join(
-                mat_slate.select(id_col, "ik14", "row").unique([id_col, "ik14"]),
+                mat_slate.select(id_col, "ik14", "row").unique([id_col, "row"]),
                 on=[id_col, "ik14"],
                 how="inner",
             )

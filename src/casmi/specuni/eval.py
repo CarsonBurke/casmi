@@ -189,6 +189,23 @@ def build_panel_bags_meta(
     return bags_meta
 
 
+def _estimate_prepacked_bytes(obj: object) -> int:
+    """Return total tensor/ndarray bytes held by a prepacked chunk item."""
+    if obj is None:
+        return 0
+    if isinstance(obj, torch.Tensor):
+        return int(obj.numel()) * int(obj.element_size())
+    if isinstance(obj, np.ndarray):
+        return int(obj.nbytes)
+    if isinstance(obj, dict):
+        return sum(_estimate_prepacked_bytes(v) for v in obj.values())
+    if isinstance(obj, (tuple, list)):
+        return sum(_estimate_prepacked_bytes(v) for v in obj)
+    if hasattr(obj, "__dataclass_fields__"):
+        return sum(_estimate_prepacked_bytes(getattr(obj, f)) for f in obj.__dataclass_fields__)
+    return 0
+
+
 def score_specuni_panel(
     model: SpecUni,
     qdf: pl.DataFrame,
@@ -209,7 +226,10 @@ def score_specuni_panel(
     spectra_denoised: tuple[PackedSpectra, np.ndarray | None] | None = None,
     bags_meta: list[dict] | None = None,
     prepacked_chunks: list[tuple] | None = None,
+    prepacked_complete: bool = True,
     collect_prepacked: list[tuple] | None = None,
+    max_prepack_bytes: int | None = None,
+    prepack_stats: dict | None = None,
     sort_by_cands: bool = True,
     mask_zero_ce: bool = False,
 ) -> pl.DataFrame:
@@ -252,9 +272,10 @@ def score_specuni_panel(
     use_fp16 = device.type == "cuda"
     use_pin = use_fp16 and (collect_prepacked is None)
 
+    need_packer = (prepacked_chunks is None) or (not prepacked_complete)
     packer: FastBagPacker | None = None
     chunks: list[list[dict]] = []
-    if prepacked_chunks is None:
+    if need_packer:
         if store is None:
             store = PackedStore(packed_dir)
         if spectra_denoised is not None:
@@ -292,14 +313,145 @@ def score_specuni_panel(
             )
         return ch, raw_cpu, shape, meta_cpu, lib_base_cpu
 
+    def _eval_chunk_on_dev(
+        chunk: list[dict],
+        raw_cpu: dict,
+        shape,
+        meta_cpu: dict,
+        lib_base_cpu,
+        *,
+        fp16_flag: bool,
+        non_blocking: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        raw = _move_to_dev(raw_cpu, device)
+        meta = _move_to_dev(meta_cpu, device)
+        if mask_zero_ce:
+            raw = dict(raw)
+            if "s_ce" in raw:
+                raw["s_ce"] = torch.full_like(raw["s_ce"], float("nan"))
+            meta = dict(meta)
+            for _ce_k in ("sb_s_ce", "sb_ce"):
+                if _ce_k in meta:
+                    meta[_ce_k] = torch.full_like(meta[_ce_k], float("nan"))
+
+        lib_ev = None
+        if want_rag and lib_base_cpu is not None:
+            lib_cpu = lib_base_cpu
+            if c1_store is not None:
+                b_ids = np.asarray([b["id"] for b in chunk], dtype=np.int64)
+                lib_cpu = attach_c1_features(lib_cpu, c1_store.assemble(b_ids, meta_cpu["cand_row_global"]))
+            lib_ev = move_library(lib_cpu, device)
+
+        try:
+            if use_tta:
+                with torch.autocast(device.type, dtype=torch.float16, enabled=fp16_flag):
+                    tta_out = run_specuni_tta_from_raw(model, raw, shape, meta, library=lib_ev, chunk_k=chunk_k)
+                cand_tensors = [
+                    tta_out.score_stock_norag.float(),
+                    tta_out.ll_fwd_stock.float(),
+                    tta_out.ll_ion.float(),
+                    tta_out.r_cross_stock.float(),
+                    tta_out.s_duel.float(),
+                ]
+                if want_rag:
+                    cand_tensors.append(
+                        tta_out.score_stock_rag.float() if tta_out.score_stock_rag is not None else tta_out.score_stock_norag.float()
+                    )
+                cand_tensors.append(tta_out.score_tta_norag.float())
+                cand_tensors.append(tta_out.ll_fwd_tta.float())
+                if want_rag:
+                    cand_tensors.append(
+                        tta_out.score_tta_rag.float() if tta_out.score_tta_rag is not None else tta_out.score_tta_norag.float()
+                    )
+                bag_tensors = [
+                    tta_out.p_absent_stock.float(),
+                    tta_out.bag_spec_gate.float(),
+                ]
+                if want_rag:
+                    bag_tensors.append(tta_out.p_absent_stock.float())
+                bag_tensors.append(tta_out.p_absent_tta.float())
+                cand_cpu = torch.stack(cand_tensors, dim=0).to("cpu", non_blocking=non_blocking)
+                bag_cpu = torch.stack(bag_tensors, dim=0).to("cpu", non_blocking=non_blocking)
+                del tta_out
+                return cand_cpu, bag_cpu
+
+            with torch.autocast(device.type, dtype=torch.float16, enabled=fp16_flag):
+                out_nr, out_rg = run_unified_step_from_raw(
+                    model, raw, shape, meta, chunk_k=chunk_k, library=None, rag_library=lib_ev, compute_perm=False
+                )
+            c_list = [
+                out_nr.score.float(),
+                out_nr.ll_fwd.float(),
+                out_nr.ll_ion.float(),
+                out_nr.r_cross.float(),
+                out_nr.s_duel.float(),
+            ]
+            if want_rag:
+                c_list.append(out_rg.score.float() if out_rg is not None else out_nr.score.float())
+            pa_nr_t = (
+                out_nr.p_absent.float()
+                if out_nr.p_absent is not None
+                else torch.zeros(len(chunk), dtype=torch.float32, device=device)
+            )
+            pa_t = out_rg.p_absent.float() if (out_rg is not None and out_rg.p_absent is not None) else pa_nr_t
+            b_list = [pa_t, out_nr.bag_spec_gate.float()]
+            if want_rag:
+                b_list.append(pa_nr_t)
+            cand_cpu = torch.stack(c_list, dim=0).to("cpu", non_blocking=non_blocking)
+            bag_cpu = torch.stack(b_list, dim=0).to("cpu", non_blocking=non_blocking)
+            del out_nr, out_rg
+            return cand_cpu, bag_cpu
+        finally:
+            if lib_ev is not None:
+                del lib_ev
+
     def _flush_pending(pending_item: tuple | None) -> None:
         if pending_item is None:
             return
-        p_chunk, cand_cpu, bag_cpu, done_ev, has_rg_item, is_tta_item = pending_item
+        (
+            p_chunk,
+            cand_cpu,
+            bag_cpu,
+            done_ev,
+            has_rg_item,
+            is_tta_item,
+            retry_payload,
+        ) = pending_item
         if done_ev is not None:
             done_ev.synchronize()
         cand_np = cand_cpu.numpy()
         bag_np = bag_cpu.numpy()
+        # Off-GPU finite check (zero GPU sync stall!): retry only the rare non-finite chunk in FP32.
+        if use_fp16 and retry_payload is not None:
+            has_nonfinite = not bool(np.isfinite(bag_np).all())
+            if not has_nonfinite:
+                for b_i, b in enumerate(p_chunk):
+                    if not bool(np.isfinite(cand_np[:, b_i, : len(b["rows"])]).all()):
+                        has_nonfinite = True
+                        break
+            if has_nonfinite:
+                p_raw_cpu, p_shape, p_meta_cpu, p_lib_base_cpu = retry_payload
+                qids_bad = [b["id"] for b in p_chunk]
+                cand_32, bag_32 = _eval_chunk_on_dev(
+                    p_chunk,
+                    p_raw_cpu,
+                    p_shape,
+                    p_meta_cpu,
+                    p_lib_base_cpu,
+                    fp16_flag=False,
+                    non_blocking=False,
+                )
+                cand_np = cand_32.numpy()
+                bag_np = bag_32.numpy()
+                ok_fp32 = bool(np.isfinite(bag_np).all()) and all(
+                    bool(np.isfinite(cand_np[:, b_i, : len(b["rows"])]).all())
+                    for b_i, b in enumerate(p_chunk)
+                )
+                print(
+                    f"[SpecUni][FP16-fallback] qids={qids_bad} denoise={denoise_mode} retried in FP32 -> finite={ok_fp32}",
+                    flush=True,
+                )
+
         for b_i, b in enumerate(p_chunk):
             n_c = len(b["rows"])
             out_rows[id_col].extend([b["id"]] * n_c)
@@ -336,125 +488,59 @@ def score_specuni_panel(
         meta_cpu: dict,
         lib_base_cpu,
     ) -> tuple:
-        raw = _move_to_dev(raw_cpu, device)
-        meta = _move_to_dev(meta_cpu, device)
-        if mask_zero_ce:
-            raw = dict(raw)
-            if "s_ce" in raw:
-                raw["s_ce"] = torch.full_like(raw["s_ce"], float("nan"))
-            meta = dict(meta)
-            for _ce_k in ("sb_s_ce", "sb_ce"):
-                if _ce_k in meta:
-                    meta[_ce_k] = torch.full_like(meta[_ce_k], float("nan"))
-
-        lib_ev = None
-        if want_rag and lib_base_cpu is not None:
-            lib_cpu = lib_base_cpu
-            if c1_store is not None:
-                b_ids = np.asarray([b["id"] for b in chunk], dtype=np.int64)
-                lib_cpu = attach_c1_features(lib_cpu, c1_store.assemble(b_ids, meta_cpu["cand_row_global"]))
-            lib_ev = move_library(lib_cpu, device)
-
-        if use_tta:
-            with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
-                tta_out = run_specuni_tta_from_raw(model, raw, shape, meta, library=lib_ev, chunk_k=chunk_k)
-            cand_tensors = [
-                tta_out.score_stock_norag.float(),
-                tta_out.ll_fwd_stock.float(),
-                tta_out.ll_ion.float(),
-                tta_out.r_cross_stock.float(),
-                tta_out.s_duel.float(),
-            ]
-            if want_rag:
-                cand_tensors.append(
-                    tta_out.score_stock_rag.float() if tta_out.score_stock_rag is not None else tta_out.score_stock_norag.float()
-                )
-            cand_tensors.append(tta_out.score_tta_norag.float())
-            cand_tensors.append(tta_out.ll_fwd_tta.float())
-            if want_rag:
-                cand_tensors.append(
-                    tta_out.score_tta_rag.float() if tta_out.score_tta_rag is not None else tta_out.score_tta_norag.float()
-                )
-            bag_tensors = [
-                tta_out.p_absent_stock.float(),
-                tta_out.bag_spec_gate.float(),
-            ]
-            if want_rag:
-                bag_tensors.append(tta_out.p_absent_stock.float())
-            bag_tensors.append(tta_out.p_absent_tta.float())
-            cand_cpu = torch.stack(cand_tensors, dim=0).to("cpu", non_blocking=use_fp16)
-            bag_cpu = torch.stack(bag_tensors, dim=0).to("cpu", non_blocking=use_fp16)
-            del tta_out
-        else:
-            def _eval_step(fp16_flag: bool) -> tuple[torch.Tensor, torch.Tensor]:
-                with torch.autocast(device.type, dtype=torch.float16, enabled=fp16_flag):
-                    out_nr, out_rg = run_unified_step_from_raw(
-                        model, raw, shape, meta, chunk_k=chunk_k, library=None, rag_library=lib_ev, compute_perm=False
-                    )
-                c_list = [
-                    out_nr.score.float(),
-                    out_nr.ll_fwd.float(),
-                    out_nr.ll_ion.float(),
-                    out_nr.r_cross.float(),
-                    out_nr.s_duel.float(),
-                ]
-                if want_rag:
-                    c_list.append(out_rg.score.float() if out_rg is not None else out_nr.score.float())
-                pa_nr_t = (
-                    out_nr.p_absent.float()
-                    if out_nr.p_absent is not None
-                    else torch.zeros(len(chunk), dtype=torch.float32, device=device)
-                )
-                pa_t = out_rg.p_absent.float() if (out_rg is not None and out_rg.p_absent is not None) else pa_nr_t
-                b_list = [pa_t, out_nr.bag_spec_gate.float()]
-                if want_rag:
-                    b_list.append(pa_nr_t)
-                c_stk = torch.stack(c_list, dim=0)
-                b_stk = torch.stack(b_list, dim=0)
-                del out_nr, out_rg
-                return c_stk, b_stk
-
-            cand_stk, bag_stk = _eval_step(use_fp16)
-            if use_fp16 and not bool((torch.isfinite(cand_stk).all() & torch.isfinite(bag_stk).all()).item()):
-                qids_bad = [b["id"] for b in chunk]
-                cand_stk, bag_stk = _eval_step(False)
-                ok_fp32 = bool((torch.isfinite(cand_stk).all() & torch.isfinite(bag_stk).all()).item())
-                print(
-                    f"[SpecUni][FP16-fallback] qids={qids_bad} denoise={denoise_mode} retried in FP32 -> finite={ok_fp32}",
-                    flush=True,
-                )
-            cand_cpu = cand_stk.to("cpu", non_blocking=use_fp16)
-            bag_cpu = bag_stk.to("cpu", non_blocking=use_fp16)
-            del cand_stk, bag_stk
+        cand_cpu, bag_cpu = _eval_chunk_on_dev(
+            chunk,
+            raw_cpu,
+            shape,
+            meta_cpu,
+            lib_base_cpu,
+            fp16_flag=use_fp16,
+            non_blocking=use_fp16,
+        )
         done_ev = None
         if use_fp16:
             done_ev = torch.cuda.Event()
             done_ev.record()
-        if lib_ev is not None:
-            del lib_ev
-        return (chunk, cand_cpu, bag_cpu, done_ev, want_rag, use_tta)
+        retry_payload = (raw_cpu, shape, meta_cpu, lib_base_cpu) if use_fp16 else None
+        return (chunk, cand_cpu, bag_cpu, done_ev, want_rag, use_tta, retry_payload)
 
+    collected_bytes = 0
+    cache_capped = False
     with torch.inference_mode():
         pending = None
+        start_idx = 0
         if prepacked_chunks is not None:
             for item in prepacked_chunks:
                 chunk, raw_cpu, shape, meta_cpu, lib_base_cpu = item
                 next_pending = _run_one_chunk(chunk, raw_cpu, shape, meta_cpu, lib_base_cpu)
                 _flush_pending(pending)
                 pending = next_pending
-        elif chunks:
+            start_idx = len(prepacked_chunks)
+        if need_packer and start_idx < len(chunks):
             with ThreadPoolExecutor(max_workers=2) as pack_pool:
-                next_fut = pack_pool.submit(_pack_chunk, chunks[0])
-                for step_idx in range(len(chunks)):
+                next_fut = pack_pool.submit(_pack_chunk, chunks[start_idx])
+                for step_idx in range(start_idx, len(chunks)):
                     chunk, raw_cpu, shape, meta_cpu, lib_base_cpu = next_fut.result()
                     if step_idx + 1 < len(chunks):
                         next_fut = pack_pool.submit(_pack_chunk, chunks[step_idx + 1])
-                    if collect_prepacked is not None:
-                        collect_prepacked.append((chunk, raw_cpu, shape, meta_cpu, lib_base_cpu))
+                    if collect_prepacked is not None and not cache_capped:
+                        item_tuple = (chunk, raw_cpu, shape, meta_cpu, lib_base_cpu)
+                        item_bytes = _estimate_prepacked_bytes((raw_cpu, meta_cpu, lib_base_cpu))
+                        if max_prepack_bytes is None or (collected_bytes + item_bytes <= max_prepack_bytes):
+                            collect_prepacked.append(item_tuple)
+                            collected_bytes += item_bytes
+                        else:
+                            cache_capped = True
                     next_pending = _run_one_chunk(chunk, raw_cpu, shape, meta_cpu, lib_base_cpu)
                     _flush_pending(pending)
                     pending = next_pending
         _flush_pending(pending)
+
+    if prepack_stats is not None:
+        prepack_stats["bytes"] = int(collected_bytes)
+        prepack_stats["complete"] = not cache_capped
+        prepack_stats["cached_chunks"] = len(collect_prepacked) if collect_prepacked is not None else 0
+        prepack_stats["total_chunks"] = len(chunks)
 
     return pl.DataFrame(out_rows)
 

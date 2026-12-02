@@ -988,6 +988,8 @@ def run_v10_release_stage(
         )
 
         v10_work = TREE / "v10"
+        v10_numba_dir = v10_work / "numba"
+        v10_numba_dir.mkdir(parents=True, exist_ok=True)
         v10_src = v10_local / "src"
         budget_s = LIMIT_S - 20 * 60 - (time.monotonic() - START)
         if budget_s < 600:
@@ -1015,6 +1017,7 @@ def run_v10_release_stage(
             "--k-written", str(v10_header.get("k_written", 8)),
             "--k-edit", str(v10_header.get("k_edit", 8)),
             "--chunk-k", str(v10_header.get("chunk_k", 32)),
+            "--batch-queries", str(v10_header.get("batch_queries", 2)),
             "--max-scans", str(v10_header.get("max_scans", 16)),
         ]
 
@@ -1023,7 +1026,7 @@ def run_v10_release_stage(
             "CASMI_SRC": str(v10_src),
             "PYTHONPATH": str(v10_src),
             "CASMI_CACHE_ROOT": str(TREE / "data/cache"),
-            "NUMBA_CACHE_DIR": str(v10_work / "numba"),
+            "NUMBA_CACHE_DIR": str(v10_numba_dir),
             "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
             "CASMI_RECOMPILE_FAIL": "0",
             "TORCHINDUCTOR_COMPILE_THREADS": "2",
