@@ -64,10 +64,13 @@ DEFAULT_SPECUNI_CKPTS: tuple[str, ...] = (
     "runs/specuni/data10x_v1_c1rag/ema_stage2b.pt",
     "runs/specuni/v7_arch_c1_unified_v3/ema_stage2b.pt",
 )
-DEFAULT_C1_CKPT: str = "runs/c1_matcher/peakformer_v2/best.pt"
+DEFAULT_C1_CKPT: str = "runs/c1_matcher/peakformer_v3/best.pt"
 DEFAULT_SPECEMBED_CKPT: str = "runs/analogs/specembed_ann_v1/best.pt"
-DEFAULT_SPECEMBED_INDEX: str = "data/cache/specembed_ann_v1_library_gnps"
-DEFAULT_LIBRARY_GNPS: str = "data/library_gnps"
+DEFAULT_SPECEMBED_INDEX: str = "data/cache/specembed_ann_v1_library_open_v2"
+DEFAULT_SPECEMBED_V2_CKPT: str = "runs/analogs/specembed_ann_v2/best.pt"
+DEFAULT_SPECEMBED_V2_INDEX: str = "data/cache/specembed_ann_v2_library_open_v2"
+DEFAULT_LIBRARY_OPEN: str = "data/library_open_v2"
+DEFAULT_LIBRARY_GNPS: str = DEFAULT_LIBRARY_OPEN
 
 # Legacy Stage-2 LightGBM / e0 / Forward-v4/v5 columns explicitly stripped on entry
 LEGACY_FORBIDDEN_SCORE_COLS: frozenset[str] = frozenset(
@@ -165,7 +168,7 @@ class V10NativeConfig:
     k_edit: int = 8
     top_slots: int = 25
     chunk_k: int = 32
-    batch_queries: int = 1
+    batch_queries: int = 2
     s_max: int = 12
     max_frags_per_unit: int = 120_000
     anchor_k: int = 8
@@ -378,7 +381,22 @@ def pack_v10_native_candidates(
         maintain_order="left",
     )
     mols = MolStore(mol_cache())
-    refs = [(mols, int(i)) for i in located["idx"].to_list()]
+    idx_list = located["idx"].to_list()
+    valid_smiles: list[str] = []
+    refs: list[tuple[MolStore, int]] = []
+    for smi, idx_val in zip(uniq_smiles, idx_list, strict=True):
+        if idx_val is not None and int(idx_val) >= 0:
+            valid_smiles.append(smi)
+            refs.append((mols, int(idx_val)))
+    if not refs:
+        empty_df = slate.head(0).with_columns(pl.lit(0, dtype=pl.Int64).alias("row"))
+        return empty_df, {
+            "unique_smiles": len(uniq_smiles),
+            "featurizable": 0,
+            "dropped_unfeaturizable": slate.height,
+            "rows_out": 0,
+            "pack_s": round(time.monotonic() - t0, 2),
+        }
     packed_dir.mkdir(parents=True, exist_ok=True)
     pack_store(refs, packed_dir)
     # Ensure packed.json carries a non-null rows_id so pack_live_library verifies row identity
@@ -390,9 +408,9 @@ def pack_v10_native_candidates(
         pj["rows_id"] = uuid.uuid4().hex
         pj_path.write_text(json.dumps(pj, indent=2))
     ok = np.load(packed_dir / "status.npy") != 2
-    row_of = {s: idx for idx, s in enumerate(uniq_smiles)}
-    row_arr = np.asarray([row_of[s] for s in slate["smiles"].to_list()], dtype=np.int64)
-    ok_mask = ok[row_arr]
+    row_of = {s: idx for idx, s in enumerate(valid_smiles)}
+    row_arr = np.asarray([row_of.get(s, -1) for s in slate["smiles"].to_list()], dtype=np.int64)
+    ok_mask = (row_arr >= 0) & ok[np.maximum(row_arr, 0)]
     out_df = slate.with_columns(pl.Series("row", row_arr, dtype=pl.Int64)).filter(pl.Series(ok_mask))
     stats = {
         "unique_smiles": len(uniq_smiles),
@@ -472,6 +490,16 @@ def combine_specuni_ensemble(
     return out_rag, out_norag, out_fwd, out_pabs
 
 
+def _peek_specuni_pack_sig(ckpt_path: Path) -> tuple[str, int, tuple[str, ...]]:
+    """Read only `SpecUniConfig` via `mmap=True` (zero weight I/O) to group checkpoints by pack signature."""
+    from casmi.specuni.config import SpecUniConfig
+
+    p = check_unsealed(Path(ckpt_path))
+    ck = torch.load(p, map_location="cpu", mmap=True, weights_only=False)
+    cfg = SpecUniConfig(**ck["config"])
+    return (str(getattr(cfg, "denoise_mode", "raw") or "raw"), int(cfg.p_max), tuple(cfg.adducts))
+
+
 def score_v10_native_specuni(
     ckpt_paths: Path | Sequence[Path],
     packed_dir: Path,
@@ -484,7 +512,7 @@ def score_v10_native_specuni(
     c1_store: C1CandidateStore | None = None,
     id_col: str = "qid",
     chunk_k: int = 32,
-    batch_queries: int = 1,
+    batch_queries: int = 2,
     s_max: int = 12,
     use_tta: bool = False,
     weights: Sequence[float] | None = None,
@@ -493,12 +521,17 @@ def score_v10_native_specuni(
     per_model_out: dict[str, dict[str, np.ndarray]] | None = None,
     compile_model: bool = False,
     share_packed_inputs: bool = True,
+    max_prepack_bytes: int = 900 * 1024 * 1024,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
     """Fused T4-safe FP16 `SpecUni` ensemble scoring over 100.0% of `mat_cands`.
 
     Supports `SpecUni-C1-Unified v3` (`c1_store` automatically passed to checkpoints with
     `model.cfg.use_c1_readout=True`) alongside standard Stage-2b checkpoints, loading each
-    model sequentially with explicit GPU memory reclamation to cap peak FP16 VRAM < 4 GiB.
+    model sequentially with explicit GPU memory reclamation to cap peak FP16 VRAM < 5 GiB.
+    Groups checkpoints by `pack_sig = (denoise_mode, p_max, adducts)`, caches prepacked CPU
+    chunks ONLY for signatures shared by >= 2 models under a strict `max_prepack_bytes`
+    budget (< 1.2 GiB/shard at any panel size), and frees each signature's cache immediately
+    after its last model finishes.
 
     Returns ``(specuni_rag, specuni_norag, specuni_fwd, specuni_p_absent, telemetry)``.
     """
@@ -518,9 +551,18 @@ def score_v10_native_specuni(
     n_rows = mat_cands.height
     if n_rows == 0:
         empty = np.zeros(0, dtype=np.float64)
+        if per_model_out is not None:
+            for ckpt_p in paths:
+                per_model_out[str(ckpt_p)] = {
+                    "rag": empty.copy(),
+                    "norag": empty.copy(),
+                    "fwd": empty.copy(),
+                    "p_absent": empty.copy(),
+                }
         return empty, empty.copy(), empty.copy(), empty.copy(), {
             "wall_s": 0.0,
             "peak_vram_gib": 0.0,
+            "prepacked_cache_peak_mib": 0.0,
             "rows_scored": 0,
             "rows_total": 0,
             "coverage": 1.0,
@@ -538,14 +580,15 @@ def score_v10_native_specuni(
     key_cols = [id_col, "row"]
     keys_df = mat_cands.select(key_cols)
     grp_ids = mat_cands[id_col].to_numpy()
-    n_unique_q = int(mat_cands[id_col].n_unique())
 
-    per_rag: list[np.ndarray] = []
-    per_norag: list[np.ndarray] = []
-    per_fwd: list[np.ndarray] = []
-    per_pabs: list[np.ndarray] = []
-    model_metas: list[dict] = []
+    n_models = len(paths)
+    per_rag: list[np.ndarray | None] = [None] * n_models
+    per_norag: list[np.ndarray | None] = [None] * n_models
+    per_fwd: list[np.ndarray | None] = [None] * n_models
+    per_pabs: list[np.ndarray | None] = [None] * n_models
+    model_metas: list[dict | None] = [None] * n_models
     peak_vram_bytes = 0
+    peak_prepack_bytes = 0
 
     normal_df, heavy_chunks = _split_heavy_bags_by_frags(
         mat_cands,
@@ -555,16 +598,39 @@ def score_v10_native_specuni(
         anchor_k=anchor_k,
     )
 
-    # Open PackedStore & PackedSpectra ONCE across the entire ensemble and share denoised spectra,
-    # bag metadata, and (when len(paths) > 1 and panel size <= 600q) packed chunks per denoise_mode.
+    # Open PackedStore & PackedSpectra ONCE across the entire ensemble.
     unsealed_spec = check_unsealed(spectra_dir)
     unsealed_pack = check_unsealed(packed_dir)
     shared_store = PackedStore(unsealed_pack)
     shared_spectra_raw = PackedSpectra.load(unsealed_spec)
+
+    # For batch_queries > 1, keep every GPU step strictly <= max_frags_per_unit (<= 120k frags):
+    # bags <= max_frags_per_unit // batch_queries run batched with sort_by_cands=True, while
+    # mid-sized normal bags (between half and full limit) run unchunked at batch_queries=1.
+    eff_bq = max(1, int(batch_queries))
+    if eff_bq > 1 and max_frags_per_unit > 0 and not normal_df.is_empty():
+        rows_np = normal_df["row"].to_numpy()
+        row_frags = (shared_store.frag_off[rows_np + 1] - shared_store.frag_off[rows_np]).astype(np.int64)
+        bag_tot = (
+            normal_df.select(id_col)
+            .with_columns(pl.Series("__nf", row_frags))
+            .group_by(id_col)
+            .agg(pl.col("__nf").sum().alias("__tot"))
+        )
+        pair_limit = max(1, int(max_frags_per_unit) // eff_bq)
+        single_ids = set(bag_tot.filter(pl.col("__tot") > pair_limit)[id_col].to_list())
+        if single_ids:
+            batched_df = normal_df.filter(~pl.col(id_col).is_in(sorted(single_ids)))
+            single_df = normal_df.filter(pl.col(id_col).is_in(sorted(single_ids)))
+        else:
+            batched_df = normal_df
+            single_df = normal_df.head(0)
+    else:
+        batched_df = normal_df
+        single_df = normal_df.head(0)
+
     denoised_cache: dict[str, tuple[PackedSpectra, np.ndarray | None]] = {}
     bags_meta_cache: dict[tuple[str, int], list[dict]] = {}
-    can_cache_packed = bool(share_packed_inputs and len(paths) > 1 and n_unique_q <= 600 and n_rows <= 20_000)
-    prepacked_cache: dict[tuple, list[tuple]] = {}
 
     def _get_denoised(dmode: str) -> tuple[PackedSpectra, np.ndarray | None]:
         if dmode not in denoised_cache:
@@ -596,128 +662,191 @@ def score_v10_native_specuni(
             pl.col(pabs_col).first().cast(pl.Float64).alias("__pabs"),
         )
 
-    for ckpt_p in paths:
-        t_m0 = time.monotonic()
-        if device.type == "cuda":
-            torch.cuda.reset_peak_memory_stats(device)
-        model, meta = load_specuni_checkpoint(ckpt_p, device)
-        if compile_model:
-            _maybe_compile_model(model, enable=True)
-        uses_c1 = bool(getattr(model.cfg, "use_c1_readout", False))
-        denoise_mode = str(getattr(model.cfg, "denoise_mode", "raw") or "raw")
-        meta["use_c1_readout"] = uses_c1
-        meta["denoise_mode"] = denoise_mode
-        active_c1 = c1_store if uses_c1 else None
-        sp_denoised = _get_denoised(denoise_mode)
-        pack_sig = (denoise_mode, int(model.cfg.p_max), tuple(model.cfg.adducts))
-        model_peak_bytes = 0
-        try:
-            agg_parts: list[pl.DataFrame] = []
-            if not normal_df.is_empty():
-                pk_norm = (*pack_sig, -1, int(batch_queries))
-                cached_norm = prepacked_cache.get(pk_norm)
-                collect_norm: list[tuple] | None = [] if (can_cache_packed and cached_norm is None) else None
-                sc_norm = score_specuni_panel(
-                    model,
-                    pack_queries,
-                    normal_df,
-                    unsealed_spec,
-                    unsealed_pack,
-                    device,
-                    id_col=id_col,
-                    batch_queries=batch_queries,
-                    chunk_k=chunk_k,
-                    s_max=s_max,
-                    library_sidecar=library_sidecar,
-                    c1_store=active_c1,
-                    use_tta=use_tta,
-                    denoise_mode=denoise_mode,
-                    store=shared_store,
-                    spectra_denoised=sp_denoised,
-                    bags_meta=_get_bags_meta(denoise_mode, -1, normal_df),
-                    prepacked_chunks=cached_norm,
-                    collect_prepacked=collect_norm,
-                )
-                if collect_norm is not None:
-                    prepacked_cache[pk_norm] = collect_norm
-                agg_parts.append(_agg_scored(sc_norm))
-            if heavy_chunks:
-                hc_aggs: list[pl.DataFrame] = []
-                for h_idx, h_cdf in enumerate(heavy_chunks):
-                    pk_h = (*pack_sig, h_idx, 1)
-                    cached_h = prepacked_cache.get(pk_h)
-                    collect_h: list[tuple] | None = [] if (can_cache_packed and cached_h is None) else None
-                    sc_h = score_specuni_panel(
-                        model,
-                        pack_queries,
-                        h_cdf,
-                        unsealed_spec,
-                        unsealed_pack,
-                        device,
-                        id_col=id_col,
-                        batch_queries=1,
-                        chunk_k=chunk_k,
-                        s_max=s_max,
-                        library_sidecar=library_sidecar,
-                        c1_store=active_c1,
-                        use_tta=use_tta,
-                        denoise_mode=denoise_mode,
-                        store=shared_store,
-                        spectra_denoised=sp_denoised,
-                        bags_meta=_get_bags_meta(denoise_mode, h_idx, h_cdf),
-                        prepacked_chunks=cached_h,
-                        collect_prepacked=collect_h,
+    def _score_part(
+        cur_model,
+        cur_c1: C1CandidateStore | None,
+        cur_dmode: str,
+        cur_sp_denoised: tuple[PackedSpectra, np.ndarray | None],
+        cur_pack_sig: tuple,
+        cur_cache: dict[tuple, tuple[list[tuple], bool]],
+        allow_cache: bool,
+        cache_state: list[int],
+        part_df: pl.DataFrame,
+        part_idx: int,
+        part_bq: int,
+    ) -> pl.DataFrame:
+        nonlocal peak_prepack_bytes
+        pk = (*cur_pack_sig, part_idx, int(part_bq))
+        cached_entry = cur_cache.get(pk)
+        if cached_entry is not None:
+            cached_chunks, cached_complete = cached_entry
+            collect_list = None
+            pstats = None
+            budget = None
+        else:
+            cached_chunks = None
+            cached_complete = True
+            rem = max_prepack_bytes - cache_state[0]
+            if allow_cache and rem > 0:
+                collect_list = []
+                pstats = {}
+                budget = rem
+            else:
+                collect_list = None
+                pstats = None
+                budget = None
+        sc = score_specuni_panel(
+            cur_model,
+            pack_queries,
+            part_df,
+            unsealed_spec,
+            unsealed_pack,
+            device,
+            id_col=id_col,
+            batch_queries=part_bq,
+            chunk_k=chunk_k,
+            s_max=s_max,
+            library_sidecar=library_sidecar,
+            c1_store=cur_c1,
+            use_tta=use_tta,
+            denoise_mode=cur_dmode,
+            store=shared_store,
+            spectra_denoised=cur_sp_denoised,
+            bags_meta=_get_bags_meta(cur_dmode, part_idx, part_df),
+            prepacked_chunks=cached_chunks,
+            prepacked_complete=cached_complete,
+            collect_prepacked=collect_list,
+            max_prepack_bytes=budget,
+            prepack_stats=pstats,
+            sort_by_cands=True,
+        )
+        if collect_list is not None and pstats is not None and len(collect_list) > 0:
+            cur_cache[pk] = (collect_list, bool(pstats.get("complete", True)))
+            cache_state[0] += int(pstats.get("bytes", 0))
+            peak_prepack_bytes = max(peak_prepack_bytes, cache_state[0])
+        return sc
+
+    # Group checkpoints by pack_sig so shared signatures reuse prepacked CPU chunks under
+    # a strict byte cap (< 1.2 GiB/shard) and release their cache immediately after the last model.
+    sig_groups: dict[tuple, list[int]] = {}
+    if share_packed_inputs and n_models > 1:
+        for m_idx, ckpt_p in enumerate(paths):
+            sig = _peek_specuni_pack_sig(ckpt_p)
+            sig_groups.setdefault(sig, []).append(m_idx)
+    else:
+        for m_idx in range(n_models):
+            sig_groups[(m_idx,)] = [m_idx]
+
+    for m_indices in sig_groups.values():
+        can_cache_group = bool(share_packed_inputs and len(m_indices) >= 2 and max_prepack_bytes > 0)
+        prepacked_cache: dict[tuple, tuple[list[tuple], bool]] = {}
+        cache_bytes_state = [0]
+
+        for m_idx in m_indices:
+            ckpt_p = paths[m_idx]
+            t_m0 = time.monotonic()
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
+            model, meta = load_specuni_checkpoint(ckpt_p, device)
+            if compile_model:
+                _maybe_compile_model(model, enable=True)
+            uses_c1 = bool(getattr(model.cfg, "use_c1_readout", False))
+            denoise_mode = str(getattr(model.cfg, "denoise_mode", "raw") or "raw")
+            meta["use_c1_readout"] = uses_c1
+            meta["denoise_mode"] = denoise_mode
+            active_c1 = c1_store if uses_c1 else None
+            sp_denoised = _get_denoised(denoise_mode)
+            pack_sig = (denoise_mode, int(model.cfg.p_max), tuple(model.cfg.adducts))
+            model_peak_bytes = 0
+
+            try:
+                agg_parts: list[pl.DataFrame] = []
+                if not batched_df.is_empty():
+                    agg_parts.append(
+                        _agg_scored(
+                            _score_part(
+                                model, active_c1, denoise_mode, sp_denoised, pack_sig,
+                                prepacked_cache, can_cache_group, cache_bytes_state, batched_df, -1, eff_bq,
+                            )
+                        )
                     )
-                    if collect_h is not None:
-                        prepacked_cache[pk_h] = collect_h
-                    hc_aggs.append(_agg_scored(sc_h))
-                agg_parts.append(
-                    _merge_heavy_chunk_scores(hc_aggs, key_cols, id_col, ("__rag", "__norag", "__fwd", "__pabs"))
-                )
-            if device.type == "cuda":
-                model_peak_bytes = int(torch.cuda.max_memory_allocated(device))
-                peak_vram_bytes = max(peak_vram_bytes, model_peak_bytes)
-        finally:
-            del model
-            gc.collect()
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-        meta["wall_s"] = round(time.monotonic() - t_m0, 2)
-        meta["peak_vram_gib"] = round(model_peak_bytes / (1024**3), 3)
-        model_metas.append(meta)
+                if not single_df.is_empty():
+                    agg_parts.append(
+                        _agg_scored(
+                            _score_part(
+                                model, active_c1, denoise_mode, sp_denoised, pack_sig,
+                                prepacked_cache, can_cache_group, cache_bytes_state, single_df, -2, 1,
+                            )
+                        )
+                    )
+                if heavy_chunks:
+                    hc_aggs: list[pl.DataFrame] = []
+                    for h_idx, h_cdf in enumerate(heavy_chunks):
+                        hc_aggs.append(
+                            _agg_scored(
+                                _score_part(
+                                    model, active_c1, denoise_mode, sp_denoised, pack_sig,
+                                    prepacked_cache, can_cache_group, cache_bytes_state, h_cdf, h_idx, 1,
+                                )
+                            )
+                        )
+                    agg_parts.append(
+                        _merge_heavy_chunk_scores(hc_aggs, key_cols, id_col, ("__rag", "__norag", "__fwd", "__pabs"))
+                    )
+                if device.type == "cuda":
+                    model_peak_bytes = int(torch.cuda.max_memory_allocated(device))
+                    peak_vram_bytes = max(peak_vram_bytes, model_peak_bytes)
+            finally:
+                del model
+                gc.collect()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+            meta["wall_s"] = round(time.monotonic() - t_m0, 2)
+            meta["peak_vram_gib"] = round(model_peak_bytes / (1024**3), 3)
+            model_metas[m_idx] = meta
 
-        agg_df = pl.concat(agg_parts, how="vertical_relaxed") if len(agg_parts) > 1 else agg_parts[0]
-        aligned = keys_df.join(agg_df, on=key_cols, how="left", maintain_order="left")
-        rg_arr = aligned["__rag"].to_numpy().astype(np.float64, copy=True)
-        nr_arr = aligned["__norag"].to_numpy().astype(np.float64, copy=True)
-        fw_arr = aligned["__fwd"].to_numpy().astype(np.float64, copy=True)
-        pa_arr = aligned["__pabs"].to_numpy().astype(np.float64, copy=True)
+            agg_df = pl.concat(agg_parts, how="vertical_relaxed") if len(agg_parts) > 1 else agg_parts[0]
+            aligned = keys_df.join(agg_df, on=key_cols, how="left", maintain_order="left")
+            rg_arr = aligned["__rag"].to_numpy().astype(np.float64, copy=True)
+            nr_arr = aligned["__norag"].to_numpy().astype(np.float64, copy=True)
+            fw_arr = aligned["__fwd"].to_numpy().astype(np.float64, copy=True)
+            pa_arr = aligned["__pabs"].to_numpy().astype(np.float64, copy=True)
 
-        for cname, arr in (("rag", rg_arr), ("norag", nr_arr), ("fwd", fw_arr), ("p_absent", pa_arr)):
-            if not np.isfinite(arr).all():
-                n_bad = int((~np.isfinite(arr)).sum())
-                raise RuntimeError(
-                    f"v10-Native SpecUni scoring produced {n_bad}/{n_rows} nonfinite values in {cname} for {ckpt_p}"
-                )
+            for cname, arr in (("rag", rg_arr), ("norag", nr_arr), ("fwd", fw_arr), ("p_absent", pa_arr)):
+                if not np.isfinite(arr).all():
+                    n_bad = int((~np.isfinite(arr)).sum())
+                    raise RuntimeError(
+                        f"v10-Native SpecUni scoring produced {n_bad}/{n_rows} nonfinite values in {cname} for {ckpt_p}"
+                    )
 
-        per_rag.append(rg_arr)
-        per_norag.append(nr_arr)
-        per_fwd.append(fw_arr)
-        per_pabs.append(pa_arr)
-        if per_model_out is not None:
-            per_model_out[str(ckpt_p)] = {
-                "rag": rg_arr,
-                "norag": nr_arr,
-                "fwd": fw_arr,
-                "p_absent": pa_arr,
-            }
+            per_rag[m_idx] = rg_arr
+            per_norag[m_idx] = nr_arr
+            per_fwd[m_idx] = fw_arr
+            per_pabs[m_idx] = pa_arr
 
-    prepacked_cache.clear()
+        # Release this pack_sig's cached chunks immediately before moving to the next signature.
+        prepacked_cache.clear()
+        gc.collect()
+
     denoised_cache.clear()
     bags_meta_cache.clear()
 
+    per_rag_fin = [a for a in per_rag if a is not None]
+    per_norag_fin = [a for a in per_norag if a is not None]
+    per_fwd_fin = [a for a in per_fwd if a is not None]
+    per_pabs_fin = [a for a in per_pabs if a is not None]
+    model_metas_fin = [m for m in model_metas if m is not None]
+    if per_model_out is not None:
+        for m_idx, ckpt_p in enumerate(paths):
+            per_model_out[str(ckpt_p)] = {
+                "rag": per_rag_fin[m_idx],
+                "norag": per_norag_fin[m_idx],
+                "fwd": per_fwd_fin[m_idx],
+                "p_absent": per_pabs_fin[m_idx],
+            }
+
     out_rag, out_norag, out_fwd, out_pabs = combine_specuni_ensemble(
-        per_rag, per_norag, per_fwd, per_pabs, grp_ids, weights=w_arr
+        per_rag_fin, per_norag_fin, per_fwd_fin, per_pabs_fin, grp_ids, weights=w_arr
     )
 
     rows_scored = int(np.isfinite(out_rag).sum())
@@ -725,18 +854,20 @@ def score_v10_native_specuni(
     telemetry = {
         "wall_s": wall_s,
         "peak_vram_gib": round(peak_vram_bytes / (1024**3), 3),
+        "prepacked_cache_peak_mib": round(peak_prepack_bytes / (1024**2), 2),
         "rows_scored": rows_scored,
         "rows_total": n_rows,
         "coverage": round(rows_scored / max(1, n_rows), 6),
         "chunk_k": int(chunk_k),
-        "batch_queries": int(batch_queries),
+        "batch_queries": int(eff_bq),
         "s_max": int(s_max),
         "use_tta": bool(use_tta),
         "has_library_sidecar": bool(library_sidecar is not None),
         "has_c1_store": bool(c1_store is not None),
         "max_frags_per_unit": int(max_frags_per_unit),
+        "single_normal_bags": int(single_df[id_col].n_unique()) if not single_df.is_empty() else 0,
         "heavy_chunks": len(heavy_chunks),
-        "models": model_metas,
+        "models": model_metas_fin,
     }
     return out_rag, out_norag, out_fwd, out_pabs, telemetry
 
@@ -1011,6 +1142,83 @@ def allocate_v10_native_slots(
     return final_scores, top25, km, diag
 
 
+def _is_supported_formula(text: str | None) -> bool:
+    """Return True iff `text` is a non-empty formula whose elements all lie in `casmi.chem.ELEMENTS`."""
+    if not text:
+        return False
+    from casmi.chem import ELEMENTS, parse_formula
+
+    try:
+        counts = parse_formula(str(text))
+    except Exception:
+        return False
+    if not counts or not (0 < sum(counts.values()) < (1 << 15)):
+        return False
+    elem_set = frozenset(ELEMENTS)
+    return all((el in elem_set) and (cnt > 0) for el, cnt in counts.items())
+
+
+def _filter_valid_live_candidates(mat_slate: pl.DataFrame, *, workers: int = 4) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Drop rows whose formula is empty/unsupported or whose SMILES fail `morgan_cache` (`-1`)."""
+    from casmi.chem import morgan_cache
+
+    if mat_slate.is_empty():
+        return mat_slate, {"dropped_bad_formula": 0, "dropped_bad_morgan": 0}
+
+    n0 = mat_slate.height
+    form_ok = [_is_supported_formula(f) for f in mat_slate["formula"].to_list()]
+    work = mat_slate.filter(pl.Series(form_ok, dtype=pl.Boolean))
+    dropped_formula = n0 - work.height
+    if work.is_empty():
+        return work, {"dropped_bad_formula": dropped_formula, "dropped_bad_morgan": 0}
+
+    uniq_sm = work["smiles"].unique().to_list()
+    m_rows = morgan_cache().rows(pl.Series(uniq_sm, dtype=pl.String), workers=workers)
+    good_sm = {s for s, r in zip(uniq_sm, np.asarray(m_rows).tolist(), strict=True) if int(r) >= 0}
+    n1 = work.height
+    if len(good_sm) < len(uniq_sm):
+        work = work.filter(pl.col("smiles").is_in(sorted(good_sm)))
+    dropped_morgan = n1 - work.height
+    return work, {"dropped_bad_formula": dropped_formula, "dropped_bad_morgan": dropped_morgan}
+
+
+def _filter_readable_pack_queries(
+    pack_queries: pl.DataFrame,
+    sel_qids: list[int],
+    spectra_dir: Path,
+    query_store_dir: Path | None,
+) -> pl.DataFrame:
+    """Filter `pack_queries` to `sel_qids` with >=1 readable, non-empty, kept scan."""
+    kept = np.load(check_unsealed(spectra_dir) / "kept.npy").astype(bool, copy=False)
+    valid_scan_mask = kept.copy()
+    if query_store_dir is not None:
+        from casmi.omni.evaluate import readable_spectra
+        from casmi.spectra import SpectrumStore
+
+        q_store = SpectrumStore(check_unsealed(query_store_dir))
+        n_peaks = np.diff(q_store.peak_off)
+        precursor_ok = np.isfinite(q_store.precursor_mz) & (q_store.precursor_mz > 0)
+        store_ok = readable_spectra(q_store, high_res_only=True) & (n_peaks > 0) & precursor_ok
+        if len(store_ok) == len(valid_scan_mask):
+            valid_scan_mask &= store_ok
+
+    q_sub = (
+        pack_queries.with_columns(pl.col("qid").cast(pl.Int64))
+        .filter(pl.col("qid").is_in(sel_qids))
+        .sort("qid")
+    )
+    if q_sub.is_empty():
+        return q_sub
+    n_mask = len(valid_scan_mask)
+    cleaned_scans = [
+        list(dict.fromkeys(int(s) for s in (sp or []) if 0 <= int(s) < n_mask and bool(valid_scan_mask[int(s)])))
+        for sp in q_sub["spectra"].to_list()
+    ]
+    return q_sub.with_columns(pl.Series("spectra", cleaned_scans, dtype=pl.List(pl.Int64))).filter(
+        pl.col("spectra").list.len() > 0
+    )
+
+
 def _ensure_nonnull_formulas(mat_slate: pl.DataFrame) -> pl.DataFrame:
     """Guarantee every packed row in `mat_slate` has a consistent, non-null molecular formula.
 
@@ -1022,6 +1230,11 @@ def _ensure_nonnull_formulas(mat_slate: pl.DataFrame) -> pl.DataFrame:
     """
     from rdkit import Chem
     from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+    if mat_slate.is_empty():
+        if "formula" in mat_slate.columns:
+            return mat_slate.with_columns(pl.col("formula").cast(pl.String))
+        return mat_slate.with_columns(pl.lit("", dtype=pl.String).alias("formula"))
 
     if "formula" in mat_slate.columns:
         row_form = (
@@ -1057,6 +1270,85 @@ def _ensure_nonnull_formulas(mat_slate: pl.DataFrame) -> pl.DataFrame:
     return base
 
 
+def _write_empty_v10_outputs(
+    *,
+    out_dir: Path,
+    mat_slate: pl.DataFrame,
+    ckpt_paths: Sequence[Path],
+    cfg: V10NativeConfig,
+    sel_s: float,
+    pack_stats: dict,
+    t0: float,
+    per_model_out: dict[str, dict[str, np.ndarray]] | None,
+    skip_allocation: bool,
+    reason: str,
+    filter_stats: dict[str, int] | None = None,
+) -> dict:
+    empty_f64 = pl.Series([], dtype=pl.Float64)
+    if per_model_out is not None:
+        for ckpt_p in ckpt_paths:
+            per_model_out[str(ckpt_p)] = {
+                "rag": np.zeros(0, dtype=np.float64),
+                "norag": np.zeros(0, dtype=np.float64),
+                "fwd": np.zeros(0, dtype=np.float64),
+                "p_absent": np.zeros(0, dtype=np.float64),
+            }
+    scored_empty = mat_slate.head(0).with_columns(
+        empty_f64.alias("specuni_rag"),
+        empty_f64.alias("specuni_norag"),
+        empty_f64.alias("specuni_fwd"),
+        empty_f64.alias("specuni_p_absent"),
+        empty_f64.alias("v10_score"),
+    )
+    scored_empty.write_parquet(out_dir / "scored_slate.parquet")
+    if skip_allocation:
+        pm_cols = []
+        for m_i in range(len(ckpt_paths)):
+            for suffix in ("rag", "norag", "fwd", "pabs"):
+                pm_cols.append(empty_f64.alias(f"__m{m_i}_{suffix}"))
+        mat_slate.head(0).with_columns(pm_cols).write_parquet(out_dir / "shard_scores.parquet")
+    pl.DataFrame(
+        schema={"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "score": pl.Float64}
+    ).write_parquet(out_dir / "answers.parquet")
+    pl.DataFrame(
+        {"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))}
+    ).write_parquet(out_dir / "top25.parquet")
+    wall_s = round(time.monotonic() - t0, 2)
+    summary = {
+        "format": "casmi-v10-native-serve-v1",
+        "zero_lgbm": True,
+        "zero_legacy_s2": True,
+        "zero_legacy_e0": True,
+        "zero_standalone_forward": True,
+        "empty_slate": True,
+        "empty_reason": reason,
+        "config": cfg.to_dict(),
+        "selection_s": sel_s,
+        "pack": pack_stats,
+        "live_filter": filter_stats,
+        "union_rag_s": 0.0,
+        "union_rag": None,
+        "ana_c2": None,
+        "library_sidecar_s": 0.0,
+        "c1_live_s": 0.0,
+        "c1_live": None,
+        "specuni": {
+            "wall_s": 0.0,
+            "peak_vram_gib": 0.0,
+            "prepacked_cache_peak_mib": 0.0,
+            "rows_scored": 0,
+            "rows_total": 0,
+            "coverage": 1.0,
+            "models": [],
+        },
+        "decision_s": 0.0,
+        "decision": {"rows": 0, "queries": 0},
+        "wall_s": wall_s,
+    }
+    (out_dir / "v10_native_receipt.json").write_text(json.dumps(summary, indent=2))
+    return summary
+
+
 def serve_v10_native(
     *,
     slots: pl.DataFrame,
@@ -1086,19 +1378,22 @@ def serve_v10_native(
     extra_c1_passes: Sequence[tuple[str, Path, Sequence[Path]]] | None = None,
     extra_c1_out: dict[str, dict] | None = None,
     force_fp16: bool = True,
+    preselected_slate: pl.DataFrame | None = None,
+    skip_allocation: bool = False,
 ) -> dict:
     """End-to-end `v10-Native` Zero-LGBM 100%-coverage Stage-2 serving pipeline.
 
     1. Strips all legacy (`s2`, `s`, `e0`, `Forward-v4/v5`) columns & verifies zero `pc_sids`.
-    2. Selects up to `top_k` (`64`) unique `metric_key` candidates per query across ALL
-       channels (DB shortlist + guided edits + C3 writer hypotheses).
-    3. Packs 100% of selected unique SMILES into a `PackedStore` (reusing `mol_cache()`).
+    2. Selects up to `top_k` (`96`) unique `metric_key` candidates per query across ALL
+       channels (DB shortlist + guided edits + C3 writer hypotheses), or reuses `preselected_slate`.
+    3. Packs 100% of selected unique SMILES into a `PackedStore` (reusing `mol_cache()`),
+       dropping 0-readable-scan queries and unfeaturizable / unsupported-element candidates cleanly.
     4. Optionally builds live Flash v3 `LibrarySidecar` (and live V4-clean `C1CandidateStore`
-       when `c1_ckpt` is provided) over the exact 100%-covered slate.
-    5. Runs fused FP16 `SpecUni` scoring across all checkpoints (`< 4 GiB` peak VRAM).
+       when `c1_ckpt` is provided) over the exact 100%-covered slate with unique per-`(qid, row)`
+       keys so stereoisomer/tautomer `(qid, ik14)` collisions never drop a candidate.
+    5. Runs fused FP16 `SpecUni` scoring across all checkpoints (`< 5 GiB` peak VRAM).
     6. Allocates exact top-25 distinct `metric_key` slots per query via low-DOF posterior +
-       calibrated `p_absent`, writing `scored_slate.parquet`, `answers.parquet`,
-       `top25.parquet`, and `v10_native_receipt.json`.
+       calibrated `p_absent` (or writes raw per-model shard arrays when `skip_allocation=True`).
     """
     cfg = config if config is not None else V10NativeConfig()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1112,17 +1407,41 @@ def serve_v10_native(
         torch.backends.cuda.enable_cudnn_sdp(False)
         torch.use_deterministic_algorithms(False)
 
-    # 1. Channel-balanced top-K unique metric_key selection (ZERO s2)
+    # 1. Channel-balanced top-K unique metric_key selection (ZERO s2) or reuse preselected_slate
     t_sel = time.monotonic()
-    slate, km = select_v10_native_slate(
-        slots,
-        k=cfg.top_k,
-        k_member=cfg.k_member,
-        k_written=cfg.k_written,
-        k_edit=cfg.k_edit,
-        workers=workers,
-    )
+    if preselected_slate is not None:
+        slate = sanitize_v10_slots(preselected_slate, context="v10-native-preselected")
+        if "metric_key" not in slate.columns:
+            km = resolve_metric_keys(slate["smiles"].unique().to_list(), workers=workers)
+            slate = slate.with_columns(pl.col("smiles").replace_strict(km, default="").alias("metric_key")).filter(
+                pl.col("metric_key") != ""
+            )
+        else:
+            km = dict(slate.select("smiles", "metric_key").unique().iter_rows())
+    else:
+        slate, km = select_v10_native_slate(
+            slots,
+            k=cfg.top_k,
+            k_member=cfg.k_member,
+            k_written=cfg.k_written,
+            k_edit=cfg.k_edit,
+            workers=workers,
+        )
     sel_s = round(time.monotonic() - t_sel, 2)
+
+    if slate.is_empty():
+        return _write_empty_v10_outputs(
+            out_dir=out_dir,
+            mat_slate=slate.with_columns(pl.lit(0, dtype=pl.Int64).alias("row")),
+            ckpt_paths=ckpt_paths,
+            cfg=cfg,
+            sel_s=sel_s,
+            pack_stats={"unique_smiles": 0, "featurizable": 0, "dropped_unfeaturizable": 0, "rows_out": 0, "pack_s": 0.0},
+            t0=t0,
+            per_model_out=per_model_out,
+            skip_allocation=skip_allocation,
+            reason="empty_selected_slate",
+        )
 
     with TemporaryDirectory(prefix="v10-native-pack-", dir=out_dir) as tmp:
         tmp_p = Path(tmp)
@@ -1132,39 +1451,86 @@ def serve_v10_native(
 
         # 2. Pack 100% of unique SMILES in slate
         mat_slate, pack_stats = pack_v10_native_candidates(slate, packed_dir, workers=workers)
+        if mat_slate.is_empty():
+            return _write_empty_v10_outputs(
+                out_dir=out_dir,
+                mat_slate=mat_slate,
+                ckpt_paths=ckpt_paths,
+                cfg=cfg,
+                sel_s=sel_s,
+                pack_stats=pack_stats,
+                t0=t0,
+                per_model_out=per_model_out,
+                skip_allocation=skip_allocation,
+                reason="all_candidates_failed_packing",
+            )
+
+        # Drop any 0-readable-scan queries from mat_slate before building mat_dir / live_library
         sel_qids = sorted(mat_slate["qid"].unique().to_list())
-        q_sub = (
-            pack_queries.with_columns(pl.col("qid").cast(pl.Int64))
-            .filter(pl.col("qid").is_in(sel_qids))
-            .sort("qid")
-        )
+        q_sub = _filter_readable_pack_queries(pack_queries, sel_qids, spectra_dir, query_store_dir)
+        valid_qids = sorted(q_sub["qid"].unique().to_list())
+        mat_slate = mat_slate.filter(pl.col("qid").is_in(valid_qids))
+        if mat_slate.is_empty():
+            return _write_empty_v10_outputs(
+                out_dir=out_dir,
+                mat_slate=mat_slate,
+                ckpt_paths=ckpt_paths,
+                cfg=cfg,
+                sel_s=sel_s,
+                pack_stats=pack_stats,
+                t0=t0,
+                per_model_out=per_model_out,
+                skip_allocation=skip_allocation,
+                reason="zero_readable_scan_queries",
+            )
+
+        # Always guarantee non-null formulas so neither live_library nor build_panel_bags_meta sees NULL formulas
+        mat_slate = _ensure_nonnull_formulas(mat_slate)
 
         # 3. Optional live LibrarySidecar v3 over the exact 100%-covered packed slate
-        #    Supports Union RAG (`SpecEmbed-ANN v1` top-32 + `FlashHybrid` top-16 -> top-25 V4-clean donors)
-        #    against `reference_root` (`data/library_gnps` 404k), or direct `hybrid_hits`.
+        #    Supports Union RAG (`SpecEmbed-ANN v1/v2` top-32 + `FlashHybrid` top-16 -> top-25 V4-clean donors)
+        #    against `reference_root` (`data/library_open_v2`), or direct `hybrid_hits`.
         lib_sidecar: LibrarySidecar | None = None
         lib_wall_s = 0.0
         union_rag_s = 0.0
         union_rag_tel: dict | None = None
+        live_filter_stats: dict[str, int] | None = None
         use_union_rag = bool(
             query_store_dir is not None
             and reference_root is not None
             and specembed_ckpt is not None
             and specembed_index_dir is not None
         )
-        if use_union_rag or (
+        want_live_lib = use_union_rag or (
             query_store_dir is not None
             and reference_root is not None
             and hybrid_hits is not None
-            and hybrid_queries is not None
-        ):
+        )
+        if want_live_lib:
+            # Filter out candidates with unsupported elements / empty formula / morgan_cache=-1 before build_live_library
+            mat_slate, live_filter_stats = _filter_valid_live_candidates(mat_slate, workers=workers)
+            if mat_slate.is_empty():
+                return _write_empty_v10_outputs(
+                    out_dir=out_dir,
+                    mat_slate=mat_slate,
+                    ckpt_paths=ckpt_paths,
+                    cfg=cfg,
+                    sel_s=sel_s,
+                    pack_stats=pack_stats,
+                    t0=t0,
+                    per_model_out=per_model_out,
+                    skip_allocation=skip_allocation,
+                    reason="all_candidates_filtered_before_live_library",
+                    filter_stats=live_filter_stats,
+                )
+            active_qids = sorted(mat_slate["qid"].unique().to_list())
+            q_sub = q_sub.filter(pl.col("qid").is_in(active_qids)).sort("qid")
+
             t_lib = time.monotonic()
             from casmi import receipt
             from casmi.e2s.kpack import rows_id as _kpack_rows_id
             from casmi.isoformer.library_live import build_live_library, hybrid_binding
             from casmi.v8_unify.serve_engines import upgrade_live_library_to_v3
-
-            mat_slate = _ensure_nonnull_formulas(mat_slate)
 
             # Symlink spectra and write minimal build.json so pack_live_library verifies row identity
             (mat_dir / "spectra").symlink_to(check_unsealed(spectra_dir).resolve())
@@ -1176,16 +1542,21 @@ def serve_v10_native(
                     }
                 )
             )
-            mat_slate.select(
+            # Key ephemeral table/slate/proposals by unique per-(qid, row) string so distinct
+            # stereoisomers/tautomers sharing (qid, ik14) are NEVER dropped from LibrarySidecar.
+            lib_rows = mat_slate.unique(["qid", "row"], keep="first", maintain_order=True).with_columns(
+                pl.format("R{}", pl.col("row")).alias("_lib_ik14")
+            )
+            lib_rows.select(
                 "qid",
-                "ik14",
-                pl.col("formula") if "formula" in mat_slate.columns else pl.lit("").alias("formula"),
+                pl.col("_lib_ik14").alias("ik14"),
+                "formula",
                 "row",
                 pl.lit(True).alias("ok"),
-            ).unique(["qid", "ik14"], keep="first").write_parquet(mat_dir / "table.parquet")
+            ).write_parquet(mat_dir / "table.parquet")
             q_sub.write_parquet(mat_dir / "queries.parquet")
             slate_p = tmp_p / "slate_keys.parquet"
-            mat_slate.select("qid", "ik14").unique(["qid", "ik14"]).write_parquet(slate_p)
+            lib_rows.select("qid", pl.col("_lib_ik14").alias("ik14")).write_parquet(slate_p)
             ref_r = check_unsealed(reference_root)
             if use_union_rag:
                 from casmi.analogs_embed import build_union_rag_hits
@@ -1214,13 +1585,13 @@ def serve_v10_native(
                 h_q = check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet")
             else:
                 h_hits = check_unsealed(hybrid_hits)
-                h_q = check_unsealed(hybrid_queries)
+                h_q = check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet")
             h_manifest = tmp_p / "hybrid_manifest.json"
             receipt.write(h_manifest, hybrid_binding(check_unsealed(query_store_dir), ref_r / "spectra_store", h_hits, h_q))
             lib_opts, _ = build_live_library(
                 mat_dir,
                 slate_p,
-                mat_slate.select("qid", "ik14", "smiles").unique(["qid", "ik14"]),
+                lib_rows.select("qid", pl.col("_lib_ik14").alias("ik14"), "smiles"),
                 check_unsealed(query_store_dir),
                 ref_r,
                 h_hits,
@@ -1296,6 +1667,9 @@ def serve_v10_native(
             "row",
             *(["formula"] if "formula" in mat_slate.columns else []),
         )
+        pm_local: dict[str, dict[str, np.ndarray]] | None = (
+            per_model_out if per_model_out is not None else ({} if skip_allocation else None)
+        )
         try:
             su_rag, su_norag, su_fwd, su_pabs, su_tel = score_v10_native_specuni(
                 ckpt_paths,
@@ -1313,7 +1687,7 @@ def serve_v10_native(
                 use_tta=cfg.use_tta,
                 max_frags_per_unit=cfg.max_frags_per_unit,
                 anchor_k=cfg.anchor_k,
-                per_model_out=per_model_out,
+                per_model_out=pm_local,
             )
             if extra_c1_passes and c1_shared_ctx is not None:
                 from casmi.v8_unify.serve_c1_matcher import build_live_c1_store
@@ -1395,6 +1769,47 @@ def serve_v10_native(
             pl.Series("ana_s1", ana_s1, dtype=pl.Float64),
         )
 
+    if skip_allocation:
+        # Shard mode: write raw per-model arrays so parent runs global_sd combination + allocation once.
+        assert pm_local is not None
+        pm_series: list[pl.Series] = []
+        for m_i, ckpt_p in enumerate(ckpt_paths):
+            m_dict = pm_local[str(Path(ckpt_p))]
+            pm_series.extend(
+                [
+                    pl.Series(f"__m{m_i}_rag", m_dict["rag"], dtype=pl.Float64),
+                    pl.Series(f"__m{m_i}_norag", m_dict["norag"], dtype=pl.Float64),
+                    pl.Series(f"__m{m_i}_fwd", m_dict["fwd"], dtype=pl.Float64),
+                    pl.Series(f"__m{m_i}_pabs", m_dict["p_absent"], dtype=pl.Float64),
+                ]
+            )
+        mat_slate.with_columns(pm_series).write_parquet(out_dir / "shard_scores.parquet")
+        wall_s = round(time.monotonic() - t0, 2)
+        summary = {
+            "format": "casmi-v10-native-serve-v1",
+            "zero_lgbm": True,
+            "zero_legacy_s2": True,
+            "zero_legacy_e0": True,
+            "zero_standalone_forward": True,
+            "skip_allocation": True,
+            "config": cfg.to_dict(),
+            "selection_s": sel_s,
+            "pack": pack_stats,
+            "live_filter": live_filter_stats,
+            "union_rag_s": union_rag_s,
+            "union_rag": union_rag_tel,
+            "ana_c2": ana_c2_tel,
+            "library_sidecar_s": lib_wall_s,
+            "c1_live_s": c1_wall_s,
+            "c1_live": c1_tel,
+            "specuni": su_tel,
+            "decision_s": 0.0,
+            "decision": None,
+            "wall_s": wall_s,
+        }
+        (out_dir / "v10_native_receipt.json").write_text(json.dumps(summary, indent=2))
+        return summary
+
     scored_slate = mat_slate.with_columns(
         pl.Series("specuni_rag", su_rag),
         pl.Series("specuni_norag", su_norag),
@@ -1430,6 +1845,7 @@ def serve_v10_native(
         "config": cfg.to_dict(),
         "selection_s": sel_s,
         "pack": pack_stats,
+        "live_filter": live_filter_stats,
         "union_rag_s": union_rag_s,
         "union_rag": union_rag_tel,
         "ana_c2": ana_c2_tel,

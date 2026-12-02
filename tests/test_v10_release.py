@@ -91,7 +91,9 @@ def _make_mini_store(
     np.save(store_dir / "mz.npy", np.concatenate(mz_parts) if mz_parts else np.zeros(0, dtype=np.float32))
     np.save(store_dir / "intensity.npy", np.concatenate(int_parts) if int_parts else np.zeros(0, dtype=np.float32))
     np.save(store_dir / "peak_off.npy", np.asarray(offsets, dtype=np.int64))
-    np.save(store_dir / "ce.npy", np.full((len(spectra), 3), 20.0, dtype=np.float32))
+    ce_arr = np.full((len(spectra), 6), np.nan, dtype=np.float32)
+    ce_arr[:, 0] = 20.0
+    np.save(store_dir / "ce.npy", ce_arr)
     pl.DataFrame(rows_meta).write_parquet(store_dir / "meta.parquet")
     return SpectrumStore(store_dir)
 
@@ -377,3 +379,571 @@ def test_transitive_ast_imports_and_kaggle_kernel_guards(tmp_path: Path) -> None
         assert mod.unlocalized(clean_tree, [str(clean_tree)]) == []
     finally:
         mod.LANE.root = old_root
+
+
+def test_audit_transitive_casmi_imports_verifies_symbols(tmp_path: Path) -> None:
+    """P2-4: `audit_transitive_casmi_imports` AST-verifies imported symbols (catches missing `pack_spectra`)."""
+    bad_script = tmp_path / "bad_imports.py"
+    bad_script.write_text(
+        "from casmi.e2s.kpack import pack_spectra\n"
+        "from casmi.v10_native.serve import nonexistent_symbol_xyz\n",
+        encoding="utf-8",
+    )
+    missing = audit_transitive_casmi_imports([bad_script], REPO_ROOT / "src")
+    assert any("pack_spectra" in m for m in missing), f"Expected missing pack_spectra, got {missing}"
+    assert any("nonexistent_symbol_xyz" in m for m in missing), f"Expected missing symbol, got {missing}"
+
+    good_script = tmp_path / "good_imports.py"
+    good_script.write_text(
+        "from casmi.queries import read_queries\n"
+        "from casmi.receipt import write\n",
+        encoding="utf-8",
+    )
+    assert audit_transitive_casmi_imports([good_script], REPO_ROOT / "src") == []
+
+
+def test_write_submission_without_qid_and_sanitizes_malformed_fallback(tmp_path: Path) -> None:
+    """P0-2 + P0-8: `queries.parquet` without `qid` works; malformed `fallback_csv` is deduped, validated, and capped."""
+    sample_p = tmp_path / "sample_submission.csv"
+    with sample_p.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["molecule_id", "smiles"])
+        for mid in ("M0", "M1", "M2"):
+            w.writerow([mid, "CCO"])
+
+    # Exact Kaggle test_set.py schema: NO `qid` column!
+    queries_p = tmp_path / "queries.parquet"
+    pl.DataFrame(
+        {
+            "mol_id": [100, 101, 102],
+            "spectra": [[0], [1], [2]],
+            "molecule_id": ["M0", "M1", "M2"],
+        }
+    ).write_parquet(queries_p)
+
+    # M0 (row index qid=0) has v10 predictions; M1 falls back to dirty Stage-A row (>25, dupes, invalid);
+    # M2 has only invalid Stage-A SMILES -> falls back cleanly to FALLBACK_SMILES ("CCO").
+    top25 = pl.DataFrame({"qid": [0], "smiles": [["CCO", "CCC"]]})
+    dirty_fb = ["NOT_A_SMILES", "CCO", "OCC"] + [f"C{'C' * i}O" for i in range(2, 32)]
+    fb_p = tmp_path / "stage_a.csv"
+    with fb_p.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["molecule_id", "smiles"])
+        w.writerow(["M0", "CCO"])
+        w.writerow(["M1", ";".join(dirty_fb)])
+        w.writerow(["M2", "BAD_SMI_1;BAD_SMI_2"])
+
+    out_csv = tmp_path / "submission.csv"
+    stats = write_submission_from_top25(top25, queries_p, sample_p, out_csv, fallback_csv=fb_p, workers=1)
+    assert stats == {"total_rows": 3, "v10_rows": 1, "stage_a_fallback_rows": 1, "const_fallback_rows": 1}
+
+    ver = verify_submission_csv(out_csv, sample_p, workers=1)
+    assert ver["rows"] == 3
+    assert ver["duplicate_metric_keys"] == 0
+    assert ver["max_answers"] == 25
+
+
+def _tiny_specuni_cfg(
+    *,
+    denoise_mode: str = "raw",
+    use_library_rag: bool = False,
+    use_c1_readout: bool = False,
+):
+    from casmi.specuni.config import SpecUniConfig
+
+    return SpecUniConfig(
+        d_mol=16,
+        mol_layers=1,
+        mol_heads=2,
+        frag_layers=1,
+        frag_heads=2,
+        noise_layers=1,
+        d_spec=16,
+        spec_layers=1,
+        spec_heads=2,
+        d_cross=16,
+        cross_layers=1,
+        cross_heads=2,
+        d_duel=16,
+        duel_axial_layers=1,
+        duel_heads=2,
+        p_max=16,
+        s_max=4,
+        denoise_mode=denoise_mode,
+        use_library_rag=use_library_rag,
+        use_c1_readout=use_c1_readout,
+        use_absent_head=True,
+        adducts=("[M+H]+", "[M-H]-"),
+    )
+
+
+@pytest.mark.slow(reason="runs 3-model SpecUni ensemble on CPU for pack_sig grouping, RAM cap, and bq=2 parity")
+def test_p0_6_prepacked_cache_grouping_ram_cap_and_p1_3_bq2_parity(tmp_path: Path) -> None:
+    """P0-6 + P1-3: `score_v10_native_specuni` groups by `pack_sig`, enforces RAM cap, and preserves `bq=2` parity."""
+    from dataclasses import asdict
+
+    from casmi.e2s.kpack import PackedSpectra
+    from casmi.specuni.model import SpecUni
+    from casmi.v10_native.serve import pack_v10_native_candidates, score_v10_native_specuni
+
+    smiles_list = ["CCO", "CCCO", "CCCCO", "CC(=O)O"]
+    q_specs = [
+        (np.array([45.03, 60.05], dtype=np.float32), np.array([0.4, 1.0], dtype=np.float32), 100.05, "[M+H]+", "positive", i)
+        for i in range(3)
+    ]
+    q_store = _make_mini_store(tmp_path / "q_store", spectra=q_specs, adducts=["[M+H]+", "[M-H]-"])
+    spec_dir = tmp_path / "packed_spectra"
+    PackedSpectra.build(q_store, ids=np.arange(3, dtype=np.int64), max_peaks=128, power=0.5).save(spec_dir)
+
+    rows = []
+    for qid in range(3):
+        n_c = 2 + (qid % 2)  # varying candidate counts to exercise sort_by_cands=True with batch_queries=2
+        for j in range(n_c):
+            smi = smiles_list[(qid + j) % len(smiles_list)]
+            rows.append({"qid": qid, "ik14": f"IK{qid:02d}{j:010d}", "smiles": smi, "formula": "C2H6O"})
+    slate_df = pl.DataFrame(rows)
+    packed_dir = tmp_path / "packed_cands"
+    mat_df, _ = pack_v10_native_candidates(slate_df, packed_dir, workers=1)
+    qdf = pl.DataFrame({"qid": [0, 1, 2], "spectra": [[0], [1], [2]]})
+
+    # Three checkpoints: m0 ("abc"), m1 ("raw" singleton), m2 ("abc" shared with m0, out-of-order!)
+    ckpts: list[Path] = []
+    for idx, (seed, dmode) in enumerate(((1, "abc"), (2, "raw"), (3, "abc"))):
+        torch.manual_seed(seed)
+        cfg = _tiny_specuni_cfg(denoise_mode=dmode)
+        m = SpecUni(cfg).eval()
+        p = tmp_path / f"specuni_{idx}_{dmode}.pt"
+        torch.save({"config": asdict(cfg), "step": 10, "model": m.state_dict()}, p)
+        ckpts.append(p)
+
+    dev = torch.device("cpu")
+    pm_full: dict[str, dict[str, np.ndarray]] = {}
+    r_full, nr_full, fw_full, pa_full, tel_full = score_v10_native_specuni(
+        ckpts, packed_dir, spec_dir, mat_df, qdf, None, dev,
+        batch_queries=2, share_packed_inputs=True, max_prepack_bytes=900 * 1024 * 1024, per_model_out=pm_full,
+    )
+    pm_cap: dict[str, dict[str, np.ndarray]] = {}
+    r_cap, nr_cap, fw_cap, pa_cap, tel_cap = score_v10_native_specuni(
+        ckpts, packed_dir, spec_dir, mat_df, qdf, None, dev,
+        batch_queries=2, share_packed_inputs=True, max_prepack_bytes=1, per_model_out=pm_cap,
+    )
+    r_no, nr_no, fw_no, pa_no, _ = score_v10_native_specuni(
+        ckpts, packed_dir, spec_dir, mat_df, qdf, None, dev,
+        batch_queries=2, share_packed_inputs=False,
+    )
+    r_bq1, _, _, pa_bq1, _ = score_v10_native_specuni(
+        ckpts, packed_dir, spec_dir, mat_df, qdf, None, dev,
+        batch_queries=1, share_packed_inputs=False,
+    )
+
+    # Caller model order strictly preserved despite pack_sig grouping
+    assert list(pm_full.keys()) == [str(p) for p in ckpts]
+    assert [m["denoise_mode"] for m in tel_full["models"]] == ["abc", "raw", "abc"]
+    # Hard byte cap strictly enforced
+    assert tel_cap["prepacked_cache_peak_mib"] == 0.0
+    assert tel_full["prepacked_cache_peak_mib"] < 10.0
+    # Shared caching (full & capped) is 0.0 ULP bit-identical to uncached scoring
+    for a, b, c in ((r_full, r_cap, r_no), (nr_full, nr_cap, nr_no), (fw_full, fw_cap, fw_no), (pa_full, pa_cap, pa_no)):
+        np.testing.assert_allclose(a, c, atol=0.0, rtol=0.0)
+        np.testing.assert_allclose(b, c, atol=0.0, rtol=0.0)
+    # batch_queries=2 matches batch_queries=1 closely
+    np.testing.assert_allclose(r_full, r_bq1, atol=1e-4, rtol=1e-4)
+    np.testing.assert_allclose(pa_full, pa_bq1, atol=1e-4, rtol=1e-4)
+
+
+def test_p1_2_score_specuni_panel_no_gpu_item_sync_in_run_chunk() -> None:
+    """P1-2: `score_specuni_panel._run_one_chunk` has ZERO `.item()` GPU sync stalls (moved to `_flush_pending`)."""
+    import ast
+    import inspect
+
+    from casmi.specuni.eval import score_specuni_panel
+
+    src = inspect.getsource(score_specuni_panel)
+    tree = ast.parse(src)
+    run_fn = None
+    flush_fn = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "_run_one_chunk":
+            run_fn = node
+        elif isinstance(node, ast.FunctionDef) and node.name == "_flush_pending":
+            flush_fn = node
+    assert run_fn is not None and flush_fn is not None
+    run_calls = [
+        n.func.attr
+        for n in ast.walk(run_fn)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+    ]
+    assert "item" not in run_calls, f"GPU sync `.item()` found inside _run_one_chunk: {run_calls}"
+    flush_calls = [
+        n.func.attr
+        for n in ast.walk(flush_fn)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+    ]
+    assert "isfinite" in flush_calls, "Expected off-GPU numpy `isfinite` check inside _flush_pending"
+
+
+def test_p0_5_empty_slate_and_all_unfeaturizable_early_return(tmp_path: Path) -> None:
+    """P0-5: Empty slate or all-unfeaturizable (`status==2`) candidates return clean empty outputs (no FileNotFoundError)."""
+    from dataclasses import asdict
+
+    from casmi.e2s.kpack import PackedSpectra
+    from casmi.specuni.model import SpecUni
+    from casmi.v10_native.serve import V10NativeConfig, serve_v10_native
+
+    q_store = _make_mini_store(
+        tmp_path / "q_store",
+        spectra=[(np.array([50.0, 80.0], dtype=np.float32), np.array([0.5, 1.0], dtype=np.float32), 100.0, "[M+H]+", "positive", 1)],
+        adducts=["[M+H]+", "[M-H]-"],
+    )
+    spec_dir = tmp_path / "packed_spectra"
+    PackedSpectra.build(q_store, ids=np.array([0], dtype=np.int64), max_peaks=128, power=0.5).save(spec_dir)
+    qdf = pl.DataFrame({"qid": [0], "spectra": [[0]]})
+
+    cfg = _tiny_specuni_cfg()
+    m = SpecUni(cfg).eval()
+    ckpt_p = tmp_path / "su.pt"
+    torch.save({"config": asdict(cfg), "step": 1, "model": m.state_dict()}, ckpt_p)
+
+    # Case 1: completely empty slots
+    empty_slots = pl.DataFrame(schema={"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "member": pl.Boolean, "written": pl.Boolean})
+    s1 = serve_v10_native(
+        slots=empty_slots, pack_queries=qdf, spectra_dir=spec_dir, ckpt_paths=[ckpt_p],
+        device=torch.device("cpu"), out_dir=tmp_path / "out_empty", config=V10NativeConfig(), workers=1,
+        skip_allocation=True,
+    )
+    assert s1["empty_slate"] is True
+    assert pl.read_parquet(tmp_path / "out_empty/top25.parquet").is_empty()
+    assert pl.read_parquet(tmp_path / "out_empty/shard_scores.parquet").is_empty()
+
+    # Case 2: only organometallic / unfeaturizable SMILES (status == 2) -> zero crash on packed.json
+    bad_slots = pl.DataFrame(
+        {
+            "qid": [0, 0],
+            "ik14": ["BADPT000000001", "BADFE000000002"],
+            "smiles": ["[Pt](Cl)(Cl)", "[Fe+2]"],
+            "member": [True, True],
+            "written": [False, False],
+        }
+    )
+    s2 = serve_v10_native(
+        slots=bad_slots, pack_queries=qdf, spectra_dir=spec_dir, ckpt_paths=[ckpt_p],
+        device=torch.device("cpu"), out_dir=tmp_path / "out_bad", config=V10NativeConfig(), workers=1,
+    )
+    assert s2["empty_slate"] is True
+    assert pl.read_parquet(tmp_path / "out_bad/top25.parquet").is_empty()
+
+
+@pytest.mark.slow(reason="runs full end-to-end v10_release pipeline in 1-shard and 2-shard modes across all 9 hidden-set traps")
+def test_end_to_end_synthetic_hidden_set_all_9_traps(tmp_path: Path) -> None:
+    """P2-4: End-to-end hidden-set stress test covering ALL 9 red-team traps + 1-shard vs 2-shard exact parity."""
+    import os
+    import subprocess
+    from dataclasses import asdict
+
+    from casmi.analogs_embed import SpecEmbedEncoderV2, SpecEmbedV2Config
+    from casmi.isoformer.c1_peakformer import C1PeakFormer, C1PeakFormerConfig
+    from casmi.specuni.model import SpecUni
+
+    # 1. Build synthetic query SpectrumStore covering traps (b), (c), (d), (e):
+    #   - M0 (qid=0): 20 valid high-res positive scans (>16 -> capped to 16) [trap b]
+    #   - M1 (qid=1): 1 negative-mode [M-H]- scan with CE=0.0 [trap c]
+    #   - M2 (qid=2): mixed unreadable (low-res, 0-peak, unknown adduct) + 1 valid scan [trap d]
+    #   - M3 (qid=3): 0 readable scans (only low-res + 0-peak) -> dropped before live_library, Stage-A fallback [trap e]
+    #   - M4 (qid=4), M5 (qid=5): valid positive queries (ensures balanced 2-shard vs 1-shard parity)
+    q_store_dir = tmp_path / "test_dir/spectra_store"
+    q_store_dir.mkdir(parents=True, exist_ok=True)
+    adducts = ["[M+H]+", "[M-H]-"]
+    (q_store_dir / "adducts.txt").write_text("\n".join(adducts))
+
+    q_mz_parts: list[np.ndarray] = []
+    q_in_parts: list[np.ndarray] = []
+    q_offs = [0]
+    q_ce_rows: list[list[float]] = []
+    q_meta_rows: list[dict] = []
+
+    def _add_q_scan(mz, inten, pmz, adduct, mode, mol_id, *, high_res=True, adduct_id=None, ce_vals=None):
+        idx = len(q_meta_rows)
+        mza = np.asarray(mz, dtype=np.float32)
+        ina = np.asarray(inten, dtype=np.float32)
+        q_mz_parts.append(mza)
+        q_in_parts.append(ina)
+        q_offs.append(q_offs[-1] + len(mza))
+        q_ce_rows.append(
+            ce_vals if ce_vals is not None else [20.0, float("nan"), float("nan"), float("nan"), float("nan"), float("nan")]
+        )
+        aid = (adducts.index(adduct) if adduct in adducts else -1) if adduct_id is None else adduct_id
+        q_meta_rows.append(
+            {
+                "spec_id": f"Q{idx}",
+                "mol_id": mol_id,
+                "lib": "kaggle_test",
+                "domain": "test",
+                "high_res": high_res,
+                "adduct": adduct,
+                "mode": mode,
+                "precursor_mz": float(pmz),
+                "ppm": 5.0,
+                "n_peaks": int(len(mza)),
+                "adduct_id": int(aid),
+                "lib_id": 0,
+                "domain_id": 0,
+            }
+        )
+        return idx
+
+    m0_scans = [
+        _add_q_scan(
+            [60.04, 90.05, 120.08],
+            [0.3, 0.7, 1.0],
+            180.06,
+            "[M+H]+",
+            "positive",
+            10,
+            ce_vals=[10.0 + i, float("nan"), float("nan"), float("nan"), float("nan"), float("nan")],
+        )
+        for i in range(20)
+    ]
+    m1_scans = [
+        _add_q_scan(
+            [55.02, 85.04, 115.06],
+            [0.5, 0.8, 1.0],
+            178.05,
+            "[M-H]-",
+            "negative",
+            11,
+            ce_vals=[0.0, float("nan"), float("nan"), float("nan"), float("nan"), float("nan")],
+        )
+    ]
+    m2_scans = [
+        _add_q_scan([70.0, 90.0], [0.5, 1.0], 180.06, "[M+H]+", "positive", 12, high_res=False),  # low-res unreadable
+        _add_q_scan([], [], 180.06, "[M+H]+", "positive", 12, high_res=True),                     # 0-peak unreadable
+        _add_q_scan([70.0, 90.0], [0.5, 1.0], 180.06, "[M+WEIRD]+", "positive", 12, adduct_id=-1),  # unknown adduct
+        _add_q_scan([65.03, 95.06, 130.09], [0.4, 0.9, 1.0], 180.06, "[M+H]+", "positive", 12),   # valid!
+    ]
+    m3_scans = [
+        _add_q_scan([70.0, 90.0], [0.5, 1.0], 180.06, "[M+H]+", "positive", 13, high_res=False),  # low-res only
+        _add_q_scan([], [], 180.06, "[M+H]+", "positive", 13, high_res=True),                     # 0-peak only
+    ]
+    m4_scans = [_add_q_scan([58.04, 88.05, 118.08], [0.3, 0.6, 1.0], 180.06, "[M+H]+", "positive", 14)]
+    m5_scans = [_add_q_scan([62.04, 92.05, 122.08], [0.4, 0.8, 1.0], 180.06, "[M+H]+", "positive", 15)]
+
+    np.save(q_store_dir / "mz.npy", np.concatenate(q_mz_parts))
+    np.save(q_store_dir / "intensity.npy", np.concatenate(q_in_parts))
+    np.save(q_store_dir / "peak_off.npy", np.asarray(q_offs, dtype=np.int64))
+    np.save(q_store_dir / "ce.npy", np.asarray(q_ce_rows, dtype=np.float32))
+    pl.DataFrame(q_meta_rows).write_parquet(q_store_dir / "meta.parquet")
+
+    # Trap (a): queries.parquet WITHOUT `qid` column! (exact Kaggle test_set.py schema)
+    test_dir = tmp_path / "test_dir"
+    pl.DataFrame(
+        {
+            "mol_id": [10, 11, 12, 13, 14, 15],
+            "spectra": [m0_scans, m1_scans, m2_scans, m3_scans, m4_scans, m5_scans],
+            "molecule_id": ["M0", "M1", "M2", "M3", "M4", "M5"],
+        }
+    ).write_parquet(test_dir / "queries.parquet")
+
+    # 2. Build tiny separate open reference library (`library_open_v2` layout) + SpecEmbed v2 cache + C1PeakFormer v3
+    ref_root = tmp_path / "library_open_v2"
+    ref_store_dir = ref_root / "spectra_store"
+    ref_store_dir.mkdir(parents=True, exist_ok=True)
+    (ref_store_dir / "adducts.txt").write_text("\n".join(adducts))
+    ref_specs = [
+        ([60.04, 90.05, 120.08, 150.10], [0.4, 0.6, 0.9, 1.0], 180.06, "[M+H]+", "positive", 1001),
+        ([55.02, 85.04, 115.06, 145.08], [0.5, 0.7, 0.8, 1.0], 178.05, "[M-H]-", "negative", 1002),
+        ([65.03, 95.06, 130.09, 160.11], [0.3, 0.6, 0.9, 1.0], 180.06, "[M+H]+", "positive", 1003),
+    ]
+    r_mz = np.concatenate([np.asarray(s[0], dtype=np.float32) for s in ref_specs])
+    r_in = np.concatenate([np.asarray(s[1], dtype=np.float32) for s in ref_specs])
+    r_off = np.array([0, 4, 8, 12], dtype=np.int64)
+    np.save(ref_store_dir / "mz.npy", r_mz)
+    np.save(ref_store_dir / "intensity.npy", r_in)
+    np.save(ref_store_dir / "peak_off.npy", r_off)
+    r_ce = np.full((3, 6), np.nan, dtype=np.float32)
+    r_ce[:, 0] = 25.0
+    np.save(ref_store_dir / "ce.npy", r_ce)
+    pl.DataFrame(
+        {
+            "spec_id": ["R0", "R1", "R2"],
+            "mol_id": [1001, 1002, 1003],
+            "lib": ["open_ref", "open_ref", "open_ref"],
+            "domain": ["ref", "ref", "ref"],
+            "high_res": [True, True, True],
+            "adduct": ["[M+H]+", "[M-H]-", "[M+H]+"],
+            "mode": ["positive", "negative", "positive"],
+            "precursor_mz": [180.06, 178.05, 180.06],
+            "ppm": [5.0, 5.0, 5.0],
+            "n_peaks": [4, 4, 4],
+            "adduct_id": [0, 1, 0],
+            "lib_id": [1, 1, 1],
+            "domain_id": [1, 1, 1],
+        }
+    ).write_parquet(ref_store_dir / "meta.parquet")
+    # Note key "SHAREDIK14COLL" matches the stereoisomer collision in qid=0 so C1PeakFormer scores BOTH rows!
+    pl.DataFrame(
+        {
+            "mol_id": [1001, 1002, 1003],
+            "smiles": ["CCO", "CC(=O)O", "c1ccccc1"],
+            "formula": ["C2H6O", "C2H4O2", "C6H6"],
+            "key": ["SHAREDIK14COLL", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC"],
+        }
+    ).write_parquet(ref_root / "structures.parquet")
+
+    # SpecEmbed-ANN v2 checkpoint + cache (also tests P0-8 v2 seamless support!)
+    torch.manual_seed(101)
+    se_cfg = SpecEmbedV2Config(d_model=16, n_layers=1, n_heads=2, n_freq=4, max_peaks=32)
+    se_model = SpecEmbedEncoderV2(se_cfg).eval()
+    se_ckpt = tmp_path / "specembed_v2.pt"
+    torch.save({"arch": "specembed_ann_v2", "cfg": se_cfg.to_dict(), "state_dict": se_model.state_dict()}, se_ckpt)
+    se_idx = tmp_path / "se_cache"
+    se_idx.mkdir()
+    np.save(se_idx / "embeddings.npy", np.eye(3, 16, dtype=np.float16))
+    pl.DataFrame(
+        {
+            "key": ["SHAREDIK14COLL", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC"],
+            "mol_id": [1001, 1002, 1003],
+            "rep_lib_row": [0, 1, 2],
+            "pos_lib_row": [0, -1, 2],
+            "neg_lib_row": [-1, 1, -1],
+        }
+    ).write_parquet(se_idx / "keys.parquet")
+
+    # C1PeakFormer checkpoint
+    torch.manual_seed(102)
+    c1_cfg = C1PeakFormerConfig(d_model=16, n_self_layers=1, n_cross_layers=1, n_heads=2, p_max=16, m_max=4)
+    c1_model = C1PeakFormer(c1_cfg).eval()
+    c1_ckpt = tmp_path / "c1_pf3.pt"
+    torch.save({"cfg": asdict(c1_cfg), "state_dict": c1_model.state_dict()}, c1_ckpt)
+
+    # 2 tiny All-C1 RAG SpecUni checkpoints (one "abc", one "raw")
+    su_ckpts: list[Path] = []
+    for idx, (seed, dmode) in enumerate(((201, "abc"), (202, "raw"))):
+        torch.manual_seed(seed)
+        cfg = _tiny_specuni_cfg(denoise_mode=dmode, use_library_rag=True, use_c1_readout=True)
+        m = SpecUni(cfg).eval()
+        p = tmp_path / f"specuni_m{idx}.pt"
+        torch.save({"config": asdict(cfg), "step": 5, "model": m.state_dict()}, p)
+        su_ckpts.append(p)
+
+    # 3. Build slot_fill.parquet covering traps (f), (g), (h):
+    #   - (f) >1000 Da molecule: "C" * 76 (~1066 Da)
+    #   - (g) formula=None, q=NaN, unsupported elements ([Pt](Cl)(Cl), [Fe+2], and valid SMILES with bogus "C2H6OPt" formula)
+    #   - (h) stereoisomer/tautomer (qid, ik14) collision: TWO distinct rows with qid=0, ik14="SHAREDIK14COLL"
+    big_1000da = "C" * 76  # MW ~1066 Da
+    slot_rows = [
+        # qid=0: stereoisomer (qid, ik14) collision + >1000 Da + formula=None/q=NaN + Pt/Fe + bogus formula
+        {"qid": 0, "ik14": "SHAREDIK14COLL", "smiles": "CCO", "member": True, "written": False, "release": 5.0, "q": -2.0, "prior": -5.0, "f0": -1.0, "formula": "C2H6O"},
+        {"qid": 0, "ik14": "SHAREDIK14COLL", "smiles": "CCCO", "member": True, "written": False, "release": 4.5, "q": -2.5, "prior": -5.0, "f0": -1.0, "formula": "C3H8O"},
+        {"qid": 0, "ik14": "BIGMOL00000001", "smiles": big_1000da, "member": True, "written": False, "release": 4.0, "q": -3.0, "prior": -5.0, "f0": -1.5, "formula": None},
+        {"qid": 0, "ik14": "NULLFORM000001", "smiles": "CC(=O)O", "member": False, "written": True, "release": 3.5, "q": float("nan"), "prior": -6.0, "f0": -2.0, "formula": None},
+        {"qid": 0, "ik14": "BADPT000000001", "smiles": "[Pt](Cl)(Cl)", "member": True, "written": False, "release": 3.0, "q": -4.0, "prior": -5.0, "f0": -2.0, "formula": "Cl2Pt"},
+        {"qid": 0, "ik14": "BADFE000000001", "smiles": "[Fe+2]", "member": True, "written": False, "release": 2.9, "q": -4.1, "prior": -5.0, "f0": -2.0, "formula": "Fe"},
+        {"qid": 0, "ik14": "BOGUSFORM00001", "smiles": "CCCCO", "member": True, "written": False, "release": 2.8, "q": -4.2, "prior": -5.0, "f0": -2.0, "formula": "C4H10OPt"},
+        # qid=1 (negative mode CE=0.0)
+        {"qid": 1, "ik14": "BBBBBBBBBBBBBB", "smiles": "CC(=O)O", "member": True, "written": False, "release": 5.0, "q": -2.0, "prior": -5.0, "f0": -1.0, "formula": "C2H4O2"},
+        {"qid": 1, "ik14": "Q1CAND00000002", "smiles": "CCC(=O)O", "member": True, "written": False, "release": 4.0, "q": -3.0, "prior": -5.0, "f0": -1.2, "formula": None},
+        # qid=2 (mixed unreadable + valid scan)
+        {"qid": 2, "ik14": "CCCCCCCCCCCCCC", "smiles": "c1ccccc1", "member": True, "written": False, "release": 5.0, "q": -1.5, "prior": -5.0, "f0": -1.0, "formula": "C6H6"},
+        {"qid": 2, "ik14": "Q2CAND00000002", "smiles": "Cc1ccccc1", "member": True, "written": False, "release": 4.0, "q": -2.5, "prior": -5.0, "f0": -1.5, "formula": "C7H8"},
+        # qid=3 (0 readable scans -> must be dropped before live_library and fall back to Stage-A!)
+        {"qid": 3, "ik14": "Q3CAND00000001", "smiles": "CCO", "member": True, "written": False, "release": 5.0, "q": -2.0, "prior": -5.0, "f0": -1.0, "formula": "C2H6O"},
+        # qid=4 & qid=5 (normal queries for 2-shard vs 1-shard global_sd parity)
+        {"qid": 4, "ik14": "Q4CAND00000001", "smiles": "CCCC", "member": True, "written": False, "release": 5.0, "q": -2.0, "prior": -5.0, "f0": -1.0, "formula": "C4H10"},
+        {"qid": 4, "ik14": "Q4CAND00000002", "smiles": "CCCCC", "member": True, "written": False, "release": 4.0, "q": -3.0, "prior": -5.0, "f0": -1.5, "formula": "C5H12"},
+        {"qid": 5, "ik14": "Q5CAND00000001", "smiles": "CCN", "member": True, "written": False, "release": 5.0, "q": -1.8, "prior": -5.0, "f0": -1.0, "formula": "C2H7N"},
+        {"qid": 5, "ik14": "Q5CAND00000002", "smiles": "CCCN", "member": True, "written": False, "release": 4.0, "q": -2.8, "prior": -5.0, "f0": -1.4, "formula": "C3H9N"},
+    ]
+    writer_work = tmp_path / "writer_work"
+    writer_work.mkdir()
+    pl.DataFrame(slot_rows).write_parquet(writer_work / "slot_fill.parquet")
+
+    sample_p = tmp_path / "sample_submission.csv"
+    with sample_p.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["molecule_id", "smiles"])
+        for mid in ("M0", "M1", "M2", "M3", "M4", "M5"):
+            w.writerow([mid, "CCO"])
+
+    fb_csv = tmp_path / "stage_a_fallback.csv"
+    with fb_csv.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["molecule_id", "smiles"])
+        # Give M3 a dirty Stage-A fallback with dupes + invalid SMILES to test end-to-end sanitization
+        w.writerow(["M3", "INVALID_SMI;CCC;CCC;CCCC"])
+
+    # 4. Run run_v10_stage.py in BOTH 1-shard (`--devices cpu`) and 2-shard (`--devices cpu,cpu`) modes
+    #    with a NON-EXISTENT NUMBA_CACHE_DIR [trap i]!
+    script_p = REPO_ROOT / "scripts/v10_release/run_v10_stage.py"
+    outputs: dict[str, Path] = {}
+    for label, devs_arg in (("1shard", "cpu"), ("2shard", "cpu,cpu")):
+        work_d = tmp_path / f"work_{label}"
+        numba_nonexistent = tmp_path / f"nonexistent_numba_{label}/nested/cache"
+        assert not numba_nonexistent.exists()
+        cmd = [
+            sys.executable,
+            "-B",
+            str(script_p),
+            "--writer-work", str(writer_work),
+            "--test-dir", str(test_dir),
+            "--library-gnps", str(ref_root),
+            "--specuni-ckpt", ",".join(str(p) for p in su_ckpts),
+            "--c1-ckpt", str(c1_ckpt),
+            "--specembed-ckpt", str(se_ckpt),
+            "--specembed-index", str(se_idx),
+            "--sample", str(sample_p),
+            "--fallback-csv", str(fb_csv),
+            "--work", str(work_d),
+            "--workers", "2",
+            "--batch-queries", "2",
+            "--max-scans", "16",
+            "--devices", devs_arg,
+        ]
+        env = {
+            **os.environ,
+            "CASMI_CACHE_ROOT": str(tmp_path / f"cache_{label}"),
+            "NUMBA_CACHE_DIR": str(numba_nonexistent),
+            "CUDA_VISIBLE_DEVICES": "",
+        }
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        assert res.returncode == 0, f"{label} failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        assert numba_nonexistent.is_dir(), f"{label} failed to mkdir non-existent NUMBA_CACHE_DIR"
+        outputs[label] = work_d
+
+    # Verify trap (b): M0's 20 scans capped to 16
+    pq_1 = pl.read_parquet(outputs["1shard"] / "packed_queries.parquet")
+    m0_len = len(pq_1.filter(pl.col("qid") == 0)["spectra"][0])
+    assert m0_len == 16, f"Expected 20-scan query capped to 16, got {m0_len}"
+    # Verify trap (d): M2 kept only the 1 readable scan
+    m2_len = len(pq_1.filter(pl.col("qid") == 2)["spectra"][0])
+    assert m2_len == 1, f"Expected mixed unreadable+valid query to keep 1 scan, got {m2_len}"
+    # Verify trap (e): M3 has 0 readable scans and fell back cleanly to sanitized Stage-A CSV
+    rec_1 = json.loads((outputs["1shard"] / "v10_stage_receipt.json").read_text())
+    rec_2 = json.loads((outputs["2shard"] / "v10_stage_receipt.json").read_text())
+    assert rec_1["write_stats"] == {"total_rows": 6, "v10_rows": 5, "stage_a_fallback_rows": 1, "const_fallback_rows": 0}
+    assert rec_2["write_stats"] == rec_1["write_stats"]
+
+    # Verify trap (h) & (f) & (g): BOTH stereoisomers sharing (qid=0, ik14="SHAREDIK14COLL") survived into scored_slate
+    # AND were both mapped in C1CandidateStore (zero dropped row in serve_c1_matcher.py:513)!
+    sc_1 = pl.read_parquet(outputs["1shard"] / "serve/scored_slate.parquet").sort(["qid", "ik14", "metric_key"])
+    sc_2 = pl.read_parquet(outputs["2shard"] / "serve/scored_slate.parquet").sort(["qid", "ik14", "metric_key"])
+    q0_coll = sc_1.filter((pl.col("qid") == 0) & (pl.col("ik14") == "SHAREDIK14COLL"))
+    assert q0_coll.height == 2, f"Expected both stereoisomers sharing (qid, ik14) to survive, got {q0_coll.height}"
+    assert set(q0_coll["smiles"].to_list()) == {"CCO", "CCCO"}
+    c1_info_1 = rec_1["shards"][0]["c1_live"]
+    assert c1_info_1 is not None and c1_info_1["n_mapped_rows"] >= 4  # 2 stereoisomers for qid=0 + qid=1 + qid=2
+    # Bogus Pt formula and Pt/Fe SMILES were filtered cleanly; >1000 Da molecule survived!
+    q0_smiles = set(sc_1.filter(pl.col("qid") == 0)["smiles"].to_list())
+    assert big_1000da in q0_smiles
+    assert "CCCCO" not in q0_smiles  # bogus C4H10OPt formula dropped cleanly
+    assert "[Pt](Cl)(Cl)" not in q0_smiles and "[Fe+2]" not in q0_smiles
+
+    # Verify trap (i): 2-shard vs 1-shard EXACT BIT-FOR-BIT PARITY (scores + submission CSV SHA-256)!
+    assert sc_1.select("qid", "ik14", "metric_key", "smiles").equals(
+        sc_2.select("qid", "ik14", "metric_key", "smiles")
+    )
+    for col in ("specuni_rag", "specuni_norag", "specuni_fwd", "specuni_p_absent", "v10_score"):
+        np.testing.assert_allclose(sc_1[col].to_numpy(), sc_2[col].to_numpy(), atol=0.0, rtol=0.0)
+    assert rec_1["submission"]["sha256"] == rec_2["submission"]["sha256"]
+    assert rec_1["submission"]["duplicate_metric_keys"] == 0
+    assert rec_2["submission"]["duplicate_metric_keys"] == 0
+

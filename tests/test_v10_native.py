@@ -367,10 +367,17 @@ def test_forward_rag_from_base_fp32_upcast_handles_extreme_magnitudes() -> None:
     import torch
 
     from casmi.specuni.model import SpecUni, SpecUniConfig
-    from casmi.v10_native.serve import DEFAULT_C1_CKPT, DEFAULT_SPECUNI_CKPTS
+    from casmi.v10_native.serve import (
+        DEFAULT_C1_CKPT,
+        DEFAULT_LIBRARY_OPEN,
+        DEFAULT_SPECEMBED_INDEX,
+        DEFAULT_SPECUNI_CKPTS,
+    )
 
     assert len(DEFAULT_SPECUNI_CKPTS) == 4
-    assert DEFAULT_C1_CKPT == "runs/c1_matcher/peakformer_v2/best.pt"
+    assert DEFAULT_C1_CKPT == "runs/c1_matcher/peakformer_v3/best.pt"
+    assert DEFAULT_LIBRARY_OPEN == "data/library_open_v2"
+    assert DEFAULT_SPECEMBED_INDEX == "data/cache/specembed_ann_v1_library_open_v2"
 
     cfg = SpecUniConfig(
         d_mol=32,

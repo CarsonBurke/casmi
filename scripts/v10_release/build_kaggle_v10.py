@@ -75,58 +75,178 @@ def _copy_src_tree(src_root: Path, dst_root: Path) -> int:
     return count
 
 
+def _module_file(mod: str, src_root: Path) -> Path | None:
+    """Resolve an exact `casmi.*` module name to its `.py` or `__init__.py` file under `src_root`."""
+    parts = mod.split(".")
+    if not parts or parts[0] != "casmi":
+        return None
+    cand_py = src_root.joinpath(*parts).with_suffix(".py")
+    if cand_py.is_file():
+        return cand_py.resolve()
+    cand_pkg = src_root.joinpath(*parts, "__init__.py")
+    if cand_pkg.is_file():
+        return cand_pkg.resolve()
+    return None
+
+
+def _resolve_relative_mod(cur_file: Path, src_root: Path, level: int, module: str | None) -> str | None:
+    """Resolve a relative `from ... import` inside `src_root/casmi/...` to an absolute `casmi.*` module."""
+    try:
+        rel = cur_file.resolve().relative_to(src_root.resolve())
+    except ValueError:
+        return None
+    pkg_parts = list(rel.parts[:-1])
+    if not pkg_parts or pkg_parts[0] != "casmi":
+        return None
+    up = level - 1
+    if up > len(pkg_parts):
+        return None
+    base = pkg_parts[: len(pkg_parts) - up] if up > 0 else pkg_parts
+    if module:
+        return ".".join([*base, *module.split(".")])
+    return ".".join(base)
+
+
+def _extract_target_names(target: ast.AST, out: set[str]) -> None:
+    if isinstance(target, ast.Name):
+        out.add(target.id)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            _extract_target_names(elt, out)
+    elif isinstance(target, ast.Starred):
+        _extract_target_names(target.value, out)
+
+
+def _collect_block_exports(stmts: list[ast.stmt], names: set[str], star_mods: list[tuple[int, str | None]]) -> bool:
+    """Collect module-level defined/imported names from `stmts`. Returns True if dynamic `__getattr__` is defined."""
+    has_getattr = False
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            names.add(stmt.name)
+            if stmt.name == "__getattr__":
+                has_getattr = True
+        elif isinstance(stmt, ast.ClassDef):
+            names.add(stmt.name)
+        elif isinstance(stmt, ast.Assign):
+            for t in stmt.targets:
+                _extract_target_names(t, names)
+                if isinstance(t, ast.Name) and t.id == "__all__" and isinstance(stmt.value, (ast.List, ast.Tuple, ast.Set)):
+                    for elt in stmt.value.elts:
+                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                            names.add(elt.value)
+        elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
+            _extract_target_names(stmt.target, names)
+        elif isinstance(stmt, ast.Import):
+            for a in stmt.names:
+                names.add(a.asname or a.name.split(".")[0])
+        elif isinstance(stmt, ast.ImportFrom):
+            for a in stmt.names:
+                if a.name == "*":
+                    star_mods.append((stmt.level, stmt.module))
+                else:
+                    names.add(a.asname or a.name)
+        elif isinstance(stmt, ast.If):
+            has_getattr |= _collect_block_exports(stmt.body, names, star_mods)
+            has_getattr |= _collect_block_exports(stmt.orelse, names, star_mods)
+        elif isinstance(stmt, ast.Try):
+            has_getattr |= _collect_block_exports(stmt.body, names, star_mods)
+            for h in stmt.handlers:
+                if h.name:
+                    names.add(h.name)
+                has_getattr |= _collect_block_exports(h.body, names, star_mods)
+            has_getattr |= _collect_block_exports(stmt.orelse, names, star_mods)
+            has_getattr |= _collect_block_exports(stmt.finalbody, names, star_mods)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                if item.optional_vars is not None:
+                    _extract_target_names(item.optional_vars, names)
+            has_getattr |= _collect_block_exports(stmt.body, names, star_mods)
+        elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+            _extract_target_names(stmt.target, names)
+            has_getattr |= _collect_block_exports(stmt.body, names, star_mods)
+            has_getattr |= _collect_block_exports(stmt.orelse, names, star_mods)
+        elif hasattr(ast, "TypeAlias") and isinstance(stmt, ast.TypeAlias):
+            names.add(stmt.name.id)
+    return has_getattr
+
+
 def audit_transitive_casmi_imports(entry_scripts: list[Path], src_root: Path) -> list[str]:
-    """Verify every transitively imported `casmi.*` module from `entry_scripts` exists under `src_root`."""
+    """Verify every transitively imported `casmi.*` module AND symbol from `entry_scripts` exists under `src_root`."""
     visited: set[Path] = set()
     queue: list[Path] = [p.resolve() for p in entry_scripts]
     missing: list[str] = []
+    # Cache only lightweight parsed summaries (never retain full ast.Module trees in RAM!)
+    exports_cache: dict[Path, tuple[set[str], bool]] = {}
+    imports_cache: dict[Path, list[tuple[str, list[str] | None]]] = {}
 
-    def _resolve_mod(mod: str) -> Path | None:
-        parts = mod.split(".")
-        if not parts or parts[0] != "casmi":
-            return None
-        cand_py = src_root.joinpath(*parts).with_suffix(".py")
-        if cand_py.is_file():
-            return cand_py.resolve()
-        cand_pkg = src_root.joinpath(*parts, "__init__.py")
-        if cand_pkg.is_file():
-            return cand_pkg.resolve()
-        # Handle `from casmi.foo import bar` where bar is a symbol inside casmi/foo.py
-        if len(parts) > 2:
-            parent_py = src_root.joinpath(*parts[:-1]).with_suffix(".py")
-            if parent_py.is_file():
-                return parent_py.resolve()
-            parent_pkg = src_root.joinpath(*parts[:-1], "__init__.py")
-            if parent_pkg.is_file():
-                return parent_pkg.resolve()
-        return None
+    def _scan_file(path: Path) -> tuple[set[str], list[tuple[int, str | None]], bool, list[tuple[str, list[str] | None]]]:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        names: set[str] = set()
+        star_mods: list[tuple[int, str | None]] = []
+        has_dynamic = _collect_block_exports(tree.body, names, star_mods)
+        out_imports: list[tuple[str, list[str] | None]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == "casmi" or a.name.startswith("casmi."):
+                        out_imports.append((a.name, None))
+            elif isinstance(node, ast.ImportFrom):
+                base_mod = (
+                    _resolve_relative_mod(path, src_root, node.level, node.module)
+                    if node.level > 0
+                    else node.module
+                )
+                if base_mod and (base_mod == "casmi" or base_mod.startswith("casmi.")):
+                    syms = [a.name for a in node.names if a.name != "*"]
+                    out_imports.append((base_mod, syms))
+        del tree
+        return names, star_mods, has_dynamic, out_imports
+
+    def _ensure_scanned(path: Path, seen: set[Path] | None = None) -> tuple[set[str], bool]:
+        if path in exports_cache:
+            return exports_cache[path]
+        seen_set = seen if seen is not None else set()
+        if path in seen_set:
+            return set(), False
+        seen_set.add(path)
+        names, star_mods, has_dynamic, out_imports = _scan_file(path)
+        imports_cache[path] = out_imports
+        for lvl, smod in star_mods:
+            abs_m = _resolve_relative_mod(path, src_root, lvl, smod) if lvl > 0 else smod
+            if abs_m and (abs_m == "casmi" or abs_m.startswith("casmi.")):
+                sub_f = _module_file(abs_m, src_root)
+                if sub_f is not None:
+                    sub_names, sub_dyn = _ensure_scanned(sub_f, seen_set)
+                    names.update(sub_names)
+                    has_dynamic |= sub_dyn
+            else:
+                has_dynamic = True
+        exports_cache[path] = (names, has_dynamic)
+        return names, has_dynamic
 
     while queue:
         cur = queue.pop()
         if cur in visited or not cur.is_file():
             continue
         visited.add(cur)
-        tree = ast.parse(cur.read_text(encoding="utf-8"), filename=str(cur))
-        for node in ast.walk(tree):
-            mods: list[str] = []
-            if isinstance(node, ast.Import):
-                mods = [a.name for a in node.names if a.name == "casmi" or a.name.startswith("casmi.")]
-            elif (
-                isinstance(node, ast.ImportFrom)
-                and node.level == 0
-                and node.module
-                and (node.module == "casmi" or node.module.startswith("casmi."))
-            ):
-                mods.append(node.module)
-                for a in node.names:
-                    if a.name != "*":
-                        mods.append(f"{node.module}.{a.name}")
-            for m in mods:
-                resolved = _resolve_mod(m)
-                if resolved is None:
-                    missing.append(f"{cur.name}: {m}")
-                elif resolved not in visited:
-                    queue.append(resolved)
+        _ensure_scanned(cur)
+        for base_mod, syms in imports_cache.get(cur, ()):
+            mod_file = _module_file(base_mod, src_root)
+            if mod_file is None:
+                missing.append(f"{cur.name}: {base_mod}")
+                continue
+            if mod_file not in visited:
+                queue.append(mod_file)
+            if syms:
+                exports, has_dynamic = _ensure_scanned(mod_file)
+                for sym in syms:
+                    sub_mod = f"{base_mod}.{sym}"
+                    sub_file = _module_file(sub_mod, src_root)
+                    if sub_file is not None:
+                        if sub_file not in visited:
+                            queue.append(sub_file)
+                    elif not has_dynamic and sym not in exports:
+                        missing.append(f"{cur.name}: {sub_mod} (symbol {sym!r} not found in {mod_file.name})")
     return sorted(set(missing))
 
 
@@ -231,15 +351,15 @@ def stage_v10_dataset(
         specuni_relpaths.append(rel)
         artifacts[rel] = _sha256_file(dst)
 
-    c1_rel = "c1_matcher/peakformer_v2/best.pt"
+    c1_rel = f"c1_matcher/{c1_ckpt.parent.name}/{c1_ckpt.name}"
     _reflink_or_copy(c1_ckpt, staging / c1_rel)
     artifacts[c1_rel] = _sha256_file(staging / c1_rel)
 
-    se_rel = "specembed/specembed_ann_v1/best.pt"
+    se_rel = f"specembed/{specembed_ckpt.parent.name}/{specembed_ckpt.name}"
     _reflink_or_copy(specembed_ckpt, staging / se_rel)
     artifacts[se_rel] = _sha256_file(staging / se_rel)
 
-    se_idx_rel = "specembed/library_gnps_cache"
+    se_idx_rel = f"specembed/{specembed_index_dir.name}"
     for fname in ("embeddings.npy", "keys.parquet", "meta.json"):
         src_f = specembed_index_dir / fname
         if src_f.is_file():
@@ -247,7 +367,7 @@ def stage_v10_dataset(
             _reflink_or_copy(src_f, staging / rel)
             artifacts[rel] = _sha256_file(staging / rel)
 
-    lib_rel = "library_gnps"
+    lib_rel = library_gnps_dir.name
     _reflink_or_copy(library_gnps_dir / "structures.parquet", staging / lib_rel / "structures.parquet")
     artifacts[f"{lib_rel}/structures.parquet"] = _sha256_file(staging / lib_rel / "structures.parquet")
     for fname in LIBRARY_STORE_FILES:
@@ -275,6 +395,7 @@ def stage_v10_dataset(
         "k_written": 8,
         "k_edit": 8,
         "chunk_k": 32,
+        "batch_queries": 2,
         "max_scans": 16,
         "artifacts": artifacts,
     }
@@ -298,7 +419,7 @@ def stage_v10_dataset(
 
     # 7. Write dataset-metadata.json (private Kaggle dataset)
     meta = {
-        "title": "CASMI v10 Release (Pure v10-Native + Library GNPS 404k + SpecEmbed-ANN v1 + C1PeakFormer v2)",
+        "title": "CASMI v10 Release (Pure v10-Native + Library Open v2 + SpecEmbed-ANN + C1PeakFormer v3)",
         "id": dataset_slug,
         "licenses": [{"name": "CC0-1.0"}],
         "isPrivate": True,
@@ -338,13 +459,30 @@ def main() -> None:
         required=True,
         help="tag=path pairs for the 4 winning SpecUni checkpoints (repeatable)",
     )
-    ap.add_argument("--c1-ckpt", type=Path, default=ROOT / "runs/c1_matcher/peakformer_v2/best.pt")
-    ap.add_argument("--specembed-ckpt", type=Path, default=ROOT / "runs/analogs/specembed_ann_v1/best.pt")
-    ap.add_argument("--specembed-index", type=Path, default=ROOT / "data/cache/specembed_ann_v1_library_gnps")
-    ap.add_argument("--library-gnps", type=Path, default=ROOT / "data/library_gnps")
+    ap.add_argument("--c1-ckpt", type=Path, default=ROOT / "runs/c1_matcher/peakformer_v3/best.pt")
+    ap.add_argument(
+        "--specembed-v2",
+        action="store_true",
+        help="Use SpecEmbed-ANN v2 defaults (runs/analogs/specembed_ann_v2/best.pt + specembed_ann_v2_library_open_v2)",
+    )
+    ap.add_argument("--specembed-ckpt", type=Path, default=None)
+    ap.add_argument("--specembed-index", type=Path, default=None)
+    ap.add_argument("--library-gnps", "--library", dest="library_gnps", type=Path, default=ROOT / "data/library_open_v2")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--dataset-slug", type=str, default=DATASET_SLUG)
     args = ap.parse_args()
+
+    specembed_ckpt = args.specembed_ckpt or (
+        ROOT / ("runs/analogs/specembed_ann_v2/best.pt" if args.specembed_v2 else "runs/analogs/specembed_ann_v1/best.pt")
+    )
+    specembed_index = args.specembed_index or (
+        ROOT
+        / (
+            "data/cache/specembed_ann_v2_library_open_v2"
+            if args.specembed_v2
+            else "data/cache/specembed_ann_v1_library_open_v2"
+        )
+    )
 
     ckpts: list[tuple[str, Path]] = []
     for item in args.specuni_ckpt:
@@ -358,8 +496,8 @@ def main() -> None:
         arm_name=args.arm_name,
         specuni_ckpts=ckpts,
         c1_ckpt=args.c1_ckpt,
-        specembed_ckpt=args.specembed_ckpt,
-        specembed_index_dir=args.specembed_index,
+        specembed_ckpt=specembed_ckpt,
+        specembed_index_dir=specembed_index,
         library_gnps_dir=args.library_gnps,
         out_dir=args.out,
         dataset_slug=args.dataset_slug,

@@ -4,16 +4,17 @@ Drops ALL legacy Stage-B engines (`e2e_tta`, `fwd40`, `fwd45`, `fwd5`, `TreeCros
 LightGBM `s2`/`s`, `model_bundle.json`, `package-v7`) completely.
 
 Runs ONLY `casmi.v10_native.serve.serve_v10_native`:
-  - 4x `SpecUni` All-C1 FP16 ensemble (`<= 4.0 GiB` peak VRAM @ `bq=1`, `K_chunk=32`,
-    `max_frags_per_unit=120_000`)
-  - Live `SpecEmbed-ANN v1` Union RAG (`top-32` SpecEmbed + `top-16` FlashHybrid ->
-    `top-25` V4-clean donors) on `library_gnps` (403,932 Zero-NIST high-res keys)
-  - Live `C1PeakFormer v2` (`allow_cross_polarity=True`) on `library_gnps`
+  - 4x `SpecUni` All-C1 FP16 ensemble (`<= 5.0 GiB` peak VRAM @ `bq=2` normal / `bq=1` heavy,
+    `K_chunk=32`, `max_frags_per_unit=120_000`)
+  - Live `SpecEmbed-ANN v1/v2` Union RAG (`top-32` SpecEmbed + `top-16` FlashHybrid ->
+    `top-25` V4-clean donors) on `library_open_v2` (Zero-NIST high-res keys)
+  - Live `C1PeakFormer v3` (`allow_cross_polarity=True`) on `library_open_v2`
   - Low-DOF shift-invariant posterior + calibrated `p_absent` 25-slot allocator
 
-Supports 2xT4 multi-GPU sharding (`--devices 0,1`), strictly verifies zero NaNs,
-exact sample IDs & order, exact 1..25 valid SMILES per row, and zero duplicate
-`metric_key`s.
+Supports 2xT4 multi-GPU sharding (`--devices 0,1`) with parent-side pre-selection and
+parent-side `global_sd` ensemble combination + slot allocation (100% bit-identical to 1-GPU),
+strictly verifies zero NaNs, exact sample IDs & order, exact 1..25 valid SMILES per row,
+and zero duplicate `metric_key`s.
 """
 
 from __future__ import annotations
@@ -28,10 +29,18 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 
 from casmi import compile_cache, receipt
-from casmi.v10_native.serve import V10NativeConfig, V10NativeDecisionParams, serve_v10_native
+from casmi.v10_native.serve import (
+    V10NativeConfig,
+    V10NativeDecisionParams,
+    allocate_v10_native_slots,
+    combine_specuni_ensemble,
+    select_v10_native_slate,
+    serve_v10_native,
+)
 
 FALLBACK_SMILES = "CCO"
 
@@ -46,8 +55,9 @@ def collect_slot_fill(writer_work: Path, out_path: Path) -> Path:
         raise FileNotFoundError(f"No slot_fill.parquet found under {writer_work} or {writer_work}/part*/")
     dfs = [pl.read_parquet(p) for p in parts]
     combined = pl.concat(dfs, how="vertical_relaxed")
-    if combined.select("qid", "ik14").is_duplicated().any():
-        raise ValueError("Concatenated part*/slot_fill.parquet contains duplicate (qid, ik14) rows")
+    dup_cols = [c for c in ("qid", "ik14", "smiles") if c in combined.columns]
+    if dup_cols and combined.select(dup_cols).is_duplicated().any():
+        raise ValueError(f"Concatenated part*/slot_fill.parquet contains duplicate {tuple(dup_cols)} rows")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     combined.write_parquet(out_path)
     return out_path
@@ -110,6 +120,48 @@ def verify_submission_csv(sub_path: Path, sample_path: Path, *, workers: int = 4
     }
 
 
+def _sanitize_fallback_rows(
+    raw_fb_map: dict[str, str],
+    needed_ids: list[str],
+    *,
+    workers: int = 1,
+) -> dict[str, str]:
+    """Validate, deduplicate by `metric_key`, and cap Stage-A fallback rows to `<= 25` valid RDKit SMILES."""
+    from casmi.eval.candidates import metric_keys
+
+    parsed: dict[str, list[str]] = {}
+    uniq_smiles: set[str] = set()
+    for mid in needed_ids:
+        raw = raw_fb_map.get(mid)
+        if not raw:
+            continue
+        parts = [p.strip() for p in raw.split(";") if p.strip()]
+        if parts:
+            parsed[mid] = parts
+            uniq_smiles.update(parts)
+    if not uniq_smiles:
+        return {}
+
+    mk_df = metric_keys(sorted(uniq_smiles), workers=compile_cache.pool_size(workers))
+    mk_map = {str(s): str(k) for s, k in mk_df.select("smiles", "key").iter_rows() if k is not None and str(k)}
+
+    cleaned: dict[str, str] = {}
+    for mid, parts in parsed.items():
+        seen_mk: set[str] = set()
+        kept: list[str] = []
+        for smi in parts:
+            mk = mk_map.get(smi)
+            if not mk or mk in seen_mk:
+                continue
+            seen_mk.add(mk)
+            kept.append(smi)
+            if len(kept) >= 25:
+                break
+        if kept:
+            cleaned[mid] = ";".join(kept)
+    return cleaned
+
+
 def write_submission_from_top25(
     top25: pl.DataFrame,
     queries_path: Path,
@@ -117,13 +169,18 @@ def write_submission_from_top25(
     out_csv: Path,
     *,
     fallback_csv: Path | None = None,
+    workers: int = 1,
 ) -> dict:
     """Write exact Kaggle `submission.csv` from `top25` (`qid`, `smiles: List[String]`).
 
-    Any molecule_id absent from `top25` (e.g. unreadable/0-peak/0-candidate query) falls back
-    to `fallback_csv` (Stage-A submission) if provided, else `FALLBACK_SMILES`.
+    Uses `casmi.queries.read_queries` so Kaggle's `queries.parquet` without an explicit `qid`
+    column maps cleanly via row index. Any molecule_id absent from `top25` (e.g. unreadable /
+    0-peak / 0-candidate query) falls back to sanitized `fallback_csv` (deduped & capped to
+    `<= 25` valid RDKit SMILES) if provided, else `FALLBACK_SMILES`.
     """
-    q_meta = pl.read_parquet(queries_path, columns=["qid", "molecule_id"]).with_columns(
+    from casmi.queries import read_queries
+
+    q_meta = read_queries(queries_path).select(
         pl.col("qid").cast(pl.Int64),
         pl.col("molecule_id").cast(pl.String),
     )
@@ -138,19 +195,22 @@ def write_submission_from_top25(
         if cleaned:
             mid_to_smiles[mid] = ";".join(cleaned[:25])
 
-    fb_map: dict[str, str] = {}
+    raw_fb_map: dict[str, str] = {}
     if fallback_csv is not None and fallback_csv.is_file():
         with fallback_csv.open(newline="") as f:
             for row in csv.DictReader(f):
                 sm_str = (row.get("smiles") or "").strip()
                 if sm_str:
-                    fb_map[row["molecule_id"]] = sm_str
+                    raw_fb_map[row["molecule_id"]] = sm_str
 
     with sample_path.open(newline="") as f:
         s_reader = csv.reader(f)
         s_hdr = next(s_reader)
         s_idx = s_hdr.index("molecule_id")
         sample_ids = [r[s_idx] for r in s_reader]
+
+    needed_fb_ids = [mid for mid in sample_ids if mid not in mid_to_smiles and mid in raw_fb_map]
+    fb_map = _sanitize_fallback_rows(raw_fb_map, needed_fb_ids, workers=workers) if needed_fb_ids else {}
 
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     n_v10 = 0
@@ -184,44 +244,95 @@ def _pack_query_spectra_for_v10(
     *,
     max_scans: int = 16,
 ) -> pl.DataFrame:
-    """Pack query spectra into `PackedSpectra` (`out_spectra_dir`) with per-query scan cap."""
-    from casmi.e2s.kpack import pack_spectra
+    """Pack readable query spectra into `PackedSpectra` (`out_spectra_dir`) with per-query scan cap."""
+    from casmi.e2s.kpack import PackedSpectra
+    from casmi.omni.evaluate import readable_spectra
+    from casmi.omni.serve import readable_queries
     from casmi.queries import read_queries
     from casmi.spectra import SpectrumStore
     from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack
 
     store = SpectrumStore(spectra_store_dir)
+    n_peaks = np.diff(store.peak_off)
+    precursor_ok = np.isfinite(store.precursor_mz) & (store.precursor_mz > 0)
+    readable_mask = readable_spectra(store, high_res_only=True) & (n_peaks > 0) & precursor_ok
+    readable_ids = np.flatnonzero(readable_mask).astype(np.int64)
+
     raw_queries = read_queries(queries_path).select(pl.col("qid").cast(pl.Int64), "spectra").sort("qid")
-    capped_queries = cap_query_spectra_for_pack(raw_queries, store, max_scans=max_scans)
+    # Filter through readable_queries + n_peaks > 0 + positive finite precursor BEFORE capping to max_scans
+    rq = readable_queries(raw_queries, store, pl.Int64)
+    n_mask = len(readable_mask)
+    filtered_scans = [
+        [int(s) for s in sp if 0 <= int(s) < n_mask and bool(readable_mask[int(s)])]
+        for sp in rq["spectra"].to_list()
+    ]
+    rq = rq.with_columns(pl.Series("spectra", filtered_scans, dtype=pl.List(pl.Int64)))
+    capped_queries = cap_query_spectra_for_pack(rq, store, max_scans=max_scans)
     out_spectra_dir.mkdir(parents=True, exist_ok=True)
-    pack_spectra(store, out_spectra_dir)
+    PackedSpectra.build(store, ids=readable_ids, max_peaks=128, power=0.5).save(out_spectra_dir)
     return capped_queries
+
+
+def _build_balanced_shards(
+    slate: pl.DataFrame,
+    n_shards: int,
+    *,
+    batch_queries: int = 2,
+) -> list[list[int]]:
+    """Assign queries across `n_shards` in `batch_queries`-aligned blocks sorted by candidate count.
+
+    Balances light/heavy bags evenly across GPUs while preserving exact `sort_by_cands=True`
+    batch pairing so 2-GPU sharding matches 1-GPU chunking bit-for-bit.
+    """
+    if slate.is_empty():
+        return [[] for _ in range(n_shards)]
+    q_counts = (
+        slate.group_by("qid")
+        .agg(pl.len().alias("_nc"))
+        .sort(["_nc", "qid"])
+    )
+    ordered_qids = [int(q) for q in q_counts["qid"].to_list()]
+    blk = max(1, int(batch_queries))
+    blocks = [ordered_qids[i : i + blk] for i in range(0, len(ordered_qids), blk)]
+    shards: list[list[int]] = [[] for _ in range(n_shards)]
+    for b_idx, block in enumerate(blocks):
+        shards[b_idx % n_shards].extend(block)
+    return shards
 
 
 def _run_single_shard(
     *,
     slots_df: pl.DataFrame,
+    preselected_slate: pl.DataFrame | None,
     pack_queries: pl.DataFrame,
     spectra_dir: Path,
     ckpt_paths: list[Path],
-    c1_ckpt: Path,
-    specembed_ckpt: Path,
-    specembed_index: Path,
-    library_gnps: Path,
+    c1_ckpt: Path | None,
+    specembed_ckpt: Path | None,
+    specembed_index: Path | None,
+    library_gnps: Path | None,
     test_dir: Path,
     flash_corpus_dir: Path | None,
     work_dir: Path,
     cfg: V10NativeConfig,
     workers: int,
     force_fp16: bool,
+    skip_allocation: bool = False,
+    device_str: str | None = None,
 ) -> dict:
     import torch
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device_str is not None and device_str.lower() == "cpu":
+        device = torch.device("cpu")
+    elif device_str is not None and device_str.isdigit() and torch.cuda.is_available():
+        device = torch.device(f"cuda:{device_str}")
+    else:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     hybrid_hits = test_dir / "work/analogs.parquet"
-    hybrid_queries = test_dir / "queries.parquet"
+    # Pass hybrid_queries=None so serve_v10_native uses mat_dir/queries.parquet (exact qid + capped readable scans)
     return serve_v10_native(
         slots=slots_df,
+        preselected_slate=preselected_slate,
         pack_queries=pack_queries,
         spectra_dir=spectra_dir,
         ckpt_paths=ckpt_paths,
@@ -232,7 +343,7 @@ def _run_single_shard(
         query_store_dir=test_dir / "spectra_store",
         reference_root=library_gnps,
         hybrid_hits=hybrid_hits if hybrid_hits.is_file() else None,
-        hybrid_queries=hybrid_queries if hybrid_queries.is_file() else None,
+        hybrid_queries=None,
         specembed_ckpt=specembed_ckpt,
         specembed_index_dir=specembed_index,
         flash_reference_root=flash_corpus_dir,
@@ -240,7 +351,64 @@ def _run_single_shard(
         c1_corpus_dir=library_gnps,
         c1_allow_cross_polarity=True,
         force_fp16=force_fp16,
+        skip_allocation=skip_allocation,
     )
+
+
+def _merge_shards_and_allocate(
+    shard_dirs: list[Path],
+    n_models: int,
+    *,
+    cfg: V10NativeConfig,
+    key_map: dict[str, str],
+    out_serve_dir: Path,
+    workers: int,
+) -> tuple[pl.DataFrame, dict]:
+    """Merge raw per-model shard arrays and run `global_sd` combination + slot allocation ONCE in parent."""
+    out_serve_dir.mkdir(parents=True, exist_ok=True)
+    shard_dfs = [pl.read_parquet(sh_dir / "shard_scores.parquet") for sh_dir in shard_dirs]
+    non_empty = [df for df in shard_dfs if df.height > 0]
+    if not non_empty:
+        empty_top25 = pl.DataFrame(
+            {"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))}
+        )
+        empty_top25.write_parquet(out_serve_dir / "top25.parquet")
+        return empty_top25, {"rows": 0, "queries": 0, "merged_shards": len(shard_dirs)}
+
+    merged = pl.concat(non_empty, how="diagonal_relaxed").sort(["qid", "ik14", "metric_key"])
+    grp_ids = merged["qid"].to_numpy()
+    per_rag = [merged[f"__m{i}_rag"].to_numpy().astype(np.float64, copy=False) for i in range(n_models)]
+    per_norag = [merged[f"__m{i}_norag"].to_numpy().astype(np.float64, copy=False) for i in range(n_models)]
+    per_fwd = [merged[f"__m{i}_fwd"].to_numpy().astype(np.float64, copy=False) for i in range(n_models)]
+    per_pabs = [merged[f"__m{i}_pabs"].to_numpy().astype(np.float64, copy=False) for i in range(n_models)]
+
+    out_rag, out_norag, out_fwd, out_pabs = combine_specuni_ensemble(
+        per_rag, per_norag, per_fwd, per_pabs, grp_ids, mode="global_sd"
+    )
+    pm_drop = [
+        f"__m{i}_{s}" for i in range(n_models) for s in ("rag", "norag", "fwd", "pabs") if f"__m{i}_{s}" in merged.columns
+    ]
+    scored_slate = merged.drop(pm_drop).with_columns(
+        pl.Series("specuni_rag", out_rag, dtype=pl.Float64),
+        pl.Series("specuni_norag", out_norag, dtype=pl.Float64),
+        pl.Series("specuni_fwd", out_fwd, dtype=pl.Float64),
+        pl.Series("specuni_p_absent", out_pabs, dtype=pl.Float64),
+    )
+
+    final_scores, top25, _, dec_diag = allocate_v10_native_slots(
+        scored_slate,
+        params=cfg.decision,
+        top_slots=cfg.top_slots,
+        key_map=key_map,
+        workers=workers,
+    )
+    scored_slate = scored_slate.with_columns(pl.Series("v10_score", final_scores))
+    scored_slate.write_parquet(out_serve_dir / "scored_slate.parquet")
+    scored_slate.select("qid", "ik14", "smiles", pl.col("v10_score").alias("score")).write_parquet(
+        out_serve_dir / "answers.parquet"
+    )
+    top25.write_parquet(out_serve_dir / "top25.parquet")
+    return top25, dec_diag
 
 
 def main() -> None:
@@ -249,11 +417,11 @@ def main() -> None:
     ap.add_argument("--writer-work", type=Path, required=True, help="TREE/writer/work (ranked.parquet + slot_fill.parquet)")
     ap.add_argument("--test-dir", type=Path, required=True, help="TREE/data/test (queries.parquet, spectra_store, work/analogs.parquet)")
     ap.add_argument("--flash-corpus-dir", type=Path, default=None, help="TREE/data/corpus (corpus indexed by Stage-A analogs.parquet)")
-    ap.add_argument("--library-gnps", type=Path, required=True, help="Localized library_gnps (404k Zero-NIST spectra_store + structures.parquet)")
+    ap.add_argument("--library-gnps", type=Path, required=True, help="Localized open spectral library (spectra_store + structures.parquet)")
     ap.add_argument("--specuni-ckpt", action="append", required=True, help="SpecUni EMA checkpoint paths (repeatable or comma-separated)")
-    ap.add_argument("--c1-ckpt", type=Path, required=True, help="C1PeakFormer v2 checkpoint")
-    ap.add_argument("--specembed-ckpt", type=Path, required=True, help="SpecEmbed-ANN v1 checkpoint")
-    ap.add_argument("--specembed-index", type=Path, required=True, help="Precomputed SpecEmbed-ANN v1 library_gnps cache dir")
+    ap.add_argument("--c1-ckpt", type=Path, required=True, help="C1PeakFormer v3 checkpoint")
+    ap.add_argument("--specembed-ckpt", type=Path, required=True, help="SpecEmbed-ANN v1/v2 checkpoint")
+    ap.add_argument("--specembed-index", type=Path, required=True, help="Precomputed SpecEmbed-ANN library cache dir")
     ap.add_argument("--sample", type=Path, required=True, help="sample_submission.csv")
     ap.add_argument("--fallback-csv", type=Path, default=None, help="Optional Stage-A submission.csv for unreadable query fallback")
     ap.add_argument("--work", type=Path, required=True, help="Working directory (TREE/v10)")
@@ -263,12 +431,15 @@ def main() -> None:
     ap.add_argument("--k-written", type=int, default=8)
     ap.add_argument("--k-edit", type=int, default=8)
     ap.add_argument("--chunk-k", type=int, default=32)
+    ap.add_argument("--batch-queries", type=int, default=2)
     ap.add_argument("--max-scans", type=int, default=16)
-    ap.add_argument("--devices", type=str, default=None, help="Comma-separated CUDA device indices (e.g. 0,1)")
+    ap.add_argument("--devices", type=str, default=None, help="Comma-separated CUDA device indices (e.g. 0,1 or cpu,cpu)")
     ap.add_argument("--native-bf16", action="store_true")
     ap.add_argument("--qids-json", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--preselected-slate-parquet", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--packed-spectra-dir", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--packed-queries-parquet", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--shard-only", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     t0 = time.monotonic()
@@ -283,6 +454,60 @@ def main() -> None:
         raise ValueError("At least one --specuni-ckpt is required")
 
     args.work.mkdir(parents=True, exist_ok=True)
+    # Ensure NUMBA_CACHE_DIR exists before any numba-jitted function compiles (prevents read-only __pycache__ fallback)
+    numba_dir_env = os.environ.get("NUMBA_CACHE_DIR")
+    if numba_dir_env:
+        Path(numba_dir_env).mkdir(parents=True, exist_ok=True)
+    else:
+        default_numba = args.work / "numba"
+        default_numba.mkdir(parents=True, exist_ok=True)
+        os.environ["NUMBA_CACHE_DIR"] = str(default_numba)
+
+    cfg = V10NativeConfig(
+        top_k=args.top_k,
+        k_member=args.k_member,
+        k_written=args.k_written,
+        k_edit=args.k_edit,
+        chunk_k=args.chunk_k,
+        batch_queries=args.batch_queries,
+        decision=V10NativeDecisionParams(),
+    )
+
+    # Worker shard mode (invoked by multi-GPU orchestrator below)
+    if args.qids_json is not None:
+        keep_q = sorted(int(q) for q in json.loads(args.qids_json.read_text()))
+        if args.preselected_slate_parquet is not None and args.preselected_slate_parquet.is_file():
+            pre_slate = pl.read_parquet(args.preselected_slate_parquet).with_columns(pl.col("qid").cast(pl.Int64))
+            sub_slate = pre_slate.filter(pl.col("qid").is_in(keep_q))
+            sub_slots = sub_slate
+        else:
+            slots_path = collect_slot_fill(args.writer_work, args.work / "slot_fill.parquet")
+            sub_slots = pl.read_parquet(slots_path).with_columns(pl.col("qid").cast(pl.Int64)).filter(
+                pl.col("qid").is_in(keep_q)
+            )
+            sub_slate = None
+        pack_q = pl.read_parquet(args.packed_queries_parquet)
+        summary = _run_single_shard(
+            slots_df=sub_slots,
+            preselected_slate=sub_slate,
+            pack_queries=pack_q,
+            spectra_dir=args.packed_spectra_dir,
+            ckpt_paths=ckpt_paths,
+            c1_ckpt=args.c1_ckpt,
+            specembed_ckpt=args.specembed_ckpt,
+            specembed_index=args.specembed_index,
+            library_gnps=args.library_gnps,
+            test_dir=args.test_dir,
+            flash_corpus_dir=args.flash_corpus_dir,
+            work_dir=args.work,
+            cfg=cfg,
+            workers=workers,
+            force_fp16=not args.native_bf16,
+            skip_allocation=bool(args.shard_only),
+        )
+        print(json.dumps({"shard": args.work.name, "wall_s": summary["wall_s"]}), flush=True)
+        return
+
     slots_path = collect_slot_fill(args.writer_work, args.work / "slot_fill.parquet")
     slots_df = pl.read_parquet(slots_path).with_columns(pl.col("qid").cast(pl.Int64))
 
@@ -297,40 +522,6 @@ def main() -> None:
         )
         slots_df = slots_df.join(r_meta, on=["qid", "ik14"], how="left", validate="m:1")
 
-    cfg = V10NativeConfig(
-        top_k=args.top_k,
-        k_member=args.k_member,
-        k_written=args.k_written,
-        k_edit=args.k_edit,
-        chunk_k=args.chunk_k,
-        batch_queries=1,
-        decision=V10NativeDecisionParams(),
-    )
-
-    # Worker shard mode (invoked by multi-GPU orchestrator below)
-    if args.qids_json is not None:
-        keep_q = set(json.loads(args.qids_json.read_text()))
-        sub_slots = slots_df.filter(pl.col("qid").is_in(sorted(keep_q)))
-        pack_q = pl.read_parquet(args.packed_queries_parquet)
-        summary = _run_single_shard(
-            slots_df=sub_slots,
-            pack_queries=pack_q,
-            spectra_dir=args.packed_spectra_dir,
-            ckpt_paths=ckpt_paths,
-            c1_ckpt=args.c1_ckpt,
-            specembed_ckpt=args.specembed_ckpt,
-            specembed_index=args.specembed_index,
-            library_gnps=args.library_gnps,
-            test_dir=args.test_dir,
-            flash_corpus_dir=args.flash_corpus_dir,
-            work_dir=args.work,
-            cfg=cfg,
-            workers=workers,
-            force_fp16=not args.native_bf16,
-        )
-        print(json.dumps({"shard": args.work.name, "wall_s": summary["wall_s"]}), flush=True)
-        return
-
     # Pack query spectra once (shared read-only across all GPU shards)
     spectra_dir = args.work / "packed_spectra"
     pack_queries = _pack_query_spectra_for_v10(
@@ -342,6 +533,18 @@ def main() -> None:
     pack_q_path = args.work / "packed_queries.parquet"
     pack_queries.write_parquet(pack_q_path)
 
+    # Pre-run select_v10_native_slate + resolve_metric_keys ONCE in parent (zero duplicate RDKit across shards)
+    pre_slate, km = select_v10_native_slate(
+        slots_df,
+        k=cfg.top_k,
+        k_member=cfg.k_member,
+        k_written=cfg.k_written,
+        k_edit=cfg.k_edit,
+        workers=workers,
+    )
+    pre_slate_path = args.work / "preselected_slate.parquet"
+    pre_slate.write_parquet(pre_slate_path)
+
     # Detect visible GPUs
     if args.devices is not None:
         devs = [d.strip() for d in args.devices.split(",") if d.strip()]
@@ -351,16 +554,19 @@ def main() -> None:
         n_gpu = torch.cuda.device_count() if torch.cuda.is_available() else 0
         devs = [str(i) for i in range(n_gpu)] if n_gpu > 0 else ["cpu"]
 
-    all_qids = sorted(slots_df["qid"].unique().to_list())
+    all_qids = sorted(pre_slate["qid"].unique().to_list())
     shard_summaries: list[dict] = []
-    if len(devs) > 1 and len(all_qids) >= len(devs) * 4:
-        # Interleaved sharding balances heavy queries evenly across 2xT4
-        shards = [all_qids[i :: len(devs)] for i in range(len(devs))]
+    decision_diag: dict | None = None
+    if len(devs) > 1 and len(all_qids) >= len(devs):
+        # Batch-aligned balanced sharding + parent-side global_sd combination => 100% bit-identical to 1-GPU
+        shards = _build_balanced_shards(pre_slate, len(devs), batch_queries=cfg.batch_queries)
         procs: list[tuple[str, Path, subprocess.Popen]] = []
         sub_workers = max(1, workers // len(devs))
         for idx, (dev, q_shard) in enumerate(zip(devs, shards, strict=True)):
             sh_dir = args.work / f"shard_{idx}"
             sh_dir.mkdir(parents=True, exist_ok=True)
+            shard_numba = sh_dir / "numba"
+            shard_numba.mkdir(parents=True, exist_ok=True)
             q_json = sh_dir / "qids.json"
             q_json.write_text(json.dumps(q_shard))
             cmd = [
@@ -382,16 +588,26 @@ def main() -> None:
                 "--k-written", str(args.k_written),
                 "--k-edit", str(args.k_edit),
                 "--chunk-k", str(args.chunk_k),
+                "--batch-queries", str(args.batch_queries),
                 "--max-scans", str(args.max_scans),
                 "--qids-json", str(q_json),
+                "--preselected-slate-parquet", str(pre_slate_path),
                 "--packed-spectra-dir", str(spectra_dir),
                 "--packed-queries-parquet", str(pack_q_path),
+                "--shard-only",
             ]
             if args.flash_corpus_dir is not None:
                 cmd.extend(["--flash-corpus-dir", str(args.flash_corpus_dir)])
             if args.native_bf16:
                 cmd.append("--native-bf16")
-            env = {**os.environ, "CUDA_VISIBLE_DEVICES": dev}
+            cuda_vis = "" if dev.lower() == "cpu" else dev
+            env = {
+                **os.environ,
+                "CUDA_VISIBLE_DEVICES": cuda_vis,
+                "NUMBA_CACHE_DIR": str(shard_numba),
+                "NUMBA_NUM_THREADS": str(sub_workers),
+                "OMP_NUM_THREADS": str(sub_workers),
+            }
             procs.append((dev, sh_dir, subprocess.Popen(cmd, env=env)))
         failed = []
         for dev, sh_dir, proc in procs:
@@ -402,10 +618,18 @@ def main() -> None:
                 shard_summaries.append(json.loads((sh_dir / "v10_native_receipt.json").read_text()))
         if failed:
             raise RuntimeError(f"v10-stage GPU shard(s) failed: {failed}")
-        top25 = pl.concat([pl.read_parquet(sh_dir / "top25.parquet") for _, sh_dir, _ in procs], how="vertical_relaxed")
+        top25, decision_diag = _merge_shards_and_allocate(
+            [sh_dir for _, sh_dir, _ in procs],
+            len(ckpt_paths),
+            cfg=cfg,
+            key_map=km,
+            out_serve_dir=args.work / "serve",
+            workers=workers,
+        )
     else:
         summary = _run_single_shard(
             slots_df=slots_df,
+            preselected_slate=pre_slate,
             pack_queries=pack_queries,
             spectra_dir=spectra_dir,
             ckpt_paths=ckpt_paths,
@@ -419,8 +643,11 @@ def main() -> None:
             cfg=cfg,
             workers=workers,
             force_fp16=not args.native_bf16,
+            skip_allocation=False,
+            device_str=devs[0] if len(devs) == 1 else None,
         )
         shard_summaries.append(summary)
+        decision_diag = summary.get("decision")
         top25 = pl.read_parquet(args.work / "serve/top25.parquet")
 
     out_dir = args.work / "out"
@@ -431,6 +658,7 @@ def main() -> None:
         args.sample,
         out_csv,
         fallback_csv=args.fallback_csv,
+        workers=workers,
     )
     sub_info = verify_submission_csv(out_csv, args.sample, workers=workers)
 
@@ -440,6 +668,7 @@ def main() -> None:
         "zero_legacy_engines": True,
         "devices": devs,
         "write_stats": write_stats,
+        "decision": decision_diag,
         "submission": sub_info,
         "shards": shard_summaries,
         "wall_s": round(time.monotonic() - t0, 2),
