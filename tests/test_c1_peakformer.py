@@ -219,6 +219,73 @@ def test_within_bag_competition_equivariance_and_zero_match_floor() -> None:
     assert float(model.calibrated_prob(out1)[1, 1]) == 0.0
 
 
+def test_pure_competitive_suppression_invariants_and_v1_compat() -> None:
+    torch.manual_seed(11)
+    cfg = C1PeakFormerConfig(d_model=64, n_heads=4, d_ff=128, dropout=0.0, p_max=16, suppress_only=True)
+    model = C1PeakFormer(cfg).eval()
+
+    # Force strongly positive bias in comp_head to verify suppression can never inflate marg_logit
+    with torch.no_grad():
+        model.comp_head[-1].bias.fill_(5.0)
+
+    bq, c = 3, 5
+    cand_emb = torch.randn(bq, c, cfg.d_model)
+    marg_logit = torch.tensor(
+        [
+            [2.5, 0.4, -1.2, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR],  # M=3 active
+            [1.2, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR],  # M=1 active + 1 zero-match
+            [-0.8, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR, ZERO_MATCH_FLOOR],  # M=1 active solo
+        ]
+    )
+    max_pl = marg_logit.clone()
+    cand_mask = torch.tensor(
+        [
+            [True, True, True, True, False],
+            [True, True, False, False, False],
+            [True, False, False, False, False],
+        ]
+    )
+    has_pk = torch.tensor(
+        [
+            [True, True, True, False, False],
+            [True, False, False, False, False],
+            [True, False, False, False, False],
+        ]
+    )
+
+    with torch.no_grad():
+        comp = model.compete_query_bags(cand_emb, marg_logit, max_pl, cand_mask, has_any_peak_match=has_pk)
+
+    # Pure suppression invariant: comp_logit <= marg_logit + 1e-6 for EVERY candidate
+    assert bool((comp <= marg_logit + 1e-6).all()), f"Found inflation: max diff={(comp - marg_logit).max().item()}"
+    # Multi-candidate bag actually suppresses (comp < marg) when comp_head outputs > 0
+    assert bool((comp[0, :3] < marg_logit[0, :3] - 1e-3).all())
+    # Exact equality when M=1 active candidate (rows 1 and 2)
+    assert float(comp[1, 0]) == pytest.approx(float(marg_logit[1, 0]), abs=0.0)
+    assert float(comp[2, 0]) == pytest.approx(float(marg_logit[2, 0]), abs=0.0)
+    # Zero-match floor preserved
+    assert float(comp[0, 3]) == ZERO_MATCH_FLOOR
+    assert float(comp[1, 1]) == ZERO_MATCH_FLOOR
+
+    # Single-column C=1 bag exact equality
+    with torch.no_grad():
+        comp_c1 = model.compete_query_bags(
+            cand_emb[:, :1], marg_logit[:, :1], max_pl[:, :1], cand_mask[:, :1], has_any_peak_match=has_pk[:, :1]
+        )
+    assert torch.equal(comp_c1, marg_logit[:, :1])
+
+    # Backward compatibility: v1 checkpoint dict without `suppress_only` loads with suppress_only=False
+    v1_dict = cfg.to_dict()
+    del v1_dict["suppress_only"]
+    cfg_v1 = C1PeakFormerConfig.from_dict(v1_dict)
+    assert cfg_v1.suppress_only is False
+    model_v1 = C1PeakFormer(cfg_v1).eval()
+    with torch.no_grad():
+        model_v1.comp_head[-1].bias.fill_(5.0)
+        comp_v1 = model_v1.compete_query_bags(cand_emb, marg_logit, max_pl, cand_mask, has_any_peak_match=has_pk)
+    assert bool((comp_v1[0, :3] > marg_logit[0, :3]).all())
+
+
 def test_cross_adduct_neutral_loss_and_cross_ce_subset_features() -> None:
     # [M+Na]+ (pmz=323.089) vs [M+H]+ (pmz=301.107), delta_carrier = +21.982 Da
     # Neutral loss 162.053 Da (hexose loss):

@@ -192,6 +192,7 @@ def _sample_query_bags_from_pool(
     max_raw_pairs: int = 24,
     tan_lo: float = 0.55,
     tan_hi: float = 0.98,
+    hard_neg_frac: float = 0.80,
     seed: int = 20261202,
 ) -> tuple[list[list[tuple[np.ndarray, np.ndarray, float, int]]], dict]:
     """Sample V4-clean competitive query-bags `[[(qa, rb, y, kind), ...], ...]`.
@@ -199,7 +200,8 @@ def _sample_query_bags_from_pool(
     Includes all 4 deployment regimes:
       1. Competitive positive bags (`C = 2..c_max`): 1 true match + Tanimoto-high & isobaric rival isomers.
       2. Solo positive bags (`C = 1`): 1 true match.
-      3. All-negative isomer bags (`C = 1..6`, ~40% solo `C=1` targeting NP500-k128): 0 true matches.
+      3. Hard-isomer pre-filtered all-negative isomer bags (`C = 1..6`, ~40% solo `C=1` targeting NP500-k128,
+         `>= hard_neg_frac` with `n_matched >= 2` and high Tanimoto-isomer density): 0 true matches.
       4. SwapGuard permuted-spectrum bags (`C = 1..4`): unrelated random molecules.
     """
     rng = np.random.default_rng(seed)
@@ -267,9 +269,11 @@ def _sample_query_bags_from_pool(
 
     # Build 20-mDa neutral-mass windows & pre-mine Tanimoto-high neighbors for EVERY group with a neighbor
     t_mine = time.monotonic()
+    k_tan = 8
     group_win_ord: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     group_pos_in_pol = np.full(n_g, -1, dtype=np.int32)
-    group_tan_nbrs = np.full((n_g, 5), -1, dtype=np.int32)
+    group_tan_nbrs = np.full((n_g, k_tan), -1, dtype=np.int32)
+    has_iso_nbr = np.zeros(n_g, dtype=bool)
     tan_vals_all: list[float] = []
 
     for pval in (1, -1):
@@ -285,16 +289,18 @@ def _sample_query_bags_from_pool(
 
         has_nbr = np.flatnonzero((hi - lo) >= 2).astype(np.int32)
         if len(has_nbr) > 0:
+            has_iso_nbr[ord_m[has_nbr]] = True
             mg2, mtan = _mine_tanimoto_multi_neighbors(
-                ord_m, lo, hi, group_fp, group_pop, group_key_id, has_nbr, 5, tan_lo, tan_hi
+                ord_m, lo, hi, group_fp, group_pop, group_key_id, has_nbr, k_tan, tan_lo, tan_hi
             )
             for idx_i, pos in enumerate(has_nbr):
                 g1 = int(ord_m[pos])
                 group_tan_nbrs[g1] = mg2[idx_i]
-                for u in range(5):
+                for u in range(k_tan):
                     if mg2[idx_i, u] >= 0:
                         tan_vals_all.append(float(mtan[idx_i, u]))
     mine_s = time.monotonic() - t_mine
+    has_tan_nbr = group_tan_nbrs[:, 0] >= 0
 
     def _make_pairs(q_r: np.ndarray, r_r: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         qa = np.repeat(q_r, len(r_r))
@@ -394,13 +400,24 @@ def _sample_query_bags_from_pool(
     # 1. Competitive positive query-bags (C = 2..c_max)
     xlib_arr = np.asarray(xlib_gids, dtype=np.int64)
     multi_arr = np.asarray(multi_gids, dtype=np.int64)
+    xlib_tan_arr = xlib_arr[has_tan_nbr[xlib_arr]] if len(xlib_arr) else np.empty(0, dtype=np.int64)
+    multi_tan_arr = multi_arr[has_tan_nbr[multi_arr]] if len(multi_arr) else np.empty(0, dtype=np.int64)
     n_want_xlib = int(0.65 * n_q_pos_multi)
     got = 0
     for _attempt in range(n_q_pos_multi * 3):
         if got >= n_q_pos_multi:
             break
         use_xlib = (got < n_want_xlib) and (len(xlib_arr) > 0)
-        gi = int(xlib_arr[rng.integers(0, len(xlib_arr))]) if use_xlib else int(multi_arr[rng.integers(0, len(multi_arr))])
+        if use_xlib:
+            if len(xlib_tan_arr) > 0 and rng.random() < 0.35:
+                gi = int(xlib_tan_arr[rng.integers(0, len(xlib_tan_arr))])
+            else:
+                gi = int(xlib_arr[rng.integers(0, len(xlib_arr))])
+        else:
+            if len(multi_tan_arr) > 0 and rng.random() < 0.35:
+                gi = int(multi_tan_arr[rng.integers(0, len(multi_tan_arr))])
+            else:
+                gi = int(multi_arr[rng.integers(0, len(multi_arr))])
         n_riv_want = int(rng.integers(1, c_max))  # 1..c_max-1 rivals
         rivals = _sample_rivals(gi, n_riv_want)
         if not rivals:
@@ -437,31 +454,107 @@ def _sample_query_bags_from_pool(
         n_pos_cand += 1
         got_solo += 1
 
-    # 3. All-negative isomer query-bags (NP500 / C2 / C3 regime; 40% solo C=1, 60% C=2..6)
-    has_any_nbr_gids = np.flatnonzero(
-        np.array([group_pos_in_pol[g] >= 0 for g in range(n_g)], dtype=bool)
-    )
-    got_neg = 0
-    for _ in range(n_q_neg_iso * 3):
-        if got_neg >= n_q_neg_iso:
-            break
-        gi = int(has_any_nbr_gids[rng.integers(0, len(has_any_nbr_gids))])
-        n_riv_want = 1 if rng.random() < 0.40 else int(rng.integers(2, min(7, c_max + 1)))
-        rivals = _sample_rivals(gi, n_riv_want)
-        if not rivals:
-            continue
-        s1, e1 = all_groups[gi]
-        sq = int(rng.integers(1, min(3, e1 - s1) + 1))
-        q_r = spec_rows[rng.choice(np.arange(s1, e1), size=sq, replace=False)]
-        cands = []
-        for g2, rkind in rivals:
-            cands.append((*_make_pairs(q_r, _pick_ref_scans(g2)), 0.0, rkind))
-            if rkind == 3:
-                n_tan_cand += 1
+    # 3. Hard-isomer pre-filtered all-negative isomer query-bags (NP500 / C2 / C3 regime; 40% solo C=1, 60% C=2..6)
+    #    Oversample 3x with 70% Tanimoto-neighbor anchors, compute exact Numba `n_matched`, and select
+    #    `hard_neg_frac` (~80%) hard all-negative bags where EVERY candidate has `n_matched >= 2`.
+    t_neg_flt = time.monotonic()
+    tan_nbr_gids = np.flatnonzero(has_tan_nbr)
+    iso_nbr_gids = np.flatnonzero(has_iso_nbr)
+    raw_neg_bags: list[tuple[int, list[tuple[np.ndarray, np.ndarray, float, int]]]] = []
+    n_raw_neg_target = int(n_q_neg_iso * 3.0)
+    if len(iso_nbr_gids) > 0 and n_q_neg_iso > 0:
+        for _ in range(n_raw_neg_target * 2):
+            if len(raw_neg_bags) >= n_raw_neg_target:
+                break
+            if len(tan_nbr_gids) > 0 and rng.random() < 0.70:
+                gi = int(tan_nbr_gids[rng.integers(0, len(tan_nbr_gids))])
             else:
-                n_iso_cand += 1
-        query_bags.append(cands)
-        got_neg += 1
+                gi = int(iso_nbr_gids[rng.integers(0, len(iso_nbr_gids))])
+            n_riv_want = 1 if rng.random() < 0.40 else int(rng.integers(2, min(7, c_max + 1)))
+            n_riv_sample = min(max(n_riv_want * 2, n_riv_want + 2), c_max)
+            rivals = _sample_rivals(gi, n_riv_sample)
+            if not rivals:
+                continue
+            s1, e1 = all_groups[gi]
+            sq = int(rng.integers(1, min(3, e1 - s1) + 1))
+            q_r = spec_rows[rng.choice(np.arange(s1, e1), size=sq, replace=False)]
+            cands = [(*_make_pairs(q_r, _pick_ref_scans(g2)), 0.0, rkind) for g2, rkind in rivals]
+            raw_neg_bags.append((n_riv_want, cands))
+
+    neg_iso_hard_cands = 0
+    neg_iso_tot_cands = 0
+    if raw_neg_bags:
+        flat_qa_parts: list[np.ndarray] = []
+        flat_rb_parts: list[np.ndarray] = []
+        cand_pair_lens: list[int] = []
+        for _nw, cands in raw_neg_bags:
+            for qa, rb, _y, _k in cands:
+                flat_qa_parts.append(qa)
+                flat_rb_parts.append(rb)
+                cand_pair_lens.append(len(qa))
+        all_n_qa = np.concatenate(flat_qa_parts)
+        all_n_rb = np.concatenate(flat_rb_parts)
+        # Deduplicate pairs before Numba n_matched extraction for speed
+        neg_pdf = pl.DataFrame({"q": all_n_qa, "r": all_n_rb})
+        neg_uniq = neg_pdf.unique().sort("q", "r").with_row_index("_pid")
+        neg_pids = neg_pdf.join(neg_uniq, on=["q", "r"], how="left", validate="m:1")["_pid"].to_numpy()
+        _, _, _, neg_u_nm = extract_scan_pair_features(
+            neg_uniq["q"].to_numpy().astype(np.int64),
+            neg_uniq["r"].to_numpy().astype(np.int64),
+            store,
+            store,
+            t_max=1,
+        )
+        all_n_nm = neg_u_nm[neg_pids]
+
+        hard_neg_bags: list[list[tuple[np.ndarray, np.ndarray, float, int]]] = []
+        easy_neg_bags: list[list[tuple[np.ndarray, np.ndarray, float, int]]] = []
+        p_cur = 0
+        c_cur = 0
+        for n_riv_want, cands in raw_neg_bags:
+            h_c: list[tuple[np.ndarray, np.ndarray, float, int]] = []
+            e_c: list[tuple[np.ndarray, np.ndarray, float, int]] = []
+            for cand in cands:
+                plen = cand_pair_lens[c_cur]
+                c_max_nm = int(all_n_nm[p_cur : p_cur + plen].max()) if plen > 0 else 0
+                p_cur += plen
+                c_cur += 1
+                if c_max_nm >= 2:
+                    h_c.append(cand)
+                else:
+                    e_c.append(cand)
+            if h_c:
+                hard_neg_bags.append(h_c[:n_riv_want])
+            elif e_c:
+                easy_neg_bags.append(e_c[:n_riv_want])
+
+        n_take_hard = min(len(hard_neg_bags), int(round(hard_neg_frac * n_q_neg_iso)))
+        n_take_easy = min(len(easy_neg_bags), n_q_neg_iso - n_take_hard)
+        if n_take_hard + n_take_easy < n_q_neg_iso and len(hard_neg_bags) > n_take_hard:
+            n_take_hard = min(len(hard_neg_bags), n_q_neg_iso - n_take_easy)
+
+        chosen_h = rng.choice(len(hard_neg_bags), size=n_take_hard, replace=False) if n_take_hard > 0 else []
+        chosen_e = rng.choice(len(easy_neg_bags), size=n_take_easy, replace=False) if n_take_easy > 0 else []
+        for idx in chosen_h:
+            bag = hard_neg_bags[int(idx)]
+            query_bags.append(bag)
+            neg_iso_hard_cands += len(bag)
+            neg_iso_tot_cands += len(bag)
+            for _qa, _rb, _y, rkind in bag:
+                if rkind == 3:
+                    n_tan_cand += 1
+                else:
+                    n_iso_cand += 1
+        for idx in chosen_e:
+            bag = easy_neg_bags[int(idx)]
+            query_bags.append(bag)
+            neg_iso_tot_cands += len(bag)
+            for _qa, _rb, _y, rkind in bag:
+                if rkind == 3:
+                    n_tan_cand += 1
+                else:
+                    n_iso_cand += 1
+    neg_flt_s = time.monotonic() - t_neg_flt
 
     # 4. SwapGuard permuted-spectrum query-bags (C = 1..4 unrelated random molecules)
     for _ in range(n_q_neg_sg):
@@ -481,15 +574,19 @@ def _sample_query_bags_from_pool(
             n_sg_cand += 1
         query_bags.append(cands)
 
+    tot_cands = n_pos_cand + n_tan_cand + n_iso_cand + n_sg_cand
     stats = {
         "fp_cov": round(fp_cov, 4),
         "fp_load_s": round(fp_s, 2),
         "tan_mine_s": round(mine_s, 2),
+        "neg_flt_s": round(neg_flt_s, 2),
         "n_q_bags": len(query_bags),
         "n_pos_cand": n_pos_cand,
         "n_tan_cand": n_tan_cand,
         "n_iso_cand": n_iso_cand,
         "n_sg_cand": n_sg_cand,
+        "pos_cand_frac": round(n_pos_cand / max(1, tot_cands), 4),
+        "neg_iso_hard_cand_frac": round(neg_iso_hard_cands / max(1, neg_iso_tot_cands), 4),
         "tan_median": round(float(np.median(tan_vals_all)), 3) if tan_vals_all else 0.0,
     }
     return query_bags, stats
@@ -866,16 +963,18 @@ def _mrr_np500(
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/c1_peakformer_v1_20261201")
-    ap.add_argument("--ckpt-dir", type=Path, default=RUNS / "c1_matcher/peakformer_v1")
+    ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/c1_peakformer_v2_20261201")
+    ap.add_argument("--ckpt-dir", type=Path, default=RUNS / "c1_matcher/peakformer_v2")
     ap.add_argument("--epochs", type=int, default=12)
-    ap.add_argument("--batch-size", type=int, default=256)
-    ap.add_argument("--lr", type=float, default=1.5e-3)
+    ap.add_argument("--batch-size", type=int, default=128)
+    ap.add_argument("--lr", type=float, default=1.2e-3)
     ap.add_argument("--n-q-pos-multi", type=int, default=30000)
     ap.add_argument("--n-q-pos-solo", type=int, default=10000)
-    ap.add_argument("--n-q-neg-iso", type=int, default=20000)
+    ap.add_argument("--n-q-neg-iso", type=int, default=24000)
     ap.add_argument("--n-q-neg-sg", type=int, default=6000)
+    ap.add_argument("--hard-neg-frac", type=float, default=0.80)
     ap.add_argument("--m-max-train", type=int, default=10)
+    ap.add_argument("--no-suppress-only", action="store_true")
     ap.add_argument("--no-compile", action="store_true")
     ap.add_argument("--seed", type=int, default=20261202)
     args = ap.parse_args()
@@ -889,7 +988,12 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     args.out_dir.mkdir(parents=True, exist_ok=True)
     args.ckpt_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[c1_peakformer v1] device={device} threads={n_threads}", flush=True)
+    suppress_only = not args.no_suppress_only
+    print(
+        f"[c1_peakformer v2] device={device} threads={n_threads} suppress_only={suppress_only} "
+        f"hard_neg_frac={args.hard_neg_frac} bs={args.batch_size}",
+        flush=True,
+    )
 
     # 1. Load V4-clean pools
     store = SpectrumStore(DATA / census.LIBRARY)
@@ -933,6 +1037,7 @@ def main() -> None:
         dropout=0.10,
         p_max=DEFAULT_P_MAX,
         m_max=DEFAULT_M_MAX,
+        suppress_only=suppress_only,
     )
     tr_qbags, tr_stats = _sample_query_bags_from_pool(
         fit_df, store, components, key_to_smiles, morgan_root,
@@ -942,16 +1047,18 @@ def main() -> None:
         n_q_neg_sg=args.n_q_neg_sg,
         c_max=8,
         max_raw_pairs=16,
+        hard_neg_frac=args.hard_neg_frac,
         seed=args.seed,
     )
     va_qbags, va_stats = _sample_query_bags_from_pool(
         val_df, store, components, key_to_smiles, morgan_root,
-        n_q_pos_multi=3000,
-        n_q_pos_solo=1000,
-        n_q_neg_iso=2500,
-        n_q_neg_sg=1000,
+        n_q_pos_multi=1500,
+        n_q_pos_solo=500,
+        n_q_neg_iso=5000,
+        n_q_neg_sg=1500,
         c_max=8,
         max_raw_pairs=16,
+        hard_neg_frac=args.hard_neg_frac,
         seed=args.seed + 1,
     )
     tr_ds = _GPUQueryBagDataset(tr_qbags, store, device, p_max=cfg.p_max, m_max=args.m_max_train, c_max=8)
@@ -1159,6 +1266,35 @@ def main() -> None:
     w1_stand_win = _win_rate("c1_logit")
     w1_marg_win = _win_rate("c1_marg_logit")
 
+    # Bag-level TP vs all-negative bag FP diagnostic (n=1,669 all-negative W1 bags)
+    w1_bag_diag_df = w1_strict_cands.group_by("bag_id").agg(
+        pl.col("is_true").any().alias("has_true"),
+        pl.when(pl.col("c1_max_n_matched") >= 2)
+        .then(pl.col("c1_prob"))
+        .otherwise(0.0)
+        .filter("is_true")
+        .max()
+        .fill_null(0.0)
+        .alias("true_p"),
+        pl.when(pl.col("c1_max_n_matched") >= 2)
+        .then(pl.col("c1_prob"))
+        .otherwise(0.0)
+        .max()
+        .fill_null(0.0)
+        .alias("max_p"),
+    )
+    pos_b_df = w1_bag_diag_df.filter("has_true")
+    neg_b_df = w1_bag_diag_df.filter(~pl.col("has_true"))
+    w1_allneg_diag = {"n_pos_bags": int(pos_b_df.height), "n_allneg_bags": int(neg_b_df.height), "by_thresh": {}}
+    for thr in (0.35, 0.50, 0.65, 0.80, 0.85, 0.90):
+        tp_b = int((pos_b_df["true_p"] >= thr).sum())
+        fp_b = int((neg_b_df["max_p"] >= thr).sum())
+        w1_allneg_diag["by_thresh"][f"p>={thr:.2f}"] = {
+            "tp_bags": tp_b,
+            "allneg_fp_bags": fp_b,
+            "allneg_fp_pct": round(100.0 * fp_b / max(1, neg_b_df.height), 2),
+        }
+
     print(
         f"[w1] scored {w1_pairs.height:,} pairs ({w1_c1.height:,} cand-bags, {len(truth_in_ca_bags)} truth_IN_ca) "
         f"in {w1_score_s:.2f}s (est Kaggle 400q: {w1_score_s * 400 / 2736:.2f}s, infer VRAM: {infer_peak_gib:.2f} GiB) | "
@@ -1166,6 +1302,7 @@ def main() -> None:
         f"marg AUROC={w1_marg_auroc:.5f} AP={w1_marg_ap:.5f} win_rate={w1_marg_win*100:.2f}%",
         flush=True,
     )
+    print(f"[w1_allneg_diag] {w1_allneg_diag}", flush=True)
 
     # 5. Load base rankers: v9_clean, SpecUni data10x_v1, data10x_v3, v7-arch, v8-recycle
     v7_w1 = pl.read_parquet(DATA / "tmp/specuni_v7_arch_20261130/eval_full/w1.parquet")
@@ -1343,6 +1480,7 @@ def main() -> None:
             "marg_ap": round(w1_marg_ap, 5),
             "marg_truth_in_ca_win_rate": round(w1_marg_win, 5),
         },
+        "w1_allneg_diag": w1_allneg_diag,
         "truth_IN_ca_n": len(truth_in_ca_bags),
         "swapguard_perm_fp": sg_results,
         "v9_clean": v9_results,
