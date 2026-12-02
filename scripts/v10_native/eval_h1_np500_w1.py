@@ -56,6 +56,8 @@ from casmi.v10_native.serve import (  # noqa: E402
     DEFAULT_LIBRARY_GNPS,
     DEFAULT_SPECEMBED_CKPT,
     DEFAULT_SPECEMBED_INDEX,
+    DEFAULT_SPECEMBED_V2_CKPT,
+    DEFAULT_SPECEMBED_V2_INDEX,
     DEFAULT_SPECUNI_CKPTS,
     V10NativeConfig,
     V10NativeDecisionParams,
@@ -357,9 +359,11 @@ def _eval_h1(
         "written_rows_scored": summary["decision"]["written_rows"],
         "dup_metric_key_qids": summary["decision"]["dup_metric_key_qids"],
         "peak_vram_gib": summary["specuni"]["peak_vram_gib"],
+        "prepacked_cache_peak_mib": summary["specuni"].get("prepacked_cache_peak_mib", 0.0),
         "specuni_wall_s": su_wall,
         "union_rag_s": summary.get("union_rag_s", 0.0),
         "union_rag": summary.get("union_rag"),
+        "ana_c2": summary.get("ana_c2"),
         "library_sidecar_s": summary["library_sidecar_s"],
         "c1_live_s": summary["c1_live_s"],
         "c1_live": summary.get("c1_live"),
@@ -478,9 +482,11 @@ def _eval_np500(
         "written_rows_scored": summary["decision"]["written_rows"],
         "dup_metric_key_qids": summary["decision"]["dup_metric_key_qids"],
         "peak_vram_gib": summary["specuni"]["peak_vram_gib"],
+        "prepacked_cache_peak_mib": summary["specuni"].get("prepacked_cache_peak_mib", 0.0),
         "specuni_wall_s": su_wall,
         "union_rag_s": summary.get("union_rag_s", 0.0),
         "union_rag": summary.get("union_rag"),
+        "ana_c2": summary.get("ana_c2"),
         "library_sidecar_s": summary["library_sidecar_s"],
         "c1_live_s": summary["c1_live_s"],
         "c1_live": summary.get("c1_live"),
@@ -586,7 +592,7 @@ def _eval_swapguard(
             device,
             id_col="qid",
             chunk_k=cfg.chunk_k,
-            batch_queries=4,
+            batch_queries=cfg.batch_queries,
             s_max=cfg.s_max,
             use_tta=cfg.use_tta,
             per_model_out=pm_out,
@@ -639,8 +645,7 @@ def _eval_swapguard(
     return res
 
 
-def main() -> None:
-    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+def _build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--data-root", type=Path, default=_REPO_ROOT / "data")
     ap.add_argument("--runs-root", type=Path, default=None, help="Root containing runs/ (defaults to data_root/../runs)")
@@ -659,7 +664,12 @@ def main() -> None:
     ap.add_argument(
         "--use-union-rag",
         action="store_true",
-        help="Wire SpecEmbed-ANN v1 Union RAG + data/library_gnps (404k) for both LibrarySidecar v3 and C1PeakFormer v2",
+        help="Wire SpecEmbed-ANN Union RAG + data/library_open_v2 (406k) for both LibrarySidecar v3 and C1PeakFormer v3",
+    )
+    ap.add_argument(
+        "--specembed-v2",
+        action="store_true",
+        help="Use SpecEmbed-ANN v2 defaults (runs/analogs/specembed_ann_v2/best.pt + specembed_ann_v2_library_open_v2)",
     )
     ap.add_argument("--specembed-ckpt", type=Path, default=None)
     ap.add_argument("--specembed-index", type=Path, default=None)
@@ -672,10 +682,27 @@ def main() -> None:
     ap.add_argument("--k-written", type=int, default=8)
     ap.add_argument("--k-edit", type=int, default=8)
     ap.add_argument("--chunk-k", type=int, default=32)
-    ap.add_argument("--batch-queries", type=int, default=1)
+    ap.add_argument("--batch-queries", type=int, default=2)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--save-per-model", action="store_true", help="Save per-model raw scores to per_model.npz per panel")
-    args = ap.parse_args()
+    return ap
+
+
+def _resolve_union_rag_paths(
+    args: argparse.Namespace,
+    runs_base: Path,
+) -> tuple[Path, Path, Path]:
+    default_se_ckpt = DEFAULT_SPECEMBED_V2_CKPT if args.specembed_v2 else DEFAULT_SPECEMBED_CKPT
+    default_se_idx = DEFAULT_SPECEMBED_V2_INDEX if args.specembed_v2 else DEFAULT_SPECEMBED_INDEX
+    se_ckpt = args.specembed_ckpt if args.specembed_ckpt is not None else (runs_base / default_se_ckpt)
+    se_idx = args.specembed_index if args.specembed_index is not None else (args.data_root.parent / default_se_idx)
+    gnps_dir = args.library_gnps if args.library_gnps is not None else (args.data_root.parent / DEFAULT_LIBRARY_GNPS)
+    return se_ckpt, se_idx, gnps_dir
+
+
+def main() -> None:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    args = _build_arg_parser().parse_args()
 
     workers = compile_cache.pool_size(args.workers)
     runs_base = (
@@ -722,9 +749,7 @@ def main() -> None:
     default_c1 = runs_base / ("runs/c1_matcher/v3/best.pt" if args.compare_arms else DEFAULT_C1_CKPT)
     c1_candidate = args.c1_ckpt if args.c1_ckpt is not None else default_c1
     c1_ckpt = c1_candidate if c1_candidate.is_file() else None
-    se_ckpt = args.specembed_ckpt if args.specembed_ckpt is not None else (runs_base / DEFAULT_SPECEMBED_CKPT)
-    se_idx = args.specembed_index if args.specembed_index is not None else (args.data_root.parent / DEFAULT_SPECEMBED_INDEX)
-    gnps_dir = args.library_gnps if args.library_gnps is not None else (args.data_root.parent / DEFAULT_LIBRARY_GNPS)
+    se_ckpt, se_idx, gnps_dir = _resolve_union_rag_paths(args, runs_base)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     cfg = V10NativeConfig(
         top_k=args.top_k,
@@ -743,6 +768,11 @@ def main() -> None:
         "format": "casmi-v10-native-eval-v3",
         "device": str(device),
         "compare_arms": bool(args.compare_arms),
+        "use_union_rag": bool(args.use_union_rag),
+        "specembed_v2": bool(args.specembed_v2),
+        "specembed_ckpt": str(se_ckpt) if args.use_union_rag else None,
+        "specembed_index": str(se_idx) if args.use_union_rag else None,
+        "library_root": str(gnps_dir) if args.use_union_rag else None,
         "ckpts": [str(p) for p in ckpt_paths],
         "c1_ckpt": str(c1_ckpt) if c1_ckpt else None,
         "extra_c1_passes": [
