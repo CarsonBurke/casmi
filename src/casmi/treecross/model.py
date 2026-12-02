@@ -403,7 +403,7 @@ class MultiScanBagEncoder(nn.Module):
         s_pol: torch.Tensor,
         s_ce: torch.Tensor,
     ) -> torch.Tensor:
-        known = torch.isfinite(s_ce)
+        known = torch.isfinite(s_ce) & (s_ce > 0.0)
         has = known.any(-1)  # (B, S)
         ce_m = torch.where(known, s_ce, 0.0).sum(-1) / known.sum(-1).clamp(min=1).float()
         B, S = s_valid.shape
@@ -461,7 +461,7 @@ class MultiScanBagEncoder(nn.Module):
         )
         x = self.peak_in(p_feat)
 
-        known = torch.isfinite(ce)
+        known = torch.isfinite(ce) & (ce > 0.0)
         has_ce = known.any(-1, keepdim=True).float()
         ce_mean = torch.where(known, ce, 0.0).sum(-1, keepdim=True) / known.sum(-1, keepdim=True).clamp(min=1).float()
         ce_hi = torch.where(known, ce, -1e9).amax(-1, keepdim=True)
@@ -701,7 +701,7 @@ class MISTPairBias(nn.Module):
             lw = torch.log(w.float().clamp(min=1e-4))
             log_w_ratio = ((lw[:, None, :] - lw[:, :, None]) / 5.0).clamp(-3.0, 3.0)
 
-            known = torch.isfinite(ce)
+            known = torch.isfinite(ce) & (ce > 0.0)
             has_ce = known.any(-1)
             ce_m = torch.where(known, ce, 0.0).sum(-1) / known.sum(-1).clamp(min=1).float()
             both_ce = (has_ce[:, :, None] & has_ce[:, None, :]).float()
@@ -1442,7 +1442,7 @@ class TreeCrossFormer(nn.Module):
         assert self.peak_coord_fourier is not None and self.peak_coord_mlp is not None
         assert self.peak_coord_add_emb is not None and self.peak_coord_pol_emb is not None
         loss = (pmz.double() - mz).clamp(min=-50.0)
-        known = torch.isfinite(ce)
+        known = torch.isfinite(ce) & (ce > 0.0)
         has_ce = known.any(-1, keepdim=True).float()
         ce_mean = torch.where(known, ce, 0.0).sum(-1, keepdim=True) / known.sum(-1, keepdim=True).clamp(min=1).float()
         ce_hi = torch.where(known, ce, -1e9).amax(-1, keepdim=True)

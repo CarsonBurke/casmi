@@ -252,3 +252,91 @@ def test_v21_frozen_head1_latent_ce_masscal_peakduel_grads_and_zero_ce(tmp_path)
         assert val is not None and torch.isfinite(val).all(), f"Zero-CE eval produced non-finite {fname}"
     if out_z.p_absent is not None:
         assert torch.isfinite(out_z.p_absent).all(), "Zero-CE eval produced non-finite p_absent"
+
+
+@pytest.mark.parametrize(
+    "variant,extra_cfg",
+    [
+        (
+            "v21-zeroce-peakduel",
+            dict(
+                use_latent_ce=True,
+                ce_drop_prob=0.45,
+                ce_aux_weight=0.10,
+                use_mass_self_cal=True,
+                use_atom_peak=True,
+                atom_peak_gate_init=0.05,
+                use_peak_duel=True,
+            ),
+        ),
+        (
+            "v19-peakduel-s3",
+            dict(
+                use_latent_ce=False,
+                use_mass_self_cal=False,
+                use_atom_peak=True,
+                atom_peak_gate_init=0.05,
+                use_peak_duel=True,
+            ),
+        ),
+    ],
+)
+def test_zero_ce_sentinel_bit_identical_to_nan(variant: str, extra_cfg: dict) -> None:
+    """Numeric CE <= 0.0 (missing-CE sentinel) must produce bit-identical SpecUni outputs to CE = NaN."""
+    torch.manual_seed(17)
+    store, spectra = _tiny_store_and_spectra()
+    cfg = _tiny_cfg(**extra_cfg)
+    model = SpecUni(cfg)
+    model.eval()
+
+    packer = FastBagPacker(store, spectra, p_max=cfg.p_max)
+    bags = [
+        {"bag_id": 1, "qid": 1, "rows": [0, 1, 2], "formula_ids": [0, 0, 0], "spectra": [0, 1], "truth_idx": 0, "bag_has_truth": True},
+        {"bag_id": 2, "qid": 2, "rows": [1, 2, 3], "formula_ids": [0, 0, 0], "spectra": [1], "truth_idx": 1, "bag_has_truth": True},
+    ]
+    raw, shape, meta = packer.pack(bags, c_max=3, s_max=2, perm_b=0)
+
+    def _with_ce(fill_fn):
+        r = dict(raw)
+        r["s_ce"] = fill_fn(raw["s_ce"])
+        m = dict(meta)
+        for k in ("sb_s_ce", "sb_ce"):
+            if k in m:
+                m[k] = fill_fn(m[k])
+        return r, m
+
+    def _fill_const(t: torch.Tensor, val: float) -> torch.Tensor:
+        return torch.full_like(t, val)
+
+    def _fill_mixed(t: torch.Tensor, sentinel: float) -> torch.Tensor:
+        out = torch.full_like(t, float("nan"))
+        out[..., 0] = 20.0
+        if out.shape[-1] > 1:
+            out[..., 1] = sentinel
+        return out
+
+    r_nan, m_nan = _with_ce(lambda t: _fill_const(t, float("nan")))
+    r_zero, m_zero = _with_ce(lambda t: _fill_const(t, 0.0))
+    r_neg, m_neg = _with_ce(lambda t: _fill_const(t, -5.0))
+    r_mix_nan, m_mix_nan = _with_ce(lambda t: _fill_mixed(t, float("nan")))
+    r_mix_zero, m_mix_zero = _with_ce(lambda t: _fill_mixed(t, 0.0))
+
+    with torch.no_grad():
+        out_nan, _ = run_unified_step_from_raw(model, r_nan, shape, m_nan, compute_perm=False)
+        out_zero, _ = run_unified_step_from_raw(model, r_zero, shape, m_zero, compute_perm=False)
+        out_neg, _ = run_unified_step_from_raw(model, r_neg, shape, m_neg, compute_perm=False)
+        out_mix_nan, _ = run_unified_step_from_raw(model, r_mix_nan, shape, m_mix_nan, compute_perm=False)
+        out_mix_zero, _ = run_unified_step_from_raw(model, r_mix_zero, shape, m_mix_zero, compute_perm=False)
+
+    fields = ("score", "ll_fwd", "ll_ion", "r_cross", "s_duel", "h_base", "qp", "bag_spec_gate")
+    for fname in fields:
+        t_nan = getattr(out_nan, fname)
+        t_zero = getattr(out_zero, fname)
+        t_neg = getattr(out_neg, fname)
+        assert torch.isfinite(t_nan).all(), f"{variant}: non-finite NaN-CE {fname}"
+        assert torch.equal(t_zero, t_nan), f"{variant}: CE=0.0 != CE=NaN in {fname}"
+        assert torch.equal(t_neg, t_nan), f"{variant}: CE=-5.0 != CE=NaN in {fname}"
+        assert torch.equal(
+            getattr(out_mix_zero, fname), getattr(out_mix_nan, fname)
+        ), f"{variant}: mixed [20.0, 0.0] != [20.0, NaN] in {fname}"
+

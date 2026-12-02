@@ -1444,7 +1444,7 @@ class GrammarFreeNLChannel(nn.Module):
             mass_ratio = (mz.float() / pmz.float().clamp_min(50.0)).clamp(0.0, 2.0)
             w_pos = w.float().clamp(min=0.0)
             log_w = torch.log(w_pos.clamp(min=1e-4)) / 10.0
-            known_ce = torch.isfinite(ce)
+            known_ce = torch.isfinite(ce) & (ce > 0.0)
             has_ce = known_ce.any(dim=-1).float()
             ce_mean = torch.where(known_ce, ce.float(), 0.0).sum(dim=-1) / known_ce.sum(dim=-1).clamp(min=1).float()
             ce_norm = (ce_mean / 100.0).clamp(-1.0, 3.0)
@@ -2558,7 +2558,7 @@ class SpecUni(nn.Module):
         top_e = _gather_nd(row_emb, top_row).masked_fill(~top_valid[:, :, None], 0.0)
 
         # Scan features for Head 3
-        ce_known = ce.isfinite()
+        ce_known = ce.isfinite() & (ce > 0.0)
         ce_clean = ce.masked_fill(~ce_known, 0.0).float()
         ce_cnt = ce_known.sum(dim=-1).float()
         ce_mean = ce_clean.sum(dim=-1) / ce_cnt.clamp_min(1.0)
