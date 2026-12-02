@@ -698,7 +698,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--tta", action="store_true", help="Enable zero-retraining shared-trunk SpecUni-TTA")
     p.add_argument("--eval-p-max", type=int, default=0, help="Override model.cfg.p_max during eval (0 = use checkpoint p_max)")
     p.add_argument("--denoise-mode", type=str, default="", help="Override denoise mode (empty = use checkpoint cfg.denoise_mode)")
-    p.add_argument("--no-compile", action="store_true", help="Disable torch.compile on CUDA during eval")
+    p.add_argument("--compile", action="store_true", help="Opt-in torch.compile on CUDA during eval (default eager to avoid dynamic-shape recompile storms)")
+    p.add_argument("--no-compile", action="store_true", help="Deprecated alias (eager is already default)")
     p.add_argument("--export-dir", type=Path, default=None)
     args = p.parse_args(argv)
 
@@ -715,7 +716,7 @@ def main(argv: list[str] | None = None) -> None:
     model = SpecUni(cfg).to(device)
     model.load_state_dict(ck["model"], strict=True)
     model.eval()
-    _maybe_compile_model(model, enable=(not args.no_compile))
+    _maybe_compile_model(model, enable=(bool(args.compile) and not bool(args.no_compile)))
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

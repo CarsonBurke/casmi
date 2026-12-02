@@ -1908,7 +1908,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2b.add_argument("--c1-scores-path", type=Path, default=None)
     sp_2b.add_argument("--sg-perm-bags", type=int, default=0)
     sp_2b.add_argument("--sg-perm-weight", type=float, default=0.0)
-    sp_2b.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
+    sp_2b.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False)
     sp_2b.add_argument("--seed", type=int, default=42)
 
     args = p.parse_args(argv)
