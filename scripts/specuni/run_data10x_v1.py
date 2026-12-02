@@ -189,12 +189,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--expanded-tanimoto-hard", action=argparse.BooleanOptionalAction, default=False)
     p.add_argument("--expanded-tanimoto-hard-frac", type=float, default=0.50)
     p.add_argument("--use-atom-peak", action="store_true")
+    p.add_argument("--atom-peak-gate-init", type=float, default=0.0)
     p.add_argument("--use-peak-duel", action="store_true")
     p.add_argument("--use-mass-self-cal", action="store_true")
     p.add_argument("--head-lr-scale", type=float, default=1.0)
     p.add_argument("--domain-weights", type=str, default=None)
     p.add_argument("--denoise-mode", type=str, default="ABC")
     p.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False)
+    p.add_argument("--init-head1-only", action=argparse.BooleanOptionalAction, default=False)
     p.add_argument("--l2sp-weight", type=float, default=1e-2)
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args(argv)
@@ -244,6 +246,8 @@ def main(argv: list[str] | None = None) -> None:
         ]
         if args.freeze_head1:
             s2a_argv.append("--freeze-head1")
+        if args.init_head1_only:
+            s2a_argv.append("--init-head1-only")
         if args.init_ckpt is not None:
             s2a_argv.extend(["--init-ckpt", str(args.init_ckpt)])
         if args.domain_weights:
@@ -252,6 +256,8 @@ def main(argv: list[str] | None = None) -> None:
             s2a_argv.extend(["--expanded-tanimoto-hard", "--expanded-tanimoto-hard-frac", str(args.expanded_tanimoto_hard_frac)])
         if args.use_atom_peak:
             s2a_argv.append("--use-atom-peak")
+            if args.atom_peak_gate_init != 0.0:
+                s2a_argv.extend(["--atom-peak-gate-init", str(args.atom_peak_gate_init)])
         if args.use_peak_duel:
             s2a_argv.append("--use-peak-duel")
         if args.use_mass_self_cal:
@@ -327,11 +333,28 @@ def main(argv: list[str] | None = None) -> None:
     d10x_v1_eval = DATA / "tmp/specuni_data10x_v1_20261201/eval_full"
     if d10x_v1_eval.is_dir() and d10x_v1_eval.resolve() != eval_dir.resolve():
         comp["vs_data10x_v1"] = _paired_vs(eval_dir, d10x_v1_eval, "data10x_v1")
+    d10x_v4_eval = DATA / "tmp/specuni_data10x_v4_20261201/eval_full"
+    if d10x_v4_eval.is_dir() and d10x_v4_eval.resolve() != eval_dir.resolve():
+        comp["vs_data10x_v4"] = _paired_vs(eval_dir, d10x_v4_eval, "data10x_v4")
     comp["h1_per_head"] = _h1_per_head_breakdown(eval_dir)
     comp["ensembles"] = _ensemble_check(
         eval_dir,
         {"v7_base": v7_eval, "v7_c1v3": v7_c1_eval, "data10x_v1": d10x_v1_eval},
     )
+    if ckpt_2a.is_file():
+        ck2a = torch.load(ckpt_2a, map_location="cpu", weights_only=False)
+        sd2a = ck2a.get("model", ck2a)
+        gates: dict = {}
+        for gkey in ("atom_peak.res_gate", "duel_head.peak_duel.res_gate"):
+            if gkey in sd2a:
+                t = sd2a[gkey].float()
+                gates[gkey] = {
+                    "norm": round(float(t.norm().item()), 5),
+                    "abs_mean": round(float(t.abs().mean().item()), 5),
+                    "abs_max": round(float(t.abs().max().item()), 5),
+                }
+        if gates:
+            comp["gate_norms"] = gates
     (work / "bootstrap_comparison.json").write_text(json.dumps(comp, indent=2) + "\n")
     print("BOOTSTRAP COMPARISON:", json.dumps(comp, indent=2), flush=True)
 

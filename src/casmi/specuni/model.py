@@ -468,6 +468,7 @@ class AtomPeakCrossAttn(nn.Module):
         d_ap: int = 128,
         n_heads: int = 4,
         dropout: float = 0.10,
+        gate_init: float = 0.0,
     ):
         super().__init__()
         assert d_ap % n_heads == 0, f"atom_peak_dim ({d_ap}) must be divisible by atom_peak_heads ({n_heads})"
@@ -483,8 +484,8 @@ class AtomPeakCrossAttn(nn.Module):
         self.w_bias_scale = nn.Parameter(torch.full((self.n_heads,), 0.25))
         self.atom_pool_q = nn.Linear(self.d_ap, 2)
         self.out_proj = nn.Sequential(nn.LayerNorm(2 * self.d_ap), nn.Linear(2 * self.d_ap, d_cross))
-        # Strictly zero-init per-channel residual gate -> exact step-0 identity (`delta_h == 0`)
-        self.res_gate = nn.Parameter(torch.zeros(d_cross))
+        # Per-channel residual gate (default 0.0 -> exact step-0 identity; e.g. 0.05 for LayerScale init)
+        self.res_gate = nn.Parameter(torch.full((d_cross,), float(gate_init)))
 
     def forward(
         self,
@@ -1643,6 +1644,7 @@ class SpecUni(nn.Module):
                 d_ap=cfg.atom_peak_dim,
                 n_heads=cfg.atom_peak_heads,
                 dropout=cfg.dropout,
+                gate_init=cfg.atom_peak_gate_init,
             )
             if cfg.use_atom_peak
             else None
@@ -1829,6 +1831,25 @@ class SpecUni(nn.Module):
         missing, unexpected = self.forward_v5.load_state_dict(sd, strict=True)
         if missing or unexpected:
             raise RuntimeError(f"Forward-v5 warm-start mismatch: missing={missing}, unexpected={unexpected}")
+
+    def load_head1_from_specuni_ckpt(self, ckpt_path: Path) -> int:
+        """Load ONLY Head-1 (`forward_v5.*`) weights from a SpecUni checkpoint, leaving all other modules freshly initialized."""
+        ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        sd = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
+        prefix = "forward_v5."
+        fwd_sd: dict[str, torch.Tensor] = {}
+        for k, v in sd.items():
+            if k.startswith(prefix):
+                sub_k = k[len(prefix) :]
+                if sub_k.startswith("_orig_mod."):
+                    sub_k = sub_k[len("_orig_mod.") :]
+                fwd_sd[sub_k] = v
+        if not fwd_sd:
+            raise RuntimeError(f"No '{prefix}*' keys found in SpecUni checkpoint {ckpt_path}")
+        missing, unexpected = self.forward_v5.load_state_dict(fwd_sd, strict=True)
+        if missing or unexpected:
+            raise RuntimeError(f"Head-1 load mismatch from {ckpt_path}: missing={missing}, unexpected={unexpected}")
+        return len(fwd_sd)
 
     def enable_library_rag(self) -> None:
         """Attach Flash v3 LibraryDonorReadout (Stage 2b) if not already enabled."""
