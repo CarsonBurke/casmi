@@ -18,6 +18,7 @@
     "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix",
     "marvintmb/casmi-torch-site",
     "marvintmb/casmi-writer-c2-slotfill-safe-nr",
+    "marvintmb/casmi-compile-cache-t4x2",
     "marvintmb/casmi-v10-release"
   ],
   "kernel_sources": [],
