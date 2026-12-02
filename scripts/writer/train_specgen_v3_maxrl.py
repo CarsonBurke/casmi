@@ -32,7 +32,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-DATA_ROOT = ROOT if (ROOT / "data/cache").exists() else ROOT.parents[1]
+DATA_ROOT = ROOT if (ROOT / "data/corpus/spectra_store").exists() else ROOT.parents[1]
 
 from casmi import usage  # noqa: E402
 from casmi.aligned.analog_store import AnalogStore  # noqa: E402
@@ -49,6 +49,7 @@ from casmi.writer.maxrl import (  # noqa: E402
     centered_maxrl_advantage,
     dense_physics_advantage,
     ripo_kl_loss,
+    supervised_ce_replay_loss,
 )
 from casmi.writer.specgen import (  # noqa: E402
     DEFAULT_ANALOG_STORE,
@@ -137,6 +138,12 @@ def main() -> None:
     ap.add_argument("--w-phys", type=float, default=0.35)
     ap.add_argument("--ripo-delta", type=float, default=0.05)
     ap.add_argument("--beta-kl", type=float, default=0.05)
+    ap.add_argument(
+        "--alpha-ce",
+        type=float,
+        default=0.0,
+        help="Supervised hard CE replay weight on ground-truth V4-clean SMILES (e.g. 0.12 for v3.1)",
+    )
     ap.add_argument("--invalid-penalty-z", type=float, default=1.25)
     ap.add_argument("--dup-wrong-penalty", type=float, default=0.25)
     ap.add_argument("--analog-drop-prob", type=float, default=0.40)
@@ -259,6 +266,7 @@ def main() -> None:
     G = int(args.group_size)
     L = int(model.config.max_len)
     owner = torch.arange(B, device=device, dtype=torch.long).repeat_interleave(G)
+    gt_owner = torch.arange(B, device=device, dtype=torch.long)
     drop_gen = torch.Generator(device=device).manual_seed(args.seed + 77)
 
     gws: GuidedDecodeWorkspace | None = None
@@ -277,6 +285,7 @@ def main() -> None:
         "mean_r_phys": 0.0,
         "pg_loss": 0.0,
         "kl_loss": 0.0,
+        "ce_loss": 0.0,
         "clip_frac": 0.0,
         "decode_ms": 0.0,
         "verify_ms": 0.0,
@@ -294,7 +303,12 @@ def main() -> None:
                 "specuni_ckpt": str(args.specuni_ckpt),
                 "step": int(step),
                 "init_ckpt": str(args.init_ckpt),
-                "rl_recipe": "specgen_v3_centered_maxrl_specuni_ripo",
+                "alpha_ce": float(args.alpha_ce),
+                "rl_recipe": (
+                    "specgen_v31_centered_maxrl_specuni_ripo_cereplay"
+                    if args.alpha_ce > 0.0
+                    else "specgen_v3_centered_maxrl_specuni_ripo"
+                ),
             },
             path,
         )
@@ -412,6 +426,14 @@ def main() -> None:
             rollout_ids = rollout_ids[:, :eff_len]
             targets = rollout_ids[:, 1:].long()
 
+            gt_ids: torch.Tensor | None = None
+            gt_targets: torch.Tensor | None = None
+            if args.alpha_ce > 0.0:
+                gt_raw = torch.from_numpy(qbatch["truth_tokens"]).to(device=device)
+                gt_eff_len = _trim_rollout_length(gt_raw, pad_id)
+                gt_ids = gt_raw[:, :gt_eff_len]
+                gt_targets = gt_ids[:, 1:].long()
+
             with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
                 old_logits = _decode_logits_for_rollouts(model, rollout_ids, owner, counts, mc, mkc, cm, cmk)
                 old_lp_all = torch.log_softmax(old_logits.float(), dim=-1)
@@ -423,14 +445,21 @@ def main() -> None:
                     ref_model, rollout_ids, owner, counts, ref_mc, ref_mkc, ref_cm, ref_cmk
                 )
 
-            # 6. RIPO Fisher-isometric clipped policy updates (2 optimizer passes per rollout batch)
-            last_metrics = {"pg_loss": 0.0, "kl_loss": 0.0, "clip_frac": 0.0}
+            # 6. RIPO Fisher-isometric clipped policy updates + optional GT CE replay (2 optimizer passes)
+            last_metrics = {"pg_loss": 0.0, "kl_loss": 0.0, "ce_loss": 0.0, "clip_frac": 0.0}
             for _ppo_ep in range(args.ppo_epochs):
                 opt.zero_grad(set_to_none=True)
                 with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
                     cur_mc, cur_mkc, cur_cm, cur_cmk = _encode_batch_for_rl(model, counts, ev_t, ctx_t, qp, pv)
                     cur_logits = _decode_logits_for_rollouts(
                         model, rollout_ids, owner, counts, cur_mc, cur_mkc, cur_cm, cur_cmk
+                    )
+                    gt_logits = (
+                        _decode_logits_for_rollouts(
+                            model, gt_ids, gt_owner, counts, cur_mc, cur_mkc, cur_cm, cur_cmk
+                        )
+                        if gt_ids is not None
+                        else None
                     )
                 loss, last_metrics = ripo_kl_loss(
                     cur_logits,
@@ -442,6 +471,12 @@ def main() -> None:
                     delta=args.ripo_delta,
                     beta_kl=args.beta_kl,
                 )
+                if gt_logits is not None and gt_targets is not None:
+                    ce_loss = supervised_ce_replay_loss(gt_logits, gt_targets, pad_id)
+                    loss = loss + float(args.alpha_ce) * ce_loss
+                    last_metrics["ce_loss"] = float(ce_loss.item())
+                else:
+                    last_metrics["ce_loss"] = 0.0
                 if torch.isfinite(loss):
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(all_train_params, args.grad_clip)
@@ -469,6 +504,7 @@ def main() -> None:
             acc["mean_r_phys"] += m_rp
             acc["pg_loss"] += last_metrics["pg_loss"]
             acc["kl_loss"] += last_metrics["kl_loss"]
+            acc["ce_loss"] += last_metrics["ce_loss"]
             acc["clip_frac"] += last_metrics["clip_frac"]
             acc["decode_ms"] += decode_ms
             acc["verify_ms"] += verify_ms
@@ -487,6 +523,7 @@ def main() -> None:
                     "mean_r_phys": round(acc["mean_r_phys"] / d, 3),
                     "pg_loss": round(acc["pg_loss"] / d, 5),
                     "kl_loss": round(acc["kl_loss"] / d, 5),
+                    "ce_loss": round(acc["ce_loss"] / d, 5),
                     "clip_frac": round(acc["clip_frac"] / d, 4),
                     "decode_ms": round(acc["decode_ms"] / d, 1),
                     "verify_ms": round(acc["verify_ms"] / d, 1),
@@ -499,7 +536,7 @@ def main() -> None:
                     f"[step {step:4d}/{args.steps}] valid={row_log['valid']:.3f} "
                     f"exact_q={row_log['exact_q']:.3f} hit_q={row_log['hit_q']:.3f} "
                     f"tan={row_log['mean_tan']:.3f} r_phys={row_log['mean_r_phys']:.2f} "
-                    f"kl={row_log['kl_loss']:.4f} clip={row_log['clip_frac']:.3f} "
+                    f"kl={row_log['kl_loss']:.4f} ce={row_log['ce_loss']:.4f} clip={row_log['clip_frac']:.3f} "
                     f"ms={row_log['step_ms']:.0f} (dec={row_log['decode_ms']:.0f} "
                     f"ver={row_log['verify_ms']:.0f} upd={row_log['update_ms']:.0f}) "
                     f"vram={row_log['vram_gb']:.2f}G",
@@ -507,6 +544,9 @@ def main() -> None:
                 )
                 for k in acc:
                     acc[k] = 0 if k == "n" else 0.0
+
+            if step == args.steps // 2:
+                _save_ckpt(args.out / "mid.pt", step, ema_model)
 
             if step % args.eval_every == 0 or step == args.steps:
                 znp_ev = _eval_znp_cond_nll(ema_model, trunk, pack, an_store, args.analog_store, device)
@@ -518,8 +558,6 @@ def main() -> None:
                     best_score = sc
                     best_step = step
                     _save_ckpt(args.out / "best.pt", step, ema_model)
-                if step == args.steps // 2:
-                    _save_ckpt(args.out / "mid.pt", step, ema_model)
 
         _save_ckpt(args.out / "last.pt", args.steps, ema_model)
         if gws is not None:
@@ -536,6 +574,7 @@ def main() -> None:
         "ppo_epochs": args.ppo_epochs,
         "ripo_delta": args.ripo_delta,
         "beta_kl": args.beta_kl,
+        "alpha_ce": args.alpha_ce,
         "w_maxrl": args.w_maxrl,
         "w_phys": args.w_phys,
         "best_step": best_step,
