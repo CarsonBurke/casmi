@@ -159,6 +159,8 @@ class IsoFormerConfig:
     # Stage 5 / E2E v11 physics-native upgrades (default False/0.0 for 100% v10 checkpoint parity)
     dead_scan_safe_smin: bool = False  # candidate-permutation-invariant dead/ringing scan veto before scan_smin
     grass_tau: float = 0.0  # >0: soft <1% grass peak reweighting on PeakBag.w (matches Omni-v6-Physics / Forward-v5-v3)
+    # Stage 6 / E2E-v2-10xData-ZeroCE (default "raw" for 100% backward compatibility with v10.2 checkpoints)
+    denoise_mode: str = "raw"  # Pure-physics SpecDenoise filter mode ("raw", "ABC", etc.) applied before Omni+IsoFormer
 
 
 class PeakBag(NamedTuple):
