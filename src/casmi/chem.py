@@ -867,6 +867,24 @@ def _tanimoto_numba_fn():
 _TANIMOTO_U64 = None
 
 
+def _validate_smiles_inchikey_chunk(smiles: list[str]) -> list[bool]:
+    """Torch-free worker: verify each SMILES parses in RDKit and yields a non-empty InChIKey."""
+    from rdkit import RDLogger
+
+    RDLogger.DisableLog("rdApp.*")
+    out: list[bool] = []
+    for s in smiles:
+        mol = Chem.MolFromSmiles(s) if s else None
+        if mol is None:
+            out.append(False)
+            continue
+        try:
+            out.append(bool(Chem.MolToInchiKey(mol)))
+        except (ValueError, RuntimeError):
+            out.append(False)
+    return out
+
+
 def tanimoto(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """(len(a), len(b)) Tanimoto similarities between packed fingerprints (zero when both are empty)."""
     global _TANIMOTO_U64

@@ -72,6 +72,7 @@ def live_donors(
     structures: pl.DataFrame,
     *,
     donor_width: int = DONOR_WIDTH,
+    quarantine: bool = True,
 ) -> tuple[pl.DataFrame, dict]:
     """Copy-quarantine the prospective donor rows before making any Iso-RAG slots.
 
@@ -100,9 +101,14 @@ def live_donors(
     if query_store.path.resolve() == library.path.resolve():
         raise ValueError("live queries must use an acquisition store separate from public donors")
     proposed = np.unique(physical)
-    veto = quarantine_donors(query_store, library, np.arange(len(query_store), dtype=np.int64), proposed)
-    candidate = (hits.filter(~pl.col("lib_row").is_in(pl.Series(veto).implode()))
-                 .join(active, on="qid", how="inner", validate="m:1"))
+    veto = (
+        quarantine_donors(query_store, library, np.arange(len(query_store), dtype=np.int64), proposed)
+        if quarantine
+        else np.zeros(0, dtype=np.int64)
+    )
+    candidate = (
+        hits.filter(~pl.col("lib_row").is_in(pl.Series(veto).implode())) if len(veto) else hits
+    ).join(active, on="qid", how="inner", validate="m:1")
     raw_rows = candidate["lib_row"].to_numpy()
     valid = library.high_res[raw_rows] & (library.adduct_id[raw_rows] >= 0)
     valid &= np.isfinite(library.precursor_mz[raw_rows]) & (library.precursor_mz[raw_rows] > 0)
@@ -167,6 +173,7 @@ def build_live_library(
     hybrid_manifest: Path,
     counted_query_path: Path | None = None,
     donor_width: int = DONOR_WIDTH,
+    quarantine: bool = True,
 ) -> tuple[dict, dict]:
     """Build an ephemeral signed sidecar from the live stage-1 and counted stage-2 inputs."""
     from casmi.isoformer.library_pack import pack_live_library
@@ -186,7 +193,8 @@ def build_live_library(
     active = queries.filter(pl.col("qid").is_in(selected.implode()))
     donors, report = live_donors(active, pl.read_parquet(hybrid_queries, columns=["qid", "spectra"]),
                                 pl.read_parquet(hybrid_hits, columns=["qid", "mol_id", "lib_row", "sim"]),
-                                query_store, reference_store, structures, donor_width=donor_width)
+                                query_store, reference_store, structures, donor_width=donor_width,
+                                quarantine=quarantine)
     binding = report | {name: receipt.file_digest(path) for name, path in (
         ("hybrid_manifest", hybrid_manifest), ("reference_structures", structures_path),
     )}

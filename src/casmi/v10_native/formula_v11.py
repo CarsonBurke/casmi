@@ -155,6 +155,50 @@ def _select_balanced_rescue_rows(
     )
 
 
+def _upgrade_colliding_tilde_keys(
+    work_slate: pl.DataFrame,
+    resc_buf: pl.DataFrame,
+    km: dict[str, str],
+    *,
+    qid_dt: pl.DataType | None = None,
+    workers: int = 4,
+) -> pl.DataFrame:
+    """Upgrade any certified-singleton `~` surrogate `metric_key` in `work_slate` that shares a
+    `(qid, skeleton)` with `resc_buf` to its exact 14-char `metric_key` before anti-join."""
+    if "metric_key" not in work_slate.columns or resc_buf.is_empty():
+        return work_slate
+    qdt = qid_dt if qid_dt is not None else work_slate.schema["qid"]
+    surr_existing = work_slate.filter(
+        pl.col("metric_key").cast(pl.String).str.starts_with("~")
+        & pl.col("qid").cast(qdt).is_in(resc_buf["qid"].cast(qdt).unique().implode())
+    )
+    if surr_existing.is_empty():
+        return work_slate
+    from casmi.chem import keys_sharing
+
+    shared = keys_sharing(
+        surr_existing["smiles"].to_list(),
+        resc_buf["smiles"].to_list(),
+        workers=workers,
+        groups=surr_existing["qid"].cast(qdt).to_numpy(),
+        target_groups=resc_buf["qid"].cast(qdt).to_numpy(),
+    )
+    upgraded: dict[str, str] = {}
+    for sm, raw_k in zip(surr_existing["smiles"].to_list(), shared.tolist(), strict=True):
+        k_str = raw_k.decode("ascii") if isinstance(raw_k, (bytes, bytearray)) else str(raw_k)
+        if k_str:
+            upgraded[sm] = k_str
+            km[sm] = k_str
+    if not upgraded:
+        return work_slate
+    return work_slate.with_columns(
+        pl.when(pl.col("smiles").is_in(pl.Series(list(upgraded.keys()), dtype=pl.String).implode()))
+        .then(pl.col("smiles").replace_strict(upgraded, default=pl.col("metric_key")))
+        .otherwise(pl.col("metric_key"))
+        .alias("metric_key")
+    )
+
+
 def build_rescued_slate_from_fh(
     *,
     pre_slate: pl.DataFrame,
@@ -378,14 +422,35 @@ def build_rescued_slate_from_fh(
         .group_by(["qid", "formula"], maintain_order=True)
         .head(buf_n)
     )
-    km = resolve_metric_keys(resc_buf["smiles"].unique().to_list(), km, workers=workers)
+    work_slate = _upgrade_colliding_tilde_keys(work_slate, resc_buf, km, qid_dt=qid_dt, workers=workers)
+
+    # Never treat certified-singleton "~" surrogate keys in `km` (from other queries!) as resolved
+    # when resolving `resc_buf` SMILES, otherwise cross-query SMILES S (~) vs tautomer S_taut (14-char)
+    # would fail to deduplicate on the rescued query.
+    km_real = {k: v for k, v in km.items() if isinstance(v, str) and not v.startswith("~")}
+    resc_uniq_sm = resc_buf["smiles"].unique().to_list()
+    km_real = resolve_metric_keys(resc_uniq_sm, km_real, workers=workers)
+    upgraded_from_resc: dict[str, str] = {}
+    for sm in resc_uniq_sm:
+        rk = km_real.get(sm)
+        if rk:
+            if km.get(sm, "").startswith("~"):
+                upgraded_from_resc[sm] = rk
+            km[sm] = rk
+    if upgraded_from_resc and "metric_key" in work_slate.columns:
+        work_slate = work_slate.with_columns(
+            pl.when(pl.col("smiles").is_in(pl.Series(list(upgraded_from_resc.keys()), dtype=pl.String).implode()))
+            .then(pl.col("smiles").replace_strict(upgraded_from_resc, default=pl.col("metric_key")))
+            .otherwise(pl.col("metric_key"))
+            .alias("metric_key")
+        )
     existing_q_mk = (
         work_slate.select(pl.col("qid").cast(qid_dt), pl.col("metric_key").cast(pl.String)).unique()
         if "metric_key" in work_slate.columns
         else pl.DataFrame({"qid": pl.Series([], dtype=qid_dt), "metric_key": pl.Series([], dtype=pl.String)})
     )
     resc_dedup = (
-        resc_buf.with_columns(pl.col("smiles").replace_strict(km, default="").alias("metric_key"))
+        resc_buf.with_columns(pl.col("smiles").replace_strict(km_real, default="").alias("metric_key"))
         .filter(pl.col("metric_key") != "")
         .join(existing_q_mk, on=["qid", "metric_key"], how="anti")
         .sort(["qid", "fh_rank", "__resc_score", "ik14"], descending=[False, False, True, False], nulls_last=True)

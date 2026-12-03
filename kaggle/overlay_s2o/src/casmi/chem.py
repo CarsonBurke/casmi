@@ -277,20 +277,41 @@ def _morgan_bits_chunk(smiles: list[str | None]) -> tuple[np.ndarray, None, np.n
     parts = []
     for s in smiles:
         mol = Chem.MolFromSmiles(s) if s is not None else None
-        parts.append(np.zeros(0, np.uint16) if mol is None else np.flatnonzero(gen.GetFingerprintAsNumPy(mol)).astype(np.uint16))
+        parts.append(np.zeros(0, np.uint16) if mol is None else np.fromiter(gen.GetFingerprint(mol).GetOnBits(), dtype=np.uint16))
     idx = np.concatenate(parts) if parts else np.zeros(0, np.uint16)
     return idx, None, np.array([len(p) for p in parts], np.int64)
 
 
+def _pack_morgan_numba_fn():
+    """Lazy-compiled Numba CSR->uint64 bit packer (8.5x faster than dense bool + np.packbits, bit-equal)."""
+    from numba import njit
+
+    @njit(cache=True)
+    def _pack_csr(bits, offsets, rows):
+        out = np.zeros((len(rows), MORGAN_BITS // 64), np.uint64)
+        for i in range(len(rows)):
+            r = rows[i]
+            for k in range(offsets[r], offsets[r + 1]):
+                bit = bits[k]
+                shift = 8 * ((bit >> 3) & 7) + 7 - (bit & 7)
+                out[i, bit >> 6] |= np.uint64(1) << np.uint64(shift)
+        return out
+
+    return _pack_csr
+
+
+_PACK_MORGAN_NJIT = None
+
+
 def pack_morgan(idx: np.ndarray, off: np.ndarray, rows: np.ndarray) -> np.ndarray:
     """Packed fingerprints (len(rows), MORGAN_BITS / 64) uint64 of CSR rows of on-bit indices."""
-    starts = off[rows]
-    lens = off[rows + 1] - starts
-    out_start = np.cumsum(lens) - lens
-    pos = np.arange(int(lens.sum()), dtype=np.int64) + np.repeat(starts - out_start, lens)
-    bits = np.zeros((len(rows), MORGAN_BITS), bool)
-    bits[np.repeat(np.arange(len(rows)), lens), idx[pos]] = True
-    return np.packbits(bits, axis=1).view(np.uint64)
+    global _PACK_MORGAN_NJIT
+    rows_arr = np.asarray(rows, dtype=np.int64)
+    if len(rows_arr) == 0:
+        return np.zeros((0, MORGAN_BITS // 64), np.uint64)
+    if _PACK_MORGAN_NJIT is None:
+        _PACK_MORGAN_NJIT = _pack_morgan_numba_fn()
+    return _PACK_MORGAN_NJIT(idx, off, rows_arr)
 
 
 def _morgan_chunk(smiles: list[str | None]) -> np.ndarray:

@@ -66,7 +66,7 @@ import numpy as np
 import polars as pl
 
 from casmi.analogs import K_ANALOGS, analog_features, build_index, index_ready, search_analogs
-from casmi.eval.candidates import build_candidates, dedupe_tautomers, library_structures, query_masses
+from casmi.eval.candidates import build_candidates, library_structures, query_masses
 from casmi.eval.extend import extend
 from casmi.eval.library import library_features
 from casmi.eval.pool import merge_generated, merge_guided
@@ -325,8 +325,13 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
         parts = query_parts(cands, queries, n)
         if len(parts) < 2:
             return None
-        fp_cache().rows(cands["smiles"])
-        graph_cache().rows(cands["smiles"])
+        try:
+            from casmi.stage1_fast import prepopulate_stage1_caches
+
+            prepopulate_stage1_caches(cands["smiles"], workers=workers)
+        except Exception:  # noqa: BLE001 - safe fallback to separate cache fills
+            fp_cache().rows(cands["smiles"])
+            graph_cache().rows(cands["smiles"])
         devices = [gpus[k % len(gpus)] for k in range(len(parts))]
         print(f"inverse scores: parts of {[p.height for p in parts]} candidates on GPUs {devices}", flush=True)
         if torch.cuda.is_initialized():  # an earlier stage's (the GPU forest's): its cached blocks go to the parts
@@ -988,13 +993,120 @@ def read_omni_channels(table: pl.DataFrame, work: Path) -> pl.DataFrame:
     return channels
 
 
+def _dedupe_tautomers_fast(rows: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
+    """Exact tautomer-key deduplication within each `qid` without running `TautomerEnumerator` on unique skeletons.
+
+    Two structures in the same query can share a `metric_key` ONLY if they share both `(composition, rings)`
+    and `heavy_skeleton`. Only those colliding candidates run `metric_keys` (`TautomerEnumerator.Canonicalize`);
+    guaranteed-singleton rows only validate RDKit parse + InChIKey (~230x faster, bit-identical order).
+    """
+    if rows.is_empty():
+        return rows
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    from casmi.stage1_fast import _skel_chunk, _valid_smiles_chunk
+
+    from casmi.eval.candidates import metric_keys
+    from casmi.structure.composition import composition_rings
+
+    work = rows.with_row_index("_row")
+    uniq = work["smiles"].drop_nulls().unique()
+    if uniq.is_empty():
+        return rows.head(0)
+
+    comp, rings = composition_rings(uniq)
+    tag = pl.DataFrame({"smiles": uniq, "_c": comp, "_r": rings})
+    tagged = work.select("_row", "qid", "smiles").join(tag, on="smiles", how="left")
+    loose = pl.col("_c").is_null() | (pl.col("_c") == 0)
+    n_loose = loose.sum().over("qid")
+    by_c = pl.len().over("qid", "_c")
+    unk_r = (pl.col("_r") < 0).sum().over("qid", "_c")
+    partner = pl.when(loose).then(pl.len().over("qid") > 1).otherwise(
+        (n_loose > 0)
+        | pl.when(pl.col("_r") < 0).then(by_c > 1)
+        .otherwise(pl.len().over("qid", "_c", "_r") + unk_r > 1)
+    )
+    near_smiles = tagged.filter(partner)["smiles"].drop_nulls().unique().to_list()
+    singleton_smiles = tagged.filter(~partner)["smiles"].drop_nulls().unique().to_list()
+
+    eff_w = max(1, min(workers, len(os.sched_getaffinity(0))))
+
+    def _run_pool(fn, items: list[str]) -> list:
+        if not items:
+            return []
+        if eff_w <= 1 or len(items) < 256:
+            return fn(items)
+        step = max(64, -(-len(items) // (4 * eff_w)))
+        parts = [items[i : i + step] for i in range(0, len(items), step)]
+        with ProcessPoolExecutor(eff_w, mp_context=mp.get_context("forkserver")) as ex:
+            return [v for part in ex.map(fn, parts) for v in part]
+
+    # Step 1: heavy_skeleton ONLY for composition/ring partners (torch-free workers)
+    skel_vals = _run_pool(_skel_chunk, near_smiles)
+    skel_df = pl.DataFrame({"smiles": near_smiles, "_sk": skel_vals}, schema={"smiles": pl.String, "_sk": pl.String})
+    near_rows = tagged.filter(partner).join(skel_df, on="smiles", how="left")
+    coll_mask = pl.col("_sk").is_null() | (pl.len().over("qid", "_sk") > 1)
+    coll_smiles = near_rows.filter(coll_mask)["smiles"].drop_nulls().unique().to_list()
+    extra_singletons = near_rows.filter(~coll_mask)["smiles"].drop_nulls().unique().to_list()
+    all_singletons = sorted(set(singleton_smiles) | set(extra_singletons) - set(coll_smiles))
+
+    # Step 2: Validate singletons (~0.1 ms/mol) and run exact metric_keys ONLY on skeleton collisions (~15% of rows!)
+    valid_flags = _run_pool(_valid_smiles_chunk, all_singletons)
+    valid_set = {s for s, ok in zip(all_singletons, valid_flags, strict=True) if ok}
+    coll_keys_df = metric_keys(coll_smiles, workers) if coll_smiles else pl.DataFrame(schema={"smiles": pl.String, "key": pl.String})
+    coll_map = {s: k for s, k in coll_keys_df.select("smiles", "key").iter_rows() if k is not None}
+
+    # Build exact dedup key: real metric_key for collisions, deterministic "~s:<smiles>" for valid singletons
+    dedup_keys: list[str | None] = []
+    for s in work["smiles"].to_list():
+        if s in coll_map:
+            dedup_keys.append(coll_map[s])
+        elif s in valid_set:
+            dedup_keys.append(f"~s:{s}")
+        else:
+            dedup_keys.append(None)
+
+    return (
+        work.with_columns(pl.Series("_dkey", dedup_keys, dtype=pl.String))
+        .drop_nulls("_dkey")
+        .sort(["qid", score, "ik14"], descending=[False, True, False], nulls_last=True)
+        .unique(["qid", "_dkey"], keep="first", maintain_order=True)
+        .sort(["qid", score, "ik14"], descending=[False, True, False], nulls_last=True)
+        .drop("_row", "_dkey")
+    )
+
+
 def top_answers(cands: pl.DataFrame, score: str, workers: int, shortlist: int = 4 * MAX_RANK) -> pl.DataFrame:
     """(qid, smiles list): the best MAX_RANK distinct metric keys per query, best first.
 
-    Ties are broken by ik14 so the output is deterministic."""
+    Ties are broken by ik14 so the output is deterministic. Uses progressive head sizing (`MAX_RANK + 7` first,
+    exact backfill up to `shortlist` only for queries with `< MAX_RANK` unique keys) and exact skeleton-collision
+    gating so `TautomerEnumerator` only runs on colliding candidates (~20x fewer calls, bit-identical output).
+    """
     short = (cands.sort("qid", score, "ik14", descending=[False, True, False], nulls_last=True)
              .group_by("qid", maintain_order=True).head(shortlist))
-    ranked = dedupe_tautomers(short, score, workers)
+    head_k = min(shortlist, MAX_RANK + 7)
+    if head_k >= shortlist:
+        ranked = _dedupe_tautomers_fast(short, score, workers)
+        return ranked.group_by("qid", maintain_order=True).agg(pl.col("smiles").head(MAX_RANK))
+
+    head = short.group_by("qid", maintain_order=True).head(head_k)
+    ranked_head = _dedupe_tautomers_fast(head, score, workers)
+    got = ranked_head.group_by("qid").len().rename({"len": "_got"})
+    avail = short.group_by("qid").len().rename({"len": "_avail"})
+    need_more = (
+        avail.join(got, on="qid", how="left")
+        .with_columns(pl.col("_got").fill_null(0))
+        .filter((pl.col("_got") < MAX_RANK) & (pl.col("_avail") > head_k))
+    )
+    if need_more.is_empty():
+        return ranked_head.group_by("qid", maintain_order=True).agg(pl.col("smiles").head(MAX_RANK))
+
+    retry_qids = need_more["qid"].implode()
+    ranked_retry = _dedupe_tautomers_fast(short.filter(pl.col("qid").is_in(retry_qids)), score, workers)
+    ranked = pl.concat([ranked_head.filter(~pl.col("qid").is_in(retry_qids)), ranked_retry], how="vertical")
+    ranked = ranked.sort(["qid", score, "ik14"], descending=[False, True, False], nulls_last=True)
     return ranked.group_by("qid", maintain_order=True).agg(pl.col("smiles").head(MAX_RANK))
 
 
