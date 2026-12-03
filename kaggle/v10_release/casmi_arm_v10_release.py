@@ -1135,16 +1135,17 @@ def run_v10_release_stage(
         v10_header = json.loads((v10_local / V10_RELEASE).read_text())
         ortho_cfg = v10_header.get("orthogonal_physics") or {}
         ortho_enabled = bool(ortho_cfg.get("enabled", False))
+        ortho_needs_v7 = bool(ortho_enabled and ortho_cfg.get("uses_package_v7", True))
         fh_cfg = v10_header.get("formula_head") or {}
         fh_enabled = bool(fh_cfg.get("enabled", False))
         pkg_v7_local: Path | None = None
-        if ortho_enabled or fh_enabled:
+        if ortho_needs_v7 or fh_enabled:
             with LANE.held("package-v7 ortho/fh localize"):
                 v7_marker = find(V7_PACKAGE)
                 assert v7_marker is not None
                 pkg_v7_local = localize_v7_ortho_engines(
                     v7_marker.parent,
-                    include_ortho=ortho_enabled,
+                    include_ortho=ortho_needs_v7,
                     include_formula_head=fh_enabled,
                 )
             stray_v7 = unlocalized(pkg_v7_local, [str(pkg_v7_local)])
@@ -1208,6 +1209,11 @@ def run_v10_release_stage(
         ]
         if v10_header.get("c1_min_prob") is not None:
             cmd.extend(["--c1-min-prob", str(v10_header["c1_min_prob"])])
+        if v10_header.get("v11_unify_bundle_relpath"):
+            cmd.extend(["--v11-unify-bundle", str(v10_local / v10_header["v11_unify_bundle_relpath"])])
+            sf_w_path = TREE / "writer/slot_fill.json"
+            if sf_w_path.is_file():
+                cmd.extend(["--slot-fill-weights", str(sf_w_path)])
         if v10_header.get("specembed_relpath") and v10_header.get("specembed_index_relpath"):
             cmd.extend(
                 [
@@ -1219,14 +1225,14 @@ def run_v10_release_stage(
             cmd.extend(["--rag-delta-cap", str(v10_header["rag_delta_cap"])])
         if v10_header.get("w_s2") is not None:
             cmd.extend(["--w-s2", str(v10_header["w_s2"])])
-        if ortho_enabled and pkg_v7_local is not None:
+        if ortho_enabled:
             cmd.extend(
                 [
-                    "--ortho-package-v7", str(pkg_v7_local),
                     "--ortho-w-e2e", str(ortho_cfg.get("w_e2e", 0.20)),
                     "--ortho-w-tc", str(ortho_cfg.get("w_tc", 0.15)),
                     "--ortho-w-tcv2", str(ortho_cfg.get("w_tcv2", 0.0)),
                     "--ortho-w-fwd40", str(ortho_cfg.get("w_fwd40", 0.20)),
+                    "--ortho-w-fwd45", str(ortho_cfg.get("w_fwd45", 0.0)),
                     "--ortho-alpha-bilat", str(ortho_cfg.get("alpha_bilat", 1.0)),
                     "--ortho-e2e-tta-mode", str(ortho_cfg.get("e2e_tta_mode", "fast_v1")),
                     "--ortho-e2e-max-candidates", str(ortho_cfg.get("e2e_max_candidates", 64)),
@@ -1234,8 +1240,22 @@ def run_v10_release_stage(
                     "--v11-pl-weight", str(ortho_cfg.get("v11_pl_weight", 0.50)),
                 ]
             )
+            if ortho_needs_v7 and pkg_v7_local is not None:
+                cmd.extend(["--ortho-package-v7", str(pkg_v7_local)])
+            if ortho_cfg.get("e2e_relpath"):
+                cmd.extend(["--ortho-e2e-ckpt", str(v10_local / ortho_cfg["e2e_relpath"])])
+            if ortho_cfg.get("tcv3_relpath"):
+                cmd.extend(["--ortho-tc-ckpt", str(v10_local / ortho_cfg["tcv3_relpath"])])
+            if ortho_cfg.get("tc_use_rag"):
+                cmd.append("--ortho-tc-use-rag")
+            if ortho_cfg.get("tc_no_tta"):
+                cmd.append("--ortho-tc-no-tta")
             if ortho_cfg.get("tcv2_relpath"):
                 cmd.extend(["--ortho-tcv2-ckpt", str(v10_local / ortho_cfg["tcv2_relpath"])])
+            if ortho_cfg.get("fwd5_relpath"):
+                cmd.extend(["--ortho-fwd5-ckpt", str(v10_local / ortho_cfg["fwd5_relpath"])])
+            if ortho_cfg.get("fwd45_relpath"):
+                cmd.extend(["--ortho-fwd45-ckpt", str(v10_local / ortho_cfg["fwd45_relpath"])])
             if ortho_cfg.get("v11_pl_relpath"):
                 cmd.extend(["--v11-pl-config", str(v10_local / ortho_cfg["v11_pl_relpath"])])
         if fh_enabled and pkg_v7_local is not None:

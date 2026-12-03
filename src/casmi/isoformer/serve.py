@@ -287,8 +287,9 @@ def packed_hits(path: Path, net: OmniModel) -> int:
 
 
 def library_query_map(inputs: Path, rows: pl.DataFrame, queries: pl.DataFrame, cells: odata.QueryCells,
-                      query_key: str = "qid", bag_ids: Sequence[int] | None = None) -> np.ndarray:
-    """Bind complete selected query rosters to the signed bags in the runtime's compact unit order."""
+                      query_key: str = "qid", bag_ids: Sequence[int] | None = None,
+                      *, allow_subset: bool = False) -> np.ndarray:
+    """Bind selected query rosters to the signed bags in the runtime's compact unit order."""
     roster = (*KEY, "row", "formula")
     selected = rows.select(roster)
     qids = selected.select("qid").unique()
@@ -304,10 +305,15 @@ def library_query_map(inputs: Path, rows: pl.DataFrame, queries: pl.DataFrame, c
         lists = lists.filter(pl.col("bag_id").is_in(ids.implode()))
     signed = lists.collect()
     signed = signed.with_columns(qid=pl.col(query_key)).cast(selected.schema).join(qids, on="qid", how="semi")
-    if not signed.select(roster).sort(KEY).equals(selected.sort(KEY)):
-        raise ValueError("library sidecar needs the complete signed candidate roster for each selected query")
-    if not signed.sort("qid", rank).select(roster).equals(selected.sort("qid", maintain_order=True)):
-        raise ValueError("library sidecar needs the signed native candidate order inside each query")
+    if allow_subset:
+        missing = selected.join(signed.select(roster), on=list(roster), how="anti")
+        if missing.height:
+            raise ValueError("library sidecar subset contains candidates absent from the signed roster")
+    else:
+        if not signed.select(roster).sort(KEY).equals(selected.sort(KEY)):
+            raise ValueError("library sidecar needs the complete signed candidate roster for each selected query")
+        if not signed.sort("qid", rank).select(roster).equals(selected.sort("qid", maintain_order=True)):
+            raise ValueError("library sidecar needs the signed native candidate order inside each query")
     query_bags = signed.select("qid", "bag_id").unique()
     if query_bags["qid"].is_duplicated().any() or query_bags["bag_id"].is_duplicated().any():
         raise ValueError("each selected query needs exactly one signed library bag")
@@ -412,6 +418,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  library_sha: str | None = None, library_query_key: str = "qid",
                  library_topology_sha: str | None = None,
                  library_bag_ids: Sequence[int] | None = None,
+                 library_allow_subset: bool = False,
                  fp_sidecar: Path | None = None, fp_sidecar_sha: str | None = None,
                  graph_backbone: bool = False,
                  p_max_eval: int | None = None,
@@ -504,7 +511,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         library = LibrarySidecar.open(library_sidecar, library_inputs, table / "spectra", table / "packed",
                                       donor_readout=cfg.library_donor_readout, flash_analog=cfg.library_flash_analog,
                                       topology=cfg.library_topology)
-        query_to_bag = library_query_map(library_inputs, rows, queries, cells, library_query_key, library_bag_ids)
+        query_to_bag = library_query_map(library_inputs, rows, queries, cells, library_query_key, library_bag_ids,
+                                         allow_subset=library_allow_subset)
     meta = candidate_metadata(rows, evidence, getattr(cfg, "n_ev_channels", 0)) if stage3 else None
     names = SCORE_NAMES + (ABSENT_NAMES[:1] if absent else ())
     if per_formula and net.cfg.readout_list:

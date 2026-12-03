@@ -107,7 +107,7 @@ def live_donors(
         else np.zeros(0, dtype=np.int64)
     )
     candidate = (
-        hits.filter(~pl.col("lib_row").is_in(pl.Series(veto).implode())) if len(veto) else hits
+        hits.filter(~pl.col("lib_row").is_in(pl.Series(veto, dtype=pl.Int64).implode())) if len(veto) else hits
     ).join(active, on="qid", how="inner", validate="m:1")
     raw_rows = candidate["lib_row"].to_numpy()
     valid = library.high_res[raw_rows] & (library.adduct_id[raw_rows] >= 0)
