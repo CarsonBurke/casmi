@@ -142,6 +142,11 @@ class V10NativeDecisionParams:
     ana_s1_thresh: float = 0.50
     ana_s1_scale: float = 0.10
 
+    # Optional bounded Stage-A pre-writer `s2` fusion ONLY on DB members (`~hyp`), unit-SD re-standardized
+    # with `z_su` inside `(qid, hyp=False)` so `w_c2`, `tau_m`, and `pi(q)` keep their exact calibrated scale.
+    # Strictly `0.0` on ALL `hyp` rows; ZERO `pc_sids`, ZERO `slot_fill` `inc_slot1_hyp`, ZERO legacy `s`/`e0`.
+    w_s2: float = 0.0
+
     # Calibrated cross-channel posterior: (1 - pi(q)) * softmax(u_M / tau_m) vs pi(q) * softmax(u_H / tau_h)
     tau_m: float = 0.85
     tau_h: float = 0.90
@@ -276,13 +281,22 @@ def _log_softmax_per_group(values: np.ndarray, qids: np.ndarray, tau: float) -> 
     return out
 
 
-def sanitize_v10_slots(slots: pl.DataFrame, *, context: str = "v10-native-slots") -> pl.DataFrame:
-    """Validate zero `pc_sids` and strip ALL legacy Stage-2 LightGBM / `e0` / `Forward-v4/v5` columns.
+def sanitize_v10_slots(
+    slots: pl.DataFrame,
+    *,
+    context: str = "v10-native-slots",
+    keep_s2: bool = False,
+) -> pl.DataFrame:
+    """Validate zero `pc_sids` and strip legacy Stage-2 LightGBM / `e0` / `Forward-v4/v5` columns.
 
-    Guarantees by construction that `v10-Native` cannot read `s2`, `s`, `e2e_*`, `tc_*`, or `fwd*`.
+    By default (`keep_s2=False`), strips `s2` as well so pure `v10-Native` cannot read it.
+    When `keep_s2=True` (opt-in `v10.6` bounded member-only fusion with `w_s2 > 0`), preserves
+    ONLY pre-writer `s2` while STILL strictly forbidding `pc_sids` and stripping `s`,
+    `stage2_score`, `e2e_*`, `tc_*`, and `fwd*`.
     """
     assert_no_forbidden_features(slots.columns, context=context)
-    drop_cols = [c for c in slots.columns if c in LEGACY_FORBIDDEN_SCORE_COLS]
+    forbidden = (LEGACY_FORBIDDEN_SCORE_COLS - {"s2"}) if keep_s2 else LEGACY_FORBIDDEN_SCORE_COLS
+    drop_cols = [c for c in slots.columns if c in forbidden]
     work = slots.drop(drop_cols) if drop_cols else slots
     if "qid" not in work.columns or "smiles" not in work.columns:
         raise ValueError(f"{context}: required columns ('qid', 'smiles') missing; found {work.columns}")
@@ -333,6 +347,7 @@ def select_v10_native_slate(
     k_edit: int = 8,
     key_map: dict[str, str] | None = None,
     workers: int = 4,
+    keep_s2: bool = False,
 ) -> tuple[pl.DataFrame, dict[str, str]]:
     """Select up to `k` unique `metric_key` candidates per query across ALL channels (ZERO `s2`).
 
@@ -344,7 +359,7 @@ def select_v10_native_slate(
     """
     if k < 1:
         raise ValueError(f"top_k must be >= 1, got {k}")
-    clean = sanitize_v10_slots(slots, context="v10-native-select")
+    clean = sanitize_v10_slots(slots, context="v10-native-select", keep_s2=keep_s2)
     if clean.is_empty():
         return clean.with_columns(pl.lit("", dtype=pl.String).alias("metric_key")), dict(key_map or {})
 
@@ -1023,7 +1038,8 @@ def _z_col(
         return np.zeros(df.height, dtype=np.float64)
     grp = list(group)
     x = pl.when(pl.col(col).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
-    z = (x - x.mean().over(grp)) / x.std().over(grp).fill_null(0.0).replace(0.0, 1.0)
+    sd = x.std().over(grp)
+    z = pl.when(sd.is_finite() & (sd > 1e-12)).then((x - x.mean().over(grp)) / sd).otherwise(0.0)
     z_clipped = z.clip(-clip_val, clip_val)
     if null_z is not None:
         has_any = x.is_not_null().any().over(grp)
@@ -1256,93 +1272,57 @@ def score_v10_native_orthogonal_physics(
             from casmi.v8_unify.serve_engines import chunk_e2e_slate, merge_chunked_e2e_scores
 
             t_e2e0 = time.monotonic()
-            with torch.cuda.device(device):
-                if force_fp16:
-                    configure_fp16()
-                # Count edges on GPU into mat_dir/edges.npz if not already present
-                count_s = 0.0
-                if not (mat_dir / "edges.npz").is_file():
-                    t_cnt = time.monotonic()
-                    bb_cfg = omni.network_config(bb_p, None)
-                    adducts = tuple(torch.load(bb_p, map_location="cpu", mmap=True, weights_only=False)["omni"]["adducts"])
-                    tbl_e2e = pl.read_parquet(mat_dir / "table.parquet", columns=["qid", "row", "ok"]).filter("ok")
-                    q_e2e = pl.read_parquet(mat_dir / "queries.parquet", columns=["qid", "spectra"])
-                    rs_pairs = tbl_e2e.select("qid", "row").join(q_e2e, on="qid", validate="m:1").explode(
-                        "spectra", empty_as_null=False
-                    )
-                    omni.count(
-                        mat_dir,
-                        bb_cfg,
-                        adducts,
-                        np.unique(keys_of(rs_pairs["row"], rs_pairs["spectra"])),
-                        lambda _msg: None,
-                    )
-                    count_s = round(time.monotonic() - t_cnt, 2)
-                    gc.collect()
-                    torch.cuda.empty_cache()
+            prev_fp32_prec = torch.get_float32_matmul_precision()
+            try:
+                # SpecUni enables TF32 ("high") earlier in the same process; IsoFormer's score_packed
+                # enforces `require_fp32_matmul` ("highest") before FP16 autocast inference.
+                torch.set_float32_matmul_precision("highest")
+                with torch.cuda.device(device):
+                    if force_fp16:
+                        configure_fp16()
+                    # Count edges on GPU into mat_dir/edges.npz if not already present
+                    count_s = 0.0
+                    if not (mat_dir / "edges.npz").is_file():
+                        t_cnt = time.monotonic()
+                        bb_cfg = omni.network_config(bb_p, None)
+                        adducts = tuple(torch.load(bb_p, map_location="cpu", mmap=True, weights_only=False)["omni"]["adducts"])
+                        tbl_e2e = pl.read_parquet(mat_dir / "table.parquet", columns=["qid", "row", "ok"]).filter("ok")
+                        q_e2e = pl.read_parquet(mat_dir / "queries.parquet", columns=["qid", "spectra"])
+                        rs_pairs = tbl_e2e.select("qid", "row").join(q_e2e, on="qid", validate="m:1").explode(
+                            "spectra", empty_as_null=False
+                        )
+                        omni.count(
+                            mat_dir,
+                            bb_cfg,
+                            adducts,
+                            np.unique(keys_of(rs_pairs["row"], rs_pairs["spectra"])),
+                            lambda _msg: None,
+                        )
+                        count_s = round(time.monotonic() - t_cnt, 2)
+                        gc.collect()
+                        torch.cuda.empty_cache()
 
-                lib_rows_df = mat_slate.unique(["qid", "row"], keep="first", maintain_order=True).with_columns(
-                    pl.format("R{}", pl.col("row")).alias("_lib_ik14")
-                )
-                max_w = int(lib_rows_df.group_by("qid").len()["len"].max()) if lib_rows_df.height else 1
-                e2e_max_cands = max(2, int(ortho_cfg.e2e_max_candidates))
-                e2e_lib = dict(lib_opts) if lib_opts else {}
+                    lib_rows_df = mat_slate.unique(["qid", "row"], keep="first", maintain_order=True).with_columns(
+                        pl.format("R{}", pl.col("row")).alias("_lib_ik14")
+                    )
+                    max_w = int(lib_rows_df.group_by("qid").len()["len"].max()) if lib_rows_df.height else 1
+                    e2e_max_cands = max(2, int(ortho_cfg.e2e_max_candidates))
+                    e2e_lib = dict(lib_opts) if lib_opts else {}
 
-                if max_w <= e2e_max_cands:
-                    e2e_slate_p = otmp_p / "e2e_slate.parquet"
-                    lib_rows_df.select("qid", pl.col("_lib_ik14").alias("ik14")).write_parquet(e2e_slate_p)
-                    e2e_raw_p = otmp_p / "e2e_raw.parquet"
-                    rep_e2e = score_packed(
-                        e2e_p,
-                        mat_dir,
-                        e2e_raw_p,
-                        slate=e2e_slate_p,
-                        backbone=bb_p,
-                        backbone_sha=bb_sha,
-                        allow_tuned_backbone=True,
-                        p_max_eval=256,
-                        max_candidates=max_w,
-                        max_units=1,
-                        workers=workers,
-                        compile_iso=False,
-                        graph_backbone=False,
-                        fp_sidecar=fp_dir,
-                        fp_sidecar_sha=fp_sha,
-                        also_norag=False,
-                        tta_mode=ortho_cfg.e2e_tta_mode,
-                        **e2e_lib,
-                    )
-                    eraw = pl.read_parquet(e2e_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
-                    e2e_chunks_used = 1
-                    e2e_vram_gib = round(float(rep_e2e["reserved_bytes"]) / (1024**3), 3)
-                else:
-                    # Anchored chunking (ZERO s2; ordered by release/_proposal_rank_expr)
-                    ord_cols = ["qid", pl.col("_lib_ik14").alias("ik14")]
-                    if "release" in lib_rows_df.columns:
-                        ord_cols.append("release")
-                    chunks = chunk_e2e_slate(
-                        lib_rows_df.select(ord_cols),
-                        max_chunk=e2e_max_cands,
-                        anchor=min(int(ortho_cfg.e2e_anchor), max(0, e2e_max_cands - 1)),
-                    )
-                    chunk_dfs: list[pl.DataFrame] = []
-                    peak_res = 0
-                    for ci, cdf in enumerate(chunks):
-                        c_slate_p = otmp_p / f"e2e_slate_c{ci}.parquet"
-                        cdf.select("qid", "ik14").write_parquet(c_slate_p)
-                        c_max_w = int(cdf.group_by("qid").len()["len"].max()) if cdf.height else 1
-                        c_raw_p = otmp_p / f"e2e_raw_c{ci}.parquet"
-                        # Chunked E2E runs pure-physics norag if sidecar width differs from chunk slate
-                        rep_c = score_packed(
+                    if max_w <= e2e_max_cands:
+                        e2e_slate_p = otmp_p / "e2e_slate.parquet"
+                        lib_rows_df.select("qid", pl.col("_lib_ik14").alias("ik14")).write_parquet(e2e_slate_p)
+                        e2e_raw_p = otmp_p / "e2e_raw.parquet"
+                        rep_e2e = score_packed(
                             e2e_p,
                             mat_dir,
-                            c_raw_p,
-                            slate=c_slate_p,
+                            e2e_raw_p,
+                            slate=e2e_slate_p,
                             backbone=bb_p,
                             backbone_sha=bb_sha,
                             allow_tuned_backbone=True,
                             p_max_eval=256,
-                            max_candidates=c_max_w,
+                            max_candidates=max_w,
                             max_units=1,
                             workers=workers,
                             compile_iso=False,
@@ -1351,15 +1331,57 @@ def score_v10_native_orthogonal_physics(
                             fp_sidecar_sha=fp_sha,
                             also_norag=False,
                             tta_mode=ortho_cfg.e2e_tta_mode,
+                            **e2e_lib,
                         )
-                        chunk_dfs.append(pl.read_parquet(c_raw_p).with_columns(pl.col("qid").cast(pl.Int64)))
-                        peak_res = max(peak_res, int(rep_c["reserved_bytes"]))
-                        gc.collect()
-                        torch.cuda.empty_cache()
-                    eraw = merge_chunked_e2e_scores(chunk_dfs, score_col="score", absent_col="p_absent")
-                    e2e_chunks_used = len(chunks)
-                    e2e_vram_gib = round(peak_res / (1024**3), 3)
-
+                        eraw = pl.read_parquet(e2e_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
+                        e2e_chunks_used = 1
+                        e2e_vram_gib = round(float(rep_e2e["reserved_bytes"]) / (1024**3), 3)
+                    else:
+                        # Anchored chunking (ZERO s2; ordered by release/_proposal_rank_expr)
+                        ord_cols = ["qid", pl.col("_lib_ik14").alias("ik14")]
+                        if "release" in lib_rows_df.columns:
+                            ord_cols.append("release")
+                        chunks = chunk_e2e_slate(
+                            lib_rows_df.select(ord_cols),
+                            max_chunk=e2e_max_cands,
+                            anchor=min(int(ortho_cfg.e2e_anchor), max(0, e2e_max_cands - 1)),
+                        )
+                        chunk_dfs: list[pl.DataFrame] = []
+                        peak_res = 0
+                        for ci, cdf in enumerate(chunks):
+                            c_slate_p = otmp_p / f"e2e_slate_c{ci}.parquet"
+                            cdf.select("qid", "ik14").write_parquet(c_slate_p)
+                            c_max_w = int(cdf.group_by("qid").len()["len"].max()) if cdf.height else 1
+                            c_raw_p = otmp_p / f"e2e_raw_c{ci}.parquet"
+                            # Chunked E2E runs pure-physics norag if sidecar width differs from chunk slate
+                            rep_c = score_packed(
+                                e2e_p,
+                                mat_dir,
+                                c_raw_p,
+                                slate=c_slate_p,
+                                backbone=bb_p,
+                                backbone_sha=bb_sha,
+                                allow_tuned_backbone=True,
+                                p_max_eval=256,
+                                max_candidates=c_max_w,
+                                max_units=1,
+                                workers=workers,
+                                compile_iso=False,
+                                graph_backbone=False,
+                                fp_sidecar=fp_dir,
+                                fp_sidecar_sha=fp_sha,
+                                also_norag=False,
+                                tta_mode=ortho_cfg.e2e_tta_mode,
+                            )
+                            chunk_dfs.append(pl.read_parquet(c_raw_p).with_columns(pl.col("qid").cast(pl.Int64)))
+                            peak_res = max(peak_res, int(rep_c["reserved_bytes"]))
+                            gc.collect()
+                            torch.cuda.empty_cache()
+                        eraw = merge_chunked_e2e_scores(chunk_dfs, score_col="score", absent_col="p_absent")
+                        e2e_chunks_used = len(chunks)
+                        e2e_vram_gib = round(peak_res / (1024**3), 3)
+            finally:
+                torch.set_float32_matmul_precision(prev_fp32_prec)
                 if force_fp16:
                     torch.use_deterministic_algorithms(False)
                 gc.collect()
@@ -1504,7 +1526,10 @@ def allocate_v10_native_slots(
     Returns ``(final_scores, top25_df, key_map, diagnostics)``.
     """
     p = params if params is not None else V10NativeDecisionParams()
-    clean = sanitize_v10_slots(scored_slate, context="v10-native-allocate")
+    if float(p.w_s2) < 0.0:
+        raise ValueError(f"V10NativeDecisionParams.w_s2 must be >= 0.0, got {p.w_s2}")
+    use_s2 = float(p.w_s2) > 0.0
+    clean = sanitize_v10_slots(scored_slate, context="v10-native-allocate", keep_s2=use_s2)
     for req in ("specuni_rag", "specuni_p_absent"):
         if req not in clean.columns:
             raise ValueError(f"allocate_v10_native_slots requires column {req!r}")
@@ -1612,12 +1637,45 @@ def allocate_v10_native_slots(
     else:
         ana_term = np.zeros(n, dtype=np.float64)
 
-    # Within-channel unified logit (100% SpecUni-anchored)
-    u = z_su + w_c2 * c2_sig + p.w_f0 * f0_gap + a_term + ana_term
+    # Optional bounded member-only Stage-A `s2` fusion (`v10.6`):
+    # Standardize `s2` strictly over DB members (`~hyp`), fuse `z_su + w_s2 * z_s2` on members,
+    # and re-standardize to exact unit SD within `(qid, hyp=False)` so `w_c2`, `tau_m`, and `pi(q)`
+    # retain their exact calibrated scale while `hyp` rows remain 100% untouched (`0.0`).
+    m_mask = ~hyp_mask
+    member_s2_cov = 0.0
+    if use_s2:
+        if "s2" not in clean.columns:
+            raise ValueError(f"allocate_v10_native_slots has w_s2={p.w_s2} > 0, but column 's2' is missing")
+        if m_mask.any():
+            s2_m_df = clean.select(
+                "qid",
+                "hyp",
+                pl.when(~pl.col("hyp") & pl.col("s2").cast(pl.Float64).is_finite())
+                .then(pl.col("s2").cast(pl.Float64))
+                .otherwise(None)
+                .alias("__s2_m"),
+            )
+            n_m_fin = int(s2_m_df.filter(~pl.col("hyp"))["__s2_m"].is_not_null().sum())
+            member_s2_cov = round(n_m_fin / max(1, int(m_mask.sum())), 6)
+            z_s2 = np.where(m_mask, _z_col(s2_m_df, "__s2_m", ("qid", "hyp"), clip_val=5.0), 0.0)
+            comb = z_su + float(p.w_s2) * z_s2
+            z_comb = _z_col(
+                clean.select("qid", "hyp").with_columns(pl.Series("__comb", comb, dtype=pl.Float64)),
+                "__comb",
+                ("qid", "hyp"),
+                clip_val=5.0,
+            )
+            z_rank = np.where(m_mask, z_comb, z_su)
+        else:
+            z_rank = z_su
+    else:
+        z_rank = z_su
+
+    # Within-channel unified logit (unit-SD anchored on both member and hyp channels)
+    u = z_rank + w_c2 * c2_sig + p.w_f0 * f0_gap + a_term + ana_term
 
     # Calibrated cross-channel posterior allocation: (1 - pi(q)) * p^M_i vs pi(q) * p^H_j
     qids = clean["qid"].to_numpy()
-    m_mask = ~hyp_mask
     log_p = np.full(n, -1e9, dtype=np.float64)
     if m_mask.any():
         log_p[m_mask] = _log_softmax_per_group(u[m_mask], qids[m_mask], p.tau_m)
@@ -1739,6 +1797,8 @@ def allocate_v10_native_slots(
         "dup_metric_key_qids": dup_qids,
         "used_phys_consensus": bool(has_consensus),
         "abs_phys_col": abs_phys_col,
+        "w_s2": float(p.w_s2),
+        "member_s2_coverage": member_s2_cov,
     }
     return final_scores, top25, km, diag
 
@@ -2062,10 +2122,11 @@ def serve_v10_native(
             fwd_cascade._can_flex_dag = lambda _dev: False
         torch.use_deterministic_algorithms(False)
 
-    # 1. Channel-balanced top-K unique metric_key selection (ZERO s2) or reuse preselected_slate
+    # 1. Channel-balanced top-K unique metric_key selection (ZERO s2 unless opt-in w_s2 > 0) or reuse preselected_slate
     t_sel = time.monotonic()
+    keep_s2 = float(cfg.decision.w_s2) > 0.0
     if preselected_slate is not None:
-        slate = sanitize_v10_slots(preselected_slate, context="v10-native-preselected")
+        slate = sanitize_v10_slots(preselected_slate, context="v10-native-preselected", keep_s2=keep_s2)
         if "metric_key" not in slate.columns:
             km = resolve_metric_keys(slate["smiles"].unique().to_list(), workers=workers)
             slate = slate.with_columns(pl.col("smiles").replace_strict(km, default="").alias("metric_key")).filter(
@@ -2081,6 +2142,7 @@ def serve_v10_native(
             k_written=cfg.k_written,
             k_edit=cfg.k_edit,
             workers=workers,
+            keep_s2=keep_s2,
         )
     sel_s = round(time.monotonic() - t_sel, 2)
 
@@ -2262,12 +2324,34 @@ def serve_v10_native(
                     else (check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet"))
                 )
             else:
-                h_hits = check_unsealed(hybrid_hits)
                 h_q = (
                     _align_hybrid_queries_to_capped(hybrid_queries, q_sub, tmp_p / "hybrid_queries_capped.parquet")
                     if q_sub_was_capped
                     else (check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet"))
                 )
+                # Filter & sanitize Flash hybrid_hits to h_q's exact qid set (critical for 2-GPU sharding
+                # where TREE/data/test/work/analogs.parquet holds all 400 qids while each shard's h_q holds 200).
+                hq_qids = (
+                    pl.read_parquet(h_q, columns=["qid"])["qid"].cast(pl.Int64).unique().implode()
+                )
+                raw_h = pl.read_parquet(check_unsealed(hybrid_hits)).select(
+                    pl.col("qid").cast(pl.Int64),
+                    pl.col("mol_id").cast(pl.Int64),
+                    pl.col("lib_row").cast(pl.Int64),
+                    pl.col("sim").cast(pl.Float64),
+                )
+                filt_h = (
+                    raw_h.drop_nulls()
+                    .filter(
+                        pl.col("qid").is_in(hq_qids)
+                        & pl.col("sim").is_finite()
+                        & (pl.col("sim") > 0.0)
+                    )
+                    .sort(["qid", "sim", "lib_row"], descending=[False, True, False])
+                    .unique(["qid", "mol_id"], keep="first", maintain_order=True)
+                )
+                h_hits = tmp_p / "hybrid_hits_shard.parquet"
+                filt_h.write_parquet(h_hits)
             h_manifest = tmp_p / "hybrid_manifest.json"
             receipt.write(h_manifest, hybrid_binding(check_unsealed(query_store_dir), ref_r / "spectra_store", h_hits, h_q))
             lib_opts, _ = build_live_library(
@@ -2591,8 +2675,9 @@ def serve_v10_native(
         wall_s = round(time.monotonic() - t0, 2)
         summary = {
             "format": "casmi-v10-native-serve-v1",
-            "zero_lgbm": True,
-            "zero_legacy_s2": True,
+            "zero_lgbm": float(cfg.decision.w_s2) == 0.0,
+            "zero_legacy_s2": float(cfg.decision.w_s2) == 0.0,
+            "w_s2": float(cfg.decision.w_s2),
             "zero_legacy_e0": not cfg.orthogonal_physics.enabled,
             "zero_standalone_forward": not cfg.orthogonal_physics.enabled,
             "skip_allocation": True,
@@ -2649,8 +2734,9 @@ def serve_v10_native(
     wall_s = round(time.monotonic() - t0, 2)
     summary = {
         "format": "casmi-v10-native-serve-v1",
-        "zero_lgbm": True,
-        "zero_legacy_s2": True,
+        "zero_lgbm": float(cfg.decision.w_s2) == 0.0,
+        "zero_legacy_s2": float(cfg.decision.w_s2) == 0.0,
+        "w_s2": float(cfg.decision.w_s2),
         "zero_legacy_e0": not cfg.orthogonal_physics.enabled,
         "zero_standalone_forward": not cfg.orthogonal_physics.enabled,
         "config": cfg.to_dict(),

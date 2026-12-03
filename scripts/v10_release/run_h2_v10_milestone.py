@@ -141,10 +141,12 @@ def main() -> None:
     ap.add_argument("--max-scans", type=int, default=16)
     ap.add_argument("--rag-delta-cap", type=float, default=None)
     ap.add_argument("--ortho-package-v7", type=Path, default=None)
-    ap.add_argument("--ortho-w-e2e", type=float, default=0.0)
-    ap.add_argument("--ortho-w-tc", type=float, default=0.20)
-    ap.add_argument("--ortho-w-fwd40", type=float, default=0.25)
+    ap.add_argument("--ortho-w-e2e", type=float, default=0.20)
+    ap.add_argument("--ortho-w-tc", type=float, default=0.15)
+    ap.add_argument("--ortho-w-fwd40", type=float, default=0.20)
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0)
+    ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
+    ap.add_argument("--w-s2", type=float, default=0.0)
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
 
@@ -180,6 +182,7 @@ def main() -> None:
         w_tc=float(args.ortho_w_tc),
         w_fwd40=float(args.ortho_w_fwd40),
         alpha_bilat=float(args.ortho_alpha_bilat),
+        e2e_max_candidates=int(args.ortho_e2e_max_candidates),
         max_scans=int(args.max_scans),
         preserve_specuni_cross_channel=True,
     )
@@ -195,20 +198,24 @@ def main() -> None:
         s_max=int(args.max_scans),
         c1_min_prob=float(args.c1_min_prob),
         rag_delta_cap=args.rag_delta_cap,
-        decision=V10NativeDecisionParams(),
+        decision=V10NativeDecisionParams(w_s2=float(args.w_s2)),
         orthogonal_physics=ortho_cfg,
     )
 
-    # Load exact same slot_fill.parquet used by v8-release on H2 (sanitize_v10_slots strips all legacy score cols)
+    # Load exact same slot_fill.parquet used by v8-release on H2
     slots_raw = pl.read_parquet(V8_H2_DIR / "v7fix/slot_fill.parquet").with_columns(pl.col("qid").cast(pl.Int64))
-    # Attach formula from ranked.parquet (metadata only, ZERO s2/stage2_score!)
-    ranked_formula = (
-        pl.read_parquet(V8_H2_DIR / "v7fix/ranked.parquet", columns=["qid", "ik14", "formula"])
+    # Attach formula (and pre-writer s2 ONLY when opt-in w_s2 > 0) from ranked.parquet
+    r_cols = ["qid", "ik14", "formula"] + (["score"] if float(args.w_s2) > 0.0 else [])
+    ranked_meta = (
+        pl.read_parquet(V8_H2_DIR / "v7fix/ranked.parquet", columns=r_cols)
         .with_columns(pl.col("qid").cast(pl.Int64))
         .unique(["qid", "ik14"], keep="first")
     )
-    if "formula" not in slots_raw.columns:
-        slots = slots_raw.join(ranked_formula, on=["qid", "ik14"], how="left", validate="m:1")
+    if float(args.w_s2) > 0.0:
+        ranked_meta = ranked_meta.with_columns(pl.col("score").cast(pl.Float64).alias("s2")).drop("score")
+    join_cols = [c for c in ("formula", "s2") if c in ranked_meta.columns and c not in slots_raw.columns]
+    if join_cols:
+        slots = slots_raw.join(ranked_meta.select("qid", "ik14", *join_cols), on=["qid", "ik14"], how="left", validate="m:1")
     else:
         slots = slots_raw
 
@@ -397,6 +404,7 @@ def main() -> None:
         "ckpts": [str(p) for p in ckpt_paths],
         "c1_ckpt": str(c1_ckpt),
         "c1_min_prob": float(args.c1_min_prob),
+        "w_s2": float(args.w_s2),
         "specembed_ckpt": str(se_ckpt) if se_ckpt is not None else None,
         "library_root": str(lib_dir),
         "flash_corpus_dir": str(flash_corpus),
