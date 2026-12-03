@@ -71,6 +71,12 @@ DEFAULT_SPECEMBED_V2_CKPT: str = "runs/analogs/specembed_ann_v2/best.pt"
 DEFAULT_SPECEMBED_V2_INDEX: str = "data/cache/specembed_ann_v2_library_open_v2"
 DEFAULT_LIBRARY_OPEN: str = "data/library_open_v2"
 DEFAULT_LIBRARY_GNPS: str = DEFAULT_LIBRARY_OPEN
+DEFAULT_ORTHO_PACKAGE_V7: str = "data/tmp/kaggle_c3_live_20261126/package-v7"
+ORTHO_PHYSICS_COLS: tuple[str, ...] = (
+    "phys_e2e_tta",
+    "phys_tc_tta_norag",
+    "phys_fwd40_bilat",
+)
 
 # Legacy Stage-2 LightGBM / e0 / Forward-v4/v5 columns explicitly stripped on entry
 LEGACY_FORBIDDEN_SCORE_COLS: frozenset[str] = frozenset(
@@ -159,6 +165,64 @@ class V10NativeDecisionParams:
 
 
 @dataclass(frozen=True)
+class OrthogonalPhysicsConfig:
+    """Clean 100%-slate-coverage orthogonal physics super-consensus (`v10.5`).
+
+    Scores 100.0% of `v10-Native`'s materialized `K=96` slate (DB members + edits + written
+    hypotheses) with ZERO `s2`, ZERO `pc_sids`, ZERO `slot_fill`, and `0` NaNs:
+      - `E2E-TTA fast_v1` (reusing `v10-Native`'s packed store, spectra, & live LibrarySidecar v3)
+      - `TreeCross-TTA (norag)` (explicitly `library_sidecar=None`: faster & cleaner SwapGuard)
+      - `Forward-v4.0 TTA + bilat` (`score_forward_tta_live(..., with_bilat=True)`, `alpha_bilat=1.0`)
+    Fuses via shard-invariant within-`(qid, hyp)` unit-SD z-score consensus before
+    `allocate_v10_native_slots`.
+    """
+
+    enabled: bool = False
+    w_e2e: float = 0.30
+    w_tc: float = 0.15
+    w_fwd40: float = 0.30
+    alpha_bilat: float = 1.0
+    e2e_tta_mode: str = "fast_v1"
+    e2e_max_candidates: int = 96
+    e2e_anchor: int = 16
+    max_scans: int = 16
+    tc_tta_enabled: bool = True
+    fwd40_pair_budget: int = 512_000
+    z_clip: float = 5.0
+    preserve_specuni_cross_channel: bool = True
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> OrthogonalPhysicsConfig:
+        return cls(**dict(d))
+
+
+@dataclass(frozen=True)
+class OrthogonalPhysicsCheckpoints:
+    """Checkpoint paths for the 3 orthogonal pure-physics engines (typically from `casmi-package-v7`)."""
+
+    e2e_ckpt: Path | None = None
+    e2e_backbone_ckpt: Path | None = None
+    e2e_backbone_sha: str | None = None
+    tc_ckpt: Path | None = None
+    fwd40_ckpt: Path | None = None
+
+    @classmethod
+    def from_package_v7(cls, package_v7: Path) -> OrthogonalPhysicsCheckpoints:
+        root = check_unsealed(Path(package_v7))
+        eng = json.loads((root / "engines.json").read_text())["engines"]
+        return cls(
+            e2e_ckpt=root / eng["e2e"]["bundle_relpath"],
+            e2e_backbone_ckpt=root / eng["e2e_backbone"]["bundle_relpath"],
+            e2e_backbone_sha=str(eng["e2e_backbone"]["sha256"]),
+            tc_ckpt=root / eng["treecross"]["bundle_relpath"],
+            fwd40_ckpt=root / eng["forward"]["bundle_relpath"],
+        )
+
+
+@dataclass(frozen=True)
 class V10NativeConfig:
     """Configuration for the `v10-Native` 100%-coverage Stage-2 serving engine."""
 
@@ -177,6 +241,7 @@ class V10NativeConfig:
     rag_delta_floor: float | None = None
     c1_min_prob: float = 0.70
     decision: V10NativeDecisionParams = V10NativeDecisionParams()
+    orthogonal_physics: OrthogonalPhysicsConfig = OrthogonalPhysicsConfig()
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -948,6 +1013,451 @@ def _z_col(
     return df.select(z_clipped.fill_null(0.0).fill_nan(0.0)).to_series().to_numpy()
 
 
+def compute_fwd40_bilat(
+    tta_ll: np.ndarray,
+    unm_sum: np.ndarray | None,
+    *,
+    alpha_bilat: float = 1.0,
+    eps: float = 1e-3,
+) -> np.ndarray:
+    """Compute Forward-v4.0 bilateral score `tta_ll + alpha_bilat * log(clip(1 - unm_sum, eps, 1))`."""
+    ll = np.asarray(tta_ll, dtype=np.float64)
+    if unm_sum is None or float(alpha_bilat) == 0.0:
+        return ll.copy()
+    unm = np.asarray(unm_sum, dtype=np.float64)
+    log_seen = np.log(np.clip(1.0 - unm, float(eps), 1.0))
+    return ll + float(alpha_bilat) * log_seen
+
+
+def fuse_orthogonal_physics_consensus(
+    scored_slate: pl.DataFrame,
+    ortho_cfg: OrthogonalPhysicsConfig,
+    *,
+    specuni_col: str = "specuni_rag",
+    group: Sequence[str] = ("qid", "hyp"),
+) -> tuple[pl.DataFrame, dict]:
+    """Shard-invariant within-`(qid, hyp)` unit-SD z-score consensus (`v10.5`).
+
+    Computes:
+      raw_cons = z(specuni_col) + w_e2e * z(phys_e2e_tta) + w_tc * z(phys_tc_tta_norag) + w_fwd40 * z(phys_fwd40_bilat)
+      phys_consensus = z(raw_cons)   # re-standardized to exact unit SD within each `(qid, hyp)` group
+
+    Requires 100.0% finite coverage across every enabled orthogonal engine (zero partial-coverage
+    tail bias, 0 NaNs). Because every operation is per-`(qid, hyp)` with zero cross-query state,
+    running this in the parent after `combine_specuni_ensemble(..., mode="global_sd")` preserves
+    0.0 ULP bit-identical 2-shard vs 1-shard parity.
+    """
+    n = scored_slate.height
+    if n == 0:
+        return scored_slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("phys_consensus")), {
+            "enabled": bool(ortho_cfg.enabled),
+            "rows": 0,
+            "coverage": 1.0,
+            "active_engines": [],
+        }
+    if specuni_col not in scored_slate.columns:
+        raise ValueError(f"fuse_orthogonal_physics_consensus requires column {specuni_col!r}")
+    su_arr = scored_slate[specuni_col].to_numpy().astype(np.float64, copy=False)
+    if not np.isfinite(su_arr).all():
+        n_bad = int((~np.isfinite(su_arr)).sum())
+        raise RuntimeError(f"v10.5 consensus requires 100.0% finite {specuni_col}; found {n_bad}/{n} nonfinite")
+
+    grp = tuple(g for g in group if g in scored_slate.columns) or ("qid",)
+    z_clip = float(ortho_cfg.z_clip)
+    raw_cons = _z_col(scored_slate, specuni_col, grp, clip_val=z_clip)
+
+    active: list[dict[str, object]] = []
+    for col, w in (
+        ("phys_e2e_tta", float(ortho_cfg.w_e2e)),
+        ("phys_tc_tta_norag", float(ortho_cfg.w_tc)),
+        ("phys_fwd40_bilat", float(ortho_cfg.w_fwd40)),
+    ):
+        if w == 0.0:
+            continue
+        if w < 0.0:
+            raise ValueError(f"orthogonal physics weight for {col} must be >= 0, got {w}")
+        if col not in scored_slate.columns:
+            raise ValueError(f"v10.5 consensus enabled with w={w} for {col}, but column is missing")
+        arr = scored_slate[col].to_numpy().astype(np.float64, copy=False)
+        if not np.isfinite(arr).all():
+            n_bad = int((~np.isfinite(arr)).sum())
+            raise RuntimeError(
+                f"v10.5 consensus requires 100.0% finite {col} coverage (zero partial-coverage bias); "
+                f"found {n_bad}/{n} nonfinite"
+            )
+        z_eng = _z_col(scored_slate, col, grp, clip_val=z_clip)
+        raw_cons = raw_cons + w * z_eng
+        active.append({"col": col, "weight": w, "rows_finite": n, "coverage": 1.0})
+
+    # Re-standardize consensus to exact unit SD within each `(qid, hyp)` group
+    tmp_df = scored_slate.select(*grp).with_columns(pl.Series("__raw_cons", raw_cons, dtype=pl.Float64))
+    cons_z = _z_col(tmp_df, "__raw_cons", grp, clip_val=z_clip)
+    if not np.isfinite(cons_z).all():
+        n_bad = int((~np.isfinite(cons_z)).sum())
+        raise RuntimeError(f"v10.5 consensus produced {n_bad}/{n} nonfinite values")
+
+    out_df = scored_slate.with_columns(pl.Series("phys_consensus", cons_z, dtype=pl.Float64))
+    return out_df, {
+        "enabled": True,
+        "group": list(grp),
+        "specuni_col": specuni_col,
+        "rows": n,
+        "coverage": 1.0,
+        "nan_count": 0,
+        "active_engines": active,
+        "preserve_specuni_cross_channel": bool(ortho_cfg.preserve_specuni_cross_channel),
+    }
+
+
+def score_v10_native_orthogonal_physics(
+    *,
+    ortho_cfg: OrthogonalPhysicsConfig,
+    ortho_ckpts: OrthogonalPhysicsCheckpoints,
+    mat_dir: Path,
+    packed_dir: Path,
+    spectra_dir: Path,
+    mat_slate: pl.DataFrame,
+    q_sub: pl.DataFrame,
+    device: torch.device,
+    workers: int,
+    query_store_dir: Path | None = None,
+    lib_opts: dict | None = None,
+    force_fp16: bool = True,
+) -> tuple[dict[str, np.ndarray], dict]:
+    """Score 100.0% of `mat_slate` sequentially with the 3 clean orthogonal physics engines (`v10.5`).
+
+    Reuses `mat_dir` (`packed/`, `spectra/`, `table.parquet`, `queries.parquet`, and live v3
+    `LibrarySidecar` `lib_opts` when built) with ZERO redundant candidate packing, ZERO `s2`,
+    ZERO `pc_sids`, and explicit CUDA cache reclamation between engines so peak VRAM stays <= 3.5 GiB.
+    """
+    assert_no_forbidden_features(mat_slate.columns, context="v10-native-ortho-slate")
+    n_rows = mat_slate.height
+    t0 = time.monotonic()
+    if n_rows == 0:
+        empty = np.zeros(0, dtype=np.float64)
+        out: dict[str, np.ndarray] = {}
+        if ortho_cfg.w_e2e > 0.0:
+            out["phys_e2e_tta"] = empty.copy()
+        if ortho_cfg.w_tc > 0.0:
+            out["phys_tc_tta_norag"] = empty.copy()
+        if ortho_cfg.w_fwd40 > 0.0:
+            out["phys_fwd40_tta_ll"] = empty.copy()
+            out["phys_fwd40_unm_sum"] = empty.copy()
+            out["phys_fwd40_bilat"] = empty.copy()
+        return out, {"wall_s": 0.0, "peak_vram_gib": 0.0, "rows_total": 0, "engines": {}}
+
+    need_e2e = float(ortho_cfg.w_e2e) > 0.0
+    need_tc = float(ortho_cfg.w_tc) > 0.0
+    need_fwd40 = float(ortho_cfg.w_fwd40) > 0.0
+
+    import casmi.device as precision
+    import casmi.forward.cascade as fwd_cascade
+
+    if force_fp16 and device.type == "cuda":
+        precision.amp_dtype = lambda _device=None: torch.float16
+        precision.inference_autocast_dtype = lambda _device=None, fp32=False: None if fp32 else torch.float16
+        fwd_cascade._can_flex_cascade = lambda _dev: False
+        if hasattr(fwd_cascade, "_can_flex_dag"):
+            fwd_cascade._can_flex_dag = lambda _dev: False
+
+    amp_dtype = (torch.float16 if force_fp16 else torch.bfloat16) if device.type == "cuda" else None
+    results: dict[str, np.ndarray] = {}
+    engines_tel: dict[str, dict] = {}
+    peak_vram_gib = 0.0
+
+    # Defense-in-depth: cap extreme multi-scan outlier bags (e.g. 28-106 scans) to max_scans (default 16)
+    # via CE/polarity/adduct-stratified cap_query_spectra_for_pack so E2E kinetics.edge_table never OOMs T4.
+    q_sub_eff = q_sub
+    if (
+        query_store_dir is not None
+        and int(ortho_cfg.max_scans) > 0
+        and q_sub.height > 0
+        and int(q_sub["spectra"].list.len().max() or 0) > int(ortho_cfg.max_scans)
+    ):
+        from casmi.spectra import SpectrumStore
+        from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack
+
+        q_sub_eff = cap_query_spectra_for_pack(
+            q_sub, SpectrumStore(check_unsealed(query_store_dir)), max_scans=int(ortho_cfg.max_scans)
+        )
+        if not lib_opts:
+            q_sub_eff.write_parquet(mat_dir / "queries.parquet")
+
+    with TemporaryDirectory(prefix="v105-ortho-", dir=mat_dir.parent) as otmp:
+        otmp_p = Path(otmp)
+
+        # Build shared CountFP sidecar ONCE for E2E-TTA and TreeCross-TTA (reuses cached Morgan/CountFP)
+        fp_dir: Path | None = None
+        fp_sha = ""
+        fp_wall_s = 0.0
+        if need_e2e or need_tc:
+            from casmi import receipt
+            from casmi.isoformer.fp_sidecar import build_fp_sidecar
+
+            t_fp = time.monotonic()
+            fp_dir = otmp_p / "fp_sidecar"
+            n_packed = int(json.loads((packed_dir / "packed.json").read_text())["molecules"])
+            uniq_mol = mat_slate.select("row", "smiles").unique("row").sort("row")
+            build_fp_sidecar(
+                fp_dir,
+                n_packed,
+                uniq_mol["row"].to_numpy(),
+                uniq_mol["smiles"].to_list(),
+                compute_missing=True,
+                workers=workers,
+                packed_header=packed_dir / "packed.json",
+            )
+            fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
+            fp_wall_s = round(time.monotonic() - t_fp, 2)
+
+        # 1. E2E-TTA (`fast_v1`, 100.0% of mat_slate, keyed by unique per-(qid, row) `_lib_ik14 = "R{row}"`)
+        if need_e2e:
+            if device.type != "cuda":
+                raise RuntimeError("E2E-TTA live scoring requires CUDA")
+            if ortho_ckpts.e2e_ckpt is None or ortho_ckpts.e2e_backbone_ckpt is None:
+                raise ValueError("E2E-TTA enabled (w_e2e > 0) but e2e_ckpt / e2e_backbone_ckpt not provided")
+            e2e_p = check_unsealed(ortho_ckpts.e2e_ckpt)
+            bb_p = check_unsealed(ortho_ckpts.e2e_backbone_ckpt)
+            bb_sha = ortho_ckpts.e2e_backbone_sha
+            if not bb_sha:
+                from casmi import receipt
+
+                bb_sha = receipt.file_digest(bb_p)["sha256"]
+
+            from casmi.e2s.ktrain import keys_of
+            from casmi.isoformer.kaggle_serve import configure_fp16
+            from casmi.isoformer.serve import score_packed
+            from casmi.omni import evaluate as omni
+            from casmi.v8_unify.serve_engines import chunk_e2e_slate, merge_chunked_e2e_scores
+
+            t_e2e0 = time.monotonic()
+            with torch.cuda.device(device):
+                if force_fp16:
+                    configure_fp16()
+                # Count edges on GPU into mat_dir/edges.npz if not already present
+                count_s = 0.0
+                if not (mat_dir / "edges.npz").is_file():
+                    t_cnt = time.monotonic()
+                    bb_cfg = omni.network_config(bb_p, None)
+                    adducts = tuple(torch.load(bb_p, map_location="cpu", mmap=True, weights_only=False)["omni"]["adducts"])
+                    tbl_e2e = pl.read_parquet(mat_dir / "table.parquet", columns=["qid", "row", "ok"]).filter("ok")
+                    q_e2e = pl.read_parquet(mat_dir / "queries.parquet", columns=["qid", "spectra"])
+                    rs_pairs = tbl_e2e.select("qid", "row").join(q_e2e, on="qid", validate="m:1").explode(
+                        "spectra", empty_as_null=False
+                    )
+                    omni.count(
+                        mat_dir,
+                        bb_cfg,
+                        adducts,
+                        np.unique(keys_of(rs_pairs["row"], rs_pairs["spectra"])),
+                        lambda _msg: None,
+                    )
+                    count_s = round(time.monotonic() - t_cnt, 2)
+                    gc.collect()
+                    torch.cuda.empty_cache()
+
+                lib_rows_df = mat_slate.unique(["qid", "row"], keep="first", maintain_order=True).with_columns(
+                    pl.format("R{}", pl.col("row")).alias("_lib_ik14")
+                )
+                max_w = int(lib_rows_df.group_by("qid").len()["len"].max()) if lib_rows_df.height else 1
+                e2e_max_cands = max(2, int(ortho_cfg.e2e_max_candidates))
+                e2e_lib = dict(lib_opts) if lib_opts else {}
+
+                if max_w <= e2e_max_cands:
+                    e2e_slate_p = otmp_p / "e2e_slate.parquet"
+                    lib_rows_df.select("qid", pl.col("_lib_ik14").alias("ik14")).write_parquet(e2e_slate_p)
+                    e2e_raw_p = otmp_p / "e2e_raw.parquet"
+                    rep_e2e = score_packed(
+                        e2e_p,
+                        mat_dir,
+                        e2e_raw_p,
+                        slate=e2e_slate_p,
+                        backbone=bb_p,
+                        backbone_sha=bb_sha,
+                        allow_tuned_backbone=True,
+                        p_max_eval=256,
+                        max_candidates=max_w,
+                        max_units=1,
+                        workers=workers,
+                        compile_iso=False,
+                        graph_backbone=False,
+                        fp_sidecar=fp_dir,
+                        fp_sidecar_sha=fp_sha,
+                        also_norag=False,
+                        tta_mode=ortho_cfg.e2e_tta_mode,
+                        **e2e_lib,
+                    )
+                    eraw = pl.read_parquet(e2e_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
+                    e2e_chunks_used = 1
+                    e2e_vram_gib = round(float(rep_e2e["reserved_bytes"]) / (1024**3), 3)
+                else:
+                    # Anchored chunking (ZERO s2; ordered by release/_proposal_rank_expr)
+                    ord_cols = ["qid", pl.col("_lib_ik14").alias("ik14")]
+                    if "release" in lib_rows_df.columns:
+                        ord_cols.append("release")
+                    chunks = chunk_e2e_slate(
+                        lib_rows_df.select(ord_cols),
+                        max_chunk=e2e_max_cands,
+                        anchor=min(int(ortho_cfg.e2e_anchor), max(0, e2e_max_cands - 1)),
+                    )
+                    chunk_dfs: list[pl.DataFrame] = []
+                    peak_res = 0
+                    for ci, cdf in enumerate(chunks):
+                        c_slate_p = otmp_p / f"e2e_slate_c{ci}.parquet"
+                        cdf.select("qid", "ik14").write_parquet(c_slate_p)
+                        c_max_w = int(cdf.group_by("qid").len()["len"].max()) if cdf.height else 1
+                        c_raw_p = otmp_p / f"e2e_raw_c{ci}.parquet"
+                        # Chunked E2E runs pure-physics norag if sidecar width differs from chunk slate
+                        rep_c = score_packed(
+                            e2e_p,
+                            mat_dir,
+                            c_raw_p,
+                            slate=c_slate_p,
+                            backbone=bb_p,
+                            backbone_sha=bb_sha,
+                            allow_tuned_backbone=True,
+                            p_max_eval=256,
+                            max_candidates=c_max_w,
+                            max_units=1,
+                            workers=workers,
+                            compile_iso=False,
+                            graph_backbone=False,
+                            fp_sidecar=fp_dir,
+                            fp_sidecar_sha=fp_sha,
+                            also_norag=False,
+                            tta_mode=ortho_cfg.e2e_tta_mode,
+                        )
+                        chunk_dfs.append(pl.read_parquet(c_raw_p).with_columns(pl.col("qid").cast(pl.Int64)))
+                        peak_res = max(peak_res, int(rep_c["reserved_bytes"]))
+                        gc.collect()
+                        torch.cuda.empty_cache()
+                    eraw = merge_chunked_e2e_scores(chunk_dfs, score_col="score", absent_col="p_absent")
+                    e2e_chunks_used = len(chunks)
+                    e2e_vram_gib = round(peak_res / (1024**3), 3)
+
+                if force_fp16:
+                    torch.use_deterministic_algorithms(False)
+                gc.collect()
+                torch.cuda.empty_cache()
+
+            e2e_aligned = (
+                mat_slate.select("qid", pl.format("R{}", pl.col("row")).alias("ik14"))
+                .join(
+                    eraw.select("qid", "ik14", pl.col("score").cast(pl.Float64).alias("__e2e")),
+                    on=["qid", "ik14"],
+                    how="left",
+                    maintain_order="left",
+                )["__e2e"]
+                .to_numpy()
+                .astype(np.float64, copy=True)
+            )
+            if not np.isfinite(e2e_aligned).all():
+                n_bad = int((~np.isfinite(e2e_aligned)).sum())
+                raise RuntimeError(f"v10.5 E2E-TTA produced {n_bad}/{n_rows} nonfinite values")
+            results["phys_e2e_tta"] = e2e_aligned
+            peak_vram_gib = max(peak_vram_gib, e2e_vram_gib)
+            engines_tel["e2e_tta"] = {
+                "wall_s": round(time.monotonic() - t_e2e0, 2),
+                "count_s": count_s,
+                "peak_vram_gib": e2e_vram_gib,
+                "rows_scored": int(np.isfinite(e2e_aligned).sum()),
+                "rows_total": n_rows,
+                "coverage": 1.0,
+                "nan_count": 0,
+                "tta_mode": ortho_cfg.e2e_tta_mode,
+                "chunks": e2e_chunks_used,
+                "has_library_sidecar": bool(e2e_lib and e2e_chunks_used == 1),
+            }
+
+        # 2. TreeCross-TTA (`norag`: explicitly library_sidecar=None — faster & better SwapGuard!)
+        if need_tc:
+            if ortho_ckpts.tc_ckpt is None:
+                raise ValueError("TreeCross-TTA enabled (w_tc > 0) but tc_ckpt not provided")
+            from casmi.v8_unify.serve_engines import score_treecross_tta_live
+
+            adducts_p: Path | None = None
+            if query_store_dir is not None and (check_unsealed(query_store_dir) / "adducts.txt").is_file():
+                adducts_p = check_unsealed(query_store_dir) / "adducts.txt"
+            elif (check_unsealed(spectra_dir) / "adducts.txt").is_file():
+                adducts_p = check_unsealed(spectra_dir) / "adducts.txt"
+
+            tc_norag, _, _, rep_tc = score_treecross_tta_live(
+                check_unsealed(ortho_ckpts.tc_ckpt),
+                packed_dir,
+                check_unsealed(spectra_dir),
+                fp_dir,
+                adducts_p,
+                mat_slate.select("qid", "row", "formula"),
+                q_sub_eff.select("qid", "spectra"),
+                None,  # Explicitly norag!
+                device,
+                tta_enabled=bool(ortho_cfg.tc_tta_enabled),
+            )
+            tc_arr = np.asarray(tc_norag, dtype=np.float64)
+            if not np.isfinite(tc_arr).all():
+                n_bad = int((~np.isfinite(tc_arr)).sum())
+                raise RuntimeError(f"v10.5 TreeCross-TTA (norag) produced {n_bad}/{n_rows} nonfinite values")
+            results["phys_tc_tta_norag"] = tc_arr
+            peak_vram_gib = max(peak_vram_gib, float(rep_tc.get("peak_vram_gib", 0.0)))
+            engines_tel["treecross_tta_norag"] = {
+                **rep_tc,
+                "coverage": 1.0,
+                "nan_count": 0,
+                "rag_enabled": False,
+            }
+
+        # 3. Forward-v4.0 TTA + bilat (`with_bilat=True`, `alpha_bilat=1.0`, zero-FLOP 15ppm unmatched_sum)
+        if need_fwd40:
+            if ortho_ckpts.fwd40_ckpt is None:
+                raise ValueError("Forward-v4.0 TTA enabled (w_fwd40 > 0) but fwd40_ckpt not provided")
+            if query_store_dir is None:
+                raise ValueError("Forward-v4.0 TTA + bilat requires query_store_dir (SpectrumStore)")
+            from casmi.spectra import SpectrumStore
+            from casmi.v8_unify.serve_engines import score_forward_tta_live
+
+            q_store_f = SpectrumStore(check_unsealed(query_store_dir))
+            q_to_spectra = {int(q): [int(s) for s in sp] for q, sp in q_sub_eff.select("qid", "spectra").iter_rows()}
+            tta40, _, unm40, rep40 = score_forward_tta_live(
+                check_unsealed(ortho_ckpts.fwd40_ckpt),
+                mat_slate.select("qid", "smiles"),
+                q_to_spectra,
+                q_store_f,
+                device,
+                amp_dtype,
+                workers,
+                with_bilat=True,
+                pair_budget=int(ortho_cfg.fwd40_pair_budget),
+            )
+            tta_arr = np.asarray(tta40, dtype=np.float64)
+            unm_arr = np.asarray(unm40, dtype=np.float64)
+            bilat_arr = compute_fwd40_bilat(tta_arr, unm_arr, alpha_bilat=float(ortho_cfg.alpha_bilat))
+            for cname, arr in (("tta_ll", tta_arr), ("unm_sum", unm_arr), ("bilat", bilat_arr)):
+                if not np.isfinite(arr).all():
+                    n_bad = int((~np.isfinite(arr)).sum())
+                    raise RuntimeError(f"v10.5 Forward-v4.0 TTA+bilat produced {n_bad}/{n_rows} nonfinite in {cname}")
+            results["phys_fwd40_tta_ll"] = tta_arr
+            results["phys_fwd40_unm_sum"] = unm_arr
+            results["phys_fwd40_bilat"] = bilat_arr
+            peak_vram_gib = max(peak_vram_gib, float(rep40.get("peak_vram_gib", 0.0)))
+            engines_tel["forward_v4_0_tta_bilat"] = {
+                **rep40,
+                "alpha_bilat": float(ortho_cfg.alpha_bilat),
+                "coverage": 1.0,
+                "nan_count": 0,
+            }
+
+    return results, {
+        "wall_s": round(time.monotonic() - t0, 2),
+        "fp_sidecar_s": fp_wall_s,
+        "peak_vram_gib": round(peak_vram_gib, 3),
+        "max_scans": int(ortho_cfg.max_scans),
+        "rows_total": n_rows,
+        "coverage": 1.0,
+        "nan_count": 0,
+        "engines": engines_tel,
+    }
+
+
 def allocate_v10_native_slots(
     scored_slate: pl.DataFrame,
     params: V10NativeDecisionParams | None = None,
@@ -955,12 +1465,16 @@ def allocate_v10_native_slots(
     top_slots: int = 25,
     key_map: dict[str, str] | None = None,
     workers: int = 4,
+    preserve_specuni_cross_channel: bool = True,
 ) -> tuple[np.ndarray, pl.DataFrame, dict[str, str], dict]:
     """Low-DOF, shift-invariant posterior + calibrated `p_absent` 25-slot allocator.
 
     Requires 100.0% finite `specuni_rag` and `specuni_p_absent` coverage on `scored_slate`
-    (zero fallback to `s2`/`e0`/LightGBM). Strictly enforces zero `pc_sids`, zero NaNs,
-    and zero duplicate `metric_key`s in the emitted top-25 per query.
+    (zero fallback to `s2`/`e0`/LightGBM). When `phys_consensus` (from `v10.5` 100%-coverage
+    orthogonal physics super-consensus) is present, uses `phys_consensus` for within-channel
+    ranking and the `c2` reliability gate while optionally keeping raw `specuni_rag` for the
+    cross-channel `pi(q)` comparison (`preserve_specuni_cross_channel=True`). Strictly enforces
+    zero `pc_sids`, zero NaNs, and zero duplicate `metric_key`s in the emitted top-25 per query.
 
     Returns ``(final_scores, top25_df, key_map, diagnostics)``.
     """
@@ -978,14 +1492,25 @@ def allocate_v10_native_slots(
         n_bad = int((~np.isfinite(pa_raw)).sum())
         raise RuntimeError(f"v10-Native requires 100.0% finite specuni_p_absent; found {n_bad} nonfinite rows")
 
+    has_consensus = "phys_consensus" in clean.columns
+    if has_consensus:
+        pc_raw = clean["phys_consensus"].to_numpy().astype(np.float64, copy=False)
+        if not np.isfinite(pc_raw).all():
+            n_bad = int((~np.isfinite(pc_raw)).sum())
+            raise RuntimeError(
+                f"v10.5 requires 100.0% finite phys_consensus coverage; found {n_bad} nonfinite rows"
+            )
+    rank_phys_col = "phys_consensus" if has_consensus else "specuni_rag"
+    abs_phys_col = "specuni_rag" if (preserve_specuni_cross_channel or not has_consensus) else "phys_consensus"
+
     n = clean.height
     if n == 0:
         empty_df = pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))})
         return np.zeros(0, dtype=np.float64), empty_df, dict(key_map or {}), {"rows": 0, "queries": 0}
 
-    # Normalize specuni_rag per-channel (member vs hyp) so hyp offset does not compress member spread.
+    # Normalize rank_phys_col per-channel (member vs hyp) so hyp offset does not compress member spread.
     # Normalize q/pmi within qid (not formula) with lower-tail null imputation and Winsorized clipping.
-    z_su = _z_col(clean, "specuni_rag", ("qid", "hyp"), clip_val=5.0)
+    z_su = _z_col(clean, rank_phys_col, ("qid", "hyp"), clip_val=5.0)
     z_q = _z_col(clean, "q", ("qid",), clip_val=p.z_q_clip, null_z=p.z_q_null)
     z_pmi = _z_col(clean, "pmi", ("qid",), clip_val=p.z_q_clip, null_z=p.z_q_null)
 
@@ -1005,7 +1530,7 @@ def allocate_v10_native_slots(
         )
         rel_df = clean.select(
             "qid",
-            pl.col("specuni_rag").cast(pl.Float64).alias("__su"),
+            pl.col(rank_phys_col).cast(pl.Float64).alias("__su"),
             q_expr.alias("__q"),
             pmi_expr.alias("__pmi"),
         ).group_by("qid").agg(
@@ -1083,7 +1608,7 @@ def allocate_v10_native_slots(
     q_work = clean.select(
         "qid",
         "hyp",
-        pl.col("specuni_rag").cast(pl.Float64).alias("__su"),
+        pl.col(abs_phys_col).cast(pl.Float64).alias("__su"),
         pl.col("specuni_p_absent").cast(pl.Float64).alias("__pa"),
         f0_sel.alias("__f0"),
     ).with_columns(pl.Series("__u", u))
@@ -1187,6 +1712,8 @@ def allocate_v10_native_slots(
         "pi_p90": round(float(np.quantile(pi_q, 0.90)), 4),
         "p_absent_mean": round(float(np.mean(q_abs["pabs_q"].to_numpy())), 4),
         "dup_metric_key_qids": dup_qids,
+        "used_phys_consensus": bool(has_consensus),
+        "abs_phys_col": abs_phys_col,
     }
     return final_scores, top25, km, diag
 
@@ -1266,6 +1793,28 @@ def _filter_readable_pack_queries(
     return q_sub.with_columns(pl.Series("spectra", cleaned_scans, dtype=pl.List(pl.Int64))).filter(
         pl.col("spectra").list.len() > 0
     )
+
+
+def _align_hybrid_queries_to_capped(
+    hybrid_queries: Path | None,
+    q_sub: pl.DataFrame,
+    out_path: Path,
+) -> Path:
+    """Align `hybrid_queries` spectra lists to capped `q_sub` for active qids while keeping all non-shard qids."""
+    if hybrid_queries is None:
+        q_sub.write_parquet(out_path)
+        return out_path
+    hq = pl.read_parquet(check_unsealed(hybrid_queries), columns=["qid", "spectra"]).with_columns(
+        pl.col("qid").cast(pl.Int64)
+    )
+    cap_map = q_sub.select(pl.col("qid").cast(pl.Int64), pl.col("spectra").alias("_cap_spectra"))
+    aligned = (
+        hq.join(cap_map, on="qid", how="left", maintain_order="left")
+        .with_columns(pl.coalesce(["_cap_spectra", "spectra"]).alias("spectra"))
+        .select("qid", "spectra")
+    )
+    aligned.write_parquet(out_path)
+    return out_path
 
 
 def _ensure_nonnull_formulas(mat_slate: pl.DataFrame) -> pl.DataFrame:
@@ -1355,6 +1904,19 @@ def _write_empty_v10_outputs(
         for m_i in range(len(ckpt_paths)):
             for suffix in ("rag", "norag", "fwd", "pabs"):
                 pm_cols.append(empty_f64.alias(f"__m{m_i}_{suffix}"))
+        if cfg.orthogonal_physics.enabled:
+            if cfg.orthogonal_physics.w_e2e > 0.0:
+                pm_cols.append(empty_f64.alias("phys_e2e_tta"))
+            if cfg.orthogonal_physics.w_tc > 0.0:
+                pm_cols.append(empty_f64.alias("phys_tc_tta_norag"))
+            if cfg.orthogonal_physics.w_fwd40 > 0.0:
+                pm_cols.extend(
+                    [
+                        empty_f64.alias("phys_fwd40_tta_ll"),
+                        empty_f64.alias("phys_fwd40_unm_sum"),
+                        empty_f64.alias("phys_fwd40_bilat"),
+                    ]
+                )
         mat_slate.head(0).with_columns(pm_cols).write_parquet(out_dir / "shard_scores.parquet")
     pl.DataFrame(
         schema={"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "score": pl.Float64}
@@ -1390,6 +1952,8 @@ def _write_empty_v10_outputs(
             "coverage": 1.0,
             "models": [],
         },
+        "orthogonal_physics": None,
+        "consensus": None,
         "decision_s": 0.0,
         "decision": {"rows": 0, "queries": 0},
         "wall_s": wall_s,
@@ -1430,6 +1994,8 @@ def serve_v10_native(
     force_fp16: bool = True,
     preselected_slate: pl.DataFrame | None = None,
     skip_allocation: bool = False,
+    ortho_ckpts: OrthogonalPhysicsCheckpoints | None = None,
+    ortho_package_v7: Path | None = None,
 ) -> dict:
     """End-to-end `v10-Native` Zero-LGBM 100%-coverage Stage-2 serving pipeline.
 
@@ -1449,12 +2015,26 @@ def serve_v10_native(
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
 
+    resolved_ortho_ckpts = ortho_ckpts
+    if cfg.orthogonal_physics.enabled:
+        if resolved_ortho_ckpts is None and ortho_package_v7 is not None:
+            resolved_ortho_ckpts = OrthogonalPhysicsCheckpoints.from_package_v7(ortho_package_v7)
+        if resolved_ortho_ckpts is None:
+            raise ValueError("orthogonal_physics.enabled=True requires ortho_ckpts or ortho_package_v7")
+
     if force_fp16 and device.type == "cuda":
+        import casmi.device as precision
+        import casmi.forward.cascade as fwd_cascade
         from casmi.isoformer.kaggle_serve import configure_fp16
 
         configure_fp16()
+        precision.amp_dtype = lambda _device=None: torch.float16
+        precision.inference_autocast_dtype = lambda _device=None, fp32=False: None if fp32 else torch.float16
         torch.backends.cuda.enable_flash_sdp(False)
         torch.backends.cuda.enable_cudnn_sdp(False)
+        fwd_cascade._can_flex_cascade = lambda _dev: False
+        if hasattr(fwd_cascade, "_can_flex_dag"):
+            fwd_cascade._can_flex_dag = lambda _dev: False
         torch.use_deterministic_algorithms(False)
 
     # 1. Channel-balanced top-K unique metric_key selection (ZERO s2) or reuse preselected_slate
@@ -1541,10 +2121,12 @@ def serve_v10_native(
         #    Supports Union RAG (`SpecEmbed-ANN v1/v2` top-32 + `FlashHybrid` top-16 -> top-25 V4-clean donors)
         #    against `reference_root` (`data/library_open_v2`), or direct `hybrid_hits`.
         lib_sidecar: LibrarySidecar | None = None
+        lib_opts: dict | None = None
         lib_wall_s = 0.0
         union_rag_s = 0.0
         union_rag_tel: dict | None = None
         live_filter_stats: dict[str, int] | None = None
+        ortho_tel: dict | None = None
         use_union_rag = bool(
             query_store_dir is not None
             and reference_root is not None
@@ -1556,6 +2138,23 @@ def serve_v10_native(
             and reference_root is not None
             and hybrid_hits is not None
         )
+        # When v10.5 orthogonal physics is enabled, stratify extreme multi-scan outlier bags (>16 scans)
+        # before building mat_dir/queries.parquet & LibrarySidecar so E2E kinetics.edge_table stays <= 2.5 GiB VRAM.
+        q_sub_was_capped = False
+        if (
+            cfg.orthogonal_physics.enabled
+            and query_store_dir is not None
+            and int(cfg.orthogonal_physics.max_scans) > 0
+            and q_sub.height > 0
+            and int(q_sub["spectra"].list.len().max() or 0) > int(cfg.orthogonal_physics.max_scans)
+        ):
+            from casmi.spectra import SpectrumStore
+            from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack
+
+            q_sub = cap_query_spectra_for_pack(
+                q_sub, SpectrumStore(check_unsealed(query_store_dir)), max_scans=int(cfg.orthogonal_physics.max_scans)
+            )
+            q_sub_was_capped = True
         if want_live_lib:
             # Filter out candidates with unsupported elements / empty formula / morgan_cache=-1 before build_live_library
             mat_slate, live_filter_stats = _filter_valid_live_candidates(mat_slate, workers=workers)
@@ -1632,10 +2231,18 @@ def serve_v10_native(
                     use_fp16=force_fp16,
                 )
                 union_rag_s = round(float(union_rag_tel["wall_s"]), 2)
-                h_q = check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet")
+                h_q = (
+                    _align_hybrid_queries_to_capped(hybrid_queries, q_sub, tmp_p / "hybrid_queries_capped.parquet")
+                    if q_sub_was_capped
+                    else (check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet"))
+                )
             else:
                 h_hits = check_unsealed(hybrid_hits)
-                h_q = check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet")
+                h_q = (
+                    _align_hybrid_queries_to_capped(hybrid_queries, q_sub, tmp_p / "hybrid_queries_capped.parquet")
+                    if q_sub_was_capped
+                    else (check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet"))
+                )
             h_manifest = tmp_p / "hybrid_manifest.json"
             receipt.write(h_manifest, hybrid_binding(check_unsealed(query_store_dir), ref_r / "spectra_store", h_hits, h_q))
             lib_opts, _ = build_live_library(
@@ -1651,7 +2258,11 @@ def serve_v10_native(
                 hybrid_manifest=h_manifest,
                 donor_width=25,
             )
-            upgrade_live_library_to_v3(lib_opts["library_sidecar"], lib_opts["library_inputs"], workers)
+            v3_sha, topo_sha = upgrade_live_library_to_v3(
+                lib_opts["library_sidecar"], lib_opts["library_inputs"], workers
+            )
+            lib_opts["library_sha"] = v3_sha
+            lib_opts["library_topology_sha"] = topo_sha
             lib_sidecar = LibrarySidecar.open(
                 lib_opts["library_sidecar"],
                 lib_opts["library_inputs"],
@@ -1662,6 +2273,30 @@ def serve_v10_native(
                 topology=False,
             )
             lib_wall_s = round(time.monotonic() - t_lib, 2)
+        elif cfg.orthogonal_physics.enabled:
+            from casmi.e2s.kpack import rows_id as _kpack_rows_id
+
+            if not (mat_dir / "spectra").exists():
+                (mat_dir / "spectra").symlink_to(check_unsealed(spectra_dir).resolve())
+            (mat_dir / "build.json").write_text(
+                json.dumps(
+                    {
+                        "rows_id": _kpack_rows_id(packed_dir),
+                        "store": str(check_unsealed(query_store_dir).resolve()) if query_store_dir is not None else "",
+                    }
+                )
+            )
+            lib_rows = mat_slate.unique(["qid", "row"], keep="first", maintain_order=True).with_columns(
+                pl.format("R{}", pl.col("row")).alias("_lib_ik14")
+            )
+            lib_rows.select(
+                "qid",
+                pl.col("_lib_ik14").alias("ik14"),
+                "formula",
+                "row",
+                pl.lit(True).alias("ok"),
+            ).write_parquet(mat_dir / "table.parquet")
+            q_sub.write_parquet(mat_dir / "queries.parquet")
 
         # 4. Optional live V4-clean C1CandidateStore (`C1NeuralMatcher` or `C1PeakFormer`, auto-detected)
         active_c1 = c1_store
@@ -1864,6 +2499,28 @@ def serve_v10_native(
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
+        # 5b. Optional v10.5 100%-slate-coverage orthogonal physics stage (reuses mat_dir, zero repacking!)
+        if cfg.orthogonal_physics.enabled:
+            assert resolved_ortho_ckpts is not None
+            ortho_scores, ortho_tel = score_v10_native_orthogonal_physics(
+                ortho_cfg=cfg.orthogonal_physics,
+                ortho_ckpts=resolved_ortho_ckpts,
+                mat_dir=mat_dir,
+                packed_dir=packed_dir,
+                spectra_dir=check_unsealed(spectra_dir),
+                mat_slate=mat_slate,
+                q_sub=q_sub,
+                device=device,
+                workers=workers,
+                query_store_dir=query_store_dir,
+                lib_opts=lib_opts,
+                force_fp16=force_fp16,
+            )
+            if ortho_scores:
+                mat_slate = mat_slate.with_columns(
+                    [pl.Series(cname, arr, dtype=pl.Float64) for cname, arr in ortho_scores.items()]
+                )
+
     # Optional explicit FlashEntropySearch Tanimoto analog channel (`ana_tan`, `ana_s1`, withhold_own=True, t_min=0.30)
     ana_c2_tel: dict | None = None
     if hybrid_hits is not None and (flash_reference_root is not None or reference_root is not None):
@@ -1911,8 +2568,8 @@ def serve_v10_native(
             "format": "casmi-v10-native-serve-v1",
             "zero_lgbm": True,
             "zero_legacy_s2": True,
-            "zero_legacy_e0": True,
-            "zero_standalone_forward": True,
+            "zero_legacy_e0": not cfg.orthogonal_physics.enabled,
+            "zero_standalone_forward": not cfg.orthogonal_physics.enabled,
             "skip_allocation": True,
             "config": cfg.to_dict(),
             "selection_s": sel_s,
@@ -1925,6 +2582,8 @@ def serve_v10_native(
             "c1_live_s": c1_wall_s,
             "c1_live": c1_tel,
             "specuni": su_tel,
+            "orthogonal_physics": ortho_tel,
+            "consensus": None,
             "decision_s": 0.0,
             "decision": None,
             "wall_s": wall_s,
@@ -1939,6 +2598,10 @@ def serve_v10_native(
         pl.Series("specuni_p_absent", su_pabs),
     )
 
+    cons_tel: dict | None = None
+    if cfg.orthogonal_physics.enabled:
+        scored_slate, cons_tel = fuse_orthogonal_physics_consensus(scored_slate, cfg.orthogonal_physics)
+
     # 6. Low-DOF posterior + calibrated p_absent 25-slot allocation
     t_dec = time.monotonic()
     final_scores, top25, km, dec_diag = allocate_v10_native_slots(
@@ -1947,6 +2610,7 @@ def serve_v10_native(
         top_slots=cfg.top_slots,
         key_map=km,
         workers=workers,
+        preserve_specuni_cross_channel=cfg.orthogonal_physics.preserve_specuni_cross_channel,
     )
     dec_s = round(time.monotonic() - t_dec, 2)
 
@@ -1962,8 +2626,8 @@ def serve_v10_native(
         "format": "casmi-v10-native-serve-v1",
         "zero_lgbm": True,
         "zero_legacy_s2": True,
-        "zero_legacy_e0": True,
-        "zero_standalone_forward": True,
+        "zero_legacy_e0": not cfg.orthogonal_physics.enabled,
+        "zero_standalone_forward": not cfg.orthogonal_physics.enabled,
         "config": cfg.to_dict(),
         "selection_s": sel_s,
         "pack": pack_stats,
@@ -1975,6 +2639,8 @@ def serve_v10_native(
         "c1_live_s": c1_wall_s,
         "c1_live": c1_tel,
         "specuni": su_tel,
+        "orthogonal_physics": ortho_tel,
+        "consensus": cons_tel,
         "decision_s": dec_s,
         "decision": dec_diag,
         "wall_s": wall_s,

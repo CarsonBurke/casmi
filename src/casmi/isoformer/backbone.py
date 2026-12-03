@@ -235,7 +235,7 @@ def carrier_product_metadata(
     enabled &= (cls == 1) | (cls == 2) | (cls == 4)
     pmz = batch["u_pmz"].float()
     ce = batch["u_ce"].float()
-    finite = torch.isfinite(ce)
+    finite = torch.isfinite(ce) & (ce > 0.0)
     n_ce = finite.sum(-1)
     known_ce = n_ce > 0
     lo = torch.where(known_ce, torch.where(finite, ce, torch.inf).amin(-1), 0.0)

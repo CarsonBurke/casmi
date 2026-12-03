@@ -261,6 +261,8 @@ def stage_v10_dataset(
     library_gnps_dir: Path,
     out_dir: Path,
     dataset_slug: str = DATASET_SLUG,
+    orthogonal_physics: dict[str, object] | None = None,
+    rag_delta_cap: float | None = None,
 ) -> dict:
     for tag, p in specuni_ckpts:
         if not p.is_file():
@@ -377,11 +379,12 @@ def stage_v10_dataset(
         artifacts[rel] = _sha256_file(staging / rel)
 
     # 5. Write casmi-v10-release.json header
+    ortho_enabled = bool(orthogonal_physics and orthogonal_physics.get("enabled", False))
     header = {
         "format": "casmi-v10-release-v1",
         "arm_name": arm_name,
         "zero_lgbm": True,
-        "zero_legacy_engines": True,
+        "zero_legacy_engines": not ortho_enabled,
         "zero_nist": True,
         "zero_pc_sids": True,
         "git_head": _git_head(repo_root),
@@ -397,6 +400,8 @@ def stage_v10_dataset(
         "chunk_k": 32,
         "batch_queries": 2,
         "max_scans": 16,
+        "rag_delta_cap": float(rag_delta_cap) if rag_delta_cap is not None else None,
+        "orthogonal_physics": orthogonal_physics or {"enabled": False},
         "artifacts": artifacts,
     }
     (staging / "casmi-v10-release.json").write_text(json.dumps(header, indent=2, sort_keys=True) + "\n")
@@ -470,6 +475,18 @@ def main() -> None:
     ap.add_argument("--library-gnps", "--library", dest="library_gnps", type=Path, default=ROOT / "data/library_open_v2")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--dataset-slug", type=str, default=DATASET_SLUG)
+    ap.add_argument("--rag-delta-cap", type=float, default=None)
+    ap.add_argument(
+        "--orthogonal-physics",
+        action="store_true",
+        help="Enable v10.5 100%-coverage orthogonal physics consensus (loads 3 checkpoints from marvintmb/casmi-package-v7 without bloating casmi-v10-release)",
+    )
+    ap.add_argument("--ortho-w-e2e", type=float, default=0.30)
+    ap.add_argument("--ortho-w-tc", type=float, default=0.15)
+    ap.add_argument("--ortho-w-fwd40", type=float, default=0.30)
+    ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0)
+    ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
+    ap.add_argument("--ortho-e2e-max-candidates", type=int, default=96)
     args = ap.parse_args()
 
     specembed_ckpt = args.specembed_ckpt or (
@@ -491,6 +508,21 @@ def main() -> None:
         tag, path_s = item.split("=", 1)
         ckpts.append((tag.strip(), Path(path_s.strip())))
 
+    ortho_spec: dict[str, object] = (
+        {
+            "enabled": True,
+            "source_dataset": "marvintmb/casmi-package-v7",
+            "w_e2e": float(args.ortho_w_e2e),
+            "w_tc": float(args.ortho_w_tc),
+            "w_fwd40": float(args.ortho_w_fwd40),
+            "alpha_bilat": float(args.ortho_alpha_bilat),
+            "e2e_tta_mode": str(args.ortho_e2e_tta_mode),
+            "e2e_max_candidates": int(args.ortho_e2e_max_candidates),
+        }
+        if args.orthogonal_physics
+        else {"enabled": False}
+    )
+
     stage_v10_dataset(
         repo_root=args.repo_root,
         arm_name=args.arm_name,
@@ -501,6 +533,8 @@ def main() -> None:
         library_gnps_dir=args.library_gnps,
         out_dir=args.out,
         dataset_slug=args.dataset_slug,
+        orthogonal_physics=ortho_spec,
+        rag_delta_cap=args.rag_delta_cap,
     )
 
 

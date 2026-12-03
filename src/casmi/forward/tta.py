@@ -391,8 +391,8 @@ def single_ce_tensor(ce_scalar: torch.Tensor, max_ce: int = MAX_CE_VALUES) -> to
 
 
 def extract_stepped_components(ce: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, int]:
-    """Compact finite CE entries per spectrum to the left: returns (comp_ce (S, M), valid (S, M), max_m)."""
-    finite = torch.isfinite(ce)
+    """Compact finite positive CE entries per spectrum to the left: returns (comp_ce (S, M), valid (S, M), max_m)."""
+    finite = torch.isfinite(ce) & (ce > 0.0)
     counts = finite.sum(dim=1)
     max_m = max(1, int(counts.max().item())) if ce.numel() else 1
     # Stable sort placing finite entries first, preserving original order.

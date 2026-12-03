@@ -349,17 +349,25 @@ def test_transitive_ast_imports_and_kaggle_kernel_guards(tmp_path: Path) -> None
     kernel_txt = kernel_p.read_text(encoding="utf-8")
     meta = json.loads(meta_p.read_text(encoding="utf-8"))
 
-    # Zero legacy Stage-B engines or package-v7 in kernel & metadata
-    for forbidden in ("casmi-package-v7", "casmi-c3-v7.json", "e2e_tta", "fwd45", "fwd5", "treecross", "pc_sid"):
+    # v10.5 allows ONLY the 5 minimal pure-physics checkpoints from marvintmb/casmi-package-v7
+    # (ZERO LightGBM s2, ZERO stage2_v5/router/placement, ZERO writer_v4/v5, ZERO fwd45/fwd5, ZERO pc_sid!)
+    for forbidden in ("stage2_v5", "placement-v7", "v7_stage2_infer", "model_bundle", "fwd45", "fwd5", "pc_sid"):
         assert forbidden not in kernel_txt.lower(), f"Forbidden legacy token {forbidden!r} in v10 kernel"
-    assert "marvintmb/casmi-package-v7" not in meta["dataset_sources"]
+    assert "marvintmb/casmi-package-v7" in meta["dataset_sources"]
     assert "marvintmb/casmi-v10-release" in meta["dataset_sources"]
 
-    # Import kernel module and test fail-fast mount guard `unlocalized`
+    # Import kernel module and test fail-fast mount guard `unlocalized` + minimal V7_ORTHO_NEEDED list
     spec = importlib.util.spec_from_file_location("casmi_arm_v10_release_mod", kernel_p)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    assert set(mod.V7_ORTHO_NEEDED) == {
+        "engines.json",
+        "engines/e2e/ema_fixed.pt",
+        "engines/e2e_backbone/ema_5176.pt",
+        "engines/forward/ema_fixed.pt",
+        "engines/treecross/ema_fixed.pt",
+    }
 
     fake_input = tmp_path / "fake_kaggle_input"
     fake_input.mkdir()
@@ -946,4 +954,126 @@ def test_end_to_end_synthetic_hidden_set_all_9_traps(tmp_path: Path) -> None:
     assert rec_1["submission"]["sha256"] == rec_2["submission"]["sha256"]
     assert rec_1["submission"]["duplicate_metric_keys"] == 0
     assert rec_2["submission"]["duplicate_metric_keys"] == 0
+
+
+def test_v105_merge_shards_bit_exact_parity_and_v7_ortho_localize(tmp_path: Path) -> None:
+    """`v10.5` parent merge gives 0.0 ULP 2-shard vs 1-shard parity, and `localize_v7_ortho_engines` verifies SHA-256."""
+    import hashlib
+
+    import pytest
+
+    from casmi.v10_native.serve import (
+        OrthogonalPhysicsConfig,
+        V10NativeConfig,
+        allocate_v10_native_slots,
+        combine_specuni_ensemble,
+        fuse_orthogonal_physics_consensus,
+    )
+    from scripts.v10_release.run_v10_stage import _merge_shards_and_allocate
+
+    rng = np.random.default_rng(105)
+    smiles_pool = ["CCO", "CCCO", "CCCCO", "CC(C)O", "CC(=O)O", "CCOC"]
+    rows = []
+    for qid in (0, 1, 2, 3):
+        for i, smi in enumerate(smiles_pool):
+            is_hyp = i >= 4
+            rows.append(
+                {
+                    "qid": qid,
+                    "ik14": f"IK{qid}_{i}",
+                    "metric_key": f"MK{qid}_{i}",
+                    "smiles": smi,
+                    "member": not is_hyp,
+                    "written": i == 5,
+                    "hyp": is_hyp,
+                    "q": float(rng.normal(-4.0, 1.0)),
+                    "prior": -8.0,
+                    "f0": -1.5,
+                    "__m0_rag": float(rng.normal(0.0, 2.0)),
+                    "__m0_norag": float(rng.normal(0.0, 2.0)),
+                    "__m0_fwd": float(rng.normal(0.0, 1.0)),
+                    "__m0_pabs": 0.2,
+                    "__m1_rag": float(rng.normal(0.5, 1.5)),
+                    "__m1_norag": float(rng.normal(0.5, 1.5)),
+                    "__m1_fwd": float(rng.normal(0.0, 1.0)),
+                    "__m1_pabs": 0.3,
+                    "phys_e2e_tta": float(rng.normal(0.0, 2.0)),
+                    "phys_tc_tta_norag": float(rng.normal(0.0, 1.5)),
+                    "phys_fwd40_bilat": float(rng.normal(-40.0, 5.0)),
+                }
+            )
+    full_df = pl.DataFrame(rows).sort(["qid", "ik14", "metric_key"])
+    km = dict(full_df.select("smiles", "metric_key").unique().iter_rows())
+    ortho_cfg = OrthogonalPhysicsConfig(enabled=True, w_e2e=0.30, w_tc=0.15, w_fwd40=0.30)
+    cfg = V10NativeConfig(orthogonal_physics=ortho_cfg)
+
+    # 1-shard direct reference
+    grp = full_df["qid"].to_numpy()
+    rag, norag, fwd, pabs = combine_specuni_ensemble(
+        [full_df["__m0_rag"].to_numpy(), full_df["__m1_rag"].to_numpy()],
+        [full_df["__m0_norag"].to_numpy(), full_df["__m1_norag"].to_numpy()],
+        [full_df["__m0_fwd"].to_numpy(), full_df["__m1_fwd"].to_numpy()],
+        [full_df["__m0_pabs"].to_numpy(), full_df["__m1_pabs"].to_numpy()],
+        grp,
+        mode="global_sd",
+    )
+    pm_cols = [c for c in full_df.columns if c.startswith("__m")]
+    sc_1 = full_df.drop(pm_cols).with_columns(
+        pl.Series("specuni_rag", rag),
+        pl.Series("specuni_norag", norag),
+        pl.Series("specuni_fwd", fwd),
+        pl.Series("specuni_p_absent", pabs),
+    )
+    sc_1, _ = fuse_orthogonal_physics_consensus(sc_1, ortho_cfg)
+    v10_1, top25_1, _, _ = allocate_v10_native_slots(
+        sc_1, params=cfg.decision, top_slots=cfg.top_slots, key_map=km, workers=1
+    )
+
+    # 2-shard merge path
+    sh0 = tmp_path / "sh0"
+    sh1 = tmp_path / "sh1"
+    sh0.mkdir()
+    sh1.mkdir()
+    full_df.filter(pl.col("qid").is_in([0, 2])).write_parquet(sh0 / "shard_scores.parquet")
+    full_df.filter(pl.col("qid").is_in([1, 3])).write_parquet(sh1 / "shard_scores.parquet")
+    out_srv = tmp_path / "serve"
+    top25_2, dec2 = _merge_shards_and_allocate([sh0, sh1], 2, cfg=cfg, key_map=km, out_serve_dir=out_srv, workers=1)
+    sc_2 = pl.read_parquet(out_srv / "scored_slate.parquet")
+
+    assert dec2["used_phys_consensus"] is True
+    assert dec2["consensus"]["coverage"] == 1.0
+    np.testing.assert_allclose(v10_1, sc_2["v10_score"].to_numpy(), atol=0.0, rtol=0.0)
+    np.testing.assert_allclose(sc_1["phys_consensus"].to_numpy(), sc_2["phys_consensus"].to_numpy(), atol=0.0, rtol=0.0)
+    assert top25_1.sort("qid").equals(top25_2.sort("qid"))
+
+    # Verify localize_v7_ortho_engines SHA-256 verification (passes valid, rejects tampered)
+    kernel_p = REPO_ROOT / "kaggle/v10_release/casmi_arm_v10_release.py"
+    spec = importlib.util.spec_from_file_location("casmi_arm_v105_test_mod", kernel_p)
+    assert spec is not None and spec.loader is not None
+    kmod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kmod)
+
+    fake_v7 = tmp_path / "fake_v7"
+    manifest_files: dict[str, dict[str, object]] = {}
+    for rel in kmod.V7_ORTHO_NEEDED:
+        fp = fake_v7 / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        payload = f"payload:{rel}".encode()
+        fp.write_bytes(payload)
+        manifest_files[rel] = {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+    (fake_v7 / kmod.V7_PACKAGE).write_text(json.dumps({"files": manifest_files}))
+
+    old_tree = kmod.TREE
+    try:
+        kmod.TREE = tmp_path / "tree"
+        local_p = kmod.localize_v7_ortho_engines(fake_v7)
+        for rel in kmod.V7_ORTHO_NEEDED:
+            assert (local_p / rel).is_file()
+        # Tamper with one file -> must raise ValueError
+        (fake_v7 / "engines/e2e/ema_fixed.pt").write_bytes(b"corrupted")
+        with pytest.raises(ValueError, match="SHA256 mismatch"):
+            kmod.localize_v7_ortho_engines(fake_v7)
+    finally:
+        kmod.TREE = old_tree
+
 

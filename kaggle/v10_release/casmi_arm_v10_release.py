@@ -107,6 +107,16 @@ MAX_RANK = 25  # `casmi.metric.MAX_RANK`
 # The stage after each ranking level, which a pipeline that died after writing that level died in.
 NEXT = {"prior": "stage1", "stage1": "guided", "guided": "stage2", "stage2": "writer", "writer": "v10_release"}
 V10_RELEASE = "casmi-v10-release.json"
+V7_PACKAGE = "casmi-c3-v7.json"
+# Minimal 242 MiB pure-physics checkpoints read from marvintmb/casmi-package-v7 when v10.5 orthogonal_physics is enabled
+# (zero LightGBM s2, zero extra bundle bloat in casmi-v10-release)
+V7_ORTHO_NEEDED = (
+    "engines.json",
+    "engines/e2e/ema_fixed.pt",
+    "engines/e2e_backbone/ema_5176.pt",
+    "engines/forward/ema_fixed.pt",
+    "engines/treecross/ema_fixed.pt",
+)
 # A marked probe's share of molecules left without an answer, by the first stage that raised. Far enough apart that
 # a public score near .5 unmarked reads as one of about .40, .29, .19 or .05 (a stage's fallback level scores a
 # little under the release); a pipeline that raised before any level was written leaves every answer the fallback.
@@ -945,6 +955,31 @@ def atomic_publish(candidate: Path, out: Path, expected_sha256: str, expected_by
         raise
 
 
+def localize_v7_ortho_engines(v7_root: Path) -> Path:
+    """Copy ONLY the 5 minimal pure-physics files (~242 MiB) from `casmi-package-v7` with strict SHA-256 verification."""
+    t0 = time.monotonic()
+    moved = 0
+    v7_files_manifest = json.loads((v7_root / V7_PACKAGE).read_text()).get("files", {})
+    pkg_local = TREE / "input/package-v7"
+    pkg_local.mkdir(parents=True, exist_ok=True)
+    for rel in V7_ORTHO_NEEDED:
+        src = v7_root / rel
+        if not src.is_file():
+            raise FileNotFoundError(f"Missing required package-v7 orthogonal physics file: {src}")
+        dst = pkg_local / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        if rel in v7_files_manifest:
+            expected = v7_files_manifest[rel]
+            with dst.open("rb") as fh:
+                obs_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+            if dst.stat().st_size != expected["bytes"] or obs_sha != expected["sha256"]:
+                raise ValueError(f"package-v7 SHA256 mismatch after localize for {rel}")
+        moved += dst.stat().st_size
+    stamp(f"v10.5 orthogonal physics weights localized from package-v7: {moved / 1e6:.1f} MB in {time.monotonic() - t0:.1f}s")
+    return pkg_local
+
+
 def run_v10_release_stage(
     *,
     work: Path,
@@ -976,12 +1011,32 @@ def run_v10_release_stage(
             raise RuntimeError(f"Fail-fast mount guard tripped for v10-release: {stray_v10[:3]}")
 
         v10_header = json.loads((v10_local / V10_RELEASE).read_text())
+        ortho_cfg = v10_header.get("orthogonal_physics") or {}
+        ortho_enabled = bool(ortho_cfg.get("enabled", False))
+        pkg_v7_local: Path | None = None
+        if ortho_enabled:
+            with LANE.held("v10.5 ortho weights localize"):
+                v7_marker = find(V7_PACKAGE)
+                assert v7_marker is not None
+                pkg_v7_local = localize_v7_ortho_engines(v7_marker.parent)
+            stray_v7 = unlocalized(pkg_v7_local, [str(pkg_v7_local)])
+            if stray_v7:
+                raise RuntimeError(f"Fail-fast mount guard tripped for package-v7: {stray_v7[:3]}")
+
         stamp(
             "v10-release bundle verified: "
             + json.dumps(
                 {
                     k: v10_header[k]
-                    for k in ("arm_name", "git_head", "specuni_relpaths", "c1_relpath", "specembed_relpath", "top_k")
+                    for k in (
+                        "arm_name",
+                        "git_head",
+                        "specuni_relpaths",
+                        "c1_relpath",
+                        "specembed_relpath",
+                        "top_k",
+                        "orthogonal_physics",
+                    )
                     if k in v10_header
                 }
             )
@@ -1020,6 +1075,20 @@ def run_v10_release_stage(
             "--batch-queries", str(v10_header.get("batch_queries", 2)),
             "--max-scans", str(v10_header.get("max_scans", 16)),
         ]
+        if v10_header.get("rag_delta_cap") is not None:
+            cmd.extend(["--rag-delta-cap", str(v10_header["rag_delta_cap"])])
+        if ortho_enabled and pkg_v7_local is not None:
+            cmd.extend(
+                [
+                    "--ortho-package-v7", str(pkg_v7_local),
+                    "--ortho-w-e2e", str(ortho_cfg.get("w_e2e", 0.30)),
+                    "--ortho-w-tc", str(ortho_cfg.get("w_tc", 0.15)),
+                    "--ortho-w-fwd40", str(ortho_cfg.get("w_fwd40", 0.30)),
+                    "--ortho-alpha-bilat", str(ortho_cfg.get("alpha_bilat", 1.0)),
+                    "--ortho-e2e-tta-mode", str(ortho_cfg.get("e2e_tta_mode", "fast_v1")),
+                    "--ortho-e2e-max-candidates", str(ortho_cfg.get("e2e_max_candidates", 96)),
+                ]
+            )
 
         env = {
             **os.environ,

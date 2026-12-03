@@ -335,7 +335,7 @@ def score_panel_with_cache(
                     pol_x = 1 if chg_x > 0 else (0 if chg_x < 0 else 2)
                     ce_v = sp_ce[s_id]
                     ce_arr = np.atleast_1d(np.asarray(ce_v, dtype=np.float64))
-                    fin = ce_arr[np.isfinite(ce_arr)]
+                    fin = ce_arr[np.isfinite(ce_arr) & (ce_arr > 0.0)]
                     n_pk = int(sp_off[s_id + 1] - sp_off[s_id])
                     return (pol_x, int(sp_add[s_id]), float(fin.mean()) if len(fin) else -1.0, -n_pk, int(s_id))
 
