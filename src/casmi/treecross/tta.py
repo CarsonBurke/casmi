@@ -337,7 +337,7 @@ def evaluate_treecross_view(
     cand_valid = batch["cand_valid"].bool()
     n_scans_cap = int(s_valid.shape[1])
 
-    score, _, _, h_base = model._score_cross(
+    score, _, _, h_base, _ = model._score_cross(
         qp,
         mz,
         pmz,
