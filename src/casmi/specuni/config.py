@@ -130,6 +130,12 @@ class SpecUniConfig:
     use_peak_duel: bool = False
     peak_duel_dim: int = 64
 
+    # SpecUni v26-PhysicsUpgrade (all default False for 100% v1..v25 checkpoint backward compatibility)
+    use_bilat_unmatched: bool = False  # Explicit bilateral unexplained-peak penalty log(1 - unmatched_obs + eps)
+    use_zeroce_multice_head1: bool = False  # Eval-only Head-1 Multi-CE {10,20,40,60} eV Bayesian TTA when CE=NaN/0
+    use_frag_tree_pair_bias: bool = False  # Candidate-specific FragTree parent-child + NL-cascade pairwise peak edges
+    use_peak_residual_duel: bool = False  # PeakDuel v2: O(K x P) per-peak explanation-residual cross-candidate attention
+
     # Pure-physics MS/MS spectrum denoising mode ("raw", "A", "B", "C", "AB", "AC", "BC", "ABC")
     # Persisted in checkpoint config so Stage-2a, Stage-2b, and Eval always maintain exact parity!
     denoise_mode: str = "raw"

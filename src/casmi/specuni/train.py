@@ -520,6 +520,10 @@ def run_profile(args: argparse.Namespace) -> None:
         atom_peak_gate_init=float(getattr(args, "atom_peak_gate_init", 0.0)),
         use_peak_duel=bool(getattr(args, "use_peak_duel", False)),
         peak_duel_dim=int(getattr(args, "peak_duel_dim", 64)),
+        use_bilat_unmatched=bool(getattr(args, "use_bilat_unmatched", False)),
+        use_zeroce_multice_head1=bool(getattr(args, "use_zeroce_multice_head1", False)),
+        use_frag_tree_pair_bias=bool(getattr(args, "use_frag_tree_pair_bias", False)),
+        use_peak_residual_duel=bool(getattr(args, "use_peak_residual_duel", False)),
         use_in_context_library=args.in_context_library,
         in_ctx_drop_prob=args.in_ctx_drop_prob,
         use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -1004,6 +1008,10 @@ def run_stage2a(args: argparse.Namespace) -> None:
             atom_peak_gate_init=float(getattr(args, "atom_peak_gate_init", 0.0)),
             use_peak_duel=bool(getattr(args, "use_peak_duel", False)),
             peak_duel_dim=int(getattr(args, "peak_duel_dim", 64)),
+            use_bilat_unmatched=bool(getattr(args, "use_bilat_unmatched", False)),
+            use_zeroce_multice_head1=bool(getattr(args, "use_zeroce_multice_head1", False)),
+            use_frag_tree_pair_bias=bool(getattr(args, "use_frag_tree_pair_bias", False)),
+            use_peak_residual_duel=bool(getattr(args, "use_peak_residual_duel", False)),
             denoise_mode=str(getattr(args, "denoise_mode", "raw")),
             use_in_context_library=args.in_context_library,
             in_ctx_drop_prob=args.in_ctx_drop_prob,
@@ -1026,9 +1034,15 @@ def run_stage2a(args: argparse.Namespace) -> None:
                 )
             elif bool(getattr(args, "init_head1_only", False)):
                 n_loaded = model.load_head1_from_specuni_ckpt(Path(args.init_ckpt))
+                n_lce = (
+                    model.load_latent_ce_from_specuni_ckpt(Path(args.init_ckpt))
+                    if bool(getattr(args, "init_latent_ce", False))
+                    else 0
+                )
                 ema.load_state_dict(model.state_dict())
                 print(
-                    f"[stage2a] --init-head1-only: loaded ONLY forward_v5 ({n_loaded} tensors) from {args.init_ckpt}; "
+                    f"[stage2a] --init-head1-only: loaded forward_v5 ({n_loaded} tensors)"
+                    f"{f' + latent_ce_est ({n_lce} tensors)' if n_lce else ''} from {args.init_ckpt}; "
                     f"all other modules freshly initialized (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})",
                     flush=True,
                 )
@@ -1082,6 +1096,12 @@ def run_stage2a(args: argparse.Namespace) -> None:
         new_prefix_list.append("atom_peak.")
     if cfg.use_peak_duel:
         new_prefix_list.append("duel_head.peak_duel.")
+    if cfg.use_bilat_unmatched:
+        new_prefix_list.extend(("bilat_w_raw", "bilat_bag_in.", "duel_head.scan_bilat_in."))
+    if cfg.use_frag_tree_pair_bias:
+        new_prefix_list.append("frag_tree_bias.")
+    if cfg.use_peak_residual_duel:
+        new_prefix_list.append("duel_head.peak_residual_duel.")
     new_prefixes = tuple(new_prefix_list)
     param_groups = build_specuni_param_groups(
         model,
@@ -1441,6 +1461,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
     c_r_cross_0 = torch.empty((N_bags, C), dtype=torch.float32)
     c_r_rec = torch.zeros((N_bags, C), dtype=torch.float32) if cfg.use_recycle else None
     c_r_gf = torch.zeros((N_bags, C), dtype=torch.float32) if cfg.use_grammar_free_nl else None
+    c_s_bilat = torch.zeros((N_bags, C), dtype=torch.float32) if cfg.use_bilat_unmatched else None
     c_expl = torch.empty((N_bags, C), dtype=torch.float32)
     c_unm = torch.empty((N_bags, C), dtype=torch.float32)
     c_gate = torch.empty((N_bags,), dtype=torch.float32)
@@ -1475,7 +1496,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
     def _commit_cached(pending_item: tuple | None) -> None:
         if pending_item is None:
             return
-        pi0, pi1, sc_c, hb_c, qp_c, gt_c, m_cpu, has_rec, has_gf = pending_item
+        pi0, pi1, sc_c, hb_c, qp_c, gt_c, m_cpu, has_rec, has_gf, has_bilat = pending_item
         c_h_base[pi0:pi1] = hb_c
         c_qp[pi0:pi1] = qp_c
         c_gate[pi0:pi1] = gt_c
@@ -1492,6 +1513,9 @@ def run_stage2b(args: argparse.Namespace) -> None:
             s_idx += 1
         if has_gf and c_r_gf is not None:
             c_r_gf[pi0:pi1] = sc_c[s_idx]
+            s_idx += 1
+        if has_bilat and c_s_bilat is not None:
+            c_s_bilat[pi0:pi1] = sc_c[s_idx]
         c_cvalid[pi0:pi1] = m_cpu["cand_valid"]
         c_cfid[pi0:pi1] = m_cpu["cand_formula_id"]
         c_truth[pi0:pi1] = m_cpu["truth_idx"]
@@ -1530,17 +1554,20 @@ def run_stage2b(args: argparse.Namespace) -> None:
             ]
             has_rec = (c_r_rec is not None) and (out.r_rec is not None)
             has_gf = (c_r_gf is not None) and (out.r_gf is not None)
+            has_bilat = (c_s_bilat is not None) and (out.s_bilat is not None)
             if has_rec:
                 scalar_list.append(out.r_rec.float())
             if has_gf:
                 scalar_list.append(out.r_gf.float())
+            if has_bilat:
+                scalar_list.append(out.s_bilat.float())
             scalars_cpu = torch.stack(scalar_list, dim=0).nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).to("cpu", non_blocking=use_cuda)
             hb_cpu = out.h_base.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().to("cpu", non_blocking=use_cuda)
             qp_cpu = out.qp.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().to("cpu", non_blocking=use_cuda)
             gt_cpu = out.bag_spec_gate.float().nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).to("cpu", non_blocking=use_cuda)
             del out, raw, meta
             _commit_cached(pending)
-            pending = (i0, i1, scalars_cpu, hb_cpu, qp_cpu, gt_cpu, meta_cpu, has_rec, has_gf)
+            pending = (i0, i1, scalars_cpu, hb_cpu, qp_cpu, gt_cpu, meta_cpu, has_rec, has_gf, has_bilat)
             idx_s += 1
             if (idx_s % 200 == 0) or (i1 == N_bags):
                 print(f"[stage2b cache] {i1:,}/{N_bags:,} bags cached in {time.monotonic()-t0:.1f}s", flush=True)
@@ -1630,6 +1657,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
         rc0_b = c_r_cross_0[idx_t].to(device, non_blocking=True)
         r_rec_b = c_r_rec[idx_t].to(device, non_blocking=True) if c_r_rec is not None else None
         r_gf_b = c_r_gf[idx_t].to(device, non_blocking=True) if c_r_gf is not None else None
+        s_bilat_b = c_s_bilat[idx_t].to(device, non_blocking=True) if c_s_bilat is not None else None
         expl_b = c_expl[idx_t].to(device, non_blocking=True)
         unm_b = c_unm[idx_t].to(device, non_blocking=True)
         gate_b = c_gate[idx_t].to(device, non_blocking=True)
@@ -1660,6 +1688,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 library=lib_ev,
                 r_rec=r_rec_b,
                 r_gf=r_gf_b,
+                s_bilat=s_bilat_b,
                 score_0=score0_ctx,
             )
             loss_out = compute_specuni_loss(
@@ -1734,6 +1763,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
                     library=lib_perm,
                     r_rec=r_rec_b[:pb] if r_rec_b is not None else None,
                     r_gf=r_gf_b[:pb] if r_gf_b is not None else None,
+                    s_bilat=s_bilat_b[:pb] if s_bilat_b is not None else None,
                     score_0=score0_ctx[:pb],
                 )
                 l_sg = r_cross_swapguard_loss(
@@ -1819,6 +1849,10 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--atom-peak-gate-init", type=float, default=0.0)
     sp_p.add_argument("--use-peak-duel", action="store_true")
     sp_p.add_argument("--peak-duel-dim", type=int, default=64)
+    sp_p.add_argument("--use-bilat-unmatched", action="store_true")
+    sp_p.add_argument("--use-zeroce-multice-head1", action="store_true")
+    sp_p.add_argument("--use-frag-tree-pair-bias", action="store_true")
+    sp_p.add_argument("--use-peak-residual-duel", action="store_true")
     sp_p.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_p.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
@@ -1869,6 +1903,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--freeze-bottom-gnn", type=int, default=0)
     sp_2a.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False, help="Freeze Head-1 (forward_v5) completely (eval + no_grad + bit-identical EMA)")
     sp_2a.add_argument("--init-head1-only", action=argparse.BooleanOptionalAction, default=False, help="When --init-ckpt is set, load ONLY forward_v5.* weights and keep all other modules freshly initialized")
+    sp_2a.add_argument("--init-latent-ce", action=argparse.BooleanOptionalAction, default=False, help="With --init-head1-only, also load shape-matching latent_ce_est.* weights from --init-ckpt")
     sp_2a.add_argument("--init-head1-and-duel", action=argparse.BooleanOptionalAction, default=False, help="When --init-ckpt is set, load forward_v5.* and compatible duel_head.* weights while keeping new peak_duel/cross_layers/atom_peak/spec/absent freshly initialized")
     sp_2a.add_argument("--l2sp-weight", type=float, default=1e-2, help="L2-SP anchor weight on trainable forward_v5 params (0 disables)")
     sp_2a.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
@@ -1892,6 +1927,10 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--atom-peak-gate-init", type=float, default=0.0, help="Initial LayerScale value for AtomPeak res_gate (default 0.0)")
     sp_2a.add_argument("--use-peak-duel", action="store_true", help="Enable PeakDuel per-peak competitive differential in SpecUniDuelHead")
     sp_2a.add_argument("--peak-duel-dim", type=int, default=64)
+    sp_2a.add_argument("--use-bilat-unmatched", action="store_true", help="Enable bilateral unexplained-peak penalty log(1 - unmatched_obs + eps)")
+    sp_2a.add_argument("--use-zeroce-multice-head1", action="store_true", help="Enable eval-only Head-1 Multi-CE {10,20,40,60} eV Bayesian TTA when CE=NaN/0")
+    sp_2a.add_argument("--use-frag-tree-pair-bias", action="store_true", help="Enable candidate-specific FragTree parent-child + NL-cascade pairwise peak edges")
+    sp_2a.add_argument("--use-peak-residual-duel", action="store_true", help="Enable PeakDuel v2 O(K x P) per-peak explanation-residual cross-candidate attention")
     sp_2a.add_argument("--denoise-mode", type=str, default="raw", help="Pure-physics SpecDenoise mode (raw, A, B, C, AB, AC, BC, ABC)")
     sp_2a.add_argument("--expanded-v4-data", action=argparse.BooleanOptionalAction, default=False, help="Stream 235k strictly V4-clean owners + 3.0M unblocked rivals")
     sp_2a.add_argument("--expanded-v4-frac", type=float, default=0.80, help="Per-bag probability of sampling from V4ExpandedBagSource vs S3")

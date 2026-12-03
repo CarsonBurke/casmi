@@ -69,6 +69,7 @@ from casmi.spectra import MAX_CE_VALUES
 from casmi.specuni.config import SpecUniConfig
 from casmi.specuni.ionize_head import N_BAG_ION_FEATURES, IonizeSubHead, score_ionize_bag_torch
 from casmi.treecross.model import (
+    _NEUTRAL_LOSS_MASSES,
     N_BUDGET_FEATURES,
     N_CLEAVED_FEATURES,
     N_PREC_ISO_FEATURES,
@@ -161,6 +162,62 @@ class SpecUniOut(NamedTuple):
     ce_true_eff: torch.Tensor | None = None  # (S,) float32 target calibrated CE_eff for aux supervision
     ce_has_true: torch.Tensor | None = None  # (S,) float32 mask of valid known-CE scans for aux loss
     mass_cal_bag: torch.Tensor | None = None  # (B_q, C, 3) float32 (delta_s_hat/10, ppm_mad/10, cal_gain/10)
+    s_bilat: torch.Tensor | None = None  # (B_q, C) float32 calibrated bilateral unexplained-peak penalty
+
+
+N_BILAT_UNMATCHED_FEATURES = 4
+_MULTICE_ZEROCE_GRID: tuple[float, ...] = (10.0, 20.0, 40.0, 60.0)
+_MULTICE_ZEROCE_PRIOR: tuple[float, ...] = (0.40, 0.15, 0.15, 0.15, 0.15)
+
+
+def compute_bilat_unmatched_features(
+    peak_spec: torch.Tensor,  # (Q,) int64
+    spec_valid: torch.Tensor,  # (S,) bool
+    w_safe: torch.Tensor,  # (Q,) float32 grass-safe sqrt-intensity
+    resp: torch.Tensor,  # (Q,) float32 per-peak explanation responsibility in [0, 1]
+    supported: torch.Tensor,  # (Q,) bool/float32 hard 2-cut mass support
+    *,
+    eps: float = 0.02,
+    presorted: bool = True,
+) -> torch.Tensor:
+    """Compute 4-dim smooth bilateral unexplained-peak log-penalties `(S, 4)` from Head-1 outputs.
+
+    Channels (each in `[log(eps/(1+eps)), 0.0]`, exact `0.0` when all observed peaks are explained):
+      0: `log(1 - unm_obs_lin + eps) - log(1 + eps)`   (linear-intensity soft unexplained fraction)
+      1: `log(1 - unm_obs_sqrt + eps) - log(1 + eps)`  (sqrt-intensity soft unexplained fraction)
+      2: `log(1 - unm_hard_lin + eps) - log(1 + eps)`  (linear-intensity zero-match hard unexplained fraction)
+      3: `log(1 - max_unm_lin + eps) - log(1 + eps)`   (brightest unexplained observed peak veto)
+    """
+    S = int(spec_valid.shape[0])
+    ps = peak_spec.long().clamp(0, max(0, S - 1))
+    pv = spec_valid[ps] & (ps < S - 1) & (w_safe > 0.0)
+
+    w_s = torch.where(pv, w_safe.float().clamp(min=0.0), torch.zeros_like(w_safe, dtype=torch.float32))
+    w_s_tot = _seg_sum(w_s, ps, S, presorted=presorted).clamp(min=1e-8)
+    w_sn = w_s / w_s_tot[ps]
+
+    w_l = w_s * w_s
+    w_l_tot = _seg_sum(w_l, ps, S, presorted=presorted).clamp(min=1e-12)
+    w_ln = w_l / w_l_tot[ps]
+
+    unm_r = (1.0 - resp.float().clamp(0.0, 1.0)) * pv.float()
+    unm_h = (1.0 - supported.float().clamp(0.0, 1.0)) * pv.float()
+
+    unm_obs_lin = _seg_sum(w_ln * unm_r, ps, S, presorted=presorted).clamp(0.0, 1.0)
+    unm_obs_sqrt = _seg_sum(w_sn * unm_r, ps, S, presorted=presorted).clamp(0.0, 1.0)
+    unm_hard_lin = _seg_sum(w_ln * unm_h, ps, S, presorted=presorted).clamp(0.0, 1.0)
+    max_unm_raw = _seg_max(w_ln * unm_r, ps, S, pv)
+    max_unm_lin = torch.where(max_unm_raw.isfinite(), max_unm_raw.clamp(0.0, 1.0), torch.zeros_like(max_unm_raw))
+
+    log_norm = math.log(1.0 + float(eps))
+    b_obs_lin = torch.log((1.0 - unm_obs_lin).clamp(min=0.0) + float(eps)) - log_norm
+    b_obs_sqrt = torch.log((1.0 - unm_obs_sqrt).clamp(min=0.0) + float(eps)) - log_norm
+    b_hard_lin = torch.log((1.0 - unm_hard_lin).clamp(min=0.0) + float(eps)) - log_norm
+    b_bright = torch.log((1.0 - max_unm_lin).clamp(min=0.0) + float(eps)) - log_norm
+
+    has_peaks = (w_s_tot > 1e-7) & spec_valid
+    feat = torch.stack((b_obs_lin, b_obs_sqrt, b_hard_lin, b_bright), dim=-1)
+    return torch.where(has_peaks[:, None], feat, torch.zeros_like(feat))
 
 
 N_BREAKDOWN_FEATURES = 9
@@ -452,6 +509,247 @@ class PeakDuelBlock(nn.Module):
             return delta_z
 
 
+class FragTreeCascadePairBias(nn.Module):
+    """Candidate-specific fragmentation-tree parent-child + neutral-loss cascade pairwise peak bias (`O(N_pair)`).
+
+    Combines ONE BF16 GEMM (`overlap = M @ M.T`, ~0.08 ms) over candidate `c`'s real Head-1 fragment
+    atom bitmasks with exact FP64 O(B_q) chemical neutral-loss bank matching (32 universal + NP losses):
+      - Graph parent-child containment (`cont_ji`, `cont_ij`), Jaccard core overlap, complementary halves
+      - Directed cleavage cascade (`mz_i > mz_j` & `M_j subset M_i`, and reverse)
+      - Chemical-NL-verified graph cascade (`nl_hit(|mz_i - mz_j|) * cascade_ij / ji`)
+      - Signed fragment atom-count drop `(sz_i - sz_j) / n_atoms`
+    Strictly zero-init last layer -> exact step-0 identity, 100% candidate-permutation equivariant.
+    """
+
+    N_FEAT = 10
+
+    def __init__(self, n_heads: int):
+        super().__init__()
+        self.n_heads = int(n_heads)
+        self.register_buffer("nl_masses", torch.tensor(_NEUTRAL_LOSS_MASSES, dtype=torch.float64), persistent=False)
+        self.in_proj = nn.Linear(self.N_FEAT, 24)
+        self.out_proj = nn.Linear(24, self.n_heads)
+        nn.init.zeros_(self.out_proj.weight)
+        nn.init.zeros_(self.out_proj.bias)
+
+    def forward(
+        self,
+        frag_mask: torch.Tensor,  # (N_pair, P, A)
+        n_atoms: torch.Tensor,  # (N_pair,)
+        mz: torch.Tensor,  # (B_q, P) float64/float32
+        peak_valid: torch.Tensor,  # (B_q, P) bool
+        B_q: int,
+        C: int,
+    ) -> torch.Tensor:
+        N_pair, P = frag_mask.shape[:2]
+        dev = frag_mask.device
+        act_dtype = frag_mask.dtype
+
+        # 1. O(B_q) exact FP64 directed mass-order & 32-NL hit indicator
+        with torch.autocast(dev.type, enabled=False):
+            mz64 = mz.double()
+            both_q = peak_valid[:, :, None] & peak_valid[:, None, :]
+            dmz = mz64[:, :, None] - mz64[:, None, :]  # (B_q, P, P)
+            abs_dmz = dmz.abs()
+            max_mz = torch.maximum(mz64[:, :, None], mz64[:, None, :]).clamp(min=1.0)
+            sigma_nl = torch.clamp(15e-6 * max_mz, min=0.004)
+            nl_diff = (abs_dmz[..., None] - self.nl_masses[None, None, None, :]) / sigma_nl[..., None]
+            nl_hit = torch.exp(-0.5 * nl_diff.square()).amax(dim=-1).float() * both_q.float()
+            dir_ij = torch.sigmoid((dmz - 0.5) / 0.25).float() * both_q.float()
+            dir_ji = torch.sigmoid((-dmz - 0.5) / 0.25).float() * both_q.float()
+
+        # 2. O(N_pair) candidate-specific graph fragment overlap via ONE BF16/FP16 GEMM
+        overlap = torch.bmm(frag_mask, frag_mask.transpose(1, 2)).float()
+        with torch.autocast(dev.type, enabled=False):
+            sz = frag_mask.float().sum(dim=-1)  # (N_pair, P)
+            sz_i = sz[:, :, None]
+            sz_j = sz[:, None, :]
+            both = ((sz_i > 0.5) & (sz_j > 0.5)).float()
+            cont_ji = (overlap / sz_j.clamp(min=1.0)).clamp(0.0, 1.0) * both
+            cont_ij = (overlap / sz_i.clamp(min=1.0)).clamp(0.0, 1.0) * both
+            jacc = (overlap / (sz_i + sz_j - overlap).clamp(min=1.0)).clamp(0.0, 1.0) * both
+            disjoint = (overlap < 0.5).float()
+            na = n_atoms.float().clamp(min=1.0)[:, None, None]
+            comp = disjoint * ((sz_i + sz_j) / na).clamp(max=1.5) * both
+            delta_sz = ((sz_i - sz_j) / na).clamp(-1.0, 1.0) * both
+
+            dir_ij_p = dir_ij[:, None].expand(B_q, C, P, P).reshape(N_pair, P, P)
+            dir_ji_p = dir_ji[:, None].expand(B_q, C, P, P).reshape(N_pair, P, P)
+            nl_hit_p = nl_hit[:, None].expand(B_q, C, P, P).reshape(N_pair, P, P)
+
+            cascade_ij = cont_ji * dir_ij_p
+            cascade_ji = cont_ij * dir_ji_p
+            nl_cascade_ij = cascade_ij * nl_hit_p
+            nl_cascade_ji = cascade_ji * nl_hit_p
+
+            feat = torch.stack(
+                (cont_ji, cont_ij, jacc, comp, both, cascade_ij, cascade_ji, nl_cascade_ij, nl_cascade_ji, delta_sz),
+                dim=-1,
+            )
+
+        h = F.gelu(self.in_proj(feat.to(act_dtype)))  # (N_pair, P, P, 24)
+        w2 = self.out_proj.weight.to(h.dtype).expand(N_pair, -1, -1)  # (N_pair, H, 24)
+        b2 = self.out_proj.bias.to(h.dtype)[None, :, None]
+        return (torch.bmm(w2, h.flatten(1, 2).transpose(1, 2)) + b2).view(N_pair, self.n_heads, P, P)
+
+
+class PeakResidualDuelBlock(nn.Module):
+    """PeakDuel v2 (`use_peak_residual_duel=True`): O(K x P) per-peak explanation-residual comparative attention.
+
+    Directly compares per-peak explanation residuals across all `K` candidates in the same bag:
+      - Linear-intensity unexplained residual `U_lin = w_lin * (1 - resp)` & leave-one-out best rival diff
+      - Responsibility, gain, hard support, `log_p_det`, calibrated `dmz_ppm` & cross-candidate disagreement `std_k`
+      - 1-layer `CandidateAxisBlock` along `K` independently at every peak `p` fused with spectrum peak context `qp`
+      - 4-head diagnostic-peak attention pooling biased by linear intensity + cross-candidate disagreement
+    Strictly candidate-permutation equivariant & mean-centered across `K`.
+    """
+
+    N_PK_FEAT = 18
+
+    def __init__(self, d_spec: int, d_duel: int, d_pd: int = 64, n_heads: int = 4, gate_init: float = 0.05):
+        super().__init__()
+        self.d_pd = int(d_pd)
+        self.qp_ln = nn.LayerNorm(d_spec)
+        self.qp_proj = nn.Linear(d_spec, self.d_pd, bias=False)
+        self.feat_in = nn.Sequential(nn.LayerNorm(self.N_PK_FEAT), nn.Linear(self.N_PK_FEAT, self.d_pd))
+        self.cand_attn = CandidateAxisBlock(self.d_pd, n_heads, layerscale_init=0.28)
+        self.pool_q = nn.Linear(self.d_pd, 4)
+        self.pool_w_alpha = nn.Parameter(torch.tensor([1.0, 0.5, 0.25, 0.0]))
+        self.pool_dis_alpha = nn.Parameter(torch.tensor([0.5, 1.0, 0.5, 0.0]))
+        in_dim = 8 + 4 * self.d_pd
+        self.out_mlp = nn.Sequential(
+            nn.LayerNorm(in_dim),
+            nn.Linear(in_dim, d_duel),
+            nn.SiLU(),
+            nn.Linear(d_duel, d_duel),
+        )
+        nn.init.normal_(self.out_mlp[-1].weight, std=0.02)
+        nn.init.zeros_(self.out_mlp[-1].bias)
+        self.res_gate = nn.Parameter(torch.full((d_duel,), float(gate_init)))
+
+    def forward(
+        self,
+        *,
+        resp_p: torch.Tensor,  # (B, K, P) detached Head-1 responsibility
+        gain_p: torch.Tensor,  # (B, K, P) detached Head-1 LL gain
+        supp_p: torch.Tensor,  # (B, K, P) detached Head-1 hard support
+        lpd_p: torch.Tensor,  # (B, K, P) detached Head-1 log_p_det / 10
+        dmz_p: torch.Tensor,  # (B, K, P) detached Head-1 calibrated/raw dmz_ppm
+        qp: torch.Tensor,  # (B, P, d_spec)
+        w_in: torch.Tensor,  # (B, P)
+        pv_in: torch.Tensor,  # (B, P) bool
+        cand_valid: torch.Tensor,  # (B, K) bool
+    ) -> torch.Tensor:
+        B, K, P = resp_p.shape
+        dev = resp_p.device
+        act_dtype = torch.get_autocast_dtype(dev.type) if torch.is_autocast_enabled(dev.type) else self.qp_proj.weight.dtype
+
+        with torch.autocast(dev.type, enabled=False):
+            valid_cp = (cand_valid[:, :, None] & pv_in[:, None, :]).float()
+            w_p = w_in.float().clamp(min=0.0) * pv_in.float()
+            w_norm = w_p / w_p.sum(dim=-1, keepdim=True).clamp(min=1e-6)  # (B, P)
+            w_sq = w_p * w_p
+            w_lin = w_sq / w_sq.sum(dim=-1, keepdim=True).clamp(min=1e-12)  # (B, P)
+            w_b1p = w_norm[:, None, :]
+            wl_b1p = w_lin[:, None, :]
+
+            E = resp_p.detach().float().clamp(0.0, 1.0) * valid_cp
+            G = gain_p.detach().float().asinh() * valid_cp
+            S = supp_p.detach().float().clamp(0.0, 1.0) * valid_cp
+            L = lpd_p.detach().float().clamp(-3.0, 0.5) * valid_cp
+            D = dmz_p.detach().float().clamp(0.0, 3.0) * valid_cp
+            U_lin = wl_b1p * (1.0 - E) * valid_cp  # linear unexplained peak mass
+
+            mean_E = _masked_mean_k(E, cand_valid, dim=1)
+            mean_G = _masked_mean_k(G, cand_valid, dim=1)
+            mean_S = _masked_mean_k(S, cand_valid, dim=1)
+            mean_D = _masked_mean_k(D, cand_valid, dim=1)
+            mean_U = _masked_mean_k(U_lin, cand_valid, dim=1)
+
+            delta_E_max = (E - _leave_one_out_max(E, cand_valid)) * valid_cp
+            delta_E_mean = (E - mean_E) * valid_cp
+            delta_G_max = (G - _leave_one_out_max(G, cand_valid)) * valid_cp
+            delta_G_mean = (G - mean_G) * valid_cp
+            # Positive when candidate leaves MORE linear peak intensity unexplained than its best rival
+            loo_min_U = -_leave_one_out_max(-U_lin, cand_valid)
+            delta_U_min = (U_lin - loo_min_U) * valid_cp
+            delta_U_mean = (U_lin - mean_U) * valid_cp
+            delta_S_mean = (S - mean_S) * valid_cp
+            delta_L_max = (L - _leave_one_out_max(L, cand_valid)).clamp(-2.0, 2.0) * valid_cp
+            delta_D_mean = (D - mean_D).clamp(-2.0, 2.0) * valid_cp
+
+            # Cross-candidate disagreement std at each peak (strictly candidate-symmetric)
+            std_E = _masked_mean_k(delta_E_mean.square(), cand_valid, dim=1).clamp(min=1e-8).sqrt()  # (B, 1, P)
+            std_G = _masked_mean_k(delta_G_mean.square(), cand_valid, dim=1).clamp(min=1e-8).sqrt()  # (B, 1, P)
+
+            # 8 global residual summary scalars (B, K, 8)
+            pos_u_e = (w_b1p * F.relu(delta_E_max)).sum(dim=-1)
+            neg_m_e = (w_b1p * F.relu(-delta_E_max)).sum(dim=-1)
+            mean_d_e = (w_b1p * delta_E_mean).sum(dim=-1)
+            unexpl_lin_sum = U_lin.sum(dim=-1)
+            unexpl_lin_diff = delta_U_mean.sum(dim=-1)
+            pos_u_g = (w_b1p * F.relu(delta_G_max)).sum(dim=-1)
+            neg_m_g = (w_b1p * F.relu(-delta_G_max)).sum(dim=-1)
+            mean_d_g = (w_b1p * delta_G_mean).sum(dim=-1)
+            scalars = torch.stack(
+                (pos_u_e, neg_m_e, mean_d_e, unexpl_lin_sum, unexpl_lin_diff, pos_u_g, neg_m_g, mean_d_g), dim=-1
+            )
+
+            # 18 per-peak comparative features -> (B, P, K, 18)
+            log_wl = (torch.log(w_lin.clamp(min=1e-5)) / 10.0)[:, None, :].expand(B, K, P) * valid_cp
+            feat_bkp = torch.stack(
+                (
+                    E,
+                    delta_E_max,
+                    delta_E_mean,
+                    G,
+                    delta_G_max,
+                    delta_G_mean,
+                    U_lin * 5.0,
+                    delta_U_min * 5.0,
+                    delta_U_mean * 5.0,
+                    S,
+                    delta_S_mean,
+                    L,
+                    delta_L_max,
+                    D,
+                    delta_D_mean,
+                    std_E.expand(B, K, P) * valid_cp,
+                    std_G.expand(B, K, P) * valid_cp,
+                    log_wl,
+                ),
+                dim=-1,
+            )  # (B, K, P, 18)
+            feat_bpk = feat_bkp.permute(0, 2, 1, 3).contiguous()  # (B, P, K, 18)
+
+            log_wl_bpk = torch.log(w_lin.clamp(min=1e-5))[:, :, None, None]  # (B, P, 1, 1)
+            dis_bpk = torch.log1p(std_E.squeeze(1) + std_G.squeeze(1))[:, :, None, None]  # (B, P, 1, 1)
+
+        # Fuse spectrum peak context + per-peak comparative features & run O(K x P) CandidateAxisBlock
+        qp_p = self.qp_proj(self.qp_ln(qp.to(act_dtype)))  # (B, P, d_pd)
+        valid_pk = pv_in[:, :, None] & cand_valid[:, None, :]  # (B, P, K)
+        h_pk = (self.feat_in(feat_bpk.to(act_dtype)) + qp_p[:, :, None, :]) * valid_pk[..., None].to(act_dtype)
+        h_pk = self.cand_attn(h_pk.reshape(B * P, K, self.d_pd), valid_pk.reshape(B * P, K)).view(B, P, K, self.d_pd)
+
+        # 4-head diagnostic-peak attention pooling over P
+        with torch.autocast(dev.type, enabled=False):
+            p_logits = (
+                self.pool_q(h_pk.to(self.pool_q.weight.dtype)).float()
+                + self.pool_w_alpha[None, None, None, :].float() * log_wl_bpk
+                + self.pool_dis_alpha[None, None, None, :].float() * dis_bpk
+            )  # (B, P, K, 4)
+            any_p = pv_in.any(dim=-1, keepdim=True)  # (B, 1)
+            safe_p = pv_in | (~any_p & (torch.arange(P, device=dev)[None, :] == 0))
+            p_logits = p_logits.masked_fill(~safe_p[:, :, None, None], -1e9)
+            p_attn = torch.softmax(p_logits, dim=1) * pv_in[:, :, None, None].float()  # (B, P, K, 4)
+            pooled = torch.einsum("bpkh,bpkd->bkhd", p_attn, h_pk.float()).reshape(B, K, 4 * self.d_pd)
+
+            feat = torch.cat((scalars, pooled), dim=-1)
+            delta_z = self.out_mlp(feat.to(self.out_mlp[0].weight.dtype)).float() * self.res_gate.float()[None, None, :]
+            delta_z = (delta_z - _masked_mean_k(delta_z, cand_valid, dim=1)) * cand_valid[:, :, None].float()
+            return delta_z
+
+
 class AtomPeakCrossAttn(nn.Module):
     """Fine-grained Atom-to-Peak Cross-Attention (`use_atom_peak=True`).
 
@@ -581,6 +879,14 @@ class SpecUniDuelHead(nn.Module):
         else:
             self.obs_mass_cal_in = None
             self.scan_mass_cal_in = None
+        if cfg.use_bilat_unmatched:
+            self.scan_bilat_in: nn.Sequential | None = nn.Sequential(
+                nn.Linear(2 * N_BILAT_UNMATCHED_FEATURES, 32), nn.GELU(), nn.Linear(32, d)
+            )
+            nn.init.zeros_(self.scan_bilat_in[-1].weight)
+            nn.init.zeros_(self.scan_bilat_in[-1].bias)
+        else:
+            self.scan_bilat_in = None
         self.obs_in = nn.Sequential(nn.Linear(obs_in, d), nn.LayerNorm(d), nn.SiLU())
         self.abs_in = nn.Sequential(nn.Linear(abs_in, d), nn.LayerNorm(d), nn.SiLU())
 
@@ -651,6 +957,12 @@ class SpecUniDuelHead(nn.Module):
             if cfg.use_peak_duel
             else None
         )
+        # SpecUni v26-PhysicsUpgrade: PeakDuel v2 O(K x P) per-peak explanation-residual comparative attention
+        self.peak_residual_duel: PeakResidualDuelBlock | None = (
+            PeakResidualDuelBlock(d_spec=cfg.d_spec, d_duel=d, d_pd=cfg.peak_duel_dim, n_heads=4, gate_init=0.05)
+            if cfg.use_peak_residual_duel
+            else None
+        )
 
         # Pairwise duel MLP: 5*d (Z_i, Z_j, Z_i-Z_j, Z_i*Z_j, Zmax_i-Zmax_j) + 4*dh (h_i, h_j, h_i-h_j, h_i*h_j) + 12 D_ij
         pair_in = 5 * d + 4 * dh + 12
@@ -701,8 +1013,12 @@ class SpecUniDuelHead(nn.Module):
         scan_obs_feat: torch.Tensor | None = None,
         dmz_ppm_cal: torch.Tensor | None = None,
         scan_mass_cal: torch.Tensor | None = None,
+        scan_bilat: torch.Tensor | None = None,
         peak_duel_resp: torch.Tensor | None = None,
         peak_duel_gain: torch.Tensor | None = None,
+        peak_duel_supp: torch.Tensor | None = None,
+        peak_duel_lpd: torch.Tensor | None = None,
+        peak_duel_dmz: torch.Tensor | None = None,
         peak_duel_qp: torch.Tensor | None = None,
         peak_duel_w: torch.Tensor | None = None,
         peak_duel_pv: torch.Tensor | None = None,
@@ -890,6 +1206,11 @@ class SpecUniDuelHead(nn.Module):
         if self.scan_mass_cal_in is not None and scan_mass_cal is not None:
             smc = scan_mass_cal.detach().masked_fill(~gv[:, :, None], 0.0)
             z_scan = z_scan + self.scan_mass_cal_in(smc.to(dtype))
+        if self.scan_bilat_in is not None and scan_bilat is not None:
+            sb_raw = scan_bilat.detach().float().masked_fill(~gv[:, :, None], 0.0)
+            sb_diff = (sb_raw - _masked_mean_k(sb_raw, gv, dim=1)) * gv[:, :, None].float()
+            sb_in = torch.cat((sb_raw, sb_diff), dim=-1)
+            z_scan = z_scan + self.scan_bilat_in(sb_in.to(dtype))
         z_scan = (z_scan - _masked_mean_k(z_scan, gv, dim=1)) * gv[:, :, None].to(dtype)
 
         # 4. 2D Multi-Scan Breakdown Kinetics & Scan-Reliability Gate
@@ -1055,6 +1376,28 @@ class SpecUniDuelHead(nn.Module):
             Z = Z + self.peak_duel(
                 resp_p=peak_duel_resp,
                 gain_p=peak_duel_gain,
+                qp=peak_duel_qp,
+                w_in=peak_duel_w,
+                pv_in=peak_duel_pv,
+                cand_valid=bag_cand_valid,
+            )
+        if (
+            self.peak_residual_duel is not None
+            and peak_duel_resp is not None
+            and peak_duel_gain is not None
+            and peak_duel_supp is not None
+            and peak_duel_lpd is not None
+            and peak_duel_dmz is not None
+            and peak_duel_qp is not None
+            and peak_duel_w is not None
+            and peak_duel_pv is not None
+        ):
+            Z = Z + self.peak_residual_duel(
+                resp_p=peak_duel_resp,
+                gain_p=peak_duel_gain,
+                supp_p=peak_duel_supp,
+                lpd_p=peak_duel_lpd,
+                dmz_p=peak_duel_dmz,
                 qp=peak_duel_qp,
                 w_in=peak_duel_w,
                 pv_in=peak_duel_pv,
@@ -1618,6 +1961,28 @@ class SpecUni(nn.Module):
             self.mass_cal_peak_in = None
             self.mass_cal_bag_in = None
 
+        # SpecUni v26-PhysicsUpgrade: Explicit Bilateral Unexplained-Peak Penalty (`use_bilat_unmatched=True`)
+        if cfg.use_bilat_unmatched:
+            self.bilat_w_raw: nn.Parameter | None = nn.Parameter(
+                torch.tensor(
+                    [
+                        math.log(math.exp(0.15) - 1.0),
+                        math.log(math.exp(0.15) - 1.0),
+                        math.log(math.exp(0.08) - 1.0),
+                        math.log(math.exp(0.08) - 1.0),
+                    ],
+                    dtype=torch.float32,
+                )
+            )
+            self.bilat_bag_in: nn.Sequential | None = nn.Sequential(
+                nn.Linear(N_BILAT_UNMATCHED_FEATURES, 32), nn.GELU(), nn.Linear(32, d)
+            )
+            nn.init.zeros_(self.bilat_bag_in[-1].weight)
+            nn.init.zeros_(self.bilat_bag_in[-1].bias)
+        else:
+            self.bilat_w_raw = None
+            self.bilat_bag_in = None
+
         # SpecUni v11-grammarfree: Grammar-Free Peak-to-Atom & Neutral-Loss Scoring Channel
         self.grammar_free_nl: GrammarFreeNLChannel | None = (
             GrammarFreeNLChannel(
@@ -1655,6 +2020,9 @@ class SpecUni(nn.Module):
             NeutralLossPairBias(cfg.cross_heads, use_triangle=cfg.use_nl_triangle)
             if cfg.use_nl_pair_bias
             else None
+        )
+        self.frag_tree_bias: FragTreeCascadePairBias | None = (
+            FragTreeCascadePairBias(cfg.cross_heads) if cfg.use_frag_tree_pair_bias else None
         )
         if cfg.use_in_context_library:
             self.in_ctx_fusion: LibraryAnalogFusion | None = LibraryAnalogFusion(
@@ -1850,6 +2218,41 @@ class SpecUni(nn.Module):
         if missing or unexpected:
             raise RuntimeError(f"Head-1 load mismatch from {ckpt_path}: missing={missing}, unexpected={unexpected}")
         return len(fwd_sd)
+
+    def load_latent_ce_from_specuni_ckpt(self, ckpt_path: Path) -> int:
+        """Load shape-matching `latent_ce_est.*` weights from a SpecUni checkpoint (returns tensor count)."""
+        if self.latent_ce_est is None:
+            return 0
+        ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        sd = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
+        prefix = "latent_ce_est."
+        cur = self.latent_ce_est.state_dict()
+        lce_sd: dict[str, torch.Tensor] = {}
+        for k, v in sd.items():
+            if k.startswith(prefix):
+                sub_k = k[len(prefix) :]
+                if sub_k.startswith("_orig_mod."):
+                    sub_k = sub_k[len("_orig_mod.") :]
+                if sub_k in cur and cur[sub_k].shape == v.shape:
+                    lce_sd[sub_k] = v
+        if not lce_sd:
+            return 0
+        missing, unexpected = self.latent_ce_est.load_state_dict(lce_sd, strict=False)
+        if unexpected:
+            raise RuntimeError(f"LatentCE load unexpected keys from {ckpt_path}: {unexpected}")
+        return len(lce_sd)
+
+    def compute_bilat_unmatched_score(
+        self,
+        bilat_bag: torch.Tensor | None,  # (B_q, C, 4)
+        cand_valid: torch.Tensor,  # (B_q, C) bool
+    ) -> torch.Tensor | None:
+        """Compute non-positive calibrated bilateral unexplained-peak penalty `(B_q, C)`."""
+        if self.bilat_w_raw is None or bilat_bag is None:
+            return None
+        w = F.softplus(self.bilat_w_raw.float())  # (4,) > 0
+        sc = (bilat_bag.detach().float() * w[None, None, :]).sum(dim=-1)
+        return torch.where(cand_valid, sc, torch.zeros_like(sc))
 
     def load_head1_and_duel_from_specuni_ckpt(self, ckpt_path: Path) -> tuple[int, int, list[str]]:
         """Load `forward_v5.*` (strictly) AND compatible `duel_head.*` weights from a SpecUni checkpoint.
@@ -2388,6 +2791,40 @@ class SpecUni(nn.Module):
             else:
                 dmz_ppm_cal = delta_s_hat = ppm_mad = ppm_cal_gain = mass_cal_inst = None
 
+            if self.cfg.use_bilat_unmatched:
+                bilat_unm_feat: torch.Tensor | None = compute_bilat_unmatched_features(
+                    peak_spec, fwd_batch["spec_valid"], w_safe, resp, supported, presorted=presorted
+                )
+            else:
+                bilat_unm_feat = None
+
+            multice_bilateral_ll: torch.Tensor | None = None
+            multice_bilat_unm: torch.Tensor | None = None
+            missing_ce_inst: torch.Tensor | None = None
+            if (not self.training) and self.cfg.use_zeroce_multice_head1:
+                ce_chk = indexed["ce"] if ce_orig is None else ce_orig
+                has_ce_chk = (torch.isfinite(ce_chk) & (ce_chk > 0.0)).any(dim=-1)
+                missing_ce_mask = (~has_ce_chk) & fwd_batch["spec_valid"]
+                if bool(missing_ce_mask.any().item()):
+                    multice_bilateral_ll, multice_bilat_unm = self._eval_head1_multice_views(
+                        projected=projected,
+                        gb_spec=gb_spec,
+                        cond_base=cond_base,
+                        indexed=indexed,
+                        full=full,
+                        fwd_batch=fwd_batch,
+                        w_safe=w_safe,
+                        f_obs=f_obs,
+                        offset_eff=offset_eff,
+                        missing_ce=missing_ce_mask,
+                        bilateral_ll_0=bilateral_ll,
+                        bilat_unm_0=bilat_unm_feat,
+                        edges=edges,
+                        hits=hits,
+                        presorted=presorted,
+                    )
+                    missing_ce_inst = missing_ce_mask
+
         out_d = {
             "spec_ll": spec_ll,
             "bilateral_ll": bilateral_ll,
@@ -2431,6 +2868,13 @@ class SpecUni(nn.Module):
             out_d["ppm_mad"] = ppm_mad
             out_d["ppm_cal_gain"] = ppm_cal_gain
             out_d["mass_cal_inst"] = mass_cal_inst
+        if bilat_unm_feat is not None:
+            out_d["bilat_unm_feat"] = bilat_unm_feat
+        if multice_bilateral_ll is not None:
+            out_d["multice_bilateral_ll"] = multice_bilateral_ll
+            out_d["missing_ce_inst"] = missing_ce_inst
+            if multice_bilat_unm is not None:
+                out_d["multice_bilat_unm"] = multice_bilat_unm
         if ce_hat is not None:
             out_d["ce_hat"] = ce_hat
             out_d["ce_true_eff"] = ce_true_eff
@@ -2650,6 +3094,147 @@ class SpecUni(nn.Module):
                 presorted=presorted,
             )
             return measured["spec_ll"] + fwd.cfg.absence_weight * smooth_log_m
+
+    @torch.no_grad()
+    def _eval_head1_multice_views(
+        self,
+        *,
+        projected: torch.Tensor,
+        gb_spec: torch.Tensor,
+        cond_base: torch.Tensor,
+        indexed: dict[str, torch.Tensor],
+        full: dict[str, torch.Tensor],
+        fwd_batch: dict[str, torch.Tensor],
+        w_safe: torch.Tensor,
+        f_obs: torch.Tensor,
+        offset_eff: torch.Tensor,
+        missing_ce: torch.Tensor,
+        bilateral_ll_0: torch.Tensor,
+        bilat_unm_0: torch.Tensor | None,
+        edges: int,
+        hits: int = 4,
+        presorted: bool = True,
+        ce_grid: tuple[float, ...] = _MULTICE_ZEROCE_GRID,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Eval-only Head-1 Multi-CE {10,20,40,60} eV views for missing-CE scans reusing `projected` ONCE."""
+        fwd = self.forward_v5
+        row_spec = indexed["row_spec"]
+        pair_row = indexed["pair_row"]
+        pair_spec = row_spec[pair_row]
+        pair_frag_idx = indexed["pair_frag"]
+        peak_spec = indexed["peak_spec"]
+        R = int(row_spec.shape[0])
+        S_inst = int(fwd_batch["spec_valid"].shape[0])
+        n_pairs = int(pair_frag_idx.shape[0])
+        dev = row_spec.device
+        pair_chunk = 400_000
+        all_bits = torch.full((R,), (1 << ITEMS) - 1, dtype=torch.int64, device=dev)
+
+        ll_views: list[torch.Tensor] = [bilateral_ll_0.float()]
+        bu_views: list[torch.Tensor] | None = [bilat_unm_0.float()] if bilat_unm_0 is not None else None
+
+        for e_val in ce_grid:
+            ce_v = indexed["ce"].clone()
+            fill_v = torch.full_like(ce_v, float("nan"))
+            fill_v[:, 0] = float(e_val)
+            ce_v = torch.where(missing_ce[:, None], fill_v, ce_v)
+
+            with torch.autocast(dev.type, enabled=False):
+                ce_eff_v, live_v, log_pi_v, has_ce_v = fwd.obs.calibrate_ce(
+                    ce_v, indexed["precursor_mz"], indexed["domain_id"]
+                )
+                gamma_e_v, beta_e_v = fwd.energy_cond(ce_eff_v, has_ce_v)
+                K_E = int(ce_eff_v.shape[1])
+                active_ks = [k for k in range(K_E) if bool(live_v[:, k].any().item())]
+
+            row_logits_k_v = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
+            if n_pairs > pair_chunk:
+                for p0 in range(0, n_pairs, pair_chunk):
+                    p1 = min(p0 + pair_chunk, n_pairs)
+                    ps_c = pair_spec[p0:p1]
+                    pf_c = pair_frag_idx[p0:p1]
+                    pr_c = pair_row[p0:p1]
+                    px_c = gather(projected, pf_c)
+                    g_c, b_c = gather(gb_spec, ps_c, presorted=False).chunk(2, dim=-1)
+                    hp_c = px_c * (1.0 + torch.tanh(g_c)) + b_c
+                    hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
+                    with torch.autocast(dev.type, enabled=False):
+                        for k in active_ks:
+                            ck = fwd._energy_capped(hi_c, gamma_e_v[:, k], beta_e_v[:, k], ps_c)
+                            sub = segment_lse_2d(ck, pr_c, R, presorted=False, all_finite=False)
+                            row_logits_k_v[k] = torch.logaddexp(row_logits_k_v[k], sub)
+            else:
+                pair_x = gather(projected, pair_frag_idx)
+                g_base, b_base = gather(gb_spec, pair_spec, presorted=presorted).chunk(2, dim=-1)
+                h_pair = pair_x * (1.0 + torch.tanh(g_base)) + b_base
+                h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
+                with torch.autocast(dev.type, enabled=False):
+                    for k in active_ks:
+                        ck = fwd._energy_capped(h_in, gamma_e_v[:, k], beta_e_v[:, k], pair_spec)
+                        row_logits_k_v[k] = segment_lse_2d(ck, pair_row, R, presorted=presorted, all_finite=True)
+
+            noise_v = fwd.noise_logits(indexed, cond_base, ce_eff=ce_eff_v, live=live_v, has_ce=has_ce_v).contiguous()
+            with torch.autocast(dev.type, enabled=False):
+                log_p_all_v, _ = fwd.combine_energies_and_observe(
+                    row_logits_k_v,
+                    all_bits,
+                    full["row_mass"],
+                    full["spec_pmz"],
+                    row_spec,
+                    full["domain_id"],
+                    live_v,
+                    log_pi_v,
+                    f_obs,
+                    presorted=presorted,
+                )
+                measured_v = match_likelihood(
+                    full | {"peak_w": w_safe},
+                    log_p_all_v.contiguous(),
+                    noise_v,
+                    offset_eff,
+                    fwd.obs.log_sigma_ppm,
+                    fwd.obs.log_sigma_abs,
+                    edges=edges,
+                    hits=hits,
+                    per_peak=True,
+                    peak_signal=(bu_views is not None),
+                    edge_table=True,
+                )
+                log_p_det_v, item_valid_v = fwd.combine_energies_and_observe(
+                    row_logits_k_v,
+                    measured_v["item_valid"],
+                    full["row_mass"],
+                    full["spec_pmz"],
+                    row_spec,
+                    full["domain_id"],
+                    live_v,
+                    log_pi_v,
+                    f_obs,
+                    presorted=presorted,
+                )
+                smooth_log_m_v, _ = fwd.censored_absence_score(
+                    log_p_det_v,
+                    item_valid_v,
+                    measured_v["e_item"].long(),
+                    measured_v["edges"],
+                    row_spec,
+                    full["spec_valid"],
+                    presorted=presorted,
+                )
+                bilat_v = measured_v["spec_ll"] + fwd.cfg.absence_weight * smooth_log_m_v
+                ll_views.append(torch.where(missing_ce, bilat_v.float(), bilateral_ll_0.float()))
+                if bu_views is not None:
+                    pv_v = fwd_batch["spec_valid"][peak_spec] & (peak_spec < S_inst - 1)
+                    sig_v = measured_v["peak_signal"]
+                    supp_v = sig_v.isfinite() & pv_v
+                    lr_v = torch.where(supp_v, sig_v + fwd_batch["log_range"][peak_spec], torch.full_like(sig_v, -40.0))
+                    resp_v = torch.where(supp_v, torch.sigmoid(lr_v - noise_v), torch.zeros_like(lr_v))
+                    bu_v = compute_bilat_unmatched_features(
+                        peak_spec, fwd_batch["spec_valid"], w_safe, resp_v, supp_v, presorted=presorted
+                    )
+                    bu_views.append(torch.where(missing_ce[:, None], bu_v.float(), bilat_unm_0.float()))
+
+        return torch.stack(ll_views, dim=0), (torch.stack(bu_views, dim=0) if bu_views is not None else None)
 
     def _cleaved_bond_features(
         self,
@@ -2902,6 +3487,10 @@ class SpecUni(nn.Module):
             pair_bias = bnl if bnl is not None else torch.zeros((B_q, self.cfg.cross_heads, P, P), dtype=x.dtype, device=x.device)
             pair_bias = pair_bias.masked_fill(~(peak_valid[:, None, None, :] | eye_p), neg_p)
             pair_bias = pair_bias.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P).contiguous()
+        if self.frag_tree_bias is not None:
+            bt = self.frag_tree_bias(frag_mask, n_atoms, mz, peak_valid, B_q, C).to(x.dtype)
+            pair_bias = (pair_bias + bt).clamp(min=neg_p)
+            pair_bias = pair_bias.masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), neg_p).contiguous()
 
         cos_q, sin_q = self.cross_rope.angles(mz)
         cos_p = cos_q.repeat_interleave(C, dim=0)
@@ -2977,6 +3566,7 @@ class SpecUni(nn.Module):
         B_q: int,
         C: int,
         mass_cal_bag: torch.Tensor | None = None,
+        bilat_bag: torch.Tensor | None = None,
     ) -> torch.Tensor:
         N_pair, P = p_valid_pair.shape
         h_peak = self._pool_peaks(x, p_valid_pair)
@@ -3003,6 +3593,8 @@ class SpecUni(nn.Module):
             h_flat = h_flat + self.budget_proj(b_feat.to(h_flat.dtype))
         if self.mass_cal_bag_in is not None and mass_cal_bag is not None:
             h_flat = h_flat + self.mass_cal_bag_in(mass_cal_bag.reshape(N_pair, 3).to(h_flat.dtype))
+        if self.bilat_bag_in is not None and bilat_bag is not None:
+            h_flat = h_flat + self.bilat_bag_in(bilat_bag.reshape(N_pair, N_BILAT_UNMATCHED_FEATURES).to(h_flat.dtype))
         return h_flat.view(B_q, C, -1)
 
     def _apply_in_context_library(
@@ -3128,6 +3720,7 @@ class SpecUni(nn.Module):
         polarity: torch.Tensor | None = None,
         mass_cal_peak: torch.Tensor | None = None,
         mass_cal_bag: torch.Tensor | None = None,
+        bilat_bag: torch.Tensor | None = None,
         checkpoint_layers: bool = False,
         return_recycle_ctx: bool = False,
     ) -> tuple:
@@ -3142,6 +3735,8 @@ class SpecUni(nn.Module):
             mass_cal_peak = mass_cal_peak.detach()
         if mass_cal_bag is not None:
             mass_cal_bag = mass_cal_bag.detach()
+        if bilat_bag is not None:
+            bilat_bag = bilat_bag.detach()
 
         (
             x, a_init, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p,
@@ -3214,7 +3809,7 @@ class SpecUni(nn.Module):
         h_base = self._head2_post(
             x, a, a_init, p_valid_pair, a_valid, n_atoms,
             w_pair, pmz, si_pair, n_scans_cap, ann_matched_p, fc_flat, fs_flat, n_frags_p,
-            phys_bag_summary, B_q, C, mass_cal_bag=mass_cal_bag,
+            phys_bag_summary, B_q, C, mass_cal_bag=mass_cal_bag, bilat_bag=bilat_bag,
         )
         if self.atom_peak is not None:
             delta_ap = self.atom_peak(
@@ -3422,6 +4017,7 @@ class SpecUni(nn.Module):
         library: LibraryEvidence | None,
         r_rec: torch.Tensor | None = None,  # (B_q, C) cached recycled delta when use_recycle=True
         r_gf: torch.Tensor | None = None,  # (B_q, C) cached Grammar-Free NL residual when use_grammar_free_nl=True
+        s_bilat: torch.Tensor | None = None,  # (B_q, C) cached bilateral unexplained-peak score when use_bilat_unmatched=True
         score_0: torch.Tensor | None = None,  # (B_q, C) detached norag score for unified C1 readout calibration
     ) -> SpecUniOut:
         """Fast frozen-trunk Stage-2b / RAG readout directly from cached `h_base` + Head 1/3 outputs."""
@@ -3438,7 +4034,7 @@ class SpecUni(nn.Module):
                         if r_gf is not None:
                             rc_nr = rc_nr + r_gf.float()
                         rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
-                        score_0 = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid)
+                        score_0 = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat)
             specuni_ctx = (score_0.detach(), explained_bag.detach(), bag_spec_gate.detach())
 
         h = h_base
@@ -3462,7 +4058,7 @@ class SpecUni(nn.Module):
             if r_gf is not None:
                 r_cross = r_cross + r_gf.float()
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
-            score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid)
+            score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
             max_lib_sim = None
             if library is not None and hasattr(library, "donor") and library.donor is not None and library.donor.shape[1] > 0:
                 max_lib_sim = library.donor[..., 0].float().amax(dim=1)
@@ -3488,6 +4084,7 @@ class SpecUni(nn.Module):
             unmatched_bag=unmatched_bag,
             lib_out=lib_out,
             h_base=h_base,
+            s_bilat=s_bilat,
         )
 
     def run_head4_absent(
@@ -3567,9 +4164,13 @@ class SpecUni(nn.Module):
         r_cross: torch.Tensor,
         s_duel: torch.Tensor,
         cand_valid: torch.Tensor,
+        *,
+        s_bilat: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Unified score: `beta_fwd * LL_fwd + beta_ion * LL_ion + r_cross + s_duel`."""
+        """Unified score: `beta_fwd * LL_fwd + beta_ion * LL_ion + r_cross + s_duel (+ s_bilat)`."""
         sc = self.beta_fwd * ll_fwd.float() + self.beta_ion * ll_ion.float() + r_cross.float() + s_duel.float()
+        if s_bilat is not None:
+            sc = sc + s_bilat.float()
         return torch.where(cand_valid, sc, torch.zeros_like(sc))
 
     def score_ionize(
@@ -3663,6 +4264,62 @@ class SpecUni(nn.Module):
             explained_bag = (expl_sum / cnt_bc).view(B_q, C)
             unmatched_bag = (unm_sum / cnt_bc).view(B_q, C)
 
+            # SpecUni v26-PhysicsUpgrade: Aggregate 4-dim bilateral unexplained-peak penalty & optional eval-only Multi-CE Zero-CE Head-1 marginalization
+            bilat_bag: torch.Tensor | None = None
+            if self.cfg.use_bilat_unmatched and "bilat_unm_feat" in fwd_ev:
+                bf_inst = fwd_ev["bilat_unm_feat"].detach().float() * iv_f[:, None]
+                bf_sum = torch.zeros((B_q * C, N_BILAT_UNMATCHED_FEATURES), dtype=torch.float32, device=dev).scatter_add_(
+                    0, flat_bc[:, None].expand(-1, N_BILAT_UNMATCHED_FEATURES), bf_inst
+                )
+                bilat_bag = (bf_sum / cnt_bc[:, None]).view(B_q, C, N_BILAT_UNMATCHED_FEATURES)
+                bilat_bag = bilat_bag * cand_valid[..., None].float()
+
+            if (not self.training) and "multice_bilateral_ll" in fwd_ev:
+                mc_ll_inst = fwd_ev["multice_bilateral_ll"].float()  # (V, S)
+                V_mc = int(mc_ll_inst.shape[0])
+                mc_ll_list = []
+                for v_i in range(V_mc):
+                    v_sum = torch.zeros(B_q * C, dtype=torch.float32, device=dev).scatter_add_(
+                        0, flat_bc, mc_ll_inst[v_i] * iv_f
+                    )
+                    mc_ll_list.append(torch.where(cand_valid, (v_sum / cnt_bc).view(B_q, C), torch.zeros_like(ll_fwd)))
+                ll_mc_stack = torch.stack(mc_ll_list, dim=0)  # (V, B_q, C)
+
+                bu_mc_stack: torch.Tensor | None = None
+                eff_mc_stack = ll_mc_stack
+                if bilat_bag is not None and "multice_bilat_unm" in fwd_ev:
+                    mc_bu_inst = fwd_ev["multice_bilat_unm"].float()  # (V, S, 4)
+                    bu_list = []
+                    eff_list = []
+                    for v_i in range(V_mc):
+                        bv_sum = torch.zeros(
+                            (B_q * C, N_BILAT_UNMATCHED_FEATURES), dtype=torch.float32, device=dev
+                        ).scatter_add_(
+                            0, flat_bc[:, None].expand(-1, N_BILAT_UNMATCHED_FEATURES), mc_bu_inst[v_i] * iv_f[:, None]
+                        )
+                        bv = (bv_sum / cnt_bc[:, None]).view(B_q, C, N_BILAT_UNMATCHED_FEATURES) * cand_valid[..., None].float()
+                        bu_list.append(bv)
+                        sb_v = self.compute_bilat_unmatched_score(bv, cand_valid)
+                        eff_list.append(ll_mc_stack[v_i] + (sb_v if sb_v is not None else 0.0))
+                    bu_mc_stack = torch.stack(bu_list, dim=0)  # (V, B_q, C, 4)
+                    eff_mc_stack = torch.stack(eff_list, dim=0)
+
+                # Query-shared candidate-permutation-invariant Bayesian posterior over {stock, 10, 20, 40, 60} eV
+                lse_mc = torch.logsumexp(eff_mc_stack.masked_fill(~cand_valid[None], -1e9), dim=2)  # (V, B_q)
+                prior_t = torch.tensor(_MULTICE_ZEROCE_PRIOR[:V_mc], dtype=torch.float32, device=dev).clamp(min=1e-6).log()[:, None]
+                w_mc = F.softmax(prior_t + 0.25 * (lse_mc - lse_mc[0:1]).clamp(-20.0, 20.0), dim=0)  # (V, B_q)
+                # Apply ONLY to bags containing at least one missing-CE scan (exact identity on known-CE bags!)
+                bag_has_miss = torch.zeros(B_q, dtype=torch.float32, device=dev).scatter_add_(
+                    0, inst_to_bag.clamp(0, B_q - 1).long(), (fwd_ev["missing_ce_inst"] & inst_valid).float()
+                ) > 0.5
+                ll_fwd_mc = torch.where(cand_valid, (w_mc[:, :, None] * ll_mc_stack).sum(dim=0), torch.zeros_like(ll_fwd))
+                ll_fwd = torch.where(bag_has_miss[:, None], ll_fwd_mc, ll_fwd)
+                if bu_mc_stack is not None and bilat_bag is not None:
+                    bilat_mc = (w_mc[:, :, None, None] * bu_mc_stack).sum(dim=0) * cand_valid[..., None].float()
+                    bilat_bag = torch.where(bag_has_miss[:, None, None], bilat_mc, bilat_bag)
+
+            s_bilat = self.compute_bilat_unmatched_score(bilat_bag, cand_valid)
+
             # Head 1b: IonizeBayes LL (0.0 on absent channels)
             ll_ion = self.score_ionize(mol_out.theta_ion, cand_mol, cand_valid, ion_obs=ion_obs)
 
@@ -3728,6 +4385,7 @@ class SpecUni(nn.Module):
                 polarity=spec_batch["polarity"],
                 mass_cal_peak=mass_cal_peak,
                 mass_cal_bag=mass_cal_bag,
+                bilat_bag=bilat_bag,
                 checkpoint_layers=self.cfg.grad_checkpoint_layers,
                 return_recycle_ctx=True,
             )
@@ -3779,6 +4437,7 @@ class SpecUni(nn.Module):
                 polarity=spec_batch["polarity"],
                 mass_cal_peak=mass_cal_peak,
                 mass_cal_bag=mass_cal_bag,
+                bilat_bag=bilat_bag,
                 checkpoint_layers=self.cfg.grad_checkpoint_layers,
             )
             r_cross_0 = None
@@ -3820,11 +4479,17 @@ class SpecUni(nn.Module):
             scan_obs_feat=fwd_ev["scan_obs_feat"][rep_inst] if "scan_obs_feat" in fwd_ev else None,
             dmz_ppm_cal=fwd_ev["dmz_ppm_cal"].detach()[gp_idx] if "dmz_ppm_cal" in fwd_ev else None,
             scan_mass_cal=fwd_ev["mass_cal_inst"].detach()[group_inst] if "mass_cal_inst" in fwd_ev else None,
-            peak_duel_resp=(resp_raw.float() * gp_valid_f) if self.duel_head.peak_duel is not None else None,
-            peak_duel_gain=(gain_raw.float() * gp_valid_f) if self.duel_head.peak_duel is not None else None,
-            peak_duel_qp=qp if self.duel_head.peak_duel is not None else None,
-            peak_duel_w=w_in if self.duel_head.peak_duel is not None else None,
-            peak_duel_pv=pv_in if self.duel_head.peak_duel is not None else None,
+            scan_bilat=fwd_ev["bilat_unm_feat"].detach()[group_inst] if "bilat_unm_feat" in fwd_ev else None,
+            peak_duel_resp=(resp_raw.float() * gp_valid_f) if (self.duel_head.peak_duel is not None or self.duel_head.peak_residual_duel is not None) else None,
+            peak_duel_gain=(gain_raw.float() * gp_valid_f) if (self.duel_head.peak_duel is not None or self.duel_head.peak_residual_duel is not None) else None,
+            peak_duel_supp=(supp_p.float() * gp_valid_f) if self.duel_head.peak_residual_duel is not None else None,
+            peak_duel_lpd=(lpd_p.float() * gp_valid_f) if self.duel_head.peak_residual_duel is not None else None,
+            peak_duel_dmz=(
+                (fwd_ev["dmz_ppm_cal"].detach()[gp_safe].float() if "dmz_ppm_cal" in fwd_ev else dmz_p.float()) * gp_valid_f
+            ) if self.duel_head.peak_residual_duel is not None else None,
+            peak_duel_qp=qp if (self.duel_head.peak_duel is not None or self.duel_head.peak_residual_duel is not None) else None,
+            peak_duel_w=w_in if (self.duel_head.peak_duel is not None or self.duel_head.peak_residual_duel is not None) else None,
+            peak_duel_pv=pv_in if (self.duel_head.peak_duel is not None or self.duel_head.peak_residual_duel is not None) else None,
             chunk_k=chunk_k,
             presorted=presorted,
         )
@@ -3833,7 +4498,7 @@ class SpecUni(nn.Module):
         bag_spec_gate = duel_out["bag_spec_gate"]
 
         # 5. Unified score
-        score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid)
+        score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
 
         # 6. Head 4: Calibrated p_absent
         max_lib_sim = None
@@ -3871,4 +4536,5 @@ class SpecUni(nn.Module):
             ce_true_eff=fwd_ev.get("ce_true_eff"),
             ce_has_true=fwd_ev.get("ce_has_true"),
             mass_cal_bag=mass_cal_bag,
+            s_bilat=s_bilat,
         )

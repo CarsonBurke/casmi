@@ -1408,6 +1408,7 @@ def run_unified_step_from_raw(
             ce_hat=out_all.ce_hat,
             ce_true_eff=out_all.ce_true_eff,
             ce_has_true=out_all.ce_has_true,
+            s_bilat=out_all.s_bilat[:B_r] if out_all.s_bilat is not None else None,
         )
         perm_out = {
             "r_cross_perm": out_all.r_cross[B_r : B_r + B_p],
@@ -1471,6 +1472,7 @@ def run_unified_step_from_raw(
                 library=rag_library,
                 r_rec=out_all.r_rec,
                 r_gf=out_all.r_gf,
+                s_bilat=out_all.s_bilat,
                 score_0=out_all.score,
             )
         return out_all, out_rag
