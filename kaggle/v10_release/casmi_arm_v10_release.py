@@ -117,6 +117,13 @@ V7_ORTHO_NEEDED = (
     "engines/forward/ema_fixed.pt",
     "engines/treecross/ema_fixed.pt",
 )
+# Minimal 229 MiB FormulaHead ±20ppm assets (analog_v5_24k bf16 + 2.93M formula index) already in casmi-package-v7
+V7_FORMULA_HEAD_NEEDED = (
+    "engines/writer_v5/best_bf16.pt",
+    "formula/index/group_formula.npy",
+    "formula/index/group_mass.npy",
+    "formula/index/meta.json",
+)
 # A marked probe's share of molecules left without an answer, by the first stage that raised. Far enough apart that
 # a public score near .5 unmarked reads as one of about .40, .29, .19 or .05 (a stage's fallback level scores a
 # little under the release); a pipeline that raised before any level was written leaves every answer the fallback.
@@ -956,17 +963,18 @@ def atomic_publish(candidate: Path, out: Path, expected_sha256: str, expected_by
         raise
 
 
-def localize_v7_ortho_engines(v7_root: Path) -> Path:
-    """Copy ONLY the 5 minimal pure-physics files (~242 MiB) from `casmi-package-v7` with strict SHA-256 verification."""
+def localize_v7_ortho_engines(v7_root: Path, *, include_formula_head: bool = False) -> Path:
+    """Copy minimal pure-physics (+ optional FormulaHead ±20ppm) files from `casmi-package-v7` with strict SHA-256 verification."""
     t0 = time.monotonic()
     moved = 0
     v7_files_manifest = json.loads((v7_root / V7_PACKAGE).read_text()).get("files", {})
     pkg_local = TREE / "input/package-v7"
     pkg_local.mkdir(parents=True, exist_ok=True)
-    for rel in V7_ORTHO_NEEDED:
+    needed = V7_ORTHO_NEEDED + (V7_FORMULA_HEAD_NEEDED if include_formula_head else ())
+    for rel in needed:
         src = v7_root / rel
         if not src.is_file():
-            raise FileNotFoundError(f"Missing required package-v7 orthogonal physics file: {src}")
+            raise FileNotFoundError(f"Missing required package-v7 asset file: {src}")
         dst = pkg_local / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -977,7 +985,7 @@ def localize_v7_ortho_engines(v7_root: Path) -> Path:
             if dst.stat().st_size != expected["bytes"] or obs_sha != expected["sha256"]:
                 raise ValueError(f"package-v7 SHA256 mismatch after localize for {rel}")
         moved += dst.stat().st_size
-    stamp(f"v10.5 orthogonal physics weights localized from package-v7: {moved / 1e6:.1f} MB in {time.monotonic() - t0:.1f}s")
+    stamp(f"package-v7 assets localized ({len(needed)} files): {moved / 1e6:.1f} MB in {time.monotonic() - t0:.1f}s")
     return pkg_local
 
 
@@ -1014,12 +1022,14 @@ def run_v10_release_stage(
         v10_header = json.loads((v10_local / V10_RELEASE).read_text())
         ortho_cfg = v10_header.get("orthogonal_physics") or {}
         ortho_enabled = bool(ortho_cfg.get("enabled", False))
+        fh_cfg = v10_header.get("formula_head") or {}
+        fh_enabled = bool(fh_cfg.get("enabled", False))
         pkg_v7_local: Path | None = None
-        if ortho_enabled:
-            with LANE.held("v10.5 ortho weights localize"):
+        if ortho_enabled or fh_enabled:
+            with LANE.held("package-v7 ortho/fh localize"):
                 v7_marker = find(V7_PACKAGE)
                 assert v7_marker is not None
-                pkg_v7_local = localize_v7_ortho_engines(v7_marker.parent)
+                pkg_v7_local = localize_v7_ortho_engines(v7_marker.parent, include_formula_head=fh_enabled)
             stray_v7 = unlocalized(pkg_v7_local, [str(pkg_v7_local)])
             if stray_v7:
                 raise RuntimeError(f"Fail-fast mount guard tripped for package-v7: {stray_v7[:3]}")
@@ -1040,6 +1050,7 @@ def run_v10_release_stage(
                         "top_k",
                         "w_s2",
                         "orthogonal_physics",
+                        "formula_head",
                     )
                     if k in v10_header
                 }
@@ -1096,12 +1107,41 @@ def run_v10_release_stage(
                     "--ortho-package-v7", str(pkg_v7_local),
                     "--ortho-w-e2e", str(ortho_cfg.get("w_e2e", 0.20)),
                     "--ortho-w-tc", str(ortho_cfg.get("w_tc", 0.15)),
+                    "--ortho-w-tcv2", str(ortho_cfg.get("w_tcv2", 0.0)),
                     "--ortho-w-fwd40", str(ortho_cfg.get("w_fwd40", 0.20)),
                     "--ortho-alpha-bilat", str(ortho_cfg.get("alpha_bilat", 1.0)),
                     "--ortho-e2e-tta-mode", str(ortho_cfg.get("e2e_tta_mode", "fast_v1")),
                     "--ortho-e2e-max-candidates", str(ortho_cfg.get("e2e_max_candidates", 64)),
+                    "--consensus-mode", str(ortho_cfg.get("consensus_mode", "v10_linear")),
+                    "--v11-pl-weight", str(ortho_cfg.get("v11_pl_weight", 0.50)),
                 ]
             )
+            if ortho_cfg.get("tcv2_relpath"):
+                cmd.extend(["--ortho-tcv2-ckpt", str(v10_local / ortho_cfg["tcv2_relpath"])])
+            if ortho_cfg.get("v11_pl_relpath"):
+                cmd.extend(["--v11-pl-config", str(v10_local / ortho_cfg["v11_pl_relpath"])])
+        if fh_enabled and pkg_v7_local is not None:
+            cmd.extend(
+                [
+                    "--fh-writer-ckpt", str(pkg_v7_local / fh_cfg.get("writer_relpath", "engines/writer_v5/best_bf16.pt")),
+                    "--fh-index-dir", str(pkg_v7_local / fh_cfg.get("index_relpath", "formula/index")),
+                    "--fh-rescue-top-k", str(fh_cfg.get("rescue_top_k", 3)),
+                    "--fh-rescue-min-prob", str(fh_cfg.get("rescue_min_prob", 0.05)),
+                    "--fh-max-rescue-per-query", str(fh_cfg.get("max_rescue_per_query", 24)),
+                    "--fh-max-total-k", str(fh_cfg.get("max_total_k", 112)),
+                    "--w-fh", str(fh_cfg.get("w_fh", 0.35)),
+                    "--w-fh-hm", str(fh_cfg.get("w_fh_hm", 0.20)),
+                ]
+            )
+            if not fh_cfg.get("enable_db_rescue", True):
+                cmd.append("--fh-disable-db-rescue")
+            else:
+                db_struct_p = TREE / "data/db/structures.parquet"
+                if db_struct_p.is_file():
+                    cmd.extend(["--fh-db-structures", str(db_struct_p)])
+                inv_ckpt_p = TREE / "data/models/inverse.pt"
+                if inv_ckpt_p.is_file():
+                    cmd.extend(["--fh-inverse-ckpt", str(inv_ckpt_p)])
 
         env = {
             **os.environ,

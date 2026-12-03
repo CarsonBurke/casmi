@@ -33,13 +33,14 @@ import numpy as np
 import polars as pl
 
 from casmi import compile_cache, receipt
+from casmi.v10_native.formula_v11 import FormulaHeadV11Config, run_v11_formula_head_and_rescue
 from casmi.v10_native.serve import (
     OrthogonalPhysicsConfig,
     V10NativeConfig,
     V10NativeDecisionParams,
     allocate_v10_native_slots,
     combine_specuni_ensemble,
-    fuse_orthogonal_physics_consensus,
+    fuse_v10_or_v11_consensus,
     select_v10_native_slate,
     serve_v10_native,
 )
@@ -322,6 +323,8 @@ def _run_single_shard(
     skip_allocation: bool = False,
     device_str: str | None = None,
     ortho_package_v7: Path | None = None,
+    ortho_tcv2_ckpt: Path | None = None,
+    v11_pl_config: Path | None = None,
 ) -> dict:
     import torch
 
@@ -359,6 +362,8 @@ def _run_single_shard(
         force_fp16=force_fp16,
         skip_allocation=skip_allocation,
         ortho_package_v7=ortho_package_v7,
+        ortho_tcv2_ckpt=ortho_tcv2_ckpt,
+        v11_pl_config=v11_pl_config,
     )
 
 
@@ -370,6 +375,7 @@ def _merge_shards_and_allocate(
     key_map: dict[str, str],
     out_serve_dir: Path,
     workers: int,
+    v11_pl_config: Path | None = None,
 ) -> tuple[pl.DataFrame, dict]:
     """Merge raw per-model shard arrays and run `global_sd` combination + slot allocation ONCE in parent."""
     out_serve_dir.mkdir(parents=True, exist_ok=True)
@@ -411,7 +417,12 @@ def _merge_shards_and_allocate(
 
     cons_tel: dict | None = None
     if cfg.orthogonal_physics.enabled:
-        scored_slate, cons_tel = fuse_orthogonal_physics_consensus(scored_slate, cfg.orthogonal_physics)
+        scored_slate, cons_tel = fuse_v10_or_v11_consensus(
+            scored_slate,
+            cfg.orthogonal_physics,
+            v11_pl_config=v11_pl_config,
+            per_trunk_norag=per_norag if len(per_norag) >= 2 else None,
+        )
 
     final_scores, top25, _, dec_diag = allocate_v10_native_slots(
         scored_slate,
@@ -466,15 +477,37 @@ def main() -> None:
     )
     ap.add_argument("--ortho-w-e2e", type=float, default=0.0, help="v10.5 E2E-TTA fast_v1 z-score weight")
     ap.add_argument("--ortho-w-tc", type=float, default=0.20, help="v10.5 TreeCross-TTA (norag) z-score weight")
+    ap.add_argument("--ortho-tcv2-ckpt", type=Path, default=None, help="v11 TreeCross-v2-10xData-ZeroCE checkpoint")
+    ap.add_argument("--ortho-w-tcv2", type=float, default=0.0, help="v11 TreeCross-v2 formula-local weight")
+    ap.add_argument("--ortho-tcv2-tta", action="store_true", help="Enable TTA on TreeCross-v2 (default: stock NoRAG)")
     ap.add_argument("--ortho-w-fwd40", type=float, default=0.25, help="v10.5 Forward-v4.0 TTA+bilat z-score weight")
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0, help="v10.5 Forward-v4.0 bilat_log weight")
     ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
     ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
     ap.add_argument(
+        "--consensus-mode",
+        choices=("v10_linear", "v11_b4", "v11_hybrid50"),
+        default="v10_linear",
+        help="Tier-1 physics consensus mode ('v10_linear' for v10.6; 'v11_hybrid50' for v11.0)",
+    )
+    ap.add_argument("--v11-pl-config", type=Path, default=None, help="v11 Plackett-Luce JSON calibrator path")
+    ap.add_argument("--v11-pl-weight", type=float, default=0.50, help="v11 Hybrid50 Plackett-Luce blend weight")
+    ap.add_argument("--fh-writer-ckpt", type=Path, default=None, help="v11 FormulaHead writer_v5 checkpoint")
+    ap.add_argument("--fh-index-dir", type=Path, default=None, help="v11 FormulaHead 2.93M formula/index dir")
+    ap.add_argument("--fh-db-structures", type=Path, default=None, help="DB structures.parquet for ±20ppm window rescue")
+    ap.add_argument("--fh-inverse-ckpt", type=Path, default=None, help="Optional Stage-A inverse.pt to rank ±20ppm rescues")
+    ap.add_argument("--fh-disable-db-rescue", action="store_true", help="Disable live ±20ppm DB rescue (keep in-slate fh_logp)")
+    ap.add_argument("--fh-rescue-top-k", type=int, default=3)
+    ap.add_argument("--fh-rescue-min-prob", type=float, default=0.05)
+    ap.add_argument("--fh-max-rescue-per-query", type=int, default=24)
+    ap.add_argument("--fh-max-total-k", type=int, default=112)
+    ap.add_argument("--w-fh", type=float, default=0.35, help="In-slate FormulaHead ±20ppm gap weight")
+    ap.add_argument("--w-fh-hm", type=float, default=0.20, help="Cross-channel FormulaHead hyp-vs-member gap weight")
+    ap.add_argument(
         "--w-s2",
         type=float,
         default=0.0,
-        help="v10.6 bounded member-only Stage-A pre-writer s2 weight (unit-SD fused on ~hyp rows, 0.0 on hyp rows)",
+        help="v10.6/v11.0 bounded member-only Stage-A pre-writer s2 weight (unit-SD fused on ~hyp rows, 0.0 on hyp rows)",
     )
     ap.add_argument("--qids-json", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--preselected-slate-parquet", type=Path, default=None, help=argparse.SUPPRESS)
@@ -508,11 +541,15 @@ def main() -> None:
         enabled=args.ortho_package_v7 is not None,
         w_e2e=float(args.ortho_w_e2e),
         w_tc=float(args.ortho_w_tc),
+        w_tcv2=float(args.ortho_w_tcv2),
+        tcv2_tta_enabled=bool(args.ortho_tcv2_tta),
         w_fwd40=float(args.ortho_w_fwd40),
         alpha_bilat=float(args.ortho_alpha_bilat),
         e2e_tta_mode=str(args.ortho_e2e_tta_mode),
         e2e_max_candidates=int(args.ortho_e2e_max_candidates),
         max_scans=int(args.max_scans),
+        consensus_mode=str(args.consensus_mode),
+        v11_pl_weight=float(args.v11_pl_weight),
     )
     cfg = V10NativeConfig(
         top_k=args.top_k,
@@ -524,7 +561,11 @@ def main() -> None:
         s_max=int(args.max_scans),
         c1_min_prob=args.c1_min_prob,
         rag_delta_cap=args.rag_delta_cap,
-        decision=V10NativeDecisionParams(w_s2=float(args.w_s2)),
+        decision=V10NativeDecisionParams(
+            w_s2=float(args.w_s2),
+            w_fh=float(args.w_fh),
+            w_fh_hm=float(args.w_fh_hm),
+        ),
         orthogonal_physics=ortho_cfg,
     )
 
@@ -560,6 +601,8 @@ def main() -> None:
             force_fp16=not args.native_bf16,
             skip_allocation=bool(args.shard_only),
             ortho_package_v7=args.ortho_package_v7,
+            ortho_tcv2_ckpt=args.ortho_tcv2_ckpt,
+            v11_pl_config=args.v11_pl_config,
         )
         print(json.dumps({"shard": args.work.name, "wall_s": summary["wall_s"]}), flush=True)
         return
@@ -610,10 +653,7 @@ def main() -> None:
         workers=workers,
         keep_s2=(float(cfg.decision.w_s2) > 0.0),
     )
-    pre_slate_path = args.work / "preselected_slate.parquet"
-    pre_slate.write_parquet(pre_slate_path)
-
-    # Detect visible GPUs
+    # Detect visible GPUs before FormulaHead parent preprocessing
     if args.devices is not None:
         devs = [d.strip() for d in args.devices.split(",") if d.strip()]
     else:
@@ -621,6 +661,43 @@ def main() -> None:
 
         n_gpu = torch.cuda.device_count() if torch.cuda.is_available() else 0
         devs = [str(i) for i in range(n_gpu)] if n_gpu > 0 else ["cpu"]
+
+    # Optional v11 Batched FormulaHead ±20ppm scoring + live Stage-A DB window rescue (ONCE in parent for exact 2-shard parity!)
+    fh_tel: dict | None = None
+    if args.fh_writer_ckpt is not None and args.fh_index_dir is not None:
+        import torch
+
+        fh_dev = (
+            torch.device("cpu")
+            if devs[0].lower() == "cpu" or not torch.cuda.is_available()
+            else (torch.device(f"cuda:{devs[0]}") if devs[0].isdigit() else torch.device("cuda"))
+        )
+        fh_cfg = FormulaHeadV11Config(
+            enabled=True,
+            enable_db_rescue=not bool(args.fh_disable_db_rescue),
+            rescue_top_k=int(args.fh_rescue_top_k),
+            rescue_min_prob=float(args.fh_rescue_min_prob),
+            max_rescue_per_query=int(args.fh_max_rescue_per_query),
+            max_total_k_after_rescue=int(args.fh_max_total_k),
+        )
+        pre_slate, _, km, fh_tel = run_v11_formula_head_and_rescue(
+            pre_slate=pre_slate,
+            slots_df=slots_df,
+            pack_queries=pack_queries,
+            query_store_dir=args.test_dir / "spectra_store",
+            writer_v5_ckpt=args.fh_writer_ckpt,
+            formula_index_dir=args.fh_index_dir,
+            device=fh_dev,
+            db_structures_path=args.fh_db_structures,
+            inverse_ckpt=args.fh_inverse_ckpt,
+            key_map=km,
+            workers=workers,
+            cfg=fh_cfg,
+            force_fp16=not args.native_bf16,
+        )
+
+    pre_slate_path = args.work / "preselected_slate.parquet"
+    pre_slate.write_parquet(pre_slate_path)
 
     all_qids = sorted(pre_slate["qid"].unique().to_list())
     shard_summaries: list[dict] = []
@@ -680,12 +757,22 @@ def main() -> None:
                         "--ortho-package-v7", str(args.ortho_package_v7),
                         "--ortho-w-e2e", str(args.ortho_w_e2e),
                         "--ortho-w-tc", str(args.ortho_w_tc),
+                        "--ortho-w-tcv2", str(args.ortho_w_tcv2),
                         "--ortho-w-fwd40", str(args.ortho_w_fwd40),
                         "--ortho-alpha-bilat", str(args.ortho_alpha_bilat),
                         "--ortho-e2e-tta-mode", str(args.ortho_e2e_tta_mode),
                         "--ortho-e2e-max-candidates", str(args.ortho_e2e_max_candidates),
+                        "--consensus-mode", str(args.consensus_mode),
+                        "--v11-pl-weight", str(args.v11_pl_weight),
                     ]
                 )
+                if args.ortho_tcv2_ckpt is not None:
+                    cmd.extend(["--ortho-tcv2-ckpt", str(args.ortho_tcv2_ckpt)])
+                if args.ortho_tcv2_tta:
+                    cmd.append("--ortho-tcv2-tta")
+                if args.v11_pl_config is not None:
+                    cmd.extend(["--v11-pl-config", str(args.v11_pl_config)])
+            cmd.extend(["--w-fh", str(args.w_fh), "--w-fh-hm", str(args.w_fh_hm)])
             cuda_vis = "" if dev.lower() == "cpu" else dev
             env = {
                 **os.environ,
@@ -711,6 +798,7 @@ def main() -> None:
             key_map=km,
             out_serve_dir=args.work / "serve",
             workers=workers,
+            v11_pl_config=args.v11_pl_config,
         )
     else:
         summary = _run_single_shard(
@@ -732,6 +820,8 @@ def main() -> None:
             skip_allocation=False,
             device_str=devs[0] if len(devs) == 1 else None,
             ortho_package_v7=args.ortho_package_v7,
+            ortho_tcv2_ckpt=args.ortho_tcv2_ckpt,
+            v11_pl_config=args.v11_pl_config,
         )
         shard_summaries.append(summary)
         decision_diag = summary.get("decision")
@@ -755,6 +845,7 @@ def main() -> None:
         "w_s2": float(cfg.decision.w_s2),
         "zero_legacy_engines": not cfg.orthogonal_physics.enabled,
         "orthogonal_physics": cfg.orthogonal_physics.to_dict(),
+        "formula_head": fh_tel,
         "devices": devs,
         "write_stats": write_stats,
         "decision": decision_diag,

@@ -485,7 +485,8 @@ def rescue_candidates_with_formula_head(
     import time
     from pathlib import Path
 
-    from casmi.aligned.analog import acquired_bags
+    from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
+    from casmi.aligned.serve import query_rows
     from casmi.aligned.writer import Writer, config_of
     from casmi.denovo.tokens import Vocab
     from casmi.eval.candidates import build_candidates
@@ -507,8 +508,12 @@ def rescue_candidates_with_formula_head(
     fidx = load_formula_index(fidx_p)
 
     q_ord = queries.select(pl.col("qid").cast(pl.Int64), "spectra").sort("qid")
-    acquired, own = acquired_bags(qstore, q_ord["spectra"].to_list(), vocab)
-    qids_arr = q_ord["qid"].to_numpy()
+    q_rows, own_map = query_rows(q_ord, qstore)
+    cap = PEAKS_LOSSLESS if cfg.lossless else PEAKS
+    acquired = Acquired.of(qstore, q_rows, vocab, peaks=cap)
+    qids_list = [int(q) for q in q_ord["qid"].to_list() if len(own_map.get(int(q), ())) > 0]
+    qids_arr = np.asarray(qids_list, dtype=np.int64)
+    own = [own_map[q] for q in qids_list]
     fh_df = score_formula_head_blind(
         model,
         acquired,

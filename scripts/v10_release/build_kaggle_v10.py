@@ -263,6 +263,9 @@ def stage_v10_dataset(
     c1_min_prob: float = 0.70,
     dataset_slug: str = DATASET_SLUG,
     orthogonal_physics: dict[str, object] | None = None,
+    tcv2_ckpt: Path | None = None,
+    v11_pl_config: Path | None = None,
+    formula_head: dict[str, object] | None = None,
     rag_delta_cap: float | None = None,
     w_s2: float = 0.0,
 ) -> dict:
@@ -285,6 +288,10 @@ def stage_v10_dataset(
                 ("specembed_index/keys.parquet", specembed_index_dir / "keys.parquet"),
             ]
         )
+    if tcv2_ckpt is not None:
+        req_checks.append(("tcv2_ckpt", tcv2_ckpt))
+    if v11_pl_config is not None:
+        req_checks.append(("v11_pl_config", v11_pl_config))
     for label, p in req_checks:
         if not p.is_file():
             raise FileNotFoundError(f"Missing {label}: {p}")
@@ -369,6 +376,18 @@ def stage_v10_dataset(
     _reflink_or_copy(c1_ckpt, staging / c1_rel)
     artifacts[c1_rel] = _sha256_file(staging / c1_rel)
 
+    tcv2_rel: str | None = None
+    if tcv2_ckpt is not None:
+        tcv2_rel = f"treecross/{tcv2_ckpt.parent.name}/{tcv2_ckpt.name}"
+        _reflink_or_copy(tcv2_ckpt, staging / tcv2_rel)
+        artifacts[tcv2_rel] = _sha256_file(staging / tcv2_rel)
+
+    v11_pl_rel: str | None = None
+    if v11_pl_config is not None:
+        v11_pl_rel = f"configs/{v11_pl_config.name}"
+        _reflink_or_copy(v11_pl_config, staging / v11_pl_rel)
+        artifacts[v11_pl_rel] = _sha256_file(staging / v11_pl_rel)
+
     se_rel: str | None = None
     se_idx_rel: str | None = None
     if use_specembed:
@@ -395,7 +414,13 @@ def stage_v10_dataset(
         artifacts[rel] = _sha256_file(staging / rel)
 
     # 5. Write casmi-v10-release.json header
-    ortho_enabled = bool(orthogonal_physics and orthogonal_physics.get("enabled", False))
+    ortho_out = dict(orthogonal_physics or {"enabled": False})
+    if tcv2_rel is not None:
+        ortho_out["tcv2_relpath"] = tcv2_rel
+    if v11_pl_rel is not None:
+        ortho_out["v11_pl_relpath"] = v11_pl_rel
+    ortho_enabled = bool(ortho_out.get("enabled", False))
+    fh_out = dict(formula_head or {"enabled": False})
     header = {
         "format": "casmi-v10-release-v1",
         "arm_name": arm_name,
@@ -420,7 +445,8 @@ def stage_v10_dataset(
         "batch_queries": 2,
         "max_scans": 16,
         "rag_delta_cap": float(rag_delta_cap) if rag_delta_cap is not None else None,
-        "orthogonal_physics": orthogonal_physics or {"enabled": False},
+        "orthogonal_physics": ortho_out,
+        "formula_head": fh_out,
         "artifacts": artifacts,
     }
     (staging / "casmi-v10-release.json").write_text(json.dumps(header, indent=2, sort_keys=True) + "\n")
@@ -442,8 +468,9 @@ def stage_v10_dataset(
     )
 
     # 7. Write dataset-metadata.json (private Kaggle dataset)
+    is_v11 = str(ortho_out.get("consensus_mode", "v10_linear")).startswith("v11_")
     meta = {
-        "title": "CASMI v10 Release (v10.6 Clean-Fusion)",
+        "title": "CASMI v10 Release (v11.0 Clean-Fusion)" if is_v11 else "CASMI v10 Release (v10.6 Clean-Fusion)",
         "id": dataset_slug,
         "licenses": [{"name": "CC0-1.0"}],
         "isPrivate": True,
@@ -508,10 +535,27 @@ def main() -> None:
     )
     ap.add_argument("--ortho-w-e2e", type=float, default=0.20)
     ap.add_argument("--ortho-w-tc", type=float, default=0.15)
+    ap.add_argument("--tcv2-ckpt", type=Path, default=None, help="v11 TreeCross-v2-10xData-ZeroCE checkpoint to stage")
+    ap.add_argument("--ortho-w-tcv2", type=float, default=0.0)
     ap.add_argument("--ortho-w-fwd40", type=float, default=0.20)
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0)
     ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
     ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
+    ap.add_argument("--consensus-mode", choices=("v10_linear", "v11_b4", "v11_hybrid50"), default="v10_linear")
+    ap.add_argument("--v11-pl-config", type=Path, default=None, help="v11 Plackett-Luce JSON calibrator to stage")
+    ap.add_argument("--v11-pl-weight", type=float, default=0.50)
+    ap.add_argument(
+        "--formula-head",
+        action="store_true",
+        help="Enable v11 batched FormulaHead ±20ppm + live Stage-A DB window rescue (loads writer_v5 + 2.93M index from package-v7)",
+    )
+    ap.add_argument("--fh-disable-db-rescue", action="store_true")
+    ap.add_argument("--fh-rescue-top-k", type=int, default=3)
+    ap.add_argument("--fh-rescue-min-prob", type=float, default=0.05)
+    ap.add_argument("--fh-max-rescue-per-query", type=int, default=24)
+    ap.add_argument("--fh-max-total-k", type=int, default=112)
+    ap.add_argument("--w-fh", type=float, default=0.35)
+    ap.add_argument("--w-fh-hm", type=float, default=0.20)
     ap.add_argument("--w-s2", type=float, default=0.0)
     args = ap.parse_args()
 
@@ -547,12 +591,32 @@ def main() -> None:
             "source_dataset": "marvintmb/casmi-package-v7",
             "w_e2e": float(args.ortho_w_e2e),
             "w_tc": float(args.ortho_w_tc),
+            "w_tcv2": float(args.ortho_w_tcv2),
             "w_fwd40": float(args.ortho_w_fwd40),
             "alpha_bilat": float(args.ortho_alpha_bilat),
             "e2e_tta_mode": str(args.ortho_e2e_tta_mode),
             "e2e_max_candidates": int(args.ortho_e2e_max_candidates),
+            "consensus_mode": str(args.consensus_mode),
+            "v11_pl_weight": float(args.v11_pl_weight),
         }
         if args.orthogonal_physics
+        else {"enabled": False}
+    )
+    fh_spec: dict[str, object] = (
+        {
+            "enabled": True,
+            "source_dataset": "marvintmb/casmi-package-v7",
+            "writer_relpath": "engines/writer_v5/best_bf16.pt",
+            "index_relpath": "formula/index",
+            "enable_db_rescue": not bool(args.fh_disable_db_rescue),
+            "rescue_top_k": int(args.fh_rescue_top_k),
+            "rescue_min_prob": float(args.fh_rescue_min_prob),
+            "max_rescue_per_query": int(args.fh_max_rescue_per_query),
+            "max_total_k": int(args.fh_max_total_k),
+            "w_fh": float(args.w_fh),
+            "w_fh_hm": float(args.w_fh_hm),
+        }
+        if args.formula_head
         else {"enabled": False}
     )
 
@@ -568,6 +632,9 @@ def main() -> None:
         out_dir=args.out,
         dataset_slug=args.dataset_slug,
         orthogonal_physics=ortho_spec,
+        tcv2_ckpt=args.tcv2_ckpt,
+        v11_pl_config=args.v11_pl_config,
+        formula_head=fh_spec,
         rag_delta_cap=args.rag_delta_cap,
         w_s2=float(args.w_s2),
     )
