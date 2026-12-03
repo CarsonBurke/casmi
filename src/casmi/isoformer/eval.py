@@ -38,6 +38,7 @@ from casmi.isoformer.data import (
     PrecomputedBagCPU,
     adduct_carrier_array,
     build_peak_bag,
+    denoise_packed_spectra_with_raw_peaks,
     precompute_peak_bag_cpu,
     transfer_precomputed,
 )
@@ -512,6 +513,18 @@ def score_table(
     if isinstance(loaded, pl.DataFrame):
         raise ValueError(f"{table_dir} has no scorable cells")
     t, _cells_all, queries, store, spectra, raw_peaks, _base = loaded
+    owns_models = loaded_models is None
+    if loaded_models is None:
+        model, mcfg, backbone, _bb_path = _load_compiled_scoring_bundle(
+            ckpt_path, device, backbone_ckpt=backbone_ckpt
+        )
+    else:
+        model, mcfg, backbone, _bb_path = loaded_models
+    denoise_mode = str(getattr(mcfg, "denoise_mode", "raw"))
+    if denoise_mode != "raw":
+        spectra, _orig_loc_tbl, raw_peaks, _dn_stats = denoise_packed_spectra_with_raw_peaks(
+            spectra, raw_peaks, denoise_mode
+        )
     edges_path = table_dir / "edges.npz"
     if mode in FIXED_CONTEXT_MODES and not edges_path.is_file():
         raise FileNotFoundError(f"Missing {edges_path}")
@@ -610,13 +623,6 @@ def score_table(
     colls = [odata.QueryReadCollator(store, spectra, sh, raw_peaks=raw_peaks) for sh in shapes]
     layouts = [sh.layout()[0] for sh in shapes]
 
-    owns_models = loaded_models is None
-    if loaded_models is None:
-        model, mcfg, backbone, _bb_path = _load_compiled_scoring_bundle(
-            ckpt_path, device, backbone_ckpt=backbone_ckpt
-        )
-    else:
-        model, mcfg, backbone, _bb_path = loaded_models
     b_summary = ", ".join(
         f"b{bi}:{int((bucket == bi).sum())} (inst={sh.spectra},e={sh.edges})" for bi, sh in enumerate(shapes)
     )
@@ -888,6 +894,12 @@ def score_bags(
         if isinstance(loaded, pl.DataFrame):
             raise ValueError(f"{tdir} has no scorable cells")
         _t, _cells_all, _q_tab, store, spectra, raw_peaks, _base = loaded
+        orig_local_idx = None
+        denoise_mode = str(getattr(mcfg, "denoise_mode", "raw"))
+        if denoise_mode != "raw":
+            spectra, orig_local_idx, raw_peaks, _dn_stats = denoise_packed_spectra_with_raw_peaks(
+                spectra, raw_peaks, denoise_mode
+            )
         sidecar = None
         if library_map:
             sidecar_path = library_map.get(src) or library_map.get("default")
@@ -1008,7 +1020,8 @@ def score_bags(
                 read_bindings_nr[f"{src}/fp_sidecar"] = fp_dir / "manifest.json"
 
         def _collate(bi: int, *, bucket=bucket, colls=colls, rs=rs, shapes=shapes,
-                     layouts=layouts, sidecar=sidecar, uq_bag_id=uq_bag_id, fp_sc=fp_sc, instance_edges=instance_edges):
+                     layouts=layouts, sidecar=sidecar, uq_bag_id=uq_bag_id, fp_sc=fp_sc,
+                     instance_edges=instance_edges, orig_local_idx=orig_local_idx, spectra_off=spectra.off):
             bk = int(bucket[bi])
             collated = colls[bk](rs, bi, include_physical_slots=sidecar is not None, include_mols=fp_sc is not None)
             buf_cpu = collated["buf"]
@@ -1026,6 +1039,7 @@ def score_bags(
             )
             evidence = None if sidecar is None else project_library(
                 sidecar, rs, bi, uq_bag_id, collated["slot_spec"], pre,
+                orig_local_idx=orig_local_idx, spectra_off=spectra_off if orig_local_idx is not None else None,
             )
             if mcfg.library_route_events != "none" and evidence is not None:
                 a, z = rs.instances(bi)

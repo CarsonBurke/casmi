@@ -32,7 +32,18 @@ def move_library(evidence, device):
     )
 
 
-def project_library(sidecar, rs, batch, query_to_bag, slot_spec, pre):
+def project_library(
+    sidecar,
+    rs,
+    batch,
+    query_to_bag,
+    slot_spec,
+    pre,
+    *,
+    orig_local_idx: np.ndarray | None = None,
+    spectra_off: np.ndarray | None = None,
+    slot_mini_idx: np.ndarray | None = None,
+):
     """Translate QueryReadSet's compact units and columns to signed sidecar keys."""
     a, e = rs.batch(batch)
     bags = np.full(pre.bag_valid.shape[0], -1, dtype=np.int64)
@@ -40,7 +51,15 @@ def project_library(sidecar, rs, batch, query_to_bag, slot_spec, pre):
     _, positions = rs.cells_of(batch)
     candidates = np.full(len(bags) * rs.cands, -1, dtype=np.int64)
     candidates[positions] = rs.row[rs.u_off[a]:rs.u_off[e]]
-    return sidecar.assemble(bags, candidates.reshape(len(bags), rs.cands), slot_spec, pre)
+    return sidecar.assemble(
+        bags,
+        candidates.reshape(len(bags), rs.cands),
+        slot_spec,
+        pre,
+        orig_local_idx=orig_local_idx,
+        spectra_off=spectra_off,
+        slot_mini_idx=slot_mini_idx,
+    )
 
 
 def _check_keys(name: str, keys: np.ndarray, columns: int) -> None:
@@ -360,7 +379,15 @@ class LibrarySidecar:
                 raise ValueError("exact-key evidence requires literal metric-key equality")
 
     def assemble(
-        self, bag_ids: np.ndarray, candidate_rows: np.ndarray, slot_spec: np.ndarray, pre: PrecomputedBagCPU,
+        self,
+        bag_ids: np.ndarray,
+        candidate_rows: np.ndarray,
+        slot_spec: np.ndarray,
+        pre: PrecomputedBagCPU,
+        *,
+        orig_local_idx: np.ndarray | None = None,
+        spectra_off: np.ndarray | None = None,
+        slot_mini_idx: np.ndarray | None = None,
     ) -> LibraryEvidence:
         """Gather features in candidate-grid and post-sampling peak order.
 
@@ -468,6 +495,9 @@ class LibrarySidecar:
         scan_query = np.column_stack((bag_ids[b], scans))
         scan_index, _ = _lookup(self.scan_keys, scan_query, required="query scan")
         local = pre.bag_local_pos.numpy()[b, p]
+        if orig_local_idx is not None and spectra_off is not None:
+            off_key = slot_mini_idx[slots[b, taken]] if slot_mini_idx is not None else scans
+            local = orig_local_idx[spectra_off[off_key] + local]
         if np.any((local < 0) | (local >= self.scan_sizes[scan_index])):
             raise ValueError("a selected local peak position is outside its native physical scan")
         peak_index, on_record = _lookup(self.peak_keys, np.column_stack((scan_query, local)))
