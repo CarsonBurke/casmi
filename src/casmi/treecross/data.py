@@ -36,6 +36,7 @@ from casmi.inverse.store import ANN_BYTES, MoleculePart, SpectrumPart
 from casmi.molgraph import BONDS_PER_TOKEN, HEADER, MAX_ATOMS
 from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
 from casmi.spectra import MAX_CE_VALUES, SpectrumStore
+from casmi.specuni.denoise import DenoiseConfig, denoise_scan
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_INVERSE_STORE = ROOT / "data/cache/rdkit-2026.03.3/inverse_store"
@@ -239,6 +240,7 @@ class CorpusIndex:
     bridge_dom_weights: np.ndarray | None = None  # (N_dom_br,) float64 sampling weights
     bridge_pol_owners: np.ndarray | None = None  # (N_pol_br,) clean owners with both pos & neg scans
     bridge_pol_weights: np.ndarray | None = None  # (N_pol_br,) float64 sampling weights
+    sp_charge: np.ndarray | None = None  # (N_el,) int8 exact adduct charge (for Filter C |z|==1 exemption)
 
 
 def _mass_balanced_weights(
@@ -616,6 +618,7 @@ def build_corpus_index(
         bridge_dom_weights=bridge_dom_weights,
         bridge_pol_owners=bridge_pol_owners,
         bridge_pol_weights=bridge_pol_weights,
+        sp_charge=sp_chg,
     )
 
 
@@ -690,6 +693,7 @@ class TreeCrossBatchDataset(IterableDataset):
         bridge_s_max: int = 3,
         cv_groups: int = 0,
         smart_so_split: bool = False,
+        denoise_mode: str = "raw",
         seed: int = 0,
     ):
         super().__init__()
@@ -717,6 +721,8 @@ class TreeCrossBatchDataset(IterableDataset):
         self.bridge_s_max = int(bridge_s_max)
         self.cv_groups = int(cv_groups)
         self.smart_so_split = bool(smart_so_split)
+        self.denoise_mode = str(denoise_mode)
+        self.denoise_cfg = DenoiseConfig.from_mode(self.denoise_mode)
         self.seed = seed
 
     def _open_stores(self):
@@ -806,6 +812,7 @@ class TreeCrossBatchDataset(IterableDataset):
             s_add = np.zeros((B_q, S), dtype=np.int64)
             s_pol = np.zeros((B_q, S), dtype=np.int64)
             s_ce = np.full((B_q, S, MAX_CE_VALUES), np.nan, dtype=np.float32)
+            s_ce_true = np.full((B_q, S, MAX_CE_VALUES), np.nan, dtype=np.float32)
             s_energy = np.zeros((B_q, S, 4), dtype=np.float32)
             s_deltas = np.full((B_q, S, 2), np.nan, dtype=np.float64)
 
@@ -827,6 +834,7 @@ class TreeCrossBatchDataset(IterableDataset):
                 o_se: np.ndarray,
                 o_ann: np.ndarray | None = None,
                 o_sd: np.ndarray | None = None,
+                o_sce_true: np.ndarray | None = None,
             ) -> None:
                 n_sc = len(picked_p)
                 drop_ce_bag = rng.random() < self.ce_dropout
@@ -840,9 +848,13 @@ class TreeCrossBatchDataset(IterableDataset):
                     pmz_s = float(idx.sp_precursor_mz[p_row])
                     add_s = int(idx.sp_adduct_id[p_row])
                     pol_s = int(idx.sp_polarity[p_row])
-                    ce_s = idx.sp_ce[p_row].copy()
-                    if drop_ce_bag:
-                        ce_s[:] = np.nan
+                    chg_s = int(idx.sp_charge[p_row]) if idx.sp_charge is not None else (1 if pol_s == 1 else (-1 if pol_s == 0 else 1))
+                    if chg_s == 0:
+                        chg_s = 1
+                    ce_raw = idx.sp_ce[p_row].copy()
+                    # Treat CE <= 0.0 identically to missing CE (NaN)
+                    ce_clean = np.where(np.isfinite(ce_raw) & (ce_raw > 0.0), ce_raw, np.nan).astype(np.float32)
+                    ce_s = np.full_like(ce_clean, np.nan) if drop_ce_bag else ce_clean
 
                     if len(p_in) == 0:
                         continue
@@ -850,6 +862,12 @@ class TreeCrossBatchDataset(IterableDataset):
                     p_sqrt = np.maximum(p_in, 0.0)
                     if float(p_sqrt.sum()) <= 0.0:
                         continue
+
+                    # Optional pure-physics SpecDenoise (A: ringing, B: >pmz+0.45, C: mass-defect |z|==1)
+                    if self.denoise_cfg.enabled:
+                        p_mz, p_sqrt, keep_dn = denoise_scan(p_mz, p_sqrt, pmz_s, self.denoise_cfg, charge=chg_s)
+                        if p_an is not None:
+                            p_an = p_an[keep_dn]
 
                     # Density-shift hardening at exact 1% linear floor (`0.10 * max(sqrt(I))`)!
                     if trunc_bag and len(p_sqrt) > 30:
@@ -882,6 +900,8 @@ class TreeCrossBatchDataset(IterableDataset):
                     o_sa[row_i, s_i] = max(add_s, 0)
                     o_sp[row_i, s_i] = pol_s
                     o_sce[row_i, s_i] = ce_s
+                    if o_sce_true is not None:
+                        o_sce_true[row_i, s_i] = ce_clean
                     o_se[row_i, s_i] = _scan_energy_features(p_mz, p_w, pmz_s)
                     if o_sd is not None and 0 <= add_s < len(idx.adduct_deltas):
                         o_sd[row_i, s_i] = idx.adduct_deltas[add_s]
@@ -904,7 +924,7 @@ class TreeCrossBatchDataset(IterableDataset):
                 picked_p: np.ndarray,
                 _bufs=(
                     mz, pmz, w, peak_valid, scan_idx, adduct, polarity, ce,
-                    s_valid, s_add, s_pol, s_ce, s_energy, ann_rec, s_deltas,
+                    s_valid, s_add, s_pol, s_ce, s_energy, ann_rec, s_deltas, s_ce_true,
                 ),
             ) -> None:
                 _fill_bag_into(bq, picked_p, *_bufs)
@@ -1306,6 +1326,7 @@ class TreeCrossBatchDataset(IterableDataset):
                 "s_add": s_add,
                 "s_pol": s_pol,
                 "s_ce": s_ce,
+                "s_ce_true": s_ce_true,
                 "s_energy": s_energy,
                 "s_deltas": s_deltas,
             }

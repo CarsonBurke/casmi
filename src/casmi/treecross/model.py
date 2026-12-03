@@ -104,6 +104,8 @@ class TreeCrossConfig:
     use_nl_pair_bias: bool = False
     use_nl_triangle: bool = False
     use_prec_iso_obs: bool = False
+    use_latent_ce: bool = False
+    denoise_mode: str = "raw"
 
     @classmethod
     def from_checkpoint(cls, config: dict) -> TreeCrossConfig:
@@ -123,6 +125,10 @@ def load_warm_start(model: nn.Module, state_dict: dict[str, torch.Tensor]) -> No
                 "post_cand.",
                 "spec.stepped_cond.",
                 "spec.scan_stepped_bias.",
+                "spec.nl_bias.",
+                "spec.latent_ce_est.",
+                "spec.latent_ce_cond.",
+                "spec.scan_latent_dce_bias.",
                 "peak_coord_stepped.",
             ))
             or (k.startswith("layers.") and ".cand." in k)
@@ -247,6 +253,7 @@ class TreeCrossOut(NamedTuple):
     z_spec_cv: torch.Tensor | None = None  # (B_cv, d_embed) disjoint cross-view embedding
     score_cv: torch.Tensor | None = None  # (B_cv, C) disjoint cross-view CrossHead logits
     log_tau_view: torch.Tensor | None = None  # () learnable DualPol-Bridge InfoNCE temperature
+    ce_hat: torch.Tensor | None = None  # (B_q, S) predicted effective CE / 100.0 (when use_latent_ce=True)
 
 
 class NormalizedFpEncoder(nn.Module):
@@ -379,6 +386,18 @@ class MultiScanBagEncoder(nn.Module):
         if self.scan_stepped_bias is not None:
             nn.init.zeros_(self.scan_stepped_bias[-1].weight)
             nn.init.zeros_(self.scan_stepped_bias[-1].bias)
+        if cfg.use_latent_ce:
+            # Candidate-independent latent CE estimator from (s_energy[4], s_pmz/1000, pol_onehot[3]) -> ce_hat in [0, 1.2]
+            self.latent_ce_est = nn.Sequential(nn.Linear(8, 32), nn.GELU(), nn.Linear(32, 1))
+            self.latent_ce_cond = nn.Linear(1, d, bias=False)
+            nn.init.zeros_(self.latent_ce_cond.weight)
+            self.scan_latent_dce_bias = nn.Sequential(nn.Linear(2, 16), nn.GELU(), nn.Linear(16, cfg.spec_heads))
+            nn.init.zeros_(self.scan_latent_dce_bias[-1].weight)
+            nn.init.zeros_(self.scan_latent_dce_bias[-1].bias)
+        else:
+            self.latent_ce_est = None
+            self.latent_ce_cond = None
+            self.scan_latent_dce_bias = None
         self.nl_bias = (
             NeutralLossPairBias(cfg.spec_heads, use_triangle=cfg.use_nl_triangle)
             if cfg.use_nl_pair_bias
@@ -396,12 +415,38 @@ class MultiScanBagEncoder(nn.Module):
         self.pool_q = nn.Linear(d, 4)
         self.embed_out = nn.Linear(4 * d, cfg.d_embed)
 
+    def estimate_latent_ce(
+        self,
+        pmz: torch.Tensor,
+        valid: torch.Tensor,
+        scan_idx: torch.Tensor,
+        s_valid: torch.Tensor,
+        s_pol: torch.Tensor,
+        s_energy: torch.Tensor,
+    ) -> torch.Tensor | None:
+        """Predict per-scan effective CE / 100.0 from spectrum-only energy features `(B, S)` (zero candidate/CE leak)."""
+        if self.latent_ce_est is None:
+            return None
+        B, S = s_valid.shape
+        dev = s_valid.device
+        with torch.autocast(dev.type, enabled=False):
+            si = scan_idx.clamp(0, S - 1)
+            ar_s = torch.arange(S, device=dev)
+            in_s = valid[:, :, None] & (si[:, :, None] == ar_s[None, None, :])
+            cnt_s = in_s.float().sum(dim=1).clamp(min=1.0)
+            s_pmz = (pmz.float()[:, :, None] * in_s.float()).sum(dim=1) / cnt_s
+            pol_oh = F.one_hot(s_pol.long().clamp(0, 2), 3).float()
+            feat = torch.cat([s_energy.float(), (s_pmz / 1000.0)[..., None], pol_oh], dim=-1)
+        raw = self.latent_ce_est(feat.to(self.latent_ce_est[0].weight.dtype)).squeeze(-1).float()
+        return (torch.sigmoid(raw) * 1.2) * s_valid.float()
+
     def _scan_bias(
         self,
         s_valid: torch.Tensor,
         s_add: torch.Tensor,
         s_pol: torch.Tensor,
         s_ce: torch.Tensor,
+        ce_hat: torch.Tensor | None = None,
     ) -> torch.Tensor:
         known = torch.isfinite(s_ce) & (s_ce > 0.0)
         has = known.any(-1)  # (B, S)
@@ -426,6 +471,16 @@ class MultiScanBagEncoder(nn.Module):
             ws2 = self.scan_stepped_bias[2].weight.to(hs.dtype).expand(B, -1, -1)
             bs2 = self.scan_stepped_bias[2].bias.to(hs.dtype)[None, :, None]
             sb = sb + (torch.bmm(ws2, hs.flatten(1, 2).transpose(1, 2)) + bs2).view(B, self.cfg.spec_heads, S, S)
+        if self.scan_latent_dce_bias is not None and ce_hat is not None:
+            both_v = (s_valid[:, :, None] & s_valid[:, None, :]).float()
+            dce_h = torch.where(
+                both_v > 0.5, (ce_hat[:, None, :] - ce_hat[:, :, None]) / 0.50, 0.0
+            ).clamp(-3.0, 3.0)
+            l_feat = torch.stack([dce_h, dce_h.abs()], dim=-1)
+            hl = self.scan_latent_dce_bias[1](self.scan_latent_dce_bias[0](l_feat))
+            wl2 = self.scan_latent_dce_bias[2].weight.to(hl.dtype).expand(B, -1, -1)
+            bl2 = self.scan_latent_dce_bias[2].bias.to(hl.dtype)[None, :, None]
+            sb = sb + (torch.bmm(wl2, hl.flatten(1, 2).transpose(1, 2)) + bl2).view(B, self.cfg.spec_heads, S, S)
         return sb
 
     def forward(
@@ -444,6 +499,7 @@ class MultiScanBagEncoder(nn.Module):
         s_ce: torch.Tensor,
         s_energy: torch.Tensor,
         s_prec_iso: torch.Tensor | None = None,
+        ce_hat: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         B, P = mz.shape
         loss = (pmz.double() - mz).clamp(min=-50.0)
@@ -479,13 +535,19 @@ class MultiScanBagEncoder(nn.Module):
         if self.stepped_cond is not None:
             is_stepped = (known.sum(-1, keepdim=True) >= 2).float().to(x.dtype)
             x = x + self.stepped_cond(is_stepped)
+        if self.latent_ce_cond is not None:
+            if ce_hat is None:
+                ce_hat = self.estimate_latent_ce(pmz, valid, scan_idx, s_valid, s_pol, s_energy)
+            if ce_hat is not None:
+                ce_hat_p = ce_hat.gather(1, si)[..., None].to(x.dtype)
+                x = x + self.latent_ce_cond(ce_hat_p)
         if self.prec_iso_cond is not None and s_prec_iso is not None:
             pi_p = s_prec_iso.gather(1, si[..., None].expand(B, P, N_PREC_ISO_FEATURES))
             x = x + self.prec_iso_cond(pi_p.to(x.dtype))
         x = x * valid[..., None].to(x.dtype)
 
         cos, sin = self.rope.angles(mz)
-        sb = self._scan_bias(s_valid, s_add, s_pol, s_ce)
+        sb = self._scan_bias(s_valid, s_add, s_pol, s_ce, ce_hat=ce_hat)
         S = sb.shape[2]
         # Atomic-free exact bilinear gather: p_bias[b, h, i, j] = sb[b, h, si[b, i], si[b, j]].
         # Replaces gather(1, pair_idx) whose backward caused 45,000-way tl.atomic_add contention (~21.6ms -> ~0.03ms).
@@ -819,7 +881,16 @@ class CrossAttn(nn.Module):
         if attn_bias is not None:
             neg = _neg_mask(q.dtype)
             bias = torch.where(safe_kv[:, None, None, :], attn_bias.to(q.dtype).clamp(min=neg), neg).contiguous()
-            a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
+            if q.is_cuda:
+                from torch.nn.attention import SDPBackend, sdpa_kernel
+
+                with sdpa_kernel(
+                    [SDPBackend.CUDNN_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH],
+                    set_priority=True,
+                ):
+                    a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
+            else:
+                a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
         else:
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_kv[:, None, None, :])
         out = self.drop(self.out(a.transpose(1, 2).reshape(N, Lq, d)))
@@ -1776,6 +1847,9 @@ class TreeCrossFormer(nn.Module):
             )
 
         # 1. Encode all query bags ONCE (`O(B_q)`) and all unique molecules ONCE (`O(N_mol)`)
+        ce_hat = self.spec.estimate_latent_ce(
+            batch["pmz"], pv_in, batch["scan_idx"], sv_in, batch["s_pol"], se_in
+        )
         qp, z_spec, _, _, _ = self.spec(
             mz,
             batch["pmz"],
@@ -1790,6 +1864,7 @@ class TreeCrossFormer(nn.Module):
             batch["s_pol"],
             batch["s_ce"],
             se_in,
+            ce_hat=ce_hat,
         )
         z_mol, mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero = self.mol(batch, N_mol)
         if "mol_n_frags" in batch:
@@ -2005,4 +2080,5 @@ class TreeCrossFormer(nn.Module):
             z_spec_cv=z_spec_cv,
             score_cv=score_cv,
             log_tau_view=self.log_tau_view if self.log_tau_view is not None else self.log_tau_bi,
+            ce_hat=ce_hat,
         )

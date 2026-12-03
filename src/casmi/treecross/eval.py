@@ -35,6 +35,7 @@ from casmi.isoformer.library_data import LibrarySidecar, move_library
 from casmi.molgraph import BONDS_PER_TOKEN, MAX_ATOMS
 from casmi.molstore import N_ATOM_FEAT
 from casmi.spectra import MAX_CE_VALUES, SpectrumStore
+from casmi.specuni.denoise import DenoiseConfig, denoise_scan
 from casmi.treecross.data import ROOT, _scan_energy_features
 from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, load_warm_start
 from casmi.treecross.rag import apply_rag_head, assemble_sidecar_for_treecross
@@ -240,6 +241,7 @@ def score_panel_with_cache(
     P = max(cfg.p_max, int(eval_p_max))
     S = max(cfg.s_max, int(eval_s_max))
     A = max(cfg.a_max, 96)
+    denoise_cfg = DenoiseConfig.from_mode(getattr(cfg, "denoise_mode", "raw"))
     need_cache = bool(return_h_base or (library_sidecar is not None and model.lib_readout is not None))
     mols = PackedEvalMols(packed_dir, fp_sidecar_dir)
     add_deltas = _load_adduct_deltas(adducts_path)
@@ -290,9 +292,9 @@ def score_panel_with_cache(
         group_chunk = len(oi) if formula_context else eff_c
         for c0 in range(0, len(oi), group_chunk):
             work_items.append((gi, oi[c0 : c0 + group_chunk], rw[c0 : c0 + group_chunk]))
-    # Sweep packed molecule stores monotonically by min row ID to prevent random-order page-cache thrashing!
+    # Bucket by candidate width (avoids padding C=2 groups to C=80!) while sweeping packed rows monotonically per bucket.
     if len(work_items) > batch_queries:
-        work_items.sort(key=lambda item: int(item[2].min()) if len(item[2]) > 0 else 0)
+        work_items.sort(key=lambda item: (len(item[1]) // 8, int(item[2].min()) if len(item[2]) > 0 else 0))
 
     def _prep_chunk(chunk: list[tuple[int, np.ndarray, np.ndarray]]) -> tuple:
         B_q = len(chunk)
@@ -335,7 +337,7 @@ def score_panel_with_cache(
                     pol_x = 1 if chg_x > 0 else (0 if chg_x < 0 else 2)
                     ce_v = sp_ce[s_id]
                     ce_arr = np.atleast_1d(np.asarray(ce_v, dtype=np.float64))
-                    fin = ce_arr[np.isfinite(ce_arr)]
+                    fin = ce_arr[np.isfinite(ce_arr) & (ce_arr > 0.0)]
                     n_pk = int(sp_off[s_id + 1] - sp_off[s_id])
                     return (pol_x, int(sp_add[s_id]), float(fin.mean()) if len(fin) else -1.0, -n_pk, int(s_id))
 
@@ -359,6 +361,14 @@ def score_panel_with_cache(
                 w_sum = float(p_w.sum())
                 if w_sum <= 0:
                     continue
+                pmz_s = float(sp_pmz[sid])
+                add_s = int(sp_add[sid])
+                chg_s = int(sp_chg[sid]) if sp_chg is not None else 1
+                if denoise_cfg.enabled:
+                    p_mz, p_w, keep_dn = denoise_scan(
+                        p_mz, p_w, pmz_s, denoise_cfg, charge=chg_s if chg_s != 0 else 1
+                    )
+                    lpos = lpos[keep_dn]
                 if trunc_top30 and len(p_w) > 30:
                     top_i = np.argpartition(p_w, -30)[-30:]
                     keep = top_i[p_w[top_i] >= 0.10 * p_w.max()]
@@ -379,9 +389,6 @@ def score_panel_with_cache(
                     continue
                 p_w = p_w / max(float(p_w.sum()), 1e-8)
 
-                pmz_s = float(sp_pmz[sid])
-                add_s = int(sp_add[sid])
-                chg_s = int(sp_chg[sid]) if sp_chg is not None else 1
                 pol_s = 1 if chg_s > 0 else (0 if chg_s < 0 else 2)
                 ce_raw = sp_ce[sid]
                 ce_s = np.full(MAX_CE_VALUES, np.nan, dtype=np.float32)
@@ -390,6 +397,7 @@ def score_panel_with_cache(
                 else:
                     l_c = min(len(ce_raw), MAX_CE_VALUES)
                     ce_s[:l_c] = ce_raw[:l_c]
+                ce_s = np.where(np.isfinite(ce_s) & (ce_s > 0.0), ce_s, np.nan).astype(np.float32)
 
                 dlt = add_deltas[add_s] if 0 <= add_s < len(add_deltas) else ion_deltas(chg_s if chg_s != 0 else 1, np.nan)
                 s_valid[bi, s_i] = True

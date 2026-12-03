@@ -117,6 +117,7 @@ class TreeCrossLossOut(NamedTuple):
     cv_kl: torch.Tensor
     br_dom_cos: torch.Tensor
     br_pol_cos: torch.Tensor
+    ce_aux: torch.Tensor | None = None
 
 
 def _shared_peak_margin(
@@ -166,6 +167,7 @@ def compute_treecross_loss(
     perm_pair_weight: float = 0.40,
     perm_cov_weight: float = 0.25,
     perm_scale_norm: bool = False,
+    perm_sd_floor: float = 0.02,
     bi_weight: float = 0.60,
     bi_iso_frac: float = 0.60,
     bi_perm_weight: float = 0.40,
@@ -174,6 +176,7 @@ def compute_treecross_loss(
     yield_kl_weight: float = 0.35,
     yield_quartet_weight: float = 0.20,
     aux_peak_weight: float = 0.10,
+    ce_aux_weight: float = 0.0,
     view_bridge_weight: float = 0.0,
     cv_ce_weight: float = 0.0,
     cv_kl_weight: float = 0.0,
@@ -334,7 +337,7 @@ def compute_treecross_loss(
                     # inside a flat sd_p=0.011 floor STILL get full O(1) anti-prior gradients during S2 cosine decay!
                     vp_cnt = vp.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
                     sp_var = (torch.where(vp, (sp_raw - sp_mean).square(), 0.0).sum(dim=-1, keepdim=True) / vp_cnt).clamp(min=0.0)
-                    sp_sd = torch.sqrt(sp_var + 1e-8).detach().clamp(min=0.02)
+                    sp_sd = torch.sqrt(sp_var + 1e-8).detach().clamp(min=float(perm_sd_floor))
                     sp_rank = torch.where(vp, (sp_raw - sp_mean) / sp_sd, 0.0)
                     P3 = sp_rank.view(U_p, k_mem, C)
                 else:
@@ -651,6 +654,19 @@ def compute_treecross_loss(
             if kl_terms:
                 cv_kl = torch.cat(kl_terms, dim=0).clamp(min=0.0).mean()
 
+        # 8. Candidate-independent LatentCE auxiliary SmoothL1 loss on scans with known pre-dropout CE > 0
+        ce_aux = score.new_zeros(())
+        if ce_aux_weight > 0.0 and out.ce_hat is not None:
+            s_ce_tgt = batch.get("s_ce_true", batch["s_ce"]).float()
+            s_v = batch["s_valid"].bool()
+            known_ce = torch.isfinite(s_ce_tgt) & (s_ce_tgt > 0.0)
+            has_ce_s = known_ce.any(dim=-1) & s_v & valid_q[:, None]
+            if has_ce_s.any():
+                ce_mean_t = torch.where(known_ce, s_ce_tgt, 0.0).sum(dim=-1) / known_ce.sum(dim=-1).clamp(min=1).float()
+                tgt_norm = (ce_mean_t / 100.0).clamp(0.0, 1.2)
+                err = F.smooth_l1_loss(out.ce_hat.float(), tgt_norm, beta=0.05, reduction="none")
+                ce_aux = (err * has_ce_s.float()).sum() / has_ce_s.float().sum().clamp(min=1.0)
+
         total = (
             ce_match
             + qce_weight * qce
@@ -668,6 +684,7 @@ def compute_treecross_loss(
             + view_bridge_weight * view_bridge
             + cv_ce_weight * cv_ce
             + cv_kl_weight * cv_kl
+            + ce_aux_weight * ce_aux
         )
         return TreeCrossLossOut(
             total=total,
@@ -692,4 +709,5 @@ def compute_treecross_loss(
             cv_kl=cv_kl.detach(),
             br_dom_cos=br_dom_cos.detach(),
             br_pol_cos=br_pol_cos.detach(),
+            ce_aux=ce_aux.detach(),
         )
