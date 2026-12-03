@@ -55,6 +55,39 @@ from casmi.spectra import MAX_CE_VALUES
 
 EV_DOMAINS = frozenset({"timstof", "qtof", "qqq"})
 N_TRANS_BASIS = 4
+N_BREAKDOWN_FEATURES = 9
+
+# Pure-physics SpecDenoise ABC constants (exact match to `casmi.specuni.denoise`, avoiding circular import)
+_DENOISE_RINGING_MIN_DA: float = 0.05
+_DENOISE_RINGING_MAX_DA: float = 0.55
+_DENOISE_ABOVE_PMZ_DA: float = 0.45
+_DENOISE_DEFECT_POS_SLOPE: float = 0.00112
+_DENOISE_DEFECT_POS_INTERCEPT: float = 0.04
+_DENOISE_DEFECT_NEG_SLOPE: float = 0.00105
+_DENOISE_DEFECT_NEG_INTERCEPT: float = 0.04
+_DENOISE_MIN_PEAKS_KEEP: int = 2
+
+
+def _parse_denoise_flags(mode: str) -> tuple[bool, bool, bool]:
+    """Return `(filter_ringing, filter_above_pmz, filter_mass_defect)` for `mode`."""
+    m = mode.strip().lower().replace("+", "")
+    if m in ("", "raw", "none", "off"):
+        return (False, False, False)
+    if m == "a":
+        return (True, False, False)
+    if m == "b":
+        return (False, True, False)
+    if m == "c":
+        return (False, False, True)
+    if m == "ab":
+        return (True, True, False)
+    if m == "ac":
+        return (True, False, True)
+    if m == "bc":
+        return (False, True, True)
+    if m == "abc":
+        return (True, True, True)
+    raise ValueError(f"Unknown denoise mode: {mode!r} (expected raw, A, B, C, AB, AC, BC, ABC)")
 
 
 @dataclass
@@ -73,11 +106,15 @@ class PhysicsV5Config(ForwardConfig):
     absence_weight: float = 0.5
     absence_floor_nats: float = -6.0
     checkpoint_energies: bool = True
+    checkpoint_cascade: bool = False
     energy_before_hidden: bool = False
     ce_noise_summary: bool = False
     ce_param_temp: float = 1.0
     no_ce_quadrature: bool = False
     learned_stepped_weights: bool = False
+    denoise_mode: str = "raw"
+    use_latent_ce: bool = False
+    ce_aux_weight: float = 0.0
 
     def __post_init__(self):
         super().__post_init__()
@@ -103,6 +140,11 @@ class PhysicsV5Config(ForwardConfig):
             raise ValueError("ForwardPhysicsV5 does not support rearrangement_terms != 0")
         if self.no_ce_quadrature and self.n_energies < 2:
             raise ValueError("no_ce_quadrature requires n_energies >= 2")
+        _parse_denoise_flags(self.denoise_mode)
+        if self.use_latent_ce and not self.no_ce_quadrature:
+            raise ValueError("use_latent_ce requires no_ce_quadrature=True")
+        if self.ce_aux_weight < 0.0:
+            raise ValueError("ce_aux_weight must be nonnegative")
 
 
 def safe_row_lse(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -159,6 +201,57 @@ def segment_lse_2d(
     return torch.where(has, torch.log(torch.where(has, s, torch.ones_like(s))) + m, -torch.inf)
 
 
+def spec_denoise_keep_mask(
+    peak_mz: torch.Tensor,
+    peak_w: torch.Tensor,
+    peak_spec: torch.Tensor,
+    spec_pmz: torch.Tensor,
+    spec_charge: torch.Tensor,
+    spec_valid: torch.Tensor,
+    denoise_mode: str = "raw",
+    *,
+    presorted: bool = True,
+) -> torch.Tensor:
+    """Pure-physics GPU SpecDenoise mask (exact parity with `casmi.specuni.denoise`, atomic-free, graph-safe).
+
+    Applies Filters A (ringing sidelobes `0.05 < |mz - pmz| < 0.55`), B (`mz <= pmz + 0.45`), and C
+    (chemically allowed organic/halo/alkali mass-defect envelope for `|charge| == 1`) with exact
+    per-spectrum fallback to all valid positive peaks whenever fewer than `min_peaks_keep` (2) survive.
+    """
+    S = spec_valid.shape[0]
+    w = peak_w.float()
+    ps = peak_spec.long()
+    valid_p = spec_valid[ps] & (w > 0.0)
+    f_ring, f_above, f_defect = _parse_denoise_flags(denoise_mode)
+    if not (f_ring or f_above or f_defect):
+        return valid_p
+
+    mz = peak_mz.double()
+    pmz_p = spec_pmz.double()[ps]
+    has_pmz = torch.isfinite(pmz_p) & (pmz_p > 0.0)
+    keep = valid_p
+    if f_ring:
+        delta = (mz - pmz_p).abs()
+        is_ring = has_pmz & (delta > _DENOISE_RINGING_MIN_DA) & (delta < _DENOISE_RINGING_MAX_DA)
+        keep = keep & (~is_ring)
+    if f_above:
+        ok_b = (~has_pmz) | (mz <= (pmz_p + _DENOISE_ABOVE_PMZ_DA))
+        keep = keep & ok_b
+    if f_defect:
+        is_z1 = spec_charge[ps].abs() == 1
+        frac = mz - torch.floor(mz)
+        max_pos = _DENOISE_DEFECT_POS_SLOPE * mz + _DENOISE_DEFECT_POS_INTERCEPT
+        max_neg = _DENOISE_DEFECT_NEG_SLOPE * mz + _DENOISE_DEFECT_NEG_INTERCEPT
+        ok_c = (frac <= max_pos) | (frac >= (1.0 - max_neg))
+        keep = keep & ((~is_z1) | ok_c)
+
+    n_keep = segment_pool(keep.float()[:, None], ps, S, presorted=presorted)[:, 0]
+    w_keep = segment_pool(torch.where(keep, w, torch.zeros_like(w))[:, None], ps, S, presorted=presorted)[:, 0]
+    use_filtered = ((n_keep >= float(_DENOISE_MIN_PEAKS_KEEP)) & (w_keep > 0.0)).float()
+    use_f_p = gather(use_filtered[:, None], ps, presorted=presorted)[:, 0] > 0.5
+    return torch.where(use_f_p, keep, valid_p)
+
+
 def grass_safe_weights(
     peak_w: torch.Tensor,
     peak_spec: torch.Tensor,
@@ -166,17 +259,21 @@ def grass_safe_weights(
     tau: float = 0.01,
     *,
     presorted: bool = True,
+    peak_keep: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Suppress `<1%` noise grass on dense timsTOF scans and return `(w_safe (Q,), f_obs (S,))` in matched units.
 
     `peak_w` is `sqrt(I_p) / sum sqrt(I_q)` so relative linear intensity is `(peak_w / max_w_s)^2`.
-    With `tau > 0`, `w_safe ~ peak_w * rel / (rel + tau)` renormalized per spectrum; `tau == 0` keeps `peak_w`.
-    `f_obs(s)` is the weakest positive `w_safe` peak weight of spectrum `s`, clamped to `[1e-4, 0.25]`.
+    With `tau > 0`, `w_safe ~ peak_w * rel / (rel + tau)` renormalized per spectrum; `tau == 0` keeps `peak_w`
+    renormalized over `peak_keep`. `f_obs(s)` is the weakest positive `w_safe` peak weight of spectrum `s`,
+    clamped to `[1e-4, 0.25]`.
     """
     S = spec_valid.shape[0]
     w = peak_w.float()
     ps = peak_spec.long()
     valid_p = spec_valid[ps] & (w > 0)
+    if peak_keep is not None:
+        valid_p = valid_p & peak_keep.bool()
     w_pos = torch.where(valid_p, w, torch.zeros_like(w))
     if tau > 0.0:
         max_w = segment_amax(w_pos, ps, S).clamp(min=1e-12)
@@ -184,6 +281,9 @@ def grass_safe_weights(
         raw = torch.where(valid_p, w_pos * (rel / (rel + tau)), torch.zeros_like(w))
         tot = segment_pool(raw[:, None], ps, S, presorted=presorted)[:, 0].clamp(min=1e-12)
         w_safe = torch.where(valid_p, raw / gather(tot[:, None], ps, presorted=presorted)[:, 0], torch.zeros_like(w))
+    elif peak_keep is not None:
+        tot = segment_pool(w_pos[:, None], ps, S, presorted=presorted)[:, 0].clamp(min=1e-12)
+        w_safe = torch.where(valid_p, w_pos / gather(tot[:, None], ps, presorted=presorted)[:, 0], torch.zeros_like(w))
     else:
         w_safe = w_pos
     pos_min = torch.where(valid_p & (w_safe > 0), w_safe, torch.full_like(w_safe, float("inf")))
@@ -191,6 +291,113 @@ def grass_safe_weights(
     f_obs = f_obs.scatter_reduce(0, ps, pos_min, reduce="amin", include_self=True)
     f_obs = torch.where(torch.isfinite(f_obs), f_obs, torch.full_like(f_obs, 0.01)).clamp(min=1e-4, max=0.25)
     return w_safe, f_obs
+
+
+def compute_breakdown_features(
+    peak_mz: torch.Tensor,
+    w_safe: torch.Tensor,
+    peak_keep: torch.Tensor,
+    peak_spec: torch.Tensor,
+    spec_pmz: torch.Tensor,
+    spec_charge: torch.Tensor,
+    *,
+    presorted: bool = True,
+) -> torch.Tensor:
+    """Strictly candidate-blind, domain-free 9-dim per-scan fragmentation breakdown features `(S, 9)` in FP32."""
+    S = spec_pmz.shape[0]
+    ps = peak_spec.long()
+    pv = peak_keep.bool() & (w_safe.float() > 0.0)
+    w = torch.where(pv, w_safe.float().clamp(min=0.0), torch.zeros_like(w_safe.float()))
+    w_tot = segment_pool(w[:, None], ps, S, presorted=presorted)[:, 0].clamp(min=1e-8)
+
+    mz_d = peak_mz.double()
+    pmz_d = spec_pmz.double()
+    pmz_p = pmz_d[ps]
+
+    is_m0 = pv & ((mz_d - pmz_p).abs() <= 0.015)
+    w_m0 = segment_pool(torch.where(is_m0, w, torch.zeros_like(w))[:, None], ps, S, presorted=presorted)[:, 0]
+    prec_surv = (w_m0 / w_tot).clamp(0.0, 1.0)
+
+    pmz_s = spec_pmz.float().clamp(min=50.0)
+    mz_f = peak_mz.float()
+    mean_mz = segment_pool((w * mz_f)[:, None], ps, S, presorted=presorted)[:, 0] / w_tot
+    w_mean_ratio = (mean_mz / pmz_s).clamp(0.0, 1.2)
+
+    is_frag = pv & (mz_d < (pmz_p - 0.5))
+    max_frag_mz = segment_amax(torch.where(is_frag, mz_f, torch.zeros_like(mz_f)), ps, S)
+    max_frag_ratio = (max_frag_mz / pmz_s).clamp(0.0, 1.0)
+
+    n_pk = segment_pool(pv.float()[:, None], ps, S, presorted=presorted)[:, 0]
+    log_npk = torch.log1p(n_pk) / 5.0
+
+    w_tot_p = gather(w_tot[:, None], ps, presorted=presorted)[:, 0]
+    p_norm = (w / w_tot_p).clamp(min=1e-8)
+    ent_terms = torch.where(pv, -p_norm * torch.log(p_norm), torch.zeros_like(w))
+    spec_ent = segment_pool(ent_terms[:, None], ps, S, presorted=presorted)[:, 0].clamp(0.0, 10.0) / 5.0
+
+    is_lo = pv & (mz_d < (0.5 * pmz_p))
+    frac_below_half = (
+        segment_pool(torch.where(is_lo, w, torch.zeros_like(w))[:, None], ps, S, presorted=presorted)[:, 0] / w_tot
+    ).clamp(0.0, 1.0)
+
+    zeros = torch.zeros_like(prec_surv)
+    return torch.stack(
+        (
+            prec_surv,
+            w_mean_ratio,
+            max_frag_ratio,
+            log_npk,
+            spec_ent,
+            frac_below_half,
+            zeros,
+            (pmz_s / 500.0).clamp(0.0, 4.0),
+            spec_charge.float().clamp(-2.0, 2.0),
+        ),
+        dim=-1,
+    )
+
+
+class ForwardLatentCEEstimator(nn.Module):
+    """Amortized per-scan latent CE_eff quadrature estimator from observable spectrum breakdown statistics.
+
+    Strictly candidate-blind (SwapGuard-safe) and zero-initialized so step-0 behavior matches
+    `obs.quadrature_nodes()` identically. Returns `(ce_lat, log_pi_lat, ce_hat_aux)` where
+    `ce_hat_aux` detaches `base_ce_quad` / `base_log_pi` so auxiliary Huber supervision trains
+    only the amortized estimator while bilateral NLL trains both domain quadrature and residuals.
+    """
+
+    def __init__(self, n_energies: int = 3, in_dim: int = N_BREAKDOWN_FEATURES, hidden: int = 64):
+        super().__init__()
+        self.n_energies = int(n_energies)
+        self.trunk = nn.Sequential(
+            nn.Linear(in_dim, hidden),
+            nn.LayerNorm(hidden),
+            nn.SiLU(),
+            nn.Linear(hidden, hidden),
+            nn.SiLU(),
+        )
+        self.delta_ce_head = nn.Linear(hidden, self.n_energies)
+        self.delta_pi_head = nn.Linear(hidden, self.n_energies)
+        nn.init.zeros_(self.delta_ce_head.weight)
+        nn.init.zeros_(self.delta_ce_head.bias)
+        nn.init.zeros_(self.delta_pi_head.weight)
+        nn.init.zeros_(self.delta_pi_head.bias)
+
+    def forward(
+        self,
+        breakdown_feat: torch.Tensor,
+        base_ce_quad: torch.Tensor,
+        base_log_pi: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        h = self.trunk(breakdown_feat.float())
+        delta_ce = 45.0 * torch.tanh(self.delta_ce_head(h) / 45.0)
+        delta_pi = 4.0 * torch.tanh(self.delta_pi_head(h) / 4.0)
+        ce_lat = (base_ce_quad + delta_ce).clamp(min=2.0, max=180.0)
+        log_pi_lat = F.log_softmax(base_log_pi + delta_pi, dim=-1)
+        ce_aux = (base_ce_quad.detach() + delta_ce).clamp(min=2.0, max=180.0)
+        pi_aux = F.softmax(base_log_pi.detach() + delta_pi, dim=-1)
+        ce_hat_aux = (pi_aux * ce_aux).sum(dim=-1)
+        return ce_lat, log_pi_lat, ce_hat_aux
 
 
 class BaseChemCondition(nn.Module):
@@ -452,6 +659,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             nn.init.zeros_(self.ce_noise_proj[-1].bias)
         else:
             self.ce_noise_proj = None
+        self.latent_ce = ForwardLatentCEEstimator(n_energies=cfg.n_energies) if cfg.use_latent_ce else None
 
     def _build_pair_v5(self, cfg: PhysicsV5Config) -> None:
         d, dp = cfg.d_model, cfg.d_pair
@@ -488,6 +696,8 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
 
     @property
     def output_layers(self):
+        if self.latent_ce is not None:
+            return (self.item_out, self.latent_ce.trunk[3])
         return (self.item_out,)
 
     def fragment_context(self, x: torch.Tensor, batch: dict[str, torch.Tensor], glob: torch.Tensor) -> torch.Tensor:
@@ -512,8 +722,14 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             exact_dag=self.cfg.frag_cascade_dag,
             head_dim=self.cfg.d_pair // self.cfg.frag_heads,
         )
+        use_ckpt = self.cfg.checkpoint_cascade and self.training and torch.is_grad_enabled()
         for block in self.frag_set:
-            x = block(x, ctx)
+            if use_ckpt:
+                x = rematerialize(
+                    lambda t, _b=block: _b(t, ctx), x, use_reentrant=False, preserve_rng_state=False
+                )
+            else:
+                x = block(x, ctx)
         return x
 
     def _energy_capped(
@@ -582,6 +798,8 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         ce_eff: torch.Tensor | None = None,
         live: torch.Tensor | None = None,
         has_ce: torch.Tensor | None = None,
+        *,
+        peak_valid: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Candidate-blind per-peak noise gate logits `(Q,)` in FP32.
 
@@ -605,7 +823,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                     dim=-1,
                 )
                 cond_noise = cond_noise + self.ce_noise_proj(feats)
-            raw = self.peak_noise(batch["peak_feat"], batch["peak_spec"], cond_noise)
+            raw = self.peak_noise(batch["peak_feat"], batch["peak_spec"], cond_noise, peak_valid=peak_valid)
             return NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND)
 
     def combine_energies_and_observe(
@@ -693,6 +911,56 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         log_p_det = torch.where(valid_out, det_unnorm - gather(det_z_safe[:, None], rs, presorted=presorted), -torch.inf)
         return log_p_det, valid_out
 
+    def apply_latent_ce(
+        self,
+        ce_eff: torch.Tensor,
+        log_pi: torch.Tensor,
+        has_ce: torch.Tensor,
+        domain_id: torch.Tensor,
+        peak_mz: torch.Tensor,
+        w_safe: torch.Tensor,
+        peak_keep: torch.Tensor,
+        peak_spec: torch.Tensor,
+        spec_pmz: torch.Tensor,
+        spec_charge: torch.Tensor,
+        spec_valid: torch.Tensor,
+        *,
+        ce_true: torch.Tensor | None = None,
+        presorted: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Apply amortized `ForwardLatentCEEstimator` strictly on missing-CE scans (`has_ce == 0`).
+
+        Returns `(ce_eff_out, log_pi_out, ce_aux_per_spec)` where `ce_aux_per_spec` is SmoothL1 loss
+        on known pre-dropout `ce_true > 0` scans (zeros when disabled or `ce_true is None`).
+        """
+        S = spec_valid.shape[0]
+        if self.latent_ce is None:
+            return ce_eff, log_pi, torch.zeros(S, device=ce_eff.device, dtype=torch.float32)
+
+        breakdown_feat = compute_breakdown_features(
+            peak_mz, w_safe, peak_keep, peak_spec, spec_pmz, spec_charge, presorted=presorted
+        )
+        ce_quad_tbl, log_pi_quad_tbl = self.obs.quadrature_nodes()
+        dom = domain_id.long()
+        base_ce = _dom_lookup(ce_quad_tbl, dom)
+        base_lp = _dom_lookup(log_pi_quad_tbl, dom)
+        ce_lat, lp_lat, ce_hat_aux = self.latent_ce(breakdown_feat, base_ce, base_lp)
+        has_any = has_ce > 0.5
+        ce_out = torch.where(has_any[:, None], ce_eff, ce_lat)
+        lp_out = torch.where(has_any[:, None], log_pi, lp_lat)
+
+        if ce_true is not None and self.cfg.ce_aux_weight > 0.0:
+            with torch.no_grad():
+                ce_t, _, lp_t, has_t = self.obs.calibrate_ce(ce_true, spec_pmz.float(), domain_id)
+                pi_t = torch.where(torch.isfinite(lp_t), torch.exp(lp_t.clamp(max=0.0)), torch.zeros_like(lp_t))
+                ce_target = (pi_t * ce_t).sum(dim=-1)
+                ce_valid = (has_t > 0.5) & spec_valid.bool()
+            raw_aux = F.smooth_l1_loss(ce_hat_aux / 50.0, ce_target / 50.0, beta=0.2, reduction="none")
+            ce_aux_per_spec = torch.where(ce_valid, raw_aux, torch.zeros_like(raw_aux))
+        else:
+            ce_aux_per_spec = torch.zeros(S, device=ce_eff.device, dtype=torch.float32)
+        return ce_out, lp_out, ce_aux_per_spec
+
     def censored_absence_score(
         self,
         log_p_det: torch.Tensor,
@@ -703,12 +971,19 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         spec_valid: torch.Tensor,
         *,
         presorted: bool = True,
+        e_peak: torch.Tensor | None = None,
+        peak_keep: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Exact smooth log-matched detectable mass `smooth_log_M_det (S,)` and `unmatched_mass (S,)`."""
         R, dev = log_p_det.shape[0], log_p_det.device
         S = spec_valid.shape[0]
         rs = row_spec.long()
-        present_bits = item_presence(e_item, n_edges, R, ITEMS)
+        ei_use = e_item
+        if peak_keep is not None and e_peak is not None:
+            q_max = peak_keep.shape[0] - 1
+            ep_ok = peak_keep[e_peak.long().clamp(min=0, max=q_max)]
+            ei_use = torch.where(ep_ok, e_item, torch.full_like(e_item, (R - 1) * ITEMS))
+        present_bits = item_presence(ei_use, n_edges, R, ITEMS)
         j = torch.arange(ITEMS, device=dev)
         matched = (((present_bits[:, None] >> j[None, :]) & 1) != 0) & item_valid
         row_match_lse = safe_row_lse(log_p_det, matched)
@@ -731,22 +1006,61 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         edges: int,
         hits: int = 4,
         presorted: bool = True,
+        ce_true: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Full forward pass from expanded ragged batch `(batch, matching)` through exact matching & bilateral loss."""
         full = batch | matching
         indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in batch.items()}
         dev = indexed["row_spec"].device
+        denoise_on = self.cfg.denoise_mode.strip().lower() not in ("", "raw", "none", "off")
 
         with torch.autocast(dev.type, enabled=False):
+            peak_keep = spec_denoise_keep_mask(
+                full["peak_mz"],
+                batch["peak_w"],
+                batch["peak_spec"],
+                full["spec_pmz"],
+                full["spec_charge"],
+                batch["spec_valid"],
+                self.cfg.denoise_mode,
+                presorted=presorted,
+            )
+            w_safe, f_obs = grass_safe_weights(
+                batch["peak_w"],
+                batch["peak_spec"],
+                batch["spec_valid"],
+                self.cfg.grass_tau,
+                presorted=presorted,
+                peak_keep=peak_keep if denoise_on else None,
+            )
             ce_eff, live, log_pi, has_ce = self.obs.calibrate_ce(
                 indexed["ce"], indexed["precursor_mz"], indexed["domain_id"]
             )
-            w_safe, f_obs = grass_safe_weights(
-                batch["peak_w"], batch["peak_spec"], batch["spec_valid"], self.cfg.grass_tau, presorted=presorted
+            ce_eff, log_pi, ce_aux_per_spec = self.apply_latent_ce(
+                ce_eff,
+                log_pi,
+                has_ce,
+                indexed["domain_id"],
+                full["peak_mz"],
+                w_safe,
+                peak_keep,
+                batch["peak_spec"],
+                full["spec_pmz"],
+                full["spec_charge"],
+                batch["spec_valid"],
+                ce_true=ce_true,
+                presorted=presorted,
             )
 
         row_logits_k, _glob, cond_base = self.chem_energy_logits(indexed, ce_eff, has_ce, presorted=presorted)
-        t = self.noise_logits(indexed, cond_base, ce_eff=ce_eff, live=live, has_ce=has_ce)
+        t = self.noise_logits(
+            indexed,
+            cond_base,
+            ce_eff=ce_eff,
+            live=live,
+            has_ce=has_ce,
+            peak_valid=peak_keep if denoise_on else None,
+        )
 
         with torch.autocast(dev.type, enabled=False):
             if dev.type == "cuda":
@@ -834,13 +1148,22 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                     per_peak=True,
                 )
                 spec_ll, explained = lik["spec_ll"], lik["explained"]
+                ep = fields["e_peak"]
                 ei = fields["e_item"]
                 n_edges = info["edges"]
                 edge_overflow = info["edge_overflow"]
                 hit_overflow = info["hit_overflow"]
 
             smooth_log_m, unmatched_mass = self.censored_absence_score(
-                log_p_det, item_valid, ei, n_edges, full["row_spec"], full["spec_valid"], presorted=presorted
+                log_p_det,
+                item_valid,
+                ei,
+                n_edges,
+                full["row_spec"],
+                full["spec_valid"],
+                presorted=presorted,
+                e_peak=ep if denoise_on else None,
+                peak_keep=peak_keep if denoise_on else None,
             )
             bilateral_ll = spec_ll + self.cfg.absence_weight * smooth_log_m
 
@@ -848,6 +1171,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             "spec_ll": spec_ll,
             "smooth_log_m": smooth_log_m,
             "bilateral_ll": bilateral_ll,
+            "ce_aux_loss": ce_aux_per_spec,
             "unmatched_mass": unmatched_mass,
             "explained": explained,
             "noise_gate": t.detach(),
@@ -870,7 +1194,9 @@ class RaggedForwardV5(nn.Module):
         self.ce_missing = ce_missing
 
     def _forward_tensor(self, v: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        ce_true = None
         if self.training:
+            ce_true_u = v["s_ce"]
             mask = (
                 (v["ce_drop"] > 0)[:, None]
                 if "ce_drop" in v
@@ -878,10 +1204,21 @@ class RaggedForwardV5(nn.Module):
             )
             v = v | {"s_ce": v["s_ce"].masked_fill(mask, torch.nan)}
         batch, matching = expand(v, self.shape)
-        out = self.model.forward_matched(batch, matching, edges=self.shape.edges, hits=self.hits, presorted=True)
+        if self.training and self.model.cfg.use_latent_ce and self.model.cfg.ce_aux_weight > 0.0:
+            ce_true = torch.where(
+                batch["spec_valid"][:, None],
+                ce_true_u[matching["inst_spec"]],
+                math.nan,
+            )
+        out = self.model.forward_matched(
+            batch, matching, edges=self.shape.edges, hits=self.hits, presorted=True, ce_true=ce_true
+        )
         if "fit_weight" in v:
             out["weighted_bilateral"] = (out["bilateral_ll"] * v["fit_weight"]).sum()
             out["weighted_ll"] = (out["spec_ll"] * v["fit_weight"]).sum()
+            out["weighted_ce_aux"] = (out["ce_aux_loss"] * v["fit_weight"]).sum()
+        else:
+            out["weighted_ce_aux"] = out["ce_aux_loss"].sum()
         return out
 
     def _validate_forward(self, batch, *, amp_dtype=None):

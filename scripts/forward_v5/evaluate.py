@@ -18,8 +18,12 @@ import torch
 from casmi import receipt, usage
 
 DEFAULT_REBIND = Path("/home/marvin/Documents/repositories/casmi/data/tmp/codex_fwd_cascade_20261127/device-rebind.json")
-if DEFAULT_REBIND.is_file():
-    os.environ.setdefault("CASMI_FILE_IDENTITY_REBIND", str(DEFAULT_REBIND))
+if DEFAULT_REBIND.is_file() and "CASMI_FILE_IDENTITY_REBIND" not in os.environ:
+    _boot_p = Path("/proc/sys/kernel/random/boot_id")
+    if _boot_p.is_file():
+        _rebind_boot = json.loads(DEFAULT_REBIND.read_text()).get("boot_id")
+        if _rebind_boot == _boot_p.read_text().strip():
+            os.environ["CASMI_FILE_IDENTITY_REBIND"] = str(DEFAULT_REBIND)
 
 _SIGNED_DATA = Path("/home/marvin/Documents/repositories/casmi/data/tmp/forward_data_scaling_20261128/forward_data_46d61740.py")
 _SIGNED_DATA_DIGEST = {"bytes": 31020, "sha256": "bf6ef382a044f0cdab425aef267301ac7348ee15b1d6f6471b1982104e18d91a"}

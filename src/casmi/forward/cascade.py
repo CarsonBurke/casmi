@@ -499,6 +499,7 @@ def _can_ragged_fp16(device: torch.device, head_dim: int | None) -> bool:
 
 
 _PACKED_SDPA_MAX_ELEMS = 4_194_304  # 16 MiB FP32 attention matrix cap (safe on 15 GiB Kaggle T4 SM75!)
+_PACKED_DAG_MAX_ELEMS = 16_777_216  # 16M elems attention mask cap for SM75 T4 DAG fallback
 
 
 def _build_packed_sdpa_plan(
@@ -707,14 +708,47 @@ def _packed_dag_sdpa(
                 )
                 out_flat[flat_src] = out_b.to(out_flat.dtype).transpose(1, 2)[valid_k]
 
+    max_elems = _PACKED_DAG_MAX_ELEMS
     for s, c in large:
         sl = slice(s, s + c)
-        valid_k = torch.ones((1, c), device=dev, dtype=torch.bool)
-        amask = _run_mask(ctx.lo[sl][None], ctx.hi[sl][None], valid_k)
-        out_single = F.scaled_dot_product_attention(
-            q[:, :, sl, :], k[:, :, sl, :], v[:, :, sl, :], attn_mask=amask
-        )
-        out_flat[sl] = out_single.to(out_flat.dtype)[0].transpose(0, 1)
+        lo_k = ctx.lo[sl][None]
+        hi_k = ctx.hi[sl][None]
+        k_sl = k[:, :, sl, :]
+        v_sl = v[:, :, sl, :]
+        q_chunk = min(c, max(64, max_elems // max(1, H * c)))
+        if q_chunk >= c:
+            valid_k = torch.ones((1, c), device=dev, dtype=torch.bool)
+            amask = _run_mask(lo_k, hi_k, valid_k)
+            out_single = F.scaled_dot_product_attention(q[:, :, sl, :], k_sl, v_sl, attn_mask=amask)
+            out_flat[sl] = out_single.to(out_flat.dtype)[0].transpose(0, 1)
+        else:
+            hs = ht[None, :, None, None]
+            k_pos = torch.arange(c, device=dev, dtype=torch.long)[None, :]
+            for q0 in range(0, c, q_chunk):
+                q1 = min(c, q0 + q_chunk)
+                lq = lo_k[:, q0:q1, None]
+                hq = hi_k[:, q0:q1, None]
+                lk = lo_k[:, None, :]
+                hk = hi_k[:, None, :]
+                is_c = ((lk & ~lq) == 0) & ((hk & ~hq) == 0)
+                is_p = ((lq & ~lk) == 0) & ((hq & ~hk) == 0)
+                q_pos = torch.arange(q0, q1, device=dev, dtype=torch.long)[:, None]
+                eye_blk = (q_pos == k_pos)[None, :, :]
+                if hybrid:
+                    ok = ((hs == 0) & is_c[:, None]) | ((hs == 1) & is_p[:, None]) | (hs >= 2) | eye_blk[:, None]
+                else:
+                    is_d = ((lq & lk) == 0) & ((hq & hk) == 0)
+                    ok = (
+                        ((hs == 0) & is_c[:, None])
+                        | ((hs == 1) & is_p[:, None])
+                        | ((hs == 2) & is_d[:, None])
+                        | (hs == 3)
+                        | eye_blk[:, None]
+                    )
+                out_blk = F.scaled_dot_product_attention(
+                    q[:, :, s + q0 : s + q1, :], k_sl, v_sl, attn_mask=ok
+                )
+                out_flat[s + q0 : s + q1] = out_blk.to(out_flat.dtype)[0].transpose(0, 1)
 
     return out_flat.transpose(0, 1)[None]
 

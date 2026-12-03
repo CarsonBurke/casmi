@@ -19,8 +19,12 @@ import torch
 from casmi import receipt, usage
 
 DEFAULT_REBIND = Path("/home/marvin/Documents/repositories/casmi/data/tmp/codex_fwd_cascade_20261127/device-rebind.json")
-if DEFAULT_REBIND.is_file():
-    os.environ.setdefault("CASMI_FILE_IDENTITY_REBIND", str(DEFAULT_REBIND))
+if DEFAULT_REBIND.is_file() and "CASMI_FILE_IDENTITY_REBIND" not in os.environ:
+    _boot_p = Path("/proc/sys/kernel/random/boot_id")
+    if _boot_p.is_file():
+        _rebind_boot = json.loads(DEFAULT_REBIND.read_text()).get("boot_id")
+        if _rebind_boot == _boot_p.read_text().strip():
+            os.environ["CASMI_FILE_IDENTITY_REBIND"] = str(DEFAULT_REBIND)
 
 # Pin `casmi.forward.data` to the exact signed native14 peak law used by the fit & holdout sidecars
 # (identical to `data/tmp/forward_data_scaling_20261128/stock75.py`).
@@ -54,12 +58,70 @@ from scripts.forward_v3.train import (  # noqa: E402
     WINDOW,
     check_admission,
     order_for,
-    replay,
 )
 from scripts.fwd_cascade.train import DEFAULT_EPOCHS, WARMUP_EPOCHS, OptCfg, verify_optimizers  # noqa: E402
 
 FORMAT = "casmi-forward-v5-physics-v1"
 DEFAULT_DOMAIN_WEIGHTS = {"timstof": 0.55, "orbitrap": 1.25, "qtof": 2.00, "itft": 1.50}
+
+
+def ce_drop_mask_rate(scan_ids, epoch_id: int, rate: float = CE_MISSING) -> np.ndarray:
+    """Deterministic per-scan CE dropout mask keyed by physical scan and pass, supporting arbitrary drop rate."""
+    r = float(rate)
+    if r <= 0.0:
+        return np.zeros(len(scan_ids), dtype=bool)
+    if r >= 1.0:
+        return np.ones(len(scan_ids), dtype=bool)
+    bits = np.asarray(scan_ids, dtype=np.uint64) + np.uint64((epoch_id + 1) * 0x9E3779B97F4A7C15 % (1 << 64))
+    bits = (bits ^ (bits >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
+    bits = (bits ^ (bits >> 27)) * np.uint64(0x94D049BB133111EB)
+    return (bits ^ (bits >> 31)) < np.uint64(int(r * (1 << 64)))
+
+
+def replay_v5(epoch, sidecar, order, workers, *, scan_weights=None, epoch_id=0, ce_missing: float = CE_MISSING):
+    """Decompress signed epoch batches once and attach acquisition sidecar + configurable CE dropout rate."""
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+
+    from casmi.compile_cache import grant
+
+    nphys = np.r_[0, np.cumsum(epoch.step_scan_count)]
+    tape = epoch.steps
+
+    def load(idx):
+        bucket = int(tape.bucket[idx])
+        shape = epoch.shapes[bucket]
+        buf = tape.load(idx, int(tape.nbytes[idx]))
+        if sidecar is None and scan_weights is None:
+            return idx, bucket, buf.pin_memory(), None, None
+        view = shape.views(buf)
+        ids = epoch.roster[nphys[idx] : nphys[idx + 1], 1]
+        scans, owners = np.unique(ids, return_inverse=True)
+        if not np.array_equal(view["i_spec"][: len(ids)].numpy(), owners):
+            raise ValueError("peak features do not bind the signed distinct scan ordering")
+        peak, fixed = None, None
+        if sidecar is not None:
+            peak = torch.zeros((shape.upeaks, N_PEAK_FEATURES), dtype=torch.float32, pin_memory=True)
+            sidecar.copy(peak.numpy(), scans, view["s_peaks"][: len(scans)].numpy())
+        if scan_weights is not None:
+            fixed = torch.zeros(shape.spectra + shape.uspectra, dtype=torch.float32, pin_memory=True)
+            host = fixed.numpy()
+            host[: len(ids)] = scan_weights[nphys[idx] : nphys[idx + 1]]
+            host[shape.spectra : shape.spectra + len(scans)] = ce_drop_mask_rate(scans, epoch_id, rate=ce_missing)
+        return idx, bucket, buf.pin_memory(), peak, fixed
+
+    jobs = iter(map(int, order))
+    width = min(2, workers, grant())
+    with ThreadPoolExecutor(max_workers=width) as pool:
+        pending = deque()
+        for _ in range(width):
+            if (idx := next(jobs, None)) is not None:
+                pending.append(pool.submit(load, idx))
+        while pending:
+            batch = pending.popleft().result()
+            if (idx := next(jobs, None)) is not None:
+                pending.append(pool.submit(load, idx))
+            yield batch
 
 
 class PhysicsV5Update(GraphedStep):
@@ -77,8 +139,8 @@ class PhysicsV5Update(GraphedStep):
         self.inputs = batch.views | {"p_feat": self.peak, "ce_drop": ce_drop}
         if weighted:
             self.inputs = self.inputs | {"fit_weight": fit_weight}
-        # [obs_nll, bilat_loss, valid_n, explained, smooth_log_m, unmatched, edge_ov, hit_ov, bad_norm, gate_sum, peaks]
-        self.totals = torch.zeros(11, device=batch.buf.device, dtype=torch.float64)
+        # [obs_nll, bilat_loss, valid_n, explained, smooth_log_m, unmatched, edge_ov, hit_ov, bad_norm, gate_sum, peaks, ce_aux]
+        self.totals = torch.zeros(12, device=batch.buf.device, dtype=torch.float64)
 
     def _prepare(self):
         for opt in self.opts:
@@ -89,6 +151,8 @@ class PhysicsV5Update(GraphedStep):
             out = self.kernel(self.inputs)
         valid = self.inputs["n"][1]
         loss = -out["weighted_bilateral"] if self.weighted else -out["bilateral_ll"].sum()
+        if self.model.cfg.ce_aux_weight > 0.0:
+            loss = loss + self.model.cfg.ce_aux_weight * out["weighted_ce_aux"]
         (loss / self.average).backward()
         with torch.no_grad():
             norm = torch.nn.utils.clip_grad_norm_(self.params, 1.0, foreach=True)
@@ -112,6 +176,7 @@ class PhysicsV5Update(GraphedStep):
                         (~torch.isfinite(norm)).float(),
                         gate,
                         on.sum(),
+                        out["ce_aux_loss"].sum().detach(),
                     )
                 ).double()
             )
@@ -281,7 +346,11 @@ def run(
     epochs: int = DEFAULT_EPOCHS,
     stop_epoch: int | None = None,
     resume: Path | None = None,
+    d_pair: int = 128,
+    frag_layers: int = 2,
+    frag_heads: int = 4,
     frag_cascade_dag: bool | str = "hybrid",
+    checkpoint_cascade: bool = False,
     n_energies: int = 3,
     grass_tau: float = 0.01,
     censored_floor: bool = True,
@@ -291,6 +360,10 @@ def run(
     ce_param_temp: float = 1.0,
     no_ce_quadrature: bool = False,
     learned_stepped_weights: bool = False,
+    denoise_mode: str = "raw",
+    use_latent_ce: bool = False,
+    ce_aux_weight: float = 0.0,
+    ce_missing: float = CE_MISSING,
     domain_mults: dict[str, float] | None = None,
     data_root: Path = Path("data"),
     profile: bool = False,
@@ -308,8 +381,9 @@ def run(
         n_adducts=len(epoch.adducts),
         library=False,
         noise_gate="peak",
-        frag_layers=2,
-        frag_heads=4,
+        d_pair=d_pair,
+        frag_layers=frag_layers,
+        frag_heads=frag_heads,
         frag_cascade=True,
         frag_cascade_dag=frag_cascade_dag,
         n_energies=n_energies,
@@ -317,11 +391,15 @@ def run(
         censored_floor=censored_floor,
         absence_weight=absence_weight,
         checkpoint_energies=True,
+        checkpoint_cascade=checkpoint_cascade,
         energy_before_hidden=energy_before_hidden,
         ce_noise_summary=ce_noise_summary,
         ce_param_temp=ce_param_temp,
         no_ce_quadrature=no_ce_quadrature,
         learned_stepped_weights=learned_stepped_weights,
+        denoise_mode=denoise_mode,
+        use_latent_ce=use_latent_ce,
+        ce_aux_weight=ce_aux_weight,
     )
     opt_cfg = OptCfg()
     max_updates = epochs * per_epoch
@@ -346,7 +424,7 @@ def run(
         "warmup_steps": warmup,
         "ema_decay": decay,
         "seed": init_seed,
-        "ce_missing": CE_MISSING,
+        "ce_missing": float(ce_missing),
         "peak_features": "native14",
         "fit_peak_features": sidecar.digest,
     }
@@ -354,7 +432,7 @@ def run(
     if resume is None:
         out.mkdir(parents=True, exist_ok=False)
         receipt.write(out / "config.json", config)
-        schedule = np.stack([order_for(epoch, e) for e in range(epochs)])
+        schedule = np.stack([order_for(epoch, e, offset=init_seed - SEED) for e in range(epochs)])
     else:
         if not out.is_dir():
             raise ValueError(f"--resume requires existing output dir {out}")
@@ -398,7 +476,7 @@ def run(
     for base in epoch.shapes:
         shape = replace(base, peak_feats=N_PEAK_FEATURES)
         static = StaticBatch(base, device)
-        kernel = RaggedForwardV5(net, shape, epoch.hits, ce_missing=CE_MISSING)
+        kernel = RaggedForwardV5(net, shape, epoch.hits, ce_missing=ce_missing)
         calls.append(
             PhysicsV5Update(
                 net,
@@ -429,7 +507,7 @@ def run(
             window_start = before_next = time.monotonic()
             window_wait = 0.0
             for within, (idx, bucket, buf, peak, observations) in enumerate(
-                replay(epoch, sidecar, order, workers, scan_weights=scan_weights, epoch_id=e),
+                replay_v5(epoch, sidecar, order, workers, scan_weights=scan_weights, epoch_id=e, ce_missing=ce_missing),
             ):
                 window_wait += time.monotonic() - before_next
                 if idx != order[within]:
@@ -453,11 +531,12 @@ def run(
                 if len(flags) < WINDOW and within + 1 < len(order):
                     continue
                 stats = sum((c.totals for c in calls[1:]), calls[0].totals).tolist()
-                nll_obs, bilat, n, explained, slogm, unm, edges, hits, bad, gate, peaks = stats
+                nll_obs, bilat, n, explained, slogm, unm, edges, hits, bad, gate, peaks, ce_aux = stats
                 if (
                     not math.isfinite(nll_obs)
                     or not math.isfinite(bilat)
                     or not math.isfinite(explained)
+                    or not math.isfinite(ce_aux)
                     or edges
                     or hits
                     or bad
@@ -474,6 +553,7 @@ def run(
                     "spectra": int(n),
                     "nll_obs": nll_obs / n,
                     "bilateral_loss": bilat / n,
+                    "ce_aux": ce_aux / n,
                     "smooth_log_m": slogm / n,
                     "unmatched_mass": unm / n,
                     "explained": explained / n,
@@ -567,6 +647,10 @@ def run(
             with ema.applied():
                 final["ema_observation_head"] = observation_summary(net)
                 save_atomic({"config": config, "step": step, "weights": to_cpu(net.state_dict())}, out / "ema_fixed.pt")
+                best_link = out / "ema_best.pt"
+                if best_link.exists() or best_link.is_symlink():
+                    best_link.unlink()
+                os.link(out / "ema_fixed.pt", best_link)
             final["checkpoint"] = receipt.file_digest(out / "ema_fixed.pt")
             if resume is not None and resume.parent.resolve() == out.resolve() and resume.is_file():
                 resume.unlink()
@@ -624,7 +708,11 @@ def main():
     p.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
     p.add_argument("--stop-epoch", type=int, default=None)
     p.add_argument("--resume", type=Path, default=None)
+    p.add_argument("--d-pair", type=int, default=128)
+    p.add_argument("--frag-layers", type=int, default=2)
+    p.add_argument("--frag-heads", type=int, default=4)
     p.add_argument("--cascade-dag", choices=("hybrid", "exact", "none"), default="hybrid")
+    p.add_argument("--checkpoint-cascade", action="store_true")
     p.add_argument("--n-energies", type=int, default=3)
     p.add_argument("--grass-tau", type=float, default=0.01)
     p.add_argument("--no-censored-floor", action="store_true")
@@ -634,6 +722,11 @@ def main():
     p.add_argument("--ce-param-temp", type=float, default=1.0)
     p.add_argument("--no-ce-quadrature", action="store_true")
     p.add_argument("--learned-stepped-weights", action="store_true")
+    p.add_argument("--denoise-mode", type=str, default="raw")
+    p.add_argument("--use-latent-ce", action="store_true")
+    p.add_argument("--ce-aux-weight", type=float, default=0.0)
+    p.add_argument("--ce-missing", type=float, default=CE_MISSING)
+    p.add_argument("--seed", type=int, default=SEED)
     p.add_argument("--domain-weights", type=str, default=None, help="comma-sep dom=w, e.g. timstof=0.8,orbitrap=1.15,qtof=1.4,itft=1.25")
     p.add_argument("--unweighted", action="store_true")
     p.add_argument("--workers", type=int, choices=(1, 2), default=2)
@@ -657,7 +750,11 @@ def main():
         epochs=args.epochs,
         stop_epoch=args.stop_epoch,
         resume=args.resume,
+        d_pair=args.d_pair,
+        frag_layers=args.frag_layers,
+        frag_heads=args.frag_heads,
         frag_cascade_dag=dag,
+        checkpoint_cascade=args.checkpoint_cascade,
         n_energies=args.n_energies,
         grass_tau=args.grass_tau,
         censored_floor=not args.no_censored_floor,
@@ -667,10 +764,15 @@ def main():
         ce_param_temp=args.ce_param_temp,
         no_ce_quadrature=args.no_ce_quadrature,
         learned_stepped_weights=args.learned_stepped_weights,
+        denoise_mode=args.denoise_mode,
+        use_latent_ce=args.use_latent_ce,
+        ce_aux_weight=args.ce_aux_weight,
+        ce_missing=args.ce_missing,
         domain_mults=dom_w,
         data_root=args.data,
         profile=args.profile,
         profile_steps=args.profile_steps,
+        init_seed=args.seed,
     )
 
 
