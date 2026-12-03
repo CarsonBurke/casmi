@@ -199,7 +199,16 @@ def run_specuni_tta_from_raw(
             batch["peak_feat"] = up_feat[physical["peak_u"].long()]
         mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=model.cfg.a_max)
         u_atom_cand, row_wl_u = compute_wl_for_unified_batch(
-            raw, shape, cand_mol, cand_valid, meta["inst_to_bag"], inst_cand, inst_valid, a_max=model.cfg.a_max
+            raw,
+            shape,
+            cand_mol,
+            cand_valid,
+            meta["inst_to_bag"],
+            inst_cand,
+            inst_valid,
+            a_max=model.cfg.a_max,
+            f_cap=meta.get("wl_f_cap"),
+            u_cap=meta.get("wl_u_cap"),
         )
         precomputed_match = None
         precomputed_form_atoms = None

@@ -139,6 +139,13 @@ class SpecUniConfig:
     use_frag_tree_pair_bias: bool = False  # Candidate-specific FragTree parent-child + NL-cascade pairwise peak edges
     use_peak_residual_duel: bool = False  # PeakDuel v2: O(K x P) per-peak explanation-residual cross-candidate attention
 
+    # SpecUni v29-CleanMath (default False for exact 0.0 ULP v1..v28 checkpoint backward compatibility):
+    #   1. Exact `item_valid` (`iv`) energy combination BEFORE `match_likelihood` (removes `all_bits` mixture warp).
+    #   2. Per-row `(spec, formula)` emission-weighted `row_emb` pooling over strictly real pairs, live energies,
+    #      and valid items (eliminates `slot_max_logit` cross-bag/perm leak and padding/dead-slot pollution).
+    #   3. Keep `_head1_post`'s trainable `duel_frag_proj` outside `freeze_head1()`'s `torch.no_grad()`.
+    clean_head1_math: bool = False
+
     # Pure-physics MS/MS spectrum denoising mode ("raw", "A", "B", "C", "AB", "AC", "BC", "ABC")
     # Persisted in checkpoint config so Stage-2a, Stage-2b, and Eval always maintain exact parity!
     denoise_mode: str = "raw"

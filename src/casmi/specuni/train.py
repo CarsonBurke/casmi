@@ -524,6 +524,7 @@ def run_profile(args: argparse.Namespace) -> None:
         use_zeroce_multice_head1=bool(getattr(args, "use_zeroce_multice_head1", False)),
         use_frag_tree_pair_bias=bool(getattr(args, "use_frag_tree_pair_bias", False)),
         use_peak_residual_duel=bool(getattr(args, "use_peak_residual_duel", False)),
+        clean_head1_math=bool(getattr(args, "clean_head1_math", False)),
         use_in_context_library=args.in_context_library,
         in_ctx_drop_prob=args.in_ctx_drop_prob,
         use_recycle=bool(getattr(args, "use_recycle", False)),
@@ -1013,6 +1014,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             use_zeroce_multice_head1=bool(getattr(args, "use_zeroce_multice_head1", False)),
             use_frag_tree_pair_bias=bool(getattr(args, "use_frag_tree_pair_bias", False)),
             use_peak_residual_duel=bool(getattr(args, "use_peak_residual_duel", False)),
+            clean_head1_math=bool(getattr(args, "clean_head1_math", False)),
             denoise_mode=str(getattr(args, "denoise_mode", "raw")),
             use_in_context_library=args.in_context_library,
             in_ctx_drop_prob=args.in_ctx_drop_prob,
@@ -2034,6 +2036,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_p.add_argument("--use-zeroce-multice-head1", action="store_true")
     sp_p.add_argument("--use-frag-tree-pair-bias", action="store_true")
     sp_p.add_argument("--use-peak-residual-duel", action="store_true")
+    sp_p.add_argument("--clean-head1-math", action="store_true")
     sp_p.add_argument("--in-context-library", action=argparse.BooleanOptionalAction, default=False)
     sp_p.add_argument("--in-ctx-drop-prob", type=float, default=0.45)
     sp_p.add_argument("--in-ctx-sidecar", type=Path, default=FIT_R4_SIDECAR)
@@ -2116,6 +2119,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--use-zeroce-multice-head1", action="store_true", help="Enable eval-only Head-1 Multi-CE {10,20,40,60} eV Bayesian TTA when CE=NaN/0")
     sp_2a.add_argument("--use-frag-tree-pair-bias", action="store_true", help="Enable candidate-specific FragTree parent-child + NL-cascade pairwise peak edges")
     sp_2a.add_argument("--use-peak-residual-duel", action="store_true", help="Enable PeakDuel v2 O(K x P) per-peak explanation-residual cross-candidate attention")
+    sp_2a.add_argument("--clean-head1-math", action="store_true", help="SpecUni v29 clean Head-1 math: exact iv before match_likelihood, per-row emission row_emb, and trainable duel_frag_proj under freeze_head1")
     sp_2a.add_argument("--denoise-mode", type=str, default="raw", help="Pure-physics SpecDenoise mode (raw, A, B, C, AB, AC, BC, ABC)")
     sp_2a.add_argument("--expanded-v4-data", action=argparse.BooleanOptionalAction, default=False, help="Stream 235k strictly V4-clean owners + 3.0M unblocked rivals")
     sp_2a.add_argument("--expanded-v4-frac", type=float, default=0.80, help="Per-bag probability of sampling from V4ExpandedBagSource vs S3")

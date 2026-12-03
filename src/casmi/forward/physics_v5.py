@@ -861,7 +861,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         # Dummy row R-1 keeps bit 0 valid for safe padding.
         if trans is None:
             trans = self.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)  # (R,)
-        if not torch.is_grad_enabled() and K > 1:
+        if not torch.is_grad_enabled() and not torch.compiler.is_compiling() and K > 1:
             live_k_any = live.any(dim=0).tolist()
             active_ks = [k for k, ok in enumerate(live_k_any) if ok]
             if active_ks and len(active_ks) < K:
@@ -869,7 +869,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                 live = live[:, active_ks]
                 log_pi = log_pi[:, active_ks]
                 K = len(active_ks)
-        if not torch.is_grad_enabled() and chunk_r < R:
+        if not torch.is_grad_enabled() and not torch.compiler.is_compiling() and chunk_r < R:
             # Exact chunked inference along independent row axis R to avoid >20 GiB (K, R, ITEMS) intermediates
             # on giant heavy-NP bags (e.g. H1 bag_id=13 with ~925k fragments x 12 scans).
             row_lse_k = torch.empty((K, R), device=dev, dtype=row_logits_k.dtype)
