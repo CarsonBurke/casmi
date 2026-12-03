@@ -209,7 +209,8 @@ def test_combine_specuni_ensemble_preserves_confident_margin() -> None:
     assert dp.w_hm_adv == 0.35
     assert dp.w_ana_tan == 0.0
     cfg_def = V10NativeConfig()
-    assert np.isclose(cfg_def.c1_min_prob, 0.70)
+    assert np.isclose(cfg_def.c1_min_prob, 0.80)
+    assert cfg_def.quarantine is True
     assert cfg_def.rag_delta_cap is None
 
 

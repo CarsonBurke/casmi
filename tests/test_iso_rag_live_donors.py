@@ -73,3 +73,48 @@ def test_live_pack_refuses_an_edited_hybrid_ledger(tmp_path):
     with pytest.raises(ValueError, match="hybrid search receipt"):
         build_live_library(tmp_path, tmp_path / "slate.parquet", pl.DataFrame(), query, reference, hits,
                            queries, tmp_path / "sidecar", 1, hybrid_manifest=signature)
+
+
+def test_library_query_map_allow_subset_for_chunked_e2e(tmp_path):
+    """Chunked E2E slates pass signed subset rosters without dropping LibrarySidecar RAG."""
+    import numpy as np
+    from casmi.isoformer.serve import library_query_map
+    from casmi.omni import data as odata
+
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    pl.DataFrame({
+        "bag_id": [10, 10, 10],
+        "qid": [1, 1, 1],
+        "ik14": ["R0", "R1", "R2"],
+        "row": [0, 1, 2],
+        "formula": ["CH4", "CH4", "C2H6"],
+        "ok": [True, True, True],
+        "rank": [0, 1, 2],
+    }).write_parquet(inputs / "lists_s3.parquet")
+    pl.DataFrame({"bag_id": [10], "spectra": [[0, 1]]}).write_parquet(inputs / "bags.parquet")
+
+    sub_rows = pl.DataFrame({
+        "qid": [1, 1],
+        "ik14": ["R0", "R2"],
+        "row": [0, 2],
+        "formula": ["CH4", "C2H6"],
+    })
+    queries = pl.DataFrame({"qid": [1], "spectra": [[0, 1]]})
+    cells = odata.QueryCells(
+        cell=np.array([0, 1], dtype=np.int64),
+        query=np.array([0, 0], dtype=np.int64),
+        row=np.array([0, 2], dtype=np.int64),
+        spec_off=np.array([0, 2], dtype=np.int64),
+        spec=np.array([0, 1], dtype=np.int64),
+    )
+
+    with pytest.raises(ValueError, match="complete signed candidate roster"):
+        library_query_map(inputs, sub_rows, queries, cells, allow_subset=False)
+
+    q2b = library_query_map(inputs, sub_rows, queries, cells, allow_subset=True)
+    np.testing.assert_array_equal(q2b, np.array([10], dtype=np.int64))
+
+    bad_rows = pl.DataFrame({"qid": [1], "ik14": ["R99"], "row": [99], "formula": ["CH4"]})
+    with pytest.raises(ValueError, match="absent from the signed roster"):
+        library_query_map(inputs, bad_rows, queries, cells, allow_subset=True)

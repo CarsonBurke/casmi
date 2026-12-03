@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping, Sequence
 
 import numpy as np
 import polars as pl
 
 from casmi import fusion
 from casmi.absent import slotfill
-from casmi.chem import metric_keys as _metric_keys
 from casmi.specworld.data import check_unsealed
 from casmi.v8_unify import assert_no_forbidden_features
 
@@ -200,23 +199,27 @@ def within_formula_reorder_slots(
     *,
     rank_cols: Sequence[str] = ("release", "s"),
     member_only: bool = False,
+    group: Sequence[str] = ("qid", "formula"),
 ) -> pl.DataFrame:
-    """Replace v7-fix's ``z(s2) + 2*z(c2_q)`` within each ``(qid, formula)`` group of listed rows.
+    """Replace v7-fix's ``z(s2) + 2*z(c2_q)`` within each ``group`` of listed rows.
 
-    Preserves the exact multiset of ``rank_cols`` values (and therefore exact formula slots!)
-    within every ``(qid, formula)`` group on listed rows (or listed member rows if ``member_only``),
-    handing those values out in descending order of ``within_scores``. Written rows keep their
-    exact ``release`` and ``s`` values unchanged.
+    Preserves the exact multiset of ``rank_cols`` values (and therefore exact slot positions!)
+    within every ``group`` (default ``("qid", "formula")``; or ``("qid",)`` for cross-formula
+    member reordering) on listed rows (or listed member rows if ``member_only``), handing those
+    values out in descending order of ``within_scores``. Written rows (and hypotheses when
+    ``member_only=True``) keep their exact ``release`` and ``s`` values unchanged.
     """
     if len(within_scores) != slots.height:
         raise ValueError("within_scores length mismatch")
     mask = (~slots["written"]).to_numpy()
     if member_only:
         mask = mask & slots["member"].to_numpy()
-    sub = slots.filter(pl.Series(mask)).select("qid", "ik14", "formula", *rank_cols).with_columns(
+    grp = list(group)
+    sel_cols = list(dict.fromkeys(["qid", "ik14", "formula", *grp, *rank_cols]))
+    sub = slots.filter(pl.Series(mask)).select(*sel_cols).with_columns(
         pl.Series("__wscore", np.asarray(within_scores, dtype=np.float64)[mask])
     )
-    re = fusion.reordered(sub, list(rank_cols), ["__wscore"] * len(rank_cols))
+    re = fusion.reordered(sub, list(rank_cols), ["__wscore"] * len(rank_cols), group=grp)
     updates = []
     for col in rank_cols:
         arr = slots[col].to_numpy().astype(np.float64, copy=True)

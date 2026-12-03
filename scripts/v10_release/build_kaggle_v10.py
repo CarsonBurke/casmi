@@ -260,11 +260,16 @@ def stage_v10_dataset(
     out_dir: Path,
     specembed_ckpt: Path | None = None,
     specembed_index_dir: Path | None = None,
-    c1_min_prob: float = 0.70,
+    c1_min_prob: float = 0.80,
+    quarantine: bool = False,
     dataset_slug: str = DATASET_SLUG,
     orthogonal_physics: dict[str, object] | None = None,
+    tcv3_ckpt: Path | None = None,
     tcv2_ckpt: Path | None = None,
+    fwd5_ckpt: Path | None = None,
+    fwd45_ckpt: Path | None = None,
     v11_pl_config: Path | None = None,
+    v11_unify_bundle: Path | None = None,
     formula_head: dict[str, object] | None = None,
     rag_delta_cap: float | None = None,
     w_s2: float = 0.0,
@@ -288,10 +293,18 @@ def stage_v10_dataset(
                 ("specembed_index/keys.parquet", specembed_index_dir / "keys.parquet"),
             ]
         )
+    if tcv3_ckpt is not None:
+        req_checks.append(("tcv3_ckpt", tcv3_ckpt))
     if tcv2_ckpt is not None:
         req_checks.append(("tcv2_ckpt", tcv2_ckpt))
+    if fwd5_ckpt is not None:
+        req_checks.append(("fwd5_ckpt", fwd5_ckpt))
+    if fwd45_ckpt is not None:
+        req_checks.append(("fwd45_ckpt", fwd45_ckpt))
     if v11_pl_config is not None:
         req_checks.append(("v11_pl_config", v11_pl_config))
+    if v11_unify_bundle is not None:
+        req_checks.append(("v11_unify_bundle", v11_unify_bundle))
     for label, p in req_checks:
         if not p.is_file():
             raise FileNotFoundError(f"Missing {label}: {p}")
@@ -376,17 +389,41 @@ def stage_v10_dataset(
     _reflink_or_copy(c1_ckpt, staging / c1_rel)
     artifacts[c1_rel] = _sha256_file(staging / c1_rel)
 
+    tcv3_rel: str | None = None
+    if tcv3_ckpt is not None:
+        tcv3_rel = f"treecross/{tcv3_ckpt.parent.name}/{tcv3_ckpt.name}"
+        _reflink_or_copy(tcv3_ckpt, staging / tcv3_rel)
+        artifacts[tcv3_rel] = _sha256_file(staging / tcv3_rel)
+
     tcv2_rel: str | None = None
     if tcv2_ckpt is not None:
         tcv2_rel = f"treecross/{tcv2_ckpt.parent.name}/{tcv2_ckpt.name}"
         _reflink_or_copy(tcv2_ckpt, staging / tcv2_rel)
         artifacts[tcv2_rel] = _sha256_file(staging / tcv2_rel)
 
+    fwd5_rel: str | None = None
+    if fwd5_ckpt is not None:
+        fwd5_rel = f"forward/{fwd5_ckpt.parent.name}/{fwd5_ckpt.name}"
+        _reflink_or_copy(fwd5_ckpt, staging / fwd5_rel)
+        artifacts[fwd5_rel] = _sha256_file(staging / fwd5_rel)
+
+    fwd45_rel: str | None = None
+    if fwd45_ckpt is not None:
+        fwd45_rel = f"forward/{fwd45_ckpt.parent.name}/{fwd45_ckpt.name}"
+        _reflink_or_copy(fwd45_ckpt, staging / fwd45_rel)
+        artifacts[fwd45_rel] = _sha256_file(staging / fwd45_rel)
+
     v11_pl_rel: str | None = None
     if v11_pl_config is not None:
         v11_pl_rel = f"configs/{v11_pl_config.name}"
         _reflink_or_copy(v11_pl_config, staging / v11_pl_rel)
         artifacts[v11_pl_rel] = _sha256_file(staging / v11_pl_rel)
+
+    v11_unify_rel: str | None = None
+    if v11_unify_bundle is not None:
+        v11_unify_rel = f"configs/{v11_unify_bundle.name}"
+        _reflink_or_copy(v11_unify_bundle, staging / v11_unify_rel)
+        artifacts[v11_unify_rel] = _sha256_file(staging / v11_unify_rel)
 
     se_rel: str | None = None
     se_idx_rel: str | None = None
@@ -415,8 +452,14 @@ def stage_v10_dataset(
 
     # 5. Write casmi-v10-release.json header
     ortho_out = dict(orthogonal_physics or {"enabled": False})
+    if tcv3_rel is not None:
+        ortho_out["tcv3_relpath"] = tcv3_rel
     if tcv2_rel is not None:
         ortho_out["tcv2_relpath"] = tcv2_rel
+    if fwd5_rel is not None:
+        ortho_out["fwd5_relpath"] = fwd5_rel
+    if fwd45_rel is not None:
+        ortho_out["fwd45_relpath"] = fwd45_rel
     if v11_pl_rel is not None:
         ortho_out["v11_pl_relpath"] = v11_pl_rel
     ortho_enabled = bool(ortho_out.get("enabled", False))
@@ -425,7 +468,7 @@ def stage_v10_dataset(
         "format": "casmi-v10-release-v1",
         "arm_name": arm_name,
         "rag_mode": "union_specembed" if use_specembed else "flash_only",
-        "zero_lgbm": float(w_s2) == 0.0,
+        "zero_lgbm": float(w_s2) == 0.0 and v11_unify_rel is None,
         "w_s2": float(w_s2),
         "zero_legacy_engines": not ortho_enabled,
         "zero_nist": True,
@@ -434,6 +477,8 @@ def stage_v10_dataset(
         "specuni_relpaths": specuni_relpaths,
         "c1_relpath": c1_rel,
         "c1_min_prob": float(c1_min_prob),
+        "quarantine": bool(quarantine),
+        "v11_unify_bundle_relpath": v11_unify_rel,
         "specembed_relpath": se_rel,
         "specembed_index_relpath": se_idx_rel,
         "library_gnps_relpath": lib_rel,
@@ -511,7 +556,12 @@ def main() -> None:
         help="tag=path pairs for the 4 winning SpecUni checkpoints (repeatable)",
     )
     ap.add_argument("--c1-ckpt", type=Path, default=ROOT / "runs/c1_matcher/peakformer_v3/best.pt")
-    ap.add_argument("--c1-min-prob", type=float, default=0.70)
+    ap.add_argument("--c1-min-prob", type=float, default=0.80)
+    ap.add_argument("--quarantine", action=argparse.BooleanOptionalAction, default=False)
+    ap.add_argument("--tcv3-ckpt", type=Path, default=None, help="v11 TreeCross-v3-SEv2-RAG checkpoint to stage")
+    ap.add_argument("--fwd5-ckpt", type=Path, default=None, help="v11 Forward-v5-10xData-ZeroCE checkpoint to stage")
+    ap.add_argument("--fwd45-ckpt", type=Path, default=None, help="v11 Forward-v4.5 checkpoint to stage")
+    ap.add_argument("--v11-unify-bundle", type=Path, default=None, help="v11-Unify UnifiedBundle JSON to stage")
     ap.add_argument(
         "--use-specembed",
         action="store_true",
@@ -626,14 +676,19 @@ def main() -> None:
         specuni_ckpts=ckpts,
         c1_ckpt=args.c1_ckpt,
         c1_min_prob=args.c1_min_prob,
+        quarantine=bool(args.quarantine),
         specembed_ckpt=specembed_ckpt,
         specembed_index_dir=specembed_index,
         library_gnps_dir=args.library_gnps,
         out_dir=args.out,
         dataset_slug=args.dataset_slug,
         orthogonal_physics=ortho_spec,
+        tcv3_ckpt=args.tcv3_ckpt,
         tcv2_ckpt=args.tcv2_ckpt,
+        fwd5_ckpt=args.fwd5_ckpt,
+        fwd45_ckpt=args.fwd45_ckpt,
         v11_pl_config=args.v11_pl_config,
+        v11_unify_bundle=args.v11_unify_bundle,
         formula_head=fh_spec,
         rag_delta_cap=args.rag_delta_cap,
         w_s2=float(args.w_s2),

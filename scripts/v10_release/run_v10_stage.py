@@ -33,8 +33,13 @@ import numpy as np
 import polars as pl
 
 from casmi import compile_cache, receipt
-from casmi.v10_native.formula_v11 import FormulaHeadV11Config, run_v11_formula_head_and_rescue
+from casmi.v10_native.formula_v11 import (
+    FormulaHeadV11Config,
+    _fill_missing_formulas_by_smiles,
+    run_v11_formula_head_and_rescue,
+)
 from casmi.v10_native.serve import (
+    OrthogonalPhysicsCheckpoints,
     OrthogonalPhysicsConfig,
     V10NativeConfig,
     V10NativeDecisionParams,
@@ -323,7 +328,10 @@ def _run_single_shard(
     skip_allocation: bool = False,
     device_str: str | None = None,
     ortho_package_v7: Path | None = None,
+    ortho_tc_ckpt: Path | None = None,
     ortho_tcv2_ckpt: Path | None = None,
+    ortho_fwd5_ckpt: Path | None = None,
+    ortho_fwd45_ckpt: Path | None = None,
     v11_pl_config: Path | None = None,
 ) -> dict:
     import torch
@@ -339,6 +347,23 @@ def _run_single_shard(
     rag_ref_root = library_gnps if use_union else (flash_corpus_dir if flash_corpus_dir is not None else library_gnps)
     c1_ref_root = library_gnps if library_gnps is not None else flash_corpus_dir
     # Pass hybrid_queries=None so serve_v10_native uses mat_dir/queries.parquet (exact qid + capped readable scans)
+    ortho_ckpts_resolved: OrthogonalPhysicsCheckpoints | None = None
+    if cfg.orthogonal_physics.enabled:
+        if ortho_package_v7 is not None:
+            ortho_ckpts_resolved = OrthogonalPhysicsCheckpoints.from_package_v7(
+                ortho_package_v7,
+                tc_ckpt=ortho_tc_ckpt,
+                tcv2_ckpt=ortho_tcv2_ckpt,
+                fwd40_ckpt=ortho_fwd5_ckpt,
+                fwd45_ckpt=ortho_fwd45_ckpt,
+            )
+        else:
+            ortho_ckpts_resolved = OrthogonalPhysicsCheckpoints(
+                tc_ckpt=ortho_tc_ckpt,
+                tcv2_ckpt=ortho_tcv2_ckpt,
+                fwd40_ckpt=ortho_fwd5_ckpt,
+                fwd45_ckpt=ortho_fwd45_ckpt,
+            )
     return serve_v10_native(
         slots=slots_df,
         preselected_slate=preselected_slate,
@@ -361,6 +386,7 @@ def _run_single_shard(
         c1_allow_cross_polarity=True,
         force_fp16=force_fp16,
         skip_allocation=skip_allocation,
+        ortho_ckpts=ortho_ckpts_resolved,
         ortho_package_v7=ortho_package_v7,
         ortho_tcv2_ckpt=ortho_tcv2_ckpt,
         v11_pl_config=v11_pl_config,
@@ -455,6 +481,12 @@ def main() -> None:
     ap.add_argument("--specembed-ckpt", type=Path, default=None, help="Optional SpecEmbed-ANN v1/v2 checkpoint (omit for Flash-only RAG)")
     ap.add_argument("--specembed-index", type=Path, default=None, help="Optional precomputed SpecEmbed-ANN library cache dir")
     ap.add_argument("--c1-min-prob", type=float, default=V10NativeConfig().c1_min_prob, help="Min C1 probability gate for Stage-2b")
+    ap.add_argument(
+        "--quarantine",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Copy-quarantine open-library donors against query scans (default False on Kaggle production; True for offline dev eval)",
+    )
     ap.add_argument("--sample", type=Path, required=True, help="sample_submission.csv")
     ap.add_argument("--fallback-csv", type=Path, default=None, help="Optional Stage-A submission.csv for unreadable query fallback")
     ap.add_argument("--work", type=Path, required=True, help="Working directory (TREE/v10)")
@@ -476,11 +508,17 @@ def main() -> None:
         help="Optional localized casmi-package-v7 root enabling v10.5 100%-coverage orthogonal physics consensus",
     )
     ap.add_argument("--ortho-w-e2e", type=float, default=0.0, help="v10.5 E2E-TTA fast_v1 z-score weight")
-    ap.add_argument("--ortho-w-tc", type=float, default=0.20, help="v10.5 TreeCross-TTA (norag) z-score weight")
+    ap.add_argument("--ortho-w-tc", type=float, default=0.20, help="v10.5/v11 TreeCross z-score weight")
+    ap.add_argument("--ortho-tc-ckpt", type=Path, default=None, help="v11 TreeCross-v3-SEv2-RAG checkpoint override")
+    ap.add_argument("--ortho-tc-use-rag", action="store_true", help="Enable single-pass TreeCross-v3 RAG readout")
+    ap.add_argument("--ortho-tc-no-tta", action="store_true", help="Disable TreeCross TTA (used for stock TreeCross-v3)")
     ap.add_argument("--ortho-tcv2-ckpt", type=Path, default=None, help="v11 TreeCross-v2-10xData-ZeroCE checkpoint")
     ap.add_argument("--ortho-w-tcv2", type=float, default=0.0, help="v11 TreeCross-v2 formula-local weight")
     ap.add_argument("--ortho-tcv2-tta", action="store_true", help="Enable TTA on TreeCross-v2 (default: stock NoRAG)")
-    ap.add_argument("--ortho-w-fwd40", type=float, default=0.25, help="v10.5 Forward-v4.0 TTA+bilat z-score weight")
+    ap.add_argument("--ortho-w-fwd40", type=float, default=0.25, help="v10.5 Forward-v4.0 or v11 Forward-v5 z-score weight")
+    ap.add_argument("--ortho-fwd5-ckpt", type=Path, default=None, help="v11 Forward-v5-10xData-ZeroCE checkpoint override")
+    ap.add_argument("--ortho-fwd45-ckpt", type=Path, default=None, help="v11 Forward-v4.5 ([M+Na]+ coverage) checkpoint")
+    ap.add_argument("--ortho-w-fwd45", type=float, default=0.0, help="v11 Forward-v4.5 z-score weight")
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0, help="v10.5 Forward-v4.0 bilat_log weight")
     ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
     ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
@@ -508,6 +546,18 @@ def main() -> None:
         type=float,
         default=0.0,
         help="v10.6/v11.0 bounded member-only Stage-A pre-writer s2 weight (unit-SD fused on ~hyp rows, 0.0 on hyp rows)",
+    )
+    ap.add_argument(
+        "--v11-unify-bundle",
+        type=Path,
+        default=None,
+        help="Optional v11-Unify UnifiedBundle JSON (scores full slot_fill via Arm1 + Arm2CrossChannelInterleave)",
+    )
+    ap.add_argument(
+        "--slot-fill-weights",
+        type=Path,
+        default=None,
+        help="Stage-A writer slot_fill.json weights (required with --v11-unify-bundle)",
     )
     ap.add_argument("--qids-json", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--preselected-slate-parquet", type=Path, default=None, help=argparse.SUPPRESS)
@@ -537,13 +587,20 @@ def main() -> None:
         default_numba.mkdir(parents=True, exist_ok=True)
         os.environ["NUMBA_CACHE_DIR"] = str(default_numba)
 
+    ortho_enabled_any = any(
+        p is not None
+        for p in (args.ortho_package_v7, args.ortho_tc_ckpt, args.ortho_tcv2_ckpt, args.ortho_fwd5_ckpt, args.ortho_fwd45_ckpt)
+    )
     ortho_cfg = OrthogonalPhysicsConfig(
-        enabled=args.ortho_package_v7 is not None,
+        enabled=ortho_enabled_any,
         w_e2e=float(args.ortho_w_e2e),
         w_tc=float(args.ortho_w_tc),
+        tc_tta_enabled=not bool(args.ortho_tc_no_tta),
+        tc_use_rag=bool(args.ortho_tc_use_rag),
         w_tcv2=float(args.ortho_w_tcv2),
         tcv2_tta_enabled=bool(args.ortho_tcv2_tta),
         w_fwd40=float(args.ortho_w_fwd40),
+        w_fwd45=float(args.ortho_w_fwd45),
         alpha_bilat=float(args.ortho_alpha_bilat),
         e2e_tta_mode=str(args.ortho_e2e_tta_mode),
         e2e_max_candidates=int(args.ortho_e2e_max_candidates),
@@ -560,6 +617,7 @@ def main() -> None:
         batch_queries=args.batch_queries,
         s_max=int(args.max_scans),
         c1_min_prob=args.c1_min_prob,
+        quarantine=bool(args.quarantine),
         rag_delta_cap=args.rag_delta_cap,
         decision=V10NativeDecisionParams(
             w_s2=float(args.w_s2),
@@ -601,7 +659,10 @@ def main() -> None:
             force_fp16=not args.native_bf16,
             skip_allocation=bool(args.shard_only),
             ortho_package_v7=args.ortho_package_v7,
+            ortho_tc_ckpt=args.ortho_tc_ckpt,
             ortho_tcv2_ckpt=args.ortho_tcv2_ckpt,
+            ortho_fwd5_ckpt=args.ortho_fwd5_ckpt,
+            ortho_fwd45_ckpt=args.ortho_fwd45_ckpt,
             v11_pl_config=args.v11_pl_config,
         )
         print(json.dumps({"shard": args.work.name, "wall_s": summary["wall_s"]}), flush=True)
@@ -610,10 +671,10 @@ def main() -> None:
     slots_path = collect_slot_fill(args.writer_work, args.work / "slot_fill.parquet")
     slots_df = pl.read_parquet(slots_path).with_columns(pl.col("qid").cast(pl.Int64))
 
-    # Attach formula metadata (and pre-writer s2 ONLY when opt-in w_s2 > 0) from ranked.parquet
+    # Attach formula metadata (and pre-writer s2 when opt-in w_s2 > 0 or v11-Unify bundle enabled) from ranked.parquet
     ranked_path = args.writer_work / "ranked.parquet"
     need_formula = "formula" not in slots_df.columns
-    need_s2 = float(args.w_s2) > 0.0 and "s2" not in slots_df.columns
+    need_s2 = (float(args.w_s2) > 0.0 or args.v11_unify_bundle is not None) and "s2" not in slots_df.columns
     if (need_formula or need_s2) and ranked_path.is_file():
         r_lf = pl.scan_parquet(ranked_path)
         r_cols = r_lf.collect_schema().names()
@@ -631,6 +692,9 @@ def main() -> None:
                 .collect(engine="streaming")
             )
             slots_df = slots_df.join(r_meta, on=["qid", "ik14"], how="left", validate="m:1")
+    # Compute true molecular formula from SMILES for any rows (esp. written C3 hypotheses) lacking formula!
+    if "smiles" in slots_df.columns:
+        slots_df = _fill_missing_formulas_by_smiles(slots_df)
 
     # Pack query spectra once (shared read-only across all GPU shards)
     spectra_dir = args.work / "packed_spectra"
@@ -724,6 +788,7 @@ def main() -> None:
                 "--specuni-ckpt", ",".join(str(p) for p in ckpt_paths),
                 "--c1-ckpt", str(args.c1_ckpt),
                 "--c1-min-prob", str(args.c1_min_prob),
+                "--quarantine" if args.quarantine else "--no-quarantine",
                 "--sample", str(args.sample),
                 "--work", str(sh_dir),
                 "--workers", str(sub_workers),
@@ -751,14 +816,14 @@ def main() -> None:
                 cmd.append("--native-bf16")
             if args.rag_delta_cap is not None:
                 cmd.extend(["--rag-delta-cap", str(args.rag_delta_cap)])
-            if args.ortho_package_v7 is not None:
+            if ortho_enabled_any:
                 cmd.extend(
                     [
-                        "--ortho-package-v7", str(args.ortho_package_v7),
                         "--ortho-w-e2e", str(args.ortho_w_e2e),
                         "--ortho-w-tc", str(args.ortho_w_tc),
                         "--ortho-w-tcv2", str(args.ortho_w_tcv2),
                         "--ortho-w-fwd40", str(args.ortho_w_fwd40),
+                        "--ortho-w-fwd45", str(args.ortho_w_fwd45),
                         "--ortho-alpha-bilat", str(args.ortho_alpha_bilat),
                         "--ortho-e2e-tta-mode", str(args.ortho_e2e_tta_mode),
                         "--ortho-e2e-max-candidates", str(args.ortho_e2e_max_candidates),
@@ -766,10 +831,22 @@ def main() -> None:
                         "--v11-pl-weight", str(args.v11_pl_weight),
                     ]
                 )
+                if args.ortho_package_v7 is not None:
+                    cmd.extend(["--ortho-package-v7", str(args.ortho_package_v7)])
+                if args.ortho_tc_ckpt is not None:
+                    cmd.extend(["--ortho-tc-ckpt", str(args.ortho_tc_ckpt)])
+                if args.ortho_tc_use_rag:
+                    cmd.append("--ortho-tc-use-rag")
+                if args.ortho_tc_no_tta:
+                    cmd.append("--ortho-tc-no-tta")
                 if args.ortho_tcv2_ckpt is not None:
                     cmd.extend(["--ortho-tcv2-ckpt", str(args.ortho_tcv2_ckpt)])
                 if args.ortho_tcv2_tta:
                     cmd.append("--ortho-tcv2-tta")
+                if args.ortho_fwd5_ckpt is not None:
+                    cmd.extend(["--ortho-fwd5-ckpt", str(args.ortho_fwd5_ckpt)])
+                if args.ortho_fwd45_ckpt is not None:
+                    cmd.extend(["--ortho-fwd45-ckpt", str(args.ortho_fwd45_ckpt)])
                 if args.v11_pl_config is not None:
                     cmd.extend(["--v11-pl-config", str(args.v11_pl_config)])
             cmd.extend(["--w-fh", str(args.w_fh), "--w-fh-hm", str(args.w_fh_hm)])
@@ -820,12 +897,37 @@ def main() -> None:
             skip_allocation=False,
             device_str=devs[0] if len(devs) == 1 else None,
             ortho_package_v7=args.ortho_package_v7,
+            ortho_tc_ckpt=args.ortho_tc_ckpt,
             ortho_tcv2_ckpt=args.ortho_tcv2_ckpt,
+            ortho_fwd5_ckpt=args.ortho_fwd5_ckpt,
+            ortho_fwd45_ckpt=args.ortho_fwd45_ckpt,
             v11_pl_config=args.v11_pl_config,
         )
         shard_summaries.append(summary)
         decision_diag = summary.get("decision")
         top25 = pl.read_parquet(args.work / "serve/top25.parquet")
+
+    # Optional v11-Unify full-slot_fill Arm1 + Arm2CrossChannelInterleave issuance (100% C3-safe!)
+    if args.v11_unify_bundle is not None:
+        from casmi.absent import slotfill
+        from casmi.v8_unify.decision import load_bundle, score_v11_unify_on_slot_fill
+
+        if args.slot_fill_weights is None:
+            raise ValueError("--slot-fill-weights is required when --v11-unify-bundle is set")
+        v11_bundle = load_bundle(args.v11_unify_bundle)
+        sf_weights = slotfill.Weights.load(args.slot_fill_weights)
+        scored_slate_full = pl.read_parquet(args.work / "serve/scored_slate.parquet")
+        top25, _, v11_diag = score_v11_unify_on_slot_fill(
+            slots_df,
+            scored_slate_full,
+            v11_bundle,
+            sf_weights,
+            key_map=km,
+            k=cfg.top_slots,
+            workers=workers,
+        )
+        top25.write_parquet(args.work / "serve/top25.parquet")
+        decision_diag = {"v11_unify": v11_diag, "v10_base": decision_diag}
 
     out_dir = args.work / "out"
     out_csv = out_dir / "submission.csv"

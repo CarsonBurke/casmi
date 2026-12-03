@@ -202,6 +202,7 @@ class OrthogonalPhysicsConfig:
     tc_tta_enabled: bool = True
     tc_use_rag: bool = False
     tcv2_tta_enabled: bool = False
+    w_fwd45: float = 0.0
     fwd40_pair_budget: int = 512_000
     z_clip: float = 5.0
     preserve_specuni_cross_channel: bool = True
@@ -226,13 +227,17 @@ class OrthogonalPhysicsCheckpoints:
     tc_ckpt: Path | None = None
     tcv2_ckpt: Path | None = None
     fwd40_ckpt: Path | None = None
+    fwd45_ckpt: Path | None = None
 
     @classmethod
     def from_package_v7(
         cls,
         package_v7: Path,
         *,
+        tc_ckpt: Path | None = None,
         tcv2_ckpt: Path | None = None,
+        fwd40_ckpt: Path | None = None,
+        fwd45_ckpt: Path | None = None,
     ) -> OrthogonalPhysicsCheckpoints:
         root = check_unsealed(Path(package_v7))
         eng = json.loads((root / "engines.json").read_text())["engines"]
@@ -240,9 +245,10 @@ class OrthogonalPhysicsCheckpoints:
             e2e_ckpt=root / eng["e2e"]["bundle_relpath"],
             e2e_backbone_ckpt=root / eng["e2e_backbone"]["bundle_relpath"],
             e2e_backbone_sha=str(eng["e2e_backbone"]["sha256"]),
-            tc_ckpt=root / eng["treecross"]["bundle_relpath"],
+            tc_ckpt=Path(tc_ckpt) if tc_ckpt is not None else (root / eng["treecross"]["bundle_relpath"]),
             tcv2_ckpt=Path(tcv2_ckpt) if tcv2_ckpt is not None else None,
-            fwd40_ckpt=root / eng["forward"]["bundle_relpath"],
+            fwd40_ckpt=Path(fwd40_ckpt) if fwd40_ckpt is not None else (root / eng["forward"]["bundle_relpath"]),
+            fwd45_ckpt=Path(fwd45_ckpt) if fwd45_ckpt is not None else None,
         )
 
 
@@ -263,7 +269,8 @@ class V10NativeConfig:
     use_tta: bool = False
     rag_delta_cap: float | None = None
     rag_delta_floor: float | None = None
-    c1_min_prob: float = 0.70
+    c1_min_prob: float = 0.80
+    quarantine: bool = True
     decision: V10NativeDecisionParams = V10NativeDecisionParams()
     orthogonal_physics: OrthogonalPhysicsConfig = OrthogonalPhysicsConfig()
 
@@ -1362,11 +1369,13 @@ def score_v10_native_orthogonal_physics(
         ortho_cfg.consensus_mode in ("v11_b4", "v11_hybrid50") and ortho_ckpts.tcv2_ckpt is not None
     )
     need_fwd40 = float(ortho_cfg.w_fwd40) > 0.0
+    need_fwd45 = float(ortho_cfg.w_fwd45) > 0.0 or ortho_ckpts.fwd45_ckpt is not None
     if n_rows == 0:
         empty = np.zeros(0, dtype=np.float64)
         out: dict[str, np.ndarray] = {}
         if need_e2e:
             out["phys_e2e_tta"] = empty.copy()
+            out["e2e_p_absent"] = empty.copy()
         if need_tc:
             out["phys_tc_tta_norag"] = empty.copy()
             if ortho_cfg.tc_use_rag:
@@ -1377,6 +1386,10 @@ def score_v10_native_orthogonal_physics(
             out["phys_fwd40_tta_ll"] = empty.copy()
             out["phys_fwd40_unm_sum"] = empty.copy()
             out["phys_fwd40_bilat"] = empty.copy()
+        if need_fwd45:
+            out["phys_fwd45_tta_ll"] = empty.copy()
+            out["phys_fwd45_stock_ll"] = empty.copy()
+            out["phys_fwd45_ll"] = empty.copy()
         return out, {"wall_s": 0.0, "peak_vram_gib": 0.0, "rows_total": 0, "engines": {}}
 
     import casmi.device as precision
@@ -1541,7 +1554,7 @@ def score_v10_native_orthogonal_physics(
                             cdf.select("qid", "ik14").write_parquet(c_slate_p)
                             c_max_w = int(cdf.group_by("qid").len()["len"].max()) if cdf.height else 1
                             c_raw_p = otmp_p / f"e2e_raw_c{ci}.parquet"
-                            # Chunked E2E runs pure-physics norag if sidecar width differs from chunk slate
+                            # Preserve LibrarySidecar RAG across chunked E2E slates via signed subset binding
                             rep_c = score_packed(
                                 e2e_p,
                                 mat_dir,
@@ -1560,6 +1573,8 @@ def score_v10_native_orthogonal_physics(
                                 fp_sidecar_sha=fp_sha,
                                 also_norag=False,
                                 tta_mode=ortho_cfg.e2e_tta_mode,
+                                library_allow_subset=bool(e2e_lib),
+                                **e2e_lib,
                             )
                             chunk_dfs.append(pl.read_parquet(c_raw_p).with_columns(pl.col("qid").cast(pl.Int64)))
                             peak_res = max(peak_res, int(rep_c["reserved_bytes"]))
@@ -1590,6 +1605,20 @@ def score_v10_native_orthogonal_physics(
                 n_bad = int((~np.isfinite(e2e_aligned)).sum())
                 raise RuntimeError(f"v10.5 E2E-TTA produced {n_bad}/{n_rows} nonfinite values")
             results["phys_e2e_tta"] = e2e_aligned
+            if "p_absent" in eraw.columns:
+                e2e_pabs = (
+                    mat_slate.select("qid", pl.format("R{}", pl.col("row")).alias("ik14"))
+                    .join(
+                        eraw.select("qid", "ik14", pl.col("p_absent").cast(pl.Float64).alias("__e2e_pabs")),
+                        on=["qid", "ik14"],
+                        how="left",
+                        maintain_order="left",
+                    )["__e2e_pabs"]
+                    .fill_null(np.nan)
+                    .to_numpy()
+                    .astype(np.float64, copy=True)
+                )
+                results["e2e_p_absent"] = e2e_pabs
             peak_vram_gib = max(peak_vram_gib, e2e_vram_gib)
             engines_tel["e2e_tta"] = {
                 "wall_s": round(time.monotonic() - t_e2e0, 2),
@@ -1601,7 +1630,7 @@ def score_v10_native_orthogonal_physics(
                 "nan_count": 0,
                 "tta_mode": ortho_cfg.e2e_tta_mode,
                 "chunks": e2e_chunks_used,
-                "has_library_sidecar": bool(e2e_lib and e2e_chunks_used == 1),
+                "has_library_sidecar": bool(e2e_lib),
             }
 
         # 2. TreeCross-TTA (default `norag`: library_sidecar=None; opt-in `tc_use_rag=True` emits BOTH
@@ -1752,10 +1781,51 @@ def score_v10_native_orthogonal_physics(
             results["phys_fwd40_tta_ll"] = tta_arr
             results["phys_fwd40_unm_sum"] = unm_arr
             results["phys_fwd40_bilat"] = bilat_arr
+            if eng_key == "forward_v5_physics":
+                results["fwd5_bilat"] = bilat_arr
+                results["fwd5_ll"] = tta_arr
             peak_vram_gib = max(peak_vram_gib, float(rep40.get("peak_vram_gib", 0.0)))
             engines_tel[eng_key] = {
                 **rep40,
                 "alpha_bilat": float(ortho_cfg.alpha_bilat),
+                "coverage": 1.0,
+                "nan_count": 0,
+            }
+
+        # 4. Forward-v4.5 ([M+Na]+ coverage; live FP16 TTA, no bilat)
+        if need_fwd45:
+            if ortho_ckpts.fwd45_ckpt is None:
+                raise ValueError("Forward-v4.5 enabled (w_fwd45 > 0) but fwd45_ckpt not provided")
+            if query_store_dir is None:
+                raise ValueError("Forward-v4.5 requires query_store_dir (SpectrumStore)")
+            from casmi.spectra import SpectrumStore
+            from casmi.v8_unify.serve_engines import score_forward_tta_live
+
+            q_store_45 = SpectrumStore(check_unsealed(query_store_dir))
+            q_to_sp45 = {int(q): [int(s) for s in sp] for q, sp in q_sub_eff.select("qid", "spectra").iter_rows()}
+            tta45, st45, _, rep45 = score_forward_tta_live(
+                check_unsealed(ortho_ckpts.fwd45_ckpt),
+                mat_slate.select("qid", "smiles"),
+                q_to_sp45,
+                q_store_45,
+                device,
+                amp_dtype,
+                workers,
+                with_bilat=False,
+                pair_budget=min(int(ortho_cfg.fwd40_pair_budget), 128_000),
+            )
+            tta45_arr = np.asarray(tta45, dtype=np.float64)
+            st45_arr = np.asarray(st45, dtype=np.float64)
+            for cname, arr in (("tta_ll", tta45_arr), ("stock_ll", st45_arr)):
+                if not np.isfinite(arr).all():
+                    n_bad = int((~np.isfinite(arr)).sum())
+                    raise RuntimeError(f"v11 Forward-v4.5 produced {n_bad}/{n_rows} nonfinite in {cname}")
+            results["phys_fwd45_tta_ll"] = tta45_arr
+            results["phys_fwd45_stock_ll"] = st45_arr
+            results["phys_fwd45_ll"] = tta45_arr
+            peak_vram_gib = max(peak_vram_gib, float(rep45.get("peak_vram_gib", 0.0)))
+            engines_tel["forward_v4_5_tta"] = {
+                **rep45,
                 "coverage": 1.0,
                 "nan_count": 0,
             }
@@ -2695,6 +2765,7 @@ def serve_v10_native(
                 workers,
                 hybrid_manifest=h_manifest,
                 donor_width=25,
+                quarantine=bool(cfg.quarantine),
             )
             v3_sha, topo_sha = upgrade_live_library_to_v3(
                 lib_opts["library_sidecar"], lib_opts["library_inputs"], workers
@@ -2759,7 +2830,7 @@ def serve_v10_native(
                 q_store,
                 r_store,
                 r_struct,
-                quarantine=True,
+                quarantine=bool(cfg.quarantine),
                 exclude_same_lib=True,
                 exclude_keys=c1_exclude_keys,
                 allow_cross_polarity=c1_allow_cross_polarity,
@@ -2775,7 +2846,7 @@ def serve_v10_native(
                     r_struct,
                     device,
                     use_fp16=force_fp16,
-                    quarantine=True,
+                    quarantine=bool(cfg.quarantine),
                     exclude_same_lib=True,
                     exclude_keys=c1_exclude_keys,
                     id_col="qid",
@@ -2914,7 +2985,7 @@ def serve_v10_native(
                         r_struct,
                         device,
                         use_fp16=force_fp16,
-                        quarantine=True,
+                        quarantine=bool(cfg.quarantine),
                         exclude_same_lib=True,
                         exclude_keys=c1_exclude_keys,
                         id_col="qid",
