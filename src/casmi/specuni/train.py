@@ -1596,6 +1596,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
 
     sg_perm_bags = int(getattr(args, "sg_perm_bags", 0))
     sg_perm_weight = float(getattr(args, "sg_perm_weight", 0.0))
+    sg_perm_var_weight = float(getattr(args, "sg_perm_var_weight", 0.0))
+    analog_mean_weight = float(getattr(args, "analog_mean_weight", 0.0))
     c1_oos_weight = float(getattr(args, "c1_oos_weight", 1.0 if cfg.use_c1_readout else 0.0))
     analog_zm_weight = float(getattr(args, "analog_zero_mean_weight", 0.0))
 
@@ -1607,7 +1609,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
     t_tr = time.monotonic()
     print(
         f"[stage2b train] B={B}, sg_perm_bags={sg_perm_bags}, sg_perm_weight={sg_perm_weight}, "
-        f"c1_oos_weight={c1_oos_weight}, analog_zm_weight={analog_zm_weight}, "
+        f"sg_perm_var_weight={sg_perm_var_weight}, analog_zm_weight={analog_zm_weight}, "
+        f"analog_mean_weight={analog_mean_weight}, c1_oos_weight={c1_oos_weight}, "
         f"steps/epoch={steps_per_epoch}, total_steps={total_steps} ({args.epochs} epochs)",
         flush=True,
     )
@@ -1737,16 +1740,42 @@ def run_stage2b(args: argparse.Namespace) -> None:
                     has_t_b,
                     out.lib_out.has_exact,
                 )
+            l_analog_mean = out.score.new_zeros((), dtype=torch.float32)
+            if analog_mean_weight > 0.0 and out.lib_out is not None and out.lib_out.r_lib_analog is not None:
+                a_mask = cv_b & (
+                    out.lib_out.has_analog[:, None]
+                    if out.lib_out.has_analog is not None
+                    else torch.ones((B, 1), dtype=torch.bool, device=device)
+                )
+                cnt_a = a_mask.float().sum(dim=-1)
+                has_a = cnt_a > 0.5
+                if has_a.any():
+                    r_la = out.lib_out.r_lib_analog.float()
+                    mean_a = torch.where(a_mask, r_la, torch.zeros_like(r_la)).sum(dim=-1) / cnt_a.clamp(min=1.0)
+                    l_analog_mean = (mean_a.square() * has_a.float()).sum() / has_a.float().sum().clamp(min=1.0)
             l_sg = out.score.new_zeros((), dtype=torch.float32)
             if sg_perm_bags > 0 and sg_perm_weight > 0.0 and B >= 2:
                 pb = min(sg_perm_bags, B)
                 sh = (torch.arange(pb, device=device) + 1) % B
+                # Leak-free cross-bag pair: randomly assign valid candidate-donor pairs from bag `sh`
+                # so bag `i`'s true-donor Tanimotos never leak into `_neighbor_aggregates` under SwapGuard.
+                pair_sh = lib_ev.pair[sh]
+                cv_sh = cv_b[sh]
+                k_p = pair_sh.shape[1]
+                rand_key = torch.rand((pb, k_p), device=device) + (~cv_sh).float() * 2.0
+                valid_order = rand_key.argsort(dim=-1)
+                m_sh = cv_sh.sum(dim=-1, keepdim=True).clamp(min=1)
+                slot_idx = torch.arange(k_p, device=device)[None, :] % m_sh
+                k_src = valid_order.gather(1, slot_idx)
+                pair_perm = pair_sh.gather(
+                    1, k_src[:, :, None, None].expand(-1, -1, pair_sh.shape[2], pair_sh.shape[3])
+                ).masked_fill(~cv_b[:pb, :, None, None], 0.0)
                 lib_perm = LibraryEvidence(
                     peak=lib_ev.peak[sh],
                     peak_valid=lib_ev.peak_valid[sh],
                     direct=lib_ev.direct[sh],
                     donor=lib_ev.donor[sh],
-                    pair=lib_ev.pair[:pb],
+                    pair=pair_perm,
                     same_key=torch.zeros_like(lib_ev.same_key[:pb]),
                     donor_valid=lib_ev.donor_valid[sh] if lib_ev.donor_valid is not None else None,
                     flash_entropy=lib_ev.flash_entropy[sh] if lib_ev.flash_entropy is not None else None,
@@ -1779,6 +1808,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
                     truth_b[:pb],
                     has_t_b[:pb],
                     torch.ones(pb, dtype=torch.bool, device=device),
+                    var_weight=sg_perm_var_weight,
                 )
             l_analog_zm = out.score.new_zeros((), dtype=torch.float32)
             if (
@@ -1797,6 +1827,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 + c1_oos_weight * l_c1_oos
                 + sg_perm_weight * l_sg
                 + analog_zm_weight * l_analog_zm
+                + analog_mean_weight * l_analog_mean
             )
         if not torch.isfinite(total_loss):
             print(f"[stage2b WARNING step {step}] non-finite loss ({total_loss.item()}); skipping step", flush=True)
@@ -1812,7 +1843,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
             print(
                 f"[stage2b ep={ep_now:.2f} {step:04d}/{total_steps}] lr={opt.param_groups[0]['lr']:.6f} "
                 f"tot={total_loss.item():.4f} list={loss_out.l_list.item():.4f} c1_oos={l_c1_oos.item():.4f} "
-                f"abs={loss_out.l_absent.item():.4f} sg={l_sg.item():.4f} azm={l_analog_zm.item():.4f} "
+                f"abs={loss_out.l_absent.item():.4f} sg={l_sg.item():.4f} azm={l_analog_zm.item():.4f} am={l_analog_mean.item():.4f} "
                 f"train_s={time.monotonic()-t_tr:.1f}s total_s={time.monotonic()-t0:.1f}s",
                 flush=True,
             )
@@ -2012,6 +2043,8 @@ def main(argv: list[str] | None = None) -> None:
         default=0.0,
         help="Optional L2 penalty on per-query mean_k(r_lib_analog) to prevent query-constant offset drift",
     )
+    sp_2b.add_argument("--sg-perm-var-weight", type=float, default=0.0)
+    sp_2b.add_argument("--analog-mean-weight", type=float, default=0.0)
     sp_2b.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False)
     sp_2b.add_argument("--seed", type=int, default=42)
 
