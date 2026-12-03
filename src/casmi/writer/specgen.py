@@ -275,6 +275,7 @@ class SpecUniTrunkWrapper(nn.Module):
             d_embed=d_embed_sd,
             use_stepped_flag=bool(cfg_d.get("use_stepped_flag", True)),
             use_prec_iso_obs=("prec_iso_cond.weight" in spec_sd),
+            use_latent_ce=("latent_ce_est.0.weight" in spec_sd),
             use_nl_pair_bias=bool(cfg_d.get("use_nl_pair_bias", True)),
             use_nl_triangle=bool(cfg_d.get("use_nl_triangle", True)),
             cross_grass_tau=float(cfg_d.get("cross_grass_tau", 0.01)),
@@ -453,6 +454,7 @@ class SpecGenWriter(Writer):
 
     def __init__(self, config: WriterConfig, vocab: Vocab, *, d_specuni: int = 384):
         super().__init__(config, vocab)
+        self.vocab = vocab
         self.d_specuni = int(d_specuni)
         self.specuni_adapter = SpecUniMemoryAdapter(d_spec=self.d_specuni, d_writer=config.d)
 
