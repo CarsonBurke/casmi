@@ -137,6 +137,11 @@ class V10NativeDecisionParams:
 
     # Cross-formula prior, hypothesis A' writer prior, & optional spectral-analog Tanimoto channel
     w_f0: float = 0.45
+    w_fh: float = 0.35
+    fh_scale: float = 5.0
+    fh_clip: float = 4.0
+    fh_null_gap: float = -4.0
+    w_fh_hm: float = 0.20
     w_a_hyp: float = 0.35
     w_ana_tan: float = 0.0
     ana_s1_thresh: float = 0.50
@@ -348,49 +353,178 @@ def select_v10_native_slate(
     if clean.is_empty():
         return clean.with_columns(pl.lit("", dtype=pl.String).alias("metric_key")), dict(key_map or {})
 
-    work = clean.with_columns(
-        _proposal_rank_expr(clean).alias("__prop"),
-        pl.when(~pl.col("hyp"))
-        .then(pl.lit(0, dtype=pl.Int8))
-        .when(~pl.col("written"))
-        .then(pl.lit(1, dtype=pl.Int8))
-        .otherwise(pl.lit(2, dtype=pl.Int8))
-        .alias("__ch"),
-    )
-    # Pre-filter to a generous per-channel buffer before resolving RDKit metric_keys
-    buf = 24
-    m_pool = (
-        work.filter(pl.col("__ch") == 0)
-        .sort(["qid", "__prop", "ik14"], descending=[False, True, False], nulls_last=True)
-        .group_by("qid", maintain_order=True)
-        .head(k + buf)
-    )
-    e_pool = (
-        work.filter(pl.col("__ch") == 1)
-        .sort(["qid", "__prop", "ik14"], descending=[False, True, False], nulls_last=True)
-        .group_by("qid", maintain_order=True)
-        .head(max(k_edit + buf, k))
-    )
-    w_pool = (
-        work.filter(pl.col("__ch") == 2)
-        .sort(["qid", "__prop", "ik14"], descending=[False, True, False], nulls_last=True)
-        .group_by("qid", maintain_order=True)
-        .head(max(k_written + buf, k))
-    )
-    # Priority order for metric_key deduplication: member (0) > edit (1) > written (2), then __prop DESC
-    pooled = pl.concat([m_pool, e_pool, w_pool], how="vertical_relaxed")
-    km = resolve_metric_keys(pooled["smiles"].unique().to_list(), key_map, workers=workers)
-    pooled = (
-        pooled.with_columns(pl.col("smiles").replace_strict(km, default="").alias("metric_key"))
-        .filter(pl.col("metric_key") != "")
+    work = (
+        clean.with_columns(
+            _proposal_rank_expr(clean).alias("__prop"),
+            pl.when(~pl.col("hyp"))
+            .then(pl.lit(0, dtype=pl.Int8))
+            .when(~pl.col("written"))
+            .then(pl.lit(1, dtype=pl.Int8))
+            .otherwise(pl.lit(2, dtype=pl.Int8))
+            .alias("__ch"),
+        )
         .sort(["qid", "__ch", "__prop", "ik14"], descending=[False, False, True, False], nulls_last=True)
+        .with_columns(pl.int_range(1, pl.len() + 1).over(["qid", "__ch"]).alias("__raw_rk"))
+    )
+
+    # Compute exact per-(qid, ch) Pass-1 caps from raw channel counts (need_c + buf) so
+    # RDKit metric_keys only ever touches ~k + 3*buf rows/query instead of 312, with automatic
+    # per-(qid, ch) backfill ONLY if duplicates or unparseable SMILES leave a channel short.
+    buf = 8
+    raw_counts_df = work.group_by(["qid", "__ch"]).agg(pl.len().alias("__raw_n"))
+    raw_by_q: dict[int, list[int]] = {}
+    for q_val, ch_val, cnt_val in raw_counts_df.iter_rows():
+        arr = raw_by_q.setdefault(int(q_val), [0, 0, 0])
+        arr[int(ch_val)] = int(cnt_val)
+
+    def _compute_channel_needs(avail: list[int]) -> tuple[int, int, int]:
+        a0 = min(avail[0], k_member)
+        a1 = min(avail[1], k_edit)
+        a2 = min(avail[2], k_written)
+        deficit = max(0, k - (a0 + a1 + a2))
+        e0 = min(max(0, avail[0] - k_member), deficit)
+        deficit -= e0
+        e1 = min(max(0, avail[1] - k_edit), deficit)
+        deficit -= e1
+        e2 = min(max(0, avail[2] - k_written), deficit)
+        return (a0 + e0, a1 + e1, a2 + e2)
+
+    # Initial per-(qid, ch) caps based on exact raw-count needs + small dedup buffer
+    caps_by_q: dict[int, list[int]] = {}
+    for q_val, r_arr in raw_by_q.items():
+        n0, n1, n2 = _compute_channel_needs(r_arr)
+        caps_by_q[q_val] = [
+            min(r_arr[0], n0 + buf) if n0 > 0 else 0,
+            min(r_arr[1], n1 + buf) if n1 > 0 else 0,
+            min(r_arr[2], n2 + buf) if n2 > 0 else 0,
+        ]
+
+    def _caps_frame(caps_map: dict[int, list[int]]) -> pl.DataFrame:
+        q_col: list[int] = []
+        c_col: list[int] = []
+        cap_col: list[int] = []
+        for q_val, c_arr in caps_map.items():
+            for ch_i in (0, 1, 2):
+                if c_arr[ch_i] > 0:
+                    q_col.append(q_val)
+                    c_col.append(ch_i)
+                    cap_col.append(c_arr[ch_i])
+        return pl.DataFrame(
+            {
+                "qid": pl.Series(q_col, dtype=pl.Int64),
+                "__ch": pl.Series(c_col, dtype=pl.Int8),
+                "__cap": pl.Series(cap_col, dtype=pl.Int64),
+            }
+        )
+
+    p1_caps_df = _caps_frame(caps_by_q)
+    pooled_raw = (
+        work.join(p1_caps_df, on=["qid", "__ch"], how="inner", maintain_order="left")
+        .filter(pl.col("__raw_rk") <= pl.col("__cap"))
+        .drop("__cap")
+    )
+    km = resolve_metric_keys(pooled_raw["smiles"].unique().to_list(), key_map, workers=workers)
+    pooled = (
+        pooled_raw.with_columns(pl.col("smiles").replace_strict(km, default="").alias("metric_key"))
+        .filter(pl.col("metric_key") != "")
         .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
     )
 
-    # Assign per-channel 1-based rank within each query
-    pooled = pooled.with_columns(
-        pl.int_range(1, pl.len() + 1).over(["qid", "__ch"]).alias("__ch_rk")
-    )
+    def _find_short_updates(dedup_df: pl.DataFrame, cur_caps: dict[int, list[int]], check_qids: set[int]) -> dict[int, list[int]]:
+        valid_by_q: dict[int, list[int]] = {}
+        if not dedup_df.is_empty():
+            for q_val, ch_val, cnt_val in dedup_df.group_by(["qid", "__ch"]).agg(pl.len().alias("__vn")).iter_rows():
+                arr = valid_by_q.setdefault(int(q_val), [0, 0, 0])
+                arr[int(ch_val)] = int(cnt_val)
+        updates: dict[int, list[int]] = {}
+        for q_val in check_qids:
+            r_arr = raw_by_q[q_val]
+            c_arr = cur_caps[q_val]
+            v_arr = valid_by_q.get(q_val, [0, 0, 0])
+            t0, t1, t2 = r_arr[0] > c_arr[0], r_arr[1] > c_arr[1], r_arr[2] > c_arr[2]
+            n0, n1, n2 = v_arr[0], v_arr[1], v_arr[2]
+            new_c = list(c_arr)
+            changed = False
+            # Channel primary quota shortfalls
+            for ch_i, quota, trunc in ((0, k_member, t0), (1, k_edit, t1), (2, k_written, t2)):
+                if trunc and v_arr[ch_i] < quota:
+                    shortfall = quota - v_arr[ch_i]
+                    new_c[ch_i] = min(r_arr[ch_i], max(c_arr[ch_i] + shortfall + buf, c_arr[ch_i] * 2))
+                    changed = True
+            # Tier-1 backfill shortfalls (if total < k)
+            got0 = min(n0, k_member) + min(n1, k_edit) + min(n2, k_written)
+            need_t1 = max(0, k - got0)
+            if need_t1 > 0:
+                rem0 = max(0, n0 - k_member)
+                rem1 = max(0, n1 - k_edit)
+                rem2 = max(0, n2 - k_written)
+                if rem0 < need_t1 and t0:
+                    shortfall = need_t1 - rem0
+                    new_c[0] = min(r_arr[0], max(new_c[0], c_arr[0] + shortfall + buf, c_arr[0] * 2))
+                    changed = True
+                elif (rem0 + rem1) < need_t1 and (not t0) and t1:
+                    shortfall = need_t1 - (rem0 + rem1)
+                    new_c[1] = min(r_arr[1], max(new_c[1], c_arr[1] + shortfall + buf, c_arr[1] * 2))
+                    changed = True
+                elif (rem0 + rem1 + rem2) < need_t1 and (not t0) and (not t1) and t2:
+                    shortfall = need_t1 - (rem0 + rem1 + rem2)
+                    new_c[2] = min(r_arr[2], max(new_c[2], c_arr[2] + shortfall + buf, c_arr[2] * 2))
+                    changed = True
+            if changed:
+                updates[q_val] = new_c
+        return updates
+
+    # Safe exact backfill loop ONLY for queries/channels that fell short after dedup
+    pending_qids = set(raw_by_q.keys())
+    did_backfill = False
+    while True:
+        updates = _find_short_updates(
+            pooled if not did_backfill else pooled.filter(pl.col("qid").is_in(list(pending_qids))),
+            caps_by_q,
+            pending_qids,
+        )
+        if not updates:
+            break
+        did_backfill = True
+        prev_caps = {q: caps_by_q[q] for q in updates}
+        for q, new_c in updates.items():
+            caps_by_q[q] = new_c
+        upd_qids = list(updates.keys())
+        upd_caps_df = _caps_frame(updates)
+        prev_caps_df = _caps_frame(prev_caps).rename({"__cap": "__prev_cap"})
+        extra_raw = (
+            work.filter(pl.col("qid").is_in(upd_qids))
+            .join(upd_caps_df, on=["qid", "__ch"], how="inner", maintain_order="left")
+            .join(prev_caps_df, on=["qid", "__ch"], how="left", maintain_order="left")
+            .with_columns(pl.col("__prev_cap").fill_null(0))
+            .filter((pl.col("__raw_rk") > pl.col("__prev_cap")) & (pl.col("__raw_rk") <= pl.col("__cap")))
+            .drop("__cap", "__prev_cap")
+        )
+        if not extra_raw.is_empty():
+            km = resolve_metric_keys(extra_raw["smiles"].unique().to_list(), km, workers=workers)
+        short_full = (
+            work.filter(pl.col("qid").is_in(upd_qids))
+            .join(upd_caps_df, on=["qid", "__ch"], how="inner", maintain_order="left")
+            .filter(pl.col("__raw_rk") <= pl.col("__cap"))
+            .drop("__cap")
+        )
+        short_dedup = (
+            short_full.with_columns(pl.col("smiles").replace_strict(km, default="").alias("metric_key"))
+            .filter(pl.col("metric_key") != "")
+            .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
+        )
+        pooled = pl.concat(
+            [pooled.filter(~pl.col("qid").is_in(upd_qids)), short_dedup],
+            how="vertical_relaxed",
+        )
+        pending_qids = set(upd_qids)
+
+    # Assign per-channel 1-based rank within each query (re-sort only if backfill concatenated rows)
+    if did_backfill:
+        pooled = pooled.sort(
+            ["qid", "__ch", "__prop", "ik14"], descending=[False, False, True, False], nulls_last=True
+        )
+    pooled = pooled.with_columns(pl.int_range(1, pl.len() + 1).over(["qid", "__ch"]).alias("__ch_rk"))
     # Tier 0: within each channel's primary quota; Tier 1: backfill ordered by (channel priority, __prop DESC)
     in_quota = (
         ((pl.col("__ch") == 0) & (pl.col("__ch_rk") <= k_member))
@@ -408,7 +542,7 @@ def select_v10_native_slate(
         )
         .group_by("qid", maintain_order=True)
         .head(k)
-        .drop(["__prop", "__ch", "__ch_rk", "__tier"])
+        .drop(["__prop", "__ch", "__raw_rk", "__ch_rk", "__tier"])
         .sort(["qid", "ik14", "metric_key"])
     )
     return selected, km
@@ -1591,6 +1725,26 @@ def allocate_v10_native_slots(
     else:
         f0_gap = np.zeros(n, dtype=np.float64)
 
+    # Shift-invariant blind FormulaHead (±20 ppm) log-posterior gap (0 on unscored queries;
+    # candidates whose formula was rejected by FormulaHead on a scored query receive fh_null_gap).
+    fh_scored_rows = 0
+    if "fh_logp" in clean.columns and p.w_fh != 0.0:
+        fh_scale = max(float(p.fh_scale), 1e-4)
+        fh_clip = max(float(p.fh_clip), 0.0)
+        fh_v = pl.when(pl.col("fh_logp").is_finite()).then(pl.col("fh_logp").cast(pl.Float64)).otherwise(None)
+        fh_scored_rows = int(clean.select(fh_v.is_not_null().sum()).item())
+        has_fh_q = fh_v.is_not_null().any().over("qid")
+        fh_gap_expr = (
+            pl.when(fh_v.is_not_null())
+            .then(((fh_v - fh_v.max().over("qid")) / fh_scale).clip(-fh_clip, 0.0))
+            .when(has_fh_q)
+            .then(pl.lit(float(p.fh_null_gap)))
+            .otherwise(pl.lit(0.0))
+        )
+        fh_gap = clean.select(fh_gap_expr.fill_null(0.0).fill_nan(0.0)).to_series().to_numpy()
+    else:
+        fh_gap = np.zeros(n, dtype=np.float64)
+
     # Optional A' series-held-out writer signal on hypotheses only
     hyp_mask = clean["hyp"].to_numpy().astype(bool)
     if "a" in clean.columns and p.w_a_hyp != 0.0 and hyp_mask.any():
@@ -1613,7 +1767,7 @@ def allocate_v10_native_slots(
         ana_term = np.zeros(n, dtype=np.float64)
 
     # Within-channel unified logit (100% SpecUni-anchored)
-    u = z_su + w_c2 * c2_sig + p.w_f0 * f0_gap + a_term + ana_term
+    u = z_su + w_c2 * c2_sig + p.w_f0 * f0_gap + p.w_fh * fh_gap + a_term + ana_term
 
     # Calibrated cross-channel posterior allocation: (1 - pi(q)) * p^M_i vs pi(q) * p^H_j
     qids = clean["qid"].to_numpy()
@@ -1630,12 +1784,18 @@ def allocate_v10_native_slots(
         if "f0" in clean.columns
         else pl.lit(None, dtype=pl.Float64)
     )
+    fh_sel = (
+        pl.when(pl.col("fh_logp").is_finite()).then(pl.col("fh_logp").cast(pl.Float64)).otherwise(None)
+        if "fh_logp" in clean.columns
+        else pl.lit(None, dtype=pl.Float64)
+    )
     q_work = clean.select(
         "qid",
         "hyp",
         pl.col(abs_phys_col).cast(pl.Float64).alias("__su"),
         pl.col("specuni_p_absent").cast(pl.Float64).alias("__pa"),
         f0_sel.alias("__f0"),
+        fh_sel.alias("__fh"),
     ).with_columns(pl.Series("__u", u))
 
     q_std = q_work.group_by("qid").agg(
@@ -1651,6 +1811,7 @@ def allocate_v10_native_slots(
             m1_su=pl.col("__su").first(),
             m2_su=pl.col("__su").slice(1, 1).first(),
             m1_f0=pl.col("__f0").first(),
+            m1_fh=pl.col("__fh").first(),
         )
     )
     h_top = (
@@ -1661,8 +1822,10 @@ def allocate_v10_native_slots(
             h_cnt=pl.len(),
             h1_su=pl.col("__su").first(),
             h1_f0=pl.col("__f0").first(),
+            h1_fh=pl.col("__fh").first(),
         )
     )
+    fh_scale_hm = max(float(p.fh_scale), 1e-4)
     q_abs = (
         q_std.join(m_top, on="qid", how="left")
         .join(h_top, on="qid", how="left")
@@ -1673,6 +1836,7 @@ def allocate_v10_native_slots(
             su_hm_adv=((pl.col("h1_su") - pl.col("m1_su")) / pl.col("su_sd")).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
             su_m1_margin=((pl.col("m1_su") - pl.col("m2_su")) / pl.col("su_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
             f0_hm_gap=((pl.col("h1_f0") - pl.col("m1_f0")) / 5.0).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
+            fh_hm_gap=((pl.col("h1_fh") - pl.col("m1_fh")) / fh_scale_hm).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
         )
     )
     pi_logit = (
@@ -1681,6 +1845,7 @@ def allocate_v10_native_slots(
         + p.w_hm_adv * q_abs["su_hm_adv"].to_numpy()
         - p.w_m1_margin * q_abs["su_m1_margin"].to_numpy()
         + p.w_f0_hm * q_abs["f0_hm_gap"].to_numpy()
+        + p.w_fh_hm * q_abs["fh_hm_gap"].to_numpy()
     )
     pi_q = np.clip(_sigmoid(pi_logit), p.pi_min, p.pi_max)
     q_abs = q_abs.with_columns(pl.Series("__pi", pi_q))
@@ -1739,6 +1904,7 @@ def allocate_v10_native_slots(
         "dup_metric_key_qids": dup_qids,
         "used_phys_consensus": bool(has_consensus),
         "abs_phys_col": abs_phys_col,
+        "fh_scored_rows": fh_scored_rows,
     }
     return final_scores, top25, km, diag
 
