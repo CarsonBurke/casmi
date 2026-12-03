@@ -269,7 +269,8 @@ class GuidedDecodeWorkspace:
     def __init__(self, model: Generator, vocab: Vocab, memory_cond: torch.Tensor, mask_cond: torch.Tensor,
                  memory_prior: torch.Tensor | None, mask_prior: torch.Tensor | None, atoms: torch.Tensor, width: int,
                  length: int, guidance: float = 0.0, temperature: float = 1.0, graph_chunk: int = 1, *,
-                 fp32: bool = False, ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
+                 fp32: bool = False, autocast_dtype: torch.dtype | None = None,
+                 ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
                  use_prior: bool = True, compact_cross: bool = False, grouped_cross: bool = False,
                  strict_smiles: bool | str = False):
         _validate_graph_chunk(graph_chunk, length)
@@ -289,7 +290,7 @@ class GuidedDecodeWorkspace:
         device = memory_cond.device
         self.guidance = torch.tensor(float(guidance), device=device, dtype=torch.float32)
         self.rng = torch.Generator(device=device)
-        self.dtype = inference_autocast_dtype(device, fp32=fp32)
+        self.dtype = autocast_dtype if (autocast_dtype is not None and not fp32) else inference_autocast_dtype(device, fp32=fp32)
         use_compile = device.type == "cuda"
         self.project = compiled(self._project_memory, variants=8, fullgraph=True, dynamic=None) if use_compile else self._project_memory
         self.project_ctx = (compiled(self._project_context, variants=8, fullgraph=True, dynamic=None) if use_compile else self._project_context) if ctx_mem is not None else None

@@ -125,6 +125,83 @@ def _parameter_backward(
         tl.store(DA, tl.sum(x, 0))
 
 
+def compact_match(
+    batch: dict[str, torch.Tensor],
+    *,
+    edges: int,
+    hits: int = 4,
+):
+    """Run only the model-independent exact fp64 matching step (`_compact_op` on CUDA, `gpumatch.match` on CPU).
+
+    The returned tuple can be passed as `precomputed_match=` to `match_likelihood(...)` to reuse exact
+    geometry matching across multiple models or `delta_ppm` TTA views without re-running binary searches.
+    """
+    if edges < 0:
+        raise ValueError("edge capacity must be nonnegative")
+    if not 1 <= hits <= 32:
+        raise ValueError("hits must be between 1 and 32")
+    rm = batch["row_mass"]
+    if rm.device.type == "cpu":
+        fields, info = match(batch, edges, hits)
+        fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
+        return (fields, info)
+    geom = (
+        batch["row_mass"],
+        batch["row_h"],
+        batch["row_o"],
+        batch["row_spec"],
+        batch["spec_charge"],
+        batch["spec_carrier_mass"],
+        batch["spec_carrier_h"],
+        batch["spec_pmz"],
+        batch["spec_valid"],
+        batch["peak_spec"],
+        batch["peak_mz"],
+    )
+    if any(x.device.type != "cuda" or x.device != rm.device or not x.is_contiguous() for x in geom):
+        raise ValueError("compact_match requires contiguous CUDA tensors on the same device")
+    if any(geom[i].dtype != torch.float64 for i in (0, 5, 7, 10)):
+        raise ValueError("matching geometry requires float64")
+    if any(geom[i].dtype not in (torch.int32, torch.int64) for i in (1, 2, 3, 4, 6, 9)):
+        raise ValueError("integer metadata requires int32 or int64")
+    if geom[8].dtype != torch.bool:
+        raise ValueError("spec_valid must be bool")
+    if any(x.requires_grad for x in geom):
+        raise ValueError("matching geometry must be constant")
+    R, Q, S = rm.numel(), batch["peak_mz"].numel(), batch["spec_valid"].numel()
+    if R * ITEMS >= 2**31:
+        raise ValueError("item capacity exceeds int32 indexing")
+    if min(R, Q, S) < 1:
+        raise ValueError("static capacities must include dummy padding")
+    if any(x.shape != (n,) for x, n in zip(geom, (R, R, R, R, S, S, S, S, S, Q, Q), strict=True)):
+        raise ValueError("geometry/metadata shapes disagree with row, peak or spectrum capacities")
+    shift, cols = batch.get("row_shift"), batch.get("row_cols")
+    if (shift is None) != (cols is None):
+        raise ValueError("isotope sub-rows need both row_shift and row_cols")
+    if shift is not None and any(
+        x.dtype != dt or x.shape != (R,) or not x.is_contiguous() or x.requires_grad or x.device != rm.device
+        for x, dt in ((shift, torch.float64), (cols, torch.int8))
+    ):
+        raise ValueError("row_shift and row_cols must be constant contiguous (item_rows,) float64 and int8 tensors")
+    return _compact_op(
+        batch["row_mass"],
+        batch["row_h"],
+        batch["row_o"],
+        batch["row_spec"],
+        batch["spec_charge"],
+        batch["spec_carrier_mass"],
+        batch["spec_carrier_h"],
+        batch["spec_pmz"],
+        batch["spec_valid"],
+        batch["peak_spec"],
+        batch["peak_mz"],
+        edges,
+        hits,
+        shift,
+        cols,
+    )
+
+
 def match_likelihood(
     batch: dict[str, torch.Tensor],
     row_logits: torch.Tensor,
@@ -139,6 +216,7 @@ def match_likelihood(
     edge_table: bool = False,
     peak_signal: bool = False,
     log_extra: torch.Tensor | None = None,
+    precomputed_match=None,
 ) -> dict[str, torch.Tensor]:
     """Matching and deterministic mixture likelihood, excluding large diagnostics.
 
@@ -173,8 +251,15 @@ def match_likelihood(
     edge measurements rounded to float32 where BatchShape rounds them.
     """
     if row_logits.device.type == "cpu":
-        fields, info = match(batch, edges, hits)
-        fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
+        if precomputed_match is not None:
+            if not (isinstance(precomputed_match, tuple) and len(precomputed_match) == 2):
+                raise ValueError("CPU precomputed_match must be a (fields, info) tuple from compact_match")
+            fields, info = precomputed_match
+            if fields["item_valid"].shape != (batch["row_mass"].numel(),) or fields["e_peak"].shape != (edges,):
+                raise ValueError("precomputed_match shapes disagree with batch row_mass / edges")
+        else:
+            fields, info = match(batch, edges, hits)
+            fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
         out = mixture_likelihood(
             batch | fields, row_logits, t, offset_ppm, log_sigma_ppm, log_sigma_abs, per_peak=per_peak,
             log_extra=log_extra, peak_signal=peak_signal,
@@ -249,23 +334,41 @@ def match_likelihood(
     transpose = torch.is_grad_enabled() and (
         any(args[i].requires_grad for i in (0, 1, 17, 18, 19)) or (log_extra is not None and log_extra.requires_grad)
     )
-    iv, ep, ei, dm, mz, info = _compact_op(
-        batch["row_mass"],
-        batch["row_h"],
-        batch["row_o"],
-        batch["row_spec"],
-        batch["spec_charge"],
-        batch["spec_carrier_mass"],
-        batch["spec_carrier_h"],
-        batch["spec_pmz"],
-        batch["spec_valid"],
-        batch["peak_spec"],
-        batch["peak_mz"],
-        edges,
-        hits,
-        shift,
-        cols,
-    )
+    if precomputed_match is not None:
+        if not (isinstance(precomputed_match, tuple) and len(precomputed_match) == 6):
+            raise ValueError("CUDA precomputed_match must be the 6-tuple returned by compact_match")
+        iv, ep, ei, dm, mz, info = precomputed_match
+        if (
+            iv.shape != (R,)
+            or iv.dtype != torch.int64
+            or ep.shape != (edges,)
+            or ei.shape != (edges,)
+            or dm.shape != (edges,)
+            or mz.shape != (edges,)
+            or any(
+                x.device != row_logits.device or not x.is_contiguous()
+                for x in (iv, ep, ei, dm, mz)
+            )
+        ):
+            raise ValueError("precomputed_match tensors disagree with batch (R, edges, device, contiguity)")
+    else:
+        iv, ep, ei, dm, mz, info = _compact_op(
+            batch["row_mass"],
+            batch["row_h"],
+            batch["row_o"],
+            batch["row_spec"],
+            batch["spec_charge"],
+            batch["spec_carrier_mass"],
+            batch["spec_carrier_h"],
+            batch["spec_pmz"],
+            batch["spec_valid"],
+            batch["peak_spec"],
+            batch["peak_mz"],
+            edges,
+            hits,
+            shift,
+            cols,
+        )
     out, _, signal, *_ = _edge_op(
         row_logits,
         t,

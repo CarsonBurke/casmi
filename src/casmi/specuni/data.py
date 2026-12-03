@@ -8,6 +8,7 @@ Reuses sealed V4 packs with ZERO data rebuilds:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -290,6 +291,8 @@ def compute_wl_for_unified_batch(
     inst_to_cand: torch.Tensor,  # (S,) int64
     inst_valid: torch.Tensor,  # (S,) bool
     a_max: int = 80,
+    f_cap: int | None = None,
+    u_cap: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute `(u_atom_cand (B_q, C, A_max, 4), row_wl_u (R, 16))` directly from packed `raw` on GPU."""
     dev = raw["n"].device
@@ -332,7 +335,8 @@ def compute_wl_for_unified_batch(
     slot_nf = torch.where(slot_v, nf[slot_m], torch.zeros_like(slot_m))
     slot_nu = torch.where(slot_v, nu[slot_m], torch.zeros_like(slot_m))
 
-    F_cap = int(shape.frags) + max(1024, int(shape.frags) // 2)
+    base_f_cap = int(shape.frags) + max(1024, int(shape.frags) // 2)
+    F_cap = max(base_f_cap, int(f_cap) if f_cap is not None else int(slot_nf.sum().item()) + 1)
     fs_slot, fs_local, fs_valid, _ = segments(slot_nf, F_cap)
     src_f = (fstart[slot_m[fs_slot]] + fs_local).clamp(max=shape.frags - 1)
 
@@ -352,7 +356,8 @@ def compute_wl_for_unified_batch(
         cb_valid,
     )
 
-    U_cap = int(shape.formulas) + max(512, int(shape.formulas) // 2)
+    base_u_cap = int(shape.formulas) + max(512, int(shape.formulas) // 2)
+    U_cap = max(base_u_cap, int(u_cap) if u_cap is not None else int(slot_nu.sum().item()) + 1)
     slot_ustart = torch.cumsum(slot_nu, dim=0) - slot_nu
     f_u_idx = (slot_ustart[fs_slot] + raw["frag_formula"][src_f].long()).clamp(max=U_cap - 1)
     f_u_idx = torch.where(fs_valid, f_u_idx, U_cap - 1)
@@ -369,6 +374,49 @@ def compute_wl_for_unified_batch(
 
 
 @torch.no_grad()
+def precompute_form_atoms_gpu(
+    raw: dict[str, torch.Tensor],
+    physical: dict[str, torch.Tensor],
+    *,
+    a_max: int = 80,
+) -> torch.Tensor:
+    """Unpack model-independent per-formula fragment atom bitmasks `(U, a_max)` ONCE on GPU."""
+    dev = raw["frag_lo"].device
+    if "formula_mol" in physical:
+        U = int(physical["formula_mol"].shape[0])
+    elif "n_formulas" in physical:
+        U = int(physical["n_formulas"])
+    else:
+        U = max(1, int(physical["row_formula"].max().item()) + 1)
+
+    f_lo = raw["frag_lo"]
+    f_hi = raw["frag_hi"]
+    F_tot = f_lo.shape[0]
+    fm, _, fv, _ = segments(raw["m_frags"].long(), F_tot)
+    nu = raw["m_formulas"].long()
+    ustart = torch.cumsum(nu, dim=0) - nu
+    f_u = (ustart[fm] + raw["frag_formula"].long()).clamp(0, U - 1)
+
+    form_cnt = torch.zeros((U, a_max), dtype=torch.float32, device=dev)
+    n_lo = min(a_max, 64)
+    bits_lo = torch.arange(n_lo, device=dev, dtype=torch.int64)
+    bits_hi = torch.arange(max(0, a_max - 64), device=dev, dtype=torch.int64)
+    chunk = 65536
+    for f0 in range(0, F_tot, chunk):
+        f1 = min(f0 + chunk, F_tot)
+        fv_c = fv[f0:f1]
+        fu_c = f_u[f0:f1]
+        lo_m = ((f_lo[f0:f1, None] >> bits_lo[None, :]) & 1).float()
+        if a_max > 64:
+            hi_m = ((f_hi[f0:f1, None] >> bits_hi[None, :]) & 1).float()
+            bits_c = torch.cat((lo_m, hi_m), dim=-1)
+        else:
+            bits_c = lo_m
+        form_cnt.index_add_(0, fu_c, bits_c * fv_c[:, None].float())
+    return (form_cnt > 0.5).float()
+
+
+@torch.no_grad()
 def build_head2_frags_from_head1(
     fwd_ev: dict[str, torch.Tensor],
     raw: dict[str, torch.Tensor],
@@ -379,6 +427,7 @@ def build_head2_frags_from_head1(
     a_max: int = 80,
     *,
     use_real_frag_atoms: bool = False,
+    precomputed_form_atoms: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Derive `(frag_code (B_q, C, P), frag_stat (B_q, C, P, 3), frag_atoms (B_q, C, P, A_max))`
     directly on GPU from Head 1's matched `supported`, `dmz_ppm`, `log_p_det_peak` & molecule bitmasks.
@@ -421,39 +470,12 @@ def build_head2_frags_from_head1(
         return frag_code, frag_stat, frag_atoms
 
     # Upgrade 0: exact Head-1 matched fragment atom bitmask projection (zero GPU->CPU sync!)
-    if "formula_mol" in physical:
-        U = int(physical["formula_mol"].shape[0])
-    elif "n_formulas" in physical:
-        U = int(physical["n_formulas"])
+    if precomputed_form_atoms is not None:
+        form_atoms = precomputed_form_atoms
+        U = int(form_atoms.shape[0])
     else:
-        U = max(1, int(physical["row_formula"].max().item()) + 1)
-
-    f_lo = raw["frag_lo"]
-    f_hi = raw["frag_hi"]
-    F_tot = f_lo.shape[0]
-    fm, _, fv, _ = segments(raw["m_frags"].long(), F_tot)
-    nu = raw["m_formulas"].long()
-    ustart = torch.cumsum(nu, dim=0) - nu
-    f_u = (ustart[fm] + raw["frag_formula"].long()).clamp(0, U - 1)
-
-    # Chunked bitmask unpack -> per-formula atom union (U, a_max) to bound peak VRAM on giant H1 bags
-    form_cnt = torch.zeros((U, a_max), dtype=torch.float32, device=dev)
-    n_lo = min(a_max, 64)
-    bits_lo = torch.arange(n_lo, device=dev, dtype=torch.int64)
-    bits_hi = torch.arange(max(0, a_max - 64), device=dev, dtype=torch.int64)
-    chunk = 65536
-    for f0 in range(0, F_tot, chunk):
-        f1 = min(f0 + chunk, F_tot)
-        fv_c = fv[f0:f1]
-        fu_c = f_u[f0:f1]
-        lo_m = ((f_lo[f0:f1, None] >> bits_lo[None, :]) & 1).float()
-        if a_max > 64:
-            hi_m = ((f_hi[f0:f1, None] >> bits_hi[None, :]) & 1).float()
-            bits_c = torch.cat((lo_m, hi_m), dim=-1)
-        else:
-            bits_c = lo_m
-        form_cnt.index_add_(0, fu_c, bits_c * fv_c[:, None].float())
-    form_atoms = (form_cnt > 0.5).float()  # (U, a_max)
+        form_atoms = precompute_form_atoms_gpu(raw, physical, a_max=a_max)
+        U = int(form_atoms.shape[0])
 
     # Probability-weighted projection of matched edges onto each observed peak q in [0, Q)
     e_peak = fwd_ev["e_peak"].long()
@@ -465,6 +487,7 @@ def build_head2_frags_from_head1(
     e_w = torch.where(real_e, ew, torch.zeros_like(ew))
     ep_safe = torch.where(real_e, e_peak.clamp(0, Q - 1), torch.zeros_like(e_peak))
 
+    chunk = 65536
     peak_atom_prob = torch.zeros((Q, a_max), dtype=torch.float32, device=dev)
     E_tot = e_peak.shape[0]
     for e0 in range(0, E_tot, chunk):
@@ -982,6 +1005,10 @@ class FastBagPacker:
         else:
             peak_orig_local_np = p_loc_new
         gpeaks_cap = max(1, int(raw_cpu["s_peaks"].long()[group_spec].sum().item()))
+        cm_flat = np.clip(cand_mol.reshape(-1), 0, max(0, int(shape.mols) - 1))
+        cv_flat = cand_valid.reshape(-1)
+        wl_f_cap = int(raw_cpu["m_frags"].numpy()[cm_flat][cv_flat].sum()) + 1
+        wl_u_cap = int(raw_cpu["m_formulas"].numpy()[cm_flat][cv_flat].sum()) + 1
 
         meta_cpu: dict = {
             "b_right": B_r,
@@ -1010,6 +1037,8 @@ class FastBagPacker:
             "bag_ion_feat": torch.zeros((B_tot, N_BAG_ION_FEATURES), dtype=torch.float32),
             "peak_scan_local": peak_scan_local_cpu,
             "gpeaks_cap": gpeaks_cap,
+            "wl_f_cap": wl_f_cap,
+            "wl_u_cap": wl_u_cap,
             **{f"sb_{k}": v for k, v in spec_batch_cpu.items()},
         }
         if self.library_sidecar is not None:
@@ -1166,26 +1195,49 @@ def _apply_spec_bag_ce_dropout(
     return out
 
 
-def run_unified_step_from_raw(
-    model,
+@dataclass
+class SharedChunkContext:
+    """100% model-independent GPU tensors for one chunk, computed ONCE and shared across all `M` ensemble models."""
+
+    batch: dict[str, torch.Tensor]
+    physical: dict[str, torch.Tensor]
+    mol_bond_adj: torch.Tensor
+    mol_is_hetero: torch.Tensor
+    mol_n_frags: torch.Tensor
+    u_atom_cand: torch.Tensor
+    row_wl_u: torch.Tensor
+    spec_batch: dict[str, torch.Tensor]
+    group_inst: torch.Tensor
+    group_valid: torch.Tensor
+    gpeak_group: torch.Tensor
+    gpeak_valid: torch.Tensor
+    gp_idx: torch.Tensor
+    rep_inst: torch.Tensor
+    rep_gp: torch.Tensor
+    grid_peak_idx: torch.Tensor
+    precomputed_match: object = None
+    form_atoms: torch.Tensor | None = None
+    mol_spd_arom: tuple[torch.Tensor, torch.Tensor] | None = None
+
+
+@torch.no_grad()
+def prepare_shared_chunk_gpu(
     raw: dict[str, torch.Tensor],
     shape,
     meta: dict[str, torch.Tensor],
     *,
+    a_max: int = 80,
+    p_max: int = 160,
+    s_max: int = 12,
     hits: int = 4,
-    library=None,
-    rag_library=None,
-    chunk_k: int = 32,
-    compute_perm: bool = False,
-):
-    """Single-pass GPU forward over `B_tot = B_r + B_p` bags (ZERO GPU syncs, ZERO duplicate trunks/heads!).
-
-    When `FastBagPacker.pack(..., perm_b=B_p)` packs `B_r` right bags + `B_p` real shifted-spectrum perm bags
-    into ONE `RaggedShape`, this function runs MoleculeEncoder, FragmentCascade, IonizeSubHead, Head 1,
-    MultiScanBagEncoder, Head 2, Head 3, and Head 4 ONCE and slices `[:B_r]` (right) and `[B_r:]` (perm).
+    need_form_atoms: bool = True,
+    need_mol_spd_arom: bool = False,
+) -> SharedChunkContext:
+    """Compute all model-independent GPU tensors for one chunk ONCE (`expand`, `peak_feat`, `mol_graph_aux`,
+    `WL`, exact fp64 `compact_match`, bag/group alignment, `form_atoms`, and optional `MolGraphormer` SPD/arom).
     """
     from casmi.forward.kinetics import peak_features as gpu_peak_features
-    from casmi.specuni.model import SpecUniOut
+    from casmi.kernels.match_lik import compact_match
 
     dev = raw["n"].device
     batch, physical = expand(raw, shape)
@@ -1205,60 +1257,34 @@ def run_unified_step_from_raw(
     cand_mol = meta["cand_mol"]
     cand_valid = meta["cand_valid"]
     B_tot, C = cand_mol.shape
-    B_r = int(meta.get("b_right", B_tot))
-    B_p = int(meta.get("b_perm", 0))
     S = int(shape.spectra)
     Q = int(shape.peaks)
     G = int(meta["group_bag"].shape[0])
 
-    # 1. Shared Molecule Trunk ONCE (O(N_mol))
-    mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=model.cfg.a_max)
-    mol_out = model.encode_molecules_once(
-        batch,
-        meta["physchem"],
-        mol_bond_adj=mol_bond_adj,
-        mol_is_hetero=mol_is_hetero,
-    )
-
-    # 2. Zero-RDKit WL uniqueness (u_atom_cand + row_wl_u) ONCE
+    mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=a_max)
     u_atom_cand, row_wl_u = compute_wl_for_unified_batch(
-        raw, shape, cand_mol, cand_valid, meta["inst_to_bag"], meta["inst_to_cand"], meta["inst_valid"], a_max=model.cfg.a_max
+        raw,
+        shape,
+        cand_mol,
+        cand_valid,
+        meta["inst_to_bag"],
+        meta["inst_to_cand"],
+        meta["inst_valid"],
+        a_max=a_max,
+        f_cap=meta.get("wl_f_cap"),
+        u_cap=meta.get("wl_u_cap"),
     )
 
-    # 3. Head 1: Forward-v5-v3 + top-32 absent ions ONCE (covers BOTH right and real perm instances!)
-    # Training-only consistent per-unique-scan CE=NaN dropout for amortized latent CE_eff training
-    ce_orig: torch.Tensor | None = None
-    drop_u: torch.Tensor | None = None
-    ce_drop_p = float(getattr(model.cfg, "ce_drop_prob", 0.0))
-    if model.training and ce_drop_p > 0.0:
-        Su_n = int(shape.uspectra)
-        drop_u = torch.rand(Su_n, device=dev) < ce_drop_p
-        ce_orig = batch["ce"]
-        i_spec_s = raw["i_spec"].long().clamp(0, max(0, Su_n - 1))
-        drop_inst = drop_u[i_spec_s]
-        batch = dict(batch)
-        batch["ce"] = torch.where(drop_inst[:, None], torch.full_like(ce_orig, float("nan")), ce_orig)
+    precomputed_match = compact_match(batch | physical, edges=shape.edges, hits=hits)
 
-    fwd_ev = model.run_head1_forward(
-        mol_out, batch, physical, edges=shape.edges, hits=hits, row_wl_u=row_wl_u, ce_orig=ce_orig
-    )
-
-    # 4. Precomputed dense spectrum bag + alignment tensors (ZERO GPU->CPU syncs!)
     if "sb_mz" in meta and "peak_scan_local" in meta:
         spec_batch = {k[3:]: v for k, v in meta.items() if k.startswith("sb_")}
         peak_scan_local = meta["peak_scan_local"]
     else:
         spec_batch, peak_scan_local = build_spec_bag_tensors_gpu(
-            raw, shape, meta["bag_scans"], meta["bag_s_valid"], p_max=model.cfg.p_max, s_max=model.cfg.s_max
+            raw, shape, meta["bag_scans"], meta["bag_s_valid"], p_max=p_max, s_max=s_max
         )
-    spec_batch = _apply_spec_bag_ce_dropout(
-        spec_batch,
-        drop_u,
-        meta["bag_scans"],
-        meta["bag_s_valid"],
-        int(shape.uspectra),
-        head1_only=bool(getattr(model.cfg, "ce_drop_head1_only", False)),
-    )
+
     inst_valid = meta["inst_valid"]
     inst_group = meta["inst_group"]
     inst_cand = meta["inst_to_cand"]
@@ -1286,7 +1312,6 @@ def run_unified_step_from_raw(
     rep_inst = group_inst[torch.arange(G, device=dev), first_v]
     rep_gp = gp_idx[torch.arange(gpeaks_cap, device=dev), first_v[gpeak_group]]
 
-    # Precomputed bs_to_g (ZERO torch.nonzero sync!)
     s_cap = int(meta["bag_s_valid"].shape[1])
     bs_to_g = meta["bs_to_g"]
     p_spos = peak_scan_local[..., 0]
@@ -1304,6 +1329,224 @@ def run_unified_step_from_raw(
         torch.full((B_tot, C, P_cur), -1, dtype=torch.long, device=dev),
     )
 
+    form_atoms = (
+        precompute_form_atoms_gpu(raw, physical, a_max=a_max)
+        if (need_form_atoms and "frag_lo" in raw and "row_formula" in physical)
+        else None
+    )
+
+    mol_spd_arom = None
+    if need_mol_spd_arom:
+        from casmi.specuni.model import compute_mol_spd_and_arom
+
+        n_mols = int(shape.mols)
+        a_ar = torch.arange(a_max, device=dev)[None, :]
+        atom_valid = a_ar < batch["mol_atoms"].long()[:, None].clamp(max=a_max)
+        mol_spd_arom = compute_mol_spd_and_arom(mol_bond_adj[:n_mols], atom_valid[:n_mols])
+
+    return SharedChunkContext(
+        batch=batch,
+        physical=physical,
+        mol_bond_adj=mol_bond_adj,
+        mol_is_hetero=mol_is_hetero,
+        mol_n_frags=mol_n_frags,
+        u_atom_cand=u_atom_cand,
+        row_wl_u=row_wl_u,
+        spec_batch=spec_batch,
+        group_inst=group_inst,
+        group_valid=group_valid,
+        gpeak_group=gpeak_group,
+        gpeak_valid=gpeak_valid,
+        gp_idx=gp_idx,
+        rep_inst=rep_inst,
+        rep_gp=rep_gp,
+        grid_peak_idx=grid_peak_idx,
+        precomputed_match=precomputed_match,
+        form_atoms=form_atoms,
+        mol_spd_arom=mol_spd_arom,
+    )
+
+
+def run_unified_step_from_raw(
+    model,
+    raw: dict[str, torch.Tensor],
+    shape,
+    meta: dict[str, torch.Tensor],
+    *,
+    hits: int = 4,
+    library=None,
+    rag_library=None,
+    chunk_k: int = 32,
+    compute_perm: bool = False,
+    shared_ctx: SharedChunkContext | None = None,
+):
+    """Single-pass GPU forward over `B_tot = B_r + B_p` bags (ZERO GPU syncs, ZERO duplicate trunks/heads!).
+
+    When `FastBagPacker.pack(..., perm_b=B_p)` packs `B_r` right bags + `B_p` real shifted-spectrum perm bags
+    into ONE `RaggedShape`, this function runs MoleculeEncoder, FragmentCascade, IonizeSubHead, Head 1,
+    MultiScanBagEncoder, Head 2, Head 3, and Head 4 ONCE and slices `[:B_r]` (right) and `[B_r:]` (perm).
+    When `shared_ctx` is provided (from `prepare_shared_chunk_gpu`), reuses all model-independent GPU tensors
+    across multiple ensemble models with 0.0 ULP exact parity.
+    """
+    from casmi.forward.kinetics import peak_features as gpu_peak_features
+    from casmi.specuni.model import SpecUniOut
+
+    dev = raw["n"].device
+    cand_mol = meta["cand_mol"]
+    cand_valid = meta["cand_valid"]
+    B_tot, C = cand_mol.shape
+    B_r = int(meta.get("b_right", B_tot))
+    B_p = int(meta.get("b_perm", 0))
+    inst_valid = meta["inst_valid"]
+    inst_cand = meta["inst_to_cand"]
+
+    if shared_ctx is not None:
+        batch = shared_ctx.batch
+        physical = shared_ctx.physical
+        mol_bond_adj = shared_ctx.mol_bond_adj
+        mol_is_hetero = shared_ctx.mol_is_hetero
+        mol_n_frags = shared_ctx.mol_n_frags
+        u_atom_cand = shared_ctx.u_atom_cand
+        row_wl_u = shared_ctx.row_wl_u
+        spec_batch = shared_ctx.spec_batch
+        group_inst = shared_ctx.group_inst
+        group_valid = shared_ctx.group_valid
+        gpeak_group = shared_ctx.gpeak_group
+        gpeak_valid = shared_ctx.gpeak_valid
+        gp_idx = shared_ctx.gp_idx
+        rep_inst = shared_ctx.rep_inst
+        rep_gp = shared_ctx.rep_gp
+        grid_peak_idx = shared_ctx.grid_peak_idx
+        precomputed_match = shared_ctx.precomputed_match
+        precomputed_form_atoms = shared_ctx.form_atoms
+        precomputed_spd_arom = shared_ctx.mol_spd_arom
+    else:
+        batch, physical = expand(raw, shape)
+        if "peak_feat" not in batch:
+            s_peaks = raw["s_peaks"].long()
+            up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
+            up_feat = gpu_peak_features(
+                raw["p_mz"].double(),
+                raw["p_w"].float(),
+                up_spec,
+                raw["s_pmz"].double(),
+                s_peaks,
+            )
+            up_feat = torch.where(up_valid[:, None], up_feat, torch.zeros_like(up_feat))
+            batch["peak_feat"] = up_feat[physical["peak_u"].long()]
+
+        S = int(shape.spectra)
+        Q = int(shape.peaks)
+        G = int(meta["group_bag"].shape[0])
+
+        mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=model.cfg.a_max)
+        u_atom_cand, row_wl_u = compute_wl_for_unified_batch(
+            raw,
+            shape,
+            cand_mol,
+            cand_valid,
+            meta["inst_to_bag"],
+            inst_cand,
+            inst_valid,
+            a_max=model.cfg.a_max,
+            f_cap=meta.get("wl_f_cap"),
+            u_cap=meta.get("wl_u_cap"),
+        )
+        if "sb_mz" in meta and "peak_scan_local" in meta:
+            spec_batch = {k[3:]: v for k, v in meta.items() if k.startswith("sb_")}
+            peak_scan_local = meta["peak_scan_local"]
+        else:
+            spec_batch, peak_scan_local = build_spec_bag_tensors_gpu(
+                raw, shape, meta["bag_scans"], meta["bag_s_valid"], p_max=model.cfg.p_max, s_max=model.cfg.s_max
+            )
+
+        inst_group = meta["inst_group"]
+        gi_flat = torch.full(((G + 1) * C,), S - 1, dtype=torch.long, device=dev)
+        gv_flat = torch.zeros(((G + 1) * C,), dtype=torch.bool, device=dev)
+        slot_id = torch.where(inst_valid, inst_group.clamp(0, G) * C + inst_cand.clamp(0, C - 1), G * C)
+        gi_flat.scatter_(0, slot_id, torch.where(inst_valid, torch.arange(S, device=dev), S - 1))
+        gv_flat.scatter_(0, slot_id, inst_valid & (inst_group < G))
+        group_inst = gi_flat[: G * C].view(G, C)
+        group_valid = gv_flat[: G * C].view(G, C) & meta["group_real"][:, None]
+
+        s_peaks = raw["s_peaks"].long()
+        g_npk = torch.where(meta["group_real"], s_peaks[meta["group_spec"].clamp(0, shape.uspectra - 1)], 0)
+        gpeaks_cap = int(meta["gpeaks_cap"]) if "gpeaks_cap" in meta else max(int(g_npk.sum().item()), 1)
+        gpeak_group, gpeak_local, gpeak_valid, _ = segments(g_npk, gpeaks_cap)
+
+        inst_isp = torch.where(inst_valid, raw["i_spec"].long(), 0)
+        inst_npk = torch.where(inst_valid, s_peaks[inst_isp], 0)
+        inst_pstart = torch.cumsum(inst_npk, dim=0) - inst_npk
+
+        inst_rk = group_inst[gpeak_group, :]
+        gp_idx = (inst_pstart[inst_rk] + gpeak_local[:, None]).clamp(max=Q - 1)
+        first_v = group_valid.float().argmax(dim=-1)
+        rep_inst = group_inst[torch.arange(G, device=dev), first_v]
+        rep_gp = gp_idx[torch.arange(gpeaks_cap, device=dev), first_v[gpeak_group]]
+
+        s_cap = int(meta["bag_s_valid"].shape[1])
+        bs_to_g = meta["bs_to_g"]
+        p_spos = peak_scan_local[..., 0]
+        p_loc = peak_scan_local[..., 1]
+        p_has = p_spos >= 0
+        b_ar = torch.arange(B_tot, device=dev)[:, None]
+        p_gid = torch.where(p_has, bs_to_g[b_ar, p_spos.clamp(0, s_cap - 1)], -1)
+        p_gid_ok = p_gid >= 0
+        p_inst = group_inst[p_gid.clamp(0, G - 1)]
+        p_flat = (inst_pstart[p_inst] + p_loc[:, :, None].clamp(min=0)).clamp(0, Q - 1)
+        P_cur = spec_batch["mz"].shape[1]
+        grid_peak_idx = torch.where(
+            p_gid_ok[:, None, :] & cand_valid[:, :, None],
+            p_flat.transpose(1, 2),
+            torch.full((B_tot, C, P_cur), -1, dtype=torch.long, device=dev),
+        )
+        precomputed_match = None
+        precomputed_form_atoms = None
+        precomputed_spd_arom = None
+
+    # 1. Shared Molecule Trunk ONCE (O(N_mol))
+    mol_out = model.encode_molecules_once(
+        batch,
+        meta["physchem"],
+        mol_bond_adj=mol_bond_adj,
+        mol_is_hetero=mol_is_hetero,
+        precomputed_spd_arom=precomputed_spd_arom,
+    )
+
+    # 2. Head 1: Forward-v5-v3 + top-32 absent ions ONCE (covers BOTH right and real perm instances!)
+    # Training-only consistent per-unique-scan CE=NaN dropout for amortized latent CE_eff training
+    ce_orig: torch.Tensor | None = None
+    drop_u: torch.Tensor | None = None
+    ce_drop_p = float(getattr(model.cfg, "ce_drop_prob", 0.0))
+    if model.training and ce_drop_p > 0.0:
+        Su_n = int(shape.uspectra)
+        drop_u = torch.rand(Su_n, device=dev) < ce_drop_p
+        ce_orig = batch["ce"]
+        i_spec_s = raw["i_spec"].long().clamp(0, max(0, Su_n - 1))
+        drop_inst = drop_u[i_spec_s]
+        batch = dict(batch)
+        batch["ce"] = torch.where(drop_inst[:, None], torch.full_like(ce_orig, float("nan")), ce_orig)
+
+    fwd_ev = model.run_head1_forward(
+        mol_out,
+        batch,
+        physical,
+        edges=shape.edges,
+        hits=hits,
+        row_wl_u=row_wl_u,
+        ce_orig=ce_orig,
+        precomputed_match=precomputed_match,
+    )
+
+    spec_batch = _apply_spec_bag_ce_dropout(
+        spec_batch,
+        drop_u,
+        meta["bag_scans"],
+        meta["bag_s_valid"],
+        int(shape.uspectra),
+        head1_only=bool(getattr(model.cfg, "ce_drop_head1_only", False)),
+    )
+
     frag_code, frag_stat, frag_atoms = build_head2_frags_from_head1(
         fwd_ev,
         raw,
@@ -1313,6 +1556,7 @@ def run_unified_step_from_raw(
         cand_valid,
         a_max=model.cfg.a_max,
         use_real_frag_atoms=model.cfg.use_real_frag_atoms,
+        precomputed_form_atoms=precomputed_form_atoms,
     )
 
     # 5. Encode spectra ONCE on B_r right bags, and index shifted qp for B_p perm bags (ZERO duplicate spec trunk!)

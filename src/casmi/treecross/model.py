@@ -27,6 +27,7 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
 from casmi.forward.model import ForwardConfig
@@ -877,6 +878,7 @@ class CrossAttn(nn.Module):
         kv_valid: torch.Tensor,
         *,
         attn_bias: torch.Tensor | None = None,
+        bias_premasked: bool = False,
     ) -> torch.Tensor:
         N, Lq, d = x.shape
         H, hd = self.heads, self.hd
@@ -886,13 +888,14 @@ class CrossAttn(nn.Module):
         if self.log_scale is not None and self.ssmax_alpha is not None:
             q = q * _qk_ssmax_scale(self.log_scale, self.ssmax_alpha, kv_valid, q.dtype)
         any_kv = kv_valid.any(dim=-1, keepdim=True)
-        safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
         if attn_bias is not None:
-            neg = _neg_mask(q.dtype)
-            bias = torch.where(safe_kv[:, None, None, :], attn_bias.to(q.dtype).clamp(min=neg), neg).contiguous()
+            if bias_premasked and attn_bias.dtype == q.dtype and attn_bias.is_contiguous():
+                bias = attn_bias
+            else:
+                safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
+                neg = _neg_mask(q.dtype)
+                bias = torch.where(safe_kv[:, None, None, :], attn_bias.to(q.dtype).clamp(min=neg), neg).contiguous()
             if q.is_cuda:
-                from torch.nn.attention import SDPBackend, sdpa_kernel
-
                 with sdpa_kernel(
                     [SDPBackend.CUDNN_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH],
                     set_priority=True,
@@ -901,6 +904,7 @@ class CrossAttn(nn.Module):
             else:
                 a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
         else:
+            safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_kv[:, None, None, :])
         out = self.drop(self.out(a.transpose(1, 2).reshape(N, Lq, d)))
         return out * any_kv[:, None, :].to(out.dtype)
@@ -945,10 +949,13 @@ class BondNeighborAttn(nn.Module):
         q, k = F.rms_norm(q, (hd,)).to(v.dtype), F.rms_norm(k, (hd,)).to(v.dtype)
         if self.log_scale is not None and self.ssmax_alpha is not None:
             q = q * _qk_ssmax_scale(self.log_scale, self.ssmax_alpha, atom_valid, q.dtype)
-        codes = torch.arange(6, device=a.device)[None, :, None, None]
-        onehot = (bond_adj.clamp(0, 5)[:, None] == codes).to(q.dtype)
-        bias = torch.bmm(self.bond_bias.weight.T.to(q.dtype).expand(N, -1, -1), onehot.flatten(2)).view(N, H, A, A)
-        bias = bias.to(q.dtype)
+        if not torch.is_grad_enabled():
+            bias = self.bond_bias(bond_adj.clamp(0, 5)).permute(0, 3, 1, 2).to(q.dtype).contiguous()
+        else:
+            codes = torch.arange(6, device=a.device)[None, :, None, None]
+            onehot = (bond_adj.clamp(0, 5)[:, None] == codes).to(q.dtype)
+            bias = torch.bmm(self.bond_bias.weight.T.to(q.dtype).expand(N, -1, -1), onehot.flatten(2)).view(N, H, A, A)
+            bias = bias.to(q.dtype)
         eye = torch.eye(A, device=a.device, dtype=torch.bool)[None, None, :, :]
         bias = bias.masked_fill(~(atom_valid[:, None, None, :] | eye), _neg_mask(bias.dtype))
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
@@ -1178,15 +1185,28 @@ class TreeCrossAxialLayer(nn.Module):
         cand_valid: torch.Tensor,
         cand_attn_mask: torch.Tensor | None = None,
         pair_bias_preclamped: bool = False,
+        frag_mask_t: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         N, P, d = x.shape
         H, hd = self.heads, self.hd
 
         if self.p2a_hit_bias is not None:
-            fm_p2a = frag_mask.contiguous().view(N, 1, -1).to(x.dtype)
-            w_p2a = self.p2a_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
-            p2a_bias = torch.bmm(w_p2a, fm_p2a).view(N, H, P, a.shape[1])
-            p2a_upd = self.p2a(x, a, atom_valid, attn_bias=p2a_bias)
+            if not torch.is_grad_enabled():
+                act_dt = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
+                any_a = atom_valid.any(dim=-1, keepdim=True)
+                safe_a = atom_valid | (~any_a & (torch.arange(a.shape[1], device=a.device)[None, :] == 0))
+                neg_x = _neg_mask(act_dt)
+                p2a_bias = torch.where(
+                    safe_a[:, None, None, :],
+                    (self.p2a_hit_bias.to(act_dt) * frag_mask[:, None, :, :].to(act_dt)).clamp(min=neg_x),
+                    neg_x,
+                ).contiguous()
+                p2a_upd = self.p2a(x, a, atom_valid, attn_bias=p2a_bias, bias_premasked=True)
+            else:
+                fm_p2a = frag_mask.contiguous().view(N, 1, -1).to(x.dtype)
+                w_p2a = self.p2a_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
+                p2a_bias = torch.bmm(w_p2a, fm_p2a).view(N, H, P, a.shape[1])
+                p2a_upd = self.p2a(x, a, atom_valid, attn_bias=p2a_bias)
         else:
             p2a_upd = self.p2a(x, a, atom_valid)
         if self.ls_p2a is not None:
@@ -1204,8 +1224,6 @@ class TreeCrossAxialLayer(nn.Module):
         else:
             pa_bias = peak_pair_bias.clamp(min=_neg_mask(q.dtype)).to(q.dtype).contiguous()
         if q.is_cuda and P >= 64:
-            from torch.nn.attention import SDPBackend, sdpa_kernel
-
             with sdpa_kernel(
                 [SDPBackend.CUDNN_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH],
                 set_priority=True,
@@ -1224,11 +1242,24 @@ class TreeCrossAxialLayer(nn.Module):
         x = x * peak_valid[..., None].to(x.dtype)
 
         if self.a2p is not None:
-            # Head-major bmm guarantees stride-1 last dim P for Inductor efficient attention in fwd + ckpt bwd
-            fm_t = frag_mask.transpose(1, 2).contiguous().view(N, 1, -1).to(x.dtype)
-            w_hit = self.a2p_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
-            hit_bias = torch.bmm(w_hit, fm_t).view(N, H, a.shape[1], P)
-            a2p_upd = self.a2p(a, x, peak_valid, attn_bias=hit_bias)
+            if not torch.is_grad_enabled():
+                act_dt = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
+                fm_t_3d = frag_mask_t if frag_mask_t is not None else frag_mask.transpose(1, 2).contiguous()
+                any_p = peak_valid.any(dim=-1, keepdim=True)
+                safe_p = peak_valid | (~any_p & (torch.arange(P, device=x.device)[None, :] == 0))
+                neg_x = _neg_mask(act_dt)
+                hit_bias = torch.where(
+                    safe_p[:, None, None, :],
+                    (self.a2p_hit_bias.to(act_dt) * fm_t_3d[:, None, :, :].to(act_dt)).clamp(min=neg_x),
+                    neg_x,
+                ).contiguous()
+                a2p_upd = self.a2p(a, x, peak_valid, attn_bias=hit_bias, bias_premasked=True)
+            else:
+                # Head-major bmm guarantees stride-1 last dim P for Inductor efficient attention in fwd + ckpt bwd
+                fm_t = frag_mask.transpose(1, 2).contiguous().view(N, 1, -1).to(x.dtype)
+                w_hit = self.a2p_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
+                hit_bias = torch.bmm(w_hit, fm_t).view(N, H, a.shape[1], P)
+                a2p_upd = self.a2p(a, x, peak_valid, attn_bias=hit_bias)
             if self.ls_a2p is not None:
                 a2p_upd = a2p_upd * self.ls_a2p.to(a2p_upd.dtype)
             a = a + a2p_upd

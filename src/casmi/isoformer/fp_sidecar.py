@@ -106,6 +106,54 @@ class FpSidecar:
         return dst_idx, dst_val, dst_off
 
 
+class FpCacheSidecar:
+    """Zero-duplication CountFP sidecar backed directly by persistent `fp_cache()` mmap via `row_to_cache.npy`.
+
+    Matches `FpSidecar.gather(mol_rows)` bit-for-bit while avoiding copying gigabytes of CSR arrays
+    for 3.58M-molecule training packs (`28 MB` index on disk, `< 50 MB` mmap RSS).
+    """
+
+    def __init__(self, index_path: Path):
+        self.index_path = Path(index_path)
+        self._open()
+        self.gather(np.zeros(0, dtype=np.int64))
+
+    def _open(self) -> None:
+        self.row_to_cache = np.load(self.index_path, mmap_mode="r")
+        self.n_packed_mols = int(self.row_to_cache.shape[0])
+        fc = fp_cache()
+        src_idx, src_val, src_off = fc.arrays()
+        if src_val is None:
+            raise ValueError("fp_cache() has no count values")
+        self.fp_idx = src_idx
+        self.fp_val = src_val
+        self.fp_off = src_off
+        self.fp_dim = FP_DIM
+
+    def __getstate__(self) -> dict:
+        return {"index_path": self.index_path}
+
+    def __setstate__(self, state: dict) -> None:
+        self.index_path = state["index_path"]
+        self._open()
+
+    def gather(self, mol_rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        rows = np.asarray(mol_rows, dtype=np.int64)
+        M = len(rows)
+        if self.n_packed_mols == 0 or M == 0:
+            c_rows = np.full(M, -1, dtype=np.int64)
+        else:
+            valid = (rows >= 0) & (rows < self.n_packed_mols)
+            safe = np.where(valid, rows, 0)
+            c_rows = np.where(valid, self.row_to_cache[safe], -1).astype(np.int64, copy=False)
+        nnz = _count_nnz(c_rows, self.fp_off)
+        dst_off = np.empty(M + 1, dtype=np.int64)
+        dst_idx = np.empty(nnz, dtype=np.uint16)
+        dst_val = np.empty(nnz, dtype=np.uint8)
+        _gather_csr(c_rows, self.fp_off, self.fp_idx, self.fp_val, dst_off, dst_idx, dst_val)
+        return dst_idx, dst_val, dst_off
+
+
 def build_fp_sidecar(
     out_dir: Path,
     n_packed_mols: int,

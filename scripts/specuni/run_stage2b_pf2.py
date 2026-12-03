@@ -295,6 +295,9 @@ def main() -> None:
     ap.add_argument("--c1-lr-scale", type=float, default=3.0)
     ap.add_argument("--c1-oos-weight", type=float, default=1.0)
     ap.add_argument("--analog-zero-mean-weight", type=float, default=0.0)
+    ap.add_argument("--use-regio-donor-refiner", action="store_true")
+    ap.add_argument("--regio-refiner-dim", type=int, default=64)
+    ap.add_argument("--regio-refiner-heads", type=int, default=4)
     ap.add_argument("--cache-batch-bags", type=int, default=4)
     ap.add_argument("--eval-batch-queries", type=int, default=2)
     ap.add_argument("--seed", type=int, default=42)
@@ -339,6 +342,12 @@ def main() -> None:
         ]
         if args.fit_sidecar is not None:
             train_argv.extend(["--fit-sidecar", str(args.fit_sidecar)])
+        if args.use_regio_donor_refiner:
+            train_argv.extend([
+                "--use-regio-donor-refiner",
+                "--regio-refiner-dim", str(args.regio_refiner_dim),
+                "--regio-refiner-heads", str(args.regio_refiner_heads),
+            ])
         train_main(train_argv)
         stage2b_s = round(time.monotonic() - t_2b, 1)
         gc.collect()

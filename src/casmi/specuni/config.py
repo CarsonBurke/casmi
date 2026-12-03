@@ -84,6 +84,9 @@ class SpecUniConfig:
     use_c1_readout: bool = False
     c1_dropout: float = 0.35
     c1_gate_scale: float = 5.0
+    use_regio_donor_refiner: bool = False  # Same-formula FormulaDonorDiffRefiner (default False for 100% compat)
+    regio_refiner_dim: int = 64
+    regio_refiner_heads: int = 4
     use_in_context_library: bool = False
     in_ctx_drop_prob: float = 0.45
     grad_checkpoint_layers: bool = True
@@ -135,6 +138,13 @@ class SpecUniConfig:
     use_zeroce_multice_head1: bool = False  # Eval-only Head-1 Multi-CE {10,20,40,60} eV Bayesian TTA when CE=NaN/0
     use_frag_tree_pair_bias: bool = False  # Candidate-specific FragTree parent-child + NL-cascade pairwise peak edges
     use_peak_residual_duel: bool = False  # PeakDuel v2: O(K x P) per-peak explanation-residual cross-candidate attention
+
+    # SpecUni v29-CleanMath (default False for exact 0.0 ULP v1..v28 checkpoint backward compatibility):
+    #   1. Exact `item_valid` (`iv`) energy combination BEFORE `match_likelihood` (removes `all_bits` mixture warp).
+    #   2. Per-row `(spec, formula)` emission-weighted `row_emb` pooling over strictly real pairs, live energies,
+    #      and valid items (eliminates `slot_max_logit` cross-bag/perm leak and padding/dead-slot pollution).
+    #   3. Keep `_head1_post`'s trainable `duel_frag_proj` outside `freeze_head1()`'s `torch.no_grad()`.
+    clean_head1_math: bool = False
 
     # Pure-physics MS/MS spectrum denoising mode ("raw", "A", "B", "C", "AB", "AC", "BC", "ABC")
     # Persisted in checkpoint config so Stage-2a, Stage-2b, and Eval always maintain exact parity!

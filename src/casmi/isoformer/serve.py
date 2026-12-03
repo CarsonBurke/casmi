@@ -42,6 +42,7 @@ from casmi.isoformer.data import (
     PrecomputedBagCPU,
     adduct_carrier_array,
     build_peak_bag,
+    denoise_packed_spectra_with_raw_peaks,
     precompute_peak_bag_cpu,
     transfer_precomputed,
 )
@@ -467,6 +468,10 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     raw = np.load(raw_path) if raw_path.is_file() else odata.store_peak_counts(spectra, source)
 
     model, cfg, net, backbone = _scoring_models(ckpt, dev, backbone, backbone_sha, allow_tuned_backbone)
+    orig_local_idx = None
+    denoise_mode = str(getattr(cfg, "denoise_mode", "raw"))
+    if denoise_mode != "raw":
+        spectra, orig_local_idx, raw, _dn_stats = denoise_packed_spectra_with_raw_peaks(spectra, raw, denoise_mode)
     if cands > DEFAULT_MAX_CANDIDATES:
         # build_peak_bag caps serving context at cfg.ctx_k over this entire unit.
         # The wider eval APIs can instead supply arbitrary pinned context masks.
@@ -555,7 +560,10 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         grid = batch_metadata(meta, shapes[bucket], ci, gi, pin=True) if meta is not None else None
         features = None
         if library is not None:
-            features = project_library(library, rs, i, query_to_bag, collated["slot_spec"], pre)
+            features = project_library(
+                library, rs, i, query_to_bag, collated["slot_spec"], pre,
+                orig_local_idx=orig_local_idx, spectra_off=spectra.off if orig_local_idx is not None else None,
+            )
             if cfg.library_route_events != "none":
                 a, z = rs.instances(i)
                 pre = pre._replace(route_plan=stage_native_routes(

@@ -79,6 +79,113 @@ def adduct_carrier_array(backbone) -> np.ndarray:
     return c_arr
 
 
+def denoise_packed_spectra_with_raw_peaks(
+    spectra: PackedSpectra,
+    raw_peaks: np.ndarray,
+    denoise_mode: str,
+) -> tuple[PackedSpectra, np.ndarray | None, np.ndarray, dict[str, float]]:
+    """Apply pure-physics SpecDenoise to `spectra`, adjusting `raw_peaks` so uncut scans stay uncut.
+
+    Also sanitizes `CE <= 0.0` sentinels to `NaN` in the denoised copy so every downstream consumer
+    treats `0.0` and `NaN` identically. Returns `(spectra_dn, orig_local_idx, raw_peaks_dn, stats)`.
+    """
+    from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
+
+    dcfg = DenoiseConfig.from_mode(denoise_mode)
+    if not dcfg.enabled:
+        return spectra, None, raw_peaks, {"mode": "raw"}
+    orig_npk = np.diff(np.asarray(spectra.off, dtype=np.int64))
+    sp_dn, orig_local_idx, stats = denoise_packed_spectra(spectra, dcfg)
+    new_npk = np.diff(np.asarray(sp_dn.off, dtype=np.int64))
+    dropped = np.maximum(0, orig_npk - new_npk)
+    raw_dn = np.maximum(new_npk, np.asarray(raw_peaks, dtype=np.int64) - dropped).astype(np.int32)
+    ce_arr = np.asarray(sp_dn.ce, dtype=np.float32)
+    if (np.isfinite(ce_arr) & (ce_arr <= 0.0)).any():
+        ce_clean = np.where(np.isfinite(ce_arr) & (ce_arr > 0.0), ce_arr, np.nan).astype(np.float32)
+        sp_dn = replace(sp_dn, ce=ce_clean)
+    return sp_dn, orig_local_idx, raw_dn, stats
+
+
+def denoise_subset_spectra(
+    spectra: PackedSpectra,
+    raw_peaks: np.ndarray,
+    unique_specs: np.ndarray,
+    denoise_cfg,
+) -> tuple[PackedSpectra, np.ndarray, np.ndarray]:
+    """Build a compact batch-local `PackedSpectra` for `unique_specs` with on-the-fly SpecDenoise (zero global RAM).
+
+    Returns `(mini_spectra, orig_local_idx, mini_raw_peaks)` where scan `i` in `mini_spectra` corresponds
+    to physical scan `unique_specs[i]`, with `CE <= 0.0` sanitized to `NaN`.
+    """
+    from casmi.specuni.denoise import denoise_scan
+
+    specs = np.asarray(unique_specs, dtype=np.int64)
+    ns = len(specs)
+    off = spectra.off
+    mz_all = spectra.mz
+    w_all = spectra.w
+    pmz_all = spectra.precursor_mz
+    chg_all = spectra.charge
+
+    mz_chunks: list[np.ndarray] = []
+    w_chunks: list[np.ndarray] = []
+    idx_chunks: list[np.ndarray] = []
+    new_lens = np.zeros(ns, dtype=np.int64)
+    mini_raw = np.zeros(ns, dtype=np.int32)
+    enabled = denoise_cfg is not None and bool(denoise_cfg.enabled)
+
+    for i, s_idx in enumerate(specs.tolist()):
+        p0 = int(off[s_idx])
+        p1 = int(off[s_idx + 1])
+        n_orig = p1 - p0
+        if n_orig <= 0:
+            mini_raw[i] = int(raw_peaks[s_idx])
+            continue
+        mz_s = np.asarray(mz_all[p0:p1], dtype=np.float64)
+        w_s = np.asarray(w_all[p0:p1], dtype=np.float32)
+        if enabled:
+            mz_o, w_o, loc_o = denoise_scan(
+                mz_s, w_s, float(pmz_all[s_idx]), denoise_cfg, charge=int(chg_all[s_idx])
+            )
+        else:
+            mz_o, w_o, loc_o = mz_s, w_s, np.arange(n_orig, dtype=np.int64)
+        n_new = len(mz_o)
+        new_lens[i] = n_new
+        dropped = max(0, n_orig - n_new)
+        mini_raw[i] = max(n_new, int(raw_peaks[s_idx]) - dropped)
+        mz_chunks.append(mz_o)
+        w_chunks.append(w_o)
+        idx_chunks.append(loc_o)
+
+    mini_off = np.zeros(ns + 1, dtype=np.int64)
+    np.cumsum(new_lens, out=mini_off[1:])
+    mini_mz = np.concatenate(mz_chunks) if mz_chunks else np.zeros(0, dtype=np.float64)
+    mini_w = np.concatenate(w_chunks) if w_chunks else np.zeros(0, dtype=np.float32)
+    orig_local = np.concatenate(idx_chunks) if idx_chunks else np.zeros(0, dtype=np.int64)
+
+    ce_sub = np.asarray(spectra.ce[specs], dtype=np.float32).copy()
+    bad_ce = np.isfinite(ce_sub) & (ce_sub <= 0.0)
+    if bad_ce.any():
+        ce_sub[bad_ce] = np.nan
+
+    mini = PackedSpectra(
+        mz=mini_mz,
+        w=mini_w,
+        off=mini_off,
+        kept=np.asarray(spectra.kept[specs], dtype=bool),
+        adduct_id=np.asarray(spectra.adduct_id[specs], dtype=spectra.adduct_id.dtype),
+        charge=np.asarray(spectra.charge[specs], dtype=spectra.charge.dtype),
+        ce=ce_sub,
+        carrier_mass=np.asarray(spectra.carrier_mass[specs], dtype=spectra.carrier_mass.dtype),
+        carrier_h=np.asarray(spectra.carrier_h[specs], dtype=spectra.carrier_h.dtype),
+        precursor_mz=np.asarray(spectra.precursor_mz[specs], dtype=spectra.precursor_mz.dtype),
+        lib_id=np.asarray(spectra.lib_id[specs], dtype=spectra.lib_id.dtype),
+        domain_id=np.asarray(spectra.domain_id[specs], dtype=spectra.domain_id.dtype),
+        feat=None,
+    )
+    return mini, orig_local, mini_raw
+
+
 def transfer_precomputed(pre: PrecomputedBagCPU, device: torch.device) -> PrecomputedBagCPU:
     """Asynchronously move all tensor fields of `PrecomputedBagCPU` to `device` (`non_blocking=True`)."""
     return PrecomputedBagCPU(
@@ -482,7 +589,7 @@ def precompute_peak_bag_cpu(
             keys = []
             for s in slots:
                 ce_row = s_ce_cpu[s]
-                fin = ce_row[np.isfinite(ce_row)]
+                fin = ce_row[np.isfinite(ce_row) & (ce_row > 0.0)]
                 mce = float(fin.mean()) if len(fin) else -1.0
                 keys.append((int(s_pol_cpu[s]), int(s_add_cpu[s]), mce, -int(npk_cpu[s]), s))
             keys.sort()
@@ -784,7 +891,7 @@ def build_peak_bag(
                 keys = []
                 for s in slots:
                     ce_row = s_ce_cpu[s]
-                    fin = ce_row[np.isfinite(ce_row)]
+                    fin = ce_row[np.isfinite(ce_row) & (ce_row > 0.0)]
                     mce = float(fin.mean()) if len(fin) else -1.0
                     keys.append((int(s_pol_cpu[s]), int(s_add_cpu[s]), mce, -int(npk_cpu[s]), s))
                 keys.sort()

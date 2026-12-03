@@ -906,88 +906,21 @@ def score_candidate_pairs_peakformer(
     p_max = model.cfg.p_max
     d = model.cfg.d_model
 
-    # 1. Deduplicate scan pairs & unique scans
+    # 1. Deduplicate scan pairs & compute cheap Numba pair_ctx / pre-rank features BEFORE any GPU work
     uniq = pairs.select("query_row", "lib_row").unique().sort("query_row", "lib_row").with_row_index("_pid")
     qa = uniq["query_row"].to_numpy().astype(np.int64)
     rb = uniq["lib_row"].to_numpy().astype(np.int64)
 
     _, _, pair_ctx, n_matched = extract_scan_pair_features(qa, rb, qstore, rstore, t_max=1)
-    delta_car, has_car = compute_pair_carrier_deltas(qa, rb, qstore, rstore)
     pre_rank = pre_rank_score(pair_ctx)
     all_same_add = (pair_ctx[:, 21] > 0.5).astype(np.bool_)
     all_same_pol = (pair_ctx[:, 22] > 0.5).astype(np.bool_)
     all_ce_compat = (all_same_pol & ((pair_ctx[:, 20] < 0.5) | (pair_ctx[:, 19] <= 0.40))).astype(np.bool_)
 
-    # Encode unique query & ref scans ONCE
-    emb_np_dtype = np.float16 if amp else np.float32
-    same_store = qstore is rstore
-    if same_store:
-        u_scans = np.unique(np.concatenate([qa, rb]))
-        s_feat, s_mz, s_nl, s_mask = extract_denoised_scan_peaks(u_scans, qstore, p_max=p_max)
-        s_emb = np.empty((len(u_scans), p_max, d), dtype=emb_np_dtype)
-        for i0 in range(0, len(u_scans), scan_batch_size):
-            i1 = min(i0 + scan_batch_size, len(u_scans))
-            ft = torch.from_numpy(s_feat[i0:i1]).to(device, non_blocking=True)
-            mt = torch.from_numpy(s_mask[i0:i1]).to(device, non_blocking=True)
-            with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
-                et = model.encode_scans(ft, mt)
-            s_emb[i0:i1] = (et.half() if amp else et.float()).cpu().numpy()
-        q_emb_tbl, q_mz_tbl, q_nl_tbl, q_mask_tbl = s_emb, s_mz, s_nl, s_mask
-        r_emb_tbl, r_mz_tbl, r_nl_tbl, r_mask_tbl = s_emb, s_mz, s_nl, s_mask
-        qa_loc = np.searchsorted(u_scans, qa)
-        rb_loc = np.searchsorted(u_scans, rb)
-    else:
-        uq_scans = np.unique(qa)
-        ur_scans = np.unique(rb)
-        q_feat, q_mz_tbl, q_nl_tbl, q_mask_tbl = extract_denoised_scan_peaks(uq_scans, qstore, p_max=p_max)
-        r_feat, r_mz_tbl, r_nl_tbl, r_mask_tbl = extract_denoised_scan_peaks(ur_scans, rstore, p_max=p_max)
-        q_emb_tbl = np.empty((len(uq_scans), p_max, d), dtype=emb_np_dtype)
-        r_emb_tbl = np.empty((len(ur_scans), p_max, d), dtype=emb_np_dtype)
-        for i0 in range(0, len(uq_scans), scan_batch_size):
-            i1 = min(i0 + scan_batch_size, len(uq_scans))
-            with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
-                et = model.encode_scans(
-                    torch.from_numpy(q_feat[i0:i1]).to(device, non_blocking=True),
-                    torch.from_numpy(q_mask_tbl[i0:i1]).to(device, non_blocking=True),
-                )
-            q_emb_tbl[i0:i1] = (et.half() if amp else et.float()).cpu().numpy()
-        for i0 in range(0, len(ur_scans), scan_batch_size):
-            i1 = min(i0 + scan_batch_size, len(ur_scans))
-            with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
-                et = model.encode_scans(
-                    torch.from_numpy(r_feat[i0:i1]).to(device, non_blocking=True),
-                    torch.from_numpy(r_mask_tbl[i0:i1]).to(device, non_blocking=True),
-                )
-            r_emb_tbl[i0:i1] = (et.half() if amp else et.float()).cpu().numpy()
-        qa_loc = np.searchsorted(uq_scans, qa)
-        rb_loc = np.searchsorted(ur_scans, rb)
-
-    # 2. Encode unique scan pairs via bi-directional peak-set cross-attention
-    n_uniq = len(qa)
-    all_emb = np.empty((n_uniq, d), dtype=np.float32)
-    all_logit = np.empty(n_uniq, dtype=np.float32)
-    for i0 in range(0, n_uniq, pair_batch_size):
-        i1 = min(i0 + pair_batch_size, n_uniq)
-        ql = qa_loc[i0:i1]
-        rl = rb_loc[i0:i1]
-        with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
-            emb_t, log_t = model.encode_scan_pairs(
-                torch.from_numpy(q_emb_tbl[ql]).to(device, dtype=torch.float16 if amp else torch.float32, non_blocking=True),
-                torch.from_numpy(q_mz_tbl[ql]).to(device, non_blocking=True),
-                torch.from_numpy(q_nl_tbl[ql]).to(device, non_blocking=True),
-                torch.from_numpy(q_mask_tbl[ql]).to(device, non_blocking=True),
-                torch.from_numpy(r_emb_tbl[rl]).to(device, dtype=torch.float16 if amp else torch.float32, non_blocking=True),
-                torch.from_numpy(r_mz_tbl[rl]).to(device, non_blocking=True),
-                torch.from_numpy(r_nl_tbl[rl]).to(device, non_blocking=True),
-                torch.from_numpy(r_mask_tbl[rl]).to(device, non_blocking=True),
-                torch.from_numpy(delta_car[i0:i1]).to(device, non_blocking=True),
-                torch.from_numpy(has_car[i0:i1]).to(device, non_blocking=True),
-                torch.from_numpy(pair_ctx[i0:i1]).to(device, non_blocking=True),
-            )
-        all_emb[i0:i1] = emb_t.float().cpu().numpy()
-        all_logit[i0:i1] = log_t.float().cpu().numpy()
-
-    # 3. Group scan pairs into (bag_id, row, key) candidate bags & pool
+    # 2. Group scan pairs into (bag_id, row, key) candidate bags & keep ONLY top-m_max pairs BEFORE GPU encoding.
+    # Because `pre_rank` depends solely on `pair_ctx` and candidates with `c1_max_n_matched == 0` are hard-floored
+    # to ZERO_MATCH_FLOOR / 0.0 in `pool_candidate_bags` and `compete_query_bags`, encoding only the surviving
+    # active pairs & scans is 0.0 ULP identical while cutting GPU work 3x-20x on multi-scan panels.
     uniq_meta = uniq.with_columns(
         pl.Series("_pre", pre_rank),
         pl.Series("_nm", n_matched),
@@ -1048,88 +981,170 @@ def score_candidate_pairs_peakformer(
     compat_add_mf = grouped["c1_compat_add_match_frac"].to_numpy().astype(np.float32)
     compat_ce_mf = grouped["c1_compat_ce_match_frac"].to_numpy().astype(np.float32)
 
-    cand_embs = np.empty((n_cands, d), dtype=np.float32)
-    marg_logits = np.empty(n_cands, dtype=np.float32)
-    max_pair_logits = np.empty(n_cands, dtype=np.float32)
+    cand_embs = np.zeros((n_cands, d), dtype=np.float32)
+    marg_logits = np.full(n_cands, ZERO_MATCH_FLOOR, dtype=np.float32)
+    max_pair_logits = np.full(n_cands, ZERO_MATCH_FLOOR, dtype=np.float32)
+    comp_logits = np.full(n_cands, ZERO_MATCH_FLOOR, dtype=np.float32)
+    comp_probs = np.zeros(n_cands, dtype=np.float32)
 
-    for b0 in range(0, n_cands, bag_batch_size):
-        b1 = min(b0 + bag_batch_size, n_cands)
-        bs = b1 - b0
-        m_cur = max(len(x) for x in pids_list[b0:b1])
-        emb_b = np.zeros((bs, m_cur, d), dtype=np.float32)
-        log_b = np.full((bs, m_cur), ZERO_MATCH_FLOOR, dtype=np.float32)
-        msk_b = np.zeros((bs, m_cur), dtype=np.bool_)
-        sp_b = np.zeros((bs, m_cur), dtype=np.bool_)
-        for i, pids in enumerate(pids_list[b0:b1]):
-            k = len(pids)
-            idx = np.asarray(pids, dtype=np.int64)
-            emb_b[i, :k] = all_emb[idx]
-            log_b[i, :k] = all_logit[idx]
-            msk_b[i, :k] = True
-            sp_b[i, :k] = all_same_pol[idx]
-        with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
-            ce_t, ml_t, mpl_t = model.pool_candidate_bags(
-                torch.from_numpy(emb_b).to(device, non_blocking=True),
-                torch.from_numpy(log_b).to(device, non_blocking=True),
-                torch.from_numpy(msk_b).to(device, non_blocking=True),
-                has_any_peak_match=torch.from_numpy(max_nm[b0:b1] > 0).to(device, non_blocking=True),
-                compat_pol_match_frac=torch.from_numpy(compat_pol_mf[b0:b1]).to(device, non_blocking=True),
-                compat_add_match_frac=torch.from_numpy(compat_add_mf[b0:b1]).to(device, non_blocking=True),
-                compat_ce_match_frac=torch.from_numpy(compat_ce_mf[b0:b1]).to(device, non_blocking=True),
-                same_pol_mask=torch.from_numpy(sp_b).to(device, non_blocking=True),
-            )
-        cand_embs[b0:b1] = ce_t.float().cpu().numpy()
-        marg_logits[b0:b1] = ml_t.float().cpu().numpy()
-        max_pair_logits[b0:b1] = mpl_t.float().cpu().numpy()
+    active_cand_idx = np.flatnonzero(max_nm > 0)
+    if len(active_cand_idx) > 0:
+        active_pids = np.unique(
+            np.concatenate([np.asarray(pids_list[i], dtype=np.int64) for i in active_cand_idx])
+        )
+        qa_act = qa[active_pids]
+        rb_act = rb[active_pids]
+        pair_ctx_act = pair_ctx[active_pids]
+        delta_car_act, has_car_act = compute_pair_carrier_deltas(qa_act, rb_act, qstore, rstore)
 
-    # 4. Within-bag competitive set self-attention grouped by bag_id
-    bag_ids = grouped["bag_id"].to_numpy()
-    # grouped is already sorted by bag_id
-    change = np.ones(n_cands, dtype=bool)
-    change[1:] = bag_ids[1:] != bag_ids[:-1]
-    q_starts = np.flatnonzero(change)
-    q_ends = np.append(q_starts[1:], n_cands)
-    n_q = len(q_starts)
+        # Encode ONLY the unique query & ref scans referenced by surviving top-m_max active pairs
+        emb_np_dtype = np.float16 if amp else np.float32
+        same_store = qstore is rstore
+        if same_store:
+            u_scans = np.unique(np.concatenate([qa_act, rb_act]))
+            s_feat, s_mz, s_nl, s_mask = extract_denoised_scan_peaks(u_scans, qstore, p_max=p_max)
+            s_emb = np.empty((len(u_scans), p_max, d), dtype=emb_np_dtype)
+            for i0 in range(0, len(u_scans), scan_batch_size):
+                i1 = min(i0 + scan_batch_size, len(u_scans))
+                ft = torch.from_numpy(s_feat[i0:i1]).to(device, non_blocking=True)
+                mt = torch.from_numpy(s_mask[i0:i1]).to(device, non_blocking=True)
+                with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
+                    et = model.encode_scans(ft, mt)
+                s_emb[i0:i1] = (et.half() if amp else et.float()).cpu().numpy()
+            q_emb_tbl, q_mz_tbl, q_nl_tbl, q_mask_tbl = s_emb, s_mz, s_nl, s_mask
+            r_emb_tbl, r_mz_tbl, r_nl_tbl, r_mask_tbl = s_emb, s_mz, s_nl, s_mask
+            qa_loc = np.searchsorted(u_scans, qa_act)
+            rb_loc = np.searchsorted(u_scans, rb_act)
+        else:
+            uq_scans = np.unique(qa_act)
+            ur_scans = np.unique(rb_act)
+            q_feat, q_mz_tbl, q_nl_tbl, q_mask_tbl = extract_denoised_scan_peaks(uq_scans, qstore, p_max=p_max)
+            r_feat, r_mz_tbl, r_nl_tbl, r_mask_tbl = extract_denoised_scan_peaks(ur_scans, rstore, p_max=p_max)
+            q_emb_tbl = np.empty((len(uq_scans), p_max, d), dtype=emb_np_dtype)
+            r_emb_tbl = np.empty((len(ur_scans), p_max, d), dtype=emb_np_dtype)
+            for i0 in range(0, len(uq_scans), scan_batch_size):
+                i1 = min(i0 + scan_batch_size, len(uq_scans))
+                with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
+                    et = model.encode_scans(
+                        torch.from_numpy(q_feat[i0:i1]).to(device, non_blocking=True),
+                        torch.from_numpy(q_mask_tbl[i0:i1]).to(device, non_blocking=True),
+                    )
+                q_emb_tbl[i0:i1] = (et.half() if amp else et.float()).cpu().numpy()
+            for i0 in range(0, len(ur_scans), scan_batch_size):
+                i1 = min(i0 + scan_batch_size, len(ur_scans))
+                with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
+                    et = model.encode_scans(
+                        torch.from_numpy(r_feat[i0:i1]).to(device, non_blocking=True),
+                        torch.from_numpy(r_mask_tbl[i0:i1]).to(device, non_blocking=True),
+                    )
+                r_emb_tbl[i0:i1] = (et.half() if amp else et.float()).cpu().numpy()
+            qa_loc = np.searchsorted(uq_scans, qa_act)
+            rb_loc = np.searchsorted(ur_scans, rb_act)
 
-    comp_logits = np.empty(n_cands, dtype=np.float32)
-    comp_probs = np.empty(n_cands, dtype=np.float32)
-    has_pk_all = (max_nm > 0).astype(np.bool_)
+        # 3. Encode surviving unique scan pairs via bi-directional peak-set cross-attention
+        n_act_pairs = len(qa_act)
+        act_emb = np.empty((n_act_pairs, d), dtype=np.float32)
+        act_logit = np.empty(n_act_pairs, dtype=np.float32)
+        for i0 in range(0, n_act_pairs, pair_batch_size):
+            i1 = min(i0 + pair_batch_size, n_act_pairs)
+            ql = qa_loc[i0:i1]
+            rl = rb_loc[i0:i1]
+            with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
+                emb_t, log_t = model.encode_scan_pairs(
+                    torch.from_numpy(q_emb_tbl[ql]).to(device, dtype=torch.float16 if amp else torch.float32, non_blocking=True),
+                    torch.from_numpy(q_mz_tbl[ql]).to(device, non_blocking=True),
+                    torch.from_numpy(q_nl_tbl[ql]).to(device, non_blocking=True),
+                    torch.from_numpy(q_mask_tbl[ql]).to(device, non_blocking=True),
+                    torch.from_numpy(r_emb_tbl[rl]).to(device, dtype=torch.float16 if amp else torch.float32, non_blocking=True),
+                    torch.from_numpy(r_mz_tbl[rl]).to(device, non_blocking=True),
+                    torch.from_numpy(r_nl_tbl[rl]).to(device, non_blocking=True),
+                    torch.from_numpy(r_mask_tbl[rl]).to(device, non_blocking=True),
+                    torch.from_numpy(delta_car_act[i0:i1]).to(device, non_blocking=True),
+                    torch.from_numpy(has_car_act[i0:i1]).to(device, non_blocking=True),
+                    torch.from_numpy(pair_ctx_act[i0:i1]).to(device, non_blocking=True),
+                )
+            act_emb[i0:i1] = emb_t.float().cpu().numpy()
+            act_logit[i0:i1] = log_t.float().cpu().numpy()
 
-    for q0 in range(0, n_q, query_batch_size):
-        q1 = min(q0 + query_batch_size, n_q)
-        bs = q1 - q0
-        c_max = int((q_ends[q0:q1] - q_starts[q0:q1]).max())
-        ce_q = np.zeros((bs, c_max, d), dtype=np.float32)
-        ml_q = np.full((bs, c_max), ZERO_MATCH_FLOOR, dtype=np.float32)
-        mpl_q = np.full((bs, c_max), ZERO_MATCH_FLOOR, dtype=np.float32)
-        cm_q = np.zeros((bs, c_max), dtype=np.bool_)
-        hp_q = np.zeros((bs, c_max), dtype=np.bool_)
-        for i in range(bs):
-            s = int(q_starts[q0 + i])
-            e = int(q_ends[q0 + i])
-            k = e - s
-            ce_q[i, :k] = cand_embs[s:e]
-            ml_q[i, :k] = marg_logits[s:e]
-            mpl_q[i, :k] = max_pair_logits[s:e]
-            cm_q[i, :k] = True
-            hp_q[i, :k] = has_pk_all[s:e]
-        with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
-            cl_t = model.compete_query_bags(
-                torch.from_numpy(ce_q).to(device, non_blocking=True),
-                torch.from_numpy(ml_q).to(device, non_blocking=True),
-                torch.from_numpy(mpl_q).to(device, non_blocking=True),
-                torch.from_numpy(cm_q).to(device, non_blocking=True),
-                has_any_peak_match=torch.from_numpy(hp_q).to(device, non_blocking=True),
-            )
-            cp_t = model.calibrated_prob(cl_t)
-        cl_np = cl_t.float().cpu().numpy()
-        cp_np = cp_t.float().cpu().numpy()
-        for i in range(bs):
-            s = int(q_starts[q0 + i])
-            e = int(q_ends[q0 + i])
-            k = e - s
-            comp_logits[s:e] = cl_np[i, :k]
-            comp_probs[s:e] = cp_np[i, :k]
+        # Pool ONLY active candidates (inactive candidates stay at exact 0.0 / ZERO_MATCH_FLOOR)
+        n_act_cands = len(active_cand_idx)
+        for a0 in range(0, n_act_cands, bag_batch_size):
+            a1 = min(a0 + bag_batch_size, n_act_cands)
+            c_idx = active_cand_idx[a0:a1]
+            bs = len(c_idx)
+            m_cur = max(len(pids_list[ci]) for ci in c_idx)
+            emb_b = np.zeros((bs, m_cur, d), dtype=np.float32)
+            log_b = np.full((bs, m_cur), ZERO_MATCH_FLOOR, dtype=np.float32)
+            msk_b = np.zeros((bs, m_cur), dtype=np.bool_)
+            sp_b = np.zeros((bs, m_cur), dtype=np.bool_)
+            for i, ci in enumerate(c_idx):
+                pids = pids_list[ci]
+                k = len(pids)
+                idx = np.asarray(pids, dtype=np.int64)
+                loc = np.searchsorted(active_pids, idx)
+                emb_b[i, :k] = act_emb[loc]
+                log_b[i, :k] = act_logit[loc]
+                msk_b[i, :k] = True
+                sp_b[i, :k] = all_same_pol[idx]
+            with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
+                ce_t, ml_t, mpl_t = model.pool_candidate_bags(
+                    torch.from_numpy(emb_b).to(device, non_blocking=True),
+                    torch.from_numpy(log_b).to(device, non_blocking=True),
+                    torch.from_numpy(msk_b).to(device, non_blocking=True),
+                    has_any_peak_match=torch.ones(bs, dtype=torch.bool, device=device),
+                    compat_pol_match_frac=torch.from_numpy(compat_pol_mf[c_idx]).to(device, non_blocking=True),
+                    compat_add_match_frac=torch.from_numpy(compat_add_mf[c_idx]).to(device, non_blocking=True),
+                    compat_ce_match_frac=torch.from_numpy(compat_ce_mf[c_idx]).to(device, non_blocking=True),
+                    same_pol_mask=torch.from_numpy(sp_b).to(device, non_blocking=True),
+                )
+            cand_embs[c_idx] = ce_t.float().cpu().numpy()
+            marg_logits[c_idx] = ml_t.float().cpu().numpy()
+            max_pair_logits[c_idx] = mpl_t.float().cpu().numpy()
+
+        # 4. Within-bag competitive set self-attention ONLY on bags that have >= 1 active candidate
+        bag_ids = grouped["bag_id"].to_numpy()
+        change = np.ones(n_cands, dtype=bool)
+        change[1:] = bag_ids[1:] != bag_ids[:-1]
+        q_starts = np.flatnonzero(change)
+        q_ends = np.append(q_starts[1:], n_cands)
+        has_pk_all = (max_nm > 0).astype(np.bool_)
+        active_q = [qi for qi in range(len(q_starts)) if bool(has_pk_all[q_starts[qi] : q_ends[qi]].any())]
+
+        for aq0 in range(0, len(active_q), query_batch_size):
+            aq_slice = active_q[aq0 : aq0 + query_batch_size]
+            bs = len(aq_slice)
+            c_max = max(int(q_ends[qi] - q_starts[qi]) for qi in aq_slice)
+            ce_q = np.zeros((bs, c_max, d), dtype=np.float32)
+            ml_q = np.full((bs, c_max), ZERO_MATCH_FLOOR, dtype=np.float32)
+            mpl_q = np.full((bs, c_max), ZERO_MATCH_FLOOR, dtype=np.float32)
+            cm_q = np.zeros((bs, c_max), dtype=np.bool_)
+            hp_q = np.zeros((bs, c_max), dtype=np.bool_)
+            for i, qi in enumerate(aq_slice):
+                s = int(q_starts[qi])
+                e = int(q_ends[qi])
+                k = e - s
+                ce_q[i, :k] = cand_embs[s:e]
+                ml_q[i, :k] = marg_logits[s:e]
+                mpl_q[i, :k] = max_pair_logits[s:e]
+                cm_q[i, :k] = True
+                hp_q[i, :k] = has_pk_all[s:e]
+            with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
+                cl_t = model.compete_query_bags(
+                    torch.from_numpy(ce_q).to(device, non_blocking=True),
+                    torch.from_numpy(ml_q).to(device, non_blocking=True),
+                    torch.from_numpy(mpl_q).to(device, non_blocking=True),
+                    torch.from_numpy(cm_q).to(device, non_blocking=True),
+                    has_any_peak_match=torch.from_numpy(hp_q).to(device, non_blocking=True),
+                )
+                cp_t = model.calibrated_prob(cl_t)
+            cl_np = cl_t.float().cpu().numpy()
+            cp_np = cp_t.float().cpu().numpy()
+            for i, qi in enumerate(aq_slice):
+                s = int(q_starts[qi])
+                e = int(q_ends[qi])
+                k = e - s
+                comp_logits[s:e] = cl_np[i, :k]
+                comp_probs[s:e] = cp_np[i, :k]
 
     return (
         grouped.select(
