@@ -33,26 +33,31 @@ if str(_REPO_ROOT) not in sys.path:
 
 from casmi import compile_cache, receipt, usage  # noqa: E402
 from casmi.metric import metric_key  # noqa: E402
+from casmi.v10_native.formula_v11 import FormulaHeadV11Config, run_v11_formula_head_and_rescue  # noqa: E402
 from casmi.v10_native.serve import (  # noqa: E402
     DEFAULT_C1_CKPT,
     DEFAULT_LIBRARY_OPEN,
     DEFAULT_SPECEMBED_CKPT,
     DEFAULT_SPECEMBED_INDEX,
+    DEFAULT_SPECEMBED_V2_CKPT,
+    DEFAULT_SPECEMBED_V2_INDEX,
     DEFAULT_SPECUNI_CKPTS,
     OrthogonalPhysicsConfig,
     V10NativeConfig,
     V10NativeDecisionParams,
     allocate_v10_native_slots,
+    select_v10_native_slate,
     serve_v10_native,
 )
 
 H2_EVAL_DIR = _MAIN_ROOT / "data/tmp/h2_zeroshot_eval_20261127"
 V8_H2_DIR = _MAIN_ROOT / "data/tmp/v8_release_20261129/h2_milestone"
-OUT_DEFAULT = _MAIN_ROOT / "data/tmp/v105_kaggle_ship_20261202/h2_gate"
+V106_H2_REPORT = _MAIN_ROOT / "data/tmp/v106_clean_fusion_20261203/h2_gate/h2_v10_milestone_report.json"
+OUT_DEFAULT = _MAIN_ROOT / "data/tmp/v11_release_gate_20261203/h2_gate"
 
 
 def _paired_family_bootstrap(
-    df: pl.DataFrame, col_a: str, col_b: str, *, n_boot: int = 2000, seed: int = 20261201
+    df: pl.DataFrame, col_a: str, col_b: str, *, n_boot: int = 5000, seed: int = 20261201
 ) -> dict:
     a = df[col_a].to_numpy().astype(np.float64)
     b = df[col_b].to_numpy().astype(np.float64)
@@ -132,7 +137,8 @@ def main() -> None:
     ap.add_argument("--specuni-ckpt", action="append", default=None)
     ap.add_argument("--c1-ckpt", type=Path, default=None)
     ap.add_argument("--c1-min-prob", type=float, default=V10NativeConfig().c1_min_prob)
-    ap.add_argument("--use-specembed", action="store_true", help="Enable legacy SpecEmbed Union RAG (default: Flash-only RAG)")
+    ap.add_argument("--use-specembed", action="store_true", help="Enable SpecEmbed Union RAG (default: Flash-only RAG)")
+    ap.add_argument("--specembed-v2", action="store_true", help="Use SpecEmbed-ANN v2 defaults (implies --use-specembed)")
     ap.add_argument("--specembed-ckpt", type=Path, default=None)
     ap.add_argument("--specembed-index", type=Path, default=None)
     ap.add_argument("--library-gnps", "--library", dest="library_gnps", type=Path, default=None)
@@ -141,11 +147,27 @@ def main() -> None:
     ap.add_argument("--max-scans", type=int, default=16)
     ap.add_argument("--rag-delta-cap", type=float, default=None)
     ap.add_argument("--ortho-package-v7", type=Path, default=None)
+    ap.add_argument("--ortho-tcv2-ckpt", type=Path, default=None)
     ap.add_argument("--ortho-w-e2e", type=float, default=0.20)
     ap.add_argument("--ortho-w-tc", type=float, default=0.15)
+    ap.add_argument("--ortho-w-tcv2", type=float, default=0.0)
     ap.add_argument("--ortho-w-fwd40", type=float, default=0.20)
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0)
     ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
+    ap.add_argument("--consensus-mode", choices=("v10_linear", "v11_b4", "v11_hybrid50"), default="v10_linear")
+    ap.add_argument("--v11-pl-config", type=Path, default=None)
+    ap.add_argument("--v11-pl-weight", type=float, default=0.50)
+    ap.add_argument("--fh-writer-ckpt", type=Path, default=None)
+    ap.add_argument("--fh-index-dir", type=Path, default=None)
+    ap.add_argument("--fh-db-structures", type=Path, default=None)
+    ap.add_argument("--fh-inverse-ckpt", type=Path, default=None)
+    ap.add_argument("--fh-disable-db-rescue", action="store_true")
+    ap.add_argument("--fh-rescue-top-k", type=int, default=3)
+    ap.add_argument("--fh-rescue-min-prob", type=float, default=0.05)
+    ap.add_argument("--fh-max-rescue-per-query", type=int, default=24)
+    ap.add_argument("--fh-max-total-k", type=int, default=112)
+    ap.add_argument("--w-fh", type=float, default=0.35)
+    ap.add_argument("--w-fh-hm", type=float, default=0.20)
     ap.add_argument("--w-s2", type=float, default=0.0)
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
@@ -167,9 +189,14 @@ def main() -> None:
     c1_ckpt = args.c1_ckpt if args.c1_ckpt is not None else (_DATA_ROOT / DEFAULT_C1_CKPT)
     lib_dir = args.library_gnps if args.library_gnps is not None else (_DATA_ROOT / DEFAULT_LIBRARY_OPEN)
     flash_corpus = args.flash_corpus_dir if args.flash_corpus_dir is not None else (_DATA_ROOT / "data/library")
-    if args.use_specembed:
-        se_ckpt: Path | None = args.specembed_ckpt if args.specembed_ckpt is not None else (_DATA_ROOT / DEFAULT_SPECEMBED_CKPT)
-        se_idx: Path | None = args.specembed_index if args.specembed_index is not None else (_DATA_ROOT / DEFAULT_SPECEMBED_INDEX)
+    use_specembed = bool(
+        args.use_specembed or args.specembed_v2 or args.specembed_ckpt is not None or args.specembed_index is not None
+    )
+    if use_specembed:
+        def_se_ckpt = DEFAULT_SPECEMBED_V2_CKPT if args.specembed_v2 else DEFAULT_SPECEMBED_CKPT
+        def_se_idx = DEFAULT_SPECEMBED_V2_INDEX if args.specembed_v2 else DEFAULT_SPECEMBED_INDEX
+        se_ckpt: Path | None = args.specembed_ckpt if args.specembed_ckpt is not None else (_DATA_ROOT / def_se_ckpt)
+        se_idx: Path | None = args.specembed_index if args.specembed_index is not None else (_DATA_ROOT / def_se_idx)
     else:
         se_ckpt = None
         se_idx = None
@@ -180,11 +207,15 @@ def main() -> None:
         enabled=ortho_enabled,
         w_e2e=float(args.ortho_w_e2e),
         w_tc=float(args.ortho_w_tc),
+        w_tcv2=float(args.ortho_w_tcv2),
+        tcv2_tta_enabled=False,
         w_fwd40=float(args.ortho_w_fwd40),
         alpha_bilat=float(args.ortho_alpha_bilat),
         e2e_max_candidates=int(args.ortho_e2e_max_candidates),
         max_scans=int(args.max_scans),
         preserve_specuni_cross_channel=True,
+        consensus_mode=str(args.consensus_mode),
+        v11_pl_weight=float(args.v11_pl_weight),
     )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -198,7 +229,11 @@ def main() -> None:
         s_max=int(args.max_scans),
         c1_min_prob=float(args.c1_min_prob),
         rag_delta_cap=args.rag_delta_cap,
-        decision=V10NativeDecisionParams(w_s2=float(args.w_s2)),
+        decision=V10NativeDecisionParams(
+            w_s2=float(args.w_s2),
+            w_fh=float(args.w_fh),
+            w_fh_hm=float(args.w_fh_hm),
+        ),
         orthogonal_physics=ortho_cfg,
     )
 
@@ -241,9 +276,58 @@ def main() -> None:
 
     serve_out = args.out / "v10_serve"
     t0 = time.monotonic()
+    fh_tel: dict | None = None
     with usage.Scope() as scope:
+        pre_slate: pl.DataFrame | None = None
+        if args.fh_writer_ckpt is not None and args.fh_index_dir is not None:
+            from casmi.spectra import SpectrumStore
+            from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack
+
+            fh_queries = (
+                cap_query_spectra_for_pack(
+                    pack_queries,
+                    SpectrumStore(H2_EVAL_DIR / "test_store/spectra_store"),
+                    max_scans=int(args.max_scans),
+                )
+                if int(args.max_scans) > 0
+                else pack_queries
+            )
+            pre_slate, km_pre = select_v10_native_slate(
+                slots,
+                k=cfg.top_k,
+                k_member=cfg.k_member,
+                k_written=cfg.k_written,
+                k_edit=cfg.k_edit,
+                workers=workers,
+                keep_s2=(float(cfg.decision.w_s2) > 0.0),
+            )
+            fh_cfg = FormulaHeadV11Config(
+                enabled=True,
+                enable_db_rescue=not bool(args.fh_disable_db_rescue),
+                rescue_top_k=int(args.fh_rescue_top_k),
+                rescue_min_prob=float(args.fh_rescue_min_prob),
+                max_rescue_per_query=int(args.fh_max_rescue_per_query),
+                max_total_k_after_rescue=int(args.fh_max_total_k),
+            )
+            pre_slate, _, _, fh_tel = run_v11_formula_head_and_rescue(
+                pre_slate=pre_slate,
+                slots_df=slots,
+                pack_queries=fh_queries,
+                query_store_dir=H2_EVAL_DIR / "test_store/spectra_store",
+                writer_v5_ckpt=args.fh_writer_ckpt,
+                formula_index_dir=args.fh_index_dir,
+                device=device,
+                db_structures_path=args.fh_db_structures,
+                inverse_ckpt=args.fh_inverse_ckpt,
+                key_map=km_pre,
+                workers=workers,
+                cfg=fh_cfg,
+                force_fp16=True,
+            )
+
         summary = serve_v10_native(
             slots=slots,
+            preselected_slate=pre_slate,
             pack_queries=pack_queries,
             spectra_dir=H2_EVAL_DIR / "iso_pack/spectra",
             ckpt_paths=ckpt_paths,
@@ -252,12 +336,12 @@ def main() -> None:
             config=cfg,
             workers=workers,
             query_store_dir=H2_EVAL_DIR / "test_store/spectra_store",
-            reference_root=lib_dir if args.use_specembed else flash_corpus,
+            reference_root=lib_dir if use_specembed else flash_corpus,
             hybrid_hits=clean_flash_p,
             hybrid_queries=H2_EVAL_DIR / "analog_queries.parquet",
             specembed_ckpt=se_ckpt,
             specembed_index_dir=se_idx,
-            flash_reference_root=flash_corpus if args.use_specembed else None,
+            flash_reference_root=flash_corpus if use_specembed else None,
             rag_exclude_keys=h2_exclude_keys,
             c1_ckpt=c1_ckpt,
             c1_corpus_dir=lib_dir,
@@ -265,6 +349,8 @@ def main() -> None:
             c1_allow_cross_polarity=True,
             force_fp16=True,
             ortho_package_v7=ortho_pkg,
+            ortho_tcv2_ckpt=args.ortho_tcv2_ckpt,
+            v11_pl_config=args.v11_pl_config,
         )
 
     # Also evaluate Alt4 solo from the EXACT SAME pass (zero extra GPU compute!) when ortho is enabled
@@ -279,6 +365,8 @@ def main() -> None:
             check_cols.append("phys_e2e_tta")
         if ortho_cfg.w_tc > 0.0:
             check_cols.append("phys_tc_tta_norag")
+        if ortho_cfg.w_tcv2 > 0.0 or (ortho_cfg.consensus_mode in ("v11_b4", "v11_hybrid50") and args.ortho_tcv2_ckpt is not None):
+            check_cols.append("phys_tcv2_norag")
         if ortho_cfg.w_fwd40 > 0.0:
             check_cols.append("phys_fwd40_bilat")
     nonfinite_counts = {
@@ -348,8 +436,8 @@ def main() -> None:
     readable_qids = set(pack_queries["qid"].to_list())
     qdf_read = qdf.filter(pl.col("qid").is_in(sorted(readable_qids)))
 
-    if args.use_specembed:
-        v4_leak = int((summary.get("union_rag") or {}).get("v4_leak_check", -1))
+    if use_specembed:
+        v4_leak = int((summary.get("union_rag") or {}).get("v4_leak_check", -1)) + int(flash_filter_tel["v4_leak_check"])
     else:
         v4_leak = int(flash_filter_tel["v4_leak_check"])
     if v4_leak != 0:
@@ -391,11 +479,36 @@ def main() -> None:
             },
         }
 
+    # Aggregate-only delta vs v10.6 Clean-Fusion (0.64631 overall + 3 strata) from its saved aggregate report
+    vs_v106_agg: dict | None = None
+    if V106_H2_REPORT.is_file():
+        v106_rep = json.loads(V106_H2_REPORT.read_text())
+        v106_all = float(v106_rep["metrics_all_407"]["v10_winner"]["mrr25"])
+        v106_read = float(v106_rep["metrics_readable_406"]["v10_winner"]["mrr25"])
+        cur_all = float(qdf["rr_v10_winner"].mean())
+        cur_read = float(qdf_read["rr_v10_winner"].mean())
+        v106_strata = {
+            st: float(v106_rep["comparisons"]["v10_vs_v8_e0"]["by_stratum"][st]["arm"])
+            for st in ("H2-EnvedaExt", "H2-ExtZeroCE", "H2-MultiplexHeavy")
+        }
+        cur_strata = {
+            st: round(float(qdf.filter(pl.col("stratum") == st)["rr_v10_winner"].mean()), 5)
+            for st in ("H2-EnvedaExt", "H2-ExtZeroCE", "H2-MultiplexHeavy")
+        }
+        vs_v106_agg = {
+            "all_407": {"v106": v106_all, "arm": round(cur_all, 5), "delta": round(cur_all - v106_all, 5)},
+            "readable_406": {"v106": v106_read, "arm": round(cur_read, 5), "delta": round(cur_read - v106_read, 5)},
+            "by_stratum": {
+                st: {"v106": v106_strata[st], "arm": cur_strata[st], "delta": round(cur_strata[st] - v106_strata[st], 5)}
+                for st in ("H2-EnvedaExt", "H2-ExtZeroCE", "H2-MultiplexHeavy")
+            },
+        }
+
     results = {
-        "format": "casmi-v10-release-h2-oneshot-milestone-v2",
+        "format": "casmi-v10-release-h2-oneshot-milestone-v3",
         "policy": "ONE-SHOT zero-shot sealed H2 milestone read; zero tuning / zero error inspection / zero iteration",
         "arm_name": args.arm_name,
-        "rag_mode": "union_specembed" if args.use_specembed else "flash_only",
+        "rag_mode": "union_specembed" if use_specembed else "flash_only",
         "h2_exclude_keys_count": len(h2_exclude_keys),
         "flash_filter": flash_filter_tel,
         "v4_leak_check": v4_leak,
@@ -405,7 +518,12 @@ def main() -> None:
         "c1_ckpt": str(c1_ckpt),
         "c1_min_prob": float(args.c1_min_prob),
         "w_s2": float(args.w_s2),
+        "w_fh": float(args.w_fh),
+        "w_fh_hm": float(args.w_fh_hm),
         "specembed_ckpt": str(se_ckpt) if se_ckpt is not None else None,
+        "ortho_tcv2_ckpt": str(args.ortho_tcv2_ckpt) if args.ortho_tcv2_ckpt is not None else None,
+        "v11_pl_config": str(args.v11_pl_config) if args.v11_pl_config is not None else None,
+        "formula_head": fh_tel,
         "library_root": str(lib_dir),
         "flash_corpus_dir": str(flash_corpus),
         "orthogonal_physics": ortho_cfg.to_dict(),
@@ -416,6 +534,7 @@ def main() -> None:
         "metrics_readable_406": {
             name: _metrics_from_rr(qdf_read[f"rr_{name}"].to_numpy()) for name in arm_top25
         },
+        "vs_v106_aggregate": vs_v106_agg,
         "comparisons": comparisons,
         "alt4_solo_decision": solo_diag,
         "serve_summary": summary,

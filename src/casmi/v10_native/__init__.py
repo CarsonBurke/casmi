@@ -8,6 +8,11 @@ union, optional 100%-coverage orthogonal physics (`E2E-TTA`, `TreeCross-v2` form
 feeding the calibrated `p_absent` cross-channel 25-slot allocator.
 """
 
+from casmi.v10_native.formula_v11 import (
+    FormulaHeadV11Config,
+    build_rescued_slate_from_fh,
+    run_v11_formula_head_and_rescue,
+)
 from casmi.v10_native.meta_v11 import (
     V11_DEFAULT_B4_CONFIG,
     V11_DEFAULT_PL_META_5M_CONFIG,
@@ -25,10 +30,12 @@ from casmi.v10_native.meta_v11 import (
 )
 from casmi.v10_native.serve import (
     DEFAULT_SPECUNI_CKPTS,
+    DEFAULT_TCV2_CKPT,
     LEGACY_FORBIDDEN_SCORE_COLS,
     V10NativeConfig,
     V10NativeDecisionParams,
     allocate_v10_native_slots,
+    fuse_v10_or_v11_consensus,
     pack_v10_native_candidates,
     sanitize_v10_slots,
     score_v10_native_specuni,
@@ -38,6 +45,8 @@ from casmi.v10_native.serve import (
 
 __all__ = [
     "DEFAULT_SPECUNI_CKPTS",
+    "DEFAULT_TCV2_CKPT",
+    "FormulaHeadV11Config",
     "LEGACY_FORBIDDEN_SCORE_COLS",
     "V10NativeConfig",
     "V10NativeDecisionParams",
@@ -51,11 +60,14 @@ __all__ = [
     "MonotoneGBDTMetaRanker",
     "PlackettLuceMetaRanker",
     "allocate_v10_native_slots",
+    "build_rescued_slate_from_fh",
     "extract_v11_meta_features",
+    "fuse_v10_or_v11_consensus",
     "fuse_v11_head_decomp_consensus",
     "fuse_v11_hybrid_consensus",
     "fuse_v11_linear_consensus",
     "pack_v10_native_candidates",
+    "run_v11_formula_head_and_rescue",
     "sanitize_v10_slots",
     "score_v10_native_specuni",
     "select_v10_native_slate",

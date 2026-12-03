@@ -72,9 +72,11 @@ DEFAULT_SPECEMBED_V2_INDEX: str = "data/cache/specembed_ann_v2_library_open_v2"
 DEFAULT_LIBRARY_OPEN: str = "data/library_open_v2"
 DEFAULT_LIBRARY_GNPS: str = DEFAULT_LIBRARY_OPEN
 DEFAULT_ORTHO_PACKAGE_V7: str = "data/tmp/kaggle_c3_live_20261126/package-v7"
+DEFAULT_TCV2_CKPT: str = "runs/treecross/v2-10x-zeroce/ema_fixed.pt"
 ORTHO_PHYSICS_COLS: tuple[str, ...] = (
     "phys_e2e_tta",
     "phys_tc_tta_norag",
+    "phys_tcv2_norag",
     "phys_fwd40_bilat",
 )
 
@@ -190,6 +192,7 @@ class OrthogonalPhysicsConfig:
     enabled: bool = False
     w_e2e: float = 0.30
     w_tc: float = 0.15
+    w_tcv2: float = 0.0
     w_fwd40: float = 0.30
     alpha_bilat: float = 1.0
     e2e_tta_mode: str = "fast_v1"
@@ -198,9 +201,12 @@ class OrthogonalPhysicsConfig:
     max_scans: int = 16
     tc_tta_enabled: bool = True
     tc_use_rag: bool = False
+    tcv2_tta_enabled: bool = False
     fwd40_pair_budget: int = 512_000
     z_clip: float = 5.0
     preserve_specuni_cross_channel: bool = True
+    consensus_mode: str = "v10_linear"
+    v11_pl_weight: float = 0.50
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -218,10 +224,16 @@ class OrthogonalPhysicsCheckpoints:
     e2e_backbone_ckpt: Path | None = None
     e2e_backbone_sha: str | None = None
     tc_ckpt: Path | None = None
+    tcv2_ckpt: Path | None = None
     fwd40_ckpt: Path | None = None
 
     @classmethod
-    def from_package_v7(cls, package_v7: Path) -> OrthogonalPhysicsCheckpoints:
+    def from_package_v7(
+        cls,
+        package_v7: Path,
+        *,
+        tcv2_ckpt: Path | None = None,
+    ) -> OrthogonalPhysicsCheckpoints:
         root = check_unsealed(Path(package_v7))
         eng = json.loads((root / "engines.json").read_text())["engines"]
         return cls(
@@ -229,6 +241,7 @@ class OrthogonalPhysicsCheckpoints:
             e2e_backbone_ckpt=root / eng["e2e_backbone"]["bundle_relpath"],
             e2e_backbone_sha=str(eng["e2e_backbone"]["sha256"]),
             tc_ckpt=root / eng["treecross"]["bundle_relpath"],
+            tcv2_ckpt=Path(tcv2_ckpt) if tcv2_ckpt is not None else None,
             fwd40_ckpt=root / eng["forward"]["bundle_relpath"],
         )
 
@@ -1285,6 +1298,39 @@ def fuse_orthogonal_physics_consensus(
     }
 
 
+def fuse_v10_or_v11_consensus(
+    scored_slate: pl.DataFrame,
+    ortho_cfg: OrthogonalPhysicsConfig,
+    *,
+    v11_pl_config: Path | str | None = None,
+    per_trunk_norag: Sequence[np.ndarray] | None = None,
+    specuni_col: str = "specuni_rag",
+    group: Sequence[str] = ("qid", "hyp"),
+) -> tuple[pl.DataFrame, dict]:
+    """Dispatch Tier-1 physics consensus (`v10_linear` for exact `v10.6` parity; `v11_b4` / `v11_hybrid50` for `v11`)."""
+    mode = str(ortho_cfg.consensus_mode or "v10_linear")
+    if mode == "v10_linear":
+        return fuse_orthogonal_physics_consensus(scored_slate, ortho_cfg, specuni_col=specuni_col, group=group)
+    if mode not in ("v11_b4", "v11_hybrid50"):
+        raise ValueError(f"Unsupported consensus_mode: {mode!r} (expected 'v10_linear', 'v11_b4', or 'v11_hybrid50')")
+
+    from casmi.v10_native.meta_v11 import V11_DEFAULT_B4_CONFIG, fuse_v11_hybrid_consensus
+
+    if mode == "v11_hybrid50" and v11_pl_config is None:
+        raise ValueError("consensus_mode='v11_hybrid50' requires v11_pl_config (path to Plackett-Luce JSON calibrator)")
+    pl_arg = None if mode == "v11_b4" else check_unsealed(Path(v11_pl_config))  # type: ignore[arg-type]
+    pl_w = 0.0 if mode == "v11_b4" else float(ortho_cfg.v11_pl_weight)
+    return fuse_v11_hybrid_consensus(
+        scored_slate,
+        b4_cfg=V11_DEFAULT_B4_CONFIG,
+        pl_ranker=pl_arg,
+        pl_weight=pl_w,
+        group=group,
+        per_trunk_norag=per_trunk_norag,
+        z_clip=float(ortho_cfg.z_clip),
+    )
+
+
 def score_v10_native_orthogonal_physics(
     *,
     ortho_cfg: OrthogonalPhysicsConfig,
@@ -1310,24 +1356,28 @@ def score_v10_native_orthogonal_physics(
     assert_no_forbidden_features(mat_slate.columns, context="v10-native-ortho-slate")
     n_rows = mat_slate.height
     t0 = time.monotonic()
+    need_e2e = float(ortho_cfg.w_e2e) > 0.0
+    need_tc = float(ortho_cfg.w_tc) > 0.0
+    need_tcv2 = float(ortho_cfg.w_tcv2) > 0.0 or (
+        ortho_cfg.consensus_mode in ("v11_b4", "v11_hybrid50") and ortho_ckpts.tcv2_ckpt is not None
+    )
+    need_fwd40 = float(ortho_cfg.w_fwd40) > 0.0
     if n_rows == 0:
         empty = np.zeros(0, dtype=np.float64)
         out: dict[str, np.ndarray] = {}
-        if ortho_cfg.w_e2e > 0.0:
+        if need_e2e:
             out["phys_e2e_tta"] = empty.copy()
-        if ortho_cfg.w_tc > 0.0:
+        if need_tc:
             out["phys_tc_tta_norag"] = empty.copy()
             if ortho_cfg.tc_use_rag:
                 out["phys_tc_v3_rag"] = empty.copy()
-        if ortho_cfg.w_fwd40 > 0.0:
+        if need_tcv2:
+            out["phys_tcv2_norag"] = empty.copy()
+        if need_fwd40:
             out["phys_fwd40_tta_ll"] = empty.copy()
             out["phys_fwd40_unm_sum"] = empty.copy()
             out["phys_fwd40_bilat"] = empty.copy()
         return out, {"wall_s": 0.0, "peak_vram_gib": 0.0, "rows_total": 0, "engines": {}}
-
-    need_e2e = float(ortho_cfg.w_e2e) > 0.0
-    need_tc = float(ortho_cfg.w_tc) > 0.0
-    need_fwd40 = float(ortho_cfg.w_fwd40) > 0.0
 
     import casmi.device as precision
     import casmi.forward.cascade as fwd_cascade
@@ -1369,7 +1419,7 @@ def score_v10_native_orthogonal_physics(
         fp_dir: Path | None = None
         fp_sha = ""
         fp_wall_s = 0.0
-        if need_e2e or need_tc:
+        if need_e2e or need_tc or need_tcv2:
             from casmi import receipt
             from casmi.isoformer.fp_sidecar import build_fp_sidecar
 
@@ -1556,16 +1606,17 @@ def score_v10_native_orthogonal_physics(
 
         # 2. TreeCross-TTA (default `norag`: library_sidecar=None; opt-in `tc_use_rag=True` emits BOTH
         #    `phys_tc_tta_norag` [== bit-exact TC-v2] and `phys_tc_v3_rag` [SEv2-406k + C1PF3] in ONE pass!)
-        if need_tc:
-            if ortho_ckpts.tc_ckpt is None:
-                raise ValueError("TreeCross-TTA enabled (w_tc > 0) but tc_ckpt not provided")
-            from casmi.v8_unify.serve_engines import score_treecross_tta_live
-
-            adducts_p: Path | None = None
+        adducts_p: Path | None = None
+        if need_tc or need_tcv2:
             if query_store_dir is not None and (check_unsealed(query_store_dir) / "adducts.txt").is_file():
                 adducts_p = check_unsealed(query_store_dir) / "adducts.txt"
             elif (check_unsealed(spectra_dir) / "adducts.txt").is_file():
                 adducts_p = check_unsealed(spectra_dir) / "adducts.txt"
+
+        if need_tc:
+            if ortho_ckpts.tc_ckpt is None:
+                raise ValueError("TreeCross-TTA enabled (w_tc > 0) but tc_ckpt not provided")
+            from casmi.v8_unify.serve_engines import score_treecross_tta_live
 
             tc_lib_sidecar = None
             if bool(ortho_cfg.tc_use_rag) and lib_opts and lib_opts.get("library_sidecar") is not None:
@@ -1603,6 +1654,37 @@ def score_v10_native_orthogonal_physics(
                 "coverage": 1.0,
                 "nan_count": 0,
                 "rag_enabled": bool(tc_lib_sidecar is not None and rep_tc.get("rag_enabled", False)),
+            }
+
+        # 2b. TreeCross-v2-10xData-ZeroCE (`norag`, formula-local comparative + SpecDenoise ABC + NeutralLoss + LatentCE)
+        if need_tcv2:
+            if ortho_ckpts.tcv2_ckpt is None:
+                raise ValueError("TreeCross-v2 enabled (w_tcv2 > 0) but tcv2_ckpt not provided")
+            from casmi.v8_unify.serve_engines import score_treecross_tta_live
+
+            tcv2_norag, _, _, rep_tcv2 = score_treecross_tta_live(
+                check_unsealed(ortho_ckpts.tcv2_ckpt),
+                packed_dir,
+                check_unsealed(spectra_dir),
+                fp_dir,
+                adducts_p,
+                mat_slate.select("qid", "row", "formula"),
+                q_sub_eff.select("qid", "spectra"),
+                None,  # Explicitly norag!
+                device,
+                tta_enabled=bool(ortho_cfg.tcv2_tta_enabled),
+            )
+            tcv2_arr = np.asarray(tcv2_norag, dtype=np.float64)
+            if not np.isfinite(tcv2_arr).all():
+                n_bad = int((~np.isfinite(tcv2_arr)).sum())
+                raise RuntimeError(f"v11 TreeCross-v2 (norag) produced {n_bad}/{n_rows} nonfinite values")
+            results["phys_tcv2_norag"] = tcv2_arr
+            peak_vram_gib = max(peak_vram_gib, float(rep_tcv2.get("peak_vram_gib", 0.0)))
+            engines_tel["treecross_v2_norag"] = {
+                **rep_tcv2,
+                "coverage": 1.0,
+                "nan_count": 0,
+                "rag_enabled": False,
             }
 
         # 3. Forward engine (`Forward-v4.0` TTA+bilat OR drop-in `ForwardPhysicsV5` bilateral + ppm TTA)
@@ -2218,6 +2300,8 @@ def _write_empty_v10_outputs(
                 pm_cols.append(empty_f64.alias("phys_e2e_tta"))
             if cfg.orthogonal_physics.w_tc > 0.0:
                 pm_cols.append(empty_f64.alias("phys_tc_tta_norag"))
+            if cfg.orthogonal_physics.w_tcv2 > 0.0 or cfg.orthogonal_physics.consensus_mode in ("v11_b4", "v11_hybrid50"):
+                pm_cols.append(empty_f64.alias("phys_tcv2_norag"))
             if cfg.orthogonal_physics.w_fwd40 > 0.0:
                 pm_cols.extend(
                     [
@@ -2305,6 +2389,8 @@ def serve_v10_native(
     skip_allocation: bool = False,
     ortho_ckpts: OrthogonalPhysicsCheckpoints | None = None,
     ortho_package_v7: Path | None = None,
+    ortho_tcv2_ckpt: Path | None = None,
+    v11_pl_config: Path | None = None,
 ) -> dict:
     """End-to-end `v10-Native` Zero-LGBM 100%-coverage Stage-2 serving pipeline.
 
@@ -2327,7 +2413,18 @@ def serve_v10_native(
     resolved_ortho_ckpts = ortho_ckpts
     if cfg.orthogonal_physics.enabled:
         if resolved_ortho_ckpts is None and ortho_package_v7 is not None:
-            resolved_ortho_ckpts = OrthogonalPhysicsCheckpoints.from_package_v7(ortho_package_v7)
+            resolved_ortho_ckpts = OrthogonalPhysicsCheckpoints.from_package_v7(
+                ortho_package_v7, tcv2_ckpt=ortho_tcv2_ckpt
+            )
+        elif resolved_ortho_ckpts is not None and ortho_tcv2_ckpt is not None and resolved_ortho_ckpts.tcv2_ckpt is None:
+            resolved_ortho_ckpts = OrthogonalPhysicsCheckpoints(
+                e2e_ckpt=resolved_ortho_ckpts.e2e_ckpt,
+                e2e_backbone_ckpt=resolved_ortho_ckpts.e2e_backbone_ckpt,
+                e2e_backbone_sha=resolved_ortho_ckpts.e2e_backbone_sha,
+                tc_ckpt=resolved_ortho_ckpts.tc_ckpt,
+                tcv2_ckpt=Path(ortho_tcv2_ckpt),
+                fwd40_ckpt=resolved_ortho_ckpts.fwd40_ckpt,
+            )
         if resolved_ortho_ckpts is None:
             raise ValueError("orthogonal_physics.enabled=True requires ortho_ckpts or ortho_package_v7")
 
@@ -2703,10 +2800,14 @@ def serve_v10_native(
             "row",
             *(["formula"] if "formula" in mat_slate.columns else []),
         )
+        need_pm_for_v11 = cfg.orthogonal_physics.enabled and cfg.orthogonal_physics.consensus_mode in (
+            "v11_b4",
+            "v11_hybrid50",
+        )
         pm_local: dict[str, dict[str, np.ndarray]] | None = (
             per_model_out
             if per_model_out is not None
-            else ({} if (skip_allocation or bool(extra_c1_min_probs)) else None)
+            else ({} if (skip_allocation or bool(extra_c1_min_probs) or need_pm_for_v11) else None)
         )
         try:
             su_rag, su_norag, su_fwd, su_pabs, su_tel = score_v10_native_specuni(
@@ -2949,7 +3050,17 @@ def serve_v10_native(
 
     cons_tel: dict | None = None
     if cfg.orthogonal_physics.enabled:
-        scored_slate, cons_tel = fuse_orthogonal_physics_consensus(scored_slate, cfg.orthogonal_physics)
+        per_trunk_nr = (
+            [pm_local[str(Path(p))]["norag"] for p in ckpt_paths]
+            if (pm_local is not None and len(ckpt_paths) >= 2)
+            else None
+        )
+        scored_slate, cons_tel = fuse_v10_or_v11_consensus(
+            scored_slate,
+            cfg.orthogonal_physics,
+            v11_pl_config=v11_pl_config,
+            per_trunk_norag=per_trunk_nr,
+        )
 
     # 6. Low-DOF posterior + calibrated p_absent 25-slot allocation
     t_dec = time.monotonic()

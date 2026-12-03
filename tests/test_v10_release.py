@@ -1451,6 +1451,416 @@ def test_v106_flash_only_2shard_filters_full_panel_analogs_parquet(tmp_path: Pat
     assert subs["1sh"] == subs["2sh"], "Flash-only 2-shard submission must match 1-shard bit-for-bit!"
 
 
+def test_v11_clean_fusion_staging_localize_and_2shard_hybrid50_parity(tmp_path: Path) -> None:
+    """`v11.0 Clean-Fusion`: verifies dataset staging, package-v7 FormulaHead localize, and 0.0 ULP 2-shard Hybrid50 parity."""
+    import hashlib
+
+    from casmi.v10_native.meta_v11 import V11_DEFAULT_PL_META_6M_CONFIG
+    from casmi.v10_native.serve import (
+        OrthogonalPhysicsConfig,
+        V10NativeConfig,
+        V10NativeDecisionParams,
+        allocate_v10_native_slots,
+        combine_specuni_ensemble,
+        fuse_v10_or_v11_consensus,
+    )
+    from kaggle.v10_release import casmi_arm_v10_release as kmod
+    from scripts.v10_release.build_kaggle_v10 import LIBRARY_STORE_FILES, stage_v10_dataset
+    from scripts.v10_release.run_v10_stage import _merge_shards_and_allocate
+
+    # 1. Stage v11.0 bundle (6m SpecUni + SpecEmbed-ANN v2 + TreeCross-v2 + Hybrid50 PL config + FormulaHead)
+    su_ckpts: list[tuple[str, Path]] = []
+    for i in range(6):
+        p = tmp_path / f"su_m{i}.pt"
+        p.write_bytes(f"specuni-sev2-m{i}".encode())
+        su_ckpts.append((f"m{i}", p))
+    fake_c1_dir = tmp_path / "peakformer_v3"
+    fake_c1_dir.mkdir()
+    fake_c1 = fake_c1_dir / "best.pt"
+    fake_c1.write_bytes(b"c1-pf3-weights")
+    fake_se_dir = tmp_path / "specembed_ann_v2"
+    fake_se_dir.mkdir()
+    fake_se = fake_se_dir / "best.pt"
+    fake_se.write_bytes(b"se-v2-weights")
+    fake_se_idx = tmp_path / "specembed_ann_v2_library_open_v2"
+    fake_se_idx.mkdir()
+    (fake_se_idx / "embeddings.npy").write_bytes(b"emb")
+    (fake_se_idx / "keys.parquet").write_bytes(b"keys")
+    (fake_se_idx / "meta.json").write_text("{}")
+    fake_tcv2_dir = tmp_path / "v2-10x-zeroce"
+    fake_tcv2_dir.mkdir()
+    fake_tcv2 = fake_tcv2_dir / "ema_fixed.pt"
+    fake_tcv2.write_bytes(b"tcv2-weights")
+    fake_lib = tmp_path / "library_open_v2"
+    (fake_lib / "spectra_store").mkdir(parents=True)
+    (fake_lib / "structures.parquet").write_bytes(b"struct")
+    for fname in LIBRARY_STORE_FILES:
+        (fake_lib / "spectra_store" / fname).write_bytes(b"store")
+
+    pl_cfg_p = REPO_ROOT / V11_DEFAULT_PL_META_6M_CONFIG
+    assert pl_cfg_p.is_file()
+    out_bundle = tmp_path / "staged_v110"
+    summary = stage_v10_dataset(
+        repo_root=REPO_ROOT,
+        arm_name="v110-clean-fusion",
+        specuni_ckpts=su_ckpts,
+        c1_ckpt=fake_c1,
+        library_gnps_dir=fake_lib,
+        out_dir=out_bundle,
+        specembed_ckpt=fake_se,
+        specembed_index_dir=fake_se_idx,
+        c1_min_prob=0.70,
+        tcv2_ckpt=fake_tcv2,
+        v11_pl_config=pl_cfg_p,
+        w_s2=1.0,
+        orthogonal_physics={
+            "enabled": True,
+            "source_dataset": "marvintmb/casmi-package-v7",
+            "w_e2e": 0.20,
+            "w_tc": 0.15,
+            "w_tcv2": 0.25,
+            "w_fwd40": 0.20,
+            "alpha_bilat": 1.0,
+            "e2e_tta_mode": "fast_v1",
+            "e2e_max_candidates": 64,
+            "consensus_mode": "v11_hybrid50",
+            "v11_pl_weight": 0.50,
+        },
+        formula_head={
+            "enabled": True,
+            "source_dataset": "marvintmb/casmi-package-v7",
+            "writer_relpath": "engines/writer_v5/best_bf16.pt",
+            "index_relpath": "formula/index",
+            "enable_db_rescue": True,
+            "rescue_top_k": 3,
+            "rescue_min_prob": 0.05,
+            "w_fh": 0.35,
+            "w_fh_hm": 0.20,
+        },
+    )
+    assert summary["missing_imports"] == []
+    hdr = json.loads((out_bundle / "casmi-v10-release.json").read_text())
+    assert hdr["rag_mode"] == "union_specembed"
+    assert hdr["w_s2"] == 1.0
+    assert hdr["zero_pc_sids"] is True
+    assert hdr["zero_nist"] is True
+    assert len(hdr["specuni_relpaths"]) == 6
+    assert hdr["orthogonal_physics"]["consensus_mode"] == "v11_hybrid50"
+    assert hdr["orthogonal_physics"]["tcv2_relpath"] == "treecross/v2-10x-zeroce/ema_fixed.pt"
+    assert hdr["orthogonal_physics"]["v11_pl_relpath"] == f"configs/{pl_cfg_p.name}"
+    assert hdr["formula_head"]["enabled"] is True
+    assert (out_bundle / hdr["orthogonal_physics"]["tcv2_relpath"]).is_file()
+    assert (out_bundle / hdr["orthogonal_physics"]["v11_pl_relpath"]).is_file()
+
+    # 2. Verify localize_v7_ortho_engines(..., include_formula_head=True) checks SHA-256 of all 9 files
+    fake_v7 = tmp_path / "pkg_v7"
+    v7_files: dict[str, dict[str, object]] = {}
+    for rel in kmod.V7_ORTHO_NEEDED + kmod.V7_FORMULA_HEAD_NEEDED:
+        p = fake_v7 / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = f"v7-payload:{rel}".encode()
+        p.write_bytes(payload)
+        v7_files[rel] = {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+    (fake_v7 / kmod.V7_PACKAGE).write_text(json.dumps({"files": v7_files}))
+    old_tree = kmod.TREE
+    try:
+        kmod.TREE = tmp_path / "tree_v11"
+        loc_v7 = kmod.localize_v7_ortho_engines(fake_v7, include_formula_head=True)
+        for rel in kmod.V7_ORTHO_NEEDED + kmod.V7_FORMULA_HEAD_NEEDED:
+            assert (loc_v7 / rel).is_file()
+        # Tamper FormulaHead index and verify SHA-256 rejection
+        (fake_v7 / "formula/index/group_mass.npy").write_bytes(b"corrupted")
+        with pytest.raises(ValueError, match="SHA256 mismatch"):
+            kmod.localize_v7_ortho_engines(fake_v7, include_formula_head=True)
+    finally:
+        kmod.TREE = old_tree
+
+    # 3. Verify 0.0 ULP 2-shard vs 1-shard parity for full 6-model Hybrid50 + Dual-TC + FormulaHead + w_s2=1.0
+    rng = np.random.default_rng(110)
+    smiles_pool = ["CCO", "CCCO", "CCCCO", "CC(C)O", "CC(=O)O", "c1ccccc1", "Cc1ccccc1", "CCN"]
+    forms_pool = ["C2H6O", "C2H6O", "C4H10O", "C4H10O", "C2H4O2", "C6H6", "C7H8", "C2H7N"]
+    rows = []
+    for qid in range(4):
+        for i, (smi, fm) in enumerate(zip(smiles_pool, forms_pool, strict=True)):
+            is_hyp = i >= 6
+            row: dict[str, object] = {
+                "qid": qid,
+                "ik14": f"IK{qid:02d}{i:010d}",
+                "metric_key": f"MK{qid:02d}{i:010d}",
+                "smiles": smi,
+                "formula": fm,
+                "member": not is_hyp,
+                "written": i == 7,
+                "generated": is_hyp,
+                "hyp": is_hyp,
+                "q": float(rng.normal(-8.0, 2.0)) if i != 0 else None,  # also exercises rescued null q!
+                "prior": -12.0,
+                "f0": float(rng.normal(-1.0, 0.5)) if i != 0 else None,
+                "fh_logp": float(rng.normal(-1.2, 0.7)),
+                "s2": float(rng.normal(4.0, 1.5)) if (not is_hyp and i != 0) else None,
+                "c1_prob": 0.85 if (qid == 0 and i == 1) else 0.0,
+                "ana_s1": 0.72 if qid < 2 else 0.30,
+                "ana_tan": float(rng.uniform(0.0, 0.9)),
+                "phys_e2e_tta": float(rng.normal()),
+                "phys_tc_tta_norag": float(rng.normal()),
+                "phys_tcv2_norag": float(rng.normal()) + (5.0 if fm == "C4H10O" else 0.0),
+                "phys_fwd40_bilat": float(rng.normal()),
+            }
+            for m_i in range(6):
+                nr = float(rng.normal())
+                row[f"__m{m_i}_rag"] = nr + float(rng.normal(0.2, 0.4))
+                row[f"__m{m_i}_norag"] = nr
+                row[f"__m{m_i}_fwd"] = 0.7 * nr + float(rng.normal(0.0, 0.3))
+                row[f"__m{m_i}_pabs"] = 0.25
+            rows.append(row)
+    full_df = pl.DataFrame(rows).sort(["qid", "ik14", "metric_key"])
+    km = {r["smiles"]: r["metric_key"] for r in rows}
+
+    cfg = V10NativeConfig(
+        decision=V10NativeDecisionParams(w_f0=0.45, w_fh=0.35, w_fh_hm=0.20, w_s2=1.0),
+        orthogonal_physics=OrthogonalPhysicsConfig(
+            enabled=True,
+            w_e2e=0.20,
+            w_tc=0.15,
+            w_tcv2=0.25,
+            w_fwd40=0.20,
+            consensus_mode="v11_hybrid50",
+            v11_pl_weight=0.50,
+        ),
+    )
+
+    sh0 = tmp_path / "sh0"
+    sh1 = tmp_path / "sh1"
+    sh0.mkdir()
+    sh1.mkdir()
+    full_df.filter(pl.col("qid") < 2).write_parquet(sh0 / "shard_scores.parquet")
+    full_df.filter(pl.col("qid") >= 2).write_parquet(sh1 / "shard_scores.parquet")
+    top25_2sh, diag_2sh = _merge_shards_and_allocate(
+        [sh0, sh1],
+        6,
+        cfg=cfg,
+        key_map=km,
+        out_serve_dir=tmp_path / "serve_2sh",
+        workers=1,
+        v11_pl_config=pl_cfg_p,
+    )
+    sc_2sh = pl.read_parquet(tmp_path / "serve_2sh/scored_slate.parquet")["v10_score"].to_numpy()
+
+    # Single-shard reference with exact same per_trunk_norag
+    per_rag = [full_df[f"__m{i}_rag"].to_numpy() for i in range(6)]
+    per_nr = [full_df[f"__m{i}_norag"].to_numpy() for i in range(6)]
+    per_fwd = [full_df[f"__m{i}_fwd"].to_numpy() for i in range(6)]
+    per_pa = [full_df[f"__m{i}_pabs"].to_numpy() for i in range(6)]
+    out_rag, out_nr, out_fwd, out_pa = combine_specuni_ensemble(
+        per_rag, per_nr, per_fwd, per_pa, full_df["qid"].to_numpy(), mode="global_sd"
+    )
+    pm_drop = [f"__m{i}_{s}" for i in range(6) for s in ("rag", "norag", "fwd", "pabs")]
+    ref_df = full_df.drop(pm_drop).with_columns(
+        pl.Series("specuni_rag", out_rag),
+        pl.Series("specuni_norag", out_nr),
+        pl.Series("specuni_fwd", out_fwd),
+        pl.Series("specuni_p_absent", out_pa),
+    )
+    ref_df, ref_cons = fuse_v10_or_v11_consensus(
+        ref_df, cfg.orthogonal_physics, v11_pl_config=pl_cfg_p, per_trunk_norag=per_nr
+    )
+    sc_1sh, top25_1sh, _, _ = allocate_v10_native_slots(ref_df, params=cfg.decision, key_map=km, workers=1)
+
+    assert ref_cons["mode"] == "v11_hybrid_b4_pl"
+    assert diag_2sh["consensus"]["mode"] == "v11_hybrid_b4_pl"
+    assert diag_2sh["fh_scored_rows"] == full_df.height
+    assert diag_2sh["dup_metric_key_qids"] == 0
+    np.testing.assert_allclose(sc_2sh, sc_1sh, atol=0.0, rtol=0.0)
+    assert top25_2sh.sort("qid").equals(top25_1sh.sort("qid"))
+
+    # Empty shard robustness: shard_1 has 0 rows
+    sh_empty = tmp_path / "sh_empty"
+    sh_empty.mkdir()
+    full_df.head(0).write_parquet(sh_empty / "shard_scores.parquet")
+    top25_em, diag_em = _merge_shards_and_allocate(
+        [sh0, sh_empty],
+        6,
+        cfg=cfg,
+        key_map=km,
+        out_serve_dir=tmp_path / "serve_em",
+        workers=1,
+        v11_pl_config=pl_cfg_p,
+    )
+    assert top25_em.height == 2
+    assert diag_em["dup_metric_key_qids"] == 0
+
+
+@pytest.mark.slow(reason="runs SpecEmbed-ANN v2 Union RAG 2-shard run_v10_stage.py with 0-scan & >16-scan edge queries")
+def test_v11_union_rag_specembed_v2_2shard_parity_and_edge_cases(tmp_path: Path) -> None:
+    """End-to-end 1-shard vs 2-shard parity with SpecEmbed-ANN v2 Union RAG + full-panel analogs + 0-scan & 20-scan queries."""
+    import os
+    import subprocess
+    from dataclasses import asdict
+
+    from casmi.analogs_embed import SpecEmbedEncoderV2, SpecEmbedV2Config
+    from casmi.isoformer.c1_peakformer import C1PeakFormer, C1PeakFormerConfig
+    from casmi.specuni.model import SpecUni
+
+    adducts = ["[M+H]+", "[M-H]-"]
+    test_dir = tmp_path / "test_dir"
+    q_store_dir = test_dir / "spectra_store"
+    q_store_dir.mkdir(parents=True, exist_ok=True)
+    # 23 spectra: 0,1,2 normal queries; 3..22 = 20 scans (>16!) for query 3; query 4 has 0 peaks (unreadable)
+    q_specs = [
+        (np.array([60.04, 90.05, 120.08], dtype=np.float32), np.array([0.3, 0.7, 1.0], dtype=np.float32), 180.06, "[M+H]+", "positive", 10 + i)
+        for i in range(3)
+    ] + [
+        (np.array([55.0 + k, 85.0 + k, 115.0 + k], dtype=np.float32), np.array([0.2, 0.6, 1.0], dtype=np.float32), 180.06, "[M+H]+", "positive", 20)
+        for k in range(20)
+    ] + [
+        (np.array([], dtype=np.float32), np.array([], dtype=np.float32), 180.06, "[M+H]+", "positive", 30)
+    ]
+    _make_mini_store(q_store_dir, spectra=q_specs, adducts=adducts)
+    pl.DataFrame(
+        {
+            "mol_id": [10, 11, 12, 20, 30],
+            "spectra": [[0], [1], [2], list(range(3, 23)), [23]],
+            "molecule_id": ["M0", "M1", "M2", "M3_HEAVY", "M4_EMPTY"],
+        }
+    ).write_parquet(test_dir / "queries.parquet")
+
+    ref_root = tmp_path / "library_open_v2"
+    ref_store_dir = ref_root / "spectra_store"
+    ref_store_dir.mkdir(parents=True, exist_ok=True)
+    ref_specs = [
+        (np.array([58.02, 88.04, 118.06, 148.08], dtype=np.float32), np.array([0.4, 0.6, 0.9, 1.0], dtype=np.float32), 180.06, "[M+H]+", "positive", 1001),
+        (np.array([62.03, 92.05, 122.07, 152.09], dtype=np.float32), np.array([0.5, 0.7, 0.8, 1.0], dtype=np.float32), 180.06, "[M+H]+", "positive", 1002),
+    ]
+    _make_mini_store(ref_store_dir, spectra=ref_specs, adducts=adducts)
+    pl.DataFrame(
+        {
+            "mol_id": [1001, 1002],
+            "smiles": ["CCO", "CC(=O)O"],
+            "formula": ["C2H6O", "C2H4O2"],
+            "key": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"],
+        }
+    ).write_parquet(ref_root / "structures.parquet")
+
+    # Full-panel Flash analogs.parquet with all 5 qids
+    (test_dir / "work").mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {
+            "qid": [0, 1, 2, 3, 4],
+            "mol_id": [1001, 1002, 1001, 1002, 1001],
+            "lib_row": [0, 1, 0, 1, 0],
+            "sim": [0.85, 0.80, 0.75, 0.90, 0.70],
+        }
+    ).write_parquet(test_dir / "work/analogs.parquet")
+
+    # Tiny SpecEmbed-ANN v2 checkpoint + precomputed 2-key index
+    torch.manual_seed(501)
+    se_cfg = SpecEmbedV2Config(d_model=16, n_layers=1, n_heads=2, ffn_mult=2, n_pma_slots=2, max_peaks=16, n_freq=8)
+    se_ckpt = tmp_path / "se_v2.pt"
+    torch.save({"arch": "specembed_ann_v2", "cfg": asdict(se_cfg), "state_dict": SpecEmbedEncoderV2(se_cfg).eval().state_dict()}, se_ckpt)
+    se_idx_dir = tmp_path / "se_v2_idx"
+    se_idx_dir.mkdir()
+    emb = np.array([[1.0] + [0.0] * 15, [0.0, 1.0] + [0.0] * 14], dtype=np.float16)
+    np.save(se_idx_dir / "embeddings.npy", emb)
+    pl.DataFrame(
+        {
+            "key": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"],
+            "mol_id": [1001, 1002],
+            "rep_lib_row": [0, 1],
+            "pos_lib_row": [0, 1],
+            "neg_lib_row": [-1, -1],
+        }
+    ).write_parquet(se_idx_dir / "keys.parquet")
+
+    torch.manual_seed(301)
+    c1_cfg = C1PeakFormerConfig(d_model=16, n_self_layers=1, n_cross_layers=1, n_heads=2, p_max=16, m_max=4)
+    c1_ckpt = tmp_path / "c1.pt"
+    torch.save({"cfg": asdict(c1_cfg), "state_dict": C1PeakFormer(c1_cfg).eval().state_dict()}, c1_ckpt)
+
+    su_ckpts: list[Path] = []
+    for idx, seed in enumerate((601, 602)):
+        torch.manual_seed(seed)
+        cfg = _tiny_specuni_cfg(denoise_mode="raw", use_library_rag=True, use_c1_readout=True)
+        p = tmp_path / f"su_{idx}.pt"
+        torch.save({"config": asdict(cfg), "step": 5, "model": SpecUni(cfg).eval().state_dict()}, p)
+        su_ckpts.append(p)
+
+    writer_work = tmp_path / "writer_work"
+    writer_work.mkdir()
+    cands_sm = ["CCO", "CCCO", "CCCCO"]
+    slot_rows, ranked_rows = [], []
+    for qid in range(5):
+        for j, smi in enumerate(cands_sm):
+            ik = f"IK{qid:02d}{j:010d}"
+            slot_rows.append(
+                {
+                    "qid": qid,
+                    "ik14": ik,
+                    "smiles": smi,
+                    "member": True,
+                    "written": False,
+                    "release": float(5 - j),
+                    "q": -2.0 - j,
+                    "prior": -5.0,
+                    "f0": -1.0,
+                }
+            )
+            ranked_rows.append(
+                {
+                    "qid": qid,
+                    "ik14": ik,
+                    "formula": ["C2H6O", "C3H8O", "C4H10O"][j],
+                    "score": float(10.0 - 1.5 * j + 0.1 * qid),
+                }
+            )
+    pl.DataFrame(slot_rows).write_parquet(writer_work / "slot_fill.parquet")
+    pl.DataFrame(ranked_rows).write_parquet(writer_work / "ranked.parquet")
+
+    sample_p = tmp_path / "sample.csv"
+    fb_p = tmp_path / "fallback.csv"
+    with sample_p.open("w", newline="") as f, fb_p.open("w", newline="") as ff:
+        w, wf = csv.writer(f), csv.writer(ff)
+        w.writerow(["molecule_id", "smiles"])
+        wf.writerow(["molecule_id", "smiles"])
+        for mid in ("M0", "M1", "M2", "M3_HEAVY", "M4_EMPTY"):
+            w.writerow([mid, "CCO"])
+            wf.writerow([mid, "CCCO;CCO"])
+
+    script_p = REPO_ROOT / "scripts/v10_release/run_v10_stage.py"
+    subs: dict[str, str] = {}
+    for label, devs in (("1sh", "cpu"), ("2sh", "cpu,cpu")):
+        work_d = tmp_path / f"work_{label}"
+        cmd = [
+            sys.executable,
+            "-B",
+            str(script_p),
+            "--writer-work", str(writer_work),
+            "--test-dir", str(test_dir),
+            "--flash-corpus-dir", str(ref_root),
+            "--library-gnps", str(ref_root),
+            "--specuni-ckpt", ",".join(str(p) for p in su_ckpts),
+            "--c1-ckpt", str(c1_ckpt),
+            "--c1-min-prob", "0.70",
+            "--specembed-ckpt", str(se_ckpt),
+            "--specembed-index", str(se_idx_dir),
+            "--w-s2", "1.0",
+            "--sample", str(sample_p),
+            "--fallback-csv", str(fb_p),
+            "--work", str(work_d),
+            "--workers", "1",
+            "--devices", devs,
+        ]
+        env = {**os.environ, "CASMI_SRC": str(REPO_ROOT / "src"), "PYTHONPATH": str(REPO_ROOT / "src")}
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        assert res.returncode == 0, f"{label} failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        rec = json.loads((work_d / "v10_stage_receipt.json").read_text())
+        assert rec["write_stats"]["v10_rows"] == 4
+        assert rec["write_stats"]["stage_a_fallback_rows"] == 1  # M4_EMPTY falls back cleanly
+        assert rec["submission"]["duplicate_metric_keys"] == 0
+        subs[label] = (work_d / "out/submission.csv").read_text()
+    assert subs["1sh"] == subs["2sh"], "SpecEmbed-ANN v2 Union RAG 2-shard submission must match 1-shard bit-for-bit!"
+
+
+
 
 
 
