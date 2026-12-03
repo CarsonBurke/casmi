@@ -608,7 +608,8 @@ class Writer(nn.Module):
     def encode_context(self, formula_q: torch.Tensor, memory_peaks: torch.Tensor, c_tok: torch.Tensor,
                        c_formula: torch.Tensor, c_feat: torch.Tensor,
                        p_analog: torch.Tensor, p_w: torch.Tensor | None = None,
-                       blind_mass: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+                       blind_mass: torch.Tensor | None = None,
+                       ctx_hdr_delta: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """Encode up to `config.context` retrieved analogs for `B_ctx` active queries into `(B_ctx, K*(1+L_a), d)`
         and boolean mask `(B_ctx, K*(1+L_a))` with conserved/shifted (and under `context_v2`, unexplained) query-peak
         pooling, slot-kind separation, and a reliability gate."""
@@ -643,6 +644,8 @@ class Writer(nn.Module):
 
         meta_in = torch.cat([count_features(delta_f), count_features(c_formula.float()), dm_feat, dm_sign, c_feat.float()], -1)
         hdr = self.ctx_meta(meta_in) + cons_pool + shift_pool + self.ctx_slot.weight[None, :, :]
+        if ctx_hdr_delta is not None:
+            hdr = hdr + ctx_hdr_delta.to(hdr.dtype)
         c_next = F.pad(c_tok_l[:, :, 1:], (0, 1), value=c.pad)
         pos = torch.arange(L_a, device=c_tok.device)
         tok_e = self.ctx_tok(c_tok_l) + self.ctx_next(c_next) + self.ctx_pos(pos)[None, None, :, :] + self.ctx_slot.weight[None, :, None, :]
