@@ -303,7 +303,7 @@ def p_absent_from_scores(
 
 def _ce_features(ce: torch.Tensor, pmz: torch.Tensor) -> torch.Tensor:
     """NaN-safe CE + precursor m/z physics features, matching `ConditionEncoder` without library/domain."""
-    known = torch.isfinite(ce)
+    known = torch.isfinite(ce) & (ce > 0.0)
     n = known.sum(-1, keepdim=True).clamp(min=1)
     vals = torch.where(known, ce, torch.zeros_like(ce))
     has = (known.sum(-1, keepdim=True) > 0).float()
@@ -333,7 +333,7 @@ def _scan_pair_features(
     adduct: torch.Tensor, polarity: torch.Tensor, ce: torch.Tensor
 ) -> torch.Tensor:
     """NaN-safe pairwise scan features `(B_q, S, S, SCAN_PAIR_IN)` for breakdown-curve & cross-adduct bias."""
-    known = torch.isfinite(ce)
+    known = torch.isfinite(ce) & (ce > 0.0)
     has = known.any(-1)  # (B_q, S)
     n = known.sum(-1).clamp(min=1)
     mean_ce = torch.where(known, ce, torch.zeros_like(ce)).sum(-1) / n  # (B_q, S)

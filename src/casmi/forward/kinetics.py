@@ -410,7 +410,7 @@ class Acquisition(nn.Module):
         energy marginalizes across 3 learned ascending quadrature nodes (slots 0..2); otherwise it uses a single
         component at its (domain, class)'s learned unknown u1 and domain's unknown u2."""
         D, C = len(DOMAINS), len(ADDUCT_CLASSES)
-        known = torch.isfinite(ce)
+        known = torch.isfinite(ce) & (ce > 0.0)
         n = known.sum(1)
         srt = torch.sort(torch.where(known, ce, torch.inf), 1).values
         k = torch.arange(N_ENERGIES, device=ce.device)

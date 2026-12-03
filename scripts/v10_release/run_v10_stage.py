@@ -34,10 +34,12 @@ import polars as pl
 
 from casmi import compile_cache, receipt
 from casmi.v10_native.serve import (
+    OrthogonalPhysicsConfig,
     V10NativeConfig,
     V10NativeDecisionParams,
     allocate_v10_native_slots,
     combine_specuni_ensemble,
+    fuse_orthogonal_physics_consensus,
     select_v10_native_slate,
     serve_v10_native,
 )
@@ -319,6 +321,7 @@ def _run_single_shard(
     force_fp16: bool,
     skip_allocation: bool = False,
     device_str: str | None = None,
+    ortho_package_v7: Path | None = None,
 ) -> dict:
     import torch
 
@@ -355,6 +358,7 @@ def _run_single_shard(
         c1_allow_cross_polarity=True,
         force_fp16=force_fp16,
         skip_allocation=skip_allocation,
+        ortho_package_v7=ortho_package_v7,
     )
 
 
@@ -386,7 +390,14 @@ def _merge_shards_and_allocate(
     per_pabs = [merged[f"__m{i}_pabs"].to_numpy().astype(np.float64, copy=False) for i in range(n_models)]
 
     out_rag, out_norag, out_fwd, out_pabs = combine_specuni_ensemble(
-        per_rag, per_norag, per_fwd, per_pabs, grp_ids, mode="global_sd"
+        per_rag,
+        per_norag,
+        per_fwd,
+        per_pabs,
+        grp_ids,
+        mode="global_sd",
+        rag_delta_cap=cfg.rag_delta_cap,
+        rag_delta_floor=cfg.rag_delta_floor,
     )
     pm_drop = [
         f"__m{i}_{s}" for i in range(n_models) for s in ("rag", "norag", "fwd", "pabs") if f"__m{i}_{s}" in merged.columns
@@ -398,13 +409,20 @@ def _merge_shards_and_allocate(
         pl.Series("specuni_p_absent", out_pabs, dtype=pl.Float64),
     )
 
+    cons_tel: dict | None = None
+    if cfg.orthogonal_physics.enabled:
+        scored_slate, cons_tel = fuse_orthogonal_physics_consensus(scored_slate, cfg.orthogonal_physics)
+
     final_scores, top25, _, dec_diag = allocate_v10_native_slots(
         scored_slate,
         params=cfg.decision,
         top_slots=cfg.top_slots,
         key_map=key_map,
         workers=workers,
+        preserve_specuni_cross_channel=cfg.orthogonal_physics.preserve_specuni_cross_channel,
     )
+    if cons_tel is not None:
+        dec_diag = {**dec_diag, "consensus": cons_tel}
     scored_slate = scored_slate.with_columns(pl.Series("v10_score", final_scores))
     scored_slate.write_parquet(out_serve_dir / "scored_slate.parquet")
     scored_slate.select("qid", "ik14", "smiles", pl.col("v10_score").alias("score")).write_parquet(
@@ -439,6 +457,19 @@ def main() -> None:
     ap.add_argument("--max-scans", type=int, default=16)
     ap.add_argument("--devices", type=str, default=None, help="Comma-separated CUDA device indices (e.g. 0,1 or cpu,cpu)")
     ap.add_argument("--native-bf16", action="store_true")
+    ap.add_argument("--rag-delta-cap", type=float, default=None, help="Optional upper cap on per-model SpecUni RAG delta")
+    ap.add_argument(
+        "--ortho-package-v7",
+        type=Path,
+        default=None,
+        help="Optional localized casmi-package-v7 root enabling v10.5 100%-coverage orthogonal physics consensus",
+    )
+    ap.add_argument("--ortho-w-e2e", type=float, default=0.30, help="v10.5 E2E-TTA fast_v1 z-score weight")
+    ap.add_argument("--ortho-w-tc", type=float, default=0.15, help="v10.5 TreeCross-TTA (norag) z-score weight")
+    ap.add_argument("--ortho-w-fwd40", type=float, default=0.30, help="v10.5 Forward-v4.0 TTA+bilat z-score weight")
+    ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0, help="v10.5 Forward-v4.0 bilat_log weight")
+    ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
+    ap.add_argument("--ortho-e2e-max-candidates", type=int, default=96)
     ap.add_argument("--qids-json", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--preselected-slate-parquet", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--packed-spectra-dir", type=Path, default=None, help=argparse.SUPPRESS)
@@ -467,6 +498,16 @@ def main() -> None:
         default_numba.mkdir(parents=True, exist_ok=True)
         os.environ["NUMBA_CACHE_DIR"] = str(default_numba)
 
+    ortho_cfg = OrthogonalPhysicsConfig(
+        enabled=args.ortho_package_v7 is not None,
+        w_e2e=float(args.ortho_w_e2e),
+        w_tc=float(args.ortho_w_tc),
+        w_fwd40=float(args.ortho_w_fwd40),
+        alpha_bilat=float(args.ortho_alpha_bilat),
+        e2e_tta_mode=str(args.ortho_e2e_tta_mode),
+        e2e_max_candidates=int(args.ortho_e2e_max_candidates),
+        max_scans=int(args.max_scans),
+    )
     cfg = V10NativeConfig(
         top_k=args.top_k,
         k_member=args.k_member,
@@ -474,8 +515,11 @@ def main() -> None:
         k_edit=args.k_edit,
         chunk_k=args.chunk_k,
         batch_queries=args.batch_queries,
+        s_max=int(args.max_scans),
         c1_min_prob=args.c1_min_prob,
+        rag_delta_cap=args.rag_delta_cap,
         decision=V10NativeDecisionParams(),
+        orthogonal_physics=ortho_cfg,
     )
 
     # Worker shard mode (invoked by multi-GPU orchestrator below)
@@ -509,6 +553,7 @@ def main() -> None:
             workers=workers,
             force_fp16=not args.native_bf16,
             skip_allocation=bool(args.shard_only),
+            ortho_package_v7=args.ortho_package_v7,
         )
         print(json.dumps({"shard": args.work.name, "wall_s": summary["wall_s"]}), flush=True)
         return
@@ -608,6 +653,20 @@ def main() -> None:
                 cmd.extend(["--flash-corpus-dir", str(args.flash_corpus_dir)])
             if args.native_bf16:
                 cmd.append("--native-bf16")
+            if args.rag_delta_cap is not None:
+                cmd.extend(["--rag-delta-cap", str(args.rag_delta_cap)])
+            if args.ortho_package_v7 is not None:
+                cmd.extend(
+                    [
+                        "--ortho-package-v7", str(args.ortho_package_v7),
+                        "--ortho-w-e2e", str(args.ortho_w_e2e),
+                        "--ortho-w-tc", str(args.ortho_w_tc),
+                        "--ortho-w-fwd40", str(args.ortho_w_fwd40),
+                        "--ortho-alpha-bilat", str(args.ortho_alpha_bilat),
+                        "--ortho-e2e-tta-mode", str(args.ortho_e2e_tta_mode),
+                        "--ortho-e2e-max-candidates", str(args.ortho_e2e_max_candidates),
+                    ]
+                )
             cuda_vis = "" if dev.lower() == "cpu" else dev
             env = {
                 **os.environ,
@@ -653,6 +712,7 @@ def main() -> None:
             force_fp16=not args.native_bf16,
             skip_allocation=False,
             device_str=devs[0] if len(devs) == 1 else None,
+            ortho_package_v7=args.ortho_package_v7,
         )
         shard_summaries.append(summary)
         decision_diag = summary.get("decision")
@@ -673,7 +733,8 @@ def main() -> None:
     stage_receipt = {
         "format": "casmi-v10-stage-v1",
         "zero_lgbm": True,
-        "zero_legacy_engines": True,
+        "zero_legacy_engines": not cfg.orthogonal_physics.enabled,
+        "orthogonal_physics": cfg.orthogonal_physics.to_dict(),
         "devices": devs,
         "write_stats": write_stats,
         "decision": decision_diag,

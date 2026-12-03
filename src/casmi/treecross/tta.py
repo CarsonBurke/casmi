@@ -90,7 +90,7 @@ def _transform_ce_tensor(
     if ce_mode == "stock":
         return ce
     out = ce.float().clone()
-    finite = torch.isfinite(out)
+    finite = torch.isfinite(out) & (out > 0.0)
     n_ce = finite.sum(dim=-1)
     is_nan = (n_ce == 0) & valid
     is_single = (n_ce == 1) & valid

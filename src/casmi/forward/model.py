@@ -333,7 +333,7 @@ class ConditionEncoder(nn.Module):
 
     def forward(self, adduct_id, lib_id, domain_id, mode, ce, precursor_mz, extra=None):
         """The normalised condition per spectrum; `extra` (spectra, d) joins the summed embeddings."""
-        known = torch.isfinite(ce)
+        known = torch.isfinite(ce) & (ce > 0.0)
         n = known.sum(1, keepdim=True).clamp(min=1)
         vals = torch.where(known, ce, torch.zeros_like(ce))
         has = (known.sum(1, keepdim=True) > 0).float()

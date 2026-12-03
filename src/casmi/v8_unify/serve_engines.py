@@ -257,7 +257,7 @@ def cap_query_spectra_for_pack(
         keys = []
         for s in uniq:
             ce_row = ce_arr[s]
-            fin = ce_row[np.isfinite(ce_row)]
+            fin = ce_row[np.isfinite(ce_row) & (ce_row > 0.0)]
             mce = float(fin.mean()) if len(fin) else -1.0
             keys.append((int(pol_arr[s]), int(add_arr[s]), mce, -int(npk_arr[s]), s))
         keys.sort()
@@ -908,7 +908,7 @@ def score_forward_tta_live(
         def _unit_regime(u) -> tuple[int, int, int]:
             sp = u[2]
             all_o = 0 if all(int(dom_arr[s]) in orb_ids for s in sp) else 1
-            n_fin = [int(np.isfinite(ce_arr[s]).sum()) for s in sp]
+            n_fin = [int((np.isfinite(ce_arr[s]) & (ce_arr[s] > 0.0)).sum()) for s in sp]
             has_n = 1 if any(c == 0 for c in n_fin) else 0
             has_s = 1 if any(c >= 2 for c in n_fin) else 0
             return (all_o, has_n, has_s)
@@ -1023,7 +1023,7 @@ def score_forward_tta_live(
             mat = np.empty((K_q, S_q), dtype=np.int64)
             for k_i, item_i in enumerate(item_list):
                 mat[k_i] = np.arange(first[item_i], first[item_i + 1], dtype=np.int64)
-            n_ce_s = np.isfinite(ce_store[u_s]).sum(axis=1)
+            n_ce_s = (np.isfinite(ce_store[u_s]) & (ce_store[u_s] > 0.0)).sum(axis=1)
             tta_d_s = np.array([DOM_TO_TTA.get(int(d), 1) for d in dom_store[u_s]], dtype=np.int64)
 
             L_4d = arr_out[mat[:, :, None, None], dom_ce_cols[None, None, :, :]].astype(np.float64)

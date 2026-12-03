@@ -88,6 +88,163 @@ def compute_compat_match_fracs_v2(
     return pol_frac, add_frac, ce_frac
 
 
+@njit(cache=True)
+def _extract_one_scan_peaks(
+    s_idx: int,
+    row: int,
+    mz_all: np.ndarray,
+    in_all: np.ndarray,
+    off_all: np.ndarray,
+    prec_all: np.ndarray,
+    ad_all: np.ndarray,
+    pol_tbl: np.ndarray,
+    p_max: int,
+    min_rel: float,
+    log101: float,
+    peak_feat: np.ndarray,
+    peak_mz: np.ndarray,
+    peak_nl: np.ndarray,
+    peak_mask: np.ndarray,
+) -> None:
+    p0 = off_all[row]
+    p1 = off_all[row + 1]
+    n_raw = p1 - p0
+    if n_raw <= 0:
+        return
+
+    pmz = float(prec_all[row])
+    pmz_ok = np.isfinite(pmz) and pmz > 0.0
+    ad = int(ad_all[row])
+    # Apply Filter C (mass defect) for singly-charged spectra (default when polarity != 0 or unknown)
+    use_defect = True
+    if ad >= 0 and ad < len(pol_tbl) and pol_tbl[ad] == 0:
+        use_defect = False
+
+    # Pass 1: apply SpecDenoise ABC with < min_peaks_keep(2) safety fallback
+    keep = np.zeros(n_raw, dtype=np.uint8)
+    n_fin = 0
+    n_keep = 0
+    w_keep = 0.0
+    for i in range(n_raw):
+        m = float(mz_all[p0 + i])
+        v = float(in_all[p0 + i])
+        if not (np.isfinite(m) and np.isfinite(v) and v > 0.0 and m > 0.0):
+            continue
+        n_fin += 1
+        ok = True
+        if pmz_ok:
+            delta = abs(m - pmz)
+            # Filter A: precursor ringing sidelobes
+            if delta > RINGING_MIN_DA and delta < RINGING_MAX_DA:
+                ok = False
+            # Filter B: above-precursor noise / C13 precursor isotopes
+            if m > pmz + ABOVE_PMZ_DA:
+                ok = False
+        if ok and use_defect:
+            # Filter C: chemically impossible mass defect (|charge| == 1)
+            frac = m - math.floor(m)
+            max_pos = DEFECT_POS_SLOPE * m + DEFECT_POS_INTERCEPT
+            max_neg = DEFECT_NEG_SLOPE * m + DEFECT_NEG_INTERCEPT
+            if frac > max_pos and frac < (1.0 - max_neg):
+                ok = False
+        if ok:
+            keep[i] = 1
+            n_keep += 1
+            w_keep += v
+
+    if n_fin == 0:
+        return
+
+    min_need = 2 if n_fin >= 2 else n_fin
+    if n_keep < min_need or w_keep <= 0.0:
+        # Safety fallback: keep all finite positive peaks
+        for i in range(n_raw):
+            m = float(mz_all[p0 + i])
+            v = float(in_all[p0 + i])
+            keep[i] = 1 if (np.isfinite(m) and np.isfinite(v) and v > 0.0 and m > 0.0) else 0
+
+    # Pass 2: find precursor peak (most intense within |mz - pmz| <= 0.05) and fragment base peak (< pmz - 1.6)
+    best_prec_i = -1
+    best_prec_v = 0.0
+    max_frag_v = 0.0
+    for i in range(n_raw):
+        if keep[i] == 0:
+            continue
+        m = float(mz_all[p0 + i])
+        v = float(in_all[p0 + i])
+        if pmz_ok and abs(m - pmz) <= 0.05:
+            if v > best_prec_v:
+                best_prec_v = v
+                best_prec_i = i
+        elif ((not pmz_ok) or (m < pmz - 1.6)) and v > max_frag_v:
+            max_frag_v = v
+
+    base_v = max_frag_v if max_frag_v > 0.0 else best_prec_v
+    if base_v <= 0.0:
+        return
+
+    thr = min_rel * base_v
+    # Collect eligible fragment peaks
+    frag_cnt = 0
+    for i in range(n_raw):
+        if keep[i] == 0 or i == best_prec_i:
+            continue
+        m = float(mz_all[p0 + i])
+        v = float(in_all[p0 + i])
+        if ((not pmz_ok) or (m < pmz - 1.6)) and v >= thr:
+            frag_cnt += 1
+
+    has_prec = 1 if best_prec_i >= 0 else 0
+    max_frags = p_max - has_prec
+    n_take_frag = frag_cnt if frag_cnt < max_frags else max_frags
+
+    out_pos = 0
+    if has_prec == 1 and out_pos < p_max:
+        m_p = float(mz_all[p0 + best_prec_i])
+        rel_p = min(best_prec_v / base_v, 5.0)
+        peak_mask[s_idx, out_pos] = True
+        peak_mz[s_idx, out_pos] = np.float32(m_p)
+        peak_nl[s_idx, out_pos] = np.float32(0.0)
+        peak_feat[s_idx, out_pos, 0] = np.float32(min(m_p / 1000.0, 2.0))
+        peak_feat[s_idx, out_pos, 1] = np.float32(0.0)
+        peak_feat[s_idx, out_pos, 2] = np.float32(math.log1p(100.0 * rel_p) / log101)
+        peak_feat[s_idx, out_pos, 3] = np.float32(min(rel_p, 2.0))
+        peak_feat[s_idx, out_pos, 4] = np.float32(1.0)
+        peak_feat[s_idx, out_pos, 5] = np.float32(0.0)
+        out_pos += 1
+
+    if n_take_frag > 0:
+        fm = np.empty(frag_cnt, dtype=np.float64)
+        neg_fv = np.empty(frag_cnt, dtype=np.float64)
+        k = 0
+        for i in range(n_raw):
+            if keep[i] == 0 or i == best_prec_i:
+                continue
+            m = float(mz_all[p0 + i])
+            v = float(in_all[p0 + i])
+            if ((not pmz_ok) or (m < pmz - 1.6)) and v >= thr:
+                fm[k] = m
+                neg_fv[k] = -(v / base_v)
+                k += 1
+
+        ord_f = np.argsort(neg_fv)
+        for rk in range(n_take_frag):
+            idx = ord_f[rk]
+            m_f = fm[idx]
+            rel_f = -neg_fv[idx]
+            nl_f = max(0.0, pmz - m_f) if pmz_ok else 0.0
+            peak_mask[s_idx, out_pos] = True
+            peak_mz[s_idx, out_pos] = np.float32(m_f)
+            peak_nl[s_idx, out_pos] = np.float32(nl_f)
+            peak_feat[s_idx, out_pos, 0] = np.float32(min(m_f / 1000.0, 2.0))
+            peak_feat[s_idx, out_pos, 1] = np.float32(min(nl_f / 1000.0, 2.0))
+            peak_feat[s_idx, out_pos, 2] = np.float32(math.log1p(100.0 * rel_f) / log101)
+            peak_feat[s_idx, out_pos, 3] = np.float32(min(rel_f, 2.0))
+            peak_feat[s_idx, out_pos, 4] = np.float32(0.0)
+            peak_feat[s_idx, out_pos, 5] = np.float32(float(rk) / float(p_max))
+            out_pos += 1
+
+
 @njit(parallel=True, cache=True)
 def _extract_denoised_top_peaks_kernel(
     scan_rows: np.ndarray,
@@ -116,148 +273,27 @@ def _extract_denoised_top_peaks_kernel(
     peak_mask = np.zeros((n_s, p_max), dtype=np.bool_)
     log101 = math.log(101.0)
 
+    # Delegate per-scan work to a non-parfor helper so Numba's parfor pass never
+    # lowers nested array expressions (`-fv`, `np.zeros`) inside `prange` (avoids
+    # LLVM parfor pointer corruption on 64-bit heaps).
     for s_idx in prange(n_s):
-        row = scan_rows[s_idx]
-        p0 = off_all[row]
-        p1 = off_all[row + 1]
-        n_raw = p1 - p0
-        if n_raw <= 0:
-            continue
-
-        pmz = float(prec_all[row])
-        pmz_ok = np.isfinite(pmz) and pmz > 0.0
-        ad = int(ad_all[row])
-        # Apply Filter C (mass defect) for singly-charged spectra (default when polarity != 0 or unknown)
-        use_defect = True
-        if ad >= 0 and ad < len(pol_tbl) and pol_tbl[ad] == 0:
-            use_defect = False
-
-        # Pass 1: apply SpecDenoise ABC with < min_peaks_keep(2) safety fallback
-        keep = np.zeros(n_raw, dtype=np.uint8)
-        n_fin = 0
-        n_keep = 0
-        w_keep = 0.0
-        for i in range(n_raw):
-            m = float(mz_all[p0 + i])
-            v = float(in_all[p0 + i])
-            if not (np.isfinite(m) and np.isfinite(v) and v > 0.0 and m > 0.0):
-                continue
-            n_fin += 1
-            ok = True
-            if pmz_ok:
-                delta = abs(m - pmz)
-                # Filter A: precursor ringing sidelobes
-                if delta > RINGING_MIN_DA and delta < RINGING_MAX_DA:
-                    ok = False
-                # Filter B: above-precursor noise / C13 precursor isotopes
-                if m > pmz + ABOVE_PMZ_DA:
-                    ok = False
-            if ok and use_defect:
-                # Filter C: chemically impossible mass defect (|charge| == 1)
-                frac = m - math.floor(m)
-                max_pos = DEFECT_POS_SLOPE * m + DEFECT_POS_INTERCEPT
-                max_neg = DEFECT_NEG_SLOPE * m + DEFECT_NEG_INTERCEPT
-                if frac > max_pos and frac < (1.0 - max_neg):
-                    ok = False
-            if ok:
-                keep[i] = 1
-                n_keep += 1
-                w_keep += v
-
-        if n_fin == 0:
-            continue
-
-        min_need = 2 if n_fin >= 2 else n_fin
-        if n_keep < min_need or w_keep <= 0.0:
-            # Safety fallback: keep all finite positive peaks
-            for i in range(n_raw):
-                m = float(mz_all[p0 + i])
-                v = float(in_all[p0 + i])
-                keep[i] = 1 if (np.isfinite(m) and np.isfinite(v) and v > 0.0 and m > 0.0) else 0
-
-        # Pass 2: find precursor peak (most intense within |mz - pmz| <= 0.05) and fragment base peak (< pmz - 1.6)
-        best_prec_i = -1
-        best_prec_v = 0.0
-        max_frag_v = 0.0
-        n_frag = 0
-        for i in range(n_raw):
-            if keep[i] == 0:
-                continue
-            m = float(mz_all[p0 + i])
-            v = float(in_all[p0 + i])
-            if pmz_ok and abs(m - pmz) <= 0.05:
-                if v > best_prec_v:
-                    best_prec_v = v
-                    best_prec_i = i
-            elif (not pmz_ok) or (m < pmz - 1.6):
-                n_frag += 1
-                if v > max_frag_v:
-                    max_frag_v = v
-
-        base_v = max_frag_v if max_frag_v > 0.0 else best_prec_v
-        if base_v <= 0.0:
-            continue
-
-        thr = min_rel * base_v
-        # Collect eligible fragment peaks
-        frag_cnt = 0
-        for i in range(n_raw):
-            if keep[i] == 0 or i == best_prec_i:
-                continue
-            m = float(mz_all[p0 + i])
-            v = float(in_all[p0 + i])
-            if ((not pmz_ok) or (m < pmz - 1.6)) and v >= thr:
-                frag_cnt += 1
-
-        has_prec = 1 if best_prec_i >= 0 else 0
-        max_frags = p_max - has_prec
-        n_take_frag = frag_cnt if frag_cnt < max_frags else max_frags
-
-        out_pos = 0
-        if has_prec == 1 and out_pos < p_max:
-            m_p = float(mz_all[p0 + best_prec_i])
-            rel_p = min(best_prec_v / base_v, 5.0)
-            peak_mask[s_idx, out_pos] = True
-            peak_mz[s_idx, out_pos] = np.float32(m_p)
-            peak_nl[s_idx, out_pos] = np.float32(0.0)
-            peak_feat[s_idx, out_pos, 0] = np.float32(min(m_p / 1000.0, 2.0))
-            peak_feat[s_idx, out_pos, 1] = np.float32(0.0)
-            peak_feat[s_idx, out_pos, 2] = np.float32(math.log1p(100.0 * rel_p) / log101)
-            peak_feat[s_idx, out_pos, 3] = np.float32(min(rel_p, 2.0))
-            peak_feat[s_idx, out_pos, 4] = np.float32(1.0)
-            peak_feat[s_idx, out_pos, 5] = np.float32(0.0)
-            out_pos += 1
-
-        if n_take_frag > 0:
-            fm = np.empty(frag_cnt, dtype=np.float64)
-            fv = np.empty(frag_cnt, dtype=np.float64)
-            k = 0
-            for i in range(n_raw):
-                if keep[i] == 0 or i == best_prec_i:
-                    continue
-                m = float(mz_all[p0 + i])
-                v = float(in_all[p0 + i])
-                if ((not pmz_ok) or (m < pmz - 1.6)) and v >= thr:
-                    fm[k] = m
-                    fv[k] = v / base_v
-                    k += 1
-
-            ord_f = np.argsort(-fv)
-            for rk in range(n_take_frag):
-                idx = ord_f[rk]
-                m_f = fm[idx]
-                rel_f = fv[idx]
-                nl_f = max(0.0, pmz - m_f) if pmz_ok else 0.0
-                peak_mask[s_idx, out_pos] = True
-                peak_mz[s_idx, out_pos] = np.float32(m_f)
-                peak_nl[s_idx, out_pos] = np.float32(nl_f)
-                peak_feat[s_idx, out_pos, 0] = np.float32(min(m_f / 1000.0, 2.0))
-                peak_feat[s_idx, out_pos, 1] = np.float32(min(nl_f / 1000.0, 2.0))
-                peak_feat[s_idx, out_pos, 2] = np.float32(math.log1p(100.0 * rel_f) / log101)
-                peak_feat[s_idx, out_pos, 3] = np.float32(min(rel_f, 2.0))
-                peak_feat[s_idx, out_pos, 4] = np.float32(0.0)
-                peak_feat[s_idx, out_pos, 5] = np.float32(float(rk) / float(p_max))
-                out_pos += 1
+        _extract_one_scan_peaks(
+            s_idx,
+            int(scan_rows[s_idx]),
+            mz_all,
+            in_all,
+            off_all,
+            prec_all,
+            ad_all,
+            pol_tbl,
+            p_max,
+            min_rel,
+            log101,
+            peak_feat,
+            peak_mz,
+            peak_nl,
+            peak_mask,
+        )
 
     return peak_feat, peak_mz, peak_nl, peak_mask
 

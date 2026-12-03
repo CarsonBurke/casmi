@@ -241,7 +241,7 @@ def transform_ce_slots(
         return s_ce
     ce = s_ce.float().clone()
     Su, M = ce.shape
-    finite = torch.isfinite(ce)
+    finite = torch.isfinite(ce) & (ce > 0.0)
     n_ce = finite.sum(dim=1)
     is_nan = (n_ce == 0) & u_valid
     is_single = (n_ce == 1) & u_valid
@@ -404,7 +404,7 @@ def _override_stepped_log_pi(
     """Adjust stepped-CE mixture weights `log_pi` (e.g. low-energy or high-energy tilted)."""
     if mode not in ("step_low_pi", "step_high_pi"):
         return spec
-    finite = torch.isfinite(s_ce)
+    finite = torch.isfinite(s_ce) & (s_ce > 0.0)
     n_ce = finite.sum(dim=1)
     is_stepped = (n_ce >= 2) & u_valid
     if not bool(is_stepped.any()):
@@ -1274,7 +1274,7 @@ def infer_per_scan_ce_em_e2e(
     """
     s_ce = scache.v_base["s_ce"]
     u_valid = scache.q_index["u_valid"]
-    n_ce = torch.isfinite(s_ce).sum(dim=1)
+    n_ce = (torch.isfinite(s_ce) & (s_ce > 0.0)).sum(dim=1)
     is_nan = (n_ce == 0) & u_valid
     if not bool(is_nan.any()):
         return s_ce, None
@@ -1509,7 +1509,7 @@ def score_e2e_tta_prod_v1(
 
     # Determine per-query CE regime strictly from query-only `s_ce` (zero candidate dependence!)
     s_ce = scache.v_base["s_ce"]
-    n_ce_slot = torch.isfinite(s_ce).sum(dim=1)  # (Su,)
+    n_ce_slot = (torch.isfinite(s_ce) & (s_ce > 0.0)).sum(dim=1)  # (Su,)
     B_q, K = res_stock.score.shape
     dev = res_stock.score.device
     if pre is not None:

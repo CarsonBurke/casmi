@@ -605,5 +605,196 @@ def test_eval_h1_np500_w1_specembed_v2_cli_plumbing(tmp_path) -> None:
     assert mapped["key"].to_list() == ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"]
 
 
+def test_v105_consensus_100pct_coverage_zero_nan_and_swapguard_invariance() -> None:
+    """`v10.5` consensus enforces 100.0% finite coverage, strips legacy cols, and is permutation/affine invariant."""
+    import pytest
 
+    from casmi.v10_native.serve import (
+        OrthogonalPhysicsConfig,
+        allocate_v10_native_slots,
+        compute_fwd40_bilat,
+        fuse_orthogonal_physics_consensus,
+        sanitize_v10_slots,
+    )
+
+    smiles_pool = ["CCO", "CCCO", "CCCCO", "CC(C)O", "CC(=O)O", "CCOC", "CCC(=O)O", "CCN"]
+    rows = []
+    rng = np.random.default_rng(7)
+    for qid in (0, 1):
+        for i, smi in enumerate(smiles_pool):
+            is_hyp = i >= 5
+            rows.append(
+                {
+                    "qid": qid,
+                    "ik14": f"IK{qid}_{i:02d}",
+                    "smiles": smi,
+                    "member": not is_hyp,
+                    "written": i == 7,
+                    "hyp": is_hyp,
+                    "q": float(rng.normal(-5.0, 1.0)),
+                    "prior": -10.0,
+                    "f0": -2.0 if i % 2 == 0 else -3.0,
+                    "specuni_rag": float(rng.normal(0.0, 2.0)),
+                    "specuni_p_absent": 0.15 if qid == 0 else 0.75,
+                    "phys_e2e_tta": float(rng.normal(1.0, 3.0)),
+                    "phys_tc_tta_norag": float(rng.normal(-2.0, 0.5)),
+                    "phys_fwd40_tta_ll": float(rng.normal(-50.0, 8.0)),
+                    "phys_fwd40_unm_sum": float(np.clip(rng.uniform(0.0, 1.05), 0.0, 1.05)),
+                    # Legacy forbidden columns that MUST still be stripped on entry!
+                    "s2": 999.0 if i == 0 else -999.0,
+                    "e2e_score": -1234.0,
+                    "tc_rag": 5678.0,
+                    "fwd40_bilat": -4321.0,
+                }
+            )
+    df = pl.DataFrame(rows)
+    bilat = compute_fwd40_bilat(
+        df["phys_fwd40_tta_ll"].to_numpy(),
+        df["phys_fwd40_unm_sum"].to_numpy(),
+        alpha_bilat=1.0,
+    )
+    assert np.isfinite(bilat).all()
+    df = df.with_columns(pl.Series("phys_fwd40_bilat", bilat, dtype=pl.Float64))
+
+    # sanitize_v10_slots strips legacy partial-coverage cols while preserving v10.5 100%-coverage phys_* cols
+    san = sanitize_v10_slots(df)
+    for legacy_c in ("s2", "e2e_score", "tc_rag", "fwd40_bilat"):
+        assert legacy_c not in san.columns
+    for clean_c in ("phys_e2e_tta", "phys_tc_tta_norag", "phys_fwd40_bilat"):
+        assert clean_c in san.columns
+
+    cfg = OrthogonalPhysicsConfig(enabled=True, w_e2e=0.30, w_tc=0.15, w_fwd40=0.30)
+    cons_df, tel = fuse_orthogonal_physics_consensus(san, cfg)
+    assert tel["coverage"] == 1.0 and tel["nan_count"] == 0
+    assert np.isfinite(cons_df["phys_consensus"].to_numpy()).all()
+
+    # Exact permutation + positive affine invariance (SwapGuard mathematical invariant)
+    perm_idx = rng.permutation(san.height).tolist()
+    san_aff = san[perm_idx].with_columns(
+        (pl.col("phys_e2e_tta") * 3.7 + 42.0).alias("phys_e2e_tta"),
+        (pl.col("phys_tc_tta_norag") * 0.25 - 17.5).alias("phys_tc_tta_norag"),
+        (pl.col("phys_fwd40_bilat") * 2.1 + 99.0).alias("phys_fwd40_bilat"),
+    )
+    cons_perm, _ = fuse_orthogonal_physics_consensus(san_aff, cfg)
+    inv_order = np.argsort(perm_idx)
+    np.testing.assert_allclose(
+        cons_df["phys_consensus"].to_numpy(),
+        cons_perm["phys_consensus"].to_numpy()[inv_order],
+        atol=1e-12,
+        rtol=1e-12,
+    )
+
+    # Downstream allocate_v10_native_slots produces 0 NaNs & 0 dup metric_keys
+    sc, top25, _, diag = allocate_v10_native_slots(cons_df, top_slots=25, workers=1)
+    assert np.isfinite(sc).all()
+    assert diag["used_phys_consensus"] is True
+    assert diag["dup_metric_key_qids"] == 0
+    assert top25.height == 2
+
+    # Partial coverage / single NaN MUST raise RuntimeError (zero partial-coverage tail bias!)
+    bad_e2e = san["phys_e2e_tta"].to_numpy().copy()
+    bad_e2e[3] = np.nan
+    with pytest.raises(RuntimeError, match="100.0% finite"):
+        fuse_orthogonal_physics_consensus(san.with_columns(pl.Series("phys_e2e_tta", bad_e2e)), cfg)
+
+
+def test_v105_ce_zero_equals_nan_across_all_three_engines() -> None:
+    """`CE=0.0` sentinel produces bit-identical tensors to `CE=NaN` in Forward, IsoFormer (E2E), and TreeCross."""
+    import torch
+
+    from casmi.forward.kinetics import Acquisition
+    from casmi.forward.model import ConditionEncoder, ForwardConfig
+    from casmi.forward.tta import extract_stepped_components
+    from casmi.isoformer.model import _ce_features, _scan_pair_features
+    from casmi.isoformer.tta import transform_ce_slots
+    from casmi.treecross.tta import _transform_ce_tensor
+
+    ce_nan = torch.tensor(
+        [
+            [float("nan"), float("nan"), float("nan"), float("nan"), float("nan"), float("nan")],
+            [20.0, float("nan"), float("nan"), float("nan"), float("nan"), float("nan")],
+            [20.0, 40.0, 60.0, float("nan"), float("nan"), float("nan")],
+        ],
+        dtype=torch.float32,
+    )
+    ce_zero = ce_nan.clone()
+    ce_zero[0, 0] = 0.0
+    ce_zero[0, 1] = -1.0  # non-positive sentinel too
+
+    # 1. Forward: ConditionEncoder, Acquisition.energies, extract_stepped_components
+    torch.manual_seed(0)
+    fcfg = ForwardConfig(d_model=32, n_adducts=8)
+    cond = ConditionEncoder(fcfg).eval()
+    adduct = torch.tensor([0, 1, 2], dtype=torch.long)
+    lib_id = torch.tensor([0, 0, 0], dtype=torch.long)
+    dom = torch.tensor([0, 1, 2], dtype=torch.long)
+    mode = torch.tensor([1, 1, 0], dtype=torch.long)
+    pmz = torch.tensor([250.0, 350.0, 450.0], dtype=torch.float32)
+    with torch.no_grad():
+        c_nan = cond(adduct, lib_id, dom, mode, ce_nan, pmz)
+        c_zero = cond(adduct, lib_id, dom, mode, ce_zero, pmz)
+    assert torch.equal(c_nan, c_zero), "Forward ConditionEncoder diverged on CE=0.0 vs CE=NaN"
+
+    acq = Acquisition(adducts=("[M+H]+", "[M-H]-")).eval()
+    cls = torch.tensor([0, 0, 0], dtype=torch.long)
+    with torch.no_grad():
+        u1_n, u2_n, lp_n = acq.energies(ce_nan, pmz.double(), dom, cls)
+        u1_z, u2_z, lp_z = acq.energies(ce_zero, pmz.double(), dom, cls)
+    assert torch.equal(u1_n, u1_z) and torch.equal(u2_n, u2_z) and torch.equal(lp_n, lp_z)
+
+    sc_n, sv_n, mm_n = extract_stepped_components(ce_nan)
+    sc_z, sv_z, mm_z = extract_stepped_components(ce_zero)
+    assert mm_n == mm_z and torch.equal(sv_n, sv_z)
+    assert torch.equal(sc_n[sv_n], sc_z[sv_z])
+
+    # 2. IsoFormer (E2E): _ce_features, _scan_pair_features, transform_ce_slots
+    f_nan = _ce_features(ce_nan, pmz)
+    f_zero = _ce_features(ce_zero, pmz)
+    assert torch.equal(f_nan, f_zero), "IsoFormer _ce_features diverged on CE=0.0 vs CE=NaN"
+
+    sp_nan = _scan_pair_features(adduct[None, :], mode[None, :], ce_nan[None, :, :])
+    sp_zero = _scan_pair_features(adduct[None, :], mode[None, :], ce_zero[None, :, :])
+    assert torch.equal(sp_nan, sp_zero), "IsoFormer _scan_pair_features diverged on CE=0.0 vs CE=NaN"
+
+    u_valid = torch.tensor([True, True, True])
+    tf_nan = transform_ce_slots(ce_nan, u_valid, ce_mode="fill_nan", ce_value=30.0)
+    tf_zero = transform_ce_slots(ce_zero, u_valid, ce_mode="fill_nan", ce_value=30.0)
+    assert float(tf_zero[0, 0]) == 30.0
+    assert torch.equal(torch.isnan(tf_nan), torch.isnan(tf_zero))
+    assert torch.equal(tf_nan[~torch.isnan(tf_nan)], tf_zero[~torch.isnan(tf_zero)])
+
+    # 3. TreeCross-TTA: _transform_ce_tensor
+    tc_nan = _transform_ce_tensor(ce_nan, u_valid, ce_mode="fill_nan", ce_value=30.0)
+    tc_zero = _transform_ce_tensor(ce_zero, u_valid, ce_mode="fill_nan", ce_value=30.0)
+    assert float(tc_zero[0, 0]) == 30.0
+    assert torch.equal(torch.isnan(tc_nan), torch.isnan(tc_zero))
+    assert torch.equal(tc_nan[~torch.isnan(tc_nan)], tc_zero[~torch.isnan(tc_zero)])
+
+
+def test_v105_align_hybrid_queries_to_capped_preserves_other_shards(tmp_path) -> None:
+    """2-shard safe `max_scans=16` alignment keeps active shard capped and non-shard qids intact for `live_donors`."""
+    from casmi.v10_native.serve import _align_hybrid_queries_to_capped
+
+    hq = pl.DataFrame(
+        {
+            "qid": [10, 20, 30],
+            "spectra": [list(range(24)), list(range(100, 105)), list(range(200, 225))],
+        }
+    )
+    hq_path = tmp_path / "hq.parquet"
+    hq.write_parquet(hq_path)
+
+    # Shard 0 owns qids 10 (capped to 16) and 20 (untouched 5); qid 30 belongs to shard 1
+    q_sub_shard0 = pl.DataFrame(
+        {
+            "qid": [10, 20],
+            "spectra": [list(range(16)), list(range(100, 105))],
+        }
+    )
+    out_p = _align_hybrid_queries_to_capped(hq_path, q_sub_shard0, tmp_path / "hq_aligned.parquet")
+    aligned = pl.read_parquet(out_p).sort("qid")
+    assert aligned["qid"].to_list() == [10, 20, 30]
+    assert aligned["spectra"].to_list()[0] == list(range(16))
+    assert aligned["spectra"].to_list()[1] == list(range(100, 105))
+    assert aligned["spectra"].to_list()[2] == list(range(200, 225))
 
