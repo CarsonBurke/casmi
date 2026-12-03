@@ -772,7 +772,8 @@ def restore_compile_caches(report: dict | None, tree: Path) -> None:
             stamp(f"compile caches IGNORED: built under another runtime {differs}; every compile is built")
             return
         root = manifest.parent
-        verify(root, "compile caches", streamed=frozenset(r["archive"] for r in header["roots"].values()))
+        if (root / "casmi-release.json").is_file():
+            verify(root, "compile caches", streamed=frozenset(r["archive"] for r in header["roots"].values()))
         roots = compile_roots(report, tree)
         need = sum(entry.get("expanded_bytes", entry["bytes"]) for entry in header["roots"].values())
         if (free := shutil.disk_usage(next(p for p in (tree, *tree.parents) if p.exists())).free) < need + (16 << 30):
@@ -1030,9 +1031,11 @@ def run_v10_release_stage(
                     k: v10_header[k]
                     for k in (
                         "arm_name",
+                        "rag_mode",
                         "git_head",
                         "specuni_relpaths",
                         "c1_relpath",
+                        "c1_min_prob",
                         "specembed_relpath",
                         "top_k",
                         "orthogonal_physics",
@@ -1061,8 +1064,6 @@ def run_v10_release_stage(
             "--library-gnps", str(v10_local / v10_header["library_gnps_relpath"]),
             "--specuni-ckpt", ",".join(specuni_paths),
             "--c1-ckpt", str(v10_local / v10_header["c1_relpath"]),
-            "--specembed-ckpt", str(v10_local / v10_header["specembed_relpath"]),
-            "--specembed-index", str(v10_local / v10_header["specembed_index_relpath"]),
             "--sample", str(sample),
             "--fallback-csv", str(out),
             "--work", str(v10_work),
@@ -1075,15 +1076,24 @@ def run_v10_release_stage(
             "--batch-queries", str(v10_header.get("batch_queries", 2)),
             "--max-scans", str(v10_header.get("max_scans", 16)),
         ]
+        if v10_header.get("c1_min_prob") is not None:
+            cmd.extend(["--c1-min-prob", str(v10_header["c1_min_prob"])])
+        if v10_header.get("specembed_relpath") and v10_header.get("specembed_index_relpath"):
+            cmd.extend(
+                [
+                    "--specembed-ckpt", str(v10_local / v10_header["specembed_relpath"]),
+                    "--specembed-index", str(v10_local / v10_header["specembed_index_relpath"]),
+                ]
+            )
         if v10_header.get("rag_delta_cap") is not None:
             cmd.extend(["--rag-delta-cap", str(v10_header["rag_delta_cap"])])
         if ortho_enabled and pkg_v7_local is not None:
             cmd.extend(
                 [
                     "--ortho-package-v7", str(pkg_v7_local),
-                    "--ortho-w-e2e", str(ortho_cfg.get("w_e2e", 0.30)),
-                    "--ortho-w-tc", str(ortho_cfg.get("w_tc", 0.15)),
-                    "--ortho-w-fwd40", str(ortho_cfg.get("w_fwd40", 0.30)),
+                    "--ortho-w-e2e", str(ortho_cfg.get("w_e2e", 0.0)),
+                    "--ortho-w-tc", str(ortho_cfg.get("w_tc", 0.20)),
+                    "--ortho-w-fwd40", str(ortho_cfg.get("w_fwd40", 0.25)),
                     "--ortho-alpha-bilat", str(ortho_cfg.get("alpha_bilat", 1.0)),
                     "--ortho-e2e-tta-mode", str(ortho_cfg.get("e2e_tta_mode", "fast_v1")),
                     "--ortho-e2e-max-candidates", str(ortho_cfg.get("e2e_max_candidates", 96)),

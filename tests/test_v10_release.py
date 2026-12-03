@@ -1077,3 +1077,102 @@ def test_v105_merge_shards_bit_exact_parity_and_v7_ortho_localize(tmp_path: Path
         kmod.TREE = old_tree
 
 
+def test_v105_flash_only_staging_and_compile_cache_restore_without_release_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Flash-only RAG staging omits SpecEmbed bloat; restore_compile_caches works without casmi-release.json."""
+    import hashlib
+    import tarfile
+
+    monkeypatch.delenv("TORCHINDUCTOR_CACHE_DIR", raising=False)
+    monkeypatch.delenv("TRITON_CACHE_DIR", raising=False)
+
+    from scripts.v10_release.build_kaggle_v10 import LIBRARY_STORE_FILES, stage_v10_dataset
+
+    # 1. Stage a tiny Flash-only v10.5-PureOrtho bundle (no SpecEmbed!)
+    fake_ckpt = tmp_path / "su_m0.pt"
+    fake_ckpt.write_bytes(b"specuni-weights")
+    fake_c1_dir = tmp_path / "peakformer_v3"
+    fake_c1_dir.mkdir()
+    fake_c1 = fake_c1_dir / "best.pt"
+    fake_c1.write_bytes(b"c1-weights")
+    fake_lib = tmp_path / "library_open_v2"
+    (fake_lib / "spectra_store").mkdir(parents=True)
+    (fake_lib / "structures.parquet").write_bytes(b"struct")
+    for fname in LIBRARY_STORE_FILES:
+        (fake_lib / "spectra_store" / fname).write_bytes(b"store")
+
+    out_bundle = tmp_path / "staged_v10"
+    stage_v10_dataset(
+        repo_root=REPO_ROOT,
+        arm_name="v105-pure-ortho",
+        specuni_ckpts=[("m0", fake_ckpt)],
+        c1_ckpt=fake_c1,
+        library_gnps_dir=fake_lib,
+        out_dir=out_bundle,
+        specembed_ckpt=None,
+        specembed_index_dir=None,
+        c1_min_prob=0.70,
+        orthogonal_physics={"enabled": True, "w_e2e": 0.0, "w_tc": 0.20, "w_fwd40": 0.25, "alpha_bilat": 1.0},
+    )
+    assert not (out_bundle / "specembed").exists(), "Flash-only bundle must NOT stage specembed/ files"
+    hdr = json.loads((out_bundle / "casmi-v10-release.json").read_text())
+    assert hdr["rag_mode"] == "flash_only"
+    assert hdr["specembed_relpath"] is None
+    assert hdr["specembed_index_relpath"] is None
+    assert hdr["c1_min_prob"] == 0.70
+    assert hdr["orthogonal_physics"]["w_e2e"] == 0.0
+    assert hdr["orthogonal_physics"]["w_tc"] == 0.20
+    assert hdr["orthogonal_physics"]["w_fwd40"] == 0.25
+
+    # 2. Verify kernel `verify()` + `restore_compile_caches` without `casmi-release.json`
+    kernel_p = REPO_ROOT / "kaggle/v10_release/casmi_arm_v10_release.py"
+    spec = importlib.util.spec_from_file_location("casmi_arm_v105_flash_mod", kernel_p)
+    assert spec is not None and spec.loader is not None
+    kmod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kmod)
+    kmod.verify(out_bundle, "v10-release bundle")
+
+    cc_input = tmp_path / "cc_input"
+    cc_ds = cc_input / "casmi-compile-cache-t4x2"
+    cc_ds.mkdir(parents=True)
+    payload_src = tmp_path / "payload_src"
+    payload_src.mkdir()
+    (payload_src / "cached_kernel.bin").write_bytes(b"triton-cubin")
+    arc_p = cc_ds / "0.bin"
+    with tarfile.open(arc_p, "w") as tf:
+        tf.add(payload_src / "cached_kernel.bin", arcname="cached_kernel.bin")
+    arc_sha = hashlib.sha256(arc_p.read_bytes()).hexdigest()
+
+    dst_inductor = tmp_path / "dst_inductor"
+    dst_triton = tmp_path / "dst_triton"
+    fake_report = {
+        "torch": "2.14.1+cu130",
+        "torch_git": "abc",
+        "cuda": "13.0",
+        "packages": {"triton": "3.8.0"},
+        "python": "cpython-312",
+        "machine": "x86_64",
+        "devices": [{"name": "Tesla T4", "capability": [7, 5]}],
+        "caches": {"inductor": str(dst_inductor), "triton": str(dst_triton)},
+    }
+    (cc_ds / kmod.COMPILE_CACHE).write_text(
+        json.dumps(
+            {
+                "binding": kmod.compile_binding(fake_report),
+                "roots": {"inductor": {"archive": "0.bin", "path": str(dst_inductor), "bytes": arc_p.stat().st_size, "sha256": arc_sha}},
+            }
+        )
+    )
+    assert not (cc_ds / "casmi-release.json").exists()
+
+    old_input = kmod.INPUT
+    try:
+        kmod.INPUT = cc_input
+        kmod.restore_compile_caches(fake_report, tmp_path / "tree")
+        assert (dst_inductor / "cached_kernel.bin").read_bytes() == b"triton-cubin"
+    finally:
+        kmod.INPUT = old_input
+
+
+

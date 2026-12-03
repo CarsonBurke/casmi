@@ -256,10 +256,11 @@ def stage_v10_dataset(
     arm_name: str,
     specuni_ckpts: list[tuple[str, Path]],
     c1_ckpt: Path,
-    specembed_ckpt: Path,
-    specembed_index_dir: Path,
     library_gnps_dir: Path,
     out_dir: Path,
+    specembed_ckpt: Path | None = None,
+    specembed_index_dir: Path | None = None,
+    c1_min_prob: float = 0.70,
     dataset_slug: str = DATASET_SLUG,
     orthogonal_physics: dict[str, object] | None = None,
     rag_delta_cap: float | None = None,
@@ -267,13 +268,23 @@ def stage_v10_dataset(
     for tag, p in specuni_ckpts:
         if not p.is_file():
             raise FileNotFoundError(f"Missing SpecUni checkpoint ({tag}): {p}")
-    for label, p in (
+    use_specembed = specembed_ckpt is not None or specembed_index_dir is not None
+    if use_specembed and (specembed_ckpt is None or specembed_index_dir is None):
+        raise ValueError("Both specembed_ckpt and specembed_index_dir must be set together (or both None for Flash-only RAG)")
+    req_checks: list[tuple[str, Path]] = [
         ("c1_ckpt", c1_ckpt),
-        ("specembed_ckpt", specembed_ckpt),
-        ("specembed_index/embeddings.npy", specembed_index_dir / "embeddings.npy"),
-        ("specembed_index/keys.parquet", specembed_index_dir / "keys.parquet"),
         ("library_gnps/structures.parquet", library_gnps_dir / "structures.parquet"),
-    ):
+    ]
+    if use_specembed:
+        assert specembed_ckpt is not None and specembed_index_dir is not None
+        req_checks.extend(
+            [
+                ("specembed_ckpt", specembed_ckpt),
+                ("specembed_index/embeddings.npy", specembed_index_dir / "embeddings.npy"),
+                ("specembed_index/keys.parquet", specembed_index_dir / "keys.parquet"),
+            ]
+        )
+    for label, p in req_checks:
         if not p.is_file():
             raise FileNotFoundError(f"Missing {label}: {p}")
     for fname in LIBRARY_STORE_FILES:
@@ -357,17 +368,21 @@ def stage_v10_dataset(
     _reflink_or_copy(c1_ckpt, staging / c1_rel)
     artifacts[c1_rel] = _sha256_file(staging / c1_rel)
 
-    se_rel = f"specembed/{specembed_ckpt.parent.name}/{specembed_ckpt.name}"
-    _reflink_or_copy(specembed_ckpt, staging / se_rel)
-    artifacts[se_rel] = _sha256_file(staging / se_rel)
+    se_rel: str | None = None
+    se_idx_rel: str | None = None
+    if use_specembed:
+        assert specembed_ckpt is not None and specembed_index_dir is not None
+        se_rel = f"specembed/{specembed_ckpt.parent.name}/{specembed_ckpt.name}"
+        _reflink_or_copy(specembed_ckpt, staging / se_rel)
+        artifacts[se_rel] = _sha256_file(staging / se_rel)
 
-    se_idx_rel = f"specembed/{specembed_index_dir.name}"
-    for fname in ("embeddings.npy", "keys.parquet", "meta.json"):
-        src_f = specembed_index_dir / fname
-        if src_f.is_file():
-            rel = f"{se_idx_rel}/{fname}"
-            _reflink_or_copy(src_f, staging / rel)
-            artifacts[rel] = _sha256_file(staging / rel)
+        se_idx_rel = f"specembed/{specembed_index_dir.name}"
+        for fname in ("embeddings.npy", "keys.parquet", "meta.json"):
+            src_f = specembed_index_dir / fname
+            if src_f.is_file():
+                rel = f"{se_idx_rel}/{fname}"
+                _reflink_or_copy(src_f, staging / rel)
+                artifacts[rel] = _sha256_file(staging / rel)
 
     lib_rel = library_gnps_dir.name
     _reflink_or_copy(library_gnps_dir / "structures.parquet", staging / lib_rel / "structures.parquet")
@@ -383,6 +398,7 @@ def stage_v10_dataset(
     header = {
         "format": "casmi-v10-release-v1",
         "arm_name": arm_name,
+        "rag_mode": "union_specembed" if use_specembed else "flash_only",
         "zero_lgbm": True,
         "zero_legacy_engines": not ortho_enabled,
         "zero_nist": True,
@@ -390,6 +406,7 @@ def stage_v10_dataset(
         "git_head": _git_head(repo_root),
         "specuni_relpaths": specuni_relpaths,
         "c1_relpath": c1_rel,
+        "c1_min_prob": float(c1_min_prob),
         "specembed_relpath": se_rel,
         "specembed_index_relpath": se_idx_rel,
         "library_gnps_relpath": lib_rel,
@@ -424,7 +441,7 @@ def stage_v10_dataset(
 
     # 7. Write dataset-metadata.json (private Kaggle dataset)
     meta = {
-        "title": "CASMI v10 Release (Pure v10-Native + Library Open v2 + SpecEmbed-ANN + C1PeakFormer v3)",
+        "title": "CASMI v10 Release (v10.5-PureOrtho + Library Open v2 + C1PeakFormer v3)",
         "id": dataset_slug,
         "licenses": [{"name": "CC0-1.0"}],
         "isPrivate": True,
@@ -465,10 +482,16 @@ def main() -> None:
         help="tag=path pairs for the 4 winning SpecUni checkpoints (repeatable)",
     )
     ap.add_argument("--c1-ckpt", type=Path, default=ROOT / "runs/c1_matcher/peakformer_v3/best.pt")
+    ap.add_argument("--c1-min-prob", type=float, default=0.70)
+    ap.add_argument(
+        "--use-specembed",
+        action="store_true",
+        help="Stage legacy SpecEmbed-ANN Union RAG (+223 MiB). Default: Flash-only RAG (zero SpecEmbed bloat).",
+    )
     ap.add_argument(
         "--specembed-v2",
         action="store_true",
-        help="Use SpecEmbed-ANN v2 defaults (runs/analogs/specembed_ann_v2/best.pt + specembed_ann_v2_library_open_v2)",
+        help="Use SpecEmbed-ANN v2 defaults (implies --use-specembed)",
     )
     ap.add_argument("--specembed-ckpt", type=Path, default=None)
     ap.add_argument("--specembed-index", type=Path, default=None)
@@ -479,27 +502,34 @@ def main() -> None:
     ap.add_argument(
         "--orthogonal-physics",
         action="store_true",
-        help="Enable v10.5 100%-coverage orthogonal physics consensus (loads 3 checkpoints from marvintmb/casmi-package-v7 without bloating casmi-v10-release)",
+        help="Enable v10.5 100%-coverage orthogonal physics consensus (loads checkpoints from marvintmb/casmi-package-v7 without bloating casmi-v10-release)",
     )
-    ap.add_argument("--ortho-w-e2e", type=float, default=0.30)
-    ap.add_argument("--ortho-w-tc", type=float, default=0.15)
-    ap.add_argument("--ortho-w-fwd40", type=float, default=0.30)
+    ap.add_argument("--ortho-w-e2e", type=float, default=0.0)
+    ap.add_argument("--ortho-w-tc", type=float, default=0.20)
+    ap.add_argument("--ortho-w-fwd40", type=float, default=0.25)
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0)
     ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
     ap.add_argument("--ortho-e2e-max-candidates", type=int, default=96)
     args = ap.parse_args()
 
-    specembed_ckpt = args.specembed_ckpt or (
-        ROOT / ("runs/analogs/specembed_ann_v2/best.pt" if args.specembed_v2 else "runs/analogs/specembed_ann_v1/best.pt")
+    want_specembed = bool(
+        args.use_specembed or args.specembed_v2 or args.specembed_ckpt is not None or args.specembed_index is not None
     )
-    specembed_index = args.specembed_index or (
-        ROOT
-        / (
-            "data/cache/specembed_ann_v2_library_open_v2"
-            if args.specembed_v2
-            else "data/cache/specembed_ann_v1_library_open_v2"
+    if want_specembed:
+        specembed_ckpt: Path | None = args.specembed_ckpt or (
+            ROOT / ("runs/analogs/specembed_ann_v2/best.pt" if args.specembed_v2 else "runs/analogs/specembed_ann_v1/best.pt")
         )
-    )
+        specembed_index: Path | None = args.specembed_index or (
+            ROOT
+            / (
+                "data/cache/specembed_ann_v2_library_open_v2"
+                if args.specembed_v2
+                else "data/cache/specembed_ann_v1_library_open_v2"
+            )
+        )
+    else:
+        specembed_ckpt = None
+        specembed_index = None
 
     ckpts: list[tuple[str, Path]] = []
     for item in args.specuni_ckpt:
@@ -528,6 +558,7 @@ def main() -> None:
         arm_name=args.arm_name,
         specuni_ckpts=ckpts,
         c1_ckpt=args.c1_ckpt,
+        c1_min_prob=args.c1_min_prob,
         specembed_ckpt=specembed_ckpt,
         specembed_index_dir=specembed_index,
         library_gnps_dir=args.library_gnps,

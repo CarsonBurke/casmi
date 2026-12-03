@@ -464,9 +464,9 @@ def main() -> None:
         default=None,
         help="Optional localized casmi-package-v7 root enabling v10.5 100%-coverage orthogonal physics consensus",
     )
-    ap.add_argument("--ortho-w-e2e", type=float, default=0.30, help="v10.5 E2E-TTA fast_v1 z-score weight")
-    ap.add_argument("--ortho-w-tc", type=float, default=0.15, help="v10.5 TreeCross-TTA (norag) z-score weight")
-    ap.add_argument("--ortho-w-fwd40", type=float, default=0.30, help="v10.5 Forward-v4.0 TTA+bilat z-score weight")
+    ap.add_argument("--ortho-w-e2e", type=float, default=0.0, help="v10.5 E2E-TTA fast_v1 z-score weight")
+    ap.add_argument("--ortho-w-tc", type=float, default=0.20, help="v10.5 TreeCross-TTA (norag) z-score weight")
+    ap.add_argument("--ortho-w-fwd40", type=float, default=0.25, help="v10.5 Forward-v4.0 TTA+bilat z-score weight")
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0, help="v10.5 Forward-v4.0 bilat_log weight")
     ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
     ap.add_argument("--ortho-e2e-max-candidates", type=int, default=96)
