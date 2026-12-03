@@ -305,6 +305,7 @@ def _eval_h1(
     c1_corpus_dir: Path | None = None,
     c1_min_prob_diag: float | None = None,
     save_per_model: bool = False,
+    model_cache_dir: Path | None = None,
 ) -> dict:
     h1_out = out_dir / "h1"
     h1_out.mkdir(parents=True, exist_ok=True)
@@ -343,6 +344,7 @@ def _eval_h1(
         extra_c1_min_probs=extra_probs,
         extra_c1_out=extra_c1_out,
         force_fp16=True,
+        model_cache_dir=model_cache_dir,
     )
     if save_per_model and per_model:
         _save_per_model_npz(h1_out / "per_model.npz", ckpt_paths, per_model)
@@ -437,6 +439,7 @@ def _eval_np500(
     c1_corpus_dir: Path | None = None,
     c1_min_prob_diag: float | None = None,
     save_per_model: bool = False,
+    model_cache_dir: Path | None = None,
 ) -> dict:
     np_out = out_dir / "np500"
     np_out.mkdir(parents=True, exist_ok=True)
@@ -482,6 +485,7 @@ def _eval_np500(
         extra_c1_min_probs=extra_probs,
         extra_c1_out=extra_c1_out,
         force_fp16=True,
+        model_cache_dir=model_cache_dir,
     )
     if save_per_model and per_model:
         _save_per_model_npz(np_out / "per_model.npz", ckpt_paths, per_model)
@@ -593,6 +597,7 @@ def _eval_swapguard(
     arms: dict[str, list[Path]] | None = None,
     *,
     save_per_model: bool = False,
+    model_cache_dir: Path | None = None,
 ) -> dict:
     sg_out = out_dir / "swapguard"
     sg_out.mkdir(parents=True, exist_ok=True)
@@ -630,6 +635,7 @@ def _eval_swapguard(
             s_max=cfg.s_max,
             use_tta=cfg.use_tta,
             per_model_out=pm_out,
+            model_cache_dir=model_cache_dir,
         )
         per_model_by_split[name] = pm_out
         if save_per_model and pm_out:
@@ -712,6 +718,7 @@ def _eval_w1(
     c1_min_prob_diag: float | None = None,
     w1_patch_base_npz: Path | None = None,
     save_per_model: bool = False,
+    model_cache_dir: Path | None = None,
 ) -> dict:
     """Score full W1 (`strict_2736` + `C1_175` + `truth_IN_ca`) once per model with Flash v3 or SEv2 sidecar + PF3 C1."""
     from casmi.isoformer.c1_sidecar import C1CandidateStore
@@ -855,6 +862,7 @@ def _eval_w1(
                 per_model_out=pm_out,
                 rag_delta_cap=cfg.rag_delta_cap,
                 rag_delta_floor=cfg.rag_delta_floor,
+                model_cache_dir=model_cache_dir,
             )
         if c1_min_prob_diag is not None and pm_out:
             t_alt = time.monotonic()
@@ -1056,6 +1064,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Optional zero-C1 W1 per_model.npz to patch surgically on only C1-active bags",
     )
     ap.add_argument("--save-per-model", action="store_true", help="Save per-model raw scores to per_model.npz per panel")
+    ap.add_argument(
+        "--model-cache-dir",
+        type=Path,
+        default=None,
+        help="Content-addressed per-model SpecUni score cache dir (default: <data_root>/cache/specuni_eval_scores)",
+    )
+    ap.add_argument(
+        "--no-model-cache",
+        action="store_true",
+        help="Disable per-model score caching (force fresh GPU scoring of every checkpoint)",
+    )
     return ap
 
 
@@ -1135,6 +1154,17 @@ def main() -> None:
     )
     args.out.mkdir(parents=True, exist_ok=True)
     panels = [p.strip().lower() for p in args.panels.split(",") if p.strip()]
+    from casmi.cache import _default_cache_root
+
+    model_cache_dir: Path | None = (
+        None
+        if args.no_model_cache
+        else (
+            args.model_cache_dir
+            if args.model_cache_dir is not None
+            else (_default_cache_root() / "specuni_eval_scores")
+        )
+    )
 
     t0 = time.monotonic()
     results: dict = {
@@ -1177,6 +1207,7 @@ def main() -> None:
                     c1_corpus_dir=args.c1_corpus_dir,
                     c1_min_prob_diag=args.c1_min_prob_diag,
                     save_per_model=args.save_per_model,
+                    model_cache_dir=model_cache_dir,
                 )
             elif panel_name == "np500":
                 results["panels"]["np500"] = _eval_np500(
@@ -1196,10 +1227,18 @@ def main() -> None:
                     c1_corpus_dir=args.c1_corpus_dir,
                     c1_min_prob_diag=args.c1_min_prob_diag,
                     save_per_model=args.save_per_model,
+                    model_cache_dir=model_cache_dir,
                 )
             elif panel_name == "swapguard":
                 results["panels"]["swapguard"] = _eval_swapguard(
-                    args.data_root, ckpt_paths, args.out, device, cfg, arms=arms, save_per_model=args.save_per_model
+                    args.data_root,
+                    ckpt_paths,
+                    args.out,
+                    device,
+                    cfg,
+                    arms=arms,
+                    save_per_model=args.save_per_model,
+                    model_cache_dir=model_cache_dir,
                 )
             elif panel_name == "w1":
                 results["panels"]["w1"] = _eval_w1(
@@ -1213,6 +1252,7 @@ def main() -> None:
                     c1_min_prob_diag=args.c1_min_prob_diag,
                     w1_patch_base_npz=args.w1_patch_base_npz,
                     save_per_model=args.save_per_model,
+                    model_cache_dir=model_cache_dir,
                 )
             else:
                 raise ValueError(f"unknown panel {panel_name!r}")

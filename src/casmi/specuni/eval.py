@@ -9,6 +9,7 @@ import argparse
 import json
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,7 @@ from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
 from casmi.isoformer.library_data import LibrarySidecar, move_library
 from casmi.specuni.config import SpecUniConfig
-from casmi.specuni.data import ROOT, run_unified_step_from_raw
+from casmi.specuni.data import ROOT, prepare_shared_chunk_gpu, run_unified_step_from_raw
 from casmi.specuni.model import SpecUni
 from casmi.specuni.train import _build_adduct_map, _enable_cuda_fast_math, _maybe_compile_model, _move_to_dev
 
@@ -543,6 +544,490 @@ def score_specuni_panel(
         prepack_stats["total_chunks"] = len(chunks)
 
     return pl.DataFrame(out_rows)
+
+
+def _record_tensor_stream(obj: object, stream: torch.cuda.Stream) -> None:
+    if isinstance(obj, torch.Tensor):
+        obj.record_stream(stream)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            if isinstance(v, torch.Tensor):
+                v.record_stream(stream)
+
+
+def score_specuni_panel_multi(
+    models: Sequence[SpecUni],
+    qdf: pl.DataFrame,
+    cdf: pl.DataFrame,
+    spectra_dir: Path,
+    packed_dir: Path,
+    device: torch.device,
+    *,
+    id_col: str = "qid",
+    batch_queries: int = 4,
+    chunk_k: int = 32,
+    s_max: int = 12,
+    library_sidecar: LibrarySidecar | None = None,
+    c1_stores: Sequence[C1CandidateStore | None] | None = None,
+    use_tta: bool = False,
+    denoise_mode: str = "raw",
+    store: PackedStore | None = None,
+    spectra_denoised: tuple[PackedSpectra, np.ndarray | None] | None = None,
+    bags_meta: list[dict] | None = None,
+    sort_by_cands: bool = True,
+    mask_zero_ce: bool = False,
+) -> list[pl.DataFrame]:
+    """Chunk-outer, models-inner FP16 scoring for `M` models sharing `(denoise_mode, p_max, a_max, adducts)`.
+
+    Packs each chunk ONCE on a background thread with pinned memory, prefetches H2D on a dedicated
+    CUDA transfer stream, runs all model-independent GPU prep (`expand`, `peak_feat`, `mol_graph_aux`,
+    `WL`, exact fp64 `compact_match`, bag/group alignment, `form_atoms`, `MolGraphormer` SPD/arom,
+    and `LibrarySidecar` H2D) ONCE via `prepare_shared_chunk_gpu`, and evaluates each model sequentially
+    on that resident chunk (0.0 ULP parity, zero 900 MB CPU prepacked cache, T4-safe VRAM).
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from casmi.specuni.data import FastBagPacker
+    from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
+    from casmi.specuni.tta import run_specuni_tta_from_raw
+    from casmi.treecross.rag import assemble_sidecar_for_treecross
+
+    n_models = len(models)
+    if n_models == 0:
+        return []
+    if n_models == 1:
+        c1_0 = c1_stores[0] if (c1_stores is not None and len(c1_stores) > 0) else None
+        return [
+            score_specuni_panel(
+                models[0],
+                qdf,
+                cdf,
+                spectra_dir,
+                packed_dir,
+                device,
+                id_col=id_col,
+                batch_queries=batch_queries,
+                chunk_k=chunk_k,
+                s_max=s_max,
+                library_sidecar=library_sidecar,
+                c1_store=c1_0,
+                use_tta=use_tta,
+                denoise_mode=denoise_mode,
+                store=store,
+                spectra_denoised=spectra_denoised,
+                bags_meta=bags_meta,
+                sort_by_cands=sort_by_cands,
+                mask_zero_ce=mask_zero_ce,
+            )
+        ]
+
+    for m in models:
+        m.eval()
+
+    p_max = int(models[0].cfg.p_max)
+    a_max = int(models[0].cfg.a_max)
+    adducts = tuple(models[0].cfg.adducts)
+    for m in models[1:]:
+        if int(m.cfg.p_max) != p_max or int(m.cfg.a_max) != a_max or tuple(m.cfg.adducts) != adducts:
+            raise ValueError("score_specuni_panel_multi requires all models to share (p_max, a_max, adducts)")
+
+    if c1_stores is not None and len(c1_stores) != n_models:
+        raise ValueError(f"c1_stores length ({len(c1_stores)}) must match models length ({n_models})")
+    c1_list: list[C1CandidateStore | None] = (
+        list(c1_stores) if c1_stores is not None else [None] * n_models
+    )
+    has_rag_caps = [(m.lib_readout is not None) or bool(m.cfg.use_in_context_library) for m in models]
+    want_rags = [bool(library_sidecar is not None and cap) for cap in has_rag_caps]
+    any_want_rag = any(want_rags)
+    any_real_frag_atoms = any(bool(m.cfg.use_real_frag_atoms) for m in models)
+    any_mol_graphormer = any(m.mol_graphormer is not None for m in models)
+
+    def _empty_rows(want_rag_m: bool) -> dict[str, list]:
+        r: dict[str, list] = {
+            id_col: [],
+            "qid": [],
+            "ik14": [],
+            "row": [],
+            "is_true": [],
+            "specuni_score": [],
+            "specuni_ll_fwd": [],
+            "specuni_ll_ion": [],
+            "specuni_r_cross": [],
+            "specuni_s_duel": [],
+            "specuni_p_absent": [],
+            "specuni_gate": [],
+        }
+        if want_rag_m:
+            r["specuni_rag"] = []
+            r["specuni_p_absent_norag"] = []
+        if use_tta:
+            r["specuni_tta_score"] = []
+            r["specuni_tta_ll_fwd"] = []
+            r["specuni_tta_p_absent"] = []
+            if want_rag_m:
+                r["specuni_tta_rag"] = []
+        return r
+
+    out_rows_list = [_empty_rows(wr) for wr in want_rags]
+
+    if store is None:
+        store = PackedStore(packed_dir)
+    if spectra_denoised is not None:
+        spectra, orig_local_idx = spectra_denoised
+    else:
+        spectra_raw = PackedSpectra.load(spectra_dir)
+        denoise_cfg = DenoiseConfig.from_mode(denoise_mode)
+        spectra, orig_local_idx, _ = denoise_packed_spectra(spectra_raw, denoise_cfg)
+    adduct_map = _build_adduct_map(spectra, adducts)
+    if bags_meta is None:
+        bags_meta = build_panel_bags_meta(qdf, cdf, spectra, id_col=id_col, s_max=s_max)
+    if sort_by_cands and batch_queries > 1 and len(bags_meta) > batch_queries:
+        ordered_bags = sorted(bags_meta, key=lambda b: len(b["rows"]))
+    else:
+        ordered_bags = bags_meta
+    if not ordered_bags:
+        return [pl.DataFrame(r) for r in out_rows_list]
+
+    packer = FastBagPacker(
+        store, spectra, adduct_map=adduct_map, p_max=p_max, orig_local_idx=orig_local_idx
+    )
+    chunks = [ordered_bags[i0 : i0 + batch_queries] for i0 in range(0, len(ordered_bags), batch_queries)]
+    use_fp16 = device.type == "cuda"
+    use_pin = use_fp16
+
+    def _pack_chunk(ch: list[dict]):
+        c_max = max(len(b["rows"]) for b in ch)
+        raw_cpu, shape, meta_cpu = packer.pack(ch, c_max=c_max, s_max=s_max, perm_b=0, pin=use_pin)
+        lib_base_cpu = None
+        if any_want_rag and library_sidecar is not None:
+            b_ids = np.asarray([b["id"] for b in ch], dtype=np.int64)
+            lib_base_cpu = assemble_sidecar_for_treecross(
+                library_sidecar,
+                b_ids,
+                meta_cpu["cand_row_global"],
+                meta_cpu["peak_sid"],
+                meta_cpu["peak_orig_local"],
+                meta_cpu["sb_peak_valid"].numpy(),
+            )
+        return ch, raw_cpu, shape, meta_cpu, lib_base_cpu
+
+    def _eval_one_model_from_shared(
+        model_i: SpecUni,
+        want_rag_i: bool,
+        chunk: list[dict],
+        raw: dict,
+        shape,
+        meta: dict,
+        shared_ctx,
+        lib_ev,
+        *,
+        fp16_flag: bool,
+        non_blocking: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if use_tta:
+            with torch.autocast(device.type, dtype=torch.float16, enabled=fp16_flag):
+                tta_out = run_specuni_tta_from_raw(
+                    model_i, raw, shape, meta, library=lib_ev, chunk_k=chunk_k, shared_ctx=shared_ctx
+                )
+            cand_tensors = [
+                tta_out.score_stock_norag.float(),
+                tta_out.ll_fwd_stock.float(),
+                tta_out.ll_ion.float(),
+                tta_out.r_cross_stock.float(),
+                tta_out.s_duel.float(),
+            ]
+            if want_rag_i:
+                cand_tensors.append(
+                    tta_out.score_stock_rag.float()
+                    if tta_out.score_stock_rag is not None
+                    else tta_out.score_stock_norag.float()
+                )
+            cand_tensors.append(tta_out.score_tta_norag.float())
+            cand_tensors.append(tta_out.ll_fwd_tta.float())
+            if want_rag_i:
+                cand_tensors.append(
+                    tta_out.score_tta_rag.float()
+                    if tta_out.score_tta_rag is not None
+                    else tta_out.score_tta_norag.float()
+                )
+            bag_tensors = [
+                tta_out.p_absent_stock.float(),
+                tta_out.bag_spec_gate.float(),
+            ]
+            if want_rag_i:
+                bag_tensors.append(tta_out.p_absent_stock.float())
+            bag_tensors.append(tta_out.p_absent_tta.float())
+            cand_cpu = torch.stack(cand_tensors, dim=0).to("cpu", non_blocking=non_blocking)
+            bag_cpu = torch.stack(bag_tensors, dim=0).to("cpu", non_blocking=non_blocking)
+            del tta_out
+            return cand_cpu, bag_cpu
+
+        with torch.autocast(device.type, dtype=torch.float16, enabled=fp16_flag):
+            out_nr, out_rg = run_unified_step_from_raw(
+                model_i,
+                raw,
+                shape,
+                meta,
+                chunk_k=chunk_k,
+                library=None,
+                rag_library=lib_ev,
+                compute_perm=False,
+                shared_ctx=shared_ctx,
+            )
+        c_list = [
+            out_nr.score.float(),
+            out_nr.ll_fwd.float(),
+            out_nr.ll_ion.float(),
+            out_nr.r_cross.float(),
+            out_nr.s_duel.float(),
+        ]
+        if want_rag_i:
+            c_list.append(out_rg.score.float() if out_rg is not None else out_nr.score.float())
+        pa_nr_t = (
+            out_nr.p_absent.float()
+            if out_nr.p_absent is not None
+            else torch.zeros(len(chunk), dtype=torch.float32, device=device)
+        )
+        pa_t = out_rg.p_absent.float() if (out_rg is not None and out_rg.p_absent is not None) else pa_nr_t
+        b_list = [pa_t, out_nr.bag_spec_gate.float()]
+        if want_rag_i:
+            b_list.append(pa_nr_t)
+        cand_cpu = torch.stack(c_list, dim=0).to("cpu", non_blocking=non_blocking)
+        bag_cpu = torch.stack(b_list, dim=0).to("cpu", non_blocking=non_blocking)
+        del out_nr, out_rg
+        return cand_cpu, bag_cpu
+
+    def _build_lib_evs(chunk: list[dict], meta_cpu: dict, lib_base_cpu) -> dict[int, object]:
+        """Move `LibraryEvidence` ONCE per distinct `c1_store` identity used by models in this group."""
+        if lib_base_cpu is None or not any_want_rag:
+            return {}
+        by_c1: dict[int, object] = {}
+        b_ids: np.ndarray | None = None
+        for mi in range(n_models):
+            if not want_rags[mi]:
+                continue
+            c1_st = c1_list[mi]
+            key = 0 if c1_st is None else id(c1_st)
+            if key not in by_c1:
+                lib_cpu = lib_base_cpu
+                if c1_st is not None:
+                    if b_ids is None:
+                        b_ids = np.asarray([b["id"] for b in chunk], dtype=np.int64)
+                    lib_cpu = attach_c1_features(lib_cpu, c1_st.assemble(b_ids, meta_cpu["cand_row_global"]))
+                by_c1[key] = move_library(lib_cpu, device)
+        return by_c1
+
+    def _apply_zero_ce(raw: dict, meta: dict) -> tuple[dict, dict]:
+        if not mask_zero_ce:
+            return raw, meta
+        raw = dict(raw)
+        if "s_ce" in raw:
+            raw["s_ce"] = torch.full_like(raw["s_ce"], float("nan"))
+        meta = dict(meta)
+        for _ce_k in ("sb_s_ce", "sb_ce"):
+            if _ce_k in meta:
+                meta[_ce_k] = torch.full_like(meta[_ce_k], float("nan"))
+        return raw, meta
+
+    def _flush_pending(pending_item: tuple | None) -> None:
+        if pending_item is None:
+            return
+        p_chunk, per_m_cpu, done_ev, retry_payload = pending_item
+        if done_ev is not None:
+            done_ev.synchronize()
+
+        # Check each model for rare FP16 non-finite outputs; retry ONLY affected model(s) in FP32
+        retry_shared = None
+        retry_raw = retry_meta = retry_libs = None
+        try:
+            for mi in range(n_models):
+                cand_cpu, bag_cpu = per_m_cpu[mi]
+                cand_np = cand_cpu.numpy()
+                bag_np = bag_cpu.numpy()
+                if use_fp16 and retry_payload is not None:
+                    has_nonfinite = not bool(np.isfinite(bag_np).all())
+                    if not has_nonfinite:
+                        for b_i, b in enumerate(p_chunk):
+                            if not bool(np.isfinite(cand_np[:, b_i, : len(b["rows"])]).all()):
+                                has_nonfinite = True
+                                break
+                    if has_nonfinite:
+                        if device.type == "cuda":
+                            torch.cuda.current_stream(device).synchronize()
+                        p_raw_cpu, p_shape, p_meta_cpu, p_lib_base_cpu = retry_payload
+                        if retry_shared is None:
+                            retry_raw, retry_meta = _apply_zero_ce(
+                                _move_to_dev(p_raw_cpu, device), _move_to_dev(p_meta_cpu, device)
+                            )
+                            retry_shared = prepare_shared_chunk_gpu(
+                                retry_raw,
+                                p_shape,
+                                retry_meta,
+                                a_max=a_max,
+                                p_max=p_max,
+                                s_max=s_max,
+                                need_form_atoms=any_real_frag_atoms,
+                                need_mol_spd_arom=any_mol_graphormer,
+                            )
+                            retry_libs = _build_lib_evs(p_chunk, p_meta_cpu, p_lib_base_cpu)
+                        c1_st = c1_list[mi]
+                        lib_key = 0 if c1_st is None else id(c1_st)
+                        lib_ev_i = retry_libs.get(lib_key) if (want_rags[mi] and retry_libs is not None) else None
+                        cand_32, bag_32 = _eval_one_model_from_shared(
+                            models[mi],
+                            want_rags[mi],
+                            p_chunk,
+                            retry_raw,
+                            p_shape,
+                            retry_meta,
+                            retry_shared,
+                            lib_ev_i,
+                            fp16_flag=False,
+                            non_blocking=False,
+                        )
+                        cand_np = cand_32.numpy()
+                        bag_np = bag_32.numpy()
+                        ok_fp32 = bool(np.isfinite(bag_np).all()) and all(
+                            bool(np.isfinite(cand_np[:, b_i, : len(b["rows"])]).all())
+                            for b_i, b in enumerate(p_chunk)
+                        )
+                        print(
+                            f"[SpecUni][FP16-fallback] m={mi} qids={[b['id'] for b in p_chunk]} "
+                            f"denoise={denoise_mode} retried in FP32 -> finite={ok_fp32}",
+                            flush=True,
+                        )
+
+                out_rows = out_rows_list[mi]
+                has_rg_item = want_rags[mi]
+                for b_i, b in enumerate(p_chunk):
+                    n_c = len(b["rows"])
+                    out_rows[id_col].extend([b["id"]] * n_c)
+                    if id_col != "qid":
+                        out_rows["qid"].extend([b["qid"]] * n_c)
+                    out_rows["ik14"].extend(b["ik14"])
+                    out_rows["row"].extend(b["rows"])
+                    out_rows["is_true"].extend(b["is_true"])
+                    out_rows["specuni_score"].extend(cand_np[0, b_i, :n_c].tolist())
+                    out_rows["specuni_ll_fwd"].extend(cand_np[1, b_i, :n_c].tolist())
+                    out_rows["specuni_ll_ion"].extend(cand_np[2, b_i, :n_c].tolist())
+                    out_rows["specuni_r_cross"].extend(cand_np[3, b_i, :n_c].tolist())
+                    out_rows["specuni_s_duel"].extend(cand_np[4, b_i, :n_c].tolist())
+                    out_rows["specuni_p_absent"].extend([float(bag_np[0, b_i])] * n_c)
+                    out_rows["specuni_gate"].extend([float(bag_np[1, b_i])] * n_c)
+                    c_idx = 5
+                    b_idx = 2
+                    if has_rg_item:
+                        out_rows["specuni_rag"].extend(cand_np[c_idx, b_i, :n_c].tolist())
+                        out_rows["specuni_p_absent_norag"].extend([float(bag_np[b_idx, b_i])] * n_c)
+                        c_idx += 1
+                        b_idx += 1
+                    if use_tta:
+                        out_rows["specuni_tta_score"].extend(cand_np[c_idx, b_i, :n_c].tolist())
+                        out_rows["specuni_tta_ll_fwd"].extend(cand_np[c_idx + 1, b_i, :n_c].tolist())
+                        out_rows["specuni_tta_p_absent"].extend([float(bag_np[b_idx, b_i])] * n_c)
+                        if has_rg_item:
+                            out_rows["specuni_tta_rag"].extend(cand_np[c_idx + 2, b_i, :n_c].tolist())
+        finally:
+            del retry_shared, retry_raw, retry_meta, retry_libs
+
+    h2d_stream = torch.cuda.Stream(device=device) if use_fp16 else None
+
+    def _enqueue_h2d(item):
+        ch_i, raw_cpu_i, shape_i, meta_cpu_i, lib_base_cpu_i = item
+        if h2d_stream is not None:
+            with torch.cuda.stream(h2d_stream):
+                raw_dev = _move_to_dev(raw_cpu_i, device)
+                meta_dev = _move_to_dev(meta_cpu_i, device)
+            return (ch_i, raw_cpu_i, shape_i, meta_cpu_i, lib_base_cpu_i, raw_dev, meta_dev)
+        return (
+            ch_i,
+            raw_cpu_i,
+            shape_i,
+            meta_cpu_i,
+            lib_base_cpu_i,
+            _move_to_dev(raw_cpu_i, device),
+            _move_to_dev(meta_cpu_i, device),
+        )
+
+    with torch.inference_mode(), ThreadPoolExecutor(max_workers=2) as pack_pool:
+        pending = None
+        next_fut = pack_pool.submit(_pack_chunk, chunks[0])
+        cur_item = next_fut.result()
+        next_fut = pack_pool.submit(_pack_chunk, chunks[1]) if len(chunks) > 1 else None
+        cur_prefetched = _enqueue_h2d(cur_item)
+
+        try:
+            for step_idx in range(len(chunks)):
+                chunk, raw_cpu, shape, meta_cpu, lib_base_cpu, raw, meta = cur_prefetched
+                if h2d_stream is not None:
+                    cur_stream = torch.cuda.current_stream(device)
+                    cur_stream.wait_stream(h2d_stream)
+                    _record_tensor_stream(raw, cur_stream)
+                    _record_tensor_stream(meta, cur_stream)
+
+                # Prefetch next chunk on CPU + H2D stream while GPU runs all M models on current chunk
+                if next_fut is not None:
+                    nxt_item = next_fut.result()
+                    if step_idx + 2 < len(chunks):
+                        next_fut = pack_pool.submit(_pack_chunk, chunks[step_idx + 2])
+                    else:
+                        next_fut = None
+                    cur_prefetched = _enqueue_h2d(nxt_item)
+                else:
+                    cur_prefetched = None
+
+                raw, meta = _apply_zero_ce(raw, meta)
+                shared_ctx = prepare_shared_chunk_gpu(
+                    raw,
+                    shape,
+                    meta,
+                    a_max=a_max,
+                    p_max=p_max,
+                    s_max=s_max,
+                    need_form_atoms=any_real_frag_atoms,
+                    need_mol_spd_arom=any_mol_graphormer,
+                )
+                lib_evs = _build_lib_evs(chunk, meta_cpu, lib_base_cpu)
+
+                per_m_cpu: list[tuple[torch.Tensor, torch.Tensor]] = []
+                try:
+                    for mi in range(n_models):
+                        c1_st = c1_list[mi]
+                        lib_key = 0 if c1_st is None else id(c1_st)
+                        lib_ev_i = lib_evs.get(lib_key) if want_rags[mi] else None
+                        per_m_cpu.append(
+                            _eval_one_model_from_shared(
+                                models[mi],
+                                want_rags[mi],
+                                chunk,
+                                raw,
+                                shape,
+                                meta,
+                                shared_ctx,
+                                lib_ev_i,
+                                fp16_flag=use_fp16,
+                                non_blocking=use_fp16,
+                            )
+                        )
+                finally:
+                    del shared_ctx, lib_evs, raw, meta
+
+                done_ev = None
+                if use_fp16:
+                    done_ev = torch.cuda.Event()
+                    done_ev.record()
+                retry_payload = (raw_cpu, shape, meta_cpu, lib_base_cpu) if use_fp16 else None
+                next_pending = (chunk, per_m_cpu, done_ev, retry_payload)
+                _flush_pending(pending)
+                pending = next_pending
+
+            _flush_pending(pending)
+        finally:
+            # Ensure any in-flight async H2D DMA from pinned CPU tensors finishes before unwind drops them
+            if h2d_stream is not None:
+                h2d_stream.synchronize()
+
+    return [pl.DataFrame(r) for r in out_rows_list]
 
 
 def _eval_swapguard(

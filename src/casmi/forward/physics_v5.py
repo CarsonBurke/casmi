@@ -741,10 +741,13 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         gamma_k: torch.Tensor,
         beta_k: torch.Tensor,
         pair_spec: torch.Tensor,
+        *,
+        scale_precomputed: bool = False,
     ) -> torch.Tensor:
         gb = gather(torch.cat((gamma_k, beta_k), dim=-1), pair_spec)
         gk, bk = gb.chunk(2, dim=-1)
-        mod = h_in * (1.0 + torch.tanh(gk)) + bk
+        scale = gk if scale_precomputed else (1.0 + torch.tanh(gk))
+        mod = h_in * scale + bk
         hk = F.gelu(self.item_hidden_pre(mod)) if self.cfg.energy_before_hidden else F.gelu(mod)
         with torch.autocast(hk.device.type, enabled=False):
             raw = self.item_out(hk.float())
@@ -843,6 +846,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         *,
         presorted: bool = True,
         chunk_r: int = 250_000,
+        trans: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Apply smooth 4-DOF transmission, stepped-CE mixture, and censored detection floor.
 
@@ -855,7 +859,16 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         j = torch.arange(ITEMS, device=dev)
         item_valid = ((iv[:, None] >> j[None, :]) & 1) != 0
         # Dummy row R-1 keeps bit 0 valid for safe padding.
-        trans = self.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)  # (R,)
+        if trans is None:
+            trans = self.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)  # (R,)
+        if not torch.is_grad_enabled() and K > 1:
+            live_k_any = live.any(dim=0).tolist()
+            active_ks = [k for k, ok in enumerate(live_k_any) if ok]
+            if active_ks and len(active_ks) < K:
+                row_logits_k = row_logits_k[active_ks]
+                live = live[:, active_ks]
+                log_pi = log_pi[:, active_ks]
+                K = len(active_ks)
         if not torch.is_grad_enabled() and chunk_r < R:
             # Exact chunked inference along independent row axis R to avoid >20 GiB (K, R, ITEMS) intermediates
             # on giant heavy-NP bags (e.g. H1 bag_id=13 with ~925k fragments x 12 scans).
@@ -882,8 +895,14 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                 live_k_c = row_live_c[:, :, None] & vk_c
                 pi_k_c = torch.where(row_live_c, row_log_pi_c, torch.zeros_like(row_log_pi_c))[:, :, None]
                 term_k_c = lk_c - row_z_c[:, :, None] + pi_k_c
-                log_p_raw[r0:r1] = safe_dim_lse(term_k_c, live_k_c, dim=0)
-                valid_out[r0:r1] = live_k_c.any(dim=0)
+                if K == 1:
+                    log_p_raw[r0:r1] = torch.where(
+                        live_k_c[0] & torch.isfinite(term_k_c[0]), term_k_c[0], -torch.inf
+                    )
+                    valid_out[r0:r1] = live_k_c[0]
+                else:
+                    log_p_raw[r0:r1] = safe_dim_lse(term_k_c, live_k_c, dim=0)
+                    valid_out[r0:r1] = live_k_c.any(dim=0)
         else:
             vk = item_valid[None, :, :] & torch.isfinite(row_logits_k)  # (K, R, ITEMS)
             lk = torch.where(vk, row_logits_k, torch.zeros_like(row_logits_k)) + trans[None, :, None]
@@ -896,8 +915,12 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             live_k = row_live[:, :, None] & vk  # (K, R, ITEMS)
             pi_k = torch.where(row_live, row_log_pi, torch.zeros_like(row_log_pi))[:, :, None]
             term_k = lk - row_z[:, :, None] + pi_k
-            log_p_raw = safe_dim_lse(term_k, live_k, dim=0)  # (R, ITEMS)
-            valid_out = live_k.any(dim=0)
+            if (not torch.is_grad_enabled()) and K == 1:
+                log_p_raw = torch.where(live_k[0] & torch.isfinite(term_k[0]), term_k[0], -torch.inf)
+                valid_out = live_k[0]
+            else:
+                log_p_raw = safe_dim_lse(term_k, live_k, dim=0)  # (R, ITEMS)
+                valid_out = live_k.any(dim=0)
 
         if not self.cfg.censored_floor:
             return log_p_raw, valid_out
@@ -913,6 +936,125 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         det_z_safe = torch.where(torch.isfinite(det_z), det_z, torch.zeros_like(det_z))
         log_p_det = torch.where(valid_out, det_unnorm - gather(det_z_safe[:, None], rs, presorted=presorted), -torch.inf)
         return log_p_det, valid_out
+
+    @torch.no_grad()
+    def combine_energies_dual_observe(
+        self,
+        row_logits_k: torch.Tensor,
+        iv: torch.Tensor,
+        row_mass: torch.Tensor,
+        spec_pmz: torch.Tensor,
+        row_spec: torch.Tensor,
+        domain_id: torch.Tensor,
+        live: torch.Tensor,
+        log_pi: torch.Tensor,
+        f_obs: torch.Tensor,
+        *,
+        presorted: bool = True,
+        chunk_r: int = 250_000,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Fused inference-only computation of BOTH `(log_p_all, log_p_det, item_valid)` in ONE pass.
+
+        Exact 0.0 ULP match to calling `combine_energies_and_observe(..., all_bits)` followed by
+        `combine_energies_and_observe(..., iv)`, sharing `transmission`, `lk`, `segment_lse_2d`,
+        and skipping dead energy slots (`~live.any(dim=0)`).
+        """
+        dev = row_logits_k.device
+        K, R, _ = row_logits_k.shape
+        S = domain_id.shape[0]
+        rs = row_spec.long()
+        j = torch.arange(ITEMS, device=dev)
+        item_valid = ((iv[:, None] >> j[None, :]) & 1) != 0
+        trans = self.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)  # (R,)
+
+        if K > 1:
+            live_k_any = live.any(dim=0).tolist()
+            active_ks = [k for k, ok in enumerate(live_k_any) if ok]
+            if active_ks and len(active_ks) < K:
+                row_logits_k = row_logits_k[active_ks]
+                live = live[:, active_ks]
+                log_pi = log_pi[:, active_ks]
+                K = len(active_ks)
+
+        # Pass 1: row_lse for BOTH all_bits and iv in a single chunked pass over row_logits_k
+        row_lse_both = torch.empty((R, 2 * K), device=dev, dtype=row_logits_k.dtype)
+        step_r = chunk_r if chunk_r < R else R
+        for r0 in range(0, R, step_r):
+            r1 = min(R, r0 + step_r)
+            rl_c = row_logits_k[:, r0:r1, :]
+            fin_c = torch.isfinite(rl_c)
+            tr_c = trans[None, r0:r1, None]
+            lk_all_c = torch.where(fin_c, rl_c, torch.zeros_like(rl_c)) + tr_c
+            vk_iv_c = item_valid[None, r0:r1, :] & fin_c
+            lk_iv_c = torch.where(vk_iv_c, rl_c, torch.zeros_like(rl_c)) + tr_c
+            row_lse_both[r0:r1, :K] = safe_row_lse(lk_all_c, fin_c).transpose(0, 1)
+            row_lse_both[r0:r1, K:] = safe_row_lse(lk_iv_c, vk_iv_c).transpose(0, 1)
+
+        spec_z_both = segment_lse_2d(row_lse_both, rs, S, presorted=presorted, all_finite=False)
+        z_safe_both = torch.where(torch.isfinite(spec_z_both), spec_z_both, torch.zeros_like(spec_z_both))
+        z_all_safe = z_safe_both[:, :K]
+        z_iv_safe = z_safe_both[:, K:]
+
+        # Pass 2: compute log_p_raw_all and log_p_raw_iv together
+        log_p_all = torch.empty((R, ITEMS), device=dev, dtype=row_logits_k.dtype)
+        log_p_iv = torch.empty((R, ITEMS), device=dev, dtype=row_logits_k.dtype)
+        valid_iv = torch.empty((R, ITEMS), device=dev, dtype=torch.bool)
+        valid_all = torch.empty((R, ITEMS), device=dev, dtype=torch.bool) if self.cfg.censored_floor else None
+        for r0 in range(0, R, step_r):
+            r1 = min(R, r0 + step_r)
+            rl_c = row_logits_k[:, r0:r1, :]
+            rs_c = rs[r0:r1]
+            fin_c = torch.isfinite(rl_c)
+            tr_c = trans[None, r0:r1, None]
+            lk_all_c = torch.where(fin_c, rl_c, torch.zeros_like(rl_c)) + tr_c
+            vk_iv_c = item_valid[None, r0:r1, :] & fin_c
+            lk_iv_c = torch.where(vk_iv_c, rl_c, torch.zeros_like(rl_c)) + tr_c
+
+            row_live_c = live[rs_c].transpose(0, 1)
+            row_log_pi_c = log_pi[rs_c].transpose(0, 1)
+            pi_k_c = torch.where(row_live_c, row_log_pi_c, torch.zeros_like(row_log_pi_c))[:, :, None]
+            rz_all_c = z_all_safe[rs_c].transpose(0, 1)[:, :, None]
+            rz_iv_c = z_iv_safe[rs_c].transpose(0, 1)[:, :, None]
+
+            live_all_c = row_live_c[:, :, None] & fin_c
+            live_iv_c = row_live_c[:, :, None] & vk_iv_c
+            term_all_c = lk_all_c - rz_all_c + pi_k_c
+            term_iv_c = lk_iv_c - rz_iv_c + pi_k_c
+            if K == 1:
+                log_p_all[r0:r1] = torch.where(
+                    live_all_c[0] & torch.isfinite(term_all_c[0]), term_all_c[0], -torch.inf
+                )
+                log_p_iv[r0:r1] = torch.where(
+                    live_iv_c[0] & torch.isfinite(term_iv_c[0]), term_iv_c[0], -torch.inf
+                )
+                valid_iv[r0:r1] = live_iv_c[0]
+                if valid_all is not None:
+                    valid_all[r0:r1] = live_all_c[0]
+            else:
+                log_p_all[r0:r1] = safe_dim_lse(term_all_c, live_all_c, dim=0)
+                log_p_iv[r0:r1] = safe_dim_lse(term_iv_c, live_iv_c, dim=0)
+                valid_iv[r0:r1] = live_iv_c.any(dim=0)
+                if valid_all is not None:
+                    valid_all[r0:r1] = live_all_c.any(dim=0)
+
+        if not self.cfg.censored_floor:
+            return log_p_all, log_p_iv, valid_iv
+
+        assert valid_all is not None
+        log_f_eff, sigma_det = self.obs.floor_params(f_obs, domain_id)
+        row_log_f = gather(log_f_eff[:, None], rs, presorted=presorted)
+        row_sig = gather(sigma_det[:, None], rs, presorted=presorted)
+
+        def _apply_floor(lp_raw: torch.Tensor, v_out: torch.Tensor) -> torch.Tensor:
+            safe_raw = torch.where(v_out, lp_raw, torch.zeros_like(lp_raw))
+            log_d = F.logsigmoid((safe_raw - row_log_f) / row_sig)
+            det_unnorm = torch.where(v_out, safe_raw + log_d, -torch.inf)
+            det_row_lse = safe_row_lse(det_unnorm, v_out)
+            det_z = segment_lse_1d(det_row_lse, rs, S, presorted=presorted)
+            det_z_safe = torch.where(torch.isfinite(det_z), det_z, torch.zeros_like(det_z))
+            return torch.where(v_out, det_unnorm - gather(det_z_safe[:, None], rs, presorted=presorted), -torch.inf)
+
+        return _apply_floor(log_p_all, valid_all), _apply_floor(log_p_iv, valid_iv), valid_iv
 
     def apply_latent_ce(
         self,

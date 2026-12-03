@@ -26,8 +26,11 @@ Architecture:
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
+import os
 import time
+import uuid
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -41,7 +44,7 @@ from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.isoformer.c1_sidecar import C1CandidateStore
 from casmi.isoformer.library_data import LibrarySidecar
 from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
-from casmi.specuni.eval import build_panel_bags_meta, score_specuni_panel
+from casmi.specuni.eval import build_panel_bags_meta, score_specuni_panel, score_specuni_panel_multi
 from casmi.specuni.train import _enable_cuda_fast_math, _maybe_compile_model
 from casmi.specworld.data import check_unsealed
 from casmi.v8_unify import assert_no_forbidden_features
@@ -781,14 +784,177 @@ def combine_specuni_ensemble(
     return out_rag, out_norag, out_fwd, out_pabs
 
 
-def _peek_specuni_pack_sig(ckpt_path: Path) -> tuple[str, int, tuple[str, ...]]:
-    """Read only `SpecUniConfig` via `mmap=True` (zero weight I/O) to group checkpoints by pack signature."""
+_CKPT_SHA_MEMO: dict[tuple[str, int, int], str] = {}
+
+
+def _ckpt_sha256(ckpt_path: Path) -> str:
+    p = check_unsealed(Path(ckpt_path)).resolve()
+    st = p.stat()
+    memo_k = (str(p), int(st.st_size), int(st.st_mtime_ns))
+    hit = _CKPT_SHA_MEMO.get(memo_k)
+    if hit is not None:
+        return hit
+    with open(p, "rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    _CKPT_SHA_MEMO[memo_k] = digest
+    return digest
+
+
+def _hash_ndarray(h: hashlib._Hash, name: str, arr: np.ndarray | None) -> None:
+    h.update(name.encode("ascii"))
+    if arr is None:
+        h.update(b"NONE")
+        return
+    a = np.ascontiguousarray(arr)
+    h.update(str(a.shape).encode("ascii"))
+    h.update(a.dtype.str.encode("ascii"))
+    h.update(memoryview(a).cast("B"))
+
+
+def _hash_file_if_exists(h: hashlib._Hash, path: Path) -> None:
+    h.update(path.name.encode("ascii"))
+    if not path.is_file():
+        h.update(b"MISSING")
+        return
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+
+
+_INFERENCE_CODE_DIGEST_CACHE: str | None = None
+
+
+def _inference_code_digest() -> str:
+    """Per-process content hash of SpecUni inference modules so code edits invalidate cached scores."""
+    global _INFERENCE_CODE_DIGEST_CACHE
+    if _INFERENCE_CODE_DIGEST_CACHE is not None:
+        return _INFERENCE_CODE_DIGEST_CACHE
+    pkg_root = Path(__file__).resolve().parents[1]
+    h = hashlib.blake2b(digest_size=16)
+    rel_files = (
+        "specuni/model.py",
+        "specuni/data.py",
+        "specuni/eval.py",
+        "specuni/tta.py",
+        "specuni/denoise.py",
+        "forward/physics_v5.py",
+        "treecross/model.py",
+        "treecross/rag.py",
+        "kernels/match_lik.py",
+        "isoformer/library_data.py",
+        "v10_native/serve.py",
+    )
+    for rel in rel_files:
+        _hash_file_if_exists(h, pkg_root / rel)
+    _INFERENCE_CODE_DIGEST_CACHE = h.hexdigest()
+    return _INFERENCE_CODE_DIGEST_CACHE
+
+
+def _hash_dir_files(h: hashlib._Hash, root_dir: Path, label: str) -> None:
+    """Hash ALL regular files inside a packed/spectra directory (including compact `fragpart/*`)."""
+    h.update(label.encode("ascii"))
+    if not root_dir.is_dir():
+        h.update(b"MISSING_DIR")
+        return
+    files = sorted(p for p in root_dir.rglob("*") if p.is_file())
+    for p in files:
+        rel = p.relative_to(root_dir).as_posix()
+        h.update(rel.encode("utf-8"))
+        _hash_file_if_exists(h, p)
+
+
+def _compute_panel_cache_digests(
+    *,
+    packed_dir: Path,
+    spectra_dir: Path,
+    mat_cands: pl.DataFrame,
+    pack_queries: pl.DataFrame,
+    id_col: str,
+    library_sidecar: LibrarySidecar | None,
+    c1_store: C1CandidateStore | None,
+) -> tuple[str, str, str]:
+    """Compute content-addressed `(slate_digest, sidecar_digest, c1_digest)` ignoring ephemeral UUIDs."""
+    hs = hashlib.blake2b(digest_size=16)
+    hs.update(id_col.encode("ascii"))
+    _hash_ndarray(hs, "id", mat_cands[id_col].to_numpy().astype(np.int64, copy=False))
+    _hash_ndarray(hs, "row", mat_cands["row"].to_numpy().astype(np.int64, copy=False))
+    for scol in ("ik14", "formula"):
+        if scol in mat_cands.columns:
+            hs.update(scol.encode("ascii"))
+            hs.update("\0".join(str(x) for x in mat_cands[scol].to_list()).encode("utf-8"))
+    spec_col = "spectra" if "spectra" in pack_queries.columns else "scans"
+    q_sorted = pack_queries.select(id_col, spec_col).sort(id_col)
+    _hash_ndarray(hs, "qid", q_sorted[id_col].to_numpy().astype(np.int64, copy=False))
+    hs.update(json.dumps(q_sorted[spec_col].to_list(), separators=(",", ":")).encode("ascii"))
+    _hash_dir_files(hs, packed_dir, "packed_dir")
+    _hash_dir_files(hs, spectra_dir, "spectra_dir")
+    slate_digest = hs.hexdigest()
+
+    hl = hashlib.blake2b(digest_size=16)
+    if library_sidecar is None:
+        hl.update(b"NO_SIDECAR")
+    else:
+        for attr in (
+            "bag_ids",
+            "donor",
+            "donor_valid",
+            "candidate_keys",
+            "pair",
+            "same_key",
+            "scan_keys",
+            "scan_sizes",
+            "peak_keys",
+            "peak",
+            "peak_valid",
+            "flash_entropy",
+            "same_metric_key",
+            "direct",
+            "donor_present",
+            "topology",
+        ):
+            _hash_ndarray(hl, attr, getattr(library_sidecar, attr, None))
+    sidecar_digest = hl.hexdigest()
+
+    hc = hashlib.blake2b(digest_size=16)
+    if c1_store is None:
+        hc.update(b"NO_C1")
+    else:
+        _hash_ndarray(hc, "keys", c1_store.keys)
+        _hash_ndarray(hc, "feats", c1_store.feats)
+    c1_digest = hc.hexdigest()
+    return slate_digest, sidecar_digest, c1_digest
+
+
+def _peek_specuni_info(ckpt_path: Path) -> tuple[tuple[str, int, int, tuple[str, ...]], bool]:
+    """Read only `SpecUniConfig` via `mmap=True` (zero weight I/O) -> `(pack_sig, use_c1_readout)`."""
     from casmi.specuni.config import SpecUniConfig
 
     p = check_unsealed(Path(ckpt_path))
     ck = torch.load(p, map_location="cpu", mmap=True, weights_only=False)
     cfg = SpecUniConfig(**ck["config"])
-    return (str(getattr(cfg, "denoise_mode", "raw") or "raw"), int(cfg.p_max), tuple(cfg.adducts))
+    sig = (str(getattr(cfg, "denoise_mode", "raw") or "raw"), int(cfg.p_max), int(cfg.a_max), tuple(cfg.adducts))
+    return sig, bool(getattr(cfg, "use_c1_readout", False))
+
+
+def _peek_specuni_pack_sig(ckpt_path: Path) -> tuple[str, int, int, tuple[str, ...]]:
+    """Read only `SpecUniConfig` via `mmap=True` (zero weight I/O) to group checkpoints by pack signature."""
+    sig, _ = _peek_specuni_info(ckpt_path)
+    return sig
+
+
+def _max_resident_specuni_models(device: torch.device) -> int:
+    """Safe cap on simultaneously resident SpecUni models (~115 MB weights/model) for chunk-outer sharing."""
+    if device.type != "cuda":
+        return 8
+    try:
+        tot_gib = torch.cuda.get_device_properties(device).total_memory / (1024**3)
+    except Exception:
+        return 4
+    if tot_gib >= 20.0:
+        return 8
+    if tot_gib >= 12.0:
+        return 4
+    return 2
 
 
 def score_v10_native_specuni(
@@ -812,9 +978,11 @@ def score_v10_native_specuni(
     per_model_out: dict[str, dict[str, np.ndarray]] | None = None,
     compile_model: bool = False,
     share_packed_inputs: bool = True,
+    shared_chunk_multi_model: bool = True,
     max_prepack_bytes: int = 900 * 1024 * 1024,
     rag_delta_cap: float | None = None,
     rag_delta_floor: float | None = None,
+    model_cache_dir: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
     """Fused T4-safe FP16 `SpecUni` ensemble scoring over 100.0% of `mat_cands`.
 
@@ -1019,18 +1187,210 @@ def score_v10_native_specuni(
             peak_prepack_bytes = max(peak_prepack_bytes, cache_state[0])
         return sc
 
-    # Group checkpoints by pack_sig so shared signatures reuse prepacked CPU chunks under
-    # a strict byte cap (< 1.2 GiB/shard) and release their cache immediately after the last model.
-    sig_groups: dict[tuple, list[int]] = {}
-    if share_packed_inputs and n_models > 1:
+    # Optional content-addressed per-model score cache (keyed by ckpt_sha256 + slate + sidecar + c1 + cfg)
+    cache_keys_by_m: dict[int, Path] = {}
+    cache_hits = 0
+    if model_cache_dir is not None:
+        cache_root = Path(model_cache_dir)
+        cache_root.mkdir(parents=True, exist_ok=True)
+        slate_dig, sidecar_dig, c1_dig = _compute_panel_cache_digests(
+            packed_dir=unsealed_pack,
+            spectra_dir=unsealed_spec,
+            mat_cands=mat_cands,
+            pack_queries=pack_queries,
+            id_col=id_col,
+            library_sidecar=library_sidecar,
+            c1_store=c1_store,
+        )
+        code_dig = _inference_code_digest()
+        cfg_sig = (
+            f"s{int(s_max)}_bq{int(batch_queries)}_ck{int(chunk_k)}_tta{int(bool(use_tta))}"
+            f"_mf{int(max_frags_per_unit)}_ak{int(anchor_k)}_{device.type}"
+        )
         for m_idx, ckpt_p in enumerate(paths):
-            sig = _peek_specuni_pack_sig(ckpt_p)
+            _, uses_c1_m = _peek_specuni_info(ckpt_p)
+            c_sha = _ckpt_sha256(ckpt_p)
+            c1_part = c1_dig if uses_c1_m else "noc1"
+            hk = hashlib.blake2b(
+                f"su_v2|{code_dig}|{c_sha}|{slate_dig}|{sidecar_dig}|{c1_part}|{cfg_sig}".encode("ascii"),
+                digest_size=16,
+            ).hexdigest()
+            cpath = cache_root / f"{ckpt_p.parent.name}_{hk}.npz"
+            cache_keys_by_m[m_idx] = cpath
+            if cpath.is_file():
+                try:
+                    with np.load(cpath, allow_pickle=False) as z:
+                        if (
+                            len(z["rag"]) == n_rows
+                            and len(z["norag"]) == n_rows
+                            and len(z["fwd"]) == n_rows
+                            and len(z["p_absent"]) == n_rows
+                        ):
+                            per_rag[m_idx] = np.asarray(z["rag"], dtype=np.float64).copy()
+                            per_norag[m_idx] = np.asarray(z["norag"], dtype=np.float64).copy()
+                            per_fwd[m_idx] = np.asarray(z["fwd"], dtype=np.float64).copy()
+                            per_pabs[m_idx] = np.asarray(z["p_absent"], dtype=np.float64).copy()
+                            meta_c = json.loads(str(z["meta_json"])) if "meta_json" in z else {}
+                            meta_c["cache_hit"] = True
+                            meta_c["wall_s"] = 0.0
+                            model_metas[m_idx] = meta_c
+                            cache_hits += 1
+                except Exception:
+                    pass
+
+    def _save_model_cache(m_idx: int) -> None:
+        cpath = cache_keys_by_m.get(m_idx)
+        if cpath is None or per_rag[m_idx] is None:
+            return
+        tmp_p = cpath.parent / f".{cpath.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.npz"
+        try:
+            np.savez(
+                tmp_p,
+                rag=per_rag[m_idx],
+                norag=per_norag[m_idx],
+                fwd=per_fwd[m_idx],
+                p_absent=per_pabs[m_idx],
+                meta_json=json.dumps(model_metas[m_idx] or {}),
+            )
+            os.replace(tmp_p, cpath)
+        except Exception:
+            if tmp_p.exists():
+                tmp_p.unlink(missing_ok=True)
+
+    # Group uncached checkpoints by pack_sig so shared signatures reuse chunks cleanly
+    uncached_indices = [i for i in range(n_models) if per_rag[i] is None]
+    sig_groups: dict[tuple, list[int]] = {}
+    if share_packed_inputs and len(uncached_indices) > 1:
+        for m_idx in uncached_indices:
+            sig = _peek_specuni_pack_sig(paths[m_idx])
             sig_groups.setdefault(sig, []).append(m_idx)
     else:
-        for m_idx in range(n_models):
+        for m_idx in uncached_indices:
             sig_groups[(m_idx,)] = [m_idx]
 
+    max_res_models = _max_resident_specuni_models(device)
     for m_indices in sig_groups.values():
+        if shared_chunk_multi_model and share_packed_inputs and len(m_indices) >= 2 and max_res_models >= 2:
+            # Chunk-outer, models-inner execution: packs each chunk ONCE with pinned memory, prefetches H2D
+            # asynchronously, runs expand/peak_feat/mol_graph_aux/WL/compact_match/form_atoms/SPD ONCE across
+            # all models in the sub-group, and requires 0 MB CPU prepacked_cache (T4-safe <= 4 GiB VRAM).
+            for g0 in range(0, len(m_indices), max_res_models):
+                sub_indices = m_indices[g0 : g0 + max_res_models]
+                t_g0 = time.monotonic()
+                if device.type == "cuda":
+                    torch.cuda.reset_peak_memory_stats(device)
+                loaded_models = []
+                loaded_metas = []
+                loaded_c1s: list[C1CandidateStore | None] = []
+                try:
+                    for m_idx in sub_indices:
+                        ckpt_p = paths[m_idx]
+                        model, meta = load_specuni_checkpoint(ckpt_p, device)
+                        if compile_model:
+                            _maybe_compile_model(model, enable=True)
+                        uses_c1 = bool(getattr(model.cfg, "use_c1_readout", False))
+                        denoise_mode = str(getattr(model.cfg, "denoise_mode", "raw") or "raw")
+                        meta["use_c1_readout"] = uses_c1
+                        meta["denoise_mode"] = denoise_mode
+                        loaded_models.append(model)
+                        loaded_metas.append(meta)
+                        loaded_c1s.append(c1_store if uses_c1 else None)
+
+                    denoise_mode = loaded_metas[0]["denoise_mode"]
+                    sp_denoised = _get_denoised(denoise_mode)
+                    n_sub = len(loaded_models)
+                    agg_parts_by_m: list[list[pl.DataFrame]] = [[] for _ in range(n_sub)]
+
+                    def _score_part_multi(
+                        part_df: pl.DataFrame,
+                        part_idx: int,
+                        part_bq: int,
+                        *,
+                        _models: list = loaded_models,
+                        _c1s: list = loaded_c1s,
+                        _dmode: str = denoise_mode,
+                        _sp_d=sp_denoised,
+                    ) -> list[pl.DataFrame]:
+                        return score_specuni_panel_multi(
+                            _models,
+                            pack_queries,
+                            part_df,
+                            unsealed_spec,
+                            unsealed_pack,
+                            device,
+                            id_col=id_col,
+                            batch_queries=part_bq,
+                            chunk_k=chunk_k,
+                            s_max=s_max,
+                            library_sidecar=library_sidecar,
+                            c1_stores=_c1s,
+                            use_tta=use_tta,
+                            denoise_mode=_dmode,
+                            store=shared_store,
+                            spectra_denoised=_sp_d,
+                            bags_meta=_get_bags_meta(_dmode, part_idx, part_df),
+                            sort_by_cands=True,
+                        )
+
+                    if not batched_df.is_empty():
+                        for si, sc_df in enumerate(_score_part_multi(batched_df, -1, eff_bq)):
+                            agg_parts_by_m[si].append(_agg_scored(sc_df))
+                    if not single_df.is_empty():
+                        for si, sc_df in enumerate(_score_part_multi(single_df, -2, 1)):
+                            agg_parts_by_m[si].append(_agg_scored(sc_df))
+                    if heavy_chunks:
+                        hc_by_m: list[list[pl.DataFrame]] = [[] for _ in range(n_sub)]
+                        for h_idx, h_cdf in enumerate(heavy_chunks):
+                            for si, sc_df in enumerate(_score_part_multi(h_cdf, h_idx, 1)):
+                                hc_by_m[si].append(_agg_scored(sc_df))
+                        for si in range(n_sub):
+                            agg_parts_by_m[si].append(
+                                _merge_heavy_chunk_scores(
+                                    hc_by_m[si], key_cols, id_col, ("__rag", "__norag", "__fwd", "__pabs")
+                                )
+                            )
+
+                    group_peak_bytes = int(torch.cuda.max_memory_allocated(device)) if device.type == "cuda" else 0
+                    peak_vram_bytes = max(peak_vram_bytes, group_peak_bytes)
+                finally:
+                    loaded_models.clear()
+                    gc.collect()
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
+
+                group_wall_s = time.monotonic() - t_g0
+                per_m_wall_s = round(group_wall_s / max(1, len(sub_indices)), 2)
+                for si, m_idx in enumerate(sub_indices):
+                    ckpt_p = paths[m_idx]
+                    meta = loaded_metas[si]
+                    meta["wall_s"] = per_m_wall_s
+                    meta["group_wall_s"] = round(group_wall_s, 2)
+                    meta["shared_chunk_group_size"] = len(sub_indices)
+                    meta["peak_vram_gib"] = round(group_peak_bytes / (1024**3), 3)
+                    model_metas[m_idx] = meta
+
+                    agg_parts = agg_parts_by_m[si]
+                    agg_df = pl.concat(agg_parts, how="vertical_relaxed") if len(agg_parts) > 1 else agg_parts[0]
+                    aligned = keys_df.join(agg_df, on=key_cols, how="left", maintain_order="left")
+                    rg_arr = aligned["__rag"].to_numpy().astype(np.float64, copy=True)
+                    nr_arr = aligned["__norag"].to_numpy().astype(np.float64, copy=True)
+                    fw_arr = aligned["__fwd"].to_numpy().astype(np.float64, copy=True)
+                    pa_arr = aligned["__pabs"].to_numpy().astype(np.float64, copy=True)
+
+                    for cname, arr in (("rag", rg_arr), ("norag", nr_arr), ("fwd", fw_arr), ("p_absent", pa_arr)):
+                        if not np.isfinite(arr).all():
+                            n_bad = int((~np.isfinite(arr)).sum())
+                            raise RuntimeError(
+                                f"v10-Native SpecUni scoring produced {n_bad}/{n_rows} nonfinite values in {cname} for {ckpt_p}"
+                            )
+
+                    per_rag[m_idx] = rg_arr
+                    per_norag[m_idx] = nr_arr
+                    per_fwd[m_idx] = fw_arr
+                    per_pabs[m_idx] = pa_arr
+                    _save_model_cache(m_idx)
+            continue
+
         can_cache_group = bool(share_packed_inputs and len(m_indices) >= 2 and max_prepack_bytes > 0)
         prepacked_cache: dict[tuple, tuple[list[tuple], bool]] = {}
         cache_bytes_state = [0]
@@ -1049,7 +1409,7 @@ def score_v10_native_specuni(
             meta["denoise_mode"] = denoise_mode
             active_c1 = c1_store if uses_c1 else None
             sp_denoised = _get_denoised(denoise_mode)
-            pack_sig = (denoise_mode, int(model.cfg.p_max), tuple(model.cfg.adducts))
+            pack_sig = (denoise_mode, int(model.cfg.p_max), int(model.cfg.a_max), tuple(model.cfg.adducts))
             model_peak_bytes = 0
 
             try:
@@ -1116,6 +1476,7 @@ def score_v10_native_specuni(
             per_norag[m_idx] = nr_arr
             per_fwd[m_idx] = fw_arr
             per_pabs[m_idx] = pa_arr
+            _save_model_cache(m_idx)
 
         # Release this pack_sig's cached chunks immediately before moving to the next signature.
         prepacked_cache.clear()
@@ -1169,6 +1530,7 @@ def score_v10_native_specuni(
         "max_frags_per_unit": int(max_frags_per_unit),
         "single_normal_bags": int(single_df[id_col].n_unique()) if not single_df.is_empty() else 0,
         "heavy_chunks": len(heavy_chunks),
+        "cache_hits": int(cache_hits),
         "models": model_metas_fin,
     }
     return out_rag, out_norag, out_fwd, out_pabs, telemetry
@@ -2399,6 +2761,7 @@ def serve_v10_native(
     ortho_package_v7: Path | None = None,
     ortho_tcv2_ckpt: Path | None = None,
     v11_pl_config: Path | None = None,
+    model_cache_dir: Path | None = None,
 ) -> dict:
     """End-to-end `v10-Native` Zero-LGBM 100%-coverage Stage-2 serving pipeline.
 
@@ -2837,6 +3200,7 @@ def serve_v10_native(
                 per_model_out=pm_local,
                 rag_delta_cap=cfg.rag_delta_cap,
                 rag_delta_floor=cfg.rag_delta_floor,
+                model_cache_dir=model_cache_dir,
             )
             if extra_c1_min_probs and pm_local is not None:
                 c1_mapped_df = c1_mapped_buf[0] if c1_mapped_buf else pl.DataFrame()
