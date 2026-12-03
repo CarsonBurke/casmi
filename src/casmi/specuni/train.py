@@ -977,8 +977,9 @@ def run_stage2a(args: argparse.Namespace) -> None:
     else:
         v7 = bool(getattr(args, "v7_arch", False))
         v9o = bool(getattr(args, "v9_obs", False))
+        v5_run_dir = Path(getattr(args, "v5_run_dir", None) or V5_RUN_DIR)
         cfg = SpecUniConfig.from_v5_run_dir(
-            V5_RUN_DIR,
+            v5_run_dir,
             d_cross=int(getattr(args, "d_cross", 256)),
             cross_layers=args.cross_layers,
             duel_axial_layers=args.duel_axial_layers,
@@ -1056,10 +1057,22 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     f"missing={len(missing)}, unexpected={len(unexpected)}, shape_skipped={len(skipped)})",
                     flush=True,
                 )
-        else:
-            model.load_forward_v5_warm_start(V5_CKPT)
+        elif bool(getattr(args, "scratch_head1", False)):
             ema.load_state_dict(model.state_dict())
-            print(f"[stage2a] initialized from {V5_CKPT} (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})", flush=True)
+            print(
+                f"[stage2a] --scratch-head1: 100% randomly initialized forward_v5 (NO V5_CKPT warm-start; "
+                f"absence_w={cfg.absence_weight}, grass_tau={cfg.fwd_grass_tau}, cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})",
+                flush=True,
+            )
+        else:
+            v5_ckpt = Path(getattr(args, "v5_run_dir", None) or V5_RUN_DIR) / "ema_fixed.pt"
+            model.load_forward_v5_warm_start(v5_ckpt)
+            ema.load_state_dict(model.state_dict())
+            print(
+                f"[stage2a] initialized forward_v5 from {v5_ckpt} "
+                f"(absence_w={cfg.absence_weight}, grass_tau={cfg.fwd_grass_tau}, cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})",
+                flush=True,
+            )
 
     if bool(getattr(args, "freeze_head1", False)):
         n_f = model.freeze_head1()
@@ -1110,7 +1123,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
         backbone_lr_scale=args.backbone_lr_scale,
         bottom_gnn_lr_scale=args.bottom_gnn_lr_scale,
         bottom_gnn_layers=args.bottom_gnn_layers,
-        cascade_lr_scale=0.05,
+        cascade_lr_scale=float(getattr(args, "cascade_lr_scale", 0.05)),
         weight_decay=0.02,
         freeze_bottom_gnn_layers=args.freeze_bottom_gnn,
     )
@@ -1277,6 +1290,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     cand_valid_perm=perm_out.get("cand_valid_perm") if perm_out else None,
                     l2sp_anchors=anchors,
                     l2sp_weight=l2sp_weight,
+                    bilat_gen_weight=float(getattr(args, "bilat_gen_weight", 0.25)),
                     s3_perm_weight=args.s3_perm_weight * perm_ramp,
                     p_sd_floor=0.05,
                     var_weight=1.0,
@@ -1926,6 +1940,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a = sub.add_parser("stage2a")
     sp_2a.add_argument("--out-dir", type=Path, required=True)
     sp_2a.add_argument("--init-ckpt", type=Path, default=None)
+    sp_2a.add_argument("--v5-run-dir", type=Path, default=V5_RUN_DIR, help="ForwardPhysicsV5 run dir for config & default Head-1 init")
+    sp_2a.add_argument("--scratch-head1", action=argparse.BooleanOptionalAction, default=False, help="Skip V5_CKPT warm-start and train forward_v5 from random initialization")
     sp_2a.add_argument("--batch-bags", type=int, default=4)
     sp_2a.add_argument("--cands", type=int, default=16)
     sp_2a.add_argument("--train-s-max", type=int, default=6)
@@ -1941,6 +1957,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--aux-mod-weight-decay", type=float, default=None)
     sp_2a.add_argument("--bottom-gnn-lr-scale", type=float, default=None)
     sp_2a.add_argument("--bottom-gnn-layers", type=int, default=3)
+    sp_2a.add_argument("--cascade-lr-scale", type=float, default=0.05)
+    sp_2a.add_argument("--bilat-gen-weight", type=float, default=0.25)
     sp_2a.add_argument("--domain-rebalance", action=argparse.BooleanOptionalAction, default=False)
     sp_2a.add_argument("--domain-weights", type=str, default="")
     sp_2a.add_argument("--adduct-rebalance", action=argparse.BooleanOptionalAction, default=False)

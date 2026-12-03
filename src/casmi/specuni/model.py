@@ -1332,8 +1332,11 @@ class SpecUniDuelHead(nn.Module):
             eye_s = torch.eye(S_max, device=dev, dtype=torch.bool)[None, None, :, :]
             neg_xs = _neg_mask(q_xs.dtype)
             xs_bias = sp_bias.to(q_xs.dtype).masked_fill(~(s_valid_dense[:, None, None, :] | eye_s), neg_xs)
-            xs_bias_bk = xs_bias[:, None].expand(B, K, H_xs, S_max, S_max).reshape(B * K, H_xs, S_max, S_max).contiguous()
-            a_xs = F.scaled_dot_product_attention(q_xs, k_xs, v_xs, attn_mask=xs_bias_bk)
+            xs_bias_bk = xs_bias[:, None].expand(B, K, H_xs, S_max, S_max).reshape(B * K, H_xs, S_max, S_max)
+            # Explicit small-S (S_max=12) attention avoids Cutlass efficient-attention stride(-2)%8==0 crash in Inductor.
+            xs_scale = hd_xs ** -0.5
+            xs_logits = torch.matmul(q_xs.float(), k_xs.float().transpose(-2, -1)) * xs_scale + xs_bias_bk.float()
+            a_xs = torch.matmul(F.softmax(xs_logits, dim=-1).to(v_xs.dtype), v_xs)
             z_bk = z_bk + self.xscan_out(a_xs.transpose(1, 2).reshape(B * K, S_max, d_duel))
             sv_bk = s_valid_dense[:, None, :].expand(B, K, S_max).reshape(B * K, S_max)
             z_bk = z_bk * sv_bk[:, :, None].to(z_bk.dtype)
@@ -1351,8 +1354,9 @@ class SpecUniDuelHead(nn.Module):
             any_s = s_valid_dense.any(dim=-1, keepdim=True)
             safe_s = s_valid_dense | (~any_s & (torch.arange(S_max, device=dev)[None, :] == 0))
             pma_bias = torch.where(safe_s, rel_dense, torch.full_like(rel_dense, neg_xs)).to(q_pma.dtype)
-            pma_bias_bk = pma_bias[:, None, None, None, :].expand(B, K, H_xs, 2, S_max).reshape(B * K, H_xs, 2, S_max).contiguous()
-            out_pma = F.scaled_dot_product_attention(q_pma, k_pma, v_pma, attn_mask=pma_bias_bk)
+            pma_bias_bk = pma_bias[:, None, None, None, :].expand(B, K, H_xs, 2, S_max).reshape(B * K, H_xs, 2, S_max)
+            pma_logits = torch.matmul(q_pma.float(), k_pma.float().transpose(-2, -1)) * xs_scale + pma_bias_bk.float()
+            out_pma = torch.matmul(F.softmax(pma_logits, dim=-1).to(v_pma.dtype), v_pma)
             out_pma = self.pma_out(out_pma.transpose(1, 2).reshape(B * K, 2, d_duel)).view(B, K, 2, d_duel).float()
             out_pma = out_pma * any_s[:, None, None].float()
 

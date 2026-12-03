@@ -354,7 +354,8 @@ def run(
     if resume is None:
         out.mkdir(parents=True, exist_ok=False)
         receipt.write(out / "config.json", config)
-        schedule = np.stack([order_for(epoch, e) for e in range(epochs)])
+        seed_offset = int(init_seed) - int(SEED)
+        schedule = np.stack([order_for(epoch, e, offset=seed_offset) for e in range(epochs)])
     else:
         if not out.is_dir():
             raise ValueError(f"--resume requires existing output dir {out}")
@@ -391,7 +392,7 @@ def run(
         if step != start_epoch * per_epoch or draws != [scans] * start_epoch:
             raise ValueError("resume checkpoint step/draw counts inconsistent with start_epoch")
         # Prime both shapes at the start of the resuming epoch so CUDA graph capture sees both buckets cleanly.
-        schedule[start_epoch] = order_for(epoch, start_epoch, prime_shapes=True)
+        schedule[start_epoch] = order_for(epoch, start_epoch, offset=int(init_seed) - int(SEED), prime_shapes=True)
 
     first = torch.cuda.graph_pool_handle()
     calls = []
@@ -637,6 +638,7 @@ def main():
     p.add_argument("--domain-weights", type=str, default=None, help="comma-sep dom=w, e.g. timstof=0.8,orbitrap=1.15,qtof=1.4,itft=1.25")
     p.add_argument("--unweighted", action="store_true")
     p.add_argument("--workers", type=int, choices=(1, 2), default=2)
+    p.add_argument("--seed", type=int, default=SEED, help="Random seed for weight init and epoch schedule permutation")
     p.add_argument("--profile", action="store_true")
     p.add_argument("--profile-steps", type=int, default=64)
     args = p.parse_args()
@@ -671,6 +673,7 @@ def main():
         data_root=args.data,
         profile=args.profile,
         profile_steps=args.profile_steps,
+        init_seed=args.seed,
     )
 
 
