@@ -1927,6 +1927,21 @@ def allocate_v10_native_slots(
         n_bad = int((~np.isfinite(final_scores)).sum())
         raise RuntimeError(f"v10-Native slot allocation produced {n_bad} nonfinite scores")
 
+    # Reuse already-resolved metric_key column from scored_slate when key_map is omitted,
+    # avoiding redundant RDKit SMILES parsing on hot evaluation/serving paths.
+    if key_map is None and "metric_key" in clean.columns:
+        valid_mk = (
+            clean.select("smiles", "metric_key")
+            .filter(
+                pl.col("smiles").is_not_null()
+                & pl.col("metric_key").is_not_null()
+                & (pl.col("metric_key") != "")
+            )
+            .unique("smiles")
+        )
+        if valid_mk.height > 0:
+            key_map = dict(valid_mk.iter_rows())
+
     top25, km = issue_top25_from_scores(
         clean,
         final_scores,
@@ -2619,9 +2634,24 @@ def serve_v10_native(
                     min_prob=cfg.c1_min_prob,
                     precomputed_pairs=shared_pairs,
                     precomputed_pair_stats=shared_pair_stats,
-                    c1_mapped_out=c1_mapped_buf if extra_c1_min_probs else None,
+                    c1_mapped_out=c1_mapped_buf,
                 )
                 c1_wall_s = round(float(c1_tel["wall_s"]), 2)
+                # Attach calibrated C1PeakFormer probability (`c1_prob`) onto mat_slate (0.0 where absent)
+                # at zero extra FLOPs so downstream v11 context-gated fusion reads it directly.
+                if c1_mapped_buf and not c1_mapped_buf[0].is_empty() and "c1_prob" in c1_mapped_buf[0].columns:
+                    c1_join = (
+                        c1_mapped_buf[0]
+                        .group_by(["qid", "row"])
+                        .agg(pl.col("c1_prob").cast(pl.Float64).max().alias("c1_prob"))
+                        .cast({"qid": mat_slate.schema["qid"], "row": mat_slate.schema["row"]})
+                    )
+                    base_mat = mat_slate.drop("c1_prob") if "c1_prob" in mat_slate.columns else mat_slate
+                    mat_slate = base_mat.join(c1_join, on=["qid", "row"], how="left", maintain_order="left").with_columns(
+                        pl.col("c1_prob").fill_null(0.0).fill_nan(0.0)
+                    )
+                elif "c1_prob" not in mat_slate.columns:
+                    mat_slate = mat_slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_prob"))
 
         # 5. Fused FP16 SpecUni pass over 100.0% of mat_slate
         mat_cands_sel = mat_slate.select(
