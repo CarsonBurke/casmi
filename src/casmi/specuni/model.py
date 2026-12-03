@@ -1832,8 +1832,12 @@ class SpecUni(nn.Module):
         if missing or unexpected:
             raise RuntimeError(f"Forward-v5 warm-start mismatch: missing={missing}, unexpected={unexpected}")
 
-    def load_head1_from_specuni_ckpt(self, ckpt_path: Path) -> int:
-        """Load ONLY Head-1 (`forward_v5.*`) weights from a SpecUni checkpoint, leaving all other modules freshly initialized."""
+    def load_head1_from_specuni_ckpt(self, ckpt_path: Path, *, include_latent_ce: bool = False) -> int:
+        """Load Head-1 (`forward_v5.*`) weights from a SpecUni checkpoint, leaving other modules freshly initialized.
+
+        When `include_latent_ce=True` and `self.latent_ce_est` is enabled, also transfers `latent_ce_est.*`
+        strictly when present with matching shapes (independent of `d_cross`).
+        """
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         sd = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
         prefix = "forward_v5."
@@ -1849,6 +1853,21 @@ class SpecUni(nn.Module):
         missing, unexpected = self.forward_v5.load_state_dict(fwd_sd, strict=True)
         if missing or unexpected:
             raise RuntimeError(f"Head-1 load mismatch from {ckpt_path}: missing={missing}, unexpected={unexpected}")
+        if include_latent_ce and self.latent_ce_est is not None:
+            lce_prefix = "latent_ce_est."
+            lce_sd: dict[str, torch.Tensor] = {}
+            for k, v in sd.items():
+                if k.startswith(lce_prefix):
+                    sub_k = k[len(lce_prefix) :]
+                    if sub_k.startswith("_orig_mod."):
+                        sub_k = sub_k[len("_orig_mod.") :]
+                    lce_sd[sub_k] = v
+            if lce_sd:
+                cur_lce = self.latent_ce_est.state_dict()
+                if set(lce_sd.keys()) == set(cur_lce.keys()) and all(
+                    lce_sd[k].shape == cur_lce[k].shape for k in cur_lce
+                ):
+                    self.latent_ce_est.load_state_dict(lce_sd, strict=True)
         return len(fwd_sd)
 
     def load_head1_and_duel_from_specuni_ckpt(self, ckpt_path: Path) -> tuple[int, int, list[str]]:

@@ -1025,10 +1025,12 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     flush=True,
                 )
             elif bool(getattr(args, "init_head1_only", False)):
-                n_loaded = model.load_head1_from_specuni_ckpt(Path(args.init_ckpt))
+                init_lce = bool(getattr(args, "init_latent_ce", False))
+                n_loaded = model.load_head1_from_specuni_ckpt(Path(args.init_ckpt), include_latent_ce=init_lce)
                 ema.load_state_dict(model.state_dict())
+                lce_msg = " + latent_ce_est" if (init_lce and model.latent_ce_est is not None) else ""
                 print(
-                    f"[stage2a] --init-head1-only: loaded ONLY forward_v5 ({n_loaded} tensors) from {args.init_ckpt}; "
+                    f"[stage2a] --init-head1-only: loaded forward_v5 ({n_loaded} tensors){lce_msg} from {args.init_ckpt}; "
                     f"all other modules freshly initialized (cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})",
                     flush=True,
                 )
@@ -1869,6 +1871,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--freeze-bottom-gnn", type=int, default=0)
     sp_2a.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False, help="Freeze Head-1 (forward_v5) completely (eval + no_grad + bit-identical EMA)")
     sp_2a.add_argument("--init-head1-only", action=argparse.BooleanOptionalAction, default=False, help="When --init-ckpt is set, load ONLY forward_v5.* weights and keep all other modules freshly initialized")
+    sp_2a.add_argument("--init-latent-ce", action=argparse.BooleanOptionalAction, default=False, help="With --init-head1-only, also warm-start shape-matching latent_ce_est.* weights from --init-ckpt")
     sp_2a.add_argument("--init-head1-and-duel", action=argparse.BooleanOptionalAction, default=False, help="When --init-ckpt is set, load forward_v5.* and compatible duel_head.* weights while keeping new peak_duel/cross_layers/atom_peak/spec/absent freshly initialized")
     sp_2a.add_argument("--l2sp-weight", type=float, default=1e-2, help="L2-SP anchor weight on trainable forward_v5 params (0 disables)")
     sp_2a.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
