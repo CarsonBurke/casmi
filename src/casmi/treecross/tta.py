@@ -20,15 +20,17 @@ candidate-permutation invariance holds by construction.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-import numpy as np
 import torch
 
 from casmi.inverse.annotate import A_MATCHED
-from casmi.treecross.model import TreeCrossFormer
+from casmi.treecross.model import (
+    TreeCrossFormer,
+    _apply_dead_scan_veto,
+    _apply_soft_grass_and_energy,
+)
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,7 @@ def _transform_ce_tensor(
         return ce
     out = ce.float().clone()
     finite = torch.isfinite(out) & (out > 0.0)
+    out = torch.where(finite, out, torch.full_like(out, math.nan))
     n_ce = finite.sum(dim=-1)
     is_nan = (n_ce == 0) & valid
     is_single = (n_ce == 1) & valid
@@ -233,10 +236,7 @@ def compute_treecross_dead_scan_mask(
     dev = w.device
     with torch.autocast(dev.type, enabled=False):
         si_c = si.clamp(0, S - 1)
-        if ann.dim() == 3:
-            ann_m = (ann[..., A_MATCHED] > 0)[:, None, :]  # (B_q, 1, P)
-        else:
-            ann_m = ann[..., A_MATCHED] > 0  # (B_q, C, P)
+        ann_m = (ann[..., A_MATCHED] > 0)[:, None, :] if ann.dim() == 3 else (ann[..., A_MATCHED] > 0)
         matched = ((fc > 0) | ann_m) & pv[:, None, :]  # (B_q, C, P)
         wv = torch.where(pv, w.clamp(min=0.0), 0.0)
         s_onehot = torch.nn.functional.one_hot(si_c, S).float() * pv[..., None].float()  # (B_q, P, S)
@@ -288,7 +288,7 @@ def evaluate_treecross_view(
         ce = _transform_ce_tensor(ce, pv, ce_mode=view.ce_mode, ce_value=view.ce_value)
         s_ce = _transform_ce_tensor(s_ce, s_valid, ce_mode=view.ce_mode, ce_value=view.ce_value)
 
-    # 2. Grass transform
+    # 2. Grass transform (apply native model grass_tau when view doesn't override)
     recompute_e = False
     if view.grass_mode != "none":
         w, pv = _transform_treecross_grass(
@@ -298,8 +298,10 @@ def evaluate_treecross_view(
             grass_min_peaks=view.grass_min_peaks,
         )
         recompute_e = True
+    elif model.cfg.grass_tau > 0.0:
+        w, s_energy = _apply_soft_grass_and_energy(mz, pmz, w, pv, si, s_valid, model.cfg.grass_tau)
 
-    # 3. Dead/ringing scan veto
+    # 3. Dead/ringing scan veto (apply native model dead-scan veto when view doesn't override)
     if view.veto_dead_scans:
         b_tmp = dict(batch)
         b_tmp["w"] = w
@@ -316,13 +318,20 @@ def evaluate_treecross_view(
             w = torch.where(pv, w, 0.0)
             s_valid = torch.where(any_p, keep_s, s_valid)
             recompute_e = True
+    elif model.cfg.use_dead_scan_veto:
+        pv, s_valid, s_energy = _apply_dead_scan_veto(
+            w, pv, si, s_valid, s_energy, batch["ann"],
+            min_expl=model.cfg.dead_scan_min_expl,
+            good_thresh=model.cfg.dead_scan_good_thresh,
+        )
 
     if recompute_e:
         s_energy = _recompute_scan_energy(mz, pmz, w, pv, si, s_valid)
 
     # 4. Lightweight SpectrumEncoder + Cross-Attention (reusing mcache!)
+    ce_hat = model.spec.estimate_latent_ce(pmz, pv, si, s_valid, s_pol, s_energy)
     qp, z_spec, _, _, _ = model.spec(
-        mz, pmz, w, pv, si, add, pol, ce, s_valid, s_add, s_pol, s_ce, s_energy
+        mz, pmz, w, pv, si, add, pol, ce, s_valid, s_add, s_pol, s_ce, s_energy, ce_hat=ce_hat
     )
     cand_mol = batch["cand_mol"].long()
     cand_valid = batch["cand_valid"].bool()

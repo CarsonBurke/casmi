@@ -46,11 +46,16 @@ def _patch_inductor_sdpa_bias_constraint() -> None:
 
     def _wrapped(fx_node, *args, **kwargs):
         out_args, out_kwargs = orig(fx_node, *args, **kwargs)
-        if len(out_args) > 3 and isinstance(out_args[3], ir.TensorBox):
+        if len(out_args) > 3 and isinstance(out_args[3], ir.IRNode):
             b = out_args[3]
-            if len(b.get_size()) in (3, 4):
+            if hasattr(b, "get_size") and len(b.get_size()) in (3, 4):
                 st = b.maybe_get_stride()
-                if st is None or not V.graph.sizevars.statically_known_equals(st[-1], 1):
+                has_zero = st is not None and any(V.graph.sizevars.statically_known_equals(s, 0) for s in st)
+                if not has_zero:
+                    out_args = list(out_args)
+                    out_args[3] = ir.ExternKernel.require_contiguous(b)
+                    out_args = tuple(out_args)
+                elif not V.graph.sizevars.statically_known_equals(st[-1], 1):
                     out_args = list(out_args)
                     out_args[3] = ir.ExternKernel.require_stride_order(
                         b, list(reversed(range(len(b.get_size()))))
@@ -126,7 +131,12 @@ class TreeCrossTrainConfig:
     use_dead_scan_veto: bool = False
     dead_scan_min_expl: float = 0.10
     dead_scan_good_thresh: float = 0.25
+    use_nl_pair_bias: bool = False
+    use_nl_triangle: bool = False
+    use_latent_ce: bool = False
+    denoise_mode: str = "raw"
     perm_scale_norm: bool = False
+    perm_sd_floor: float = 0.02
     frag_dropout: float | None = None
     use_v4_copy_veto: bool = True
     dropout: float = 0.10
@@ -150,6 +160,7 @@ class TreeCrossTrainConfig:
     bi_queue_size: int = 0
     bi_queue_start_step: int = 400
     aux_peak_weight: float = 0.10
+    ce_aux_weight: float = 0.0
     view_bridge_weight: float = 0.0
     cv_ce_weight: float = 0.0
     cv_kl_weight: float = 0.0
@@ -286,6 +297,10 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         use_dead_scan_veto=cfg.use_dead_scan_veto,
         dead_scan_min_expl=cfg.dead_scan_min_expl,
         dead_scan_good_thresh=cfg.dead_scan_good_thresh,
+        use_nl_pair_bias=cfg.use_nl_pair_bias,
+        use_nl_triangle=cfg.use_nl_triangle,
+        use_latent_ce=cfg.use_latent_ce,
+        denoise_mode=cfg.denoise_mode,
         frag_dropout=0.08 if cfg.frag_dropout is None else cfg.frag_dropout,
         dropout=cfg.dropout,
     )
@@ -306,6 +321,10 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             use_dead_scan_veto=mcfg.use_dead_scan_veto if resume is None else base.use_dead_scan_veto,
             dead_scan_min_expl=mcfg.dead_scan_min_expl if resume is None else base.dead_scan_min_expl,
             dead_scan_good_thresh=mcfg.dead_scan_good_thresh if resume is None else base.dead_scan_good_thresh,
+            use_nl_pair_bias=mcfg.use_nl_pair_bias if resume is None else base.use_nl_pair_bias,
+            use_nl_triangle=mcfg.use_nl_triangle if resume is None else base.use_nl_triangle,
+            use_latent_ce=mcfg.use_latent_ce if resume is None else base.use_latent_ce,
+            denoise_mode=mcfg.denoise_mode if resume is None else base.denoise_mode,
         )
     del checkpoint
 
@@ -400,6 +419,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             bridge_s_max=cfg.bridge_s_max,
             cv_groups=cfg.cv_groups,
             smart_so_split=(cfg.bridge_pairs > 0 or cfg.cv_groups > 0 or cfg.view_bridge_weight > 0.0 or cfg.cv_kl_weight > 0.0),
+            denoise_mode=mcfg.denoise_mode,
             seed=cfg.seed + start_step,
         )
         loader = DataLoader(
@@ -472,7 +492,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 "total", "ce_match", "qce", "gauge", "poe_ce",
                 "perm_var", "perm_pair", "perm_cov", "xform",
                 "bi", "bi_perm", "yield_kl", "yield_quartet",
-                "aux_peak", "view_bridge", "cv_ce", "cv_kl", "br_dom_cos", "br_pol_cos",
+                "aux_peak", "ce_aux", "view_bridge", "cv_ce", "cv_kl", "br_dom_cos", "br_pol_cos",
                 "top1_raw", "top1_cent", "tau_bi", "gnorm",
             )
         }
@@ -553,6 +573,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                     z_spec_cv=out.z_spec_cv,
                     score_cv=out.score_cv,
                     log_tau_view=out.log_tau_view,
+                    ce_hat=out.ce_hat,
                 )
             active_q = bi_queue if (bi_queue is not None and step >= cfg.bi_queue_start_step) else None
             loss_out = compute_treecross_loss(
@@ -569,6 +590,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 perm_pair_weight=cfg.perm_pair_weight,
                 perm_cov_weight=cfg.perm_cov_weight,
                 perm_scale_norm=cfg.perm_scale_norm,
+                perm_sd_floor=cfg.perm_sd_floor,
                 bi_weight=cfg.bi_weight,
                 bi_iso_frac=cfg.bi_iso_frac,
                 bi_perm_weight=cfg.bi_perm_weight,
@@ -577,6 +599,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 yield_kl_weight=cfg.yield_kl_weight,
                 yield_quartet_weight=cfg.yield_quartet_weight,
                 aux_peak_weight=cfg.aux_peak_weight,
+                ce_aux_weight=cfg.ce_aux_weight,
                 view_bridge_weight=cfg.view_bridge_weight,
                 cv_ce_weight=cfg.cv_ce_weight,
                 cv_kl_weight=cfg.cv_kl_weight,
@@ -644,6 +667,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             acc["yield_kl"] += float(loss_out.yield_kl.item())
             acc["yield_quartet"] += float(loss_out.yield_quartet.item())
             acc["aux_peak"] += float(loss_out.aux_peak.item())
+            acc["ce_aux"] += float(loss_out.ce_aux.item()) if loss_out.ce_aux is not None else 0.0
             acc["view_bridge"] += float(loss_out.view_bridge.item())
             acc["cv_ce"] += float(loss_out.cv_ce.item())
             acc["cv_kl"] += float(loss_out.cv_kl.item())
@@ -744,7 +768,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--use-dead-scan-veto", action="store_true")
     p.add_argument("--dead-scan-min-expl", type=float, default=0.10)
     p.add_argument("--dead-scan-good-thresh", type=float, default=0.25)
+    p.add_argument("--use-nl-pair-bias", action="store_true")
+    p.add_argument("--use-nl-triangle", action="store_true")
+    p.add_argument("--use-latent-ce", action="store_true")
+    p.add_argument("--denoise-mode", type=str, default="raw")
     p.add_argument("--perm-scale-norm", action="store_true")
+    p.add_argument("--perm-sd-floor", type=float, default=0.02)
     p.add_argument("--ce-dropout", type=float, default=0.50)
     p.add_argument("--mo-mass-probs", type=str, default="0.70,0.20,0.035,0.065")
     p.add_argument("--so-mass-probs", type=str, default="0.38,0.32,0.13,0.17")
@@ -775,6 +804,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--bi-queue-size", type=int, default=0)
     p.add_argument("--bi-queue-start-step", type=int, default=400)
     p.add_argument("--aux-peak-weight", type=float, default=0.10)
+    p.add_argument("--ce-aux-weight", type=float, default=0.0)
     p.add_argument("--bridge-pairs", type=int, default=0)
     p.add_argument("--bridge-s-max", type=int, default=3)
     p.add_argument("--cv-groups", type=int, default=0)
@@ -832,7 +862,12 @@ def main(argv: list[str] | None = None) -> None:
         use_dead_scan_veto=args.use_dead_scan_veto,
         dead_scan_min_expl=args.dead_scan_min_expl,
         dead_scan_good_thresh=args.dead_scan_good_thresh,
+        use_nl_pair_bias=args.use_nl_pair_bias,
+        use_nl_triangle=args.use_nl_triangle,
+        use_latent_ce=args.use_latent_ce,
+        denoise_mode=args.denoise_mode,
         perm_scale_norm=args.perm_scale_norm,
+        perm_sd_floor=args.perm_sd_floor,
         ce_dropout=args.ce_dropout,
         mo_mass_bin_probs=tuple(float(x) for x in args.mo_mass_probs.split(",")),
         so_mass_bin_probs=tuple(float(x) for x in args.so_mass_probs.split(",")),
@@ -863,6 +898,7 @@ def main(argv: list[str] | None = None) -> None:
         bi_queue_size=args.bi_queue_size,
         bi_queue_start_step=args.bi_queue_start_step,
         aux_peak_weight=args.aux_peak_weight,
+        ce_aux_weight=args.ce_aux_weight,
         bridge_pairs=args.bridge_pairs,
         bridge_s_max=args.bridge_s_max,
         cv_groups=args.cv_groups,
