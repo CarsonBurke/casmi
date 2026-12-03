@@ -329,6 +329,9 @@ def _run_single_shard(
     else:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     hybrid_hits = test_dir / "work/analogs.parquet"
+    use_union = bool(specembed_ckpt is not None and specembed_index is not None)
+    rag_ref_root = library_gnps if use_union else (flash_corpus_dir if flash_corpus_dir is not None else library_gnps)
+    c1_ref_root = library_gnps if library_gnps is not None else flash_corpus_dir
     # Pass hybrid_queries=None so serve_v10_native uses mat_dir/queries.parquet (exact qid + capped readable scans)
     return serve_v10_native(
         slots=slots_df,
@@ -341,14 +344,14 @@ def _run_single_shard(
         config=cfg,
         workers=workers,
         query_store_dir=test_dir / "spectra_store",
-        reference_root=library_gnps,
+        reference_root=rag_ref_root,
         hybrid_hits=hybrid_hits if hybrid_hits.is_file() else None,
         hybrid_queries=None,
-        specembed_ckpt=specembed_ckpt,
-        specembed_index_dir=specembed_index,
-        flash_reference_root=flash_corpus_dir,
+        specembed_ckpt=specembed_ckpt if use_union else None,
+        specembed_index_dir=specembed_index if use_union else None,
+        flash_reference_root=flash_corpus_dir if use_union else None,
         c1_ckpt=c1_ckpt,
-        c1_corpus_dir=library_gnps,
+        c1_corpus_dir=c1_ref_root,
         c1_allow_cross_polarity=True,
         force_fp16=force_fp16,
         skip_allocation=skip_allocation,
@@ -420,8 +423,9 @@ def main() -> None:
     ap.add_argument("--library-gnps", type=Path, required=True, help="Localized open spectral library (spectra_store + structures.parquet)")
     ap.add_argument("--specuni-ckpt", action="append", required=True, help="SpecUni EMA checkpoint paths (repeatable or comma-separated)")
     ap.add_argument("--c1-ckpt", type=Path, required=True, help="C1PeakFormer v3 checkpoint")
-    ap.add_argument("--specembed-ckpt", type=Path, required=True, help="SpecEmbed-ANN v1/v2 checkpoint")
-    ap.add_argument("--specembed-index", type=Path, required=True, help="Precomputed SpecEmbed-ANN library cache dir")
+    ap.add_argument("--specembed-ckpt", type=Path, default=None, help="Optional SpecEmbed-ANN v1/v2 checkpoint (omit for Flash-only RAG)")
+    ap.add_argument("--specembed-index", type=Path, default=None, help="Optional precomputed SpecEmbed-ANN library cache dir")
+    ap.add_argument("--c1-min-prob", type=float, default=V10NativeConfig().c1_min_prob, help="Min C1 probability gate for Stage-2b")
     ap.add_argument("--sample", type=Path, required=True, help="sample_submission.csv")
     ap.add_argument("--fallback-csv", type=Path, default=None, help="Optional Stage-A submission.csv for unreadable query fallback")
     ap.add_argument("--work", type=Path, required=True, help="Working directory (TREE/v10)")
@@ -470,6 +474,7 @@ def main() -> None:
         k_edit=args.k_edit,
         chunk_k=args.chunk_k,
         batch_queries=args.batch_queries,
+        c1_min_prob=args.c1_min_prob,
         decision=V10NativeDecisionParams(),
     )
 
@@ -578,8 +583,7 @@ def main() -> None:
                 "--library-gnps", str(args.library_gnps),
                 "--specuni-ckpt", ",".join(str(p) for p in ckpt_paths),
                 "--c1-ckpt", str(args.c1_ckpt),
-                "--specembed-ckpt", str(args.specembed_ckpt),
-                "--specembed-index", str(args.specembed_index),
+                "--c1-min-prob", str(args.c1_min_prob),
                 "--sample", str(args.sample),
                 "--work", str(sh_dir),
                 "--workers", str(sub_workers),
@@ -596,6 +600,10 @@ def main() -> None:
                 "--packed-queries-parquet", str(pack_q_path),
                 "--shard-only",
             ]
+            if args.specembed_ckpt is not None:
+                cmd.extend(["--specembed-ckpt", str(args.specembed_ckpt)])
+            if args.specembed_index is not None:
+                cmd.extend(["--specembed-index", str(args.specembed_index)])
             if args.flash_corpus_dir is not None:
                 cmd.extend(["--flash-corpus-dir", str(args.flash_corpus_dir)])
             if args.native_bf16:

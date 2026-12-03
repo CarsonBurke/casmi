@@ -447,6 +447,7 @@ def build_live_c1_store(
     min_prob: float = 0.0,
     precomputed_pairs: pl.DataFrame | None = None,
     precomputed_pair_stats: dict | None = None,
+    c1_mapped_out: list[pl.DataFrame] | None = None,
 ) -> tuple[C1CandidateStore | None, dict]:
     """Build a live V4-clean `C1CandidateStore` for `SpecUni` Stage-2b using `C1NeuralMatcher` or `C1PeakFormer`.
 
@@ -522,6 +523,8 @@ def build_live_c1_store(
         )
         n_mapped = int(c1_mapped.height)
         if not c1_mapped.is_empty():
+            if c1_mapped_out is not None:
+                c1_mapped_out.append(c1_mapped)
             store = C1CandidateStore.from_dataframe(c1_mapped, id_col=id_col, min_prob=min_prob)
             probs = c1_mapped["c1_prob"].to_numpy()
             n_ge_050 = int((probs >= 0.50).sum())

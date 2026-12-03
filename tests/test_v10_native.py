@@ -203,10 +203,14 @@ def test_combine_specuni_ensemble_preserves_confident_margin() -> None:
     # Under z_per_query, flat Model 2 gets amplified to cancel Model 1's +8.0 lead
     assert (rag_glob[0] - rag_glob[1]) > (rag_z[0] - rag_z[1]) + 0.5
 
-    # Default calibrated cross-channel prior parameters
+    # Default calibrated cross-channel prior & upstream C1-gate parameters
     dp = V10NativeDecisionParams()
     assert dp.pi_bias == -2.40
     assert dp.w_hm_adv == 0.35
+    assert dp.w_ana_tan == 0.0
+    cfg_def = V10NativeConfig()
+    assert np.isclose(cfg_def.c1_min_prob, 0.70)
+    assert cfg_def.rag_delta_cap is None
 
 
 def test_null_q_imputation_winsorized_and_per_channel_z_su() -> None:
@@ -556,6 +560,49 @@ def test_eval_h1_np500_w1_specembed_v2_cli_plumbing(tmp_path) -> None:
     se_c3, se_i3, _ = mod._resolve_union_rag_paths(args_ov, base)
     assert se_c3 == custom_ckpt
     assert se_i3 == custom_idx
+
+    c1_corp = tmp_path / "library_open_v2"
+    args_c1 = ap.parse_args(
+        [
+            "--out",
+            str(tmp_path / "o4"),
+            "--data-root",
+            str(base / "data"),
+            "--c1-corpus-dir",
+            str(c1_corp),
+            "--c1-min-prob",
+            "0.70",
+            "--c1-min-prob-diag",
+            "0.80",
+        ]
+    )
+    assert args_c1.use_union_rag is False
+    assert args_c1.c1_corpus_dir == c1_corp
+    assert np.isclose(args_c1.c1_min_prob, 0.70)
+    assert np.isclose(args_c1.c1_min_prob_diag, 0.80)
+
+    # Verify W1 C1 row remapping drops stale table row indices and maps onto PackedStore row IDs
+    raw_c1 = pl.DataFrame(
+        {
+            "bag_id": [10, 10],
+            "row": [99999, 88888],
+            "key": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"],
+            "c1_logit": [4.0, -1.0],
+            "c1_prob": [0.91, 0.20],
+            "c1_max_n_matched": [6, 2],
+            "c1_compat_pol_match_frac": [1.0, 0.5],
+        }
+    )
+    w1_c = pl.DataFrame(
+        {
+            "bag_id": [10, 10, 10],
+            "ik14": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC"],
+            "row": [42, 43, 44],
+        }
+    )
+    mapped = mod._map_w1_c1_to_packed_rows(raw_c1, w1_c).sort("row")
+    assert mapped["row"].to_list() == [42, 43]
+    assert mapped["key"].to_list() == ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"]
 
 
 

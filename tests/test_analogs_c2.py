@@ -174,8 +174,10 @@ def test_v10_native_allocate_with_ana_tan_gate_and_invariance() -> None:
     )
     np.testing.assert_allclose(sc_base, sc_zero, rtol=0.0, atol=0.0)
 
-    # With default w_ana_tan=0.15 and high ana_s1=0.80, candidate 3 is boosted
-    sc_boost, top25, _, diag = allocate_v10_native_slots(df_ana, key_map=km, workers=1)
+    # With w_ana_tan=0.15 and high ana_s1=0.80, candidate 3 is boosted
+    sc_boost, top25, _, diag = allocate_v10_native_slots(
+        df_ana, params=V10NativeDecisionParams(w_ana_tan=0.15), key_map=km, workers=1
+    )
     assert np.isfinite(sc_boost).all()
     assert diag["dup_metric_key_qids"] == 0
     assert top25.height == 1
