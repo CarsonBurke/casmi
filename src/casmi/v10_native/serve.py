@@ -53,16 +53,16 @@ from casmi.v8_unify.serve_specuni import (
     load_specuni_checkpoint,
 )
 
-# Default 4-model Stage-2b FP16 All-C1 SpecUni ensemble (`v10-release rc1` / locked Arm D, relative to repo root):
-#   - v19_peakduel_s3_c1rag:  AtomPeak + PeakDuel + SpecDenoise ABC + C1 readout (all-time solo H1 r_cross & W1)
-#   - data10x_v3_c1rag:       235k V4-clean + S3 FT + SpecDenoise ABC + C1 readout (H1 +0.00491 & NP500 pure-RAG +0.00276 vs v4)
-#   - data10x_v1_c1rag:       235k V4-clean physics + SpecDenoise ABC + C1 readout (all-time solo NP500 & W1 strict)
-#   - v7_arch_c1_unified_v3:  hard-isomer S3 raw-spectrum anchor + C1 readout + exact flash_entropy
+# Default 4-model Stage-2b FP16 All-C1 SpecUni ensemble (`v10-RC2-Final` / `Alt4-V23-D10x1-V7-D10x3`, relative to repo root):
+#   - data10x_v1_pf3_g8:       235k V4-clean physics + SpecDenoise ABC + PF3 g=8 C1 readout (#1 solo NP500 / W1)
+#   - v7_arch_pf3_g8:          hard-isomer S3 raw-spectrum anchor + PF3 g=8 C1 readout + exact flash_entropy
+#   - v23_scale384_zeroce_pf3: d_cross=384 (46.1M) Zero-CE Head-1 trunk + PF3 g=8 C1 readout
+#   - data10x_v3_c1rag:        235k V4-clean + S3 FT + SpecDenoise ABC + C1 readout (#1 solo NP500 Flash-only)
 DEFAULT_SPECUNI_CKPTS: tuple[str, ...] = (
-    "runs/specuni/v19_peakduel_s3_c1rag/ema_stage2b.pt",
+    "runs/specuni/data10x_v1_pf3_g8/ema_stage2b.pt",
+    "runs/specuni/v7_arch_pf3_g8/ema_stage2b.pt",
+    "runs/specuni/v23_scale384_zeroce_pf3/ema_stage2b.pt",
     "runs/specuni/data10x_v3_c1rag/ema_stage2b.pt",
-    "runs/specuni/data10x_v1_c1rag/ema_stage2b.pt",
-    "runs/specuni/v7_arch_c1_unified_v3/ema_stage2b.pt",
 )
 DEFAULT_C1_CKPT: str = "runs/c1_matcher/peakformer_v3/best.pt"
 DEFAULT_SPECEMBED_CKPT: str = "runs/analogs/specembed_ann_v1/best.pt"
@@ -129,10 +129,10 @@ class V10NativeDecisionParams:
     gate_bias: float = -0.25
     gate_weights: tuple[float, float, float, float] = (0.35, 0.35, 0.50, 0.25)
 
-    # Cross-formula prior, hypothesis A' writer prior, & gated spectral-analog Tanimoto channel
+    # Cross-formula prior, hypothesis A' writer prior, & optional spectral-analog Tanimoto channel
     w_f0: float = 0.45
     w_a_hyp: float = 0.35
-    w_ana_tan: float = 0.15
+    w_ana_tan: float = 0.0
     ana_s1_thresh: float = 0.50
     ana_s1_scale: float = 0.10
 
@@ -175,7 +175,7 @@ class V10NativeConfig:
     use_tta: bool = False
     rag_delta_cap: float | None = None
     rag_delta_floor: float | None = None
-    c1_min_prob: float = 0.0
+    c1_min_prob: float = 0.70
     decision: V10NativeDecisionParams = V10NativeDecisionParams()
 
     def to_dict(self) -> dict:
@@ -1425,6 +1425,7 @@ def serve_v10_native(
     c1_allow_cross_polarity: bool = True,
     per_model_out: dict[str, dict[str, np.ndarray]] | None = None,
     extra_c1_passes: Sequence[tuple[str, Path, Sequence[Path]]] | None = None,
+    extra_c1_min_probs: Sequence[float] | None = None,
     extra_c1_out: dict[str, dict] | None = None,
     force_fp16: bool = True,
     preselected_slate: pl.DataFrame | None = None,
@@ -1667,6 +1668,7 @@ def serve_v10_native(
         c1_wall_s = 0.0
         c1_tel: dict | None = None
         c1_shared_ctx: tuple | None = None
+        c1_mapped_buf: list[pl.DataFrame] = []
         c1_root = c1_corpus_dir or reference_root
         if query_store_dir is not None and c1_root is not None and (
             (active_c1 is None and c1_ckpt is not None) or bool(extra_c1_passes)
@@ -1707,6 +1709,7 @@ def serve_v10_native(
                     min_prob=cfg.c1_min_prob,
                     precomputed_pairs=shared_pairs,
                     precomputed_pair_stats=shared_pair_stats,
+                    c1_mapped_out=c1_mapped_buf if extra_c1_min_probs else None,
                 )
                 c1_wall_s = round(float(c1_tel["wall_s"]), 2)
 
@@ -1718,7 +1721,9 @@ def serve_v10_native(
             *(["formula"] if "formula" in mat_slate.columns else []),
         )
         pm_local: dict[str, dict[str, np.ndarray]] | None = (
-            per_model_out if per_model_out is not None else ({} if skip_allocation else None)
+            per_model_out
+            if per_model_out is not None
+            else ({} if (skip_allocation or bool(extra_c1_min_probs)) else None)
         )
         try:
             su_rag, su_norag, su_fwd, su_pabs, su_tel = score_v10_native_specuni(
@@ -1741,6 +1746,68 @@ def serve_v10_native(
                 rag_delta_cap=cfg.rag_delta_cap,
                 rag_delta_floor=cfg.rag_delta_floor,
             )
+            if extra_c1_min_probs and pm_local is not None:
+                c1_mapped_df = c1_mapped_buf[0] if c1_mapped_buf else pl.DataFrame()
+                all_qids_arr = mat_cands_sel["qid"].to_numpy()
+                for alt_p in extra_c1_min_probs:
+                    t_alt = time.monotonic()
+                    alt_p_f = float(alt_p)
+                    lo_p, hi_p = min(float(cfg.c1_min_prob), alt_p_f), max(float(cfg.c1_min_prob), alt_p_f)
+                    diff_qids: list[int] = []
+                    n_alt_active = 0
+                    if not c1_mapped_df.is_empty():
+                        alt_c1_st = C1CandidateStore.from_dataframe(c1_mapped_df, id_col="qid", min_prob=alt_p_f)
+                        n_alt_active = int((alt_c1_st.feats[:, 4] > 0.5).sum())
+                        lo_cond = (
+                            (pl.col("c1_prob") >= lo_p) if lo_p > 0.0 else (pl.col("c1_prob") > 0.0)
+                        )
+                        diff_df = c1_mapped_df.filter(
+                            (pl.col("c1_max_n_matched") >= 1) & lo_cond & (pl.col("c1_prob") < hi_p)
+                        )
+                        diff_qids = sorted(int(q) for q in diff_df["qid"].unique().to_list())
+                    else:
+                        alt_c1_st = None
+                    patched_pm = {
+                        k: {fld: arr.copy() for fld, arr in d.items()} for k, d in pm_local.items()
+                    }
+                    if diff_qids:
+                        diff_set = pl.Series(diff_qids, dtype=pl.Int64).implode()
+                        cands_diff = mat_cands_sel.filter(pl.col("qid").is_in(diff_set))
+                        q_diff = q_sub.filter(pl.col("qid").is_in(diff_set))
+                        diff_pm: dict[str, dict[str, np.ndarray]] = {}
+                        score_v10_native_specuni(
+                            ckpt_paths,
+                            packed_dir,
+                            check_unsealed(spectra_dir),
+                            cands_diff,
+                            q_diff,
+                            lib_sidecar,
+                            device,
+                            c1_store=alt_c1_st,
+                            id_col="qid",
+                            chunk_k=cfg.chunk_k,
+                            batch_queries=cfg.batch_queries,
+                            s_max=cfg.s_max,
+                            use_tta=cfg.use_tta,
+                            max_frags_per_unit=cfg.max_frags_per_unit,
+                            anchor_k=cfg.anchor_k,
+                            per_model_out=diff_pm,
+                            rag_delta_cap=cfg.rag_delta_cap,
+                            rag_delta_floor=cfg.rag_delta_floor,
+                        )
+                        diff_mask = np.isin(all_qids_arr, np.asarray(diff_qids, dtype=np.int64))
+                        for k, d_sub in diff_pm.items():
+                            for fld, arr_sub in d_sub.items():
+                                patched_pm[k][fld][diff_mask] = arr_sub
+                    if extra_c1_out is not None:
+                        extra_c1_out[f"c1_min_prob_{alt_p_f:.2f}"] = {
+                            "min_prob": alt_p_f,
+                            "diff_qids": diff_qids,
+                            "n_diff_qids": len(diff_qids),
+                            "n_active_c1": n_alt_active,
+                            "wall_s": round(time.monotonic() - t_alt, 2),
+                            "per_model": patched_pm,
+                        }
             if extra_c1_passes and c1_shared_ctx is not None:
                 from casmi.v8_unify.serve_c1_matcher import build_live_c1_store
 

@@ -302,6 +302,8 @@ def _eval_h1(
     specembed_ckpt: Path | None = None,
     specembed_index_dir: Path | None = None,
     library_gnps_dir: Path | None = None,
+    c1_corpus_dir: Path | None = None,
+    c1_min_prob_diag: float | None = None,
     save_per_model: bool = False,
 ) -> dict:
     h1_out = out_dir / "h1"
@@ -315,6 +317,8 @@ def _eval_h1(
     extra_c1_out: dict[str, dict] = {}
     h1_corpus = data_root / "tmp/lead/h1e2e/run/tree/data/corpus"
     ref_root = library_gnps_dir if (use_union_rag and library_gnps_dir is not None) else h1_corpus
+    active_c1_corpus = c1_corpus_dir if c1_corpus_dir is not None else ref_root
+    extra_probs = [float(c1_min_prob_diag)] if c1_min_prob_diag is not None else None
     summary = serve_v10_native(
         slots=panel.slots,
         pack_queries=pack_queries,
@@ -332,15 +336,25 @@ def _eval_h1(
         specembed_index_dir=specembed_index_dir if use_union_rag else None,
         flash_reference_root=h1_corpus if use_union_rag else None,
         c1_ckpt=c1_ckpt,
-        c1_corpus_dir=ref_root,
+        c1_corpus_dir=active_c1_corpus,
         c1_allow_cross_polarity=True,
         per_model_out=per_model,
         extra_c1_passes=extra_c1_passes,
+        extra_c1_min_probs=extra_probs,
         extra_c1_out=extra_c1_out,
         force_fp16=True,
     )
     if save_per_model and per_model:
         _save_per_model_npz(h1_out / "per_model.npz", ckpt_paths, per_model)
+    c1_diag_meta: dict | None = None
+    if c1_min_prob_diag is not None:
+        dkey = f"c1_min_prob_{float(c1_min_prob_diag):.2f}"
+        if dkey in extra_c1_out:
+            drec = extra_c1_out[dkey]
+            if save_per_model:
+                tag = f"per_model_c1_{int(round(float(c1_min_prob_diag) * 100)):03d}.npz"
+                _save_per_model_npz(h1_out / tag, ckpt_paths, drec["per_model"])
+            c1_diag_meta = {k: v for k, v in drec.items() if k != "per_model"}
     scored_slate = pl.read_parquet(h1_out / "scored_slate.parquet")
     top25 = pl.read_parquet(h1_out / "top25.parquet")
     rr, ranks, _ = eval_issued_rr(top25, panel.owners, workers=workers)
@@ -369,6 +383,8 @@ def _eval_h1(
         "library_sidecar_s": summary["library_sidecar_s"],
         "c1_live_s": summary["c1_live_s"],
         "c1_live": summary.get("c1_live"),
+        "c1_corpus_dir": str(active_c1_corpus),
+        "c1_min_prob_diag": c1_diag_meta,
         "total_wall_s": summary["wall_s"],
         "proj_2xt4_400q_min": _project_2xt4_400q_min(su_wall, int(panel.owners.height)),
         "models": summary["specuni"]["models"],
@@ -418,6 +434,8 @@ def _eval_np500(
     specembed_ckpt: Path | None = None,
     specembed_index_dir: Path | None = None,
     library_gnps_dir: Path | None = None,
+    c1_corpus_dir: Path | None = None,
+    c1_min_prob_diag: float | None = None,
     save_per_model: bool = False,
 ) -> dict:
     np_out = out_dir / "np500"
@@ -436,6 +454,8 @@ def _eval_np500(
     per_model: dict[str, dict[str, np.ndarray]] = {}
     extra_c1_out: dict[str, dict] = {}
     ref_root = library_gnps_dir if (use_union_rag and library_gnps_dir is not None) else (data_root / "library")
+    active_c1_corpus = c1_corpus_dir if c1_corpus_dir is not None else ref_root
+    extra_probs = [float(c1_min_prob_diag)] if c1_min_prob_diag is not None else None
     summary = serve_v10_native(
         slots=panel.slots,
         pack_queries=pack_queries,
@@ -452,18 +472,28 @@ def _eval_np500(
         specembed_ckpt=specembed_ckpt if use_union_rag else None,
         specembed_index_dir=specembed_index_dir if use_union_rag else None,
         flash_reference_root=(data_root / "library") if use_union_rag else None,
-        rag_exclude_keys=v4_exclude_keys if use_union_rag else None,
+        rag_exclude_keys=v4_exclude_keys,
         c1_ckpt=c1_ckpt,
-        c1_corpus_dir=ref_root,
+        c1_corpus_dir=active_c1_corpus,
         c1_exclude_keys=v4_exclude_keys,
         c1_allow_cross_polarity=True,
         per_model_out=per_model,
         extra_c1_passes=extra_c1_passes,
+        extra_c1_min_probs=extra_probs,
         extra_c1_out=extra_c1_out,
         force_fp16=True,
     )
     if save_per_model and per_model:
         _save_per_model_npz(np_out / "per_model.npz", ckpt_paths, per_model)
+    c1_diag_meta: dict | None = None
+    if c1_min_prob_diag is not None:
+        dkey = f"c1_min_prob_{float(c1_min_prob_diag):.2f}"
+        if dkey in extra_c1_out:
+            drec = extra_c1_out[dkey]
+            if save_per_model:
+                tag = f"per_model_c1_{int(round(float(c1_min_prob_diag) * 100)):03d}.npz"
+                _save_per_model_npz(np_out / tag, ckpt_paths, drec["per_model"])
+            c1_diag_meta = {k: v for k, v in drec.items() if k != "per_model"}
     scored_slate = pl.read_parquet(np_out / "scored_slate.parquet")
     top25 = pl.read_parquet(np_out / "top25.parquet")
     rr, ranks, _ = eval_issued_rr(top25, panel.owners, workers=workers)
@@ -492,6 +522,8 @@ def _eval_np500(
         "library_sidecar_s": summary["library_sidecar_s"],
         "c1_live_s": summary["c1_live_s"],
         "c1_live": summary.get("c1_live"),
+        "c1_corpus_dir": str(active_c1_corpus),
+        "c1_min_prob_diag": c1_diag_meta,
         "total_wall_s": summary["wall_s"],
         "proj_2xt4_400q_min": _project_2xt4_400q_min(su_wall, int(panel.owners.height)),
         "v4_library_stats": v4_hit_stats,
@@ -647,6 +679,27 @@ def _eval_swapguard(
     return res
 
 
+def _map_w1_c1_to_packed_rows(w1_c1_raw: pl.DataFrame, w1_c: pl.DataFrame) -> pl.DataFrame:
+    """Remap W1 C1 scores (`bag_id`, `key`) onto `w1_c`'s `PackedStore` `row` IDs.
+
+    Precomputed W1 C1 parquets store table row indices rather than `PackedStore` `row` IDs;
+    joining on `(bag_id, key == ik14)` guarantees 100% alignment with `C1CandidateStore`.
+    """
+    if w1_c1_raw.is_empty():
+        return w1_c1_raw
+    key_col = "key" if "key" in w1_c1_raw.columns else "ik14"
+    base = w1_c1_raw.drop("row") if "row" in w1_c1_raw.columns else w1_c1_raw
+    return base.with_columns(pl.col("bag_id").cast(pl.Int64)).join(
+        w1_c.select(
+            pl.col("bag_id").cast(pl.Int64),
+            pl.col("ik14").cast(pl.String).alias(key_col),
+            pl.col("row").cast(pl.Int64),
+        ).unique(["bag_id", "row"]),
+        on=["bag_id", key_col],
+        how="inner",
+    )
+
+
 def _eval_w1(
     data_root: Path,
     ckpt_paths: list[Path],
@@ -655,6 +708,8 @@ def _eval_w1(
     cfg: V10NativeConfig,
     *,
     w1_c1_scores: Path | None = None,
+    c1_min_prob_diag: float | None = None,
+    w1_patch_base_npz: Path | None = None,
     save_per_model: bool = False,
 ) -> dict:
     """Score full W1 (`strict_2736` + `C1_175` + `truth_IN_ca`) once per model with Flash v3 + PF3 C1."""
@@ -692,29 +747,166 @@ def _eval_w1(
         flash_analog=True,
         topology=False,
     )
-    w1_c1 = C1CandidateStore.load(c1_path, id_col="bag_id", min_prob=cfg.c1_min_prob) if c1_path.is_file() else None
+    w1_c1_raw = pl.read_parquet(c1_path) if c1_path.is_file() else pl.DataFrame()
+    w1_c1_mapped = _map_w1_c1_to_packed_rows(w1_c1_raw, w1_c)
+    w1_c1 = (
+        C1CandidateStore.from_dataframe(w1_c1_mapped, id_col="bag_id", min_prob=cfg.c1_min_prob)
+        if not w1_c1_mapped.is_empty()
+        else None
+    )
+    n_c1_active = int((w1_c1.feats[:, 4] > 0.5).sum()) if w1_c1 is not None else 0
     pm_out: dict[str, dict[str, np.ndarray]] = {}
+    c1_diag_meta: dict | None = None
+    pm_diag: dict[str, dict[str, np.ndarray]] | None = None
     try:
-        su_rag, su_norag, su_fwd, su_pabs, tel = score_v10_native_specuni(
-            ckpt_paths,
-            w1_pk / "packed",
-            w1_pk / "spectra",
-            w1_c.select("bag_id", "ik14", "row", *(["formula"] if "formula" in w1_c.columns else [])),
-            w1_b,
-            w1_lib,
-            device,
-            c1_store=w1_c1,
-            id_col="bag_id",
-            chunk_k=cfg.chunk_k,
-            batch_queries=cfg.batch_queries,
-            s_max=cfg.s_max,
-            use_tta=cfg.use_tta,
-            max_frags_per_unit=cfg.max_frags_per_unit,
-            anchor_k=cfg.anchor_k,
-            per_model_out=pm_out,
-            rag_delta_cap=cfg.rag_delta_cap,
-            rag_delta_floor=cfg.rag_delta_floor,
-        )
+        if w1_patch_base_npz is not None and w1_patch_base_npz.is_file():
+            # Surgical patch: reuse existing zero-C1 scores for unaffected bags, rescore only active/colliding bags
+            base_npz = np.load(w1_patch_base_npz, allow_pickle=False)
+            base_names = [str(x) for x in base_npz["ckpt_names"].tolist()]
+            want_names = [p.parent.name for p in ckpt_paths]
+            if base_names != want_names:
+                raise ValueError(f"w1_patch_base_npz ckpt mismatch: {base_names} != {want_names}")
+            for idx, p in enumerate(ckpt_paths):
+                pm_out[str(p)] = {
+                    fld: np.asarray(base_npz[f"m{idx}__{fld}"], dtype=np.float64).copy()
+                    for fld in ("rag", "norag", "fwd", "p_absent")
+                }
+            p_thr = float(cfg.c1_min_prob)
+            thr_cond = (pl.col("c1_prob") >= p_thr) if p_thr > 0.0 else (pl.col("c1_prob") > 0.0)
+            act_bags = set(
+                int(b)
+                for b in w1_c1_mapped.filter((pl.col("c1_max_n_matched") >= 1) & thr_cond)["bag_id"]
+                .unique()
+                .to_list()
+            )
+            # Also include any bag that previously collided on unmapped (bag_id, row)
+            if not w1_c1_raw.is_empty() and "row" in w1_c1_raw.columns:
+                coll = w1_c.select(pl.col("bag_id").cast(pl.Int64), pl.col("row").cast(pl.Int64)).join(
+                    w1_c1_raw.filter(thr_cond).select(pl.col("bag_id").cast(pl.Int64), pl.col("row").cast(pl.Int64)),
+                    on=["bag_id", "row"],
+                    how="inner",
+                )
+                act_bags.update(int(b) for b in coll["bag_id"].unique().to_list())
+            patch_bags = sorted(act_bags)
+            t_patch = time.monotonic()
+            tel = {"peak_vram_gib": 0.0, "wall_s": 0.0, "models": [], "patched_bags": len(patch_bags)}
+            if patch_bags:
+                pset = pl.Series(patch_bags, dtype=pl.Int64).implode()
+                w1_c_sub = w1_c.filter(pl.col("bag_id").is_in(pset))
+                w1_b_sub = w1_b.filter(pl.col("bag_id").is_in(pset))
+                sub_pm: dict[str, dict[str, np.ndarray]] = {}
+                _, _, _, _, sub_tel = score_v10_native_specuni(
+                    ckpt_paths,
+                    w1_pk / "packed",
+                    w1_pk / "spectra",
+                    w1_c_sub.select("bag_id", "ik14", "row", *(["formula"] if "formula" in w1_c_sub.columns else [])),
+                    w1_b_sub,
+                    w1_lib,
+                    device,
+                    c1_store=w1_c1,
+                    id_col="bag_id",
+                    chunk_k=cfg.chunk_k,
+                    batch_queries=cfg.batch_queries,
+                    s_max=cfg.s_max,
+                    use_tta=cfg.use_tta,
+                    max_frags_per_unit=cfg.max_frags_per_unit,
+                    anchor_k=cfg.anchor_k,
+                    per_model_out=sub_pm,
+                    rag_delta_cap=cfg.rag_delta_cap,
+                    rag_delta_floor=cfg.rag_delta_floor,
+                )
+                pmask = np.isin(w1_c["bag_id"].to_numpy(), np.asarray(patch_bags, dtype=np.int64))
+                for k, d_sub in sub_pm.items():
+                    for fld, arr_sub in d_sub.items():
+                        pm_out[k][fld][pmask] = arr_sub
+                tel = {**sub_tel, "patched_bags": len(patch_bags), "patch_wall_s": round(time.monotonic() - t_patch, 2)}
+            p_strs = [str(p) for p in ckpt_paths]
+            su_rag, su_norag, su_fwd, su_pabs = combine_specuni_ensemble(
+                [pm_out[s]["rag"] for s in p_strs],
+                [pm_out[s]["norag"] for s in p_strs],
+                [pm_out[s]["fwd"] for s in p_strs],
+                [pm_out[s]["p_absent"] for s in p_strs],
+                w1_c["bag_id"].to_numpy(),
+                rag_delta_cap=cfg.rag_delta_cap,
+                rag_delta_floor=cfg.rag_delta_floor,
+            )
+        else:
+            su_rag, su_norag, su_fwd, su_pabs, tel = score_v10_native_specuni(
+                ckpt_paths,
+                w1_pk / "packed",
+                w1_pk / "spectra",
+                w1_c.select("bag_id", "ik14", "row", *(["formula"] if "formula" in w1_c.columns else [])),
+                w1_b,
+                w1_lib,
+                device,
+                c1_store=w1_c1,
+                id_col="bag_id",
+                chunk_k=cfg.chunk_k,
+                batch_queries=cfg.batch_queries,
+                s_max=cfg.s_max,
+                use_tta=cfg.use_tta,
+                max_frags_per_unit=cfg.max_frags_per_unit,
+                anchor_k=cfg.anchor_k,
+                per_model_out=pm_out,
+                rag_delta_cap=cfg.rag_delta_cap,
+                rag_delta_floor=cfg.rag_delta_floor,
+            )
+        if c1_min_prob_diag is not None and pm_out:
+            t_alt = time.monotonic()
+            alt_p = float(c1_min_prob_diag)
+            lo_p, hi_p = min(float(cfg.c1_min_prob), alt_p), max(float(cfg.c1_min_prob), alt_p)
+            diff_bags: list[int] = []
+            n_alt_active = 0
+            if not w1_c1_mapped.is_empty():
+                alt_c1_st = C1CandidateStore.from_dataframe(w1_c1_mapped, id_col="bag_id", min_prob=alt_p)
+                n_alt_active = int((alt_c1_st.feats[:, 4] > 0.5).sum())
+                lo_cond = (pl.col("c1_prob") >= lo_p) if lo_p > 0.0 else (pl.col("c1_prob") > 0.0)
+                diff_bags = sorted(
+                    int(b)
+                    for b in w1_c1_mapped.filter(
+                        (pl.col("c1_max_n_matched") >= 1) & lo_cond & (pl.col("c1_prob") < hi_p)
+                    )["bag_id"]
+                    .unique()
+                    .to_list()
+                )
+            else:
+                alt_c1_st = None
+            pm_diag = {k: {fld: arr.copy() for fld, arr in d.items()} for k, d in pm_out.items()}
+            if diff_bags:
+                diff_set = pl.Series(diff_bags, dtype=pl.Int64).implode()
+                w1_c_diff = w1_c.filter(pl.col("bag_id").is_in(diff_set))
+                w1_b_diff = w1_b.filter(pl.col("bag_id").is_in(diff_set))
+                diff_pm: dict[str, dict[str, np.ndarray]] = {}
+                score_v10_native_specuni(
+                    ckpt_paths,
+                    w1_pk / "packed",
+                    w1_pk / "spectra",
+                    w1_c_diff.select("bag_id", "ik14", "row", *(["formula"] if "formula" in w1_c_diff.columns else [])),
+                    w1_b_diff,
+                    w1_lib,
+                    device,
+                    c1_store=alt_c1_st,
+                    id_col="bag_id",
+                    chunk_k=cfg.chunk_k,
+                    batch_queries=cfg.batch_queries,
+                    s_max=cfg.s_max,
+                    use_tta=cfg.use_tta,
+                    max_frags_per_unit=cfg.max_frags_per_unit,
+                    anchor_k=cfg.anchor_k,
+                    per_model_out=diff_pm,
+                    rag_delta_cap=cfg.rag_delta_cap,
+                    rag_delta_floor=cfg.rag_delta_floor,
+                )
+                diff_mask = np.isin(w1_c["bag_id"].to_numpy(), np.asarray(diff_bags, dtype=np.int64))
+                for k, d_sub in diff_pm.items():
+                    for fld, arr_sub in d_sub.items():
+                        pm_diag[k][fld][diff_mask] = arr_sub
+            c1_diag_meta = {
+                "min_prob": alt_p,
+                "n_diff_bags": len(diff_bags),
+                "n_active_c1": n_alt_active,
+                "wall_s": round(time.monotonic() - t_alt, 2),
+            }
     finally:
         del w1_lib
         gc.collect()
@@ -725,6 +917,9 @@ def _eval_w1(
     if save_per_model and pm_out:
         w1_keys.write_parquet(w1_out / "cands_keys.parquet")
         _save_per_model_npz(w1_out / "per_model.npz", ckpt_paths, pm_out)
+        if pm_diag is not None and c1_min_prob_diag is not None:
+            tag = f"per_model_c1_{int(round(float(c1_min_prob_diag) * 100)):03d}.npz"
+            _save_per_model_npz(w1_out / tag, ckpt_paths, pm_diag)
 
     pack = load_w1(data_root, include_v3=True)
     strict_q = pack.queries.filter("guarded")
@@ -770,6 +965,9 @@ def _eval_w1(
         "panel": "w1_strict_2736",
         "c1_scores_path": str(c1_path),
         "c1_min_prob": float(cfg.c1_min_prob),
+        "c1_n_mapped": int(w1_c1_mapped.height),
+        "c1_n_active": n_c1_active,
+        "c1_min_prob_diag": c1_diag_meta,
         "rag_delta_cap": cfg.rag_delta_cap,
         "w1_rag": _score_slices(su_rag),
         "w1_norag": _score_slices(su_norag),
@@ -810,6 +1008,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--specembed-ckpt", type=Path, default=None)
     ap.add_argument("--specembed-index", type=Path, default=None)
     ap.add_argument("--library-gnps", type=Path, default=None)
+    ap.add_argument(
+        "--c1-corpus-dir",
+        type=Path,
+        default=None,
+        help="Optional explicit C1 reference corpus dir (decouples C1 from RAG reference_root when --use-union-rag is OFF)",
+    )
     ap.add_argument("--specuni-ckpt", action="append", default=None, help="Override SpecUni checkpoint list")
     ap.add_argument("--c1-ckpt", type=Path, default=None)
     ap.add_argument("--c1-peakformer-ckpt", type=Path, default=None, help="Optional C1PeakFormer v2 checkpoint for Arm C")
@@ -821,12 +1025,24 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--batch-queries", type=int, default=2)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--rag-delta-cap", type=float, default=None, help="Optional upper cap on per-model (rag - norag)")
-    ap.add_argument("--c1-min-prob", type=float, default=0.0, help="Optional min C1 probability threshold for Stage-2b")
+    ap.add_argument("--c1-min-prob", type=float, default=0.70, help="Min C1 probability threshold for Stage-2b (default 0.70)")
+    ap.add_argument(
+        "--c1-min-prob-diag",
+        type=float,
+        default=None,
+        help="Optional second c1_min_prob threshold evaluated via exact surgical delta on affected queries only",
+    )
     ap.add_argument(
         "--w1-c1-scores",
         type=Path,
         default=None,
         help="Optional precomputed W1 C1 scores parquet (defaults to data/tmp/c1_peakformer_v3_20261202/w1_gnps_xpol_c1_scores.parquet)",
+    )
+    ap.add_argument(
+        "--w1-patch-base-npz",
+        type=Path,
+        default=None,
+        help="Optional zero-C1 W1 per_model.npz to patch surgically on only C1-active bags",
     )
     ap.add_argument("--save-per-model", action="store_true", help="Save per-model raw scores to per_model.npz per panel")
     return ap
@@ -919,6 +1135,8 @@ def main() -> None:
         "specembed_ckpt": str(se_ckpt) if args.use_union_rag else None,
         "specembed_index": str(se_idx) if args.use_union_rag else None,
         "library_root": str(gnps_dir) if args.use_union_rag else None,
+        "c1_corpus_dir": str(args.c1_corpus_dir) if args.c1_corpus_dir is not None else None,
+        "c1_min_prob_diag": float(args.c1_min_prob_diag) if args.c1_min_prob_diag is not None else None,
         "ckpts": [str(p) for p in ckpt_paths],
         "c1_ckpt": str(c1_ckpt) if c1_ckpt else None,
         "extra_c1_passes": [
@@ -945,6 +1163,8 @@ def main() -> None:
                     specembed_ckpt=se_ckpt,
                     specembed_index_dir=se_idx,
                     library_gnps_dir=gnps_dir,
+                    c1_corpus_dir=args.c1_corpus_dir,
+                    c1_min_prob_diag=args.c1_min_prob_diag,
                     save_per_model=args.save_per_model,
                 )
             elif panel_name == "np500":
@@ -962,6 +1182,8 @@ def main() -> None:
                     specembed_ckpt=se_ckpt,
                     specembed_index_dir=se_idx,
                     library_gnps_dir=gnps_dir,
+                    c1_corpus_dir=args.c1_corpus_dir,
+                    c1_min_prob_diag=args.c1_min_prob_diag,
                     save_per_model=args.save_per_model,
                 )
             elif panel_name == "swapguard":
@@ -976,6 +1198,8 @@ def main() -> None:
                     device,
                     cfg,
                     w1_c1_scores=args.w1_c1_scores,
+                    c1_min_prob_diag=args.c1_min_prob_diag,
+                    w1_patch_base_npz=args.w1_patch_base_npz,
                     save_per_model=args.save_per_model,
                 )
             else:
