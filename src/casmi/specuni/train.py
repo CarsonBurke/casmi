@@ -1597,6 +1597,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
     sg_perm_bags = int(getattr(args, "sg_perm_bags", 0))
     sg_perm_weight = float(getattr(args, "sg_perm_weight", 0.0))
     c1_oos_weight = float(getattr(args, "c1_oos_weight", 1.0 if cfg.use_c1_readout else 0.0))
+    analog_zm_weight = float(getattr(args, "analog_zero_mean_weight", 0.0))
 
     rng = np.random.default_rng(args.seed)
     B = int(args.rag_batch_bags)
@@ -1606,7 +1607,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
     t_tr = time.monotonic()
     print(
         f"[stage2b train] B={B}, sg_perm_bags={sg_perm_bags}, sg_perm_weight={sg_perm_weight}, "
-        f"c1_oos_weight={c1_oos_weight}, steps/epoch={steps_per_epoch}, total_steps={total_steps} ({args.epochs} epochs)",
+        f"c1_oos_weight={c1_oos_weight}, analog_zm_weight={analog_zm_weight}, "
+        f"steps/epoch={steps_per_epoch}, total_steps={total_steps} ({args.epochs} epochs)",
         flush=True,
     )
 
@@ -1778,7 +1780,24 @@ def run_stage2b(args: argparse.Namespace) -> None:
                     has_t_b[:pb],
                     torch.ones(pb, dtype=torch.bool, device=device),
                 )
-            total_loss = loss_out.total + c1_oos_weight * l_c1_oos + sg_perm_weight * l_sg
+            l_analog_zm = out.score.new_zeros((), dtype=torch.float32)
+            if (
+                analog_zm_weight > 0.0
+                and out.lib_out is not None
+                and out.lib_out.r_lib_analog is not None
+                and out.lib_out.has_analog is not None
+                and out.lib_out.has_analog.any()
+            ):
+                r_a = out.lib_out.r_lib_analog.float()
+                valid_f = cv_b.float()
+                mean_a = (r_a * valid_f).sum(dim=-1) / valid_f.sum(dim=-1).clamp(min=1.0)
+                l_analog_zm = (mean_a[out.lib_out.has_analog] ** 2).mean()
+            total_loss = (
+                loss_out.total
+                + c1_oos_weight * l_c1_oos
+                + sg_perm_weight * l_sg
+                + analog_zm_weight * l_analog_zm
+            )
         if not torch.isfinite(total_loss):
             print(f"[stage2b WARNING step {step}] non-finite loss ({total_loss.item()}); skipping step", flush=True)
             opt.zero_grad(set_to_none=True)
@@ -1793,7 +1812,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
             print(
                 f"[stage2b ep={ep_now:.2f} {step:04d}/{total_steps}] lr={opt.param_groups[0]['lr']:.6f} "
                 f"tot={total_loss.item():.4f} list={loss_out.l_list.item():.4f} c1_oos={l_c1_oos.item():.4f} "
-                f"abs={loss_out.l_absent.item():.4f} sg={l_sg.item():.4f} "
+                f"abs={loss_out.l_absent.item():.4f} sg={l_sg.item():.4f} azm={l_analog_zm.item():.4f} "
                 f"train_s={time.monotonic()-t_tr:.1f}s total_s={time.monotonic()-t0:.1f}s",
                 flush=True,
             )
@@ -1987,6 +2006,12 @@ def main(argv: list[str] | None = None) -> None:
     sp_2b.add_argument("--fit-sidecar", type=Path, default=FIT_R25_SIDECAR)
     sp_2b.add_argument("--sg-perm-bags", type=int, default=0)
     sp_2b.add_argument("--sg-perm-weight", type=float, default=0.0)
+    sp_2b.add_argument(
+        "--analog-zero-mean-weight",
+        type=float,
+        default=0.0,
+        help="Optional L2 penalty on per-query mean_k(r_lib_analog) to prevent query-constant offset drift",
+    )
     sp_2b.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False)
     sp_2b.add_argument("--seed", type=int, default=42)
 

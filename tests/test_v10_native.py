@@ -447,10 +447,11 @@ def test_rag_delta_cap_clamps_nuclear_spikes_and_preserves_shift_invariance() ->
     r_uncap_1, _, _, _ = combine_specuni_ensemble([r1], [nr1], [nr1], [p], qids, rag_delta_cap=None)
     assert r_uncap_1[2] > r_uncap_1[0]
 
-    # With cap=4.0, candidate 2 is bounded to nr1[2] + 4.0 = -1.0, so true candidate 0 (+3.5) wins!
+    # With cap=4.0 (query-median centered), candidate 2 is bounded to nr1[2] + 4.0 = -1.0 while
+    # non-spiking candidates keep exact relative margins (r_cap_1[0] - r_cap_1[1] == 2.5), so cand 0 wins!
     r_cap_1, _, _, _ = combine_specuni_ensemble([r1], [nr1], [nr1], [p], qids, rag_delta_cap=4.0)
     assert np.isclose(r_cap_1[2], -1.0, atol=1e-12)
-    assert np.isclose(r_cap_1[0], 3.5, atol=1e-12)
+    assert np.isclose(r_cap_1[0] - r_cap_1[1], 2.5, atol=1e-12)
     assert r_cap_1[0] > r_cap_1[2]
 
     # Multi-model ensemble: cap=4.0 prevents nuclear spike from overriding Model 2 and preserves shift invariance
@@ -471,6 +472,37 @@ def test_rag_delta_cap_clamps_nuclear_spikes_and_preserves_shift_invariance() ->
         combine_specuni_ensemble([r1], [nr1], [nr1], [p], qids, rag_delta_cap=-1.0)
     with pytest.raises(ValueError, match="rag_delta_floor"):
         combine_specuni_ensemble([r1], [nr1], [nr1], [p], qids, rag_delta_floor=1.0)
+
+
+def test_rag_delta_guard_query_centering_preserves_offset_models() -> None:
+    """Query-constant Stage-2b offsets (+15/-8 per query) never clip back to NoRAG under `rag_delta_cap`."""
+    qids = np.array([1, 1, 1, 1, 2, 2, 2, 2], dtype=np.int64)
+    nr1 = np.array([1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 0.0, -4.0])
+    # Pure analog signal on q1 (+0.8..-0.6), plus a +18.0 nuclear spike on q2 cand 3 (idx 7)
+    r1_clean = np.array([1.8, 1.2, 0.8, 0.4, 2.3, 1.1, 0.0, 14.0])
+    # Add large query-varying constant offsets (+15.0 on q1, -8.5 on q2) to rag ONLY (norag unchanged)
+    q_offset = np.array([15.0, 15.0, 15.0, 15.0, -8.5, -8.5, -8.5, -8.5])
+    r1_shifted = r1_clean + q_offset
+    nr2 = np.array([1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 0.0, -4.0])
+    r2 = np.array([1.5, 1.0, 0.5, 0.0, 2.2, 1.0, 0.0, -4.0])
+    p = np.full(8, 0.2)
+
+    # Single-model: shifted vs unshifted produce BIT-IDENTICAL guarded outputs under cap=5.0
+    g_clean, _, _, _ = combine_specuni_ensemble([r1_clean], [nr1], [nr1], [p], qids, rag_delta_cap=5.0)
+    g_shift, _, _, _ = combine_specuni_ensemble([r1_shifted], [nr1], [nr1], [p], qids, rag_delta_cap=5.0)
+    np.testing.assert_allclose(g_clean, g_shift, rtol=1e-12, atol=1e-12)
+    # On q1 (no spikes, +15 offset), 100% of within-query RAG relative margins are preserved (NOT clipped to NoRAG!)
+    np.testing.assert_allclose(g_shift[:4] - g_shift[3], r1_clean[:4] - r1_clean[3], rtol=1e-12, atol=1e-12)
+    # On q2 (cand 7 has +18 spike on top of -8.5 offset), spike is bounded so cand 4 beats cand 7
+    assert g_shift[4] > g_shift[7]
+
+    # Multi-model ensemble: arbitrary per-query rag offsets are 100% invariant under cap=5.0
+    e_clean, _, _, _ = combine_specuni_ensemble([r1_clean, r2], [nr1, nr2], [nr1, nr2], [p, p], qids, rag_delta_cap=5.0)
+    e_shift, _, _, _ = combine_specuni_ensemble(
+        [r1_shifted, r2 + 22.0], [nr1, nr2], [nr1, nr2], [p, p], qids, rag_delta_cap=5.0
+    )
+    np.testing.assert_allclose(e_clean, e_shift, rtol=1e-12, atol=1e-12)
+    assert e_shift[4] > e_shift[7]
 
 
 def test_c1_candidate_store_min_prob_gate() -> None:

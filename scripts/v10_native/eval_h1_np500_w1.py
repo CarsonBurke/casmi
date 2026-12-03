@@ -708,11 +708,12 @@ def _eval_w1(
     cfg: V10NativeConfig,
     *,
     w1_c1_scores: Path | None = None,
+    w1_sidecar: Path | None = None,
     c1_min_prob_diag: float | None = None,
     w1_patch_base_npz: Path | None = None,
     save_per_model: bool = False,
 ) -> dict:
-    """Score full W1 (`strict_2736` + `C1_175` + `truth_IN_ca`) once per model with Flash v3 + PF3 C1."""
+    """Score full W1 (`strict_2736` + `C1_175` + `truth_IN_ca`) once per model with Flash v3 or SEv2 sidecar + PF3 C1."""
     from casmi.isoformer.c1_sidecar import C1CandidateStore
     from casmi.isoformer.kaggle_serve import configure_fp16
     from casmi.isoformer.library_data import LibrarySidecar
@@ -729,7 +730,11 @@ def _eval_w1(
     w1_out.mkdir(parents=True, exist_ok=True)
     w1_in = check_unsealed(data_root / "tmp/iso_rag_20261125/wide-donors/w1-input")
     w1_pk = check_unsealed(data_root / "tmp/iso_unified_20261124/w1-packed")
-    flash_dir = check_unsealed(data_root / "tmp/iso_rag_20261125/v4-flash-sidecars/w1-r25")
+    flash_dir = (
+        check_unsealed(w1_sidecar)
+        if w1_sidecar is not None
+        else check_unsealed(data_root / "tmp/iso_rag_20261125/v4-flash-sidecars/w1-r25")
+    )
     c1_path = (
         check_unsealed(w1_c1_scores)
         if w1_c1_scores is not None
@@ -1039,6 +1044,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Optional precomputed W1 C1 scores parquet (defaults to data/tmp/c1_peakformer_v3_20261202/w1_gnps_xpol_c1_scores.parquet)",
     )
     ap.add_argument(
+        "--w1-sidecar",
+        type=Path,
+        default=None,
+        help="Optional LibrarySidecar dir for W1 (defaults to v4-flash-sidecars/w1-r25)",
+    )
+    ap.add_argument(
         "--w1-patch-base-npz",
         type=Path,
         default=None,
@@ -1198,6 +1209,7 @@ def main() -> None:
                     device,
                     cfg,
                     w1_c1_scores=args.w1_c1_scores,
+                    w1_sidecar=args.w1_sidecar,
                     c1_min_prob_diag=args.c1_min_prob_diag,
                     w1_patch_base_npz=args.w1_patch_base_npz,
                     save_per_model=args.save_per_model,
