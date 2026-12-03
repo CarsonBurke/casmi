@@ -614,6 +614,15 @@ def _eval_swapguard(
     return res
 
 
+def _resolve_panel_sidecar(sidecar_root: Path, panel: str, sc_suffix: str) -> Path:
+    """Resolve panel sidecar path supporting both flat (`{np500,h1,w1}`) and v4-flash (`{np500-k128,h1-k128,w1}-{r25,r4}`) layouts."""
+    flat_dir = sidecar_root / panel
+    if (flat_dir / "manifest.json").is_file():
+        return flat_dir
+    legacy_map = {"np500": f"np500-k128-{sc_suffix}", "h1": f"h1-k128-{sc_suffix}", "w1": f"w1-{sc_suffix}"}
+    return sidecar_root / legacy_map[panel]
+
+
 def _eval_rag_swapguard(
     model: SpecUni,
     out_dir: Path,
@@ -622,10 +631,11 @@ def _eval_rag_swapguard(
     batch_queries: int = 4,
     c1_store: C1CandidateStore | None = None,
     denoise_mode: str = "raw",
+    sidecar_root: Path | None = None,
 ) -> dict:
-    """RAG SwapGuard stress-test on NP500-k128 using `np500-k128-r4` sidecar.
+    """RAG SwapGuard stress-test on NP500-k128 using `np500-k128-r4` or override sidecar.
 
-    Right pass: each bag gets its own spectrum + own `np500-k128-r4` `LibraryEvidence`.
+    Right pass: each bag gets its own spectrum + own `LibraryEvidence`.
     Perm pass: circularly shifts each bag's spectrum AND `peak`/`donor` from bag `(i+1)%N`
     (`same_key=False, same_metric_key=False`) while keeping bag `i`'s candidates and `pair`
     features, verifying `perm <= 0.100, median_rho <= 0.250` under RAG!
@@ -635,7 +645,7 @@ def _eval_rag_swapguard(
     from casmi.specuni.denoise import DenoiseConfig
     from casmi.treecross.rag import assemble_sidecar_for_treecross
 
-    flash_root = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars"
+    flash_root = Path(sidecar_root) if sidecar_root is not None else (ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars")
     np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
     np_ev = ROOT / "data/tmp/iso_unified_20261124/eval/np500-k128"
     np_lbl_b = pl.read_parquet(np_ev / "bags.parquet").filter(pl.col("variant") == "primary")
@@ -648,10 +658,14 @@ def _eval_rag_swapguard(
         .join(np_lbl_c, on=["bag_id", "qid", "ik14"], how="left")
         .with_columns(pl.col("is_true").fill_null(False))
     )
-    sc_name = "np500-k128-r4" if model.lib_readout is None else "np500-k128-r25"
+    sc_suffix = "r4" if model.lib_readout is None else "r25"
     lib_sc = LibrarySidecar.open(
-        flash_root / sc_name, np_in, np_in / "read-table/spectra", np_in / "read-table/packed",
-        donor_readout=True, flash_analog=True,
+        _resolve_panel_sidecar(flash_root, "np500", sc_suffix),
+        np_in,
+        np_in / "read-table/spectra",
+        np_in / "read-table/packed",
+        donor_readout=True,
+        flash_analog=True,
     )
     store = PackedStore(np_in / "read-table/packed")
     spectra = PackedSpectra.load(np_in / "read-table/spectra")
@@ -810,7 +824,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--mode", choices=("kill_gate", "fast", "full"), default="kill_gate")
     p.add_argument("--batch-queries", type=int, default=4)
     p.add_argument("--rag-eval", action="store_true")
+    p.add_argument("--sidecar-root", type=Path, default=None, help="Override directory containing panel LibrarySidecars")
     p.add_argument("--c1-cache-dir", type=Path, default=None, help="Directory with V4-clean C1Matcher v3 score parquets")
+    p.add_argument("--c1-min-prob", type=float, default=0.0, help="Minimum calibrated C1 probability threshold")
     p.add_argument("--tta", action="store_true", help="Enable zero-retraining shared-trunk SpecUni-TTA")
     p.add_argument("--eval-p-max", type=int, default=0, help="Override model.cfg.p_max during eval (0 = use checkpoint p_max)")
     p.add_argument("--denoise-mode", type=str, default="", help="Override denoise mode (empty = use checkpoint cfg.denoise_mode)")
@@ -850,20 +866,23 @@ def main(argv: list[str] | None = None) -> None:
     print("SWAPGUARD:", json.dumps(results["swapguard_k64"], indent=2), flush=True)
 
     if model.cfg.use_in_context_library:
-        sg_rag = _eval_rag_swapguard(model, out_dir, device, batch_queries=args.batch_queries, denoise_mode=denoise_mode)
+        sg_rag = _eval_rag_swapguard(
+            model, out_dir, device, batch_queries=args.batch_queries, denoise_mode=denoise_mode, sidecar_root=args.sidecar_root
+        )
         results["swapguard_rag_np500_k128"] = sg_rag
         print("SWAPGUARD_RAG:", json.dumps(sg_rag, indent=2), flush=True)
 
     if args.mode in ("fast", "full"):
-        flash_root = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars"
+        flash_root = Path(args.sidecar_root) if args.sidecar_root is not None else (ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars")
         use_rag = bool(args.rag_eval and (model.lib_readout is not None or model.cfg.use_in_context_library))
         sc_suffix = "r4" if (model.lib_readout is None and model.cfg.use_in_context_library) else "r25"
+        c1_min_prob = float(args.c1_min_prob)
 
         def _load_c1(name: str) -> C1CandidateStore | None:
             if args.c1_cache_dir is None:
                 return None
             fp = Path(args.c1_cache_dir) / name
-            return C1CandidateStore.load(fp) if fp.is_file() else None
+            return C1CandidateStore.load(fp, min_prob=c1_min_prob) if fp.is_file() else None
 
         # 2. NP500-k128 (also timed for Kaggle 2xT4 FP16 serving cost projection)
         np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
@@ -879,7 +898,7 @@ def main(argv: list[str] | None = None) -> None:
             .with_columns(pl.col("is_true").fill_null(False))
         )
         np_lib = (
-            LibrarySidecar.open(flash_root / f"np500-k128-{sc_suffix}", np_in, np_in / "read-table/spectra", np_in / "read-table/packed", donor_readout=True, flash_analog=True)
+            LibrarySidecar.open(_resolve_panel_sidecar(flash_root, "np500", sc_suffix), np_in, np_in / "read-table/spectra", np_in / "read-table/packed", donor_readout=True, flash_analog=True)
             if use_rag
             else None
         )
@@ -916,7 +935,7 @@ def main(argv: list[str] | None = None) -> None:
             .with_columns(pl.col("is_true").fill_null(False))
         )
         h1_lib = (
-            LibrarySidecar.open(flash_root / f"h1-k128-{sc_suffix}", h1_in, h1_in / "read-table/spectra", h1_in / "read-table/packed", donor_readout=True, flash_analog=True)
+            LibrarySidecar.open(_resolve_panel_sidecar(flash_root, "h1", sc_suffix), h1_in, h1_in / "read-table/spectra", h1_in / "read-table/packed", donor_readout=True, flash_analog=True)
             if use_rag
             else None
         )
@@ -948,7 +967,7 @@ def main(argv: list[str] | None = None) -> None:
             w1_b = pl.read_parquet(w1_in / "bags.parquet")
             w1_c = pl.read_parquet(w1_in / "lists_s3.parquet")
             w1_lib = (
-                LibrarySidecar.open(flash_root / f"w1-{sc_suffix}", w1_in, w1_pk / "spectra", w1_pk / "packed", donor_readout=True, flash_analog=True)
+                LibrarySidecar.open(_resolve_panel_sidecar(flash_root, "w1", sc_suffix), w1_in, w1_pk / "spectra", w1_pk / "packed", donor_readout=True, flash_analog=True)
                 if use_rag
                 else None
             )

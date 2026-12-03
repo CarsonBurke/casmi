@@ -1385,7 +1385,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
     )
     ema = copy.deepcopy(model).eval()
 
-    # Load V4-embargoed fit-r25 sidecar against S3_STRICT_DIR
+    # Load V4-embargoed fit-r25 (or override --fit-sidecar) sidecar against S3_STRICT_DIR
     blk_path = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
     b_df = pl.read_parquet(S3_STRICT_DIR / "bags.parquet").filter(pl.col("split") == "fit")
     if blk_path.is_file():
@@ -1396,9 +1396,11 @@ def run_stage2b(args: argparse.Namespace) -> None:
     store = PackedStore(KMINE2_PACKED)
     spectra = PackedSpectra.load(KMINE2_SPECTRA)
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
+    fit_sidecar = Path(getattr(args, "fit_sidecar", FIT_R25_SIDECAR))
     lib_sc = LibrarySidecar.open(
-        FIT_R25_SIDECAR, S3_STRICT_DIR, KMINE2_SPECTRA, KMINE2_PACKED, donor_readout=True, flash_analog=True
+        fit_sidecar, S3_STRICT_DIR, KMINE2_SPECTRA, KMINE2_PACKED, donor_readout=True, flash_analog=True
     )
+    print(f"[stage2b] opened LibrarySidecar from {fit_sidecar}", flush=True)
 
     f_vocab = l_df.select("formula").unique(maintain_order=True).with_row_index("_fid")
     l_df = l_df.join(f_vocab, on="formula", how="left")
@@ -1559,9 +1561,15 @@ def run_stage2b(args: argparse.Namespace) -> None:
 
     c1_store: C1CandidateStore | None = None
     c1_path = getattr(args, "c1_scores_path", None)
+    c1_min_prob = float(getattr(args, "c1_min_prob", 0.0))
     if cfg.use_c1_readout and c1_path is not None and Path(c1_path).is_file():
-        c1_store = C1CandidateStore.load(Path(c1_path))
-        print(f"[stage2b] loaded C1CandidateStore from {c1_path}: {len(c1_store.keys):,} (bag_id, row) entries", flush=True)
+        c1_store = C1CandidateStore.load(Path(c1_path), min_prob=c1_min_prob)
+        n_active_c1 = int((c1_store.feats[:, 4] > 0.5).sum()) if len(c1_store.keys) else 0
+        print(
+            f"[stage2b] loaded C1CandidateStore from {c1_path}: {len(c1_store.keys):,} (bag_id, row) entries "
+            f"(min_prob={c1_min_prob:.2f}, active={n_active_c1:,})",
+            flush=True,
+        )
     elif cfg.use_c1_readout:
         raise ValueError("--use-c1-readout requires a valid --c1-scores-path parquet file")
 
@@ -1943,6 +1951,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2b.add_argument("--c1-lr-scale", type=float, default=3.0)
     sp_2b.add_argument("--c1-oos-weight", type=float, default=1.0)
     sp_2b.add_argument("--c1-scores-path", type=Path, default=None)
+    sp_2b.add_argument("--c1-min-prob", type=float, default=0.0)
+    sp_2b.add_argument("--fit-sidecar", type=Path, default=FIT_R25_SIDECAR)
     sp_2b.add_argument("--sg-perm-bags", type=int, default=0)
     sp_2b.add_argument("--sg-perm-weight", type=float, default=0.0)
     sp_2b.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False)
