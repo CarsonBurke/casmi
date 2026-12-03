@@ -59,14 +59,27 @@ class C1CandidateStore:
             df.select(
                 pl.col(id_col).cast(pl.Int64).alias("_id"),
                 pl.col("row").cast(pl.Int64).alias("_row"),
-                pl.col("c1_logit").cast(pl.Float32).alias("_logit"),
-                pl.col("c1_prob").cast(pl.Float32).alias("_prob"),
+                pl.when(pl.col("c1_logit").cast(pl.Float32).is_finite())
+                .then(pl.col("c1_logit").cast(pl.Float32))
+                .otherwise(None)
+                .alias("_logit"),
+                pl.when(pl.col("c1_prob").cast(pl.Float32).is_finite())
+                .then(pl.col("c1_prob").cast(pl.Float32))
+                .otherwise(None)
+                .alias("_prob"),
                 pl.col("c1_max_n_matched").cast(pl.Int32).alias("_nm"),
-                pl.col(pol_col).cast(pl.Float32).alias("_pol"),
+                pl.when(pl.col(pol_col).cast(pl.Float32).is_finite())
+                .then(pl.col(pol_col).cast(pl.Float32))
+                .otherwise(0.0)
+                .alias("_pol"),
             )
-            .sort(["_id", "_row", "_prob", "_logit"], descending=[False, False, True, True])
-            .unique(subset=["_id", "_row"], keep="first")
+            .sort(["_id", "_row", "_prob", "_logit"], descending=[False, False, True, True], nulls_last=True)
+            .unique(subset=["_id", "_row"], keep="first", maintain_order=True)
             .sort(["_id", "_row"])
+            .with_columns(
+                pl.col("_logit").fill_null(-15.0),
+                pl.col("_prob").fill_null(0.0),
+            )
         )
         keys = np.column_stack((agg["_id"].to_numpy(), agg["_row"].to_numpy())).astype(np.int64)
         logit = np.clip(agg["_logit"].to_numpy().astype(np.float32), -15.0, 15.0)

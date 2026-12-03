@@ -658,9 +658,10 @@ def extract_v11_meta_features(
             )
             # Top-3 q candidates' mean physics z-score (sharp detector of whether q's winners agree with physics!)
             top3_q = (
-                rel_in.filter(pl.col("__q").is_not_null())
-                .sort(["qid", "__q"], descending=[False, True])
-                .group_by("qid")
+                rel_in.with_row_index("__ord")
+                .filter(pl.col("__q").is_not_null())
+                .sort(["qid", "__q", "__ord"], descending=[False, True, False], maintain_order=True)
+                .group_by("qid", maintain_order=True)
                 .head(3)
                 .group_by("qid")
                 .agg(top3_pa=pl.col("__pa").mean().fill_null(0.0).clip(-2.0, 4.0))

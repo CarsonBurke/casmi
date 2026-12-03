@@ -167,12 +167,13 @@ def _z_per_group(values: np.ndarray, group_ids: np.ndarray) -> np.ndarray:
     """Within-query population z-score on finite rows (for scale-free multi-checkpoint averaging)."""
     out = np.full_like(values, np.nan, dtype=np.float64)
     df = pl.DataFrame({"g": group_ids, "v": values})
+    v_fin = pl.when(pl.col("v").is_finite()).then(pl.col("v").cast(pl.Float64)).otherwise(None)
     z = (
         df.select(
-            pl.when(pl.col("v").is_finite())
+            pl.when(v_fin.is_not_null())
             .then(
-                (pl.col("v") - pl.col("v").mean().over("g"))
-                / pl.col("v").std(ddof=0).over("g").fill_null(1.0).replace(0.0, 1.0)
+                (v_fin - v_fin.mean().over("g"))
+                / v_fin.std(ddof=0).over("g").fill_null(1.0).replace(0.0, 1.0)
             )
             .otherwise(None)
             .alias("z")
@@ -192,6 +193,7 @@ def score_specuni_live(
     library_sidecar: LibrarySidecar | None,
     device: torch.device,
     *,
+    c1_store=None,
     id_col: str = "qid",
     chunk_k: int = 32,
     batch_queries: int = 1,
@@ -222,7 +224,7 @@ def score_specuni_live(
     chunk_k:
         Candidate chunk size for T4-safe VRAM (`32` keeps FP16 peak <= 3.7 GiB at K=128, S=12, P=160).
     batch_queries:
-        Queries per forward batch (`1`–`4`, default `4`).
+        Queries per forward batch (`1`–`4`, default `1`).
     s_max:
         Max scans per query bag (default `12`).
     use_tta:
@@ -282,7 +284,11 @@ def score_specuni_live(
         anchor_k=anchor_k,
     )
 
-    def _agg_scored(sc_df: pl.DataFrame) -> pl.DataFrame:
+    row_key_cols = [id_col, "row"]
+
+    def _agg_scored(sc_df: pl.DataFrame, grp_cols: list[str] = key_cols) -> pl.DataFrame:
+        if sc_df.is_empty():
+            return pl.DataFrame()
         norag_col = "specuni_tta_score" if (use_tta and "specuni_tta_score" in sc_df.columns) else "specuni_score"
         fwd_col = "specuni_tta_ll_fwd" if (use_tta and "specuni_tta_ll_fwd" in sc_df.columns) else "specuni_ll_fwd"
         pabs_col = "specuni_tta_p_absent" if (use_tta and "specuni_tta_p_absent" in sc_df.columns) else "specuni_p_absent"
@@ -291,7 +297,7 @@ def score_specuni_live(
             if (use_tta and "specuni_tta_rag" in sc_df.columns)
             else ("specuni_rag" if "specuni_rag" in sc_df.columns else norag_col)
         )
-        return sc_df.group_by(key_cols).agg(
+        return sc_df.group_by(grp_cols).agg(
             pl.col(rag_col).max().cast(pl.Float64).alias("__score"),
             pl.col(norag_col).max().cast(pl.Float64).alias("__norag"),
             pl.col(fwd_col).max().cast(pl.Float64).alias("__fwd"),
@@ -300,6 +306,11 @@ def score_specuni_live(
 
     for ckpt_p in paths:
         model, meta = load_specuni_checkpoint(ckpt_p, device)
+        uses_c1 = bool(getattr(model.cfg, "use_c1_readout", False))
+        denoise_mode = str(getattr(model.cfg, "denoise_mode", "raw") or "raw")
+        meta["use_c1_readout"] = uses_c1
+        meta["denoise_mode"] = denoise_mode
+        active_c1 = c1_store if uses_c1 else None
         model_metas.append(meta)
         try:
             agg_parts: list[pl.DataFrame] = []
@@ -316,9 +327,13 @@ def score_specuni_live(
                     chunk_k=chunk_k,
                     s_max=s_max,
                     library_sidecar=library_sidecar,
+                    c1_store=active_c1,
                     use_tta=use_tta,
+                    denoise_mode=denoise_mode,
                 )
-                agg_parts.append(_agg_scored(sc_norm))
+                norm_agg = _agg_scored(sc_norm, key_cols)
+                if not norm_agg.is_empty():
+                    agg_parts.append(norm_agg)
             if heavy_chunks:
                 hc_aggs: list[pl.DataFrame] = []
                 for h_cdf in heavy_chunks:
@@ -334,14 +349,35 @@ def score_specuni_live(
                         chunk_k=chunk_k,
                         s_max=s_max,
                         library_sidecar=library_sidecar,
+                        c1_store=active_c1,
                         use_tta=use_tta,
+                        denoise_mode=denoise_mode,
                     )
-                    hc_aggs.append(_agg_scored(sc_h))
+                    h_agg = _agg_scored(sc_h, row_key_cols)
+                    if not h_agg.is_empty():
+                        hc_aggs.append(h_agg)
                     if device.type == "cuda":
                         torch.cuda.empty_cache()
-                agg_parts.append(
-                    _merge_heavy_chunk_scores(hc_aggs, key_cols, id_col, ("__score", "__norag", "__fwd", "__pabs"))
-                )
+                if hc_aggs:
+                    merged_rows = _merge_heavy_chunk_scores(
+                        hc_aggs, row_key_cols, id_col, ("__score", "__norag", "__fwd", "__pabs")
+                    )
+                    if not merged_rows.is_empty():
+                        row_map = mat_cands.select(list(dict.fromkeys([*row_key_cols, *key_cols]))).unique(
+                            row_key_cols, keep="first"
+                        )
+                        heavy_ik = (
+                            merged_rows.join(row_map, on=row_key_cols, how="inner")
+                            .group_by(key_cols)
+                            .agg(
+                                pl.col("__score").max(),
+                                pl.col("__norag").max(),
+                                pl.col("__fwd").max(),
+                                pl.col("__pabs").first(),
+                            )
+                        )
+                        if not heavy_ik.is_empty():
+                            agg_parts.append(heavy_ik)
             if device.type == "cuda":
                 peak_vram_bytes = max(peak_vram_bytes, int(torch.cuda.max_memory_allocated(device)))
         finally:
@@ -350,23 +386,28 @@ def score_specuni_live(
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-        agg_df = pl.concat(agg_parts, how="vertical_relaxed") if len(agg_parts) > 1 else agg_parts[0]
-        aligned = keys_df.join(agg_df, on=key_cols, how="left", maintain_order="left")
-        sc_arr = aligned["__score"].to_numpy().astype(np.float64, copy=True)
-        nr_arr = aligned["__norag"].to_numpy().astype(np.float64, copy=True)
-        fw_arr = aligned["__fwd"].to_numpy().astype(np.float64, copy=True)
-        pa_arr = aligned["__pabs"].to_numpy().astype(np.float64, copy=True)
-
-        # Fail fast if any scored ranking column produced NaN/inf
-        n_scored = int(agg_df.height)
-        for cname, arr in (("score", sc_arr), ("norag", nr_arr), ("fwd", fw_arr), ("p_absent", pa_arr)):
-            if np.isinf(arr).any():
-                raise RuntimeError(f"SpecUni live scoring produced +/-inf in {cname} for {ckpt_p}")
-            if n_scored == n_rows and not np.isfinite(arr).all():
-                if cname == "p_absent":
-                    print(f"[serve_specuni] warning: {int((~np.isfinite(arr)).sum())}/{len(arr)} NaN in p_absent for {ckpt_p}", flush=True)
-                else:
-                    raise RuntimeError(f"SpecUni live scoring produced NaN in {cname} for {ckpt_p}")
+        if not agg_parts:
+            sc_arr = np.full(n_rows, np.nan, dtype=np.float64)
+            nr_arr = np.full(n_rows, np.nan, dtype=np.float64)
+            fw_arr = np.full(n_rows, np.nan, dtype=np.float64)
+            pa_arr = np.full(n_rows, np.nan, dtype=np.float64)
+        else:
+            agg_df = pl.concat(agg_parts, how="vertical_relaxed") if len(agg_parts) > 1 else agg_parts[0]
+            # Fail fast if any SCORED row produced NaN or +/-inf (independent of unscored rows / stereoisomers)
+            for cname, col_name in (("score", "__score"), ("norag", "__norag"), ("fwd", "__fwd"), ("p_absent", "__pabs")):
+                vals = agg_df[col_name].to_numpy().astype(np.float64, copy=False)
+                if np.isinf(vals).any():
+                    raise RuntimeError(f"SpecUni live scoring produced +/-inf in {cname} for {ckpt_p}")
+                if np.isnan(vals).any():
+                    if cname == "p_absent":
+                        print(f"[serve_specuni] warning: {int(np.isnan(vals).sum())}/{len(vals)} NaN in p_absent for {ckpt_p}", flush=True)
+                    else:
+                        raise RuntimeError(f"SpecUni live scoring produced NaN in {cname} for {ckpt_p}")
+            aligned = keys_df.join(agg_df, on=key_cols, how="left", maintain_order="left")
+            sc_arr = aligned["__score"].to_numpy().astype(np.float64, copy=True)
+            nr_arr = aligned["__norag"].to_numpy().astype(np.float64, copy=True)
+            fw_arr = aligned["__fwd"].to_numpy().astype(np.float64, copy=True)
+            pa_arr = aligned["__pabs"].to_numpy().astype(np.float64, copy=True)
 
         per_score.append(sc_arr)
         per_norag.append(nr_arr)

@@ -280,7 +280,7 @@ def compute_scan_obs_stats(
 
     # Observable fragmentation breakdown statistics for amortized latent CE_eff estimation
     pmz_s = precursor_mz.float().clamp(min=50.0)
-    mean_mz = _seg_sum(w * peak_mz.float(), ps, n_specs, presorted=presorted) / w_tot
+    mean_mz = _seg_sum(torch.where(pv, w * peak_mz.float(), torch.zeros_like(w)), ps, n_specs, presorted=presorted) / w_tot
     w_mean_ratio = (mean_mz / pmz_s).clamp(0.0, 1.2)
 
     is_frag = pv & (mz_d < (pmz_p - 0.5))
@@ -1024,6 +1024,7 @@ class SpecUniDuelHead(nn.Module):
         peak_duel_pv: torch.Tensor | None = None,
         chunk_k: int = 32,
         presorted: bool = False,
+        n_scans_cap: int | None = None,
     ) -> dict[str, torch.Tensor]:
         G, K = group_valid.shape
         B = n_bags
@@ -1262,7 +1263,7 @@ class SpecUniDuelHead(nn.Module):
 
         if self.cfg.use_attn_pooling and self.xscan_qkv is not None and self.pma_q_scan is not None:
             # Cross-Scan Transformer (H=4) + 2-slot PMA over dense (B, S_max, K, d)
-            S_max = int(self.cfg.s_max)
+            S_max = max(int(self.cfg.s_max), int(n_scans_cap or 0))
             d_duel = z_kin.shape[-1]
             H_xs = self.xscan_heads
             hd_xs = d_duel // H_xs
@@ -3168,7 +3169,8 @@ class SpecUni(nn.Module):
                 )
                 gamma_e_v, beta_e_v = fwd.energy_cond(ce_eff_v, has_ce_v)
                 K_E = int(ce_eff_v.shape[1])
-                active_ks = [k for k in range(K_E) if bool(live_v[:, k].any().item())]
+                sv_b = fwd_batch["spec_valid"].bool()
+                active_ks = [k for k in range(K_E) if bool((live_v[:, k] & sv_b).any().item())] or [0]
 
             row_logits_k_v = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
             if n_pairs > pair_chunk:
@@ -4022,6 +4024,30 @@ class SpecUni(nn.Module):
 
         return h_rec_sub.to(h_cand_0.dtype), r_rec_sub.to(r_cross_0.dtype)
 
+    @staticmethod
+    def _max_valid_lib_sim(library: LibraryEvidence | None, cand_valid: torch.Tensor) -> torch.Tensor | None:
+        """Return masked per-query max library similarity `(B_q,)` without leaking padded/quarantined donor slots."""
+        if library is None:
+            return None
+        max_lib_sim = None
+        if hasattr(library, "donor") and library.donor is not None and library.donor.shape[1] > 0:
+            sim = library.donor[..., 0].float()
+            d_valid = getattr(library, "donor_valid", None)
+            if d_valid is None and getattr(library, "peak_valid", None) is not None:
+                pv = library.peak_valid
+                if pv.ndim == 3 and pv.shape[2] == sim.shape[1]:
+                    d_valid = pv.any(dim=1)
+            if d_valid is not None:
+                sim = torch.where(d_valid.bool() & torch.isfinite(sim), sim, torch.zeros_like(sim))
+            else:
+                sim = torch.where(torch.isfinite(sim), sim, torch.zeros_like(sim))
+            max_lib_sim = sim.amax(dim=1)
+        if getattr(library, "c1_feat", None) is not None:
+            c1_raw = library.c1_feat[..., 1].float()
+            c1_p = torch.where(cand_valid & torch.isfinite(c1_raw), c1_raw, torch.zeros_like(c1_raw)).amax(dim=1)
+            max_lib_sim = c1_p if max_lib_sim is None else torch.maximum(max_lib_sim, c1_p)
+        return max_lib_sim
+
     def forward_rag_from_base(
         self,
         *,
@@ -4048,16 +4074,15 @@ class SpecUni(nn.Module):
         specuni_ctx = None
         if self.lib_readout is not None and library is not None and self.lib_readout.use_c1_readout:
             if score_0 is None:
-                with torch.no_grad():
-                    h_nr = self.post_cand(h_base, cand_valid, cand_attn_mask) if self.post_cand is not None else h_base
-                    with torch.autocast(h_base.device.type, enabled=False):
-                        rc_nr = self.cross_score_head(self.cross_final_ln(h_nr.float())).squeeze(-1)
-                        if r_rec is not None:
-                            rc_nr = rc_nr + r_rec.float()
-                        if r_gf is not None:
-                            rc_nr = rc_nr + r_gf.float()
-                        rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
-                        score_0 = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat)
+                with torch.no_grad(), torch.autocast(h_base.device.type, enabled=False):
+                    h_nr = self.post_cand(h_base.float(), cand_valid, cand_attn_mask) if self.post_cand is not None else h_base.float()
+                    rc_nr = self.cross_score_head(self.cross_final_ln(h_nr.float())).squeeze(-1)
+                    if r_rec is not None:
+                        rc_nr = rc_nr + r_rec.float()
+                    if r_gf is not None:
+                        rc_nr = rc_nr + r_gf.float()
+                    rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
+                    score_0 = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat)
             specuni_ctx = (score_0.detach(), explained_bag.detach(), bag_spec_gate.detach())
 
         h = h_base
@@ -4082,12 +4107,7 @@ class SpecUni(nn.Module):
                 r_cross = r_cross + r_gf.float()
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
             score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
-            max_lib_sim = None
-            if library is not None and hasattr(library, "donor") and library.donor is not None and library.donor.shape[1] > 0:
-                max_lib_sim = library.donor[..., 0].float().amax(dim=1)
-            if library is not None and getattr(library, "c1_feat", None) is not None:
-                c1_p = library.c1_feat[..., 1].float().masked_fill(~cand_valid, 0.0).amax(dim=1)
-                max_lib_sim = c1_p if max_lib_sim is None else torch.maximum(max_lib_sim, c1_p)
+            max_lib_sim = self._max_valid_lib_sim(library, cand_valid)
             z_absent, p_absent = self.run_head4_absent(
                 qp, peak_valid, score, cand_valid, explained_bag, unmatched_bag, bag_spec_gate, max_lib_sim=max_lib_sim
             )
@@ -4515,6 +4535,7 @@ class SpecUni(nn.Module):
             peak_duel_pv=pv_in if (self.duel_head.peak_duel is not None or self.duel_head.peak_residual_duel is not None) else None,
             chunk_k=chunk_k,
             presorted=presorted,
+            n_scans_cap=int(sv_in.shape[1]),
         )
         s_duel = duel_out["s_duel"]
         A_neural = duel_out["A_neural"]
@@ -4524,10 +4545,7 @@ class SpecUni(nn.Module):
         score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
 
         # 6. Head 4: Calibrated p_absent
-        max_lib_sim = None
-        if library is not None and hasattr(library, "donor") and library.donor is not None:
-            # library.donor: (B_q, R, DONOR_FEATURES), col 0 is max spectral similarity
-            max_lib_sim = library.donor[..., 0].float().amax(dim=1)
+        max_lib_sim = self._max_valid_lib_sim(library, cand_valid)
         z_absent, p_absent = self.run_head4_absent(
             qp, pv_in, score, cand_valid, explained_bag, unmatched_bag, bag_spec_gate, max_lib_sim=max_lib_sim
         )

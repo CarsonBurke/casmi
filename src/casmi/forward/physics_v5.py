@@ -320,7 +320,7 @@ def compute_breakdown_features(
 
     pmz_s = spec_pmz.float().clamp(min=50.0)
     mz_f = peak_mz.float()
-    mean_mz = segment_pool((w * mz_f)[:, None], ps, S, presorted=presorted)[:, 0] / w_tot
+    mean_mz = segment_pool(torch.where(pv, w * mz_f, torch.zeros_like(w))[:, None], ps, S, presorted=presorted)[:, 0] / w_tot
     w_mean_ratio = (mean_mz / pmz_s).clamp(0.0, 1.2)
 
     is_frag = pv & (mz_d < (pmz_p - 0.5))
@@ -412,10 +412,12 @@ class BaseChemCondition(nn.Module):
         self.out = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, d), nn.LayerNorm(d))
 
     def forward(self, adduct_id: torch.Tensor, mode: torch.Tensor, precursor_mz: torch.Tensor) -> torch.Tensor:
-        ad = torch.where(adduct_id >= 0, adduct_id, torch.full_like(adduct_id, self.adduct.num_embeddings - 1))
+        unk = self.adduct.num_embeddings - 1
+        ad = torch.where((adduct_id >= 0) & (adduct_id < self.adduct.num_embeddings), adduct_id, torch.full_like(adduct_id, unk))
+        mode_c = mode.clamp(0, self.mode.num_embeddings - 1)
         pmz_f = precursor_mz.float().clamp(min=1.0)
         pmz_feat = torch.stack((pmz_f / 1000.0, torch.log(pmz_f / 300.0)), dim=-1)
-        h = self.adduct(ad) + self.mode(mode) + self.pmz(pmz_feat)
+        h = self.adduct(ad) + self.mode(mode_c) + self.pmz(pmz_feat)
         return self.out(h)
 
 
@@ -460,7 +462,8 @@ def _dom_lookup(table: torch.Tensor, dom: torch.Tensor) -> torch.Tensor:
     """Atomic-free small-table lookup via one-hot matmul (`(S, D) @ (D, ...)`)."""
     n = table.shape[0]
     flat = table.reshape(n, -1)
-    out = F.one_hot(dom.long(), n).to(flat.dtype) @ flat
+    dom_c = dom.long().clamp(0, n - 1)
+    out = F.one_hot(dom_c, n).to(flat.dtype) @ flat
     return out.view(*dom.shape, *table.shape[1:])
 
 

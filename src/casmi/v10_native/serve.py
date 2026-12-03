@@ -1622,7 +1622,15 @@ def score_v10_native_orthogonal_physics(
             if bool(ortho_cfg.tc_use_rag) and lib_opts and lib_opts.get("library_sidecar") is not None:
                 from casmi.isoformer.library_data import LibrarySidecar
 
-                tc_lib_sidecar = LibrarySidecar(check_unsealed(Path(lib_opts["library_sidecar"])))
+                tc_lib_sidecar = LibrarySidecar.open(
+                    check_unsealed(Path(lib_opts["library_sidecar"])),
+                    check_unsealed(Path(lib_opts["library_inputs"])),
+                    check_unsealed(spectra_dir),
+                    packed_dir,
+                    donor_readout=True,
+                    flash_analog=True,
+                    topology=False,
+                )
 
             tc_norag, tc_rag, _, rep_tc = score_treecross_tta_live(
                 check_unsealed(ortho_ckpts.tc_ckpt),
@@ -2963,6 +2971,7 @@ def serve_v10_native(
                 workers=workers,
                 query_store_dir=query_store_dir,
                 lib_opts=lib_opts,
+                c1_store=active_c1,
                 force_fp16=force_fp16,
             )
             if ortho_scores:

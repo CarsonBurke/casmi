@@ -784,7 +784,11 @@ class LibraryDonorReadout(nn.Module):
 
             # Query-level donor confidence vector (strictly over donor_valid / exact_ok)
             n_don_log = torch.log1p(donor_valid.float().sum(dim=-1)) / 3.0  # (B,)
-            exact_cos_max = torch.where(exact_ok, exact_donor[..., 0], torch.zeros_like(exact_donor[..., 0])).amax(dim=(1, 2))
+            exact_cos_max = (
+                torch.where(exact_ok, exact_donor[..., 0], torch.zeros_like(exact_donor[..., 0])).amax(dim=(1, 2))
+                if R_peak > 0
+                else torch.zeros((B,), dtype=torch.float32, device=dev)
+            )
             q_gate_in = torch.stack([s1_mc, s1_fl, n_don_log, exact_cos_max], dim=-1)  # (B, 4)
             gates = self.direct_gate(q_gate_in)  # (B, 2), zero-init -> exact 0.0 at step 0!
             # Scale analog gate by `max(s1_mc, s1_fl)` when direct_gate_scale > 1 so novel NPs with weak spectral

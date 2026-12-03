@@ -344,13 +344,17 @@ class ConditionEncoder(nn.Module):
         ang = mean / 100.0 * freqs * math.pi
         feats = torch.cat([has, mean / 100, lo / 100, hi / 100, n.float() / MAX_CE_VALUES, precursor_mz[:, None] / 1000,
                            torch.sin(ang) * has, torch.cos(ang) * has], 1)
-        adduct = torch.where(adduct_id >= 0, adduct_id, torch.full_like(adduct_id, self.adduct.num_embeddings - 1))
+        unk_ad = self.adduct.num_embeddings - 1
+        adduct = torch.where((adduct_id >= 0) & (adduct_id < self.adduct.num_embeddings), adduct_id, torch.full_like(adduct_id, unk_ad))
         h = self.adduct(adduct)
         if self.lib is not None:  # summed in fwd-v2's order: with both labels the condition is its bit for bit
-            h = h + self.lib(lib_id)
+            lib_c = lib_id.clamp(0, self.lib.num_embeddings - 1)
+            h = h + self.lib(lib_c)
         if self.domain is not None:
-            h = h + self.domain(domain_id)
-        h = h + self.mode(mode) + self.ce(feats)
+            dom_c = domain_id.clamp(0, self.domain.num_embeddings - 1)
+            h = h + self.domain(dom_c)
+        mode_c = mode.clamp(0, self.mode.num_embeddings - 1)
+        h = h + self.mode(mode_c) + self.ce(feats)
         return self.out(h if extra is None else h + extra)
 
 
@@ -539,11 +543,14 @@ class FragmentEncoding:
         with torch.autocast(dev, enabled=False):
             cut_db = F.linear(g.float(), second.weight, second.bias)  # (2B, d): one cut's contribution
         cb = batch["frag_cut_bonds"]
-        valid = cb >= 0
-        cbs = cb.clamp(min=0)
-        bu = batch["bond_u"][cbs]
-        u_in = ((torch.where(bu < 64, lo[:, None], hi[:, None]) >> (bu & 63)) & 1) == 1
-        directed = torch.where(valid, 2 * cbs + (~u_in).long(), 2 * B)  # (SL, 3); 2B: the dummy zero row
+        if B == 0:
+            directed = torch.zeros_like(cb)
+        else:
+            valid = cb >= 0
+            cbs = cb.clamp(min=0)
+            bu = batch["bond_u"][cbs]
+            u_in = ((torch.where(bu < 64, lo[:, None], hi[:, None]) >> (bu & 63)) & 1) == 1
+            directed = torch.where(valid, 2 * cbs + (~u_in).long(), 2 * B)  # (SL, 3); 2B: the dummy zero row
         # The formula block per formula row, not per slot (a formula is shared by the slots of its fragments).
         fv = batch["formula_vec"].float()
         form_rows = self.formula_lin(torch.cat([torch.log1p(fv), (fv > 0).float()], -1))  # (formulas, d)

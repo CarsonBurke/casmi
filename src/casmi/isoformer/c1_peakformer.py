@@ -334,8 +334,8 @@ def compute_pair_carrier_deltas(
     ar = np.asarray(rstore.adduct_id, dtype=np.int64)[rb]
     ok_q = (aq >= 0) & (aq < len(car_q))
     ok_r = (ar >= 0) & (ar < len(car_r))
-    cq = np.where(ok_q, car_q[np.maximum(aq, 0)], np.nan)
-    cr = np.where(ok_r, car_r[np.maximum(ar, 0)], np.nan)
+    cq = np.where(ok_q, car_q[np.clip(aq, 0, max(0, len(car_q) - 1))], np.nan) if len(car_q) else np.full_like(aq, np.nan, dtype=np.float64)
+    cr = np.where(ok_r, car_r[np.clip(ar, 0, max(0, len(car_r) - 1))], np.nan) if len(car_r) else np.full_like(ar, np.nan, dtype=np.float64)
     both = np.isfinite(cq) & np.isfinite(cr)
     delta = np.where(both, cq - cr, 0.0).astype(np.float32)
     has_shift = (both & (np.abs(delta) > 0.05)).astype(np.bool_)
@@ -753,9 +753,9 @@ class C1PeakFormer(nn.Module):
         compat_f = compat_mask.to(pair_logit.dtype)
         compat_cnt = compat_f.sum(dim=-1).clamp_min(1.0)
 
-        w_avg = weights.mean(dim=1) * pair_mask.to(weights.dtype)
+        w_avg = weights.float().mean(dim=1) * pair_mask.float()
         w_denom = w_avg.sum(dim=-1, keepdim=True).clamp_min(1e-6)
-        attn_logit = (w_avg / w_denom * pair_logit).sum(dim=-1)
+        attn_logit = ((w_avg / w_denom) * pair_logit.float()).sum(dim=-1).to(pair_logit.dtype)
 
         compat_mean_logit = (pair_logit * compat_f).sum(dim=-1) / compat_cnt
         compat_consist = (
@@ -919,18 +919,19 @@ def score_candidate_pairs_peakformer(
     all_ce_compat = (all_same_pol & ((pair_ctx[:, 20] < 0.5) | (pair_ctx[:, 19] <= 0.40))).astype(np.bool_)
 
     # Encode unique query & ref scans ONCE
+    emb_np_dtype = np.float16 if amp else np.float32
     same_store = qstore is rstore
     if same_store:
         u_scans = np.unique(np.concatenate([qa, rb]))
         s_feat, s_mz, s_nl, s_mask = extract_denoised_scan_peaks(u_scans, qstore, p_max=p_max)
-        s_emb = np.empty((len(u_scans), p_max, d), dtype=np.float16)
+        s_emb = np.empty((len(u_scans), p_max, d), dtype=emb_np_dtype)
         for i0 in range(0, len(u_scans), scan_batch_size):
             i1 = min(i0 + scan_batch_size, len(u_scans))
             ft = torch.from_numpy(s_feat[i0:i1]).to(device, non_blocking=True)
             mt = torch.from_numpy(s_mask[i0:i1]).to(device, non_blocking=True)
             with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
                 et = model.encode_scans(ft, mt)
-            s_emb[i0:i1] = et.half().cpu().numpy()
+            s_emb[i0:i1] = (et.half() if amp else et.float()).cpu().numpy()
         q_emb_tbl, q_mz_tbl, q_nl_tbl, q_mask_tbl = s_emb, s_mz, s_nl, s_mask
         r_emb_tbl, r_mz_tbl, r_nl_tbl, r_mask_tbl = s_emb, s_mz, s_nl, s_mask
         qa_loc = np.searchsorted(u_scans, qa)
@@ -940,8 +941,8 @@ def score_candidate_pairs_peakformer(
         ur_scans = np.unique(rb)
         q_feat, q_mz_tbl, q_nl_tbl, q_mask_tbl = extract_denoised_scan_peaks(uq_scans, qstore, p_max=p_max)
         r_feat, r_mz_tbl, r_nl_tbl, r_mask_tbl = extract_denoised_scan_peaks(ur_scans, rstore, p_max=p_max)
-        q_emb_tbl = np.empty((len(uq_scans), p_max, d), dtype=np.float16)
-        r_emb_tbl = np.empty((len(ur_scans), p_max, d), dtype=np.float16)
+        q_emb_tbl = np.empty((len(uq_scans), p_max, d), dtype=emb_np_dtype)
+        r_emb_tbl = np.empty((len(ur_scans), p_max, d), dtype=emb_np_dtype)
         for i0 in range(0, len(uq_scans), scan_batch_size):
             i1 = min(i0 + scan_batch_size, len(uq_scans))
             with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
@@ -949,7 +950,7 @@ def score_candidate_pairs_peakformer(
                     torch.from_numpy(q_feat[i0:i1]).to(device, non_blocking=True),
                     torch.from_numpy(q_mask_tbl[i0:i1]).to(device, non_blocking=True),
                 )
-            q_emb_tbl[i0:i1] = et.half().cpu().numpy()
+            q_emb_tbl[i0:i1] = (et.half() if amp else et.float()).cpu().numpy()
         for i0 in range(0, len(ur_scans), scan_batch_size):
             i1 = min(i0 + scan_batch_size, len(ur_scans))
             with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
@@ -957,7 +958,7 @@ def score_candidate_pairs_peakformer(
                     torch.from_numpy(r_feat[i0:i1]).to(device, non_blocking=True),
                     torch.from_numpy(r_mask_tbl[i0:i1]).to(device, non_blocking=True),
                 )
-            r_emb_tbl[i0:i1] = et.half().cpu().numpy()
+            r_emb_tbl[i0:i1] = (et.half() if amp else et.float()).cpu().numpy()
         qa_loc = np.searchsorted(uq_scans, qa)
         rb_loc = np.searchsorted(ur_scans, rb)
 

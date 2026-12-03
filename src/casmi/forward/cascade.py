@@ -632,8 +632,13 @@ def _packed_dag_sdpa(
     assert ctx.lo is not None and ctx.hi is not None
     _, counts = torch.unique_consecutive(ctx.run, return_counts=True)
     starts = torch.cumsum(counts, 0) - counts
-    out_flat = v.new_empty((N, H, hd))
+    out_flat = v.new_zeros((N, H, hd))
     ht = torch.arange(H, device=dev, dtype=torch.long) & 3  # (H,)
+    valid = getattr(ctx, "valid", None)
+    if valid is not None:
+        keep = valid[starts]
+        starts = starts[keep]
+        counts = counts[keep]
 
     def _run_mask(lo_b: torch.Tensor, hi_b: torch.Tensor, valid_k: torch.Tensor) -> torch.Tensor:
         # lo_b, hi_b: (R, L); valid_k: (R, L) -> returns (R, H, L, L) bool

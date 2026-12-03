@@ -100,7 +100,8 @@ def _soft_grass_spec_batch(spec_batch: dict[str, torch.Tensor], tau: float) -> d
 def _transform_ce_nuisance(ce: torch.Tensor, valid: torch.Tensor, *, fill_nan: float = 30.0, shift: float = 10.0) -> torch.Tensor:
     """Apply physical CE nuisance transform: stepped->NaN fallback, NaN->fill_nan, single->+shift eV."""
     out = ce.float().clone()
-    finite = torch.isfinite(out)
+    finite = torch.isfinite(out) & (out > 0.0)
+    out = torch.where(finite, out, torch.full_like(out, math.nan))
     n_ce = finite.sum(dim=-1)
     is_nan = (n_ce == 0) & valid
     is_single = (n_ce == 1) & valid

@@ -807,10 +807,10 @@ class C1NeuralMatcher(nn.Module):
         compat_f = compat_mask.to(pair_logit.dtype)
         compat_cnt = compat_f.sum(dim=-1).clamp_min(1.0)
 
-        w_avg = weights.mean(dim=1)  # (B, M), sums to 1 over valid pairs
-        w_avg = w_avg * pair_mask.to(w_avg.dtype)
+        w_avg = weights.float().mean(dim=1)  # (B, M), sums to 1 over valid pairs
+        w_avg = w_avg * pair_mask.float()
         w_denom = w_avg.sum(dim=-1, keepdim=True).clamp_min(1e-6)
-        attn_logit = (w_avg / w_denom * pair_logit).sum(dim=-1)
+        attn_logit = ((w_avg / w_denom) * pair_logit.float()).sum(dim=-1).to(pair_logit.dtype)
 
         compat_mean_logit = (pair_logit * compat_f).sum(dim=-1) / compat_cnt
         compat_consistency_frac = (
