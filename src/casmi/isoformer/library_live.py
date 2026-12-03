@@ -104,7 +104,7 @@ def live_donors(
     veto = (
         quarantine_donors(query_store, library, np.arange(len(query_store), dtype=np.int64), proposed)
         if quarantine
-        else np.empty(0, dtype=np.int64)
+        else np.zeros(0, dtype=np.int64)
     )
     candidate = (
         hits.filter(~pl.col("lib_row").is_in(pl.Series(veto, dtype=pl.Int64).implode())) if len(veto) else hits

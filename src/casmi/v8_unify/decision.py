@@ -861,6 +861,8 @@ class Arm1WithinFormulaModel:
     fh_null_gap: float = -4.0
     hyp_fh_weight: float = 0.0
     null_safe_f0: bool = False
+    additive_phys: bool = False
+    score_written_hyp_phys: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -919,16 +921,25 @@ class Arm1WithinFormulaModel:
         z_q = z_within_group(work, "q", group=("qid", "formula"), clip_val=5.0)
         z_pmi = z_within_group(work, "pmi", group=("qid", "formula"), clip_val=5.0)
         R_c2 = query_c2_reliability_features(work, ref_col=anchor_col)
-        resid_phys = (
-            np.zeros(work.height, dtype=np.float64)
-            if use_su_anchor
-            else centered_residual_within_group(work, "__p_phys", ref_col=base_col, group=("qid", "formula"), clip_val=4.0)
-        )
-        resid_phys_q = (
-            centered_residual_within_group(work, "__p_phys_q", ref_col=base_col, group=("qid",), clip_val=4.0)
-            if (self.cross_formula_member and not use_su_anchor)
-            else np.zeros(work.height, dtype=np.float64)
-        )
+        if use_su_anchor:
+            resid_phys = np.zeros(work.height, dtype=np.float64)
+            resid_phys_q = np.zeros(work.height, dtype=np.float64)
+        elif self.additive_phys:
+            # Pure zero-mean unit-SD physics score on covered rows (0 on uncovered) WITHOUT subtracting z_s2_cov:
+            # prevents net-negative s2 inversion under partial coverage when w_phys / w_phys_q >= 0.5!
+            resid_phys = z_within_group(work, "__p_phys", group=("qid", "formula"), clip_val=4.0)
+            resid_phys_q = (
+                z_within_group(work, "__p_phys_q", group=("qid",), clip_val=4.0)
+                if self.cross_formula_member
+                else np.zeros(work.height, dtype=np.float64)
+            )
+        else:
+            resid_phys = centered_residual_within_group(work, "__p_phys", ref_col=base_col, group=("qid", "formula"), clip_val=4.0)
+            resid_phys_q = (
+                centered_residual_within_group(work, "__p_phys_q", ref_col=base_col, group=("qid",), clip_val=4.0)
+                if self.cross_formula_member
+                else np.zeros(work.height, dtype=np.float64)
+            )
         f0_gap_m = (
             compute_formula_gap(work, "f0", scale=5.0, clip_lo=-4.0, null_when_covered=0.0)
             if self.cross_formula_member
@@ -986,6 +997,13 @@ class Arm1WithinFormulaModel:
                 # WITHOUT subtracting z_s2 so continuous s2 + s2_gap_z + c2 margins stay intact.
                 if c in work.columns:
                     r_c = z_within_group(work, c, clip_val=3.5)
+                else:
+                    r_c = np.zeros(work.height, dtype=np.float64)
+            elif c == "c1_prob":
+                # C1PeakFormer v3 exact library match gated strictly at c1_min_prob=0.80 (Root Cause #2 fix)
+                if c in work.columns:
+                    c1v = work[c].cast(pl.Float64).fill_null(0.0).fill_nan(0.0).to_numpy()
+                    r_c = np.where(c1v >= 0.80, np.clip(c1v, 0.0, 1.0), 0.0)
                 else:
                     r_c = np.zeros(work.height, dtype=np.float64)
             else:
@@ -1066,14 +1084,17 @@ class Arm1WithinFormulaModel:
         listed_mask = (~slots["written"]).to_numpy()
         scored_sub = slots.filter(pl.Series(score_mask))
         u_scored, w_c2_listed, _ = self.score_listed(scored_sub)
-        # Cross-formula query-level physics score for hypothesis ranking (valid across formulas inside qid)
-        listed = slots.filter(pl.Series(listed_mask))
-        p_phys_q_listed = self.physics_model.score(listed, group=("qid",))
+        # Cross-formula query-level physics score for hypothesis ranking & cross-channel Arm2 features
+        if self.score_written_hyp_phys:
+            full_p_phys_q = self.physics_model.score(slots, group=("qid",))
+        else:
+            listed = slots.filter(pl.Series(listed_mask))
+            p_phys_q_listed = self.physics_model.score(listed, group=("qid",))
+            full_p_phys_q = np.full(slots.height, np.nan, dtype=np.float64)
+            full_p_phys_q[listed_mask] = p_phys_q_listed
 
         full_within = np.zeros(slots.height, dtype=np.float64)
         full_within[score_mask] = u_scored
-        full_p_phys_q = np.full(slots.height, np.nan, dtype=np.float64)
-        full_p_phys_q[listed_mask] = p_phys_q_listed
         full_u_member = np.full(slots.height, np.nan, dtype=np.float64)
         full_u_member[score_mask] = u_scored
 
@@ -1136,8 +1157,15 @@ class Arm1WithinFormulaModel:
                 is_lh = (~hf["written"]).to_numpy()
                 h_ref = self.base_anchor_col if (self.base_anchor_col in hf.columns) else "s2"
                 if self.hyp_phys_weight != 0.0:
-                    r_p_h = centered_residual_within_group(hf, "__p_phys_q", ref_col=h_ref, group=("qid",), clip_val=3.5)
-                    m[hyp] = m[hyp] + np.where(is_lh, self.hyp_phys_weight * r_p_h, 0.0)
+                    if self.score_written_hyp_phys:
+                        r_p_h = z_within_group(hf, "__p_phys_q", group=("qid",), clip_val=3.5)
+                        m[hyp] = m[hyp] + self.hyp_phys_weight * r_p_h
+                    elif self.additive_phys:
+                        r_p_h = z_within_group(hf, "__p_phys_q", group=("qid",), clip_val=3.5)
+                        m[hyp] = m[hyp] + np.where(is_lh, self.hyp_phys_weight * r_p_h, 0.0)
+                    else:
+                        r_p_h = centered_residual_within_group(hf, "__p_phys_q", ref_col=h_ref, group=("qid",), clip_val=3.5)
+                        m[hyp] = m[hyp] + np.where(is_lh, self.hyp_phys_weight * r_p_h, 0.0)
                 if self.hyp_specuni_weight != 0.0 and "specuni_score" in hf.columns:
                     r_su_h = centered_residual_within_group(hf, "specuni_score", ref_col=h_ref, group=("qid",), clip_val=3.5)
                     m[hyp] = m[hyp] + np.where(is_lh, self.hyp_specuni_weight * r_su_h, 0.0)
@@ -1189,6 +1217,8 @@ class Arm1WithinFormulaModel:
         fh_null_gap: float = -4.0,
         fit_hyp_fh: bool = False,
         null_safe_f0: bool = False,
+        additive_phys: bool = False,
+        score_written_hyp_phys: bool = False,
     ) -> Arm1WithinFormulaModel:
         """Fit Arm 1 strictly on W1 held-fold training rows (exact listwise softmax NLL)."""
         assert_no_forbidden_features(slots.columns, context="arm1-fit")
@@ -1220,6 +1250,8 @@ class Arm1WithinFormulaModel:
             base_anchor_col=base_anchor_col,
             cross_formula_member=cross_formula_member,
             fh_null_gap=fh_null_gap,
+            additive_phys=additive_phys,
+            score_written_hyp_phys=score_written_hyp_phys,
         )
         d = dummy._design_listed(listed)
 
@@ -1427,6 +1459,8 @@ class Arm1WithinFormulaModel:
             w_fh_m=float(p[15]),
             fh_null_gap=fh_null_gap,
             null_safe_f0=null_safe_f0,
+            additive_phys=additive_phys,
+            score_written_hyp_phys=score_written_hyp_phys,
         )
         if not fit_hyp_upgrade:
             return model_1a
@@ -1477,7 +1511,15 @@ class Arm1WithinFormulaModel:
             h_f0_rank = hf["f0_rank"].fill_null(0.0).fill_nan(0.0).to_numpy()
         is_lh = (~hf["written"]).to_numpy()
         h_ref = base_anchor_col if (base_anchor_col in hf.columns) else "s2"
-        r_p = centered_residual_within_group(hf, "__p_phys_q", ref_col=h_ref, group=("qid",), clip_val=3.5)
+        if score_written_hyp_phys:
+            r_p = z_within_group(hf, "__p_phys_q", group=("qid",), clip_val=3.5)
+            r_p_applied = r_p
+        elif additive_phys:
+            r_p = z_within_group(hf, "__p_phys_q", group=("qid",), clip_val=3.5)
+            r_p_applied = np.where(is_lh, r_p, 0.0)
+        else:
+            r_p = centered_residual_within_group(hf, "__p_phys_q", ref_col=h_ref, group=("qid",), clip_val=3.5)
+            r_p_applied = np.where(is_lh, r_p, 0.0)
         use_hyp_su = bool(fit_direct_specuni and ("specuni_score" in hf.columns))
         r_su = (
             centered_residual_within_group(hf, "specuni_score", ref_col=h_ref, group=("qid",), clip_val=3.5)
@@ -1490,7 +1532,7 @@ class Arm1WithinFormulaModel:
             h_fh_gap = fh_all[hyp_mask]
         else:
             h_fh_gap = np.zeros(hf.height, dtype=np.float64)
-        H_mat = np.column_stack([h_f0_gap, h_f0_rank, np.where(is_lh, r_p, 0.0), np.where(is_lh, r_su, 0.0), h_fh_gap])
+        H_mat = np.column_stack([h_f0_gap, h_f0_rank, r_p_applied, np.where(is_lh, r_su, 0.0), h_fh_gap])
 
         hqid = hf["qid"].to_numpy()
         h_starts, h_ends, h_t, h_w = [], [], [], []
@@ -1562,6 +1604,8 @@ class Arm1WithinFormulaModel:
             fh_null_gap=model_1a.fh_null_gap,
             hyp_fh_weight=float(hp[4]),
             null_safe_f0=model_1a.null_safe_f0,
+            additive_phys=model_1a.additive_phys,
+            score_written_hyp_phys=model_1a.score_written_hyp_phys,
         )
 
 
@@ -1597,6 +1641,7 @@ class Arm2CrossChannelInterleave:
     anchor_col: str = "s2"
     use_post_slotfill_h1_rel: bool = False
     top_k_sd: int | None = None
+    member_gap_col: str = "s"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -1631,16 +1676,18 @@ class Arm2CrossChannelInterleave:
         anchor_col: str = "s2",
         use_post_slotfill_h1_rel: bool = False,
         top_k_sd: int | None = None,
+        member_gap_col: str = "s",
     ) -> dict[str, np.ndarray]:
         n = mod_slots.height
         a_col = anchor_col if (anchor_col in mod_slots.columns) else "s2"
+        mg_col = member_gap_col if (member_gap_col in mod_slots.columns) else "s"
         df = mod_slots.select(
             "qid",
             "ik14",
             "member",
             "written",
             pl.col("release").cast(pl.Float64).fill_nan(None).alias("release"),
-            pl.col("s").cast(pl.Float64).fill_nan(None).alias("s"),
+            pl.col(mg_col).cast(pl.Float64).fill_nan(None).alias("s"),
             pl.col(a_col).cast(pl.Float64).fill_nan(None).alias("s2"),
             pl.col("f0").cast(pl.Float64).fill_nan(None).alias("f0"),
             (
@@ -1652,6 +1699,21 @@ class Arm2CrossChannelInterleave:
                 pl.col("__p_phys_q").cast(pl.Float64).fill_nan(None).alias("__pq")
                 if "__p_phys_q" in mod_slots.columns
                 else pl.lit(None, pl.Float64).alias("__pq")
+            ),
+            (
+                pl.col("__u_member").cast(pl.Float64).fill_nan(None).alias("__um")
+                if "__u_member" in mod_slots.columns
+                else pl.lit(None, pl.Float64).alias("__um")
+            ),
+            (
+                pl.col("specuni_rag").cast(pl.Float64).fill_nan(None).alias("__su_rag")
+                if "specuni_rag" in mod_slots.columns
+                else pl.lit(None, pl.Float64).alias("__su_rag")
+            ),
+            (
+                pl.col("c1_prob").cast(pl.Float64).fill_nan(None).alias("__c1_prob")
+                if "c1_prob" in mod_slots.columns
+                else pl.lit(None, pl.Float64).alias("__c1_prob")
             ),
             pl.coalesce(
                 [
@@ -1717,6 +1779,14 @@ class Arm2CrossChannelInterleave:
             m_s2_sd=pl.col("s2").std().fill_null(1.0).replace(0.0, 1.0),
             m_max_s2=pl.col("s2").max(),
             m_max_pq=pl.col("__pq").max(),
+            m1_pq=pl.col("__pq").first(),
+            m2_pq=pl.col("__pq").slice(1, 1).first(),
+            m_pq_sd=pl.col("__pq").std().fill_null(1.0).replace(0.0, 1.0),
+            m1_um=pl.col("__um").first(),
+            m2_um=pl.col("__um").slice(1, 1).first(),
+            m_um_sd=pl.col("__um").std().fill_null(1.0).replace(0.0, 1.0),
+            m_max_su=pl.col("__su_rag").max(),
+            m_max_c1=pl.col("__c1_prob").max(),
             m1_e2e_abs=(
                 pl.col("e2e_p_absent").drop_nulls().first()
                 if use_post_slotfill_h1_rel
@@ -1749,6 +1819,17 @@ class Arm2CrossChannelInterleave:
                 # Centered at 0.5 so missing e2e_p_absent is neutral (0.0), never falsely "0% absent"
                 e2e_p_absent_c=(pl.col("m1_e2e_abs").clip(0.0, 1.0) - 0.5).fill_null(0.0).fill_nan(0.0),
                 s2_m1_margin_z=((pl.col("m1_s2") - pl.col("m2_s2")) / pl.col("m_s2_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
+                u_m1_margin_z=((pl.col("m1_um") - pl.col("m2_um")) / pl.col("m_um_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
+                pq_m1_margin_z=((pl.col("m1_pq") - pl.col("m2_pq")) / pl.col("m_pq_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
+                pq_m1_level=(pl.col("m_max_pq") / 2.0).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
+                su_m1_level=(pl.col("m_max_su") / 3.0).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
+                c1_m1_prob=(
+                    pl.when(pl.col("m_max_c1") >= 0.80)
+                    .then(pl.col("m_max_c1").clip(0.0, 1.0))
+                    .otherwise(0.0)
+                    .fill_null(0.0)
+                    .fill_nan(0.0)
+                ),
                 h1_m_level=(pl.col("h1_m") / 3.0).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
             )
             .sort("qid")
@@ -1801,6 +1882,7 @@ class Arm2CrossChannelInterleave:
             anchor_col=self.anchor_col,
             use_post_slotfill_h1_rel=self.use_post_slotfill_h1_rel,
             top_k_sd=self.top_k_sd,
+            member_gap_col=self.member_gap_col,
         )
         qid = arr["qid"]
         hyp = arr["hyp"]
@@ -1862,6 +1944,7 @@ class Arm2CrossChannelInterleave:
         use_post_slotfill_h1_rel: bool = False,
         pi_feature_names: Sequence[str] | None = None,
         top_k_sd: int | None = None,
+        member_gap_col: str = "s",
     ) -> Arm2CrossChannelInterleave:
         assert_no_forbidden_features(mod_slots.columns, context="arm2-fit")
         if pi_feature_names is not None:
@@ -1885,6 +1968,7 @@ class Arm2CrossChannelInterleave:
             anchor_col=anchor_col,
             use_post_slotfill_h1_rel=use_post_slotfill_h1_rel,
             top_k_sd=top_k_sd,
+            member_gap_col=member_gap_col,
         )
         qid = arr["qid"]
         hyp = arr["hyp"]
@@ -1977,6 +2061,11 @@ class Arm2CrossChannelInterleave:
             "pm_hm_gap": (0.3, (0.0, 2.5)),
             "e2e_p_absent_c": (0.5, (0.0, 3.0)),
             "s2_m1_margin_z": (-0.4, (-3.0, 0.0)),
+            "u_m1_margin_z": (-0.4, (-3.0, 0.0)),
+            "pq_m1_margin_z": (-0.4, (-3.0, 0.0)),
+            "pq_m1_level": (-0.3, (-2.5, 0.0)),
+            "su_m1_level": (-0.3, (-2.5, 0.0)),
+            "c1_m1_prob": (-0.5, (-3.0, 0.0)),
             "h1_m_level": (0.3, (0.0, 2.5)),
         }
         x0_list = [0.4, 1.5, 0.5, 1.3, -1.0]
@@ -2006,6 +2095,7 @@ class Arm2CrossChannelInterleave:
             anchor_col=anchor_col,
             use_post_slotfill_h1_rel=use_post_slotfill_h1_rel,
             top_k_sd=top_k_sd,
+            member_gap_col=member_gap_col,
         )
 
 
@@ -2315,9 +2405,9 @@ def score_v11_unify_on_slot_fill(
                 f"Available slate columns: {sorted(slate.columns)}"
             )
 
-    # Auto-detect whether bundle uses e2e_score / e2e_p_absent
+    # Auto-detect whether bundle uses e2e_p_absent
     if use_e2e_p_absent is None:
-        use_e2e_p_absent = "e2e_score" in bundle.pure_physics.engine_cols
+        use_e2e_p_absent = "e2e_p_absent_c" in bundle.arm2_cross_channel.pi_feature_names
     mod, sc1b, hyp_m, diag = bundle.arm1_within_formula.apply_to_slots(
         work, slotfill_weights, upgrade_hypotheses=True, member_only_within_formula=True
     )

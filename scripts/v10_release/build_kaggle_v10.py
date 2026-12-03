@@ -264,6 +264,7 @@ def stage_v10_dataset(
     quarantine: bool = False,
     dataset_slug: str = DATASET_SLUG,
     orthogonal_physics: dict[str, object] | None = None,
+    e2e_ckpt: Path | None = None,
     tcv3_ckpt: Path | None = None,
     tcv2_ckpt: Path | None = None,
     fwd5_ckpt: Path | None = None,
@@ -273,6 +274,10 @@ def stage_v10_dataset(
     formula_head: dict[str, object] | None = None,
     rag_delta_cap: float | None = None,
     w_s2: float = 0.0,
+    top_k: int = 96,
+    k_member: int = 80,
+    k_written: int = 8,
+    k_edit: int = 8,
 ) -> dict:
     for tag, p in specuni_ckpts:
         if not p.is_file():
@@ -293,6 +298,8 @@ def stage_v10_dataset(
                 ("specembed_index/keys.parquet", specembed_index_dir / "keys.parquet"),
             ]
         )
+    if e2e_ckpt is not None:
+        req_checks.append(("e2e_ckpt", e2e_ckpt))
     if tcv3_ckpt is not None:
         req_checks.append(("tcv3_ckpt", tcv3_ckpt))
     if tcv2_ckpt is not None:
@@ -393,7 +400,15 @@ def stage_v10_dataset(
     _reflink_or_copy(c1_ckpt, staging / c1_rel)
     artifacts[c1_rel] = _sha256_file(staging / c1_rel)
 
+    e2e_rel: str | None = None
+    if e2e_ckpt is not None:
+        e2e_rel = f"e2e/{e2e_ckpt.parent.name}/{e2e_ckpt.name}"
+        _reflink_or_copy(e2e_ckpt, staging / e2e_rel)
+        artifacts[e2e_rel] = _sha256_file(staging / e2e_rel)
+
     tcv3_rel: str | None = None
+    if e2e_ckpt is not None:
+        req_checks.append(("e2e_ckpt", e2e_ckpt))
     if tcv3_ckpt is not None:
         tcv3_rel = f"treecross/{tcv3_ckpt.parent.name}/{tcv3_ckpt.name}"
         _reflink_or_copy(tcv3_ckpt, staging / tcv3_rel)
@@ -456,6 +471,8 @@ def stage_v10_dataset(
 
     # 5. Write casmi-v10-release.json header
     ortho_out = dict(orthogonal_physics or {"enabled": False})
+    if e2e_rel is not None:
+        ortho_out["e2e_relpath"] = e2e_rel
     if tcv3_rel is not None:
         ortho_out["tcv3_relpath"] = tcv3_rel
     if tcv2_rel is not None:
@@ -486,10 +503,10 @@ def stage_v10_dataset(
         "specembed_relpath": se_rel,
         "specembed_index_relpath": se_idx_rel,
         "library_gnps_relpath": lib_rel,
-        "top_k": 96,
-        "k_member": 80,
-        "k_written": 8,
-        "k_edit": 8,
+        "top_k": int(top_k),
+        "k_member": int(k_member),
+        "k_written": int(k_written),
+        "k_edit": int(k_edit),
         "chunk_k": 32,
         "batch_queries": 2,
         "max_scans": 16,
@@ -562,6 +579,7 @@ def main() -> None:
     ap.add_argument("--c1-ckpt", type=Path, default=ROOT / "runs/c1_matcher/peakformer_v3/best.pt")
     ap.add_argument("--c1-min-prob", type=float, default=0.80)
     ap.add_argument("--quarantine", action=argparse.BooleanOptionalAction, default=False)
+    ap.add_argument("--e2e-ckpt", type=Path, default=None, help="v11 E2E-v2-10xData-ZeroCE checkpoint to stage")
     ap.add_argument("--tcv3-ckpt", type=Path, default=None, help="v11 TreeCross-v3-SEv2-RAG checkpoint to stage")
     ap.add_argument("--fwd5-ckpt", type=Path, default=None, help="v11 Forward-v5-10xData-ZeroCE checkpoint to stage")
     ap.add_argument("--fwd45-ckpt", type=Path, default=None, help="v11 Forward-v4.5 checkpoint to stage")
@@ -592,6 +610,9 @@ def main() -> None:
     ap.add_argument("--tcv2-ckpt", type=Path, default=None, help="v11 TreeCross-v2-10xData-ZeroCE checkpoint to stage")
     ap.add_argument("--ortho-w-tcv2", type=float, default=0.0)
     ap.add_argument("--ortho-w-fwd40", type=float, default=0.20)
+    ap.add_argument("--ortho-w-fwd45", type=float, default=0.0)
+    ap.add_argument("--ortho-tc-use-rag", action="store_true")
+    ap.add_argument("--ortho-tc-no-tta", action="store_true")
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0)
     ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
     ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
@@ -611,6 +632,10 @@ def main() -> None:
     ap.add_argument("--w-fh", type=float, default=0.35)
     ap.add_argument("--w-fh-hm", type=float, default=0.20)
     ap.add_argument("--w-s2", type=float, default=0.0)
+    ap.add_argument("--top-k", type=int, default=96)
+    ap.add_argument("--k-member", type=int, default=80)
+    ap.add_argument("--k-written", type=int, default=8)
+    ap.add_argument("--k-edit", type=int, default=8)
     args = ap.parse_args()
 
     want_specembed = bool(
@@ -647,6 +672,9 @@ def main() -> None:
             "w_tc": float(args.ortho_w_tc),
             "w_tcv2": float(args.ortho_w_tcv2),
             "w_fwd40": float(args.ortho_w_fwd40),
+            "w_fwd45": float(args.ortho_w_fwd45),
+            "tc_use_rag": bool(args.ortho_tc_use_rag),
+            "tc_no_tta": bool(args.ortho_tc_no_tta),
             "alpha_bilat": float(args.ortho_alpha_bilat),
             "e2e_tta_mode": str(args.ortho_e2e_tta_mode),
             "e2e_max_candidates": int(args.ortho_e2e_max_candidates),
@@ -687,6 +715,7 @@ def main() -> None:
         out_dir=args.out,
         dataset_slug=args.dataset_slug,
         orthogonal_physics=ortho_spec,
+        e2e_ckpt=args.e2e_ckpt,
         tcv3_ckpt=args.tcv3_ckpt,
         tcv2_ckpt=args.tcv2_ckpt,
         fwd5_ckpt=args.fwd5_ckpt,
@@ -696,6 +725,10 @@ def main() -> None:
         formula_head=fh_spec,
         rag_delta_cap=args.rag_delta_cap,
         w_s2=float(args.w_s2),
+        top_k=int(args.top_k),
+        k_member=int(args.k_member),
+        k_written=int(args.k_written),
+        k_edit=int(args.k_edit),
     )
 
 

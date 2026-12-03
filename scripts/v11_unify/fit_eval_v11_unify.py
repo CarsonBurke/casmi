@@ -80,13 +80,22 @@ SEV2_5M_V28_NAMES: tuple[str, ...] = (
     "data10x_v3_sev2_pf3",
     "v28_scratch_v26_sev2_pf3",
 )
+SEV2_7M_NAMES: tuple[str, ...] = (
+    "v26_physics_sev2_pf3",
+    "data10x_v1_sev2_pf3",
+    "v25_freshtrunk_sev2_pf3",
+    "v7_arch_sev2_pf3",
+    "data10x_v3_sev2_pf3",
+    "v21_zeroce_peakduel_sev2_pf3",
+    "v28_scratch_v26_sev2_pf3",
+)
 
 
 @dataclass(frozen=True)
 class ArmSpec:
     name: str
     desc: str
-    specuni_tag: str  # "6m" or "5m_v28"
+    specuni_tag: str  # "6m", "5m_v28", or "7m"
     engine_cols: tuple[str, ...]
     formula_local_cols: tuple[str, ...]
     w_su_inv_ortho: float
@@ -103,10 +112,15 @@ class ArmSpec:
     c3_absence_damping: float = 1.0
     top_k_sd: int | None = 25
     use_post_slotfill_h1_rel: bool = False
+    additive_phys: bool = False
+    score_written_hyp_phys: bool = False
+    member_gap_col: str = "s"
+    fit_arm1_disjoint: bool = False
+    extra_plugin_cols: tuple[str, ...] = ()
 
 
 def _load_per_model_npz(path: Path) -> dict[str, dict[str, np.ndarray]]:
-    npz = np.load(check_unsealed(path), allow_pickle=False)
+    npz = np.load(check_unsealed(path), allow_pickle=True)
     names = [str(x) for x in npz["ckpt_names"].tolist()]
     out: dict[str, dict[str, np.ndarray]] = {}
     for idx, nm in enumerate(names):
@@ -159,6 +173,29 @@ def _load_specuni_panel_df(
 ) -> pl.DataFrame:
     """Assemble `(qid, ik14, specuni_rag, specuni_norag, specuni_fwd, specuni_p_absent)` for panel."""
     if panel == "w1":
+        k96_dir = cache_dir / "su7m_w1_k96"
+        if (k96_dir / "per_model.npz").is_file() and (k96_dir / "cands_keys.parquet").is_file():
+            keys_df = pl.read_parquet(check_unsealed(k96_dir / "cands_keys.parquet")).with_columns(
+                pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String)
+            )
+            pm = _load_per_model_npz(k96_dir / "per_model.npz")
+            comb = _combine_specuni_from_per_model(pm, wanted_names, keys_df["qid"].to_numpy())
+            return (
+                keys_df.select("qid", "ik14")
+                .with_columns(
+                    pl.Series("specuni_rag", comb["rag"], dtype=pl.Float64),
+                    pl.Series("specuni_norag", comb["norag"], dtype=pl.Float64),
+                    pl.Series("specuni_fwd", comb["fwd"], dtype=pl.Float64),
+                    pl.Series("specuni_p_absent", comb["p_absent"], dtype=pl.Float64),
+                )
+                .group_by(["qid", "ik14"])
+                .agg(
+                    pl.col("specuni_rag").max(),
+                    pl.col("specuni_norag").max(),
+                    pl.col("specuni_fwd").max(),
+                    pl.col("specuni_p_absent").mean(),
+                )
+            )
         base_dir = check_unsealed(cache_dir / "su6m_w1/w1")
         keys_df = pl.read_parquet(base_dir / "cands_keys.parquet")
         lists = pl.read_parquet(
@@ -233,7 +270,7 @@ def _load_swapguard_specuni(
     cache_dir: Path,
     split: str,
     *,
-    use_v28: bool = False,
+    specuni_tag: str = "6m",
     v28_dir: Path | None = None,
 ) -> pl.DataFrame:
     """Load pure-physics SwapGuard SpecUni (`specuni_norag` [+ `specuni_fwd` if saved])."""
@@ -245,8 +282,8 @@ def _load_swapguard_specuni(
     if not pm_p.is_file():
         return df.select("qid", "ik14", pl.col("specuni_norag").cast(pl.Float64))
     pm = _load_per_model_npz(pm_p)
-    wanted = ("v26_physics_sev2_pf3", "data10x_v1_sev2_pf3", "v21_zeroce_peakduel_sev2_pf3")
-    if use_v28 and v28_dir is not None and (v28_dir / f"swapguard/{pm_name}").is_file():
+    wanted: tuple[str, ...] = ("v26_physics_sev2_pf3", "data10x_v1_sev2_pf3", "v21_zeroce_peakduel_sev2_pf3")
+    if specuni_tag in ("5m_v28", "7m") and v28_dir is not None and (v28_dir / f"swapguard/{pm_name}").is_file():
         v28_df = pl.read_parquet(v28_dir / f"swapguard/{pq_name}", columns=["qid", "ik14"]).with_columns(
             pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String)
         )
@@ -258,7 +295,15 @@ def _load_swapguard_specuni(
                 tmp = v28_df.with_columns([pl.Series(f, arr, dtype=pl.Float64) for f, arr in d.items()])
                 al = df.select("qid", "ik14").join(tmp, on=["qid", "ik14"], how="left", maintain_order="left")
                 pm[nm] = {f: al[f].fill_null(np.nan).to_numpy() for f in d}
-        wanted = ("v26_physics_sev2_pf3", "data10x_v1_sev2_pf3", "v28_scratch_v26_sev2_pf3")
+        if specuni_tag == "7m":
+            wanted = (
+                "v26_physics_sev2_pf3",
+                "data10x_v1_sev2_pf3",
+                "v21_zeroce_peakduel_sev2_pf3",
+                "v28_scratch_v26_sev2_pf3",
+            )
+        else:
+            wanted = ("v26_physics_sev2_pf3", "data10x_v1_sev2_pf3", "v28_scratch_v26_sev2_pf3")
     comb = _combine_specuni_from_per_model(pm, wanted, df["qid"].to_numpy())
     return df.select("qid", "ik14").with_columns(
         pl.Series("specuni_norag", comb["norag"], dtype=pl.Float64),
@@ -336,39 +381,63 @@ def _v8_e0_plugins(panel: str) -> list[EnginePlugin]:
 
 
 def _v11_plugins(cache_dir: Path, panel: str) -> list[EnginePlugin]:
-    """Attach v11 engines (`TC-v3`, `Forward-v5`, `Forward-v4.5`, `E2E-TTA`) onto panel."""
+    """Attach v11 engines (`TC-v3`, `Forward-v5`, `Forward-v4.5`, `E2E-v2`) onto panel (prefers W1 K=96 + E2E-v2 caches)."""
     fwd5_v8 = DATA / f"tmp/forward_v5_10x_zeroce_20261203/eval/v8_export/{panel}.parquet"
     if panel == "w1":
+        tc_cands = tuple(p for p in (cache_dir / "tcv3_w1_k96.parquet", cache_dir / "tcv3_w1.parquet") if p.is_file())
+        f5_cands = tuple(p for p in (cache_dir / "fwd5_w1_k96.parquet", fwd5_v8) if p.is_file())
+        f45_cands = tuple(
+            p
+            for p in (
+                cache_dir / "fwd45_w1_k96.parquet",
+                DATA / "tmp/v8_release_20261129/export/forward_tta/v45/w1.parquet",
+                DATA / "tmp/codex_fwd_v45_hybrid_dag_20261127/held-scores/w1.parquet",
+            )
+            if p.is_file()
+        )
+        e2e_cands = tuple(
+            p
+            for p in (
+                cache_dir / "e2ev2_w1_k96.parquet",
+                DATA / "tmp/e2e_tta_20261129/export/e2e_tta/w1.parquet",
+            )
+            if p.is_file()
+        )
         return [
             EnginePlugin(
                 "tcv3",
-                (cache_dir / "tcv3_w1.parquet",),
+                tc_cands,
                 {"tc_v3_norag": "tc_v3_norag", "tc_v3_rag": "tc_v3_rag", "c1_prob": "c1_prob"},
                 replace_existing=True,
             ),
             EnginePlugin(
                 "fwd5",
-                (fwd5_v8,),
-                {"fwd_v5_bilat": "fwd5_bilat", "fwd_v5_ll": "fwd5_ll"},
+                f5_cands,
+                {"fwd5_bilat": "fwd5_bilat", "fwd5_ll": "fwd5_ll", "fwd_v5_bilat": "fwd5_bilat", "fwd_v5_ll": "fwd5_ll"},
                 replace_existing=True,
             ),
             EnginePlugin(
                 "fwd45",
-                (
-                    DATA / "tmp/v8_release_20261129/export/forward_tta/v45/w1.parquet",
-                    DATA / "tmp/codex_fwd_v45_hybrid_dag_20261127/held-scores/w1.parquet",
-                ),
-                {"fwd45_tta_ll": "fwd45_tta_ll", "fwd45_stock_ll": "fwd45_stock_ll", "forward_v3_ll": "fwd45_ll"},
+                f45_cands,
+                {"fwd45_tta_ll": "fwd45_tta_ll", "fwd45_stock_ll": "fwd45_stock_ll", "fwd45_ll": "fwd45_ll", "forward_v3_ll": "fwd45_ll"},
                 replace_existing=True,
             ),
             EnginePlugin(
-                "e2e_tta",
-                (DATA / "tmp/e2e_tta_20261129/export/e2e_tta/w1.parquet",),
-                {"score_fast": "e2e_score", "e2e_p_absent": "e2e_p_absent"},
+                "e2e_v2",
+                e2e_cands,
+                {"e2e_v2_score": "e2e_score", "e2e_v2_p_absent": "e2e_p_absent", "score_fast": "e2e_score", "e2e_p_absent": "e2e_p_absent"},
                 replace_existing=True,
             ),
         ]
     if panel == "h1":
+        e2e_cands = tuple(
+            p
+            for p in (
+                cache_dir / "e2ev2_h1.parquet",
+                DATA / "tmp/e2e_tta_20261129/export/e2e_tta/h1-k128.parquet",
+            )
+            if p.is_file()
+        )
         return [
             EnginePlugin(
                 "tcv3",
@@ -392,13 +461,21 @@ def _v11_plugins(cache_dir: Path, panel: str) -> list[EnginePlugin]:
                 replace_existing=True,
             ),
             EnginePlugin(
-                "e2e_tta",
-                (DATA / "tmp/e2e_tta_20261129/export/e2e_tta/h1-k128.parquet",),
-                {"score_fast": "e2e_score", "e2e_p_absent": "e2e_p_absent"},
+                "e2e_v2",
+                e2e_cands,
+                {"e2e_v2_score": "e2e_score", "e2e_v2_p_absent": "e2e_p_absent", "score_fast": "e2e_score", "e2e_p_absent": "e2e_p_absent"},
                 replace_existing=True,
             ),
         ]
     if panel == "np500":
+        e2e_cands = tuple(
+            p
+            for p in (
+                cache_dir / "e2ev2_np500.parquet",
+                DATA / "tmp/e2e_tta_20261129/export/e2e_tta/np500-k128.parquet",
+            )
+            if p.is_file()
+        )
         return [
             EnginePlugin(
                 "tcv3",
@@ -422,9 +499,9 @@ def _v11_plugins(cache_dir: Path, panel: str) -> list[EnginePlugin]:
                 replace_existing=True,
             ),
             EnginePlugin(
-                "e2e_tta",
-                (DATA / "tmp/e2e_tta_20261129/export/e2e_tta/np500-k128.parquet",),
-                {"score_fast": "e2e_score", "e2e_p_absent": "e2e_p_absent"},
+                "e2e_v2",
+                e2e_cands,
+                {"e2e_v2_score": "e2e_score", "e2e_v2_p_absent": "e2e_p_absent", "score_fast": "e2e_score", "e2e_p_absent": "e2e_p_absent"},
                 replace_existing=True,
             ),
         ]
@@ -610,18 +687,31 @@ def _fit_one_bundle(
             w_su_inv_ortho=spec.w_su_inv_ortho,
             formula_local_cols=spec.formula_local_cols,
         )
+    if spec.fit_arm1_disjoint and "is_disjoint" in train_owners.columns:
+        a1_owners = train_owners.filter("is_disjoint")
+        a1_qids = set(a1_owners["qid"].to_list())
+        a1_m = train_slots["qid"].is_in(list(a1_qids)).to_numpy()
+        a1_slots = train_slots.filter(pl.Series(a1_m))
+        a1_truth = train_truth[a1_m]
+    else:
+        a1_owners = train_owners
+        a1_slots = train_slots
+        a1_truth = train_truth
     arm1 = Arm1WithinFormulaModel.fit(
-        train_slots,
-        train_truth,
-        train_owners,
+        a1_slots,
+        a1_truth,
+        a1_owners,
         physics_model=phys,
         slotfill_weights=sf_weights,
+        extra_plugin_cols=spec.extra_plugin_cols,
         l2=spec.l2_arm1,
         use_class_weights=True,
         fit_hyp_upgrade=True,
         cross_formula_member=spec.cross_formula_member,
         fit_hyp_fh=spec.fit_hyp_fh,
         null_safe_f0=True,
+        additive_phys=spec.additive_phys,
+        score_written_hyp_phys=spec.score_written_hyp_phys,
     )
     mod, sc1b, hyp_m, _ = arm1.apply_to_slots(
         train_slots, sf_weights, upgrade_hypotheses=True, member_only_within_formula=True
@@ -638,6 +728,7 @@ def _fit_one_bundle(
         pi_feature_names=spec.arm2_feature_names,
         c3_absence_damping=spec.c3_absence_damping,
         top_k_sd=spec.top_k_sd,
+        member_gap_col=spec.member_gap_col,
     )
     return UnifiedBundle(
         version=f"v11-unify-{spec.name}",
@@ -806,6 +897,8 @@ def main() -> None:
     ap.add_argument("--cache-dir", type=Path, default=DATA / "tmp/v11_unify_20261203/caches")
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v11_unify_20261203/fit_eval")
     ap.add_argument("--export-bundle", type=Path, default=None, help="Optional path to export winning bundle JSON")
+    ap.add_argument("--export-arm", type=str, default=None, help="Arm name to export when --export-bundle is set")
+    ap.add_argument("--arms", type=str, default=None, help="Optional comma-separated subset of arm names to run")
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
 
@@ -869,19 +962,23 @@ def main() -> None:
         h1_v11 = load_h1_panel(DATA, include_archived_plugins=False, extra_plugins=_v11_plugins(args.cache_dir, "h1"))
         np_v11 = load_np500_panel(DATA, include_archived_plugins=False, extra_plugins=_v11_plugins(args.cache_dir, "np500"))
 
+        e2e_sg_r = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_e2e_v2_ortho_scores.parquet"
+        e2e_sg_p = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_perm_e2e_v2_ortho_scores.parquet"
+        sg_e2e_r_p = e2e_sg_r if e2e_sg_r.is_file() else (DATA / "tmp/e2e_tta_20261129/export/e2e_tta/np500-table-k64.parquet")
+        sg_e2e_p_p = e2e_sg_p if e2e_sg_p.is_file() else (DATA / "tmp/e2e_tta_20261129/export/e2e_tta/np500-table_perm-k64.parquet")
         sg_right_base, sg_perm_base, _ = load_swapguard_tables(
             DATA,
             extra_right_plugins=[
                 EnginePlugin("tcv3", (args.cache_dir / "tcv3_sg_right.parquet",), {"tc_v3_norag": "tc_v3_norag", "tc_v3_rag": "tc_v3_rag"}, replace_existing=True),
                 EnginePlugin("fwd5", (DATA / "tmp/forward_v5_10x_zeroce_20261203/eval/v8_export/sg_right.parquet",), {"fwd_v5_bilat": "fwd5_bilat", "fwd_v5_ll": "fwd5_ll"}, replace_existing=True),
                 EnginePlugin("fwd45_tta", (DATA / "tmp/v8_release_20261129/export/forward_tta/v45/np500-table.parquet",), {"fwd45_tta_ll": "fwd45_tta_ll", "fwd45_stock_ll": "fwd45_stock_ll"}, replace_existing=True),
-                EnginePlugin("e2e_tta", (DATA / "tmp/e2e_tta_20261129/export/e2e_tta/np500-table-k64.parquet",), {"score_fast": "e2e_score"}, replace_existing=True),
+                EnginePlugin("e2e_v2", (sg_e2e_r_p,), {"phys_e2e_tta": "e2e_score", "score_fast": "e2e_score"}, replace_existing=True),
             ],
             extra_perm_plugins=[
                 EnginePlugin("tcv3", (args.cache_dir / "tcv3_sg_perm.parquet",), {"tc_v3_norag": "tc_v3_norag", "tc_v3_rag": "tc_v3_rag"}, replace_existing=True),
                 EnginePlugin("fwd5", (DATA / "tmp/forward_v5_10x_zeroce_20261203/eval/v8_export/sg_perm.parquet",), {"fwd_v5_bilat": "fwd5_bilat", "fwd_v5_ll": "fwd5_ll"}, replace_existing=True),
                 EnginePlugin("fwd45_tta", (DATA / "tmp/v8_release_20261129/export/forward_tta/v45/np500-table_perm.parquet",), {"fwd45_tta_ll": "fwd45_tta_ll", "fwd45_stock_ll": "fwd45_stock_ll"}, replace_existing=True),
-                EnginePlugin("e2e_tta", (DATA / "tmp/e2e_tta_20261129/export/e2e_tta/np500-table_perm-k64.parquet",), {"score_fast": "e2e_score"}, replace_existing=True),
+                EnginePlugin("e2e_v2", (sg_e2e_p_p,), {"phys_e2e_tta": "e2e_score", "score_fast": "e2e_score"}, replace_existing=True),
             ],
         )
         # Attach formula onto SwapGuard tables for formula-local tc_v3_norag
@@ -891,162 +988,464 @@ def main() -> None:
         sg_perm_base = sg_perm_base.join(sg_f_p, on=["qid", "ik14"], how="left", maintain_order="left")
 
         v28_dir = args.cache_dir / "su1m_v28"
-        has_v28_w1 = (v28_dir / "w1/per_model.npz").is_file() or (args.cache_dir / "su1m_v28_w1/w1/per_model.npz").is_file()
+        has_w1_k96 = (args.cache_dir / "su7m_w1_k96/per_model.npz").is_file()
+        has_v28_w1 = has_w1_k96 or (v28_dir / "w1/per_model.npz").is_file() or (args.cache_dir / "su1m_v28_w1/w1/per_model.npz").is_file()
         has_v28 = (
             (v28_dir / "h1/per_model.npz").is_file()
             and (v28_dir / "np500/per_model.npz").is_file()
             and has_v28_w1
         )
-        print(f"  v28-ScratchHead1 cache available across W1/H1/NP500: {has_v28}", flush=True)
+        print(f"  W1 K=96 cache active: {has_w1_k96} | v28-ScratchHead1 available across W1/H1/NP500/SG: {has_v28}", flush=True)
 
         # Build SpecUni ensemble DataFrames per tag
         su_cache: dict[str, dict[str, pl.DataFrame]] = {}
-        tags_to_build = [("6m", SEV2_6M_NAMES, False)]
+        tags_to_build: list[tuple[str, tuple[str, ...]]] = [("6m", SEV2_6M_NAMES)]
         if has_v28:
-            tags_to_build.append(("5m_v28", SEV2_5M_V28_NAMES, True))
-        for tag, names, use_v28 in tags_to_build:
+            tags_to_build.append(("5m_v28", SEV2_5M_V28_NAMES))
+            tags_to_build.append(("7m", SEV2_7M_NAMES))
+        for tag, names in tags_to_build:
+            use_v28 = tag in ("5m_v28", "7m")
             su_cache[tag] = {
                 "w1": _load_specuni_panel_df(args.cache_dir, "w1", names, v28_dir=v28_dir if use_v28 else None),
                 "h1": _load_specuni_panel_df(args.cache_dir, "h1", names, v28_dir=v28_dir if use_v28 else None),
                 "np500": _load_specuni_panel_df(args.cache_dir, "np500", names, v28_dir=v28_dir if use_v28 else None),
-                "sg_r": _load_swapguard_specuni(args.cache_dir, "right", use_v28=use_v28, v28_dir=v28_dir if use_v28 else None),
-                "sg_p": _load_swapguard_specuni(args.cache_dir, "perm", use_v28=use_v28, v28_dir=v28_dir if use_v28 else None),
+                "sg_r": _load_swapguard_specuni(args.cache_dir, "right", specuni_tag=tag, v28_dir=v28_dir if use_v28 else None),
+                "sg_p": _load_swapguard_specuni(args.cache_dir, "perm", specuni_tag=tag, v28_dir=v28_dir if use_v28 else None),
             }
 
-        # SwapGuard-PASS physics consensuses (no double-counted tc_v3_norag; align_partial_coverage=True):
-        #  - Lean: 0.40 SEv2-6m + 0.15 TC-v3 + 0.45 Fwd-v11 + 0.08 su_inv_ortho (SG: 0.6780 / 0.0978 / 0.139 PASS)
-        #  - +E2E: 0.25 SEv2-6m + 0.25 E2E-TTA + 0.10 TC-v3 + 0.40 Fwd-v11 + 0.05 su_inv_ortho (SG: 0.6761 / 0.0948 / 0.114 PASS)
+        # SwapGuard-PASS physics consensuses (align_partial_coverage=True):
+        #  - Lean: 0.40 SpecUni + 0.15 TC-v3 + 0.45 Fwd-v11 + 0.08 su_inv_ortho
+        #  - +E2E-v2: 0.25 SpecUni + 0.25 E2E-v2 + 0.10 TC-v3 + 0.40 Fwd-v11 + 0.05 su_inv_ortho
         lean_engines = ("specuni_eff", "tc_v3_rag_eff", "fwd_v11_family")
         lean_weights = (0.40, 0.15, 0.45)
         e2e_engines = ("specuni_eff", "e2e_score", "tc_v3_rag_eff", "fwd_v11_family")
         e2e_weights = (0.25, 0.25, 0.10, 0.40)
-        # Domain-invariant Arm2 absence features (drops e2e_p_absent [H1 AUC=0.275] and f0_hm_gap [H1 AUC=0.541])
-        dom_inv_arm2 = ("inc_slot1_hyp", "inc_rank_adv", "s2_hm_gap", "pm_hm_gap", "h1_m_level", "s2_m1_margin_z")
 
+        # Principled domain-invariant Arm2 absence feature sets:
+        #  - v11_pure_wf: ZERO-domain-shift physics+slotfill features (NO inc_rank_adv / s2_hm_gap H1 shift!)
+        #  - v11_hyb_wf:  Hybrid Stage-A + v11 physics including pq_m1_level (C3vH1=0.743, C3vNP=0.807) & su_m1_level
+        #  - v11_pure_cf / v11_hyb_cf: same using u_m1_margin_z for cross-formula member model
+        #  - + e2e variants adding ZeroCE-native E2E-v2 e2e_p_absent_c
+        v11_pure_wf = (
+            "pm_hm_gap",
+            "h1_m_level",
+            "pq_m1_level",
+            "su_m1_level",
+            "pq_m1_margin_z",
+            "s2_m1_margin_z",
+            "c1_m1_prob",
+        )
+        v11_hyb_wf = (
+            "inc_rank_adv",
+            "s2_hm_gap",
+            "pm_hm_gap",
+            "h1_m_level",
+            "pq_m1_level",
+            "su_m1_level",
+            "pq_m1_margin_z",
+            "c1_m1_prob",
+        )
+        v11_pure_cf = (
+            "pm_hm_gap",
+            "h1_m_level",
+            "pq_m1_level",
+            "su_m1_level",
+            "u_m1_margin_z",
+            "pq_m1_margin_z",
+            "c1_m1_prob",
+        )
+        v11_hyb_cf = (
+            "inc_rank_adv",
+            "s2_hm_gap",
+            "pm_hm_gap",
+            "h1_m_level",
+            "pq_m1_level",
+            "su_m1_level",
+            "u_m1_margin_z",
+            "c1_m1_prob",
+        )
+        # Drops broken Stage-A `inc_rank_adv` (ungated c2) while keeping `s2_hm_gap` + `pm_hm_gap` + `h1_m_level`!
+        v11_nodrift_wf = (
+            "s2_hm_gap",
+            "pm_hm_gap",
+            "h1_m_level",
+            "pq_m1_margin_z",
+            "s2_m1_margin_z",
+            "c1_m1_prob",
+        )
+        v11_nodrift_cf = (
+            "s2_hm_gap",
+            "pm_hm_gap",
+            "h1_m_level",
+            "u_m1_margin_z",
+            "pq_m1_margin_z",
+            "c1_m1_prob",
+        )
+        su_primary = "5m_v28" if has_v28 else "6m"
         arms: list[ArmSpec] = [
+            # --- GROUP A: Full v11-Unify (+ E2E-v2-10xData-ZeroCE, 5m+v28, c1_prob>=0.80) ---
             ArmSpec(
-                name="arm1_lean_6m_d10",
-                desc="Arm 1 ZeroCE-Native Lean (SEv2-6m + z_su_inv_ortho + TC-v3 + Fwd-v5 + Fwd-v4.5 + FH), SwapGuard PASS, domain-inv Arm2 d=1.00",
+                name="wf_e2ev2_v28_hyb_d10",
+                desc="v11-Unify Full WF (5m+v28 + E2E-v2 + TC-v3 + Fwd-v5/4.5 + FH + C1>=0.80) + Hybrid Arm2, d=1.00",
+                specuni_tag=su_primary,
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=False,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_hyb_wf,
+                c3_absence_damping=1.00,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="s",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="wf_e2ev2_v28_hyb_d80",
+                desc="v11-Unify Full WF (5m+v28 + E2E-v2 + TC-v3 + Fwd-v5/4.5 + FH + C1>=0.80) + Hybrid Arm2, d=0.80",
+                specuni_tag=su_primary,
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=False,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_hyb_wf,
+                c3_absence_damping=0.80,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="s",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="wf_e2ev2_v28_nodrift_d80",
+                desc="v11-Unify Full WF (5m+v28 + E2E-v2) + No-Drift Arm2 (s2_hm_gap+pm_hm_gap, NO inc_rank_adv), d=0.80",
+                specuni_tag=su_primary,
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=False,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_nodrift_wf,
+                c3_absence_damping=0.80,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="s",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="wf_e2ev2_v28_pure_d80",
+                desc="v11-Unify Full WF (5m+v28 + E2E-v2) + Zero-Shift Pure Arm2 (pm_hm_gap+h1_m_level), d=0.80",
+                specuni_tag=su_primary,
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=False,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_pure_wf,
+                c3_absence_damping=0.80,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="s",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="wf_e2ev2_v28_hyb_d90",
+                desc="v11-Unify Full WF (5m+v28 + E2E-v2 + TC-v3 + Fwd-v5/4.5 + FH + C1>=0.80) + Hybrid Arm2, d=0.90",
+                specuni_tag=su_primary,
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=False,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_hyb_wf,
+                c3_absence_damping=0.90,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="s",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="cf_e2ev2_v28_hyb_d10",
+                desc="v11-Unify Full CF (5m+v28 + E2E-v2 + TC-v3 + Fwd-v5/4.5 + FH + C1>=0.80) + Hybrid Arm2, d=1.00",
+                specuni_tag=su_primary,
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=True,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_hyb_cf,
+                c3_absence_damping=1.00,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="__u_member",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="cf_e2ev2_v28_hyb_d90",
+                desc="v11-Unify Full CF (5m+v28 + E2E-v2 + TC-v3 + Fwd-v5/4.5 + FH + C1>=0.80) + Hybrid Arm2, d=0.90",
+                specuni_tag=su_primary,
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=True,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_hyb_cf,
+                c3_absence_damping=0.90,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="__u_member",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="cf_e2ev2_7m_hyb_d10",
+                desc="v11-Unify Full CF (SEv2-7m + E2E-v2 + TC-v3 + Fwd-v5/4.5 + FH + C1>=0.80) + Hybrid Arm2, d=1.00",
+                specuni_tag="7m",
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=True,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_hyb_cf,
+                c3_absence_damping=1.00,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="__u_member",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="cf_e2ev2_v28_hyb_d80",
+                desc="v11-Unify Full CF (5m+v28 + E2E-v2 + C1>=0.80) + Hybrid Arm2, d=0.80",
+                specuni_tag=su_primary,
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=True,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_hyb_cf,
+                c3_absence_damping=0.80,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="__u_member",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="cf_e2ev2_v28_nodrift_d80",
+                desc="v11-Unify Full CF (5m+v28 + E2E-v2 + C1>=0.80) + No-Drift Arm2 (s2_hm_gap+pm_hm_gap), d=0.80",
+                specuni_tag=su_primary,
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=True,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_nodrift_cf,
+                c3_absence_damping=0.80,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="__u_member",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="cf_e2ev2_v28_pure_d80",
+                desc="v11-Unify Full CF (5m+v28 + E2E-v2 + C1>=0.80) + Zero-Shift Pure Arm2, d=0.80",
+                specuni_tag=su_primary,
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=True,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_pure_cf,
+                c3_absence_damping=0.80,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="__u_member",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            # --- GROUP B: Ensemble Size (6m vs 5m+v28 vs 7m) & Lean (No E2E-v2) Anchors ---
+            ArmSpec(
+                name="wf_e2ev2_6m_hyb_d80",
+                desc="v11-Unify Full WF (SEv2-6m + E2E-v2 + C1>=0.80) + Hybrid Arm2, d=0.80",
                 specuni_tag="6m",
+                engine_cols=e2e_engines,
+                formula_local_cols=(),
+                w_su_inv_ortho=0.05,
+                cross_formula_member=False,
+                fit_hyp_fh=True,
+                include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
+                fixed_phys_weights=e2e_weights,
+                align_partial_coverage=True,
+                arm2_feature_names=v11_hyb_wf,
+                c3_absence_damping=0.80,
+                top_k_sd=25,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="s",
+                extra_plugin_cols=("c1_prob",),
+            ),
+            ArmSpec(
+                name="wf_lean_v28_hyb_d80",
+                desc="v11-Unify Lean WF (5m+v28, NO E2E-v2 + C1>=0.80) + Hybrid Arm2, d=0.80",
+                specuni_tag=su_primary,
                 engine_cols=lean_engines,
                 formula_local_cols=(),
                 w_su_inv_ortho=0.08,
                 cross_formula_member=False,
                 fit_hyp_fh=True,
                 include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
                 fixed_phys_weights=lean_weights,
                 align_partial_coverage=True,
-                arm2_feature_names=dom_inv_arm2,
-                c3_absence_damping=1.00,
+                arm2_feature_names=v11_hyb_wf,
+                c3_absence_damping=0.80,
                 top_k_sd=25,
-                use_post_slotfill_h1_rel=False,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="s",
+                extra_plugin_cols=("c1_prob",),
             ),
             ArmSpec(
-                name="arm1_lean_6m_d80",
-                desc="Arm 1 ZeroCE-Native Lean (SEv2-6m + z_su_inv_ortho + TC-v3 + Fwd-v5 + Fwd-v4.5 + FH), SwapGuard PASS, domain-inv Arm2 d=0.80",
-                specuni_tag="6m",
+                name="cf_lean_v28_hyb_d80",
+                desc="v11-Unify Lean CF (5m+v28, NO E2E-v2 + C1>=0.80) + Hybrid Arm2, d=0.80",
+                specuni_tag=su_primary,
                 engine_cols=lean_engines,
                 formula_local_cols=(),
                 w_su_inv_ortho=0.08,
-                cross_formula_member=False,
+                cross_formula_member=True,
                 fit_hyp_fh=True,
                 include_fh_hm_gap=False,
+                use_e2e_p_absent=False,
                 fixed_phys_weights=lean_weights,
                 align_partial_coverage=True,
-                arm2_feature_names=dom_inv_arm2,
+                arm2_feature_names=v11_hyb_cf,
                 c3_absence_damping=0.80,
                 top_k_sd=25,
-                use_post_slotfill_h1_rel=False,
-            ),
-            ArmSpec(
-                name="arm2_e2e_6m_d10",
-                desc="Arm 2 (+ E2E-TTA with RAG, SEv2-6m + TC-v3 + Fwd-v5 + Fwd-v4.5 + FH), SwapGuard PASS, domain-inv Arm2 d=1.00",
-                specuni_tag="6m",
-                engine_cols=e2e_engines,
-                formula_local_cols=(),
-                w_su_inv_ortho=0.05,
-                cross_formula_member=False,
-                fit_hyp_fh=True,
-                include_fh_hm_gap=False,
-                fixed_phys_weights=e2e_weights,
-                align_partial_coverage=True,
-                arm2_feature_names=dom_inv_arm2,
-                c3_absence_damping=1.00,
-                top_k_sd=25,
-                use_post_slotfill_h1_rel=False,
-            ),
-            ArmSpec(
-                name="arm2_e2e_6m_d80",
-                desc="Arm 2 (+ E2E-TTA with RAG, SEv2-6m + TC-v3 + Fwd-v5 + Fwd-v4.5 + FH), SwapGuard PASS, domain-inv Arm2 d=0.80",
-                specuni_tag="6m",
-                engine_cols=e2e_engines,
-                formula_local_cols=(),
-                w_su_inv_ortho=0.05,
-                cross_formula_member=False,
-                fit_hyp_fh=True,
-                include_fh_hm_gap=False,
-                fixed_phys_weights=e2e_weights,
-                align_partial_coverage=True,
-                arm2_feature_names=dom_inv_arm2,
-                c3_absence_damping=0.80,
-                top_k_sd=25,
-                use_post_slotfill_h1_rel=False,
-            ),
-            ArmSpec(
-                name="arm2_e2e_6m_d70",
-                desc="Arm 2 (+ E2E-TTA with RAG, SEv2-6m + TC-v3 + Fwd-v5 + Fwd-v4.5 + FH), SwapGuard PASS, domain-inv Arm2 d=0.70 (BW mix)",
-                specuni_tag="6m",
-                engine_cols=e2e_engines,
-                formula_local_cols=(),
-                w_su_inv_ortho=0.05,
-                cross_formula_member=False,
-                fit_hyp_fh=True,
-                include_fh_hm_gap=False,
-                fixed_phys_weights=e2e_weights,
-                align_partial_coverage=True,
-                arm2_feature_names=dom_inv_arm2,
-                c3_absence_damping=0.70,
-                top_k_sd=25,
-                use_post_slotfill_h1_rel=False,
+                use_post_slotfill_h1_rel=True,
+                additive_phys=True,
+                score_written_hyp_phys=True,
+                member_gap_col="__u_member",
+                extra_plugin_cols=("c1_prob",),
             ),
         ]
         if has_v28:
             arms.extend([
                 ArmSpec(
-                    name="arm1_lean_v28_d80",
-                    desc="Arm 1 ZeroCE-Native Lean (SEv2-5m + v28-ScratchHead1), SwapGuard PASS, domain-inv Arm2 d=0.80",
-                    specuni_tag="5m_v28",
-                    engine_cols=lean_engines,
-                    formula_local_cols=(),
-                    w_su_inv_ortho=0.08,
-                    cross_formula_member=False,
-                    fit_hyp_fh=True,
-                    include_fh_hm_gap=False,
-                    fixed_phys_weights=lean_weights,
-                    align_partial_coverage=True,
-                    arm2_feature_names=dom_inv_arm2,
-                    c3_absence_damping=0.80,
-                    top_k_sd=25,
-                    use_post_slotfill_h1_rel=False,
-                ),
-                ArmSpec(
-                    name="arm2_e2e_v28_d80",
-                    desc="Arm 2 (+ E2E-TTA, SEv2-5m + v28-ScratchHead1), SwapGuard PASS, domain-inv Arm2 d=0.80",
-                    specuni_tag="5m_v28",
+                    name="wf_e2ev2_7m_hyb_d80",
+                    desc="v11-Unify Full WF (SEv2-7m + E2E-v2 + C1>=0.80) + Hybrid Arm2, d=0.80",
+                    specuni_tag="7m",
                     engine_cols=e2e_engines,
                     formula_local_cols=(),
                     w_su_inv_ortho=0.05,
                     cross_formula_member=False,
                     fit_hyp_fh=True,
                     include_fh_hm_gap=False,
+                    use_e2e_p_absent=False,
                     fixed_phys_weights=e2e_weights,
                     align_partial_coverage=True,
-                    arm2_feature_names=dom_inv_arm2,
+                    arm2_feature_names=v11_hyb_wf,
                     c3_absence_damping=0.80,
                     top_k_sd=25,
-                    use_post_slotfill_h1_rel=False,
+                    use_post_slotfill_h1_rel=True,
+                    additive_phys=True,
+                    score_written_hyp_phys=True,
+                    member_gap_col="s",
+                    extra_plugin_cols=("c1_prob",),
+                ),
+                ArmSpec(
+                    name="cf_e2ev2_7m_nodrift_d80",
+                    desc="v11-Unify Full CF (SEv2-7m + E2E-v2 + C1>=0.80) + No-Drift Arm2, d=0.80",
+                    specuni_tag="7m",
+                    engine_cols=e2e_engines,
+                    formula_local_cols=(),
+                    w_su_inv_ortho=0.05,
+                    cross_formula_member=True,
+                    fit_hyp_fh=True,
+                    include_fh_hm_gap=False,
+                    use_e2e_p_absent=False,
+                    fixed_phys_weights=e2e_weights,
+                    align_partial_coverage=True,
+                    arm2_feature_names=v11_nodrift_cf,
+                    c3_absence_damping=0.80,
+                    top_k_sd=25,
+                    use_post_slotfill_h1_rel=True,
+                    additive_phys=True,
+                    score_written_hyp_phys=True,
+                    member_gap_col="__u_member",
+                    extra_plugin_cols=("c1_prob",),
                 ),
             ])
+        if args.arms:
+            wanted_arms = {a.strip() for a in args.arms.split(",") if a.strip()}
+            arms = [a for a in arms if a.name in wanted_arms]
+            if not arms:
+                raise ValueError(f"No matching arms for --arms={args.arms!r}")
 
         print(f"[3/5] Running 5-fold W1 OOF CV + Zero-Shot Multi-Channel Gate across {len(arms)} arms...", flush=True)
         all_reports: dict[str, dict] = {}
@@ -1112,6 +1511,12 @@ def main() -> None:
         }
         out_json = args.out_dir / "v11_unify_gate_report.json"
         out_json.write_text(json.dumps(summary, indent=2) + "\n")
+        if args.export_bundle is not None:
+            exp_name = args.export_arm or next(iter(all_reports))
+            if exp_name not in all_reports:
+                raise KeyError(f"--export-arm {exp_name!r} not in evaluated arms: {list(all_reports)}")
+            save_artifact(args.export_bundle, all_reports[exp_name]["full_bundle"])
+            print(f"[5/5] Exported winning bundle ({exp_name}) to {args.export_bundle}", flush=True)
         print(f"[5/5] Saved full multi-channel gate report to {out_json} in {summary['wall_s']}s", flush=True)
 
 

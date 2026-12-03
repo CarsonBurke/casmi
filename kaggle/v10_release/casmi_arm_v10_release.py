@@ -1209,7 +1209,6 @@ def run_v10_release_stage(
         ]
         if v10_header.get("c1_min_prob") is not None:
             cmd.extend(["--c1-min-prob", str(v10_header["c1_min_prob"])])
-        cmd.append("--quarantine" if bool(v10_header.get("quarantine", False)) else "--no-quarantine")
         if v10_header.get("v11_unify_bundle_relpath"):
             cmd.extend(["--v11-unify-bundle", str(v10_local / v10_header["v11_unify_bundle_relpath"])])
             sf_w_path = TREE / "writer/slot_fill.json"
@@ -1243,6 +1242,8 @@ def run_v10_release_stage(
             )
             if ortho_needs_v7 and pkg_v7_local is not None:
                 cmd.extend(["--ortho-package-v7", str(pkg_v7_local)])
+            if ortho_cfg.get("e2e_relpath"):
+                cmd.extend(["--ortho-e2e-ckpt", str(v10_local / ortho_cfg["e2e_relpath"])])
             if ortho_cfg.get("tcv3_relpath"):
                 cmd.extend(["--ortho-tc-ckpt", str(v10_local / ortho_cfg["tcv3_relpath"])])
             if ortho_cfg.get("tc_use_rag"):

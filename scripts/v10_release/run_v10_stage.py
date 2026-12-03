@@ -348,6 +348,7 @@ def _run_single_shard(
     skip_allocation: bool = False,
     device_str: str | None = None,
     ortho_package_v7: Path | None = None,
+    ortho_e2e_ckpt: Path | None = None,
     ortho_tc_ckpt: Path | None = None,
     ortho_tcv2_ckpt: Path | None = None,
     ortho_fwd5_ckpt: Path | None = None,
@@ -369,6 +370,8 @@ def _run_single_shard(
     # Pass hybrid_queries=None so serve_v10_native uses mat_dir/queries.parquet (exact qid + capped readable scans)
     ortho_ckpts_resolved: OrthogonalPhysicsCheckpoints | None = None
     if cfg.orthogonal_physics.enabled:
+        from dataclasses import replace
+
         if ortho_package_v7 is not None:
             ortho_ckpts_resolved = OrthogonalPhysicsCheckpoints.from_package_v7(
                 ortho_package_v7,
@@ -377,8 +380,11 @@ def _run_single_shard(
                 fwd40_ckpt=ortho_fwd5_ckpt,
                 fwd45_ckpt=ortho_fwd45_ckpt,
             )
+            if ortho_e2e_ckpt is not None:
+                ortho_ckpts_resolved = replace(ortho_ckpts_resolved, e2e_ckpt=ortho_e2e_ckpt)
         else:
             ortho_ckpts_resolved = OrthogonalPhysicsCheckpoints(
+                e2e_ckpt=ortho_e2e_ckpt,
                 tc_ckpt=ortho_tc_ckpt,
                 tcv2_ckpt=ortho_tcv2_ckpt,
                 fwd40_ckpt=ortho_fwd5_ckpt,
@@ -527,7 +533,8 @@ def main() -> None:
         default=None,
         help="Optional localized casmi-package-v7 root enabling v10.5 100%-coverage orthogonal physics consensus",
     )
-    ap.add_argument("--ortho-w-e2e", type=float, default=0.0, help="v10.5 E2E-TTA fast_v1 z-score weight")
+    ap.add_argument("--ortho-w-e2e", type=float, default=0.0, help="v10.5/v11 E2E-TTA fast_v1 z-score weight")
+    ap.add_argument("--ortho-e2e-ckpt", type=Path, default=None, help="v11 E2E-v2-10xData-ZeroCE checkpoint override")
     ap.add_argument("--ortho-w-tc", type=float, default=0.20, help="v10.5/v11 TreeCross z-score weight")
     ap.add_argument("--ortho-tc-ckpt", type=Path, default=None, help="v11 TreeCross-v3-SEv2-RAG checkpoint override")
     ap.add_argument("--ortho-tc-use-rag", action="store_true", help="Enable single-pass TreeCross-v3 RAG readout")
@@ -609,7 +616,14 @@ def main() -> None:
 
     ortho_enabled_any = any(
         p is not None
-        for p in (args.ortho_package_v7, args.ortho_tc_ckpt, args.ortho_tcv2_ckpt, args.ortho_fwd5_ckpt, args.ortho_fwd45_ckpt)
+        for p in (
+            args.ortho_package_v7,
+            args.ortho_e2e_ckpt,
+            args.ortho_tc_ckpt,
+            args.ortho_tcv2_ckpt,
+            args.ortho_fwd5_ckpt,
+            args.ortho_fwd45_ckpt,
+        )
     )
     ortho_cfg = OrthogonalPhysicsConfig(
         enabled=ortho_enabled_any,
@@ -637,7 +651,6 @@ def main() -> None:
         batch_queries=args.batch_queries,
         s_max=int(args.max_scans),
         c1_min_prob=args.c1_min_prob,
-        quarantine=bool(args.quarantine),
         rag_delta_cap=args.rag_delta_cap,
         quarantine=bool(args.quarantine),
         decision=V10NativeDecisionParams(
@@ -680,6 +693,7 @@ def main() -> None:
             force_fp16=not args.native_bf16,
             skip_allocation=bool(args.shard_only),
             ortho_package_v7=args.ortho_package_v7,
+            ortho_e2e_ckpt=args.ortho_e2e_ckpt,
             ortho_tc_ckpt=args.ortho_tc_ckpt,
             ortho_tcv2_ckpt=args.ortho_tcv2_ckpt,
             ortho_fwd5_ckpt=args.ortho_fwd5_ckpt,
@@ -866,7 +880,6 @@ def main() -> None:
                 "--packed-spectra-dir", str(spectra_dir),
                 "--packed-queries-parquet", str(pack_q_path),
                 "--w-s2", str(args.w_s2),
-                "--quarantine" if args.quarantine else "--no-quarantine",
                 "--shard-only",
             ]
             if args.specembed_ckpt is not None:
@@ -896,6 +909,8 @@ def main() -> None:
                 )
                 if args.ortho_package_v7 is not None:
                     cmd.extend(["--ortho-package-v7", str(args.ortho_package_v7)])
+                if args.ortho_e2e_ckpt is not None:
+                    cmd.extend(["--ortho-e2e-ckpt", str(args.ortho_e2e_ckpt)])
                 if args.ortho_tc_ckpt is not None:
                     cmd.extend(["--ortho-tc-ckpt", str(args.ortho_tc_ckpt)])
                 if args.ortho_tc_use_rag:
@@ -960,6 +975,7 @@ def main() -> None:
             skip_allocation=False,
             device_str=devs[0] if len(devs) == 1 else None,
             ortho_package_v7=args.ortho_package_v7,
+            ortho_e2e_ckpt=args.ortho_e2e_ckpt,
             ortho_tc_ckpt=args.ortho_tc_ckpt,
             ortho_tcv2_ckpt=args.ortho_tcv2_ckpt,
             ortho_fwd5_ckpt=args.ortho_fwd5_ckpt,

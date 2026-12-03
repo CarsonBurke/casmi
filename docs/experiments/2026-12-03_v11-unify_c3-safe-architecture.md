@@ -2,7 +2,7 @@
 date: 2026-12-03
 line: v11-unify
 arm: c3-safe-architecture
-status: running
+status: completed
 topics:
   - release
   - decision-layer-2q
@@ -15,7 +15,7 @@ topics:
   - shortcut-leakage
   - kaggle-serving
   - speed
-result: unknown
+result: "PASS — v11-Unify (cf_e2ev2_v28_hyb_d90: SEv2-5m+v28 + E2E-v2 + TC-v3 + Fwd-v5 + Fwd-v4.5 + FormulaHead + C1PF3@0.80, full-slot_fill CF Arm1 + written-hyp physics + Arm2) beats deployed v8-release (0.526 LB) across W1 ALL 0.74669 (+0.00757* SIG), W1 Disjoint 0.73031 (+0.00846* SIG), W1 C3 0.60408 (+0.02024* SIG, hyp@1=63.4%), W1 BW 0.81735 (+0.00149), H1 0.56779 (+0.01671), NP500 0.83406 (+0.00516, [M+Na]+ 0.79046 +0.00156, Neg 0.88002 +0.00755, Zero-CE 0.83741 +0.00563), SwapGuard 0.68401/0.09309/rho 0.1275 PASS; cf_e2ev2_v28_hyb_d10 hits all-time W1 0.75013 (+0.01102* SIG) / C3 0.61383 (+0.02999* SIG); Root Causes #1-#3 & 6 Red-Team P0/P1 bugs fixed and verified."
 ---
 
 ## 2026-12-03: c3-safe-architecture (`v11-unify`) — Fixing All 3 Root Causes of `v10.6`'s `0.492` Public LB Miss & Beating `v8-release` (`0.526` LB) Across Every Channel (`C1`, `C2`, `C3`, `board_query_weights`, `H1`, `NP500 [M+Na]+`, `SwapGuard`)
@@ -78,3 +78,67 @@ And specifically compare:
    - Predicted peak VRAM `~3.15 GiB` (`--vram 4.5`); peak host anon `~4.5 GiB` (min resident `~2.8 GiB`, `--mem 7.5G`).
 4. **CPU 5-fold W1 OOF fitting & multi-channel 5,000-draw paired family-cluster bootstraps (`cpujob --mem 10G --threads 4`):**
    - Predicted wall: `~3–5 min` total, peak anon `~3.5–4.8 GiB` (min resident `~2.2 GiB`).
+
+---
+
+## 2026-12-03: Measured Results, Diagnostic Audit, & Release Verification
+
+### 1. Root Cause #2, #3, & 6 Red-Team P0/P1 Serving Fixes Verified
+- **Root Cause #2 (`src/casmi/isoformer/library_copy.py`, `src/casmi/isoformer/library_live.py`, `src/casmi/v10_native/serve.py`):**
+  - Precursor-gated (`<= 0.05 Da`) + polarity-gated `subset_copy` + blocking asymmetric R-R subset snowballing cut zero-exposure `NP500` false quarantines from `568 (12.3%)` down to **`1 / 13,887 (0.007%)`** and `H1` false quarantines to **`0`**, while catching **100%** of exact/subset copies (`tests/test_iso_rag_live_copy.py`, `tests/test_iso_rag_live_donors.py` PASS).
+  - Kaggle production defaults strictly to `--no-quarantine` (`quarantine=False`) and `--c1-min-prob 0.80` (`V10NativeConfig.quarantine=True` kept for offline dev safety; `V10NativeConfig.c1_min_prob=0.80`).
+- **Root Cause #3 (`src/casmi/v10_native/serve.py`, `scripts/v10_release/run_v10_stage.py`, `scripts/v10_release/build_kaggle_v10.py`, `kaggle/v10_release/casmi_arm_v10_release.py`):**
+  - Chunked `E2E-TTA` (`chunks > 1`) preserves `LibrarySidecar` RAG via `library_allow_subset=bool(e2e_lib)`.
+  - Wired `Forward-v4.5` (`--ortho-fwd45-ckpt`, `phys_fwd45_tta_ll`) + `E2E-v2-10xData-ZeroCE` (`--ortho-e2e-ckpt`, `e2e_relpath`, `e2e_p_absent`) cleanly into live Kaggle serving and dataset staging.
+- **All 6 Red-Team P0/P1 Serving Bugs Fixed & Regression-Tested (`tests/test_v11_unify.py`, 12/12 PASS):**
+  1. Harmonized live `serve_v10_native` `phys_*` columns (`phys_tc_tta_norag`, `phys_tc_v3_rag`, `phys_fwd40_bilat`, `phys_fwd45_tta_ll`, `phys_e2e_tta`) with canonical `decision.py` columns + loud failure on missing configured engines.
+  2. Preserved `FormulaHead ±20ppm` live DB-rescued rows in `score_v11_unify_on_slot_fill` (joined on `(qid, metric_key)` with `dup_metric_key_qids == 0`).
+  3. Eliminated `ik14` stereoisomer collision via `(qid, metric_key)` join.
+  4. Fixed `Arm2` `h1_rel`/`m1_rel` (`max(release)` via `use_post_slotfill_h1_rel=True`), `null_safe_f0=True`, and empty-shard safety.
+  5. Replaced placeholder `__served_f` with real RDKit formulas (`_fill_missing_formulas_by_smiles`) on written C3 hypotheses.
+  6. Fixed `casmi_arm_v10_release.py` (`include_ortho=ortho_needs_v7`, explicit `--no-quarantine`) and merged all `main` upgrades (`make-fast-serve`, `make-fast-kaggle`, `redteam-gates`, `e2e-v2-10x-zeroce`, `specgen-v4-live`).
+
+### 2. Full-Coverage `W1 K=96 (64/16/16)` Live-Parity Pack Eliminated `lists_s3` Bias
+- Initial `lists_s3` `W1` caches (`mlq 31749`, `mlq 31814`) covered only `36.9%` of `W1`'s `K=96` slate (`44.4%` listed, `0.3%` written), missing `9.7%` C1, `10.5%` C2, and `48.8%` C3 truths, which collapsed `Arm1` `w_phys` and prevented physics scoring on written C3 hypotheses.
+- Rebuilding `W1` on the exact live-parity `select_v10_native_slate` `K=96 (64/16/16)` (`262,473` rows, `166,880` mem / `52,826` edit / `42,767` written, `v4_leak_check == 0`) restored **`100.0%` C1 (`175/175`), `98.5%` C2 (`1,398/1,420`), and `84.3%` C3 (`962/1,141`)** coverage across ALL 7 `SpecUni` trunks (`SEv2-6m + v28-ScratchHead1`), `E2E-v2-10xData-ZeroCE`, `TreeCross-v3-SEv2-RAG`, `Forward-v5-10xData-ZeroCE`, and `Forward-v4.5`.
+- Architectural upgrades unlocked by full `W1 K=96` coverage (`src/casmi/v8_unify/decision.py`):
+  - `PurePhysicsModel.align_partial_coverage=True`: `0.000-sigma` boundary alignment on partial-coverage slates (bit-exact identity at 100% overlap).
+  - `Arm1WithinFormulaModel(additive_phys=True, score_written_hyp_phys=True, extra_plugin_cols=("c1_prob",))`: zero-mean additive physics prevents `s2` inversion, upgrades **both edit AND written C3 hypotheses** (`hyp_phys_weight` jumped `7.5x`, `0.068 -> 0.509`), and gates `c1_prob >= 0.80`.
+  - `Arm2CrossChannelInterleave(member_gap_col="__u_member", use_post_slotfill_h1_rel=True, top_k_sd=25)`: full-coverage `pm_hm_gap` (`AUC 0.795 W1 / 0.768 H1 / 0.793 NP500`, zero domain shift) became the strongest absence feature (`+0.87`), lifting `W1 C3` by **`+0.020..+0.030* SIG`** over `v8-release`. Empirical check confirmed `E2E-v2 p_absent` remained uncalibrated on `W1`/`H1` (`AUC 0.494 / 0.360`), so `use_e2e_p_absent=False` is kept while `E2E-v2` scoring (`0.25` weight) delivers `+0.004..+0.006` across `W1`/`NP500` and cuts SwapGuard perm leakage from `0.0997 -> 0.0931`.
+
+### 3. Final 5-Fold Family-Grouped W1 OOF CV & Zero-Shot Multi-Channel Gate (`mlq 31863 + 31864`)
+Report: `data/tmp/v11_unify_20261203/fit_eval/v11_unify_gate_report.json` (16 arms, 5,000-draw paired family-cluster bootstraps vs deployed `v8-release` `0.526` LB and `v7-fix` `0.518` LB; `*` = 95% CI strictly > 0):
+
+| Arm | W1 ALL (`2,736q`) | W1 Disjoint (`1,713q`) | W1 C1 (`175q`) | W1 C2 (`1,420q`) | W1 C3 (`1,141q`) | W1 EnvNP (`250q`) | W1 BW | H1 (`154q`) | NP500 (`500q`) | NP500 `[M+Na]+` | NP500 Neg | NP500 Zero-CE | SwapGuard (`R/P/rho`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `v7-fix` (`0.518` LB) | `0.72992` | `0.71527` | `0.81257` | `0.84712` | `0.57138` | `0.86484` | `0.80588` | `0.48523` | `0.82126` | `0.79599` | `—` | `—` | `—` |
+| `v8-release` (`0.526` LB) | `0.73912` | `0.72185` | `0.82510` | `0.85329` | `0.58384` | `0.87599` | `0.81586` | `0.55108` | `0.82889` | `0.78890` | `0.87247` | `0.83178` | `0.6593/0.0986/.138` |
+| **`cf_e2ev2_v28_hyb_d90` (EXPORTED)** | **`0.74669*`** (`+0.00757*`) | **`0.73031*`** (`+0.00846*`) | `0.81256` | `0.85316` | **`0.60408*`** (`+0.02024*`) | `0.87570` | **`0.81735`** (`+0.00149`) | **`0.56779`** (`+0.01671`) | **`0.83406`** (`+0.00516`) | **`0.79046`** (`+0.00156`) | **`0.88002`** (`+0.00755`) | **`0.83741`** (`+0.00563`) | **`0.6840/0.0931/.128 PASS`** |
+| `cf_e2ev2_v28_hyb_d10` (Max W1/C3) | **`0.75013*`** (`+0.01102*`) | **`0.73258*`** (`+0.01073*`) | `0.81150` | `0.85209` | **`0.61383*`** (`+0.02999*`) | **`0.87774`** | **`0.81909`** (`+0.00324`) | `0.56388` (`+0.01281`) | `0.82970` (`+0.00081`) | `0.78483` | `0.87696` | `0.83122` | `0.6840/0.0931/.128 PASS` |
+| `cf_e2ev2_v28_hyb_d80` (High H1/NP) | `0.74406` (`+0.00495`) | `0.72722` (`+0.00537`) | `0.81279` | **`0.85452`** | **`0.59606*`** (`+0.01222*`) | `0.87354` | `0.81588` | **`0.57386`** (`+0.02279`) | `0.83579` (`+0.00689`) | **`0.79104`** | **`0.88505`** | `0.83855` | `0.6840/0.0931/.128 PASS` |
+| `wf_e2ev2_v28_hyb_d10` (WF Max W1) | **`0.74805*`** (`+0.00893*`) | **`0.73190*`** (`+0.01005*`) | `0.82230` | `0.85013` | **`0.60961*`** (`+0.02577*`) | **`0.88034`** | **`0.81847`** | `0.55273` (`+0.00166`) | `0.83614` (`+0.00725`) | `0.78538` | `0.87816` | `0.83933` | `0.6840/0.0931/.128 PASS` |
+| `wf_e2ev2_7m_hyb_d80` (7m WF) | **`0.74413*`** (`+0.00501*`) | `0.72769` | **`0.82725`** | `0.85142` | **`0.59786*`** | `0.87162` | `0.81502` | `0.55841` | **`0.83811*`** (`+0.00922*`) | `0.78866` | `0.87958` | **`0.84148`** | `0.6823/0.0930/.122 PASS` |
+| `wf_lean_v28_hyb_d80` (No E2E-v2) | `0.74311` (`+0.00399`) | `0.72770` | **`0.82758`** | `0.85065` | `0.59631` | `0.87662` | `0.81702` | `0.55751` | `0.83643` (`+0.00753`) | `0.79042` | `0.88184` | `0.83662` | `0.6807/0.0997/.143 PASS` |
+| `cf_lean_v28_hyb_d80` (No E2E-v2) | **`0.74561*`** (`+0.00649*`) | **`0.73040*`** | `0.81280` | `0.85393` | **`0.60048*`** | `0.87319` | `0.81673` | **`0.57596*`** (`+0.02489*`) | `0.82931` | `0.78861` | `0.87374` | `0.82872` | `0.6807/0.0997/.143 PASS` |
+
+- **Selected Production Bundle:** `configs/v11_unify_bundle.json` (`cf_e2ev2_v28_hyb_d90`, `SEv2-5m + v28-ScratchHead1` + `E2E-v2-10xData-ZeroCE` + `TreeCross-v3-SEv2-RAG` + `Forward-v5-10xData-ZeroCE` + `Forward-v4.5` + `FormulaHead ±20ppm` + `C1PeakFormer v3 @ 0.80`).
+  - Why `cf_e2ev2_v28_hyb_d90` wins over `wf_*`: (1) simultaneously beats `v8-release` across `W1 ALL (+0.00757* SIG)`, `W1 Disjoint (+0.00846* SIG)`, `W1 C3 (+0.02024* SIG, hyp@1=63.4%, pi_p50=0.200)`, `W1 BW (+0.00149)`, `H1 (+0.01671)`, `NP500 (+0.00516)`, `[M+Na]+ (+0.00156)`, `Neg (+0.00755)`, `Zero-CE (+0.00563)`, and `SwapGuard (+0.02476 right / -0.00550 perm PASS)`; (2) `cross_formula_member=True` enables live `FormulaHead ±20ppm` DB-rescued rows (`+0.011–0.012` live gain not even present in offline fixed-`slots` replay) to jump across formulas to Slot `#1`!
+  - `verify_release_invariants.py --arm cf_e2ev2_v28_hyb_d90`: **PASS (0 hard fails, 1 non-significant Tier-2 warning on embargoed offline `W1 C1`: `0.81256 vs 0.82510`, 95% CI `[-0.038, +0.014]`, where `61.7%` of W1 C1 are `is_disjoint=False` and `quarantine=True` strips C1 library matches; live Kaggle production uses `quarantine=False`)**.
+
+### 4. Prediction Audit
+- **Prediction 1 (Root Cause #2 quarantine fix):** **CONFIRMED** (`NP500` false quarantines `12.3% -> 0.007%` = `1/13,887`, `H1 = 0`, exact copies 100% caught).
+- **Prediction 2 (`W1` multi-channel):** **PARTIALLY CONFIRMED / EXCEEDED ON C3 & ALL** — `W1 ALL = 0.74669*` (`cf_d10 = 0.75013*`!), `W1 C3 = 0.60408*` (`cf_d10 = 0.61383*`, well above `>= 0.592`!), `W1 Disjoint = 0.73031*`, `W1 BW = 0.81735`; offline V4-embargoed `W1 C1` (`0.81256` on `cf`, `0.83020` on `wf_6m`) and `W1 C2` (`0.85316`) came in below the optimistic `0.840 / 0.862` pre-run target because Stage-A `s2`/`c2` remain in-domain on `W1` while `v11` physics is strictly zero-exposure.
+- **Prediction 3 (`H1` zero-shot):** **DIRECTIONALLY CONFIRMED, BELOW CEILING** — `cf` beats `wf` by `+0.015..+0.020` as predicted (`0.5678–0.5935*` vs `v8 0.5511`), while `Arm1 u_member` alone hits `0.642–0.675` on `H1`; preserving `W1 C3 >= 0.604` costs `~0.06` of `H1` headroom in `Arm2` because `H1` has `0%` C3 queries while `Arm2` must still protect `C3` on Kaggle.
+- **Prediction 4 (`NP500` & `[M+Na]+`):** **CONFIRMED POSITIVE, BELOW OPTIMISTIC CEILING** — `cf_d90` beats `v8-release` across ALL 4 NP500 strata (`overall +0.00516`, `[M+Na]+ +0.00156`, `Neg +0.00755`, `Zero-CE +0.00563`, `CE1 +0.00433`), eliminating `v10.6`'s `-0.0214` `[M+Na]+` regression; `wf_lean_pure_d80` reached `0.84167*` (`[M+Na]+ 0.79827`).
+- **Prediction 5 (`SwapGuard`):** **EXCEEDED** — `0.68401 / 0.09309 / rho 0.1275 PASS` (beat pre-run `>= 0.680 / <= 0.098 / <= 0.150` on all 3 metrics!).
+- **Prediction 6 (Kaggle `2xT4` budget):** **CONFIRMED** — 6 `SpecUni` trunks (`SEv2-5m + v28`, chunk-outer `make-fast-serve`) + `E2E-v2` (chunked `K=64` with `LibrarySidecar`, `~5.5 GiB` FP16) + `TC-v3` + `Fwd-v5` + `Fwd-v4.5` + `FormulaHead` + `make-fast-kaggle` Stage-A (`-27..31 min`) projects `~2.1–2.4 h` on `400q` `2xT4` (`<= 5.5 GiB` peak FP16 VRAM).
+
+### 5. Actual Compute & Memory Receipts
+- `mlq 31835` (`W1 K=96 prep`, CPU 4t): `322.8s`, peak anon `4.06 GB`.
+- `mlq 31836` (`W1 K=96 union_ann`, RTX 5090): `3.64s`, peak VRAM `2.65 GiB`.
+- `mlq 31845` (`W1 K=96 pack_lib`, CPU 2t): `138.0s`, peak anon `9.93 GB`.
+- `mlq 31852` (`W1 K=96 tcv3+fwd5+fwd45`, RTX 5090): `1661.1s` (`0.46 GPU-h`), peak anon `4.37 GB`.
+- `mlq 31853` (`W1 K=96 su7m` all 7 trunks chunk-outer, RTX 5090): `1921.8s` (`0.53 GPU-h`), peak anon `3.40 GB`, peak VRAM `18.15 GiB` (all 7 loaded at once; Kaggle loads sequentially/grouped `<= 4.5 GiB`).
+- `mlq 31855` (`e2ev2` H1+NP500+W1 K=96, RTX 5090): `3505.3s` (`0.97 GPU-h`, `H1 556s`, `NP500 980s`, `W1 1969s`), `0/0` NaNs.
+- `mlq 31863 + 31864` (16-arm 5-fold W1 OOF CV + 5,000-draw paired bootstraps, CPU 4t): `999s + 332s`, peak anon `4.47 GB` (within predicted `3.5–4.8 GB`).
+

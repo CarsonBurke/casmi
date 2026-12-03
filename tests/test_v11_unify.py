@@ -428,3 +428,102 @@ def test_arm2_domain_invariant_features_and_topk_sd_roundtrip() -> None:
     assert pi_a.equals(pi_b)
 
 
+def test_additive_phys_written_hyp_and_v11_arm2_features_roundtrip(tmp_path: Path) -> None:
+    """Verify additive_phys, score_written_hyp_phys, member_gap_col='__u_member', and new v11 Arm2 features."""
+    slots, owners, truth = _synthetic_slots(6)
+    # Give written rows finite physics scores & c1_prob to verify written-hyp physics & c1_m1_prob
+    slots = slots.with_columns(
+        pl.when(pl.col("written"))
+        .then(pl.lit(1.5))
+        .otherwise(pl.col("specuni_rag"))
+        .alias("specuni_rag"),
+        pl.when(pl.col("written"))
+        .then(pl.lit(1.2))
+        .otherwise(pl.col("specuni_norag"))
+        .alias("specuni_norag"),
+        pl.when((pl.col("qid") == 0) & pl.col("member") & ~pl.col("written"))
+        .then(pl.lit(0.95))
+        .otherwise(pl.lit(0.0))
+        .alias("c1_prob"),
+    )
+    sf_w = _dummy_slotfill_weights()
+    phys = PurePhysicsModel(engine_cols=("specuni_eff",), weights=(1.0,), align_partial_coverage=True)
+    arm1 = Arm1WithinFormulaModel.fit(
+        slots,
+        truth,
+        owners,
+        physics_model=phys,
+        slotfill_weights=sf_w,
+        cross_formula_member=True,
+        fit_hyp_fh=True,
+        null_safe_f0=True,
+        additive_phys=True,
+        score_written_hyp_phys=True,
+    )
+    assert arm1.additive_phys is True
+    assert arm1.score_written_hyp_phys is True
+    mod, sc1b, hyp_m, _ = arm1.apply_to_slots(slots, sf_w, upgrade_hypotheses=True, member_only_within_formula=True)
+    # Written hypotheses MUST now carry finite __p_phys_q!
+    wr_pq = mod.filter(pl.col("written"))["__p_phys_q"].to_numpy()
+    assert np.isfinite(wr_pq).all()
+
+    v11_feats = (
+        "inc_rank_adv",
+        "s2_hm_gap",
+        "pm_hm_gap",
+        "h1_m_level",
+        "u_m1_margin_z",
+        "pq_m1_margin_z",
+        "pq_m1_level",
+        "su_m1_level",
+        "c1_m1_prob",
+    )
+    arm2 = Arm2CrossChannelInterleave.fit(
+        mod,
+        sc1b,
+        hyp_m,
+        truth,
+        owners,
+        pi_feature_names=v11_feats,
+        use_post_slotfill_h1_rel=True,
+        top_k_sd=25,
+        member_gap_col="__u_member",
+    )
+    assert arm2.member_gap_col == "__u_member"
+    assert arm2.pi_feature_names == v11_feats
+    bundle = UnifiedBundle("v11-additive-test", phys, arm1, arm2, "writer/slot_fill.json")
+    bp = tmp_path / "b.json"
+    save_artifact(
+        bp,
+        {
+            "version": bundle.version,
+            "pure_physics": bundle.pure_physics.to_dict(),
+            "arm1_within_formula": bundle.arm1_within_formula.to_dict(),
+            "arm2_cross_channel": bundle.arm2_cross_channel.to_dict(),
+            "slot_fill_weights": bundle.slot_fill_weights_rel,
+        },
+    )
+    loaded = load_bundle(bp)
+    sc_a, _ = score_bundle(slots, bundle, sf_w, arm="arm2")
+    sc_b, _ = score_bundle(slots, loaded, sf_w, arm="arm2")
+    np.testing.assert_allclose(sc_a, sc_b, atol=0.0, rtol=0.0)
+
+
+def test_exported_v11_unify_production_bundle_loads_and_validates() -> None:
+    """Verify configs/v11_unify_bundle.json loads cleanly and enforces all v11-Unify invariants."""
+    cfg_p = Path(__file__).resolve().parents[1] / "configs/v11_unify_bundle.json"
+    bundle = load_bundle(cfg_p)
+    assert bundle.version.startswith("v11-unify-")
+    assert bundle.pure_physics.align_partial_coverage is True
+    assert bundle.arm1_within_formula.cross_formula_member is True
+    assert bundle.arm1_within_formula.additive_phys is True
+    assert bundle.arm1_within_formula.score_written_hyp_phys is True
+    assert bundle.arm1_within_formula.null_safe_f0 is True
+    assert bundle.arm2_cross_channel.use_post_slotfill_h1_rel is True
+    assert bundle.arm2_cross_channel.member_gap_col == "__u_member"
+    assert "e2e_p_absent_c" not in bundle.arm2_cross_channel.pi_feature_names
+    assert "pm_hm_gap" in bundle.arm2_cross_channel.pi_feature_names
+
+
+
+
