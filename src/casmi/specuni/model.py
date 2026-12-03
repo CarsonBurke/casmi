@@ -85,6 +85,7 @@ from casmi.treecross.model import (
     _apply_soft_grass_and_energy,
     _formula_group_mask,
 )
+from casmi.treecross.rag import FormulaDonorDiffRefiner
 
 
 class MolTrunkOut(NamedTuple):
@@ -163,6 +164,7 @@ class SpecUniOut(NamedTuple):
     ce_has_true: torch.Tensor | None = None  # (S,) float32 mask of valid known-CE scans for aux loss
     mass_cal_bag: torch.Tensor | None = None  # (B_q, C, 3) float32 (delta_s_hat/10, ppm_mad/10, cal_gain/10)
     s_bilat: torch.Tensor | None = None  # (B_q, C) float32 calibrated bilateral unexplained-peak penalty
+    r_regio: torch.Tensor | None = None  # (B_q, C) float32 exact within-formula zero-mean FormulaDonorDiffRefiner residual
 
 
 N_BILAT_UNMATCHED_FEATURES = 4
@@ -2106,6 +2108,16 @@ class SpecUni(nn.Module):
             if cfg.use_library_rag
             else None
         )
+        self.regio_refiner = (
+            FormulaDonorDiffRefiner(
+                d_model=d,
+                d_reg=cfg.regio_refiner_dim,
+                n_heads=cfg.regio_refiner_heads,
+                dropout=cfg.dropout,
+            )
+            if (cfg.use_library_rag and cfg.use_regio_donor_refiner)
+            else None
+        )
         self.cross_final_ln = nn.LayerNorm(d)
         self.cross_score_head = nn.Linear(d, 1)
         nn.init.zeros_(self.cross_score_head.weight)
@@ -2316,7 +2328,7 @@ class SpecUni(nn.Module):
         return len(fwd_sd), len(duel_sd), list(missing_d)
 
     def enable_library_rag(self) -> None:
-        """Attach Flash v3 LibraryDonorReadout (Stage 2b) if not already enabled."""
+        """Attach Flash v3 LibraryDonorReadout (Stage 2b) + optional FormulaDonorDiffRefiner if not already enabled."""
         if self.lib_readout is None:
             self.cfg.use_library_rag = True
             self.lib_readout = LibraryDonorReadout(
@@ -2332,6 +2344,15 @@ class SpecUni(nn.Module):
                 c1_dropout=self.cfg.c1_dropout,
                 c1_gate_scale=self.cfg.c1_gate_scale,
             )
+            self.lib_readout.train(self.training)
+        if self.cfg.use_regio_donor_refiner and self.regio_refiner is None:
+            self.regio_refiner = FormulaDonorDiffRefiner(
+                d_model=self.cfg.d_cross,
+                d_reg=self.cfg.regio_refiner_dim,
+                n_heads=self.cfg.regio_refiner_heads,
+                dropout=self.cfg.dropout,
+            )
+            self.regio_refiner.train(self.training)
 
     def encode_molecules_once(
         self,
@@ -4037,24 +4058,32 @@ class SpecUni(nn.Module):
         r_rec: torch.Tensor | None = None,  # (B_q, C) cached recycled delta when use_recycle=True
         r_gf: torch.Tensor | None = None,  # (B_q, C) cached Grammar-Free NL residual when use_grammar_free_nl=True
         s_bilat: torch.Tensor | None = None,  # (B_q, C) cached bilateral unexplained-peak score when use_bilat_unmatched=True
-        score_0: torch.Tensor | None = None,  # (B_q, C) detached norag score for unified C1 readout calibration
+        score_0: torch.Tensor | None = None,  # (B_q, C) detached norag score for C1 readout & FormulaDonorDiffRefiner
+        score_0_c1: torch.Tensor | None = None,  # (B_q, C) optional OOS-noised score_0 strictly for C1 calibration
     ) -> SpecUniOut:
         """Fast frozen-trunk Stage-2b / RAG readout directly from cached `h_base` + Head 1/3 outputs."""
         cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, cand_formula_id)) if self.post_cand is not None else None
+        need_s0 = bool(
+            self.lib_readout is not None
+            and library is not None
+            and (self.lib_readout.use_c1_readout or self.regio_refiner is not None)
+        )
+        if need_s0 and score_0 is None:
+            with torch.no_grad():
+                h_nr = self.post_cand(h_base, cand_valid, cand_attn_mask) if self.post_cand is not None else h_base
+                with torch.autocast(h_base.device.type, enabled=False):
+                    rc_nr = self.cross_score_head(self.cross_final_ln(h_nr.float())).squeeze(-1)
+                    if r_rec is not None:
+                        rc_nr = rc_nr + r_rec.float()
+                    if r_gf is not None:
+                        rc_nr = rc_nr + r_gf.float()
+                    rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
+                    score_0 = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat)
         specuni_ctx = None
         if self.lib_readout is not None and library is not None and self.lib_readout.use_c1_readout:
-            if score_0 is None:
-                with torch.no_grad():
-                    h_nr = self.post_cand(h_base, cand_valid, cand_attn_mask) if self.post_cand is not None else h_base
-                    with torch.autocast(h_base.device.type, enabled=False):
-                        rc_nr = self.cross_score_head(self.cross_final_ln(h_nr.float())).squeeze(-1)
-                        if r_rec is not None:
-                            rc_nr = rc_nr + r_rec.float()
-                        if r_gf is not None:
-                            rc_nr = rc_nr + r_gf.float()
-                        rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
-                        score_0 = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat)
-            specuni_ctx = (score_0.detach(), explained_bag.detach(), bag_spec_gate.detach())
+            s0_for_c1 = score_0 if score_0_c1 is None else score_0_c1
+            assert s0_for_c1 is not None
+            specuni_ctx = (s0_for_c1.detach(), explained_bag.detach(), bag_spec_gate.detach())
 
         h = h_base
         lib_out: LibraryReadoutOut | None = None
@@ -4072,6 +4101,23 @@ class SpecUni(nn.Module):
             r_cross = self.cross_score_head(self.cross_final_ln(h.float())).squeeze(-1)
             if lib_out is not None and lib_out.r_lib is not None:
                 r_cross = r_cross + lib_out.r_lib.float()
+            r_regio: torch.Tensor | None = None
+            if (
+                self.regio_refiner is not None
+                and library is not None
+                and lib_out is not None
+                and score_0 is not None
+            ):
+                r_regio = self.regio_refiner(
+                    h_base.float(),
+                    score_0,
+                    lib_out,
+                    library,
+                    peak_valid,
+                    cand_valid,
+                    cand_formula_id,
+                )
+                r_cross = r_cross + r_regio
             if r_rec is not None:
                 r_cross = r_cross + r_rec.float()
             if r_gf is not None:
@@ -4104,6 +4150,7 @@ class SpecUni(nn.Module):
             lib_out=lib_out,
             h_base=h_base,
             s_bilat=s_bilat,
+            r_regio=r_regio,
         )
 
     def run_head4_absent(
@@ -4516,7 +4563,25 @@ class SpecUni(nn.Module):
         A_neural = duel_out["A_neural"]
         bag_spec_gate = duel_out["bag_spec_gate"]
 
-        # 5. Unified score
+        # 5. Optional direct-path FormulaDonorDiffRefiner + unified score
+        if self.regio_refiner is not None and library is not None and lib_out is not None:
+            with torch.no_grad():
+                cam_nr = _allow_self(_formula_group_mask(cand_valid, cand_formula_id)) if self.post_cand is not None else None
+                h_nr = self.post_cand(h_base, cand_valid, cam_nr) if self.post_cand is not None else h_base
+                with torch.autocast(h_base.device.type, enabled=False):
+                    rc_nr = self.cross_score_head(self.cross_final_ln(h_nr.float())).squeeze(-1)
+                    if r_rec is not None:
+                        rc_nr = rc_nr + r_rec.float()
+                    r_gf_cur = getattr(self, "_last_gf_ll_bag", None)
+                    if r_gf_cur is not None:
+                        rc_nr = rc_nr + r_gf_cur.float()
+                    rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
+                    score_0_nr = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat)
+            with torch.autocast(h_base.device.type, enabled=False):
+                r_regio = self.regio_refiner(
+                    h_base.float(), score_0_nr, lib_out, library, pv_in, cand_valid, cand_formula_id
+                )
+                r_cross = torch.where(cand_valid, r_cross.float() + r_regio, torch.zeros_like(r_cross, dtype=torch.float32))
         score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
 
         # 6. Head 4: Calibrated p_absent

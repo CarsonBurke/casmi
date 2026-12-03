@@ -84,6 +84,9 @@ class SpecUniConfig:
     use_c1_readout: bool = False
     c1_dropout: float = 0.35
     c1_gate_scale: float = 5.0
+    use_regio_donor_refiner: bool = False  # Same-formula FormulaDonorDiffRefiner (default False for 100% compat)
+    regio_refiner_dim: int = 64
+    regio_refiner_heads: int = 4
     use_in_context_library: bool = False
     in_ctx_drop_prob: float = 0.45
     grad_checkpoint_layers: bool = True
