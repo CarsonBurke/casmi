@@ -382,7 +382,14 @@ class PeakNoise(nn.Module):
             nn.init.zeros_(lin.bias)
         nn.init.constant_(self.out.bias, NOISE_GATE_BOUND * math.atanh(PEAK_NOISE_INIT / NOISE_GATE_BOUND))
 
-    def forward(self, peak_feat: torch.Tensor, peak_spec: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        peak_feat: torch.Tensor,
+        peak_spec: torch.Tensor,
+        cond: torch.Tensor,
+        *,
+        peak_valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """(peaks,) float32 raw logits; `cond` (spectra, d_model) the acquisition condition.
 
         Runs in float32 under any autocast. Every candidate of a spectrum must get the same gate, but packing places
@@ -394,12 +401,22 @@ class PeakNoise(nn.Module):
         with torch.autocast(peak_feat.device.type, enabled=False):
             S = cond.shape[0]
             h = self.peak_in(peak_feat.float()) + gather(self.cond_in(cond.float()), peak_spec)
-            count = segment_pool(h.new_ones(peak_spec.shape[0], 1), peak_spec, S)[:, 0]
+            if peak_valid is None:
+                count = segment_pool(h.new_ones(peak_spec.shape[0], 1), peak_spec, S)[:, 0]
+            else:
+                pv = peak_valid.bool()
+                count = segment_pool(pv.to(h.dtype)[:, None], peak_spec, S)[:, 0]
             for norm, mlp in zip(self.norms, self.mlps, strict=True):
                 x = norm(h)
-                mean = segment_pool(x, peak_spec, S) / count.clamp(min=1)[:, None]
+                if peak_valid is None:
+                    mean = segment_pool(x, peak_spec, S) / count.clamp(min=1)[:, None]
+                    x_top = x
+                else:
+                    pv = peak_valid.bool()[:, None]
+                    mean = segment_pool(torch.where(pv, x, torch.zeros_like(x)), peak_spec, S) / count.clamp(min=1)[:, None]
+                    x_top = torch.where(pv, x, torch.full_like(x, -torch.inf))
                 top = x.new_full((S, x.shape[1]), -torch.inf).scatter_reduce(
-                    0, peak_spec[:, None].expand_as(x), x, reduce="amax", include_self=True)
+                    0, peak_spec[:, None].expand_as(x_top), x_top, reduce="amax", include_self=True)
                 top = torch.where(torch.isfinite(top), top, torch.zeros_like(top))  # spectra without peaks
                 h = h + mlp(torch.cat([x, gather(mean, peak_spec), gather(top, peak_spec)], -1))
             return self.out(self.ln(h)).squeeze(-1)

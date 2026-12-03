@@ -17,8 +17,8 @@ from __future__ import annotations
 import gc
 import math
 import time
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Mapping
 
 import numpy as np
 import polars as pl
@@ -474,7 +474,6 @@ def _absent_15ppm_gpu(
     if masses.device.type == "cuda":
         return _get_absent_15ppm_triton()(masses, valid, row_spec, raw_scan, obs_off, obs_mz)
     # Vectorized CPU fallback (used only in small CPU unit tests)
-    out = torch.zeros_like(valid)
     off_np = obs_off.cpu().numpy()
     mz_np = obs_mz.cpu().numpy()
     m_np = masses.cpu().numpy()
@@ -1135,12 +1134,53 @@ def score_treecross_tta_live(
     }
 
 
+def is_forward_v5_checkpoint(ckpt_path: Path) -> bool:
+    """Return True if `ckpt_path` is a `ForwardPhysicsV5` checkpoint (vs legacy `ForwardModel` v4.x)."""
+    state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    config = state.get("config", {})
+    fmt = str(config.get("format", ""))
+    if fmt.startswith("casmi-forward-v5-"):
+        return True
+    mcfg = config.get("model", {})
+    return isinstance(mcfg, dict) and (
+        "no_ce_quadrature" in mcfg or "absence_weight" in mcfg or "use_latent_ce" in mcfg
+    )
+
+
+def _eb_ppm_aggregate_bag(
+    ppm_ll_ksd: np.ndarray,
+    smooth_log_m_ks: np.ndarray,
+    absence_weight: float,
+    ppm_grid: tuple[float, ...] = DELTA_PPM_GRID,
+    prior_sigma_ppm: float = 4.0,
+) -> np.ndarray:
+    """Candidate-permutation-invariant empirical-Bayes `delta_ppm` marginalization over a query bag `(K, S, D)`.
+
+    Because `log_q_ppm[d] = logsumexp_k(sum_s L_ppm[k, s, d]) + prior[d]` sums symmetrically over all
+    candidates `k = 0..K-1`, the posterior `w_ppm[d]` is strictly invariant to candidate permutation
+    (SwapGuard-safe by construction).
+    """
+    # ppm_ll_ksd: (K, S, D), smooth_log_m_ks: (K, S)
+    bag_ppm = np.sum(ppm_ll_ksd, axis=1)  # (K, D)
+    grid = np.asarray(ppm_grid, dtype=np.float64)
+    log_prior = -0.5 * (grid / float(prior_sigma_ppm)) ** 2
+    # Symmetrically pool across K candidates per shift d
+    max_k = np.max(bag_ppm, axis=0)  # (D,)
+    log_ev = max_k + np.log(np.sum(np.exp(bag_ppm - max_k[None, :]), axis=0)) + log_prior
+    log_ev = log_ev - np.max(log_ev)
+    w_ppm = np.exp(log_ev)
+    w_ppm /= np.sum(w_ppm)
+    cal_spec_ll = bag_ppm @ w_ppm  # (K,)
+    return cal_spec_ll + float(absence_weight) * np.sum(smooth_log_m_ks, axis=1)
+
+
 class _V5PackedModule(torch.nn.Module):
     """Exact pre-matched `ForwardPhysicsV5` bilateral scorer on `Collator`/`PackedItems` buffers.
 
     Uses `Collator`'s exact FP64 pre-matched edges (`item_valid`, `e_peak`, `e_item`, `e_dmz`, `e_mz`)
     rather than re-running `_compact_op` (which requires mass-sorted `row_mass`), eliminating any
-    binary-search miss or edge overflow while remaining 100% faithful to `ForwardPhysicsV5`.
+    binary-search miss or edge overflow while remaining 100% faithful to `ForwardPhysicsV5`
+    (including `SpecDenoise ABC`, `ForwardLatentCEEstimator`, and optional zero-NN-FLOP `delta_ppm` TTA).
     """
 
     def __init__(self, model):
@@ -1152,30 +1192,77 @@ class _V5PackedModule(torch.nn.Module):
         inputs: dict[str, torch.Tensor],
         row_mass: torch.Tensor,
         spec_pmz: torch.Tensor,
-    ) -> torch.Tensor:
-        from casmi.forward.model import INDEX_FIELDS, mixture_likelihood
-        from casmi.forward.physics_v5 import grass_safe_weights
+        peak_mz: torch.Tensor | None = None,
+        spec_charge: torch.Tensor | None = None,
+        *,
+        with_ppm_tta: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        from casmi.forward.likelihood import mixture_likelihood
+        from casmi.forward.model import INDEX_FIELDS
+        from casmi.forward.physics_v5 import grass_safe_weights, spec_denoise_keep_mask
         from casmi.kernels.match_lik import _edge_op
 
         indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in inputs.items()}
         dev = indexed["row_spec"].device
+        denoise_on = self.model.cfg.denoise_mode.strip().lower() not in ("", "raw", "none", "off")
+        if spec_charge is None:
+            spec_charge = torch.where(inputs["mode"].long() > 0, 1, -1).to(torch.int32)
 
         with torch.autocast(dev.type, enabled=False):
-            ce_eff, live, log_pi, has_ce = self.model.obs.calibrate_ce(
-                indexed["ce"], indexed["precursor_mz"], indexed["domain_id"]
-            )
+            if peak_mz is not None and (denoise_on or self.model.latent_ce is not None):
+                peak_keep = spec_denoise_keep_mask(
+                    peak_mz,
+                    inputs["peak_w"],
+                    inputs["peak_spec"],
+                    spec_pmz,
+                    spec_charge,
+                    inputs["spec_valid"],
+                    self.model.cfg.denoise_mode,
+                    presorted=False,
+                )
+            else:
+                peak_keep = inputs["spec_valid"][inputs["peak_spec"].long()] & (inputs["peak_w"].float() > 0.0)
             w_safe, f_obs = grass_safe_weights(
                 inputs["peak_w"],
                 inputs["peak_spec"],
                 inputs["spec_valid"],
                 self.model.cfg.grass_tau,
                 presorted=False,
+                peak_keep=peak_keep if denoise_on else None,
             )
+            ce_eff, live, log_pi, has_ce = self.model.obs.calibrate_ce(
+                indexed["ce"], indexed["precursor_mz"], indexed["domain_id"]
+            )
+            if self.model.latent_ce is not None:
+                if peak_mz is None:
+                    raise ValueError("ForwardPhysicsV5 with use_latent_ce=True requires peak_mz")
+                ce_eff, log_pi, _ = self.model.apply_latent_ce(
+                    ce_eff,
+                    log_pi,
+                    has_ce,
+                    indexed["domain_id"],
+                    peak_mz,
+                    w_safe,
+                    peak_keep,
+                    inputs["peak_spec"],
+                    spec_pmz,
+                    spec_charge,
+                    inputs["spec_valid"],
+                    ce_true=None,
+                    presorted=False,
+                )
 
         row_logits_k, _glob, cond_base = self.model.chem_energy_logits(
             indexed, ce_eff, has_ce, presorted=False
         )
-        t = self.model.noise_logits(indexed, cond_base, ce_eff=ce_eff, live=live, has_ce=has_ce)
+        t = self.model.noise_logits(
+            indexed,
+            cond_base,
+            ce_eff=ce_eff,
+            live=live,
+            has_ce=has_ce,
+            peak_valid=peak_keep if denoise_on else None,
+        )
 
         with torch.autocast(dev.type, enabled=False):
             iv = inputs["item_valid"]
@@ -1193,29 +1280,27 @@ class _V5PackedModule(torch.nn.Module):
             )
             ep = inputs["e_peak"]
             ei = inputs["e_item"]
+            dm = inputs["e_dmz"].float()
+            mz = inputs["e_mz"].float()
+            off_c = self.model.obs.offset_ppm.float().contiguous()
+            lsp_c = self.model.obs.log_sigma_ppm.float().contiguous()
+            lsa_c = self.model.obs.log_sigma_abs.float().contiguous()
             if dev.type == "cuda":
+                rl_c = log_p_det.contiguous()
+                t_c = t.contiguous()
+                rs_c = inputs["row_spec"].contiguous()
+                ps_c = inputs["peak_spec"].contiguous()
+                ws_c = w_safe.contiguous()
+                dom_c = inputs["domain_id"].contiguous()
+                mode_c = inputs["mode"].contiguous()
+                lr_c = inputs["log_range"].float().contiguous()
+                ep_c = ep.contiguous()
+                ei_c = ei.contiguous()
+                sv_c = inputs["spec_valid"].contiguous()
                 edge_out, *_ = _edge_op(
-                    log_p_det.contiguous(),
-                    t.contiguous(),
-                    iv,
-                    inputs["row_spec"].contiguous(),
-                    inputs["peak_spec"].contiguous(),
-                    w_safe.contiguous(),
-                    inputs["domain_id"].contiguous(),
-                    inputs["mode"].contiguous(),
-                    inputs["log_range"].float().contiguous(),
-                    ep.contiguous(),
-                    ei.contiguous(),
-                    inputs["e_dmz"].float().contiguous(),
-                    inputs["e_mz"].float().contiguous(),
-                    self.model.obs.offset_ppm.float().contiguous(),
-                    self.model.obs.log_sigma_ppm.float().contiguous(),
-                    self.model.obs.log_sigma_abs.float().contiguous(),
-                    inputs["spec_valid"].contiguous(),
-                    None,
-                    True,
-                    False,
-                    False,
+                    rl_c, t_c, iv, rs_c, ps_c, ws_c, dom_c, mode_c, lr_c,
+                    ep_c, ei_c, dm.contiguous(), mz.contiguous(),
+                    off_c, lsp_c, lsa_c, sv_c, None, True, False, False,
                 )
                 spec_ll = edge_out[:, 0]
             else:
@@ -1223,16 +1308,16 @@ class _V5PackedModule(torch.nn.Module):
                     inputs | {"peak_w": w_safe},
                     log_p_det,
                     t,
-                    self.model.obs.offset_ppm,
-                    self.model.obs.log_sigma_ppm,
-                    self.model.obs.log_sigma_abs,
+                    off_c,
+                    lsp_c,
+                    lsa_c,
                     per_peak=True,
                 )
                 spec_ll = lik["spec_ll"]
 
             q_dummy = int(inputs["peak_spec"].shape[0]) - 1
             n_edges = (ep < q_dummy).sum().to(torch.int64)
-            smooth_log_m, _unmatched = self.model.censored_absence_score(
+            smooth_log_m, unmatched = self.model.censored_absence_score(
                 log_p_det,
                 item_valid,
                 ei,
@@ -1240,11 +1325,42 @@ class _V5PackedModule(torch.nn.Module):
                 inputs["row_spec"],
                 inputs["spec_valid"],
                 presorted=False,
+                e_peak=ep if denoise_on else None,
+                peak_keep=peak_keep if denoise_on else None,
             )
-            return spec_ll + self.model.cfg.absence_weight * smooth_log_m
+            bilat = spec_ll + self.model.cfg.absence_weight * smooth_log_m
+            if not with_ppm_tta:
+                return bilat
+
+            S = int(inputs["spec_valid"].shape[0])
+            ppm_mat = torch.empty((S, len(DELTA_PPM_GRID)), dtype=torch.float32, device=dev)
+            for d_idx, dppm in enumerate(DELTA_PPM_GRID):
+                if dppm == 0.0:
+                    ppm_mat[:, d_idx] = spec_ll.float()
+                    continue
+                dm_shift = (dm + float(dppm) * 1e-6 * mz).contiguous()
+                if dev.type == "cuda":
+                    o_p, *_ = _edge_op(
+                        rl_c, t_c, iv, rs_c, ps_c, ws_c, dom_c, mode_c, lr_c,
+                        ep_c, ei_c, dm_shift, mz.contiguous(),
+                        off_c, lsp_c, lsa_c, sv_c, None, True, False, False,
+                    )
+                    ppm_mat[:, d_idx] = o_p[:, 0].float()
+                else:
+                    lik_p = mixture_likelihood(
+                        inputs | {"peak_w": w_safe, "e_dmz": dm_shift},
+                        log_p_det,
+                        t,
+                        off_c,
+                        lsp_c,
+                        lsa_c,
+                        per_peak=True,
+                    )
+                    ppm_mat[:, d_idx] = lik_p["spec_ll"].float()
+            return bilat, smooth_log_m, unmatched, ppm_mat
 
 
-def score_forward_v5_live(
+def _run_forward_v5_live_core(
     fwd5_ckpt: Path,
     cands_df: pl.DataFrame,
     q_to_spectra: Mapping[int, list[int]],
@@ -1254,8 +1370,9 @@ def score_forward_v5_live(
     workers: int,
     *,
     pair_budget: int = 512_000,
-) -> tuple[np.ndarray, dict]:
-    """Live FP16/BF16-safe `Forward-v5-Physics` (`bilateral_ll`) scorer on top-64 candidates."""
+    with_ppm_tta: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """Shared FP16/BF16-safe `Forward-v5-Physics` live scorer returning `(tta_bilat, stock_bilat, mean_unm, report)`."""
     from concurrent.futures import ThreadPoolExecutor
 
     from casmi import compile_cache
@@ -1283,13 +1400,20 @@ def score_forward_v5_live(
     del state, weights
     load_s = time.monotonic() - t0
 
+    t_cs = time.monotonic()
     store, mol_idx = candidate_store(cands_df["smiles"].to_list(), workers)
+    cand_store_cpu_s = time.monotonic() - t_cs
+
     qids = [int(q) for q in cands_df["qid"].to_list()]
     q_scans_clean = {int(q): list(dict.fromkeys(int(s) for s in sp)) for q, sp in q_to_spectra.items()}
     ok = (store.status[mol_idx] != 2) & np.fromiter((len(q_scans_clean.get(q, ())) > 0 for q in qids), bool, len(qids))
     ok_indices = np.flatnonzero(ok)
-    ll_full = np.full(len(cands_df), np.nan, dtype=np.float64)
+
+    tta_full = np.full(len(cands_df), np.nan, dtype=np.float64)
+    stock_full = np.full(len(cands_df), np.nan, dtype=np.float64)
+    unm_full = np.full(len(cands_df), np.nan, dtype=np.float64)
     t_gpu = time.monotonic()
+
     if len(ok_indices):
         items = [(int(mol_idx[i]), q_scans_clean[qids[i]]) for i in ok_indices.tolist()]
         first = np.cumsum([0, *(len(specs) for _, specs in items)], dtype=np.int64)
@@ -1306,9 +1430,12 @@ def score_forward_v5_live(
             for i, (m, specs) in enumerate(items)
             for j in range(0, len(specs), R)
         ]
+        # Clamp pair_budget for hybrid/exact DAG models on SM75 T4 FP16 so peak VRAM stays <= 2.5 GiB.
+        needs_dag_clamp = bool(mcfg.frag_cascade_dag)
+        eff_budget = min(pair_budget, 128_000) if needs_dag_clamp else pair_budget
         n_peaks = np.diff(spectra_store.peak_off)
         costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
-        shape = fit_batch_shape(costs, train_cfg, min(train_cfg.pair_budget, pair_budget))
+        shape = fit_batch_shape(costs, train_cfg, min(train_cfg.pair_budget, eff_budget))
         collator = make_collator(spectra_store, shape, train_cfg)
         collator.cache_scans(s for q in set(qids) for s in q_scans_clean.get(q, ()))
         ds = PackedItems(store, collator, units, costs)
@@ -1328,8 +1455,13 @@ def score_forward_v5_live(
                     yield item
 
         elem_masses_t = torch.as_tensor(ELEMENT_MASSES, dtype=torch.float64, device=device)
+        need_peak_mz = (mcfg.denoise_mode.strip().lower() not in ("", "raw", "none", "off")) or bool(mcfg.use_latent_ce)
 
-        acc = torch.zeros(len(items), device=device, dtype=torch.float64)
+        stock_inst = np.empty(total_inst, dtype=np.float32)
+        unm_inst = np.empty(total_inst, dtype=np.float32)
+        sm_inst = np.empty(total_inst, dtype=np.float32) if with_ppm_tta else None
+        ppm_inst = np.empty((total_inst, len(DELTA_PPM_GRID)), dtype=np.float32) if with_ppm_tta else None
+
         with torch.inference_mode():
             for batch in _iter_v5():
                 if static is not None:
@@ -1340,9 +1472,7 @@ def score_forward_v5_live(
                 owner_inst = batch["owner"].numpy()
                 n = int(batch["n_spectra"])
                 scans_b = inst_scan[owner_inst]
-                item_ids = torch.from_numpy(inst_item[owner_inst]).to(device, non_blocking=True)
 
-                # Exact FP64 row_mass & precursor m/z for transmission + censored absence
                 R_rows = int(inputs["row_spec"].shape[0])
                 f_mass = inputs["formula_vec"].double() @ elem_masses_t
                 pf = inputs["pair_frag"].long()
@@ -1354,13 +1484,66 @@ def score_forward_v5_live(
                 spmz[:n] = torch.from_numpy(np.asarray(spectra_store.precursor_mz[scans_b], dtype=np.float64)).to(
                     device, non_blocking=True
                 )
+                peak_mz_t = None
+                spec_charge_t = None
+                if need_peak_mz:
+                    mz_parts = [collator._scans[int(s)].mz for s in scans_b]
+                    peak_mz_np = np.zeros(shape.peaks, dtype=np.float64)
+                    if mz_parts:
+                        cat_mz = np.concatenate(mz_parts)
+                        peak_mz_np[: len(cat_mz)] = cat_mz
+                    peak_mz_t = torch.from_numpy(peak_mz_np).to(device, non_blocking=True)
+                    sc_np = np.zeros(shape.spectra, dtype=np.int32)
+                    sc_np[:n] = [collator._scans[int(s)].charge for s in scans_b]
+                    spec_charge_t = torch.from_numpy(sc_np).to(device, non_blocking=True)
+
                 with cuda_autocast(device, amp_dtype):
-                    b_ll = v5_fn(inputs, row_mass, spmz)
-                acc.index_add_(0, item_ids, b_ll[:n].double())
-        ll_np = acc.cpu().numpy()
-        if not np.isfinite(ll_np).all():
+                    if with_ppm_tta:
+                        b_ll, b_sm, b_unm, b_ppm = v5_fn(
+                            inputs, row_mass, spmz, peak_mz_t, spec_charge_t, with_ppm_tta=True
+                        )
+                    else:
+                        b_ll = v5_fn(inputs, row_mass, spmz, peak_mz_t, spec_charge_t, with_ppm_tta=False)
+                        b_sm = b_unm = b_ppm = None
+                stock_inst[owner_inst] = b_ll[:n].float().cpu().numpy()
+                if b_unm is not None:
+                    unm_inst[owner_inst] = b_unm[:n].float().cpu().numpy()
+                else:
+                    unm_inst[owner_inst] = 0.0
+                if with_ppm_tta and sm_inst is not None and ppm_inst is not None and b_sm is not None and b_ppm is not None:
+                    sm_inst[owner_inst] = b_sm[:n].float().cpu().numpy()
+                    ppm_inst[owner_inst] = b_ppm[:n].float().cpu().numpy()
+
+        if not np.isfinite(stock_inst).all():
             raise RuntimeError("score_forward_v5_live produced nonfinite bilateral_ll values")
-        ll_full[ok_indices] = ll_np
+        if with_ppm_tta and (not np.isfinite(ppm_inst).all() or not np.isfinite(sm_inst).all()):
+            raise RuntimeError("score_forward_v5_live produced nonfinite TTA values")
+
+        # Sum stock bilateral_ll per item
+        stock_item = np.bincount(inst_item, weights=stock_inst.astype(np.float64), minlength=len(items))
+        cnt_item = np.bincount(inst_item, minlength=len(items)).clip(min=1)
+        unm_item = np.bincount(inst_item, weights=unm_inst.astype(np.float64), minlength=len(items)) / cnt_item
+        stock_full[ok_indices] = stock_item
+        unm_full[ok_indices] = unm_item
+
+        if with_ppm_tta and ppm_inst is not None and sm_inst is not None:
+            q_to_items: dict[int, list[int]] = {}
+            for item_i, orig_i in enumerate(ok_indices.tolist()):
+                q_to_items.setdefault(qids[orig_i], []).append(item_i)
+            for q, item_list in q_to_items.items():
+                S_q = len(q_scans_clean[q])
+                K_q = len(item_list)
+                mat = np.empty((K_q, S_q), dtype=np.int64)
+                for k_i, item_i in enumerate(item_list):
+                    mat[k_i] = np.arange(first[item_i], first[item_i + 1], dtype=np.int64)
+                sc_tta = _eb_ppm_aggregate_bag(
+                    ppm_inst[mat].astype(np.float64),
+                    sm_inst[mat].astype(np.float64),
+                    absence_weight=float(mcfg.absence_weight),
+                )
+                tta_full[ok_indices[item_list]] = sc_tta
+        else:
+            tta_full[ok_indices] = stock_item
 
     gpu_infer_s = time.monotonic() - t_gpu
     peak_gib = (torch.cuda.max_memory_reserved(device) / 2**30) if device.type == "cuda" else 0.0
@@ -1369,11 +1552,71 @@ def score_forward_v5_live(
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    return ll_full, {
+    return tta_full, stock_full, unm_full, {
         "wall_s": round(time.monotonic() - t0, 2),
         "load_s": round(load_s, 2),
+        "cand_store_cpu_s": round(cand_store_cpu_s, 2),
         "gpu_infer_s": round(gpu_infer_s, 2),
         "peak_vram_gib": round(peak_gib, 3),
-        "rows_scored": int(np.isfinite(ll_full).sum()),
+        "rows_scored": int(np.isfinite(tta_full).sum()),
         "rows_total": len(cands_df),
+        "with_ppm_tta": bool(with_ppm_tta),
+        "denoise_mode": str(mcfg.denoise_mode),
+        "use_latent_ce": bool(mcfg.use_latent_ce),
+        "nan_count": int(np.isnan(tta_full[ok]).sum()) if len(ok_indices) else 0,
     }
+
+
+def score_forward_v5_tta_live(
+    fwd5_ckpt: Path,
+    cands_df: pl.DataFrame,
+    q_to_spectra: Mapping[int, list[int]],
+    spectra_store,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    workers: int,
+    *,
+    with_ppm_tta: bool = True,
+    pair_budget: int = 512_000,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """Drop-in `ForwardPhysicsV5` live scorer with optional zero-NN-FLOP `delta_ppm` TTA.
+
+    Returns `(tta_bilat, stock_bilat, mean_unmatched, report)` matching `score_forward_tta_live`'s 4-tuple API.
+    """
+    return _run_forward_v5_live_core(
+        fwd5_ckpt,
+        cands_df,
+        q_to_spectra,
+        spectra_store,
+        device,
+        amp_dtype,
+        workers,
+        pair_budget=pair_budget,
+        with_ppm_tta=with_ppm_tta,
+    )
+
+
+def score_forward_v5_live(
+    fwd5_ckpt: Path,
+    cands_df: pl.DataFrame,
+    q_to_spectra: Mapping[int, list[int]],
+    spectra_store,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    workers: int,
+    *,
+    pair_budget: int = 512_000,
+) -> tuple[np.ndarray, dict]:
+    """Live FP16/BF16-safe `Forward-v5-Physics` (`bilateral_ll`) scorer on candidate slates."""
+    _, stock_full, _, report = _run_forward_v5_live_core(
+        fwd5_ckpt,
+        cands_df,
+        q_to_spectra,
+        spectra_store,
+        device,
+        amp_dtype,
+        workers,
+        pair_budget=pair_budget,
+        with_ppm_tta=False,
+    )
+    return stock_full, report

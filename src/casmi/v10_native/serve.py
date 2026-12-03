@@ -1605,40 +1605,65 @@ def score_v10_native_orthogonal_physics(
                 "rag_enabled": bool(tc_lib_sidecar is not None and rep_tc.get("rag_enabled", False)),
             }
 
-        # 3. Forward-v4.0 TTA + bilat (`with_bilat=True`, `alpha_bilat=1.0`, zero-FLOP 15ppm unmatched_sum)
+        # 3. Forward engine (`Forward-v4.0` TTA+bilat OR drop-in `ForwardPhysicsV5` bilateral + ppm TTA)
         if need_fwd40:
             if ortho_ckpts.fwd40_ckpt is None:
-                raise ValueError("Forward-v4.0 TTA enabled (w_fwd40 > 0) but fwd40_ckpt not provided")
+                raise ValueError("Forward engine enabled (w_fwd40 > 0) but fwd40_ckpt not provided")
             if query_store_dir is None:
-                raise ValueError("Forward-v4.0 TTA + bilat requires query_store_dir (SpectrumStore)")
+                raise ValueError("Forward engine requires query_store_dir (SpectrumStore)")
             from casmi.spectra import SpectrumStore
-            from casmi.v8_unify.serve_engines import score_forward_tta_live
+            from casmi.v8_unify.serve_engines import (
+                is_forward_v5_checkpoint,
+                score_forward_tta_live,
+                score_forward_v5_tta_live,
+            )
 
             q_store_f = SpectrumStore(check_unsealed(query_store_dir))
             q_to_spectra = {int(q): [int(s) for s in sp] for q, sp in q_sub_eff.select("qid", "spectra").iter_rows()}
-            tta40, _, unm40, rep40 = score_forward_tta_live(
-                check_unsealed(ortho_ckpts.fwd40_ckpt),
-                mat_slate.select("qid", "smiles"),
-                q_to_spectra,
-                q_store_f,
-                device,
-                amp_dtype,
-                workers,
-                with_bilat=True,
-                pair_budget=int(ortho_cfg.fwd40_pair_budget),
-            )
-            tta_arr = np.asarray(tta40, dtype=np.float64)
-            unm_arr = np.asarray(unm40, dtype=np.float64)
-            bilat_arr = compute_fwd40_bilat(tta_arr, unm_arr, alpha_bilat=float(ortho_cfg.alpha_bilat))
+            fwd_ckpt_p = check_unsealed(ortho_ckpts.fwd40_ckpt)
+            if is_forward_v5_checkpoint(fwd_ckpt_p):
+                # Single-pass native bilateral_ll (`with_ppm_tta=False`) matched or beat 9-point
+                # delta_ppm EM across H1, NP500, and SwapGuard while avoiding 8 extra `_edge_op` calls/batch.
+                tta_v5, stock_v5, unm_v5, rep40 = score_forward_v5_tta_live(
+                    fwd_ckpt_p,
+                    mat_slate.select("qid", "smiles"),
+                    q_to_spectra,
+                    q_store_f,
+                    device,
+                    amp_dtype,
+                    workers,
+                    with_ppm_tta=False,
+                    pair_budget=int(ortho_cfg.fwd40_pair_budget),
+                )
+                tta_arr = np.asarray(stock_v5, dtype=np.float64)
+                unm_arr = np.asarray(unm_v5, dtype=np.float64)
+                bilat_arr = np.asarray(tta_v5, dtype=np.float64)
+                eng_key = "forward_v5_physics"
+            else:
+                tta40, _, unm40, rep40 = score_forward_tta_live(
+                    fwd_ckpt_p,
+                    mat_slate.select("qid", "smiles"),
+                    q_to_spectra,
+                    q_store_f,
+                    device,
+                    amp_dtype,
+                    workers,
+                    with_bilat=True,
+                    pair_budget=int(ortho_cfg.fwd40_pair_budget),
+                )
+                tta_arr = np.asarray(tta40, dtype=np.float64)
+                unm_arr = np.asarray(unm40, dtype=np.float64)
+                bilat_arr = compute_fwd40_bilat(tta_arr, unm_arr, alpha_bilat=float(ortho_cfg.alpha_bilat))
+                eng_key = "forward_v4_0_tta_bilat"
             for cname, arr in (("tta_ll", tta_arr), ("unm_sum", unm_arr), ("bilat", bilat_arr)):
                 if not np.isfinite(arr).all():
                     n_bad = int((~np.isfinite(arr)).sum())
-                    raise RuntimeError(f"v10.5 Forward-v4.0 TTA+bilat produced {n_bad}/{n_rows} nonfinite in {cname}")
+                    raise RuntimeError(f"v10.5 {eng_key} produced {n_bad}/{n_rows} nonfinite in {cname}")
             results["phys_fwd40_tta_ll"] = tta_arr
             results["phys_fwd40_unm_sum"] = unm_arr
             results["phys_fwd40_bilat"] = bilat_arr
             peak_vram_gib = max(peak_vram_gib, float(rep40.get("peak_vram_gib", 0.0)))
-            engines_tel["forward_v4_0_tta_bilat"] = {
+            engines_tel[eng_key] = {
                 **rep40,
                 "alpha_bilat": float(ortho_cfg.alpha_bilat),
                 "coverage": 1.0,
