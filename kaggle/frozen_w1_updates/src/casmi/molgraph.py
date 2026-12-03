@@ -46,13 +46,12 @@ _BOND_TYPES = {
 }
 
 
-def encode(smiles: str) -> np.ndarray:
-    """One structure's byte record (`EMPTY` if it has no usable graph).
+def encode_mol(mol: Chem.Mol | None) -> np.ndarray:
+    """One parsed molecule's byte record (`EMPTY` if it has no usable graph).
 
     Single-pass over ring info, atoms and bonds into one bytearray (2.6x faster than calling
     `atom_features` + `bond_features`, bit-equal output).
     """
-    mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return EMPTY
     n = mol.GetNumAtoms()
@@ -110,6 +109,11 @@ def encode(smiles: str) -> np.ndarray:
         out[fpos + 2] = 1 if b.IsInRing() else 0
         fpos += N_BOND_FEAT
     return np.frombuffer(out, dtype=np.uint8)
+
+
+def encode(smiles: str) -> np.ndarray:
+    """One structure's byte record (`EMPTY` if it has no usable graph)."""
+    return encode_mol(Chem.MolFromSmiles(smiles))
 
 
 def _graph_chunk(smiles: list[str]) -> tuple[np.ndarray, None, np.ndarray]:

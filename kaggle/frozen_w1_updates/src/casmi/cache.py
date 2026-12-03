@@ -41,7 +41,8 @@ import rdkit
 from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parents[2]
-CACHE = ROOT / "data/cache" / f"rdkit-{rdkit.__version__}"
+_CACHE_BASE = Path(os.environ["CASMI_CACHE_ROOT"]) if os.environ.get("CASMI_CACHE_ROOT") else ROOT / "data/cache"
+CACHE = _CACHE_BASE / f"rdkit-{rdkit.__version__}"
 
 
 @contextmanager
@@ -393,6 +394,36 @@ class KeyIndex:
 Groups = dict[str | None, dict[str, tuple[np.dtype, tuple[int, ...]]]]
 
 
+def wait_inverse_catalogue(timeout_s: float = 1800.0) -> Path | None:
+    """Return local inverse catalogue root once any async background mirror (`CASMI_INVERSE_CATALOGUE_WAIT`) finishes."""
+    source = os.environ.get("CASMI_INVERSE_CATALOGUE")
+    if not source:
+        return None
+    wait_path = os.environ.get("CASMI_INVERSE_CATALOGUE_WAIT")
+    if wait_path:
+        marker = Path(wait_path)
+        t0 = time.monotonic()
+        logged = False
+        while not marker.is_file():
+            if not logged:
+                print("inverse catalogue: waiting for background mirror to finish...", flush=True)
+                logged = True
+            if time.monotonic() - t0 > timeout_s:
+                print(f"inverse catalogue: wait timed out after {timeout_s:.0f}s; computing locally", flush=True)
+                return None
+            time.sleep(0.25)
+        try:
+            info = json.loads(marker.read_text())
+            if not info.get("ok"):
+                return None
+        except (OSError, ValueError):
+            return None
+        if logged:
+            print(f"inverse catalogue: mirror ready after {time.monotonic() - t0:.1f}s wait", flush=True)
+    root = Path(source)
+    return root if root.is_dir() else None
+
+
 class CSRCache:
     """Append-only memory-mapped records keyed by SMILES, as CSR column groups.
 
@@ -501,16 +532,16 @@ class CSRCache:
                 todo = sorted(set(want.to_list()) - set(found["smiles"].to_list()))
                 if todo:
                     n = len(self)
-                    source = os.environ.get("CASMI_INVERSE_CATALOGUE")
-                    if source and self.root.name in {"fp_morgan3-4096_ap2048_tt1024", "molgraph_a9_b3_max128",
+                    cat_root = wait_inverse_catalogue()
+                    if cat_root is not None and self.root.name in {"fp_morgan3-4096_ap2048_tt1024", "molgraph_a9_b3_max128",
                                                       "morgan2-2048"}:
                         from casmi.inverse.catalogue import MORGAN, plan, plan_morgan
 
                         workers = min(workers, 8)
                         if self.root.name == MORGAN:
-                            todo, prepared = plan_morgan(self, todo, chunk, workers, Path(source))
+                            todo, prepared = plan_morgan(self, todo, chunk, workers, cat_root)
                         else:
-                            prepared = plan(self, todo, chunk, workers, Path(source))
+                            prepared = plan(self, todo, chunk, workers, cat_root)
                     else:
                         prepared = self.plan(todo, chunk, workers)
                     self._append(todo, n, workers, chunk, commit_rows, *prepared)
@@ -594,6 +625,72 @@ class CSRCache:
             if pending:
                 commit()
         self._refresh_keys(min(workers, 8), self.KEY_TAIL)
+
+    @contextmanager
+    def stream_writer(self, workers: int, commit_rows: int = 1 << 20):
+        """Context manager yielding `write(smiles_chunk, values, lengths)` under the cache's lock.
+
+        Enables a single fused worker pool (`casmi.stage1_fast.prepopulate_stage1_caches`) to stream
+        records into multiple `CSRCache` stores simultaneously without re-parsing SMILES or re-hashing keys.
+        """
+        with locked(self.root / "lock"):
+            n = len(self)
+            (self.root / "index").mkdir(parents=True, exist_ok=True)
+            ends, sizes = {}, {}
+            for group, cols in self.groups.items():
+                if group is None:
+                    ends[group] = n
+                else:
+                    path = self.root / f"{group}.bin"
+                    ends[group] = int(np.fromfile(path, np.int64, count=1, offset=8 * n)[0]) if n else 0
+                    sizes[group] = 8 * (n + 1)
+                for name, (dtype, shape) in cols.items():
+                    sizes[name] = ends[group] * dtype.itemsize * int(np.prod(shape))
+            pending: list[str] = []
+            wrote_any = False
+            with ExitStack() as stack:
+                streams = {k: stack.enter_context(open(self.root / f"{k}.bin", "ab")) for k in sizes}
+                for k, f in streams.items():
+                    f.truncate(sizes[k])
+
+                def commit() -> None:
+                    nonlocal n
+                    if not pending:
+                        return
+                    for f in streams.values():
+                        f.flush()
+                        os.fsync(f.fileno())
+                    write_part(pl.DataFrame({"smiles": pending, "row": np.arange(n, n + len(pending))}, schema=self.INDEX_SCHEMA),
+                               self.root / "index" / f"{n:012d}.parquet")
+                    n += len(pending)
+                    pending.clear()
+
+                def write(chunk_smiles: list[str], values: dict, lengths: dict) -> None:
+                    nonlocal wrote_any
+                    rows = len(chunk_smiles)
+                    if not rows:
+                        return
+                    wrote_any = True
+                    for group, cols in self.groups.items():
+                        entries = rows if group is None else int(np.sum(lengths[group]))
+                        assert group is None or len(lengths[group]) == rows
+                        assert all(len(values[name]) == entries for name in cols), f"{self.root.name}: malformed chunk"
+                    for group, cols in self.groups.items():
+                        for name, (dtype, _) in cols.items():
+                            streams[name].write(np.ascontiguousarray(values[name], dtype))
+                        if group is not None:
+                            lens = np.asarray(lengths[group], np.int64)
+                            streams[group].write((ends[group] + np.cumsum(lens)).tobytes())
+                            ends[group] += int(lens.sum())
+                    pending.extend(chunk_smiles)
+                    if len(pending) >= commit_rows:
+                        commit()
+
+                yield write
+                if pending:
+                    commit()
+            if wrote_any:
+                self._refresh_keys(min(workers, 8), self.KEY_TAIL)
 
 
 def _fingerprint_columns(fingerprint_chunk: Callable, smiles: list[str]) -> tuple[dict, dict]:

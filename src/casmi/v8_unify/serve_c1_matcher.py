@@ -180,7 +180,9 @@ def build_live_c1_pairs(
         ik_expr = pl.col("ik14").cast(pl.String)
         ref_key_series = ref_valid_keys["key"].implode()
         key_expr = (
-            pl.when(mk_expr.is_not_null() & (mk_expr.str.len_bytes() == 14) & mk_expr.is_in(ref_key_series))
+            pl.when(mk_expr.is_not_null() & mk_expr.str.starts_with("~"))
+            .then(mk_expr)
+            .when(mk_expr.is_not_null() & (mk_expr.str.len_bytes() == 14) & mk_expr.is_in(ref_key_series))
             .then(mk_expr)
             .when(ik_expr.is_not_null() & (ik_expr.str.len_bytes() == 14))
             .then(ik_expr)

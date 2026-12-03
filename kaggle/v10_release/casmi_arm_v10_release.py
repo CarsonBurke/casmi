@@ -164,14 +164,70 @@ print(json.dumps({
 """
 
 
+_FIND_SKIP_DIRS = frozenset({
+    "__pycache__", "src", "wheels", "data", "engines", "specuni", "c1_matcher",
+    "specembed", "library_open_v2", "library_gnps", "stage_a_fast",
+    "keys", "formula", "treecross", "configs", "spectra_store", "run", "f0", "aprime",
+})
+_FIND_CACHE: dict[tuple[str, tuple[tuple[str, int], ...]], dict[str, list[Path]]] = {}
+
+
+def _input_dir_signature(root: Path) -> tuple[tuple[str, int], ...]:
+    try:
+        entries = []
+        with os.scandir(root) as it:
+            for e in it:
+                try:
+                    entries.append((e.name, e.stat(follow_symlinks=False).st_mtime_ns))
+                except OSError:
+                    entries.append((e.name, 0))
+        entries.sort()
+        return tuple(entries)
+    except OSError:
+        return ()
+
+
+def _scan_input_markers(root: Path) -> dict[str, list[Path]]:
+    """Single pruned scandir walk over `root` caching all top-level/manifest filenames (avoids 17+ recursive gcsfuse globs)."""
+    sig = _input_dir_signature(root)
+    cache_key = (str(root), sig)
+    if (cached := _FIND_CACHE.get(cache_key)) is not None:
+        return cached
+    index: dict[str, list[Path]] = {}
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth >= 1 and (name in _FIND_SKIP_DIRS or name.startswith("payload-")):
+                            continue
+                        if depth < 6:
+                            stack.append((Path(entry.path), depth + 1))
+                    else:
+                        index.setdefault(name, []).append(Path(entry.path))
+        except OSError:
+            continue
+    for hits in index.values():
+        hits.sort()
+    _FIND_CACHE.clear()
+    _FIND_CACHE[cache_key] = index
+    return index
+
+
 def find(name: str, required: bool = True) -> Path | None:
     """By name anywhere under the input root: mount paths differ between competition and dataset versions."""
-    hits = sorted(glob.glob(f"{INPUT}/**/{name}", recursive=True))
+    hits = _scan_input_markers(INPUT).get(name, [])
+    if not hits and required:
+        # Fallback to full recursive glob only if a required file lives inside a normally-pruned payload subdir.
+        hits = [Path(h) for h in sorted(glob.glob(f"{INPUT}/**/{name}", recursive=True))]
     if len(hits) > 1:
-        raise ValueError(f"multiple {name} files under {INPUT}: {hits}")
+        raise ValueError(f"multiple {name} files under {INPUT}: {[str(h) for h in hits]}")
     if required and not hits:
         raise FileNotFoundError(f"{name} not found under {INPUT}")
-    return Path(hits[0]) if hits else None
+    return hits[0] if hits else None
 
 
 class MountLane:
@@ -209,27 +265,53 @@ class MountLane:
 LANE = MountLane(INPUT)
 
 
+def _copy_streamed(src: Path, dst: Path, *, compute_sha256: bool = False) -> tuple[int, str | None]:
+    """Copy `src` to `dst` in one large-block (`COPY_BLOCK`) sequential stream, optionally hashing SHA-256 inline."""
+    digest = hashlib.sha256() if compute_sha256 else None
+    total = 0
+    with src.open("rb", buffering=0) as i, dst.open("wb", buffering=COPY_BLOCK) as o:
+        with contextlib.suppress(OSError, AttributeError):
+            os.posix_fadvise(i.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+        while chunk := i.read(COPY_BLOCK):
+            if digest is not None:
+                digest.update(chunk)
+            o.write(chunk)
+            total += len(chunk)
+    shutil.copymode(src, dst)
+    return total, (digest.hexdigest() if digest is not None else None)
+
+
 def localize(bundles: dict[str, Path], skip: dict[str, tuple[str, ...]] | None = None,
-             only: dict[str, tuple[str, ...]] | None = None) -> dict[str, Path]:
-    """Each attached bundle copied whole to `TREE / "input" / name`, one file at a time in one sequential read each,
+             only: dict[str, tuple[str, ...]] | None = None,
+             hash_bundles: frozenset[str] = frozenset(),
+             digests_out: dict[str, dict[str, str]] | None = None) -> dict[str, Path]:
+    """Each attached bundle copied whole to `TREE / "input" / name`, one file at a time in one large sequential read each,
     with its modes; files under a `skip` prefix are left out, and `only` keeps just those files (e.g. competition
-    test.parquet + sample_submission.csv, skipping 3 GB train.parquet)."""
+    test.parquet + sample_submission.csv, skipping 3 GB train.parquet). Bundles in `hash_bundles` are SHA-256 hashed
+    inline during the copy (stored into `digests_out`) so `verify()` never re-reads gigabytes from disk."""
     skip, only = skip or {}, only or {}
     local, moved, t0 = {}, 0, time.monotonic()
     for name, root in bundles.items():
         dst = TREE / "input" / name
         dst.mkdir(parents=True, exist_ok=True)
+        do_hash = name in hash_bundles and digests_out is not None
+        bundle_digests: dict[str, str] = {}
         files = sorted(root.rglob("*")) if name not in only else [root / rel for rel in only[name] if (root / rel).exists()]
         for f in files:
             rel = f.relative_to(root)
-            if any(rel.as_posix().startswith(prefix) for prefix in skip.get(name, ())):
+            rel_posix = rel.as_posix()
+            if any(rel_posix.startswith(prefix) for prefix in skip.get(name, ())):
                 continue
             if f.is_dir():
                 (dst / rel).mkdir(parents=True, exist_ok=True)
                 continue
             (dst / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(f, dst / rel)
-            moved += f.stat().st_size
+            nbytes, sha = _copy_streamed(f, dst / rel, compute_sha256=do_hash)
+            moved += nbytes
+            if sha is not None:
+                bundle_digests[rel_posix] = sha
+        if do_hash and digests_out is not None:
+            digests_out[name] = bundle_digests
         local[name] = dst
     seconds = time.monotonic() - t0
     stamp(f"bundles localized: {', '.join(local)}, {moved / 1e9:.1f} GB in {seconds:.0f} s "
@@ -244,9 +326,11 @@ def unlocalized(tree: Path, values: list[str] = ()) -> list[str]:
     return hits + [v for v in values if root in v or v == root.rstrip("/")]
 
 
-def verify(root: Path, what: str = "writer release", streamed: frozenset[str] = frozenset()) -> None:
+def verify(root: Path, what: str = "writer release", streamed: frozenset[str] = frozenset(),
+           precomputed: dict[str, str] | None = None) -> None:
     """A staged bundle's files are the ones staged (`casmi-release.json`: sha256 and size of each). Those `streamed`
-    are only checked present: their reader hashes them as it reads them (`unpack`), so they are read once."""
+    are only checked present: their reader hashes them as it reads them (`unpack`), so they are read once.
+    `precomputed` supplies `{rel_posix: sha256}` computed inline during `localize()` to avoid a redundant disk read."""
     expected = json.loads((root / "casmi-release.json").read_text())["files"]
     actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} - {"casmi-release.json", "dataset-metadata.json"}
     if actual != set(expected):
@@ -254,9 +338,16 @@ def verify(root: Path, what: str = "writer release", streamed: frozenset[str] = 
     for name, receipt in expected.items():
         if name in streamed:
             continue
-        with (root / name).open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != receipt["sha256"]:
-                raise ValueError(f"{what}: SHA256 mismatch for {name}")
+        dst_f = root / name
+        if "bytes" in receipt and dst_f.stat().st_size != receipt["bytes"]:
+            raise ValueError(f"{what}: size mismatch for {name}: got {dst_f.stat().st_size}, expected {receipt['bytes']}")
+        if precomputed is not None and name in precomputed:
+            obs_sha = precomputed[name]
+        else:
+            with dst_f.open("rb") as stream:
+                obs_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        if obs_sha != receipt["sha256"]:
+            raise ValueError(f"{what}: SHA256 mismatch for {name}")
 
 
 def stamp(what: str) -> None:
@@ -562,17 +653,35 @@ print(json.dumps({"queries": len(m), **tally}))
 
 def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading.Thread | None, dict[str, str]]:
     """Start mirroring the inverse catalogue `env` names (`inverse_catalogue_env`, a Kaggle mount) to local disk,
-    only the records of the test's mass windows (`MIRROR`), holding `LANE` so gcsfuse serves one sequential stream."""
+    only the records of the test's mass windows (`MIRROR`), holding `LANE` so gcsfuse serves one sequential stream.
+
+    Writes an atomic readiness sentinel (`CASMI_INVERSE_CATALOGUE_WAIT`) on completion (success or failure) so
+    `w1.py` can start early CPU phases (candidates, prior, seeds, edits, identities) immediately in parallel and
+    only wait when `fp_cache` actually reads the mirrored catalogue.
+    """
     ready: dict[str, str] = {}
     if not env:
         return None, ready
     dest = tree / "data/inverse-catalogue"
+    wait_marker = tree / "data/.inverse-catalogue.ready.json"
+    wait_marker.parent.mkdir(parents=True, exist_ok=True)
+    wait_marker.unlink(missing_ok=True)
+    ready.update(env, CASMI_INVERSE_CATALOGUE=str(dest), CASMI_INVERSE_CATALOGUE_WAIT=str(wait_marker))
+
+    def _mark(ok: bool) -> None:
+        tmp = wait_marker.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ok": ok, "dest": str(dest)}) + "\n")
+        tmp.replace(wait_marker)
 
     def copy() -> None:
-        with LANE.held("inverse catalogue mirror"):
-            _copy()
+        ok = False
+        try:
+            with LANE.held("inverse catalogue mirror"):
+                ok = _copy()
+        finally:
+            _mark(ok)
 
-    def _copy() -> None:
+    def _copy() -> bool:
         t0 = time.monotonic()
         done = subprocess.run([sys.executable, "-c", MIRROR, env["CASMI_INVERSE_CATALOGUE"], str(dest),
                                env["CASMI_INVERSE_CATALOGUE_SHA256"], str(test), str(tree / "data/db/structures.parquet"),
@@ -582,12 +691,12 @@ def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading
         if done.returncode:
             stamp(f"inverse catalogue mirror FAILED (exit {done.returncode}, {seconds:.0f} s): {done.stderr[-2000:]}; "
                   "the inverse features are computed")
-            return
+            return False
         tally = json.loads(done.stdout.strip().splitlines()[-1])
-        ready.update(env, CASMI_INVERSE_CATALOGUE=str(dest))
         moved = tally["bytes"]
         stamp(f"inverse catalogue mirror LOADED: {moved / 1e9:.1f} GB in {seconds:.0f} s ({moved / max(seconds, 1e-3) / 1e6:.0f} "
               f"MB/s; {json.dumps(tally)})")
+        return True
 
     thread = threading.Thread(target=copy, name="catalogue-mirror", daemon=True)
     thread.start()
@@ -963,28 +1072,32 @@ def atomic_publish(candidate: Path, out: Path, expected_sha256: str, expected_by
         raise
 
 
-def localize_v7_ortho_engines(v7_root: Path, *, include_formula_head: bool = False) -> Path:
-    """Copy minimal pure-physics (+ optional FormulaHead ±20ppm) files from `casmi-package-v7` with strict SHA-256 verification."""
+def localize_v7_ortho_engines(
+    v7_root: Path,
+    *,
+    include_ortho: bool = True,
+    include_formula_head: bool = False,
+) -> Path:
+    """Copy minimal pure-physics and/or FormulaHead ±20ppm files from `casmi-package-v7` with inline SHA-256 verification."""
     t0 = time.monotonic()
     moved = 0
     v7_files_manifest = json.loads((v7_root / V7_PACKAGE).read_text()).get("files", {})
     pkg_local = TREE / "input/package-v7"
     pkg_local.mkdir(parents=True, exist_ok=True)
-    needed = V7_ORTHO_NEEDED + (V7_FORMULA_HEAD_NEEDED if include_formula_head else ())
+    needed = (V7_ORTHO_NEEDED if include_ortho else ()) + (V7_FORMULA_HEAD_NEEDED if include_formula_head else ())
     for rel in needed:
         src = v7_root / rel
         if not src.is_file():
             raise FileNotFoundError(f"Missing required package-v7 asset file: {src}")
         dst = pkg_local / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        if rel in v7_files_manifest:
+        need_sha = rel in v7_files_manifest
+        nbytes, obs_sha = _copy_streamed(src, dst, compute_sha256=need_sha)
+        if need_sha:
             expected = v7_files_manifest[rel]
-            with dst.open("rb") as fh:
-                obs_sha = hashlib.file_digest(fh, "sha256").hexdigest()
-            if dst.stat().st_size != expected["bytes"] or obs_sha != expected["sha256"]:
+            if dst.stat().st_size != expected["bytes"] or nbytes != expected["bytes"] or obs_sha != expected["sha256"]:
                 raise ValueError(f"package-v7 SHA256 mismatch after localize for {rel}")
-        moved += dst.stat().st_size
+        moved += nbytes
     stamp(f"package-v7 assets localized ({len(needed)} files): {moved / 1e6:.1f} MB in {time.monotonic() - t0:.1f}s")
     return pkg_local
 
@@ -1029,7 +1142,11 @@ def run_v10_release_stage(
             with LANE.held("package-v7 ortho/fh localize"):
                 v7_marker = find(V7_PACKAGE)
                 assert v7_marker is not None
-                pkg_v7_local = localize_v7_ortho_engines(v7_marker.parent, include_formula_head=fh_enabled)
+                pkg_v7_local = localize_v7_ortho_engines(
+                    v7_marker.parent,
+                    include_ortho=ortho_enabled,
+                    include_formula_head=fh_enabled,
+                )
             stray_v7 = unlocalized(pkg_v7_local, [str(pkg_v7_local)])
             if stray_v7:
                 raise RuntimeError(f"Fail-fast mount guard tripped for package-v7: {stray_v7[:3]}")
@@ -1087,6 +1204,7 @@ def run_v10_release_stage(
             "--chunk-k", str(v10_header.get("chunk_k", 32)),
             "--batch-queries", str(v10_header.get("batch_queries", 2)),
             "--max-scans", str(v10_header.get("max_scans", 16)),
+            "--quarantine" if bool(v10_header.get("quarantine", False)) else "--no-quarantine",
         ]
         if v10_header.get("c1_min_prob") is not None:
             cmd.extend(["--c1-min-prob", str(v10_header["c1_min_prob"])])
@@ -1215,17 +1333,20 @@ def main() -> None:
         bundles = {"competition": raw_test.parent, "assets": raw_assets, "overlay": raw_overlay, "writer": raw_writer}
         if v10_marker is not None:
             bundles["v10-release"] = v10_marker.parent
+        bundle_digests: dict[str, dict[str, str]] = {}
         local = localize(
             bundles,
             only={"competition": ("test.parquet", "sample_submission.csv")},
             skip={"assets": ("data/models/",)} if (raw_overlay / "data/models").exists() else None,
+            hash_bundles=frozenset({"writer", "v10-release"}),
+            digests_out=bundle_digests,
         )
         test = local["competition"] / "test.parquet"
         assets, overlay, writer = local["assets"], local["overlay"], local["writer"]
         v10_local = local.get("v10-release")
-        verify(writer)
+        verify(writer, precomputed=bundle_digests.get("writer"))
         if v10_local is not None:
-            verify(v10_local, "v10-release bundle")
+            verify(v10_local, "v10-release bundle", precomputed=bundle_digests.get("v10-release"))
         header = json.loads((writer / "casmi-writer.json").read_text())
         wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
         subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
@@ -1294,15 +1415,20 @@ def main() -> None:
         run("casmi.data.test_set", "--src", commit_subset(header, hardened, rerun, check))
         stamp("test set converted")
         mount_entropy_reference(w1_header, overlay, assets, TREE)
-        if mirroring is not None:
+        can_wait_async = v10_local is not None and (v10_local / "stage_a_fast/overlay/src/casmi/cache.py").is_file()
+        if mirroring is not None and not can_wait_async:
             mirroring.join()
         if strays := unlocalized(TREE):
             stamp(f"WARNING: unlocalized mount symlinks ({len(strays)}): {strays[:3]}")
+        # When stage_a_fast is applied, w1.py spends ~400s in candidates/prior/seeds/edits/identities before
+        # fp_cache reads the inverse catalogue; cache.py waits on CASMI_INVERSE_CATALOGUE_WAIT only then.
         run(w1_script, "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
             "--workers", workers, *([] if probe is None else ["--probe", probe]),
             *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
             "--workers", workers, "--out", out, module=False,
             extra_env={**catalogue, **domains})
+        if mirroring is not None and mirroring.is_alive():
+            mirroring.join()
         stamp("fsi-fix base stage complete; starting v10-release stage")
         run_v10_release_stage(
             work=work,
