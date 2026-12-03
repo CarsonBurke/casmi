@@ -43,9 +43,40 @@ import rdkit
 from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _default_cache_root(root: Path = ROOT) -> Path:
+    """Resolve the shared cache root, avoiding empty shadow caches inside git worktrees.
+
+    `CASMI_CACHE_ROOT` always wins (used by pytest for isolated temp caches). Otherwise, if `root`
+    is a git worktree whose local `data` is not a symlink to the main repo, share the main repo's
+    `data/cache` when present so worktrees never silently recompute cold RDKit stores.
+    """
+    env = os.environ.get("CASMI_CACHE_ROOT")
+    if env:
+        return Path(env)
+    data_dir = root / "data"
+    local_cache = data_dir / "cache"
+    if not data_dir.is_symlink() and not local_cache.exists():
+        git_marker = root / ".git"
+        if git_marker.is_file():
+            try:
+                line = git_marker.read_text(encoding="utf-8").strip()
+                if line.startswith("gitdir:"):
+                    gd = Path(line.split(":", 1)[1].strip())
+                    gd = (root / gd).resolve() if not gd.is_absolute() else gd.resolve()
+                    if gd.parent.name == "worktrees" and gd.parent.parent.name == ".git":
+                        main_cache = gd.parent.parent.parent / "data/cache"
+                        if main_cache.is_dir():
+                            return main_cache
+            except OSError:
+                pass
+    return local_cache
+
+
 # CASMI_CACHE_ROOT stands in for data/cache (the test suite points it at a private directory before anything imports
 # casmi, so every module's cache paths, and every subprocess's, derive from it). Not resolved: a link stays a link.
-CACHE = Path(os.environ.get("CASMI_CACHE_ROOT") or ROOT / "data/cache") / f"rdkit-{rdkit.__version__}"
+CACHE = _default_cache_root(ROOT) / f"rdkit-{rdkit.__version__}"
 
 
 @contextmanager

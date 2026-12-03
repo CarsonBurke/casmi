@@ -5905,3 +5905,14 @@ Built by `casmi.specuni.expanded_data.build_tanimoto_hard_index` (`31.3s` wall, 
 `2.64 GiB` peak anon) and consumed by `V4ExpandedBagSource.load(use_tanimoto_hard=True)`
 (`SpecUni v18-stepchange`, [Experiment](experiments/2026-12-01_specuni_v18-stepchange.md)).
 
+## SpecUni Per-Model Evaluation Score Cache
+
+`data/cache/specuni_eval_scores/` (honors `CASMI_CACHE_ROOT`; ~1–5 MiB per `(model, panel)` `.npz`)
+caches per-model `score_v10_native_specuni` outputs (`rag`, `norag`, `fwd`, `p_absent`, `meta_json`)
+content-addressed by `(inference_code_digest, ckpt_sha256, packed_dir+spectra_dir+slate_digest,
+sidecar_digest, c1_digest, eval_cfg_sig)` so adding one new SpecUni checkpoint to an ensemble
+re-scores only the new model while invalidating automatically on any input or inference code change.
+Written atomically and read by `casmi.v10_native.serve.score_v10_native_specuni` (enabled by default
+in `scripts/v10_native/eval_h1_np500_w1.py`, disable via `--no-model-cache`).
+[Experiment](experiments/2026-12-03_makefast_specuni-serve-speedup.md)
+

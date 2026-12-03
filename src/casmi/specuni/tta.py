@@ -29,6 +29,7 @@ from casmi.e2s.gpumatch import expand, segments
 from casmi.forward.kinetics import peak_features as gpu_peak_features
 from casmi.isoformer.library_data import LibraryEvidence
 from casmi.specuni.data import (
+    SharedChunkContext,
     build_gpu_mol_graph_aux,
     build_head2_frags_from_head1,
     build_spec_bag_tensors_gpu,
@@ -157,22 +158,10 @@ def run_specuni_tta_from_raw(
     tta_cfg: SpecUniTTAConfig | None = None,
     chunk_k: int = 32,
     hits: int = 4,
+    shared_ctx: SharedChunkContext | None = None,
 ) -> SpecUniTTAOut:
     """Run ONE shared-trunk pass returning BOTH stock and `SpecUni-TTA` (NoRAG + optional RAG) scores."""
     cfg_tta = tta_cfg or SpecUniTTAConfig()
-    batch, physical = expand(raw, shape)
-    if "peak_feat" not in batch:
-        s_peaks = raw["s_peaks"].long()
-        up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
-        up_feat = gpu_peak_features(
-            raw["p_mz"].double(),
-            raw["p_w"].float(),
-            up_spec,
-            raw["s_pmz"].double(),
-            s_peaks,
-        )
-        up_feat = torch.where(up_valid[:, None], up_feat, torch.zeros_like(up_feat))
-        batch["peak_feat"] = up_feat[physical["peak_u"].long()]
     cand_mol = meta["cand_mol"]
     cand_valid = meta["cand_valid"]
     dev = cand_mol.device
@@ -180,29 +169,64 @@ def run_specuni_tta_from_raw(
     S = int(shape.spectra)
     Q = int(shape.peaks)
     G = int(meta["group_bag"].shape[0])
+    inst_valid = meta["inst_valid"]
+    inst_cand = meta["inst_to_cand"]
+
+    if shared_ctx is not None:
+        batch = shared_ctx.batch
+        physical = shared_ctx.physical
+        mol_bond_adj = shared_ctx.mol_bond_adj
+        mol_is_hetero = shared_ctx.mol_is_hetero
+        mol_n_frags = shared_ctx.mol_n_frags
+        u_atom_cand = shared_ctx.u_atom_cand
+        row_wl_u = shared_ctx.row_wl_u
+        precomputed_match = shared_ctx.precomputed_match
+        precomputed_form_atoms = shared_ctx.form_atoms
+        precomputed_spd_arom = shared_ctx.mol_spd_arom
+    else:
+        batch, physical = expand(raw, shape)
+        if "peak_feat" not in batch:
+            s_peaks = raw["s_peaks"].long()
+            up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
+            up_feat = gpu_peak_features(
+                raw["p_mz"].double(),
+                raw["p_w"].float(),
+                up_spec,
+                raw["s_pmz"].double(),
+                s_peaks,
+            )
+            up_feat = torch.where(up_valid[:, None], up_feat, torch.zeros_like(up_feat))
+            batch["peak_feat"] = up_feat[physical["peak_u"].long()]
+        mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=model.cfg.a_max)
+        u_atom_cand, row_wl_u = compute_wl_for_unified_batch(
+            raw, shape, cand_mol, cand_valid, meta["inst_to_bag"], inst_cand, inst_valid, a_max=model.cfg.a_max
+        )
+        precomputed_match = None
+        precomputed_form_atoms = None
+        precomputed_spd_arom = None
 
     # 1. Shared Molecule Trunk ONCE (O(N_mol))
-    mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=model.cfg.a_max)
     mol_out = model.encode_molecules_once(
         batch,
         meta["physchem"],
         mol_bond_adj=mol_bond_adj,
         mol_is_hetero=mol_is_hetero,
-    )
-
-    # 2. Zero-RDKit WL uniqueness ONCE
-    u_atom_cand, row_wl_u = compute_wl_for_unified_batch(
-        raw, shape, cand_mol, cand_valid, meta["inst_to_bag"], meta["inst_to_cand"], meta["inst_valid"], a_max=model.cfg.a_max
+        precomputed_spd_arom=precomputed_spd_arom,
     )
 
     # 3. Stock Head 1 ONCE (with TTA cache for 1.5 ms delta_ppm views!)
     fwd_ev = model.run_head1_forward(
-        mol_out, batch, physical, edges=shape.edges, hits=hits, row_wl_u=row_wl_u, return_tta_cache=True
+        mol_out,
+        batch,
+        physical,
+        edges=shape.edges,
+        hits=hits,
+        row_wl_u=row_wl_u,
+        return_tta_cache=True,
+        precomputed_match=precomputed_match,
     )
 
     # 3b. Head-1 Query-Shared `delta_ppm` Bayesian Marginalization IMMEDIATELY so `_tta_*` cache is freed before Head 2!
-    inst_valid = meta["inst_valid"]
-    inst_cand = meta["inst_to_cand"]
     with torch.autocast(dev.type, enabled=False):
         ll_0 = _aggregate_inst_to_bag_cand(
             fwd_ev["bilateral_ll"], meta["inst_to_bag"], inst_cand, inst_valid, cand_valid
@@ -232,59 +256,78 @@ def run_specuni_tta_from_raw(
         ll_fwd_tta = torch.where(cand_valid, ll_fwd_tta, torch.zeros_like(ll_fwd_tta))
 
     # Free Head-1 TTA cache tensors immediately BEFORE Head 2/3 to keep peak FP16 VRAM < 5 GiB!
-    for k in ("_tta_log_p_all", "_tta_row_logits_k", "_tta_live", "_tta_log_pi", "_tta_f_obs"):
+    for k in (
+        "_tta_log_p_all",
+        "_tta_row_logits_k",
+        "_tta_live",
+        "_tta_log_pi",
+        "_tta_f_obs",
+        "_tta_smooth_log_m",
+        "_tta_match_tup",
+    ):
         fwd_ev.pop(k, None)
 
     # 4. Dense spectrum bag + alignment tensors ONCE
-    if "sb_mz" in meta and "peak_scan_local" in meta:
-        spec_batch = {k[3:]: v for k, v in meta.items() if k.startswith("sb_")}
-        peak_scan_local = meta["peak_scan_local"]
+    if shared_ctx is not None:
+        spec_batch = shared_ctx.spec_batch
+        group_inst = shared_ctx.group_inst
+        group_valid = shared_ctx.group_valid
+        gpeak_group = shared_ctx.gpeak_group
+        gpeak_valid = shared_ctx.gpeak_valid
+        gp_idx = shared_ctx.gp_idx
+        rep_inst = shared_ctx.rep_inst
+        rep_gp = shared_ctx.rep_gp
+        grid_peak_idx = shared_ctx.grid_peak_idx
     else:
-        spec_batch, peak_scan_local = build_spec_bag_tensors_gpu(
-            raw, shape, meta["bag_scans"], meta["bag_s_valid"], p_max=model.cfg.p_max, s_max=model.cfg.s_max
+        if "sb_mz" in meta and "peak_scan_local" in meta:
+            spec_batch = {k[3:]: v for k, v in meta.items() if k.startswith("sb_")}
+            peak_scan_local = meta["peak_scan_local"]
+        else:
+            spec_batch, peak_scan_local = build_spec_bag_tensors_gpu(
+                raw, shape, meta["bag_scans"], meta["bag_s_valid"], p_max=model.cfg.p_max, s_max=model.cfg.s_max
+            )
+
+        inst_group = meta["inst_group"]
+
+        gi_flat = torch.full(((G + 1) * C,), S - 1, dtype=torch.long, device=dev)
+        gv_flat = torch.zeros(((G + 1) * C,), dtype=torch.bool, device=dev)
+        slot_id = torch.where(inst_valid, inst_group.clamp(0, G) * C + inst_cand.clamp(0, C - 1), G * C)
+        gi_flat.scatter_(0, slot_id, torch.where(inst_valid, torch.arange(S, device=dev), S - 1))
+        gv_flat.scatter_(0, slot_id, inst_valid & (inst_group < G))
+        group_inst = gi_flat[: G * C].view(G, C)
+        group_valid = gv_flat[: G * C].view(G, C) & meta["group_real"][:, None]
+
+        s_peaks = raw["s_peaks"].long()
+        g_npk = torch.where(meta["group_real"], s_peaks[meta["group_spec"].clamp(0, shape.uspectra - 1)], 0)
+        gpeaks_cap = int(meta["gpeaks_cap"]) if "gpeaks_cap" in meta else max(int(g_npk.sum().item()), 1)
+        gpeak_group, gpeak_local, gpeak_valid, _ = segments(g_npk, gpeaks_cap)
+
+        inst_isp = torch.where(inst_valid, raw["i_spec"].long(), 0)
+        inst_npk = torch.where(inst_valid, s_peaks[inst_isp], 0)
+        inst_pstart = torch.cumsum(inst_npk, dim=0) - inst_npk
+
+        inst_rk = group_inst[gpeak_group, :]
+        gp_idx = (inst_pstart[inst_rk] + gpeak_local[:, None]).clamp(max=Q - 1)
+        first_v = group_valid.float().argmax(dim=-1)
+        rep_inst = group_inst[torch.arange(G, device=dev), first_v]
+        rep_gp = gp_idx[torch.arange(gpeaks_cap, device=dev), first_v[gpeak_group]]
+
+        s_cap = int(meta["bag_s_valid"].shape[1])
+        bs_to_g = meta["bs_to_g"]
+        p_spos = peak_scan_local[..., 0]
+        p_loc = peak_scan_local[..., 1]
+        p_has = p_spos >= 0
+        b_ar = torch.arange(B_q, device=dev)[:, None]
+        p_gid = torch.where(p_has, bs_to_g[b_ar, p_spos.clamp(0, s_cap - 1)], -1)
+        p_gid_ok = p_gid >= 0
+        p_inst = group_inst[p_gid.clamp(0, G - 1)]
+        p_flat = (inst_pstart[p_inst] + p_loc[:, :, None].clamp(min=0)).clamp(0, Q - 1)
+        P_cur = spec_batch["mz"].shape[1]
+        grid_peak_idx = torch.where(
+            p_gid_ok[:, None, :] & cand_valid[:, :, None],
+            p_flat.transpose(1, 2),
+            torch.full((B_q, C, P_cur), -1, dtype=torch.long, device=dev),
         )
-
-    inst_group = meta["inst_group"]
-
-    gi_flat = torch.full(((G + 1) * C,), S - 1, dtype=torch.long, device=dev)
-    gv_flat = torch.zeros(((G + 1) * C,), dtype=torch.bool, device=dev)
-    slot_id = torch.where(inst_valid, inst_group.clamp(0, G) * C + inst_cand.clamp(0, C - 1), G * C)
-    gi_flat.scatter_(0, slot_id, torch.where(inst_valid, torch.arange(S, device=dev), S - 1))
-    gv_flat.scatter_(0, slot_id, inst_valid & (inst_group < G))
-    group_inst = gi_flat[: G * C].view(G, C)
-    group_valid = gv_flat[: G * C].view(G, C) & meta["group_real"][:, None]
-
-    s_peaks = raw["s_peaks"].long()
-    g_npk = torch.where(meta["group_real"], s_peaks[meta["group_spec"].clamp(0, shape.uspectra - 1)], 0)
-    gpeaks_cap = int(meta["gpeaks_cap"]) if "gpeaks_cap" in meta else max(int(g_npk.sum().item()), 1)
-    gpeak_group, gpeak_local, gpeak_valid, _ = segments(g_npk, gpeaks_cap)
-
-    inst_isp = torch.where(inst_valid, raw["i_spec"].long(), 0)
-    inst_npk = torch.where(inst_valid, s_peaks[inst_isp], 0)
-    inst_pstart = torch.cumsum(inst_npk, dim=0) - inst_npk
-
-    inst_rk = group_inst[gpeak_group, :]
-    gp_idx = (inst_pstart[inst_rk] + gpeak_local[:, None]).clamp(max=Q - 1)
-    first_v = group_valid.float().argmax(dim=-1)
-    rep_inst = group_inst[torch.arange(G, device=dev), first_v]
-    rep_gp = gp_idx[torch.arange(gpeaks_cap, device=dev), first_v[gpeak_group]]
-
-    s_cap = int(meta["bag_s_valid"].shape[1])
-    bs_to_g = meta["bs_to_g"]
-    p_spos = peak_scan_local[..., 0]
-    p_loc = peak_scan_local[..., 1]
-    p_has = p_spos >= 0
-    b_ar = torch.arange(B_q, device=dev)[:, None]
-    p_gid = torch.where(p_has, bs_to_g[b_ar, p_spos.clamp(0, s_cap - 1)], -1)
-    p_gid_ok = p_gid >= 0
-    p_inst = group_inst[p_gid.clamp(0, G - 1)]
-    p_flat = (inst_pstart[p_inst] + p_loc[:, :, None].clamp(min=0)).clamp(0, Q - 1)
-    P_cur = spec_batch["mz"].shape[1]
-    grid_peak_idx = torch.where(
-        p_gid_ok[:, None, :] & cand_valid[:, :, None],
-        p_flat.transpose(1, 2),
-        torch.full((B_q, C, P_cur), -1, dtype=torch.long, device=dev),
-    )
 
     frag_code, frag_stat, frag_atoms = build_head2_frags_from_head1(
         fwd_ev,
@@ -295,6 +338,7 @@ def run_specuni_tta_from_raw(
         cand_valid,
         a_max=model.cfg.a_max,
         use_real_frag_atoms=model.cfg.use_real_frag_atoms,
+        precomputed_form_atoms=precomputed_form_atoms,
     )
 
     # 5. Stock forward (NoRAG) ONCE

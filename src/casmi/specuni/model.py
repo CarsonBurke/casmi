@@ -53,7 +53,7 @@ from casmi.isoformer.library import (
 from casmi.isoformer.model import MassRoPE, _neg_mask
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather
-from casmi.kernels.match_lik import match_likelihood
+from casmi.kernels.match_lik import compact_match, match_likelihood
 from casmi.specduel.model import (
     CandidateAxisBlock,
     _gather_nd,
@@ -1654,10 +1654,15 @@ class MolGraphormer(nn.Module):
         atom_valid: torch.Tensor,  # (N_mol, A) bool
         mol_bond_adj: torch.Tensor,  # (N_mol, A, A) int64
         mol_is_hetero: torch.Tensor | None = None,  # (N_mol, A) bool
+        *,
+        precomputed_spd_arom: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         dev = atom_states.device
         N, A, _ = atom_states.shape
-        spd, same_arom = compute_mol_spd_and_arom(mol_bond_adj, atom_valid)
+        if precomputed_spd_arom is not None:
+            spd, same_arom = precomputed_spd_arom
+        else:
+            spd, same_arom = compute_mol_spd_and_arom(mol_bond_adj, atom_valid)
         bond_code = mol_bond_adj.clamp(0, 5)
         if mol_is_hetero is None:
             het = torch.zeros((N, A), dtype=torch.long, device=dev)
@@ -1877,6 +1882,8 @@ class GrammarFreeNLChannel(nn.Module):
 
 class SpecUni(nn.Module):
     """SpecUni v1: One unified 27.8M-param domain-free MS/MS identification model."""
+
+    _INFER_PAIR_CHUNK: int = 262_144
 
     def __init__(self, cfg: SpecUniConfig):
         super().__init__()
@@ -2366,6 +2373,7 @@ class SpecUni(nn.Module):
         *,
         mol_bond_adj: torch.Tensor | None = None,  # (N_mol, A_max, A_max) int64
         mol_is_hetero: torch.Tensor | None = None,  # (N_mol, A_max) bool
+        precomputed_spd_arom: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> MolTrunkOut:
         """Run shared pure-graph MoleculeEncoder + optional MolGraphormer + FragmentCascade + IonizeSubHead ONCE (`O(N_mol)`).
 
@@ -2405,6 +2413,7 @@ class SpecUni(nn.Module):
                 atom_valid,
                 mol_bond_adj[:n_mols],
                 mol_is_hetero[:n_mols] if mol_is_hetero is not None else None,
+                precomputed_spd_arom=precomputed_spd_arom,
             )
             # Zero-init residual back into packed atom_h so Head 1 (fragment_pool + cut_mlp -> projected)
             # also receives global topology while remaining bit-exact at step 0.
@@ -2557,6 +2566,7 @@ class SpecUni(nn.Module):
         return_tta_cache: bool = False,
         ce_orig: torch.Tensor | None = None,
         rel_log_bpi: torch.Tensor | None = None,
+        precomputed_match=None,
     ) -> dict[str, torch.Tensor]:
         """Head 1: Domain-blind Forward-v5-v3 emission + single fused match_likelihood + top-32 absent ions."""
         if getattr(self, "_head1_frozen", False) and self.latent_ce_est is None:
@@ -2573,6 +2583,7 @@ class SpecUni(nn.Module):
                     return_tta_cache=return_tta_cache,
                     ce_orig=ce_orig,
                     rel_log_bpi=rel_log_bpi,
+                    precomputed_match=precomputed_match,
                 )
         return self._run_head1_forward_impl(
             mol_out,
@@ -2586,6 +2597,7 @@ class SpecUni(nn.Module):
             return_tta_cache=return_tta_cache,
             ce_orig=ce_orig,
             rel_log_bpi=rel_log_bpi,
+            precomputed_match=precomputed_match,
         )
 
     def _run_head1_forward_impl(
@@ -2602,6 +2614,7 @@ class SpecUni(nn.Module):
         return_tta_cache: bool = False,
         ce_orig: torch.Tensor | None = None,
         rel_log_bpi: torch.Tensor | None = None,
+        precomputed_match=None,
     ) -> dict[str, torch.Tensor]:
         fwd = self.forward_v5
         indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in fwd_batch.items()}
@@ -2678,10 +2691,106 @@ class SpecUni(nn.Module):
         n_pairs = int(pair_frag_idx.shape[0])
         SL = projected.shape[0]
         slot_max_logit: torch.Tensor | None = None
-        pair_chunk = 400_000
-        gb_spec = torch.cat((gamma_base, beta_base), dim=-1)
-        if not self.training and n_pairs > pair_chunk:
-            # Stream pair chunks (including gather/FiLM/pre-hidden) -> <1 GiB VRAM even on 12-scan H1-k128!
+        pair_chunk = self._INFER_PAIR_CHUNK
+        # Precompute `1 + tanh(gamma)` on O(S) spectra instead of O(n_pairs) fragments (0.0 ULP exact)
+        scale_base = 1.0 + torch.tanh(gamma_base)
+        sb_spec = torch.cat((scale_base, beta_base), dim=-1)
+        scale_e = 1.0 + torch.tanh(gamma_e)
+        if not self.training and not torch.is_grad_enabled() and presorted:
+            # Separate trailing dummy-row padding pairs (`pair_row == R - 1`) and align chunks to `pair_row`
+            # boundaries so NO row straddles two chunks: 0.0 ULP exact match to unchunked `segment_lse_2d`,
+            # zero `torch.sort(400k)`, zero full-R `logaddexp`, and <0.7 GiB peak VRAM even on giant H1 bags!
+            n_real = int(torch.searchsorted(pair_row, R - 1, right=False).item())
+            n_pad = n_pairs - n_real
+            can_compress_pad = (
+                n_pad > 1
+                and bool(
+                    (
+                        (pair_frag_idx[n_real:] == pair_frag_idx[n_real])
+                        & (pair_spec[n_real:] == pair_spec[n_real])
+                    )
+                    .all()
+                    .item()
+                )
+            )
+            eff_n = n_real if can_compress_pad else n_pairs
+            active_ks = (
+                list(range(K_E))
+                if self.cfg.use_attn_pooling
+                else [k for k in range(K_E) if bool(live[:, k].any().item())]
+            )
+            row_logits_k = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
+            if self.cfg.use_attn_pooling:
+                slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
+            n_ak = len(active_ks)
+            if eff_n > 0 and n_ak > 0:
+                bounds = [0]
+                p = 0
+                pr_eff = pair_row[:eff_n]
+                while p < eff_n:
+                    p_end = min(p + pair_chunk, eff_n)
+                    if p_end < eff_n:
+                        p_end = int(torch.searchsorted(pr_eff, pr_eff[p_end - 1], right=True).item())
+                    if p_end <= p:
+                        raise ValueError("presorted=True requires non-decreasing pair_row")
+                    bounds.append(p_end)
+                    p = p_end
+                for p0, p1 in zip(bounds[:-1], bounds[1:], strict=True):
+                    ps_c = pair_spec[p0:p1]
+                    pf_c = pair_frag_idx[p0:p1]
+                    pr_c = pair_row[p0:p1]
+                    r_lo = int(pr_c[0].item())
+                    r_hi = int(pr_c[-1].item())
+                    r_span = r_hi - r_lo + 1
+                    px_c = gather(projected, pf_c)
+                    sb_c = gather(sb_spec, ps_c, presorted=True)
+                    sc_c, b_c = sb_c.chunk(2, dim=-1)
+                    hp_c = px_c * sc_c + b_c
+                    hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
+                    per_k_c = [
+                        fwd._energy_capped(hi_c, scale_e[:, k], beta_e[:, k], ps_c, scale_precomputed=True)
+                        for k in active_ks
+                    ]
+                    with torch.autocast(dev.type, enabled=False):
+                        capped_c = per_k_c[0] if n_ak == 1 else torch.cat(per_k_c, dim=-1)
+                        if slot_max_logit is not None:
+                            slot_max_logit.scatter_reduce_(
+                                0, pf_c, capped_c.detach().float().amax(dim=-1), reduce="amax", include_self=True
+                            )
+                        pooled_c = segment_lse_2d(
+                            capped_c, pr_c - r_lo, r_span, presorted=True, all_finite=True
+                        )
+                        if n_ak == K_E:
+                            row_logits_k[:, r_lo : r_hi + 1, :] = pooled_c.view(r_span, K_E, ITEMS).permute(1, 0, 2)
+                        else:
+                            pooled_v = pooled_c.view(r_span, n_ak, ITEMS).permute(1, 0, 2)
+                            for ak_i, k in enumerate(active_ks):
+                                row_logits_k[k, r_lo : r_hi + 1, :] = pooled_v[ak_i]
+            if can_compress_pad and n_ak > 0:
+                ps_p = pair_spec[n_real : n_real + 1]
+                pf_p = pair_frag_idx[n_real : n_real + 1]
+                px_p = gather(projected, pf_p)
+                sc_p, b_p = gather(sb_spec, ps_p, presorted=True).chunk(2, dim=-1)
+                hp_p = px_p * sc_p + b_p
+                hi_p = hp_p if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_p)
+                per_k_p = [
+                    fwd._energy_capped(hi_p, scale_e[:, k], beta_e[:, k], ps_p, scale_precomputed=True)
+                    for k in active_ks
+                ]
+                with torch.autocast(dev.type, enabled=False):
+                    capped_p = per_k_p[0] if n_ak == 1 else torch.cat(per_k_p, dim=-1)
+                    if slot_max_logit is not None:
+                        slot_max_logit.scatter_reduce_(
+                            0, pf_p, capped_p.detach().float().amax(dim=-1), reduce="amax", include_self=True
+                        )
+                    pad_lse = capped_p.view(n_ak, ITEMS) + math.log(float(n_pad))
+                    if n_ak == K_E:
+                        row_logits_k[:, R - 1, :] = pad_lse
+                    else:
+                        for ak_i, k in enumerate(active_ks):
+                            row_logits_k[k, R - 1, :] = pad_lse[ak_i]
+        elif not self.training and n_pairs > pair_chunk:
+            # Fallback for non-presorted eval batches
             row_logits_k = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
             if self.cfg.use_attn_pooling:
                 slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
@@ -2691,32 +2800,30 @@ class SpecUni(nn.Module):
                 pf_c = pair_frag_idx[p0:p1]
                 pr_c = pair_row[p0:p1]
                 px_c = gather(projected, pf_c)
-                gb_c = gather(gb_spec, ps_c, presorted=False)
-                g_c, b_c = gb_c.chunk(2, dim=-1)
-                hp_c = px_c * (1.0 + torch.tanh(g_c)) + b_c
+                sc_c, b_c = gather(sb_spec, ps_c, presorted=False).chunk(2, dim=-1)
+                hp_c = px_c * sc_c + b_c
                 hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
                 with torch.autocast(dev.type, enabled=False):
                     for k in range(K_E):
-                        ck = fwd._energy_capped(hi_c, gamma_e[:, k], beta_e[:, k], ps_c)
+                        ck = fwd._energy_capped(hi_c, scale_e[:, k], beta_e[:, k], ps_c, scale_precomputed=True)
                         if slot_max_logit is not None:
                             slot_max_logit.scatter_reduce_(
                                 0, pf_c, ck.detach().float().amax(dim=-1), reduce="amax", include_self=True
                             )
-                        sub = segment_lse_2d(ck, pr_c, R, presorted=False, all_finite=False)
+                        sub = segment_lse_2d(ck, pr_c, R, presorted=False, all_finite=True)
                         row_logits_k[k] = torch.logaddexp(row_logits_k[k], sub)
         else:
             pair_x = gather(projected, pair_frag_idx)
-            gb_base = gather(gb_spec, pair_spec, presorted=presorted)
-            g_base, b_base = gb_base.chunk(2, dim=-1)
-            h_pair = pair_x * (1.0 + torch.tanh(g_base)) + b_base
+            sc_base, b_base = gather(sb_spec, pair_spec, presorted=presorted).chunk(2, dim=-1)
+            h_pair = pair_x * sc_base + b_base
             h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
             per_k = []
             for k in range(K_E):
-                gk, bk = gamma_e[:, k], beta_e[:, k]
+                sk, bk = scale_e[:, k], beta_e[:, k]
                 if use_ckpt:
-                    ck = grad_checkpoint(fwd._energy_capped, h_in, gk, bk, pair_spec, use_reentrant=False)
+                    ck = grad_checkpoint(fwd._energy_capped, h_in, gamma_e[:, k], bk, pair_spec, use_reentrant=False)
                 else:
-                    ck = fwd._energy_capped(h_in, gk, bk, pair_spec)
+                    ck = fwd._energy_capped(h_in, sk, bk, pair_spec, scale_precomputed=True)
                 per_k.append(ck)
             with torch.autocast(dev.type, enabled=False):
                 capped_all = per_k[0] if K_E == 1 else torch.cat(per_k, dim=-1)
@@ -2731,57 +2838,85 @@ class SpecUni(nn.Module):
         noise = fwd.noise_logits(indexed, cond_base, ce_eff=ce_eff, live=live, has_ce=has_ce).contiguous()
 
         # Single fused match_likelihood -> spec_ll, explained, peak_signal, edge_table
+        tta_match_tup = None
         with torch.autocast(dev.type, enabled=False):
-            # Combine energies & transmission into calibrated log_p_det (R, ITEMS)
-            # First run match_likelihood on a dummy? No: we need item_valid from matching!
-            # We call combine_energies_and_observe with all-valid bitmask to get exact log_p_det,
-            # or use match_likelihood directly after combine_energies_and_observe:
-            # Wait: combine_energies_and_observe uses item_valid from matching! Let's check exact order:
-            # On CPU/CUDA, match_likelihood accepts row_logits (R, ITEMS) and computes item_valid internally,
-            # OR we combine energies using exact row_logits_k -> log_p_raw -> match_likelihood!
-            # Note: In ForwardPhysicsV5, `censored_floor=False`, so log_p_det == log_p_raw masked by item_valid.
-            # When we pass `log_p_raw` (normalized per (spec, k) over valid items) into `match_likelihood`,
-            # let's compute exact item_valid first via `match` or pass `log_p_det` directly!
-            all_bits = torch.full((R,), (1 << ITEMS) - 1, dtype=torch.int64, device=dev)
-            log_p_all, _ = fwd.combine_energies_and_observe(
-                row_logits_k,
-                all_bits,
-                full["row_mass"],
-                full["spec_pmz"],
-                row_spec,
-                full["domain_id"],
-                live,
-                log_pi,
-                f_obs,
-                presorted=presorted,
-            )
             offset_eff = fwd.obs.offset_ppm if delta_ppm == 0.0 else (fwd.obs.offset_ppm + float(delta_ppm))
-            measured = match_likelihood(
-                full | {"peak_w": w_safe},
-                log_p_all.contiguous(),
-                noise,
-                offset_eff,
-                fwd.obs.log_sigma_ppm,
-                fwd.obs.log_sigma_abs,
-                edges=edges,
-                hits=hits,
-                per_peak=True,
-                peak_signal=True,
-                edge_table=True,
-            )
-            iv = measured["item_valid"]
-            log_p_det, item_valid = fwd.combine_energies_and_observe(
-                row_logits_k,
-                iv,
-                full["row_mass"],
-                full["spec_pmz"],
-                row_spec,
-                full["domain_id"],
-                live,
-                log_pi,
-                f_obs,
-                presorted=presorted,
-            )
+            full_w = full | {"peak_w": w_safe}
+            if not torch.is_grad_enabled():
+                match_tup = (
+                    precomputed_match
+                    if precomputed_match is not None
+                    else compact_match(full_w, edges=edges, hits=hits)
+                )
+                tta_match_tup = match_tup
+                iv_match = match_tup[0]["item_valid"] if dev.type == "cpu" else match_tup[0]
+                log_p_all, log_p_det, item_valid = fwd.combine_energies_dual_observe(
+                    row_logits_k,
+                    iv_match,
+                    full["row_mass"],
+                    full["spec_pmz"],
+                    row_spec,
+                    full["domain_id"],
+                    live,
+                    log_pi,
+                    f_obs,
+                    presorted=presorted,
+                )
+                measured = match_likelihood(
+                    full_w,
+                    log_p_all.contiguous(),
+                    noise,
+                    offset_eff,
+                    fwd.obs.log_sigma_ppm,
+                    fwd.obs.log_sigma_abs,
+                    edges=edges,
+                    hits=hits,
+                    per_peak=True,
+                    peak_signal=True,
+                    edge_table=True,
+                    precomputed_match=match_tup,
+                )
+            else:
+                all_bits = torch.full((R,), (1 << ITEMS) - 1, dtype=torch.int64, device=dev)
+                log_p_all, _ = fwd.combine_energies_and_observe(
+                    row_logits_k,
+                    all_bits,
+                    full["row_mass"],
+                    full["spec_pmz"],
+                    row_spec,
+                    full["domain_id"],
+                    live,
+                    log_pi,
+                    f_obs,
+                    presorted=presorted,
+                )
+                measured = match_likelihood(
+                    full_w,
+                    log_p_all.contiguous(),
+                    noise,
+                    offset_eff,
+                    fwd.obs.log_sigma_ppm,
+                    fwd.obs.log_sigma_abs,
+                    edges=edges,
+                    hits=hits,
+                    per_peak=True,
+                    peak_signal=True,
+                    edge_table=True,
+                    precomputed_match=precomputed_match,
+                )
+                iv = measured["item_valid"]
+                log_p_det, item_valid = fwd.combine_energies_and_observe(
+                    row_logits_k,
+                    iv,
+                    full["row_mass"],
+                    full["spec_pmz"],
+                    row_spec,
+                    full["domain_id"],
+                    live,
+                    log_pi,
+                    f_obs,
+                    presorted=presorted,
+                )
             e_peak = measured["e_peak"].long()
             e_item = measured["e_item"].long()
             e_dmz = measured["e_dmz"].float()
@@ -2853,7 +2988,7 @@ class SpecUni(nn.Module):
                 if bool(missing_ce_mask.any().item()):
                     multice_bilateral_ll, multice_bilat_unm = self._eval_head1_multice_views(
                         projected=projected,
-                        gb_spec=gb_spec,
+                        gb_spec=sb_spec,
                         cond_base=cond_base,
                         indexed=indexed,
                         full=full,
@@ -2867,6 +3002,8 @@ class SpecUni(nn.Module):
                         edges=edges,
                         hits=hits,
                         presorted=presorted,
+                        precomputed_match=tta_match_tup,
+                        scale_precomputed=True,
                     )
                     missing_ce_inst = missing_ce_mask
 
@@ -2930,6 +3067,9 @@ class SpecUni(nn.Module):
             out_d["_tta_live"] = live
             out_d["_tta_log_pi"] = log_pi
             out_d["_tta_f_obs"] = f_obs
+            out_d["_tta_smooth_log_m"] = smooth_log_m
+            if tta_match_tup is not None:
+                out_d["_tta_match_tup"] = tta_match_tup
         return out_d
 
     def _head1_post(
@@ -3104,6 +3244,26 @@ class SpecUni(nn.Module):
         dev = row_spec.device
         with torch.autocast(dev.type, enabled=False):
             offset_eff = fwd.obs.offset_ppm + float(delta_ppm)
+            match_tup = fwd_ev.get("_tta_match_tup")
+            smooth_cached = fwd_ev.get("_tta_smooth_log_m")
+            if match_tup is not None and smooth_cached is not None:
+                # Geometry (`_compact_op`: item_valid, e_item, edges), `log_p_det`, and `censored_absence_score`
+                # are strictly invariant to `delta_ppm`; only `_edge_op`'s Gaussian mass error changes (0.0 ULP exact).
+                measured = match_likelihood(
+                    full | {"peak_w": fwd_ev["peak_w"]},
+                    fwd_ev["_tta_log_p_all"].contiguous(),
+                    fwd_ev["noise"],
+                    offset_eff,
+                    fwd.obs.log_sigma_ppm,
+                    fwd.obs.log_sigma_abs,
+                    edges=edges,
+                    hits=hits,
+                    per_peak=True,
+                    peak_signal=False,
+                    edge_table=False,
+                    precomputed_match=match_tup,
+                )
+                return measured["spec_ll"] + fwd.cfg.absence_weight * smooth_cached
             measured = match_likelihood(
                 full | {"peak_w": fwd_ev["peak_w"]},
                 fwd_ev["_tta_log_p_all"].contiguous(),
@@ -3116,6 +3276,7 @@ class SpecUni(nn.Module):
                 per_peak=True,
                 peak_signal=False,
                 edge_table=True,
+                precomputed_match=match_tup,
             )
             log_p_det, item_valid = fwd.combine_energies_and_observe(
                 fwd_ev["_tta_row_logits_k"],
@@ -3160,6 +3321,8 @@ class SpecUni(nn.Module):
         hits: int = 4,
         presorted: bool = True,
         ce_grid: tuple[float, ...] = _MULTICE_ZEROCE_GRID,
+        precomputed_match: tuple | None = None,
+        scale_precomputed: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Eval-only Head-1 Multi-CE {10,20,40,60} eV views for missing-CE scans reusing `projected` ONCE."""
         fwd = self.forward_v5
@@ -3172,11 +3335,55 @@ class SpecUni(nn.Module):
         S_inst = int(fwd_batch["spec_valid"].shape[0])
         n_pairs = int(pair_frag_idx.shape[0])
         dev = row_spec.device
-        pair_chunk = 400_000
-        all_bits = torch.full((R,), (1 << ITEMS) - 1, dtype=torch.int64, device=dev)
+        pair_chunk = self._INFER_PAIR_CHUNK
+        if scale_precomputed:
+            sb_spec = gb_spec
+        else:
+            g0, b0 = gb_spec.chunk(2, dim=-1)
+            sb_spec = torch.cat((1.0 + torch.tanh(g0), b0), dim=-1)
+
+        full_w = full | {"peak_w": w_safe}
+        match_tup = (
+            precomputed_match
+            if precomputed_match is not None
+            else compact_match(full_w, edges=edges, hits=hits)
+        )
+        iv_match = match_tup[0]["item_valid"] if dev.type == "cpu" else match_tup[0]
 
         ll_views: list[torch.Tensor] = [bilateral_ll_0.float()]
         bu_views: list[torch.Tensor] | None = [bilat_unm_0.float()] if bilat_unm_0 is not None else None
+
+        # Pre-compute aligned chunk bounds ONCE across all CE grid views
+        can_compress_pad = False
+        n_real = n_pairs
+        n_pad = 0
+        bounds: list[int] | None = None
+        if presorted:
+            n_real = int(torch.searchsorted(pair_row, R - 1, right=False).item())
+            n_pad = n_pairs - n_real
+            can_compress_pad = (
+                n_pad > 1
+                and bool(
+                    (
+                        (pair_frag_idx[n_real:] == pair_frag_idx[n_real])
+                        & (pair_spec[n_real:] == pair_spec[n_real])
+                    )
+                    .all()
+                    .item()
+                )
+            )
+            eff_n = n_real if can_compress_pad else n_pairs
+            bounds = [0]
+            p = 0
+            pr_eff = pair_row[:eff_n]
+            while p < eff_n:
+                p_end = min(p + pair_chunk, eff_n)
+                if p_end < eff_n:
+                    p_end = int(torch.searchsorted(pr_eff, pr_eff[p_end - 1], right=True).item())
+                if p_end <= p:
+                    raise ValueError("presorted=True requires non-decreasing pair_row")
+                bounds.append(p_end)
+                p = p_end
 
         for e_val in ce_grid:
             ce_v = indexed["ce"].clone()
@@ -3189,41 +3396,81 @@ class SpecUni(nn.Module):
                     ce_v, indexed["precursor_mz"], indexed["domain_id"]
                 )
                 gamma_e_v, beta_e_v = fwd.energy_cond(ce_eff_v, has_ce_v)
+                scale_e_v = 1.0 + torch.tanh(gamma_e_v)
                 K_E = int(ce_eff_v.shape[1])
                 sv_b = fwd_batch["spec_valid"].bool()
                 active_ks = [k for k in range(K_E) if bool((live_v[:, k] & sv_b).any().item())] or [0]
 
             row_logits_k_v = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
-            if n_pairs > pair_chunk:
+            n_ak = len(active_ks)
+            if bounds is not None and n_ak > 0:
+                for p0, p1 in zip(bounds[:-1], bounds[1:], strict=True):
+                    ps_c = pair_spec[p0:p1]
+                    pf_c = pair_frag_idx[p0:p1]
+                    pr_c = pair_row[p0:p1]
+                    r_lo = int(pr_c[0].item())
+                    r_hi = int(pr_c[-1].item())
+                    r_span = r_hi - r_lo + 1
+                    px_c = gather(projected, pf_c)
+                    sc_c, b_c = gather(sb_spec, ps_c, presorted=True).chunk(2, dim=-1)
+                    hp_c = px_c * sc_c + b_c
+                    hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
+                    per_k_c = [
+                        fwd._energy_capped(hi_c, scale_e_v[:, k], beta_e_v[:, k], ps_c, scale_precomputed=True)
+                        for k in active_ks
+                    ]
+                    with torch.autocast(dev.type, enabled=False):
+                        capped_c = per_k_c[0] if n_ak == 1 else torch.cat(per_k_c, dim=-1)
+                        pooled_c = segment_lse_2d(capped_c, pr_c - r_lo, r_span, presorted=True, all_finite=True)
+                        pooled_v = pooled_c.view(r_span, n_ak, ITEMS).permute(1, 0, 2)
+                        for ak_i, k in enumerate(active_ks):
+                            row_logits_k_v[k, r_lo : r_hi + 1, :] = pooled_v[ak_i]
+                if can_compress_pad:
+                    ps_p = pair_spec[n_real : n_real + 1]
+                    pf_p = pair_frag_idx[n_real : n_real + 1]
+                    px_p = gather(projected, pf_p)
+                    sc_p, b_p = gather(sb_spec, ps_p, presorted=True).chunk(2, dim=-1)
+                    hp_p = px_p * sc_p + b_p
+                    hi_p = hp_p if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_p)
+                    per_k_p = [
+                        fwd._energy_capped(hi_p, scale_e_v[:, k], beta_e_v[:, k], ps_p, scale_precomputed=True)
+                        for k in active_ks
+                    ]
+                    with torch.autocast(dev.type, enabled=False):
+                        capped_p = per_k_p[0] if n_ak == 1 else torch.cat(per_k_p, dim=-1)
+                        pad_lse = capped_p.view(n_ak, ITEMS) + math.log(float(n_pad))
+                        for ak_i, k in enumerate(active_ks):
+                            row_logits_k_v[k, R - 1, :] = pad_lse[ak_i]
+            elif n_pairs > pair_chunk:
                 for p0 in range(0, n_pairs, pair_chunk):
                     p1 = min(p0 + pair_chunk, n_pairs)
                     ps_c = pair_spec[p0:p1]
                     pf_c = pair_frag_idx[p0:p1]
                     pr_c = pair_row[p0:p1]
                     px_c = gather(projected, pf_c)
-                    g_c, b_c = gather(gb_spec, ps_c, presorted=False).chunk(2, dim=-1)
-                    hp_c = px_c * (1.0 + torch.tanh(g_c)) + b_c
+                    sc_c, b_c = gather(sb_spec, ps_c, presorted=False).chunk(2, dim=-1)
+                    hp_c = px_c * sc_c + b_c
                     hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
                     with torch.autocast(dev.type, enabled=False):
                         for k in active_ks:
-                            ck = fwd._energy_capped(hi_c, gamma_e_v[:, k], beta_e_v[:, k], ps_c)
+                            ck = fwd._energy_capped(hi_c, scale_e_v[:, k], beta_e_v[:, k], ps_c, scale_precomputed=True)
                             sub = segment_lse_2d(ck, pr_c, R, presorted=False, all_finite=False)
                             row_logits_k_v[k] = torch.logaddexp(row_logits_k_v[k], sub)
             else:
                 pair_x = gather(projected, pair_frag_idx)
-                g_base, b_base = gather(gb_spec, pair_spec, presorted=presorted).chunk(2, dim=-1)
-                h_pair = pair_x * (1.0 + torch.tanh(g_base)) + b_base
+                sc_base, b_base = gather(sb_spec, pair_spec, presorted=presorted).chunk(2, dim=-1)
+                h_pair = pair_x * sc_base + b_base
                 h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
                 with torch.autocast(dev.type, enabled=False):
                     for k in active_ks:
-                        ck = fwd._energy_capped(h_in, gamma_e_v[:, k], beta_e_v[:, k], pair_spec)
+                        ck = fwd._energy_capped(h_in, scale_e_v[:, k], beta_e_v[:, k], pair_spec, scale_precomputed=True)
                         row_logits_k_v[k] = segment_lse_2d(ck, pair_row, R, presorted=presorted, all_finite=True)
 
             noise_v = fwd.noise_logits(indexed, cond_base, ce_eff=ce_eff_v, live=live_v, has_ce=has_ce_v).contiguous()
             with torch.autocast(dev.type, enabled=False):
-                log_p_all_v, _ = fwd.combine_energies_and_observe(
+                log_p_all_v, log_p_det_v, item_valid_v = fwd.combine_energies_dual_observe(
                     row_logits_k_v,
-                    all_bits,
+                    iv_match,
                     full["row_mass"],
                     full["spec_pmz"],
                     row_spec,
@@ -3234,7 +3481,7 @@ class SpecUni(nn.Module):
                     presorted=presorted,
                 )
                 measured_v = match_likelihood(
-                    full | {"peak_w": w_safe},
+                    full_w,
                     log_p_all_v.contiguous(),
                     noise_v,
                     offset_eff,
@@ -3245,18 +3492,7 @@ class SpecUni(nn.Module):
                     per_peak=True,
                     peak_signal=(bu_views is not None),
                     edge_table=True,
-                )
-                log_p_det_v, item_valid_v = fwd.combine_energies_and_observe(
-                    row_logits_k_v,
-                    measured_v["item_valid"],
-                    full["row_mass"],
-                    full["spec_pmz"],
-                    row_spec,
-                    full["domain_id"],
-                    live_v,
-                    log_pi_v,
-                    f_obs,
-                    presorted=presorted,
+                    precomputed_match=match_tup,
                 )
                 smooth_log_m_v, _ = fwd.censored_absence_score(
                     log_p_det_v,
@@ -3493,8 +3729,11 @@ class SpecUni(nn.Module):
             ann_proj = self.ann_in(annotation_features(ann_flat))
             ann_matched_p = ann_flat[..., A_MATCHED] > 0
 
-        fc_oh = F.one_hot(fc_flat, N_FRAGMENT_CODES).to(qp_proj.dtype)
-        f_code = fc_oh @ self.frag_code_emb.weight.to(qp_proj.dtype)
+        if not torch.is_grad_enabled():
+            f_code = F.embedding(fc_flat, self.frag_code_emb.weight.to(qp_proj.dtype))
+        else:
+            fc_oh = F.one_hot(fc_flat, N_FRAGMENT_CODES).to(qp_proj.dtype)
+            f_code = fc_oh @ self.frag_code_emb.weight.to(qp_proj.dtype)
         f_stat = self.frag_stat_in(fs_flat.to(qp_proj.dtype))
         p_valid_pair = peak_valid.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
         w_pair = w.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
@@ -3832,6 +4071,7 @@ class SpecUni(nn.Module):
                 C,
             )
         a = a_init
+        frag_mask_t = frag_mask.transpose(1, 2).contiguous() if (not torch.is_grad_enabled()) else None
 
         for layer in self.cross_layers:
             if checkpoint_layers and self.training and torch.is_grad_enabled():
@@ -3850,6 +4090,7 @@ class SpecUni(nn.Module):
                 x, a = layer(
                     x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope,
                     cos_p, sin_p, B_q, C, cand_valid, cand_attn_mask, pair_bias_preclamped=True,
+                    frag_mask_t=frag_mask_t,
                 )
 
         h_base = self._head2_post(
