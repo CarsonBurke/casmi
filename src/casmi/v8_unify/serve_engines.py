@@ -1075,6 +1075,7 @@ def score_treecross_tta_live(
     device: torch.device,
     *,
     tta_enabled: bool = True,
+    c1_store=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """Live FP16/BF16-safe `TreeCross-v7b` scoring with optional shared-molecule `TreeCross-TTA`."""
     from casmi.treecross.eval import score_panel
@@ -1094,6 +1095,8 @@ def score_treecross_tta_live(
     t_inf = time.monotonic()
     tc_cands = cands_df.select(pl.col("qid").cast(pl.Int64), pl.col("row").cast(pl.Int64), "formula")
     tc_queries = queries_df.select(pl.col("qid").cast(pl.Int64), "spectra")
+    # Cap pair budget (`batch_queries * chunk_cands <= 96` for P>=160) so T4 FP16 VRAM stays <= 2.2 GiB!
+    eff_cc = 24 if cfg.p_max >= 160 else 64
     scored = score_panel(
         model,
         tc_queries,
@@ -1103,8 +1106,9 @@ def score_treecross_tta_live(
         fp_dir,
         device,
         batch_queries=4,
-        chunk_cands=64,
+        chunk_cands=eff_cc,
         library_sidecar=library_sidecar,
+        c1_store=c1_store,
         adducts_path=adducts_path,
         tta_enabled=tta_enabled,
     )

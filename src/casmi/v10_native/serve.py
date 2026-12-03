@@ -197,6 +197,7 @@ class OrthogonalPhysicsConfig:
     e2e_anchor: int = 16
     max_scans: int = 16
     tc_tta_enabled: bool = True
+    tc_use_rag: bool = False
     fwd40_pair_budget: int = 512_000
     z_clip: float = 5.0
     preserve_specuni_cross_channel: bool = True
@@ -1297,6 +1298,7 @@ def score_v10_native_orthogonal_physics(
     workers: int,
     query_store_dir: Path | None = None,
     lib_opts: dict | None = None,
+    c1_store=None,
     force_fp16: bool = True,
 ) -> tuple[dict[str, np.ndarray], dict]:
     """Score 100.0% of `mat_slate` sequentially with the 3 clean orthogonal physics engines (`v10.5`).
@@ -1315,6 +1317,8 @@ def score_v10_native_orthogonal_physics(
             out["phys_e2e_tta"] = empty.copy()
         if ortho_cfg.w_tc > 0.0:
             out["phys_tc_tta_norag"] = empty.copy()
+            if ortho_cfg.tc_use_rag:
+                out["phys_tc_v3_rag"] = empty.copy()
         if ortho_cfg.w_fwd40 > 0.0:
             out["phys_fwd40_tta_ll"] = empty.copy()
             out["phys_fwd40_unm_sum"] = empty.copy()
@@ -1550,7 +1554,8 @@ def score_v10_native_orthogonal_physics(
                 "has_library_sidecar": bool(e2e_lib and e2e_chunks_used == 1),
             }
 
-        # 2. TreeCross-TTA (`norag`: explicitly library_sidecar=None — faster & better SwapGuard!)
+        # 2. TreeCross-TTA (default `norag`: library_sidecar=None; opt-in `tc_use_rag=True` emits BOTH
+        #    `phys_tc_tta_norag` [== bit-exact TC-v2] and `phys_tc_v3_rag` [SEv2-406k + C1PF3] in ONE pass!)
         if need_tc:
             if ortho_ckpts.tc_ckpt is None:
                 raise ValueError("TreeCross-TTA enabled (w_tc > 0) but tc_ckpt not provided")
@@ -1562,7 +1567,13 @@ def score_v10_native_orthogonal_physics(
             elif (check_unsealed(spectra_dir) / "adducts.txt").is_file():
                 adducts_p = check_unsealed(spectra_dir) / "adducts.txt"
 
-            tc_norag, _, _, rep_tc = score_treecross_tta_live(
+            tc_lib_sidecar = None
+            if bool(ortho_cfg.tc_use_rag) and lib_opts and lib_opts.get("library_sidecar") is not None:
+                from casmi.isoformer.library_data import LibrarySidecar
+
+                tc_lib_sidecar = LibrarySidecar(check_unsealed(Path(lib_opts["library_sidecar"])))
+
+            tc_norag, tc_rag, _, rep_tc = score_treecross_tta_live(
                 check_unsealed(ortho_ckpts.tc_ckpt),
                 packed_dir,
                 check_unsealed(spectra_dir),
@@ -1570,21 +1581,28 @@ def score_v10_native_orthogonal_physics(
                 adducts_p,
                 mat_slate.select("qid", "row", "formula"),
                 q_sub_eff.select("qid", "spectra"),
-                None,  # Explicitly norag!
+                tc_lib_sidecar,
                 device,
                 tta_enabled=bool(ortho_cfg.tc_tta_enabled),
+                c1_store=c1_store if tc_lib_sidecar is not None else None,
             )
             tc_arr = np.asarray(tc_norag, dtype=np.float64)
             if not np.isfinite(tc_arr).all():
                 n_bad = int((~np.isfinite(tc_arr)).sum())
                 raise RuntimeError(f"v10.5 TreeCross-TTA (norag) produced {n_bad}/{n_rows} nonfinite values")
             results["phys_tc_tta_norag"] = tc_arr
+            if bool(ortho_cfg.tc_use_rag):
+                tc_rag_arr = np.asarray(tc_rag, dtype=np.float64)
+                if not np.isfinite(tc_rag_arr).all():
+                    n_bad = int((~np.isfinite(tc_rag_arr)).sum())
+                    raise RuntimeError(f"TreeCross-v3 RAG produced {n_bad}/{n_rows} nonfinite values")
+                results["phys_tc_v3_rag"] = tc_rag_arr
             peak_vram_gib = max(peak_vram_gib, float(rep_tc.get("peak_vram_gib", 0.0)))
             engines_tel["treecross_tta_norag"] = {
                 **rep_tc,
                 "coverage": 1.0,
                 "nan_count": 0,
-                "rag_enabled": False,
+                "rag_enabled": bool(tc_lib_sidecar is not None and rep_tc.get("rag_enabled", False)),
             }
 
         # 3. Forward-v4.0 TTA + bilat (`with_bilat=True`, `alpha_bilat=1.0`, zero-FLOP 15ppm unmatched_sum)

@@ -38,6 +38,7 @@ from casmi.inverse.model import N_ANN_FEATURES, Fourier, annotation_features
 from casmi.isoformer.library import LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
 from casmi.isoformer.model import CandComparativeBlock, MassRoPE, PeakAttnBlock, ReLU2, _neg_mask
 from casmi.molgraph import graph_pairs
+from casmi.treecross.rag import FormulaDonorDiffRefiner
 
 # Indices of key organic/NP elements in `casmi.chem.ELEMENTS`:
 # ("C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", ...)
@@ -92,6 +93,11 @@ class TreeCrossConfig:
     use_library_rag: bool = False
     rag_dropout: float = 0.25
     rag_direct_gate_scale: float = 2.0
+    rag_use_exact_flash_feat: bool = False
+    rag_use_c1_readout: bool = False
+    rag_c1_dropout: float = 0.45
+    rag_c1_gate_scale: float = 8.0
+    use_regio_donor_refiner: bool = False
     grad_checkpoint_layers: bool = True
     dropout: float = 0.10
     use_peak_comp: bool = False
@@ -130,6 +136,8 @@ def load_warm_start(model: nn.Module, state_dict: dict[str, torch.Tensor]) -> No
                 "spec.latent_ce_cond.",
                 "spec.scan_latent_dce_bias.",
                 "peak_coord_stepped.",
+                "lib_readout.",
+                "regio_refiner.",
             ))
             or (k.startswith("layers.") and ".cand." in k)
         )
@@ -254,6 +262,7 @@ class TreeCrossOut(NamedTuple):
     score_cv: torch.Tensor | None = None  # (B_cv, C) disjoint cross-view CrossHead logits
     log_tau_view: torch.Tensor | None = None  # () learnable DualPol-Bridge InfoNCE temperature
     ce_hat: torch.Tensor | None = None  # (B_q, S) predicted effective CE / 100.0 (when use_latent_ce=True)
+    explained_bag: torch.Tensor | None = None  # (B_q, C) observed-intensity fraction explained by 0/1/2-cut fragments
 
 
 class NormalizedFpEncoder(nn.Module):
@@ -1340,8 +1349,17 @@ class TreeCrossFormer(nn.Module):
                 flash_analog=True,
                 direct_logit=True,
                 direct_gate_scale=cfg.rag_direct_gate_scale,
+                use_exact_flash_feat=cfg.rag_use_exact_flash_feat,
+                use_c1_readout=cfg.rag_use_c1_readout,
+                c1_dropout=cfg.rag_c1_dropout,
+                c1_gate_scale=cfg.rag_c1_gate_scale,
             )
             if cfg.use_library_rag
+            else None
+        )
+        self.regio_refiner = (
+            FormulaDonorDiffRefiner(d_model=d, d_reg=64, n_heads=4, dropout=cfg.dropout)
+            if (cfg.use_library_rag and cfg.use_regio_donor_refiner)
             else None
         )
         self.final_ln = nn.LayerNorm(d)
@@ -1571,7 +1589,7 @@ class TreeCrossFormer(nn.Module):
         disable_mist_bias: bool = False,
         checkpoint_layers: bool = False,
         return_h: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor | None, LibraryReadoutOut | None, torch.Tensor | None]:
+    ) -> tuple[torch.Tensor, torch.Tensor | None, LibraryReadoutOut | None, torch.Tensor | None, torch.Tensor | None]:
         B_q, P = mz.shape
         C = cand_mol.shape[1]
         N_mol = mol_atoms.shape[0]
@@ -1761,11 +1779,14 @@ class TreeCrossFormer(nn.Module):
         h_atom_delta = ((a - a_init) * a_valid[..., None].to(a.dtype)).sum(dim=1) / n_atoms.clamp(min=1.0)[:, None].to(a.dtype)
         h_flat = h_peak + self.atom_delta_proj(h_atom_delta)
 
+        explained_bag: torch.Tensor | None = None
         if self.cfg.use_intensity_budget and self.budget_proj is not None:
             pmz_pair = pmz.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
             b_feat = self._intensity_budget_features(
                 w_pair, pmz_pair, p_valid_pair, si_pair, n_scans_cap, ann_matched_p, fc_flat, fs_flat, n_frags_p
             )
+            if return_h or (self.lib_readout is not None and library is not None):
+                explained_bag = b_feat[:, :4].sum(dim=-1).clamp(0.0, 1.0).view(B_q, C)
             if yield_budget is not None:
                 b_feat = torch.cat([b_feat, yield_budget], dim=-1)
             h_flat = h_flat + self.budget_proj(b_feat.to(h_flat.dtype))
@@ -1773,9 +1794,20 @@ class TreeCrossFormer(nn.Module):
         h = h_flat.view(B_q, C, -1)
         h_base_out = h if return_h else None
         lib_out: LibraryReadoutOut | None = None
+        score_0_rag: torch.Tensor | None = None
         if self.lib_readout is not None and library is not None:
+            need_s0 = bool(self.lib_readout.use_c1_readout or self.regio_refiner is not None)
+            if need_s0:
+                with torch.no_grad(), torch.autocast(x.device.type, enabled=False):
+                    h0 = self.apply_post_cand(h.float(), cand_valid, cand_attn_mask=cand_attn_mask)
+                    score_0_rag = self.score_head(self.final_ln(h0)).squeeze(-1)
+            tc_ctx = None
+            if self.lib_readout.use_c1_readout and score_0_rag is not None:
+                expl_ctx = explained_bag if explained_bag is not None else torch.zeros_like(score_0_rag)
+                gate_ctx = (peak_valid.float().sum(dim=-1) / 20.0).clamp(0.0, 1.0)
+                tc_ctx = (score_0_rag, expl_ctx, gate_ctx)
             lib_out = self.lib_readout.forward_detailed(
-                library, peak_valid, cand_valid, cand_valid, w, cand_formula_id=cand_formula_id
+                library, peak_valid, cand_valid, cand_valid, w, cand_formula_id=cand_formula_id, specuni_ctx=tc_ctx
             )
             h = h + lib_out.pooled.to(h.dtype)
         h = self.apply_post_cand(h, cand_valid, cand_attn_mask=cand_attn_mask)
@@ -1784,7 +1816,17 @@ class TreeCrossFormer(nn.Module):
             sc = self.score_head(self.final_ln(h.float())).squeeze(-1)
             if lib_out is not None and lib_out.r_lib is not None:
                 sc = sc + lib_out.r_lib.float()
-        return sc, yield_logits, lib_out, h_base_out
+            if self.regio_refiner is not None and library is not None and lib_out is not None and score_0_rag is not None:
+                sc = sc + self.regio_refiner(
+                    h_flat.view(B_q, C, -1).float(),
+                    score_0_rag,
+                    lib_out,
+                    library,
+                    peak_valid,
+                    cand_valid,
+                    cand_formula_id,
+                )
+        return sc, yield_logits, lib_out, h_base_out, explained_bag
 
     def apply_post_cand(
         self,
@@ -1890,7 +1932,7 @@ class TreeCrossFormer(nn.Module):
             frag_atoms_in = frag_atoms_in & keep_q[:, None, None, None]
 
         # 2. Score real `(B_q, C)` pairs
-        score, yield_logits, lib_out, h_base_out = self._score_cross(
+        score, yield_logits, lib_out, h_base_out, explained_bag = self._score_cross(
             qp,
             mz,
             batch["pmz"],
@@ -1948,7 +1990,7 @@ class TreeCrossFormer(nn.Module):
                 _qp, _mz, _pmz, _w, _pv, _si, _add, _pol, _ce, _ann,
                 _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
             ):
-                sc_p, _, _, _ = self._score_cross(
+                sc_p, _, _, _, _ = self._score_cross(
                     _qp, _mz, _pmz, _w, _pv, _si, _add, _pol, _ce, _ann, n_scans_cap,
                     _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
                     cand_formula_id=perm_formula_id,
@@ -2021,7 +2063,7 @@ class TreeCrossFormer(nn.Module):
                 cv_fa = cv_fa & keep_cv[:, None, None, None]
             cv_s_cap = int(batch["cv_s_valid"].shape[1])
 
-            score_cv, _, _, _ = self._score_cross(
+            score_cv, _, _, _, _ = self._score_cross(
                 qp_cv, batch["cv_mz"], batch["cv_pmz"], batch["cv_w"], batch["cv_peak_valid"],
                 batch["cv_scan_idx"], batch["cv_adduct"], batch["cv_polarity"], batch["cv_ce"], batch["cv_ann"],
                 cv_s_cap,
@@ -2081,4 +2123,5 @@ class TreeCrossFormer(nn.Module):
             score_cv=score_cv,
             log_tau_view=self.log_tau_view if self.log_tau_view is not None else self.log_tau_bi,
             ce_hat=ce_hat,
+            explained_bag=explained_bag,
         )
