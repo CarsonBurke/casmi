@@ -1272,14 +1272,14 @@ class Batches(torch.utils.data.IterableDataset):
                  min_bucket2_p: float = 0.0, single_scan_p: float = 0.0, aug_rate: float = 0.5,
                  all_measured_context: bool = False, owner_epochs: bool = False,
                  analog_adduct_lines: np.ndarray | None = None, scan_rows: bool = False,
-                 certified_analogs: bool = False):
+                 certified_analogs: bool = False, external_context: bool = False):
         if all_measured_context and (synth is not None or parents is not None or not config.context):
             raise ValueError("full measured analog context requires measured-only native writer batches")
         if (synth is None) != all(b.synth == 0 for b in buckets):
             raise ValueError("synthesised rows need a store, and a store buckets that hold them")
         if (focus is None) != (focus_share == 0) or (focus is not None and synth is None):
             raise ValueError("a focus needs its rows, a share and a synthesised store")
-        if config.context > 0 and analog_store is None:
+        if config.context > 0 and analog_store is None and not external_context:
             raise ValueError("WriterConfig.context > 0 requires an analog_store path")
         if config.parent_context != (parents is not None):
             raise ValueError("parent-context batches require a paired writer configuration and a sealed parent tape")
@@ -1306,6 +1306,7 @@ class Batches(torch.utils.data.IterableDataset):
         self.analog_adduct_lines = analog_adduct_lines
         self.scan_rows = scan_rows
         self.certified_analogs = certified_analogs
+        self.external_context = bool(external_context)
         self.owner_epoch = None
         bound_store(holdout, synth)
         self._ready = False
@@ -1315,7 +1316,7 @@ class Batches(torch.utils.data.IterableDataset):
         keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus",
                 "focus_share", "analog_store", "synth_analog", "public_templates", "ce_drop_p",
                 "min_bucket2_p", "single_scan_p", "aug_rate", "parents", "all_measured_context", "owner_epochs",
-                "analog_adduct_lines", "scan_rows", "certified_analogs")
+                "analog_adduct_lines", "scan_rows", "certified_analogs", "external_context")
         return {k: self.__dict__[k] for k in keep} | {"_ready": False, "owner_epoch": None}
 
     def prepare_owner_epoch(self, pack: WriterPack | None = None, mols: np.ndarray | None = None) -> OwnerEpoch:
@@ -1456,6 +1457,7 @@ class Batches(torch.utils.data.IterableDataset):
             b = int(rng["bucket"].choice(len(self.buckets), p=self.bucket_p))
             js, spellings = self._queries(q, b, self.buckets[b].queries)
         bucket = self.buckets[b]
+        self._last_query_mols = self.mols[js]
         buf, v = self.shapes[b].empty(self.pad)
         aug = rng["aug"]
         q_chosen = []
