@@ -73,7 +73,11 @@ def collect_slot_fill(writer_work: Path, out_path: Path) -> Path:
 
 def verify_submission_csv(sub_path: Path, sample_path: Path, *, workers: int = 4) -> dict:
     """Strictly verify submission CSV: exact sample IDs & order, 1..25 valid SMILES, 0 duplicate metric_keys."""
-    from casmi.eval.candidates import metric_keys
+    from rdkit import Chem, RDLogger
+
+    from casmi.chem import key_duplicates
+
+    RDLogger.DisableLog("rdApp.*")
 
     with sample_path.open(newline="") as f:
         s_reader = csv.reader(f)
@@ -107,15 +111,31 @@ def verify_submission_csv(sub_path: Path, sample_path: Path, *, workers: int = 4
     if got_ids != expected_ids:
         raise ValueError(f"Submission molecule_id mismatch: got {len(got_ids)}, expected {len(expected_ids)}")
 
-    mk_df = metric_keys(sorted(uniq_smiles), workers=compile_cache.pool_size(workers))
-    mk_map = dict(mk_df.select("smiles", "key").iter_rows())
-    total_dups = 0
-    for mid, parts in parsed_rows:
-        mkeys = [mk_map.get(p) for p in parts]
-        if any(mk is None for mk in mkeys):
-            raise ValueError(f"Unparseable SMILES in submission for molecule_id={mid}")
-        if len(set(mkeys)) != len(mkeys):
-            total_dups += len(mkeys) - len(set(mkeys))
+    # 1. Verify every distinct SMILES parses cleanly and yields a valid InChIKey
+    bad_smiles: set[str] = set()
+    for sm in uniq_smiles:
+        mol = Chem.MolFromSmiles(sm)
+        if mol is None:
+            bad_smiles.add(sm)
+            continue
+        try:
+            if not Chem.MolToInchiKey(mol):
+                bad_smiles.add(sm)
+        except (ValueError, RuntimeError):
+            bad_smiles.add(sm)
+    if bad_smiles:
+        for mid, parts in parsed_rows:
+            if any(p in bad_smiles for p in parts):
+                raise ValueError(f"Unparseable SMILES in submission for molecule_id={mid}")
+
+    # 2. Exact zero duplicate metric_keys within every query's top-25 list (skeleton-gated via key_duplicates)
+    flat_smiles: list[str] = []
+    flat_groups: list[int] = []
+    for q_idx, (_, parts) in enumerate(parsed_rows):
+        flat_smiles.extend(parts)
+        flat_groups.extend([q_idx] * len(parts))
+    dups = key_duplicates(flat_smiles, np.asarray(flat_groups, dtype=np.int64), workers=compile_cache.pool_size(workers))
+    total_dups = int(dups.sum())
     if total_dups > 0:
         raise ValueError(f"Submission contains {total_dups} duplicate metric_keys within top-25 lists")
     return {
@@ -619,6 +639,7 @@ def main() -> None:
         c1_min_prob=args.c1_min_prob,
         quarantine=bool(args.quarantine),
         rag_delta_cap=args.rag_delta_cap,
+        quarantine=bool(args.quarantine),
         decision=V10NativeDecisionParams(
             w_s2=float(args.w_s2),
             w_fh=float(args.w_fh),
@@ -707,7 +728,15 @@ def main() -> None:
     pack_q_path = args.work / "packed_queries.parquet"
     pack_queries.write_parquet(pack_q_path)
 
-    # Pre-run select_v10_native_slate + resolve_metric_keys ONCE in parent (zero duplicate RDKit across shards)
+    # Pre-run select_v10_native_slate + skeleton-gated metric_keys ONCE in parent (zero duplicate RDKit across shards).
+    # Pass `c1_ref_structures` so TautomerEnumerator only runs on within-query collisions & library-matching skeletons!
+    c1_ref_struct_df: pl.DataFrame | None = None
+    c1_ref_root = args.library_gnps if args.library_gnps is not None else args.flash_corpus_dir
+    if c1_ref_root is not None and (c1_ref_root / "structures.parquet").is_file():
+        c1_cols = pl.scan_parquet(c1_ref_root / "structures.parquet").collect_schema().names()
+        keep_cols = [c for c in ("smiles", "key", "metric_key") if c in c1_cols]
+        if keep_cols:
+            c1_ref_struct_df = pl.read_parquet(c1_ref_root / "structures.parquet", columns=keep_cols)
     pre_slate, km = select_v10_native_slate(
         slots_df,
         k=cfg.top_k,
@@ -716,6 +745,7 @@ def main() -> None:
         k_edit=cfg.k_edit,
         workers=workers,
         keep_s2=(float(cfg.decision.w_s2) > 0.0),
+        c1_ref_structures=c1_ref_struct_df,
     )
     # Detect visible GPUs before FormulaHead parent preprocessing
     if args.devices is not None:
@@ -767,15 +797,47 @@ def main() -> None:
     shard_summaries: list[dict] = []
     decision_diag: dict | None = None
     if len(devs) > 1 and len(all_qids) >= len(devs):
+        # Pre-populate missing fp_cache() rows (e.g. writer-generated SMILES) ONCE in parent with all CPUs
+        # before spawning shards so shards never contend on fp_cache lock or cold-compile pickled.py twice!
+        if cfg.orthogonal_physics.enabled and not pre_slate.is_empty():
+            from casmi.inverse.fingerprint import fp_cache
+            from casmi.isoformer.fp_sidecar import _count_nnz, _gather_csr
+
+            fc_parent = fp_cache()
+            uniq_pre_smi = pre_slate["smiles"].drop_nulls().unique()
+            if fc_parent.found(uniq_pre_smi).height < uniq_pre_smi.len():
+                fc_parent.rows(uniq_pre_smi, workers=workers)
+            # Warm fp_sidecar Numba kernels (both int32 FpSidecar.gather and int64 build_fp_sidecar!)
+            # into parent NUMBA_CACHE_DIR before seeding shard caches.
+            _z64 = np.zeros(1, dtype=np.int64)
+            for _row_dt in (np.int32, np.int64):
+                _zr = np.zeros(0, dtype=_row_dt)
+                _count_nnz(_zr, _z64)
+                _gather_csr(
+                    _zr,
+                    _z64,
+                    np.zeros(0, dtype=np.uint16),
+                    np.zeros(0, dtype=np.uint8),
+                    _z64,
+                    np.zeros(0, dtype=np.uint16),
+                    np.zeros(0, dtype=np.uint8),
+                )
+
         # Batch-aligned balanced sharding + parent-side global_sd combination => 100% bit-identical to 1-GPU
         shards = _build_balanced_shards(pre_slate, len(devs), batch_queries=cfg.batch_queries)
         procs: list[tuple[str, Path, subprocess.Popen]] = []
         sub_workers = max(1, workers // len(devs))
+        parent_numba_dir = Path(os.environ["NUMBA_CACHE_DIR"])
+        import shutil
+
         for idx, (dev, q_shard) in enumerate(zip(devs, shards, strict=True)):
             sh_dir = args.work / f"shard_{idx}"
             sh_dir.mkdir(parents=True, exist_ok=True)
             shard_numba = sh_dir / "numba"
-            shard_numba.mkdir(parents=True, exist_ok=True)
+            if parent_numba_dir.is_dir() and any(parent_numba_dir.iterdir()):
+                shutil.copytree(parent_numba_dir, shard_numba, dirs_exist_ok=True)
+            else:
+                shard_numba.mkdir(parents=True, exist_ok=True)
             q_json = sh_dir / "qids.json"
             q_json.write_text(json.dumps(q_shard))
             cmd = [
@@ -804,6 +866,7 @@ def main() -> None:
                 "--packed-spectra-dir", str(spectra_dir),
                 "--packed-queries-parquet", str(pack_q_path),
                 "--w-s2", str(args.w_s2),
+                "--quarantine" if args.quarantine else "--no-quarantine",
                 "--shard-only",
             ]
             if args.specembed_ckpt is not None:

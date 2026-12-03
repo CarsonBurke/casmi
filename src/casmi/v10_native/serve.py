@@ -40,6 +40,7 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi import compile_cache
 from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.isoformer.c1_sidecar import C1CandidateStore
 from casmi.isoformer.library_data import LibrarySidecar
@@ -55,6 +56,8 @@ from casmi.v8_unify.serve_specuni import (
     _z_per_group,
     load_specuni_checkpoint,
 )
+
+_DEFAULT_RESOLVE_METRIC_KEYS = resolve_metric_keys
 
 # Default 4-model Stage-2b FP16 All-C1 SpecUni ensemble (`v10-RC2-Final` / `Alt4-V23-D10x1-V7-D10x3`, relative to repo root):
 #   - data10x_v1_pf3_g8:       235k V4-clean physics + SpecDenoise ABC + PF3 g=8 C1 readout (#1 solo NP500 / W1)
@@ -367,6 +370,216 @@ def _proposal_rank_expr(df: pl.DataFrame) -> pl.Expr:
     return pl.lit(0.0, dtype=pl.Float64)
 
 
+def _surrogate_singleton_key(smiles: str) -> str:
+    """Deterministic 17-char `~`-prefixed key for a certified-unique singleton SMILES (never collides with 14-char InChIKey)."""
+    return "~" + hashlib.blake2b(smiles.encode(), digest_size=8).hexdigest()
+
+
+def _validate_singleton_smiles(smiles: list[str], workers: int) -> set[str]:
+    if not smiles:
+        return set()
+    from casmi.chem import _validate_smiles_inchikey_chunk
+
+    eff_w = max(1, min(workers, compile_cache.pool_size(workers)))
+    if eff_w <= 1 or len(smiles) < 256:
+        flags = _validate_smiles_inchikey_chunk(smiles)
+    else:
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+
+        step = max(64, -(-len(smiles) // (4 * eff_w)))
+        parts = [smiles[i : i + step] for i in range(0, len(smiles), step)]
+        with ProcessPoolExecutor(eff_w, mp_context=mp.get_context("forkserver")) as ex:
+            flags = [v for part in ex.map(_validate_smiles_inchikey_chunk, parts) for v in part]
+    return {s for s, ok in zip(smiles, flags, strict=True) if ok}
+
+
+def _dedup_raw_by_skeleton_gate(
+    df: pl.DataFrame,
+    km: dict[str, str],
+    valid_singletons: set[str],
+    checked_singletons: set[str],
+    *,
+    workers: int,
+) -> tuple[pl.DataFrame, dict[str, str]]:
+    """Deduplicate `df` on `(qid, metric_key)` running `TautomerEnumerator` ONLY on `(qid, skeleton)` collisions.
+
+    Updates `km`, `valid_singletons`, and `checked_singletons` in place. Certified-unique singletons receive
+    deterministic `~`-prefixed surrogate keys during selection so discarded buffer/backfill rows never pay for
+    `TautomerEnumerator`.
+    """
+    if df.is_empty():
+        return df.with_columns(pl.lit("", dtype=pl.String).alias("metric_key")), km
+
+    from casmi.chem import MetricKeys, skeletons
+    from casmi.structure.composition import composition_rings
+
+    # First read any already-cached metric_keys from the persistent MetricKeys store (zero compute!)
+    uniq_all = df["smiles"].drop_nulls().unique()
+    unmapped = [s for s in uniq_all.to_list() if s not in km]
+    if unmapped:
+        held = MetricKeys().held(pl.Series("smiles", unmapped, dtype=pl.String))
+        for sm, raw_k in held.select("smiles", "key").iter_rows():
+            k_str = raw_k.decode("ascii") if isinstance(raw_k, (bytes, bytearray)) else (str(raw_k) if raw_k else "")
+            km[sm] = k_str
+
+    # Identify rows whose (qid, composition, rings) has a partner in the same query
+    still_unmapped = [s for s in uniq_all.to_list() if s not in km]
+    if still_unmapped:
+        comp, rings = composition_rings(uniq_all)
+        tag = pl.DataFrame({"smiles": uniq_all, "_c": comp, "_r": rings})
+        tagged = df.select("qid", "smiles").join(tag, on="smiles", how="left")
+        loose = pl.col("_c").is_null() | (pl.col("_c") == 0)
+        n_loose = loose.sum().over("qid")
+        by_c = pl.len().over("qid", "_c")
+        unk_r = (pl.col("_r") < 0).sum().over("qid", "_c")
+        partner = pl.when(loose).then(pl.len().over("qid") > 1).otherwise(
+            (n_loose > 0)
+            | pl.when(pl.col("_r") < 0).then(by_c > 1)
+            .otherwise(pl.len().over("qid", "_c", "_r") + unk_r > 1)
+        )
+        near_df = tagged.filter(partner)
+        near_smiles = near_df["smiles"].drop_nulls().unique().to_list()
+        if near_smiles:
+            sk_arr = skeletons(near_smiles, workers=compile_cache.pool_size(workers))
+            sk_df = pl.DataFrame({"smiles": near_smiles, "_sk": pl.Series(sk_arr, dtype=pl.UInt64)})
+            near_sk = near_df.join(sk_df, on="smiles", how="left")
+            coll_smiles = (
+                near_sk.filter((pl.col("_sk") != 0) & (pl.len().over("qid", "_sk") > 1))["smiles"]
+                .unique()
+                .to_list()
+            )
+            need_exact = [s for s in coll_smiles if s not in km]
+            if need_exact:
+                km = resolve_metric_keys(need_exact, km, workers=workers)
+
+        # Validate remaining unmapped singletons (cheap RDKit parse + InChIKey check, ~0.1 ms/mol)
+        to_check = [s for s in still_unmapped if s not in km and s not in checked_singletons]
+        if to_check:
+            valid_singletons.update(_validate_singleton_smiles(to_check, workers))
+            checked_singletons.update(to_check)
+
+    # Build temporary dedup key column: exact metric_key if known, else "~<hash>" for valid singletons, else ""
+    dkeys: list[str] = []
+    for s in df["smiles"].to_list():
+        if not s:
+            dkeys.append("")
+        elif s in km:
+            dkeys.append(km[s])
+        elif s in valid_singletons:
+            dkeys.append(_surrogate_singleton_key(s))
+        else:
+            dkeys.append("")
+
+    deduped = (
+        df.with_columns(pl.Series("metric_key", dkeys, dtype=pl.String))
+        .filter(pl.col("metric_key") != "")
+        .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
+    )
+    return deduped, km
+
+
+def _resolve_selected_keys_for_c1(
+    selected: pl.DataFrame,
+    km: dict[str, str],
+    c1_ref_structures: pl.DataFrame | None,
+    *,
+    workers: int,
+) -> tuple[pl.DataFrame, dict[str, str]]:
+    """Upgrade temporary `~`-prefixed singleton keys on the FINAL selected slate.
+
+    - When `c1_ref_structures is None` (default): resolves exact 14-char `metric_key` for every selected row.
+    - When `c1_ref_structures` is supplied (production Stage B): pre-seeds `km` from `c1_ref_structures`,
+      resolves exact 14-char `metric_key` ONLY for rows that can match `c1_ref_structures` (by `ik14` or
+      exact `keys_sharing` composition+rings+skeleton), and keeps deterministic `~`-prefixed keys for
+      guaranteed-unique, guaranteed-non-library singletons.
+    """
+    surr_mask = pl.col("metric_key").str.starts_with("~")
+    surr_rows = selected.filter(surr_mask)
+    if surr_rows.is_empty():
+        return selected, km
+
+    surr_smiles = surr_rows["smiles"].unique().to_list()
+    if c1_ref_structures is None:
+        km = resolve_metric_keys(surr_smiles, km, workers=workers)
+    else:
+        from casmi.chem import keys_sharing
+
+        ref_key_col = "key" if "key" in c1_ref_structures.columns else "metric_key"
+        # 1. Free exact-SMILES hits from c1_ref_structures
+        if "smiles" in c1_ref_structures.columns and ref_key_col in c1_ref_structures.columns:
+            ref_hits = (
+                c1_ref_structures.select(pl.col("smiles").cast(pl.String), pl.col(ref_key_col).cast(pl.String).alias("key"))
+                .filter(pl.col("smiles").is_in(pl.Series(surr_smiles, dtype=pl.String).implode()))
+                .drop_nulls()
+            )
+            for sm, rk in ref_hits.iter_rows():
+                if rk and len(rk) == 14:
+                    km[sm] = rk
+
+        still_surr = surr_rows.filter(~pl.col("smiles").is_in(pl.Series(list(km.keys()), dtype=pl.String).implode()))
+        if not still_surr.is_empty():
+            # 2. Any row whose raw ik14 matches a key in c1_ref_structures must get its exact metric_key
+            ref_keys_set = (
+                c1_ref_structures.select(pl.col(ref_key_col).cast(pl.String).alias("k"))
+                .filter(pl.col("k").is_not_null() & (pl.col("k").str.len_bytes() == 14))
+                .unique()["k"]
+            )
+            ik_hits = still_surr.filter(pl.col("ik14").is_in(ref_keys_set.implode()))["smiles"].unique().to_list()
+            if ik_hits:
+                km = resolve_metric_keys(ik_hits, km, workers=workers)
+
+            # 3. Exact `keys_sharing` against c1_ref_structures (composition -> rings -> skeleton -> metric_key)
+            rem_smiles = [s for s in still_surr["smiles"].unique().to_list() if s not in km]
+            if rem_smiles and "smiles" not in c1_ref_structures.columns:
+                # Without ref SMILES we cannot prove skeleton non-collision against library tautomers; resolve exact.
+                km = resolve_metric_keys(rem_smiles, km, workers=workers)
+            elif rem_smiles and "smiles" in c1_ref_structures.columns:
+                from casmi.structure.composition import composition_rings
+
+                # Prefilter ref_structures by (comp, rings) before passing to keys_sharing so skeletons() only
+                # touches the small ref subset sharing a composition with our slate!
+                c_sel, r_sel = composition_rings(pl.Series("smiles", rem_smiles, dtype=pl.String))
+                sel_cr = pl.DataFrame({"c": c_sel, "r": r_sel}).unique()
+                ref_smi_s = c1_ref_structures["smiles"].cast(pl.String).drop_nulls().unique()
+                c_ref, r_ref = composition_rings(ref_smi_s)
+                ref_cr = pl.DataFrame({"smiles": ref_smi_s, "c": c_ref, "r": r_ref})
+                has_loose = bool((sel_cr["c"] == 0).any())
+                if has_loose:
+                    cand_ref = ref_smi_s.to_list()
+                else:
+                    known_c = sel_cr.filter(pl.col("c") != 0)
+                    matched_ref = pl.concat([
+                        ref_cr.filter(pl.col("c") == 0),
+                        ref_cr.filter((pl.col("c") != 0) & (pl.col("r") >= 0)).join(
+                            known_c.filter(pl.col("r") >= 0), on=["c", "r"], how="semi"
+                        ),
+                        ref_cr.filter((pl.col("c") != 0) & (pl.col("r") < 0)).join(
+                            known_c.select("c").unique(), on="c", how="semi"
+                        ),
+                        ref_cr.filter(pl.col("c") != 0).join(
+                            known_c.filter(pl.col("r") < 0).select("c").unique(), on="c", how="semi"
+                        ),
+                    ]).unique("smiles")["smiles"].to_list()
+                    cand_ref = matched_ref
+                if cand_ref:
+                    shared_keys = keys_sharing(rem_smiles, cand_ref, workers=compile_cache.pool_size(workers))
+                    for sm, raw_k in zip(rem_smiles, shared_keys.tolist(), strict=True):
+                        k_str = raw_k.decode("ascii") if isinstance(raw_k, (bytes, bytearray)) else str(raw_k)
+                        if k_str:
+                            km[sm] = k_str
+
+    # Apply any newly resolved exact keys; keep deterministic "~<hash>" for remaining certified non-library singletons
+    new_keys: list[str] = []
+    for sm, cur_mk in zip(selected["smiles"].to_list(), selected["metric_key"].to_list(), strict=True):
+        if sm in km:
+            new_keys.append(km[sm])
+        else:
+            new_keys.append(cur_mk)
+    updated = selected.with_columns(pl.Series("metric_key", new_keys, dtype=pl.String)).filter(pl.col("metric_key") != "")
+    return updated, km
+
+
 def select_v10_native_slate(
     slots: pl.DataFrame,
     *,
@@ -377,14 +590,16 @@ def select_v10_native_slate(
     key_map: dict[str, str] | None = None,
     workers: int = 4,
     keep_s2: bool = False,
+    c1_ref_structures: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, dict[str, str]]:
     """Select up to `k` unique `metric_key` candidates per query across ALL channels (ZERO `s2`).
 
     Channel-balanced quotas preserve DB shortlist (`member`), guided edits (`hyp & ~written`),
     and C3 writer hypotheses (`written`), with greedy backfill up to `k` unique `metric_key`s
     per query (preferring remaining members, then edits, then writes).
-    Resolves `metric_key` ONLY on the small buffered candidate pool (`<= k + 32` per query)
-    so RDKit never touches deep rank-400 tail rows.
+    Uses exact `(composition, rings, skeleton)` collision gating during selection/backfill so
+    `TautomerEnumerator` never touches discarded buffer/backfill rows; when `c1_ref_structures`
+    is supplied, also skips `TautomerEnumerator` on certified non-colliding, non-library singletons.
     """
     if k < 1:
         raise ValueError(f"top_k must be >= 1, got {k}")
@@ -406,9 +621,6 @@ def select_v10_native_slate(
         .with_columns(pl.int_range(1, pl.len() + 1).over(["qid", "__ch"]).alias("__raw_rk"))
     )
 
-    # Compute exact per-(qid, ch) Pass-1 caps from raw channel counts (need_c + buf) so
-    # RDKit metric_keys only ever touches ~k + 3*buf rows/query instead of 312, with automatic
-    # per-(qid, ch) backfill ONLY if duplicates or unparseable SMILES leave a channel short.
     buf = 8
     raw_counts_df = work.group_by(["qid", "__ch"]).agg(pl.len().alias("__raw_n"))
     raw_by_q: dict[int, list[int]] = {}
@@ -428,7 +640,6 @@ def select_v10_native_slate(
         e2 = min(max(0, avail[2] - k_written), deficit)
         return (a0 + e0, a1 + e1, a2 + e2)
 
-    # Initial per-(qid, ch) caps based on exact raw-count needs + small dedup buffer
     caps_by_q: dict[int, list[int]] = {}
     for q_val, r_arr in raw_by_q.items():
         n0, n1, n2 = _compute_channel_needs(r_arr)
@@ -462,12 +673,20 @@ def select_v10_native_slate(
         .filter(pl.col("__raw_rk") <= pl.col("__cap"))
         .drop("__cap")
     )
-    km = resolve_metric_keys(pooled_raw["smiles"].unique().to_list(), key_map, workers=workers)
-    pooled = (
-        pooled_raw.with_columns(pl.col("smiles").replace_strict(km, default="").alias("metric_key"))
-        .filter(pl.col("metric_key") != "")
-        .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
-    )
+    use_skeleton_gate = resolve_metric_keys is _DEFAULT_RESOLVE_METRIC_KEYS
+    km: dict[str, str] = {} if key_map is None else dict(key_map)
+    valid_singletons: set[str] = set()
+    checked_singletons: set[str] = set()
+
+    if use_skeleton_gate:
+        pooled, km = _dedup_raw_by_skeleton_gate(pooled_raw, km, valid_singletons, checked_singletons, workers=workers)
+    else:
+        km = resolve_metric_keys(pooled_raw["smiles"].unique().to_list(), km, workers=workers)
+        pooled = (
+            pooled_raw.with_columns(pl.col("smiles").replace_strict(km, default="").alias("metric_key"))
+            .filter(pl.col("metric_key") != "")
+            .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
+        )
 
     def _find_short_updates(dedup_df: pl.DataFrame, cur_caps: dict[int, list[int]], check_qids: set[int]) -> dict[int, list[int]]:
         valid_by_q: dict[int, list[int]] = {}
@@ -484,13 +703,11 @@ def select_v10_native_slate(
             n0, n1, n2 = v_arr[0], v_arr[1], v_arr[2]
             new_c = list(c_arr)
             changed = False
-            # Channel primary quota shortfalls
             for ch_i, quota, trunc in ((0, k_member, t0), (1, k_edit, t1), (2, k_written, t2)):
                 if trunc and v_arr[ch_i] < quota:
                     shortfall = quota - v_arr[ch_i]
-                    new_c[ch_i] = min(r_arr[ch_i], max(c_arr[ch_i] + shortfall + buf, c_arr[ch_i] * 2))
+                    new_c[ch_i] = min(r_arr[ch_i], c_arr[ch_i] + shortfall + max(buf, shortfall))
                     changed = True
-            # Tier-1 backfill shortfalls (if total < k)
             got0 = min(n0, k_member) + min(n1, k_edit) + min(n2, k_written)
             need_t1 = max(0, k - got0)
             if need_t1 > 0:
@@ -499,21 +716,20 @@ def select_v10_native_slate(
                 rem2 = max(0, n2 - k_written)
                 if rem0 < need_t1 and t0:
                     shortfall = need_t1 - rem0
-                    new_c[0] = min(r_arr[0], max(new_c[0], c_arr[0] + shortfall + buf, c_arr[0] * 2))
+                    new_c[0] = min(r_arr[0], max(new_c[0], c_arr[0] + shortfall + max(buf, shortfall)))
                     changed = True
                 elif (rem0 + rem1) < need_t1 and (not t0) and t1:
                     shortfall = need_t1 - (rem0 + rem1)
-                    new_c[1] = min(r_arr[1], max(new_c[1], c_arr[1] + shortfall + buf, c_arr[1] * 2))
+                    new_c[1] = min(r_arr[1], max(new_c[1], c_arr[1] + shortfall + max(buf, shortfall)))
                     changed = True
                 elif (rem0 + rem1 + rem2) < need_t1 and (not t0) and (not t1) and t2:
                     shortfall = need_t1 - (rem0 + rem1 + rem2)
-                    new_c[2] = min(r_arr[2], max(new_c[2], c_arr[2] + shortfall + buf, c_arr[2] * 2))
+                    new_c[2] = min(r_arr[2], max(new_c[2], c_arr[2] + shortfall + max(buf, shortfall)))
                     changed = True
             if changed:
                 updates[q_val] = new_c
         return updates
 
-    # Safe exact backfill loop ONLY for queries/channels that fell short after dedup
     pending_qids = set(raw_by_q.keys())
     did_backfill = False
     while True:
@@ -530,41 +746,44 @@ def select_v10_native_slate(
             caps_by_q[q] = new_c
         upd_qids = list(updates.keys())
         upd_caps_df = _caps_frame(updates)
-        prev_caps_df = _caps_frame(prev_caps).rename({"__cap": "__prev_cap"})
-        extra_raw = (
-            work.filter(pl.col("qid").is_in(upd_qids))
-            .join(upd_caps_df, on=["qid", "__ch"], how="inner", maintain_order="left")
-            .join(prev_caps_df, on=["qid", "__ch"], how="left", maintain_order="left")
-            .with_columns(pl.col("__prev_cap").fill_null(0))
-            .filter((pl.col("__raw_rk") > pl.col("__prev_cap")) & (pl.col("__raw_rk") <= pl.col("__cap")))
-            .drop("__cap", "__prev_cap")
-        )
-        if not extra_raw.is_empty():
-            km = resolve_metric_keys(extra_raw["smiles"].unique().to_list(), km, workers=workers)
         short_full = (
             work.filter(pl.col("qid").is_in(upd_qids))
             .join(upd_caps_df, on=["qid", "__ch"], how="inner", maintain_order="left")
             .filter(pl.col("__raw_rk") <= pl.col("__cap"))
             .drop("__cap")
         )
-        short_dedup = (
-            short_full.with_columns(pl.col("smiles").replace_strict(km, default="").alias("metric_key"))
-            .filter(pl.col("metric_key") != "")
-            .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
-        )
+        if use_skeleton_gate:
+            short_dedup, km = _dedup_raw_by_skeleton_gate(
+                short_full, km, valid_singletons, checked_singletons, workers=workers
+            )
+        else:
+            prev_caps_df = _caps_frame(prev_caps).rename({"__cap": "__prev_cap"})
+            extra_raw = (
+                work.filter(pl.col("qid").is_in(upd_qids))
+                .join(upd_caps_df, on=["qid", "__ch"], how="inner", maintain_order="left")
+                .join(prev_caps_df, on=["qid", "__ch"], how="left", maintain_order="left")
+                .with_columns(pl.col("__prev_cap").fill_null(0))
+                .filter((pl.col("__raw_rk") > pl.col("__prev_cap")) & (pl.col("__raw_rk") <= pl.col("__cap")))
+                .drop("__cap", "__prev_cap")
+            )
+            if not extra_raw.is_empty():
+                km = resolve_metric_keys(extra_raw["smiles"].unique().to_list(), km, workers=workers)
+            short_dedup = (
+                short_full.with_columns(pl.col("smiles").replace_strict(km, default="").alias("metric_key"))
+                .filter(pl.col("metric_key") != "")
+                .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
+            )
         pooled = pl.concat(
             [pooled.filter(~pl.col("qid").is_in(upd_qids)), short_dedup],
             how="vertical_relaxed",
         )
         pending_qids = set(upd_qids)
 
-    # Assign per-channel 1-based rank within each query (re-sort only if backfill concatenated rows)
     if did_backfill:
         pooled = pooled.sort(
             ["qid", "__ch", "__prop", "ik14"], descending=[False, False, True, False], nulls_last=True
         )
     pooled = pooled.with_columns(pl.int_range(1, pl.len() + 1).over(["qid", "__ch"]).alias("__ch_rk"))
-    # Tier 0: within each channel's primary quota; Tier 1: backfill ordered by (channel priority, __prop DESC)
     in_quota = (
         ((pl.col("__ch") == 0) & (pl.col("__ch_rk") <= k_member))
         | ((pl.col("__ch") == 1) & (pl.col("__ch_rk") <= k_edit))
@@ -582,8 +801,15 @@ def select_v10_native_slate(
         .group_by("qid", maintain_order=True)
         .head(k)
         .drop(["__prop", "__ch", "__raw_rk", "__ch_rk", "__tier"])
-        .sort(["qid", "ik14", "metric_key"])
     )
+    if use_skeleton_gate:
+        selected, km = _resolve_selected_keys_for_c1(selected, km, c1_ref_structures, workers=workers)
+        # Keep km populated for every selected row (including certified "~" singletons) so downstream
+        # `allocate_v10_native_slots` never triggers redundant RDKit resolution on already-certified rows!
+        for sm, mk in selected.select("smiles", "metric_key").unique().iter_rows():
+            if sm and mk and sm not in km:
+                km[sm] = mk
+    selected = selected.sort(["qid", "ik14", "metric_key"])
     return selected, km
 
 
@@ -2971,6 +3197,7 @@ def serve_v10_native(
         #    against `reference_root` (`data/library_open_v2`), or direct `hybrid_hits`.
         lib_sidecar: LibrarySidecar | None = None
         lib_opts: dict | None = None
+        lib_rep: dict | None = None
         lib_wall_s = 0.0
         union_rag_s = 0.0
         union_rag_tel: dict | None = None
@@ -3116,7 +3343,7 @@ def serve_v10_native(
                 filt_h.write_parquet(h_hits)
             h_manifest = tmp_p / "hybrid_manifest.json"
             receipt.write(h_manifest, hybrid_binding(check_unsealed(query_store_dir), ref_r / "spectra_store", h_hits, h_q))
-            lib_opts, _ = build_live_library(
+            lib_opts, lib_rep = build_live_library(
                 mat_dir,
                 slate_p,
                 lib_rows.select("qid", pl.col("_lib_ik14").alias("ik14"), "smiles"),
@@ -3473,6 +3700,7 @@ def serve_v10_native(
             "union_rag": union_rag_tel,
             "ana_c2": ana_c2_tel,
             "library_sidecar_s": lib_wall_s,
+            "library_live": lib_rep,
             "c1_live_s": c1_wall_s,
             "c1_live": c1_tel,
             "specuni": su_tel,
@@ -3541,6 +3769,7 @@ def serve_v10_native(
         "union_rag": union_rag_tel,
         "ana_c2": ana_c2_tel,
         "library_sidecar_s": lib_wall_s,
+        "library_live": lib_rep,
         "c1_live_s": c1_wall_s,
         "c1_live": c1_tel,
         "specuni": su_tel,

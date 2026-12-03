@@ -191,8 +191,12 @@ def build_fp_sidecar(
     fc = fp_cache()
     if compute_missing:
         uniq_sm = df["smiles"].unique()
-        c_rows = fc.rows(uniq_sm, workers=workers)
-        found = pl.DataFrame({"smiles": uniq_sm, "row": c_rows.astype(np.int64)})
+        # Fast lock-free lookup first: if 100% of requested SMILES are already cached (e.g. pre-populated in
+        # parent before multi-GPU sharding), skip fc.rows() write lock & featurise warmup completely!
+        found = fc.found(uniq_sm)
+        if found.height < uniq_sm.len():
+            c_rows = fc.rows(uniq_sm, workers=workers)
+            found = pl.DataFrame({"smiles": uniq_sm, "row": c_rows.astype(np.int64)})
     else:
         found = fc.found(df["smiles"])
 

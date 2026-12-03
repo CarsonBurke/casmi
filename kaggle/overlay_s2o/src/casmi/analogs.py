@@ -301,15 +301,79 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: Path, wo
     return best.select("qid", "mol_id", "sim", *(["lib_row"] if rows else []))
 
 
-def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, a_qid: np.ndarray, a_fp: np.ndarray,
+def _direct_isomer_rows(smiles: pl.Series) -> tuple[Path | None, np.ndarray | None]:
+    """Resolve `smiles` against local `isomers/fp.npy` via the inverse catalogue's `KeyIndex` when available.
+
+    Returns `(isomers_path, iso_row_per_entry)` where `iso_row >= 0` indexes directly into `isomers/fp.npy`
+    (already packed `(N, 32) uint64`!) and `-1` falls back to `morgan_cache()`.
+    """
+    import os
+
+    from casmi.cache import wait_inverse_catalogue
+
+    cat_root = wait_inverse_catalogue()
+    if cat_root is None:
+        return None, None
+    try:
+        from casmi.inverse.catalogue import PIN, _isomer_arrays, isomer_store, open_catalogue
+
+        digest = os.environ.get(PIN)
+        if not digest:
+            return None, None
+        manifest, index, arrays, _ = open_catalogue(cat_root, digest)
+        iso_path = isomer_store(manifest)
+        if iso_path is None:
+            return None, None
+        _, db_to_row = _isomer_arrays(iso_path)
+        want = smiles.drop_nulls().unique()
+        want_list = want.to_list()
+        db_rows = np.full(len(want_list), -1, np.int64)
+        lookup_chunk = 1 << 20
+        for start in range(0, len(want_list), lookup_chunk):
+            pos, records = index.lookup(arrays, want_list[start : start + lookup_chunk])
+            if ((records < 0) | (records >= len(db_to_row))).any():
+                return None, None
+            db_rows[start + pos] = records
+        iso_uniq = np.full(len(want_list), -1, np.int64)
+        hits = np.flatnonzero(db_rows >= 0)
+        if len(hits):
+            order = hits[np.argsort(db_rows[hits])]
+            iso_uniq[order] = db_to_row[db_rows[order]]
+        mapping = pl.DataFrame({"smiles": want, "_iso": iso_uniq})
+        per_row = smiles.to_frame("smiles").join(mapping, on="smiles", how="left", maintain_order="left")["_iso"]
+        return iso_path, per_row.fill_null(-1).to_numpy().astype(np.int64)
+    except Exception:  # noqa: BLE001 - safe fallback to morgan_cache
+        return None, None
+
+
+@cache
+def _isomer_fp(path: Path) -> np.ndarray:
+    return np.load(path / "fp.npy", mmap_mode="r")
+
+
+def _feature_chunk(qid: np.ndarray, fps: FingerprintCache | None, fp_rows: np.ndarray, a_qid: np.ndarray, a_fp: np.ndarray,
                    a_sim: np.ndarray, block: int = 8192, keys: np.ndarray | None = None,
-                   a_key: np.ndarray | None = None) -> np.ndarray:
+                   a_key: np.ndarray | None = None, iso_path: Path | None = None,
+                   iso_rows: np.ndarray | None = None) -> np.ndarray:
     """(len(qid), len(FEATURES)) analog features of rows whose structures are `fp_rows` of the Morgan
-    cache `fps`; rows and analogs are grouped by qid, analogs by descending similarity (all > 0). With `keys` and
+    cache `fps` (or `iso_rows` directly into packed `isomers/fp.npy` when `iso_path` is provided);
+    rows and analogs are grouped by qid, analogs by descending similarity (all > 0). With `keys` and
     `a_key` (the rows' and analogs' structure keys), `WITHHELD` follow as len(FEATURES) more columns: the same
     features with the analog of the row's own key left out (anb_s1 stays the query's)."""
-    idx, _, off = fps.arrays()
-    fp = pack_morgan(idx, off, fp_rows)
+    if iso_path is not None and iso_rows is not None:
+        iso_fp = _isomer_fp(iso_path)
+        fp = np.empty((len(qid), iso_fp.shape[1]), np.uint64)
+        direct = iso_rows >= 0
+        if direct.any():
+            fp[direct] = iso_fp[iso_rows[direct]]
+        if not direct.all():
+            assert fps is not None
+            idx, _, off = fps.arrays()
+            fp[~direct] = pack_morgan(idx, off, fp_rows[~direct])
+    else:
+        assert fps is not None
+        idx, _, off = fps.arrays()
+        fp = pack_morgan(idx, off, fp_rows)
     n = len(FEATURES)
     out = np.full((len(qid), n if keys is None else 2 * n), np.nan, np.float32)
     starts = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1]])
@@ -361,7 +425,14 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
     assert qid.is_sorted()
     fps = morgan_cache()
     smiles = lf.select("smiles").collect()["smiles"]
-    fp_rows = fps.rows(smiles, workers)
+    iso_path, iso_rows = _direct_isomer_rows(smiles)
+    if iso_path is not None and iso_rows is not None:
+        fp_rows = np.full(len(smiles), -1, np.int64)
+        miss = np.flatnonzero(iso_rows < 0)
+        if len(miss):
+            fp_rows[miss] = fps.rows(smiles.gather(miss), workers)
+    else:
+        fp_rows = fps.rows(smiles, workers)
     row_key = own_keys(qid, smiles, a["qid"], a["smiles"], workers) if withhold_own else None
     # Tasks are runs of whole queries of about `rows_per_task` rows.
     starts = np.flatnonzero(np.r_[True, qid.to_numpy()[1:] != qid.to_numpy()[:-1]])
@@ -375,8 +446,9 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
             q = part["qid"].to_numpy()
             sel = slice(np.searchsorted(a_qid, q[0], "left"), np.searchsorted(a_qid, q[-1], "right"))
             own = {"keys": row_key[lo:hi], "a_key": a_key[sel]} if withhold_own else {}
+            iso_kw = {"iso_path": iso_path, "iso_rows": iso_rows[lo:hi]} if (iso_path is not None and iso_rows is not None) else {}
             pending.append((part.select("qid", "ik14"),
-                            ex.submit(_feature_chunk, q, fps, fp_rows[lo:hi], a_qid[sel], a_fp[sel], a_sim[sel], **own)))
+                            ex.submit(_feature_chunk, q, fps, fp_rows[lo:hi], a_qid[sel], a_fp[sel], a_sim[sel], **own, **iso_kw)))
             while len(pending) > 2 * workers:  # bound what is held in memory
                 keys, f = pending.popleft()
                 out.append(keys.with_columns(pl.DataFrame(f.result(), schema=schema).fill_nan(None)))
