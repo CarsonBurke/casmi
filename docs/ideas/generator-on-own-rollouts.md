@@ -85,3 +85,23 @@ beta_kl=0.50`) pinned `z_np` NLL at `31.80` (`valid=0.904`, `kl=0.0059`), pendin
 
 Failure locus: objective weighting (`alpha_ce=0.12` on already-low-CE training owners contributed `~0.006` loss,
 under-anchoring held-out NLL; `alpha_ce=1.0, beta_kl=0.50` fixed NLL drift at `31.80`, decode pending).
+
+### 2026-12-03: SpecGen v4 (Frozen-Backbone `SpecEmbed-ANN v2` 380k Union Donors + NLL-Pinned Centered MaxRL/RIPO `alpha_ce=1.0, beta_kl=0.50`, Zero DPO)
+
+Adapted `SpecGen v2 best.pt` to a strictly V4-clean `379,638`-key `SpecEmbed-ANN v2` + `modcos/modent` union donor
+bank via zero-init `SpecEmbedDonorAdapter` + `ctx` with frozen `53.4M` backbone (`train_s1b`, `z_np` NLL `31.07 ->
+29.94`, `no_analog 32.55 -> 32.43`), then ran Stage-2 Centered MaxRL + Dual-Clip RIPO + Jeffreys KL + `alpha_ce=1.0`
+CE replay (`beta_kl=0.50`, `241s`, `7.23G` VRAM). At `step_50.pt` (`z_np` NLL pinned at `31.74 <= 31.8`), Stage-2
+MaxRL delivered a massive standalone jump over Stage-1b (`NP500` `T=1.0 U T=1.15` `reach@48 181 -> 189/500`, `SpecUni
+v3 .18754 -> .19704`, `v3+Fwd5 Blend .18970 -> .19964`), setting new all-time standalone `NP500` records (`+4`
+`reach@48`, `+.00824` `v3`, `+.00806` `Blend` over `v2_best_union`; `+.00455` `v3`, `+.00355` `Blend` over
+`v3_best_t100_t115`; single-T `T=1.0` `Hits@512 = 199/500`, `v3 = .19501`, `Blend = .19674`; `>=500 Da` `49/203`,
+`v3 .08504 [t1=10]`), scoring the first-ever `>=500 Da` `z_np` hit (`1/96`), and adding `+11` brand-new `NP500`
+`reach@48` hits over `v2 U v3` (`202 -> 213/500`; `+17` `@512` `226 -> 243/500`). On `z_np`, `v4_s2_st50` beat `v2`
+on raw `Hits@512` (`24/204` vs `23/204`; `T=1.0 21` vs `20`), but `top-48` `writer_cond` truncation dropped `7` of
+those `24` hits (`wc_rank 91..177`, leaving `reach@48 = 17` vs `21`, `v3 .03781` vs `.04068`), whereas `top-96/128`
+recovers `20/22` on `z_np` and `201/204` on `NP500` ([v4-analog-cond record](../experiments/2026-12-03_specgen_v4-analog-cond.md)).
+
+Failure locus: implementation (shortlist selection: `writer_cond` top-48 truncation drops `7/24` `z_np` and `24/213`
+`NP500` exact hits; NLL-pinned MaxRL `<= 31.8` solved the calibration/diversity tradeoff cleanly on `NP500`, while
+pre-ranking beyond top-48 or training a rollout confidence head remains open for `z_np`).
