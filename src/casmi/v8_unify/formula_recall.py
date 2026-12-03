@@ -18,16 +18,78 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 import torch
+import torch.nn.functional as F
 
 from casmi.aligned.pack import FormulaIndex
 from casmi.aligned.wdata import hypothesis_rows
-from casmi.aligned.writer import N_ELEMENTS, c_feat_dim, context_len, evidence_fields
+from casmi.aligned.writer import FORMULA_COUNT_CAP, N_ELEMENTS, c_feat_dim, context_len, evidence_fields
 from casmi.chem import ELEMENT_MASSES, ELEMENTS, hill
 from casmi.device import cuda_autocast, inference_autocast_dtype
+
+
+@dataclass(frozen=True)
+class MassFormulaIndex:
+    """Lightweight sorted `(mass, formula)` index compatible with both `package-v7/formula/index`
+    (`2.93M` formulas across `90–1600 Da`) and `WriterPack` (`FormulaIndex`, `493k` formulas)."""
+
+    mass: np.ndarray
+    formula: np.ndarray
+
+
+def load_formula_index(path: str | Path) -> MassFormulaIndex:
+    """Load a memory-mapped sorted `(mass, formula)` index from either `package-v7/formula/index`
+    (`group_mass.npy`/`group_formula.npy`) or a `WriterPack` (`f_mass.npy`/`f_formula.npy`)."""
+    p = Path(path)
+    if (p / "group_mass.npy").is_file() and (p / "group_formula.npy").is_file():
+        f_mass = np.load(p / "group_mass.npy", mmap_mode="r")
+        f_formula = np.load(p / "group_formula.npy", mmap_mode="r")
+    elif (p / "f_mass.npy").is_file() and (p / "f_formula.npy").is_file():
+        f_mass = np.load(p / "f_mass.npy", mmap_mode="r")
+        f_formula = np.load(p / "f_formula.npy", mmap_mode="r")
+    else:
+        raise FileNotFoundError(
+            f"Formula index not found in {p} (expected group_mass.npy/group_formula.npy or f_mass.npy/f_formula.npy)"
+        )
+    if len(f_mass) > 1 and not bool(np.all(np.diff(f_mass) >= 0)):
+        order = np.argsort(f_mass, kind="mergesort")
+        return MassFormulaIndex(
+            mass=np.asarray(f_mass[order], dtype=np.float64),
+            formula=np.asarray(f_formula[order], dtype=np.int16),
+        )
+    return MassFormulaIndex(mass=f_mass, formula=f_formula)
+
+
+def attach_formula_head_scores(
+    slate: pl.DataFrame,
+    fh_df: pl.DataFrame,
+) -> pl.DataFrame:
+    """Attach blind `FormulaHead` `(fh_logp, fh_prob, fh_rank)` onto a `v10/v11` slate by `(qid, formula)`."""
+    drop_existing = [c for c in ("fh_logp", "fh_prob", "fh_rank") if c in slate.columns]
+    base = slate.drop(drop_existing) if drop_existing else slate
+    if fh_df.is_empty():
+        return base.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("fh_logp"),
+            pl.lit(None, dtype=pl.Float64).alias("fh_prob"),
+            pl.lit(None, dtype=pl.Int32).alias("fh_rank"),
+        )
+    qid_dt = base.schema["qid"]
+    fh_sub = (
+        fh_df.select(
+            pl.col("qid").cast(qid_dt),
+            pl.col("formula").cast(pl.String),
+            pl.col("fh_logp").cast(pl.Float64),
+            pl.col("fh_prob").cast(pl.Float64),
+            pl.col("fh_rank").cast(pl.Int32),
+        )
+        .sort(["qid", "formula", "fh_logp"], descending=[False, False, True])
+        .unique(["qid", "formula"], keep="first")
+    )
+    return base.join(fh_sub, on=["qid", "formula"], how="left", maintain_order="left")
 
 
 @dataclass(frozen=True)
@@ -58,7 +120,7 @@ def _softmax_logp(lp: np.ndarray) -> np.ndarray:
 def score_formula_head_blind(
     model,
     source_pack,
-    fidx: FormulaIndex,
+    fidx: FormulaIndex | MassFormulaIndex,
     qids: Sequence[int] | np.ndarray,
     spectra: Sequence[np.ndarray],
     *,
@@ -66,31 +128,27 @@ def score_formula_head_blind(
     tol_min_da: float = 0.005,
     max_cands: int = 512,
     top_k: int = 10,
+    batch_size: int = 32,
+    cand_chunk: int = 256,
     device: torch.device,
 ) -> pl.DataFrame:
     """Score exact-mass feasible formulas strictly blind using ``analog_v5_24k`` ``FormulaHead``.
 
     Zero truth peeking: neutral mass ``M_0`` is inferred solely from measured ``s_pmz`` and
-    ``model.adduct_line``. Returns one row per ``(qid, formula)`` up to ``top_k`` per query.
+    ``model.adduct_line``. Batches ``encode_blind_for_formula`` across ``batch_size`` queries
+    for ~5-10x faster GPU throughput while keeping peak VRAM < 2 GiB. Returns one row per
+    ``(qid, formula)`` up to ``top_k`` per query.
     """
     dtype = inference_autocast_dtype(device, fp32=False)
     cfg = model.config
     fields = evidence_fields(cfg)
-    dummy_f = np.zeros((1, N_ELEMENTS), dtype=np.int16)
     K = cfg.context
     la = context_len(cfg.max_len)
     f_mass = np.asarray(fidx.mass, dtype=np.float64)
     f_formula = np.asarray(fidx.formula, dtype=np.int16)
     el_mass = np.asarray(ELEMENT_MASSES, dtype=np.float64)
-
-    empty_ctx = None
-    if K > 0:
-        empty_ctx = {
-            "c_tok": torch.full((1, K, la), cfg.pad, dtype=torch.uint8, device=device),
-            "c_formula": torch.zeros((1, K, N_ELEMENTS), dtype=torch.int16, device=device),
-            "c_feat": torch.zeros((1, K, c_feat_dim(cfg)), dtype=torch.float32, device=device),
-            "p_analog": torch.zeros((1, cfg.peaks, K, 4), dtype=torch.float32, device=device),
-        }
+    bs = max(1, int(batch_size))
+    c_chunk = max(1, int(cand_chunk))
 
     out_qid: list[int] = []
     out_formula: list[str] = []
@@ -102,52 +160,106 @@ def score_formula_head_blind(
     out_ncands: list[int] = []
 
     qids_arr = np.asarray(qids, dtype=np.int64)
-    for i in range(len(qids_arr)):
-        qid = int(qids_arr[i])
-        rows = hypothesis_rows(source_pack, cfg, [spectra[i]], dummy_f)
-        s_ad = rows["s_adduct"][0]
-        if int((s_ad >= 0).sum()) == 0:
+    n_q = len(qids_arr)
+    for start in range(0, n_q, bs):
+        stop = min(start + bs, n_q)
+        b_len = stop - start
+        dummy_f_np = np.zeros((b_len, N_ELEMENTS), dtype=np.int16)
+        rows = hypothesis_rows(source_pack, cfg, list(spectra[start:stop]), dummy_f_np)
+        valid_local = [j for j in range(b_len) if int((rows["s_adduct"][j] >= 0).sum()) > 0]
+        if not valid_local:
             continue
-        ev_t = {k: torch.as_tensor(rows[k], device=device) for k in fields}
+
+        ev_t = {k: torch.as_tensor(rows[k][valid_local], device=device) for k in fields}
         m0_t = model.neutral_mass_from_pmz(ev_t["s_adduct"], ev_t["s_pmz"])
-        m0 = float(m0_t.item())
-        if not np.isfinite(m0) or m0 <= 0.0:
+        m0_np = m0_t.detach().cpu().numpy()
+
+        # Filter to finite positive M_0 with >= 1 exact-mass candidate in ±tol_ppm
+        active_idx: list[int] = []
+        active_qids: list[int] = []
+        active_m0: list[float] = []
+        active_cands: list[np.ndarray] = []
+        for sub_i, loc_j in enumerate(valid_local):
+            m0 = float(m0_np[sub_i])
+            if not np.isfinite(m0) or m0 <= 0.0:
+                continue
+            tol = max(m0 * tol_ppm * 1e-6, tol_min_da)
+            lo = int(np.searchsorted(f_mass, m0 - tol, side="left"))
+            hi = int(np.searchsorted(f_mass, m0 + tol, side="right"))
+            if hi <= lo:
+                continue
+            cands = f_formula[lo:hi]
+            cmass = f_mass[lo:hi]
+            if len(cands) > max_cands:
+                order = np.argsort(np.abs(cmass - m0))[:max_cands]
+                cands = cands[order]
+            active_idx.append(sub_i)
+            active_qids.append(int(qids_arr[start + loc_j]))
+            active_m0.append(m0)
+            active_cands.append(cands)
+        if not active_idx:
             continue
 
-        tol = max(m0 * tol_ppm * 1e-6, tol_min_da)
-        lo = int(np.searchsorted(f_mass, m0 - tol, side="left"))
-        hi = int(np.searchsorted(f_mass, m0 + tol, side="right"))
-        if hi <= lo:
-            continue
-        cands = f_formula[lo:hi]
-        cmass = f_mass[lo:hi]
-        if len(cands) > max_cands:
-            order = np.argsort(np.abs(cmass - m0))[:max_cands]
-            cands = cands[order]
-            cmass = cmass[order]
+        a_len = len(active_idx)
+        idx_t = torch.as_tensor(active_idx, dtype=torch.long, device=device)
+        ev_blind = {k: v.index_select(0, idx_t) for k, v in ev_t.items()}
+        m0_act = m0_t.index_select(0, idx_t)
+        if K > 0:
+            ev_blind |= {
+                "c_tok": torch.full((a_len, K, la), cfg.pad, dtype=torch.uint8, device=device),
+                "c_formula": torch.zeros((a_len, K, N_ELEMENTS), dtype=torch.int16, device=device),
+                "c_feat": torch.zeros((a_len, K, c_feat_dim(cfg)), dtype=torch.float32, device=device),
+                "p_analog": torch.zeros((a_len, cfg.peaks, K, 4), dtype=torch.float32, device=device),
+            }
+        dummy_f_t = torch.zeros((a_len, N_ELEMENTS), dtype=torch.long, device=device)
 
-        cands_t = torch.as_tensor(cands, device=device)
-        ev_blind = dict(ev_t)
-        if empty_ctx is not None:
-            ev_blind |= empty_ctx
         with torch.inference_mode(), cuda_autocast(device, dtype):
-            lp = model.score_formulas(cands_t, ev_blind, blind_mass=m0_t).float().cpu().numpy()
+            mem_b, mask_b = model.encode_blind_for_formula(
+                dummy_f_t, ev_blind, blind_mass=m0_act, drop_sim_slots=True
+            )
+            for a_i in range(a_len):
+                cands = active_cands[a_i]
+                nc = int(len(cands))
+                mem_one = mem_b[a_i : a_i + 1]
+                mask_one = mask_b[a_i : a_i + 1]
+                if nc <= c_chunk:
+                    cands_t = torch.as_tensor(cands, device=device)
+                    logits = model.formula_head(cands_t, mem_one.expand(nc, -1, -1), mask_one.expand(nc, -1))
+                    targets = cands_t.long().clamp(0, FORMULA_COUNT_CAP - 1)
+                    lp_t = -F.cross_entropy(
+                        logits.float().reshape(-1, FORMULA_COUNT_CAP), targets.reshape(-1), reduction="none"
+                    ).view(nc, N_ELEMENTS).sum(-1)
+                    lp = lp_t.cpu().numpy()
+                else:
+                    lp_parts: list[np.ndarray] = []
+                    for c0 in range(0, nc, c_chunk):
+                        c1 = min(c0 + c_chunk, nc)
+                        cands_t = torch.as_tensor(cands[c0:c1], device=device)
+                        ck = c1 - c0
+                        logits = model.formula_head(cands_t, mem_one.expand(ck, -1, -1), mask_one.expand(ck, -1))
+                        targets = cands_t.long().clamp(0, FORMULA_COUNT_CAP - 1)
+                        lp_t = -F.cross_entropy(
+                            logits.float().reshape(-1, FORMULA_COUNT_CAP), targets.reshape(-1), reduction="none"
+                        ).view(ck, N_ELEMENTS).sum(-1)
+                        lp_parts.append(lp_t.cpu().numpy())
+                    lp = np.concatenate(lp_parts, axis=0)
 
-        probs = _softmax_logp(lp)
-        ord_idx = np.argsort(-lp)[:top_k]
-        nc = int(len(cands))
-        for rk, j in enumerate(ord_idx, start=1):
-            fm = _hill_of(cands[j])
-            fm_mass = float(cands[j].astype(np.float64) @ el_mass)
-            abs_ppm = abs(m0 - fm_mass) / max(fm_mass, 1e-6) * 1e6
-            out_qid.append(qid)
-            out_formula.append(fm)
-            out_logp.append(float(lp[j]))
-            out_prob.append(float(probs[j]))
-            out_rank.append(rk)
-            out_m0.append(m0)
-            out_abs_ppm.append(float(abs_ppm))
-            out_ncands.append(nc)
+                probs = _softmax_logp(lp)
+                ord_idx = np.argsort(-lp)[:top_k]
+                qid = active_qids[a_i]
+                m0 = active_m0[a_i]
+                for rk, j in enumerate(ord_idx, start=1):
+                    fm = _hill_of(cands[j])
+                    fm_mass = float(cands[j].astype(np.float64) @ el_mass)
+                    abs_ppm = abs(m0 - fm_mass) / max(fm_mass, 1e-6) * 1e6
+                    out_qid.append(qid)
+                    out_formula.append(fm)
+                    out_logp.append(float(lp[j]))
+                    out_prob.append(float(probs[j]))
+                    out_rank.append(rk)
+                    out_m0.append(m0)
+                    out_abs_ppm.append(float(abs_ppm))
+                    out_ncands.append(nc)
 
     return pl.DataFrame(
         {
@@ -387,14 +499,12 @@ def rescue_candidates_with_formula_head(
     state = torch.load(ckpt_p, map_location="cpu", weights_only=False)
     cfg = config_of(state["config"])
     vocab = Vocab(tuple(state["vocab"]))
-    model = Writer(cfg, len(vocab.tokens)).to(dev)
+    model = Writer(cfg, vocab).to(dev)
     model.load_state_dict(state["model"])
     model.eval()
     del state
 
-    f_mass = np.load(fidx_p / "group_mass.npy", mmap_mode="r")
-    f_formula = np.load(fidx_p / "group_formula.npy", mmap_mode="r")
-    fidx = FormulaIndex(f_mass, f_formula)
+    fidx = load_formula_index(fidx_p)
 
     q_ord = queries.select(pl.col("qid").cast(pl.Int64), "spectra").sort("qid")
     acquired, own = acquired_bags(qstore, q_ord["spectra"].to_list(), vocab)

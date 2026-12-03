@@ -1017,4 +1017,107 @@ def test_v106_e2e_restores_highest_fp32_matmul_precision_after_specuni(tmp_path,
         torch.set_float32_matmul_precision(orig_prec)
 
 
+def test_select_v10_native_slate_tight_buffer_and_backfill(monkeypatch) -> None:
+    """Tight per-query Pass-1 caps resolve far fewer SMILES and backfill exactly on dup/invalid bursts."""
+    import casmi.v10_native.serve as serve_mod
+
+    resolved_calls: list[int] = []
+
+    def _fake_resolve(smiles, cache=None, *, workers=1):
+        out = {} if cache is None else dict(cache)
+        missing = [s for s in dict.fromkeys(smiles) if s and s not in out]
+        resolved_calls.append(len(missing))
+        for s in missing:
+            if s.startswith("BAD_"):
+                out[s] = ""
+            elif s.startswith("DUPM_"):
+                # Collides with member MK_0..MK_14
+                out[s] = "MK_M_" + s.split("_", 1)[1]
+            else:
+                out[s] = "MK_" + s
+        return out
+
+    monkeypatch.setattr(serve_mod, "resolve_metric_keys", _fake_resolve)
+
+    rows: list[dict] = []
+    # Query 1: clean query (120 members, 60 edits, 60 written) -> Pass-1 only, zero deep-tail reads
+    for i in range(120):
+        rows.append({"qid": 1, "ik14": f"M1_{i:03d}", "smiles": f"M1_{i:03d}", "hyp": False, "member": True, "written": False, "release": 200.0 - i})
+    for i in range(60):
+        rows.append({"qid": 1, "ik14": f"E1_{i:03d}", "smiles": f"E1_{i:03d}", "hyp": True, "member": False, "written": False, "release": 100.0 - i})
+    for i in range(60):
+        rows.append({"qid": 1, "ik14": f"W1_{i:03d}", "smiles": f"W1_{i:03d}", "hyp": True, "member": False, "written": True, "release": 100.0 - i})
+
+    # Query 2: heavy dup/invalid burst (first 15 edits collide with members, first 14 written are invalid)
+    for i in range(100):
+        rows.append({"qid": 2, "ik14": f"M_{i:03d}", "smiles": f"M_{i:03d}", "hyp": False, "member": True, "written": False, "release": 200.0 - i})
+    for i in range(40):
+        smi = f"DUPM_{i:03d}" if i < 15 else f"E2_{i:03d}"
+        rows.append({"qid": 2, "ik14": f"E2_{i:03d}", "smiles": smi, "hyp": True, "member": False, "written": False, "release": 100.0 - i})
+    for i in range(40):
+        smi = f"BAD_{i:03d}" if i < 14 else f"W2_{i:03d}"
+        rows.append({"qid": 2, "ik14": f"W2_{i:03d}", "smiles": smi, "hyp": True, "member": False, "written": True, "release": 100.0 - i})
+
+    slots = pl.DataFrame(rows)
+    selected, km = serve_mod.select_v10_native_slate(slots, k=96, k_member=80, k_edit=8, k_written=8, workers=1)
+
+    # Exact k=96 unique metric_keys per query with exact 80/8/8 quotas on BOTH queries
+    for q in (1, 2):
+        sub = selected.filter(pl.col("qid") == q)
+        assert sub.height == 96
+        assert sub["metric_key"].n_unique() == 96
+        assert int((~sub["hyp"]).sum()) == 80
+        assert int((sub["hyp"] & ~sub["written"]).sum()) == 8
+        assert int(sub["written"].sum()) == 8
+
+    # Query 2 backfilled exact top-8 valid edits (E2_015..E2_022) and written (W2_014..W2_021)
+    q2_edits = sorted(selected.filter((pl.col("qid") == 2) & pl.col("hyp") & ~pl.col("written"))["smiles"].to_list())
+    q2_writes = sorted(selected.filter((pl.col("qid") == 2) & pl.col("written"))["smiles"].to_list())
+    assert q2_edits == [f"E2_{i:03d}" for i in range(15, 23)]
+    assert q2_writes == [f"W2_{i:03d}" for i in range(14, 22)]
+
+    # Tight Pass-1 resolved 240 (120/q) + 44 backfill on q2 = 284 SMILES, far below naive 420
+    assert resolved_calls[0] == 240
+    assert sum(resolved_calls) < 300
+    assert len(resolved_calls) >= 2  # Pass-1 + exact backfill pass on q2
+
+
+def test_allocate_v10_native_slots_formula_head_shift_invariance_and_fallback() -> None:
+    """`fh_logp` fusion is shift-invariant, penalizes rejected formulas on scored queries, and no-ops when absent."""
+    from casmi.v10_native.serve import V10NativeDecisionParams, allocate_v10_native_slots
+
+    # Query 1: scored by FormulaHead (F_GOOD top-1, F_BAD rejected -> null); Query 2: unscored (all null)
+    base = pl.DataFrame(
+        {
+            "qid": [1, 1, 1, 2, 2],
+            "ik14": ["A", "B", "C", "D", "E"],
+            "smiles": ["CCO", "CCC", "CCN", "CCCC", "CCCO"],
+            "metric_key": ["MK_A", "MK_B", "MK_C", "MK_D", "MK_E"],
+            "hyp": [False, False, False, False, False],
+            "member": [True, True, True, True, True],
+            "written": [False, False, False, False, False],
+            "formula": ["C2H6O", "C3H8", "C2H7N", "C4H10", "C3H8O"],
+            "f0": [0.0, 0.0, 0.0, -1.0, -3.0],
+            "fh_logp": [-1.0, -6.0, None, None, None],
+            "specuni_rag": [1.0, 1.0, 1.0, 2.0, 1.0],
+            "specuni_p_absent": [0.05, 0.05, 0.05, 0.05, 0.05],
+        }
+    )
+    km = {s: mk for s, mk in zip(base["smiles"].to_list(), base["metric_key"].to_list(), strict=True)}
+    p_no_fh = V10NativeDecisionParams(w_fh=0.0)
+    p_with_fh = V10NativeDecisionParams(w_fh=0.50, fh_scale=5.0, fh_clip=4.0, fh_null_gap=-4.0)
+
+    sc0, _, _, d0 = allocate_v10_native_slots(base, params=p_no_fh, key_map=km, workers=1)
+    sc1, _, _, d1 = allocate_v10_native_slots(base, params=p_with_fh, key_map=km, workers=1)
+    assert d0["fh_scored_rows"] == 0
+    assert d1["fh_scored_rows"] == 2
+    # On scored query 1: A (fh=-1 -> gap 0) > B (fh=-6 -> gap -1) > C (rejected null -> gap -4)
+    assert sc1[0] > sc1[1] > sc1[2]
+    # On unscored query 2: exact bit-identical fallback to w_fh=0.0
+    np.testing.assert_allclose(sc1[3:], sc0[3:], rtol=0.0, atol=1e-12)
+    # Exact invariance to arbitrary per-query additive shift on fh_logp
+    shifted = base.with_columns((pl.col("fh_logp") + 42.5).alias("fh_logp"))
+    sc_shift, _, _, _ = allocate_v10_native_slots(shifted, params=p_with_fh, key_map=km, workers=1)
+    np.testing.assert_allclose(sc_shift, sc1, rtol=0.0, atol=1e-12)
+
 
