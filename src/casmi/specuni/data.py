@@ -291,6 +291,8 @@ def compute_wl_for_unified_batch(
     inst_to_cand: torch.Tensor,  # (S,) int64
     inst_valid: torch.Tensor,  # (S,) bool
     a_max: int = 80,
+    f_cap: int | None = None,
+    u_cap: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute `(u_atom_cand (B_q, C, A_max, 4), row_wl_u (R, 16))` directly from packed `raw` on GPU."""
     dev = raw["n"].device
@@ -333,7 +335,8 @@ def compute_wl_for_unified_batch(
     slot_nf = torch.where(slot_v, nf[slot_m], torch.zeros_like(slot_m))
     slot_nu = torch.where(slot_v, nu[slot_m], torch.zeros_like(slot_m))
 
-    F_cap = int(shape.frags) + max(1024, int(shape.frags) // 2)
+    base_f_cap = int(shape.frags) + max(1024, int(shape.frags) // 2)
+    F_cap = max(base_f_cap, int(f_cap) if f_cap is not None else int(slot_nf.sum().item()) + 1)
     fs_slot, fs_local, fs_valid, _ = segments(slot_nf, F_cap)
     src_f = (fstart[slot_m[fs_slot]] + fs_local).clamp(max=shape.frags - 1)
 
@@ -353,7 +356,8 @@ def compute_wl_for_unified_batch(
         cb_valid,
     )
 
-    U_cap = int(shape.formulas) + max(512, int(shape.formulas) // 2)
+    base_u_cap = int(shape.formulas) + max(512, int(shape.formulas) // 2)
+    U_cap = max(base_u_cap, int(u_cap) if u_cap is not None else int(slot_nu.sum().item()) + 1)
     slot_ustart = torch.cumsum(slot_nu, dim=0) - slot_nu
     f_u_idx = (slot_ustart[fs_slot] + raw["frag_formula"][src_f].long()).clamp(max=U_cap - 1)
     f_u_idx = torch.where(fs_valid, f_u_idx, U_cap - 1)
@@ -1001,6 +1005,10 @@ class FastBagPacker:
         else:
             peak_orig_local_np = p_loc_new
         gpeaks_cap = max(1, int(raw_cpu["s_peaks"].long()[group_spec].sum().item()))
+        cm_flat = np.clip(cand_mol.reshape(-1), 0, max(0, int(shape.mols) - 1))
+        cv_flat = cand_valid.reshape(-1)
+        wl_f_cap = int(raw_cpu["m_frags"].numpy()[cm_flat][cv_flat].sum()) + 1
+        wl_u_cap = int(raw_cpu["m_formulas"].numpy()[cm_flat][cv_flat].sum()) + 1
 
         meta_cpu: dict = {
             "b_right": B_r,
@@ -1029,6 +1037,8 @@ class FastBagPacker:
             "bag_ion_feat": torch.zeros((B_tot, N_BAG_ION_FEATURES), dtype=torch.float32),
             "peak_scan_local": peak_scan_local_cpu,
             "gpeaks_cap": gpeaks_cap,
+            "wl_f_cap": wl_f_cap,
+            "wl_u_cap": wl_u_cap,
             **{f"sb_{k}": v for k, v in spec_batch_cpu.items()},
         }
         if self.library_sidecar is not None:
@@ -1253,7 +1263,16 @@ def prepare_shared_chunk_gpu(
 
     mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=a_max)
     u_atom_cand, row_wl_u = compute_wl_for_unified_batch(
-        raw, shape, cand_mol, cand_valid, meta["inst_to_bag"], meta["inst_to_cand"], meta["inst_valid"], a_max=a_max
+        raw,
+        shape,
+        cand_mol,
+        cand_valid,
+        meta["inst_to_bag"],
+        meta["inst_to_cand"],
+        meta["inst_valid"],
+        a_max=a_max,
+        f_cap=meta.get("wl_f_cap"),
+        u_cap=meta.get("wl_u_cap"),
     )
 
     precomputed_match = compact_match(batch | physical, edges=shape.edges, hits=hits)
@@ -1422,7 +1441,16 @@ def run_unified_step_from_raw(
 
         mol_bond_adj, mol_is_hetero, mol_n_frags = build_gpu_mol_graph_aux(raw, shape, a_max=model.cfg.a_max)
         u_atom_cand, row_wl_u = compute_wl_for_unified_batch(
-            raw, shape, cand_mol, cand_valid, meta["inst_to_bag"], inst_cand, inst_valid, a_max=model.cfg.a_max
+            raw,
+            shape,
+            cand_mol,
+            cand_valid,
+            meta["inst_to_bag"],
+            inst_cand,
+            inst_valid,
+            a_max=model.cfg.a_max,
+            f_cap=meta.get("wl_f_cap"),
+            u_cap=meta.get("wl_u_cap"),
         )
         if "sb_mz" in meta and "peak_scan_local" in meta:
             spec_batch = {k[3:]: v for k, v in meta.items() if k.startswith("sb_")}

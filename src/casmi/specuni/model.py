@@ -2569,7 +2569,15 @@ class SpecUni(nn.Module):
         precomputed_match=None,
     ) -> dict[str, torch.Tensor]:
         """Head 1: Domain-blind Forward-v5-v3 emission + single fused match_likelihood + top-32 absent ions."""
-        if getattr(self, "_head1_frozen", False) and self.latent_ce_est is None:
+        # Legacy path (`clean_head1_math=False`): preserves 0.0 ULP exact parity with v1..v28 checkpoints.
+        # Under `clean_head1_math=True`, only the frozen `forward_v5` emission/matching block runs under
+        # `torch.no_grad()` inside `_run_head1_forward_impl`, keeping trainable `duel_frag_proj` in `_head1_post`
+        # differentiable even when `latent_ce_est is None`.
+        if (
+            (not self.cfg.clean_head1_math)
+            and getattr(self, "_head1_frozen", False)
+            and self.latent_ce_est is None
+        ):
             with torch.no_grad():
                 return self._run_head1_forward_impl(
                     mol_out,
@@ -2617,6 +2625,9 @@ class SpecUni(nn.Module):
         precomputed_match=None,
     ) -> dict[str, torch.Tensor]:
         fwd = self.forward_v5
+        clean_math = bool(self.cfg.clean_head1_math)
+        ambient_grad = torch.is_grad_enabled()
+        head1_no_grad = clean_math and bool(getattr(self, "_head1_frozen", False)) and (self.latent_ce_est is None)
         indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in fwd_batch.items()}
         full = fwd_batch | fwd_physical
         row_spec = indexed["row_spec"]
@@ -2624,312 +2635,446 @@ class SpecUni(nn.Module):
         pair_spec = row_spec[pair_row]
         R = row_spec.shape[0]
         dev = row_spec.device
+        spec_valid_b = fwd_batch["spec_valid"].bool()
 
         ce_hat: torch.Tensor | None = None
         ce_true_eff: torch.Tensor | None = None
         ce_has_true: torch.Tensor | None = None
         scan_obs_feat: torch.Tensor | None = None
-
-        with torch.autocast(dev.type, enabled=False):
-            ce_eff, live, log_pi, has_ce = fwd.obs.calibrate_ce(
-                indexed["ce"], indexed["precursor_mz"], indexed["domain_id"]
-            )
-            w_safe, f_obs = grass_safe_weights(
-                fwd_batch["peak_w"], fwd_batch["peak_spec"], fwd_batch["spec_valid"], fwd.cfg.grass_tau, presorted=presorted
-            )
-            if self.latent_ce_est is not None or self.cfg.use_prec_iso_obs:
-                S_inst = int(fwd_batch["spec_valid"].shape[0])
-                ps_inst = indexed["peak_spec"]
-                pv_inst = (
-                    (ps_inst >= 0)
-                    & (ps_inst < S_inst)
-                    & fwd_batch["spec_valid"][ps_inst.clamp(0, max(0, S_inst - 1))]
-                    & (fwd_batch["peak_w"] > 0)
-                )
-                breakdown_feat, prec_iso_feat = compute_scan_obs_stats(
-                    full["peak_mz"],
-                    fwd_batch["peak_w"],
-                    pv_inst,
-                    ps_inst,
-                    fwd_batch["precursor_mz"],
-                    full["spec_charge"],
-                    S_inst,
-                    rel_log_bpi=rel_log_bpi,
-                    presorted=presorted,
-                )
-                if self.cfg.use_prec_iso_obs:
-                    scan_obs_feat = prec_iso_feat
-                if self.latent_ce_est is not None:
-                    # Base missing-CE quadrature nodes & weights from obs model (exact step-0 parity when delta == 0)
-                    nan_ce = torch.full_like(indexed["ce"], float("nan"))
-                    base_ce_quad, _, base_log_pi, _ = fwd.obs.calibrate_ce(
-                        nan_ce, indexed["precursor_mz"], indexed["domain_id"]
-                    )
-                    ce_latent, log_pi_latent, ce_hat = self.latent_ce_est(
-                        breakdown_feat, base_ce_quad, base_log_pi
-                    )
-                    is_known_ce = has_ce > 0.5
-                    ce_eff = torch.where(is_known_ce[:, None], ce_eff, ce_latent)
-                    log_pi = torch.where(is_known_ce[:, None], log_pi, log_pi_latent)
-                    # Auxiliary target calibrated CE_eff from original un-dropped ce (strictly detached)
-                    ce_ref = indexed["ce"] if ce_orig is None else ce_orig
-                    with torch.no_grad():
-                        ce_eff_o, live_o, log_pi_o, has_ce_o = fwd.obs.calibrate_ce(
-                            ce_ref, indexed["precursor_mz"], indexed["domain_id"]
-                        )
-                        pi_o = torch.where(live_o, torch.exp(log_pi_o.clamp(min=-30.0)), torch.zeros_like(ce_eff_o))
-                        ce_true_eff = (pi_o * torch.where(live_o, ce_eff_o, torch.zeros_like(ce_eff_o))).sum(dim=-1)
-                        ce_has_true = (has_ce_o > 0.5).float() * fwd_batch["spec_valid"].float()
-            cond_base = fwd.base_cond(indexed["adduct_id"], indexed["mode"], indexed["precursor_mz"])
-            gamma_base, beta_base = fwd.film(cond_base).chunk(2, dim=-1)
-            gamma_e, beta_e = fwd.energy_cond(ce_eff, has_ce)
-
-        projected = mol_out.projected
-        K_E = ce_eff.shape[1]
-        use_ckpt = fwd.cfg.checkpoint_energies and self.training and torch.is_grad_enabled()
+        slot_max_logit: torch.Tensor | None = None
+        row_emb_precomputed: torch.Tensor | None = None
+        pair_emb_weights: torch.Tensor | None = None
+        tta_match_tup = None
         pair_frag_idx = indexed["pair_frag"]
         n_pairs = int(pair_frag_idx.shape[0])
+        projected = mol_out.projected
         SL = projected.shape[0]
-        slot_max_logit: torch.Tensor | None = None
         pair_chunk = self._INFER_PAIR_CHUNK
-        # Precompute `1 + tanh(gamma)` on O(S) spectra instead of O(n_pairs) fragments (0.0 ULP exact)
-        scale_base = 1.0 + torch.tanh(gamma_base)
-        sb_spec = torch.cat((scale_base, beta_base), dim=-1)
-        scale_e = 1.0 + torch.tanh(gamma_e)
-        if not self.training and not torch.is_grad_enabled() and presorted:
-            # Separate trailing dummy-row padding pairs (`pair_row == R - 1`) and align chunks to `pair_row`
-            # boundaries so NO row straddles two chunks: 0.0 ULP exact match to unchunked `segment_lse_2d`,
-            # zero `torch.sort(400k)`, zero full-R `logaddexp`, and <0.7 GiB peak VRAM even on giant H1 bags!
-            n_real = int(torch.searchsorted(pair_row, R - 1, right=False).item())
-            n_pad = n_pairs - n_real
-            can_compress_pad = (
-                n_pad > 1
-                and bool(
-                    (
-                        (pair_frag_idx[n_real:] == pair_frag_idx[n_real])
-                        & (pair_spec[n_real:] == pair_spec[n_real])
-                    )
-                    .all()
-                    .item()
+
+        with torch.no_grad() if head1_no_grad else contextlib.nullcontext():
+            with torch.autocast(dev.type, enabled=False):
+                ce_eff, live, log_pi, has_ce = fwd.obs.calibrate_ce(
+                    indexed["ce"], indexed["precursor_mz"], indexed["domain_id"]
                 )
-            )
-            eff_n = n_real if can_compress_pad else n_pairs
-            active_ks = (
-                list(range(K_E))
-                if self.cfg.use_attn_pooling
-                else [k for k in range(K_E) if bool(live[:, k].any().item())]
-            )
-            row_logits_k = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
-            if self.cfg.use_attn_pooling:
-                slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
-            n_ak = len(active_ks)
-            if eff_n > 0 and n_ak > 0:
-                bounds = [0]
-                p = 0
-                pr_eff = pair_row[:eff_n]
-                while p < eff_n:
-                    p_end = min(p + pair_chunk, eff_n)
-                    if p_end < eff_n:
-                        p_end = int(torch.searchsorted(pr_eff, pr_eff[p_end - 1], right=True).item())
-                    if p_end <= p:
-                        raise ValueError("presorted=True requires non-decreasing pair_row")
-                    bounds.append(p_end)
-                    p = p_end
-                for p0, p1 in zip(bounds[:-1], bounds[1:], strict=True):
-                    ps_c = pair_spec[p0:p1]
-                    pf_c = pair_frag_idx[p0:p1]
-                    pr_c = pair_row[p0:p1]
-                    r_lo = int(pr_c[0].item())
-                    r_hi = int(pr_c[-1].item())
-                    r_span = r_hi - r_lo + 1
-                    px_c = gather(projected, pf_c)
-                    sb_c = gather(sb_spec, ps_c, presorted=True)
-                    sc_c, b_c = sb_c.chunk(2, dim=-1)
-                    hp_c = px_c * sc_c + b_c
-                    hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
-                    per_k_c = [
-                        fwd._energy_capped(hi_c, scale_e[:, k], beta_e[:, k], ps_c, scale_precomputed=True)
+                w_safe, f_obs = grass_safe_weights(
+                    fwd_batch["peak_w"], fwd_batch["peak_spec"], fwd_batch["spec_valid"], fwd.cfg.grass_tau, presorted=presorted
+                )
+                if self.latent_ce_est is not None or self.cfg.use_prec_iso_obs:
+                    S_inst = int(fwd_batch["spec_valid"].shape[0])
+                    ps_inst = indexed["peak_spec"]
+                    pv_inst = (
+                        (ps_inst >= 0)
+                        & (ps_inst < S_inst)
+                        & fwd_batch["spec_valid"][ps_inst.clamp(0, max(0, S_inst - 1))]
+                        & (fwd_batch["peak_w"] > 0)
+                    )
+                    breakdown_feat, prec_iso_feat = compute_scan_obs_stats(
+                        full["peak_mz"],
+                        fwd_batch["peak_w"],
+                        pv_inst,
+                        ps_inst,
+                        fwd_batch["precursor_mz"],
+                        full["spec_charge"],
+                        S_inst,
+                        rel_log_bpi=rel_log_bpi,
+                        presorted=presorted,
+                    )
+                    if self.cfg.use_prec_iso_obs:
+                        scan_obs_feat = prec_iso_feat
+                    if self.latent_ce_est is not None:
+                        # Base missing-CE quadrature nodes & weights from obs model (exact step-0 parity when delta == 0)
+                        nan_ce = torch.full_like(indexed["ce"], float("nan"))
+                        base_ce_quad, _, base_log_pi, _ = fwd.obs.calibrate_ce(
+                            nan_ce, indexed["precursor_mz"], indexed["domain_id"]
+                        )
+                        ce_latent, log_pi_latent, ce_hat = self.latent_ce_est(
+                            breakdown_feat, base_ce_quad, base_log_pi
+                        )
+                        is_known_ce = has_ce > 0.5
+                        ce_eff = torch.where(is_known_ce[:, None], ce_eff, ce_latent)
+                        log_pi = torch.where(is_known_ce[:, None], log_pi, log_pi_latent)
+                        # Auxiliary target calibrated CE_eff from original un-dropped ce (strictly detached)
+                        ce_ref = indexed["ce"] if ce_orig is None else ce_orig
+                        with torch.no_grad():
+                            ce_eff_o, live_o, log_pi_o, has_ce_o = fwd.obs.calibrate_ce(
+                                ce_ref, indexed["precursor_mz"], indexed["domain_id"]
+                            )
+                            pi_o = torch.where(live_o, torch.exp(log_pi_o.clamp(min=-30.0)), torch.zeros_like(ce_eff_o))
+                            ce_true_eff = (pi_o * torch.where(live_o, ce_eff_o, torch.zeros_like(ce_eff_o))).sum(dim=-1)
+                            ce_has_true = (has_ce_o > 0.5).float() * fwd_batch["spec_valid"].float()
+                cond_base = fwd.base_cond(indexed["adduct_id"], indexed["mode"], indexed["precursor_mz"])
+                gamma_base, beta_base = fwd.film(cond_base).chunk(2, dim=-1)
+                gamma_e, beta_e = fwd.energy_cond(ce_eff, has_ce)
+
+                full_w = full | {"peak_w": w_safe}
+                item_valid_r: torch.Tensor | None = None
+                iv_match_clean: torch.Tensor | None = None
+                match_tup_clean = None
+                if clean_math:
+                    match_tup_clean = (
+                        precomputed_match
+                        if precomputed_match is not None
+                        else compact_match(full_w, edges=edges, hits=hits)
+                    )
+                    tta_match_tup = match_tup_clean
+                    iv_match_clean = match_tup_clean[0]["item_valid"] if dev.type == "cpu" else match_tup_clean[0]
+                    if self.cfg.use_attn_pooling:
+                        j_items = torch.arange(ITEMS, device=dev)
+                        item_valid_r = ((iv_match_clean[:, None] >> j_items[None, :]) & 1) != 0
+
+            K_E = ce_eff.shape[1]
+            use_ckpt = fwd.cfg.checkpoint_energies and self.training and torch.is_grad_enabled()
+            # Precompute `1 + tanh(gamma)` on O(S) spectra instead of O(n_pairs) fragments (0.0 ULP exact)
+            scale_base = 1.0 + torch.tanh(gamma_base)
+            sb_spec = torch.cat((scale_base, beta_base), dim=-1)
+            scale_e = 1.0 + torch.tanh(gamma_e)
+            if not self.training and not ambient_grad and presorted:
+                # Separate trailing dummy-row padding pairs (`pair_row == R - 1`) and align chunks to `pair_row`
+                # boundaries so NO row straddles two chunks: 0.0 ULP exact match to unchunked `segment_lse_2d`,
+                # zero `torch.sort(400k)`, zero full-R `logaddexp`, and <0.7 GiB peak VRAM even on giant H1 bags!
+                n_real = int(torch.searchsorted(pair_row, R - 1, right=False).item())
+                n_pad = n_pairs - n_real
+                can_compress_pad = (
+                    n_pad > 1
+                    and bool(
+                        (
+                            (pair_frag_idx[n_real:] == pair_frag_idx[n_real])
+                            & (pair_spec[n_real:] == pair_spec[n_real])
+                        )
+                        .all()
+                        .item()
+                    )
+                )
+                eff_n = n_real if can_compress_pad else n_pairs
+                if clean_math:
+                    active_ks = [k for k in range(K_E) if bool((live[:, k] & spec_valid_b).any().item())] or [0]
+                else:
+                    active_ks = (
+                        list(range(K_E))
+                        if self.cfg.use_attn_pooling
+                        else [k for k in range(K_E) if bool(live[:, k].any().item())]
+                    )
+                row_logits_k = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
+                frag_emb_chunk: torch.Tensor | None = None
+                if self.cfg.use_attn_pooling:
+                    if clean_math:
+                        with torch.autocast(dev.type, enabled=False):
+                            frag_emb_chunk = self.duel_frag_proj(projected.detach().float())
+                            row_emb_precomputed = torch.zeros(
+                                (R, frag_emb_chunk.shape[-1]), dtype=frag_emb_chunk.dtype, device=dev
+                            )
+                    else:
+                        slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
+                n_ak = len(active_ks)
+                if eff_n > 0 and n_ak > 0:
+                    bounds = [0]
+                    p = 0
+                    pr_eff = pair_row[:eff_n]
+                    while p < eff_n:
+                        p_end = min(p + pair_chunk, eff_n)
+                        if p_end < eff_n:
+                            p_end = int(torch.searchsorted(pr_eff, pr_eff[p_end - 1], right=True).item())
+                        if p_end <= p:
+                            raise ValueError("presorted=True requires non-decreasing pair_row")
+                        bounds.append(p_end)
+                        p = p_end
+                    for p0, p1 in zip(bounds[:-1], bounds[1:], strict=True):
+                        ps_c = pair_spec[p0:p1]
+                        pf_c = pair_frag_idx[p0:p1]
+                        pr_c = pair_row[p0:p1]
+                        r_lo = int(pr_c[0].item())
+                        r_hi = int(pr_c[-1].item())
+                        r_span = r_hi - r_lo + 1
+                        px_c = gather(projected, pf_c)
+                        sb_c = gather(sb_spec, ps_c, presorted=True)
+                        sc_c, b_c = sb_c.chunk(2, dim=-1)
+                        hp_c = px_c * sc_c + b_c
+                        hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
+                        per_k_c = [
+                            fwd._energy_capped(hi_c, scale_e[:, k], beta_e[:, k], ps_c, scale_precomputed=True)
+                            for k in active_ks
+                        ]
+                        with torch.autocast(dev.type, enabled=False):
+                            capped_c = per_k_c[0] if n_ak == 1 else torch.cat(per_k_c, dim=-1)
+                            if row_emb_precomputed is not None and frag_emb_chunk is not None and item_valid_r is not None:
+                                live_c = live[ps_c][:, active_ks]
+                                lpi_c = log_pi[ps_c][:, active_ks]
+                                iv_c = item_valid_r[pr_c]
+                                real_c = (pr_c < R - 1) & spec_valid_b[ps_c]
+                                mask_c = live_c[:, :, None] & iv_c[:, None, :] & real_c[:, None, None]
+                                sc_pair_c = capped_c.detach().float().view(-1, n_ak, ITEMS) + torch.where(
+                                    live_c, lpi_c, torch.zeros_like(lpi_c)
+                                )[:, :, None]
+                                pair_sc_c = sc_pair_c.masked_fill(~mask_c, -torch.inf).amax(dim=(1, 2))
+                                pair_ok_c = real_c & pair_sc_c.isfinite()
+                                pair_w_c = _seg_softmax(
+                                    pair_sc_c.clamp(-30.0, 30.0), pr_c - r_lo, r_span, pair_ok_c, presorted=True
+                                )
+                                row_emb_precomputed[r_lo : r_hi + 1] = _seg_sum(
+                                    pair_w_c[:, None].to(frag_emb_chunk.dtype) * frag_emb_chunk[pf_c],
+                                    pr_c - r_lo,
+                                    r_span,
+                                    presorted=True,
+                                )
+                            elif slot_max_logit is not None:
+                                slot_max_logit.scatter_reduce_(
+                                    0, pf_c, capped_c.detach().float().amax(dim=-1), reduce="amax", include_self=True
+                                )
+                            pooled_c = segment_lse_2d(
+                                capped_c, pr_c - r_lo, r_span, presorted=True, all_finite=True
+                            )
+                            if n_ak == K_E:
+                                row_logits_k[:, r_lo : r_hi + 1, :] = pooled_c.view(r_span, K_E, ITEMS).permute(1, 0, 2)
+                            else:
+                                pooled_v = pooled_c.view(r_span, n_ak, ITEMS).permute(1, 0, 2)
+                                for ak_i, k in enumerate(active_ks):
+                                    row_logits_k[k, r_lo : r_hi + 1, :] = pooled_v[ak_i]
+                if can_compress_pad and n_ak > 0:
+                    ps_p = pair_spec[n_real : n_real + 1]
+                    pf_p = pair_frag_idx[n_real : n_real + 1]
+                    px_p = gather(projected, pf_p)
+                    sc_p, b_p = gather(sb_spec, ps_p, presorted=True).chunk(2, dim=-1)
+                    hp_p = px_p * sc_p + b_p
+                    hi_p = hp_p if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_p)
+                    per_k_p = [
+                        fwd._energy_capped(hi_p, scale_e[:, k], beta_e[:, k], ps_p, scale_precomputed=True)
                         for k in active_ks
                     ]
                     with torch.autocast(dev.type, enabled=False):
-                        capped_c = per_k_c[0] if n_ak == 1 else torch.cat(per_k_c, dim=-1)
+                        capped_p = per_k_p[0] if n_ak == 1 else torch.cat(per_k_p, dim=-1)
                         if slot_max_logit is not None:
                             slot_max_logit.scatter_reduce_(
-                                0, pf_c, capped_c.detach().float().amax(dim=-1), reduce="amax", include_self=True
+                                0, pf_p, capped_p.detach().float().amax(dim=-1), reduce="amax", include_self=True
                             )
-                        pooled_c = segment_lse_2d(
-                            capped_c, pr_c - r_lo, r_span, presorted=True, all_finite=True
-                        )
+                        pad_lse = capped_p.view(n_ak, ITEMS) + math.log(float(n_pad))
                         if n_ak == K_E:
-                            row_logits_k[:, r_lo : r_hi + 1, :] = pooled_c.view(r_span, K_E, ITEMS).permute(1, 0, 2)
+                            row_logits_k[:, R - 1, :] = pad_lse
                         else:
-                            pooled_v = pooled_c.view(r_span, n_ak, ITEMS).permute(1, 0, 2)
                             for ak_i, k in enumerate(active_ks):
-                                row_logits_k[k, r_lo : r_hi + 1, :] = pooled_v[ak_i]
-            if can_compress_pad and n_ak > 0:
-                ps_p = pair_spec[n_real : n_real + 1]
-                pf_p = pair_frag_idx[n_real : n_real + 1]
-                px_p = gather(projected, pf_p)
-                sc_p, b_p = gather(sb_spec, ps_p, presorted=True).chunk(2, dim=-1)
-                hp_p = px_p * sc_p + b_p
-                hi_p = hp_p if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_p)
-                per_k_p = [
-                    fwd._energy_capped(hi_p, scale_e[:, k], beta_e[:, k], ps_p, scale_precomputed=True)
-                    for k in active_ks
-                ]
-                with torch.autocast(dev.type, enabled=False):
-                    capped_p = per_k_p[0] if n_ak == 1 else torch.cat(per_k_p, dim=-1)
-                    if slot_max_logit is not None:
-                        slot_max_logit.scatter_reduce_(
-                            0, pf_p, capped_p.detach().float().amax(dim=-1), reduce="amax", include_self=True
-                        )
-                    pad_lse = capped_p.view(n_ak, ITEMS) + math.log(float(n_pad))
-                    if n_ak == K_E:
-                        row_logits_k[:, R - 1, :] = pad_lse
-                    else:
-                        for ak_i, k in enumerate(active_ks):
-                            row_logits_k[k, R - 1, :] = pad_lse[ak_i]
-        elif not self.training and n_pairs > pair_chunk:
-            # Fallback for non-presorted eval batches
-            row_logits_k = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
-            if self.cfg.use_attn_pooling:
-                slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
-            for p0 in range(0, n_pairs, pair_chunk):
-                p1 = min(p0 + pair_chunk, n_pairs)
-                ps_c = pair_spec[p0:p1]
-                pf_c = pair_frag_idx[p0:p1]
-                pr_c = pair_row[p0:p1]
-                px_c = gather(projected, pf_c)
-                sc_c, b_c = gather(sb_spec, ps_c, presorted=False).chunk(2, dim=-1)
-                hp_c = px_c * sc_c + b_c
-                hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
-                with torch.autocast(dev.type, enabled=False):
-                    for k in range(K_E):
-                        ck = fwd._energy_capped(hi_c, scale_e[:, k], beta_e[:, k], ps_c, scale_precomputed=True)
-                        if slot_max_logit is not None:
-                            slot_max_logit.scatter_reduce_(
-                                0, pf_c, ck.detach().float().amax(dim=-1), reduce="amax", include_self=True
-                            )
-                        sub = segment_lse_2d(ck, pr_c, R, presorted=False, all_finite=True)
-                        row_logits_k[k] = torch.logaddexp(row_logits_k[k], sub)
-        else:
-            pair_x = gather(projected, pair_frag_idx)
-            sc_base, b_base = gather(sb_spec, pair_spec, presorted=presorted).chunk(2, dim=-1)
-            h_pair = pair_x * sc_base + b_base
-            h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
-            per_k = []
-            for k in range(K_E):
-                sk, bk = scale_e[:, k], beta_e[:, k]
-                if use_ckpt:
-                    ck = grad_checkpoint(fwd._energy_capped, h_in, gamma_e[:, k], bk, pair_spec, use_reentrant=False)
-                else:
-                    ck = fwd._energy_capped(h_in, sk, bk, pair_spec, scale_precomputed=True)
-                per_k.append(ck)
-            with torch.autocast(dev.type, enabled=False):
-                capped_all = per_k[0] if K_E == 1 else torch.cat(per_k, dim=-1)
+                                row_logits_k[k, R - 1, :] = pad_lse[ak_i]
+            elif not self.training and (not ambient_grad if clean_math else True) and n_pairs > pair_chunk:
+                # Fallback for non-presorted eval batches
+                row_logits_k = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
+                pair_score_fb: torch.Tensor | None = None
                 if self.cfg.use_attn_pooling:
-                    slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
-                    slot_max_logit.scatter_reduce_(
-                        0, pair_frag_idx, capped_all.detach().float().amax(dim=-1), reduce="amax", include_self=True
-                    )
-                pooled = segment_lse_2d(capped_all, pair_row, R, presorted=presorted, all_finite=True)
-                row_logits_k = pooled.view(R, K_E, ITEMS).permute(1, 0, 2)
-
-        noise = fwd.noise_logits(indexed, cond_base, ce_eff=ce_eff, live=live, has_ce=has_ce).contiguous()
-
-        # Single fused match_likelihood -> spec_ll, explained, peak_signal, edge_table
-        tta_match_tup = None
-        with torch.autocast(dev.type, enabled=False):
-            offset_eff = fwd.obs.offset_ppm if delta_ppm == 0.0 else (fwd.obs.offset_ppm + float(delta_ppm))
-            full_w = full | {"peak_w": w_safe}
-            if not torch.is_grad_enabled():
-                match_tup = (
-                    precomputed_match
-                    if precomputed_match is not None
-                    else compact_match(full_w, edges=edges, hits=hits)
-                )
-                tta_match_tup = match_tup
-                iv_match = match_tup[0]["item_valid"] if dev.type == "cpu" else match_tup[0]
-                log_p_all, log_p_det, item_valid = fwd.combine_energies_dual_observe(
-                    row_logits_k,
-                    iv_match,
-                    full["row_mass"],
-                    full["spec_pmz"],
-                    row_spec,
-                    full["domain_id"],
-                    live,
-                    log_pi,
-                    f_obs,
-                    presorted=presorted,
-                )
-                measured = match_likelihood(
-                    full_w,
-                    log_p_all.contiguous(),
-                    noise,
-                    offset_eff,
-                    fwd.obs.log_sigma_ppm,
-                    fwd.obs.log_sigma_abs,
-                    edges=edges,
-                    hits=hits,
-                    per_peak=True,
-                    peak_signal=True,
-                    edge_table=True,
-                    precomputed_match=match_tup,
-                )
+                    if clean_math:
+                        pair_score_fb = torch.full((n_pairs,), -torch.inf, dtype=torch.float32, device=dev)
+                    else:
+                        slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
+                for p0 in range(0, n_pairs, pair_chunk):
+                    p1 = min(p0 + pair_chunk, n_pairs)
+                    ps_c = pair_spec[p0:p1]
+                    pf_c = pair_frag_idx[p0:p1]
+                    pr_c = pair_row[p0:p1]
+                    px_c = gather(projected, pf_c)
+                    sc_c, b_c = gather(sb_spec, ps_c, presorted=False).chunk(2, dim=-1)
+                    hp_c = px_c * sc_c + b_c
+                    hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
+                    with torch.autocast(dev.type, enabled=False):
+                        if pair_score_fb is not None and item_valid_r is not None:
+                            iv_c = item_valid_r[pr_c]
+                            real_c = (pr_c < R - 1) & spec_valid_b[ps_c]
+                            best_c = torch.full((p1 - p0,), -torch.inf, dtype=torch.float32, device=dev)
+                            for k in range(K_E):
+                                ck = fwd._energy_capped(hi_c, scale_e[:, k], beta_e[:, k], ps_c, scale_precomputed=True)
+                                live_k_c = live[ps_c, k]
+                                lpi_k_c = torch.where(live_k_c, log_pi[ps_c, k], torch.zeros_like(log_pi[ps_c, k]))
+                                mask_k_c = (live_k_c & real_c)[:, None] & iv_c
+                                sc_k_c = (ck.detach().float() + lpi_k_c[:, None]).masked_fill(~mask_k_c, -torch.inf).amax(dim=-1)
+                                best_c = torch.maximum(best_c, sc_k_c)
+                                sub = segment_lse_2d(ck, pr_c, R, presorted=False, all_finite=True)
+                                row_logits_k[k] = torch.logaddexp(row_logits_k[k], sub)
+                            pair_score_fb[p0:p1] = best_c
+                        else:
+                            for k in range(K_E):
+                                ck = fwd._energy_capped(hi_c, scale_e[:, k], beta_e[:, k], ps_c, scale_precomputed=True)
+                                if slot_max_logit is not None:
+                                    slot_max_logit.scatter_reduce_(
+                                        0, pf_c, ck.detach().float().amax(dim=-1), reduce="amax", include_self=True
+                                    )
+                                sub = segment_lse_2d(ck, pr_c, R, presorted=False, all_finite=True)
+                                row_logits_k[k] = torch.logaddexp(row_logits_k[k], sub)
+                if pair_score_fb is not None:
+                    with torch.autocast(dev.type, enabled=False):
+                        pair_real_fb = (pair_row < R - 1) & spec_valid_b[pair_spec]
+                        pair_ok_fb = pair_real_fb & pair_score_fb.isfinite()
+                        pair_w_fb = _seg_softmax(
+                            pair_score_fb.clamp(-30.0, 30.0), pair_row, R, pair_ok_fb, presorted=False
+                        )
+                        frag_emb_fb = self.duel_frag_proj(projected.detach().float())
+                        row_emb_precomputed = torch.zeros(
+                            (R, frag_emb_fb.shape[-1]), dtype=frag_emb_fb.dtype, device=dev
+                        )
+                        for p0 in range(0, n_pairs, pair_chunk):
+                            p1 = min(p0 + pair_chunk, n_pairs)
+                            row_emb_precomputed.index_add_(
+                                0,
+                                pair_row[p0:p1],
+                                pair_w_fb[p0:p1, None].to(frag_emb_fb.dtype) * frag_emb_fb[pair_frag_idx[p0:p1]],
+                            )
             else:
-                all_bits = torch.full((R,), (1 << ITEMS) - 1, dtype=torch.int64, device=dev)
-                log_p_all, _ = fwd.combine_energies_and_observe(
-                    row_logits_k,
-                    all_bits,
-                    full["row_mass"],
-                    full["spec_pmz"],
-                    row_spec,
-                    full["domain_id"],
-                    live,
-                    log_pi,
-                    f_obs,
-                    presorted=presorted,
-                )
-                measured = match_likelihood(
-                    full_w,
-                    log_p_all.contiguous(),
-                    noise,
-                    offset_eff,
-                    fwd.obs.log_sigma_ppm,
-                    fwd.obs.log_sigma_abs,
-                    edges=edges,
-                    hits=hits,
-                    per_peak=True,
-                    peak_signal=True,
-                    edge_table=True,
-                    precomputed_match=precomputed_match,
-                )
-                iv = measured["item_valid"]
-                log_p_det, item_valid = fwd.combine_energies_and_observe(
-                    row_logits_k,
-                    iv,
-                    full["row_mass"],
-                    full["spec_pmz"],
-                    row_spec,
-                    full["domain_id"],
-                    live,
-                    log_pi,
-                    f_obs,
-                    presorted=presorted,
-                )
-            e_peak = measured["e_peak"].long()
-            e_item = measured["e_item"].long()
-            e_dmz = measured["e_dmz"].float()
-            e_mz = measured["e_mz"].float()
-            n_edges = measured["edges"]
-            smooth_log_m, unmatched_mass = fwd.censored_absence_score(
-                log_p_det, item_valid, e_item, n_edges, row_spec, full["spec_valid"], presorted=presorted
-            )
-            spec_ll = measured["spec_ll"]
-            bilateral_ll = spec_ll + fwd.cfg.absence_weight * smooth_log_m
-            explained = measured["explained"]
+                pair_x = gather(projected, pair_frag_idx)
+                sc_base, b_base = gather(sb_spec, pair_spec, presorted=presorted).chunk(2, dim=-1)
+                h_pair = pair_x * sc_base + b_base
+                h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
+                per_k = []
+                for k in range(K_E):
+                    sk, bk = scale_e[:, k], beta_e[:, k]
+                    if use_ckpt:
+                        ck = grad_checkpoint(fwd._energy_capped, h_in, gamma_e[:, k], bk, pair_spec, use_reentrant=False)
+                    else:
+                        ck = fwd._energy_capped(h_in, sk, bk, pair_spec, scale_precomputed=True)
+                    per_k.append(ck)
+                with torch.autocast(dev.type, enabled=False):
+                    capped_all = per_k[0] if K_E == 1 else torch.cat(per_k, dim=-1)
+                    if self.cfg.use_attn_pooling:
+                        if clean_math and item_valid_r is not None:
+                            with torch.no_grad():
+                                live_p = live[pair_spec]
+                                lpi_p = log_pi.detach()[pair_spec]
+                                iv_p = item_valid_r[pair_row]
+                                pair_real = (pair_row < R - 1) & spec_valid_b[pair_spec]
+                                mask_p = live_p[:, :, None] & iv_p[:, None, :] & pair_real[:, None, None]
+                                sc_pair = capped_all.detach().float().view(-1, K_E, ITEMS) + torch.where(
+                                    live_p, lpi_p, torch.zeros_like(lpi_p)
+                                )[:, :, None]
+                                pair_score = sc_pair.masked_fill(~mask_p, -torch.inf).amax(dim=(1, 2))
+                                pair_ok = pair_real & pair_score.isfinite()
+                                pair_emb_weights = _seg_softmax(
+                                    pair_score.clamp(-30.0, 30.0), pair_row, R, pair_ok, presorted=presorted
+                                )
+                        else:
+                            slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
+                            slot_max_logit.scatter_reduce_(
+                                0, pair_frag_idx, capped_all.detach().float().amax(dim=-1), reduce="amax", include_self=True
+                            )
+                    pooled = segment_lse_2d(capped_all, pair_row, R, presorted=presorted, all_finite=True)
+                    row_logits_k = pooled.view(R, K_E, ITEMS).permute(1, 0, 2)
 
+            noise = fwd.noise_logits(indexed, cond_base, ce_eff=ce_eff, live=live, has_ce=has_ce).contiguous()
+
+            # Single fused match_likelihood -> spec_ll, explained, peak_signal, edge_table
+            with torch.autocast(dev.type, enabled=False):
+                offset_eff = fwd.obs.offset_ppm if delta_ppm == 0.0 else (fwd.obs.offset_ppm + float(delta_ppm))
+                if clean_math:
+                    assert iv_match_clean is not None and match_tup_clean is not None
+                    log_p_det, item_valid = fwd.combine_energies_and_observe(
+                        row_logits_k,
+                        iv_match_clean,
+                        full["row_mass"],
+                        full["spec_pmz"],
+                        row_spec,
+                        full["domain_id"],
+                        live,
+                        log_pi,
+                        f_obs,
+                        presorted=presorted,
+                    )
+                    log_p_all = log_p_det
+                    measured = match_likelihood(
+                        full_w,
+                        log_p_det.contiguous(),
+                        noise,
+                        offset_eff,
+                        fwd.obs.log_sigma_ppm,
+                        fwd.obs.log_sigma_abs,
+                        edges=edges,
+                        hits=hits,
+                        per_peak=True,
+                        peak_signal=True,
+                        edge_table=True,
+                        precomputed_match=match_tup_clean,
+                    )
+                elif not torch.is_grad_enabled():
+                    match_tup = (
+                        precomputed_match
+                        if precomputed_match is not None
+                        else compact_match(full_w, edges=edges, hits=hits)
+                    )
+                    tta_match_tup = match_tup
+                    iv_match = match_tup[0]["item_valid"] if dev.type == "cpu" else match_tup[0]
+                    log_p_all, log_p_det, item_valid = fwd.combine_energies_dual_observe(
+                        row_logits_k,
+                        iv_match,
+                        full["row_mass"],
+                        full["spec_pmz"],
+                        row_spec,
+                        full["domain_id"],
+                        live,
+                        log_pi,
+                        f_obs,
+                        presorted=presorted,
+                    )
+                    measured = match_likelihood(
+                        full_w,
+                        log_p_all.contiguous(),
+                        noise,
+                        offset_eff,
+                        fwd.obs.log_sigma_ppm,
+                        fwd.obs.log_sigma_abs,
+                        edges=edges,
+                        hits=hits,
+                        per_peak=True,
+                        peak_signal=True,
+                        edge_table=True,
+                        precomputed_match=match_tup,
+                    )
+                else:
+                    all_bits = torch.full((R,), (1 << ITEMS) - 1, dtype=torch.int64, device=dev)
+                    log_p_all, _ = fwd.combine_energies_and_observe(
+                        row_logits_k,
+                        all_bits,
+                        full["row_mass"],
+                        full["spec_pmz"],
+                        row_spec,
+                        full["domain_id"],
+                        live,
+                        log_pi,
+                        f_obs,
+                        presorted=presorted,
+                    )
+                    measured = match_likelihood(
+                        full_w,
+                        log_p_all.contiguous(),
+                        noise,
+                        offset_eff,
+                        fwd.obs.log_sigma_ppm,
+                        fwd.obs.log_sigma_abs,
+                        edges=edges,
+                        hits=hits,
+                        per_peak=True,
+                        peak_signal=True,
+                        edge_table=True,
+                        precomputed_match=precomputed_match,
+                    )
+                    iv = measured["item_valid"]
+                    log_p_det, item_valid = fwd.combine_energies_and_observe(
+                        row_logits_k,
+                        iv,
+                        full["row_mass"],
+                        full["spec_pmz"],
+                        row_spec,
+                        full["domain_id"],
+                        live,
+                        log_pi,
+                        f_obs,
+                        presorted=presorted,
+                    )
+                e_peak = measured["e_peak"].long()
+                e_item = measured["e_item"].long()
+                e_dmz = measured["e_dmz"].float()
+                e_mz = measured["e_mz"].float()
+                n_edges = measured["edges"]
+                smooth_log_m, unmatched_mass = fwd.censored_absence_score(
+                    log_p_det, item_valid, e_item, n_edges, row_spec, full["spec_valid"], presorted=presorted
+                )
+                spec_ll = measured["spec_ll"]
+                bilateral_ll = spec_ll + fwd.cfg.absence_weight * smooth_log_m
+                explained = measured["explained"]
+
+        with torch.autocast(dev.type, enabled=False):
             # Per-observed-peak physical residuals + top-T absent ions + scan features
+            # Runs OUTSIDE `head1_no_grad` so `duel_frag_proj` trains properly under `freeze_head1()`.
             (
                 gain, resp, supported, dmz_ppm, log_p_det_peak, u_obs, e_obs,
                 top_mz, top_p, top_valid, top_u, top_e, top_row,
@@ -2961,6 +3106,11 @@ class SpecUni(nn.Module):
                 fwd_batch["precursor_mz"],
                 w_safe,
                 slot_max_logit=slot_max_logit,
+                row_emb_precomputed=row_emb_precomputed,
+                pair_emb_weights=pair_emb_weights,
+                pair_frag_idx=pair_frag_idx if pair_emb_weights is not None else None,
+                pair_row=pair_row if pair_emb_weights is not None else None,
+                presorted=presorted,
             )
             peak_spec = indexed["peak_spec"]
             if self.cfg.use_mass_self_cal:
@@ -3099,6 +3249,11 @@ class SpecUni(nn.Module):
         precursor_mz: torch.Tensor,
         w_safe: torch.Tensor,
         slot_max_logit: torch.Tensor | None = None,
+        row_emb_precomputed: torch.Tensor | None = None,
+        pair_emb_weights: torch.Tensor | None = None,
+        pair_frag_idx: torch.Tensor | None = None,
+        pair_row: torch.Tensor | None = None,
+        presorted: bool = True,
     ):
         """Compiled Head-1 post-processing: per-peak residuals, fragment emb, top-T absent ions, scan features."""
         dev = peak_spec.device
@@ -3126,17 +3281,28 @@ class SpecUni(nn.Module):
         dmz_ppm = torch.where(supported, dmz_ppm, torch.zeros_like(dmz_ppm))
 
         # Fragment embeddings for Head 3 (detached trunk -> trainable duel_frag_proj)
-        slot_real = slot_form < U
-        frag_emb = self.duel_frag_proj(projected_d)
-        if self.cfg.use_attn_pooling and slot_max_logit is not None:
-            # Emission-weighted pooling per formula instead of uniform 1 / form_cnt
-            slot_score = torch.where(slot_max_logit.isfinite(), slot_max_logit.clamp(-30.0, 30.0), torch.zeros_like(slot_max_logit))
-            slot_w = _seg_softmax(slot_score, slot_form.clamp(max=U - 1), U, slot_real)
-            form_emb = _seg_sum(slot_w[:, None].to(frag_emb.dtype) * frag_emb, slot_form.clamp(max=U - 1), U)
+        if row_emb_precomputed is not None:
+            row_emb = row_emb_precomputed
+        elif pair_emb_weights is not None and pair_frag_idx is not None and pair_row is not None:
+            frag_emb = self.duel_frag_proj(projected_d)
+            row_emb = _seg_sum(
+                pair_emb_weights[:, None].to(frag_emb.dtype) * _gather_nd(frag_emb, pair_frag_idx),
+                pair_row,
+                R,
+                presorted=presorted,
+            )
         else:
-            form_cnt = _seg_sum(slot_real.float(), slot_form.clamp(max=U - 1), U).clamp_min(1.0)
-            form_emb = _seg_sum(frag_emb.masked_fill(~slot_real[:, None], 0.0), slot_form.clamp(max=U - 1), U) / form_cnt[:, None].to(frag_emb.dtype)
-        row_emb = _gather_nd(form_emb, row_formula)
+            slot_real = slot_form < U
+            frag_emb = self.duel_frag_proj(projected_d)
+            if self.cfg.use_attn_pooling and slot_max_logit is not None:
+                # Legacy emission-weighted pooling per formula (kept for 0.0 ULP v1..v28 parity)
+                slot_score = torch.where(slot_max_logit.isfinite(), slot_max_logit.clamp(-30.0, 30.0), torch.zeros_like(slot_max_logit))
+                slot_w = _seg_softmax(slot_score, slot_form.clamp(max=U - 1), U, slot_real)
+                form_emb = _seg_sum(slot_w[:, None].to(frag_emb.dtype) * frag_emb, slot_form.clamp(max=U - 1), U)
+            else:
+                form_cnt = _seg_sum(slot_real.float(), slot_form.clamp(max=U - 1), U).clamp_min(1.0)
+                form_emb = _seg_sum(frag_emb.masked_fill(~slot_real[:, None], 0.0), slot_form.clamp(max=U - 1), U) / form_cnt[:, None].to(frag_emb.dtype)
+            row_emb = _gather_nd(form_emb, row_formula)
 
         e_obs = _seg_sum(ew[:, None].to(row_emb.dtype) * _gather_nd(row_emb, e_row), e_peak, Q, presorted=True)
         e_obs = e_obs.masked_fill(~supported[:, None], 0.0)
@@ -3468,21 +3634,36 @@ class SpecUni(nn.Module):
 
             noise_v = fwd.noise_logits(indexed, cond_base, ce_eff=ce_eff_v, live=live_v, has_ce=has_ce_v).contiguous()
             with torch.autocast(dev.type, enabled=False):
-                log_p_all_v, log_p_det_v, item_valid_v = fwd.combine_energies_dual_observe(
-                    row_logits_k_v,
-                    iv_match,
-                    full["row_mass"],
-                    full["spec_pmz"],
-                    row_spec,
-                    full["domain_id"],
-                    live_v,
-                    log_pi_v,
-                    f_obs,
-                    presorted=presorted,
-                )
+                if self.cfg.clean_head1_math:
+                    log_p_det_v, item_valid_v = fwd.combine_energies_and_observe(
+                        row_logits_k_v,
+                        iv_match,
+                        full["row_mass"],
+                        full["spec_pmz"],
+                        row_spec,
+                        full["domain_id"],
+                        live_v,
+                        log_pi_v,
+                        f_obs,
+                        presorted=presorted,
+                    )
+                    log_p_match_v = log_p_det_v
+                else:
+                    log_p_match_v, log_p_det_v, item_valid_v = fwd.combine_energies_dual_observe(
+                        row_logits_k_v,
+                        iv_match,
+                        full["row_mass"],
+                        full["spec_pmz"],
+                        row_spec,
+                        full["domain_id"],
+                        live_v,
+                        log_pi_v,
+                        f_obs,
+                        presorted=presorted,
+                    )
                 measured_v = match_likelihood(
                     full_w,
-                    log_p_all_v.contiguous(),
+                    log_p_match_v.contiguous(),
                     noise_v,
                     offset_eff,
                     fwd.obs.log_sigma_ppm,
