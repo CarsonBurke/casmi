@@ -294,6 +294,7 @@ def main() -> None:
     ap.add_argument("--c1-gate-scale", type=float, default=24.0)
     ap.add_argument("--c1-lr-scale", type=float, default=3.0)
     ap.add_argument("--c1-oos-weight", type=float, default=1.0)
+    ap.add_argument("--analog-zero-mean-weight", type=float, default=0.0)
     ap.add_argument("--cache-batch-bags", type=int, default=4)
     ap.add_argument("--eval-batch-queries", type=int, default=2)
     ap.add_argument("--seed", type=int, default=42)
@@ -333,6 +334,7 @@ def main() -> None:
             "--c1-min-prob", str(args.c1_min_prob),
             "--sg-perm-bags", "0",
             "--sg-perm-weight", "0.0",
+            "--analog-zero-mean-weight", str(args.analog_zero_mean_weight),
             "--seed", str(args.seed),
         ]
         if args.fit_sidecar is not None:

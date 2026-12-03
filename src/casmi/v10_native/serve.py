@@ -524,27 +524,52 @@ def _apply_rag_delta_guard(
     rag: np.ndarray,
     norag: np.ndarray,
     *,
+    grp_ids: np.ndarray | None = None,
     cap: float | None = None,
     floor: float | None = None,
 ) -> np.ndarray:
-    """Bound a single model's RAG residual `rag - norag` before ensemble combination.
+    """Bound a single model's query-centered RAG residual before ensemble combination.
 
-    Prevents nuclear Stage-2b C1/RAG false-positive logit spikes (`+10..+21`) from
-    overriding physics scores or distorting per-model `global_sd` temperature scaling,
-    while preserving exact shift invariance (`(rag + c) - (norag + c) == rag - norag`).
+    Subtracts each query's median `rag - norag` baseline before clamping to `[floor, cap]`
+    so that:
+      1. Query-constant Stage-2b positive/negative offsets (e.g. `+10..+15` drift from
+         shift-invariant listwise training) NEVER get clipped back to `NoRAG`.
+      2. Nuclear C1/RAG false-positive spikes (`+10..+21` on 1-2 candidates) cannot pull
+         the query baseline upward (50% breakdown point, even on small-K queries).
+      3. Exact invariance to arbitrary per-query constant shifts `rag -> rag + c_q`.
     """
     r = np.asarray(rag, dtype=np.float64)
     if cap is None and floor is None:
         return r
+    if cap is not None and float(cap) < 0.0:
+        raise ValueError(f"rag_delta_cap must be >= 0, got {cap}")
+    if floor is not None and float(floor) > 0.0:
+        raise ValueError(f"rag_delta_floor must be <= 0, got {floor}")
     nr = np.asarray(norag, dtype=np.float64)
     delta = r - nr
+    n = len(delta)
+    if n == 0:
+        return r.copy()
+    if grp_ids is not None:
+        centered = np.empty(n, dtype=np.float64)
+        order = np.argsort(grp_ids, kind="mergesort")
+        g_ord = grp_ids[order]
+        d_ord = delta[order]
+        i = 0
+        while i < n:
+            j = i + 1
+            gi = g_ord[i]
+            while j < n and g_ord[j] == gi:
+                j += 1
+            seg = d_ord[i:j]
+            centered[order[i:j]] = seg - float(np.median(seg))
+            i = j
+        delta = centered
+    else:
+        delta = delta - float(np.median(delta))
     if cap is not None:
-        if float(cap) < 0.0:
-            raise ValueError(f"rag_delta_cap must be >= 0, got {cap}")
         delta = np.minimum(delta, float(cap))
     if floor is not None:
-        if float(floor) > 0.0:
-            raise ValueError(f"rag_delta_floor must be <= 0, got {floor}")
         delta = np.maximum(delta, float(floor))
     return nr + delta
 
@@ -575,7 +600,7 @@ def combine_specuni_ensemble(
             raise ValueError(f"invalid SpecUni ensemble weights: {weights}")
         w_arr = w_arr / float(w_arr.sum())
     guarded_rag = [
-        _apply_rag_delta_guard(r, nr, cap=rag_delta_cap, floor=rag_delta_floor)
+        _apply_rag_delta_guard(r, nr, grp_ids=grp_ids, cap=rag_delta_cap, floor=rag_delta_floor)
         for r, nr in zip(per_rag, per_norag, strict=True)
     ]
     if n_models == 1:
