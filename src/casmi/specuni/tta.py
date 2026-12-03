@@ -389,6 +389,8 @@ def run_specuni_tta_from_raw(
                 library=library,
                 r_rec=out_0.r_rec,
                 r_gf=out_0.r_gf,
+                s_bilat=out_0.s_bilat,
+                score_0=out_0.score,
             )
             r_cross_0_rag = out_0_rag.r_cross
             score_stock_rag = out_0_rag.score
@@ -420,6 +422,26 @@ def run_specuni_tta_from_raw(
         ll_mean_q = (out_0.ll_fwd.detach() * cand_valid.float()).sum(dim=1, keepdim=True) / cnt_c
         ll_diff_q = torch.where(cand_valid, (out_0.ll_fwd.detach() - ll_mean_q).asinh(), torch.zeros_like(out_0.ll_fwd))
         phys_bag_summary = torch.stack([ll_diff_q, out_0.explained_bag.detach(), out_0.unmatched_bag.detach()], dim=-1)
+
+        mass_cal_peak_tta: torch.Tensor | None = None
+        mass_cal_bag_tta: torch.Tensor | None = None
+        bilat_bag_tta: torch.Tensor | None = None
+        flat_bc = (meta["inst_to_bag"].clamp(0, B_q - 1) * C + inst_cand.clamp(0, C - 1)).long()
+        iv_f = inst_valid.float()
+        cnt_bc = torch.zeros(B_q * C, dtype=torch.float32, device=dev).scatter_add_(0, flat_bc, iv_f).clamp(min=1.0)
+        if model.cfg.use_mass_self_cal and "dmz_ppm_cal" in fwd_ev:
+            dmz_p_tta = fwd_ev["dmz_ppm"].detach()[gp_safe]
+            dmz_cal_p_tta = fwd_ev["dmz_ppm_cal"].detach()[gp_safe]
+            mass_cal_peak_tta = torch.stack([dmz_cal_p_tta, dmz_p_tta - dmz_cal_p_tta], dim=-1) * gp_valid[..., None].float()
+            mc_sum = torch.zeros((B_q * C, 3), dtype=torch.float32, device=dev).scatter_add_(
+                0, flat_bc[:, None].expand(-1, 3), fwd_ev["mass_cal_inst"].detach().float() * iv_f[:, None]
+            )
+            mass_cal_bag_tta = (mc_sum / cnt_bc[:, None]).view(B_q, C, 3) * cand_valid[..., None].float()
+        if model.cfg.use_bilat_unmatched and "bilat_unm_feat" in fwd_ev:
+            bf_sum = torch.zeros((B_q * C, 4), dtype=torch.float32, device=dev).scatter_add_(
+                0, flat_bc[:, None].expand(-1, 4), fwd_ev["bilat_unm_feat"].detach().float() * iv_f[:, None]
+            )
+            bilat_bag_tta = (bf_sum / cnt_bc[:, None]).view(B_q, C, 4) * cand_valid[..., None].float()
 
     r_cross_tta_norag = float(cfg_tta.w_stock) * out_0.r_cross.float()
     r_cross_tta_rag = (float(cfg_tta.w_stock) * r_cross_0_rag.float()) if has_rag else None
@@ -465,6 +487,9 @@ def run_specuni_tta_from_raw(
             library=None,
             adduct=sb_v["adduct"],
             polarity=sb_v["polarity"],
+            mass_cal_peak=mass_cal_peak_tta,
+            mass_cal_bag=mass_cal_bag_tta,
+            bilat_bag=bilat_bag_tta,
             checkpoint_layers=False,
         )
         if out_0.r_rec is not None:
@@ -520,14 +545,20 @@ def run_specuni_tta_from_raw(
                     library=library,
                     r_rec=out_0.r_rec,
                     r_gf=r_gf_v,
+                    s_bilat=out_0.s_bilat,
                 )
                 r_cross_tta_rag = r_cross_tta_rag + float(vw) * out_v_rag.r_cross.float()
 
     # 8. Combine final TTA scores & calibrated p_absent
     with torch.autocast(dev.type, enabled=False):
-        score_tta_norag = model.combine_scores(ll_fwd_tta, out_0.ll_ion, r_cross_tta_norag, out_0.s_duel, cand_valid)
+        ll_fwd_tta_eff = out_0.ll_fwd.float() if (model.cfg.use_zeroce_multice_head1 and "multice_bilateral_ll" in fwd_ev) else ll_fwd_tta
+        score_tta_norag = model.combine_scores(
+            ll_fwd_tta_eff, out_0.ll_ion, r_cross_tta_norag, out_0.s_duel, cand_valid, s_bilat=out_0.s_bilat
+        )
         score_tta_rag = (
-            model.combine_scores(ll_fwd_tta, out_0.ll_ion, r_cross_tta_rag, s_duel_rag, cand_valid)
+            model.combine_scores(
+                ll_fwd_tta_eff, out_0.ll_ion, r_cross_tta_rag, s_duel_rag, cand_valid, s_bilat=out_0.s_bilat
+            )
             if has_rag and r_cross_tta_rag is not None
             else None
         )
