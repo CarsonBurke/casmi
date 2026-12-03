@@ -281,7 +281,10 @@ def main() -> None:
     ap.add_argument("--run-dir", type=Path, required=True)
     ap.add_argument("--work-dir", type=Path, required=True)
     ap.add_argument("--c1-cache-dir", type=Path, required=True)
-    ap.add_argument("--ref-eval-dir", type=Path, required=True)
+    ap.add_argument("--ref-eval-dir", type=Path, default=None)
+    ap.add_argument("--fit-sidecar", type=Path, default=None)
+    ap.add_argument("--sidecar-root", type=Path, default=None)
+    ap.add_argument("--c1-min-prob", type=float, default=0.0)
     ap.add_argument("--c1-ckpt", type=Path, default=RUNS / "c1_matcher/peakformer_v2/best.pt")
     ap.add_argument("--epochs", type=int, default=6)
     ap.add_argument("--lr", type=float, default=3e-4)
@@ -305,34 +308,36 @@ def main() -> None:
     # 1. Build/reuse V4-clean C1PeakFormer v2 score caches
     c1_stats = _build_pf2_c1_caches(args.c1_ckpt, args.c1_cache_dir, device)
 
-    # 2. Train Stage-2b (6 epochs, eager) on frozen Stage-2a trunk reading C1PeakFormer v2 scores
+    # 2. Train Stage-2b (6 epochs, eager) on frozen Stage-2a trunk reading C1PeakFormer scores
     ckpt_path = args.run_dir / "ema_stage2b.pt"
     if not ckpt_path.is_file():
         t_2b = time.monotonic()
-        train_main(
-            [
-                "stage2b",
-                "--out-dir", str(args.run_dir),
-                "--init-ckpt", str(args.init_ckpt),
-                "--cache-batch-bags", str(args.cache_batch_bags),
-                "--rag-batch-bags", "32",
-                "--cands", "24",
-                "--epochs", str(args.epochs),
-                "--lr", str(args.lr),
-                "--weight-decay", str(args.weight_decay),
-                "--rag-dropout", str(args.rag_dropout),
-                "--use-exact-flash-feat",
-                "--use-c1-readout",
-                "--c1-dropout", str(args.c1_dropout),
-                "--c1-gate-scale", str(args.c1_gate_scale),
-                "--c1-lr-scale", str(args.c1_lr_scale),
-                "--c1-oos-weight", str(args.c1_oos_weight),
-                "--c1-scores-path", str(args.c1_cache_dir / "s3_fit_c1_scores.parquet"),
-                "--sg-perm-bags", "0",
-                "--sg-perm-weight", "0.0",
-                "--seed", str(args.seed),
-            ]
-        )
+        train_argv = [
+            "stage2b",
+            "--out-dir", str(args.run_dir),
+            "--init-ckpt", str(args.init_ckpt),
+            "--cache-batch-bags", str(args.cache_batch_bags),
+            "--rag-batch-bags", "32",
+            "--cands", "24",
+            "--epochs", str(args.epochs),
+            "--lr", str(args.lr),
+            "--weight-decay", str(args.weight_decay),
+            "--rag-dropout", str(args.rag_dropout),
+            "--use-exact-flash-feat",
+            "--use-c1-readout",
+            "--c1-dropout", str(args.c1_dropout),
+            "--c1-gate-scale", str(args.c1_gate_scale),
+            "--c1-lr-scale", str(args.c1_lr_scale),
+            "--c1-oos-weight", str(args.c1_oos_weight),
+            "--c1-scores-path", str(args.c1_cache_dir / "s3_fit_c1_scores.parquet"),
+            "--c1-min-prob", str(args.c1_min_prob),
+            "--sg-perm-bags", "0",
+            "--sg-perm-weight", "0.0",
+            "--seed", str(args.seed),
+        ]
+        if args.fit_sidecar is not None:
+            train_argv.extend(["--fit-sidecar", str(args.fit_sidecar)])
+        train_main(train_argv)
         stage2b_s = round(time.monotonic() - t_2b, 1)
         gc.collect()
         if device.type == "cuda":
@@ -343,17 +348,19 @@ def main() -> None:
 
     # 3. Eager Full 5-Panel Eval (no recompile storms!)
     t_ev = time.monotonic()
-    eval_main(
-        [
-            "--ckpt", str(ckpt_path),
-            "--out-dir", str(eval_dir),
-            "--mode", "full",
-            "--rag-eval",
-            "--no-compile",
-            "--c1-cache-dir", str(args.c1_cache_dir),
-            "--batch-queries", str(args.eval_batch_queries),
-        ]
-    )
+    eval_argv = [
+        "--ckpt", str(ckpt_path),
+        "--out-dir", str(eval_dir),
+        "--mode", "full",
+        "--rag-eval",
+        "--no-compile",
+        "--c1-cache-dir", str(args.c1_cache_dir),
+        "--c1-min-prob", str(args.c1_min_prob),
+        "--batch-queries", str(args.eval_batch_queries),
+    ]
+    if args.sidecar_root is not None:
+        eval_argv.extend(["--sidecar-root", str(args.sidecar_root)])
+    eval_main(eval_argv)
     eval_s = round(time.monotonic() - t_ev, 1)
     gc.collect()
     if device.type == "cuda":
@@ -365,16 +372,28 @@ def main() -> None:
     model = SpecUni(cfg).to(device)
     model.load_state_dict(ck["model"], strict=True)
     model.eval()
-    np_c1_store = C1CandidateStore.load(args.c1_cache_dir / "np500_c1_scores.parquet")
-    sg_rag = _eval_rag_swapguard(model, eval_dir, device, batch_queries=args.eval_batch_queries, c1_store=np_c1_store)
+    np_c1_store = C1CandidateStore.load(args.c1_cache_dir / "np500_c1_scores.parquet", min_prob=args.c1_min_prob)
+    sg_rag = _eval_rag_swapguard(
+        model,
+        eval_dir,
+        device,
+        batch_queries=args.eval_batch_queries,
+        c1_store=np_c1_store,
+        denoise_mode=str(getattr(cfg, "denoise_mode", "raw")),
+        sidecar_root=args.sidecar_root,
+    )
     print("SWAPGUARD_RAG_NP500_K128:", json.dumps(sg_rag, indent=2), flush=True)
     del model
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    # 5. Paired 5,000-draw family-cluster bootstrap vs matching c1rag baseline
-    paired = _paired_comparison(eval_dir, args.ref_eval_dir, args.c1_cache_dir)
+    # 5. Paired 5,000-draw family-cluster bootstrap vs matching baseline (when ref parquets exist)
+    paired = (
+        _paired_comparison(eval_dir, args.ref_eval_dir, args.c1_cache_dir)
+        if (args.ref_eval_dir is not None and (args.ref_eval_dir / "np500_k128.parquet").is_file())
+        else {}
+    )
     eval_rep = json.loads((eval_dir / "eval_report.json").read_text())
     peak_vram_gib = round(torch.cuda.max_memory_allocated(device) / (1024**3), 3) if device.type == "cuda" else 0.0
     summary = {
