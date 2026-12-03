@@ -1038,6 +1038,7 @@ def run_v10_release_stage(
                         "c1_min_prob",
                         "specembed_relpath",
                         "top_k",
+                        "w_s2",
                         "orthogonal_physics",
                     )
                     if k in v10_header
@@ -1087,16 +1088,18 @@ def run_v10_release_stage(
             )
         if v10_header.get("rag_delta_cap") is not None:
             cmd.extend(["--rag-delta-cap", str(v10_header["rag_delta_cap"])])
+        if v10_header.get("w_s2") is not None:
+            cmd.extend(["--w-s2", str(v10_header["w_s2"])])
         if ortho_enabled and pkg_v7_local is not None:
             cmd.extend(
                 [
                     "--ortho-package-v7", str(pkg_v7_local),
-                    "--ortho-w-e2e", str(ortho_cfg.get("w_e2e", 0.0)),
-                    "--ortho-w-tc", str(ortho_cfg.get("w_tc", 0.20)),
-                    "--ortho-w-fwd40", str(ortho_cfg.get("w_fwd40", 0.25)),
+                    "--ortho-w-e2e", str(ortho_cfg.get("w_e2e", 0.20)),
+                    "--ortho-w-tc", str(ortho_cfg.get("w_tc", 0.15)),
+                    "--ortho-w-fwd40", str(ortho_cfg.get("w_fwd40", 0.20)),
                     "--ortho-alpha-bilat", str(ortho_cfg.get("alpha_bilat", 1.0)),
                     "--ortho-e2e-tta-mode", str(ortho_cfg.get("e2e_tta_mode", "fast_v1")),
-                    "--ortho-e2e-max-candidates", str(ortho_cfg.get("e2e_max_candidates", 96)),
+                    "--ortho-e2e-max-candidates", str(ortho_cfg.get("e2e_max_candidates", 64)),
                 ]
             )
 

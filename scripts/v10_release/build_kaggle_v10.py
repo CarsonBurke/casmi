@@ -264,6 +264,7 @@ def stage_v10_dataset(
     dataset_slug: str = DATASET_SLUG,
     orthogonal_physics: dict[str, object] | None = None,
     rag_delta_cap: float | None = None,
+    w_s2: float = 0.0,
 ) -> dict:
     for tag, p in specuni_ckpts:
         if not p.is_file():
@@ -399,7 +400,8 @@ def stage_v10_dataset(
         "format": "casmi-v10-release-v1",
         "arm_name": arm_name,
         "rag_mode": "union_specembed" if use_specembed else "flash_only",
-        "zero_lgbm": True,
+        "zero_lgbm": float(w_s2) == 0.0,
+        "w_s2": float(w_s2),
         "zero_legacy_engines": not ortho_enabled,
         "zero_nist": True,
         "zero_pc_sids": True,
@@ -441,7 +443,7 @@ def stage_v10_dataset(
 
     # 7. Write dataset-metadata.json (private Kaggle dataset)
     meta = {
-        "title": "CASMI v10 Release (v10.5-PureOrtho + Library Open v2 + C1PeakFormer v3)",
+        "title": "CASMI v10 Release (v10.6 Clean-Fusion)",
         "id": dataset_slug,
         "licenses": [{"name": "CC0-1.0"}],
         "isPrivate": True,
@@ -504,12 +506,13 @@ def main() -> None:
         action="store_true",
         help="Enable v10.5 100%-coverage orthogonal physics consensus (loads checkpoints from marvintmb/casmi-package-v7 without bloating casmi-v10-release)",
     )
-    ap.add_argument("--ortho-w-e2e", type=float, default=0.0)
-    ap.add_argument("--ortho-w-tc", type=float, default=0.20)
-    ap.add_argument("--ortho-w-fwd40", type=float, default=0.25)
+    ap.add_argument("--ortho-w-e2e", type=float, default=0.20)
+    ap.add_argument("--ortho-w-tc", type=float, default=0.15)
+    ap.add_argument("--ortho-w-fwd40", type=float, default=0.20)
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0)
     ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
-    ap.add_argument("--ortho-e2e-max-candidates", type=int, default=96)
+    ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
+    ap.add_argument("--w-s2", type=float, default=0.0)
     args = ap.parse_args()
 
     want_specembed = bool(
@@ -566,6 +569,7 @@ def main() -> None:
         dataset_slug=args.dataset_slug,
         orthogonal_physics=ortho_spec,
         rag_delta_cap=args.rag_delta_cap,
+        w_s2=float(args.w_s2),
     )
 
 

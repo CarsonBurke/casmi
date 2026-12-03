@@ -469,7 +469,13 @@ def main() -> None:
     ap.add_argument("--ortho-w-fwd40", type=float, default=0.25, help="v10.5 Forward-v4.0 TTA+bilat z-score weight")
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0, help="v10.5 Forward-v4.0 bilat_log weight")
     ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
-    ap.add_argument("--ortho-e2e-max-candidates", type=int, default=96)
+    ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
+    ap.add_argument(
+        "--w-s2",
+        type=float,
+        default=0.0,
+        help="v10.6 bounded member-only Stage-A pre-writer s2 weight (unit-SD fused on ~hyp rows, 0.0 on hyp rows)",
+    )
     ap.add_argument("--qids-json", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--preselected-slate-parquet", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--packed-spectra-dir", type=Path, default=None, help=argparse.SUPPRESS)
@@ -518,7 +524,7 @@ def main() -> None:
         s_max=int(args.max_scans),
         c1_min_prob=args.c1_min_prob,
         rag_delta_cap=args.rag_delta_cap,
-        decision=V10NativeDecisionParams(),
+        decision=V10NativeDecisionParams(w_s2=float(args.w_s2)),
         orthogonal_physics=ortho_cfg,
     )
 
@@ -561,16 +567,27 @@ def main() -> None:
     slots_path = collect_slot_fill(args.writer_work, args.work / "slot_fill.parquet")
     slots_df = pl.read_parquet(slots_path).with_columns(pl.col("qid").cast(pl.Int64))
 
-    # Attach formula metadata only from ranked.parquet (ZERO s2 / stage2_score!)
+    # Attach formula metadata (and pre-writer s2 ONLY when opt-in w_s2 > 0) from ranked.parquet
     ranked_path = args.writer_work / "ranked.parquet"
-    if "formula" not in slots_df.columns and ranked_path.is_file():
-        r_meta = (
-            pl.scan_parquet(ranked_path)
-            .select(pl.col("qid").cast(pl.Int64), "ik14", "formula")
-            .unique(["qid", "ik14"], keep="first")
-            .collect(engine="streaming")
-        )
-        slots_df = slots_df.join(r_meta, on=["qid", "ik14"], how="left", validate="m:1")
+    need_formula = "formula" not in slots_df.columns
+    need_s2 = float(args.w_s2) > 0.0 and "s2" not in slots_df.columns
+    if (need_formula or need_s2) and ranked_path.is_file():
+        r_lf = pl.scan_parquet(ranked_path)
+        r_cols = r_lf.collect_schema().names()
+        sel_exprs: list[pl.Expr] = [pl.col("qid").cast(pl.Int64), pl.col("ik14")]
+        if need_formula and "formula" in r_cols:
+            sel_exprs.append(pl.col("formula"))
+        if need_s2:
+            sc_col = "score" if "score" in r_cols else ("stage2_score" if "stage2_score" in r_cols else ("s2" if "s2" in r_cols else None))
+            if sc_col is not None:
+                sel_exprs.append(pl.col(sc_col).cast(pl.Float64).alias("s2"))
+        if len(sel_exprs) > 2:
+            r_meta = (
+                r_lf.select(sel_exprs)
+                .unique(["qid", "ik14"], keep="first")
+                .collect(engine="streaming")
+            )
+            slots_df = slots_df.join(r_meta, on=["qid", "ik14"], how="left", validate="m:1")
 
     # Pack query spectra once (shared read-only across all GPU shards)
     spectra_dir = args.work / "packed_spectra"
@@ -591,6 +608,7 @@ def main() -> None:
         k_written=cfg.k_written,
         k_edit=cfg.k_edit,
         workers=workers,
+        keep_s2=(float(cfg.decision.w_s2) > 0.0),
     )
     pre_slate_path = args.work / "preselected_slate.parquet"
     pre_slate.write_parquet(pre_slate_path)
@@ -643,6 +661,7 @@ def main() -> None:
                 "--preselected-slate-parquet", str(pre_slate_path),
                 "--packed-spectra-dir", str(spectra_dir),
                 "--packed-queries-parquet", str(pack_q_path),
+                "--w-s2", str(args.w_s2),
                 "--shard-only",
             ]
             if args.specembed_ckpt is not None:
@@ -732,7 +751,8 @@ def main() -> None:
 
     stage_receipt = {
         "format": "casmi-v10-stage-v1",
-        "zero_lgbm": True,
+        "zero_lgbm": float(cfg.decision.w_s2) == 0.0,
+        "w_s2": float(cfg.decision.w_s2),
         "zero_legacy_engines": not cfg.orthogonal_physics.enabled,
         "orthogonal_physics": cfg.orthogonal_physics.to_dict(),
         "devices": devs,

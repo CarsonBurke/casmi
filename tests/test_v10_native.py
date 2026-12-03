@@ -798,3 +798,191 @@ def test_v105_align_hybrid_queries_to_capped_preserves_other_shards(tmp_path) ->
     assert aligned["spectra"].to_list()[1] == list(range(100, 105))
     assert aligned["spectra"].to_list()[2] == list(range(200, 225))
 
+
+def test_v106_bounded_member_s2_fusion_invariants() -> None:
+    """`v10.6` `w_s2 > 0` fuses `s2` strictly on DB members (`~hyp`), is invariant to hyp `s2`, and blocks `pc_sids`."""
+    from casmi.v10_native.serve import (
+        V10NativeDecisionParams,
+        allocate_v10_native_slots,
+        sanitize_v10_slots,
+    )
+
+    smiles_pool = [
+        "CCO",
+        "CCCO",
+        "CCCCO",
+        "CC(C)O",
+        "CC(=O)O",
+        "CCC(=O)O",
+        "c1ccccc1",
+        "Cc1ccccc1",
+        "CCc1ccccc1",
+        "CCN",
+        "CCCN",
+        "CCCCN",
+    ]
+    rows = []
+    for qid in (0, 1):
+        for i, smi in enumerate(smiles_pool):
+            is_hyp = i >= 8
+            rows.append(
+                {
+                    "qid": qid,
+                    "ik14": f"IK{qid:02d}{i:010d}",
+                    "smiles": smi,
+                    "member": not is_hyp,
+                    "written": i >= 10,
+                    "generated": is_hyp,
+                    "q": -10.0 + 0.4 * i,
+                    "prior": -15.0,
+                    "f0": -1.0,
+                    "release": float(20 - i),
+                    "specuni_rag": 0.5 * (i if not is_hyp else (i - 8)),
+                    "specuni_p_absent": 0.15,
+                    "phys_consensus": 0.3 * (i if not is_hyp else (i - 8)),
+                    "s2": float((10 - i) + (1.7 if (i % 2 == 0) else -0.4)) if not is_hyp else float("nan"),
+                    "s": 999.0,  # legacy post-writer s MUST still be stripped!
+                    "e2e_score": -999.0,  # legacy e0 MUST still be stripped!
+                }
+            )
+    df = pl.DataFrame(rows)
+
+    # 1. Default keep_s2=False strips s2; keep_s2=True preserves ONLY s2 (still strips s, e2e_score)
+    san_pure = sanitize_v10_slots(df, keep_s2=False)
+    assert "s2" not in san_pure.columns and "s" not in san_pure.columns and "e2e_score" not in san_pure.columns
+    san_s2 = sanitize_v10_slots(df, keep_s2=True)
+    assert "s2" in san_s2.columns and "s" not in san_s2.columns and "e2e_score" not in san_s2.columns
+
+    # 2. pc_sids is ALWAYS forbidden even with keep_s2=True / w_s2 > 0
+    with pytest.raises(ValueError, match="forbidden"):
+        allocate_v10_native_slots(
+            df.with_columns(pl.lit(1.0).alias("pc_sids")),
+            params=V10NativeDecisionParams(w_s2=1.0),
+            workers=1,
+        )
+
+    # 3. w_s2=0.0 is strictly invariant to s2
+    sc_zero_a, _, _, diag_zero = allocate_v10_native_slots(df, params=V10NativeDecisionParams(w_s2=0.0), workers=1)
+    sc_zero_b, _, _, _ = allocate_v10_native_slots(
+        df.with_columns((pl.col("s2") * -50.0).alias("s2")),
+        params=V10NativeDecisionParams(w_s2=0.0),
+        workers=1,
+    )
+    np.testing.assert_allclose(sc_zero_a, sc_zero_b, atol=0.0, rtol=0.0)
+    assert diag_zero["w_s2"] == 0.0
+
+    # 4. w_s2=1.0 is strictly invariant to hyp s2 values/NaNs and positive affine shifts of member s2
+    p_v106 = V10NativeDecisionParams(w_s2=1.0)
+    sc_a, top_a, _, diag_a = allocate_v10_native_slots(df, params=p_v106, workers=1)
+    assert np.isfinite(sc_a).all()
+    assert diag_a["w_s2"] == 1.0
+    assert diag_a["member_s2_coverage"] == 1.0
+    assert diag_a["dup_metric_key_qids"] == 0
+    assert top_a.height == 2
+
+    df_hyp_poison = df.with_columns(
+        pl.when(~pl.col("member"))
+        .then(pl.lit(1e6))
+        .otherwise(pl.col("s2") * 3.5 + 123.4)
+        .alias("s2")
+    )
+    sc_b, _, _, _ = allocate_v10_native_slots(df_hyp_poison, params=p_v106, workers=1)
+    np.testing.assert_allclose(sc_a, sc_b, atol=1e-12, rtol=1e-12)
+
+    # 5. Missing s2 column raises ValueError when w_s2 > 0
+    with pytest.raises(ValueError, match="column 's2' is missing"):
+        allocate_v10_native_slots(df.drop("s2"), params=p_v106, workers=1)
+
+
+def test_v106_e2e_restores_highest_fp32_matmul_precision_after_specuni(tmp_path, monkeypatch) -> None:
+    """Regression: `SpecUni` sets TF32 (`high`) matmul precision; `E2E-TTA` must restore `highest` before `score_packed`."""
+    import json
+
+    import torch
+
+    import casmi.isoformer.fp_sidecar as fp_mod
+    import casmi.isoformer.serve as iso_serve
+    from casmi import receipt
+    from casmi.v10_native.serve import (
+        OrthogonalPhysicsCheckpoints,
+        OrthogonalPhysicsConfig,
+        score_v10_native_orthogonal_physics,
+    )
+
+    mat_dir = tmp_path / "mat"
+    packed_dir = mat_dir / "packed"
+    spectra_dir = mat_dir / "spectra"
+    packed_dir.mkdir(parents=True)
+    spectra_dir.mkdir(parents=True)
+    (packed_dir / "packed.json").write_text(json.dumps({"molecules": 2}))
+    (mat_dir / "edges.npz").write_bytes(b"stub")
+    e2e_ckpt = tmp_path / "e2e.pt"
+    bb_ckpt = tmp_path / "bb.pt"
+    e2e_ckpt.write_bytes(b"e2e")
+    bb_ckpt.write_bytes(b"bb")
+
+    def fake_build_fp_sidecar(out_dir, *_args, **_kwargs):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        receipt.write(out_dir / "manifest.json", {"ok": True})
+
+    seen_precisions: list[str] = []
+
+    def fake_score_packed(_ckpt, _mat_dir, out_path, **_kwargs):
+        seen_precisions.append(torch.get_float32_matmul_precision())
+        pl.DataFrame({"qid": [0, 0], "ik14": ["R0", "R1"], "score": [1.5, -0.5], "p_absent": [0.1, 0.1]}).write_parquet(out_path)
+        return {"reserved_bytes": 1024}
+
+    class _NoOpCudaDevice:
+        def __init__(self, _dev):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(fp_mod, "build_fp_sidecar", fake_build_fp_sidecar)
+    monkeypatch.setattr(iso_serve, "score_packed", fake_score_packed)
+    monkeypatch.setattr(torch.cuda, "device", _NoOpCudaDevice)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+
+    slate = pl.DataFrame(
+        {
+            "qid": [0, 0],
+            "row": [0, 1],
+            "smiles": ["CCO", "CCCO"],
+            "formula": ["C2H6O", "C3H8O"],
+            "release": [1.0, 0.5],
+        }
+    )
+    q_sub = pl.DataFrame({"qid": [0], "spectra": [[0]]})
+    ortho_cfg = OrthogonalPhysicsConfig(enabled=True, w_e2e=0.20, w_tc=0.0, w_fwd40=0.0, e2e_max_candidates=64)
+    ckpts = OrthogonalPhysicsCheckpoints(e2e_ckpt=e2e_ckpt, e2e_backbone_ckpt=bb_ckpt, e2e_backbone_sha="0" * 64)
+
+    orig_prec = torch.get_float32_matmul_precision()
+    try:
+        # Simulate SpecUni having enabled TF32 ("high") earlier in the same process
+        torch.set_float32_matmul_precision("high")
+        assert torch.get_float32_matmul_precision() == "high"
+        res, tel = score_v10_native_orthogonal_physics(
+            ortho_cfg=ortho_cfg,
+            ortho_ckpts=ckpts,
+            mat_dir=mat_dir,
+            packed_dir=packed_dir,
+            spectra_dir=spectra_dir,
+            mat_slate=slate,
+            q_sub=q_sub,
+            device=torch.device("cuda"),
+            workers=1,
+            force_fp16=False,
+        )
+        assert seen_precisions == ["highest"], f"Expected 'highest' inside score_packed, got {seen_precisions}"
+        assert torch.get_float32_matmul_precision() == "high", "Must restore previous matmul precision in finally"
+        assert tel["coverage"] == 1.0 and tel["nan_count"] == 0
+        np.testing.assert_allclose(res["phys_e2e_tta"], [1.5, -0.5])
+    finally:
+        torch.set_float32_matmul_precision(orig_prec)
+
+
+
