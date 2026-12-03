@@ -82,12 +82,15 @@ def attach_formula_head_scores(
         fh_df.select(
             pl.col("qid").cast(qid_dt),
             pl.col("formula").cast(pl.String),
-            pl.col("fh_logp").cast(pl.Float64),
+            pl.when(pl.col("fh_logp").cast(pl.Float64).is_finite())
+            .then(pl.col("fh_logp").cast(pl.Float64))
+            .otherwise(None)
+            .alias("fh_logp"),
             pl.col("fh_prob").cast(pl.Float64),
             pl.col("fh_rank").cast(pl.Int32),
         )
-        .sort(["qid", "formula", "fh_logp"], descending=[False, False, True])
-        .unique(["qid", "formula"], keep="first")
+        .sort(["qid", "formula", "fh_logp"], descending=[False, False, True], nulls_last=True)
+        .unique(["qid", "formula"], keep="first", maintain_order=True)
     )
     return base.join(fh_sub, on=["qid", "formula"], how="left", maintain_order="left")
 
@@ -110,11 +113,17 @@ def _hill_of(row: np.ndarray) -> str:
 def _softmax_logp(lp: np.ndarray) -> np.ndarray:
     if len(lp) == 0:
         return np.zeros((0,), dtype=np.float64)
-    x = lp.astype(np.float64)
-    x = x - float(np.max(x))
-    e = np.exp(x)
+    x = np.asarray(lp, dtype=np.float64)
+    fin = np.isfinite(x)
+    if not fin.any():
+        return np.zeros_like(x, dtype=np.float64)
+    out = np.zeros_like(x, dtype=np.float64)
+    xf = x[fin]
+    xf = xf - float(np.max(xf))
+    e = np.exp(xf)
     s = float(np.sum(e))
-    return e / s if s > 0.0 else np.full_like(e, 1.0 / len(e))
+    out[fin] = (e / s) if (np.isfinite(s) and s > 0.0) else np.full_like(e, 1.0 / len(e))
+    return out
 
 
 def score_formula_head_blind(
@@ -244,8 +253,12 @@ def score_formula_head_blind(
                         lp_parts.append(lp_t.cpu().numpy())
                     lp = np.concatenate(lp_parts, axis=0)
 
+                lp_fin = np.isfinite(lp)
+                if not lp_fin.any():
+                    continue
                 probs = _softmax_logp(lp)
-                ord_idx = np.argsort(-lp)[:top_k]
+                safe_lp = np.where(lp_fin, lp, -np.inf)
+                ord_idx = [int(j) for j in np.argsort(-safe_lp)[:top_k] if bool(lp_fin[j])]
                 qid = active_qids[a_i]
                 m0 = active_m0[a_i]
                 for rk, j in enumerate(ord_idx, start=1):
@@ -377,15 +390,22 @@ def select_shelf_with_quotas(
     df = wide_df.with_row_index("_row_id")
     cols = df.columns
     n_fh_reserve = fh_top_k * fh_quota_per_formula if (fh_df is not None and fh_quota_per_formula > 0) else 0
-    base_k = max(1, top_k - spectral_quota - n_fh_reserve)
+    base_k = max(0, top_k - spectral_quota - n_fh_reserve)
 
-    # 1. Primary top base_k by score_col
-    base = (
-        df.sort(["qid", score_col, "ik14"], descending=[False, True, False], nulls_last=True)
-        .group_by("qid", maintain_order=True)
-        .head(base_k)
-        .select(cols)
-    )
+    def _safe_sort_expr(col_name: str) -> pl.Expr:
+        return pl.when(pl.col(col_name).cast(pl.Float64).is_finite()).then(pl.col(col_name).cast(pl.Float64)).otherwise(None)
+
+    # 1. Primary top base_k by score_col (NaN/inf sorted strictly last via _safe_sort_expr)
+    if base_k > 0:
+        base = (
+            df.with_columns(_safe_sort_expr(score_col).alias("__s_ord"))
+            .sort(["qid", "__s_ord", "ik14"], descending=[False, True, False], nulls_last=True)
+            .group_by("qid", maintain_order=True)
+            .head(base_k)
+            .select(cols)
+        )
+    else:
+        base = df.head(0).select(cols)
     selected_ids = base.select("_row_id")
     parts = [base]
 
@@ -393,31 +413,37 @@ def select_shelf_with_quotas(
     if spectral_col is not None and spectral_quota > 0:
         rem = df.join(selected_ids, on="_row_id", how="anti")
         spec_picks = (
-            rem.sort(["qid", spectral_col, "ik14"], descending=[False, True, False], nulls_last=True)
+            rem.with_columns(_safe_sort_expr(spectral_col).alias("__sp_ord"))
+            .sort(["qid", "__sp_ord", "ik14"], descending=[False, True, False], nulls_last=True)
             .group_by("qid", maintain_order=True)
-            .head(spectral_quota)
+            .head(min(spectral_quota, top_k))
             .select(cols)
         )
         parts.append(spec_picks)
         selected_ids = pl.concat([selected_ids, spec_picks.select("_row_id")])
 
-    # 3. FormulaHead guaranteed formula quota (only for FH formulas with 0 rows so far)
+    # 3. FormulaHead guaranteed formula quota (only for FH formulas with 0 rows so far; capped to fh_top_k per qid)
     if fh_df is not None and fh_quota_per_formula > 0:
         cur = pl.concat(parts)
         present_f = cur.select(pl.col("qid").cast(pl.Int64), pl.col("formula").cast(pl.String)).unique()
         fh_targets = (
             fh_df.filter(pl.col("fh_rank") <= fh_top_k)
-            .select(pl.col("qid").cast(pl.Int64), pl.col("formula").cast(pl.String))
+            .select(pl.col("qid").cast(pl.Int64), pl.col("formula").cast(pl.String), pl.col("fh_rank"))
+            .sort(["qid", "fh_rank", "formula"])
+            .unique(["qid", "formula"], keep="first", maintain_order=True)
+            .group_by("qid", maintain_order=True)
+            .head(fh_top_k)
+            .select("qid", "formula")
             .join(present_f, on=["qid", "formula"], how="anti")
         )
         if fh_targets.height > 0:
             rem = df.join(selected_ids, on="_row_id", how="anti")
             rank_col = spectral_col if spectral_col is not None else score_col
             fh_picks = (
-                rem.with_columns(pl.col("qid").cast(pl.Int64).alias("_q64"))
+                rem.with_columns(pl.col("qid").cast(pl.Int64).alias("_q64"), _safe_sort_expr(rank_col).alias("__r_ord"))
                 .join(fh_targets.rename({"qid": "_q64"}), on=["_q64", "formula"], how="semi")
                 .drop("_q64")
-                .sort(["qid", "formula", rank_col, "ik14"], descending=[False, False, True, False], nulls_last=True)
+                .sort(["qid", "formula", "__r_ord", "ik14"], descending=[False, False, True, False], nulls_last=True)
                 .group_by(["qid", "formula"], maintain_order=True)
                 .head(fh_quota_per_formula)
                 .select(cols)
@@ -437,7 +463,8 @@ def select_shelf_with_quotas(
     )
     if rem.height > 0:
         backfill = (
-            rem.sort(["qid", score_col, "ik14"], descending=[False, True, False], nulls_last=True)
+            rem.with_columns(_safe_sort_expr(score_col).alias("__bf_ord"))
+            .sort(["qid", "__bf_ord", "ik14"], descending=[False, True, False], nulls_last=True)
             .with_columns(pl.arange(1, pl.len() + 1).over("qid").alias("_bf_rk"))
             .filter(pl.col("_bf_rk") <= pl.col("_need"))
             .select(cols)
@@ -445,8 +472,11 @@ def select_shelf_with_quotas(
         chosen = pl.concat([chosen, backfill])
 
     return (
-        chosen.drop("_row_id")
-        .sort(["qid", score_col, "ik14"], descending=[False, True, False], nulls_last=True)
+        chosen.with_columns(_safe_sort_expr(score_col).alias("__fin_ord"))
+        .sort(["qid", "__fin_ord", "ik14"], descending=[False, True, False], nulls_last=True)
+        .group_by("qid", maintain_order=True)
+        .head(top_k)
+        .drop("_row_id", "__fin_ord")
     )
 
 

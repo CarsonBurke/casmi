@@ -206,7 +206,7 @@ def _load_adduct_deltas(adducts_path: Path | None = None) -> np.ndarray:
     else:
         adducts = SpectrumStore(ROOT / "data/corpus/spectra_store").adducts
     n = len(adducts.charge)
-    out = np.full((n + 1, 2), np.nan, dtype=np.float64)
+    out = np.full((n, 2), np.nan, dtype=np.float64)
     for a in range(n):
         out[a] = ion_deltas(int(adducts.charge[a]), float(adducts.carrier_mass[a]))
     return out
@@ -284,6 +284,7 @@ def score_panel_with_cache(
     expl_all = np.zeros(cands_df.height, dtype=np.float32) if need_cache else None
     h_base_all = np.zeros((cands_df.height, cfg.d_cross), dtype=np.float16) if (need_cache and not tta_enabled) else None
     h_base_views: list[np.ndarray] | None = None
+    expl_views: list[np.ndarray] | None = None
     bag_peaks: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 
     eff_c = max(16, chunk_cands)
@@ -402,7 +403,11 @@ def score_panel_with_cache(
                     ce_s[:l_c] = ce_raw[:l_c]
                 ce_s = np.where(np.isfinite(ce_s) & (ce_s > 0.0), ce_s, np.nan).astype(np.float32)
 
-                dlt = add_deltas[add_s] if 0 <= add_s < len(add_deltas) else ion_deltas(chg_s if chg_s != 0 else 1, np.nan)
+                dlt = (
+                    add_deltas[add_s]
+                    if (0 <= add_s < len(add_deltas) and np.isfinite(add_deltas[add_s, 0]))
+                    else ion_deltas(chg_s if chg_s != 0 else 1, np.nan)
+                )
                 s_valid[bi, s_i] = True
                 s_add[bi, s_i] = max(add_s, 0)
                 s_pol[bi, s_i] = pol_s
@@ -575,7 +580,7 @@ def score_panel_with_cache(
             from casmi.treecross.tta import TREECROSS_PROD_V1_SPECS, score_treecross_tta_prod_v1
 
             with torch.autocast(device.type, dtype=amp_dt, enabled=(device.type == "cuda" and amp_dt is not None)):
-                sc_t, bi_t, h_list = score_treecross_tta_prod_v1(
+                sc_t, bi_t, h_list, ex_list = score_treecross_tta_prod_v1(
                     model,
                     batch,
                     enabled=True,
@@ -583,20 +588,33 @@ def score_panel_with_cache(
                     disable_tree_bias=disable_tree_bias,
                     disable_mist_bias=disable_mist_bias,
                     return_per_view_h=need_cache,
+                    return_per_view_expl=need_cache,
                 )
             sc_np = sc_t.float().cpu().numpy()
             bi_np = bi_t.float().cpu().numpy()
             hb_views_np = [hb.to(torch.float16).cpu().numpy() for _, hb in h_list] if (need_cache and h_list) else None
+            ex_views_np = [ex.float().cpu().numpy() for _, ex in ex_list] if (need_cache and ex_list) else None
             if need_cache and hb_views_np is not None:
                 if h_base_views is None:
                     h_base_views = [
                         np.zeros((cands_df.height, cfg.d_cross), dtype=np.float16) for _ in TREECROSS_PROD_V1_SPECS
+                    ]
+                if ex_views_np is not None and expl_views is None:
+                    expl_views = [
+                        np.zeros(cands_df.height, dtype=np.float32) for _ in TREECROSS_PROD_V1_SPECS
                     ]
                 for bi, (_gi, oi, _rw) in enumerate(chunk):
                     scores[oi] = sc_np[bi, : len(oi)]
                     bi_scores[oi] = bi_np[bi, : len(oi)]
                     for v_i, hbv in enumerate(hb_views_np):
                         h_base_views[v_i][oi] = hbv[bi, : len(oi)]
+                    if expl_views is not None and ex_views_np is not None:
+                        w_ex = np.zeros(len(oi), dtype=np.float32)
+                        for v_i, ((_, w_v), exv) in enumerate(zip(TREECROSS_PROD_V1_SPECS, ex_views_np, strict=True)):
+                            expl_views[v_i][oi] = exv[bi, : len(oi)]
+                            w_ex += float(w_v) * exv[bi, : len(oi)]
+                        if expl_all is not None:
+                            expl_all[oi] = w_ex
             else:
                 for bi, (_gi, oi, _rw) in enumerate(chunk):
                     scores[oi] = sc_np[bi, : len(oi)]
@@ -641,6 +659,9 @@ def score_panel_with_cache(
         f2i: dict[str, int] = {}
         f_all = np.empty(len(f_list), dtype=np.int64)
         for i, fv in enumerate(f_list):
+            if not fv:
+                f_all[i] = -1
+                continue
             v = f2i.get(fv)
             if v is None:
                 v = len(f2i)
@@ -648,18 +669,24 @@ def score_panel_with_cache(
             f_all[i] = v
         ord_b = np.argsort(b_all, kind="mergesort")
         b_s = b_all[ord_b]
-        st = np.flatnonzero(np.r_[True, np.diff(b_s) != 0])
-        en = np.r_[st[1:], len(b_s)]
-        bag_groups = [(int(b_s[s_i]), ord_b[s_i:e_i]) for s_i, e_i in zip(st.tolist(), en.tolist(), strict=True)]
+        if len(b_s) == 0:
+            bag_groups: list[tuple[int, np.ndarray]] = []
+        else:
+            st = np.flatnonzero(np.r_[True, np.diff(b_s) != 0])
+            en = np.r_[st[1:], len(b_s)]
+            bag_groups = [(int(b_s[s_i]), ord_b[s_i:e_i]) for s_i, e_i in zip(st.tolist(), en.tolist(), strict=True)]
 
-        view_pairs: list[tuple[float, np.ndarray]]
+        view_triples: list[tuple[float, np.ndarray, np.ndarray | None]]
         if tta_enabled and h_base_views is not None:
             from casmi.treecross.tta import TREECROSS_PROD_V1_SPECS
 
-            view_pairs = [(w, hbv) for (_, w), hbv in zip(TREECROSS_PROD_V1_SPECS, h_base_views, strict=True)]
+            view_triples = [
+                (w, hbv, expl_views[v_i] if expl_views is not None else expl_all)
+                for v_i, ((_, w), hbv) in enumerate(zip(TREECROSS_PROD_V1_SPECS, h_base_views, strict=True))
+            ]
         else:
             assert h_base_all is not None
-            view_pairs = [(1.0, h_base_all)]
+            view_triples = [(1.0, h_base_all, expl_all)]
 
         rag_bs = 16
         for g0 in range(0, len(bag_groups), rag_bs):
@@ -694,12 +721,6 @@ def score_panel_with_cache(
             c_val_t = torch.from_numpy(cand_valid_np).to(device)
             p_w_t = torch.from_numpy(p_w_np).to(device)
             fid_t = torch.from_numpy(fid_np).to(device)
-            expl_t = None
-            if expl_all is not None:
-                ex_b = np.zeros((B, C_b), dtype=np.float32)
-                for j, (_bid, idx) in enumerate(sub_g):
-                    ex_b[j, : len(idx)] = expl_all[idx]
-                expl_t = torch.from_numpy(ex_b).to(device)
             sc0_t = None
             if not tta_enabled:
                 sc0_b = np.zeros((B, C_b), dtype=np.float32)
@@ -707,10 +728,16 @@ def score_panel_with_cache(
                     sc0_b[j, : len(idx)] = scores[idx]
                 sc0_t = torch.from_numpy(sc0_b).to(device)
             acc_np = np.zeros((B, C_b), dtype=np.float32)
-            for weight_v, h_src in view_pairs:
+            for weight_v, h_src, ex_src in view_triples:
                 h_np = np.zeros((B, C_b, cfg.d_cross), dtype=np.float16)
                 for j, (_bid, idx) in enumerate(sub_g):
                     h_np[j, : len(idx)] = h_src[idx]
+                expl_t = None
+                if ex_src is not None:
+                    ex_b = np.zeros((B, C_b), dtype=np.float32)
+                    for j, (_bid, idx) in enumerate(sub_g):
+                        ex_b[j, : len(idx)] = ex_src[idx]
+                    expl_t = torch.from_numpy(ex_b).to(device)
                 sc_r, _ = apply_rag_head(
                     model,
                     torch.from_numpy(h_np).to(device),

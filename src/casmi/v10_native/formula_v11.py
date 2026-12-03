@@ -250,8 +250,9 @@ def build_rescued_slate_from_fh(
         db_lf.filter(pl.col("formula").is_in(uniq_f))
         .select(sel_db)
         .filter(pl.col("smiles").is_not_null() & (pl.col("smiles").str.len_bytes() > 0))
-        .unique("ik14", keep="first")
         .collect(engine="streaming")
+        .sort(["ik14", "smiles"])
+        .unique("ik14", keep="first", maintain_order=True)
     )
     if "in_coconut" not in db_sub.columns:
         db_sub = db_sub.with_columns(pl.lit(False).alias("in_coconut"))
@@ -499,25 +500,39 @@ def run_v11_formula_head_and_rescue(
             )
         else:
             q_rows, own_map = query_rows(q_ord, qstore)
-            cap = PEAKS_LOSSLESS if w_cfg.lossless else PEAKS
-            acquired = Acquired.of(qstore, q_rows, vocab, peaks=cap)
             valid_qids = [int(q) for q in q_ord["qid"].to_list() if len(own_map.get(int(q), ())) > 0]
-            valid_sp = [own_map[q] for q in valid_qids]
-            fh_df = score_formula_head_blind(
-                model,
-                acquired,
-                fidx,
-                np.asarray(valid_qids, dtype=np.int64),
-                valid_sp,
-                tol_ppm=float(cfg.tol_ppm),
-                tol_min_da=float(cfg.tol_min_da),
-                max_cands=int(cfg.max_cands),
-                top_k=int(cfg.top_k),
-                batch_size=int(cfg.batch_size),
-                cand_chunk=int(cfg.cand_chunk),
-                device=device,
-            )
-            del acquired
+            if not valid_qids:
+                fh_df = pl.DataFrame(
+                    schema={
+                        "qid": pl.Int64,
+                        "formula": pl.String,
+                        "fh_logp": pl.Float64,
+                        "fh_prob": pl.Float64,
+                        "fh_rank": pl.Int32,
+                        "m0": pl.Float64,
+                        "abs_ppm": pl.Float64,
+                        "n_window_formulas": pl.Int32,
+                    }
+                )
+            else:
+                cap = PEAKS_LOSSLESS if w_cfg.lossless else PEAKS
+                acquired = Acquired.of(qstore, q_rows, vocab, peaks=cap)
+                valid_sp = [own_map[q] for q in valid_qids]
+                fh_df = score_formula_head_blind(
+                    model,
+                    acquired,
+                    fidx,
+                    np.asarray(valid_qids, dtype=np.int64),
+                    valid_sp,
+                    tol_ppm=float(cfg.tol_ppm),
+                    tol_min_da=float(cfg.tol_min_da),
+                    max_cands=int(cfg.max_cands),
+                    top_k=int(cfg.top_k),
+                    batch_size=int(cfg.batch_size),
+                    cand_chunk=int(cfg.cand_chunk),
+                    device=device,
+                )
+                del acquired
         if device.type == "cuda":
             fh_peak_vram_gib = round(float(torch.cuda.max_memory_allocated(device)) / (1024**3), 3)
         del model

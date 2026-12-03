@@ -961,7 +961,12 @@ class BondNeighborAttn(nn.Module):
 def _formula_group_mask(cand_valid: torch.Tensor, cand_formula_id: torch.Tensor | None) -> torch.Tensor:
     peers = cand_valid[:, :, None] & cand_valid[:, None, :]
     if cand_formula_id is not None:
-        peers = peers & (cand_formula_id[:, :, None] == cand_formula_id[:, None, :])
+        peers = (
+            peers
+            & (cand_formula_id[:, :, None] >= 0)
+            & (cand_formula_id[:, None, :] >= 0)
+            & (cand_formula_id[:, :, None] == cand_formula_id[:, None, :])
+        )
     return peers
 
 

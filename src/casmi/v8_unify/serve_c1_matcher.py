@@ -149,6 +149,7 @@ def build_live_c1_pairs(
     exclude_same_lib: bool = True,
     exclude_keys: set[str] | None = None,
     allow_cross_polarity: bool = True,
+    id_col: str = "qid",
 ) -> tuple[pl.DataFrame, dict]:
     """Build V4-clean candidate-anchored `(bag_id, row, key, query_row, lib_row)` pairs."""
     empty_schema = {
@@ -162,10 +163,37 @@ def build_live_c1_pairs(
     if key_col not in ref_structures.columns or "mol_id" not in ref_structures.columns:
         raise ValueError(f"ref_structures missing required columns (mol_id, key/metric_key): {ref_structures.columns}")
 
+    # Match tautomer-canonical `metric_key` first (matches `library_open_v2/structures.parquet["key"]`),
+    # falling back to raw `ik14` when `metric_key` is absent from `ref_structures` (e.g. non-canonical refs).
+    has_mk = "metric_key" in cands.columns
+    has_ik = "ik14" in cands.columns
+    if not has_mk and not has_ik:
+        raise ValueError(f"cands missing metric_key/ik14 columns: {cands.columns}")
+    ref_valid_keys = (
+        ref_structures.select(pl.col(key_col).cast(pl.String).alias("key"))
+        .filter(pl.col("key").is_not_null() & (pl.col("key").str.len_bytes() == 14))
+        .unique()
+    )
+    q_id_col = id_col if id_col in queries_df.columns else "qid"
+    if has_mk and has_ik:
+        mk_expr = pl.col("metric_key").cast(pl.String)
+        ik_expr = pl.col("ik14").cast(pl.String)
+        ref_key_series = ref_valid_keys["key"].implode()
+        key_expr = (
+            pl.when(mk_expr.is_not_null() & (mk_expr.str.len_bytes() == 14) & mk_expr.is_in(ref_key_series))
+            .then(mk_expr)
+            .when(ik_expr.is_not_null() & (ik_expr.str.len_bytes() == 14))
+            .then(ik_expr)
+            .otherwise(mk_expr)
+            .alias("key")
+        )
+    else:
+        cand_key_col = "metric_key" if has_mk else "ik14"
+        key_expr = pl.col(cand_key_col).cast(pl.String).alias("key")
     cand_keys = (
         cands.select(
-            pl.col("qid").cast(pl.Int64).alias("bag_id"),
-            pl.col("ik14").cast(pl.String).alias("key"),
+            pl.col(id_col).cast(pl.Int64).alias("bag_id"),
+            key_expr,
         )
         .filter(pl.col("key").is_not_null() & (pl.col("key").str.len_bytes() == 14))
         .unique(["bag_id", "key"])
@@ -240,7 +268,7 @@ def build_live_c1_pairs(
     )
 
     q_df = (
-        queries_df.select(pl.col("qid").cast(pl.Int64).alias("bag_id"), "spectra")
+        queries_df.select(pl.col(q_id_col).cast(pl.Int64).alias("bag_id"), "spectra")
         .join(cand_keys.select("bag_id").unique(), on="bag_id", how="semi")
         .explode("spectra", empty_as_null=False)
         .rename({"spectra": "query_row"})
@@ -282,7 +310,7 @@ def build_live_c1_pairs(
 
     pairs = matched.select("bag_id", "row", "key", "query_row", "lib_row").unique()
     n_quarantined = 0
-    if quarantine and not pairs.is_empty() and query_store.path.resolve() != ref_store.path.resolve():
+    if quarantine and not pairs.is_empty():
         used_q = pairs["query_row"].unique().to_numpy().astype(np.int64)
         used_r = pairs["lib_row"].unique().to_numpy().astype(np.int64)
         veto = quarantine_donors(query_store, ref_store, used_q, used_r)
@@ -386,6 +414,13 @@ def score_c1_matcher_live(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
+    if not c1_df.is_empty():
+        for chk_col in ("c1_prob", "c1_logit"):
+            if chk_col in c1_df.columns:
+                arr_c = c1_df[chk_col].cast(pl.Float64).to_numpy()
+                if not np.isfinite(arr_c).all():
+                    raise RuntimeError(f"C1 matcher produced non-finite {chk_col} values")
+
     c1_boost = (
         c1_df.with_columns(
             pl.when((pl.col("c1_max_n_matched") >= min_peaks) & (pl.col("c1_prob") >= prob_thresh))
@@ -399,14 +434,36 @@ def score_c1_matcher_live(
             pl.col("c1_prob").max().alias("c1_prob"),
             pl.col("c1_max_n_matched").max().alias("c1_max_n_matched"),
         )
-        .rename({"bag_id": "qid", "key": "ik14"})
+        .with_columns(pl.col("bag_id").cast(pl.Int64).alias("qid"), pl.col("key").cast(pl.String).alias("__c1_key"))
     )
 
-    aligned = (
-        slots.select(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String))
-        .join(c1_boost.select("qid", "ik14", "_c1_boost"), on=["qid", "ik14"], how="left", maintain_order="left")
-    )
-    boost_arr = aligned["_c1_boost"].fill_null(0.0).to_numpy().astype(np.float64, copy=True)
+    has_mk = "metric_key" in slots.columns
+    has_ik = "ik14" in slots.columns
+    base_slots = slots.with_row_index("__slot_idx")
+    if has_mk and has_ik:
+        b_mk = (
+            base_slots.select("__slot_idx", pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String).alias("__c1_key"))
+            .join(c1_boost.select("qid", "__c1_key", "_c1_boost"), on=["qid", "__c1_key"], how="left", maintain_order="left")
+            ["_c1_boost"]
+        )
+        b_ik = (
+            base_slots.select("__slot_idx", pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String).alias("__c1_key"))
+            .join(c1_boost.select("qid", "__c1_key", "_c1_boost"), on=["qid", "__c1_key"], how="left", maintain_order="left")
+            ["_c1_boost"]
+        )
+        boost_arr = pl.DataFrame({"a": b_mk, "b": b_ik}).select(pl.coalesce("a", "b").fill_null(0.0))["a"].to_numpy().astype(np.float64, copy=True)
+    else:
+        cand_key_col = "metric_key" if has_mk else "ik14"
+        aligned = (
+            base_slots.select(pl.col("qid").cast(pl.Int64), pl.col(cand_key_col).cast(pl.String).alias("__c1_key"))
+            .join(
+                c1_boost.select("qid", "__c1_key", "_c1_boost"),
+                on=["qid", "__c1_key"],
+                how="left",
+                maintain_order="left",
+            )
+        )
+        boost_arr = aligned["_c1_boost"].fill_null(0.0).to_numpy().astype(np.float64, copy=True)
     if not np.isfinite(boost_arr).all():
         raise RuntimeError("C1NeuralMatcher live scoring produced non-finite boost values")
 
@@ -470,6 +527,7 @@ def build_live_c1_store(
             exclude_same_lib=exclude_same_lib,
             exclude_keys=exclude_keys,
             allow_cross_polarity=allow_cross_polarity,
+            id_col=id_col,
         )
     if pairs.is_empty():
         return None, {
@@ -512,14 +570,45 @@ def build_live_c1_store(
     n_ge_070 = 0
     n_ge_080 = 0
     if not c1_df.is_empty():
+        for chk_col in ("c1_prob", "c1_logit"):
+            if chk_col in c1_df.columns:
+                arr_c = c1_df[chk_col].cast(pl.Float64).to_numpy()
+                if not np.isfinite(arr_c).all():
+                    raise RuntimeError(f"build_live_c1_store produced non-finite {chk_col} values")
+        key_parts: list[pl.DataFrame] = []
+        if "metric_key" in mat_slate.columns:
+            key_parts.append(
+                mat_slate.select(
+                    pl.col(id_col).cast(pl.Int64).alias(id_col),
+                    pl.col("metric_key").cast(pl.String).alias("__c1_key"),
+                    "row",
+                    pl.lit(0, dtype=pl.Int8).alias("__key_prio"),
+                )
+            )
+        if "ik14" in mat_slate.columns:
+            key_parts.append(
+                mat_slate.select(
+                    pl.col(id_col).cast(pl.Int64).alias(id_col),
+                    pl.col("ik14").cast(pl.String).alias("__c1_key"),
+                    "row",
+                    pl.lit(1, dtype=pl.Int8).alias("__key_prio"),
+                )
+            )
+        slate_keys = (
+            pl.concat(key_parts, how="vertical")
+            .filter(pl.col("__c1_key").is_not_null())
+            .sort([id_col, "row", "__key_prio"])
+            .unique([id_col, "row", "__c1_key"], keep="first")
+        )
         c1_mapped = (
             c1_df.drop("row")
-            .rename({"bag_id": id_col, "key": "ik14"})
-            .join(
-                mat_slate.select(id_col, "ik14", "row").unique([id_col, "row"]),
-                on=[id_col, "ik14"],
-                how="inner",
-            )
+            .with_columns(pl.col("bag_id").cast(pl.Int64), pl.col("key").cast(pl.String))
+            .rename({"bag_id": id_col, "key": "__c1_key"})
+            .join(slate_keys, on=[id_col, "__c1_key"], how="inner")
+            .sort([id_col, "row", "__key_prio", "c1_prob"], descending=[False, False, False, True])
+            .unique([id_col, "row"], keep="first")
+            .drop("__key_prio")
+            .rename({"__c1_key": "ik14"})
         )
         n_mapped = int(c1_mapped.height)
         if not c1_mapped.is_empty():

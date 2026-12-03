@@ -250,13 +250,13 @@ def cap_query_spectra_for_pack(
 
     capped: list[list[int]] = []
     for sp in queries_df["spectra"].to_list():
-        uniq = list(dict.fromkeys(int(s) for s in sp))
+        uniq = list(dict.fromkeys(int(s) for s in (sp or ())))
         if len(uniq) <= max_scans:
             capped.append(uniq)
             continue
         keys = []
         for s in uniq:
-            ce_row = ce_arr[s]
+            ce_row = np.atleast_1d(ce_arr[s])
             fin = ce_row[np.isfinite(ce_row) & (ce_row > 0.0)]
             mce = float(fin.mean()) if len(fin) else -1.0
             keys.append((int(pol_arr[s]), int(add_arr[s]), mce, -int(npk_arr[s]), s))
@@ -318,24 +318,36 @@ def upgrade_live_library_to_v3(sidecar_dir: Path, inputs_dir: Path, workers: int
     manifest = json.loads(manifest_path.read_text())
     bag_ids = np.load(sidecar_dir / "bag_ids.npy", mmap_mode="r")
     cand_keys = np.load(sidecar_dir / "candidate_keys.npy", mmap_mode="r")
-    presence = np.load(sidecar_dir / "donor_present.npy", mmap_mode="r")
+    pres_path = sidecar_dir / "donor_present.npy"
+    presence = np.load(pres_path, mmap_mode="r") if pres_path.is_file() else None
     width = int(manifest["width"])
     shape = (len(bag_ids), width)
 
-    donors = pl.read_parquet(inputs_dir / "donors.parquet").sort("bag_id", "rank")
+    raw_donors = pl.read_parquet(inputs_dir / "donors.parquet")
+    sort_cols = ["bag_id", "rank", "lib_row"] if "lib_row" in raw_donors.columns else ["bag_id", "rank"]
+    bag_set_df = pl.DataFrame({"bag_id": pl.Series(bag_ids, dtype=raw_donors.schema["bag_id"])})
+    donors = (
+        raw_donors.join(bag_set_df, on="bag_id", how="semi")
+        .sort(sort_cols)
+        .with_columns(pl.int_range(pl.len()).over("bag_id").cast(pl.Int64).alias("__slot"))
+        .filter(pl.col("__slot") < width)
+    )
     lists = pl.read_parquet(inputs_dir / "lists_s3.parquet").unique(["bag_id", "row"], keep="first").sort("bag_id", "row")
     drawings = pl.read_parquet(inputs_dir / "drawings.parquet")
     refs = pl.read_parquet(inputs_dir / "reference_structures.parquet", columns=["mol_id", "smiles", "metric_key"])
 
     donor_bags = np.searchsorted(bag_ids, donors["bag_id"].to_numpy())
-    ranks = donors["rank"].to_numpy().astype(np.int64)
+    slots = donors["__slot"].to_numpy().astype(np.int64)
     donor_keys = np.full(shape, b"", dtype="S14")
-    donor_keys[donor_bags, ranks] = donors["key"].to_numpy().astype("S14")
+    if len(donor_bags):
+        donor_keys[donor_bags, slots] = donors["key"].to_numpy().astype("S14")
 
     flash = np.zeros(shape, dtype=np.float32)
-    sim = np.clip(donors["sim"].cast(pl.Float32).to_numpy(), 0.0, 1.0)
-    flash[donor_bags, ranks] = sim
-    flash[~presence] = 0.0
+    if len(donor_bags):
+        sim = np.clip(donors["sim"].cast(pl.Float32).to_numpy(), 0.0, 1.0)
+        flash[donor_bags, slots] = sim
+    if presence is not None:
+        flash[~presence] = 0.0
 
     # Strict order-preserving join aligned 1-to-1 with candidate_keys.npy
     c_draw = lists.select("bag_id", "row").join(drawings, on="row", how="left", validate="m:1", maintain_order="left")
@@ -588,7 +600,7 @@ class _PackedHeadModule(torch.nn.Module):
             self.model.log_sigma_abs.float().contiguous(),
             spec_valid.contiguous(),
             None,
-            True,
+            bool(self.model.per_peak_noise),
             False,
             True,
         )
@@ -610,6 +622,7 @@ def _eval_packed_fast_tta_batch(
     ad_cmass: torch.Tensor | None = None,
     ad_ch: torch.Tensor | None = None,
     spec_pmz_f64: torch.Tensor | None = None,
+    allow_orb_only_shortcut: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Run exact compiled shared-trunk minimal fast-mode Forward-TTA on one static ``PackedItems`` batch."""
     dev = inputs["peak_w"].device
@@ -728,10 +741,10 @@ def _eval_packed_fast_tta_batch(
             if dppm == 0.0:
                 continue
             cname = f"ppm_{'m' if dppm < 0 else 'p'}{abs(int(dppm))}"
-            dm_shift = (dm + float(dppm) * 1e-6 * mz).contiguous()
+            dm_shift = (dm - float(dppm) * 1e-6 * mz).contiguous()
             o_p, *_ = _edge_op(
                 rl_c, t_c, iv, rs_c, ps_c, pw_c, md_c, pm_c, lr_c,
-                ep, ei, dm_shift, mz, off_c, lsp_c, lsa_c, sv_c, None, False, False, False,
+                ep, ei, dm_shift, mz, off_c, lsp_c, lsa_c, sv_c, None, bool(model.per_peak_noise), False, False,
             )
             out[:, FAST_IDX[cname]] = o_p[:, 0].float()
 
@@ -750,7 +763,7 @@ def _eval_packed_fast_tta_batch(
     is_stepped = (n_ce >= 2) & spec_valid_b
     orb_id = TTA_DOMAIN_IDS[2]
     itft_id = DOMAIN_INDEX["itft"]
-    all_orb = bool((((dom == orb_id) | (dom == itft_id)) | (~spec_valid_b)).all().item())
+    all_orb = allow_orb_only_shortcut and bool((((dom == orb_id) | (dom == itft_id)) | (~spec_valid_b)).all().item())
     active_doms = (2,) if all_orb else (0, 1, 2)
 
     nan_grid = torch.tensor(NAN_CE_GRID, dtype=torch.float32, device=dev)
@@ -818,6 +831,42 @@ def _eval_packed_fast_tta_batch(
     return out, unm_sum
 
 
+def _filter_valid_forward_scans(
+    q_to_spectra: Mapping[int, list[int]],
+    spectra_store,
+) -> dict[int, list[int]]:
+    """Filter per-query scans to Collator-safe |charge|==1, known-adduct, non-empty, positive-intensity spectra."""
+    n_scans = len(spectra_store.adduct_id)
+    add_arr = np.asarray(spectra_store.adduct_id)
+    charges = np.asarray(spectra_store.adducts.charge)
+    pmz_arr = np.asarray(spectra_store.precursor_mz, dtype=np.float64)
+    peak_off = np.asarray(spectra_store.peak_off, dtype=np.int64)
+    inten = spectra_store.intensity
+
+    cache_ok: dict[int, bool] = {}
+
+    def _is_ok(s: int) -> bool:
+        if s in cache_ok:
+            return cache_ok[s]
+        ok = False
+        if 0 <= s < n_scans:
+            a = int(add_arr[s])
+            if 0 <= a < len(charges) and abs(int(charges[a])) == 1:
+                pmz = float(pmz_arr[s])
+                p0, p1 = int(peak_off[s]), int(peak_off[s + 1])
+                if np.isfinite(pmz) and pmz > 0.0 and p1 > p0:
+                    w = np.asarray(inten[p0:p1], dtype=np.float64)
+                    if np.isfinite(w).any() and float(np.nansum(np.maximum(w, 0.0))) > 0.0:
+                        ok = True
+        cache_ok[s] = ok
+        return ok
+
+    return {
+        int(q): [s for s in dict.fromkeys(int(x) for x in (sp or ())) if _is_ok(s)]
+        for q, sp in q_to_spectra.items()
+    }
+
+
 def score_forward_tta_live(
     fwd_ckpt: Path,
     cands_df: pl.DataFrame,
@@ -844,6 +893,19 @@ def score_forward_tta_live(
     from casmi.forward.train import TrainConfig, build_model, fit_batch_shape, make_collator
 
     t0 = time.monotonic()
+    if cands_df.is_empty():
+        empty = np.zeros(0, dtype=np.float64)
+        return empty, empty.copy(), (empty.copy() if with_bilat else None), {
+            "wall_s": 0.0,
+            "load_s": 0.0,
+            "cand_store_cpu_s": 0.0,
+            "gpu_infer_s": 0.0,
+            "peak_vram_gib": 0.0,
+            "rows_scored": 0,
+            "rows_total": 0,
+            "with_bilat": bool(with_bilat),
+            "nan_count": 0,
+        }
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
     state = torch.load(fwd_ckpt, map_location="cpu", weights_only=False)
@@ -869,8 +931,8 @@ def score_forward_tta_live(
 
     t_gpu = time.monotonic()
     qids = [int(q) for q in cands_df["qid"].to_list()]
-    # Deduplicate scan IDs per query deterministically (matching score_bag_unified_tta's unique scan grid)
-    q_scans_clean = {int(q): list(dict.fromkeys(int(s) for s in sp)) for q, sp in q_to_spectra.items()}
+    # Deduplicate & filter scan IDs to Collator-safe |charge|==1, known-adduct, positive-intensity spectra
+    q_scans_clean = _filter_valid_forward_scans(q_to_spectra, spectra_store)
     ok = (store.status[mol_idx] != 2) & np.fromiter((len(q_scans_clean.get(q, ())) > 0 for q in qids), bool, len(qids))
     ok_indices = np.flatnonzero(ok)
 
@@ -904,9 +966,24 @@ def score_forward_tta_live(
         dom_arr = spectra_store.domain_id
         ce_arr = spectra_store.ce
 
+        # Compute query-level majority-orbitrap flag so Orbitrap-only chunks of majority-QTOF/timsTOF
+        # queries NEVER take the active_doms=(2,) shortcut and leave d0/d1 stale at ll_stock.
+        q_maj_orb: dict[int, bool] = {}
+        for q_id, sp_list in q_scans_clean.items():
+            if not sp_list:
+                q_maj_orb[q_id] = False
+                continue
+            d_vals = [DOM_TO_TTA.get(int(dom_arr[s]), 1) for s in sp_list]
+            maj_d = int(np.bincount(np.asarray(d_vals, dtype=np.int64), minlength=3).argmax())
+            q_maj_orb[q_id] = (maj_d == 2)
+
+        inst_maj_orb = np.empty(total_inst, dtype=bool)
+        for item_i, orig_i in enumerate(ok_indices.tolist()):
+            inst_maj_orb[first[item_i] : first[item_i + 1]] = q_maj_orb[qids[orig_i]]
+
         def _unit_regime(u) -> tuple[int, int, int]:
             sp = u[2]
-            all_o = 0 if all(int(dom_arr[s]) in orb_ids for s in sp) else 1
+            all_o = 0 if (bool(inst_maj_orb[u[0]].all()) and all(int(dom_arr[s]) in orb_ids for s in sp)) else 1
             n_fin = [int((np.isfinite(ce_arr[s]) & (ce_arr[s] > 0.0)).sum()) for s in sp]
             has_n = 1 if any(c == 0 for c in n_fin) else 0
             has_s = 1 if any(c >= 2 for c in n_fin) else 0
@@ -989,6 +1066,7 @@ def score_forward_tta_live(
                         ad_cmass=ad_cmass_t,
                         ad_ch=ad_ch_t,
                         spec_pmz_f64=spmz,
+                        allow_orb_only_shortcut=bool(inst_maj_orb[owner_np].all()),
                     )
                 arr_out[owner_np] = sc_b[:n].cpu().numpy()
                 if with_bilat and unm_b is not None and unm_inst is not None:
@@ -1081,6 +1159,18 @@ def score_treecross_tta_live(
     from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
 
     t0 = time.monotonic()
+    if cands_df.is_empty():
+        empty = np.zeros(0, dtype=np.float64)
+        return empty, empty.copy(), empty.copy(), {
+            "wall_s": 0.0,
+            "load_s": 0.0,
+            "infer_s": 0.0,
+            "peak_vram_gib": 0.0,
+            "rows_scored": 0,
+            "rows_total": 0,
+            "tta_enabled": bool(tta_enabled),
+            "rag_enabled": False,
+        }
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
     ck = torch.load(tc_ckpt, map_location="cpu", weights_only=False)
@@ -1330,7 +1420,7 @@ class _V5PackedModule(torch.nn.Module):
             )
             bilat = spec_ll + self.model.cfg.absence_weight * smooth_log_m
             if not with_ppm_tta:
-                return bilat
+                return bilat, unmatched
 
             S = int(inputs["spec_valid"].shape[0])
             ppm_mat = torch.empty((S, len(DELTA_PPM_GRID)), dtype=torch.float32, device=dev)
@@ -1338,7 +1428,7 @@ class _V5PackedModule(torch.nn.Module):
                 if dppm == 0.0:
                     ppm_mat[:, d_idx] = spec_ll.float()
                     continue
-                dm_shift = (dm + float(dppm) * 1e-6 * mz).contiguous()
+                dm_shift = (dm - float(dppm) * 1e-6 * mz).contiguous()
                 if dev.type == "cuda":
                     o_p, *_ = _edge_op(
                         rl_c, t_c, iv, rs_c, ps_c, ws_c, dom_c, mode_c, lr_c,
@@ -1405,7 +1495,7 @@ def _run_forward_v5_live_core(
     cand_store_cpu_s = time.monotonic() - t_cs
 
     qids = [int(q) for q in cands_df["qid"].to_list()]
-    q_scans_clean = {int(q): list(dict.fromkeys(int(s) for s in sp)) for q, sp in q_to_spectra.items()}
+    q_scans_clean = _filter_valid_forward_scans(q_to_spectra, spectra_store)
     ok = (store.status[mol_idx] != 2) & np.fromiter((len(q_scans_clean.get(q, ())) > 0 for q in qids), bool, len(qids))
     ok_indices = np.flatnonzero(ok)
 
@@ -1503,8 +1593,8 @@ def _run_forward_v5_live_core(
                             inputs, row_mass, spmz, peak_mz_t, spec_charge_t, with_ppm_tta=True
                         )
                     else:
-                        b_ll = v5_fn(inputs, row_mass, spmz, peak_mz_t, spec_charge_t, with_ppm_tta=False)
-                        b_sm = b_unm = b_ppm = None
+                        b_ll, b_unm = v5_fn(inputs, row_mass, spmz, peak_mz_t, spec_charge_t, with_ppm_tta=False)
+                        b_sm = b_ppm = None
                 stock_inst[owner_inst] = b_ll[:n].float().cpu().numpy()
                 if b_unm is not None:
                     unm_inst[owner_inst] = b_unm[:n].float().cpu().numpy()

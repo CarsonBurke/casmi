@@ -128,8 +128,16 @@ def _recompute_scan_energy(
     peak_valid: torch.Tensor,
     scan_idx: torch.Tensor,
     s_valid: torch.Tensor,
+    *,
+    grass_schema: bool = False,
 ) -> torch.Tensor:
-    """Vectorized GPU equivalent of `casmi.treecross.data._scan_energy_features` -> `(B_q, S, 4)`."""
+    """Vectorized GPU equivalent of `casmi.treecross.data._scan_energy_features` -> `(B_q, S, 4)`.
+
+    When `grass_schema=False` (default for `grass_tau == 0.0` checkpoints), matches
+    `data._scan_energy_features` `[norm_entropy, max_w, low_mz_frac, mean_rel_loss]`.
+    When `grass_schema=True` (`grass_tau > 0.0`), matches `model._recompute_scan_energy_dense`
+    `[f_prec, mean_rmz, std_rmz, w_ent]`.
+    """
     B_q, P = mz.shape
     S = s_valid.shape[1]
     dev = mz.device
@@ -138,22 +146,34 @@ def _recompute_scan_energy(
         wv = torch.where(peak_valid, w.float().clamp(min=0.0), 0.0)
         mz32 = mz.float()
         pmz32 = pmz.float().clamp(min=1.0)
-        rel_mz = (mz32 / pmz32).clamp(0.0, 1.2)
-        is_prec = ((mz32 - pmz32).abs() <= 1.5).float()
-        neg_wlw = -wv * torch.log(wv.clamp(min=1e-8))
 
         def _sum_s(vals: torch.Tensor) -> torch.Tensor:
             return torch.zeros((B_q, S), dtype=torch.float32, device=dev).scatter_add_(1, si, vals)
 
         w_sum = _sum_s(wv).clamp(min=1e-8)
         n_pk = _sum_s(peak_valid.float()).clamp(min=2.0)
-        f_prec = (_sum_s(wv * is_prec) / w_sum).clamp(0.0, 1.0)
-        mean_rmz = (_sum_s(wv * rel_mz) / w_sum).clamp(0.0, 1.2)
-        mean_rmz2 = _sum_s(wv * rel_mz.square()) / w_sum
-        std_rmz = torch.sqrt((mean_rmz2 - mean_rmz.square()).clamp(min=0.0) + 1e-6)
-        h_raw = (_sum_s(neg_wlw) / w_sum + torch.log(w_sum)).clamp(min=0.0)
-        w_ent = (h_raw / torch.log(n_pk)).clamp(0.0, 1.0)
-        out = torch.stack([f_prec, mean_rmz, std_rmz, w_ent], dim=-1)
+        if grass_schema:
+            rel_mz = (mz32 / pmz32).clamp(0.0, 1.2)
+            is_prec = ((mz32 - pmz32).abs() <= 1.5).float()
+            neg_wlw = -wv * torch.log(wv.clamp(min=1e-8))
+            f_prec = (_sum_s(wv * is_prec) / w_sum).clamp(0.0, 1.0)
+            mean_rmz = (_sum_s(wv * rel_mz) / w_sum).clamp(0.0, 1.2)
+            mean_rmz2 = _sum_s(wv * rel_mz.square()) / w_sum
+            std_rmz = torch.sqrt((mean_rmz2 - mean_rmz.square()).clamp(min=0.0) + 1e-6)
+            h_raw = (_sum_s(neg_wlw) / w_sum + torch.log(w_sum)).clamp(min=0.0)
+            w_ent = (h_raw / torch.log(n_pk)).clamp(0.0, 1.0)
+            out = torch.stack([f_prec, mean_rmz, std_rmz, w_ent], dim=-1)
+        else:
+            p = torch.where(peak_valid, wv / w_sum.gather(1, si), 0.0)
+            ent = _sum_s(torch.where(peak_valid, -p * torch.log(p.clamp(min=1e-12)), 0.0)).clamp(min=0.0)
+            norm_ent = (ent / torch.log(n_pk).clamp(min=1.0)).clamp(0.0, 1.0)
+            max_w = torch.zeros((B_q, S), dtype=torch.float32, device=dev).scatter_reduce_(
+                1, si, p, reduce="amax", include_self=True
+            )
+            low_mz_frac = _sum_s(torch.where(peak_valid & (mz32 < 0.5 * pmz32), p, 0.0))
+            rel_loss = ((pmz32 - mz32) / pmz32) * p
+            mean_rel_loss = _sum_s(torch.where(peak_valid, rel_loss, 0.0)).clamp(-0.5, 1.5)
+            out = torch.stack([norm_ent, max_w, low_mz_frac, mean_rel_loss], dim=-1)
         return out * s_valid[..., None].float()
 
 
@@ -264,7 +284,8 @@ def evaluate_treecross_view(
     disable_tree_bias: bool = False,
     disable_mist_bias: bool = False,
     return_h: bool = False,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    return_expl: bool = False,
+):
     """Evaluate one `TreeCrossViewSpec` reusing `mcache` (`model.mol`) and `frag_code/stat/atoms`.
 
     Returns `(score (B_q, C), bi_score (B_q, C), h_base (B_q, C, d_cross) | None)`.
@@ -326,7 +347,9 @@ def evaluate_treecross_view(
         )
 
     if recompute_e:
-        s_energy = _recompute_scan_energy(mz, pmz, w, pv, si, s_valid)
+        s_energy = _recompute_scan_energy(
+            mz, pmz, w, pv, si, s_valid, grass_schema=bool(getattr(model.cfg, "grass_tau", 0.0) > 0.0)
+        )
 
     # 4. Lightweight SpectrumEncoder + Cross-Attention (reusing mcache!)
     ce_hat = model.spec.estimate_latent_ce(pmz, pv, si, s_valid, s_pol, s_energy)
@@ -337,7 +360,7 @@ def evaluate_treecross_view(
     cand_valid = batch["cand_valid"].bool()
     n_scans_cap = int(s_valid.shape[1])
 
-    score, _, _, h_base, _ = model._score_cross(
+    score, _, _, h_base, explained_bag = model._score_cross(
         qp,
         mz,
         pmz,
@@ -367,6 +390,8 @@ def evaluate_treecross_view(
     )
     zm_c = mcache.z_mol[cand_mol.clamp(0, mcache.z_mol.shape[0] - 1)]
     bi_score = (z_spec[:, None, :] * zm_c).sum(dim=-1)
+    if return_expl:
+        return score, bi_score, h_base, explained_bag
     return score, bi_score, h_base
 
 
@@ -413,7 +438,8 @@ def score_treecross_tta_prod_v1(
     disable_tree_bias: bool = False,
     disable_mist_bias: bool = False,
     return_per_view_h: bool = False,
-) -> tuple[torch.Tensor, torch.Tensor, list[tuple[float, torch.Tensor]] | None]:
+    return_per_view_expl: bool = False,
+):
     """Production shared-molecule TreeCross-TTA (`0.40 stock + 0.35 grass_clip_01_veto + 0.25 grass_soft_01`).
 
     Reuses `model.mol` and Triton 2-cut fragment matches ONCE per chunk. When `return_per_view_h=True`,
@@ -422,7 +448,7 @@ def score_treecross_tta_prod_v1(
     """
     mcache = encode_treecross_molecules(model, batch)
     if not enabled:
-        s0, bi0, h0 = evaluate_treecross_view(
+        res0 = evaluate_treecross_view(
             model,
             mcache,
             batch,
@@ -431,14 +457,25 @@ def score_treecross_tta_prod_v1(
             disable_tree_bias=disable_tree_bias,
             disable_mist_bias=disable_mist_bias,
             return_h=return_per_view_h,
+            return_expl=return_per_view_expl,
         )
+        if return_per_view_expl:
+            s0, bi0, h0, ex0 = res0
+            return (
+                s0,
+                bi0,
+                ([(1.0, h0)] if (return_per_view_h and h0 is not None) else None),
+                ([(1.0, ex0)] if ex0 is not None else None),
+            )
+        s0, bi0, h0 = res0
         return s0, bi0, ([(1.0, h0)] if (return_per_view_h and h0 is not None) else None)
 
     score_acc = None
     bi_acc = None
     h_list: list[tuple[float, torch.Tensor]] = []
+    ex_list: list[tuple[float, torch.Tensor]] = []
     for spec, weight in TREECROSS_PROD_V1_SPECS:
-        sc, bi, hb = evaluate_treecross_view(
+        res_v = evaluate_treecross_view(
             model,
             mcache,
             batch,
@@ -447,11 +484,20 @@ def score_treecross_tta_prod_v1(
             disable_tree_bias=disable_tree_bias,
             disable_mist_bias=disable_mist_bias,
             return_h=return_per_view_h,
+            return_expl=return_per_view_expl,
         )
+        if return_per_view_expl:
+            sc, bi, hb, ex = res_v
+            if ex is not None:
+                ex_list.append((weight, ex))
+        else:
+            sc, bi, hb = res_v
         score_acc = sc.float() * weight if score_acc is None else (score_acc + sc.float() * weight)
         bi_acc = bi.float() * weight if bi_acc is None else (bi_acc + bi.float() * weight)
         if return_per_view_h and hb is not None:
             h_list.append((weight, hb))
     assert score_acc is not None and bi_acc is not None
+    if return_per_view_expl:
+        return score_acc, bi_acc, (h_list if return_per_view_h else None), (ex_list if ex_list else None)
     return score_acc, bi_acc, (h_list if return_per_view_h else None)
 
