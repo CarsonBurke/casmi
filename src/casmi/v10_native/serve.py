@@ -1131,6 +1131,7 @@ def _inference_code_digest() -> str:
         "specuni/eval.py",
         "specuni/tta.py",
         "specuni/denoise.py",
+        "forward/kinetics.py",
         "forward/physics_v5.py",
         "treecross/model.py",
         "treecross/rag.py",
@@ -1321,6 +1322,10 @@ def score_v10_native_specuni(
             "rows_scored": 0,
             "rows_total": 0,
             "coverage": 1.0,
+            "edge_overflow_retries": 0,
+            "hit_overflow_retries": 0,
+            "edge_overflow_remaining": 0,
+            "hit_overflow_remaining": 0,
             "models": [],
         }
 
@@ -1345,6 +1350,12 @@ def score_v10_native_specuni(
     model_metas: list[dict | None] = [None] * n_models
     peak_vram_bytes = 0
     peak_prepack_bytes = 0
+    overflow_stats: dict[str, int] = {
+        "edge_overflow_retries": 0,
+        "hit_overflow_retries": 0,
+        "edge_overflow_remaining": 0,
+        "hit_overflow_remaining": 0,
+    }
 
     normal_df, heavy_chunks = _split_heavy_bags_by_frags(
         mat_cands,
@@ -1475,6 +1486,7 @@ def score_v10_native_specuni(
             max_prepack_bytes=budget,
             prepack_stats=pstats,
             sort_by_cands=True,
+            overflow_stats=overflow_stats,
         )
         if collect_list is not None and pstats is not None and len(collect_list) > 0:
             cur_cache[pk] = (collect_list, bool(pstats.get("complete", True)))
@@ -1626,6 +1638,7 @@ def score_v10_native_specuni(
                             spectra_denoised=_sp_d,
                             bags_meta=_get_bags_meta(_dmode, part_idx, part_df),
                             sort_by_cands=True,
+                            overflow_stats=overflow_stats,
                         )
 
                     if not batched_df.is_empty():
@@ -1807,6 +1820,11 @@ def score_v10_native_specuni(
         rag_delta_floor=rag_delta_floor,
     )
 
+    if int(overflow_stats["edge_overflow_remaining"]) > 0:
+        raise RuntimeError(
+            f"v10-Native SpecUni scoring ended with non-zero edge_overflow_remaining: {overflow_stats}"
+        )
+
     rows_scored = int(np.isfinite(out_rag).sum())
     wall_s = round(time.monotonic() - t0, 2)
     telemetry = {
@@ -1828,6 +1846,10 @@ def score_v10_native_specuni(
         "single_normal_bags": int(single_df[id_col].n_unique()) if not single_df.is_empty() else 0,
         "heavy_chunks": len(heavy_chunks),
         "cache_hits": int(cache_hits),
+        "edge_overflow_retries": int(overflow_stats["edge_overflow_retries"]),
+        "hit_overflow_retries": int(overflow_stats["hit_overflow_retries"]),
+        "edge_overflow_remaining": int(overflow_stats["edge_overflow_remaining"]),
+        "hit_overflow_remaining": int(overflow_stats["hit_overflow_remaining"]),
         "models": model_metas_fin,
     }
     return out_rag, out_norag, out_fwd, out_pabs, telemetry
@@ -3110,6 +3132,10 @@ def _write_empty_v10_outputs(
             "rows_scored": 0,
             "rows_total": 0,
             "coverage": 1.0,
+            "edge_overflow_retries": 0,
+            "hit_overflow_retries": 0,
+            "edge_overflow_remaining": 0,
+            "hit_overflow_remaining": 0,
             "models": [],
         },
         "orthogonal_physics": None,

@@ -37,7 +37,7 @@ from casmi.isodiff_v3.extractor import (
 )
 from casmi.isodiff_v3.model import IsoDiffV3, IsoDiffV3Config
 
-INFER_HITS = 20
+INFER_HITS = 24
 INFER_CAPS = np.array(
     [16, 512, 8192, 512, 6144, 16384, 24, 4096, 128, 32768, 65536, 32768, 131072],
     dtype=np.int64,
@@ -414,7 +414,7 @@ class IsoDiffV3Scorer:
             c = int(((store.atom_off[mrs + 1] - store.atom_off[mrs]) ** 2).sum())
             sp = int(pk_lens[scs].sum())
             return np.array(
-                [k, a + k, f, b, u, c, m, sp, k * m, u * m, f * m, sp * k, sp * k * 3, m, sp],
+                [k, a + k, f, b, u, c, m, sp, k * m, u * m, f * m, sp * k, sp * k * 12, m, sp],
                 dtype=np.int64,
             )
 
