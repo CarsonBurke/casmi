@@ -1035,8 +1035,8 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         max_smem = int(getattr(props, "shared_memory_per_block", 49152))
         block_g = 32 if dp <= 256 else 16
         block_j = 16
-        # Pick block_ln=32 when D<=256 and 4*(32+16)*D fits comfortably; use 16 on tighter smem (e.g., T4 D=256).
-        block_ln = 32 if (dp <= 256 and 4 * (32 + block_j) * dp < max_smem) else 16
+        # Keep BLOCK_R=16 for D>=256 so (BLOCK_R, D) float32 stays in registers without local-memory spills.
+        block_ln = 32 if (dp <= 128 and 4 * (32 + block_j) * dp < max_smem) else 16
         req_smem = 4 * (block_ln + block_j) * dp
         return block_g, block_ln, block_j, req_smem
 

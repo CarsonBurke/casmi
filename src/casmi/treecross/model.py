@@ -557,6 +557,7 @@ class MultiScanBagEncoder(nn.Module):
         s_energy: torch.Tensor,
         s_prec_iso: torch.Tensor | None = None,
         ce_hat: torch.Tensor | None = None,
+        nl_static_feat: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         B, P = mz.shape
         loss = (pmz.double() - mz).clamp(min=-50.0)
@@ -611,7 +612,7 @@ class MultiScanBagEncoder(nn.Module):
         m_si = F.one_hot(si, S).to(sb.dtype)  # (B, P, S)
         p_bias = torch.matmul(torch.matmul(m_si[:, None], sb), m_si[:, None].transpose(-2, -1))
         if self.nl_bias is not None:
-            p_bias = p_bias + self.nl_bias(mz, pmz, w, valid).to(p_bias.dtype)
+            p_bias = p_bias + self.nl_bias(mz, pmz, w, valid, static_feat=nl_static_feat).to(p_bias.dtype)
         eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
         p_bias = p_bias.masked_fill(~(valid[:, None, None, :] | eye_p), _neg_mask(p_bias.dtype))
 
@@ -703,38 +704,42 @@ class NeutralLossPairBias(nn.Module):
         nn.init.zeros_(self.out_proj.weight)
         nn.init.zeros_(self.out_proj.bias)
 
-    def forward(
-        self,
-        mz: torch.Tensor,  # (B, P) float64
-        pmz: torch.Tensor,  # (B, P) float32/float64
-        w: torch.Tensor,  # (B, P) float32
-        valid: torch.Tensor,  # (B, P) bool
+    @staticmethod
+    def compute_static_features(
+        mz: torch.Tensor,
+        pmz: torch.Tensor,
+        valid: torch.Tensor,
+        nl_masses: torch.Tensor | None = None,
+        fourier_w: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        """Compute the 54 weight-independent FP64->FP32 neutral-loss/Fourier/complementarity pair channels `(B, P, P, 54)`."""
         dev = mz.device
         both_v = valid[:, :, None] & valid[:, None, :]  # (B, P, P)
         with torch.autocast(dev.type, enabled=False):
+            nm = nl_masses if nl_masses is not None else torch.tensor(_NEUTRAL_LOSS_MASSES, dtype=torch.float64, device=dev)
+            if fourier_w is None:
+                scales = torch.logspace(math.log10(0.01), math.log10(500.0), 8, dtype=torch.float64)
+                fw = ((2.0 * math.pi) / scales).to(dev)
+            else:
+                fw = fourier_w
             mz64 = mz.double()
             pmz64 = pmz.double()
             dmz_signed = mz64[:, :, None] - mz64[:, None, :]  # (B, P, P)
             abs_dmz = dmz_signed.abs()
             max_mz = torch.maximum(mz64[:, :, None], mz64[:, None, :]).clamp(min=1.0)
 
-            # 1. 3-dim directional exact mass diff & cross-CE same-ion link
             tol_same = torch.clamp(15e-6 * max_mz, min=0.005)
             same_ion = torch.exp(-0.5 * (abs_dmz / tol_same).square())
             dir_sign = torch.tanh(dmz_signed / 0.05)
             log_dmz = torch.log1p(abs_dmz) / 6.0
 
-            # 2. 32-dim exact monoisotopic chemical neutral-loss bank
             sigma_nl = torch.clamp(15e-6 * max_mz, min=0.004)
-            nl_diff = (abs_dmz[..., None] - self.nl_masses[None, None, None, :]) / sigma_nl[..., None]
+            nl_diff = (abs_dmz[..., None] - nm[None, None, None, :]) / sigma_nl[..., None]
             nl_rbf = torch.exp(-0.5 * nl_diff.square())
 
-            # 3. 16-dim multi-scale Fourier encoding of |dmz_signed|
-            ang = abs_dmz[..., None] * self.fourier_w[None, None, None, :]
+            ang = abs_dmz[..., None] * fw[None, None, None, :]
             fourier_feat = torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1)
 
-            # 4. 3-dim precursor-loss complementarity (pos / neg / radical)
             mz_sum = mz64[:, :, None] + mz64[:, None, :]
             pmz_ref = 0.5 * (pmz64[:, :, None] + pmz64[:, None, :])
             tol_comp = torch.clamp(20e-6 * pmz_ref.clamp(min=1.0), min=0.006)
@@ -742,11 +747,7 @@ class NeutralLossPairBias(nn.Module):
             comp_neg = torch.exp(-0.5 * ((mz_sum - (pmz_ref - _PROTON_MASS)) / tol_comp).square())
             comp_rad = torch.exp(-0.5 * ((mz_sum - pmz_ref) / tol_comp).square())
 
-            # 5. 1-dim log-intensity ratio
-            lw = torch.log(w.float().clamp(min=1e-4))
-            log_w_ratio = ((lw[:, None, :] - lw[:, :, None]) / 5.0).clamp(-3.0, 3.0)
-
-            feat = torch.cat(
+            static_feat = torch.cat(
                 [
                     dir_sign.float()[..., None],
                     log_dmz.float()[..., None],
@@ -756,10 +757,31 @@ class NeutralLossPairBias(nn.Module):
                     comp_pos.float()[..., None],
                     comp_neg.float()[..., None],
                     comp_rad.float()[..., None],
-                    log_w_ratio[..., None],
                 ],
                 dim=-1,
             )
+            return static_feat.masked_fill(~both_v[..., None], 0.0)
+
+    def forward(
+        self,
+        mz: torch.Tensor,  # (B, P) float64
+        pmz: torch.Tensor,  # (B, P) float32/float64
+        w: torch.Tensor,  # (B, P) float32
+        valid: torch.Tensor,  # (B, P) bool
+        *,
+        static_feat: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        dev = mz.device
+        both_v = valid[:, :, None] & valid[:, None, :]  # (B, P, P)
+        with torch.autocast(dev.type, enabled=False):
+            lw = torch.log(w.float().clamp(min=1e-4))
+            log_w_ratio = ((lw[:, None, :] - lw[:, :, None]) / 5.0).clamp(-3.0, 3.0)
+            sf = (
+                static_feat
+                if static_feat is not None
+                else self.compute_static_features(mz, pmz, valid, self.nl_masses, self.fourier_w)
+            )
+            feat = torch.cat([sf, log_w_ratio[..., None]], dim=-1)
             feat = feat.masked_fill(~both_v[..., None], 0.0)
 
         dtype = torch.get_autocast_dtype(dev.type) if torch.is_autocast_enabled(dev.type) else self.in_proj.weight.dtype
@@ -989,22 +1011,32 @@ class BondNeighborAttn(nn.Module):
         nn.init.zeros_(self.out.bias)
         self.ls = nn.Parameter(torch.full((d,), float(layerscale_init))) if layerscale_init > 0.0 else None
 
-    def forward(self, a: torch.Tensor, atom_valid: torch.Tensor, bond_adj: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        a: torch.Tensor,
+        atom_valid: torch.Tensor,
+        bond_adj: torch.Tensor,
+        *,
+        precomputed_bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         N, A, d = a.shape
         H, hd = self.heads, self.hd
         q, k, v = self.qkv(self.ln(a)).view(N, A, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)).to(v.dtype), F.rms_norm(k, (hd,)).to(v.dtype)
         if self.log_scale is not None and self.ssmax_alpha is not None:
             q = q * _qk_ssmax_scale(self.log_scale, self.ssmax_alpha, atom_valid, q.dtype)
-        if not torch.is_grad_enabled():
-            bias = self.bond_bias(bond_adj.clamp(0, 5)).permute(0, 3, 1, 2).to(q.dtype).contiguous()
+        if precomputed_bias is not None:
+            bias = precomputed_bias
         else:
-            codes = torch.arange(6, device=a.device)[None, :, None, None]
-            onehot = (bond_adj.clamp(0, 5)[:, None] == codes).to(q.dtype)
-            bias = torch.bmm(self.bond_bias.weight.T.to(q.dtype).expand(N, -1, -1), onehot.flatten(2)).view(N, H, A, A)
-            bias = bias.to(q.dtype)
-        eye = torch.eye(A, device=a.device, dtype=torch.bool)[None, None, :, :]
-        bias = bias.masked_fill(~(atom_valid[:, None, None, :] | eye), _neg_mask(bias.dtype))
+            if not torch.is_grad_enabled():
+                bias = self.bond_bias(bond_adj.clamp(0, 5)).permute(0, 3, 1, 2).to(q.dtype).contiguous()
+            else:
+                codes = torch.arange(6, device=a.device)[None, :, None, None]
+                onehot = (bond_adj.clamp(0, 5)[:, None] == codes).to(q.dtype)
+                bias = torch.bmm(self.bond_bias.weight.T.to(q.dtype).expand(N, -1, -1), onehot.flatten(2)).view(N, H, A, A)
+                bias = bias.to(q.dtype)
+            eye = torch.eye(A, device=a.device, dtype=torch.bool)[None, None, :, :]
+            bias = bias.masked_fill(~(atom_valid[:, None, None, :] | eye), _neg_mask(bias.dtype))
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
         upd = self.drop(self.out(out.transpose(1, 2).reshape(N, A, d)))
         if self.ls is not None:
@@ -1117,7 +1149,14 @@ class FormulaCandComparativeBlock(nn.Module):
             nn.init.zeros_(projection.weight)
             nn.init.zeros_(projection.bias)
 
-    def forward(self, x: torch.Tensor, cand_valid: torch.Tensor, attn_mask: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        cand_valid: torch.Tensor,
+        attn_mask: torch.Tensor,
+        *,
+        precomputed_bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         has_peaks = x.ndim == 4
         x = x.transpose(1, 2) if has_peaks else x.unsqueeze(1)
         B, P, C, d = x.shape
@@ -1126,8 +1165,16 @@ class FormulaCandComparativeBlock(nn.Module):
         q, k, v = self.qkv(h).view(B * P, C, 3, self.heads, self.hd).permute(2, 0, 3, 1, 4).unbind(0)
         q = F.rms_norm(q, (self.hd,)).to(v.dtype)
         k = F.rms_norm(k, (self.hd,)).to(v.dtype)
-        mask = attn_mask[:, None].repeat_interleave(P, dim=0)
-        attn_bias = torch.zeros(mask.shape, device=q.device, dtype=q.dtype).masked_fill(~mask, _neg_mask(q.dtype)).contiguous()
+        if (
+            precomputed_bias is not None
+            and has_peaks
+            and precomputed_bias.dtype == q.dtype
+            and precomputed_bias.shape == (B * P, 1, C, C)
+        ):
+            attn_bias = precomputed_bias
+        else:
+            mask = attn_mask[:, None].repeat_interleave(P, dim=0)
+            attn_bias = torch.zeros(mask.shape, device=q.device, dtype=q.dtype).masked_fill(~mask, _neg_mask(q.dtype)).contiguous()
         a = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias)
         residual = self.out(a.transpose(1, 2).reshape(B, P, C, d)).to(x.dtype)
         x = x + residual.masked_fill(~valid, 0)
@@ -1233,6 +1280,8 @@ class TreeCrossAxialLayer(nn.Module):
         cand_attn_mask: torch.Tensor | None = None,
         pair_bias_preclamped: bool = False,
         frag_mask_t: torch.Tensor | None = None,
+        layer_cache: dict[str, torch.Tensor] | None = None,
+        cand_attn_bias: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         N, P, d = x.shape
         H, hd = self.heads, self.hd
@@ -1240,14 +1289,23 @@ class TreeCrossAxialLayer(nn.Module):
         if self.p2a_hit_bias is not None:
             if not torch.is_grad_enabled():
                 act_dt = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
-                any_a = atom_valid.any(dim=-1, keepdim=True)
-                safe_a = atom_valid | (~any_a & (torch.arange(a.shape[1], device=a.device)[None, :] == 0))
-                neg_x = _neg_mask(act_dt)
-                p2a_bias = torch.where(
-                    safe_a[:, None, None, :],
-                    (self.p2a_hit_bias.to(act_dt) * frag_mask[:, None, :, :].to(act_dt)).clamp(min=neg_x),
-                    neg_x,
-                ).contiguous()
+                p2a_bias = layer_cache.get("p2a_bias") if layer_cache is not None else None
+                if (
+                    p2a_bias is None
+                    or p2a_bias.dtype != act_dt
+                    or p2a_bias.shape != (N, H, P, a.shape[1])
+                ):
+                    any_a = atom_valid.any(dim=-1, keepdim=True)
+                    safe_a = atom_valid | (~any_a & (torch.arange(a.shape[1], device=a.device)[None, :] == 0))
+                    neg_x = _neg_mask(act_dt)
+                    w_p2a_c = self.p2a_hit_bias.to(act_dt).clamp(min=neg_x)
+                    p2a_bias = torch.where(
+                        safe_a[:, None, None, :],
+                        w_p2a_c * frag_mask[:, None, :, :].to(act_dt),
+                        neg_x,
+                    ).contiguous()
+                    if layer_cache is not None:
+                        layer_cache["p2a_bias"] = p2a_bias
                 p2a_upd = self.p2a(x, a, atom_valid, attn_bias=p2a_bias, bias_premasked=True)
             else:
                 fm_p2a = frag_mask.contiguous().view(N, 1, -1).to(x.dtype)
@@ -1291,15 +1349,24 @@ class TreeCrossAxialLayer(nn.Module):
         if self.a2p is not None:
             if not torch.is_grad_enabled():
                 act_dt = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
-                fm_t_3d = frag_mask_t if frag_mask_t is not None else frag_mask.transpose(1, 2).contiguous()
-                any_p = peak_valid.any(dim=-1, keepdim=True)
-                safe_p = peak_valid | (~any_p & (torch.arange(P, device=x.device)[None, :] == 0))
-                neg_x = _neg_mask(act_dt)
-                hit_bias = torch.where(
-                    safe_p[:, None, None, :],
-                    (self.a2p_hit_bias.to(act_dt) * fm_t_3d[:, None, :, :].to(act_dt)).clamp(min=neg_x),
-                    neg_x,
-                ).contiguous()
+                hit_bias = layer_cache.get("a2p_bias") if layer_cache is not None else None
+                if (
+                    hit_bias is None
+                    or hit_bias.dtype != act_dt
+                    or hit_bias.shape != (N, H, a.shape[1], P)
+                ):
+                    fm_t_3d = frag_mask_t if frag_mask_t is not None else frag_mask.transpose(1, 2).contiguous()
+                    any_p = peak_valid.any(dim=-1, keepdim=True)
+                    safe_p = peak_valid | (~any_p & (torch.arange(P, device=x.device)[None, :] == 0))
+                    neg_x = _neg_mask(act_dt)
+                    w_a2p_c = self.a2p_hit_bias.to(act_dt).clamp(min=neg_x)
+                    hit_bias = torch.where(
+                        safe_p[:, None, None, :],
+                        w_a2p_c * fm_t_3d[:, None, :, :].to(act_dt),
+                        neg_x,
+                    ).contiguous()
+                    if layer_cache is not None:
+                        layer_cache["a2p_bias"] = hit_bias
                 a2p_upd = self.a2p(a, x, peak_valid, attn_bias=hit_bias, bias_premasked=True)
             else:
                 # Head-major bmm guarantees stride-1 last dim P for Inductor efficient attention in fwd + ckpt bwd
@@ -1310,7 +1377,24 @@ class TreeCrossAxialLayer(nn.Module):
             if self.ls_a2p is not None:
                 a2p_upd = a2p_upd * self.ls_a2p.to(a2p_upd.dtype)
             a = a + a2p_upd
-            a = self.bond_prop(a, atom_valid, bond_adj)
+            bond_bias_c = None
+            if layer_cache is not None and not torch.is_grad_enabled():
+                act_dt = torch.get_autocast_dtype(a.device.type) if torch.is_autocast_enabled(a.device.type) else a.dtype
+                A = a.shape[1]
+                cached_bb = layer_cache.get("bond_bias")
+                if cached_bb is not None and cached_bb.dtype == act_dt and cached_bb.shape == (N, self.bond_prop.heads, A, A):
+                    bond_bias_c = cached_bb
+                else:
+                    eye_a = torch.eye(A, device=a.device, dtype=torch.bool)[None, None, :, :]
+                    bond_bias_c = (
+                        self.bond_prop.bond_bias(bond_adj.clamp(0, 5))
+                        .permute(0, 3, 1, 2)
+                        .to(act_dt)
+                        .contiguous()
+                        .masked_fill(~(atom_valid[:, None, None, :] | eye_a), _neg_mask(act_dt))
+                    )
+                    layer_cache["bond_bias"] = bond_bias_c
+            a = self.bond_prop(a, atom_valid, bond_adj, precomputed_bias=bond_bias_c)
             ffn_a_upd = self.drop(self.ffn_a(self.ln_af(a)))
             if self.ls_a_ffn is not None:
                 ffn_a_upd = ffn_a_upd * self.ls_a_ffn.to(ffn_a_upd.dtype)
@@ -1321,7 +1405,10 @@ class TreeCrossAxialLayer(nn.Module):
             x4 = x.view(B_q, C, P, d)
             if cand_attn_mask is None and isinstance(self.cand, FormulaCandComparativeBlock):
                 cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, None))
-            x4 = self.cand(x4, cand_valid, cand_valid if cand_attn_mask is None else cand_attn_mask)
+            if isinstance(self.cand, FormulaCandComparativeBlock):
+                x4 = self.cand(x4, cand_valid, cand_attn_mask, precomputed_bias=cand_attn_bias)
+            else:
+                x4 = self.cand(x4, cand_valid, cand_valid if cand_attn_mask is None else cand_attn_mask)
             x = x4.reshape(N, P, d) * peak_valid[..., None].to(x.dtype)
         return x, a
 

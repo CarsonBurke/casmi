@@ -437,6 +437,7 @@ def _run_emission_view(
     delta_ppm: float = 0.0,
     sigma_scale: float = 1.0,
     ce_mode: str = "stock",
+    need_table: bool = True,
 ) -> EmissionOut:
     """Run `net.emission` with view-specific `(offset_ppm, log_sigma_ppm)` and optional stepped `log_pi`."""
     em = net.emission
@@ -449,6 +450,7 @@ def _run_emission_view(
     log_sig = em.log_sigma_ppm if sigma_scale == 1.0 else em.log_sigma_ppm + math.log(float(sigma_scale))
     measure = (offset, log_sig, em.log_sigma_abs)
 
+    want_table = bool(need_table and em.with_table)
     out = em.observe(
         s.row_terms,
         spec,
@@ -457,13 +459,13 @@ def _run_emission_view(
         batch_view,
         shape.edges,
         hits,
-        table=em.with_table,
+        table=want_table,
         norm=s.norm,
-        bilateral=em.bilateral,
-        veto=em.veto,
+        bilateral=bool(need_table and em.bilateral),
+        veto=bool(need_table and em.veto),
     )
     table = None
-    if em.with_table:
+    if want_table:
         t = out["table"] | {"table_row": out["table"]["row"]}
         table = EdgeTable(**{k: t[k] for k in EdgeTable._fields})
     return EmissionOut(
@@ -561,6 +563,7 @@ def _forward_isoformer_cached(
     route_peak_valid: torch.Tensor | None = None,
     active_rows: torch.Tensor | None = None,
     edge_limit: int | None = None,
+    capture_rho_out: list[torch.Tensor] | None = None,
 ) -> IsoFormerOut:
     """Run IsoFormer forward reusing `tok_adapt`, `mol_tokens`, `row_h`, and `struct_bias` from `scache`."""
     B_q, K, P = bag.inst_peak.shape
@@ -583,6 +586,8 @@ def _forward_isoformer_cached(
     if active_rows is not None and active_rows.numel() != B_q:
         idx = active_rows
         if idx.numel() == 0:
+            if capture_rho_out is not None:
+                capture_rho_out.append(torch.zeros((B_q, bag.all_scan_valid.shape[1]), dtype=torch.float32, device=dev))
             z = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             w1 = torch.ones((B_q,), dtype=torch.float32, device=dev)
             za = torch.zeros((B_q,), dtype=torch.float32, device=dev) if model.absent_head is not None else None
@@ -598,11 +603,17 @@ def _forward_isoformer_cached(
             *(None if field is None else field.index_select(0, idx) for field in library_features)
         )
         sub_sb = None if scache.struct_bias is None else scache.struct_bias.index_select(0, idx)
+        sub_rho_box: list[torch.Tensor] | None = [] if capture_rho_out is not None else None
         sub_out = _forward_active_cached(
             model, scache, bb, sub_bag, sub_sb,
             library_features=sub_library, route_plan=route_plan,
             route_rows=idx, route_bags=B_q, edge_limit=edge_limit,
+            capture_rho_out=sub_rho_box,
         )
+        if capture_rho_out is not None and sub_rho_box:
+            full_rho = torch.zeros((B_q, bag.all_scan_valid.shape[1]), dtype=torch.float32, device=dev)
+            full_rho[idx] = sub_rho_box[0].float()
+            capture_rho_out.append(full_rho)
         score = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
         ll_w = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
         w_eff = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
@@ -623,6 +634,7 @@ def _forward_isoformer_cached(
         model, scache, bb, bag, scache.struct_bias,
         library_features=library_features, route_plan=route_plan,
         edge_limit=edge_limit,
+        capture_rho_out=capture_rho_out,
     )
 
 
@@ -639,6 +651,7 @@ def _forward_active_cached(
     route_rows: torch.Tensor | None = None,
     route_bags: int | None = None,
     edge_limit: int | None = None,
+    capture_rho_out: list[torch.Tensor] | None = None,
 ) -> IsoFormerOut:
     """Exact replica of `IsoFormer._forward_active` reusing cached molecule states."""
     B_q, K, P = bag.inst_peak.shape
@@ -651,6 +664,8 @@ def _forward_active_cached(
 
     # 2. Candidate-independent multi-scan Q_bag
     q_peak, q_sum, q_peak_q, q_sum_q, cos, sin, scan_bias, rho_all, w_ll = model._encode_query_bag(bag)
+    if capture_rho_out is not None:
+        capture_rho_out.append(rho_all.float())
 
     # 3. Dual-grounded (B_q, K, P, d) cell binding (reuse row_h!)
     row_h = scache.row_h if scache.row_h.dtype == q_peak.dtype else scache.row_h.to(q_peak.dtype)
@@ -881,6 +896,7 @@ def evaluate_e2e_view(
     ctx_mask_override: torch.Tensor | None = None,
     inferred_ce: torch.Tensor | None = None,
     return_backbone_ll: bool = False,
+    capture_stock_out: dict | None = None,
 ) -> tuple[IsoFormerOut, BackboneOut | None]:
     """Evaluate one `E2EViewSpec` reusing the cached Omni structure and IsoFormer molecule states."""
     mcfg = model.cfg
@@ -1063,12 +1079,35 @@ def evaluate_e2e_view(
 
     lib_use = None if view.disable_rag else library_features
     rp_use = None if view.disable_rag else route_plan
+    rho_box: list[torch.Tensor] | None = [] if capture_stock_out is not None else None
     res = _forward_isoformer_cached(
         model, scache, bb, bag,
         library_features=lib_use,
         route_plan=rp_use,
         route_peak_valid=pre.bag_valid if pre is not None else None,
+        capture_rho_out=rho_box,
     )
+    if capture_stock_out is not None and rho_box:
+        B_q_c, K_c = bag.cand_valid.shape
+        S_all_c = bag.all_scan_valid.shape[1]
+        inst_for_all_c = bag.inst_for_all
+        if inst_for_all_c is None and pre is not None and pre.cell_slot_inst is not None:
+            cell_grid_c = torch.arange(B_q_c * K_c, device=bag.cand_valid.device).view(B_q_c, K_c)
+            inst_for_all_c = pre.cell_slot_inst[
+                cell_grid_c[:, :, None], pre.all_slot[:, None, :].expand(B_q_c, K_c, S_all_c)
+            ]
+        if inst_for_all_c is not None:
+            has_all_c = (inst_for_all_c >= 0) & bag.all_scan_valid[:, None, :] & bag.cand_valid[:, :, None]
+            capture_stock_out["q_stock"] = q
+            capture_stock_out["anchor"] = E2EStockAnchor(
+                w_eff=res.w_eff.float(),
+                rho_all=rho_box[0].float(),
+                r_iso=res.r_iso.float(),
+                inst_for_all=inst_for_all_c,
+                has_all=has_all_c,
+                cand_valid=bag.cand_valid,
+                z_absent=res.z_absent,
+            )
     return res, (bb if return_backbone_ll else None)
 
 
@@ -1099,6 +1138,7 @@ def evaluate_e2e_ll_only_view(
     view: E2EViewSpec,
     *,
     inferred_ce: torch.Tensor | None = None,
+    q_precomputed: QueryOut | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Ultra-fast decoupled-LL TTA view: runs ONLY `Query + Emission` (zero Structure/Readout/IsoFormer!).
 
@@ -1135,7 +1175,10 @@ def evaluate_e2e_ll_only_view(
         batch_view["up_valid"] = keep_up
         batch_view["peak_w"] = w_new[batch_view["peak_u"]]
 
-    q = _run_query_with_peak_mask(net, v_view, shape, q_index_view, keep_up)
+    if q_precomputed is not None and view.ce_mode == "stock" and view.grass_mode == "none" and inferred_ce is None:
+        q = q_precomputed
+    else:
+        q = _run_query_with_peak_mask(net, v_view, shape, q_index_view, keep_up)
     e = _run_emission_view(
         net,
         scache.structure,
@@ -1148,6 +1191,7 @@ def evaluate_e2e_ll_only_view(
         delta_ppm=view.delta_ppm,
         sigma_scale=view.sigma_scale,
         ce_mode=view.ce_mode,
+        need_table=False,
     )
     with torch.autocast(anchor.w_eff.device.type, enabled=False):
         ll_inst = e.spec_ll.float()
@@ -1492,6 +1536,7 @@ def score_e2e_tta_prod_v1(
     if enabled and mode not in E2E_TTA_MODES:
         raise ValueError(f"unknown E2E-TTA mode={mode!r}; expected one of {E2E_TTA_MODES}")
     scache = encode_e2e_structure(net, model, v, shape, pre=pre, cand_formula_id=cand_formula_id)
+    stock_cap: dict = {}
     res_stock, bb_stock = evaluate_e2e_view(
         net,
         model,
@@ -1505,13 +1550,18 @@ def score_e2e_tta_prod_v1(
         route_plan=route_plan,
         ctx_mask_override=ctx_mask_override,
         return_backbone_ll=enabled,
+        capture_stock_out=(stock_cap if enabled else None),
     )
     if not enabled:
         return res_stock
-    assert bb_stock is not None
-    anchor = capture_stock_anchor(
-        model, scache, bb_stock, res_stock, shape, pre, p_max=p_max, ctx_mask_override=ctx_mask_override
-    )
+    q_stock = stock_cap.get("q_stock")
+    if "anchor" in stock_cap:
+        anchor = stock_cap["anchor"]
+    else:
+        assert bb_stock is not None
+        anchor = capture_stock_anchor(
+            model, scache, bb_stock, res_stock, shape, pre, p_max=p_max, ctx_mask_override=ctx_mask_override
+        )
     del bb_stock
 
     # Determine per-query CE regime strictly from query-only `s_ce` (zero candidate dependence!)
@@ -1560,7 +1610,13 @@ def score_e2e_tta_prod_v1(
     need_sig3 = (not is_step_e3_mode) or bool((is_single_q | is_nan_q).any().item())
     if need_sig3:
         s_sig3, ll_sig3 = evaluate_e2e_ll_only_view(
-            net, scache, anchor, shape, hits, E2EViewSpec(name="llonly_sig3_ppmm2", delta_ppm=-2.0, sigma_scale=3.0)
+            net,
+            scache,
+            anchor,
+            shape,
+            hits,
+            E2EViewSpec(name="llonly_sig3_ppmm2", delta_ppm=-2.0, sigma_scale=3.0),
+            q_precomputed=q_stock,
         )
     else:
         s_sig3 = res_stock.score

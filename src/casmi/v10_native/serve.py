@@ -2479,7 +2479,7 @@ def score_v10_native_orthogonal_physics(
                 amp_dtype,
                 workers,
                 with_bilat=False,
-                pair_budget=min(int(ortho_cfg.fwd40_pair_budget), 128_000),
+                pair_budget=int(ortho_cfg.fwd40_pair_budget),
             )
             tta45_arr = np.asarray(tta45, dtype=np.float64)
             st45_arr = np.asarray(st45, dtype=np.float64)

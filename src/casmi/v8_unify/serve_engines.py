@@ -991,17 +991,22 @@ def score_forward_tta_live(
             return (all_o, has_n, has_s)
 
         units.sort(key=_unit_regime)
-        # Hybrid/exact-DAG models (e.g. Forward-v4.5 with frag_cascade_dag="hybrid" or
-        # frag_cascade_modes > 0) materialize O(SL^2) fallback DAG attention under T4-FP16
-        # (_can_flex_dag=False); clamp pair_budget to 128k on <24 GiB GPUs (T4) so peak VRAM stays
-        # < 3.5 GiB, while allowing full pair_budget up to 512k on >=24 GiB GPUs (RTX 5090 / A100).
+        # Hybrid/exact-DAG models materialize O(SL^2) fallback DAG attention ONLY when neither FlexAttention
+        # nor SM75+ Triton Flash DAG attention is available; with Triton Flash DAG attention (0 MiB mask VRAM),
+        # full pair_budget=512k fits comfortably <= 2.5 GiB even on 16 GiB T4!
+        from casmi.forward.cascade import _can_flex_cascade, supports_triton_run_attn
+
         needs_dag_clamp = bool(train_cfg.model.frag_cascade_dag) or (train_cfg.model.frag_cascade_modes > 0)
-        if needs_dag_clamp:
+        head_dim_fwd = train_cfg.model.d_pair // max(1, train_cfg.model.frag_heads)
+        has_zero_mask_dag = device.type == "cuda" and (
+            _can_flex_cascade(device) or supports_triton_run_attn(device, head_dim_fwd, amp_dtype)
+        )
+        if needs_dag_clamp and not has_zero_mask_dag:
             tot_gib = (torch.cuda.get_device_properties(device).total_memory / 2**30) if device.type == "cuda" else 0.0
             dag_cap = 512_000 if tot_gib >= 24.0 else 128_000
             eff_budget = min(pair_budget, dag_cap)
         else:
-            eff_budget = pair_budget
+            eff_budget = min(pair_budget, 512_000) if needs_dag_clamp else pair_budget
         n_peaks = np.diff(spectra_store.peak_off)
         costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
         shape = fit_batch_shape(costs, train_cfg, min(train_cfg.pair_budget, eff_budget))
@@ -1416,15 +1421,16 @@ class _V5PackedModule(torch.nn.Module):
             gamma_e, beta_e = self.model.energy_cond(ce_eff, has_ce)
         row_spec_l = indexed["row_spec"]
         pair_row_l = indexed["pair_row"]
+        pair_frag_l = indexed["pair_frag"]
         pair_spec_l = row_spec_l[pair_row_l]
         R_rows = int(row_spec_l.shape[0])
         projected = self.model.frag_proj(frag)
         if self.model.cfg.frag_layers:
             projected = self.model.fragment_context(projected, indexed, glob)
-        pair_x = projected[indexed["pair_frag"]]
+        K_e = ce_eff.shape[1]
+        pair_x = projected[pair_frag_l]
         h_pair = pair_x * (1.0 + torch.tanh(gamma_base[pair_spec_l])) + beta_base[pair_spec_l]
         h_in = h_pair if self.model.cfg.energy_before_hidden else self.model.item_hidden_pre(h_pair)
-        K_e = ce_eff.shape[1]
         per_k = [self._energy_step(h_in, gamma_e[:, k], beta_e[:, k], pair_spec_l) for k in range(K_e)]
         with torch.autocast(dev.type, enabled=False):
             capped_all = per_k[0] if K_e == 1 else torch.cat(per_k, dim=-1)
@@ -1439,7 +1445,7 @@ class _V5PackedModule(torch.nn.Module):
             peak_valid=peak_keep if denoise_on else None,
         )
 
-        # Precompute grid row_logits & noise_logits with compiled broadcast energy step (zero gather overhead)
+        # Precompute grid row_logits & noise_logits (reusing compiled `_grid_energy_step` on static 512k tiles)
         grid_evals: list[tuple[torch.Tensor, torch.Tensor]] | None = None
         if latent_ce_grid is not None:
             S_b = int(inputs["spec_valid"].shape[0])
@@ -1678,14 +1684,24 @@ def _run_forward_v5_live_core(
             for i, (m, specs) in enumerate(items)
             for j in range(0, len(specs), R)
         ]
-        # Clamp pair_budget for hybrid/exact DAG models on <=20 GiB cards (SM75 T4 FP16 <=2.5 GiB),
-        # while allowing full 512k static tiles on 24+ GiB GPUs (e.g. RTX 5090) for 3-4x higher occupancy.
+        # Hybrid/exact-DAG models use SM75+ Triton Flash DAG attention (0 MiB mask VRAM), allowing full
+        # 512k tiles safely even on 16 GiB T4; only clamp to 128k if neither Flex nor Triton run attn applies.
+        from casmi.forward.cascade import _can_flex_cascade, supports_triton_run_attn
+
         needs_dag_clamp = bool(mcfg.frag_cascade_dag)
-        if needs_dag_clamp and device.type == "cuda":
-            total_vram_gib = torch.cuda.get_device_properties(device).total_memory / (1024**3)
+        head_dim_v5 = mcfg.d_pair // max(1, mcfg.frag_heads)
+        has_zero_mask_dag = device.type == "cuda" and (
+            _can_flex_cascade(device) or supports_triton_run_attn(device, head_dim_v5, amp_dtype)
+        )
+        if needs_dag_clamp and not has_zero_mask_dag:
+            total_vram_gib = (
+                torch.cuda.get_device_properties(device).total_memory / (1024**3) if device.type == "cuda" else 0.0
+            )
             eff_budget = min(pair_budget, 128_000) if total_vram_gib <= 20.5 else min(pair_budget, 512_000)
+        elif needs_dag_clamp:
+            eff_budget = min(pair_budget, 512_000)
         else:
-            eff_budget = min(pair_budget, 128_000) if needs_dag_clamp else pair_budget
+            eff_budget = pair_budget
         n_peaks = np.diff(spectra_store.peak_off)
         costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
         shape = fit_batch_shape(costs, train_cfg, min(train_cfg.pair_budget, eff_budget))

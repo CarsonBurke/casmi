@@ -183,6 +183,7 @@ def run_specuni_tta_from_raw(
         precomputed_match = shared_ctx.precomputed_match
         precomputed_form_atoms = shared_ctx.form_atoms
         precomputed_spd_arom = shared_ctx.mol_spd_arom
+        nl_static_feat = shared_ctx.nl_static_feat
     else:
         batch, physical = expand(raw, shape)
         if "peak_feat" not in batch:
@@ -213,6 +214,7 @@ def run_specuni_tta_from_raw(
         precomputed_match = None
         precomputed_form_atoms = None
         precomputed_spd_arom = None
+        nl_static_feat = None
 
     # 1. Shared Molecule Trunk ONCE (O(N_mol))
     mol_out = model.encode_molecules_once(
@@ -350,8 +352,21 @@ def run_specuni_tta_from_raw(
         precomputed_form_atoms=precomputed_form_atoms,
     )
 
-    # 5. Stock forward (NoRAG) ONCE
-    qp_tuple_0 = model.encode_spectrum_once(spec_batch, bag_ion_feat=meta.get("bag_ion_feat"))
+    # 5. Stock forward (NoRAG) ONCE (populate view-invariant Head-2 TTA cache when active)
+    if nl_static_feat is None and (model.spec.nl_bias is not None or model.cross_nl_bias is not None):
+        from casmi.treecross.model import NeutralLossPairBias
+
+        nl_static_feat = NeutralLossPairBias.compute_static_features(
+            spec_batch["mz"], spec_batch["pmz"], spec_batch["peak_valid"]
+        )
+    tta_h2_cache: dict | None = (
+        {}
+        if (not model.cfg.use_in_context_library and model.grammar_free_nl is None)
+        else None
+    )
+    qp_tuple_0 = model.encode_spectrum_once(
+        spec_batch, bag_ion_feat=meta.get("bag_ion_feat"), nl_static_feat=nl_static_feat
+    )
     out_0 = model.forward_unified(
         mol_out=mol_out,
         spec_batch=spec_batch,
@@ -384,6 +399,8 @@ def run_specuni_tta_from_raw(
         library=None,
         chunk_k=chunk_k,
         qp_precomputed=qp_tuple_0,
+        tta_h2_cache=tta_h2_cache,
+        nl_static_feat=nl_static_feat,
     )
 
     # Stock RAG directly from cached out_0.h_base (or full forward_unified when in-context library is active)
@@ -509,99 +526,109 @@ def run_specuni_tta_from_raw(
             ),
         ),
     )
-    for vw, sb_v in view_specs:
-        if vw <= 0.0:
-            continue
-        qp_v, _zs_v, w_v, pv_v, sv_v, _se_v = model.encode_spectrum_once(sb_v, bag_ion_feat=meta.get("bag_ion_feat"))
-        n_scans_cap = int(sv_v.shape[1])
-        _hc_v, rc_v_nr, _lo_v, hb_v = model.run_head2_cross(
-            qp_v,
-            sb_v["mz"],
-            sb_v["pmz"],
-            w_v,
-            pv_v,
-            sb_v["scan_idx"],
-            sb_v["ce"],
-            sb_v["ann"],
-            n_scans_cap,
-            mol_out.atom_states,
-            mol_out.atom_valid,
-            mol_bond_adj,
-            mol_is_hetero,
-            mol_n_frags,
-            cand_mol,
-            cand_valid,
-            frag_code,
-            frag_stat,
-            frag_atoms,
-            phys_res_peak,
-            phys_bag_summary,
-            u_atom_cand=u_atom_cand,
-            cand_formula_id=meta["cand_formula_id"],
-            library=None,
-            adduct=sb_v["adduct"],
-            polarity=sb_v["polarity"],
-            mass_cal_peak=mass_cal_peak_tta,
-            mass_cal_bag=mass_cal_bag_tta,
-            bilat_bag=bilat_bag_tta,
-            checkpoint_layers=False,
-        )
-        if out_0.r_rec is not None:
-            rc_v_nr = rc_v_nr + out_0.r_rec.to(rc_v_nr.dtype)
-        r_gf_v = getattr(model, "_last_gf_ll_bag", None)
-        r_cross_tta_norag = r_cross_tta_norag + float(vw) * rc_v_nr.float()
-        if has_rag:
-            if model.cfg.use_in_context_library:
-                _hc_vr, rc_v_rg, _lo_vr, _hb_vr = model.run_head2_cross(
-                    qp_v,
-                    sb_v["mz"],
-                    sb_v["pmz"],
-                    w_v,
-                    pv_v,
-                    sb_v["scan_idx"],
-                    sb_v["ce"],
-                    sb_v["ann"],
-                    n_scans_cap,
-                    mol_out.atom_states,
-                    mol_out.atom_valid,
-                    mol_bond_adj,
-                    mol_is_hetero,
-                    mol_n_frags,
-                    cand_mol,
-                    cand_valid,
-                    frag_code,
-                    frag_stat,
-                    frag_atoms,
-                    phys_res_peak,
-                    phys_bag_summary,
-                    u_atom_cand=u_atom_cand,
-                    cand_formula_id=meta["cand_formula_id"],
-                    library=library,
-                    adduct=sb_v["adduct"],
-                    polarity=sb_v["polarity"],
-                    checkpoint_layers=False,
-                )
-                r_cross_tta_rag = r_cross_tta_rag + float(vw) * rc_v_rg.float()
-            else:
-                out_v_rag = model.forward_rag_from_base(
-                    h_base=hb_v,
-                    qp=qp_v,
-                    w=w_v,
-                    peak_valid=pv_v,
-                    cand_valid=cand_valid,
-                    cand_formula_id=meta["cand_formula_id"],
-                    ll_fwd=ll_fwd_tta,
-                    ll_ion=out_0.ll_ion,
-                    s_duel=out_0.s_duel,
-                    explained_bag=out_0.explained_bag,
-                    unmatched_bag=out_0.unmatched_bag,
-                    bag_spec_gate=out_0.bag_spec_gate,
-                    library=library,
-                    r_rec=out_0.r_rec,
-                    r_gf=r_gf_v,
-                    s_bilat=out_0.s_bilat,
-                )
-                r_cross_tta_rag = r_cross_tta_rag + float(vw) * out_v_rag.r_cross.float()
+    try:
+        for vw, sb_v in view_specs:
+            if vw <= 0.0:
+                continue
+            qp_v, _zs_v, w_v, pv_v, sv_v, _se_v = model.encode_spectrum_once(
+                sb_v, bag_ion_feat=meta.get("bag_ion_feat"), nl_static_feat=nl_static_feat
+            )
+            n_scans_cap = int(sv_v.shape[1])
+            _hc_v, rc_v_nr, _lo_v, hb_v = model.run_head2_cross(
+                qp_v,
+                sb_v["mz"],
+                sb_v["pmz"],
+                w_v,
+                pv_v,
+                sb_v["scan_idx"],
+                sb_v["ce"],
+                sb_v["ann"],
+                n_scans_cap,
+                mol_out.atom_states,
+                mol_out.atom_valid,
+                mol_bond_adj,
+                mol_is_hetero,
+                mol_n_frags,
+                cand_mol,
+                cand_valid,
+                frag_code,
+                frag_stat,
+                frag_atoms,
+                phys_res_peak,
+                phys_bag_summary,
+                u_atom_cand=u_atom_cand,
+                cand_formula_id=meta["cand_formula_id"],
+                library=None,
+                adduct=sb_v["adduct"],
+                polarity=sb_v["polarity"],
+                mass_cal_peak=mass_cal_peak_tta,
+                mass_cal_bag=mass_cal_bag_tta,
+                bilat_bag=bilat_bag_tta,
+                checkpoint_layers=False,
+                tta_h2_cache=tta_h2_cache,
+                nl_static_feat=nl_static_feat,
+            )
+            if out_0.r_rec is not None:
+                rc_v_nr = rc_v_nr + out_0.r_rec.to(rc_v_nr.dtype)
+            r_gf_v = getattr(model, "_last_gf_ll_bag", None)
+            r_cross_tta_norag = r_cross_tta_norag + float(vw) * rc_v_nr.float()
+            if has_rag:
+                if model.cfg.use_in_context_library:
+                    _hc_vr, rc_v_rg, _lo_vr, _hb_vr = model.run_head2_cross(
+                        qp_v,
+                        sb_v["mz"],
+                        sb_v["pmz"],
+                        w_v,
+                        pv_v,
+                        sb_v["scan_idx"],
+                        sb_v["ce"],
+                        sb_v["ann"],
+                        n_scans_cap,
+                        mol_out.atom_states,
+                        mol_out.atom_valid,
+                        mol_bond_adj,
+                        mol_is_hetero,
+                        mol_n_frags,
+                        cand_mol,
+                        cand_valid,
+                        frag_code,
+                        frag_stat,
+                        frag_atoms,
+                        phys_res_peak,
+                        phys_bag_summary,
+                        u_atom_cand=u_atom_cand,
+                        cand_formula_id=meta["cand_formula_id"],
+                        library=library,
+                        adduct=sb_v["adduct"],
+                        polarity=sb_v["polarity"],
+                        checkpoint_layers=False,
+                        tta_h2_cache=tta_h2_cache,
+                        nl_static_feat=nl_static_feat,
+                    )
+                    r_cross_tta_rag = r_cross_tta_rag + float(vw) * rc_v_rg.float()
+                else:
+                    out_v_rag = model.forward_rag_from_base(
+                        h_base=hb_v,
+                        qp=qp_v,
+                        w=w_v,
+                        peak_valid=pv_v,
+                        cand_valid=cand_valid,
+                        cand_formula_id=meta["cand_formula_id"],
+                        ll_fwd=ll_fwd_tta,
+                        ll_ion=out_0.ll_ion,
+                        s_duel=out_0.s_duel,
+                        explained_bag=out_0.explained_bag,
+                        unmatched_bag=out_0.unmatched_bag,
+                        bag_spec_gate=out_0.bag_spec_gate,
+                        library=library,
+                        r_rec=out_0.r_rec,
+                        r_gf=r_gf_v,
+                        s_bilat=out_0.s_bilat,
+                    )
+                    r_cross_tta_rag = r_cross_tta_rag + float(vw) * out_v_rag.r_cross.float()
+    finally:
+        if tta_h2_cache is not None:
+            tta_h2_cache.clear()
 
     # 8. Combine final TTA scores & calibrated p_absent
     with torch.autocast(dev.type, enabled=False):

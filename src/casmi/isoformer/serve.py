@@ -526,8 +526,14 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     rs = odata.QueryReadSet(table.name, store, spectra, cells, cands=cands)
     edge_counts = ct.instance_edges(rs.i_mol, rs.i_spec)
     assert edge_counts is not None
-    # Eager wide reads can afford more shapes, reducing padding from high-fragment queries.
-    bucket_count = 16 if cands > DEFAULT_MAX_CANDIDATES and not (compile_iso or graph_backbone) else 3
+    # Eager serving avoids Inductor/CUDA-graph overhead per bucket, while capping non-wide slates at 6
+    # buckets keeps cold Triton `tl.constexpr` JIT compilations low on Kaggle T4 (vs 16 for wide slates).
+    if compile_iso or graph_backbone:
+        bucket_count = 3
+    elif cands > DEFAULT_MAX_CANDIDATES:
+        bucket_count = 16
+    else:
+        bucket_count = 6
     shapes, buckets = _pack_read_batches(rs, ct, cands, max_units=max_units, edge_counts=edge_counts,
                                          eval_pairs=750_000 if cands > 64 else 1_100_000, n_buckets=bucket_count)
     bounds = rs.item_off[np.r_[0, rs.ends]]
