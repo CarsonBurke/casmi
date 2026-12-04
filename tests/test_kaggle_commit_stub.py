@@ -585,3 +585,43 @@ def test_release_gate_commit_stub_enforces_canonical_visible_hashes(tmp_path: Pa
     rep_rec = check_stage_receipt(stub_rec, production_mode=True)
     assert not rep_rec.passed
     assert any(f.code == "COMMIT_STUB_RECEIPT_NOT_FULL_STAGE" for f in rep_rec.hard_fails)
+
+
+def test_default_commit_stub_only_guard_fails_closed_when_v10_missing(
+    tmp_path: Path, release_kernel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-3: Launcher defaults DEFAULT_COMMIT_STUB_ONLY=True so even a missing v10 dataset attachment
+    on a billed commit fails fast instead of falling through into the 2h full pipeline."""
+    monkeypatch.delenv(release_kernel.RERUN, raising=False)
+    monkeypatch.delenv(release_kernel.COMMIT_STUB_REQUIRED_ENV, raising=False)
+    assert release_kernel.DEFAULT_COMMIT_STUB_ONLY is True
+    assert release_kernel._parse_commit_stub_required_flag() is True
+
+    raw_test = tmp_path / "test.parquet"
+    raw_sample = tmp_path / "sample_submission.csv"
+    raw_test.write_bytes(b"x")
+    raw_sample.write_bytes(b"y")
+    with pytest.raises(FileNotFoundError, match="v10-release header is missing"):
+        release_kernel.check_commit_stub_locks(
+            None,
+            raw_test,
+            raw_sample,
+            check=None,
+            probe=None,
+            token=None,
+            stub_required=release_kernel._parse_commit_stub_required_flag(),
+        )
+
+    # Scoring rerun (KAGGLE_IS_COMPETITION_RERUN=1) ALWAYS bypasses stub guard cleanly
+    monkeypatch.setenv(release_kernel.RERUN, "1")
+    active, _ = release_kernel.check_commit_stub_locks(
+        None,
+        raw_test,
+        raw_sample,
+        check=None,
+        probe=None,
+        token=None,
+        stub_required=release_kernel._parse_commit_stub_required_flag(),
+    )
+    assert active is False
+

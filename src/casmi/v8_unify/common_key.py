@@ -85,14 +85,13 @@ DEFAULT_NOVELTY_FEATURES: tuple[str, ...] = (
 )
 
 # 100% RAG-free pure-physics conformal novelty signals & features (v12-Grand Smoking-Gun #1 fix):
-# Zero `specuni_rag`, zero `tc_v3_rag`, zero `*_rag_lift` so live `quarantine=False` library decoys
-# can NEVER poison `P(C3 | S)` or `pi_slate(q)`.
+# Zero `specuni_rag`, zero `tc_v3_rag`, zero RAG-enabled `e2e_score`, zero `*_rag_lift` so live
+# `quarantine=False` library decoys can NEVER poison `P(C3 | S)` or `pi_slate(q)` (0.0 ULP immunity).
 RAG_FREE_CONFORMAL_SIGNALS: tuple[tuple[str, float], ...] = (
     ("best_su_norag", -1.0),
     ("best_tc_norag", -1.0),
     ("best_su_fwd", -1.0),
     ("best_fwd5_bilat", -1.0),
-    ("best_e2e", -1.0),
 )
 
 RAG_FREE_NOVELTY_FEATURES: tuple[str, ...] = (
@@ -100,29 +99,48 @@ RAG_FREE_NOVELTY_FEATURES: tuple[str, ...] = (
     "conf_best_tc_norag",
     "conf_best_su_fwd",
     "conf_best_fwd5_bilat",
-    "conf_best_e2e",
     "pq_m1_margin_z",
     "u_m1_margin_z",
     "c1_m1_prob",
 )
 
 _RAG_REGIME_FEATS: frozenset[str] = frozenset({"su_rag_span", "tc_rag_span", "rag_activity"})
+_RAG_ONLY_ENGINES: frozenset[str] = frozenset({"e2e_score", "e2e_v11", "e2e_v2_score", "phys_e2e_tta"})
 
 
 def _make_rag_free_physics_model(phys: PurePhysicsModel) -> PurePhysicsModel:
-    """Return a strictly RAG-free clone of `PurePhysicsModel` (`specuni_norag`, `tc_v3_norag`, zero RAG regime feats)."""
+    """Return a strictly 100% RAG-free clone of `PurePhysicsModel`.
+
+    Maps `specuni_eff`/`specuni_rag` -> `specuni_norag` and `tc_v3_rag_eff`/`tc_v3_rag` -> `tc_v3_norag`,
+    drops RAG-enabled E2E engines (`e2e_score` etc.) since live serving scores E2E with `LibrarySidecar`,
+    renormalizes the remaining RAG-free engine weights to sum to 1.0, and strips RAG regime features.
+    """
     col_map = {"specuni_eff": "specuni_norag", "tc_v3_rag_eff": "tc_v3_norag", "specuni_rag": "specuni_norag", "tc_v3_rag": "tc_v3_norag"}
-    new_cols = tuple(col_map.get(c, c) for c in phys.engine_cols)
+    mapped_cols = [col_map.get(c, c) for c in phys.engine_cols]
+    keep_eng = [i for i, c in enumerate(mapped_cols) if c not in _RAG_ONLY_ENGINES]
+    if not keep_eng:
+        keep_eng = list(range(len(mapped_cols)))
+    new_cols = tuple(mapped_cols[i] for i in keep_eng)
+    raw_w = [float(phys.weights[i]) for i in keep_eng]
+    w_sum = sum(raw_w)
+    new_weights = tuple(w / w_sum for w in raw_w) if w_sum > 1e-12 else tuple(1.0 / len(keep_eng) for _ in keep_eng)
+
+    new_reg_bias = phys.regime_bias
+    if phys.regime_bias and len(phys.regime_bias) == len(phys.engine_cols):
+        new_reg_bias = tuple(phys.regime_bias[i] for i in keep_eng)
+
     new_reg_feats = phys.regime_feature_names
     new_reg_w = phys.regime_weights
     if phys.regime_feature_names and phys.regime_weights:
-        keep_idx = [i for i, f in enumerate(phys.regime_feature_names) if f not in _RAG_REGIME_FEATS]
-        if len(keep_idx) != len(phys.regime_feature_names):
-            new_reg_feats = tuple(phys.regime_feature_names[i] for i in keep_idx)
-            new_reg_w = tuple(tuple(row[i] for i in keep_idx) for row in phys.regime_weights)
+        keep_f = [i for i, f in enumerate(phys.regime_feature_names) if f not in _RAG_REGIME_FEATS]
+        new_reg_feats = tuple(phys.regime_feature_names[i] for i in keep_f)
+        rows = [phys.regime_weights[i] for i in keep_eng] if len(phys.regime_weights) == len(phys.engine_cols) else list(phys.regime_weights)
+        new_reg_w = tuple(tuple(row[j] for j in keep_f) for row in rows)
     return replace(
         phys,
         engine_cols=new_cols,
+        weights=new_weights,
+        regime_bias=new_reg_bias,
         regime_feature_names=new_reg_feats,
         regime_weights=new_reg_w,
     )
@@ -1889,6 +1907,7 @@ class CommonKeyBundle:
     common_key_posterior: CommonKeyPosteriorModel
     slot_fill_weights_rel: str
     isodiff_arbitration: IsoDiffArbitrationConfig | None = None
+    require_fwd5_latent_ce: bool = False
 
     def to_dict(self) -> dict:
         out = {
@@ -1902,6 +1921,8 @@ class CommonKeyBundle:
         }
         if self.isodiff_arbitration is not None:
             out["isodiff_arbitration"] = self.isodiff_arbitration.to_dict()
+        if self.require_fwd5_latent_ce:
+            out["require_fwd5_latent_ce"] = True
         return out
 
     def save(self, path: Path) -> None:
@@ -1921,6 +1942,7 @@ class CommonKeyBundle:
             common_key_posterior=CommonKeyPosteriorModel.from_dict(raw["common_key_posterior"]),
             slot_fill_weights_rel=str(raw["slot_fill_weights"]),
             isodiff_arbitration=iso_cfg,
+            require_fwd5_latent_ce=bool(raw.get("require_fwd5_latent_ce", False)),
         )
 
 
@@ -2019,6 +2041,19 @@ def score_common_key_bundle(
         empty_top = pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))})
         q_empty = _empty_slate_query_absence(bundle, query_meta)
         return empty_top, np.zeros(0, dtype=np.float64), q_empty, {"dup_metric_key_qids": 0, "nan_count": 0}, km
+
+    if bundle.require_fwd5_latent_ce:
+        if "fwd5_lce_bilat" not in common_df.columns:
+            raise RuntimeError(
+                f"v12-CommonKey bundle {bundle.version!r} has require_fwd5_latent_ce=True but "
+                "'fwd5_lce_bilat' is missing from scored slate (refusing silent fallback to stock Forward-v5)"
+            )
+        n_fin_lce = int(common_df["fwd5_lce_bilat"].cast(pl.Float64).is_finite().sum())
+        if n_fin_lce == 0:
+            raise RuntimeError(
+                f"v12-CommonKey bundle {bundle.version!r} has require_fwd5_latent_ce=True but "
+                "'fwd5_lce_bilat' has 0 finite rows (refusing silent fallback to stock Forward-v5)"
+            )
 
     scores, q_pred, a1_diag = bundle.common_key_posterior.score(
         common_df, bundle.arm1_within_formula, slotfill_weights, bundle.novelty_model, query_meta=query_meta

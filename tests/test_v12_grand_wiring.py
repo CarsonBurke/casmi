@@ -505,6 +505,7 @@ def test_rag_free_novelty_zero_ulp_invariance_to_library_decoys() -> None:
     df_poison = df_clean.with_columns(
         pl.when(pl.col("ik14") == "M1_2").then(pl.col("specuni_rag") + 25.0).otherwise(pl.col("specuni_rag")).alias("specuni_rag"),
         pl.when(pl.col("ik14") == "M1_2").then(pl.col("tc_v3_rag") + 25.0).otherwise(pl.col("tc_v3_rag")).alias("tc_v3_rag"),
+        pl.when(pl.col("ik14") == "M1_2").then(pl.col("e2e_score") + 25.0).otherwise(pl.col("e2e_score")).alias("e2e_score"),
     )
     km = {r["smiles"]: f"MK_{r['ik14']}" for r in rows}
     c_clean, km = dedupe_to_common_keys(df_clean, km, workers=1)
@@ -537,4 +538,84 @@ def test_packed_dag_sdpa_is_compiler_disabled() -> None:
 
     for fn in (cascade._packed_dag_sdpa, cascade._build_packed_sdpa_plan):
         assert hasattr(fn, "_torchdynamo_disable") or getattr(fn, "__wrapped__", None) is not None
+
+
+def test_codex_p1_p2_invariants_lce_isodiff_and_specuni_parity(tmp_path: Path) -> None:
+    """Regression suite for Codex pre-Kaggle findings (P1-2, P1-4, P2-1, P2-2, P2-3)."""
+    from casmi.absent import slotfill
+    from casmi.forward.latent_ce import AnchoredLatentCEConfig, infer_anchored_latent_ce_bag
+    from casmi.v8_unify.common_key import score_common_key_bundle
+    from casmi.v10_native.serve import combine_specuni_ensemble
+
+    # P1-2: require_fwd5_latent_ce=True round-trips and refuses silent fallback to stock fwd5_bilat
+    bnd_lce = CommonKeyBundle(
+        **{
+            **{f: getattr(_make_dummy_ck_bundle(), f) for f in ("version", "pure_physics", "arm1_within_formula", "novelty_model", "common_key_posterior", "slot_fill_weights_rel", "isodiff_arbitration")},
+            "require_fwd5_latent_ce": True,
+        }
+    )
+    bp = tmp_path / "ck_lce.json"
+    bnd_lce.save(bp)
+    assert CommonKeyBundle.load(bp).require_fwd5_latent_ce is True
+
+    sf_w = slotfill.Weights.of(
+        "test", ("f0_gap",), np.array([0.5], dtype=np.float64), np.array([0.0], dtype=np.float64), np.array([1.0], dtype=np.float64), 0.1, {}
+    )
+    df_stock_only = pl.DataFrame({
+        "qid": [1, 1], "ik14": ["A", "B"], "smiles": ["CC", "CCC"], "formula": ["C2H6", "C3H8"],
+        "member": [True, True], "written": [False, False], "generated": [False, False],
+        "release": [1.0, 0.5], "s2": [1.0, 0.5], "s": [1.0, 0.5], "q": [0.5, 0.5], "prior": [0.1, 0.1],
+        "f0": [-0.1, -0.2], "a": [0.0, 0.0], "sampled": [0.0, 0.0], "w_rank": [0.0, 0.0],
+        "specuni_rag": [0.5, 0.2], "specuni_norag": [0.5, 0.2], "specuni_fwd": [0.5, 0.2],
+        "e2e_score": [0.5, 0.2], "tc_v3_rag": [0.5, 0.2], "tc_v3_norag": [0.5, 0.2],
+        "fwd5_bilat": [-1.0, -2.0], "fwd45_tta_ll": [-1.0, -2.0], "c1_prob": [0.0, 0.0],
+    })
+    with pytest.raises(RuntimeError, match="require_fwd5_latent_ce"):
+        score_common_key_bundle(df_stock_only, bnd_lce, sf_w, key_map={"CC": "MK_A", "CCC": "MK_B"})
+
+    # P1-2 & P2-1 in release_gate: require_fwd5_latent_ce without fwd5_latent_ce fails; unused staged IsoDiff fails
+    ds = tmp_path / "ds_bad"
+    (ds / "configs").mkdir(parents=True)
+    bnd_lce.save(ds / "configs/bundle.json")
+    (ds / "casmi-v10-release.json").write_text(json.dumps({
+        "zero_nist": True,
+        "zero_pc_sids": True,
+        "quarantine": False,
+        "v11_unify_bundle_relpath": "configs/bundle.json",
+        "orthogonal_physics": {"enabled": True, "fwd5_latent_ce": False},
+        "isodiff_v2": {"enabled": True, "top_k": 8},
+    }))
+    rep = check_staged_dataset(ds, verify_sha256=False, production_mode=False)
+    codes = {f.code for f in rep.hard_fails}
+    assert "BUNDLE_REQUIRES_FWD5_LCE" in codes
+    assert "STAGED_ISODIFF_UNUSED" in codes
+
+    # P1-4: Freezing Pass-1 CE posterior q_se produces identical scores for Pass-1 rows inside Pass-2 bag
+    rng = np.random.default_rng(7)
+    L_p1 = rng.normal(-2.0, 0.5, size=(4, 3, 6))
+    L_p2_extra = rng.normal(-1.5, 0.5, size=(2, 3, 6))
+    has_ce = np.array([True, False, True])
+    sc_p1, q_se_p1 = infer_anchored_latent_ce_bag(L_p1, has_ce, AnchoredLatentCEConfig())
+    L_mixed = np.concatenate([L_p1, L_p2_extra], axis=0)
+    sc_p2_frozen = np.sum(L_mixed * q_se_p1[None, :, :], axis=(1, 2))
+    assert np.allclose(sc_p2_frozen[:4], sc_p1, atol=1e-12, rtol=0.0)
+
+    # P2-3: 1-GPU vs 2-GPU combine_specuni_ensemble is 0.0 ULP invariant to equal weight forms & row permutation
+    n_models = 5
+    qids = np.array([10, 10, 10, 20, 20, 20, 30, 30], dtype=np.int64)
+    per_r = [rng.normal(0.0, 1.0, size=len(qids)) for _ in range(n_models)]
+    per_n = [rng.normal(0.0, 1.0, size=len(qids)) for _ in range(n_models)]
+    per_f = [rng.normal(0.0, 1.0, size=len(qids)) for _ in range(n_models)]
+    per_p = [rng.uniform(0.0, 1.0, size=len(qids)) for _ in range(n_models)]
+    o1 = combine_specuni_ensemble(per_r, per_n, per_f, per_p, qids, weights=None)
+    o2 = combine_specuni_ensemble(per_r, per_n, per_f, per_p, qids, weights=np.full(n_models, 1.0 / n_models))
+    perm = np.array([7, 2, 5, 0, 4, 1, 6, 3], dtype=np.int64)
+    inv_perm = np.argsort(perm)
+    o3 = combine_specuni_ensemble(
+        [a[perm] for a in per_r], [a[perm] for a in per_n], [a[perm] for a in per_f], [a[perm] for a in per_p], qids[perm], weights=None
+    )
+    for a1, a2, a3 in zip(o1, o2, o3, strict=True):
+        assert np.array_equal(a1, a2)
+        assert np.array_equal(a1, a3[inv_perm])
+
 

@@ -1509,29 +1509,49 @@ def check_staged_dataset(
                             expected=[],
                         )
                     iso_bun = bun_raw.get("isodiff_arbitration")
-                    if (
-                        isinstance(iso_bun, Mapping)
-                        and bool(iso_bun.get("enabled", False))
-                        and not (isinstance(iso_hdr, Mapping) and bool(iso_hdr.get("enabled", False)))
-                    ):
+                    iso_bun_on = isinstance(iso_bun, Mapping) and bool(iso_bun.get("enabled", False))
+                    iso_hdr_on = isinstance(iso_hdr, Mapping) and bool(iso_hdr.get("enabled", False))
+                    if iso_bun_on and not iso_hdr_on:
                         rep.add_fail(
                             "BUNDLE_ISODIFF_NOT_STAGED",
                             "integrity",
                             f"Staged bundle {bun_rel} enables isodiff_arbitration but casmi-v10-release.json has isodiff_v2.enabled!=True",
-                            observed=bool(iso_hdr.get("enabled", False)) if isinstance(iso_hdr, Mapping) else False,
-                            expected=True,
-                        )
-                pp_raw = bun_raw.get("pure_physics")
-                if isinstance(pp_raw, Mapping):
-                    r_feats = pp_raw.get("regime_feature_names") or []
-                    if "fwd5_lce_shift" in r_feats and not (isinstance(ortho_hdr, Mapping) and bool(ortho_hdr.get("fwd5_latent_ce", False))):
-                        rep.add_fail(
-                            "BUNDLE_REQUIRES_FWD5_LCE",
-                            "integrity",
-                            f"Staged bundle {bun_rel} uses regime feature fwd5_lce_shift but orthogonal_physics.fwd5_latent_ce!=True",
                             observed=False,
                             expected=True,
                         )
+                    elif iso_hdr_on and not iso_bun_on:
+                        rep.add_fail(
+                            "STAGED_ISODIFF_UNUSED",
+                            "integrity",
+                            f"casmi-v10-release.json stages isodiff_v2.enabled=True but bundle {bun_rel} disables isodiff_arbitration (would waste GPU time)",
+                            observed=True,
+                            expected=False,
+                        )
+                    elif iso_bun_on and iso_hdr_on:
+                        bun_tk = int(iso_bun.get("top_k", 8))
+                        hdr_tk = int(iso_hdr.get("top_k", 8))
+                        if bun_tk != hdr_tk:
+                            rep.add_fail(
+                                "BUNDLE_ISODIFF_TOPK_MISMATCH",
+                                "integrity",
+                                f"Bundle isodiff_arbitration.top_k={bun_tk} != header isodiff_v2.top_k={hdr_tk}",
+                                observed=hdr_tk,
+                                expected=bun_tk,
+                            )
+                pp_raw = bun_raw.get("pure_physics")
+                req_lce = bool(bun_raw.get("require_fwd5_latent_ce", False))
+                if isinstance(pp_raw, Mapping):
+                    r_feats = pp_raw.get("regime_feature_names") or []
+                    if "fwd5_lce_shift" in r_feats:
+                        req_lce = True
+                if req_lce and not (isinstance(ortho_hdr, Mapping) and bool(ortho_hdr.get("fwd5_latent_ce", False))):
+                    rep.add_fail(
+                        "BUNDLE_REQUIRES_FWD5_LCE",
+                        "integrity",
+                        f"Staged bundle {bun_rel} requires Forward-v5 Latent-CE but orthogonal_physics.fwd5_latent_ce!=True",
+                        observed=False,
+                        expected=True,
+                    )
 
         missing_refs = [f"{k}={rel}" for k, rel in ref_relpaths if not (root / rel).is_file()]
         if missing_refs:

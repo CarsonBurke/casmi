@@ -389,6 +389,7 @@ def _run_single_shard(
     ortho_fwd5_ckpt: Path | None = None,
     ortho_fwd45_ckpt: Path | None = None,
     v11_pl_config: Path | None = None,
+    fwd5_ce_posteriors_in: Path | None = None,
 ) -> dict:
     import torch
 
@@ -460,6 +461,7 @@ def _run_single_shard(
         ortho_package_v7=ortho_package_v7,
         ortho_tcv2_ckpt=ortho_tcv2_ckpt,
         v11_pl_config=v11_pl_config,
+        fwd5_ce_posteriors_in=fwd5_ce_posteriors_in,
     )
 
 
@@ -583,6 +585,16 @@ def _merge_shards_and_allocate(
         out_serve_dir / "answers.parquet"
     )
     top25.write_parquet(out_serve_dir / "top25.parquet")
+    merged_ce_post: dict[str, np.ndarray] = {}
+    for sd in shard_dirs:
+        for ce_p in (sd / "fwd5_ce_posteriors.npz", sd / "serve/fwd5_ce_posteriors.npz"):
+            if ce_p.is_file():
+                with np.load(ce_p) as npz_s:
+                    for k in npz_s.files:
+                        merged_ce_post[k] = np.asarray(npz_s[k], dtype=np.float64)
+                break
+    if merged_ce_post:
+        np.savez(out_serve_dir / "fwd5_ce_posteriors.npz", **merged_ce_post)
     return top25, dec_diag
 
 
@@ -913,6 +925,8 @@ def _run_specgen_v4_c3_pass2(
     p2_pre_slate = inj_slate.filter(pl.col("qid").is_in(gated_qids))
     p2_pre_path = p2_dir / "preselected_slate.parquet"
     p2_pre_slate.write_parquet(p2_pre_path)
+    p1_ce_post = args.work / "serve/fwd5_ce_posteriors.npz"
+    p1_ce_post_arg = p1_ce_post if p1_ce_post.is_file() else None
 
     p2_qids = sorted(p2_pre_slate["qid"].unique().to_list())
     if len(devs) > 1 and len(p2_qids) >= len(devs):
@@ -1008,6 +1022,8 @@ def _run_specgen_v4_c3_pass2(
                     cmd.extend(["--ortho-fwd5-ckpt", str(args.ortho_fwd5_ckpt)])
                 if args.ortho_fwd5_latent_ce:
                     cmd.append("--ortho-fwd5-latent-ce")
+                if p1_ce_post_arg is not None:
+                    cmd.extend(["--fwd5-ce-posteriors-in", str(p1_ce_post_arg)])
                 if args.ortho_fwd45_ckpt is not None:
                     cmd.extend(["--ortho-fwd45-ckpt", str(args.ortho_fwd45_ckpt)])
                 if args.v11_pl_config is not None:
@@ -1065,6 +1081,7 @@ def _run_specgen_v4_c3_pass2(
             ortho_fwd5_ckpt=args.ortho_fwd5_ckpt,
             ortho_fwd45_ckpt=args.ortho_fwd45_ckpt,
             v11_pl_config=args.v11_pl_config,
+            fwd5_ce_posteriors_in=p1_ce_post_arg,
         )
 
     pass2_scored = pl.read_parquet(p2_dir / "serve/scored_slate.parquet")
@@ -1143,6 +1160,12 @@ def main() -> None:
         "--ortho-fwd5-latent-ce",
         action="store_true",
         help="Enable Forward-v5 trunk-once Anchored Latent-CE (`with_latent_ce=True`, emits `fwd5_lce_bilat`)",
+    )
+    ap.add_argument(
+        "--fwd5-ce-posteriors-in",
+        type=Path,
+        default=None,
+        help="Internal: frozen Pass-1 per-query Forward-v5 Latent-CE posteriors (.npz) reused by SpecGen Pass 2",
     )
     ap.add_argument("--ortho-fwd45-ckpt", type=Path, default=None, help="v11 Forward-v4.5 ([M+Na]+ coverage) checkpoint")
     ap.add_argument("--ortho-w-fwd45", type=float, default=0.0, help="v11 Forward-v4.5 z-score weight")
@@ -1397,6 +1420,7 @@ def main() -> None:
             ortho_fwd5_ckpt=args.ortho_fwd5_ckpt,
             ortho_fwd45_ckpt=args.ortho_fwd45_ckpt,
             v11_pl_config=args.v11_pl_config,
+            fwd5_ce_posteriors_in=args.fwd5_ce_posteriors_in,
         )
         print(json.dumps({"shard": args.work.name, "wall_s": summary["wall_s"]}), flush=True)
         return
@@ -1752,6 +1776,19 @@ def main() -> None:
             select_top_k_same_formula_finalists,
         )
         from casmi.v8_unify.decision import prepare_slot_fill_with_scored_slate
+
+        if args.v11_unify_bundle is not None and is_common_key_bundle_path(args.v11_unify_bundle):
+            _ck_iso_check = CommonKeyBundle.load(args.v11_unify_bundle)
+            _iso_cfg = _ck_iso_check.isodiff_arbitration
+            if _iso_cfg is None or not _iso_cfg.enabled:
+                raise ValueError(
+                    f"--isodiff-v2-ckpt={args.isodiff_v2_ckpt} was provided but bundle {args.v11_unify_bundle} "
+                    "does not enable isodiff_arbitration (refusing wasted GPU inference)"
+                )
+            if int(_iso_cfg.top_k) != int(args.isodiff_v2_top_k):
+                raise ValueError(
+                    f"--isodiff-v2-top-k={args.isodiff_v2_top_k} != bundle isodiff_arbitration.top_k={_iso_cfg.top_k}"
+                )
 
         t_iso0 = time.monotonic()
         scored_slate_cur = pl.read_parquet(args.work / "serve/scored_slate.parquet")

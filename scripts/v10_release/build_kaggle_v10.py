@@ -536,7 +536,9 @@ def stage_v10_dataset(
         artifacts[v11_pl_rel] = _sha256_file(staging / v11_pl_rel)
 
     v11_unify_rel: str | None = None
+    bun_raw_staged: dict | None = None
     if v11_unify_bundle is not None:
+        bun_raw_staged = json.loads(v11_unify_bundle.read_text())
         v11_unify_rel = f"configs/{v11_unify_bundle.name}"
         _reflink_or_copy(v11_unify_bundle, staging / v11_unify_rel)
         artifacts[v11_unify_rel] = _sha256_file(staging / v11_unify_rel)
@@ -546,6 +548,22 @@ def stage_v10_dataset(
         sf_rel = f"configs/{slot_fill_weights.name}"
         _reflink_or_copy(slot_fill_weights, staging / sf_rel)
         artifacts[sf_rel] = _sha256_file(staging / sf_rel)
+
+    if isinstance(bun_raw_staged, dict):
+        iso_bun = bun_raw_staged.get("isodiff_arbitration")
+        iso_bun_on = isinstance(iso_bun, dict) and bool(iso_bun.get("enabled", False))
+        if iso_bun_on and isodiff_v2_ckpt is None:
+            raise ValueError(
+                f"Staged bundle {v11_unify_bundle} enables isodiff_arbitration but --isodiff-v2-ckpt was not provided"
+            )
+        if not iso_bun_on and isodiff_v2_ckpt is not None:
+            raise ValueError(
+                f"--isodiff-v2-ckpt={isodiff_v2_ckpt} was provided but bundle {v11_unify_bundle} disables isodiff_arbitration"
+            )
+        if iso_bun_on and int(iso_bun.get("top_k", 8)) != int(isodiff_v2_top_k):
+            raise ValueError(
+                f"Bundle isodiff_arbitration.top_k={iso_bun.get('top_k', 8)} != --isodiff-v2-top-k={isodiff_v2_top_k}"
+            )
 
     isodiff_v2_out: dict[str, object] = {"enabled": False}
     if isodiff_v2_ckpt is not None:
@@ -663,6 +681,17 @@ def stage_v10_dataset(
 
     # 5. Write casmi-v10-release.json header
     ortho_out = dict(orthogonal_physics or {"enabled": False})
+    if isinstance(bun_raw_staged, dict):
+        pp_st = bun_raw_staged.get("pure_physics")
+        req_lce_st = bool(bun_raw_staged.get("require_fwd5_latent_ce", False)) or (
+            isinstance(pp_st, dict) and "fwd5_lce_shift" in (pp_st.get("regime_feature_names") or [])
+        )
+        if req_lce_st:
+            if fwd5_rel is None:
+                raise ValueError(
+                    f"Staged bundle {v11_unify_bundle} requires Forward-v5 Latent-CE but --fwd5-ckpt was not provided"
+                )
+            ortho_out["fwd5_latent_ce"] = True
     if e2e_rel is not None:
         ortho_out["e2e_relpath"] = e2e_rel
     if tcv3_rel is not None:

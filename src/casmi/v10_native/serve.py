@@ -28,10 +28,11 @@ from __future__ import annotations
 import gc
 import hashlib
 import json
+import math
 import os
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -915,9 +916,8 @@ def pack_v10_native_candidates(
 def _center_global_scale(arr: np.ndarray, grp_ids: np.ndarray) -> np.ndarray:
     """Shift-center per query and divide by global std (preserves per-query Rank-1 confidence margins).
 
-    Unlike per-query unit-variance z-scoring (`_z_per_group`), dividing by a single model-global
-    temperature (`std(x - mean_q(x))`) retains exact per-model affine shift/scale invariance while
-    preventing uncertain queries from being amplified to the same voting weight as confident ones.
+    Uses exact IEEE-754 `math.fsum` for both per-query means and the global variance so 1-GPU and
+    multi-GPU shard reductions are 0.0 ULP invariant to row permutation.
     """
     a = np.asarray(arr, dtype=np.float64)
     n = len(a)
@@ -934,9 +934,13 @@ def _center_global_scale(arr: np.ndarray, grp_ids: np.ndarray) -> np.ndarray:
         while j < n and g_ord[j] == gi:
             j += 1
         seg = a_ord[i:j]
-        centered[order[i:j]] = seg - float(np.mean(seg))
+        mu = math.fsum(seg.tolist()) / float(j - i)
+        centered[order[i:j]] = seg - mu
         i = j
-    sd = float(np.std(centered))
+    c_list = centered.tolist()
+    c_mean = math.fsum(c_list) / float(n)
+    var = math.fsum((x - c_mean) * (x - c_mean) for x in c_list) / float(n)
+    sd = math.sqrt(var) if var > 0.0 else 0.0
     if not np.isfinite(sd) or sd <= 1e-12:
         return np.zeros(n, dtype=np.float64)
     return centered / sd
@@ -1020,7 +1024,10 @@ def combine_specuni_ensemble(
         w_arr = np.asarray(weights, dtype=np.float64)
         if len(w_arr) != n_models or np.any(w_arr < 0) or float(w_arr.sum()) <= 0.0:
             raise ValueError(f"invalid SpecUni ensemble weights: {weights}")
-        w_arr = w_arr / float(w_arr.sum())
+        if np.all(w_arr == w_arr[0]):
+            w_arr = np.full(n_models, 1.0 / n_models, dtype=np.float64)
+        else:
+            w_arr = w_arr / float(math.fsum(w_arr.tolist()))
     guarded_rag = [
         _apply_rag_delta_guard(r, nr, grp_ids=grp_ids, cap=rag_delta_cap, floor=rag_delta_floor)
         for r, nr in zip(per_rag, per_norag, strict=True)
@@ -1764,7 +1771,7 @@ def score_v10_native_specuni(
         per_fwd_fin,
         per_pabs_fin,
         grp_ids,
-        weights=w_arr,
+        weights=weights,
         rag_delta_cap=rag_delta_cap,
         rag_delta_floor=rag_delta_floor,
     )
@@ -1988,6 +1995,8 @@ def score_v10_native_orthogonal_physics(
     lib_opts: dict | None = None,
     c1_store=None,
     force_fp16: bool = True,
+    fwd5_ce_posteriors_in: Mapping[int, np.ndarray] | None = None,
+    fwd5_ce_posteriors_out: dict[int, np.ndarray] | None = None,
 ) -> tuple[dict[str, np.ndarray], dict]:
     """Score 100.0% of `mat_slate` sequentially with the 3 clean orthogonal physics engines (`v10.5`).
 
@@ -2390,6 +2399,8 @@ def score_v10_native_orthogonal_physics(
                     workers,
                     with_ppm_tta=False,
                     with_latent_ce=use_lce,
+                    ce_posteriors_in=fwd5_ce_posteriors_in if use_lce else None,
+                    ce_posteriors_out=fwd5_ce_posteriors_out if use_lce else None,
                     pair_budget=int(ortho_cfg.fwd40_pair_budget),
                 )
                 tta_arr = np.asarray(stock_v5, dtype=np.float64)
@@ -3117,6 +3128,7 @@ def serve_v10_native(
     ortho_tcv2_ckpt: Path | None = None,
     v11_pl_config: Path | None = None,
     model_cache_dir: Path | None = None,
+    fwd5_ce_posteriors_in: Path | None = None,
 ) -> dict:
     """End-to-end `v10-Native` Zero-LGBM 100%-coverage Stage-2 serving pipeline.
 
@@ -3677,6 +3689,11 @@ def serve_v10_native(
         # 5b. Optional v10.5 100%-slate-coverage orthogonal physics stage (reuses mat_dir, zero repacking!)
         if cfg.orthogonal_physics.enabled:
             assert resolved_ortho_ckpts is not None
+            ce_in_map: dict[int, np.ndarray] | None = None
+            if fwd5_ce_posteriors_in is not None and Path(fwd5_ce_posteriors_in).is_file():
+                with np.load(fwd5_ce_posteriors_in) as npz_in:
+                    ce_in_map = {int(k[1:]): np.asarray(npz_in[k], dtype=np.float64) for k in npz_in.files if k.startswith("q")}
+            ce_out_map: dict[int, np.ndarray] | None = {} if cfg.orthogonal_physics.fwd5_latent_ce else None
             ortho_scores, ortho_tel = score_v10_native_orthogonal_physics(
                 ortho_cfg=cfg.orthogonal_physics,
                 ortho_ckpts=resolved_ortho_ckpts,
@@ -3691,7 +3708,11 @@ def serve_v10_native(
                 lib_opts=lib_opts,
                 c1_store=active_c1,
                 force_fp16=force_fp16,
+                fwd5_ce_posteriors_in=ce_in_map,
+                fwd5_ce_posteriors_out=ce_out_map,
             )
+            if ce_out_map:
+                np.savez(out_dir / "fwd5_ce_posteriors.npz", **{f"q{q}": arr for q, arr in ce_out_map.items()})
             if ortho_scores:
                 mat_slate = mat_slate.with_columns(
                     [pl.Series(cname, arr, dtype=pl.Float64) for cname, arr in ortho_scores.items()]

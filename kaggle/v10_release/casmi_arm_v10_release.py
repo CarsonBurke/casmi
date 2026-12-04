@@ -96,6 +96,10 @@ WORK = Path(os.environ.get("CASMI_WORK", "/kaggle/working"))  # notebook output
 TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi"))  # code and intermediate data
 RERUN = "KAGGLE_IS_COMPETITION_RERUN"
 COMMIT_STUB_REQUIRED_ENV = "CASMI_COMMIT_STUB_ONLY"
+# Independent launcher quota guard: billed non-rerun commits ALWAYS fail-closed unless commit-stub
+# succeeds (even if the v10 dataset attachment were missing!). Scoring reruns (`KAGGLE_IS_COMPETITION_RERUN=1`)
+# ALWAYS bypass stub mode and run the 100% full unbilled competition pipeline.
+DEFAULT_COMMIT_STUB_ONLY = True
 COMMIT_STUB_DEADLINE_S = 60
 VISIBLE_TEST_SHA256 = "2fa29c4aa06e93b48e0cd6619fd2de3f4e956f0019d242141678b7287f2b43e0"
 VISIBLE_TEST_BYTES = 4848729
@@ -2345,8 +2349,24 @@ def run_commit_stub_preflight(
     return receipt
 
 
+def _parse_commit_stub_required_flag() -> bool:
+    """Resolve whether non-rerun billed commits must fail-closed into commit-stub mode."""
+    raw = os.environ.get(COMMIT_STUB_REQUIRED_ENV)
+    if raw is None or raw == "":
+        return bool(DEFAULT_COMMIT_STUB_ONLY)
+    low = raw.strip().lower()
+    if low in {"1", "true", "yes"}:
+        return True
+    if low in {"0", "false", "no"}:
+        return False
+    raise ValueError(
+        f"commit_stub: ambiguous {COMMIT_STUB_REQUIRED_ENV}={raw!r} (expected '1'/'0' or unset); "
+        "failing fast to protect weekly GPU quota"
+    )
+
+
 def main() -> None:
-    stub_required_env = os.environ.get(COMMIT_STUB_REQUIRED_ENV) == "1"
+    stub_required_env = _parse_commit_stub_required_flag()
     is_scoring_rerun = _parse_rerun_flag()
     with LANE.held("setup"):
         # Wrap initial discovery + potential stub preflight in a hard 60s alarm on non-rerun commits

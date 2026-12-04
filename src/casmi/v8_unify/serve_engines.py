@@ -1611,6 +1611,8 @@ def _run_forward_v5_live_core(
     with_ppm_tta: bool = False,
     with_latent_ce: bool = False,
     latent_ce_cfg=None,
+    ce_posteriors_in: Mapping[int, np.ndarray] | None = None,
+    ce_posteriors_out: dict[int, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """Shared FP16/BF16-safe `Forward-v5-Physics` live scorer returning `(tta_bilat, stock_bilat, mean_unm, report)`."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1885,9 +1887,23 @@ def _run_forward_v5_live_core(
                 mat = np.empty((K_q, S_q), dtype=np.int64)
                 for k_i, item_i in enumerate(item_list):
                     mat[k_i] = np.arange(first[item_i], first[item_i + 1], dtype=np.int64)
-                ce_q = np.asarray(spectra_store.ce[scans_q], dtype=np.float32)
-                has_ce_q = (np.isfinite(ce_q) & (ce_q > 0.0)).any(axis=-1)
-                sc_lce, _ = infer_anchored_latent_ce_bag(lce_inst[mat].astype(np.float64), has_ce_q, lce_cfg)
+                L_bag = lce_inst[mat].astype(np.float64)
+                frozen_q = ce_posteriors_in.get(int(q)) if ce_posteriors_in is not None else None
+                if frozen_q is not None:
+                    q_se = np.asarray(frozen_q, dtype=np.float64)
+                    if q_se.shape != (S_q, L_bag.shape[-1]):
+                        raise RuntimeError(
+                            f"Frozen Latent-CE posterior shape {q_se.shape} != expected {(S_q, L_bag.shape[-1])} for qid={q}"
+                        )
+                    if not np.isfinite(q_se).all():
+                        raise RuntimeError(f"Frozen Latent-CE posterior has nonfinite entries for qid={q}")
+                    sc_lce = np.sum(L_bag * q_se[None, :, :], axis=(1, 2))
+                else:
+                    ce_q = np.asarray(spectra_store.ce[scans_q], dtype=np.float32)
+                    has_ce_q = (np.isfinite(ce_q) & (ce_q > 0.0)).any(axis=-1)
+                    sc_lce, q_se = infer_anchored_latent_ce_bag(L_bag, has_ce_q, lce_cfg)
+                if ce_posteriors_out is not None:
+                    ce_posteriors_out[int(q)] = np.asarray(q_se, dtype=np.float64)
                 if not np.isfinite(sc_lce).all():
                     raise RuntimeError(f"infer_anchored_latent_ce_bag produced nonfinite scores for qid={q}")
                 tta_full[ok_indices[item_list]] = sc_lce
@@ -1945,6 +1961,8 @@ def score_forward_v5_tta_live(
     with_ppm_tta: bool = True,
     with_latent_ce: bool = False,
     latent_ce_cfg=None,
+    ce_posteriors_in: Mapping[int, np.ndarray] | None = None,
+    ce_posteriors_out: dict[int, np.ndarray] | None = None,
     pair_budget: int = 512_000,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """Drop-in `ForwardPhysicsV5` live scorer with optional `delta_ppm` TTA or anchored trunk-once Latent-CE.
@@ -1963,6 +1981,8 @@ def score_forward_v5_tta_live(
         with_ppm_tta=with_ppm_tta,
         with_latent_ce=with_latent_ce,
         latent_ce_cfg=latent_ce_cfg,
+        ce_posteriors_in=ce_posteriors_in,
+        ce_posteriors_out=ce_posteriors_out,
     )
 
 

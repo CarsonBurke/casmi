@@ -316,7 +316,15 @@ def main() -> None:
                 w_fh_member=0.15, w_phys_q_gap=float(a1_full.w_phys_q), w_fh_gap=float(a1_full.w_fh_m),
                 rag_free_novelty=True,
             )
-            bnd = CommonKeyBundle(f"v12-grand-{spec.name}", phys_full, a1_full, nov_full, ck_full, str(SLOT_WEIGHTS_REL))
+            bnd = CommonKeyBundle(
+                f"v12-grand-{spec.name}",
+                phys_full,
+                a1_full,
+                nov_full,
+                ck_full,
+                str(SLOT_WEIGHTS_REL),
+                require_fwd5_latent_ce=True,
+            )
             sc_h1, q_h1_p = ck_full.score_from_tables(h1_c, q_h1, r_h1, nov_full)
             sc_np, _ = ck_full.score_from_tables(np_c, q_np, r_np, nov_full)
             top_w1, km = issue_top25_from_scores(w1_c, oof_lp, km, workers=args.workers)

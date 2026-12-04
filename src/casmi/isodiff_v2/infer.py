@@ -692,18 +692,30 @@ def score_isodiff_v2_top8_live(
             torch.cuda.empty_cache()
     gpu_s = round(time.monotonic() - t_gpu, 2)
 
-    rows_scored = 0
+    attempted = np.zeros(mat_idx.height, dtype=bool)
     for rids, res in zip(bag_rids, bag_results, strict=True):
         iso_score[rids] = res["score"]
         iso_delta[rids] = res["delta_score"]
         iso_bilat[rids] = res["raw_bilat"]
         iso_gate[rids] = res["bag_spec_gate"]
-        rows_scored += len(rids)
+        attempted[rids] = True
 
-    fin_mask = np.isfinite(iso_bilat)
-    nan_count = int(np.isnan(iso_delta[fin_mask]).sum() + np.isnan(iso_gate[fin_mask]).sum())
-    if nan_count > 0:
-        raise RuntimeError(f"IsoDiff-v2 live scoring produced {nan_count} NaNs on scored Top-8 rows")
+    rows_attempted = int(attempted.sum())
+    bad_by_col: dict[str, int] = {}
+    if rows_attempted > 0:
+        for cname, arr in (
+            ("iso_score", iso_score),
+            ("iso_delta", iso_delta),
+            ("iso_bilat", iso_bilat),
+            ("iso_gate", iso_gate),
+        ):
+            n_bad = int((~np.isfinite(arr[attempted])).sum())
+            if n_bad > 0:
+                bad_by_col[cname] = n_bad
+    if bad_by_col:
+        raise RuntimeError(
+            f"IsoDiff-v2 live scoring produced nonfinite outputs on attempted Top-8 rows: {bad_by_col}"
+        )
 
     scored_df = (
         mat_idx.select("qid", "metric_key")
@@ -713,15 +725,15 @@ def score_isodiff_v2_top8_live(
             pl.Series("iso_score", iso_score, dtype=pl.Float64),
             pl.Series("iso_bilat", iso_bilat, dtype=pl.Float64),
         )
-        .filter(pl.col("iso_delta").is_finite())
+        .filter(pl.Series(attempted))
     )
     tel = {
         "enabled": True,
         "ckpt": str(isodiff_ckpt),
         "bags_scored": len(bag_rids),
-        "rows_scored": rows_scored,
-        "nan_count": nan_count,
-        "mean_gate": round(float(np.nanmean(iso_gate[fin_mask])), 4) if bool(fin_mask.any()) else 0.0,
+        "rows_scored": int(scored_df.height),
+        "nan_count": 0,
+        "mean_gate": round(float(np.mean(iso_gate[attempted])), 4) if rows_attempted > 0 else 0.0,
         "peak_vram_gib": peak_vram,
         "gpu_s": gpu_s,
         "pack_s": pack_stats.get("pack_s", 0.0),
