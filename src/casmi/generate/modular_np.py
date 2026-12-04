@@ -32,10 +32,15 @@ from __future__ import annotations
 
 import functools
 import math
+import multiprocessing
+import threading
+import warnings
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
@@ -43,9 +48,23 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.chem import ELEMENTS, MONOISOTOPIC, formula_mass, hill, metric_key, parse_formula
+from casmi.aligned.analog_store import N_CARRIERS, carrier_of_adduct
+from casmi.chem import ELEMENTS, MONOISOTOPIC, MetricKeys, formula_mass, hill, metric_key, parse_formula
 
 RDLogger.DisableLog("rdApp.*")
+
+if TYPE_CHECKING:
+    from casmi.generate.donor_retriever import DonorEmbeddingBank
+
+_POS_CARRIER_SLOTS: tuple[int, ...] = tuple(
+    sorted({carrier_of_adduct("[M+H]+"), carrier_of_adduct("[M+Na]+"), carrier_of_adduct("[M+K]+")})
+)
+_NEG_CARRIER_SLOTS: tuple[int, ...] = (carrier_of_adduct("[M-H]-"),)
+
+
+def _carrier_slots_for_polarity(polarity: int) -> tuple[int, ...]:
+    """Map scan polarity (+1 / -1) to shared carrier CSR slots (`pos_H/Na/K` vs `neg_H`)."""
+    return _POS_CARRIER_SLOTS if polarity >= 0 else _NEG_CARRIER_SLOTS
 
 PROTON = 1.007276467
 M_H2O = 2.0 * MONOISOTOPIC["H"] + MONOISOTOPIC["O"]
@@ -416,35 +435,40 @@ _PATT_SUGAR_6OH = Chem.MolFromSmarts("[OX2H1][CH2][CX4]1[OX2][CX4]([OX2])[CX4][C
 _PATT_SUGAR_2OH = Chem.MolFromSmarts("[OX2H1][CX4]1[CX4]([OX2])[OX2][CX4][CX4][CX4]1")
 
 _BLOCK_MOL_CACHE: dict[str, tuple[Chem.Mol, int]] = {}
+_BLOCK_MOL_LOCK = threading.Lock()
 
 
 def _block_template(block: TailoringBlock) -> tuple[Chem.Mol, int]:
-    """Return ``(mol_without_dummy, attach_atom_idx)`` cached per block."""
+    """Return ``(mol_without_dummy, attach_atom_idx)`` cached per block (thread-safe)."""
     cached = _BLOCK_MOL_CACHE.get(block.name)
     if cached is not None:
         return cached
-    mol = Chem.MolFromSmiles(block.attach_smiles)
-    assert mol is not None, f"Failed to parse tailoring template {block.name}: {block.attach_smiles}"
-    Chem.RemoveStereochemistry(mol)
-    dummy_idx = -1
-    nbr_idx = -1
-    for atom in mol.GetAtoms():
-        if atom.GetAtomicNum() == 0:
-            dummy_idx = atom.GetIdx()
-            nbrs = atom.GetNeighbors()
-            assert len(nbrs) == 1
-            nbr_idx = nbrs[0].GetIdx()
-            break
-    assert dummy_idx >= 0 and nbr_idx >= 0
-    rw = Chem.RWMol(mol)
-    rw.RemoveAtom(dummy_idx)
-    if nbr_idx > dummy_idx:
-        nbr_idx -= 1
-    out = rw.GetMol()
-    Chem.SanitizeMol(out)
-    res = (out, nbr_idx)
-    _BLOCK_MOL_CACHE[block.name] = res
-    return res
+    with _BLOCK_MOL_LOCK:
+        cached = _BLOCK_MOL_CACHE.get(block.name)
+        if cached is not None:
+            return cached
+        mol = Chem.MolFromSmiles(block.attach_smiles)
+        assert mol is not None, f"Failed to parse tailoring template {block.name}: {block.attach_smiles}"
+        Chem.RemoveStereochemistry(mol)
+        dummy_idx = -1
+        nbr_idx = -1
+        for atom in mol.GetAtoms():
+            if atom.GetAtomicNum() == 0:
+                dummy_idx = atom.GetIdx()
+                nbrs = atom.GetNeighbors()
+                assert len(nbrs) == 1
+                nbr_idx = nbrs[0].GetIdx()
+                break
+        assert dummy_idx >= 0 and nbr_idx >= 0
+        rw = Chem.RWMol(mol)
+        rw.RemoveAtom(dummy_idx)
+        if nbr_idx > dummy_idx:
+            nbr_idx -= 1
+        out = rw.GetMol()
+        Chem.SanitizeMol(out)
+        res = (out, nbr_idx)
+        _BLOCK_MOL_CACHE[block.name] = res
+        return res
 
 
 def compute_role_mask(mol: Chem.Mol) -> int:
@@ -577,10 +601,14 @@ def enumerate_tailoring_products(
     *,
     allow_c_glycoside: bool = False,
     max_products: int = 8,
+    compute_metric_key: bool = True,
 ) -> list[tuple[str, str, float]]:
     """Enumerate 1-step or 2-step tailored products matching ``target_formula`` exactly.
 
-    Returns list of ``(canonical_smiles, metric_key_str, site_priority)``.
+    Returns list of ``(canonical_smiles, metric_key_str, site_priority)``. When
+    ``compute_metric_key=False``, skips RDKit ``TautomerEnumerator`` during inner
+    enumeration (deduplicating by canonical SMILES and returning ``""`` for the key so
+    callers can resolve exact ``metric_key`` only for the surviving top candidates).
     For 2-step ladders involving a glycosyl block, step 2 prioritizes sugar 6'-OH/2'-OH
     alongside remaining core hydroxyls (unlocking disaccharides & 6''-O-acylated glycosides).
     """
@@ -593,7 +621,7 @@ def enumerate_tailoring_products(
         return []
 
     results: list[tuple[str, str, float]] = []
-    seen_mk: set[str] = set()
+    seen_key: set[str] = set()
 
     if n_steps == 1:
         b0 = blocks[0]
@@ -610,11 +638,17 @@ def enumerate_tailoring_products(
             if prod is None or CalcMolFormula(prod) != target_formula:
                 continue
             smi = Chem.MolToSmiles(prod, isomericSmiles=False, canonical=True)
-            mk = _cached_metric_key(smi)
-            if not mk or mk in seen_mk:
-                continue
-            seen_mk.add(mk)
-            results.append((smi, mk, prio))
+            if compute_metric_key:
+                mk = _cached_metric_key(smi)
+                if not mk or mk in seen_key:
+                    continue
+                seen_key.add(mk)
+                results.append((smi, mk, prio))
+            else:
+                if smi in seen_key:
+                    continue
+                seen_key.add(smi)
+                results.append((smi, "", prio))
             if len(results) >= max_products:
                 break
         return results
@@ -643,11 +677,17 @@ def enumerate_tailoring_products(
             if prod is None or CalcMolFormula(prod) != target_formula:
                 continue
             smi = Chem.MolToSmiles(prod, isomericSmiles=False, canonical=True)
-            mk = _cached_metric_key(smi)
-            if not mk or mk in seen_mk:
-                continue
-            seen_mk.add(mk)
-            results.append((smi, mk, 0.5 * (p0 + p1)))
+            if compute_metric_key:
+                mk = _cached_metric_key(smi)
+                if not mk or mk in seen_key:
+                    continue
+                seen_key.add(mk)
+                results.append((smi, mk, 0.5 * (p0 + p1)))
+            else:
+                if smi in seen_key:
+                    continue
+                seen_key.add(smi)
+                results.append((smi, "", 0.5 * (p0 + p1)))
             if len(results) >= max_products:
                 return results
     return results
@@ -726,6 +766,7 @@ def couple_donors(
     e_site_hint: int | None = None,
     n_site_hint: int | None = None,
     max_products: int = 4,
+    compute_metric_key: bool = True,
 ) -> list[tuple[str, str, float]]:
     """Condense electrophile donor ``e_smiles`` (losing ``-OH``) with nucleophile ``n_smiles``
     (losing ``-H``) via ``amide``, ``ester``, or ``acetal`` bond to match ``target_formula``."""
@@ -748,7 +789,7 @@ def couple_donors(
 
     n_e = e_mol.GetNumAtoms()
     results: list[tuple[str, str, float]] = []
-    seen_mk: set[str] = set()
+    seen_key: set[str] = set()
     for c_idx, oh_idx, ep in e_sites:
         for nu_idx, np_prio in n_sites:
             combo = Chem.CombineMols(e_mol, n_mol)
@@ -768,11 +809,17 @@ def couple_donors(
             if CalcMolFormula(out) != target_formula:
                 continue
             smi = Chem.MolToSmiles(out, isomericSmiles=False, canonical=True)
-            mk = _cached_metric_key(smi)
-            if not mk or mk in seen_mk:
-                continue
-            seen_mk.add(mk)
-            results.append((smi, mk, 0.5 * (ep + np_prio)))
+            if compute_metric_key:
+                mk = _cached_metric_key(smi)
+                if not mk or mk in seen_key:
+                    continue
+                seen_key.add(mk)
+                results.append((smi, mk, 0.5 * (ep + np_prio)))
+            else:
+                if smi in seen_key:
+                    continue
+                seen_key.add(smi)
+                results.append((smi, "", 0.5 * (ep + np_prio)))
             if len(results) >= max_products:
                 return results
     return results
@@ -789,8 +836,9 @@ _MAX_BIN = 160000  # 1600.00 Da
 class SpectralDonorIndex:
     """Compact CSR inverted peak index over strictly V4-clean ``library_open_v2`` donors.
 
-    Uses vectorized numpy accumulation (``np.add.at``) for ``< 3 ms / query`` CPU sub-spectrum
-    retrieval across 380k donors, plus vectorized exact direct & shifted (modified) cosine scoring.
+    Uses vectorized numpy accumulation (``np.add.at``) with thread-local score buffers
+    for thread-safe ``< 3 ms / query`` CPU sub-spectrum retrieval across 380k donors,
+    plus vectorized exact direct & shifted (modified) cosine scoring.
     """
 
     def __init__(
@@ -801,29 +849,48 @@ class SpectralDonorIndex:
         cc_mz: np.ndarray,
         cc_w: np.ndarray,
         *,
+        donor_metric_key: Sequence[str] | None = None,
         top_k_index: int = 16,
     ) -> None:
-        self.donor_ik14 = donor_ik14
+        self.donor_ik14 = list(donor_ik14)
+        self.donor_metric_key = (
+            list(donor_metric_key) if donor_metric_key is not None else list(donor_ik14)
+        )
+        if len(self.donor_metric_key) != len(self.donor_ik14):
+            raise ValueError("donor_metric_key length must match donor_ik14 length")
         self.donor_mass = np.asarray(donor_mass, dtype=np.float64)
         self.cc_off = np.asarray(cc_off, dtype=np.int64)
         self.cc_mz = np.asarray(cc_mz, dtype=np.float32)
         self.cc_w = np.asarray(cc_w, dtype=np.float32)
         self.ik14_to_didx: dict[str, int] = {}
-        for i, ik in enumerate(donor_ik14):
+        for i, (ik, mk) in enumerate(zip(self.donor_ik14, self.donor_metric_key, strict=True)):
+            if mk and mk not in self.ik14_to_didx:
+                self.ik14_to_didx[mk] = i
             if ik and ik not in self.ik14_to_didx:
                 self.ik14_to_didx[ik] = i
 
         self._inv: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-        self._score_buf = np.zeros(len(donor_ik14), dtype=np.float32)
+        self._tls = threading.local()
         self._build_inverted(top_k_index=top_k_index)
 
+    def _get_thread_score_buf(self) -> np.ndarray:
+        n_donors = len(self.donor_ik14)
+        buf = getattr(self._tls, "score_buf", None)
+        if buf is None or len(buf) != n_donors:
+            buf = np.zeros(n_donors, dtype=np.float32)
+            self._tls.score_buf = buf
+        return buf
+
     def _merged_donor_peaks(self, didx: int, polarity: int) -> tuple[np.ndarray, np.ndarray]:
-        """Return merged (mz, l2_norm_sqrt_w) for donor ``didx`` in ``polarity`` (+1 or -1)."""
-        c_start = 0 if polarity >= 0 else 2
+        """Return merged (mz, l2_norm_sqrt_w) for donor ``didx`` in ``polarity`` (+1 or -1).
+
+        Uses the shared ``casmi.aligned.analog_store`` carrier mapping so ``pos_H/Na/K``
+        (slots 0, 1, 2) stay positive and only ``neg_H`` (slot 3) is negative.
+        """
         mzs = []
         ws = []
-        for c in (c_start, c_start + 1):
-            slot = didx * 4 + c
+        for c in _carrier_slots_for_polarity(polarity):
+            slot = didx * N_CARRIERS + c
             if slot + 1 < len(self.cc_off):
                 a = int(self.cc_off[slot])
                 b = int(self.cc_off[slot + 1])
@@ -850,12 +917,13 @@ class SpectralDonorIndex:
             self._inv[-1] = (empty_off, empty_i, empty_w)
             return
 
-        for pol, slots_c in ((1, (0, 1)), (-1, (2, 3))):
+        for pol in (1, -1):
+            slots_c = _carrier_slots_for_polarity(pol)
             d_ids_parts: list[np.ndarray] = []
             bins_parts: list[np.ndarray] = []
             ws_parts: list[np.ndarray] = []
             for c in slots_c:
-                s_idx = np.arange(n_donors, dtype=np.int64) * 4 + c
+                s_idx = np.arange(n_donors, dtype=np.int64) * N_CARRIERS + c
                 starts = self.cc_off[s_idx]
                 ends = self.cc_off[s_idx + 1]
                 lens = ends - starts
@@ -915,11 +983,12 @@ class SpectralDonorIndex:
         polarity: int,
         *,
         max_donor_mass: float,
-        exclude_ik14s: set[str],
+        exclude_ik14s: set[str] | frozenset[str],
+        global_exclude_keys: frozenset[str] = frozenset(),
         top_k: int = 64,
         max_peaks_q: int = 36,
     ) -> list[tuple[int, float]]:
-        """Vectorized sparse inverted-index retrieval (< 3 ms / query on CPU)."""
+        """Thread-safe vectorized sparse inverted-index retrieval (< 3 ms / query on CPU)."""
         if len(q_mz) == 0 or len(self.donor_ik14) == 0:
             return []
         pol = 1 if polarity >= 0 else -1
@@ -937,31 +1006,35 @@ class SpectralDonorIndex:
             return []
         sw = (sw / nrm).astype(np.float32)
 
-        buf = self._score_buf
+        buf = self._get_thread_score_buf()
         touched_slices: list[np.ndarray] = []
-        for mz_val, w_val in zip(q_mz.tolist(), sw.tolist(), strict=True):
-            if mz_val < 40.0 or mz_val > max_donor_mass + 25.0:
-                continue
-            b0 = int(round(mz_val / _PEAK_BIN_DA))
-            for db, decay in ((0, 1.0), (-1, 0.85), (1, 0.85)):
-                b = b0 + db
-                if b < 0 or b >= _MAX_BIN:
+        try:
+            for mz_val, w_val in zip(q_mz.tolist(), sw.tolist(), strict=True):
+                if mz_val < 40.0 or mz_val > max_donor_mass + 25.0:
                     continue
-                s0 = int(off[b])
-                s1 = int(off[b + 1])
-                n_post = s1 - s0
-                if n_post <= 0 or n_post > 25000:
-                    continue
-                ds = inv_d[s0:s1]
-                np.add.at(buf, ds, inv_w[s0:s1] * np.float32(w_val * decay))
-                touched_slices.append(ds)
+                b0 = int(round(mz_val / _PEAK_BIN_DA))
+                for db, decay in ((0, 1.0), (-1, 0.85), (1, 0.85)):
+                    b = b0 + db
+                    if b < 0 or b >= _MAX_BIN:
+                        continue
+                    s0 = int(off[b])
+                    s1 = int(off[b + 1])
+                    n_post = s1 - s0
+                    if n_post <= 0 or n_post > 25000:
+                        continue
+                    ds = inv_d[s0:s1]
+                    np.add.at(buf, ds, inv_w[s0:s1] * np.float32(w_val * decay))
+                    touched_slices.append(ds)
 
-        if not touched_slices:
-            return []
+            if not touched_slices:
+                return []
 
-        cand_d = np.unique(np.concatenate(touched_slices))
-        cand_sc = buf[cand_d].copy()
-        buf[cand_d] = 0.0  # Clean reset for next query!
+            cand_d = np.unique(np.concatenate(touched_slices))
+            cand_sc = buf[cand_d].copy()
+        finally:
+            if touched_slices:
+                for ds in touched_slices:
+                    buf[ds] = 0.0
 
         # Vectorized mass & score threshold filter
         keep = (cand_sc >= 0.03) & (self.donor_mass[cand_d] <= max_donor_mass)
@@ -970,21 +1043,41 @@ class SpectralDonorIndex:
         if len(cand_d) == 0:
             return []
 
-        # Partial top-K selection before Python exclude_ik14s filter
+        def _is_donor_excluded(di: int) -> bool:
+            ik = self.donor_ik14[di]
+            mk = self.donor_metric_key[di]
+            if exclude_ik14s and (ik in exclude_ik14s or mk in exclude_ik14s):
+                return True
+            return bool(global_exclude_keys and (ik in global_exclude_keys or mk in global_exclude_keys))
+
+        # Partial top-K selection before Python exclude filter; fall back to full sort if needed
         k_pre = min(len(cand_d), top_k + len(exclude_ik14s) + 16)
         if len(cand_d) > k_pre:
             top_idx = np.argpartition(cand_sc, -k_pre)[-k_pre:]
-            cand_d = cand_d[top_idx]
-            cand_sc = cand_sc[top_idx]
-        ord_idx = np.argsort(-cand_sc)
+            sub_d = cand_d[top_idx]
+            sub_sc = cand_sc[top_idx]
+        else:
+            sub_d = cand_d
+            sub_sc = cand_sc
+        ord_idx = np.argsort(-sub_sc, kind="mergesort")
         out: list[tuple[int, float]] = []
         for i in ord_idx.tolist():
-            di = int(cand_d[i])
-            if self.donor_ik14[di] in exclude_ik14s:
+            di = int(sub_d[i])
+            if _is_donor_excluded(di):
                 continue
-            out.append((di, float(cand_sc[i])))
+            out.append((di, float(sub_sc[i])))
             if len(out) >= top_k:
                 break
+        if len(out) < top_k and len(cand_d) > k_pre:
+            ord_all = np.argsort(-cand_sc, kind="mergesort")
+            out = []
+            for i in ord_all.tolist():
+                di = int(cand_d[i])
+                if _is_donor_excluded(di):
+                    continue
+                out.append((di, float(cand_sc[i])))
+                if len(out) >= top_k:
+                    break
         return out
 
     def score_donor_cosine(
@@ -1029,6 +1122,126 @@ class SpectralDonorIndex:
 # ---------------------------------------------------------------------------
 
 
+def load_v4_embargo_keys(data_dir: Path | str = Path("data")) -> set[str]:
+    """Load the verified V4 embargo canonical ``metric_key`` set (NEVER touches sealed H2).
+
+    Raises ``FileNotFoundError`` if any required V4 embargo artifact is missing.
+    """
+    data_path = Path(data_dir)
+    data_root = data_path.parent if data_path.name == "data" else data_path
+
+    req_files = {
+        "analog_store_forbidden": data_path / "tmp/writer_analog_20261124/analog_store_v4_clean/forbidden_keys.npy",
+        "wpack_molecules": data_path / "tmp/writer_analog_20261124/wpack2_p128_guarded/molecules.parquet",
+        "omni_v4_blocked": data_path / "tmp/omni_np_v4_20261125/corpus/blocked-keys.parquet",
+        "splits_queries": data_path / "splits/queries.parquet",
+        "z_np_meta": data_path / "tmp/c3_writer_next_20261129/phase1_v2/z_np_meta.parquet",
+    }
+    missing = [f"{name}: {p}" for name, p in req_files.items() if not p.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            "Missing required V4 embargo asset(s) for V4-clean ModularNPIndex load: "
+            + "; ".join(missing)
+        )
+
+    embargo: set[str] = set()
+    embargo.update(
+        str(k)[:14]
+        for k in np.load(req_files["analog_store_forbidden"], allow_pickle=True).astype(str).tolist()
+        if k
+    )
+    mols = pl.read_parquet(req_files["wpack_molecules"], columns=["key", "train"])
+    embargo.update(str(k)[:14] for k in mols.filter(~pl.col("train"))["key"].drop_nulls().to_list() if k)
+    embargo.update(
+        str(k)[:14]
+        for k in pl.read_parquet(req_files["omni_v4_blocked"], columns=["metric_key"])["metric_key"]
+        .drop_nulls()
+        .to_list()
+        if k
+    )
+    embargo.update(
+        str(k)[:14]
+        for k in pl.read_parquet(req_files["splits_queries"], columns=["key"])["key"].drop_nulls().to_list()
+        if k
+    )
+    embargo.update(
+        str(k)[:14]
+        for k in pl.read_parquet(req_files["z_np_meta"], columns=["key"])["key"].drop_nulls().to_list()
+        if k
+    )
+
+    h1_path = data_path / "splits/panel_policy_fresh.parquet"
+    if h1_path.is_file():
+        h1 = pl.read_parquet(h1_path, columns=["key", "strict_family"])
+        embargo.update(str(k)[:14] for k in h1["key"].drop_nulls().to_list() if k)
+        embargo.update(str(k)[:14] for k in h1["strict_family"].drop_nulls().to_list() if k)
+
+    wfsr_path = data_path / "bench/series-guard/wfsr-tuebingen-v2/held-keys.parquet"
+    if wfsr_path.is_file():
+        embargo.update(
+            str(k)[:14]
+            for k in pl.read_parquet(wfsr_path, columns=["key"])["key"].drop_nulls().to_list()
+            if k
+        )
+
+    np500_meta = data_path / "tmp/c3_writer_next_20261129/phase1_v2/np500_meta.parquet"
+    if np500_meta.is_file():
+        embargo.update(
+            str(k)[:14]
+            for k in pl.read_parquet(np500_meta, columns=["key"])["key"].drop_nulls().to_list()
+            if k
+        )
+
+    np500_q = data_path / "tmp/verifier_20261122/np500/queries.parquet"
+    if np500_q.is_file():
+        cols = pl.scan_parquet(np500_q).collect_schema().names()
+        kcol = "key" if "key" in cols else ("ik14" if "ik14" in cols else None)
+        if kcol is not None:
+            embargo.update(
+                str(k)[:14]
+                for k in pl.read_parquet(np500_q, columns=[kcol])[kcol].drop_nulls().to_list()
+                if k
+            )
+
+    if (data_root / "data/corpus").is_dir():
+        try:
+            from casmi.treecross.bienc import _build_strict_v4_blocked
+
+            strict_bk, _, _, _, _ = _build_strict_v4_blocked(data_root)
+            embargo.update(str(k)[:14] for k in strict_bk if k)
+        except Exception:
+            pass
+
+    try:
+        import casmi.holdout
+
+        ho = casmi.holdout.held_out_keys()
+        if ho:
+            embargo.update(str(k)[:14] for k in ho if k)
+    except Exception:
+        pass
+
+    embargo.discard("")
+    if not embargo:
+        raise ValueError(f"Loaded empty V4 embargo set from {data_path}")
+    return embargo
+
+
+def _lookup_held_metric_keys(smiles_series: pl.Series) -> dict[str, str]:
+    """Read cached canonical ``metric_key`` values from the shared ``MetricKeys`` store."""
+    uniq = smiles_series.drop_nulls().unique()
+    if uniq.len() == 0:
+        return {}
+    held = MetricKeys().held(uniq)
+    if held.height == 0:
+        return {}
+    out: dict[str, str] = {}
+    for smi, key_bytes in held.iter_rows():
+        if key_bytes:
+            out[smi] = key_bytes.decode("ascii") if isinstance(key_bytes, bytes) else str(key_bytes)
+    return out
+
+
 @dataclass(frozen=True)
 class DonorRecord:
     """One candidate core or building-block donor (strictly zero ``pc_sids``)."""
@@ -1041,11 +1254,14 @@ class DonorRecord:
     prior: float
     in_lib: bool
     is_np: bool
+    metric_key: str = ""
     role_mask: int = -1
     e_site_hint: int | None = None
     n_site_hint: int | None = None
     is_hydro_part: bool = False
     only_parent_ik14: str | None = None
+    parent_mkeys: frozenset[str] = frozenset()
+    hydro_min_parents: int = 1
 
 
 class ModularNPIndex:
@@ -1056,64 +1272,231 @@ class ModularNPIndex:
         records: Sequence[DonorRecord],
         spectral_index: SpectralDonorIndex | None = None,
         *,
+        donor_bank: DonorEmbeddingBank | None = None,
         max_per_formula: int = 96,
+        global_exclude_keys: set[str] | frozenset[str] | None = None,
+        global_exclude_formulas: set[str] | frozenset[str] | None = None,
     ) -> None:
         self.spectral_index = spectral_index
+        self.donor_bank = donor_bank
         self.by_formula: dict[str, list[DonorRecord]] = defaultdict(list)
         self.by_ik14: dict[str, DonorRecord] = {}
         self._role_cache: dict[str, int] = {}
+        self._mk_cache: dict[str, str] = {}
+        self._cache_lock = threading.Lock()
+        self._global_exclude_keys: frozenset[str] = frozenset(
+            str(k)[:14] for k in (global_exclude_keys or ()) if k
+        )
+        self._global_exclude_formulas: frozenset[str] | None = (
+            frozenset(global_exclude_formulas) if global_exclude_formulas is not None else None
+        )
 
         dedup: dict[str, DonorRecord] = {}
         for r in records:
-            cur = dedup.get(r.ik14)
-            if cur is None or (cur.is_hydro_part and not r.is_hydro_part) or (
-                cur.is_hydro_part == r.is_hydro_part and r.prior > cur.prior
+            dkey = r.metric_key or r.ik14
+            cur = dedup.get(dkey)
+            if (
+                cur is None
+                or (cur.is_hydro_part and not r.is_hydro_part)
+                or (
+                    cur.is_hydro_part == r.is_hydro_part
+                    and (r.prior > cur.prior or (r.prior == cur.prior and r.smiles < cur.smiles))
+                )
             ):
-                dedup[r.ik14] = r
+                dedup[dkey] = r
 
         for r in dedup.values():
+            if r.metric_key:
+                self.by_ik14[r.metric_key] = r
             self.by_ik14[r.ik14] = r
             self.by_formula[r.formula].append(r)
 
         all_kept: list[DonorRecord] = []
         for fm, lst in list(self.by_formula.items()):
-            lst.sort(key=lambda x: (-x.prior, x.ik14))
+            lst.sort(key=lambda x: (-x.prior, x.metric_key or x.ik14, x.smiles))
             kept = lst[:max_per_formula]
             self.by_formula[fm] = kept
             all_kept.extend(kept)
 
-        all_kept.sort(key=lambda x: x.mass)
+        all_kept.sort(key=lambda x: (x.mass, -x.prior, x.metric_key or x.ik14, x.smiles))
         self.mass_sorted_records: list[DonorRecord] = all_kept
         self.mass_sorted_vals: np.ndarray = np.asarray([r.mass for r in all_kept], dtype=np.float64)
+
+        # Pre-strip global embargo keys from hydrolysis parents once at init so per-query
+        # `_hydro_parent_counts` is O(len(exclude_keys)) instead of scanning 95k global keys.
+        self._hydro_surviving: dict[int, tuple[int, frozenset[str]]] = {}
+        g_excl = self._global_exclude_keys
+        for r in all_kept:
+            if r.is_hydro_part and (r.parent_mkeys or r.only_parent_ik14 is not None):
+                pks = r.parent_mkeys
+                if r.only_parent_ik14 is not None:
+                    pks = pks | {r.only_parent_ik14} if pks else frozenset((r.only_parent_ik14,))
+                n_orig = len(pks)
+                surv = frozenset(k for k in pks if k not in g_excl) if g_excl else pks
+                self._hydro_surviving[id(r)] = (n_orig, surv)
+
+    def get_metric_key(self, rec: DonorRecord) -> str:
+        """Return canonical tautomer ``metric_key`` for ``rec`` (cached / lazy RDKit)."""
+        if rec.metric_key:
+            return rec.metric_key
+        cached = self._mk_cache.get(rec.smiles)
+        if cached is not None:
+            return cached
+        mk = _cached_metric_key(rec.smiles) or rec.ik14
+        with self._cache_lock:
+            self._mk_cache[rec.smiles] = mk
+        return mk
+
+    def bank_key(self, rec: DonorRecord) -> str:
+        """Key used to address ``rec`` in ``DonorEmbeddingBank`` without lazy RDKit calls."""
+        return rec.metric_key or rec.ik14
+
+    def _hydro_parent_counts(
+        self,
+        rec: DonorRecord,
+        exclude_keys: set[str] | frozenset[str],
+    ) -> tuple[int, int]:
+        """Return ``(original_parent_count, remaining_non_excluded_parent_count)`` for a hydrolysis part."""
+        pre = self._hydro_surviving.get(id(rec))
+        if pre is not None:
+            n_orig, surv = pre
+            if not surv or not exclude_keys:
+                return n_orig, len(surv)
+            if len(exclude_keys) <= len(surv):
+                n_hit = sum(1 for k in exclude_keys if k in surv)
+            else:
+                n_hit = sum(1 for k in surv if k in exclude_keys)
+            return n_orig, max(0, len(surv) - n_hit)
+        pks = rec.parent_mkeys
+        if rec.only_parent_ik14 is not None:
+            pks = pks | {rec.only_parent_ik14} if pks else frozenset((rec.only_parent_ik14,))
+        n_orig = len(pks)
+        if n_orig == 0:
+            return 0, 0
+        n_hit = 0
+        if exclude_keys:
+            if len(exclude_keys) <= n_orig:
+                n_hit += sum(1 for k in exclude_keys if k in pks)
+            else:
+                n_hit += sum(1 for k in pks if k in exclude_keys)
+        if self._global_exclude_keys:
+            if len(self._global_exclude_keys) <= n_orig:
+                n_hit += sum(
+                    1 for k in self._global_exclude_keys if k in pks and k not in exclude_keys
+                )
+            else:
+                n_hit += sum(
+                    1 for k in pks if k in self._global_exclude_keys and k not in exclude_keys
+                )
+        return n_orig, max(0, n_orig - n_hit)
+
+    def is_excluded(
+        self,
+        rec: DonorRecord,
+        exclude_keys: set[str] | frozenset[str],
+        *,
+        exclude_formulas: frozenset[str] | None = None,
+    ) -> bool:
+        """Check whether ``rec`` is excluded by canonical ``metric_key``, raw ``ik14``, or
+        exhausted/ineligible hydrolysis parents.
+
+        Uses exact formula conservation under tautomerization so uncached records whose
+        formula cannot match any excluded molecule avoid redundant RDKit tautomerization.
+        """
+        g_excl = self._global_exclude_keys
+        if exclude_keys and rec.ik14 in exclude_keys:
+            return True
+        if g_excl and rec.ik14 in g_excl:
+            return True
+        if exclude_keys or g_excl:
+            if rec.metric_key:
+                mk = rec.metric_key
+                if (exclude_keys and mk in exclude_keys) or (g_excl and mk in g_excl):
+                    return True
+            else:
+                need_excl = bool(exclude_keys) and (
+                    exclude_formulas is None or rec.formula in exclude_formulas
+                )
+                need_g = bool(g_excl) and (
+                    self._global_exclude_formulas is None
+                    or rec.formula in self._global_exclude_formulas
+                )
+                if need_excl or need_g:
+                    mk = self.get_metric_key(rec)
+                    if (exclude_keys and mk in exclude_keys) or (g_excl and mk in g_excl):
+                        return True
+        if rec.is_hydro_part and (rec.parent_mkeys or rec.only_parent_ik14 is not None):
+            _, n_rem = self._hydro_parent_counts(rec, exclude_keys)
+            if n_rem == 0 or n_rem < max(1, rec.hydro_min_parents):
+                return True
+        return False
+
+    def effective_prior(
+        self,
+        rec: DonorRecord,
+        exclude_keys: set[str] | frozenset[str],
+    ) -> float:
+        """Prior of ``rec`` after removing excluded parents from hydrolysis parts."""
+        if rec.is_hydro_part and (rec.parent_mkeys or rec.only_parent_ik14 is not None):
+            n_orig, n_rem = self._hydro_parent_counts(rec, exclude_keys)
+            if n_rem < n_orig:
+                return 0.65 + 0.22 * math.log1p(float(max(n_rem, 0)))
+        return rec.prior
 
     def get_role_mask(self, rec: DonorRecord) -> int:
         if rec.role_mask >= 0:
             return rec.role_mask
-        cached = self._role_cache.get(rec.ik14)
+        ckey = rec.metric_key or rec.ik14
+        cached = self._role_cache.get(ckey)
         if cached is not None:
             return cached
         mol = Chem.MolFromSmiles(rec.smiles)
         mask = compute_role_mask(mol) if mol is not None else 0
-        self._role_cache[rec.ik14] = mask
+        with self._cache_lock:
+            self._role_cache[ckey] = mask
         return mask
 
     def lookup_formula(
         self,
         formula: str,
         *,
-        exclude_ik14s: set[str],
+        exclude_ik14s: set[str] | frozenset[str],
+        exclude_formulas: frozenset[str] | None = None,
         limit: int = 24,
     ) -> list[DonorRecord]:
-        out: list[DonorRecord] = []
-        for r in self.by_formula.get(formula, ()):
-            if r.ik14 in exclude_ik14s:
-                continue
-            if r.only_parent_ik14 is not None and r.only_parent_ik14 in exclude_ik14s:
-                continue
-            out.append(r)
-            if len(out) >= limit:
+        lst = self.by_formula.get(formula, ())
+        if not lst or limit <= 0:
+            return []
+        # Exact branch-and-bound: `lst` is sorted by `-r.prior` and `effective_prior <= r.prior`.
+        survivors: list[tuple[float, DonorRecord]] = []
+        min_kept_prior = -math.inf
+        any_reweighted = False
+        for r in lst:
+            if len(survivors) >= limit and r.prior < min_kept_prior:
                 break
-        return out
+            if self.is_excluded(r, exclude_ik14s, exclude_formulas=exclude_formulas):
+                continue
+            ep = self.effective_prior(r, exclude_ik14s)
+            if ep < r.prior:
+                any_reweighted = True
+            survivors.append((ep, r))
+            if len(survivors) == limit:
+                if any_reweighted:
+                    survivors.sort(
+                        key=lambda item: (-item[0], item[1].metric_key or item[1].ik14, item[1].smiles)
+                    )
+                min_kept_prior = survivors[-1][0]
+            elif len(survivors) > limit:
+                survivors.sort(
+                    key=lambda item: (-item[0], item[1].metric_key or item[1].ik14, item[1].smiles)
+                )
+                del survivors[limit:]
+                min_kept_prior = survivors[-1][0]
+        if not survivors:
+            return []
+        if any_reweighted:
+            survivors.sort(key=lambda item: (-item[0], item[1].metric_key or item[1].ik14, item[1].smiles))
+        return [r for _, r in survivors[:limit]]
 
     def lookup_mass_window(
         self,
@@ -1121,24 +1504,71 @@ class ModularNPIndex:
         *,
         ppm: float = 15.0,
         min_da: float = 0.008,
-        exclude_ik14s: set[str],
+        exclude_ik14s: set[str] | frozenset[str],
+        exclude_formulas: frozenset[str] | None = None,
+        complement_target_vec: tuple[int, ...] | None = None,
         limit: int = 24,
     ) -> list[DonorRecord]:
-        if len(self.mass_sorted_vals) == 0 or target_mass < 30.0:
+        if len(self.mass_sorted_vals) == 0 or target_mass < 30.0 or limit <= 0:
             return []
         tol = max(min_da, target_mass * ppm * 1e-6)
         lo = int(np.searchsorted(self.mass_sorted_vals, target_mass - tol, side="left"))
         hi = int(np.searchsorted(self.mass_sorted_vals, target_mass + tol, side="right"))
         if hi <= lo:
             return []
-        cands = [
-            r
-            for r in self.mass_sorted_records[lo:hi]
-            if r.ik14 not in exclude_ik14s
-            and (r.only_parent_ik14 is None or r.only_parent_ik14 not in exclude_ik14s)
-        ]
-        cands.sort(key=lambda r: -r.prior)
-        return cands[:limit]
+        # Pre-filter by exact O(1) complementary-formula availability BEFORE sorting or
+        # calling `is_excluded` (eliminates ~98.5% of dead-end PubChem rows & RDKit work!).
+        raw_slice = self.mass_sorted_records[lo:hi]
+        if complement_target_vec is not None:
+            valid_fms: dict[str, bool] = {}
+            by_fm = self.by_formula
+            filtered: list[DonorRecord] = []
+            for r in raw_slice:
+                ok = valid_fms.get(r.formula)
+                if ok is None:
+                    bv = vec_sub(complement_target_vec, r.formula_vec)
+                    bfm = vec_to_hill(bv) if bv is not None else None
+                    ok = bfm is not None and bfm in by_fm
+                    valid_fms[r.formula] = ok
+                if ok:
+                    filtered.append(r)
+            if not filtered:
+                return []
+            raw_slice = filtered
+        # Sort window by upper-bound prior FIRST so branch-and-bound inspects only top candidates
+        window = sorted(
+            raw_slice,
+            key=lambda r: (-r.prior, r.metric_key or r.ik14, r.smiles),
+        )
+        survivors: list[tuple[float, DonorRecord]] = []
+        min_kept_prior = -math.inf
+        any_reweighted = False
+        for r in window:
+            if len(survivors) >= limit and r.prior < min_kept_prior:
+                break
+            if self.is_excluded(r, exclude_ik14s, exclude_formulas=exclude_formulas):
+                continue
+            ep = self.effective_prior(r, exclude_ik14s)
+            if ep < r.prior:
+                any_reweighted = True
+            survivors.append((ep, r))
+            if len(survivors) == limit:
+                if any_reweighted:
+                    survivors.sort(
+                        key=lambda item: (-item[0], item[1].metric_key or item[1].ik14, item[1].smiles)
+                    )
+                min_kept_prior = survivors[-1][0]
+            elif len(survivors) > limit:
+                survivors.sort(
+                    key=lambda item: (-item[0], item[1].metric_key or item[1].ik14, item[1].smiles)
+                )
+                del survivors[limit:]
+                min_kept_prior = survivors[-1][0]
+        if not survivors:
+            return []
+        if any_reweighted:
+            survivors.sort(key=lambda item: (-item[0], item[1].metric_key or item[1].ik14, item[1].smiles))
+        return [r for _, r in survivors[:limit]]
 
     @classmethod
     def load_default(
@@ -1148,22 +1578,79 @@ class ModularNPIndex:
         min_pc_lit: int = 2,
         include_hydro_parts: bool = True,
         max_per_formula: int = 96,
-        global_exclude_ik14s: set[str] | None = None,
+        v4_clean: bool = True,
+        v4_embargo_keys: set[str] | frozenset[str] | None = None,
+        global_exclude_keys: set[str] | frozenset[str] | None = None,
+        global_exclude_ik14s: set[str] | frozenset[str] | None = None,
+        allow_degraded: bool = False,
     ) -> ModularNPIndex:
         """Load open curated DB (COCONUT|LOTUS|pc_literature>=min_pc_lit, ZERO pc_sids)
         + strictly V4-clean ``library_open_v2`` donor store (379,638 keys + peak CSR)
-        + optional V4-clean hydrolyzed building-block parts."""
+        + optional V4-clean hydrolyzed building-block parts.
+
+        By default (``v4_clean=True``), loads and verifies the full V4 embargo set BEFORE
+        indexing any library/DB structures or deriving hydrolysis parts, and raises
+        ``FileNotFoundError`` on missing required assets unless ``allow_degraded=True``.
+        """
         data_path = Path(data_dir)
-        excl = global_exclude_ik14s or set()
-        records: list[DonorRecord] = []
+        excl: set[str] = set()
+        if v4_clean:
+            if v4_embargo_keys is None:
+                embargo = load_v4_embargo_keys(data_path)
+            else:
+                embargo = {str(k)[:14] for k in v4_embargo_keys if k}
+                if not embargo:
+                    raise ValueError("v4_clean=True requires a non-empty verified V4 embargo set")
+            excl.update(embargo)
+        if global_exclude_keys:
+            excl.update(str(k)[:14] for k in global_exclude_keys if k)
+        if global_exclude_ik14s:
+            excl.update(str(k)[:14] for k in global_exclude_ik14s if k)
 
         dstore = data_path / "cache/specgen_v4_donor_store_v4clean"
+        dstore_req = (
+            dstore / "donor_keys.parquet",
+            dstore / "donor_cc_off.npy",
+            dstore / "donor_cc_mz.npy",
+            dstore / "donor_cc_w.npy",
+            dstore / "donor_mass.npy",
+        )
         lib_st_path = data_path / "library_open_v2/structures.parquet"
-        spec_index: SpectralDonorIndex | None = None
-        v4_ik14s: set[str] = set()
-        v4_smiles_set: set[str] = set()
+        db_path = data_path / "db/structures.parquet"
+        hyd_dir = data_path / "cache/rdkit-2026.03.3/hydrolysis_11c0c43a7547"
+        hyd_files = sorted(hyd_dir.glob("*.parquet")) if hyd_dir.is_dir() else []
 
-        if dstore.is_dir() and lib_st_path.is_file():
+        missing_assets: list[str] = []
+        dstore_ok = dstore.is_dir() and all(p.is_file() for p in dstore_req)
+        if not dstore_ok:
+            missing_assets.append(f"donor_store ({dstore})")
+        if not lib_st_path.is_file():
+            missing_assets.append(f"library_structures ({lib_st_path})")
+        if not db_path.is_file():
+            missing_assets.append(f"curated_db ({db_path})")
+        if include_hydro_parts and not hyd_files:
+            missing_assets.append(f"hydrolysis_cache ({hyd_dir})")
+
+        if missing_assets:
+            if not allow_degraded:
+                raise FileNotFoundError(
+                    "Missing required ModularNPIndex asset(s) (pass allow_degraded=True to opt in): "
+                    + ", ".join(missing_assets)
+                )
+            warnings.warn(
+                "ModularNPIndex.load_default running in degraded mode; missing: "
+                + ", ".join(missing_assets),
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
+        records: list[DonorRecord] = []
+        spec_index: SpectralDonorIndex | None = None
+        v4_keys: set[str] = set()
+        parent_smiles_to_mk: dict[str, str] = {}
+        resolve_small_db = False
+
+        if dstore_ok and lib_st_path.is_file():
             dk = pl.read_parquet(dstore / "donor_keys.parquet", columns=["donor_idx", "key", "mass"]).sort(
                 "donor_idx"
             )
@@ -1171,30 +1658,43 @@ class ModularNPIndex:
                 lib_st_path, columns=["key", "smiles", "formula", "mass", "n_spectra"]
             ).unique("key", keep="first")
             joined = dk.join(lib_st, on="key", how="left", suffix="_lib")
-            donor_ik14_list = [str(k)[:14] for k in joined["key"].to_list()]
-            v4_ik14s = set(donor_ik14_list)
+            held_lib_mk = _lookup_held_metric_keys(joined["smiles"])
 
+            raw_keys = [str(k)[:14] for k in joined["key"].to_list()]
+            smiles_list = joined["smiles"].to_list()
+            donor_mk_list: list[str] = []
+            for rk, smi in zip(raw_keys, smiles_list, strict=True):
+                mk_val = held_lib_mk.get(smi, "") if smi else ""
+                if not mk_val and smi and len(raw_keys) <= 2000:
+                    mk_val = _cached_metric_key(smi) or rk
+                donor_mk_list.append(mk_val or rk)
+
+            # Mask excluded donors in spectral index by setting their key/ik14 to excluded markers
+            # AND filtering at retrieval time via global_exclude_keys.
             cc_off = np.load(dstore / "donor_cc_off.npy", mmap_mode="r")
             cc_mz = np.load(dstore / "donor_cc_mz.npy", mmap_mode="r")
             cc_w = np.load(dstore / "donor_cc_w.npy", mmap_mode="r")
             d_mass = np.load(dstore / "donor_mass.npy", mmap_mode="r")
             spec_index = SpectralDonorIndex(
-                donor_ik14=donor_ik14_list,
+                donor_ik14=raw_keys,
+                donor_metric_key=donor_mk_list,
                 donor_mass=d_mass,
                 cc_off=cc_off,
                 cc_mz=cc_mz,
                 cc_w=cc_w,
             )
 
-            for r in joined.iter_rows(named=True):
+            for r, mk_val in zip(joined.iter_rows(named=True), donor_mk_list, strict=True):
                 smi = r["smiles"]
                 fm = r["formula"]
                 if not smi or not fm:
                     continue
                 ik = str(r["key"])[:14]
-                if ik in excl:
+                if ik in excl or mk_val in excl:
                     continue
-                v4_smiles_set.add(smi)
+                v4_keys.add(ik)
+                v4_keys.add(mk_val)
+                parent_smiles_to_mk[smi] = mk_val
                 fv = formula_to_vec(fm)
                 if fv is None:
                     continue
@@ -1210,11 +1710,10 @@ class ModularNPIndex:
                         prior=prior,
                         in_lib=True,
                         is_np=False,
+                        metric_key=mk_val,
                     )
                 )
 
-        db_path = data_path / "db/structures.parquet"
-        db_np_smiles_set: set[str] = set()
         if db_path.is_file():
             db_df = (
                 pl.scan_parquet(db_path)
@@ -1240,17 +1739,25 @@ class ModularNPIndex:
                 )
                 .collect()
             )
+            held_db_mk = _lookup_held_metric_keys(db_df["smiles"])
+            resolve_small_db = db_df.height <= 2000
+
             for r in db_df.iter_rows(named=True):
-                ik = str(r["ik14"])
+                ik = str(r["ik14"])[:14]
                 if not ik or ik in excl:
                     continue
                 smi = r["smiles"]
                 fm = r["formula"]
                 if not smi or not fm:
                     continue
+                mk_val = held_db_mk.get(smi, "")
+                if not mk_val and resolve_small_db:
+                    mk_val = _cached_metric_key(smi) or ik
+                if mk_val and mk_val in excl:
+                    continue
                 is_np = bool(r["in_coconut"] or r["in_lotus"])
                 if is_np:
-                    db_np_smiles_set.add(smi)
+                    parent_smiles_to_mk[smi] = mk_val  # empty "" resolved before hydrolysis below
                 fv = formula_to_vec(fm)
                 if fv is None:
                     continue
@@ -1258,7 +1765,7 @@ class ModularNPIndex:
                 syn = float(r["pc_synonyms"] or 0)
                 org = float(r["coconut_organisms"] or 0) + float(r["lotus_organisms"] or 0)
                 npl = float(r["np_likeness"] or 0.0)
-                in_lib = ik in v4_ik14s
+                in_lib = (ik in v4_keys) or (bool(mk_val) and mk_val in v4_keys)
                 prior = (
                     (1.50 if is_np else 0.40)
                     + (0.75 if in_lib else 0.0)
@@ -1277,70 +1784,105 @@ class ModularNPIndex:
                         prior=prior,
                         in_lib=in_lib,
                         is_np=is_np,
+                        metric_key=mk_val,
                     )
                 )
 
-        if include_hydro_parts:
-            hyd_dir = data_path / "cache/rdkit-2026.03.3/hydrolysis_11c0c43a7547"
-            hyd_files = sorted(hyd_dir.glob("*.parquet")) if hyd_dir.is_dir() else []
-            if hyd_files:
-                allowed_parents = v4_smiles_set | db_np_smiles_set
-                hyd = pl.read_parquet(hyd_files[0]).filter(
-                    (pl.col("kind").list.len() > 0) & pl.col("smiles").is_in(list(allowed_parents))
-                )
-                e_counts = (
-                    hyd.select(pl.col("e_smiles").explode().alias("psmi"))
-                    .drop_nulls()
-                    .group_by("psmi")
-                    .len()
-                    .filter(pl.col("len") >= 2)
-                )
-                n_counts = (
-                    hyd.select(pl.col("n_smiles").explode().alias("psmi"))
-                    .drop_nulls()
-                    .group_by("psmi")
-                    .len()
-                    .filter(pl.col("len") >= 2)
-                )
-                existing_smiles = {r.smiles for r in records}
-                top_parts = (
-                    pl.concat([e_counts, n_counts])
-                    .group_by("psmi")
-                    .agg(pl.col("len").sum().alias("freq"))
-                    .filter(~pl.col("psmi").is_in(list(existing_smiles)))
-                    .sort("freq", descending=True)
-                    .head(20000)
-                )
-                for psmi, freq in top_parts.iter_rows():
-                    mol = Chem.MolFromSmiles(psmi)
-                    if mol is None:
-                        continue
-                    Chem.RemoveStereochemistry(mol)
-                    fm = CalcMolFormula(mol)
-                    fv = formula_to_vec(fm)
-                    if fv is None:
-                        continue
-                    ik = Chem.MolToInchiKey(mol)[:14]
-                    if not ik or ik in excl:
-                        continue
-                    mass = float(ExactMolWt(mol))
-                    if mass < 32.0 or mass > 850.0:
-                        continue
-                    records.append(
-                        DonorRecord(
-                            ik14=ik,
-                            smiles=psmi,
-                            formula=fm,
-                            formula_vec=fv,
-                            mass=mass,
-                            prior=0.65 + 0.22 * math.log1p(float(freq)),
-                            in_lib=False,
-                            is_np=True,
-                            is_hydro_part=True,
+        if include_hydro_parts and hyd_files and parent_smiles_to_mk:
+            hyd_raw = pl.read_parquet(hyd_files[0]).filter(
+                (pl.col("kind").list.len() > 0) & pl.col("smiles").is_in(list(parent_smiles_to_mk.keys()))
+            )
+            if hyd_raw.height > 0:
+                # Only allow parents with verified canonical metric_key (zero unkeyed tautomer
+                # leakage into hydrolysis). Small fixtures (<= 2000 rows) resolve via RDKit;
+                # production loads use the shared MetricKeys cache (99.2% coverage) with 0 RDKit wait.
+                valid_parent_map: dict[str, str] = {}
+                for psmi_parent in hyd_raw["smiles"].unique().to_list():
+                    pmk = parent_smiles_to_mk.get(psmi_parent, "")
+                    if not pmk and resolve_small_db:
+                        pmk = _cached_metric_key(psmi_parent) or ""
+                    if pmk and pmk not in excl:
+                        valid_parent_map[psmi_parent] = pmk
+
+                if valid_parent_map:
+                    pmap_df = pl.DataFrame(
+                        {
+                            "smiles": list(valid_parent_map.keys()),
+                            "parent_mk": list(valid_parent_map.values()),
+                        }
+                    )
+                    hyd = hyd_raw.join(pmap_df, on="smiles", how="inner")
+                    e_pairs = (
+                        hyd.select(pl.col("parent_mk"), pl.col("e_smiles").alias("psmi"))
+                        .explode("psmi", empty_as_null=True)
+                        .drop_nulls()
+                    )
+                    n_pairs = (
+                        hyd.select(pl.col("parent_mk"), pl.col("n_smiles").alias("psmi"))
+                        .explode("psmi", empty_as_null=True)
+                        .drop_nulls()
+                    )
+                    existing_smiles = {r.smiles for r in records}
+                    existing_mkeys = {r.metric_key for r in records if r.metric_key}
+                    top_parts = (
+                        pl.concat([e_pairs, n_pairs])
+                        .filter(~pl.col("psmi").is_in(list(existing_smiles)))
+                        .unique(subset=["psmi", "parent_mk"])
+                        .group_by("psmi")
+                        .agg(
+                            pl.col("parent_mk").sort().alias("parent_mkeys"),
+                            pl.len().alias("n_parents"),
                         )
+                        .filter(pl.col("n_parents") >= 2)
+                        .sort(["n_parents", "psmi"], descending=[True, False])
+                        .head(20000)
                     )
+                    held_part_mk = _lookup_held_metric_keys(top_parts["psmi"])
+                    resolve_small_parts = top_parts.height <= 2000
+                    for psmi, parent_mkeys_list, n_parents in top_parts.iter_rows():
+                        mol = Chem.MolFromSmiles(psmi)
+                        if mol is None:
+                            continue
+                        Chem.RemoveStereochemistry(mol)
+                        fm = CalcMolFormula(mol)
+                        fv = formula_to_vec(fm)
+                        if fv is None:
+                            continue
+                        ik = Chem.MolToInchiKey(mol)[:14]
+                        if not ik or ik in excl:
+                            continue
+                        mk_val = held_part_mk.get(psmi, "")
+                        if not mk_val and resolve_small_parts:
+                            mk_val = _cached_metric_key(psmi) or ik
+                        if mk_val and (mk_val in excl or mk_val in existing_mkeys):
+                            continue
+                        mass = float(ExactMolWt(mol))
+                        if mass < 32.0 or mass > 850.0:
+                            continue
+                        pmk_set = frozenset(parent_mkeys_list)
+                        records.append(
+                            DonorRecord(
+                                ik14=ik,
+                                smiles=psmi,
+                                formula=fm,
+                                formula_vec=fv,
+                                mass=mass,
+                                prior=0.65 + 0.22 * math.log1p(float(n_parents)),
+                                in_lib=False,
+                                is_np=True,
+                                metric_key=mk_val,
+                                is_hydro_part=True,
+                                parent_mkeys=pmk_set,
+                                hydro_min_parents=2,
+                            )
+                        )
 
-        return cls(records, spectral_index=spec_index, max_per_formula=max_per_formula)
+        return cls(
+            records,
+            spectral_index=spec_index,
+            max_per_formula=max_per_formula,
+            global_exclude_keys=excl,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1387,10 +1929,12 @@ class ModularNPConfig:
     lane1_quota: int = 16
     lane2_quota: int = 16
     top_subspec_donors: int = 64
+    top_retriever_donors: int = 128
     top_cleavage_peaks: int = 24
     max_formulas: int = 3
     min_formula_prob: float = 0.08
     confident_top1_prob: float = 0.85
+    resolve_output_metric_key: bool = True
 
 
 def _merge_query_scans(scans: Sequence[QueryScan], polarity: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1529,13 +2073,16 @@ def assemble_lane1_tailoring(
     index: ModularNPIndex,
     *,
     exclude_ik14s: set[str],
+    exclude_formulas: frozenset[str] | None = None,
     subspec_hits: list[tuple[int, float]],
     q_mz_sorted: np.ndarray,
     q_sw_sorted: np.ndarray,
     primary_pol: int,
     cfg: ModularNPConfig,
+    ret_nuc_hits: Sequence[tuple[str, float]] = (),
+    z_nuc: np.ndarray | None = None,
 ) -> list[ModularCandidate]:
-    """Lane 1: Neutral-Loss Ladder + Sub-Spectrum Analog Core Lookup + Site-Constrained Tailoring."""
+    """Lane 1: Neutral-Loss Ladder + Sub-Spectrum / Cross-Modal Retriever Core Lookup + Tailoring."""
     t_vec = formula_to_vec(target_formula)
     if t_vec is None:
         return []
@@ -1543,18 +2090,18 @@ def assemble_lane1_tailoring(
 
     nl_evidence = _detect_nl_ladders(scans, t_mass, cfg)
     spec_idx = index.spectral_index
+    bank = index.donor_bank if z_nuc is not None else None
 
     scored_plans: list[tuple[DonorRecord, tuple[TailoringBlock, ...], float, str, bool]] = []
     seen_plan: set[tuple[str, tuple[str, ...]]] = set()
 
-    # Path 1A: Sub-spectrum library analog directly matches T - delta(1 or 2 tailoring blocks)
-    if spec_idx is not None and subspec_hits:
-        for didx, sub_sc in subspec_hits:
-            ik = spec_idx.donor_ik14[didx]
-            if ik in exclude_ik14s:
+    # Path 1A-Ret: Cross-modal Conjugate-MS2 -> Free-Core retriever hits matching T - delta(1..2 blocks)
+    if bank is not None and ret_nuc_hits:
+        for mk_ret, ret_sc in ret_nuc_hits:
+            if ret_sc <= 0.05:
                 continue
-            rec = index.by_ik14.get(ik)
-            if rec is None or rec.is_hydro_part:
+            rec = index.by_ik14.get(mk_ret)
+            if rec is None or rec.is_hydro_part or index.is_excluded(rec, exclude_ik14s):
                 continue
             diff = vec_sub(t_vec, rec.formula_vec)
             if diff is None:
@@ -1562,26 +2109,67 @@ def assemble_lane1_tailoring(
             paths = _DELTA_TO_PATHS.get(diff)
             if not paths:
                 continue
-            cos_d, cos_s = spec_idx.score_donor_cosine(
-                ik, q_mz_sorted, q_sw_sorted, primary_pol, mass_shift=t_mass - rec.mass
-            )
+            rkey = index.bank_key(rec)
+            cos_d = cos_s = 0.0
+            if spec_idx is not None and rec.in_lib:
+                cos_d, cos_s = spec_idx.score_donor_cosine(
+                    rkey, q_mz_sorted, q_sw_sorted, primary_pol, mass_shift=t_mass - rec.mass
+                )
+            eff_prior = index.effective_prior(rec, exclude_ik14s)
             for blk_tuple in paths[:2]:
                 pnames = tuple(b.name for b in blk_tuple)
-                if (ik, pnames) in seen_plan:
+                if (rkey, pnames) in seen_plan:
                     continue
-                seen_plan.add((ik, pnames))
+                seen_plan.add((rkey, pnames))
+                nl_sc, c_flag = nl_evidence.get(pnames, (0.0, False))
+                total_sc = (
+                    4.2 * max(0.0, ret_sc)
+                    + 2.6 * (cos_d + 0.85 * cos_s)
+                    + 0.85 * nl_sc
+                    + 0.25 * eff_prior
+                    + 0.5 * math.log(max(formula_prob, 1e-4))
+                )
+                scored_plans.append((rec, blk_tuple, total_sc, "lane1_retriever", c_flag))
+
+    # Path 1A: Sub-spectrum library analog directly matches T - delta(1 or 2 tailoring blocks)
+    if spec_idx is not None and subspec_hits:
+        for didx, sub_sc in subspec_hits:
+            mk = spec_idx.donor_metric_key[didx]
+            ik = spec_idx.donor_ik14[didx]
+            rec = index.by_ik14.get(mk) or index.by_ik14.get(ik)
+            if rec is None or rec.is_hydro_part or index.is_excluded(rec, exclude_ik14s):
+                continue
+            diff = vec_sub(t_vec, rec.formula_vec)
+            if diff is None:
+                continue
+            paths = _DELTA_TO_PATHS.get(diff)
+            if not paths:
+                continue
+            rkey = index.bank_key(rec)
+            cos_d, cos_s = spec_idx.score_donor_cosine(
+                rkey, q_mz_sorted, q_sw_sorted, primary_pol, mass_shift=t_mass - rec.mass
+            )
+            ret_bonus = 3.6 * max(0.0, bank.score_key(z_nuc, rkey)) if (bank is not None and z_nuc is not None) else 0.0
+            eff_prior = index.effective_prior(rec, exclude_ik14s)
+            for blk_tuple in paths[:2]:
+                pnames = tuple(b.name for b in blk_tuple)
+                if (rkey, pnames) in seen_plan:
+                    continue
+                seen_plan.add((rkey, pnames))
                 nl_sc, c_flag = nl_evidence.get(pnames, (0.0, False))
                 total_sc = (
                     3.2 * (cos_d + 0.85 * cos_s)
                     + 1.3 * sub_sc
+                    + ret_bonus
                     + 0.80 * nl_sc
-                    + 0.30 * rec.prior
+                    + 0.30 * eff_prior
                     + 0.5 * math.log(max(formula_prob, 1e-4))
                 )
                 scored_plans.append((rec, blk_tuple, total_sc, "lane1_analog", c_flag))
 
     # Path 1B: Observed neutral-loss ladders -> core formula lookup in open DB + library
     ranked_nl = sorted(nl_evidence.items(), key=lambda x: -x[1][0])[:16]
+    core_limit = 48 if bank is not None else 24
     for pnames, (nl_sc, c_flag) in ranked_nl:
         blks = tuple(BLOCK_BY_NAME[n] for n in pnames)
         delta_v = blks[0].delta_vec if len(blks) == 1 else vec_add(blks[0].delta_vec, blks[1].delta_vec)
@@ -1591,37 +2179,48 @@ def assemble_lane1_tailoring(
         core_formula = vec_to_hill(core_vec)
         if core_formula is None:
             continue
-        cores = index.lookup_formula(core_formula, exclude_ik14s=exclude_ik14s, limit=24)
+        cores = index.lookup_formula(
+            core_formula, exclude_ik14s=exclude_ik14s, exclude_formulas=exclude_formulas, limit=core_limit
+        )
         if not cores:
             continue
+        core_ret_scores = (
+            bank.score_keys(z_nuc, [index.bank_key(r) for r in cores])
+            if (bank is not None and z_nuc is not None)
+            else None
+        )
         path_scored: list[tuple[DonorRecord, float]] = []
-        for rec in cores:
+        for c_i, rec in enumerate(cores):
             if rec.is_hydro_part or rec.mass < 90.0:
                 continue
-            if (rec.ik14, pnames) in seen_plan:
+            rkey = index.bank_key(rec)
+            if (rkey, pnames) in seen_plan:
                 continue
             cos_d = cos_s = 0.0
             if spec_idx is not None and rec.in_lib:
                 cos_d, cos_s = spec_idx.score_donor_cosine(
-                    rec.ik14, q_mz_sorted, q_sw_sorted, primary_pol, mass_shift=t_mass - rec.mass
+                    rkey, q_mz_sorted, q_sw_sorted, primary_pol, mass_shift=t_mass - rec.mass
                 )
+            ret_sc = float(core_ret_scores[c_i]) if core_ret_scores is not None else 0.0
+            eff_prior = index.effective_prior(rec, exclude_ik14s)
             total_sc = (
                 3.0 * (cos_d + 0.85 * cos_s)
+                + 3.6 * max(0.0, ret_sc)
                 + 0.85 * nl_sc
-                + 0.38 * rec.prior
+                + 0.38 * eff_prior
                 + 0.5 * math.log(max(formula_prob, 1e-4))
             )
             path_scored.append((rec, total_sc))
-        path_scored.sort(key=lambda x: -x[1])
+        path_scored.sort(key=lambda x: (-x[1], x[0].metric_key or x[0].ik14, x[0].smiles))
         # Soft-cap per NL path so one noisy loss cannot crowd out other ladders
         for rec, total_sc in path_scored[: cfg.max_cores_per_nl_path]:
-            seen_plan.add((rec.ik14, pnames))
+            seen_plan.add((index.bank_key(rec), pnames))
             scored_plans.append((rec, blks, total_sc, "lane1_nl", c_flag))
 
     scored_plans.sort(key=lambda x: -x[2])
 
     out: list[ModularCandidate] = []
-    seen_mk: set[str] = set()
+    seen_smi: set[str] = set()
     for rec, blks, plan_sc, lane_lbl, c_flag in scored_plans[:24]:
         cap = cfg.max_sites_per_core_1step if len(blks) == 1 else cfg.max_sites_per_core_2step
         prods = enumerate_tailoring_products(
@@ -1630,17 +2229,18 @@ def assemble_lane1_tailoring(
             target_formula,
             allow_c_glycoside=c_flag,
             max_products=cap,
+            compute_metric_key=False,
         )
         pstr = "+".join(b.name for b in blks)
-        for smi, mk, sprio in prods:
-            if mk in seen_mk:
+        for smi, _, sprio in prods:
+            if smi in seen_smi:
                 continue
-            seen_mk.add(mk)
+            seen_smi.add(smi)
             out.append(
                 ModularCandidate(
                     smiles=smi,
-                    metric_key=mk,
-                    ik14=mk[:14],
+                    metric_key="",
+                    ik14="",
                     formula=target_formula,
                     score=plan_sc + 0.25 * sprio,
                     lane=lane_lbl,
@@ -1652,14 +2252,33 @@ def assemble_lane1_tailoring(
     return out
 
 
-def _cleavage_evidence_score(
+def _match_peak_with_mz(
+    mz: np.ndarray, rel: np.ndarray, target_mz: float, ppm: float, min_da: float
+) -> tuple[float, float]:
+    """Return ``(max_rel_intensity, matched_peak_mz)`` within tolerance, or ``(0.0, 0.0)``."""
+    if len(mz) == 0 or target_mz < 35.0:
+        return 0.0, 0.0
+    tol = max(min_da, target_mz * ppm * 1e-6)
+    lo = int(np.searchsorted(mz, target_mz - tol, side="left"))
+    hi = int(np.searchsorted(mz, target_mz + tol, side="right"))
+    if hi <= lo:
+        return 0.0, 0.0
+    best_i = lo + int(np.argmax(rel[lo:hi]))
+    return float(rel[best_i]), float(mz[best_i])
+
+
+def _cleavage_evidence_peaks(
     scans_sorted: Sequence[tuple[np.ndarray, np.ndarray, float, int]],
     target_mass: float,
     piece_mass: float,
     cfg: ModularNPConfig,
-) -> float:
-    """Measure MS2 cleavage ion or neutral-loss support for a hydrolyzed donor of mass ``piece_mass``."""
-    best = 0.0
+) -> list[tuple[float, int, float]]:
+    """Measure MS2 cleavage ion or neutral-loss support with observed peak identities.
+
+    Returns deduplicated ``(score, polarity, matched_mz)`` entries so complementary pieces
+    can verify distinct observed peak support instead of double-counting one peak.
+    """
+    by_peak: dict[tuple[int, int], tuple[float, int, float]] = {}
     for mz, rel, pmz, pol in scans_sorted:
         ref_pmz = target_mass + (PROTON if pol >= 0 else -PROTON)
         if pol >= 0:
@@ -1679,12 +2298,54 @@ def _cleavage_evidence_score(
                 (ref_pmz - piece_mass, 0.85),
             )
         for tmz, w in targets:
-            r = _match_peak_rel(mz, rel, tmz, cfg.nl_ppm, cfg.nl_min_da)
+            r, matched_mz = _match_peak_with_mz(mz, rel, tmz, cfg.nl_ppm, cfg.nl_min_da)
             if r >= cfg.min_rel_peak:
                 sc = w * (0.8 + 1.5 * math.sqrt(r))
-                if sc > best:
-                    best = sc
-    return best
+                pk_key = (pol, int(round(matched_mz / 0.01)))
+                cur = by_peak.get(pk_key)
+                if cur is None or sc > cur[0]:
+                    by_peak[pk_key] = (sc, pol, matched_mz)
+    return sorted(by_peak.values(), key=lambda x: -x[0])
+
+
+def _peaks_are_distinct(
+    pol_a: int, mz_a: float, pol_b: int, mz_b: float, cfg: ModularNPConfig
+) -> bool:
+    """Return True iff two matched peaks represent distinct observed ions."""
+    if pol_a != pol_b:
+        return True
+    tol = 2.0 * max(cfg.nl_min_da, max(mz_a, mz_b) * cfg.nl_ppm * 1e-6)
+    return abs(mz_a - mz_b) > tol
+
+
+def _resolve_pair_cleavage_support(
+    ev_a: Sequence[tuple[float, int, float]],
+    ev_b: Sequence[tuple[float, int, float]],
+    cfg: ModularNPConfig,
+) -> tuple[float, float, bool]:
+    """Resolve ``(cl_a, cl_b, has_distinct_two_piece_support)`` for a complementary pair.
+
+    Requires distinct observed peak support for both pieces before setting
+    ``has_distinct_two_piece_support=True`` and avoids double-counting a single shared peak.
+    """
+    best_pair_obj = -1.0
+    best_pair = (0.0, 0.0)
+    for sc_a, pol_a, mz_a in ev_a:
+        for sc_b, pol_b, mz_b in ev_b:
+            if _peaks_are_distinct(pol_a, mz_a, pol_b, mz_b, cfg):
+                obj = 0.45 * sc_a + 0.75 * sc_b
+                if obj > best_pair_obj:
+                    best_pair_obj = obj
+                    best_pair = (sc_a, sc_b)
+    if best_pair_obj >= 0.0:
+        return best_pair[0], best_pair[1], True
+
+    best_a = ev_a[0][0] if ev_a else 0.0
+    best_b = ev_b[0][0] if ev_b else 0.0
+    if best_a > 0.0 and best_b > 0.0:
+        # Both pieces only matched the exact same observed ion; credit it once, never twice.
+        return best_a, 0.0, False
+    return best_a, best_b, False
 
 
 def assemble_lane2_conjugates(
@@ -1694,10 +2355,15 @@ def assemble_lane2_conjugates(
     index: ModularNPIndex,
     *,
     exclude_ik14s: set[str],
+    exclude_formulas: frozenset[str] | None = None,
     subspec_hits: list[tuple[int, float]],
     merged_by_pol: Mapping[int, tuple[np.ndarray, np.ndarray, np.ndarray]],
     primary_pol: int,
     cfg: ModularNPConfig,
+    ret_elec_hits: Sequence[tuple[str, float]] = (),
+    ret_nuc_hits: Sequence[tuple[str, float]] = (),
+    z_elec: np.ndarray | None = None,
+    z_nuc: np.ndarray | None = None,
 ) -> list[ModularCandidate]:
     """Lane 2: Two-Donor Complementary Piece Completion for Amide / Ester / Acetal Conjugates."""
     t_vec = formula_to_vec(target_formula)
@@ -1706,6 +2372,7 @@ def assemble_lane2_conjugates(
     t_plus_h2o = vec_add(t_vec, _H2O_VEC)
     t_mass = float(formula_mass(parse_formula(target_formula) or {}))
     spec_idx = index.spectral_index
+    bank = index.donor_bank if (z_elec is not None and z_nuc is not None) else None
     q_mz_p, _, q_sw_p = merged_by_pol[primary_pol]
 
     # Pre-sort scan arrays once per query for fast cleavage-evidence lookup
@@ -1721,26 +2388,85 @@ def assemble_lane2_conjugates(
             (sc.mz[ord_i].astype(np.float64), (sc.intensity[ord_i] / mx).astype(np.float32), float(sc.precursor_mz), sc.polarity)
         )
 
-    anchor_scores: dict[str, tuple[DonorRecord, float, str]] = {}
+    anchor_by_src: dict[str, dict[str, tuple[DonorRecord, float, str]]] = {
+        "lane2_analog": {},
+        "lane2_cleavage": {},
+        "lane2_retriever": {},
+    }
 
     def _add_anchor(rec: DonorRecord, sc: float, src: str) -> None:
-        if rec.ik14 in exclude_ik14s or rec.mass < 32.0 or rec.mass >= t_mass - 25.0:
+        if rec.mass < 32.0 or rec.mass >= t_mass - 25.0:
             return
-        cur = anchor_scores.get(rec.ik14)
+        # O(1) dead-end veto BEFORE `is_excluded`: anchor MUST have a complementary formula in index
+        b_v = vec_sub(t_plus_h2o, rec.formula_vec)
+        if b_v is None:
+            return
+        b_fm = vec_to_hill(b_v)
+        if b_fm is None or b_fm not in index.by_formula:
+            return
+        if index.is_excluded(rec, exclude_ik14s, exclude_formulas=exclude_formulas):
+            return
+        rkey = index.bank_key(rec)
+        bucket = anchor_by_src[src]
+        cur = bucket.get(rkey)
         if cur is None or sc > cur[1]:
-            anchor_scores[rec.ik14] = (rec, sc, src)
+            bucket[rkey] = (rec, sc, src)
+
+    subspec_map: dict[str, float] = {}
+    cos_cache: dict[str, float] = {}
+    ret_e_cache: dict[str, float] = {}
+    ret_n_cache: dict[str, float] = {}
+
+    def _ret_scores(rkey: str) -> tuple[float, float]:
+        if bank is None or z_elec is None or z_nuc is None:
+            return 0.0, 0.0
+        re_v = ret_e_cache.get(rkey)
+        if re_v is None:
+            re_v = bank.score_key(z_elec, rkey)
+            rn_v = bank.score_key(z_nuc, rkey)
+            ret_e_cache[rkey] = re_v
+            ret_n_cache[rkey] = rn_v
+        else:
+            rn_v = ret_n_cache[rkey]
+        return re_v, rn_v
+
+    def _cos_cached(rec: DonorRecord) -> float:
+        if spec_idx is None or not rec.in_lib:
+            return 0.0
+        rkey = index.bank_key(rec)
+        v = cos_cache.get(rkey)
+        if v is None:
+            cd, cs = spec_idx.score_donor_cosine(
+                rkey, q_mz_p, q_sw_p, primary_pol, mass_shift=t_mass - rec.mass
+            )
+            v = cd + 0.6 * cs
+            cos_cache[rkey] = v
+        return v
+
+    # Path 2A-Ret: Cross-modal Conjugate-MS2 -> Free-Donor anchors (both E and N halves!)
+    if bank is not None:
+        for hits_ret in (ret_nuc_hits, ret_elec_hits):
+            for mk_ret, ret_sc in hits_ret:
+                if ret_sc <= 0.05:
+                    continue
+                rec = index.by_ik14.get(mk_ret)
+                if rec is None:
+                    continue
+                _add_anchor(rec, 3.0 * max(0.0, ret_sc), "lane2_retriever")
 
     # Path 2A: Sub-spectrum matching V4-clean library donors A
     if spec_idx is not None and subspec_hits:
         for didx, sub_sc in subspec_hits:
+            mk = spec_idx.donor_metric_key[didx]
             ik = spec_idx.donor_ik14[didx]
-            rec = index.by_ik14.get(ik)
+            rec = index.by_ik14.get(mk) or index.by_ik14.get(ik)
             if rec is None or vec_sub(t_plus_h2o, rec.formula_vec) is None:
                 continue
-            cos_d, cos_s = spec_idx.score_donor_cosine(
-                ik, q_mz_p, q_sw_p, primary_pol, mass_shift=t_mass - rec.mass
-            )
-            _add_anchor(rec, 2.8 * (cos_d + 0.6 * cos_s) + 1.2 * sub_sc, "lane2_analog")
+            rkey = index.bank_key(rec)
+            if sub_sc > subspec_map.get(rkey, 0.0):
+                subspec_map[rkey] = float(sub_sc)
+            cos_a = _cos_cached(rec)
+            _add_anchor(rec, 2.8 * cos_a + 1.2 * sub_sc, "lane2_analog")
 
     # Path 2B: Dominant cleavage peaks across ALL available polarities (exact target_mass +/- H+ reference!)
     for pol, (qm, qr, _) in merged_by_pol.items():
@@ -1763,28 +2489,81 @@ def assemble_lane2_conjugates(
                 if hm < 32.0 or hm >= t_mass - 25.0:
                     continue
                 hits_m = index.lookup_mass_window(
-                    hm, ppm=cfg.nl_ppm, min_da=cfg.nl_min_da, exclude_ik14s=exclude_ik14s, limit=8
+                    hm,
+                    ppm=cfg.nl_ppm,
+                    min_da=cfg.nl_min_da,
+                    exclude_ik14s=exclude_ik14s,
+                    exclude_formulas=exclude_formulas,
+                    complement_target_vec=t_plus_h2o,
+                    limit=20 if bank is not None else 8,
                 )
+                if bank is not None and z_elec is not None and z_nuc is not None and len(hits_m) > 8:
+                    m_keys = [index.bank_key(r) for r in hits_m]
+                    se_m = bank.score_keys(z_elec, m_keys)
+                    sn_m = bank.score_keys(z_nuc, m_keys)
+                    for mk_i, ev_s, nv_s in zip(m_keys, se_m.tolist(), sn_m.tolist(), strict=True):
+                        ret_e_cache[mk_i] = ev_s
+                        ret_n_cache[mk_i] = nv_s
+                    m_ord = sorted(
+                        range(len(hits_m)),
+                        key=lambda idx_m: -(
+                            2.4 * max(0.0, float(se_m[idx_m]), float(sn_m[idx_m]))
+                            + 0.35 * index.effective_prior(hits_m[idx_m], exclude_ik14s)
+                        ),
+                    )[:8]
+                    hits_m = [hits_m[idx_m] for idx_m in m_ord]
                 for rec in hits_m:
                     if vec_sub(t_plus_h2o, rec.formula_vec) is None:
                         continue
                     sc_peak = hw * (0.75 + 1.35 * math.sqrt(pr))
                     _add_anchor(rec, sc_peak, "lane2_cleavage")
 
-    if not anchor_scores:
+    # Stratified anchor quota merge so retriever anchors cannot evict analog/cleavage anchors
+    def _rank_bucket(b: dict[str, tuple[DonorRecord, float, str]], cap: int) -> list[tuple[DonorRecord, float, str]]:
+        return sorted(
+            b.values(),
+            key=lambda x: (
+                -(x[1] + 0.28 * index.effective_prior(x[0], exclude_ik14s)),
+                x[0].metric_key or x[0].ik14,
+                x[0].smiles,
+            ),
+        )[:cap]
+
+    merged_anchors: dict[str, tuple[DonorRecord, float, str]] = {}
+    if bank is not None:
+        selected_lists = (
+            _rank_bucket(anchor_by_src["lane2_analog"], 16),
+            _rank_bucket(anchor_by_src["lane2_cleavage"], 16),
+            _rank_bucket(anchor_by_src["lane2_retriever"], 22),
+        )
+    else:
+        selected_lists = (
+            _rank_bucket(anchor_by_src["lane2_analog"], 36),
+            _rank_bucket(anchor_by_src["lane2_cleavage"], 36),
+        )
+    for sl in selected_lists:
+        for rec, sc, src in sl:
+            rkey = index.bank_key(rec)
+            cur = merged_anchors.get(rkey)
+            if cur is None or sc > cur[1]:
+                merged_anchors[rkey] = (rec, sc, src)
+
+    if not merged_anchors:
         return []
 
-    top_anchors = sorted(anchor_scores.values(), key=lambda x: -(x[1] + 0.28 * x[0].prior))[:36]
+    n_anchors = 54 if bank is not None else 36
+    top_anchors = _rank_bucket(merged_anchors, n_anchors)
 
     pair_plans: list[tuple[DonorRecord, DonorRecord, str, float, str]] = []
     seen_pairs: set[tuple[str, str, str]] = set()
-    cleave_cache: dict[str, float] = {}
+    cleave_cache: dict[str, list[tuple[float, int, float]]] = {}
 
-    def _cleave_cached(rec: DonorRecord) -> float:
-        v = cleave_cache.get(rec.ik14)
+    def _cleave_cached(rec: DonorRecord) -> list[tuple[float, int, float]]:
+        rkey = index.bank_key(rec)
+        v = cleave_cache.get(rkey)
         if v is None:
-            v = _cleavage_evidence_score(scans_sorted, t_mass, rec.mass, cfg)
-            cleave_cache[rec.ik14] = v
+            v = _cleavage_evidence_peaks(scans_sorted, t_mass, rec.mass, cfg)
+            cleave_cache[rkey] = v
         return v
 
     for rec_a, sc_a, src_a in top_anchors:
@@ -1797,10 +2576,32 @@ def assemble_lane2_conjugates(
         role_a = index.get_role_mask(rec_a)
         if role_a == 0:
             continue
-        b_cands = index.lookup_formula(b_formula, exclude_ik14s=exclude_ik14s, limit=16)
+        b_cands = index.lookup_formula(
+            b_formula,
+            exclude_ik14s=exclude_ik14s,
+            exclude_formulas=exclude_formulas,
+            limit=48 if bank is not None else 16,
+        )
         if not b_cands:
             continue
-        cl_a = _cleave_cached(rec_a)
+        if bank is not None and z_elec is not None and z_nuc is not None and len(b_cands) > 16:
+            b_keys = [index.bank_key(rb) for rb in b_cands]
+            se_b = bank.score_keys(z_elec, b_keys)
+            sn_b = bank.score_keys(z_nuc, b_keys)
+            for bk, ev_s, nv_s in zip(b_keys, se_b.tolist(), sn_b.tolist(), strict=True):
+                ret_e_cache[bk] = ev_s
+                ret_n_cache[bk] = nv_s
+            b_order = sorted(
+                range(len(b_cands)),
+                key=lambda idx_b: -(
+                    3.2 * max(0.0, float(se_b[idx_b]), float(sn_b[idx_b]))
+                    + 0.25 * index.effective_prior(b_cands[idx_b], exclude_ik14s)
+                ),
+            )[:16]
+            b_cands = [b_cands[idx_b] for idx_b in b_order]
+
+        ev_a = _cleave_cached(rec_a)
+        eff_prior_a = index.effective_prior(rec_a, exclude_ik14s)
 
         for rec_b in b_cands:
             role_b = index.get_role_mask(rec_b)
@@ -1823,36 +2624,103 @@ def assemble_lane2_conjugates(
             if not couplings:
                 continue
 
-            cos_b = 0.0
-            if spec_idx is not None and rec_b.in_lib:
-                cd_b, cs_b = spec_idx.score_donor_cosine(
-                    rec_b.ik14, q_mz_p, q_sw_p, primary_pol, mass_shift=t_mass - rec_b.mass
+            ev_b = _cleave_cached(rec_b)
+            cl_a, cl_b, has_distinct_pair = _resolve_pair_cleavage_support(ev_a, ev_b, cfg)
+            eff_prior_b = index.effective_prior(rec_b, exclude_ik14s)
+            log_fp = 0.5 * math.log(max(formula_prob, 1e-4))
+
+            if bank is None:
+                cos_b = _cos_cached(rec_b)
+                comp_bonus = (
+                    1.35
+                    if has_distinct_pair
+                    else (0.80 if (cos_b > 0.10 and sc_a > 0.25) else 0.0)
                 )
-                cos_b = cd_b + 0.6 * cs_b
-            cl_b = _cleave_cached(rec_b)
-            comp_bonus = 1.35 if (cl_a > 0.0 and cl_b > 0.0) else (0.80 if (cos_b > 0.10 and sc_a > 0.25) else 0.0)
-            pair_base = (
-                sc_a
-                + 2.2 * cos_b
-                + 0.45 * cl_a
-                + 0.75 * cl_b
-                + comp_bonus
-                + 0.25 * (rec_a.prior + rec_b.prior)
-                + 0.5 * math.log(max(formula_prob, 1e-4))
-            )
+                pair_base = (
+                    sc_a
+                    + 2.2 * cos_b
+                    + 0.45 * cl_a
+                    + 0.75 * cl_b
+                    + comp_bonus
+                    + 0.25 * (eff_prior_a + eff_prior_b)
+                    + log_fp
+                )
+                for e_rec, n_rec, bkind, kbonus in couplings:
+                    e_mk = index.bank_key(e_rec)
+                    n_mk = index.bank_key(n_rec)
+                    pkey = (e_mk, n_mk, bkind)
+                    if pkey in seen_pairs:
+                        continue
+                    seen_pairs.add(pkey)
+                    pair_plans.append((e_rec, n_rec, bkind, pair_base + kbonus, src_a))
+            else:
+                # Symmetric, zero-double-counting scoring: every pair is evaluated identically
+                # on spectral cosine, sub-spectrum match, distinct cleavage, and retriever cosine.
+                cos_a = _cos_cached(rec_a)
+                cos_b = _cos_cached(rec_b)
+                for e_rec, n_rec, bkind, kbonus in couplings:
+                    e_mk = index.bank_key(e_rec)
+                    n_mk = index.bank_key(n_rec)
+                    pkey = (e_mk, n_mk, bkind)
+                    if pkey in seen_pairs:
+                        continue
+                    seen_pairs.add(pkey)
+                    ret_e, _ = _ret_scores(e_mk)
+                    _, ret_n = _ret_scores(n_mk)
+                    cos_e = cos_a if e_rec is rec_a else cos_b
+                    cos_n = cos_b if n_rec is rec_b else cos_a
+                    sub_pair = max(subspec_map.get(e_mk, 0.0), subspec_map.get(n_mk, 0.0))
+                    spec_pair = 2.6 * (cos_e + cos_n) + 1.15 * sub_pair
+                    ret_pair = 4.2 * max(0.0, ret_e) + 4.2 * max(0.0, ret_n)
+                    if ret_e >= 0.30 and ret_n >= 0.30:
+                        ret_pair += 0.90
+                    comp_bonus = (
+                        1.35
+                        if has_distinct_pair
+                        else (
+                            0.80
+                            if ((cos_e > 0.10 or ret_e >= 0.30) and (cos_n > 0.10 or ret_n >= 0.30))
+                            else 0.0
+                        )
+                    )
+                    p_score = (
+                        spec_pair
+                        + ret_pair
+                        + 0.55 * (cl_a + cl_b)
+                        + comp_bonus
+                        + 0.25 * (eff_prior_a + eff_prior_b)
+                        + kbonus
+                        + log_fp
+                    )
+                    pair_plans.append((e_rec, n_rec, bkind, p_score, src_a))
 
-            for e_rec, n_rec, bkind, kbonus in couplings:
-                pkey = (e_rec.ik14, n_rec.ik14, bkind)
-                if pkey in seen_pairs:
-                    continue
-                seen_pairs.add(pkey)
-                pair_plans.append((e_rec, n_rec, bkind, pair_base + kbonus, src_a))
+    pair_plans.sort(key=lambda x: (-x[3], x[0].smiles, x[1].smiles, x[2]))
 
-    pair_plans.sort(key=lambda x: -x[3])
+    # Stratified materialization: when retriever is active, materialize BOTH top overall plans
+    # AND top analog/cleavage plans with full `cfg.max_sites_per_pair` regioisomer coverage.
+    sites_cap = cfg.max_sites_per_pair
+    if bank is not None:
+        chosen_plans: list[tuple[DonorRecord, DonorRecord, str, float, str]] = []
+        chosen_ids: set[int] = set()
+        for pi_idx, pl_item in enumerate(pair_plans[:24]):
+            chosen_plans.append(pl_item)
+            chosen_ids.add(pi_idx)
+        n_ac = 0
+        for pi_idx, pl_item in enumerate(pair_plans):
+            if pi_idx in chosen_ids:
+                continue
+            if pl_item[4] in ("lane2_analog", "lane2_cleavage"):
+                chosen_plans.append(pl_item)
+                chosen_ids.add(pi_idx)
+                n_ac += 1
+                if n_ac >= 8:
+                    break
+    else:
+        chosen_plans = pair_plans[:24]
 
     out: list[ModularCandidate] = []
-    seen_mk: set[str] = set()
-    for e_rec, n_rec, bkind, p_sc, lane_src in pair_plans[:24]:
+    seen_smi: set[str] = set()
+    for e_rec, n_rec, bkind, p_sc, lane_src in chosen_plans:
         prods = couple_donors(
             e_rec.smiles,
             n_rec.smiles,
@@ -1860,25 +2728,212 @@ def assemble_lane2_conjugates(
             target_formula,
             e_site_hint=e_rec.e_site_hint,
             n_site_hint=n_rec.n_site_hint,
-            max_products=cfg.max_sites_per_pair,
+            max_products=sites_cap,
+            compute_metric_key=False,
         )
-        for smi, mk, sprio in prods:
-            if mk in seen_mk:
+        for smi, _, sprio in prods:
+            if smi in seen_smi:
                 continue
-            seen_mk.add(mk)
+            seen_smi.add(smi)
             out.append(
                 ModularCandidate(
                     smiles=smi,
-                    metric_key=mk,
-                    ik14=mk[:14],
+                    metric_key="",
+                    ik14="",
                     formula=target_formula,
                     score=p_sc + 0.20 * sprio,
                     lane=lane_src,
                     detail=f"{bkind}:{e_rec.ik14}({e_rec.formula})+{n_rec.ik14}({n_rec.formula})",
                 )
             )
-            if len(out) >= cfg.max_candidates:
-                return out
+            if len(out) >= cfg.max_candidates + 6:
+                break
+        if len(out) >= cfg.max_candidates + 6:
+            break
+    out.sort(key=lambda c: (-c.score, c.smiles))
+    return out[: cfg.max_candidates]
+
+
+def _resolve_metric_key_chunk(smiles_chunk: list[str]) -> list[tuple[str, str]]:
+    """Process-pool worker for parallel tautomer-canonical ``metric_key`` resolution (bypasses GIL)."""
+    RDLogger.DisableLog("rdApp.*")
+    return [(s, metric_key(s) or "") for s in smiles_chunk]
+
+
+def _merge_lane_candidates(
+    l1_all: Sequence[ModularCandidate],
+    l2_all: Sequence[ModularCandidate],
+    cfg: ModularNPConfig,
+) -> list[ModularCandidate]:
+    """Merge Lane 1 and Lane 2 proposals with separate quota accounting and global best-score
+    representative selection per admitted ``metric_key`` (resolving ``metric_key`` lazily only
+    on candidates within the merge window to avoid wasting tautomer canonicalization on
+    discarded proposals)."""
+
+    def _pre_dedup_sort(cands: Sequence[ModularCandidate]) -> list[ModularCandidate]:
+        best: dict[str, ModularCandidate] = {}
+        for c in cands:
+            key = c.metric_key or c.smiles
+            cur = best.get(key)
+            if cur is None or c.score > cur.score:
+                best[key] = c
+        return sorted(best.values(), key=lambda x: (-x.score, x.metric_key or x.smiles))
+
+    l1_pre = _pre_dedup_sort(l1_all)
+    l2_pre = _pre_dedup_sort(l2_all)
+
+    if not cfg.resolve_output_metric_key:
+        # Fast defer mode: return lane-balanced candidates keyed by canonical SMILES so
+        # `finalize_batch_candidates` can resolve exact `metric_key`s across CPU processes.
+        best_by_smi: dict[str, ModularCandidate] = {}
+        for c in (*l1_pre, *l2_pre):
+            k = c.metric_key or c.smiles
+            cur = best_by_smi.get(k)
+            if cur is None or c.score > cur.score:
+                best_by_smi[k] = c
+        admitted_k: list[str] = []
+        seen_k: set[str] = set()
+        cap_defer = cfg.max_candidates + 6
+        q1_defer = cfg.lane1_quota + 3
+        q2_defer = cfg.lane2_quota + 3
+        p1 = p2 = taken1 = taken2 = 0
+        while len(admitted_k) < cap_defer and (p1 < len(l1_pre) or p2 < len(l2_pre)):
+            can1 = p1 < len(l1_pre) and (taken1 < q1_defer or p2 >= len(l2_pre))
+            can2 = p2 < len(l2_pre) and (taken2 < q2_defer or p1 >= len(l1_pre))
+            if not can1 and not can2:
+                can1 = p1 < len(l1_pre)
+                can2 = p2 < len(l2_pre)
+            if can1 and (not can2 or l1_pre[p1].score >= l2_pre[p2].score):
+                cand = l1_pre[p1]
+                p1 += 1
+                k = cand.metric_key or cand.smiles
+                if k not in seen_k:
+                    seen_k.add(k)
+                    admitted_k.append(k)
+                    taken1 += 1
+            elif can2:
+                cand = l2_pre[p2]
+                p2 += 1
+                k = cand.metric_key or cand.smiles
+                if k not in seen_k:
+                    seen_k.add(k)
+                    admitted_k.append(k)
+                    taken2 += 1
+        merged_d = [best_by_smi[k] for k in admitted_k]
+        merged_d.sort(key=lambda x: (-x.score, x.metric_key or x.smiles))
+        return merged_d
+
+    # Resolve exact `metric_key` only within the candidate merge window (at most ~max_candidates+8 per lane)
+    win1 = max(cfg.max_candidates + 8, cfg.lane1_quota + 16)
+    win2 = max(cfg.max_candidates + 8, cfg.lane2_quota + 16)
+
+    def _resolve_list(cands: Sequence[ModularCandidate], limit: int) -> list[ModularCandidate]:
+        best_mk: dict[str, ModularCandidate] = {}
+        for c in cands[:limit]:
+            mk = c.metric_key
+            if not mk:
+                mk = _cached_metric_key(c.smiles)
+                if not mk:
+                    continue
+                c = replace(c, metric_key=mk, ik14=mk[:14])
+            cur = best_mk.get(mk)
+            if cur is None or c.score > cur.score:
+                best_mk[mk] = c
+        return sorted(best_mk.values(), key=lambda x: (-x.score, x.metric_key))
+
+    l1 = _resolve_list(l1_pre, win1)
+    l2 = _resolve_list(l2_pre, win2)
+
+    best_by_mk: dict[str, ModularCandidate] = {}
+    for c in (*l1, *l2):
+        cur = best_by_mk.get(c.metric_key)
+        if cur is None or c.score > cur.score:
+            best_by_mk[c.metric_key] = c
+
+    admitted: list[str] = []
+    seen: set[str] = set()
+    p1 = p2 = 0
+    taken1 = taken2 = 0
+    while len(admitted) < cfg.max_candidates and (p1 < len(l1) or p2 < len(l2)):
+        can1 = p1 < len(l1) and (taken1 < cfg.lane1_quota or p2 >= len(l2))
+        can2 = p2 < len(l2) and (taken2 < cfg.lane2_quota or p1 >= len(l1))
+        if not can1 and not can2:
+            can1 = p1 < len(l1)
+            can2 = p2 < len(l2)
+        if can1 and (not can2 or l1[p1].score >= l2[p2].score):
+            cand = l1[p1]
+            p1 += 1
+            if cand.metric_key not in seen:
+                seen.add(cand.metric_key)
+                admitted.append(cand.metric_key)
+                taken1 += 1
+        elif can2:
+            cand = l2[p2]
+            p2 += 1
+            if cand.metric_key not in seen:
+                seen.add(cand.metric_key)
+                admitted.append(cand.metric_key)
+                taken2 += 1
+
+    merged = [best_by_mk[mk] for mk in admitted]
+    merged.sort(key=lambda x: (-x.score, x.metric_key))
+    return merged[: cfg.max_candidates]
+
+
+def finalize_batch_candidates(
+    raw_batches: Sequence[Sequence[ModularCandidate]],
+    cfg: ModularNPConfig,
+    *,
+    workers: int = 4,
+) -> list[list[ModularCandidate]]:
+    """Batch-resolve exact tautomer-canonical ``metric_key``s in parallel across CPU processes
+    (bypassing RDKit's GIL during ``TautomerEnumerator`` and checking ``MetricKeys`` cache first),
+    then apply exact P2-3 lane-quota + max-score deduplication per query."""
+    need_smis: list[str] = []
+    seen_s: set[str] = set()
+    for batch in raw_batches:
+        for c in batch:
+            if not c.metric_key and c.smiles not in seen_s:
+                seen_s.add(c.smiles)
+                need_smis.append(c.smiles)
+
+    smi_to_mk: dict[str, str] = {}
+    if need_smis:
+        # 1. Zero-RDKit lookup in shared MetricKeys cache
+        smi_to_mk.update(_lookup_held_metric_keys(pl.Series("smiles", need_smis, dtype=pl.String)))
+        missing = [s for s in need_smis if s not in smi_to_mk]
+        # 2. Parallel process pool for remaining novel structures
+        if missing:
+            if workers > 1 and len(missing) >= 64:
+                chunk_sz = max(32, (len(missing) + workers * 4 - 1) // (workers * 4))
+                chunks = [missing[i : i + chunk_sz] for i in range(0, len(missing), chunk_sz)]
+                mp_ctx = multiprocessing.get_context("forkserver")
+                with ProcessPoolExecutor(max_workers=workers, mp_context=mp_ctx) as ex:
+                    for pairs in ex.map(_resolve_metric_key_chunk, chunks):
+                        for s, mk in pairs:
+                            if mk:
+                                smi_to_mk[s] = mk
+            else:
+                for s in missing:
+                    mk = _cached_metric_key(s)
+                    if mk:
+                        smi_to_mk[s] = mk
+
+    final_cfg = replace(cfg, resolve_output_metric_key=True)
+    out: list[list[ModularCandidate]] = []
+    for batch in raw_batches:
+        l1: list[ModularCandidate] = []
+        l2: list[ModularCandidate] = []
+        for c in batch:
+            mk = c.metric_key or smi_to_mk.get(c.smiles, "")
+            if not mk:
+                continue
+            rc = c if c.metric_key == mk else replace(c, metric_key=mk, ik14=mk[:14])
+            if rc.lane.startswith("lane1"):
+                l1.append(rc)
+            else:
+                l2.append(rc)
+        out.append(_merge_lane_candidates(l1, l2, final_cfg))
     return out
 
 
@@ -1888,11 +2943,17 @@ def assemble_query(
     index: ModularNPIndex,
     *,
     exclude_ik14s: set[str] | None = None,
+    exclude_formulas: frozenset[str] | None = None,
     cfg: ModularNPConfig | None = None,
+    query_donor_embs: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    ret_elec_hits: Sequence[tuple[str, float]] | None = None,
+    ret_nuc_hits: Sequence[tuple[str, float]] | None = None,
 ) -> list[ModularCandidate]:
     """Assemble up to ``cfg.max_candidates`` (default ``<= 32``) unique exact-formula proposals
     for a single query by combining Lane 1 (biosynthetic tailoring) and Lane 2 (two-donor
-    amide/ester/acetal conjugates)."""
+    amide/ester/acetal conjugates), optionally guided by the cross-modal
+    ``ConjugateDonorRetriever`` (``query_donor_embs = (z_whole, z_elec, z_nuc)`` +
+    ``index.donor_bank``)."""
     if cfg is None:
         cfg = ModularNPConfig()
     excl = exclude_ik14s if exclude_ik14s is not None else set()
@@ -1926,8 +2987,32 @@ def assemble_query(
             primary_pol,
             max_donor_mass=max_t_mass - 10.0,
             exclude_ik14s=excl,
+            global_exclude_keys=index._global_exclude_keys,
             top_k=cfg.top_subspec_donors,
         )
+
+    # Cross-modal Conjugate-MS2 -> Free-Donor retrieval (shared across all candidate formulas!)
+    z_elec = query_donor_embs[1] if query_donor_embs is not None else None
+    z_nuc = query_donor_embs[2] if query_donor_embs is not None else None
+    resolved_ret_elec: Sequence[tuple[str, float]] = ret_elec_hits or ()
+    resolved_ret_nuc: Sequence[tuple[str, float]] = ret_nuc_hits or ()
+    if index.donor_bank is not None and z_elec is not None and z_nuc is not None:
+        if ret_nuc_hits is None:
+            resolved_ret_nuc = index.donor_bank.retrieve_top_k(
+                z_nuc,
+                max_mass=max_t_mass - 10.0,
+                exclude_keys=excl,
+                global_exclude_keys=index._global_exclude_keys,
+                top_k=cfg.top_retriever_donors,
+            )
+        if ret_elec_hits is None:
+            resolved_ret_elec = index.donor_bank.retrieve_top_k(
+                z_elec,
+                max_mass=max_t_mass - 10.0,
+                exclude_keys=excl,
+                global_exclude_keys=index._global_exclude_keys,
+                top_k=cfg.top_retriever_donors,
+            )
 
     l1_all: list[ModularCandidate] = []
     l2_all: list[ModularCandidate] = []
@@ -1939,11 +3024,14 @@ def assemble_query(
                 prob,
                 index,
                 exclude_ik14s=excl,
+                exclude_formulas=exclude_formulas,
                 subspec_hits=subspec_hits,
                 q_mz_sorted=q_mz,
                 q_sw_sorted=q_sw,
                 primary_pol=primary_pol,
                 cfg=cfg,
+                ret_nuc_hits=resolved_ret_nuc,
+                z_nuc=z_nuc,
             )
         )
         l2_all.extend(
@@ -1953,48 +3041,16 @@ def assemble_query(
                 prob,
                 index,
                 exclude_ik14s=excl,
+                exclude_formulas=exclude_formulas,
                 subspec_hits=subspec_hits,
                 merged_by_pol=merged_by_pol,
                 primary_pol=primary_pol,
                 cfg=cfg,
+                ret_elec_hits=resolved_ret_elec,
+                ret_nuc_hits=resolved_ret_nuc,
+                z_elec=z_elec,
+                z_nuc=z_nuc,
             )
         )
 
-    def _dedup_sort(cands: list[ModularCandidate]) -> list[ModularCandidate]:
-        best: dict[str, ModularCandidate] = {}
-        for c in cands:
-            cur = best.get(c.metric_key)
-            if cur is None or c.score > cur.score:
-                best[c.metric_key] = c
-        return sorted(best.values(), key=lambda x: (-x.score, x.metric_key))
-
-    l1 = _dedup_sort(l1_all)
-    l2 = _dedup_sort(l2_all)
-
-    merged: list[ModularCandidate] = []
-    seen: set[str] = set()
-    p1 = p2 = 0
-    taken1 = taken2 = 0
-    while len(merged) < cfg.max_candidates and (p1 < len(l1) or p2 < len(l2)):
-        can1 = p1 < len(l1) and (taken1 < cfg.lane1_quota or p2 >= len(l2))
-        can2 = p2 < len(l2) and (taken2 < cfg.lane2_quota or p1 >= len(l1))
-        if not can1 and not can2:
-            can1 = p1 < len(l1)
-            can2 = p2 < len(l2)
-        if can1 and (not can2 or l1[p1].score >= l2[p2].score):
-            cand = l1[p1]
-            p1 += 1
-            if cand.metric_key not in seen:
-                seen.add(cand.metric_key)
-                merged.append(cand)
-                taken1 += 1
-        elif can2:
-            cand = l2[p2]
-            p2 += 1
-            if cand.metric_key not in seen:
-                seen.add(cand.metric_key)
-                merged.append(cand)
-                taken2 += 1
-
-    merged.sort(key=lambda x: (-x.score, x.metric_key))
-    return merged[: cfg.max_candidates]
+    return _merge_lane_candidates(l1_all, l2_all, cfg)
