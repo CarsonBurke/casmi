@@ -46,6 +46,9 @@ from casmi.v8_unify import FORBIDDEN_FEATURE_TOKENS
 
 Tier = Literal["HARD_FAIL", "WARNING"]
 
+VISIBLE_TEST_SHA256 = "2fa29c4aa06e93b48e0cd6619fd2de3f4e956f0019d242141678b7287f2b43e0"
+VISIBLE_SAMPLE_SHA256 = "34c45718efeb03b9d130c7f1ed5a1a72f92c8818479a49d5feef08b5a9f18e04"
+
 # Verified `v8-release` (ref 59145729, 0.526 Public LB) baseline metrics for side-by-side diffing.
 V8_RELEASE_INCUMBENT: dict[str, float] = {
     "w1_all": 0.73912,
@@ -1197,17 +1200,27 @@ def check_staged_dataset(
                 cs_enabled = True
                 cs_test_sha = cs_hdr.get("test_sha256")
                 cs_sample_sha = cs_hdr.get("sample_sha256")
-                if cs_hdr.get("enabled") is not True or not _is_hex64(cs_test_sha) or not _is_hex64(cs_sample_sha):
+                if (
+                    cs_hdr.get("enabled") is not True
+                    or not _is_hex64(cs_test_sha)
+                    or not _is_hex64(cs_sample_sha)
+                    or str(cs_test_sha).lower() != VISIBLE_TEST_SHA256
+                    or str(cs_sample_sha).lower() != VISIBLE_SAMPLE_SHA256
+                ):
                     rep.add_fail(
                         "HEADER_COMMIT_STUB_UNPINNED",
                         "commit_stub",
-                        "commit_stub must set enabled=True with valid 64-hex test_sha256 and sample_sha256 pins",
+                        "commit_stub must set enabled=True with exact canonical visible test_sha256 and sample_sha256 pins",
                         observed={
                             "enabled": cs_hdr.get("enabled"),
                             "test_sha256": cs_test_sha,
                             "sample_sha256": cs_sample_sha,
                         },
-                        expected="enabled=True, 64-hex test_sha256, 64-hex sample_sha256",
+                        expected={
+                            "enabled": True,
+                            "test_sha256": VISIBLE_TEST_SHA256,
+                            "sample_sha256": VISIBLE_SAMPLE_SHA256,
+                        },
                     )
                 else:
                     rep.add_warn(

@@ -95,6 +95,13 @@ INPUT = Path(os.environ.get("CASMI_INPUT", "/kaggle/input"))
 WORK = Path(os.environ.get("CASMI_WORK", "/kaggle/working"))  # notebook output
 TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi"))  # code and intermediate data
 RERUN = "KAGGLE_IS_COMPETITION_RERUN"
+COMMIT_STUB_REQUIRED_ENV = "CASMI_COMMIT_STUB_ONLY"
+COMMIT_STUB_DEADLINE_S = 60
+VISIBLE_TEST_SHA256 = "2fa29c4aa06e93b48e0cd6619fd2de3f4e956f0019d242141678b7287f2b43e0"
+VISIBLE_TEST_BYTES = 4848729
+VISIBLE_SAMPLE_SHA256 = "34c45718efeb03b9d130c7f1ed5a1a72f92c8818479a49d5feef08b5a9f18e04"
+VISIBLE_SAMPLE_BYTES = 43619
+STUB_SMALL_HASH_MAX_BYTES = 1024 * 1024  # Hash all manifest control/script files <= 1 MiB during stub preflight
 START = time.monotonic()
 CATALOGUE_MANIFEST = "casmi-inverse-catalogue.json"
 QUALIFICATION = "casmi-t4-qualification.json"  # gpufast's T4 serving qualification manifest, beside its runner
@@ -226,10 +233,10 @@ def _scan_input_markers(root: Path) -> dict[str, list[Path]]:
     return index
 
 
-def find(name: str, required: bool = True) -> Path | None:
+def find(name: str, required: bool = True, *, allow_recursive_fallback: bool = True) -> Path | None:
     """By name anywhere under the input root: mount paths differ between competition and dataset versions."""
     hits = _scan_input_markers(INPUT).get(name, [])
-    if not hits and required:
+    if not hits and required and allow_recursive_fallback:
         # Fallback to full recursive glob only if a required file lives inside a normally-pruned payload subdir.
         hits = [Path(h) for h in sorted(glob.glob(f"{INPUT}/**/{name}", recursive=True))]
     if len(hits) > 1:
@@ -1774,6 +1781,45 @@ def _is_hex64(value: object) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value.lower())
 
 
+def _parse_rerun_flag() -> bool:
+    """Strictly parse `KAGGLE_IS_COMPETITION_RERUN`: `'1'` -> True, unset/empty -> False, ambiguous -> raise."""
+    raw = os.environ.get(RERUN)
+    if raw is None or raw == "":
+        return False
+    if raw == "1":
+        return True
+    raise ValueError(
+        f"commit_stub: ambiguous {RERUN}={raw!r} (expected unset/empty for commit or '1' for scoring rerun); "
+        "failing fast to protect weekly GPU quota"
+    )
+
+
+@contextlib.contextmanager
+def _stub_deadline(seconds: int = COMMIT_STUB_DEADLINE_S):
+    """Enforce a hard SIGALRM wall-clock bound (default 60s) on stub discovery & preflight."""
+    use_alarm = (
+        seconds > 0
+        and hasattr(signal, "SIGALRM")
+        and threading.current_thread() is threading.main_thread()
+    )
+    if not use_alarm:
+        yield
+        return
+
+    def _on_timeout(_signum, _frame):
+        raise TimeoutError(f"commit_stub exceeded hard {seconds}s quota-protection deadline")
+
+    prev_handler = signal.signal(signal.SIGALRM, _on_timeout)
+    prev_alarm = signal.alarm(int(seconds))
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, prev_handler)
+        if prev_alarm > 0:
+            signal.alarm(prev_alarm)
+
+
 def check_commit_stub_locks(
     v10_header: dict | None,
     raw_test: Path,
@@ -1782,62 +1828,91 @@ def check_commit_stub_locks(
     check: Path | None,
     probe: object,
     token: Path | None,
+    stub_required: bool = False,
 ) -> tuple[bool, dict[str, str]]:
-    """Evaluate all 4 independent safety locks for Kaggle Commit Stub mode.
+    """Evaluate all safety locks for Kaggle Commit Stub mode with FAIL-CLOSED quota protection.
 
-    ALL 4 locks MUST hold to activate stub mode; if ANY ONE fails, returns `(False, {})` so the 100% full
-    pipeline runs untouched:
-      - Lock 1: `v10_header["commit_stub"]` is a dict with `enabled is True`, 64-hex `test_sha256`, 64-hex `sample_sha256`.
-      - Lock 2: `not os.environ.get("KAGGLE_IS_COMPETITION_RERUN")` (official Kaggle scoring rerun flag unset/empty).
-      - Lock 3: Normal submission mode (`check is None`, `probe is None`, `token is None`).
-      - Lock 4: Live `sha256(raw_test) == spec["test_sha256"]` AND live `sha256(raw_sample) == spec["sample_sha256"]`.
+    - Scoring rerun (`KAGGLE_IS_COMPETITION_RERUN == '1'`): ALWAYS returns `(False, {})` so the 100% full
+      unbilled scoring pipeline runs untouched.
+    - Non-rerun billed commit (`KAGGLE_IS_COMPETITION_RERUN` unset/empty) with `commit_stub` enabled or
+      `stub_required=True`: NEVER falls through into the 2-hour full pipeline! Any malformed header,
+      non-canonical pin, missing input, size mismatch, SHA-256 mismatch, or check/probe/token conflict
+      raises immediately in <2s so zero weekly GPU quota is ever accidentally burned.
+    - Ambiguous `KAGGLE_IS_COMPETITION_RERUN` values (e.g. `'0'`, `'false'`): raises immediately.
     """
     spec = (v10_header or {}).get("commit_stub")
-    if spec is None or (isinstance(spec, dict) and spec.get("enabled") is False):
+    explicitly_disabled = spec is None or (isinstance(spec, dict) and spec.get("enabled") is False)
+    if explicitly_disabled and not stub_required:
         return False, {}
-    if (
-        not isinstance(spec, dict)
-        or spec.get("enabled") is not True
-        or not _is_hex64(spec.get("test_sha256"))
-        or not _is_hex64(spec.get("sample_sha256"))
-    ):
-        stamp("commit_stub: malformed or unpinned commit_stub header — running full pipeline")
+
+    if _parse_rerun_flag():
+        stamp("commit_stub: scoring rerun (KAGGLE_IS_COMPETITION_RERUN=1) — running full pipeline")
         return False, {}
-    if os.environ.get(RERUN):
-        stamp("commit_stub: scoring rerun (KAGGLE_IS_COMPETITION_RERUN set) — running full pipeline")
-        return False, {}
-    if check is not None or probe is not None or token is not None:
-        stamp("commit_stub: diagnostic/probe mode active (check/probe/token set) — running full pipeline")
-        return False, {}
-    if not raw_test.is_file() or not raw_sample.is_file():
-        stamp(
-            f"commit_stub: raw test/sample missing (test={raw_test.is_file()}, sample={raw_sample.is_file()}) "
-            "— running full pipeline"
+
+    # From this point on, we are GUARANTEED in a billed non-rerun commit with stub intent!
+    # Every mismatch MUST fail fast rather than silently falling through to localize() and burning GPU quota.
+    if v10_header is None:
+        raise FileNotFoundError(
+            "commit_stub FAIL-FAST (quota guard): v10-release header is missing on a stub-intended commit"
         )
-        return False, {}
+    if not isinstance(spec, dict) or spec.get("enabled") is not True:
+        raise ValueError(
+            f"commit_stub FAIL-FAST (quota guard): malformed or disabled commit_stub header {spec!r} on billed commit"
+        )
+    exp_test_sha = str(spec.get("test_sha256", "")).lower()
+    exp_sample_sha = str(spec.get("sample_sha256", "")).lower()
+    if (
+        not _is_hex64(exp_test_sha)
+        or not _is_hex64(exp_sample_sha)
+        or exp_test_sha != VISIBLE_TEST_SHA256
+        or exp_sample_sha != VISIBLE_SAMPLE_SHA256
+    ):
+        raise ValueError(
+            "commit_stub FAIL-FAST (quota guard): commit_stub hashes do not match canonical visible pins "
+            f"(got test={exp_test_sha[:12]}, sample={exp_sample_sha[:12]}; "
+            f"expected test={VISIBLE_TEST_SHA256[:12]}, sample={VISIBLE_SAMPLE_SHA256[:12]})"
+        )
+    if check is not None or probe is not None or token is not None:
+        raise ValueError(
+            "commit_stub FAIL-FAST (quota guard): cannot combine commit_stub with check/probe/token mode on billed commit"
+        )
+    if not raw_test.is_file() or not raw_sample.is_file():
+        raise FileNotFoundError(
+            f"commit_stub FAIL-FAST (quota guard): raw test/sample missing "
+            f"(test={raw_test.is_file()}, sample={raw_sample.is_file()})"
+        )
+
+    # Size-check BEFORE hashing so an unexpectedly huge file never stalls I/O under the 60s budget
+    obs_test_sz = raw_test.stat().st_size
+    obs_sample_sz = raw_sample.stat().st_size
+    if obs_test_sz != VISIBLE_TEST_BYTES or obs_sample_sz != VISIBLE_SAMPLE_BYTES:
+        raise ValueError(
+            "commit_stub FAIL-FAST (quota guard): test/sample byte size differs from pinned visible placeholder "
+            f"(test={obs_test_sz} vs {VISIBLE_TEST_BYTES}, sample={obs_sample_sz} vs {VISIBLE_SAMPLE_BYTES}); "
+            "refusing to burn commit GPU quota on full run"
+        )
+
     with raw_test.open("rb") as fh:
         obs_test_sha = hashlib.file_digest(fh, "sha256").hexdigest()
     with raw_sample.open("rb") as fh:
         obs_sample_sha = hashlib.file_digest(fh, "sha256").hexdigest()
-    exp_test_sha = spec["test_sha256"].lower()
-    exp_sample_sha = spec["sample_sha256"].lower()
     if obs_test_sha != exp_test_sha or obs_sample_sha != exp_sample_sha:
-        stamp(
-            "commit_stub: test/sample SHA-256 differs from pinned visible placeholder "
+        raise ValueError(
+            "commit_stub FAIL-FAST (quota guard): test/sample SHA-256 differs from pinned visible placeholder "
             f"(test={obs_test_sha[:12]} vs {exp_test_sha[:12]}, "
-            f"sample={obs_sample_sha[:12]} vs {exp_sample_sha[:12]}) — running full pipeline"
+            f"sample={obs_sample_sha[:12]} vs {exp_sample_sha[:12]}); "
+            "refusing to burn commit GPU quota on full run"
         )
-        return False, {}
     stamp(
-        "commit_stub: ACTIVATED (all 4 locks passed: non-rerun commit, normal mode, "
-        f"test={obs_test_sha[:12]} & sample={obs_sample_sha[:12]} match pinned visible placeholder) "
-        "— running fast preflight & skipping 14 GB localize/inference"
+        "commit_stub: ACTIVATED (all locks passed: billed non-rerun commit, normal mode, "
+        f"test={obs_test_sha[:12]} ({obs_test_sz}B) & sample={obs_sample_sha[:12]} ({obs_sample_sz}B) "
+        "match canonical visible placeholder) — running <60s preflight & skipping 14 GB localize/inference"
     )
     return True, {"test_sha256": obs_test_sha, "sample_sha256": obs_sample_sha}
 
 
-def _stat_verify_manifest(root: Path, what: str) -> int:
-    """Stat-only verification (`is_file()` + exact `st_size == entry["bytes"]`) of every file in `casmi-release.json`."""
+def _stat_verify_manifest(root: Path, what: str, *, max_hash_bytes: int = STUB_SMALL_HASH_MAX_BYTES) -> int:
+    """Verify exact manifest membership, byte sizes, SHA-256 metadata, and small-file digests (`<= max_hash_bytes`)."""
     manifest_p = root / "casmi-release.json"
     if not manifest_p.is_file():
         raise FileNotFoundError(f"commit_stub preflight: {what} missing casmi-release.json under {root}")
@@ -1845,67 +1920,94 @@ def _stat_verify_manifest(root: Path, what: str) -> int:
     files = data.get("files")
     if not isinstance(files, dict) or not files:
         raise ValueError(f"commit_stub preflight: {what} casmi-release.json has missing or empty 'files' mapping")
-    missing: list[str] = []
+
+    actual = {
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*")
+        if p.is_file()
+    } - {"casmi-release.json", "dataset-metadata.json"}
+    expected_keys = set(files.keys())
+    missing = sorted(expected_keys - actual)
+    unexpected = sorted(actual - expected_keys)
     size_bad: list[str] = []
+    sha_bad: list[str] = []
     for rel, entry in files.items():
         rel_p = Path(rel)
         if rel_p.is_absolute() or ".." in rel_p.parts:
             raise ValueError(f"commit_stub preflight: {what} contains unsafe manifest path {rel!r}")
-        fp = root / rel_p
-        if not fp.is_file():
-            missing.append(rel)
+        if rel in missing:
             continue
-        if not isinstance(entry, dict) or "bytes" not in entry:
-            size_bad.append(f"{rel} (missing bytes)")
+        fp = root / rel_p
+        if not isinstance(entry, dict) or "bytes" not in entry or not _is_hex64(entry.get("sha256")):
+            size_bad.append(f"{rel} (missing bytes/sha256 metadata)")
             continue
         obs_sz = fp.stat().st_size
         exp_sz = int(entry["bytes"])
         if obs_sz != exp_sz:
             size_bad.append(f"{rel} (got {obs_sz}, expected {exp_sz})")
-    if missing or size_bad:
+            continue
+        if obs_sz <= max_hash_bytes:
+            with fp.open("rb") as fh:
+                obs_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+            if obs_sha != str(entry["sha256"]).lower():
+                sha_bad.append(f"{rel} (got {obs_sha[:12]}, expected {str(entry['sha256'])[:12]})")
+    if missing or unexpected or size_bad or sha_bad:
         raise ValueError(
-            f"commit_stub preflight: {what} manifest stat check failed "
-            f"(missing={missing[:5]}, size_mismatch={size_bad[:5]})"
+            f"commit_stub preflight: {what} manifest verification failed "
+            f"(missing={missing[:5]}, unexpected={unexpected[:5]}, size_mismatch={size_bad[:5]}, sha_mismatch={sha_bad[:5]})"
         )
     return len(files)
 
 
-def _probe_cuda_preflight() -> dict:
-    """Probe CUDA device availability without crashing in CPU-only environments."""
+def _probe_cuda_preflight(timeout_s: float = 10.0) -> dict:
+    """Fast timed `nvidia-smi` GPU probe (avoids slow `import torch` / CUDA context creation under 60s bound)."""
     try:
-        import torch
-    except ImportError:
-        return {"torch_importable": False, "available": False, "device_count": 0, "devices": []}
-    avail = bool(torch.cuda.is_available())
-    dev_count = int(torch.cuda.device_count()) if avail else 0
-    devices: list[dict[str, object]] = []
-    for idx in range(dev_count):
-        props = torch.cuda.get_device_properties(idx)
-        devices.append(
-            {
-                "index": idx,
-                "name": str(props.name),
-                "vram_gib": round(float(props.total_memory) / (1024**3), 2),
-                "capability": [int(props.major), int(props.minor)],
-            }
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
         )
+    except FileNotFoundError:
+        return {"probe": "nvidia-smi", "available": False, "device_count": 0, "devices": [], "error": "nvidia-smi not found"}
+    except subprocess.TimeoutExpired:
+        return {"probe": "nvidia-smi", "available": False, "device_count": 0, "devices": [], "error": f"timeout>{timeout_s}s"}
+    if proc.returncode != 0:
+        return {
+            "probe": "nvidia-smi",
+            "available": False,
+            "device_count": 0,
+            "devices": [],
+            "error": (proc.stderr or proc.stdout).strip()[:200],
+        }
+    devices: list[dict[str, object]] = []
+    for line in proc.stdout.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 3:
+            continue
+        try:
+            idx = int(parts[0])
+            mem_mib = float(parts[2])
+        except ValueError:
+            continue
+        devices.append({"index": idx, "name": parts[1], "vram_gib": round(mem_mib / 1024.0, 2)})
     return {
-        "torch_importable": True,
-        "torch_version": str(getattr(torch, "__version__", "unknown")),
-        "available": avail,
-        "device_count": dev_count,
+        "probe": "nvidia-smi",
+        "available": len(devices) > 0,
+        "device_count": len(devices),
         "devices": devices,
     }
 
 
-def _read_csv_header_and_rows(csv_path: Path) -> tuple[list[str], int]:
+def _read_csv_header_and_ids(csv_path: Path) -> tuple[list[str], list[str]]:
     with csv_path.open(newline="", encoding="utf-8") as fh:
         reader = csv.reader(fh)
         hdr = next(reader, None)
         if hdr is None:
             raise ValueError(f"commit_stub preflight: empty CSV file {csv_path}")
-        n_rows = sum(1 for _ in reader)
-    return hdr, n_rows
+        ids = [row[0] for row in reader if row]
+    return hdr, ids
 
 
 def run_commit_stub_preflight(
@@ -1918,21 +2020,30 @@ def run_commit_stub_preflight(
     raw_v10: Path | None,
     v10_header: dict | None,
     v7_marker: Path | None,
+    runtime_marker: Path | None = None,
     catalogue_attached: bool,
     isomers_marker: Path | None = None,
     check: Path | None = None,
     probe: object = None,
     token: Path | None = None,
     out_dir: Path | None = None,
+    stub_required: bool = False,
 ) -> dict | None:
-    """Run the fast ~5-15s Kaggle Commit Stub + Preflight Suite when all 4 safety locks hold.
+    """Run the fast <60s Kaggle Commit Stub + Preflight Suite when stub locks hold.
 
     Returns the written receipt dict when stub mode executed cleanly (caller must `return` immediately without
-    calling `localize()`, `pip install`, or inference), or `None` when any lock did not hold (caller runs the
-    100% full pipeline). Any preflight defect AFTER all 4 locks pass raises loudly to fail the commit fast.
+    calling `localize()`, `pip install`, or inference), or `None` ONLY when stub is disabled or we are in a
+    verified `KAGGLE_IS_COMPETITION_RERUN=1` scoring rerun. Any mismatch or preflight defect on a billed commit
+    raises loudly in seconds so zero weekly GPU quota is ever accidentally burned.
     """
     ok, digests = check_commit_stub_locks(
-        v10_header, raw_test, raw_sample, check=check, probe=probe, token=token
+        v10_header,
+        raw_test,
+        raw_sample,
+        check=check,
+        probe=probe,
+        token=token,
+        stub_required=stub_required,
     )
     if not ok:
         return None
@@ -1941,7 +2052,7 @@ def run_commit_stub_preflight(
     if raw_v10 is None or v10_header is None:
         raise FileNotFoundError("commit_stub preflight: v10-release bundle or header is missing")
 
-    # 1. Verify all required attached input bundles exist
+    # 1. Verify all required attached input bundles + source trees + wheels + runtime bundle
     bundles_checked: dict[str, bool] = {}
     for name, root, marker_name in (
         ("assets", raw_assets, "casmi-assets.json"),
@@ -1954,6 +2065,41 @@ def run_commit_stub_preflight(
                 f"commit_stub preflight: required attached bundle {name!r} missing {marker_name} under {root}"
             )
         bundles_checked[name] = True
+
+    for src_name, src_dir in (
+        ("overlay/src", raw_overlay / "src"),
+        ("writer/src", raw_writer / "src"),
+        ("v10-release/src", raw_v10 / "src"),
+    ):
+        if not src_dir.is_dir():
+            raise FileNotFoundError(f"commit_stub preflight: missing required source tree {src_name} at {src_dir}")
+    if not any((raw_assets / "wheels").glob("*.whl")):
+        raise FileNotFoundError(f"commit_stub preflight: missing offline wheels under {raw_assets / 'wheels'}")
+
+    # Verify required torch runtime bundle (used unconditionally by install_runtime() on rerun!)
+    if runtime_marker is None or not runtime_marker.is_file():
+        raise FileNotFoundError(
+            f"commit_stub preflight: required torch runtime bundle ({RUNTIME}) is not attached"
+        )
+    rt_root = runtime_marker.parent
+    rt_manifest = json.loads(runtime_marker.read_text())
+    runtime_manifest_files = _stat_verify_manifest(rt_root, "torch runtime")
+    if (site_rel := rt_manifest.get("site")) is not None:
+        if not (rt_root / site_rel).is_file():
+            raise FileNotFoundError(f"commit_stub preflight: torch runtime missing site archive {site_rel}")
+    else:
+        for whl in rt_manifest.get("wheels", ()):
+            if not (rt_root / "wheels" / whl).is_file():
+                raise FileNotFoundError(f"commit_stub preflight: torch runtime missing wheel {whl}")
+    bundles_checked["runtime"] = True
+
+    # Verify W1 overlay catalogue pin if configured (matches inverse_catalogue_env on rerun!)
+    w1_header = json.loads((raw_overlay / "casmi-overlay.json").read_text())
+    if w1_header.get("inverse_catalogue_sha256") is not None:
+        inverse_catalogue_env(w1_header, raw_overlay, raw_assets)
+        bundles_checked["catalogue_pin_verified"] = True
+    else:
+        bundles_checked["catalogue_pin_verified"] = False
 
     ortho_cfg = v10_header.get("orthogonal_physics") or {}
     ortho_enabled = bool(isinstance(ortho_cfg, dict) and ortho_cfg.get("enabled", False))
@@ -1976,16 +2122,23 @@ def run_commit_stub_preflight(
             raise FileNotFoundError(
                 f"commit_stub preflight: package-v7 missing required asset file(s): {missing_v7[:5]}"
             )
-        bad_v7 = [
-            f"{rel} (got {(v7_root / rel).stat().st_size}, expected {int(v7_manifest[rel]['bytes'])})"
-            for rel in needed_v7
-            if rel in v7_manifest
-            and isinstance(v7_manifest[rel], dict)
-            and "bytes" in v7_manifest[rel]
-            and (v7_root / rel).stat().st_size != int(v7_manifest[rel]["bytes"])
-        ]
+        bad_v7: list[str] = []
+        for rel in needed_v7:
+            entry = v7_manifest.get(rel)
+            if not isinstance(entry, dict) or "bytes" not in entry or not _is_hex64(entry.get("sha256")):
+                bad_v7.append(f"{rel} (missing bytes/sha256 in casmi-c3-v7.json)")
+                continue
+            fp = v7_root / rel
+            obs_sz = fp.stat().st_size
+            exp_sz = int(entry["bytes"])
+            if obs_sz != exp_sz:
+                bad_v7.append(f"{rel} (got {obs_sz}, expected {exp_sz})")
+            elif obs_sz <= STUB_SMALL_HASH_MAX_BYTES:
+                with fp.open("rb") as fh:
+                    if hashlib.file_digest(fh, "sha256").hexdigest() != str(entry["sha256"]).lower():
+                        bad_v7.append(f"{rel} (sha256 mismatch)")
         if bad_v7:
-            raise ValueError(f"commit_stub preflight: package-v7 size mismatch: {bad_v7[:5]}")
+            raise ValueError(f"commit_stub preflight: package-v7 integrity check failed: {bad_v7[:5]}")
         bundles_checked["package-v7"] = True
     else:
         bundles_checked["package-v7"] = bool(v7_marker is not None and v7_marker.is_file())
@@ -2058,12 +2211,12 @@ def run_commit_stub_preflight(
             f"commit_stub preflight: casmi-v10-release.json references missing file(s): {missing_hdr_refs[:5]}"
         )
 
-    # 3. Stat-verify EVERY entry in casmi-release.json for raw_v10 and raw_writer (zero full-file reads)
+    # 3. Verify exact membership, byte sizes, and small-file SHA-256s in casmi-release.json (zero multi-GB reads)
     v10_manifest_files = _stat_verify_manifest(raw_v10, "v10-release")
     writer_manifest_files = _stat_verify_manifest(raw_writer, "writer")
     stamp(
-        f"commit_stub preflight: stat-verified manifests "
-        f"(v10-release={v10_manifest_files} files, writer={writer_manifest_files} files)"
+        f"commit_stub preflight: verified manifests "
+        f"(v10-release={v10_manifest_files}, writer={writer_manifest_files}, runtime={runtime_manifest_files} files)"
     )
 
     # 4. Syntax-compile staged scripts (zero disk writes)
@@ -2080,17 +2233,20 @@ def run_commit_stub_preflight(
         compiled_rels.append(py_path.relative_to(raw_v10).as_posix())
     stamp(f"commit_stub preflight: syntax-compiled {len(compiled_rels)} staged python file(s)")
 
-    # 5. Probe CUDA (record in receipt; enforce >=1 GPU on Kaggle)
+    # 5. Fast timed nvidia-smi probe (record in receipt; enforce 2xT4 profile on Kaggle)
     cuda_info = _probe_cuda_preflight()
     gpu_desc = ", ".join(f"{d['name']} ({d['vram_gib']} GiB)" for d in cuda_info["devices"]) or "none"
     stamp(
-        f"commit_stub preflight: CUDA available={cuda_info['available']} "
+        f"commit_stub preflight: GPUs available={cuda_info['available']} "
         f"device_count={cuda_info['device_count']} [{gpu_desc}]"
     )
-    if os.environ.get("KAGGLE_KERNEL_RUN_TYPE") and int(cuda_info["device_count"]) < 1:
+    if os.environ.get("KAGGLE_KERNEL_RUN_TYPE") and (
+        int(cuda_info["device_count"]) < 2
+        or not all("T4" in str(d.get("name", "")) for d in cuda_info["devices"][:2])
+    ):
         raise RuntimeError(
-            f"commit_stub preflight: KAGGLE_KERNEL_RUN_TYPE={os.environ.get('KAGGLE_KERNEL_RUN_TYPE')!r} "
-            f"is set but CUDA device_count={cuda_info['device_count']} < 1"
+            f"commit_stub preflight: Kaggle 2xT4 launch profile expected, got device_count={cuda_info['device_count']} "
+            f"devices={cuda_info['devices']!r}"
         )
 
     # 6. Log free disk space under working output directory
@@ -2099,32 +2255,32 @@ def run_commit_stub_preflight(
     free_disk_gb = round(shutil.disk_usage(target_out).free / 1e9, 2)
     stamp(f"commit_stub preflight: {target_out} free disk = {free_disk_gb:.2f} GB")
 
-    # 7. Atomically copy raw_sample -> OUT/submission.csv, verify exact header & non-zero row count, write receipt
-    sample_hdr, sample_rows = _read_csv_header_and_rows(raw_sample)
-    if sample_hdr != ["molecule_id", "smiles"] or sample_rows <= 0:
+    # 7. Emit deduplicated 1-SMILES-per-ID (`CCO`) submission.csv matching exact sample IDs & repo validator rules
+    sample_hdr, sample_ids = _read_csv_header_and_ids(raw_sample)
+    if sample_hdr != ["molecule_id", "smiles"] or not sample_ids:
         raise ValueError(
-            f"commit_stub preflight: invalid sample_submission.csv (header={sample_hdr!r}, rows={sample_rows})"
+            f"commit_stub preflight: invalid sample_submission.csv (header={sample_hdr!r}, rows={len(sample_ids)})"
         )
 
     sub_out = target_out / "submission.csv"
     fd_s, tmp_sub_name = tempfile.mkstemp(dir=target_out, prefix=".commit-stub-sub-")
     tmp_sub = Path(tmp_sub_name)
     try:
-        with os.fdopen(fd_s, "wb") as dst, raw_sample.open("rb") as src:
-            shutil.copyfileobj(src, dst)
-        with tmp_sub.open("rb") as fh:
-            staged_sha = hashlib.file_digest(fh, "sha256").hexdigest()
-        if staged_sha != digests["sample_sha256"] or tmp_sub.stat().st_size != raw_sample.stat().st_size:
-            raise ValueError("commit_stub preflight: copied submission.csv digest/size mismatch vs sample_submission.csv")
+        with os.fdopen(fd_s, "w", newline="", encoding="utf-8") as dst:
+            writer = csv.writer(dst, lineterminator="\n")
+            writer.writerow(["molecule_id", "smiles"])
+            for mid in sample_ids:
+                writer.writerow([mid, "CCO"])
         os.replace(tmp_sub, sub_out)
     except BaseException:
         tmp_sub.unlink(missing_ok=True)
         raise
 
-    sub_hdr, sub_rows = _read_csv_header_and_rows(sub_out)
-    if sub_hdr != ["molecule_id", "smiles"] or sub_rows != sample_rows or sub_rows <= 0:
+    sub_hdr, sub_ids = _read_csv_header_and_ids(sub_out)
+    if sub_hdr != ["molecule_id", "smiles"] or sub_ids != sample_ids:
         raise ValueError(
-            f"commit_stub preflight: verified submission.csv mismatch (header={sub_hdr!r}, rows={sub_rows}, expected={sample_rows})"
+            f"commit_stub preflight: verified submission.csv mismatch "
+            f"(header={sub_hdr!r}, rows={len(sub_ids)}, expected={len(sample_ids)})"
         )
 
     elapsed_s = round(time.monotonic() - t0, 3)
@@ -2134,11 +2290,12 @@ def run_commit_stub_preflight(
         "arm_name": v10_header.get("arm_name"),
         "test_sha256": digests["test_sha256"],
         "sample_sha256": digests["sample_sha256"],
-        "submission_rows": sub_rows,
+        "submission_rows": len(sub_ids),
         "submission_bytes": sub_out.stat().st_size,
         "bundles_checked": bundles_checked,
         "v10_manifest_files": v10_manifest_files,
         "writer_manifest_files": writer_manifest_files,
+        "runtime_manifest_files": runtime_manifest_files,
         "py_compiled": len(compiled_rels),
         "py_compiled_files": compiled_rels,
         "cuda": cuda_info,
@@ -2157,61 +2314,68 @@ def run_commit_stub_preflight(
         raise
 
     stamp(
-        f"commit_stub COMPLETE in {elapsed_s:.2f}s: wrote {sub_out} ({sub_rows} rows) and {receipt_path}; "
+        f"commit_stub COMPLETE in {elapsed_s:.2f}s: wrote {sub_out} ({len(sub_ids)} rows, 1x CCO/row) and {receipt_path}; "
         "exiting 0 without 14 GB copy or inference"
     )
     return receipt
 
 
 def main() -> None:
+    stub_required_env = os.environ.get(COMMIT_STUB_REQUIRED_ENV) == "1"
+    is_scoring_rerun = _parse_rerun_flag()
     with LANE.held("setup"):
-        raw_test = find("test.parquet")
-        raw_assets, raw_overlay, raw_writer = (
-            find(name).parent for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json")
-        )
-        check = find("casmi-ranked.json", required=False)
-        archive = find("casmi-writer-compiler.json", required=False)
-        marker = find("casmi-probe.json", required=False)
-        probe = None if marker is None else json.loads(marker.read_text())["probe"]
-        token = find(TOKEN_PROBE, required=False)
-        if (probe is not None or token is not None) and check is not None:
-            raise ValueError("a probe cuts a submission; a writer-stage check writes none")
-        marked = find(MARKER, required=False) is not None
-        isomers_marker = find(ISOMERS, required=False)
-        v10_marker = find(V10_RELEASE, required=False)
-        v7_marker = find(V7_PACKAGE, required=False)
-        catalogue_attached = find(CATALOGUE_MANIFEST, required=False) is not None
-
-        # Detect whether we can defer ~11.5 GB of late Stage-1 / Stage-B assets onto background LANE
-        # (requires normal pipeline mode + v10-release explicitly advertising `stage_bg_ready_v2: true`
-        # AND carrying stage_a_fast/overlay/src/casmi/cache.py with CASMI_CORPUS_WAIT/CASMI_WRITER_WAIT).
-        raw_v10 = v10_marker.parent if v10_marker is not None else None
-        raw_v10_header = (
-            json.loads(v10_marker.read_text())
-            if v10_marker is not None and v10_marker.is_file()
-            else None
-        )
-        raw_sample = raw_test.parent / "sample_submission.csv"
-        if (
-            run_commit_stub_preflight(
-                raw_test=raw_test,
-                raw_sample=raw_sample,
-                raw_assets=raw_assets,
-                raw_overlay=raw_overlay,
-                raw_writer=raw_writer,
-                raw_v10=raw_v10,
-                v10_header=raw_v10_header,
-                v7_marker=v7_marker,
-                catalogue_attached=catalogue_attached,
-                isomers_marker=isomers_marker,
-                check=check,
-                probe=probe,
-                token=token,
-                out_dir=WORK,
+        # Wrap initial discovery + potential stub preflight in a hard 60s alarm on non-rerun commits
+        # so a GCSFuse hang or unbounded glob can never silently burn weekly GPU quota.
+        with _stub_deadline(0 if is_scoring_rerun else COMMIT_STUB_DEADLINE_S):
+            allow_fb = is_scoring_rerun
+            raw_test = find("test.parquet", allow_recursive_fallback=allow_fb)
+            raw_assets, raw_overlay, raw_writer = (
+                find(name, allow_recursive_fallback=allow_fb).parent
+                for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json")
             )
-            is not None
-        ):
-            return
+            check = find("casmi-ranked.json", required=False, allow_recursive_fallback=False)
+            archive = find("casmi-writer-compiler.json", required=False, allow_recursive_fallback=False)
+            marker = find("casmi-probe.json", required=False, allow_recursive_fallback=False)
+            probe = None if marker is None else json.loads(marker.read_text())["probe"]
+            token = find(TOKEN_PROBE, required=False, allow_recursive_fallback=False)
+            if (probe is not None or token is not None) and check is not None:
+                raise ValueError("a probe cuts a submission; a writer-stage check writes none")
+            marked = find(MARKER, required=False, allow_recursive_fallback=False) is not None
+            isomers_marker = find(ISOMERS, required=False, allow_recursive_fallback=False)
+            v10_marker = find(V10_RELEASE, required=False, allow_recursive_fallback=False)
+            v7_marker = find(V7_PACKAGE, required=False, allow_recursive_fallback=False)
+            runtime_marker = find(RUNTIME, required=False, allow_recursive_fallback=False)
+            catalogue_attached = find(CATALOGUE_MANIFEST, required=False, allow_recursive_fallback=False) is not None
+
+            raw_v10 = v10_marker.parent if v10_marker is not None else None
+            raw_v10_header = (
+                json.loads(v10_marker.read_text())
+                if v10_marker is not None and v10_marker.is_file()
+                else None
+            )
+            raw_sample = raw_test.parent / "sample_submission.csv"
+            if (
+                run_commit_stub_preflight(
+                    raw_test=raw_test,
+                    raw_sample=raw_sample,
+                    raw_assets=raw_assets,
+                    raw_overlay=raw_overlay,
+                    raw_writer=raw_writer,
+                    raw_v10=raw_v10,
+                    v10_header=raw_v10_header,
+                    v7_marker=v7_marker,
+                    runtime_marker=runtime_marker,
+                    catalogue_attached=catalogue_attached,
+                    isomers_marker=isomers_marker,
+                    check=check,
+                    probe=probe,
+                    token=token,
+                    out_dir=WORK,
+                    stub_required=stub_required_env,
+                )
+                is not None
+            ):
+                return
         can_stage_bg = bool(
             raw_v10 is not None
             and raw_v10_header is not None
