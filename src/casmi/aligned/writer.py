@@ -609,7 +609,8 @@ class Writer(nn.Module):
                        c_formula: torch.Tensor, c_feat: torch.Tensor,
                        p_analog: torch.Tensor, p_w: torch.Tensor | None = None,
                        blind_mass: torch.Tensor | None = None,
-                       ctx_hdr_delta: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+                       ctx_hdr_delta: torch.Tensor | None = None,
+                       ctx_tok_delta: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """Encode up to `config.context` retrieved analogs for `B_ctx` active queries into `(B_ctx, K*(1+L_a), d)`
         and boolean mask `(B_ctx, K*(1+L_a))` with conserved/shifted (and under `context_v2`, unexplained) query-peak
         pooling, slot-kind separation, and a reliability gate."""
@@ -649,6 +650,8 @@ class Writer(nn.Module):
         c_next = F.pad(c_tok_l[:, :, 1:], (0, 1), value=c.pad)
         pos = torch.arange(L_a, device=c_tok.device)
         tok_e = self.ctx_tok(c_tok_l) + self.ctx_next(c_next) + self.ctx_pos(pos)[None, None, :, :] + self.ctx_slot.weight[None, :, None, :]
+        if ctx_tok_delta is not None:
+            tok_e = tok_e + ctx_tok_delta.to(tok_e.dtype)
         if c.context_v2:
             if p_w is None:
                 raise ValueError("context_v2 requires query peak weights `p_w` in encode_context")
