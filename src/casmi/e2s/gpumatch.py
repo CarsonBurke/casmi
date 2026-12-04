@@ -119,11 +119,32 @@ def segments(counts: torch.Tensor, cap: int) -> tuple[torch.Tensor, torch.Tensor
     return seg, pos - starts[seg], valid, starts
 
 
-def _put(n: int, fill, dtype, *puts: tuple[torch.Tensor, torch.Tensor], trail: tuple[int, ...] = ()) -> torch.Tensor:
+def _put(
+    n: int,
+    fill,
+    dtype,
+    *puts: tuple[torch.Tensor, torch.Tensor | int | float],
+    trail: tuple[int, ...] = (),
+) -> torch.Tensor:
     """A new (n, *trail) tensor of `fill` with each (index, values) of `puts` written in turn (index n: dropped)."""
-    out = torch.full((n + 1, *trail), fill, dtype=dtype, device=puts[0][0].device)
+    dev = puts[0][0].device
+    can_triton = (
+        dev.type == "cuda"
+        and not torch.compiler.is_compiling()
+        and len(trail) <= 1
+        and all(isinstance(val, torch.Tensor) or (len(trail) == 0 and isinstance(val, int)) for _, val in puts)
+    )
+    if can_triton:
+        from casmi.kernels.scatter_unique import scatter_unique_into
+
+        out = torch.full((n, *trail), fill, dtype=dtype, device=dev)
+        for index, values in puts:
+            scatter_unique_into(out, index, values)
+        return out
+    out = torch.full((n + 1, *trail), fill, dtype=dtype, device=dev)
     for index, values in puts:
-        out = out.index_put((index,), values.to(dtype))
+        val_t = torch.full_like(index, values, dtype=dtype) if isinstance(values, (int, float)) else values.to(dtype)
+        out = out.index_put((index,), val_t)
     return out[:n]
 
 
@@ -209,23 +230,28 @@ def expand(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     atok = torch.where(av, tok0[am] + 1 + aj, T)
     gtok = torch.where(mvalid, tok0, T)
     b["tok_feat"] = _put(T, 0, u8, (atok, v["atom_feat"].view(u8)), trail=(N_ATOM_FEAT,))
-    b["tok_kind"] = _put(T, 0, u8, (gtok, torch.ones_like(gtok)), (atok, torch.full_like(atok, 2)))
+    b["tok_kind"] = _put(T, 0, u8, (gtok, 1), (atok, 2))
     b["tok_mol"] = _put(T, 0, torch.int32, (gtok, mol), (atok, am))
     b["mol_tok"] = torch.where(mvalid, tok0, 0).int()
     b["mol_atoms"] = torch.where(mvalid, na, 0).int()
     r = torch.arange(rows, device=dev)[:, None] * LL + torch.arange(L, device=dev) * (L + 1)
-    code = torch.full((rows * LL + 1,), SPD_MASKED * N_BOND_CODES + NO_BOND, dtype=u8, device=dev)
-    code = code.index_put((r.reshape(-1),), torch.full((rows * L,), SPD_SELF * N_BOND_CODES + NO_BOND, dtype=u8, device=dev))
     cm, cl, cv, _ = segments(na * na, shape.codes)
     n = na[cm].clamp(min=1)
     ci, cj = torch.div(cl, n, rounding_mode="floor"), torch.remainder(cl, n)
-    code = code.index_put((torch.where(cv, mrow[cm] * LL + (moff[cm] + 1 + ci) * L + moff[cm] + 1 + cj, rows * LL),), v["code"])
+    code_idx = torch.where(cv, mrow[cm] * LL + (moff[cm] + 1 + ci) * L + moff[cm] + 1 + cj, rows * LL)
     o = moff[am]
     out_ = torch.where(av, mrow[am] * LL + o * L + o + 1 + aj, rows * LL)
     in_ = torch.where(av, mrow[am] * LL + (o + 1 + aj) * L + o, rows * LL)
-    code = code.index_put((out_,), torch.full_like(out_, SPD_GLOBAL_OUT * N_BOND_CODES + NO_BOND, dtype=u8))
-    code = code.index_put((in_,), torch.full_like(in_, SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND, dtype=u8))
-    b["pair_code"] = code[: rows * LL].view(rows, L, L)
+    code = _put(
+        rows * LL,
+        SPD_MASKED * N_BOND_CODES + NO_BOND,
+        u8,
+        (r.reshape(-1), SPD_SELF * N_BOND_CODES + NO_BOND),
+        (code_idx, v["code"]),
+        (out_, SPD_GLOBAL_OUT * N_BOND_CODES + NO_BOND),
+        (in_, SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND),
+    )
+    b["pair_code"] = code.view(rows, L, L)
     b["chunk_row"] = v["chunk_row"]
 
     # Bonds: compact in molecule order, as `Collator` writes them; formulas, instances, item rows, peaks: `_rows`.

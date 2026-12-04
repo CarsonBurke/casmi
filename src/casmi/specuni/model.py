@@ -2548,6 +2548,8 @@ class SpecUni(nn.Module):
         self,
         spec_batch: dict[str, torch.Tensor],
         bag_ion_feat: torch.Tensor | None = None,  # (B_q, 16) scale-invariant BagObservation summary
+        *,
+        nl_static_feat: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Run candidate-independent dead-scan veto, soft grass (tau=0.01), and MultiScanBagEncoder ONCE (`O(B_q)`)."""
         mz = spec_batch["mz"]
@@ -2587,6 +2589,7 @@ class SpecUni(nn.Module):
             spec_batch["s_ce"],
             se_in,
             s_prec_iso=spec_batch.get("s_prec_iso"),
+            nl_static_feat=nl_static_feat,
         )
         if bag_ion_feat is not None:
             qp = qp + self.bag_ion_cond(bag_ion_feat.to(qp.dtype))[:, None, :] * pv_in[..., None].to(qp.dtype)
@@ -3918,86 +3921,204 @@ class SpecUni(nn.Module):
         cand_formula_id: torch.Tensor | None,
         pmz: torch.Tensor | None = None,
         mass_cal_peak: torch.Tensor | None = None,
+        tta_h2_cache: dict | None = None,
+        nl_static_feat: torch.Tensor | None = None,
     ):
         B_q, P = mz.shape
         C = cand_mol.shape[1]
         N_mol = mol_atoms.shape[0]
         A = frag_atoms.shape[-1]
         N_pair = B_q * C
+        act_dt = torch.get_autocast_dtype(mz.device.type) if torch.is_autocast_enabled(mz.device.type) else qp.dtype
+        cache_sig = (act_dt, B_q, C, P, A)
 
-        flat_cm = cand_mol.clamp(0, N_mol - 1).reshape(-1)
-        a_raw = _gather_nd(mol_atoms, flat_cm)
-        a_valid = mol_atom_valid[flat_cm]
-        b_adj = mol_bond_adj[flat_cm]
-        is_het = mol_is_hetero[flat_cm]
-        n_frags_p = mol_n_frags[flat_cm]
-        n_atoms = a_valid.float().sum(dim=-1)
+        pv_ref = tta_h2_cache.get("peak_valid_ref") if tta_h2_cache is not None else None
+        can_reuse = (
+            tta_h2_cache is not None
+            and (not torch.is_grad_enabled())
+            and pv_ref is not None
+            and tta_h2_cache.get("sig") == cache_sig
+            and ((peak_valid is pv_ref) or bool(torch.equal(peak_valid, pv_ref)))
+        )
 
-        frag_mask = (frag_atoms.reshape(N_pair, P, A).bool() & a_valid[:, None, :]).to(a_raw.dtype)
-        matched = frag_mask.sum(dim=-1, keepdim=True) > 0.5
-        rest_mask = ((a_valid[:, None, :] & (~(frag_mask > 0.5))) & matched).to(a_raw.dtype)
-        in_mean = torch.bmm(frag_mask, a_raw) / frag_mask.sum(dim=-1, keepdim=True).clamp(min=1.0)
-        out_mean = torch.bmm(rest_mask, a_raw) / rest_mask.sum(dim=-1, keepdim=True).clamp(min=1.0)
+        if can_reuse:
+            assert tta_h2_cache is not None
+            qp_proj = self.q_in(qp).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
+            p_valid_pair = tta_h2_cache["p_valid_pair"]
+            a_valid = tta_h2_cache["a_valid"]
+            b_adj = tta_h2_cache["b_adj"]
+            frag_mask = tta_h2_cache["frag_mask"]
+            a_init = tta_h2_cache["a_init"]
+            cos_p = tta_h2_cache["cos_p"]
+            sin_p = tta_h2_cache["sin_p"]
+            cand_attn_mask = tta_h2_cache["cand_attn_mask"]
+            si_pair = tta_h2_cache["si_pair"]
+            ann_matched_p = tta_h2_cache["ann_matched_p"]
+            fc_flat = tta_h2_cache["fc_flat"]
+            fs_flat = tta_h2_cache["fs_flat"]
+            n_frags_p = tta_h2_cache["n_frags_p"]
+            n_atoms = tta_h2_cache["n_atoms"]
+            bt_cached = tta_h2_cache["bt"]
+            pv_f = p_valid_pair[..., None].to(qp_proj.dtype)
+            x = (qp_proj + tta_h2_cache["x_static_pre"]) * pv_f
+            comp_cached = tta_h2_cache.get("comp_flat")
+            if comp_cached is not None:
+                x = x + comp_cached
+            w_pair = w.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+            tta_h2_cache["_last_hit"] = True
+        else:
+            flat_cm = cand_mol.clamp(0, N_mol - 1).reshape(-1)
+            a_raw = _gather_nd(mol_atoms, flat_cm)
+            a_valid = mol_atom_valid[flat_cm]
+            b_adj = mol_bond_adj[flat_cm]
+            is_het = mol_is_hetero[flat_cm]
+            n_frags_p = mol_n_frags[flat_cm]
+            n_atoms = a_valid.float().sum(dim=-1)
 
-        fc_flat = frag_code.reshape(N_pair, P).long().clamp(0, N_FRAGMENT_CODES - 1)
-        fs_flat = frag_stat.reshape(N_pair, P, N_FRAGMENT_STATS).float()
+            frag_mask = (frag_atoms.reshape(N_pair, P, A).bool() & a_valid[:, None, :]).to(a_raw.dtype)
+            matched = frag_mask.sum(dim=-1, keepdim=True) > 0.5
+            rest_mask = ((a_valid[:, None, :] & (~(frag_mask > 0.5))) & matched).to(a_raw.dtype)
+            in_mean = torch.bmm(frag_mask, a_raw) / frag_mask.sum(dim=-1, keepdim=True).clamp(min=1.0)
+            out_mean = torch.bmm(rest_mask, a_raw) / rest_mask.sum(dim=-1, keepdim=True).clamp(min=1.0)
 
-        if self.cfg.use_cleaved_bond and self.cleaved_in is not None:
-            in_b, out_b, c_feat = self._cleaved_bond_features(
-                frag_mask, a_raw, a_valid, b_adj, is_het, n_atoms, fc_flat, fs_flat
-            )
-            frag_pool = self.frag_pool_proj(
-                torch.cat(
-                    [
-                        self.frag_pool_ln(in_mean),
-                        self.frag_pool_ln(out_mean),
-                        self.frag_pool_ln(in_b),
-                        self.frag_pool_ln(out_b),
-                    ],
-                    dim=-1,
+            fc_flat = frag_code.reshape(N_pair, P).long().clamp(0, N_FRAGMENT_CODES - 1)
+            fs_flat = frag_stat.reshape(N_pair, P, N_FRAGMENT_STATS).float()
+
+            if self.cfg.use_cleaved_bond and self.cleaved_in is not None:
+                in_b, out_b, c_feat = self._cleaved_bond_features(
+                    frag_mask, a_raw, a_valid, b_adj, is_het, n_atoms, fc_flat, fs_flat
                 )
+                frag_pool = self.frag_pool_proj(
+                    torch.cat(
+                        [
+                            self.frag_pool_ln(in_mean),
+                            self.frag_pool_ln(out_mean),
+                            self.frag_pool_ln(in_b),
+                            self.frag_pool_ln(out_b),
+                        ],
+                        dim=-1,
+                    )
+                )
+                cleaved_emb = self.cleaved_in(c_feat.to(in_mean.dtype))
+            else:
+                frag_pool = self.frag_pool_proj(
+                    torch.cat([self.frag_pool_ln(in_mean), self.frag_pool_ln(out_mean)], dim=-1)
+                )
+                cleaved_emb = None
+
+            qp_proj = self.q_in(qp).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
+            if ann.dim() == 3:
+                ann_feat_q = annotation_features(ann)
+                ann_proj = self.ann_in(ann_feat_q).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
+                ann_matched_p = (ann[..., A_MATCHED] > 0).unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+            else:
+                ann_flat = ann.reshape(N_pair, P, -1)
+                ann_proj = self.ann_in(annotation_features(ann_flat))
+                ann_matched_p = ann_flat[..., A_MATCHED] > 0
+
+            if not torch.is_grad_enabled():
+                f_code = F.embedding(fc_flat, self.frag_code_emb.weight.to(qp_proj.dtype))
+            else:
+                fc_oh = F.one_hot(fc_flat, N_FRAGMENT_CODES).to(qp_proj.dtype)
+                f_code = fc_oh @ self.frag_code_emb.weight.to(qp_proj.dtype)
+            f_stat = self.frag_stat_in(fs_flat.to(qp_proj.dtype))
+            p_valid_pair = peak_valid.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+            w_pair = w.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+            si_pair = scan_idx.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+
+            # Detached Head-1 physical residuals on each peak
+            pr_flat = phys_res_peak.reshape(N_pair, P, 5).to(qp_proj.dtype)
+            phys_emb = self.phys_res_in(pr_flat)
+
+            x_static_pre = ann_proj + f_code + f_stat + frag_pool + phys_emb
+            if self.mass_cal_peak_in is not None and mass_cal_peak is not None:
+                x_static_pre = x_static_pre + self.mass_cal_peak_in(mass_cal_peak.reshape(N_pair, P, 2).to(qp_proj.dtype))
+            if cleaved_emb is not None:
+                x_static_pre = x_static_pre + cleaved_emb
+            pv_f = p_valid_pair[..., None].to(qp_proj.dtype)
+            x = (qp_proj + x_static_pre) * pv_f
+
+            cos_q, sin_q = self.cross_rope.angles(mz)
+            cos_p = cos_q.repeat_interleave(C, dim=0)
+            sin_p = sin_q.repeat_interleave(C, dim=0)
+
+            a_init = self.atom_in(a_raw)
+            if u_atom_cand is not None:
+                u_flat = u_atom_cand.reshape(N_pair, A, WL_RADII).to(a_init.dtype)
+                a_init = a_init + self.wl_atom_in(u_flat)
+            a_init = a_init * a_valid[..., None].to(x.dtype)
+
+            formula_attention = self.cfg.use_comparative and self.cfg.comp_same_formula_only
+            peers = (
+                _formula_group_mask(cand_valid, cand_formula_id)
+                if formula_attention or (self.peak_comp is not None and cand_formula_id is not None)
+                else None
             )
-            cleaved_emb = self.cleaved_in(c_feat.to(in_mean.dtype))
-        else:
-            frag_pool = self.frag_pool_proj(
-                torch.cat([self.frag_pool_ln(in_mean), self.frag_pool_ln(out_mean)], dim=-1)
+            cand_attn_mask = _allow_self(peers) if formula_attention else None
+
+            comp_flat = None
+            if self.peak_comp is not None:
+                valid = cand_valid[..., None] & p_valid_pair.view(B_q, C, P)
+                lq_d = phys_res_peak[..., 0].float()  # detached log_p_det_peak!
+                comp = self.peak_comp(
+                    frag_code, frag_stat, valid, lq_d, peers if cand_formula_id is not None else None, x.dtype
+                )
+                comp_flat = comp.reshape_as(x).to(x.dtype)
+                x = x + comp_flat
+
+            bt_cached = (
+                self.frag_tree_bias(frag_mask, n_atoms, mz, peak_valid, B_q, C).to(x.dtype)
+                if self.frag_tree_bias is not None
+                else None
             )
-            cleaved_emb = None
 
-        qp_proj = self.q_in(qp).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
-        if ann.dim() == 3:
-            ann_feat_q = annotation_features(ann)
-            ann_proj = self.ann_in(ann_feat_q).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
-            ann_matched_p = (ann[..., A_MATCHED] > 0).unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
-        else:
-            ann_flat = ann.reshape(N_pair, P, -1)
-            ann_proj = self.ann_in(annotation_features(ann_flat))
-            ann_matched_p = ann_flat[..., A_MATCHED] > 0
-
-        if not torch.is_grad_enabled():
-            f_code = F.embedding(fc_flat, self.frag_code_emb.weight.to(qp_proj.dtype))
-        else:
-            fc_oh = F.one_hot(fc_flat, N_FRAGMENT_CODES).to(qp_proj.dtype)
-            f_code = fc_oh @ self.frag_code_emb.weight.to(qp_proj.dtype)
-        f_stat = self.frag_stat_in(fs_flat.to(qp_proj.dtype))
-        p_valid_pair = peak_valid.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
-        w_pair = w.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
-        si_pair = scan_idx.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
-
-        # Detached Head-1 physical residuals on each peak
-        pr_flat = phys_res_peak.reshape(N_pair, P, 5).to(qp_proj.dtype)
-        phys_emb = self.phys_res_in(pr_flat)
-
-        x = qp_proj + ann_proj + f_code + f_stat + frag_pool + phys_emb
-        if self.mass_cal_peak_in is not None and mass_cal_peak is not None:
-            x = x + self.mass_cal_peak_in(mass_cal_peak.reshape(N_pair, P, 2).to(qp_proj.dtype))
-        if cleaved_emb is not None:
-            x = x + cleaved_emb
-        x = x * p_valid_pair[..., None].to(qp_proj.dtype)
+            if tta_h2_cache is not None and not torch.is_grad_enabled():
+                tta_h2_cache.clear()
+                tta_h2_cache["sig"] = cache_sig
+                tta_h2_cache["peak_valid_ref"] = peak_valid
+                tta_h2_cache["x_static_pre"] = x_static_pre
+                tta_h2_cache["comp_flat"] = comp_flat
+                tta_h2_cache["p_valid_pair"] = p_valid_pair
+                tta_h2_cache["a_valid"] = a_valid
+                tta_h2_cache["b_adj"] = b_adj
+                tta_h2_cache["frag_mask"] = frag_mask
+                tta_h2_cache["frag_mask_t"] = frag_mask.transpose(1, 2).contiguous()
+                tta_h2_cache["a_init"] = a_init
+                tta_h2_cache["cos_p"] = cos_p
+                tta_h2_cache["sin_p"] = sin_p
+                tta_h2_cache["cand_attn_mask"] = cand_attn_mask
+                tta_h2_cache["si_pair"] = si_pair
+                tta_h2_cache["ann_matched_p"] = ann_matched_p
+                tta_h2_cache["fc_flat"] = fc_flat
+                tta_h2_cache["fs_flat"] = fs_flat
+                tta_h2_cache["n_frags_p"] = n_frags_p
+                tta_h2_cache["n_atoms"] = n_atoms
+                tta_h2_cache["bt"] = bt_cached
+                # Cap per-layer bias caches at <= 512 MiB so wide chunks stay T4-safe (16 GiB VRAM).
+                n_layers_h2 = len(self.cross_layers)
+                elem_bytes = torch.empty((), dtype=act_dt).element_size()
+                est_layer_cache_bytes = n_layers_h2 * N_pair * self.cfg.cross_heads * (2 * P * A + A * A) * elem_bytes
+                tta_h2_cache["layer_caches"] = (
+                    [{} for _ in self.cross_layers] if est_layer_cache_bytes <= 512 * 1024 * 1024 else None
+                )
+                if cand_attn_mask is not None:
+                    mask_c = cand_attn_mask[:, None].repeat_interleave(P, dim=0)
+                    tta_h2_cache["cand_attn_bias"] = (
+                        torch.zeros(mask_c.shape, device=x.device, dtype=act_dt)
+                        .masked_fill(~mask_c, _neg_mask(act_dt))
+                        .contiguous()
+                    )
+                else:
+                    tta_h2_cache["cand_attn_bias"] = None
+                tta_h2_cache["_last_hit"] = True
 
         eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
         neg_p = _neg_mask(x.dtype)
-        bnl = self.cross_nl_bias(mz, pmz, w, peak_valid).to(x.dtype) if self.cross_nl_bias is not None else None
+        bnl = (
+            self.cross_nl_bias(mz, pmz, w, peak_valid, static_feat=nl_static_feat).to(x.dtype)
+            if self.cross_nl_bias is not None
+            else None
+        )
         if self.mist_bias is not None:
             if ann.dim() == 3:
                 bm = self.mist_bias(ann, w, ce, peak_valid).to(x.dtype)
@@ -4017,36 +4138,9 @@ class SpecUni(nn.Module):
             pair_bias = bnl if bnl is not None else torch.zeros((B_q, self.cfg.cross_heads, P, P), dtype=x.dtype, device=x.device)
             pair_bias = pair_bias.masked_fill(~(peak_valid[:, None, None, :] | eye_p), neg_p)
             pair_bias = pair_bias.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P).contiguous()
-        if self.frag_tree_bias is not None:
-            bt = self.frag_tree_bias(frag_mask, n_atoms, mz, peak_valid, B_q, C).to(x.dtype)
-            pair_bias = (pair_bias + bt).clamp(min=neg_p)
+        if bt_cached is not None:
+            pair_bias = (pair_bias + bt_cached).clamp(min=neg_p)
             pair_bias = pair_bias.masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), neg_p).contiguous()
-
-        cos_q, sin_q = self.cross_rope.angles(mz)
-        cos_p = cos_q.repeat_interleave(C, dim=0)
-        sin_p = sin_q.repeat_interleave(C, dim=0)
-
-        a_init = self.atom_in(a_raw)
-        if u_atom_cand is not None:
-            u_flat = u_atom_cand.reshape(N_pair, A, WL_RADII).to(a_init.dtype)
-            a_init = a_init + self.wl_atom_in(u_flat)
-        a_init = a_init * a_valid[..., None].to(x.dtype)
-
-        formula_attention = self.cfg.use_comparative and self.cfg.comp_same_formula_only
-        peers = (
-            _formula_group_mask(cand_valid, cand_formula_id)
-            if formula_attention or (self.peak_comp is not None and cand_formula_id is not None)
-            else None
-        )
-        cand_attn_mask = _allow_self(peers) if formula_attention else None
-
-        if self.peak_comp is not None:
-            valid = cand_valid[..., None] & p_valid_pair.view(B_q, C, P)
-            lq_d = phys_res_peak[..., 0].float()  # detached log_p_det_peak!
-            comp = self.peak_comp(
-                frag_code, frag_stat, valid, lq_d, peers if cand_formula_id is not None else None, x.dtype
-            )
-            x = x + comp.reshape_as(x).to(x.dtype)
 
         return (
             x, a_init, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p,
@@ -4253,6 +4347,8 @@ class SpecUni(nn.Module):
         bilat_bag: torch.Tensor | None = None,
         checkpoint_layers: bool = False,
         return_recycle_ctx: bool = False,
+        tta_h2_cache: dict | None = None,
+        nl_static_feat: torch.Tensor | None = None,
     ) -> tuple:
         """Head 2: TreeCrossAxialLayer + PeakCompHead + FormulaCandComparativeBlock + Flash v3 RAG."""
         B_q = mz.shape[0]
@@ -4276,6 +4372,7 @@ class SpecUni(nn.Module):
             mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero, mol_n_frags,
             cand_mol, cand_valid, frag_code, frag_stat, frag_atoms,
             phys_res_peak, u_atom_cand, cand_formula_id, pmz=pmz, mass_cal_peak=mass_cal_peak,
+            tta_h2_cache=tta_h2_cache, nl_static_feat=nl_static_feat,
         )
         gf_ll_bag: torch.Tensor | None = None
         self._last_gf_ll_bag = None
@@ -4316,9 +4413,20 @@ class SpecUni(nn.Module):
                 C,
             )
         a = a_init
-        frag_mask_t = frag_mask.transpose(1, 2).contiguous() if (not torch.is_grad_enabled()) else None
+        use_lcache = (
+            tta_h2_cache is not None
+            and (not torch.is_grad_enabled())
+            and bool(tta_h2_cache.get("_last_hit", False))
+        )
+        frag_mask_t = (
+            tta_h2_cache["frag_mask_t"]
+            if use_lcache
+            else (frag_mask.transpose(1, 2).contiguous() if (not torch.is_grad_enabled()) else None)
+        )
+        layer_caches = tta_h2_cache.get("layer_caches") if use_lcache else None
+        cand_attn_bias_c = tta_h2_cache.get("cand_attn_bias") if use_lcache else None
 
-        for layer in self.cross_layers:
+        for li, layer in enumerate(self.cross_layers):
             if checkpoint_layers and self.training and torch.is_grad_enabled():
                 def _run_layer(_x, _a, _pv, _av, _ba, _fm, _pb, _c, _s, _cv, _lay=layer):
                     return _lay(
@@ -4336,6 +4444,8 @@ class SpecUni(nn.Module):
                     x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope,
                     cos_p, sin_p, B_q, C, cand_valid, cand_attn_mask, pair_bias_preclamped=True,
                     frag_mask_t=frag_mask_t,
+                    layer_cache=(layer_caches[li] if layer_caches is not None else None),
+                    cand_attn_bias=cand_attn_bias_c,
                 )
 
         h_base = self._head2_post(
@@ -4808,6 +4918,8 @@ class SpecUni(nn.Module):
         chunk_k: int = 32,
         qp_precomputed: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
         presorted: bool = False,
+        tta_h2_cache: dict | None = None,
+        nl_static_feat: torch.Tensor | None = None,
     ) -> SpecUniOut:
         """Full unified forward pass combining Shared Trunks + Heads 1, 2, 3, 4."""
         B_q, C = cand_mol.shape
@@ -4818,7 +4930,9 @@ class SpecUni(nn.Module):
         if qp_precomputed is not None:
             qp, z_spec, w_in, pv_in, sv_in, _ = qp_precomputed
         else:
-            qp, z_spec, w_in, pv_in, sv_in, _ = self.encode_spectrum_once(spec_batch, bag_ion_feat=bag_ion_feat)
+            qp, z_spec, w_in, pv_in, sv_in, _ = self.encode_spectrum_once(
+                spec_batch, bag_ion_feat=bag_ion_feat, nl_static_feat=nl_static_feat
+            )
         n_scans_cap = int(sv_in.shape[1])
 
         # 2. Aggregate Head-1 bilateral LL, explained, unmatched across scans of each (bag, cand)
@@ -4964,6 +5078,8 @@ class SpecUni(nn.Module):
                 bilat_bag=bilat_bag,
                 checkpoint_layers=self.cfg.grad_checkpoint_layers,
                 return_recycle_ctx=True,
+                tta_h2_cache=tta_h2_cache,
+                nl_static_feat=nl_static_feat,
             )
             # 3b. 1-Step Analysis-by-Synthesis Recycling (between Head 2 and Head 3!)
             h_rec, r_rec = self.run_recycle(
@@ -5015,6 +5131,8 @@ class SpecUni(nn.Module):
                 mass_cal_bag=mass_cal_bag,
                 bilat_bag=bilat_bag,
                 checkpoint_layers=self.cfg.grad_checkpoint_layers,
+                tta_h2_cache=tta_h2_cache,
+                nl_static_feat=nl_static_feat,
             )
             r_cross_0 = None
             r_rec = None

@@ -1218,6 +1218,7 @@ class SharedChunkContext:
     precomputed_match: object = None
     form_atoms: torch.Tensor | None = None
     mol_spd_arom: tuple[torch.Tensor, torch.Tensor] | None = None
+    nl_static_feat: torch.Tensor | None = None
 
 
 @torch.no_grad()
@@ -1232,6 +1233,7 @@ def prepare_shared_chunk_gpu(
     hits: int = 4,
     need_form_atoms: bool = True,
     need_mol_spd_arom: bool = False,
+    need_nl_static: bool = True,
 ) -> SharedChunkContext:
     """Compute all model-independent GPU tensors for one chunk ONCE (`expand`, `peak_feat`, `mol_graph_aux`,
     `WL`, exact fp64 `compact_match`, bag/group alignment, `form_atoms`, and optional `MolGraphormer` SPD/arom).
@@ -1344,6 +1346,14 @@ def prepare_shared_chunk_gpu(
         atom_valid = a_ar < batch["mol_atoms"].long()[:, None].clamp(max=a_max)
         mol_spd_arom = compute_mol_spd_and_arom(mol_bond_adj[:n_mols], atom_valid[:n_mols])
 
+    nl_static_feat = None
+    if need_nl_static:
+        from casmi.treecross.model import NeutralLossPairBias
+
+        nl_static_feat = NeutralLossPairBias.compute_static_features(
+            spec_batch["mz"], spec_batch["pmz"], spec_batch["peak_valid"]
+        )
+
     return SharedChunkContext(
         batch=batch,
         physical=physical,
@@ -1364,6 +1374,7 @@ def prepare_shared_chunk_gpu(
         precomputed_match=precomputed_match,
         form_atoms=form_atoms,
         mol_spd_arom=mol_spd_arom,
+        nl_static_feat=nl_static_feat,
     )
 
 
@@ -1420,6 +1431,7 @@ def run_unified_step_from_raw(
         precomputed_match = shared_ctx.precomputed_match
         precomputed_form_atoms = shared_ctx.form_atoms
         precomputed_spd_arom = shared_ctx.mol_spd_arom
+        nl_static_feat = shared_ctx.nl_static_feat
     else:
         batch, physical = expand(raw, shape)
         if "peak_feat" not in batch:
@@ -1503,6 +1515,7 @@ def run_unified_step_from_raw(
         precomputed_match = None
         precomputed_form_atoms = None
         precomputed_spd_arom = None
+        nl_static_feat = None
 
     # 1. Shared Molecule Trunk ONCE (O(N_mol))
     mol_out = model.encode_molecules_once(
@@ -1575,7 +1588,9 @@ def run_unified_step_from_raw(
             torch.cat([se_r, se_r[shift_p]], dim=0),
         )
     else:
-        qp_tuple = model.encode_spectrum_once(spec_batch, bag_ion_feat=meta.get("bag_ion_feat"))
+        qp_tuple = model.encode_spectrum_once(
+            spec_batch, bag_ion_feat=meta.get("bag_ion_feat"), nl_static_feat=nl_static_feat
+        )
 
     # 6. Single fused forward through Heads 2, 3, 4 over B_tot = B_r + B_p bags!
     if library is None and "lib_peak" in meta:
@@ -1625,6 +1640,7 @@ def run_unified_step_from_raw(
         chunk_k=chunk_k,
         qp_precomputed=qp_tuple,
         presorted=True,
+        nl_static_feat=nl_static_feat,
     )
 
     if B_p > 0:

@@ -28,6 +28,11 @@ from torch.utils.checkpoint import checkpoint as rematerialize
 
 from casmi.cuda_graph import compiled
 from casmi.forward.fragset import BLOCK, band_width, run_block_mask, runs
+from casmi.kernels.dag_run_attention import (
+    build_run_tile_plan,
+    query_tile_for_head_dim,
+    triton_dag_run_attention,
+)
 from casmi.kernels.gather import gather, segment_pool
 from casmi.kernels.run_attention import fp16_run_attention, run_attention_plan
 from casmi.transformer import ReLU2
@@ -298,6 +303,7 @@ class CascadeContext:
         dag_kv_num_blocks: torch.Tensor | None = None,
         dag_kv_indices: torch.Tensor | None = None,
         ragged_plan: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        triton_plan: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ):
         self.run = run
         self.comp_idx = comp_idx
@@ -318,6 +324,7 @@ class CascadeContext:
         self.dag_kv_num_blocks = dag_kv_num_blocks
         self.dag_kv_indices = dag_kv_indices
         self.ragged_plan = ragged_plan
+        self.triton_plan = triton_plan
 
     @classmethod
     def build(
@@ -449,18 +456,29 @@ class CascadeContext:
         can_flex = _can_flex_cascade(dev)
         use_dag_mask = exact_dag is True or exact_dag == "hybrid"
         ragged_plan = None
+        triton_plan = None
         if use_dag_mask:
             mask = None
             dag_nb, dag_idx = run_all_partial_blocks(run) if can_flex else (None, None)
+            if not can_flex and _can_triton_run_attn(dev, head_dim):
+                assert head_dim is not None
+                triton_plan = build_run_tile_plan(
+                    run, valid, n_mols + -(-sl // chunk_len), query_tile=query_tile_for_head_dim(head_dim)
+                )
             sdpa_plan = None
         else:
             use_ragged = _can_ragged_fp16(dev, head_dim)
             if use_ragged:
                 ragged_plan = run_attention_plan(run, valid, n_mols + sl // chunk_len)
                 geo_feat = geo_feat.to(torch.float16)
+            elif not can_flex and _can_triton_run_attn(dev, head_dim):
+                assert head_dim is not None
+                triton_plan = build_run_tile_plan(
+                    run, valid, n_mols + -(-sl // chunk_len), query_tile=query_tile_for_head_dim(head_dim)
+                )
             mask = run_block_mask(run, same_run) if can_flex and not use_ragged else None
             dag_nb, dag_idx = None, None
-            sdpa_plan = None if can_flex or use_ragged else _build_packed_sdpa_plan(run, valid=valid)
+            sdpa_plan = None if (can_flex or use_ragged or triton_plan is not None) else _build_packed_sdpa_plan(run, valid=valid)
         return cls(
             run=run,
             comp_idx=comp_idx,
@@ -481,12 +499,34 @@ class CascadeContext:
             dag_kv_num_blocks=dag_nb,
             dag_kv_indices=dag_idx,
             ragged_plan=ragged_plan,
+            triton_plan=triton_plan,
         )
 
 
 def _can_flex_cascade(device: torch.device) -> bool:
     """FlexAttention requires Ampere+ (SM80+)."""
     return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8
+
+
+def supports_triton_run_attn(device: torch.device, head_dim: int | None, dtype: torch.dtype) -> bool:
+    """Whether SM75+ deterministic Triton FlashAttention applies for inference on `(device, head_dim, dtype)`."""
+    if (
+        device.type != "cuda"
+        or head_dim not in (16, 32, 64, 128)
+        or dtype not in (torch.float16, torch.bfloat16)
+        or os.environ.get("CASMI_CASCADE_TRITON_RUN", "1") == "0"
+    ):
+        return False
+    cap = torch.cuda.get_device_capability(device)
+    # SM75 (T4) supports FP16 Tensor Cores; BF16 requires Ampere+ (SM80+).
+    return cap >= ((8, 0) if dtype == torch.bfloat16 else (7, 5))
+
+
+def _can_triton_run_attn(device: torch.device, head_dim: int | None) -> bool:
+    """SM75+ (T4 through Blackwell) deterministic Triton FlashAttention for FP16/BF16 inference."""
+    if torch.is_grad_enabled() or not torch.is_autocast_enabled("cuda"):
+        return False
+    return supports_triton_run_attn(device, head_dim, torch.get_autocast_dtype("cuda"))
 
 
 def _can_ragged_fp16(device: torch.device, head_dim: int | None) -> bool:
@@ -901,6 +941,16 @@ class FragmentCascadeBlock(nn.Module):
             if _can_flex_cascade(x.device):
                 fn = _flex_hybrid_dag if is_hybrid else _flex_dag
                 a = fn(q, k, v, ctx.run, ctx.lo, ctx.hi, ctx.dag_kv_num_blocks, ctx.dag_kv_indices)
+            elif ctx.triton_plan is not None and v.dtype in (torch.float16, torch.bfloat16):
+                a = triton_dag_run_attention(
+                    q[0].transpose(0, 1),
+                    k[0].transpose(0, 1),
+                    v[0].transpose(0, 1),
+                    ctx.triton_plan,
+                    lo=ctx.lo,
+                    hi=ctx.hi,
+                    exact_dag=self.exact_dag,
+                ).transpose(0, 1)[None]
             else:
                 a = _packed_dag_sdpa(q, k, v, ctx, hybrid=is_hybrid)
         else:
@@ -914,6 +964,14 @@ class FragmentCascadeBlock(nn.Module):
                 a = _flex_fast(
                     q, k, v, ctx.run, m.kv_num_blocks, m.kv_indices, m.full_kv_num_blocks, m.full_kv_indices
                 )
+            elif ctx.triton_plan is not None and v.dtype in (torch.float16, torch.bfloat16):
+                a = triton_dag_run_attention(
+                    q[0].transpose(0, 1),
+                    k[0].transpose(0, 1),
+                    v[0].transpose(0, 1),
+                    ctx.triton_plan,
+                    exact_dag=False,
+                ).transpose(0, 1)[None]
             else:
                 a = _cpu_run_attention(q, k, v, ctx.run, valid=ctx.valid, plan=ctx.sdpa_plan)
         del q, k, v

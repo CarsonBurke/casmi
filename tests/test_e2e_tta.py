@@ -534,3 +534,42 @@ def test_score_e2e_tta_prod_v1_parity_and_invariance():
         assert torch.isfinite(out_a.score).all() and torch.isfinite(out_a.z_absent).all()
 
 
+def test_e2e_tta_zero_recompute_and_need_table_false_exact_parity(monkeypatch):
+    """Make-Fast v3: inline stock anchor + `q_precomputed` + `need_table=False` are 0.0 ULP identical."""
+    import casmi.isoformer.tta as iso_tta
+
+    net, model, _buf, v, sh, pre = _make_tiny_e2e_fixture(seed=41)
+    hits = 16
+
+    # 1. Run fast path (default): verify capture_stock_anchor is NOT called separately and need_table=False is used on LL-only views
+    anchor_calls = [0]
+    ll_table_flags: list[bool] = []
+    orig_anc = iso_tta.capture_stock_anchor
+    orig_em = iso_tta._run_emission_view
+
+    def _spy_anc(*a, **kw):
+        anchor_calls[0] += 1
+        return orig_anc(*a, **kw)
+
+    def _spy_em(*a, **kw):
+        ll_table_flags.append(bool(kw.get("need_table", True)))
+        return orig_em(*a, **kw)
+
+    monkeypatch.setattr(iso_tta, "capture_stock_anchor", _spy_anc)
+    monkeypatch.setattr(iso_tta, "_run_emission_view", _spy_em)
+    got = score_e2e_tta_prod_v1(net, model, v, sh, hits, pre, enabled=True, mode="fast_v1")
+    assert anchor_calls[0] == 0, f"expected inline stock anchor capture, got {anchor_calls[0]} calls"
+    assert False in ll_table_flags, "expected need_table=False on decoupled LL-only views"
+
+    # 2. Run reference path with need_table=True and q_precomputed=None -> 0.0 ULP exact match
+    orig_ll = iso_tta.evaluate_e2e_ll_only_view
+    monkeypatch.setattr(iso_tta, "_run_emission_view", lambda *a, **kw: orig_em(*a, **(kw | {"need_table": True})))
+    monkeypatch.setattr(iso_tta, "evaluate_e2e_ll_only_view", lambda *a, **kw: orig_ll(*a, **(kw | {"q_precomputed": None})))
+    ref = score_e2e_tta_prod_v1(net, model, v, sh, hits, pre, enabled=True, mode="fast_v1")
+
+    assert torch.equal(got.score, ref.score), f"score diff={(got.score - ref.score).abs().max().item()}"
+    assert torch.equal(got.ll_weighted, ref.ll_weighted)
+    assert torch.equal(got.z_absent, ref.z_absent)
+
+
+

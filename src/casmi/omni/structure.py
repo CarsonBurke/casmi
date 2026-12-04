@@ -114,6 +114,7 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
                 scale_invariant=self.cfg.frag_cascade_scale,
                 asymmetric=self.cfg.frag_cascade_asym,
                 exact_dag=self.cfg.frag_cascade_dag,
+                head_dim=self.cfg.d_pair // self.cfg.frag_heads,
             )
             for block in self.frag_set:
                 x = rematerialize(block, x, ctx, use_reentrant=False, preserve_rng_state=False)

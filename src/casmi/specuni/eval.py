@@ -641,6 +641,7 @@ def score_specuni_panel_multi(
     any_want_rag = any(want_rags)
     any_real_frag_atoms = any(bool(m.cfg.use_real_frag_atoms) for m in models)
     any_mol_graphormer = any(m.mol_graphormer is not None for m in models)
+    any_nl_bias = any((m.spec.nl_bias is not None) or (m.cross_nl_bias is not None) for m in models)
 
     def _empty_rows(want_rag_m: bool) -> dict[str, list]:
         r: dict[str, list] = {
@@ -868,6 +869,7 @@ def score_specuni_panel_multi(
                                 s_max=s_max,
                                 need_form_atoms=any_real_frag_atoms,
                                 need_mol_spd_arom=any_mol_graphormer,
+                                need_nl_static=any_nl_bias,
                             )
                             retry_libs = _build_lib_evs(p_chunk, p_meta_cpu, p_lib_base_cpu)
                         c1_st = c1_list[mi]
@@ -986,6 +988,7 @@ def score_specuni_panel_multi(
                     s_max=s_max,
                     need_form_atoms=any_real_frag_atoms,
                     need_mol_spd_arom=any_mol_graphormer,
+                    need_nl_static=any_nl_bias,
                 )
                 lib_evs = _build_lib_evs(chunk, meta_cpu, lib_base_cpu)
 
