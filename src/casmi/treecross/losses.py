@@ -342,6 +342,17 @@ def compute_treecross_loss(
         xform = score.new_zeros(())
         if sp_raw is not None and sp_mean is not None:
             vp = cand_valid[:B_p]
+            p_row_ok = (
+                batch["perm_valid"].bool().to(dev)[:B_p]
+                if ("perm_valid" in batch and batch["perm_valid"] is not None)
+                else torch.ones((B_p,), dtype=torch.bool, device=dev)
+            )
+            if "perm_q_idx" in batch and batch["perm_q_idx"] is not None:
+                p_idx_l = batch["perm_q_idx"].long().to(dev)[:B_p]
+                donor_h = truth_hash[p_idx_l]
+                has_coll = ((cand_hash[:B_p] == donor_h[:, None]) & vp).any(dim=1)
+                p_row_ok = p_row_ok & (~has_coll)
+
             if grp_scale is not None and S_norm is not None and U_p > 0:
                 gs_p = grp_scale[:U_p]  # (U_p, 1, 1) — SAME shared scale across r1, r2, p1, p2!
                 gs_flat = gs_p.expand(U_p, k_mem, 1).reshape(B_p, 1)
@@ -352,14 +363,17 @@ def compute_treecross_loss(
                     sp_sd_norm = torch.sqrt(
                         (sp_dev.square().sum(dim=-1, keepdim=True) / vp_cnt).clamp(min=0.0) + 1e-8
                     )
-                    perm_var = F.relu(sp_sd_norm - float(perm_var_cap)).square().mean()
+                    pv_row = F.relu(sp_sd_norm - float(perm_var_cap)).square().squeeze(-1)
+                    perm_var = (pv_row * p_row_ok.float()).sum() / p_row_ok.float().sum().clamp(min=1.0)
                 else:
-                    perm_var = sp_dev.square().sum() / vp.float().sum().clamp(min=1.0)
+                    vp_eff = vp & p_row_ok[:, None]
+                    perm_var = (sp_dev.square() * vp_eff.float()).sum() / vp_eff.float().sum().clamp(min=1.0)
 
                 if perm_scale_norm:
-                    # Normalize S_perm by detached per-row perm std so perm_pair & perm_cov stay O(1) active!
+                    # Keep legacy 1e-8 eps for uncapped runs so TC-v2/v3 training parity is 0.0 ULP exact.
+                    sp_eps = 1e-10 if (perm_var_cap > 0.0 or float(perm_sd_floor) < 1e-3) else 1e-8
                     sp_var = (torch.where(vp, (sp_raw - sp_mean).square(), 0.0).sum(dim=-1, keepdim=True) / vp_cnt).clamp(min=0.0)
-                    sp_sd = torch.sqrt(sp_var + 1e-10).detach().clamp(min=float(perm_sd_floor))
+                    sp_sd = torch.sqrt(sp_var + sp_eps).detach().clamp(min=float(perm_sd_floor))
                     sp_rank = torch.where(vp, (sp_raw - sp_mean) / sp_sd, 0.0)
                     P3 = sp_rank.view(U_p, k_mem, C)
                 else:
@@ -371,12 +385,23 @@ def compute_treecross_loss(
                 p1, p2 = P3[:, 0], P3[:, 1]
                 r1, r2 = R3[:, 0].detach(), R3[:, 1].detach()
 
+                p_ok_u = p_row_ok.view(U_p, k_mem)
+                ok_p0 = p_ok_u[:, 0]
+                ok_p1 = p_ok_u[:, 1]
+                ok_pair = ok_p0 & ok_p1
+                if "perm_q_idx" in batch and batch["perm_q_idx"] is not None:
+                    p_idx_u = batch["perm_q_idx"].long().to(dev)[:B_p].view(U_p, k_mem)
+                    ok_pair = ok_pair & (p_idx_u[:, 0] != p_idx_u[:, 1])
+
                 # ReLU OUTSIDE mean_c, inside mean_u -> bounded >= 0, exact O(f) grad, 10:1 Signal:Bias!
-                perm_pair = F.relu((p1 * p2 * v_u.float()).sum(dim=-1) / vc_u).mean()
+                pair_u = F.relu((p1 * p2 * v_u.float()).sum(dim=-1) / vc_u)
+                perm_pair = (pair_u * ok_pair.float()).sum() / ok_pair.float().sum().clamp(min=1.0)
                 # Squared covariance against DETACHED real scores -> zero L1 mute derivative, 16x less Var(g) bias!
                 cov1 = (r1 * p1 * v_u.float()).sum(dim=-1) / vc_u
                 cov2 = (r2 * p2 * v_u.float()).sum(dim=-1) / vc_u
-                perm_cov = 0.5 * (cov1.square() + cov2.square()).mean()
+                cov_num = (cov1.square() * ok_p0.float() + cov2.square() * ok_p1.float()).sum()
+                cov_den = (ok_p0.float() + ok_p1.float()).sum().clamp(min=1.0)
+                perm_cov = cov_num / cov_den
             else:
                 gs_flat = row_scale[:B_p]
                 sp_dev = torch.where(vp, (sp_raw - sp_mean) / gs_flat, 0.0)
@@ -385,14 +410,16 @@ def compute_treecross_loss(
                     sp_sd_norm = torch.sqrt(
                         (sp_dev.square().sum(dim=-1, keepdim=True) / vp_cnt).clamp(min=0.0) + 1e-8
                     )
-                    perm_var = F.relu(sp_sd_norm - float(perm_var_cap)).square().mean()
+                    pv_row = F.relu(sp_sd_norm - float(perm_var_cap)).square().squeeze(-1)
+                    perm_var = (pv_row * p_row_ok.float()).sum() / p_row_ok.float().sum().clamp(min=1.0)
                 else:
-                    perm_var = sp_dev.square().sum() / vp.float().sum().clamp(min=1.0)
+                    vp_eff = vp & p_row_ok[:, None]
+                    perm_var = (sp_dev.square() * vp_eff.float()).sum() / vp_eff.float().sum().clamp(min=1.0)
 
             # Cross-formula mean margin: lift true-formula truth above wrong-formula mean (fixes W1/H1 wrong-formula blockers!)
             if xform_weight > 0.0:
                 t_sc_p = score[:B_p].gather(1, truth_slot[:B_p, None]).squeeze(1)
-                vq_p = valid_q[:B_p].float()
+                vq_p = (valid_q[:B_p] & p_row_ok).float()
                 xf_gap = (sp_mean.squeeze(-1) - t_sc_p) / gs_flat.squeeze(-1) + float(xform_margin)
                 xform = (F.relu(xf_gap).square() * vq_p).sum() / vq_p.sum().clamp(min=1.0)
 
@@ -455,36 +482,51 @@ def compute_treecross_loss(
                     C_norm = C_rc / grp_sc_cos
 
                     u_ar = torch.arange(u_groups, device=dev)
+                    q_ar = torch.arange(B_q, device=dev)
+                    q_grp = q_ar // k_mem
                     pv_f = batch["peak_valid"].float()
                     q_pmz = (batch["pmz"].float() * pv_f).sum(dim=1) / pv_f.sum(dim=1).clamp(min=1.0)
                     g_pmz = q_pmz.view(u_groups, k_mem).mean(dim=1)
-                    diffs = (g_pmz[:, None] - g_pmz[None, :]).abs()
-                    diffs.fill_diagonal_(1e9)
-                    g1 = diffs.argmin(dim=1)  # closest-pmz distinct formula group!
-                    if u_groups >= 3:
-                        r_off = torch.randint(1, u_groups, (u_groups,), device=dev)
-                        g2 = (u_ar + r_off) % u_groups
-                        g2 = torch.where(g2 == g1, (g2 + 1) % u_groups, g2)
-                        g2 = torch.where(g2 == u_ar, (g2 + 1) % u_groups, g2)
-                    else:
-                        g2 = g1
-                    s1_idx = g1 * k_mem + 0
-                    s2_idx = g2 * k_mem + 1
 
                     zm_u = zm_cand.view(u_groups, k_mem, C, -1)[:, 0]  # (U, C, d_e) shared slate!
                     v_u = V3[:, 0] & V3[:, 1]
                     vc_u = v_u.float().sum(dim=-1).clamp(min=1.0)
+                    H_u = cand_hash.view(u_groups, k_mem, C)[:, 0]
+                    # Exclude any donor whose truth key occurs ANYWHERE in recipient slate `u` (SwapGuard zero-collision!)
+                    coll_q = ((H_u[:, None, :] == truth_hash[None, :, None]) & v_u[:, None, :]).any(dim=-1)
+                    elig_q = (u_ar[:, None] != q_grp[None, :]) & (~coll_q)  # (U, B_q)
+                    has_s1 = elig_q.any(dim=1)
+                    q_diffs = (g_pmz[:, None] - q_pmz[None, :]).abs().masked_fill(~elig_q, 1e9)
+                    s1_idx = q_diffs.argmin(dim=1)
+
+                    s1_grp = s1_idx // k_mem
+                    elig_s2_dg = elig_q & (q_grp[None, :] != s1_grp[:, None])
+                    elig_s2_dq = elig_q & (q_ar[None, :] != s1_idx[:, None])
+                    elig_s2 = torch.where(elig_s2_dg.any(dim=1, keepdim=True), elig_s2_dg, elig_s2_dq)
+                    has_s2 = elig_s2.any(dim=1)
+                    rand_pri = torch.rand((u_groups, B_q), device=dev).masked_fill(~elig_s2, -1.0)
+                    s2_idx = rand_pri.argmax(dim=1)
+                    has_both = has_s1 & has_s2
+
                     cp1_raw = (zs[s1_idx][:, None, :] * zm_u).sum(dim=-1)
                     cp2_raw = (zs[s2_idx][:, None, :] * zm_u).sum(dim=-1)
                     cp1_rc = torch.where(v_u, cp1_raw - (torch.where(v_u, cp1_raw, 0.0).sum(-1, keepdim=True) / vc_u[:, None]), 0.0)
                     cp2_rc = torch.where(v_u, cp2_raw - (torch.where(v_u, cp2_raw, 0.0).sum(-1, keepdim=True) / vc_u[:, None]), 0.0)
                     cp1 = cp1_rc / grp_sc_cos[:, 0]
                     cp2 = cp2_rc / grp_sc_cos[:, 0]
-                    bi_p_pair = F.relu((cp1 * cp2 * v_u.float()).sum(dim=-1) / vc_u).mean()
+                    bi_p_pair = (
+                        F.relu((cp1 * cp2 * v_u.float()).sum(dim=-1) / vc_u) * has_both.float()
+                    ).sum() / has_both.float().sum().clamp(min=1.0)
                     bi_cov1 = (C_norm[:, 0].detach() * cp1 * v_u.float()).sum(dim=-1) / vc_u
                     bi_cov2 = (C_norm[:, 1].detach() * cp2 * v_u.float()).sum(dim=-1) / vc_u
-                    bi_p_cov = 0.5 * (bi_cov1.square() + bi_cov2.square()).mean()
-                    bi_p_var = 0.5 * ((cp1.square() + cp2.square()) * v_u.float()).sum() / v_u.float().sum().clamp(min=1.0)
+                    bi_cov_num = (bi_cov1.square() * has_s1.float() + bi_cov2.square() * has_s2.float()).sum()
+                    bi_cov_den = (has_s1.float() + has_s2.float()).sum().clamp(min=1.0)
+                    bi_p_cov = bi_cov_num / bi_cov_den
+                    v_u1 = v_u & has_s1[:, None]
+                    v_u2 = v_u & has_s2[:, None]
+                    bi_var_num = (cp1.square() * v_u1.float() + cp2.square() * v_u2.float()).sum()
+                    bi_var_den = (v_u1.float() + v_u2.float()).sum().clamp(min=1.0)
+                    bi_p_var = bi_var_num / bi_var_den
                     bi_perm = bi_p_pair + 0.5 * bi_p_cov + 0.25 * bi_p_var
 
                 # Donor-centered `bi_iso` strictly on MO groups (`is_mo_q`); SO groups train `bi` cleanly via `bi_cross` + `bi_perm`!
@@ -653,8 +695,8 @@ def compute_treecross_loss(
                 U_cv = B_cv // k_mem
                 if U_cv > 0 and U_cv * k_mem == B_cv:
                     S_cv3 = out.score_cv.float().view(U_cv, k_mem, C)
-                    V_cv3 = cand_valid[cv_q_i].view(U_cv, k_mem, C)
-                    E_cv3 = elig[cv_q_i].view(U_cv, k_mem, C)
+                    V_cv3 = same_formula[cv_q_i].view(U_cv, k_mem, C)
+                    E_cv3 = (elig[cv_q_i] & same_formula[cv_q_i]).view(U_cv, k_mem, C)
                     r_cnt_cv = V_cv3.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
                     r_mean_cv = torch.where(V_cv3, S_cv3, 0.0).sum(dim=-1, keepdim=True) / r_cnt_cv
                     S_cv_rc = torch.where(V_cv3, S_cv3 - r_mean_cv, 0.0)

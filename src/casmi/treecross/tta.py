@@ -237,8 +237,9 @@ def compute_treecross_dead_scan_mask(
     *,
     min_expl: float = 0.10,
     good_thresh: float = 0.25,
+    cand_formula_id: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Candidate-permutation-invariant dead/ringing scan mask `(B_q, S)` bool (True = keep).
+    """Candidate- and formula-permutation-invariant dead/ringing scan mask `(B_q, S)` bool (True = keep).
 
     Uses exact 2-cut fragment hit OR subformula annotation match, taking the maximum
     explained weight fraction across ALL valid candidates in the bag for each scan.
@@ -250,13 +251,23 @@ def compute_treecross_dead_scan_mask(
     cv = batch["cand_valid"].bool()
     fc = batch["frag_code"]  # (B_q, C, P)
     ann = batch["ann"]  # (B_q, P, N_ANN) or (B_q, C, P, N_ANN)
+    bag_f_ann = batch.get("bag_f_ann")
+    if cand_formula_id is None:
+        cand_formula_id = batch.get("cand_formula_id")
 
     B_q, P = w.shape
+    C = fc.shape[1]
     S = sv.shape[1]
     dev = w.device
     with torch.autocast(dev.type, enabled=False):
         si_c = si.clamp(0, S - 1)
-        ann_m = (ann[..., A_MATCHED] > 0)[:, None, :] if ann.dim() == 3 else (ann[..., A_MATCHED] > 0)
+        if bag_f_ann is not None and cand_formula_id is not None:
+            F_max = bag_f_ann.shape[1]
+            fid_c = cand_formula_id.long().clamp(0, F_max - 1)
+            ann_m_f = bag_f_ann[..., A_MATCHED] > 0  # (B_q, F_max, P)
+            ann_m = ann_m_f.gather(1, fid_c[:, :, None].expand(B_q, C, P))
+        else:
+            ann_m = (ann[..., A_MATCHED] > 0)[:, None, :] if ann.dim() == 3 else (ann[..., A_MATCHED] > 0)
         matched = ((fc > 0) | ann_m) & pv[:, None, :]  # (B_q, C, P)
         wv = torch.where(pv, w.clamp(min=0.0), 0.0)
         s_onehot = torch.nn.functional.one_hot(si_c, S).float() * pv[..., None].float()  # (B_q, P, S)
@@ -322,6 +333,11 @@ def evaluate_treecross_view(
     elif model.cfg.grass_tau > 0.0:
         w, s_energy = _apply_soft_grass_and_energy(mz, pmz, w, pv, si, s_valid, model.cfg.grass_tau)
 
+    if cand_formula_id is None:
+        cand_formula_id = batch.get("cand_formula_id")
+    bag_f_ann = batch.get("bag_f_ann")
+    cand_valid = batch["cand_valid"].bool()
+
     # 3. Dead/ringing scan veto (apply native model dead-scan veto when view doesn't override)
     if view.veto_dead_scans:
         b_tmp = dict(batch)
@@ -329,7 +345,10 @@ def evaluate_treecross_view(
         b_tmp["peak_valid"] = pv
         b_tmp["s_valid"] = s_valid
         keep_s = compute_treecross_dead_scan_mask(
-            b_tmp, min_expl=view.veto_min_expl, good_thresh=view.veto_good_thresh
+            b_tmp,
+            min_expl=view.veto_min_expl,
+            good_thresh=view.veto_good_thresh,
+            cand_formula_id=cand_formula_id,
         )
         if not bool(torch.equal(keep_s, s_valid)):
             pk_ok = keep_s.gather(1, si.clamp(0, keep_s.shape[1] - 1))
@@ -344,6 +363,9 @@ def evaluate_treecross_view(
             w, pv, si, s_valid, s_energy, batch["ann"],
             min_expl=model.cfg.dead_scan_min_expl,
             good_thresh=model.cfg.dead_scan_good_thresh,
+            bag_f_ann=bag_f_ann,
+            cand_formula_id=cand_formula_id,
+            cand_valid=cand_valid,
         )
 
     if recompute_e:
@@ -357,7 +379,6 @@ def evaluate_treecross_view(
         mz, pmz, w, pv, si, add, pol, ce, s_valid, s_add, s_pol, s_ce, s_energy, ce_hat=ce_hat
     )
     cand_mol = batch["cand_mol"].long()
-    cand_valid = batch["cand_valid"].bool()
     n_scans_cap = int(s_valid.shape[1])
 
     score, _, _, h_base, explained_bag = model._score_cross(
@@ -383,6 +404,7 @@ def evaluate_treecross_view(
         batch["frag_stat"],
         batch["frag_atoms"],
         cand_formula_id=cand_formula_id,
+        bag_f_ann=bag_f_ann,
         ce_hat=ce_hat,
         disable_tree_bias=disable_tree_bias,
         disable_mist_bias=disable_mist_bias,

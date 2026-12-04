@@ -221,21 +221,64 @@ def _apply_dead_scan_veto(
     *,
     min_expl: float = 0.10,
     good_thresh: float = 0.25,
+    bag_f_ann: torch.Tensor | None = None,
+    cand_formula_id: torch.Tensor | None = None,
+    cand_valid: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Strictly candidate-independent dead/ringing scan veto using query-formula subformula annotation `ann`."""
-    if ann.dim() != 3:
+    """Strictly candidate- and formula-label-blind dead/ringing scan veto.
+
+    - Single-formula 3D `ann` (when `bag_f_ann` is absent): exact legacy 3D subformula coverage.
+    - Mixed-formula compact `bag_f_ann (B, F_max, P, N_ANN)` + `cand_formula_id` or 4D `ann (B, C, P, N_ANN)`:
+      symmetric max explained fraction across all active formulas / valid candidates in the slate (ignores `ann`
+      when `bag_f_ann` is provided, guaranteeing exact formula-order permutation invariance).
+    """
+    use_f_ann = bag_f_ann is not None and cand_formula_id is not None
+    if not use_f_ann and ann.dim() not in (3, 4):
         return peak_valid, s_valid, s_energy
     S = s_valid.shape[1]
     dev = w.device
     with torch.autocast(dev.type, enabled=False):
         si = scan_idx.clamp(0, S - 1)
         ar_s = torch.arange(S, device=dev)
-        in_s = peak_valid[:, :, None] & (si[:, :, None] == ar_s[None, None, :])
-        wv = torch.where(peak_valid, w.float().clamp(min=0.0), 0.0)
-        matched = (ann[..., A_MATCHED] > 0) & peak_valid
-        sc_w = torch.where(in_s, wv[:, :, None], 0.0).sum(dim=1)
-        sc_m = torch.where(in_s & matched[:, :, None], wv[:, :, None], 0.0).sum(dim=1)
-        expl = torch.where(s_valid & (sc_w > 1e-8), sc_m / sc_w.clamp(min=1e-8), torch.full_like(sc_w, -1.0))
+        in_s = peak_valid[:, :, None] & (si[:, :, None] == ar_s[None, None, :])  # (B, P, S)
+        wv = torch.where(peak_valid, w.float().clamp(min=0.0), 0.0)  # (B, P)
+        sc_w = torch.where(in_s, wv[:, :, None], 0.0).sum(dim=1)  # (B, S)
+        if use_f_ann:
+            assert bag_f_ann is not None and cand_formula_id is not None
+            F_max = bag_f_ann.shape[1]
+            fid_c = cand_formula_id.long().clamp(0, F_max - 1)
+            cv_ok = (cand_valid.bool() if cand_valid is not None else torch.ones_like(fid_c, dtype=torch.bool)) & (
+                cand_formula_id >= 0
+            )
+            active_f = (F.one_hot(fid_c, F_max).bool() & cv_ok[..., None]).any(dim=1)  # (B, F_max)
+            matched_f = (bag_f_ann[..., A_MATCHED] > 0) & peak_valid[:, None, :]  # (B, F_max, P)
+            # (B, F_max, P) @ (B, P, S) -> (B, F_max, S)
+            in_s_f = in_s.float()
+            sc_m_f = torch.bmm(matched_f.float() * wv[:, None, :], in_s_f)
+            expl_f = torch.where(
+                s_valid[:, None, :] & active_f[:, :, None] & (sc_w[:, None, :] > 1e-8),
+                sc_m_f / sc_w[:, None, :].clamp(min=1e-8),
+                torch.full_like(sc_m_f, -1.0),
+            )
+            expl = expl_f.amax(dim=1)  # (B, S)
+        elif ann.dim() == 4:
+            matched_c = (ann[..., A_MATCHED] > 0) & peak_valid[:, None, :]  # (B, C, P)
+            cv_ok = (
+                cand_valid.bool()
+                if cand_valid is not None
+                else torch.ones((ann.shape[0], ann.shape[1]), dtype=torch.bool, device=dev)
+            )
+            sc_m_c = torch.bmm(matched_c.float() * wv[:, None, :], in_s.float())  # (B, C, S)
+            expl_c = torch.where(
+                s_valid[:, None, :] & cv_ok[:, :, None] & (sc_w[:, None, :] > 1e-8),
+                sc_m_c / sc_w[:, None, :].clamp(min=1e-8),
+                torch.full_like(sc_m_c, -1.0),
+            )
+            expl = expl_c.amax(dim=1)  # (B, S)
+        else:
+            matched = (ann[..., A_MATCHED] > 0) & peak_valid
+            sc_m = torch.where(in_s & matched[:, :, None], wv[:, :, None], 0.0).sum(dim=1)
+            expl = torch.where(s_valid & (sc_w > 1e-8), sc_m / sc_w.clamp(min=1e-8), torch.full_like(sc_w, -1.0))
         best = expl.amax(dim=1, keepdim=True)
         n_sv = s_valid.sum(dim=1, keepdim=True)
         is_dead = s_valid & (n_sv >= 2) & (best >= float(good_thresh)) & (expl < float(min_expl))
@@ -446,11 +489,13 @@ class MultiScanBagEncoder(nn.Module):
             ar_s = torch.arange(S, device=dev)
             in_s = valid[:, :, None] & (si[:, :, None] == ar_s[None, None, :])
             cnt_s = in_s.float().sum(dim=1).clamp(min=1.0)
-            s_pmz = (pmz.float()[:, :, None] * in_s.float()).sum(dim=1) / cnt_s
+            pmz_safe = torch.nan_to_num(pmz.float(), nan=0.0, posinf=0.0, neginf=0.0)
+            s_pmz = (pmz_safe[:, :, None] * in_s.float()).sum(dim=1) / cnt_s
+            se_safe = torch.nan_to_num(s_energy.float(), nan=0.0, posinf=0.0, neginf=0.0)
             pol_oh = F.one_hot(s_pol.long().clamp(0, 2), 3).float()
-            feat = torch.cat([s_energy.float(), (s_pmz / 1000.0)[..., None], pol_oh], dim=-1)
+            feat = torch.cat([se_safe, (s_pmz / 1000.0)[..., None], pol_oh], dim=-1)
         raw = self.latent_ce_est(feat.to(self.latent_ce_est[0].weight.dtype)).squeeze(-1).float()
-        return (torch.sigmoid(raw) * 1.2) * s_valid.float()
+        return torch.where(s_valid, torch.sigmoid(raw) * 1.2, 0.0)
 
     def _scan_bias(
         self,
@@ -1604,7 +1649,10 @@ class TreeCrossFormer(nn.Module):
             h = h + self.peak_coord_stepped(is_stepped)
         if self.peak_coord_latent_ce is not None and ce_hat is not None and scan_idx is not None:
             si = scan_idx.clamp(0, ce_hat.shape[1] - 1)
-            ce_hat_p = ce_hat.gather(1, si)[..., None].to(h.dtype)
+            # Detach ce_hat so yield_kl never hijacks latent_ce_est, gate to missing-CE scans only
+            # so known-CE scans remain 100% intensity-free, and sanitize non-finite inputs cleanly.
+            ce_hat_p = torch.nan_to_num(ce_hat.detach().gather(1, si)[..., None], nan=0.0, posinf=0.0, neginf=0.0)
+            ce_hat_p = (ce_hat_p * (1.0 - has_ce)).to(h.dtype)
             h = h + self.peak_coord_latent_ce(ce_hat_p)
         return h * valid[..., None].to(h.dtype)
 
@@ -1964,6 +2012,9 @@ class TreeCrossFormer(nn.Module):
                 batch["ann"],
                 min_expl=self.cfg.dead_scan_min_expl,
                 good_thresh=self.cfg.dead_scan_good_thresh,
+                bag_f_ann=batch.get("bag_f_ann"),
+                cand_formula_id=cand_formula_id,
+                cand_valid=cand_valid,
             )
 
         # 1. Encode all query bags ONCE (`O(B_q)`) and all unique molecules ONCE (`O(N_mol)`)
@@ -2121,20 +2172,49 @@ class TreeCrossFormer(nn.Module):
         score_cv = None
         if "cv_mz" in batch and "cv_q_idx" in batch:
             cv_idx = batch["cv_q_idx"].long()
+            cv_fid = cand_formula_id[cv_idx] if cand_formula_id is not None else None
+            cv_cand_valid = cand_valid[cv_idx]
+            cv_bag_f_ann = batch.get("cv_bag_f_ann")
+            cv_w_in = batch["cv_w"]
+            cv_pv_in = batch["cv_peak_valid"]
+            cv_sv_in = batch["cv_s_valid"]
+            cv_se_in = batch["cv_s_energy"]
+            if self.cfg.grass_tau > 0.0:
+                cv_w_in, cv_se_in = _apply_soft_grass_and_energy(
+                    batch["cv_mz"], batch["cv_pmz"], cv_w_in, cv_pv_in, batch["cv_scan_idx"], cv_sv_in, self.cfg.grass_tau
+                )
+            if self.cfg.use_dead_scan_veto:
+                cv_pv_in, cv_sv_in, cv_se_in = _apply_dead_scan_veto(
+                    cv_w_in,
+                    cv_pv_in,
+                    batch["cv_scan_idx"],
+                    cv_sv_in,
+                    cv_se_in,
+                    batch["cv_ann"],
+                    min_expl=self.cfg.dead_scan_min_expl,
+                    good_thresh=self.cfg.dead_scan_good_thresh,
+                    bag_f_ann=cv_bag_f_ann,
+                    cand_formula_id=cv_fid,
+                    cand_valid=cv_cand_valid,
+                )
+            ce_hat_cv = self.spec.estimate_latent_ce(
+                batch["cv_pmz"], cv_pv_in, batch["cv_scan_idx"], cv_sv_in, batch["cv_s_pol"], cv_se_in
+            )
             qp_cv, z_spec_cv, _, _, _ = self.spec(
                 batch["cv_mz"],
                 batch["cv_pmz"],
-                batch["cv_w"],
-                batch["cv_peak_valid"],
+                cv_w_in,
+                cv_pv_in,
                 batch["cv_scan_idx"],
                 batch["cv_adduct"],
                 batch["cv_polarity"],
                 batch["cv_ce"],
-                batch["cv_s_valid"],
+                cv_sv_in,
                 batch["cv_s_add"],
                 batch["cv_s_pol"],
                 batch["cv_s_ce"],
-                batch["cv_s_energy"],
+                cv_se_in,
+                ce_hat=ce_hat_cv,
             )
             cv_fc = batch["cv_frag_code"]
             cv_fs = batch["cv_frag_stat"]
@@ -2145,17 +2225,19 @@ class TreeCrossFormer(nn.Module):
                 cv_fc = cv_fc * keep_cv[:, None, None].to(cv_fc.dtype)
                 cv_fs = cv_fs * keep_cv[:, None, None, None].to(cv_fs.dtype)
                 cv_fa = cv_fa & keep_cv[:, None, None, None]
-            cv_s_cap = int(batch["cv_s_valid"].shape[1])
+            cv_s_cap = int(cv_sv_in.shape[1])
 
             score_cv, _, _, _, _ = self._score_cross(
-                qp_cv, batch["cv_mz"], batch["cv_pmz"], batch["cv_w"], batch["cv_peak_valid"],
+                qp_cv, batch["cv_mz"], batch["cv_pmz"], cv_w_in, cv_pv_in,
                 batch["cv_scan_idx"], batch["cv_adduct"], batch["cv_polarity"], batch["cv_ce"], batch["cv_ann"],
                 cv_s_cap,
                 mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero, mol_n_frags,
-                cand_mol[cv_idx], cand_valid[cv_idx],
+                cand_mol[cv_idx], cv_cand_valid,
                 cv_fc, cv_fs, cv_fa,
                 frag_dropped=cv_fd,
-                cand_formula_id=cand_formula_id[cv_idx] if cand_formula_id is not None else None,
+                cand_formula_id=cv_fid,
+                bag_f_ann=cv_bag_f_ann,
+                ce_hat=ce_hat_cv,
                 disable_tree_bias=disable_tree_bias,
                 disable_mist_bias=disable_mist_bias,
                 checkpoint_layers=self.cfg.grad_checkpoint_layers,

@@ -530,7 +530,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         )
         cv_keys = (
             "cv_q_idx", "cv_mz", "cv_pmz", "cv_w", "cv_peak_valid", "cv_scan_idx", "cv_adduct", "cv_polarity", "cv_ce",
-            "cv_s_valid", "cv_s_add", "cv_s_pol", "cv_s_ce", "cv_s_energy", "cv_ann",
+            "cv_s_valid", "cv_s_add", "cv_s_pol", "cv_s_ce", "cv_s_energy", "cv_ann", "cv_bag_f_ann",
             "cv_frag_code", "cv_frag_stat", "cv_frag_atoms",
         )
 

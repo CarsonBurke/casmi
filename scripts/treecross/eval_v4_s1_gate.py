@@ -121,6 +121,26 @@ def _eval_k64_sg_and_zeroce(model: TreeCrossFormer, tmp_dir: Path, device: torch
     mrr_r = float(_mrr25_denom(sc_r, "qid", "is_true", "tc_score", 500))
     mrr_p = float(_mrr25_denom(sc_p, "qid", "is_true", "tc_score", 500))
 
+    # Exact tie-aware expected MRR@25 (random tie breaking) + tie-collapse diagnostics so exact ties cannot spoof PASS!
+    rr_tie_sum = 0.0
+    n_tied_q = 0
+    for _, grp_p in sc_p.group_by("qid"):
+        sp_v = np.nan_to_num(grp_p["tc_score"].to_numpy().astype(np.float64), nan=-1e9)
+        tr_v = grp_p["is_true"].to_numpy().astype(bool)
+        if np.std(sp_v) <= 1e-8:
+            n_tied_q += 1
+        if tr_v.any():
+            best_t = float(sp_v[tr_v].max())
+            n_gt = int((sp_v > best_t).sum())
+            n_eq = int((sp_v == best_t).sum())
+            lo_r = n_gt + 1
+            hi_r = n_gt + n_eq
+            if lo_r <= 25:
+                ranks = np.arange(lo_r, min(hi_r, 25) + 1, dtype=np.float64)
+                rr_tie_sum += float((1.0 / ranks).sum()) / float(max(n_eq, 1))
+    mrr_p_tie = rr_tie_sum / 500.0
+    frac_tied_q = float(n_tied_q) / 500.0
+
     j_rp = sc_r.select("qid", "row", pl.col("tc_score").alias("sr")).join(
         sc_p.select("qid", "row", pl.col("tc_score").alias("sp")), on=["qid", "row"], how="inner"
     )
@@ -172,9 +192,11 @@ def _eval_k64_sg_and_zeroce(model: TreeCrossFormer, tmp_dir: Path, device: torch
     return {
         "right_mrr25": round(mrr_r, 5),
         "perm_mrr25": round(mrr_p, 5),
+        "perm_mrr25_tie_aware": round(mrr_p_tie, 5),
+        "frac_tied_queries": round(frac_tied_q, 4),
         "med_rho": round(med_rho, 5),
         "med_sd_p": float(f"{med_sd_p:.3e}"),
-        "pass": bool(mrr_p <= 0.100 and med_rho <= 0.250),
+        "pass": bool(mrr_p <= 0.100 and mrr_p_tie <= 0.100 and med_rho <= 0.250 and med_sd_p > 1e-6 and frac_tied_q < 0.05),
         "zeroce_mrr25": round(mrr_z, 5),
         "zeroce_diff": round(mrr_z - mrr_r, 5),
         "ce0_vs_nan_max_abs_diff": float(f"{max_ce0_diff:.3e}"),
