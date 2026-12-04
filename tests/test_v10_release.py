@@ -361,9 +361,10 @@ def test_transitive_ast_imports_and_kaggle_kernel_guards(tmp_path: Path) -> None
     meta = json.loads(meta_p.read_text(encoding="utf-8"))
 
     # v10/v11-Unify strictly forbids legacy v7 LightGBM stage2/placement/model_bundle and pc_sid tokens
-    # (Forward-v5 ZeroCE and Forward-v4.5 [M+Na]+ are intentional v11-Unify pure-physics engines).
+    # (Forward-v5 ZeroCE, Forward-v4.5 [M+Na]+, and the `zero_pc_sids` compliance check are intentional).
+    kernel_chk = kernel_txt.lower().replace("zero_pc_sids", "")
     for forbidden in ("stage2_v5", "placement-v7", "v7_stage2_infer", "model_bundle", "pc_sid"):
-        assert forbidden not in kernel_txt.lower(), f"Forbidden legacy token {forbidden!r} in v10 kernel"
+        assert forbidden not in kernel_chk, f"Forbidden legacy token {forbidden!r} in v10 kernel"
     assert "marvintmb/casmi-package-v7" in meta["dataset_sources"]
     assert "marvintmb/casmi-v10-release" in meta["dataset_sources"]
 

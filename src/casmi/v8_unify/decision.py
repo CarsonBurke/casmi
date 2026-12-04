@@ -651,6 +651,48 @@ def extract_query_acquisition_features(queries_df: pl.DataFrame, spectra_store) 
     )
 
 
+def _canonical_specuni_basin_tag(name: str) -> str:
+    """Normalize a checkpoint path or staging tag to the canonical SpecUni basin name."""
+    s = Path(str(name)).parent.name if ("/" in str(name) or str(name).endswith(".pt")) else str(name)
+    sl = s.lower()
+    if sl in (
+        "v26_physics_sev2_pf3",
+        "data10x_v1_sev2_pf3",
+        "v28_scratch_v26_sev2_pf3",
+        "v29_clean_scratch_sev2_pf3",
+        "v29_clean_v26_sev2_pf3",
+    ):
+        return sl
+    if "v29" in sl:
+        return "v29_clean_scratch_sev2_pf3"
+    if "v28" in sl:
+        return "v28_scratch_v26_sev2_pf3"
+    if "v26_phys" in sl or sl == "v26":
+        return "v26_physics_sev2_pf3"
+    if "data10x_v1" in sl or "d10x_v1" in sl or "d10x1" in sl:
+        return "data10x_v1_sev2_pf3"
+    return s
+
+
+def compute_specuni_basin_std_from_ckpts(
+    ckpt_paths: Sequence[str | Path],
+    per_norag: Sequence[np.ndarray],
+    group_ids: np.ndarray,
+) -> np.ndarray:
+    """Compute `su_basin_std` directly from live SpecUni checkpoint paths & per-model NoRAG arrays.
+
+    Matches offline `compute_specuni_basin_std(per_model, group_ids, field='norag')` bit-for-bit
+    regardless of whether checkpoints are addressed by full run dir or staged short tag.
+    """
+    if len(ckpt_paths) != len(per_norag):
+        raise ValueError(f"ckpt_paths ({len(ckpt_paths)}) != per_norag ({len(per_norag)})")
+    pm: dict[str, dict[str, np.ndarray]] = {}
+    for p, arr in zip(ckpt_paths, per_norag, strict=True):
+        tag = _canonical_specuni_basin_tag(str(p))
+        pm[tag] = {"norag": np.asarray(arr, dtype=np.float64)}
+    return compute_specuni_basin_std(pm, group_ids, field="norag")
+
+
 def compute_specuni_basin_std(
     per_model: dict[str, dict[str, np.ndarray]],
     group_ids: np.ndarray,
@@ -3391,6 +3433,10 @@ _V11_CANONICAL_ALIASES: dict[str, tuple[str, ...]] = {
     "e2e_p_absent": ("e2e_p_absent",),
     "c1_prob": ("c1_prob",),
     "su_basin_std": ("su_basin_std",),
+    "iso_delta": ("iso_delta",),
+    "iso_gate": ("iso_gate",),
+    "iso_score": ("iso_score",),
+    "iso_bilat": ("iso_bilat",),
 }
 
 _MEAN_AGG_SCORE_COLS: frozenset[str] = frozenset({
@@ -3398,6 +3444,10 @@ _MEAN_AGG_SCORE_COLS: frozenset[str] = frozenset({
     "fwd5_unmatched",
     "fwd5_explained",
     "su_basin_std",
+    "iso_delta",
+    "iso_gate",
+    "iso_score",
+    "iso_bilat",
 })
 
 _REGIME_FEATURE_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
@@ -3994,10 +4044,20 @@ def prepare_slot_fill_with_scored_slate(
             .group_by(["qid", join_key])
             .agg([pl.col(c).mean() if c in _MEAN_AGG_SCORE_COLS else pl.col(c).max() for c in present_scores])
         )
-        drop_sc = [c for c in present_scores if c in work.columns]
+        drop_sc = [
+            c for c in present_scores
+            if c in work.columns and c not in ("iso_delta", "iso_gate", "iso_score", "iso_bilat")
+        ]
         if drop_sc:
             work = work.drop(drop_sc)
-        work = work.join(sc_tbl, on=["qid", join_key], how="left", validate="m:1", maintain_order="left")
+        iso_overlap = [c for c in ("iso_delta", "iso_gate", "iso_score", "iso_bilat") if c in present_scores and c in work.columns]
+        if iso_overlap:
+            sc_tbl_ren = sc_tbl.rename({c: f"__sl_{c}" for c in iso_overlap})
+            work = work.join(sc_tbl_ren, on=["qid", join_key], how="left", validate="m:1", maintain_order="left").with_columns(
+                [pl.coalesce([pl.col(f"__sl_{c}"), pl.col(c).cast(pl.Float64)]).alias(c) for c in iso_overlap]
+            ).drop([f"__sl_{c}" for c in iso_overlap])
+        else:
+            work = work.join(sc_tbl, on=["qid", join_key], how="left", validate="m:1", maintain_order="left")
 
     # Fail loudly if any configured PurePhysicsModel engine (or required sub-engine / regime feature) is missing
     if strict_required_engines:

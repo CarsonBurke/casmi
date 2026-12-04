@@ -472,6 +472,7 @@ def _merge_shards_and_allocate(
     out_serve_dir: Path,
     workers: int,
     v11_pl_config: Path | None = None,
+    ckpt_paths: list[Path] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
     """Merge raw per-model shard arrays and run `global_sd` combination + slot allocation ONCE in parent."""
     out_serve_dir.mkdir(parents=True, exist_ok=True)
@@ -544,6 +545,11 @@ def _merge_shards_and_allocate(
         if len(per_norag) >= 2
         else []
     )
+    if ckpt_paths is not None and len(ckpt_paths) == len(per_norag) and len(per_norag) >= 2:
+        from casmi.v8_unify.decision import compute_specuni_basin_std_from_ckpts
+
+        basin_sd = compute_specuni_basin_std_from_ckpts(ckpt_paths, per_norag, grp_ids)
+        trunk_series.append(pl.Series("su_basin_std", basin_sd, dtype=pl.Float64))
     scored_slate = merged.drop(pm_drop).with_columns(
         pl.Series("specuni_rag", out_rag, dtype=pl.Float64),
         pl.Series("specuni_norag", out_norag, dtype=pl.Float64),
@@ -1000,6 +1006,8 @@ def _run_specgen_v4_c3_pass2(
                     cmd.append("--ortho-tcv2-tta")
                 if args.ortho_fwd5_ckpt is not None:
                     cmd.extend(["--ortho-fwd5-ckpt", str(args.ortho_fwd5_ckpt)])
+                if args.ortho_fwd5_latent_ce:
+                    cmd.append("--ortho-fwd5-latent-ce")
                 if args.ortho_fwd45_ckpt is not None:
                     cmd.extend(["--ortho-fwd45-ckpt", str(args.ortho_fwd45_ckpt)])
                 if args.v11_pl_config is not None:
@@ -1029,6 +1037,7 @@ def _run_specgen_v4_c3_pass2(
             out_serve_dir=p2_dir / "serve",
             workers=workers,
             v11_pl_config=args.v11_pl_config,
+            ckpt_paths=ckpt_paths,
         )
     else:
         _run_single_shard(
@@ -1130,6 +1139,11 @@ def main() -> None:
     ap.add_argument("--ortho-tcv2-tta", action="store_true", help="Enable TTA on TreeCross-v2 (default: stock NoRAG)")
     ap.add_argument("--ortho-w-fwd40", type=float, default=0.25, help="v10.5 Forward-v4.0 or v11 Forward-v5 z-score weight")
     ap.add_argument("--ortho-fwd5-ckpt", type=Path, default=None, help="v11 Forward-v5-10xData-ZeroCE checkpoint override")
+    ap.add_argument(
+        "--ortho-fwd5-latent-ce",
+        action="store_true",
+        help="Enable Forward-v5 trunk-once Anchored Latent-CE (`with_latent_ce=True`, emits `fwd5_lce_bilat`)",
+    )
     ap.add_argument("--ortho-fwd45-ckpt", type=Path, default=None, help="v11 Forward-v4.5 ([M+Na]+ coverage) checkpoint")
     ap.add_argument("--ortho-w-fwd45", type=float, default=0.0, help="v11 Forward-v4.5 z-score weight")
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0, help="v10.5 Forward-v4.0 bilat_log weight")
@@ -1177,6 +1191,13 @@ def main() -> None:
         help="Stage-A writer slot_fill.json weights (required with --v11-unify-bundle)",
     )
     ap.add_argument(
+        "--isodiff-v2-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v12 IsoDiff-v2 Top-8 differential finalist arbitrator checkpoint (reuses --ortho-fwd5-ckpt)",
+    )
+    ap.add_argument("--isodiff-v2-top-k", type=int, default=8, help="Max same-formula finalists per query for IsoDiff-v2")
+    ap.add_argument(
         "--specgen-v4-ckpt",
         type=Path,
         default=None,
@@ -1216,15 +1237,56 @@ def main() -> None:
     ap.add_argument("--packed-spectra-dir", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--packed-queries-parquet", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--shard-only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--isodiff-shard-top8-parquet", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--isodiff-shard-out-parquet", type=Path, default=None, help=argparse.SUPPRESS)
     args = ap.parse_args()
 
-    # Fail-fast before any GPU work if v11-Unify bundle or required slot_fill.json is missing (Red-Team P0-1!)
+    # Dedicated lightweight GPU shard mode for IsoDiff-v2 Top-8 arbitration (2xT4 parallel!)
+    if args.isodiff_shard_top8_parquet is not None:
+        import torch
+
+        from casmi.isodiff_v2.infer import score_isodiff_v2_top8_live
+
+        if args.isodiff_v2_ckpt is None or args.ortho_fwd5_ckpt is None:
+            raise ValueError("IsoDiff-v2 shard mode requires --isodiff-v2-ckpt and --ortho-fwd5-ckpt")
+        if args.isodiff_shard_out_parquet is None or args.packed_queries_parquet is None:
+            raise ValueError("IsoDiff-v2 shard mode requires --isodiff-shard-out-parquet and --packed-queries-parquet")
+        dev_iso = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        t8_df = pl.read_parquet(args.isodiff_shard_top8_parquet)
+        pq_df = pl.read_parquet(args.packed_queries_parquet)
+        iso_scored, iso_tel_sh = score_isodiff_v2_top8_live(
+            t8_df,
+            pq_df,
+            args.test_dir / "spectra_store",
+            args.isodiff_v2_ckpt,
+            args.ortho_fwd5_ckpt,
+            dev_iso,
+            args.work,
+            workers=compile_cache.pool_size(args.workers),
+            max_scans=int(args.max_scans),
+            max_width=int(args.isodiff_v2_top_k),
+            force_fp16=not bool(args.native_bf16),
+        )
+        args.isodiff_shard_out_parquet.parent.mkdir(parents=True, exist_ok=True)
+        iso_scored.write_parquet(args.isodiff_shard_out_parquet)
+        (args.work / "isodiff_shard_receipt.json").write_text(json.dumps(iso_tel_sh, indent=2) + "\n")
+        print(json.dumps({"isodiff_shard": args.work.name, **iso_tel_sh}), flush=True)
+        return
+
+    # Fail-fast before any GPU work if v11-Unify / v12-CommonKey bundle, slot_fill.json, or IsoDiff-v2 is missing
     if args.v11_unify_bundle is not None:
         if not args.v11_unify_bundle.is_file():
             raise FileNotFoundError(f"--v11-unify-bundle not found: {args.v11_unify_bundle}")
         if args.slot_fill_weights is None or not args.slot_fill_weights.is_file():
             raise FileNotFoundError(
                 f"--slot-fill-weights is required and must exist when --v11-unify-bundle is set; got {args.slot_fill_weights!r}"
+            )
+    if args.isodiff_v2_ckpt is not None:
+        if not args.isodiff_v2_ckpt.is_file():
+            raise FileNotFoundError(f"--isodiff-v2-ckpt not found: {args.isodiff_v2_ckpt}")
+        if args.ortho_fwd5_ckpt is None or not args.ortho_fwd5_ckpt.is_file():
+            raise FileNotFoundError(
+                f"--isodiff-v2-ckpt requires --ortho-fwd5-ckpt (Forward-v5); got {args.ortho_fwd5_ckpt!r}"
             )
     _validate_specgen_v4_cli_args(args)
 
@@ -1270,6 +1332,7 @@ def main() -> None:
         tcv2_tta_enabled=bool(args.ortho_tcv2_tta),
         w_fwd40=float(args.ortho_w_fwd40),
         w_fwd45=float(args.ortho_w_fwd45),
+        fwd5_latent_ce=bool(args.ortho_fwd5_latent_ce),
         alpha_bilat=float(args.ortho_alpha_bilat),
         e2e_tta_mode=str(args.ortho_e2e_tta_mode),
         e2e_max_candidates=int(args.ortho_e2e_max_candidates),
@@ -1561,6 +1624,8 @@ def main() -> None:
                     cmd.append("--ortho-tcv2-tta")
                 if args.ortho_fwd5_ckpt is not None:
                     cmd.extend(["--ortho-fwd5-ckpt", str(args.ortho_fwd5_ckpt)])
+                if args.ortho_fwd5_latent_ce:
+                    cmd.append("--ortho-fwd5-latent-ce")
                 if args.ortho_fwd45_ckpt is not None:
                     cmd.extend(["--ortho-fwd45-ckpt", str(args.ortho_fwd45_ckpt)])
                 if args.v11_pl_config is not None:
@@ -1592,6 +1657,7 @@ def main() -> None:
             out_serve_dir=args.work / "serve",
             workers=workers,
             v11_pl_config=args.v11_pl_config,
+            ckpt_paths=ckpt_paths,
         )
     else:
         summary = _run_single_shard(
@@ -1673,27 +1739,295 @@ def main() -> None:
             top25.write_parquet(args.work / "serve/top25.parquet")
             decision_diag = sg_dec_diag
 
-    # Optional v11-Unify / v12-Unify full-slot_fill Arm1 + Arm2CrossChannelInterleave issuance (100% C3-safe!)
+    # Optional v12 IsoDiff-v2 Top-8 same-formula finalist arbitration (reuses localized Forward-v5 & spectra_store!)
+    isodiff_tel: dict | None = None
+    bundle_format_used: str | None = None
+    if args.isodiff_v2_ckpt is not None:
+        from casmi.spectra import SpectrumStore
+        from casmi.v8_unify.common_key import (
+            CommonKeyBundle,
+            dedupe_to_common_keys,
+            extract_query_meta_from_store,
+            is_common_key_bundle_path,
+            select_top_k_same_formula_finalists,
+        )
+        from casmi.v8_unify.decision import prepare_slot_fill_with_scored_slate
+
+        t_iso0 = time.monotonic()
+        scored_slate_cur = pl.read_parquet(args.work / "serve/scored_slate.parquet")
+        iso_top_k = int(args.isodiff_v2_top_k)
+
+        # Select exact Top-8 same-formula finalists using the active ranker's pre-IsoDiff scores
+        if args.v11_unify_bundle is not None and is_common_key_bundle_path(args.v11_unify_bundle):
+            from casmi.absent import slotfill
+
+            ck_pre = CommonKeyBundle.load(args.v11_unify_bundle)
+            sf_w_pre = slotfill.Weights.load(args.slot_fill_weights)
+            work_pre, km, _, _, _ = prepare_slot_fill_with_scored_slate(
+                slots_df,
+                scored_slate_cur,
+                pure_physics=ck_pre.pure_physics,
+                key_map=km,
+                workers=workers,
+                strict_required_engines=True,
+                context="v12-isodiff-top8-select",
+            )
+            common_pre, km = dedupe_to_common_keys(work_pre, key_map=km, workers=workers)
+            active_qids_pre = common_pre["qid"].unique().to_list()
+            qmeta_pre = extract_query_meta_from_store(
+                pack_queries.filter(pl.col("qid").is_in(active_qids_pre)),
+                SpectrumStore(args.test_dir / "spectra_store"),
+            )
+            base_lp, _, _ = ck_pre.common_key_posterior.score(
+                common_pre, ck_pre.arm1_within_formula, sf_w_pre, ck_pre.novelty_model, query_meta=qmeta_pre
+            )
+            top8_df = select_top_k_same_formula_finalists(common_pre, base_lp, top_roster=25, top_k=iso_top_k)
+        else:
+            sc_base = (
+                scored_slate_cur["v10_score"].to_numpy()
+                if "v10_score" in scored_slate_cur.columns
+                else np.zeros(scored_slate_cur.height, dtype=np.float64)
+            )
+            top8_df = select_top_k_same_formula_finalists(scored_slate_cur, sc_base, top_roster=25, top_k=iso_top_k)
+
+        iso_work = args.work / "isodiff_v2"
+        iso_work.mkdir(parents=True, exist_ok=True)
+        top8_qids = sorted(int(q) for q in top8_df["qid"].unique().to_list()) if not top8_df.is_empty() else []
+        if len(devs) > 1 and len(top8_qids) >= len(devs):
+            iso_shards: list[list[int]] = [[] for _ in range(len(devs))]
+            for qi_idx, qv in enumerate(top8_qids):
+                iso_shards[qi_idx % len(devs)].append(qv)
+            iso_procs: list[tuple[str, Path, Path, subprocess.Popen]] = []
+            sub_workers = max(1, workers // len(devs))
+            for idx, (dev, q_sh) in enumerate(zip(devs, iso_shards, strict=True)):
+                sh_dir = iso_work / f"shard_{idx}"
+                sh_dir.mkdir(parents=True, exist_ok=True)
+                in_p = sh_dir / "top8_in.parquet"
+                out_p = sh_dir / "top8_out.parquet"
+                top8_df.filter(pl.col("qid").is_in(q_sh)).write_parquet(in_p)
+                icmd = [
+                    sys.executable,
+                    "-B",
+                    str(Path(__file__).resolve()),
+                    "--writer-work", str(args.writer_work),
+                    "--test-dir", str(args.test_dir),
+                    "--library-gnps", str(args.library_gnps),
+                    "--specuni-ckpt", ",".join(str(p) for p in ckpt_paths),
+                    "--c1-ckpt", str(args.c1_ckpt),
+                    "--sample", str(args.sample),
+                    "--work", str(sh_dir),
+                    "--workers", str(sub_workers),
+                    "--max-scans", str(args.max_scans),
+                    "--ortho-fwd5-ckpt", str(args.ortho_fwd5_ckpt),
+                    "--isodiff-v2-ckpt", str(args.isodiff_v2_ckpt),
+                    "--isodiff-v2-top-k", str(iso_top_k),
+                    "--packed-queries-parquet", str(pack_q_path),
+                    "--isodiff-shard-top8-parquet", str(in_p),
+                    "--isodiff-shard-out-parquet", str(out_p),
+                ]
+                if args.native_bf16:
+                    icmd.append("--native-bf16")
+                cuda_vis = "" if dev.lower() == "cpu" else dev
+                ienv = {**os.environ, "CUDA_VISIBLE_DEVICES": cuda_vis, "OMP_NUM_THREADS": str(sub_workers)}
+                iso_procs.append((dev, sh_dir, out_p, subprocess.Popen(icmd, env=ienv)))
+            iso_failed = []
+            iso_parts: list[pl.DataFrame] = []
+            sh_tels: list[dict] = []
+            for dev, sh_dir, out_p, proc in iso_procs:
+                rc = proc.wait()
+                if rc != 0:
+                    iso_failed.append((dev, rc))
+                else:
+                    iso_parts.append(pl.read_parquet(out_p))
+                    sh_tels.append(json.loads((sh_dir / "isodiff_shard_receipt.json").read_text()))
+            if iso_failed:
+                raise RuntimeError(f"IsoDiff-v2 GPU shard(s) failed: {iso_failed}")
+            iso_scored = pl.concat(iso_parts, how="vertical_relaxed") if iso_parts else pl.DataFrame()
+            isodiff_tel = {
+                "enabled": True,
+                "ckpt": str(args.isodiff_v2_ckpt),
+                "top_k": iso_top_k,
+                "bags_scored": sum(int(d.get("bags_scored", 0)) for d in sh_tels),
+                "rows_scored": sum(int(d.get("rows_scored", 0)) for d in sh_tels),
+                "nan_count": sum(int(d.get("nan_count", 0)) for d in sh_tels),
+                "peak_vram_gib": max((float(d.get("peak_vram_gib", 0.0)) for d in sh_tels), default=0.0),
+                "mean_gate": round(
+                    float(iso_scored["iso_gate"].mean()) if (not iso_scored.is_empty() and "iso_gate" in iso_scored.columns) else 0.0,
+                    4,
+                ),
+                "wall_s": round(time.monotonic() - t_iso0, 2),
+                "shards": sh_tels,
+            }
+        else:
+            import torch
+
+            from casmi.isodiff_v2.infer import score_isodiff_v2_top8_live
+
+            iso_dev = (
+                torch.device("cpu")
+                if devs[0].lower() == "cpu" or not torch.cuda.is_available()
+                else (torch.device(f"cuda:{devs[0]}") if devs[0].isdigit() else torch.device("cuda"))
+            )
+            iso_scored, isodiff_tel = score_isodiff_v2_top8_live(
+                top8_df,
+                pack_queries,
+                args.test_dir / "spectra_store",
+                args.isodiff_v2_ckpt,
+                args.ortho_fwd5_ckpt,
+                iso_dev,
+                iso_work,
+                workers=workers,
+                max_scans=int(args.max_scans),
+                max_width=iso_top_k,
+                force_fp16=not bool(args.native_bf16),
+            )
+            isodiff_tel["top_k"] = iso_top_k
+            isodiff_tel["wall_s"] = round(time.monotonic() - t_iso0, 2)
+
+        # Attach iso_delta, iso_gate, iso_score, iso_bilat cleanly onto scored_slate (and slots_df for non-slate Top-8 rows!)
+        if not iso_scored.is_empty():
+            iso_join_tbl = (
+                iso_scored.select(
+                    pl.col("qid").cast(pl.Int64),
+                    pl.col("metric_key").cast(pl.String),
+                    pl.col("iso_delta").cast(pl.Float64),
+                    pl.col("iso_gate").cast(pl.Float64),
+                    pl.col("iso_score").cast(pl.Float64),
+                    pl.col("iso_bilat").cast(pl.Float64),
+                )
+                .group_by(["qid", "metric_key"])
+                .agg(
+                    pl.col("iso_delta").mean(),
+                    pl.col("iso_gate").mean(),
+                    pl.col("iso_score").mean(),
+                    pl.col("iso_bilat").mean(),
+                )
+            )
+            drop_iso = [c for c in ("iso_delta", "iso_gate", "iso_score", "iso_bilat") if c in scored_slate_cur.columns]
+            if drop_iso:
+                scored_slate_cur = scored_slate_cur.drop(drop_iso)
+            if "smiles" in scored_slate_cur.columns:
+                # Ensure scored_slate_cur carries exact RDKit metric_key (replacing any ~hash placeholders from merge)
+                # so IsoDiff-v2's exact-metric_key rows join 100% cleanly!
+                miss_sm = [
+                    str(s)
+                    for s in scored_slate_cur["smiles"].drop_nulls().unique().to_list()
+                    if isinstance(s, str) and s and s not in km
+                ]
+                if miss_sm:
+                    from casmi.chem import metric_keys as chem_metric_keys
+
+                    for sm_v, mk_v in zip(miss_sm, chem_metric_keys(miss_sm, workers=workers), strict=True):
+                        if isinstance(mk_v, str) and mk_v:
+                            km[sm_v] = mk_v
+                mk_fallback = (
+                    pl.col("metric_key").cast(pl.String)
+                    if "metric_key" in scored_slate_cur.columns
+                    else pl.col("ik14").cast(pl.String)
+                )
+                scored_slate_cur = (
+                    scored_slate_cur.with_columns(pl.col("smiles").replace_strict(km, default="").alias("__tmp_mk"))
+                    .with_columns(
+                        pl.when((pl.col("__tmp_mk").str.len_bytes() > 0) & (~pl.col("__tmp_mk").str.starts_with("~")))
+                        .then(pl.col("__tmp_mk"))
+                        .otherwise(mk_fallback)
+                        .alias("metric_key")
+                    )
+                    .drop("__tmp_mk")
+                    .join(iso_join_tbl, on=["qid", "metric_key"], how="left", maintain_order="left")
+                )
+            elif "metric_key" in scored_slate_cur.columns:
+                scored_slate_cur = scored_slate_cur.join(iso_join_tbl, on=["qid", "metric_key"], how="left", maintain_order="left")
+            else:
+                scored_slate_cur = scored_slate_cur.join(
+                    iso_join_tbl.rename({"metric_key": "ik14"}), on=["qid", "ik14"], how="left", maintain_order="left"
+                )
+            scored_slate_cur.write_parquet(args.work / "serve/scored_slate.parquet")
+            # Also carry iso_* directly onto any Top-8 rows in slots_df that weren't in K=96 scored_slate
+            iso_top8_on_slots = top8_df.select(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String)).join(
+                iso_join_tbl, on=["qid", "metric_key"], how="inner"
+            )
+            if not iso_top8_on_slots.is_empty():
+                if "smiles" in slots_df.columns:
+                    mk_fb_s = (
+                        pl.col("metric_key").cast(pl.String)
+                        if "metric_key" in slots_df.columns
+                        else pl.col("ik14").cast(pl.String)
+                    )
+                    slots_df = (
+                        slots_df.with_columns(pl.col("smiles").replace_strict(km, default="").alias("__tmp_mk"))
+                        .with_columns(
+                            pl.when((pl.col("__tmp_mk").str.len_bytes() > 0) & (~pl.col("__tmp_mk").str.starts_with("~")))
+                            .then(pl.col("__tmp_mk"))
+                            .otherwise(mk_fb_s)
+                            .alias("metric_key")
+                        )
+                        .drop("__tmp_mk")
+                    )
+                if "metric_key" in slots_df.columns:
+                    drop_iso_s = [c for c in ("iso_delta", "iso_gate", "iso_score", "iso_bilat") if c in slots_df.columns]
+                    if drop_iso_s:
+                        slots_df = slots_df.drop(drop_iso_s)
+                    slots_df = slots_df.join(iso_join_tbl, on=["qid", "metric_key"], how="left", maintain_order="left")
+
+    # Optional v12-CommonKey / v12-Grand OR v11-Unify full-slot_fill issuance (100% backward compatible!)
     if args.v11_unify_bundle is not None:
         from casmi.absent import slotfill
-        from casmi.v8_unify.decision import load_bundle, score_v11_unify_on_slot_fill
+        from casmi.v8_unify.common_key import (
+            CommonKeyBundle,
+            extract_query_meta_from_store,
+            is_common_key_bundle_path,
+            score_common_key_on_slot_fill,
+        )
 
         if args.slot_fill_weights is None:
             raise ValueError("--slot-fill-weights is required when --v11-unify-bundle is set")
-        v11_bundle = load_bundle(args.v11_unify_bundle)
         sf_weights = slotfill.Weights.load(args.slot_fill_weights)
         scored_slate_full = pl.read_parquet(args.work / "serve/scored_slate.parquet")
-        top25, _, v11_diag = score_v11_unify_on_slot_fill(
-            slots_df,
-            scored_slate_full,
-            v11_bundle,
-            sf_weights,
-            key_map=km,
-            k=cfg.top_slots,
-            workers=workers,
-        )
-        top25.write_parquet(args.work / "serve/top25.parquet")
-        decision_diag = {"v11_unify": v11_diag, "v10_base": decision_diag}
+        if is_common_key_bundle_path(args.v11_unify_bundle):
+            from casmi.spectra import SpectrumStore
+
+            bundle_format_used = "v12_common_key_v1"
+            ck_bundle = CommonKeyBundle.load(args.v11_unify_bundle)
+            active_qids_ck = sorted(
+                set(int(q) for q in slots_df["qid"].unique().to_list())
+                | set(int(q) for q in scored_slate_full["qid"].unique().to_list())
+            )
+            qmeta_live = extract_query_meta_from_store(
+                pack_queries.filter(pl.col("qid").is_in(active_qids_ck)),
+                SpectrumStore(args.test_dir / "spectra_store"),
+            )
+            top25, _, _, ck_diag, km = score_common_key_on_slot_fill(
+                slots_df,
+                scored_slate_full,
+                ck_bundle,
+                sf_weights,
+                query_meta=qmeta_live,
+                key_map=km,
+                k=cfg.top_slots,
+                workers=workers,
+                strict_required_engines=True,
+            )
+            if int(ck_diag.get("dup_metric_key_qids", 0)) != 0 or int(ck_diag.get("nan_count", 0)) != 0:
+                raise RuntimeError(f"v12-CommonKey failed post-score invariants: {ck_diag}")
+            top25.write_parquet(args.work / "serve/top25.parquet")
+            decision_diag = {"v12_common_key": ck_diag, "v10_base": decision_diag}
+        else:
+            from casmi.v8_unify.decision import load_bundle, score_v11_unify_on_slot_fill
+
+            bundle_format_used = "v11_unify_v1"
+            v11_bundle = load_bundle(args.v11_unify_bundle)
+            top25, _, v11_diag = score_v11_unify_on_slot_fill(
+                slots_df,
+                scored_slate_full,
+                v11_bundle,
+                sf_weights,
+                key_map=km,
+                k=cfg.top_slots,
+                workers=workers,
+            )
+            top25.write_parquet(args.work / "serve/top25.parquet")
+            decision_diag = {"v11_unify": v11_diag, "v10_base": decision_diag}
 
     out_dir = args.work / "out"
     out_csv = out_dir / "submission.csv"
@@ -1724,10 +2058,12 @@ def main() -> None:
         "zero_lgbm": float(cfg.decision.w_s2) == 0.0 and args.v11_unify_bundle is None,
         "w_s2": float(cfg.decision.w_s2),
         "v11_unify_bundle": str(args.v11_unify_bundle) if args.v11_unify_bundle is not None else None,
+        "bundle_format": bundle_format_used,
         "zero_legacy_engines": not cfg.orthogonal_physics.enabled,
         "orthogonal_physics": cfg.orthogonal_physics.to_dict(),
         "formula_head": fh_tel,
         "specgen_v4": specgen_tel,
+        "isodiff_v2": isodiff_tel,
         "commit_subset": commit_subset_info,
         "devices": devs,
         "write_stats": write_stats,

@@ -74,7 +74,9 @@ def main(argv: list[str] | None = None) -> int:
         inc_rec = json.loads(args.incumbent_receipt.read_text())
         inc_dec = inc_rec.get("decision") or {}
         if isinstance(inc_dec, dict):
-            if isinstance(inc_dec.get("v11_unify"), dict):
+            if isinstance(inc_dec.get("v12_common_key"), dict):
+                inc_dec = inc_dec["v12_common_key"]
+            elif isinstance(inc_dec.get("v11_unify"), dict):
                 inc_dec = inc_dec["v11_unify"]
             if isinstance(inc_dec.get("pi_p50"), (int, float)):
                 inc_pi50 = float(inc_dec["pi_p50"])

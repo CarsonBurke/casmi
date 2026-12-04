@@ -1698,10 +1698,20 @@ def _run_forward_v5_live_core(
             default_latent_ce_grid=lce_cfg.ce_grid if lce_cfg is not None else None,
         ).eval()
         # Route compilation through casmi.cuda_graph.compiled to uphold budgeted-compile contract.
+        # On SM75 / FP16 (`_can_flex_cascade(device) == False`), `_packed_dag_sdpa` / `_build_packed_sdpa_plan`
+        # run data-dependent `.tolist()` bucketing per batch, causing Dynamo graph breaks / `FailOnRecompileLimitHit`
+        # if the whole trunk is compiled. Keep the trunk eager on non-flex paths and compile only the lightweight
+        # static-shape energy/grid decoders (`_energy_step`, `_grid_energy_step`), matching `score_forward_tta_live`.
         if device.type == "cuda":
             from casmi.cuda_graph import compiled as cg_compiled
+            from casmi.forward.cascade import _can_flex_cascade
 
-            v5_fn = cg_compiled(v5_mod, variants=4, dynamic=False)
+            if _can_flex_cascade(device):
+                v5_fn = cg_compiled(v5_mod, variants=4, dynamic=False)
+            else:
+                v5_mod._energy_step = cg_compiled(v5_mod._energy_step, variants=4, dynamic=False)
+                v5_mod._grid_energy_step = cg_compiled(v5_mod._grid_energy_step, variants=4, dynamic=False)
+                v5_fn = v5_mod
         else:
             v5_fn = v5_mod
 

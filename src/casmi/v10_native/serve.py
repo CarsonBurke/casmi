@@ -209,6 +209,7 @@ class OrthogonalPhysicsConfig:
     tc_use_rag: bool = False
     tcv2_tta_enabled: bool = False
     w_fwd45: float = 0.0
+    fwd5_latent_ce: bool = False
     fwd40_pair_budget: int = 512_000
     z_clip: float = 5.0
     preserve_specuni_cross_channel: bool = True
@@ -2377,8 +2378,8 @@ def score_v10_native_orthogonal_physics(
             q_to_spectra = {int(q): [int(s) for s in sp] for q, sp in q_sub_eff.select("qid", "spectra").iter_rows()}
             fwd_ckpt_p = check_unsealed(ortho_ckpts.fwd40_ckpt)
             if is_forward_v5_checkpoint(fwd_ckpt_p):
-                # Single-pass native bilateral_ll (`with_ppm_tta=False`) matched or beat 9-point
-                # delta_ppm EM across H1, NP500, and SwapGuard while avoiding 8 extra `_edge_op` calls/batch.
+                # Single-pass native bilateral_ll (`with_ppm_tta=False`), with opt-in trunk-once Anchored Latent-CE.
+                use_lce = bool(ortho_cfg.fwd5_latent_ce)
                 tta_v5, stock_v5, unm_v5, rep40 = score_forward_v5_tta_live(
                     fwd_ckpt_p,
                     mat_slate.select("qid", "smiles"),
@@ -2388,6 +2389,7 @@ def score_v10_native_orthogonal_physics(
                     amp_dtype,
                     workers,
                     with_ppm_tta=False,
+                    with_latent_ce=use_lce,
                     pair_budget=int(ortho_cfg.fwd40_pair_budget),
                 )
                 tta_arr = np.asarray(stock_v5, dtype=np.float64)
@@ -2395,6 +2397,7 @@ def score_v10_native_orthogonal_physics(
                 bilat_arr = np.asarray(tta_v5, dtype=np.float64)
                 eng_key = "forward_v5_physics"
             else:
+                use_lce = False
                 tta40, _, unm40, rep40 = score_forward_tta_live(
                     fwd_ckpt_p,
                     mat_slate.select("qid", "smiles"),
@@ -2418,12 +2421,20 @@ def score_v10_native_orthogonal_physics(
             results["phys_fwd40_unm_sum"] = unm_arr
             results["phys_fwd40_bilat"] = bilat_arr
             if eng_key == "forward_v5_physics":
-                results["fwd5_bilat"] = bilat_arr
+                # Keep `fwd5_bilat = stock_v5` when `fwd5_latent_ce=True` so `add_bilat_forward_column`'s
+                # centered upgrade `fwd5_bilat + centered(fwd5_lce_bilat - fwd5_stock_bilat)` never double-counts!
+                results["fwd5_bilat"] = tta_arr if use_lce else bilat_arr
                 results["fwd5_ll"] = tta_arr
+                results["fwd5_unmatched"] = unm_arr
+                results["fwd5_explained"] = np.where(np.isfinite(unm_arr), np.clip(1.0 - unm_arr, 0.0, 1.0), np.nan)
+                if use_lce:
+                    results["fwd5_lce_bilat"] = bilat_arr
+                    results["fwd5_stock_bilat"] = tta_arr
             peak_vram_gib = max(peak_vram_gib, float(rep40.get("peak_vram_gib", 0.0)))
             engines_tel[eng_key] = {
                 **rep40,
                 "alpha_bilat": float(ortho_cfg.alpha_bilat),
+                "with_latent_ce": bool(use_lce),
                 "coverage": 1.0,
                 "nan_count": 0,
             }
@@ -3521,7 +3532,7 @@ def serve_v10_native(
         pm_local: dict[str, dict[str, np.ndarray]] | None = (
             per_model_out
             if per_model_out is not None
-            else ({} if (skip_allocation or bool(extra_c1_min_probs) or need_pm_for_v11) else None)
+            else ({} if (skip_allocation or bool(extra_c1_min_probs) or need_pm_for_v11 or len(ckpt_paths) >= 2) else None)
         )
         try:
             su_rag, su_norag, su_fwd, su_pabs, su_tel = score_v10_native_specuni(
@@ -3713,6 +3724,17 @@ def serve_v10_native(
             pl.Series("ana_s1", ana_s1, dtype=pl.Float64),
         )
 
+    # Attach strictly query-only acquisition regime columns (`REGIME_ACQ_COLS`) directly from `spectra_store`
+    if query_store_dir is not None and not mat_slate.is_empty():
+        from casmi.spectra import SpectrumStore
+        from casmi.v8_unify.decision import REGIME_ACQ_COLS, extract_query_acquisition_features
+
+        acq_df = extract_query_acquisition_features(q_sub, SpectrumStore(check_unsealed(query_store_dir)))
+        drop_acq = [c for c in REGIME_ACQ_COLS if c in mat_slate.columns]
+        if drop_acq:
+            mat_slate = mat_slate.drop(drop_acq)
+        mat_slate = mat_slate.join(acq_df, on="qid", how="left", maintain_order="left")
+
     if skip_allocation:
         # Shard mode: write raw per-model arrays so parent runs global_sd combination + allocation once.
         assert pm_local is not None
@@ -3760,14 +3782,19 @@ def serve_v10_native(
 
     trunk_series: list[pl.Series] = []
     if pm_local is not None and len(ckpt_paths) >= 2:
-        for m_i, ckpt_p in enumerate(ckpt_paths):
+        from casmi.v8_unify.decision import compute_specuni_basin_std_from_ckpts
+
+        per_nr_list = [pm_local[str(Path(ckpt_p))]["norag"] for ckpt_p in ckpt_paths]
+        for m_i, nr_arr in enumerate(per_nr_list):
             trunk_series.append(
                 pl.Series(
                     f"{SPECUNI_TRUNK_NORAG_PREFIX}{m_i}",
-                    pm_local[str(Path(ckpt_p))]["norag"],
+                    nr_arr,
                     dtype=pl.Float64,
                 )
             )
+        basin_sd = compute_specuni_basin_std_from_ckpts(ckpt_paths, per_nr_list, mat_slate["qid"].to_numpy())
+        trunk_series.append(pl.Series("su_basin_std", basin_sd, dtype=pl.Float64))
     scored_slate = mat_slate.with_columns(
         pl.Series("specuni_rag", su_rag),
         pl.Series("specuni_norag", su_norag),

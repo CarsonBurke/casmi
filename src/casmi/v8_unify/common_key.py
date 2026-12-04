@@ -48,6 +48,7 @@ from casmi.absent import slotfill
 from casmi.v8_unify import assert_no_forbidden_features
 from casmi.v8_unify.board_gate import DEFAULT_BOARD_CFG, BoardGateConfig, compute_board_w1_weights
 from casmi.v8_unify.decision import (
+    REGIME_ACQ_COLS,
     Arm1WithinFormulaModel,
     PurePhysicsModel,
     _fill_missing_formulas_by_smiles,
@@ -83,6 +84,49 @@ DEFAULT_NOVELTY_FEATURES: tuple[str, ...] = (
     "c1_m1_prob",
 )
 
+# 100% RAG-free pure-physics conformal novelty signals & features (v12-Grand Smoking-Gun #1 fix):
+# Zero `specuni_rag`, zero `tc_v3_rag`, zero `*_rag_lift` so live `quarantine=False` library decoys
+# can NEVER poison `P(C3 | S)` or `pi_slate(q)`.
+RAG_FREE_CONFORMAL_SIGNALS: tuple[tuple[str, float], ...] = (
+    ("best_su_norag", -1.0),
+    ("best_tc_norag", -1.0),
+    ("best_su_fwd", -1.0),
+    ("best_fwd5_bilat", -1.0),
+    ("best_e2e", -1.0),
+)
+
+RAG_FREE_NOVELTY_FEATURES: tuple[str, ...] = (
+    "conf_best_su_norag",
+    "conf_best_tc_norag",
+    "conf_best_su_fwd",
+    "conf_best_fwd5_bilat",
+    "conf_best_e2e",
+    "pq_m1_margin_z",
+    "u_m1_margin_z",
+    "c1_m1_prob",
+)
+
+_RAG_REGIME_FEATS: frozenset[str] = frozenset({"su_rag_span", "tc_rag_span", "rag_activity"})
+
+
+def _make_rag_free_physics_model(phys: PurePhysicsModel) -> PurePhysicsModel:
+    """Return a strictly RAG-free clone of `PurePhysicsModel` (`specuni_norag`, `tc_v3_norag`, zero RAG regime feats)."""
+    col_map = {"specuni_eff": "specuni_norag", "tc_v3_rag_eff": "tc_v3_norag", "specuni_rag": "specuni_norag", "tc_v3_rag": "tc_v3_norag"}
+    new_cols = tuple(col_map.get(c, c) for c in phys.engine_cols)
+    new_reg_feats = phys.regime_feature_names
+    new_reg_w = phys.regime_weights
+    if phys.regime_feature_names and phys.regime_weights:
+        keep_idx = [i for i, f in enumerate(phys.regime_feature_names) if f not in _RAG_REGIME_FEATS]
+        if len(keep_idx) != len(phys.regime_feature_names):
+            new_reg_feats = tuple(phys.regime_feature_names[i] for i in keep_idx)
+            new_reg_w = tuple(tuple(row[i] for i in keep_idx) for row in phys.regime_weights)
+    return replace(
+        phys,
+        engine_cols=new_cols,
+        regime_feature_names=new_reg_feats,
+        regime_weights=new_reg_w,
+    )
+
 DEFAULT_ABSENCE_FEATURES: tuple[str, ...] = (
     "h1_mbase_lvl",
     "h1_vs_m1_pq",
@@ -106,8 +150,11 @@ _PHYSICS_MAX_COLS: tuple[str, ...] = (
     "tc_v3_bi",
     "tc_rag",
     "tc_norag",
+    "fwd5_lce_bilat",
+    "fwd5_stock_bilat",
     "fwd5_bilat",
     "fwd5_ll",
+    "fwd5_explained",
     "fwd45_tta_ll",
     "fwd45_stock_ll",
     "fwd45_ll",
@@ -127,6 +174,16 @@ _PHYSICS_MIN_COLS: tuple[str, ...] = (
     "w_rank",
     "mean_unmatched",
     "fwd40_unm_sum",
+    "fwd5_unmatched",
+)
+_PHYSICS_MEAN_COLS: tuple[str, ...] = (
+    "specuni_p_absent",
+    "su_basin_std",
+    "iso_delta",
+    "iso_gate",
+    "iso_score",
+    "iso_bilat",
+    *REGIME_ACQ_COLS,
 )
 
 
@@ -351,6 +408,7 @@ def dedupe_to_common_keys(
 
     max_set = set(_PHYSICS_MAX_COLS)
     min_set = set(_PHYSICS_MIN_COLS)
+    mean_set = set(_PHYSICS_MEAN_COLS)
     aggs: list[pl.Expr] = [
         pl.col("is_member").any().alias("is_member"),
         pl.col("is_edit").any().alias("is_edit"),
@@ -386,6 +444,8 @@ def dedupe_to_common_keys(
             aggs.append(pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None).max().alias(c))
         elif c in min_set:
             aggs.append(pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None).min().alias(c))
+        elif c in mean_set:
+            aggs.append(pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None).mean().alias(c))
         else:
             aggs.append(pl.col(c).first().alias(c))
 
@@ -413,6 +473,32 @@ def dedupe_to_common_keys(
 # ==============================================================================
 
 
+def extract_query_meta_from_store(queries_df: pl.DataFrame, spectra_store) -> pl.DataFrame:
+    """Extract per-query context (`query_mass`, `median_peaks`, `scans`) directly from a `SpectrumStore`.
+
+    Matches `diag_oracles_and_retrodiction._extract_query_meta_h1_np` bit-for-bit and handles empty scans safely.
+    """
+    pmz = np.asarray(spectra_store.precursor_mz, dtype=np.float64)
+    npk = np.diff(np.asarray(spectra_store.peak_off, dtype=np.int64)).astype(np.float64)
+    n_tot = len(pmz)
+    rows: list[tuple[int, float, float, int]] = []
+    for qid, sps in queries_df.select(pl.col("qid").cast(pl.Int64), "spectra").iter_rows():
+        valid = [int(s) for s in (sps or ()) if 0 <= int(s) < n_tot]
+        if not valid:
+            rows.append((int(qid), 350.0, 40.0, 0))
+            continue
+        arr_m = pmz[valid]
+        fin_m = arr_m[np.isfinite(arr_m) & (arr_m > 0.0)]
+        qm = float(np.median(fin_m)) if len(fin_m) else 350.0
+        mp = float(np.median(npk[valid]))
+        rows.append((int(qid), qm, mp, int(len(valid))))
+    return pl.DataFrame(
+        rows,
+        schema={"qid": pl.Int64, "query_mass": pl.Float64, "median_peaks": pl.Float64, "scans": pl.Int64},
+        orient="row",
+    )
+
+
 def extract_query_novelty_inputs(
     common_slots: pl.DataFrame,
     *,
@@ -430,6 +516,17 @@ def extract_query_novelty_inputs(
         extra_cols.append((pl.col("specuni_rag") - pl.col("specuni_norag")).alias("__su_rag_lift"))
     if "tc_v3_rag" in work.columns and "tc_v3_norag" in work.columns:
         extra_cols.append((pl.col("tc_v3_rag") - pl.col("tc_v3_norag")).alias("__tc_rag_lift"))
+    if "fwd5_lce_bilat" in work.columns and "fwd5_bilat" in work.columns:
+        extra_cols.append(
+            pl.coalesce(
+                pl.when(pl.col("fwd5_lce_bilat").is_finite()).then(pl.col("fwd5_lce_bilat").cast(pl.Float64)).otherwise(None),
+                pl.when(pl.col("fwd5_bilat").is_finite()).then(pl.col("fwd5_bilat").cast(pl.Float64)).otherwise(None),
+            ).alias("__fwd5_best_bilat")
+        )
+    elif "fwd5_lce_bilat" in work.columns:
+        extra_cols.append(pl.col("fwd5_lce_bilat").cast(pl.Float64).alias("__fwd5_best_bilat"))
+    elif "fwd5_bilat" in work.columns:
+        extra_cols.append(pl.col("fwd5_bilat").cast(pl.Float64).alias("__fwd5_best_bilat"))
     if extra_cols:
         work = work.with_columns(extra_cols)
 
@@ -452,7 +549,7 @@ def extract_query_novelty_inputs(
         ("tc_v3_rag", "best_tc_rag"),
         ("tc_v3_norag", "best_tc_norag"),
         ("__tc_rag_lift", "best_tc_rag_lift"),
-        ("fwd5_bilat", "best_fwd5_bilat"),
+        ("__fwd5_best_bilat", "best_fwd5_bilat"),
         ("fwd5_ll", "best_fwd5_ll"),
         ("e2e_score", "best_e2e"),
         ("c1_prob", "best_c1_prob"),
@@ -799,8 +896,16 @@ def _compute_route_tables(
     w_phys_q_gap: float = 0.36,
     w_fh_gap: float = 0.281,
     top_k_sd: int = 25,
+    rag_free_novelty: bool = False,
 ) -> tuple[pl.DataFrame, dict[str, np.ndarray], dict[str, float]]:
-    """Run Arm1 (wf ordering + cf margin scale), compute uncorrupted mbase, and extract aligned query signals."""
+    """Run Arm1 (wf ordering + cf margin scale), compute uncorrupted mbase, and extract aligned query signals.
+
+    When ``rag_free_novelty=True``, ALL cross-channel novelty / ``P(C3 | S)`` query features (`q_df`)
+    are computed strictly from RAG-free pure physics (`specuni_norag`, `tc_v3_norag`, `fwd5_lce`,
+    `fwd45`, `e2e_score`) so live ``quarantine=False`` library RAG decoys can NEVER contaminate
+    ``pi_slate(q)`` (0.0 ULP invariance to `specuni_rag`/`tc_v3_rag` perturbations), while full RAG
+    is preserved for within-channel DB member ranking (`rdict`).
+    """
     assert_no_forbidden_features(common_slots.columns, context="common-key-route-tables")
 
     mod_wf, _, hm_wf, a1_diag = arm1_wf.apply_to_slots(
@@ -889,18 +994,91 @@ def _compute_route_tables(
         )
         hm_eff = np.where(multi_h, hm_fallback, hm_eff)
 
-    pq_arr = mod_wf["__p_phys_q"].cast(pl.Float64).fill_nan(None).to_numpy()
-    qnov_in = extract_query_novelty_inputs(common_slots, p_phys_joint=pq_arr, u_member=um_gap, query_meta=query_meta)
+    if rag_free_novelty:
+        phys_nov = _make_rag_free_physics_model(arm1_wf.physics_model)
+        arm1_nov = replace(arm1_wf, physics_model=phys_nov)
+        mod_nov, _, hm_nov_raw, _ = arm1_nov.apply_to_slots(
+            common_slots, sf_weights, upgrade_hypotheses=True, member_only_within_formula=True
+        )
+        arm1_gap_nov = replace(
+            arm1_nov,
+            cross_formula_member=True,
+            w_phys=w_phys_gap,
+            w_phys_q=w_phys_q_gap,
+            w_fh_m=w_fh_gap,
+        )
+        um_gap_nov = np.full(n_rows, np.nan, dtype=np.float64)
+        if is_m.any():
+            u_sc_nov, _, _ = arm1_gap_nov.score_listed(common_slots.filter(pl.Series(is_m)))
+            um_gap_nov[is_m] = u_sc_nov
+        um_ord_nov = _compute_member_ordering(common_slots, mod_nov, w_fh_member=w_fh_member)
+        if is_m.any():
+            mem_sp_nov = (
+                common_slots.filter(pl.Series(is_m))
+                .select("qid", pl.Series("__uord", um_ord_nov[is_m]))
+                .group_by("qid")
+                .agg(__ord_sd=pl.col("__uord").std().fill_null(0.0).fill_nan(0.0))
+            )
+            osd_nov = (
+                common_slots.select("qid")
+                .join(mem_sp_nov, on="qid", how="left", maintain_order="left")["__ord_sd"]
+                .fill_null(0.0)
+                .to_numpy()
+            )
+            flat_m_nov = is_m & (osd_nov <= 1e-12) & np.isfinite(um_gap_nov)
+            if bool(flat_m_nov.any()):
+                um_ord_nov = np.where(flat_m_nov, um_gap_nov, um_ord_nov)
+        mod_nov_rid = mod_nov.with_columns(pl.Series("__row_id", np.arange(n_rows, dtype=np.int64)))
+        if "f0" in mod_nov_rid.columns:
+            mod_nov_rid = mod_nov_rid.with_columns(
+                pl.when(pl.col("f0").cast(pl.Float64).is_finite()).then(pl.col("f0").cast(pl.Float64)).otherwise(None).alias("f0")
+            )
+        feat_nov = slotfill.features(mod_nov_rid)
+        mb_nov_raw = slotfill.score(feat_nov, sf_weights)
+        al_mb_nov = pl.DataFrame({"__row_id": np.arange(n_rows, dtype=np.int64)}).join(
+            feat_nov.select("__row_id", "f0_gap", "f0_rank").with_columns(pl.Series("__mb", mb_nov_raw, dtype=pl.Float64)),
+            on="__row_id",
+            how="left",
+            validate="1:1",
+            maintain_order="left",
+        )
+        mb_nov = al_mb_nov["__mb"].to_numpy()
+        hm_nov = np.asarray(hm_nov_raw, dtype=np.float64).copy()
+        mh_nov = is_m & is_h & (~np.isfinite(hm_nov))
+        if mh_nov.any() and is_h.any():
+            h_df_n = mod_nov.filter(pl.Series(is_h))
+            z_pq_hn = z_within_group(h_df_n, "__p_phys_q", group=("qid",), clip_val=3.5)
+            fz_hn = np.zeros(n_rows, dtype=np.float64)
+            fz_hn[is_h] = z_pq_hn
+            hm_nov_fb = (
+                mb_nov
+                + arm1_wf.hyp_f0_extra * al_mb_nov["f0_gap"].fill_null(0.0).fill_nan(0.0).to_numpy()
+                + arm1_wf.hyp_f0_rank_extra * al_mb_nov["f0_rank"].fill_null(0.0).fill_nan(0.0).to_numpy()
+                + arm1_wf.hyp_phys_weight * fz_hn
+            )
+            hm_nov = np.where(mh_nov, hm_nov_fb, hm_nov)
+        pq_nov_arr = mod_nov["__p_phys_q"].cast(pl.Float64).fill_nan(None).to_numpy()
+        qnov_in = extract_query_novelty_inputs(common_slots, p_phys_joint=pq_nov_arr, u_member=um_gap_nov, query_meta=query_meta)
+        work = mod_nov.with_columns(
+            pl.Series("__ord", um_ord_nov, dtype=pl.Float64).fill_nan(None),
+            pl.Series("__hm", hm_nov, dtype=pl.Float64).fill_nan(None),
+            pl.Series("__mb", mb_nov, dtype=pl.Float64).fill_nan(None),
+            pl.Series("__is_m", is_m),
+            pl.Series("__is_h", is_h),
+        )
+        tc_col = "tc_v3_norag" if "tc_v3_norag" in work.columns else None
+    else:
+        pq_arr = mod_wf["__p_phys_q"].cast(pl.Float64).fill_nan(None).to_numpy()
+        qnov_in = extract_query_novelty_inputs(common_slots, p_phys_joint=pq_arr, u_member=um_gap, query_meta=query_meta)
+        work = mod_wf.with_columns(
+            pl.Series("__ord", um_ord, dtype=pl.Float64).fill_nan(None),
+            pl.Series("__hm", hm_eff, dtype=pl.Float64).fill_nan(None),
+            pl.Series("__mb", mb_aligned, dtype=pl.Float64).fill_nan(None),
+            pl.Series("__is_m", is_m),
+            pl.Series("__is_h", is_h),
+        )
+        tc_col = "tc_v3_rag" if "tc_v3_rag" in work.columns else None
 
-    work = mod_wf.with_columns(
-        pl.Series("__ord", um_ord, dtype=pl.Float64).fill_nan(None),
-        pl.Series("__hm", hm_eff, dtype=pl.Float64).fill_nan(None),
-        pl.Series("__mb", mb_aligned, dtype=pl.Float64).fill_nan(None),
-        pl.Series("__is_m", is_m),
-        pl.Series("__is_h", is_h),
-    )
-
-    tc_col = "tc_v3_rag" if "tc_v3_rag" in work.columns else None
     s2_col = "s2" if "s2" in work.columns else None
     qsd_aggs: list[pl.Expr] = []
     if s2_col is not None:
@@ -908,7 +1086,7 @@ def _compute_route_tables(
     else:
         qsd_aggs.append(pl.lit(1.0, dtype=pl.Float64).alias("s2_sd"))
     if tc_col is not None:
-        qsd_aggs.append(pl.col("tc_v3_rag").cast(pl.Float64).fill_nan(None).std().fill_null(1.0).replace(0.0, 1.0).alias("tc_sd"))
+        qsd_aggs.append(pl.col(tc_col).cast(pl.Float64).fill_nan(None).std().fill_null(1.0).replace(0.0, 1.0).alias("tc_sd"))
     else:
         qsd_aggs.append(pl.lit(1.0, dtype=pl.Float64).alias("tc_sd"))
     qsd = work.group_by("qid").agg(qsd_aggs)
@@ -917,7 +1095,7 @@ def _compute_route_tables(
         pl.col("__p_phys_q").cast(pl.Float64).fill_nan(None).first().alias("m1_pq"),
     ]
     if tc_col is not None:
-        m_aggs.append(pl.col("tc_v3_rag").cast(pl.Float64).fill_nan(None).first().alias("m1_tc"))
+        m_aggs.append(pl.col(tc_col).cast(pl.Float64).fill_nan(None).first().alias("m1_tc"))
     else:
         m_aggs.append(pl.lit(None, dtype=pl.Float64).alias("m1_tc"))
     if s2_col is not None:
@@ -948,7 +1126,7 @@ def _compute_route_tables(
         pl.col("__mb").first().alias("h1_mb"),
     ]
     if tc_col is not None:
-        h_aggs.append(pl.col("tc_v3_rag").cast(pl.Float64).fill_nan(None).first().alias("h1_tc"))
+        h_aggs.append(pl.col(tc_col).cast(pl.Float64).fill_nan(None).first().alias("h1_tc"))
     else:
         h_aggs.append(pl.lit(None, dtype=pl.Float64).alias("h1_tc"))
     if s2_col is not None:
@@ -1227,6 +1405,7 @@ class CommonKeyPosteriorModel:
     w_fh_gap: float = 0.281
     top_k_sd: int = 25
     k_norm: int = 25
+    rag_free_novelty: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -1338,6 +1517,7 @@ class CommonKeyPosteriorModel:
             w_phys_q_gap=self.w_phys_q_gap,
             w_fh_gap=self.w_fh_gap,
             top_k_sd=self.top_k_sd,
+            rag_free_novelty=self.rag_free_novelty,
         )
         log_post, q_pred = self.score_from_tables(common_slots, q_df, rdict, novelty_model)
         return log_post, q_pred, a1_diag
@@ -1364,6 +1544,7 @@ class CommonKeyPosteriorModel:
         w_fh_gap: float = 0.281,
         top_k_sd: int = 25,
         k_norm: int = 25,
+        rag_free_novelty: bool = False,
     ) -> CommonKeyPosteriorModel:
         """Fit conditional route models and board-weighted monotone absence classifier strictly on training folds."""
         tau_m, gamma_m = _fit_conditional_route(
@@ -1438,6 +1619,7 @@ class CommonKeyPosteriorModel:
             w_fh_gap=w_fh_gap,
             top_k_sd=top_k_sd,
             k_norm=k_norm,
+            rag_free_novelty=bool(rag_free_novelty),
         )
 
     @classmethod
@@ -1459,6 +1641,7 @@ class CommonKeyPosteriorModel:
         w_phys_gap: float = 0.25,
         w_phys_q_gap: float = 0.36,
         w_fh_gap: float = 0.281,
+        rag_free_novelty: bool = False,
     ) -> tuple[ConformalNoveltyModel, CommonKeyPosteriorModel]:
         """Fit ``ConformalNoveltyModel`` and ``CommonKeyPosteriorModel`` jointly on training folds."""
         q_df, rdict, _ = _compute_route_tables(
@@ -1470,12 +1653,15 @@ class CommonKeyPosteriorModel:
             w_phys_gap=w_phys_gap,
             w_phys_q_gap=w_phys_q_gap,
             w_fh_gap=w_fh_gap,
+            rag_free_novelty=rag_free_novelty,
         )
         tr_qids = set(owners["qid"].to_list())
         nov = ConformalNoveltyModel.fit(
             q_df.filter(pl.col("qid").is_in(list(tr_qids))),
             owners,
             protocol_meta=protocol_meta,
+            signals=RAG_FREE_CONFORMAL_SIGNALS if rag_free_novelty else DEFAULT_CONFORMAL_SIGNALS,
+            feature_names=RAG_FREE_NOVELTY_FEATURES if rag_free_novelty else DEFAULT_NOVELTY_FEATURES,
             board_cfg=board_cfg,
         )
         post = cls.fit_from_tables(
@@ -1493,13 +1679,208 @@ class CommonKeyPosteriorModel:
             w_phys_gap=w_phys_gap,
             w_phys_q_gap=w_phys_q_gap,
             w_fh_gap=w_fh_gap,
+            rag_free_novelty=rag_free_novelty,
         )
         return nov, post
 
 
 @dataclass(frozen=True)
+class IsoDiffArbitrationConfig:
+    """Opt-in Top-8 same-formula differential arbitration on CommonKey Bayesian posterior logits.
+
+    Preserves exact Bayesian posterior mass conservation (`sum_{k} P(k | S) + P_outside(S) == 1.0`)
+    and total probability mass of the Top-8 same-formula finalist subset (`M_8 = sum_{k in S_8} P_0(k | S)`).
+    """
+
+    enabled: bool = False
+    alpha: float = 0.0
+    mode: str = "bayes_renorm"  # "bayes_renorm" or "slot_reorder"
+    score_col: str = "iso_gate_delta"  # "iso_gate_delta" (iso_gate * iso_delta) or "iso_delta"
+    top_k: int = 8
+    protect_c1: bool = True
+    c1_min_prob: float = 0.80
+    ckpt_tag: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> IsoDiffArbitrationConfig:
+        valid = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        return cls(**valid)
+
+
+def select_top_k_same_formula_finalists(
+    df: pl.DataFrame,
+    scores: np.ndarray,
+    *,
+    top_roster: int = 25,
+    top_k: int = 8,
+) -> pl.DataFrame:
+    """Select up to `top_k` same-formula finalists sharing Rank-1's formula within Top-`top_roster` per query.
+
+    Uses exact issuance order (`scores DESC, ik14 ASC`), matching `export_v11_top8.py` and live `IsoDiff-v2`.
+    Returns a DataFrame containing the selected rows with `sf_rank` (1..top_k) and original `__row_idx`.
+    """
+    if df.is_empty():
+        return df.with_columns(
+            pl.Series("__row_idx", [], dtype=pl.Int64),
+            pl.Series("sf_rank", [], dtype=pl.Int32),
+        )
+    n = df.height
+    work = df.with_columns(
+        pl.Series("__row_idx", np.arange(n, dtype=np.int64)),
+        pl.Series("__base_sc", np.asarray(scores, dtype=np.float64)).fill_nan(None),
+    )
+    if "ik14" not in work.columns:
+        work = work.with_columns(pl.lit("", dtype=pl.String).alias("ik14"))
+    if "formula" not in work.columns or bool(work["formula"].is_null().any()):
+        work = _fill_missing_formulas_by_smiles(work)
+        if "formula" not in work.columns:
+            work = work.with_columns(pl.lit("", dtype=pl.String).alias("formula"))
+
+    ordered = (
+        work.sort(["qid", "__base_sc", "ik14"], descending=[False, True, False], nulls_last=True)
+        .with_columns(__rk=pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Int32))
+        .filter(pl.col("__rk") <= int(top_roster))
+    )
+    top1_f = ordered.filter(pl.col("__rk") == 1).select("qid", pl.col("formula").alias("__top1_f"))
+    return (
+        ordered.join(top1_f, on="qid", how="left", maintain_order="left")
+        .filter(
+            pl.col("formula").is_not_null()
+            & (pl.col("formula").cast(pl.String) != "")
+            & (pl.col("formula") == pl.col("__top1_f"))
+        )
+        .with_columns(sf_rank=pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Int32))
+        .filter(pl.col("sf_rank") <= int(top_k))
+        .drop("__base_sc", "__rk", "__top1_f")
+    )
+
+
+def apply_isodiff_v2_arbitration(
+    common_slots: pl.DataFrame,
+    base_log_post: np.ndarray,
+    cfg: IsoDiffArbitrationConfig | None,
+) -> tuple[np.ndarray, dict[str, object]]:
+    """Apply mass-preserving Top-8 same-formula IsoDiff-v2 arbitration to CommonKey log-posteriors.
+
+    Modes:
+      - ``"bayes_renorm"``: re-normalizes `log P_0(k | S) + alpha * d_k` strictly inside the Top-8
+        same-formula finalist set `S_8`, preserving exact subset probability mass
+        `M_8 = sum_{k in S_8} P_0(k | S)` and total probability `sum_k P(k | S) + P_outside(S) == 1.0`.
+      - ``"slot_reorder"``: permutes the exact multiset of `base_log_post[S_8]` values by
+        `base_log_post[S_8] + alpha * d[S_8]` (also strictly mass-preserving).
+    """
+    lp = np.asarray(base_log_post, dtype=np.float64).copy()
+    if cfg is None or not cfg.enabled or float(cfg.alpha) == 0.0 or common_slots.is_empty():
+        return lp, {"enabled": bool(cfg is not None and cfg.enabled), "applied_queries": 0, "skipped_c1_queries": 0}
+    if "iso_delta" not in common_slots.columns:
+        return lp, {"enabled": True, "applied_queries": 0, "skipped_missing_col": True}
+
+    alpha = float(cfg.alpha)
+    iso_d = common_slots["iso_delta"].cast(pl.Float64).fill_nan(None).to_numpy()
+    if cfg.score_col == "iso_gate_delta":
+        if "iso_gate" in common_slots.columns:
+            iso_g = common_slots["iso_gate"].cast(pl.Float64).fill_nan(None).to_numpy()
+            sig_arr = np.where(np.isfinite(iso_d) & np.isfinite(iso_g), iso_g * iso_d, np.nan)
+        else:
+            sig_arr = np.where(np.isfinite(iso_d), iso_d, np.nan)
+    elif cfg.score_col == "iso_delta":
+        sig_arr = np.where(np.isfinite(iso_d), iso_d, np.nan)
+    elif cfg.score_col in common_slots.columns:
+        raw_s = common_slots[cfg.score_col].cast(pl.Float64).fill_nan(None).to_numpy()
+        sig_arr = np.where(np.isfinite(raw_s), raw_s, np.nan)
+    else:
+        return lp, {"enabled": True, "applied_queries": 0, "skipped_missing_col": True}
+
+    qids_all = common_slots["qid"].to_numpy()
+    c1_protected_qids: set[int] = set()
+    if cfg.protect_c1 and "c1_prob" in common_slots.columns:
+        c1_q = common_slots.group_by("qid").agg(
+            __c1m=pl.col("c1_prob").cast(pl.Float64).fill_nan(0.0).fill_null(0.0).max()
+        )
+        c1_protected_qids = {
+            int(q)
+            for q, v in c1_q.select("qid", "__c1m").iter_rows()
+            if v is not None and float(v) >= float(cfg.c1_min_prob)
+        }
+
+    sf_df = select_top_k_same_formula_finalists(common_slots, lp, top_roster=25, top_k=int(cfg.top_k))
+    if sf_df.is_empty():
+        return lp, {"enabled": True, "applied_queries": 0, "skipped_c1_queries": 0}
+
+    ik_arr = common_slots["ik14"].cast(pl.String).to_numpy() if "ik14" in common_slots.columns else np.full(common_slots.height, "")
+    applied_q = 0
+    skipped_c1 = 0
+    rank1_flips = 0
+    for (qid,), grp in sf_df.group_by("qid", maintain_order=True):
+        q = int(qid)
+        if q in c1_protected_qids:
+            skipped_c1 += 1
+            continue
+        ridx = grp["__row_idx"].to_numpy()
+        fin = np.isfinite(sig_arr[ridx]) & np.isfinite(lp[ridx])
+        ridx = ridx[fin]
+        if len(ridx) < 2:
+            continue
+        lp0 = lp[ridx]
+        d0 = sig_arr[ridx]
+        if not np.any(np.abs(d0) > 1e-12):
+            continue
+        old_top = int(ridx[int(np.argmax(lp0))])
+        if cfg.mode == "slot_reorder":
+            orig_vals = np.sort(lp0)[::-1]
+            arb_key = lp0 + alpha * d0
+            perm = np.lexsort((ik_arr[ridx], -arb_key))
+            lp[ridx[perm]] = orig_vals
+        elif cfg.mode == "bayes_renorm":
+            mx0 = float(lp0.max())
+            log_m8 = mx0 + float(np.log(float(np.exp(lp0 - mx0).sum())))
+            logits = lp0 + alpha * d0
+            mxl = float(logits.max())
+            lse_l = mxl + float(np.log(float(np.exp(logits - mxl).sum())))
+            lp[ridx] = log_m8 + (logits - lse_l)
+        else:
+            raise ValueError(f"Unknown IsoDiffArbitrationConfig.mode={cfg.mode!r}")
+        new_top = int(ridx[int(np.argmax(lp[ridx]))])
+        if new_top != old_top:
+            rank1_flips += 1
+        applied_q += 1
+
+    # Sanity: keep all finite
+    lp = np.nan_to_num(lp, nan=-1e6, posinf=0.0, neginf=-1e6)
+    return lp, {
+        "enabled": True,
+        "alpha": alpha,
+        "mode": cfg.mode,
+        "score_col": cfg.score_col,
+        "top_k": int(cfg.top_k),
+        "protect_c1": bool(cfg.protect_c1),
+        "applied_queries": applied_q,
+        "skipped_c1_queries": skipped_c1,
+        "rank1_flips": rank1_flips,
+        "total_queries": int(len(np.unique(qids_all))),
+    }
+
+
+def is_common_key_bundle_path(path: Path) -> bool:
+    """Detect whether a serialized bundle JSON is a `v12-CommonKey` (`CommonKeyBundle`) vs `v11-Unify` (`UnifiedBundle`)."""
+    raw = json.loads(Path(path).read_text())
+    if not isinstance(raw, dict):
+        return False
+    fmt = str(raw.get("format", ""))
+    ver = str(raw.get("version", ""))
+    return (
+        fmt == "v12_common_key_v1"
+        or "common_key_posterior" in raw
+        or ver.startswith(("v12_common_key", "v12-commonkey", "v12-grand"))
+    )
+
+
+@dataclass(frozen=True)
 class CommonKeyBundle:
-    """Serialized v12-CommonKey serving bundle."""
+    """Serialized v12-CommonKey / v12-Grand serving bundle."""
 
     version: str
     pure_physics: PurePhysicsModel
@@ -1507,9 +1888,11 @@ class CommonKeyBundle:
     novelty_model: ConformalNoveltyModel
     common_key_posterior: CommonKeyPosteriorModel
     slot_fill_weights_rel: str
+    isodiff_arbitration: IsoDiffArbitrationConfig | None = None
 
     def to_dict(self) -> dict:
-        return {
+        out = {
+            "format": "v12_common_key_v1",
             "version": self.version,
             "pure_physics": self.pure_physics.to_dict(),
             "arm1_within_formula": self.arm1_within_formula.to_dict(),
@@ -1517,6 +1900,9 @@ class CommonKeyBundle:
             "common_key_posterior": self.common_key_posterior.to_dict(),
             "slot_fill_weights": self.slot_fill_weights_rel,
         }
+        if self.isodiff_arbitration is not None:
+            out["isodiff_arbitration"] = self.isodiff_arbitration.to_dict()
+        return out
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1525,6 +1911,8 @@ class CommonKeyBundle:
     @classmethod
     def load(cls, path: Path) -> CommonKeyBundle:
         raw = json.loads(Path(path).read_text())
+        iso_raw = raw.get("isodiff_arbitration")
+        iso_cfg = IsoDiffArbitrationConfig.from_dict(iso_raw) if isinstance(iso_raw, dict) else None
         return cls(
             version=str(raw["version"]),
             pure_physics=PurePhysicsModel.from_dict(raw["pure_physics"]),
@@ -1532,6 +1920,7 @@ class CommonKeyBundle:
             novelty_model=ConformalNoveltyModel.from_dict(raw["novelty_model"]),
             common_key_posterior=CommonKeyPosteriorModel.from_dict(raw["common_key_posterior"]),
             slot_fill_weights_rel=str(raw["slot_fill_weights"]),
+            isodiff_arbitration=iso_cfg,
         )
 
 
@@ -1634,6 +2023,9 @@ def score_common_key_bundle(
     scores, q_pred, a1_diag = bundle.common_key_posterior.score(
         common_df, bundle.arm1_within_formula, slotfill_weights, bundle.novelty_model, query_meta=query_meta
     )
+    iso_diag: dict[str, object] | None = None
+    if bundle.isodiff_arbitration is not None and bundle.isodiff_arbitration.enabled:
+        scores, iso_diag = apply_isodiff_v2_arbitration(common_df, scores, bundle.isodiff_arbitration)
     if not np.isfinite(scores).all():
         n_bad = int((~np.isfinite(scores)).sum())
         raise RuntimeError(f"v12-CommonKey emitted {n_bad} non-finite scores")
@@ -1653,6 +2045,7 @@ def score_common_key_bundle(
     pi_sl = q_pred["pi_slate"].to_numpy()
     diag = {
         **a1_diag,
+        "bundle_format": "v12_common_key_v1",
         "bundle_version": bundle.version,
         "common_key_rows": int(common_df.height),
         "rescued_rows_included": int(n_rescued),
@@ -1664,9 +2057,12 @@ def score_common_key_bundle(
         "pi_slate_p50": round(float(np.quantile(pi_sl, 0.50)), 4),
         "pi_slate_p90": round(float(np.quantile(pi_sl, 0.90)), 4),
         "pi_slate_gt50": round(float((pi_sl > 0.50).mean()), 4),
+        "pi_p50": round(float(np.quantile(pi_sl, 0.50)), 4),
         "dup_metric_key_qids": 0,
         "nan_count": 0,
     }
+    if iso_diag is not None:
+        diag["isodiff_v2"] = iso_diag
     return top25, scores, q_pred, diag, km
 
 
