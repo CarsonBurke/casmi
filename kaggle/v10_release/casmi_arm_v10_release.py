@@ -1802,14 +1802,16 @@ def _is_hex64(value: object) -> bool:
 
 
 def _parse_rerun_flag() -> bool:
-    """Strictly parse `KAGGLE_IS_COMPETITION_RERUN`: `'1'` -> True, unset/empty -> False, ambiguous -> raise."""
+    """Strictly parse `KAGGLE_IS_COMPETITION_RERUN`: `'1'`/`'true'`/`'yes'` (case-insensitive) -> True,
+    unset/empty -> False, ambiguous (`'0'`, `'false'`, etc.) -> raise."""
     raw = os.environ.get(RERUN)
     if raw is None or raw == "":
         return False
-    if raw == "1":
+    low = raw.strip().lower()
+    if low in {"1", "true", "yes"}:
         return True
     raise ValueError(
-        f"commit_stub: ambiguous {RERUN}={raw!r} (expected unset/empty for commit or '1' for scoring rerun); "
+        f"commit_stub: ambiguous {RERUN}={raw!r} (expected unset/empty for commit or '1'/'true' for scoring rerun); "
         "failing fast to protect weekly GPU quota"
     )
 
@@ -1866,7 +1868,7 @@ def check_commit_stub_locks(
         return False, {}
 
     if _parse_rerun_flag():
-        stamp("commit_stub: scoring rerun (KAGGLE_IS_COMPETITION_RERUN=1) — running full pipeline")
+        stamp(f"commit_stub: scoring rerun ({RERUN}={os.environ.get(RERUN)!r}) — running full pipeline")
         return False, {}
 
     # From this point on, we are GUARANTEED in a billed non-rerun commit with stub intent!
@@ -2507,7 +2509,7 @@ def main() -> None:
         catalogue_env = inverse_catalogue_env(w1_header, overlay, assets)
 
     mode = w1_header["mode"]
-    rerun = bool(os.environ.get(RERUN))
+    rerun = is_scoring_rerun
     workers = int(os.environ.get("CASMI_WORKERS", min(len(os.sched_getaffinity(0)), 8)))
     compiler = writer / "compile_cache.py"
     work, keep = TREE / "writer/work", WORK / "writer"

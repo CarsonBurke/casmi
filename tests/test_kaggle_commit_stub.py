@@ -214,19 +214,21 @@ def _build_synthetic_kaggle_input(
 # ---------------------------------------------------------------------------
 
 
-def test_commit_stub_rerun_lock_blocks_only_on_exact_1(
+def test_commit_stub_rerun_lock_accepts_1_and_true_and_rejects_ambiguous(
     tmp_path: Path, release_kernel, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     env = _build_synthetic_kaggle_input(tmp_path / "input", release_kernel=release_kernel, monkeypatch=monkeypatch)
-    monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", "1")
-    ok, digs = release_kernel.check_commit_stub_locks(
-        env["v10_header"], env["raw_test"], env["raw_sample"], check=None, probe=None, token=None
-    )
-    assert ok is False and digs == {}
-    assert "KAGGLE_IS_COMPETITION_RERUN=1" in capsys.readouterr().out
+    # Kaggle sets KAGGLE_IS_COMPETITION_RERUN to '1' or 'true'/'True' on scoring reruns.
+    for good_val in ("1", "true", "True", "TRUE", "yes"):
+        monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", good_val)
+        ok, digs = release_kernel.check_commit_stub_locks(
+            env["v10_header"], env["raw_test"], env["raw_sample"], check=None, probe=None, token=None
+        )
+        assert ok is False and digs == {}
+        assert "scoring rerun" in capsys.readouterr().out
 
-    # Ambiguous values ('0', 'false') MUST FAIL FAST before any billed work (never silently run 2h full pipeline!)
-    for bad_val in ("0", "false", "False", "yes"):
+    # Ambiguous values ('0', 'false', 'no', 'bogus') MUST FAIL FAST before any billed work
+    for bad_val in ("0", "false", "False", "no", "bogus"):
         monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", bad_val)
         with pytest.raises(ValueError, match="ambiguous"):
             release_kernel.check_commit_stub_locks(
