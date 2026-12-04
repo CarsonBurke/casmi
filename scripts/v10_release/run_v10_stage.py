@@ -780,11 +780,6 @@ def _run_specgen_v4_c3_pass2(
         if (use_ir and not use_sg)
         else float(args.specgen_v4_c3_gate_frac)
     )
-    gate_cfg = C3GateConfig(
-        enabled=True,
-        max_frac=eff_gate_frac,
-        drop_legacy_written_ungated=drop_legacy,
-    )
     readable_pq = (
         pack_queries.filter(pl.col("spectra").list.len() > 0)
         if (not pack_queries.is_empty() and "spectra" in pack_queries.columns)
@@ -793,11 +788,72 @@ def _run_specgen_v4_c3_pass2(
     pq_qids = set(readable_pq["qid"].cast(pl.Int64).unique().to_list()) if not readable_pq.is_empty() else set()
     p1_qids = set(pass1_scored["qid"].cast(pl.Int64).unique().to_list()) if not pass1_scored.is_empty() else set()
     all_pack_qids = sorted(pq_qids | p1_qids) or None
+
+    # Opt-in strictly RAG-free Pass-1 DB-only C3 gate when CommonKeyBundle carries `c3_gate_db_model`
+    gate_input = pass1_scored
+    db_prob_col: str | None = None
+    c1_prob_col: str | None = None
+    min_db_prob = 0.25
+    c1_excl_prob = 0.80
+    if (
+        getattr(args, "v11_unify_bundle", None) is not None
+        and getattr(args, "slot_fill_weights", None) is not None
+        and not pass1_scored.is_empty()
+    ):
+        from casmi.absent import slotfill as _sf_gate
+        from casmi.v8_unify.common_key import (
+            CommonKeyBundle,
+            extract_query_meta_from_store,
+            is_common_key_bundle_path,
+            score_pass1_c3_gate_db_prob,
+        )
+
+        if is_common_key_bundle_path(args.v11_unify_bundle):
+            _ck_gate = CommonKeyBundle.load(args.v11_unify_bundle)
+            if _ck_gate.c3_gate_db_model is not None:
+                _sf_w_gate = _sf_gate.Weights.load(args.slot_fill_weights)
+                _qmeta_gate = extract_query_meta_from_store(
+                    pack_queries.filter(pl.col("qid").is_in(all_pack_qids)) if all_pack_qids else pack_queries,
+                    SpectrumStore(query_store_dir),
+                )
+                _db_gate_df = score_pass1_c3_gate_db_prob(
+                    slots_df,
+                    pass1_scored,
+                    _ck_gate,
+                    _sf_w_gate,
+                    query_meta=_qmeta_gate,
+                    key_map=km,
+                    workers=workers,
+                )
+                if not _db_gate_df.is_empty():
+                    drop_g = [c for c in ("p_absent_db", "c1_m1_prob") if c in gate_input.columns]
+                    if drop_g:
+                        gate_input = gate_input.drop(drop_g)
+                    gate_input = gate_input.with_columns(pl.col("qid").cast(pl.Int64)).join(
+                        _db_gate_df.select("qid", "p_absent_db", "c1_m1_prob"),
+                        on="qid",
+                        how="left",
+                        maintain_order="left",
+                    )
+                    db_prob_col = "p_absent_db"
+                    c1_prob_col = "c1_m1_prob"
+                    min_db_prob = float(_ck_gate.c3_gate_db_model.min_prob)
+                    c1_excl_prob = float(_ck_gate.c3_gate_db_model.c1_exclude_prob)
+
+    gate_cfg = C3GateConfig(
+        enabled=True,
+        max_frac=eff_gate_frac,
+        drop_legacy_written_ungated=drop_legacy,
+        min_db_prob=min_db_prob,
+        c1_exclude_prob=c1_excl_prob,
+    )
     gated_qids, _gate_df, gate_stats = select_c3_gate_queries(
-        pass1_scored,
+        gate_input,
         gate_cfg,
         all_qids=all_pack_qids,
-        pi_col="pi_slate" if "pi_slate" in pass1_scored.columns else None,
+        pi_col="pi_slate" if "pi_slate" in gate_input.columns else None,
+        db_prob_col=db_prob_col,
+        c1_prob_col=c1_prob_col,
     )
 
     def _prune_legacy_written(df_slots: pl.DataFrame) -> pl.DataFrame:

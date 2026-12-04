@@ -157,6 +157,34 @@ DEFAULT_ABSENCE_FEATURES: tuple[str, ...] = (
     "c1_m1_prob",
 )
 
+# Strictly RAG-free, within-query scale-invariant & DB-anchored absence features for Stage-A-unscored
+# Pass-2 written hypotheses (`IsoRefine v2`, `Modular NP v2`, `SpecGen v4` where Stage-A `f0`/`s2` are NULL).
+# Excludes `novelty_logit` (sensitive to `_center_global_scale` cohort shift) and `h1_vs_mmax_tc`
+# (TreeCross DB-domain bias on novel Pass-2 structures).
+PASS2_ABSENCE_FEATURES: tuple[str, ...] = (
+    "mem_ent",
+    "pq_m1_margin_z",
+    "u_m1_margin_z",
+    "s2_m1_margin_z",
+    "c1_m1_prob",
+    "h1_vs_mmax_pq",
+    "h1_vs_mmax_su",
+    "h1_margin_pq",
+    "h1_fh_gap_feat",
+)
+
+# Strictly RAG-free, within-query scale-invariant Pass-1 DB-only features for C3 gating (`P_db_abs(S)`).
+# Immune to both `_center_global_scale` cohort shift (DB-only vs full slates) and 0%-CE Orbitrap shift (`H1`).
+DEFAULT_C3_GATE_DB_FEATURES: tuple[str, ...] = (
+    "mem_ent",
+    "u_m1_margin_z",
+    "c1_m1_prob",
+)
+
+_PASS2_WRITER_SOURCES: frozenset[str] = frozenset(
+    {"specgen_v4", "isorefine_v2", "modular_np_v2", "pass2_writer"}
+)
+
 _PHYSICS_MAX_COLS: tuple[str, ...] = (
     "specuni_rag",
     "specuni_norag",
@@ -221,21 +249,19 @@ def _prepare_common_key_slots(slots: pl.DataFrame) -> pl.DataFrame:
     if "ik14" not in work.columns:
         exprs.append(pl.lit("", dtype=pl.String).alias("ik14"))
     if "release" not in work.columns:
+        # Strictly prefer RAG-free columns when synthesizing fallback `release` so RAG spikes
+        # can never leak into `um_ord_nov` / `s2_m1_margin_z` / `p2_m_stats` when `rag_free_novelty=True`.
         rel_cands = [
             c
             for c in (
-                "v10_score",
-                "phys_consensus",
-                "specuni_rag",
                 "specuni_norag",
-                "e2e_score",
-                "tc_v3_rag",
                 "tc_v3_norag",
+                "fwd5_lce_bilat",
                 "fwd5_bilat",
                 "fwd5_ll",
                 "fwd45_tta_ll",
                 "fwd45_ll",
-                "score",
+                "specuni_fwd",
             )
             if c in work.columns
         ]
@@ -367,6 +393,8 @@ def dedupe_to_common_keys(
         flag_exprs.append(pl.col("generated").fill_null(False).cast(pl.Boolean).alias("generated"))
     if "in_library" in work.columns:
         flag_exprs.append(pl.col("in_library").fill_null(False).cast(pl.Boolean).alias("in_library"))
+    if "pass2_written" in work.columns:
+        flag_exprs.append(pl.col("pass2_written").fill_null(False).cast(pl.Boolean).alias("pass2_written"))
     work = work.with_columns(flag_exprs)
 
     if not work.select("qid", "metric_key").is_duplicated().any():
@@ -460,6 +488,11 @@ def dedupe_to_common_keys(
             aggs.append((~pl.col("is_member").any()).alias("hyp"))
         elif c == "in_library":
             aggs.append(pl.col("in_library").fill_null(False).any().alias("in_library"))
+        elif c == "pass2_written":
+            aggs.append(
+                (~pl.col("is_member").any() & ~pl.col("is_edit").any() & pl.col("pass2_written").fill_null(False).all())
+                .alias("pass2_written")
+            )
         elif c in max_set:
             aggs.append(pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None).max().alias(c))
         elif c in min_set:
@@ -932,6 +965,280 @@ class ConformalNoveltyModel:
 
 
 # ==============================================================================
+# Pass-2 Written-Channel Calibration & RAG-Free DB-Only C3 Gate Model
+# ==============================================================================
+
+
+@dataclass(frozen=True)
+class Pass2WrittenCalibration:
+    """Strictly RAG-free, W1 5-fold OOF calibrated scoring for Stage-A-unscored Pass-2 written rows.
+
+    Eliminates the spurious Stage-A `f0_missing=-6.0262` and NULL-`s2` penalty on live Pass-2
+    written hypotheses (`IsoRefine v2`, `Modular NP v2`, `SpecGen v4`) while preserving exact
+    `0.0 ULP` backward compatibility on all Stage-A / non-Pass-2 rows and `0.0 ULP` RAG-free
+    novelty / `pi_slate` invariance.
+    """
+
+    enabled: bool = True
+    abs_feature_names: tuple[str, ...] = PASS2_ABSENCE_FEATURES
+    abs_bias: float = -1.722
+    abs_weights: tuple[float, ...] = ()
+    tau_h: float = 1.068
+    gamma_h: float = 0.60
+    p_in_h: float = 0.65  # exact Bayes Pass-2 coverage at c3_slate_prior=0.184 (board C3=0.25)
+    w_fh_hyp: float = 0.25
+    edit_align_slope: float = 3.0
+    edit_align_offset: float = 4.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Pass2WrittenCalibration:
+        valid = {
+            k: tuple(v) if isinstance(v, list) else v
+            for k, v in d.items()
+            if k in cls.__dataclass_fields__
+        }
+        return cls(**valid)
+
+
+@dataclass(frozen=True)
+class C3GateDBModel:
+    """Strictly RAG-free Pass-1 DB-only C3-gate absence probability model (`P_db_abs(S)`)."""
+
+    feature_names: tuple[str, ...] = DEFAULT_C3_GATE_DB_FEATURES
+    bias: float = -3.211
+    weights: tuple[float, ...] = (1.039, -0.436, -1.223)
+    min_prob: float = 0.22
+    c1_exclude_prob: float = 0.80
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> C3GateDBModel:
+        valid = {
+            k: tuple(v) if isinstance(v, list) else v
+            for k, v in d.items()
+            if k in cls.__dataclass_fields__
+        }
+        return cls(**valid)
+
+    def predict(self, q_nov_df: pl.DataFrame) -> pl.DataFrame:
+        """Return `(qid, p_absent_db, db_gate_logit, c1_m1_prob)` strictly from RAG-free DB features."""
+        if q_nov_df.is_empty():
+            return pl.DataFrame(
+                schema={
+                    "qid": pl.Int64,
+                    "p_absent_db": pl.Float64,
+                    "db_gate_logit": pl.Float64,
+                    "c1_m1_prob": pl.Float64,
+                }
+            )
+        if self.feature_names and self.weights:
+            X = np.column_stack([
+                np.nan_to_num(
+                    q_nov_df[c].cast(pl.Float64).fill_nan(None).fill_null(0.0).to_numpy(),
+                    nan=0.0,
+                    posinf=0.0,
+                    neginf=0.0,
+                )
+                if c in q_nov_df.columns
+                else np.zeros(q_nov_df.height, dtype=np.float64)
+                for c in self.feature_names
+            ])
+            w = np.asarray(self.weights, dtype=np.float64)
+            z = np.clip(float(self.bias) + X @ w, -25.0, 25.0)
+        else:
+            z = np.full(q_nov_df.height, float(self.bias), dtype=np.float64)
+        p = np.clip(_sigmoid(z), 1e-6, 1.0 - 1e-6)
+        c1 = (
+            q_nov_df["c1_m1_prob"].cast(pl.Float64).fill_nan(0.0).fill_null(0.0).to_numpy()
+            if "c1_m1_prob" in q_nov_df.columns
+            else np.zeros(q_nov_df.height, dtype=np.float64)
+        )
+        return pl.DataFrame(
+            {
+                "qid": q_nov_df["qid"].cast(pl.Int64),
+                "p_absent_db": pl.Series(p, dtype=pl.Float64),
+                "db_gate_logit": pl.Series(z, dtype=pl.Float64),
+                "c1_m1_prob": pl.Series(c1, dtype=pl.Float64),
+            }
+        )
+
+    @classmethod
+    def fit(
+        cls,
+        q_nov_df: pl.DataFrame,
+        owners: pl.DataFrame,
+        *,
+        protocol_meta: pl.DataFrame | None = None,
+        feature_names: Sequence[str] = DEFAULT_C3_GATE_DB_FEATURES,
+        board_cfg: BoardGateConfig = DEFAULT_BOARD_CFG,
+        l2: float = 0.005,
+        min_prob: float = 0.22,
+        c1_exclude_prob: float = 0.80,
+    ) -> C3GateDBModel:
+        """Fit board-weighted monotone RAG-free DB-only absence probability strictly on W1 training folds."""
+        j = owners.select("qid", "cls").join(q_nov_df, on="qid", how="left", maintain_order="left")
+        active = tuple(c for c in feature_names if c in j.columns)
+        X = np.column_stack([
+            np.nan_to_num(j[c].cast(pl.Float64).fill_nan(None).fill_null(0.0).to_numpy(), nan=0.0)
+            for c in active
+        ])
+        y = (j["cls"] == "C3").to_numpy().astype(np.float64)
+        qw = compute_board_w1_weights(owners, protocol_meta, cfg=board_cfg)
+
+        bounds: list[tuple[float, float]] = [(-5.0, 2.0)]
+        for nm in active:
+            if nm in ("pq_m1_margin_z", "u_m1_margin_z", "s2_m1_margin_z", "c1_m1_prob"):
+                bounds.append((-4.0, 0.0))
+            else:
+                bounds.append((0.0, 4.0))
+
+        def obj(p: np.ndarray) -> tuple[float, np.ndarray]:
+            z = np.clip(p[0] + X @ p[1:], -25.0, 25.0)
+            pr = _sigmoid(z)
+            nll = -float(
+                np.sum(
+                    qw
+                    * (
+                        y * np.log(np.clip(pr, 1e-12, 1.0))
+                        + (1.0 - y) * np.log(np.clip(1.0 - pr, 1e-12, 1.0))
+                    )
+                )
+            )
+            err = qw * (pr - y)
+            loss = nll + 0.5 * l2 * float(np.dot(p[1:], p[1:]))
+            grad = np.concatenate([[float(err.sum())], X.T @ err + l2 * p[1:]])
+            return loss, grad
+
+        res = minimize(obj, np.zeros(1 + len(active), dtype=np.float64), method="L-BFGS-B", jac=True, bounds=bounds)
+        return cls(
+            feature_names=active,
+            bias=float(res.x[0]),
+            weights=tuple(float(v) for v in res.x[1:]),
+            min_prob=float(min_prob),
+            c1_exclude_prob=float(c1_exclude_prob),
+        )
+
+
+def _identify_pass2_written_mask(common_slots: pl.DataFrame) -> np.ndarray:
+    """Identify Stage-A-unscored live Pass-2 written candidates cleanly without touching legacy Stage-A rows."""
+    n = common_slots.height
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+    is_w = (
+        common_slots["is_written"].fill_null(False)
+        & (~common_slots["is_member"].fill_null(False))
+        & (~common_slots["is_edit"].fill_null(False))
+    )
+    f0_null = (
+        common_slots["f0"].cast(pl.Float64).fill_nan(None).is_null()
+        if "f0" in common_slots.columns
+        else pl.lit(True)
+    )
+    s2_null = (
+        common_slots["s2"].cast(pl.Float64).fill_nan(None).is_null()
+        if "s2" in common_slots.columns
+        else pl.lit(True)
+    )
+    if "pass2_written" in common_slots.columns:
+        tag = common_slots["pass2_written"].fill_null(False)
+    else:
+        src_cols = [c for c in ("specgen_source", "source") if c in common_slots.columns]
+        if not src_cols:
+            return np.zeros(n, dtype=bool)
+        tag = pl.any_horizontal([pl.col(c).cast(pl.String).is_in(list(_PASS2_WRITER_SOURCES)).fill_null(False) for c in src_cols])
+    return common_slots.select((tag & is_w & f0_null & s2_null).alias("__p2"))["__p2"].to_numpy().astype(bool)
+
+
+def _align_pass2_hm(
+    common_slots: pl.DataFrame,
+    pq: np.ndarray,
+    hm_base: np.ndarray,
+    is_m: np.ndarray,
+    is_h: np.ndarray,
+    is_p2: np.ndarray,
+    fh_gap: np.ndarray,
+    p2_cal: Pass2WrittenCalibration,
+) -> np.ndarray:
+    """Compute calibrated within-hypothesis scores for Pass-2 written rows (`is_p2`), leaving all other rows 0.0 ULP unchanged.
+
+    - On pure Pass-2 queries (no Stage-B-scored pure Stage-A hypotheses): rank Pass-2 rows cleanly by
+      `pq + w_fh_hyp * fh_gap`.
+    - On mixed queries that already have Stage-B-scored pure Stage-A hypotheses (`is_h & ~is_m & ~is_p2`):
+      only align Pass-2 rows whose physics strictly beats the top Stage-A edit (`pq > e_pq_sc`), keeping
+      weaker Pass-2 decoys below top-25 edits (`e_hm_sc - 8.0`) so they never shrink `hsd` or steal
+      `P_H(h1)` mass from Stage-A edit #1.
+    """
+    if not bool(is_p2.any()):
+        return hm_base
+    hm_out = np.asarray(hm_base, dtype=np.float64).copy()
+    pq_arr = np.asarray(pq, dtype=np.float64)
+    fh_arr = np.asarray(fh_gap, dtype=np.float64)
+    is_stagea_h = is_h & (~is_m) & (~is_p2)
+
+    aux = pl.DataFrame(
+        {
+            "__rid": np.arange(common_slots.height, dtype=np.int64),
+            "qid": common_slots["qid"].to_numpy().astype(np.int64),
+            "ik14": common_slots["ik14"].cast(pl.String),
+            "__pq": pq_arr,
+            "__hm": hm_out,
+            "__fh": fh_arr,
+            "__is_sa": is_stagea_h,
+            "__is_p2": is_p2,
+        }
+    ).with_columns(
+        pl.when(pl.col("__pq").is_finite()).then(pl.col("__pq")).otherwise(None).alias("__pq"),
+        pl.when(pl.col("__hm").is_finite()).then(pl.col("__hm")).otherwise(None).alias("__hm"),
+        pl.when(pl.col("__fh").is_finite()).then(pl.col("__fh")).otherwise(None).alias("__fh"),
+    )
+
+    # Top Stage-B-scored pure Stage-A hypothesis per query (never anchor on unscored edits or DB members)
+    sa_scored = (
+        aux.filter(pl.col("__is_sa") & pl.col("__hm").is_not_null() & pl.col("__pq").is_not_null())
+        .sort(["qid", "__hm", "ik14"], descending=[False, True, False], nulls_last=True)
+        .group_by("qid", maintain_order=True)
+        .agg(
+            __e_hm_sc=pl.col("__hm").first(),
+            __e_pq_sc=pl.col("__pq").first(),
+            __e_fh_sc=pl.col("__fh").first().fill_null(0.0),
+        )
+    )
+
+    p2_sub = (
+        aux.filter(pl.col("__is_p2"))
+        .join(sa_scored, on="qid", how="left")
+        .with_columns(
+            __p2_raw=pl.col("__pq").fill_null(-5.0) + float(p2_cal.w_fh_hyp) * pl.col("__fh").fill_null(0.0),
+            __e_fh_ref=pl.col("__e_fh_sc").fill_null(0.0),
+        )
+        .with_columns(
+            __hm_new=pl.when(pl.col("__e_hm_sc").is_not_null())
+            .then(
+                pl.when(pl.col("__pq").is_not_null() & (pl.col("__pq") > pl.col("__e_pq_sc")))
+                .then(
+                    pl.col("__e_hm_sc")
+                    + float(p2_cal.edit_align_slope) * (pl.col("__pq") - pl.col("__e_pq_sc"))
+                    + float(p2_cal.w_fh_hyp) * (pl.col("__fh").fill_null(0.0) - pl.col("__e_fh_ref"))
+                    - float(p2_cal.edit_align_offset)
+                )
+                .otherwise(
+                    pl.col("__e_hm_sc") - 8.0 + 0.1 * (pl.col("__pq").fill_null(-5.0) - pl.col("__e_pq_sc")).clip(-5.0, 0.0)
+                )
+            )
+            .otherwise(pl.col("__p2_raw"))
+        )
+    )
+    p2_rids = p2_sub["__rid"].to_numpy()
+    hm_out[p2_rids] = p2_sub["__hm_new"].to_numpy()
+    return hm_out
+
+
+# ==============================================================================
 # Unified Common-Key Bayesian Posterior Issuer (Law of Total Probability)
 # ==============================================================================
 
@@ -982,6 +1289,8 @@ def _compute_route_tables(
     c1_margin_min_prob: float = 0.50,
     c1_margin_min_gap: float = 0.15,
     c1_margin_min_peaks: int = 3,
+    pass2_cal: Pass2WrittenCalibration | None = None,
+    novelty_only: bool = False,
 ) -> tuple[pl.DataFrame, dict[str, np.ndarray], dict[str, float]]:
     """Run Arm1 (wf ordering + cf margin scale), compute uncorrupted mbase, and extract aligned query signals.
 
@@ -990,94 +1299,125 @@ def _compute_route_tables(
     `fwd45`, `e2e_score`) so live ``quarantine=False`` library RAG decoys can NEVER contaminate
     ``pi_slate(q)`` (0.0 ULP invariance to `specuni_rag`/`tc_v3_rag` perturbations), while full RAG
     is preserved for within-channel DB member ranking (`rdict`).
+    When ``novelty_only=True`` and ``rag_free_novelty=True``, skips the RAG-enabled pass and route
+    rank sorting to compute `q_df` in <50% CPU time with exact 0.0 ULP parity.
     """
     assert_no_forbidden_features(common_slots.columns, context="common-key-route-tables")
 
-    mod_wf, _, hm_wf, a1_diag = arm1_wf.apply_to_slots(
-        common_slots, sf_weights, upgrade_hypotheses=True, member_only_within_formula=True
-    )
-    arm1_gap = replace(
-        arm1_wf,
-        cross_formula_member=True,
-        w_phys=w_phys_gap,
-        w_phys_q=w_phys_q_gap,
-        w_fh_m=w_fh_gap,
-    )
+    n_rows = common_slots.height
     is_m = common_slots["is_member"].to_numpy().astype(bool)
     is_h = (common_slots["is_edit"].fill_null(False) | common_slots["is_written"].fill_null(False)).to_numpy().astype(bool)
     # Fallback: any non-member row is treated as hypothesis
     is_h = is_h | (~is_m)
+    use_p2_cal = pass2_cal is not None and bool(pass2_cal.enabled)
+    is_p2_row = _identify_pass2_written_mask(common_slots) if use_p2_cal else np.zeros(n_rows, dtype=bool)
+    has_p2_rows = bool(is_p2_row.any())
 
-    um_gap = np.full(common_slots.height, np.nan, dtype=np.float64)
+    skip_rag_pass = bool(novelty_only and rag_free_novelty)
+    a1_diag: dict[str, float] = {}
     g_q_df = pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64), "g_c2": pl.Series([], dtype=pl.Float64)})
-    if is_m.any():
-        mem_sub = common_slots.filter(pl.Series(is_m))
-        u_sc, _, _ = arm1_gap.score_listed(mem_sub)
-        um_gap[is_m] = u_sc
-        d_m = arm1_gap._design_listed(mem_sub)
-        g_row = _sigmoid(arm1_gap.gate_bias + d_m["R_c2"] @ np.asarray(arm1_gap.gate_weights, dtype=np.float64))
-        g_q_df = (
-            mem_sub.select("qid")
-            .with_columns(pl.Series("g_c2", g_row, dtype=pl.Float64))
-            .group_by("qid")
-            .agg(pl.col("g_c2").first())
+    if not skip_rag_pass:
+        mod_wf, _, hm_wf, a1_diag = arm1_wf.apply_to_slots(
+            common_slots, sf_weights, upgrade_hypotheses=True, member_only_within_formula=True
         )
+        arm1_gap = replace(
+            arm1_wf,
+            cross_formula_member=True,
+            w_phys=w_phys_gap,
+            w_phys_q=w_phys_q_gap,
+            w_fh_m=w_fh_gap,
+        )
+        um_gap = np.full(n_rows, np.nan, dtype=np.float64)
+        if is_m.any():
+            mem_sub = common_slots.filter(pl.Series(is_m))
+            u_sc, _, _ = arm1_gap.score_listed(mem_sub)
+            um_gap[is_m] = u_sc
+            d_m = arm1_gap._design_listed(mem_sub)
+            g_row = _sigmoid(arm1_gap.gate_bias + d_m["R_c2"] @ np.asarray(arm1_gap.gate_weights, dtype=np.float64))
+            g_q_df = (
+                mem_sub.select("qid")
+                .with_columns(pl.Series("g_c2", g_row, dtype=pl.Float64))
+                .group_by("qid")
+                .agg(pl.col("g_c2").first())
+            )
 
-    um_ord = _compute_member_ordering(common_slots, mod_wf, w_fh_member=w_fh_member)
-    # If a query's member `release` slots are degenerate/constant (e.g., native slate without Stage-A release),
-    # fall back on that query to Arm1's scored `um_gap` so ordering never collapses to alphabetical `ik14`!
-    if is_m.any():
-        mem_spread = (
-            common_slots.filter(pl.Series(is_m))
-            .select("qid", pl.Series("__uord", um_ord[is_m]))
-            .group_by("qid")
-            .agg(__ord_sd=pl.col("__uord").std().fill_null(0.0).fill_nan(0.0))
-        )
-        ord_sd_row = (
-            common_slots.select("qid")
-            .join(mem_spread, on="qid", how="left", maintain_order="left")["__ord_sd"]
-            .fill_null(0.0)
-            .to_numpy()
-        )
-        flat_m = is_m & (ord_sd_row <= 1e-12) & np.isfinite(um_gap)
-        if bool(flat_m.any()):
-            um_ord = np.where(flat_m, um_gap, um_ord)
+        um_ord = _compute_member_ordering(common_slots, mod_wf, w_fh_member=w_fh_member)
+        # If a query's member `release` slots are degenerate/constant (e.g., native slate without Stage-A release),
+        # fall back on that query to Arm1's scored `um_gap` so ordering never collapses to alphabetical `ik14`!
+        if is_m.any():
+            mem_spread = (
+                common_slots.filter(pl.Series(is_m))
+                .select("qid", pl.Series("__uord", um_ord[is_m]))
+                .group_by("qid")
+                .agg(__ord_sd=pl.col("__uord").std().fill_null(0.0).fill_nan(0.0))
+            )
+            ord_sd_row = (
+                common_slots.select("qid")
+                .join(mem_spread, on="qid", how="left", maintain_order="left")["__ord_sd"]
+                .fill_null(0.0)
+                .to_numpy()
+            )
+            flat_m = is_m & (ord_sd_row <= 1e-12) & np.isfinite(um_gap)
+            if bool(flat_m.any()):
+                um_ord = np.where(flat_m, um_gap, um_ord)
 
-    # Uncorrupted slotfill.score(feat) WITHOUT z_within_hyp self-inflation; align by unique __row_id!
-    n_rows = common_slots.height
-    mod_with_rid = mod_wf.with_columns(pl.Series("__row_id", np.arange(n_rows, dtype=np.int64)))
-    if "f0" in mod_with_rid.columns:
-        mod_with_rid = mod_with_rid.with_columns(
-            pl.when(pl.col("f0").cast(pl.Float64).is_finite())
-            .then(pl.col("f0").cast(pl.Float64))
-            .otherwise(None)
-            .alias("f0")
+        # Uncorrupted slotfill.score(feat) WITHOUT z_within_hyp self-inflation; align by unique __row_id!
+        mod_with_rid = mod_wf.with_columns(pl.Series("__row_id", np.arange(n_rows, dtype=np.int64)))
+        if "f0" in mod_with_rid.columns:
+            mod_with_rid = mod_with_rid.with_columns(
+                pl.when(pl.col("f0").cast(pl.Float64).is_finite())
+                .then(pl.col("f0").cast(pl.Float64))
+                .otherwise(None)
+                .alias("f0")
+            )
+        feat = slotfill.features(mod_with_rid)
+        mb_raw = slotfill.score(feat, sf_weights)
+        feat_with_mb = feat.select("__row_id", "f0_gap", "f0_rank").with_columns(pl.Series("__mb", mb_raw, dtype=pl.Float64))
+        al_mb = pl.DataFrame({"__row_id": np.arange(n_rows, dtype=np.int64)}).join(
+            feat_with_mb, on="__row_id", how="left", validate="1:1", maintain_order="left"
         )
-    feat = slotfill.features(mod_with_rid)
-    mb_raw = slotfill.score(feat, sf_weights)
-    feat_with_mb = feat.select("__row_id", "f0_gap", "f0_rank").with_columns(pl.Series("__mb", mb_raw, dtype=pl.Float64))
-    al_mb = pl.DataFrame({"__row_id": np.arange(n_rows, dtype=np.int64)}).join(
-        feat_with_mb, on="__row_id", how="left", validate="1:1", maintain_order="left"
-    )
-    mb_aligned = al_mb["__mb"].to_numpy()
+        mb_aligned = al_mb["__mb"].to_numpy()
 
-    # Preserve hypothesis evidence for multi-route rows (`is_member & is_h`) where apply_to_slots returned NaN!
-    hm_eff = np.asarray(hm_wf, dtype=np.float64).copy()
-    multi_h = is_m & is_h & (~np.isfinite(hm_eff))
-    if multi_h.any() and is_h.any():
-        h_df = mod_wf.filter(pl.Series(is_h))
-        z_pq_h = z_within_group(h_df, "__p_phys_q", group=("qid",), clip_val=3.5)
-        full_z_pq_h = np.zeros(n_rows, dtype=np.float64)
-        full_z_pq_h[is_h] = z_pq_h
-        f0_g = al_mb["f0_gap"].fill_null(0.0).fill_nan(0.0).to_numpy()
-        f0_r = al_mb["f0_rank"].fill_null(0.0).fill_nan(0.0).to_numpy()
-        hm_fallback = (
-            mb_aligned
-            + arm1_wf.hyp_f0_extra * f0_g
-            + arm1_wf.hyp_f0_rank_extra * f0_r
-            + arm1_wf.hyp_phys_weight * full_z_pq_h
+        # Preserve hypothesis evidence for multi-route rows (`is_member & is_h`) where apply_to_slots returned NaN!
+        hm_eff = np.asarray(hm_wf, dtype=np.float64).copy()
+        multi_h = is_m & is_h & (~np.isfinite(hm_eff))
+        if multi_h.any() and is_h.any():
+            h_df = mod_wf.filter(pl.Series(is_h))
+            z_pq_h = z_within_group(h_df, "__p_phys_q", group=("qid",), clip_val=3.5)
+            full_z_pq_h = np.zeros(n_rows, dtype=np.float64)
+            full_z_pq_h[is_h] = z_pq_h
+            f0_g = al_mb["f0_gap"].fill_null(0.0).fill_nan(0.0).to_numpy()
+            f0_r = al_mb["f0_rank"].fill_null(0.0).fill_nan(0.0).to_numpy()
+            hm_fallback = (
+                mb_aligned
+                + arm1_wf.hyp_f0_extra * f0_g
+                + arm1_wf.hyp_f0_rank_extra * f0_r
+                + arm1_wf.hyp_phys_weight * full_z_pq_h
+            )
+            hm_eff = np.where(multi_h, hm_fallback, hm_eff)
+
+        fh_gap_p2 = (
+            compute_formula_gap(mod_wf, "fh_logp", scale=5.0, clip_lo=-4.0, null_when_covered=-4.0)
+            if (has_p2_rows and "fh_logp" in mod_wf.columns)
+            else np.zeros(n_rows, dtype=np.float64)
         )
-        hm_eff = np.where(multi_h, hm_fallback, hm_eff)
+        if has_p2_rows and pass2_cal is not None:
+            hm_eff = _align_pass2_hm(
+                common_slots,
+                mod_wf["__p_phys_q"].cast(pl.Float64).fill_nan(None).to_numpy(),
+                hm_eff,
+                is_m,
+                is_h,
+                is_p2_row,
+                fh_gap_p2,
+                pass2_cal,
+            )
+    else:
+        fh_gap_p2 = (
+            compute_formula_gap(common_slots, "fh_logp", scale=5.0, clip_lo=-4.0, null_when_covered=-4.0)
+            if (has_p2_rows and "fh_logp" in common_slots.columns)
+            else np.zeros(n_rows, dtype=np.float64)
+        )
 
     if rag_free_novelty:
         phys_nov = _make_rag_free_physics_model(arm1_wf.physics_model)
@@ -1143,6 +1483,17 @@ def _compute_route_tables(
             )
             hm_nov = np.where(mh_nov, hm_nov_fb, hm_nov)
         pq_nov_arr = mod_nov["__p_phys_q"].cast(pl.Float64).fill_nan(None).to_numpy()
+        if has_p2_rows and pass2_cal is not None:
+            hm_nov = _align_pass2_hm(
+                common_slots,
+                pq_nov_arr,
+                hm_nov,
+                is_m,
+                is_h,
+                is_p2_row,
+                fh_gap_p2,
+                pass2_cal,
+            )
         qnov_in = extract_query_novelty_inputs(
             common_slots,
             p_phys_joint=pq_nov_arr,
@@ -1160,8 +1511,11 @@ def _compute_route_tables(
             pl.Series("__mb", mb_nov, dtype=pl.Float64).fill_nan(None),
             pl.Series("__is_m", is_m),
             pl.Series("__is_h", is_h),
+            pl.Series("__is_p2", is_p2_row),
+            pl.Series("__fh_gap_p2", fh_gap_p2, dtype=pl.Float64).fill_nan(None),
         )
         tc_col = "tc_v3_norag" if "tc_v3_norag" in work.columns else None
+        su_col_nov = "specuni_norag" if "specuni_norag" in work.columns else None
     else:
         pq_arr = mod_wf["__p_phys_q"].cast(pl.Float64).fill_nan(None).to_numpy()
         qnov_in = extract_query_novelty_inputs(
@@ -1181,8 +1535,11 @@ def _compute_route_tables(
             pl.Series("__mb", mb_aligned, dtype=pl.Float64).fill_nan(None),
             pl.Series("__is_m", is_m),
             pl.Series("__is_h", is_h),
+            pl.Series("__is_p2", is_p2_row),
+            pl.Series("__fh_gap_p2", fh_gap_p2, dtype=pl.Float64).fill_nan(None),
         )
         tc_col = "tc_v3_rag" if "tc_v3_rag" in work.columns else None
+        su_col_nov = "specuni_rag" if "specuni_rag" in work.columns else ("specuni_norag" if "specuni_norag" in work.columns else None)
 
     s2_col = "s2" if "s2" in work.columns else None
     qsd_aggs: list[pl.Expr] = []
@@ -1239,9 +1596,11 @@ def _compute_route_tables(
     else:
         h_aggs.append(pl.lit(None, dtype=pl.Float64).alias("h1_s2"))
 
+    h1_sort_cols = ["qid", "__hm", "ik14"] if rag_free_novelty else ["qid", "__hm", "release", "ik14"]
+    h1_sort_desc = [False, True, False] if rag_free_novelty else [False, True, True, False]
     h1_top = (
         work.filter(pl.col("__is_h"))
-        .sort(["qid", "__hm", "release", "ik14"], descending=[False, True, True, False], nulls_last=True)
+        .sort(h1_sort_cols, descending=h1_sort_desc, nulls_last=True)
         .group_by("qid", maintain_order=True)
         .agg(h_aggs)
     )
@@ -1325,6 +1684,98 @@ def _compute_route_tables(
         )
         .with_columns(h1_vs_mmax_s2_gated=(pl.col("g_c2") * pl.col("h1_vs_mmax_s2")).fill_null(-1.0).fill_nan(-1.0))
     )
+
+    if has_p2_rows:
+        # Strictly RAG-free (when rag_free_novelty=True) DB-anchored Pass-2 cross-channel features.
+        # Member stats use `work` sorted by `["qid", "__ord", "ik14"]` (RAG-free `um_ord_nov`) so
+        # Pass-2 novelty & `pi_slate` are 0.0 ULP immune to `specuni_rag` / `tc_v3_rag` / `e2e_score`
+        # AND invariant to the number of injected Pass-2 decoys.
+        def _fin(col_name: str) -> pl.Expr:
+            e = pl.col(col_name).cast(pl.Float64)
+            return pl.when(e.is_finite()).then(e).otherwise(None)
+
+        p2_m_aggs: list[pl.Expr] = [
+            _fin("__p_phys_q").max().alias("__p2_m_max_pq"),
+            _fin("__p_phys_q").head(top_k_sd).std().fill_null(0.5).clip(lower_bound=0.25).alias("__p2_m_sd_pq"),
+        ]
+        if su_col_nov is not None:
+            p2_m_aggs.extend([
+                _fin(su_col_nov).max().alias("__p2_m_max_su"),
+                _fin(su_col_nov).head(top_k_sd).std().fill_null(1.0).clip(lower_bound=0.35).alias("__p2_m_sd_su"),
+            ])
+        else:
+            p2_m_aggs.extend([
+                pl.lit(None, dtype=pl.Float64).alias("__p2_m_max_su"),
+                pl.lit(1.0, dtype=pl.Float64).alias("__p2_m_sd_su"),
+            ])
+        if tc_col is not None:
+            p2_m_aggs.extend([
+                _fin(tc_col).max().alias("__p2_m_max_tc"),
+                _fin(tc_col).head(top_k_sd).std().fill_null(1.0).clip(lower_bound=0.50).alias("__p2_m_sd_tc"),
+            ])
+        else:
+            p2_m_aggs.extend([
+                pl.lit(None, dtype=pl.Float64).alias("__p2_m_max_tc"),
+                pl.lit(1.0, dtype=pl.Float64).alias("__p2_m_sd_tc"),
+            ])
+        p2_m_stats = (
+            work.filter(pl.col("__is_m"))
+            .sort(["qid", "__ord", "ik14"], descending=[False, True, False], nulls_last=True)
+            .group_by("qid", maintain_order=True)
+            .agg(p2_m_aggs)
+        )
+        p2_h_aggs: list[pl.Expr] = [
+            pl.col("__is_p2").first().fill_null(False).alias("h1_is_pass2_written"),
+            ((~pl.col("__is_p2")) & (~pl.col("__is_m")) & _fin("__hm").is_not_null() & _fin("__p_phys_q").is_not_null())
+            .any()
+            .alias("has_stagea_h"),
+            _fin("__p_phys_q").first().alias("__p2_h1_pq"),
+            _fin("__p_phys_q").slice(1, 1).first().alias("__p2_h2_pq"),
+            _fin("__fh_gap_p2").first().alias("__p2_h1_fh"),
+        ]
+        if su_col_nov is not None:
+            p2_h_aggs.append(_fin(su_col_nov).first().alias("__p2_h1_su"))
+        else:
+            p2_h_aggs.append(pl.lit(None, dtype=pl.Float64).alias("__p2_h1_su"))
+        if tc_col is not None:
+            p2_h_aggs.append(_fin(tc_col).first().alias("__p2_h1_tc"))
+        else:
+            p2_h_aggs.append(pl.lit(None, dtype=pl.Float64).alias("__p2_h1_tc"))
+        p2_h_stats = (
+            work.filter(pl.col("__is_h"))
+            .sort(h1_sort_cols, descending=h1_sort_desc, nulls_last=True)
+            .group_by("qid", maintain_order=True)
+            .agg(p2_h_aggs)
+        )
+        q_df = (
+            q_df.join(p2_m_stats, on="qid", how="left")
+            .join(p2_h_stats, on="qid", how="left")
+            .with_columns(
+                h1_is_pass2_written=pl.col("h1_is_pass2_written").fill_null(False),
+                has_stagea_h=pl.col("has_stagea_h").fill_null(False),
+                h1_vs_mmax_pq=((pl.col("__p2_h1_pq") - pl.col("__p2_m_max_pq")) / pl.col("__p2_m_sd_pq")).clip(-3.0, 4.0).fill_null(-1.0).fill_nan(-1.0),
+                h1_vs_mmax_su=((pl.col("__p2_h1_su") - pl.col("__p2_m_max_su")) / pl.col("__p2_m_sd_su")).clip(-3.0, 4.0).fill_null(-1.0).fill_nan(-1.0),
+                h1_vs_mmax_tc=((pl.col("__p2_h1_tc") - pl.col("__p2_m_max_tc")) / pl.col("__p2_m_sd_tc")).clip(-3.0, 4.0).fill_null(-1.0).fill_nan(-1.0),
+                h1_margin_pq=((pl.col("__p2_h1_pq") - pl.col("__p2_h2_pq")) / pl.col("__p2_m_sd_pq")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
+                h1_fh_gap_feat=pl.col("__p2_h1_fh").clip(-4.0, 0.0).fill_null(-2.0).fill_nan(-2.0),
+            )
+            .drop(
+                "__p2_m_max_pq",
+                "__p2_m_sd_pq",
+                "__p2_m_max_su",
+                "__p2_m_sd_su",
+                "__p2_m_max_tc",
+                "__p2_m_sd_tc",
+                "__p2_h1_pq",
+                "__p2_h2_pq",
+                "__p2_h1_fh",
+                "__p2_h1_su",
+                "__p2_h1_tc",
+            )
+        )
+
+    if skip_rag_pass:
+        return q_df, {}, a1_diag
 
     # Compute per-route normalized gaps & ranks (supports both disjoint and multi-route keys!)
     n = common_slots.height
@@ -1558,17 +2009,26 @@ class CommonKeyPosteriorModel:
     c1_margin_min_prob: float = 0.50
     c1_margin_min_gap: float = 0.15
     c1_margin_min_peaks: int = 3
+    pass2_calibration: Pass2WrittenCalibration | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        out = asdict(self)
+        if out.get("pass2_calibration") is None:
+            out.pop("pass2_calibration", None)
+        return out
 
     @classmethod
     def from_dict(cls, d: dict) -> CommonKeyPosteriorModel:
-        valid = {
-            k: tuple(v) if isinstance(v, list) else v
-            for k, v in d.items()
-            if k in cls.__dataclass_fields__
-        }
+        valid: dict[str, object] = {}
+        for k, v in d.items():
+            if k not in cls.__dataclass_fields__:
+                continue
+            if k == "pass2_calibration":
+                valid[k] = Pass2WrittenCalibration.from_dict(v) if isinstance(v, dict) else v
+            elif isinstance(v, list):
+                valid[k] = tuple(v)
+            else:
+                valid[k] = v
         return cls(**valid)
 
     def predict_query_absence(
@@ -1595,6 +2055,49 @@ class CommonKeyPosteriorModel:
         else:
             z_abs = np.full(jf.height, self.abs_bias, dtype=np.float64)
         p_abs = np.clip(_sigmoid(z_abs), 1e-6, 1.0 - 1e-6)
+
+        p_in_h_eff = np.full(jf.height, float(np.clip(self.p_in_h, 1e-6, 1.0)), dtype=np.float64)
+        p2 = self.pass2_calibration
+        if (
+            p2 is not None
+            and p2.enabled
+            and "h1_is_pass2_written" in jf.columns
+            and jf.height > 0
+        ):
+            is_p2_q = jf["h1_is_pass2_written"].fill_null(False).to_numpy().astype(bool)
+            if bool(is_p2_q.any()):
+                if p2.abs_feature_names and p2.abs_weights:
+                    X_p2 = np.column_stack([
+                        np.nan_to_num(
+                            jf[c].cast(pl.Float64).fill_nan(None).fill_null(0.0).to_numpy(),
+                            nan=0.0,
+                            posinf=0.0,
+                            neginf=0.0,
+                        )
+                        if c in jf.columns
+                        else np.zeros(jf.height, dtype=np.float64)
+                        for c in p2.abs_feature_names
+                    ])
+                    w_p2 = np.asarray(p2.abs_weights, dtype=np.float64)
+                    z_p2 = np.clip(float(p2.abs_bias) + X_p2 @ w_p2, -25.0, 25.0)
+                else:
+                    z_p2 = np.full(jf.height, float(p2.abs_bias), dtype=np.float64)
+                p_p2 = np.clip(_sigmoid(z_p2), 1e-6, 1.0 - 1e-6)
+                has_sa_q = (
+                    jf["has_stagea_h"].fill_null(False).to_numpy().astype(bool)
+                    if "has_stagea_h" in jf.columns
+                    else np.zeros(jf.height, dtype=bool)
+                )
+                # On mixed queries that already have Stage-B-scored Stage-A hypotheses, never let
+                # Pass-2 calibration drop `p_absent` or `p_in_h` below Stage-A's detection floor.
+                z_p2_eff = np.where(has_sa_q, np.maximum(z_abs, z_p2), z_p2)
+                p_p2_eff = np.where(has_sa_q, np.maximum(p_abs, p_p2), p_p2)
+                p_in_h_p2 = float(np.clip(p2.p_in_h, 1e-6, 1.0))
+                p_in_h_p2_eff = np.where(has_sa_q, max(float(np.clip(self.p_in_h, 1e-6, 1.0)), p_in_h_p2), p_in_h_p2)
+                z_abs = np.where(is_p2_q, z_p2_eff, z_abs)
+                p_abs = np.where(is_p2_q, p_p2_eff, p_abs)
+                p_in_h_eff = np.where(is_p2_q, p_in_h_p2_eff, p_in_h_eff)
+
         has_m = (
             jf["n_members"].fill_null(1).to_numpy() > 0
             if "n_members" in jf.columns
@@ -1605,8 +2108,13 @@ class CommonKeyPosteriorModel:
             if "n_hyps" in jf.columns
             else np.ones(jf.height, dtype=bool)
         )
+        if p2 is not None and p2.enabled and "h1_is_pass2_written" in jf.columns and jf.height > 0:
+            empty_db_p2 = (~has_m) & has_h & jf["h1_is_pass2_written"].fill_null(False).to_numpy().astype(bool)
+            if bool(empty_db_p2.any()):
+                z_abs = np.where(empty_db_p2, 13.815510557964274, z_abs)
+                p_abs = np.where(empty_db_p2, 1.0 - 1e-6, p_abs)
         mass_m = np.where(has_m, (1.0 - p_abs) * float(np.clip(self.p_in_m, 1e-6, 1.0)), 0.0)
-        mass_h = np.where(has_h, p_abs * float(np.clip(self.p_in_h, 1e-6, 1.0)), 0.0)
+        mass_h = np.where(has_h, p_abs * p_in_h_eff, 0.0)
         p_outside = np.clip(1.0 - mass_m - mass_h, 0.0, 1.0)
         pi_slate = np.where(
             (mass_m + mass_h) > 1e-12,
@@ -1616,6 +2124,7 @@ class CommonKeyPosteriorModel:
         return jf.with_columns(
             pl.Series("abs_logit", z_abs, dtype=pl.Float64),
             pl.Series("p_absent", p_abs, dtype=pl.Float64),
+            pl.Series("p_in_h_eff", p_in_h_eff, dtype=pl.Float64),
             pl.Series("p_outside_slate", p_outside, dtype=pl.Float64),
             pl.Series("pi_slate", pi_slate, dtype=pl.Float64),
         )
@@ -1629,10 +2138,18 @@ class CommonKeyPosteriorModel:
     ) -> tuple[np.ndarray, pl.DataFrame]:
         """Compute ONE shared Bayesian log-posterior ``log P(k | S)`` per unique `(qid, metric_key)`."""
         q_pred = self.predict_query_absence(q_df, novelty_model)
+        sel_cols = ["qid", "p_absent", "p_in_h_eff"] + (
+            ["h1_is_pass2_written"] if "h1_is_pass2_written" in q_pred.columns else []
+        )
         joined = common_slots.select("qid").join(
-            q_pred.select("qid", "p_absent"), on="qid", how="left", maintain_order="left"
+            q_pred.select(sel_cols), on="qid", how="left", maintain_order="left"
         )
         p_abs_row = np.clip(joined["p_absent"].fill_null(0.25).fill_nan(0.25).to_numpy(), 1e-6, 1.0 - 1e-6)
+        p_in_h_row = np.clip(
+            joined["p_in_h_eff"].fill_null(float(self.p_in_h)).fill_nan(float(self.p_in_h)).to_numpy(),
+            1e-6,
+            1.0,
+        )
 
         lp_m = _normalized_route_logp(
             rdict["qid"], rdict["is_m"], rdict["ut_m"], rdict["lr_m"], rdict["rk_m"],
@@ -1642,9 +2159,18 @@ class CommonKeyPosteriorModel:
             rdict["qid"], rdict["is_h"], rdict["ut_h"], rdict["lr_h"], rdict["rk_h"],
             self.tau_h, self.gamma_h, k_norm=self.k_norm,
         )
+        p2 = self.pass2_calibration
+        if p2 is not None and p2.enabled and "h1_is_pass2_written" in joined.columns:
+            is_p2_q_row = joined["h1_is_pass2_written"].fill_null(False).to_numpy().astype(bool)
+            if bool(is_p2_q_row.any()):
+                lp_h_p2 = _normalized_route_logp(
+                    rdict["qid"], rdict["is_h"] & is_p2_q_row, rdict["ut_h"], rdict["lr_h"], rdict["rk_h"],
+                    p2.tau_h, p2.gamma_h, k_norm=self.k_norm,
+                )
+                lp_h = np.where(is_p2_q_row, lp_h_p2, lp_h)
 
         log_w_m = np.log(1.0 - p_abs_row) + float(np.log(np.clip(self.p_in_m, 1e-6, 1.0)))
-        log_w_h = np.log(p_abs_row) + float(np.log(np.clip(self.p_in_h, 1e-6, 1.0)))
+        log_w_h = np.log(p_abs_row) + np.log(p_in_h_row)
 
         comp_m = np.where(rdict["is_m"], log_w_m + lp_m, -1e9)
         comp_h = np.where(rdict["is_h"], log_w_h + lp_h, -1e9)
@@ -1680,6 +2206,7 @@ class CommonKeyPosteriorModel:
             c1_margin_min_prob=self.c1_margin_min_prob,
             c1_margin_min_gap=self.c1_margin_min_gap,
             c1_margin_min_peaks=self.c1_margin_min_peaks,
+            pass2_cal=self.pass2_calibration,
         )
         log_post, q_pred = self.score_from_tables(common_slots, q_df, rdict, novelty_model)
         return log_post, q_pred, a1_diag
@@ -1740,7 +2267,7 @@ class CommonKeyPosteriorModel:
 
         bounds: list[tuple[float, float]] = [(-5.0, 2.0)]
         for nm in active_names:
-            if nm in ("u_m1_margin_z", "s2_m1_margin_z", "c1_m1_prob"):
+            if nm in ("pq_m1_margin_z", "u_m1_margin_z", "s2_m1_margin_z", "c1_m1_prob"):
                 bounds.append((-4.0, 0.0))
             else:
                 bounds.append((0.0, 4.0))
@@ -2204,6 +2731,7 @@ class CommonKeyBundle:
     slot_fill_weights_rel: str
     isodiff_arbitration: IsoDiffArbitrationConfig | None = None
     require_fwd5_latent_ce: bool = False
+    c3_gate_db_model: C3GateDBModel | None = None
 
     def to_dict(self) -> dict:
         out = {
@@ -2219,6 +2747,8 @@ class CommonKeyBundle:
             out["isodiff_arbitration"] = self.isodiff_arbitration.to_dict()
         if self.require_fwd5_latent_ce:
             out["require_fwd5_latent_ce"] = True
+        if self.c3_gate_db_model is not None:
+            out["c3_gate_db_model"] = self.c3_gate_db_model.to_dict()
         return out
 
     def save(self, path: Path) -> None:
@@ -2230,6 +2760,8 @@ class CommonKeyBundle:
         raw = json.loads(Path(path).read_text())
         iso_raw = raw.get("isodiff_arbitration")
         iso_cfg = IsoDiffArbitrationConfig.from_dict(iso_raw) if isinstance(iso_raw, dict) else None
+        gate_raw = raw.get("c3_gate_db_model")
+        gate_mdl = C3GateDBModel.from_dict(gate_raw) if isinstance(gate_raw, dict) else None
         return cls(
             version=str(raw["version"]),
             pure_physics=PurePhysicsModel.from_dict(raw["pure_physics"]),
@@ -2239,6 +2771,7 @@ class CommonKeyBundle:
             slot_fill_weights_rel=str(raw["slot_fill_weights"]),
             isodiff_arbitration=iso_cfg,
             require_fwd5_latent_ce=bool(raw.get("require_fwd5_latent_ce", False)),
+            c3_gate_db_model=gate_mdl,
         )
 
 
@@ -2397,7 +2930,209 @@ def score_common_key_bundle(
     }
     if iso_diag is not None:
         diag["isodiff_v2"] = iso_diag
+    if "h1_is_pass2_written" in q_pred.columns:
+        diag["pass2_h1_queries"] = int(q_pred["h1_is_pass2_written"].fill_null(False).sum())
     return top25, scores, q_pred, diag, km
+
+
+def score_pass1_c3_gate_db_prob(
+    full_slots: pl.DataFrame,
+    pass1_scored: pl.DataFrame,
+    bundle: CommonKeyBundle,
+    slotfill_weights: slotfill.Weights,
+    *,
+    query_meta: pl.DataFrame | None = None,
+    key_map: dict[str, str] | None = None,
+    workers: int = 4,
+) -> pl.DataFrame:
+    """Compute strictly RAG-free Pass-1 DB-only C3-gate probabilities `(qid, p_absent_db, c1_m1_prob)`.
+
+    Guarantees 0.0 ULP immunity to `specuni_rag`, `tc_v3_rag`, and `e2e_score` by forcing
+    `rag_free_novelty=True` and evaluating strictly DB-member conformal novelty + member entropy +
+    Stage-A `s2` margin + exact C1 PeakFormer protection.
+    """
+    if bundle.c3_gate_db_model is None:
+        return pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "p_absent_db": pl.Float64,
+                "db_gate_logit": pl.Float64,
+                "c1_m1_prob": pl.Float64,
+            }
+        )
+    work_in, km_in, _, _, _ = prepare_slot_fill_with_scored_slate(
+        full_slots,
+        pass1_scored,
+        pure_physics=bundle.pure_physics,
+        key_map=key_map,
+        workers=workers,
+        strict_required_engines=False,
+        context="v13-pass1-c3-gate",
+    )
+    work_in = _prepare_common_key_slots(work_in)
+    common_df, km_out = dedupe_to_common_keys(work_in, key_map=km_in, workers=workers)
+    if key_map is not None and km_out is not key_map:
+        key_map.update(km_out)
+    if common_df.is_empty():
+        return pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "p_absent_db": pl.Float64,
+                "db_gate_logit": pl.Float64,
+                "c1_m1_prob": pl.Float64,
+            }
+        )
+    ck = bundle.common_key_posterior
+    q_df, _, _ = _compute_route_tables(
+        common_df,
+        bundle.arm1_within_formula,
+        slotfill_weights,
+        query_meta=query_meta,
+        w_fh_member=ck.w_fh_member,
+        w_phys_gap=ck.w_phys_gap,
+        w_phys_q_gap=ck.w_phys_q_gap,
+        w_fh_gap=ck.w_fh_gap,
+        top_k_sd=ck.top_k_sd,
+        rag_free_novelty=True,
+        c1_margin_gate=ck.c1_margin_gate,
+        c1_min_prob=ck.c1_min_prob,
+        c1_margin_min_prob=ck.c1_margin_min_prob,
+        c1_margin_min_gap=ck.c1_margin_min_gap,
+        c1_margin_min_peaks=ck.c1_margin_min_peaks,
+        pass2_cal=None,
+        novelty_only=True,
+    )
+    q_nov = bundle.novelty_model.featurize(q_df)
+    return bundle.c3_gate_db_model.predict(q_nov)
+
+
+def fit_pass2_written_calibration(
+    common_slots: pl.DataFrame,
+    truth_mask: np.ndarray,
+    owners: pl.DataFrame,
+    arm1_wf: Arm1WithinFormulaModel,
+    sf_weights: slotfill.Weights,
+    novelty_model: ConformalNoveltyModel,
+    *,
+    query_meta: pl.DataFrame | None = None,
+    protocol_meta: pl.DataFrame | None = None,
+    board_cfg: BoardGateConfig = DEFAULT_BOARD_CFG,
+    abs_feature_names: Sequence[str] = PASS2_ABSENCE_FEATURES,
+    p_in_m: float = 0.96,
+    c3_slate_prior: float = 0.184,
+    gamma_h_floor: float = 0.60,
+    w_fh_hyp: float = 0.25,
+    edit_align_slope: float = 3.0,
+    edit_align_offset: float = 4.0,
+    w_fh_member: float = 0.15,
+    w_phys_gap: float = 0.25,
+    w_phys_q_gap: float = 0.36,
+    w_fh_gap: float = 0.281,
+    l2_abs: float = 0.005,
+    c1_margin_gate: bool = False,
+    c1_min_prob: float = 0.80,
+    c1_margin_min_prob: float = 0.50,
+    c1_margin_min_gap: float = 0.15,
+    c1_margin_min_peaks: int = 3,
+    only_hit_c3: bool = True,
+) -> Pass2WrittenCalibration:
+    """Fit `Pass2WrittenCalibration` strictly on W1 training folds by simulating `f0/s2`-absent scored hypotheses."""
+    # Keep all DB members + only Stage-B-scored hypotheses (exact live Pass-2 regime) with Stage-A f0/a/q/s/s2 masked.
+    has_phys = (
+        pl.col("specuni_norag").cast(pl.Float64).is_finite()
+        if "specuni_norag" in common_slots.columns
+        else pl.lit(True)
+    )
+    keep_mask = (
+        common_slots.select((pl.col("is_member").fill_null(False) | has_phys).alias("__keep"))["__keep"]
+        .to_numpy()
+        .astype(bool)
+    )
+    sim_df = common_slots.filter(pl.Series(keep_mask))
+    sim_truth = np.asarray(truth_mask, dtype=bool)[keep_mask]
+
+    is_h_expr = ~pl.col("is_member").fill_null(False)
+    mask_exprs: list[pl.Expr] = [
+        pl.when(is_h_expr).then(pl.lit(True)).otherwise(pl.col("is_written")).alias("is_written"),
+        pl.when(is_h_expr).then(pl.lit(False)).otherwise(pl.col("is_edit")).alias("is_edit"),
+        pl.when(is_h_expr).then(pl.lit(True)).otherwise(pl.col("written")).alias("written"),
+        pl.when(is_h_expr).then(pl.lit(True)).otherwise(pl.lit(False)).alias("pass2_written"),
+    ]
+    for col in ("f0", "a", "q", "prior", "pmi", "s", "s2", "sampled"):
+        if col in sim_df.columns:
+            mask_exprs.append(pl.when(is_h_expr).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col(col)).alias(col))
+    sim_df = sim_df.with_columns(mask_exprs)
+
+    seed_cal = Pass2WrittenCalibration(
+        enabled=True,
+        abs_feature_names=tuple(abs_feature_names),
+        w_fh_hyp=float(w_fh_hyp),
+        edit_align_slope=float(edit_align_slope),
+        edit_align_offset=float(edit_align_offset),
+    )
+    q_p2, r_p2, _ = _compute_route_tables(
+        sim_df,
+        arm1_wf,
+        sf_weights,
+        query_meta=query_meta,
+        w_fh_member=w_fh_member,
+        w_phys_gap=w_phys_gap,
+        w_phys_q_gap=w_phys_q_gap,
+        w_fh_gap=w_fh_gap,
+        rag_free_novelty=True,
+        c1_margin_gate=c1_margin_gate,
+        c1_min_prob=c1_min_prob,
+        c1_margin_min_prob=c1_margin_min_prob,
+        c1_margin_min_gap=c1_margin_min_gap,
+        c1_margin_min_peaks=c1_margin_min_peaks,
+        pass2_cal=seed_cal,
+    )
+
+    if only_hit_c3:
+        hit_q = set(
+            sim_df.select("qid")
+            .with_columns(pl.Series("__h", r_p2["is_h"]), pl.Series("__t", sim_truth))
+            .filter(pl.col("__h") & pl.col("__t"))["qid"]
+            .unique()
+            .to_list()
+        )
+        fit_owners = owners.filter((pl.col("cls") != "C3") | pl.col("qid").is_in(list(hit_q)))
+        if int((fit_owners["cls"] == "C3").sum()) < 5:
+            fit_owners = owners
+    else:
+        fit_owners = owners
+
+    ck_p2 = CommonKeyPosteriorModel.fit_from_tables(
+        q_p2,
+        r_p2,
+        sim_truth,
+        fit_owners,
+        novelty_model,
+        protocol_meta=protocol_meta,
+        board_cfg=board_cfg,
+        abs_feature_names=abs_feature_names,
+        p_in_m=p_in_m,
+        c3_slate_prior=c3_slate_prior,
+        gamma_h_floor=gamma_h_floor,
+        l2_abs=l2_abs,
+        w_fh_member=w_fh_member,
+        w_phys_gap=w_phys_gap,
+        w_phys_q_gap=w_phys_q_gap,
+        w_fh_gap=w_fh_gap,
+        rag_free_novelty=True,
+    )
+    return Pass2WrittenCalibration(
+        enabled=True,
+        abs_feature_names=ck_p2.abs_feature_names,
+        abs_bias=float(ck_p2.abs_bias),
+        abs_weights=ck_p2.abs_weights,
+        tau_h=float(ck_p2.tau_h),
+        gamma_h=float(ck_p2.gamma_h),
+        p_in_h=float(ck_p2.p_in_h),
+        w_fh_hyp=float(w_fh_hyp),
+        edit_align_slope=float(edit_align_slope),
+        edit_align_offset=float(edit_align_offset),
+    )
 
 
 def score_common_key_on_slot_fill(

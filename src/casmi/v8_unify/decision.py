@@ -3598,8 +3598,10 @@ def _append_rescued_slate_rows(
             if "f0" in resc_db.columns
             else pl.lit(None, dtype=pl.Float64)
         )
+        sort_cols_db = [c for c in ("qid", "ik14", "smiles") if c in resc_db.columns]
         db_aug = (
-            resc_db.join(mem_mins, on="qid", how="left", maintain_order="left")
+            (resc_db.sort(sort_cols_db, nulls_last=True) if sort_cols_db else resc_db)
+            .join(mem_mins, on="qid", how="left", maintain_order="left")
             .with_columns(pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Float64).alias("__r_ord"))
             .with_columns(
                 member=pl.lit(True),
@@ -3661,6 +3663,7 @@ def _append_rescued_slate_rows(
                 written=pl.lit(True),
                 generated=pl.lit(True),
                 hyp=pl.lit(True),
+                pass2_written=pl.lit(True),
                 release=pl.col("__min_rel").fill_null(-100.0) - 1.0 - pl.col("__r_ord") * 1e-3,
                 s=pl.lit(None, dtype=pl.Float64),
                 s2=pl.lit(None, dtype=pl.Float64),
@@ -3679,6 +3682,13 @@ def _append_rescued_slate_rows(
 
     if not parts:
         return (work, 0, 0) if return_split else (work, 0)
+
+    if n_wr > 0 and "pass2_written" not in work.columns:
+        work = work.with_columns(pl.lit(False, dtype=pl.Boolean).alias("pass2_written"))
+        parts = [
+            p if "pass2_written" in p.columns else p.with_columns(pl.lit(False, dtype=pl.Boolean).alias("pass2_written"))
+            for p in parts
+        ]
 
     aligned_parts: list[pl.DataFrame] = []
     for part in parts:
