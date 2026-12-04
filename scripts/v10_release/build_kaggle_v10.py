@@ -842,36 +842,40 @@ def resolve_specembed_pair(
     specembed_v2: bool,
     specembed_ckpt: Path | None,
     specembed_index: Path | None,
+    specembed_v3: bool = False,
 ) -> tuple[Path | None, Path | None]:
-    """Resolve `(specembed_ckpt, specembed_index)` using encoder metadata so an explicit v2 checkpoint
-    without `--specembed-v2` NEVER silently selects the v1 index (P1-B2).
+    """Resolve `(specembed_ckpt, specembed_index)` using encoder metadata so an explicit v2/v3 checkpoint
+    without `--specembed-v2` NEVER silently selects a mismatched index (P1-B2).
     """
-    want = bool(use_specembed or specembed_v2 or specembed_ckpt is not None or specembed_index is not None)
+    want = bool(use_specembed or specembed_v2 or specembed_v3 or specembed_ckpt is not None or specembed_index is not None)
     if not want:
         return None, None
-    ckpt = specembed_ckpt or (
-        root / ("runs/analogs/specembed_ann_v2/best.pt" if specembed_v2 else "runs/analogs/specembed_ann_v1/best.pt")
-    )
+    if specembed_ckpt is not None:
+        ckpt = specembed_ckpt
+    elif specembed_v3:
+        ckpt = root / "runs/analogs/specembed_ann_v3/best.pt"
+    elif specembed_v2:
+        ckpt = root / "runs/analogs/specembed_ann_v2/best.pt"
+    else:
+        ckpt = root / "runs/analogs/specembed_ann_v1/best.pt"
     if specembed_index is not None:
         return ckpt, specembed_index
-    use_v2_idx = bool(specembed_v2)
+    arch_idx = "specembed_ann_v3" if specembed_v3 else ("specembed_ann_v2" if specembed_v2 else "specembed_ann_v1")
     if specembed_ckpt is not None and Path(specembed_ckpt).is_file():
         ck_meta = inspect_specembed_checkpoint_meta(Path(specembed_ckpt))
         arch = str(ck_meta.get("arch", "specembed_ann_v1"))
-        if arch == "specembed_ann_v2":
-            use_v2_idx = True
-        elif arch == "specembed_ann_v1":
-            use_v2_idx = False
+        if arch in ("specembed_ann_v1", "specembed_ann_v2", "specembed_ann_v3"):
+            arch_idx = arch
         else:
             raise ValueError(
                 f"Cannot infer default SpecEmbed index for unknown checkpoint arch={arch!r}; pass --specembed-index explicitly"
             )
-    idx = root / (
-        "data/cache/specembed_ann_v2_library_open_v2"
-        if use_v2_idx
-        else "data/cache/specembed_ann_v1_library_open_v2"
-    )
-    return ckpt, idx
+    idx_map = {
+        "specembed_ann_v3": "data/cache/specembed_ann_v3_library_open_v2",
+        "specembed_ann_v2": "data/cache/specembed_ann_v2_library_open_v2",
+        "specembed_ann_v1": "data/cache/specembed_ann_v1_library_open_v2",
+    }
+    return ckpt, root / idx_map[arch_idx]
 
 
 def main() -> None:
