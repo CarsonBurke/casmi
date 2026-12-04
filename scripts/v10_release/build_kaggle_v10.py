@@ -39,6 +39,7 @@ DEFAULT_OUT = ROOT / "data/kaggle/casmi-v10-release"
 DEFAULT_WRITER_PARTS = ROOT / "data/kaggle/casmi-writer-c2-slotfill-parts"
 INVERSE_CATALOGUE_SHA256 = "d52f708b7f562da9de26d5d2a0f50ed1a4183703885c8ce2c4db1604706a50a4"
 VISIBLE_TEST_SHA256 = "2fa29c4aa06e93b48e0cd6619fd2de3f4e956f0019d242141678b7287f2b43e0"
+VISIBLE_SAMPLE_SHA256 = "34c45718efeb03b9d130c7f1ed5a1a72f92c8818479a49d5feef08b5a9f18e04"
 DATASET_SLUG = "marvintmb/casmi-v10-release"
 LIBRARY_STORE_FILES = ("mz.npy", "intensity.npy", "peak_off.npy", "ce.npy", "meta.parquet", "adducts.txt")
 SPECGEN_DONOR_STORE_FILES = SPECGEN_DONOR_STORE_INFER_FILES
@@ -298,7 +299,14 @@ def stage_v10_dataset(
     k_written: int = 8,
     k_edit: int = 8,
     commit_queries: int = 0,
+    commit_stub: bool = False,
 ) -> dict:
+    if int(commit_queries) < 0:
+        raise ValueError(f"commit_queries must be >= 0, got {commit_queries}")
+    if bool(commit_stub) and int(commit_queries) > 0:
+        raise ValueError(
+            f"Cannot enable both commit_stub=True and commit_queries={commit_queries} simultaneously"
+        )
     for tag, p in specuni_ckpts:
         if not p.is_file():
             raise FileNotFoundError(f"Missing SpecUni checkpoint ({tag}): {p}")
@@ -661,8 +669,6 @@ def stage_v10_dataset(
         if not needs_pkg_v7:
             ortho_out.pop("source_dataset", None)
     fh_out = dict(formula_head or {"enabled": False})
-    if int(commit_queries) < 0:
-        raise ValueError(f"commit_queries must be >= 0, got {commit_queries}")
     commit_queries_spec = (
         {
             "molecules": int(commit_queries),
@@ -670,6 +676,15 @@ def stage_v10_dataset(
             "test_sha256": VISIBLE_TEST_SHA256,
         }
         if int(commit_queries) > 0
+        else None
+    )
+    commit_stub_spec = (
+        {
+            "enabled": True,
+            "test_sha256": VISIBLE_TEST_SHA256,
+            "sample_sha256": VISIBLE_SAMPLE_SHA256,
+        }
+        if bool(commit_stub)
         else None
     )
     header = {
@@ -701,6 +716,7 @@ def stage_v10_dataset(
         "max_scans": 16,
         "rag_delta_cap": float(rag_delta_cap) if rag_delta_cap is not None else None,
         "commit_queries": commit_queries_spec,
+        "commit_stub": commit_stub_spec,
         "orthogonal_physics": ortho_out,
         "formula_head": fh_out,
         "specgen_v4": specgen_v4_out,
@@ -917,7 +933,17 @@ def main() -> None:
         default=0,
         help="Optional fast-commit molecule count (e.g. 32 or 40 stratified across adducts/CEs) for non-rerun Kaggle commits only; 100%% ignored on KAGGLE_IS_COMPETITION_RERUN=1.",
     )
+    ap.add_argument(
+        "--commit-stub",
+        action="store_true",
+        default=False,
+        help="Enable ultra-lean ~30-60s Kaggle Commit Stub + Preflight mode for non-rerun commits only (pinned by visible test.parquet & sample_submission.csv SHA-256 + KAGGLE_IS_COMPETITION_RERUN unset; mutually exclusive with --commit-queries).",
+    )
     args = ap.parse_args()
+    if args.commit_stub and int(args.commit_queries) > 0:
+        raise ValueError(
+            f"Cannot pass both --commit-stub and --commit-queries {args.commit_queries} simultaneously"
+        )
 
     want_specembed = bool(
         args.use_specembed or args.specembed_v2 or args.specembed_ckpt is not None or args.specembed_index is not None
@@ -1031,6 +1057,7 @@ def main() -> None:
         k_written=int(args.k_written),
         k_edit=int(args.k_edit),
         commit_queries=int(args.commit_queries),
+        commit_stub=bool(args.commit_stub),
     )
 
 

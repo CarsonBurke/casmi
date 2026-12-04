@@ -212,6 +212,21 @@ def _is_finite_num(v: Any) -> bool:
     return math.isfinite(float(v))
 
 
+def _is_hex64(val: Any) -> bool:
+    return isinstance(val, str) and len(val) == 64 and all(c in "0123456789abcdef" for c in val.lower())
+
+
+def is_commit_stub_receipt(receipt_data: Mapping[str, Any]) -> bool:
+    """Return True if `receipt_data` is a `commit_stub_receipt.json` rather than a full stage scoring receipt."""
+    return bool(
+        isinstance(receipt_data, Mapping)
+        and (
+            receipt_data.get("stub_active") is True
+            or receipt_data.get("format") == "casmi-commit-stub-receipt-v1"
+        )
+    )
+
+
 def _iter_nested_key(obj: Any, key: str, path: str = ""):
     if isinstance(obj, Mapping):
         for k, v in obj.items():
@@ -247,6 +262,17 @@ def check_stage_receipt(
     """Verify Tier-1 structural/contract invariants & Tier-2 shift diagnostics on a stage receipt."""
     rep = ReleaseGateReport()
     rep.metrics["production_mode"] = bool(production_mode)
+
+    if is_commit_stub_receipt(receipt_data):
+        rep.add_fail(
+            "COMMIT_STUB_RECEIPT_NOT_FULL_STAGE",
+            "commit_stub",
+            "Received a commit_stub_receipt.json (preflight-only commit stub); "
+            "this is NOT a full scoring stage receipt and cannot pass full-stage release verification",
+            observed=receipt_data.get("format") or "stub_active=True",
+            expected="full v10_stage_receipt.json",
+        )
+        return rep
 
     # 1. Ledger / fallback checks
     fell_back: list[str] = []
@@ -1142,7 +1168,7 @@ def check_staged_dataset(
                         f"commit_queries.molecules must be a positive int, got {cq_m!r}",
                         observed=cq_m,
                     )
-                if not isinstance(cq_sha, str) or len(cq_sha) != 64 or not all(c in "0123456789abcdef" for c in cq_sha.lower()):
+                if not _is_hex64(cq_sha):
                     rep.add_fail(
                         "HEADER_COMMIT_QUERIES_UNPINNED",
                         "commit_subset",
@@ -1157,6 +1183,49 @@ def check_staged_dataset(
                         f"pinned test_sha256={cq_sha[:12]}...; 100% ignored on KAGGLE_IS_COMPETITION_RERUN=1)",
                         observed={"molecules": cq_m, "test_sha256": cq_sha[:12]},
                     )
+        cs_hdr = hdr.get("commit_stub")
+        cs_enabled = False
+        if cs_hdr is not None:
+            if not isinstance(cs_hdr, Mapping):
+                rep.add_fail(
+                    "HEADER_COMMIT_STUB_UNPINNED",
+                    "commit_stub",
+                    f"casmi-v10-release.json commit_stub must be a mapping, got {type(cs_hdr).__name__}",
+                    observed=cs_hdr,
+                )
+            elif bool(cs_hdr.get("enabled", False)):
+                cs_enabled = True
+                cs_test_sha = cs_hdr.get("test_sha256")
+                cs_sample_sha = cs_hdr.get("sample_sha256")
+                if cs_hdr.get("enabled") is not True or not _is_hex64(cs_test_sha) or not _is_hex64(cs_sample_sha):
+                    rep.add_fail(
+                        "HEADER_COMMIT_STUB_UNPINNED",
+                        "commit_stub",
+                        "commit_stub must set enabled=True with valid 64-hex test_sha256 and sample_sha256 pins",
+                        observed={
+                            "enabled": cs_hdr.get("enabled"),
+                            "test_sha256": cs_test_sha,
+                            "sample_sha256": cs_sample_sha,
+                        },
+                        expected="enabled=True, 64-hex test_sha256, 64-hex sample_sha256",
+                    )
+                else:
+                    rep.add_warn(
+                        "COMMIT_STUB_ACTIVE",
+                        "commit_stub",
+                        f"Dataset enables ~30-60s Kaggle commit stub + preflight mode "
+                        f"(pinned test_sha256={cs_test_sha[:12]}..., sample_sha256={cs_sample_sha[:12]}...; "
+                        "100% ignored on KAGGLE_IS_COMPETITION_RERUN=1 or non-visible test/sample)",
+                        observed={"test_sha256": cs_test_sha[:12], "sample_sha256": cs_sample_sha[:12]},
+                    )
+        if cs_enabled and cq_hdr is not None:
+            rep.add_fail(
+                "HEADER_COMMIT_MODE_CONFLICT",
+                "commit_stub",
+                "casmi-v10-release.json cannot enable both commit_stub and commit_queries simultaneously",
+                observed={"commit_stub": cs_hdr, "commit_queries": cq_hdr},
+                expected="at most one of commit_stub or commit_queries",
+            )
         # Verify all referenced relpaths in header actually exist inside the staged dataset
         ref_relpaths: list[tuple[str, str]] = []
         for k in (
