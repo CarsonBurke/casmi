@@ -186,7 +186,8 @@ print(json.dumps({
 
 _FIND_SKIP_DIRS = frozenset({
     "__pycache__", "src", "wheels", "data", "engines", "specuni", "c1_matcher",
-    "specembed", "specgen_v4", "isodiff_v2", "library_open_v2", "library_gnps", "stage_a_fast",
+    "specembed", "specgen_v4", "isorefine_v2", "modular_np_v2", "isodiff_v2",
+    "library_open_v2", "library_gnps", "stage_a_fast",
     "keys", "formula", "treecross", "e2e", "forward", "configs", "spectra_store", "run", "f0", "aprime",
 })
 _FIND_CACHE: dict[tuple[str, tuple[tuple[str, int], ...]], dict[str, list[Path]]] = {}
@@ -1566,6 +1567,8 @@ def run_v10_release_stage(
                         "orthogonal_physics",
                         "formula_head",
                         "specgen_v4",
+                        "isorefine_v2",
+                        "modular_np_v2",
                         "isodiff_v2",
                     )
                     if k in v10_header
@@ -1727,6 +1730,50 @@ def run_v10_release_stage(
                 cmd.extend(["--specgen-v4-trunk-ckpt", str(v10_local / sg_cfg["trunk_relpath"])])
             if not sg_cfg.get("drop_legacy_written_ungated", True):
                 cmd.append("--specgen-v4-keep-legacy-ungated")
+        ir_cfg = v10_header.get("isorefine_v2") or {}
+        if bool(ir_cfg.get("enabled", False)):
+            if not fh_enabled:
+                raise ValueError("Incomplete casmi-v10-release.json: isorefine_v2.enabled=True requires formula_head.enabled=True")
+            ir_ckpt_rel = ir_cfg.get("ckpt_relpath")
+            ir_sha = ir_cfg.get("ckpt_sha256")
+            if not (isinstance(ir_ckpt_rel, str) and ir_ckpt_rel.strip()) or not _is_hex64(ir_sha):
+                raise ValueError("Incomplete isorefine_v2 header in casmi-v10-release.json (missing ckpt_relpath or ckpt_sha256)")
+            cmd.extend(
+                [
+                    "--isorefine-v2-ckpt", str(v10_local / str(ir_ckpt_rel)),
+                    "--isorefine-v2-c3-gate-frac", str(ir_cfg.get("c3_gate_frac", 0.25)),
+                    "--isorefine-v2-k-written", str(int(ir_cfg.get("k_written", 32))),
+                    "--isorefine-v2-split-mode", str(ir_cfg.get("split_mode", "iso")),
+                ]
+            )
+            if ir_cfg.get("trunk_relpath"):
+                cmd.extend(["--isorefine-v2-trunk-ckpt", str(v10_local / str(ir_cfg["trunk_relpath"]))])
+        mn_cfg = v10_header.get("modular_np_v2") or {}
+        if bool(mn_cfg.get("enabled", False)):
+            if not fh_enabled:
+                raise ValueError("Incomplete casmi-v10-release.json: modular_np_v2.enabled=True requires formula_head.enabled=True")
+            mn_ckpt_rel = mn_cfg.get("retriever_ckpt_relpath")
+            mn_bank_rel = mn_cfg.get("donor_bank_relpath")
+            mn_sha = mn_cfg.get("retriever_ckpt_sha256")
+            if (
+                not (isinstance(mn_ckpt_rel, str) and mn_ckpt_rel.strip())
+                or not (isinstance(mn_bank_rel, str) and mn_bank_rel.strip())
+                or not _is_hex64(mn_sha)
+            ):
+                raise ValueError(
+                    "Incomplete modular_np_v2 header in casmi-v10-release.json "
+                    "(missing retriever_ckpt_relpath, donor_bank_relpath, or retriever_ckpt_sha256)"
+                )
+            cmd.extend(
+                [
+                    "--modular-np-retriever-ckpt", str(v10_local / str(mn_ckpt_rel)),
+                    "--modular-np-donor-bank", str(v10_local / str(mn_bank_rel)),
+                    "--modular-np-k-written", str(int(mn_cfg.get("k_written", 16))),
+                ]
+            )
+            db_struct_p_mn = TREE / "data/db/structures.parquet"
+            if db_struct_p_mn.is_file():
+                cmd.extend(["--modular-np-db-structures", str(db_struct_p_mn)])
         iso_cfg = v10_header.get("isodiff_v2") or {}
         if bool(iso_cfg.get("enabled", False)):
             iso_rel = iso_cfg.get("ckpt_relpath")
@@ -2228,6 +2275,36 @@ def run_commit_stub_preflight(
             missing_hdr_refs.append(f"specgen_v4.ckpt_relpath={sg_cfg['ckpt_relpath']}")
         if not (raw_v10 / sg_se_rel).is_file():
             missing_hdr_refs.append(f"specgen_v4.specembed_relpath={sg_se_rel}")
+    ir_cfg = v10_header.get("isorefine_v2") or {}
+    if isinstance(ir_cfg, dict) and bool(ir_cfg.get("enabled", False)):
+        if not fh_enabled:
+            raise ValueError("commit_stub preflight: isorefine_v2.enabled=True requires formula_head.enabled=True")
+        ir_rel = ir_cfg.get("ckpt_relpath")
+        if not (isinstance(ir_rel, str) and ir_rel.strip()) or not _is_hex64(ir_cfg.get("ckpt_sha256")):
+            raise ValueError("commit_stub preflight: incomplete isorefine_v2 header fields")
+        if not (raw_v10 / str(ir_rel)).is_file():
+            missing_hdr_refs.append(f"isorefine_v2.ckpt_relpath={ir_rel}")
+        ir_tr = ir_cfg.get("trunk_relpath")
+        if ir_tr and not (raw_v10 / str(ir_tr)).is_file():
+            missing_hdr_refs.append(f"isorefine_v2.trunk_relpath={ir_tr}")
+    mn_cfg = v10_header.get("modular_np_v2") or {}
+    if isinstance(mn_cfg, dict) and bool(mn_cfg.get("enabled", False)):
+        if not fh_enabled:
+            raise ValueError("commit_stub preflight: modular_np_v2.enabled=True requires formula_head.enabled=True")
+        mn_ckpt_rel = mn_cfg.get("retriever_ckpt_relpath")
+        mn_bank_rel = mn_cfg.get("donor_bank_relpath")
+        if (
+            not (isinstance(mn_ckpt_rel, str) and mn_ckpt_rel.strip())
+            or not (isinstance(mn_bank_rel, str) and mn_bank_rel.strip())
+            or not _is_hex64(mn_cfg.get("retriever_ckpt_sha256"))
+        ):
+            raise ValueError("commit_stub preflight: incomplete modular_np_v2 header fields")
+        if not (raw_v10 / str(mn_ckpt_rel)).is_file():
+            missing_hdr_refs.append(f"modular_np_v2.retriever_ckpt_relpath={mn_ckpt_rel}")
+        for fn in ("embeddings_fp16.npy", "keys.npy", "masses.npy", "role_masks.npy"):
+            rel_f = f"{str(mn_bank_rel).rstrip('/')}/{fn}"
+            if not (raw_v10 / rel_f).is_file():
+                missing_hdr_refs.append(f"modular_np_v2.donor_bank={rel_f}")
     iso_cfg = v10_header.get("isodiff_v2") or {}
     if isinstance(iso_cfg, dict) and bool(iso_cfg.get("enabled", False)):
         iso_rel = iso_cfg.get("ckpt_relpath")

@@ -29,6 +29,7 @@ from pathlib import Path
 
 from casmi.analogs_embed import validate_specembed_index_compatibility
 from casmi.v10_native.specgen_serve import (
+    MODULAR_NP_DONOR_BANK_FILES,
     inspect_specembed_checkpoint_meta,
     validate_specgen_specembed_compatibility,
 )
@@ -292,6 +293,14 @@ def stage_v10_dataset(
     specgen_v4_k_written_empty_db: int = 48,
     specgen_v4_split_mode: str = "iso",
     specgen_v4_drop_legacy_ungated: bool = True,
+    isorefine_v2_ckpt: Path | None = None,
+    isorefine_v2_trunk_ckpt: Path | None = None,
+    isorefine_v2_c3_gate_frac: float = 0.25,
+    isorefine_v2_k_written: int = 32,
+    isorefine_v2_split_mode: str = "iso",
+    modular_np_retriever_ckpt: Path | None = None,
+    modular_np_donor_bank: Path | None = None,
+    modular_np_k_written: int = 16,
     isodiff_v2_ckpt: Path | None = None,
     isodiff_v2_top_k: int = 8,
     rag_delta_cap: float | None = None,
@@ -397,6 +406,38 @@ def stage_v10_dataset(
             )
         for fname in SPECGEN_DONOR_STORE_FILES:
             req_checks.append((f"specgen_v4_donor_store/{fname}", specgen_v4_donor_store / fname))
+    use_isorefine_v2 = isorefine_v2_ckpt is not None
+    if use_isorefine_v2:
+        assert isorefine_v2_ckpt is not None
+        fh_chk_ir = formula_head or {}
+        if not bool(fh_chk_ir.get("enabled", False)):
+            raise ValueError(
+                "IsoRefine v2 requires FormulaHead enabled (--formula-head / formula_head.enabled=True) "
+                "for blind formula prediction!"
+            )
+        if int(isorefine_v2_k_written) < 1 or int(isorefine_v2_k_written) > 32:
+            raise ValueError(f"isorefine_v2_k_written must be in [1, 32], got {isorefine_v2_k_written}")
+        req_checks.append(("isorefine_v2_ckpt", isorefine_v2_ckpt))
+        if isorefine_v2_trunk_ckpt is not None:
+            req_checks.append(("isorefine_v2_trunk_ckpt", isorefine_v2_trunk_ckpt))
+    use_modular_np_v2 = modular_np_retriever_ckpt is not None or modular_np_donor_bank is not None
+    if use_modular_np_v2:
+        if modular_np_retriever_ckpt is None or modular_np_donor_bank is None:
+            raise ValueError(
+                "Both modular_np_retriever_ckpt and modular_np_donor_bank must be set together "
+                "(or both None to disable Modular NP v2)"
+            )
+        fh_chk_mn = formula_head or {}
+        if not bool(fh_chk_mn.get("enabled", False)):
+            raise ValueError(
+                "Modular NP v2 requires FormulaHead enabled (--formula-head / formula_head.enabled=True) "
+                "for blind formula prediction!"
+            )
+        if int(modular_np_k_written) < 1 or int(modular_np_k_written) > 16:
+            raise ValueError(f"modular_np_k_written must be in [1, 16], got {modular_np_k_written}")
+        req_checks.append(("modular_np_retriever_ckpt", modular_np_retriever_ckpt))
+        for fname in MODULAR_NP_DONOR_BANK_FILES:
+            req_checks.append((f"modular_np_donor_bank/{fname}", modular_np_donor_bank / fname))
     for label, p in req_checks:
         if not p.is_file():
             raise FileNotFoundError(f"Missing {label}: {p}")
@@ -679,6 +720,66 @@ def stage_v10_dataset(
             "drop_legacy_written_ungated": bool(specgen_v4_drop_legacy_ungated),
         }
 
+    isorefine_v2_out: dict[str, object] = {"enabled": False}
+    if use_isorefine_v2:
+        assert isorefine_v2_ckpt is not None
+        ir_ckpt_rel = f"isorefine_v2/{isorefine_v2_ckpt.parent.name}/{isorefine_v2_ckpt.name}"
+        _reflink_or_copy(isorefine_v2_ckpt, staging / ir_ckpt_rel)
+        ir_ckpt_dig = _sha256_file(staging / ir_ckpt_rel)
+        artifacts[ir_ckpt_rel] = ir_ckpt_dig
+
+        ir_trunk_rel: str | None = None
+        if isorefine_v2_trunk_ckpt is not None:
+            ir_tr_resolved = isorefine_v2_trunk_ckpt.resolve()
+            for (_, p_su), rel_su in zip(specuni_ckpts, specuni_relpaths, strict=True):
+                if p_su.resolve() == ir_tr_resolved:
+                    ir_trunk_rel = rel_su
+                    break
+            if ir_trunk_rel is None:
+                ir_trunk_rel = f"isorefine_v2/trunk/{isorefine_v2_trunk_ckpt.parent.name}/{isorefine_v2_trunk_ckpt.name}"
+                _reflink_or_copy(isorefine_v2_trunk_ckpt, staging / ir_trunk_rel)
+                artifacts[ir_trunk_rel] = _sha256_file(staging / ir_trunk_rel)
+        else:
+            for (tag_su, _), rel_su in zip(specuni_ckpts, specuni_relpaths, strict=True):
+                if "c1rag" in tag_su.lower():
+                    ir_trunk_rel = rel_su
+                    break
+            if ir_trunk_rel is None and specuni_relpaths:
+                ir_trunk_rel = specuni_relpaths[0]
+
+        isorefine_v2_out = {
+            "enabled": True,
+            "ckpt_relpath": ir_ckpt_rel,
+            "ckpt_sha256": str(ir_ckpt_dig["sha256"]),
+            "trunk_relpath": ir_trunk_rel,
+            "c3_gate_frac": float(isorefine_v2_c3_gate_frac),
+            "k_written": int(isorefine_v2_k_written),
+            "split_mode": str(isorefine_v2_split_mode),
+        }
+
+    modular_np_v2_out: dict[str, object] = {"enabled": False}
+    if use_modular_np_v2:
+        assert modular_np_retriever_ckpt is not None and modular_np_donor_bank is not None
+        mn_ckpt_rel = f"modular_np_v2/{modular_np_retriever_ckpt.parent.name}/{modular_np_retriever_ckpt.name}"
+        _reflink_or_copy(modular_np_retriever_ckpt, staging / mn_ckpt_rel)
+        mn_ckpt_dig = _sha256_file(staging / mn_ckpt_rel)
+        artifacts[mn_ckpt_rel] = mn_ckpt_dig
+
+        mn_bank_rel = f"modular_np_v2/{modular_np_donor_bank.name}"
+        for fname in MODULAR_NP_DONOR_BANK_FILES:
+            src_f = modular_np_donor_bank / fname
+            rel = f"{mn_bank_rel}/{fname}"
+            _reflink_or_copy(src_f, staging / rel)
+            artifacts[rel] = _sha256_file(staging / rel)
+
+        modular_np_v2_out = {
+            "enabled": True,
+            "retriever_ckpt_relpath": mn_ckpt_rel,
+            "retriever_ckpt_sha256": str(mn_ckpt_dig["sha256"]),
+            "donor_bank_relpath": mn_bank_rel,
+            "k_written": int(modular_np_k_written),
+        }
+
     # 5. Write casmi-v10-release.json header
     ortho_out = dict(orthogonal_physics or {"enabled": False})
     if isinstance(bun_raw_staged, dict):
@@ -768,6 +869,8 @@ def stage_v10_dataset(
         "orthogonal_physics": ortho_out,
         "formula_head": fh_out,
         "specgen_v4": specgen_v4_out,
+        "isorefine_v2": isorefine_v2_out,
+        "modular_np_v2": modular_np_v2_out,
         "isodiff_v2": isodiff_v2_out,
         "artifacts": artifacts,
     }
@@ -990,6 +1093,34 @@ def main() -> None:
     ap.add_argument("--specgen-v4-k-written-empty-db", type=int, default=48)
     ap.add_argument("--specgen-v4-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
     ap.add_argument("--specgen-v4-keep-legacy-ungated", action="store_true")
+    ap.add_argument(
+        "--isorefine-v2-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v13 IsoRefine v2 checkpoint for Pass-1-seeded C3-gated Pass-2 writing (default: disabled)",
+    )
+    ap.add_argument(
+        "--isorefine-v2-trunk-ckpt",
+        type=Path,
+        default=None,
+        help="Optional explicit SpecUni trunk checkpoint for IsoRefine v2 (default: reuse matching staged SpecUni ckpt)",
+    )
+    ap.add_argument("--isorefine-v2-c3-gate-frac", type=float, default=0.25)
+    ap.add_argument("--isorefine-v2-k-written", type=int, default=32)
+    ap.add_argument("--isorefine-v2-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
+    ap.add_argument(
+        "--modular-np-retriever-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v13 Modular NP v2 donor_retriever_v1 checkpoint for Pass-2 C3 free-donor assembly (default: disabled)",
+    )
+    ap.add_argument(
+        "--modular-np-donor-bank",
+        type=Path,
+        default=None,
+        help="Opt-in v13 Modular NP v2 precomputed FP16 DonorEmbeddingBank dir (required with --modular-np-retriever-ckpt)",
+    )
+    ap.add_argument("--modular-np-k-written", type=int, default=16)
     ap.add_argument("--w-s2", type=float, default=0.0)
     ap.add_argument("--top-k", type=int, default=96)
     ap.add_argument("--k-member", type=int, default=80)
@@ -1123,6 +1254,14 @@ def main() -> None:
         specgen_v4_k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
         specgen_v4_split_mode=str(args.specgen_v4_split_mode),
         specgen_v4_drop_legacy_ungated=not bool(args.specgen_v4_keep_legacy_ungated),
+        isorefine_v2_ckpt=args.isorefine_v2_ckpt,
+        isorefine_v2_trunk_ckpt=args.isorefine_v2_trunk_ckpt,
+        isorefine_v2_c3_gate_frac=float(args.isorefine_v2_c3_gate_frac),
+        isorefine_v2_k_written=int(args.isorefine_v2_k_written),
+        isorefine_v2_split_mode=str(args.isorefine_v2_split_mode),
+        modular_np_retriever_ckpt=args.modular_np_retriever_ckpt,
+        modular_np_donor_bank=args.modular_np_donor_bank,
+        modular_np_k_written=int(args.modular_np_k_written),
         isodiff_v2_ckpt=args.isodiff_v2_ckpt,
         isodiff_v2_top_k=int(args.isodiff_v2_top_k),
         rag_delta_cap=args.rag_delta_cap,

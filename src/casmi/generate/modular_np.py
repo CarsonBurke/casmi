@@ -1583,6 +1583,11 @@ class ModularNPIndex:
         global_exclude_keys: set[str] | frozenset[str] | None = None,
         global_exclude_ik14s: set[str] | frozenset[str] | None = None,
         allow_degraded: bool = False,
+        donor_store_dir: Path | str | None = None,
+        library_structures_path: Path | str | None = None,
+        db_structures_path: Path | str | None = None,
+        hydrolysis_dir: Path | str | None = None,
+        donor_bank_dir: Path | str | None = None,
     ) -> ModularNPIndex:
         """Load open curated DB (COCONUT|LOTUS|pc_literature>=min_pc_lit, ZERO pc_sids)
         + strictly V4-clean ``library_open_v2`` donor store (379,638 keys + peak CSR)
@@ -1591,6 +1596,9 @@ class ModularNPIndex:
         By default (``v4_clean=True``), loads and verifies the full V4 embargo set BEFORE
         indexing any library/DB structures or deriving hydrolysis parts, and raises
         ``FileNotFoundError`` on missing required assets unless ``allow_degraded=True``.
+        Optional explicit path overrides (`donor_store_dir`, `library_structures_path`,
+        `db_structures_path`, `hydrolysis_dir`, `donor_bank_dir`) support localized Kaggle
+        live serving without hardcoded repository paths.
         """
         data_path = Path(data_dir)
         excl: set[str] = set()
@@ -1607,7 +1615,7 @@ class ModularNPIndex:
         if global_exclude_ik14s:
             excl.update(str(k)[:14] for k in global_exclude_ik14s if k)
 
-        dstore = data_path / "cache/specgen_v4_donor_store_v4clean"
+        dstore = Path(donor_store_dir) if donor_store_dir is not None else (data_path / "cache/specgen_v4_donor_store_v4clean")
         dstore_req = (
             dstore / "donor_keys.parquet",
             dstore / "donor_cc_off.npy",
@@ -1615,9 +1623,21 @@ class ModularNPIndex:
             dstore / "donor_cc_w.npy",
             dstore / "donor_mass.npy",
         )
-        lib_st_path = data_path / "library_open_v2/structures.parquet"
-        db_path = data_path / "db/structures.parquet"
-        hyd_dir = data_path / "cache/rdkit-2026.03.3/hydrolysis_11c0c43a7547"
+        lib_st_path = (
+            Path(library_structures_path)
+            if library_structures_path is not None
+            else (data_path / "library_open_v2/structures.parquet")
+        )
+        db_path = (
+            Path(db_structures_path)
+            if db_structures_path is not None
+            else (data_path / "db/structures.parquet")
+        )
+        hyd_dir = (
+            Path(hydrolysis_dir)
+            if hydrolysis_dir is not None
+            else (data_path / "cache/rdkit-2026.03.3/hydrolysis_11c0c43a7547")
+        )
         hyd_files = sorted(hyd_dir.glob("*.parquet")) if hyd_dir.is_dir() else []
 
         missing_assets: list[str] = []
@@ -1877,12 +1897,17 @@ class ModularNPIndex:
                             )
                         )
 
-        return cls(
+        idx = cls(
             records,
             spectral_index=spec_index,
             max_per_formula=max_per_formula,
             global_exclude_keys=excl,
         )
+        if donor_bank_dir is not None:
+            from casmi.generate.donor_retriever import DonorEmbeddingBank
+
+            idx.donor_bank = DonorEmbeddingBank.load(Path(donor_bank_dir))
+        return idx
 
 
 # ---------------------------------------------------------------------------

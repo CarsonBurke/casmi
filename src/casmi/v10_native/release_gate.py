@@ -1448,6 +1448,127 @@ def check_staged_dataset(
                     )
         if not (isinstance(sg_hdr, Mapping) and bool(sg_hdr.get("enabled", False))):
             pass
+
+        ir_hdr = hdr.get("isorefine_v2") or {}
+        if isinstance(ir_hdr, Mapping) and bool(ir_hdr.get("enabled", False)):
+            fh_hdr_ir = hdr.get("formula_head") or {}
+            if not (isinstance(fh_hdr_ir, Mapping) and bool(fh_hdr_ir.get("enabled", False))):
+                rep.add_fail(
+                    "ISOREFINE_REQUIRES_FORMULA_HEAD",
+                    "integrity",
+                    "isorefine_v2.enabled=True requires formula_head.enabled=True for blind formula prediction",
+                    observed=bool(fh_hdr_ir.get("enabled", False)) if isinstance(fh_hdr_ir, Mapping) else False,
+                    expected=True,
+                )
+            ir_rel = ir_hdr.get("ckpt_relpath")
+            if not (isinstance(ir_rel, str) and ir_rel.strip()):
+                rep.add_fail(
+                    "ISOREFINE_HEADER_INCOMPLETE",
+                    "integrity",
+                    "isorefine_v2.enabled=True requires non-empty isorefine_v2.ckpt_relpath",
+                    observed=ir_rel,
+                    expected="non-empty relpath",
+                )
+            else:
+                ref_relpaths.append(("isorefine_v2.ckpt_relpath", ir_rel))
+                ir_sha = ir_hdr.get("ckpt_sha256")
+                if not (isinstance(ir_sha, str) and len(ir_sha.strip()) == 64):
+                    rep.add_fail(
+                        "ISOREFINE_HEADER_MISSING_DIGEST",
+                        "integrity",
+                        "isorefine_v2.enabled=True requires a 64-char SHA-256 isorefine_v2.ckpt_sha256",
+                        observed=ir_sha,
+                        expected="64-char hex sha256",
+                    )
+                elif (root / ir_rel).is_file():
+                    with (root / ir_rel).open("rb") as fh:
+                        obs_ir_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+                    if obs_ir_sha != ir_sha:
+                        rep.add_fail(
+                            "ISOREFINE_CKPT_HASH_MISMATCH",
+                            "integrity",
+                            "isorefine_v2.ckpt_sha256 does not match staged checkpoint SHA-256",
+                            observed=obs_ir_sha[:16],
+                            expected=ir_sha[:16],
+                        )
+            if ir_hdr.get("trunk_relpath"):
+                ref_relpaths.append(("isorefine_v2.trunk_relpath", str(ir_hdr["trunk_relpath"])))
+            ir_kw = ir_hdr.get("k_written", 32)
+            if not isinstance(ir_kw, int) or ir_kw < 1 or ir_kw > 32:
+                rep.add_fail(
+                    "ISOREFINE_K_WRITTEN_OUT_OF_RANGE",
+                    "integrity",
+                    f"isorefine_v2.k_written must be in [1, 32], got {ir_kw!r}",
+                    observed=ir_kw,
+                    expected="1..32",
+                )
+
+        mn_hdr = hdr.get("modular_np_v2") or {}
+        if isinstance(mn_hdr, Mapping) and bool(mn_hdr.get("enabled", False)):
+            from casmi.v10_native.specgen_serve import MODULAR_NP_DONOR_BANK_FILES
+
+            fh_hdr_mn = hdr.get("formula_head") or {}
+            if not (isinstance(fh_hdr_mn, Mapping) and bool(fh_hdr_mn.get("enabled", False))):
+                rep.add_fail(
+                    "MODULAR_NP_REQUIRES_FORMULA_HEAD",
+                    "integrity",
+                    "modular_np_v2.enabled=True requires formula_head.enabled=True for blind formula prediction",
+                    observed=bool(fh_hdr_mn.get("enabled", False)) if isinstance(fh_hdr_mn, Mapping) else False,
+                    expected=True,
+                )
+            mn_ckpt_rel = mn_hdr.get("retriever_ckpt_relpath")
+            if not (isinstance(mn_ckpt_rel, str) and mn_ckpt_rel.strip()):
+                rep.add_fail(
+                    "MODULAR_NP_HEADER_INCOMPLETE",
+                    "integrity",
+                    "modular_np_v2.enabled=True requires non-empty modular_np_v2.retriever_ckpt_relpath",
+                    observed=mn_ckpt_rel,
+                    expected="non-empty relpath",
+                )
+            else:
+                ref_relpaths.append(("modular_np_v2.retriever_ckpt_relpath", mn_ckpt_rel))
+                mn_sha = mn_hdr.get("retriever_ckpt_sha256")
+                if not (isinstance(mn_sha, str) and len(mn_sha.strip()) == 64):
+                    rep.add_fail(
+                        "MODULAR_NP_HEADER_MISSING_DIGEST",
+                        "integrity",
+                        "modular_np_v2.enabled=True requires a 64-char SHA-256 modular_np_v2.retriever_ckpt_sha256",
+                        observed=mn_sha,
+                        expected="64-char hex sha256",
+                    )
+                elif (root / mn_ckpt_rel).is_file():
+                    with (root / mn_ckpt_rel).open("rb") as fh:
+                        obs_mn_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+                    if obs_mn_sha != mn_sha:
+                        rep.add_fail(
+                            "MODULAR_NP_CKPT_HASH_MISMATCH",
+                            "integrity",
+                            "modular_np_v2.retriever_ckpt_sha256 does not match staged checkpoint SHA-256",
+                            observed=obs_mn_sha[:16],
+                            expected=mn_sha[:16],
+                        )
+            mn_bank_rel = mn_hdr.get("donor_bank_relpath")
+            if not (isinstance(mn_bank_rel, str) and mn_bank_rel.strip()):
+                rep.add_fail(
+                    "MODULAR_NP_HEADER_INCOMPLETE",
+                    "integrity",
+                    "modular_np_v2.enabled=True requires non-empty modular_np_v2.donor_bank_relpath",
+                    observed=mn_bank_rel,
+                    expected="non-empty relpath",
+                )
+            else:
+                for fn in MODULAR_NP_DONOR_BANK_FILES:
+                    ref_relpaths.append((f"modular_np_v2.donor_bank/{fn}", f"{mn_bank_rel.rstrip('/')}/{fn}"))
+            mn_kw = mn_hdr.get("k_written", 16)
+            if not isinstance(mn_kw, int) or mn_kw < 1 or mn_kw > 16:
+                rep.add_fail(
+                    "MODULAR_NP_K_WRITTEN_OUT_OF_RANGE",
+                    "integrity",
+                    f"modular_np_v2.k_written must be in [1, 16], got {mn_kw!r}",
+                    observed=mn_kw,
+                    expected="1..16",
+                )
+
         iso_hdr = hdr.get("isodiff_v2") or {}
         if isinstance(iso_hdr, Mapping) and bool(iso_hdr.get("enabled", False)):
             iso_rel = iso_hdr.get("ckpt_relpath")

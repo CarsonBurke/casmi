@@ -1,0 +1,518 @@
+"""Unit tests for v13 Live Pass-2 `IsoRefine v2` + `Modular NP v2` C3 Writer Wiring.
+
+Covers:
+  1. `IsoRefine v2` + `Modular NP v2` Pass-2 candidate union & tautomer deduplication
+     (`0` dup `metric_key`s including keto-enol tautomers, `0` seed repeats, `0` V4 leaks).
+  2. Pass-1 same-formula DB seed extraction (`extract_isorefine_pass1_seeds`) & C3 gating with `pi_slate`.
+  3. `0.0 ULP` bit-identical preservation of Pass-1 non-written DB members and edits after
+     `merge_c3_pass2_scores(..., anchor_pass1_nonwritten=True)`.
+  4. `run_v10_stage.py` CLI validation (default OFF backward-compatible; fail-closed on missing FH/bank).
+  5. `build_kaggle_v10.py` + `release_gate.py` + `--commit-stub` manifest & hash validation for
+     staged `IsoRefine v2` & `Modular NP v2` (and `DEFAULT_COMMIT_STUB_ONLY` / `_parse_rerun_flag`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import polars as pl
+import pytest
+
+from casmi.v8_unify.replay import resolve_metric_keys
+from casmi.v10_native.release_gate import check_staged_dataset
+from casmi.v10_native.specgen_serve import (
+    MODULAR_NP_DONOR_BANK_FILES,
+    BlindFormulaTarget,
+    C3GateConfig,
+    extract_isorefine_pass1_seeds,
+    formula_to_counts_array,
+    inject_c3_gated_written,
+    merge_c3_pass2_scores,
+    select_c3_gate_queries,
+    union_pass2_written_candidates,
+)
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def run_stage_mod():
+    return _load_module("run_v10_stage_v13_test", REPO / "scripts/v10_release/run_v10_stage.py")
+
+
+@pytest.fixture(scope="module")
+def build_v10_mod():
+    return _load_module("build_kaggle_v10_v13_test", REPO / "scripts/v10_release/build_kaggle_v10.py")
+
+
+@pytest.fixture(scope="module")
+def release_kernel():
+    return _load_module("casmi_arm_v10_release_v13_test", REPO / "kaggle/v10_release/casmi_arm_v10_release.py")
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_manifest(root: Path) -> None:
+    files: dict[str, dict[str, object]] = {}
+    for f in sorted(root.rglob("*")):
+        if not f.is_file():
+            continue
+        rel = f.relative_to(root).as_posix()
+        if rel in {"casmi-release.json", "dataset-metadata.json"}:
+            continue
+        raw = f.read_bytes()
+        files[rel] = {"bytes": len(raw), "sha256": _sha256_bytes(raw)}
+    (root / "casmi-release.json").write_text(
+        json.dumps({"format": "casmi-release-v1", "files": files}, indent=2, sort_keys=True) + "\n"
+    )
+
+
+def test_union_pass2_tautomer_dedup_zero_seed_repeats_zero_v4_leaks() -> None:
+    """IsoRefine v2 + Modular NP v2 union collapses keto-enol tautomers, drops seed repeats & V4 leaks."""
+    # 2-pyridone vs 2-hydroxypyridine are canonical tautomers (identical metric_key!)
+    taut_keto = "O=c1cccc[nH]1"
+    taut_enol = "Oc1ccccn1"
+    seed_smi = "CC(=O)O"  # acetic acid (Pass-1 seed -> MUST be dropped!)
+    v4_leak_smi = "c1ccccc1O"  # phenol (V4 embargoed -> MUST be dropped!)
+    unique_ir = "CC(=O)OC"  # methyl acetate
+    unique_mn = "CCOC(=O)C"  # ethyl acetate
+
+    mk_map = resolve_metric_keys([taut_keto, taut_enol, seed_smi, v4_leak_smi, unique_ir, unique_mn], workers=1)
+    assert mk_map[taut_keto] == mk_map[taut_enol], "2-pyridone / 2-hydroxypyridine must share canonical metric_key"
+
+    ir_df = pl.DataFrame(
+        {
+            "qid": [101, 101, 101, 101],
+            "smiles": [taut_keto, seed_smi, v4_leak_smi, unique_ir],
+            "ik14": ["RAW_KETO_KEY00", "RAW_SEED_KEY00", "RAW_LEAK_KEY00", "RAW_UNIQ_IR000"],
+            "metric_key": ["RAW_KETO_KEY00", "RAW_SEED_KEY00", "RAW_LEAK_KEY00", "RAW_UNIQ_IR000"],
+            "formula": ["C5H5NO", "C2H4O2", "C6H6O", "C3H6O2"],
+            "w_score": [-1.2, -0.5, -0.1, -1.8],
+            "w_rank": [1, 2, 3, 4],
+            "source": ["isorefine_v2"] * 4,
+        }
+    )
+    mn_df = pl.DataFrame(
+        {
+            "qid": [101, 101, 101],
+            "smiles": [taut_enol, unique_mn, v4_leak_smi],
+            "ik14": ["RAW_ENOL_KEY00", "RAW_UNIQ_MN000", "RAW_LEAK_KEY00"],
+            "metric_key": ["RAW_ENOL_KEY00", "RAW_UNIQ_MN000", "RAW_LEAK_KEY00"],
+            "formula": ["C5H5NO", "C4H8O2", "C6H6O"],
+            "w_score": [5.0, 4.2, 9.9],
+            "w_rank": [1, 2, 3],
+            "source": ["modular_np_v2"] * 3,
+        }
+    )
+
+    unioned, stats = union_pass2_written_candidates(
+        [ir_df, mn_df],
+        max_per_qid=48,
+        seed_exclude_by_qid={101: {mk_map[seed_smi]}},
+        exclude_keys={mk_map[v4_leak_smi]},
+        workers=1,
+    )
+
+    out_mks = unioned["metric_key"].to_list()
+    assert len(out_mks) == len(set(out_mks)), "0 duplicate metric_keys allowed"
+    assert mk_map[seed_smi] not in out_mks, "0 seed repeats allowed"
+    assert mk_map[v4_leak_smi] not in out_mks, "0 V4 leaks allowed"
+    assert set(out_mks) == {mk_map[taut_keto], mk_map[unique_ir], mk_map[unique_mn]}
+    assert stats["dup_metric_keys_dropped"] == 1
+    assert stats["seed_repeats_dropped"] == 1
+    assert stats["v4_leaks_dropped"] == 2
+    assert unioned["w_rank"].to_list() == [1, 2, 3]
+    # Priority: IsoRefine v2 rank-1 keto tautomer wins over Modular NP v2 rank-1 enol tautomer
+    taut_row = unioned.filter(pl.col("metric_key") == mk_map[taut_keto])
+    assert taut_row["source"].to_list() == ["isorefine_v2"]
+
+
+def test_extract_isorefine_pass1_seeds_and_c3_gate_pi_slate() -> None:
+    """Pass-1 same-formula DB seeding ranks by score, excludes V4 keys, and C3 gate respects pi_slate + empty-DB."""
+    pass1 = pl.DataFrame(
+        {
+            "qid": [1, 1, 1, 2, 2],
+            "smiles": ["CC(=O)O", "COC=O", "CCO", "c1ccccc1", "c1ccncc1"],
+            "ik14": ["K_ACETIC000001", "K_MFORM0000002", "K_ETOH00000003", "K_BENZ00000004", "K_PYR000000005"],
+            "formula": ["C2H4O2", "C2H4O2", "C2H6O", "C6H6", "C5H5N"],
+            "member": [True, True, True, True, True],
+            "hyp": [False, False, False, False, False],
+            "written": [False, False, False, False, False],
+            "specuni_rag": [0.2, 1.5, 3.0, 2.5, 2.0],
+            "specuni_p_absent": [0.20, 0.20, 0.20, 0.10, 0.10],
+            "pi_slate": [0.82, 0.82, 0.82, 0.05, 0.05],
+        }
+    )
+    # Query 3 is empty-DB -> ALWAYS gated; Query 1 has high pi_slate=0.82 -> gated; Query 2 confident DB -> ungated
+    gated, gate_df, stats = select_c3_gate_queries(
+        pass1,
+        C3GateConfig(enabled=True, max_frac=0.70, high_p_absent=0.65),
+        all_qids=[1, 2, 3],
+        pi_col="pi_slate",
+    )
+    assert gated == [1, 3]
+    assert stats["n_empty_db"] == 1
+    assert gate_df.filter(pl.col("qid") == 1)["p_absent"].item() == pytest.approx(0.82)
+
+    cnts = formula_to_counts_array("C2H4O2")
+    assert cnts is not None
+    targets = [BlindFormulaTarget(qid=1, formula="C2H4O2", counts=cnts, fh_rank=1, fh_prob=0.9, fh_logp=-0.1, draws_per_temp=32, is_split=False)]
+    # Exclude acetic acid as a V4-blocked key -> only methyl formate (COC=O) should be seeded!
+    mk_acetic = resolve_metric_keys(["CC(=O)O"], workers=1)["CC(=O)O"]
+    seeds, comps, seed_excl = extract_isorefine_pass1_seeds(
+        pass1, targets, exclude_keys={mk_acetic}, k_seeds=4, workers=1
+    )
+    assert len(seeds) == 1
+    assert len(seeds[0]) == 1
+    assert seeds[0][0] == "COC=O"
+    assert len(comps[0]) == 1 and 0.05 <= comps[0][0] <= 0.99
+    mk_mform = resolve_metric_keys(["COC=O"], workers=1)["COC=O"]
+    assert mk_mform in seed_excl[1]
+
+
+def test_pass1_nonwritten_zero_ulp_preservation_after_pass2_merge() -> None:
+    """Merging Pass-2 IsoRefine v2 + Modular NP v2 rows preserves Pass-1 non-written rows to exact 0.0 ULP."""
+    pass1 = pl.DataFrame(
+        {
+            "qid": [10, 10, 10, 20, 20],
+            "ik14": ["M10A", "M10B", "E10C", "M20A", "M20B"],
+            "metric_key": ["M10A", "M10B", "E10C", "M20A", "M20B"],
+            "smiles": ["CCO", "CCC", "CCCO", "CCCC", "CCCCC"],
+            "formula": ["C2H6O", "C3H8", "C3H8O", "C4H10", "C5H12"],
+            "member": [True, True, False, True, True],
+            "hyp": [False, False, True, False, False],
+            "written": [False, False, False, False, False],
+            "specuni_rag": [1.1234567890123457, -0.3456789012345678, 0.25, 2.718281828459045, 1.4142135623730951],
+            "specuni_norag": [0.9876543210987654, -0.5, 0.1, 2.5, 1.2],
+            "specuni_fwd": [-2.3333333333333335, -3.141592653589793, -2.9, -1.1, -1.9],
+            "phys_e2e_tta": [0.5555555555555556, -0.2222222222222222, 0.111, 1.23456789, 0.87654321],
+            "specuni_p_absent": [0.77, 0.77, 0.77, 0.08, 0.08],
+            "specuni_trunk_norag_0": [0.91, -0.42, 0.08, 2.41, 1.15],
+        }
+    )
+
+    # Pass 2 re-scores gated qid=10 with shifted member means/stds + new IsoRefine v2 & Modular NP v2 written rows
+    pass2_gated = pl.DataFrame(
+        {
+            "qid": [10, 10, 10, 10],
+            "ik14": ["M10A", "M10B", "W_IR_1", "W_MN_1"],
+            "metric_key": ["M10A", "M10B", "W_IR_1", "W_MN_1"],
+            "smiles": ["CCO", "CCC", "CC(=O)OC", "CCOC(=O)C"],
+            "formula": ["C2H6O", "C3H8", "C3H6O2", "C4H8O2"],
+            "member": [True, True, False, False],
+            "hyp": [False, False, True, True],
+            "written": [False, False, True, True],
+            "specuni_rag": [2.5, 0.5, 3.1, 2.8],
+            "specuni_norag": [2.0, 0.0, 2.4, 2.1],
+            "specuni_fwd": [-1.5, -2.5, -1.2, -1.4],
+            "phys_e2e_tta": [1.0, 0.0, 1.4, 1.1],
+            "specuni_p_absent": [0.95, 0.95, 0.95, 0.95],
+            "specuni_trunk_norag_0": [1.8, -0.2, 2.2, 1.9],
+        }
+    )
+
+    merged = merge_c3_pass2_scores(
+        pass1,
+        pass2_gated,
+        gated_qids=[10],
+        drop_legacy_written_ungated=True,
+        anchor_pass1_nonwritten=True,
+    )
+
+    # Every single Pass-1 non-written row (both gated qid=10 and ungated qid=20) must be 0.0 ULP bit-identical!
+    merged_nonw = merged.filter(~pl.col("written")).sort(["qid", "ik14"])
+    p1_sorted = pass1.sort(["qid", "ik14"])
+    assert merged_nonw.height == p1_sorted.height
+    for col in ("specuni_rag", "specuni_norag", "specuni_fwd", "phys_e2e_tta", "specuni_p_absent", "specuni_trunk_norag_0"):
+        a = p1_sorted[col].to_numpy().view(np.uint64)
+        b = merged_nonw[col].to_numpy().view(np.uint64)
+        assert np.array_equal(a, b), f"Pass-1 non-written column {col} drifted from 0.0 ULP!"
+
+    # Newly written Pass-2 rows entered for qid=10 with Pass-1 calibrated p_absent=0.77 and affine-aligned scores
+    merged_w = merged.filter(pl.col("written"))
+    assert set(merged_w["ik14"].to_list()) == {"W_IR_1", "W_MN_1"}
+    assert np.allclose(merged_w["specuni_p_absent"].to_numpy(), 0.77)
+
+    # Also verify inject_c3_gated_written never duplicates an existing Pass-1 member key
+    inj, inj_stats = inject_c3_gated_written(
+        pass1.select("qid", "ik14", "metric_key", "smiles", "formula", "member", "hyp", "written"),
+        pass2_gated.filter(pl.col("written")).with_columns(pl.Series("w_rank", [1, 2], dtype=pl.Int32)),
+        gated_qids=[10],
+        k_written_with_db=48,
+        k_written_empty_db=48,
+        workers=1,
+    )
+    assert inj_stats["written_injected"] == 2
+    assert inj.filter(pl.col("qid") == 10)["metric_key"].n_unique() == inj.filter(pl.col("qid") == 10).height
+
+
+def test_run_v10_stage_cli_validation_fail_closed(run_stage_mod, tmp_path: Path) -> None:
+    """CLI validation keeps default OFF untouched and fails closed on missing FH / donor bank."""
+    fh_ckpt = tmp_path / "writer_v5.pt"
+    fh_ckpt.write_bytes(b"fh")
+    fh_idx = tmp_path / "fh_idx"
+    fh_idx.mkdir()
+    ir_ckpt = tmp_path / "ir_best.pt"
+    ir_ckpt.write_bytes(b"ir")
+    mn_ckpt = tmp_path / "mn_best.pt"
+    mn_ckpt.write_bytes(b"mn")
+    mn_bank = tmp_path / "mn_bank"
+    mn_bank.mkdir()
+
+    def _ns(**kw):
+        base = dict(
+            specgen_v4_ckpt=None,
+            specgen_v4_donor_store=None,
+            isorefine_v2_ckpt=None,
+            modular_np_retriever_ckpt=None,
+            modular_np_donor_bank=None,
+            fh_writer_ckpt=None,
+            fh_index_dir=None,
+        )
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    # Default OFF -> passes with no FormulaHead
+    run_stage_mod._validate_specgen_v4_cli_args(_ns())
+
+    # IsoRefine v2 without FormulaHead -> fails fast
+    with pytest.raises(ValueError, match="FormulaHead"):
+        run_stage_mod._validate_specgen_v4_cli_args(_ns(isorefine_v2_ckpt=ir_ckpt))
+
+    # Modular NP v2 without donor bank -> fails fast
+    with pytest.raises(ValueError, match="modular-np-donor-bank"):
+        run_stage_mod._validate_specgen_v4_cli_args(
+            _ns(modular_np_retriever_ckpt=mn_ckpt, fh_writer_ckpt=fh_ckpt, fh_index_dir=fh_idx)
+        )
+
+    # Both IsoRefine v2 + Modular NP v2 with valid FormulaHead & bank -> passes
+    run_stage_mod._validate_specgen_v4_cli_args(
+        _ns(
+            isorefine_v2_ckpt=ir_ckpt,
+            modular_np_retriever_ckpt=mn_ckpt,
+            modular_np_donor_bank=mn_bank,
+            fh_writer_ckpt=fh_ckpt,
+            fh_index_dir=fh_idx,
+        )
+    )
+
+
+def test_build_release_gate_and_commit_stub_for_isorefine_and_modular_np(
+    build_v10_mod, release_kernel, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Staged IsoRefine v2 + Modular NP v2 pass build + release_gate + commit_stub and fail closed on tampering."""
+    # Confirm Kaggle quota guard & rerun flag parser remain 100% intact
+    assert release_kernel.DEFAULT_COMMIT_STUB_ONLY is True
+    for truthy in ("1", "true", "True", "TRUE", "yes"):
+        monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", truthy)
+        assert release_kernel._parse_rerun_flag() is True
+    monkeypatch.delenv("KAGGLE_IS_COMPETITION_RERUN", raising=False)
+    assert release_kernel._parse_rerun_flag() is False
+    monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", "")
+    assert release_kernel._parse_rerun_flag() is False
+    for ambiguous in ("0", "false", "False"):
+        monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", ambiguous)
+        with pytest.raises(ValueError, match="ambiguous"):
+            release_kernel._parse_rerun_flag()
+    monkeypatch.delenv("KAGGLE_IS_COMPETITION_RERUN", raising=False)
+
+    # Build minimal synthetic repo + input artifacts for stage_v10_dataset
+    src_in = tmp_path / "inputs"
+    su_ckpt = src_in / "specuni/m0/ema_stage2b.pt"
+    su_ckpt.parent.mkdir(parents=True)
+    su_ckpt.write_bytes(b"specuni-payload")
+    c1_ckpt = src_in / "c1/best.pt"
+    c1_ckpt.parent.mkdir(parents=True)
+    c1_ckpt.write_bytes(b"c1-payload")
+    lib_dir = src_in / "library_open_v2"
+    (lib_dir / "spectra_store").mkdir(parents=True)
+    pl.DataFrame({"key": ["K1"], "smiles": ["CCO"], "formula": ["C2H6O"]}).write_parquet(lib_dir / "structures.parquet")
+    for fn in build_v10_mod.LIBRARY_STORE_FILES:
+        if fn.endswith(".parquet"):
+            pl.DataFrame({"mol_id": [0], "precursor_mz": [47.049]}).write_parquet(lib_dir / "spectra_store" / fn)
+        else:
+            (lib_dir / "spectra_store" / fn).write_bytes(b"lib-store-" + fn.encode())
+
+    ir_ckpt = src_in / "isorefine/v2_cotrain_ls0/best.pt"
+    ir_ckpt.parent.mkdir(parents=True)
+    ir_ckpt.write_bytes(b"isorefine-v2-weights-payload")
+
+    mn_ckpt = src_in / "modular_np/donor_retriever_v1/best.pt"
+    mn_ckpt.parent.mkdir(parents=True)
+    mn_ckpt.write_bytes(b"modular-np-retriever-v1-payload")
+    mn_bank = src_in / "modular_np/donor_bank_masked"
+    mn_bank.mkdir(parents=True)
+    for fn in MODULAR_NP_DONOR_BANK_FILES:
+        (mn_bank / fn).write_bytes(b"bank-" + fn.encode())
+
+    # Patch only _copy_src_tree and audit_transitive_casmi_imports so staging runs in milliseconds
+    def _fake_copy_src(_src: Path, dst: Path) -> int:
+        dst.mkdir(parents=True, exist_ok=True)
+        (dst / "__init__.py").write_text("")
+        return 60
+
+    monkeypatch.setattr(build_v10_mod, "_copy_src_tree", _fake_copy_src)
+    monkeypatch.setattr(build_v10_mod, "audit_transitive_casmi_imports", lambda *_a, **_kw: [])
+
+    out_ds = tmp_path / "staged_v10"
+    build_v10_mod.stage_v10_dataset(
+        repo_root=REPO,
+        arm_name="test_v13_ir_mn",
+        specuni_ckpts=[("m0_c1rag", su_ckpt)],
+        c1_ckpt=c1_ckpt,
+        c1_min_prob=0.80,
+        quarantine=False,
+        specembed_ckpt=None,
+        specembed_index_dir=None,
+        library_gnps_dir=lib_dir,
+        out_dir=out_ds,
+        dataset_slug="marvintmb/casmi-v10-release",
+        formula_head={"enabled": True, "writer_relpath": "engines/writer_v5/best_bf16.pt", "index_relpath": "formula/index"},
+        isorefine_v2_ckpt=ir_ckpt,
+        isorefine_v2_k_written=32,
+        modular_np_retriever_ckpt=mn_ckpt,
+        modular_np_donor_bank=mn_bank,
+        modular_np_k_written=16,
+        commit_stub=True,
+    )
+    hdr = json.loads((out_ds / "casmi-v10-release.json").read_text())
+
+    assert hdr["isorefine_v2"]["enabled"] is True
+    assert hdr["isorefine_v2"]["k_written"] == 32
+    assert hdr["isorefine_v2"]["trunk_relpath"] == hdr["specuni_relpaths"][0]
+    assert hdr["modular_np_v2"]["enabled"] is True
+    assert hdr["modular_np_v2"]["k_written"] == 16
+
+    # 1. Release gate PASSES on intact staged dataset (patch AST check since src was mocked)
+    with mock.patch("casmi.v10_native.release_gate.audit_transitive_casmi_imports", return_value=[]):
+        rep_ok = check_staged_dataset(out_ds)
+    assert rep_ok.passed, f"Expected PASS, got fails: {[c.code for c in rep_ok.hard_fails]}"
+
+    # 2. Release gate FAILS CLOSED when IsoRefine v2 SHA-256 is tampered
+    hdr_path = out_ds / "casmi-v10-release.json"
+    orig_hdr_txt = hdr_path.read_text()
+    bad_hdr = json.loads(orig_hdr_txt)
+    bad_hdr["isorefine_v2"]["ckpt_sha256"] = "0" * 64
+    hdr_path.write_text(json.dumps(bad_hdr, indent=2, sort_keys=True) + "\n")
+    _write_manifest(out_ds)
+    with mock.patch("casmi.v10_native.release_gate.audit_transitive_casmi_imports", return_value=[]):
+        rep_bad_ir = check_staged_dataset(out_ds)
+    assert "ISOREFINE_CKPT_HASH_MISMATCH" in {c.code for c in rep_bad_ir.hard_fails}
+
+    # Restore header & manifest, then test Modular NP v2 missing bank file fails closed
+    hdr_path.write_text(orig_hdr_txt)
+    bank_role = out_ds / hdr["modular_np_v2"]["donor_bank_relpath"] / "role_masks.npy"
+    role_bytes = bank_role.read_bytes()
+    bank_role.unlink()
+    _write_manifest(out_ds)
+    with mock.patch("casmi.v10_native.release_gate.audit_transitive_casmi_imports", return_value=[]):
+        rep_bad_mn = check_staged_dataset(out_ds)
+    assert not rep_bad_mn.passed
+    bank_role.write_bytes(role_bytes)
+    _write_manifest(out_ds)
+
+    # 3. Commit-stub preflight PASSES on staged IsoRefine v2 + Modular NP v2 dataset, and FAILS if bank file missing
+    comp = tmp_path / "comp"
+    comp.mkdir()
+    raw_test = comp / "test.parquet"
+    raw_test.write_bytes(b"visible-test-bytes")
+    raw_sample = comp / "sample_submission.csv"
+    raw_sample.write_text("molecule_id,smiles\nMOL_1,CCO\nMOL_2,CCO\n")
+    raw_assets = tmp_path / "assets"
+    (raw_assets / "data/db").mkdir(parents=True)
+    (raw_assets / "wheels").mkdir(parents=True)
+    (raw_assets / "wheels/dummy-0.1-py3-none-any.whl").write_bytes(b"whl")
+    (raw_assets / "data/db/structures.parquet").write_bytes(b"db")
+    (raw_assets / "casmi-assets.json").write_text("{}")
+    _write_manifest(raw_assets)
+    raw_overlay = tmp_path / "overlay"
+    (raw_overlay / "src/casmi").mkdir(parents=True)
+    (raw_overlay / "src/casmi/__init__.py").write_text("")
+    (raw_overlay / "casmi-overlay.json").write_text(json.dumps({"mode": "full"}))
+    raw_writer = tmp_path / "writer"
+    (raw_writer / "src/casmi").mkdir(parents=True)
+    (raw_writer / "src/casmi/__init__.py").write_text("")
+    (raw_writer / "casmi-writer.json").write_text(json.dumps({"arguments": {}}))
+    (raw_writer / "w.bin").write_bytes(b"w")
+    _write_manifest(raw_writer)
+    raw_v7 = tmp_path / "pkg_v7"
+    v7_files_m: dict[str, dict[str, object]] = {}
+    for rel_f in release_kernel.V7_FORMULA_HEAD_NEEDED:
+        fp = raw_v7 / rel_f
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        payload = b"fh-asset-" + rel_f.encode()
+        fp.write_bytes(payload)
+        v7_files_m[rel_f] = {"bytes": len(payload), "sha256": _sha256_bytes(payload)}
+    v7_marker = raw_v7 / "casmi-c3-v7.json"
+    v7_marker.write_text(json.dumps({"files": v7_files_m}))
+    raw_rt = tmp_path / "runtime"
+    raw_rt.mkdir()
+    (raw_rt / "site.tar.zst").write_bytes(b"rt")
+    rt_marker = raw_rt / release_kernel.RUNTIME
+    rt_marker.write_text(json.dumps({"site": "site.tar.zst"}))
+    _write_manifest(raw_rt)
+
+    t_sha = _sha256_bytes(raw_test.read_bytes())
+    s_sha = _sha256_bytes(raw_sample.read_bytes())
+    monkeypatch.setattr(release_kernel, "VISIBLE_TEST_SHA256", t_sha)
+    monkeypatch.setattr(release_kernel, "VISIBLE_TEST_BYTES", raw_test.stat().st_size)
+    monkeypatch.setattr(release_kernel, "VISIBLE_SAMPLE_SHA256", s_sha)
+    monkeypatch.setattr(release_kernel, "VISIBLE_SAMPLE_BYTES", raw_sample.stat().st_size)
+    monkeypatch.setattr(release_kernel, "_probe_cuda_preflight", lambda: {"available": False, "device_count": 0, "devices": []})
+
+    hdr_pin = json.loads(orig_hdr_txt)
+    hdr_pin["commit_stub"] = {"enabled": True, "test_sha256": t_sha, "sample_sha256": s_sha}
+    hdr_path.write_text(json.dumps(hdr_pin, indent=2, sort_keys=True) + "\n")
+    _write_manifest(out_ds)
+
+    sub_out = tmp_path / "stub_out"
+    res = release_kernel.run_commit_stub_preflight(
+        raw_test=raw_test,
+        raw_sample=raw_sample,
+        raw_assets=raw_assets,
+        raw_overlay=raw_overlay,
+        raw_writer=raw_writer,
+        raw_v10=out_ds,
+        v10_header=hdr_pin,
+        v7_marker=v7_marker,
+        runtime_marker=rt_marker,
+        catalogue_attached=False,
+        out_dir=sub_out,
+    )
+    assert res is not None and res["stub_active"] is True
+    assert (sub_out / "submission.csv").is_file()
+
+    # Removing a Modular NP donor bank file causes commit-stub preflight to fail closed!
+    bank_role.unlink()
+    with pytest.raises(FileNotFoundError, match="modular_np_v2.donor_bank"):
+        release_kernel.run_commit_stub_preflight(
+            raw_test=raw_test,
+            raw_sample=raw_sample,
+            raw_assets=raw_assets,
+            raw_overlay=raw_overlay,
+            raw_writer=raw_writer,
+            raw_v10=out_ds,
+            v10_header=hdr_pin,
+            v7_marker=v7_marker,
+            runtime_marker=rt_marker,
+            catalogue_attached=False,
+            out_dir=tmp_path / "stub_out_fail",
+        )
