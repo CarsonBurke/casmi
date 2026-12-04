@@ -215,15 +215,31 @@ def add_bilat_forward_column(
         if v45_expr is not None:
             work = work.with_columns(v45_expr.cast(pl.Float64).alias(v45_col))
 
-    # Expose canonical v11 engine aliases (coalescing live RAG -> NoRAG cleanly for SwapGuard parity)
+    # Expose canonical v11/v12 engine aliases (coalescing live RAG -> NoRAG cleanly for SwapGuard parity)
     extra_aliases: list[pl.Expr] = []
     if v45_col in work.columns and "fwd45_eff" not in work.columns:
         extra_aliases.append(pl.col(v45_col).cast(pl.Float64).alias("fwd45_eff"))
-    fwd5_cands = [c for c in ("fwd5_bilat", "fwd_v5_bilat", "fwd5_ll", "fwd_v5_ll") if c in work.columns]
-    if fwd5_cands and "fwd5_eff" not in work.columns:
+    fwd5_base_cands = [c for c in ("fwd5_bilat", "fwd_v5_bilat", "fwd5_ll", "fwd_v5_ll") if c in work.columns]
+    if "fwd5_lce_bilat" in work.columns and "fwd5_eff" not in work.columns:
+        if fwd5_base_cands:
+            base_c = fwd5_base_cands[0]
+            if "fwd5_stock_bilat" in work.columns:
+                f5_expr = _centered_tta_upgrade_expr(work, base_c, "fwd5_lce_bilat", "fwd5_stock_bilat", grp)
+            else:
+                f5_expr = _centered_z_upgrade_expr(work, base_c, "fwd5_lce_bilat", grp, 1.0)
+            if f5_expr is not None:
+                extra_aliases.append(f5_expr.cast(pl.Float64).alias("fwd5_eff"))
+        else:
+            extra_aliases.append(
+                pl.when(pl.col("fwd5_lce_bilat").is_finite())
+                .then(pl.col("fwd5_lce_bilat").cast(pl.Float64))
+                .otherwise(None)
+                .alias("fwd5_eff")
+            )
+    elif fwd5_base_cands and "fwd5_eff" not in work.columns:
         extra_aliases.append(
             pl.coalesce(
-                [pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None) for c in fwd5_cands]
+                [pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None) for c in fwd5_base_cands]
             ).cast(pl.Float64).alias("fwd5_eff")
         )
     su_cands = [c for c in ("specuni_rag", "specuni_norag", "specuni_score") if c in work.columns]
@@ -522,6 +538,442 @@ def _group_softmax_nll_and_grad(
 # Pillar 1: Pure-Physics Consensus (SwapGuard-verified, zero provenance)
 # ==============================================================================
 
+REGIME_ACQ_COLS: tuple[str, ...] = (
+    "q_has_na",
+    "q_has_neg",
+    "q_is_dual_pol",
+    "q_ce_absent",
+    "q_is_stepped_ce",
+    "q_pmz",
+    "q_n_scans",
+    "q_n_peaks",
+)
+
+SUPPORTED_REGIME_FEATURES: frozenset[str] = frozenset({
+    "has_na",
+    "has_neg",
+    "is_dual_pol",
+    "ce_absent",
+    "is_stepped_ce",
+    "log_pmz",
+    "heavy_pmz",
+    "log_n_scans",
+    "log_n_peaks",
+    "max_c1_prob",
+    "c1_strong",
+    "su_rag_span",
+    "tc_rag_span",
+    "rag_activity",
+    "fwd5_expl_mean",
+    "fwd5_expl_top10",
+    "fwd5_lce_shift",
+    "su_basin_std",
+    "agree_su",
+    "agree_e2e",
+    "agree_tc",
+    "agree_fwd",
+    "peak_su",
+    "peak_e2e",
+    "peak_tc",
+    "peak_fwd",
+})
+
+
+def extract_query_acquisition_features(queries_df: pl.DataFrame, spectra_store) -> pl.DataFrame:
+    """Compute strictly query-only acquisition & ion-chemistry regime features from a `SpectrumStore`.
+
+    Zero candidate dependence (trivially candidate-permutation invariant and SwapGuard-safe).
+    """
+    adducts = spectra_store.meta["adduct"].to_list()
+    modes = spectra_store.meta["mode"].to_list()
+    pmz_arr = np.asarray(spectra_store.precursor_mz, dtype=np.float64)
+    ce_arr = np.asarray(spectra_store.ce, dtype=np.float64)
+    n_peaks_arr = np.diff(np.asarray(spectra_store.peak_off, dtype=np.int64)).astype(np.float64)
+
+    rows: list[tuple[int, float, float, float, float, float, float, float, float]] = []
+    for qid, sps in queries_df.select(pl.col("qid").cast(pl.Int64), "spectra").iter_rows():
+        sp_list = [int(s) for s in sps]
+        if not sp_list:
+            rows.append((int(qid), 0.0, 0.0, 0.0, 1.0, 0.0, 350.0, 0.0, 0.0))
+            continue
+        has_na = 1.0 if any("Na" in str(adducts[s]) for s in sp_list) else 0.0
+        has_neg = 1.0 if any(str(modes[s]).lower().startswith("neg") for s in sp_list) else 0.0
+        has_pos = 1.0 if any(str(modes[s]).lower().startswith("pos") for s in sp_list) else 0.0
+        dual_pol = 1.0 if (has_neg > 0.5 and has_pos > 0.5) else 0.0
+        ce_s = ce_arr[sp_list]
+        if ce_s.ndim == 1:
+            ce_s = ce_s[:, None]
+        pos_ce = np.isfinite(ce_s) & (ce_s > 0.0)
+        ce_absent = 0.0 if bool(pos_ce.any()) else 1.0
+        is_stepped = 1.0 if bool((pos_ce.sum(axis=1) >= 2).any()) else 0.0
+        pmz_s = pmz_arr[sp_list]
+        pmz_fin = pmz_s[np.isfinite(pmz_s) & (pmz_s > 0.0)]
+        q_pmz = float(np.mean(pmz_fin)) if len(pmz_fin) else 350.0
+        q_n_scans = float(len(sp_list))
+        q_n_peaks = float(np.mean(n_peaks_arr[sp_list]))
+        rows.append((int(qid), has_na, has_neg, dual_pol, ce_absent, is_stepped, q_pmz, q_n_scans, q_n_peaks))
+
+    return pl.DataFrame(
+        rows,
+        schema={
+            "qid": pl.Int64,
+            "q_has_na": pl.Float64,
+            "q_has_neg": pl.Float64,
+            "q_is_dual_pol": pl.Float64,
+            "q_ce_absent": pl.Float64,
+            "q_is_stepped_ce": pl.Float64,
+            "q_pmz": pl.Float64,
+            "q_n_scans": pl.Float64,
+            "q_n_peaks": pl.Float64,
+        },
+        orient="row",
+    )
+
+
+def compute_specuni_basin_std(
+    per_model: dict[str, dict[str, np.ndarray]],
+    group_ids: np.ndarray,
+    *,
+    basin_groups: Sequence[Sequence[str]] = (
+        ("v26_physics_sev2_pf3", "data10x_v1_sev2_pf3"),
+        ("v28_scratch_v26_sev2_pf3",),
+        ("v29_clean_scratch_sev2_pf3", "v29_clean_v26_sev2_pf3"),
+    ),
+    field: str = "norag",
+) -> np.ndarray:
+    """Per-candidate std across independent Head-1 SpecUni basins (within-query z-scored).
+
+    Strictly candidate-permutation invariant; returns zeros when fewer than 2 basins are available.
+    """
+    n = len(group_ids)
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+    gids = np.asarray(group_ids, dtype=np.int64)
+    basin_zs: list[np.ndarray] = []
+    for grp in basin_groups:
+        arrs = [
+            np.asarray(per_model[nm][field], dtype=np.float64)
+            for nm in grp
+            if nm in per_model and field in per_model[nm]
+        ]
+        if not arrs:
+            continue
+        stacked = np.stack(arrs, axis=0)
+        with np.errstate(all="ignore"):
+            raw = np.nanmean(stacked, axis=0)
+        tmp = pl.DataFrame({"qid": gids, "__v": raw})
+        z = z_within_group(tmp, "__v", group=("qid",), clip_val=4.5)
+        basin_zs.append(np.where(np.isfinite(raw), z, np.nan))
+    if len(basin_zs) < 2:
+        return np.full(n, np.nan, dtype=np.float64)
+    mat = np.stack(basin_zs, axis=0)
+    with np.errstate(all="ignore"):
+        cnt = np.isfinite(mat).sum(axis=0)
+        sd = np.nanstd(mat, axis=0)
+    return np.where((cnt >= 2) & np.isfinite(sd), sd, np.nan)
+
+
+def extract_regime_features(
+    work: pl.DataFrame,
+    feature_names: Sequence[str],
+) -> np.ndarray:
+    """Compute strictly candidate-permutation-invariant query-level regime features ``(N, D)``.
+
+    Every feature is aggregated symmetrically over ``qid`` (never over candidate order or formula
+    subset) and defaults cleanly to ``0.0`` when its underlying column is absent (ensuring
+    zero-shift SwapGuard and partial-column fallback).
+    """
+    n = work.height
+    d = len(feature_names)
+    if d == 0 or n == 0:
+        return np.zeros((n, d), dtype=np.float64)
+    unknown = [f for f in feature_names if f not in SUPPORTED_REGIME_FEATURES]
+    if unknown:
+        raise ValueError(f"Unknown regime feature(s): {unknown}. Supported: {sorted(SUPPORTED_REGIME_FEATURES)}")
+
+    q_ids = work.select(pl.col("qid").cast(pl.Int64))
+    need = set(feature_names)
+    q_cols: dict[str, pl.DataFrame] = {}
+
+    # 1. Acquisition / ion-chemistry features (query-only, NaN-safe finite masking)
+    for fname, col in (
+        ("has_na", "q_has_na"),
+        ("has_neg", "q_has_neg"),
+        ("is_dual_pol", "q_is_dual_pol"),
+        ("ce_absent", "q_ce_absent"),
+        ("is_stepped_ce", "q_is_stepped_ce"),
+    ):
+        if fname in need and col in work.columns:
+            fin_q = pl.when(pl.col(col).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
+            q_cols[fname] = work.group_by(pl.col("qid").cast(pl.Int64)).agg(
+                fin_q.mean().clip(0.0, 1.0).fill_null(0.0).fill_nan(0.0).alias(fname)
+            )
+
+    if ("log_pmz" in need or "heavy_pmz" in need) and "q_pmz" in work.columns:
+        fin_pmz = pl.when(pl.col("q_pmz").is_finite() & (pl.col("q_pmz").cast(pl.Float64) > 0.0)).then(
+            pl.col("q_pmz").cast(pl.Float64)
+        ).otherwise(None)
+        pmz_q = work.group_by(pl.col("qid").cast(pl.Int64)).agg(fin_pmz.mean().alias("__pmz"))
+        if "log_pmz" in need:
+            q_cols["log_pmz"] = pmz_q.select(
+                "qid",
+                pl.when(pl.col("__pmz").is_finite() & (pl.col("__pmz") > 0.0))
+                .then(((pl.col("__pmz").clip(50.0, 5000.0).log() - float(np.log(350.0))) / 0.45).clip(-2.5, 2.5))
+                .otherwise(0.0)
+                .alias("log_pmz"),
+            )
+        if "heavy_pmz" in need:
+            q_cols["heavy_pmz"] = pmz_q.select(
+                "qid",
+                pl.when(pl.col("__pmz").is_finite() & (pl.col("__pmz") > 0.0))
+                .then(((pl.col("__pmz") - 450.0) / 150.0).clip(0.0, 2.5))
+                .otherwise(0.0)
+                .alias("heavy_pmz"),
+            )
+
+    if "log_n_scans" in need and "q_n_scans" in work.columns:
+        fin_sc = pl.when(pl.col("q_n_scans").is_finite()).then(pl.col("q_n_scans").cast(pl.Float64)).otherwise(None)
+        q_cols["log_n_scans"] = work.group_by(pl.col("qid").cast(pl.Int64)).agg(
+            pl.when(fin_sc.mean().is_finite())
+            .then(((fin_sc.mean().clip(0.0, 1000.0).log1p() - float(np.log1p(2.0))) / 0.8).clip(-1.5, 1.5))
+            .otherwise(0.0)
+            .alias("log_n_scans")
+        )
+
+    if "log_n_peaks" in need and "q_n_peaks" in work.columns:
+        fin_pk = pl.when(pl.col("q_n_peaks").is_finite()).then(pl.col("q_n_peaks").cast(pl.Float64)).otherwise(None)
+        q_cols["log_n_peaks"] = work.group_by(pl.col("qid").cast(pl.Int64)).agg(
+            pl.when(fin_pk.mean().is_finite())
+            .then(((fin_pk.mean().clip(0.0, 10000.0).log1p() - float(np.log1p(80.0))) / 1.0).clip(-2.5, 2.5))
+            .otherwise(0.0)
+            .alias("log_n_peaks")
+        )
+
+    # 2. C1 exact-match reliability
+    if ("max_c1_prob" in need or "c1_strong" in need) and "c1_prob" in work.columns:
+        c1_q = work.group_by(pl.col("qid").cast(pl.Int64)).agg(
+            pl.when(pl.col("c1_prob").is_finite())
+            .then(pl.col("c1_prob").cast(pl.Float64))
+            .otherwise(None)
+            .max()
+            .fill_null(0.0)
+            .clip(0.0, 1.0)
+            .alias("__c1m")
+        )
+        if "max_c1_prob" in need:
+            q_cols["max_c1_prob"] = c1_q.select("qid", pl.col("__c1m").alias("max_c1_prob"))
+        if "c1_strong" in need:
+            q_cols["c1_strong"] = c1_q.select(
+                "qid", ((pl.col("__c1m") - 0.65) / 0.25).clip(0.0, 1.0).alias("c1_strong")
+            )
+
+    # 3. RAG analog-donor activity (shift-invariant max - median)
+    need_su_rag = ("su_rag_span" in need) or ("rag_activity" in need)
+    need_tc_rag = ("tc_rag_span" in need) or ("rag_activity" in need)
+    su_span_df: pl.DataFrame | None = None
+    tc_span_df: pl.DataFrame | None = None
+    if need_su_rag and "specuni_rag" in work.columns and "specuni_norag" in work.columns:
+        d_su = (
+            pl.when(pl.col("specuni_rag").is_finite() & pl.col("specuni_norag").is_finite())
+            .then(pl.col("specuni_rag").cast(pl.Float64) - pl.col("specuni_norag").cast(pl.Float64))
+            .otherwise(None)
+        )
+        su_span_df = work.select(pl.col("qid").cast(pl.Int64), d_su.alias("__d")).group_by("qid").agg(
+            (pl.col("__d").max() - pl.col("__d").median())
+            .fill_null(0.0)
+            .fill_nan(0.0)
+            .clip(0.0, 50.0)
+            .log1p()
+            .clip(0.0, 2.5)
+            .alias("su_rag_span")
+        )
+        if "su_rag_span" in need:
+            q_cols["su_rag_span"] = su_span_df
+    if need_tc_rag and "tc_v3_rag" in work.columns and "tc_v3_norag" in work.columns:
+        d_tc = (
+            pl.when(pl.col("tc_v3_rag").is_finite() & pl.col("tc_v3_norag").is_finite())
+            .then(pl.col("tc_v3_rag").cast(pl.Float64) - pl.col("tc_v3_norag").cast(pl.Float64))
+            .otherwise(None)
+        )
+        tc_span_df = work.select(pl.col("qid").cast(pl.Int64), d_tc.alias("__d")).group_by("qid").agg(
+            ((pl.col("__d").max() - pl.col("__d").median()).fill_null(0.0).fill_nan(0.0).clip(0.0, 50.0).log1p() / 1.5)
+            .clip(0.0, 2.5)
+            .alias("tc_rag_span")
+        )
+        if "tc_rag_span" in need:
+            q_cols["tc_rag_span"] = tc_span_df
+    if "rag_activity" in need and (su_span_df is not None or tc_span_df is not None):
+        base_q = q_ids.unique()
+        if su_span_df is not None:
+            base_q = base_q.join(su_span_df, on="qid", how="left")
+        else:
+            base_q = base_q.with_columns(pl.lit(0.0).alias("su_rag_span"))
+        if tc_span_df is not None:
+            base_q = base_q.join(tc_span_df, on="qid", how="left")
+        else:
+            base_q = base_q.with_columns(pl.lit(0.0).alias("tc_rag_span"))
+        q_cols["rag_activity"] = base_q.select(
+            "qid",
+            (0.5 * (pl.col("su_rag_span").fill_null(0.0) + pl.col("tc_rag_span").fill_null(0.0))).alias("rag_activity"),
+        )
+
+    # 4. Forward-v5 explained fragmentation mass (inside vs outside 2-cut grammar)
+    if "fwd5_expl_mean" in need or "fwd5_expl_top10" in need:
+        expl_expr: pl.Expr | None = None
+        if "fwd5_explained" in work.columns:
+            expl_expr = (
+                pl.when(pl.col("fwd5_explained").is_finite())
+                .then(pl.col("fwd5_explained").cast(pl.Float64).clip(0.0, 1.0))
+                .otherwise(None)
+            )
+        elif "fwd5_unmatched" in work.columns:
+            expl_expr = (
+                pl.when(pl.col("fwd5_unmatched").is_finite())
+                .then((1.0 - pl.col("fwd5_unmatched").cast(pl.Float64)).clip(0.0, 1.0))
+                .otherwise(None)
+            )
+        if expl_expr is not None:
+            expl_df = work.select(pl.col("qid").cast(pl.Int64), expl_expr.alias("__ex"))
+            if "fwd5_expl_mean" in need:
+                q_cols["fwd5_expl_mean"] = expl_df.group_by("qid").agg(
+                    ((pl.col("__ex").mean() - 0.50) / 0.20)
+                    .clip(-2.5, 2.5)
+                    .fill_null(0.0)
+                    .fill_nan(0.0)
+                    .alias("fwd5_expl_mean")
+                )
+            if "fwd5_expl_top10" in need:
+                q_cols["fwd5_expl_top10"] = (
+                    expl_df.filter(pl.col("__ex").is_not_null())
+                    .group_by("qid")
+                    .agg(
+                        ((pl.col("__ex").top_k(10).mean() - 0.65) / 0.20)
+                        .clip(-2.5, 2.5)
+                        .fill_null(0.0)
+                        .fill_nan(0.0)
+                        .alias("fwd5_expl_top10")
+                    )
+                )
+
+    # 5. Forward-v5 Anchored Latent-CE rank shift activity
+    if "fwd5_lce_shift" in need and "fwd5_lce_bilat" in work.columns and "fwd5_stock_bilat" in work.columns:
+        z_lce = z_within_group(work, "fwd5_lce_bilat", group=("qid",), clip_val=4.5)
+        z_st = z_within_group(work, "fwd5_stock_bilat", group=("qid",), clip_val=4.5)
+        both_f5 = (
+            work.select(pl.col("fwd5_lce_bilat").is_finite() & pl.col("fwd5_stock_bilat").is_finite())
+            .to_series()
+            .to_numpy()
+        )
+        diff_f5 = np.where(both_f5, z_lce - z_st, np.nan)
+        q_cols["fwd5_lce_shift"] = (
+            pl.DataFrame({"qid": work["qid"].cast(pl.Int64), "__df5": diff_f5})
+            .with_columns(pl.col("__df5").fill_nan(None))
+            .group_by("qid")
+            .agg((pl.col("__df5").std() / 0.30).clip(0.0, 2.5).fill_null(0.0).fill_nan(0.0).alias("fwd5_lce_shift"))
+        )
+
+    # 6. SpecUni 3-basin epistemic disagreement (median ~0.15 across W1/H1/NP500, zero domain shift)
+    if "su_basin_std" in need and "su_basin_std" in work.columns:
+        q_cols["su_basin_std"] = work.group_by(pl.col("qid").cast(pl.Int64)).agg(
+            (
+                (
+                    pl.when(pl.col("su_basin_std").is_finite())
+                    .then(pl.col("su_basin_std").cast(pl.Float64))
+                    .otherwise(None)
+                    .mean()
+                    - 0.15
+                )
+                / 0.10
+            )
+            .clip(-2.0, 3.0)
+            .fill_null(0.0)
+            .fill_nan(0.0)
+            .alias("su_basin_std")
+        )
+
+    # 7. Unsupervised cross-family agreement & per-family peakedness (strictly candidate-symmetric)
+    fam_map = {
+        "su": "specuni_eff" if "specuni_eff" in work.columns else ("specuni_norag" if "specuni_norag" in work.columns else None),
+        "e2e": "e2e_score" if "e2e_score" in work.columns else None,
+        "tc": "tc_v3_rag_eff" if "tc_v3_rag_eff" in work.columns else ("tc_v3_norag" if "tc_v3_norag" in work.columns else None),
+        "fwd": "fwd_v11_family" if "fwd_v11_family" in work.columns else ("fwd5_eff" if "fwd5_eff" in work.columns else None),
+    }
+    need_agree = [k for k in ("su", "e2e", "tc", "fwd") if f"agree_{k}" in need]
+    need_peak = [k for k in ("su", "e2e", "tc", "fwd") if f"peak_{k}" in need]
+    if need_agree or need_peak:
+        avail_fams = {k: c for k, c in fam_map.items() if c is not None}
+        z_fams: dict[str, pl.Series] = {}
+        for k, col in avail_fams.items():
+            fin = work.select(pl.col(col).is_finite().fill_null(False)).to_series().to_numpy()
+            zv = z_within_group(work, col, group=("qid",), clip_val=4.5)
+            z_fams[k] = pl.Series(f"__zf_{k}", np.where(fin, zv, np.nan), dtype=pl.Float64).fill_nan(None)
+        zf_df = pl.DataFrame({"qid": work["qid"].cast(pl.Int64), **{f"__zf_{k}": s for k, s in z_fams.items()}})
+        for k in need_peak:
+            if k in avail_fams:
+                q_cols[f"peak_{k}"] = zf_df.group_by("qid").agg(
+                    ((pl.col(f"__zf_{k}").max() - 2.2) / 1.0)
+                    .clip(-2.0, 2.5)
+                    .fill_null(0.0)
+                    .fill_nan(0.0)
+                    .alias(f"peak_{k}")
+                )
+        if need_agree and len(avail_fams) >= 2:
+            pair_exprs: list[pl.Expr] = []
+            keys_f = sorted(avail_fams.keys())
+            for i_k, ka in enumerate(keys_f):
+                for kb in keys_f[i_k + 1 :]:
+                    pair_exprs.append(
+                        pl.corr(f"__zf_{ka}", f"__zf_{kb}", method="pearson")
+                        .fill_nan(None)
+                        .alias(f"__r_{ka}_{kb}")
+                    )
+            corr_q = zf_df.group_by("qid").agg(pair_exprs)
+            for k in need_agree:
+                if k not in avail_fams:
+                    continue
+                rel_cols = [
+                    f"__r_{min(k, o)}_{max(k, o)}" for o in keys_f if o != k
+                ]
+                num_e = sum(pl.col(c).fill_null(0.0) for c in rel_cols)
+                den_e = sum(pl.col(c).is_not_null().cast(pl.Float64) for c in rel_cols)
+                q_cols[f"agree_{k}"] = corr_q.select(
+                    "qid",
+                    pl.when(den_e > 0.0)
+                    .then(((num_e / den_e - 0.40) / 0.25).clip(-2.5, 2.5))
+                    .otherwise(0.0)
+                    .fill_null(0.0)
+                    .fill_nan(0.0)
+                    .alias(f"agree_{k}"),
+                )
+
+    out = np.zeros((n, d), dtype=np.float64)
+    for j, fname in enumerate(feature_names):
+        if fname in q_cols:
+            joined = q_ids.join(q_cols[fname], on="qid", how="left", maintain_order="left")
+            out[:, j] = joined[fname].fill_null(0.0).fill_nan(0.0).to_numpy()
+    return out
+
+
+def _simplex_regime_weights(
+    bias: np.ndarray,
+    B: np.ndarray,
+    F: np.ndarray,
+    *,
+    min_share: float = 0.04,
+    delta_clip: float = 1.5,
+) -> np.ndarray:
+    """Compute bounded, strictly positive query-level engine trust weights ``W (N, M)`` on simplex."""
+    m = len(bias)
+    min_s = min(float(min_share), 0.85 / max(1, m))
+    free_m = 1.0 - m * min_s
+    raw = F @ B.T if B.size else np.zeros((F.shape[0], m), dtype=np.float64)
+    delta = float(delta_clip) * np.tanh(raw / float(delta_clip)) if delta_clip > 0.0 else raw
+    u = bias[None, :] + delta
+    u = u - u.max(axis=1, keepdims=True)
+    ex = np.exp(u)
+    sm = ex / ex.sum(axis=1, keepdims=True)
+    return min_s + free_m * sm
+
 
 @dataclass(frozen=True)
 class PurePhysicsModel:
@@ -530,6 +982,11 @@ class PurePhysicsModel:
     Combines standardized z-scores with bounded rank percentiles (``pct_mix``) and explicit
     absent-predicted-peak disproof (``-fwd40_unm_sum``) when available, returning NaN on rows
     where none of the physics engines are finite.
+
+    Optional strictly candidate-symmetric query-level regime gating:
+        ``u_m(q) = regime_bias[m] + delta_clip * tanh((B[m] @ z_regime(q)) / delta_clip)``
+        ``w_m(q) = min_share + (1 - M * min_share) * softmax_m(u(q))``
+    When ``regime_feature_names`` is empty, reduces bit-identically (0.0 ULP) to static ``weights``.
     """
 
     engine_cols: tuple[str, ...]
@@ -545,13 +1002,62 @@ class PurePhysicsModel:
     w_su_inv_ortho: float = 0.0
     formula_local_cols: tuple[str, ...] = ()
     align_partial_coverage: bool = False
+    regime_feature_names: tuple[str, ...] = ()
+    regime_bias: tuple[float, ...] = ()
+    regime_weights: tuple[tuple[float, ...], ...] = ()
+    regime_min_share: float = 0.04
+    regime_delta_clip: float = 1.5
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> PurePhysicsModel:
-        return cls(**{k: tuple(v) if isinstance(v, list) else v for k, v in d.items()})
+        out: dict = {}
+        for k, v in d.items():
+            if k == "regime_weights" and isinstance(v, (list, tuple)):
+                out[k] = tuple(tuple(float(x) for x in row) for row in v)
+            elif isinstance(v, list):
+                out[k] = tuple(v)
+            else:
+                out[k] = v
+        return cls(**out)
+
+    def has_regime_gating(self) -> bool:
+        return bool(self.regime_feature_names) and bool(self.regime_weights)
+
+    def compute_regime_weights(self, df: pl.DataFrame, *, group: Sequence[str] = ("qid",)) -> np.ndarray:
+        """Return per-row strictly positive engine weights ``W (N, M)`` (rows sum to 1)."""
+        m = len(self.engine_cols)
+        n = df.height
+        if n == 0:
+            return np.zeros((0, m), dtype=np.float64)
+        if not self.has_regime_gating():
+            w = np.asarray(self.weights, dtype=np.float64)
+            w_s = w / max(float(w.sum()), 1e-12)
+            return np.broadcast_to(w_s[None, :], (n, m)).copy()
+        work_q = add_bilat_forward_column(
+            df,
+            group=("qid",),
+            alpha_bilat=self.alpha_bilat,
+            include_fwd5_in_family=self.include_fwd5_in_family,
+            tc_v8_phys_weight=self.tc_v8_phys_weight,
+            e2e_v11_weight=self.e2e_v11_weight,
+        )
+        F = extract_regime_features(work_q, self.regime_feature_names)
+        bias = (
+            np.asarray(self.regime_bias, dtype=np.float64)
+            if len(self.regime_bias) == m
+            else np.log(np.clip(np.asarray(self.weights, dtype=np.float64), 1e-4, 1.0))
+        )
+        B = np.asarray(self.regime_weights, dtype=np.float64)
+        if B.shape != (m, len(self.regime_feature_names)):
+            raise ValueError(
+                f"regime_weights shape {B.shape} != expected {(m, len(self.regime_feature_names))}"
+            )
+        return _simplex_regime_weights(
+            bias, B, F, min_share=self.regime_min_share, delta_clip=self.regime_delta_clip
+        )
 
     def score(self, df: pl.DataFrame, *, group: Sequence[str] = ("qid",)) -> np.ndarray:
         assert_no_forbidden_features(df.columns, context="pure-physics-score")
@@ -563,13 +1069,49 @@ class PurePhysicsModel:
             tc_v8_phys_weight=self.tc_v8_phys_weight,
             e2e_v11_weight=self.e2e_v11_weight,
         )
+        use_regime = self.has_regime_gating()
+        W_reg: np.ndarray | None = None
+        if use_regime:
+            # Always extract query-level regime features under group=("qid",) so agree_*/peak_fwd
+            # match fit_regime identically even when score() is called with group=("qid", "formula").
+            work_q = (
+                work
+                if tuple(group) == ("qid",)
+                else add_bilat_forward_column(
+                    df,
+                    group=("qid",),
+                    alpha_bilat=self.alpha_bilat,
+                    include_fwd5_in_family=self.include_fwd5_in_family,
+                    tc_v8_phys_weight=self.tc_v8_phys_weight,
+                    e2e_v11_weight=self.e2e_v11_weight,
+                )
+            )
+            F = extract_regime_features(work_q, self.regime_feature_names)
+            m_all = len(self.engine_cols)
+            bias = (
+                np.asarray(self.regime_bias, dtype=np.float64)
+                if len(self.regime_bias) == m_all
+                else np.log(np.clip(np.asarray(self.weights, dtype=np.float64), 1e-4, 1.0))
+            )
+            B = np.asarray(self.regime_weights, dtype=np.float64)
+            if B.shape != (m_all, len(self.regime_feature_names)):
+                raise ValueError(
+                    f"regime_weights shape {B.shape} != expected {(m_all, len(self.regime_feature_names))}"
+                )
+            W_reg = _simplex_regime_weights(
+                bias, B, F, min_share=self.regime_min_share, delta_clip=self.regime_delta_clip
+            )
+
         fl_set = set(self.formula_local_cols)
         has_formula = "formula" in work.columns
         fl_group = tuple(dict.fromkeys([*group, "formula"])) if has_formula else tuple(group)
-        active_engines: list[tuple[str, float, Sequence[str], np.ndarray, np.ndarray]] = []
-        for col, w in zip(self.engine_cols, self.weights, strict=True):
-            if col not in work.columns or w <= 0.0:
+        active_engines: list[tuple[str, float | np.ndarray, Sequence[str], np.ndarray, np.ndarray]] = []
+        for eng_i, (col, w) in enumerate(zip(self.engine_cols, self.weights, strict=True)):
+            if col not in work.columns:
                 continue
+            if not use_regime and w <= 0.0:
+                continue
+            w_eff: float | np.ndarray = W_reg[:, eng_i] if W_reg is not None else float(w)
             col_grp = fl_group if col in fl_set else group
             fin = work.select(pl.col(col).is_finite().fill_null(False)).to_series().to_numpy()
             z = z_within_group(work, col, group=col_grp, clip_val=4.5)
@@ -578,7 +1120,7 @@ class PurePhysicsModel:
                 val = (1.0 - self.pct_mix) * z + self.pct_mix * p
             else:
                 val = z
-            active_engines.append((col, w, col_grp, fin, val))
+            active_engines.append((col, w_eff, col_grp, fin, val))
 
         if self.align_partial_coverage and len(active_engines) >= 2:
             # Find highest-coverage reference engine; align partial-coverage engines' (mean, std)
@@ -805,6 +1347,288 @@ class PurePhysicsModel:
             specuni_blend_weight=specuni_blend_weight,
             w_su_inv_ortho=w_su_inv_ortho,
             formula_local_cols=tuple(formula_local_cols),
+        )
+
+    @classmethod
+    def fit_regime(
+        cls,
+        df: pl.DataFrame,
+        is_true: np.ndarray,
+        regime_feature_names: Sequence[str],
+        *,
+        engine_cols: Sequence[str] = ("specuni_eff", "e2e_score", "tc_v3_rag_eff", "fwd_v11_family"),
+        prior_weights: Sequence[float] | None = None,
+        query_weights: dict[int, float] | None = None,
+        groups: Sequence[Sequence[str]] = (("qid",), ("qid", "formula")),
+        group_loss_weights: Sequence[float] | None = None,
+        alpha_bilat: float = 1.0,
+        w_su_inv_ortho: float = 0.05,
+        align_partial_coverage: bool = True,
+        l2_bias: float = 0.25,
+        l2_regime: float = 0.50,
+        regime_min_share: float = 0.04,
+        regime_delta_clip: float = 1.5,
+        fix_bias: bool = False,
+        bias_bound: float = 0.85,
+        regime_bound: float = 1.5,
+    ) -> PurePhysicsModel:
+        """Fit strictly candidate-symmetric query-level regime engine trust ``w_m(q)`` via L-BFGS-B.
+
+        Parameterizes strictly positive, bounded simplex weights:
+            ``u_m(q) = a_m + delta_clip * tanh((B_m @ z_regime(q)) / delta_clip)``
+            ``w_m(q) = min_share + (1 - M * min_share) * softmax_m(u(q))``
+        with exact analytic gradients over one or more ranking groupings (e.g. joint full-query
+        ``("qid",)`` and within-formula ``("qid", "formula")``).
+        """
+        assert_no_forbidden_features(df.columns, context="pure-physics-fit-regime")
+        work_base = add_bilat_forward_column(
+            df,
+            group=("qid",),
+            alpha_bilat=alpha_bilat,
+        )
+        present = tuple(dict.fromkeys(c for c in engine_cols if c in work_base.columns))
+        if len(present) < 2:
+            raise ValueError(f"fit_regime requires >= 2 present engines, got {present}")
+        r_names = tuple(regime_feature_names)
+        m_eng = len(present)
+        d_reg = len(r_names)
+        min_s = min(float(regime_min_share), 0.85 / m_eng)
+        free_m = 1.0 - m_eng * min_s
+
+        if prior_weights is not None and len(prior_weights) == m_eng:
+            pw = np.asarray(prior_weights, dtype=np.float64)
+            pw = pw / max(float(pw.sum()), 1e-12)
+        else:
+            pmap = {
+                "specuni_eff": 0.25,
+                "e2e_score": 0.25,
+                "tc_v3_rag_eff": 0.10,
+                "fwd_v11_family": 0.40,
+                "fwd5_eff": 0.26,
+                "fwd45_eff": 0.14,
+            }
+            pw = np.array([pmap.get(c, 1.0 / m_eng) for c in present], dtype=np.float64)
+            pw = pw / pw.sum()
+
+        p_ex = np.clip((pw - min_s) / max(free_m, 1e-6), 1e-3, 1.0)
+        a_prior = np.log(p_ex)
+        a_prior = a_prior - float(a_prior.mean())
+
+        # Extract query-level regime features ONCE (strictly over qid)
+        F_full = extract_regime_features(work_base, r_names)
+
+        # Build ranking tasks for each requested grouping
+        if group_loss_weights is None:
+            glw = [1.0 / len(groups)] * len(groups)
+        else:
+            s_glw = sum(float(x) for x in group_loss_weights)
+            glw = [float(x) / max(s_glw, 1e-12) for x in group_loss_weights]
+
+        tasks: list[tuple[float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+        for g_cols_raw, task_w in zip(groups, glw, strict=True):
+            g_cols = [c for c in g_cols_raw if c in df.columns]
+            if not g_cols or task_w <= 0.0:
+                continue
+            wk = add_bilat_forward_column(df, group=g_cols, alpha_bilat=alpha_bilat)
+            # Keep rows where at least 2 configured engines are finite (covers partial-coverage slates too)
+            fin_mat = np.column_stack(
+                [wk.select(pl.col(c).is_finite().fill_null(False)).to_series().to_numpy() for c in present]
+            )
+            row_ok = fin_mat.sum(axis=1) >= 2
+            if not row_ok.any():
+                continue
+            wk_f = wk.filter(pl.Series(row_ok))
+            t_f = is_true[row_ok].astype(bool)
+            F_f = F_full[row_ok]
+            fin_f = fin_mat[row_ok]
+
+            # Build standardized engine matrix (with optional partial-coverage alignment to highest-cov ref)
+            z_cols = [z_within_group(wk_f, c, group=g_cols, clip_val=4.5) for c in present]
+            if align_partial_coverage:
+                cnts = [int(fin_f[:, idx].sum()) for idx in range(m_eng)]
+                max_c = max(cnts)
+                ref_i = cnts.index(max_c)
+                ref_fin = fin_f[:, ref_i]
+                ref_val = z_cols[ref_i]
+                for idx in range(m_eng):
+                    if idx == ref_i or cnts[idx] == max_c:
+                        continue
+                    both = fin_f[:, idx] & ref_fin
+                    if not both.any():
+                        continue
+                    wk_al = wk_f.select(*g_cols).with_columns(
+                        pl.Series("__rv", np.where(both, ref_val, np.nan)).fill_nan(None)
+                    )
+                    st_al = wk_al.select(
+                        mu=pl.col("__rv").mean().over(*g_cols).fill_null(0.0).fill_nan(0.0),
+                        sd=pl.col("__rv").std().over(*g_cols).fill_null(1.0).fill_nan(1.0).replace(0.0, 1.0),
+                    )
+                    z_cols[idx] = np.where(
+                        both, st_al["mu"].to_numpy() + st_al["sd"].to_numpy() * z_cols[idx], z_cols[idx]
+                    )
+            Z_f = np.column_stack([np.where(fin_f[:, idx], z_cols[idx], 0.0) for idx in range(m_eng)])
+
+            order = wk_f.select(*g_cols).with_row_index("__pos").sort(g_cols)["__pos"].to_numpy()
+            Z_ord = Z_f[order]
+            fin_ord = fin_f[order]
+            t_ord = t_f[order]
+            q_ord = wk_f["qid"].to_numpy()[order]
+            F_ord = F_f[order]
+            gkeys = wk_f.select(g_cols).to_numpy()[order]
+
+            starts, ends, t_idx, g_w, f_grp = [], [], [], [], []
+            n_o = len(order)
+            i = 0
+            while i < n_o:
+                j = i + 1
+                while j < n_o and np.array_equal(gkeys[j], gkeys[i]):
+                    j += 1
+                if j - i >= 2:
+                    hits = np.flatnonzero(t_ord[i:j])
+                    if len(hits) >= 1:
+                        w_q = 1.0 if query_weights is None else float(query_weights.get(int(q_ord[i]), 0.0))
+                        if w_q > 0.0:
+                            starts.append(i)
+                            ends.append(j)
+                            t_idx.append(int(hits[0]))
+                            g_w.append(w_q)
+                            f_grp.append(F_ord[i])
+                i = j
+            if starts:
+                tasks.append((
+                    task_w,
+                    Z_ord,
+                    fin_ord.astype(np.float64),
+                    np.asarray(starts, dtype=np.int64),
+                    np.asarray(ends, dtype=np.int64),
+                    np.asarray(t_idx, dtype=np.int64),
+                    np.asarray(g_w, dtype=np.float64),
+                    np.asarray(f_grp, dtype=np.float64),
+                ))
+
+        if not tasks:
+            raise ValueError("fit_regime found zero valid training groups")
+
+        d_clip = float(regime_delta_clip)
+
+        def _unpack(params: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+            temp = float(params[0])
+            if fix_bias:
+                a = a_prior.copy()
+                B = params[1:].reshape(m_eng, d_reg) if d_reg > 0 else np.zeros((m_eng, 0), dtype=np.float64)
+            else:
+                a = params[1 : 1 + m_eng]
+                B = (
+                    params[1 + m_eng :].reshape(m_eng, d_reg)
+                    if d_reg > 0
+                    else np.zeros((m_eng, 0), dtype=np.float64)
+                )
+            return temp, a, B
+
+        def obj(params: np.ndarray) -> tuple[float, np.ndarray]:
+            temp, a, B = _unpack(params)
+            loss_tot = 0.0
+            g_temp_tot = 0.0
+            g_a_tot = np.zeros(m_eng, dtype=np.float64)
+            g_B_tot = np.zeros((m_eng, d_reg), dtype=np.float64)
+
+            for task_w, Z_ord, fin_ord, starts_a, ends_a, t_a, w_a, F_grp in tasks:
+                n_g = len(starts_a)
+                # Compute per-group weights W_grp (G, M)
+                raw = F_grp @ B.T if d_reg > 0 else np.zeros((n_g, m_eng), dtype=np.float64)
+                if d_clip > 0.0:
+                    th = np.tanh(raw / d_clip)
+                    delta = d_clip * th
+                    d_delta_draw = 1.0 - th * th
+                else:
+                    delta = raw
+                    d_delta_draw = np.ones_like(raw)
+                u = a[None, :] + delta
+                u = u - u.max(axis=1, keepdims=True)
+                ex = np.exp(u)
+                sm = ex / ex.sum(axis=1, keepdims=True)
+                W_grp = min_s + free_m * sm  # (G, M)
+
+                # Forward pass per group (handles partial finite masks cleanly)
+                total_w = float(w_a.sum())
+                g_u_grp = np.zeros((n_g, m_eng), dtype=np.float64)
+                task_loss = 0.0
+                for g in range(n_g):
+                    s, e = int(starts_a[g]), int(ends_a[g])
+                    t_i = int(t_a[g])
+                    wq = float(w_a[g]) / total_w
+                    wg = W_grp[g]  # (M,)
+                    Zg = Z_ord[s:e]  # (K, M)
+                    Fg = fin_ord[s:e]  # (K, M)
+                    num_k = Zg @ wg  # (K,)
+                    den_k = np.maximum(Fg @ wg, 1e-12)  # (K,)
+                    sc_k = num_k / den_k  # (K,)
+                    seg = temp * sc_k
+                    mx = float(seg.max())
+                    ex_k = np.exp(seg - mx)
+                    z_k = float(ex_k.sum())
+                    p_k = ex_k / z_k
+                    task_loss -= wq * (seg[t_i] - mx - np.log(z_k))
+                    p_k[t_i] -= 1.0
+                    g_seg = wq * p_k  # (K,)
+                    g_temp_tot += task_w * float(np.dot(g_seg, sc_k))
+                    # d(sc_k)/d(wg) = (Zg - sc_k[:, None] * Fg) / den_k[:, None]
+                    g_sc = (task_w * temp) * (g_seg / den_k)  # (K,)
+                    g_wg = Zg.T @ g_sc - Fg.T @ (g_sc * sc_k)  # (M,)
+                    sm_g = sm[g]
+                    g_u_grp[g] = free_m * sm_g * (g_wg - float(np.dot(sm_g, g_wg)))
+
+                loss_tot += task_w * task_loss
+                g_a_tot += g_u_grp.sum(axis=0)
+                if d_reg > 0:
+                    g_raw = g_u_grp * d_delta_draw  # (G, M)
+                    g_B_tot += g_raw.T @ F_grp  # (M, D)
+
+            # L2 priors
+            loss_tot += 0.5 * 0.05 * float((temp - 1.5) ** 2)
+            g_temp_tot += 0.05 * (temp - 1.5)
+            if not fix_bias:
+                da = a - a_prior
+                loss_tot += 0.5 * l2_bias * float(np.dot(da, da))
+                g_a_tot += l2_bias * da
+            if d_reg > 0:
+                loss_tot += 0.5 * l2_regime * float(np.sum(B * B))
+                g_B_tot += l2_regime * B
+
+            if fix_bias:
+                grad = np.concatenate([[g_temp_tot], g_B_tot.ravel()])
+            else:
+                grad = np.concatenate([[g_temp_tot], g_a_tot, g_B_tot.ravel()])
+            return loss_tot, grad
+
+        if fix_bias:
+            x0 = np.concatenate([[1.5], np.zeros(m_eng * d_reg, dtype=np.float64)])
+            bounds = [(0.2, 5.0)] + [(-float(regime_bound), float(regime_bound))] * (m_eng * d_reg)
+        else:
+            x0 = np.concatenate([[1.5], a_prior, np.zeros(m_eng * d_reg, dtype=np.float64)])
+            bounds = (
+                [(0.2, 5.0)]
+                + [(float(ap - bias_bound), float(ap + bias_bound)) for ap in a_prior]
+                + [(-float(regime_bound), float(regime_bound))] * (m_eng * d_reg)
+            )
+
+        res = minimize(obj, x0, method="L-BFGS-B", jac=True, bounds=bounds)
+        _, a_fit, B_fit = _unpack(res.x)
+        # Center a_fit (exact under softmax); preserve B_fit bit-exact because tanh is non-linear.
+        a_fit = a_fit - float(a_fit.mean())
+        ex_a = np.exp(a_fit - a_fit.max())
+        w_base = min_s + free_m * (ex_a / ex_a.sum())
+        return cls(
+            engine_cols=present,
+            weights=tuple(float(v) for v in w_base),
+            alpha_bilat=alpha_bilat,
+            w_su_inv_ortho=w_su_inv_ortho,
+            align_partial_coverage=align_partial_coverage,
+            regime_feature_names=r_names,
+            regime_bias=tuple(float(v) for v in a_fit),
+            regime_weights=tuple(tuple(float(x) for x in row) for row in B_fit),
+            regime_min_share=min_s,
+            regime_delta_clip=d_clip,
         )
 
 
@@ -2483,14 +3307,47 @@ _V11_CANONICAL_ALIASES: dict[str, tuple[str, ...]] = {
     "tc_v3_norag": ("tc_v3_norag", "phys_tc_tta_norag", "phys_tcv2_norag"),
     "tc_v3_rag": ("tc_v3_rag", "phys_tc_v3_rag"),
     "tc_v3_bi": ("tc_v3_bi",),
+    "fwd5_lce_bilat": ("fwd5_lce_bilat", "phys_fwd5_lce_bilat"),
+    "fwd5_stock_bilat": ("fwd5_stock_bilat", "phys_fwd5_stock_bilat"),
     "fwd5_bilat": ("fwd5_bilat", "phys_fwd5_bilat", "phys_fwd40_bilat"),
     "fwd5_ll": ("fwd5_ll", "phys_fwd5_ll", "phys_fwd40_tta_ll"),
+    "fwd5_unmatched": ("fwd5_unmatched", "phys_fwd5_unmatched"),
+    "fwd5_explained": ("fwd5_explained", "phys_fwd5_explained"),
     "fwd45_tta_ll": ("fwd45_tta_ll", "phys_fwd45_tta_ll"),
     "fwd45_stock_ll": ("fwd45_stock_ll", "phys_fwd45_stock_ll"),
     "fwd45_ll": ("fwd45_ll", "phys_fwd45_ll", "phys_fwd45_tta_ll"),
     "e2e_score": ("e2e_score", "phys_e2e_tta"),
     "e2e_p_absent": ("e2e_p_absent",),
     "c1_prob": ("c1_prob",),
+    "su_basin_std": ("su_basin_std",),
+}
+
+_MEAN_AGG_SCORE_COLS: frozenset[str] = frozenset({
+    "specuni_p_absent",
+    "fwd5_unmatched",
+    "fwd5_explained",
+    "su_basin_std",
+})
+
+_REGIME_FEATURE_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
+    "has_na": ("q_has_na",),
+    "has_neg": ("q_has_neg",),
+    "is_dual_pol": ("q_is_dual_pol",),
+    "ce_absent": ("q_ce_absent",),
+    "is_stepped_ce": ("q_is_stepped_ce",),
+    "log_pmz": ("q_pmz",),
+    "heavy_pmz": ("q_pmz",),
+    "log_n_scans": ("q_n_scans",),
+    "log_n_peaks": ("q_n_peaks",),
+    "max_c1_prob": ("c1_prob",),
+    "c1_strong": ("c1_prob",),
+    "su_rag_span": ("specuni_rag",),
+    "tc_rag_span": ("tc_v3_rag",),
+    "rag_activity": ("specuni_rag", "tc_v3_rag"),
+    "fwd5_expl_mean": ("fwd5_explained", "fwd5_unmatched"),
+    "fwd5_expl_top10": ("fwd5_explained", "fwd5_unmatched"),
+    "fwd5_lce_shift": ("fwd5_lce_bilat",),
+    "su_basin_std": ("su_basin_std",),
 }
 
 _ENGINE_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
@@ -2499,8 +3356,8 @@ _ENGINE_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
     "specuni_norag": ("specuni_norag",),
     "tc_v3_rag_eff": ("tc_v3_rag",),
     "tc_v3_norag": ("tc_v3_norag",),
-    "fwd_v11_family": ("fwd5_bilat", "fwd5_ll", "fwd45_tta_ll", "fwd45_ll"),
-    "fwd5_eff": ("fwd5_bilat", "fwd5_ll"),
+    "fwd_v11_family": ("fwd5_lce_bilat", "fwd5_bilat", "fwd5_ll", "fwd45_tta_ll", "fwd45_ll"),
+    "fwd5_eff": ("fwd5_lce_bilat", "fwd5_bilat", "fwd5_ll"),
     "fwd45_eff": ("fwd45_tta_ll", "fwd45_ll"),
     "e2e_score": ("e2e_score",),
     "tc_rag": ("tc_rag", "tc_v3_rag"),
@@ -2508,7 +3365,7 @@ _ENGINE_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
 }
 _ENGINE_REQUIRED_GROUPS: dict[str, tuple[tuple[str, ...], ...]] = {
     # Require BOTH Forward-v5 AND Forward-v4.5 when fwd_v11_family is configured (never silently drop [M+Na]+ Fwd-v4.5!)
-    "fwd_v11_family": (("fwd5_bilat", "fwd5_ll"), ("fwd45_tta_ll", "fwd45_ll")),
+    "fwd_v11_family": (("fwd5_lce_bilat", "fwd5_bilat", "fwd5_ll"), ("fwd45_tta_ll", "fwd45_ll")),
 }
 
 
@@ -2886,6 +3743,25 @@ def score_v11_unify_on_slot_fill(
             work = work.drop(drop_fh)
         work = work.join(fh_tbl, on=["qid", "formula"], how="left", maintain_order="left")
 
+    # Join query-level acquisition features strictly on `qid` (never drop onto NULL non-slate rows!)
+    present_acq = [c for c in REGIME_ACQ_COLS if c in slate.columns]
+    if present_acq:
+        acq_tbl = (
+            slate.select(
+                pl.col("qid").cast(pl.Int64),
+                *[
+                    pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None).alias(c)
+                    for c in present_acq
+                ],
+            )
+            .group_by("qid")
+            .agg([pl.col(c).mean() for c in present_acq])
+        )
+        drop_acq = [c for c in present_acq if c in work.columns]
+        if drop_acq:
+            work = work.drop(drop_acq)
+        work = work.join(acq_tbl, on="qid", how="left", maintain_order="left")
+
     # Join harmonized canonical physics columns by (qid, metric_key) [or (qid, ik14) fallback]
     canon_score_cols = tuple(_V11_CANONICAL_ALIASES.keys())
     present_scores = [c for c in canon_score_cols if c in slate.columns]
@@ -2893,18 +3769,19 @@ def score_v11_unify_on_slot_fill(
         sc_tbl = (
             slate.select("qid", join_key, *[pl.col(c).cast(pl.Float64) for c in present_scores])
             .group_by(["qid", join_key])
-            .agg([pl.col(c).max() for c in present_scores])
+            .agg([pl.col(c).mean() if c in _MEAN_AGG_SCORE_COLS else pl.col(c).max() for c in present_scores])
         )
         drop_sc = [c for c in present_scores if c in work.columns]
         if drop_sc:
             work = work.drop(drop_sc)
         work = work.join(sc_tbl, on=["qid", join_key], how="left", validate="m:1", maintain_order="left")
 
-    # Fail loudly if any configured PurePhysicsModel engine (or required sub-engine) is missing or all-null
+    # Fail loudly if any configured PurePhysicsModel engine (or required sub-engine / regime feature) is missing
     if strict_required_engines:
         missing_engs: list[str] = []
+        reg_active = bundle.pure_physics.has_regime_gating()
         for eng_col, w in zip(bundle.pure_physics.engine_cols, bundle.pure_physics.weights, strict=True):
-            if w <= 0.0:
+            if not reg_active and w <= 0.0:
                 continue
             req_groups = _ENGINE_REQUIRED_GROUPS.get(eng_col)
             if req_groups is not None:
@@ -2923,6 +3800,17 @@ def score_v11_unify_on_slot_fill(
                 )
                 if not has_fin:
                     missing_engs.append(f"{eng_col} (expected any finite in {srcs})")
+        if reg_active:
+            for r_feat in bundle.pure_physics.regime_feature_names:
+                r_srcs = _REGIME_FEATURE_REQUIRED_SOURCES.get(r_feat)
+                if r_srcs is None:
+                    continue
+                has_fin = any(
+                    (s in work.columns and int(work[s].is_finite().fill_null(False).sum()) > 0)
+                    for s in r_srcs
+                )
+                if not has_fin:
+                    missing_engs.append(f"regime:{r_feat} (expected any finite in {r_srcs})")
         if missing_engs:
             raise ValueError(
                 f"v11-Unify serving missing required configured physics engine(s): {missing_engs}. "
