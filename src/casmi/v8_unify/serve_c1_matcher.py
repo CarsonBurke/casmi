@@ -489,6 +489,386 @@ def score_c1_matcher_live(
     return boost_arr, c1_boost, telemetry
 
 
+def inject_specembed_c1_candidates(
+    slate: pl.DataFrame,
+    queries_df: pl.DataFrame,
+    query_store: SpectrumStore,
+    ref_structures: pl.DataFrame,
+    specembed_index_dir: Path,
+    *,
+    specembed_ckpt: Path | None = None,
+    device: torch.device | None = None,
+    query_embeddings: np.ndarray | torch.Tensor | None = None,
+    query_qids: np.ndarray | None = None,
+    max_inject: int = 5,
+    min_cos: float = 0.55,
+    mass_ppm: float = 20.0,
+    mass_min_da: float = 0.01,
+    exclude_keys: set[str] | None = None,
+    exclude_same_lib: bool = False,
+    id_col: str = "qid",
+    use_fp16: bool = True,
+) -> tuple[pl.DataFrame, dict[str, object]]:
+    """Inject up to `max_inject` V4-clean `SpecEmbed-v2` mass-window library candidates into `slate`.
+
+    Queries the precomputed `SpecEmbed-v2` library index (`embeddings.npy` + `keys.parquet`)
+    strictly within `max(mass_ppm ppm, mass_min_da Da)` neutral mass around each query bag's
+    adduct-corrected neutral mass(es), strictly enforces `exclude_keys` (V4 zero-exposure),
+    attaches `c1_se_cos` to both existing and injected rows, and appends up to `max_inject`
+    missing library keys with cosine `>= min_cos` so `build_live_c1_pairs` and downstream
+    physics/C1 scorers evaluate them cleanly.
+    """
+    assert_no_forbidden_features(slate.columns, context="inject-specembed-c1-slate")
+    t0 = time.monotonic()
+    idx_dir = check_unsealed(Path(specembed_index_dir))
+    emb_path = idx_dir / "embeddings.npy"
+    keys_path = idx_dir / "keys.parquet"
+    if not emb_path.is_file() or not keys_path.is_file():
+        raise FileNotFoundError(f"SpecEmbed index missing embeddings.npy or keys.parquet in {idx_dir}")
+
+    if slate.is_empty() or queries_df.is_empty():
+        out_empty = (
+            slate
+            if "c1_se_cos" in slate.columns
+            else slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_se_cos"))
+        )
+        return out_empty, {
+            "wall_s": round(time.monotonic() - t0, 3),
+            "n_queries": 0,
+            "n_injected_rows": 0,
+            "n_injected_qids": 0,
+            "v4_leak_check": 0,
+        }
+
+    q_id_col = id_col if id_col in queries_df.columns else "qid"
+    active_qids = set(int(q) for q in slate[id_col].drop_nulls().unique().to_list())
+    q_sub = queries_df.filter(pl.col(q_id_col).cast(pl.Int64).is_in(sorted(active_qids)))
+    if q_sub.is_empty():
+        out_empty = (
+            slate
+            if "c1_se_cos" in slate.columns
+            else slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_se_cos"))
+        )
+        return out_empty, {
+            "wall_s": round(time.monotonic() - t0, 3),
+            "n_queries": 0,
+            "n_injected_rows": 0,
+            "n_injected_qids": 0,
+            "v4_leak_check": 0,
+        }
+
+    # 1. Obtain L2-normalized float32 query embeddings
+    if query_embeddings is not None:
+        z_arr = (
+            query_embeddings.detach().float().cpu().numpy()
+            if isinstance(query_embeddings, torch.Tensor)
+            else np.asarray(query_embeddings, dtype=np.float32)
+        )
+        if z_arr.ndim != 2:
+            raise ValueError(f"query_embeddings must be 2D (Q, D), got {z_arr.shape}")
+        norms = np.linalg.norm(z_arr, axis=1, keepdims=True)
+        z_q_np = np.where(norms > 1e-8, z_arr / np.maximum(norms, 1e-8), 0.0).astype(np.float32, copy=False)
+        qids_emb = (
+            np.asarray(query_qids, dtype=np.int64)
+            if query_qids is not None
+            else q_sub[q_id_col].cast(pl.Int64).to_numpy()
+        )
+        if len(qids_emb) != z_q_np.shape[0]:
+            raise ValueError(f"query_qids len {len(qids_emb)} != query_embeddings rows {z_q_np.shape[0]}")
+    else:
+        if specembed_ckpt is None:
+            raise ValueError("inject_specembed_c1_candidates requires either query_embeddings or specembed_ckpt")
+        from casmi.analogs_embed import (
+            encode_query_bags_specembed,
+            load_specembed_checkpoint,
+            validate_specembed_index_compatibility,
+        )
+
+        dev = device if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        model, model_meta = load_specembed_checkpoint(check_unsealed(Path(specembed_ckpt)), dev)
+        validate_specembed_index_compatibility(idx_dir, se_ckpt_path=specembed_ckpt, se_model_meta=model_meta)
+        try:
+            q_enc = q_sub.rename({q_id_col: "qid"}) if q_id_col != "qid" else q_sub
+            z_q_t, qids_emb, _ = encode_query_bags_specembed(
+                model, q_enc, query_store, dev, use_fp16=(use_fp16 and dev.type == "cuda")
+            )
+            z_q_np = z_q_t.float().cpu().numpy()
+            del z_q_t
+        finally:
+            del model
+            gc.collect()
+            if dev.type == "cuda":
+                torch.cuda.empty_cache()
+
+    q_emb_idx = {int(q): i for i, q in enumerate(qids_emb.tolist())}
+
+    # 2. Load read-only mmap SpecEmbed library embeddings & mass-indexed structure metadata
+    keys_df = pl.read_parquet(keys_path, columns=["key"]).with_row_index("__emb_idx")
+    emb_mm = np.load(emb_path, mmap_mode="r")
+    if emb_mm.ndim != 2 or emb_mm.shape[0] != keys_df.height:
+        raise ValueError(
+            f"SpecEmbed index shape mismatch: embeddings {tuple(emb_mm.shape)} vs keys {keys_df.height}"
+        )
+    if z_q_np.shape[1] != emb_mm.shape[1]:
+        raise ValueError(f"Query embedding dim {z_q_np.shape[1]} != library index dim {emb_mm.shape[1]}")
+
+    key_col = "key" if "key" in ref_structures.columns else "metric_key"
+    if key_col not in ref_structures.columns or "smiles" not in ref_structures.columns or "mass" not in ref_structures.columns:
+        raise ValueError(
+            f"ref_structures missing required columns (key/metric_key, smiles, mass): {ref_structures.columns}"
+        )
+    has_formula = "formula" in ref_structures.columns
+    has_libs = "libs" in ref_structures.columns
+    st_cols = [
+        pl.col(key_col).cast(pl.String).alias("key"),
+        pl.col("smiles").cast(pl.String),
+        pl.col("mass").cast(pl.Float64),
+    ]
+    if has_formula:
+        st_cols.append(pl.col("formula").cast(pl.String))
+    if has_libs:
+        st_cols.append(pl.col("libs"))
+    st_clean = (
+        ref_structures.select(st_cols)
+        .filter(
+            pl.col("key").is_not_null()
+            & (pl.col("key").str.len_bytes() == 14)
+            & pl.col("smiles").is_not_null()
+            & (pl.col("smiles") != "")
+            & pl.col("mass").is_finite()
+            & (pl.col("mass") > 0.0)
+        )
+        .unique(subset=["key"], keep="first")
+    )
+    excl = set(str(k) for k in exclude_keys) if exclude_keys else set()
+    lib_df = keys_df.join(st_clean, on="key", how="inner")
+    if excl:
+        lib_df = lib_df.filter(~pl.col("key").is_in(pl.Series(sorted(excl), dtype=pl.String).implode()))
+    lib_df = lib_df.sort("mass")
+
+    if lib_df.is_empty():
+        out_empty = (
+            slate
+            if "c1_se_cos" in slate.columns
+            else slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_se_cos"))
+        )
+        return out_empty, {
+            "wall_s": round(time.monotonic() - t0, 3),
+            "n_queries": len(active_qids),
+            "n_injected_rows": 0,
+            "n_injected_qids": 0,
+            "v4_leak_check": 0,
+        }
+
+    lib_masses = lib_df["mass"].to_numpy().astype(np.float64, copy=False)
+    lib_emb_idx = lib_df["__emb_idx"].to_numpy().astype(np.int64, copy=False)
+    lib_keys = lib_df["key"].to_list()
+    lib_smiles = lib_df["smiles"].to_list()
+    lib_formulas = lib_df["formula"].to_list() if has_formula else [""] * len(lib_keys)
+    lib_libs_list = lib_df["libs"].to_list() if (exclude_same_lib and has_libs) else None
+
+    # 3. Compute per-query neutral masses (and optional query library set)
+    qmeta = query_store.meta
+    q_adducts = qmeta["adduct"].cast(pl.String).to_list()
+    q_pmz = np.asarray(query_store.precursor_mz, dtype=np.float64)
+    q_libs_col = (
+        qmeta["lib"].cast(pl.String).replace(LIB_ALIASES).to_list()
+        if (exclude_same_lib and "lib" in qmeta.columns)
+        else None
+    )
+    ad_offsets = _adduct_neutral_offsets(qmeta["adduct"].cast(pl.String))
+    n_store = len(query_store)
+
+    q_neus_by_qid: dict[int, list[float]] = {}
+    q_libs_by_qid: dict[int, set[str]] = {}
+    for q_val, sps in q_sub.select(pl.col(q_id_col).cast(pl.Int64), "spectra").iter_rows():
+        qi = int(q_val)
+        if qi not in q_emb_idx or not sps:
+            continue
+        neus: list[float] = []
+        qlibs: set[str] = set()
+        for r in sps:
+            if r is None:
+                continue
+            ri = int(r)
+            if 0 <= ri < n_store:
+                pm = float(q_pmz[ri])
+                off = ad_offsets.get(str(q_adducts[ri] or ""))
+                if np.isfinite(pm) and pm > 0.0 and off is not None:
+                    nm = pm + off
+                    if nm > 0.0 and not any(abs(nm - prev) <= 1e-3 for prev in neus):
+                        neus.append(nm)
+                if q_libs_col is not None and q_libs_col[ri] is not None:
+                    qlibs.add(str(q_libs_col[ri]))
+        if neus:
+            q_neus_by_qid[qi] = neus
+            if qlibs:
+                q_libs_by_qid[qi] = qlibs
+
+    # 4. Existing (qid, key) membership for deduplication & existing-row c1_se_cos attachment
+    has_mk = "metric_key" in slate.columns
+    has_ik = "ik14" in slate.columns
+    existing_keys_by_q: dict[int, set[str]] = {}
+    sel_existing = [pl.col(id_col).cast(pl.Int64).alias("__q")]
+    if has_mk:
+        sel_existing.append(pl.col("metric_key").cast(pl.String).alias("__mk"))
+    if has_ik:
+        sel_existing.append(pl.col("ik14").cast(pl.String).alias("__ik"))
+    for row_t in slate.select(sel_existing).iter_rows():
+        qi = int(row_t[0])
+        s_set = existing_keys_by_q.setdefault(qi, set())
+        for kv in row_t[1:]:
+            if kv:
+                s_set.add(str(kv))
+
+    # 5. Narrow mass-window SpecEmbed-v2 cosine search per query
+    inj_rows: list[tuple[int, str, str, str, float]] = []
+    existing_cos_rows: list[tuple[int, str, float]] = []
+    n_injected_qids = 0
+    v4_leaks = 0
+    ppm_frac = float(mass_ppm) * 1e-6
+    min_da_f = float(mass_min_da)
+    min_cos_f = float(min_cos)
+    cap_inj = max(0, int(max_inject))
+
+    for qi in sorted(q_neus_by_qid.keys()):
+        zq = z_q_np[q_emb_idx[qi]]
+        if not np.isfinite(zq).all() or float(np.dot(zq, zq)) <= 1e-12:
+            continue
+        pos_chunks: list[np.ndarray] = []
+        for nm in q_neus_by_qid[qi]:
+            tol = max(ppm_frac * nm, min_da_f)
+            lo = int(np.searchsorted(lib_masses, nm - tol, side="left"))
+            hi = int(np.searchsorted(lib_masses, nm + tol, side="right"))
+            if hi > lo:
+                pos_chunks.append(np.arange(lo, hi, dtype=np.int64))
+        if not pos_chunks:
+            continue
+        pos = pos_chunks[0] if len(pos_chunks) == 1 else np.unique(np.concatenate(pos_chunks))
+        z_sub = np.asarray(emb_mm[lib_emb_idx[pos]], dtype=np.float32)
+        sims = z_sub @ zq
+
+        ex_set = existing_keys_by_q.get(qi, set())
+        qlibs = q_libs_by_qid.get(qi, set()) if exclude_same_lib else set()
+        new_cands: list[tuple[float, str, str, str]] = []
+        for p_i, sim_v in zip(pos.tolist(), sims.tolist(), strict=True):
+            if not np.isfinite(sim_v):
+                continue
+            k_str = lib_keys[p_i]
+            if k_str in ex_set:
+                if sim_v > 0.0:
+                    existing_cos_rows.append((qi, k_str, float(sim_v)))
+                continue
+            if sim_v < min_cos_f or cap_inj == 0:
+                continue
+            if excl and k_str in excl:
+                v4_leaks += 1
+                continue
+            if qlibs and lib_libs_list is not None:
+                r_libs = lib_libs_list[p_i]
+                if r_libs:
+                    norm_r = {LIB_ALIASES.get(str(x), str(x)) for x in r_libs if x is not None}
+                    if norm_r and norm_r.issubset(qlibs):
+                        continue
+            new_cands.append((float(sim_v), k_str, lib_smiles[p_i], lib_formulas[p_i] or ""))
+
+        if new_cands:
+            new_cands.sort(key=lambda t: (-t[0], t[1]))
+            chosen = new_cands[:cap_inj]
+            n_injected_qids += 1
+            for sim_v, k_str, smi_str, form_str in chosen:
+                if excl and k_str in excl:
+                    v4_leaks += 1
+                    continue
+                inj_rows.append((qi, k_str, smi_str, form_str, sim_v))
+
+    if v4_leaks > 0:
+        raise RuntimeError(f"V4 leak violation in inject_specembed_c1_candidates: {v4_leaks} excluded keys leaked")
+
+    # 6. Attach c1_se_cos onto existing slate rows
+    base = slate.drop("c1_se_cos") if "c1_se_cos" in slate.columns else slate
+    if existing_cos_rows:
+        cos_df = (
+            pl.DataFrame(
+                existing_cos_rows,
+                schema={id_col: pl.Int64, "__se_key": pl.String, "__se_cos": pl.Float64},
+                orient="row",
+            )
+            .group_by([id_col, "__se_key"])
+            .agg(pl.col("__se_cos").max())
+        )
+        base_idx = base.with_row_index("__se_ridx")
+        if has_mk and has_ik:
+            c_mk = (
+                base_idx.select("__se_ridx", pl.col(id_col).cast(pl.Int64), pl.col("metric_key").cast(pl.String).alias("__se_key"))
+                .join(cos_df, on=[id_col, "__se_key"], how="left", maintain_order="left")["__se_cos"]
+            )
+            c_ik = (
+                base_idx.select("__se_ridx", pl.col(id_col).cast(pl.Int64), pl.col("ik14").cast(pl.String).alias("__se_key"))
+                .join(cos_df, on=[id_col, "__se_key"], how="left", maintain_order="left")["__se_cos"]
+            )
+            se_col = pl.DataFrame({"a": c_mk, "b": c_ik}).select(pl.coalesce("a", "b").fill_null(0.0))["a"].rename("c1_se_cos")
+            base = base.with_columns(se_col)
+        else:
+            kcol = "metric_key" if has_mk else "ik14"
+            c_al = (
+                base_idx.select(pl.col(id_col).cast(pl.Int64), pl.col(kcol).cast(pl.String).alias("__se_key"))
+                .join(cos_df, on=[id_col, "__se_key"], how="left", maintain_order="left")["__se_cos"]
+                .fill_null(0.0)
+                .rename("c1_se_cos")
+            )
+            base = base.with_columns(c_al)
+    else:
+        base = base.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_se_cos"))
+
+    # 7. Append schema-aligned injected rows
+    if inj_rows:
+        n_inj = len(inj_rows)
+        inj_data: dict[str, pl.Series] = {}
+        max_existing_row = int(base["row"].max() or -1) if "row" in base.columns and base.height > 0 else -1
+        for col_name, dtype in base.schema.items():
+            if col_name == id_col:
+                inj_data[col_name] = pl.Series(col_name, [r[0] for r in inj_rows], dtype=dtype)
+            elif col_name == "smiles":
+                inj_data[col_name] = pl.Series(col_name, [r[2] for r in inj_rows], dtype=dtype)
+            elif col_name in ("ik14", "metric_key"):
+                inj_data[col_name] = pl.Series(col_name, [r[1] for r in inj_rows], dtype=dtype)
+            elif col_name == "formula":
+                inj_data[col_name] = pl.Series(col_name, [r[3] for r in inj_rows], dtype=dtype)
+            elif col_name in ("member", "is_member", "in_library"):
+                inj_data[col_name] = pl.Series(col_name, [True] * n_inj, dtype=dtype)
+            elif col_name in ("written", "generated", "hyp", "is_edit", "is_written"):
+                inj_data[col_name] = pl.Series(col_name, [False] * n_inj, dtype=dtype)
+            elif col_name == "c1_se_cos":
+                inj_data[col_name] = pl.Series(col_name, [r[4] for r in inj_rows], dtype=pl.Float64)
+            elif col_name == "row":
+                inj_data[col_name] = pl.Series(
+                    col_name,
+                    [max_existing_row + 1 + idx for idx in range(n_inj)],
+                    dtype=dtype,
+                )
+            else:
+                inj_data[col_name] = pl.Series(col_name, [None] * n_inj, dtype=dtype)
+        inj_df = pl.DataFrame(inj_data)
+        out_slate = pl.concat([base, inj_df], how="vertical")
+    else:
+        out_slate = base
+
+    telemetry: dict[str, object] = {
+        "wall_s": round(time.monotonic() - t0, 3),
+        "n_queries": len(q_neus_by_qid),
+        "n_injected_rows": len(inj_rows),
+        "n_injected_qids": n_injected_qids,
+        "mean_injected_per_q": round(len(inj_rows) / max(1, len(q_neus_by_qid)), 4),
+        "max_inject": cap_inj,
+        "min_cos": min_cos_f,
+        "mass_ppm": float(mass_ppm),
+        "mass_min_da": min_da_f,
+        "v4_leak_check": v4_leaks,
+    }
+    return out_slate, telemetry
+
+
 def build_live_c1_store(
     ckpt_path: Path,
     mat_slate: pl.DataFrame,
@@ -505,6 +885,10 @@ def build_live_c1_store(
     allow_cross_polarity: bool = True,
     id_col: str = "qid",
     min_prob: float = 0.0,
+    margin_gate: bool = False,
+    margin_min_prob: float = 0.50,
+    margin_min_gap: float = 0.15,
+    margin_min_peaks: int = 3,
     precomputed_pairs: pl.DataFrame | None = None,
     precomputed_pair_stats: dict | None = None,
     c1_mapped_out: list[pl.DataFrame] | None = None,
@@ -618,7 +1002,15 @@ def build_live_c1_store(
         if not c1_mapped.is_empty():
             if c1_mapped_out is not None:
                 c1_mapped_out.append(c1_mapped)
-            store = C1CandidateStore.from_dataframe(c1_mapped, id_col=id_col, min_prob=min_prob)
+            store = C1CandidateStore.from_dataframe(
+                c1_mapped,
+                id_col=id_col,
+                min_prob=min_prob,
+                margin_gate=margin_gate,
+                margin_min_prob=margin_min_prob,
+                margin_min_gap=margin_min_gap,
+                margin_min_peaks=margin_min_peaks,
+            )
             probs = c1_mapped["c1_prob"].to_numpy()
             n_ge_050 = int((probs >= 0.50).sum())
             n_ge_070 = int((probs >= 0.70).sum())
@@ -631,6 +1023,10 @@ def build_live_c1_store(
         "arch": meta.get("arch"),
         "model": meta,
         "min_prob": float(min_prob),
+        "margin_gate": bool(margin_gate),
+        "margin_min_prob": float(margin_min_prob),
+        "margin_min_gap": float(margin_min_gap),
+        "margin_min_peaks": int(margin_min_peaks),
         "n_cand_bags": int(c1_df.height),
         "n_mapped_rows": n_mapped,
         "n_active_c1": n_active,

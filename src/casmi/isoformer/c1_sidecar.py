@@ -51,6 +51,10 @@ class C1CandidateStore:
         *,
         id_col: str = "bag_id",
         min_prob: float = 0.0,
+        margin_gate: bool = False,
+        margin_min_prob: float = 0.50,
+        margin_min_gap: float = 0.15,
+        margin_min_peaks: int = 3,
     ) -> C1CandidateStore:
         if df.is_empty():
             return cls.empty()
@@ -87,7 +91,36 @@ class C1CandidateStore:
         nm = np.maximum(agg["_nm"].to_numpy().astype(np.float32), 0.0)
         pol = np.clip(agg["_pol"].to_numpy().astype(np.float32), 0.0, 1.0)
         p_thr = float(min_prob)
-        has_m = (nm >= 1.0) & (prob >= p_thr if p_thr > 0.0 else prob > 0.0)
+        if margin_gate:
+            # Compute per-bag leave-one-out maximum probability (handles ties & singleton bags cleanly)
+            ids_arr = keys[:, 0]
+            other_max = np.zeros(len(keys), dtype=np.float32)
+            i = 0
+            n_k = len(keys)
+            while i < n_k:
+                j = i + 1
+                bi = ids_arr[i]
+                while j < n_k and ids_arr[j] == bi:
+                    j += 1
+                if j - i >= 2:
+                    seg = prob[i:j]
+                    top_pos = int(np.argmax(seg))
+                    top_val = float(seg[top_pos])
+                    # Second highest across all other rows in this bag
+                    second_val = float(np.max(np.delete(seg, top_pos)))
+                    other_max[i:j] = top_val
+                    other_max[i + top_pos] = second_val
+                i = j
+            uncond_thr = p_thr if p_thr > 0.0 else 0.80
+            uncond_ok = (nm >= 1.0) & (prob >= uncond_thr)
+            margin_ok = (
+                (nm >= float(margin_min_peaks))
+                & (prob >= float(margin_min_prob))
+                & ((prob - other_max) >= float(margin_min_gap))
+            )
+            has_m = uncond_ok | margin_ok
+        else:
+            has_m = (nm >= 1.0) & (prob >= p_thr if p_thr > 0.0 else prob > 0.0)
         feats = np.zeros((len(keys), C1_FEATURES), dtype=np.float32)
         feats[has_m, 0] = logit[has_m]
         feats[has_m, 1] = prob[has_m]
@@ -97,8 +130,26 @@ class C1CandidateStore:
         return cls(keys, feats)
 
     @classmethod
-    def load(cls, path: Path, *, id_col: str = "bag_id", min_prob: float = 0.0) -> C1CandidateStore:
-        return cls.from_dataframe(pl.read_parquet(path), id_col=id_col, min_prob=min_prob)
+    def load(
+        cls,
+        path: Path,
+        *,
+        id_col: str = "bag_id",
+        min_prob: float = 0.0,
+        margin_gate: bool = False,
+        margin_min_prob: float = 0.50,
+        margin_min_gap: float = 0.15,
+        margin_min_peaks: int = 3,
+    ) -> C1CandidateStore:
+        return cls.from_dataframe(
+            pl.read_parquet(path),
+            id_col=id_col,
+            min_prob=min_prob,
+            margin_gate=margin_gate,
+            margin_min_prob=margin_min_prob,
+            margin_min_gap=margin_min_gap,
+            margin_min_peaks=margin_min_peaks,
+        )
 
     def assemble(self, bag_ids: np.ndarray, cand_rows: np.ndarray) -> torch.Tensor:
         """Assemble `(B, K, 5)` float32 C1 feature tensor for `(bag_ids[b], cand_rows[b, k])`."""

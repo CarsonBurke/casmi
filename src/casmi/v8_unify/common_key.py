@@ -179,6 +179,8 @@ _PHYSICS_MAX_COLS: tuple[str, ...] = (
     "fwd40_bilat",
     "fwd40_ll",
     "c1_prob",
+    "c1_max_n_matched",
+    "c1_se_cos",
     "fh_logp",
     "fh_prob",
     "f0",
@@ -523,6 +525,11 @@ def extract_query_novelty_inputs(
     p_phys_joint: np.ndarray,
     u_member: np.ndarray,
     query_meta: pl.DataFrame | None = None,
+    c1_margin_gate: bool = False,
+    c1_min_prob: float = 0.80,
+    c1_margin_min_prob: float = 0.50,
+    c1_margin_min_gap: float = 0.15,
+    c1_margin_min_peaks: int = 3,
 ) -> pl.DataFrame:
     """Extract per-query best-DB-member absolute spectral-fit signals, margins, and context."""
     work = common_slots.with_columns(
@@ -586,11 +593,49 @@ def extract_query_novelty_inputs(
         __pq_sd=pl.col("__pq").head(25).std().fill_null(1.0).replace(0.0, 1.0),
     )
 
+    # Second-best C1 probability and top-1 matched peak count for margin-gated C1 acceptance
+    has_c1_peaks = "c1_max_n_matched" in mem.columns
+    if "c1_prob" in mem.columns:
+        c1_sort_cols = ["qid", "__c1_p_clean"] + (["__c1_nm_clean"] if has_c1_peaks else [])
+        c1_sort_desc = [False, True] + ([True] if has_c1_peaks else [])
+        c1_work = mem.with_columns(
+            pl.when(pl.col("c1_prob").cast(pl.Float64).is_finite())
+            .then(pl.col("c1_prob").cast(pl.Float64))
+            .otherwise(None)
+            .alias("__c1_p_clean"),
+            *(
+                [
+                    pl.when(pl.col("c1_max_n_matched").cast(pl.Float64).is_finite())
+                    .then(pl.col("c1_max_n_matched").cast(pl.Float64))
+                    .otherwise(0.0)
+                    .alias("__c1_nm_clean")
+                ]
+                if has_c1_peaks
+                else []
+            ),
+        ).sort(c1_sort_cols, descending=c1_sort_desc, nulls_last=True)
+        q_c1_aggs: list[pl.Expr] = [
+            pl.col("__c1_p_clean").slice(1, 1).first().fill_null(0.0).alias("second_c1_prob"),
+        ]
+        if has_c1_peaks:
+            q_c1_aggs.append(pl.col("__c1_nm_clean").first().fill_null(0.0).alias("best_c1_n_matched"))
+        else:
+            q_c1_aggs.append(pl.lit(None, dtype=pl.Float64).alias("best_c1_n_matched"))
+        q_c1 = c1_work.group_by("qid", maintain_order=True).agg(q_c1_aggs)
+    else:
+        q_c1 = pl.DataFrame(
+            {
+                "qid": pl.Series([], dtype=pl.Int64),
+                "second_c1_prob": pl.Series([], dtype=pl.Float64),
+                "best_c1_n_matched": pl.Series([], dtype=pl.Float64),
+            }
+        )
+
     q_parts = [work.select(pl.col("qid").cast(pl.Int64))]
     if query_meta is not None and not query_meta.is_empty() and "qid" in query_meta.columns:
         q_parts.append(query_meta.select(pl.col("qid").cast(pl.Int64)))
     q_all = pl.concat(q_parts, how="vertical").unique().sort("qid")
-    q_df = q_all.join(q_u, on="qid", how="left").join(q_p, on="qid", how="left")
+    q_df = q_all.join(q_u, on="qid", how="left").join(q_p, on="qid", how="left").join(q_c1, on="qid", how="left")
 
     if query_meta is not None:
         meta_cols = [c for c in ("query_mass", "median_peaks", "scans") if c in query_meta.columns]
@@ -606,13 +651,30 @@ def extract_query_novelty_inputs(
         else:
             q_df = q_df.with_columns(pl.col(col).cast(pl.Float64).fill_nan(None).fill_null(default).alias(col))
 
+    c1_uncond = pl.col("best_c1_prob") >= float(c1_min_prob)
+    if c1_margin_gate:
+        c1_gap_ok = (pl.col("best_c1_prob") - pl.col("second_c1_prob").fill_null(0.0).fill_nan(0.0)) >= float(
+            c1_margin_min_gap
+        )
+        c1_peaks_ok = (
+            pl.col("best_c1_n_matched").fill_null(0.0) >= float(c1_margin_min_peaks)
+            if has_c1_peaks
+            else pl.lit(True)
+        )
+        c1_pass_expr = c1_uncond | (
+            (pl.col("best_c1_prob") >= float(c1_margin_min_prob)) & c1_gap_ok & c1_peaks_ok
+        )
+    else:
+        c1_pass_expr = c1_uncond
+
     return q_df.with_columns(
         n_members=pl.col("n_members").fill_null(0).cast(pl.Float64),
         n_formulas=pl.col("n_formulas").fill_null(1).cast(pl.Float64),
+        second_c1_prob=pl.col("second_c1_prob").fill_null(0.0).fill_nan(0.0),
         u_m1_margin_z=((pl.col("__um1") - pl.col("__um2")) / pl.col("__um_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
         pq_m1_margin_z=((pl.col("__pq1") - pl.col("__pq2")) / pl.col("__pq_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
         c1_m1_prob=(
-            pl.when(pl.col("best_c1_prob") >= 0.80)
+            pl.when(c1_pass_expr)
             .then(pl.col("best_c1_prob").clip(0.0, 1.0))
             .otherwise(0.0)
             .fill_null(0.0)
@@ -915,6 +977,11 @@ def _compute_route_tables(
     w_fh_gap: float = 0.281,
     top_k_sd: int = 25,
     rag_free_novelty: bool = False,
+    c1_margin_gate: bool = False,
+    c1_min_prob: float = 0.80,
+    c1_margin_min_prob: float = 0.50,
+    c1_margin_min_gap: float = 0.15,
+    c1_margin_min_peaks: int = 3,
 ) -> tuple[pl.DataFrame, dict[str, np.ndarray], dict[str, float]]:
     """Run Arm1 (wf ordering + cf margin scale), compute uncorrupted mbase, and extract aligned query signals.
 
@@ -1076,7 +1143,17 @@ def _compute_route_tables(
             )
             hm_nov = np.where(mh_nov, hm_nov_fb, hm_nov)
         pq_nov_arr = mod_nov["__p_phys_q"].cast(pl.Float64).fill_nan(None).to_numpy()
-        qnov_in = extract_query_novelty_inputs(common_slots, p_phys_joint=pq_nov_arr, u_member=um_gap_nov, query_meta=query_meta)
+        qnov_in = extract_query_novelty_inputs(
+            common_slots,
+            p_phys_joint=pq_nov_arr,
+            u_member=um_gap_nov,
+            query_meta=query_meta,
+            c1_margin_gate=c1_margin_gate,
+            c1_min_prob=c1_min_prob,
+            c1_margin_min_prob=c1_margin_min_prob,
+            c1_margin_min_gap=c1_margin_min_gap,
+            c1_margin_min_peaks=c1_margin_min_peaks,
+        )
         work = mod_nov.with_columns(
             pl.Series("__ord", um_ord_nov, dtype=pl.Float64).fill_nan(None),
             pl.Series("__hm", hm_nov, dtype=pl.Float64).fill_nan(None),
@@ -1087,7 +1164,17 @@ def _compute_route_tables(
         tc_col = "tc_v3_norag" if "tc_v3_norag" in work.columns else None
     else:
         pq_arr = mod_wf["__p_phys_q"].cast(pl.Float64).fill_nan(None).to_numpy()
-        qnov_in = extract_query_novelty_inputs(common_slots, p_phys_joint=pq_arr, u_member=um_gap, query_meta=query_meta)
+        qnov_in = extract_query_novelty_inputs(
+            common_slots,
+            p_phys_joint=pq_arr,
+            u_member=um_gap,
+            query_meta=query_meta,
+            c1_margin_gate=c1_margin_gate,
+            c1_min_prob=c1_min_prob,
+            c1_margin_min_prob=c1_margin_min_prob,
+            c1_margin_min_gap=c1_margin_min_gap,
+            c1_margin_min_peaks=c1_margin_min_peaks,
+        )
         work = mod_wf.with_columns(
             pl.Series("__ord", um_ord, dtype=pl.Float64).fill_nan(None),
             pl.Series("__hm", hm_eff, dtype=pl.Float64).fill_nan(None),
@@ -1178,16 +1265,58 @@ def _compute_route_tables(
         else pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64), "mem_ent": pl.Series([], dtype=pl.Float64)})
     )
 
+    # Optional calibrated IsoDiff-v2 cross-channel scalar: max_hyp(iso_gate * iso_delta) - max_mem(iso_gate * iso_delta)
+    if "iso_delta" in common_slots.columns:
+        if "iso_gate" in common_slots.columns:
+            iso_gd_expr = (
+                pl.when(
+                    pl.col("iso_delta").cast(pl.Float64).is_finite()
+                    & pl.col("iso_gate").cast(pl.Float64).is_finite()
+                )
+                .then(pl.col("iso_gate").cast(pl.Float64) * pl.col("iso_delta").cast(pl.Float64))
+                .otherwise(None)
+                .alias("__iso_gd")
+            )
+        else:
+            iso_gd_expr = (
+                pl.when(pl.col("iso_delta").cast(pl.Float64).is_finite())
+                .then(pl.col("iso_delta").cast(pl.Float64))
+                .otherwise(None)
+                .alias("__iso_gd")
+            )
+        iso_q_df = (
+            common_slots.select(pl.col("qid").cast(pl.Int64), pl.Series("__is_m_iso", is_m), iso_gd_expr)
+            .group_by("qid")
+            .agg(
+                __iso_mem_max=pl.col("__iso_gd").filter(pl.col("__is_m_iso")).max(),
+                __iso_hyp_max=pl.col("__iso_gd").filter(~pl.col("__is_m_iso")).max(),
+            )
+            .with_columns(
+                iso_hyp_vs_mem_delta=(
+                    pl.when(pl.col("__iso_hyp_max").is_finite() & pl.col("__iso_mem_max").is_finite())
+                    .then((pl.col("__iso_hyp_max") - pl.col("__iso_mem_max")).clip(-4.0, 4.0))
+                    .otherwise(0.0)
+                )
+            )
+            .select("qid", "iso_hyp_vs_mem_delta")
+        )
+    else:
+        iso_q_df = pl.DataFrame(
+            {"qid": pl.Series([], dtype=pl.Int64), "iso_hyp_vs_mem_delta": pl.Series([], dtype=pl.Float64)}
+        )
+
     q_df = (
         qnov_in.join(g_q_df, on="qid", how="left")
         .join(ent_df, on="qid", how="left")
         .join(qsd, on="qid", how="left")
         .join(m_agg, on="qid", how="left")
         .join(h1_top, on="qid", how="left")
+        .join(iso_q_df, on="qid", how="left")
         .with_columns(
             n_hyps=pl.col("n_hyps").fill_null(0).cast(pl.Float64),
             g_c2=pl.col("g_c2").fill_null(0.5).fill_nan(0.5),
             mem_ent=pl.col("mem_ent").fill_null(0.0).fill_nan(0.0),
+            iso_hyp_vs_mem_delta=pl.col("iso_hyp_vs_mem_delta").fill_null(0.0).fill_nan(0.0),
             s2_m1_margin_z=((pl.col("s2_1") - pl.col("s2_2")) / pl.col("s2_top_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
             h1_mbase_lvl=((pl.col("h1_mb") / 3.0) + 1.0).clip(-3.0, 3.0).fill_null(-1.5).fill_nan(-1.5),
             h1_vs_m1_pq=(pl.col("h1_pq") - pl.col("m1_pq")).clip(-3.0, 3.0).fill_null(-1.0).fill_nan(-1.0),
@@ -1424,13 +1553,23 @@ class CommonKeyPosteriorModel:
     top_k_sd: int = 25
     k_norm: int = 25
     rag_free_novelty: bool = False
+    c1_margin_gate: bool = False
+    c1_min_prob: float = 0.80
+    c1_margin_min_prob: float = 0.50
+    c1_margin_min_gap: float = 0.15
+    c1_margin_min_peaks: int = 3
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> CommonKeyPosteriorModel:
-        return cls(**{k: tuple(v) if isinstance(v, list) else v for k, v in d.items()})
+        valid = {
+            k: tuple(v) if isinstance(v, list) else v
+            for k, v in d.items()
+            if k in cls.__dataclass_fields__
+        }
+        return cls(**valid)
 
     def predict_query_absence(
         self,
@@ -1536,6 +1675,11 @@ class CommonKeyPosteriorModel:
             w_fh_gap=self.w_fh_gap,
             top_k_sd=self.top_k_sd,
             rag_free_novelty=self.rag_free_novelty,
+            c1_margin_gate=self.c1_margin_gate,
+            c1_min_prob=self.c1_min_prob,
+            c1_margin_min_prob=self.c1_margin_min_prob,
+            c1_margin_min_gap=self.c1_margin_min_gap,
+            c1_margin_min_peaks=self.c1_margin_min_peaks,
         )
         log_post, q_pred = self.score_from_tables(common_slots, q_df, rdict, novelty_model)
         return log_post, q_pred, a1_diag
@@ -1563,6 +1707,11 @@ class CommonKeyPosteriorModel:
         top_k_sd: int = 25,
         k_norm: int = 25,
         rag_free_novelty: bool = False,
+        c1_margin_gate: bool = False,
+        c1_min_prob: float = 0.80,
+        c1_margin_min_prob: float = 0.50,
+        c1_margin_min_gap: float = 0.15,
+        c1_margin_min_peaks: int = 3,
     ) -> CommonKeyPosteriorModel:
         """Fit conditional route models and board-weighted monotone absence classifier strictly on training folds."""
         tau_m, gamma_m = _fit_conditional_route(
@@ -1638,6 +1787,11 @@ class CommonKeyPosteriorModel:
             top_k_sd=top_k_sd,
             k_norm=k_norm,
             rag_free_novelty=bool(rag_free_novelty),
+            c1_margin_gate=bool(c1_margin_gate),
+            c1_min_prob=float(c1_min_prob),
+            c1_margin_min_prob=float(c1_margin_min_prob),
+            c1_margin_min_gap=float(c1_margin_min_gap),
+            c1_margin_min_peaks=int(c1_margin_min_peaks),
         )
 
     @classmethod
@@ -1652,6 +1806,7 @@ class CommonKeyPosteriorModel:
         query_meta: pl.DataFrame | None = None,
         protocol_meta: pl.DataFrame | None = None,
         board_cfg: BoardGateConfig = DEFAULT_BOARD_CFG,
+        abs_feature_names: Sequence[str] = DEFAULT_ABSENCE_FEATURES,
         c3_slate_prior: float = 0.12,
         gamma_h_floor: float = 0.80,
         l2_abs: float = 0.005,
@@ -1660,6 +1815,11 @@ class CommonKeyPosteriorModel:
         w_phys_q_gap: float = 0.36,
         w_fh_gap: float = 0.281,
         rag_free_novelty: bool = False,
+        c1_margin_gate: bool = False,
+        c1_min_prob: float = 0.80,
+        c1_margin_min_prob: float = 0.50,
+        c1_margin_min_gap: float = 0.15,
+        c1_margin_min_peaks: int = 3,
     ) -> tuple[ConformalNoveltyModel, CommonKeyPosteriorModel]:
         """Fit ``ConformalNoveltyModel`` and ``CommonKeyPosteriorModel`` jointly on training folds."""
         q_df, rdict, _ = _compute_route_tables(
@@ -1672,6 +1832,11 @@ class CommonKeyPosteriorModel:
             w_phys_q_gap=w_phys_q_gap,
             w_fh_gap=w_fh_gap,
             rag_free_novelty=rag_free_novelty,
+            c1_margin_gate=c1_margin_gate,
+            c1_min_prob=c1_min_prob,
+            c1_margin_min_prob=c1_margin_min_prob,
+            c1_margin_min_gap=c1_margin_min_gap,
+            c1_margin_min_peaks=c1_margin_min_peaks,
         )
         tr_qids = set(owners["qid"].to_list())
         nov = ConformalNoveltyModel.fit(
@@ -1690,6 +1855,7 @@ class CommonKeyPosteriorModel:
             nov,
             protocol_meta=protocol_meta,
             board_cfg=board_cfg,
+            abs_feature_names=abs_feature_names,
             c3_slate_prior=c3_slate_prior,
             gamma_h_floor=gamma_h_floor,
             l2_abs=l2_abs,
@@ -1698,6 +1864,11 @@ class CommonKeyPosteriorModel:
             w_phys_q_gap=w_phys_q_gap,
             w_fh_gap=w_fh_gap,
             rag_free_novelty=rag_free_novelty,
+            c1_margin_gate=c1_margin_gate,
+            c1_min_prob=c1_min_prob,
+            c1_margin_min_prob=c1_margin_min_prob,
+            c1_margin_min_gap=c1_margin_min_gap,
+            c1_margin_min_peaks=c1_margin_min_peaks,
         )
         return nov, post
 
@@ -1718,6 +1889,10 @@ class IsoDiffArbitrationConfig:
     protect_c1: bool = True
     c1_min_prob: float = 0.80
     ckpt_tag: str = ""
+    within_channel: bool = False
+    cross_channel_min_pi: float | None = None
+    cross_channel_min_gate: float = 0.85
+    ce0_scale: float = 1.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -1780,6 +1955,8 @@ def apply_isodiff_v2_arbitration(
     common_slots: pl.DataFrame,
     base_log_post: np.ndarray,
     cfg: IsoDiffArbitrationConfig | None,
+    *,
+    q_pred: pl.DataFrame | None = None,
 ) -> tuple[np.ndarray, dict[str, object]]:
     """Apply mass-preserving Top-8 same-formula IsoDiff-v2 arbitration to CommonKey log-posteriors.
 
@@ -1789,6 +1966,15 @@ def apply_isodiff_v2_arbitration(
         `M_8 = sum_{k in S_8} P_0(k | S)` and total probability `sum_k P(k | S) + P_outside(S) == 1.0`.
       - ``"slot_reorder"``: permutes the exact multiset of `base_log_post[S_8]` values by
         `base_log_post[S_8] + alpha * d[S_8]` (also strictly mass-preserving).
+
+    Channel factoring & cross-channel gating:
+      - ``within_channel=True`` (with ``cross_channel_min_pi=None``): partitions `S_8` into
+        `S_8 ∩ is_member` and `S_8 ∩ ~is_member` and arbitrates each channel subset separately,
+        preserving exact per-channel mass (`M_8` and `H_8`) and `pi_slate(q)` to 0.0 ULP.
+      - ``cross_channel_min_pi is not None``: permits pooled cross-channel flips ONLY on queries
+        where `pi_slate(q) >= cross_channel_min_pi` AND `iso_gate(q) >= cross_channel_min_gate`;
+        all other queries are arbitrated strictly within-channel.
+      - ``ce0_scale != 1.0``: scales `alpha` by `ce0_scale` on 0%-CE queries (`q_ce_absent >= 0.5`).
     """
     lp = np.asarray(base_log_post, dtype=np.float64).copy()
     if cfg is None or not cfg.enabled or float(cfg.alpha) == 0.0 or common_slots.is_empty():
@@ -1798,9 +1984,13 @@ def apply_isodiff_v2_arbitration(
 
     alpha = float(cfg.alpha)
     iso_d = common_slots["iso_delta"].cast(pl.Float64).fill_nan(None).to_numpy()
+    iso_g = (
+        common_slots["iso_gate"].cast(pl.Float64).fill_nan(None).to_numpy()
+        if "iso_gate" in common_slots.columns
+        else None
+    )
     if cfg.score_col == "iso_gate_delta":
-        if "iso_gate" in common_slots.columns:
-            iso_g = common_slots["iso_gate"].cast(pl.Float64).fill_nan(None).to_numpy()
+        if iso_g is not None:
             sig_arr = np.where(np.isfinite(iso_d) & np.isfinite(iso_g), iso_g * iso_d, np.nan)
         else:
             sig_arr = np.where(np.isfinite(iso_d), iso_d, np.nan)
@@ -1813,6 +2003,15 @@ def apply_isodiff_v2_arbitration(
         return lp, {"enabled": True, "applied_queries": 0, "skipped_missing_col": True}
 
     qids_all = common_slots["qid"].to_numpy()
+    if "is_member" in common_slots.columns:
+        is_m_arr = common_slots["is_member"].fill_null(False).to_numpy().astype(bool)
+    elif "member" in common_slots.columns:
+        is_m_arr = common_slots["member"].fill_null(False).to_numpy().astype(bool)
+    elif "written" in common_slots.columns:
+        is_m_arr = (~common_slots["written"].fill_null(False)).to_numpy().astype(bool)
+    else:
+        is_m_arr = np.ones(common_slots.height, dtype=bool)
+
     c1_protected_qids: set[int] = set()
     if cfg.protect_c1 and "c1_prob" in common_slots.columns:
         c1_q = common_slots.group_by("qid").agg(
@@ -1824,14 +2023,82 @@ def apply_isodiff_v2_arbitration(
             if v is not None and float(v) >= float(cfg.c1_min_prob)
         }
 
+    ce0_qids: set[int] = set()
+    ce0_scale = float(cfg.ce0_scale)
+    if ce0_scale != 1.0:
+        if "q_ce_absent" in common_slots.columns:
+            ce_q = common_slots.group_by("qid").agg(
+                __ce0=pl.col("q_ce_absent").cast(pl.Float64).fill_nan(0.0).fill_null(0.0).max()
+            )
+            ce0_qids = {
+                int(q)
+                for q, v in ce_q.select("qid", "__ce0").iter_rows()
+                if v is not None and float(v) >= 0.5
+            }
+        elif q_pred is not None and "q_ce_absent" in q_pred.columns:
+            ce0_qids = {
+                int(q)
+                for q, v in q_pred.select("qid", "q_ce_absent").iter_rows()
+                if v is not None and np.isfinite(float(v)) and float(v) >= 0.5
+            }
+
+    pi_by_qid: dict[int, float] = {}
+    if cfg.cross_channel_min_pi is not None:
+        if q_pred is not None and not q_pred.is_empty() and "pi_slate" in q_pred.columns:
+            for q_v, p_v in q_pred.select("qid", "pi_slate").iter_rows():
+                if p_v is not None and np.isfinite(float(p_v)):
+                    pi_by_qid[int(q_v)] = float(p_v)
+        else:
+            # Infer empirical slate channel mass ratio sum_{H} P(k|S) / sum_{M+H} P(k|S) from base_log_post
+            prob_df = pl.DataFrame(
+                {
+                    "qid": qids_all.astype(np.int64),
+                    "__is_m": is_m_arr,
+                    "__p": np.exp(np.clip(lp, -700.0, 0.0)),
+                }
+            ).group_by("qid").agg(
+                __pm=pl.col("__p").filter(pl.col("__is_m")).sum(),
+                __ph=pl.col("__p").filter(~pl.col("__is_m")).sum(),
+            )
+            for q_v, pm_v, ph_v in prob_df.select("qid", "__pm", "__ph").iter_rows():
+                tot = float(pm_v or 0.0) + float(ph_v or 0.0)
+                pi_by_qid[int(q_v)] = float(ph_v or 0.0) / tot if tot > 1e-15 else 0.0
+
     sf_df = select_top_k_same_formula_finalists(common_slots, lp, top_roster=25, top_k=int(cfg.top_k))
     if sf_df.is_empty():
         return lp, {"enabled": True, "applied_queries": 0, "skipped_c1_queries": 0}
 
     ik_arr = common_slots["ik14"].cast(pl.String).to_numpy() if "ik14" in common_slots.columns else np.full(common_slots.height, "")
+
+    def _arbitrate_subset(sub_ridx: np.ndarray, alpha_eff: float) -> bool:
+        if len(sub_ridx) < 2:
+            return False
+        lp0 = lp[sub_ridx]
+        d0 = sig_arr[sub_ridx]
+        if not np.any(np.abs(d0) > 1e-12):
+            return False
+        if cfg.mode == "slot_reorder":
+            orig_vals = np.sort(lp0)[::-1]
+            arb_key = lp0 + alpha_eff * d0
+            perm = np.lexsort((ik_arr[sub_ridx], -arb_key))
+            lp[sub_ridx[perm]] = orig_vals
+        elif cfg.mode == "bayes_renorm":
+            mx0 = float(lp0.max())
+            log_m_sub = mx0 + float(np.log(float(np.exp(lp0 - mx0).sum())))
+            logits = lp0 + alpha_eff * d0
+            mxl = float(logits.max())
+            lse_l = mxl + float(np.log(float(np.exp(logits - mxl).sum())))
+            lp[sub_ridx] = log_m_sub + (logits - lse_l)
+        else:
+            raise ValueError(f"Unknown IsoDiffArbitrationConfig.mode={cfg.mode!r}")
+        return True
+
     applied_q = 0
     skipped_c1 = 0
     rank1_flips = 0
+    cross_channel_q = 0
+    cross_channel_flips = 0
+    ce0_attenuated_q = 0
     for (qid,), grp in sf_df.group_by("qid", maintain_order=True):
         q = int(qid)
         if q in c1_protected_qids:
@@ -1842,28 +2109,50 @@ def apply_isodiff_v2_arbitration(
         ridx = ridx[fin]
         if len(ridx) < 2:
             continue
-        lp0 = lp[ridx]
-        d0 = sig_arr[ridx]
-        if not np.any(np.abs(d0) > 1e-12):
+        old_top = int(ridx[int(np.argmax(lp[ridx]))])
+        old_top_is_m = bool(is_m_arr[old_top])
+
+        use_within = bool(cfg.within_channel) or (cfg.cross_channel_min_pi is not None)
+        allow_cross = False
+        if cfg.cross_channel_min_pi is not None:
+            pi_q = pi_by_qid.get(q, 0.0)
+            if iso_g is not None:
+                g_vals = iso_g[ridx]
+                g_fin = g_vals[np.isfinite(g_vals)]
+                gate_q = float(np.median(g_fin)) if len(g_fin) else 0.0
+            else:
+                gate_q = 1.0
+            if pi_q >= float(cfg.cross_channel_min_pi) and gate_q >= float(cfg.cross_channel_min_gate):
+                use_within = False
+                allow_cross = True
+
+        # In hybrid mode (`cross_channel_min_pi is not None`), `ce0_scale` attenuates ONLY
+        # cross-channel queries on 0%-CE, preserving full within-channel 0%-CE arbitration (e.g. H1).
+        apply_ce0 = (q in ce0_qids) and (allow_cross if cfg.cross_channel_min_pi is not None else True)
+        alpha_q = alpha * ce0_scale if apply_ce0 else alpha
+        if apply_ce0:
+            ce0_attenuated_q += 1
+        if abs(alpha_q) <= 1e-15:
             continue
-        old_top = int(ridx[int(np.argmax(lp0))])
-        if cfg.mode == "slot_reorder":
-            orig_vals = np.sort(lp0)[::-1]
-            arb_key = lp0 + alpha * d0
-            perm = np.lexsort((ik_arr[ridx], -arb_key))
-            lp[ridx[perm]] = orig_vals
-        elif cfg.mode == "bayes_renorm":
-            mx0 = float(lp0.max())
-            log_m8 = mx0 + float(np.log(float(np.exp(lp0 - mx0).sum())))
-            logits = lp0 + alpha * d0
-            mxl = float(logits.max())
-            lse_l = mxl + float(np.log(float(np.exp(logits - mxl).sum())))
-            lp[ridx] = log_m8 + (logits - lse_l)
+
+        if use_within:
+            m_sub = ridx[is_m_arr[ridx]]
+            h_sub = ridx[~is_m_arr[ridx]]
+            changed_m = _arbitrate_subset(m_sub, alpha_q)
+            changed_h = _arbitrate_subset(h_sub, alpha_q)
+            changed = changed_m or changed_h
         else:
-            raise ValueError(f"Unknown IsoDiffArbitrationConfig.mode={cfg.mode!r}")
+            changed = _arbitrate_subset(ridx, alpha_q)
+            if allow_cross and changed:
+                cross_channel_q += 1
+
+        if not changed:
+            continue
         new_top = int(ridx[int(np.argmax(lp[ridx]))])
         if new_top != old_top:
             rank1_flips += 1
+            if bool(is_m_arr[new_top]) != old_top_is_m:
+                cross_channel_flips += 1
         applied_q += 1
 
     # Sanity: keep all finite
@@ -1875,9 +2164,17 @@ def apply_isodiff_v2_arbitration(
         "score_col": cfg.score_col,
         "top_k": int(cfg.top_k),
         "protect_c1": bool(cfg.protect_c1),
+        "c1_min_prob": float(cfg.c1_min_prob),
+        "within_channel": bool(cfg.within_channel),
+        "cross_channel_min_pi": cfg.cross_channel_min_pi,
+        "cross_channel_min_gate": float(cfg.cross_channel_min_gate),
+        "ce0_scale": ce0_scale,
         "applied_queries": applied_q,
         "skipped_c1_queries": skipped_c1,
+        "cross_channel_queries": cross_channel_q,
+        "ce0_attenuated_queries": ce0_attenuated_q,
         "rank1_flips": rank1_flips,
+        "cross_channel_flips": cross_channel_flips,
         "total_queries": int(len(np.unique(qids_all))),
     }
 
@@ -1972,6 +2269,7 @@ def _empty_slate_query_absence(
         pl.lit(0.0, dtype=pl.Float64).alias("n_hyps"),
         pl.lit(0.5, dtype=pl.Float64).alias("g_c2"),
         pl.lit(0.0, dtype=pl.Float64).alias("mem_ent"),
+        pl.lit(0.0, dtype=pl.Float64).alias("iso_hyp_vs_mem_delta"),
         pl.lit(0.0, dtype=pl.Float64).alias("s2_m1_margin_z"),
         pl.lit(-1.5, dtype=pl.Float64).alias("h1_mbase_lvl"),
         pl.lit(-1.0, dtype=pl.Float64).alias("h1_vs_m1_pq"),
@@ -2060,7 +2358,9 @@ def score_common_key_bundle(
     )
     iso_diag: dict[str, object] | None = None
     if bundle.isodiff_arbitration is not None and bundle.isodiff_arbitration.enabled:
-        scores, iso_diag = apply_isodiff_v2_arbitration(common_df, scores, bundle.isodiff_arbitration)
+        scores, iso_diag = apply_isodiff_v2_arbitration(
+            common_df, scores, bundle.isodiff_arbitration, q_pred=q_pred
+        )
     if not np.isfinite(scores).all():
         n_bad = int((~np.isfinite(scores)).sum())
         raise RuntimeError(f"v12-CommonKey emitted {n_bad} non-finite scores")
