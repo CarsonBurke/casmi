@@ -41,3 +41,16 @@ vs Stage-A span `1.88-4.07`; `isodiff_delta` ~`0.0000`, [record](../experiments/
 
 Failure locus: objective (no direct auxiliary pairwise ranking loss on `diff_matrix`, plus frozen weak `physics-v1`
 inputs starved the pairwise residual gradient)
+
+
+### 2026-12-03: `IsoDiff-v2` Differential Top-8 Finalist Arbitrator + Dual-Polarity / Multi-CE Self-Consistency (`.worktrees/isodiff-v2-finalist`, `mlq 31977/32013/32085/32091/32149/32150`)
+
+Solved ComplexJudge v1's dormant-logit failure by replacing weak `physics-v1` inputs and absent pairwise supervision with frozen `Forward-v5-10xData-ZeroCE` (`SpecDenoise ABC` + `LatentCEEstimator`), exact GPU pairwise multiset WL structural difference masks (`r = 0..3`, zero RDKit) cross-attending to consensus-subtracted differential observed peaks and multiplicity-normalized predicted-but-absent ions, explicit dual-polarity (`+` vs `-` balanced z-margins & concordance) and multi-CE (`low/mid/high`) consistency, exact algebraic antisymmetry (`A = g_spec * C * tanh((f_ij - f_ji)/C)`, zero-spectrum vanishing `0.0`), and direct RR-weighted pairwise BCE/margin + Top-8 listwise CE + reciprocal measured-partner flips + adversarial same-formula foreign-spectrum null controls on strictly V4-clean `WIDTH=8` slates (`228,428` trainable params, `914 KB` checkpoints in `runs/isodiff_v2/epoch{1,2,3}_v4clean.pt`; [record](../experiments/2026-12-03_isodiff_v2-top8-arbitrator.md)).
+
+- **Standalone Top-8 vs frozen `Forward-v5-10xData-ZeroCE`:** `H1 +0.0390 AUC / +0.0299 MRR@8` (`0.7005 -> 0.7395`), `NP500 +0.0482 MRR@8` (`NP500` dual-polarity `+0.0764..+0.0958 MRR@8`, `[M+Na]+ +0.0278 AUC`), `W1 EnvNP +0.0276 AUC / +0.0469 MRR@8`, `W1 C3 +0.0200 AUC / +0.0400 MRR@8`.
+- **1-DOF `gate_weighted` Top-8 arbitration on `v11-Unify` (`alpha = 0.50` unanimous in 5-fold family-grouped OOF on `W1`, zero-shot on `H1`/`NP500`):**
+  - `epoch1_v4clean.pt` (peak held V4 `delta` MRR `0.97829`): `W1 ALL +0.00403* SIG`, `W1 C3 +0.01259* SIG (+2.51 pp T5->T1, 31:9)`, `H1 +0.01311 (+2.78 pp T5->T1, 4:1; alpha=0.25 raw +0.01389* SIG 11:1)`, `W1 EnvNP +0.00000`, `W1 C2 -0.00148`, `NP500 -0.00283`; SwapGuard `0.09309 / rho 0.1300` PASS (standalone `med_rho = 0.0000`, `H1` mass-matched foreign retention `1.18%`).
+  - `epoch3_v4clean.pt` (lowest held V4 list loss `0.10947`): `W1 ALL +0.00504* SIG`, `W1 C3 +0.01580* SIG (+3.20 pp T5->T1, 38:10)`, `W1 C2 -0.00182`, `H1 +0.00640`, `NP500 -0.00460`; SwapGuard `0.09309 / rho 0.1251` PASS.
+- **Serving contract:** Micro-batched `IsoDiffV2Scorer.score_bags` runs `500q` (`13,901` unordered pairs) in `25.32 s` on RTX 5090 (`0.422 min` projected on `2×T4` for `400q <= 1.0 min`) at `1.822 GiB` peak FP16 VRAM (`+0.462 GiB` over `Forward-v5 <= 0.50 GiB`).
+
+Failure locus: comparison (post-hoc additive injection onto `v11_score` slightly drags high-analog-base-rate `NP500` `-0.0028` Ep1 / `-0.0046` Ep3 because `v11` already weights `Forward-v5` and `SpecUni v29 RAG`; epochs 2–3 also slightly overfit V4 in-distribution `W1 C3` at the expense of OOD `H1`/`NP500`, `SG med_rho 0.000 -> 0.107`; ready for direct integration as a first-class feature inside `v12-Unify`'s regime-aware ranker)
