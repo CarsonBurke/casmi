@@ -1409,12 +1409,15 @@ def check_staged_dataset(
                             expected=str(dm_arch),
                         )
 
-        # Also validate Union-RAG SpecEmbed index <-> encoder SHA-256 digest binding when staged
+        # Also validate Union-RAG SpecEmbed index <-> encoder SHA-256 digest & arch binding when staged
         se_top_rel = hdr.get("specembed_relpath")
         se_idx_rel = hdr.get("specembed_index_relpath")
         if se_top_rel and se_idx_rel:
-            idx_meta_rel = f"{str(se_idx_rel).rstrip('/')}/meta.json"
+            idx_base = str(se_idx_rel).rstrip("/")
+            idx_meta_rel = f"{idx_base}/meta.json"
             ref_relpaths.append(("specembed_index.meta.json", idx_meta_rel))
+            ref_relpaths.append(("specembed_index.embeddings.npy", f"{idx_base}/embeddings.npy"))
+            ref_relpaths.append(("specembed_index.keys.parquet", f"{idx_base}/keys.parquet"))
             se_top_p = root / str(se_top_rel)
             idx_meta_p = root / idx_meta_rel
             if se_top_p.is_file() and idx_meta_p.is_file():
@@ -1445,6 +1448,29 @@ def check_staged_dataset(
                         f"{idx_meta_rel} encoder sha256 does not match staged {se_top_rel}",
                         observed=obs_se_sha[:16],
                         expected=im_sha[:16],
+                    )
+                hdr_se_sha = hdr.get("specembed_ckpt_sha256")
+                if hdr_se_sha and str(hdr_se_sha) != obs_se_sha:
+                    rep.add_fail(
+                        "SPECEMBED_HEADER_HASH_MISMATCH",
+                        "integrity",
+                        f"specembed_ckpt_sha256 does not match staged {se_top_rel}",
+                        observed=obs_se_sha[:16],
+                        expected=str(hdr_se_sha)[:16],
+                    )
+                im_arch = (
+                    (im.get("model") or {}).get("arch")
+                    if isinstance(im.get("model"), Mapping)
+                    else None
+                ) or im.get("arch")
+                hdr_se_arch = hdr.get("specembed_arch")
+                if hdr_se_arch and im_arch and str(hdr_se_arch) != str(im_arch):
+                    rep.add_fail(
+                        "SPECEMBED_ARCH_MISMATCH",
+                        "integrity",
+                        f"specembed_arch={hdr_se_arch!r} disagrees with {idx_meta_rel} arch={im_arch!r}",
+                        observed=str(hdr_se_arch),
+                        expected=str(im_arch),
                     )
         if not (isinstance(sg_hdr, Mapping) and bool(sg_hdr.get("enabled", False))):
             pass
