@@ -293,6 +293,15 @@ class V10NativeConfig:
     rag_delta_cap: float | None = None
     rag_delta_floor: float | None = None
     c1_min_prob: float = 0.80
+    c1_margin_gate: bool = False
+    c1_margin_min_prob: float = 0.50
+    c1_margin_min_gap: float = 0.15
+    c1_margin_min_peaks: int = 3
+    c1_se_inject: bool = False
+    c1_se_max_inject: int = 5
+    c1_se_min_cos: float = 0.55
+    c1_se_mass_ppm: float = 20.0
+    c1_se_mass_min_da: float = 0.01
     quarantine: bool = True
     decision: V10NativeDecisionParams = V10NativeDecisionParams()
     orthogonal_physics: OrthogonalPhysicsConfig = OrthogonalPhysicsConfig()
@@ -3216,6 +3225,37 @@ def serve_v10_native(
             reason="empty_selected_slate",
         )
 
+    # 1b. Optional V4-clean SpecEmbed-v2 ±20ppm C1 library candidate injection before packing
+    c1_se_inject_tel: dict | None = None
+    _c1_se_root = c1_corpus_dir or reference_root
+    if (
+        cfg.c1_se_inject
+        and query_store_dir is not None
+        and _c1_se_root is not None
+        and specembed_ckpt is not None
+        and specembed_index_dir is not None
+    ):
+        from casmi.spectra import SpectrumStore
+        from casmi.v8_unify.serve_c1_matcher import inject_specembed_c1_candidates
+
+        _se_qstore = SpectrumStore(check_unsealed(query_store_dir))
+        _se_rstruct = pl.read_parquet(check_unsealed(_c1_se_root) / "structures.parquet")
+        slate, c1_se_inject_tel = inject_specembed_c1_candidates(
+            slate,
+            pack_queries,
+            _se_qstore,
+            _se_rstruct,
+            check_unsealed(specembed_index_dir),
+            specembed_ckpt=check_unsealed(specembed_ckpt),
+            device=device,
+            max_inject=int(cfg.c1_se_max_inject),
+            min_cos=float(cfg.c1_se_min_cos),
+            mass_ppm=float(cfg.c1_se_mass_ppm),
+            mass_min_da=float(cfg.c1_se_mass_min_da),
+            exclude_keys=c1_exclude_keys,
+            use_fp16=force_fp16,
+        )
+
     with TemporaryDirectory(prefix="v10-native-pack-", dir=out_dir) as tmp:
         tmp_p = Path(tmp)
         mat_dir = tmp_p / "mat"
@@ -3509,23 +3549,38 @@ def serve_v10_native(
                     exclude_keys=c1_exclude_keys,
                     id_col="qid",
                     min_prob=cfg.c1_min_prob,
+                    margin_gate=bool(cfg.c1_margin_gate),
+                    margin_min_prob=float(cfg.c1_margin_min_prob),
+                    margin_min_gap=float(cfg.c1_margin_min_gap),
+                    margin_min_peaks=int(cfg.c1_margin_min_peaks),
                     precomputed_pairs=shared_pairs,
                     precomputed_pair_stats=shared_pair_stats,
                     c1_mapped_out=c1_mapped_buf,
                 )
+                if c1_se_inject_tel is not None:
+                    c1_tel["c1_se_inject"] = c1_se_inject_tel
                 c1_wall_s = round(float(c1_tel["wall_s"]), 2)
-                # Attach calibrated C1PeakFormer probability (`c1_prob`) onto mat_slate (0.0 where absent)
-                # at zero extra FLOPs so downstream v11 context-gated fusion reads it directly.
+                # Attach calibrated C1PeakFormer probability (`c1_prob`) and matched-peak count
+                # (`c1_max_n_matched`) onto mat_slate (0 where absent) at zero extra FLOPs so
+                # downstream CommonKey / v11 fusion reads them directly.
                 if c1_mapped_buf and not c1_mapped_buf[0].is_empty() and "c1_prob" in c1_mapped_buf[0].columns:
+                    c1_aggs: list[pl.Expr] = [pl.col("c1_prob").cast(pl.Float64).max().alias("c1_prob")]
+                    has_nm_col = "c1_max_n_matched" in c1_mapped_buf[0].columns
+                    if has_nm_col:
+                        c1_aggs.append(pl.col("c1_max_n_matched").cast(pl.Int32).max().alias("c1_max_n_matched"))
                     c1_join = (
                         c1_mapped_buf[0]
                         .group_by(["qid", "row"])
-                        .agg(pl.col("c1_prob").cast(pl.Float64).max().alias("c1_prob"))
+                        .agg(c1_aggs)
                         .cast({"qid": mat_slate.schema["qid"], "row": mat_slate.schema["row"]})
                     )
-                    base_mat = mat_slate.drop("c1_prob") if "c1_prob" in mat_slate.columns else mat_slate
+                    drop_c1 = [c for c in ("c1_prob", "c1_max_n_matched") if c in mat_slate.columns]
+                    base_mat = mat_slate.drop(drop_c1) if drop_c1 else mat_slate
+                    fill_exprs: list[pl.Expr] = [pl.col("c1_prob").fill_null(0.0).fill_nan(0.0)]
+                    if has_nm_col:
+                        fill_exprs.append(pl.col("c1_max_n_matched").fill_null(0).cast(pl.Int32))
                     mat_slate = base_mat.join(c1_join, on=["qid", "row"], how="left", maintain_order="left").with_columns(
-                        pl.col("c1_prob").fill_null(0.0).fill_nan(0.0)
+                        fill_exprs
                     )
                 elif "c1_prob" not in mat_slate.columns:
                     mat_slate = mat_slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_prob"))
