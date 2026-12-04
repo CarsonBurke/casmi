@@ -1693,9 +1693,16 @@ def _run_forward_v5_live_core(
         scan_mz_map = {int(s): sc.mz for s, sc in collator._scans.items()} if need_peak_mz else {}
         scan_ch_map = {int(s): int(sc.charge) for s, sc in collator._scans.items()} if need_peak_mz else {}
 
+        cuda_idx = (
+            (device.index if device.index is not None else torch.cuda.current_device())
+            if device.type == "cuda"
+            else None
+        )
+        dev_indexed = torch.device("cuda", cuda_idx) if cuda_idx is not None else device
+
         def _prep_next(it):
-            if use_pin and device.type == "cuda":
-                torch.cuda.set_device(device)
+            if use_pin and cuda_idx is not None:
+                torch.cuda.set_device(cuda_idx)
             batch = next(it, None)
             if batch is None:
                 return None
@@ -1806,7 +1813,7 @@ def _run_forward_v5_live_core(
                 )
                 ev = torch.cuda.Event() if use_pin else None
                 if ev is not None:
-                    ev.record()
+                    ev.record(torch.cuda.current_stream(dev_indexed))
                 _flush_v5(pending_d2h)
                 pending_d2h = (ev, owner_inst, ll_c, unm_c, lce_c, sm_c, ppm_c)
             _flush_v5(pending_d2h)

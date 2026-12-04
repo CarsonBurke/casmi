@@ -166,3 +166,98 @@ def test_unknown_tta_mode_raises():
     all_valid = torch.ones((1, 1), dtype=torch.bool)
     with pytest.raises(ValueError, match="unknown E2E-TTA mode"):
         _run_mocked(s_ce, all_slot, all_valid, "nonexistent_mode")
+
+
+def test_two_energy_stepped_scan_does_not_double_second_energy():
+    # Batch with ONLY a 2-energy stepped scan [20, 60] (no 3rd CE): must average only {e0, e1} (+ nan), NOT double e1!
+    s_ce = torch.tensor([[20.0, 60.0, math.nan]], dtype=torch.float32)
+    all_slot = torch.tensor([[0]], dtype=torch.long)
+    all_valid = torch.ones((1, 1), dtype=torch.bool)
+
+    res_e3, base, cv, views_e3 = _run_mocked(s_ce, all_slot, all_valid, "fast_v2_step_e3")
+    res_e3n, _, _, views_e3n = _run_mocked(s_ce, all_slot, all_valid, "fast_v2_step_e3_nan")
+
+    assert views_e3 == ["stock", "step_e0", "step_e1"]  # step_e2 skipped!
+    assert views_e3n == ["stock", "step_e0", "step_e1", "step_nan"]
+    exp_2 = (0.5 * (base["step_e0"][0] + base["step_e1"][0])) * cv[0].float()
+    exp_2n = ((base["step_e0"][0] + base["step_e1"][0] + base["step_nan"][0]) / 3.0) * cv[0].float()
+    assert torch.allclose(res_e3.score[0], exp_2, atol=1e-6, rtol=0.0)
+    assert torch.allclose(res_e3n.score[0], exp_2n, atol=1e-6, rtol=0.0)
+
+
+def test_padded_inactive_rows_do_not_trigger_unused_views():
+    # q0 is active stepped [20, 40, 60]; q1 is an inactive padded dummy row (all_valid=False, cand_valid=False).
+    s_ce = torch.tensor([[20.0, 40.0, 60.0], [math.nan, math.nan, math.nan]], dtype=torch.float32)
+    all_slot = torch.tensor([[0], [1]], dtype=torch.long)
+    all_valid = torch.tensor([[True], [False]], dtype=torch.bool)
+    B_q, K = 2, 4
+    cand_valid = torch.tensor([[True, True, True, False], [False, False, False, False]], dtype=torch.bool)
+    called: list[str] = []
+
+    scache = SimpleNamespace(v_base={"s_ce": s_ce}, q_index={"u_valid": torch.tensor([True, False])})
+    pre = SimpleNamespace(all_slot=all_slot, all_valid=all_valid, active_rows=torch.tensor([0], dtype=torch.long))
+    anchor = SimpleNamespace(cand_valid=cand_valid)
+
+    def _fake_view(_n, _m, _sc, _sh, _h, _p, view: E2EViewSpec, **kw):
+        called.append(view.name)
+        sc = torch.ones((B_q, K), dtype=torch.float32)
+        return _dummy_out(sc, sc, sc), (SimpleNamespace() if kw.get("return_backbone_ll") else None)
+
+    def _fake_ll(_n, _sc, _a, _sh, _h, view: E2EViewSpec, **kw):
+        called.append(view.name)
+        return torch.ones((B_q, K)), torch.ones((B_q, K))
+
+    with (
+        patch("casmi.isoformer.tta.encode_e2e_structure", return_value=scache),
+        patch("casmi.isoformer.tta.capture_stock_anchor", return_value=anchor),
+        patch("casmi.isoformer.tta.evaluate_e2e_view", side_effect=_fake_view),
+        patch("casmi.isoformer.tta.evaluate_e2e_ll_only_view", side_effect=_fake_ll),
+    ):
+        score_e2e_tta_prod_v1(None, None, {}, None, 4, pre, enabled=True, mode="fast_v2_step_e3")
+
+    # Padded dummy row q1 must NOT trigger llonly_sig3_ppmm2 or llonly_grass_soft_01_sig3_ppmm2!
+    assert called == ["stock", "step_e0", "step_e1", "step_e2"]
+
+
+def test_pre_none_derives_per_query_stepped_flags_from_anchor():
+    # q0 uses stepped slot 0 [20, 40, 60], q1 uses single-CE slot 1 [40]: pre=None must separate them per query!
+    s_ce = torch.tensor([[20.0, 40.0, 60.0], [40.0, math.nan, math.nan]], dtype=torch.float32)
+    B_q, K = 2, 3
+    cand_valid = torch.ones((B_q, K), dtype=torch.bool)
+    # Instance 0 -> slot 0 (stepped), Instance 1 -> slot 1 (single-CE)
+    inst_spec = torch.tensor([0, 1], dtype=torch.long)
+    inst_for_all = torch.tensor([[[0], [0], [0]], [[1], [1], [1]]], dtype=torch.long)
+    has_all = torch.ones((B_q, K, 1), dtype=torch.bool)
+    scache = SimpleNamespace(
+        v_base={"s_ce": s_ce},
+        batch_base={"inst_spec": inst_spec},
+        q_index={"u_valid": torch.tensor([True, True])},
+    )
+    anchor = SimpleNamespace(cand_valid=cand_valid, inst_for_all=inst_for_all, has_all=has_all)
+    scores = {
+        "stock": torch.zeros((B_q, K)),
+        "step_e0": torch.full((B_q, K), 1.0),
+        "step_e1": torch.full((B_q, K), 2.0),
+        "step_e2": torch.full((B_q, K), 3.0),
+        "llonly_sig3_ppmm2": torch.full((B_q, K), 10.0),
+        "llonly_grass_soft_01_sig3_ppmm2": torch.full((B_q, K), 20.0),
+    }
+
+    def _fake_view(_n, _m, _sc, _sh, _h, _p, view: E2EViewSpec, **kw):
+        sc = scores[view.name]
+        return _dummy_out(sc, sc, sc), (SimpleNamespace() if kw.get("return_backbone_ll") else None)
+
+    def _fake_ll(_n, _sc, _a, _sh, _h, view: E2EViewSpec, **kw):
+        return scores[view.name], scores[view.name]
+
+    with (
+        patch("casmi.isoformer.tta.encode_e2e_structure", return_value=scache),
+        patch("casmi.isoformer.tta.capture_stock_anchor", return_value=anchor),
+        patch("casmi.isoformer.tta.evaluate_e2e_view", side_effect=_fake_view),
+        patch("casmi.isoformer.tta.evaluate_e2e_ll_only_view", side_effect=_fake_ll),
+    ):
+        res = score_e2e_tta_prod_v1(None, None, {}, None, 4, None, enabled=True, mode="fast_v2_step_e3")
+
+    # q0 gets (1+2+3)/3 = 2.0; q1 gets 0.5*(10+20) = 15.0 (NOT treated as stepped!)
+    assert torch.allclose(res.score[0], torch.full((K,), 2.0))
+    assert torch.allclose(res.score[1], torch.full((K,), 15.0))

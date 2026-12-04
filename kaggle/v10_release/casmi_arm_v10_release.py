@@ -1353,7 +1353,8 @@ def start_stage1_late_assets(
                 moved += _copy_bundle_missing(
                     raw_overlay, overlay, only_prefixes=("data/analog_reference/",)
                 )
-                # Symlink newly localized corpus spectra_store files into TREE/data/corpus/spectra_store
+                # Atomically symlink newly localized corpus spectra_store files into TREE/data/corpus/spectra_store
+                # (never unlink live files like adducts.txt while Stage A may be reading them!).
                 store_local = assets / "data/corpus/spectra_store"
                 if store_local.is_dir():
                     for f in sorted(store_local.rglob("*")):
@@ -1361,8 +1362,16 @@ def start_stage1_late_assets(
                             continue
                         dst = tree / f.relative_to(assets)
                         dst.parent.mkdir(parents=True, exist_ok=True)
-                        dst.unlink(missing_ok=True)
-                        dst.symlink_to(f)
+                        if dst.is_symlink():
+                            try:
+                                if dst.resolve() == f.resolve():
+                                    continue
+                            except OSError:
+                                pass
+                        tmp_link = dst.with_name(f".{dst.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+                        tmp_link.unlink(missing_ok=True)
+                        tmp_link.symlink_to(f)
+                        os.replace(tmp_link, dst)
                 mount_entropy_reference(w1_header, overlay, assets, tree)
                 secs = time.monotonic() - t0
                 stamp(
@@ -1753,10 +1762,18 @@ def main() -> None:
         catalogue_attached = find(CATALOGUE_MANIFEST, required=False) is not None
 
         # Detect whether we can defer ~11.5 GB of late Stage-1 / Stage-B assets onto background LANE
-        # (requires normal pipeline mode + v10-release carrying stage_a_fast/overlay/src/casmi/cache.py).
+        # (requires normal pipeline mode + v10-release explicitly advertising `stage_bg_ready_v2: true`
+        # AND carrying stage_a_fast/overlay/src/casmi/cache.py with CASMI_CORPUS_WAIT/CASMI_WRITER_WAIT).
         raw_v10 = v10_marker.parent if v10_marker is not None else None
+        raw_v10_header = (
+            json.loads(v10_marker.read_text())
+            if v10_marker is not None and v10_marker.is_file()
+            else None
+        )
         can_stage_bg = bool(
             raw_v10 is not None
+            and raw_v10_header is not None
+            and bool(raw_v10_header.get("stage_bg_ready_v2", False))
             and check is None
             and (raw_v10 / "stage_a_fast/overlay/src/casmi/cache.py").is_file()
             and (token is None or json.loads(token.read_text()).get("stack", "inverse") == "full")

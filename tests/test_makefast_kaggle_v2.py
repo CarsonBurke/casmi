@@ -587,3 +587,108 @@ def test_v5_grid_energy_step_cpu_parity() -> None:
             fast = step(h_in, ge[:, 0], be[:, 0])
             ref = fwd._energy_capped(h_in, ge[:, 0], be[:, 0], torch.zeros(n_p, dtype=torch.long))
         assert float((fast - ref).abs().max().item()) < 1e-6
+
+
+def test_p1_fused_energy_triton_sm75_smem_guard_and_blocks() -> None:
+    import torch
+
+    from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
+
+    class _T4Props:
+        major = 7
+        minor = 5
+        shared_memory_per_block = 49152
+        shared_memory_per_block_optin = 65536
+
+    class _SM120Props:
+        major = 12
+        minor = 0
+        shared_memory_per_block = 49152
+        shared_memory_per_block_optin = 101376
+
+    for dp, exp_t4, exp_sm120 in ((128, True, True), (256, True, True), (512, False, True)):
+        cfg = PhysicsV5Config(n_energies=3, d_model=dp, d_pair=dp, energy_before_hidden=True)
+        fwd = ForwardPhysicsV5(cfg).eval()
+        fake_proj = mock.MagicMock(is_cuda=True, shape=(64, dp), device=torch.device("cuda", 0))
+        with torch.no_grad():
+            with mock.patch("torch.cuda.get_device_properties", return_value=_T4Props()):
+                assert fwd._can_use_fused_energy_triton(fake_proj) is exp_t4
+                _, bln, bj, req = fwd._fused_energy_triton_blocks(dp, fake_proj.device)
+                if exp_t4:
+                    assert req <= _T4Props.shared_memory_per_block
+                    assert bj == 16 and bln in (16, 32)
+            with mock.patch("torch.cuda.get_device_properties", return_value=_SM120Props()):
+                assert fwd._can_use_fused_energy_triton(fake_proj) is exp_sm120
+
+
+def test_p1_v5_live_unindexed_cuda_device_resolves_index() -> None:
+    import inspect
+
+    import torch
+
+    from casmi.v8_unify import serve_engines
+
+    src = inspect.getsource(serve_engines._run_forward_v5_live_core)
+    assert "device.index if device.index is not None else torch.cuda.current_device()" in src
+    assert "torch.cuda.set_device(cuda_idx)" in src
+    assert "ev.record(torch.cuda.current_stream(dev_indexed))" in src
+    # Verify bare torch.device("cuda") would have raised ValueError if passed to set_device directly
+    assert torch.device("cuda").index is None
+
+
+def test_p1_stage1_late_assets_atomic_symlink_preserves_adducts(tmp_path: Path, release_kernel) -> None:
+    raw_assets = tmp_path / "raw_assets"
+    raw_overlay = tmp_path / "raw_overlay"
+    assets = tmp_path / "assets"
+    overlay = tmp_path / "overlay"
+    tree = tmp_path / "tree"
+    (raw_assets / "data/corpus/spectra_store").mkdir(parents=True)
+    (raw_overlay / "data/analog_reference").mkdir(parents=True)
+    (raw_assets / "data/corpus/spectra_store/adducts.txt").write_text("[M+H]+\n")
+    (raw_assets / "data/corpus/spectra_store/extra.bin").write_bytes(b"1234")
+    (assets / "data/corpus/spectra_store").mkdir(parents=True)
+    local_adducts = assets / "data/corpus/spectra_store/adducts.txt"
+    local_adducts.write_text("[M+H]+\n")
+    tree_adducts = tree / "data/corpus/spectra_store/adducts.txt"
+    tree_adducts.parent.mkdir(parents=True)
+    tree_adducts.symlink_to(local_adducts)
+    (tree / "data").mkdir(parents=True, exist_ok=True)
+
+    # Intercept os.replace / unlink to ensure adducts.txt is NEVER unlinked while already pointing to local_adducts
+    unlinked: list[Path] = []
+    orig_unlink = Path.unlink
+
+    def _spy_unlink(self: Path, *args, **kwargs):
+        unlinked.append(self)
+        return orig_unlink(self, *args, **kwargs)
+
+    with (
+        mock.patch.object(Path, "unlink", _spy_unlink),
+        mock.patch.object(release_kernel, "mount_entropy_reference", lambda *a, **kw: None),
+    ):
+        th, env = release_kernel.start_stage1_late_assets(
+            raw_assets, raw_overlay, assets, overlay, {}, tree
+        )
+        th.join(timeout=10.0)
+    assert not th.is_alive()
+    assert tree_adducts not in unlinked
+    assert tree_adducts.read_text() == "[M+H]+\n"
+    assert (tree / "data/corpus/spectra_store/extra.bin").read_bytes() == b"1234"
+    marker = json.loads(Path(env["CASMI_CORPUS_WAIT"]).read_text())
+    assert marker["ok"] is True
+
+
+def test_p1_can_stage_bg_requires_versioned_header_flag(release_kernel) -> None:
+    import inspect
+
+    src = inspect.getsource(release_kernel.main)
+    assert 'raw_v10_header.get("stage_bg_ready_v2", False)' in src
+
+
+def test_p1_build_v10_keeps_package_v7_when_e2e_enabled_with_override(build_v10_mod) -> None:
+    import inspect
+
+    src = inspect.getsource(build_v10_mod.stage_v10_dataset)
+    assert 'not ortho_out.get("e2e_backbone_relpath")' in src
+    assert '"stage_bg_ready_v2":' in src
+    assert "fast_v2_step_e3_nan" in inspect.getsource(build_v10_mod.main)

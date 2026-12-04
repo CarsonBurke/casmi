@@ -1519,18 +1519,39 @@ def score_e2e_tta_prod_v1(
     n_ce_slot = (torch.isfinite(s_ce) & (s_ce > 0.0)).sum(dim=1)  # (Su,)
     B_q, K = res_stock.score.shape
     dev = res_stock.score.device
+    active_rows = getattr(pre, "active_rows", None) if pre is not None else None
+    if active_rows is not None:
+        active_q = torch.zeros((B_q,), dtype=torch.bool, device=dev)
+        active_q[active_rows] = True
+    else:
+        active_q = anchor.cand_valid.any(dim=1)
+
     if pre is not None:
         all_slot = pre.all_slot.clamp(0, n_ce_slot.shape[0] - 1)
         all_valid = pre.all_valid
         slot_nce = n_ce_slot[all_slot]
-        is_step_q = ((slot_nce >= 2) & all_valid).any(dim=1)
-        has_any_ce_q = ((slot_nce >= 1) & all_valid).any(dim=1)
+        is_step_q = ((slot_nce >= 2) & all_valid).any(dim=1) & active_q
+        has_e2_q = ((slot_nce >= 3) & all_valid).any(dim=1) & active_q
+        has_any_ce_q = ((slot_nce >= 1) & all_valid).any(dim=1) & active_q
+    elif (
+        hasattr(anchor, "inst_for_all")
+        and hasattr(anchor, "has_all")
+        and hasattr(scache, "batch_base")
+        and "inst_spec" in scache.batch_base
+    ):
+        inst_spec = scache.batch_base["inst_spec"]
+        slot_idx = inst_spec[anchor.inst_for_all.clamp(min=0)].clamp(0, n_ce_slot.shape[0] - 1)
+        slot_nce = n_ce_slot[slot_idx]
+        is_step_q = ((slot_nce >= 2) & anchor.has_all).any(dim=(1, 2)) & active_q
+        has_e2_q = ((slot_nce >= 3) & anchor.has_all).any(dim=(1, 2)) & active_q
+        has_any_ce_q = ((slot_nce >= 1) & anchor.has_all).any(dim=(1, 2)) & active_q
     else:
         u_valid = scache.q_index["u_valid"]
-        is_step_q = torch.full((B_q,), bool(((n_ce_slot >= 2) & u_valid).any().item()), dtype=torch.bool, device=dev)
-        has_any_ce_q = torch.full((B_q,), bool(((n_ce_slot >= 1) & u_valid).any().item()), dtype=torch.bool, device=dev)
-    is_single_q = has_any_ce_q & ~is_step_q
-    is_nan_q = ~has_any_ce_q
+        is_step_q = torch.full((B_q,), bool(((n_ce_slot >= 2) & u_valid).any().item()), dtype=torch.bool, device=dev) & active_q
+        has_e2_q = torch.full((B_q,), bool(((n_ce_slot >= 3) & u_valid).any().item()), dtype=torch.bool, device=dev) & active_q
+        has_any_ce_q = torch.full((B_q,), bool(((n_ce_slot >= 1) & u_valid).any().item()), dtype=torch.bool, device=dev) & active_q
+    is_single_q = has_any_ce_q & ~is_step_q & active_q
+    is_nan_q = (~has_any_ce_q) & active_q
 
     is_fast_family = mode in ("fast_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan")
     is_step_e3_mode = mode in ("fast_v2_step_e3", "fast_v2_step_e3_nan")
@@ -1577,7 +1598,8 @@ def score_e2e_tta_prod_v1(
     res_step_e: list[IsoFormerOut] = []
     if bool(is_step_q.any().item()):
         if is_step_e3_mode:
-            for e_idx in (0, 1, 2):
+            n_step_views = 3 if bool(has_e2_q.any().item()) else 2
+            for e_idx in range(n_step_views):
                 res_ei, _ = evaluate_e2e_view(
                     net,
                     model,
@@ -1656,12 +1678,21 @@ def score_e2e_tta_prod_v1(
 
         if is_step_q.any():
             m = is_step_q[:, None]
-            if is_step_e3_mode and len(res_step_e) == 3:
-                step_views = res_step_e + ([res_snan] if (mode == "fast_v2_step_e3_nan" and res_snan is not None) else [])
-                inv_n = 1.0 / float(len(step_views))
-                s_step = sum(rv.score.float() for rv in step_views) * inv_n
-                ll_step = sum(rv.ll_weighted.float() for rv in step_views) * inv_n
-                r_step = sum(rv.r_iso.float() for rv in step_views) * inv_n
+            if is_step_e3_mode and len(res_step_e) >= 2:
+                # 2-energy stepped queries ([e0, e1]) average only distinct energies (never double e1!);
+                # >=3-energy stepped queries ([e0, e1, e2]) average all 3 (+ step_nan if fast_v2_step_e3_nan).
+                views_2 = res_step_e[:2] + ([res_snan] if (mode == "fast_v2_step_e3_nan" and res_snan is not None) else [])
+                inv_2 = 1.0 / float(len(views_2))
+                s_step = sum(rv.score.float() for rv in views_2) * inv_2
+                ll_step = sum(rv.ll_weighted.float() for rv in views_2) * inv_2
+                r_step = sum(rv.r_iso.float() for rv in views_2) * inv_2
+                if len(res_step_e) >= 3 and bool(has_e2_q.any().item()):
+                    views_3 = res_step_e[:3] + ([res_snan] if (mode == "fast_v2_step_e3_nan" and res_snan is not None) else [])
+                    inv_3 = 1.0 / float(len(views_3))
+                    m3 = has_e2_q[:, None]
+                    s_step = torch.where(m3, sum(rv.score.float() for rv in views_3) * inv_3, s_step)
+                    ll_step = torch.where(m3, sum(rv.ll_weighted.float() for rv in views_3) * inv_3, ll_step)
+                    r_step = torch.where(m3, sum(rv.r_iso.float() for rv in views_3) * inv_3, r_step)
                 score_out = torch.where(m, s_step, score_out)
                 ll_out = torch.where(m, ll_step, ll_out)
                 r_out = torch.where(m, r_step, r_out)

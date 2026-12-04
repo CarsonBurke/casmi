@@ -636,7 +636,7 @@ def stage_v10_dataset(
     ortho_enabled = bool(ortho_out.get("enabled", False))
     if ortho_enabled:
         needs_pkg_v7 = (
-            (float(ortho_out.get("w_e2e", 0.0) or 0.0) > 0.0 and e2e_rel is None)
+            (float(ortho_out.get("w_e2e", 0.0) or 0.0) > 0.0 and not ortho_out.get("e2e_backbone_relpath"))
             or (float(ortho_out.get("w_tc", 0.0) or 0.0) > 0.0 and tcv3_rel is None)
             or (float(ortho_out.get("w_tcv2", 0.0) or 0.0) > 0.0 and tcv2_rel is None)
             or (float(ortho_out.get("w_fwd40", 0.0) or 0.0) > 0.0 and fwd5_rel is None)
@@ -660,6 +660,7 @@ def stage_v10_dataset(
     header = {
         "format": "casmi-v10-release-v1",
         "arm_name": arm_name,
+        "stage_bg_ready_v2": bool((staging / "stage_a_fast/overlay/src/casmi/cache.py").is_file()),
         "rag_mode": "union_specembed" if use_specembed else "flash_only",
         "zero_lgbm": float(w_s2) == 0.0 and v11_unify_rel is None,
         "w_s2": float(w_s2),
@@ -801,7 +802,11 @@ def main() -> None:
     ap.add_argument("--ortho-tc-use-rag", action="store_true")
     ap.add_argument("--ortho-tc-no-tta", action="store_true")
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0)
-    ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
+    ap.add_argument(
+        "--ortho-e2e-tta-mode",
+        choices=("fast_v1", "prod_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan"),
+        default="fast_v1",
+    )
     ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
     ap.add_argument("--consensus-mode", choices=("v10_linear", "v11_b4", "v11_hybrid50"), default="v10_linear")
     ap.add_argument("--v11-pl-config", type=Path, default=None, help="v11 Plackett-Luce JSON calibrator to stage")

@@ -1108,7 +1108,11 @@ def main() -> None:
     ap.add_argument("--ortho-fwd45-ckpt", type=Path, default=None, help="v11 Forward-v4.5 ([M+Na]+ coverage) checkpoint")
     ap.add_argument("--ortho-w-fwd45", type=float, default=0.0, help="v11 Forward-v4.5 z-score weight")
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0, help="v10.5 Forward-v4.0 bilat_log weight")
-    ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1"), default="fast_v1")
+    ap.add_argument(
+        "--ortho-e2e-tta-mode",
+        choices=("fast_v1", "prod_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan"),
+        default="fast_v1",
+    )
     ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
     ap.add_argument(
         "--consensus-mode",

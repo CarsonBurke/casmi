@@ -861,15 +861,13 @@ def _get_energy_fused_triton():
             logit_cap,
             D: tl.constexpr,
             ITEMS_C: tl.constexpr,
-            ITEMS_PAD: tl.constexpr,
             BLOCK_R: tl.constexpr,
+            BLOCK_J: tl.constexpr,
         ):
             r = tl.program_id(0) * BLOCK_R + tl.arange(0, BLOCK_R)
             mask_r = r < N
             r64 = r.to(tl.int64)
             d = tl.arange(0, D)
-            j = tl.arange(0, ITEMS_PAD)
-            mask_j = j < ITEMS_C
             y = tl.load(
                 y_ptr + r64[:, None] * stride_y + d[None, :],
                 mask=mask_r[:, None],
@@ -883,23 +881,26 @@ def _get_energy_fused_triton():
             ln_b = tl.load(ln_b_ptr + d).to(tl.float32)
             h = diff * rstd[:, None] * ln_w[None, :] + ln_b[None, :]
             hk = 0.5 * h * (1.0 + tl.erf(h * 0.7071067811865475))
-            w_t = tl.load(
-                out_w_t_ptr + d[:, None] * ITEMS_C + j[None, :],
-                mask=mask_j[None, :],
-                other=0.0,
-            ).to(tl.float32)
-            b_o = tl.load(out_b_ptr + j, mask=mask_j, other=0.0).to(tl.float32)
-            raw = tl.dot(hk, w_t, input_precision="ieee") + b_o[None, :]
-            z = raw / logit_cap
-            az = tl.abs(z)
-            e = tl.exp(-2.0 * az)
-            th = (1.0 - e) / (1.0 + e)
-            capped = logit_cap * tl.where(z >= 0.0, th, -th)
-            tl.store(
-                dst_ptr + r64[:, None] * stride_dst + (col_off + j[None, :]),
-                capped,
-                mask=mask_r[:, None] & mask_j[None, :],
-            )
+            for j0 in tl.static_range(0, ITEMS_C, BLOCK_J):
+                j = j0 + tl.arange(0, BLOCK_J)
+                mask_j = j < ITEMS_C
+                w_t = tl.load(
+                    out_w_t_ptr + d[:, None] * ITEMS_C + j[None, :],
+                    mask=mask_j[None, :],
+                    other=0.0,
+                ).to(tl.float32)
+                b_o = tl.load(out_b_ptr + j, mask=mask_j, other=0.0).to(tl.float32)
+                raw = tl.dot(hk, w_t, input_precision="ieee") + b_o[None, :]
+                z = raw / logit_cap
+                az = tl.abs(z)
+                e = tl.exp(-2.0 * az)
+                th = (1.0 - e) / (1.0 + e)
+                capped = logit_cap * tl.where(z >= 0.0, th, -th)
+                tl.store(
+                    dst_ptr + r64[:, None] * stride_dst + (col_off + j[None, :]),
+                    capped,
+                    mask=mask_r[:, None] & mask_j[None, :],
+                )
 
         _ENERGY_FUSED_TRITON = (_film_gelu_gather_kernel, _ln_gelu_out_cap_kernel)
     return _ENERGY_FUSED_TRITON
@@ -1023,11 +1024,35 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             raw = self.item_out(hk.float())
             return LOGIT_CAP * torch.tanh(raw / LOGIT_CAP)
 
+    @staticmethod
+    def _fused_energy_triton_blocks(dp: int, device: torch.device) -> tuple[int, int, int, int]:
+        """Return `(block_g, block_ln, block_j, required_smem_bytes)` sized safely for `device`.
+
+        Tiled `BLOCK_J = 16` requires exact shared memory `4 * (block_ln + block_j) * dp` bytes on SM75+
+        (`24 KiB` for `D=128`, `32–48 KiB` for `D=256`, `64 KiB` for `D=512`).
+        """
+        props = torch.cuda.get_device_properties(device)
+        max_smem = int(getattr(props, "shared_memory_per_block", 49152))
+        block_g = 32 if dp <= 256 else 16
+        block_j = 16
+        # Pick block_ln=32 when D<=256 and 4*(32+16)*D fits comfortably; use 16 on tighter smem (e.g., T4 D=256).
+        block_ln = 32 if (dp <= 256 and 4 * (32 + block_j) * dp < max_smem) else 16
+        req_smem = 4 * (block_ln + block_j) * dp
+        return block_g, block_ln, block_j, req_smem
+
     def _can_use_fused_energy_triton(self, projected: torch.Tensor) -> bool:
         if not (projected.is_cuda and (not torch.is_grad_enabled()) and self.cfg.energy_before_hidden):
             return False
         dp = int(projected.shape[-1])
         if dp not in (64, 128, 256, 512) or not (1 <= ITEMS <= 64):
+            return False
+        props = torch.cuda.get_device_properties(projected.device)
+        max_smem = int(getattr(props, "shared_memory_per_block_optin", getattr(props, "shared_memory_per_block", 49152)))
+        base_smem = int(getattr(props, "shared_memory_per_block", 49152))
+        # Stay strictly within hardware default shared memory on SM<80 (T4 SM75 = 48 KiB default / 64 KiB opt-in).
+        smem_budget = base_smem if int(getattr(props, "major", 0)) < 8 else max_smem
+        _, _, _, req_smem = self._fused_energy_triton_blocks(dp, projected.device)
+        if req_smem > smem_budget:
             return False
         seq = self.item_hidden_pre
         return (
@@ -1083,9 +1108,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         if N == 0 or n_ak == 0:
             return out_capped
         u_buf = torch.empty((N, D), device=projected.device, dtype=gemm_dtype)
-        block_g = 32 if D <= 256 else 16
-        block_ln = 32 if D <= 256 else 16
-        items_pad = max(16, 1 << (ITEMS - 1).bit_length())
+        block_g, block_ln, block_j, _ = self._fused_energy_triton_blocks(D, projected.device)
         grid_g = (triton.cdiv(N, block_g),)
         grid_ln = (triton.cdiv(N, block_ln),)
         proj_c = projected if projected.is_contiguous() else projected.contiguous()
@@ -1127,8 +1150,8 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                 float(LOGIT_CAP),
                 D=D,
                 ITEMS_C=ITEMS,
-                ITEMS_PAD=items_pad,
                 BLOCK_R=block_ln,
+                BLOCK_J=block_j,
                 num_warps=4,
             )
         return out_capped
