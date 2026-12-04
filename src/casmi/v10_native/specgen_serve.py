@@ -286,6 +286,8 @@ class C3GateConfig:
     low_m1_su: float = 1.45
     max_frac: float | None = 0.25
     drop_legacy_written_ungated: bool = True
+    min_db_prob: float = 0.25
+    c1_exclude_prob: float = 0.80
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -376,6 +378,8 @@ def select_c3_gate_queries(
     score_col: str = "specuni_rag",
     pabs_col: str = "specuni_p_absent",
     pi_col: str | None = None,
+    db_prob_col: str | None = None,
+    c1_prob_col: str | None = None,
 ) -> tuple[list[int], pl.DataFrame, dict]:
     """Select the exact subset of queries to decode & inject with `SpecGen v4`.
 
@@ -412,16 +416,26 @@ def select_c3_gate_queries(
 
     q_df = pl.DataFrame({"qid": pl.Series(q_universe, dtype=pl.Int64)})
 
+    use_rag_free_db = False
     if not scored_slate.is_empty():
         sl = scored_slate.with_columns(pl.col("qid").cast(pl.Int64))
         has_hyp = "hyp" in sl.columns
         members = sl.filter(~pl.col("hyp")) if has_hyp else sl
+        has_score_col = score_col in members.columns
         m_stats = (
             members.group_by("qid")
             .agg(
                 m_cnt=pl.len().cast(pl.Int64),
-                m1_su=pl.col(score_col).cast(pl.Float64).sort(descending=True).first(),
-                m2_su=pl.col(score_col).cast(pl.Float64).sort(descending=True).slice(1, 1).first(),
+                m1_su=(
+                    pl.col(score_col).cast(pl.Float64).fill_nan(None).sort(descending=True, nulls_last=True).first()
+                    if has_score_col
+                    else pl.lit(None, dtype=pl.Float64)
+                ),
+                m2_su=(
+                    pl.col(score_col).cast(pl.Float64).fill_nan(None).sort(descending=True, nulls_last=True).slice(1, 1).first()
+                    if has_score_col
+                    else pl.lit(None, dtype=pl.Float64)
+                ),
             )
             if not members.is_empty()
             else pl.DataFrame(schema={"qid": pl.Int64, "m_cnt": pl.Int64, "m1_su": pl.Float64, "m2_su": pl.Float64})
@@ -446,6 +460,24 @@ def select_c3_gate_queries(
         else:
             pa_stats = pl.DataFrame(schema={"qid": pl.Int64, "p_absent": pl.Float64})
         joined = q_df.join(m_stats, on="qid", how="left").join(pa_stats, on="qid", how="left")
+        if bool(db_prob_col) and str(db_prob_col) in sl.columns:
+            use_rag_free_db = True
+            dbp_stats = sl.group_by("qid").agg(
+                __p_db=pl.col(str(db_prob_col)).cast(pl.Float64).fill_nan(None).first().clip(0.0, 1.0),
+            )
+            joined = joined.join(dbp_stats, on="qid", how="left")
+            if bool(c1_prob_col) and str(c1_prob_col) in sl.columns:
+                c1_stats = sl.group_by("qid").agg(
+                    __c1_p=pl.col(str(c1_prob_col)).cast(pl.Float64).fill_nan(0.0).fill_null(0.0).max().clip(0.0, 1.0),
+                )
+                joined = joined.join(c1_stats, on="qid", how="left")
+            elif "c1_prob" in members.columns and not members.is_empty():
+                c1_stats = members.group_by("qid").agg(
+                    __c1_p=pl.col("c1_prob").cast(pl.Float64).fill_nan(0.0).fill_null(0.0).max().clip(0.0, 1.0),
+                )
+                joined = joined.join(c1_stats, on="qid", how="left")
+            else:
+                joined = joined.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("__c1_p"))
     else:
         joined = q_df.with_columns(
             pl.lit(0, dtype=pl.Int64).alias("m_cnt"),
@@ -465,16 +497,26 @@ def select_c3_gate_queries(
     margin = np.where(m_cnt >= 2, np.maximum(0.0, m1_eff - m2_eff), 0.0)
     pa_eff = np.where(np.isfinite(pa_raw), np.clip(pa_raw, 0.0, 1.0), np.where(empty_mask, 1.0, 0.5))
 
-    c3_score = (
-        -m1_eff
-        - float(c.w_margin) * np.clip(margin, 0.0, float(c.margin_clip))
-        + float(c.w_pabs) * (pa_eff - 0.5)
-    )
-    c3_score = np.where(empty_mask, 1e6, c3_score)
+    if use_rag_free_db:
+        pdb_raw = joined["__p_db"].to_numpy().astype(np.float64)
+        c1_raw = joined["__c1_p"].fill_null(0.0).to_numpy().astype(np.float64)
+        pdb_eff = np.where(np.isfinite(pdb_raw), np.clip(pdb_raw, 0.0, 1.0), np.where(empty_mask, 1.0, 0.0))
+        c1_eff = np.where(np.isfinite(c1_raw), np.clip(c1_raw, 0.0, 1.0), 0.0)
+        c3_score = np.where(empty_mask, 1e6, pdb_eff)
+    else:
+        pdb_eff = None
+        c1_eff = None
+        c3_score = (
+            -m1_eff
+            - float(c.w_margin) * np.clip(margin, 0.0, float(c.margin_clip))
+            + float(c.w_pabs) * (pa_eff - 0.5)
+        )
+        c3_score = np.where(empty_mask, 1e6, c3_score)
 
     n_total = len(q_universe)
     is_gated = np.zeros(n_total, dtype=bool)
     reasons = ["none"] * n_total
+    n_c1_excluded = 0
 
     if not c.enabled:
         is_gated[:] = True
@@ -485,11 +527,18 @@ def select_c3_gate_queries(
                 is_gated[i] = True
                 reasons[i] = "empty_db"
 
-        elig = (~empty_mask) & (
-            (c3_score >= float(c.min_c3_score))
-            | (pa_eff >= float(c.high_p_absent))
-            | (m1_eff <= float(c.low_m1_su))
-        )
+        if use_rag_free_db and pdb_eff is not None and c1_eff is not None:
+            c1_excl_mask = (~empty_mask) & (c1_eff >= float(c.c1_exclude_prob))
+            n_c1_excluded = int(c1_excl_mask.sum())
+            for i in np.flatnonzero(c1_excl_mask).tolist():
+                reasons[i] = "c1_excluded"
+            elig = (~empty_mask) & (~c1_excl_mask) & (pdb_eff >= float(c.min_db_prob))
+        else:
+            elig = (~empty_mask) & (
+                (c3_score >= float(c.min_c3_score))
+                | (pa_eff >= float(c.high_p_absent))
+                | (m1_eff <= float(c.low_m1_su))
+            )
         elig_idx = np.flatnonzero(elig)
         if len(elig_idx) > 0:
             # Deterministic descending c3_score, tie-broken by qid ascending
@@ -500,37 +549,47 @@ def select_c3_gate_queries(
                 ord_e = ord_e[:budget_rem]
             for i in ord_e:
                 is_gated[i] = True
-                tags: list[str] = []
-                if c3_score[i] >= float(c.min_c3_score):
-                    tags.append("c3_score")
-                if pa_eff[i] >= float(c.high_p_absent):
-                    tags.append("p_absent")
-                if m1_eff[i] <= float(c.low_m1_su):
-                    tags.append("low_m1")
-                reasons[i] = "+".join(tags) if tags else "c3_score"
+                if use_rag_free_db:
+                    reasons[i] = "rag_free_db"
+                else:
+                    tags: list[str] = []
+                    if c3_score[i] >= float(c.min_c3_score):
+                        tags.append("c3_score")
+                    if pa_eff[i] >= float(c.high_p_absent):
+                        tags.append("p_absent")
+                    if m1_eff[i] <= float(c.low_m1_su):
+                        tags.append("low_m1")
+                    reasons[i] = "+".join(tags) if tags else "c3_score"
 
-    gate_df = pl.DataFrame(
-        {
-            "qid": pl.Series(q_universe, dtype=pl.Int64),
-            "m_cnt": pl.Series(m_cnt, dtype=pl.Int64),
-            "m1_su": pl.Series(m1_eff, dtype=pl.Float64),
-            "m2_su": pl.Series(m2_eff, dtype=pl.Float64),
-            "margin_su": pl.Series(margin, dtype=pl.Float64),
-            "p_absent": pl.Series(pa_eff, dtype=pl.Float64),
-            "c3_score": pl.Series(c3_score, dtype=pl.Float64),
-            "is_gated": pl.Series(is_gated, dtype=pl.Boolean),
-            "gate_reason": pl.Series(reasons, dtype=pl.String),
-        }
-    )
+    gate_cols: dict[str, pl.Series] = {
+        "qid": pl.Series(q_universe, dtype=pl.Int64),
+        "m_cnt": pl.Series(m_cnt, dtype=pl.Int64),
+        "m1_su": pl.Series(m1_eff, dtype=pl.Float64),
+        "m2_su": pl.Series(m2_eff, dtype=pl.Float64),
+        "margin_su": pl.Series(margin, dtype=pl.Float64),
+        "p_absent": pl.Series(pdb_eff if (use_rag_free_db and pdb_eff is not None) else pa_eff, dtype=pl.Float64),
+        "c3_score": pl.Series(c3_score, dtype=pl.Float64),
+        "is_gated": pl.Series(is_gated, dtype=pl.Boolean),
+        "gate_reason": pl.Series(reasons, dtype=pl.String),
+    }
+    if use_rag_free_db and pdb_eff is not None and c1_eff is not None:
+        gate_cols["p_absent_db"] = pl.Series(pdb_eff, dtype=pl.Float64)
+        gate_cols["c1_m1_prob"] = pl.Series(c1_eff, dtype=pl.Float64)
+    gate_df = pl.DataFrame(gate_cols)
     gated_qids = [q_universe[i] for i in range(n_total) if bool(is_gated[i])]
     stats = {
         "enabled": bool(c.enabled),
+        "gate_mode": "rag_free_db" if use_rag_free_db else "legacy_su",
         "n_total": int(n_total),
         "n_gated": int(len(gated_qids)),
         "n_empty_db": int(empty_mask.sum()),
         "n_nonempty_gated": int(len(gated_qids) - int((is_gated & empty_mask).sum())),
+        "n_c1_excluded": int(n_c1_excluded),
         "gate_frac": round(len(gated_qids) / max(1, n_total), 4),
     }
+    if use_rag_free_db:
+        stats["min_db_prob"] = float(c.min_db_prob)
+        stats["c1_exclude_prob"] = float(c.c1_exclude_prob)
     return gated_qids, gate_df, stats
 
 
