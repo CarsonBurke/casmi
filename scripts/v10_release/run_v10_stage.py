@@ -617,17 +617,37 @@ def _extract_fallback_formulas_from_slots(slots_df: pl.DataFrame) -> dict[int, s
     return {int(q): str(f) for q, f in top_f.select(pl.col("qid").cast(pl.Int64), "formula").iter_rows()}
 
 
+def _c3_pass2_flags(args: argparse.Namespace) -> tuple[bool, bool, bool]:
+    """Return `(use_specgen_v4, use_isorefine_v2, use_modular_np_v2)` from parsed CLI args."""
+    use_sg = getattr(args, "specgen_v4_ckpt", None) is not None or getattr(args, "specgen_v4_donor_store", None) is not None
+    use_ir = getattr(args, "isorefine_v2_ckpt", None) is not None
+    use_mn = (
+        getattr(args, "modular_np_retriever_ckpt", None) is not None
+        or getattr(args, "modular_np_donor_bank", None) is not None
+    )
+    return use_sg, use_ir, use_mn
+
+
 def _validate_specgen_v4_cli_args(args: argparse.Namespace) -> None:
-    """Fail fast before any GPU work if SpecGen v4 is enabled with incomplete args or without FormulaHead (P2-B1)."""
-    specgen_enabled = args.specgen_v4_ckpt is not None or args.specgen_v4_donor_store is not None
-    if not specgen_enabled:
+    """Fail fast before any GPU work if Pass-2 C3 writers (`SpecGen v4` / `IsoRefine v2` / `Modular NP v2`) have incomplete args."""
+    use_sg, use_ir, use_mn = _c3_pass2_flags(args)
+    if not (use_sg or use_ir or use_mn):
         return
-    if args.specgen_v4_ckpt is None or args.specgen_v4_donor_store is None:
+    if use_sg and (args.specgen_v4_ckpt is None or args.specgen_v4_donor_store is None):
         raise ValueError("Both --specgen-v4-ckpt and --specgen-v4-donor-store must be set together")
+    if use_ir and not Path(args.isorefine_v2_ckpt).is_file():
+        raise FileNotFoundError(f"--isorefine-v2-ckpt not found: {args.isorefine_v2_ckpt}")
+    if use_mn:
+        if args.modular_np_retriever_ckpt is None or args.modular_np_donor_bank is None:
+            raise ValueError("Both --modular-np-retriever-ckpt and --modular-np-donor-bank must be set together")
+        if not Path(args.modular_np_retriever_ckpt).is_file():
+            raise FileNotFoundError(f"--modular-np-retriever-ckpt not found: {args.modular_np_retriever_ckpt}")
+        if not Path(args.modular_np_donor_bank).is_dir():
+            raise FileNotFoundError(f"--modular-np-donor-bank dir not found: {args.modular_np_donor_bank}")
     if args.fh_writer_ckpt is None or args.fh_index_dir is None:
         raise ValueError(
-            "SpecGen v4 requires FormulaHead enabled (--fh-writer-ckpt and --fh-index-dir) "
-            "for blind formula prediction!"
+            "Pass-2 C3 writers (SpecGen v4 / IsoRefine v2 / Modular NP v2) require FormulaHead enabled "
+            "(--fh-writer-ckpt and --fh-index-dir) for blind formula prediction!"
         )
     if not Path(args.fh_writer_ckpt).is_file():
         raise FileNotFoundError(f"--fh-writer-ckpt not found: {args.fh_writer_ckpt}")
@@ -653,7 +673,13 @@ def _run_specgen_v4_c3_pass2(
     km: dict[str, str],
     workers: int,
 ) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, str], dict]:
-    """Run opt-in Pass-1-anchored `C3`-gated blind `SpecGen v4` decode + Pass-2 scoring on gated queries ONLY."""
+    """Run opt-in Pass-1-anchored `C3`-gated Pass-2 writing (`SpecGen v4`, `IsoRefine v2`, and/or `Modular NP v2`).
+
+    Default OFF (100% backward compatible with `v12-Grand` and existing `SpecGen v4`).
+    Reuses Pass-1 frozen `fwd5_ce_posteriors.npz` in Pass 2 and merges via
+    `merge_c3_pass2_scores(..., anchor_pass1_nonwritten=True)` so Pass-1 non-written
+    DB members and edits stay 0.0 ULP bit-identical.
+    """
     import gc
     import shutil
 
@@ -664,44 +690,65 @@ def _run_specgen_v4_c3_pass2(
     from casmi.v10_native.specgen_serve import (
         BlindFormulaPlanConfig,
         C3GateConfig,
+        IsoRefineServeConfig,
+        ModularNPServeConfig,
         SpecGenServeConfig,
+        assemble_modular_np_v2_blind,
         build_specgen_acquired_from_store,
+        decode_isorefine_v2_blind,
         decode_specgen_v4_blind,
+        extract_isorefine_pass1_seeds,
         inject_c3_gated_written,
+        load_isorefine_v2_bundle,
         load_specgen_v4_bundle,
         merge_c3_pass2_scores,
         plan_blind_formula_targets,
         select_c3_gate_queries,
+        union_pass2_written_candidates,
         validate_specgen_specembed_compatibility,
     )
 
     t_sg = time.monotonic()
-    sg_ckpt = args.specgen_v4_ckpt
-    sg_donor = args.specgen_v4_donor_store
-    if sg_ckpt is None or sg_donor is None:
-        raise ValueError("Both --specgen-v4-ckpt and --specgen-v4-donor-store must be set together")
+    use_sg, use_ir, use_mn = _c3_pass2_flags(args)
     if fh_preds is None:
         raise ValueError(
-            "SpecGen v4 requires FormulaHead predictions (enable --fh-writer-ckpt and --fh-index-dir)"
+            "Pass-2 C3 writers require FormulaHead predictions (enable --fh-writer-ckpt and --fh-index-dir)"
         )
-    se_ckpt = args.specgen_v4_specembed_ckpt if args.specgen_v4_specembed_ckpt is not None else args.specembed_ckpt
-    if se_ckpt is None:
-        raise ValueError("SpecGen v4 requires --specgen-v4-specembed-ckpt or --specembed-ckpt for blind donor retrieval")
-    # Fail fast BEFORE any encoding/decoding if SpecEmbed checkpoint does not match donor_store/meta.json (P1-3)
-    donor_meta_path = Path(sg_donor) / "meta.json"
-    if not donor_meta_path.is_file():
-        raise FileNotFoundError(f"SpecGen v4 donor store meta.json not found: {donor_meta_path}")
-    validate_specgen_specembed_compatibility(json.loads(donor_meta_path.read_text()), se_ckpt_path=Path(se_ckpt))
-    if args.specgen_v4_trunk_ckpt is not None:
+
+    sg_ckpt = getattr(args, "specgen_v4_ckpt", None)
+    sg_donor = getattr(args, "specgen_v4_donor_store", None)
+    se_ckpt = (
+        args.specgen_v4_specembed_ckpt
+        if getattr(args, "specgen_v4_specembed_ckpt", None) is not None
+        else args.specembed_ckpt
+    )
+    if use_sg:
+        if sg_ckpt is None or sg_donor is None:
+            raise ValueError("Both --specgen-v4-ckpt and --specgen-v4-donor-store must be set together")
+        if se_ckpt is None:
+            raise ValueError("SpecGen v4 requires --specgen-v4-specembed-ckpt or --specembed-ckpt for blind donor retrieval")
+        donor_meta_path = Path(sg_donor) / "meta.json"
+        if not donor_meta_path.is_file():
+            raise FileNotFoundError(f"SpecGen v4 donor store meta.json not found: {donor_meta_path}")
+        validate_specgen_specembed_compatibility(json.loads(donor_meta_path.read_text()), se_ckpt_path=Path(se_ckpt))
+
+    if getattr(args, "specgen_v4_trunk_ckpt", None) is not None:
         trunk_ckpt = args.specgen_v4_trunk_ckpt
+    elif getattr(args, "isorefine_v2_trunk_ckpt", None) is not None:
+        trunk_ckpt = args.isorefine_v2_trunk_ckpt
     else:
         c1rag_match = [p for p in ckpt_paths if "c1rag" in p.name]
         trunk_ckpt = c1rag_match[0] if c1rag_match else ckpt_paths[0]
 
     drop_legacy = not bool(args.specgen_v4_keep_legacy_ungated)
+    eff_gate_frac = (
+        float(args.isorefine_v2_c3_gate_frac)
+        if (use_ir and not use_sg)
+        else float(args.specgen_v4_c3_gate_frac)
+    )
     gate_cfg = C3GateConfig(
         enabled=True,
-        max_frac=float(args.specgen_v4_c3_gate_frac),
+        max_frac=eff_gate_frac,
         drop_legacy_written_ungated=drop_legacy,
     )
     readable_pq = (
@@ -712,7 +759,12 @@ def _run_specgen_v4_c3_pass2(
     pq_qids = set(readable_pq["qid"].cast(pl.Int64).unique().to_list()) if not readable_pq.is_empty() else set()
     p1_qids = set(pass1_scored["qid"].cast(pl.Int64).unique().to_list()) if not pass1_scored.is_empty() else set()
     all_pack_qids = sorted(pq_qids | p1_qids) or None
-    gated_qids, _gate_df, gate_stats = select_c3_gate_queries(pass1_scored, gate_cfg, all_qids=all_pack_qids)
+    gated_qids, _gate_df, gate_stats = select_c3_gate_queries(
+        pass1_scored,
+        gate_cfg,
+        all_qids=all_pack_qids,
+        pi_col="pi_slate" if "pi_slate" in pass1_scored.columns else None,
+    )
 
     def _prune_legacy_written(df_slots: pl.DataFrame) -> pl.DataFrame:
         if df_slots.is_empty() or "written" not in df_slots.columns:
@@ -724,22 +776,27 @@ def _run_specgen_v4_c3_pass2(
             return df_slots.filter(~(pl.col("qid").is_in(gated_qids) & is_w))
         return df_slots
 
-    if not gated_qids:
+    def _early_empty(plan_s: dict, extra: dict | None = None) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, str], dict]:
         merged = merge_c3_pass2_scores(
             pass1_scored,
             pass1_scored.head(0),
-            [],
+            gated_qids,
             drop_legacy_written_ungated=drop_legacy,
             anchor_pass1_nonwritten=True,
         )
         return merged, _prune_legacy_written(slots_df), km, {
             "enabled": True,
+            "writers": {"specgen_v4": use_sg, "isorefine_v2": use_ir, "modular_np_v2": use_mn},
             "gate": gate_stats,
-            "plan": {"n_targets": 0},
+            "plan": plan_s,
             "decode": {"n_queries": 0, "n_targets": 0},
             "inject": {"written_injected": 0},
+            **(extra or {}),
             "wall_s": round(time.monotonic() - t_sg, 2),
         }
+
+    if not gated_qids:
+        return _early_empty({"n_targets": 0})
 
     # Plan strictly blind 2-formula targets from FormulaHead (fallback Stage-A f0)
     fh_in = (
@@ -756,30 +813,16 @@ def _run_specgen_v4_c3_pass2(
         )
     )
     fb_formulas = _extract_fallback_formulas_from_slots(slots_df)
-    plan_cfg = BlindFormulaPlanConfig(split_mode=str(args.specgen_v4_split_mode))
+    split_mode = str(args.isorefine_v2_split_mode) if (use_ir and not use_sg) else str(args.specgen_v4_split_mode)
+    plan_cfg = BlindFormulaPlanConfig(split_mode=split_mode)
     targets, plan_stats = plan_blind_formula_targets(
         gated_qids,
         fh_in,
         fallback_formulas=fb_formulas,
         cfg=plan_cfg,
     )
-
-    if not targets:
-        merged = merge_c3_pass2_scores(
-            pass1_scored,
-            pass1_scored.head(0),
-            gated_qids,
-            drop_legacy_written_ungated=drop_legacy,
-            anchor_pass1_nonwritten=True,
-        )
-        return merged, _prune_legacy_written(slots_df), km, {
-            "enabled": True,
-            "gate": gate_stats,
-            "plan": plan_stats,
-            "decode": {"n_queries": 0, "n_targets": 0},
-            "inject": {"written_injected": 0},
-            "wall_s": round(time.monotonic() - t_sg, 2),
-        }
+    if not targets and not use_mn:
+        return _early_empty(plan_stats)
 
     sg_dev = (
         torch.device("cpu")
@@ -787,106 +830,235 @@ def _run_specgen_v4_c3_pass2(
         else (torch.device(f"cuda:{devs[0]}") if devs[0].isdigit() else torch.device("cuda"))
     )
 
-    # Encode gated query bags with SpecEmbed-ANN v2 + build self-contained Acquired pack
     q_store = SpectrumStore(query_store_dir)
     gated_pq = pack_queries.filter(pl.col("qid").is_in(gated_qids)).sort("qid")
     if gated_pq.is_empty():
-        merged = merge_c3_pass2_scores(
-            pass1_scored,
-            pass1_scored.head(0),
-            gated_qids,
-            drop_legacy_written_ungated=drop_legacy,
-            anchor_pass1_nonwritten=True,
-        )
-        return merged, _prune_legacy_written(slots_df), km, {
-            "enabled": True,
-            "gate": gate_stats,
-            "plan": plan_stats,
-            "decode": {"n_queries": 0, "n_targets": 0},
-            "inject": {"written_injected": 0},
-            "wall_s": round(time.monotonic() - t_sg, 2),
-        }
-    se_model, se_meta = load_specembed_checkpoint(se_ckpt, sg_dev)
-    z_q_t, z_qids, _ = encode_query_bags_specembed(
-        se_model,
-        gated_pq,
-        q_store,
-        sg_dev,
-        use_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
-    )
-    q_embs_np = z_q_t.float().cpu().numpy()
-    q_emb_by_qid = {int(q): q_embs_np[i] for i, q in enumerate(z_qids.tolist())}
-    del se_model, z_q_t
-    gc.collect()
-    if sg_dev.type == "cuda":
-        torch.cuda.empty_cache()
+        return _early_empty(plan_stats)
 
-    sg_model, sg_trunk, donor_store, sg_meta = load_specgen_v4_bundle(
-        Path(__file__).resolve().parents[2],
-        sg_dev,
-        ckpt_path=sg_ckpt,
-        donor_store_path=sg_donor,
-        specuni_ckpt_path=trunk_ckpt,
-    )
-    try:
-        raw_scans = [np.asarray(sp, dtype=np.int64)[: int(sg_model.config.spectra)] for sp in gated_pq["spectra"].to_list()]
-        acq, mapped_scans = build_specgen_acquired_from_store(
+    # Encode gated query bags with SpecEmbed-ANN v2 when needed (SpecGen v4 or IsoRefine v2 w/ donor store)
+    q_emb_by_qid: dict[int, np.ndarray] = {}
+    se_meta: dict | None = None
+    if se_ckpt is not None and (use_sg or (use_ir and sg_donor is not None)):
+        se_model, se_meta = load_specembed_checkpoint(se_ckpt, sg_dev)
+        z_q_t, z_qids, _ = encode_query_bags_specembed(
+            se_model,
+            gated_pq,
             q_store,
-            raw_scans,
-            sg_model.vocab,
-            peaks=int(sg_model.config.peaks),
+            sg_dev,
+            use_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
         )
-        spectra_by_qid = {int(q): mapped_scans[i] for i, q in enumerate(gated_pq["qid"].to_list())}
-        valid_targets = [t for t in targets if len(spectra_by_qid.get(t.qid, ())) > 0]
-        if not valid_targets:
-            merged = merge_c3_pass2_scores(
-                pass1_scored,
-                pass1_scored.head(0),
-                gated_qids,
-                drop_legacy_written_ungated=drop_legacy,
-                anchor_pass1_nonwritten=True,
-            )
-            return merged, _prune_legacy_written(slots_df), km, {
-                "enabled": True,
-                "gate": gate_stats,
-                "plan": plan_stats,
-                "decode": {"n_queries": 0, "n_targets": 0},
-                "inject": {"written_injected": 0},
-                "wall_s": round(time.monotonic() - t_sg, 2),
-            }
-        serve_cfg = SpecGenServeConfig(
-            force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
-            max_written_extract=max(int(args.specgen_v4_k_written), int(args.specgen_v4_k_written_empty_db)),
-            k_written_with_db=int(args.specgen_v4_k_written),
-            k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
-        )
-        written_df, decode_stats = decode_specgen_v4_blind(
-            sg_model,
-            sg_trunk,
-            acq,
-            donor_store,
-            valid_targets,
-            spectra_by_qid,
-            q_emb_by_qid,
-            cfg=serve_cfg,
-            workers=workers,
-            source_tag="specgen_v4",
-            se_model_meta=se_meta,
-            se_ckpt_path=Path(se_ckpt),
-        )
-    finally:
-        del sg_model, sg_trunk, donor_store
+        q_embs_np = z_q_t.float().cpu().numpy()
+        q_emb_by_qid = {int(q): q_embs_np[i] for i, q in enumerate(z_qids.tolist())}
+        del se_model, z_q_t
         gc.collect()
         if sg_dev.type == "cuda":
             torch.cuda.empty_cache()
 
-    # Keep metric_key cache up to date with SpecGen v4 written SMILES
+    repo_root = Path(__file__).resolve().parents[2]
+    written_parts: list[pl.DataFrame] = []
+    seed_excl_by_qid: dict[int, set[str]] = {}
+    sg_meta: dict | None = None
+    decode_stats: dict = {}
+    ir_meta: dict | None = None
+    ir_stats: dict | None = None
+    mn_stats: dict | None = None
+
+    # 1. Opt-in IsoRefine v2 (Pass-1 same-formula DB + optional SpecEmbed donor seeded, pure FP16, <= 32 keys, 0 seed repeats)
+    if use_ir and targets:
+        ir_model, ir_trunk, ir_meta = load_isorefine_v2_bundle(
+            repo_root,
+            sg_dev,
+            ckpt_path=args.isorefine_v2_ckpt,
+            specuni_ckpt_path=trunk_ckpt,
+        )
+        ir_donor_store = None
+        if sg_donor is not None and Path(sg_donor).is_dir():
+            from casmi.writer.specgen_v4 import SpecEmbedDonorStore
+
+            ir_donor_store = SpecEmbedDonorStore(Path(sg_donor))
+        try:
+            raw_scans_ir = [
+                np.asarray(sp, dtype=np.int64)[: int(ir_model.config.spectra)] for sp in gated_pq["spectra"].to_list()
+            ]
+            acq_ir, mapped_ir = build_specgen_acquired_from_store(
+                q_store, raw_scans_ir, ir_model.vocab, peaks=int(ir_model.config.peaks)
+            )
+            spec_by_q_ir = {int(q): mapped_ir[i] for i, q in enumerate(gated_pq["qid"].to_list())}
+            valid_t_ir = [t for t in targets if len(spec_by_q_ir.get(t.qid, ())) > 0]
+            if valid_t_ir:
+                seed_smis, seed_comps, seed_excl_by_qid = extract_isorefine_pass1_seeds(
+                    pass1_scored,
+                    valid_t_ir,
+                    donor_store=ir_donor_store,
+                    vocab=ir_model.vocab,
+                    q_emb_by_qid=q_emb_by_qid if q_emb_by_qid else None,
+                    k_seeds=4,
+                    key_map=km,
+                    workers=workers,
+                )
+                ir_cfg = IsoRefineServeConfig(
+                    force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
+                    max_written_extract=min(32, max(1, int(args.isorefine_v2_k_written))),
+                )
+                ir_df, ir_stats = decode_isorefine_v2_blind(
+                    ir_model,
+                    ir_trunk,
+                    acq_ir,
+                    valid_t_ir,
+                    spec_by_q_ir,
+                    seed_smis,
+                    seed_excl_by_qid,
+                    seed_compat_per_target=seed_comps,
+                    cfg=ir_cfg,
+                    workers=workers,
+                    source_tag="isorefine_v2",
+                    key_map=km,
+                )
+                if not ir_df.is_empty():
+                    written_parts.append(ir_df)
+        finally:
+            del ir_model, ir_trunk, ir_donor_store
+            gc.collect()
+            if sg_dev.type == "cuda":
+                torch.cuda.empty_cache()
+
+    # 2. Opt-in Modular NP v2 (donor_retriever_v1 conjugate-MS2 -> free-donor assembly, <= 16 keys, FH ±20ppm filtered)
+    if use_mn:
+        from casmi.generate.donor_retriever import DonorEmbeddingBank, load_donor_retriever
+        from casmi.generate.modular_np import ModularNPIndex
+
+        ret_model = load_donor_retriever(args.modular_np_retriever_ckpt, device=sg_dev, use_ema=True)
+        donor_bank = DonorEmbeddingBank.load(args.modular_np_donor_bank)
+        db_st_p = (
+            args.modular_np_db_structures
+            if getattr(args, "modular_np_db_structures", None) is not None
+            else args.fh_db_structures
+        )
+        mod_index = ModularNPIndex.load_default(
+            repo_root / "data",
+            include_hydro_parts=getattr(args, "modular_np_hydrolysis_dir", None) is not None,
+            v4_clean=bool(getattr(args, "modular_np_v4_clean", False)),
+            allow_degraded=True,
+            donor_store_dir=sg_donor if (sg_donor is not None and Path(sg_donor).is_dir()) else None,
+            library_structures_path=args.library_gnps / "structures.parquet",
+            db_structures_path=db_st_p,
+            hydrolysis_dir=getattr(args, "modular_np_hydrolysis_dir", None),
+        )
+        mod_index.donor_bank = donor_bank
+        try:
+            raw_scans_map = {
+                int(q): [int(x) for x in sp] for q, sp in gated_pq.select("qid", "spectra").iter_rows()
+            }
+            mn_cfg = ModularNPServeConfig(
+                max_candidates=min(16, max(1, int(args.modular_np_k_written))),
+                force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
+            )
+            mn_df, mn_stats = assemble_modular_np_v2_blind(
+                ret_model,
+                donor_bank,
+                mod_index,
+                gated_qids,
+                raw_scans_map,
+                q_store,
+                fh_in,
+                sg_dev,
+                cfg=mn_cfg,
+                per_qid_exclude_keys=seed_excl_by_qid if seed_excl_by_qid else None,
+                workers=workers,
+                source_tag="modular_np_v2",
+                key_map=km,
+            )
+            if not mn_df.is_empty():
+                written_parts.append(mn_df)
+        finally:
+            del ret_model, donor_bank, mod_index
+            gc.collect()
+            if sg_dev.type == "cuda":
+                torch.cuda.empty_cache()
+
+    # 3. Opt-in SpecGen v4 (existing blind analog-conditioned de novo writer, 100% preserved)
+    if use_sg and targets:
+        sg_model, sg_trunk, donor_store, sg_meta = load_specgen_v4_bundle(
+            repo_root,
+            sg_dev,
+            ckpt_path=sg_ckpt,
+            donor_store_path=sg_donor,
+            specuni_ckpt_path=trunk_ckpt,
+        )
+        try:
+            raw_scans = [
+                np.asarray(sp, dtype=np.int64)[: int(sg_model.config.spectra)] for sp in gated_pq["spectra"].to_list()
+            ]
+            acq, mapped_scans = build_specgen_acquired_from_store(
+                q_store,
+                raw_scans,
+                sg_model.vocab,
+                peaks=int(sg_model.config.peaks),
+            )
+            spectra_by_qid = {int(q): mapped_scans[i] for i, q in enumerate(gated_pq["qid"].to_list())}
+            valid_targets = [t for t in targets if len(spectra_by_qid.get(t.qid, ())) > 0]
+            if valid_targets:
+                serve_cfg = SpecGenServeConfig(
+                    force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
+                    max_written_extract=max(int(args.specgen_v4_k_written), int(args.specgen_v4_k_written_empty_db)),
+                    k_written_with_db=int(args.specgen_v4_k_written),
+                    k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
+                )
+                sg_df, decode_stats = decode_specgen_v4_blind(
+                    sg_model,
+                    sg_trunk,
+                    acq,
+                    donor_store,
+                    valid_targets,
+                    spectra_by_qid,
+                    q_emb_by_qid,
+                    cfg=serve_cfg,
+                    workers=workers,
+                    source_tag="specgen_v4",
+                    se_model_meta=se_meta,
+                    se_ckpt_path=Path(se_ckpt),
+                )
+                if not sg_df.is_empty():
+                    written_parts.append(sg_df)
+        finally:
+            del sg_model, sg_trunk, donor_store
+            gc.collect()
+            if sg_dev.type == "cuda":
+                torch.cuda.empty_cache()
+
+    if not written_parts:
+        return _early_empty(
+            plan_stats,
+            {"meta": sg_meta, "isorefine_v2": {"meta": ir_meta, "stats": ir_stats}, "modular_np_v2": mn_stats},
+        )
+
+    # Tautomer-canonical union across all enabled Pass-2 writers (0 dup metric_keys, 0 seed repeats)
+    eff_k_db = (
+        int(args.specgen_v4_k_written)
+        if (use_sg and not use_ir and not use_mn)
+        else min(
+            48,
+            (int(args.isorefine_v2_k_written) if use_ir else 0)
+            + (int(args.modular_np_k_written) if use_mn else 0)
+            + (int(args.specgen_v4_k_written) if use_sg else 0),
+        )
+    )
+    eff_k_empty = max(int(args.specgen_v4_k_written_empty_db), eff_k_db)
+    written_df, union_stats = union_pass2_written_candidates(
+        written_parts,
+        max_per_qid=eff_k_empty,
+        seed_exclude_by_qid=seed_excl_by_qid if seed_excl_by_qid else None,
+        key_map=km,
+        workers=workers,
+    )
+
+    # Keep metric_key cache up to date with all Pass-2 written SMILES
     if not written_df.is_empty():
         for sm, mk in written_df.select("smiles", "metric_key").iter_rows():
             if sm and mk:
                 km[str(sm)] = str(mk)
 
-    # Inject SpecGen v4 written candidates ONLY on gated_qids & score Pass-2 subset cleanly.
+    # Inject Pass-2 written candidates ONLY on gated_qids & score Pass-2 subset cleanly.
     # On standalone allocation (`v11_unify_bundle is None`), promote any unselected `full_slots` DB row
     # matched by a generated tautomer into Pass 2 as the sole representative instead of dropping both (P2-B2).
     pruned_slots = _prune_legacy_written(slots_df)
@@ -894,8 +1066,8 @@ def _run_specgen_v4_c3_pass2(
         pre_slate,
         written_df,
         gated_qids,
-        k_written_with_db=int(args.specgen_v4_k_written),
-        k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
+        k_written_with_db=eff_k_db,
+        k_written_empty_db=eff_k_empty,
         drop_legacy_written_ungated=drop_legacy,
         full_slots=pruned_slots,
         promote_matched_full_slots=(args.v11_unify_bundle is None),
@@ -1094,13 +1266,18 @@ def _run_specgen_v4_c3_pass2(
     )
     tel = {
         "enabled": True,
+        "writers": {"specgen_v4": use_sg, "isorefine_v2": use_ir, "modular_np_v2": use_mn},
         "meta": sg_meta,
+        "isorefine_v2": {"meta": ir_meta, "stats": ir_stats} if use_ir else None,
+        "modular_np_v2": mn_stats if use_mn else None,
+        "union": union_stats,
         "gate": gate_stats,
         "plan": plan_stats,
         "decode": decode_stats,
         "inject": inj_stats,
         "pass2_scored_rows": int(pass2_scored.height),
         "merged_scored_rows": int(merged_scored.height),
+        "reused_pass1_fwd5_ce_posteriors": p1_ce_post_arg is not None,
         "wall_s": round(time.monotonic() - t_sg, 2),
     }
     return merged_scored, _prune_legacy_written(slots_df), km, tel
@@ -1249,6 +1426,37 @@ def main() -> None:
     ap.add_argument("--specgen-v4-k-written-empty-db", type=int, default=48)
     ap.add_argument("--specgen-v4-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
     ap.add_argument("--specgen-v4-keep-legacy-ungated", action="store_true")
+    ap.add_argument(
+        "--isorefine-v2-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v13 IsoRefine v2 checkpoint for Pass-1-seeded C3-gated Pass-2 writing (default: disabled)",
+    )
+    ap.add_argument(
+        "--isorefine-v2-trunk-ckpt",
+        type=Path,
+        default=None,
+        help="Optional explicit SpecUni trunk checkpoint for IsoRefine v2 (default: first --specuni-ckpt)",
+    )
+    ap.add_argument("--isorefine-v2-c3-gate-frac", type=float, default=0.25)
+    ap.add_argument("--isorefine-v2-k-written", type=int, default=32)
+    ap.add_argument("--isorefine-v2-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
+    ap.add_argument(
+        "--modular-np-retriever-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v13 Modular NP v2 donor_retriever_v1 checkpoint for Pass-2 C3 free-donor assembly (default: disabled)",
+    )
+    ap.add_argument(
+        "--modular-np-donor-bank",
+        type=Path,
+        default=None,
+        help="Opt-in v13 Modular NP v2 precomputed FP16 DonorEmbeddingBank directory (required with --modular-np-retriever-ckpt)",
+    )
+    ap.add_argument("--modular-np-db-structures", type=Path, default=None, help="Optional DB structures.parquet for Modular NP v2")
+    ap.add_argument("--modular-np-hydrolysis-dir", type=Path, default=None, help="Optional hydrolysis parts cache dir for Modular NP v2")
+    ap.add_argument("--modular-np-k-written", type=int, default=16)
+    ap.add_argument("--modular-np-v4-clean", action="store_true", help="Enforce V4 embargo inside Modular NP v2 index (for offline evals)")
     ap.add_argument(
         "--commit-subset-queries",
         type=int,
@@ -1511,7 +1719,7 @@ def main() -> None:
             max_rescue_per_query=int(args.fh_max_rescue_per_query),
             max_total_k_after_rescue=int(args.fh_max_total_k),
         )
-        specgen_enabled = args.specgen_v4_ckpt is not None or args.specgen_v4_donor_store is not None
+        specgen_enabled = any(_c3_pass2_flags(args))
         pre_slate, fh_preds, km, fh_tel = run_v11_formula_head_and_rescue(
             pre_slate=pre_slate,
             slots_df=slots_df,
@@ -1714,9 +1922,9 @@ def main() -> None:
         decision_diag = summary.get("decision")
         top25 = pl.read_parquet(args.work / "serve/top25.parquet")
 
-    # Optional v12 Pass-1-anchored C3-gated blind SpecGen v4 de novo writing (default disabled -> 100% unchanged v11!)
+    # Optional v12/v13 Pass-1-anchored C3-gated Pass-2 writing (SpecGen v4 / IsoRefine v2 / Modular NP v2; default OFF!)
     specgen_tel: dict | None = None
-    if args.specgen_v4_ckpt is not None or args.specgen_v4_donor_store is not None:
+    if any(_c3_pass2_flags(args)):
         pass1_scored = pl.read_parquet(args.work / "serve/scored_slate.parquet")
         merged_scored, slots_df, km, specgen_tel = _run_specgen_v4_c3_pass2(
             pass1_scored=pass1_scored,

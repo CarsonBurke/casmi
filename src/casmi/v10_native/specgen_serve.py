@@ -60,6 +60,14 @@ DEFAULT_SPECGEN_V4_CKPT: str = "runs/specgen/v4_analog_maxrl/best.pt"
 DEFAULT_SPECGEN_V4_DONOR_STORE: str = "data/cache/specgen_v4_donor_store_v4clean"
 DEFAULT_SPECGEN_V4_SPECEMBED_CKPT: str = "runs/analogs/specembed_ann_v2/best.pt"
 DEFAULT_SPECGEN_V4_SPECUNI_TRUNK: str = "runs/specuni/data10x_v1_c1rag/ema_stage2b.pt"
+DEFAULT_ISOREFINE_V2_CKPT: str = "runs/isorefine/v2_cotrain_ls0/best.pt"
+DEFAULT_MODULAR_NP_RETRIEVER_CKPT: str = "runs/modular_np/donor_retriever_v1/best.pt"
+MODULAR_NP_DONOR_BANK_FILES: tuple[str, ...] = (
+    "embeddings_fp16.npy",
+    "keys.npy",
+    "masses.npy",
+    "role_masks.npy",
+)
 DEFAULT_FORMULA_HEAD_CKPT: str = "data/tmp/kaggle_c3_live_20261126/package-v7/engines/writer_v5/best_bf16.pt"
 DEFAULT_FORMULA_INDEX_DIR: str = "data/tmp/kaggle_c3_live_20261126/package-v7/formula/index"
 
@@ -367,12 +375,14 @@ def select_c3_gate_queries(
     all_qids: Sequence[int] | None = None,
     score_col: str = "specuni_rag",
     pabs_col: str = "specuni_p_absent",
+    pi_col: str | None = None,
 ) -> tuple[list[int], pl.DataFrame, dict]:
     """Select the exact subset of queries to decode & inject with `SpecGen v4`.
 
     Deterministic, zero-oracle, shift-aware:
       - Always selects queries with `0` DB members (`m_cnt == 0`) when `cfg.always_empty_db=True`.
-      - Computes composite `c3_score = -m1_su - w_margin * clip(m1_su - m2_su, 0, margin_clip) + w_pabs * (p_absent - 0.5)`.
+      - Computes composite `c3_score = -m1_su - w_margin * clip(m1_su - m2_su, 0, margin_clip) + w_pabs * (p_absent - 0.5)`
+        using `max(pabs_col, pi_col)` when `pi_col` (e.g. `pi_slate`) is present alongside `pabs_col`.
       - Selects eligible non-empty-DB queries (`c3_score >= min_c3_score` or `p_absent >= high_p_absent`
         or `m1_su <= low_m1_su`), capped at `max_frac` of total queries ranked by `c3_score` descending.
     """
@@ -416,9 +426,22 @@ def select_c3_gate_queries(
             if not members.is_empty()
             else pl.DataFrame(schema={"qid": pl.Int64, "m_cnt": pl.Int64, "m1_su": pl.Float64, "m2_su": pl.Float64})
         )
-        if pabs_col in sl.columns:
+        has_pabs = pabs_col in sl.columns
+        has_pi = bool(pi_col) and (str(pi_col) in sl.columns)
+        if has_pabs and has_pi:
+            pa_stats = sl.group_by("qid").agg(
+                p_absent=pl.max_horizontal(
+                    pl.col(pabs_col).cast(pl.Float64).first().clip(0.0, 1.0),
+                    pl.col(str(pi_col)).cast(pl.Float64).first().clip(0.0, 1.0),
+                )
+            )
+        elif has_pabs:
             pa_stats = sl.group_by("qid").agg(
                 p_absent=pl.col(pabs_col).cast(pl.Float64).first().clip(0.0, 1.0)
+            )
+        elif has_pi:
+            pa_stats = sl.group_by("qid").agg(
+                p_absent=pl.col(str(pi_col)).cast(pl.Float64).first().clip(0.0, 1.0)
             )
         else:
             pa_stats = pl.DataFrame(schema={"qid": pl.Int64, "p_absent": pl.Float64})
@@ -1959,3 +1982,1064 @@ def load_specgen_v4_bundle(
     }
     gc.collect()
     return model, trunk, donor_store, meta
+
+
+# ---------------------------------------------------------------------------
+# v13 Live Pass-2 C3 Writers: IsoRefine v2 + Modular NP v2 + Tautomer Union
+# ---------------------------------------------------------------------------
+
+
+_EMPTY_WRITTEN_SCHEMA: dict[str, pl.DataType] = {
+    "qid": pl.Int64,
+    "smiles": pl.String,
+    "ik14": pl.String,
+    "metric_key": pl.String,
+    "formula": pl.String,
+    "w_score": pl.Float64,
+    "w_rank": pl.Int32,
+    "fh_rank": pl.Int32,
+    "fh_prob": pl.Float64,
+    "fh_logp": pl.Float64,
+    "source": pl.String,
+    "member": pl.Boolean,
+    "hyp": pl.Boolean,
+    "written": pl.Boolean,
+    "generated": pl.Boolean,
+    "in_library": pl.Boolean,
+}
+
+
+@dataclass(frozen=True)
+class IsoRefineServeConfig:
+    """Production serving config for T4-safe pure-FP16 `IsoRefine v2` Pass-2 C3 writing."""
+
+    temperatures: tuple[float, ...] = (1.0, 1.15)
+    draws_per_temp: int = 32
+    width: int = 64
+    q_batch: int = 4
+    encode_batch: int = 64
+    graph_chunk: int = 23
+    k_seeds: int = 4
+    max_written_extract: int = 32
+    strict_smiles: str = "constrained"
+    seed: int = 0
+    force_fp16: bool = True
+    use_error_maps: bool = False
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ModularNPServeConfig:
+    """Production serving config for `Modular NP v2` (`donor_retriever_v1`) Pass-2 C3 assembly."""
+
+    max_candidates: int = 16
+    top_retriever_donors: int = 128
+    top_formulas: int = 3
+    formula_ppm: float = 20.0
+    force_fp16: bool = True
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _canonical_stereo_free_smiles(smiles: str) -> str | None:
+    """Canonicalize SMILES stereo-free so heavy-atom ordering matches `IsoRefine v2` / `Atom-pLDDT`."""
+    from rdkit import Chem, RDLogger
+
+    RDLogger.DisableLog("rdApp.*")
+    mol = Chem.MolFromSmiles(str(smiles))
+    if mol is None:
+        return None
+    Chem.RemoveStereochemistry(mol)
+    return Chem.MolToSmiles(mol, canonical=True, isomericSmiles=False)
+
+
+def load_isorefine_v2_bundle(
+    repo_root: Path,
+    device: torch.device,
+    *,
+    ckpt_path: Path | None = None,
+    specuni_ckpt_path: Path | None = None,
+) -> tuple[object, SpecUniTrunkWrapper, dict]:
+    """Load promoted `IsoRefine v2` (`runs/isorefine/v2_cotrain_ls0/best.pt`) and frozen `SpecUni` trunk."""
+    from casmi.writer.isorefine import IsoRefineWriter
+
+    root = Path(repo_root)
+    ckpt = check_unsealed(ckpt_path if ckpt_path is not None else (root / DEFAULT_ISOREFINE_V2_CKPT))
+    model, state = IsoRefineWriter.from_checkpoint(ckpt, device=device)
+    model.eval()
+
+    su_p = specuni_ckpt_path if specuni_ckpt_path is not None else (root / DEFAULT_SPECGEN_V4_SPECUNI_TRUNK)
+    if not su_p.is_file():
+        saved_su = state.get("specuni_ckpt")
+        su_p = Path(saved_su) if saved_su else su_p
+        if not su_p.is_absolute():
+            su_p = root / su_p
+    trunk = SpecUniTrunkWrapper(check_unsealed(su_p)).to(device).eval()
+    meta = {
+        "ckpt": str(ckpt),
+        "ckpt_sha256": _file_sha256(ckpt),
+        "specuni_trunk": str(su_p),
+        "step": int(state.get("step", 0)),
+        "d_specuni": int(state.get("d_specuni", 384)),
+        "d_se": int(state.get("d_se", 256)),
+    }
+    gc.collect()
+    return model, trunk, meta
+
+
+def extract_isorefine_pass1_seeds(
+    pass1_scored: pl.DataFrame,
+    targets: Sequence[BlindFormulaTarget],
+    *,
+    donor_store: SpecEmbedDonorStore | None = None,
+    vocab=None,
+    q_emb_by_qid: Mapping[int, np.ndarray] | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    k_seeds: int = 4,
+    score_col: str = "specuni_rag",
+    key_map: dict[str, str] | None = None,
+    workers: int = 4,
+) -> tuple[list[list[str]], list[list[float]], dict[int, set[str]]]:
+    """Select up to `k_seeds` same-formula Pass-1 DB candidates (+ optional SpecEmbed donors) per target.
+
+    Canonicalizes every seed stereo-free and computes canonical tautomer `metric_key`s so
+    `decode_isorefine_v2_blind` guarantees `0` seed repeats and `0` V4 leaks.
+    """
+    km = key_map if key_map is not None else {}
+    excl_global = {str(k)[:14] for k in (exclude_keys or ()) if k}
+    k_cap = max(1, int(k_seeds))
+
+    # Index Pass-1 non-written DB members grouped by (qid, formula) sorted by best available score
+    by_qf: dict[tuple[int, str], list[tuple[float, str, str]]] = {}
+    if not pass1_scored.is_empty():
+        sl = pass1_scored.with_columns(pl.col("qid").cast(pl.Int64))
+        if "written" in sl.columns:
+            sl = sl.filter(~pl.col("written").fill_null(False))
+        if "member" in sl.columns:
+            sl = sl.filter(pl.col("member").fill_null(False))
+        elif "hyp" in sl.columns:
+            sl = sl.filter(~pl.col("hyp").fill_null(False))
+        rank_col = next(
+            (c for c in (score_col, "phys_consensus", "specuni_norag", "s2") if c in sl.columns),
+            None,
+        )
+        if not sl.is_empty() and "smiles" in sl.columns and "formula" in sl.columns:
+            cols = ["qid", "formula", "smiles"]
+            if rank_col is not None:
+                cols.append(rank_col)
+            if "ik14" in sl.columns:
+                cols.append("ik14")
+            for r in sl.select(cols).iter_rows(named=True):
+                smi = r.get("smiles")
+                fm = r.get("formula")
+                if not smi or not fm:
+                    continue
+                ik_raw = str(r.get("ik14") or "")[:14]
+                if ik_raw and ik_raw in excl_global:
+                    continue
+                sc = (
+                    float(r[rank_col])
+                    if (rank_col is not None and r.get(rank_col) is not None and np.isfinite(r[rank_col]))
+                    else 0.0
+                )
+                by_qf.setdefault((int(r["qid"]), str(fm)), []).append((sc, str(smi), ik_raw))
+            for lst in by_qf.values():
+                lst.sort(key=lambda x: (-x[0], x[1]))
+
+    # Resolve canonical SMILES & metric_keys for all candidate seeds in one batch
+    raw_seed_smis: list[str] = []
+    for t in targets:
+        for _, smi, _ in by_qf.get((int(t.qid), str(t.formula)), [])[: k_cap * 3]:
+            raw_seed_smis.append(smi)
+
+    # Optional same-formula SpecEmbed donor fallback when Pass-1 lacks k_seeds same-formula DB rows
+    donor_fb_by_idx: dict[int, list[tuple[float, str, str]]] = {}
+    if donor_store is not None and vocab is not None and q_emb_by_qid is not None and len(targets) > 0:
+        need_idxs = [
+            idx
+            for idx, t in enumerate(targets)
+            if len(by_qf.get((int(t.qid), str(t.formula)), ())) < k_cap and int(t.qid) in q_emb_by_qid
+        ]
+        if need_idxs:
+            q_embs_sub = np.stack([np.asarray(q_emb_by_qid[int(targets[i].qid)], dtype=np.float32) for i in need_idxs], axis=0)
+            q_f_sub = np.stack([np.asarray(targets[i].counts, dtype=np.int16) for i in need_idxs], axis=0)
+            nb_sub, sim_sub, _ = retrieve_specgen_v4_donors_blind(
+                q_embs_sub,
+                q_f_sub,
+                donor_store,
+                k_retrieve=max(16, k_cap * 4),
+                pool_k=64,
+                formula_w=0.50,
+                exclude_keys=excl_global if excl_global else None,
+            )
+            d_keys = donor_store.donor_keys
+            for row_i, orig_idx in enumerate(need_idxs):
+                q_fvec = q_f_sub[row_i]
+                fb_list: list[tuple[float, str, str]] = []
+                for di, sv in zip(nb_sub[row_i].tolist(), sim_sub[row_i].tolist(), strict=True):
+                    if di < 0 or di >= donor_store.n_donors:
+                        continue
+                    dk = str(d_keys[di])[:14]
+                    if dk in excl_global:
+                        continue
+                    if not np.array_equal(donor_store.donor_formula[di], q_fvec):
+                        continue
+                    off = int(donor_store.donor_tok_off[di])
+                    ln = int(donor_store.donor_len[di])
+                    dsmi = vocab.decode(donor_store.donor_tok[off : off + ln])
+                    if dsmi:
+                        fb_list.append((float(sv), dsmi, dk))
+                        raw_seed_smis.append(dsmi)
+                if fb_list:
+                    donor_fb_by_idx[orig_idx] = fb_list
+
+    canon_map: dict[str, str] = {}
+    for smi in set(raw_seed_smis):
+        csmi = _canonical_stereo_free_smiles(smi)
+        if csmi:
+            canon_map[smi] = csmi
+
+    need_mk = [csmi for csmi in set(canon_map.values()) if csmi not in km]
+    if need_mk:
+        km.update(resolve_metric_keys(need_mk, workers=workers))
+
+    seed_smiles_out: list[list[str]] = []
+    seed_compat_out: list[list[float]] = []
+    seed_excl_by_qid: dict[int, set[str]] = {}
+
+    for idx, t in enumerate(targets):
+        qid = int(t.qid)
+        excl_q = seed_excl_by_qid.setdefault(qid, set())
+        chosen_smis: list[str] = []
+        chosen_comp: list[float] = []
+        seen_mk: set[str] = set()
+
+        combined = list(by_qf.get((qid, str(t.formula)), [])) + list(donor_fb_by_idx.get(idx, []))
+        for sc, smi, ik_raw in combined:
+            if len(chosen_smis) >= k_cap:
+                break
+            csmi = canon_map.get(smi)
+            if not csmi:
+                continue
+            mk = str(km.get(csmi) or ik_raw or "")[:14]
+            if not mk or mk in excl_global or mk in seen_mk:
+                continue
+            seen_mk.add(mk)
+            excl_q.add(mk)
+            if ik_raw:
+                excl_q.add(ik_raw)
+            chosen_smis.append(csmi)
+            # Map raw score cleanly into (0.05, 0.99) compatibility prior
+            comp = float(1.0 / (1.0 + np.exp(-np.clip(sc, -6.0, 6.0))))
+            chosen_comp.append(float(np.clip(comp, 0.05, 0.99)))
+
+        seed_smiles_out.append(chosen_smis)
+        seed_compat_out.append(chosen_comp)
+
+    return seed_smiles_out, seed_compat_out, seed_excl_by_qid
+
+
+def decode_isorefine_v2_blind(
+    model,
+    trunk: SpecUniTrunkWrapper,
+    acq,
+    targets: Sequence[BlindFormulaTarget],
+    spectra_by_qid: Mapping[int, np.ndarray],
+    seed_smiles_per_target: Sequence[Sequence[str]],
+    seed_exclude_by_qid: Mapping[int, set[str]] | None = None,
+    *,
+    seed_p_wrong_per_target: Sequence[Sequence[np.ndarray | None]] | None = None,
+    seed_compat_per_target: Sequence[Sequence[float]] | None = None,
+    cfg: IsoRefineServeConfig | None = None,
+    workers: int = 4,
+    source_tag: str = "isorefine_v2",
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    key_map: dict[str, str] | None = None,
+) -> tuple[pl.DataFrame, dict]:
+    """Run T4-safe pure-FP16 `IsoRefine v2` decoding on Pass-1-seeded C3-gated targets.
+
+    Guarantees:
+      - Pure FP16 on CUDA (`cfg.force_fp16=True`) with `0` NaNs emitted,
+      - `<= cfg.max_written_extract` (`<= 32`) unique canonical `metric_key`s per query,
+      - `0` seed repeats (strictly excludes `seed_exclude_by_qid` + canonical seed keys),
+      - `0` V4 leaks (strictly excludes `exclude_keys`).
+    """
+    from casmi.writer.isorefine import fill_isorefine_context_chunk
+
+    c = cfg if cfg is not None else IsoRefineServeConfig()
+    km = key_map if key_map is not None else {}
+    t0 = time.monotonic()
+
+    if not targets:
+        return pl.DataFrame(schema=_EMPTY_WRITTEN_SCHEMA), {
+            "n_targets": 0,
+            "n_queries": 0,
+            "rows_out": 0,
+            "nan_count": 0,
+            "seed_repeats_dropped": 0,
+            "v4_leaks_dropped": 0,
+            "wall_s": 0.0,
+        }
+
+    device = next(model.parameters()).device
+    vocab = model.vocab
+    mcfg = model.config
+    amp_dt = (
+        torch.float16
+        if (device.type == "cuda" and c.force_fp16)
+        else (inference_autocast_dtype(device) if device.type == "cuda" else None)
+    )
+    n = len(targets)
+    formulas = np.stack([np.asarray(t.counts, dtype=np.int16) for t in targets], axis=0)
+    spectra_list = [np.asarray(spectra_by_qid.get(int(t.qid), ()), dtype=np.int64) for t in targets]
+    ev_fields = evidence_fields(mcfg)
+    ctx_keys = ("c_idx", "c_tok", "c_formula", "c_feat", "p_analog", "c_tok_err", "c_err_valid")
+
+    pws_all: list[list[np.ndarray | None]] = (
+        [[pw for pw in row] for row in seed_p_wrong_per_target]
+        if seed_p_wrong_per_target is not None
+        else [[None] * len(smis) for smis in seed_smiles_per_target]
+    )
+    comps_all: list[list[float]] | None = (
+        [[float(v) for v in row] for row in seed_compat_per_target]
+        if seed_compat_per_target is not None
+        else None
+    )
+    smis_all = [[str(s) for s in row] for row in seed_smiles_per_target]
+
+    # Sort by heavy atom count for compact CUDA-graph decode batches
+    heavy_np = formulas[:, _HEAVY_COLS].sum(axis=1)
+    order = np.argsort(heavy_np, kind="mergesort")
+    restore = np.argsort(order)
+    gather = torch.as_tensor(order, dtype=torch.long, device=device)
+
+    counts_t = torch.as_tensor(formulas, dtype=torch.long, device=device)
+    heavy_t = model.heavy(counts_t)
+    hydrogens_t = counts_t[:, ELEMENT_INDEX["H"]].to(torch.int16)
+
+    t_enc = time.monotonic()
+    mem_parts: list[torch.Tensor] = []
+    mask_parts: list[torch.Tensor] = []
+    cm_parts: list[torch.Tensor] = []
+    cmk_parts: list[torch.Tensor] = []
+    enc_bs = max(1, int(c.encode_batch))
+
+    with torch.inference_mode():
+        for a in range(0, n, enc_bs):
+            z = min(a + enc_bs, n)
+            rows = hypothesis_rows(acq, mcfg, spectra_list[a:z], formulas[a:z])
+            ctx_np = fill_isorefine_context_chunk(
+                mcfg,
+                vocab,
+                formulas[a:z],
+                smis_all[a:z],
+                pws_all[a:z],
+                comps_all[a:z] if comps_all is not None else None,
+                use_error_maps=bool(c.use_error_maps),
+            )
+            ev_t = {k: torch.as_tensor(rows[k], device=device) for k in ev_fields}
+            ctx_t = {k: torch.as_tensor(ctx_np[k], device=device) for k in ctx_keys}
+            if amp_dt is not None:
+                with cuda_autocast(device, amp_dt, cache_enabled=False):
+                    qp, pv = trunk.encode_writer_evidence(ev_t)
+                    mc, mkc, cm, cmk = model.encode_v4(counts_t[a:z], ev_t, ctx_t, qp, pv)
+            else:
+                qp, pv = trunk.encode_writer_evidence(ev_t)
+                mc, mkc, cm, cmk = model.encode_v4(counts_t[a:z], ev_t, ctx_t, qp, pv)
+            mem_parts.append(mc.clone())
+            mask_parts.append(mkc.clone())
+            if cm is not None and cmk is not None:
+                cm_parts.append(cm.clone())
+                cmk_parts.append(cmk.clone())
+    mem_cond = torch.cat(mem_parts, dim=0)
+    mask_cond = torch.cat(mask_parts, dim=0)
+    ctx_mem = torch.cat(cm_parts, dim=0) if cm_parts else None
+    ctx_mask = torch.cat(cmk_parts, dim=0) if cmk_parts else None
+    enc_s = time.monotonic() - t_enc
+
+    t_dec = time.monotonic()
+    q_batch = max(1, min(int(c.q_batch), n))
+    width = max(1, int(c.width))
+    draws_per_temp = max(1, int(c.draws_per_temp))
+    rounds = max(1, (draws_per_temp + width - 1) // width)
+    actual_d = rounds * width
+    seq_len = int(mcfg.max_len)
+
+    all_ids: list[np.ndarray] = []
+    all_sc: list[np.ndarray] = []
+    all_dn: list[np.ndarray] = []
+    nan_count = 0
+
+    with torch.inference_mode():
+        for ti, temp in enumerate(c.temperatures):
+            ids_t = np.empty((n, actual_d, seq_len), dtype=np.uint8)
+            sc_t = np.empty((n, actual_d), dtype=np.float32)
+            dn_t = np.empty((n, actual_d), dtype=bool)
+            gws: GuidedDecodeWorkspace | None = None
+            try:
+                for a in range(0, n, q_batch):
+                    z = min(a + q_batch, n)
+                    bs = z - a
+                    idx = gather[a:z]
+                    if bs < q_batch:
+                        idx = torch.cat((idx, idx[-1:].expand(q_batch - bs)), dim=0)
+                    mc_b, mkc_b = mem_cond[idx], mask_cond[idx]
+                    cm_b = ctx_mem[idx] if ctx_mem is not None else None
+                    cmk_b = ctx_mask[idx] if ctx_mask is not None else None
+                    if gws is None:
+                        gws = GuidedDecodeWorkspace(
+                            model,
+                            vocab,
+                            mc_b,
+                            mkc_b,
+                            None,
+                            None,
+                            model.token_atoms,
+                            width=width,
+                            length=seq_len,
+                            guidance=0.0,
+                            temperature=float(temp),
+                            graph_chunk=int(c.graph_chunk),
+                            ctx_mem=cm_b,
+                            ctx_mask=cmk_b,
+                            use_prior=False,
+                            compact_cross=(q_batch > 1),
+                            grouped_cross=(q_batch > 1),
+                            strict_smiles=str(c.strict_smiles),
+                        )
+                        gws.rng.manual_seed(int(c.seed) + 100 * ti)
+                    else:
+                        gws.update_memory(mc_b, mkc_b, None, None, cm_b, cmk_b)
+                    b_ids, b_sc, _b_sp, b_dn = gws.sample_rounds(
+                        heavy_t[idx], rounds, hydrogens=hydrogens_t[idx]
+                    )
+                    if torch.isnan(b_sc).any():
+                        nan_count += int(torch.isnan(b_sc).sum().item())
+                    ids_t[a:z] = b_ids.cpu().numpy().reshape(q_batch, actual_d, seq_len)[:bs]
+                    sc_t[a:z] = b_sc.cpu().numpy().reshape(q_batch, actual_d)[:bs]
+                    dn_t[a:z] = b_dn.cpu().numpy().reshape(q_batch, actual_d)[:bs]
+            finally:
+                if gws is not None:
+                    gws.close()
+            all_ids.append(ids_t[restore])
+            all_sc.append(sc_t[restore])
+            all_dn.append(dn_t[restore])
+
+    dec_s = time.monotonic() - t_dec
+    cat_ids = np.concatenate(all_ids, axis=1)
+    cat_sc = np.concatenate(all_sc, axis=1)
+    cat_dn = np.concatenate(all_dn, axis=1)
+
+    # Decode strings -> stereo-free canonical SMILES -> tautomer-canonical metric_keys
+    raw_per_target: list[dict[str, float]] = []
+    uniq_smis: set[str] = set()
+    for i in range(n):
+        best_smi: dict[str, float] = {}
+        for d in range(cat_ids.shape[1]):
+            if not bool(cat_dn[i, d]):
+                continue
+            sc_val = float(cat_sc[i, d])
+            if not np.isfinite(sc_val):
+                continue
+            smi_raw = vocab.decode(cat_ids[i, d])
+            if not smi_raw:
+                continue
+            prev = best_smi.get(smi_raw)
+            if prev is None or sc_val > prev:
+                best_smi[smi_raw] = sc_val
+        raw_per_target.append(best_smi)
+        uniq_smis.update(best_smi.keys())
+
+    # Canonicalize & compute metric_keys (including any seed SMILES not yet mapped)
+    for row_smis in smis_all:
+        uniq_smis.update(row_smis)
+    canon_map: dict[str, str] = {}
+    for smi in uniq_smis:
+        csmi = _canonical_stereo_free_smiles(smi)
+        if csmi:
+            canon_map[smi] = csmi
+
+    need_mk = [csmi for csmi in set(canon_map.values()) if csmi not in km]
+    if need_mk:
+        km.update(resolve_metric_keys(need_mk, workers=workers))
+
+    excl_global = {str(k)[:14] for k in (exclude_keys or ()) if k}
+    seed_excl_all: dict[int, set[str]] = {}
+    if seed_exclude_by_qid:
+        for q, sset in seed_exclude_by_qid.items():
+            seed_excl_all[int(q)] = {str(k)[:14] for k in sset if k}
+    for i, t in enumerate(targets):
+        qset = seed_excl_all.setdefault(int(t.qid), set())
+        for smi in smis_all[i]:
+            csmi = canon_map.get(smi, smi)
+            mk_s = str(km.get(csmi) or "")[:14]
+            if mk_s:
+                qset.add(mk_s)
+
+    # Deduplicate by (qid, metric_key), strictly rejecting seed repeats and V4-excluded keys
+    by_qid: dict[int, dict[str, tuple[float, str, BlindFormulaTarget]]] = {}
+    seed_repeats_dropped = 0
+    v4_leaks_dropped = 0
+    for i, t in enumerate(targets):
+        qid = int(t.qid)
+        q_seed_excl = seed_excl_all.get(qid, set())
+        q_best = by_qid.setdefault(qid, {})
+        for smi_raw, sc_val in raw_per_target[i].items():
+            csmi = canon_map.get(smi_raw)
+            if not csmi:
+                continue
+            mk = str(km.get(csmi) or "")[:14]
+            if not mk:
+                continue
+            if mk in excl_global:
+                v4_leaks_dropped += 1
+                continue
+            if mk in q_seed_excl:
+                seed_repeats_dropped += 1
+                continue
+            prev = q_best.get(mk)
+            if prev is None or sc_val > prev[0]:
+                q_best[mk] = (sc_val, csmi, t)
+
+    max_k = min(32, max(1, int(c.max_written_extract)))
+    out_rows: list[dict[str, object]] = []
+    for qid in sorted(by_qid):
+        items = sorted(by_qid[qid].items(), key=lambda kv: (-kv[1][0], kv[0]))[:max_k]
+        for rk, (mk, (sc_val, csmi, t)) in enumerate(items, start=1):
+            out_rows.append(
+                {
+                    "qid": int(qid),
+                    "smiles": csmi,
+                    "ik14": mk,
+                    "metric_key": mk,
+                    "formula": str(t.formula),
+                    "w_score": float(sc_val),
+                    "w_rank": int(rk),
+                    "fh_rank": int(t.fh_rank),
+                    "fh_prob": float(t.fh_prob),
+                    "fh_logp": float(t.fh_logp),
+                    "source": str(source_tag),
+                    "member": False,
+                    "hyp": True,
+                    "written": True,
+                    "generated": True,
+                    "in_library": False,
+                }
+            )
+
+    written_df = pl.DataFrame(out_rows, schema=_EMPTY_WRITTEN_SCHEMA) if out_rows else pl.DataFrame(schema=_EMPTY_WRITTEN_SCHEMA)
+    wall_s = time.monotonic() - t0
+    stats = {
+        "n_targets": int(n),
+        "n_queries": int(len({int(t.qid) for t in targets})),
+        "queries_with_written": int(written_df["qid"].n_unique()) if not written_df.is_empty() else 0,
+        "rows_out": int(written_df.height),
+        "max_per_qid": int(max_k),
+        "encode_s": round(enc_s, 2),
+        "decode_s": round(dec_s, 2),
+        "wall_s": round(wall_s, 2),
+        "nan_count": int(nan_count),
+        "valid_draw_rate": round(float(cat_dn.mean()), 4),
+        "seed_repeats_dropped": int(seed_repeats_dropped),
+        "v4_leaks_dropped": int(v4_leaks_dropped),
+        "fp16": bool(amp_dt == torch.float16),
+    }
+    return written_df, stats
+
+
+def build_query_scans_from_store(q_store, scan_ids: Sequence[int]) -> list[object]:
+    """Convert `SpectrumStore` scan indices into `Modular NP v2` `QueryScan` objects."""
+    from casmi.generate.modular_np import QueryScan
+
+    scans: list[object] = []
+    for sid in scan_ids:
+        si = int(sid)
+        if si < 0 or si >= len(q_store):
+            continue
+        mz, inten = q_store.peaks(si)
+        if len(mz) == 0:
+            continue
+        pmz = float(q_store.precursor_mz[si])
+        pol = 1 if int(q_store.polarity[si]) >= 0 else -1
+        ce = float(q_store.ce_ev[si]) if hasattr(q_store, "ce_ev") else float("nan")
+        scans.append(
+            QueryScan(
+                mz=np.asarray(mz, dtype=np.float64),
+                intensity=np.asarray(inten, dtype=np.float64),
+                precursor_mz=pmz,
+                polarity=pol,
+                ce_ev=ce,
+            )
+        )
+    return scans
+
+
+def assemble_modular_np_v2_blind(
+    retriever_model,
+    donor_bank,
+    mod_index,
+    gated_qids: Sequence[int],
+    raw_scans_by_qid: Mapping[int, Sequence[int]],
+    q_store,
+    fh_preds: pl.DataFrame | None,
+    device: torch.device,
+    *,
+    cfg: ModularNPServeConfig | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str]] | None = None,
+    workers: int = 4,
+    source_tag: str = "modular_np_v2",
+    key_map: dict[str, str] | None = None,
+) -> tuple[pl.DataFrame, dict]:
+    """Run blind `Modular NP v2` (`donor_retriever_v1`) conjugate-MS2 -> free-donor assembly on C3-gated queries.
+
+    Filters FormulaHead predictions to `±cfg.formula_ppm` (default `±20 ppm`), caps output at
+    `<= cfg.max_candidates` (`<= 16`) unique canonical `metric_key`s per query, and strictly
+    honors `exclude_keys` (`0` V4 leaks).
+    """
+    from dataclasses import replace
+
+    from casmi.chem import formula_mass
+    from casmi.generate.donor_retriever import pack_query_scans_for_retriever
+    from casmi.generate.modular_np import (
+        PROTON,
+        ModularNPConfig,
+        assemble_query,
+        finalize_batch_candidates,
+    )
+
+    c = cfg if cfg is not None else ModularNPServeConfig()
+    km = key_map if key_map is not None else {}
+    t0 = time.monotonic()
+    qids_sorted = sorted({int(q) for q in gated_qids})
+    if not qids_sorted:
+        return pl.DataFrame(schema=_EMPTY_WRITTEN_SCHEMA), {
+            "n_queries": 0,
+            "rows_out": 0,
+            "nan_count": 0,
+            "v4_leaks_dropped": 0,
+            "wall_s": 0.0,
+        }
+
+    # Build FormulaHead target lists per gated query
+    fh_by_q: dict[int, list[tuple[str, float, int, float]]] = {}
+    if fh_preds is not None and not fh_preds.is_empty():
+        fh_sub = (
+            fh_preds.with_columns(pl.col("qid").cast(pl.Int64))
+            .filter(pl.col("qid").is_in(qids_sorted))
+            .sort(["qid", "fh_rank"])
+        )
+        for r in fh_sub.iter_rows(named=True):
+            fm = str(r.get("formula") or "").strip()
+            if not fm:
+                continue
+            fh_by_q.setdefault(int(r["qid"]), []).append(
+                (
+                    fm,
+                    float(r.get("fh_prob") or 0.0),
+                    int(r.get("fh_rank") or 1),
+                    float(r.get("fh_logp") or 0.0),
+                )
+            )
+
+    # Filter FormulaHead targets to ±formula_ppm of observed precursor neutral mass when available
+    scans_by_q: dict[int, list[object]] = {}
+    targets_by_q: dict[int, list[tuple[str, float]]] = {}
+    fh_meta_by_qf: dict[tuple[int, str], tuple[int, float, float]] = {}
+    active_qids: list[int] = []
+    est_mass_by_q: dict[int, float] = {}
+
+    for qid in qids_sorted:
+        scans = build_query_scans_from_store(q_store, raw_scans_by_qid.get(qid, ()))
+        if not scans:
+            continue
+        obs_masses = [
+            float(s.precursor_mz) - PROTON if s.polarity > 0 else float(s.precursor_mz) + PROTON
+            for s in scans
+            if float(s.precursor_mz) > 0.0
+        ]
+        obs_m = float(np.median(obs_masses)) if obs_masses else 0.0
+        raw_t = fh_by_q.get(qid, [])
+        filtered_t: list[tuple[str, float]] = []
+        for fm, prob, rnk, lp in raw_t:
+            parsed = parse_formula(fm)
+            if not parsed:
+                continue
+            fm_mass = float(formula_mass(parsed))
+            if obs_m > 0.0 and c.formula_ppm > 0.0:
+                tol_da = max(obs_m * float(c.formula_ppm) * 1e-6, 0.01)
+                if abs(fm_mass - obs_m) > tol_da:
+                    continue
+            filtered_t.append((fm, prob))
+            fh_meta_by_qf[(qid, fm)] = (rnk, prob, lp)
+            if len(filtered_t) >= int(c.top_formulas):
+                break
+        if not filtered_t and raw_t:
+            # Fallback to top FormulaHead predictions if precursor mass was missing/uncalibrated
+            for fm, prob, rnk, lp in raw_t[: int(c.top_formulas)]:
+                filtered_t.append((fm, prob))
+                fh_meta_by_qf[(qid, fm)] = (rnk, prob, lp)
+        if not filtered_t:
+            continue
+        scans_by_q[qid] = scans
+        targets_by_q[qid] = filtered_t
+        est_mass_by_q[qid] = (
+            max(float(formula_mass(parse_formula(fm) or {})) for fm, _ in filtered_t)
+            if filtered_t
+            else obs_m
+        )
+        active_qids.append(qid)
+
+    if not active_qids:
+        return pl.DataFrame(schema=_EMPTY_WRITTEN_SCHEMA), {
+            "n_queries": 0,
+            "rows_out": 0,
+            "nan_count": 0,
+            "v4_leaks_dropped": 0,
+            "wall_s": round(time.monotonic() - t0, 2),
+        }
+
+    # Batch-encode query bags with ConjugateDonorRetriever & retrieve top-K (elec, nuc) free donors
+    n_q = len(active_qids)
+    max_p = int(retriever_model.cfg.max_peaks)
+    p_mz = np.zeros((n_q, max_p), dtype=np.float32)
+    p_nl = np.zeros((n_q, max_p), dtype=np.float32)
+    p_int = np.zeros((n_q, max_p), dtype=np.float32)
+    p_pol = np.zeros((n_q, max_p), dtype=np.int64)
+    p_mask = np.zeros((n_q, max_p), dtype=np.bool_)
+    nm_arr = np.zeros(n_q, dtype=np.float32)
+    max_masses = np.zeros(n_q, dtype=np.float64)
+
+    for i, qid in enumerate(active_qids):
+        t_mass = est_mass_by_q[qid]
+        packed = pack_query_scans_for_retriever(scans_by_q[qid], t_mass, max_peaks=max_p)
+        p_mz[i] = packed["p_mz"]
+        p_nl[i] = packed["p_nl"]
+        p_int[i] = packed["p_int"]
+        p_pol[i] = packed["p_pol"]
+        p_mask[i] = packed["p_mask"]
+        nm_arr[i] = packed["neutral_mass"]
+        max_masses[i] = max(40.0, t_mass - 10.0)
+
+    retriever_model.eval()
+    amp_dt = (
+        torch.float16
+        if (device.type == "cuda" and c.force_fp16)
+        else (inference_autocast_dtype(device) if device.type == "cuda" else None)
+    )
+    with torch.inference_mode():
+        if amp_dt is not None:
+            with cuda_autocast(device, amp_dt, cache_enabled=False):
+                zw_t, ze_t, zn_t = retriever_model.spec_enc(
+                    torch.from_numpy(p_mz).to(device),
+                    torch.from_numpy(p_nl).to(device),
+                    torch.from_numpy(p_int).to(device),
+                    torch.from_numpy(p_pol).to(device),
+                    torch.from_numpy(p_mask).to(device),
+                    torch.from_numpy(nm_arr).to(device),
+                )
+        else:
+            zw_t, ze_t, zn_t = retriever_model.spec_enc(
+                torch.from_numpy(p_mz).to(device),
+                torch.from_numpy(p_nl).to(device),
+                torch.from_numpy(p_int).to(device),
+                torch.from_numpy(p_pol).to(device),
+                torch.from_numpy(p_mask).to(device),
+                torch.from_numpy(nm_arr).to(device),
+            )
+    nan_count = int(
+        torch.isnan(zw_t).sum().item() + torch.isnan(ze_t).sum().item() + torch.isnan(zn_t).sum().item()
+    )
+    zw_np = zw_t.detach().cpu().float().numpy()
+    ze_np = ze_t.detach().cpu().float().numpy()
+    zn_np = zn_t.detach().cpu().float().numpy()
+
+    excl_global = {str(k)[:14] for k in (exclude_keys or ()) if k}
+    g_excl = excl_global | set(getattr(mod_index, "_global_exclude_keys", frozenset()))
+    top_k = int(c.top_retriever_donors)
+
+    ret_e_by_q: dict[int, list[tuple[str, float]]] = {}
+    ret_n_by_q: dict[int, list[tuple[str, float]]] = {}
+    if device.type == "cuda" and len(donor_bank.keys) > 0:
+        n_bank = len(donor_bank.keys)
+        k_buf = min(n_bank, top_k + 32)
+        ze_f16 = ze_t.to(torch.float16)
+        zn_f16 = zn_t.to(torch.float16)
+        best_e_sc = torch.full((n_q, k_buf), -2.0, dtype=torch.float32, device=device)
+        best_e_id = torch.zeros((n_q, k_buf), dtype=torch.int64, device=device)
+        best_n_sc = torch.full((n_q, k_buf), -2.0, dtype=torch.float32, device=device)
+        best_n_id = torch.zeros((n_q, k_buf), dtype=torch.int64, device=device)
+        max_m_t = torch.from_numpy(max_masses.astype(np.float32)).to(device)
+        chunk_rows = 262144
+        with torch.inference_mode():
+            for start in range(0, n_bank, chunk_rows):
+                end = min(start + chunk_rows, n_bank)
+                b_emb = torch.from_numpy(np.asarray(donor_bank.emb[start:end], dtype=np.float16)).to(
+                    device, non_blocking=True
+                )
+                b_m = torch.from_numpy(donor_bank.masses[start:end].astype(np.float32)).to(
+                    device, non_blocking=True
+                )
+                valid_m = (b_m[None, :] >= 32.0) & (b_m[None, :] <= max_m_t[:, None])
+                for z_q, best_sc, best_id in ((ze_f16, best_e_sc, best_e_id), (zn_f16, best_n_sc, best_n_id)):
+                    sims = (z_q @ b_emb.T).float().masked_fill(~valid_m, -2.0)
+                    tk = min(k_buf, end - start)
+                    c_sc, c_rel = torch.topk(sims, k=tk, dim=-1)
+                    c_id = c_rel + start
+                    comb_sc = torch.cat([best_sc, c_sc], dim=-1)
+                    comb_id = torch.cat([best_id, c_id], dim=-1)
+                    n_sc, n_pos = torch.topk(comb_sc, k=k_buf, dim=-1)
+                    n_id = torch.gather(comb_id, -1, n_pos)
+                    best_sc.copy_(n_sc)
+                    best_id.copy_(n_id)
+        e_sc_cpu = best_e_sc.cpu().numpy()
+        e_id_cpu = best_e_id.cpu().numpy()
+        n_sc_cpu = best_n_sc.cpu().numpy()
+        n_id_cpu = best_n_id.cpu().numpy()
+        for i, qid in enumerate(active_qids):
+            q_ex = {str(k)[:14] for k in (per_qid_exclude_keys or {}).get(qid, ())} | g_excl
+            el_l: list[tuple[str, float]] = []
+            for idx_b, sc_b in zip(e_id_cpu[i].tolist(), e_sc_cpu[i].tolist(), strict=True):
+                if sc_b <= -1.5:
+                    continue
+                dk = donor_bank.keys[idx_b]
+                if dk in q_ex:
+                    continue
+                el_l.append((dk, float(sc_b)))
+                if len(el_l) >= top_k:
+                    break
+            nu_l: list[tuple[str, float]] = []
+            for idx_b, sc_b in zip(n_id_cpu[i].tolist(), n_sc_cpu[i].tolist(), strict=True):
+                if sc_b <= -1.5:
+                    continue
+                dk = donor_bank.keys[idx_b]
+                if dk in q_ex:
+                    continue
+                nu_l.append((dk, float(sc_b)))
+                if len(nu_l) >= top_k:
+                    break
+            ret_e_by_q[qid] = el_l
+            ret_n_by_q[qid] = nu_l
+    else:
+        for i, qid in enumerate(active_qids):
+            q_ex = {str(k)[:14] for k in (per_qid_exclude_keys or {}).get(qid, ())}
+            ret_e_by_q[qid] = donor_bank.retrieve_top_k(
+                ze_np[i],
+                max_mass=float(max_masses[i]),
+                exclude_keys=q_ex,
+                global_exclude_keys=frozenset(g_excl),
+                top_k=top_k,
+            )
+            ret_n_by_q[qid] = donor_bank.retrieve_top_k(
+                zn_np[i],
+                max_mass=float(max_masses[i]),
+                exclude_keys=q_ex,
+                global_exclude_keys=frozenset(g_excl),
+                top_k=top_k,
+            )
+
+    max_k = min(16, max(1, int(c.max_candidates)))
+    mod_cfg = ModularNPConfig(max_candidates=max_k, top_retriever_donors=top_k)
+    fast_cfg = replace(mod_cfg, resolve_output_metric_key=False)
+
+    raw_batches = []
+    for i, qid in enumerate(active_qids):
+        q_ex = {str(k)[:14] for k in (per_qid_exclude_keys or {}).get(qid, ())} | excl_global
+        cands_q = assemble_query(
+            scans_by_q[qid],
+            targets_by_q[qid],
+            mod_index,
+            exclude_ik14s=q_ex if q_ex else None,
+            cfg=fast_cfg,
+            query_donor_embs=(zw_np[i], ze_np[i], zn_np[i]),
+            ret_elec_hits=ret_e_by_q[qid],
+            ret_nuc_hits=ret_n_by_q[qid],
+        )
+        raw_batches.append(cands_q)
+
+    finalized = finalize_batch_candidates(raw_batches, mod_cfg, workers=max(1, min(4, int(workers))))
+    v4_leaks_dropped = 0
+    out_rows: list[dict[str, object]] = []
+    for qid, fin_cands in zip(active_qids, finalized, strict=True):
+        q_ex = {str(k)[:14] for k in (per_qid_exclude_keys or {}).get(qid, ())} | excl_global
+        seen_mk: set[str] = set()
+        rk = 0
+        for cand in fin_cands:
+            mk = str(cand.metric_key or "")[:14]
+            smi = str(cand.smiles or "")
+            if not mk or not smi:
+                continue
+            if mk in q_ex:
+                v4_leaks_dropped += 1
+                continue
+            if mk in seen_mk:
+                continue
+            seen_mk.add(mk)
+            km[smi] = mk
+            rk += 1
+            fm = str(cand.formula or "")
+            fh_r, fh_p, fh_lp = fh_meta_by_qf.get((qid, fm), (1, 0.0, 0.0))
+            out_rows.append(
+                {
+                    "qid": int(qid),
+                    "smiles": smi,
+                    "ik14": mk,
+                    "metric_key": mk,
+                    "formula": fm,
+                    "w_score": float(cand.score),
+                    "w_rank": int(rk),
+                    "fh_rank": int(fh_r),
+                    "fh_prob": float(fh_p),
+                    "fh_logp": float(fh_lp),
+                    "source": str(source_tag),
+                    "member": False,
+                    "hyp": True,
+                    "written": True,
+                    "generated": True,
+                    "in_library": False,
+                }
+            )
+            if rk >= max_k:
+                break
+
+    written_df = pl.DataFrame(out_rows, schema=_EMPTY_WRITTEN_SCHEMA) if out_rows else pl.DataFrame(schema=_EMPTY_WRITTEN_SCHEMA)
+    return written_df, {
+        "n_queries": int(len(active_qids)),
+        "queries_with_written": int(written_df["qid"].n_unique()) if not written_df.is_empty() else 0,
+        "rows_out": int(written_df.height),
+        "max_per_qid": int(max_k),
+        "nan_count": int(nan_count),
+        "v4_leaks_dropped": int(v4_leaks_dropped),
+        "wall_s": round(time.monotonic() - t0, 2),
+    }
+
+
+def union_pass2_written_candidates(
+    written_dfs: Sequence[pl.DataFrame],
+    *,
+    max_per_qid: int | None = None,
+    seed_exclude_by_qid: Mapping[int, set[str]] | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    key_map: dict[str, str] | None = None,
+    workers: int = 4,
+) -> tuple[pl.DataFrame, dict]:
+    """Tautomer-canonical union across Pass-2 C3 writers (`IsoRefine v2` + `Modular NP v2` + `SpecGen v4`).
+
+    Guarantees:
+      - `0` duplicate canonical `metric_key`s per query (including keto-enol tautomers),
+      - `0` seed repeats (excludes `seed_exclude_by_qid`),
+      - `0` V4 leaks (excludes `exclude_keys`),
+      - Deterministic `w_rank = 1..K` preserving per-writer order & priority across input DataFrames.
+    """
+    km = key_map if key_map is not None else {}
+    non_empty = [df for df in written_dfs if df is not None and not df.is_empty()]
+    if not non_empty:
+        return pl.DataFrame(schema=_EMPTY_WRITTEN_SCHEMA), {
+            "rows_in": 0,
+            "rows_out": 0,
+            "dup_metric_keys_dropped": 0,
+            "seed_repeats_dropped": 0,
+            "v4_leaks_dropped": 0,
+        }
+
+    parts: list[pl.DataFrame] = []
+    for pri, df in enumerate(non_empty):
+        d = df.with_columns(
+            pl.col("qid").cast(pl.Int64),
+            pl.lit(int(pri), dtype=pl.Int32).alias("__src_pri"),
+            (
+                pl.col("w_rank").cast(pl.Int32)
+                if "w_rank" in df.columns
+                else pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Int32)
+            ).alias("__orig_rank"),
+        )
+        parts.append(d)
+    combined = pl.concat(parts, how="diagonal_relaxed")
+    rows_in = int(combined.height)
+
+    # Resolve tautomer-canonical metric_key for EVERY SMILES cleanly
+    need_mk = [str(s) for s in combined["smiles"].drop_nulls().unique().to_list() if str(s) not in km]
+    if need_mk:
+        km.update(resolve_metric_keys(need_mk, workers=workers))
+
+    excl_global = {str(k)[:14] for k in (exclude_keys or ()) if k}
+    seed_excl = {int(q): {str(k)[:14] for k in sset if k} for q, sset in (seed_exclude_by_qid or {}).items()}
+
+    # Sort deterministically: (qid, __orig_rank, __src_pri, -w_score, smiles) so writers interleave fairly
+    # while keeping each writer's highest-ranked candidates first!
+    w_sc_col = (
+        pl.col("w_score").cast(pl.Float64).fill_null(-1e9).fill_nan(-1e9)
+        if "w_score" in combined.columns
+        else pl.lit(0.0, dtype=pl.Float64)
+    )
+    ordered = combined.with_columns(w_sc_col.alias("__w_sc_sort")).sort(
+        ["qid", "__orig_rank", "__src_pri", "__w_sc_sort", "smiles"],
+        descending=[False, False, False, True, False],
+    )
+
+    kept_rows: list[dict[str, object]] = []
+    seen_per_q: dict[int, set[str]] = {}
+    count_per_q: dict[int, int] = {}
+    dup_dropped = 0
+    seed_dropped = 0
+    v4_dropped = 0
+
+    for r in ordered.iter_rows(named=True):
+        qid = int(r["qid"])
+        smi = str(r.get("smiles") or "").strip()
+        if not smi:
+            continue
+        raw_mk = str(r.get("metric_key") or r.get("ik14") or "")[:14]
+        canon_mk = str(km.get(smi) or raw_mk)[:14]
+        if not canon_mk:
+            continue
+        if canon_mk in excl_global or (raw_mk and raw_mk in excl_global):
+            v4_dropped += 1
+            continue
+        q_seed = seed_excl.get(qid)
+        if q_seed and (canon_mk in q_seed or (raw_mk and raw_mk in q_seed)):
+            seed_dropped += 1
+            continue
+        q_seen = seen_per_q.setdefault(qid, set())
+        if canon_mk in q_seen:
+            dup_dropped += 1
+            continue
+        cur_cnt = count_per_q.get(qid, 0)
+        if max_per_qid is not None and cur_cnt >= int(max_per_qid):
+            continue
+        q_seen.add(canon_mk)
+        cur_cnt += 1
+        count_per_q[qid] = cur_cnt
+        kept_rows.append(
+            {
+                "qid": qid,
+                "smiles": smi,
+                "ik14": canon_mk,
+                "metric_key": canon_mk,
+                "formula": str(r.get("formula") or ""),
+                "w_score": float(r["w_score"]) if (r.get("w_score") is not None and np.isfinite(r["w_score"])) else 0.0,
+                "w_rank": int(cur_cnt),
+                "fh_rank": int(r.get("fh_rank") or 1),
+                "fh_prob": float(r.get("fh_prob") or 0.0),
+                "fh_logp": float(r.get("fh_logp") or 0.0),
+                "source": str(r.get("source") or "pass2_writer"),
+                "member": False,
+                "hyp": True,
+                "written": True,
+                "generated": True,
+                "in_library": False,
+            }
+        )
+
+    out_df = pl.DataFrame(kept_rows, schema=_EMPTY_WRITTEN_SCHEMA) if kept_rows else pl.DataFrame(schema=_EMPTY_WRITTEN_SCHEMA)
+    return out_df, {
+        "rows_in": rows_in,
+        "rows_out": int(out_df.height),
+        "queries_with_written": int(out_df["qid"].n_unique()) if not out_df.is_empty() else 0,
+        "dup_metric_keys_dropped": int(dup_dropped),
+        "seed_repeats_dropped": int(seed_dropped),
+        "v4_leaks_dropped": int(v4_dropped),
+    }
