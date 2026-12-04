@@ -76,7 +76,7 @@ from scripts.v11_unify.fit_eval_v11_unify import (  # noqa: E402
     _v11_plugins,
 )
 from scripts.v12_commonkey.fit_eval_v12_commonkey import _fit_arm1_wf  # noqa: E402
-from scripts.v12_grand.eval_no_specuni_and_v8_gate import WEIGHTS_LOWSU_4, _detailed_w1_slices  # noqa: E402
+from scripts.v12_grand.eval_no_specuni_and_v8_gate import ENGINES_NOSU_3, WEIGHTS_LOWSU_4, WEIGHTS_NOSU_3, _detailed_w1_slices  # noqa: E402
 from scripts.v12_grand.fit_eval_v12_grand import (  # noqa: E402
     DATA,
     V11_CACHE,
@@ -103,6 +103,19 @@ from scripts.v12_unify.fit_eval_regime_trust import (  # noqa: E402
 )
 
 
+NOSU_RAG_FREE_SIGNALS: tuple[tuple[str, float], ...] = (
+    ("best_tc_norag", -1.0),
+    ("best_fwd5_bilat", -1.0),
+)
+NOSU_RAG_FREE_FEATS: tuple[str, ...] = (
+    "conf_best_tc_norag",
+    "conf_best_fwd5_bilat",
+    "pq_m1_margin_z",
+    "u_m1_margin_z",
+    "c1_m1_prob",
+)
+
+
 @dataclass(frozen=True)
 class ChampSpec:
     name: str
@@ -112,6 +125,9 @@ class ChampSpec:
     gamma_h_floor: float = 0.60
     fit_phys: bool = False
     l2_regime: float = 0.50
+    engine_cols: tuple[str, ...] = ENGINES_4
+    w_su_inv_ortho: float = 0.05
+    zero_specuni: bool = False
 
 
 def _fit_phys(
@@ -124,10 +140,10 @@ def _fit_phys(
 ) -> PurePhysicsModel:
     if not spec.fit_phys:
         return PurePhysicsModel(
-            engine_cols=ENGINES_4,
+            engine_cols=spec.engine_cols,
             weights=spec.weights,
             alpha_bilat=1.0,
-            w_su_inv_ortho=0.05,
+            w_su_inv_ortho=spec.w_su_inv_ortho,
             align_partial_coverage=True,
         )
     bw = compute_board_w1_weights(tr_owners, proto, cfg=bcfg)
@@ -137,13 +153,13 @@ def _fit_phys(
         tr_slots,
         tr_truth,
         REGIME_FULL_SEP,
-        engine_cols=ENGINES_4,
+        engine_cols=spec.engine_cols,
         prior_weights=spec.weights,
         query_weights=q_weights,
         groups=(("qid",), ("qid", "formula")),
         group_loss_weights=(0.6, 0.4),
         alpha_bilat=1.0,
-        w_su_inv_ortho=0.05,
+        w_su_inv_ortho=spec.w_su_inv_ortho,
         align_partial_coverage=True,
         l2_bias=0.25,
         l2_regime=spec.l2_regime,
@@ -159,6 +175,7 @@ def main() -> None:
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/v12_grand_20261204/champion_export")
     ap.add_argument("--bundle-out", type=Path, default=_REPO_ROOT / "configs/v12_grand_bundle.json")
+    ap.add_argument("--zerosu-only", action="store_true", help="Export strictly Zero-SpecUni 4-fix board probe bundle")
     args = ap.parse_args()
 
     t0 = time.monotonic()
@@ -270,12 +287,34 @@ def main() -> None:
         w1_truth, km = _build_truth_mask(w1_c, w1_base.owners, km, args.workers)
         row_folds = np.array([q_to_fold[int(q)] for q in w1_c["qid"].to_list()], dtype=np.int32)
 
-        specs = [
-            ChampSpec("grand_lowsu12_rf_k96_c18", "4-fix LowSU(0.12)+Fwd5-LCE+RAG-free+K96 (c3p=0.18)", WEIGHTS_LOWSU_4, 0.18),
-            ChampSpec("grand_lowsu12_rf_k96_c19", "4-fix LowSU(0.12)+Fwd5-LCE+RAG-free+K96 (c3p=0.19)", WEIGHTS_LOWSU_4, 0.19),
-            ChampSpec("grand_5m_rf_k96_c18", "4-fix 5m_v28(0.25)+Fwd5-LCE+RAG-free+K96 (c3p=0.18)", WEIGHTS_4, 0.18),
-            ChampSpec("grand_5m_rf_k96_reg_c18", "4-fix 5m_v28(0.25)+Fwd5-LCE+fix_bias RegTrust+RAG-free+K96 (c3p=0.18)", WEIGHTS_4, 0.18, fit_phys=True, l2_regime=0.50),
-        ]
+        if args.zerosu_only:
+            specs = [
+                ChampSpec(
+                    "grand_nosu_rf_k96_c18",
+                    "4-fix ZERO-SpecUni (E2E-v2+TC-v3+Fwd5-LCE+Fwd4.5)+RAG-free+K96 (c3p=0.18)",
+                    WEIGHTS_NOSU_3,
+                    0.18,
+                    engine_cols=ENGINES_NOSU_3,
+                    w_su_inv_ortho=0.0,
+                    zero_specuni=True,
+                ),
+                ChampSpec(
+                    "grand_nosu_rf_k96_c20",
+                    "4-fix ZERO-SpecUni (E2E-v2+TC-v3+Fwd5-LCE+Fwd4.5)+RAG-free+K96 (c3p=0.20)",
+                    WEIGHTS_NOSU_3,
+                    0.20,
+                    engine_cols=ENGINES_NOSU_3,
+                    w_su_inv_ortho=0.0,
+                    zero_specuni=True,
+                ),
+            ]
+        else:
+            specs = [
+                ChampSpec("grand_lowsu12_rf_k96_c18", "4-fix LowSU(0.12)+Fwd5-LCE+RAG-free+K96 (c3p=0.18)", WEIGHTS_LOWSU_4, 0.18),
+                ChampSpec("grand_lowsu12_rf_k96_c19", "4-fix LowSU(0.12)+Fwd5-LCE+RAG-free+K96 (c3p=0.19)", WEIGHTS_LOWSU_4, 0.19),
+                ChampSpec("grand_5m_rf_k96_c18", "4-fix 5m_v28(0.25)+Fwd5-LCE+RAG-free+K96 (c3p=0.18)", WEIGHTS_4, 0.18),
+                ChampSpec("grand_5m_rf_k96_reg_c18", "4-fix 5m_v28(0.25)+Fwd5-LCE+fix_bias RegTrust+RAG-free+K96 (c3p=0.18)", WEIGHTS_4, 0.18, fit_phys=True, l2_regime=0.50),
+            ]
 
         results: dict[str, dict] = {}
         bundles: dict[str, CommonKeyBundle] = {}
@@ -293,7 +332,9 @@ def main() -> None:
                 a1_f = _fit_arm1_wf(tr_sl, w1_truth[tr_r], tr_ow, phys_f, sf_w, w_phys_wf=0.30, hyp_phys_wf=0.80)
                 q_tr, r_tr, _ = _compute_route_tables(tr_sl, a1_f, sf_w, query_meta=w1_qmeta, w_fh_member=0.15, w_phys_q_gap=float(a1_f.w_phys_q), w_fh_gap=float(a1_f.w_fh_m), rag_free_novelty=True)
                 q_va, r_va, _ = _compute_route_tables(va_sl, a1_f, sf_w, query_meta=w1_qmeta, w_fh_member=0.15, w_phys_q_gap=float(a1_f.w_phys_q), w_fh_gap=float(a1_f.w_fh_m), rag_free_novelty=True)
-                nov_f = ConformalNoveltyModel.fit(q_tr, tr_ow, protocol_meta=proto, signals=RAG_FREE_CONFORMAL_SIGNALS, feature_names=RAG_FREE_NOVELTY_FEATURES, board_cfg=bcfg)
+                nov_sigs = NOSU_RAG_FREE_SIGNALS if spec.zero_specuni else RAG_FREE_CONFORMAL_SIGNALS
+                nov_feats = NOSU_RAG_FREE_FEATS if spec.zero_specuni else RAG_FREE_NOVELTY_FEATURES
+                nov_f = ConformalNoveltyModel.fit(q_tr, tr_ow, protocol_meta=proto, signals=nov_sigs, feature_names=nov_feats, board_cfg=bcfg)
                 ck_f = CommonKeyPosteriorModel.fit_from_tables(
                     q_tr, r_tr, w1_truth[tr_r], tr_ow, nov_f,
                     protocol_meta=proto, board_cfg=bcfg,
@@ -308,7 +349,9 @@ def main() -> None:
             q_w1, r_w1, _ = _compute_route_tables(w1_c, a1_full, sf_w, query_meta=w1_qmeta, w_fh_member=0.15, w_phys_q_gap=float(a1_full.w_phys_q), w_fh_gap=float(a1_full.w_fh_m), rag_free_novelty=True)
             q_h1, r_h1, _ = _compute_route_tables(h1_c, a1_full, sf_w, query_meta=h1_qmeta, w_fh_member=0.15, w_phys_q_gap=float(a1_full.w_phys_q), w_fh_gap=float(a1_full.w_fh_m), rag_free_novelty=True)
             q_np, r_np, _ = _compute_route_tables(np_c, a1_full, sf_w, query_meta=np_qmeta, w_fh_member=0.15, w_phys_q_gap=float(a1_full.w_phys_q), w_fh_gap=float(a1_full.w_fh_m), rag_free_novelty=True)
-            nov_full = ConformalNoveltyModel.fit(q_w1, w1_base.owners, protocol_meta=proto, signals=RAG_FREE_CONFORMAL_SIGNALS, feature_names=RAG_FREE_NOVELTY_FEATURES, board_cfg=bcfg)
+            nov_sigs_full = NOSU_RAG_FREE_SIGNALS if spec.zero_specuni else RAG_FREE_CONFORMAL_SIGNALS
+            nov_feats_full = NOSU_RAG_FREE_FEATS if spec.zero_specuni else RAG_FREE_NOVELTY_FEATURES
+            nov_full = ConformalNoveltyModel.fit(q_w1, w1_base.owners, protocol_meta=proto, signals=nov_sigs_full, feature_names=nov_feats_full, board_cfg=bcfg)
             ck_full = CommonKeyPosteriorModel.fit_from_tables(
                 q_w1, r_w1, w1_truth, w1_base.owners, nov_full,
                 protocol_meta=proto, board_cfg=bcfg,
@@ -364,40 +407,41 @@ def main() -> None:
                 flush=True,
             )
 
-        print("\n[3/4] Overlaying IsoDiff-v2 (ep1 & ep3, p55, strict 5-fold OOF alpha)...", flush=True)
-        for spec in specs:
-            for ep_tag in ("ep1", "ep3"):
-                rec_i, bnd_i, rr_i, km = _evaluate_isodiff_overlay(
-                    spec.name,
-                    bundles[spec.name],
-                    lp_store[spec.name],
-                    w1_c, w1_base.owners, w1_folds,
-                    h1_c, h1_base.owners,
-                    np_c, np_base.owners, np_strata,
-                    sg_r, sg_p,
-                    ep_tag, "bayes_renorm", proto, bcfg, km, args.workers,
-                    c1_min_prob=0.55,
-                    alpha_grid=(0.0, 0.08, 0.14, 0.22, 0.30, 0.40),
-                )
-                sl_i = _detailed_w1_slices(rr_i["w1"], w1_base.owners)
-                fsc_i = _forensic_slice_scores(rr_i["w1"], f_masks)
-                rec_i["w1_slices"] = sl_i
-                rec_i["forensic_slices"] = fsc_i
-                rec_i["rag_free_novelty"] = True
-                rec_i["h1_pi_p50"] = results[spec.name]["h1_pi_p50"]
-                rec_i["h1_hyp_at_1"] = results[spec.name]["h1_hyp_at_1"]
-                results[rec_i["arm"]] = rec_i
-                bundles[rec_i["arm"]] = bnd_i
-                rr_store[rec_i["arm"]] = rr_i
-                sg = rec_i["swapguard"]
-                print(
-                    f"  {rec_i['arm']:44s} (a={rec_i['full_alpha']:.2f}) | BMG={rec_i['bmg']['bmg']:.5f} "
-                    f"C1={sl_i['C1']:.5f} C2={sl_i['C2']:.5f} EnvNP={sl_i['envnp']:.5f} C3={sl_i['C3']:.5f} "
-                    f"H1={rec_i['h1_mrr']:.5f} NP={rec_i['np500_strata']['all']:.5f} "
-                    f"| C2d={fsc_i['c2_disjoint']:.5f} C1d={fsc_i['c1_disjoint']:.5f} C3lib={fsc_i['c3_top_mem_in_lib']:.5f} "
-                    f"| SG={'PASS' if sg['gate_pass'] else 'FAIL'} ({sg['perm_mrr']:.4f}/{sg['median_rho']:.4f})",
-                    flush=True,
-                )
+        if not args.zerosu_only:
+            print("\n[3/4] Overlaying IsoDiff-v2 (ep1 & ep3, p55, strict 5-fold OOF alpha)...", flush=True)
+            for spec in specs:
+                for ep_tag in ("ep1", "ep3"):
+                    rec_i, bnd_i, rr_i, km = _evaluate_isodiff_overlay(
+                        spec.name,
+                        bundles[spec.name],
+                        lp_store[spec.name],
+                        w1_c, w1_base.owners, w1_folds,
+                        h1_c, h1_base.owners,
+                        np_c, np_base.owners, np_strata,
+                        sg_r, sg_p,
+                        ep_tag, "bayes_renorm", proto, bcfg, km, args.workers,
+                        c1_min_prob=0.55,
+                        alpha_grid=(0.0, 0.08, 0.14, 0.22, 0.30, 0.40),
+                    )
+                    sl_i = _detailed_w1_slices(rr_i["w1"], w1_base.owners)
+                    fsc_i = _forensic_slice_scores(rr_i["w1"], f_masks)
+                    rec_i["w1_slices"] = sl_i
+                    rec_i["forensic_slices"] = fsc_i
+                    rec_i["rag_free_novelty"] = True
+                    rec_i["h1_pi_p50"] = results[spec.name]["h1_pi_p50"]
+                    rec_i["h1_hyp_at_1"] = results[spec.name]["h1_hyp_at_1"]
+                    results[rec_i["arm"]] = rec_i
+                    bundles[rec_i["arm"]] = bnd_i
+                    rr_store[rec_i["arm"]] = rr_i
+                    sg = rec_i["swapguard"]
+                    print(
+                        f"  {rec_i['arm']:44s} (a={rec_i['full_alpha']:.2f}) | BMG={rec_i['bmg']['bmg']:.5f} "
+                        f"C1={sl_i['C1']:.5f} C2={sl_i['C2']:.5f} EnvNP={sl_i['envnp']:.5f} C3={sl_i['C3']:.5f} "
+                        f"H1={rec_i['h1_mrr']:.5f} NP={rec_i['np500_strata']['all']:.5f} "
+                        f"| C2d={fsc_i['c2_disjoint']:.5f} C1d={fsc_i['c1_disjoint']:.5f} C3lib={fsc_i['c3_top_mem_in_lib']:.5f} "
+                        f"| SG={'PASS' if sg['gate_pass'] else 'FAIL'} ({sg['perm_mrr']:.4f}/{sg['median_rho']:.4f})",
+                        flush=True,
+                    )
 
         print("\n[4/4] Paired bootstraps vs v8-release (0.526 LB) & Champion Export...", flush=True)
         v8_dom: list[str] = []
