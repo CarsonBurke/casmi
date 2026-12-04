@@ -371,3 +371,187 @@ def test_gpu_peak_features_ignores_uninitialized_padding_garbage():
         ctx_h = prepare_shared_chunk_gpu(raw_huge, shape, meta, a_max=16, p_max=24, s_max=2, hits=8)
     assert torch.equal(ctx_z.batch["peak_feat"], ctx_n.batch["peak_feat"])
     assert torch.equal(ctx_z.batch["peak_feat"], ctx_h.batch["peak_feat"])
+
+
+def test_compact_match_exact_exceeds_32_hits_uses_packed_window_fallback():
+    """When >32 formula rows fall inside one (peak, item_column) window, compact_match_exact falls back cleanly."""
+    import math
+
+    from casmi.forward.data import ITEMS, M_H
+    from casmi.kernels.match_lik import compact_match, compact_match_exact, match_likelihood
+
+    # 36 distinct formula rows within 0.004 Da of 200.0 Da (all match peak at 200.0 + M_H - ELECTRON within 0.01 Da)
+    n_real_rows = 36
+    R = n_real_rows + 1  # +1 dummy padding row
+    S = 2  # 1 real spectrum + 1 dummy spectrum
+
+    row_masses = np.linspace(199.998, 200.002, n_real_rows, dtype=np.float64)
+    row_mass = torch.tensor([*row_masses.tolist(), 100.0], dtype=torch.float64)
+    row_h = torch.full((R,), 12, dtype=torch.int64)
+    row_o = torch.full((R,), 2, dtype=torch.int64)
+    row_spec = torch.tensor([0] * n_real_rows + [1], dtype=torch.int64)
+
+    spec_charge = torch.tensor([1, 1], dtype=torch.int64)
+    spec_carrier_mass = torch.tensor([float("nan"), float("nan")], dtype=torch.float64)
+    spec_carrier_h = torch.tensor([0, 0], dtype=torch.int64)
+    spec_pmz = torch.tensor([500.0, 500.0], dtype=torch.float64)
+    spec_valid = torch.tensor([True, False], dtype=torch.bool)
+
+    peak_spec = torch.tensor([0, 1], dtype=torch.int64)
+    peak_mz = torch.tensor([200.0 + M_H, 100.0], dtype=torch.float64)
+    peak_w = torch.tensor([1.0, 0.0], dtype=torch.float32)
+
+    batch_cpu = {
+        "row_mass": row_mass,
+        "row_h": row_h,
+        "row_o": row_o,
+        "row_spec": row_spec,
+        "spec_charge": spec_charge,
+        "spec_carrier_mass": spec_carrier_mass,
+        "spec_carrier_h": spec_carrier_h,
+        "spec_pmz": spec_pmz,
+        "spec_valid": spec_valid,
+        "peak_spec": peak_spec,
+        "peak_mz": peak_mz,
+        "peak_w": peak_w,
+        "domain_id": torch.tensor([0, 0], dtype=torch.int64),
+        "mode": torch.tensor([0, 0], dtype=torch.int64),
+        "log_range": torch.tensor([6.0, 6.0], dtype=torch.float32),
+    }
+
+    # Even at hits=32 (Triton uint32 bitmask max), raw compact_match overflows hit_overflow!
+    _, raw_info = compact_match(batch_cpu, edges=128, hits=32)
+    assert int(raw_info["hit_overflow"].item()) > 0
+
+    # compact_match_exact MUST trigger packed-window fallback -> 0 remaining hit_overflow & 0 edge_overflow!
+    row_logits = torch.linspace(-1.0, 1.0, R * ITEMS, dtype=torch.float32).reshape(R, ITEMS)
+    t_gate = torch.zeros(S, dtype=torch.float32)
+    off_ppm = torch.zeros((1, 2), dtype=torch.float32)
+    ls_ppm = torch.full((1,), math.log(10.0), dtype=torch.float32)
+    ls_abs = torch.full((1,), math.log(0.005), dtype=torch.float32)
+
+    dev = torch.device("cpu")
+    b_dev = {k: v.to(dev).contiguous() for k, v in batch_cpu.items()}
+    exact_tup, eff_edges, eff_hits, stats = compact_match_exact(
+        b_dev, edges=16, hits=8, max_hits=32, min_edges_bucket=64
+    )
+    assert eff_hits <= 32
+    assert stats["hit_overflow_retries"] >= 1
+    assert stats["hit_overflow_remaining"] == 0
+    assert stats["edge_overflow_remaining"] == 0
+    out = match_likelihood(
+        b_dev,
+        row_logits.to(dev),
+        t_gate.to(dev),
+        off_ppm.to(dev),
+        ls_ppm.to(dev),
+        ls_abs.to(dev),
+        edges=eff_edges,
+        hits=eff_hits,
+        precomputed_match=exact_tup,
+    )
+    assert int(out["edge_overflow"].item()) == 0
+    assert int(out["hit_overflow"].item()) == 0
+    assert int(out["edges"].item()) >= n_real_rows
+    assert torch.isfinite(out["spec_ll"][0])
+
+
+def test_gpu_peak_features_c13_exact_parity_with_10_peaks_in_window():
+    """Verify kinetics.peak_features matches CPU data.peak_features with 10+ peaks in the C13 window."""
+    from casmi.forward.data import C13_SHIFT, MATCH_ABS, MATCH_PPM
+    from casmi.forward.data import peak_features as cpu_peak_features
+    from casmi.forward.kinetics import peak_features as gpu_peak_features
+
+    # Spectrum 0:
+    # - 10 peaks inside [150.0 - 0.8*tol, 150.0 + 0.8*tol] (all strictly inside tolerance of 150.0!).
+    #   Peaks 0..8 are WEAK (intensity=0.05), Peak 9 (the 10th peak!) is STRONG (intensity=0.90).
+    # - Peak at 150.0 + C13_SHIFT has intensity=0.50 -> its lower C13 window has 10 peaks, and ONLY the 10th peak
+    #   is stronger than it! Old `candidates=8` missed the 9th & 10th peaks -> wrong `isotope_of_stronger=0`!
+    # - Upper window test: peak at 250.0, followed by 9 distractor peaks just BEFORE the upper window
+    #   and the 10th peak INSIDE at 250.0 + C13_SHIFT + 0.001!
+    tol_150 = max(MATCH_PPM * 1e-6 * (150.0 + C13_SHIFT), MATCH_ABS)
+    tol_180 = max(MATCH_PPM * 1e-6 * (180.0 + C13_SHIFT), MATCH_ABS)
+    tol_250 = max(MATCH_PPM * 1e-6 * (250.0 + C13_SHIFT), MATCH_ABS)
+    low_cluster_mz = np.linspace(150.0 - 0.8 * tol_150, 150.0 + 0.8 * tol_150, 10, dtype=np.float64)
+    low_cluster_it = np.array([0.05] * 9 + [0.90], dtype=np.float64)
+
+    iso_peak_mz = np.array([150.0 + C13_SHIFT], dtype=np.float64)
+    iso_peak_it = np.array([0.50], dtype=np.float64)
+
+    up_base_mz = np.array([250.0], dtype=np.float64)
+    up_base_it = np.array([0.80], dtype=np.float64)
+    up_cluster_mz = np.concatenate(
+        [
+            np.linspace(
+                250.0 + C13_SHIFT - tol_250 - 0.0005,
+                250.0 + C13_SHIFT - tol_250 - 0.00005,
+                9,
+                dtype=np.float64,
+            ),
+            np.array([250.0 + C13_SHIFT + 0.2 * tol_250], dtype=np.float64),
+        ]
+    )
+    up_cluster_it = np.full(10, 0.20, dtype=np.float64)
+
+    mz0 = np.concatenate([low_cluster_mz, iso_peak_mz, up_base_mz, up_cluster_mz])
+    it0 = np.concatenate([low_cluster_it, iso_peak_it, up_base_it, up_cluster_it])
+    ord0 = np.argsort(mz0, kind="mergesort")
+    mz0, it0 = mz0[ord0], it0[ord0]
+    pmz0 = 400.0
+
+    # Spectrum 1: 12 peaks in lower window (strongest at index 11 = 12th peak) + no upper match
+    c1_mz = np.linspace(180.0 - 0.8 * tol_180, 180.0 + 0.8 * tol_180, 12, dtype=np.float64)
+    c1_it = np.array([0.10] * 11 + [1.00], dtype=np.float64)
+    mz1 = np.concatenate([c1_mz, np.array([180.0 + C13_SHIFT, 310.0], dtype=np.float64)])
+    it1 = np.concatenate([c1_it, np.array([0.40, 0.30], dtype=np.float64)])
+    pmz1 = 420.0
+
+    ref0 = cpu_peak_features(mz0, it0, pmz0, tol_ppm=MATCH_PPM, tol_abs=MATCH_ABS)
+    ref1 = cpu_peak_features(mz1, it1, pmz1, tol_ppm=MATCH_PPM, tol_abs=MATCH_ABS)
+    # Sanity-check our fixture actually exercises both flags!
+    iso0_idx = int(np.argmin(np.abs(mz0 - (150.0 + C13_SHIFT))))
+    up0_idx = int(np.argmin(np.abs(mz0 - 250.0)))
+    assert ref0[iso0_idx, 7] == 1.0, "Fixture must have isotope_of_stronger=1 from 10th peak"
+    assert ref0[up0_idx, 8] == 1.0, "Fixture must have has_isotope=1"
+    assert ref1[12, 7] == 1.0, "Spectrum 1 must have isotope_of_stronger=1 from 12th peak"
+
+    # Build batched tensors with 5 trailing padding slots containing garbage
+    n0, n1, n_pad = len(mz0), len(mz1), 5
+    w0 = np.sqrt(it0) / np.sqrt(it0).sum()
+    w1 = np.sqrt(it1) / np.sqrt(it1).sum()
+    mz_all = np.concatenate([mz0, mz1, np.full(n_pad, 180.0 + C13_SHIFT, dtype=np.float64)])
+    w_all = np.concatenate([w0, w1, np.full(n_pad, 99.0, dtype=np.float64)])
+    spec_all = np.concatenate([np.zeros(n0, dtype=np.int64), np.ones(n1, dtype=np.int64), np.full(n_pad, 2, dtype=np.int64)])
+    pmz_all = np.array([pmz0, pmz1], dtype=np.float64)
+    npk_all = np.array([n0, n1], dtype=np.int64)
+
+    ref_cat = np.concatenate([ref0, ref1, np.zeros((n_pad, ref0.shape[1]), dtype=np.float32)], axis=0)
+
+    dev = torch.device("cpu")
+    got = gpu_peak_features(
+        torch.tensor(mz_all, dtype=torch.float64, device=dev),
+        torch.tensor(w_all, dtype=torch.float32, device=dev),
+        torch.tensor(spec_all, dtype=torch.int64, device=dev),
+        torch.tensor(pmz_all, dtype=torch.float64, device=dev),
+        torch.tensor(npk_all, dtype=torch.int64, device=dev),
+        candidates=8,  # Must stay exact even when caller passes default candidates=8!
+        tol_ppm=MATCH_PPM,
+        tol_abs=MATCH_ABS,
+    ).cpu().numpy()
+    # Columns 7 (`below`) and 8 (`above`) must be 100% bit-exact (0.0 diff)!
+    np.testing.assert_array_equal(got[:, 7], ref_cat[:, 7])
+    np.testing.assert_array_equal(got[:, 8], ref_cat[:, 8])
+    # All 14 peak features must match within float32 precision!
+    np.testing.assert_allclose(got, ref_cat, atol=1e-5, rtol=1e-5)
+
+
+def test_serve_gates_hit_overflow_remaining_loudly():
+    """Verify serve.py gates BOTH edge_overflow_remaining AND hit_overflow_remaining."""
+    import inspect
+
+    from casmi.v10_native.serve import score_v10_native_specuni
+
+    src = inspect.getsource(score_v10_native_specuni)
+    assert 'overflow_stats["edge_overflow_remaining"]' in src
+    assert 'overflow_stats["hit_overflow_remaining"]' in src
+    assert 'int(overflow_stats["hit_overflow_remaining"]) > 0' in src

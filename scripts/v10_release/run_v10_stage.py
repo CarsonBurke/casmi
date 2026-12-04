@@ -51,6 +51,217 @@ from casmi.v10_native.serve import (
 )
 
 FALLBACK_SMILES = "CCO"
+DEFAULT_C1_MIN_PROB = 0.80  # matches V10NativeConfig.c1_min_prob
+
+
+def build_parser(*, c1_min_prob_default: float = DEFAULT_C1_MIN_PROB) -> argparse.ArgumentParser:
+    """Build the pure-stdlib CLI parser for `run_v10_stage.py` (used by both `main()` and `--commit-stub` preflight)."""
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--writer-work", type=Path, required=True, help="TREE/writer/work (ranked.parquet + slot_fill.parquet)")
+    ap.add_argument("--test-dir", type=Path, required=True, help="TREE/data/test (queries.parquet, spectra_store, work/analogs.parquet)")
+    ap.add_argument("--flash-corpus-dir", type=Path, default=None, help="TREE/data/corpus (corpus indexed by Stage-A analogs.parquet)")
+    ap.add_argument("--library-gnps", type=Path, required=True, help="Localized open spectral library (spectra_store + structures.parquet)")
+    ap.add_argument("--specuni-ckpt", action="append", required=True, help="SpecUni EMA checkpoint paths (repeatable or comma-separated)")
+    ap.add_argument("--c1-ckpt", type=Path, required=True, help="C1PeakFormer v3 checkpoint")
+    ap.add_argument("--specembed-ckpt", type=Path, default=None, help="Optional SpecEmbed-ANN v1/v2/v3 checkpoint (omit for Flash-only RAG)")
+    ap.add_argument("--specembed-index", type=Path, default=None, help="Optional precomputed SpecEmbed-ANN library cache dir")
+    ap.add_argument("--c1-min-prob", type=float, default=c1_min_prob_default, help="Min C1 probability gate for Stage-2b")
+    ap.add_argument(
+        "--quarantine",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Copy-quarantine open-library donors against query scans (default False on Kaggle production; True for offline dev eval)",
+    )
+    ap.add_argument("--sample", type=Path, required=True, help="sample_submission.csv")
+    ap.add_argument("--fallback-csv", type=Path, default=None, help="Optional Stage-A submission.csv for unreadable query fallback")
+    ap.add_argument("--work", type=Path, required=True, help="Working directory (TREE/v10)")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--top-k", type=int, default=96)
+    ap.add_argument("--k-member", type=int, default=80)
+    ap.add_argument("--k-written", type=int, default=8)
+    ap.add_argument("--k-edit", type=int, default=8)
+    ap.add_argument(
+        "--member-rank-col",
+        choices=("release", "s2"),
+        default="release",
+        help="Stage-B DB-member quota ordering column ('release' default, or 's2' for 48/24/24 s2-ranked DB members)",
+    )
+    ap.add_argument(
+        "--c1-se-inject",
+        action="store_true",
+        help="Enable opt-in V4-clean SpecEmbed-v2 ±20ppm C1 library candidate injection into Pass-1 slate",
+    )
+    ap.add_argument("--c1-se-max-inject", type=int, default=5)
+    ap.add_argument("--c1-se-min-cos", type=float, default=0.55)
+    ap.add_argument(
+        "--rag-c1-exclude-keys-json",
+        type=Path,
+        default=None,
+        help="Optional offline-eval JSON list of 14-char keys excluded from RAG, C1, c1_se_inject, and Pass-2 donors (V4 embargo)",
+    )
+    ap.add_argument("--chunk-k", type=int, default=32)
+    ap.add_argument("--batch-queries", type=int, default=2)
+    ap.add_argument("--max-scans", type=int, default=16)
+    ap.add_argument("--devices", type=str, default=None, help="Comma-separated CUDA device indices (e.g. 0,1 or cpu,cpu)")
+    ap.add_argument("--native-bf16", action="store_true")
+    ap.add_argument("--rag-delta-cap", type=float, default=None, help="Optional upper cap on per-model SpecUni RAG delta")
+    ap.add_argument(
+        "--ortho-package-v7",
+        type=Path,
+        default=None,
+        help="Optional localized casmi-package-v7 root enabling v10.5 100%%-coverage orthogonal physics consensus",
+    )
+    ap.add_argument("--ortho-w-e2e", type=float, default=0.0, help="v10.5/v11 E2E-TTA fast_v1 z-score weight")
+    ap.add_argument("--ortho-e2e-ckpt", type=Path, default=None, help="v11 E2E-v2-10xData-ZeroCE checkpoint override")
+    ap.add_argument("--ortho-w-tc", type=float, default=0.20, help="v10.5/v11 TreeCross z-score weight")
+    ap.add_argument("--ortho-tc-ckpt", type=Path, default=None, help="v11 TreeCross-v3-SEv2-RAG checkpoint override")
+    ap.add_argument("--ortho-tc-use-rag", action="store_true", help="Enable single-pass TreeCross-v3 RAG readout")
+    ap.add_argument("--ortho-tc-no-tta", action="store_true", help="Disable TreeCross TTA (used for stock TreeCross-v3)")
+    ap.add_argument("--ortho-tcv2-ckpt", type=Path, default=None, help="v11 TreeCross-v2-10xData-ZeroCE checkpoint")
+    ap.add_argument("--ortho-w-tcv2", type=float, default=0.0, help="v11 TreeCross-v2 formula-local weight")
+    ap.add_argument("--ortho-tcv2-tta", action="store_true", help="Enable TTA on TreeCross-v2 (default: stock NoRAG)")
+    ap.add_argument("--ortho-w-fwd40", type=float, default=0.25, help="v10.5 Forward-v4.0 or v11 Forward-v5 z-score weight")
+    ap.add_argument("--ortho-fwd5-ckpt", type=Path, default=None, help="v11 Forward-v5-10xData-ZeroCE checkpoint override")
+    ap.add_argument(
+        "--ortho-fwd5-latent-ce",
+        action="store_true",
+        help="Enable Forward-v5 trunk-once Anchored Latent-CE (`with_latent_ce=True`, emits `fwd5_lce_bilat`)",
+    )
+    ap.add_argument(
+        "--fwd5-ce-posteriors-in",
+        type=Path,
+        default=None,
+        help="Internal: frozen Pass-1 per-query Forward-v5 Latent-CE posteriors (.npz) reused by SpecGen Pass 2",
+    )
+    ap.add_argument("--ortho-fwd45-ckpt", type=Path, default=None, help="v11 Forward-v4.5 ([M+Na]+ coverage) checkpoint")
+    ap.add_argument("--ortho-w-fwd45", type=float, default=0.0, help="v11 Forward-v4.5 z-score weight")
+    ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0, help="v10.5 Forward-v4.0 bilat_log weight")
+    ap.add_argument(
+        "--ortho-e2e-tta-mode",
+        choices=("fast_v1", "prod_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan"),
+        default="fast_v1",
+    )
+    ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
+    ap.add_argument(
+        "--consensus-mode",
+        choices=("v10_linear", "v11_b4", "v11_hybrid50"),
+        default="v10_linear",
+        help="Tier-1 physics consensus mode ('v10_linear' for v10.6; 'v11_hybrid50' for v11.0)",
+    )
+    ap.add_argument("--v11-pl-config", type=Path, default=None, help="v11 Plackett-Luce JSON calibrator path")
+    ap.add_argument("--v11-pl-weight", type=float, default=0.50, help="v11 Hybrid50 Plackett-Luce blend weight")
+    ap.add_argument("--fh-writer-ckpt", type=Path, default=None, help="v11 FormulaHead writer_v5 checkpoint")
+    ap.add_argument("--fh-index-dir", type=Path, default=None, help="v11 FormulaHead 2.93M formula/index dir")
+    ap.add_argument("--fh-db-structures", type=Path, default=None, help="DB structures.parquet for ±20ppm window rescue")
+    ap.add_argument("--fh-inverse-ckpt", type=Path, default=None, help="Optional Stage-A inverse.pt to rank ±20ppm rescues")
+    ap.add_argument("--fh-disable-db-rescue", action="store_true", help="Disable live ±20ppm DB rescue (keep in-slate fh_logp)")
+    ap.add_argument("--fh-rescue-top-k", type=int, default=3)
+    ap.add_argument("--fh-rescue-min-prob", type=float, default=0.05)
+    ap.add_argument("--fh-max-rescue-per-query", type=int, default=24)
+    ap.add_argument("--fh-max-total-k", type=int, default=112)
+    ap.add_argument("--w-fh", type=float, default=0.35, help="In-slate FormulaHead ±20ppm gap weight")
+    ap.add_argument("--w-fh-hm", type=float, default=0.20, help="Cross-channel FormulaHead hyp-vs-member gap weight")
+    ap.add_argument(
+        "--w-s2",
+        type=float,
+        default=0.0,
+        help="v10.6/v11.0 bounded member-only Stage-A pre-writer s2 weight (unit-SD fused on ~hyp rows, 0.0 on hyp rows)",
+    )
+    ap.add_argument(
+        "--v11-unify-bundle",
+        type=Path,
+        default=None,
+        help="Optional v11-Unify UnifiedBundle JSON (scores full slot_fill via Arm1 + Arm2CrossChannelInterleave)",
+    )
+    ap.add_argument(
+        "--slot-fill-weights",
+        type=Path,
+        default=None,
+        help="Stage-A writer slot_fill.json weights (required with --v11-unify-bundle)",
+    )
+    ap.add_argument(
+        "--isodiff-v2-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v12 IsoDiff-v2 Top-8 differential finalist arbitrator checkpoint (reuses --ortho-fwd5-ckpt)",
+    )
+    ap.add_argument("--isodiff-v2-top-k", type=int, default=8, help="Max same-formula finalists per query for IsoDiff-v2")
+    ap.add_argument(
+        "--specgen-v4-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v12 SpecGen v4 checkpoint for Pass-1-anchored C3-gated blind de novo writing (default: disabled)",
+    )
+    ap.add_argument(
+        "--specgen-v4-donor-store",
+        type=Path,
+        default=None,
+        help="Opt-in v12 SpecGen v4 strictly V4-clean SpecEmbedDonorStore dir (required with --specgen-v4-ckpt)",
+    )
+    ap.add_argument(
+        "--specgen-v4-trunk-ckpt",
+        type=Path,
+        default=None,
+        help="Optional explicit SpecUni trunk checkpoint for SpecGen v4 (default: first --specuni-ckpt)",
+    )
+    ap.add_argument(
+        "--specgen-v4-specembed-ckpt",
+        type=Path,
+        default=None,
+        help="Optional SpecEmbed-ANN v2 checkpoint for SpecGen v4 donor retrieval (default: --specembed-ckpt)",
+    )
+    ap.add_argument("--specgen-v4-c3-gate-frac", type=float, default=0.25)
+    ap.add_argument("--specgen-v4-k-written", type=int, default=16)
+    ap.add_argument("--specgen-v4-k-written-empty-db", type=int, default=48)
+    ap.add_argument("--specgen-v4-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
+    ap.add_argument("--specgen-v4-keep-legacy-ungated", action="store_true")
+    ap.add_argument(
+        "--isorefine-v2-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v13 IsoRefine v2 checkpoint for Pass-1-seeded C3-gated Pass-2 writing (default: disabled)",
+    )
+    ap.add_argument(
+        "--isorefine-v2-trunk-ckpt",
+        type=Path,
+        default=None,
+        help="Optional explicit SpecUni trunk checkpoint for IsoRefine v2 (default: first --specuni-ckpt)",
+    )
+    ap.add_argument("--isorefine-v2-c3-gate-frac", type=float, default=0.25)
+    ap.add_argument("--isorefine-v2-k-written", type=int, default=32)
+    ap.add_argument("--isorefine-v2-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
+    ap.add_argument(
+        "--modular-np-retriever-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v13 Modular NP v2 donor_retriever_v1 checkpoint for Pass-2 C3 free-donor assembly (default: disabled)",
+    )
+    ap.add_argument(
+        "--modular-np-donor-bank",
+        type=Path,
+        default=None,
+        help="Opt-in v13 Modular NP v2 precomputed FP16 DonorEmbeddingBank directory (required with --modular-np-retriever-ckpt)",
+    )
+    ap.add_argument("--modular-np-db-structures", type=Path, default=None, help="Optional DB structures.parquet for Modular NP v2")
+    ap.add_argument("--modular-np-hydrolysis-dir", type=Path, default=None, help="Optional hydrolysis parts cache dir for Modular NP v2")
+    ap.add_argument("--modular-np-k-written", type=int, default=16)
+    ap.add_argument("--modular-np-v4-clean", action="store_true", help="Enforce V4 embargo inside Modular NP v2 index (for offline evals)")
+    ap.add_argument(
+        "--commit-subset-queries",
+        type=int,
+        default=0,
+        help="Non-rerun fast-commit live molecule count (>0 emits commit_subset telemetry and tracks live vs padded rows).",
+    )
+    ap.add_argument("--qids-json", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--preselected-slate-parquet", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--packed-spectra-dir", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--packed-queries-parquet", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--shard-only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--union-rag-hits-in", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--pass2-anchored-new-only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--isodiff-shard-top8-parquet", type=Path, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--isodiff-shard-out-parquet", type=Path, default=None, help=argparse.SUPPRESS)
+    return ap
 
 
 def collect_slot_fill(writer_work: Path, out_path: Path) -> Path:
@@ -400,6 +611,9 @@ def _run_single_shard(
     ortho_fwd45_ckpt: Path | None = None,
     v11_pl_config: Path | None = None,
     fwd5_ce_posteriors_in: Path | None = None,
+    union_rag_hits_in: Path | None = None,
+    pass2_anchored_new_only: bool = False,
+    skip_post_allocation: bool = False,
     rag_c1_exclude_keys: set[str] | None = None,
 ) -> dict:
     import torch
@@ -475,6 +689,9 @@ def _run_single_shard(
         ortho_tcv2_ckpt=ortho_tcv2_ckpt,
         v11_pl_config=v11_pl_config,
         fwd5_ce_posteriors_in=fwd5_ce_posteriors_in,
+        union_rag_hits_in=union_rag_hits_in,
+        pass2_anchored_new_only=pass2_anchored_new_only,
+        skip_post_allocation=skip_post_allocation,
     )
 
 
@@ -488,6 +705,7 @@ def _merge_shards_and_allocate(
     workers: int,
     v11_pl_config: Path | None = None,
     ckpt_paths: list[Path] | None = None,
+    skip_post_allocation: bool = False,
 ) -> tuple[pl.DataFrame, dict]:
     """Merge raw per-model shard arrays and run `global_sd` combination + slot allocation ONCE in parent."""
     out_serve_dir.mkdir(parents=True, exist_ok=True)
@@ -573,6 +791,13 @@ def _merge_shards_and_allocate(
         *trunk_series,
     )
 
+    if skip_post_allocation:
+        scored_slate.write_parquet(out_serve_dir / "scored_slate.parquet")
+        empty_top25 = pl.DataFrame(
+            {"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))}
+        )
+        return empty_top25, {"rows": int(scored_slate.height), "queries": int(scored_slate["qid"].n_unique()), "skip_post_allocation": True}
+
     cons_tel: dict | None = None
     if cfg.orthogonal_physics.enabled:
         scored_slate, cons_tel = fuse_v10_or_v11_consensus(
@@ -608,6 +833,19 @@ def _merge_shards_and_allocate(
                 break
     if merged_ce_post:
         np.savez(out_serve_dir / "fwd5_ce_posteriors.npz", **merged_ce_post)
+    ur_parts: list[pl.DataFrame] = []
+    ur_qids: set[int] = set()
+    for sd in shard_dirs:
+        for ur_p in (sd / "union_rag_hits.parquet", sd / "serve/union_rag_hits.parquet"):
+            q_p = ur_p.with_name("union_rag_qids.json")
+            if ur_p.is_file() and q_p.is_file():
+                ur_parts.append(pl.read_parquet(ur_p))
+                ur_qids.update(int(q) for q in json.loads(q_p.read_text()))
+                break
+    if ur_parts and ur_qids:
+        ur_cat = pl.concat(ur_parts, how="vertical_relaxed") if len(ur_parts) > 1 else ur_parts[0]
+        ur_cat.write_parquet(out_serve_dir / "union_rag_hits.parquet")
+        (out_serve_dir / "union_rag_qids.json").write_text(json.dumps(sorted(ur_qids)))
     return top25, dec_diag
 
 
@@ -725,6 +963,7 @@ def _run_specgen_v4_c3_pass2(
         SpecGenServeConfig,
         assemble_modular_np_v2_blind,
         build_specgen_acquired_from_store,
+        can_reuse_specgen_acquired,
         decode_isorefine_v2_blind,
         decode_specgen_v4_blind,
         extract_isorefine_pass1_seeds,
@@ -925,101 +1164,20 @@ def _run_specgen_v4_c3_pass2(
     if gated_pq.is_empty():
         return _early_empty(plan_stats)
 
-    # Encode gated query bags with SpecEmbed-ANN v2 when needed (SpecGen v4 or IsoRefine v2 w/ donor store)
-    q_emb_by_qid: dict[int, np.ndarray] = {}
-    se_meta: dict | None = None
-    if se_ckpt is not None and (use_sg or (use_ir and sg_donor is not None)):
-        se_model, se_meta = load_specembed_checkpoint(se_ckpt, sg_dev)
-        z_q_t, z_qids, _ = encode_query_bags_specembed(
-            se_model,
-            gated_pq,
-            q_store,
-            sg_dev,
-            use_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
-        )
-        q_embs_np = z_q_t.float().cpu().numpy()
-        q_emb_by_qid = {int(q): q_embs_np[i] for i, q in enumerate(z_qids.tolist())}
-        del se_model, z_q_t
-        gc.collect()
-        if sg_dev.type == "cuda":
-            torch.cuda.empty_cache()
-
     repo_root = Path(__file__).resolve().parents[2]
-    written_parts: list[pl.DataFrame] = []
-    seed_excl_by_qid: dict[int, set[str]] = {}
-    sg_meta: dict | None = None
-    decode_stats: dict = {}
-    ir_meta: dict | None = None
-    ir_stats: dict | None = None
-    mn_stats: dict | None = None
+    # Overlap independent CPU Modular NP v2 asset prep (DonorEmbeddingBank + ModularNPIndex) with
+    # GPU SpecEmbed / IsoRefine v2 / SpecGen v4 execution while keeping 0.0 ULP identical inputs & order!
+    from concurrent.futures import Future, ThreadPoolExecutor
 
-    # 1. Opt-in IsoRefine v2 (Pass-1 same-formula DB + optional SpecEmbed donor seeded, pure FP16, <= 32 keys, 0 seed repeats)
-    if use_ir and targets:
-        ir_model, ir_trunk, ir_meta = load_isorefine_v2_bundle(
-            repo_root,
-            sg_dev,
-            ckpt_path=args.isorefine_v2_ckpt,
-            specuni_ckpt_path=trunk_ckpt,
-        )
-        ir_donor_store = None
-        if sg_donor is not None and Path(sg_donor).is_dir():
-            from casmi.writer.specgen_v4 import SpecEmbedDonorStore
+    mn_prep_pool: ThreadPoolExecutor | None = None
+    mn_prep_fut: Future | None = None
+    overlapped_mn_prep = False
 
-            ir_donor_store = SpecEmbedDonorStore(Path(sg_donor))
-        try:
-            raw_scans_ir = [
-                np.asarray(sp, dtype=np.int64)[: int(ir_model.config.spectra)] for sp in gated_pq["spectra"].to_list()
-            ]
-            acq_ir, mapped_ir = build_specgen_acquired_from_store(
-                q_store, raw_scans_ir, ir_model.vocab, peaks=int(ir_model.config.peaks)
-            )
-            spec_by_q_ir = {int(q): mapped_ir[i] for i, q in enumerate(gated_pq["qid"].to_list())}
-            valid_t_ir = [t for t in targets if len(spec_by_q_ir.get(t.qid, ())) > 0]
-            if valid_t_ir:
-                seed_smis, seed_comps, seed_excl_by_qid = extract_isorefine_pass1_seeds(
-                    pass1_scored,
-                    valid_t_ir,
-                    donor_store=ir_donor_store,
-                    vocab=ir_model.vocab,
-                    q_emb_by_qid=q_emb_by_qid if q_emb_by_qid else None,
-                    exclude_keys=rag_c1_exclude_keys,
-                    k_seeds=4,
-                    key_map=km,
-                    workers=workers,
-                )
-                ir_cfg = IsoRefineServeConfig(
-                    force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
-                    max_written_extract=min(32, max(1, int(args.isorefine_v2_k_written))),
-                )
-                ir_df, ir_stats = decode_isorefine_v2_blind(
-                    ir_model,
-                    ir_trunk,
-                    acq_ir,
-                    valid_t_ir,
-                    spec_by_q_ir,
-                    seed_smis,
-                    seed_excl_by_qid,
-                    seed_compat_per_target=seed_comps,
-                    cfg=ir_cfg,
-                    workers=workers,
-                    source_tag="isorefine_v2",
-                    key_map=km,
-                )
-                if not ir_df.is_empty():
-                    written_parts.append(ir_df)
-        finally:
-            del ir_model, ir_trunk, ir_donor_store
-            gc.collect()
-            if sg_dev.type == "cuda":
-                torch.cuda.empty_cache()
-
-    # 2. Opt-in Modular NP v2 (donor_retriever_v1 conjugate-MS2 -> free-donor assembly, <= 16 keys, FH ±20ppm filtered)
-    if use_mn:
-        from casmi.generate.donor_retriever import DonorEmbeddingBank, load_donor_retriever
+    def _load_modular_np_cpu_assets():
+        from casmi.generate.donor_retriever import DonorEmbeddingBank
         from casmi.generate.modular_np import ModularNPIndex
 
-        ret_model = load_donor_retriever(args.modular_np_retriever_ckpt, device=sg_dev, use_ema=True)
-        donor_bank = DonorEmbeddingBank.load(args.modular_np_donor_bank)
+        dbank = DonorEmbeddingBank.load(args.modular_np_donor_bank)
         db_st_p = (
             args.modular_np_db_structures
             if getattr(args, "modular_np_db_structures", None) is not None
@@ -1031,10 +1189,8 @@ def _run_specgen_v4_c3_pass2(
             else (repo_root / "data")
         )
         mn_v4_clean = bool(getattr(args, "modular_np_v4_clean", False))
-        # Always preserve the full 95.5k V4 embargo set when local V4 embargo assets exist; only fall back to
-        # rag_c1_exclude_keys if those files are absent, and ALWAYS union rag_c1_exclude_keys via global_exclude_keys!
         mn_has_v4_assets = (mn_data_dir / "splits/queries.parquet").is_file()
-        mod_index = ModularNPIndex.load_default(
+        midx = ModularNPIndex.load_default(
             mn_data_dir,
             include_hydro_parts=getattr(args, "modular_np_hydrolysis_dir", None) is not None,
             v4_clean=mn_v4_clean,
@@ -1046,88 +1202,225 @@ def _run_specgen_v4_c3_pass2(
             db_structures_path=db_st_p,
             hydrolysis_dir=getattr(args, "modular_np_hydrolysis_dir", None),
         )
-        mod_index.donor_bank = donor_bank
-        try:
-            raw_scans_map = {
-                int(q): [int(x) for x in sp] for q, sp in gated_pq.select("qid", "spectra").iter_rows()
-            }
-            mn_cfg = ModularNPServeConfig(
-                max_candidates=min(16, max(1, int(args.modular_np_k_written))),
-                force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
-            )
-            mn_df, mn_stats = assemble_modular_np_v2_blind(
-                ret_model,
-                donor_bank,
-                mod_index,
-                gated_qids,
-                raw_scans_map,
+        midx.donor_bank = dbank
+        return dbank, midx
+
+    if use_mn and (use_ir or use_sg or se_ckpt is not None):
+        mn_prep_pool = ThreadPoolExecutor(max_workers=1)
+        mn_prep_fut = mn_prep_pool.submit(_load_modular_np_cpu_assets)
+        overlapped_mn_prep = True
+
+    ir_df: pl.DataFrame | None = None
+    mn_df: pl.DataFrame | None = None
+    sg_df: pl.DataFrame | None = None
+    seed_excl_by_qid: dict[int, set[str]] = {}
+    sg_meta: dict | None = None
+    decode_stats: dict = {}
+    ir_meta: dict | None = None
+    ir_stats: dict | None = None
+    mn_stats: dict | None = None
+    shared_trunk_reused = False
+    shared_donor_reused = False
+    shared_acq_reused = False
+
+    try:
+        # Encode gated query bags with SpecEmbed-ANN v2 when needed (SpecGen v4 or IsoRefine v2 w/ donor store)
+        q_emb_by_qid: dict[int, np.ndarray] = {}
+        se_meta: dict | None = None
+        if se_ckpt is not None and (use_sg or (use_ir and sg_donor is not None)):
+            se_model, se_meta = load_specembed_checkpoint(se_ckpt, sg_dev)
+            z_q_t, z_qids, _ = encode_query_bags_specembed(
+                se_model,
+                gated_pq,
                 q_store,
-                fh_in,
                 sg_dev,
-                cfg=mn_cfg,
-                per_qid_exclude_keys=seed_excl_by_qid if seed_excl_by_qid else None,
-                workers=workers,
-                source_tag="modular_np_v2",
-                key_map=km,
+                use_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
             )
-            if not mn_df.is_empty():
-                written_parts.append(mn_df)
-        finally:
-            del ret_model, donor_bank, mod_index
+            q_embs_np = z_q_t.float().cpu().numpy()
+            q_emb_by_qid = {int(q): q_embs_np[i] for i, q in enumerate(z_qids.tolist())}
+            del se_model, z_q_t
             gc.collect()
             if sg_dev.type == "cuda":
                 torch.cuda.empty_cache()
 
-    # 3. Opt-in SpecGen v4 (existing blind analog-conditioned de novo writer, 100% preserved)
-    if use_sg and targets:
-        sg_model, sg_trunk, donor_store, sg_meta = load_specgen_v4_bundle(
-            repo_root,
-            sg_dev,
-            ckpt_path=sg_ckpt,
-            donor_store_path=sg_donor,
-            specuni_ckpt_path=trunk_ckpt,
-        )
+        # Run IsoRefine v2 and SpecGen v4 back-to-back so they share ONE frozen SpecUni trunk,
+        # ONE SpecEmbedDonorStore, and ONE Acquired pack (0.0 ULP identical; canonical [ir, mn, sg] union order!).
+        shared_trunk = None
+        shared_donor_store = None
+        shared_acq_tuple = None
+        ir_model_for_acq_check = None
         try:
-            raw_scans = [
-                np.asarray(sp, dtype=np.int64)[: int(sg_model.config.spectra)] for sp in gated_pq["spectra"].to_list()
-            ]
-            acq, mapped_scans = build_specgen_acquired_from_store(
-                q_store,
-                raw_scans,
-                sg_model.vocab,
-                peaks=int(sg_model.config.peaks),
-            )
-            spectra_by_qid = {int(q): mapped_scans[i] for i, q in enumerate(gated_pq["qid"].to_list())}
-            valid_targets = [t for t in targets if len(spectra_by_qid.get(t.qid, ())) > 0]
-            if valid_targets:
-                serve_cfg = SpecGenServeConfig(
-                    force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
-                    max_written_extract=max(int(args.specgen_v4_k_written), int(args.specgen_v4_k_written_empty_db)),
-                    k_written_with_db=int(args.specgen_v4_k_written),
-                    k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
+            # 1. Opt-in IsoRefine v2 (Pass-1 same-formula DB + optional SpecEmbed donor seeded, pure FP16, <= 32 keys, 0 seed repeats)
+            if use_ir and targets:
+                ir_model, ir_trunk, ir_meta = load_isorefine_v2_bundle(
+                    repo_root,
+                    sg_dev,
+                    ckpt_path=args.isorefine_v2_ckpt,
+                    specuni_ckpt_path=trunk_ckpt,
                 )
-                sg_df, decode_stats = decode_specgen_v4_blind(
-                    sg_model,
-                    sg_trunk,
-                    acq,
-                    donor_store,
-                    valid_targets,
-                    spectra_by_qid,
-                    q_emb_by_qid,
-                    cfg=serve_cfg,
-                    exclude_keys=rag_c1_exclude_keys,
-                    workers=workers,
-                    source_tag="specgen_v4",
-                    se_model_meta=se_meta,
-                    se_ckpt_path=Path(se_ckpt),
+                shared_trunk = ir_trunk
+                if sg_donor is not None and Path(sg_donor).is_dir():
+                    from casmi.writer.specgen_v4 import SpecEmbedDonorStore
+
+                    shared_donor_store = SpecEmbedDonorStore(Path(sg_donor))
+                try:
+                    raw_scans_ir = [
+                        np.asarray(sp, dtype=np.int64)[: int(ir_model.config.spectra)] for sp in gated_pq["spectra"].to_list()
+                    ]
+                    acq_ir, mapped_ir = build_specgen_acquired_from_store(
+                        q_store, raw_scans_ir, ir_model.vocab, peaks=int(ir_model.config.peaks)
+                    )
+                    if use_sg:
+                        shared_acq_tuple = (acq_ir, mapped_ir)
+                        ir_model_for_acq_check = type(
+                            "_AcqSig", (), {"config": ir_model.config, "vocab": ir_model.vocab}
+                        )()
+                    spec_by_q_ir = {int(q): mapped_ir[i] for i, q in enumerate(gated_pq["qid"].to_list())}
+                    valid_t_ir = [t for t in targets if len(spec_by_q_ir.get(t.qid, ())) > 0]
+                    if valid_t_ir:
+                        seed_smis, seed_comps, seed_excl_by_qid = extract_isorefine_pass1_seeds(
+                            pass1_scored,
+                            valid_t_ir,
+                            donor_store=shared_donor_store,
+                            vocab=ir_model.vocab,
+                            q_emb_by_qid=q_emb_by_qid if q_emb_by_qid else None,
+                            exclude_keys=rag_c1_exclude_keys,
+                            k_seeds=4,
+                            key_map=km,
+                            workers=workers,
+                        )
+                        ir_cfg = IsoRefineServeConfig(
+                            force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
+                            max_written_extract=min(32, max(1, int(args.isorefine_v2_k_written))),
+                        )
+                        ir_df, ir_stats = decode_isorefine_v2_blind(
+                            ir_model,
+                            ir_trunk,
+                            acq_ir,
+                            valid_t_ir,
+                            spec_by_q_ir,
+                            seed_smis,
+                            seed_excl_by_qid,
+                            seed_compat_per_target=seed_comps,
+                            cfg=ir_cfg,
+                            workers=workers,
+                            source_tag="isorefine_v2",
+                            key_map=km,
+                        )
+                finally:
+                    del ir_model
+                    gc.collect()
+                    if sg_dev.type == "cuda":
+                        torch.cuda.empty_cache()
+
+            # 2. Opt-in SpecGen v4 (reuses shared frozen SpecUni trunk, donor_store, and Acquired when compatible!)
+            if use_sg and targets:
+                can_share_trunk = shared_trunk is not None
+                can_share_donor = shared_donor_store is not None
+                sg_model, sg_trunk, donor_store, sg_meta = load_specgen_v4_bundle(
+                    repo_root,
+                    sg_dev,
+                    ckpt_path=sg_ckpt,
+                    donor_store_path=sg_donor,
+                    specuni_ckpt_path=trunk_ckpt,
+                    preloaded_trunk=shared_trunk if can_share_trunk else None,
+                    preloaded_donor_store=shared_donor_store if can_share_donor else None,
                 )
-                if not sg_df.is_empty():
-                    written_parts.append(sg_df)
+                shared_trunk_reused = bool(can_share_trunk)
+                shared_donor_reused = bool(can_share_donor)
+                try:
+                    if (
+                        shared_acq_tuple is not None
+                        and ir_model_for_acq_check is not None
+                        and can_reuse_specgen_acquired(ir_model_for_acq_check, sg_model)
+                    ):
+                        acq, mapped_scans = shared_acq_tuple
+                        shared_acq_reused = True
+                    else:
+                        raw_scans = [
+                            np.asarray(sp, dtype=np.int64)[: int(sg_model.config.spectra)] for sp in gated_pq["spectra"].to_list()
+                        ]
+                        acq, mapped_scans = build_specgen_acquired_from_store(
+                            q_store,
+                            raw_scans,
+                            sg_model.vocab,
+                            peaks=int(sg_model.config.peaks),
+                        )
+                    spectra_by_qid = {int(q): mapped_scans[i] for i, q in enumerate(gated_pq["qid"].to_list())}
+                    valid_targets = [t for t in targets if len(spectra_by_qid.get(t.qid, ())) > 0]
+                    if valid_targets:
+                        serve_cfg = SpecGenServeConfig(
+                            force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
+                            max_written_extract=max(int(args.specgen_v4_k_written), int(args.specgen_v4_k_written_empty_db)),
+                            k_written_with_db=int(args.specgen_v4_k_written),
+                            k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
+                        )
+                        sg_df, decode_stats = decode_specgen_v4_blind(
+                            sg_model,
+                            sg_trunk,
+                            acq,
+                            donor_store,
+                            valid_targets,
+                            spectra_by_qid,
+                            q_emb_by_qid,
+                            cfg=serve_cfg,
+                            exclude_keys=rag_c1_exclude_keys,
+                            workers=workers,
+                            source_tag="specgen_v4",
+                            se_model_meta=se_meta,
+                            se_ckpt_path=Path(se_ckpt),
+                        )
+                finally:
+                    del sg_model, sg_trunk, donor_store
+                    gc.collect()
+                    if sg_dev.type == "cuda":
+                        torch.cuda.empty_cache()
         finally:
-            del sg_model, sg_trunk, donor_store
+            del shared_trunk, shared_donor_store, shared_acq_tuple, ir_model_for_acq_check
             gc.collect()
             if sg_dev.type == "cuda":
                 torch.cuda.empty_cache()
+
+        # 3. Opt-in Modular NP v2 (donor_retriever_v1 conjugate-MS2 -> free-donor assembly, <= 16 keys, FH ±20ppm filtered)
+        if use_mn:
+            from casmi.generate.donor_retriever import load_donor_retriever
+
+            donor_bank, mod_index = mn_prep_fut.result() if mn_prep_fut is not None else _load_modular_np_cpu_assets()
+            ret_model = load_donor_retriever(args.modular_np_retriever_ckpt, device=sg_dev, use_ema=True)
+            try:
+                raw_scans_map = {
+                    int(q): [int(x) for x in sp] for q, sp in gated_pq.select("qid", "spectra").iter_rows()
+                }
+                mn_cfg = ModularNPServeConfig(
+                    max_candidates=min(16, max(1, int(args.modular_np_k_written))),
+                    force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
+                )
+                mn_df, mn_stats = assemble_modular_np_v2_blind(
+                    ret_model,
+                    donor_bank,
+                    mod_index,
+                    gated_qids,
+                    raw_scans_map,
+                    q_store,
+                    fh_in,
+                    sg_dev,
+                    cfg=mn_cfg,
+                    per_qid_exclude_keys=seed_excl_by_qid if seed_excl_by_qid else None,
+                    workers=workers,
+                    source_tag="modular_np_v2",
+                    key_map=km,
+                )
+            finally:
+                del ret_model, donor_bank, mod_index
+                gc.collect()
+                if sg_dev.type == "cuda":
+                    torch.cuda.empty_cache()
+    finally:
+        if mn_prep_pool is not None:
+            mn_prep_pool.shutdown(wait=True)
+
+    # Assemble written_parts in EXACT canonical priority order [IsoRefine v2, Modular NP v2, SpecGen v4]
+    written_parts: list[pl.DataFrame] = [df for df in (ir_df, mn_df, sg_df) if df is not None and not df.is_empty()]
 
     if not written_parts:
         return _early_empty(
@@ -1202,19 +1495,32 @@ def _run_specgen_v4_c3_pass2(
     p2_pre_slate.write_parquet(p2_pre_path)
     p1_ce_post = args.work / "serve/fwd5_ce_posteriors.npz"
     p1_ce_post_arg = p1_ce_post if p1_ce_post.is_file() else None
+    p1_union_rag = args.work / "serve/union_rag_hits.parquet"
+    p1_union_rag_arg = (
+        p1_union_rag if (p1_union_rag.is_file() and p1_union_rag.with_name("union_rag_qids.json").is_file()) else None
+    )
 
     from dataclasses import replace as dc_replace
 
     p2_cfg = dc_replace(cfg, c1_se_inject=False)
     p2_qids = sorted(p2_pre_slate["qid"].unique().to_list())
     if len(devs) > 1 and len(p2_qids) >= len(devs):
-        if p2_cfg.orthogonal_physics.enabled and not p2_pre_slate.is_empty():
-            from casmi.inverse.fingerprint import fp_cache
+        if not p2_pre_slate.is_empty():
+            # Pre-populate mol_cache() and fp_cache() ONCE in parent on ONLY newly introduced SMILES
+            # before spawning Pass-2 shards (zero shard lock contention, zero duplicate RDKit work!).
+            p1_smis = set(pre_slate["smiles"].drop_nulls().unique().to_list()) if not pre_slate.is_empty() else set()
+            p2_new_smis = [s for s in p2_pre_slate["smiles"].drop_nulls().unique().to_list() if s not in p1_smis]
+            if p2_new_smis:
+                from casmi.e2s.kgroups import records as _kg_records
 
-            fc_parent = fp_cache()
-            uniq_p2 = p2_pre_slate["smiles"].drop_nulls().unique()
-            if fc_parent.found(uniq_p2).height < uniq_p2.len():
-                fc_parent.rows(uniq_p2, workers=workers)
+                _kg_records(pl.Series(p2_new_smis, dtype=pl.String), workers, lambda _m: None)
+            if p2_cfg.orthogonal_physics.enabled:
+                from casmi.inverse.fingerprint import fp_cache
+
+                fc_parent = fp_cache()
+                uniq_p2 = pl.Series(p2_new_smis, dtype=pl.String) if p2_new_smis else p2_pre_slate["smiles"].drop_nulls().unique()
+                if uniq_p2.len() > 0 and fc_parent.found(uniq_p2).height < uniq_p2.len():
+                    fc_parent.rows(uniq_p2, workers=workers)
         shards = _build_balanced_shards(p2_pre_slate, len(devs), batch_queries=p2_cfg.batch_queries)
         procs: list[tuple[str, Path, subprocess.Popen]] = []
         sub_workers = max(1, workers // len(devs))
@@ -1257,7 +1563,10 @@ def _run_specgen_v4_c3_pass2(
                 "--packed-queries-parquet", str(pack_q_path),
                 "--w-s2", str(args.w_s2),
                 "--shard-only",
+                "--pass2-anchored-new-only",
             ]
+            if p1_union_rag_arg is not None:
+                cmd.extend(["--union-rag-hits-in", str(p1_union_rag_arg)])
             if args.specembed_ckpt is not None:
                 cmd.extend(["--specembed-ckpt", str(args.specembed_ckpt)])
             if args.specembed_index is not None:
@@ -1335,6 +1644,7 @@ def _run_specgen_v4_c3_pass2(
             workers=workers,
             v11_pl_config=args.v11_pl_config,
             ckpt_paths=ckpt_paths,
+            skip_post_allocation=True,
         )
     else:
         _run_single_shard(
@@ -1363,6 +1673,9 @@ def _run_specgen_v4_c3_pass2(
             ortho_fwd45_ckpt=args.ortho_fwd45_ckpt,
             v11_pl_config=args.v11_pl_config,
             fwd5_ce_posteriors_in=p1_ce_post_arg,
+            union_rag_hits_in=p1_union_rag_arg,
+            pass2_anchored_new_only=True,
+            skip_post_allocation=True,
             rag_c1_exclude_keys=rag_c1_exclude_keys,
         )
 
@@ -1388,6 +1701,11 @@ def _run_specgen_v4_c3_pass2(
         "pass2_scored_rows": int(pass2_scored.height),
         "merged_scored_rows": int(merged_scored.height),
         "reused_pass1_fwd5_ce_posteriors": p1_ce_post_arg is not None,
+        "reused_pass1_union_rag": p1_union_rag_arg is not None,
+        "shared_writer_trunk": shared_trunk_reused,
+        "shared_donor_store": shared_donor_reused,
+        "shared_acquired": shared_acq_reused,
+        "overlapped_modular_np_prep": overlapped_mn_prep,
         "wall_s": round(time.monotonic() - t_sg, 2),
     }
     return merged_scored, _prune_legacy_written(slots_df), km, tel
@@ -1396,209 +1714,7 @@ def _run_specgen_v4_c3_pass2(
 def main() -> None:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--writer-work", type=Path, required=True, help="TREE/writer/work (ranked.parquet + slot_fill.parquet)")
-    ap.add_argument("--test-dir", type=Path, required=True, help="TREE/data/test (queries.parquet, spectra_store, work/analogs.parquet)")
-    ap.add_argument("--flash-corpus-dir", type=Path, default=None, help="TREE/data/corpus (corpus indexed by Stage-A analogs.parquet)")
-    ap.add_argument("--library-gnps", type=Path, required=True, help="Localized open spectral library (spectra_store + structures.parquet)")
-    ap.add_argument("--specuni-ckpt", action="append", required=True, help="SpecUni EMA checkpoint paths (repeatable or comma-separated)")
-    ap.add_argument("--c1-ckpt", type=Path, required=True, help="C1PeakFormer v3 checkpoint")
-    ap.add_argument("--specembed-ckpt", type=Path, default=None, help="Optional SpecEmbed-ANN v1/v2/v3 checkpoint (omit for Flash-only RAG)")
-    ap.add_argument("--specembed-index", type=Path, default=None, help="Optional precomputed SpecEmbed-ANN library cache dir")
-    ap.add_argument("--c1-min-prob", type=float, default=V10NativeConfig().c1_min_prob, help="Min C1 probability gate for Stage-2b")
-    ap.add_argument(
-        "--quarantine",
-        action=argparse.BooleanOptionalAction,
-        default=False,
-        help="Copy-quarantine open-library donors against query scans (default False on Kaggle production; True for offline dev eval)",
-    )
-    ap.add_argument("--sample", type=Path, required=True, help="sample_submission.csv")
-    ap.add_argument("--fallback-csv", type=Path, default=None, help="Optional Stage-A submission.csv for unreadable query fallback")
-    ap.add_argument("--work", type=Path, required=True, help="Working directory (TREE/v10)")
-    ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--top-k", type=int, default=96)
-    ap.add_argument("--k-member", type=int, default=80)
-    ap.add_argument("--k-written", type=int, default=8)
-    ap.add_argument("--k-edit", type=int, default=8)
-    ap.add_argument(
-        "--member-rank-col",
-        choices=("release", "s2"),
-        default="release",
-        help="Stage-B DB-member quota ordering column ('release' default, or 's2' for 48/24/24 s2-ranked DB members)",
-    )
-    ap.add_argument(
-        "--c1-se-inject",
-        action="store_true",
-        help="Enable opt-in V4-clean SpecEmbed-v2 ±20ppm C1 library candidate injection into Pass-1 slate",
-    )
-    ap.add_argument("--c1-se-max-inject", type=int, default=5)
-    ap.add_argument("--c1-se-min-cos", type=float, default=0.55)
-    ap.add_argument(
-        "--rag-c1-exclude-keys-json",
-        type=Path,
-        default=None,
-        help="Optional offline-eval JSON list of 14-char keys excluded from RAG, C1, c1_se_inject, and Pass-2 donors (V4 embargo)",
-    )
-    ap.add_argument("--chunk-k", type=int, default=32)
-    ap.add_argument("--batch-queries", type=int, default=2)
-    ap.add_argument("--max-scans", type=int, default=16)
-    ap.add_argument("--devices", type=str, default=None, help="Comma-separated CUDA device indices (e.g. 0,1 or cpu,cpu)")
-    ap.add_argument("--native-bf16", action="store_true")
-    ap.add_argument("--rag-delta-cap", type=float, default=None, help="Optional upper cap on per-model SpecUni RAG delta")
-    ap.add_argument(
-        "--ortho-package-v7",
-        type=Path,
-        default=None,
-        help="Optional localized casmi-package-v7 root enabling v10.5 100%%-coverage orthogonal physics consensus",
-    )
-    ap.add_argument("--ortho-w-e2e", type=float, default=0.0, help="v10.5/v11 E2E-TTA fast_v1 z-score weight")
-    ap.add_argument("--ortho-e2e-ckpt", type=Path, default=None, help="v11 E2E-v2-10xData-ZeroCE checkpoint override")
-    ap.add_argument("--ortho-w-tc", type=float, default=0.20, help="v10.5/v11 TreeCross z-score weight")
-    ap.add_argument("--ortho-tc-ckpt", type=Path, default=None, help="v11 TreeCross-v3-SEv2-RAG checkpoint override")
-    ap.add_argument("--ortho-tc-use-rag", action="store_true", help="Enable single-pass TreeCross-v3 RAG readout")
-    ap.add_argument("--ortho-tc-no-tta", action="store_true", help="Disable TreeCross TTA (used for stock TreeCross-v3)")
-    ap.add_argument("--ortho-tcv2-ckpt", type=Path, default=None, help="v11 TreeCross-v2-10xData-ZeroCE checkpoint")
-    ap.add_argument("--ortho-w-tcv2", type=float, default=0.0, help="v11 TreeCross-v2 formula-local weight")
-    ap.add_argument("--ortho-tcv2-tta", action="store_true", help="Enable TTA on TreeCross-v2 (default: stock NoRAG)")
-    ap.add_argument("--ortho-w-fwd40", type=float, default=0.25, help="v10.5 Forward-v4.0 or v11 Forward-v5 z-score weight")
-    ap.add_argument("--ortho-fwd5-ckpt", type=Path, default=None, help="v11 Forward-v5-10xData-ZeroCE checkpoint override")
-    ap.add_argument(
-        "--ortho-fwd5-latent-ce",
-        action="store_true",
-        help="Enable Forward-v5 trunk-once Anchored Latent-CE (`with_latent_ce=True`, emits `fwd5_lce_bilat`)",
-    )
-    ap.add_argument(
-        "--fwd5-ce-posteriors-in",
-        type=Path,
-        default=None,
-        help="Internal: frozen Pass-1 per-query Forward-v5 Latent-CE posteriors (.npz) reused by SpecGen Pass 2",
-    )
-    ap.add_argument("--ortho-fwd45-ckpt", type=Path, default=None, help="v11 Forward-v4.5 ([M+Na]+ coverage) checkpoint")
-    ap.add_argument("--ortho-w-fwd45", type=float, default=0.0, help="v11 Forward-v4.5 z-score weight")
-    ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0, help="v10.5 Forward-v4.0 bilat_log weight")
-    ap.add_argument(
-        "--ortho-e2e-tta-mode",
-        choices=("fast_v1", "prod_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan"),
-        default="fast_v1",
-    )
-    ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
-    ap.add_argument(
-        "--consensus-mode",
-        choices=("v10_linear", "v11_b4", "v11_hybrid50"),
-        default="v10_linear",
-        help="Tier-1 physics consensus mode ('v10_linear' for v10.6; 'v11_hybrid50' for v11.0)",
-    )
-    ap.add_argument("--v11-pl-config", type=Path, default=None, help="v11 Plackett-Luce JSON calibrator path")
-    ap.add_argument("--v11-pl-weight", type=float, default=0.50, help="v11 Hybrid50 Plackett-Luce blend weight")
-    ap.add_argument("--fh-writer-ckpt", type=Path, default=None, help="v11 FormulaHead writer_v5 checkpoint")
-    ap.add_argument("--fh-index-dir", type=Path, default=None, help="v11 FormulaHead 2.93M formula/index dir")
-    ap.add_argument("--fh-db-structures", type=Path, default=None, help="DB structures.parquet for ±20ppm window rescue")
-    ap.add_argument("--fh-inverse-ckpt", type=Path, default=None, help="Optional Stage-A inverse.pt to rank ±20ppm rescues")
-    ap.add_argument("--fh-disable-db-rescue", action="store_true", help="Disable live ±20ppm DB rescue (keep in-slate fh_logp)")
-    ap.add_argument("--fh-rescue-top-k", type=int, default=3)
-    ap.add_argument("--fh-rescue-min-prob", type=float, default=0.05)
-    ap.add_argument("--fh-max-rescue-per-query", type=int, default=24)
-    ap.add_argument("--fh-max-total-k", type=int, default=112)
-    ap.add_argument("--w-fh", type=float, default=0.35, help="In-slate FormulaHead ±20ppm gap weight")
-    ap.add_argument("--w-fh-hm", type=float, default=0.20, help="Cross-channel FormulaHead hyp-vs-member gap weight")
-    ap.add_argument(
-        "--w-s2",
-        type=float,
-        default=0.0,
-        help="v10.6/v11.0 bounded member-only Stage-A pre-writer s2 weight (unit-SD fused on ~hyp rows, 0.0 on hyp rows)",
-    )
-    ap.add_argument(
-        "--v11-unify-bundle",
-        type=Path,
-        default=None,
-        help="Optional v11-Unify UnifiedBundle JSON (scores full slot_fill via Arm1 + Arm2CrossChannelInterleave)",
-    )
-    ap.add_argument(
-        "--slot-fill-weights",
-        type=Path,
-        default=None,
-        help="Stage-A writer slot_fill.json weights (required with --v11-unify-bundle)",
-    )
-    ap.add_argument(
-        "--isodiff-v2-ckpt",
-        type=Path,
-        default=None,
-        help="Opt-in v12 IsoDiff-v2 Top-8 differential finalist arbitrator checkpoint (reuses --ortho-fwd5-ckpt)",
-    )
-    ap.add_argument("--isodiff-v2-top-k", type=int, default=8, help="Max same-formula finalists per query for IsoDiff-v2")
-    ap.add_argument(
-        "--specgen-v4-ckpt",
-        type=Path,
-        default=None,
-        help="Opt-in v12 SpecGen v4 checkpoint for Pass-1-anchored C3-gated blind de novo writing (default: disabled)",
-    )
-    ap.add_argument(
-        "--specgen-v4-donor-store",
-        type=Path,
-        default=None,
-        help="Opt-in v12 SpecGen v4 strictly V4-clean SpecEmbedDonorStore dir (required with --specgen-v4-ckpt)",
-    )
-    ap.add_argument(
-        "--specgen-v4-trunk-ckpt",
-        type=Path,
-        default=None,
-        help="Optional explicit SpecUni trunk checkpoint for SpecGen v4 (default: first --specuni-ckpt)",
-    )
-    ap.add_argument(
-        "--specgen-v4-specembed-ckpt",
-        type=Path,
-        default=None,
-        help="Optional SpecEmbed-ANN v2 checkpoint for SpecGen v4 donor retrieval (default: --specembed-ckpt)",
-    )
-    ap.add_argument("--specgen-v4-c3-gate-frac", type=float, default=0.25)
-    ap.add_argument("--specgen-v4-k-written", type=int, default=16)
-    ap.add_argument("--specgen-v4-k-written-empty-db", type=int, default=48)
-    ap.add_argument("--specgen-v4-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
-    ap.add_argument("--specgen-v4-keep-legacy-ungated", action="store_true")
-    ap.add_argument(
-        "--isorefine-v2-ckpt",
-        type=Path,
-        default=None,
-        help="Opt-in v13 IsoRefine v2 checkpoint for Pass-1-seeded C3-gated Pass-2 writing (default: disabled)",
-    )
-    ap.add_argument(
-        "--isorefine-v2-trunk-ckpt",
-        type=Path,
-        default=None,
-        help="Optional explicit SpecUni trunk checkpoint for IsoRefine v2 (default: first --specuni-ckpt)",
-    )
-    ap.add_argument("--isorefine-v2-c3-gate-frac", type=float, default=0.25)
-    ap.add_argument("--isorefine-v2-k-written", type=int, default=32)
-    ap.add_argument("--isorefine-v2-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
-    ap.add_argument(
-        "--modular-np-retriever-ckpt",
-        type=Path,
-        default=None,
-        help="Opt-in v13 Modular NP v2 donor_retriever_v1 checkpoint for Pass-2 C3 free-donor assembly (default: disabled)",
-    )
-    ap.add_argument(
-        "--modular-np-donor-bank",
-        type=Path,
-        default=None,
-        help="Opt-in v13 Modular NP v2 precomputed FP16 DonorEmbeddingBank directory (required with --modular-np-retriever-ckpt)",
-    )
-    ap.add_argument("--modular-np-db-structures", type=Path, default=None, help="Optional DB structures.parquet for Modular NP v2")
-    ap.add_argument("--modular-np-hydrolysis-dir", type=Path, default=None, help="Optional hydrolysis parts cache dir for Modular NP v2")
-    ap.add_argument("--modular-np-k-written", type=int, default=16)
-    ap.add_argument("--modular-np-v4-clean", action="store_true", help="Enforce V4 embargo inside Modular NP v2 index (for offline evals)")
-    ap.add_argument(
-        "--commit-subset-queries",
-        type=int,
-        default=0,
-        help="Non-rerun fast-commit live molecule count (>0 emits commit_subset telemetry and tracks live vs padded rows).",
-    )
-    ap.add_argument("--qids-json", type=Path, default=None, help=argparse.SUPPRESS)
-    ap.add_argument("--preselected-slate-parquet", type=Path, default=None, help=argparse.SUPPRESS)
-    ap.add_argument("--packed-spectra-dir", type=Path, default=None, help=argparse.SUPPRESS)
-    ap.add_argument("--packed-queries-parquet", type=Path, default=None, help=argparse.SUPPRESS)
-    ap.add_argument("--shard-only", action="store_true", help=argparse.SUPPRESS)
-    ap.add_argument("--isodiff-shard-top8-parquet", type=Path, default=None, help=argparse.SUPPRESS)
-    ap.add_argument("--isodiff-shard-out-parquet", type=Path, default=None, help=argparse.SUPPRESS)
+    ap = build_parser(c1_min_prob_default=V10NativeConfig().c1_min_prob)
     args = ap.parse_args()
 
     # Dedicated lightweight GPU shard mode for IsoDiff-v2 Top-8 arbitration (2xT4 parallel!)
@@ -1768,6 +1884,8 @@ def main() -> None:
             ortho_fwd45_ckpt=args.ortho_fwd45_ckpt,
             v11_pl_config=args.v11_pl_config,
             fwd5_ce_posteriors_in=args.fwd5_ce_posteriors_in,
+            union_rag_hits_in=args.union_rag_hits_in,
+            pass2_anchored_new_only=bool(args.pass2_anchored_new_only),
             rag_c1_exclude_keys=rag_c1_exclude_keys,
         )
         print(json.dumps({"shard": args.work.name, "wall_s": summary["wall_s"]}), flush=True)

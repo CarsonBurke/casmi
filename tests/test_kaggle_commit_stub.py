@@ -67,6 +67,7 @@ def _build_synthetic_kaggle_input(
     include_runtime: bool = True,
     pin_catalogue: bool = True,
     v10_header_overrides: dict | None = None,
+    stage_script_text: str | None = None,
 ) -> dict[str, object]:
     """Create a complete synthetic `/kaggle/input`-like tree with pinned visible test & sample hashes."""
     comp = root / "competition"
@@ -140,21 +141,12 @@ def _build_synthetic_kaggle_input(
     (raw_v10 / "src/casmi").mkdir(parents=True)
     (raw_v10 / "src/casmi/__init__.py").write_text("")
     (raw_v10 / "scripts/v10_release").mkdir(parents=True)
-    (raw_v10 / "scripts/v10_release/run_v10_stage.py").write_text(
-        "FLAGS = (\n"
-        '    "--writer-work", "--test-dir", "--flash-corpus-dir", "--library-gnps",\n'
-        '    "--specuni-ckpt", "--c1-ckpt", "--sample", "--fallback-csv", "--work",\n'
-        '    "--workers", "--top-k", "--k-member", "--k-written", "--k-edit",\n'
-        '    "--chunk-k", "--batch-queries", "--max-scans", "--no-quarantine", "--quarantine",\n'
-        '    "--ortho-w-e2e", "--ortho-w-tc", "--ortho-w-tcv2", "--ortho-w-fwd40", "--ortho-w-fwd45",\n'
-        '    "--ortho-alpha-bilat", "--ortho-e2e-tta-mode", "--ortho-e2e-max-candidates",\n'
-        '    "--consensus-mode", "--v11-pl-weight", "--ortho-package-v7",\n'
-        '    "--fh-writer-ckpt", "--fh-index-dir", "--fh-rescue-top-k", "--fh-rescue-min-prob",\n'
-        '    "--fh-max-rescue-per-query", "--fh-max-total-k", "--w-fh", "--w-fh-hm",\n'
-        ")\n"
-        "def main():\n"
-        "    return 0\n"
+    real_stage_src = (
+        stage_script_text
+        if stage_script_text is not None
+        else (REPO / "scripts/v10_release/run_v10_stage.py").read_text(encoding="utf-8")
     )
+    (raw_v10 / "scripts/v10_release/run_v10_stage.py").write_text(real_stage_src, encoding="utf-8")
     (raw_v10 / "stage_a_fast/overlay/src/casmi").mkdir(parents=True)
     (raw_v10 / "stage_a_fast/overlay/src/casmi/cache.py").write_text("CACHE_READY = True\n")
     (raw_v10 / "specuni/m0").mkdir(parents=True)
@@ -478,11 +470,15 @@ def test_commit_stub_preflight_catches_all_rerun_failure_defects(
     monkeypatch.delenv("KAGGLE_KERNEL_RUN_TYPE", raising=False)
 
     # 10. Unsupported CLI flag emitted by launcher vs older staged run_v10_stage.py -> FAIL-FAST!
+    older_stage_src = (REPO / "scripts/v10_release/run_v10_stage.py").read_text(encoding="utf-8").replace(
+        '"--member-rank-col"', '"--legacy-removed-member-rank-col"'
+    )
     e10 = _build_synthetic_kaggle_input(
         tmp_path / "c10",
         release_kernel=release_kernel,
         monkeypatch=monkeypatch,
         v10_header_overrides={"member_rank_col": "s2"},
+        stage_script_text=older_stage_src,
     )
     with mock.patch.object(release_kernel, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
         ValueError, match="unsupported CLI flag.*--member-rank-col"
@@ -653,4 +649,95 @@ def test_default_commit_stub_only_guard_fails_closed_when_v10_missing(
         stub_required=release_kernel._parse_commit_stub_required_flag(),
     )
     assert active is False
+
+
+def test_commit_stub_slot_fill_resolver_and_real_argparse_validation(
+    tmp_path: Path, release_kernel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1 hardening: shared slot_fill.json resolver + real argparse parse-only validation in commit_stub."""
+    import time
+
+    monkeypatch.delenv("KAGGLE_IS_COMPETITION_RERUN", raising=False)
+    monkeypatch.delenv("KAGGLE_KERNEL_RUN_TYPE", raising=False)
+    cpu_cuda = {"probe": "nvidia-smi", "available": False, "device_count": 0, "devices": []}
+
+    def _call(env_d, out_d):
+        monkeypatch.setattr(release_kernel, "INPUT", env_d["raw_test"].parents[1])
+        release_kernel._FIND_CACHE.clear()
+        return release_kernel.run_commit_stub_preflight(
+            raw_test=env_d["raw_test"],
+            raw_sample=env_d["raw_sample"],
+            raw_assets=env_d["raw_assets"],
+            raw_overlay=env_d["raw_overlay"],
+            raw_writer=env_d["raw_writer"],
+            raw_v10=env_d["raw_v10"],
+            v10_header=env_d["v10_header"],
+            v7_marker=env_d["v7_marker"],
+            runtime_marker=env_d["runtime_marker"],
+            catalogue_attached=True,
+            out_dir=out_d,
+        )
+
+    # (a) Missing slot_fill.json when v11_unify_bundle_relpath is set MUST fail --commit-stub loudly!
+    e_miss_sf = _build_synthetic_kaggle_input(
+        tmp_path / "miss_sf",
+        release_kernel=release_kernel,
+        monkeypatch=monkeypatch,
+        v10_header_overrides={"v11_unify_bundle_relpath": "unify/bundle.json"},
+    )
+    (e_miss_sf["raw_v10"] / "unify").mkdir(parents=True, exist_ok=True)  # type: ignore[operator]
+    (e_miss_sf["raw_v10"] / "unify/bundle.json").write_text('{"format": "common_key_v1"}\n')  # type: ignore[operator]
+    _write_manifest(e_miss_sf["raw_v10"])  # type: ignore[arg-type]
+    with mock.patch.object(release_kernel, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        FileNotFoundError, match="v11-Unify requires slot_fill\\.json"
+    ):
+        _call(e_miss_sf, tmp_path / "out_miss_sf")
+
+    # Adding slot_fill.json in raw_writer (fallback location used on rerun) passes cleanly in < 1s!
+    (e_miss_sf["raw_writer"] / "slot_fill.json").write_text('{"weights": {}}\n')  # type: ignore[operator]
+    _write_manifest(e_miss_sf["raw_writer"])  # type: ignore[arg-type]
+    t0 = time.monotonic()
+    with mock.patch.object(release_kernel, "_probe_cuda_preflight", return_value=cpu_cuda):
+        rec_ok = _call(e_miss_sf, tmp_path / "out_ok_sf")
+    elapsed = time.monotonic() - t0
+    assert rec_ok is not None and rec_ok["stub_active"] is True
+    assert elapsed < 1.0, f"Valid commit_stub preflight took {elapsed:.2f}s (expected < 1s)"
+
+    # (b) Invalid flag VALUE (`--member-rank-col unknown`) MUST fail --commit-stub loudly via real argparse!
+    e_bad_val = _build_synthetic_kaggle_input(
+        tmp_path / "bad_val",
+        release_kernel=release_kernel,
+        monkeypatch=monkeypatch,
+        v10_header_overrides={"member_rank_col": "unknown"},
+    )
+    with mock.patch.object(release_kernel, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        ValueError, match="argparse rejected.*invalid choice.*unknown"
+    ):
+        _call(e_bad_val, tmp_path / "out_bad_val")
+
+    # (b2) Invalid numeric type (`--top-k` non-int) also rejected cleanly by _verify_stage_cli_compat
+    real_src = (REPO / "scripts/v10_release/run_v10_stage.py").read_text(encoding="utf-8")
+    bad_type_cmd = [
+        sys.executable,
+        "scripts/v10_release/run_v10_stage.py",
+        "--writer-work", "/tmp/w",
+        "--test-dir", "/tmp/t",
+        "--library-gnps", "/tmp/l",
+        "--specuni-ckpt", "/tmp/s.pt",
+        "--c1-ckpt", "/tmp/c1.pt",
+        "--sample", "/tmp/sample.csv",
+        "--work", "/tmp/work",
+        "--top-k", "not_an_int",
+    ]
+    with pytest.raises(ValueError, match="argparse rejected.*invalid int value"):
+        release_kernel._verify_stage_cli_compat(bad_type_cmd, real_src)
+
+    # (d) Quota/rerun/deadline invariants remain 100% intact
+    assert release_kernel.DEFAULT_COMMIT_STUB_ONLY is True
+    assert release_kernel.COMMIT_STUB_DEADLINE_S == 60
+    for val in ("1", "true", "yes"):
+        monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", val)
+        assert release_kernel._parse_rerun_flag() is True
+    monkeypatch.delenv("KAGGLE_IS_COMPETITION_RERUN", raising=False)
+    assert release_kernel._parse_rerun_flag() is False
 

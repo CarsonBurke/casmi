@@ -216,6 +216,48 @@ def _next_p2(x: int, lo: int) -> int:
     return 1 << (v - 1).bit_length()
 
 
+def _packed_match_fallback(
+    batch: dict[str, torch.Tensor],
+    edges: int,
+    min_edges_bucket: int,
+) -> tuple[tuple, int, int, int, int]:
+    """Exact packed-window fallback (`gpumatch.match(..., window_capacity=...)`) when a window exceeds 32 hits."""
+    from casmi.e2s.gpumatch import _search
+
+    _, _, lo, hi, _, _, peak_real = _search(batch, MATCH_PPM, MATCH_ABS)
+    total_win = int(torch.where(peak_real[:, None], (hi - lo).T, 0).sum().item())
+    cap = max(1, total_win)
+    cur_edges = max(1, int(edges))
+    extra_edge_retries = 0
+    e_ov = 0
+    h_ov = 0
+    for _ in range(3):
+        fields, info = match(batch, cur_edges, window_capacity=cap)
+        n_e = int(info["edges"].item())
+        e_ov = int(info["edge_overflow"].item())
+        h_ov = int(info["hit_overflow"].item())
+        if e_ov == 0:
+            break
+        cur_edges = _next_p2(n_e, min_edges_bucket)
+        extra_edge_retries += 1
+    if batch["row_mass"].device.type == "cpu":
+        fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
+        return (fields, info), cur_edges, e_ov, h_ov, extra_edge_retries
+    iv = fields["item_valid"].to(torch.int64).contiguous()
+    ep = fields["e_peak"].to(torch.int32).contiguous()
+    ei = fields["e_item"].to(torch.int32).contiguous()
+    dm = fields["e_dmz"].to(torch.float32).contiguous()
+    emz = fields["e_mz"].to(torch.float32).contiguous()
+    info_t = torch.stack(
+        (
+            info["edges"].to(torch.int64),
+            info["edge_overflow"].to(torch.int64),
+            info["hit_overflow"].to(torch.int64),
+        )
+    )
+    return (iv, ep, ei, dm, emz, info_t), cur_edges, e_ov, h_ov, extra_edge_retries
+
+
 def compact_match_exact(
     batch: dict[str, torch.Tensor],
     *,
@@ -226,8 +268,9 @@ def compact_match_exact(
 ) -> tuple[tuple, int, int, dict[str, int]]:
     """Run `compact_match` and retry with power-of-2 grown `(edges, hits)` if any overflow occurs.
 
-    Guarantees zero silent edge drops (and retries `hits` along a power-of-2 ladder up to `max_hits <= 32`)
-    while preserving power-of-2 Triton `tl.constexpr` bucketing for zero compile churn.
+    Guarantees zero silent edge or hit drops: retries `hits` along a power-of-2 ladder up to `max_hits <= 32`
+    while preserving power-of-2 Triton `tl.constexpr` bucketing, and falls back to exact packed-window
+    `gpumatch.match(..., window_capacity=...)` if any window still exceeds `max_hits` hits.
     Returns `(precomputed_match, eff_edges, eff_hits, stats)`.
     """
     cur_edges = max(1, int(edges))
@@ -250,6 +293,12 @@ def compact_match_exact(
         need_h = h_ov > 0 and cur_hits < cap_hits
         need_e = e_ov > 0
         if not need_e and not need_h:
+            if h_ov > 0:
+                match_tup, cur_edges, e_ov, h_ov, extra_e = _packed_match_fallback(
+                    batch, cur_edges, min_edges_bucket
+                )
+                hit_retries += 1
+                edge_retries += extra_e
             return (
                 match_tup,
                 cur_edges,
@@ -268,6 +317,11 @@ def compact_match_exact(
             needed = n_e + e_ov if need_h else n_e
             cur_edges = _next_p2(max(needed, cur_edges * 2 if need_h else needed), min_edges_bucket)
             edge_retries += 1
+
+    if h_ov > 0:
+        match_tup, cur_edges, e_ov, h_ov, extra_e = _packed_match_fallback(batch, cur_edges, min_edges_bucket)
+        hit_retries += 1
+        edge_retries += extra_e
 
     return (
         match_tup,

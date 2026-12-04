@@ -73,6 +73,8 @@ An optional casmi-writer-compiler.json dataset restores a matching archive.
 A writer-only check exports one if its casmi-ranked.json sets export_writer_compiler.
 """
 
+import argparse
+import ast
 import contextlib
 import csv
 import glob
@@ -1714,19 +1716,142 @@ def _build_v10_stage_cmd(
     return cmd
 
 
-def _verify_stage_cli_compat(cmd: list[str], stage_source: str) -> list[str]:
-    """Verify every `--flag` the launcher will emit is defined in staged `run_v10_stage.py` source."""
-    emitted_flags = sorted({tok for tok in cmd if isinstance(tok, str) and tok.startswith("--")})
-    unsupported = [
-        fl for fl in emitted_flags
-        if (f'"{fl}"' not in stage_source and f"'{fl}'" not in stage_source)
-    ]
-    if unsupported:
-        raise ValueError(
-            "commit_stub preflight: launcher passes unsupported CLI flag(s) to staged run_v10_stage.py "
-            f"(would crash and silently fall back to fsi-fix on scoring rerun!): {unsupported}"
+def _is_pure_literal_expr(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        return _is_pure_literal_expr(node.operand)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(_is_pure_literal_expr(elt) for elt in node.elts)
+    return False
+
+
+def _build_staged_stage_parser(stage_source: str) -> argparse.ArgumentParser:
+    """Build the staged `run_v10_stage.py` `argparse.ArgumentParser` with zero GPU / third-party imports."""
+    tree = ast.parse(stage_source, filename="run_v10_stage.py")
+    doc = ast.get_docstring(tree) or ""
+    const_stmts: list[ast.stmt] = []
+    build_parser_def: ast.FunctionDef | None = None
+    main_def: ast.FunctionDef | None = None
+    for stmt in tree.body:
+        if (isinstance(stmt, ast.Assign) and _is_pure_literal_expr(stmt.value)) or (
+            isinstance(stmt, ast.AnnAssign) and stmt.value is not None and _is_pure_literal_expr(stmt.value)
+        ):
+            const_stmts.append(stmt)
+        elif isinstance(stmt, ast.FunctionDef):
+            if stmt.name == "build_parser":
+                build_parser_def = stmt
+            elif stmt.name == "main":
+                main_def = stmt
+
+    ns: dict[str, object] = {
+        "__doc__": doc,
+        "argparse": argparse,
+        "Path": Path,
+        "V10NativeConfig": type("V10NativeConfig", (), {"c1_min_prob": 0.80}),
+    }
+    if build_parser_def is not None:
+        mod = ast.Module(body=[*const_stmts, build_parser_def], type_ignores=[])
+        ast.fix_missing_locations(mod)
+        exec(compile(mod, "run_v10_stage.py", "exec"), ns)  # noqa: S102 - isolated stdlib-only AST slice
+        parser = ns["build_parser"]()  # type: ignore[operator]
+        if not isinstance(parser, argparse.ArgumentParser):
+            raise ValueError("commit_stub preflight: staged run_v10_stage.py build_parser() did not return ArgumentParser")
+        return parser
+
+    # Backward compatibility for older staged `run_v10_stage.py` that constructs ArgumentParser inside `main()`.
+    if main_def is not None:
+        parser_var: str | None = None
+        parser_stmts: list[ast.stmt] = []
+        for stmt in main_def.body:
+            if (
+                parser_var is None
+                and isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+                and isinstance(stmt.value, ast.Call)
+                and isinstance(stmt.value.func, ast.Attribute)
+                and stmt.value.func.attr == "ArgumentParser"
+            ):
+                parser_var = stmt.targets[0].id
+                parser_stmts.append(stmt)
+            elif (
+                parser_var is not None
+                and isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Call)
+                and isinstance(stmt.value.func, ast.Attribute)
+                and isinstance(stmt.value.func.value, ast.Name)
+                and stmt.value.func.value.id == parser_var
+                and stmt.value.func.attr == "add_argument"
+            ):
+                parser_stmts.append(stmt)
+        if parser_var is not None and parser_stmts:
+            mod = ast.Module(body=[*const_stmts, *parser_stmts], type_ignores=[])
+            ast.fix_missing_locations(mod)
+            exec(compile(mod, "run_v10_stage.py", "exec"), ns)  # noqa: S102 - isolated stdlib-only AST slice
+            parser = ns[parser_var]
+            if isinstance(parser, argparse.ArgumentParser):
+                return parser
+
+    raise ValueError(
+        "commit_stub preflight: staged run_v10_stage.py defines neither build_parser() nor argparse.ArgumentParser"
+    )
+
+
+def _resolve_slot_fill_weights_path(
+    v10_header: dict,
+    v10_root: Path,
+    *,
+    writer_root: Path | None = None,
+    tree_dir: Path | None = None,
+) -> Path | None:
+    """Resolve required `slot_fill.json` when `v11_unify_bundle_relpath` is enabled (shared by live & commit_stub)."""
+    if not v10_header.get("v11_unify_bundle_relpath"):
+        return None
+    sf_candidates: list[Path] = []
+    if v10_header.get("slot_fill_weights_relpath"):
+        sf_candidates.append(v10_root / str(v10_header["slot_fill_weights_relpath"]))
+    if writer_root is not None:
+        sf_candidates.append(writer_root / "slot_fill.json")
+    if tree_dir is not None:
+        sf_candidates.extend([tree_dir / "input/writer/slot_fill.json", tree_dir / "writer/slot_fill.json"])
+    sf_w_path = next((p for p in sf_candidates if p.is_file()), None)
+    if sf_w_path is None:
+        raise FileNotFoundError(
+            f"v11-Unify requires slot_fill.json; checked {[str(p) for p in sf_candidates]}"
         )
-    return emitted_flags
+    return sf_w_path
+
+
+def _verify_stage_cli_compat(cmd: list[str], stage_source: str) -> list[str]:
+    """Validate full launcher argv (flags, choices, types, required args) against staged `run_v10_stage.py` argparse."""
+    parser = _build_staged_stage_parser(stage_source)
+    script_idx = next(
+        (i for i, tok in enumerate(cmd) if isinstance(tok, str) and tok.endswith("run_v10_stage.py")),
+        -1,
+    )
+    argv = [str(tok) for tok in (cmd[script_idx + 1 :] if script_idx >= 0 else cmd)]
+
+    def _raise_cli_error(message: str) -> None:
+        if "unrecognized arguments" in message:
+            raise ValueError(
+                "commit_stub preflight: launcher passes unsupported CLI flag(s) to staged run_v10_stage.py "
+                f"(would crash and silently fall back to fsi-fix on scoring rerun!): {message}"
+            )
+        raise ValueError(
+            "commit_stub preflight: staged run_v10_stage.py argparse rejected launcher CLI argv "
+            f"(would crash and silently fall back to fsi-fix on scoring rerun!): {message}"
+        )
+
+    parser.error = _raise_cli_error  # type: ignore[method-assign]
+    try:
+        parser.parse_args(argv)
+    except SystemExit as exc:
+        raise ValueError(
+            "commit_stub preflight: staged run_v10_stage.py argparse exited unexpectedly during parse-only check "
+            f"(code={exc.code!r})"
+        ) from exc
+    return sorted({tok for tok in argv if tok.startswith("--")})
 
 
 def run_v10_release_stage(
@@ -1830,19 +1955,12 @@ def run_v10_release_stage(
         if budget_s < 600:
             raise TimeoutError(f"Insufficient time budget ({budget_s:.0f}s left) for v10-release stage; keeping fsi-fix")
 
-        sf_w_path: Path | None = None
-        if v10_header.get("v11_unify_bundle_relpath"):
-            sf_candidates: list[Path] = []
-            if v10_header.get("slot_fill_weights_relpath"):
-                sf_candidates.append(v10_local / v10_header["slot_fill_weights_relpath"])
-            if writer is not None:
-                sf_candidates.append(writer / "slot_fill.json")
-            sf_candidates.extend([TREE / "input/writer/slot_fill.json", TREE / "writer/slot_fill.json"])
-            sf_w_path = next((p for p in sf_candidates if p.is_file()), None)
-            if sf_w_path is None:
-                raise FileNotFoundError(
-                    f"v11-Unify requires slot_fill.json; checked {[str(p) for p in sf_candidates]}"
-                )
+        sf_w_path = _resolve_slot_fill_weights_path(
+            v10_header,
+            v10_local,
+            writer_root=writer,
+            tree_dir=TREE,
+        )
         cmd = _build_v10_stage_cmd(
             v10_local=v10_local,
             v10_header=v10_header,
@@ -2433,6 +2551,11 @@ def run_commit_stub_preflight(
         if py_path == run_stage_py:
             run_stage_src = src_text
         compiled_rels.append(py_path.relative_to(raw_v10).as_posix())
+    sf_w_path = _resolve_slot_fill_weights_path(
+        v10_header,
+        raw_v10,
+        writer_root=raw_writer,
+    )
     planned_cmd = _build_v10_stage_cmd(
         v10_local=raw_v10,
         v10_header=v10_header,
@@ -2443,7 +2566,7 @@ def run_commit_stub_preflight(
         v10_work=TREE / "v10",
         workers=4,
         pkg_v7_local=(v7_marker.parent if v7_marker is not None else None),
-        sf_w_path=(raw_v10 / v10_header["slot_fill_weights_relpath"] if v10_header.get("slot_fill_weights_relpath") else None),
+        sf_w_path=sf_w_path,
         rerun=True,
     )
     checked_cli_flags = _verify_stage_cli_compat(planned_cmd, run_stage_src)
