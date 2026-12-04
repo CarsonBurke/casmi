@@ -1890,6 +1890,7 @@ class IsoDiffArbitrationConfig:
     c1_min_prob: float = 0.80
     ckpt_tag: str = ""
     within_channel: bool = False
+    channel_factored: bool = False
     cross_channel_min_pi: float | None = None
     cross_channel_min_gate: float = 0.85
     ce0_scale: float = 1.0
@@ -2069,7 +2070,6 @@ def apply_isodiff_v2_arbitration(
         return lp, {"enabled": True, "applied_queries": 0, "skipped_c1_queries": 0}
 
     ik_arr = common_slots["ik14"].cast(pl.String).to_numpy() if "ik14" in common_slots.columns else np.full(common_slots.height, "")
-
     def _arbitrate_subset(sub_ridx: np.ndarray, alpha_eff: float) -> bool:
         if len(sub_ridx) < 2:
             return False
@@ -2092,7 +2092,6 @@ def apply_isodiff_v2_arbitration(
         else:
             raise ValueError(f"Unknown IsoDiffArbitrationConfig.mode={cfg.mode!r}")
         return True
-
     applied_q = 0
     skipped_c1 = 0
     rank1_flips = 0
@@ -2112,7 +2111,7 @@ def apply_isodiff_v2_arbitration(
         old_top = int(ridx[int(np.argmax(lp[ridx]))])
         old_top_is_m = bool(is_m_arr[old_top])
 
-        use_within = bool(cfg.within_channel) or (cfg.cross_channel_min_pi is not None)
+        use_within = bool(cfg.within_channel or cfg.channel_factored) or (cfg.cross_channel_min_pi is not None)
         allow_cross = False
         if cfg.cross_channel_min_pi is not None:
             pi_q = pi_by_qid.get(q, 0.0)
