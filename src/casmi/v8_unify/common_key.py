@@ -1718,6 +1718,7 @@ class IsoDiffArbitrationConfig:
     protect_c1: bool = True
     c1_min_prob: float = 0.80
     ckpt_tag: str = ""
+    channel_factored: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -1829,6 +1830,11 @@ def apply_isodiff_v2_arbitration(
         return lp, {"enabled": True, "applied_queries": 0, "skipped_c1_queries": 0}
 
     ik_arr = common_slots["ik14"].cast(pl.String).to_numpy() if "ik14" in common_slots.columns else np.full(common_slots.height, "")
+    is_mem_arr = (
+        common_slots["is_member"].cast(pl.Boolean).fill_null(True).to_numpy()
+        if "is_member" in common_slots.columns
+        else np.ones(common_slots.height, dtype=bool)
+    )
     applied_q = 0
     skipped_c1 = 0
     rank1_flips = 0
@@ -1837,34 +1843,44 @@ def apply_isodiff_v2_arbitration(
         if q in c1_protected_qids:
             skipped_c1 += 1
             continue
-        ridx = grp["__row_idx"].to_numpy()
-        fin = np.isfinite(sig_arr[ridx]) & np.isfinite(lp[ridx])
-        ridx = ridx[fin]
-        if len(ridx) < 2:
+        ridx_all = grp["__row_idx"].to_numpy()
+        fin = np.isfinite(sig_arr[ridx_all]) & np.isfinite(lp[ridx_all])
+        ridx_all = ridx_all[fin]
+        if len(ridx_all) < 2:
             continue
-        lp0 = lp[ridx]
-        d0 = sig_arr[ridx]
-        if not np.any(np.abs(d0) > 1e-12):
-            continue
-        old_top = int(ridx[int(np.argmax(lp0))])
-        if cfg.mode == "slot_reorder":
-            orig_vals = np.sort(lp0)[::-1]
-            arb_key = lp0 + alpha * d0
-            perm = np.lexsort((ik_arr[ridx], -arb_key))
-            lp[ridx[perm]] = orig_vals
-        elif cfg.mode == "bayes_renorm":
-            mx0 = float(lp0.max())
-            log_m8 = mx0 + float(np.log(float(np.exp(lp0 - mx0).sum())))
-            logits = lp0 + alpha * d0
-            mxl = float(logits.max())
-            lse_l = mxl + float(np.log(float(np.exp(logits - mxl).sum())))
-            lp[ridx] = log_m8 + (logits - lse_l)
+        old_top = int(ridx_all[int(np.argmax(lp[ridx_all]))])
+        if cfg.channel_factored:
+            sub_groups = [ridx_all[is_mem_arr[ridx_all]], ridx_all[~is_mem_arr[ridx_all]]]
         else:
-            raise ValueError(f"Unknown IsoDiffArbitrationConfig.mode={cfg.mode!r}")
-        new_top = int(ridx[int(np.argmax(lp[ridx]))])
-        if new_top != old_top:
-            rank1_flips += 1
-        applied_q += 1
+            sub_groups = [ridx_all]
+        did_apply = False
+        for ridx in sub_groups:
+            if len(ridx) < 2:
+                continue
+            lp0 = lp[ridx]
+            d0 = sig_arr[ridx]
+            if not np.any(np.abs(d0) > 1e-12):
+                continue
+            if cfg.mode == "slot_reorder":
+                orig_vals = np.sort(lp0)[::-1]
+                arb_key = lp0 + alpha * d0
+                perm = np.lexsort((ik_arr[ridx], -arb_key))
+                lp[ridx[perm]] = orig_vals
+            elif cfg.mode == "bayes_renorm":
+                mx0 = float(lp0.max())
+                log_m8 = mx0 + float(np.log(float(np.exp(lp0 - mx0).sum())))
+                logits = lp0 + alpha * d0
+                mxl = float(logits.max())
+                lse_l = mxl + float(np.log(float(np.exp(logits - mxl).sum())))
+                lp[ridx] = log_m8 + (logits - lse_l)
+            else:
+                raise ValueError(f"Unknown IsoDiffArbitrationConfig.mode={cfg.mode!r}")
+            did_apply = True
+        if did_apply:
+            new_top = int(ridx_all[int(np.argmax(lp[ridx_all]))])
+            if new_top != old_top:
+                rank1_flips += 1
+            applied_q += 1
 
     # Sanity: keep all finite
     lp = np.nan_to_num(lp, nan=-1e6, posinf=0.0, neginf=-1e6)
