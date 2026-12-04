@@ -112,6 +112,7 @@ class TreeCrossConfig:
     use_nl_triangle: bool = False
     use_prec_iso_obs: bool = False
     use_latent_ce: bool = False
+    use_yield_latent_ce: bool = False
     denoise_mode: str = "raw"
 
     @classmethod
@@ -137,6 +138,7 @@ def load_warm_start(model: nn.Module, state_dict: dict[str, torch.Tensor]) -> No
                 "spec.latent_ce_cond.",
                 "spec.scan_latent_dce_bias.",
                 "peak_coord_stepped.",
+                "peak_coord_latent_ce.",
                 "lib_readout.",
                 "regio_refiner.",
             ))
@@ -1354,6 +1356,11 @@ class TreeCrossFormer(nn.Module):
             self.peak_coord_stepped = nn.Linear(1, d, bias=False) if cfg.use_stepped_flag else None
             if self.peak_coord_stepped is not None:
                 nn.init.zeros_(self.peak_coord_stepped.weight)
+            self.peak_coord_latent_ce = (
+                nn.Linear(1, d, bias=False) if (cfg.use_yield_latent_ce and cfg.use_latent_ce) else None
+            )
+            if self.peak_coord_latent_ce is not None:
+                nn.init.zeros_(self.peak_coord_latent_ce.weight)
             self.peak_coord_add_emb = nn.Embedding(cfg.n_adducts + 2, d)
             self.peak_coord_pol_emb = nn.Embedding(3, d)
             self.yield_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
@@ -1364,6 +1371,7 @@ class TreeCrossFormer(nn.Module):
             self.peak_coord_fourier = None
             self.peak_coord_mlp = None
             self.peak_coord_stepped = None
+            self.peak_coord_latent_ce = None
             self.peak_coord_add_emb = None
             self.peak_coord_pol_emb = None
             self.yield_head = None
@@ -1562,8 +1570,11 @@ class TreeCrossFormer(nn.Module):
         polarity: torch.Tensor,  # (B_q, P) long
         ce: torch.Tensor,  # (B_q, P, MAX_CE_VALUES) float32
         valid: torch.Tensor,  # (B_q, P) bool
+        *,
+        scan_idx: torch.Tensor | None = None,  # (B_q, P) long
+        ce_hat: torch.Tensor | None = None,  # (B_q, S) float32
     ) -> torch.Tensor:
-        """Strictly intensity-free peak coordinate + adduct + CE embedding for YieldHead (ZERO w/qp/s_energy!)."""
+        """Strictly intensity-free peak coordinate + adduct + CE (+ candidate-blind latent CE) embedding for YieldHead."""
         assert self.peak_coord_fourier is not None and self.peak_coord_mlp is not None
         assert self.peak_coord_add_emb is not None and self.peak_coord_pol_emb is not None
         loss = (pmz.double() - mz).clamp(min=-50.0)
@@ -1591,6 +1602,10 @@ class TreeCrossFormer(nn.Module):
         if self.peak_coord_stepped is not None:
             is_stepped = (known.sum(-1, keepdim=True) >= 2).float().to(h.dtype)
             h = h + self.peak_coord_stepped(is_stepped)
+        if self.peak_coord_latent_ce is not None and ce_hat is not None and scan_idx is not None:
+            si = scan_idx.clamp(0, ce_hat.shape[1] - 1)
+            ce_hat_p = ce_hat.gather(1, si)[..., None].to(h.dtype)
+            h = h + self.peak_coord_latent_ce(ce_hat_p)
         return h * valid[..., None].to(h.dtype)
 
     def _score_cross(
@@ -1621,6 +1636,8 @@ class TreeCrossFormer(nn.Module):
         peak_comp_dropped: torch.Tensor | None = None,  # optional perm-pass dropout on the target slate
         library: LibraryEvidence | None = None,
         cand_formula_id: torch.Tensor | None = None,
+        bag_f_ann: torch.Tensor | None = None,  # optional compact (B_q, F_max, P, N_ANN) indexed by cand_formula_id
+        ce_hat: torch.Tensor | None = None,  # optional (B_q, S) candidate-independent latent CE
         disable_tree_bias: bool = False,
         disable_mist_bias: bool = False,
         checkpoint_layers: bool = False,
@@ -1672,7 +1689,17 @@ class TreeCrossFormer(nn.Module):
             cleaved_emb = None
 
         qp_proj = self.q_in(qp).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
-        if ann.dim() == 3:
+        use_f_ann = bag_f_ann is not None and cand_formula_id is not None
+        if use_f_ann:
+            assert bag_f_ann is not None and cand_formula_id is not None
+            F_max = bag_f_ann.shape[1]
+            fid_c = cand_formula_id.long().clamp(0, F_max - 1)  # (B_q, C)
+            d_c = qp_proj.shape[-1]
+            ann_proj_f = self.ann_in(annotation_features(bag_f_ann.reshape(B_q * F_max, P, -1))).view(B_q, F_max, P, d_c)
+            ann_proj = ann_proj_f.gather(1, fid_c[:, :, None, None].expand(B_q, C, P, d_c)).reshape(N_pair, P, d_c)
+            ann_matched_f = bag_f_ann[..., A_MATCHED] > 0  # (B_q, F_max, P)
+            ann_matched_p = ann_matched_f.gather(1, fid_c[:, :, None].expand(B_q, C, P)).reshape(N_pair, P)
+        elif ann.dim() == 3:
             ann_feat_q = annotation_features(ann)
             ann_proj = self.ann_in(ann_feat_q).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
             ann_matched_p = (ann[..., A_MATCHED] > 0).unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
@@ -1694,7 +1721,9 @@ class TreeCrossFormer(nn.Module):
         yield_res_emb: torch.Tensor | None = None
         lq_d: torch.Tensor | None = None
         if self.cfg.use_yield_head and self.yield_head is not None and self.yield_res_in is not None:
-            pc_q = self._peak_coord_embed(mz, pmz, adduct, polarity, ce, peak_valid)  # (B_q, P, d)
+            pc_q = self._peak_coord_embed(
+                mz, pmz, adduct, polarity, ce, peak_valid, scan_idx=scan_idx, ce_hat=ce_hat
+            )  # (B_q, P, d)
             pc_pair = pc_q.unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
             u_yield = frag_pool + f_code + f_stat + ann_proj + pc_pair
             if cleaved_emb is not None:
@@ -1754,7 +1783,20 @@ class TreeCrossFormer(nn.Module):
         eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
         pair_bias = torch.zeros((N_pair, self.cfg.cross_heads, P, P), dtype=torch.float32, device=x.device)
         if self.mist_bias is not None and not disable_mist_bias:
-            if ann.dim() == 3:
+            if use_f_ann:
+                assert bag_f_ann is not None and cand_formula_id is not None
+                F_max = bag_f_ann.shape[1]
+                fid_c = cand_formula_id.long().clamp(0, F_max - 1)
+                w_f = w.unsqueeze(1).expand(B_q, F_max, P).reshape(B_q * F_max, P)
+                ce_f = ce.unsqueeze(1).expand(B_q, F_max, P, -1).reshape(B_q * F_max, P, -1)
+                pv_f = peak_valid.unsqueeze(1).expand(B_q, F_max, P).reshape(B_q * F_max, P)
+                bm_f = self.mist_bias(bag_f_ann.reshape(B_q * F_max, P, -1), w_f, ce_f, pv_f).view(
+                    B_q, F_max, self.cfg.cross_heads, P, P
+                )
+                pair_bias = pair_bias + bm_f.gather(
+                    1, fid_c[:, :, None, None, None].expand(B_q, C, self.cfg.cross_heads, P, P)
+                ).reshape(N_pair, self.cfg.cross_heads, P, P)
+            elif ann.dim() == 3:
                 bm = self.mist_bias(ann, w, ce, peak_valid)
                 pair_bias = pair_bias + bm.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P)
             else:
@@ -1993,6 +2035,8 @@ class TreeCrossFormer(nn.Module):
             frag_dropped=frag_dropped,
             library=library,
             cand_formula_id=cand_formula_id,
+            bag_f_ann=batch.get("bag_f_ann"),
+            ce_hat=ce_hat,
             disable_tree_bias=disable_tree_bias,
             disable_mist_bias=disable_mist_bias,
             checkpoint_layers=self.cfg.grad_checkpoint_layers,
@@ -2017,19 +2061,23 @@ class TreeCrossFormer(nn.Module):
             add_p = batch["adduct"][p_idx]
             pol_p = batch["polarity"][p_idx]
             ce_p = batch["ce"][p_idx]
+            ce_hat_p = ce_hat[p_idx] if ce_hat is not None else None
             if "perm_ann" in batch:
                 ann_p = batch["perm_ann"]
             else:
                 ann_p = torch.zeros((B_p, P, batch["ann"].shape[-1]), dtype=batch["ann"].dtype, device=mz.device)
+            perm_f_ann = batch.get("perm_f_ann")
 
             def _perm_fn(
-                _qp, _mz, _pmz, _w, _pv, _si, _add, _pol, _ce, _ann,
+                _qp, _mz, _pmz, _w, _pv, _si, _add, _pol, _ce, _ann, _ce_hat, _pf_ann,
                 _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
             ):
                 sc_p, _, _, _, _ = self._score_cross(
                     _qp, _mz, _pmz, _w, _pv, _si, _add, _pol, _ce, _ann, n_scans_cap,
                     _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
                     cand_formula_id=perm_formula_id,
+                    bag_f_ann=_pf_ann,
+                    ce_hat=_ce_hat,
                     peak_comp_dropped=perm_comp_dropped,
                     disable_tree_bias=disable_tree_bias,
                     disable_mist_bias=disable_mist_bias,
@@ -2038,7 +2086,7 @@ class TreeCrossFormer(nn.Module):
 
             score_perm = grad_checkpoint(
                 _perm_fn,
-                qp_p, mz_p, pmz_p, w_p, pv_p, si_p, add_p, pol_p, ce_p, ann_p,
+                qp_p, mz_p, pmz_p, w_p, pv_p, si_p, add_p, pol_p, ce_p, ann_p, ce_hat_p, perm_f_ann,
                 mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero, mol_n_frags,
                 cand_mol[:B_p], cand_valid[:B_p],
                 batch["perm_frag_code"], batch["perm_frag_stat"], batch["perm_frag_atoms"],

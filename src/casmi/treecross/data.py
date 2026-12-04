@@ -38,6 +38,9 @@ from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
 from casmi.spectra import MAX_CE_VALUES, SpectrumStore
 from casmi.specuni.denoise import DenoiseConfig, denoise_scan
 
+# Instrument domain rebalancing weights (DOMAINS order: timstof, qtof, orbitrap, itft, ...)
+DEFAULT_DOMAIN_WEIGHTS: tuple[float, float, float, float] = (0.60, 1.60, 1.40, 1.35)
+
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_INVERSE_STORE = ROOT / "data/cache/rdkit-2026.03.3/inverse_store"
 DEFAULT_MOLS0 = DEFAULT_INVERSE_STORE / "mols0-dddd5491a65be51ef058"
@@ -241,6 +244,14 @@ class CorpusIndex:
     bridge_pol_owners: np.ndarray | None = None  # (N_pol_br,) clean owners with both pos & neg scans
     bridge_pol_weights: np.ndarray | None = None  # (N_pol_br,) float64 sampling weights
     sp_charge: np.ndarray | None = None  # (N_el,) int8 exact adduct charge (for Filter C |z|==1 exemption)
+    # Pre-ranked top-K Tanimoto-hard clean `mols1` DB decoy rows per corpus owner (`(N_corpus, K_hard)` int32, -1=pad)
+    owner_hard_dec: np.ndarray | None = None
+    # Unified mass-sorted formula-group lookup for fast 10-20 ppm cross-formula negative sampling
+    xf_formula: np.ndarray | None = None  # (G_all, N_ELEMENTS) int16
+    xf_is_mo: np.ndarray | None = None  # (G_all,) bool
+    xf_local_id: np.ndarray | None = None  # (G_all,) int32
+    xf_order: np.ndarray | None = None  # (G_all,) int32 (indices into 0..G_all-1 sorted by mass)
+    xf_mass_sorted: np.ndarray | None = None  # (G_all,) float64
 
 
 def _mass_balanced_weights(
@@ -266,6 +277,162 @@ def _mass_balanced_weights(
     return out / tot if tot > 0.0 else w / w.sum()
 
 
+def _mine_tanimoto_hard_decoys(
+    m0: MoleculePart,
+    m1: MoleculePart,
+    n_corpus: int,
+    grp_owner_off: np.ndarray,
+    grp_owners: np.ndarray,
+    grp_decoy_off: np.ndarray,
+    grp_decoys: np.ndarray,
+    so_owners: np.ndarray,
+    so_decoy_off: np.ndarray,
+    so_decoys: np.ndarray,
+    k_hard: int = 12,
+) -> np.ndarray:
+    """Fast Numba top-K Tanimoto-hard `mols1` DB decoy ranking per clean owner using existing `MoleculePart` FPs."""
+    from numba import njit, prange
+
+    @njit(cache=True)
+    def _pop64(x: np.uint64) -> np.int32:
+        x = x - ((x >> np.uint64(1)) & np.uint64(0x5555555555555555))
+        x = (x & np.uint64(0x3333333333333333)) + ((x >> np.uint64(2)) & np.uint64(0x3333333333333333))
+        x = (x + (x >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
+        return np.int32((x * np.uint64(0x0101010101010101)) >> np.uint64(56))
+
+    @njit(cache=True)
+    def _pack_fp(fp_idx: np.ndarray, lo: np.int64, hi: np.int64, bits: np.ndarray) -> np.int32:
+        for w in range(64):
+            bits[w] = np.uint64(0)
+        for p in range(lo, hi):
+            b = int(fp_idx[p])
+            if 0 <= b < 4096:
+                bits[b >> 6] |= np.uint64(1) << np.uint64(b & 63)
+        pop = np.int32(0)
+        for w in range(64):
+            pop += _pop64(bits[w])
+        return pop
+
+    @njit(parallel=True, cache=True)
+    def _rank_groups(
+        g_own_off: np.ndarray,
+        g_owns: np.ndarray,
+        g_dec_off: np.ndarray,
+        g_decs: np.ndarray,
+        m0_r2p: np.ndarray,
+        m0_off: np.ndarray,
+        m0_idx: np.ndarray,
+        m1_r2p: np.ndarray,
+        m1_off: np.ndarray,
+        m1_idx: np.ndarray,
+        out_hard: np.ndarray,
+        k: int,
+    ) -> None:
+        G = len(g_own_off) - 1
+        for g in prange(G):
+            d0 = g_dec_off[g]
+            d1 = g_dec_off[g + 1]
+            n_d = d1 - d0
+            o0 = g_own_off[g]
+            o1 = g_own_off[g + 1]
+            if n_d <= 0 or o1 <= o0:
+                continue
+            dec_bits = np.zeros((n_d, 64), dtype=np.uint64)
+            dec_pop = np.zeros(n_d, dtype=np.int32)
+            dec_row = np.empty(n_d, dtype=np.int32)
+            for j in range(n_d):
+                dr = g_decs[d0 + j]
+                dec_row[j] = np.int32(dr)
+                dp = m1_r2p[dr]
+                if dp >= 0:
+                    dec_pop[j] = _pack_fp(m1_idx, m1_off[dp], m1_off[dp + 1], dec_bits[j])
+            own_bits = np.zeros(64, dtype=np.uint64)
+            top_r = np.empty(k, dtype=np.int32)
+            top_t = np.empty(k, dtype=np.float32)
+            for oi in range(o0, o1):
+                mid = g_owns[oi]
+                op = m0_r2p[mid]
+                if op < 0:
+                    continue
+                opop = _pack_fp(m0_idx, m0_off[op], m0_off[op + 1], own_bits)
+                if opop <= 0:
+                    continue
+                n_fill = 0
+                min_pos = 0
+                min_val = np.float32(-1.0)
+                for j in range(n_d):
+                    dpop = dec_pop[j]
+                    if dpop <= 0:
+                        continue
+                    inter = np.int32(0)
+                    for w in range(64):
+                        inter += _pop64(own_bits[w] & dec_bits[j, w])
+                    denom = opop + dpop - inter
+                    tan = np.float32(inter) / np.float32(denom) if denom > 0 else np.float32(0.0)
+                    if n_fill < k:
+                        top_r[n_fill] = dec_row[j]
+                        top_t[n_fill] = tan
+                        n_fill += 1
+                        if n_fill == k:
+                            mp = 0
+                            mv = top_t[0]
+                            for t in range(1, k):
+                                if top_t[t] < mv:
+                                    mv = top_t[t]
+                                    mp = t
+                            min_pos = mp
+                            min_val = mv
+                    elif tan > min_val:
+                        top_r[min_pos] = dec_row[j]
+                        top_t[min_pos] = tan
+                        mp = 0
+                        mv = top_t[0]
+                        for t in range(1, k):
+                            if top_t[t] < mv:
+                                mv = top_t[t]
+                                mp = t
+                        min_pos = mp
+                        min_val = mv
+                # Insertion sort descending by Tanimoto
+                for a in range(1, n_fill):
+                    kr = top_r[a]
+                    kt = top_t[a]
+                    b = a - 1
+                    while b >= 0 and top_t[b] < kt:
+                        top_r[b + 1] = top_r[b]
+                        top_t[b + 1] = top_t[b]
+                        b -= 1
+                    top_r[b + 1] = kr
+                    top_t[b + 1] = kt
+                for a in range(n_fill):
+                    out_hard[mid, a] = top_r[a]
+
+    out_hard = np.full((n_corpus, k_hard), -1, dtype=np.int32)
+    m0_rows = np.asarray(m0.rows, dtype=np.int64)
+    m0_r2p = np.full(max(n_corpus, int(m0_rows.max()) + 1 if len(m0_rows) else 1), -1, dtype=np.int64)
+    m0_r2p[m0_rows] = np.arange(len(m0_rows), dtype=np.int64)
+    m1_rows = np.asarray(m1.rows, dtype=np.int64)
+    max_d = max(
+        int(m1_rows.max()) + 1 if len(m1_rows) else 1,
+        int(grp_decoys.max()) + 1 if len(grp_decoys) else 1,
+        int(so_decoys.max()) + 1 if len(so_decoys) else 1,
+    )
+    m1_r2p = np.full(max_d, -1, dtype=np.int64)
+    m1_r2p[m1_rows] = np.arange(len(m1_rows), dtype=np.int64)
+
+    m0_off = np.asarray(m0.fp_off, dtype=np.int64)
+    m0_idx = np.asarray(m0.fp_idx, dtype=np.int16)
+    m1_off = np.asarray(m1.fp_off, dtype=np.int64)
+    m1_idx = np.asarray(m1.fp_idx, dtype=np.int16)
+
+    if len(grp_owners) > 0 and len(grp_decoys) > 0:
+        _rank_groups(grp_owner_off, grp_owners, grp_decoy_off, grp_decoys, m0_r2p, m0_off, m0_idx, m1_r2p, m1_off, m1_idx, out_hard, k_hard)
+    if len(so_owners) > 0 and len(so_decoys) > 0:
+        so_own_off = np.arange(len(so_owners) + 1, dtype=np.int64)
+        _rank_groups(so_own_off, so_owners, so_decoy_off, so_decoys, m0_r2p, m0_off, m0_idx, m1_r2p, m1_off, m1_idx, out_hard, k_hard)
+    return out_hard
+
+
 def build_corpus_index(
     mols0_dir: Path = DEFAULT_MOLS0,
     mols1_dir: Path = DEFAULT_MOLS1,
@@ -281,6 +448,10 @@ def build_corpus_index(
     mo_mass_bin_probs: tuple[float, float, float, float] | None = (0.70, 0.20, 0.035, 0.065),
     so_mass_bin_probs: tuple[float, float, float, float] | None = (0.38, 0.32, 0.13, 0.17),
     minor_adduct_boost: float = 2.0,
+    domain_rebalance: bool = False,
+    domain_weights: tuple[float, float, float, float] = DEFAULT_DOMAIN_WEIGHTS,
+    mine_hard_db_decoys: bool = False,
+    hard_db_k: int = 12,
     use_clean_series_guard: bool = True,
     v4_copy_scans_path: Path | None = DEFAULT_V4_COPY_SCANS,
 ) -> CorpusIndex:
@@ -449,6 +620,29 @@ def build_corpus_index(
     grp_decoy_off = np.zeros(G + 1, dtype=np.int64)
     np.cumsum(d_cnt, out=grp_decoy_off[1:])
 
+    # Compact per-spectrum arrays indexed by SpectrumPart row `p` (computed before mass-balanced owner weighting!)
+    sp_pmz = meta["precursor_mz"].to_numpy().astype(np.float64)[el_spec]
+    sp_add = meta["adduct_id"].to_numpy().astype(np.int32)[el_spec]
+    sp_dom = meta["domain_id"].to_numpy().astype(np.int8)[el_spec]
+    # Derive polarity strictly from adduct charge (matches eval.py `charge > 0 -> 1, < 0 -> 0, else 2` 100%!)
+    add_chg = np.asarray(sp_store.adducts.charge, dtype=np.int8)
+    sp_chg = np.where((sp_add >= 0) & (sp_add < len(add_chg)), add_chg[np.clip(sp_add, 0, len(add_chg) - 1)], 0)
+    sp_pol = np.where(sp_chg > 0, 1, np.where(sp_chg < 0, 0, 2)).astype(np.int8)
+    sp_ce = np.asarray(sp_store.ce[el_spec], dtype=np.float32)
+
+    # Optional instrument domain rebalancing (upweights Orbitrap/QTOF/ITFT vs TimsTOF on both owners & scans!)
+    sp_dom_w: np.ndarray | None = None
+    if domain_rebalance:
+        dw_lut = np.ones(16, dtype=np.float32)
+        for di, wv in enumerate(domain_weights):
+            dw_lut[di] = float(wv)
+        sp_dom_w = dw_lut[np.clip(sp_dom, 0, len(dw_lut) - 1)]
+        # Reweight each owner by mean domain weight of its clean scans
+        if len(p_sorted) > 0:
+            own_dom_sum = np.bincount(m_sorted, weights=sp_dom_w[p_sorted].astype(np.float64), minlength=n_corpus)
+            own_dom_mean = np.where(counts > 0, own_dom_sum / np.maximum(counts, 1), 1.0)
+            owner_weight = owner_weight * own_dom_mean
+
     # Mass-balanced + NP-balanced sampling weights for MO groups
     em = np.asarray(ELEMENT_MASSES, dtype=np.float64)
     grp_mass = grp_formula.astype(np.float64) @ em
@@ -506,15 +700,30 @@ def build_corpus_index(
                 for lo, hi, lbl in ((0.0, 400.0, "<400"), (400.0, 550.0, "400-550"), (550.0, 650.0, "550-650"), (650.0, 1e18, ">=650")):
                     so_mass_counts[lbl] = int(((so_mass >= lo) & (so_mass < hi)).sum())
 
-    # Compact per-spectrum arrays indexed by SpectrumPart row `p`
-    sp_pmz = meta["precursor_mz"].to_numpy().astype(np.float64)[el_spec]
-    sp_add = meta["adduct_id"].to_numpy().astype(np.int32)[el_spec]
-    sp_dom = meta["domain_id"].to_numpy().astype(np.int8)[el_spec]
-    # Derive polarity strictly from adduct charge (matches eval.py `charge > 0 -> 1, < 0 -> 0, else 2` 100%!)
-    add_chg = np.asarray(sp_store.adducts.charge, dtype=np.int8)
-    sp_chg = np.where((sp_add >= 0) & (sp_add < len(add_chg)), add_chg[np.clip(sp_add, 0, len(add_chg) - 1)], 0)
-    sp_pol = np.where(sp_chg > 0, 1, np.where(sp_chg < 0, 0, 2)).astype(np.int8)
-    sp_ce = np.asarray(sp_store.ce[el_spec], dtype=np.float32)
+    # Unified mass-sorted formula-group index for fast 10-20 ppm cross-formula negative sampling
+    xf_formula = np.vstack([grp_formula, so_formula]) if len(so_formula) > 0 else grp_formula.copy()
+    xf_is_mo = np.r_[np.ones(G, dtype=np.bool_), np.zeros(len(so_owners), dtype=np.bool_)]
+    xf_local_id = np.r_[np.arange(G, dtype=np.int32), np.arange(len(so_owners), dtype=np.int32)]
+    xf_mass_all = xf_formula.astype(np.float64) @ em
+    xf_order = np.argsort(xf_mass_all, kind="mergesort").astype(np.int32)
+    xf_mass_sorted = xf_mass_all[xf_order]
+
+    # Optional Numba top-K Tanimoto-hard `mols1` DB decoy ranking per clean owner (0 RDKit!)
+    owner_hard_dec: np.ndarray | None = None
+    if mine_hard_db_decoys:
+        owner_hard_dec = _mine_tanimoto_hard_decoys(
+            MoleculePart.open(Path(mols0_dir)),
+            MoleculePart.open(Path(mols1_dir)),
+            n_corpus,
+            grp_owner_off,
+            mo_mids_s,
+            grp_decoy_off,
+            d_rows_s,
+            so_owners,
+            so_decoy_off,
+            so_decoys,
+            k_hard=int(hard_db_k),
+        )
 
     # Clean cross-instrument (>=2 distinct domains) and cross-polarity (both pos & neg) bridge pools across ALL clean owners!
     clean_active_mids = st_active["mol_id"].to_numpy().astype(np.int64)
@@ -555,6 +764,8 @@ def build_corpus_index(
         elif nm == "[M-H]-":
             add_w_lut[a_i] = 1.4
     sp_add_w = add_w_lut[np.clip(sp_add, 0, len(add_names))]
+    if sp_dom_w is not None:
+        sp_add_w = (sp_add_w * sp_dom_w).astype(np.float32)
 
     n_add = len(sp_store.adducts.charge)
     add_deltas = np.full((n_add + 1, 2), np.nan, dtype=np.float64)
@@ -582,6 +793,10 @@ def build_corpus_index(
         "mo_mass_bin_probs": list(mo_mass_bin_probs) if mo_mass_bin_probs is not None else None,
         "so_mass_bin_probs": list(so_mass_bin_probs) if so_mass_bin_probs is not None else None,
         "minor_adduct_boost": float(minor_adduct_boost),
+        "domain_rebalance": bool(domain_rebalance),
+        "domain_weights": list(domain_weights) if domain_rebalance else None,
+        "mine_hard_db_decoys": bool(mine_hard_db_decoys),
+        "n_owners_with_hard_db": int((owner_hard_dec[:, 0] >= 0).sum()) if owner_hard_dec is not None else 0,
     }
     return CorpusIndex(
         grp_owner_off=grp_owner_off,
@@ -619,6 +834,12 @@ def build_corpus_index(
         bridge_pol_owners=bridge_pol_owners,
         bridge_pol_weights=bridge_pol_weights,
         sp_charge=sp_chg,
+        owner_hard_dec=owner_hard_dec,
+        xf_formula=xf_formula,
+        xf_is_mo=xf_is_mo,
+        xf_local_id=xf_local_id,
+        xf_order=xf_order,
+        xf_mass_sorted=xf_mass_sorted,
     )
 
 
@@ -663,6 +884,36 @@ def _split_disjoint_views(
     return perm[:mid], perm[mid:], True, 3
 
 
+def _sample_exchangeable_formula_caps(
+    rng: np.random.Generator,
+    total_slots: int,
+    n_wrong: int,
+    min_per_formula: int = 1,
+) -> tuple[int, list[int]]:
+    """Draw strictly exchangeable slot capacities `(true_cap, wrong_caps)` summing to `total_slots`.
+
+    Every formula (true and each wrong formula) receives a uniformly permuted part of a random
+    composition of `total_slots` with lower bound `min_per_formula`, so `P(is_true | f_size = k)`
+    is mathematically independent of `k` (eliminating any `f_size == 1` singleton shortcut).
+    """
+    n_f = 1 + max(0, int(n_wrong))
+    if n_f <= 1:
+        return int(total_slots), []
+    lb = max(1, int(min_per_formula))
+    if n_f * lb > total_slots:
+        lb = 1
+    rem = int(total_slots) - n_f * lb
+    if rem <= 0:
+        parts = [lb] * n_f
+    else:
+        # Uniform random composition of `rem` into `n_f` non-negative integers via stars-and-bars
+        cuts = np.sort(rng.choice(rem + n_f - 1, size=n_f - 1, replace=False))
+        ext = np.concatenate(([-1], cuts, [rem + n_f - 1]))
+        parts = [int(lb + (ext[i + 1] - ext[i] - 1)) for i in range(n_f)]
+        rng.shuffle(parts)
+    return int(parts[0]), [int(x) for x in parts[1:]]
+
+
 class TreeCrossBatchDataset(IterableDataset):
     """Infinite donor-centered + single-owner multi-scan batch generator (runs in DataLoader worker with zero GPU usage)."""
 
@@ -694,6 +945,10 @@ class TreeCrossBatchDataset(IterableDataset):
         cv_groups: int = 0,
         smart_so_split: bool = False,
         denoise_mode: str = "raw",
+        tanimoto_hard_frac: float = 0.0,
+        xform_cand_prob: float = 0.0,
+        xform_f_max: int = 4,
+        xform_tol_ppm: float = 20.0,
         seed: int = 0,
     ):
         super().__init__()
@@ -723,6 +978,10 @@ class TreeCrossBatchDataset(IterableDataset):
         self.smart_so_split = bool(smart_so_split)
         self.denoise_mode = str(denoise_mode)
         self.denoise_cfg = DenoiseConfig.from_mode(self.denoise_mode)
+        self.tanimoto_hard_frac = float(tanimoto_hard_frac)
+        self.xform_cand_prob = float(xform_cand_prob)
+        self.xform_f_max = max(2, int(xform_f_max))
+        self.xform_tol_ppm = float(xform_tol_ppm)
         self.seed = seed
 
     def _open_stores(self):
@@ -741,7 +1000,134 @@ class TreeCrossBatchDataset(IterableDataset):
         U_so = min(self.u_single_owner, U - 1, G_so) if (self.u_single_owner > 0 and G_so > 0) else 0
         U_mo = U - U_so
         sp_add_w = idx.sp_adduct_weight
+        em_vec = np.asarray(ELEMENT_MASSES, dtype=np.float64)
+        use_xf = (
+            self.xform_cand_prob > 0.0
+            and idx.xf_mass_sorted is not None
+            and idx.xf_order is not None
+            and idx.xf_formula is not None
+            and idx.xf_is_mo is not None
+            and idx.xf_local_id is not None
+            and len(idx.xf_order) >= 2
+        )
+        F_max = self.xform_f_max
         step_i = 0
+
+        def _sample_xf_neighbors(true_fvec: np.ndarray, max_groups: int) -> list[int]:
+            """Find up to `max_groups` distinct mass-matched wrong-formula unified group IDs."""
+            if not use_xf or max_groups <= 0:
+                return []
+            mass = float(true_fvec.astype(np.float64) @ em_vec)
+            tol = max(self.xform_tol_ppm * 1e-6 * mass, 0.005)
+            lo = int(np.searchsorted(idx.xf_mass_sorted, mass - tol, side="left"))
+            hi = int(np.searchsorted(idx.xf_mass_sorted, mass + tol, side="right"))
+            if hi <= lo:
+                return []
+            cands_g = idx.xf_order[lo:hi]
+            # Filter out identical formula vector
+            diff = np.any(idx.xf_formula[cands_g] != true_fvec[None, :], axis=1)
+            cands_g = cands_g[diff]
+            if len(cands_g) == 0:
+                return []
+            take = min(len(cands_g), max_groups)
+            picked = rng.choice(cands_g, size=take, replace=False)
+            return [int(x) for x in picked.tolist()]
+
+        def _sample_mols_from_xf_group(
+            ug: int,
+            n_want: int,
+            seen_h: set[int],
+        ) -> list[tuple[int, int, int]]:
+            """Sample up to `n_want` clean `(src, row, hash)` candidates from unified formula group `ug`."""
+            pool: list[tuple[int, int, int]] = []
+            loc = int(idx.xf_local_id[ug])
+            if bool(idx.xf_is_mo[ug]):
+                o0, o1 = int(idx.grp_owner_off[loc]), int(idx.grp_owner_off[loc + 1])
+                owners = idx.grp_owners[o0:o1]
+                d0, d1 = int(idx.grp_decoy_off[loc]), int(idx.grp_decoy_off[loc + 1])
+                decs = idx.grp_decoys[d0:d1]
+            else:
+                owners = idx.so_owners[loc : loc + 1] if idx.so_owners is not None else np.zeros(0, dtype=np.int64)
+                d0, d1 = (int(idx.so_decoy_off[loc]), int(idx.so_decoy_off[loc + 1])) if idx.so_decoy_off is not None else (0, 0)
+                decs = idx.so_decoys[d0:d1] if idx.so_decoys is not None else np.zeros(0, dtype=np.int64)
+            # Sample mix of clean owners (src=0) & clean DB decoys (src=1), all already in GpuMoleculeStore
+            n_o = min(len(owners), max(1, n_want // 2)) if len(owners) > 0 else 0
+            if n_o > 0:
+                pick_o = rng.choice(owners, size=min(len(owners), n_o * 2), replace=False)
+                for m_r in pick_o.tolist():
+                    h = int(idx.owner_hash[m_r])
+                    if h not in seen_h:
+                        pool.append((0, int(m_r), h))
+                        seen_h.add(h)
+                        if len(pool) >= n_want:
+                            return pool
+            rem = n_want - len(pool)
+            if rem > 0 and len(decs) > 0:
+                pick_d = rng.choice(decs, size=min(len(decs), rem * 2), replace=False)
+                for d_r in pick_d.tolist():
+                    h = int(idx.decoy_hash[d_r])
+                    if h not in seen_h:
+                        pool.append((1, int(d_r), h))
+                        seen_h.add(h)
+                        if len(pool) >= n_want:
+                            return pool
+            return pool
+
+        def _append_db_decoys(
+            owner_ids: list[int],
+            decs: np.ndarray,
+            n_need: int,
+            slate_src: list[int],
+            slate_row: list[int],
+            slate_h: list[int],
+            seen_h: set[int],
+            slate_fid: list[int] | None = None,
+            fid_val: int = 0,
+        ) -> None:
+            if n_need <= 0:
+                return
+            added = 0
+            # First add Tanimoto-hard same-formula `mols1` DB regioisomers when enabled
+            if self.tanimoto_hard_frac > 0.0 and idx.owner_hard_dec is not None:
+                n_hard = max(1, int(round(n_need * self.tanimoto_hard_frac)))
+                hard_pool: list[int] = []
+                for mid in owner_ids:
+                    row_h = idx.owner_hard_dec[mid]
+                    for dr in row_h.tolist():
+                        if dr >= 0:
+                            hard_pool.append(int(dr))
+                if hard_pool:
+                    if len(hard_pool) > 1:
+                        hp_arr = np.asarray(hard_pool, dtype=np.int64)
+                        hp_arr = hp_arr[rng.permutation(len(hp_arr))]
+                        hard_pool = hp_arr.tolist()
+                    for d_row in hard_pool:
+                        h = int(idx.decoy_hash[d_row])
+                        if h not in seen_h:
+                            slate_src.append(1)
+                            slate_row.append(d_row)
+                            slate_h.append(h)
+                            if slate_fid is not None:
+                                slate_fid.append(fid_val)
+                            seen_h.add(h)
+                            added += 1
+                            if added >= n_hard or added >= n_need:
+                                break
+            rem = n_need - added
+            if rem > 0 and len(decs) > 0:
+                pick_d = rng.choice(decs, size=min(len(decs), rem * 2), replace=False)
+                for d_row in pick_d.tolist():
+                    h = int(idx.decoy_hash[d_row])
+                    if h not in seen_h:
+                        slate_src.append(1)
+                        slate_row.append(d_row)
+                        slate_h.append(h)
+                        if slate_fid is not None:
+                            slate_fid.append(fid_val)
+                        seen_h.add(h)
+                        added += 1
+                        if added >= n_need:
+                            break
 
         def _pick_scans(avail_p: np.ndarray, n_sc: int) -> np.ndarray:
             if n_sc >= len(avail_p):
@@ -793,6 +1179,9 @@ class TreeCrossBatchDataset(IterableDataset):
             cand_mol = np.zeros((B_q, C), dtype=np.int64)
             cand_valid = np.zeros((B_q, C), dtype=np.bool_)
             cand_hash = np.zeros((B_q, C), dtype=np.int64)
+            cand_formula_id = np.zeros((B_q, C), dtype=np.int64) if use_xf else None
+            bag_f_vecs = np.zeros((B_q, F_max, N_ELEMENTS), dtype=np.int16) if use_xf else None
+            bag_n_f = np.ones((B_q,), dtype=np.int64) if use_xf else None
             truth_slot = np.zeros((B_q,), dtype=np.int64)
             truth_hash = np.zeros((B_q,), dtype=np.int64)
             group_is_mo = np.zeros((U,), dtype=np.bool_)
@@ -954,19 +1343,33 @@ class TreeCrossBatchDataset(IterableDataset):
                 cv_s_energy = np.zeros((B_cv, S, 4), dtype=np.float32)
                 cv_s_deltas = np.full((B_cv, S, 2), np.nan, dtype=np.float64)
 
-            # 1. Single-owner groups (`u = 0 .. U_so - 1`): 1 owner + switch1 + gen_far + DB decoys, shared slate across K views!
+            # 1. Single-owner groups (`u = 0 .. U_so - 1`): 1 owner + switch1 + gen_far + DB decoys (+ optional 20ppm XF!), shared slate across K views!
             for u in range(U_so):
                 sg = int(so_grps[u])
                 m_id = int(idx.so_owners[sg])
                 h_own = int(idx.owner_hash[m_id])
+                fvec_u = idx.so_formula[sg]
                 slate_src: list[int] = [0]
                 slate_row: list[int] = [m_id]
                 slate_h: list[int] = [h_own]
+                slate_fid: list[int] = [0]
                 seen_h: set[int] = {h_own}
 
-                if self.n_switch_so > 0 and len(idx.owner_sw_rows) > 0:
+                # Optional strictly exchangeable-f_size 20ppm mixed-formula slate (ZERO f_size shortcut!)
+                xf_grps_u: list[int] = []
+                xf_caps_u: list[int] = []
+                n_true_cap = C
+                if use_xf and rng.random() < self.xform_cand_prob:
+                    n_want_xg = int(rng.integers(1, F_max))  # 1..(F_max-1) wrong formulas
+                    xf_grps_u = _sample_xf_neighbors(fvec_u, n_want_xg)
+                    if xf_grps_u:
+                        n_true_cap, xf_caps_u = _sample_exchangeable_formula_caps(
+                            rng, C, len(xf_grps_u), min_per_formula=1
+                        )
+
+                if self.n_switch_so > 0 and len(idx.owner_sw_rows) > 0 and len(slate_src) < n_true_cap:
                     sw0, sw1 = int(idx.owner_sw_off[m_id]), int(idx.owner_sw_off[m_id + 1])
-                    if sw1 > sw0 and len(slate_src) < C:
+                    if sw1 > sw0:
                         sw_pool = idx.owner_sw_rows[sw0:sw1]
                         pick_sw = rng.choice(sw_pool, size=min(len(sw_pool), self.n_switch_so * 2), replace=False)
                         added = 0
@@ -976,14 +1379,15 @@ class TreeCrossBatchDataset(IterableDataset):
                                 slate_src.append(6)
                                 slate_row.append(r_sw)
                                 slate_h.append(h)
+                                slate_fid.append(0)
                                 seen_h.add(h)
                                 added += 1
-                                if added >= self.n_switch_so or len(slate_src) >= C:
+                                if added >= self.n_switch_so or len(slate_src) >= n_true_cap:
                                     break
 
-                if self.n_gen_so > 0 and len(idx.owner_gen_rows) > 0:
+                if self.n_gen_so > 0 and len(idx.owner_gen_rows) > 0 and len(slate_src) < n_true_cap:
                     gn0, gn1 = int(idx.owner_gen_off[m_id]), int(idx.owner_gen_off[m_id + 1])
-                    if gn1 > gn0 and len(slate_src) < C:
+                    if gn1 > gn0:
                         gn_pool = idx.owner_gen_rows[gn0:gn1]
                         pick_gn = rng.choice(gn_pool, size=min(len(gn_pool), self.n_gen_so * 2), replace=False)
                         added = 0
@@ -993,25 +1397,45 @@ class TreeCrossBatchDataset(IterableDataset):
                                 slate_src.append(5)
                                 slate_row.append(r_gn)
                                 slate_h.append(h)
+                                slate_fid.append(0)
                                 seen_h.add(h)
                                 added += 1
-                                if added >= self.n_gen_so or len(slate_src) >= C:
+                                if added >= self.n_gen_so or len(slate_src) >= n_true_cap:
                                     break
 
                 d0, d1 = int(idx.so_decoy_off[sg]), int(idx.so_decoy_off[sg + 1])
-                n_need = C - len(slate_src)
-                if n_need > 0 and d1 > d0:
-                    decs = idx.so_decoys[d0:d1]
-                    pick_d = rng.choice(decs, size=min(len(decs), n_need * 2), replace=False)
-                    for d_row in pick_d.tolist():
-                        h = int(idx.decoy_hash[d_row])
-                        if h not in seen_h:
-                            slate_src.append(1)
-                            slate_row.append(d_row)
-                            slate_h.append(h)
-                            seen_h.add(h)
-                            if len(slate_src) >= C:
+                decs_u = idx.so_decoys[d0:d1] if d1 > d0 else np.zeros(0, dtype=np.int64)
+                _append_db_decoys(
+                    [m_id], decs_u, n_true_cap - len(slate_src),
+                    slate_src, slate_row, slate_h, seen_h, slate_fid, 0,
+                )
+
+                used_xf_fvecs: list[np.ndarray] = []
+                if xf_grps_u and len(slate_src) < C:
+                    rem_slots = C - len(slate_src)
+                    for x_i, ug in enumerate(xf_grps_u):
+                        want_x = min(rem_slots, xf_caps_u[x_i] if x_i < len(xf_caps_u) else rem_slots)
+                        if want_x <= 0:
+                            break
+                        picked_x = _sample_mols_from_xf_group(ug, want_x, seen_h)
+                        if picked_x:
+                            fid_x = 1 + len(used_xf_fvecs)
+                            used_xf_fvecs.append(idx.xf_formula[ug])
+                            for xs, xr, xh in picked_x:
+                                slate_src.append(xs)
+                                slate_row.append(xr)
+                                slate_h.append(xh)
+                                slate_fid.append(fid_x)
+                            rem_slots = C - len(slate_src)
+                            if rem_slots <= 0:
                                 break
+
+                # Fallback if XF sampling left a 1-candidate bag
+                if len(slate_src) < 2:
+                    _append_db_decoys(
+                        [m_id], decs_u, C - len(slate_src),
+                        slate_src, slate_row, slate_h, seen_h, slate_fid, 0,
+                    )
 
                 n_sl = len(slate_src)
                 slot_perm = rng.permutation(n_sl)
@@ -1019,6 +1443,7 @@ class TreeCrossBatchDataset(IterableDataset):
                 inv_slot[slot_perm] = np.arange(n_sl, dtype=np.int64)
                 m_indices = [add_mol(slate_src[p_i], slate_row[p_i], slate_h[p_i]) for p_i in slot_perm.tolist()]
                 h_perm = [slate_h[p_i] for p_i in slot_perm.tolist()]
+                fid_perm = [slate_fid[p_i] for p_i in slot_perm.tolist()]
                 t_slot_u = int(inv_slot[0])
 
                 sp0, sp1 = int(idx.owner_spec_off[m_id]), int(idx.owner_spec_off[m_id + 1])
@@ -1041,9 +1466,15 @@ class TreeCrossBatchDataset(IterableDataset):
                     cand_mol[bq, :n_sl] = m_indices
                     cand_valid[bq, :n_sl] = True
                     cand_hash[bq, :n_sl] = h_perm
+                    if cand_formula_id is not None and bag_f_vecs is not None and bag_n_f is not None:
+                        cand_formula_id[bq, :n_sl] = fid_perm
+                        bag_f_vecs[bq, 0] = fvec_u
+                        for f_k, fv in enumerate(used_xf_fvecs, start=1):
+                            bag_f_vecs[bq, f_k] = fv
+                        bag_n_f[bq] = 1 + len(used_xf_fvecs)
                     truth_slot[bq] = t_slot_u
                     truth_hash[bq] = h_own
-                    bag_formula[bq] = idx.so_formula[sg]
+                    bag_formula[bq] = fvec_u
                     vp_k = view_pools[k]
                     if len(vp_k) == 1 or rng.random() < self.single_scan_prob:
                         n_sc = 1
@@ -1051,10 +1482,11 @@ class TreeCrossBatchDataset(IterableDataset):
                         n_sc = int(rng.integers(2, min(S, len(vp_k)) + 1))
                     _fill_query_scans(bq, _pick_scans(vp_k, n_sc))
 
-            # 2. Multi-owner groups (`u = U_so .. U - 1`): full symmetric `(K=2)` donor-centered + quartet contrast!
+            # 2. Multi-owner groups (`u = U_so .. U - 1`): full symmetric `(K=2)` donor-centered + quartet contrast (+ optional 20ppm XF)!
             for i_mo, g in enumerate(mo_grps.tolist()):
                 u = U_so + i_mo
                 group_is_mo[u] = True
+                fvec_u = idx.grp_formula[g]
                 o0, o1 = int(idx.grp_owner_off[g]), int(idx.grp_owner_off[g + 1])
                 owners = idx.grp_owners[o0:o1]
                 if len(owners) > K:
@@ -1072,21 +1504,35 @@ class TreeCrossBatchDataset(IterableDataset):
                     chosen = owners[perm_o[:K]]
                     other_corpus = owners[perm_o[K:]]
 
+                xf_grps_u = []
+                xf_caps_mo: list[int] = []
+                n_true_cap = C
+                if use_xf and rng.random() < self.xform_cand_prob:
+                    n_want_xg = int(rng.integers(1, F_max))
+                    xf_grps_u = _sample_xf_neighbors(fvec_u, n_want_xg)
+                    if xf_grps_u:
+                        n_true_cap, xf_caps_mo = _sample_exchangeable_formula_caps(
+                            rng, C, len(xf_grps_u), min_per_formula=K
+                        )
+
                 slate_src = []
                 slate_row = []
                 slate_h = []
+                slate_fid = []
                 seen_h = set()
-                for m_id in chosen.tolist():
+                chosen_list = chosen.tolist()
+                for m_id in chosen_list:
                     h = int(idx.owner_hash[m_id])
                     slate_src.append(0)
                     slate_row.append(m_id)
                     slate_h.append(h)
+                    slate_fid.append(0)
                     seen_h.add(h)
 
-                if self.n_switch_per_owner > 0 and len(idx.owner_sw_rows) > 0:
-                    for m_id in chosen.tolist():
+                if self.n_switch_per_owner > 0 and len(idx.owner_sw_rows) > 0 and len(slate_src) < n_true_cap:
+                    for m_id in chosen_list:
                         sw0, sw1 = int(idx.owner_sw_off[m_id]), int(idx.owner_sw_off[m_id + 1])
-                        if sw1 > sw0 and len(slate_src) < C:
+                        if sw1 > sw0 and len(slate_src) < n_true_cap:
                             sw_pool = idx.owner_sw_rows[sw0:sw1]
                             pick_sw = rng.choice(sw_pool, size=min(len(sw_pool), self.n_switch_per_owner * 2), replace=False)
                             added = 0
@@ -1096,15 +1542,16 @@ class TreeCrossBatchDataset(IterableDataset):
                                     slate_src.append(6)
                                     slate_row.append(r_sw)
                                     slate_h.append(h)
+                                    slate_fid.append(0)
                                     seen_h.add(h)
                                     added += 1
-                                    if added >= self.n_switch_per_owner or len(slate_src) >= C:
+                                    if added >= self.n_switch_per_owner or len(slate_src) >= n_true_cap:
                                         break
 
-                if self.n_gen_per_owner > 0 and len(idx.owner_gen_rows) > 0:
-                    for m_id in chosen.tolist():
+                if self.n_gen_per_owner > 0 and len(idx.owner_gen_rows) > 0 and len(slate_src) < n_true_cap:
+                    for m_id in chosen_list:
                         gn0, gn1 = int(idx.owner_gen_off[m_id]), int(idx.owner_gen_off[m_id + 1])
-                        if gn1 > gn0 and len(slate_src) < C:
+                        if gn1 > gn0 and len(slate_src) < n_true_cap:
                             gn_pool = idx.owner_gen_rows[gn0:gn1]
                             pick_gn = rng.choice(gn_pool, size=min(len(gn_pool), self.n_gen_per_owner * 2), replace=False)
                             added = 0
@@ -1114,32 +1561,46 @@ class TreeCrossBatchDataset(IterableDataset):
                                     slate_src.append(5)
                                     slate_row.append(r_gn)
                                     slate_h.append(h)
+                                    slate_fid.append(0)
                                     seen_h.add(h)
                                     added += 1
-                                    if added >= self.n_gen_per_owner or len(slate_src) >= C:
+                                    if added >= self.n_gen_per_owner or len(slate_src) >= n_true_cap:
                                         break
 
-                n_extra_c = min(len(other_corpus), self.max_corpus_rivals, C - len(slate_src))
+                n_extra_c = min(len(other_corpus), self.max_corpus_rivals, max(0, n_true_cap - len(slate_src)))
                 for m_id in other_corpus[:n_extra_c].tolist():
                     h = int(idx.owner_hash[m_id])
                     if h not in seen_h:
                         slate_src.append(0)
                         slate_row.append(m_id)
                         slate_h.append(h)
+                        slate_fid.append(0)
                         seen_h.add(h)
                 d0, d1 = int(idx.grp_decoy_off[g]), int(idx.grp_decoy_off[g + 1])
-                n_need = C - len(slate_src)
-                if n_need > 0 and d1 > d0:
-                    decs = idx.grp_decoys[d0:d1]
-                    pick_d = rng.choice(decs, size=min(len(decs), n_need * 2), replace=False)
-                    for d_row in pick_d.tolist():
-                        h = int(idx.decoy_hash[d_row])
-                        if h not in seen_h:
-                            slate_src.append(1)
-                            slate_row.append(d_row)
-                            slate_h.append(h)
-                            seen_h.add(h)
-                            if len(slate_src) >= C:
+                decs_u = idx.grp_decoys[d0:d1] if d1 > d0 else np.zeros(0, dtype=np.int64)
+                _append_db_decoys(
+                    chosen_list, decs_u, n_true_cap - len(slate_src),
+                    slate_src, slate_row, slate_h, seen_h, slate_fid, 0,
+                )
+
+                used_xf_fvecs = []
+                if xf_grps_u and len(slate_src) < C:
+                    rem_slots = C - len(slate_src)
+                    for x_i, ug in enumerate(xf_grps_u):
+                        want_x = min(rem_slots, xf_caps_mo[x_i] if x_i < len(xf_caps_mo) else rem_slots)
+                        if want_x <= 0:
+                            break
+                        picked_x = _sample_mols_from_xf_group(ug, want_x, seen_h)
+                        if picked_x:
+                            fid_x = 1 + len(used_xf_fvecs)
+                            used_xf_fvecs.append(idx.xf_formula[ug])
+                            for xs, xr, xh in picked_x:
+                                slate_src.append(xs)
+                                slate_row.append(xr)
+                                slate_h.append(xh)
+                                slate_fid.append(fid_x)
+                            rem_slots = C - len(slate_src)
+                            if rem_slots <= 0:
                                 break
 
                 n_sl = len(slate_src)
@@ -1148,15 +1609,22 @@ class TreeCrossBatchDataset(IterableDataset):
                 inv_slot[slot_perm] = np.arange(n_sl, dtype=np.int64)
                 m_indices = [add_mol(slate_src[p_i], slate_row[p_i], slate_h[p_i]) for p_i in slot_perm.tolist()]
                 h_perm = [slate_h[p_i] for p_i in slot_perm.tolist()]
+                fid_perm = [slate_fid[p_i] for p_i in slot_perm.tolist()]
 
                 for k in range(K):
                     bq = u * K + k
                     cand_mol[bq, :n_sl] = m_indices
                     cand_valid[bq, :n_sl] = True
                     cand_hash[bq, :n_sl] = h_perm
+                    if cand_formula_id is not None and bag_f_vecs is not None and bag_n_f is not None:
+                        cand_formula_id[bq, :n_sl] = fid_perm
+                        bag_f_vecs[bq, 0] = fvec_u
+                        for f_k, fv in enumerate(used_xf_fvecs, start=1):
+                            bag_f_vecs[bq, f_k] = fv
+                        bag_n_f[bq] = 1 + len(used_xf_fvecs)
                     truth_slot[bq] = int(inv_slot[k])
                     truth_hash[bq] = int(slate_h[k])
-                    bag_formula[bq] = idx.grp_formula[g]
+                    bag_formula[bq] = fvec_u
 
                     owner_id = int(chosen[k])
                     sp0, sp1 = int(idx.owner_spec_off[owner_id]), int(idx.owner_spec_off[owner_id + 1])
@@ -1248,6 +1716,32 @@ class TreeCrossBatchDataset(IterableDataset):
                             br_s_valid, br_s_add, br_s_pol, br_s_ce, br_s_energy,
                         )
 
+            # Annotate extra wrong formulas (f_idx = 1..F_max-1) on mixed-formula bags (~0.2ms/batch on CPU!)
+            bag_f_ann_xf = None
+            if use_xf and bag_f_vecs is not None and bag_n_f is not None:
+                bag_f_ann_xf = np.zeros((B_q, F_max - 1, P, N_ANN), dtype=np.int16)
+                for bq in range(B_q):
+                    nf = int(bag_n_f[bq])
+                    if nf <= 1:
+                        continue
+                    for s_i in range(S):
+                        if not s_valid[bq, s_i]:
+                            continue
+                        dlt = s_deltas[bq, s_i]
+                        if np.isnan(dlt[0]):
+                            continue
+                        pos = np.flatnonzero(peak_valid[bq] & (scan_idx[bq] == s_i))
+                        if len(pos) == 0:
+                            continue
+                        mz_pos = mz[bq, pos]
+                        for fk in range(1, nf):
+                            fv = bag_f_vecs[bq, fk]
+                            if fv.sum() <= 0:
+                                continue
+                            sub_ann = np.zeros((len(pos), N_ANN), dtype=np.int16)
+                            annotate(fv, mz_pos, dlt, sub_ann)
+                            bag_f_ann_xf[bq, fk - 1, pos] = sub_ann
+
             # Build single-source-of-truth `perm_q_idx` for paired unbiased anti-prior (`src_1 = closest-pmz`, `src_2 = random`):
             # Covers 100% of single-owner groups (`u = 0..U_so-1`) plus `U_p - U_so` multi-owner groups!
             B_p = min(self.perm_queries, B_q) if (self.perm_queries > 0 and B_q > K) else 0
@@ -1255,6 +1749,7 @@ class TreeCrossBatchDataset(IterableDataset):
                 B_p = (B_p // K) * K
             perm_q_idx = None
             perm_ann = None
+            perm_f_ann = None
             if B_p > 0:
                 perm_q_idx = np.zeros((B_p,), dtype=np.int64)
                 if K >= 2 and U >= 2:
@@ -1280,24 +1775,48 @@ class TreeCrossBatchDataset(IterableDataset):
                     perm_q_idx = (np.arange(B_p, dtype=np.int64) + K) % B_q
 
                 # Bit-exact `annotate(cand_formula[bp], mz[src_q], deltas[src_q])` matching `eval.py` `table_perm` 100%!
-                perm_ann = np.zeros((B_p, P, N_ANN), dtype=np.int16)
-                for bp in range(B_p):
-                    src_q = int(perm_q_idx[bp])
-                    fvec = bag_formula[bp]
-                    if fvec.sum() <= 0:
-                        continue
-                    for s_i in range(S):
-                        if not s_valid[src_q, s_i]:
+                if use_xf and bag_f_vecs is not None and bag_n_f is not None:
+                    perm_f_ann = np.zeros((B_p, F_max, P, N_ANN), dtype=np.int16)
+                    for bp in range(B_p):
+                        src_q = int(perm_q_idx[bp])
+                        nf = int(bag_n_f[bp])
+                        for s_i in range(S):
+                            if not s_valid[src_q, s_i]:
+                                continue
+                            dlt = s_deltas[src_q, s_i]
+                            if np.isnan(dlt[0]):
+                                continue
+                            pos = np.flatnonzero(peak_valid[src_q] & (scan_idx[src_q] == s_i))
+                            if len(pos) == 0:
+                                continue
+                            mz_pos = mz[src_q, pos]
+                            for fk in range(nf):
+                                fv = bag_f_vecs[bp, fk]
+                                if fv.sum() <= 0:
+                                    continue
+                                sub_ann = np.zeros((len(pos), N_ANN), dtype=np.int16)
+                                annotate(fv, mz_pos, dlt, sub_ann)
+                                perm_f_ann[bp, fk, pos] = sub_ann
+                    perm_ann = perm_f_ann[:, 0]
+                else:
+                    perm_ann = np.zeros((B_p, P, N_ANN), dtype=np.int16)
+                    for bp in range(B_p):
+                        src_q = int(perm_q_idx[bp])
+                        fvec = bag_formula[bp]
+                        if fvec.sum() <= 0:
                             continue
-                        dlt = s_deltas[src_q, s_i]
-                        if np.isnan(dlt[0]):
-                            continue
-                        m_s = peak_valid[src_q] & (scan_idx[src_q] == s_i)
-                        pos = np.flatnonzero(m_s)
-                        if len(pos) > 0:
-                            sub_ann = np.zeros((len(pos), N_ANN), dtype=np.int16)
-                            annotate(fvec, mz[src_q, pos], dlt, sub_ann)
-                            perm_ann[bp, pos] = sub_ann
+                        for s_i in range(S):
+                            if not s_valid[src_q, s_i]:
+                                continue
+                            dlt = s_deltas[src_q, s_i]
+                            if np.isnan(dlt[0]):
+                                continue
+                            m_s = peak_valid[src_q] & (scan_idx[src_q] == s_i)
+                            pos = np.flatnonzero(m_s)
+                            if len(pos) > 0:
+                                sub_ann = np.zeros((len(pos), N_ANN), dtype=np.int16)
+                                annotate(fvec, mz[src_q, pos], dlt, sub_ann)
+                                perm_ann[bp, pos] = sub_ann
 
             # Emit lightweight molecule IDs only — GPU-resident GpuMoleculeStore gathers FP/graph/fragments on device!
             n_mols = len(mol_src_list)
@@ -1330,10 +1849,16 @@ class TreeCrossBatchDataset(IterableDataset):
                 "s_energy": s_energy,
                 "s_deltas": s_deltas,
             }
+            if cand_formula_id is not None:
+                out_host["cand_formula_id"] = cand_formula_id
+            if bag_f_ann_xf is not None:
+                out_host["bag_f_ann_xf"] = bag_f_ann_xf
             if perm_q_idx is not None:
                 out_host["perm_q_idx"] = perm_q_idx
             if perm_ann is not None:
                 out_host["perm_ann"] = perm_ann
+            if perm_f_ann is not None:
+                out_host["perm_f_ann"] = perm_f_ann
             if U_so > 0:
                 out_host["so_view_disjoint"] = so_view_disjoint
             if B_cv > 0:
@@ -1778,11 +2303,13 @@ class GpuFragmentAssembler:
             f_cuts_ref = out["f_cuts"]
             out["mol_n_frags"] = f_len_t.float()
 
-        # 1. Expand compact `ann_rec (B_q, P, ANN_BYTES)` -> `ann (B_q, P, N_ANN)` int16 (plus optional `cv_ann`)
+        # 1. Expand compact `ann_rec (B_q, P, ANN_BYTES)` -> `ann (B_q, P, N_ANN)` int16 (plus optional `bag_f_ann` & `cv_ann`)
         B_q, P = out["mz"].shape
         ann = torch.empty((B_q, P, N_ANN), dtype=torch.int16, device=dev)
         _expand(out["ann_rec"], out["bag_formula"][:, None, :], ann)
         out["ann"] = ann
+        if "bag_f_ann_xf" in out:
+            out["bag_f_ann"] = torch.cat([ann.unsqueeze(1), out.pop("bag_f_ann_xf")], dim=1)
 
         has_cv = "cv_mz" in host_batch and "cv_q_idx" in host_batch
         B_cv = int(out["cv_mz"].shape[0]) if has_cv else 0

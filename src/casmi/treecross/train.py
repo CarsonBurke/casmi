@@ -96,6 +96,11 @@ class TreeCrossTrainConfig:
     mo_mass_bin_probs: tuple[float, float, float, float] = (0.70, 0.20, 0.035, 0.065)
     so_mass_bin_probs: tuple[float, float, float, float] = (0.38, 0.32, 0.13, 0.17)
     minor_adduct_boost: float = 2.0
+    domain_rebalance: bool = False
+    tanimoto_hard_frac: float = 0.0
+    xform_cand_prob: float = 0.0
+    xform_f_max: int = 4
+    xform_tol_ppm: float = 20.0
     n_switch_per_owner: int = 2
     n_gen_per_owner: int = 1
     n_switch_so: int = 4
@@ -134,9 +139,11 @@ class TreeCrossTrainConfig:
     use_nl_pair_bias: bool = False
     use_nl_triangle: bool = False
     use_latent_ce: bool = False
+    use_yield_latent_ce: bool = False
     denoise_mode: str = "raw"
     perm_scale_norm: bool = False
     perm_sd_floor: float = 0.02
+    perm_var_cap: float = 0.0
     frag_dropout: float | None = None
     use_v4_copy_veto: bool = True
     dropout: float = 0.10
@@ -300,6 +307,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         use_nl_pair_bias=cfg.use_nl_pair_bias,
         use_nl_triangle=cfg.use_nl_triangle,
         use_latent_ce=cfg.use_latent_ce,
+        use_yield_latent_ce=cfg.use_yield_latent_ce,
         denoise_mode=cfg.denoise_mode,
         frag_dropout=0.08 if cfg.frag_dropout is None else cfg.frag_dropout,
         dropout=cfg.dropout,
@@ -324,6 +332,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             use_nl_pair_bias=mcfg.use_nl_pair_bias if resume is None else base.use_nl_pair_bias,
             use_nl_triangle=mcfg.use_nl_triangle if resume is None else base.use_nl_triangle,
             use_latent_ce=mcfg.use_latent_ce if resume is None else base.use_latent_ce,
+            use_yield_latent_ce=mcfg.use_yield_latent_ce if resume is None else base.use_yield_latent_ce,
             denoise_mode=mcfg.denoise_mode if resume is None else base.denoise_mode,
         )
     del checkpoint
@@ -343,6 +352,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             mo_mass_bin_probs=tuple(cfg.mo_mass_bin_probs) if cfg.mass_balanced else None,
             so_mass_bin_probs=tuple(cfg.so_mass_bin_probs) if cfg.mass_balanced else None,
             minor_adduct_boost=cfg.minor_adduct_boost,
+            domain_rebalance=cfg.domain_rebalance,
+            mine_hard_db_decoys=cfg.tanimoto_hard_frac > 0.0,
             use_clean_series_guard=True,
             v4_copy_scans_path=DEFAULT_V4_COPY_SCANS if cfg.use_v4_copy_veto else None,
         )
@@ -420,6 +431,10 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             cv_groups=cfg.cv_groups,
             smart_so_split=(cfg.bridge_pairs > 0 or cfg.cv_groups > 0 or cfg.view_bridge_weight > 0.0 or cfg.cv_kl_weight > 0.0),
             denoise_mode=mcfg.denoise_mode,
+            tanimoto_hard_frac=cfg.tanimoto_hard_frac,
+            xform_cand_prob=cfg.xform_cand_prob,
+            xform_f_max=cfg.xform_f_max,
+            xform_tol_ppm=cfg.xform_tol_ppm,
             seed=cfg.seed + start_step,
         )
         loader = DataLoader(
@@ -508,7 +523,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             "g_bond_pos", "g_bond", "g_mol_tok", "g_tok", "g_len", "mol_bond_adj", "mol_n_frags",
             "cand_mol", "cand_valid", "frag_code", "frag_stat", "frag_atoms", "truth_slot",
         )
-        perm_keys = ("perm_q_idx", "perm_ann", "perm_frag_code", "perm_frag_stat", "perm_frag_atoms")
+        perm_keys = ("perm_q_idx", "perm_ann", "perm_f_ann", "perm_frag_code", "perm_frag_stat", "perm_frag_atoms")
         br_keys = (
             "br_mz", "br_pmz", "br_w", "br_peak_valid", "br_scan_idx", "br_adduct", "br_polarity", "br_ce",
             "br_s_valid", "br_s_add", "br_s_pol", "br_s_ce", "br_s_energy",
@@ -531,6 +546,10 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             t_a1 = time.perf_counter()
             n_mols_real = int(batch["n_mols"])
             model_batch = {k: batch[k] for k in base_model_keys}
+            if "bag_f_ann" in batch:
+                model_batch["bag_f_ann"] = batch["bag_f_ann"]
+            if "cand_formula_id" in batch:
+                model_batch["cand_formula_id"] = batch["cand_formula_id"]
             if use_perm and "perm_q_idx" in batch:
                 for pk in perm_keys:
                     if pk in batch:
@@ -587,6 +606,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 truth_gauge_weight=cfg.truth_gauge_weight,
                 poe_weight=cfg.poe_weight,
                 perm_var_weight=cfg.perm_var_weight,
+                perm_var_cap=cfg.perm_var_cap,
                 perm_pair_weight=cfg.perm_pair_weight,
                 perm_cov_weight=cfg.perm_cov_weight,
                 perm_scale_norm=cfg.perm_scale_norm,
@@ -742,6 +762,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-single-owners", action="store_true")
     p.add_argument("--no-mass-balanced", action="store_true")
     p.add_argument("--minor-adduct-boost", type=float, default=2.0)
+    p.add_argument("--domain-rebalance", action="store_true")
+    p.add_argument("--tanimoto-hard-frac", type=float, default=0.0)
+    p.add_argument("--xform-cand-prob", type=float, default=0.0)
+    p.add_argument("--xform-f-max", type=int, default=4)
+    p.add_argument("--xform-tol-ppm", type=float, default=20.0)
     p.add_argument("--k-mem", type=int, default=2)
     p.add_argument("--cands", type=int, default=16)
     p.add_argument("--p-max", type=int, default=96)
@@ -771,9 +796,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--use-nl-pair-bias", action="store_true")
     p.add_argument("--use-nl-triangle", action="store_true")
     p.add_argument("--use-latent-ce", action="store_true")
+    p.add_argument("--use-yield-latent-ce", action="store_true")
     p.add_argument("--denoise-mode", type=str, default="raw")
     p.add_argument("--perm-scale-norm", action="store_true")
     p.add_argument("--perm-sd-floor", type=float, default=0.02)
+    p.add_argument("--perm-var-cap", type=float, default=0.0)
     p.add_argument("--ce-dropout", type=float, default=0.50)
     p.add_argument("--mo-mass-probs", type=str, default="0.70,0.20,0.035,0.065")
     p.add_argument("--so-mass-probs", type=str, default="0.38,0.32,0.13,0.17")
@@ -837,6 +864,11 @@ def main(argv: list[str] | None = None) -> None:
         include_single_owners=not args.no_single_owners,
         mass_balanced=not args.no_mass_balanced,
         minor_adduct_boost=args.minor_adduct_boost,
+        domain_rebalance=args.domain_rebalance,
+        tanimoto_hard_frac=args.tanimoto_hard_frac,
+        xform_cand_prob=args.xform_cand_prob,
+        xform_f_max=args.xform_f_max,
+        xform_tol_ppm=args.xform_tol_ppm,
         k_mem=args.k_mem,
         cands=args.cands,
         p_max=args.p_max,
@@ -865,9 +897,11 @@ def main(argv: list[str] | None = None) -> None:
         use_nl_pair_bias=args.use_nl_pair_bias,
         use_nl_triangle=args.use_nl_triangle,
         use_latent_ce=args.use_latent_ce,
+        use_yield_latent_ce=args.use_yield_latent_ce,
         denoise_mode=args.denoise_mode,
         perm_scale_norm=args.perm_scale_norm,
         perm_sd_floor=args.perm_sd_floor,
+        perm_var_cap=args.perm_var_cap,
         ce_dropout=args.ce_dropout,
         mo_mass_bin_probs=tuple(float(x) for x in args.mo_mass_probs.split(",")),
         so_mass_bin_probs=tuple(float(x) for x in args.so_mass_probs.split(",")),

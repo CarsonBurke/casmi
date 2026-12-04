@@ -383,6 +383,7 @@ def evaluate_treecross_view(
         batch["frag_stat"],
         batch["frag_atoms"],
         cand_formula_id=cand_formula_id,
+        ce_hat=ce_hat,
         disable_tree_bias=disable_tree_bias,
         disable_mist_bias=disable_mist_bias,
         checkpoint_layers=False,
