@@ -1989,8 +1989,24 @@ def check_commit_stub_locks(
     return True, {"test_sha256": obs_test_sha, "sample_sha256": obs_sample_sha}
 
 
+def _should_stub_hash_file(rel: str, obs_sz: int, max_hash_bytes: int) -> bool:
+    """Hash only high-leverage control/entrypoint files during <60s commit-stub preflight.
+
+    Cold Kaggle gcsfuse takes ~80-100ms per open()+read() RPC, so hashing all ~655 small `.py` files
+    burned 47-61s and tripped SIGALRM(60) on kernel v6. Full scoring reruns still SHA-256 verify 100%
+    of manifest files during `localize()`, while commit-stub verifies exact membership + byte size for
+    all files and full SHA-256 for control headers, bundle configs, and entrypoints (~5 RPCs, <1s).
+    """
+    if obs_sz > max_hash_bytes:
+        return False
+    return (
+        rel in {"casmi-v10-release.json", "casmi-writer.json", "w1.py", "scripts/v10_release/run_v10_stage.py"}
+        or rel.startswith("configs/")
+    )
+
+
 def _stat_verify_manifest(root: Path, what: str, *, max_hash_bytes: int = STUB_SMALL_HASH_MAX_BYTES) -> int:
-    """Verify exact manifest membership, byte sizes, SHA-256 metadata, and small-file digests (`<= max_hash_bytes`)."""
+    """Verify exact manifest membership, byte sizes, SHA-256 metadata, and control-file digests."""
     manifest_p = root / "casmi-release.json"
     if not manifest_p.is_file():
         raise FileNotFoundError(f"commit_stub preflight: {what} missing casmi-release.json under {root}")
@@ -2024,7 +2040,7 @@ def _stat_verify_manifest(root: Path, what: str, *, max_hash_bytes: int = STUB_S
         if obs_sz != exp_sz:
             size_bad.append(f"{rel} (got {obs_sz}, expected {exp_sz})")
             continue
-        if obs_sz <= max_hash_bytes:
+        if _should_stub_hash_file(rel, obs_sz, max_hash_bytes):
             with fp.open("rb") as fh:
                 obs_sha = hashlib.file_digest(fh, "sha256").hexdigest()
             if obs_sha != str(entry["sha256"]).lower():
