@@ -252,12 +252,14 @@ def test_bag_f_ann_exact_equivalence_to_4d_and_3d() -> None:
     ann_4d = bag_f_mix.gather(1, fid_mix[:, :, None, None].expand(B_q, C, P, N_ANN))
     b_compact = dict(batch, cand_formula_id=fid_mix, bag_f_ann=bag_f_mix)
     b_4d = dict(batch, ann=ann_4d, cand_formula_id=fid_mix)
-    # Disable dead_scan_veto on 3D vs 4D comparison since 3D uses ann[:, 0] while 4D skips veto
-    model.cfg.use_dead_scan_veto = False
+    # With formula-label-blind _apply_dead_scan_veto, compact bag_f_ann must match 4D ann EVEN with veto enabled!
+    assert model.cfg.use_dead_scan_veto is True
     with torch.no_grad():
         o_comp = model(b_compact)
         o_4d = model(b_4d)
     assert torch.allclose(o_comp.score, o_4d.score, atol=1e-5, rtol=1e-5)
+    assert o_comp.ce_hat is not None and o_4d.ce_hat is not None
+    assert torch.allclose(o_comp.ce_hat, o_4d.ce_hat, atol=1e-6, rtol=1e-6)
 
 
 def test_mixed_formula_loss_and_perm_var_cap_no_tie_dust() -> None:
@@ -367,3 +369,418 @@ def test_exchangeable_formula_caps_zero_singleton_shortcut() -> None:
         mo_t.append(tc)
         mo_w.extend(wc)
     assert abs(float(np.mean(mo_t)) - float(np.mean(mo_w))) < 0.25
+
+    # P1-1 shared availability bound: C=4, wrong pool=1 -> shared_max=1 -> strictly (1, [1]), zero leak!
+    for _ in range(200):
+        tc, wc = _sample_exchangeable_formula_caps(rng, total_slots=4, n_wrong=1, min_per_formula=1, max_per_formula=1)
+        assert (tc, wc) == (1, [1])
+
+    # Bounded DP (n_f=4, C=16, max_per_formula=5): exact symmetry across all realized sizes
+    t_cnt = np.zeros(6, dtype=np.int64)
+    a_cnt = np.zeros(6, dtype=np.int64)
+    for _ in range(6000):
+        tc, wc = _sample_exchangeable_formula_caps(rng, total_slots=16, n_wrong=3, min_per_formula=1, max_per_formula=5)
+        assert 1 <= tc <= 5 and all(1 <= x <= 5 for x in wc) and tc + sum(wc) == 16
+        t_cnt[tc] += 1
+        a_cnt[tc] += 1
+        for x in wc:
+            a_cnt[x] += 1
+    for s in range(1, 6):
+        assert a_cnt[s] > 100
+        assert abs(t_cnt[s] / a_cnt[s] - 0.25) < 0.025
+
+    # P1-2: infeasible inputs must strictly raise ValueError
+    import pytest
+
+    with pytest.raises(ValueError):
+        _sample_exchangeable_formula_caps(rng, total_slots=4, n_wrong=4, min_per_formula=1)
+    with pytest.raises(ValueError):
+        _sample_exchangeable_formula_caps(rng, total_slots=4, n_wrong=2, min_per_formula=2)
+    with pytest.raises(ValueError):
+        _sample_exchangeable_formula_caps(rng, total_slots=8, n_wrong=1, min_per_formula=3, max_per_formula=2)
+    with pytest.raises(ValueError):
+        _sample_exchangeable_formula_caps(rng, total_slots=8, n_wrong=1, min_per_formula=0)
+
+
+def test_emitted_mixed_slates_marginal_invariance_and_zero_perm_collision() -> None:
+    """End-to-end check on emitted TreeCrossBatchDataset batches: P1-1 marginal invariance, P1-2 cap, P1-4 zero collision."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from casmi.inverse.annotate import N_ELEMENTS
+    from casmi.inverse.store import ANN_BYTES
+    from casmi.treecross.data import CorpusIndex, TreeCrossBatchDataset
+
+    # Build a tiny synthetic CorpusIndex with deliberately ASYMMETRIC pool sizes (1, 2, 3, 10)
+    # all within 20 ppm (same nominal mass via C/H/N/O swaps)
+    n_mo = 4
+    n_so = 4
+    n_corpus = n_mo * 2 + n_so  # 12 owners
+    grp_owner_off = np.array([0, 2, 4, 6, 8], dtype=np.int64)
+    grp_owners = np.arange(8, dtype=np.int64)
+    # Deliberately asymmetric DB decoy counts per MO group: [8, 0, 1, 8]
+    grp_decoy_off = np.array([0, 8, 8, 9, 17], dtype=np.int64)
+    grp_decoys = np.arange(17, dtype=np.int64)
+    # 4 MO + 4 SO formulas all with near-identical mass (~300 Da, within 0.004 Da)
+    base_f = np.zeros((n_mo + n_so, N_ELEMENTS), dtype=np.int16)
+    # Use small variations of C/H/N/O all within 0.005 Da mass window (floor tol is 0.005 Da!)
+    for i in range(n_mo + n_so):
+        base_f[i, 0] = 15  # C
+        base_f[i, 1] = 20 + i  # distinct formulas
+    grp_formula = base_f[:n_mo].copy()
+    so_formula = base_f[n_mo:].copy()
+    # Set xf_mass_sorted artificially identical so all 8 formulas are 20ppm neighbors!
+    xf_formula = np.vstack([grp_formula, so_formula])
+    xf_is_mo = np.array([True] * n_mo + [False] * n_so, dtype=np.bool_)
+    xf_local_id = np.array(list(range(n_mo)) + list(range(n_so)), dtype=np.int32)
+    xf_order = np.arange(n_mo + n_so, dtype=np.int32)
+    xf_mass_sorted = np.full(n_mo + n_so, 300.0, dtype=np.float64)
+
+    so_owners = np.arange(8, 12, dtype=np.int64)
+    # Deliberately asymmetric SO decoy counts: [0, 0, 1, 8] -> pool sizes [1, 1, 2, 9]!
+    so_decoy_off = np.array([0, 0, 0, 1, 9], dtype=np.int64)
+    so_decoys = np.arange(17, 26, dtype=np.int64)
+
+    n_sp = n_corpus * 2
+    owner_spec_off = np.arange(0, n_sp + 1, 2, dtype=np.int64)
+    owner_spec_rows = np.arange(n_sp, dtype=np.int64)
+    empty_off = np.zeros(n_corpus + 1, dtype=np.int64)
+    empty_arr = np.zeros(0, dtype=np.int64)
+
+    idx = CorpusIndex(
+        grp_owner_off=grp_owner_off,
+        grp_owners=grp_owners,
+        grp_decoy_off=grp_decoy_off,
+        grp_decoys=grp_decoys,
+        grp_formula=grp_formula,
+        grp_weights=np.full(n_mo, 1.0 / n_mo, dtype=np.float64),
+        owner_spec_off=owner_spec_off,
+        owner_spec_rows=owner_spec_rows,
+        owner_hash=np.arange(1000, 1000 + n_corpus, dtype=np.int64),
+        owner_weight=np.ones(n_corpus, dtype=np.float64),
+        decoy_hash=np.arange(2000, 2030, dtype=np.int64),
+        owner_sw_off=empty_off,
+        owner_sw_rows=empty_arr,
+        sw_hash=empty_arr,
+        owner_gen_off=empty_off,
+        owner_gen_rows=empty_arr,
+        gen_hash=empty_arr,
+        sp_precursor_mz=np.full(n_sp, 301.0, dtype=np.float64),
+        sp_adduct_id=np.zeros(n_sp, dtype=np.int32),
+        sp_polarity=np.ones(n_sp, dtype=np.int8),
+        sp_ce=np.full((n_sp, MAX_CE_VALUES), 30.0, dtype=np.float32),
+        adduct_deltas=np.array([[1.007276, 0.0]], dtype=np.float64),
+        receipt={},
+        so_owners=so_owners,
+        so_decoy_off=so_decoy_off,
+        so_decoys=so_decoys,
+        so_formula=so_formula,
+        so_weights=np.full(n_so, 1.0 / n_so, dtype=np.float64),
+        sp_charge=np.ones(n_sp, dtype=np.int8),
+        xf_formula=xf_formula,
+        xf_is_mo=xf_is_mo,
+        xf_local_id=xf_local_id,
+        xf_order=xf_order,
+        xf_mass_sorted=xf_mass_sorted,
+    )
+
+    stub_sp = SimpleNamespace(
+        peak_off=np.arange(0, n_sp * 4 + 1, 4, dtype=np.int64),
+        mz=np.tile(np.array([100.0, 150.0, 200.0, 250.0], dtype=np.float64), n_sp),
+        inten=np.tile(np.array([0.5, 0.4, 0.3, 0.2], dtype=np.float32), n_sp),
+        ann=np.zeros((n_sp * 4, ANN_BYTES), dtype=np.uint8),
+    )
+
+    class _StubDS(TreeCrossBatchDataset):
+        def _open_stores(self):
+            return stub_sp
+
+    # 1. Verify P1-2: C=5, K=2, xform_f_max=4 -> F_mix = floor(5/2) = 2 (never >2 formulas!)
+    ds = _StubDS(
+        idx,
+        u_groups=4,
+        u_single_owner=2,
+        k_mem=2,
+        cands=5,
+        p_max=12,
+        s_max=2,
+        a_max=8,
+        perm_queries=8,
+        xform_cand_prob=1.0,
+        xform_f_max=4,
+        xform_tol_ppm=1e6,
+        seed=123,
+    )
+    it = iter(ds)
+    true_by_sz: dict[int, int] = {}
+    tot_by_sz: dict[int, int] = {}
+    for _ in range(300):
+        b = next(it)
+        fid = b["cand_formula_id"]
+        cv = b["cand_valid"]
+        ts = b["truth_slot"]
+        th = b["truth_hash"]
+        ch = b["cand_hash"]
+        is_mo = b["group_is_mo"]
+        # P1-4: check zero collision on every valid perm row!
+        pq = b["perm_q_idx"]
+        pv = b["perm_valid"]
+        for bp in range(len(pq)):
+            if pv[bp]:
+                donor_h = int(th[pq[bp]])
+                assert donor_h not in set(ch[bp, cv[bp]].tolist())
+        # Check every group (u=0..3, query k=0)
+        for u in range(4):
+            bq = u * 2
+            v_fids = fid[bq, cv[bq]]
+            uniq, cnts = np.unique(v_fids, return_counts=True)
+            assert len(uniq) <= 2, f"Violated floor(C/K)=2: got {len(uniq)} formulas"
+            if len(uniq) >= 2:
+                if is_mo[u]:
+                    assert all(c >= 2 for c in cnts), f"MO bag has formula < K=2: {cnts}"
+                tfid = int(fid[bq, ts[bq]])
+                for f_val, sz in zip(uniq.tolist(), cnts.tolist(), strict=True):
+                    tot_by_sz[sz] = tot_by_sz.get(sz, 0) + 1
+                    if f_val == tfid:
+                        true_by_sz[sz] = true_by_sz.get(sz, 0) + 1
+
+    assert len(tot_by_sz) >= 2
+    for sz, n_tot in tot_by_sz.items():
+        if n_tot >= 80:
+            rate = true_by_sz.get(sz, 0) / n_tot
+            assert abs(rate - 0.5) < 0.06, f"Realized size {sz} leaks label: P(true|size={sz})={rate:.3f} (n={n_tot})"
+
+
+def test_dead_scan_veto_formula_label_blind_and_permutation_invariant() -> None:
+    """P1-3 + P2-1: mixed-slate dead-scan veto & TTA ignore batch['ann'] and are formula-order invariant."""
+    torch.manual_seed(11)
+    cfg = _tiny_cfg(use_dead_scan_veto=True, use_yield_latent_ce=True)
+    model = TreeCrossFormer(cfg).eval()
+    batch = _tiny_batch(B_q=2, C=6, P=12, S=3)
+    B_q, P = 2, 12
+    F_max = 3
+    fid = torch.tensor([[0, 0, 1, 1, 2, 2], [0, 1, 1, 2, 2, 0]], dtype=torch.long)
+    bag_f_ann = torch.zeros((B_q, F_max, P, N_ANN), dtype=torch.int16)
+    # Scan 0 (peaks 0,3,6,9): matched ONLY by formula 1 (not formula 0!)
+    # Scan 1 (peaks 1,4,7,10): matched ONLY by formula 0
+    # Scan 2 (peaks 2,5,8,11): matched by NONE (truly dead!)
+    s0_pk = batch["scan_idx"][0] == 0
+    s1_pk = batch["scan_idx"][0] == 1
+    bag_f_ann[:, 0, s1_pk, A_MATCHED] = 1
+    bag_f_ann[:, 0, s1_pk, 0] = 6
+    bag_f_ann[:, 1, s0_pk, A_MATCHED] = 1
+    bag_f_ann[:, 1, s0_pk, 0] = 5
+    bag_f_ann[:, 2, s1_pk, A_MATCHED] = 1
+    bag_f_ann[:, 2, s1_pk, 3] = 2
+
+    b_a = dict(batch, cand_formula_id=fid, bag_f_ann=bag_f_ann, ann=bag_f_ann[:, 0].clone())
+    # Corrupt batch["ann"] completely (all zeros): must have 0.0 ULP effect on score & ce_hat!
+    b_corrupt_ann = dict(b_a, ann=torch.zeros_like(batch["ann"]))
+
+    # Permute formula IDs: 0->2, 1->0, 2->1
+    perm_f = torch.tensor([1, 2, 0], dtype=torch.long)  # new_bag[:, new_id] = old_bag[:, perm_f[new_id]]
+    inv_perm_f = torch.tensor([2, 0, 1], dtype=torch.long)
+    b_perm = dict(
+        b_a,
+        cand_formula_id=inv_perm_f[fid],
+        bag_f_ann=bag_f_ann[:, perm_f],
+        ann=torch.zeros_like(batch["ann"]),
+    )
+
+    with torch.no_grad():
+        oa = model(b_a)
+        oc = model(b_corrupt_ann)
+        op = model(b_perm)
+    assert torch.equal(oa.score, oc.score), "Mixed-slate forward must ignore batch['ann'] when bag_f_ann is provided"
+    assert oa.ce_hat is not None and oc.ce_hat is not None and op.ce_hat is not None
+    assert torch.equal(oa.ce_hat, oc.ce_hat)
+    assert torch.allclose(oa.score, op.score, atol=1e-5, rtol=1e-5)
+    assert torch.allclose(oa.ce_hat, op.ce_hat, atol=1e-6, rtol=1e-6)
+
+    # P2-1: TTA stock view must match model.forward on compact mixed slate AND be formula-order invariant!
+    mc_a = encode_treecross_molecules(model, b_a)
+    mc_p = encode_treecross_molecules(model, b_perm)
+    sc_tta_a, _, _ = evaluate_treecross_view(model, mc_a, b_a, TreeCrossViewSpec(name="stock"))
+    sc_tta_p, _, _ = evaluate_treecross_view(model, mc_p, b_perm, TreeCrossViewSpec(name="stock"))
+    assert torch.allclose(oa.score, sc_tta_a, atol=1e-5, rtol=1e-5)
+    assert torch.allclose(sc_tta_a, sc_tta_p, atol=1e-5, rtol=1e-5)
+
+    # Also verify veto_dead TTA view is formula-order invariant
+    sc_v_a, _, _ = evaluate_treecross_view(model, mc_a, b_a, TreeCrossViewSpec(name="veto_dead", veto_dead_scans=True))
+    sc_v_p, _, _ = evaluate_treecross_view(model, mc_p, b_perm, TreeCrossViewSpec(name="veto_dead", veto_dead_scans=True))
+    assert torch.allclose(sc_v_a, sc_v_p, atol=1e-5, rtol=1e-5)
+
+
+def test_cross_view_uses_mixed_annotations_and_latent_ce() -> None:
+    """P2-1: cross-view scoring must use cv_bag_f_ann and view-specific ce_hat (matching direct forward)."""
+    torch.manual_seed(13)
+    cfg = _tiny_cfg(use_dead_scan_veto=True, use_yield_latent_ce=True)
+    model = TreeCrossFormer(cfg).eval()
+    with torch.no_grad():
+        assert model.peak_coord_latent_ce is not None
+        model.peak_coord_latent_ce.weight.fill_(0.35)
+    b = _tiny_batch(B_q=4, C=6, P=12, S=3)
+    fid = torch.tensor([[0, 0, 1, 1, 2, 2]] * 4, dtype=torch.long)
+    bag_f = torch.zeros((4, 3, 12, N_ANN), dtype=torch.int16)
+    bag_f[:, 0] = b["ann"]
+    bag_f[:, 1, :5, A_MATCHED] = 1
+    bag_f[:, 1, :5, 0] = 4
+    bag_f[:, 2, 3:8, A_MATCHED] = 1
+    bag_f[:, 2, 3:8, 2] = 3
+    b["cand_formula_id"] = fid
+    b["bag_f_ann"] = bag_f
+
+    # Attach cross-view keys identical to queries 0..1
+    cv_idx = torch.tensor([0, 1], dtype=torch.long)
+    b_cv = dict(b)
+    b_cv["cv_q_idx"] = cv_idx
+    b_cv["cv_bag_f_ann"] = bag_f[:2].clone()
+    for k in ("mz", "pmz", "w", "peak_valid", "scan_idx", "adduct", "polarity", "ce",
+              "s_valid", "s_add", "s_pol", "s_ce", "s_energy", "ann",
+              "frag_code", "frag_stat", "frag_atoms"):
+        b_cv[f"cv_{k}"] = b[k][:2].clone()
+
+    with torch.no_grad():
+        out = model(b_cv)
+    assert out.score_cv is not None
+    assert torch.allclose(out.score[:2], out.score_cv, atol=1e-5, rtol=1e-5)
+
+
+def test_latent_ce_nan_safety_and_yield_intensity_independence() -> None:
+    """P2-2: NaN inputs never poison ce_hat/score/yield; YieldHead is intensity-free on known CE & detaches ce_hat."""
+    import numpy as np
+
+    from casmi.treecross.data import _scan_energy_features
+
+    # 1. _scan_energy_features sanitizes NaN/Inf cleanly
+    e_nan = _scan_energy_features(np.array([100.0, np.nan, 200.0]), np.array([np.nan, 0.5, np.inf]), float("nan"))
+    assert np.isfinite(e_nan).all()
+
+    # 2. estimate_latent_ce & zero-init peak_coord_latent_ce never emit NaNs even when s_energy/pmz have NaN
+    torch.manual_seed(17)
+    cfg = _tiny_cfg(use_yield_latent_ce=True)
+    model = TreeCrossFormer(cfg).eval()
+    b = _tiny_batch(B_q=2, C=4)
+    b_nan = {k: (v.clone() if torch.is_tensor(v) else v) for k, v in b.items()}
+    b_nan["s_energy"][:, 2, :] = float("nan")
+    b_nan["s_valid"][:, 2] = False
+    b_nan["s_energy"][0, 0, 1] = float("nan")
+    with torch.no_grad():
+        out_nan = model(b_nan)
+    assert out_nan.ce_hat is not None and torch.isfinite(out_nan.ce_hat).all()
+    assert torch.isfinite(out_nan.score).all()
+    assert out_nan.yield_logits is not None and torch.isfinite(out_nan.yield_logits).all()
+
+    # 3. On known-CE scans, YieldHead is 0.0 ULP invariant to observed intensities w / s_energy
+    with torch.no_grad():
+        assert model.peak_coord_latent_ce is not None
+        model.peak_coord_latent_ce.weight.fill_(0.5)
+    b_known = {k: (v.clone() if torch.is_tensor(v) else v) for k, v in b.items()}
+    b_known["ce"].fill_(30.0)
+    b_known["s_ce"].fill_(30.0)
+    b_known_w = {k: (v.clone() if torch.is_tensor(v) else v) for k, v in b_known.items()}
+    b_known_w["w"] = b_known["w"].flip(-1)
+    b_known_w["s_energy"] = b_known["s_energy"] * 0.25 + 0.5
+    with torch.no_grad():
+        y1 = model(b_known).yield_logits
+        y2 = model(b_known_w).yield_logits
+    assert y1 is not None and y2 is not None
+    assert torch.equal(y1, y2), "Known-CE YieldHead must be 0.0 ULP intensity-free!"
+
+    # 4. On Zero-CE scans, yield loss must NOT backprop into latent_ce_est, while updating peak_coord_latent_ce
+    model.train()
+    model.zero_grad(set_to_none=True)
+    out_z = model(b)
+    assert out_z.yield_logits is not None
+    out_z.yield_logits.square().mean().backward()
+    assert model.peak_coord_latent_ce.weight.grad is not None
+    assert float(model.peak_coord_latent_ce.weight.grad.abs().sum()) > 0.0
+    assert model.spec.latent_ce_est is not None
+    for p in model.spec.latent_ce_est.parameters():
+        assert p.grad is None or float(p.grad.abs().max()) == 0.0
+
+
+def test_swapguard_masks_colliding_donors_and_legacy_eps_parity() -> None:
+    """P1-4 + P2-3: colliding SwapGuard donors are masked out cleanly; uncapped perm_scale_norm keeps 1e-8 parity."""
+    torch.manual_seed(19)
+    B_q, C, d_e = 4, 6, 16
+    score = torch.randn((B_q, C), requires_grad=True)
+    score_perm = torch.randn((B_q, C), requires_grad=True)
+    poe = torch.zeros((B_q, C), requires_grad=True)
+    z_spec = torch.nn.functional.normalize(torch.randn((B_q, d_e)), dim=-1)
+    z_mol = torch.nn.functional.normalize(torch.randn((B_q * C, d_e)), dim=-1)
+    out = TreeCrossOut(
+        score=score, poe_bias=poe, z_spec=z_spec, z_mol=z_mol,
+        log_tau_bi=torch.tensor(2.0), score_perm=score_perm,
+    )
+    cand_hash = torch.arange(100, 100 + B_q * C).view(B_q, C)
+    truth_hash = cand_hash[:, 0].clone()
+    # Force group 0's slate to contain group 1's truth hashes (colliding donors!)
+    cand_hash[0, 4] = truth_hash[2]
+    cand_hash[0, 5] = truth_hash[3]
+    cand_hash[1, 4] = truth_hash[2]
+    cand_hash[1, 5] = truth_hash[3]
+    batch = {
+        "cand_valid": torch.ones((B_q, C), dtype=torch.bool),
+        "cand_mol": torch.arange(B_q * C).view(B_q, C),
+        "cand_hash": cand_hash,
+        "truth_slot": torch.zeros((B_q,), dtype=torch.long),
+        "truth_hash": truth_hash,
+        "group_is_mo": torch.tensor([False, False], dtype=torch.bool),
+        "perm_q_idx": torch.tensor([2, 3, 0, 1], dtype=torch.long),
+        "peak_valid": torch.ones((B_q, 8), dtype=torch.bool),
+        "pmz": torch.full((B_q, 8), 300.0),
+    }
+    loss_out = compute_treecross_loss(
+        out, batch, u_groups=2, k_mem=2,
+        perm_var_cap=0.0, perm_scale_norm=True, perm_sd_floor=0.02,
+        yield_kl_weight=0.0, yield_quartet_weight=0.0, aux_peak_weight=0.0,
+    )
+    assert torch.isfinite(loss_out.total)
+    loss_out.total.backward()
+    assert score_perm.grad is not None
+    # Group 0 (rows 0, 1) collided with donors 2, 3 -> MUST receive zero perm gradient!
+    assert float(score_perm.grad[:2].abs().max()) == 0.0
+    # Group 1 (rows 2, 3) had clean donors 0, 1 -> MUST receive nonzero perm gradient!
+    assert float(score_perm.grad[2:].abs().sum()) > 0.0
+
+
+def test_hard_mining_uses_full_fp_dim_and_counts() -> None:
+    """P2-4: _mine_tanimoto_hard_decoys must use indices >= 4096 and respect fp_val counts."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from casmi.treecross.data import _mine_tanimoto_hard_decoys
+
+    # Owner 0 has features ONLY at idx >= 4096 (5000: count=4, 6500: count=2)
+    m0 = SimpleNamespace(
+        rows=np.array([0], dtype=np.int64),
+        fp_off=np.array([0, 2], dtype=np.int64),
+        fp_idx=np.array([5000, 6500], dtype=np.int16),
+        fp_val=np.array([4, 2], dtype=np.uint8),
+    )
+    # Decoy 0: matches idx 5000 with count=1 only (Ruzicka = 1 / 6 = 0.167)
+    # Decoy 1: matches idx 5000 (count=4) and 6500 (count=2) exact (Ruzicka = 6 / 6 = 1.0)
+    # Decoy 2: matches idx 5000 (count=3) and 6500 (count=1) (Ruzicka = 4 / 6 = 0.667)
+    m1 = SimpleNamespace(
+        rows=np.array([0, 1, 2], dtype=np.int64),
+        fp_off=np.array([0, 1, 3, 5], dtype=np.int64),
+        fp_idx=np.array([5000, 5000, 6500, 5000, 6500], dtype=np.int16),
+        fp_val=np.array([1, 4, 2, 3, 1], dtype=np.uint8),
+    )
+    out = _mine_tanimoto_hard_decoys(
+        m0,
+        m1,
+        n_corpus=1,
+        grp_owner_off=np.array([0, 1], dtype=np.int64),
+        grp_owners=np.array([0], dtype=np.int64),
+        grp_decoy_off=np.array([0, 3], dtype=np.int64),
+        grp_decoys=np.array([0, 1, 2], dtype=np.int64),
+        so_owners=np.zeros(0, dtype=np.int64),
+        so_decoy_off=np.zeros(1, dtype=np.int64),
+        so_decoys=np.zeros(0, dtype=np.int64),
+        k_hard=3,
+    )
+    assert out[0].tolist() == [1, 2, 0]
