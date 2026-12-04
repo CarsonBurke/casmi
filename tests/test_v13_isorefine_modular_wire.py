@@ -516,3 +516,181 @@ def test_build_release_gate_and_commit_stub_for_isorefine_and_modular_np(
             catalogue_attached=False,
             out_dir=tmp_path / "stub_out_fail",
         )
+
+
+def test_v13_writer_trunk_resolution_and_union_specgen_score_preservation(run_stage_mod) -> None:
+    """Trunk resolver picks data10x_v1 over v26_physics[0], and union preserves SpecGen v4 score & source."""
+    ckpts = [
+        Path("runs/specuni/v26_physics_sev2_pf3/ema_stage2b.pt"),
+        Path("runs/specuni/data10x_v1_sev2_pf3/ema_stage2b.pt"),
+        Path("runs/specuni/v25_freshtrunk_sev2_pf3/ema_stage2b.pt"),
+    ]
+    resolved = run_stage_mod._resolve_writer_trunk_ckpt(ckpts, None)
+    assert "data10x_v1_sev2_pf3" in str(resolved)
+    explicit = Path("runs/specuni/custom/ema_stage2b.pt")
+    assert run_stage_mod._resolve_writer_trunk_ckpt(ckpts, explicit) == explicit
+
+    # SpecGen v4 emits `a`/`specgen_score` + `specgen_source` (not `w_score`/`source`); union must preserve both!
+    sg_df = pl.DataFrame(
+        {
+            "qid": [7],
+            "smiles": ["CCO"],
+            "ik14": ["LFQSCWFLJHTTHZ"],
+            "metric_key": ["LFQSCWFLJHTTHZ"],
+            "formula": ["C2H6O"],
+            "a": [-1.25],
+            "specgen_score": [-1.25],
+            "specgen_source": ["specgen_v4"],
+            "w_rank": [1],
+            "fh_rank": [1],
+            "fh_prob": [0.9],
+            "fh_logp": [-0.1],
+        }
+    )
+    ir_df = pl.DataFrame(
+        {
+            "qid": [7],
+            "smiles": ["CCC"],
+            "ik14": ["ATUOYWHBWRKTHZ"],
+            "metric_key": ["ATUOYWHBWRKTHZ"],
+            "formula": ["C3H8"],
+            "w_score": [-0.75],
+            "w_rank": [1],
+            "fh_rank": [1],
+            "fh_prob": [0.9],
+            "fh_logp": [-0.1],
+            "source": ["isorefine_v2"],
+        }
+    )
+    unioned, _ = union_pass2_written_candidates([ir_df, sg_df], max_per_qid=16, workers=1)
+    by_src = {r["source"]: r["w_score"] for r in unioned.iter_rows(named=True)}
+    assert by_src["isorefine_v2"] == pytest.approx(-0.75)
+    assert by_src["specgen_v4"] == pytest.approx(-1.25)
+
+
+def test_select_v10_native_slate_member_rank_s2_and_strips_s2() -> None:
+    """member_rank_col='s2' ranks DB members by s2 and edits/written by release, stripping s2 when keep_s2=False."""
+    from casmi.v10_native.serve import select_v10_native_slate
+
+    slots = pl.DataFrame(
+        {
+            "qid": [1, 1, 1, 1, 1],
+            "ik14": ["M_LOWS2_HIREL0", "M_HIS2_LOREL00", "E_HIREL0000000", "E_LOREL0000000", "W_ONLY00000000"],
+            "smiles": ["C", "CC", "CCC", "CCCC", "CCCCC"],
+            "member": [True, True, False, False, False],
+            "written": [False, False, False, False, True],
+            "generated": [False, False, True, True, True],
+            "release": [10.0, 1.0, 9.0, 2.0, 5.0],
+            "s2": [0.1, 9.9, 1.0, 9.9, None],
+        }
+    )
+    sel_s2, _ = select_v10_native_slate(
+        slots, k=3, k_member=1, k_edit=1, k_written=1, member_rank_col="s2", keep_s2=False, workers=1
+    )
+    assert "s2" not in sel_s2.columns
+    chosen = set(sel_s2["ik14"].to_list())
+    assert chosen == {"M_HIS2_LOREL00", "E_HIREL0000000", "W_ONLY00000000"}
+
+    sel_rel, _ = select_v10_native_slate(
+        slots, k=3, k_member=1, k_edit=1, k_written=1, member_rank_col="release", keep_s2=False, workers=1
+    )
+    assert set(sel_rel["ik14"].to_list()) == {"M_LOWS2_HIREL0", "E_HIREL0000000", "W_ONLY00000000"}
+
+
+def test_decode_isorefine_v2_forwards_autocast_dtype() -> None:
+    """Verify decode_isorefine_v2_blind passes explicit fp32 & autocast_dtype into GuidedDecodeWorkspace."""
+    import inspect
+
+    from casmi.v10_native.specgen_serve import decode_isorefine_v2_blind
+
+    src = inspect.getsource(decode_isorefine_v2_blind)
+    assert "autocast_dtype=amp_dt" in src
+    assert "fp32=(amp_dt is None)" in src
+    assert "peak_vram_gib" in src
+
+
+def test_run_v10_stage_pack_used_scans_only_and_pass2_guards(run_stage_mod, tmp_path: Path) -> None:
+    """Verify _pack_query_spectra_for_v10 packs only referenced scans and Pass-2 guards stay intact."""
+    import inspect
+
+    # Build a synthetic SpectrumStore with 5 scans, but queries only reference scan 2!
+    store_dir = tmp_path / "spectra_store"
+    store_dir.mkdir()
+    (store_dir / "adducts.txt").write_text("[M+H]+")
+    np.save(store_dir / "mz.npy", np.array([100.0, 200.0, 150.0, 250.0, 300.0], dtype=np.float64))
+    np.save(store_dir / "intensity.npy", np.array([1.0, 0.5, 1.0, 0.8, 1.0], dtype=np.float32))
+    np.save(store_dir / "peak_off.npy", np.array([0, 1, 2, 3, 4, 5], dtype=np.int64))
+    np.save(store_dir / "ce.npy", np.array([10.0, 20.0, 30.0, 40.0, 50.0], dtype=np.float32))
+    pl.DataFrame(
+        {
+            "mol_id": [0, 1, 2, 3, 4],
+            "adduct_id": [0, 0, 0, 0, 0],
+            "precursor_mz": [101.0, 201.0, 151.0, 251.0, 301.0],
+            "lib_id": [0, 0, 0, 0, 0],
+            "domain_id": [0, 0, 0, 0, 0],
+            "high_res": [1, 1, 1, 1, 1],
+        }
+    ).write_parquet(store_dir / "meta.parquet")
+
+    q_path = tmp_path / "queries.parquet"
+    pl.DataFrame(
+        {
+            "qid": [42],
+            "spectra": [[2]],
+            "precursor_mz": [151.0],
+            "adduct": ["[M+H]+"],
+        }
+    ).write_parquet(q_path)
+    out_pack = tmp_path / "packed"
+    packed_q = run_stage_mod._pack_query_spectra_for_v10(q_path, store_dir, out_pack, max_scans=16)
+    assert packed_q["spectra"].to_list() == [[2]]
+    from casmi.e2s.kpack import PackedSpectra
+
+    ps = PackedSpectra.load(out_pack)
+    assert int(ps.kept.sum()) == 1 and bool(ps.kept[2]), f"Expected only referenced scan 2 packed, got kept={ps.kept.tolist()}"
+
+    # Verify Pass-2 guards in _run_specgen_v4_c3_pass2 source
+    p2_src = inspect.getsource(run_stage_mod._run_specgen_v4_c3_pass2)
+    assert "promote_matched_full_slots=True" in p2_src
+    assert "global_exclude_keys=" in p2_src
+    assert "v4_embargo_keys=" in p2_src
+    assert "mn_data_dir" in p2_src
+    assert "--c1-se-inject" not in p2_src
+    assert p2_src.count("--rag-c1-exclude-keys-json") == 1
+    # Verify Pass-1 multi-GPU shard launcher DOES forward --c1-se-inject
+    main_src = inspect.getsource(run_stage_mod.main)
+    assert '"--c1-se-inject"' in main_src
+
+
+def test_build_query_scans_from_real_spectrum_store_and_retriever_pack(tmp_path: Path) -> None:
+    """build_query_scans_from_store works on a real SpectrumStore (pos/neg adducts, no .polarity/.ce_ev attr)."""
+    from casmi.generate.donor_retriever import pack_query_scans_for_retriever
+    from casmi.spectra import SpectrumStore
+    from casmi.v10_native.specgen_serve import build_query_scans_from_store
+
+    store_dir = tmp_path / "store"
+    store_dir.mkdir()
+    (store_dir / "adducts.txt").write_text("[M+H]+\n[M-H]-")
+    np.save(store_dir / "mz.npy", np.array([100.0, 150.0, 120.0, 180.0], dtype=np.float64))
+    np.save(store_dir / "intensity.npy", np.array([1.0, 0.4, 0.9, 0.3], dtype=np.float32))
+    np.save(store_dir / "peak_off.npy", np.array([0, 2, 4], dtype=np.int64))
+    np.save(store_dir / "ce.npy", np.array([20.0, 40.0], dtype=np.float32))
+    pl.DataFrame(
+        {
+            "mol_id": [0, 1],
+            "adduct_id": [0, 1],
+            "precursor_mz": [201.1, 199.1],
+            "lib_id": [0, 0],
+            "domain_id": [0, 0],
+            "high_res": [1, 1],
+        }
+    ).write_parquet(store_dir / "meta.parquet")
+
+    st = SpectrumStore(store_dir)
+    scans = build_query_scans_from_store(st, [0, 1])
+    assert len(scans) == 2
+    assert scans[0].polarity == 1 and scans[0].adduct == "[M+H]+"
+    assert scans[1].polarity == -1 and scans[1].adduct == "[M-H]-"
+    packed = pack_query_scans_for_retriever(scans, 200.1, max_peaks=16)
+    assert int(packed["p_mask"].sum()) == 4
+    assert set(packed["p_pol"][packed["p_mask"]].tolist()) == {1, 2}

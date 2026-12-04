@@ -2292,6 +2292,8 @@ def decode_isorefine_v2_blind(
         if (device.type == "cuda" and c.force_fp16)
         else (inference_autocast_dtype(device) if device.type == "cuda" else None)
     )
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     n = len(targets)
     formulas = np.stack([np.asarray(t.counts, dtype=np.int16) for t in targets], axis=0)
     spectra_list = [np.asarray(spectra_by_qid.get(int(t.qid), ()), dtype=np.int64) for t in targets]
@@ -2403,6 +2405,8 @@ def decode_isorefine_v2_blind(
                             guidance=0.0,
                             temperature=float(temp),
                             graph_chunk=int(c.graph_chunk),
+                            fp32=(amp_dt is None),
+                            autocast_dtype=amp_dt,
                             ctx_mem=cm_b,
                             ctx_mask=cmk_b,
                             use_prior=False,
@@ -2416,8 +2420,8 @@ def decode_isorefine_v2_blind(
                     b_ids, b_sc, _b_sp, b_dn = gws.sample_rounds(
                         heavy_t[idx], rounds, hydrogens=hydrogens_t[idx]
                     )
-                    if torch.isnan(b_sc).any():
-                        nan_count += int(torch.isnan(b_sc).sum().item())
+                    if torch.isnan(b_sc[b_dn]).any():
+                        nan_count += int(torch.isnan(b_sc[b_dn]).sum().item())
                     ids_t[a:z] = b_ids.cpu().numpy().reshape(q_batch, actual_d, seq_len)[:bs]
                     sc_t[a:z] = b_sc.cpu().numpy().reshape(q_batch, actual_d)[:bs]
                     dn_t[a:z] = b_dn.cpu().numpy().reshape(q_batch, actual_d)[:bs]
@@ -2429,6 +2433,9 @@ def decode_isorefine_v2_blind(
             all_dn.append(dn_t[restore])
 
     dec_s = time.monotonic() - t_dec
+    if nan_count > 0:
+        raise RuntimeError(f"IsoRefine v2 decode produced {nan_count} NaN scores (dtype={amp_dt})")
+    peak_vram_gib = round(torch.cuda.max_memory_allocated(device) / (1024**3), 3) if device.type == "cuda" else 0.0
     cat_ids = np.concatenate(all_ids, axis=1)
     cat_sc = np.concatenate(all_sc, axis=1)
     cat_dn = np.concatenate(all_dn, axis=1)
@@ -2545,6 +2552,7 @@ def decode_isorefine_v2_blind(
         "valid_draw_rate": round(float(cat_dn.mean()), 4),
         "seed_repeats_dropped": int(seed_repeats_dropped),
         "v4_leaks_dropped": int(v4_leaks_dropped),
+        "peak_vram_gib": float(peak_vram_gib),
         "fp16": bool(amp_dt == torch.float16),
     }
     return written_df, stats
@@ -2555,6 +2563,8 @@ def build_query_scans_from_store(q_store, scan_ids: Sequence[int]) -> list[objec
     from casmi.generate.modular_np import QueryScan
 
     scans: list[object] = []
+    has_polarity = hasattr(q_store, "polarity")
+    has_adducts = hasattr(q_store, "adduct_id") and hasattr(q_store, "adducts")
     for sid in scan_ids:
         si = int(sid)
         if si < 0 or si >= len(q_store):
@@ -2563,15 +2573,23 @@ def build_query_scans_from_store(q_store, scan_ids: Sequence[int]) -> list[objec
         if len(mz) == 0:
             continue
         pmz = float(q_store.precursor_mz[si])
-        pol = 1 if int(q_store.polarity[si]) >= 0 else -1
-        ce = float(q_store.ce_ev[si]) if hasattr(q_store, "ce_ev") else float("nan")
+        adduct_str = ""
+        aid = int(q_store.adduct_id[si]) if has_adducts else -1
+        if has_adducts and 0 <= aid < len(q_store.adducts.names):
+            adduct_str = str(q_store.adducts.names[aid])
+        if has_polarity:
+            pol = 1 if int(q_store.polarity[si]) >= 0 else -1
+        elif has_adducts and 0 <= aid < len(q_store.adducts.charge):
+            pol = 1 if int(q_store.adducts.charge[aid]) >= 0 else -1
+        else:
+            pol = 1
         scans.append(
             QueryScan(
-                mz=np.asarray(mz, dtype=np.float64),
-                intensity=np.asarray(inten, dtype=np.float64),
                 precursor_mz=pmz,
                 polarity=pol,
-                ce_ev=ce,
+                mz=np.asarray(mz, dtype=np.float64),
+                intensity=np.asarray(inten, dtype=np.float64),
+                adduct=adduct_str,
             )
         )
     return scans
@@ -2725,6 +2743,8 @@ def assemble_modular_np_v2_blind(
         max_masses[i] = max(40.0, t_mass - 10.0)
 
     retriever_model.eval()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     amp_dt = (
         torch.float16
         if (device.type == "cuda" and c.force_fp16)
@@ -2753,6 +2773,8 @@ def assemble_modular_np_v2_blind(
     nan_count = int(
         torch.isnan(zw_t).sum().item() + torch.isnan(ze_t).sum().item() + torch.isnan(zn_t).sum().item()
     )
+    if nan_count > 0:
+        raise RuntimeError(f"Modular NP v2 donor_retriever produced {nan_count} NaN embeddings under dtype={amp_dt}")
     zw_np = zw_t.detach().cpu().float().numpy()
     ze_np = ze_t.detach().cpu().float().numpy()
     zn_np = zn_t.detach().cpu().float().numpy()
@@ -2862,9 +2884,10 @@ def assemble_modular_np_v2_blind(
 
     finalized = finalize_batch_candidates(raw_batches, mod_cfg, workers=max(1, min(4, int(workers))))
     v4_leaks_dropped = 0
+    seed_repeats_dropped = 0
     out_rows: list[dict[str, object]] = []
     for qid, fin_cands in zip(active_qids, finalized, strict=True):
-        q_ex = {str(k)[:14] for k in (per_qid_exclude_keys or {}).get(qid, ())} | excl_global
+        q_seed_ex = {str(k)[:14] for k in (per_qid_exclude_keys or {}).get(qid, ())}
         seen_mk: set[str] = set()
         rk = 0
         for cand in fin_cands:
@@ -2872,8 +2895,11 @@ def assemble_modular_np_v2_blind(
             smi = str(cand.smiles or "")
             if not mk or not smi:
                 continue
-            if mk in q_ex:
+            if mk in excl_global:
                 v4_leaks_dropped += 1
+                continue
+            if mk in q_seed_ex:
+                seed_repeats_dropped += 1
                 continue
             if mk in seen_mk:
                 continue
@@ -2905,6 +2931,7 @@ def assemble_modular_np_v2_blind(
             if rk >= max_k:
                 break
 
+    peak_vram_gib = round(float(torch.cuda.max_memory_allocated(device)) / (1024.0**3), 3) if device.type == "cuda" else 0.0
     written_df = pl.DataFrame(out_rows, schema=_EMPTY_WRITTEN_SCHEMA) if out_rows else pl.DataFrame(schema=_EMPTY_WRITTEN_SCHEMA)
     return written_df, {
         "n_queries": int(len(active_qids)),
@@ -2912,7 +2939,10 @@ def assemble_modular_np_v2_blind(
         "rows_out": int(written_df.height),
         "max_per_qid": int(max_k),
         "nan_count": int(nan_count),
+        "seed_repeats_dropped": int(seed_repeats_dropped),
         "v4_leaks_dropped": int(v4_leaks_dropped),
+        "peak_vram_gib": float(peak_vram_gib),
+        "fp16": bool(amp_dt == torch.float16),
         "wall_s": round(time.monotonic() - t0, 2),
     }
 
@@ -2970,12 +3000,25 @@ def union_pass2_written_candidates(
 
     # Sort deterministically: (qid, __orig_rank, __src_pri, -w_score, smiles) so writers interleave fairly
     # while keeping each writer's highest-ranked candidates first!
-    w_sc_col = (
-        pl.col("w_score").cast(pl.Float64).fill_null(-1e9).fill_nan(-1e9)
-        if "w_score" in combined.columns
-        else pl.lit(0.0, dtype=pl.Float64)
-    )
-    ordered = combined.with_columns(w_sc_col.alias("__w_sc_sort")).sort(
+    # Coalesce score across w_score / specgen_score / a and source across source / specgen_source so SpecGen v4
+    # preserves its true score and source tag when unioned with IsoRefine v2 / Modular NP v2.
+    score_cands = [
+        pl.when(pl.col(c).cast(pl.Float64).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None)
+        for c in ("w_score", "specgen_score", "a")
+        if c in combined.columns
+    ]
+    w_sc_eff = pl.coalesce(score_cands) if score_cands else pl.lit(None, dtype=pl.Float64)
+    src_cands = [
+        pl.when(pl.col(c).cast(pl.String).str.len_bytes() > 0).then(pl.col(c).cast(pl.String)).otherwise(None)
+        for c in ("source", "specgen_source")
+        if c in combined.columns
+    ]
+    src_eff = pl.coalesce(src_cands).fill_null("pass2_writer") if src_cands else pl.lit("pass2_writer", dtype=pl.String)
+    ordered = combined.with_columns(
+        w_sc_eff.alias("__w_sc_eff"),
+        w_sc_eff.fill_null(-1e9).alias("__w_sc_sort"),
+        src_eff.alias("__src_eff"),
+    ).sort(
         ["qid", "__orig_rank", "__src_pri", "__w_sc_sort", "smiles"],
         descending=[False, False, False, True, False],
     )
@@ -3020,12 +3063,12 @@ def union_pass2_written_candidates(
                 "ik14": canon_mk,
                 "metric_key": canon_mk,
                 "formula": str(r.get("formula") or ""),
-                "w_score": float(r["w_score"]) if (r.get("w_score") is not None and np.isfinite(r["w_score"])) else 0.0,
+                "w_score": float(r["__w_sc_eff"]) if (r.get("__w_sc_eff") is not None and np.isfinite(r["__w_sc_eff"])) else 0.0,
                 "w_rank": int(cur_cnt),
                 "fh_rank": int(r.get("fh_rank") or 1),
                 "fh_prob": float(r.get("fh_prob") or 0.0),
                 "fh_logp": float(r.get("fh_logp") or 0.0),
-                "source": str(r.get("source") or "pass2_writer"),
+                "source": str(r.get("__src_eff") or "pass2_writer"),
                 "member": False,
                 "hyp": True,
                 "written": True,

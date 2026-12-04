@@ -1603,6 +1603,7 @@ def run_v10_release_stage(
             "--k-member", str(v10_header.get("k_member", 80)),
             "--k-written", str(v10_header.get("k_written", 8)),
             "--k-edit", str(v10_header.get("k_edit", 8)),
+            "--member-rank-col", str(v10_header.get("member_rank_col", "release")),
             "--chunk-k", str(v10_header.get("chunk_k", 32)),
             "--batch-queries", str(v10_header.get("batch_queries", 2)),
             "--max-scans", str(v10_header.get("max_scans", 16)),
@@ -1610,6 +1611,14 @@ def run_v10_release_stage(
         ]
         if v10_header.get("c1_min_prob") is not None:
             cmd.extend(["--c1-min-prob", str(v10_header["c1_min_prob"])])
+        if bool(v10_header.get("c1_se_inject", False)):
+            cmd.extend(
+                [
+                    "--c1-se-inject",
+                    "--c1-se-max-inject", str(int(v10_header.get("c1_se_max_inject", 5))),
+                    "--c1-se-min-cos", str(float(v10_header.get("c1_se_min_cos", 0.55))),
+                ]
+            )
         if v10_header.get("v11_unify_bundle_relpath"):
             cmd.extend(["--v11-unify-bundle", str(v10_local / v10_header["v11_unify_bundle_relpath"])])
             sf_candidates: list[Path] = []

@@ -272,6 +272,9 @@ def stage_v10_dataset(
     specembed_ckpt: Path | None = None,
     specembed_index_dir: Path | None = None,
     c1_min_prob: float = 0.80,
+    c1_se_inject: bool = False,
+    c1_se_max_inject: int = 5,
+    c1_se_min_cos: float = 0.55,
     quarantine: bool = False,
     dataset_slug: str = DATASET_SLUG,
     orthogonal_physics: dict[str, object] | None = None,
@@ -309,6 +312,7 @@ def stage_v10_dataset(
     k_member: int = 80,
     k_written: int = 8,
     k_edit: int = 8,
+    member_rank_col: str = "release",
     commit_queries: int = 0,
     commit_stub: bool = False,
 ) -> dict:
@@ -685,10 +689,13 @@ def stage_v10_dataset(
                 _reflink_or_copy(specgen_v4_trunk_ckpt, staging / sg_trunk_rel)
                 artifacts[sg_trunk_rel] = _sha256_file(staging / sg_trunk_rel)
         else:
-            # Default: reuse matching data10x_v1_c1rag (or first) staged SpecUni checkpoint
-            for (tag_su, _), rel_su in zip(specuni_ckpts, specuni_relpaths, strict=True):
-                if "c1rag" in tag_su.lower():
-                    sg_trunk_rel = rel_su
+            # Default: reuse matching data10x_v1 (0.0-diff trunk for SpecGen v4 / IsoRefine v2), then c1rag, then first
+            for needle in ("data10x_v1", "c1rag"):
+                for (tag_su, p_su), rel_su in zip(specuni_ckpts, specuni_relpaths, strict=True):
+                    if needle in tag_su.lower() or needle in str(p_su).lower():
+                        sg_trunk_rel = rel_su
+                        break
+                if sg_trunk_rel is not None:
                     break
             if sg_trunk_rel is None and specuni_relpaths:
                 sg_trunk_rel = specuni_relpaths[0]
@@ -740,9 +747,12 @@ def stage_v10_dataset(
                 _reflink_or_copy(isorefine_v2_trunk_ckpt, staging / ir_trunk_rel)
                 artifacts[ir_trunk_rel] = _sha256_file(staging / ir_trunk_rel)
         else:
-            for (tag_su, _), rel_su in zip(specuni_ckpts, specuni_relpaths, strict=True):
-                if "c1rag" in tag_su.lower():
-                    ir_trunk_rel = rel_su
+            for needle in ("data10x_v1", "c1rag"):
+                for (tag_su, p_su), rel_su in zip(specuni_ckpts, specuni_relpaths, strict=True):
+                    if needle in tag_su.lower() or needle in str(p_su).lower():
+                        ir_trunk_rel = rel_su
+                        break
+                if ir_trunk_rel is not None:
                     break
             if ir_trunk_rel is None and specuni_relpaths:
                 ir_trunk_rel = specuni_relpaths[0]
@@ -850,6 +860,9 @@ def stage_v10_dataset(
         "specuni_relpaths": specuni_relpaths,
         "c1_relpath": c1_rel,
         "c1_min_prob": float(c1_min_prob),
+        "c1_se_inject": bool(c1_se_inject),
+        "c1_se_max_inject": int(c1_se_max_inject),
+        "c1_se_min_cos": float(c1_se_min_cos),
         "quarantine": bool(quarantine),
         "v11_unify_bundle_relpath": v11_unify_rel,
         "slot_fill_weights_relpath": sf_rel,
@@ -860,6 +873,7 @@ def stage_v10_dataset(
         "k_member": int(k_member),
         "k_written": int(k_written),
         "k_edit": int(k_edit),
+        "member_rank_col": str(member_rank_col),
         "chunk_k": 32,
         "batch_queries": 2,
         "max_scans": 16,
@@ -989,6 +1003,10 @@ def main() -> None:
     )
     ap.add_argument("--c1-ckpt", type=Path, default=ROOT / "runs/c1_matcher/peakformer_v3/best.pt")
     ap.add_argument("--c1-min-prob", type=float, default=0.80)
+    ap.add_argument("--c1-se-inject", action="store_true", help="Enable opt-in SpecEmbed-v2 ±20ppm C1 injection")
+    ap.add_argument("--c1-se-max-inject", type=int, default=5)
+    ap.add_argument("--c1-se-min-cos", type=float, default=0.55)
+    ap.add_argument("--member-rank-col", choices=("release", "s2"), default="release")
     ap.add_argument("--quarantine", action=argparse.BooleanOptionalAction, default=False)
     ap.add_argument("--e2e-ckpt", type=Path, default=None, help="v11 E2E-v2-10xData-ZeroCE checkpoint to stage")
     ap.add_argument("--tcv3-ckpt", type=Path, default=None, help="v11 TreeCross-v3-SEv2-RAG checkpoint to stage")
@@ -1229,6 +1247,9 @@ def main() -> None:
         specuni_ckpts=ckpts,
         c1_ckpt=args.c1_ckpt,
         c1_min_prob=args.c1_min_prob,
+        c1_se_inject=bool(args.c1_se_inject),
+        c1_se_max_inject=int(args.c1_se_max_inject),
+        c1_se_min_cos=float(args.c1_se_min_cos),
         quarantine=bool(args.quarantine),
         specembed_ckpt=specembed_ckpt,
         specembed_index_dir=specembed_index,
@@ -1270,6 +1291,7 @@ def main() -> None:
         k_member=int(args.k_member),
         k_written=int(args.k_written),
         k_edit=int(args.k_edit),
+        member_rank_col=str(args.member_rank_col),
         commit_queries=int(args.commit_queries),
         commit_stub=bool(args.commit_stub),
     )
