@@ -150,6 +150,7 @@ class TreeCrossTrainConfig:
 
     # Loss weights (v6: full-corpus MO+SO, mass-balanced, un-muted heavy scale, closest-pmz bi_perm, YieldHead+quartet)
     ce_cent_frac: float = 0.50
+    ce_adj_formula_size_prior: bool = False
     qce_weight: float = 0.50
     offdiag_gauge_weight: float = 0.20
     truth_gauge_weight: float = 0.35
@@ -601,6 +602,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 u_groups=cfg.u_groups,
                 k_mem=cfg.k_mem,
                 ce_cent_frac=cfg.ce_cent_frac,
+                ce_adj_formula_size_prior=cfg.ce_adj_formula_size_prior,
                 qce_weight=cfg.qce_weight,
                 offdiag_gauge_weight=cfg.offdiag_gauge_weight,
                 truth_gauge_weight=cfg.truth_gauge_weight,
@@ -814,6 +816,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--max-corpus-rivals", type=int, default=4)
     p.add_argument("--e180-weight", type=float, default=0.25)
     p.add_argument("--ce-cent-frac", type=float, default=0.50)
+    p.add_argument("--ce-adj-formula-size-prior", action="store_true")
     p.add_argument("--qce-weight", type=float, default=0.50)
     p.add_argument("--offdiag-gauge-weight", type=float, default=0.20)
     p.add_argument("--truth-gauge-weight", type=float, default=0.35)
@@ -915,6 +918,7 @@ def main(argv: list[str] | None = None) -> None:
         max_corpus_rivals=args.max_corpus_rivals,
         e180_weight=args.e180_weight,
         ce_cent_frac=args.ce_cent_frac,
+        ce_adj_formula_size_prior=args.ce_adj_formula_size_prior,
         qce_weight=args.qce_weight,
         offdiag_gauge_weight=args.offdiag_gauge_weight,
         truth_gauge_weight=args.truth_gauge_weight,

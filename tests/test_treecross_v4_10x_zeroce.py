@@ -784,3 +784,141 @@ def test_hard_mining_uses_full_fp_dim_and_counts() -> None:
         k_hard=3,
     )
     assert out[0].tolist() == [1, 2, 0]
+
+
+def test_ce_adj_formula_size_prior_exact_zero_singleton_bias() -> None:
+    """TreeCross-v4.2: `-log(f_size)` in `ce_adj` gives exact 1/F formula prior & zero singleton gradient."""
+    # Mixed slate with F=3 unequal formula sizes: f0 has s=1, f1 has s=2, f2 has s=5 (plus 1 invalid slot).
+    # Under exchangeable formula prior P(formula f)=1/3 and uniform within-formula 1/s_f:
+    #   P_true(slot 0) = 1/3
+    #   P_true(slot 1..2) = 1/6 each
+    #   P_true(slot 3..7) = 1/15 each
+    C = 9
+    cand_fid = torch.tensor([[0, 1, 1, 2, 2, 2, 2, 2, -1]], dtype=torch.long)
+    cand_valid = torch.tensor([[True, True, True, True, True, True, True, True, False]], dtype=torch.bool)
+    cand_hash = torch.arange(10, 10 + C, dtype=torch.long)[None, :]
+    probs_true = [1.0 / 3.0, 1.0 / 6.0, 1.0 / 6.0] + [1.0 / 15.0] * 5
+
+    def _expected_grad(use_prior: bool) -> tuple[torch.Tensor, torch.Tensor]:
+        g_score = torch.zeros(C, dtype=torch.float64)
+        g_poe = torch.zeros(C, dtype=torch.float64)
+        for t_slot, p_t in enumerate(probs_true):
+            score = torch.zeros((1, C), dtype=torch.float32, requires_grad=True)
+            poe = torch.zeros((1, C), dtype=torch.float32, requires_grad=True)
+            out = TreeCrossOut(
+                score=score,
+                poe_bias=poe,
+                z_spec=torch.ones((1, 4)),
+                z_mol=torch.ones((C, 4)),
+                log_tau_bi=torch.tensor(1.0),
+            )
+            batch = {
+                "cand_valid": cand_valid,
+                "cand_mol": torch.arange(C)[None, :],
+                "cand_hash": cand_hash,
+                "truth_slot": torch.tensor([t_slot], dtype=torch.long),
+                "truth_hash": torch.tensor([10 + t_slot], dtype=torch.long),
+                "cand_formula_id": cand_fid,
+            }
+            lo = compute_treecross_loss(
+                out,
+                batch,
+                u_groups=1,
+                k_mem=1,
+                ce_adj_formula_size_prior=use_prior,
+                poe_weight=1.0,
+                qce_weight=0.0,
+                offdiag_gauge_weight=0.0,
+                truth_gauge_weight=0.0,
+                perm_var_weight=0.0,
+                perm_pair_weight=0.0,
+                perm_cov_weight=0.0,
+                bi_weight=0.0,
+                bi_perm_weight=0.0,
+                xform_weight=0.0,
+                yield_kl_weight=0.0,
+                yield_quartet_weight=0.0,
+                aux_peak_weight=0.0,
+            )
+            assert torch.isfinite(lo.total)
+            lo.total.backward()
+            assert score.grad is not None and poe.grad is not None
+            g_score += p_t * score.grad[0].double()
+            g_poe += p_t * poe.grad[0].double()
+        return g_score, g_poe
+
+    # Without the prior offset (v4.1): expected grad pushes singleton (slot 0) strongly UP (neg grad)
+    # and large formula (slots 3..7) DOWN (pos grad)!
+    gs_off, gp_off = _expected_grad(False)
+    assert float(gs_off[0]) < -0.15, f"Expected negative singleton grad without prior, got {gs_off[0]:.4f}"
+    assert float(gs_off[3:8].mean()) > 0.04, f"Expected positive large-formula grad without prior, got {gs_off[3:8].mean():.4f}"
+    assert float(gp_off[0]) < -0.15
+
+    # With `-log(f_size)` (v4.2): EXACT zero expected gradient for BOTH score and poe across EVERY slot!
+    gs_on, gp_on = _expected_grad(True)
+    assert float(gs_on.abs().max()) < 1e-6, f"Expected exact zero score grad with prior, got {gs_on.tolist()}"
+    assert float(gp_on.abs().max()) < 1e-6, f"Expected exact zero poe grad with prior, got {gp_on.tolist()}"
+
+    # Pure same-formula slate: prior offset is constant across eligible slots -> exact invariance!
+    torch.manual_seed(99)
+    score_sf = torch.randn((2, C), requires_grad=True)
+    poe_sf = torch.randn((2, C), requires_grad=True)
+    fid_sf = torch.zeros((2, C), dtype=torch.long)
+    b_sf = {
+        "cand_valid": cand_valid.expand(2, C),
+        "cand_mol": torch.arange(2 * C).view(2, C),
+        "cand_hash": torch.arange(2 * C).view(2, C),
+        "truth_slot": torch.tensor([0, 3], dtype=torch.long),
+        "truth_hash": torch.tensor([0, C + 3], dtype=torch.long),
+        "cand_formula_id": fid_sf,
+    }
+    outs_sf = []
+    for flag in (False, True):
+        s_c = score_sf.detach().clone().requires_grad_(True)
+        p_c = poe_sf.detach().clone().requires_grad_(True)
+        lo = compute_treecross_loss(
+            TreeCrossOut(score=s_c, poe_bias=p_c, z_spec=torch.ones((2, 4)), z_mol=torch.ones((2 * C, 4)), log_tau_bi=torch.tensor(1.0)),
+            b_sf,
+            u_groups=1,
+            k_mem=1,
+            ce_adj_formula_size_prior=flag,
+            poe_weight=1.0,
+            bi_weight=0.0,
+            yield_kl_weight=0.0,
+            yield_quartet_weight=0.0,
+            aux_peak_weight=0.0,
+        )
+        lo.total.backward()
+        outs_sf.append((lo.ce_match.item(), lo.poe_ce.item(), s_c.grad, p_c.grad))
+    assert abs(outs_sf[0][0] - outs_sf[1][0]) < 1e-6
+    assert abs(outs_sf[0][1] - outs_sf[1][1]) < 1e-6
+    assert torch.allclose(outs_sf[0][2], outs_sf[1][2], atol=1e-6)
+    assert torch.allclose(outs_sf[0][3], outs_sf[1][3], atol=1e-6)
+
+    # Duplicate same_key slot excluded by `elig` must not distort `f_size`!
+    b_dup = {
+        "cand_valid": torch.tensor([[True, True, True, True]], dtype=torch.bool),
+        "cand_mol": torch.arange(4)[None, :],
+        "cand_hash": torch.tensor([[100, 100, 200, 201]], dtype=torch.long),  # slot 1 is duplicate of truth slot 0!
+        "truth_slot": torch.tensor([0], dtype=torch.long),
+        "truth_hash": torch.tensor([100], dtype=torch.long),
+        "cand_formula_id": torch.tensor([[0, 0, 1, 1]], dtype=torch.long),  # elig f_sizes are [1, (masked), 2, 2]
+    }
+    s_dup = torch.zeros((1, 4), requires_grad=True)
+    p_dup = torch.zeros((1, 4), requires_grad=True)
+    lo_dup = compute_treecross_loss(
+        TreeCrossOut(score=s_dup, poe_bias=p_dup, z_spec=torch.ones((1, 4)), z_mol=torch.ones((4, 4)), log_tau_bi=torch.tensor(1.0)),
+        b_dup,
+        u_groups=1,
+        k_mem=1,
+        ce_adj_formula_size_prior=True,
+        poe_weight=1.0,
+        bi_weight=0.0,
+        yield_kl_weight=0.0,
+        yield_quartet_weight=0.0,
+        aux_peak_weight=0.0,
+    )
+    # With elig f_sizes [1, masked, 2, 2]: softmax(-log(f_size)) = [0.5, 0, 0.25, 0.25] -> CE = -log(0.5) = ln(2)
+    assert abs(float(lo_dup.ce_match) - float(torch.log(torch.tensor(2.0)))) < 1e-6
+
+
