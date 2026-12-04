@@ -164,6 +164,7 @@ def main() -> None:
     ap.add_argument("--ortho-tc-no-tta", action="store_true")
     ap.add_argument("--ortho-tcv2-ckpt", type=Path, default=None)
     ap.add_argument("--ortho-fwd5-ckpt", type=Path, default=None)
+    ap.add_argument("--ortho-fwd5-latent-ce", action="store_true")
     ap.add_argument("--ortho-fwd45-ckpt", type=Path, default=None)
     ap.add_argument("--ortho-w-e2e", type=float, default=0.20)
     ap.add_argument("--ortho-w-tc", type=float, default=0.15)
@@ -171,6 +172,7 @@ def main() -> None:
     ap.add_argument("--ortho-w-fwd40", type=float, default=0.20)
     ap.add_argument("--ortho-w-fwd45", type=float, default=0.0)
     ap.add_argument("--ortho-alpha-bilat", type=float, default=1.0)
+    ap.add_argument("--ortho-e2e-tta-mode", choices=("fast_v1", "prod_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan"), default="fast_v1")
     ap.add_argument("--ortho-e2e-max-candidates", type=int, default=64)
     ap.add_argument("--consensus-mode", choices=("v10_linear", "v11_b4", "v11_hybrid50"), default="v10_linear")
     ap.add_argument("--v11-pl-config", type=Path, default=None)
@@ -243,7 +245,9 @@ def main() -> None:
         tcv2_tta_enabled=False,
         w_fwd40=float(args.ortho_w_fwd40),
         w_fwd45=float(args.ortho_w_fwd45),
+        fwd5_latent_ce=bool(args.ortho_fwd5_latent_ce),
         alpha_bilat=float(args.ortho_alpha_bilat),
+        e2e_tta_mode=str(args.ortho_e2e_tta_mode),
         e2e_max_candidates=int(args.ortho_e2e_max_candidates),
         max_scans=int(args.max_scans),
         preserve_specuni_cross_channel=True,
@@ -452,25 +456,51 @@ def main() -> None:
     if any(v > 0 for v in nonfinite_counts.values()):
         raise RuntimeError(f"H2 nonfinite values detected: {nonfinite_counts}")
 
-    # Optional v11-Unify full-slot_fill Arm1 + Arm2CrossChannelInterleave issuance (primary arm when enabled)
+    # Optional v11-Unify / v12-CommonKey full-slot_fill issuance (primary arm when enabled)
     v11_unify_top25_p: Path | None = None
     v11_unify_diag: dict | None = None
     if args.v11_unify_bundle is not None:
         from casmi.absent import slotfill
+        from casmi.spectra import SpectrumStore
+        from casmi.v8_unify.common_key import (
+            CommonKeyBundle,
+            extract_query_meta_from_store,
+            is_common_key_bundle_path,
+            score_common_key_on_slot_fill,
+        )
         from casmi.v8_unify.decision import load_bundle, score_v11_unify_on_slot_fill
 
         sf_p = args.slot_fill_weights or (_DATA_ROOT / "data/kaggle/casmi-writer-c2-slotfill-safe/slot_fill.json")
-        v11_bundle = load_bundle(args.v11_unify_bundle)
         sf_weights = slotfill.Weights.load(sf_p)
-        v11_top25, v11_sc, v11_unify_diag = score_v11_unify_on_slot_fill(
-            slots,
-            scored_slate,
-            v11_bundle,
-            sf_weights,
-            key_map=km_pre,
-            k=cfg.top_slots,
-            workers=workers,
-        )
+        if is_common_key_bundle_path(args.v11_unify_bundle):
+            ck_bundle = CommonKeyBundle.load(args.v11_unify_bundle)
+            active_qids = scored_slate["qid"].unique().to_list()
+            q_meta_h2 = extract_query_meta_from_store(
+                pack_queries.filter(pl.col("qid").is_in(active_qids)),
+                SpectrumStore(H2_EVAL_DIR / "test_store/spectra_store"),
+            )
+            v11_top25, v11_sc, _, v11_unify_diag, _ = score_common_key_on_slot_fill(
+                slots,
+                scored_slate,
+                ck_bundle,
+                sf_weights,
+                query_meta=q_meta_h2,
+                key_map=km_pre,
+                k=cfg.top_slots,
+                workers=workers,
+                strict_required_engines=True,
+            )
+        else:
+            v11_bundle = load_bundle(args.v11_unify_bundle)
+            v11_top25, v11_sc, v11_unify_diag = score_v11_unify_on_slot_fill(
+                slots,
+                scored_slate,
+                v11_bundle,
+                sf_weights,
+                key_map=km_pre,
+                k=cfg.top_slots,
+                workers=workers,
+            )
         nonfinite_counts["v11_unify_score"] = int((~np.isfinite(v11_sc)).sum())
         if nonfinite_counts["v11_unify_score"] > 0:
             raise RuntimeError(f"H2 v11-Unify nonfinite values: {nonfinite_counts['v11_unify_score']}")
