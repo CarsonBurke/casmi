@@ -219,6 +219,8 @@ def within_formula_reorder_slots(
     sub = slots.filter(pl.Series(mask)).select(*sel_cols).with_columns(
         pl.Series("__wscore", np.asarray(within_scores, dtype=np.float64)[mask])
     )
+    if sub.is_empty():
+        return slots
     re = fusion.reordered(sub, list(rank_cols), ["__wscore"] * len(rank_cols), group=grp)
     updates = []
     for col in rank_cols:

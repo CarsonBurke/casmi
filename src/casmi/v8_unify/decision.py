@@ -2175,7 +2175,7 @@ _ENGINE_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
     "specuni_eff": ("specuni_rag", "specuni_norag", "specuni_score"),
     "specuni_score": ("specuni_score", "specuni_rag", "specuni_norag"),
     "specuni_norag": ("specuni_norag",),
-    "tc_v3_rag_eff": ("tc_v3_rag", "tc_v3_norag"),
+    "tc_v3_rag_eff": ("tc_v3_rag",),
     "tc_v3_norag": ("tc_v3_norag",),
     "fwd_v11_family": ("fwd5_bilat", "fwd5_ll", "fwd45_tta_ll", "fwd45_ll"),
     "fwd5_eff": ("fwd5_bilat", "fwd5_ll"),
@@ -2183,6 +2183,10 @@ _ENGINE_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
     "e2e_score": ("e2e_score",),
     "tc_rag": ("tc_rag", "tc_v3_rag"),
     "fwd_family": ("fwd40_bilat", "fwd40_ll", "fwd44_ll", "fwd45_ll", "fwd45_tta_ll"),
+}
+_ENGINE_REQUIRED_GROUPS: dict[str, tuple[tuple[str, ...], ...]] = {
+    # Require BOTH Forward-v5 AND Forward-v4.5 when fwd_v11_family is configured (never silently drop [M+Na]+ Fwd-v4.5!)
+    "fwd_v11_family": (("fwd5_bilat", "fwd5_ll"), ("fwd45_tta_ll", "fwd45_ll")),
 }
 
 
@@ -2214,14 +2218,14 @@ def _append_rescued_slate_rows(
     if rescued.is_empty():
         return work, 0
     rescued = rescued.unique(["qid", join_key], keep="first", maintain_order=True)
-    # Anchor rescued DB members at bottom of each query's Stage-A member release/s/s2 so v11 physics + FH lift them cleanly
+    # Anchor rescued DB members at bottom of each query's Stage-A member release/s for within_formula_reorder_slots,
+    # while leaving s2 = NULL so rescued >10ppm DB truths get neutral z_s2 = 0.0 (never crushed at -2..-4 sigma!).
     mem_mins = (
         work.filter(pl.col("member") & ~pl.col("written"))
         .group_by("qid")
         .agg(
             __min_rel=pl.col("release").cast(pl.Float64).min(),
             __min_s=pl.col("s").cast(pl.Float64).min(),
-            __min_s2=pl.col("s2").cast(pl.Float64).min(),
         )
     )
     resc_aug = (
@@ -2234,7 +2238,7 @@ def _append_rescued_slate_rows(
             hyp=pl.lit(False),
             release=pl.col("__min_rel").fill_null(-100.0) - 1.0 - pl.col("__r_ord") * 1e-3,
             s=pl.col("__min_s").fill_null(-10.0) - 1.0,
-            s2=pl.col("__min_s2").fill_null(-10.0) - 1.0,
+            s2=pl.lit(None, dtype=pl.Float64),
             q=pl.lit(None, dtype=pl.Float64),
             prior=pl.lit(None, dtype=pl.Float64),
             pmi=pl.lit(None, dtype=pl.Float64),
@@ -2243,25 +2247,33 @@ def _append_rescued_slate_rows(
             f0=pl.lit(None, dtype=pl.Float64),
             a=pl.lit(None, dtype=pl.Float64),
         )
-        .drop("__min_rel", "__min_s", "__min_s2", "__r_ord")
+        .drop("__min_rel", "__min_s", "__r_ord")
     )
     # Keep only columns compatible with work (score columns will be joined right after)
     keep_cols = [c for c in work.columns if c in resc_aug.columns]
     # Ensure every column of work exists on resc_aug with matching dtype
     missing_exprs = [pl.lit(None, dtype=work.schema[c]).alias(c) for c in work.columns if c not in resc_aug.columns]
     resc_aligned = resc_aug.select(keep_cols).with_columns(missing_exprs).select(work.columns)
-    # Ensure unique (qid, ik14) across work + resc_aligned for slotfill 1:1 joins
+    # Guarantee unique (qid, ik14) across work + resc_aligned for slotfill validate="1:1" joins (never copy metric_key!)
     existing_ik = work.select("qid", "ik14").unique().with_columns(pl.lit(True).alias("__dup_ik"))
     resc_aligned = (
         resc_aligned.join(existing_ik, on=["qid", "ik14"], how="left", maintain_order="left")
         .with_columns(
-            pl.when(pl.col("__dup_ik").fill_null(False))
-            .then(pl.col(join_key).cast(pl.String))
+            pl.when(pl.col("__dup_ik").fill_null(False) | pl.col("ik14").is_null() | (pl.col("ik14") == ""))
+            .then(pl.format("__resc_{}", pl.int_range(pl.len())))
             .otherwise(pl.col("ik14").cast(pl.String))
             .alias("ik14")
         )
         .drop("__dup_ik")
     )
+    # Also disambiguate any duplicate (qid, ik14) within resc_aligned itself
+    if resc_aligned.select("qid", "ik14").is_duplicated().any():
+        resc_aligned = resc_aligned.with_columns(
+            pl.when(pl.int_range(pl.len()).over(["qid", "ik14"]) > 0)
+            .then(pl.format("__resc_{}", pl.int_range(pl.len())))
+            .otherwise(pl.col("ik14"))
+            .alias("ik14")
+        )
     return pl.concat([work, resc_aligned], how="vertical_relaxed"), int(resc_aligned.height)
 
 
@@ -2319,38 +2331,67 @@ def score_v11_unify_on_slot_fill(
         scored_slate.with_columns(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String))
     )
 
-    # Resolve metric_key on scored_slate and matching/colliding work rows (zero stereoisomer collision, zero tail RDKit!)
-    km = dict(key_map or {})
+    # Strip any "~<hash>" certified-singleton surrogate keys from key_map so exact 14-char metric_keys
+    # are ALWAYS used for (qid, metric_key) joins, anti-joins, and duplicate checks (Red-Team P0-2 fix!).
+    km: dict[str, str] = {
+        str(s): str(k)
+        for s, k in (key_map or {}).items()
+        if isinstance(k, str) and k and not k.startswith("~")
+    }
     can_use_mk = "smiles" in work.columns and ("metric_key" in slate.columns or "smiles" in slate.columns)
     if can_use_mk:
         slate_keys = slate.select("qid", "ik14").unique()
-        need_sm: list[str] = []
+        need_sm: set[str] = set()
+        if "smiles" in slate.columns:
+            # Resolve ALL slate smiles (overwriting any "~" surrogate metric_keys on slate!)
+            need_sm.update(s for s in slate["smiles"].drop_nulls().unique().to_list() if s not in km)
         if "metric_key" not in work.columns:
-            # Resolve only rows matching scored_slate (qid, ik14) or sharing an ik14 within a query
             work_overlap = work.join(slate_keys, on=["qid", "ik14"], how="semi")
-            need_sm.extend(work_overlap["smiles"].drop_nulls().unique().to_list())
-        if "metric_key" not in slate.columns and "smiles" in slate.columns:
-            need_sm.extend(slate["smiles"].drop_nulls().unique().to_list())
+            need_sm.update(s for s in work_overlap["smiles"].drop_nulls().unique().to_list() if s not in km)
+        else:
+            # Also upgrade any "~" surrogate metric_keys already present in work
+            tilde_w = work.filter(pl.col("metric_key").cast(pl.String).str.starts_with("~"))
+            if not tilde_w.is_empty():
+                need_sm.update(s for s in tilde_w["smiles"].drop_nulls().unique().to_list() if s not in km)
         if need_sm:
-            km = resolve_metric_keys(need_sm, km, workers=workers)
+            km = resolve_metric_keys(sorted(need_sm), km, workers=workers)
         if "metric_key" not in work.columns:
-            work = work.with_columns(
-                pl.col("smiles").replace_strict(km, default="").alias("__mk_res")
-            ).with_columns(
-                pl.when(pl.col("__mk_res").str.len_bytes() > 0)
-                .then(pl.col("__mk_res"))
-                .otherwise(pl.col("ik14"))
-                .alias("metric_key")
-            ).drop("__mk_res")
-        if "metric_key" not in slate.columns:
-            slate = slate.with_columns(
-                pl.col("smiles").replace_strict(km, default="").alias("__mk_res")
-            ).with_columns(
-                pl.when(pl.col("__mk_res").str.len_bytes() > 0)
-                .then(pl.col("__mk_res"))
-                .otherwise(pl.col("ik14"))
-                .alias("metric_key")
-            ).drop("__mk_res")
+            work = (
+                work.with_columns(pl.col("smiles").replace_strict(km, default="").alias("__mk_res"))
+                .with_columns(
+                    pl.when(pl.col("__mk_res").str.len_bytes() > 0)
+                    .then(pl.col("__mk_res"))
+                    .otherwise(pl.col("ik14"))
+                    .alias("metric_key")
+                )
+                .drop("__mk_res")
+            )
+        else:
+            work = (
+                work.with_columns(pl.col("smiles").replace_strict(km, default="").alias("__mk_res"))
+                .with_columns(
+                    pl.when(pl.col("metric_key").cast(pl.String).str.starts_with("~") & (pl.col("__mk_res").str.len_bytes() > 0))
+                    .then(pl.col("__mk_res"))
+                    .otherwise(pl.col("metric_key").cast(pl.String))
+                    .alias("metric_key")
+                )
+                .drop("__mk_res")
+            )
+        if "smiles" in slate.columns:
+            slate = (
+                slate.with_columns(pl.col("smiles").replace_strict(km, default="").alias("__mk_res"))
+                .with_columns(
+                    pl.when(pl.col("__mk_res").str.len_bytes() > 0)
+                    .then(pl.col("__mk_res"))
+                    .otherwise(
+                        pl.col("metric_key").cast(pl.String)
+                        if "metric_key" in slate.columns
+                        else pl.col("ik14").cast(pl.String)
+                    )
+                    .alias("metric_key")
+                )
+                .drop("__mk_res")
+            )
         join_key = "metric_key"
     else:
         join_key = "ik14"
@@ -2386,19 +2427,29 @@ def score_v11_unify_on_slot_fill(
             work = work.drop(drop_sc)
         work = work.join(sc_tbl, on=["qid", join_key], how="left", validate="m:1", maintain_order="left")
 
-    # Fail loudly if any configured PurePhysicsModel engine is completely missing or all-null
+    # Fail loudly if any configured PurePhysicsModel engine (or required sub-engine) is missing or all-null
     if strict_required_engines:
         missing_engs: list[str] = []
         for eng_col, w in zip(bundle.pure_physics.engine_cols, bundle.pure_physics.weights, strict=True):
             if w <= 0.0:
                 continue
-            srcs = _ENGINE_REQUIRED_SOURCES.get(eng_col, (eng_col,))
-            has_fin = any(
-                (s in work.columns and int(work[s].is_finite().fill_null(False).sum()) > 0)
-                for s in srcs
-            )
-            if not has_fin:
-                missing_engs.append(f"{eng_col} (expected any finite in {srcs})")
+            req_groups = _ENGINE_REQUIRED_GROUPS.get(eng_col)
+            if req_groups is not None:
+                for grp_srcs in req_groups:
+                    has_fin = any(
+                        (s in work.columns and int(work[s].is_finite().fill_null(False).sum()) > 0)
+                        for s in grp_srcs
+                    )
+                    if not has_fin:
+                        missing_engs.append(f"{eng_col} (missing finite sub-engine in {grp_srcs})")
+            else:
+                srcs = _ENGINE_REQUIRED_SOURCES.get(eng_col, (eng_col,))
+                has_fin = any(
+                    (s in work.columns and int(work[s].is_finite().fill_null(False).sum()) > 0)
+                    for s in srcs
+                )
+                if not has_fin:
+                    missing_engs.append(f"{eng_col} (expected any finite in {srcs})")
         if missing_engs:
             raise ValueError(
                 f"v11-Unify serving missing required configured physics engine(s): {missing_engs}. "
@@ -2419,24 +2470,64 @@ def score_v11_unify_on_slot_fill(
     top25, km = issue_top25_from_scores(work, sc2, key_map=km, k=k, workers=workers)
 
     # Hard invariant: zero duplicate metric_keys within any emitted query's top-k list
+    # Also compute aggregate hyp@1 / hyp@5 / hyp@25 channel share (strictly aggregate-only)
+    hyp_mk_by_q: dict[int, set[str]] = {}
+    if "hyp" in work.columns and join_key in work.columns:
+        for q_val, hk in (
+            work.filter(pl.col("hyp").fill_null(False))
+            .select(pl.col("qid").cast(pl.Int64), pl.col(join_key).cast(pl.String))
+            .iter_rows()
+        ):
+            if hk:
+                hyp_mk_by_q.setdefault(int(q_val), set()).add(hk)
+
     dup_qids = 0
-    for sm_list in top25["smiles"].to_list():
+    n_q_top = 0
+    n_q_with_hyps = 0
+    h1_cnt = 0
+    h5_cnt = 0
+    h25_cnt = 0
+    for q_val, sm_list in top25.select("qid", "smiles").iter_rows():
+        n_q_top += 1
         mkeys = [km.get(s, "") for s in sm_list if s]
         if len(set(mkeys)) != len(mkeys):
             dup_qids += 1
+        hset = hyp_mk_by_q.get(int(q_val))
+        if hset:
+            n_q_with_hyps += 1
+            if mkeys and mkeys[0] in hset:
+                h1_cnt += 1
+            if any(m in hset for m in mkeys[:5]):
+                h5_cnt += 1
+            if any(m in hset for m in mkeys[:25]):
+                h25_cnt += 1
     if dup_qids > 0:
         raise RuntimeError(f"v11-Unify emitted duplicate metric_keys on {dup_qids} queries")
 
     pi_vals = q_pi["pi"].to_numpy() if not q_pi.is_empty() else np.array([0.0], dtype=np.float64)
+    denom_h = max(1, n_q_with_hyps)
+    denom_all = max(1, n_q_top)
+    n_hyp_rows = int(work["hyp"].fill_null(False).sum()) if "hyp" in work.columns else 0
+    n_written_rows = int(work["written"].fill_null(False).sum()) if "written" in work.columns else 0
     full_diag = {
         **diag,
         "bundle_version": bundle.version,
         "slots_rows": int(work.height),
+        "hyp_rows": n_hyp_rows,
+        "written_rows": n_written_rows,
         "rescued_rows_included": int(n_rescued),
         "join_key": join_key,
         "pi_p50": float(np.quantile(pi_vals, 0.50)),
         "pi_p10": float(np.quantile(pi_vals, 0.10)),
         "pi_p90": float(np.quantile(pi_vals, 0.90)),
+        "queries_total": int(n_q_top),
+        "queries_with_hyps": int(n_q_with_hyps),
+        "hyp_at_1": round(h1_cnt / denom_h, 5) if n_q_with_hyps > 0 else 0.0,
+        "hyp_at_5": round(h5_cnt / denom_h, 5) if n_q_with_hyps > 0 else 0.0,
+        "hyp_at_25": round(h25_cnt / denom_h, 5) if n_q_with_hyps > 0 else 0.0,
+        "hyp_at_1_all": round(h1_cnt / denom_all, 5) if n_q_top > 0 else 0.0,
+        "hyp_at_5_all": round(h5_cnt / denom_all, 5) if n_q_top > 0 else 0.0,
+        "hyp_at_25_all": round(h25_cnt / denom_all, 5) if n_q_top > 0 else 0.0,
         "dup_metric_key_qids": 0,
         "nan_count": 0,
     }

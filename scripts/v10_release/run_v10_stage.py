@@ -370,25 +370,34 @@ def _run_single_shard(
     # Pass hybrid_queries=None so serve_v10_native uses mat_dir/queries.parquet (exact qid + capped readable scans)
     ortho_ckpts_resolved: OrthogonalPhysicsCheckpoints | None = None
     if cfg.orthogonal_physics.enabled:
-        from dataclasses import replace
-
         if ortho_package_v7 is not None:
             ortho_ckpts_resolved = OrthogonalPhysicsCheckpoints.from_package_v7(
                 ortho_package_v7,
+                e2e_ckpt=ortho_e2e_ckpt,
                 tc_ckpt=ortho_tc_ckpt,
                 tcv2_ckpt=ortho_tcv2_ckpt,
                 fwd40_ckpt=ortho_fwd5_ckpt,
                 fwd45_ckpt=ortho_fwd45_ckpt,
             )
-            if ortho_e2e_ckpt is not None:
-                ortho_ckpts_resolved = replace(ortho_ckpts_resolved, e2e_ckpt=ortho_e2e_ckpt)
         else:
+            exp_engs = frozenset(
+                k
+                for k, v in (
+                    ("e2e", ortho_e2e_ckpt),
+                    ("tc", ortho_tc_ckpt),
+                    ("tcv2", ortho_tcv2_ckpt),
+                    ("fwd40", ortho_fwd5_ckpt),
+                    ("fwd45", ortho_fwd45_ckpt),
+                )
+                if v is not None
+            )
             ortho_ckpts_resolved = OrthogonalPhysicsCheckpoints(
                 e2e_ckpt=ortho_e2e_ckpt,
                 tc_ckpt=ortho_tc_ckpt,
                 tcv2_ckpt=ortho_tcv2_ckpt,
                 fwd40_ckpt=ortho_fwd5_ckpt,
                 fwd45_ckpt=ortho_fwd45_ckpt,
+                explicit_engines=exp_engs,
             )
     return serve_v10_native(
         slots=slots_df,
@@ -434,6 +443,12 @@ def _merge_shards_and_allocate(
     shard_dfs = [pl.read_parquet(sh_dir / "shard_scores.parquet") for sh_dir in shard_dirs]
     non_empty = [df for df in shard_dfs if df.height > 0]
     if not non_empty:
+        empty_slate = (
+            shard_dfs[0].head(0)
+            if shard_dfs
+            else pl.DataFrame(schema={"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "metric_key": pl.String})
+        )
+        empty_slate.write_parquet(out_serve_dir / "scored_slate.parquet")
         empty_top25 = pl.DataFrame(
             {"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))}
         )
@@ -497,6 +512,7 @@ def _merge_shards_and_allocate(
 
 def main() -> None:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--writer-work", type=Path, required=True, help="TREE/writer/work (ranked.parquet + slot_fill.parquet)")
     ap.add_argument("--test-dir", type=Path, required=True, help="TREE/data/test (queries.parquet, spectra_store, work/analogs.parquet)")
@@ -592,6 +608,15 @@ def main() -> None:
     ap.add_argument("--packed-queries-parquet", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--shard-only", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+
+    # Fail-fast before any GPU work if v11-Unify bundle or required slot_fill.json is missing (Red-Team P0-1!)
+    if args.v11_unify_bundle is not None:
+        if not args.v11_unify_bundle.is_file():
+            raise FileNotFoundError(f"--v11-unify-bundle not found: {args.v11_unify_bundle}")
+        if args.slot_fill_weights is None or not args.slot_fill_weights.is_file():
+            raise FileNotFoundError(
+                f"--slot-fill-weights is required and must exist when --v11-unify-bundle is set; got {args.slot_fill_weights!r}"
+            )
 
     t0 = time.monotonic()
     workers = compile_cache.pool_size(args.workers)
@@ -1022,8 +1047,9 @@ def main() -> None:
 
     stage_receipt = {
         "format": "casmi-v10-stage-v1",
-        "zero_lgbm": float(cfg.decision.w_s2) == 0.0,
+        "zero_lgbm": float(cfg.decision.w_s2) == 0.0 and args.v11_unify_bundle is None,
         "w_s2": float(cfg.decision.w_s2),
+        "v11_unify_bundle": str(args.v11_unify_bundle) if args.v11_unify_bundle is not None else None,
         "zero_legacy_engines": not cfg.orthogonal_physics.enabled,
         "orthogonal_physics": cfg.orthogonal_physics.to_dict(),
         "formula_head": fh_tel,

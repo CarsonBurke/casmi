@@ -474,9 +474,15 @@ def check_stage_receipt(
             if float(ortho_cfg.get("w_tcv2", 0.0) or 0.0) > 0.0 and "treecross_v2_norag" not in engines:
                 rep.add_fail("ORTHO_ENGINE_MISSING", "contract", f"Shard {s_idx}: w_tcv2 > 0 but treecross_v2 missing")
             if float(ortho_cfg.get("w_fwd40", 0.0) or 0.0) > 0.0 and not any(
-                k.startswith("forward_") for k in engines
+                k in engines for k in ("forward_v5_physics", "forward_v4_0_tta_bilat")
             ):
-                rep.add_fail("ORTHO_ENGINE_MISSING", "contract", f"Shard {s_idx}: w_fwd40 > 0 but forward engine missing")
+                rep.add_fail(
+                    "ORTHO_ENGINE_MISSING",
+                    "contract",
+                    f"Shard {s_idx}: w_fwd40 > 0 but forward_v5_physics / forward_v4_0_tta_bilat missing",
+                )
+            if float(ortho_cfg.get("w_fwd45", 0.0) or 0.0) > 0.0 and "forward_v4_5_tta" not in engines:
+                rep.add_fail("ORTHO_ENGINE_MISSING", "contract", f"Shard {s_idx}: w_fwd45 > 0 but forward_v4_5_tta missing")
 
         # 5d. Peak VRAM tracking
         for _, v_val in _iter_nested_key(sh, "peak_vram_gib"):
@@ -1051,6 +1057,32 @@ def check_staged_dataset(
                 "casmi-v10-release.json sets quarantine=True for production dataset",
                 observed=True,
                 expected=False,
+            )
+        # Verify all referenced relpaths in header actually exist inside the staged dataset
+        ref_relpaths: list[tuple[str, str]] = []
+        for k in (
+            "c1_relpath",
+            "v11_unify_bundle_relpath",
+            "slot_fill_weights_relpath",
+            "specembed_relpath",
+        ):
+            if hdr.get(k):
+                ref_relpaths.append((k, str(hdr[k])))
+        for rp in hdr.get("specuni_relpaths") or []:
+            ref_relpaths.append(("specuni_relpaths", str(rp)))
+        ortho_hdr = hdr.get("orthogonal_physics") or {}
+        if isinstance(ortho_hdr, Mapping):
+            for k in ("e2e_relpath", "tcv3_relpath", "tcv2_relpath", "fwd5_relpath", "fwd45_relpath", "v11_pl_relpath"):
+                if ortho_hdr.get(k):
+                    ref_relpaths.append((f"orthogonal_physics.{k}", str(ortho_hdr[k])))
+        missing_refs = [f"{k}={rel}" for k, rel in ref_relpaths if not (root / rel).is_file()]
+        if missing_refs:
+            rep.add_fail(
+                "HEADER_MISSING_STAGED_FILES",
+                "integrity",
+                f"casmi-v10-release.json references missing file(s): {missing_refs[:5]}",
+                observed=missing_refs[:10],
+                expected=[],
             )
 
     # 5. AST transitive import audit on staged `src/`

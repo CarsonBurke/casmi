@@ -525,5 +525,144 @@ def test_exported_v11_unify_production_bundle_loads_and_validates() -> None:
     assert "pm_hm_gap" in bundle.arm2_cross_channel.pi_feature_names
 
 
+def test_kaggle_v11_unify_slot_fill_weights_wiring_and_hyp_telemetry() -> None:
+    """Regression: Kaggle kernel resolves slot_fill.json from v10_local/writer (not missing TREE/writer/) and emits hyp@1/5/25."""
+    repo_root = Path(__file__).resolve().parents[1]
+    build_src = (repo_root / "scripts/v10_release/build_kaggle_v10.py").read_text()
+    kernel_src = (repo_root / "kaggle/v10_release/casmi_arm_v10_release.py").read_text()
+    assert "slot_fill_weights_relpath" in build_src
+    assert "slot_fill_weights_relpath" in kernel_src
+    assert 'writer / "slot_fill.json"' in kernel_src
+    assert 'TREE / "input/writer/slot_fill.json"' in kernel_src
+    assert "FileNotFoundError" in kernel_src
+
+    slots, owners, truth = _synthetic_slots(6)
+    sf_w = _dummy_slotfill_weights()
+    listed = slots.filter(~pl.col("written"))
+    phys = PurePhysicsModel.fit(listed, truth[(~slots["written"]).to_numpy()], engine_cols=("specuni_eff",))
+    arm1 = Arm1WithinFormulaModel.fit(slots, truth, owners, physics_model=phys, slotfill_weights=sf_w)
+    mod, sc1b, hyp_m, _ = arm1.apply_to_slots(slots, sf_w, upgrade_hypotheses=True)
+    arm2 = Arm2CrossChannelInterleave.fit(mod, sc1b, hyp_m, truth, owners, use_post_slotfill_h1_rel=True)
+    bundle = UnifiedBundle("v11-hyp-tel", phys, arm1, arm2, "writer/slot_fill.json")
+    _, _, diag = score_v11_unify_on_slot_fill(slots, slots.filter(pl.col("specuni_rag").is_not_null()), bundle, sf_w, workers=1)
+    for k in ("hyp_at_1", "hyp_at_5", "hyp_at_25", "hyp_rows", "written_rows", "queries_with_hyps", "pi_p10", "pi_p50", "pi_p90"):
+        assert k in diag
+        assert np.isfinite(float(diag[k]))
+    assert diag["queries_with_hyps"] == 6
+    assert diag["hyp_rows"] > 0
+    assert diag["written_rows"] > 0
+    assert 0.0 <= diag["hyp_at_1"] <= diag["hyp_at_5"] <= diag["hyp_at_25"] <= 1.0
+
+
+def test_redteam_p02_tilde_surrogate_strip_and_unique_rescued_ik14_and_p11_null_s2() -> None:
+    """P0-2 & P1-1 regression: strip '~' surrogate keys, synthesize unique rescued ik14, keep rescued s2=None."""
+    from casmi.v8_unify.decision import _append_rescued_slate_rows
+
+    slots, owners, truth = _synthetic_slots(4)
+    sf_w = _dummy_slotfill_weights()
+    listed = slots.filter(~pl.col("written"))
+    phys = PurePhysicsModel.fit(listed, truth[(~slots["written"]).to_numpy()], engine_cols=("specuni_eff",))
+    arm1 = Arm1WithinFormulaModel.fit(
+        slots, truth, owners, physics_model=phys, slotfill_weights=sf_w, cross_formula_member=True, fit_hyp_fh=True, null_safe_f0=True
+    )
+    mod, sc1b, hyp_m, _ = arm1.apply_to_slots(slots, sf_w, upgrade_hypotheses=True, member_only_within_formula=True)
+    arm2 = Arm2CrossChannelInterleave.fit(mod, sc1b, hyp_m, truth, owners, use_post_slotfill_h1_rel=True)
+    bundle = UnifiedBundle("v11-p02-p11", phys, arm1, arm2, "writer/slot_fill.json")
+
+    phys_cols = ["fh_logp", "specuni_rag", "specuni_norag", "specuni_fwd", "specuni_p_absent", "tc_v3_norag", "tc_v3_rag", "fwd5_bilat", "fwd45_ll"]
+    stage_a = slots.drop(phys_cols)
+    # Contaminate slate & key_map with '~<hash>' surrogate keys AND duplicate an existing ik14 on a rescued molecule!
+    existing_ik14 = stage_a.filter(pl.col("qid") == 0)["ik14"][0]
+    scored_slate = (
+        slots.filter(pl.col("specuni_rag").is_not_null())
+        .select("qid", "ik14", "smiles", "formula", "fh_logp", "specuni_rag", "specuni_norag", "specuni_fwd", "specuni_p_absent")
+        .with_columns(pl.format("~surr_{}", pl.int_range(pl.len())).alias("metric_key"))
+    )
+    rescued = pl.DataFrame({
+        "qid": [0],
+        "ik14": [existing_ik14],  # Deliberate ik14 collision with existing work row!
+        "smiles": ["c1ccc(C)cc1"],  # Distinct toluene metric_key
+        "formula": ["C7H8"],
+        "fh_logp": [0.0],
+        "specuni_rag": [20.0],
+        "specuni_norag": [20.0],
+        "specuni_fwd": [15.0],
+        "specuni_p_absent": [0.05],
+        "metric_key": ["~surr_rescued"],
+    })
+    dirty_km = {"CCO": "~deadbeef123456", "c1ccc(C)cc1": "~cafebabe123456"}
+    top25, sc, diag = score_v11_unify_on_slot_fill(
+        stage_a, pl.concat([scored_slate, rescued], how="vertical_relaxed"), bundle, sf_w, key_map=dirty_km, workers=1
+    )
+    assert diag["rescued_rows_included"] == 1
+    assert diag["dup_metric_key_qids"] == 0
+    assert np.isfinite(sc).all()
+    assert top25.height == 4
+
+    # Verify _append_rescued_slate_rows sets s2 = NULL (neutral z_s2=0.0, P1-1!) and unique __resc_ ik14 (P0-2!)
+    w_mk = stage_a.with_columns(pl.col("ik14").alias("metric_key"))
+    r_mk = pl.DataFrame({"qid": [0], "ik14": [existing_ik14], "smiles": ["c1ccc(C)cc1"], "formula": ["C7H8"], "metric_key": ["YXFVVABEGXRONW"]})
+    w_aug, n_add = _append_rescued_slate_rows(w_mk, r_mk, "metric_key")
+    assert n_add == 1
+    added = w_aug.tail(1)
+    assert added["s2"][0] is None
+    assert str(added["ik14"][0]).startswith("__resc_")
+    assert not w_aug.select("qid", "ik14").is_duplicated().any()
+
+
+def test_redteam_p12_p13_p14_engine_guards_cublas_and_written_only() -> None:
+    """P1-2, P1-3, P1-4 regressions: strict tc_v3_rag + fwd5/fwd45 checks, CUBLAS env, written-only reorder."""
+    from casmi.v8_unify.replay import within_formula_reorder_slots
+    from casmi.v10_native.release_gate import check_stage_receipt
+
+    slots, owners, truth = _synthetic_slots(4)
+    sf_w = _dummy_slotfill_weights()
+    listed = slots.filter(~pl.col("written"))
+    phys = PurePhysicsModel.fit(
+        listed,
+        truth[(~slots["written"]).to_numpy()],
+        engine_cols=("specuni_eff", "tc_v3_rag_eff", "fwd_v11_family"),
+    )
+    arm1 = Arm1WithinFormulaModel.fit(slots, truth, owners, physics_model=phys, slotfill_weights=sf_w)
+    mod, sc1b, hyp_m, _ = arm1.apply_to_slots(slots, sf_w, upgrade_hypotheses=True)
+    arm2 = Arm2CrossChannelInterleave.fit(mod, sc1b, hyp_m, truth, owners, use_post_slotfill_h1_rel=True)
+    bundle = UnifiedBundle("v11-p12", phys, arm1, arm2, "writer/slot_fill.json")
+
+    phys_cols = ["fh_logp", "specuni_rag", "specuni_norag", "specuni_fwd", "specuni_p_absent", "tc_v3_norag", "tc_v3_rag", "fwd5_bilat", "fwd45_ll"]
+    stage_a = slots.drop(phys_cols)
+    full_slate = slots.filter(pl.col("specuni_rag").is_not_null()).select(
+        "qid", "ik14", "smiles", "formula", *phys_cols
+    )
+    # Dropping ONLY tc_v3_rag (leaving tc_v3_norag!) MUST fail loudly
+    with pytest.raises(ValueError, match="tc_v3_rag_eff"):
+        score_v11_unify_on_slot_fill(stage_a, full_slate.drop("tc_v3_rag"), bundle, sf_w, workers=1)
+    # Dropping ONLY fwd45_ll (leaving fwd5_bilat!) MUST fail loudly
+    with pytest.raises(ValueError, match="fwd_v11_family"):
+        score_v11_unify_on_slot_fill(stage_a, full_slate.drop("fwd45_ll"), bundle, sf_w, workers=1)
+
+    # release_gate must catch missing forward_v5_physics when only forward_v4_5_tta ran, and vice versa
+    bad_rec = {
+        "shards": [{
+            "config": {"quarantine": False, "orthogonal_physics": {"enabled": True, "w_fwd40": 0.06, "w_fwd45": 0.03}},
+            "orthogonal_physics": {"engines": {"forward_v4_5_tta": {"coverage": 1.0, "nan_count": 0}}},
+        }]
+    }
+    rep = check_stage_receipt(bad_rec, production_mode=True)
+    assert any(f.code == "ORTHO_ENGINE_MISSING" and "w_fwd40" in f.message for f in rep.hard_fails)
+
+    # P1-4: written-only slots must not crash within_formula_reorder_slots
+    wr_only = slots.filter(pl.col("written"))
+    re_wr = within_formula_reorder_slots(wr_only, np.zeros(wr_only.height), member_only=True)
+    assert re_wr.equals(wr_only)
+
+    # P1-3 & P0-1 fail-fast checks on scripts
+    repo_root = Path(__file__).resolve().parents[1]
+    stage_src = (repo_root / "scripts/v10_release/run_v10_stage.py").read_text()
+    kernel_src = (repo_root / "kaggle/v10_release/casmi_arm_v10_release.py").read_text()
+    assert 'CUBLAS_WORKSPACE_CONFIG' in stage_src
+    assert 'CUBLAS_WORKSPACE_CONFIG' in kernel_src
+    assert 'if args.slot_fill_weights is None or not args.slot_fill_weights.is_file():' in stage_src
+
+
 
 

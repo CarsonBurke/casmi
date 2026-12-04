@@ -271,6 +271,7 @@ def stage_v10_dataset(
     fwd45_ckpt: Path | None = None,
     v11_pl_config: Path | None = None,
     v11_unify_bundle: Path | None = None,
+    slot_fill_weights: Path | None = None,
     formula_head: dict[str, object] | None = None,
     rag_delta_cap: float | None = None,
     w_s2: float = 0.0,
@@ -312,6 +313,31 @@ def stage_v10_dataset(
         req_checks.append(("v11_pl_config", v11_pl_config))
     if v11_unify_bundle is not None:
         req_checks.append(("v11_unify_bundle", v11_unify_bundle))
+        ortho_chk = orthogonal_physics or {}
+        fh_chk = formula_head or {}
+        missing_v11: list[str] = []
+        if not bool(ortho_chk.get("enabled", False)):
+            missing_v11.append("orthogonal_physics.enabled=True")
+        if not bool(fh_chk.get("enabled", False)):
+            missing_v11.append("formula_head.enabled=True")
+        if e2e_ckpt is None:
+            missing_v11.append("--e2e-ckpt")
+        if tcv3_ckpt is None:
+            missing_v11.append("--tcv3-ckpt")
+        if not bool(ortho_chk.get("tc_use_rag", False)):
+            missing_v11.append("--ortho-tc-use-rag")
+        if fwd5_ckpt is None:
+            missing_v11.append("--fwd5-ckpt")
+        if fwd45_ckpt is None:
+            missing_v11.append("--fwd45-ckpt")
+        if (int(k_member), int(k_edit), int(k_written)) != (64, 16, 16):
+            missing_v11.append(
+                f"(k_member,k_edit,k_written)==(64,16,16), got {(int(k_member), int(k_edit), int(k_written))}"
+            )
+        if missing_v11:
+            raise ValueError(f"v11-Unify staging missing required components: {missing_v11}")
+    if slot_fill_weights is not None:
+        req_checks.append(("slot_fill_weights", slot_fill_weights))
     for label, p in req_checks:
         if not p.is_file():
             raise FileNotFoundError(f"Missing {label}: {p}")
@@ -407,8 +433,6 @@ def stage_v10_dataset(
         artifacts[e2e_rel] = _sha256_file(staging / e2e_rel)
 
     tcv3_rel: str | None = None
-    if e2e_ckpt is not None:
-        req_checks.append(("e2e_ckpt", e2e_ckpt))
     if tcv3_ckpt is not None:
         tcv3_rel = f"treecross/{tcv3_ckpt.parent.name}/{tcv3_ckpt.name}"
         _reflink_or_copy(tcv3_ckpt, staging / tcv3_rel)
@@ -443,6 +467,12 @@ def stage_v10_dataset(
         v11_unify_rel = f"configs/{v11_unify_bundle.name}"
         _reflink_or_copy(v11_unify_bundle, staging / v11_unify_rel)
         artifacts[v11_unify_rel] = _sha256_file(staging / v11_unify_rel)
+
+    sf_rel: str | None = None
+    if slot_fill_weights is not None:
+        sf_rel = f"configs/{slot_fill_weights.name}"
+        _reflink_or_copy(slot_fill_weights, staging / sf_rel)
+        artifacts[sf_rel] = _sha256_file(staging / sf_rel)
 
     se_rel: str | None = None
     se_idx_rel: str | None = None
@@ -500,6 +530,7 @@ def stage_v10_dataset(
         "c1_min_prob": float(c1_min_prob),
         "quarantine": bool(quarantine),
         "v11_unify_bundle_relpath": v11_unify_rel,
+        "slot_fill_weights_relpath": sf_rel,
         "specembed_relpath": se_rel,
         "specembed_index_relpath": se_idx_rel,
         "library_gnps_relpath": lib_rel,
@@ -535,8 +566,14 @@ def stage_v10_dataset(
 
     # 7. Write dataset-metadata.json (private Kaggle dataset)
     is_v11 = str(ortho_out.get("consensus_mode", "v10_linear")).startswith("v11_")
+    if v11_unify_rel is not None:
+        ds_title = "CASMI v10 Release (v11-Unify)"
+    elif is_v11:
+        ds_title = "CASMI v10 Release (v11.0 Clean-Fusion)"
+    else:
+        ds_title = "CASMI v10 Release (v10.6 Clean-Fusion)"
     meta = {
-        "title": "CASMI v10 Release (v11.0 Clean-Fusion)" if is_v11 else "CASMI v10 Release (v10.6 Clean-Fusion)",
+        "title": ds_title,
         "id": dataset_slug,
         "licenses": [{"name": "CC0-1.0"}],
         "isPrivate": True,
@@ -584,6 +621,12 @@ def main() -> None:
     ap.add_argument("--fwd5-ckpt", type=Path, default=None, help="v11 Forward-v5-10xData-ZeroCE checkpoint to stage")
     ap.add_argument("--fwd45-ckpt", type=Path, default=None, help="v11 Forward-v4.5 checkpoint to stage")
     ap.add_argument("--v11-unify-bundle", type=Path, default=None, help="v11-Unify UnifiedBundle JSON to stage")
+    ap.add_argument(
+        "--slot-fill-weights",
+        type=Path,
+        default=None,
+        help="Stage-A slot_fill.json weights to stage (auto-defaults when --v11-unify-bundle is set)",
+    )
     ap.add_argument(
         "--use-specembed",
         action="store_true",
@@ -702,6 +745,12 @@ def main() -> None:
         else {"enabled": False}
     )
 
+    sf_weights_path: Path | None = args.slot_fill_weights
+    if sf_weights_path is None and args.v11_unify_bundle is not None:
+        default_sf = ROOT / "data/kaggle/casmi-writer-c2-slotfill-safe/slot_fill.json"
+        if default_sf.is_file():
+            sf_weights_path = default_sf
+
     stage_v10_dataset(
         repo_root=args.repo_root,
         arm_name=args.arm_name,
@@ -722,6 +771,7 @@ def main() -> None:
         fwd45_ckpt=args.fwd45_ckpt,
         v11_pl_config=args.v11_pl_config,
         v11_unify_bundle=args.v11_unify_bundle,
+        slot_fill_weights=sf_weights_path,
         formula_head=fh_spec,
         rag_delta_cap=args.rag_delta_cap,
         w_s2=float(args.w_s2),

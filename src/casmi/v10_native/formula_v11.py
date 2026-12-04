@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import gc
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -582,6 +582,9 @@ def run_v11_formula_head_and_rescue(
             else:
                 cap = PEAKS_LOSSLESS if w_cfg.lossless else PEAKS
                 acquired = Acquired.of(qstore, q_rows, vocab, peaks=cap)
+                # Universal CE sentinel hygiene: CE <= 0.0 means unknown / absent CE -> NaN
+                s_ce_clean = np.where(acquired.s_ce > 0.0, acquired.s_ce, np.nan).astype(np.float32)
+                acquired = replace(acquired, s_ce=s_ce_clean)
                 valid_sp = [own_map[q] for q in valid_qids]
                 fh_df = score_formula_head_blind(
                     model,

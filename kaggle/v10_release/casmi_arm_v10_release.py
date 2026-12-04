@@ -167,7 +167,7 @@ print(json.dumps({
 _FIND_SKIP_DIRS = frozenset({
     "__pycache__", "src", "wheels", "data", "engines", "specuni", "c1_matcher",
     "specembed", "library_open_v2", "library_gnps", "stage_a_fast",
-    "keys", "formula", "treecross", "configs", "spectra_store", "run", "f0", "aprime",
+    "keys", "formula", "treecross", "e2e", "forward", "configs", "spectra_store", "run", "f0", "aprime",
 })
 _FIND_CACHE: dict[tuple[str, tuple[tuple[str, int], ...]], dict[str, list[Path]]] = {}
 
@@ -1111,6 +1111,7 @@ def run_v10_release_stage(
     ledger: Path,
     rerun: bool,
     v10_local: Path | None = None,
+    writer: Path | None = None,
 ) -> None:
     """Run Stage B (Pure `v10-Native`: 4x SpecUni + C1PeakFormer v2 + SpecEmbed-ANN v1 Union RAG on library_gnps)."""
     earlier_fallbacks = [e["stage"] for e in events(ledger) if e.get("event") in ("fell_back", "raised")]
@@ -1211,9 +1212,18 @@ def run_v10_release_stage(
             cmd.extend(["--c1-min-prob", str(v10_header["c1_min_prob"])])
         if v10_header.get("v11_unify_bundle_relpath"):
             cmd.extend(["--v11-unify-bundle", str(v10_local / v10_header["v11_unify_bundle_relpath"])])
-            sf_w_path = TREE / "writer/slot_fill.json"
-            if sf_w_path.is_file():
-                cmd.extend(["--slot-fill-weights", str(sf_w_path)])
+            sf_candidates: list[Path] = []
+            if v10_header.get("slot_fill_weights_relpath"):
+                sf_candidates.append(v10_local / v10_header["slot_fill_weights_relpath"])
+            if writer is not None:
+                sf_candidates.append(writer / "slot_fill.json")
+            sf_candidates.extend([TREE / "input/writer/slot_fill.json", TREE / "writer/slot_fill.json"])
+            sf_w_path = next((p for p in sf_candidates if p.is_file()), None)
+            if sf_w_path is None:
+                raise FileNotFoundError(
+                    f"v11-Unify requires slot_fill.json; checked {[str(p) for p in sf_candidates]}"
+                )
+            cmd.extend(["--slot-fill-weights", str(sf_w_path)])
         if v10_header.get("specembed_relpath") and v10_header.get("specembed_index_relpath"):
             cmd.extend(
                 [
@@ -1288,6 +1298,7 @@ def run_v10_release_stage(
             "CASMI_CACHE_ROOT": str(TREE / "data/cache"),
             "NUMBA_CACHE_DIR": str(v10_numba_dir),
             "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+            "CUBLAS_WORKSPACE_CONFIG": ":4096:8",
             "CASMI_RECOMPILE_FAIL": "0",
             "TORCHINDUCTOR_COMPILE_THREADS": "2",
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -1458,6 +1469,7 @@ def main() -> None:
             ledger=ledger,
             rerun=rerun,
             v10_local=v10_local,
+            writer=writer,
         )
     except Exception as error:  # noqa: BLE001 - whatever raised, the last level written is the answer
         reached = [e["stage"] for e in events(ledger) if e.get("event") == "reached"]

@@ -32,7 +32,7 @@ import os
 import time
 import uuid
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -225,7 +225,7 @@ class OrthogonalPhysicsConfig:
 
 @dataclass(frozen=True)
 class OrthogonalPhysicsCheckpoints:
-    """Checkpoint paths for the 3 orthogonal pure-physics engines (typically from `casmi-package-v7`)."""
+    """Checkpoint paths for the orthogonal pure-physics engines (typically from `casmi-package-v7` + v11 overrides)."""
 
     e2e_ckpt: Path | None = None
     e2e_backbone_ckpt: Path | None = None
@@ -234,12 +234,15 @@ class OrthogonalPhysicsCheckpoints:
     tcv2_ckpt: Path | None = None
     fwd40_ckpt: Path | None = None
     fwd45_ckpt: Path | None = None
+    # Tracks which engines were explicitly supplied (overrides or standalone ckpts) so explicit overrides never silently skip
+    explicit_engines: frozenset[str] = frozenset()
 
     @classmethod
     def from_package_v7(
         cls,
         package_v7: Path,
         *,
+        e2e_ckpt: Path | None = None,
         tc_ckpt: Path | None = None,
         tcv2_ckpt: Path | None = None,
         fwd40_ckpt: Path | None = None,
@@ -247,14 +250,26 @@ class OrthogonalPhysicsCheckpoints:
     ) -> OrthogonalPhysicsCheckpoints:
         root = check_unsealed(Path(package_v7))
         eng = json.loads((root / "engines.json").read_text())["engines"]
+        explicit: set[str] = set()
+        if e2e_ckpt is not None:
+            explicit.add("e2e")
+        if tc_ckpt is not None:
+            explicit.add("tc")
+        if tcv2_ckpt is not None:
+            explicit.add("tcv2")
+        if fwd40_ckpt is not None:
+            explicit.add("fwd40")
+        if fwd45_ckpt is not None:
+            explicit.add("fwd45")
         return cls(
-            e2e_ckpt=root / eng["e2e"]["bundle_relpath"],
+            e2e_ckpt=Path(e2e_ckpt) if e2e_ckpt is not None else (root / eng["e2e"]["bundle_relpath"]),
             e2e_backbone_ckpt=root / eng["e2e_backbone"]["bundle_relpath"],
             e2e_backbone_sha=str(eng["e2e_backbone"]["sha256"]),
             tc_ckpt=Path(tc_ckpt) if tc_ckpt is not None else (root / eng["treecross"]["bundle_relpath"]),
             tcv2_ckpt=Path(tcv2_ckpt) if tcv2_ckpt is not None else None,
             fwd40_ckpt=Path(fwd40_ckpt) if fwd40_ckpt is not None else (root / eng["forward"]["bundle_relpath"]),
             fwd45_ckpt=Path(fwd45_ckpt) if fwd45_ckpt is not None else None,
+            explicit_engines=frozenset(explicit),
         )
 
 
@@ -1951,13 +1966,15 @@ def score_v10_native_orthogonal_physics(
     assert_no_forbidden_features(mat_slate.columns, context="v10-native-ortho-slate")
     n_rows = mat_slate.height
     t0 = time.monotonic()
-    need_e2e = float(ortho_cfg.w_e2e) > 0.0
-    need_tc = float(ortho_cfg.w_tc) > 0.0
-    need_tcv2 = float(ortho_cfg.w_tcv2) > 0.0 or (
-        ortho_cfg.consensus_mode in ("v11_b4", "v11_hybrid50") and ortho_ckpts.tcv2_ckpt is not None
+    need_e2e = float(ortho_cfg.w_e2e) > 0.0 or ("e2e" in ortho_ckpts.explicit_engines)
+    need_tc = float(ortho_cfg.w_tc) > 0.0 or ("tc" in ortho_ckpts.explicit_engines)
+    need_tcv2 = (
+        float(ortho_cfg.w_tcv2) > 0.0
+        or ("tcv2" in ortho_ckpts.explicit_engines)
+        or (ortho_cfg.consensus_mode in ("v11_b4", "v11_hybrid50") and ortho_ckpts.tcv2_ckpt is not None)
     )
-    need_fwd40 = float(ortho_cfg.w_fwd40) > 0.0
-    need_fwd45 = float(ortho_cfg.w_fwd45) > 0.0 or ortho_ckpts.fwd45_ckpt is not None
+    need_fwd40 = float(ortho_cfg.w_fwd40) > 0.0 or ("fwd40" in ortho_ckpts.explicit_engines)
+    need_fwd45 = float(ortho_cfg.w_fwd45) > 0.0 or ortho_ckpts.fwd45_ckpt is not None or ("fwd45" in ortho_ckpts.explicit_engines)
     if n_rows == 0:
         empty = np.zeros(0, dtype=np.float64)
         out: dict[str, np.ndarray] = {}
@@ -3084,13 +3101,10 @@ def serve_v10_native(
                 ortho_package_v7, tcv2_ckpt=ortho_tcv2_ckpt
             )
         elif resolved_ortho_ckpts is not None and ortho_tcv2_ckpt is not None and resolved_ortho_ckpts.tcv2_ckpt is None:
-            resolved_ortho_ckpts = OrthogonalPhysicsCheckpoints(
-                e2e_ckpt=resolved_ortho_ckpts.e2e_ckpt,
-                e2e_backbone_ckpt=resolved_ortho_ckpts.e2e_backbone_ckpt,
-                e2e_backbone_sha=resolved_ortho_ckpts.e2e_backbone_sha,
-                tc_ckpt=resolved_ortho_ckpts.tc_ckpt,
+            resolved_ortho_ckpts = replace(
+                resolved_ortho_ckpts,
                 tcv2_ckpt=Path(ortho_tcv2_ckpt),
-                fwd40_ckpt=resolved_ortho_ckpts.fwd40_ckpt,
+                explicit_engines=resolved_ortho_ckpts.explicit_engines | {"tcv2"},
             )
         if resolved_ortho_ckpts is None:
             raise ValueError("orthogonal_physics.enabled=True requires ortho_ckpts or ortho_package_v7")
