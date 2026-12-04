@@ -73,6 +73,46 @@ class SpecEmbedV2Config:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class SpecEmbedV3Config:
+    """Architecture configuration for SpecEmbed-ANN v3 (CE-Aware Mass-Invariant Dual-Channel Encoder, ~9.5M params)."""
+
+    d_model: int = 256
+    n_layers: int = 4
+    n_heads: int = 8
+    ffn_mult: int = 4
+    n_pma_slots: int = 4
+    max_peaks: int = 96
+    n_adducts: int = 64
+    n_polarities: int = 3
+    n_freq: int = 32
+    n_ce_freq: int = 8
+    dropout: float = 0.05
+    init_temp: float = 0.07
+    prec_mask_da: float = 1.5
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def extract_mean_ce_ev(ce_arr: np.ndarray | None) -> np.ndarray:
+    """Extract per-scan mean positive finite collision energy (eV) from `(N, K)` or `(N,)` `SpectrumStore.ce`.
+
+    Missing / non-finite / `<= 0.0` entries map identically to `0.0` (bit-exact `CE=0.0 == CE=NaN` sentinel).
+    """
+    if ce_arr is None:
+        return np.zeros(0, dtype=np.float32)
+    a = np.asarray(ce_arr, dtype=np.float32)
+    if a.ndim == 1:
+        known = np.isfinite(a) & (a > 0.0)
+        return np.where(known, np.clip(a, 0.0, 200.0), 0.0).astype(np.float32, copy=False)
+    known = np.isfinite(a) & (a > 0.0)
+    ce_sum = np.where(known, a, 0.0).sum(axis=-1)
+    ce_cnt = known.sum(axis=-1)
+    mean_ce = np.where(ce_cnt > 0, ce_sum / np.maximum(ce_cnt, 1), 0.0)
+    return np.clip(mean_ce, 0.0, 200.0).astype(np.float32, copy=False)
+
+
 def adduct_neutral_offset_lut(adduct_names: list[str] | tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
     """Build `(offset_lut, polarity_lut)` indexed by `adduct_id` (`0..len-1`).
 
@@ -584,6 +624,203 @@ class SpecEmbedEncoderV2(nn.Module):
         return z, gate
 
 
+class SpecEmbedEncoderV3(nn.Module):
+    """SpecEmbed-ANN v3: CE-Aware Mass-Invariant Dual-Channel Transformer with Trained Bag Gate.
+
+    Preserves strict v2 mass invariance (ZERO `pmz`/`neutral_mass` features, separate Fragment-m/z &
+    Neutral-Loss Transformer streams, unfragmented precursor peak masking `p_nl <= prec_mask_da`) while adding:
+      1. Optional collision-energy conditioning (`ce` in eV) with bit-exact `ce=None == ce<=0 == ce=NaN`
+         missing-CE parity (trained with 50% CE-dropout so 0%-CE Orbitrap H1 maps into the exact same space).
+      2. Deeper 4L per-stream Transformers + 4-slot PMA pooling (~9.5M params, same 256-d output embedding).
+      3. Balanced `std=0.02` context embedding initialization and a 2-layer `scan_gate` MLP trained end-to-end
+         via multi-scan `pool_bag_embeddings`.
+      4. Dedicated C1 contrastive temperature `log_temp_c1` alongside cross-mass analog temperature `log_temp`.
+    """
+
+    accepts_ce: bool = True
+
+    def __init__(self, cfg: SpecEmbedV3Config | None = None) -> None:
+        super().__init__()
+        self.cfg = cfg or SpecEmbedV3Config()
+        d = self.cfg.d_model
+        nf = self.cfg.n_freq
+        nce = self.cfg.n_ce_freq
+
+        self.mz_enc = SinusoidalMassEncoder(n_freq=nf, min_period=0.02, max_period=1000.0)
+        self.nl_enc = SinusoidalMassEncoder(n_freq=nf, min_period=0.02, max_period=1000.0)
+        self.ce_enc = SinusoidalMassEncoder(n_freq=nce, min_period=4.0, max_period=200.0)
+
+        self.adduct_emb = nn.Embedding(self.cfg.n_adducts, d)
+        self.polarity_emb = nn.Embedding(self.cfg.n_polarities, d)
+        nn.init.normal_(self.adduct_emb.weight, mean=0.0, std=0.02)
+        nn.init.normal_(self.polarity_emb.weight, mean=0.0, std=0.02)
+
+        self.ce_proj = nn.Sequential(
+            nn.Linear(2 * nce + 2, d),
+            nn.LayerNorm(d),
+            nn.SiLU(),
+            nn.Linear(d, d),
+        )
+        self.ce_missing_emb = nn.Parameter(torch.randn(1, d) * 0.02)
+
+        ch_in = 2 * nf + 5
+        self.frag_in_proj = nn.Sequential(
+            nn.Linear(ch_in, d),
+            nn.LayerNorm(d),
+            nn.SiLU(),
+            nn.Linear(d, d),
+        )
+        self.nl_in_proj = nn.Sequential(
+            nn.Linear(ch_in, d),
+            nn.LayerNorm(d),
+            nn.SiLU(),
+            nn.Linear(d, d),
+        )
+
+        self.frag_cls = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+        self.nl_cls = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+        self.npeak_proj = nn.Linear(1, d)
+
+        self.frag_blocks = nn.ModuleList(
+            [
+                _TransformerBlock(d, self.cfg.n_heads, self.cfg.ffn_mult, self.cfg.dropout)
+                for _ in range(self.cfg.n_layers)
+            ]
+        )
+        self.nl_blocks = nn.ModuleList(
+            [
+                _TransformerBlock(d, self.cfg.n_heads, self.cfg.ffn_mult, self.cfg.dropout)
+                for _ in range(self.cfg.n_layers)
+            ]
+        )
+        self.frag_norm = nn.LayerNorm(d)
+        self.nl_norm = nn.LayerNorm(d)
+        self.frag_pma = _PMAPooling(d, self.cfg.n_heads, self.cfg.n_pma_slots, self.cfg.ffn_mult)
+        self.nl_pma = _PMAPooling(d, self.cfg.n_heads, self.cfg.n_pma_slots, self.cfg.ffn_mult)
+
+        fused_dim = 2 * self.cfg.n_pma_slots * d
+        self.head = nn.Sequential(
+            nn.Linear(fused_dim, 2 * d),
+            nn.LayerNorm(2 * d),
+            nn.SiLU(),
+            nn.Linear(2 * d, d),
+        )
+        self.scan_gate = nn.Sequential(
+            nn.Linear(d, d // 2),
+            nn.SiLU(),
+            nn.Linear(d // 2, 1),
+        )
+        self.log_temp = nn.Parameter(torch.tensor(math.log(1.0 / self.cfg.init_temp), dtype=torch.float32))
+        self.log_temp_c1 = nn.Parameter(torch.tensor(math.log(1.0 / self.cfg.init_temp), dtype=torch.float32))
+
+    @property
+    def logit_scale(self) -> torch.Tensor:
+        return self.log_temp.exp().clamp(1.0, 50.0)
+
+    @property
+    def logit_scale_c1(self) -> torch.Tensor:
+        return self.log_temp_c1.exp().clamp(1.0, 50.0)
+
+    def forward(
+        self,
+        p_mz: torch.Tensor,
+        p_nl: torch.Tensor,
+        p_int: torch.Tensor,
+        p_mask: torch.Tensor,
+        pmz: torch.Tensor,  # noqa: ARG002 - intentionally ignored for strict mass invariance
+        neutral_mass: torch.Tensor,  # noqa: ARG002 - intentionally ignored for strict mass invariance
+        adduct_id: torch.Tensor,
+        polarity_id: torch.Tensor,
+        ce: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        b, p = p_mz.shape
+        dtype = p_mz.dtype
+
+        # Strip unfragmented precursor peaks (p_nl <= prec_mask_da) when >= 2 fragment peaks remain
+        non_prec = p_mask & (p_nl > float(self.cfg.prec_mask_da))
+        use_non_prec = non_prec.sum(dim=-1, keepdim=True) >= 2
+        eff_mask = torch.where(use_non_prec, non_prec, p_mask)
+
+        # Re-normalize peak intensities over eff_mask (collision-energy invariance)
+        w_eff = p_int.clamp_min(0.0) * eff_mask.to(dtype)
+        w_sum = w_eff.sum(dim=-1, keepdim=True).clamp_min(1e-8)
+        rel_int = w_eff / w_sum
+        log_int = torch.log1p(rel_int * 100.0) / math.log(101.0)
+        sqrt_int = torch.sqrt(rel_int.clamp_min(0.0))
+        rank = torch.arange(p, device=p_mz.device, dtype=dtype).unsqueeze(0).expand(b, -1) / float(max(p, 1))
+
+        # Bit-exact missing-CE handling: ce=None, ce<=0.0, and ce=NaN produce identical embeddings
+        if ce is None:
+            ce_emb = self.ce_missing_emb.to(dtype).expand(b, -1)
+        else:
+            ce_f = ce.float()
+            has_ce = torch.isfinite(ce_f) & (ce_f > 0.0)
+            ce_safe = torch.where(has_ce, ce_f.clamp(0.0, 200.0), torch.zeros_like(ce_f))
+            ce_norm = torch.log1p(ce_safe) / math.log(201.0)
+            ce_feats = torch.cat(
+                [self.ce_enc(ce_safe), ce_norm.unsqueeze(-1), (ce_safe / 100.0).unsqueeze(-1)],
+                dim=-1,
+            ).to(dtype)
+            ce_known_emb = self.ce_proj(ce_feats)
+            ce_emb = torch.where(has_ce.unsqueeze(-1), ce_known_emb, self.ce_missing_emb.to(dtype).expand(b, -1))
+
+        ctx = self.adduct_emb(adduct_id) + self.polarity_emb(polarity_id) + ce_emb  # (B, D)
+        n_peaks_log = (torch.log1p(eff_mask.sum(dim=-1).to(dtype)) / 5.0).unsqueeze(-1)
+        npeak_emb = self.npeak_proj(n_peaks_log)  # (B, D)
+        eff_f = eff_mask.unsqueeze(-1).to(dtype)
+
+        # Stream A: Fragment m/z ONLY
+        frag_feats = torch.cat(
+            [
+                self.mz_enc(p_mz),
+                (p_mz / 1000.0).unsqueeze(-1),
+                log_int.unsqueeze(-1),
+                rel_int.unsqueeze(-1),
+                sqrt_int.unsqueeze(-1),
+                rank.unsqueeze(-1),
+            ],
+            dim=-1,
+        )
+        frag_tok = (self.frag_in_proj(frag_feats) + ctx.unsqueeze(1)) * eff_f
+        frag_g = self.frag_cls.expand(b, -1, -1) + (ctx + npeak_emb).unsqueeze(1)
+        x_frag = torch.cat([frag_g, frag_tok], dim=1)
+
+        # Stream B: Neutral loss ONLY
+        nl_feats = torch.cat(
+            [
+                self.nl_enc(p_nl),
+                (p_nl / 1000.0).unsqueeze(-1),
+                log_int.unsqueeze(-1),
+                rel_int.unsqueeze(-1),
+                sqrt_int.unsqueeze(-1),
+                rank.unsqueeze(-1),
+            ],
+            dim=-1,
+        )
+        nl_tok = (self.nl_in_proj(nl_feats) + ctx.unsqueeze(1)) * eff_f
+        nl_g = self.nl_cls.expand(b, -1, -1) + (ctx + npeak_emb).unsqueeze(1)
+        x_nl = torch.cat([nl_g, nl_tok], dim=1)
+
+        valid = torch.cat([torch.ones((b, 1), device=p_mask.device, dtype=torch.bool), eff_mask], dim=1)
+        key_bias = torch.where(
+            valid,
+            torch.zeros((), device=x_frag.device, dtype=x_frag.dtype),
+            torch.full((), -1e4, device=x_frag.device, dtype=x_frag.dtype),
+        )[:, None, None, :]
+
+        for blk in self.frag_blocks:
+            x_frag = blk(x_frag, key_bias)
+        for blk in self.nl_blocks:
+            x_nl = blk(x_nl, key_bias)
+
+        p_frag = self.frag_pma(self.frag_norm(x_frag), key_bias)
+        p_nl_out = self.nl_pma(self.nl_norm(x_nl), key_bias)
+        raw_z = self.head(torch.cat([p_frag, p_nl_out], dim=-1))
+        z = F.normalize(raw_z.float(), dim=-1)
+        gate = self.scan_gate(raw_z).squeeze(-1).float()
+        return z, gate
+
+
 def pool_bag_embeddings(
     z_scans: torch.Tensor,
     gate_scans: torch.Tensor,
@@ -647,7 +884,7 @@ def merge_union_rankings(
 
 
 def load_specembed_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[nn.Module, dict]:
-    """Load a trained `SpecEmbedEncoder` (v1) or `SpecEmbedEncoderV2` (v2) checkpoint onto `device` in eval mode."""
+    """Load a trained `SpecEmbedEncoder` (v1), `SpecEmbedEncoderV2` (v2), or `SpecEmbedEncoderV3` (v3) onto `device`."""
     import hashlib
 
     p = Path(ckpt_path)
@@ -658,9 +895,12 @@ def load_specembed_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[nn
     ck = torch.load(p, map_location="cpu", weights_only=False)
     arch = str(ck.get("arch", "specembed_ann_v1"))
     sd = ck["state_dict"] if "state_dict" in ck else ck["model"]
-    if arch == "specembed_ann_v2":
+    if arch == "specembed_ann_v3":
+        cfg = SpecEmbedV3Config(**ck["cfg"])
+        model: nn.Module = SpecEmbedEncoderV3(cfg).to(device)
+    elif arch == "specembed_ann_v2":
         cfg = SpecEmbedV2Config(**ck["cfg"])
-        model: nn.Module = SpecEmbedEncoderV2(cfg).to(device)
+        model = SpecEmbedEncoderV2(cfg).to(device)
     else:
         cfg = SpecEmbedConfig(**ck["cfg"])
         model = SpecEmbedEncoder(cfg).to(device)
@@ -679,7 +919,7 @@ def load_specembed_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[nn
 
 @torch.no_grad()
 def encode_query_bags_specembed(
-    model: SpecEmbedEncoder,
+    model: nn.Module,
     pack_queries: pl.DataFrame,
     query_store: SpectrumStore,
     device: torch.device,
@@ -687,6 +927,7 @@ def encode_query_bags_specembed(
     max_peaks: int | None = None,
     batch_size: int = 2048,
     use_fp16: bool = True,
+    force_zero_ce: bool = False,
 ) -> tuple[torch.Tensor, np.ndarray, np.ndarray]:
     """Encode query scan bags into L2-normalized FP16 `(Q, D)` embeddings on `device`.
 
@@ -750,6 +991,12 @@ def encode_query_bags_specembed(
     z_scans = torch.empty((n_scans, d), dtype=torch.float32)
     g_scans = torch.empty(n_scans, dtype=torch.float32)
     amp_dtype = torch.float16 if (use_fp16 and device.type == "cuda") else torch.float32
+    accepts_ce = bool(getattr(model, "accepts_ce", False))
+    store_ce_ev = (
+        extract_mean_ce_ev(query_store.ce)
+        if (accepts_ce and (not force_zero_ce) and getattr(query_store, "ce", None) is not None)
+        else None
+    )
 
     for start in range(0, n_scans, batch_size):
         end = min(start + batch_size, n_scans)
@@ -762,6 +1009,7 @@ def encode_query_bags_specembed(
         aid_arr = np.zeros(b, dtype=np.int64)
         pol_arr = np.zeros(b, dtype=np.int64)
         chg_arr = np.ones(b, dtype=np.int32)
+        ce_arr = np.zeros(b, dtype=np.float32)
         for j, r_i in enumerate(sl_rows):
             lo, hi = int(off[r_i]), int(off[r_i + 1])
             mz_list.append(mz_all[lo:hi])
@@ -787,6 +1035,8 @@ def encode_query_bags_specembed(
             neu_arr[j] = np.float32(pmz + a_off if pmz > 0.0 else 0.0)
             aid_arr[j] = aid_c
             pol_arr[j] = pol
+            if store_ce_ev is not None and r_i < len(store_ce_ev):
+                ce_arr[j] = store_ce_ev[r_i]
 
         batch = pack_scans_batch(
             mz_list,
@@ -799,7 +1049,7 @@ def encode_query_bags_specembed(
             charge_arr=chg_arr,
         )
         with torch.amp.autocast(device.type, dtype=amp_dtype, enabled=(device.type == "cuda" and use_fp16)):
-            z_b, g_b = model(
+            fwd_args = (
                 torch.from_numpy(batch["p_mz"]).to(device, non_blocking=True),
                 torch.from_numpy(batch["p_nl"]).to(device, non_blocking=True),
                 torch.from_numpy(batch["p_int"]).to(device, non_blocking=True),
@@ -809,6 +1059,10 @@ def encode_query_bags_specembed(
                 torch.from_numpy(batch["adduct_id"]).to(device, non_blocking=True),
                 torch.from_numpy(batch["polarity_id"]).to(device, non_blocking=True),
             )
+            if accepts_ce:
+                z_b, g_b = model(*fwd_args, ce=torch.from_numpy(ce_arr).to(device, non_blocking=True))
+            else:
+                z_b, g_b = model(*fwd_args)
         z_b_f = torch.nan_to_num(z_b.float(), nan=0.0, posinf=0.0, neginf=0.0)
         g_b_f = torch.nan_to_num(g_b.float(), nan=0.0, posinf=0.0, neginf=0.0)
         z_scans[start:end] = z_b_f.cpu()

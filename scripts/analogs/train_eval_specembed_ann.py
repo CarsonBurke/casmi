@@ -41,6 +41,7 @@ from casmi.analogs_embed import (  # noqa: E402
     SpecEmbedConfig,
     SpecEmbedEncoder,
     adduct_neutral_offset_lut,
+    extract_mean_ce_ev,
     merge_union_rankings,
     pool_bag_embeddings,
     search_specembed_ann,
@@ -639,6 +640,8 @@ def _encode_store_rows(
     mode_arr = store.meta["mode"].to_numpy()
     chg_all = np.where(mode_arr == "positive", 1, np.where(mode_arr == "negative", -1, 0)).astype(np.int32)
     no_aug = np.zeros(batch_size, dtype=np.bool_)
+    accepts_ce = bool(getattr(model, "accepts_ce", False))
+    ce_all = extract_mean_ce_ev(store.ce) if (accepts_ce and getattr(store, "ce", None) is not None) else None
 
     for start in range(0, n, batch_size):
         end = min(start + batch_size, n)
@@ -657,8 +660,8 @@ def _encode_store_rows(
             no_aug[: len(sl)],
             np.int64(0),
         )
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-            z_b, g_b = model(
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=(device.type == "cuda")):
+            fwd_args = (
                 torch.from_numpy(p_mz).to(device, non_blocking=True),
                 torch.from_numpy(p_nl).to(device, non_blocking=True),
                 torch.from_numpy(p_int).to(device, non_blocking=True),
@@ -668,6 +671,11 @@ def _encode_store_rows(
                 torch.from_numpy(add_id).to(device, non_blocking=True),
                 torch.from_numpy(pol_id).to(device, non_blocking=True),
             )
+            if accepts_ce:
+                ce_b = ce_all[sl] if ce_all is not None else np.zeros(len(sl), dtype=np.float32)
+                z_b, g_b = model(*fwd_args, ce=torch.from_numpy(ce_b).to(device, non_blocking=True))
+            else:
+                z_b, g_b = model(*fwd_args)
         z_out[start:end] = z_b.to(torch.float16).cpu()
         g_out[start:end] = g_b.float().cpu()
     return z_out, g_out
