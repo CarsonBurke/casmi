@@ -1452,6 +1452,9 @@ def default_e2e_tta_views() -> tuple[E2EViewSpec, ...]:
     )
 
 
+E2E_TTA_MODES: tuple[str, ...] = ("prod_v1", "fast_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan")
+
+
 @torch.no_grad()
 def score_e2e_tta_prod_v1(
     net: OmniModel,
@@ -1462,28 +1465,32 @@ def score_e2e_tta_prod_v1(
     pre: PrecomputedBagCPU | None,
     *,
     enabled: bool = True,
-    mode: str = "prod_v1",  # prod_v1 | fast_v1
+    mode: str = "prod_v1",  # prod_v1 | fast_v1 | fast_v2_step_e3 | fast_v2_step_e3_nan
     p_max: int | None = None,
     library_features: LibraryEvidence | None = None,
     route_plan: NativeRoutePlan | None = None,
     cand_formula_id: torch.Tensor | None = None,
     ctx_mask_override: torch.Tensor | None = None,
 ) -> IsoFormerOut:
-    """Production shared-structure E2E-TTA (`e2e_tta_prod_v1` / `e2e_tta_fast_v1`).
+    """Production shared-structure E2E-TTA (`prod_v1` / `fast_v1` / `fast_v2_step_e3` / `fast_v2_step_e3_nan`).
 
     Runs `OmniModel.structure` + IsoFormer molecule unpack ONCE per batch, computes stock `IsoFormer`
     (preserving `r_iso` in-distribution and exact `z_absent` C3 calibration), and applies strictly
     candidate-permutation-invariant, query-only CE-regime physical nuisance marginalization:
       - `stepped-CE` (`>=2` finite CEs on any scan):
-        `0.40 * llonly_sig3_ppmm2 + 0.30 * step_low_pi + 0.30 * step_nan`
+        - `prod_v1` / `fast_v1`: `0.40 * llonly_sig3_ppmm2 + 0.30 * step_low_pi + 0.30 * step_nan`
+        - `fast_v2_step_e3`: `(step_e0 + step_e1 + step_e2) / 3` (uniform 3-energy readout over stepped components)
+        - `fast_v2_step_e3_nan`: `0.25 * (step_e0 + step_e1 + step_e2 + step_nan)` (3-energy + NaN hedge)
       - `single-CE`:
         - `prod_v1`: `0.50 * llonly_sig3_ppmm2 + 0.50 * grass_soft_01`
-        - `fast_v1`: `0.50 * llonly_sig3_ppmm2 + 0.50 * llonly_grass_soft_01_sig3_ppmm2`
+        - `fast_v1` / `fast_v2_*`: `0.50 * llonly_sig3_ppmm2 + 0.50 * llonly_grass_soft_01_sig3_ppmm2`
       - `CE=NaN`:
         `0.50 * llonly_sig3_ppmm2 + 0.50 * llonly_grass_soft_01_sig3_ppmm2`
 
     When `enabled=False`, executes exact stock scoring with zero overhead.
     """
+    if enabled and mode not in E2E_TTA_MODES:
+        raise ValueError(f"unknown E2E-TTA mode={mode!r}; expected one of {E2E_TTA_MODES}")
     scache = encode_e2e_structure(net, model, v, shape, pre=pre, cand_formula_id=cand_formula_id)
     res_stock, bb_stock = evaluate_e2e_view(
         net,
@@ -1525,12 +1532,20 @@ def score_e2e_tta_prod_v1(
     is_single_q = has_any_ce_q & ~is_step_q
     is_nan_q = ~has_any_ce_q
 
-    # Always run ultra-fast decoupled-LL mass calibration (~11% stock cost)
-    s_sig3, ll_sig3 = evaluate_e2e_ll_only_view(
-        net, scache, anchor, shape, hits, E2EViewSpec(name="llonly_sig3_ppmm2", delta_ppm=-2.0, sigma_scale=3.0)
-    )
+    is_fast_family = mode in ("fast_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan")
+    is_step_e3_mode = mode in ("fast_v2_step_e3", "fast_v2_step_e3_nan")
 
-    need_ll_gs = bool(is_nan_q.any().item()) or (mode == "fast_v1" and bool(is_single_q.any().item()))
+    # Run decoupled-LL mass calibration whenever needed (always for prod_v1/fast_v1, or any non-stepped query in v2)
+    need_sig3 = (not is_step_e3_mode) or bool((is_single_q | is_nan_q).any().item())
+    if need_sig3:
+        s_sig3, ll_sig3 = evaluate_e2e_ll_only_view(
+            net, scache, anchor, shape, hits, E2EViewSpec(name="llonly_sig3_ppmm2", delta_ppm=-2.0, sigma_scale=3.0)
+        )
+    else:
+        s_sig3 = res_stock.score
+        ll_sig3 = res_stock.ll_weighted
+
+    need_ll_gs = bool(is_nan_q.any().item()) or (is_fast_family and bool(is_single_q.any().item()))
     s_ll_gs = ll_ll_gs = None
     if need_ll_gs:
         s_ll_gs, ll_ll_gs = evaluate_e2e_ll_only_view(
@@ -1559,33 +1574,65 @@ def score_e2e_tta_prod_v1(
         )
 
     res_slow = res_snan = None
+    res_step_e: list[IsoFormerOut] = []
     if bool(is_step_q.any().item()):
-        res_slow, _ = evaluate_e2e_view(
-            net,
-            model,
-            scache,
-            shape,
-            hits,
-            pre,
-            E2EViewSpec(name="step_low_pi", ce_mode="step_low_pi"),
-            p_max=p_max,
-            library_features=library_features,
-            route_plan=route_plan,
-            ctx_mask_override=ctx_mask_override,
-        )
-        res_snan, _ = evaluate_e2e_view(
-            net,
-            model,
-            scache,
-            shape,
-            hits,
-            pre,
-            E2EViewSpec(name="step_nan", ce_mode="step_nan"),
-            p_max=p_max,
-            library_features=library_features,
-            route_plan=route_plan,
-            ctx_mask_override=ctx_mask_override,
-        )
+        if is_step_e3_mode:
+            for e_idx in (0, 1, 2):
+                res_ei, _ = evaluate_e2e_view(
+                    net,
+                    model,
+                    scache,
+                    shape,
+                    hits,
+                    pre,
+                    E2EViewSpec(name=f"step_e{e_idx}", ce_mode="step_idx", ce_value=float(e_idx)),
+                    p_max=p_max,
+                    library_features=library_features,
+                    route_plan=route_plan,
+                    ctx_mask_override=ctx_mask_override,
+                )
+                res_step_e.append(res_ei)
+            if mode == "fast_v2_step_e3_nan":
+                res_snan, _ = evaluate_e2e_view(
+                    net,
+                    model,
+                    scache,
+                    shape,
+                    hits,
+                    pre,
+                    E2EViewSpec(name="step_nan", ce_mode="step_nan"),
+                    p_max=p_max,
+                    library_features=library_features,
+                    route_plan=route_plan,
+                    ctx_mask_override=ctx_mask_override,
+                )
+        else:
+            res_slow, _ = evaluate_e2e_view(
+                net,
+                model,
+                scache,
+                shape,
+                hits,
+                pre,
+                E2EViewSpec(name="step_low_pi", ce_mode="step_low_pi"),
+                p_max=p_max,
+                library_features=library_features,
+                route_plan=route_plan,
+                ctx_mask_override=ctx_mask_override,
+            )
+            res_snan, _ = evaluate_e2e_view(
+                net,
+                model,
+                scache,
+                shape,
+                hits,
+                pre,
+                E2EViewSpec(name="step_nan", ce_mode="step_nan"),
+                p_max=p_max,
+                library_features=library_features,
+                route_plan=route_plan,
+                ctx_mask_override=ctx_mask_override,
+            )
 
     with torch.autocast(dev.type, enabled=False):
         score_out = s_sig3.float().clone()
@@ -1607,17 +1654,27 @@ def score_e2e_tta_prod_v1(
                 score_out = torch.where(m, 0.5 * s_sig3.float() + 0.5 * s_ll_gs.float(), score_out)
                 ll_out = torch.where(m, 0.5 * ll_sig3.float() + 0.5 * ll_ll_gs.float(), ll_out)
 
-        if is_step_q.any() and res_slow is not None and res_snan is not None:
+        if is_step_q.any():
             m = is_step_q[:, None]
-            score_out = torch.where(
-                m, 0.4 * s_sig3.float() + 0.3 * res_slow.score.float() + 0.3 * res_snan.score.float(), score_out
-            )
-            ll_out = torch.where(
-                m, 0.4 * ll_sig3.float() + 0.3 * res_slow.ll_weighted.float() + 0.3 * res_snan.ll_weighted.float(), ll_out
-            )
-            r_out = torch.where(
-                m, 0.4 * res_stock.r_iso.float() + 0.3 * res_slow.r_iso.float() + 0.3 * res_snan.r_iso.float(), r_out
-            )
+            if is_step_e3_mode and len(res_step_e) == 3:
+                step_views = res_step_e + ([res_snan] if (mode == "fast_v2_step_e3_nan" and res_snan is not None) else [])
+                inv_n = 1.0 / float(len(step_views))
+                s_step = sum(rv.score.float() for rv in step_views) * inv_n
+                ll_step = sum(rv.ll_weighted.float() for rv in step_views) * inv_n
+                r_step = sum(rv.r_iso.float() for rv in step_views) * inv_n
+                score_out = torch.where(m, s_step, score_out)
+                ll_out = torch.where(m, ll_step, ll_out)
+                r_out = torch.where(m, r_step, r_out)
+            elif res_slow is not None and res_snan is not None:
+                score_out = torch.where(
+                    m, 0.4 * s_sig3.float() + 0.3 * res_slow.score.float() + 0.3 * res_snan.score.float(), score_out
+                )
+                ll_out = torch.where(
+                    m, 0.4 * ll_sig3.float() + 0.3 * res_slow.ll_weighted.float() + 0.3 * res_snan.ll_weighted.float(), ll_out
+                )
+                r_out = torch.where(
+                    m, 0.4 * res_stock.r_iso.float() + 0.3 * res_slow.r_iso.float() + 0.3 * res_snan.r_iso.float(), r_out
+                )
 
         cv_f = anchor.cand_valid.float()
         return res_stock._replace(score=score_out * cv_f, ll_weighted=ll_out * cv_f, r_iso=r_out * cv_f)

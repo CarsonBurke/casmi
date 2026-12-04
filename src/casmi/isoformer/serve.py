@@ -431,8 +431,10 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     time and whole-call wall time. A nominated slate can bound the measured workload.
     The width limit validates whole units and never truncates the comparative context.
     """
-    if tta_mode is not None and tta_mode not in ("prod_v1", "fast_v1"):
-        raise ValueError(f"unknown tta_mode={tta_mode!r}; expected None, 'prod_v1', or 'fast_v1'")
+    from casmi.isoformer.tta import E2E_TTA_MODES
+
+    if tta_mode is not None and tta_mode not in E2E_TTA_MODES:
+        raise ValueError(f"unknown tta_mode={tta_mode!r}; expected None or one of {E2E_TTA_MODES}")
     if tta_mode is not None:
         graph_backbone = False
         native_parity = False
