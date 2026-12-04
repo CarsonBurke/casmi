@@ -292,6 +292,8 @@ def stage_v10_dataset(
     specgen_v4_k_written_empty_db: int = 48,
     specgen_v4_split_mode: str = "iso",
     specgen_v4_drop_legacy_ungated: bool = True,
+    isodiff_v2_ckpt: Path | None = None,
+    isodiff_v2_top_k: int = 8,
     rag_delta_cap: float | None = None,
     w_s2: float = 0.0,
     top_k: int = 96,
@@ -366,6 +368,12 @@ def stage_v10_dataset(
             raise ValueError(f"v11-Unify staging missing required components: {missing_v11}")
     if slot_fill_weights is not None:
         req_checks.append(("slot_fill_weights", slot_fill_weights))
+    if isodiff_v2_ckpt is not None:
+        req_checks.append(("isodiff_v2_ckpt", isodiff_v2_ckpt))
+        if fwd5_ckpt is None:
+            raise ValueError("--isodiff-v2-ckpt requires --fwd5-ckpt (Forward-v5 backbone)")
+        if int(isodiff_v2_top_k) < 2:
+            raise ValueError(f"isodiff_v2_top_k must be >= 2, got {isodiff_v2_top_k}")
     use_specgen_v4 = specgen_v4_ckpt is not None or specgen_v4_donor_store is not None
     if use_specgen_v4:
         if specgen_v4_ckpt is None or specgen_v4_donor_store is None:
@@ -538,6 +546,17 @@ def stage_v10_dataset(
         sf_rel = f"configs/{slot_fill_weights.name}"
         _reflink_or_copy(slot_fill_weights, staging / sf_rel)
         artifacts[sf_rel] = _sha256_file(staging / sf_rel)
+
+    isodiff_v2_out: dict[str, object] = {"enabled": False}
+    if isodiff_v2_ckpt is not None:
+        iso_rel = f"isodiff_v2/{isodiff_v2_ckpt.name}"
+        _reflink_or_copy(isodiff_v2_ckpt, staging / iso_rel)
+        artifacts[iso_rel] = _sha256_file(staging / iso_rel)
+        isodiff_v2_out = {
+            "enabled": True,
+            "ckpt_relpath": iso_rel,
+            "top_k": int(isodiff_v2_top_k),
+        }
 
     se_rel: str | None = None
     se_idx_rel: str | None = None
@@ -720,6 +739,7 @@ def stage_v10_dataset(
         "orthogonal_physics": ortho_out,
         "formula_head": fh_out,
         "specgen_v4": specgen_v4_out,
+        "isodiff_v2": isodiff_v2_out,
         "artifacts": artifacts,
     }
     (staging / "casmi-v10-release.json").write_text(json.dumps(header, indent=2, sort_keys=True) + "\n")
@@ -742,7 +762,14 @@ def stage_v10_dataset(
 
     # 7. Write dataset-metadata.json (private Kaggle dataset)
     is_v11 = str(ortho_out.get("consensus_mode", "v10_linear")).startswith("v11_")
-    if v11_unify_rel is not None:
+    is_ck = False
+    if v11_unify_bundle is not None and v11_unify_bundle.is_file():
+        from casmi.v8_unify.common_key import is_common_key_bundle_path
+
+        is_ck = is_common_key_bundle_path(v11_unify_bundle)
+    if v11_unify_rel is not None and is_ck:
+        ds_title = "CASMI v10 Release (v12-Grand)"
+    elif v11_unify_rel is not None:
         ds_title = "CASMI v10 Release (v11-Unify)"
     elif is_v11:
         ds_title = "CASMI v10 Release (v11.0 Clean-Fusion)"
@@ -834,7 +861,19 @@ def main() -> None:
     ap.add_argument("--e2e-ckpt", type=Path, default=None, help="v11 E2E-v2-10xData-ZeroCE checkpoint to stage")
     ap.add_argument("--tcv3-ckpt", type=Path, default=None, help="v11 TreeCross-v3-SEv2-RAG checkpoint to stage")
     ap.add_argument("--fwd5-ckpt", type=Path, default=None, help="v11 Forward-v5-10xData-ZeroCE checkpoint to stage")
+    ap.add_argument(
+        "--ortho-fwd5-latent-ce",
+        action="store_true",
+        help="Enable Forward-v5 trunk-once Anchored Latent-CE (`orthogonal_physics.fwd5_latent_ce=True`)",
+    )
     ap.add_argument("--fwd45-ckpt", type=Path, default=None, help="v11 Forward-v4.5 checkpoint to stage")
+    ap.add_argument(
+        "--isodiff-v2-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v12 IsoDiff-v2 Top-8 differential finalist arbitrator checkpoint to stage",
+    )
+    ap.add_argument("--isodiff-v2-top-k", type=int, default=8, help="Max same-formula finalists per query for IsoDiff-v2")
     ap.add_argument("--v11-unify-bundle", type=Path, default=None, help="v11-Unify UnifiedBundle JSON to stage")
     ap.add_argument(
         "--slot-fill-weights",
@@ -975,6 +1014,10 @@ def main() -> None:
         tag, path_s = item.split("=", 1)
         ckpts.append((tag.strip(), Path(path_s.strip())))
 
+    eff_ortho_w_fwd45 = float(args.ortho_w_fwd45)
+    if args.orthogonal_physics and args.fwd45_ckpt is not None and eff_ortho_w_fwd45 <= 0.0 and args.v11_unify_bundle is not None:
+        eff_ortho_w_fwd45 = 0.03
+
     ortho_spec: dict[str, object] = (
         {
             "enabled": True,
@@ -983,7 +1026,8 @@ def main() -> None:
             "w_tc": float(args.ortho_w_tc),
             "w_tcv2": float(args.ortho_w_tcv2),
             "w_fwd40": float(args.ortho_w_fwd40),
-            "w_fwd45": float(args.ortho_w_fwd45),
+            "w_fwd45": eff_ortho_w_fwd45,
+            "fwd5_latent_ce": bool(args.ortho_fwd5_latent_ce),
             "tc_use_rag": bool(args.ortho_tc_use_rag),
             "tc_no_tta": bool(args.ortho_tc_no_tta),
             "alpha_bilat": float(args.ortho_alpha_bilat),
@@ -1050,6 +1094,8 @@ def main() -> None:
         specgen_v4_k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
         specgen_v4_split_mode=str(args.specgen_v4_split_mode),
         specgen_v4_drop_legacy_ungated=not bool(args.specgen_v4_keep_legacy_ungated),
+        isodiff_v2_ckpt=args.isodiff_v2_ckpt,
+        isodiff_v2_top_k=int(args.isodiff_v2_top_k),
         rag_delta_cap=args.rag_delta_cap,
         w_s2=float(args.w_s2),
         top_k=int(args.top_k),

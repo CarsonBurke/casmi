@@ -175,7 +175,7 @@ print(json.dumps({
 
 _FIND_SKIP_DIRS = frozenset({
     "__pycache__", "src", "wheels", "data", "engines", "specuni", "c1_matcher",
-    "specembed", "specgen_v4", "library_open_v2", "library_gnps", "stage_a_fast",
+    "specembed", "specgen_v4", "isodiff_v2", "library_open_v2", "library_gnps", "stage_a_fast",
     "keys", "formula", "treecross", "e2e", "forward", "configs", "spectra_store", "run", "f0", "aprime",
 })
 _FIND_CACHE: dict[tuple[str, tuple[tuple[str, int], ...]], dict[str, list[Path]]] = {}
@@ -1555,6 +1555,7 @@ def run_v10_release_stage(
                         "orthogonal_physics",
                         "formula_head",
                         "specgen_v4",
+                        "isodiff_v2",
                     )
                     if k in v10_header
                 }
@@ -1649,6 +1650,8 @@ def run_v10_release_stage(
                 cmd.extend(["--ortho-tcv2-ckpt", str(v10_local / ortho_cfg["tcv2_relpath"])])
             if ortho_cfg.get("fwd5_relpath"):
                 cmd.extend(["--ortho-fwd5-ckpt", str(v10_local / ortho_cfg["fwd5_relpath"])])
+            if ortho_cfg.get("fwd5_latent_ce"):
+                cmd.append("--ortho-fwd5-latent-ce")
             if ortho_cfg.get("fwd45_relpath"):
                 cmd.extend(["--ortho-fwd45-ckpt", str(v10_local / ortho_cfg["fwd45_relpath"])])
             if ortho_cfg.get("v11_pl_relpath"):
@@ -1713,6 +1716,19 @@ def run_v10_release_stage(
                 cmd.extend(["--specgen-v4-trunk-ckpt", str(v10_local / sg_cfg["trunk_relpath"])])
             if not sg_cfg.get("drop_legacy_written_ungated", True):
                 cmd.append("--specgen-v4-keep-legacy-ungated")
+        iso_cfg = v10_header.get("isodiff_v2") or {}
+        if bool(iso_cfg.get("enabled", False)):
+            iso_rel = iso_cfg.get("ckpt_relpath")
+            if not (isinstance(iso_rel, str) and iso_rel.strip()):
+                raise ValueError("Incomplete casmi-v10-release.json: isodiff_v2.enabled=True requires ckpt_relpath")
+            if not ortho_cfg.get("fwd5_relpath"):
+                raise ValueError("Incomplete casmi-v10-release.json: isodiff_v2.enabled=True requires orthogonal_physics.fwd5_relpath")
+            cmd.extend(
+                [
+                    "--isodiff-v2-ckpt", str(v10_local / str(iso_rel)),
+                    "--isodiff-v2-top-k", str(int(iso_cfg.get("top_k", 8))),
+                ]
+            )
         if commit_info and commit_info.get("active") and not rerun:
             cmd.extend(["--commit-subset-queries", str(int(commit_info["live_queries"]))])
 
@@ -2053,6 +2069,15 @@ def run_commit_stub_preflight(
             missing_hdr_refs.append(f"specgen_v4.ckpt_relpath={sg_cfg['ckpt_relpath']}")
         if not (raw_v10 / sg_se_rel).is_file():
             missing_hdr_refs.append(f"specgen_v4.specembed_relpath={sg_se_rel}")
+    iso_cfg = v10_header.get("isodiff_v2") or {}
+    if isinstance(iso_cfg, dict) and bool(iso_cfg.get("enabled", False)):
+        iso_rel = iso_cfg.get("ckpt_relpath")
+        if not (isinstance(iso_rel, str) and iso_rel.strip()):
+            raise ValueError("commit_stub preflight: isodiff_v2.enabled=True missing ckpt_relpath")
+        if not (isinstance(ortho_cfg, dict) and ortho_cfg.get("fwd5_relpath")):
+            raise ValueError("commit_stub preflight: isodiff_v2.enabled=True requires orthogonal_physics.fwd5_relpath")
+        if not (raw_v10 / str(iso_rel)).is_file():
+            missing_hdr_refs.append(f"isodiff_v2.ckpt_relpath={iso_rel}")
     if missing_hdr_refs:
         raise FileNotFoundError(
             f"commit_stub preflight: casmi-v10-release.json references missing file(s): {missing_hdr_refs[:5]}"

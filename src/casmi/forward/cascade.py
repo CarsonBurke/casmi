@@ -502,6 +502,7 @@ _PACKED_SDPA_MAX_ELEMS = 4_194_304  # 16 MiB FP32 attention matrix cap (safe on 
 _PACKED_DAG_MAX_ELEMS = 16_777_216  # 16M elems attention mask cap for SM75 T4 DAG fallback
 
 
+@torch.compiler.disable
 def _build_packed_sdpa_plan(
     run: torch.Tensor,
     *,
@@ -609,6 +610,7 @@ def _packed_run_sdpa(
     return out_nhd.transpose(0, 1)[None]
 
 
+@torch.compiler.disable
 def _packed_dag_sdpa(
     q: torch.Tensor,
     k: torch.Tensor,

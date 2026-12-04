@@ -15,8 +15,8 @@ import torch
 
 from casmi import batchbuf
 from casmi.e2s.kpack import (
-    BatchOverflow,
     COSTS,
+    BatchOverflow,
     Costs,
     PackedSpectra,
     PackedStore,
@@ -25,9 +25,9 @@ from casmi.e2s.kpack import (
     pack_instances,
 )
 from casmi.forward.data import N_PEAK_FEATURES
-from casmi.isodiff_v2.extractor import compute_bag_pairwise_wl, compute_batch_pairwise_wl, load_forward_v5
+from casmi.isodiff_v2.extractor import compute_bag_pairwise_wl, load_forward_v5
 from casmi.isodiff_v2.graph_diff import N_PAIR_WL_FEATURES
-from casmi.isodiff_v2.model import IsoDiffV2, IsoDiffV2Config, compute_sub_diff_embeddings
+from casmi.isodiff_v2.model import IsoDiffV2, IsoDiffV2Config
 
 INFER_HITS = 20
 # Tight single-bag fallback caps (keeps peak FP16 VRAM <= 1.75 GiB, +0.39 GiB over Forward-v5!)
@@ -498,4 +498,236 @@ class IsoDiffV2Scorer:
         return results  # type: ignore[return-value]
 
 
-__all__ = ["IsoDiffV2Scorer", "load_isodiff_v2"]
+def _cap_scans_isodiff(sps: list[int], raw_store, max_scans: int = 16) -> list[int]:
+    """Deterministic polarity/adduct/CE-stratified scan cap matching `eval_isodiff_v2._cap_scans` bit-for-bit."""
+    npk = np.diff(raw_store.peak_off)
+    n_tot = len(raw_store)
+    uniq = list(dict.fromkeys(int(s) for s in sps if 0 <= int(s) < n_tot and npk[int(s)] > 0))
+    if len(uniq) <= max_scans:
+        return uniq
+    modes = np.array(
+        [1 if str(m).lower().startswith("pos") else -1 for m in raw_store.meta["mode"].to_list()],
+        dtype=np.int8,
+    )
+    ce = raw_store.ce
+    keys = []
+    for s in uniq:
+        cr = np.atleast_1d(ce[s])
+        fin = cr[np.isfinite(cr) & (cr > 0.0)]
+        mce = float(fin.mean()) if len(fin) else -1.0
+        keys.append((int(modes[s]), int(raw_store.adduct_id[s]), mce, -int(npk[s]), s))
+    keys.sort()
+    idx = np.linspace(0, len(keys) - 1, max_scans).round().astype(int)
+    return list(dict.fromkeys(keys[i][-1] for i in idx.tolist()))
+
+
+def score_isodiff_v2_top8_live(
+    top8_df,
+    pack_queries,
+    query_store_dir: Path,
+    isodiff_ckpt: Path,
+    forward_v5_ckpt: Path,
+    device: torch.device,
+    work_dir: Path,
+    *,
+    workers: int = 4,
+    max_scans: int = 16,
+    max_width: int = 8,
+    force_fp16: bool = True,
+):
+    """Live Kaggle FP16 Top-8 same-formula finalist scoring via `IsoDiffV2Scorer.score_bags`.
+
+    Reuses the already-localized `Forward-v5` checkpoint & `spectra_store`, packs only the
+    Top-8 finalists, runs micro-batched FP16 inference, frees GPU cache cleanly, and returns
+    ``(scored_df[qid, metric_key, iso_delta, iso_gate, iso_score, iso_bilat], telemetry)``.
+    """
+    import gc
+    import time
+
+    import polars as pl
+
+    from casmi.specduel.infer import build_full_spectra
+    from casmi.spectra import SpectrumStore
+    from casmi.specworld.data import check_unsealed
+    from casmi.v10_native.serve import pack_v10_native_candidates
+
+    t0 = time.monotonic()
+    empty_out = pl.DataFrame(
+        {
+            "qid": pl.Series([], dtype=pl.Int64),
+            "metric_key": pl.Series([], dtype=pl.String),
+            "iso_delta": pl.Series([], dtype=pl.Float64),
+            "iso_gate": pl.Series([], dtype=pl.Float64),
+            "iso_score": pl.Series([], dtype=pl.Float64),
+            "iso_bilat": pl.Series([], dtype=pl.Float64),
+        }
+    )
+    if top8_df.is_empty():
+        return empty_out, {
+            "enabled": True,
+            "bags_scored": 0,
+            "rows_scored": 0,
+            "nan_count": 0,
+            "mean_gate": 0.0,
+            "peak_vram_gib": 0.0,
+            "wall_s": 0.0,
+        }
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    key_col = "metric_key" if "metric_key" in top8_df.columns else "ik14"
+    clean = (
+        top8_df.select(
+            pl.col("qid").cast(pl.Int64),
+            pl.col(key_col).cast(pl.String).alias("metric_key"),
+            pl.col("smiles").cast(pl.String),
+        )
+        .filter(pl.col("smiles").is_not_null() & (pl.col("smiles").str.len_chars() > 0))
+        .unique(["qid", "metric_key"], keep="first", maintain_order=True)
+    )
+    if clean.is_empty():
+        return empty_out, {
+            "enabled": True,
+            "bags_scored": 0,
+            "rows_scored": 0,
+            "nan_count": 0,
+            "mean_gate": 0.0,
+            "peak_vram_gib": 0.0,
+            "wall_s": round(time.monotonic() - t0, 2),
+        }
+
+    packed_dir = work_dir / "packed"
+    mat_df, pack_stats = pack_v10_native_candidates(clean, packed_dir, workers=workers)
+    if mat_df.is_empty():
+        return empty_out, {
+            "enabled": True,
+            "bags_scored": 0,
+            "rows_scored": 0,
+            "nan_count": 0,
+            "mean_gate": 0.0,
+            "peak_vram_gib": 0.0,
+            "wall_s": round(time.monotonic() - t0, 2),
+        }
+
+    raw_store = SpectrumStore(check_unsealed(query_store_dir))
+    q_to_sps = {
+        int(q): [int(s) for s in (sps or ())]
+        for q, sps in pack_queries.select(pl.col("qid").cast(pl.Int64), "spectra").iter_rows()
+    }
+    qids_present = sorted(int(q) for q in mat_df["qid"].unique().to_list())
+    q_scans = {q: _cap_scans_isodiff(q_to_sps.get(q, []), raw_store, max_scans=max_scans) for q in qids_present}
+    unique_scans = np.array(sorted({s for sc in q_scans.values() for s in sc}), dtype=np.int64)
+    if len(unique_scans) == 0:
+        return empty_out, {
+            "enabled": True,
+            "bags_scored": 0,
+            "rows_scored": 0,
+            "nan_count": 0,
+            "mean_gate": 0.0,
+            "peak_vram_gib": 0.0,
+            "wall_s": round(time.monotonic() - t0, 2),
+        }
+
+    packed_spectra = build_full_spectra(raw_store, unique_scans)
+    scan_to_slot = {int(s): i for i, s in enumerate(unique_scans.tolist())}
+    store = PackedStore(packed_dir)
+
+    mat_idx = mat_df.with_row_index("__rid")
+    n_rows = mat_idx.height
+    iso_score = np.full(n_rows, np.nan, dtype=np.float64)
+    iso_delta = np.full(n_rows, np.nan, dtype=np.float64)
+    iso_bilat = np.full(n_rows, np.nan, dtype=np.float64)
+    iso_gate = np.full(n_rows, np.nan, dtype=np.float64)
+
+    bag_rids: list[np.ndarray] = []
+    bag_mrs: list[np.ndarray] = []
+    bag_scs: list[np.ndarray] = []
+    for (qid,), grp in mat_idx.group_by("qid", maintain_order=True):
+        q = int(qid)
+        sps = q_scans.get(q, [])
+        if not sps:
+            continue
+        rids = grp["__rid"].to_numpy()
+        mrs = grp["row"].to_numpy().astype(np.int64)
+        ok = mrs >= 0
+        if int(ok.sum()) < 2:
+            continue
+        bag_rids.append(rids[ok])
+        bag_mrs.append(mrs[ok])
+        bag_scs.append(np.array([scan_to_slot[s] for s in sps], dtype=np.int64))
+
+    if not bag_rids:
+        return empty_out, {
+            "enabled": True,
+            "bags_scored": 0,
+            "rows_scored": 0,
+            "nan_count": 0,
+            "mean_gate": 0.0,
+            "peak_vram_gib": 0.0,
+            "wall_s": round(time.monotonic() - t0, 2),
+        }
+
+    amp_dt = (torch.float16 if force_fp16 else torch.bfloat16) if device.type == "cuda" else None
+    model = None
+    scorer = None
+    peak_vram = 0.0
+    t_gpu = time.monotonic()
+    try:
+        if device.type == "cuda":
+            with torch.cuda.device(device):
+                torch.empty(0, device=device)
+                torch.cuda.reset_peak_memory_stats(device)
+        model = load_isodiff_v2(check_unsealed(isodiff_ckpt), check_unsealed(forward_v5_ckpt), device)
+        scorer = IsoDiffV2Scorer(model, device, amp_dtype=amp_dt)
+        bag_results = scorer.score_bags(store, packed_spectra, bag_mrs, bag_scs, max_width=max_width)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+            peak_vram = round(float(torch.cuda.max_memory_reserved(device)) / (1024**3), 3)
+    finally:
+        if scorer is not None:
+            del scorer
+        if model is not None:
+            del model
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+    gpu_s = round(time.monotonic() - t_gpu, 2)
+
+    rows_scored = 0
+    for rids, res in zip(bag_rids, bag_results, strict=True):
+        iso_score[rids] = res["score"]
+        iso_delta[rids] = res["delta_score"]
+        iso_bilat[rids] = res["raw_bilat"]
+        iso_gate[rids] = res["bag_spec_gate"]
+        rows_scored += len(rids)
+
+    fin_mask = np.isfinite(iso_bilat)
+    nan_count = int(np.isnan(iso_delta[fin_mask]).sum() + np.isnan(iso_gate[fin_mask]).sum())
+    if nan_count > 0:
+        raise RuntimeError(f"IsoDiff-v2 live scoring produced {nan_count} NaNs on scored Top-8 rows")
+
+    scored_df = (
+        mat_idx.select("qid", "metric_key")
+        .with_columns(
+            pl.Series("iso_delta", iso_delta, dtype=pl.Float64),
+            pl.Series("iso_gate", iso_gate, dtype=pl.Float64),
+            pl.Series("iso_score", iso_score, dtype=pl.Float64),
+            pl.Series("iso_bilat", iso_bilat, dtype=pl.Float64),
+        )
+        .filter(pl.col("iso_delta").is_finite())
+    )
+    tel = {
+        "enabled": True,
+        "ckpt": str(isodiff_ckpt),
+        "bags_scored": len(bag_rids),
+        "rows_scored": rows_scored,
+        "nan_count": nan_count,
+        "mean_gate": round(float(np.nanmean(iso_gate[fin_mask])), 4) if bool(fin_mask.any()) else 0.0,
+        "peak_vram_gib": peak_vram,
+        "gpu_s": gpu_s,
+        "pack_s": pack_stats.get("pack_s", 0.0),
+        "wall_s": round(time.monotonic() - t0, 2),
+    }
+    return scored_df, tel
+
+
+__all__ = ["IsoDiffV2Scorer", "load_isodiff_v2", "score_isodiff_v2_top8_live"]

@@ -240,9 +240,11 @@ def _iter_nested_key(obj: Any, key: str, path: str = ""):
 
 
 def _extract_decision_block(receipt: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Extract the active decision diagnostics dict (handles both v10 top-level and v11_unify nested schema)."""
+    """Extract the active decision diagnostics dict (handles v10 top-level, v11_unify, and v12_common_key schemas)."""
     dec = receipt.get("decision")
     if isinstance(dec, Mapping):
+        if isinstance(dec.get("v12_common_key"), Mapping):
+            return dec["v12_common_key"]
         if isinstance(dec.get("v11_unify"), Mapping):
             return dec["v11_unify"]
         return dec
@@ -579,6 +581,24 @@ def check_stage_receipt(
         for _, v_val in _iter_nested_key(sh, "peak_vram_gib"):
             if _is_finite_num(v_val):
                 peak_vram_gib = max(peak_vram_gib, float(v_val))
+
+    # 5e. Optional v12 IsoDiff-v2 Top-8 arbitrator receipt checks
+    iso_rec = receipt_data.get("isodiff_v2")
+    if isinstance(iso_rec, Mapping) and bool(iso_rec.get("enabled", False)):
+        iso_nans = int(iso_rec.get("nan_count", 0) or 0)
+        iso_vram = iso_rec.get("peak_vram_gib")
+        if _is_finite_num(iso_vram):
+            peak_vram_gib = max(peak_vram_gib, float(iso_vram))
+        rep.metrics["isodiff_v2_bags"] = int(iso_rec.get("bags_scored", 0) or 0)
+        rep.metrics["isodiff_v2_rows"] = int(iso_rec.get("rows_scored", 0) or 0)
+        if iso_nans > 0:
+            rep.add_fail(
+                "ISODIFF_V2_NANS",
+                "integrity",
+                f"IsoDiff-v2 emitted {iso_nans} NaN values",
+                observed=iso_nans,
+                expected=0,
+            )
 
     rep.metrics["n_quarantined_total"] = total_quarantined
     rep.metrics["n_vetoed_rag_total"] = total_vetoed_rag
@@ -1413,6 +1433,93 @@ def check_staged_dataset(
                         observed=obs_se_sha[:16],
                         expected=im_sha[:16],
                     )
+        if not (isinstance(sg_hdr, Mapping) and bool(sg_hdr.get("enabled", False))):
+            pass
+        iso_hdr = hdr.get("isodiff_v2") or {}
+        if isinstance(iso_hdr, Mapping) and bool(iso_hdr.get("enabled", False)):
+            iso_rel = iso_hdr.get("ckpt_relpath")
+            if not (isinstance(iso_rel, str) and iso_rel.strip()):
+                rep.add_fail(
+                    "ISODIFF_HEADER_INCOMPLETE",
+                    "integrity",
+                    "isodiff_v2.enabled=True requires non-empty isodiff_v2.ckpt_relpath",
+                    observed=iso_rel,
+                    expected="non-empty relpath",
+                )
+            else:
+                ref_relpaths.append(("isodiff_v2.ckpt_relpath", iso_rel))
+            if not (isinstance(ortho_hdr, Mapping) and bool(ortho_hdr.get("enabled", False)) and ortho_hdr.get("fwd5_relpath")):
+                rep.add_fail(
+                    "ISODIFF_REQUIRES_FWD5",
+                    "integrity",
+                    "isodiff_v2.enabled=True requires orthogonal_physics.enabled=True and fwd5_relpath",
+                    observed=(ortho_hdr.get("fwd5_relpath") if isinstance(ortho_hdr, Mapping) else None),
+                    expected="staged Forward-v5 checkpoint relpath",
+                )
+            iso_tk = int(iso_hdr.get("top_k", 8) or 0)
+            if iso_tk < 2:
+                rep.add_fail(
+                    "ISODIFF_INVALID_TOP_K",
+                    "integrity",
+                    f"isodiff_v2.top_k must be >= 2, got {iso_tk}",
+                    observed=iso_tk,
+                    expected=">= 2",
+                )
+
+        # Validate staged v11-Unify / v12-CommonKey bundle contract consistency with dataset header
+        bun_rel = hdr.get("v11_unify_bundle_relpath")
+        if isinstance(bun_rel, str) and bun_rel.strip() and (root / bun_rel).is_file():
+            try:
+                bun_raw = json.loads((root / bun_rel).read_text())
+            except Exception as exc:  # noqa: BLE001
+                rep.add_fail(
+                    "BUNDLE_JSON_INVALID",
+                    "integrity",
+                    f"Failed to parse staged bundle {bun_rel}: {exc}",
+                )
+                bun_raw = None
+            if isinstance(bun_raw, Mapping):
+                is_ck_bun = (
+                    str(bun_raw.get("format", "")) == "v12_common_key_v1"
+                    or "common_key_posterior" in bun_raw
+                )
+                rep.metrics["bundle_format"] = "v12_common_key_v1" if is_ck_bun else "v11_unify_v1"
+                if is_ck_bun:
+                    req_ck_keys = ("pure_physics", "arm1_within_formula", "novelty_model", "common_key_posterior")
+                    miss_ck = [k for k in req_ck_keys if k not in bun_raw]
+                    if miss_ck:
+                        rep.add_fail(
+                            "COMMONKEY_BUNDLE_INCOMPLETE",
+                            "integrity",
+                            f"Staged v12-CommonKey bundle {bun_rel} missing section(s): {miss_ck}",
+                            observed=miss_ck,
+                            expected=[],
+                        )
+                    iso_bun = bun_raw.get("isodiff_arbitration")
+                    if (
+                        isinstance(iso_bun, Mapping)
+                        and bool(iso_bun.get("enabled", False))
+                        and not (isinstance(iso_hdr, Mapping) and bool(iso_hdr.get("enabled", False)))
+                    ):
+                        rep.add_fail(
+                            "BUNDLE_ISODIFF_NOT_STAGED",
+                            "integrity",
+                            f"Staged bundle {bun_rel} enables isodiff_arbitration but casmi-v10-release.json has isodiff_v2.enabled!=True",
+                            observed=bool(iso_hdr.get("enabled", False)) if isinstance(iso_hdr, Mapping) else False,
+                            expected=True,
+                        )
+                pp_raw = bun_raw.get("pure_physics")
+                if isinstance(pp_raw, Mapping):
+                    r_feats = pp_raw.get("regime_feature_names") or []
+                    if "fwd5_lce_shift" in r_feats and not (isinstance(ortho_hdr, Mapping) and bool(ortho_hdr.get("fwd5_latent_ce", False))):
+                        rep.add_fail(
+                            "BUNDLE_REQUIRES_FWD5_LCE",
+                            "integrity",
+                            f"Staged bundle {bun_rel} uses regime feature fwd5_lce_shift but orthogonal_physics.fwd5_latent_ce!=True",
+                            observed=False,
+                            expected=True,
+                        )
+
         missing_refs = [f"{k}={rel}" for k, rel in ref_relpaths if not (root / rel).is_file()]
         if missing_refs:
             rep.add_fail(
