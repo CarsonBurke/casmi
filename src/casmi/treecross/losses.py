@@ -159,6 +159,7 @@ def compute_treecross_loss(
     u_groups: int,
     k_mem: int,
     ce_cent_frac: float = 0.50,
+    ce_adj_formula_size_prior: bool = False,
     qce_weight: float = 0.50,
     offdiag_gauge_weight: float = 0.20,
     truth_gauge_weight: float = 0.35,
@@ -207,6 +208,7 @@ def compute_treecross_loss(
             truth_fid = cand_fid.gather(1, truth_slot[:, None])
             same_formula = (cand_fid == truth_fid) & cand_valid
         else:
+            cand_fid = None
             same_formula = cand_valid
 
         # Per-query detached real-score scale (floor 0.20 keeps heavy >=550 Da NPs un-muted & scale-invariant!)
@@ -216,9 +218,18 @@ def compute_treecross_loss(
         row_scale = torch.sqrt(r_var_q + 1e-6).detach().clamp(min=0.20)  # (B_q, 1)
 
         # 1. Upgraded detached PoE logit adjustment (ZERO uncentered raw CE into `score`!)
+        # Optional exact Bayes formula-size prior `-log(f_size)` (strictly inside loss, never in model features):
+        # under exchangeable mixed slates P(Y=c | s) = 1/(F*s_f) = softmax(-log(s_f)), so subtracting log(f_size)
+        # makes a chemistry-only model score*(c) = L(x, c) exact Bayes-optimal with ZERO singleton-formula bias.
         s_mask = score.masked_fill(~elig, -1e9)
-        s_poe_fit = (score.detach() + poe).masked_fill(~elig, -1e9)
-        s_poe_adj = (score + poe.detach()).masked_fill(~elig, -1e9)
+        if ce_adj_formula_size_prior and cand_fid is not None:
+            f_size = ((cand_fid[:, :, None] == cand_fid[:, None, :]) & elig[:, None, :]).sum(dim=-1).clamp(min=1)
+            log_f_prior = torch.log(f_size.float())
+            s_poe_fit = (score.detach() + poe - log_f_prior).masked_fill(~elig, -1e9)
+            s_poe_adj = (score + poe.detach() - log_f_prior).masked_fill(~elig, -1e9)
+        else:
+            s_poe_fit = (score.detach() + poe).masked_fill(~elig, -1e9)
+            s_poe_adj = (score + poe.detach()).masked_fill(~elig, -1e9)
         ce_poe_fit_q = F.cross_entropy(s_poe_fit, truth_slot, reduction="none")
         ce_poe_adj_q = F.cross_entropy(s_poe_adj, truth_slot, reduction="none")
         poe_ce = (ce_poe_fit_q * valid_q.float()).sum() / denom_q
