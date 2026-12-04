@@ -497,6 +497,36 @@ def build_rescued_slate_from_fh(
     return attach_formula_head_scores(merged, fh_df), km, tel
 
 
+def _select_fh_query_rows(
+    pre_slate: pl.DataFrame,
+    pack_queries: pl.DataFrame,
+    *,
+    include_no_slate_queries: bool = False,
+) -> pl.DataFrame:
+    """Select the `(qid, spectra)` rows for `FormulaHead ±20ppm` prediction.
+
+    When `include_no_slate_queries=False` (legacy default without SpecGen), predicts only for
+    queries present in `pre_slate`. When `include_no_slate_queries=True` (SpecGen v4 enabled),
+    predicts for ALL readable queries in `pack_queries` (including readable queries with zero
+    Stage-A candidates) so `plan_blind_formula_targets` can plan blind formulas for empty-DB queries.
+    """
+    if pack_queries.is_empty():
+        return pl.DataFrame(schema={"qid": pl.Int64, "spectra": pl.List(pl.Int64)})
+    pq = pack_queries.select(pl.col("qid").cast(pl.Int64), "spectra").unique("qid", keep="first")
+    if include_no_slate_queries:
+        active_qids_set = sorted(int(q) for q in pre_slate["qid"].unique().to_list()) if not pre_slate.is_empty() else []
+        readable_mask = pl.col("spectra").list.len() > 0
+        if active_qids_set:
+            pq = pq.filter(readable_mask | pl.col("qid").is_in(active_qids_set))
+        else:
+            pq = pq.filter(readable_mask)
+        return pq.sort("qid")
+    active_qids_set = sorted(int(q) for q in pre_slate["qid"].unique().to_list()) if not pre_slate.is_empty() else []
+    if not active_qids_set:
+        return pq.head(0)
+    return pq.filter(pl.col("qid").is_in(active_qids_set)).sort("qid")
+
+
 def run_v11_formula_head_and_rescue(
     *,
     pre_slate: pl.DataFrame,
@@ -512,6 +542,7 @@ def run_v11_formula_head_and_rescue(
     workers: int = 4,
     cfg: FormulaHeadV11Config = DEFAULT_FORMULA_HEAD_V11_CONFIG,
     force_fp16: bool = True,
+    include_no_slate_queries: bool = False,
 ) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, str], dict]:
     """Run batched `FormulaHead ±20ppm` blind scoring + live Stage-A DB rescue ONCE in parent."""
     import casmi.device as precision
@@ -546,11 +577,10 @@ def run_v11_formula_head_and_rescue(
         del state
 
         fidx = load_formula_index(fidx_p)
-        active_qids_set = sorted(int(q) for q in pre_slate["qid"].unique().to_list()) if not pre_slate.is_empty() else []
-        q_ord = (
-            pack_queries.select(pl.col("qid").cast(pl.Int64), "spectra")
-            .filter(pl.col("qid").is_in(active_qids_set))
-            .sort("qid")
+        q_ord = _select_fh_query_rows(
+            pre_slate,
+            pack_queries,
+            include_no_slate_queries=bool(include_no_slate_queries),
         )
         if q_ord.is_empty():
             fh_df = pl.DataFrame(
@@ -630,6 +660,8 @@ def run_v11_formula_head_and_rescue(
     )
     tel = {
         **rescue_tel,
+        "include_no_slate_queries": bool(include_no_slate_queries),
+        "fh_predicted_queries": int(fh_df["qid"].n_unique()) if not fh_df.is_empty() else 0,
         "formula_head_s": fh_s,
         "peak_vram_gib": fh_peak_vram_gib,
         "wall_s": round(time.monotonic() - t0, 2),

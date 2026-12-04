@@ -695,6 +695,8 @@ def main() -> None:
     meta = {
         "version": "specgen_v4_specembed_ann_v2_380k",
         "se_ckpt": str(args.se_ckpt),
+        "se_ckpt_sha256": str(se_meta["ckpt_sha256"]),
+        "se_arch": str(se_meta["arch"]),
         "se_cache": str(args.se_cache),
         "se_model": se_meta,
         "n_donors": int(n_donors),

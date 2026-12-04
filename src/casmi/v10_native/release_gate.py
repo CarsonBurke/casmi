@@ -1077,26 +1077,66 @@ def check_staged_dataset(
                     ref_relpaths.append((f"orthogonal_physics.{k}", str(ortho_hdr[k])))
         sg_hdr = hdr.get("specgen_v4") or {}
         if isinstance(sg_hdr, Mapping) and bool(sg_hdr.get("enabled", False)):
+            from casmi.writer.specgen_v4 import SPECGEN_DONOR_STORE_INFER_FILES
+
             for k in ("ckpt_relpath", "trunk_relpath", "specembed_relpath"):
                 if sg_hdr.get(k):
                     ref_relpaths.append((f"specgen_v4.{k}", str(sg_hdr[k])))
             d_rel = sg_hdr.get("donor_store_relpath")
             if d_rel:
-                for fn in (
-                    "donor_smiles.txt",
-                    "donor_ik14.txt",
-                    "donor_mol_embs.npy",
-                    "donor_spec_embs.npy",
-                    "donor_spec_embs_no_ce.npy",
-                    "donor_has_spec.npy",
-                    "donor_has_no_ce.npy",
-                    "donor_formula_counts.npy",
-                    "donor_mass.npy",
-                    "donor_spec_ids.npy",
-                    "donor_spec_offsets.npy",
-                    "meta.json",
-                ):
+                for fn in SPECGEN_DONOR_STORE_INFER_FILES:
                     ref_relpaths.append((f"specgen_v4.donor_store/{fn}", f"{str(d_rel).rstrip('/')}/{fn}"))
+            # Verify SpecGen v4 SpecEmbed encoder binding (prevents ANN v1 / ANN v2 mismatch)
+            sg_se_rel = sg_hdr.get("specembed_relpath")
+            sg_se_sha_hdr = sg_hdr.get("specembed_ckpt_sha256")
+            sg_se_arch = sg_hdr.get("specembed_arch")
+            if sg_se_arch is not None and str(sg_se_arch) != "specembed_ann_v2":
+                rep.add_fail(
+                    "SPECGEN_SPECEMBED_ARCH_MISMATCH",
+                    "integrity",
+                    f"specgen_v4.specembed_arch must be 'specembed_ann_v2', got {sg_se_arch!r}",
+                    observed=str(sg_se_arch),
+                    expected="specembed_ann_v2",
+                )
+            if sg_se_rel and (root / str(sg_se_rel)).is_file():
+                with (root / str(sg_se_rel)).open("rb") as fh:
+                    obs_sg_se_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+                if sg_se_sha_hdr and str(sg_se_sha_hdr) != obs_sg_se_sha:
+                    rep.add_fail(
+                        "SPECGEN_SPECEMBED_HASH_MISMATCH",
+                        "integrity",
+                        "specgen_v4.specembed_ckpt_sha256 does not match staged specembed_relpath SHA-256",
+                        observed=obs_sg_se_sha[:16],
+                        expected=str(sg_se_sha_hdr)[:16],
+                    )
+                if d_rel and (root / f"{str(d_rel).rstrip('/')}/meta.json").is_file():
+                    dm = json.loads((root / f"{str(d_rel).rstrip('/')}/meta.json").read_text())
+                    dm_sha = dm.get("se_ckpt_sha256") or (
+                        (dm.get("se_model") or {}).get("ckpt_sha256")
+                        if isinstance(dm.get("se_model"), Mapping)
+                        else None
+                    )
+                    if dm_sha and str(dm_sha) != obs_sg_se_sha:
+                        rep.add_fail(
+                            "SPECGEN_DONOR_SPECEMBED_HASH_MISMATCH",
+                            "integrity",
+                            "SpecGen v4 donor_store/meta.json se_ckpt_sha256 does not match staged specembed checkpoint",
+                            observed=obs_sg_se_sha[:16],
+                            expected=str(dm_sha)[:16],
+                        )
+                    dm_arch = dm.get("se_arch") or (
+                        (dm.get("se_model") or {}).get("arch")
+                        if isinstance(dm.get("se_model"), Mapping)
+                        else None
+                    )
+                    if dm_arch and sg_se_arch and str(dm_arch) != str(sg_se_arch):
+                        rep.add_fail(
+                            "SPECGEN_DONOR_SPECEMBED_ARCH_MISMATCH",
+                            "integrity",
+                            f"SpecGen v4 donor_store/meta.json arch={dm_arch!r} != header arch={sg_se_arch!r}",
+                            observed=str(sg_se_arch),
+                            expected=str(dm_arch),
+                        )
         missing_refs = [f"{k}={rel}" for k, rel in ref_relpaths if not (root / rel).is_file()]
         if missing_refs:
             rep.add_fail(

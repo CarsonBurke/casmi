@@ -27,6 +27,7 @@ Architecture:
 from __future__ import annotations
 
 import gc
+import hashlib
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -44,6 +45,9 @@ from casmi.device import cuda_autocast, inference_autocast_dtype
 from casmi.specworld.data import check_unsealed
 from casmi.v8_unify.replay import resolve_metric_keys
 from casmi.writer.specgen import SpecUniTrunkWrapper
+from casmi.writer.specgen_v4 import (
+    SPECGEN_DONOR_STORE_INFER_FILES as SPECGEN_DONOR_STORE_INFER_FILES,
+)
 from casmi.writer.specgen_v4 import (
     SpecEmbedDonorStore,
     SpecGenWriterV4,
@@ -72,6 +76,141 @@ _CTX_KEYS: tuple[str, ...] = (
     "se_dm",
     "se_d_valid",
 )
+
+
+def _file_sha256(path: Path) -> str:
+    with Path(path).open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def inspect_specembed_checkpoint_meta(ckpt_path: Path) -> dict[str, object]:
+    """Read lightweight metadata (`arch`, `d_model`, `params`, `ckpt_sha256`) from a SpecEmbed checkpoint."""
+    p = Path(ckpt_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"SpecEmbed checkpoint not found: {p}")
+    sha = _file_sha256(p)
+    try:
+        ck = torch.load(p, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        raise ValueError(f"Failed to read SpecEmbed checkpoint metadata from {p}: {exc}") from exc
+    if not isinstance(ck, Mapping):
+        raise ValueError(f"SpecEmbed checkpoint {p} is not a mapping (got {type(ck).__name__})")
+    arch = str(ck.get("arch", "specembed_ann_v1"))
+    cfg = ck.get("cfg") or {}
+    d_model = int(cfg["d_model"]) if isinstance(cfg, Mapping) and "d_model" in cfg else None
+    max_peaks = int(cfg["max_peaks"]) if isinstance(cfg, Mapping) and "max_peaks" in cfg else None
+    sd = ck.get("state_dict") if "state_dict" in ck else ck.get("model")
+    params: int | None = None
+    if isinstance(sd, Mapping) and len(sd) > 0:
+        params = int(sum(int(v.numel()) for v in sd.values() if isinstance(v, torch.Tensor)))
+    elif "n_params" in ck:
+        params = int(ck["n_params"])
+    return {
+        "arch": arch,
+        "ckpt": str(p),
+        "ckpt_sha256": sha,
+        "params": params,
+        "d_model": d_model,
+        "max_peaks": max_peaks,
+    }
+
+
+def validate_specgen_specembed_compatibility(
+    donor_meta: Mapping[str, object],
+    *,
+    se_ckpt_path: Path | None = None,
+    se_model_meta: Mapping[str, object] | None = None,
+    expected_sha256: str | None = None,
+    required_arch: str | None = None,
+) -> dict[str, object]:
+    """Fail fast if a SpecEmbed encoder checkpoint does not match a SpecGen v4 `SpecEmbedDonorStore`.
+
+    Prevents silent mixing of 256-d `specembed_ann_v1` query embeddings with `specembed_ann_v2` donors
+    or mismatched checkpoint weights (checked via `arch`, `d_model`, `params`, and SHA-256 digest).
+    """
+    dm_se = donor_meta.get("se_model") if isinstance(donor_meta.get("se_model"), Mapping) else {}
+    exp_arch = (
+        str(required_arch)
+        if required_arch is not None
+        else (
+            str(donor_meta["se_arch"])
+            if donor_meta.get("se_arch")
+            else (str(dm_se["arch"]) if dm_se.get("arch") else "specembed_ann_v2")
+        )
+    )
+    exp_d_emb_raw = donor_meta.get("d_emb", dm_se.get("d_model"))
+    exp_d_emb = int(exp_d_emb_raw) if exp_d_emb_raw is not None else None
+    exp_params_raw = dm_se.get("params")
+    exp_params = int(exp_params_raw) if exp_params_raw is not None and int(exp_params_raw) > 0 else None
+
+    exp_sha: str | None = None
+    if expected_sha256:
+        exp_sha = str(expected_sha256)
+    elif donor_meta.get("se_ckpt_sha256"):
+        exp_sha = str(donor_meta["se_ckpt_sha256"])
+    elif dm_se.get("ckpt_sha256"):
+        exp_sha = str(dm_se["ckpt_sha256"])
+    else:
+        raw_se_ckpt = donor_meta.get("se_ckpt") or dm_se.get("ckpt")
+        if raw_se_ckpt:
+            ref_p = Path(str(raw_se_ckpt))
+            if ref_p.is_file():
+                exp_sha = _file_sha256(ref_p)
+
+    obs: dict[str, object]
+    if se_model_meta is not None:
+        obs = dict(se_model_meta)
+        if not obs.get("ckpt_sha256") and se_ckpt_path is not None and Path(se_ckpt_path).is_file():
+            obs["ckpt_sha256"] = _file_sha256(Path(se_ckpt_path))
+        elif not obs.get("ckpt_sha256") and obs.get("ckpt") and Path(str(obs["ckpt"])).is_file():
+            obs["ckpt_sha256"] = _file_sha256(Path(str(obs["ckpt"])))
+    elif se_ckpt_path is not None:
+        obs = inspect_specembed_checkpoint_meta(Path(se_ckpt_path))
+    else:
+        raise ValueError("validate_specgen_specembed_compatibility requires se_ckpt_path or se_model_meta")
+
+    obs_arch = str(obs.get("arch", ""))
+    if obs_arch != exp_arch:
+        raise ValueError(
+            f"SpecGen v4 SpecEmbed architecture mismatch: donor store requires {exp_arch!r}, "
+            f"got {obs_arch!r} (ckpt={obs.get('ckpt') or se_ckpt_path}). "
+            "Pair --specgen-v4-donor-store with --specembed-v2 or --specgen-v4-specembed-ckpt!"
+        )
+
+    obs_d_model = int(obs["d_model"]) if obs.get("d_model") is not None else None
+    if exp_d_emb is not None and obs_d_model is not None and obs_d_model != exp_d_emb:
+        raise ValueError(
+            f"SpecGen v4 SpecEmbed embedding dim mismatch: donor store d_emb={exp_d_emb}, "
+            f"got encoder d_model={obs_d_model}"
+        )
+
+    obs_params = int(obs["params"]) if obs.get("params") is not None and int(obs["params"]) > 0 else None
+    if exp_params is not None and obs_params is not None and obs_params != exp_params:
+        raise ValueError(
+            f"SpecGen v4 SpecEmbed parameter count mismatch: donor store expects {exp_params}, "
+            f"got {obs_params} (ckpt={obs.get('ckpt') or se_ckpt_path})"
+        )
+
+    obs_sha = str(obs["ckpt_sha256"]) if obs.get("ckpt_sha256") else None
+    if exp_sha is not None:
+        if obs_sha is None:
+            raise ValueError(
+                f"SpecGen v4 donor store requires SpecEmbed checkpoint sha256={exp_sha[:16]}..., "
+                "but no checkpoint hash was provided"
+            )
+        if obs_sha != exp_sha:
+            raise ValueError(
+                f"SpecGen v4 SpecEmbed checkpoint SHA-256 mismatch: donor store expects {exp_sha[:16]}..., "
+                f"got {obs_sha[:16]}... (ckpt={obs.get('ckpt') or se_ckpt_path})"
+            )
+
+    return {
+        "arch": obs_arch,
+        "d_model": obs_d_model if obs_d_model is not None else exp_d_emb,
+        "params": obs_params,
+        "ckpt_sha256": obs_sha,
+        "expected_sha256": exp_sha,
+    }
 
 
 @dataclass(frozen=True)
@@ -464,6 +603,9 @@ def retrieve_specgen_v4_donors_blind(
     flash_donor_lists: Sequence[Sequence[int]] | None = None,
     device: torch.device | None = None,
     chunk_size: int = 256,
+    se_model_meta: Mapping[str, object] | None = None,
+    se_ckpt_path: Path | None = None,
+    expected_se_sha256: str | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Strictly blind GPU FP16 `SpecEmbed-ANN v2` donor retrieval + blind-formula `heavy_formula_dice` rerank.
 
@@ -471,6 +613,16 @@ def retrieve_specgen_v4_donors_blind(
     Enforces hard zero-leakage exclusion for both global `exclude_keys` and `per_row_exclude_keys`.
     """
     t0 = time.monotonic()
+    if se_model_meta is not None or se_ckpt_path is not None or expected_se_sha256 is not None:
+        donor_meta = getattr(donor_store, "meta", None)
+        if not isinstance(donor_meta, Mapping):
+            donor_meta = {"d_emb": int(donor_store.d_emb)}
+        validate_specgen_specembed_compatibility(
+            donor_meta,
+            se_ckpt_path=se_ckpt_path,
+            se_model_meta=se_model_meta,
+            expected_sha256=expected_se_sha256,
+        )
     n = int(len(q_embs))
     k = max(1, int(k_retrieve))
     if n == 0:
@@ -479,6 +631,12 @@ def retrieve_specgen_v4_donors_blind(
             "donor_leaks": 0,
             "wall_s": 0.0,
         }
+    q_embs_arr = np.asarray(q_embs, dtype=np.float32)
+    if q_embs_arr.ndim != 2 or int(q_embs_arr.shape[1]) != int(donor_store.d_emb):
+        raise ValueError(
+            f"SpecGen v4 query embedding shape mismatch: got {tuple(q_embs_arr.shape)}, "
+            f"expected (N, {int(donor_store.d_emb)})"
+        )
 
     dev = device if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
     donor_keys = donor_store.donor_keys
@@ -829,6 +987,9 @@ def decode_specgen_v4_blind(
     workers: int = 4,
     source_tag: str = "specgen_v4",
     raw_out_dir: Path | None = None,
+    se_model_meta: Mapping[str, object] | None = None,
+    se_ckpt_path: Path | None = None,
+    expected_se_sha256: str | None = None,
 ) -> tuple[pl.DataFrame, dict]:
     """Run strictly blind T4 FP16 / 5090 BF16 `SpecGen v4` decoding over planned `(qid, formula)` targets.
 
@@ -836,6 +997,16 @@ def decode_specgen_v4_blind(
     Groups targets by `draws_per_temp` so one CUDA graph (`width=256, q_batch=4`) serves both
     full 512-draw (`rounds=2`) and 2-formula split 256-draw (`rounds=1`) targets with zero recompiles.
     """
+    if se_model_meta is not None or se_ckpt_path is not None or expected_se_sha256 is not None:
+        donor_meta = getattr(donor_store, "meta", None)
+        if not isinstance(donor_meta, Mapping):
+            donor_meta = {"d_emb": int(donor_store.d_emb)}
+        validate_specgen_specembed_compatibility(
+            donor_meta,
+            se_ckpt_path=se_ckpt_path,
+            se_model_meta=se_model_meta,
+            expected_sha256=expected_se_sha256,
+        )
     c = cfg if cfg is not None else SpecGenServeConfig()
     n = len(targets)
     if n == 0:
@@ -885,6 +1056,9 @@ def decode_specgen_v4_blind(
         per_row_exclude_keys=per_row_excl,
         flash_donor_lists=fl_lists,
         device=device,
+        se_model_meta=se_model_meta,
+        se_ckpt_path=se_ckpt_path,
+        expected_se_sha256=expected_se_sha256,
     )
 
     # 2. Encode all targets ONCE into (mem_cond, mask_cond, ctx_mem, ctx_mask)
@@ -1097,12 +1271,16 @@ def inject_c3_gated_written(
     k_written_with_db: int = 16,
     k_written_empty_db: int = 48,
     drop_legacy_written_ungated: bool = True,
+    full_slots: pl.DataFrame | None = None,
+    key_map: dict[str, str] | None = None,
+    workers: int = 1,
 ) -> tuple[pl.DataFrame, dict]:
     """Inject `SpecGen v4` `written_df` into `base_slate` ONLY on `gated_qids`, deduplicating `metric_key`.
 
     - On `gated_qids`: replaces legacy `v7` `written` rows with up to `k_written_with_db` (when the query
       has DB members) or `k_written_empty_db` (when the query has `0` DB members) unique `metric_key`
-      candidates from `written_df` that do NOT already exist as `member`/`edit` candidates for that query.
+      candidates from `written_df` that do NOT already exist as `member`/`edit` candidates for that query
+      in `base_slate` OR `full_slots` (resolved by canonical tautomer `metric_key` before Pass-2 scoring).
     - On non-gated queries (`~gated`): keeps `member` and `edit` rows 100% untouched; optionally drops
       legacy `v7` `written` rows (`drop_legacy_written_ungated=True`) to eliminate legacy false steals.
     """
@@ -1137,43 +1315,87 @@ def inject_c3_gated_written(
             for q_v, cnt_v in m_sub.group_by("qid").len().iter_rows():
                 m_counts[int(q_v)] = int(cnt_v)
 
-    # Anti-join against existing (qid, metric_key) on gated queries; resolve "~<hash>" certified-singleton
-    # surrogate keys to true 14-char tautomer-canonical metric_keys so written rows never duplicate DB/edit rows!
+    # Canonicalize metric_key against BOTH `keep_base` AND unselected `full_slots` rows on gated queries
+    # BEFORE Pass-2 scoring so generated tautomers with different raw `ik14` never collide across channels!
+    gated_list = sorted(gated_set)
     gated_base = keep_base.filter(is_gated_row)
-    if (
-        not gated_base.is_empty()
-        and "smiles" in gated_base.columns
-        and gated_base["metric_key"].cast(pl.String).str.starts_with("~").any()
-    ):
-        from casmi.v8_unify.replay import resolve_metric_keys
+    w_gated = written_df.with_columns(pl.col("qid").cast(pl.Int64)).filter(pl.col("qid").is_in(gated_list))
 
-        tilde_sub = gated_base.filter(pl.col("metric_key").cast(pl.String).str.starts_with("~"))
-        tilde_sm = tilde_sub["smiles"].drop_nulls().unique().to_list()
-        if tilde_sm:
-            km_tilde = resolve_metric_keys(tilde_sm, {}, workers=1)
-            gated_base = (
-                gated_base.with_columns(pl.col("smiles").replace_strict(km_tilde, default="").alias("__mk_res"))
+    gated_full: pl.DataFrame | None = None
+    if full_slots is not None and not full_slots.is_empty():
+        fs = full_slots.with_columns(pl.col("qid").cast(pl.Int64)).filter(pl.col("qid").is_in(gated_list))
+        if not fs.is_empty() and "written" in fs.columns:
+            fs = fs.filter(~pl.col("written").fill_null(False))
+        if not fs.is_empty():
+            gated_full = fs
+
+    # Strip certified-singleton "~<hash>" surrogates before resolving true 14-char canonical metric_keys
+    km_clean: dict[str, str] = {
+        str(s): str(k)
+        for s, k in (key_map or {}).items()
+        if isinstance(k, str) and k and not k.startswith("~")
+    }
+    need_sm: set[str] = set()
+    for df_part in (gated_base, gated_full, w_gated):
+        if df_part is not None and not df_part.is_empty() and "smiles" in df_part.columns:
+            need_sm.update(s for s in df_part["smiles"].drop_nulls().unique().to_list() if s and s not in km_clean)
+    if need_sm:
+        km_clean = resolve_metric_keys(sorted(need_sm), km_clean, workers=workers)
+        if key_map is not None:
+            for s, mk in km_clean.items():
+                if mk:
+                    key_map[s] = mk
+
+    def _with_canon_mk(df_part: pl.DataFrame) -> pl.DataFrame:
+        fallback_col = "metric_key" if "metric_key" in df_part.columns else "ik14"
+        if "smiles" in df_part.columns and km_clean:
+            return (
+                df_part.with_columns(pl.col("smiles").replace_strict(km_clean, default="").alias("__mk_res"))
                 .with_columns(
-                    pl.when(
-                        pl.col("metric_key").cast(pl.String).str.starts_with("~")
-                        & (pl.col("__mk_res").str.len_bytes() > 0)
-                    )
+                    pl.when(pl.col("__mk_res").str.len_bytes() > 0)
                     .then(pl.col("__mk_res"))
-                    .otherwise(pl.col("metric_key").cast(pl.String))
-                    .alias("metric_key")
+                    .otherwise(pl.col(fallback_col).cast(pl.String))
+                    .alias("__canon_mk")
                 )
                 .drop("__mk_res")
             )
-    existing_mk = gated_base.select(
-        pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String)
-    ).unique()
+        return df_part.with_columns(pl.col(fallback_col).cast(pl.String).alias("__canon_mk"))
 
+    existing_canon_parts: list[pl.DataFrame] = []
+    existing_raw_parts: list[pl.DataFrame] = []
+    if not gated_base.is_empty():
+        gb_c = _with_canon_mk(gated_base)
+        existing_canon_parts.append(gb_c.select(pl.col("qid").cast(pl.Int64), pl.col("__canon_mk").cast(pl.String)))
+        if "metric_key" in gb_c.columns:
+            existing_raw_parts.append(gb_c.select(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String)))
+    if gated_full is not None and not gated_full.is_empty():
+        gf_c = _with_canon_mk(gated_full)
+        existing_canon_parts.append(gf_c.select(pl.col("qid").cast(pl.Int64), pl.col("__canon_mk").cast(pl.String)))
+        if "metric_key" in gf_c.columns:
+            existing_raw_parts.append(gf_c.select(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String)))
+    existing_canon = (
+        pl.concat(existing_canon_parts, how="vertical").unique()
+        if existing_canon_parts
+        else pl.DataFrame(schema={"qid": pl.Int64, "__canon_mk": pl.String})
+    )
+    existing_raw = (
+        pl.concat(existing_raw_parts, how="vertical").unique()
+        if existing_raw_parts
+        else pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String})
+    )
+
+    w_gated = _with_canon_mk(w_gated)
+    if "metric_key" not in w_gated.columns:
+        w_gated = w_gated.with_columns(pl.col("__canon_mk").alias("metric_key"))
+    else:
+        w_gated = w_gated.with_columns(pl.col("metric_key").cast(pl.String))
     w_cand = (
-        written_df.with_columns(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String))
-        .filter(pl.col("qid").is_in(sorted(gated_set)))
-        .join(existing_mk, on=["qid", "metric_key"], how="anti")
+        w_gated.join(existing_canon, on=["qid", "__canon_mk"], how="anti")
+        .join(existing_raw, on=["qid", "metric_key"], how="anti")
         .sort(["qid", "w_rank"], descending=[False, False])
+        .unique(["qid", "__canon_mk"], keep="first", maintain_order=True)
         .unique(["qid", "metric_key"], keep="first", maintain_order=True)
+        .drop("__canon_mk")
     )
 
     # Apply per-query k_written cap (k_written_empty_db when m_cnt == 0, else k_written_with_db)
@@ -1255,22 +1477,23 @@ def merge_c3_pass2_scores(
     """
     gated_set = sorted({int(q) for q in gated_qids})
     p1 = pass1_scored.with_columns(pl.col("qid").cast(pl.Int64))
+    is_p1_w = pl.col("written").fill_null(False) if "written" in p1.columns else pl.lit(False)
+    if drop_legacy_written_ungated:
+        base_keep = p1.filter(~is_p1_w)
+    elif gated_set:
+        base_keep = p1.filter(~(pl.col("qid").is_in(gated_set) & is_p1_w))
+    else:
+        base_keep = p1
 
     if not gated_set or pass2_scored_gated.is_empty():
-        if drop_legacy_written_ungated and "written" in p1.columns:
-            return p1.filter(~pl.col("written").fill_null(False))
-        return p1
+        return base_keep
 
     p2 = pass2_scored_gated.with_columns(pl.col("qid").cast(pl.Int64)).filter(pl.col("qid").is_in(gated_set))
     if p2.is_empty():
-        if drop_legacy_written_ungated and "written" in p1.columns:
-            return p1.filter(~pl.col("written").fill_null(False))
-        return p1
+        return base_keep
 
     if not anchor_pass1_nonwritten:
-        ungated = p1.filter(~pl.col("qid").is_in(gated_set))
-        if drop_legacy_written_ungated and "written" in ungated.columns:
-            ungated = ungated.filter(~pl.col("written").fill_null(False))
+        ungated = base_keep.filter(~pl.col("qid").is_in(gated_set))
         if ungated.is_empty():
             return p2
         common = [c for c in ungated.columns if c in p2.columns]
@@ -1279,21 +1502,19 @@ def merge_c3_pass2_scores(
         )
         return pl.concat([ungated.select(common), p2_aligned], how="vertical_relaxed")
 
-    # Pass-1-anchored merge: keep ALL Pass-1 non-written rows (plus legacy v7 on ungated if requested)
-    is_p1_w = pl.col("written").fill_null(False) if "written" in p1.columns else pl.lit(False)
-    if drop_legacy_written_ungated:
-        base_keep = p1.filter(~is_p1_w)
-    else:
-        base_keep = p1.filter(~(pl.col("qid").is_in(gated_set) & is_p1_w))
-
     p2_w = p2.filter(pl.col("written").fill_null(False)) if "written" in p2.columns else p2.head(0)
     if p2_w.is_empty():
         return base_keep
 
-    # Affine-align each cross-candidate score column on Pass-2 written rows to Pass-1 per-qid member (mu, sd)
+    # Affine-align each cross-candidate score column (including retained per-trunk norag arrays!)
+    # on Pass-2 written rows to Pass-1 per-qid member (mu, sd).
+    trunk_cols = sorted(
+        (c for c in p1.columns if c.startswith("specuni_trunk_norag_") and c in p2.columns),
+        key=lambda c: int(c[len("specuni_trunk_norag_") :]) if c[len("specuni_trunk_norag_") :].isdigit() else 9999,
+    )
     score_cols = [
         c
-        for c in ("specuni_rag", "specuni_norag", "specuni_fwd", "phys_e2e_tta", "e2e_score")
+        for c in ("specuni_rag", "specuni_norag", "specuni_fwd", "phys_e2e_tta", "e2e_score", *trunk_cols)
         if c in p1.columns and c in p2.columns
     ]
     m1_filter = ~pl.col("hyp").fill_null(False) if "hyp" in p1.columns else pl.lit(True)
@@ -1353,6 +1574,109 @@ def merge_c3_pass2_scores(
         [pl.col(c).cast(base_keep.schema[c]) if base_keep.schema[c] != pl.Null else pl.col(c) for c in common]
     )
     return pl.concat([base_keep.select(common), w_aligned], how="vertical_relaxed")
+
+
+def recompute_consensus_for_specgen_affected_queries(
+    pass1_scored: pl.DataFrame,
+    merged_scored: pl.DataFrame,
+    ortho_cfg,
+    *,
+    v11_pl_config: Path | str | None = None,
+) -> tuple[pl.DataFrame, dict | None]:
+    """Preserve Pass-1 `phys_consensus` bit-identically on untouched queries; recompute ONLY affected queries.
+
+    Affected queries are those whose row membership changed after SpecGen Pass-2 (rows added or legacy
+    writes pruned) OR those missing finite `phys_consensus`. Automatically leverages retained
+    `specuni_trunk_norag_*` columns so `v11_b4` / `v11_hybrid50` keep exact multi-trunk consensus.
+    """
+    from casmi.v10_native.serve import extract_per_trunk_norag_columns, fuse_v10_or_v11_consensus
+
+    if not getattr(ortho_cfg, "enabled", False) or merged_scored.is_empty():
+        return merged_scored, None
+
+    m_df = merged_scored.with_columns(pl.col("qid").cast(pl.Int64))
+    has_pc = "phys_consensus" in m_df.columns and "phys_consensus" in pass1_scored.columns
+
+    if not has_pc or pass1_scored.is_empty():
+        per_trunk = extract_per_trunk_norag_columns(m_df)
+        fused, tel = fuse_v10_or_v11_consensus(
+            m_df,
+            ortho_cfg,
+            v11_pl_config=v11_pl_config,
+            per_trunk_norag=per_trunk,
+        )
+        return fused, {**tel, "affected_queries": int(m_df["qid"].n_unique()), "untouched_queries": 0}
+
+    p1_df = pass1_scored.with_columns(pl.col("qid").cast(pl.Int64))
+    key_col = "metric_key" if ("metric_key" in p1_df.columns and "metric_key" in m_df.columns) else "ik14"
+    has_w = "written" in p1_df.columns and "written" in m_df.columns
+    has_sm = "smiles" in p1_df.columns and "smiles" in m_df.columns
+
+    def _qid_sigs(df: pl.DataFrame) -> dict[int, list[tuple[str, str, bool]]]:
+        cols = [pl.col("qid").cast(pl.Int64), pl.col(key_col).cast(pl.String).fill_null("")]
+        cols.append(pl.col("smiles").cast(pl.String).fill_null("") if has_sm else pl.lit("").alias("__sm"))
+        cols.append(pl.col("written").fill_null(False).cast(pl.Boolean) if has_w else pl.lit(False).alias("__w"))
+        out: dict[int, list[tuple[str, str, bool]]] = {}
+        for q, k_v, sm_v, w_v in df.select(cols).iter_rows():
+            out.setdefault(int(q), []).append((str(k_v), str(sm_v), bool(w_v)))
+        for lst in out.values():
+            lst.sort()
+        return out
+
+    sig_p1 = _qid_sigs(p1_df)
+    sig_m = _qid_sigs(m_df)
+    pc_bad_qids = set(
+        m_df.filter(~pl.col("phys_consensus").cast(pl.Float64).is_finite().fill_null(False))["qid"]
+        .unique()
+        .to_list()
+    )
+
+    affected_qids = sorted(
+        q for q, s_m in sig_m.items() if (q in pc_bad_qids) or (q not in sig_p1) or (sig_p1[q] != s_m)
+    )
+    untouched_qids = sorted(q for q in sig_m if q not in set(affected_qids))
+
+    if not affected_qids:
+        return m_df, {
+            "preserved_pass1_all": True,
+            "affected_queries": 0,
+            "untouched_queries": len(untouched_qids),
+            "used_per_trunk_norag": extract_per_trunk_norag_columns(m_df) is not None,
+        }
+
+    indexed = m_df.with_row_index("__row_i")
+    aff_part = indexed.filter(pl.col("qid").is_in(affected_qids))
+    unt_part = indexed.filter(~pl.col("qid").is_in(affected_qids))
+
+    aff_body = aff_part.drop("__row_i")
+    per_trunk_aff = extract_per_trunk_norag_columns(aff_body)
+    aff_fused, cons_tel = fuse_v10_or_v11_consensus(
+        aff_body,
+        ortho_cfg,
+        v11_pl_config=v11_pl_config,
+        per_trunk_norag=per_trunk_aff,
+    )
+    aff_reindexed = aff_fused.with_columns(aff_part["__row_i"])
+
+    if unt_part.is_empty():
+        out_df = aff_reindexed.sort("__row_i").drop("__row_i")
+    else:
+        common_cols = [c for c in unt_part.columns if c in aff_reindexed.columns]
+        aff_aligned = aff_reindexed.select(
+            [
+                pl.col(c).cast(unt_part.schema[c]) if unt_part.schema[c] != pl.Null else pl.col(c)
+                for c in common_cols
+            ]
+        )
+        out_df = pl.concat([unt_part.select(common_cols), aff_aligned], how="vertical_relaxed").sort("__row_i").drop("__row_i")
+
+    return out_df, {
+        **cons_tel,
+        "preserved_pass1_all": False,
+        "affected_queries": len(affected_qids),
+        "untouched_queries": len(untouched_qids),
+        "used_per_trunk_norag": per_trunk_aff is not None,
+    }
 
 
 def build_specgen_acquired_from_store(

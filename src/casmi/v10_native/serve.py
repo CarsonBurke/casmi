@@ -1911,6 +1911,26 @@ def fuse_orthogonal_physics_consensus(
     }
 
 
+SPECUNI_TRUNK_NORAG_PREFIX: str = "specuni_trunk_norag_"
+
+
+def extract_per_trunk_norag_columns(scored_slate: pl.DataFrame) -> list[np.ndarray] | None:
+    """Extract retained per-trunk `specuni_trunk_norag_<idx>` arrays from `scored_slate` when >= 2 finite columns exist."""
+    trunk_cols: list[tuple[int, str]] = []
+    for col in scored_slate.columns:
+        if col.startswith(SPECUNI_TRUNK_NORAG_PREFIX):
+            suf = col[len(SPECUNI_TRUNK_NORAG_PREFIX) :]
+            if suf.isdigit():
+                trunk_cols.append((int(suf), col))
+    if len(trunk_cols) < 2:
+        return None
+    trunk_cols.sort(key=lambda pair: pair[0])
+    arrays = [scored_slate[col].cast(pl.Float64).to_numpy().astype(np.float64, copy=False) for _, col in trunk_cols]
+    if scored_slate.height > 0 and not all(np.isfinite(a).all() for a in arrays):
+        return None
+    return arrays
+
+
 def fuse_v10_or_v11_consensus(
     scored_slate: pl.DataFrame,
     ortho_cfg: OrthogonalPhysicsConfig,
@@ -1933,13 +1953,14 @@ def fuse_v10_or_v11_consensus(
         raise ValueError("consensus_mode='v11_hybrid50' requires v11_pl_config (path to Plackett-Luce JSON calibrator)")
     pl_arg = None if mode == "v11_b4" else check_unsealed(Path(v11_pl_config))  # type: ignore[arg-type]
     pl_w = 0.0 if mode == "v11_b4" else float(ortho_cfg.v11_pl_weight)
+    eff_per_trunk = per_trunk_norag if per_trunk_norag is not None else extract_per_trunk_norag_columns(scored_slate)
     return fuse_v11_hybrid_consensus(
         scored_slate,
         b4_cfg=V11_DEFAULT_B4_CONFIG,
         pl_ranker=pl_arg,
         pl_weight=pl_w,
         group=group,
-        per_trunk_norag=per_trunk_norag,
+        per_trunk_norag=eff_per_trunk,
         z_clip=float(ortho_cfg.z_clip),
     )
 
@@ -3730,11 +3751,22 @@ def serve_v10_native(
         (out_dir / "v10_native_receipt.json").write_text(json.dumps(summary, indent=2))
         return summary
 
+    trunk_series: list[pl.Series] = []
+    if pm_local is not None and len(ckpt_paths) >= 2:
+        for m_i, ckpt_p in enumerate(ckpt_paths):
+            trunk_series.append(
+                pl.Series(
+                    f"{SPECUNI_TRUNK_NORAG_PREFIX}{m_i}",
+                    pm_local[str(Path(ckpt_p))]["norag"],
+                    dtype=pl.Float64,
+                )
+            )
     scored_slate = mat_slate.with_columns(
         pl.Series("specuni_rag", su_rag),
         pl.Series("specuni_norag", su_norag),
         pl.Series("specuni_fwd", su_fwd),
         pl.Series("specuni_p_absent", su_pabs),
+        *trunk_series,
     )
 
     cons_tel: dict | None = None

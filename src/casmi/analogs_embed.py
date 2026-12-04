@@ -645,9 +645,13 @@ def merge_union_rankings(
 
 def load_specembed_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[nn.Module, dict]:
     """Load a trained `SpecEmbedEncoder` (v1) or `SpecEmbedEncoderV2` (v2) checkpoint onto `device` in eval mode."""
+    import hashlib
+
     p = Path(ckpt_path)
     if not p.is_file():
         raise FileNotFoundError(f"SpecEmbed checkpoint not found: {p}")
+    with p.open("rb") as fh:
+        ckpt_sha256 = hashlib.file_digest(fh, "sha256").hexdigest()
     ck = torch.load(p, map_location="cpu", weights_only=False)
     arch = str(ck.get("arch", "specembed_ann_v1"))
     sd = ck["state_dict"] if "state_dict" in ck else ck["model"]
@@ -662,6 +666,7 @@ def load_specembed_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[nn
     meta = {
         "arch": arch,
         "ckpt": str(p),
+        "ckpt_sha256": ckpt_sha256,
         "params": int(sum(param.numel() for param in model.parameters())),
         "d_model": int(cfg.d_model),
         "max_peaks": int(cfg.max_peaks),

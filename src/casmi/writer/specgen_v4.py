@@ -63,6 +63,23 @@ DEFAULT_SPECEMBED_V2_CACHE = Path("data/cache/specembed_ann_v2_library_open_v2")
 DEFAULT_LIBRARY_OPEN_V2 = Path("data/library_open_v2")
 DEFAULT_DONOR_STORE = Path("data/tmp/specgen_v4_analog_20261203/donor_store")
 
+# Canonical inference-only SpecEmbedDonorStore file manifest (single source of truth
+# shared by `build_kaggle_v10.py` staging and `release_gate.py` verification).
+SPECGEN_DONOR_STORE_INFER_FILES: tuple[str, ...] = (
+    "meta.json",
+    "adduct_carrier.npy",
+    "donor_cc_mz.npy",
+    "donor_cc_off.npy",
+    "donor_cc_w.npy",
+    "donor_emb.npy",
+    "donor_formula.npy",
+    "donor_keys.parquet",
+    "donor_len.npy",
+    "donor_mass.npy",
+    "donor_tok.npy",
+    "donor_tok_off.npy",
+)
+
 # Capped Bucket-2 real query count (24 vs v2's 48) prevents post-step-500 heavy-owner memorization
 # while keeping peak VRAM <= 11.5 GiB (fitting cleanly in a 12G VRAM slot for high-concurrency scheduling).
 SPECGEN_V4_BUCKETS = (

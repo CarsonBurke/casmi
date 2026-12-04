@@ -443,12 +443,41 @@ def _merge_shards_and_allocate(
     shard_dfs = [pl.read_parquet(sh_dir / "shard_scores.parquet") for sh_dir in shard_dirs]
     non_empty = [df for df in shard_dfs if df.height > 0]
     if not non_empty:
-        empty_slate = (
+        base_empty = (
             shard_dfs[0].head(0)
             if shard_dfs
-            else pl.DataFrame(schema={"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "metric_key": pl.String})
+            else pl.DataFrame(
+                schema={
+                    "qid": pl.Int64,
+                    "ik14": pl.String,
+                    "smiles": pl.String,
+                    "metric_key": pl.String,
+                    "formula": pl.String,
+                    "member": pl.Boolean,
+                    "written": pl.Boolean,
+                    "hyp": pl.Boolean,
+                }
+            )
         )
+        pm_drop = [
+            f"__m{i}_{s}"
+            for i in range(n_models)
+            for s in ("rag", "norag", "fwd", "pabs")
+            if f"__m{i}_{s}" in base_empty.columns
+        ]
+        if pm_drop:
+            base_empty = base_empty.drop(pm_drop)
+        req_float_cols = ["specuni_rag", "specuni_norag", "specuni_fwd", "specuni_p_absent", "v10_score"]
+        if n_models >= 2:
+            req_float_cols.extend(f"specuni_trunk_norag_{i}" for i in range(n_models))
+        if cfg.orthogonal_physics.enabled:
+            req_float_cols.append("phys_consensus")
+        add_cols = [pl.Series(c, [], dtype=pl.Float64) for c in req_float_cols if c not in base_empty.columns]
+        empty_slate = base_empty.with_columns(add_cols) if add_cols else base_empty
         empty_slate.write_parquet(out_serve_dir / "scored_slate.parquet")
+        empty_slate.select("qid", "ik14", "smiles", pl.col("v10_score").alias("score")).write_parquet(
+            out_serve_dir / "answers.parquet"
+        )
         empty_top25 = pl.DataFrame(
             {"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))}
         )
@@ -475,11 +504,17 @@ def _merge_shards_and_allocate(
     pm_drop = [
         f"__m{i}_{s}" for i in range(n_models) for s in ("rag", "norag", "fwd", "pabs") if f"__m{i}_{s}" in merged.columns
     ]
+    trunk_series = (
+        [pl.Series(f"specuni_trunk_norag_{i}", per_norag[i], dtype=pl.Float64) for i in range(n_models)]
+        if len(per_norag) >= 2
+        else []
+    )
     scored_slate = merged.drop(pm_drop).with_columns(
         pl.Series("specuni_rag", out_rag, dtype=pl.Float64),
         pl.Series("specuni_norag", out_norag, dtype=pl.Float64),
         pl.Series("specuni_fwd", out_fwd, dtype=pl.Float64),
         pl.Series("specuni_p_absent", out_pabs, dtype=pl.Float64),
+        *trunk_series,
     )
 
     cons_tel: dict | None = None
@@ -566,6 +601,7 @@ def _run_specgen_v4_c3_pass2(
         merge_c3_pass2_scores,
         plan_blind_formula_targets,
         select_c3_gate_queries,
+        validate_specgen_specembed_compatibility,
     )
 
     t_sg = time.monotonic()
@@ -576,6 +612,11 @@ def _run_specgen_v4_c3_pass2(
     se_ckpt = args.specgen_v4_specembed_ckpt if args.specgen_v4_specembed_ckpt is not None else args.specembed_ckpt
     if se_ckpt is None:
         raise ValueError("SpecGen v4 requires --specgen-v4-specembed-ckpt or --specembed-ckpt for blind donor retrieval")
+    # Fail fast BEFORE any encoding/decoding if SpecEmbed checkpoint does not match donor_store/meta.json (P1-3)
+    donor_meta_path = Path(sg_donor) / "meta.json"
+    if not donor_meta_path.is_file():
+        raise FileNotFoundError(f"SpecGen v4 donor store meta.json not found: {donor_meta_path}")
+    validate_specgen_specembed_compatibility(json.loads(donor_meta_path.read_text()), se_ckpt_path=Path(se_ckpt))
     if args.specgen_v4_trunk_ckpt is not None:
         trunk_ckpt = args.specgen_v4_trunk_ckpt
     else:
@@ -588,7 +629,14 @@ def _run_specgen_v4_c3_pass2(
         max_frac=float(args.specgen_v4_c3_gate_frac),
         drop_legacy_written_ungated=drop_legacy,
     )
-    all_pack_qids = pack_queries["qid"].cast(pl.Int64).unique().sort().to_list() if not pack_queries.is_empty() else None
+    readable_pq = (
+        pack_queries.filter(pl.col("spectra").list.len() > 0)
+        if (not pack_queries.is_empty() and "spectra" in pack_queries.columns)
+        else pack_queries
+    )
+    pq_qids = set(readable_pq["qid"].cast(pl.Int64).unique().to_list()) if not readable_pq.is_empty() else set()
+    p1_qids = set(pass1_scored["qid"].cast(pl.Int64).unique().to_list()) if not pass1_scored.is_empty() else set()
+    all_pack_qids = sorted(pq_qids | p1_qids) or None
     gated_qids, _gate_df, gate_stats = select_c3_gate_queries(pass1_scored, gate_cfg, all_qids=all_pack_qids)
 
     def _prune_legacy_written(df_slots: pl.DataFrame) -> pl.DataFrame:
@@ -683,7 +731,7 @@ def _run_specgen_v4_c3_pass2(
             "inject": {"written_injected": 0},
             "wall_s": round(time.monotonic() - t_sg, 2),
         }
-    se_model, _ = load_specembed_checkpoint(se_ckpt, sg_dev)
+    se_model, se_meta = load_specembed_checkpoint(se_ckpt, sg_dev)
     z_q_t, z_qids, _ = encode_query_bags_specembed(
         se_model,
         gated_pq,
@@ -748,6 +796,8 @@ def _run_specgen_v4_c3_pass2(
             cfg=serve_cfg,
             workers=workers,
             source_tag="specgen_v4",
+            se_model_meta=se_meta,
+            se_ckpt_path=Path(se_ckpt),
         )
     finally:
         del sg_model, sg_trunk, donor_store
@@ -762,6 +812,7 @@ def _run_specgen_v4_c3_pass2(
                 km[str(sm)] = str(mk)
 
     # Inject SpecGen v4 written candidates ONLY on gated_qids & score Pass-2 subset cleanly
+    pruned_slots = _prune_legacy_written(slots_df)
     inj_slate, inj_stats = inject_c3_gated_written(
         pre_slate,
         written_df,
@@ -769,6 +820,9 @@ def _run_specgen_v4_c3_pass2(
         k_written_with_db=int(args.specgen_v4_k_written),
         k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
         drop_legacy_written_ungated=drop_legacy,
+        full_slots=pruned_slots,
+        key_map=km,
+        workers=workers,
     )
     if inj_stats.get("written_injected", 0) == 0:
         merged = merge_c3_pass2_scores(
@@ -1299,6 +1353,7 @@ def main() -> None:
             max_rescue_per_query=int(args.fh_max_rescue_per_query),
             max_total_k_after_rescue=int(args.fh_max_total_k),
         )
+        specgen_enabled = args.specgen_v4_ckpt is not None or args.specgen_v4_donor_store is not None
         pre_slate, fh_preds, km, fh_tel = run_v11_formula_head_and_rescue(
             pre_slate=pre_slate,
             slots_df=slots_df,
@@ -1313,6 +1368,7 @@ def main() -> None:
             workers=workers,
             cfg=fh_cfg,
             force_fp16=not args.native_bf16,
+            include_no_slate_queries=specgen_enabled,
         )
 
     pre_slate_path = args.work / "preselected_slate.parquet"
@@ -1520,13 +1576,14 @@ def main() -> None:
         )
         merged_scored.write_parquet(args.work / "serve/scored_slate.parquet")
         if args.v11_unify_bundle is None:
-            cons_tel: dict | None = None
-            if cfg.orthogonal_physics.enabled and not merged_scored.is_empty():
-                merged_scored, cons_tel = fuse_v10_or_v11_consensus(
-                    merged_scored,
-                    cfg.orthogonal_physics,
-                    v11_pl_config=args.v11_pl_config,
-                )
+            from casmi.v10_native.specgen_serve import recompute_consensus_for_specgen_affected_queries
+
+            merged_scored, cons_tel = recompute_consensus_for_specgen_affected_queries(
+                pass1_scored,
+                merged_scored,
+                cfg.orthogonal_physics,
+                v11_pl_config=args.v11_pl_config,
+            )
             final_scores, top25, km, sg_dec_diag = allocate_v10_native_slots(
                 merged_scored,
                 params=cfg.decision,

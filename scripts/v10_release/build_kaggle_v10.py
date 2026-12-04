@@ -27,26 +27,16 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from casmi.v10_native.specgen_serve import validate_specgen_specembed_compatibility
+from casmi.writer.specgen_v4 import SPECGEN_DONOR_STORE_INFER_FILES
+
 ROOT = Path("/home/marvin/Documents/repositories/casmi")
 DEFAULT_OUT = ROOT / "data/kaggle/casmi-v10-release"
 DEFAULT_WRITER_PARTS = ROOT / "data/kaggle/casmi-writer-c2-slotfill-parts"
 INVERSE_CATALOGUE_SHA256 = "d52f708b7f562da9de26d5d2a0f50ed1a4183703885c8ce2c4db1604706a50a4"
 DATASET_SLUG = "marvintmb/casmi-v10-release"
 LIBRARY_STORE_FILES = ("mz.npy", "intensity.npy", "peak_off.npy", "ce.npy", "meta.parquet", "adducts.txt")
-SPECGEN_DONOR_STORE_FILES = (
-    "meta.json",
-    "adduct_carrier.npy",
-    "donor_cc_mz.npy",
-    "donor_cc_off.npy",
-    "donor_cc_w.npy",
-    "donor_emb.npy",
-    "donor_formula.npy",
-    "donor_keys.parquet",
-    "donor_len.npy",
-    "donor_mass.npy",
-    "donor_tok.npy",
-    "donor_tok_off.npy",
-)
+SPECGEN_DONOR_STORE_FILES = SPECGEN_DONOR_STORE_INFER_FILES
 
 
 def _sha256_file(path: Path) -> dict[str, object]:
@@ -385,6 +375,14 @@ def stage_v10_dataset(
         if not (library_gnps_dir / "spectra_store" / fname).is_file():
             raise FileNotFoundError(f"Missing library_gnps/spectra_store/{fname}")
 
+    sg_se_verified: dict[str, object] | None = None
+    if use_specgen_v4:
+        assert specgen_v4_donor_store is not None
+        sg_se_src = specgen_v4_specembed_ckpt if specgen_v4_specembed_ckpt is not None else specembed_ckpt
+        assert sg_se_src is not None
+        donor_meta_src = json.loads((specgen_v4_donor_store / "meta.json").read_text())
+        sg_se_verified = validate_specgen_specembed_compatibility(donor_meta_src, se_ckpt_path=sg_se_src)
+
     staging = out_dir.with_name(f".{out_dir.name}.staging")
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, exist_ok=True)
@@ -542,6 +540,7 @@ def stage_v10_dataset(
     specgen_v4_out: dict[str, object] = {"enabled": False}
     if use_specgen_v4:
         assert specgen_v4_ckpt is not None and specgen_v4_donor_store is not None
+        assert sg_se_verified is not None
         sg_ckpt_rel = f"specgen_v4/{specgen_v4_ckpt.parent.name}/{specgen_v4_ckpt.name}"
         _reflink_or_copy(specgen_v4_ckpt, staging / sg_ckpt_rel)
         artifacts[sg_ckpt_rel] = _sha256_file(staging / sg_ckpt_rel)
@@ -550,7 +549,22 @@ def stage_v10_dataset(
         for fname in SPECGEN_DONOR_STORE_FILES:
             src_f = specgen_v4_donor_store / fname
             rel = f"{sg_donor_rel}/{fname}"
-            _reflink_or_copy(src_f, staging / rel)
+            if fname == "meta.json":
+                meta_obj = json.loads(src_f.read_text())
+                if sg_se_verified.get("ckpt_sha256"):
+                    meta_obj["se_ckpt_sha256"] = str(sg_se_verified["ckpt_sha256"])
+                if sg_se_verified.get("arch"):
+                    meta_obj["se_arch"] = str(sg_se_verified["arch"])
+                if isinstance(meta_obj.get("se_model"), dict) and sg_se_verified.get("ckpt_sha256"):
+                    meta_obj["se_model"] = {
+                        **meta_obj["se_model"],
+                        "ckpt_sha256": str(sg_se_verified["ckpt_sha256"]),
+                    }
+                dst_meta = staging / rel
+                dst_meta.parent.mkdir(parents=True, exist_ok=True)
+                dst_meta.write_text(json.dumps(meta_obj, indent=2) + "\n")
+            else:
+                _reflink_or_copy(src_f, staging / rel)
             artifacts[rel] = _sha256_file(staging / rel)
 
         sg_trunk_rel: str | None = None
@@ -591,6 +605,9 @@ def stage_v10_dataset(
             "donor_store_relpath": sg_donor_rel,
             "trunk_relpath": sg_trunk_rel,
             "specembed_relpath": sg_se_rel,
+            "specembed_ckpt_sha256": sg_se_verified.get("ckpt_sha256"),
+            "specembed_arch": sg_se_verified.get("arch"),
+            "specembed_d_model": sg_se_verified.get("d_model"),
             "c3_gate_frac": float(specgen_v4_c3_gate_frac),
             "k_written_with_db": int(specgen_v4_k_written),
             "k_written_empty_db": int(specgen_v4_k_written_empty_db),
@@ -813,6 +830,18 @@ def main() -> None:
     want_specembed = bool(
         args.use_specembed or args.specembed_v2 or args.specembed_ckpt is not None or args.specembed_index is not None
     )
+    want_specgen_v4 = args.specgen_v4_ckpt is not None or args.specgen_v4_donor_store is not None
+    if (
+        want_specgen_v4
+        and args.specgen_v4_specembed_ckpt is None
+        and want_specembed
+        and not args.specembed_v2
+        and args.specembed_ckpt is None
+    ):
+        raise ValueError(
+            "SpecGen v4 donor store cannot be paired with default --use-specembed (ANN v1). "
+            "Pass --specembed-v2 or an explicit --specgen-v4-specembed-ckpt!"
+        )
     if want_specembed:
         specembed_ckpt: Path | None = args.specembed_ckpt or (
             ROOT / ("runs/analogs/specembed_ann_v2/best.pt" if args.specembed_v2 else "runs/analogs/specembed_ann_v1/best.pt")

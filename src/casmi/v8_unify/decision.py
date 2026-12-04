@@ -889,13 +889,34 @@ class Arm1WithinFormulaModel:
         )
 
     @staticmethod
-    def _top25_neg_gap(work: pl.DataFrame, col: str, clip_lo: float = -8.0) -> np.ndarray:
-        """Top-25 query std-normalized non-positive gap (eliminates flat +6.0 head clipping)."""
+    def _top25_neg_gap(
+        work: pl.DataFrame,
+        col: str,
+        clip_lo: float = -8.0,
+        *,
+        valid_mask: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Top-25 query std-normalized non-positive gap (eliminates flat +6.0 head clipping).
+
+        When `valid_mask` is provided, masked-out rows (e.g. rescued rows carrying synthetic `s`)
+        are nulled BEFORE sorting and computing per-query `head(25).std()` so they cannot perturb
+        real Stage-A candidates' normalization scale.
+        """
         if work.is_empty() or col not in work.columns:
             return np.zeros(work.height, dtype=np.float64)
-        v_expr = pl.col(col).cast(pl.Float64).fill_nan(None).alias("__v")
+        v_raw = pl.col(col).cast(pl.Float64).fill_nan(None)
+        if valid_mask is not None:
+            mask_arr = np.asarray(valid_mask, dtype=bool)
+            src = work.select("qid", v_raw.alias("__v_raw")).with_columns(
+                pl.when(pl.Series("__valid", mask_arr))
+                .then(pl.col("__v_raw"))
+                .otherwise(None)
+                .alias("__v")
+            )
+        else:
+            src = work.select("qid", v_raw.alias("__v"))
         t25 = (
-            work.select("qid", v_expr)
+            src.select("qid", "__v")
             .sort(["qid", "__v"], descending=[False, True], nulls_last=True)
             .group_by("qid")
             .agg(
@@ -903,7 +924,7 @@ class Arm1WithinFormulaModel:
                 __sd=pl.col("__v").head(25).std().fill_null(1.0).fill_nan(1.0).replace(0.0, 1.0),
             )
         )
-        j = work.select("qid", v_expr).join(t25, on="qid", how="left", maintain_order="left")
+        j = src.select("qid", "__v").join(t25, on="qid", how="left", maintain_order="left")
         return (
             ((j["__v"] - j["__mx"]) / j["__sd"])
             .clip(clip_lo, 0.0)
@@ -990,12 +1011,17 @@ class Arm1WithinFormulaModel:
         )
         if use_cf12:
             # Neutralize z_s2 & s_q on live FormulaHead-rescued DB rows (s2 is NULL; all offline W1/H1/NP500
-            # Stage-A members have finite s2, so this is bit-exact offline and avoids -8 sigma live rescue crushing!).
+            # Stage-A members have finite s2, so masking s before top-25 std is bit-exact offline and prevents
+            # synthetic rescue s from distorting real Stage-A members' s_q!).
             z_s2 = np.where(s2_is_null, 0.0, z_s2)
             z_q = self._within_formula_neg_gap(work, "q", clip_lo=-6.0)
             z_pmi = self._within_formula_neg_gap(work, "pmi", clip_lo=-6.0)
             z_s2_f = self._within_formula_neg_gap(work, base_col, clip_lo=-6.0)
-            s_q = self._top25_neg_gap(work, "s", clip_lo=-8.0) if "s" in work.columns else np.zeros(work.height, dtype=np.float64)
+            s_q = (
+                self._top25_neg_gap(work, "s", clip_lo=-8.0, valid_mask=~s2_is_null)
+                if "s" in work.columns
+                else np.zeros(work.height, dtype=np.float64)
+            )
             s_q = np.where(s2_is_null, 0.0, s_q)
         else:
             z_q = z_within_group(work, "q", group=("qid", "formula"), clip_val=5.0)
@@ -2586,20 +2612,6 @@ def _append_rescued_slate_rows(
     rescued = rescued.unique(["qid", join_key], keep="first", maintain_order=True)
     rescued = _fill_missing_formulas_by_smiles(rescued)
 
-    # Propagate existing Stage-A (qid, formula) -> f0 onto rescued DB & SpecGen v4 rows when present
-    if "f0" in work.columns and "formula" in work.columns and "formula" in rescued.columns:
-        f0_tbl = (
-            work.filter(pl.col("f0").cast(pl.Float64).is_finite())
-            .group_by(["qid", "formula"])
-            .agg(pl.col("f0").cast(pl.Float64).max().alias("__work_f0"))
-        )
-        if not f0_tbl.is_empty():
-            rescued = rescued.join(f0_tbl, on=["qid", "formula"], how="left", maintain_order="left")
-        else:
-            rescued = rescued.with_columns(pl.lit(None, dtype=pl.Float64).alias("__work_f0"))
-    else:
-        rescued = rescued.with_columns(pl.lit(None, dtype=pl.Float64).alias("__work_f0"))
-
     has_written = "written" in rescued.columns
     is_w_expr = pl.col("written").fill_null(False) if has_written else pl.lit(False)
     resc_db = rescued.filter(~is_w_expr)
@@ -2612,6 +2624,8 @@ def _append_rescued_slate_rows(
     if not resc_db.is_empty():
         # Anchor rescued DB members at bottom of each query's Stage-A member release/s for within_formula_reorder_slots,
         # while leaving s2 = NULL so rescued >10ppm DB truths get neutral z_s2 = 0.0 (never crushed at -2..-8 sigma!).
+        # Never copy another structure's same-formula f0 (f0 is a per-structure forward log-likelihood!): keep None
+        # unless this exact structure already carries its own finite f0 score.
         mem_mins = (
             work.filter(pl.col("member") & ~pl.col("written"))
             .group_by("qid")
@@ -2619,6 +2633,11 @@ def _append_rescued_slate_rows(
                 __min_rel=pl.col("release").cast(pl.Float64).min(),
                 __min_s=pl.col("s").cast(pl.Float64).min(),
             )
+        )
+        db_f0_expr = (
+            pl.col("f0").cast(pl.Float64).fill_nan(None)
+            if "f0" in resc_db.columns
+            else pl.lit(None, dtype=pl.Float64)
         )
         db_aug = (
             resc_db.join(mem_mins, on="qid", how="left", maintain_order="left")
@@ -2636,16 +2655,17 @@ def _append_rescued_slate_rows(
                 pmi=pl.lit(None, dtype=pl.Float64),
                 sampled=pl.lit(None, dtype=pl.Float64),
                 w_rank=pl.lit(None, dtype=pl.Float64),
-                f0=pl.col("__work_f0").cast(pl.Float64),
+                f0=db_f0_expr,
                 a=pl.lit(None, dtype=pl.Float64),
             )
-            .drop("__min_rel", "__min_s", "__r_ord", "__work_f0")
+            .drop("__min_rel", "__min_s", "__r_ord")
         )
         parts.append(db_aug)
         n_db = int(db_aug.height)
 
     if not resc_wr.is_empty():
-        # Anchor SpecGen v4 written hypotheses cleanly below each query's Stage-A min release ordered by w_rank
+        # Anchor SpecGen v4 written hypotheses cleanly below each query's Stage-A min release ordered by w_rank.
+        # Keep f0 as None unless this written structure itself was scored by F0 (never fabricate from same-formula max!).
         q_mins = work.group_by("qid").agg(__min_rel=pl.col("release").cast(pl.Float64).min())
         if "w_rank" in resc_wr.columns:
             resc_wr = resc_wr.sort(["qid", "w_rank"], descending=[False, False], nulls_last=True)
@@ -2663,6 +2683,11 @@ def _append_rescued_slate_rows(
         wrank_expr = (
             pl.col("w_rank").cast(pl.Float64) if "w_rank" in resc_wr.columns else pl.col("__r_ord")
         )
+        wr_f0_expr = (
+            pl.col("f0").cast(pl.Float64).fill_nan(None)
+            if "f0" in resc_wr.columns
+            else pl.lit(None, dtype=pl.Float64)
+        )
         wr_aug = (
             resc_wr.join(q_mins, on="qid", how="left", maintain_order="left")
             .with_columns(pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Float64).alias("__r_ord"))
@@ -2679,10 +2704,10 @@ def _append_rescued_slate_rows(
                 pmi=pl.lit(None, dtype=pl.Float64),
                 sampled=pl.lit(None, dtype=pl.Float64),
                 w_rank=wrank_expr,
-                f0=pl.col("__work_f0").cast(pl.Float64),
+                f0=wr_f0_expr,
                 a=a_expr,
             )
-            .drop("__min_rel", "__r_ord", "__work_f0")
+            .drop("__min_rel", "__r_ord")
         )
         parts.append(wr_aug)
         n_wr = int(wr_aug.height)
@@ -2813,16 +2838,19 @@ def score_v11_unify_on_slot_fill(
     }
     can_use_mk = "smiles" in work.columns and ("metric_key" in slate.columns or "smiles" in slate.columns)
     if can_use_mk:
-        slate_keys = slate.select("qid", "ik14").unique()
+        slate_qids = sorted(int(q) for q in slate["qid"].unique().to_list()) if not slate.is_empty() else []
         need_sm: set[str] = set()
         if "smiles" in slate.columns:
-            # Resolve ALL slate smiles (overwriting any "~" surrogate metric_keys on slate!)
+            # Resolve ALL slate smiles (overwriting any "~" surrogate or raw-ik14 metric_keys on slate!)
             need_sm.update(s for s in slate["smiles"].drop_nulls().unique().to_list() if s not in km)
-        if "metric_key" not in work.columns:
-            work_overlap = work.join(slate_keys, on=["qid", "ik14"], how="semi")
-            need_sm.update(s for s in work_overlap["smiles"].drop_nulls().unique().to_list() if s not in km)
-        else:
-            # Also upgrade any "~" surrogate metric_keys already present in work
+        if slate_qids:
+            # Resolve ALL full_slots smiles on queries present in slate (not just raw ik14 overlap!)
+            # so generated/rescued tautomers with different raw ik14 ALWAYS match their canonical
+            # Stage-A member metric_key BEFORE _append_rescued_slate_rows and BEFORE scoring!
+            work_on_slate_q = work.filter(pl.col("qid").is_in(slate_qids))
+            need_sm.update(s for s in work_on_slate_q["smiles"].drop_nulls().unique().to_list() if s not in km)
+        if "metric_key" in work.columns:
+            # Also upgrade any "~" surrogate metric_keys already present in work on other queries
             tilde_w = work.filter(pl.col("metric_key").cast(pl.String).str.starts_with("~"))
             if not tilde_w.is_empty():
                 need_sm.update(s for s in tilde_w["smiles"].drop_nulls().unique().to_list() if s not in km)
@@ -2843,7 +2871,7 @@ def score_v11_unify_on_slot_fill(
             work = (
                 work.with_columns(pl.col("smiles").replace_strict(km, default="").alias("__mk_res"))
                 .with_columns(
-                    pl.when(pl.col("metric_key").cast(pl.String).str.starts_with("~") & (pl.col("__mk_res").str.len_bytes() > 0))
+                    pl.when(pl.col("__mk_res").str.len_bytes() > 0)
                     .then(pl.col("__mk_res"))
                     .otherwise(pl.col("metric_key").cast(pl.String))
                     .alias("metric_key")

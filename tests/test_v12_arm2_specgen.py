@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
+import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -19,16 +20,36 @@ from casmi.v8_unify.decision import (  # noqa: E402
     Arm1WithinFormulaModel,
     Arm2CrossChannelInterleave,
     PurePhysicsModel,
+    _append_rescued_slate_rows,
     load_bundle,
     score_v11_unify_on_slot_fill,
 )
-from casmi.v10_native.specgen_serve import inject_c3_gated_written, merge_c3_pass2_scores  # noqa: E402
-from casmi.writer.specgen_v4 import SpecEmbedDonorStore  # noqa: E402
+from casmi.v10_native.formula_v11 import _select_fh_query_rows  # noqa: E402
+from casmi.v10_native.release_gate import check_staged_dataset  # noqa: E402
+from casmi.v10_native.serve import (  # noqa: E402
+    OrthogonalPhysicsConfig,
+    V10NativeConfig,
+    allocate_v10_native_slots,
+    fuse_v10_or_v11_consensus,
+)
+from casmi.v10_native.specgen_serve import (  # noqa: E402
+    BlindFormulaPlanConfig,
+    C3GateConfig,
+    inject_c3_gated_written,
+    merge_c3_pass2_scores,
+    plan_blind_formula_targets,
+    recompute_consensus_for_specgen_affected_queries,
+    retrieve_specgen_v4_donors_blind,
+    select_c3_gate_queries,
+    validate_specgen_specembed_compatibility,
+)
+from casmi.writer.specgen_v4 import SPECGEN_DONOR_STORE_INFER_FILES, SpecEmbedDonorStore  # noqa: E402
 from scripts.v10_release.build_kaggle_v10 import (  # noqa: E402
     LIBRARY_STORE_FILES,
     SPECGEN_DONOR_STORE_FILES,
     stage_v10_dataset,
 )
+from scripts.v10_release.run_v10_stage import _merge_shards_and_allocate  # noqa: E402
 
 
 def test_score_v11_unify_preserves_db_rescue_and_specgen_written_with_rdkit_formula() -> None:
@@ -165,15 +186,43 @@ def test_merge_c3_pass2_scores_anchors_specuni_and_e2e_and_preserves_empty_db() 
     assert sg3["specuni_p_absent"][0] == pytest.approx(0.95, abs=1e-12)
 
 
-def _create_dummy_donor_store(path: Path, *, include_train_files: bool = True) -> None:
+def _create_dummy_specembed_ckpt(
+    path: Path,
+    *,
+    arch: str | None = "specembed_ann_v2",
+    d_model: int = 8,
+    fill_val: float = 0.0,
+) -> Path:
+    payload: dict[str, object] = {
+        "cfg": {"d_model": int(d_model), "max_peaks": 96},
+        "state_dict": {"proj.weight": torch.full((2, int(d_model)), float(fill_val))},
+    }
+    if arch is not None:
+        payload["arch"] = arch
+    torch.save(payload, path)
+    return path
+
+
+def _create_dummy_donor_store(
+    path: Path,
+    *,
+    include_train_files: bool = True,
+    d_emb: int = 8,
+    extra_meta: dict[str, object] | None = None,
+) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    (path / "meta.json").write_text(json.dumps({"d_emb": 8, "n_donors": 2, "k_retrieve": 2}))
+    meta: dict[str, object] = {"d_emb": int(d_emb), "n_donors": 2, "k_retrieve": 2}
+    if extra_meta:
+        meta.update(extra_meta)
+    (path / "meta.json").write_text(json.dumps(meta))
     np.save(path / "adduct_carrier.npy", np.zeros((4, 3), dtype=np.float32))
     np.save(path / "donor_cc_mz.npy", np.zeros(4, dtype=np.float32))
     np.save(path / "donor_cc_off.npy", np.array([0, 2, 4], dtype=np.int64))
     np.save(path / "donor_cc_w.npy", np.ones(4, dtype=np.float32))
-    np.save(path / "donor_emb.npy", np.zeros((2, 8), dtype=np.float32))
-    np.save(path / "donor_formula.npy", np.zeros((2, 10), dtype=np.int16))
+    np.save(path / "donor_emb.npy", np.zeros((2, int(d_emb)), dtype=np.float32))
+    from casmi.aligned.writer import N_ELEMENTS
+
+    np.save(path / "donor_formula.npy", np.zeros((2, N_ELEMENTS), dtype=np.int16))
     pl.DataFrame({"key": ["K1", "K2"]}).write_parquet(path / "donor_keys.parquet")
     np.save(path / "donor_len.npy", np.array([2, 2], dtype=np.int32))
     np.save(path / "donor_mass.npy", np.array([100.0, 200.0], dtype=np.float32))
@@ -197,15 +246,17 @@ def test_specgen_donor_store_loads_without_train_arrays(tmp_path: Path) -> None:
     assert store.donor_keys == ["K1", "K2"]
 
 
-@pytest.mark.slow(reason="runs full src/casmi staging and AST transitive import audit twice")
+@pytest.mark.slow(reason="runs full src/casmi staging, AST audit, and release_gate checks")
 def test_build_kaggle_v10_specgen_v4_opt_in_and_disabled_default(tmp_path: Path) -> None:
-    """`stage_v10_dataset` keeps `specgen_v4.enabled=False` by default and stages cleanly when opted in."""
+    """`stage_v10_dataset` keeps `specgen_v4.enabled=False` by default, shares donor manifest with `release_gate` (P1-1),
+    and enforces SpecEmbed v2 + hash compatibility (P1-3)."""
+    assert SPECGEN_DONOR_STORE_FILES == SPECGEN_DONOR_STORE_INFER_FILES
+
     su_ckpt = tmp_path / "su_c1rag.pt"
     su_ckpt.write_bytes(b"specuni")
     c1_ckpt = tmp_path / "c1.pt"
     c1_ckpt.write_bytes(b"c1")
-    se_ckpt = tmp_path / "se_v2.pt"
-    se_ckpt.write_bytes(b"specembed")
+    se_ckpt = _create_dummy_specembed_ckpt(tmp_path / "se_v2.pt", arch="specembed_ann_v2", d_model=8, fill_val=1.0)
     sg_ckpt = tmp_path / "sg_v4.pt"
     sg_ckpt.write_bytes(b"specgen_v4")
 
@@ -213,7 +264,10 @@ def test_build_kaggle_v10_specgen_v4_opt_in_and_disabled_default(tmp_path: Path)
     (lib_dir / "spectra_store").mkdir(parents=True)
     pl.DataFrame({"smiles": ["CCO"], "key": ["K1"]}).write_parquet(lib_dir / "structures.parquet")
     for fn in LIBRARY_STORE_FILES:
-        (lib_dir / "spectra_store" / fn).write_bytes(b"x")
+        if fn.endswith(".parquet"):
+            pl.DataFrame({"scan_id": [0]}).write_parquet(lib_dir / "spectra_store" / fn)
+        else:
+            (lib_dir / "spectra_store" / fn).write_bytes(b"x")
 
     donor_dir = tmp_path / "specgen_v4_donor_store_v4clean"
     _create_dummy_donor_store(donor_dir, include_train_files=True)
@@ -233,7 +287,7 @@ def test_build_kaggle_v10_specgen_v4_opt_in_and_disabled_default(tmp_path: Path)
     assert hdr_off["specgen_v4"] == {"enabled": False}
     assert not (out_off / "specgen_v4").exists()
 
-    # 2. Opt-in SpecGen v4 -> stages ckpt + 12 inference-only donor files + reuses matching SpecUni trunk
+    # 2. Opt-in SpecGen v4 -> stages ckpt + 12 inference-only donor files + binds SpecEmbed hash + passes release_gate!
     out_on = tmp_path / "stage_on"
     res_on = stage_v10_dataset(
         repo_root=REPO_ROOT,
@@ -254,16 +308,30 @@ def test_build_kaggle_v10_specgen_v4_opt_in_and_disabled_default(tmp_path: Path)
     assert sg_hdr["enabled"] is True
     assert sg_hdr["c3_gate_frac"] == pytest.approx(0.25)
     assert sg_hdr["trunk_relpath"] == hdr_on["specuni_relpaths"][0]  # Zero duplicate trunk weights!
+    assert sg_hdr["specembed_arch"] == "specembed_ann_v2"
+    assert isinstance(sg_hdr["specembed_ckpt_sha256"], str) and len(sg_hdr["specembed_ckpt_sha256"]) == 64
     assert (out_on / sg_hdr["ckpt_relpath"]).is_file()
     assert (out_on / sg_hdr["specembed_relpath"]).is_file()
     staged_donor = out_on / sg_hdr["donor_store_relpath"]
-    for fn in SPECGEN_DONOR_STORE_FILES:
+    for fn in SPECGEN_DONOR_STORE_INFER_FILES:
         assert (staged_donor / fn).is_file()
     # Training indices must NOT be shipped to Kaggle
     assert not (staged_donor / "train_nb.npy").exists()
+    # Staged donor meta.json must be bound to the exact SpecEmbed checkpoint SHA-256
+    staged_meta = json.loads((staged_donor / "meta.json").read_text())
+    assert staged_meta["se_ckpt_sha256"] == sg_hdr["specembed_ckpt_sha256"]
     # Must load cleanly into SpecEmbedDonorStore
     store = SpecEmbedDonorStore(staged_donor)
     assert store.n_donors == 2
+    # P1-1: Release gate MUST pass on the exact staged dataset (zero phantom donor filenames!)
+    rep = check_staged_dataset(out_on, production_mode=True)
+    assert rep.passed, rep.format_report()
+
+    # P1-1 negative check: removing one canonical inference file MUST hard-fail release_gate
+    (staged_donor / "donor_emb.npy").unlink()
+    rep_missing = check_staged_dataset(out_on, production_mode=True)
+    assert not rep_missing.passed
+    assert any(f.code == "HEADER_MISSING_STAGED_FILES" for f in rep_missing.hard_fails)
 
 
 def _make_synthetic_v12_panel() -> tuple[pl.DataFrame, np.ndarray, pl.DataFrame, slotfill.Weights]:
@@ -636,3 +704,630 @@ def test_specgen_serve_null_dtype_and_tilde_metric_key_dedup() -> None:
     out_empty_p1 = merge_c3_pass2_scores(p1.head(0), p2, gated_qids=[10], anchor_pass1_nonwritten=True)
     assert out_empty_p1.height == 1
     assert "phys_e2e_tta" in out_empty_p1.columns
+
+
+# ---- Codex Bug Review Regression Tests (3 P1 + 6 P2) ----
+
+
+def test_p1_2_formula_head_predicts_readable_no_slate_queries_for_specgen() -> None:
+    """P1-2: Readable queries with 0 Stage-A candidates must be predicted by FormulaHead when SpecGen is enabled."""
+    pre_slate = pl.DataFrame({"qid": [1, 1], "ik14": ["A", "B"]})
+    pack_queries = pl.DataFrame(
+        {
+            "qid": [1, 2, 3],
+            "spectra": [[0, 1], [2, 3], []],  # q2 is readable with 0 Stage-A rows; q3 has 0 scans
+        }
+    )
+
+    # Legacy default (SpecGen disabled): only in-slate queries
+    q_off = _select_fh_query_rows(pre_slate, pack_queries, include_no_slate_queries=False)
+    assert q_off["qid"].to_list() == [1]
+
+    # SpecGen enabled: includes readable no-slate query 2 while skipping unreadable 0-scan query 3
+    q_on = _select_fh_query_rows(pre_slate, pack_queries, include_no_slate_queries=True)
+    assert q_on["qid"].to_list() == [1, 2]
+
+    # End-to-end gate -> planner check: empty-DB query 2 receives FormulaHead target instead of being skipped!
+    pass1_scored = pl.DataFrame(
+        {"qid": [1, 1], "hyp": [False, False], "specuni_rag": [3.5, 1.0], "specuni_p_absent": [0.05, 0.05]}
+    )
+    gated, _, _ = select_c3_gate_queries(pass1_scored, C3GateConfig(max_frac=0.5), all_qids=q_on["qid"].to_list())
+    assert 2 in gated
+
+    fh_df = pl.DataFrame(
+        {
+            "qid": [1, 2, 2],
+            "formula": ["C6H12O6", "C10H16O", "C11H18O"],
+            "fh_rank": [1, 1, 2],
+            "fh_prob": [0.90, 0.60, 0.25],
+            "fh_logp": [-0.1, -0.5, -1.4],
+        }
+    )
+    targets, plan_stats = plan_blind_formula_targets(
+        gated,
+        fh_df,
+        fallback_formulas={1: "C6H12O6"},  # Note: q2 has NO Stage-A fallback formula!
+        cfg=BlindFormulaPlanConfig(split_mode="iso"),
+    )
+    q2_targets = [t for t in targets if t.qid == 2]
+    assert [t.formula for t in q2_targets] == ["C10H16O", "C11H18O"]
+    assert plan_stats["n_skipped"] == 0
+
+
+def test_p1_3_specembed_v1_and_hash_mismatch_fail_fast(tmp_path: Path) -> None:
+    """P1-3: Non-v2 SpecEmbed and checkpoint hash mismatches must fail fast in staging, serving, and release_gate."""
+    import hashlib
+
+    su_ckpt = tmp_path / "su_c1rag.pt"
+    su_ckpt.write_bytes(b"specuni")
+    c1_ckpt = tmp_path / "c1.pt"
+    c1_ckpt.write_bytes(b"c1")
+    sg_ckpt = tmp_path / "sg_v4.pt"
+    sg_ckpt.write_bytes(b"specgen_v4")
+
+    # Same 8-d embedding size, but ANN v1 (no 'arch' key -> defaults to specembed_ann_v1) vs ANN v2
+    se_v1 = _create_dummy_specembed_ckpt(tmp_path / "se_v1.pt", arch=None, d_model=8, fill_val=1.0)
+    se_v2_a = _create_dummy_specembed_ckpt(tmp_path / "se_v2_a.pt", arch="specembed_ann_v2", d_model=8, fill_val=1.0)
+    se_v2_b = _create_dummy_specembed_ckpt(tmp_path / "se_v2_b.pt", arch="specembed_ann_v2", d_model=8, fill_val=2.0)
+    sha_v2_a = hashlib.file_digest(se_v2_a.open("rb"), "sha256").hexdigest()
+
+    lib_dir = tmp_path / "library_open_v2"
+    (lib_dir / "spectra_store").mkdir(parents=True)
+    pl.DataFrame({"smiles": ["CCO"], "key": ["K1"]}).write_parquet(lib_dir / "structures.parquet")
+    for fn in LIBRARY_STORE_FILES:
+        if fn.endswith(".parquet"):
+            pl.DataFrame({"scan_id": [0]}).write_parquet(lib_dir / "spectra_store" / fn)
+        else:
+            (lib_dir / "spectra_store" / fn).write_bytes(b"x")
+
+    donor_dir = tmp_path / "donor_store"
+    _create_dummy_donor_store(
+        donor_dir,
+        include_train_files=False,
+        d_emb=8,
+        extra_meta={"se_arch": "specembed_ann_v2", "se_ckpt_sha256": sha_v2_a},
+    )
+    se_idx = tmp_path / "se_idx"
+    se_idx.mkdir()
+    np.save(se_idx / "embeddings.npy", np.zeros((1, 8), dtype=np.float16))
+    pl.DataFrame({"key": ["K1"]}).write_parquet(se_idx / "keys.parquet")
+
+    # 1. Staging with ANN v1 fails fast BEFORE copying src/
+    with pytest.raises(ValueError, match="architecture mismatch"):
+        stage_v10_dataset(
+            repo_root=REPO_ROOT,
+            arm_name="bad-v1",
+            specuni_ckpts=[("data10x_v1_c1rag", su_ckpt)],
+            c1_ckpt=c1_ckpt,
+            specembed_ckpt=se_v1,
+            specembed_index_dir=se_idx,
+            library_gnps_dir=lib_dir,
+            out_dir=tmp_path / "out_bad_v1",
+            specgen_v4_ckpt=sg_ckpt,
+            specgen_v4_donor_store=donor_dir,
+        )
+
+    # 2. Staging with different v2 checkpoint hash fails fast!
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        stage_v10_dataset(
+            repo_root=REPO_ROOT,
+            arm_name="bad-hash",
+            specuni_ckpts=[("data10x_v1_c1rag", su_ckpt)],
+            c1_ckpt=c1_ckpt,
+            library_gnps_dir=lib_dir,
+            out_dir=tmp_path / "out_bad_hash",
+            specgen_v4_ckpt=sg_ckpt,
+            specgen_v4_donor_store=donor_dir,
+            specgen_v4_specembed_ckpt=se_v2_b,
+        )
+
+    # 3. Serving-side `retrieve_specgen_v4_donors_blind` validates arch + SHA-256 BEFORE matmul/decoding!
+    store = SpecEmbedDonorStore(donor_dir)
+    from casmi.aligned.writer import N_ELEMENTS
+
+    q_embs = np.ones((1, 8), dtype=np.float32)
+    q_forms = np.zeros((1, N_ELEMENTS), dtype=np.int16)
+    with pytest.raises(ValueError, match="architecture mismatch"):
+        retrieve_specgen_v4_donors_blind(
+            q_embs, q_forms, store, k_retrieve=2, device=torch.device("cpu"), se_ckpt_path=se_v1
+        )
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        retrieve_specgen_v4_donors_blind(
+            q_embs, q_forms, store, k_retrieve=2, device=torch.device("cpu"), se_ckpt_path=se_v2_b
+        )
+    # Matching v2 checkpoint passes cleanly
+    nb, sim, stats = retrieve_specgen_v4_donors_blind(
+        q_embs, q_forms, store, k_retrieve=2, device=torch.device("cpu"), se_ckpt_path=se_v2_a
+    )
+    assert nb.shape == (1, 2) and sim.shape == (1, 2) and stats["donor_leaks"] == 0
+    verified = validate_specgen_specembed_compatibility(store.meta, se_ckpt_path=se_v2_a)
+    assert verified["arch"] == "specembed_ann_v2" and verified["ckpt_sha256"] == sha_v2_a
+
+    # 4. Release gate catches header/donor hash mismatch on a minimal staged dataset
+    ds = tmp_path / "staged_bad_hash"
+    (ds / "specgen_v4/donor").mkdir(parents=True)
+    _create_dummy_donor_store(
+        ds / "specgen_v4/donor",
+        include_train_files=False,
+        d_emb=8,
+        extra_meta={"se_arch": "specembed_ann_v2", "se_ckpt_sha256": sha_v2_a},
+    )
+    (ds / "specgen_v4/sg.pt").write_bytes(b"sg")
+    (ds / "specgen_v4/trunk.pt").write_bytes(b"tr")
+    (ds / "specgen_v4/se.pt").write_bytes(se_v2_b.read_bytes())
+    hdr = {
+        "zero_nist": True,
+        "zero_pc_sids": True,
+        "quarantine": False,
+        "specgen_v4": {
+            "enabled": True,
+            "ckpt_relpath": "specgen_v4/sg.pt",
+            "trunk_relpath": "specgen_v4/trunk.pt",
+            "donor_store_relpath": "specgen_v4/donor",
+            "specembed_relpath": "specgen_v4/se.pt",
+            "specembed_arch": "specembed_ann_v2",
+            "specembed_ckpt_sha256": sha_v2_a,
+        },
+    }
+    (ds / "casmi-v10-release.json").write_text(json.dumps(hdr))
+    files_manifest = {}
+    for f in sorted(ds.rglob("*")):
+        if f.is_file():
+            rel = f.relative_to(ds).as_posix()
+            files_manifest[rel] = {
+                "bytes": f.stat().st_size,
+                "sha256": hashlib.file_digest(f.open("rb"), "sha256").hexdigest(),
+            }
+    (ds / "casmi-release.json").write_text(json.dumps({"format": "casmi-release-v1", "files": files_manifest}))
+    rep = check_staged_dataset(ds, production_mode=True)
+    assert not rep.passed
+    codes = {f.code for f in rep.hard_fails}
+    assert "SPECGEN_SPECEMBED_HASH_MISMATCH" in codes
+    assert "SPECGEN_DONOR_SPECEMBED_HASH_MISMATCH" in codes
+
+
+def test_p2_1_empty_2xt4_shard_merge_emits_canonical_scored_schema(tmp_path: Path) -> None:
+    """P2-1: All-empty 2xT4 shards must emit canonical empty scored schema so standalone SpecGen never crashes."""
+    empty_shard_schema = {
+        "qid": pl.Int64,
+        "ik14": pl.String,
+        "smiles": pl.String,
+        "metric_key": pl.String,
+        "formula": pl.String,
+        "member": pl.Boolean,
+        "written": pl.Boolean,
+        "hyp": pl.Boolean,
+        "__m0_rag": pl.Float64,
+        "__m0_norag": pl.Float64,
+        "__m0_fwd": pl.Float64,
+        "__m0_pabs": pl.Float64,
+        "__m1_rag": pl.Float64,
+        "__m1_norag": pl.Float64,
+        "__m1_fwd": pl.Float64,
+        "__m1_pabs": pl.Float64,
+    }
+    sh0 = tmp_path / "shard_0"
+    sh1 = tmp_path / "shard_1"
+    sh0.mkdir()
+    sh1.mkdir()
+    pl.DataFrame(schema=empty_shard_schema).write_parquet(sh0 / "shard_scores.parquet")
+    pl.DataFrame(schema=empty_shard_schema).write_parquet(sh1 / "shard_scores.parquet")
+
+    cfg = V10NativeConfig(orthogonal_physics=OrthogonalPhysicsConfig(enabled=True))
+    out_serve = tmp_path / "serve"
+    top25, diag = _merge_shards_and_allocate(
+        [sh0, sh1],
+        n_models=2,
+        cfg=cfg,
+        key_map={},
+        out_serve_dir=out_serve,
+        workers=1,
+    )
+    assert top25.is_empty() and diag["rows"] == 0
+    assert (out_serve / "answers.parquet").is_file()
+
+    scored = pl.read_parquet(out_serve / "scored_slate.parquet")
+    for req in (
+        "specuni_rag",
+        "specuni_norag",
+        "specuni_fwd",
+        "specuni_p_absent",
+        "v10_score",
+        "phys_consensus",
+        "specuni_trunk_norag_0",
+        "specuni_trunk_norag_1",
+    ):
+        assert req in scored.columns
+    assert not any(c.startswith("__m0_") or c.startswith("__m1_") for c in scored.columns)
+
+    # Standalone SpecGen post-merge -> consensus -> allocate must run cleanly with zero crash!
+    merged = merge_c3_pass2_scores(scored, scored.head(0), gated_qids=[], drop_legacy_written_ungated=True)
+    merged, _ = recompute_consensus_for_specgen_affected_queries(scored, merged, cfg.orthogonal_physics)
+    final_scores, top25_after, _, _ = allocate_v10_native_slots(merged, params=cfg.decision, workers=1)
+    assert len(final_scores) == 0 and top25_after.is_empty()
+
+
+def test_p2_2_empty_pass2_does_not_resurrect_gated_legacy_writes() -> None:
+    """P2-2: Empty Pass-2 under keep-legacy-ungated (`drop_legacy_written_ungated=False`) must drop gated legacy writes."""
+    p1 = pl.DataFrame(
+        {
+            "qid": [1, 1, 2, 2],
+            "ik14": ["M1", "OLDW_GATED", "M2", "OLDW_UNGATED"],
+            "smiles": ["CCO", "CCC", "CCCO", "c1ccccc1"],
+            "member": [True, False, True, False],
+            "written": [False, True, False, True],
+            "hyp": [False, True, False, True],
+            "specuni_rag": [1.0, 2.0, 1.5, 0.5],
+            "specuni_p_absent": [0.7, 0.7, 0.1, 0.1],
+        }
+    )
+
+    # Case 1: pass2_scored_gated is completely empty
+    out_empty = merge_c3_pass2_scores(
+        p1, p1.head(0), gated_qids=[1], drop_legacy_written_ungated=False, anchor_pass1_nonwritten=True
+    )
+    assert out_empty["ik14"].to_list() == ["M1", "M2", "OLDW_UNGATED"]
+
+    # Case 2: pass2_scored_gated has rows only for non-gated qid=99 (so filtered p2 is empty)
+    p2_other = p1.head(1).with_columns(pl.lit(99).alias("qid"))
+    out_other = merge_c3_pass2_scores(
+        p1, p2_other, gated_qids=[1], drop_legacy_written_ungated=False, anchor_pass1_nonwritten=True
+    )
+    assert out_other["ik14"].to_list() == ["M1", "M2", "OLDW_UNGATED"]
+
+    # Case 3: anchor_pass1_nonwritten=False with empty Pass-2
+    out_no_anchor = merge_c3_pass2_scores(
+        p1, p1.head(0), gated_qids=[1], drop_legacy_written_ungated=False, anchor_pass1_nonwritten=False
+    )
+    assert out_no_anchor["ik14"].to_list() == ["M1", "M2", "OLDW_UNGATED"]
+
+
+def test_p2_3_standalone_v11_hybrid50_preserves_pass1_consensus_and_per_trunk_scores(tmp_path: Path) -> None:
+    """P2-3: Standalone `v11_hybrid50` must preserve Pass-1 consensus on untouched queries and keep per-trunk scores."""
+    from casmi.v10_native.meta_v11 import PlackettLuceMetaRanker
+
+    # Create a deterministic PL ranker with strong non-zero weight on su_trunk_min_z & su_trunk_std_z
+    feats = ["z_su_norag", "su_trunk_min_z", "su_trunk_std_z"]
+    pl_ranker = PlackettLuceMetaRanker(feats, hidden_dim=0)
+    pl_ranker.feat_mean_ = np.zeros(len(feats), dtype=np.float64)
+    pl_ranker.feat_std_ = np.ones(len(feats), dtype=np.float64)
+    pl_ranker.w_ = np.array([0.4, 0.8, -1.2], dtype=np.float64)
+    pl_path = tmp_path / "pl_v11.json"
+    pl_ranker.save(pl_path)
+
+    ortho_cfg = OrthogonalPhysicsConfig(
+        enabled=True,
+        consensus_mode="v11_hybrid50",
+        v11_pl_weight=0.50,
+    )
+
+    # 2 queries (>=3 rows per (qid, hyp) group) with non-trivial trunk disagreement between trunk 0 and trunk 1
+    base = pl.DataFrame(
+        {
+            "qid": [1, 1, 1, 1, 2, 2, 2],
+            "ik14": ["Q1M1", "Q1M2", "Q1M3", "Q1H1", "Q2M1", "Q2M2", "Q2M3"],
+            "metric_key": ["Q1M1", "Q1M2", "Q1M3", "Q1H1", "Q2M1", "Q2M2", "Q2M3"],
+            "smiles": ["CCO", "CCC", "CC(C)O", "CCCO", "c1ccccc1", "CC(=O)O", "CC(=O)C"],
+            "formula": ["C2H6O", "C3H8", "C3H8O", "C3H8O", "C6H6", "C2H4O2", "C3H6O"],
+            "member": [True, True, True, False, True, True, True],
+            "written": [False, False, False, False, False, False, False],
+            "hyp": [False, False, False, True, False, False, False],
+            "specuni_rag": [2.5, 1.8, 0.2, 0.5, 2.5, 1.8, 0.2],
+            "specuni_norag": [2.5, 1.8, 0.2, 0.5, 2.5, 1.8, 0.2],
+            "specuni_fwd": [2.2, 1.5, 0.1, 0.4, 2.2, 1.5, 0.1],
+            "specuni_p_absent": [0.7, 0.7, 0.7, 0.7, 0.1, 0.1, 0.1],
+            "specuni_trunk_norag_0": [1.0, 3.0, 0.0, 1.0, 1.0, 3.0, 0.0],
+            "specuni_trunk_norag_1": [4.0, 0.6, 0.4, 0.0, 4.0, 0.6, 0.4],
+        }
+    )
+    pass1, _ = fuse_v10_or_v11_consensus(base, ortho_cfg, v11_pl_config=pl_path)
+    # Confirm omitting per-trunk arrays would actually change phys_consensus
+    no_trunk_df, _ = fuse_v10_or_v11_consensus(
+        base.drop("specuni_trunk_norag_0", "specuni_trunk_norag_1"),
+        ortho_cfg,
+        v11_pl_config=pl_path,
+        per_trunk_norag=None,
+    )
+    assert not np.allclose(pass1["phys_consensus"].to_numpy(), no_trunk_df["phys_consensus"].to_numpy(), atol=1e-4)
+
+    # Case A: SpecGen adds 0 rows -> Pass-1 consensus preserved 0.0 ULP bit-identically (even if trunks dropped!)
+    out_zero, tel_zero = recompute_consensus_for_specgen_affected_queries(
+        pass1, pass1, ortho_cfg, v11_pl_config=pl_path
+    )
+    assert tel_zero is not None and tel_zero["preserved_pass1_all"] is True
+    np.testing.assert_array_equal(out_zero["phys_consensus"].to_numpy(), pass1["phys_consensus"].to_numpy())
+
+    # Case B: SpecGen adds 2 written rows on qid=1, leaves qid=2 untouched
+    p2_q1 = pl.DataFrame(
+        {
+            "qid": [1, 1, 1, 1, 1, 1],
+            "ik14": ["Q1M1", "Q1M2", "Q1M3", "Q1H1", "Q1SGW1", "Q1SGW2"],
+            "metric_key": ["Q1M1", "Q1M2", "Q1M3", "Q1H1", "Q1SGW1", "Q1SGW2"],
+            "smiles": ["CCO", "CCC", "CC(C)O", "CCCO", "c1ccncc1", "c1ccccc1O"],
+            "formula": ["C2H6O", "C3H8", "C3H8O", "C3H8O", "C5H5N", "C6H6O"],
+            "member": [True, True, True, False, False, False],
+            "written": [False, False, False, False, True, True],
+            "hyp": [False, False, False, True, True, True],
+            "specuni_rag": [2.5, 1.8, 0.2, 0.5, 2.2, 1.7],
+            "specuni_norag": [2.5, 1.8, 0.2, 0.5, 2.2, 1.7],
+            "specuni_fwd": [2.2, 1.5, 0.1, 0.4, 2.0, 1.5],
+            "specuni_p_absent": [0.7, 0.7, 0.7, 0.7, 0.7, 0.7],
+            "specuni_trunk_norag_0": [1.0, 3.0, 0.0, 1.0, 0.8, 3.2],
+            "specuni_trunk_norag_1": [4.0, 0.6, 0.4, 0.0, 3.6, 0.2],
+            "phys_consensus": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        }
+    )
+    merged = merge_c3_pass2_scores(pass1, p2_q1, gated_qids=[1], anchor_pass1_nonwritten=True)
+    out_aff, tel_aff = recompute_consensus_for_specgen_affected_queries(
+        pass1, merged, ortho_cfg, v11_pl_config=pl_path
+    )
+    assert tel_aff is not None
+    assert tel_aff["affected_queries"] == 1
+    assert tel_aff["untouched_queries"] == 1
+    assert tel_aff["used_per_trunk_norag"] is True
+
+    # Untouched qid=2 is 0.0 ULP bit-identical to Pass-1
+    q2_before = pass1.filter(pl.col("qid") == 2)["phys_consensus"].to_numpy()
+    q2_after = out_aff.filter(pl.col("qid") == 2)["phys_consensus"].to_numpy()
+    np.testing.assert_array_equal(q2_before, q2_after)
+
+    # Affected qid=1 uses real per-trunk arrays (matches full explicit per-trunk recompute, differs from no-trunk!)
+    q1_sub = merged.filter(pl.col("qid") == 1)
+    q1_expected, _ = fuse_v10_or_v11_consensus(
+        q1_sub,
+        ortho_cfg,
+        v11_pl_config=pl_path,
+        per_trunk_norag=[q1_sub["specuni_trunk_norag_0"].to_numpy(), q1_sub["specuni_trunk_norag_1"].to_numpy()],
+    )
+    q1_no_trunk, _ = fuse_v10_or_v11_consensus(
+        q1_sub.drop("specuni_trunk_norag_0", "specuni_trunk_norag_1"),
+        ortho_cfg,
+        v11_pl_config=pl_path,
+        per_trunk_norag=None,
+    )
+    q1_after = out_aff.filter(pl.col("qid") == 1)["phys_consensus"].to_numpy()
+    np.testing.assert_allclose(q1_after, q1_expected["phys_consensus"].to_numpy(), atol=1e-12)
+    assert not np.allclose(q1_after, q1_no_trunk["phys_consensus"].to_numpy(), atol=1e-4)
+
+
+def test_p2_4_synthetic_rescue_s_does_not_distort_real_members_s_q() -> None:
+    """P2-4: Rescued rows' synthetic `s` must be masked BEFORE top-25 std normalization (`s_q`), with 0.0 offline diff."""
+    v12_bundle = load_bundle(REPO_ROOT / "configs/v12_unify_bundle.json")
+    arm1 = v12_bundle.arm1_within_formula
+
+    real_members = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "ik14": ["M1", "M2"],
+            "formula": ["C6H12O6", "C6H10O5"],
+            "s": [1.0, 0.0],
+            "s2": [1.0, 0.0],
+            "q": [0.5, 0.1],
+            "pmi": [0.5, 0.1],
+            "f0": [-0.2, -1.0],
+            "fh_logp": [-0.2, -1.0],
+            "specuni_rag": [1.0, 0.0],
+            "specuni_norag": [1.0, 0.0],
+            "specuni_fwd": [1.0, 0.0],
+            "e2e_score": [1.0, 0.0],
+            "tc_v3_rag": [1.0, 0.0],
+            "tc_v3_norag": [1.0, 0.0],
+            "fwd5_bilat": [1.0, 0.0],
+            "fwd45_tta_ll": [1.0, 0.0],
+            "c1_prob": [0.0, 0.0],
+        }
+    )
+    d_base = arm1._design_listed(real_members)
+    expected_m2_sq = -np.sqrt(2.0)  # (0.0 - 1.0) / std([1.0, 0.0], ddof=1) = -1.41421356...
+    assert d_base["s_q"][0] == pytest.approx(0.0, abs=1e-12)
+    assert d_base["s_q"][1] == pytest.approx(expected_m2_sq, abs=1e-12)
+
+    # Append 10 rescued DB rows carrying synthetic s = -10.0 and s2 = None
+    resc_rows = pl.DataFrame(
+        {
+            "qid": [1] * 10,
+            "ik14": [f"R{i}" for i in range(10)],
+            "formula": ["C7H8O"] * 10,
+            "s": [-10.0] * 10,
+            "s2": [None] * 10,
+            "q": [None] * 10,
+            "pmi": [None] * 10,
+            "f0": [None] * 10,
+            "fh_logp": [-0.5] * 10,
+            "specuni_rag": [0.5] * 10,
+            "specuni_norag": [0.5] * 10,
+            "specuni_fwd": [0.5] * 10,
+            "e2e_score": [0.5] * 10,
+            "tc_v3_rag": [0.5] * 10,
+            "tc_v3_norag": [0.5] * 10,
+            "fwd5_bilat": [0.5] * 10,
+            "fwd45_tta_ll": [0.5] * 10,
+            "c1_prob": [0.0] * 10,
+        }
+    )
+    with_resc = pl.concat([real_members, resc_rows], how="vertical_relaxed")
+    d_resc = arm1._design_listed(with_resc)
+    # Unchanged real members MUST keep exact -1.41421356... (NOT distorted to -0.344!)
+    np.testing.assert_allclose(d_resc["s_q"][:2], d_base["s_q"], atol=1e-12)
+    np.testing.assert_array_equal(d_resc["s_q"][2:], np.zeros(10, dtype=np.float64))
+
+    # Offline W1/H1/NP500 parity check: when no synthetic rescues exist (all s2 finite), 0.0 ULP difference
+    syn_slots, _, _, _ = _make_synthetic_v12_panel()
+    syn_listed = syn_slots.filter(~pl.col("written"))
+    s2_ok = (~(syn_listed["s2"].is_null() | syn_listed["s2"].is_nan())).to_numpy()
+    np.testing.assert_array_equal(
+        Arm1WithinFormulaModel._top25_neg_gap(syn_listed, "s", clip_lo=-8.0, valid_mask=s2_ok),
+        Arm1WithinFormulaModel._top25_neg_gap(syn_listed, "s", clip_lo=-8.0),
+    )
+
+
+def test_p2_5_rescues_and_writes_keep_null_f0_and_never_shift_f0_rank() -> None:
+    """P2-5: Rescued DB and written rows must keep f0=None (never copy same-formula max f0 or shift f0_rank)."""
+    work = pl.DataFrame(
+        {
+            "qid": [1, 1, 1],
+            "ik14": ["M1", "M2", "E1"],
+            "metric_key": ["MK_M1", "MK_M2", "MK_E1"],
+            "smiles": ["c1ccccc1O", "Cc1ccccc1", "c1ccc(O)cc1"],
+            "formula": ["C6H6O", "C6H6O", "C6H6O"],
+            "member": [True, True, False],
+            "written": [False, False, False],
+            "generated": [False, False, True],
+            "hyp": [False, False, True],
+            "release": [-1.0, -2.0, -3.0],
+            "s": [1.0, 0.5, None],
+            "s2": [1.0, 0.5, None],
+            "q": [0.5, 0.2, 0.1],
+            "prior": [0.0, 0.0, 0.0],
+            "pmi": [0.5, 0.2, 0.1],
+            "sampled": [None, None, None],
+            "w_rank": [None, None, None],
+            "f0": [-0.2, -1.5, -0.8],
+            "a": [None, None, -1.0],
+        }
+    )
+    # Same formula C6H6O as M1 (f0=-0.2), but unscored by F0!
+    slate = pl.DataFrame(
+        {
+            "qid": [1, 1, 1],
+            "ik14": ["RESC_DB", "WR1", "WR2"],
+            "metric_key": ["MK_RDB", "MK_WR1", "MK_WR2"],
+            "smiles": ["C=CC=CC=CO", "CC#CC(=O)C", "C=C(O)C=CC=C"],
+            "formula": ["C6H6O", "C6H6O", "C6H6O"],
+            "written": [False, True, True],
+            "w_rank": [None, 1.0, 2.0],
+            "a": [None, -0.4, -0.9],
+        }
+    )
+    aug, n_db, n_wr = _append_rescued_slate_rows(work, slate, "metric_key", return_split=True)
+    assert n_db == 1 and n_wr == 2
+
+    added = aug.filter(pl.col("metric_key").is_in(["MK_RDB", "MK_WR1", "MK_WR2"]))
+    assert added["f0"].null_count() == 3
+
+    # Check slotfill.features: original candidates' f0_rank and f0_gap must be 100% UNCHANGED!
+    feat_base = slotfill.features(work).select("metric_key", "f0_rank", "f0_gap").sort("metric_key")
+    feat_aug = (
+        slotfill.features(aug)
+        .filter(pl.col("metric_key").is_in(["MK_M1", "MK_M2", "MK_E1"]))
+        .select("metric_key", "f0_rank", "f0_gap")
+        .sort("metric_key")
+    )
+    np.testing.assert_allclose(feat_aug["f0_rank"].to_numpy(), feat_base["f0_rank"].to_numpy(), atol=1e-12)
+    np.testing.assert_allclose(feat_aug["f0_gap"].to_numpy(), feat_base["f0_gap"].to_numpy(), atol=1e-12)
+    added_feat = slotfill.features(aug).filter(pl.col("metric_key").is_in(["MK_RDB", "MK_WR1", "MK_WR2"]))
+    assert added_feat["f0_missing"].to_list() == [1.0, 1.0, 1.0]
+
+
+def test_p2_6_tautomer_collision_against_unselected_full_slots_resolved_before_scoring() -> None:
+    """P2-6: Generated tautomer with different raw `ik14` colliding with an unselected Stage-A member in `full_slots`
+    must be deduplicated by canonical `metric_key` BEFORE Pass-2 scoring AND BEFORE Arm1/Arm2 scoring."""
+    from casmi.v8_unify.replay import resolve_metric_keys
+
+    # Real RDKit keto-enol tautomer pair: different raw ik14, IDENTICAL canonical metric_key!
+    smi_member = "CC(=O)C"  # acetone: raw ik14 = CSCPPACGZOOCGX
+    smi_taut_gen = "CC(O)=C"  # prop-1-en-2-ol: raw ik14 = NARVIWMVBMUEOG, canonical metric_key = CSCPPACGZOOCGX
+    smi_novel = "c1ccncc1"  # pyridine: genuinely novel
+    km_check = resolve_metric_keys([smi_member, smi_taut_gen, smi_novel], {}, workers=1)
+    assert km_check[smi_member] == km_check[smi_taut_gen] == "CSCPPACGZOOCGX"
+    assert km_check[smi_novel] != km_check[smi_member]
+
+    # full_slots has 2 DB members: CCO (selected into pre_slate) and CC(=O)C (UNSELECTED in Stage-A pre_slate!)
+    full_slots = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "ik14": ["LFQSCWFLJHTTHZ", "CSCPPACGZOOCGX"],
+            "smiles": ["CCO", smi_member],
+            "formula": ["C2H6O", "C3H6O"],
+            "member": [True, True],
+            "written": [False, False],
+            "generated": [False, False],
+            "hyp": [False, False],
+            "release": [-1.0, -5.0],
+            "s": [1.0, 0.2],
+            "s2": [1.0, 0.2],
+            "q": [0.5, 0.1],
+            "prior": [0.0, 0.0],
+            "pmi": [0.5, 0.1],
+            "sampled": [None, None],
+            "w_rank": [None, None],
+            "f0": [-0.5, -0.9],
+            "a": [None, None],
+        }
+    )
+    # pre_slate only kept CCO (CC(=O)C was unselected!)
+    pre_slate = full_slots.head(1).with_columns(pl.lit("LFQSCWFLJHTTHZ").alias("metric_key"))
+
+    # SpecGen generates the enol tautomer CC(O)=C (different raw ik14!) plus a genuinely novel molecule
+    written_df = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "ik14": ["NARVIWMVBMUEOG", km_check[smi_novel]],
+            "metric_key": ["NARVIWMVBMUEOG", km_check[smi_novel]],  # Even if caller passes raw ik14!
+            "smiles": [smi_taut_gen, smi_novel],
+            "formula": ["C3H6O", "C5H5N"],
+            "written": [True, True],
+            "member": [False, False],
+            "hyp": [True, True],
+            "generated": [True, True],
+            "w_rank": [1.0, 2.0],
+            "a": [-0.2, -0.5],
+        }
+    )
+
+    # 1. inject_c3_gated_written with full_slots rejects CC(O)=C BEFORE Pass-2 GPU scoring!
+    inj_slate, inj_stats = inject_c3_gated_written(
+        pre_slate,
+        written_df,
+        gated_qids=[1],
+        full_slots=full_slots,
+        workers=1,
+    )
+    assert inj_stats["written_injected"] == 1
+    assert inj_slate.filter(pl.col("written"))["smiles"].to_list() == [smi_novel]
+
+    # 2. Even if CC(O)=C reaches score_v11_unify_on_slot_fill directly in scored_slate, it MUST match
+    # unselected CC(=O)C in full_slots by canonical metric_key BEFORE _append_rescued_slate_rows & scoring!
+    bundle = load_bundle(REPO_ROOT / "configs/v12_unify_bundle.json")
+    names = ("f0_gap", "f0_rank", "a_gap", "q_gap", "pmi_gap", "is_write")
+    theta = np.array([0.4, -0.3, 0.3, 0.2, 0.1, -0.1], dtype=np.float64)
+    sf_w = slotfill.Weights.of("test-p2-6", names, theta, np.zeros_like(theta), np.ones_like(theta), 0.1, {"stage": {}})
+
+    scored_slate_with_taut = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "ik14": ["LFQSCWFLJHTTHZ", "NARVIWMVBMUEOG"],
+            "smiles": ["CCO", smi_taut_gen],
+            "formula": ["C2H6O", "C3H6O"],
+            "member": [True, False],
+            "written": [False, True],
+            "hyp": [False, True],
+            "w_rank": [None, 1.0],
+            "specuni_rag": [0.2, 3.0],
+            "specuni_norag": [0.2, 3.0],
+            "specuni_fwd": [0.2, 2.8],
+            "specuni_p_absent": [0.2, 0.2],
+            "phys_e2e_tta": [0.2, 3.0],
+            "phys_tc_v3_rag": [0.2, 2.9],
+            "phys_tc_v3_norag": [0.2, 2.9],
+            "phys_fwd40_bilat": [0.2, 3.1],
+            "phys_fwd45_tta_ll": [0.2, 3.0],
+            "fh_logp": [-1.0, -0.1],
+            "fh_prob": [0.2, 0.8],
+            "c1_prob": [0.0, 0.0],
+        }
+    )
+    top25, scores, diag = score_v11_unify_on_slot_fill(
+        full_slots, scored_slate_with_taut, bundle, sf_w, k=25, workers=1
+    )
+    # ZERO duplicate written rows appended for the colliding tautomer; scores length == 2 (not 3!)
+    assert diag["written_rows_included"] == 0
+    assert diag["rescued_rows_included"] == 0
+    assert diag["dup_metric_key_qids"] == 0
+    assert len(scores) == 2
+    assert np.isfinite(scores).all()
+    # Unselected Stage-A member CC(=O)C was deduplicated against CC(O)=C BEFORE scoring and received the physics score!
+    emitted = top25["smiles"][0].to_list()
+    assert len(emitted) == 2
+    assert set(emitted) == {smi_member, "CCO"}
+    assert smi_taut_gen not in emitted
