@@ -1483,6 +1483,252 @@ def start_stage_b_assets(
     return thread, {"CASMI_WRITER_WAIT": str(writer_marker)}, state
 
 
+def _build_v10_stage_cmd(
+    *,
+    v10_local: Path,
+    v10_header: dict,
+    work: Path,
+    tree_dir: Path,
+    sample: Path,
+    out: Path,
+    v10_work: Path,
+    workers: int,
+    pkg_v7_local: Path | None,
+    sf_w_path: Path | None,
+    rerun: bool,
+    commit_info: dict | None = None,
+) -> list[str]:
+    """Build the exact CLI invocation for `scripts/v10_release/run_v10_stage.py` (shared by live & commit-stub)."""
+    ortho_cfg = v10_header.get("orthogonal_physics") or {}
+    ortho_enabled = bool(ortho_cfg.get("enabled", False))
+    ortho_needs_v7 = bool(ortho_enabled and ortho_cfg.get("uses_package_v7", True))
+    fh_cfg = v10_header.get("formula_head") or {}
+    fh_enabled = bool(fh_cfg.get("enabled", False))
+
+    specuni_paths = [str(v10_local / rel) for rel in v10_header["specuni_relpaths"]]
+    cmd = [
+        sys.executable,
+        "-B",
+        str(v10_local / "scripts/v10_release/run_v10_stage.py"),
+        "--writer-work", str(work),
+        "--test-dir", str(tree_dir / "data/test"),
+        "--flash-corpus-dir", str(tree_dir / "data/corpus"),
+        "--library-gnps", str(v10_local / v10_header["library_gnps_relpath"]),
+        "--specuni-ckpt", ",".join(specuni_paths),
+        "--c1-ckpt", str(v10_local / v10_header["c1_relpath"]),
+        "--sample", str(sample),
+        "--fallback-csv", str(out),
+        "--work", str(v10_work),
+        "--workers", str(workers),
+        "--top-k", str(v10_header.get("top_k", 96)),
+        "--k-member", str(v10_header.get("k_member", 80)),
+        "--k-written", str(v10_header.get("k_written", 8)),
+        "--k-edit", str(v10_header.get("k_edit", 8)),
+        "--chunk-k", str(v10_header.get("chunk_k", 32)),
+        "--batch-queries", str(v10_header.get("batch_queries", 2)),
+        "--max-scans", str(v10_header.get("max_scans", 16)),
+        "--quarantine" if bool(v10_header.get("quarantine", False)) else "--no-quarantine",
+    ]
+    member_rank_col = str(v10_header.get("member_rank_col") or "release")
+    if member_rank_col != "release":
+        cmd.extend(["--member-rank-col", member_rank_col])
+    if v10_header.get("c1_min_prob") is not None:
+        cmd.extend(["--c1-min-prob", str(v10_header["c1_min_prob"])])
+    if bool(v10_header.get("c1_se_inject", False)):
+        cmd.extend(
+            [
+                "--c1-se-inject",
+                "--c1-se-max-inject", str(int(v10_header.get("c1_se_max_inject", 5))),
+                "--c1-se-min-cos", str(float(v10_header.get("c1_se_min_cos", 0.55))),
+            ]
+        )
+    if v10_header.get("v11_unify_bundle_relpath"):
+        cmd.extend(["--v11-unify-bundle", str(v10_local / v10_header["v11_unify_bundle_relpath"])])
+        if sf_w_path is not None:
+            cmd.extend(["--slot-fill-weights", str(sf_w_path)])
+    if v10_header.get("specembed_relpath") and v10_header.get("specembed_index_relpath"):
+        cmd.extend(
+            [
+                "--specembed-ckpt", str(v10_local / v10_header["specembed_relpath"]),
+                "--specembed-index", str(v10_local / v10_header["specembed_index_relpath"]),
+            ]
+        )
+    if v10_header.get("rag_delta_cap") is not None:
+        cmd.extend(["--rag-delta-cap", str(v10_header["rag_delta_cap"])])
+    if v10_header.get("w_s2") is not None:
+        cmd.extend(["--w-s2", str(v10_header["w_s2"])])
+    if ortho_enabled:
+        cmd.extend(
+            [
+                "--ortho-w-e2e", str(ortho_cfg.get("w_e2e", 0.20)),
+                "--ortho-w-tc", str(ortho_cfg.get("w_tc", 0.15)),
+                "--ortho-w-tcv2", str(ortho_cfg.get("w_tcv2", 0.0)),
+                "--ortho-w-fwd40", str(ortho_cfg.get("w_fwd40", 0.20)),
+                "--ortho-w-fwd45", str(ortho_cfg.get("w_fwd45", 0.0)),
+                "--ortho-alpha-bilat", str(ortho_cfg.get("alpha_bilat", 1.0)),
+                "--ortho-e2e-tta-mode", str(ortho_cfg.get("e2e_tta_mode", "fast_v1")),
+                "--ortho-e2e-max-candidates", str(ortho_cfg.get("e2e_max_candidates", 64)),
+                "--consensus-mode", str(ortho_cfg.get("consensus_mode", "v10_linear")),
+                "--v11-pl-weight", str(ortho_cfg.get("v11_pl_weight", 0.50)),
+            ]
+        )
+        if ortho_needs_v7 and pkg_v7_local is not None:
+            cmd.extend(["--ortho-package-v7", str(pkg_v7_local)])
+        if ortho_cfg.get("e2e_relpath"):
+            cmd.extend(["--ortho-e2e-ckpt", str(v10_local / ortho_cfg["e2e_relpath"])])
+        if ortho_cfg.get("tcv3_relpath"):
+            cmd.extend(["--ortho-tc-ckpt", str(v10_local / ortho_cfg["tcv3_relpath"])])
+        if ortho_cfg.get("tc_use_rag"):
+            cmd.append("--ortho-tc-use-rag")
+        if ortho_cfg.get("tc_no_tta"):
+            cmd.append("--ortho-tc-no-tta")
+        if ortho_cfg.get("tcv2_relpath"):
+            cmd.extend(["--ortho-tcv2-ckpt", str(v10_local / ortho_cfg["tcv2_relpath"])])
+        if ortho_cfg.get("fwd5_relpath"):
+            cmd.extend(["--ortho-fwd5-ckpt", str(v10_local / ortho_cfg["fwd5_relpath"])])
+        if ortho_cfg.get("fwd5_latent_ce"):
+            cmd.append("--ortho-fwd5-latent-ce")
+        if ortho_cfg.get("fwd45_relpath"):
+            cmd.extend(["--ortho-fwd45-ckpt", str(v10_local / ortho_cfg["fwd45_relpath"])])
+        if ortho_cfg.get("v11_pl_relpath"):
+            cmd.extend(["--v11-pl-config", str(v10_local / ortho_cfg["v11_pl_relpath"])])
+    if fh_enabled and pkg_v7_local is not None:
+        cmd.extend(
+            [
+                "--fh-writer-ckpt", str(pkg_v7_local / fh_cfg.get("writer_relpath", "engines/writer_v5/best_bf16.pt")),
+                "--fh-index-dir", str(pkg_v7_local / fh_cfg.get("index_relpath", "formula/index")),
+                "--fh-rescue-top-k", str(fh_cfg.get("rescue_top_k", 3)),
+                "--fh-rescue-min-prob", str(fh_cfg.get("rescue_min_prob", 0.05)),
+                "--fh-max-rescue-per-query", str(fh_cfg.get("max_rescue_per_query", 24)),
+                "--fh-max-total-k", str(fh_cfg.get("max_total_k", 112)),
+                "--w-fh", str(fh_cfg.get("w_fh", 0.35)),
+                "--w-fh-hm", str(fh_cfg.get("w_fh_hm", 0.20)),
+            ]
+        )
+        if not fh_cfg.get("enable_db_rescue", True):
+            cmd.append("--fh-disable-db-rescue")
+        else:
+            db_struct_p = tree_dir / "data/db/structures.parquet"
+            if db_struct_p.is_file():
+                cmd.extend(["--fh-db-structures", str(db_struct_p)])
+            inv_ckpt_p = tree_dir / "data/models/inverse.pt"
+            if inv_ckpt_p.is_file():
+                cmd.extend(["--fh-inverse-ckpt", str(inv_ckpt_p)])
+    sg_cfg = v10_header.get("specgen_v4") or {}
+    if bool(sg_cfg.get("enabled", False)):
+        if not fh_enabled:
+            raise ValueError("Incomplete casmi-v10-release.json: specgen_v4.enabled=True requires formula_head.enabled=True")
+        sg_ckpt_rel = sg_cfg.get("ckpt_relpath")
+        sg_donor_rel = sg_cfg.get("donor_store_relpath")
+        sg_se_rel = sg_cfg.get("specembed_relpath") or v10_header.get("specembed_relpath")
+        sg_se_sha = sg_cfg.get("specembed_ckpt_sha256")
+        missing_sg = [
+            nm
+            for nm, val in (
+                ("ckpt_relpath", sg_ckpt_rel),
+                ("donor_store_relpath", sg_donor_rel),
+                ("specembed_relpath", sg_se_rel),
+                ("specembed_ckpt_sha256", sg_se_sha),
+            )
+            if not (isinstance(val, str) and val.strip())
+        ]
+        if missing_sg or len(str(sg_se_sha).strip()) != 64:
+            raise ValueError(
+                f"Incomplete specgen_v4 header in casmi-v10-release.json "
+                f"(missing/invalid required field(s): {missing_sg or ['specembed_ckpt_sha256']})"
+            )
+        cmd.extend(
+            [
+                "--specgen-v4-ckpt", str(v10_local / str(sg_ckpt_rel)),
+                "--specgen-v4-donor-store", str(v10_local / str(sg_donor_rel)),
+                "--specgen-v4-specembed-ckpt", str(v10_local / str(sg_se_rel)),
+                "--specgen-v4-c3-gate-frac", str(sg_cfg.get("c3_gate_frac", 0.25)),
+                "--specgen-v4-k-written", str(sg_cfg.get("k_written_with_db", 16)),
+                "--specgen-v4-k-written-empty-db", str(sg_cfg.get("k_written_empty_db", 48)),
+                "--specgen-v4-split-mode", str(sg_cfg.get("split_mode", "iso")),
+            ]
+        )
+        if sg_cfg.get("trunk_relpath"):
+            cmd.extend(["--specgen-v4-trunk-ckpt", str(v10_local / sg_cfg["trunk_relpath"])])
+        if not sg_cfg.get("drop_legacy_written_ungated", True):
+            cmd.append("--specgen-v4-keep-legacy-ungated")
+    ir_cfg = v10_header.get("isorefine_v2") or {}
+    if bool(ir_cfg.get("enabled", False)):
+        if not fh_enabled:
+            raise ValueError("Incomplete casmi-v10-release.json: isorefine_v2.enabled=True requires formula_head.enabled=True")
+        ir_ckpt_rel = ir_cfg.get("ckpt_relpath")
+        ir_sha = ir_cfg.get("ckpt_sha256")
+        if not (isinstance(ir_ckpt_rel, str) and ir_ckpt_rel.strip()) or not _is_hex64(ir_sha):
+            raise ValueError("Incomplete isorefine_v2 header in casmi-v10-release.json (missing ckpt_relpath or ckpt_sha256)")
+        cmd.extend(
+            [
+                "--isorefine-v2-ckpt", str(v10_local / str(ir_ckpt_rel)),
+                "--isorefine-v2-c3-gate-frac", str(ir_cfg.get("c3_gate_frac", 0.25)),
+                "--isorefine-v2-k-written", str(int(ir_cfg.get("k_written", 32))),
+                "--isorefine-v2-split-mode", str(ir_cfg.get("split_mode", "iso")),
+            ]
+        )
+        if ir_cfg.get("trunk_relpath"):
+            cmd.extend(["--isorefine-v2-trunk-ckpt", str(v10_local / str(ir_cfg["trunk_relpath"]))])
+    mn_cfg = v10_header.get("modular_np_v2") or {}
+    if bool(mn_cfg.get("enabled", False)):
+        if not fh_enabled:
+            raise ValueError("Incomplete casmi-v10-release.json: modular_np_v2.enabled=True requires formula_head.enabled=True")
+        mn_ckpt_rel = mn_cfg.get("retriever_ckpt_relpath")
+        mn_bank_rel = mn_cfg.get("donor_bank_relpath")
+        mn_sha = mn_cfg.get("retriever_ckpt_sha256")
+        if (
+            not (isinstance(mn_ckpt_rel, str) and mn_ckpt_rel.strip())
+            or not (isinstance(mn_bank_rel, str) and mn_bank_rel.strip())
+            or not _is_hex64(mn_sha)
+        ):
+            raise ValueError(
+                "Incomplete modular_np_v2 header in casmi-v10-release.json "
+                "(missing retriever_ckpt_relpath, donor_bank_relpath, or retriever_ckpt_sha256)"
+            )
+        cmd.extend(
+            [
+                "--modular-np-retriever-ckpt", str(v10_local / str(mn_ckpt_rel)),
+                "--modular-np-donor-bank", str(v10_local / str(mn_bank_rel)),
+                "--modular-np-k-written", str(int(mn_cfg.get("k_written", 16))),
+            ]
+        )
+        db_struct_p_mn = tree_dir / "data/db/structures.parquet"
+        if db_struct_p_mn.is_file():
+            cmd.extend(["--modular-np-db-structures", str(db_struct_p_mn)])
+    iso_cfg = v10_header.get("isodiff_v2") or {}
+    if bool(iso_cfg.get("enabled", False)):
+        iso_rel = iso_cfg.get("ckpt_relpath")
+        if not (isinstance(iso_rel, str) and iso_rel.strip()):
+            raise ValueError("Incomplete casmi-v10-release.json: isodiff_v2.enabled=True requires ckpt_relpath")
+        if not ortho_cfg.get("fwd5_relpath"):
+            raise ValueError("Incomplete casmi-v10-release.json: isodiff_v2.enabled=True requires orthogonal_physics.fwd5_relpath")
+        cmd.extend(
+            [
+                "--isodiff-v2-ckpt", str(v10_local / str(iso_rel)),
+                "--isodiff-v2-top-k", str(int(iso_cfg.get("top_k", 8))),
+            ]
+        )
+    if commit_info and commit_info.get("active") and not rerun:
+        cmd.extend(["--commit-subset-queries", str(int(commit_info["live_queries"]))])
+    return cmd
+
+
+def _verify_stage_cli_compat(cmd: list[str], stage_source: str) -> list[str]:
+    """Verify every `--flag` the launcher will emit is defined in staged `run_v10_stage.py` source."""
+    emitted_flags = sorted({tok for tok in cmd if isinstance(tok, str) and tok.startswith("--")})
+    unsupported = [
+        fl for fl in emitted_flags
+        if (f'"{fl}"' not in stage_source and f"'{fl}'" not in stage_source)
+    ]
+    if unsupported:
+        raise ValueError(
+            "commit_stub preflight: launcher passes unsupported CLI flag(s) to staged run_v10_stage.py "
+            f"(would crash and silently fall back to fsi-fix on scoring rerun!): {unsupported}"
+        )
+    return emitted_flags
+
+
 def run_v10_release_stage(
     *,
     work: Path,
@@ -1584,43 +1830,8 @@ def run_v10_release_stage(
         if budget_s < 600:
             raise TimeoutError(f"Insufficient time budget ({budget_s:.0f}s left) for v10-release stage; keeping fsi-fix")
 
-        specuni_paths = [str(v10_local / rel) for rel in v10_header["specuni_relpaths"]]
-        cmd = [
-            sys.executable,
-            "-B",
-            str(v10_local / "scripts/v10_release/run_v10_stage.py"),
-            "--writer-work", str(work),
-            "--test-dir", str(TREE / "data/test"),
-            "--flash-corpus-dir", str(TREE / "data/corpus"),
-            "--library-gnps", str(v10_local / v10_header["library_gnps_relpath"]),
-            "--specuni-ckpt", ",".join(specuni_paths),
-            "--c1-ckpt", str(v10_local / v10_header["c1_relpath"]),
-            "--sample", str(sample),
-            "--fallback-csv", str(out),
-            "--work", str(v10_work),
-            "--workers", str(workers),
-            "--top-k", str(v10_header.get("top_k", 96)),
-            "--k-member", str(v10_header.get("k_member", 80)),
-            "--k-written", str(v10_header.get("k_written", 8)),
-            "--k-edit", str(v10_header.get("k_edit", 8)),
-            "--member-rank-col", str(v10_header.get("member_rank_col", "release")),
-            "--chunk-k", str(v10_header.get("chunk_k", 32)),
-            "--batch-queries", str(v10_header.get("batch_queries", 2)),
-            "--max-scans", str(v10_header.get("max_scans", 16)),
-            "--quarantine" if bool(v10_header.get("quarantine", False)) else "--no-quarantine",
-        ]
-        if v10_header.get("c1_min_prob") is not None:
-            cmd.extend(["--c1-min-prob", str(v10_header["c1_min_prob"])])
-        if bool(v10_header.get("c1_se_inject", False)):
-            cmd.extend(
-                [
-                    "--c1-se-inject",
-                    "--c1-se-max-inject", str(int(v10_header.get("c1_se_max_inject", 5))),
-                    "--c1-se-min-cos", str(float(v10_header.get("c1_se_min_cos", 0.55))),
-                ]
-            )
+        sf_w_path: Path | None = None
         if v10_header.get("v11_unify_bundle_relpath"):
-            cmd.extend(["--v11-unify-bundle", str(v10_local / v10_header["v11_unify_bundle_relpath"])])
             sf_candidates: list[Path] = []
             if v10_header.get("slot_fill_weights_relpath"):
                 sf_candidates.append(v10_local / v10_header["slot_fill_weights_relpath"])
@@ -1632,172 +1843,20 @@ def run_v10_release_stage(
                 raise FileNotFoundError(
                     f"v11-Unify requires slot_fill.json; checked {[str(p) for p in sf_candidates]}"
                 )
-            cmd.extend(["--slot-fill-weights", str(sf_w_path)])
-        if v10_header.get("specembed_relpath") and v10_header.get("specembed_index_relpath"):
-            cmd.extend(
-                [
-                    "--specembed-ckpt", str(v10_local / v10_header["specembed_relpath"]),
-                    "--specembed-index", str(v10_local / v10_header["specembed_index_relpath"]),
-                ]
-            )
-        if v10_header.get("rag_delta_cap") is not None:
-            cmd.extend(["--rag-delta-cap", str(v10_header["rag_delta_cap"])])
-        if v10_header.get("w_s2") is not None:
-            cmd.extend(["--w-s2", str(v10_header["w_s2"])])
-        if ortho_enabled:
-            cmd.extend(
-                [
-                    "--ortho-w-e2e", str(ortho_cfg.get("w_e2e", 0.20)),
-                    "--ortho-w-tc", str(ortho_cfg.get("w_tc", 0.15)),
-                    "--ortho-w-tcv2", str(ortho_cfg.get("w_tcv2", 0.0)),
-                    "--ortho-w-fwd40", str(ortho_cfg.get("w_fwd40", 0.20)),
-                    "--ortho-w-fwd45", str(ortho_cfg.get("w_fwd45", 0.0)),
-                    "--ortho-alpha-bilat", str(ortho_cfg.get("alpha_bilat", 1.0)),
-                    "--ortho-e2e-tta-mode", str(ortho_cfg.get("e2e_tta_mode", "fast_v1")),
-                    "--ortho-e2e-max-candidates", str(ortho_cfg.get("e2e_max_candidates", 64)),
-                    "--consensus-mode", str(ortho_cfg.get("consensus_mode", "v10_linear")),
-                    "--v11-pl-weight", str(ortho_cfg.get("v11_pl_weight", 0.50)),
-                ]
-            )
-            if ortho_needs_v7 and pkg_v7_local is not None:
-                cmd.extend(["--ortho-package-v7", str(pkg_v7_local)])
-            if ortho_cfg.get("e2e_relpath"):
-                cmd.extend(["--ortho-e2e-ckpt", str(v10_local / ortho_cfg["e2e_relpath"])])
-            if ortho_cfg.get("tcv3_relpath"):
-                cmd.extend(["--ortho-tc-ckpt", str(v10_local / ortho_cfg["tcv3_relpath"])])
-            if ortho_cfg.get("tc_use_rag"):
-                cmd.append("--ortho-tc-use-rag")
-            if ortho_cfg.get("tc_no_tta"):
-                cmd.append("--ortho-tc-no-tta")
-            if ortho_cfg.get("tcv2_relpath"):
-                cmd.extend(["--ortho-tcv2-ckpt", str(v10_local / ortho_cfg["tcv2_relpath"])])
-            if ortho_cfg.get("fwd5_relpath"):
-                cmd.extend(["--ortho-fwd5-ckpt", str(v10_local / ortho_cfg["fwd5_relpath"])])
-            if ortho_cfg.get("fwd5_latent_ce"):
-                cmd.append("--ortho-fwd5-latent-ce")
-            if ortho_cfg.get("fwd45_relpath"):
-                cmd.extend(["--ortho-fwd45-ckpt", str(v10_local / ortho_cfg["fwd45_relpath"])])
-            if ortho_cfg.get("v11_pl_relpath"):
-                cmd.extend(["--v11-pl-config", str(v10_local / ortho_cfg["v11_pl_relpath"])])
-        if fh_enabled and pkg_v7_local is not None:
-            cmd.extend(
-                [
-                    "--fh-writer-ckpt", str(pkg_v7_local / fh_cfg.get("writer_relpath", "engines/writer_v5/best_bf16.pt")),
-                    "--fh-index-dir", str(pkg_v7_local / fh_cfg.get("index_relpath", "formula/index")),
-                    "--fh-rescue-top-k", str(fh_cfg.get("rescue_top_k", 3)),
-                    "--fh-rescue-min-prob", str(fh_cfg.get("rescue_min_prob", 0.05)),
-                    "--fh-max-rescue-per-query", str(fh_cfg.get("max_rescue_per_query", 24)),
-                    "--fh-max-total-k", str(fh_cfg.get("max_total_k", 112)),
-                    "--w-fh", str(fh_cfg.get("w_fh", 0.35)),
-                    "--w-fh-hm", str(fh_cfg.get("w_fh_hm", 0.20)),
-                ]
-            )
-            if not fh_cfg.get("enable_db_rescue", True):
-                cmd.append("--fh-disable-db-rescue")
-            else:
-                db_struct_p = TREE / "data/db/structures.parquet"
-                if db_struct_p.is_file():
-                    cmd.extend(["--fh-db-structures", str(db_struct_p)])
-                inv_ckpt_p = TREE / "data/models/inverse.pt"
-                if inv_ckpt_p.is_file():
-                    cmd.extend(["--fh-inverse-ckpt", str(inv_ckpt_p)])
-        sg_cfg = v10_header.get("specgen_v4") or {}
-        if bool(sg_cfg.get("enabled", False)):
-            if not fh_enabled:
-                raise ValueError("Incomplete casmi-v10-release.json: specgen_v4.enabled=True requires formula_head.enabled=True")
-            sg_ckpt_rel = sg_cfg.get("ckpt_relpath")
-            sg_donor_rel = sg_cfg.get("donor_store_relpath")
-            sg_se_rel = sg_cfg.get("specembed_relpath") or v10_header.get("specembed_relpath")
-            sg_se_sha = sg_cfg.get("specembed_ckpt_sha256")
-            missing_sg = [
-                nm
-                for nm, val in (
-                    ("ckpt_relpath", sg_ckpt_rel),
-                    ("donor_store_relpath", sg_donor_rel),
-                    ("specembed_relpath", sg_se_rel),
-                    ("specembed_ckpt_sha256", sg_se_sha),
-                )
-                if not (isinstance(val, str) and val.strip())
-            ]
-            if missing_sg or len(str(sg_se_sha).strip()) != 64:
-                raise ValueError(
-                    f"Incomplete specgen_v4 header in casmi-v10-release.json "
-                    f"(missing/invalid required field(s): {missing_sg or ['specembed_ckpt_sha256']})"
-                )
-            cmd.extend(
-                [
-                    "--specgen-v4-ckpt", str(v10_local / str(sg_ckpt_rel)),
-                    "--specgen-v4-donor-store", str(v10_local / str(sg_donor_rel)),
-                    "--specgen-v4-specembed-ckpt", str(v10_local / str(sg_se_rel)),
-                    "--specgen-v4-c3-gate-frac", str(sg_cfg.get("c3_gate_frac", 0.25)),
-                    "--specgen-v4-k-written", str(sg_cfg.get("k_written_with_db", 16)),
-                    "--specgen-v4-k-written-empty-db", str(sg_cfg.get("k_written_empty_db", 48)),
-                    "--specgen-v4-split-mode", str(sg_cfg.get("split_mode", "iso")),
-                ]
-            )
-            if sg_cfg.get("trunk_relpath"):
-                cmd.extend(["--specgen-v4-trunk-ckpt", str(v10_local / sg_cfg["trunk_relpath"])])
-            if not sg_cfg.get("drop_legacy_written_ungated", True):
-                cmd.append("--specgen-v4-keep-legacy-ungated")
-        ir_cfg = v10_header.get("isorefine_v2") or {}
-        if bool(ir_cfg.get("enabled", False)):
-            if not fh_enabled:
-                raise ValueError("Incomplete casmi-v10-release.json: isorefine_v2.enabled=True requires formula_head.enabled=True")
-            ir_ckpt_rel = ir_cfg.get("ckpt_relpath")
-            ir_sha = ir_cfg.get("ckpt_sha256")
-            if not (isinstance(ir_ckpt_rel, str) and ir_ckpt_rel.strip()) or not _is_hex64(ir_sha):
-                raise ValueError("Incomplete isorefine_v2 header in casmi-v10-release.json (missing ckpt_relpath or ckpt_sha256)")
-            cmd.extend(
-                [
-                    "--isorefine-v2-ckpt", str(v10_local / str(ir_ckpt_rel)),
-                    "--isorefine-v2-c3-gate-frac", str(ir_cfg.get("c3_gate_frac", 0.25)),
-                    "--isorefine-v2-k-written", str(int(ir_cfg.get("k_written", 32))),
-                    "--isorefine-v2-split-mode", str(ir_cfg.get("split_mode", "iso")),
-                ]
-            )
-            if ir_cfg.get("trunk_relpath"):
-                cmd.extend(["--isorefine-v2-trunk-ckpt", str(v10_local / str(ir_cfg["trunk_relpath"]))])
-        mn_cfg = v10_header.get("modular_np_v2") or {}
-        if bool(mn_cfg.get("enabled", False)):
-            if not fh_enabled:
-                raise ValueError("Incomplete casmi-v10-release.json: modular_np_v2.enabled=True requires formula_head.enabled=True")
-            mn_ckpt_rel = mn_cfg.get("retriever_ckpt_relpath")
-            mn_bank_rel = mn_cfg.get("donor_bank_relpath")
-            mn_sha = mn_cfg.get("retriever_ckpt_sha256")
-            if (
-                not (isinstance(mn_ckpt_rel, str) and mn_ckpt_rel.strip())
-                or not (isinstance(mn_bank_rel, str) and mn_bank_rel.strip())
-                or not _is_hex64(mn_sha)
-            ):
-                raise ValueError(
-                    "Incomplete modular_np_v2 header in casmi-v10-release.json "
-                    "(missing retriever_ckpt_relpath, donor_bank_relpath, or retriever_ckpt_sha256)"
-                )
-            cmd.extend(
-                [
-                    "--modular-np-retriever-ckpt", str(v10_local / str(mn_ckpt_rel)),
-                    "--modular-np-donor-bank", str(v10_local / str(mn_bank_rel)),
-                    "--modular-np-k-written", str(int(mn_cfg.get("k_written", 16))),
-                ]
-            )
-            db_struct_p_mn = TREE / "data/db/structures.parquet"
-            if db_struct_p_mn.is_file():
-                cmd.extend(["--modular-np-db-structures", str(db_struct_p_mn)])
-        iso_cfg = v10_header.get("isodiff_v2") or {}
-        if bool(iso_cfg.get("enabled", False)):
-            iso_rel = iso_cfg.get("ckpt_relpath")
-            if not (isinstance(iso_rel, str) and iso_rel.strip()):
-                raise ValueError("Incomplete casmi-v10-release.json: isodiff_v2.enabled=True requires ckpt_relpath")
-            if not ortho_cfg.get("fwd5_relpath"):
-                raise ValueError("Incomplete casmi-v10-release.json: isodiff_v2.enabled=True requires orthogonal_physics.fwd5_relpath")
-            cmd.extend(
-                [
-                    "--isodiff-v2-ckpt", str(v10_local / str(iso_rel)),
-                    "--isodiff-v2-top-k", str(int(iso_cfg.get("top_k", 8))),
-                ]
-            )
-        if commit_info and commit_info.get("active") and not rerun:
-            cmd.extend(["--commit-subset-queries", str(int(commit_info["live_queries"]))])
+        cmd = _build_v10_stage_cmd(
+            v10_local=v10_local,
+            v10_header=v10_header,
+            work=work,
+            tree_dir=TREE,
+            sample=sample,
+            out=out,
+            v10_work=v10_work,
+            workers=workers,
+            pkg_v7_local=pkg_v7_local,
+            sf_w_path=sf_w_path,
+            rerun=rerun,
+            commit_info=commit_info,
+        )
 
         env = {
             **os.environ,
@@ -2358,7 +2417,7 @@ def run_commit_stub_preflight(
         f"(v10-release={v10_manifest_files}, writer={writer_manifest_files}, runtime={runtime_manifest_files} files)"
     )
 
-    # 4. Syntax-compile staged scripts (zero disk writes)
+    # 4. Syntax-compile staged scripts & verify 100% launcher->run_v10_stage CLI flag compatibility (zero extra I/O)
     run_stage_py = raw_v10 / "scripts/v10_release/run_v10_stage.py"
     if not run_stage_py.is_file():
         raise FileNotFoundError(f"commit_stub preflight: missing staged script {run_stage_py}")
@@ -2367,10 +2426,31 @@ def run_commit_stub_preflight(
     if stage_a_dir.is_dir():
         py_targets.extend(sorted(stage_a_dir.rglob("*.py")))
     compiled_rels: list[str] = []
+    run_stage_src = ""
     for py_path in py_targets:
-        compile(py_path.read_text(encoding="utf-8"), str(py_path), "exec")
+        src_text = py_path.read_text(encoding="utf-8")
+        compile(src_text, str(py_path), "exec")
+        if py_path == run_stage_py:
+            run_stage_src = src_text
         compiled_rels.append(py_path.relative_to(raw_v10).as_posix())
-    stamp(f"commit_stub preflight: syntax-compiled {len(compiled_rels)} staged python file(s)")
+    planned_cmd = _build_v10_stage_cmd(
+        v10_local=raw_v10,
+        v10_header=v10_header,
+        work=TREE / "writer/work",
+        tree_dir=TREE,
+        sample=raw_sample,
+        out=out_dir / "submission.csv",
+        v10_work=TREE / "v10",
+        workers=4,
+        pkg_v7_local=(v7_marker.parent if v7_marker is not None else None),
+        sf_w_path=(raw_v10 / v10_header["slot_fill_weights_relpath"] if v10_header.get("slot_fill_weights_relpath") else None),
+        rerun=True,
+    )
+    checked_cli_flags = _verify_stage_cli_compat(planned_cmd, run_stage_src)
+    stamp(
+        f"commit_stub preflight: syntax-compiled {len(compiled_rels)} staged python file(s) "
+        f"& verified {len(checked_cli_flags)} CLI flags against staged run_v10_stage.py"
+    )
 
     # 5. Fast timed nvidia-smi probe (record in receipt; enforce 2xT4 profile on Kaggle)
     cuda_info = _probe_cuda_preflight()

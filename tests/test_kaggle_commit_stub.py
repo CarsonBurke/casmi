@@ -140,7 +140,21 @@ def _build_synthetic_kaggle_input(
     (raw_v10 / "src/casmi").mkdir(parents=True)
     (raw_v10 / "src/casmi/__init__.py").write_text("")
     (raw_v10 / "scripts/v10_release").mkdir(parents=True)
-    (raw_v10 / "scripts/v10_release/run_v10_stage.py").write_text("def main():\n    return 0\n")
+    (raw_v10 / "scripts/v10_release/run_v10_stage.py").write_text(
+        "FLAGS = (\n"
+        '    "--writer-work", "--test-dir", "--flash-corpus-dir", "--library-gnps",\n'
+        '    "--specuni-ckpt", "--c1-ckpt", "--sample", "--fallback-csv", "--work",\n'
+        '    "--workers", "--top-k", "--k-member", "--k-written", "--k-edit",\n'
+        '    "--chunk-k", "--batch-queries", "--max-scans", "--no-quarantine", "--quarantine",\n'
+        '    "--ortho-w-e2e", "--ortho-w-tc", "--ortho-w-tcv2", "--ortho-w-fwd40", "--ortho-w-fwd45",\n'
+        '    "--ortho-alpha-bilat", "--ortho-e2e-tta-mode", "--ortho-e2e-max-candidates",\n'
+        '    "--consensus-mode", "--v11-pl-weight", "--ortho-package-v7",\n'
+        '    "--fh-writer-ckpt", "--fh-index-dir", "--fh-rescue-top-k", "--fh-rescue-min-prob",\n'
+        '    "--fh-max-rescue-per-query", "--fh-max-total-k", "--w-fh", "--w-fh-hm",\n'
+        ")\n"
+        "def main():\n"
+        "    return 0\n"
+    )
     (raw_v10 / "stage_a_fast/overlay/src/casmi").mkdir(parents=True)
     (raw_v10 / "stage_a_fast/overlay/src/casmi/cache.py").write_text("CACHE_READY = True\n")
     (raw_v10 / "specuni/m0").mkdir(parents=True)
@@ -461,6 +475,19 @@ def test_commit_stub_preflight_catches_all_rerun_failure_defects(
     monkeypatch.setenv("KAGGLE_KERNEL_RUN_TYPE", "Batch")
     with mock.patch.object(release_kernel, "_probe_cuda_preflight", return_value=one_t4), pytest.raises(RuntimeError, match="2xT4"):
         _call(e9, tmp_path / "o9")
+    monkeypatch.delenv("KAGGLE_KERNEL_RUN_TYPE", raising=False)
+
+    # 10. Unsupported CLI flag emitted by launcher vs older staged run_v10_stage.py -> FAIL-FAST!
+    e10 = _build_synthetic_kaggle_input(
+        tmp_path / "c10",
+        release_kernel=release_kernel,
+        monkeypatch=monkeypatch,
+        v10_header_overrides={"member_rank_col": "s2"},
+    )
+    with mock.patch.object(release_kernel, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        ValueError, match="unsupported CLI flag.*--member-rank-col"
+    ):
+        _call(e10, tmp_path / "o10")
 
 
 # ---------------------------------------------------------------------------
