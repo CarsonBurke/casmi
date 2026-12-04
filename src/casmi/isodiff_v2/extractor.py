@@ -516,9 +516,15 @@ class ForwardV5EvidenceExtractor(nn.Module):
             ).contiguous()
 
             with torch.autocast(dev.type, enabled=False):
-                from casmi.kernels.match_lik import compact_match
+                from casmi.kernels.match_lik import compact_match, compact_match_exact
 
-                pre_match = compact_match(full, edges=shape.edges, hits=hits)
+                if not torch.is_grad_enabled():
+                    pre_match, eff_edges, eff_hits, _ = compact_match_exact(
+                        full, edges=int(shape.edges), hits=int(hits)
+                    )
+                else:
+                    eff_edges, eff_hits = int(shape.edges), int(hits)
+                    pre_match = compact_match(full, edges=eff_edges, hits=eff_hits)
                 if dev.type == "cuda":
                     iv, ep, ei, dm, emz, info = pre_match
                     n_edges, edge_ov, hit_ov = info[0], info[1], info[2]
@@ -553,8 +559,8 @@ class ForwardV5EvidenceExtractor(nn.Module):
                     model.obs.offset_ppm.float().contiguous(),
                     model.obs.log_sigma_ppm.float().contiguous(),
                     model.obs.log_sigma_abs.float().contiguous(),
-                    edges=shape.edges,
-                    hits=hits,
+                    edges=eff_edges,
+                    hits=eff_hits,
                     per_peak=True,
                     peak_signal=True,
                     edge_table=True,

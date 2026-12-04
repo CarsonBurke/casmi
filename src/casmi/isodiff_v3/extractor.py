@@ -50,7 +50,12 @@ from casmi.isodiff_v2.extractor import (
 from casmi.isodiff_v2.graph_diff import N_PAIR_WL_FEATURES
 from casmi.kernels.gather import gather as safe_gather
 from casmi.kernels.item_presence import item_presence
-from casmi.kernels.match_lik import compact_match, match_likelihood
+from casmi.kernels.match_lik import (
+    compact_match,
+    compact_match_exact,
+    match_likelihood,
+    precomputed_match_edges,
+)
 
 ANCHORED_CE_GRID: tuple[float, ...] = CE_GRID_COMPACT  # (15.0, 30.0, 45.0, 65.0)
 N_LCE_HYPS: int = 1 + len(ANCHORED_CE_GRID)  # 5: [native, 15, 30, 45, 65]
@@ -341,7 +346,13 @@ class DualBackboneLatentCEExtractor(nn.Module):
 
             with torch.autocast(dev.type, enabled=False):
                 # Compute exact FP64 geometry match ONCE (reused by native, 4-grid LCE, AND Forward-v4.5!)
-                pre_match = compact_match(full, edges=shape.edges, hits=hits)
+                if not torch.is_grad_enabled():
+                    pre_match, eff_edges, eff_hits, _ = compact_match_exact(
+                        full, edges=int(shape.edges), hits=int(hits)
+                    )
+                else:
+                    eff_edges, eff_hits = int(shape.edges), int(hits)
+                    pre_match = compact_match(full, edges=eff_edges, hits=eff_hits)
                 if dev.type == "cuda":
                     iv, _ep, ei, _dm, _emz, info = pre_match
                     n_edges_t = info[0]
@@ -380,8 +391,8 @@ class DualBackboneLatentCEExtractor(nn.Module):
                     off_c,
                     lsp_c,
                     lsa_c,
-                    edges=shape.edges,
-                    hits=hits,
+                    edges=eff_edges,
+                    hits=eff_hits,
                     per_peak=True,
                     peak_signal=True,
                     edge_table=True,
@@ -470,8 +481,8 @@ class DualBackboneLatentCEExtractor(nn.Module):
                         off_c,
                         lsp_c,
                         lsa_c,
-                        edges=shape.edges,
-                        hits=hits,
+                        edges=eff_edges,
+                        hits=eff_hits,
                         per_peak=True,
                         peak_signal=False,
                         edge_table=False,
@@ -560,6 +571,7 @@ class DualBackboneLatentCEExtractor(nn.Module):
             noise = model.noise_logits(indexed, glob, cond).float().contiguous()
 
             with torch.autocast(dev.type, enabled=False):
+                v45_edges = precomputed_match_edges(v5["pre_match"])
                 measured = match_likelihood(
                     batch | physical,
                     row_logits,
@@ -567,7 +579,7 @@ class DualBackboneLatentCEExtractor(nn.Module):
                     model.offset_ppm.float().contiguous(),
                     model.log_sigma_ppm.float().contiguous(),
                     model.log_sigma_abs.float().contiguous(),
-                    edges=shape.edges,
+                    edges=v45_edges,
                     hits=hits,
                     per_peak=True,
                     peak_signal=True,

@@ -187,10 +187,11 @@ class ForwardContrastiveV5(nn.Module):
         if "peak_feat" not in batch:
             s_peaks = raw["s_peaks"].long()
             up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
+            up_spec_pad = torch.where(up_valid, up_spec, int(s_peaks.shape[0]))
             up_feat = gpu_peak_features(
                 raw["p_mz"].double(),
                 raw["p_w"].float(),
-                up_spec,
+                up_spec_pad,
                 raw["s_pmz"].double(),
                 s_peaks,
             )

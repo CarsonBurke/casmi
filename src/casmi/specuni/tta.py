@@ -157,8 +157,9 @@ def run_specuni_tta_from_raw(
     library: LibraryEvidence | None = None,
     tta_cfg: SpecUniTTAConfig | None = None,
     chunk_k: int = 32,
-    hits: int = 4,
+    hits: int = 8,
     shared_ctx: SharedChunkContext | None = None,
+    overflow_stats: dict[str, int] | None = None,
 ) -> SpecUniTTAOut:
     """Run ONE shared-trunk pass returning BOTH stock and `SpecUni-TTA` (NoRAG + optional RAG) scores."""
     cfg_tta = tta_cfg or SpecUniTTAConfig()
@@ -189,10 +190,11 @@ def run_specuni_tta_from_raw(
         if "peak_feat" not in batch:
             s_peaks = raw["s_peaks"].long()
             up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
+            up_spec_pad = torch.where(up_valid, up_spec, int(s_peaks.shape[0]))
             up_feat = gpu_peak_features(
                 raw["p_mz"].double(),
                 raw["p_w"].float(),
-                up_spec,
+                up_spec_pad,
                 raw["s_pmz"].double(),
                 s_peaks,
             )
@@ -226,15 +228,22 @@ def run_specuni_tta_from_raw(
     )
 
     # 3. Stock Head 1 ONCE (with TTA cache for 1.5 ms delta_ppm views!)
+    eff_edges = (
+        int(shared_ctx.match_edges)
+        if (shared_ctx is not None and int(getattr(shared_ctx, "match_edges", 0)) > 0)
+        else int(shape.edges)
+    )
+    eff_hits = int(getattr(shared_ctx, "match_hits", hits)) if shared_ctx is not None else int(hits)
     fwd_ev = model.run_head1_forward(
         mol_out,
         batch,
         physical,
-        edges=shape.edges,
-        hits=hits,
+        edges=eff_edges,
+        hits=eff_hits,
         row_wl_u=row_wl_u,
         return_tta_cache=True,
         precomputed_match=precomputed_match,
+        overflow_stats=overflow_stats,
     )
 
     # 3b. Head-1 Query-Shared `delta_ppm` Bayesian Marginalization IMMEDIATELY so `_tta_*` cache is freed before Head 2!
@@ -249,7 +258,7 @@ def run_specuni_tta_from_raw(
                 ll_v = ll_0
             else:
                 bilat_v = model.score_head1_delta_ppm_only(
-                    fwd_ev, batch, physical, delta_ppm=dppm, edges=shape.edges, hits=hits
+                    fwd_ev, batch, physical, delta_ppm=dppm, edges=eff_edges, hits=eff_hits
                 )
                 ll_v = _aggregate_inst_to_bag_cand(
                     bilat_v, meta["inst_to_bag"], inst_cand, inst_valid, cand_valid

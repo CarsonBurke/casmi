@@ -233,6 +233,7 @@ def score_specuni_panel(
     prepack_stats: dict | None = None,
     sort_by_cands: bool = True,
     mask_zero_ce: bool = False,
+    overflow_stats: dict[str, int] | None = None,
 ) -> pl.DataFrame:
     """Score a panel in FP16 with `K_chunk=32`, returning per-candidate unified & component scores."""
     from concurrent.futures import ThreadPoolExecutor
@@ -346,7 +347,9 @@ def score_specuni_panel(
         try:
             if use_tta:
                 with torch.autocast(device.type, dtype=torch.float16, enabled=fp16_flag):
-                    tta_out = run_specuni_tta_from_raw(model, raw, shape, meta, library=lib_ev, chunk_k=chunk_k)
+                    tta_out = run_specuni_tta_from_raw(
+                        model, raw, shape, meta, library=lib_ev, chunk_k=chunk_k, overflow_stats=overflow_stats
+                    )
                 cand_tensors = [
                     tta_out.score_stock_norag.float(),
                     tta_out.ll_fwd_stock.float(),
@@ -378,7 +381,15 @@ def score_specuni_panel(
 
             with torch.autocast(device.type, dtype=torch.float16, enabled=fp16_flag):
                 out_nr, out_rg = run_unified_step_from_raw(
-                    model, raw, shape, meta, chunk_k=chunk_k, library=None, rag_library=lib_ev, compute_perm=False
+                    model,
+                    raw,
+                    shape,
+                    meta,
+                    chunk_k=chunk_k,
+                    library=None,
+                    rag_library=lib_ev,
+                    compute_perm=False,
+                    overflow_stats=overflow_stats,
                 )
             c_list = [
                 out_nr.score.float(),
@@ -576,6 +587,7 @@ def score_specuni_panel_multi(
     bags_meta: list[dict] | None = None,
     sort_by_cands: bool = True,
     mask_zero_ce: bool = False,
+    overflow_stats: dict[str, int] | None = None,
 ) -> list[pl.DataFrame]:
     """Chunk-outer, models-inner FP16 scoring for `M` models sharing `(denoise_mode, p_max, a_max, adducts)`.
 
@@ -618,6 +630,7 @@ def score_specuni_panel_multi(
                 bags_meta=bags_meta,
                 sort_by_cands=sort_by_cands,
                 mask_zero_ce=mask_zero_ce,
+                overflow_stats=overflow_stats,
             )
         ]
 
@@ -870,6 +883,7 @@ def score_specuni_panel_multi(
                                 need_form_atoms=any_real_frag_atoms,
                                 need_mol_spd_arom=any_mol_graphormer,
                                 need_nl_static=any_nl_bias,
+                                overflow_stats=overflow_stats,
                             )
                             retry_libs = _build_lib_evs(p_chunk, p_meta_cpu, p_lib_base_cpu)
                         c1_st = c1_list[mi]
@@ -989,6 +1003,7 @@ def score_specuni_panel_multi(
                     need_form_atoms=any_real_frag_atoms,
                     need_mol_spd_arom=any_mol_graphormer,
                     need_nl_static=any_nl_bias,
+                    overflow_stats=overflow_stats,
                 )
                 lib_evs = _build_lib_evs(chunk, meta_cpu, lib_base_cpu)
 

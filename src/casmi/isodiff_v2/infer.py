@@ -29,7 +29,7 @@ from casmi.isodiff_v2.extractor import compute_bag_pairwise_wl, load_forward_v5
 from casmi.isodiff_v2.graph_diff import N_PAIR_WL_FEATURES
 from casmi.isodiff_v2.model import IsoDiffV2, IsoDiffV2Config
 
-INFER_HITS = 20
+INFER_HITS = 24
 # Tight single-bag fallback caps (keeps peak FP16 VRAM <= 1.75 GiB, +0.39 GiB over Forward-v5!)
 INFER_CAPS = np.array(
     [16, 512, 8192, 512, 6144, 16384, 24, 4096, 128, 32768, 65536, 32768, 131072],
@@ -354,9 +354,9 @@ class IsoDiffV2Scorer:
             u = int((store.formula_off[mrs + 1] - store.formula_off[mrs]).sum())
             c = int(((store.atom_off[mrs + 1] - store.atom_off[mrs]) ** 2).sum())
             sp = int(pk_lens[scs].sum())
-            # Conservative edge upper bound: 3 hits per peak x candidates
+            # Conservative edge upper bound: 12 edges per peak x candidates (covers heavy natural products)
             return np.array(
-                [k, a + k, f, b, u, c, m, sp, k * m, u * m, f * m, sp * k, sp * k * 3, m, sp],
+                [k, a + k, f, b, u, c, m, sp, k * m, u * m, f * m, sp * k, sp * k * 12, m, sp],
                 dtype=np.int64,
             )
 

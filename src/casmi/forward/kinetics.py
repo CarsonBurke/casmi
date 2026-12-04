@@ -200,36 +200,40 @@ def peak_features(mz: torch.Tensor, w: torch.Tensor, spec: torch.Tensor, pmz: to
     S = pmz.shape[0]
     Pn = mz.shape[0]
     dev = mz.device
-    valid = spec < S
-    sp = spec.clamp(max=S - 1)
+    ends = torch.cumsum(npk, 0)
+    start = ends - npk
+    total_peaks = ends[-1] if S > 0 else torch.zeros((), dtype=ends.dtype, device=dev)
+    valid = (spec < S) & (torch.arange(Pn, device=dev) < total_peaks)
+    spec_eff = torch.where(valid, spec, S)
+    sp = spec_eff.clamp(max=max(0, S - 1))
+    mz_safe = torch.where(valid, mz, 100.0)
     w64 = torch.where(valid, w.to(torch.float64), 0.0)
-    top = torch.zeros(S + 1, dtype=torch.float64, device=dev).scatter_reduce(0, spec, w64, "amax")[:S]
+    top = torch.zeros(S + 1, dtype=torch.float64, device=dev).scatter_reduce(0, spec_eff, w64, "amax")[:S]
     rel_w = w64 / top[sp].clamp(min=torch.finfo(torch.float64).tiny)
     rel = rel_w * rel_w
-    start = torch.cumsum(npk, 0) - npk
     key = torch.where(valid, sp.to(torch.float64) * 4 + (1 - rel_w), 4.0 * S + 4)
     order = torch.sort(key, stable=True).indices
     rank = torch.empty(Pn, dtype=torch.int64, device=dev).scatter_(0, order, torch.arange(Pn, device=dev)) - start[sp]
     n = npk[sp].clamp(min=1).to(torch.float64)
     # 13C partners by a sorted search over (spectrum, m/z).
-    skey = torch.where(valid, sp.to(torch.float64) * SCALE + mz, SCALE * (S + 1))
-    tol = torch.clamp(tol_ppm * 1e-6 * mz, min=tol_abs)
+    skey = torch.where(valid, sp.to(torch.float64) * SCALE + mz_safe, SCALE * (S + 1))
+    tol = torch.clamp(tol_ppm * 1e-6 * mz_safe, min=tol_abs)
     off = torch.arange(candidates, device=dev)
     lo = torch.searchsorted(skey, skey - C13_SHIFT - tol - 1e-6)
     j = (lo[:, None] + off).clamp(max=Pn - 1)
-    below = ((spec[j] == spec[:, None]) & ((mz[:, None] - mz[j] - C13_SHIFT).abs() <= tol[:, None])
+    below = ((spec_eff[j] == spec_eff[:, None]) & ((mz_safe[:, None] - mz_safe[j] - C13_SHIFT).abs() <= tol[:, None])
              & (w64[j] > w64[:, None])).any(1)
-    tol_up = torch.clamp(tol_ppm * 1e-6 * (mz + C13_SHIFT + 1), min=tol_abs)
+    tol_up = torch.clamp(tol_ppm * 1e-6 * (mz_safe + C13_SHIFT + 1), min=tol_abs)
     lo = torch.searchsorted(skey, skey + C13_SHIFT - tol_up - 1e-6)
     k = (lo[:, None] + off).clamp(max=Pn - 1)
-    tol_k = torch.clamp(tol_ppm * 1e-6 * mz[k], min=tol_abs)
-    above = ((spec[k] == spec[:, None]) & ((mz[k] - mz[:, None] - C13_SHIFT).abs() <= tol_k)).any(1)
+    tol_k = torch.clamp(tol_ppm * 1e-6 * mz_safe[k], min=tol_abs)
+    above = ((spec_eff[k] == spec_eff[:, None]) & ((mz_safe[k] - mz_safe[:, None] - C13_SHIFT).abs() <= tol_k)).any(1)
     p = pmz[sp]
-    loss = p - mz
+    loss = p - mz_safe
     two_pi = 2 * math.pi
     feats = torch.stack([
-        mz / p, loss / 100, torch.log(mz.clamp(min=1.0) / 100), rel, torch.log(rel.clamp(min=1e-6)) / 5, rank / n,
-        torch.log(n) / 5, below.to(torch.float64), above.to(torch.float64), torch.sin(two_pi * mz), torch.cos(two_pi * mz),
+        mz_safe / p, loss / 100, torch.log(mz_safe.clamp(min=1.0) / 100), rel, torch.log(rel.clamp(min=1e-6)) / 5, rank / n,
+        torch.log(n) / 5, below.to(torch.float64), above.to(torch.float64), torch.sin(two_pi * mz_safe), torch.cos(two_pi * mz_safe),
         torch.sin(two_pi * loss), torch.cos(two_pi * loss),
         (loss.abs() <= torch.clamp(tol_ppm * 1e-6 * p, min=tol_abs)).to(torch.float64)], -1)
     assert feats.shape[1] == N_PEAK_FEATURES

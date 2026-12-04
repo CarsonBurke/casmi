@@ -202,6 +202,86 @@ def compact_match(
     )
 
 
+def precomputed_match_edges(precomputed_match) -> int:
+    """Return the edge buffer capacity of a CPU or CUDA `compact_match` tuple."""
+    if isinstance(precomputed_match, tuple) and len(precomputed_match) == 2:
+        return int(precomputed_match[0]["e_peak"].shape[0])
+    if isinstance(precomputed_match, tuple) and len(precomputed_match) == 6:
+        return int(precomputed_match[1].shape[0])
+    raise ValueError("precomputed_match must be a 2-tuple (CPU) or 6-tuple (CUDA) returned by compact_match")
+
+
+def _next_p2(x: int, lo: int) -> int:
+    v = max(int(x), int(lo))
+    return 1 << (v - 1).bit_length()
+
+
+def compact_match_exact(
+    batch: dict[str, torch.Tensor],
+    *,
+    edges: int,
+    hits: int = 8,
+    max_hits: int = 32,
+    min_edges_bucket: int = 16384,
+) -> tuple[tuple, int, int, dict[str, int]]:
+    """Run `compact_match` and retry with power-of-2 grown `(edges, hits)` if any overflow occurs.
+
+    Guarantees zero silent edge drops (and retries `hits` along a power-of-2 ladder up to `max_hits <= 32`)
+    while preserving power-of-2 Triton `tl.constexpr` bucketing for zero compile churn.
+    Returns `(precomputed_match, eff_edges, eff_hits, stats)`.
+    """
+    cur_edges = max(1, int(edges))
+    cur_hits = max(1, min(32, int(hits)))
+    cap_hits = max(cur_hits, min(32, int(max_hits)))
+    edge_retries = 0
+    hit_retries = 0
+
+    for _ in range(6):
+        match_tup = compact_match(batch, edges=cur_edges, hits=cur_hits)
+        if len(match_tup) == 2:
+            info = match_tup[1]
+            n_e = int(info["edges"].item())
+            e_ov = int(info["edge_overflow"].item())
+            h_ov = int(info["hit_overflow"].item())
+        else:
+            vals = match_tup[5].tolist()
+            n_e, e_ov, h_ov = int(vals[0]), int(vals[1]), int(vals[2])
+
+        need_h = h_ov > 0 and cur_hits < cap_hits
+        need_e = e_ov > 0
+        if not need_e and not need_h:
+            return (
+                match_tup,
+                cur_edges,
+                cur_hits,
+                {
+                    "edge_overflow_retries": edge_retries,
+                    "hit_overflow_retries": hit_retries,
+                    "edge_overflow_remaining": e_ov,
+                    "hit_overflow_remaining": h_ov,
+                },
+            )
+        if need_h:
+            cur_hits = min(cap_hits, 1 << cur_hits.bit_length())
+            hit_retries += 1
+        if need_e:
+            needed = n_e + e_ov if need_h else n_e
+            cur_edges = _next_p2(max(needed, cur_edges * 2 if need_h else needed), min_edges_bucket)
+            edge_retries += 1
+
+    return (
+        match_tup,
+        cur_edges,
+        cur_hits,
+        {
+            "edge_overflow_retries": edge_retries,
+            "hit_overflow_retries": hit_retries,
+            "edge_overflow_remaining": e_ov,
+            "hit_overflow_remaining": h_ov,
+        },
+    )
+
+
 def match_likelihood(
     batch: dict[str, torch.Tensor],
     row_logits: torch.Tensor,

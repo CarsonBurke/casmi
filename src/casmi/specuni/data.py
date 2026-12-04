@@ -805,7 +805,7 @@ class FastBagPacker:
         *,
         c_max: int,
         s_max: int = 12,
-        hits: int = 4,
+        hits: int = 8,
         perm_b: int = 0,
         pin: bool = False,
     ) -> tuple[dict[str, torch.Tensor], object, dict[str, torch.Tensor]]:
@@ -906,10 +906,23 @@ class FastBagPacker:
             v = max(int(x), lo)
             return 1 << (v - 1).bit_length()
 
-        caps["spectra"] = _p2(int(caps["spectra"]) + 1, 128) - 1
-        caps["item_rows"] = _p2(int(caps["item_rows"]) + 1, 16384) - 1
-        caps["peaks"] = _p2(int(caps["peaks"]) + 1, 4096) - 1
-        caps["edges"] = _p2(max(8192, int(caps["peaks"]) * hits * 2), 16384)
+        real_spectra = max(1, int(caps["spectra"]))
+        real_item_rows = int(caps["item_rows"])
+        real_peaks = int(caps["peaks"])
+        caps["spectra"] = _p2(real_spectra + 1, 128) - 1
+        caps["item_rows"] = _p2(real_item_rows + 1, 16384) - 1
+        caps["peaks"] = _p2(real_peaks + 1, 4096) - 1
+        # Expected matches/peak scales linearly with subformula density (`real_item_rows / real_spectra`).
+        # Using unrounded `real_peaks` and `real_item_rows` avoids double power-of-2 inflation (+1 GiB VRAM on
+        # high-peak light bags) while sizing heavy natural products (~20.5 edges/peak) for zero drops on pass 1.
+        mean_formulas = real_item_rows / real_spectra
+        epp_lo = max(10.0, float(hits) * 1.25)
+        epp_hi = max(28.0, float(hits) * 3.5)
+        epp_est = max(epp_lo, min(epp_hi, mean_formulas * 0.025))
+        caps["edges"] = _p2(
+            max(8192, int(real_peaks * epp_est) + 1, min(real_item_rows * 2, int(real_peaks * epp_hi) + 1)),
+            16384,
+        )
         shape = RaggedShape.from_caps(caps, row_len=256, chunk_len=256, peak_feats=self._pf)
         shape = replace(
             shape,
@@ -1136,7 +1149,7 @@ def pack_bags_to_raw(
     *,
     c_max: int,
     s_max: int = 12,
-    hits: int = 4,
+    hits: int = 8,
     adduct_map: np.ndarray | None = None,
     perm_b: int = 0,
 ) -> tuple[dict[str, torch.Tensor], object, dict[str, torch.Tensor]]:
@@ -1216,6 +1229,9 @@ class SharedChunkContext:
     rep_gp: torch.Tensor
     grid_peak_idx: torch.Tensor
     precomputed_match: object = None
+    match_edges: int = 0
+    match_hits: int = 8
+    overflow_stats: dict[str, int] | None = None
     form_atoms: torch.Tensor | None = None
     mol_spd_arom: tuple[torch.Tensor, torch.Tensor] | None = None
     nl_static_feat: torch.Tensor | None = None
@@ -1230,26 +1246,28 @@ def prepare_shared_chunk_gpu(
     a_max: int = 80,
     p_max: int = 160,
     s_max: int = 12,
-    hits: int = 4,
+    hits: int = 8,
     need_form_atoms: bool = True,
     need_mol_spd_arom: bool = False,
     need_nl_static: bool = True,
+    overflow_stats: dict[str, int] | None = None,
 ) -> SharedChunkContext:
     """Compute all model-independent GPU tensors for one chunk ONCE (`expand`, `peak_feat`, `mol_graph_aux`,
     `WL`, exact fp64 `compact_match`, bag/group alignment, `form_atoms`, and optional `MolGraphormer` SPD/arom).
     """
     from casmi.forward.kinetics import peak_features as gpu_peak_features
-    from casmi.kernels.match_lik import compact_match
+    from casmi.kernels.match_lik import compact_match_exact
 
     dev = raw["n"].device
     batch, physical = expand(raw, shape)
     if "peak_feat" not in batch:
         s_peaks = raw["s_peaks"].long()
         up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
+        up_spec_pad = torch.where(up_valid, up_spec, int(s_peaks.shape[0]))
         up_feat = gpu_peak_features(
             raw["p_mz"].double(),
             raw["p_w"].float(),
-            up_spec,
+            up_spec_pad,
             raw["s_pmz"].double(),
             s_peaks,
         )
@@ -1277,7 +1295,16 @@ def prepare_shared_chunk_gpu(
         u_cap=meta.get("wl_u_cap"),
     )
 
-    precomputed_match = compact_match(batch | physical, edges=shape.edges, hits=hits)
+    precomputed_match, eff_edges, eff_hits, m_stats = compact_match_exact(
+        batch | physical, edges=int(shape.edges), hits=hits
+    )
+    if overflow_stats is not None:
+        for _k, _v in m_stats.items():
+            overflow_stats[_k] = int(overflow_stats.get(_k, 0)) + int(_v)
+    if m_stats["edge_overflow_remaining"] > 0:
+        raise RuntimeError(
+            f"SpecUni compact_match edge overflow persisted after retries: {m_stats} (edges={eff_edges}, hits={eff_hits})"
+        )
 
     if "sb_mz" in meta and "peak_scan_local" in meta:
         spec_batch = {k[3:]: v for k, v in meta.items() if k.startswith("sb_")}
@@ -1372,6 +1399,9 @@ def prepare_shared_chunk_gpu(
         rep_gp=rep_gp,
         grid_peak_idx=grid_peak_idx,
         precomputed_match=precomputed_match,
+        match_edges=eff_edges,
+        match_hits=eff_hits,
+        overflow_stats=m_stats,
         form_atoms=form_atoms,
         mol_spd_arom=mol_spd_arom,
         nl_static_feat=nl_static_feat,
@@ -1384,12 +1414,13 @@ def run_unified_step_from_raw(
     shape,
     meta: dict[str, torch.Tensor],
     *,
-    hits: int = 4,
+    hits: int = 8,
     library=None,
     rag_library=None,
     chunk_k: int = 32,
     compute_perm: bool = False,
     shared_ctx: SharedChunkContext | None = None,
+    overflow_stats: dict[str, int] | None = None,
 ):
     """Single-pass GPU forward over `B_tot = B_r + B_p` bags (ZERO GPU syncs, ZERO duplicate trunks/heads!).
 
@@ -1437,10 +1468,11 @@ def run_unified_step_from_raw(
         if "peak_feat" not in batch:
             s_peaks = raw["s_peaks"].long()
             up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
+            up_spec_pad = torch.where(up_valid, up_spec, int(s_peaks.shape[0]))
             up_feat = gpu_peak_features(
                 raw["p_mz"].double(),
                 raw["p_w"].float(),
-                up_spec,
+                up_spec_pad,
                 raw["s_pmz"].double(),
                 s_peaks,
             )
@@ -1540,15 +1572,22 @@ def run_unified_step_from_raw(
         batch = dict(batch)
         batch["ce"] = torch.where(drop_inst[:, None], torch.full_like(ce_orig, float("nan")), ce_orig)
 
+    eff_edges = (
+        int(shared_ctx.match_edges)
+        if (shared_ctx is not None and int(getattr(shared_ctx, "match_edges", 0)) > 0)
+        else int(shape.edges)
+    )
+    eff_hits = int(getattr(shared_ctx, "match_hits", hits)) if shared_ctx is not None else int(hits)
     fwd_ev = model.run_head1_forward(
         mol_out,
         batch,
         physical,
-        edges=shape.edges,
-        hits=hits,
+        edges=eff_edges,
+        hits=eff_hits,
         row_wl_u=row_wl_u,
         ce_orig=ce_orig,
         precomputed_match=precomputed_match,
+        overflow_stats=overflow_stats,
     )
 
     spec_batch = _apply_spec_bag_ce_dropout(

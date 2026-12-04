@@ -53,7 +53,12 @@ from casmi.isoformer.library import (
 from casmi.isoformer.model import MassRoPE, _neg_mask
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather
-from casmi.kernels.match_lik import compact_match, match_likelihood
+from casmi.kernels.match_lik import (
+    compact_match,
+    compact_match_exact,
+    match_likelihood,
+    precomputed_match_edges,
+)
 from casmi.specduel.model import (
     CandidateAxisBlock,
     _gather_nd,
@@ -2602,7 +2607,7 @@ class SpecUni(nn.Module):
         fwd_physical: dict[str, torch.Tensor],
         *,
         edges: int,
-        hits: int = 4,
+        hits: int = 8,
         row_wl_u: torch.Tensor | None = None,
         presorted: bool = True,
         delta_ppm: float = 0.0,
@@ -2610,6 +2615,7 @@ class SpecUni(nn.Module):
         ce_orig: torch.Tensor | None = None,
         rel_log_bpi: torch.Tensor | None = None,
         precomputed_match=None,
+        overflow_stats: dict[str, int] | None = None,
     ) -> dict[str, torch.Tensor]:
         """Head 1: Domain-blind Forward-v5-v3 emission + single fused match_likelihood + top-32 absent ions."""
         # Legacy path (`clean_head1_math=False`): preserves 0.0 ULP exact parity with v1..v28 checkpoints.
@@ -2635,6 +2641,7 @@ class SpecUni(nn.Module):
                     ce_orig=ce_orig,
                     rel_log_bpi=rel_log_bpi,
                     precomputed_match=precomputed_match,
+                    overflow_stats=overflow_stats,
                 )
         return self._run_head1_forward_impl(
             mol_out,
@@ -2649,6 +2656,7 @@ class SpecUni(nn.Module):
             ce_orig=ce_orig,
             rel_log_bpi=rel_log_bpi,
             precomputed_match=precomputed_match,
+            overflow_stats=overflow_stats,
         )
 
     def _run_head1_forward_impl(
@@ -2658,7 +2666,7 @@ class SpecUni(nn.Module):
         fwd_physical: dict[str, torch.Tensor],
         *,
         edges: int,
-        hits: int = 4,
+        hits: int = 8,
         row_wl_u: torch.Tensor | None = None,
         presorted: bool = True,
         delta_ppm: float = 0.0,
@@ -2666,6 +2674,7 @@ class SpecUni(nn.Module):
         ce_orig: torch.Tensor | None = None,
         rel_log_bpi: torch.Tensor | None = None,
         precomputed_match=None,
+        overflow_stats: dict[str, int] | None = None,
     ) -> dict[str, torch.Tensor]:
         fwd = self.forward_v5
         clean_math = bool(self.cfg.clean_head1_math)
@@ -2750,15 +2759,27 @@ class SpecUni(nn.Module):
                 gamma_e, beta_e = fwd.energy_cond(ce_eff, has_ce)
 
                 full_w = full | {"peak_w": w_safe}
+                eff_edges = precomputed_match_edges(precomputed_match) if precomputed_match is not None else int(edges)
+                eff_hits = int(hits)
                 item_valid_r: torch.Tensor | None = None
                 iv_match_clean: torch.Tensor | None = None
                 match_tup_clean = None
                 if clean_math:
-                    match_tup_clean = (
-                        precomputed_match
-                        if precomputed_match is not None
-                        else compact_match(full_w, edges=edges, hits=hits)
-                    )
+                    if precomputed_match is not None:
+                        match_tup_clean = precomputed_match
+                    elif not torch.is_grad_enabled():
+                        match_tup_clean, eff_edges, eff_hits, m_stats = compact_match_exact(
+                            full_w, edges=eff_edges, hits=eff_hits
+                        )
+                        if overflow_stats is not None:
+                            for _k, _v in m_stats.items():
+                                overflow_stats[_k] = int(overflow_stats.get(_k, 0)) + int(_v)
+                        if m_stats["edge_overflow_remaining"] > 0:
+                            raise RuntimeError(
+                                f"SpecUni Head-1 compact_match edge overflow persisted: {m_stats} (edges={eff_edges})"
+                            )
+                    else:
+                        match_tup_clean = compact_match(full_w, edges=eff_edges, hits=eff_hits)
                     tta_match_tup = match_tup_clean
                     iv_match_clean = match_tup_clean[0]["item_valid"] if dev.type == "cpu" else match_tup_clean[0]
                     if self.cfg.use_attn_pooling:
@@ -3034,19 +3055,28 @@ class SpecUni(nn.Module):
                         offset_eff,
                         fwd.obs.log_sigma_ppm,
                         fwd.obs.log_sigma_abs,
-                        edges=edges,
-                        hits=hits,
+                        edges=eff_edges,
+                        hits=eff_hits,
                         per_peak=True,
                         peak_signal=True,
                         edge_table=True,
                         precomputed_match=match_tup_clean,
                     )
                 elif not torch.is_grad_enabled():
-                    match_tup = (
-                        precomputed_match
-                        if precomputed_match is not None
-                        else compact_match(full_w, edges=edges, hits=hits)
-                    )
+                    if precomputed_match is not None:
+                        match_tup = precomputed_match
+                        eff_edges = precomputed_match_edges(match_tup)
+                    else:
+                        match_tup, eff_edges, eff_hits, m_stats = compact_match_exact(
+                            full_w, edges=eff_edges, hits=eff_hits
+                        )
+                        if overflow_stats is not None:
+                            for _k, _v in m_stats.items():
+                                overflow_stats[_k] = int(overflow_stats.get(_k, 0)) + int(_v)
+                        if m_stats["edge_overflow_remaining"] > 0:
+                            raise RuntimeError(
+                                f"SpecUni Head-1 compact_match edge overflow persisted: {m_stats} (edges={eff_edges})"
+                            )
                     tta_match_tup = match_tup
                     iv_match = match_tup[0]["item_valid"] if dev.type == "cpu" else match_tup[0]
                     log_p_all, log_p_det, item_valid = fwd.combine_energies_dual_observe(
@@ -3068,8 +3098,8 @@ class SpecUni(nn.Module):
                         offset_eff,
                         fwd.obs.log_sigma_ppm,
                         fwd.obs.log_sigma_abs,
-                        edges=edges,
-                        hits=hits,
+                        edges=eff_edges,
+                        hits=eff_hits,
                         per_peak=True,
                         peak_signal=True,
                         edge_table=True,
@@ -3096,8 +3126,8 @@ class SpecUni(nn.Module):
                         offset_eff,
                         fwd.obs.log_sigma_ppm,
                         fwd.obs.log_sigma_abs,
-                        edges=edges,
-                        hits=hits,
+                        edges=eff_edges,
+                        hits=eff_hits,
                         per_peak=True,
                         peak_signal=True,
                         edge_table=True,
@@ -3205,11 +3235,12 @@ class SpecUni(nn.Module):
                         missing_ce=missing_ce_mask,
                         bilateral_ll_0=bilateral_ll,
                         bilat_unm_0=bilat_unm_feat,
-                        edges=edges,
-                        hits=hits,
+                        edges=eff_edges,
+                        hits=eff_hits,
                         presorted=presorted,
                         precomputed_match=tta_match_tup,
                         scale_precomputed=True,
+                        overflow_stats=overflow_stats,
                     )
                     missing_ce_inst = missing_ce_mask
 
@@ -3456,7 +3487,7 @@ class SpecUni(nn.Module):
         *,
         delta_ppm: float,
         edges: int,
-        hits: int = 4,
+        hits: int = 8,
         presorted: bool = True,
     ) -> torch.Tensor:
         """Ultra-fast (~1.5 ms) Head-1 bilateral_ll at shifted `delta_ppm`, reusing cached `log_p_all` & `noise`."""
@@ -3468,6 +3499,8 @@ class SpecUni(nn.Module):
             offset_eff = fwd.obs.offset_ppm + float(delta_ppm)
             match_tup = fwd_ev.get("_tta_match_tup")
             smooth_cached = fwd_ev.get("_tta_smooth_log_m")
+            eff_edges = precomputed_match_edges(match_tup) if match_tup is not None else int(edges)
+            eff_hits = int(hits)
             if match_tup is not None and smooth_cached is not None:
                 # Geometry (`_compact_op`: item_valid, e_item, edges), `log_p_det`, and `censored_absence_score`
                 # are strictly invariant to `delta_ppm`; only `_edge_op`'s Gaussian mass error changes (0.0 ULP exact).
@@ -3478,23 +3511,30 @@ class SpecUni(nn.Module):
                     offset_eff,
                     fwd.obs.log_sigma_ppm,
                     fwd.obs.log_sigma_abs,
-                    edges=edges,
-                    hits=hits,
+                    edges=eff_edges,
+                    hits=eff_hits,
                     per_peak=True,
                     peak_signal=False,
                     edge_table=False,
                     precomputed_match=match_tup,
                 )
                 return measured["spec_ll"] + fwd.cfg.absence_weight * smooth_cached
+            full_w = full | {"peak_w": fwd_ev["peak_w"]}
+            if match_tup is None:
+                match_tup, eff_edges, eff_hits, m_stats = compact_match_exact(
+                    full_w, edges=eff_edges, hits=eff_hits
+                )
+                if m_stats["edge_overflow_remaining"] > 0:
+                    raise RuntimeError(f"SpecUni delta_ppm compact_match edge overflow persisted: {m_stats}")
             measured = match_likelihood(
-                full | {"peak_w": fwd_ev["peak_w"]},
+                full_w,
                 fwd_ev["_tta_log_p_all"].contiguous(),
                 fwd_ev["noise"],
                 offset_eff,
                 fwd.obs.log_sigma_ppm,
                 fwd.obs.log_sigma_abs,
-                edges=edges,
-                hits=hits,
+                edges=eff_edges,
+                hits=eff_hits,
                 per_peak=True,
                 peak_signal=False,
                 edge_table=True,
@@ -3540,11 +3580,12 @@ class SpecUni(nn.Module):
         bilateral_ll_0: torch.Tensor,
         bilat_unm_0: torch.Tensor | None,
         edges: int,
-        hits: int = 4,
+        hits: int = 8,
         presorted: bool = True,
         ce_grid: tuple[float, ...] = _MULTICE_ZEROCE_GRID,
         precomputed_match: tuple | None = None,
         scale_precomputed: bool = False,
+        overflow_stats: dict[str, int] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Eval-only Head-1 Multi-CE {10,20,40,60} eV views for missing-CE scans reusing `projected` ONCE."""
         fwd = self.forward_v5
@@ -3565,11 +3606,21 @@ class SpecUni(nn.Module):
             sb_spec = torch.cat((1.0 + torch.tanh(g0), b0), dim=-1)
 
         full_w = full | {"peak_w": w_safe}
-        match_tup = (
-            precomputed_match
-            if precomputed_match is not None
-            else compact_match(full_w, edges=edges, hits=hits)
-        )
+        if precomputed_match is not None:
+            match_tup = precomputed_match
+            eff_edges = precomputed_match_edges(match_tup)
+            eff_hits = int(hits)
+        else:
+            match_tup, eff_edges, eff_hits, m_stats = compact_match_exact(
+                full_w, edges=int(edges), hits=int(hits)
+            )
+            if overflow_stats is not None:
+                for _k, _v in m_stats.items():
+                    overflow_stats[_k] = int(overflow_stats.get(_k, 0)) + int(_v)
+            if m_stats["edge_overflow_remaining"] > 0:
+                raise RuntimeError(
+                    f"SpecUni multice compact_match edge overflow persisted: {m_stats} (edges={eff_edges})"
+                )
         iv_match = match_tup[0]["item_valid"] if dev.type == "cpu" else match_tup[0]
 
         ll_views: list[torch.Tensor] = [bilateral_ll_0.float()]
@@ -3735,8 +3786,8 @@ class SpecUni(nn.Module):
                     offset_eff,
                     fwd.obs.log_sigma_ppm,
                     fwd.obs.log_sigma_abs,
-                    edges=edges,
-                    hits=hits,
+                    edges=eff_edges,
+                    hits=eff_hits,
                     per_peak=True,
                     peak_signal=(bu_views is not None),
                     edge_table=True,
