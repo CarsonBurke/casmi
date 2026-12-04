@@ -1292,7 +1292,7 @@ class _V5PackedModule(torch.nn.Module):
     ) -> torch.Tensor | tuple[torch.Tensor, ...]:
         from casmi.forward.data import ITEMS
         from casmi.forward.likelihood import mixture_likelihood
-        from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP
+        from casmi.forward.model import INDEX_FIELDS
         from casmi.forward.physics_v5 import grass_safe_weights, segment_lse_2d, spec_denoise_keep_mask
         from casmi.kernels.match_lik import _edge_op
 
@@ -1382,6 +1382,34 @@ class _V5PackedModule(torch.nn.Module):
             peak_valid=peak_keep if denoise_on else None,
         )
 
+        # Precompute grid row_logits & noise_logits under the EXACT same autocast scope as stock
+        # (reusing self.model._energy_capped and self.model.noise_logits for 0-ULP AMP parity).
+        grid_evals: list[tuple[torch.Tensor, torch.Tensor]] | None = None
+        if latent_ce_grid is not None:
+            S_b = int(inputs["spec_valid"].shape[0])
+            live_1 = torch.ones((S_b, 1), dtype=torch.bool, device=dev)
+            has_1 = torch.ones((S_b,), dtype=torch.float32, device=dev)
+            zero_ps = torch.zeros_like(pair_spec_l)
+            grid_evals = []
+            for g_val in latent_ce_grid:
+                ce_g = torch.full((S_b, 1), float(g_val), dtype=torch.float32, device=dev)
+                with torch.autocast(dev.type, enabled=False):
+                    ge1, be1 = self.model.energy_cond(ce_g[:1], has_1[:1])
+                cap_g = self.model._energy_capped(h_in, ge1[:, 0], be1[:, 0], zero_ps)
+                with torch.autocast(dev.type, enabled=False):
+                    rl_g = segment_lse_2d(cap_g, pair_row_l, R_rows, presorted=False, all_finite=True).view(
+                        1, R_rows, ITEMS
+                    )
+                t_g = self.model.noise_logits(
+                    indexed,
+                    cond_base,
+                    ce_eff=ce_g,
+                    live=live_1,
+                    has_ce=has_1,
+                    peak_valid=peak_keep if denoise_on else None,
+                )
+                grid_evals.append((rl_g, t_g))
+
         with torch.autocast(dev.type, enabled=False):
             iv = inputs["item_valid"]
             trans = (
@@ -1453,32 +1481,13 @@ class _V5PackedModule(torch.nn.Module):
                 peak_keep=peak_keep if denoise_on else None,
             )
             bilat = spec_ll + self.model.cfg.absence_weight * smooth_log_m
-            if latent_ce_grid is not None:
+            if grid_evals is not None:
                 S_b = int(inputs["spec_valid"].shape[0])
-                G = len(latent_ce_grid)
+                G = len(grid_evals)
                 ce_mat = torch.empty((S_b, 1 + G), dtype=torch.float32, device=dev)
                 ce_mat[:, 0] = bilat.float()
-                live_1 = torch.ones((S_b, 1), dtype=torch.bool, device=dev)
                 lp_1 = torch.zeros((S_b, 1), dtype=torch.float32, device=dev)
-                has_1 = torch.ones((S_b,), dtype=torch.float32, device=dev)
-                for g_i, g_val in enumerate(latent_ce_grid):
-                    ce_g = torch.full((S_b, 1), float(g_val), dtype=torch.float32, device=dev)
-                    ge1, be1 = self.model.energy_cond(ce_g[:1], has_1[:1])
-                    gk1 = (1.0 + torch.tanh(ge1[0, 0]))[None, :]
-                    bk1 = be1[0, 0][None, :]
-                    mod_g = h_in * gk1.to(h_in.dtype) + bk1.to(h_in.dtype)
-                    hk_g = (
-                        torch.nn.functional.gelu(self.model.item_hidden_pre(mod_g))
-                        if self.model.cfg.energy_before_hidden
-                        else torch.nn.functional.gelu(mod_g)
-                    )
-                    raw_g = self.model.item_out(hk_g.float())
-                    cap_g = LOGIT_CAP * torch.tanh(raw_g / LOGIT_CAP)
-                    rl_g = segment_lse_2d(cap_g, pair_row_l, R_rows, presorted=False, all_finite=True).view(1, R_rows, ITEMS)
-                    t_g = self.model.noise_logits(
-                        indexed, cond_base, ce_eff=ce_g, live=live_1, has_ce=has_1,
-                        peak_valid=peak_keep if denoise_on else None,
-                    )
+                for g_i, (rl_g, t_g) in enumerate(grid_evals):
                     lpd_g, iv_g = self.model.combine_energies_and_observe(
                         rl_g, iv, row_mass, spec_pmz, inputs["row_spec"], inputs["domain_id"],
                         live_1, lp_1, f_obs, presorted=False, trans=trans,
@@ -1731,6 +1740,8 @@ def _run_forward_v5_live_core(
                 ce_q = np.asarray(spectra_store.ce[scans_q], dtype=np.float32)
                 has_ce_q = (np.isfinite(ce_q) & (ce_q > 0.0)).any(axis=-1)
                 sc_lce, _ = infer_anchored_latent_ce_bag(lce_inst[mat].astype(np.float64), has_ce_q, lce_cfg)
+                if not np.isfinite(sc_lce).all():
+                    raise RuntimeError(f"infer_anchored_latent_ce_bag produced nonfinite scores for qid={q}")
                 tta_full[ok_indices[item_list]] = sc_lce
         elif with_ppm_tta and ppm_inst is not None and sm_inst is not None:
             q_to_items: dict[int, list[int]] = {}

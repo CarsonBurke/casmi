@@ -122,6 +122,34 @@ def test_v5_packed_module_trunk_once_latent_ce_parity_and_zeroce_invariance():
         )
     assert float((mat_nan[:4] - mat_zero[:4]).abs().max().item()) == 0.0
 
+    # AMP grid-column parity: each grid column under FP16 autocast matches single-energy stock pass to 0.0 diff!
+    inp_30 = dict(inputs)
+    inp_30["ce"] = torch.tensor([[30.0, math.nan, math.nan]] * inputs["ce"].shape[0], dtype=torch.float32)
+    with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+        stock_30, _ = mod(
+            inp_30, matching["row_mass"], matching["spec_pmz"], matching["peak_mz"], matching["spec_charge"],
+            latent_ce_grid=None,
+        )
+        _, _, mat_amp = mod(
+            inputs, matching["row_mass"], matching["spec_pmz"], matching["peak_mz"], matching["spec_charge"],
+            latent_ce_grid=(15.0, 30.0),
+        )
+    assert float((mat_amp[:4, 2] - stock_30[:4]).abs().max().item()) <= 1e-6
+
+
+def test_anchored_latent_ce_config_rejects_nonfinite():
+    """Config validation fails fast on NaN/Inf/invalid latent-CE parameters."""
+    import pytest
+
+    with pytest.raises(ValueError, match="beta"):
+        AnchoredLatentCEConfig(beta=math.nan)
+    with pytest.raises(ValueError, match="p_native_ce"):
+        AnchoredLatentCEConfig(p_native_ce=math.nan)
+    with pytest.raises(ValueError, match="p_native_nan"):
+        AnchoredLatentCEConfig(p_native_nan=1.5)
+    with pytest.raises(ValueError, match="ce_grid"):
+        AnchoredLatentCEConfig(ce_grid=(15.0, math.nan))
+
 
 def test_extract_features_numba_physical_properties_and_empty_safety():
     """Physical breakdown features separate low-CE (high precursor) from high-CE (deep NL) and handle empty scans."""

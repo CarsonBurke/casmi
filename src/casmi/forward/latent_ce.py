@@ -110,9 +110,8 @@ def extract_features_numba(
 
         max_w = 0.0
         for j in range(n_raw):
-            if w_buf[j] > 0.0 and (not use_filter or keep_buf[j] == 1):
-                if w_buf[j] > max_w:
-                    max_w = w_buf[j]
+            if w_buf[j] > max_w and (not use_filter or keep_buf[j] == 1):
+                max_w = w_buf[j]
         if max_w <= 1e-12:
             continue
 
@@ -542,11 +541,26 @@ class AnchoredLatentCEConfig:
     p_native_nan: float = 0.20
     beta: float = 8.0
 
+    def __post_init__(self) -> None:
+        if not self.ce_grid:
+            raise ValueError("AnchoredLatentCEConfig.ce_grid must be non-empty")
+        for g in self.ce_grid:
+            if not math.isfinite(float(g)) or float(g) <= 0.0:
+                raise ValueError(f"AnchoredLatentCEConfig.ce_grid entries must be finite > 0, got {g!r}")
+        for name, val in (("p_native_ce", self.p_native_ce), ("p_native_nan", self.p_native_nan)):
+            if not math.isfinite(float(val)) or not (0.0 <= float(val) <= 1.0):
+                raise ValueError(f"AnchoredLatentCEConfig.{name} must be finite in [0, 1], got {val!r}")
+        if not math.isfinite(float(self.beta)) or float(self.beta) <= 0.0:
+            raise ValueError(f"AnchoredLatentCEConfig.beta must be finite > 0, got {self.beta!r}")
+
+
+DEFAULT_ANCHORED_LATENT_CE_CONFIG = AnchoredLatentCEConfig()
+
 
 def infer_anchored_latent_ce_bag(
     L_kse: np.ndarray,
     has_ce_s: np.ndarray,
-    cfg: AnchoredLatentCEConfig = AnchoredLatentCEConfig(),
+    cfg: AnchoredLatentCEConfig = DEFAULT_ANCHORED_LATENT_CE_CONFIG,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Candidate-permutation-invariant anchored per-scan latent-CE scoring for one bag.
 
