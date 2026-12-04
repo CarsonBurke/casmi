@@ -1079,50 +1079,120 @@ def check_staged_dataset(
         if isinstance(sg_hdr, Mapping) and bool(sg_hdr.get("enabled", False)):
             from casmi.writer.specgen_v4 import SPECGEN_DONOR_STORE_INFER_FILES
 
-            for k in ("ckpt_relpath", "trunk_relpath", "specembed_relpath"):
-                if sg_hdr.get(k):
-                    ref_relpaths.append((f"specgen_v4.{k}", str(sg_hdr[k])))
+            fh_hdr = hdr.get("formula_head") or {}
+            if not (isinstance(fh_hdr, Mapping) and bool(fh_hdr.get("enabled", False))):
+                rep.add_fail(
+                    "SPECGEN_REQUIRES_FORMULA_HEAD",
+                    "integrity",
+                    "specgen_v4.enabled=True requires formula_head.enabled=True for blind formula prediction",
+                    observed=bool(fh_hdr.get("enabled", False)) if isinstance(fh_hdr, Mapping) else False,
+                    expected=True,
+                )
+
+            sg_ckpt_rel = sg_hdr.get("ckpt_relpath")
+            if not (isinstance(sg_ckpt_rel, str) and sg_ckpt_rel.strip()):
+                rep.add_fail(
+                    "SPECGEN_HEADER_INCOMPLETE",
+                    "integrity",
+                    "specgen_v4.enabled=True requires non-empty specgen_v4.ckpt_relpath",
+                    observed=sg_ckpt_rel,
+                    expected="non-empty relpath",
+                )
+            else:
+                ref_relpaths.append(("specgen_v4.ckpt_relpath", sg_ckpt_rel))
+
             d_rel = sg_hdr.get("donor_store_relpath")
-            if d_rel:
+            if not (isinstance(d_rel, str) and d_rel.strip()):
+                rep.add_fail(
+                    "SPECGEN_HEADER_INCOMPLETE",
+                    "integrity",
+                    "specgen_v4.enabled=True requires non-empty specgen_v4.donor_store_relpath",
+                    observed=d_rel,
+                    expected="non-empty relpath",
+                )
+            else:
                 for fn in SPECGEN_DONOR_STORE_INFER_FILES:
-                    ref_relpaths.append((f"specgen_v4.donor_store/{fn}", f"{str(d_rel).rstrip('/')}/{fn}"))
-            # Verify SpecGen v4 SpecEmbed encoder binding (prevents ANN v1 / ANN v2 mismatch)
-            sg_se_rel = sg_hdr.get("specembed_relpath")
+                    ref_relpaths.append((f"specgen_v4.donor_store/{fn}", f"{d_rel.rstrip('/')}/{fn}"))
+
+            if sg_hdr.get("trunk_relpath"):
+                ref_relpaths.append(("specgen_v4.trunk_relpath", str(sg_hdr["trunk_relpath"])))
+
+            # Verify SpecGen v4 SpecEmbed encoder binding (prevents ANN v1 / ANN v2 mismatch and incomplete headers)
+            sg_se_rel = sg_hdr.get("specembed_relpath") or hdr.get("specembed_relpath")
+            if not (isinstance(sg_se_rel, str) and sg_se_rel.strip()):
+                rep.add_fail(
+                    "SPECGEN_HEADER_MISSING_SPECEMBED",
+                    "integrity",
+                    "specgen_v4.enabled=True requires specgen_v4.specembed_relpath (or top-level specembed_relpath)",
+                    observed=sg_se_rel,
+                    expected="non-empty relpath",
+                )
+            elif sg_hdr.get("specembed_relpath"):
+                ref_relpaths.append(("specgen_v4.specembed_relpath", str(sg_hdr["specembed_relpath"])))
+
             sg_se_sha_hdr = sg_hdr.get("specembed_ckpt_sha256")
+            if not (isinstance(sg_se_sha_hdr, str) and len(sg_se_sha_hdr.strip()) == 64):
+                rep.add_fail(
+                    "SPECGEN_HEADER_MISSING_DIGEST",
+                    "integrity",
+                    "specgen_v4.enabled=True requires a 64-char SHA-256 specgen_v4.specembed_ckpt_sha256 binding",
+                    observed=sg_se_sha_hdr,
+                    expected="64-char hex sha256",
+                )
+
             sg_se_arch = sg_hdr.get("specembed_arch")
-            if sg_se_arch is not None and str(sg_se_arch) != "specembed_ann_v2":
+            if str(sg_se_arch or "") != "specembed_ann_v2":
                 rep.add_fail(
                     "SPECGEN_SPECEMBED_ARCH_MISMATCH",
                     "integrity",
                     f"specgen_v4.specembed_arch must be 'specembed_ann_v2', got {sg_se_arch!r}",
-                    observed=str(sg_se_arch),
+                    observed=sg_se_arch,
                     expected="specembed_ann_v2",
                 )
-            if sg_se_rel and (root / str(sg_se_rel)).is_file():
-                with (root / str(sg_se_rel)).open("rb") as fh:
+
+            if isinstance(sg_se_rel, str) and sg_se_rel.strip() and (root / sg_se_rel).is_file():
+                with (root / sg_se_rel).open("rb") as fh:
                     obs_sg_se_sha = hashlib.file_digest(fh, "sha256").hexdigest()
-                if sg_se_sha_hdr and str(sg_se_sha_hdr) != obs_sg_se_sha:
+                if isinstance(sg_se_sha_hdr, str) and len(sg_se_sha_hdr.strip()) == 64 and sg_se_sha_hdr != obs_sg_se_sha:
                     rep.add_fail(
                         "SPECGEN_SPECEMBED_HASH_MISMATCH",
                         "integrity",
                         "specgen_v4.specembed_ckpt_sha256 does not match staged specembed_relpath SHA-256",
                         observed=obs_sg_se_sha[:16],
-                        expected=str(sg_se_sha_hdr)[:16],
+                        expected=sg_se_sha_hdr[:16],
                     )
-                if d_rel and (root / f"{str(d_rel).rstrip('/')}/meta.json").is_file():
-                    dm = json.loads((root / f"{str(d_rel).rstrip('/')}/meta.json").read_text())
-                    dm_sha = dm.get("se_ckpt_sha256") or (
+                if isinstance(d_rel, str) and d_rel.strip() and (root / f"{d_rel.rstrip('/')}/meta.json").is_file():
+                    dm = json.loads((root / f"{d_rel.rstrip('/')}/meta.json").read_text())
+                    dm_rec_sha = dm.get("se_ckpt_sha256") or (
                         (dm.get("se_model") or {}).get("ckpt_sha256")
                         if isinstance(dm.get("se_model"), Mapping)
                         else None
                     )
-                    if dm_sha and str(dm_sha) != obs_sg_se_sha:
+                    dm_cache_sha = dm.get("se_cache_ckpt_sha256")
+                    if dm_rec_sha and dm_cache_sha and str(dm_rec_sha) != str(dm_cache_sha):
+                        rep.add_fail(
+                            "SPECGEN_DONOR_SPECEMBED_HASH_MISMATCH",
+                            "integrity",
+                            "SpecGen v4 donor_store/meta.json se_ckpt_sha256 disagrees with se_cache_ckpt_sha256",
+                            observed=str(dm_rec_sha)[:16],
+                            expected=str(dm_cache_sha)[:16],
+                        )
+                    dm_sha = dm_rec_sha or dm_cache_sha
+                    if not (isinstance(dm_sha, str) and len(dm_sha.strip()) == 64):
+                        rep.add_fail(
+                            "SPECGEN_DONOR_MISSING_DIGEST",
+                            "integrity",
+                            "SpecGen v4 donor_store/meta.json is missing recorded se_ckpt_sha256 digest",
+                            observed=dm_sha,
+                            expected="64-char hex sha256",
+                        )
+                    elif dm_sha != obs_sg_se_sha:
                         rep.add_fail(
                             "SPECGEN_DONOR_SPECEMBED_HASH_MISMATCH",
                             "integrity",
                             "SpecGen v4 donor_store/meta.json se_ckpt_sha256 does not match staged specembed checkpoint",
                             observed=obs_sg_se_sha[:16],
-                            expected=str(dm_sha)[:16],
+                            expected=dm_sha[:16],
                         )
                     dm_arch = dm.get("se_arch") or (
                         (dm.get("se_model") or {}).get("arch")
@@ -1137,6 +1207,44 @@ def check_staged_dataset(
                             observed=str(sg_se_arch),
                             expected=str(dm_arch),
                         )
+
+        # Also validate Union-RAG SpecEmbed index <-> encoder SHA-256 digest binding when staged
+        se_top_rel = hdr.get("specembed_relpath")
+        se_idx_rel = hdr.get("specembed_index_relpath")
+        if se_top_rel and se_idx_rel:
+            idx_meta_rel = f"{str(se_idx_rel).rstrip('/')}/meta.json"
+            ref_relpaths.append(("specembed_index.meta.json", idx_meta_rel))
+            se_top_p = root / str(se_top_rel)
+            idx_meta_p = root / idx_meta_rel
+            if se_top_p.is_file() and idx_meta_p.is_file():
+                with se_top_p.open("rb") as fh:
+                    obs_se_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+                im = json.loads(idx_meta_p.read_text())
+                im_sha = (
+                    (im.get("ckpt_digest") or {}).get("sha256")
+                    if isinstance(im.get("ckpt_digest"), Mapping)
+                    else None
+                ) or im.get("se_ckpt_sha256") or im.get("ckpt_sha256") or (
+                    (im.get("model") or {}).get("ckpt_sha256")
+                    if isinstance(im.get("model"), Mapping)
+                    else None
+                )
+                if not (isinstance(im_sha, str) and len(im_sha.strip()) == 64):
+                    rep.add_fail(
+                        "SPECEMBED_INDEX_MISSING_DIGEST",
+                        "integrity",
+                        f"{idx_meta_rel} is missing recorded encoder SHA-256 digest (ckpt_digest.sha256)",
+                        observed=im_sha,
+                        expected="64-char hex sha256",
+                    )
+                elif im_sha != obs_se_sha:
+                    rep.add_fail(
+                        "SPECEMBED_INDEX_HASH_MISMATCH",
+                        "integrity",
+                        f"{idx_meta_rel} encoder sha256 does not match staged {se_top_rel}",
+                        observed=obs_se_sha[:16],
+                        expected=im_sha[:16],
+                    )
         missing_refs = [f"{k}={rel}" for k, rel in ref_relpaths if not (root / rel).is_file()]
         if missing_refs:
             rep.add_fail(

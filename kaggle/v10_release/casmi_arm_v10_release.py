@@ -1293,10 +1293,32 @@ def run_v10_release_stage(
                     cmd.extend(["--fh-inverse-ckpt", str(inv_ckpt_p)])
         sg_cfg = v10_header.get("specgen_v4") or {}
         if bool(sg_cfg.get("enabled", False)):
+            if not fh_enabled:
+                raise ValueError("Incomplete casmi-v10-release.json: specgen_v4.enabled=True requires formula_head.enabled=True")
+            sg_ckpt_rel = sg_cfg.get("ckpt_relpath")
+            sg_donor_rel = sg_cfg.get("donor_store_relpath")
+            sg_se_rel = sg_cfg.get("specembed_relpath") or v10_header.get("specembed_relpath")
+            sg_se_sha = sg_cfg.get("specembed_ckpt_sha256")
+            missing_sg = [
+                nm
+                for nm, val in (
+                    ("ckpt_relpath", sg_ckpt_rel),
+                    ("donor_store_relpath", sg_donor_rel),
+                    ("specembed_relpath", sg_se_rel),
+                    ("specembed_ckpt_sha256", sg_se_sha),
+                )
+                if not (isinstance(val, str) and val.strip())
+            ]
+            if missing_sg or len(str(sg_se_sha).strip()) != 64:
+                raise ValueError(
+                    f"Incomplete specgen_v4 header in casmi-v10-release.json "
+                    f"(missing/invalid required field(s): {missing_sg or ['specembed_ckpt_sha256']})"
+                )
             cmd.extend(
                 [
-                    "--specgen-v4-ckpt", str(v10_local / sg_cfg["ckpt_relpath"]),
-                    "--specgen-v4-donor-store", str(v10_local / sg_cfg["donor_store_relpath"]),
+                    "--specgen-v4-ckpt", str(v10_local / str(sg_ckpt_rel)),
+                    "--specgen-v4-donor-store", str(v10_local / str(sg_donor_rel)),
+                    "--specgen-v4-specembed-ckpt", str(v10_local / str(sg_se_rel)),
                     "--specgen-v4-c3-gate-frac", str(sg_cfg.get("c3_gate_frac", 0.25)),
                     "--specgen-v4-k-written", str(sg_cfg.get("k_written_with_db", 16)),
                     "--specgen-v4-k-written-empty-db", str(sg_cfg.get("k_written_empty_db", 48)),
@@ -1305,8 +1327,6 @@ def run_v10_release_stage(
             )
             if sg_cfg.get("trunk_relpath"):
                 cmd.extend(["--specgen-v4-trunk-ckpt", str(v10_local / sg_cfg["trunk_relpath"])])
-            if sg_cfg.get("specembed_relpath"):
-                cmd.extend(["--specgen-v4-specembed-ckpt", str(v10_local / sg_cfg["specembed_relpath"])])
             if not sg_cfg.get("drop_legacy_written_ungated", True):
                 cmd.append("--specgen-v4-keep-legacy-ungated")
 

@@ -27,7 +27,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from casmi.v10_native.specgen_serve import validate_specgen_specembed_compatibility
+from casmi.analogs_embed import validate_specembed_index_compatibility
+from casmi.v10_native.specgen_serve import (
+    inspect_specembed_checkpoint_meta,
+    validate_specgen_specembed_compatibility,
+)
 from casmi.writer.specgen_v4 import SPECGEN_DONOR_STORE_INFER_FILES
 
 ROOT = Path("/home/marvin/Documents/repositories/casmi")
@@ -310,6 +314,7 @@ def stage_v10_dataset(
                 ("specembed_ckpt", specembed_ckpt),
                 ("specembed_index/embeddings.npy", specembed_index_dir / "embeddings.npy"),
                 ("specembed_index/keys.parquet", specembed_index_dir / "keys.parquet"),
+                ("specembed_index/meta.json", specembed_index_dir / "meta.json"),
             ]
         )
     if e2e_ckpt is not None:
@@ -357,6 +362,12 @@ def stage_v10_dataset(
             raise ValueError(
                 "Both specgen_v4_ckpt and specgen_v4_donor_store must be set together (or both None to disable SpecGen v4)"
             )
+        fh_chk_sg = formula_head or {}
+        if not bool(fh_chk_sg.get("enabled", False)):
+            raise ValueError(
+                "SpecGen v4 requires FormulaHead enabled (--formula-head / formula_head.enabled=True) "
+                "for blind formula prediction!"
+            )
         req_checks.append(("specgen_v4_ckpt", specgen_v4_ckpt))
         if specgen_v4_trunk_ckpt is not None:
             req_checks.append(("specgen_v4_trunk_ckpt", specgen_v4_trunk_ckpt))
@@ -374,6 +385,10 @@ def stage_v10_dataset(
     for fname in LIBRARY_STORE_FILES:
         if not (library_gnps_dir / "spectra_store" / fname).is_file():
             raise FileNotFoundError(f"Missing library_gnps/spectra_store/{fname}")
+
+    if use_specembed:
+        assert specembed_ckpt is not None and specembed_index_dir is not None
+        validate_specembed_index_compatibility(specembed_index_dir, se_ckpt_path=specembed_ckpt)
 
     sg_se_verified: dict[str, object] | None = None
     if use_specgen_v4:
@@ -720,6 +735,45 @@ def stage_v10_dataset(
     return summary
 
 
+def resolve_specembed_pair(
+    root: Path,
+    *,
+    use_specembed: bool,
+    specembed_v2: bool,
+    specembed_ckpt: Path | None,
+    specembed_index: Path | None,
+) -> tuple[Path | None, Path | None]:
+    """Resolve `(specembed_ckpt, specembed_index)` using encoder metadata so an explicit v2 checkpoint
+    without `--specembed-v2` NEVER silently selects the v1 index (P1-B2).
+    """
+    want = bool(use_specembed or specembed_v2 or specembed_ckpt is not None or specembed_index is not None)
+    if not want:
+        return None, None
+    ckpt = specembed_ckpt or (
+        root / ("runs/analogs/specembed_ann_v2/best.pt" if specembed_v2 else "runs/analogs/specembed_ann_v1/best.pt")
+    )
+    if specembed_index is not None:
+        return ckpt, specembed_index
+    use_v2_idx = bool(specembed_v2)
+    if specembed_ckpt is not None and Path(specembed_ckpt).is_file():
+        ck_meta = inspect_specembed_checkpoint_meta(Path(specembed_ckpt))
+        arch = str(ck_meta.get("arch", "specembed_ann_v1"))
+        if arch == "specembed_ann_v2":
+            use_v2_idx = True
+        elif arch == "specembed_ann_v1":
+            use_v2_idx = False
+        else:
+            raise ValueError(
+                f"Cannot infer default SpecEmbed index for unknown checkpoint arch={arch!r}; pass --specembed-index explicitly"
+            )
+    idx = root / (
+        "data/cache/specembed_ann_v2_library_open_v2"
+        if use_v2_idx
+        else "data/cache/specembed_ann_v1_library_open_v2"
+    )
+    return ckpt, idx
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
@@ -842,21 +896,13 @@ def main() -> None:
             "SpecGen v4 donor store cannot be paired with default --use-specembed (ANN v1). "
             "Pass --specembed-v2 or an explicit --specgen-v4-specembed-ckpt!"
         )
-    if want_specembed:
-        specembed_ckpt: Path | None = args.specembed_ckpt or (
-            ROOT / ("runs/analogs/specembed_ann_v2/best.pt" if args.specembed_v2 else "runs/analogs/specembed_ann_v1/best.pt")
-        )
-        specembed_index: Path | None = args.specembed_index or (
-            ROOT
-            / (
-                "data/cache/specembed_ann_v2_library_open_v2"
-                if args.specembed_v2
-                else "data/cache/specembed_ann_v1_library_open_v2"
-            )
-        )
-    else:
-        specembed_ckpt = None
-        specembed_index = None
+    specembed_ckpt, specembed_index = resolve_specembed_pair(
+        ROOT,
+        use_specembed=bool(args.use_specembed),
+        specembed_v2=bool(args.specembed_v2),
+        specembed_ckpt=args.specembed_ckpt,
+        specembed_index=args.specembed_index,
+    )
 
     ckpts: list[tuple[str, Path]] = []
     for item in args.specuni_ckpt:

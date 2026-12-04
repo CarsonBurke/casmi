@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,10 @@ from casmi.v8_unify.common_key import (
     score_common_key_bundle,
 )
 from casmi.v8_unify.decision import Arm1WithinFormulaModel, PurePhysicsModel
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 
 def _synthetic_w1_owners_and_meta() -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -175,7 +180,7 @@ def test_dedupe_to_common_keys_merges_routes_and_rejects_pc_sids() -> None:
         "specuni_norag": [0.4, 0.9, 0.7, 0.3],
         "w_rank": [10.0, 2.0, 5.0, 3.0],
     })
-    km_in = {"CCN": "KEY_C_REAL"}
+    km_in = {"CCO": "KEY_A", "CCC": "KEY_B", "CCN": "KEY_C_REAL"}
     merged, _ = dedupe_to_common_keys(df, key_map=km_in, workers=1)
     assert merged.height == 3
     assert not merged.select("qid", "metric_key").is_duplicated().any()
@@ -435,13 +440,510 @@ def test_conformal_novelty_and_common_key_bundle_roundtrip(tmp_path: Path) -> No
     slots_no_hyp = slots.filter((pl.col("qid") == 1) & pl.col("member"))
     _, sc_nh, qp_nh, diag_nh, _ = score_common_key_bundle(slots_no_hyp, loaded, sf_w, query_meta=meta, key_map=km, k=5, workers=1)
     assert np.isfinite(sc_nh).all() and diag_nh["nan_count"] == 0
-    assert float(qp_nh["pi_slate"][0]) < 1e-5
+    assert float(qp_nh.filter(pl.col("qid") == 1)["pi_slate"][0]) < 1e-5
 
     slots_no_mem = slots.filter((pl.col("qid") == 3) & (~pl.col("member")))
     _, sc_nm, qp_nm, diag_nm, _ = score_common_key_bundle(slots_no_mem, loaded, sf_w, query_meta=meta, key_map=km, k=5, workers=1)
     assert np.isfinite(sc_nm).all() and diag_nm["nan_count"] == 0
-    assert float(qp_nm["pi_slate"][0]) > 1.0 - 1e-5
+    assert float(qp_nm.filter(pl.col("qid") == 3)["pi_slate"][0]) > 1.0 - 1e-5
 
-    # Empty input safety
-    top_e, sc_e, qp_e, diag_e, _ = score_common_key_bundle(slots.head(0), loaded, sf_w, query_meta=meta, key_map=km, k=5, workers=1)
+    # Empty input safety: query_meta=None -> empty q_pred; query_meta=meta -> preserves empty-slate queries with p_outside=1.0
+    top_e, sc_e, qp_e, diag_e, _ = score_common_key_bundle(slots.head(0), loaded, sf_w, query_meta=None, key_map=km, k=5, workers=1)
     assert top_e.is_empty() and len(sc_e) == 0 and qp_e.is_empty() and diag_e["nan_count"] == 0
+    top_em, sc_em, qp_em, diag_em, _ = score_common_key_bundle(slots.head(0), loaded, sf_w, query_meta=meta, key_map=km, k=5, workers=1)
+    assert top_em.is_empty() and len(sc_em) == 0 and qp_em.height == meta.height and diag_em["nan_count"] == 0
+    assert np.allclose(qp_em["p_outside_slate"].to_numpy(), 1.0, atol=1e-12)
+
+
+# ---- Codex-Retainer Group A Regression Tests (P1-A1..P1-A2, P2-A1..P2-A6) ----
+
+
+def _make_fitted_commonkey_bundle() -> tuple[CommonKeyBundle, slotfill.Weights, pl.DataFrame, pl.DataFrame, pl.DataFrame, np.ndarray, dict[str, str]]:
+    slots, owners, meta, truth_mask, km = _synthetic_slot_table(n_q=36)
+    common_df, km = dedupe_to_common_keys(slots, key_map=km, workers=1)
+    phys = PurePhysicsModel(
+        engine_cols=("specuni_eff", "e2e_score", "tc_v3_rag_eff", "fwd_v11_family"),
+        weights=(0.25, 0.25, 0.10, 0.40),
+        w_su_inv_ortho=0.05,
+        align_partial_coverage=True,
+    )
+    sf_w = slotfill.Weights.of(
+        "test",
+        ("s_gap", "f0_gap", "a_gap"),
+        np.array([0.8, 0.5, 0.3]),
+        np.zeros(3),
+        np.ones(3),
+        1.0,
+        {},
+    )
+    arm1 = Arm1WithinFormulaModel(
+        w_c2_lo=0.25,
+        w_c2_hi=1.20,
+        alpha_q=0.9,
+        w_s2_gap_z=0.5,
+        gate_bias=0.0,
+        gate_weights=(0.2, 0.2, 0.2, 0.2),
+        w_phys=0.30,
+        w_w5=0.0,
+        extra_plugin_cols=("c1_prob",),
+        extra_plugin_weights=(0.2,),
+        physics_model=phys,
+        cross_formula_member=False,
+        additive_phys=True,
+        score_written_hyp_phys=True,
+        null_safe_f0=True,
+        hyp_phys_weight=0.80,
+    )
+    nov, post = CommonKeyPosteriorModel.fit(
+        common_df, truth_mask, owners, arm1, sf_w, query_meta=meta, protocol_meta=meta, c3_slate_prior=0.12
+    )
+    bundle = CommonKeyBundle(
+        version="test-v12-sweep1",
+        pure_physics=phys,
+        arm1_within_formula=arm1,
+        novelty_model=nov,
+        common_key_posterior=post,
+        slot_fill_weights_rel="test",
+    )
+    return bundle, sf_w, slots, owners, meta, truth_mask, km
+
+
+def test_p1_a1_commonkey_native_kaggle_slate_and_slot_fill_join_preserves_null_s2() -> None:
+    """P1-A1: CommonKey must score default native Kaggle slates (stripped s2/s, live phys_* cols)
+    AND join scored_slate onto full_slots while preserving genuine rescue s2=NULL rows cleanly."""
+    from casmi.v8_unify.common_key import score_common_key_on_slot_fill
+    from casmi.v8_unify.decision import prepare_slot_fill_with_scored_slate
+    from casmi.v10_native.serve import sanitize_v10_slots
+
+    bundle, sf_w, slots, _, meta, _, km = _make_fitted_commonkey_bundle()
+
+    # 1. Default native Kaggle slate: sanitize_v10_slots(keep_s2=False) strips s2 & s,
+    #    and live engines emit phys_* column names (phys_e2e_tta, phys_tc_tta_norag, phys_fwd40_bilat, phys_fwd45_tta).
+    q1 = slots.filter(pl.col("qid") == 1)
+    native = sanitize_v10_slots(q1, keep_s2=False).drop(
+        ["tc_v3_rag", "tc_v3_norag", "fwd5_bilat", "fwd45_tta_ll", "fwd45_stock_ll"], strict=False
+    ).with_columns(
+        pl.Series("phys_e2e_tta", q1["e2e_score"].to_numpy()),
+        pl.Series("phys_tc_v3_rag", q1["tc_v3_rag"].to_numpy()),
+        pl.Series("phys_tc_tta_norag", q1["tc_v3_norag"].to_numpy()),
+        pl.Series("phys_fwd40_bilat", q1["fwd5_bilat"].to_numpy()),
+        pl.Series("phys_fwd45_tta", q1["fwd45_tta_ll"].to_numpy()),
+    )
+    assert "s2" not in native.columns and "s" not in native.columns
+    top_nat, sc_nat, qp_nat, diag_nat, _ = score_common_key_bundle(
+        native, bundle, sf_w, query_meta=meta.filter(pl.col("qid") == 1), key_map=km, k=5, workers=1
+    )
+    assert top_nat.height == 1 and len(top_nat["smiles"][0]) == 5
+    assert np.isfinite(sc_nat).all() and diag_nat["nan_count"] == 0 and diag_nat["dup_metric_key_qids"] == 0
+    assert float(qp_nat["p_absent"][0]) > 0.0
+
+    # 2. Full slot_fill + live scored_slate join with a FormulaHead-rescued DB row (absent from full_slots -> s2=NULL)
+    full_slots_q1 = q1.drop(
+        ["specuni_rag", "specuni_norag", "specuni_fwd", "e2e_score", "tc_v3_rag", "tc_v3_norag", "fwd5_bilat", "fwd45_tta_ll", "fwd45_stock_ll"]
+    )
+    rescue_row = pl.DataFrame({
+        "qid": [1],
+        "ik14": ["RESCUE_DB_0001"],
+        "smiles": ["c1ccccc1O"],
+        "formula": ["C6H6O"],
+        "member": [True],
+        "written": [False],
+        "generated": [False],
+        "hyp": [False],
+        "specuni_rag": [4.0],
+        "specuni_norag": [4.0],
+        "specuni_fwd": [3.8],
+        "phys_e2e_tta": [4.0],
+        "phys_tc_v3_rag": [4.0],
+        "phys_tc_tta_norag": [3.8],
+        "phys_fwd40_bilat": [4.0],
+        "phys_fwd45_tta": [-1.0],
+        "fh_logp": [-0.05],
+        "fh_prob": [0.95],
+        "c1_prob": [0.05],
+    })
+    slate_q1 = pl.concat(
+        [
+            native.select(
+                "qid", "ik14", "smiles", "formula", "member", "written", "generated", "hyp",
+                "specuni_rag", "specuni_norag", "specuni_fwd",
+                "phys_e2e_tta", "phys_tc_v3_rag", "phys_tc_tta_norag", "phys_fwd40_bilat", "phys_fwd45_tta",
+                "fh_logp", pl.lit(0.5).alias("fh_prob"), "c1_prob",
+            ),
+            rescue_row,
+        ],
+        how="vertical_relaxed",
+    )
+    prep_work, _, _, n_resc_prep, _ = prepare_slot_fill_with_scored_slate(
+        full_slots_q1,
+        slate_q1,
+        pure_physics=bundle.pure_physics,
+        key_map=km,
+        workers=1,
+        strict_required_engines=True,
+    )
+    assert n_resc_prep == 1
+    assert prep_work.filter(pl.col("smiles") == "c1ccccc1O")["s2"][0] is None
+    assert prep_work.filter(pl.col("smiles") == "CCO")["s2"][0] is not None
+
+    top_sf, sc_sf, _, diag_sf, _ = score_common_key_on_slot_fill(
+        full_slots_q1,
+        slate_q1,
+        bundle,
+        sf_w,
+        query_meta=meta.filter(pl.col("qid") == 1),
+        key_map=km,
+        k=10,
+        workers=1,
+        strict_required_engines=True,
+    )
+    assert diag_sf["rescued_rows_included"] == 1
+    assert diag_sf["dup_metric_key_qids"] == 0 and diag_sf["nan_count"] == 0
+    assert np.isfinite(sc_sf).all()
+    assert "c1ccccc1O" in top_sf["smiles"][0].to_list()
+
+    # 3. Native slate with ONLY live phys_* columns (no release/s2/s) ranks higher physics #1 (never collapses to ik14)
+    phys_only = pl.DataFrame({
+        "qid": [1, 1],
+        "ik14": ["AAA_LOW", "ZZZ_HIGH"],
+        "smiles": ["CCO", "c1ccccc1O"],
+        "formula": ["C2H6O", "C6H6O"],
+        "member": [True, True],
+        "written": [False, False],
+        "phys_e2e_tta": [0.1, 5.0],
+        "phys_tc_v3_rag": [0.1, 5.0],
+        "phys_fwd40_bilat": [0.1, 5.0],
+        "phys_fwd45_tta": [-5.0, -0.1],
+    })
+    top_po, sc_po, _, diag_po, _ = score_common_key_bundle(
+        phys_only, bundle, sf_w, query_meta=meta.filter(pl.col("qid") == 1), key_map={}, k=5, workers=1
+    )
+    assert np.isfinite(sc_po).all() and diag_po["nan_count"] == 0
+    assert top_po["smiles"][0][0] == "c1ccccc1O"
+
+
+def test_p1_a2_fit_eval_refuses_export_when_no_arm_passes_gates(tmp_path: Path) -> None:
+    """P1-A2: fit_eval_v12_commonkey must raise and NEVER overwrite bundle_out when NO arm passes all gates."""
+    from scripts.v12_commonkey.fit_eval_v12_commonkey import _select_and_export_winner
+
+    bundle, *_ = _make_fitted_commonkey_bundle()
+    out_p = tmp_path / "existing_bundle.json"
+    sentinel = '{"sentinel": "must_not_overwrite"}\n'
+    out_p.write_text(sentinel)
+
+    failing_results = {
+        "arm_sg_fail": {
+            "scalars": {"bmg": 0.90, "h1": 0.70, "np500": 0.90},
+            "kill_gates": {
+                "beat_v11_bmg": True,
+                "h1_ge_0610": True,
+                "np500_ge_0845": True,
+                "w1_c2_ge_0855": True,
+                "w1_c3_np_ge_0740": True,
+                "w1_c1_ge_0820": True,
+                "swapguard_pass": False,
+                "h1_pi_gt50_cut_50pct": True,
+                "ALL_PASS": False,
+            },
+        },
+        "arm_h1_fail": {
+            "scalars": {"bmg": 0.88, "h1": 0.6099, "np500": 0.90},
+            "kill_gates": {
+                "beat_v11_bmg": True,
+                "h1_ge_0610": False,
+                "np500_ge_0845": True,
+                "w1_c2_ge_0855": True,
+                "w1_c3_np_ge_0740": True,
+                "w1_c1_ge_0820": True,
+                "swapguard_pass": True,
+                "h1_pi_gt50_cut_50pct": True,
+                "ALL_PASS": False,
+            },
+        },
+    }
+    with pytest.raises(RuntimeError, match="NO arm passed"):
+        _select_and_export_winner(failing_results, {"arm_sg_fail": bundle, "arm_h1_fail": bundle}, out_p)
+    assert out_p.read_text() == sentinel
+
+
+def test_p2_a1_dedupe_resolves_canonical_metric_key_and_is_order_independent() -> None:
+    """P2-A1: Resolve canonical metric_key BEFORE dedup even when stale/raw metric_key is present,
+    and select representatives deterministically via (route_prio, release/score desc, s2 desc nulls_last, ik14 asc, smiles asc)."""
+    # Real keto-enol tautomer pair: CC(=O)C and CC(O)=C share canonical metric_key CSCPPACGZOOCGX
+    df_taut = pl.DataFrame({
+        "qid": [1, 1],
+        "ik14": ["CSCPPACGZOOCGX", "NARVIWMVBMUEOG"],
+        "smiles": ["CC(=O)C", "CC(O)=C"],
+        "metric_key": ["CSCPPACGZOOCGX", "NARVIWMVBMUEOG"],  # Non-tilde stale raw ik14!
+        "member": [True, False],
+        "written": [False, True],
+        "release": [1.0, 2.0],
+        "s2": [0.8, 0.9],
+        "specuni_norag": [0.4, 0.9],
+    })
+    merged_t, _ = dedupe_to_common_keys(df_taut, key_map={}, workers=1)
+    assert merged_t.height == 1
+    assert merged_t["metric_key"][0] == "CSCPPACGZOOCGX"
+    assert bool(merged_t["is_member"][0]) and bool(merged_t["is_written"][0])
+    assert int(merged_t["n_routes_merged"][0]) == 2
+    assert np.isclose(float(merged_t["specuni_norag"][0]), 0.9)
+
+    # Permutation invariance with tied release/route_prio broken by s2 desc nulls_last, ik14 asc, smiles asc
+    df_tie = pl.DataFrame({
+        "qid": [1, 1, 1, 1],
+        "ik14": ["SAMEIK14", "SAMEIK14", "SAMEIK14", "SAMEIK14"],
+        "smiles": ["C[C@H](O)F", "C[C@@H](O)F", "CC(O)F", "C[C@H](O)F"],
+        "member": [True, True, True, True],
+        "written": [False, False, False, False],
+        "release": [1.0, 1.0, 1.0, 1.0],
+        "score": [2.0, 2.0, 2.0, 2.0],
+        "s2": [None, 0.5, 0.5, 0.2],
+    })
+    km_same = {s: "SHARED_MK_0001" for s in df_tie["smiles"].to_list()}
+    m_fwd, _ = dedupe_to_common_keys(df_tie, key_map=km_same, workers=1)
+    m_rev, _ = dedupe_to_common_keys(df_tie.reverse(), key_map=km_same, workers=1)
+    assert m_fwd.equals(m_rev)
+    # Highest finite s2 (0.5), then smiles asc ("CC(O)F" < "C[C@@H](O)F")!
+    assert m_fwd["smiles"][0] == "CC(O)F"
+    assert np.isclose(float(m_fwd["s2"][0]), 0.5)
+
+
+def test_p2_a2_null_route_flags_and_query_meta_only_empty_slates() -> None:
+    """P2-A2: Normalize null route flags on BOTH duplicate & no-duplicate paths, and preserve query_meta-only empty slates."""
+    df_nodup = pl.DataFrame({
+        "qid": [1, 1],
+        "ik14": ["K1", "K2"],
+        "smiles": ["CCO", "CCC"],
+        "member": [True, None],
+        "written": [None, None],
+        "hyp": [None, None],
+        "generated": [None, None],
+        "release": [1.0, 0.5],
+    })
+    m_nd, _ = dedupe_to_common_keys(df_nodup, key_map={"CCO": "MK1", "CCC": "MK2"}, workers=1)
+    for c in ("written", "member", "hyp", "generated", "is_member", "is_edit", "is_written"):
+        assert m_nd[c].null_count() == 0
+    assert m_nd["member"].to_list() == [True, False]
+    assert m_nd["written"].to_list() == [False, False]
+    assert m_nd["hyp"].to_list() == [False, True]
+
+    # Duplicate path also normalizes null flags
+    df_dup = pl.concat([df_nodup, df_nodup.head(1).with_columns(pl.lit(None, dtype=pl.Boolean).alias("member"))])
+    m_d, _ = dedupe_to_common_keys(df_dup, key_map={"CCO": "MK1", "CCC": "MK2"}, workers=1)
+    for c in ("written", "member", "hyp", "generated", "is_member", "is_edit", "is_written"):
+        assert m_d[c].null_count() == 0
+
+    # Query present ONLY in query_meta (empty slate) -> preserved with p_outside_slate == 1.0
+    bundle, sf_w, slots, _, meta, _, km = _make_fitted_commonkey_bundle()
+    q1_slots = slots.filter(pl.col("qid") == 1)
+    meta_with_empty = pl.concat([
+        meta.filter(pl.col("qid") == 1),
+        pl.DataFrame({"qid": [999], "pool": ["np"], "cls": ["C3"], "has_ce": [True], "query_mass": [410.0], "median_peaks": [35.0], "scans": [2.0]}),
+    ])
+    _, _, qp, _, _ = score_common_key_bundle(q1_slots, bundle, sf_w, query_meta=meta_with_empty, key_map=km, k=5, workers=1)
+    assert set(qp["qid"].to_list()) == {1, 999}
+    empty_row = qp.filter(pl.col("qid") == 999)
+    assert float(empty_row["n_members"][0]) == 0.0
+    assert float(empty_row["n_hyps"][0]) == 0.0
+    assert np.isclose(float(empty_row["p_outside_slate"][0]), 1.0, atol=1e-12)
+
+
+def test_p2_a3_posterior_mass_normalization_strictly_sums_to_one_above_k_norm() -> None:
+    """P2-A3: Route probabilities and total posterior mass must sum strictly to 1.0 even when n_m, n_h > k_norm=25."""
+    from casmi.v8_unify.common_key import _normalized_route_logp
+
+    n_m, n_h = 40, 35
+    qids = np.ones(n_m + n_h, dtype=np.int64)
+    is_m = np.array([True] * n_m + [False] * n_h)
+    is_h = ~is_m
+    ut = np.linspace(0.0, -3.0, n_m + n_h)
+    rk_m = np.concatenate([np.arange(1, n_m + 1), np.full(n_h, 9999)])
+    rk_h = np.concatenate([np.full(n_m, 9999), np.arange(1, n_h + 1)])
+    lr_m = np.log(np.maximum(rk_m, 1))
+    lr_h = np.log(np.maximum(rk_h, 1))
+
+    lp_m = _normalized_route_logp(qids, is_m, ut, lr_m, rk_m, tau=1.0, gamma=0.4, k_norm=25)
+    lp_h = _normalized_route_logp(qids, is_h, ut, lr_h, rk_h, tau=1.0, gamma=0.8, k_norm=25)
+    assert np.isclose(float(np.exp(lp_m[is_m]).sum()), 1.0, atol=1e-12)
+    assert np.isclose(float(np.exp(lp_h[is_h]).sum()), 1.0, atol=1e-12)
+
+    # End-to-end Law of Total Probability sum == 1.0 with > 25 rows per route!
+    bundle, sf_w, slots, _, meta, _, _ = _make_fitted_commonkey_bundle()
+    base_m = slots.filter((pl.col("qid") == 1) & pl.col("member")).head(1)
+    base_h = slots.filter((pl.col("qid") == 1) & (~pl.col("member"))).head(1)
+    big_rows = []
+    km_big: dict[str, str] = {}
+    for i in range(35):
+        sm = f"C{'C' * (i % 10 + 1)}O"
+        mk = f"BIG_M_{i:03d}"
+        km_big[f"{sm}_{i}"] = mk
+        big_rows.append(base_m.with_columns(pl.lit(f"IK_M_{i:03d}").alias("ik14"), pl.lit(mk).alias("metric_key"), pl.lit(sm).alias("smiles"), pl.lit(float(5.0 - 0.1 * i)).alias("release")))
+    for j in range(30):
+        sm = f"N{'C' * (j % 10 + 1)}O"
+        mk = f"BIG_H_{j:03d}"
+        big_rows.append(base_h.with_columns(pl.lit(f"IK_H_{j:03d}").alias("ik14"), pl.lit(mk).alias("metric_key"), pl.lit(sm).alias("smiles"), pl.lit(float(3.0 - 0.1 * j)).alias("release")))
+    # Use unique fake smiles in key_map so all 65 rows stay distinct after dedup
+    big_df = pl.concat(big_rows).with_columns(
+        pl.concat_str([pl.lit("SM_"), pl.col("metric_key")]).alias("smiles")
+    )
+    km_uniq = {f"SM_{mk}": mk for mk in big_df["metric_key"].to_list()}
+    _, sc_big, qp_big, _, _ = score_common_key_bundle(
+        big_df, bundle, sf_w, query_meta=meta.filter(pl.col("qid") == 1), key_map=km_uniq, k=25, workers=1
+    )
+    total_mass = float(np.exp(sc_big).sum()) + float(qp_big["p_outside_slate"][0])
+    assert np.isclose(total_mass, 1.0, atol=1e-6), f"Posterior mass violated Law of Total Probability: {total_mass}"
+
+
+def test_p2_a4_novelty_route_fit_excludes_c2_owner_events() -> None:
+    """P2-A4: Novelty-route conditional fit must filter by owner event (cls == 'C3') so C2 truths NEVER train (tau_h, gamma_h)."""
+    from casmi.v8_unify.common_key import _fit_conditional_route
+
+    # 4 queries: q=1,2 are C2 (DB-present); q=3,4 are C3 (true absent)
+    owners = pl.DataFrame({
+        "qid": [1, 2, 3, 4],
+        "pool": ["np", "pub", "np", "pub"],
+        "cls": ["C2", "C2", "C3", "C3"],
+        "family": ["f1", "f2", "f3", "f4"],
+    })
+    # For C3 (q=3,4): rank 1 is truth (ut_h=0.0, rk_h=1), rank 2 is decoy (ut_h=-2.0, rk_h=2).
+    # For C2 (q=1,2): truth is at rank 2 (ut_h=-4.0, rk_h=2) on hypothesis route (adversarial!).
+    qid = np.array([1, 1, 2, 2, 3, 3, 4, 4], dtype=np.int64)
+    truth = np.array([False, True, False, True, True, False, True, False], dtype=bool)
+    ut_h = np.array([0.0, -4.0, 0.0, -4.0, 0.0, -2.0, 0.0, -2.0], dtype=np.float64)
+    rk_h = np.array([1, 2, 1, 2, 1, 2, 1, 2], dtype=np.int32)
+    lr_h = np.log(rk_h.astype(np.float64))
+
+    rdict_with_c2_h = {
+        "qid": qid,
+        "is_m": np.array([True, True, True, True, False, False, False, False]),
+        "is_h": np.ones(8, dtype=bool),  # C2 rows ALSO eligible on hypothesis route!
+        "ut_m": ut_h,
+        "lr_m": lr_h,
+        "rk_m": rk_h,
+        "ut_h": ut_h,
+        "lr_h": lr_h,
+        "rk_h": rk_h,
+    }
+    rdict_c3_only_h = {
+        **rdict_with_c2_h,
+        "is_h": np.array([False, False, False, False, True, True, True, True]),
+    }
+    tau_a, gamma_a = _fit_conditional_route(rdict_with_c2_h, truth, owners, is_member_route=False)
+    tau_b, gamma_b = _fit_conditional_route(rdict_c3_only_h, truth, owners, is_member_route=False)
+    assert np.isclose(tau_a, tau_b, atol=1e-12)
+    assert np.isclose(gamma_a, gamma_b, atol=1e-12)
+
+
+def test_p2_a5_conformal_novelty_ties_and_heldout_family_residuals() -> None:
+    """P2-A5: Ties count in conformal upper tail (>=) and held-out family residuals are used during fit."""
+    from casmi.v8_unify.common_key import ConformalCalibrator
+
+    # 1. Exact tie test: all calibration quantiles == 0.0, test point z == 0.0 -> p_val == 1.0 (NOT ~0.0098!)
+    cal = ConformalCalibrator(
+        col="best_su_norag",
+        sign=-1.0,
+        beta=(1.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        resid_sd=0.1,
+        calib_quantiles=tuple([0.0] * 101),
+    )
+    q_exact = pl.DataFrame({"qid": [1], "best_su_norag": [1.0], "query_mass": [300.0], "median_peaks": [30.0], "scans": [2.0], "n_members": [10.0], "n_formulas": [2.0]})
+    X_ctx = np.array([[1.0, np.log(300.0), np.log1p(30.0), np.log1p(2.0), np.log1p(10.0), np.log1p(2.0)]])
+    z, cdf = cal.transform(q_exact, X_ctx)
+    p_val = 1.0 - float(cdf[0])
+    assert np.isclose(float(z[0]), 0.0, atol=1e-12)
+    assert np.isclose(p_val, 1.0, atol=1e-12), f"Exact match got anomalous conformal p_val={p_val}"
+
+    # 2. Held-out family residual calibration test: constant exact C2 signal -> held-out exact match gets p_val == 1.0
+    owners = pl.DataFrame({
+        "qid": list(range(1, 31)),
+        "pool": ["np"] * 15 + ["pub"] * 15,
+        "cls": ["C2"] * 24 + ["C3"] * 6,
+        "family": [f"fam_{i // 3}" for i in range(30)],
+    })
+    q_nov = pl.DataFrame({
+        "qid": list(range(1, 31)),
+        "best_su_norag": [0.8] * 24 + [0.1] * 6,
+        "query_mass": [300.0 + i for i in range(30)],
+        "median_peaks": [40.0] * 30,
+        "scans": [3.0] * 30,
+        "n_members": [20.0] * 30,
+        "n_formulas": [4.0] * 30,
+    })
+    nov = ConformalNoveltyModel.fit(
+        q_nov,
+        owners,
+        signals=(("best_su_norag", -1.0),),
+        feature_names=("conf_best_su_norag",),
+    )
+    f_out = nov.featurize(q_nov.filter(pl.col("qid") == 1))
+    assert float(f_out["conf_p_best_su_norag"][0]) > 0.5, f"Exact match got too-small p={f_out['conf_p_best_su_norag'][0]}"
+
+
+def test_p2_a6_board_gate_poststrat_bootstrap_and_full_precision_gates() -> None:
+    """P2-A6: Reapply fixed board cell weights on EVERY bootstrap draw (zero pool/CE mixture drift)
+    and use full-precision floats for kill-gate comparisons."""
+    from scripts.v12_commonkey.fit_eval_v12_commonkey import _check_kill_gates
+
+    # 1. Zero mixture drift under family resampling when every (pool, cls, has_ce) subcell has constant delta
+    #    (different across pools/CE, zero variance within each subcell; 30 families per subcell so every draw hits all subcells)
+    rows, meta = [], []
+    base_vals, arm_vals = [], []
+    subcell_deltas = {
+        ("np", "C1", True): 0.01,
+        ("pub", "C1", True): 0.09,
+        ("pub", "C1", False): -0.05,
+        ("e180", "C2", True): -0.08,
+        ("np", "C2", True): 0.04,
+        ("pub", "C2", True): 0.12,
+        ("pub", "C2", False): -0.06,
+        ("e180", "C3", True): -0.10,
+        ("np", "C3", True): 0.07,
+        ("pub", "C3", True): 0.15,
+        ("pub", "C3", False): -0.04,
+    }
+    qid = 1
+    for (pool, cls, has_ce), delta in subcell_deltas.items():
+        for i in range(30):
+            rows.append({"qid": qid, "pool": pool, "cls": cls, "family": f"{pool}_{cls}_{int(has_ce)}_{i}"})
+            meta.append({"qid": qid, "pool": pool, "cls": cls, "has_ce": has_ce})
+            base_vals.append(0.5)
+            arm_vals.append(0.5 + delta)
+            qid += 1
+    owners = pl.DataFrame(rows)
+    meta_df = pl.DataFrame(meta)
+    w1_base = np.array(base_vals, dtype=np.float64)
+    w1_arm = np.array(arm_vals, dtype=np.float64)
+    h1_o = pl.DataFrame({"qid": list(range(1, 21)), "family": [f"h_{i}" for i in range(20)]})
+    np_o = pl.DataFrame({"qid": list(range(1, 21)), "family": [f"n_{i}" for i in range(20)]})
+    h1_b, h1_a = np.full(20, 0.5), np.full(20, 0.55)
+    np_b, np_a = np.full(20, 0.6), np.full(20, 0.63)
+
+    rep = evaluate_board_matched_gate(
+        w1_rr=w1_arm,
+        w1_owners=owners,
+        h1_rr=h1_a,
+        h1_owners=h1_o,
+        np500_rr=np_a,
+        np500_owners=np_o,
+        protocol_meta=meta_df,
+        baseline={"w1": w1_base, "h1": h1_b, "np500": np_b},
+        draws=200,
+    )
+    bmg_boot = rep["paired_vs_base"]["bmg"]
+    w1b_boot = rep["paired_vs_base"]["w1_board_weighted"]
+    assert abs(bmg_boot["ci95"][1] - bmg_boot["ci95"][0]) < 1e-12, f"Pool/CE mixture drifted in BMG bootstrap: {bmg_boot}"
+    assert abs(w1b_boot["ci95"][1] - w1b_boot["ci95"][0]) < 1e-12, f"Pool/CE mixture drifted in W1-board bootstrap: {w1b_boot}"
+
+    # 2. Full-precision gate decisions (no 5-decimal rounding distortion!)
+    sc_just_below = {
+        "bmg": 0.700003,
+        "h1": 0.609996,  # rounds to 0.61000 at 5 decimals, but strictly < 0.610!
+        "np500": 0.850,
+        "w1_c2": 0.860,
+        "w1_c3_np": 0.750,
+        "w1_c1": 0.825,
+    }
+    g = _check_kill_gates(sc_just_below, v11_bmg=0.700000, v8_w1_c1=0.825, sg={"gate_pass": True}, h1_pi_slate_gt50=0.05, v11_h1_pi_gt50=0.20)
+    assert g["beat_v11_bmg"] is True
+    assert g["h1_ge_0610"] is False
+    assert g["ALL_PASS"] is False

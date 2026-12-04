@@ -96,6 +96,50 @@ def load_w1_protocol_meta(data: Path) -> pl.DataFrame:
     return pl.read_parquet(p).with_columns(pl.col("qid").cast(pl.Int64))
 
 
+def _resolve_w1_has_ce(owners: pl.DataFrame, protocol_meta: pl.DataFrame | None = None) -> np.ndarray:
+    """Resolve boolean `has_ce` flag aligned to `owners` row order."""
+    n = owners.height
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+    work = owners.select(pl.col("qid").cast(pl.Int64))
+    if protocol_meta is not None and "has_ce" in protocol_meta.columns:
+        work = work.join(
+            protocol_meta.select(pl.col("qid").cast(pl.Int64), "has_ce").unique("qid"),
+            on="qid",
+            how="left",
+            maintain_order="left",
+        ).with_columns(pl.col("has_ce").fill_null(True))
+        return work["has_ce"].to_numpy().astype(bool)
+    return np.ones(n, dtype=bool)
+
+
+def _board_subcell_specs(
+    pools: np.ndarray,
+    clss: np.ndarray,
+    has_ce: np.ndarray,
+    cfg: BoardGateConfig,
+) -> list[tuple[str, float, np.ndarray]]:
+    """Return active `(cls_name, target_mass, mask)` subcells honoring exact pool/class/CE targets."""
+    specs: list[tuple[str, float, np.ndarray]] = []
+    for (pool_name, cls_name), target_mass in cfg.cell_weights().items():
+        if target_mass <= 0.0:
+            continue
+        m = (pools == pool_name) & (clss == cls_name)
+        if not bool(m.any()):
+            continue
+        if pool_name == "pub":
+            m_ce = m & has_ce
+            m_no = m & (~has_ce)
+            if bool(m_ce.any()) and bool(m_no.any()):
+                specs.append((cls_name, float(target_mass * cfg.pub_ce_share), m_ce))
+                specs.append((cls_name, float(target_mass * (1.0 - cfg.pub_ce_share)), m_no))
+            else:
+                specs.append((cls_name, float(target_mass), m))
+        else:
+            specs.append((cls_name, float(target_mass), m))
+    return specs
+
+
 def compute_board_w1_weights(
     owners: pl.DataFrame,
     protocol_meta: pl.DataFrame | None = None,
@@ -112,42 +156,15 @@ def compute_board_w1_weights(
     if n == 0:
         return np.zeros(0, dtype=np.float64)
 
-    work = owners.select(pl.col("qid").cast(pl.Int64), "pool", "cls")
-    if protocol_meta is not None and "has_ce" in protocol_meta.columns:
-        work = work.join(
-            protocol_meta.select(pl.col("qid").cast(pl.Int64), "has_ce").unique("qid"),
-            on="qid",
-            how="left",
-            maintain_order="left",
-        ).with_columns(pl.col("has_ce").fill_null(True))
-    else:
-        work = work.with_columns(pl.lit(True).alias("has_ce"))
-
-    pools = work["pool"].to_numpy()
-    clss = work["cls"].to_numpy()
-    has_ce = work["has_ce"].to_numpy().astype(bool)
-    cell_w = cfg.cell_weights()
+    pools = owners["pool"].to_numpy()
+    clss = owners["cls"].to_numpy()
+    has_ce = _resolve_w1_has_ce(owners, protocol_meta)
     w = np.zeros(n, dtype=np.float64)
 
-    for (pool_name, cls_name), target_mass in cell_w.items():
-        if target_mass <= 0.0:
-            continue
-        m = (pools == pool_name) & (clss == cls_name)
-        cnt = int(m.sum())
-        if cnt == 0:
-            continue
-        if pool_name == "pub":
-            m_ce = m & has_ce
-            m_no = m & (~has_ce)
-            n_ce = int(m_ce.sum())
-            n_no = int(m_no.sum())
-            if n_ce > 0 and n_no > 0:
-                w[m_ce] = (target_mass * cfg.pub_ce_share) / n_ce
-                w[m_no] = (target_mass * (1.0 - cfg.pub_ce_share)) / n_no
-            else:
-                w[m] = target_mass / cnt
-        else:
-            w[m] = target_mass / cnt
+    for _, target_mass, mask in _board_subcell_specs(pools, clss, has_ce, cfg):
+        cnt = int(mask.sum())
+        if cnt > 0:
+            w[mask] = target_mass / cnt
 
     s = float(w.sum())
     if s <= 0.0:
@@ -160,6 +177,70 @@ def _weighted_mean(rr: np.ndarray, w: np.ndarray) -> float:
     if s <= 0.0:
         return float("nan")
     return float(np.dot(w, rr) / s)
+
+
+def _poststrat_w1_bootstrap_draws(
+    *,
+    w1_base: np.ndarray,
+    w1_arm: np.ndarray,
+    w1_codes: np.ndarray,
+    n_w1_fam: int,
+    w1_idx: np.ndarray,
+    w1_w: np.ndarray,
+    w1_cls: np.ndarray,
+    w1_pool: np.ndarray | None,
+    w1_has_ce: np.ndarray | None,
+    cfg: BoardGateConfig,
+) -> tuple[dict[str, tuple[float, float, np.ndarray]], tuple[float, float, np.ndarray]]:
+    """Reapply exact fixed board `(pool, cls, has_ce)` cell weights on EVERY bootstrap draw.
+
+    Prevents family resampling from drifting the target `e180`/`np`/`pub`/`has_ce` mixture.
+    Returns `(per_class_map, full_w1_board_tuple)` where each value is `(base_mean, arm_mean, d_boot)`.
+    """
+    draws = w1_idx.shape[0]
+    diff = np.asarray(w1_arm, dtype=np.float64) - np.asarray(w1_base, dtype=np.float64)
+    if w1_pool is not None:
+        has_ce = w1_has_ce if w1_has_ce is not None else np.ones(len(w1_cls), dtype=bool)
+        specs = _board_subcell_specs(w1_pool, w1_cls, has_ce, cfg)
+    else:
+        specs = []
+        for cls_name in ("C1", "C2", "C3"):
+            m = w1_cls == cls_name
+            if bool(m.any()):
+                specs.append((cls_name, float(w1_w[m].sum()), m))
+
+    cls_num: dict[str, np.ndarray] = {c: np.zeros(draws, dtype=np.float64) for c in ("C1", "C2", "C3")}
+    cls_den: dict[str, np.ndarray] = {c: np.zeros(draws, dtype=np.float64) for c in ("C1", "C2", "C3")}
+    all_num = np.zeros(draws, dtype=np.float64)
+    all_den = np.zeros(draws, dtype=np.float64)
+
+    for cls_name, target_mass, cell_mask in specs:
+        fc_cnt = np.bincount(w1_codes, weights=cell_mask.astype(np.float64), minlength=n_w1_fam)
+        fc_diff = np.bincount(w1_codes, weights=np.where(cell_mask, diff, 0.0), minlength=n_w1_fam)
+        draw_cnt = fc_cnt[w1_idx].sum(axis=1)
+        draw_diff = fc_diff[w1_idx].sum(axis=1)
+        present = draw_cnt > 0.0
+        draw_mean = np.where(present, draw_diff / np.maximum(draw_cnt, 1e-30), 0.0)
+        contrib_num = np.where(present, target_mass * draw_mean, 0.0)
+        contrib_den = np.where(present, target_mass, 0.0)
+        if cls_name in cls_num:
+            cls_num[cls_name] += contrib_num
+            cls_den[cls_name] += contrib_den
+        all_num += contrib_num
+        all_den += contrib_den
+
+    per_cls: dict[str, tuple[float, float, np.ndarray]] = {}
+    for cls_name in ("C1", "C2", "C3"):
+        wm = np.where(w1_cls == cls_name, w1_w, 0.0)
+        b_m = _weighted_mean(w1_base, wm)
+        a_m = _weighted_mean(w1_arm, wm)
+        d_c = np.where(cls_den[cls_name] > 0.0, cls_num[cls_name] / np.maximum(cls_den[cls_name], 1e-30), 0.0)
+        per_cls[cls_name] = (b_m, a_m, d_c)
+
+    b_all = _weighted_mean(w1_base, w1_w)
+    a_all = _weighted_mean(w1_arm, w1_w)
+    d_all = np.where(all_den > 0.0, all_num / np.maximum(all_den, 1e-30), 0.0)
+    return per_cls, (b_all, a_all, d_all)
 
 
 def _paired_composite_bootstrap(
@@ -176,10 +257,12 @@ def _paired_composite_bootstrap(
     np_arm: np.ndarray,
     np_fam: np.ndarray,
     cfg: BoardGateConfig,
+    w1_pool: np.ndarray | None = None,
+    w1_has_ce: np.ndarray | None = None,
     draws: int = 5000,
     seed: int = 20261203,
 ) -> dict[str, float | list[float]]:
-    """Exact paired 5,000-draw family-cluster bootstrap for the Board-Matched Composite Gate."""
+    """Exact paired 5,000-draw post-stratified family-cluster bootstrap for the Board-Matched Composite Gate."""
     rng = np.random.default_rng(seed)
 
     def _boot_panel(base_rr: np.ndarray, arm_rr: np.ndarray, fam: np.ndarray, weights: np.ndarray) -> tuple[float, float, np.ndarray]:
@@ -193,28 +276,27 @@ def _paired_composite_bootstrap(
         d_boot = fd[idx].sum(axis=1) / np.maximum(fw[idx].sum(axis=1), 1e-30)
         return b_m, a_m, d_boot
 
-    # Split W1 weights into C1, C2, C3 normalized conditional weights
-    m_c1 = w1_cls == "C1"
-    m_c2 = w1_cls == "C2"
-    m_c3 = w1_cls == "C3"
-
-    # Resample W1 families ONCE per draw so C1/C2/C3 stay coupled on shared families
+    # Resample W1 families ONCE per draw so C1/C2/C3 stay coupled on shared families,
+    # then reapply exact fixed board cell weights on EVERY bootstrap draw!
     _, w1_codes = np.unique(w1_fam, return_inverse=True)
     n_w1_fam = int(w1_codes.max()) + 1
     w1_idx = rng.integers(0, n_w1_fam, size=(draws, n_w1_fam))
 
-    def _w1_slice_boot(mask: np.ndarray) -> tuple[float, float, np.ndarray]:
-        wm = np.where(mask, w1_w, 0.0)
-        b_m = _weighted_mean(w1_base, wm)
-        a_m = _weighted_mean(w1_arm, wm)
-        fw = np.bincount(w1_codes, weights=wm, minlength=n_w1_fam)
-        fd = np.bincount(w1_codes, weights=wm * (w1_arm - w1_base), minlength=n_w1_fam)
-        d_boot = fd[w1_idx].sum(axis=1) / np.maximum(fw[w1_idx].sum(axis=1), 1e-30)
-        return b_m, a_m, d_boot
-
-    b_c1, a_c1, d_c1 = _w1_slice_boot(m_c1)
-    b_c2, a_c2, d_c2 = _w1_slice_boot(m_c2)
-    b_c3, a_c3, d_c3 = _w1_slice_boot(m_c3)
+    per_cls, _ = _poststrat_w1_bootstrap_draws(
+        w1_base=w1_base,
+        w1_arm=w1_arm,
+        w1_codes=w1_codes,
+        n_w1_fam=n_w1_fam,
+        w1_idx=w1_idx,
+        w1_w=w1_w,
+        w1_cls=w1_cls,
+        w1_pool=w1_pool,
+        w1_has_ce=w1_has_ce,
+        cfg=cfg,
+    )
+    b_c1, a_c1, d_c1 = per_cls["C1"]
+    b_c2, a_c2, d_c2 = per_cls["C2"]
+    b_c3, a_c3, d_c3 = per_cls["C3"]
 
     b_h1, a_h1, d_h1 = _boot_panel(h1_base, h1_arm, h1_fam, np.ones(len(h1_base), dtype=np.float64))
     b_np, a_np, d_np = _boot_panel(np_base, np_arm, np_fam, np.ones(len(np_base), dtype=np.float64))
@@ -229,11 +311,11 @@ def _paired_composite_bootstrap(
 
     lo, hi = np.quantile(d_bmg, [0.025, 0.975]).tolist()
     return {
-        "base": round(float(base_bmg), 5),
-        "arm": round(float(arm_bmg), 5),
-        "delta": round(float(arm_bmg - base_bmg), 5),
-        "ci95": [round(float(lo), 5), round(float(hi), 5)],
-        "p_better": round(float((d_bmg > 0.0).mean()), 4),
+        "base": float(base_bmg),
+        "arm": float(arm_bmg),
+        "delta": float(arm_bmg - base_bmg),
+        "ci95": [float(lo), float(hi)],
+        "p_better": float((d_bmg > 0.0).mean()),
     }
 
 
@@ -246,7 +328,7 @@ def compute_bmg_scalar(
     protocol_meta: pl.DataFrame | None = None,
     cfg: BoardGateConfig = DEFAULT_BOARD_CFG,
 ) -> dict[str, float]:
-    """Compute exact scalar Board-Matched Gate (`bmg`) and its decomposed components."""
+    """Compute exact full-precision scalar Board-Matched Gate (`bmg`) and its decomposed components."""
     w1_w = compute_board_w1_weights(w1_owners, protocol_meta, cfg=cfg)
     cls_arr = w1_owners["cls"].to_numpy()
     pool_arr = w1_owners["pool"].to_numpy()
@@ -255,7 +337,7 @@ def compute_bmg_scalar(
         return _weighted_mean(w1_rr, np.where(mask, w1_w, 0.0))
 
     def _safe_mean(arr: np.ndarray) -> float:
-        return round(float(np.mean(arr)), 5) if len(arr) > 0 else float("nan")
+        return float(np.mean(arr)) if len(arr) > 0 else float("nan")
 
     w1_c1_b = _cond(cls_arr == "C1")
     w1_c2_b = _cond(cls_arr == "C2")
@@ -274,12 +356,12 @@ def compute_bmg_scalar(
     m_envnp = pool_arr == "np"
 
     out = {
-        "bmg": round(bmg, 5),
-        "w1_board_weighted": round(w1_board, 5),
-        "w1_c1_board": round(w1_c1_b, 5),
-        "w1_c2_board": round(w1_c2_b, 5),
-        "w1_c3_board": round(w1_c3_b, 5),
-        "c2_composite": round(c2_comp, 5),
+        "bmg": float(bmg),
+        "w1_board_weighted": float(w1_board),
+        "w1_c1_board": float(w1_c1_b),
+        "w1_c2_board": float(w1_c2_b),
+        "w1_c3_board": float(w1_c3_b),
+        "c2_composite": float(c2_comp),
         "w1_all": _safe_mean(w1_rr),
         "w1_envnp": _safe_mean(w1_rr[m_envnp]),
         "w1_c1": _safe_mean(w1_rr[cls_arr == "C1"]),
@@ -289,12 +371,12 @@ def compute_bmg_scalar(
         "w1_c3_pub": _safe_mean(w1_rr[m_c3_pub]),
         "w1_c3_nppub": _safe_mean(w1_rr[m_c3_nppub]),
         "w1_c3_e180": _safe_mean(w1_rr[m_c3_e180]),
-        "h1": round(h1_m, 5),
-        "np500": round(np_m, 5),
+        "h1": float(h1_m),
+        "np500": float(np_m),
     }
     if "weight" in w1_owners.columns:
         bw = w1_owners["weight"].to_numpy().astype(np.float64)
-        out["w1_bw_legacy"] = round(_weighted_mean(w1_rr, bw), 5)
+        out["w1_bw_legacy"] = float(_weighted_mean(w1_rr, bw))
     return out
 
 
@@ -365,12 +447,32 @@ def evaluate_board_matched_gate(
         w1_fam = w1_owners["family"].to_numpy()
         w1_cls = w1_owners["cls"].to_numpy()
         w1_pool = w1_owners["pool"].to_numpy()
+        w1_has_ce = _resolve_w1_has_ce(w1_owners, protocol_meta)
         h1_fam = h1_owners["family"].to_numpy()
         np_fam = np500_owners["family"].to_numpy()
 
         b_w1 = baseline["w1"]
         b_h1 = baseline["h1"]
         b_np = baseline["np500"]
+
+        # Post-stratified W1 board-weighted bootstrap reusing exact fixed board cell weights per draw
+        rng_w1b = np.random.default_rng(1)
+        _, w1_codes = np.unique(w1_fam, return_inverse=True)
+        n_w1_fam = int(w1_codes.max()) + 1
+        w1b_idx = rng_w1b.integers(0, n_w1_fam, size=(draws, n_w1_fam))
+        _, (b_w1b, a_w1b, d_w1b) = _poststrat_w1_bootstrap_draws(
+            w1_base=b_w1,
+            w1_arm=w1_rr,
+            w1_codes=w1_codes,
+            n_w1_fam=n_w1_fam,
+            w1_idx=w1b_idx,
+            w1_w=w1_w,
+            w1_cls=w1_cls,
+            w1_pool=w1_pool,
+            w1_has_ce=w1_has_ce,
+            cfg=cfg,
+        )
+        lo_w1b, hi_w1b = np.quantile(d_w1b, [0.025, 0.975]).tolist()
 
         out["paired_vs_base"] = {
             "bmg": _paired_composite_bootstrap(
@@ -379,6 +481,8 @@ def evaluate_board_matched_gate(
                 w1_fam=w1_fam,
                 w1_w=w1_w,
                 w1_cls=w1_cls,
+                w1_pool=w1_pool,
+                w1_has_ce=w1_has_ce,
                 h1_base=b_h1,
                 h1_arm=h1_rr,
                 h1_fam=h1_fam,
@@ -388,7 +492,13 @@ def evaluate_board_matched_gate(
                 cfg=cfg,
                 draws=draws,
             ),
-            "w1_board_weighted": paired_family_bootstrap(b_w1, w1_rr, w1_fam, weights=w1_w, draws=draws, seed=1),
+            "w1_board_weighted": {
+                "base": float(b_w1b),
+                "arm": float(a_w1b),
+                "delta": float(a_w1b - b_w1b),
+                "ci95": [float(lo_w1b), float(hi_w1b)],
+                "p_better": float((d_w1b > 0.0).mean()),
+            },
             "w1_envnp": paired_family_bootstrap(
                 b_w1[w1_pool == "np"], w1_rr[w1_pool == "np"], w1_fam[w1_pool == "np"], draws=draws, seed=2
             ),

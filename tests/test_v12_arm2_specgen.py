@@ -269,8 +269,15 @@ def test_build_kaggle_v10_specgen_v4_opt_in_and_disabled_default(tmp_path: Path)
         else:
             (lib_dir / "spectra_store" / fn).write_bytes(b"x")
 
+    import hashlib
+
     donor_dir = tmp_path / "specgen_v4_donor_store_v4clean"
-    _create_dummy_donor_store(donor_dir, include_train_files=True)
+    sha_se = hashlib.file_digest(se_ckpt.open("rb"), "sha256").hexdigest()
+    _create_dummy_donor_store(
+        donor_dir,
+        include_train_files=True,
+        extra_meta={"se_arch": "specembed_ann_v2", "se_ckpt_sha256": sha_se},
+    )
 
     # 1. Default disabled -> exact v11 behavior
     out_off = tmp_path / "stage_off"
@@ -296,6 +303,7 @@ def test_build_kaggle_v10_specgen_v4_opt_in_and_disabled_default(tmp_path: Path)
         c1_ckpt=c1_ckpt,
         library_gnps_dir=lib_dir,
         out_dir=out_on,
+        formula_head={"enabled": True},
         specgen_v4_ckpt=sg_ckpt,
         specgen_v4_donor_store=donor_dir,
         specgen_v4_trunk_ckpt=su_ckpt,
@@ -791,6 +799,10 @@ def test_p1_3_specembed_v1_and_hash_mismatch_fail_fast(tmp_path: Path) -> None:
     se_idx.mkdir()
     np.save(se_idx / "embeddings.npy", np.zeros((1, 8), dtype=np.float16))
     pl.DataFrame({"key": ["K1"]}).write_parquet(se_idx / "keys.parquet")
+    sha_v1 = hashlib.file_digest(se_v1.open("rb"), "sha256").hexdigest()
+    (se_idx / "meta.json").write_text(
+        json.dumps({"model": {"arch": "specembed_ann_v1", "d_model": 8}, "dim": 8, "ckpt_digest": {"sha256": sha_v1}})
+    )
 
     # 1. Staging with ANN v1 fails fast BEFORE copying src/
     with pytest.raises(ValueError, match="architecture mismatch"):
@@ -803,6 +815,7 @@ def test_p1_3_specembed_v1_and_hash_mismatch_fail_fast(tmp_path: Path) -> None:
             specembed_index_dir=se_idx,
             library_gnps_dir=lib_dir,
             out_dir=tmp_path / "out_bad_v1",
+            formula_head={"enabled": True},
             specgen_v4_ckpt=sg_ckpt,
             specgen_v4_donor_store=donor_dir,
         )
@@ -816,6 +829,7 @@ def test_p1_3_specembed_v1_and_hash_mismatch_fail_fast(tmp_path: Path) -> None:
             c1_ckpt=c1_ckpt,
             library_gnps_dir=lib_dir,
             out_dir=tmp_path / "out_bad_hash",
+            formula_head={"enabled": True},
             specgen_v4_ckpt=sg_ckpt,
             specgen_v4_donor_store=donor_dir,
             specgen_v4_specembed_ckpt=se_v2_b,
@@ -1331,3 +1345,449 @@ def test_p2_6_tautomer_collision_against_unselected_full_slots_resolved_before_s
     assert len(emitted) == 2
     assert set(emitted) == {smi_member, "CCO"}
     assert smi_taut_gen not in emitted
+
+
+# ---- Codex-Retainer Group B Regression Tests (P1-B1..P1-B2, P2-B1..P2-B5) ----
+
+
+def test_p1_b1_specgen_donor_requires_recorded_cache_sha256_fail_closed(tmp_path: Path) -> None:
+    """P1-B1: Relocated legacy donor banks lacking recorded SHA-256 must fail CLOSED, and mismatched
+    source se_cache digests must be rejected instead of stamping query encoder hash onto wrong embeddings."""
+    import hashlib
+
+    from casmi.analogs_embed import validate_specembed_index_compatibility
+
+    se_v2_a = _create_dummy_specembed_ckpt(tmp_path / "se_v2_a.pt", arch="specembed_ann_v2", d_model=8, fill_val=1.0)
+    se_v2_b = _create_dummy_specembed_ckpt(tmp_path / "se_v2_b.pt", arch="specembed_ann_v2", d_model=8, fill_val=2.0)
+    sha_a = hashlib.file_digest(se_v2_a.open("rb"), "sha256").hexdigest()
+
+    # 1. Relocated legacy bank: no se_ckpt_sha256, unreachable se_cache & se_ckpt -> MUST FAIL CLOSED!
+    relocated_meta = {
+        "d_emb": 8,
+        "se_arch": "specembed_ann_v2",
+        "se_ckpt": "/nonexistent/relocated/se_v2.pt",
+        "se_cache": "/nonexistent/relocated/se_cache",
+    }
+    with pytest.raises(ValueError, match="missing a recorded SpecEmbed encoder SHA-256"):
+        validate_specgen_specembed_compatibility(relocated_meta, se_ckpt_path=se_v2_a)
+    # Even if caller passes expected_sha256, relocated bank missing recorded digest MUST STILL FAIL CLOSED!
+    with pytest.raises(ValueError, match="missing a recorded SpecEmbed encoder SHA-256"):
+        validate_specgen_specembed_compatibility(relocated_meta, se_ckpt_path=se_v2_a, expected_sha256=sha_a)
+
+    # 2. Legacy bank with reachable se_cache/meta.json: verifies against se_cache's recorded digest!
+    se_cache = tmp_path / "se_cache"
+    se_cache.mkdir()
+    (se_cache / "meta.json").write_text(
+        json.dumps({"model": {"arch": "specembed_ann_v2", "d_model": 8}, "dim": 8, "ckpt_digest": {"sha256": sha_a}})
+    )
+    legacy_with_cache = {"d_emb": 8, "se_arch": "specembed_ann_v2", "se_cache": str(se_cache)}
+    ok = validate_specgen_specembed_compatibility(legacy_with_cache, se_ckpt_path=se_v2_a)
+    assert ok["ckpt_sha256"] == sha_a
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        validate_specgen_specembed_compatibility(legacy_with_cache, se_ckpt_path=se_v2_b)
+
+    # 3. Donor build guard (`validate_specembed_index_compatibility`): rejects stamping se_v2_b onto se_v2_a's cache!
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        validate_specembed_index_compatibility(se_cache, se_ckpt_path=se_v2_b)
+
+    # 4. Internal mismatch between donor se_ckpt_sha256 and se_cache_ckpt_sha256 -> fail closed!
+    sha_b = hashlib.file_digest(se_v2_b.open("rb"), "sha256").hexdigest()
+    bad_internal = {
+        "d_emb": 8,
+        "se_arch": "specembed_ann_v2",
+        "se_ckpt_sha256": sha_b,
+        "se_cache_ckpt_sha256": sha_a,
+    }
+    with pytest.raises(ValueError, match="internal digest mismatch"):
+        validate_specgen_specembed_compatibility(bad_internal, se_ckpt_path=se_v2_b)
+    # Passing expected_sha256 == obs_sha MUST NOT bypass donor's own recorded digest!
+    with pytest.raises(ValueError, match="does not match expected_sha256"):
+        validate_specgen_specembed_compatibility(
+            {"d_emb": 8, "se_arch": "specembed_ann_v2", "se_ckpt_sha256": sha_a},
+            se_ckpt_path=se_v2_b,
+            expected_sha256=sha_b,
+        )
+
+
+def test_p1_b2_union_rag_index_digest_binding_and_v2_default_index_selection(tmp_path: Path) -> None:
+    """P1-B2: Explicit v2 checkpoint without --specembed-v2 selects v2 index from encoder metadata,
+    and Union-RAG index/staging rejects missing or mismatched meta.json encoder SHA-256."""
+    import hashlib
+
+    from casmi.analogs_embed import validate_specembed_index_compatibility
+    from scripts.v10_release.build_kaggle_v10 import resolve_specembed_pair
+
+    se_v1 = _create_dummy_specembed_ckpt(tmp_path / "se_v1.pt", arch=None, d_model=8, fill_val=1.0)
+    se_v2 = _create_dummy_specembed_ckpt(tmp_path / "se_v2.pt", arch="specembed_ann_v2", d_model=8, fill_val=2.0)
+    sha_v1 = hashlib.file_digest(se_v1.open("rb"), "sha256").hexdigest()
+
+    # 1. Explicit v2 checkpoint WITHOUT --specembed-v2 MUST resolve to v2 default index (never v1!)
+    ckpt_out, idx_out = resolve_specembed_pair(
+        tmp_path,
+        use_specembed=False,
+        specembed_v2=False,
+        specembed_ckpt=se_v2,
+        specembed_index=None,
+    )
+    assert ckpt_out == se_v2
+    assert idx_out == tmp_path / "data/cache/specembed_ann_v2_library_open_v2"
+
+    # Explicit v1 checkpoint resolves to v1 default index
+    ckpt_v1, idx_v1 = resolve_specembed_pair(
+        tmp_path,
+        use_specembed=False,
+        specembed_v2=False,
+        specembed_ckpt=se_v1,
+        specembed_index=None,
+    )
+    assert ckpt_v1 == se_v1
+    assert idx_v1 == tmp_path / "data/cache/specembed_ann_v1_library_open_v2"
+
+    # 2. Union-RAG index validation rejects missing meta.json, missing digest, and v2-on-v1 mismatch
+    idx_dir = tmp_path / "se_v1_idx"
+    idx_dir.mkdir()
+    with pytest.raises(FileNotFoundError, match="meta.json"):
+        validate_specembed_index_compatibility(idx_dir, se_ckpt_path=se_v2)
+
+    (idx_dir / "meta.json").write_text(json.dumps({"dim": 8}))
+    with pytest.raises(ValueError, match="missing a recorded encoder SHA-256"):
+        validate_specembed_index_compatibility(idx_dir, se_ckpt_path=se_v2)
+
+    (idx_dir / "meta.json").write_text(
+        json.dumps({"model": {"arch": "specembed_ann_v1", "d_model": 8}, "dim": 8, "ckpt_digest": {"sha256": sha_v1}})
+    )
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        validate_specembed_index_compatibility(idx_dir, se_ckpt_path=se_v2)
+    assert validate_specembed_index_compatibility(idx_dir, se_ckpt_path=se_v1)["ckpt_sha256"] == sha_v1
+
+
+def test_p2_b1_standalone_specgen_requires_formula_head_in_staging_and_runner(tmp_path: Path) -> None:
+    """P2-B1: Standalone SpecGen v4 must fail fast in both staging and run_v10_stage when FormulaHead is disabled."""
+    import argparse
+    import hashlib
+
+    from scripts.v10_release.run_v10_stage import _validate_specgen_v4_cli_args
+
+    su_ckpt = tmp_path / "su.pt"
+    su_ckpt.write_bytes(b"su")
+    c1_ckpt = tmp_path / "c1.pt"
+    c1_ckpt.write_bytes(b"c1")
+    sg_ckpt = tmp_path / "sg.pt"
+    sg_ckpt.write_bytes(b"sg")
+    se_ckpt = _create_dummy_specembed_ckpt(tmp_path / "se_v2.pt", arch="specembed_ann_v2", d_model=8, fill_val=1.0)
+    sha_se = hashlib.file_digest(se_ckpt.open("rb"), "sha256").hexdigest()
+    donor_dir = tmp_path / "donor"
+    _create_dummy_donor_store(
+        donor_dir, include_train_files=False, extra_meta={"se_arch": "specembed_ann_v2", "se_ckpt_sha256": sha_se}
+    )
+    lib_dir = tmp_path / "lib"
+    (lib_dir / "spectra_store").mkdir(parents=True)
+    pl.DataFrame({"smiles": ["CCO"], "key": ["K1"]}).write_parquet(lib_dir / "structures.parquet")
+    for fn in LIBRARY_STORE_FILES:
+        (lib_dir / "spectra_store" / fn).write_bytes(b"x")
+
+    # 1. Staging fails fast when formula_head is disabled or omitted
+    with pytest.raises(ValueError, match="FormulaHead enabled"):
+        stage_v10_dataset(
+            repo_root=REPO_ROOT,
+            arm_name="sg-no-fh",
+            specuni_ckpts=[("m0", su_ckpt)],
+            c1_ckpt=c1_ckpt,
+            library_gnps_dir=lib_dir,
+            out_dir=tmp_path / "out",
+            formula_head={"enabled": False},
+            specgen_v4_ckpt=sg_ckpt,
+            specgen_v4_donor_store=donor_dir,
+            specgen_v4_specembed_ckpt=se_ckpt,
+        )
+
+    # 2. Runner CLI validation fails fast when SpecGen v4 is set without --fh-writer-ckpt / --fh-index-dir
+    ns_missing_fh = argparse.Namespace(
+        specgen_v4_ckpt=sg_ckpt,
+        specgen_v4_donor_store=donor_dir,
+        fh_writer_ckpt=None,
+        fh_index_dir=None,
+    )
+    with pytest.raises(ValueError, match="FormulaHead enabled"):
+        _validate_specgen_v4_cli_args(ns_missing_fh)
+
+    # Valid FormulaHead paths pass cleanly
+    fh_w = tmp_path / "writer_v5.pt"
+    fh_w.write_bytes(b"fh")
+    fh_idx = tmp_path / "fh_idx"
+    fh_idx.mkdir()
+    ns_ok = argparse.Namespace(
+        specgen_v4_ckpt=sg_ckpt,
+        specgen_v4_donor_store=donor_dir,
+        fh_writer_ckpt=fh_w,
+        fh_index_dir=fh_idx,
+    )
+    _validate_specgen_v4_cli_args(ns_ok)
+
+
+def test_p2_b2_standalone_specgen_promotes_matched_unselected_db_row_to_pass2() -> None:
+    """P2-B2: On standalone allocation, when full-slot dedup matches a generated tautomer to an unselected
+    DB row, promote the matching DB row into Pass 2 as the sole representative instead of dropping both."""
+    from casmi.v8_unify.replay import resolve_metric_keys
+    from casmi.v10_native.serve import V10NativeDecisionParams, allocate_v10_native_slots
+
+    smi_member = "CC(=O)C"  # acetone (unselected DB tail row)
+    smi_taut_gen = "CC(O)=C"  # enol tautomer generated by SpecGen (same canonical metric_key!)
+    km = resolve_metric_keys(["CCO", smi_member, smi_taut_gen], {}, workers=1)
+    assert km[smi_member] == km[smi_taut_gen] == "CSCPPACGZOOCGX"
+
+    full_slots = pl.DataFrame({
+        "qid": [1, 1],
+        "ik14": ["LFQSCWFLJHTTHZ", "CSCPPACGZOOCGX"],
+        "smiles": ["CCO", smi_member],
+        "formula": ["C2H6O", "C3H6O"],
+        "member": [True, True],
+        "written": [False, False],
+        "generated": [False, False],
+        "hyp": [False, False],
+        "release": [-1.0, -5.0],
+        "s": [1.0, 0.2],
+        "s2": [1.0, 0.2],
+    })
+    # Sanitized standalone Pass-1 pre_slate (s2/s stripped!) containing ONLY CCO
+    pre_slate = full_slots.head(1).drop("s", "s2").with_columns(pl.lit("LFQSCWFLJHTTHZ").alias("metric_key"))
+    written_df = pl.DataFrame({
+        "qid": [1],
+        "ik14": ["NARVIWMVBMUEOG"],
+        "metric_key": ["NARVIWMVBMUEOG"],
+        "smiles": [smi_taut_gen],
+        "formula": ["C3H6O"],
+        "written": [True],
+        "member": [False],
+        "hyp": [True],
+        "generated": [True],
+        "w_rank": [1.0],
+    })
+
+    # 1. inject_c3_gated_written with promote_matched_full_slots=True promotes CC(=O)C as sole representative
+    inj_slate, inj_stats = inject_c3_gated_written(
+        pre_slate,
+        written_df,
+        gated_qids=[1],
+        full_slots=full_slots,
+        promote_matched_full_slots=True,
+        workers=1,
+    )
+    assert inj_stats["written_injected"] == 0
+    assert inj_stats["db_promoted"] == 1
+    assert "s2" not in inj_slate.columns and "s" not in inj_slate.columns  # Never leaks stripped legacy columns!
+    assert inj_slate.height == 2
+    assert set(inj_slate["smiles"].to_list()) == {"CCO", smi_member}
+    assert smi_taut_gen not in inj_slate["smiles"].to_list()
+    assert not inj_slate["written"].any()
+
+    # 2. merge_c3_pass2_scores preserves Pass-1 CCO bit-identically AND retains the promoted DB row CC(=O)C
+    p1 = pre_slate.with_columns(
+        pl.Series("specuni_rag", [1.0]),
+        pl.Series("specuni_norag", [1.0]),
+        pl.Series("specuni_fwd", [1.0]),
+        pl.Series("specuni_p_absent", [0.8]),
+    )
+    p2 = inj_slate.with_columns(
+        pl.Series("specuni_rag", [1.1, 3.5]),
+        pl.Series("specuni_norag", [1.1, 3.5]),
+        pl.Series("specuni_fwd", [1.1, 3.2]),
+        pl.Series("specuni_p_absent", [0.9, 0.9]),
+    )
+    merged = merge_c3_pass2_scores(p1, p2, gated_qids=[1], anchor_pass1_nonwritten=True)
+    assert merged.height == 2
+    assert set(merged["smiles"].to_list()) == {"CCO", smi_member}
+    assert float(merged.filter(pl.col("smiles") == "CCO")["specuni_rag"][0]) == pytest.approx(1.0)
+    assert float(merged.filter(pl.col("smiles") == smi_member)["specuni_rag"][0]) > 2.0
+
+    # 3. Standalone allocator emits promoted DB row CC(=O)C at rank 1 with zero duplicates!
+    scores, top25, _, diag = allocate_v10_native_slots(
+        merged, params=V10NativeDecisionParams(), top_slots=5, workers=1
+    )
+    assert np.isfinite(scores).all() and diag["dup_metric_key_qids"] == 0
+    emitted = top25["smiles"][0].to_list()
+    assert emitted[0] == smi_member
+    assert set(emitted) == {"CCO", smi_member}
+
+    # 4. Empty Pass-1 non-written slate (e.g. only dropped legacy write in Pass 1) STILL promotes DB row without leaking s2/s!
+    legacy_only_p1 = pre_slate.with_columns(
+        pl.lit(True).alias("written"),
+        pl.lit(False).alias("member"),
+        pl.lit(True).alias("hyp"),
+        pl.lit(1.0).alias("specuni_rag"),
+        pl.lit(1.0).alias("specuni_norag"),
+        pl.lit(1.0).alias("specuni_fwd"),
+        pl.lit(0.9).alias("specuni_p_absent"),
+    )
+    inj_empty_kb, st_ek = inject_c3_gated_written(
+        legacy_only_p1.drop("specuni_rag", "specuni_norag", "specuni_fwd", "specuni_p_absent"),
+        written_df,
+        gated_qids=[1],
+        full_slots=full_slots,
+        promote_matched_full_slots=True,
+        workers=1,
+    )
+    assert st_ek["db_promoted"] == 1
+    assert "s2" not in inj_empty_kb.columns and "s" not in inj_empty_kb.columns
+    p2_ek = inj_empty_kb.with_columns(
+        pl.lit(2.5).alias("specuni_rag"),
+        pl.lit(2.5).alias("specuni_norag"),
+        pl.lit(2.5).alias("specuni_fwd"),
+        pl.lit(0.9).alias("specuni_p_absent"),
+    )
+    merged_ek = merge_c3_pass2_scores(legacy_only_p1, p2_ek, gated_qids=[1], anchor_pass1_nonwritten=True)
+    assert merged_ek.height == 1 and merged_ek["smiles"][0] == smi_member
+
+
+def test_p2_b3_release_gate_and_kaggle_runner_reject_incomplete_specgen_headers(tmp_path: Path) -> None:
+    """P2-B3: release_gate and casmi_arm_v10_release must reject incomplete specgen_v4: {enabled: true} headers."""
+    import hashlib
+
+    # 1. release_gate hard-fails on bare {"specgen_v4": {"enabled": true}} missing ckpt, donor, encoder & digest
+    ds = tmp_path / "incomplete_ds"
+    ds.mkdir()
+    hdr = {
+        "zero_nist": True,
+        "zero_pc_sids": True,
+        "quarantine": False,
+        "formula_head": {"enabled": False},
+        "specgen_v4": {"enabled": True},
+    }
+    (ds / "casmi-v10-release.json").write_text(json.dumps(hdr))
+    (ds / "casmi-release.json").write_text(
+        json.dumps(
+            {
+                "format": "casmi-release-v1",
+                "files": {
+                    "casmi-v10-release.json": {
+                        "bytes": (ds / "casmi-v10-release.json").stat().st_size,
+                        "sha256": hashlib.file_digest((ds / "casmi-v10-release.json").open("rb"), "sha256").hexdigest(),
+                    }
+                },
+            }
+        )
+    )
+    rep = check_staged_dataset(ds, production_mode=True)
+    assert not rep.passed
+    codes = {f.code for f in rep.hard_fails}
+    assert "SPECGEN_REQUIRES_FORMULA_HEAD" in codes
+    assert "SPECGEN_HEADER_INCOMPLETE" in codes
+    assert "SPECGEN_HEADER_MISSING_SPECEMBED" in codes
+    assert "SPECGEN_HEADER_MISSING_DIGEST" in codes
+
+    # 2. Verify casmi_arm_v10_release.py has explicit validation rejecting incomplete specgen_v4 headers
+    kaggle_src = (REPO_ROOT / "kaggle/v10_release/casmi_arm_v10_release.py").read_text()
+    assert "Incomplete specgen_v4 header in casmi-v10-release.json" in kaggle_src
+    assert "specgen_v4.enabled=True requires formula_head.enabled=True" in kaggle_src
+
+
+def test_p2_b4_nonfinite_f0_inf_and_nan_converted_to_null_before_rank_and_gap() -> None:
+    """P2-B4: Incoming +inf, -inf, and NaN f0 values must become null BEFORE computing f0_rank and f0_gap."""
+    bundle = load_bundle(REPO_ROOT / "configs/v12_unify_bundle.json")
+    names = ("f0_gap", "f0_rank", "a_gap", "q_gap", "pmi_gap", "is_write")
+    theta = np.array([0.5, -0.5, 0.3, 0.2, 0.1, -0.1], dtype=np.float64)
+    sf_w = slotfill.Weights.of("test-p2-b4", names, theta, np.zeros_like(theta), np.ones_like(theta), 0.1, {"stage": {}})
+
+    full_slots = pl.DataFrame({
+        "qid": [1, 1, 1],
+        "ik14": ["IK_M1", "IK_H1", "IK_H2"],
+        "smiles": ["CCO", "CCCO", "CCCCO"],
+        "formula": ["C2H6O", "C3H8O", "C4H10O"],
+        "member": [True, False, False],
+        "written": [False, False, False],
+        "generated": [False, True, True],
+        "hyp": [False, True, True],
+        "release": [-1.0, -2.0, -3.0],
+        "s": [1.0, 0.5, 0.4],
+        "s2": [1.0, 0.5, 0.4],
+        "a": [0.5, 0.4, 0.3],
+        "q": [0.5, 0.4, 0.3],
+        "prior": [0.0, 0.0, 0.0],
+        "pmi": [0.5, 0.4, 0.3],
+        "f0": [-0.5, -1.0, -2.0],
+        "sampled": [None, None, None],
+        "w_rank": [None, None, None],
+    })
+    # Rescued DB row has f0=+inf, written row has f0=-inf, another written row has f0=NaN
+    slate_inf = pl.DataFrame({
+        "qid": [1, 1, 1, 1],
+        "ik14": ["IK_M1", "IK_RESC", "IK_W1", "IK_W2"],
+        "smiles": ["CCO", "c1ccccc1", "c1ccccc1O", "c1ccncc1"],
+        "formula": ["C2H6O", "C6H6", "C6H6O", "C5H5N"],
+        "member": [True, True, False, False],
+        "written": [False, False, True, True],
+        "hyp": [False, False, True, True],
+        "f0": [-0.5, float("inf"), float("-inf"), float("nan")],
+        "w_rank": [None, None, 1.0, 2.0],
+        "specuni_rag": [0.5, 0.4, 0.3, 0.2],
+        "specuni_norag": [0.5, 0.4, 0.3, 0.2],
+        "specuni_fwd": [0.5, 0.4, 0.3, 0.2],
+        "specuni_p_absent": [0.2, 0.2, 0.2, 0.2],
+        "phys_e2e_tta": [0.5, 0.4, 0.3, 0.2],
+        "phys_tc_v3_rag": [0.5, 0.4, 0.3, 0.2],
+        "phys_tc_v3_norag": [0.5, 0.4, 0.3, 0.2],
+        "phys_fwd40_bilat": [0.5, 0.4, 0.3, 0.2],
+        "phys_fwd45_tta_ll": [0.5, 0.4, 0.3, 0.2],
+        "fh_logp": [-0.1, -0.2, -0.3, -0.4],
+        "fh_prob": [0.6, 0.2, 0.1, 0.1],
+        "c1_prob": [0.0, 0.0, 0.0, 0.0],
+    })
+    slate_null = slate_inf.with_columns(
+        pl.when(pl.col("f0").is_finite()).then(pl.col("f0")).otherwise(None).alias("f0")
+    )
+
+    top_inf, sc_inf, diag_inf = score_v11_unify_on_slot_fill(full_slots, slate_inf, bundle, sf_w, k=10, workers=1)
+    top_null, sc_null, diag_null = score_v11_unify_on_slot_fill(full_slots, slate_null, bundle, sf_w, k=10, workers=1)
+    assert np.isfinite(sc_inf).all() and diag_inf["nan_count"] == 0
+    assert np.allclose(sc_inf, sc_null, atol=1e-12)
+    assert top_inf.equals(top_null)
+    assert diag_inf["rescued_rows_included"] == diag_null["rescued_rows_included"] == 1
+    assert diag_inf["written_rows_included"] == diag_null["written_rows_included"] == 2
+
+
+def test_p2_b5_retrieve_donors_handles_short_and_empty_donor_banks(tmp_path: Path) -> None:
+    """P2-B5: Short donor banks (N_donors < k) must fill min(k, N_donors) columns and pad the rest with -1/0.0."""
+    import hashlib
+
+    from casmi.aligned.writer import N_ELEMENTS
+
+    se_v2 = _create_dummy_specembed_ckpt(tmp_path / "se_v2.pt", arch="specembed_ann_v2", d_model=8, fill_val=1.0)
+    sha = hashlib.file_digest(se_v2.open("rb"), "sha256").hexdigest()
+    donor_dir = tmp_path / "short_donors"
+    _create_dummy_donor_store(
+        donor_dir,
+        include_train_files=False,
+        d_emb=8,
+        extra_meta={"se_arch": "specembed_ann_v2", "se_ckpt_sha256": sha},
+    )
+    # Give distinct non-zero donor embeddings for the 2 donors
+    emb = np.zeros((2, 8), dtype=np.float32)
+    emb[0, 0] = 1.0
+    emb[1, 1] = 1.0
+    np.save(donor_dir / "donor_emb.npy", emb)
+    store = SpecEmbedDonorStore(donor_dir)
+    assert store.n_donors == 2
+
+    q_embs = np.zeros((3, 8), dtype=np.float32)
+    q_embs[:, 0] = 0.8
+    q_embs[:, 1] = 0.6
+    q_forms = np.zeros((3, N_ELEMENTS), dtype=np.int16)
+
+    for fw in (0.35, 0.0):
+        nb, sim, stats = retrieve_specgen_v4_donors_blind(
+            q_embs,
+            q_forms,
+            store,
+            k_retrieve=6,
+            pool_k=64,
+            formula_w=fw,
+            device=torch.device("cpu"),
+            se_ckpt_path=se_v2,
+        )
+        assert nb.shape == (3, 6) and sim.shape == (3, 6)
+        assert stats["donor_leaks"] == 0
+        for i in range(3):
+            assert list(nb[i, :2]) == [0, 1]
+            assert list(nb[i, 2:]) == [-1, -1, -1, -1]
+            assert np.allclose(sim[i, 2:], 0.0)
+            assert sim[i, 0] > sim[i, 1] > 0.0

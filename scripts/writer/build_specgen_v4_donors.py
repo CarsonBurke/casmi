@@ -42,7 +42,11 @@ from casmi import compile_cache, usage  # noqa: E402
 from casmi.aligned.analog_store import N_CARRIERS, adduct_carrier_table  # noqa: E402
 from casmi.aligned.holdout import queries as holdout_queries  # noqa: E402
 from casmi.aligned.pack import WriterPack  # noqa: E402
-from casmi.analogs_embed import encode_query_bags_specembed, load_specembed_checkpoint  # noqa: E402
+from casmi.analogs_embed import (  # noqa: E402
+    encode_query_bags_specembed,
+    load_specembed_checkpoint,
+    validate_specembed_index_compatibility,
+)
 from casmi.chem import ELEMENT_MASSES, ELEMENTS, parse_formula  # noqa: E402
 from casmi.denovo.tokens import Vocab, canonical_smiles  # noqa: E402
 from casmi.spectra import SpectrumStore  # noqa: E402
@@ -400,7 +404,8 @@ def main() -> None:
             if 0 < ln <= 162:
                 wkey_to_mid[k] = m_idx
 
-    # 2. Load SpecEmbed-ANN v2 library_open_v2 cache (406,198 keys) and filter strictly to V4-clean keys
+    # 2. Verify source SpecEmbed cache's recorded encoder SHA-256 digest matches --se-ckpt (fail closed!)
+    se_cache_verified = validate_specembed_index_compatibility(args.se_cache, se_ckpt_path=args.se_ckpt)
     se_keys_df = pl.read_parquet(args.se_cache / "keys.parquet").with_row_index("cache_idx")
     se_emb_all = np.load(args.se_cache / "embeddings.npy", mmap_mode="r")
     lib_st = pl.read_parquet(
@@ -568,6 +573,7 @@ def main() -> None:
 
         # 5b. Live-encode held-out z_np (204q) and NP500 (500q) via SpecEmbed-ANN v2
         se_model, se_meta = load_specembed_checkpoint(args.se_ckpt, device)
+        validate_specembed_index_compatibility(args.se_cache, se_ckpt_path=args.se_ckpt, se_model_meta=se_meta)
 
         # z_np (204q)
         hq = holdout_queries(pack, DATA_ROOT / "data/aligned/holdouts/novel_z.parquet").filter(pl.col("pool") == "z_np").sort("qid")
@@ -695,8 +701,9 @@ def main() -> None:
     meta = {
         "version": "specgen_v4_specembed_ann_v2_380k",
         "se_ckpt": str(args.se_ckpt),
-        "se_ckpt_sha256": str(se_meta["ckpt_sha256"]),
-        "se_arch": str(se_meta["arch"]),
+        "se_ckpt_sha256": str(se_cache_verified["ckpt_sha256"]),
+        "se_cache_ckpt_sha256": str(se_cache_verified["ckpt_sha256"]),
+        "se_arch": str(se_cache_verified.get("arch") or se_meta["arch"]),
         "se_cache": str(args.se_cache),
         "se_model": se_meta,
         "n_donors": int(n_donors),

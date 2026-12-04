@@ -430,12 +430,14 @@ def centered_residual_within_group(
         return np.zeros(df.height, dtype=np.float64)
     grp = list(group)
     x = pl.when(pl.col(col).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
+    z_x = (x - x.mean().over(grp)) / x.std().over(grp).fill_null(0.0).replace(0.0, 1.0)
+    if ref_col not in df.columns:
+        return df.select(z_x.clip(-clip_val, clip_val).fill_null(0.0).fill_nan(0.0)).to_series().to_numpy()
     r = pl.when(pl.col(col).is_finite() & pl.col(ref_col).is_finite()).then(
         pl.col(ref_col).cast(pl.Float64)
     ).otherwise(None)
-    z_x = (x - x.mean().over(grp)) / x.std().over(grp).fill_null(0.0).replace(0.0, 1.0)
     z_r = (r - r.mean().over(grp)) / r.std().over(grp).fill_null(0.0).replace(0.0, 1.0)
-    resid = (z_x - z_r).clip(-clip_val, clip_val).fill_null(0.0).fill_nan(0.0)
+    resid = (z_x - z_r.fill_null(0.0).fill_nan(0.0)).clip(-clip_val, clip_val).fill_null(0.0).fill_nan(0.0)
     return df.select(resid).to_series().to_numpy()
 
 
@@ -451,16 +453,35 @@ def query_c2_reliability_features(listed: pl.DataFrame, *, ref_col: str = "s2") 
       3. ``q_qmax``: ``clip(max(q) / 5.0, -4, 2)``
     Zero library, zero instrument, zero provenance shortcut.
     """
-    ref_expr = (
-        pl.coalesce(
-            pl.when(pl.col(ref_col).is_finite()).then(pl.col(ref_col).cast(pl.Float64)).otherwise(None),
-            pl.when(pl.col("s2").is_finite()).then(pl.col("s2").cast(pl.Float64)).otherwise(None),
-        )
-        if ref_col != "s2" and ref_col in listed.columns
-        else pl.col("s2").cast(pl.Float64).fill_nan(None)
+    if ref_col != "s2" and ref_col in listed.columns:
+        if "s2" in listed.columns:
+            ref_expr = pl.coalesce(
+                pl.when(pl.col(ref_col).is_finite()).then(pl.col(ref_col).cast(pl.Float64)).otherwise(None),
+                pl.when(pl.col("s2").is_finite()).then(pl.col("s2").cast(pl.Float64)).otherwise(None),
+            )
+        else:
+            ref_expr = pl.when(pl.col(ref_col).is_finite()).then(pl.col(ref_col).cast(pl.Float64)).otherwise(None)
+    elif "s2" in listed.columns:
+        ref_expr = pl.when(pl.col("s2").is_finite()).then(pl.col("s2").cast(pl.Float64)).otherwise(None)
+    elif "__p_phys_q" in listed.columns:
+        ref_expr = pl.when(pl.col("__p_phys_q").is_finite()).then(pl.col("__p_phys_q").cast(pl.Float64)).otherwise(None)
+    elif "release" in listed.columns:
+        ref_expr = pl.when(pl.col("release").is_finite()).then(pl.col("release").cast(pl.Float64)).otherwise(None)
+    else:
+        ref_expr = pl.lit(None, dtype=pl.Float64)
+
+    q_expr = (
+        pl.when(pl.col("q").is_finite()).then(pl.col("q").cast(pl.Float64)).otherwise(None)
+        if "q" in listed.columns
+        else pl.lit(None, dtype=pl.Float64)
+    )
+    pmi_expr = (
+        pl.when(pl.col("pmi").is_finite()).then(pl.col("pmi").cast(pl.Float64)).otherwise(None)
+        if "pmi" in listed.columns
+        else pl.lit(None, dtype=pl.Float64)
     )
     top20 = (
-        listed.select("qid", ref_expr.alias("__ref"), "q", "pmi")
+        listed.select("qid", ref_expr.alias("__ref"), q_expr.alias("q"), pmi_expr.alias("pmi"))
         .sort(["qid", "__ref"], descending=[False, True], nulls_last=True)
         .group_by("qid", maintain_order=True)
         .head(20)
@@ -972,7 +993,11 @@ class Arm1WithinFormulaModel:
             anchor_col = base_col
         # Top-1-only normalized margin: positive ONLY on the anchor leader of each group
         # (protects clear C1/easy-C2 heads WITHOUT double-counting z_s2 across the rest of the list!).
-        s2_clean = pl.col(anchor_col).cast(pl.Float64).fill_nan(None)
+        s2_clean = (
+            pl.when(pl.col(anchor_col).is_finite()).then(pl.col(anchor_col).cast(pl.Float64)).otherwise(None)
+            if anchor_col in work.columns
+            else pl.lit(None, dtype=pl.Float64)
+        )
         if use_cf12:
             t25_sd = (
                 work.select("qid", s2_clean.alias("__s2"))
@@ -1294,8 +1319,16 @@ class Arm1WithinFormulaModel:
             pl.Series("__u_member", full_u_member),
             pl.Series("__g_c2", full_g_c2),
         )
+        if "f0" in mod.columns:
+            mod = mod.with_columns(
+                pl.when(pl.col("f0").cast(pl.Float64).is_finite())
+                .then(pl.col("f0").cast(pl.Float64))
+                .otherwise(None)
+                .alias("f0")
+            )
+        mod_for_sf = mod.with_columns(pl.Series("__arm1_rid", np.arange(slots.height, dtype=np.int64)))
 
-        feat = slotfill.features(mod)
+        feat = slotfill.features(mod_for_sf)
         m_base = slotfill.score(feat, slotfill_weights)
         hyp = feat["hyp"].to_numpy()
         if upgrade_hypotheses:
@@ -1362,9 +1395,9 @@ class Arm1WithinFormulaModel:
             __slot_fill=pl.Series(filled),
             __m=pl.Series(np.where(hyp, m, np.nan)),
         )
-        aligned = slots.select("qid", "ik14").join(
-            feat.select("qid", "ik14", "__slot_fill", "__m"),
-            on=["qid", "ik14"],
+        aligned = pl.DataFrame({"__arm1_rid": np.arange(slots.height, dtype=np.int64)}).join(
+            feat.select("__arm1_rid", "__slot_fill", "__m"),
+            on="__arm1_rid",
             how="left",
             validate="1:1",
             maintain_order="left",
@@ -1717,7 +1750,15 @@ class Arm1WithinFormulaModel:
         mod, _, _, _ = model_1a.apply_to_slots(
             slots, slotfill_weights, upgrade_hypotheses=False, member_only_within_formula=True
         )
-        feat = slotfill.features(mod)
+        mod_fit_sf = mod
+        if "f0" in mod_fit_sf.columns:
+            mod_fit_sf = mod_fit_sf.with_columns(
+                pl.when(pl.col("f0").cast(pl.Float64).is_finite())
+                .then(pl.col("f0").cast(pl.Float64))
+                .otherwise(None)
+                .alias("f0")
+            )
+        feat = slotfill.features(mod_fit_sf)
         t_df = slots.select("qid", "ik14").with_columns(pl.Series("__true", truth_mask.astype(bool)))
         feat = feat.join(t_df, on=["qid", "ik14"], how="left", validate="1:1", maintain_order="left")
         m_base = slotfill.score(feat, slotfill_weights)
@@ -1945,7 +1986,10 @@ class Arm2CrossChannelInterleave:
             pl.col("release").cast(pl.Float64).fill_nan(None).alias("release"),
             pl.col(mg_col).cast(pl.Float64).fill_nan(None).alias("s"),
             pl.col(a_col).cast(pl.Float64).fill_nan(None).alias("s2"),
-            pl.col("f0").cast(pl.Float64).fill_nan(None).alias("f0"),
+            pl.when(pl.col("f0").cast(pl.Float64).is_finite())
+            .then(pl.col("f0").cast(pl.Float64))
+            .otherwise(None)
+            .alias("f0"),
             (
                 pl.col("fh_logp").cast(pl.Float64).fill_nan(None).alias("fh_logp")
                 if "fh_logp" in mod_slots.columns
@@ -2511,9 +2555,10 @@ _V11_CANONICAL_ALIASES: dict[str, tuple[str, ...]] = {
     "tc_v3_bi": ("tc_v3_bi",),
     "fwd5_bilat": ("fwd5_bilat", "phys_fwd5_bilat", "phys_fwd40_bilat"),
     "fwd5_ll": ("fwd5_ll", "phys_fwd5_ll", "phys_fwd40_tta_ll"),
-    "fwd45_tta_ll": ("fwd45_tta_ll", "phys_fwd45_tta_ll"),
+    "fwd45_tta_ll": ("fwd45_tta_ll", "phys_fwd45_tta_ll", "phys_fwd45_tta"),
     "fwd45_stock_ll": ("fwd45_stock_ll", "phys_fwd45_stock_ll"),
-    "fwd45_ll": ("fwd45_ll", "phys_fwd45_ll", "phys_fwd45_tta_ll"),
+    "fwd45_ll": ("fwd45_ll", "phys_fwd45_ll", "phys_fwd45_tta_ll", "phys_fwd45_tta"),
+    "fwd40_unm_sum": ("fwd40_unm_sum", "phys_fwd40_unm_sum"),
     "e2e_score": ("e2e_score", "phys_e2e_tta"),
     "e2e_p_absent": ("e2e_p_absent",),
     "c1_prob": ("c1_prob",),
@@ -2626,16 +2671,23 @@ def _append_rescued_slate_rows(
         # while leaving s2 = NULL so rescued >10ppm DB truths get neutral z_s2 = 0.0 (never crushed at -2..-8 sigma!).
         # Never copy another structure's same-formula f0 (f0 is a per-structure forward log-likelihood!): keep None
         # unless this exact structure already carries its own finite f0 score.
+        min_s_expr = (
+            pl.col("s").cast(pl.Float64).min().alias("__min_s")
+            if "s" in work.columns
+            else pl.lit(None, dtype=pl.Float64).alias("__min_s")
+        )
         mem_mins = (
             work.filter(pl.col("member") & ~pl.col("written"))
             .group_by("qid")
             .agg(
-                __min_rel=pl.col("release").cast(pl.Float64).min(),
-                __min_s=pl.col("s").cast(pl.Float64).min(),
+                __min_rel=pl.col("release").cast(pl.Float64).min() if "release" in work.columns else pl.lit(None, dtype=pl.Float64),
+                __min_s=min_s_expr,
             )
         )
         db_f0_expr = (
-            pl.col("f0").cast(pl.Float64).fill_nan(None)
+            pl.when(pl.col("f0").cast(pl.Float64).is_finite())
+            .then(pl.col("f0").cast(pl.Float64))
+            .otherwise(None)
             if "f0" in resc_db.columns
             else pl.lit(None, dtype=pl.Float64)
         )
@@ -2666,7 +2718,11 @@ def _append_rescued_slate_rows(
     if not resc_wr.is_empty():
         # Anchor SpecGen v4 written hypotheses cleanly below each query's Stage-A min release ordered by w_rank.
         # Keep f0 as None unless this written structure itself was scored by F0 (never fabricate from same-formula max!).
-        q_mins = work.group_by("qid").agg(__min_rel=pl.col("release").cast(pl.Float64).min())
+        q_mins = (
+            work.group_by("qid").agg(__min_rel=pl.col("release").cast(pl.Float64).min())
+            if "release" in work.columns
+            else work.select("qid").unique().with_columns(pl.lit(None, dtype=pl.Float64).alias("__min_rel"))
+        )
         if "w_rank" in resc_wr.columns:
             resc_wr = resc_wr.sort(["qid", "w_rank"], descending=[False, False], nulls_last=True)
         else:
@@ -2684,7 +2740,9 @@ def _append_rescued_slate_rows(
             pl.col("w_rank").cast(pl.Float64) if "w_rank" in resc_wr.columns else pl.col("__r_ord")
         )
         wr_f0_expr = (
-            pl.col("f0").cast(pl.Float64).fill_nan(None)
+            pl.when(pl.col("f0").cast(pl.Float64).is_finite())
+            .then(pl.col("f0").cast(pl.Float64))
+            .otherwise(None)
             if "f0" in resc_wr.columns
             else pl.lit(None, dtype=pl.Float64)
         )
@@ -2749,50 +2807,65 @@ def _append_rescued_slate_rows(
     return (out_df, n_db, n_wr) if return_split else (out_df, n_db + n_wr)
 
 
-def score_v11_unify_on_slot_fill(
+def validate_required_physics_engines(
+    work: pl.DataFrame,
+    pure_physics: PurePhysicsModel | None,
+    *,
+    available_cols: Sequence[str] | None = None,
+    context: str = "v11-unify-serve",
+) -> None:
+    """Fail loudly if any configured PurePhysicsModel engine (or required sub-engine) is missing or all-null."""
+    if pure_physics is None:
+        return
+    missing_engs: list[str] = []
+    for eng_col, w in zip(pure_physics.engine_cols, pure_physics.weights, strict=True):
+        if w <= 0.0:
+            continue
+        req_groups = _ENGINE_REQUIRED_GROUPS.get(eng_col)
+        if req_groups is not None:
+            for grp_srcs in req_groups:
+                has_fin = any(
+                    (s in work.columns and int(work[s].is_finite().fill_null(False).sum()) > 0)
+                    for s in grp_srcs
+                )
+                if not has_fin:
+                    missing_engs.append(f"{eng_col} (missing finite sub-engine in {grp_srcs})")
+        else:
+            srcs = _ENGINE_REQUIRED_SOURCES.get(eng_col, (eng_col,))
+            has_fin = any(
+                (s in work.columns and int(work[s].is_finite().fill_null(False).sum()) > 0)
+                for s in srcs
+            )
+            if not has_fin:
+                missing_engs.append(f"{eng_col} (expected any finite in {srcs})")
+    if missing_engs:
+        avail = sorted(available_cols if available_cols is not None else work.columns)
+        raise ValueError(
+            f"{context} missing required configured physics engine(s): {missing_engs}. "
+            f"Available slate columns: {avail}"
+        )
+
+
+def prepare_slot_fill_with_scored_slate(
     full_slots: pl.DataFrame,
     scored_slate: pl.DataFrame,
-    bundle: UnifiedBundle,
-    slotfill_weights: slotfill.Weights,
     *,
+    pure_physics: PurePhysicsModel | None = None,
     key_map: dict[str, str] | None = None,
-    k: int = 25,
     workers: int = 4,
-    use_e2e_p_absent: bool | None = None,
     strict_required_engines: bool = True,
-) -> tuple[pl.DataFrame, np.ndarray, dict]:
-    """Production serving entrypoint for `v11-Unify`: merges scored `v11` physics onto FULL `slot_fill`.
+    context: str = "v11-unify-serve",
+) -> tuple[pl.DataFrame, dict[str, str], str, int, int]:
+    """Harmonize live `phys_*` scores, resolve canonical `(qid, metric_key)`, preserve genuine `s2=NULL` rescues,
+    attach FormulaHead + physics scores onto `full_slots`, and validate required engines.
 
-    Preserves 100% of Stage-A `slot_fill` (`member` + `edit` + `written`, zero `k_edit=8, k_written=8`
-    truncation), preserves `FormulaHead ±20ppm` live DB-rescued rows, harmonizes `phys_*` and offline
-    canonical engine columns with loud missing-engine checks, joins by `(qid, metric_key)` (zero
-    stereoisomer `ik14` collision), runs exact `Arm1 + Arm2CrossChannelInterleave`, and verifies
-    `dup_metric_key_qids == 0` on emitted top-`k` SMILES.
+    Shared by BOTH `score_v11_unify_on_slot_fill` and `v12-CommonKey` (`score_common_key_on_slot_fill`).
+    Returns ``(work, km, join_key, n_rescued_db, n_written_added)``.
     """
-    from casmi.v8_unify.replay import issue_top25_from_scores, resolve_metric_keys
+    from casmi.v8_unify.replay import resolve_metric_keys
 
-    assert_no_forbidden_features(full_slots.columns, context="v11-unify-serve-slots")
-    assert_no_forbidden_features(scored_slate.columns, context="v11-unify-serve-slate")
-
-    if full_slots.is_empty() and scored_slate.is_empty():
-        empty_top = pl.DataFrame(
-            {"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))}
-        )
-        return (
-            empty_top,
-            np.zeros(0, dtype=np.float64),
-            {
-                "bundle_version": bundle.version,
-                "slots_rows": 0,
-                "rescued_rows_included": 0,
-                "written_rows_included": 0,
-                "pi_p50": 0.0,
-                "pi_p10": 0.0,
-                "pi_p90": 0.0,
-                "dup_metric_key_qids": 0,
-                "nan_count": 0,
-            },
-        )
+    assert_no_forbidden_features(full_slots.columns, context=f"{context}-slots")
+    assert_no_forbidden_features(scored_slate.columns, context=f"{context}-slate")
 
     if full_slots.is_empty():
         # Empty-DB / all-written SpecGen v4 fallback: materialize empty Stage-A schema so scored_slate rows flow cleanly.
@@ -2819,14 +2892,35 @@ def score_v11_unify_on_slot_fill(
             }
         )
     else:
-        work = full_slots.with_columns(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String))
+        work = full_slots.with_columns(
+            pl.col("qid").cast(pl.Int64),
+            pl.col("ik14").cast(pl.String) if "ik14" in full_slots.columns else pl.lit("", dtype=pl.String).alias("ik14"),
+        )
+        raw_fill: list[pl.Expr] = []
+        if "release" not in work.columns:
+            raw_fill.append(pl.lit(0.0, dtype=pl.Float64).alias("release"))
+        for col in ("s", "q", "prior", "sampled", "w_rank", "f0", "a"):
+            if col not in work.columns:
+                raw_fill.append(pl.lit(None, dtype=pl.Float64).alias(col))
+        if "written" not in work.columns:
+            raw_fill.append(pl.lit(False, dtype=pl.Boolean).alias("written"))
+        if "member" not in work.columns:
+            w_e = pl.col("written").fill_null(False) if "written" in work.columns else pl.lit(False)
+            raw_fill.append((~w_e).alias("member"))
+        if "generated" not in work.columns:
+            raw_fill.append(pl.lit(False, dtype=pl.Boolean).alias("generated"))
+        if raw_fill:
+            work = work.with_columns(raw_fill)
     if "pmi" not in work.columns and "q" in work.columns and "prior" in work.columns:
         work = work.with_columns((pl.col("q") - pl.col("prior")).alias("pmi"))
     if "hyp" not in work.columns and "member" in work.columns and "written" in work.columns:
-        work = work.with_columns((~pl.col("member") | pl.col("written")).alias("hyp"))
+        work = work.with_columns((~pl.col("member").fill_null(False) | pl.col("written").fill_null(False)).alias("hyp"))
 
     slate = _harmonize_v11_slate_scores(
-        scored_slate.with_columns(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String))
+        scored_slate.with_columns(
+            pl.col("qid").cast(pl.Int64),
+            pl.col("ik14").cast(pl.String) if "ik14" in scored_slate.columns else pl.lit("", dtype=pl.String).alias("ik14"),
+        )
     )
 
     # Strip any "~<hash>" certified-singleton surrogate keys from key_map so exact 14-char metric_keys
@@ -2900,6 +2994,15 @@ def score_v11_unify_on_slot_fill(
     # Preserve FormulaHead ±20ppm live DB-rescued rows AND SpecGen v4 written hypotheses present in scored_slate
     work, n_rescued, n_written_added = _append_rescued_slate_rows(work, slate, join_key, return_split=True)
 
+    # Sanitize ALL nonfinite incoming f0 values (+inf, -inf, NaN) -> null before f0_rank / f0_gap computation
+    if "f0" in work.columns:
+        work = work.with_columns(
+            pl.when(pl.col("f0").cast(pl.Float64).is_finite())
+            .then(pl.col("f0").cast(pl.Float64))
+            .otherwise(None)
+            .alias("f0")
+        )
+
     # Attach FormulaHead ±20ppm by (qid, formula) across the ENTIRE slot_fill table (members + edits + writes)
     if "fh_logp" in slate.columns and "formula" in slate.columns and "formula" in work.columns:
         fh_cols = [c for c in ("fh_logp", "fh_prob", "fh_rank") if c in slate.columns]
@@ -2930,32 +3033,65 @@ def score_v11_unify_on_slot_fill(
 
     # Fail loudly if any configured PurePhysicsModel engine (or required sub-engine) is missing or all-null
     if strict_required_engines:
-        missing_engs: list[str] = []
-        for eng_col, w in zip(bundle.pure_physics.engine_cols, bundle.pure_physics.weights, strict=True):
-            if w <= 0.0:
-                continue
-            req_groups = _ENGINE_REQUIRED_GROUPS.get(eng_col)
-            if req_groups is not None:
-                for grp_srcs in req_groups:
-                    has_fin = any(
-                        (s in work.columns and int(work[s].is_finite().fill_null(False).sum()) > 0)
-                        for s in grp_srcs
-                    )
-                    if not has_fin:
-                        missing_engs.append(f"{eng_col} (missing finite sub-engine in {grp_srcs})")
-            else:
-                srcs = _ENGINE_REQUIRED_SOURCES.get(eng_col, (eng_col,))
-                has_fin = any(
-                    (s in work.columns and int(work[s].is_finite().fill_null(False).sum()) > 0)
-                    for s in srcs
-                )
-                if not has_fin:
-                    missing_engs.append(f"{eng_col} (expected any finite in {srcs})")
-        if missing_engs:
-            raise ValueError(
-                f"v11-Unify serving missing required configured physics engine(s): {missing_engs}. "
-                f"Available slate columns: {sorted(slate.columns)}"
-            )
+        validate_required_physics_engines(work, pure_physics, available_cols=slate.columns, context=context)
+
+    return work, km, join_key, n_rescued, n_written_added
+
+
+def score_v11_unify_on_slot_fill(
+    full_slots: pl.DataFrame,
+    scored_slate: pl.DataFrame,
+    bundle: UnifiedBundle,
+    slotfill_weights: slotfill.Weights,
+    *,
+    key_map: dict[str, str] | None = None,
+    k: int = 25,
+    workers: int = 4,
+    use_e2e_p_absent: bool | None = None,
+    strict_required_engines: bool = True,
+) -> tuple[pl.DataFrame, np.ndarray, dict]:
+    """Production serving entrypoint for `v11-Unify`: merges scored `v11` physics onto FULL `slot_fill`.
+
+    Preserves 100% of Stage-A `slot_fill` (`member` + `edit` + `written`, zero `k_edit=8, k_written=8`
+    truncation), preserves `FormulaHead ±20ppm` live DB-rescued rows, harmonizes `phys_*` and offline
+    canonical engine columns with loud missing-engine checks, joins by `(qid, metric_key)` (zero
+    stereoisomer `ik14` collision), runs exact `Arm1 + Arm2CrossChannelInterleave`, and verifies
+    `dup_metric_key_qids == 0` on emitted top-`k` SMILES.
+    """
+    from casmi.v8_unify.replay import issue_top25_from_scores
+
+    assert_no_forbidden_features(full_slots.columns, context="v11-unify-serve-slots")
+    assert_no_forbidden_features(scored_slate.columns, context="v11-unify-serve-slate")
+
+    if full_slots.is_empty() and scored_slate.is_empty():
+        empty_top = pl.DataFrame(
+            {"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))}
+        )
+        return (
+            empty_top,
+            np.zeros(0, dtype=np.float64),
+            {
+                "bundle_version": bundle.version,
+                "slots_rows": 0,
+                "rescued_rows_included": 0,
+                "written_rows_included": 0,
+                "pi_p50": 0.0,
+                "pi_p10": 0.0,
+                "pi_p90": 0.0,
+                "dup_metric_key_qids": 0,
+                "nan_count": 0,
+            },
+        )
+
+    work, km, join_key, n_rescued, n_written_added = prepare_slot_fill_with_scored_slate(
+        full_slots,
+        scored_slate,
+        pure_physics=bundle.pure_physics,
+        key_map=key_map,
+        workers=workers,
+        strict_required_engines=strict_required_engines,
+        context="v11-unify-serve",
+    )
 
     # Auto-detect whether bundle uses e2e_p_absent
     if use_e2e_p_absent is None:

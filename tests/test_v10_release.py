@@ -157,6 +157,8 @@ def test_union_rag_v4_embargo_and_polarity_matching(tmp_path: Path) -> None:
     torch.save({"cfg": cfg.to_dict(), "state_dict": model.state_dict()}, ckpt_p)
 
     # Mini library_gnps cache with 4 keys (key_0 is embargoed!)
+    import hashlib as _hl
+
     idx_dir = tmp_path / "se_cache"
     idx_dir.mkdir()
     lib_keys = ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC", "DDDDDDDDDDDDDD"]
@@ -171,6 +173,15 @@ def test_union_rag_v4_embargo_and_polarity_matching(tmp_path: Path) -> None:
             "neg_lib_row": [200, 201, -1, 203],
         }
     ).write_parquet(idx_dir / "keys.parquet")
+    (idx_dir / "meta.json").write_text(
+        json.dumps(
+            {
+                "model": {"arch": "specembed_ann_v1", "d_model": 16},
+                "dim": 16,
+                "ckpt_digest": {"sha256": _hl.file_digest(ckpt_p.open("rb"), "sha256").hexdigest()},
+            }
+        )
+    )
 
     ref_root = tmp_path / "ref_lib"
     ref_root.mkdir()
@@ -798,6 +809,8 @@ def test_end_to_end_synthetic_hidden_set_all_9_traps(tmp_path: Path) -> None:
     ).write_parquet(ref_root / "structures.parquet")
 
     # SpecEmbed-ANN v2 checkpoint + cache (also tests P0-8 v2 seamless support!)
+    import hashlib as _hl
+
     torch.manual_seed(101)
     se_cfg = SpecEmbedV2Config(d_model=16, n_layers=1, n_heads=2, n_freq=4, max_peaks=32)
     se_model = SpecEmbedEncoderV2(se_cfg).eval()
@@ -815,6 +828,15 @@ def test_end_to_end_synthetic_hidden_set_all_9_traps(tmp_path: Path) -> None:
             "neg_lib_row": [-1, 1, -1],
         }
     ).write_parquet(se_idx / "keys.parquet")
+    (se_idx / "meta.json").write_text(
+        json.dumps(
+            {
+                "model": {"arch": "specembed_ann_v2", "d_model": 16},
+                "dim": 16,
+                "ckpt_digest": {"sha256": _hl.file_digest(se_ckpt.open("rb"), "sha256").hexdigest()},
+            }
+        )
+    )
 
     # C1PeakFormer checkpoint
     torch.manual_seed(102)
@@ -1482,11 +1504,15 @@ def test_v11_clean_fusion_staging_localize_and_2shard_hybrid50_parity(tmp_path: 
     fake_se_dir.mkdir()
     fake_se = fake_se_dir / "best.pt"
     fake_se.write_bytes(b"se-v2-weights")
+    import hashlib as _hl
+
     fake_se_idx = tmp_path / "specembed_ann_v2_library_open_v2"
     fake_se_idx.mkdir()
     (fake_se_idx / "embeddings.npy").write_bytes(b"emb")
     (fake_se_idx / "keys.parquet").write_bytes(b"keys")
-    (fake_se_idx / "meta.json").write_text("{}")
+    (fake_se_idx / "meta.json").write_text(
+        json.dumps({"ckpt_digest": {"sha256": _hl.file_digest(fake_se.open("rb"), "sha256").hexdigest()}})
+    )
     fake_tcv2_dir = tmp_path / "v2-10x-zeroce"
     fake_tcv2_dir.mkdir()
     fake_tcv2 = fake_tcv2_dir / "ema_fixed.pt"
@@ -1753,6 +1779,8 @@ def test_v11_union_rag_specembed_v2_2shard_parity_and_edge_cases(tmp_path: Path)
     ).write_parquet(test_dir / "work/analogs.parquet")
 
     # Tiny SpecEmbed-ANN v2 checkpoint + precomputed 2-key index
+    import hashlib as _hl
+
     torch.manual_seed(501)
     se_cfg = SpecEmbedV2Config(d_model=16, n_layers=1, n_heads=2, ffn_mult=2, n_pma_slots=2, max_peaks=16, n_freq=8)
     se_ckpt = tmp_path / "se_v2.pt"
@@ -1770,6 +1798,15 @@ def test_v11_union_rag_specembed_v2_2shard_parity_and_edge_cases(tmp_path: Path)
             "neg_lib_row": [-1, -1],
         }
     ).write_parquet(se_idx_dir / "keys.parquet")
+    (se_idx_dir / "meta.json").write_text(
+        json.dumps(
+            {
+                "model": {"arch": "specembed_ann_v2", "d_model": 16},
+                "dim": 16,
+                "ckpt_digest": {"sha256": _hl.file_digest(se_ckpt.open("rb"), "sha256").hexdigest()},
+            }
+        )
+    )
 
     torch.manual_seed(301)
     c1_cfg = C1PeakFormerConfig(d_model=16, n_self_layers=1, n_cross_layers=1, n_heads=2, p_max=16, m_max=4)
