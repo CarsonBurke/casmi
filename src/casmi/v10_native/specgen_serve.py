@@ -395,8 +395,8 @@ def plan_blind_formula_targets(
                         formula=str(fb_fm),
                         counts=cnts,
                         fh_rank=0,
-                        fh_prob=1.0,
-                        fh_logp=0.0,
+                        fh_prob=float("nan"),
+                        fh_logp=float("nan"),
                         draws_per_temp=draws,
                         is_split=False,
                     )
@@ -1137,8 +1137,34 @@ def inject_c3_gated_written(
             for q_v, cnt_v in m_sub.group_by("qid").len().iter_rows():
                 m_counts[int(q_v)] = int(cnt_v)
 
-    # Anti-join against existing (qid, metric_key) on gated queries
-    existing_mk = keep_base.filter(is_gated_row).select(
+    # Anti-join against existing (qid, metric_key) on gated queries; resolve "~<hash>" certified-singleton
+    # surrogate keys to true 14-char tautomer-canonical metric_keys so written rows never duplicate DB/edit rows!
+    gated_base = keep_base.filter(is_gated_row)
+    if (
+        not gated_base.is_empty()
+        and "smiles" in gated_base.columns
+        and gated_base["metric_key"].cast(pl.String).str.starts_with("~").any()
+    ):
+        from casmi.v8_unify.replay import resolve_metric_keys
+
+        tilde_sub = gated_base.filter(pl.col("metric_key").cast(pl.String).str.starts_with("~"))
+        tilde_sm = tilde_sub["smiles"].drop_nulls().unique().to_list()
+        if tilde_sm:
+            km_tilde = resolve_metric_keys(tilde_sm, {}, workers=1)
+            gated_base = (
+                gated_base.with_columns(pl.col("smiles").replace_strict(km_tilde, default="").alias("__mk_res"))
+                .with_columns(
+                    pl.when(
+                        pl.col("metric_key").cast(pl.String).str.starts_with("~")
+                        & (pl.col("__mk_res").str.len_bytes() > 0)
+                    )
+                    .then(pl.col("__mk_res"))
+                    .otherwise(pl.col("metric_key").cast(pl.String))
+                    .alias("metric_key")
+                )
+                .drop("__mk_res")
+            )
+    existing_mk = gated_base.select(
         pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String)
     ).unique()
 
@@ -1185,11 +1211,11 @@ def inject_c3_gated_written(
         for col in base_cols:
             dt = base_schema[col]
             if col in w_sel.columns:
-                w_aligned_exprs.append(pl.col(col).cast(dt))
+                w_aligned_exprs.append(pl.col(col).cast(dt) if dt != pl.Null else pl.col(col))
             elif col in ("written", "hyp", "generated"):
-                w_aligned_exprs.append(pl.lit(True, dtype=dt).alias(col))
+                w_aligned_exprs.append(pl.lit(True, dtype=dt).alias(col) if dt != pl.Null else pl.lit(True).alias(col))
             elif col in ("member", "in_library"):
-                w_aligned_exprs.append(pl.lit(False, dtype=dt).alias(col))
+                w_aligned_exprs.append(pl.lit(False, dtype=dt).alias(col) if dt != pl.Null else pl.lit(False).alias(col))
             else:
                 w_aligned_exprs.append(pl.lit(None, dtype=dt).alias(col))
         w_aligned = w_sel.select(w_aligned_exprs)
@@ -1245,8 +1271,12 @@ def merge_c3_pass2_scores(
         ungated = p1.filter(~pl.col("qid").is_in(gated_set))
         if drop_legacy_written_ungated and "written" in ungated.columns:
             ungated = ungated.filter(~pl.col("written").fill_null(False))
+        if ungated.is_empty():
+            return p2
         common = [c for c in ungated.columns if c in p2.columns]
-        p2_aligned = p2.select([pl.col(c).cast(ungated.schema[c]) for c in common])
+        p2_aligned = p2.select(
+            [pl.col(c).cast(ungated.schema[c]) if ungated.schema[c] != pl.Null else pl.col(c) for c in common]
+        )
         return pl.concat([ungated.select(common), p2_aligned], how="vertical_relaxed")
 
     # Pass-1-anchored merge: keep ALL Pass-1 non-written rows (plus legacy v7 on ungated if requested)
@@ -1260,8 +1290,12 @@ def merge_c3_pass2_scores(
     if p2_w.is_empty():
         return base_keep
 
-    # Affine-align each SpecUni score column on Pass-2 written rows to Pass-1 per-qid member (mu, sd)
-    score_cols = [c for c in ("specuni_rag", "specuni_norag", "specuni_fwd") if c in p1.columns and c in p2.columns]
+    # Affine-align each cross-candidate score column on Pass-2 written rows to Pass-1 per-qid member (mu, sd)
+    score_cols = [
+        c
+        for c in ("specuni_rag", "specuni_norag", "specuni_fwd", "phys_e2e_tta", "e2e_score")
+        if c in p1.columns and c in p2.columns
+    ]
     m1_filter = ~pl.col("hyp").fill_null(False) if "hyp" in p1.columns else pl.lit(True)
     m2_filter = ~pl.col("hyp").fill_null(False) if "hyp" in p2.columns else pl.lit(True)
     p1_m = p1.filter(m1_filter & pl.col("qid").is_in(gated_set))
@@ -1272,16 +1306,17 @@ def merge_c3_pass2_scores(
         m1_aggs = []
         m2_aggs = []
         for col in score_cols:
+            c_fin = pl.col(col).cast(pl.Float64).fill_nan(None)
             m1_aggs.extend(
                 [
-                    pl.col(col).cast(pl.Float64).mean().alias(f"__mu1_{col}"),
-                    pl.col(col).cast(pl.Float64).std().fill_null(1.0).replace(0.0, 1.0).alias(f"__sd1_{col}"),
+                    c_fin.mean().alias(f"__mu1_{col}"),
+                    c_fin.std().fill_null(1.0).fill_nan(1.0).replace(0.0, 1.0).alias(f"__sd1_{col}"),
                 ]
             )
             m2_aggs.extend(
                 [
-                    pl.col(col).cast(pl.Float64).mean().alias(f"__mu2_{col}"),
-                    pl.col(col).cast(pl.Float64).std().fill_null(1.0).replace(0.0, 1.0).alias(f"__sd2_{col}"),
+                    c_fin.mean().alias(f"__mu2_{col}"),
+                    c_fin.std().fill_null(1.0).fill_nan(1.0).replace(0.0, 1.0).alias(f"__sd2_{col}"),
                 ]
             )
         m1_stats = p1_m.group_by("qid").agg(m1_aggs)
@@ -1293,7 +1328,7 @@ def merge_c3_pass2_scores(
             mu1, sd1 = f"__mu1_{col}", f"__sd1_{col}"
             mu2, sd2 = f"__mu2_{col}", f"__sd2_{col}"
             adj_exprs.append(
-                pl.when(pl.col(mu1).is_not_null() & pl.col(mu2).is_not_null())
+                pl.when(pl.col(mu1).is_finite() & pl.col(mu2).is_finite())
                 .then(pl.col(mu1) + (pl.col(sd1) / pl.col(sd2)) * (pl.col(col).cast(pl.Float64) - pl.col(mu2)))
                 .otherwise(pl.col(col).cast(pl.Float64))
                 .alias(col)
@@ -1302,17 +1337,53 @@ def merge_c3_pass2_scores(
         w_adj = w_adj.with_columns(adj_exprs).drop(drop_cols)
 
     # Keep Pass-1 calibrated p_absent on non-empty-DB gated queries; empty-DB queries keep Pass-2 p_absent
-    if "specuni_p_absent" in p1.columns and "specuni_p_absent" in w_adj.columns and not p1_m.is_empty():
-        pa1 = p1_m.group_by("qid").agg(pl.col("specuni_p_absent").cast(pl.Float64).first().alias("__pa1"))
-        w_adj = (
-            w_adj.join(pa1, on="qid", how="left")
-            .with_columns(pl.coalesce([pl.col("__pa1"), pl.col("specuni_p_absent").cast(pl.Float64)]).alias("specuni_p_absent"))
-            .drop("__pa1")
-        )
+    for pa_col in ("specuni_p_absent", "e2e_p_absent"):
+        if pa_col in p1.columns and pa_col in w_adj.columns and not p1_m.is_empty():
+            pa1 = p1_m.group_by("qid").agg(pl.col(pa_col).cast(pl.Float64).first().alias("__pa1"))
+            w_adj = (
+                w_adj.join(pa1, on="qid", how="left")
+                .with_columns(pl.coalesce([pl.col("__pa1"), pl.col(pa_col).cast(pl.Float64)]).alias(pa_col))
+                .drop("__pa1")
+            )
 
+    if base_keep.is_empty():
+        return w_adj
     common = [c for c in base_keep.columns if c in w_adj.columns]
-    w_aligned = w_adj.select([pl.col(c).cast(base_keep.schema[c]) for c in common])
+    w_aligned = w_adj.select(
+        [pl.col(c).cast(base_keep.schema[c]) if base_keep.schema[c] != pl.Null else pl.col(c) for c in common]
+    )
     return pl.concat([base_keep.select(common), w_aligned], how="vertical_relaxed")
+
+
+def build_specgen_acquired_from_store(
+    spectra_store,
+    q_spectra: Sequence[np.ndarray],
+    vocab,
+    *,
+    peaks: int,
+) -> tuple[object, list[np.ndarray]]:
+    """Build an in-memory `Acquired` pack and remapped per-query scan indices from a `SpectrumStore`.
+
+    Self-contained production helper (zero `scripts.*` imports) for Kaggle / `run_v10_stage.py`
+    blind `SpecGen v4` decoding.
+    """
+    from casmi.aligned.pack import Acquired
+
+    non_empty = [np.asarray(s, dtype=np.int64) for s in q_spectra if len(s)]
+    flat = np.unique(np.concatenate(non_empty)) if non_empty else np.zeros(0, dtype=np.int64)
+    valid = flat[spectra_store.adduct_id[flat] >= 0] if len(flat) else np.zeros(0, dtype=np.int64)
+    remap = np.full(len(spectra_store), -1, dtype=np.int64)
+    if len(valid):
+        remap[valid] = np.arange(len(valid), dtype=np.int64)
+    mapped: list[np.ndarray] = []
+    for s in q_spectra:
+        arr = np.asarray(s, dtype=np.int64)
+        if len(arr) == 0:
+            mapped.append(np.zeros(0, dtype=np.int64))
+        else:
+            r = remap[arr]
+            mapped.append(r[r >= 0])
+    return Acquired.of(spectra_store, valid, vocab, peaks=int(peaks)), mapped
 
 
 def project_kaggle_2xt4_minutes(

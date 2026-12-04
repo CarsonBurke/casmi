@@ -93,9 +93,11 @@ class SpecEmbedDonorStore:
         self.cc_mz = np.load(self.path / "donor_cc_mz.npy", mmap_mode="r")
         self.cc_w = np.load(self.path / "donor_cc_w.npy", mmap_mode="r")
 
-        self.train_wpack_to_se = np.load(self.path / "train_wpack_to_se.npy", mmap_mode="r")
-        self.train_nb = np.load(self.path / "train_nb.npy", mmap_mode="r")
-        self.train_sim = np.load(self.path / "train_sim.npy", mmap_mode="r")
+        self.train_wpack_to_se = (
+            np.load(p, mmap_mode="r") if (p := self.path / "train_wpack_to_se.npy").is_file() else None
+        )
+        self.train_nb = np.load(p, mmap_mode="r") if (p := self.path / "train_nb.npy").is_file() else None
+        self.train_sim = np.load(p, mmap_mode="r") if (p := self.path / "train_sim.npy").is_file() else None
 
         # Mass-sorted donor index for O(log N) near-mass hard-negative distractor sampling during training
         masses = np.asarray(self.donor_mass, dtype=np.float64)
@@ -105,6 +107,8 @@ class SpecEmbedDonorStore:
         self._donor_keys: list[str] | None = None
 
         for arr in (self.donor_tok, self.donor_emb, self.cc_mz, self.cc_w, self.train_nb, self.train_sim):
+            if arr is None:
+                continue
             with contextlib.suppress(Exception):
                 os.posix_fadvise(arr._mmap.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
 

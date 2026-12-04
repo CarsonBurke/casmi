@@ -840,7 +840,7 @@ class Arm1WithinFormulaModel:
     w_c2_hi: float
     alpha_q: float
     gate_bias: float
-    gate_weights: tuple[float, float, float, float]
+    gate_weights: tuple[float, ...]
     w_phys: float
     w_w5: float
     extra_plugin_cols: tuple[str, ...]
@@ -863,6 +863,14 @@ class Arm1WithinFormulaModel:
     null_safe_f0: bool = False
     additive_phys: bool = False
     score_written_hyp_phys: bool = False
+    use_r5_corr_pq_q: bool = False
+    w_pq_ood: float = 0.0
+    cf_v12_mode: bool = False
+    w_s2_f: float = 0.0
+    w_s_q: float = 0.0
+    wf_anchor_model: dict | None = None
+    cf_blend_base: float = 0.0
+    cf_blend_ood: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -872,11 +880,55 @@ class Arm1WithinFormulaModel:
         d2 = dict(d)
         if isinstance(d2["physics_model"], dict):
             d2["physics_model"] = PurePhysicsModel.from_dict(d2["physics_model"])
-        return cls(**{k: tuple(v) if isinstance(v, list) else v for k, v in d2.items()})
+        wf_anc = d2.get("wf_anchor_model")
+        return cls(
+            **{
+                k: (wf_anc if k == "wf_anchor_model" else (tuple(v) if isinstance(v, list) else v))
+                for k, v in d2.items()
+            }
+        )
+
+    @staticmethod
+    def _top25_neg_gap(work: pl.DataFrame, col: str, clip_lo: float = -8.0) -> np.ndarray:
+        """Top-25 query std-normalized non-positive gap (eliminates flat +6.0 head clipping)."""
+        if work.is_empty() or col not in work.columns:
+            return np.zeros(work.height, dtype=np.float64)
+        v_expr = pl.col(col).cast(pl.Float64).fill_nan(None).alias("__v")
+        t25 = (
+            work.select("qid", v_expr)
+            .sort(["qid", "__v"], descending=[False, True], nulls_last=True)
+            .group_by("qid")
+            .agg(
+                __mx=pl.col("__v").first(),
+                __sd=pl.col("__v").head(25).std().fill_null(1.0).fill_nan(1.0).replace(0.0, 1.0),
+            )
+        )
+        j = work.select("qid", v_expr).join(t25, on="qid", how="left", maintain_order="left")
+        return (
+            ((j["__v"] - j["__mx"]) / j["__sd"])
+            .clip(clip_lo, 0.0)
+            .fill_null(clip_lo)
+            .fill_nan(clip_lo)
+            .to_numpy()
+        )
+
+    @staticmethod
+    def _within_formula_neg_gap(work: pl.DataFrame, col: str, clip_lo: float = -6.0) -> np.ndarray:
+        """Non-positive within-(qid, formula) gap (zero wrong-formula top-isomer inflation)."""
+        if work.is_empty() or col not in work.columns:
+            return np.zeros(work.height, dtype=np.float64)
+        x = pl.when(pl.col(col).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
+        sd = x.std().over("qid", "formula").fill_null(1.0).fill_nan(1.0).replace(0.0, 1.0)
+        return (
+            work.select(((x - x.max().over("qid", "formula")) / sd).clip(clip_lo, 0.0).fill_null(0.0).fill_nan(0.0))
+            .to_series()
+            .to_numpy()
+        )
 
     def _design_listed(self, listed: pl.DataFrame) -> dict[str, np.ndarray]:
         p_phys = self.physics_model.score(listed, group=("qid", "formula"))
-        p_phys_q = self.physics_model.score(listed, group=("qid",)) if self.cross_formula_member else p_phys
+        need_pq = self.cross_formula_member or self.use_r5_corr_pq_q or (self.w_pq_ood != 0.0)
+        p_phys_q = self.physics_model.score(listed, group=("qid",)) if need_pq else p_phys
         work = listed.with_columns(
             pl.Series("__p_phys", p_phys),
             pl.Series("__p_phys_q", p_phys_q),
@@ -884,23 +936,36 @@ class Arm1WithinFormulaModel:
         base_col = self.base_anchor_col if (self.base_anchor_col in work.columns) else "s2"
         use_su_anchor = self.specuni_anchor and ("specuni_score" in work.columns)
         anchor_grp: tuple[str, ...] = ("qid",) if self.cross_formula_member else ("qid", "formula")
+        use_cf12 = bool(self.cf_v12_mode and self.cross_formula_member and not use_su_anchor)
         if use_su_anchor:
             # Pure SpecUni anchor on scored rows with exact 0.000-sigma tail fallback to base_col
             expr_a = _centered_z_upgrade_expr(work, base_col, "specuni_score", list(anchor_grp), 1.0, clip_val=6.0)
             assert expr_a is not None
             z_s2 = work.select(expr_a.fill_null(0.0).fill_nan(0.0)).to_series().to_numpy()
             anchor_col = "specuni_score"
+        elif use_cf12:
+            z_s2 = self._top25_neg_gap(work, base_col, clip_lo=-8.0)
+            anchor_col = base_col
         else:
             z_s2 = z_within_group(work, base_col, group=anchor_grp, clip_val=6.0)
             anchor_col = base_col
         # Top-1-only normalized margin: positive ONLY on the anchor leader of each group
         # (protects clear C1/easy-C2 heads WITHOUT double-counting z_s2 across the rest of the list!).
         s2_clean = pl.col(anchor_col).cast(pl.Float64).fill_nan(None)
-        s2_sd = (
-            work.select(s2_clean.std().over(*anchor_grp).fill_null(1.0).fill_nan(1.0).replace(0.0, 1.0))
-            .to_series()
-            .to_numpy()
-        )
+        if use_cf12:
+            t25_sd = (
+                work.select("qid", s2_clean.alias("__s2"))
+                .sort(["qid", "__s2"], descending=[False, True], nulls_last=True)
+                .group_by("qid")
+                .agg(__sd=pl.col("__s2").head(25).std().fill_null(1.0).fill_nan(1.0).replace(0.0, 1.0))
+            )
+            s2_sd = work.select("qid").join(t25_sd, on="qid", how="left", maintain_order="left")["__sd"].fill_null(1.0).to_numpy()
+        else:
+            s2_sd = (
+                work.select(s2_clean.std().over(*anchor_grp).fill_null(1.0).fill_nan(1.0).replace(0.0, 1.0))
+                .to_series()
+                .to_numpy()
+            )
         ag_list = list(anchor_grp)
         top2 = (
             work.select(*ag_list, s2_clean.alias("s2"))
@@ -918,9 +983,37 @@ class Arm1WithinFormulaModel:
         grp_margin = (t2["__s2_first"] - t2["__s2_second"]).clip(0.0, None).fill_null(0.0).fill_nan(0.0).to_numpy()
         s2_grp_margin_z = np.clip(grp_margin / np.maximum(s2_sd, 1e-6), 0.0, 4.0)
         # c2 (q, pmi) is strictly formula-conditioned, so ALWAYS standardize within ("qid", "formula")!
-        z_q = z_within_group(work, "q", group=("qid", "formula"), clip_val=5.0)
-        z_pmi = z_within_group(work, "pmi", group=("qid", "formula"), clip_val=5.0)
+        s2_is_null = (
+            (work[base_col].cast(pl.Float64).is_null() | work[base_col].cast(pl.Float64).is_nan()).to_numpy()
+            if base_col in work.columns
+            else np.ones(work.height, dtype=bool)
+        )
+        if use_cf12:
+            # Neutralize z_s2 & s_q on live FormulaHead-rescued DB rows (s2 is NULL; all offline W1/H1/NP500
+            # Stage-A members have finite s2, so this is bit-exact offline and avoids -8 sigma live rescue crushing!).
+            z_s2 = np.where(s2_is_null, 0.0, z_s2)
+            z_q = self._within_formula_neg_gap(work, "q", clip_lo=-6.0)
+            z_pmi = self._within_formula_neg_gap(work, "pmi", clip_lo=-6.0)
+            z_s2_f = self._within_formula_neg_gap(work, base_col, clip_lo=-6.0)
+            s_q = self._top25_neg_gap(work, "s", clip_lo=-8.0) if "s" in work.columns else np.zeros(work.height, dtype=np.float64)
+            s_q = np.where(s2_is_null, 0.0, s_q)
+        else:
+            z_q = z_within_group(work, "q", group=("qid", "formula"), clip_val=5.0)
+            z_pmi = z_within_group(work, "pmi", group=("qid", "formula"), clip_val=5.0)
+            z_s2_f = np.zeros(work.height, dtype=np.float64)
+            s_q = np.zeros(work.height, dtype=np.float64)
         R_c2 = query_c2_reliability_features(work, ref_col=anchor_col)
+        if self.use_r5_corr_pq_q:
+            top20 = (
+                work.select("qid", pl.col("q").cast(pl.Float64).fill_nan(None).alias("q"), pl.col("__p_phys_q").cast(pl.Float64).fill_nan(None).alias("__pq"))
+                .sort(["qid", "__pq"], descending=[False, True], nulls_last=True)
+                .group_by("qid", maintain_order=True)
+                .head(20)
+                .group_by("qid")
+                .agg(__r4=(pl.corr("__pq", "q", method="spearman") / 0.25).clip(-3.0, 4.0).fill_null(0.0).fill_nan(0.0))
+            )
+            r4_col = work.select("qid").join(top20, on="qid", how="left", maintain_order="left")["__r4"].fill_null(0.0).to_numpy()
+            R_c2 = np.column_stack([R_c2, r4_col]).astype(np.float64)
         if use_su_anchor:
             resid_phys = np.zeros(work.height, dtype=np.float64)
             resid_phys_q = np.zeros(work.height, dtype=np.float64)
@@ -941,10 +1034,14 @@ class Arm1WithinFormulaModel:
                 else np.zeros(work.height, dtype=np.float64)
             )
         f0_gap_m = (
-            compute_formula_gap(work, "f0", scale=5.0, clip_lo=-4.0, null_when_covered=0.0)
+            compute_formula_gap(work, "f0", scale=5.0, clip_lo=-4.0, null_when_covered=-4.0 if use_cf12 else 0.0)
             if self.cross_formula_member
             else np.zeros(work.height, dtype=np.float64)
         )
+        if use_cf12 and bool(s2_is_null.any()) and "fh_logp" in work.columns:
+            # Live >10ppm FormulaHead-rescued DB rows lack Stage-A f0; neutralize f0_gap_m when fh_logp is finite.
+            fh_ok = work["fh_logp"].cast(pl.Float64).is_finite().fill_null(False).to_numpy()
+            f0_gap_m = np.where(s2_is_null & fh_ok, 0.0, f0_gap_m)
         fh_gap_m = (
             compute_formula_gap(work, "fh_logp", scale=5.0, clip_lo=-4.0, null_when_covered=self.fh_null_gap)
             if self.cross_formula_member
@@ -1027,11 +1124,18 @@ class Arm1WithinFormulaModel:
             "fh_gap_m": fh_gap_m,
             "resid_specuni": resid_specuni,
             "resid_w5": resid_w5,
+            "z_s2_f": z_s2_f,
+            "s_q": s_q,
             "P_extra": P_extra,
         }
 
     def score_listed(self, listed: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return ``(u_listed, w_c2_per_row, p_phys_per_row)``."""
+        u, w_c2, p_phys, _ = self.score_listed_with_gate(listed)
+        return u, w_c2, p_phys
+
+    def score_listed_with_gate(self, listed: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Return ``(u_listed, w_c2_per_row, p_phys_per_row, g_c2_per_row)``."""
         assert_no_forbidden_features(listed.columns, context="arm1-score-listed")
         d = self._design_listed(listed)
         g = _sigmoid(self.gate_bias + d["R_c2"] @ np.asarray(self.gate_weights, dtype=np.float64))
@@ -1048,13 +1152,17 @@ class Arm1WithinFormulaModel:
         if self.cross_formula_member:
             u = (
                 u
-                + self.w_phys_q * d["resid_phys_q"]
+                + (self.w_phys_q + self.w_pq_ood * (1.0 - g)) * d["resid_phys_q"]
                 + self.w_f0_m * d["f0_gap_m"]
                 + self.w_fh_m * d["fh_gap_m"]
+                + self.w_s2_f * d["z_s2_f"]
+                + self.w_s_q * d["s_q"]
             )
+        elif self.w_pq_ood != 0.0:
+            u = u + self.w_pq_ood * (1.0 - g) * d["resid_phys"]
         if len(self.extra_plugin_weights):
             u = u + d["P_extra"] @ np.asarray(self.extra_plugin_weights, dtype=np.float64)
-        return u, w_c2, d["p_phys"]
+        return u, w_c2, d["p_phys"], g
 
     def apply_to_slots(
         self,
@@ -1074,6 +1182,7 @@ class Arm1WithinFormulaModel:
             mod_empty = slots.with_columns(
                 pl.Series("__p_phys_q", empty_arr, dtype=pl.Float64),
                 pl.Series("__u_member", empty_arr, dtype=pl.Float64),
+                pl.Series("__g_c2", empty_arr, dtype=pl.Float64),
             )
             return mod_empty, empty_arr, empty_arr, {"w_c2_p10": 0.0, "w_c2_p50": 0.0, "w_c2_p90": 0.0, "w_c2_mean": 0.0}
         if self.cross_formula_member and member_only_within_formula:
@@ -1083,31 +1192,81 @@ class Arm1WithinFormulaModel:
             score_mask = (~slots["written"]).to_numpy()
         listed_mask = (~slots["written"]).to_numpy()
         scored_sub = slots.filter(pl.Series(score_mask))
-        u_scored, w_c2_listed, _ = self.score_listed(scored_sub)
+        if scored_sub.is_empty():
+            u_scored = np.zeros(0, dtype=np.float64)
+            w_c2_listed = np.zeros(0, dtype=np.float64)
+            g_scored = np.zeros(0, dtype=np.float64)
+        else:
+            u_scored, w_c2_listed, _, g_scored = self.score_listed_with_gate(scored_sub)
         # Cross-formula query-level physics score for hypothesis ranking & cross-channel Arm2 features
         if self.score_written_hyp_phys:
             full_p_phys_q = self.physics_model.score(slots, group=("qid",))
         else:
             listed = slots.filter(pl.Series(listed_mask))
-            p_phys_q_listed = self.physics_model.score(listed, group=("qid",))
             full_p_phys_q = np.full(slots.height, np.nan, dtype=np.float64)
-            full_p_phys_q[listed_mask] = p_phys_q_listed
+            if not listed.is_empty():
+                full_p_phys_q[listed_mask] = self.physics_model.score(listed, group=("qid",))
 
         full_within = np.zeros(slots.height, dtype=np.float64)
         full_within[score_mask] = u_scored
         full_u_member = np.full(slots.height, np.nan, dtype=np.float64)
         full_u_member[score_mask] = u_scored
+        full_g_c2 = np.full(slots.height, 0.5, dtype=np.float64)
+        full_g_c2[score_mask] = g_scored
+
+        # Optional v12 WF+CF OOD-adaptive blend: preserves exact WF precision on in-domain W1 C1 / NP500
+        # while delegating smoothly to CF on OOD queries & FormulaHead rescues.
+        if self.wf_anchor_model is not None and self.cross_formula_member and bool(score_mask.any()):
+            wf_anc = Arm1WithinFormulaModel.from_dict(self.wf_anchor_model)
+            wf_mask = (~slots["written"]).to_numpy()
+            full_wf_u = np.zeros(slots.height, dtype=np.float64)
+            if bool(wf_mask.any()):
+                u_wf_anc, _, _, _ = wf_anc.score_listed_with_gate(slots.filter(pl.Series(wf_mask)))
+                full_wf_u[wf_mask] = u_wf_anc
+            mod_wf = within_formula_reorder_slots(
+                slots,
+                full_wf_u,
+                rank_cols=("release", "s"),
+                member_only=member_only_within_formula,
+                group=("qid", "formula"),
+            )
+            wf_rel = mod_wf["release"].cast(pl.Float64).fill_null(-500.0).fill_nan(-500.0).to_numpy()
+            wf_log = -np.log(np.clip(-wf_rel, 1.0, 500.0))
+            mem_sub = slots.filter(pl.Series(score_mask)).select("qid").with_columns(
+                pl.Series("__wf", wf_log[score_mask]),
+                pl.Series("__cf", u_scored),
+            )
+            wf_z = self._top25_neg_gap(mem_sub, "__wf", clip_lo=-8.0)
+            cf_z = self._top25_neg_gap(mem_sub, "__cf", clip_lo=-8.0)
+            w_cf = np.clip(float(self.cf_blend_base) + float(self.cf_blend_ood) * (1.0 - g_scored), 0.0, 1.0)
+            # Live FormulaHead-rescued DB rows (s2 is NULL) lack a valid Stage-A release rank; delegate 100% to CF.
+            base_c = self.base_anchor_col if (self.base_anchor_col in scored_sub.columns) else "s2"
+            if base_c in scored_sub.columns:
+                resc_s2_null = (
+                    scored_sub[base_c].cast(pl.Float64).is_null() | scored_sub[base_c].cast(pl.Float64).is_nan()
+                ).to_numpy()
+                if bool(resc_s2_null.any()):
+                    w_cf = np.where(resc_s2_null, 1.0, w_cf)
+            u_blend = (1.0 - w_cf) * wf_z + w_cf * cf_z
+            full_within[score_mask] = u_blend
+            full_u_member[score_mask] = u_blend
 
         reorder_grp: tuple[str, ...] = ("qid",) if self.cross_formula_member else ("qid", "formula")
-        mod = within_formula_reorder_slots(
-            slots,
-            full_within,
-            rank_cols=("release", "s"),
-            member_only=member_only_within_formula,
-            group=reorder_grp,
-        ).with_columns(
+        mod_base = (
+            within_formula_reorder_slots(
+                slots,
+                full_within,
+                rank_cols=("release", "s"),
+                member_only=member_only_within_formula,
+                group=reorder_grp,
+            )
+            if bool(score_mask.any())
+            else slots
+        )
+        mod = mod_base.with_columns(
             pl.Series("__p_phys_q", full_p_phys_q),
             pl.Series("__u_member", full_u_member),
+            pl.Series("__g_c2", full_g_c2),
         )
 
         feat = slotfill.features(mod)
@@ -1219,6 +1378,12 @@ class Arm1WithinFormulaModel:
         null_safe_f0: bool = False,
         additive_phys: bool = False,
         score_written_hyp_phys: bool = False,
+        use_r5_corr_pq_q: bool = False,
+        fit_pq_ood: bool = False,
+        cf_v12_mode: bool = False,
+        wf_anchor_model: dict | None = None,
+        cf_blend_base: float = 0.0,
+        cf_blend_ood: float = 0.0,
     ) -> Arm1WithinFormulaModel:
         """Fit Arm 1 strictly on W1 held-fold training rows (exact listwise softmax NLL)."""
         assert_no_forbidden_features(slots.columns, context="arm1-fit")
@@ -1242,8 +1407,9 @@ class Arm1WithinFormulaModel:
             for qid in owners["qid"].to_list():
                 q_weights[int(qid)] = 1.0
 
+        n_gate = 5 if use_r5_corr_pq_q else 4
         dummy = cls(
-            0.2, 0.5, 2.0, 0.75, 0.0, (0.5, 0.5, 0.5, 0.3), 0.7, 0.3,
+            0.2, 0.5, 2.0, 0.75, 0.0, tuple([0.3] * n_gate), 0.7, 0.3,
             extra_cols, tuple(0.0 for _ in extra_cols), physics_model,
             ionize_margin_gate=ionize_margin_gate,
             specuni_anchor=specuni_anchor,
@@ -1252,6 +1418,8 @@ class Arm1WithinFormulaModel:
             fh_null_gap=fh_null_gap,
             additive_phys=additive_phys,
             score_written_hyp_phys=score_written_hyp_phys,
+            use_r5_corr_pq_q=use_r5_corr_pq_q,
+            cf_v12_mode=cf_v12_mode,
         )
         d = dummy._design_listed(listed)
 
@@ -1332,21 +1500,42 @@ class Arm1WithinFormulaModel:
         fh_m_a = d["fh_gap_m"][idx_a]
         r_su_a = d["resid_specuni"][idx_a] if use_direct_su else np.zeros_like(r_phys_a)
         r_w5_a = d["resid_w5"][idx_a]
+        z_s2_f_a = d["z_s2_f"][idx_a]
+        s_q_a = d["s_q"][idx_a]
         P_ext_a = d["P_extra"][idx_a]
         n_ext = P_ext_a.shape[1]
+        use_cf12_fit = bool(cf_v12_mode and cross_formula_member and not specuni_anchor)
+        use_pq_ood = bool(fit_pq_ood and not specuni_anchor)
+        pq_ood_vec = r_phys_q_a if cross_formula_member else r_phys_a
 
-        # Parameter vector (16 + n_ext):
+        # Parameter layout:
         # [0]=temp_scale, [1]=w_s2_gap_z, [2]=w_c2_lo, [3]=w_c2_span, [4]=alpha_q,
-        # [5]=gate_bias, [6..9]=gate_w(4), [10]=w_phys, [11]=w_w5, [12]=w_specuni,
-        # [13]=w_phys_q, [14]=w_f0_m, [15]=w_fh_m, [16..]=extra_plugin_weights
+        # [5]=gate_bias, [6..6+n_gate]=gate_w(4 or 5),
+        # [g_end+0]=w_phys, [g_end+1]=w_w5, [g_end+2]=w_specuni,
+        # [g_end+3]=w_phys_q, [g_end+4]=w_f0_m, [g_end+5]=w_fh_m,
+        # [g_end+6]=w_pq_ood, [g_end+7]=w_s2_f, [g_end+8]=w_s_q,
+        # [g_end+9..]=extra_plugin_weights
+        g_end = 6 + n_gate
+        i_phys = g_end
+        i_w5 = g_end + 1
+        i_su = g_end + 2
+        i_pq = g_end + 3
+        i_f0 = g_end + 4
+        i_fh = g_end + 5
+        i_pqo = g_end + 6
+        i_s2f = g_end + 7
+        i_sq = g_end + 8
+        i_ext = g_end + 9
+
         def obj(p: np.ndarray) -> tuple[float, np.ndarray]:
             temp = p[0]
             w_gap, w_lo, w_span, alpha_q = p[1], p[2], p[3], p[4]
             g_b = p[5]
-            g_w_vec = p[6:10]
-            w_phys, w_w5, w_su = p[10], p[11], p[12]
-            w_pq, w_f0m, w_fhm = p[13], p[14], p[15]
-            ext_w = p[16:]
+            g_w_vec = p[6:g_end]
+            w_phys, w_w5, w_su = p[i_phys], p[i_w5], p[i_su]
+            w_pq, w_f0m, w_fhm = p[i_pq], p[i_f0], p[i_fh]
+            w_pqo, w_s2f, w_sq = p[i_pqo], p[i_s2f], p[i_sq]
+            ext_w = p[i_ext:]
 
             g = _sigmoid(g_b + R_a @ g_w_vec)
             w_c2 = w_lo + w_span * g
@@ -1361,6 +1550,9 @@ class Arm1WithinFormulaModel:
                 + w_pq * r_phys_q_a
                 + w_f0m * f0_m_a
                 + w_fhm * fh_m_a
+                + w_pqo * (1.0 - g) * pq_ood_vec
+                + w_s2f * z_s2_f_a
+                + w_sq * s_q_a
                 + (P_ext_a @ ext_w if n_ext else 0.0)
             )
             logits = temp * u
@@ -1373,67 +1565,89 @@ class Arm1WithinFormulaModel:
             grad[2] = float(np.dot(dU, c2_sig))
             grad[3] = float(np.dot(dU, g * c2_sig))
             grad[4] = float(np.dot(dU, w_c2 * (z_q_a - z_pmi_a)))
-            d_glogit = dU * w_span * c2_sig * g * (1.0 - g)
+            d_glogit = dU * (w_span * c2_sig - w_pqo * pq_ood_vec) * g * (1.0 - g)
             grad[5] = float(d_glogit.sum())
-            grad[6:10] = R_a.T @ d_glogit
-            grad[10] = float(np.dot(dU, r_phys_a))
-            grad[11] = float(np.dot(dU, r_w5_a))
-            grad[12] = float(np.dot(dU, r_su_a))
-            grad[13] = float(np.dot(dU, r_phys_q_a))
-            grad[14] = float(np.dot(dU, f0_m_a))
-            grad[15] = float(np.dot(dU, fh_m_a))
+            grad[6:g_end] = R_a.T @ d_glogit
+            grad[i_phys] = float(np.dot(dU, r_phys_a))
+            grad[i_w5] = float(np.dot(dU, r_w5_a))
+            grad[i_su] = float(np.dot(dU, r_su_a))
+            grad[i_pq] = float(np.dot(dU, r_phys_q_a))
+            grad[i_f0] = float(np.dot(dU, f0_m_a))
+            grad[i_fh] = float(np.dot(dU, fh_m_a))
+            grad[i_pqo] = float(np.dot(dU, (1.0 - g) * pq_ood_vec))
+            grad[i_s2f] = float(np.dot(dU, z_s2_f_a))
+            grad[i_sq] = float(np.dot(dU, s_q_a))
             if n_ext:
-                grad[16:] = P_ext_a.T @ dU
+                grad[i_ext:] = P_ext_a.T @ dU
 
             # Mild L2 prior centered on natural uninformative monotone anchor (zero H1/NP500 constants)
             w5_prior = 0.1 if float(np.max(np.abs(r_w5_a))) > 0.0 else 0.0
-            phys_prior = 0.0 if specuni_anchor else 0.4
+            phys_prior = 0.0 if specuni_anchor else (0.2 if use_cf12_fit else 0.4)
             su_prior = 0.4 if use_direct_su else 0.0
-            pq_prior = 0.8 if (cross_formula_member and not specuni_anchor) else 0.0
+            pq_prior = (0.5 if use_cf12_fit else 0.8) if (cross_formula_member and not specuni_anchor) else 0.0
             f0m_prior = 0.2 if cross_formula_member else 0.0
-            fhm_prior = 0.2 if has_fh_col else 0.0
+            fhm_prior = (0.4 if use_cf12_fit else 0.2) if has_fh_col else 0.0
+            pqo_prior = 0.3 if use_pq_ood else 0.0
+            s2f_prior = 0.3 if use_cf12_fit else 0.0
+            sq_prior = 0.3 if use_cf12_fit else 0.0
+            gate_prior = [0.3, 0.3, 0.3, 0.2] + ([0.25] if use_r5_corr_pq_q else [])
             prior = np.array(
-                [1.0, 0.2, 0.5, 1.5, 0.85, 0.0, 0.3, 0.3, 0.3, 0.2, phys_prior, w5_prior, su_prior, pq_prior, f0m_prior, fhm_prior]
+                [
+                    1.0, 0.2, 0.3 if use_cf12_fit else 0.5, 1.5, 0.85, 0.0,
+                    *gate_prior,
+                    phys_prior, w5_prior, su_prior, pq_prior, f0m_prior, fhm_prior,
+                    pqo_prior, s2f_prior, sq_prior,
+                ]
                 + [0.0] * n_ext
             )
             reg = np.full_like(p, l2)
-            reg[5:10] = l2_gate
+            reg[5:g_end] = l2_gate
             diff = p - prior
             loss = nll + 0.5 * float(np.sum(reg * diff * diff))
             grad += reg * diff
             return loss, grad
 
+        gate_x0 = [0.3, 0.3, 0.3, 0.2] + ([0.25] if use_r5_corr_pq_q else [])
         x0 = np.array(
             [
-                1.0, 0.2, 0.5, 1.5, 0.85, 0.0, 0.3, 0.3, 0.3, 0.2,
-                0.0 if specuni_anchor else 0.4,
+                1.0, 0.2, 0.3 if use_cf12_fit else 0.5, 1.5, 0.85, 0.0,
+                *gate_x0,
+                0.0 if specuni_anchor else (0.2 if use_cf12_fit else 0.4),
                 0.1,
                 0.4 if use_direct_su else 0.0,
-                0.8 if (cross_formula_member and not specuni_anchor) else 0.0,
+                (0.5 if use_cf12_fit else 0.8) if (cross_formula_member and not specuni_anchor) else 0.0,
                 0.2 if cross_formula_member else 0.0,
-                0.2 if has_fh_col else 0.0,
+                (0.4 if use_cf12_fit else 0.2) if has_fh_col else 0.0,
+                0.3 if use_pq_ood else 0.0,
+                0.3 if use_cf12_fit else 0.0,
+                0.3 if use_cf12_fit else 0.0,
             ]
             + [0.0] * n_ext,
             dtype=np.float64,
         )
-        bounds = [
-            (0.2, 5.0),   # temp
-            (0.0, 1.0),   # w_s2_top_margin (top-1 only)
-            (0.0, 2.0),   # w_c2_lo (unclamped OOD floor)
-            (0.0, 2.5),   # w_c2_span >= 0 (unclamped ID span)
-            (0.5, 1.0),   # alpha_q
-            (-4.0, 4.0),  # gate_bias
-            (0.0, 2.5),   # gate_pmi_med >= 0
-            (0.0, 2.5),   # gate_pmi_max >= 0
-            (0.0, 2.5),   # gate_corr_s2_q >= 0
-            (0.0, 2.5),   # gate_qmax >= 0
-            (0.0, 0.0) if specuni_anchor else (0.0, 2.5),   # w_phys >= 0
-            (0.0, 1.0),   # w_w5 >= 0
-            (0.0, 2.5) if use_direct_su else (0.0, 0.0),    # w_specuni >= 0
-            (0.0, 3.5) if (cross_formula_member and not specuni_anchor) else (0.0, 0.0),  # w_phys_q >= 0
-            (0.0, 1.5) if cross_formula_member else (0.0, 0.0),                           # w_f0_m >= 0
-            (0.0, 1.5) if has_fh_col else (0.0, 0.0),                                     # w_fh_m >= 0
-        ] + [(0.0, 2.0)] * n_ext
+        bounds = (
+            [
+                (0.2, 5.0),   # temp
+                (0.0, 1.0),   # w_s2_top_margin (top-1 only)
+                (0.0, 2.0),   # w_c2_lo (unclamped OOD floor)
+                (0.0, 3.5 if use_cf12_fit else 2.5),   # w_c2_span >= 0
+                (0.5, 1.0),   # alpha_q
+                (-4.0, 4.0),  # gate_bias
+            ]
+            + [(0.0, 2.5)] * n_gate
+            + [
+                (0.0, 0.0) if specuni_anchor else (0.0, 2.5),   # w_phys >= 0
+                (0.0, 1.0),   # w_w5 >= 0
+                (0.0, 2.5) if use_direct_su else (0.0, 0.0),    # w_specuni >= 0
+                (0.0, 3.5) if (cross_formula_member and not specuni_anchor) else (0.0, 0.0),  # w_phys_q >= 0
+                (0.0, 1.5) if cross_formula_member else (0.0, 0.0),                           # w_f0_m >= 0
+                (0.0, 2.0 if use_cf12_fit else 1.5) if has_fh_col else (0.0, 0.0),            # w_fh_m >= 0
+                (0.0, 2.5) if use_pq_ood else (0.0, 0.0),                                     # w_pq_ood >= 0
+                (0.0, 2.0) if use_cf12_fit else (0.0, 0.0),                                   # w_s2_f >= 0
+                (0.0, 2.0) if use_cf12_fit else (0.0, 0.0),                                   # w_s_q >= 0
+            ]
+            + [(0.0, 3.0 if use_cf12_fit else 2.0)] * n_ext
+        )
 
         res = minimize(obj, x0, method="L-BFGS-B", jac=True, bounds=bounds)
         p = res.x
@@ -1443,24 +1657,32 @@ class Arm1WithinFormulaModel:
             w_c2_hi=float(p[2] + p[3]),
             alpha_q=float(p[4]),
             gate_bias=float(p[5]),
-            gate_weights=tuple(float(v) for v in p[6:10]),
-            w_phys=float(p[10]),
-            w_w5=float(p[11]),
+            gate_weights=tuple(float(v) for v in p[6:g_end]),
+            w_phys=float(p[i_phys]),
+            w_w5=float(p[i_w5]),
             extra_plugin_cols=extra_cols,
-            extra_plugin_weights=tuple(float(v) for v in p[16:]),
+            extra_plugin_weights=tuple(float(v) for v in p[i_ext:]),
             physics_model=physics_model,
             ionize_margin_gate=ionize_margin_gate,
-            w_specuni=float(p[12]),
+            w_specuni=float(p[i_su]),
             specuni_anchor=specuni_anchor,
             base_anchor_col=base_anchor_col,
             cross_formula_member=cross_formula_member,
-            w_phys_q=float(p[13]),
-            w_f0_m=float(p[14]),
-            w_fh_m=float(p[15]),
+            w_phys_q=float(p[i_pq]),
+            w_f0_m=float(p[i_f0]),
+            w_fh_m=float(p[i_fh]),
             fh_null_gap=fh_null_gap,
             null_safe_f0=null_safe_f0,
             additive_phys=additive_phys,
             score_written_hyp_phys=score_written_hyp_phys,
+            use_r5_corr_pq_q=use_r5_corr_pq_q,
+            w_pq_ood=float(p[i_pqo]),
+            cf_v12_mode=cf_v12_mode,
+            w_s2_f=float(p[i_s2f]),
+            w_s_q=float(p[i_sq]),
+            wf_anchor_model=wf_anchor_model,
+            cf_blend_base=float(cf_blend_base),
+            cf_blend_ood=float(cf_blend_ood),
         )
         if not fit_hyp_upgrade:
             return model_1a
@@ -1606,6 +1828,14 @@ class Arm1WithinFormulaModel:
             null_safe_f0=model_1a.null_safe_f0,
             additive_phys=model_1a.additive_phys,
             score_written_hyp_phys=model_1a.score_written_hyp_phys,
+            use_r5_corr_pq_q=model_1a.use_r5_corr_pq_q,
+            w_pq_ood=model_1a.w_pq_ood,
+            cf_v12_mode=model_1a.cf_v12_mode,
+            w_s2_f=model_1a.w_s2_f,
+            w_s_q=model_1a.w_s_q,
+            wf_anchor_model=model_1a.wf_anchor_model,
+            cf_blend_base=model_1a.cf_blend_base,
+            cf_blend_ood=model_1a.cf_blend_ood,
         )
 
 
@@ -1706,10 +1936,31 @@ class Arm2CrossChannelInterleave:
                 else pl.lit(None, pl.Float64).alias("__um")
             ),
             (
-                pl.col("specuni_rag").cast(pl.Float64).fill_nan(None).alias("__su_rag")
-                if "specuni_rag" in mod_slots.columns
-                else pl.lit(None, pl.Float64).alias("__su_rag")
+                pl.col("__g_c2").cast(pl.Float64).fill_nan(None).alias("__g_c2")
+                if "__g_c2" in mod_slots.columns
+                else pl.lit(0.5, pl.Float64).alias("__g_c2")
             ),
+            pl.coalesce(
+                [
+                    pl.col(c).cast(pl.Float64).fill_nan(None)
+                    for c in ("specuni_eff", "specuni_rag", "specuni_norag")
+                    if c in mod_slots.columns
+                ]
+                or [pl.lit(None, pl.Float64)]
+            ).alias("__su_rag"),
+            (
+                pl.col("specuni_norag").cast(pl.Float64).fill_nan(None).alias("__su_norag")
+                if "specuni_norag" in mod_slots.columns
+                else pl.lit(None, pl.Float64).alias("__su_norag")
+            ),
+            pl.coalesce(
+                [
+                    pl.col(c).cast(pl.Float64).fill_nan(None)
+                    for c in ("e2e_score", "phys_e2e_tta")
+                    if c in mod_slots.columns
+                ]
+                or [pl.lit(None, pl.Float64)]
+            ).alias("__e2e"),
             (
                 pl.col("c1_prob").cast(pl.Float64).fill_nan(None).alias("__c1_prob")
                 if "c1_prob" in mod_slots.columns
@@ -1786,6 +2037,10 @@ class Arm2CrossChannelInterleave:
             m2_um=pl.col("__um").slice(1, 1).first(),
             m_um_sd=pl.col("__um").std().fill_null(1.0).replace(0.0, 1.0),
             m_max_su=pl.col("__su_rag").max(),
+            m1_su=pl.col("__su_rag").first(),
+            m1_sunr=pl.col("__su_norag").first(),
+            m1_e2e=pl.col("__e2e").first(),
+            m_g_c2=pl.col("__g_c2").first(),
             m_max_c1=pl.col("__c1_prob").max(),
             m1_e2e_abs=(
                 pl.col("e2e_p_absent").drop_nulls().first()
@@ -1800,6 +2055,9 @@ class Arm2CrossChannelInterleave:
             h1_m=pl.col("__m").first(),
             h_max_s2=pl.col("s2").max(),
             h_max_pq=pl.col("__pq").max(),
+            h1_pq=pl.col("__pq").first(),
+            h1_su=pl.col("__su_rag").first(),
+            h1_e2e=pl.col("__e2e").first(),
         )
         q_abs = (
             df.select("qid")
@@ -1812,10 +2070,28 @@ class Arm2CrossChannelInterleave:
                     (-pl.col("m1_rel").fill_null(-50.0)).clip(1.0, 500.0).log()
                     - (-pl.col("h1_rel").fill_null(-50.0)).clip(1.0, 500.0).log()
                 ).clip(-3.0, 3.0),
+                inc_g=(
+                    pl.col("m_g_c2").fill_null(0.5)
+                    * (
+                        (-pl.col("m1_rel").fill_null(-50.0)).clip(1.0, 500.0).log()
+                        - (-pl.col("h1_rel").fill_null(-50.0)).clip(1.0, 500.0).log()
+                    ).clip(-3.0, 3.0)
+                ),
                 f0_hm_gap=((pl.col("h1_f0") - pl.col("m1_f0")) / 5.0).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
                 fh_hm_gap=((pl.col("h1_fh") - pl.col("m1_fh")) / 5.0).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
                 s2_hm_gap=((pl.col("h_max_s2") - pl.col("m_max_s2")) / 3.0).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
+                s2_g=(
+                    pl.col("m_g_c2").fill_null(0.5)
+                    * ((pl.col("h_max_s2") - pl.col("m_max_s2")) / 3.0).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0)
+                ),
                 pm_hm_gap=(pl.col("h_max_pq") - pl.col("m_max_pq")).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
+                pm_pos=(pl.col("h_max_pq") - pl.col("m_max_pq")).clip(0.0, 3.0).fill_null(0.0).fill_nan(0.0),
+                pm1_pos=(pl.col("h1_pq") - pl.col("m1_pq")).clip(0.0, 3.0).fill_null(0.0).fill_nan(0.0),
+                su1_pos=((pl.col("h1_su") - pl.col("m1_su")) / 2.0).clip(0.0, 3.0).fill_null(0.0).fill_nan(0.0),
+                e2e1_pos=((pl.col("h1_e2e") - pl.col("m1_e2e")) / 4.0).clip(0.0, 3.0).fill_null(0.0).fill_nan(0.0),
+                top1_phys_pos=(
+                    0.5 * (pl.col("h1_pq") - pl.col("m1_pq")) + 0.5 * ((pl.col("h1_su") - pl.col("m1_su")) / 2.0)
+                ).clip(0.0, 3.0).fill_null(0.0).fill_nan(0.0),
                 # Centered at 0.5 so missing e2e_p_absent is neutral (0.0), never falsely "0% absent"
                 e2e_p_absent_c=(pl.col("m1_e2e_abs").clip(0.0, 1.0) - 0.5).fill_null(0.0).fill_nan(0.0),
                 s2_m1_margin_z=((pl.col("m1_s2") - pl.col("m2_s2")) / pl.col("m_s2_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
@@ -1823,9 +2099,17 @@ class Arm2CrossChannelInterleave:
                 pq_m1_margin_z=((pl.col("m1_pq") - pl.col("m2_pq")) / pl.col("m_pq_sd")).clip(0.0, 4.0).fill_null(0.0).fill_nan(0.0),
                 pq_m1_level=(pl.col("m_max_pq") / 2.0).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
                 su_m1_level=(pl.col("m_max_su") / 3.0).clip(-3.0, 3.0).fill_null(0.0).fill_nan(0.0),
+                sunr_m1_level=(pl.col("m1_sunr") / 2.0).clip(-3.0, 4.0).fill_null(0.0).fill_nan(0.0),
                 c1_m1_prob=(
                     pl.when(pl.col("m_max_c1") >= 0.80)
                     .then(pl.col("m_max_c1").clip(0.0, 1.0))
+                    .otherwise(0.0)
+                    .fill_null(0.0)
+                    .fill_nan(0.0)
+                ),
+                c1_strong=(
+                    pl.when(pl.col("m_max_c1") >= 0.80)
+                    .then(((pl.col("m_max_c1") - 0.50) * 4.0).clip(0.0, 2.0))
                     .otherwise(0.0)
                     .fill_null(0.0)
                     .fill_nan(0.0)
@@ -2018,54 +2302,92 @@ class Arm2CrossChannelInterleave:
             i = j
 
         total_w = sum(g[3] for g in groups)
+        # Pre-extract per-query arrays for exact analytic gradient (15x faster than finite diff, identical optimum!)
+        q_X = np.stack([X_o[s] for s, _, _, _ in groups], axis=0) if groups else np.zeros((0, len(fnames)), dtype=np.float64)
+        q_w = np.asarray([wq for _, _, _, wq in groups], dtype=np.float64) / max(total_w, 1e-12)
+        q_is_h = np.asarray([bool(hyp_o[s + tl]) for s, _, tl, _ in groups], dtype=bool)
+        m_segs = [
+            (gap_o[s:e][~hyp_o[s:e]], log_r_o[s:e][~hyp_o[s:e]], gap_o[s + tl], log_r_o[s + tl], q_w[gi])
+            for gi, (s, e, tl, _) in enumerate(groups)
+            if not q_is_h[gi]
+        ]
+        h_segs = [
+            (gap_o[s:e][hyp_o[s:e]], log_r_o[s:e][hyp_o[s:e]], gap_o[s + tl], log_r_o[s + tl], q_w[gi])
+            for gi, (s, e, tl, _) in enumerate(groups)
+            if q_is_h[gi]
+        ]
 
-        def obj(p: np.ndarray) -> float:
+        def obj(p: np.ndarray) -> tuple[float, np.ndarray]:
             tau_m, gamma_m, tau_h, gamma_h, pi_b = p[:5]
             pi_w = p[5:]
+            grad = np.zeros_like(p)
             loss = 0.0
-            for s, e, t_loc, w_q in groups:
-                h_seg = hyp_o[s:e]
-                lr = log_r_o[s:e]
-                gp = gap_o[s:e]
-                z_pi = float(pi_b + np.dot(X_o[s], pi_w))
-                log_pi = -np.logaddexp(0.0, -z_pi)
-                log_1mp = -np.logaddexp(0.0, z_pi)
+            if len(groups):
+                zp = pi_b + q_X @ pi_w
+                pi = _sigmoid(zp)
+                loss += float(np.sum(q_w * np.where(q_is_h, np.logaddexp(0.0, -zp), np.logaddexp(0.0, zp))))
+                d_zp = q_w * (pi - q_is_h.astype(np.float64))
+                grad[4] = float(d_zp.sum())
+                grad[5:] = q_X.T @ d_zp
 
-                raw_m = tau_m * gp[~h_seg] - gamma_m * lr[~h_seg]
-                mx_m = float(raw_m.max())
-                lse_m = mx_m + np.log(float(np.exp(raw_m - mx_m).sum()))
+            g_tm = 0.0
+            g_gm = 0.0
+            for gp_m, lr_m, gp_t, lr_t, wq in m_segs:
+                rm = tau_m * gp_m - gamma_m * lr_m
+                mx = float(rm.max())
+                ex = np.exp(rm - mx)
+                sm = ex / float(ex.sum())
+                lse = mx + float(np.log(ex.sum()))
+                loss -= wq * (tau_m * gp_t - gamma_m * lr_t - lse)
+                g_tm += wq * (float(np.dot(sm, gp_m)) - gp_t)
+                g_gm += wq * (lr_t - float(np.dot(sm, lr_m)))
 
-                raw_h = tau_h * gp[h_seg] - gamma_h * lr[h_seg]
-                mx_h = float(raw_h.max())
-                lse_h = mx_h + np.log(float(np.exp(raw_h - mx_h).sum()))
+            g_th = 0.0
+            g_gh = 0.0
+            for gp_h, lr_h, gp_t, lr_t, wq in h_segs:
+                rh = tau_h * gp_h - gamma_h * lr_h
+                mx = float(rh.max())
+                ex = np.exp(rh - mx)
+                sm = ex / float(ex.sum())
+                lse = mx + float(np.log(ex.sum()))
+                loss -= wq * (tau_h * gp_t - gamma_h * lr_t - lse)
+                g_th += wq * (float(np.dot(sm, gp_h)) - gp_t)
+                g_gh += wq * (lr_t - float(np.dot(sm, lr_h)))
 
-                if h_seg[t_loc]:
-                    score_t = log_pi + (tau_h * gp[t_loc] - gamma_h * lr[t_loc] - lse_h)
-                else:
-                    score_t = log_1mp + (tau_m * gp[t_loc] - gamma_m * lr[t_loc] - lse_m)
-                loss -= w_q * score_t
-            loss /= max(total_w, 1e-12)
+            grad[0], grad[1], grad[2], grad[3] = g_tm, g_gm, g_th, g_gh
             loss += (
                 0.5 * l2_pi * float(np.dot(pi_w, pi_w))
                 + 0.5 * l2_pi * float((pi_b + 1.0) ** 2)
                 + 0.5 * 0.02 * float(np.dot(p[:4] - 1.2, p[:4] - 1.2))
             )
-            return float(loss)
+            grad[:4] += 0.02 * (p[:4] - 1.2)
+            grad[4] += l2_pi * (pi_b + 1.0)
+            grad[5:] += l2_pi * pi_w
+            return float(loss), grad
 
         _feat_init_bounds: dict[str, tuple[float, tuple[float, float]]] = {
             "inc_slot1_hyp": (1.5, (0.0, 5.0)),
             "inc_rank_adv": (0.6, (0.0, 3.0)),
+            "inc_g": (0.5, (0.0, 3.0)),
             "f0_hm_gap": (0.4, (0.0, 2.5)),
             "fh_hm_gap": (0.3, (0.0, 2.5)),
             "s2_hm_gap": (0.5, (0.0, 2.5)),
+            "s2_g": (0.5, (0.0, 2.5)),
             "pm_hm_gap": (0.3, (0.0, 2.5)),
+            "pm_pos": (0.5, (0.0, 3.0)),
+            "pm1_pos": (0.5, (0.0, 3.0)),
+            "su1_pos": (0.6, (0.0, 3.0)),
+            "e2e1_pos": (0.4, (0.0, 3.0)),
+            "top1_phys_pos": (0.6, (0.0, 3.0)),
             "e2e_p_absent_c": (0.5, (0.0, 3.0)),
             "s2_m1_margin_z": (-0.4, (-3.0, 0.0)),
             "u_m1_margin_z": (-0.4, (-3.0, 0.0)),
             "pq_m1_margin_z": (-0.4, (-3.0, 0.0)),
             "pq_m1_level": (-0.3, (-2.5, 0.0)),
             "su_m1_level": (-0.3, (-2.5, 0.0)),
+            "sunr_m1_level": (-0.3, (-2.5, 0.0)),
             "c1_m1_prob": (-0.5, (-3.0, 0.0)),
+            "c1_strong": (-0.6, (-4.0, 0.0)),
             "h1_m_level": (0.3, (0.0, 2.5)),
         }
         x0_list = [0.4, 1.5, 0.5, 1.3, -1.0]
@@ -2081,7 +2403,7 @@ class Arm2CrossChannelInterleave:
             x0_list.append(init_v)
             bounds.append(bnd)
         x0 = np.array(x0_list, dtype=np.float64)
-        res = minimize(obj, x0, method="L-BFGS-B", bounds=bounds)
+        res = minimize(obj, x0, method="L-BFGS-B", jac=True, bounds=bounds)
         p = res.x
         return cls(
             tau_m=float(p[0]),
@@ -2205,55 +2527,180 @@ def _harmonize_v11_slate_scores(slate: pl.DataFrame) -> pl.DataFrame:
     return slate.with_columns(exprs) if exprs else slate
 
 
+def _fill_missing_formulas_by_smiles(df: pl.DataFrame) -> pl.DataFrame:
+    """Populate null/empty `formula` strings using RDKit `CalcMolFormula` once per distinct SMILES."""
+    if df.is_empty() or "smiles" not in df.columns:
+        return df
+    if "formula" not in df.columns:
+        df = df.with_columns(pl.lit(None, dtype=pl.String).alias("formula"))
+    need_mask = df["formula"].is_null() | (df["formula"].cast(pl.String).str.len_bytes() == 0)
+    if not bool(need_mask.any()):
+        return df
+    uniq_smi = df.filter(need_mask)["smiles"].drop_nulls().unique().to_list()
+    if not uniq_smi:
+        return df
+    from rdkit import Chem, RDLogger
+    from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+    RDLogger.DisableLog("rdApp.*")
+    smi_to_f: dict[str, str] = {}
+    for smi in uniq_smi:
+        mol = Chem.MolFromSmiles(str(smi))
+        if mol is not None:
+            smi_to_f[str(smi)] = str(CalcMolFormula(mol))
+    if not smi_to_f:
+        return df
+    return (
+        df.with_columns(pl.col("smiles").replace_strict(smi_to_f, default="").alias("__rd_f"))
+        .with_columns(
+            pl.when(pl.col("formula").is_null() | (pl.col("formula").cast(pl.String).str.len_bytes() == 0))
+            .then(pl.when(pl.col("__rd_f").str.len_bytes() > 0).then(pl.col("__rd_f")).otherwise(None))
+            .otherwise(pl.col("formula").cast(pl.String))
+            .alias("formula")
+        )
+        .drop("__rd_f")
+    )
+
+
 def _append_rescued_slate_rows(
     work: pl.DataFrame,
     slate: pl.DataFrame,
     join_key: str,
-) -> tuple[pl.DataFrame, int]:
-    """Append `FormulaHead ±20ppm` DB-rescued rows present in `slate` and absent from `work`."""
+    *,
+    return_split: bool = False,
+) -> tuple[pl.DataFrame, int] | tuple[pl.DataFrame, int, int]:
+    """Append `FormulaHead ±20ppm` DB-rescued rows AND `SpecGen v4` written rows present in `slate` and absent from `work`.
+
+    Returns ``(work_augmented, n_total)`` by default (or ``(work_augmented, n_rescued_db, n_rescued_written)``
+    when ``return_split=True``).
+    - Non-written rows (`~written`) are DB-rescued members (`member=True, written=False, hyp=False`, `s2=None`).
+    - Written rows (`written=True`) are `SpecGen v4` hypotheses (`member=False, written=True, generated=True, hyp=True`)
+      with valid RDKit `CalcMolFormula` fallback and Pass-1-safe `release` anchoring.
+    """
     if slate.is_empty():
-        return work, 0
+        return (work, 0, 0) if return_split else (work, 0)
     existing = work.select("qid", join_key).unique()
     rescued = slate.join(existing, on=["qid", join_key], how="anti")
     if rescued.is_empty():
-        return work, 0
+        return (work, 0, 0) if return_split else (work, 0)
     rescued = rescued.unique(["qid", join_key], keep="first", maintain_order=True)
-    # Anchor rescued DB members at bottom of each query's Stage-A member release/s for within_formula_reorder_slots,
-    # while leaving s2 = NULL so rescued >10ppm DB truths get neutral z_s2 = 0.0 (never crushed at -2..-4 sigma!).
-    mem_mins = (
-        work.filter(pl.col("member") & ~pl.col("written"))
-        .group_by("qid")
-        .agg(
-            __min_rel=pl.col("release").cast(pl.Float64).min(),
-            __min_s=pl.col("s").cast(pl.Float64).min(),
+    rescued = _fill_missing_formulas_by_smiles(rescued)
+
+    # Propagate existing Stage-A (qid, formula) -> f0 onto rescued DB & SpecGen v4 rows when present
+    if "f0" in work.columns and "formula" in work.columns and "formula" in rescued.columns:
+        f0_tbl = (
+            work.filter(pl.col("f0").cast(pl.Float64).is_finite())
+            .group_by(["qid", "formula"])
+            .agg(pl.col("f0").cast(pl.Float64).max().alias("__work_f0"))
         )
-    )
-    resc_aug = (
-        rescued.join(mem_mins, on="qid", how="left", maintain_order="left")
-        .with_columns(pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Float64).alias("__r_ord"))
-        .with_columns(
-            member=pl.lit(True),
-            written=pl.lit(False),
-            generated=pl.lit(False),
-            hyp=pl.lit(False),
-            release=pl.col("__min_rel").fill_null(-100.0) - 1.0 - pl.col("__r_ord") * 1e-3,
-            s=pl.col("__min_s").fill_null(-10.0) - 1.0,
-            s2=pl.lit(None, dtype=pl.Float64),
-            q=pl.lit(None, dtype=pl.Float64),
-            prior=pl.lit(None, dtype=pl.Float64),
-            pmi=pl.lit(None, dtype=pl.Float64),
-            sampled=pl.lit(None, dtype=pl.Float64),
-            w_rank=pl.lit(None, dtype=pl.Float64),
-            f0=pl.lit(None, dtype=pl.Float64),
-            a=pl.lit(None, dtype=pl.Float64),
+        if not f0_tbl.is_empty():
+            rescued = rescued.join(f0_tbl, on=["qid", "formula"], how="left", maintain_order="left")
+        else:
+            rescued = rescued.with_columns(pl.lit(None, dtype=pl.Float64).alias("__work_f0"))
+    else:
+        rescued = rescued.with_columns(pl.lit(None, dtype=pl.Float64).alias("__work_f0"))
+
+    has_written = "written" in rescued.columns
+    is_w_expr = pl.col("written").fill_null(False) if has_written else pl.lit(False)
+    resc_db = rescued.filter(~is_w_expr)
+    resc_wr = rescued.filter(is_w_expr)
+
+    parts: list[pl.DataFrame] = []
+    n_db = 0
+    n_wr = 0
+
+    if not resc_db.is_empty():
+        # Anchor rescued DB members at bottom of each query's Stage-A member release/s for within_formula_reorder_slots,
+        # while leaving s2 = NULL so rescued >10ppm DB truths get neutral z_s2 = 0.0 (never crushed at -2..-8 sigma!).
+        mem_mins = (
+            work.filter(pl.col("member") & ~pl.col("written"))
+            .group_by("qid")
+            .agg(
+                __min_rel=pl.col("release").cast(pl.Float64).min(),
+                __min_s=pl.col("s").cast(pl.Float64).min(),
+            )
         )
-        .drop("__min_rel", "__min_s", "__r_ord")
-    )
-    # Keep only columns compatible with work (score columns will be joined right after)
-    keep_cols = [c for c in work.columns if c in resc_aug.columns]
-    # Ensure every column of work exists on resc_aug with matching dtype
-    missing_exprs = [pl.lit(None, dtype=work.schema[c]).alias(c) for c in work.columns if c not in resc_aug.columns]
-    resc_aligned = resc_aug.select(keep_cols).with_columns(missing_exprs).select(work.columns)
+        db_aug = (
+            resc_db.join(mem_mins, on="qid", how="left", maintain_order="left")
+            .with_columns(pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Float64).alias("__r_ord"))
+            .with_columns(
+                member=pl.lit(True),
+                written=pl.lit(False),
+                generated=pl.lit(False),
+                hyp=pl.lit(False),
+                release=pl.col("__min_rel").fill_null(-100.0) - 1.0 - pl.col("__r_ord") * 1e-3,
+                s=pl.col("__min_s").fill_null(-10.0) - 1.0,
+                s2=pl.lit(None, dtype=pl.Float64),
+                q=pl.lit(None, dtype=pl.Float64),
+                prior=pl.lit(None, dtype=pl.Float64),
+                pmi=pl.lit(None, dtype=pl.Float64),
+                sampled=pl.lit(None, dtype=pl.Float64),
+                w_rank=pl.lit(None, dtype=pl.Float64),
+                f0=pl.col("__work_f0").cast(pl.Float64),
+                a=pl.lit(None, dtype=pl.Float64),
+            )
+            .drop("__min_rel", "__min_s", "__r_ord", "__work_f0")
+        )
+        parts.append(db_aug)
+        n_db = int(db_aug.height)
+
+    if not resc_wr.is_empty():
+        # Anchor SpecGen v4 written hypotheses cleanly below each query's Stage-A min release ordered by w_rank
+        q_mins = work.group_by("qid").agg(__min_rel=pl.col("release").cast(pl.Float64).min())
+        if "w_rank" in resc_wr.columns:
+            resc_wr = resc_wr.sort(["qid", "w_rank"], descending=[False, False], nulls_last=True)
+        else:
+            resc_wr = resc_wr.sort(["qid"], descending=[False])
+        a_expr = (
+            pl.col("a").cast(pl.Float64)
+            if "a" in resc_wr.columns
+            else (
+                pl.col("specgen_score").cast(pl.Float64)
+                if "specgen_score" in resc_wr.columns
+                else pl.lit(None, dtype=pl.Float64)
+            )
+        )
+        wrank_expr = (
+            pl.col("w_rank").cast(pl.Float64) if "w_rank" in resc_wr.columns else pl.col("__r_ord")
+        )
+        wr_aug = (
+            resc_wr.join(q_mins, on="qid", how="left", maintain_order="left")
+            .with_columns(pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Float64).alias("__r_ord"))
+            .with_columns(
+                member=pl.lit(False),
+                written=pl.lit(True),
+                generated=pl.lit(True),
+                hyp=pl.lit(True),
+                release=pl.col("__min_rel").fill_null(-100.0) - 1.0 - pl.col("__r_ord") * 1e-3,
+                s=pl.lit(None, dtype=pl.Float64),
+                s2=pl.lit(None, dtype=pl.Float64),
+                q=pl.lit(None, dtype=pl.Float64),
+                prior=pl.lit(None, dtype=pl.Float64),
+                pmi=pl.lit(None, dtype=pl.Float64),
+                sampled=pl.lit(None, dtype=pl.Float64),
+                w_rank=wrank_expr,
+                f0=pl.col("__work_f0").cast(pl.Float64),
+                a=a_expr,
+            )
+            .drop("__min_rel", "__r_ord", "__work_f0")
+        )
+        parts.append(wr_aug)
+        n_wr = int(wr_aug.height)
+
+    if not parts:
+        return (work, 0, 0) if return_split else (work, 0)
+
+    aligned_parts: list[pl.DataFrame] = []
+    for part in parts:
+        keep_cols = [c for c in work.columns if c in part.columns]
+        missing_exprs = [pl.lit(None, dtype=work.schema[c]).alias(c) for c in work.columns if c not in part.columns]
+        cast_exprs = [
+            pl.col(c).cast(work.schema[c]) if work.schema[c] != pl.Null else pl.col(c)
+            for c in keep_cols
+        ]
+        aligned_parts.append(part.select(cast_exprs).with_columns(missing_exprs).select(work.columns))
+    resc_aligned = pl.concat(aligned_parts, how="vertical_relaxed")
+
     # Guarantee unique (qid, ik14) across work + resc_aligned for slotfill validate="1:1" joins (never copy metric_key!)
     existing_ik = work.select("qid", "ik14").unique().with_columns(pl.lit(True).alias("__dup_ik"))
     resc_aligned = (
@@ -2266,7 +2713,6 @@ def _append_rescued_slate_rows(
         )
         .drop("__dup_ik")
     )
-    # Also disambiguate any duplicate (qid, ik14) within resc_aligned itself
     if resc_aligned.select("qid", "ik14").is_duplicated().any():
         resc_aligned = resc_aligned.with_columns(
             pl.when(pl.int_range(pl.len()).over(["qid", "ik14"]) > 0)
@@ -2274,7 +2720,8 @@ def _append_rescued_slate_rows(
             .otherwise(pl.col("ik14"))
             .alias("ik14")
         )
-    return pl.concat([work, resc_aligned], how="vertical_relaxed"), int(resc_aligned.height)
+    out_df = pl.concat([work, resc_aligned], how="vertical_relaxed")
+    return (out_df, n_db, n_wr) if return_split else (out_df, n_db + n_wr)
 
 
 def score_v11_unify_on_slot_fill(
@@ -2302,7 +2749,7 @@ def score_v11_unify_on_slot_fill(
     assert_no_forbidden_features(full_slots.columns, context="v11-unify-serve-slots")
     assert_no_forbidden_features(scored_slate.columns, context="v11-unify-serve-slate")
 
-    if full_slots.is_empty():
+    if full_slots.is_empty() and scored_slate.is_empty():
         empty_top = pl.DataFrame(
             {"qid": pl.Series([], dtype=pl.Int64), "smiles": pl.Series([], dtype=pl.List(pl.String))}
         )
@@ -2313,6 +2760,7 @@ def score_v11_unify_on_slot_fill(
                 "bundle_version": bundle.version,
                 "slots_rows": 0,
                 "rescued_rows_included": 0,
+                "written_rows_included": 0,
                 "pi_p50": 0.0,
                 "pi_p10": 0.0,
                 "pi_p90": 0.0,
@@ -2321,7 +2769,32 @@ def score_v11_unify_on_slot_fill(
             },
         )
 
-    work = full_slots.with_columns(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String))
+    if full_slots.is_empty():
+        # Empty-DB / all-written SpecGen v4 fallback: materialize empty Stage-A schema so scored_slate rows flow cleanly.
+        work = pl.DataFrame(
+            {
+                "qid": pl.Series([], dtype=pl.Int64),
+                "ik14": pl.Series([], dtype=pl.String),
+                "smiles": pl.Series([], dtype=pl.String),
+                "formula": pl.Series([], dtype=pl.String),
+                "member": pl.Series([], dtype=pl.Boolean),
+                "written": pl.Series([], dtype=pl.Boolean),
+                "generated": pl.Series([], dtype=pl.Boolean),
+                "hyp": pl.Series([], dtype=pl.Boolean),
+                "release": pl.Series([], dtype=pl.Float64),
+                "s": pl.Series([], dtype=pl.Float64),
+                "s2": pl.Series([], dtype=pl.Float64),
+                "a": pl.Series([], dtype=pl.Float64),
+                "q": pl.Series([], dtype=pl.Float64),
+                "prior": pl.Series([], dtype=pl.Float64),
+                "pmi": pl.Series([], dtype=pl.Float64),
+                "f0": pl.Series([], dtype=pl.Float64),
+                "sampled": pl.Series([], dtype=pl.Float64),
+                "w_rank": pl.Series([], dtype=pl.Float64),
+            }
+        )
+    else:
+        work = full_slots.with_columns(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String))
     if "pmi" not in work.columns and "q" in work.columns and "prior" in work.columns:
         work = work.with_columns((pl.col("q") - pl.col("prior")).alias("pmi"))
     if "hyp" not in work.columns and "member" in work.columns and "written" in work.columns:
@@ -2396,8 +2869,8 @@ def score_v11_unify_on_slot_fill(
     else:
         join_key = "ik14"
 
-    # Preserve FormulaHead ±20ppm live DB-rescued rows present in scored_slate and absent from full_slots
-    work, n_rescued = _append_rescued_slate_rows(work, slate, join_key)
+    # Preserve FormulaHead ±20ppm live DB-rescued rows AND SpecGen v4 written hypotheses present in scored_slate
+    work, n_rescued, n_written_added = _append_rescued_slate_rows(work, slate, join_key, return_split=True)
 
     # Attach FormulaHead ±20ppm by (qid, formula) across the ENTIRE slot_fill table (members + edits + writes)
     if "fh_logp" in slate.columns and "formula" in slate.columns and "formula" in work.columns:
@@ -2516,6 +2989,7 @@ def score_v11_unify_on_slot_fill(
         "hyp_rows": n_hyp_rows,
         "written_rows": n_written_rows,
         "rescued_rows_included": int(n_rescued),
+        "written_rows_included": int(n_written_added),
         "join_key": join_key,
         "pi_p50": float(np.quantile(pi_vals, 0.50)),
         "pi_p10": float(np.quantile(pi_vals, 0.10)),

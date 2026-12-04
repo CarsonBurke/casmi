@@ -1075,6 +1075,28 @@ def check_staged_dataset(
             for k in ("e2e_relpath", "tcv3_relpath", "tcv2_relpath", "fwd5_relpath", "fwd45_relpath", "v11_pl_relpath"):
                 if ortho_hdr.get(k):
                     ref_relpaths.append((f"orthogonal_physics.{k}", str(ortho_hdr[k])))
+        sg_hdr = hdr.get("specgen_v4") or {}
+        if isinstance(sg_hdr, Mapping) and bool(sg_hdr.get("enabled", False)):
+            for k in ("ckpt_relpath", "trunk_relpath", "specembed_relpath"):
+                if sg_hdr.get(k):
+                    ref_relpaths.append((f"specgen_v4.{k}", str(sg_hdr[k])))
+            d_rel = sg_hdr.get("donor_store_relpath")
+            if d_rel:
+                for fn in (
+                    "donor_smiles.txt",
+                    "donor_ik14.txt",
+                    "donor_mol_embs.npy",
+                    "donor_spec_embs.npy",
+                    "donor_spec_embs_no_ce.npy",
+                    "donor_has_spec.npy",
+                    "donor_has_no_ce.npy",
+                    "donor_formula_counts.npy",
+                    "donor_mass.npy",
+                    "donor_spec_ids.npy",
+                    "donor_spec_offsets.npy",
+                    "meta.json",
+                ):
+                    ref_relpaths.append((f"specgen_v4.donor_store/{fn}", f"{str(d_rel).rstrip('/')}/{fn}"))
         missing_refs = [f"{k}={rel}" for k, rel in ref_relpaths if not (root / rel).is_file()]
         if missing_refs:
             rep.add_fail(

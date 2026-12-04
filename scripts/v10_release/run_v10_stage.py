@@ -510,6 +510,462 @@ def _merge_shards_and_allocate(
     return top25, dec_diag
 
 
+def _extract_fallback_formulas_from_slots(slots_df: pl.DataFrame) -> dict[int, str]:
+    """Return top `f0`-ranked (fallback `release`-ranked) non-empty formula per `qid` for blind `SpecGen v4`."""
+    if slots_df.is_empty() or "formula" not in slots_df.columns:
+        return {}
+    sub = slots_df.filter(pl.col("formula").is_not_null() & (pl.col("formula").cast(pl.String).str.len_bytes() > 0))
+    if sub.is_empty():
+        return {}
+    sort_cols: list[str] = ["qid"]
+    sort_desc: list[bool] = [False]
+    if "f0" in sub.columns:
+        sort_cols.append("f0")
+        sort_desc.append(True)
+    if "release" in sub.columns:
+        sort_cols.append("release")
+        sort_desc.append(True)
+    top_f = sub.sort(sort_cols, descending=sort_desc, nulls_last=True).unique("qid", keep="first")
+    return {int(q): str(f) for q, f in top_f.select(pl.col("qid").cast(pl.Int64), "formula").iter_rows()}
+
+
+def _run_specgen_v4_c3_pass2(
+    *,
+    pass1_scored: pl.DataFrame,
+    pre_slate: pl.DataFrame,
+    slots_df: pl.DataFrame,
+    fh_preds: pl.DataFrame | None,
+    pack_queries: pl.DataFrame,
+    query_store_dir: Path,
+    spectra_dir: Path,
+    pack_q_path: Path,
+    devs: list[str],
+    args: argparse.Namespace,
+    ckpt_paths: list[Path],
+    cfg: V10NativeConfig,
+    ortho_enabled_any: bool,
+    km: dict[str, str],
+    workers: int,
+) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, str], dict]:
+    """Run opt-in Pass-1-anchored `C3`-gated blind `SpecGen v4` decode + Pass-2 scoring on gated queries ONLY."""
+    import gc
+    import shutil
+
+    import torch
+
+    from casmi.analogs_embed import encode_query_bags_specembed, load_specembed_checkpoint
+    from casmi.spectra import SpectrumStore
+    from casmi.v10_native.specgen_serve import (
+        BlindFormulaPlanConfig,
+        C3GateConfig,
+        SpecGenServeConfig,
+        build_specgen_acquired_from_store,
+        decode_specgen_v4_blind,
+        inject_c3_gated_written,
+        load_specgen_v4_bundle,
+        merge_c3_pass2_scores,
+        plan_blind_formula_targets,
+        select_c3_gate_queries,
+    )
+
+    t_sg = time.monotonic()
+    sg_ckpt = args.specgen_v4_ckpt
+    sg_donor = args.specgen_v4_donor_store
+    if sg_ckpt is None or sg_donor is None:
+        raise ValueError("Both --specgen-v4-ckpt and --specgen-v4-donor-store must be set together")
+    se_ckpt = args.specgen_v4_specembed_ckpt if args.specgen_v4_specembed_ckpt is not None else args.specembed_ckpt
+    if se_ckpt is None:
+        raise ValueError("SpecGen v4 requires --specgen-v4-specembed-ckpt or --specembed-ckpt for blind donor retrieval")
+    if args.specgen_v4_trunk_ckpt is not None:
+        trunk_ckpt = args.specgen_v4_trunk_ckpt
+    else:
+        c1rag_match = [p for p in ckpt_paths if "c1rag" in p.name]
+        trunk_ckpt = c1rag_match[0] if c1rag_match else ckpt_paths[0]
+
+    drop_legacy = not bool(args.specgen_v4_keep_legacy_ungated)
+    gate_cfg = C3GateConfig(
+        enabled=True,
+        max_frac=float(args.specgen_v4_c3_gate_frac),
+        drop_legacy_written_ungated=drop_legacy,
+    )
+    all_pack_qids = pack_queries["qid"].cast(pl.Int64).unique().sort().to_list() if not pack_queries.is_empty() else None
+    gated_qids, _gate_df, gate_stats = select_c3_gate_queries(pass1_scored, gate_cfg, all_qids=all_pack_qids)
+
+    def _prune_legacy_written(df_slots: pl.DataFrame) -> pl.DataFrame:
+        if df_slots.is_empty() or "written" not in df_slots.columns:
+            return df_slots
+        is_w = pl.col("written").fill_null(False)
+        if drop_legacy:
+            return df_slots.filter(~is_w)
+        if gated_qids:
+            return df_slots.filter(~(pl.col("qid").is_in(gated_qids) & is_w))
+        return df_slots
+
+    if not gated_qids:
+        merged = merge_c3_pass2_scores(
+            pass1_scored,
+            pass1_scored.head(0),
+            [],
+            drop_legacy_written_ungated=drop_legacy,
+            anchor_pass1_nonwritten=True,
+        )
+        return merged, _prune_legacy_written(slots_df), km, {
+            "enabled": True,
+            "gate": gate_stats,
+            "plan": {"n_targets": 0},
+            "decode": {"n_queries": 0, "n_targets": 0},
+            "inject": {"written_injected": 0},
+            "wall_s": round(time.monotonic() - t_sg, 2),
+        }
+
+    # Plan strictly blind 2-formula targets from FormulaHead (fallback Stage-A f0)
+    fh_in = (
+        fh_preds
+        if fh_preds is not None
+        else pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "formula": pl.String,
+                "fh_rank": pl.Int32,
+                "fh_prob": pl.Float64,
+                "fh_logp": pl.Float64,
+            }
+        )
+    )
+    fb_formulas = _extract_fallback_formulas_from_slots(slots_df)
+    plan_cfg = BlindFormulaPlanConfig(split_mode=str(args.specgen_v4_split_mode))
+    targets, plan_stats = plan_blind_formula_targets(
+        gated_qids,
+        fh_in,
+        fallback_formulas=fb_formulas,
+        cfg=plan_cfg,
+    )
+
+    if not targets:
+        merged = merge_c3_pass2_scores(
+            pass1_scored,
+            pass1_scored.head(0),
+            gated_qids,
+            drop_legacy_written_ungated=drop_legacy,
+            anchor_pass1_nonwritten=True,
+        )
+        return merged, _prune_legacy_written(slots_df), km, {
+            "enabled": True,
+            "gate": gate_stats,
+            "plan": plan_stats,
+            "decode": {"n_queries": 0, "n_targets": 0},
+            "inject": {"written_injected": 0},
+            "wall_s": round(time.monotonic() - t_sg, 2),
+        }
+
+    sg_dev = (
+        torch.device("cpu")
+        if devs[0].lower() == "cpu" or not torch.cuda.is_available()
+        else (torch.device(f"cuda:{devs[0]}") if devs[0].isdigit() else torch.device("cuda"))
+    )
+
+    # Encode gated query bags with SpecEmbed-ANN v2 + build self-contained Acquired pack
+    q_store = SpectrumStore(query_store_dir)
+    gated_pq = pack_queries.filter(pl.col("qid").is_in(gated_qids)).sort("qid")
+    if gated_pq.is_empty():
+        merged = merge_c3_pass2_scores(
+            pass1_scored,
+            pass1_scored.head(0),
+            gated_qids,
+            drop_legacy_written_ungated=drop_legacy,
+            anchor_pass1_nonwritten=True,
+        )
+        return merged, _prune_legacy_written(slots_df), km, {
+            "enabled": True,
+            "gate": gate_stats,
+            "plan": plan_stats,
+            "decode": {"n_queries": 0, "n_targets": 0},
+            "inject": {"written_injected": 0},
+            "wall_s": round(time.monotonic() - t_sg, 2),
+        }
+    se_model, _ = load_specembed_checkpoint(se_ckpt, sg_dev)
+    z_q_t, z_qids, _ = encode_query_bags_specembed(
+        se_model,
+        gated_pq,
+        q_store,
+        sg_dev,
+        use_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
+    )
+    q_embs_np = z_q_t.float().cpu().numpy()
+    q_emb_by_qid = {int(q): q_embs_np[i] for i, q in enumerate(z_qids.tolist())}
+    del se_model, z_q_t
+    gc.collect()
+    if sg_dev.type == "cuda":
+        torch.cuda.empty_cache()
+
+    sg_model, sg_trunk, donor_store, sg_meta = load_specgen_v4_bundle(
+        Path(__file__).resolve().parents[2],
+        sg_dev,
+        ckpt_path=sg_ckpt,
+        donor_store_path=sg_donor,
+        specuni_ckpt_path=trunk_ckpt,
+    )
+    try:
+        raw_scans = [np.asarray(sp, dtype=np.int64)[: int(sg_model.config.spectra)] for sp in gated_pq["spectra"].to_list()]
+        acq, mapped_scans = build_specgen_acquired_from_store(
+            q_store,
+            raw_scans,
+            sg_model.vocab,
+            peaks=int(sg_model.config.peaks),
+        )
+        spectra_by_qid = {int(q): mapped_scans[i] for i, q in enumerate(gated_pq["qid"].to_list())}
+        valid_targets = [t for t in targets if len(spectra_by_qid.get(t.qid, ())) > 0]
+        if not valid_targets:
+            merged = merge_c3_pass2_scores(
+                pass1_scored,
+                pass1_scored.head(0),
+                gated_qids,
+                drop_legacy_written_ungated=drop_legacy,
+                anchor_pass1_nonwritten=True,
+            )
+            return merged, _prune_legacy_written(slots_df), km, {
+                "enabled": True,
+                "gate": gate_stats,
+                "plan": plan_stats,
+                "decode": {"n_queries": 0, "n_targets": 0},
+                "inject": {"written_injected": 0},
+                "wall_s": round(time.monotonic() - t_sg, 2),
+            }
+        serve_cfg = SpecGenServeConfig(
+            force_fp16=(sg_dev.type == "cuda" and not args.native_bf16),
+            max_written_extract=max(int(args.specgen_v4_k_written), int(args.specgen_v4_k_written_empty_db)),
+            k_written_with_db=int(args.specgen_v4_k_written),
+            k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
+        )
+        written_df, decode_stats = decode_specgen_v4_blind(
+            sg_model,
+            sg_trunk,
+            acq,
+            donor_store,
+            valid_targets,
+            spectra_by_qid,
+            q_emb_by_qid,
+            cfg=serve_cfg,
+            workers=workers,
+            source_tag="specgen_v4",
+        )
+    finally:
+        del sg_model, sg_trunk, donor_store
+        gc.collect()
+        if sg_dev.type == "cuda":
+            torch.cuda.empty_cache()
+
+    # Keep metric_key cache up to date with SpecGen v4 written SMILES
+    if not written_df.is_empty():
+        for sm, mk in written_df.select("smiles", "metric_key").iter_rows():
+            if sm and mk:
+                km[str(sm)] = str(mk)
+
+    # Inject SpecGen v4 written candidates ONLY on gated_qids & score Pass-2 subset cleanly
+    inj_slate, inj_stats = inject_c3_gated_written(
+        pre_slate,
+        written_df,
+        gated_qids,
+        k_written_with_db=int(args.specgen_v4_k_written),
+        k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
+        drop_legacy_written_ungated=drop_legacy,
+    )
+    if inj_stats.get("written_injected", 0) == 0:
+        merged = merge_c3_pass2_scores(
+            pass1_scored,
+            pass1_scored.head(0),
+            gated_qids,
+            drop_legacy_written_ungated=drop_legacy,
+            anchor_pass1_nonwritten=True,
+        )
+        return merged, _prune_legacy_written(slots_df), km, {
+            "enabled": True,
+            "meta": sg_meta,
+            "gate": gate_stats,
+            "plan": plan_stats,
+            "decode": decode_stats,
+            "inject": inj_stats,
+            "wall_s": round(time.monotonic() - t_sg, 2),
+        }
+
+    p2_dir = args.work / "specgen_pass2"
+    p2_dir.mkdir(parents=True, exist_ok=True)
+    p2_pre_slate = inj_slate.filter(pl.col("qid").is_in(gated_qids))
+    p2_pre_path = p2_dir / "preselected_slate.parquet"
+    p2_pre_slate.write_parquet(p2_pre_path)
+
+    p2_qids = sorted(p2_pre_slate["qid"].unique().to_list())
+    if len(devs) > 1 and len(p2_qids) >= len(devs):
+        if cfg.orthogonal_physics.enabled and not p2_pre_slate.is_empty():
+            from casmi.inverse.fingerprint import fp_cache
+
+            fc_parent = fp_cache()
+            uniq_p2 = p2_pre_slate["smiles"].drop_nulls().unique()
+            if fc_parent.found(uniq_p2).height < uniq_p2.len():
+                fc_parent.rows(uniq_p2, workers=workers)
+        shards = _build_balanced_shards(p2_pre_slate, len(devs), batch_queries=cfg.batch_queries)
+        procs: list[tuple[str, Path, subprocess.Popen]] = []
+        sub_workers = max(1, workers // len(devs))
+        parent_numba_dir = Path(os.environ["NUMBA_CACHE_DIR"])
+        for idx, (dev, q_shard) in enumerate(zip(devs, shards, strict=True)):
+            sh_dir = p2_dir / f"shard_{idx}"
+            sh_dir.mkdir(parents=True, exist_ok=True)
+            shard_numba = sh_dir / "numba"
+            if parent_numba_dir.is_dir() and any(parent_numba_dir.iterdir()):
+                shutil.copytree(parent_numba_dir, shard_numba, dirs_exist_ok=True)
+            else:
+                shard_numba.mkdir(parents=True, exist_ok=True)
+            q_json = sh_dir / "qids.json"
+            q_json.write_text(json.dumps(q_shard))
+            cmd = [
+                sys.executable,
+                "-B",
+                str(Path(__file__).resolve()),
+                "--writer-work", str(args.writer_work),
+                "--test-dir", str(args.test_dir),
+                "--library-gnps", str(args.library_gnps),
+                "--specuni-ckpt", ",".join(str(p) for p in ckpt_paths),
+                "--c1-ckpt", str(args.c1_ckpt),
+                "--c1-min-prob", str(args.c1_min_prob),
+                "--quarantine" if args.quarantine else "--no-quarantine",
+                "--sample", str(args.sample),
+                "--work", str(sh_dir),
+                "--workers", str(sub_workers),
+                "--top-k", str(args.top_k),
+                "--k-member", str(args.k_member),
+                "--k-written", str(args.k_written),
+                "--k-edit", str(args.k_edit),
+                "--chunk-k", str(args.chunk_k),
+                "--batch-queries", str(args.batch_queries),
+                "--max-scans", str(args.max_scans),
+                "--qids-json", str(q_json),
+                "--preselected-slate-parquet", str(p2_pre_path),
+                "--packed-spectra-dir", str(spectra_dir),
+                "--packed-queries-parquet", str(pack_q_path),
+                "--w-s2", str(args.w_s2),
+                "--shard-only",
+            ]
+            if args.specembed_ckpt is not None:
+                cmd.extend(["--specembed-ckpt", str(args.specembed_ckpt)])
+            if args.specembed_index is not None:
+                cmd.extend(["--specembed-index", str(args.specembed_index)])
+            if args.flash_corpus_dir is not None:
+                cmd.extend(["--flash-corpus-dir", str(args.flash_corpus_dir)])
+            if args.native_bf16:
+                cmd.append("--native-bf16")
+            if args.rag_delta_cap is not None:
+                cmd.extend(["--rag-delta-cap", str(args.rag_delta_cap)])
+            if ortho_enabled_any:
+                cmd.extend(
+                    [
+                        "--ortho-w-e2e", str(args.ortho_w_e2e),
+                        "--ortho-w-tc", str(args.ortho_w_tc),
+                        "--ortho-w-tcv2", str(args.ortho_w_tcv2),
+                        "--ortho-w-fwd40", str(args.ortho_w_fwd40),
+                        "--ortho-w-fwd45", str(args.ortho_w_fwd45),
+                        "--ortho-alpha-bilat", str(args.ortho_alpha_bilat),
+                        "--ortho-e2e-tta-mode", str(args.ortho_e2e_tta_mode),
+                        "--ortho-e2e-max-candidates", str(args.ortho_e2e_max_candidates),
+                        "--consensus-mode", str(args.consensus_mode),
+                        "--v11-pl-weight", str(args.v11_pl_weight),
+                    ]
+                )
+                if args.ortho_package_v7 is not None:
+                    cmd.extend(["--ortho-package-v7", str(args.ortho_package_v7)])
+                if args.ortho_e2e_ckpt is not None:
+                    cmd.extend(["--ortho-e2e-ckpt", str(args.ortho_e2e_ckpt)])
+                if args.ortho_tc_ckpt is not None:
+                    cmd.extend(["--ortho-tc-ckpt", str(args.ortho_tc_ckpt)])
+                if args.ortho_tc_use_rag:
+                    cmd.append("--ortho-tc-use-rag")
+                if args.ortho_tc_no_tta:
+                    cmd.append("--ortho-tc-no-tta")
+                if args.ortho_tcv2_ckpt is not None:
+                    cmd.extend(["--ortho-tcv2-ckpt", str(args.ortho_tcv2_ckpt)])
+                if args.ortho_tcv2_tta:
+                    cmd.append("--ortho-tcv2-tta")
+                if args.ortho_fwd5_ckpt is not None:
+                    cmd.extend(["--ortho-fwd5-ckpt", str(args.ortho_fwd5_ckpt)])
+                if args.ortho_fwd45_ckpt is not None:
+                    cmd.extend(["--ortho-fwd45-ckpt", str(args.ortho_fwd45_ckpt)])
+                if args.v11_pl_config is not None:
+                    cmd.extend(["--v11-pl-config", str(args.v11_pl_config)])
+            cmd.extend(["--w-fh", str(args.w_fh), "--w-fh-hm", str(args.w_fh_hm)])
+            cuda_vis = "" if dev.lower() == "cpu" else dev
+            env = {
+                **os.environ,
+                "CUDA_VISIBLE_DEVICES": cuda_vis,
+                "NUMBA_CACHE_DIR": str(shard_numba),
+                "NUMBA_NUM_THREADS": str(sub_workers),
+                "OMP_NUM_THREADS": str(sub_workers),
+            }
+            procs.append((dev, sh_dir, subprocess.Popen(cmd, env=env)))
+        failed = []
+        for dev, _sh_dir, proc in procs:
+            rc = proc.wait()
+            if rc != 0:
+                failed.append((dev, rc))
+        if failed:
+            raise RuntimeError(f"SpecGen v4 Pass-2 GPU shard(s) failed: {failed}")
+        _merge_shards_and_allocate(
+            [sh_dir for _, sh_dir, _ in procs],
+            len(ckpt_paths),
+            cfg=cfg,
+            key_map=km,
+            out_serve_dir=p2_dir / "serve",
+            workers=workers,
+            v11_pl_config=args.v11_pl_config,
+        )
+    else:
+        _run_single_shard(
+            slots_df=slots_df,
+            preselected_slate=p2_pre_slate,
+            pack_queries=pack_queries,
+            spectra_dir=spectra_dir,
+            ckpt_paths=ckpt_paths,
+            c1_ckpt=args.c1_ckpt,
+            specembed_ckpt=args.specembed_ckpt,
+            specembed_index=args.specembed_index,
+            library_gnps=args.library_gnps,
+            test_dir=args.test_dir,
+            flash_corpus_dir=args.flash_corpus_dir,
+            work_dir=p2_dir / "serve",
+            cfg=cfg,
+            workers=workers,
+            force_fp16=not args.native_bf16,
+            skip_allocation=False,
+            device_str=devs[0] if devs else None,
+            ortho_package_v7=args.ortho_package_v7,
+            ortho_e2e_ckpt=args.ortho_e2e_ckpt,
+            ortho_tc_ckpt=args.ortho_tc_ckpt,
+            ortho_tcv2_ckpt=args.ortho_tcv2_ckpt,
+            ortho_fwd5_ckpt=args.ortho_fwd5_ckpt,
+            ortho_fwd45_ckpt=args.ortho_fwd45_ckpt,
+            v11_pl_config=args.v11_pl_config,
+        )
+
+    pass2_scored = pl.read_parquet(p2_dir / "serve/scored_slate.parquet")
+    merged_scored = merge_c3_pass2_scores(
+        pass1_scored,
+        pass2_scored,
+        gated_qids,
+        drop_legacy_written_ungated=drop_legacy,
+        anchor_pass1_nonwritten=True,
+    )
+    tel = {
+        "enabled": True,
+        "meta": sg_meta,
+        "gate": gate_stats,
+        "plan": plan_stats,
+        "decode": decode_stats,
+        "inject": inj_stats,
+        "pass2_scored_rows": int(pass2_scored.height),
+        "merged_scored_rows": int(merged_scored.height),
+        "wall_s": round(time.monotonic() - t_sg, 2),
+    }
+    return merged_scored, _prune_legacy_written(slots_df), km, tel
+
+
 def main() -> None:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -547,7 +1003,7 @@ def main() -> None:
         "--ortho-package-v7",
         type=Path,
         default=None,
-        help="Optional localized casmi-package-v7 root enabling v10.5 100%-coverage orthogonal physics consensus",
+        help="Optional localized casmi-package-v7 root enabling v10.5 100%%-coverage orthogonal physics consensus",
     )
     ap.add_argument("--ortho-w-e2e", type=float, default=0.0, help="v10.5/v11 E2E-TTA fast_v1 z-score weight")
     ap.add_argument("--ortho-e2e-ckpt", type=Path, default=None, help="v11 E2E-v2-10xData-ZeroCE checkpoint override")
@@ -602,6 +1058,35 @@ def main() -> None:
         default=None,
         help="Stage-A writer slot_fill.json weights (required with --v11-unify-bundle)",
     )
+    ap.add_argument(
+        "--specgen-v4-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v12 SpecGen v4 checkpoint for Pass-1-anchored C3-gated blind de novo writing (default: disabled)",
+    )
+    ap.add_argument(
+        "--specgen-v4-donor-store",
+        type=Path,
+        default=None,
+        help="Opt-in v12 SpecGen v4 strictly V4-clean SpecEmbedDonorStore dir (required with --specgen-v4-ckpt)",
+    )
+    ap.add_argument(
+        "--specgen-v4-trunk-ckpt",
+        type=Path,
+        default=None,
+        help="Optional explicit SpecUni trunk checkpoint for SpecGen v4 (default: first --specuni-ckpt)",
+    )
+    ap.add_argument(
+        "--specgen-v4-specembed-ckpt",
+        type=Path,
+        default=None,
+        help="Optional SpecEmbed-ANN v2 checkpoint for SpecGen v4 donor retrieval (default: --specembed-ckpt)",
+    )
+    ap.add_argument("--specgen-v4-c3-gate-frac", type=float, default=0.25)
+    ap.add_argument("--specgen-v4-k-written", type=int, default=16)
+    ap.add_argument("--specgen-v4-k-written-empty-db", type=int, default=48)
+    ap.add_argument("--specgen-v4-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
+    ap.add_argument("--specgen-v4-keep-legacy-ungated", action="store_true")
     ap.add_argument("--qids-json", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--preselected-slate-parquet", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--packed-spectra-dir", type=Path, default=None, help=argparse.SUPPRESS)
@@ -797,6 +1282,7 @@ def main() -> None:
 
     # Optional v11 Batched FormulaHead ±20ppm scoring + live Stage-A DB window rescue (ONCE in parent for exact 2-shard parity!)
     fh_tel: dict | None = None
+    fh_preds: pl.DataFrame | None = None
     if args.fh_writer_ckpt is not None and args.fh_index_dir is not None:
         import torch
 
@@ -813,7 +1299,7 @@ def main() -> None:
             max_rescue_per_query=int(args.fh_max_rescue_per_query),
             max_total_k_after_rescue=int(args.fh_max_total_k),
         )
-        pre_slate, _, km, fh_tel = run_v11_formula_head_and_rescue(
+        pre_slate, fh_preds, km, fh_tel = run_v11_formula_head_and_rescue(
             pre_slate=pre_slate,
             slots_df=slots_df,
             pack_queries=pack_queries,
@@ -998,7 +1484,7 @@ def main() -> None:
             workers=workers,
             force_fp16=not args.native_bf16,
             skip_allocation=False,
-            device_str=devs[0] if len(devs) == 1 else None,
+            device_str=devs[0] if devs else None,
             ortho_package_v7=args.ortho_package_v7,
             ortho_e2e_ckpt=args.ortho_e2e_ckpt,
             ortho_tc_ckpt=args.ortho_tc_ckpt,
@@ -1011,7 +1497,55 @@ def main() -> None:
         decision_diag = summary.get("decision")
         top25 = pl.read_parquet(args.work / "serve/top25.parquet")
 
-    # Optional v11-Unify full-slot_fill Arm1 + Arm2CrossChannelInterleave issuance (100% C3-safe!)
+    # Optional v12 Pass-1-anchored C3-gated blind SpecGen v4 de novo writing (default disabled -> 100% unchanged v11!)
+    specgen_tel: dict | None = None
+    if args.specgen_v4_ckpt is not None or args.specgen_v4_donor_store is not None:
+        pass1_scored = pl.read_parquet(args.work / "serve/scored_slate.parquet")
+        merged_scored, slots_df, km, specgen_tel = _run_specgen_v4_c3_pass2(
+            pass1_scored=pass1_scored,
+            pre_slate=pre_slate,
+            slots_df=slots_df,
+            fh_preds=fh_preds,
+            pack_queries=pack_queries,
+            query_store_dir=args.test_dir / "spectra_store",
+            spectra_dir=spectra_dir,
+            pack_q_path=pack_q_path,
+            devs=devs,
+            args=args,
+            ckpt_paths=ckpt_paths,
+            cfg=cfg,
+            ortho_enabled_any=ortho_enabled_any,
+            km=km,
+            workers=workers,
+        )
+        merged_scored.write_parquet(args.work / "serve/scored_slate.parquet")
+        if args.v11_unify_bundle is None:
+            cons_tel: dict | None = None
+            if cfg.orthogonal_physics.enabled and not merged_scored.is_empty():
+                merged_scored, cons_tel = fuse_v10_or_v11_consensus(
+                    merged_scored,
+                    cfg.orthogonal_physics,
+                    v11_pl_config=args.v11_pl_config,
+                )
+            final_scores, top25, km, sg_dec_diag = allocate_v10_native_slots(
+                merged_scored,
+                params=cfg.decision,
+                top_slots=cfg.top_slots,
+                key_map=km,
+                workers=workers,
+                preserve_specuni_cross_channel=cfg.orthogonal_physics.preserve_specuni_cross_channel,
+            )
+            if cons_tel is not None:
+                sg_dec_diag = {**sg_dec_diag, "consensus": cons_tel}
+            merged_scored = merged_scored.with_columns(pl.Series("v10_score", final_scores))
+            merged_scored.write_parquet(args.work / "serve/scored_slate.parquet")
+            merged_scored.select("qid", "ik14", "smiles", pl.col("v10_score").alias("score")).write_parquet(
+                args.work / "serve/answers.parquet"
+            )
+            top25.write_parquet(args.work / "serve/top25.parquet")
+            decision_diag = sg_dec_diag
+
+    # Optional v11-Unify / v12-Unify full-slot_fill Arm1 + Arm2CrossChannelInterleave issuance (100% C3-safe!)
     if args.v11_unify_bundle is not None:
         from casmi.absent import slotfill
         from casmi.v8_unify.decision import load_bundle, score_v11_unify_on_slot_fill
@@ -1053,6 +1587,7 @@ def main() -> None:
         "zero_legacy_engines": not cfg.orthogonal_physics.enabled,
         "orthogonal_physics": cfg.orthogonal_physics.to_dict(),
         "formula_head": fh_tel,
+        "specgen_v4": specgen_tel,
         "devices": devs,
         "write_stats": write_stats,
         "decision": decision_diag,

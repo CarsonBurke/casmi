@@ -166,7 +166,7 @@ print(json.dumps({
 
 _FIND_SKIP_DIRS = frozenset({
     "__pycache__", "src", "wheels", "data", "engines", "specuni", "c1_matcher",
-    "specembed", "library_open_v2", "library_gnps", "stage_a_fast",
+    "specembed", "specgen_v4", "library_open_v2", "library_gnps", "stage_a_fast",
     "keys", "formula", "treecross", "e2e", "forward", "configs", "spectra_store", "run", "f0", "aprime",
 })
 _FIND_CACHE: dict[tuple[str, tuple[tuple[str, int], ...]], dict[str, list[Path]]] = {}
@@ -1170,6 +1170,7 @@ def run_v10_release_stage(
                         "w_s2",
                         "orthogonal_physics",
                         "formula_head",
+                        "specgen_v4",
                     )
                     if k in v10_header
                 }
@@ -1290,6 +1291,24 @@ def run_v10_release_stage(
                 inv_ckpt_p = TREE / "data/models/inverse.pt"
                 if inv_ckpt_p.is_file():
                     cmd.extend(["--fh-inverse-ckpt", str(inv_ckpt_p)])
+        sg_cfg = v10_header.get("specgen_v4") or {}
+        if bool(sg_cfg.get("enabled", False)):
+            cmd.extend(
+                [
+                    "--specgen-v4-ckpt", str(v10_local / sg_cfg["ckpt_relpath"]),
+                    "--specgen-v4-donor-store", str(v10_local / sg_cfg["donor_store_relpath"]),
+                    "--specgen-v4-c3-gate-frac", str(sg_cfg.get("c3_gate_frac", 0.25)),
+                    "--specgen-v4-k-written", str(sg_cfg.get("k_written_with_db", 16)),
+                    "--specgen-v4-k-written-empty-db", str(sg_cfg.get("k_written_empty_db", 48)),
+                    "--specgen-v4-split-mode", str(sg_cfg.get("split_mode", "iso")),
+                ]
+            )
+            if sg_cfg.get("trunk_relpath"):
+                cmd.extend(["--specgen-v4-trunk-ckpt", str(v10_local / sg_cfg["trunk_relpath"])])
+            if sg_cfg.get("specembed_relpath"):
+                cmd.extend(["--specgen-v4-specembed-ckpt", str(v10_local / sg_cfg["specembed_relpath"])])
+            if not sg_cfg.get("drop_legacy_written_ungated", True):
+                cmd.append("--specgen-v4-keep-legacy-ungated")
 
         env = {
             **os.environ,

@@ -33,6 +33,20 @@ DEFAULT_WRITER_PARTS = ROOT / "data/kaggle/casmi-writer-c2-slotfill-parts"
 INVERSE_CATALOGUE_SHA256 = "d52f708b7f562da9de26d5d2a0f50ed1a4183703885c8ce2c4db1604706a50a4"
 DATASET_SLUG = "marvintmb/casmi-v10-release"
 LIBRARY_STORE_FILES = ("mz.npy", "intensity.npy", "peak_off.npy", "ce.npy", "meta.parquet", "adducts.txt")
+SPECGEN_DONOR_STORE_FILES = (
+    "meta.json",
+    "adduct_carrier.npy",
+    "donor_cc_mz.npy",
+    "donor_cc_off.npy",
+    "donor_cc_w.npy",
+    "donor_emb.npy",
+    "donor_formula.npy",
+    "donor_keys.parquet",
+    "donor_len.npy",
+    "donor_mass.npy",
+    "donor_tok.npy",
+    "donor_tok_off.npy",
+)
 
 
 def _sha256_file(path: Path) -> dict[str, object]:
@@ -273,6 +287,15 @@ def stage_v10_dataset(
     v11_unify_bundle: Path | None = None,
     slot_fill_weights: Path | None = None,
     formula_head: dict[str, object] | None = None,
+    specgen_v4_ckpt: Path | None = None,
+    specgen_v4_donor_store: Path | None = None,
+    specgen_v4_trunk_ckpt: Path | None = None,
+    specgen_v4_specembed_ckpt: Path | None = None,
+    specgen_v4_c3_gate_frac: float = 0.25,
+    specgen_v4_k_written: int = 16,
+    specgen_v4_k_written_empty_db: int = 48,
+    specgen_v4_split_mode: str = "iso",
+    specgen_v4_drop_legacy_ungated: bool = True,
     rag_delta_cap: float | None = None,
     w_s2: float = 0.0,
     top_k: int = 96,
@@ -338,6 +361,23 @@ def stage_v10_dataset(
             raise ValueError(f"v11-Unify staging missing required components: {missing_v11}")
     if slot_fill_weights is not None:
         req_checks.append(("slot_fill_weights", slot_fill_weights))
+    use_specgen_v4 = specgen_v4_ckpt is not None or specgen_v4_donor_store is not None
+    if use_specgen_v4:
+        if specgen_v4_ckpt is None or specgen_v4_donor_store is None:
+            raise ValueError(
+                "Both specgen_v4_ckpt and specgen_v4_donor_store must be set together (or both None to disable SpecGen v4)"
+            )
+        req_checks.append(("specgen_v4_ckpt", specgen_v4_ckpt))
+        if specgen_v4_trunk_ckpt is not None:
+            req_checks.append(("specgen_v4_trunk_ckpt", specgen_v4_trunk_ckpt))
+        if specgen_v4_specembed_ckpt is not None:
+            req_checks.append(("specgen_v4_specembed_ckpt", specgen_v4_specembed_ckpt))
+        elif specembed_ckpt is None:
+            raise ValueError(
+                "SpecGen v4 requires either --specgen-v4-specembed-ckpt or --use-specembed/--specembed-v2 for blind donor encoding"
+            )
+        for fname in SPECGEN_DONOR_STORE_FILES:
+            req_checks.append((f"specgen_v4_donor_store/{fname}", specgen_v4_donor_store / fname))
     for label, p in req_checks:
         if not p.is_file():
             raise FileNotFoundError(f"Missing {label}: {p}")
@@ -499,6 +539,65 @@ def stage_v10_dataset(
         _reflink_or_copy(src_f, staging / rel)
         artifacts[rel] = _sha256_file(staging / rel)
 
+    specgen_v4_out: dict[str, object] = {"enabled": False}
+    if use_specgen_v4:
+        assert specgen_v4_ckpt is not None and specgen_v4_donor_store is not None
+        sg_ckpt_rel = f"specgen_v4/{specgen_v4_ckpt.parent.name}/{specgen_v4_ckpt.name}"
+        _reflink_or_copy(specgen_v4_ckpt, staging / sg_ckpt_rel)
+        artifacts[sg_ckpt_rel] = _sha256_file(staging / sg_ckpt_rel)
+
+        sg_donor_rel = f"specgen_v4/{specgen_v4_donor_store.name}"
+        for fname in SPECGEN_DONOR_STORE_FILES:
+            src_f = specgen_v4_donor_store / fname
+            rel = f"{sg_donor_rel}/{fname}"
+            _reflink_or_copy(src_f, staging / rel)
+            artifacts[rel] = _sha256_file(staging / rel)
+
+        sg_trunk_rel: str | None = None
+        if specgen_v4_trunk_ckpt is not None:
+            # Avoid duplicating weights when trunk matches one of the already-staged SpecUni checkpoints
+            trunk_resolved = specgen_v4_trunk_ckpt.resolve()
+            for (_, p_su), rel_su in zip(specuni_ckpts, specuni_relpaths, strict=True):
+                if p_su.resolve() == trunk_resolved:
+                    sg_trunk_rel = rel_su
+                    break
+            if sg_trunk_rel is None:
+                sg_trunk_rel = f"specgen_v4/trunk/{specgen_v4_trunk_ckpt.parent.name}/{specgen_v4_trunk_ckpt.name}"
+                _reflink_or_copy(specgen_v4_trunk_ckpt, staging / sg_trunk_rel)
+                artifacts[sg_trunk_rel] = _sha256_file(staging / sg_trunk_rel)
+        else:
+            # Default: reuse matching data10x_v1_c1rag (or first) staged SpecUni checkpoint
+            for (tag_su, _), rel_su in zip(specuni_ckpts, specuni_relpaths, strict=True):
+                if "c1rag" in tag_su.lower():
+                    sg_trunk_rel = rel_su
+                    break
+            if sg_trunk_rel is None and specuni_relpaths:
+                sg_trunk_rel = specuni_relpaths[0]
+
+        sg_se_rel: str | None = se_rel
+        if specgen_v4_specembed_ckpt is not None:
+            if specembed_ckpt is not None and specgen_v4_specembed_ckpt.resolve() == specembed_ckpt.resolve():
+                sg_se_rel = se_rel
+            else:
+                sg_se_rel = (
+                    f"specgen_v4/specembed/{specgen_v4_specembed_ckpt.parent.name}/{specgen_v4_specembed_ckpt.name}"
+                )
+                _reflink_or_copy(specgen_v4_specembed_ckpt, staging / sg_se_rel)
+                artifacts[sg_se_rel] = _sha256_file(staging / sg_se_rel)
+
+        specgen_v4_out = {
+            "enabled": True,
+            "ckpt_relpath": sg_ckpt_rel,
+            "donor_store_relpath": sg_donor_rel,
+            "trunk_relpath": sg_trunk_rel,
+            "specembed_relpath": sg_se_rel,
+            "c3_gate_frac": float(specgen_v4_c3_gate_frac),
+            "k_written_with_db": int(specgen_v4_k_written),
+            "k_written_empty_db": int(specgen_v4_k_written_empty_db),
+            "split_mode": str(specgen_v4_split_mode),
+            "drop_legacy_written_ungated": bool(specgen_v4_drop_legacy_ungated),
+        }
+
     # 5. Write casmi-v10-release.json header
     ortho_out = dict(orthogonal_physics or {"enabled": False})
     if e2e_rel is not None:
@@ -544,6 +643,7 @@ def stage_v10_dataset(
         "rag_delta_cap": float(rag_delta_cap) if rag_delta_cap is not None else None,
         "orthogonal_physics": ortho_out,
         "formula_head": fh_out,
+        "specgen_v4": specgen_v4_out,
         "artifacts": artifacts,
     }
     (staging / "casmi-v10-release.json").write_text(json.dumps(header, indent=2, sort_keys=True) + "\n")
@@ -646,7 +746,7 @@ def main() -> None:
     ap.add_argument(
         "--orthogonal-physics",
         action="store_true",
-        help="Enable v10.5 100%-coverage orthogonal physics consensus (loads checkpoints from marvintmb/casmi-package-v7 without bloating casmi-v10-release)",
+        help="Enable v10.5 100%%-coverage orthogonal physics consensus (loads checkpoints from marvintmb/casmi-package-v7 without bloating casmi-v10-release)",
     )
     ap.add_argument("--ortho-w-e2e", type=float, default=0.20)
     ap.add_argument("--ortho-w-tc", type=float, default=0.15)
@@ -674,6 +774,35 @@ def main() -> None:
     ap.add_argument("--fh-max-total-k", type=int, default=112)
     ap.add_argument("--w-fh", type=float, default=0.35)
     ap.add_argument("--w-fh-hm", type=float, default=0.20)
+    ap.add_argument(
+        "--specgen-v4-ckpt",
+        type=Path,
+        default=None,
+        help="Opt-in v12 SpecGen v4 checkpoint for Pass-1-anchored C3-gated blind de novo writing (default: disabled)",
+    )
+    ap.add_argument(
+        "--specgen-v4-donor-store",
+        type=Path,
+        default=None,
+        help="Opt-in v12 SpecGen v4 strictly V4-clean SpecEmbedDonorStore directory (required with --specgen-v4-ckpt)",
+    )
+    ap.add_argument(
+        "--specgen-v4-trunk-ckpt",
+        type=Path,
+        default=None,
+        help="Optional explicit SpecUni trunk checkpoint for SpecGen v4 (default: reuse matching staged SpecUni ckpt)",
+    )
+    ap.add_argument(
+        "--specgen-v4-specembed-ckpt",
+        type=Path,
+        default=None,
+        help="Optional SpecEmbed-ANN v2 checkpoint for SpecGen v4 donor retrieval (default: reuse staged --specembed-ckpt)",
+    )
+    ap.add_argument("--specgen-v4-c3-gate-frac", type=float, default=0.25)
+    ap.add_argument("--specgen-v4-k-written", type=int, default=16)
+    ap.add_argument("--specgen-v4-k-written-empty-db", type=int, default=48)
+    ap.add_argument("--specgen-v4-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
+    ap.add_argument("--specgen-v4-keep-legacy-ungated", action="store_true")
     ap.add_argument("--w-s2", type=float, default=0.0)
     ap.add_argument("--top-k", type=int, default=96)
     ap.add_argument("--k-member", type=int, default=80)
@@ -773,6 +902,15 @@ def main() -> None:
         v11_unify_bundle=args.v11_unify_bundle,
         slot_fill_weights=sf_weights_path,
         formula_head=fh_spec,
+        specgen_v4_ckpt=args.specgen_v4_ckpt,
+        specgen_v4_donor_store=args.specgen_v4_donor_store,
+        specgen_v4_trunk_ckpt=args.specgen_v4_trunk_ckpt,
+        specgen_v4_specembed_ckpt=args.specgen_v4_specembed_ckpt,
+        specgen_v4_c3_gate_frac=float(args.specgen_v4_c3_gate_frac),
+        specgen_v4_k_written=int(args.specgen_v4_k_written),
+        specgen_v4_k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
+        specgen_v4_split_mode=str(args.specgen_v4_split_mode),
+        specgen_v4_drop_legacy_ungated=not bool(args.specgen_v4_keep_legacy_ungated),
         rag_delta_cap=args.rag_delta_cap,
         w_s2=float(args.w_s2),
         top_k=int(args.top_k),
