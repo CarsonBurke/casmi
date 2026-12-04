@@ -761,6 +761,11 @@ def _run_specgen_v4_c3_pass2(
         if not donor_meta_path.is_file():
             raise FileNotFoundError(f"SpecGen v4 donor store meta.json not found: {donor_meta_path}")
         validate_specgen_specembed_compatibility(json.loads(donor_meta_path.read_text()), se_ckpt_path=Path(se_ckpt))
+    elif use_ir and sg_donor is not None and se_ckpt is not None:
+        donor_meta_path = Path(sg_donor) / "meta.json"
+        if not donor_meta_path.is_file():
+            raise FileNotFoundError(f"IsoRefine v2 donor store meta.json not found: {donor_meta_path}")
+        validate_specgen_specembed_compatibility(json.loads(donor_meta_path.read_text()), se_ckpt_path=Path(se_ckpt))
 
     explicit_trunk = (
         args.specgen_v4_trunk_ckpt
@@ -1342,7 +1347,7 @@ def main() -> None:
     ap.add_argument("--library-gnps", type=Path, required=True, help="Localized open spectral library (spectra_store + structures.parquet)")
     ap.add_argument("--specuni-ckpt", action="append", required=True, help="SpecUni EMA checkpoint paths (repeatable or comma-separated)")
     ap.add_argument("--c1-ckpt", type=Path, required=True, help="C1PeakFormer v3 checkpoint")
-    ap.add_argument("--specembed-ckpt", type=Path, default=None, help="Optional SpecEmbed-ANN v1/v2 checkpoint (omit for Flash-only RAG)")
+    ap.add_argument("--specembed-ckpt", type=Path, default=None, help="Optional SpecEmbed-ANN v1/v2/v3 checkpoint (omit for Flash-only RAG)")
     ap.add_argument("--specembed-index", type=Path, default=None, help="Optional precomputed SpecEmbed-ANN library cache dir")
     ap.add_argument("--c1-min-prob", type=float, default=V10NativeConfig().c1_min_prob, help="Min C1 probability gate for Stage-2b")
     ap.add_argument(

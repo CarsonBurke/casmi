@@ -2276,6 +2276,12 @@ def run_commit_stub_preflight(
         opt_rel = v10_header.get(opt_k)
         if opt_rel and not (raw_v10 / str(opt_rel)).is_file():
             missing_hdr_refs.append(f"{opt_k}={opt_rel}")
+    se_idx_rel = v10_header.get("specembed_index_relpath")
+    if se_idx_rel:
+        for fn in ("embeddings.npy", "keys.parquet", "meta.json"):
+            rel_f = f"{str(se_idx_rel).rstrip('/')}/{fn}"
+            if not (raw_v10 / rel_f).is_file():
+                missing_hdr_refs.append(f"specembed_index_relpath={rel_f}")
     if isinstance(ortho_cfg, dict):
         for ok_k in ("e2e_relpath", "tcv3_relpath", "tcv2_relpath", "fwd5_relpath", "fwd45_relpath", "v11_pl_relpath"):
             ok_rel = ortho_cfg.get(ok_k)

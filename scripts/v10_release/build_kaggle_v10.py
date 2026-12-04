@@ -449,9 +449,10 @@ def stage_v10_dataset(
         if not (library_gnps_dir / "spectra_store" / fname).is_file():
             raise FileNotFoundError(f"Missing library_gnps/spectra_store/{fname}")
 
+    se_verified: dict[str, object] | None = None
     if use_specembed:
         assert specembed_ckpt is not None and specembed_index_dir is not None
-        validate_specembed_index_compatibility(specembed_index_dir, se_ckpt_path=specembed_ckpt)
+        se_verified = validate_specembed_index_compatibility(specembed_index_dir, se_ckpt_path=specembed_ckpt)
 
     sg_se_verified: dict[str, object] | None = None
     if use_specgen_v4:
@@ -868,6 +869,10 @@ def stage_v10_dataset(
         "slot_fill_weights_relpath": sf_rel,
         "specembed_relpath": se_rel,
         "specembed_index_relpath": se_idx_rel,
+        "specembed_arch": (str(se_verified["arch"]) if (se_verified and se_verified.get("arch")) else None),
+        "specembed_ckpt_sha256": (
+            str(se_verified["ckpt_sha256"]) if (se_verified and se_verified.get("ckpt_sha256")) else None
+        ),
         "library_gnps_relpath": lib_rel,
         "top_k": int(top_k),
         "k_member": int(k_member),
@@ -1045,6 +1050,11 @@ def main() -> None:
         action="store_true",
         help="Use SpecEmbed-ANN v2 defaults (implies --use-specembed)",
     )
+    ap.add_argument(
+        "--specembed-v3",
+        action="store_true",
+        help="Use SpecEmbed-ANN v3 defaults (implies --use-specembed)",
+    )
     ap.add_argument("--specembed-ckpt", type=Path, default=None)
     ap.add_argument("--specembed-index", type=Path, default=None)
     ap.add_argument("--library-gnps", "--library", dest="library_gnps", type=Path, default=ROOT / "data/library_open_v2")
@@ -1167,7 +1177,11 @@ def main() -> None:
         )
 
     want_specembed = bool(
-        args.use_specembed or args.specembed_v2 or args.specembed_ckpt is not None or args.specembed_index is not None
+        args.use_specembed
+        or args.specembed_v2
+        or args.specembed_v3
+        or args.specembed_ckpt is not None
+        or args.specembed_index is not None
     )
     want_specgen_v4 = args.specgen_v4_ckpt is not None or args.specgen_v4_donor_store is not None
     if (
@@ -1178,13 +1192,14 @@ def main() -> None:
         and args.specembed_ckpt is None
     ):
         raise ValueError(
-            "SpecGen v4 donor store cannot be paired with default --use-specembed (ANN v1). "
-            "Pass --specembed-v2 or an explicit --specgen-v4-specembed-ckpt!"
+            "SpecGen v4 donor store requires SpecEmbed-ANN v2 and cannot share default ANN v1 or --specembed-v3. "
+            "Pass --specembed-v2 or an explicit --specgen-v4-specembed-ckpt runs/analogs/specembed_ann_v2/best.pt!"
         )
     specembed_ckpt, specembed_index = resolve_specembed_pair(
         ROOT,
         use_specembed=bool(args.use_specembed),
         specembed_v2=bool(args.specembed_v2),
+        specembed_v3=bool(args.specembed_v3),
         specembed_ckpt=args.specembed_ckpt,
         specembed_index=args.specembed_index,
     )

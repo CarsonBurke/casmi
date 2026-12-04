@@ -205,3 +205,138 @@ def test_specembed_v3_checkpoint_index_and_resolve_pair(tmp_path: Path) -> None:
     )
     assert c_out == ckpt_v3
     assert i_out == tmp_path / "data/cache/specembed_ann_v3_library_open_v2"
+
+    c_v3_flag, i_v3_flag = resolve_specembed_pair(
+        tmp_path, use_specembed=False, specembed_v2=False, specembed_v3=True, specembed_ckpt=None, specembed_index=None
+    )
+    assert c_v3_flag == tmp_path / "runs/analogs/specembed_ann_v3/best.pt"
+    assert i_v3_flag == tmp_path / "data/cache/specembed_ann_v3_library_open_v2"
+
+
+@pytest.mark.slow(reason="stages full src/casmi tree and runs release_gate SHA-256 + AST audit")
+def test_specembed_v3_staging_release_gate_and_specgen_coexistence(tmp_path: Path) -> None:
+    """Staging SpecEmbed-ANN v3 (solo and alongside SpecGen v4 v2) passes release_gate and fails closed on tampering."""
+    repo_root = Path(__file__).resolve().parents[1]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from casmi.v10_native.release_gate import check_staged_dataset
+    from casmi.writer.specgen_v4 import SPECGEN_DONOR_STORE_INFER_FILES
+    from scripts.v10_release.build_kaggle_v10 import LIBRARY_STORE_FILES, stage_v10_dataset
+
+    # Minimal synthetic SpecEmbed v3 (for Union RAG) + v2 (for SpecGen v4 donor store)
+    cfg3 = SpecEmbedV3Config(d_model=32, n_layers=1, n_heads=4, n_pma_slots=2, max_peaks=16, n_freq=8)
+    m3 = SpecEmbedEncoderV3(cfg3).eval()
+    se_v3_dir = tmp_path / "specembed_ann_v3"
+    se_v3_dir.mkdir()
+    se_v3 = se_v3_dir / "best.pt"
+    torch.save({"arch": "specembed_ann_v3", "cfg": cfg3.to_dict(), "state_dict": m3.state_dict()}, se_v3)
+    sha_v3 = hashlib.file_digest(se_v3.open("rb"), "sha256").hexdigest()
+
+    import polars as pl
+
+    se_v3_idx = tmp_path / "specembed_ann_v3_library_open_v2"
+    se_v3_idx.mkdir()
+    np.save(se_v3_idx / "embeddings.npy", np.zeros((2, 32), dtype=np.float16))
+    pl.DataFrame({"key": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"]}).write_parquet(se_v3_idx / "keys.parquet")
+    (se_v3_idx / "meta.json").write_text(
+        json.dumps(
+            {
+                "model": {"arch": "specembed_ann_v3", "d_model": 32, "params": sum(p.numel() for p in m3.parameters())},
+                "dim": 32,
+                "ckpt_digest": {"sha256": sha_v3},
+            }
+        )
+    )
+
+    cfg2 = SpecEmbedV2Config(d_model=32, n_layers=1, n_heads=4, max_peaks=16, n_freq=8)
+    m2 = SpecEmbedEncoderV2(cfg2).eval()
+    se_v2_dir = tmp_path / "specembed_ann_v2"
+    se_v2_dir.mkdir()
+    se_v2 = se_v2_dir / "best.pt"
+    torch.save({"arch": "specembed_ann_v2", "cfg": cfg2.to_dict(), "state_dict": m2.state_dict()}, se_v2)
+    sha_v2 = hashlib.file_digest(se_v2.open("rb"), "sha256").hexdigest()
+
+    su_ckpts: list[tuple[str, Path]] = []
+    for i in range(2):
+        p = tmp_path / f"su_m{i}.pt"
+        p.write_bytes(f"su-{i}".encode())
+        su_ckpts.append((f"m{i}", p))
+    c1_dir = tmp_path / "peakformer_v3"
+    c1_dir.mkdir()
+    c1_ckpt = c1_dir / "best.pt"
+    c1_ckpt.write_bytes(b"c1")
+    fake_lib = tmp_path / "library_open_v2"
+    (fake_lib / "spectra_store").mkdir(parents=True)
+    pl.DataFrame({"mol_id": [0], "key": ["AAAAAAAAAAAAAA"], "smiles": ["C"], "formula": ["CH4"], "mass": [16.0313]}).write_parquet(
+        fake_lib / "structures.parquet"
+    )
+    for fn in LIBRARY_STORE_FILES:
+        if fn.endswith(".parquet"):
+            pl.DataFrame({"mol_id": [0]}).write_parquet(fake_lib / "spectra_store" / fn)
+        else:
+            (fake_lib / "spectra_store" / fn).write_bytes(b"store")
+
+    sg_dir = tmp_path / "sg_v4"
+    sg_dir.mkdir()
+    sg_ckpt = sg_dir / "best.pt"
+    sg_ckpt.write_bytes(b"sg")
+    sg_donor = tmp_path / "donor_store_v2"
+    sg_donor.mkdir()
+    for fn in SPECGEN_DONOR_STORE_INFER_FILES:
+        if fn == "meta.json":
+            (sg_donor / fn).write_text(
+                json.dumps({"se_arch": "specembed_ann_v2", "se_ckpt_sha256": sha_v2, "d_emb": 32})
+            )
+        elif fn.endswith(".parquet"):
+            pl.DataFrame({"key": ["AAAAAAAAAAAAAA"]}).write_parquet(sg_donor / fn)
+        else:
+            (sg_donor / fn).write_bytes(b"donor")
+
+    # 1. Fail closed if SpecGen v4 tries to reuse SpecEmbed v3 without an explicit v2 checkpoint
+    with pytest.raises(ValueError, match="architecture mismatch|SHA-256 mismatch"):
+        stage_v10_dataset(
+            repo_root=repo_root,
+            arm_name="v13-sev3-bad-sg",
+            specuni_ckpts=su_ckpts,
+            c1_ckpt=c1_ckpt,
+            library_gnps_dir=fake_lib,
+            out_dir=tmp_path / "out_bad",
+            specembed_ckpt=se_v3,
+            specembed_index_dir=se_v3_idx,
+            formula_head={"enabled": True},
+            specgen_v4_ckpt=sg_ckpt,
+            specgen_v4_donor_store=sg_donor,
+        )
+
+    # 2. Clean coexistence: top-level SpecEmbed v3 + explicit SpecGen v4 SpecEmbed v2 -> release_gate PASS
+    out_ok = tmp_path / "out_v3_coexist"
+    summary = stage_v10_dataset(
+        repo_root=repo_root,
+        arm_name="v13-sev3-coexist",
+        specuni_ckpts=su_ckpts,
+        c1_ckpt=c1_ckpt,
+        library_gnps_dir=fake_lib,
+        out_dir=out_ok,
+        specembed_ckpt=se_v3,
+        specembed_index_dir=se_v3_idx,
+        formula_head={"enabled": True},
+        specgen_v4_ckpt=sg_ckpt,
+        specgen_v4_donor_store=sg_donor,
+        specgen_v4_specembed_ckpt=se_v2,
+    )
+    assert summary["missing_imports"] == []
+    hdr = json.loads((out_ok / "casmi-v10-release.json").read_text())
+    assert hdr["specembed_arch"] == "specembed_ann_v3"
+    assert hdr["specembed_ckpt_sha256"] == sha_v3
+    assert hdr["specgen_v4"]["specembed_arch"] == "specembed_ann_v2"
+    assert hdr["specgen_v4"]["specembed_ckpt_sha256"] == sha_v2
+    assert hdr["specembed_relpath"] != hdr["specgen_v4"]["specembed_relpath"]
+
+    rep = check_staged_dataset(out_ok)
+    assert rep.passed, f"Expected release_gate PASS, got hard_fails: {rep.hard_fails}"
+
+    # 3. Fail closed when embeddings.npy is removed from staged SpecEmbed v3 index
+    (out_ok / hdr["specembed_index_relpath"] / "embeddings.npy").unlink()
+    rep_missing = check_staged_dataset(out_ok)
+    assert not rep_missing.passed
+    assert any("MISSING" in f.code or "HASH" in f.code for f in rep_missing.hard_fails)
