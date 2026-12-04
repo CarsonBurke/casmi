@@ -248,3 +248,75 @@ def test_isorefine_encode_v4_compatible_with_step_decoding() -> None:
     assert cm is not None and cmk is not None
     assert torch.isfinite(mc).all() and torch.isfinite(cm).all()
     assert GuidedDecodeWorkspace is not None
+
+
+def test_isorefine_v2_calibrated_noise_heavy_atom_cfeat_and_query_drop() -> None:
+    vocab = _tiny_vocab()
+    cfg = _tiny_config(vocab)
+    iso = IsoRefineWriter(cfg, vocab, d_specuni=32, d_se=16).eval()
+    token_is_atom = iso.err_adapter.token_is_atom
+
+    # Encode a SMILES with many syntax tokens: "c1ccc(O)cc1" (7 heavy atoms + 5 syntax tokens)
+    smi = "c1ccc(O)cc1"
+    ids = vocab.encode(smi)
+    assert ids is not None
+    la = context_len(cfg.max_len)
+    B = 64
+    c_tok = torch.full((B, cfg.context, la), cfg.pad, dtype=torch.long)
+    c_tok[:, :, : len(ids)] = torch.as_tensor(ids, dtype=torch.long)
+    is_atom = token_is_atom[c_tok]
+
+    # Set crisp MCS error mask: 2 wrong atoms, 5 right atoms
+    c_tok_err = torch.zeros((B, cfg.context, la), dtype=torch.float32)
+    atom_pos = torch.nonzero(is_atom[0, 0], as_tuple=False).squeeze(-1)
+    assert len(atom_pos) == 7
+    c_tok_err[:, :, atom_pos[:2]] = 1.0
+    ev = {
+        "c_tok": c_tok,
+        "c_tok_err": c_tok_err,
+        "c_err_valid": torch.ones((B, cfg.context), dtype=torch.uint8),
+        "c_feat": torch.zeros((B, cfg.context, c_feat_dim(cfg)), dtype=torch.float32),
+    }
+
+    # 1. With token_is_atom: non-atom syntax tokens MUST stay exact 0.0 and c_feat MUST equal 1 - mean(heavy-atom pw)
+    gen = torch.Generator().manual_seed(2026)
+    pert = apply_isorefine_perturbations(
+        ev,
+        cfg.pad,
+        err_drop_prob=0.0,
+        query_err_drop_prob=0.0,
+        seed_drop_prob=0.0,
+        ce_drop_prob=0.0,
+        calibrate_mcs_noise=True,
+        mu_range=(0.25, 0.90),
+        bias_jitter=0.35,
+        token_is_atom=token_is_atom,
+        generator=gen,
+    )
+    non_atom = ~is_atom
+    assert float(pert["c_tok_err"][non_atom].abs().max().item()) == 0.0
+    # Verify heavy-atom-only c_feat exact match!
+    atom_pw_mean = (pert["c_tok_err"] * is_atom.float()).sum(dim=-1) / is_atom.float().sum(dim=-1)
+    expected_compat = (1.0 - atom_pw_mean).clamp(0.05, 0.99)
+    assert torch.allclose(pert["c_feat"][..., 0], expected_compat, atol=1e-5)
+
+    # Verify empirical AUROC lies in realistic Atom-pLDDT range [0.65, 0.90] (not Track H's 0.99!)
+    pos_vals = pert["c_tok_err"][:, :, atom_pos[:2]].reshape(-1)
+    neg_vals = pert["c_tok_err"][:, :, atom_pos[2:]].reshape(-1)
+    emp_auc = float((pos_vals[:, None] > neg_vals[None, :]).float().mean().item())
+    assert 0.65 <= emp_auc <= 0.88, f"Expected realistic Atom-pLDDT AUROC in [0.65, 0.88], got {emp_auc:.4f}"
+
+    # 2. Query-level error-map dropout: query_err_drop_prob=1.0 must drop ALL K slots to zero
+    pert_drop = apply_isorefine_perturbations(
+        ev,
+        cfg.pad,
+        err_drop_prob=0.0,
+        query_err_drop_prob=1.0,
+        seed_drop_prob=0.0,
+        ce_drop_prob=0.0,
+        token_is_atom=token_is_atom,
+        generator=gen,
+    )
+    assert int(pert_drop["c_err_valid"].sum().item()) == 0
+    assert float(pert_drop["c_tok_err"].abs().max().item()) == 0.0
+    assert torch.allclose(pert_drop["c_feat"][..., 0], torch.full((B, cfg.context), 0.5))
