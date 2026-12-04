@@ -395,6 +395,7 @@ def score_c1_matcher_live(
     if device.type == "cuda":
         gc.collect()
         torch.cuda.empty_cache()
+        torch.empty(0, device=device)
         torch.cuda.reset_peak_memory_stats(device)
 
     model, meta = load_c1_matcher_checkpoint(ckpt_path, device)
@@ -544,6 +545,7 @@ def build_live_c1_store(
     if device.type == "cuda":
         gc.collect()
         torch.cuda.empty_cache()
+        torch.empty(0, device=device)
         torch.cuda.reset_peak_memory_stats(device)
 
     model, meta = load_c1_matcher_checkpoint(ckpt_path, device)

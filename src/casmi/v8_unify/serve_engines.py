@@ -907,6 +907,7 @@ def score_forward_tta_live(
             "nan_count": 0,
         }
     if device.type == "cuda":
+        torch.empty(0, device=device)
         torch.cuda.reset_peak_memory_stats(device)
     state = torch.load(fwd_ckpt, map_location="cpu", weights_only=False)
     config = state["config"]
@@ -1172,6 +1173,7 @@ def score_treecross_tta_live(
             "rag_enabled": False,
         }
     if device.type == "cuda":
+        torch.empty(0, device=device)
         torch.cuda.reset_peak_memory_stats(device)
     ck = torch.load(tc_ckpt, map_location="cpu", weights_only=False)
     cfg = TreeCrossConfig.from_checkpoint(ck["model_config"])
@@ -1477,6 +1479,7 @@ def _run_forward_v5_live_core(
     t0 = time.monotonic()
     workers = compile_cache.pool_size(workers)
     if device.type == "cuda":
+        torch.empty(0, device=device)
         torch.cuda.reset_peak_memory_stats(device)
     state = torch.load(fwd5_ckpt, map_location="cpu", weights_only=False)
     config = state["config"]

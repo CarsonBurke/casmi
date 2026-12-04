@@ -531,9 +531,11 @@ def run_v11_formula_head_and_rescue(
     fh_peak_vram_gib = 0.0
     t_fh = time.monotonic()
     try:
-        if force_fp16 and device.type == "cuda":
-            precision.amp_dtype = lambda _d=None: torch.float16
-            precision.inference_autocast_dtype = lambda _d=None, fp32=False: None if fp32 else torch.float16
+        if device.type == "cuda":
+            if force_fp16:
+                precision.amp_dtype = lambda _d=None: torch.float16
+                precision.inference_autocast_dtype = lambda _d=None, fp32=False: None if fp32 else torch.float16
+            torch.empty(0, device=device)
             torch.cuda.reset_peak_memory_stats(device)
         state = torch.load(ckpt_p, map_location="cpu", weights_only=False)
         w_cfg = config_of(state["config"])

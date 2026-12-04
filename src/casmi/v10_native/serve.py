@@ -1283,6 +1283,7 @@ def score_v10_native_specuni(
     if device.type == "cuda":
         gc.collect()
         torch.cuda.empty_cache()
+        torch.empty(0, device=device)
         torch.cuda.reset_peak_memory_stats(device)
 
     # Use (id_col, row) as unique key so distinct stereoisomers / metric_keys sharing ik14 never collide
@@ -1526,6 +1527,7 @@ def score_v10_native_specuni(
                 sub_indices = m_indices[g0 : g0 + max_res_models]
                 t_g0 = time.monotonic()
                 if device.type == "cuda":
+                    torch.empty(0, device=device)
                     torch.cuda.reset_peak_memory_stats(device)
                 loaded_models = []
                 loaded_metas = []
@@ -1647,6 +1649,7 @@ def score_v10_native_specuni(
             ckpt_p = paths[m_idx]
             t_m0 = time.monotonic()
             if device.type == "cuda":
+                torch.empty(0, device=device)
                 torch.cuda.reset_peak_memory_stats(device)
             model, meta = load_specuni_checkpoint(ckpt_p, device)
             if compile_model:
