@@ -74,3 +74,15 @@ exact and structural-fidelity targets. The fit establishes the measured joint-ba
 confidence calibration and spectrum-shuffled controls are pending. [Generator record](../experiments/2026-11-27_specworld_generator-v1.md)
 
 Failure locus: pending (held ranking and confidence controls).
+
+
+### 2026-12-03: Supervised Per-Atom MCS Correctness (`Atom-pLDDT`) with Mass-Matched Shuffled-Spectrum Anti-Shortcut Loss
+
+Trained a `524,749`-param per-atom MCS correctness head (`AtomPLDDTHead` on frozen `SpecUni v29`, `33,082` V4-clean same-formula near-miss pairs with `0.15 < frac_wrong < 0.85`) with explicit zero-variance + uniform-low-target anti-shortcut losses on mass-matched (`0.95 Da`) foreign spectra.
+- **Anti-shortcut localization verified:** Held-out `W1` within-molecule AUROC `0.72136` real vs `0.57079` mass-matched shuffled (`+0.15057` gap; `W1 NP` `+0.15003`; val `0.79738` vs `0.53297`, `+0.26441` gap).
+- **Official `SwapGuard` (`NP500-k64`) STRICT PASS:** `plddt_score` (`0.6*mean_logp + 0.4*softmin_logp`) achieved `right = 0.54399 / perm = 0.09879 <= 0.100 / med_rho = 0.24758 <= 0.250` (PASS) and `softmin_logp` achieved `0.52399 / 0.09870 / 0.22747` (PASS), eliminating the whole-molecule raw-Tanimoto centrality leak (`med_rho = 0.77`).
+- **Graded isomer scoring lift:** Blending `ll_fwd + alpha * plddt_score` lifted `SpecUni v29` Head-1 `ll_fwd` across all 3 unsealed panels (`H1-k128` `0.21626 -> 0.22209 [+0.00583* SIG]`, `NP500-k128` `0.60779 -> 0.61396 [+0.00617]`, `W1 EnvNP` `0.22323 -> 0.22794 [+0.00471]`) while tightening `SwapGuard` (`0.61603 / perm 0.09326 / med_rho 0.15108` PASS vs `ll_fwd` `perm 0.10093`). Standalone `plddt_score` trails generative `ll_fwd` (`0.540` vs `0.608` NP500; `0.130` vs `0.216` H1) because it was trained only on `C=2` near-miss pairs rather than full same-formula candidate bags.
+
+Failure locus: negatives (solves shortlist-centrality leakage, passes SwapGuard, and lifts Head-1 across 3/3 panels; standalone ranking ceiling limited by `C=2` pair-only negatives vs full-slate multi-candidate supervision)
+
+[Atom-pLDDT Head & Error-Map Search](../experiments/2026-12-03_plddt_atom-mcs-head-and-errormap.md)
