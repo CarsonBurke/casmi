@@ -125,3 +125,15 @@ Wired all six `v12` subsystems live with 100% backward compatibility for `v11-Un
     - `fwd5_lce_bilat` (`with_latent_ce=True`, `18.87s`, `3.408 GiB`, `0` NaNs): `n_matched = 696`, `med_abs = 0.1318`, **`spearman_rho = 0.9858`**.
     - `su_basin_std` (6-model `5m_v28` 2-shard merge): `n_matched = 696`, `med_abs = 0.0226`, **`spearman_rho = 0.8189`**.
     - `IsoDiff-v2` 2-shard Top-8 live scoring (`epoch3_v4clean.pt`, `4+4` bags, `6.59s / 6.95s` shard infer, `0.842 GiB` peak VRAM, `0` NaNs): **`64/64` rows (`8/8` queries) joined cleanly onto `scored_slate.parquet`**, `n_overlap_vs_offline_top8 = 57`, **`gate_med_abs = 0.00000`**, `delta_med_abs = 0.00535`, **`delta_spearman = 0.9182`**.
+
+
+## 2026-12-04 — Codex Pre-Kaggle Fixes + One-Shot Sealed H2 Live Release Gate (`mlq 32279`)
+
+- **Codex Pre-Kaggle Fixes (`217aad13`, `c9501fba`, `b3b9577f`):** Resolved all 7 P1/P2 findings (`9c3197b1`) — strictly 100% RAG-free `rag_free_novelty` (removed `e2e_score` from `_make_rag_free_physics_model` and `RAG_FREE_CONFORMAL_SIGNALS`; `0.0 ULP` immunity verified across `specuni_rag`, `tc_v3_rag`, and `e2e_score`), explicit `require_fwd5_latent_ce: true` fail-closed enforcement, independent `DEFAULT_COMMIT_STUB_ONLY = True` quota guard in `casmi_arm_v10_release.py`, frozen Pass-1 CE posteriors (`fwd5_ce_posteriors.npz`) reused in SpecGen Pass 2, bidirectional IsoDiff header-vs-bundle agreement, all-4-column `IsoDiff-v2` nonfinite check, and exact `math.fsum` 1-GPU vs 2-GPU `combine_specuni_ensemble` parity (`58/58` pytest PASS, `ruff` clean).
+- **Strictly RAG-Free Champion Refit (`cpujob 32274`, `configs/v12_grand_bundle.json` = `grand_5m_rf_k96_c18`):** `BMG = 0.77632` (`+0.00883` vs `v8-release`), `W1 C1 = 0.83012`, `W1 C2 = 0.85666`, `C2_disj = 0.86347`, `C1_disj = 0.75730`, `EnvNP = 0.87473`, `W1 C3 = 0.57826`, `H1 = 0.60011` (`hyp@1 = 7.8%`), `NP500 = 0.83162`, `SwapGuard PASS (0.0950 / 0.1429)`.
+- **One-Shot Sealed H2 Live Release Gate (`mlq 32279`, `data/tmp/v12_grand_20261204/h2_gate/h2_v10_milestone_report.json`):**
+  - **ALL 407q:** **`0.65220`** vs `v8-release` (`0.526` LB) `0.61761` (**`+0.03459* SIG`**, 95% CI `[+0.01588, +0.05178]`, `88` rescues : `25` harms, `24` head gained : `7` lost), and `+0.00464` above `v11-Unify` (`0.64756`).
+  - **Readable 406q:** **`0.65381`** vs `0.61913` (`+0.03468* SIG`, CI `[+0.01598, +0.05205]`).
+  - **Every stratum significant:** `H2-EnvedaExt` **`0.84955`** vs `0.82862` (`+0.02092* SIG`, `11:2`), `H2-ExtZeroCE` **`0.51690`** vs `0.48236` (`+0.03454* SIG`, `23:5`), `H2-MultiplexHeavy` **`0.60929`** vs `0.56715` (`+0.04214* SIG`, `54:18`).
+  - **Zero defects & T4-safe:** `v4_leak_check = 0`, `0` NaNs across all 13 columns, peak VRAM `5.373 GiB <= 6.0 GiB`, total wall `3571.1s` (`SpecUni 1803.6s`, `E2E-v2 stepped-CE 494.1s` [`2.17x` faster than `v11`], `Fwd5-LCE 366.3s`, `Fwd4.5 193.9s`, `TC-v3 40.6s`).
+  - **Staged Dataset Gate (`data/kaggle/casmi-v10-release`, `--commit-stub`):** `verify_release_invariants.py` **PASS (`0` hard fails**, `655` files, `4.651 GiB`, `0` missing imports, `COMMIT_STUB_ACTIVE` pinned to canonical visible test & sample hashes).
