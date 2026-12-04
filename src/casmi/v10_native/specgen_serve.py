@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import json
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -115,6 +116,29 @@ def inspect_specembed_checkpoint_meta(ckpt_path: Path) -> dict[str, object]:
     }
 
 
+def _read_recorded_cache_sha256(cache_meta_path: Path) -> str | None:
+    """Extract the recorded encoder checkpoint SHA-256 digest from a SpecEmbed cache `meta.json`."""
+    if not cache_meta_path.is_file():
+        return None
+    try:
+        cm = json.loads(cache_meta_path.read_text())
+    except Exception:
+        return None
+    if not isinstance(cm, Mapping):
+        return None
+    ckpt_dig = cm.get("ckpt_digest")
+    if isinstance(ckpt_dig, Mapping) and ckpt_dig.get("sha256"):
+        return str(ckpt_dig["sha256"])
+    if cm.get("se_ckpt_sha256"):
+        return str(cm["se_ckpt_sha256"])
+    if cm.get("ckpt_sha256"):
+        return str(cm["ckpt_sha256"])
+    cm_model = cm.get("model")
+    if isinstance(cm_model, Mapping) and cm_model.get("ckpt_sha256"):
+        return str(cm_model["ckpt_sha256"])
+    return None
+
+
 def validate_specgen_specembed_compatibility(
     donor_meta: Mapping[str, object],
     *,
@@ -127,6 +151,8 @@ def validate_specgen_specembed_compatibility(
 
     Prevents silent mixing of 256-d `specembed_ann_v1` query embeddings with `specembed_ann_v2` donors
     or mismatched checkpoint weights (checked via `arch`, `d_model`, `params`, and SHA-256 digest).
+    Always fails CLOSED if the donor bank lacks a recorded source embedding cache encoder SHA-256 digest
+    (never fails open on relocated legacy banks).
     """
     dm_se = donor_meta.get("se_model") if isinstance(donor_meta.get("se_model"), Mapping) else {}
     exp_arch = (
@@ -143,19 +169,37 @@ def validate_specgen_specembed_compatibility(
     exp_params_raw = dm_se.get("params")
     exp_params = int(exp_params_raw) if exp_params_raw is not None and int(exp_params_raw) > 0 else None
 
-    exp_sha: str | None = None
-    if expected_sha256:
-        exp_sha = str(expected_sha256)
-    elif donor_meta.get("se_ckpt_sha256"):
-        exp_sha = str(donor_meta["se_ckpt_sha256"])
+    cache_sha: str | None = None
+    if donor_meta.get("se_cache_ckpt_sha256"):
+        cache_sha = str(donor_meta["se_cache_ckpt_sha256"])
+    elif donor_meta.get("se_cache"):
+        cache_sha = _read_recorded_cache_sha256(Path(str(donor_meta["se_cache"])) / "meta.json")
+
+    recorded_sha: str | None = None
+    if donor_meta.get("se_ckpt_sha256"):
+        recorded_sha = str(donor_meta["se_ckpt_sha256"])
     elif dm_se.get("ckpt_sha256"):
-        exp_sha = str(dm_se["ckpt_sha256"])
-    else:
-        raw_se_ckpt = donor_meta.get("se_ckpt") or dm_se.get("ckpt")
-        if raw_se_ckpt:
-            ref_p = Path(str(raw_se_ckpt))
-            if ref_p.is_file():
-                exp_sha = _file_sha256(ref_p)
+        recorded_sha = str(dm_se["ckpt_sha256"])
+
+    if recorded_sha is not None and cache_sha is not None and recorded_sha != cache_sha:
+        raise ValueError(
+            f"SpecGen v4 donor store internal digest mismatch: se_ckpt_sha256={recorded_sha[:16]}... "
+            f"!= source se_cache recorded encoder sha256={cache_sha[:16]}..."
+        )
+
+    donor_sha: str | None = recorded_sha if recorded_sha is not None else cache_sha
+    if not donor_sha:
+        raise ValueError(
+            "SpecGen v4 donor store metadata is missing a recorded SpecEmbed encoder SHA-256 digest "
+            "(`se_ckpt_sha256` / `se_cache_ckpt_sha256` / reachable `se_cache/meta.json` `ckpt_digest.sha256`); "
+            "refusing to fail open on unverified or relocated legacy donor embeddings."
+        )
+    if expected_sha256 and str(expected_sha256) != donor_sha:
+        raise ValueError(
+            f"SpecGen v4 donor store recorded sha256={donor_sha[:16]}... "
+            f"does not match expected_sha256={str(expected_sha256)[:16]}..."
+        )
+    exp_sha = donor_sha
 
     obs: dict[str, object]
     if se_model_meta is not None:
@@ -192,17 +236,16 @@ def validate_specgen_specembed_compatibility(
         )
 
     obs_sha = str(obs["ckpt_sha256"]) if obs.get("ckpt_sha256") else None
-    if exp_sha is not None:
-        if obs_sha is None:
-            raise ValueError(
-                f"SpecGen v4 donor store requires SpecEmbed checkpoint sha256={exp_sha[:16]}..., "
-                "but no checkpoint hash was provided"
-            )
-        if obs_sha != exp_sha:
-            raise ValueError(
-                f"SpecGen v4 SpecEmbed checkpoint SHA-256 mismatch: donor store expects {exp_sha[:16]}..., "
-                f"got {obs_sha[:16]}... (ckpt={obs.get('ckpt') or se_ckpt_path})"
-            )
+    if obs_sha is None:
+        raise ValueError(
+            f"SpecGen v4 donor store requires SpecEmbed checkpoint sha256={exp_sha[:16]}..., "
+            "but no checkpoint hash was provided"
+        )
+    if obs_sha != exp_sha:
+        raise ValueError(
+            f"SpecGen v4 SpecEmbed checkpoint SHA-256 mismatch: donor store expects {exp_sha[:16]}..., "
+            f"got {obs_sha[:16]}... (ckpt={obs.get('ckpt') or se_ckpt_path})"
+        )
 
     return {
         "arch": obs_arch,
@@ -666,46 +709,48 @@ def retrieve_specgen_v4_donors_blind(
     global_excl_t = torch.from_numpy(global_excl_idx).to(dev, dtype=torch.long) if len(global_excl_idx) > 0 else None
 
     eff_pool = min(max(k, int(pool_k)), int(donor_store.n_donors))
+    eff_k = min(k, eff_pool)
     nb_out = np.full((n, k), -1, dtype=np.int32)
     sim_out = np.zeros((n, k), dtype=np.float32)
 
-    for start in range(0, n, max(1, int(chunk_size))):
-        stop = min(start + max(1, int(chunk_size)), n)
-        sims = torch.matmul(q_emb_t[start:stop], d_emb_t)  # (C, N_d)
-        if global_excl_t is not None:
-            sims.index_fill_(1, global_excl_t, -1e4)
-        if row_excl_idx is not None:
-            s_slice = row_excl_idx[start:stop]
-            has_self = np.flatnonzero(s_slice >= 0)
-            if len(has_self) > 0:
-                r_t = torch.from_numpy(has_self).to(dev, dtype=torch.long)
-                c_t = torch.from_numpy(s_slice[has_self]).to(dev, dtype=torch.long)
-                sims[r_t, c_t] = -1e4
+    if eff_k > 0:
+        for start in range(0, n, max(1, int(chunk_size))):
+            stop = min(start + max(1, int(chunk_size)), n)
+            sims = torch.matmul(q_emb_t[start:stop], d_emb_t)  # (C, N_d)
+            if global_excl_t is not None:
+                sims.index_fill_(1, global_excl_t, -1e4)
+            if row_excl_idx is not None:
+                s_slice = row_excl_idx[start:stop]
+                has_self = np.flatnonzero(s_slice >= 0)
+                if len(has_self) > 0:
+                    r_t = torch.from_numpy(has_self).to(dev, dtype=torch.long)
+                    c_t = torch.from_numpy(s_slice[has_self]).to(dev, dtype=torch.long)
+                    sims[r_t, c_t] = -1e4
 
-        vals, idx = torch.topk(sims, k=eff_pool, dim=-1, largest=True, sorted=True)
-        if float(formula_w) > 0.0:
-            qf = q_heavy_t[start:stop].unsqueeze(1)
-            df = d_heavy[idx]
-            inter = torch.minimum(qf, df).sum(dim=-1)
-            denom = (qf.sum(dim=-1) + df.sum(dim=-1)).clamp(min=1.0)
-            f_dice = (2.0 * inter) / denom
-            score = vals.float() + float(formula_w) * f_dice
-            # Never rank masked (-1e4) entries ahead of valid ones
-            score = torch.where(vals.float() < -1e3, torch.full_like(score, -1e9), score)
-            ord_r = torch.argsort(score, dim=-1, descending=True)[:, :k]
-            idx = idx.gather(1, ord_r)
-            vals = vals.gather(1, ord_r)
-        else:
-            idx = idx[:, :k]
-            vals = vals[:, :k]
+            vals, idx = torch.topk(sims, k=eff_pool, dim=-1, largest=True, sorted=True)
+            if float(formula_w) > 0.0:
+                qf = q_heavy_t[start:stop].unsqueeze(1)
+                df = d_heavy[idx]
+                inter = torch.minimum(qf, df).sum(dim=-1)
+                denom = (qf.sum(dim=-1) + df.sum(dim=-1)).clamp(min=1.0)
+                f_dice = (2.0 * inter) / denom
+                score = vals.float() + float(formula_w) * f_dice
+                # Never rank masked (-1e4) entries ahead of valid ones
+                score = torch.where(vals.float() < -1e3, torch.full_like(score, -1e9), score)
+                ord_r = torch.argsort(score, dim=-1, descending=True)[:, :eff_k]
+                idx = idx.gather(1, ord_r)
+                vals = vals.gather(1, ord_r)
+            else:
+                idx = idx[:, :eff_k]
+                vals = vals[:, :eff_k]
 
-        idx_np = idx.cpu().numpy().astype(np.int32)
-        vals_np = vals.float().cpu().numpy()
-        bad = vals_np < -1e3
-        idx_np[bad] = -1
-        vals_np[bad] = 0.0
-        nb_out[start:stop] = idx_np
-        sim_out[start:stop] = vals_np
+            idx_np = idx.cpu().numpy().astype(np.int32)
+            vals_np = vals.float().cpu().numpy()
+            bad = vals_np < -1e3
+            idx_np[bad] = -1
+            vals_np[bad] = 0.0
+            nb_out[start:stop, :eff_k] = idx_np
+            sim_out[start:stop, :eff_k] = vals_np
 
     del d_emb_t, d_heavy, q_emb_t, q_heavy_t, global_excl_t
 
@@ -1272,6 +1317,7 @@ def inject_c3_gated_written(
     k_written_empty_db: int = 48,
     drop_legacy_written_ungated: bool = True,
     full_slots: pl.DataFrame | None = None,
+    promote_matched_full_slots: bool = False,
     key_map: dict[str, str] | None = None,
     workers: int = 1,
 ) -> tuple[pl.DataFrame, dict]:
@@ -1281,12 +1327,16 @@ def inject_c3_gated_written(
       has DB members) or `k_written_empty_db` (when the query has `0` DB members) unique `metric_key`
       candidates from `written_df` that do NOT already exist as `member`/`edit` candidates for that query
       in `base_slate` OR `full_slots` (resolved by canonical tautomer `metric_key` before Pass-2 scoring).
+    - When `promote_matched_full_slots=True` (used on standalone allocation where unselected `full_slots`
+      DB rows would otherwise never be scored), any unselected `full_slots` DB row matched by a generated
+      tautomer's canonical `metric_key` is promoted into Pass 2 as the sole representative instead of
+      dropping both.
     - On non-gated queries (`~gated`): keeps `member` and `edit` rows 100% untouched; optionally drops
       legacy `v7` `written` rows (`drop_legacy_written_ungated=True`) to eliminate legacy false steals.
     """
     gated_set = {int(q) for q in gated_qids}
     if base_slate.is_empty() and written_df.is_empty():
-        return base_slate, {"n_gated": len(gated_set), "written_injected": 0, "legacy_dropped": 0}
+        return base_slate, {"n_gated": len(gated_set), "written_injected": 0, "db_promoted": 0, "legacy_dropped": 0}
 
     base = base_slate.with_columns(pl.col("qid").cast(pl.Int64))
     is_gated_row = pl.col("qid").is_in(sorted(gated_set)) if gated_set else pl.lit(False)
@@ -1302,6 +1352,7 @@ def inject_c3_gated_written(
         return keep_base, {
             "n_gated": len(gated_set),
             "written_injected": 0,
+            "db_promoted": 0,
             "legacy_dropped": legacy_dropped,
             "rows_out": keep_base.height,
         }
@@ -1361,18 +1412,37 @@ def inject_c3_gated_written(
             )
         return df_part.with_columns(pl.col(fallback_col).cast(pl.String).alias("__canon_mk"))
 
+    existing_base_canon_parts: list[pl.DataFrame] = []
+    existing_base_raw_parts: list[pl.DataFrame] = []
     existing_canon_parts: list[pl.DataFrame] = []
     existing_raw_parts: list[pl.DataFrame] = []
     if not gated_base.is_empty():
         gb_c = _with_canon_mk(gated_base)
-        existing_canon_parts.append(gb_c.select(pl.col("qid").cast(pl.Int64), pl.col("__canon_mk").cast(pl.String)))
+        gb_ck = gb_c.select(pl.col("qid").cast(pl.Int64), pl.col("__canon_mk").cast(pl.String))
+        existing_base_canon_parts.append(gb_ck)
+        existing_canon_parts.append(gb_ck)
         if "metric_key" in gb_c.columns:
-            existing_raw_parts.append(gb_c.select(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String)))
+            gb_rk = gb_c.select(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String))
+            existing_base_raw_parts.append(gb_rk)
+            existing_raw_parts.append(gb_rk)
+
+    gf_c: pl.DataFrame | None = None
     if gated_full is not None and not gated_full.is_empty():
         gf_c = _with_canon_mk(gated_full)
         existing_canon_parts.append(gf_c.select(pl.col("qid").cast(pl.Int64), pl.col("__canon_mk").cast(pl.String)))
         if "metric_key" in gf_c.columns:
             existing_raw_parts.append(gf_c.select(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String)))
+
+    existing_base_canon = (
+        pl.concat(existing_base_canon_parts, how="vertical").unique()
+        if existing_base_canon_parts
+        else pl.DataFrame(schema={"qid": pl.Int64, "__canon_mk": pl.String})
+    )
+    existing_base_raw = (
+        pl.concat(existing_base_raw_parts, how="vertical").unique()
+        if existing_base_raw_parts
+        else pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String})
+    )
     existing_canon = (
         pl.concat(existing_canon_parts, how="vertical").unique()
         if existing_canon_parts
@@ -1389,6 +1459,62 @@ def inject_c3_gated_written(
         w_gated = w_gated.with_columns(pl.col("__canon_mk").alias("metric_key"))
     else:
         w_gated = w_gated.with_columns(pl.col("metric_key").cast(pl.String))
+
+    # Promote unselected DB rows in `full_slots` that match a generated tautomer's canonical `metric_key`
+    # into Pass 2 as the sole representative instead of dropping both (P2-B2).
+    promoted_db = pl.DataFrame()
+    if promote_matched_full_slots and gf_c is not None and not gf_c.is_empty():
+        w_not_in_base = (
+            w_gated.join(existing_base_canon, on=["qid", "__canon_mk"], how="anti")
+            .join(existing_base_raw, on=["qid", "metric_key"], how="anti")
+            .select(pl.col("qid").cast(pl.Int64), pl.col("__canon_mk").cast(pl.String))
+            .unique()
+        )
+        if not w_not_in_base.is_empty():
+            unselected_full = gf_c.join(existing_base_canon, on=["qid", "__canon_mk"], how="anti")
+            if "metric_key" in unselected_full.columns:
+                unselected_full = unselected_full.join(existing_base_raw, on=["qid", "metric_key"], how="anti")
+            matched_full = unselected_full.join(w_not_in_base, on=["qid", "__canon_mk"], how="semi")
+            if not matched_full.is_empty():
+                mem_sort = (
+                    pl.col("member").fill_null(False).cast(pl.Int8)
+                    if "member" in matched_full.columns
+                    else pl.lit(1, dtype=pl.Int8)
+                )
+                rel_sort = (
+                    pl.when(pl.col("release").cast(pl.Float64).is_finite())
+                    .then(pl.col("release").cast(pl.Float64))
+                    .otherwise(None)
+                    if "release" in matched_full.columns
+                    else pl.lit(None, dtype=pl.Float64)
+                )
+                ik_sort = (
+                    pl.col("ik14").cast(pl.String)
+                    if "ik14" in matched_full.columns
+                    else pl.lit("", dtype=pl.String)
+                )
+                smi_sort = (
+                    pl.col("smiles").cast(pl.String)
+                    if "smiles" in matched_full.columns
+                    else pl.lit("", dtype=pl.String)
+                )
+                promoted_db = (
+                    matched_full.with_columns(
+                        mem_sort.alias("__p_mem"),
+                        rel_sort.alias("__p_rel"),
+                        ik_sort.alias("__p_ik"),
+                        smi_sort.alias("__p_smi"),
+                        pl.col("__canon_mk").alias("metric_key"),
+                    )
+                    .sort(
+                        ["qid", "__canon_mk", "__p_mem", "__p_rel", "__p_ik", "__p_smi"],
+                        descending=[False, False, True, True, False, False],
+                        nulls_last=True,
+                    )
+                    .unique(["qid", "__canon_mk"], keep="first", maintain_order=True)
+                    .drop("__canon_mk", "__p_mem", "__p_rel", "__p_ik", "__p_smi")
+                )
+
     w_cand = (
         w_gated.join(existing_canon, on=["qid", "__canon_mk"], how="anti")
         .join(existing_raw, on=["qid", "metric_key"], how="anti")
@@ -1415,38 +1541,75 @@ def inject_c3_gated_written(
         .drop("__w_cap", "__w_i")
     )
 
-    if w_sel.is_empty():
+    if w_sel.is_empty() and promoted_db.is_empty():
         return keep_base, {
             "n_gated": len(gated_set),
             "written_injected": 0,
+            "db_promoted": 0,
             "legacy_dropped": legacy_dropped,
             "rows_out": keep_base.height,
         }
 
-    # Align columns cleanly to keep_base schema (preserving any extra metadata columns like fh_logp)
-    if keep_base.is_empty():
-        merged = w_sel
-    else:
+    def _align_to_base(src_df: pl.DataFrame, *, is_written_rows: bool) -> pl.DataFrame:
         base_cols = keep_base.columns
         base_schema = keep_base.schema
-        w_aligned_exprs: list[pl.Expr] = []
+        exprs: list[pl.Expr] = []
         for col in base_cols:
             dt = base_schema[col]
-            if col in w_sel.columns:
-                w_aligned_exprs.append(pl.col(col).cast(dt) if dt != pl.Null else pl.col(col))
-            elif col in ("written", "hyp", "generated"):
-                w_aligned_exprs.append(pl.lit(True, dtype=dt).alias(col) if dt != pl.Null else pl.lit(True).alias(col))
-            elif col in ("member", "in_library"):
-                w_aligned_exprs.append(pl.lit(False, dtype=dt).alias(col) if dt != pl.Null else pl.lit(False).alias(col))
+            if col in src_df.columns:
+                if col == "written":
+                    exprs.append(
+                        pl.lit(is_written_rows, dtype=dt).alias(col) if dt != pl.Null else pl.lit(is_written_rows).alias(col)
+                    )
+                else:
+                    exprs.append(pl.col(col).cast(dt) if dt != pl.Null else pl.col(col))
+            elif col == "hyp":
+                if "member" in src_df.columns:
+                    hyp_e = (~pl.col("member").fill_null(False)) | pl.lit(bool(is_written_rows))
+                    exprs.append(hyp_e.cast(dt).alias(col) if dt != pl.Null else hyp_e.alias(col))
+                else:
+                    val = bool(is_written_rows)
+                    exprs.append(pl.lit(val, dtype=dt).alias(col) if dt != pl.Null else pl.lit(val).alias(col))
+            elif col in ("written", "generated"):
+                val = bool(is_written_rows)
+                exprs.append(pl.lit(val, dtype=dt).alias(col) if dt != pl.Null else pl.lit(val).alias(col))
+            elif col == "member":
+                val = not bool(is_written_rows)
+                exprs.append(pl.lit(val, dtype=dt).alias(col) if dt != pl.Null else pl.lit(val).alias(col))
+            elif col == "in_library":
+                exprs.append(pl.lit(False, dtype=dt).alias(col) if dt != pl.Null else pl.lit(False).alias(col))
             else:
-                w_aligned_exprs.append(pl.lit(None, dtype=dt).alias(col))
-        w_aligned = w_sel.select(w_aligned_exprs)
-        merged = pl.concat([keep_base, w_aligned], how="vertical_relaxed")
+                exprs.append(pl.lit(None, dtype=dt).alias(col))
+        return src_df.select(exprs)
+
+    # Align columns cleanly to keep_base schema (preserving any extra metadata columns like fh_logp,
+    # and never leaking stripped legacy columns like s2/s from promoted full_slots rows even when keep_base is empty!)
+    has_prom = not promoted_db.is_empty()
+    if keep_base.width == 0:
+        parts_out = [p for p in (promoted_db, w_sel) if not p.is_empty()]
+        merged = pl.concat(parts_out, how="diagonal_relaxed") if len(parts_out) > 1 else parts_out[0]
+    else:
+        parts_out = []
+        if not keep_base.is_empty():
+            kb = keep_base.with_columns(pl.lit(False, dtype=pl.Boolean).alias("specgen_db_promoted")) if has_prom else keep_base
+            parts_out.append(kb)
+        if has_prom:
+            p_al = _align_to_base(promoted_db, is_written_rows=False).with_columns(
+                pl.lit(True, dtype=pl.Boolean).alias("specgen_db_promoted")
+            )
+            parts_out.append(p_al)
+        if not w_sel.is_empty():
+            w_al = _align_to_base(w_sel, is_written_rows=True)
+            if has_prom:
+                w_al = w_al.with_columns(pl.lit(False, dtype=pl.Boolean).alias("specgen_db_promoted"))
+            parts_out.append(w_al)
+        merged = pl.concat(parts_out, how="vertical_relaxed") if len(parts_out) > 1 else parts_out[0]
 
     return merged, {
         "n_gated": len(gated_set),
-        "n_gated_with_written": int(w_sel["qid"].n_unique()),
+        "n_gated_with_written": int(w_sel["qid"].n_unique()) if not w_sel.is_empty() else 0,
         "written_injected": int(w_sel.height),
+        "db_promoted": int(promoted_db.height),
         "legacy_dropped": int(legacy_dropped),
         "rows_out": int(merged.height),
     }
@@ -1502,12 +1665,37 @@ def merge_c3_pass2_scores(
         )
         return pl.concat([ungated.select(common), p2_aligned], how="vertical_relaxed")
 
-    p2_w = p2.filter(pl.col("written").fill_null(False)) if "written" in p2.columns else p2.head(0)
-    if p2_w.is_empty():
+    is_p2_w = pl.col("written").fill_null(False) if "written" in p2.columns else pl.lit(False)
+    p2_w = p2.filter(is_p2_w)
+    # Retain newly promoted unselected DB rows from Pass 2 (both when tagged via `specgen_db_promoted=True`
+    # — including queries that had 0 non-written Pass-1 rows — and via anti-join fallback when untagged).
+    p2_prom = p2.head(0)
+    p2_nonw = p2.filter(~is_p2_w)
+    if not p2_nonw.is_empty():
+        if "specgen_db_promoted" in p2_nonw.columns:
+            p2_prom = p2_nonw.filter(pl.col("specgen_db_promoted").fill_null(False))
+            if not base_keep.is_empty() and not p2_prom.is_empty():
+                key_c = "metric_key" if ("metric_key" in base_keep.columns and "metric_key" in p2_prom.columns) else "ik14"
+                if key_c in base_keep.columns and key_c in p2_prom.columns:
+                    b_keys = base_keep.select(pl.col("qid").cast(pl.Int64), pl.col(key_c).cast(pl.String)).unique()
+                    p2_prom = p2_prom.with_columns(pl.col(key_c).cast(pl.String)).join(b_keys, on=["qid", key_c], how="anti")
+        elif not base_keep.is_empty():
+            key_c = "metric_key" if ("metric_key" in base_keep.columns and "metric_key" in p2_nonw.columns) else "ik14"
+            if key_c in base_keep.columns and key_c in p2_nonw.columns:
+                b_qids = base_keep.select(pl.col("qid").cast(pl.Int64)).unique()
+                b_keys = base_keep.select(pl.col("qid").cast(pl.Int64), pl.col(key_c).cast(pl.String)).unique()
+                p2_prom = (
+                    p2_nonw.with_columns(pl.col(key_c).cast(pl.String))
+                    .join(b_qids, on="qid", how="semi")
+                    .join(b_keys, on=["qid", key_c], how="anti")
+                )
+
+    if p2_w.is_empty() and p2_prom.is_empty():
         return base_keep
+    p2_new = pl.concat([p2_prom, p2_w], how="vertical_relaxed") if (not p2_prom.is_empty() and not p2_w.is_empty()) else (p2_w if not p2_w.is_empty() else p2_prom)
 
     # Affine-align each cross-candidate score column (including retained per-trunk norag arrays!)
-    # on Pass-2 written rows to Pass-1 per-qid member (mu, sd).
+    # on Pass-2 new rows (written + promoted DB) to Pass-1 per-qid shared-member (mu, sd).
     trunk_cols = sorted(
         (c for c in p1.columns if c.startswith("specuni_trunk_norag_") and c in p2.columns),
         key=lambda c: int(c[len("specuni_trunk_norag_") :]) if c[len("specuni_trunk_norag_") :].isdigit() else 9999,
@@ -1521,8 +1709,16 @@ def merge_c3_pass2_scores(
     m2_filter = ~pl.col("hyp").fill_null(False) if "hyp" in p2.columns else pl.lit(True)
     p1_m = p1.filter(m1_filter & pl.col("qid").is_in(gated_set))
     p2_m = p2.filter(m2_filter)
+    # Anchor Pass-2 member statistics strictly on members shared with Pass 1 (exclude promoted DB rows)
+    if not p2_prom.is_empty() and not p1_m.is_empty() and not p2_m.is_empty():
+        anc_k = "metric_key" if ("metric_key" in p1_m.columns and "metric_key" in p2_m.columns) else "ik14"
+        if anc_k in p1_m.columns and anc_k in p2_m.columns:
+            p1_m_keys = p1_m.select(pl.col("qid").cast(pl.Int64), pl.col(anc_k).cast(pl.String)).unique()
+            p2_m_shared = p2_m.with_columns(pl.col(anc_k).cast(pl.String)).join(p1_m_keys, on=["qid", anc_k], how="semi")
+            if not p2_m_shared.is_empty():
+                p2_m = p2_m_shared
 
-    w_adj = p2_w
+    w_adj = p2_new
     if score_cols and not p1_m.is_empty() and not p2_m.is_empty():
         m1_aggs = []
         m2_aggs = []
@@ -1568,8 +1764,8 @@ def merge_c3_pass2_scores(
             )
 
     if base_keep.is_empty():
-        return w_adj
-    common = [c for c in base_keep.columns if c in w_adj.columns]
+        return w_adj.drop("specgen_db_promoted", strict=False)
+    common = [c for c in base_keep.columns if c in w_adj.columns and c != "specgen_db_promoted"]
     w_aligned = w_adj.select(
         [pl.col(c).cast(base_keep.schema[c]) if base_keep.schema[c] != pl.Null else pl.col(c) for c in common]
     )

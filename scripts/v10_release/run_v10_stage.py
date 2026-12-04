@@ -599,6 +599,24 @@ def _extract_fallback_formulas_from_slots(slots_df: pl.DataFrame) -> dict[int, s
     return {int(q): str(f) for q, f in top_f.select(pl.col("qid").cast(pl.Int64), "formula").iter_rows()}
 
 
+def _validate_specgen_v4_cli_args(args: argparse.Namespace) -> None:
+    """Fail fast before any GPU work if SpecGen v4 is enabled with incomplete args or without FormulaHead (P2-B1)."""
+    specgen_enabled = args.specgen_v4_ckpt is not None or args.specgen_v4_donor_store is not None
+    if not specgen_enabled:
+        return
+    if args.specgen_v4_ckpt is None or args.specgen_v4_donor_store is None:
+        raise ValueError("Both --specgen-v4-ckpt and --specgen-v4-donor-store must be set together")
+    if args.fh_writer_ckpt is None or args.fh_index_dir is None:
+        raise ValueError(
+            "SpecGen v4 requires FormulaHead enabled (--fh-writer-ckpt and --fh-index-dir) "
+            "for blind formula prediction!"
+        )
+    if not Path(args.fh_writer_ckpt).is_file():
+        raise FileNotFoundError(f"--fh-writer-ckpt not found: {args.fh_writer_ckpt}")
+    if not Path(args.fh_index_dir).is_dir():
+        raise FileNotFoundError(f"--fh-index-dir not found: {args.fh_index_dir}")
+
+
 def _run_specgen_v4_c3_pass2(
     *,
     pass1_scored: pl.DataFrame,
@@ -644,6 +662,10 @@ def _run_specgen_v4_c3_pass2(
     sg_donor = args.specgen_v4_donor_store
     if sg_ckpt is None or sg_donor is None:
         raise ValueError("Both --specgen-v4-ckpt and --specgen-v4-donor-store must be set together")
+    if fh_preds is None:
+        raise ValueError(
+            "SpecGen v4 requires FormulaHead predictions (enable --fh-writer-ckpt and --fh-index-dir)"
+        )
     se_ckpt = args.specgen_v4_specembed_ckpt if args.specgen_v4_specembed_ckpt is not None else args.specembed_ckpt
     if se_ckpt is None:
         raise ValueError("SpecGen v4 requires --specgen-v4-specembed-ckpt or --specembed-ckpt for blind donor retrieval")
@@ -846,7 +868,9 @@ def _run_specgen_v4_c3_pass2(
             if sm and mk:
                 km[str(sm)] = str(mk)
 
-    # Inject SpecGen v4 written candidates ONLY on gated_qids & score Pass-2 subset cleanly
+    # Inject SpecGen v4 written candidates ONLY on gated_qids & score Pass-2 subset cleanly.
+    # On standalone allocation (`v11_unify_bundle is None`), promote any unselected `full_slots` DB row
+    # matched by a generated tautomer into Pass 2 as the sole representative instead of dropping both (P2-B2).
     pruned_slots = _prune_legacy_written(slots_df)
     inj_slate, inj_stats = inject_c3_gated_written(
         pre_slate,
@@ -856,10 +880,11 @@ def _run_specgen_v4_c3_pass2(
         k_written_empty_db=int(args.specgen_v4_k_written_empty_db),
         drop_legacy_written_ungated=drop_legacy,
         full_slots=pruned_slots,
+        promote_matched_full_slots=(args.v11_unify_bundle is None),
         key_map=km,
         workers=workers,
     )
-    if inj_stats.get("written_injected", 0) == 0:
+    if inj_stats.get("written_injected", 0) == 0 and inj_stats.get("db_promoted", 0) == 0:
         merged = merge_c3_pass2_scores(
             pass1_scored,
             pass1_scored.head(0),
@@ -1201,6 +1226,7 @@ def main() -> None:
             raise FileNotFoundError(
                 f"--slot-fill-weights is required and must exist when --v11-unify-bundle is set; got {args.slot_fill_weights!r}"
             )
+    _validate_specgen_v4_cli_args(args)
 
     t0 = time.monotonic()
     workers = compile_cache.pool_size(args.workers)

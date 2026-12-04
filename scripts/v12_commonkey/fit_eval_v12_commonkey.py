@@ -143,18 +143,56 @@ def _check_kill_gates(
     h1_pi_slate_gt50: float,
     v11_h1_pi_gt50: float,
 ) -> dict[str, bool]:
+    """Evaluate all 8 hard kill gates at full float64 precision (never rounded display values)."""
+    bmg_val = float(bmg_scalars["bmg"])
+    h1_val = float(bmg_scalars["h1"])
+    np500_val = float(bmg_scalars["np500"])
+    w1_c2_val = float(bmg_scalars["w1_c2"])
+    w1_c3_np_val = float(bmg_scalars["w1_c3_np"])
+    w1_c1_val = float(bmg_scalars["w1_c1"])
     gates = {
-        "beat_v11_bmg": bool(bmg_scalars["bmg"] > v11_bmg),
-        "h1_ge_0610": bool(bmg_scalars["h1"] >= 0.610),
-        "np500_ge_0845": bool(bmg_scalars["np500"] >= 0.845),
-        "w1_c2_ge_0855": bool(bmg_scalars["w1_c2"] >= 0.855),
-        "w1_c3_np_ge_0740": bool(bmg_scalars["w1_c3_np"] >= 0.740),
-        "w1_c1_ge_0820": bool(bmg_scalars["w1_c1"] >= 0.820 and (v8_w1_c1 - bmg_scalars["w1_c1"]) <= 0.0051),
+        "beat_v11_bmg": bool(bmg_val > float(v11_bmg)),
+        "h1_ge_0610": bool(h1_val >= 0.610),
+        "np500_ge_0845": bool(np500_val >= 0.845),
+        "w1_c2_ge_0855": bool(w1_c2_val >= 0.855),
+        "w1_c3_np_ge_0740": bool(w1_c3_np_val >= 0.740),
+        "w1_c1_ge_0820": bool(w1_c1_val >= 0.820 and (float(v8_w1_c1) - w1_c1_val) <= 0.0051),
         "swapguard_pass": bool(sg["gate_pass"]),
-        "h1_pi_gt50_cut_50pct": bool(h1_pi_slate_gt50 <= 0.5 * v11_h1_pi_gt50),
+        "h1_pi_gt50_cut_50pct": bool(float(h1_pi_slate_gt50) <= 0.5 * float(v11_h1_pi_gt50)),
     }
     gates["ALL_PASS"] = all(gates.values())
     return gates
+
+
+def _select_and_export_winner(
+    results: dict[str, dict],
+    bundles: dict[str, CommonKeyBundle],
+    bundle_out: Path,
+) -> str:
+    """Export the highest-BMG passing arm; raise and refuse to overwrite `bundle_out` if NO arm passes all gates."""
+    passing = [
+        nm
+        for nm, r in results.items()
+        if bool(r["kill_gates"].get("ALL_PASS")) and bool(r["kill_gates"].get("swapguard_pass"))
+    ]
+    if not passing:
+        failed_summary = {
+            nm: [k for k, v in r["kill_gates"].items() if k != "ALL_PASS" and not v]
+            for nm, r in results.items()
+        }
+        raise RuntimeError(
+            f"Refusing to export v12-CommonKey bundle to {bundle_out}: NO arm passed all hard kill gates "
+            f"(including SwapGuard). Failures: {failed_summary}"
+        )
+    winner_name = max(
+        passing,
+        key=lambda nm: (
+            float(results[nm]["scalars"]["bmg"]),
+            float(results[nm]["scalars"]["h1"]) + float(results[nm]["scalars"]["np500"]),
+        ),
+    )
+    bundles[winner_name].save(bundle_out)
+    return winner_name
 
 
 def _fit_arm1_wf(
@@ -784,7 +822,7 @@ def main() -> None:
                 "desc": spec.desc,
                 "specuni_tag": su_tag,
                 "c3_slate_prior": spec.c3_slate_prior,
-                "scalars": {k: round(float(v), 5) for k, v in sc.items()},
+                "scalars": {k: float(v) for k, v in sc.items()},
                 "paired_vs_v11": gate_vs_v11["paired_vs_base"],
                 "paired_vs_v8": gate_vs_v8["paired_vs_base"],
                 "mixture_sensitivity": gate_vs_v11["sensitivity"],
@@ -816,15 +854,8 @@ def main() -> None:
         del w1_s, h1_s, np_s, w1_c, h1_c, np_c, spec_key_cache
         gc.collect()
 
-    # Select winner: highest BMG among ALL_PASS arms (tie-break by H1 + NP500)
-    passing = [nm for nm, r in results.items() if r["kill_gates"]["ALL_PASS"]]
-    winner_name = (
-        max(passing, key=lambda nm: (results[nm]["scalars"]["bmg"], results[nm]["scalars"]["h1"] + results[nm]["scalars"]["np500"]))
-        if passing
-        else max(results.keys(), key=lambda nm: (sum(1 for k, v in results[nm]["kill_gates"].items() if k != "ALL_PASS" and v), results[nm]["scalars"]["bmg"]))
-    )
-    winner_bundle = bundles[winner_name]
-    winner_bundle.save(args.bundle_out)
+    # Select & export winner strictly among ALL_PASS arms (refuse to overwrite bundle if none pass!)
+    winner_name = _select_and_export_winner(results, bundles, args.bundle_out)
     print(f"\n[4/5] Exported winner `{winner_name}` -> {args.bundle_out} (ALL_PASS={results[winner_name]['kill_gates']['ALL_PASS']})", flush=True)
 
     # Round-trip save/load parity check on H1
@@ -833,7 +864,7 @@ def main() -> None:
     h1_win_s = _attach_fh_and_specuni(h1_plug, V11_CACHE / "fh_h1.parquet", _load_specuni_panel_df(V11_CACHE, "h1", su_map[win_tag], v28_dir=v28_dir))
     top_rt, sc_rt, _, diag_rt, km = score_common_key_bundle(h1_win_s, loaded_bundle, sf_w, query_meta=h1_qmeta, key_map=km, workers=args.workers)
     rr_rt, _, _ = eval_issued_rr(top_rt, h1_base.owners, km, workers=args.workers)
-    rt_diff = abs(round(float(rr_rt.mean()), 5) - results[winner_name]["scalars"]["h1"])
+    rt_diff = abs(float(rr_rt.mean()) - float(results[winner_name]["scalars"]["h1"]))
     assert rt_diff < 1e-9, f"Round-trip parity mismatch: {rt_diff}"
     print(f"  Round-trip save/load H1 parity verified: MRR={float(rr_rt.mean()):.5f} (diff={rt_diff:.2e}, dup={diag_rt['dup_metric_key_qids']}, nan={diag_rt['nan_count']})", flush=True)
 

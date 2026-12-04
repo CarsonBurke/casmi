@@ -10,8 +10,11 @@ whose cosine similarity directly approximates Morgan2-2048 Tanimoto similarity.
 from __future__ import annotations
 
 import gc
+import hashlib
+import json
 import math
 import time
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -821,6 +824,130 @@ def encode_query_bags_specembed(
     return z_q, qids, q_is_neg_only
 
 
+def read_specembed_cache_meta(index_dir: Path) -> dict[str, object]:
+    """Read and parse `meta.json` from a SpecEmbed embedding cache directory (fails closed if missing)."""
+    meta_path = Path(index_dir) / "meta.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(
+            f"SpecEmbed embedding cache is missing required meta.json: {meta_path} "
+            "(cannot verify encoder SHA-256 digest binding)"
+        )
+    raw = json.loads(meta_path.read_text())
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"SpecEmbed cache meta.json is not a JSON object: {meta_path}")
+    return dict(raw)
+
+
+def validate_specembed_index_compatibility(
+    index_dir: Path,
+    *,
+    se_ckpt_path: Path | None = None,
+    se_model_meta: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """Verify that a SpecEmbed embedding cache (`meta.json`) matches the encoder checkpoint's SHA-256 & metadata.
+
+    Always fails CLOSED if `meta.json` is missing or lacks a recorded encoder checkpoint SHA-256 digest,
+    preventing silent mixing of v1/v2 or mismatched encoder checkpoints with an incompatible ANN index.
+    """
+    meta = read_specembed_cache_meta(index_dir)
+    m_sub = meta.get("model") if isinstance(meta.get("model"), Mapping) else {}
+    ckpt_dig = meta.get("ckpt_digest") if isinstance(meta.get("ckpt_digest"), Mapping) else {}
+
+    exp_sha: str | None = None
+    if ckpt_dig.get("sha256"):
+        exp_sha = str(ckpt_dig["sha256"])
+    elif meta.get("se_ckpt_sha256"):
+        exp_sha = str(meta["se_ckpt_sha256"])
+    elif meta.get("ckpt_sha256"):
+        exp_sha = str(meta["ckpt_sha256"])
+    elif m_sub.get("ckpt_sha256"):
+        exp_sha = str(m_sub["ckpt_sha256"])
+
+    if not exp_sha:
+        raise ValueError(
+            f"SpecEmbed index cache {index_dir}/meta.json is missing a recorded encoder SHA-256 digest "
+            "(`ckpt_digest.sha256` / `ckpt_sha256`); refusing to fail open on unverified index embeddings."
+        )
+
+    exp_arch = str(m_sub["arch"]) if m_sub.get("arch") else (str(meta["arch"]) if meta.get("arch") else None)
+    exp_dim_raw = meta.get("dim", m_sub.get("d_model"))
+    exp_dim = int(exp_dim_raw) if exp_dim_raw is not None else None
+    exp_params_raw = m_sub.get("params")
+    exp_params = int(exp_params_raw) if exp_params_raw is not None and int(exp_params_raw) > 0 else None
+
+    obs: dict[str, object] = {}
+    if se_model_meta is not None:
+        obs = dict(se_model_meta)
+    if se_ckpt_path is not None:
+        p = Path(se_ckpt_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"SpecEmbed checkpoint not found: {p}")
+        if not obs.get("ckpt_sha256"):
+            with p.open("rb") as fh:
+                obs["ckpt_sha256"] = hashlib.file_digest(fh, "sha256").hexdigest()
+        # Read lightweight checkpoint metadata if arch/d_model/params are needed and not already supplied
+        if (exp_arch is not None and not obs.get("arch")) or (exp_dim is not None and obs.get("d_model") is None):
+            try:
+                ck = torch.load(p, map_location="cpu", weights_only=False)
+                if isinstance(ck, Mapping):
+                    obs.setdefault("arch", str(ck.get("arch", "specembed_ann_v1")))
+                    cfg = ck.get("cfg") or {}
+                    if isinstance(cfg, Mapping) and "d_model" in cfg:
+                        obs.setdefault("d_model", int(cfg["d_model"]))
+                    sd = ck.get("state_dict") if "state_dict" in ck else ck.get("model")
+                    if isinstance(sd, Mapping) and len(sd) > 0:
+                        obs.setdefault(
+                            "params",
+                            int(sum(int(v.numel()) for v in sd.values() if isinstance(v, torch.Tensor))),
+                        )
+            except Exception:
+                # Non-torch dummy checkpoint in unit tests: SHA-256 check still runs strictly below.
+                pass
+    elif se_model_meta is None:
+        raise ValueError("validate_specembed_index_compatibility requires se_ckpt_path or se_model_meta")
+
+    obs_sha = str(obs["ckpt_sha256"]) if obs.get("ckpt_sha256") else None
+    if not obs_sha:
+        raise ValueError(
+            f"SpecEmbed index {index_dir} requires encoder sha256={exp_sha[:16]}..., "
+            "but no checkpoint hash was provided"
+        )
+    if obs_sha != exp_sha:
+        raise ValueError(
+            f"SpecEmbed index/encoder SHA-256 mismatch for {index_dir}: "
+            f"index meta.json expects {exp_sha[:16]}..., got encoder {obs_sha[:16]}... "
+            f"(ckpt={obs.get('ckpt') or se_ckpt_path})"
+        )
+
+    obs_arch = str(obs["arch"]) if obs.get("arch") else None
+    if exp_arch is not None and obs_arch is not None and obs_arch != exp_arch:
+        raise ValueError(
+            f"SpecEmbed index/encoder architecture mismatch for {index_dir}: "
+            f"index requires {exp_arch!r}, got encoder {obs_arch!r}"
+        )
+
+    obs_dim = int(obs["d_model"]) if obs.get("d_model") is not None else None
+    if exp_dim is not None and obs_dim is not None and obs_dim != exp_dim:
+        raise ValueError(
+            f"SpecEmbed index/encoder embedding dim mismatch for {index_dir}: "
+            f"index dim={exp_dim}, got encoder d_model={obs_dim}"
+        )
+
+    obs_params = int(obs["params"]) if obs.get("params") is not None and int(obs["params"]) > 0 else None
+    if exp_params is not None and obs_params is not None and obs_params != exp_params:
+        raise ValueError(
+            f"SpecEmbed index/encoder parameter count mismatch for {index_dir}: "
+            f"index expects {exp_params}, got encoder {obs_params}"
+        )
+
+    return {
+        "arch": obs_arch or exp_arch,
+        "d_model": obs_dim if obs_dim is not None else exp_dim,
+        "params": obs_params if obs_params is not None else exp_params,
+        "ckpt_sha256": exp_sha,
+    }
+
+
 def build_union_rag_hits(
     pack_queries: pl.DataFrame,
     query_store: SpectrumStore,
@@ -873,6 +1000,7 @@ def build_union_rag_hits(
         torch.cuda.reset_peak_memory_stats(device)
 
     model, model_meta = load_specembed_checkpoint(specembed_ckpt, device)
+    validate_specembed_index_compatibility(idx_dir, se_ckpt_path=specembed_ckpt, se_model_meta=model_meta)
     z_q, qids, q_is_neg_only = encode_query_bags_specembed(
         model, pack_queries, query_store, device, use_fp16=use_fp16
     )
@@ -882,6 +1010,11 @@ def build_union_rag_hits(
     if emb_mm.shape[0] != len(lib_keys):
         raise ValueError(
             f"SpecEmbed cache mismatch: embeddings rows {emb_mm.shape[0]} != keys.parquet {len(lib_keys)}"
+        )
+    if emb_mm.ndim != 2 or int(emb_mm.shape[1]) != int(model_meta["d_model"]):
+        raise ValueError(
+            f"SpecEmbed cache dim mismatch: embeddings shape {tuple(emb_mm.shape)}, "
+            f"encoder d_model={int(model_meta['d_model'])}"
         )
     search_dtype = torch.float16 if (use_fp16 and device.type == "cuda") else torch.float32
     z_q_s = z_q.to(device=device, dtype=search_dtype)
