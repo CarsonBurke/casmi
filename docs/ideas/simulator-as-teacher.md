@@ -36,3 +36,11 @@ Simulated `2,436,564` dual-polarity `[M+H]+`/`[M-H]-` × `{20, 40, 60} eV` `tims
 Failure locus: none for zero-shot simulated-to-real transfer; sequential real-only fine-tuning domain shift (`wpack` vs `timsTOF` NPs) and `label_smoothing>0` under formula-constrained decoding
 
 [AF-style flipped self-distillation and IsoRefine v1](../experiments/2026-12-03_distill_fwd5-coconut-and-isorefine-v1.md)
+
+### 2026-12-04: `IsoRefine v2` NP-aligned L2-SP anchored mixed-batch co-training (`runs/isorefine/v2_cotrain_ls0/best.pt`)
+
+Diagnosed why naive mixed-batch co-training (`59/41` distill:real with `e180 2.5x`, `source=1` distill only) still pushed `z_np` NLL up (`32.08 -> 33.45`): `95.3%` of real V4-clean `wpack` owners are non-NP synthetic compounds (only `9,932/213,342 = 4.7%` in COCONUT/LOTUS), AND pretrained `SpecGen v4` has antipodal `source(0)` vs `source(1)` embeddings (`diff_norm=4.084`), causing `source=0` to steer away from simulated COCONUT+LOTUS NPs. Fixing all three (`78.5/21.5` distill:real, `8x` real COCONUT+LOTUS NP weighting, `50%` `source=0` mixing on distilled `timsTOF` rows) plus decoupled L2-SP anchoring toward `SpecGen v4` (`l2_sp=1.0`, `lr_dec/enc=5e-6`, `seed_drop=0.20`, `ls=0.0`, calibrated `Atom-pLDDT` noise `mu~U(0.25,0.90)`) dropped `z_np` NLL to `26.72–27.10` (vs `v1.1-DistillOnly` `29.68`) and lifted blind `@32` recall to `88/97` (`90.7%`, `14/15` heavy `>=500 Da`) on `W1 C3/np` (+10 over `v1.1-DistillOnly`, +16 over `SpecGen v4`, lifting end-to-end `SpecUni v29+pLDDT` `W1 C3/np` MRR from `0.000` DB / `0.2367` `v4` to `0.2693`) and `218/250` (`87.2%`, `206/237` zero-taut, `38/46` heavy) on `envnp_250` (+10 over `v1.1`, +30 over `v4`), with 3-way union (`v2 + Modular NP v2 + v4`) reaching `227/250` (`90.8%`, `40/46` heavy) and `89/97` (`91.8%`). On OOD `z_np`, `v2` added a new heavy `>=500 Da` hit (`264204`, `6/204` at `step=500`, `9/204` `no_errmap` at `step=1250`), while `v1.1-DistillOnly` kept higher standalone `z_np` (`11/204`, `227374`).
+
+Failure locus: none for mixed NP-aligned simulated+real co-training (`W1` `90.7%`, `envnp` `87.2%`, `W1` MRR `+0.0326` over `v4`); residual standalone OOD `z_np` gap (`6–9/204` vs `v1.1` `11/204`) under SFT sharpening
+
+[IsoRefine v2 mixed-batch co-training](../experiments/2026-12-04_distill_isorefine-v2-cotrain.md)

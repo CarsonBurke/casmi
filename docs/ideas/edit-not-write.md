@@ -63,3 +63,11 @@ Warm-started from `SpecGen v4` with a zero-initialized per-token + header `AtomE
 Failure locus: none for same-formula supervised isomer refinement (GO); `AtomErrorAdapter` under-trained on medium NPs (`no_errmap` beat `+Atom-pLDDT` on `W1`/`npex`)
 
 [AF-style flipped self-distillation and IsoRefine v1](../experiments/2026-12-03_distill_fwd5-coconut-and-isorefine-v1.md)
+
+### 2026-12-04: `IsoRefine v2` calibrated `Atom-pLDDT` error-map conditioning & L2-SP anchored co-training (`runs/isorefine/v2_cotrain_ls0/best.pt`)
+
+Fixed two root causes behind `AtomErrorAdapter` underperformance on medium NPs in Track H: (1) `mu~U(0.8,2.4)` in `sigmoid(mu*(2y-1)+N(0,1))` had exact `AUROC=Phi(sqrt(2)*mu)=0.87–0.9997` (mean `0.988`, near-oracle) vs real `Atom-pLDDT` (`0.67–0.80`), recalibrated to `mu~U(0.25,0.90)` (`AUROC 0.64–0.90`) + logit shift jitter `N(0,0.35)`; (2) training `c_feat` averaged `p_wrong` over non-atom SMILES syntax tokens, fixed to heavy-atom-only matching inference, alongside query-level error-map dropout (`p=0.25`), bucket-stratified `b0/b1/b2` exact `FindMCS` (`291` heavy `b2` pairs vs `0` in Track H), and L2-SP anchored NP-aligned mixed-batch co-training. In ONE unified checkpoint (`0` FP16 NaNs, `0.80–1.55m/400q` on `2xT4`), `+Atom-pLDDT` now beats `no_errmap` across ALL 3 blind panels simultaneously: `W1 C3/np` `88/97` (`90.7%`, `1-edit 75/79=94.9%`, `14/15=93.3%` heavy `>=500 Da`) vs `87/97` `no_errmap`; `envnp_250` `218/250` (`87.2%`, `206/237` zero-taut, `38/46=82.6%` heavy) vs `216/250` `no_errmap`; `z_np` `6/204` (`@16=6`, `1/96` new heavy hit `264204`) vs `6/204` (`@16=5`, `0/96` heavy) `no_errmap`. Injecting `IsoRefine v2` proposals into `W1 C3/np` under frozen `SpecUni v29 + 0.15*Atom-pLDDT` jumped end-to-end MRR from `0.000` (DB-only) and `0.2367` (`DB + SpecGen v4`) to `0.2693` (`+0.0326` over `v4`, Top-5 `44.3%`, Top-10 `58.8%`). Shuffling spectra collapsed hits (`z_np 6->0`, `W1 88->39`, `envnp 218->111`).
+
+Failure locus: none for `Atom-pLDDT`-guided isomer refinement (`+Atom-pLDDT` unified > `no_errmap` across all 3 panels, `90.7%` `W1 C3/np`, `87.2%` `envnp_250`); distant multi-edit OOD `z_np` scaffolds (`6/204` vs `v1.1` `11/204`, union `16/204` with `v4+Modular NP v2`)
+
+[IsoRefine v2 mixed-batch co-training](../experiments/2026-12-04_distill_isorefine-v2-cotrain.md)

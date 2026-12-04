@@ -361,19 +361,27 @@ def apply_isorefine_perturbations(
     pad_id: int,
     *,
     err_drop_prob: float = 0.25,
+    query_err_drop_prob: float = 0.0,
     seed_drop_prob: float = 0.10,
     ce_drop_prob: float = 0.25,
     calibrate_mcs_noise: bool = True,
-    mu_range: tuple[float, float] = (0.8, 2.4),
+    mu_range: tuple[float, float] = (0.25, 0.90),
+    bias_jitter: float = 0.35,
+    token_is_atom: torch.Tensor | None = None,
     generator: torch.Generator | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Zero-sync on-GPU anti-shortcut perturbations for `IsoRefine v1` training.
+    """Zero-sync on-GPU anti-shortcut perturbations for `IsoRefine` training.
 
     1. Calibrated `Atom-pLDDT` noise on `c_tok_err`: converts crisp MCS `{0, 1}` targets into realistic
-       continuous posteriors `sigmoid(mu * (2y - 1) + N(0, 1))` with per-seed `mu ~ U(0.8, 2.4)`.
-    2. `err_drop_prob`: drops error map (`c_err_valid = 0`) per seed so the refiner reads the MS/MS spectrum.
-    3. `seed_drop_prob`: drops ALL seeds on `10%` of rows to preserve de novo fallback.
-    4. `ce_drop_prob`: masks collision-energy metadata on `25%` of scans.
+       continuous posteriors `sigmoid(mu * (2y - 1) + b_shift + N(0, 1))` with per-seed
+       `mu ~ U(0.25, 0.90)` -> exact `AUROC = Phi(sqrt(2)*mu) = 0.64..0.90` (mean ~0.77 matching real
+       `Atom-pLDDT` `0.67-0.80`) and logit shift `b_shift ~ N(0, bias_jitter)`.
+    2. `query_err_drop_prob` drops ALL `K` error maps simultaneously on a fraction of queries (matching
+       `no_errmap` inference!), while `err_drop_prob` drops individual seed error maps.
+    3. `token_is_atom`: masks `c_tok_err` and `c_feat[..., 0:2]` strictly to heavy-atom tokens so train
+       and test `c_feat` (`1 - mean(p_wrong_atoms)`) match 100% bit-consistently.
+    4. `seed_drop_prob`: drops ALL seeds on `10%` of rows to preserve de novo fallback.
+    5. `ce_drop_prob`: masks collision-energy metadata on `25%` of scans.
     """
     out = dict(evidence)
     c_tok = out["c_tok"]
@@ -383,27 +391,40 @@ def apply_isorefine_perturbations(
     if "c_tok_err" in out and "c_err_valid" in out:
         err = out["c_tok_err"].float()
         ev = out["c_err_valid"].bool()
+        is_atom = (
+            token_is_atom.to(device=dev)[c_tok.long()]
+            if token_is_atom is not None
+            else (c_tok != pad_id)
+        )
         if calibrate_mcs_noise:
-            # Per-seed signal strength mu ~ U(mu_lo, mu_hi), standard normal noise -> AUROC ~0.70..0.95
+            # Per-seed signal strength mu ~ U(mu_lo, mu_hi), standard normal noise + calibration shift
             mu_lo, mu_hi = mu_range
             mu = mu_lo + (mu_hi - mu_lo) * torch.rand((B, K, 1), device=dev, generator=generator)
+            b_shift = (
+                float(bias_jitter) * torch.randn((B, K, 1), device=dev, generator=generator)
+                if bias_jitter > 0.0
+                else 0.0
+            )
             eps = torch.randn((B, K, L_a), device=dev, generator=generator)
-            noisy_pw = torch.sigmoid(mu * (2.0 * err - 1.0) + eps)
-            err = torch.where(ev[..., None], noisy_pw, torch.zeros_like(err))
+            noisy_pw = torch.sigmoid(mu * (2.0 * err - 1.0) + b_shift + eps)
+            err = torch.where(ev[..., None] & is_atom, noisy_pw, torch.zeros_like(err))
+        if query_err_drop_prob > 0.0:
+            drop_q = torch.rand((B, 1), device=dev, generator=generator) < float(query_err_drop_prob)
+            ev = ev & (~drop_q)
         if err_drop_prob > 0.0:
             drop_e = torch.rand((B, K), device=dev, generator=generator) < float(err_drop_prob)
             ev = ev & (~drop_e)
-            err = torch.where(ev[..., None], err, torch.zeros_like(err))
+        err = torch.where(ev[..., None] & is_atom, err, torch.zeros_like(err))
         out["c_tok_err"] = err.to(out["c_tok_err"].dtype)
         out["c_err_valid"] = ev.to(out["c_err_valid"].dtype)
 
-        # Populate c_feat[..., 0:2] strictly from NOISY error map (or neutral 0.5 when absent):
+        # Populate c_feat[..., 0:2] strictly from NOISY heavy-atom error map (or neutral 0.5 when absent):
         # ZERO oracle Tanimoto / oracle frac_wrong leakage into ctx_gate!
         if "c_feat" in out:
             c_feat = out["c_feat"].clone()
-            non_pad = (c_tok != pad_id) & (err > 0.0)
-            cnt = non_pad.float().sum(dim=-1).clamp(min=1.0)
-            mean_pw = (err * non_pad.float()).sum(dim=-1) / cnt
+            atom_mask = is_atom if token_is_atom is not None else ((c_tok != pad_id) & (err > 0.0))
+            cnt = atom_mask.float().sum(dim=-1).clamp(min=1.0)
+            mean_pw = (err * atom_mask.float()).sum(dim=-1) / cnt
             compat = torch.where(ev, (1.0 - mean_pw).clamp(0.05, 0.99), torch.full_like(mean_pw, 0.5))
             c_feat[..., 0] = compat
             c_feat[..., 1] = compat
@@ -1023,6 +1044,456 @@ class RealIsomerBatches:
                     if ok_map:
                         v["c_tok_err"][i, r] = tok_err
                         v["c_err_valid"][i, r] = 1
+
+        return b_idx, torch.from_numpy(buf)
+
+
+MIXED_DISTILL_ROWS: tuple[int, ...] = (72, 50, 29)  # b0: 72/24, b1: 50/14, b2: 29/3 -> ~78.5% distill / ~21.5% real
+
+
+class MixedIsomerBatches:
+    """Mixed-batch co-training stream for `IsoRefine v2` (Distilled COCONUT+LOTUS + Real `WriterPack` in EVERY batch).
+
+    Every micro-batch contains BOTH simulated `Forward-v5` `timsTOF` COCONUT+LOTUS NPs AND strictly V4-clean
+    real `WriterPack` MS/MS molecules (`source=0`) with NP-dominant per-bucket ratios (`b0: 72/24`, `b1: 50/14`,
+    `b2: 29/3`), `8x` real-NP upweighting (real COCONUT+LOTUS NPs rather than synthetic `e180`), `distill_source0_prob`
+    mixing so `source=0` directly inherits COCONUT+LOTUS heavy-NP capacity without antipodal source-embedding
+    separation, rich seed-difficulty mixing across all `NB_K=8` isomers, and strict disjoint holdout exclusion.
+    """
+
+    def __init__(
+        self,
+        distill_dir: Path,
+        distill_pairs_dir: Path,
+        wpack_dir: Path,
+        real_pairs_dir: Path,
+        v4_clean_filter_npz: Path,
+        config: WriterConfig,
+        *,
+        buckets: tuple[IsoBucket, ...] = ISOREFINE_BUCKETS,
+        bucket_probs: tuple[float, ...] = ISOREFINE_BUCKET_PROBS,
+        bucket_distill_rows: tuple[int, ...] = MIXED_DISTILL_ROWS,
+        mcs_sample_prob: float = 0.45,
+        hard_seed_mix_prob: float = 0.35,
+        distill_source0_prob: float = 0.50,
+        real_np_keys: set[str] | frozenset[str] | None = None,
+        real_np_weight: float = 8.0,
+        val_distill_mols: set[int] | None = None,
+        val_real_wmols: set[int] | None = None,
+        seed: int = 20261204,
+        steps: int = 4000,
+    ):
+        self.distill_dir = Path(distill_dir)
+        self.distill_pairs_dir = Path(distill_pairs_dir)
+        self.wpack_dir = Path(wpack_dir)
+        self.real_pairs_dir = Path(real_pairs_dir)
+        self.v4_clean_filter_npz = Path(v4_clean_filter_npz)
+        self.config = config
+        self.buckets = buckets
+        self.bucket_probs = np.asarray(bucket_probs, dtype=np.float64)
+        self.bucket_probs = self.bucket_probs / self.bucket_probs.sum()
+        assert len(bucket_distill_rows) == len(buckets)
+        self.bucket_distill_rows = tuple(int(x) for x in bucket_distill_rows)
+        self.mcs_sample_prob = float(mcs_sample_prob)
+        self.hard_seed_mix_prob = float(hard_seed_mix_prob)
+        self.distill_source0_prob = float(distill_source0_prob)
+        self.real_np_keys = frozenset(real_np_keys) if real_np_keys else frozenset()
+        self.real_np_weight = float(real_np_weight)
+        self.val_distill_mols = frozenset(int(x) for x in (val_distill_mols or ()))
+        self.val_real_wmols = frozenset(int(x) for x in (val_real_wmols or ()))
+        self.seed = int(seed)
+        self.steps = int(steps)
+
+        self._ready = False
+        self._pack: WriterPack | None = None
+        self._distill: DistillStore | None = None
+        self._dpairs: DistillPairsStore | None = None
+        self._rpairs: RealPairsStore | None = None
+        self._shapes: tuple[IsoRefineShape, ...] = ()
+        self._is_atom_vocab: np.ndarray | None = None
+        self._deltas_pos: np.ndarray | None = None
+        self._deltas_neg: np.ndarray | None = None
+        self._wmol_to_cpos: np.ndarray | None = None
+        self._scan_off: np.ndarray | None = None
+        self._scan_rows: np.ndarray | None = None
+        self._d_pools: list[np.ndarray] = []
+        self._d_mcs_pools: list[np.ndarray] = []
+        self._r_pools: list[np.ndarray] = []
+        self._r_weights: list[np.ndarray] = []
+
+    def _prepare(self) -> None:
+        if self._ready:
+            return
+        pack = WriterPack(self.wpack_dir)
+        distill = DistillStore(self.distill_dir, load_meta=False)
+        dpairs = DistillPairsStore(self.distill_pairs_dir)
+        rpairs = RealPairsStore(self.real_pairs_dir)
+
+        self._pack = pack
+        self._distill = distill
+        self._dpairs = dpairs
+        self._rpairs = rpairs
+        self._shapes = tuple(IsoRefineShape(b, self.config) for b in self.buckets)
+        self._is_atom_vocab = (pack.vocab.atoms().sum(axis=-1) > 0).astype(np.bool_)
+        self._deltas_pos = np.asarray(pack.adduct_deltas[ADDUCT_ID_POS], dtype=np.float64)
+        self._deltas_neg = np.asarray(pack.adduct_deltas[ADDUCT_ID_NEG], dtype=np.float64)
+
+        # 1. Distilled bucket pools (excluding val_distill_mols!)
+        mol_ok = np.asarray(dpairs.mol_ok, dtype=np.bool_)
+        tlen = np.asarray(dpairs.tok_len, dtype=np.int32)
+        has_nb = np.asarray(dpairs.nb_mol[:, 0], dtype=np.int32) >= 0
+        has_mcs = (np.asarray(dpairs.mcs_off[1:]) - np.asarray(dpairs.mcs_off[:-1])) > 0
+        elig_d = mol_ok & has_nb
+        if self.val_distill_mols:
+            for vm in self.val_distill_mols:
+                if 0 <= vm < len(elig_d):
+                    elig_d[vm] = False
+
+        prev_hi = 0
+        self._d_pools = []
+        self._d_mcs_pools = []
+        for b in self.buckets:
+            in_b = elig_d & (tlen > prev_hi) & (tlen <= b.length)
+            self._d_pools.append(np.flatnonzero(in_b).astype(np.int32))
+            self._d_mcs_pools.append(np.flatnonzero(in_b & has_mcs).astype(np.int32))
+            prev_hi = b.length
+
+        # 2. Real V4-clean bucket pools (excluding val_real_wmols!)
+        filt = np.load(self.v4_clean_filter_npz)
+        clean_mols_idx = np.asarray(filt["mols"], dtype=np.int64)
+        clean_off = np.asarray(filt["off"], dtype=np.int64)
+        clean_rows = np.asarray(filt["rows"], dtype=np.int64)
+
+        n_m = len(pack.m_formula)
+        wmol_to_cpos = np.full(n_m, -1, dtype=np.int32)
+        wmol_to_cpos[clean_mols_idx] = np.arange(len(clean_mols_idx), dtype=np.int32)
+        self._wmol_to_cpos = wmol_to_cpos
+        self._scan_off = clean_off
+        self._scan_rows = clean_rows
+
+        sp0 = np.asarray(pack.m_sp[:-1], dtype=np.int64)
+        can_len = (np.asarray(pack.sp_off[sp0 + 1]) - np.asarray(pack.sp_off[sp0])).astype(np.int32)
+        mol_keys = pack.molecules["key"].to_list()
+        is_real_np = np.asarray([k in self.real_np_keys for k in mol_keys], dtype=np.bool_)
+
+        owners = np.asarray(rpairs.owner_wpack_mol, dtype=np.int32)
+        seed_off = np.asarray(rpairs.seed_off, dtype=np.int64)
+        seed_mcs = np.asarray(rpairs.seed_mcs_idx, dtype=np.int32)
+
+        prev_hi = 0
+        self._r_pools = []
+        self._r_weights = []
+        for b in self.buckets:
+            pool_o: list[int] = []
+            w_o: list[float] = []
+            for oi, wm in enumerate(owners.tolist()):
+                if wm in self.val_real_wmols:
+                    continue
+                cpos = int(wmol_to_cpos[wm])
+                if cpos < 0 or (clean_off[cpos + 1] - clean_off[cpos]) <= 0:
+                    continue
+                ln = int(can_len[wm])
+                if not (prev_hi < ln <= b.length):
+                    continue
+                s0, s1 = int(seed_off[oi]), int(seed_off[oi + 1])
+                if s1 <= s0:
+                    continue
+                has_m = bool((seed_mcs[s0:s1] >= 0).any())
+                # Upweight genuine real COCONUT+LOTUS NPs (NOT synthetic e180 screening drugs!)
+                wt = (self.real_np_weight if is_real_np[wm] else 1.0) * (2.0 if has_m else 1.0)
+                pool_o.append(oi)
+                w_o.append(wt)
+            p_arr = np.asarray(pool_o, dtype=np.int32)
+            w_arr = np.asarray(w_o, dtype=np.float64)
+            w_arr = w_arr / max(w_arr.sum(), 1e-12)
+            self._r_pools.append(p_arr)
+            self._r_weights.append(w_arr)
+            prev_hi = b.length
+
+        self._ready = True
+
+    def __len__(self) -> int:
+        return self.steps
+
+    def _fill_distill_row(
+        self,
+        row_i: int,
+        m: int,
+        bucket: IsoBucket,
+        v: dict[str, np.ndarray],
+        rng: np.random.Generator,
+    ) -> None:
+        assert self._distill is not None and self._dpairs is not None
+        assert self._is_atom_vocab is not None and self._deltas_pos is not None and self._deltas_neg is not None
+        dpairs = self._dpairs
+        distill = self._distill
+        K = self.config.context
+        la = v["c_tok"].shape[2]
+
+        v["source"][row_i] = 0 if (self.distill_source0_prob > 0.0 and rng.random() < self.distill_source0_prob) else 1
+        a0, a1 = int(dpairs.tok_off[m]), int(dpairs.tok_off[m + 1])
+        ln = min(a1 - a0, bucket.length)
+        v["tokens"][row_i, :ln] = dpairs.tok_flat[a0 : a0 + ln]
+        f_vec = np.asarray(dpairs.formula_vec[m], dtype=np.int16)
+        v["formula"][row_i] = f_vec
+
+        u_acq = rng.random()
+        if u_acq < 0.45:
+            chs = np.array([0, 1, 2], dtype=np.int64)
+        elif u_acq < 0.65:
+            chs = np.array([3, 4, 5], dtype=np.int64)
+        elif u_acq < 0.90:
+            chs = np.array([0, 1, 2, 3, 4, 5], dtype=np.int64)
+        else:
+            chs = np.array([int(rng.integers(0, 6))], dtype=np.int64)
+
+        mz_ch = np.asarray(distill.top_mz[m, chs], dtype=np.float32)
+        pr_ch = np.asarray(distill.top_prob[m, chs], dtype=np.float32)
+        ppm_jit = rng.normal(0.0, 2.5, size=mz_ch.shape).astype(np.float32)
+        int_jit = np.exp(rng.normal(0.0, 0.35, size=mz_ch.shape)).astype(np.float32)
+        drop_u = rng.random(size=mz_ch.shape).astype(np.float32)
+
+        _fill_distill_row_lossless(
+            row_i,
+            f_vec,
+            chs,
+            mz_ch,
+            pr_ch,
+            float(dpairs.mono[m]),
+            ppm_jit,
+            int_jit,
+            drop_u,
+            self._deltas_pos,
+            self._deltas_neg,
+            v["s_adduct"],
+            v["s_ce"],
+            v["s_pmz"],
+            v["p_slot"],
+            v["p_mz"],
+            v["p_w"],
+            v["p_n"],
+            v["p_alt"],
+            v["p_err"],
+            v["p_kind"],
+            v["p_sw"],
+        )
+
+        # Build candidate seed list across MCS + all NB_K=8 neighbors for balanced easy/hard repairs
+        seeds: list[tuple[int, float, np.ndarray | None]] = []
+        seen_s: set[int] = {m}
+        mo0, mo1 = int(dpairs.mcs_off[m]), int(dpairs.mcs_off[m + 1])
+        for mi in range(mo0, mo1):
+            sm = int(dpairs.mcs_seed[mi])
+            if sm in seen_s or int(dpairs.tok_len[sm]) > la:
+                continue
+            seen_s.add(sm)
+            na_s = int(dpairs.mcs_na[mi])
+            pw = np.asarray(dpairs.mcs_pw[mi, :na_s], dtype=np.float32)
+            seeds.append((sm, float(dpairs.mcs_tan[mi]), pw))
+
+        nb_row = dpairs.nb_mol[m]
+        nt_row = dpairs.nb_tan[m]
+        for j in range(len(nb_row)):
+            sm = int(nb_row[j])
+            if sm < 0 or sm in seen_s or int(dpairs.tok_len[sm]) > la:
+                continue
+            seen_s.add(sm)
+            seeds.append((sm, float(nt_row[j]), None))
+
+        if not seeds:
+            return
+        # Mix medium/harder same-formula isomers on hard_seed_mix_prob of rows (prevents seed over-copying!)
+        if len(seeds) > 1 and rng.random() < self.hard_seed_mix_prob:
+            if len(seeds) > K:
+                # Keep at most 1 MCS/top seed, fill rest randomly from deeper neighbors
+                has_top_mcs = seeds[0][2] is not None
+                if has_top_mcs and rng.random() < 0.65:
+                    rest_idx = rng.choice(len(seeds) - 1, size=K - 1, replace=False) + 1
+                    seeds = [seeds[0]] + [seeds[int(idx)] for idx in rest_idx]
+                else:
+                    pick_idx = rng.choice(len(seeds), size=K, replace=False)
+                    seeds = [seeds[int(idx)] for idx in pick_idx]
+            else:
+                seeds = seeds[1:]
+        else:
+            seeds = seeds[:K]
+
+        if len(seeds) > 1:
+            k_draw = len(seeds) if rng.random() < 0.70 else int(rng.integers(1, len(seeds) + 1))
+            seeds = seeds[:k_draw]
+            if rng.random() < 0.50:
+                perm = rng.permutation(len(seeds))
+                seeds = [seeds[int(p)] for p in perm]
+
+        for r, (sm, _tan_v, pw_atoms) in enumerate(seeds[:K]):
+            sa0, sa1 = int(dpairs.tok_off[sm]), int(dpairs.tok_off[sm + 1])
+            sln = min(sa1 - sa0, la)
+            s_tok = np.asarray(dpairs.tok_flat[sa0 : sa0 + sln], dtype=np.uint8)
+            v["c_tok"][row_i, r, :sln] = s_tok
+            v["c_formula"][row_i, r] = f_vec
+            v["c_feat"][row_i, r, 0] = 0.5
+            v["c_feat"][row_i, r, 1] = 0.5
+            v["c_feat"][row_i, r, 5] = 1.0
+            if pw_atoms is not None:
+                tok_err, ok_map = map_atom_errors_to_tokens(s_tok, self._is_atom_vocab, pw_atoms, la)
+                if ok_map:
+                    v["c_tok_err"][row_i, r] = tok_err
+                    v["c_err_valid"][row_i, r] = 1
+
+    def _fill_real_row(
+        self,
+        row_i: int,
+        oi: int,
+        bucket: IsoBucket,
+        v: dict[str, np.ndarray],
+        rng: np.random.Generator,
+    ) -> None:
+        assert self._pack is not None and self._rpairs is not None
+        assert self._is_atom_vocab is not None and self._wmol_to_cpos is not None
+        assert self._scan_off is not None and self._scan_rows is not None
+        pack = self._pack
+        rpairs = self._rpairs
+        K = self.config.context
+        la = v["c_tok"].shape[2]
+        n_spec_cap = self.config.spectra
+
+        v["source"][row_i] = 0
+        wm = int(rpairs.owner_wpack_mol[oi])
+        f_vec = np.asarray(pack.m_formula[wm], dtype=np.int16)
+        v["formula"][row_i] = f_vec
+
+        sp_lo, sp_hi = int(pack.m_sp[wm]), int(pack.m_sp[wm + 1])
+        sp_pick = sp_lo
+        if (sp_hi - sp_lo) > 1 and rng.random() < 0.25:
+            cand_sp = int(rng.integers(sp_lo + 1, sp_hi))
+            if (int(pack.sp_off[cand_sp + 1]) - int(pack.sp_off[cand_sp])) <= bucket.length:
+                sp_pick = cand_sp
+        ta, tb = int(pack.sp_off[sp_pick]), int(pack.sp_off[sp_pick + 1])
+        ln = min(tb - ta, bucket.length)
+        v["tokens"][row_i, :ln] = pack.sp_tok[ta : ta + ln]
+
+        cpos = int(self._wmol_to_cpos[wm])
+        sc0, sc1 = int(self._scan_off[cpos]), int(self._scan_off[cpos + 1])
+        avail = self._scan_rows[sc0:sc1]
+        n_av = len(avail)
+        if n_av == 1:
+            pick_sc = avail
+        else:
+            n_draw = min(n_av, n_spec_cap, int(rng.integers(1, min(n_av, 6) + 1)))
+            pick_sc = np.sort(rng.choice(avail, size=n_draw, replace=False))
+        quota = self.config.peaks // max(1, len(pick_sc))
+        fill_query(
+            row_i,
+            pick_sc,
+            quota,
+            pack.peak_off,
+            pack.p_mz,
+            pack.p_w,
+            pack.p_n,
+            pack.p_alt,
+            pack.p_err,
+            pack.p_kind,
+            pack.s_adduct,
+            pack.s_ce,
+            pack.s_pmz,
+            v["s_adduct"],
+            v["s_ce"],
+            v["s_pmz"],
+            v["p_slot"],
+            v["p_mz"],
+            v["p_w"],
+            v["p_n"],
+            v["p_alt"],
+            v["p_err"],
+            v["p_kind"],
+        )
+        if self.config.lossless:
+            slots = v["p_slot"][row_i]
+            valid_p = slots != ABSENT
+            if valid_p.any():
+                p_idx = np.flatnonzero(valid_p)
+                v["p_sw"][row_i, p_idx, slots[p_idx]] = v["p_w"][row_i, p_idx]
+
+        s0, s1 = int(rpairs.seed_off[oi]), int(rpairs.seed_off[oi + 1])
+        cand_s = [si for si in range(s0, s1) if int(rpairs.seed_tok_len[si]) <= la]
+        if not cand_s:
+            return
+        cand_s.sort(key=lambda si: (0 if int(rpairs.seed_mcs_idx[si]) >= 0 else 1, -float(rpairs.seed_tan[si])))
+        if len(cand_s) > 1 and rng.random() < self.hard_seed_mix_prob:
+            if len(cand_s) > K:
+                has_top_mcs = int(rpairs.seed_mcs_idx[cand_s[0]]) >= 0
+                if has_top_mcs and rng.random() < 0.65:
+                    extra = rng.choice(cand_s[1:], size=K - 1, replace=False).tolist()
+                    cand_s = [cand_s[0]] + extra
+                else:
+                    cand_s = rng.choice(cand_s, size=K, replace=False).tolist()
+            else:
+                cand_s = cand_s[1:]
+        elif len(cand_s) > K:
+            rest = cand_s[2:]
+            extra = rng.choice(rest, size=min(K - 2, len(rest)), replace=False).tolist()
+            cand_s = cand_s[:2] + extra
+
+        if len(cand_s) > 1:
+            k_draw = len(cand_s) if rng.random() < 0.70 else int(rng.integers(1, len(cand_s) + 1))
+            cand_s = cand_s[:k_draw]
+            if rng.random() < 0.50:
+                perm = rng.permutation(len(cand_s))
+                cand_s = [cand_s[int(p)] for p in perm]
+
+        for r, si in enumerate(cand_s[:K]):
+            sa0, sa1 = int(rpairs.seed_tok_off[si]), int(rpairs.seed_tok_off[si + 1])
+            sln = min(sa1 - sa0, la)
+            s_tok = np.asarray(rpairs.seed_tok_flat[sa0 : sa0 + sln], dtype=np.uint8)
+            v["c_tok"][row_i, r, :sln] = s_tok
+            v["c_formula"][row_i, r] = f_vec
+            mi = int(rpairs.seed_mcs_idx[si])
+            v["c_feat"][row_i, r, 0] = 0.5
+            v["c_feat"][row_i, r, 1] = 0.5
+            v["c_feat"][row_i, r, 5] = 1.0
+            if mi >= 0:
+                na_s = int(rpairs.seed_na[si])
+                pw_atoms = np.asarray(rpairs.mcs_pw[mi, :na_s], dtype=np.float32)
+                tok_err, ok_map = map_atom_errors_to_tokens(s_tok, self._is_atom_vocab, pw_atoms, la)
+                if ok_map:
+                    v["c_tok_err"][row_i, r] = tok_err
+                    v["c_err_valid"][row_i, r] = 1
+
+    def __getitem__(self, step_idx: int) -> tuple[int, torch.Tensor]:
+        self._prepare()
+        assert self._pack is not None
+        rng = np.random.default_rng([self.seed, 2026, int(step_idx)])
+        b_idx = int(rng.choice(len(self.buckets), p=self.bucket_probs))
+        bucket = self.buckets[b_idx]
+        shape = self._shapes[b_idx]
+        buf, v = shape.empty(self._pack.vocab.pad)
+
+        d_pool = self._d_pools[b_idx]
+        d_mcs = self._d_mcs_pools[b_idx]
+        r_pool = self._r_pools[b_idx]
+        r_wt = self._r_weights[b_idx]
+
+        n_d = min(bucket.rows, self.bucket_distill_rows[b_idx]) if len(d_pool) > 0 else 0
+        if len(r_pool) == 0:
+            n_d = bucket.rows
+        n_r = bucket.rows - n_d
+
+        if n_d > 0:
+            d_mols = np.empty(n_d, dtype=np.int32)
+            if len(d_mcs) > 0:
+                use_m = rng.random(n_d) < self.mcs_sample_prob
+                n_m = int(use_m.sum())
+                d_mols[use_m] = d_mcs[rng.integers(0, len(d_mcs), size=n_m)]
+                d_mols[~use_m] = d_pool[rng.integers(0, len(d_pool), size=n_d - n_m)]
+            else:
+                d_mols[:] = d_pool[rng.integers(0, len(d_pool), size=n_d)]
+            for i in range(n_d):
+                self._fill_distill_row(i, int(d_mols[i]), bucket, v, rng)
+
+        if n_r > 0:
+            chosen_oi = rng.choice(r_pool, size=n_r, replace=True, p=r_wt)
+            for j in range(n_r):
+                self._fill_real_row(n_d + j, int(chosen_oi[j]), bucket, v, rng)
 
         return b_idx, torch.from_numpy(buf)
 

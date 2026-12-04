@@ -118,13 +118,13 @@ def _init_mcs_worker() -> None:
 
 
 def _mcs_smiles_chunk(
-    tasks: list[tuple[int, int, str, str, float]],
+    tasks: list[tuple[int, int, str, str, float, int]],
 ) -> list[tuple[int, int, float, float, int, np.ndarray]]:
-    """Compute exact FindMCS wrong-atom masks for `(true_idx, seed_idx, true_csmi, seed_csmi, tanimoto)`."""
+    """Compute exact FindMCS wrong-atom masks for `(true_idx, seed_idx, true_csmi, seed_csmi, tanimoto, max_rot)`."""
     from rdkit.Chem import rdMolDescriptors
 
     out: list[tuple[int, int, float, float, int, np.ndarray]] = []
-    for t_idx, s_idx, t_smi, s_smi, tan in tasks:
+    for t_idx, s_idx, t_smi, s_smi, tan, max_rot in tasks:
         mt = Chem.MolFromSmiles(t_smi)
         mc = Chem.MolFromSmiles(s_smi)
         if mt is None or mc is None:
@@ -133,7 +133,7 @@ def _mcs_smiles_chunk(
         if na < 5 or na > A_MAX_MCS:
             continue
         # Skip ultra-floppy aliphatic/lipid chains that trigger exponential MCS automorphisms
-        if rdMolDescriptors.CalcNumRotatableBonds(mc) > 12:
+        if rdMolDescriptors.CalcNumRotatableBonds(mc) > max_rot:
             continue
         res = compute_mcs_atom_mask(mc, mt, timeout=1)
         if res is None:
@@ -207,15 +207,18 @@ def _real_owner_chunk(
             has_m = False
             fw_val = 0.0
             pw_arr = np.zeros(A_MAX_MCS, dtype=np.float16)
-            # Compute exact FindMCS on top-2 highest-Tanimoto seeds when requested
-            if do_mcs and mt is not None and len(seeds_tok) < 2 and 5 <= na <= A_MAX_MCS and tan >= 0.35:
-                res = compute_mcs_atom_mask(mc, mt, timeout=1)
-                if res is not None:
-                    y_atom, fw, _ = res
-                    if 0.04 <= fw <= 0.85:
-                        has_m = True
-                        fw_val = float(fw)
-                        pw_arr[:na] = (1.0 - y_atom).astype(np.float16)
+            # Compute exact FindMCS on top-2 highest-Tanimoto seeds when requested (skip ultra-floppy lipids)
+            if do_mcs and mt is not None and len(seeds_tok) < 2 and 5 <= na <= 56 and tan >= 0.35:
+                from rdkit.Chem import rdMolDescriptors
+
+                if rdMolDescriptors.CalcNumRotatableBonds(mc) <= 12:
+                    res = compute_mcs_atom_mask(mc, mt, timeout=1)
+                    if res is not None:
+                        y_atom, fw, _ = res
+                        if 0.04 <= fw <= 0.85:
+                            has_m = True
+                            fw_val = float(fw)
+                            pw_arr[:na] = (1.0 - y_atom).astype(np.float16)
 
             seeds_tok.append(bytes(ids))
             seeds_tan.append(float(tan))
@@ -378,41 +381,80 @@ def build_distill_isomer_pairs(
         flush=True,
     )
 
-    # 3. Fast exact FindMCS on high-Tanimoto near-miss 1-2 edit pairs (`t_val >= 0.65`, `n_heavy <= 36`):
-    #    High-Tanimoto isomers solve FindMCS in ~5-20ms (50-100+ pairs/s on 4 cores!) AND represent the exact
-    #    1-2 edit natural product repairs `AtomErrorAdapter` learns from; meanwhile ALL ~365k NPs (including
-    #    heavy Bucket-2 NPs up to 80 atoms!) retain their full Top-8 same-formula isomers in `nb_mol`.
+    # 3. Bucket-stratified exact FindMCS across b0/b1/b2 (including heavy b2 NPs up to 56 atoms!):
+    #    Stratifies Tanimoto bands (0.45..0.95) and caps per-bucket targets so AtomErrorAdapter sees
+    #    both surgical 1-edit repairs AND medium-difficulty multi-edit repairs across ALL 3 length buckets,
+    #    while avoiding timeout storms on floppy heavy molecules.
     t_mcs = time.monotonic()
-    cand_fast: list[tuple[float, int, int, float]] = []
-    for m in range(N):
-        if not mol_ok[m]:
-            continue
-        for slot in range(2):
-            s_m = int(nb_mol[m, slot])
-            t_val = float(nb_tan_f32[m, slot])
-            if s_m >= 0 and t_val >= max(min_tan_mcs, 0.65) and 5 <= int(na_all[s_m]) <= 36:
-                prio = t_val + (0.05 if slot == 0 else 0.0)
-                cand_fast.append((prio, m, s_m, t_val))
-    cand_fast.sort(key=lambda x: -x[0])
-    selected = cand_fast[: int(max_mcs_pairs * 1.4)]
-    mcs_tasks = [(m, s_m, csmi_all[m], csmi_all[s_m], t_val) for _, m, s_m, t_val in selected]
-    mcs_chunks = [mcs_tasks[i : i + 64] for i in range(0, len(mcs_tasks), 64)]
-
+    rng_mcs = np.random.default_rng(20261204)
+    bucket_specs = (
+        # (name, tok_lo, tok_hi, na_hi, min_tan, max_rot, target_pairs, oversample)
+        ("b0", 1, 56, 26, max(min_tan_mcs, 0.45), 11, min(6_000, int(max_mcs_pairs * 0.50)), 1.5),
+        ("b1", 57, 88, 36, max(min_tan_mcs, 0.60), 9, min(4_000, int(max_mcs_pairs * 0.35)), 1.8),
+        ("b2", 89, 162, 52, max(min_tan_mcs, 0.68), 8, min(1_500, int(max_mcs_pairs * 0.15)), 2.2),
+    )
     mcs_kept: list[tuple[int, int, float, float, int, np.ndarray]] = []
-    next_log = 2000
+    bucket_mcs_counts: dict[str, int] = {}
+
     with ProcessPoolExecutor(max_workers=n_workers, initializer=_init_mcs_worker) as ex:
-        for res_list in ex.map(_mcs_smiles_chunk, mcs_chunks):
-            mcs_kept.extend(res_list)
-            if len(mcs_kept) >= next_log:
-                el = time.monotonic() - t_mcs
-                print(
-                    f"[distill-pairs MCS] {len(mcs_kept):,}/{max_mcs_pairs:,} kept "
-                    f"({len(mcs_kept) / max(el, 1e-6):.1f} pairs/s, elapsed {el:.1f}s)",
-                    flush=True,
-                )
-                next_log += 2000
-            if len(mcs_kept) >= max_mcs_pairs:
-                break
+        for bname, t_lo, t_hi, na_hi, b_min_tan, max_rot, b_target, over in bucket_specs:
+            if b_target <= 0:
+                bucket_mcs_counts[bname] = 0
+                continue
+            cand_b: list[tuple[int, int, float]] = []
+            for m in range(N):
+                if not mol_ok[m]:
+                    continue
+                tl = int(tok_lens[m])
+                if not (t_lo <= tl <= t_hi):
+                    continue
+                for slot in range(3):
+                    s_m = int(nb_mol[m, slot])
+                    t_val = float(nb_tan_f32[m, slot])
+                    if s_m >= 0 and b_min_tan <= t_val <= 0.995 and 5 <= int(na_all[s_m]) <= na_hi:
+                        cand_b.append((m, s_m, t_val))
+                        if slot == 0 and t_val >= 0.65:
+                            break  # 1 clean primary pair per owner to maximize owner diversity
+            if not cand_b:
+                bucket_mcs_counts[bname] = 0
+                continue
+            # Mix high-Tanimoto and medium-Tanimoto pairs cleanly by shuffling before capping!
+            n_pick = min(len(cand_b), int(b_target * over))
+            pick_idx = rng_mcs.choice(len(cand_b), size=n_pick, replace=False)
+            b_tasks = [
+                (cand_b[i][0], cand_b[i][1], csmi_all[cand_b[i][0]], csmi_all[cand_b[i][1]], cand_b[i][2], max_rot)
+                for i in pick_idx.tolist()
+            ]
+            b_chunks = [b_tasks[i : i + 32] for i in range(0, len(b_tasks), 32)]
+            b_kept: list[tuple[int, int, float, float, int, np.ndarray]] = []
+            t_b = time.monotonic()
+            # Submit in bounded waves so breaking at b_target wastes ZERO queued chunks!
+            wave = max(4, n_workers * 3)
+            next_log = 1000
+            for w0 in range(0, len(b_chunks), wave):
+                if len(b_kept) >= b_target:
+                    break
+                futs = [ex.submit(_mcs_smiles_chunk, ch) for ch in b_chunks[w0 : w0 + wave]]
+                for f in futs:
+                    b_kept.extend(f.result())
+                if len(b_kept) >= next_log:
+                    el_b = time.monotonic() - t_b
+                    print(
+                        f"  [distill-pairs MCS {bname}] {len(b_kept):,}/{b_target:,} "
+                        f"({len(b_kept) / max(el_b, 1e-6):.1f} pairs/s, {el_b:.1f}s)",
+                        flush=True,
+                    )
+                    next_log += 1000
+            b_kept = b_kept[:b_target]
+            bucket_mcs_counts[bname] = len(b_kept)
+            mcs_kept.extend(b_kept)
+            el_b = time.monotonic() - t_b
+            print(
+                f"[distill-pairs MCS {bname}] {len(b_kept):,}/{b_target:,} kept from {len(cand_b):,} cands "
+                f"({len(b_kept) / max(el_b, 1e-6):.1f} pairs/s, {el_b:.1f}s)",
+                flush=True,
+            )
+
     mcs_kept = mcs_kept[:max_mcs_pairs]
     # Sort by true_mol_idx for O(1) CSR lookup!
     mcs_kept.sort(key=lambda x: (x[0], -x[2]))
@@ -455,6 +497,7 @@ def build_distill_isomer_pairs(
         "n_mol_ok": int(mol_ok.sum()),
         "n_with_ge1_isomer": int(n_ge1),
         "bucket_isomer_mols": {"b0_le56": n_b0, "b1_57_88": n_b1, "b2_89_162": n_b2},
+        "bucket_mcs_pairs": bucket_mcs_counts,
         "n_mcs_pairs": int(M),
         "n_mols_with_mcs": int(np.count_nonzero(mcs_counts > 0)),
         "mean_mcs_fw": round(float(mcs_fw.astype(np.float32).mean()), 4) if M else 0.0,
