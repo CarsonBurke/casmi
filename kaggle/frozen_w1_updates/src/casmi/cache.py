@@ -394,6 +394,35 @@ class KeyIndex:
 Groups = dict[str | None, dict[str, tuple[np.dtype, tuple[int, ...]]]]
 
 
+def wait_ready_marker(env_var: str, label: str, timeout_s: float = 3600.0) -> bool:
+    """Wait for an atomic JSON readiness sentinel named by `env_var` (`{"ok": true, ...}`).
+
+    Returns True if `env_var` is unset or the marker reported `ok=True`; returns False on failure/timeout.
+    """
+    wait_path = os.environ.get(env_var)
+    if not wait_path:
+        return True
+    marker = Path(wait_path)
+    t0 = time.monotonic()
+    logged = False
+    while not marker.is_file():
+        if not logged:
+            print(f"{label}: waiting for background localization to finish...", flush=True)
+            logged = True
+        if time.monotonic() - t0 > timeout_s:
+            print(f"{label}: wait timed out after {timeout_s:.0f}s", flush=True)
+            return False
+        time.sleep(0.25)
+    try:
+        info = json.loads(marker.read_text())
+        ok = bool(info.get("ok"))
+    except (OSError, ValueError):
+        return False
+    if logged:
+        print(f"{label}: ready after {time.monotonic() - t0:.1f}s wait (ok={ok})", flush=True)
+    return ok
+
+
 def wait_inverse_catalogue(timeout_s: float = 1800.0) -> Path | None:
     """Return local inverse catalogue root once any async background mirror (`CASMI_INVERSE_CATALOGUE_WAIT`) finishes."""
     source = os.environ.get("CASMI_INVERSE_CATALOGUE")

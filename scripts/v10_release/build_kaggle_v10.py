@@ -34,6 +34,7 @@ ROOT = Path("/home/marvin/Documents/repositories/casmi")
 DEFAULT_OUT = ROOT / "data/kaggle/casmi-v10-release"
 DEFAULT_WRITER_PARTS = ROOT / "data/kaggle/casmi-writer-c2-slotfill-parts"
 INVERSE_CATALOGUE_SHA256 = "d52f708b7f562da9de26d5d2a0f50ed1a4183703885c8ce2c4db1604706a50a4"
+VISIBLE_TEST_SHA256 = "2fa29c4aa06e93b48e0cd6619fd2de3f4e956f0019d242141678b7287f2b43e0"
 DATASET_SLUG = "marvintmb/casmi-v10-release"
 LIBRARY_STORE_FILES = ("mz.npy", "intensity.npy", "peak_off.npy", "ce.npy", "meta.parquet", "adducts.txt")
 SPECGEN_DONOR_STORE_FILES = SPECGEN_DONOR_STORE_INFER_FILES
@@ -292,6 +293,7 @@ def stage_v10_dataset(
     k_member: int = 80,
     k_written: int = 8,
     k_edit: int = 8,
+    commit_queries: int = 0,
 ) -> dict:
     for tag, p in specuni_ckpts:
         if not p.is_file():
@@ -407,7 +409,9 @@ def stage_v10_dataset(
     fast_overlay_sources = {
         "casmi/cache.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/cache.py",
         "casmi/generate/edits.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/generate/edits.py",
+        "casmi/generate/guided.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/generate/guided.py",
         "casmi/generate/morgan_rows.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/generate/morgan_rows.py",
+        "casmi/generate/pipeline.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/generate/pipeline.py",
         "casmi/inverse/catalogue.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/inverse/catalogue.py",
         "casmi/molgraph.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/molgraph.py",
         "casmi/molstore.py": repo_root / "kaggle/frozen_w1_updates/src/casmi/molstore.py",
@@ -630,7 +634,29 @@ def stage_v10_dataset(
     if v11_pl_rel is not None:
         ortho_out["v11_pl_relpath"] = v11_pl_rel
     ortho_enabled = bool(ortho_out.get("enabled", False))
+    if ortho_enabled:
+        needs_pkg_v7 = (
+            (float(ortho_out.get("w_e2e", 0.0) or 0.0) > 0.0 and e2e_rel is None)
+            or (float(ortho_out.get("w_tc", 0.0) or 0.0) > 0.0 and tcv3_rel is None)
+            or (float(ortho_out.get("w_tcv2", 0.0) or 0.0) > 0.0 and tcv2_rel is None)
+            or (float(ortho_out.get("w_fwd40", 0.0) or 0.0) > 0.0 and fwd5_rel is None)
+            or (float(ortho_out.get("w_fwd45", 0.0) or 0.0) > 0.0 and fwd45_rel is None)
+        )
+        ortho_out["uses_package_v7"] = bool(needs_pkg_v7)
+        if not needs_pkg_v7:
+            ortho_out.pop("source_dataset", None)
     fh_out = dict(formula_head or {"enabled": False})
+    if int(commit_queries) < 0:
+        raise ValueError(f"commit_queries must be >= 0, got {commit_queries}")
+    commit_queries_spec = (
+        {
+            "molecules": int(commit_queries),
+            "stratified": True,
+            "test_sha256": VISIBLE_TEST_SHA256,
+        }
+        if int(commit_queries) > 0
+        else None
+    )
     header = {
         "format": "casmi-v10-release-v1",
         "arm_name": arm_name,
@@ -658,6 +684,7 @@ def stage_v10_dataset(
         "batch_queries": 2,
         "max_scans": 16,
         "rag_delta_cap": float(rag_delta_cap) if rag_delta_cap is not None else None,
+        "commit_queries": commit_queries_spec,
         "orthogonal_physics": ortho_out,
         "formula_head": fh_out,
         "specgen_v4": specgen_v4_out,
@@ -825,6 +852,12 @@ def main() -> None:
     ap.add_argument("--k-member", type=int, default=80)
     ap.add_argument("--k-written", type=int, default=8)
     ap.add_argument("--k-edit", type=int, default=8)
+    ap.add_argument(
+        "--commit-queries",
+        type=int,
+        default=0,
+        help="Optional fast-commit molecule count (e.g. 32 or 40 stratified across adducts/CEs) for non-rerun Kaggle commits only; 100%% ignored on KAGGLE_IS_COMPETITION_RERUN=1.",
+    )
     args = ap.parse_args()
 
     want_specembed = bool(
@@ -946,6 +979,7 @@ def main() -> None:
         k_member=int(args.k_member),
         k_written=int(args.k_written),
         k_edit=int(args.k_edit),
+        commit_queries=int(args.commit_queries),
     )
 
 

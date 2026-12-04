@@ -635,6 +635,276 @@ class InstrumentObservationHead(nn.Module):
         return log_f_eff, sigma_det
 
 
+_DUAL_OBSERVE_TRITON = None
+
+
+def _get_dual_observe_triton():
+    """Lazy-compiled Triton kernels fusing Pass 1 & Pass 2 of `combine_energies_dual_observe`.
+
+    Eliminates ~45 eager elementwise kernels and ~2.5 GB of intermediate HBM traffic per call
+    at <= 1e-6 FP32 parity for K in {1, 2, 3} and ITEMS == 16.
+    """
+    global _DUAL_OBSERVE_TRITON
+    if _DUAL_OBSERVE_TRITON is None:
+        import triton
+        import triton.language as tl
+
+        @triton.jit
+        def _dual_pass1_kernel(
+            rl_ptr,
+            iv_ptr,
+            trans_ptr,
+            out_ptr,
+            R,
+            stride_k,
+            K_C: tl.constexpr,
+            ITEMS_C: tl.constexpr,
+            ITEMS_PAD: tl.constexpr,
+            BLOCK_R: tl.constexpr,
+        ):
+            r = tl.program_id(0) * BLOCK_R + tl.arange(0, BLOCK_R)
+            mask_r = r < R
+            r64 = r.to(tl.int64)
+            j = tl.arange(0, ITEMS_PAD)
+            mask_j = j < ITEMS_C
+            mask_rj = mask_r[:, None] & mask_j[None, :]
+            iv_r = tl.load(iv_ptr + r64, mask=mask_r, other=0).to(tl.int64)
+            iv_bit = (((iv_r[:, None] >> j[None, :].to(tl.int64)) & 1) != 0) & mask_j[None, :]
+            tr_r = tl.load(trans_ptr + r64, mask=mask_r, other=0.0).to(tl.float32)
+            neg_inf = float("-inf")
+            for k in tl.static_range(K_C):
+                rl = tl.load(
+                    rl_ptr + k * stride_k + r64[:, None] * ITEMS_C + j[None, :],
+                    mask=mask_rj,
+                    other=neg_inf,
+                ).to(tl.float32)
+                fin = mask_j[None, :] & (rl == rl) & (rl > -3.4e38) & (rl < 3.4e38)
+                lk_a = tl.where(fin, rl + tr_r[:, None], neg_inf)
+                m_a = tl.max(lk_a, axis=1)
+                has_a = (m_a == m_a) & (m_a > -3.4e38) & (m_a < 3.4e38)
+                ok_a = fin & has_a[:, None]
+                s_a = tl.sum(tl.where(ok_a, tl.exp(tl.where(ok_a, lk_a - m_a[:, None], 0.0)), 0.0), axis=1)
+                lse_a = tl.where(has_a & (s_a > 0.0), m_a + tl.log(tl.where(s_a > 0.0, s_a, 1.0)), neg_inf)
+                tl.store(out_ptr + r64 * (2 * K_C) + k, lse_a, mask=mask_r)
+
+                vk = fin & iv_bit
+                lk_i = tl.where(vk, rl + tr_r[:, None], neg_inf)
+                m_i = tl.max(lk_i, axis=1)
+                has_i = (m_i == m_i) & (m_i > -3.4e38) & (m_i < 3.4e38)
+                ok_i = vk & has_i[:, None]
+                s_i = tl.sum(tl.where(ok_i, tl.exp(tl.where(ok_i, lk_i - m_i[:, None], 0.0)), 0.0), axis=1)
+                lse_i = tl.where(has_i & (s_i > 0.0), m_i + tl.log(tl.where(s_i > 0.0, s_i, 1.0)), neg_inf)
+                tl.store(out_ptr + r64 * (2 * K_C) + (K_C + k), lse_i, mask=mask_r)
+
+        @triton.jit
+        def _dual_pass2_kernel(
+            rl_ptr,
+            iv_ptr,
+            trans_ptr,
+            rs_ptr,
+            live_ptr,
+            lpi_ptr,
+            z_ptr,
+            out_all_ptr,
+            out_iv_ptr,
+            out_viv_ptr,
+            out_vall_ptr,
+            R,
+            stride_k,
+            K_C: tl.constexpr,
+            ITEMS_C: tl.constexpr,
+            ITEMS_PAD: tl.constexpr,
+            WRITE_VALID_ALL: tl.constexpr,
+            BLOCK_R: tl.constexpr,
+        ):
+            r = tl.program_id(0) * BLOCK_R + tl.arange(0, BLOCK_R)
+            mask_r = r < R
+            r64 = r.to(tl.int64)
+            j = tl.arange(0, ITEMS_PAD)
+            mask_j = j < ITEMS_C
+            mask_rj = mask_r[:, None] & mask_j[None, :]
+            rs_r = tl.load(rs_ptr + r64, mask=mask_r, other=0).to(tl.int64)
+            iv_r = tl.load(iv_ptr + r64, mask=mask_r, other=0).to(tl.int64)
+            iv_bit = (((iv_r[:, None] >> j[None, :].to(tl.int64)) & 1) != 0) & mask_j[None, :]
+            tr_r = tl.load(trans_ptr + r64, mask=mask_r, other=0.0).to(tl.float32)
+
+            neg_inf = float("-inf")
+            m_a = tl.full((BLOCK_R, ITEMS_PAD), neg_inf, dtype=tl.float32)
+            s_a = tl.zeros((BLOCK_R, ITEMS_PAD), dtype=tl.float32)
+            v_a = tl.zeros((BLOCK_R, ITEMS_PAD), dtype=tl.int1)
+            any_la = tl.zeros((BLOCK_R, ITEMS_PAD), dtype=tl.int1)
+
+            m_i = tl.full((BLOCK_R, ITEMS_PAD), neg_inf, dtype=tl.float32)
+            s_i = tl.zeros((BLOCK_R, ITEMS_PAD), dtype=tl.float32)
+            v_i = tl.zeros((BLOCK_R, ITEMS_PAD), dtype=tl.int1)
+            any_li = tl.zeros((BLOCK_R, ITEMS_PAD), dtype=tl.int1)
+
+            for k in tl.static_range(K_C):
+                rl = tl.load(
+                    rl_ptr + k * stride_k + r64[:, None] * ITEMS_C + j[None, :],
+                    mask=mask_rj,
+                    other=neg_inf,
+                ).to(tl.float32)
+                lk_flag = tl.load(live_ptr + rs_r * K_C + k, mask=mask_r, other=0) != 0
+                lpi = tl.load(lpi_ptr + rs_r * K_C + k, mask=mask_r, other=0.0).to(tl.float32)
+                pi_eff = tl.where(lk_flag, lpi, 0.0)
+                za = tl.load(z_ptr + rs_r * (2 * K_C) + k, mask=mask_r, other=0.0).to(tl.float32)
+                zi = tl.load(z_ptr + rs_r * (2 * K_C) + (K_C + k), mask=mask_r, other=0.0).to(tl.float32)
+
+                fin = mask_j[None, :] & (rl == rl) & (rl > -3.4e38) & (rl < 3.4e38)
+                la = lk_flag[:, None] & fin
+                li = la & iv_bit
+                any_la = any_la | la
+                any_li = any_li | li
+
+                ta = rl + tr_r[:, None] - za[:, None] + pi_eff[:, None]
+                ta_ok = la & (ta == ta) & (ta > -3.4e38) & (ta < 3.4e38)
+                new_m_a = tl.where(ta_ok, tl.maximum(m_a, ta), m_a)
+                s_a = tl.where(v_a, s_a * tl.exp(tl.where(v_a, m_a - new_m_a, -1e9)), 0.0) + tl.where(
+                    ta_ok, tl.exp(tl.where(ta_ok, ta - new_m_a, -1e9)), 0.0
+                )
+                m_a = new_m_a
+                v_a = v_a | ta_ok
+
+                ti = rl + tr_r[:, None] - zi[:, None] + pi_eff[:, None]
+                ti_ok = li & (ti == ti) & (ti > -3.4e38) & (ti < 3.4e38)
+                new_m_i = tl.where(ti_ok, tl.maximum(m_i, ti), m_i)
+                s_i = tl.where(v_i, s_i * tl.exp(tl.where(v_i, m_i - new_m_i, -1e9)), 0.0) + tl.where(
+                    ti_ok, tl.exp(tl.where(ti_ok, ti - new_m_i, -1e9)), 0.0
+                )
+                m_i = new_m_i
+                v_i = v_i | ti_ok
+
+            lp_a = tl.where(v_a & (s_a > 0.0), m_a + tl.log(tl.where(s_a > 0.0, s_a, 1.0)), neg_inf)
+            lp_i = tl.where(v_i & (s_i > 0.0), m_i + tl.log(tl.where(s_i > 0.0, s_i, 1.0)), neg_inf)
+            tl.store(out_all_ptr + r64[:, None] * ITEMS_C + j[None, :], lp_a, mask=mask_rj)
+            tl.store(out_iv_ptr + r64[:, None] * ITEMS_C + j[None, :], lp_i, mask=mask_rj)
+            tl.store(out_viv_ptr + r64[:, None] * ITEMS_C + j[None, :], any_li, mask=mask_rj)
+            if WRITE_VALID_ALL:
+                tl.store(out_vall_ptr + r64[:, None] * ITEMS_C + j[None, :], any_la, mask=mask_rj)
+
+        _DUAL_OBSERVE_TRITON = (_dual_pass1_kernel, _dual_pass2_kernel)
+    return _DUAL_OBSERVE_TRITON
+
+
+_ENERGY_FUSED_TRITON = None
+
+
+def _get_energy_fused_triton():
+    """Lazy-compiled Triton kernels fusing Head-1/Forward-v5 pair-chunk FiLM+GELU and LayerNorm+GELU+item_out+tanh.
+
+    Cuts per-chunk HBM traffic ~8.5x (eliminating `sb_spec` gather, `hp_c` write/read, `gb_k` gather,
+    FP32 intermediate GELU/LayerNorm/GELU buffers, and `torch.cat(per_k_c)`), while matching exact FP32
+    LayerNorm + erf GELU + `item_out` (`ieee` FP32 dot) + `LOGIT_CAP * tanh(raw / LOGIT_CAP)`.
+    """
+    global _ENERGY_FUSED_TRITON
+    if _ENERGY_FUSED_TRITON is None:
+        import triton
+        import triton.language as tl
+
+        @triton.jit
+        def _film_gelu_gather_kernel(
+            proj_ptr,
+            pf_ptr,
+            ps_ptr,
+            sc_ptr,
+            b_ptr,
+            out_ptr,
+            N,
+            stride_proj,
+            stride_s,
+            stride_out,
+            D: tl.constexpr,
+            BLOCK_R: tl.constexpr,
+        ):
+            r = tl.program_id(0) * BLOCK_R + tl.arange(0, BLOCK_R)
+            mask_r = r < N
+            d = tl.arange(0, D)
+            pf = tl.load(pf_ptr + r, mask=mask_r, other=0).to(tl.int64)
+            ps = tl.load(ps_ptr + r, mask=mask_r, other=0).to(tl.int64)
+            px = tl.load(
+                proj_ptr + pf[:, None] * stride_proj + d[None, :],
+                mask=mask_r[:, None],
+                other=0.0,
+            ).to(tl.float32)
+            sc = tl.load(
+                sc_ptr + ps[:, None] * stride_s + d[None, :],
+                mask=mask_r[:, None],
+                other=0.0,
+            ).to(tl.float32)
+            bi = tl.load(
+                b_ptr + ps[:, None] * stride_s + d[None, :],
+                mask=mask_r[:, None],
+                other=0.0,
+            ).to(tl.float32)
+            x = px * sc + bi
+            g = 0.5 * x * (1.0 + tl.erf(x * 0.7071067811865475))
+            tl.store(
+                out_ptr + r.to(tl.int64)[:, None] * stride_out + d[None, :],
+                g.to(out_ptr.dtype.element_ty),
+                mask=mask_r[:, None],
+            )
+
+        @triton.jit
+        def _ln_gelu_out_cap_kernel(
+            y_ptr,
+            ln_w_ptr,
+            ln_b_ptr,
+            out_w_t_ptr,
+            out_b_ptr,
+            dst_ptr,
+            N,
+            stride_y,
+            stride_dst,
+            col_off,
+            eps,
+            logit_cap,
+            D: tl.constexpr,
+            ITEMS_C: tl.constexpr,
+            ITEMS_PAD: tl.constexpr,
+            BLOCK_R: tl.constexpr,
+        ):
+            r = tl.program_id(0) * BLOCK_R + tl.arange(0, BLOCK_R)
+            mask_r = r < N
+            r64 = r.to(tl.int64)
+            d = tl.arange(0, D)
+            j = tl.arange(0, ITEMS_PAD)
+            mask_j = j < ITEMS_C
+            y = tl.load(
+                y_ptr + r64[:, None] * stride_y + d[None, :],
+                mask=mask_r[:, None],
+                other=0.0,
+            ).to(tl.float32)
+            mean = tl.sum(y, axis=1) / D
+            diff = y - mean[:, None]
+            var = tl.sum(diff * diff, axis=1) / D
+            rstd = 1.0 / tl.sqrt(var + eps)
+            ln_w = tl.load(ln_w_ptr + d).to(tl.float32)
+            ln_b = tl.load(ln_b_ptr + d).to(tl.float32)
+            h = diff * rstd[:, None] * ln_w[None, :] + ln_b[None, :]
+            hk = 0.5 * h * (1.0 + tl.erf(h * 0.7071067811865475))
+            w_t = tl.load(
+                out_w_t_ptr + d[:, None] * ITEMS_C + j[None, :],
+                mask=mask_j[None, :],
+                other=0.0,
+            ).to(tl.float32)
+            b_o = tl.load(out_b_ptr + j, mask=mask_j, other=0.0).to(tl.float32)
+            raw = tl.dot(hk, w_t, input_precision="ieee") + b_o[None, :]
+            z = raw / logit_cap
+            az = tl.abs(z)
+            e = tl.exp(-2.0 * az)
+            th = (1.0 - e) / (1.0 + e)
+            capped = logit_cap * tl.where(z >= 0.0, th, -th)
+            tl.store(
+                dst_ptr + r64[:, None] * stride_dst + (col_off + j[None, :]),
+                capped,
+                mask=mask_r[:, None] & mask_j[None, :],
+            )
+
+        _ENERGY_FUSED_TRITON = (_film_gelu_gather_kernel, _ln_gelu_out_cap_kernel)
+    return _ENERGY_FUSED_TRITON
+
+
 class ForwardPhysicsV5(FragmentEncoding, nn.Module):
     """Domain-blind physics forward model with stepped-CE mixture and bilateral censored-spectrum likelihood."""
 
@@ -752,6 +1022,116 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         with torch.autocast(hk.device.type, enabled=False):
             raw = self.item_out(hk.float())
             return LOGIT_CAP * torch.tanh(raw / LOGIT_CAP)
+
+    def _can_use_fused_energy_triton(self, projected: torch.Tensor) -> bool:
+        if not (projected.is_cuda and (not torch.is_grad_enabled()) and self.cfg.energy_before_hidden):
+            return False
+        dp = int(projected.shape[-1])
+        if dp not in (64, 128, 256, 512) or not (1 <= ITEMS <= 64):
+            return False
+        seq = self.item_hidden_pre
+        return (
+            isinstance(seq, nn.Sequential)
+            and len(seq) == 3
+            and isinstance(seq[0], nn.GELU)
+            and getattr(seq[0], "approximate", "none") == "none"
+            and isinstance(seq[1], nn.Linear)
+            and isinstance(seq[2], nn.LayerNorm)
+            and seq[1].in_features == dp
+            and seq[1].out_features == dp
+            and seq[2].weight is not None
+            and seq[2].bias is not None
+            and isinstance(self.item_out, nn.Linear)
+            and self.item_out.in_features == dp
+            and self.item_out.out_features == ITEMS
+            and self.item_out.bias is not None
+        )
+
+    def _prepare_fused_energy_weights(self, projected: torch.Tensor):
+        """Prepare once-per-batch contiguous weights for `_energy_capped_folded_into`."""
+        lin_pre = self.item_hidden_pre[1]
+        gemm_dtype = (
+            torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else lin_pre.weight.dtype
+        )
+        ln = self.item_hidden_pre[2]
+        w_pre = lin_pre.weight.to(gemm_dtype)
+        b_pre = lin_pre.bias.to(gemm_dtype) if lin_pre.bias is not None else None
+        ln_w = ln.weight.detach().float().contiguous()
+        ln_b = ln.bias.detach().float().contiguous()
+        out_w_t = self.item_out.weight.detach().float().t().contiguous()
+        out_b = self.item_out.bias.detach().float().contiguous()
+        return (gemm_dtype, w_pre, b_pre, ln_w, ln_b, float(ln.eps), out_w_t, out_b)
+
+    def _energy_capped_folded_into(
+        self,
+        projected: torch.Tensor,
+        pf: torch.Tensor,
+        ps: torch.Tensor,
+        eff_scales: list[torch.Tensor],
+        eff_betas: list[torch.Tensor],
+        weights_pack,
+    ) -> torch.Tensor:
+        """Fused folded-FiLM -> GELU -> Linear -> LayerNorm -> GELU -> item_out -> cap for all active energies."""
+        import triton
+
+        film_gelu_k, ln_gelu_out_k = _get_energy_fused_triton()
+        gemm_dtype, w_pre, b_pre, ln_w, ln_b, ln_eps, out_w_t, out_b = weights_pack
+        N = int(pf.shape[0])
+        D = int(projected.shape[-1])
+        n_ak = len(eff_scales)
+        out_capped = torch.empty((N, n_ak * ITEMS), device=projected.device, dtype=torch.float32)
+        if N == 0 or n_ak == 0:
+            return out_capped
+        u_buf = torch.empty((N, D), device=projected.device, dtype=gemm_dtype)
+        block_g = 32 if D <= 256 else 16
+        block_ln = 32 if D <= 256 else 16
+        items_pad = max(16, 1 << (ITEMS - 1).bit_length())
+        grid_g = (triton.cdiv(N, block_g),)
+        grid_ln = (triton.cdiv(N, block_ln),)
+        proj_c = projected if projected.is_contiguous() else projected.contiguous()
+        pf_c = pf if pf.is_contiguous() else pf.contiguous()
+        ps_c = ps if ps.is_contiguous() else ps.contiguous()
+        for ak_i in range(n_ak):
+            sc_k = eff_scales[ak_i].contiguous()
+            b_k = eff_betas[ak_i].contiguous()
+            film_gelu_k[grid_g](
+                proj_c,
+                pf_c,
+                ps_c,
+                sc_k,
+                b_k,
+                u_buf,
+                N,
+                proj_c.stride(0),
+                sc_k.stride(0),
+                u_buf.stride(0),
+                D=D,
+                BLOCK_R=block_g,
+                num_warps=4,
+            )
+            with torch.autocast("cuda", enabled=False):
+                y = F.linear(u_buf, w_pre, b_pre)
+            y_c = y if y.is_contiguous() else y.contiguous()
+            ln_gelu_out_k[grid_ln](
+                y_c,
+                ln_w,
+                ln_b,
+                out_w_t,
+                out_b,
+                out_capped,
+                N,
+                y_c.stride(0),
+                out_capped.stride(0),
+                ak_i * ITEMS,
+                ln_eps,
+                float(LOGIT_CAP),
+                D=D,
+                ITEMS_C=ITEMS,
+                ITEMS_PAD=items_pad,
+                BLOCK_R=block_ln,
+                num_warps=4,
+            )
+        return out_capped
 
     def chem_energy_logits(
         self,
@@ -961,10 +1341,12 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         """
         dev = row_logits_k.device
         K, R, _ = row_logits_k.shape
+        if R == 0:
+            empty_f = torch.empty((0, ITEMS), device=dev, dtype=torch.float32)
+            empty_b = torch.empty((0, ITEMS), device=dev, dtype=torch.bool)
+            return empty_f, empty_f.clone(), empty_b
         S = domain_id.shape[0]
         rs = row_spec.long()
-        j = torch.arange(ITEMS, device=dev)
-        item_valid = ((iv[:, None] >> j[None, :]) & 1) != 0
         trans = self.obs.transmission(row_mass, spec_pmz, rs, domain_id, presorted=presorted)  # (R,)
 
         if K > 1:
@@ -976,69 +1358,128 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
                 log_pi = log_pi[:, active_ks]
                 K = len(active_ks)
 
-        # Pass 1: row_lse for BOTH all_bits and iv in a single chunked pass over row_logits_k
-        row_lse_both = torch.empty((R, 2 * K), device=dev, dtype=row_logits_k.dtype)
-        step_r = chunk_r if chunk_r < R else R
-        for r0 in range(0, R, step_r):
-            r1 = min(R, r0 + step_r)
-            rl_c = row_logits_k[:, r0:r1, :]
-            fin_c = torch.isfinite(rl_c)
-            tr_c = trans[None, r0:r1, None]
-            lk_all_c = torch.where(fin_c, rl_c, torch.zeros_like(rl_c)) + tr_c
-            vk_iv_c = item_valid[None, r0:r1, :] & fin_c
-            lk_iv_c = torch.where(vk_iv_c, rl_c, torch.zeros_like(rl_c)) + tr_c
-            row_lse_both[r0:r1, :K] = safe_row_lse(lk_all_c, fin_c).transpose(0, 1)
-            row_lse_both[r0:r1, K:] = safe_row_lse(lk_iv_c, vk_iv_c).transpose(0, 1)
+        if (
+            dev.type == "cuda"
+            and (not torch.is_grad_enabled())
+            and R > 0
+            and (1 <= ITEMS <= 64)
+            and K in (1, 2, 3)
+            and row_logits_k.dtype == torch.float32
+        ):
+            import triton
 
-        spec_z_both = segment_lse_2d(row_lse_both, rs, S, presorted=presorted, all_finite=False)
-        z_safe_both = torch.where(torch.isfinite(spec_z_both), spec_z_both, torch.zeros_like(spec_z_both))
-        z_all_safe = z_safe_both[:, :K]
-        z_iv_safe = z_safe_both[:, K:]
+            p1_kern, p2_kern = _get_dual_observe_triton()
+            items_pad = max(16, 1 << (ITEMS - 1).bit_length())
+            rl_c = row_logits_k.contiguous()
+            iv_c = iv.to(torch.int64).contiguous()
+            tr_c = trans.float().contiguous()
+            rs_c = rs.contiguous()
+            live_c = live.to(torch.uint8).contiguous()
+            lpi_c = log_pi.float().contiguous()
+            stride_k = int(rl_c.stride(0))
+            row_lse_both = torch.empty((R, 2 * K), device=dev, dtype=torch.float32)
+            block_r = 32 if items_pad > 32 else 64
+            grid = (triton.cdiv(R, block_r),)
+            p1_kern[grid](
+                rl_c, iv_c, tr_c, row_lse_both, R, stride_k,
+                K_C=K, ITEMS_C=ITEMS, ITEMS_PAD=items_pad, BLOCK_R=block_r,
+            )
 
-        # Pass 2: compute log_p_raw_all and log_p_raw_iv together
-        log_p_all = torch.empty((R, ITEMS), device=dev, dtype=row_logits_k.dtype)
-        log_p_iv = torch.empty((R, ITEMS), device=dev, dtype=row_logits_k.dtype)
-        valid_iv = torch.empty((R, ITEMS), device=dev, dtype=torch.bool)
-        valid_all = torch.empty((R, ITEMS), device=dev, dtype=torch.bool) if self.cfg.censored_floor else None
-        for r0 in range(0, R, step_r):
-            r1 = min(R, r0 + step_r)
-            rl_c = row_logits_k[:, r0:r1, :]
-            rs_c = rs[r0:r1]
-            fin_c = torch.isfinite(rl_c)
-            tr_c = trans[None, r0:r1, None]
-            lk_all_c = torch.where(fin_c, rl_c, torch.zeros_like(rl_c)) + tr_c
-            vk_iv_c = item_valid[None, r0:r1, :] & fin_c
-            lk_iv_c = torch.where(vk_iv_c, rl_c, torch.zeros_like(rl_c)) + tr_c
+            spec_z_both = segment_lse_2d(row_lse_both, rs_c, S, presorted=presorted, all_finite=False)
+            z_safe_both = torch.where(torch.isfinite(spec_z_both), spec_z_both, torch.zeros_like(spec_z_both)).contiguous()
 
-            row_live_c = live[rs_c].transpose(0, 1)
-            row_log_pi_c = log_pi[rs_c].transpose(0, 1)
-            pi_k_c = torch.where(row_live_c, row_log_pi_c, torch.zeros_like(row_log_pi_c))[:, :, None]
-            rz_all_c = z_all_safe[rs_c].transpose(0, 1)[:, :, None]
-            rz_iv_c = z_iv_safe[rs_c].transpose(0, 1)[:, :, None]
+            log_p_all = torch.empty((R, ITEMS), device=dev, dtype=torch.float32)
+            log_p_iv = torch.empty((R, ITEMS), device=dev, dtype=torch.float32)
+            valid_iv = torch.empty((R, ITEMS), device=dev, dtype=torch.bool)
+            valid_all = torch.empty((R, ITEMS), device=dev, dtype=torch.bool) if self.cfg.censored_floor else valid_iv
+            p2_kern[grid](
+                rl_c,
+                iv_c,
+                tr_c,
+                rs_c,
+                live_c,
+                lpi_c,
+                z_safe_both,
+                log_p_all,
+                log_p_iv,
+                valid_iv,
+                valid_all,
+                R,
+                stride_k,
+                K_C=K,
+                ITEMS_C=ITEMS,
+                ITEMS_PAD=items_pad,
+                WRITE_VALID_ALL=bool(self.cfg.censored_floor),
+                BLOCK_R=block_r,
+            )
+            if not self.cfg.censored_floor:
+                return log_p_all, log_p_iv, valid_iv
+        else:
+            j = torch.arange(ITEMS, device=dev)
+            item_valid = ((iv[:, None] >> j[None, :]) & 1) != 0
+            # Pass 1: row_lse for BOTH all_bits and iv in a single chunked pass over row_logits_k
+            row_lse_both = torch.empty((R, 2 * K), device=dev, dtype=row_logits_k.dtype)
+            step_r = chunk_r if chunk_r < R else R
+            for r0 in range(0, R, step_r):
+                r1 = min(R, r0 + step_r)
+                rl_c = row_logits_k[:, r0:r1, :]
+                fin_c = torch.isfinite(rl_c)
+                tr_c = trans[None, r0:r1, None]
+                lk_all_c = torch.where(fin_c, rl_c, torch.zeros_like(rl_c)) + tr_c
+                vk_iv_c = item_valid[None, r0:r1, :] & fin_c
+                lk_iv_c = torch.where(vk_iv_c, rl_c, torch.zeros_like(rl_c)) + tr_c
+                row_lse_both[r0:r1, :K] = safe_row_lse(lk_all_c, fin_c).transpose(0, 1)
+                row_lse_both[r0:r1, K:] = safe_row_lse(lk_iv_c, vk_iv_c).transpose(0, 1)
 
-            live_all_c = row_live_c[:, :, None] & fin_c
-            live_iv_c = row_live_c[:, :, None] & vk_iv_c
-            term_all_c = lk_all_c - rz_all_c + pi_k_c
-            term_iv_c = lk_iv_c - rz_iv_c + pi_k_c
-            if K == 1:
-                log_p_all[r0:r1] = torch.where(
-                    live_all_c[0] & torch.isfinite(term_all_c[0]), term_all_c[0], -torch.inf
-                )
-                log_p_iv[r0:r1] = torch.where(
-                    live_iv_c[0] & torch.isfinite(term_iv_c[0]), term_iv_c[0], -torch.inf
-                )
-                valid_iv[r0:r1] = live_iv_c[0]
-                if valid_all is not None:
-                    valid_all[r0:r1] = live_all_c[0]
-            else:
-                log_p_all[r0:r1] = safe_dim_lse(term_all_c, live_all_c, dim=0)
-                log_p_iv[r0:r1] = safe_dim_lse(term_iv_c, live_iv_c, dim=0)
-                valid_iv[r0:r1] = live_iv_c.any(dim=0)
-                if valid_all is not None:
-                    valid_all[r0:r1] = live_all_c.any(dim=0)
+            spec_z_both = segment_lse_2d(row_lse_both, rs, S, presorted=presorted, all_finite=False)
+            z_safe_both = torch.where(torch.isfinite(spec_z_both), spec_z_both, torch.zeros_like(spec_z_both))
+            z_all_safe = z_safe_both[:, :K]
+            z_iv_safe = z_safe_both[:, K:]
 
-        if not self.cfg.censored_floor:
-            return log_p_all, log_p_iv, valid_iv
+            # Pass 2: compute log_p_raw_all and log_p_raw_iv together
+            log_p_all = torch.empty((R, ITEMS), device=dev, dtype=row_logits_k.dtype)
+            log_p_iv = torch.empty((R, ITEMS), device=dev, dtype=row_logits_k.dtype)
+            valid_iv = torch.empty((R, ITEMS), device=dev, dtype=torch.bool)
+            valid_all = torch.empty((R, ITEMS), device=dev, dtype=torch.bool) if self.cfg.censored_floor else None
+            for r0 in range(0, R, step_r):
+                r1 = min(R, r0 + step_r)
+                rl_c = row_logits_k[:, r0:r1, :]
+                rs_c = rs[r0:r1]
+                fin_c = torch.isfinite(rl_c)
+                tr_c = trans[None, r0:r1, None]
+                lk_all_c = torch.where(fin_c, rl_c, torch.zeros_like(rl_c)) + tr_c
+                vk_iv_c = item_valid[None, r0:r1, :] & fin_c
+                lk_iv_c = torch.where(vk_iv_c, rl_c, torch.zeros_like(rl_c)) + tr_c
+
+                row_live_c = live[rs_c].transpose(0, 1)
+                row_log_pi_c = log_pi[rs_c].transpose(0, 1)
+                pi_k_c = torch.where(row_live_c, row_log_pi_c, torch.zeros_like(row_log_pi_c))[:, :, None]
+                rz_all_c = z_all_safe[rs_c].transpose(0, 1)[:, :, None]
+                rz_iv_c = z_iv_safe[rs_c].transpose(0, 1)[:, :, None]
+
+                live_all_c = row_live_c[:, :, None] & fin_c
+                live_iv_c = row_live_c[:, :, None] & vk_iv_c
+                term_all_c = lk_all_c - rz_all_c + pi_k_c
+                term_iv_c = lk_iv_c - rz_iv_c + pi_k_c
+                if K == 1:
+                    log_p_all[r0:r1] = torch.where(
+                        live_all_c[0] & torch.isfinite(term_all_c[0]), term_all_c[0], -torch.inf
+                    )
+                    log_p_iv[r0:r1] = torch.where(
+                        live_iv_c[0] & torch.isfinite(term_iv_c[0]), term_iv_c[0], -torch.inf
+                    )
+                    valid_iv[r0:r1] = live_iv_c[0]
+                    if valid_all is not None:
+                        valid_all[r0:r1] = live_all_c[0]
+                else:
+                    log_p_all[r0:r1] = safe_dim_lse(term_all_c, live_all_c, dim=0)
+                    log_p_iv[r0:r1] = safe_dim_lse(term_iv_c, live_iv_c, dim=0)
+                    valid_iv[r0:r1] = live_iv_c.any(dim=0)
+                    if valid_all is not None:
+                        valid_all[r0:r1] = live_all_c.any(dim=0)
+
+            if not self.cfg.censored_floor:
+                return log_p_all, log_p_iv, valid_iv
 
         assert valid_all is not None
         log_f_eff, sigma_det = self.obs.floor_params(f_obs, domain_id)

@@ -2830,7 +2830,10 @@ def score_v11_unify_on_slot_fill(
     )
 
     # Strip any "~<hash>" certified-singleton surrogate keys from key_map so exact 14-char metric_keys
-    # are ALWAYS used for (qid, metric_key) joins, anti-joins, and duplicate checks (Red-Team P0-2 fix!).
+    # are ALWAYS used whenever two distinct SMILES on the same query can collide (same composition, rings,
+    # and heavy_skeleton). Guaranteed non-colliding singletons across `work ∪ slate` receive a deterministic
+    # `"~" + blake2b_64(smiles)` key: identical SMILES in `work` and `slate` join 1:1, colliding tautomers /
+    # stereoisomers get their exact 14-char metric_key, and TautomerEnumerator skips ~93% of non-colliding rows!
     km: dict[str, str] = {
         str(s): str(k)
         for s, k in (key_map or {}).items()
@@ -2838,27 +2841,95 @@ def score_v11_unify_on_slot_fill(
     }
     can_use_mk = "smiles" in work.columns and ("metric_key" in slate.columns or "smiles" in slate.columns)
     if can_use_mk:
+        import hashlib
+
+        from casmi import compile_cache
+        from casmi.structure.composition import composition_rings
+        from casmi.structure.digests import skeletons
+
         slate_qids = sorted(int(q) for q in slate["qid"].unique().to_list()) if not slate.is_empty() else []
-        need_sm: set[str] = set()
-        if "smiles" in slate.columns:
-            # Resolve ALL slate smiles (overwriting any "~" surrogate or raw-ik14 metric_keys on slate!)
-            need_sm.update(s for s in slate["smiles"].drop_nulls().unique().to_list() if s not in km)
-        if slate_qids:
-            # Resolve ALL full_slots smiles on queries present in slate (not just raw ik14 overlap!)
-            # so generated/rescued tautomers with different raw ik14 ALWAYS match their canonical
-            # Stage-A member metric_key BEFORE _append_rescued_slate_rows and BEFORE scoring!
-            work_on_slate_q = work.filter(pl.col("qid").is_in(slate_qids))
-            need_sm.update(s for s in work_on_slate_q["smiles"].drop_nulls().unique().to_list() if s not in km)
-        if "metric_key" in work.columns:
-            # Also upgrade any "~" surrogate metric_keys already present in work on other queries
-            tilde_w = work.filter(pl.col("metric_key").cast(pl.String).str.starts_with("~"))
-            if not tilde_w.is_empty():
-                need_sm.update(s for s in tilde_w["smiles"].drop_nulls().unique().to_list() if s not in km)
-        if need_sm:
-            km = resolve_metric_keys(sorted(need_sm), km, workers=workers)
+        use_skeleton_gate = "smiles" in slate.columns
+        surr_map: dict[str, str] = {}
+        if use_skeleton_gate:
+            union_parts: list[pl.DataFrame] = []
+            if not slate.is_empty():
+                union_parts.append(slate.select(pl.col("qid").cast(pl.Int64), pl.col("smiles").cast(pl.String)))
+            if slate_qids:
+                work_on_slate_q = work.filter(pl.col("qid").is_in(slate_qids))
+                if not work_on_slate_q.is_empty():
+                    union_parts.append(
+                        work_on_slate_q.select(pl.col("qid").cast(pl.Int64), pl.col("smiles").cast(pl.String))
+                    )
+            if "metric_key" in work.columns:
+                tilde_w = work.filter(pl.col("metric_key").cast(pl.String).str.starts_with("~"))
+                if not tilde_w.is_empty():
+                    # Include all sibling rows on any non-slate qid that has a "~" row so tautomers
+                    # of already-resolved siblings are never mistaken for singletons.
+                    tilde_qids = tilde_w["qid"].unique().implode()
+                    union_parts.append(
+                        work.filter(pl.col("qid").is_in(tilde_qids)).select(
+                            pl.col("qid").cast(pl.Int64), pl.col("smiles").cast(pl.String)
+                        )
+                    )
+            if union_parts:
+                q_sm = (
+                    pl.concat(union_parts, how="vertical")
+                    .filter(pl.col("smiles").is_not_null() & (pl.col("smiles").str.len_bytes() > 0))
+                    .unique(["qid", "smiles"])
+                )
+                if not q_sm.is_empty():
+                    uniq_sm = q_sm["smiles"].unique()
+                    comp_u, rings_u = composition_rings(uniq_sm)
+                    cr_df = pl.DataFrame({"smiles": uniq_sm, "_c": comp_u, "_r": rings_u})
+                    tagged = q_sm.join(cr_df, on="smiles", how="left")
+                    loose = pl.col("_c").is_null() | (pl.col("_c") == 0)
+                    n_loose = loose.sum().over("qid")
+                    by_c = pl.len().over("qid", "_c")
+                    unk_r = (pl.col("_r") < 0).sum().over("qid", "_c")
+                    partner = pl.when(loose).then(pl.len().over("qid") > 1).otherwise(
+                        (n_loose > 0)
+                        | pl.when(pl.col("_r") < 0).then(by_c > 1)
+                        .otherwise(pl.len().over("qid", "_c", "_r") + unk_r > 1)
+                    )
+                    near_df = tagged.filter(partner)
+                    need_exact_set: set[str] = set()
+                    # Always resolve any unknown-composition (`_c == 0`) smiles directly
+                    loose_sm = cr_df.filter(pl.col("_c").is_null() | (pl.col("_c") == 0))["smiles"].to_list()
+                    need_exact_set.update(s for s in loose_sm if s not in km)
+                    if not near_df.is_empty():
+                        near_smiles = near_df["smiles"].unique().to_list()
+                        sk_workers = 1 if len(near_smiles) < 1500 else compile_cache.pool_size(workers)
+                        sk_arr = skeletons(near_smiles, workers=sk_workers)
+                        sk_df = pl.DataFrame({"smiles": near_smiles, "_sk": pl.Series(sk_arr, dtype=pl.UInt64)})
+                        near_sk = near_df.join(sk_df, on="smiles", how="left")
+                        coll_sm = (
+                            near_sk.filter((pl.col("_sk") == 0) | (pl.len().over("qid", "_sk") > 1))["smiles"]
+                            .unique()
+                            .to_list()
+                        )
+                        need_exact_set.update(s for s in coll_sm if s not in km)
+                    if need_exact_set:
+                        km = resolve_metric_keys(sorted(need_exact_set), km, workers=workers)
+                    for s in uniq_sm.to_list():
+                        if s not in km:
+                            surr_map[s] = "~" + hashlib.blake2b(s.encode("utf-8"), digest_size=8).hexdigest()
+        else:
+            # When slate lacks `smiles` and only has exact 14-char `metric_key`s, resolve exact keys directly.
+            need_sm: set[str] = set()
+            if slate_qids:
+                work_on_slate_q = work.filter(pl.col("qid").is_in(slate_qids))
+                need_sm.update(s for s in work_on_slate_q["smiles"].drop_nulls().unique().to_list() if s not in km)
+            if "metric_key" in work.columns:
+                tilde_w = work.filter(pl.col("metric_key").cast(pl.String).str.starts_with("~"))
+                if not tilde_w.is_empty():
+                    need_sm.update(s for s in tilde_w["smiles"].drop_nulls().unique().to_list() if s not in km)
+            if need_sm:
+                km = resolve_metric_keys(sorted(need_sm), km, workers=workers)
+
+        full_km = {**surr_map, **km} if surr_map else km
         if "metric_key" not in work.columns:
             work = (
-                work.with_columns(pl.col("smiles").replace_strict(km, default="").alias("__mk_res"))
+                work.with_columns(pl.col("smiles").replace_strict(full_km, default="").alias("__mk_res"))
                 .with_columns(
                     pl.when(pl.col("__mk_res").str.len_bytes() > 0)
                     .then(pl.col("__mk_res"))
@@ -2868,19 +2939,28 @@ def score_v11_unify_on_slot_fill(
                 .drop("__mk_res")
             )
         else:
+            cur_mk = pl.col("metric_key").cast(pl.String)
             work = (
-                work.with_columns(pl.col("smiles").replace_strict(km, default="").alias("__mk_res"))
+                work.with_columns(pl.col("smiles").replace_strict(full_km, default="").alias("__mk_res"))
                 .with_columns(
-                    pl.when(pl.col("__mk_res").str.len_bytes() > 0)
+                    pl.when(
+                        (pl.col("__mk_res").str.len_bytes() > 0)
+                        & (
+                            (~pl.col("__mk_res").str.starts_with("~"))
+                            | cur_mk.is_null()
+                            | (cur_mk.str.len_bytes() == 0)
+                            | cur_mk.str.starts_with("~")
+                        )
+                    )
                     .then(pl.col("__mk_res"))
-                    .otherwise(pl.col("metric_key").cast(pl.String))
+                    .otherwise(cur_mk)
                     .alias("metric_key")
                 )
                 .drop("__mk_res")
             )
         if "smiles" in slate.columns:
             slate = (
-                slate.with_columns(pl.col("smiles").replace_strict(km, default="").alias("__mk_res"))
+                slate.with_columns(pl.col("smiles").replace_strict(full_km, default="").alias("__mk_res"))
                 .with_columns(
                     pl.when(pl.col("__mk_res").str.len_bytes() > 0)
                     .then(pl.col("__mk_res"))

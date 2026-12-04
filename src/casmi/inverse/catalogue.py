@@ -28,7 +28,7 @@ STORE_KINDS = {"fp": KINDS[FP], "molgraph": KINDS[GRAPH]}  # and by `casmi.struc
 # Morgan r2/2048 bit records (`chem.morgan_cache`) ship as no shard: a catalogue row's record is the on-bits of its
 # packed fingerprint in the isomer store (`plan_morgan`, which `casmi.cache.CSRCache.rows` asks for that store).
 MORGAN = "morgan2-2048"
-ISOMERS = ROOT / "data/e2s/isomers"  # `generate.guided.ISOMERS`, named without importing guided's stack
+ISOMERS = Path(os.environ["CASMI_ISOMERS_DIR"]) if os.environ.get("CASMI_ISOMERS_DIR") else ROOT / "data/e2s/isomers"  # `generate.guided.ISOMERS`, named without importing guided's stack
 ISOMER_FILES = ("fp.npy", "db_to_row.npy")
 # Kaggle's input mount (the kernel writer's `INPUT`): the isomer store is never read from it.
 INPUT_MOUNT = Path(os.environ.get("CASMI_INPUT") or "/kaggle/input").resolve()

@@ -202,6 +202,197 @@ def encode_molgraph_from_mol(mol: Chem.Mol | None) -> np.ndarray:
     return np.frombuffer(out, dtype=np.uint8)
 
 
+def _fused_identities_rdkit_chunk(
+    task: tuple[list[str], np.ndarray],
+) -> tuple[list[tuple[str | None, str | None, float | None]], dict[str, tuple[dict, dict]]]:
+    """Compute `(ik14[-SNon], formula, mono)` AND any requested `(fp, molgraph, morgan2)` from ONE RDKit parse.
+
+    `mask` bitflags: 1 = fp, 2 = molgraph, 4 = morgan2 (identity is always computed for every SMILES in `task`).
+    Uses `options="-SNon"` for `MolToInchiKey` (block-1 connectivity `[:14]` is invariant to stereo; verified 0/50k diffs).
+    100% torch-free and numba-free.
+    """
+    from rdkit.Chem.Descriptors import ExactMolWt
+    from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+    RDLogger.DisableLog("rdApp.*")
+    smiles, mask = task
+    need_fp = bool((mask & 1).any())
+    need_mg = bool((mask & 2).any())
+    need_m2 = bool((mask & 4).any())
+    idents: list[tuple[str | None, str | None, float | None]] = []
+    fp_idx: list[np.ndarray] = []
+    fp_val: list[np.ndarray] = []
+    fp_len: list[int] = []
+    mg_parts: list[np.ndarray] = []
+    mg_len: list[int] = []
+    m2_parts: list[np.ndarray] = []
+    m2_len: list[int] = []
+    for s, bits in zip(smiles, mask.tolist(), strict=True):
+        mol = Chem.MolFromSmiles(s) if s is not None else None
+        if mol is None:
+            idents.append((None, None, None))
+        else:
+            try:
+                key = Chem.MolToInchiKey(mol, options="-SNon")
+            except (ValueError, RuntimeError):
+                key = ""
+            idents.append(((key[:14] if key else None), CalcMolFormula(mol), ExactMolWt(mol)))
+        if bits & 1:
+            fi, fv = fingerprint_sparse_from_mol(mol)
+            fp_idx.append(fi)
+            fp_val.append(fv)
+            fp_len.append(len(fi))
+        if bits & 2:
+            rec = encode_molgraph_from_mol(mol)
+            mg_parts.append(rec)
+            mg_len.append(len(rec))
+        if bits & 4:
+            mb = morgan2_bits_from_mol(mol)
+            m2_parts.append(mb)
+            m2_len.append(len(mb))
+    out: dict[str, tuple[dict, dict]] = {}
+    if need_fp:
+        out["fp"] = (
+            {
+                "idx": np.concatenate(fp_idx) if fp_idx else np.zeros(0, np.uint16),
+                "val": np.concatenate(fp_val) if fp_val else np.zeros(0, np.uint8),
+            },
+            {"off": np.asarray(fp_len, dtype=np.int64)},
+        )
+    if need_mg:
+        out["mg"] = (
+            {"idx": np.concatenate(mg_parts) if mg_parts else np.zeros(0, np.uint8)},
+            {"off": np.asarray(mg_len, dtype=np.int64)},
+        )
+    if need_m2:
+        out["m2"] = (
+            {"idx": np.concatenate(m2_parts) if m2_parts else np.zeros(0, np.uint16)},
+            {"off": np.asarray(m2_len, dtype=np.int64)},
+        )
+    return idents, out
+
+
+def identities_and_featurise(
+    smiles: list[str],
+    workers: int = 4,
+    *,
+    identity_cache: Path | None = None,
+    chunk: int = 2048,
+    commit_rows: int = 1 << 20,
+    featurise_novel: bool = True,
+) -> pl.DataFrame:
+    """Compute `(smiles, ik14, formula, mono)` into `identity_cache` AND simultaneously populate `fp_cache`,
+    `graph_cache`, and `morgan_cache` for uncatalogued novel SMILES from ONE `Chem.MolFromSmiles` parse!
+
+    Eliminates ~1.33M redundant RDKit SMILES parses between `generate()`/`guided_products()` and `stage1_fast`.
+    Bit-exact with `cached_values(IDENTITY_CACHE, ...) + prepopulate_stage1_caches(...)`.
+    """
+    import time
+
+    workers = max(1, min(workers, len(os.sched_getaffinity(0))))
+    id_root = identity_cache if identity_cache is not None else (_cache.CACHE / "identities")
+    schema = {"smiles": pl.String, "ik14": pl.String, "formula": pl.String, "mono": pl.Float64}
+    want_df = pl.DataFrame({"smiles": smiles}, schema={"smiles": pl.String}).drop_nulls().unique()
+    if want_df.is_empty():
+        return pl.DataFrame(schema=schema)
+
+    id_root.mkdir(parents=True, exist_ok=True)
+    if hasattr(_cache, "_lookup"):
+        found = _cache._lookup(id_root, schema, "smiles", want_df["smiles"])
+    else:
+        parts = sorted(id_root.glob("*.parquet"))
+        found = (
+            pl.scan_parquet(parts)
+            .filter(pl.col("smiles").is_in(want_df["smiles"].implode()))
+            .select(list(schema))
+            .cast(schema)
+            .unique("smiles", keep="first", maintain_order=True)
+            .collect()
+            if parts
+            else pl.DataFrame(schema=schema)
+        )
+    todo = sorted(want_df.join(found.select("smiles"), on="smiles", how="anti")["smiles"].to_list())
+    if not todo:
+        return found
+
+    if not featurise_novel:
+        tasks = [(todo[s : s + chunk], np.zeros(min(chunk, len(todo) - s), np.uint8)) for s in range(0, len(todo), chunk)]
+        rk_w = min(workers, len(tasks))
+        rows = [r for idents, _ in _imap_tasks(_fused_identities_rdkit_chunk, tasks, rk_w if rk_w > 1 else 0, "identities") for r in idents]
+        new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema=schema, orient="row")
+        _cache.write_part(new, id_root / f"{time.time_ns():020d}.parquet")
+        return pl.concat([found, new])
+
+    from casmi.molgraph import graph_cache
+
+    fc = FingerprintCache(_cache.CACHE / f"fp_morgan{FP_MORGAN_RADIUS}-{FP_MORGAN}_ap{FP_PAIR}_tt{FP_TORSION}", None)
+    gc_store = graph_cache()
+    mc = morgan_cache()
+
+    wait_fn = getattr(_cache, "wait_inverse_catalogue", None)
+    cat_root = wait_fn() if wait_fn is not None else (
+        Path(os.environ["CASMI_INVERSE_CATALOGUE"]) if os.environ.get("CASMI_INVERSE_CATALOGUE") else None
+    )
+
+    todo_series = pl.Series("smiles", todo, dtype=pl.String)
+    with ExitStack() as stack:
+        w_fp = stack.enter_context(fc.stream_writer(workers, commit_rows))
+        w_mg = stack.enter_context(gc_store.stream_writer(workers, commit_rows))
+        w_m2 = stack.enter_context(mc.stream_writer(workers, commit_rows))
+
+        found_fp = set(fc.found(todo_series)["smiles"].to_list())
+        found_mg = set(gc_store.found(todo_series)["smiles"].to_list())
+        found_m2 = set(mc.found(todo_series)["smiles"].to_list())
+
+        cat_rows = np.full(len(todo), -1, np.int64)
+        if cat_root is not None:
+            cat_rows, _ = _catalogue_lookup_all(cat_root, todo)
+
+        # Only compute fp/molgraph/morgan2 via RDKit for uncatalogued (`cat_rows < 0`) misses not already cached!
+        masks = np.zeros(len(todo), dtype=np.uint8)
+        for i, s in enumerate(todo):
+            if cat_rows[i] >= 0:
+                continue
+            b = 0
+            if s not in found_fp:
+                b |= 1
+            if s not in found_mg:
+                b |= 2
+            if s not in found_m2:
+                b |= 4
+            masks[i] = b
+
+        tasks = [(todo[s : s + chunk], masks[s : s + chunk]) for s in range(0, len(todo), chunk)]
+        rk_workers = min(workers, len(tasks))
+        ident_rows: list[tuple[str | None, str | None, float | None]] = []
+        for start, (idents, res) in zip(
+            range(0, len(todo), chunk),
+            _imap_tasks(
+                _fused_identities_rdkit_chunk,
+                tasks,
+                rk_workers if rk_workers > 1 else 0,
+                "identities_featurise",
+            ),
+            strict=True,
+        ):
+            ident_rows.extend(idents)
+            part_smi = todo[start : start + chunk]
+            part_m = masks[start : start + chunk]
+            if "fp" in res:
+                sub = [s for s, b in zip(part_smi, part_m.tolist(), strict=True) if b & 1]
+                w_fp(sub, *res["fp"])
+            if "mg" in res:
+                sub = [s for s, b in zip(part_smi, part_m.tolist(), strict=True) if b & 2]
+                w_mg(sub, *res["mg"])
+            if "m2" in res:
+                sub = [s for s, b in zip(part_smi, part_m.tolist(), strict=True) if b & 4]
+                w_m2(sub, *res["m2"])
+
+    new = pl.DataFrame([(k, *r) for k, r in zip(todo, ident_rows, strict=True)], schema=schema, orient="row")
+    _cache.write_part(new, id_root / f"{time.time_ns():020d}.parquet")
+    return pl.concat([found, new])
+
+
 def _fused_rdkit_chunk(task: tuple[list[str], np.ndarray]) -> dict[str, tuple[dict, dict]]:
     """Compute any combination of `(fp, molgraph, morgan2)` from ONE `Chem.MolFromSmiles` parse per SMILES.
 

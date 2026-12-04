@@ -1880,6 +1880,46 @@ class GrammarFreeNLChannel(nn.Module):
         return dx_gf.to(out_dtype), gf_ll_bag
 
 
+def _presorted_pair_chunks(
+    pair_row: torch.Tensor, eff_n: int, pair_chunk: int
+) -> list[tuple[int, int, int, int]]:
+    """Compute row-aligned `(p0, p1, r_lo, r_hi)` slices over non-decreasing `pair_row[:eff_n]`."""
+    if eff_n <= 0:
+        return []
+    pr_eff = pair_row[:eff_n]
+    if eff_n <= pair_chunk:
+        idx_t = torch.tensor([0, eff_n - 1], device=pair_row.device, dtype=torch.long)
+        r0, r1 = pr_eff[idx_t].tolist()
+        if int(r1) < int(r0):
+            raise ValueError("presorted=True requires non-decreasing pair_row")
+        return [(0, eff_n, int(r0), int(r1))]
+    cands = torch.arange(pair_chunk - 1, eff_n - 1, pair_chunk, device=pair_row.device, dtype=torch.long)
+    raw_ends = torch.searchsorted(pr_eff, pr_eff[cands], right=True).tolist()
+    bounds = [0]
+    prev = 0
+    for e in raw_ends:
+        ei = int(e)
+        if ei > prev and ei < eff_n:
+            bounds.append(ei)
+            prev = ei
+    bounds.append(eff_n)
+    idx_lo = bounds[:-1]
+    idx_hi = [b - 1 for b in bounds[1:]]
+    idx_t = torch.tensor(idx_lo + idx_hi, device=pair_row.device, dtype=torch.long)
+    r_vals = pr_eff[idx_t].tolist()
+    n_c = len(idx_lo)
+    chunks: list[tuple[int, int, int, int]] = []
+    prev_hi = -1
+    for i in range(n_c):
+        r_lo = int(r_vals[i])
+        r_hi = int(r_vals[n_c + i])
+        if r_hi < r_lo or (i > 0 and r_lo <= prev_hi):
+            raise ValueError("presorted=True requires non-decreasing pair_row")
+        chunks.append((bounds[i], bounds[i + 1], r_lo, r_hi))
+        prev_hi = r_hi
+    return chunks
+
+
 class SpecUni(nn.Module):
     """SpecUni v1: One unified 27.8M-param domain-free MS/MS identification model."""
 
@@ -2766,53 +2806,60 @@ class SpecUni(nn.Module):
                     else:
                         slot_max_logit = torch.full((SL,), -torch.inf, dtype=torch.float32, device=dev)
                 n_ak = len(active_ks)
+                use_fused_e = n_ak > 0 and fwd._can_use_fused_energy_triton(projected)
+                if use_fused_e:
+                    eff_scales = [(scale_base * scale_e[:, k]).float().contiguous() for k in active_ks]
+                    eff_betas = [(beta_base * scale_e[:, k] + beta_e[:, k]).float().contiguous() for k in active_ks]
+                    fused_w_pack = fwd._prepare_fused_energy_weights(projected)
+                else:
+                    eff_scales, eff_betas, fused_w_pack = [], [], None
                 if eff_n > 0 and n_ak > 0:
-                    bounds = [0]
-                    p = 0
-                    pr_eff = pair_row[:eff_n]
-                    while p < eff_n:
-                        p_end = min(p + pair_chunk, eff_n)
-                        if p_end < eff_n:
-                            p_end = int(torch.searchsorted(pr_eff, pr_eff[p_end - 1], right=True).item())
-                        if p_end <= p:
-                            raise ValueError("presorted=True requires non-decreasing pair_row")
-                        bounds.append(p_end)
-                        p = p_end
-                    for p0, p1 in zip(bounds[:-1], bounds[1:], strict=True):
+                    chunks = _presorted_pair_chunks(pair_row, eff_n, pair_chunk)
+                    live_ak = live[:, active_ks].contiguous() if row_emb_precomputed is not None else None
+                    lpi_ak = (
+                        torch.where(live_ak, log_pi[:, active_ks], torch.zeros_like(log_pi[:, active_ks])).contiguous()
+                        if live_ak is not None
+                        else None
+                    )
+                    for p0, p1, r_lo, r_hi in chunks:
                         ps_c = pair_spec[p0:p1]
                         pf_c = pair_frag_idx[p0:p1]
                         pr_c = pair_row[p0:p1]
-                        r_lo = int(pr_c[0].item())
-                        r_hi = int(pr_c[-1].item())
                         r_span = r_hi - r_lo + 1
-                        px_c = gather(projected, pf_c)
-                        sb_c = gather(sb_spec, ps_c, presorted=True)
-                        sc_c, b_c = sb_c.chunk(2, dim=-1)
-                        hp_c = px_c * sc_c + b_c
-                        hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
-                        per_k_c = [
-                            fwd._energy_capped(hi_c, scale_e[:, k], beta_e[:, k], ps_c, scale_precomputed=True)
-                            for k in active_ks
-                        ]
+                        if use_fused_e:
+                            capped_c = fwd._energy_capped_folded_into(
+                                projected, pf_c, ps_c, eff_scales, eff_betas, fused_w_pack
+                            )
+                        else:
+                            px_c = gather(projected, pf_c)
+                            sb_c = gather(sb_spec, ps_c, presorted=True)
+                            sc_c, b_c = sb_c.chunk(2, dim=-1)
+                            hp_c = px_c * sc_c + b_c
+                            hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
+                            per_k_c = [
+                                fwd._energy_capped(hi_c, scale_e[:, k], beta_e[:, k], ps_c, scale_precomputed=True)
+                                for k in active_ks
+                            ]
+                            with torch.autocast(dev.type, enabled=False):
+                                capped_c = per_k_c[0] if n_ak == 1 else torch.cat(per_k_c, dim=-1)
                         with torch.autocast(dev.type, enabled=False):
-                            capped_c = per_k_c[0] if n_ak == 1 else torch.cat(per_k_c, dim=-1)
+                            pr_rel = pr_c - r_lo
                             if row_emb_precomputed is not None and frag_emb_chunk is not None and item_valid_r is not None:
-                                live_c = live[ps_c][:, active_ks]
-                                lpi_c = log_pi[ps_c][:, active_ks]
+                                assert live_ak is not None and lpi_ak is not None
+                                live_c = live_ak[ps_c]
+                                lpi_c = lpi_ak[ps_c]
                                 iv_c = item_valid_r[pr_c]
                                 real_c = (pr_c < R - 1) & spec_valid_b[ps_c]
                                 mask_c = live_c[:, :, None] & iv_c[:, None, :] & real_c[:, None, None]
-                                sc_pair_c = capped_c.detach().float().view(-1, n_ak, ITEMS) + torch.where(
-                                    live_c, lpi_c, torch.zeros_like(lpi_c)
-                                )[:, :, None]
+                                sc_pair_c = capped_c.detach().float().view(-1, n_ak, ITEMS) + lpi_c[:, :, None]
                                 pair_sc_c = sc_pair_c.masked_fill(~mask_c, -torch.inf).amax(dim=(1, 2))
                                 pair_ok_c = real_c & pair_sc_c.isfinite()
                                 pair_w_c = _seg_softmax(
-                                    pair_sc_c.clamp(-30.0, 30.0), pr_c - r_lo, r_span, pair_ok_c, presorted=True
+                                    pair_sc_c.clamp(-30.0, 30.0), pr_rel, r_span, pair_ok_c, presorted=True
                                 )
                                 row_emb_precomputed[r_lo : r_hi + 1] = _seg_sum(
                                     pair_w_c[:, None].to(frag_emb_chunk.dtype) * frag_emb_chunk[pf_c],
-                                    pr_c - r_lo,
+                                    pr_rel,
                                     r_span,
                                     presorted=True,
                                 )
@@ -2821,7 +2868,7 @@ class SpecUni(nn.Module):
                                     0, pf_c, capped_c.detach().float().amax(dim=-1), reduce="amax", include_self=True
                                 )
                             pooled_c = segment_lse_2d(
-                                capped_c, pr_c - r_lo, r_span, presorted=True, all_finite=True
+                                capped_c, pr_rel, r_span, presorted=True, all_finite=True
                             )
                             if n_ak == K_E:
                                 row_logits_k[:, r_lo : r_hi + 1, :] = pooled_c.view(r_span, K_E, ITEMS).permute(1, 0, 2)
@@ -2832,16 +2879,22 @@ class SpecUni(nn.Module):
                 if can_compress_pad and n_ak > 0:
                     ps_p = pair_spec[n_real : n_real + 1]
                     pf_p = pair_frag_idx[n_real : n_real + 1]
-                    px_p = gather(projected, pf_p)
-                    sc_p, b_p = gather(sb_spec, ps_p, presorted=True).chunk(2, dim=-1)
-                    hp_p = px_p * sc_p + b_p
-                    hi_p = hp_p if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_p)
-                    per_k_p = [
-                        fwd._energy_capped(hi_p, scale_e[:, k], beta_e[:, k], ps_p, scale_precomputed=True)
-                        for k in active_ks
-                    ]
+                    if use_fused_e:
+                        capped_p = fwd._energy_capped_folded_into(
+                            projected, pf_p, ps_p, eff_scales, eff_betas, fused_w_pack
+                        )
+                    else:
+                        px_p = gather(projected, pf_p)
+                        sc_p, b_p = gather(sb_spec, ps_p, presorted=True).chunk(2, dim=-1)
+                        hp_p = px_p * sc_p + b_p
+                        hi_p = hp_p if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_p)
+                        per_k_p = [
+                            fwd._energy_capped(hi_p, scale_e[:, k], beta_e[:, k], ps_p, scale_precomputed=True)
+                            for k in active_ks
+                        ]
+                        with torch.autocast(dev.type, enabled=False):
+                            capped_p = per_k_p[0] if n_ak == 1 else torch.cat(per_k_p, dim=-1)
                     with torch.autocast(dev.type, enabled=False):
-                        capped_p = per_k_p[0] if n_ak == 1 else torch.cat(per_k_p, dim=-1)
                         if slot_max_logit is not None:
                             slot_max_logit.scatter_reduce_(
                                 0, pf_p, capped_p.detach().float().amax(dim=-1), reduce="amax", include_self=True
@@ -3519,11 +3572,11 @@ class SpecUni(nn.Module):
         ll_views: list[torch.Tensor] = [bilateral_ll_0.float()]
         bu_views: list[torch.Tensor] | None = [bilat_unm_0.float()] if bilat_unm_0 is not None else None
 
-        # Pre-compute aligned chunk bounds ONCE across all CE grid views
+        # Pre-compute aligned chunk bounds ONCE across all CE grid views (at most 1 D2H sync)
         can_compress_pad = False
         n_real = n_pairs
         n_pad = 0
-        bounds: list[int] | None = None
+        chunks_tta: list[tuple[int, int, int, int]] | None = None
         if presorted:
             n_real = int(torch.searchsorted(pair_row, R - 1, right=False).item())
             n_pad = n_pairs - n_real
@@ -3539,17 +3592,11 @@ class SpecUni(nn.Module):
                 )
             )
             eff_n = n_real if can_compress_pad else n_pairs
-            bounds = [0]
-            p = 0
-            pr_eff = pair_row[:eff_n]
-            while p < eff_n:
-                p_end = min(p + pair_chunk, eff_n)
-                if p_end < eff_n:
-                    p_end = int(torch.searchsorted(pr_eff, pr_eff[p_end - 1], right=True).item())
-                if p_end <= p:
-                    raise ValueError("presorted=True requires non-decreasing pair_row")
-                bounds.append(p_end)
-                p = p_end
+            chunks_tta = _presorted_pair_chunks(pair_row, eff_n, pair_chunk)
+
+        use_fused_e = fwd._can_use_fused_energy_triton(projected)
+        fused_w_pack = fwd._prepare_fused_energy_weights(projected) if use_fused_e else None
+        sb_scale_base, sb_beta_base = sb_spec.chunk(2, dim=-1)
 
         for e_val in ce_grid:
             ce_v = indexed["ce"].clone()
@@ -3569,24 +3616,35 @@ class SpecUni(nn.Module):
 
             row_logits_k_v = torch.full((K_E, R, ITEMS), -torch.inf, dtype=torch.float32, device=dev)
             n_ak = len(active_ks)
-            if bounds is not None and n_ak > 0:
-                for p0, p1 in zip(bounds[:-1], bounds[1:], strict=True):
+            if chunks_tta is not None and n_ak > 0:
+                if use_fused_e:
+                    eff_scales_v = [(sb_scale_base * scale_e_v[:, k]).float().contiguous() for k in active_ks]
+                    eff_betas_v = [
+                        (sb_beta_base * scale_e_v[:, k] + beta_e_v[:, k]).float().contiguous() for k in active_ks
+                    ]
+                else:
+                    eff_scales_v, eff_betas_v = [], []
+                for p0, p1, r_lo, r_hi in chunks_tta:
                     ps_c = pair_spec[p0:p1]
                     pf_c = pair_frag_idx[p0:p1]
                     pr_c = pair_row[p0:p1]
-                    r_lo = int(pr_c[0].item())
-                    r_hi = int(pr_c[-1].item())
                     r_span = r_hi - r_lo + 1
-                    px_c = gather(projected, pf_c)
-                    sc_c, b_c = gather(sb_spec, ps_c, presorted=True).chunk(2, dim=-1)
-                    hp_c = px_c * sc_c + b_c
-                    hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
-                    per_k_c = [
-                        fwd._energy_capped(hi_c, scale_e_v[:, k], beta_e_v[:, k], ps_c, scale_precomputed=True)
-                        for k in active_ks
-                    ]
+                    if use_fused_e:
+                        capped_c = fwd._energy_capped_folded_into(
+                            projected, pf_c, ps_c, eff_scales_v, eff_betas_v, fused_w_pack
+                        )
+                    else:
+                        px_c = gather(projected, pf_c)
+                        sc_c, b_c = gather(sb_spec, ps_c, presorted=True).chunk(2, dim=-1)
+                        hp_c = px_c * sc_c + b_c
+                        hi_c = hp_c if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_c)
+                        per_k_c = [
+                            fwd._energy_capped(hi_c, scale_e_v[:, k], beta_e_v[:, k], ps_c, scale_precomputed=True)
+                            for k in active_ks
+                        ]
+                        with torch.autocast(dev.type, enabled=False):
+                            capped_c = per_k_c[0] if n_ak == 1 else torch.cat(per_k_c, dim=-1)
                     with torch.autocast(dev.type, enabled=False):
-                        capped_c = per_k_c[0] if n_ak == 1 else torch.cat(per_k_c, dim=-1)
                         pooled_c = segment_lse_2d(capped_c, pr_c - r_lo, r_span, presorted=True, all_finite=True)
                         pooled_v = pooled_c.view(r_span, n_ak, ITEMS).permute(1, 0, 2)
                         for ak_i, k in enumerate(active_ks):
@@ -3594,16 +3652,22 @@ class SpecUni(nn.Module):
                 if can_compress_pad:
                     ps_p = pair_spec[n_real : n_real + 1]
                     pf_p = pair_frag_idx[n_real : n_real + 1]
-                    px_p = gather(projected, pf_p)
-                    sc_p, b_p = gather(sb_spec, ps_p, presorted=True).chunk(2, dim=-1)
-                    hp_p = px_p * sc_p + b_p
-                    hi_p = hp_p if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_p)
-                    per_k_p = [
-                        fwd._energy_capped(hi_p, scale_e_v[:, k], beta_e_v[:, k], ps_p, scale_precomputed=True)
-                        for k in active_ks
-                    ]
+                    if use_fused_e:
+                        capped_p = fwd._energy_capped_folded_into(
+                            projected, pf_p, ps_p, eff_scales_v, eff_betas_v, fused_w_pack
+                        )
+                    else:
+                        px_p = gather(projected, pf_p)
+                        sc_p, b_p = gather(sb_spec, ps_p, presorted=True).chunk(2, dim=-1)
+                        hp_p = px_p * sc_p + b_p
+                        hi_p = hp_p if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(hp_p)
+                        per_k_p = [
+                            fwd._energy_capped(hi_p, scale_e_v[:, k], beta_e_v[:, k], ps_p, scale_precomputed=True)
+                            for k in active_ks
+                        ]
+                        with torch.autocast(dev.type, enabled=False):
+                            capped_p = per_k_p[0] if n_ak == 1 else torch.cat(per_k_p, dim=-1)
                     with torch.autocast(dev.type, enabled=False):
-                        capped_p = per_k_p[0] if n_ak == 1 else torch.cat(per_k_p, dim=-1)
                         pad_lse = capped_p.view(n_ak, ITEMS) + math.log(float(n_pad))
                         for ak_i, k in enumerate(active_ks):
                             row_logits_k_v[k, R - 1, :] = pad_lse[ak_i]

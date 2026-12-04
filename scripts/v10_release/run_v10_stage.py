@@ -198,6 +198,7 @@ def write_submission_from_top25(
     *,
     fallback_csv: Path | None = None,
     workers: int = 1,
+    commit_subset_queries: int = 0,
 ) -> dict:
     """Write exact Kaggle `submission.csv` from `top25` (`qid`, `smiles: List[String]`).
 
@@ -205,6 +206,11 @@ def write_submission_from_top25(
     column maps cleanly via row index. Any molecule_id absent from `top25` (e.g. unreadable /
     0-peak / 0-candidate query) falls back to sanitized `fallback_csv` (deduped & capped to
     `<= 25` valid RDKit SMILES) if provided, else `FALLBACK_SMILES`.
+
+    When `commit_subset_queries > 0` (non-rerun Kaggle fast-commit mode), distinguishes live
+    commit-subset queries (`mid in qid_to_mid.values()`) from the padded remainder rows so
+    `verify_release_invariants` can enforce strict 0-fallback Tier-1 invariants on every live query
+    while keeping a valid full-row `submission.csv`.
     """
     from casmi.queries import read_queries
 
@@ -213,6 +219,7 @@ def write_submission_from_top25(
         pl.col("molecule_id").cast(pl.String),
     )
     qid_to_mid = dict(q_meta.iter_rows())
+    live_mids = set(qid_to_mid.values())
 
     mid_to_smiles: dict[str, str] = {}
     for qid, sm_list in top25.select("qid", "smiles").iter_rows():
@@ -241,28 +248,56 @@ def write_submission_from_top25(
     fb_map = _sanitize_fallback_rows(raw_fb_map, needed_fb_ids, workers=workers) if needed_fb_ids else {}
 
     out_csv.parent.mkdir(parents=True, exist_ok=True)
+    subset_active = int(commit_subset_queries) > 0
     n_v10 = 0
     n_fb = 0
     n_const = 0
+    n_live_v10 = 0
+    n_live_fb = 0
+    n_live_const = 0
+    n_pad = 0
     with out_csv.open("w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["molecule_id", "smiles"])
         for mid in sample_ids:
+            is_live = (not subset_active) or (mid in live_mids)
             if mid in mid_to_smiles:
                 w.writerow([mid, mid_to_smiles[mid]])
                 n_v10 += 1
+                if is_live:
+                    n_live_v10 += 1
             elif mid in fb_map:
                 w.writerow([mid, fb_map[mid]])
                 n_fb += 1
+                if is_live:
+                    n_live_fb += 1
+                else:
+                    n_pad += 1
             else:
                 w.writerow([mid, FALLBACK_SMILES])
                 n_const += 1
-    return {
+                if is_live:
+                    n_live_const += 1
+                else:
+                    n_pad += 1
+    out_stats = {
         "total_rows": len(sample_ids),
         "v10_rows": n_v10,
         "stage_a_fallback_rows": n_fb,
         "const_fallback_rows": n_const,
     }
+    if subset_active:
+        n_live_total = sum(1 for mid in sample_ids if mid in live_mids)
+        out_stats.update(
+            {
+                "live_queries": n_live_total,
+                "live_v10_rows": n_live_v10,
+                "live_stage_a_fallback_rows": n_live_fb,
+                "live_const_fallback_rows": n_live_const,
+                "commit_subset_pad_rows": n_pad,
+            }
+        )
+    return out_stats
 
 
 def _pack_query_spectra_for_v10(
@@ -1141,6 +1176,12 @@ def main() -> None:
     ap.add_argument("--specgen-v4-k-written-empty-db", type=int, default=48)
     ap.add_argument("--specgen-v4-split-mode", choices=("iso", "expand", "top1_only"), default="iso")
     ap.add_argument("--specgen-v4-keep-legacy-ungated", action="store_true")
+    ap.add_argument(
+        "--commit-subset-queries",
+        type=int,
+        default=0,
+        help="Non-rerun fast-commit live molecule count (>0 emits commit_subset telemetry and tracks live vs padded rows).",
+    )
     ap.add_argument("--qids-json", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--preselected-slate-parquet", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--packed-spectra-dir", type=Path, default=None, help=argparse.SUPPRESS)
@@ -1293,7 +1334,7 @@ def main() -> None:
             slots_df = slots_df.join(r_meta, on=["qid", "ik14"], how="left", validate="m:1")
     # Compute true molecular formula from SMILES for any rows (esp. written C3 hypotheses) lacking formula!
     if "smiles" in slots_df.columns:
-        slots_df = _fill_missing_formulas_by_smiles(slots_df)
+        slots_df = _fill_missing_formulas_by_smiles(slots_df, workers=workers)
 
     # Pack query spectra once (shared read-only across all GPU shards)
     spectra_dir = args.work / "packed_spectra"
@@ -1633,8 +1674,20 @@ def main() -> None:
         out_csv,
         fallback_csv=args.fallback_csv,
         workers=workers,
+        commit_subset_queries=int(args.commit_subset_queries),
     )
     sub_info = verify_submission_csv(out_csv, args.sample, workers=workers)
+
+    commit_subset_info = (
+        {
+            "active": True,
+            "requested_molecules": int(args.commit_subset_queries),
+            "live_queries": int(write_stats["live_queries"]),
+            "pad_rows": int(write_stats["commit_subset_pad_rows"]),
+        }
+        if int(args.commit_subset_queries) > 0
+        else {"active": False, "requested_molecules": 0, "live_queries": int(write_stats["total_rows"]), "pad_rows": 0}
+    )
 
     stage_receipt = {
         "format": "casmi-v10-stage-v1",
@@ -1645,6 +1698,7 @@ def main() -> None:
         "orthogonal_physics": cfg.orthogonal_physics.to_dict(),
         "formula_head": fh_tel,
         "specgen_v4": specgen_tel,
+        "commit_subset": commit_subset_info,
         "devices": devs,
         "write_stats": write_stats,
         "decision": decision_diag,

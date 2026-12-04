@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import queue
 import shutil
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -25,7 +28,7 @@ KINDS = {FP: ("fp", "idx", "val"), GRAPH: ("graph", "idx")}
 # Morgan r2/2048 bit records (`chem.morgan_cache`) ship as no shard: a catalogue row's record is the on-bits of its
 # packed fingerprint in the isomer store (`plan_morgan`).
 MORGAN = "morgan2-2048"
-ISOMERS = ROOT / "data/e2s/isomers"  # `generate.guided.ISOMERS`, named without importing guided's stack
+ISOMERS = Path(os.environ["CASMI_ISOMERS_DIR"]) if os.environ.get("CASMI_ISOMERS_DIR") else ROOT / "data/e2s/isomers"  # `generate.guided.ISOMERS`, named without importing guided's stack
 ISOMER_FILES = ("fp.npy", "db_to_row.npy")
 # Kaggle's input mount (the kernel writer's `INPUT`): the isomer store is never read from it.
 INPUT_MOUNT = Path(os.environ.get("CASMI_INPUT") or "/kaggle/input").resolve()
@@ -352,23 +355,91 @@ def coalesced(ranges: list[tuple[int, int]], gap: int) -> list[tuple[int, int]]:
 
 
 def _copy_ranges(source: Path, destination: Path, ranges: list[tuple[int, int]], request: int, gap: int) -> int:
-    """Copies byte ranges of `source` into a file of its size at `destination` (the rest left a hole), on one thread
-    in offset order, `coalesced` by `gap`, in reads of at most `request` bytes; returns the bytes copied. With no
-    ranges `source` is not opened."""
+    """Copies byte ranges of `source` into a file of its size at `destination` (the rest left a hole), on one
+    sequential reader thread in offset order (`coalesced` by `gap`, in reads of at most `request` bytes) overlapped
+    with a local writer thread via a 2-slot buffer pool; returns the bytes copied. With no ranges `source` is not opened."""
     size = source.stat().st_size
     reads = coalesced(ranges, gap)
     dst = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     src = os.open(source, os.O_RDONLY) if reads else -1
     try:
         os.ftruncate(dst, size)
-        buffer = memoryview(bytearray(min(request, size) or 1)) if reads else None
+        if not reads:
+            return 0
+        buf_size = min(request, size) or 1
+        # Small single-piece copies stay synchronous without thread overhead.
+        total_span = sum(stop - start for start, stop in reads)
+        if total_span <= buf_size:
+            buffer = memoryview(bytearray(buf_size))
+            copied = 0
+            for start, stop in reads:
+                for a in range(start, stop, request):
+                    piece = buffer[: min(stop, a + request) - a]
+                    _pread(src, piece, a)
+                    os.pwrite(dst, piece, a)
+                    copied += len(piece)
+            return copied
+
+        # Strictly ONE sequential reader thread on `src` (preserves gcsfuse single-stream invariant)
+        # overlapped with local `os.pwrite` on the caller thread using a 2-slot preallocated buffer pool.
+        free_bufs: queue.Queue[bytearray] = queue.Queue(maxsize=2)
+        filled: queue.Queue[tuple[int, bytearray, int] | None] = queue.Queue(maxsize=3)
+        for _ in range(2):
+            free_bufs.put(bytearray(buf_size))
+        abort = threading.Event()
+        err: list[BaseException] = []
+
+        def _reader() -> None:
+            try:
+                for start, stop in reads:
+                    for a in range(start, stop, request):
+                        if abort.is_set():
+                            return
+                        n = min(stop, a + request) - a
+                        buf = free_bufs.get()
+                        if abort.is_set():
+                            return
+                        _pread(src, memoryview(buf)[:n], a)
+                        filled.put((a, buf, n))
+            except BaseException as exc:  # noqa: BLE001
+                err.append(exc)
+            finally:
+                while True:
+                    try:
+                        filled.put(None, timeout=0.5)
+                        break
+                    except queue.Full:
+                        if abort.is_set():
+                            with contextlib.suppress(queue.Empty):
+                                filled.get_nowait()
+                            continue
+
+        t = threading.Thread(target=_reader, name="mirror-reader", daemon=True)
+        t.start()
         copied = 0
-        for start, stop in reads:
-            for a in range(start, stop, request):
-                piece = buffer[:min(stop, a + request) - a]
-                _pread(src, piece, a)
-                os.pwrite(dst, piece, a)
-                copied += len(piece)
+        try:
+            while True:
+                item = filled.get()
+                if item is None:
+                    break
+                a, buf, n = item
+                os.pwrite(dst, memoryview(buf)[:n], a)
+                copied += n
+                free_bufs.put(buf)
+        except BaseException:
+            abort.set()
+            with contextlib.suppress(queue.Full):
+                free_bufs.put_nowait(bytearray(1))
+            while True:
+                try:
+                    filled.get_nowait()
+                except queue.Empty:
+                    break
+            raise
+        finally:
+            t.join()
+        if err:
+            raise err[0]
         return copied
     finally:
         if src >= 0:

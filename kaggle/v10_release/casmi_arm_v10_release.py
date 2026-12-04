@@ -71,6 +71,7 @@ import glob
 import hashlib
 import json
 import os
+import queue
 import shutil
 import signal
 import subprocess
@@ -265,18 +266,110 @@ class MountLane:
 LANE = MountLane(INPUT)
 
 
-def _copy_streamed(src: Path, dst: Path, *, compute_sha256: bool = False) -> tuple[int, str | None]:
-    """Copy `src` to `dst` in one large-block (`COPY_BLOCK`) sequential stream, optionally hashing SHA-256 inline."""
+def _copy_streamed(src: Path, dst: Path, *, compute_sha256: bool = False, drop_cache: bool = False) -> tuple[int, str | None]:
+    """Copy `src` to `dst` in one large-block (`COPY_BLOCK`) sequential stream, optionally hashing SHA-256 inline.
+
+    For files larger than `COPY_BLOCK` (16 MiB), uses a single sequential reader thread feeding a bounded 3-slot
+    queue to overlap gcsfuse network reads with local disk writes, SHA-256 hashing, and optional page-cache drops
+    while strictly preserving `LANE`'s single-sequential-reader gcsfuse invariant.
+    """
     digest = hashlib.sha256() if compute_sha256 else None
     total = 0
-    with src.open("rb", buffering=0) as i, dst.open("wb", buffering=COPY_BLOCK) as o:
+    try:
+        src_size = src.stat().st_size
+    except OSError:
+        src_size = 0
+
+    if src_size <= COPY_BLOCK and not drop_cache:
+        with src.open("rb", buffering=0) as i, dst.open("wb", buffering=COPY_BLOCK) as o:
+            with contextlib.suppress(OSError, AttributeError):
+                os.posix_fadvise(i.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+            while chunk := i.read(COPY_BLOCK):
+                if digest is not None:
+                    digest.update(chunk)
+                mv = memoryview(chunk)
+                while mv:
+                    written = o.write(mv)
+                    if not written:
+                        raise OSError(f"short write copying {src} -> {dst}")
+                    mv = mv[written:]
+                total += len(chunk)
+        shutil.copymode(src, dst)
+        return total, (digest.hexdigest() if digest is not None else None)
+
+    q: queue.Queue[bytes | None] = queue.Queue(maxsize=3)
+    abort = threading.Event()
+    read_err: list[BaseException] = []
+
+    with src.open("rb", buffering=0) as i, dst.open("wb", buffering=0 if drop_cache else COPY_BLOCK) as o:
         with contextlib.suppress(OSError, AttributeError):
             os.posix_fadvise(i.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
-        while chunk := i.read(COPY_BLOCK):
-            if digest is not None:
-                digest.update(chunk)
-            o.write(chunk)
-            total += len(chunk)
+
+        def _reader() -> None:
+            try:
+                while not abort.is_set():
+                    chunk = i.read(COPY_BLOCK)
+                    if not chunk:
+                        break
+                    while not abort.is_set():
+                        try:
+                            q.put(chunk, timeout=0.5)
+                            break
+                        except queue.Full:
+                            continue
+            except BaseException as exc:  # noqa: BLE001
+                read_err.append(exc)
+            finally:
+                while True:
+                    try:
+                        q.put(None, timeout=0.5)
+                        break
+                    except queue.Full:
+                        if abort.is_set():
+                            with contextlib.suppress(queue.Empty):
+                                q.get_nowait()
+                            continue
+
+        t = threading.Thread(target=_reader, name="stream-copy-reader", daemon=True)
+        t.start()
+        flushed = 0
+        try:
+            while True:
+                chunk = q.get()
+                if chunk is None:
+                    break
+                if digest is not None:
+                    digest.update(chunk)
+                mv = memoryview(chunk)
+                while mv:
+                    written = o.write(mv)
+                    if not written:
+                        raise OSError(f"short write copying {src} -> {dst}")
+                    mv = mv[written:]
+                total += len(chunk)
+                if drop_cache and total - flushed >= 16 * COPY_BLOCK:
+                    os.fdatasync(o.fileno())
+                    with contextlib.suppress(OSError, AttributeError):
+                        os.posix_fadvise(i.fileno(), flushed, total - flushed, os.POSIX_FADV_DONTNEED)
+                        os.posix_fadvise(o.fileno(), flushed, total - flushed, os.POSIX_FADV_DONTNEED)
+                    flushed = total
+            if drop_cache:
+                os.fdatasync(o.fileno())
+                with contextlib.suppress(OSError, AttributeError):
+                    os.posix_fadvise(i.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                    os.posix_fadvise(o.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        except BaseException:
+            abort.set()
+            while True:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+            raise
+        finally:
+            t.join()
+        if read_err:
+            raise read_err[0]
     shutil.copymode(src, dst)
     return total, (digest.hexdigest() if digest is not None else None)
 
@@ -350,6 +443,27 @@ def verify(root: Path, what: str = "writer release", streamed: frozenset[str] = 
             raise ValueError(f"{what}: SHA256 mismatch for {name}")
 
 
+def verify_subset(root: Path, what: str = "bundle", precomputed: dict[str, str] | None = None) -> None:
+    """Verify every file currently localized under `root` against `casmi-release.json` (used for staged startup)."""
+    expected = json.loads((root / "casmi-release.json").read_text())["files"]
+    actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} - {"casmi-release.json", "dataset-metadata.json"}
+    unexpected = sorted(actual - set(expected))
+    if unexpected:
+        raise ValueError(f"{what} mismatch: unexpected={unexpected[:5]}")
+    for name in sorted(actual):
+        receipt = expected[name]
+        dst_f = root / name
+        if "bytes" in receipt and dst_f.stat().st_size != receipt["bytes"]:
+            raise ValueError(f"{what}: size mismatch for {name}: got {dst_f.stat().st_size}, expected {receipt['bytes']}")
+        if precomputed is not None and name in precomputed:
+            obs_sha = precomputed[name]
+        else:
+            with dst_f.open("rb") as stream:
+                obs_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        if obs_sha != receipt["sha256"]:
+            raise ValueError(f"{what}: SHA256 mismatch for {name}")
+
+
 def stamp(what: str) -> None:
     """A log line: the run's clock and the free disk under the tree, where the stages' intermediates land."""
     root = next((p for p in (TREE, *TREE.parents) if p.exists()), TREE.anchor)
@@ -357,18 +471,88 @@ def stamp(what: str) -> None:
     print(f"[{time.monotonic() - START:7.0f}s] [{free:6.1f} GiB free] {what}", flush=True)
 
 
-def commit_subset(header: dict, test: Path, rerun: bool, check: Path | None) -> Path:
-    """The test set this run answers: `test`, or for a reduced commit run (`commit_queries`) the pinned visible
-    placeholder's first molecules, every spectrum of each, written under the tree."""
-    if (spec := header.get("commit_queries")) is None or check is not None:
+def _select_stratified_molecules(table, n_keep: int) -> list[str]:
+    """Deterministically select `n_keep` molecules stratified across (adduct, CE regime, scan count).
+
+    Guarantees that minority adducts (`[M+Na]+`, `[M-H]-`, `[M+CH2O2-H]-`, `[M+NH4]+`, `[M+K]+`, `[M+Cl]-`),
+    Zero-CE / stepped-CE scans, and multi-scan bags are all exercised during fast-commit runs.
+    """
+    mids = table.column("molecule_id").to_pylist()
+    adducts = table.column("adduct").to_pylist() if "adduct" in table.column_names else ["[M+H]+"] * len(mids)
+    ces = table.column("collision_energy_ev").to_pylist() if "collision_energy_ev" in table.column_names else [None] * len(mids)
+
+    per_mol_adducts: dict[str, set[str]] = {}
+    per_mol_zero_ce: dict[str, bool] = {}
+    per_mol_stepped: dict[str, bool] = {}
+    per_mol_scans: dict[str, int] = {}
+    for mid, add, ce_list in zip(mids, adducts, ces, strict=True):
+        if mid is None:
+            continue
+        m = str(mid)
+        per_mol_adducts.setdefault(m, set()).add(str(add or "unknown"))
+        per_mol_scans[m] = per_mol_scans.get(m, 0) + 1
+        vals = [float(x) for x in (ce_list or []) if x is not None and x == x and float(x) > 0.0]
+        if not vals:
+            per_mol_zero_ce[m] = True
+        elif len(vals) > 1:
+            per_mol_stepped[m] = True
+
+    buckets: dict[tuple[int, str, str, str], list[str]] = {}
+    for m in sorted(per_mol_adducts):
+        aset = per_mol_adducts[m]
+        non_mh = sorted(a for a in aset if a != "[M+H]+")
+        primary_add = non_mh[0] if non_mh else "[M+H]+"
+        # Minority adducts first (priority 0), common [M+H]+ after (priority 1)
+        add_prio = 0 if primary_add != "[M+H]+" else 1
+        ce_b = "0_zero" if per_mol_zero_ce.get(m) else ("1_stepped" if per_mol_stepped.get(m) else "2_single")
+        sc_b = "0_multi" if per_mol_scans.get(m, 0) >= 3 else "1_few"
+        buckets.setdefault((add_prio, primary_add, ce_b, sc_b), []).append(m)
+
+    ordered_keys = sorted(buckets.keys())
+    kept: list[str] = []
+    idx_by_key = {k: 0 for k in ordered_keys}
+    while len(kept) < n_keep:
+        progressed = False
+        for k in ordered_keys:
+            i = idx_by_key[k]
+            grp = buckets[k]
+            if i < len(grp):
+                kept.append(grp[i])
+                idx_by_key[k] = i + 1
+                progressed = True
+                if len(kept) >= n_keep:
+                    break
+        if not progressed:
+            break
+    return sorted(kept)
+
+
+def commit_subset(
+    header: dict,
+    test: Path,
+    rerun: bool,
+    check: Path | None,
+    *,
+    v10_header: dict | None = None,
+    info_out: dict | None = None,
+) -> Path:
+    """The test set this run answers: `test`, or for a reduced commit run (`commit_queries`) a pinned visible
+    placeholder subset (stratified across adducts/CEs when `stratified=True`), every spectrum of each, written
+    under the tree. 100% IGNORED whenever `rerun=True` (`KAGGLE_IS_COMPETITION_RERUN` set) or test SHA-256 differs."""
+    spec = (v10_header or {}).get("commit_queries") or header.get("commit_queries")
+    if spec is None or check is not None:
         return test
     if rerun:
         print("commit_queries: scoring rerun, answering the whole test set", flush=True)
         return test
     with test.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != spec["test_sha256"]:
-            print("commit_queries: the test set is not the pinned visible placeholder, answering all of it", flush=True)
-            return test
+        obs_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    if obs_sha != spec["test_sha256"]:
+        print("commit_queries: the test set is not the pinned visible placeholder, answering all of it", flush=True)
+        return test
+    n_target = int(spec["molecules"])
+    if n_target <= 0:
+        return test
     # After the release's wheels are installed, like everything the pipeline imports.
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -376,12 +560,28 @@ def commit_subset(header: dict, test: Path, rerun: bool, check: Path | None) -> 
 
     table = pq.read_table(test)
     molecules = sorted(set(table.column("molecule_id").to_pylist()))
-    kept = molecules[:spec["molecules"]]
+    if n_target >= len(molecules):
+        return test
+    stratified = bool(spec.get("stratified", False))
+    kept = _select_stratified_molecules(table, n_target) if stratified else molecules[:n_target]
     subset = TREE / "commit/test.parquet"
     subset.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(table.filter(pc.is_in(table["molecule_id"], value_set=pa.array(kept))), subset)
-    print(f"commit_queries: commit run answers {len(kept)} of {len(molecules)} visible molecules; "
-          "the rest get the fallback, and the scoring rerun answers the whole test set", flush=True)
+    if info_out is not None:
+        info_out.update(
+            {
+                "active": True,
+                "live_queries": len(kept),
+                "total_molecules": len(molecules),
+                "stratified": stratified,
+                "test_sha256": obs_sha,
+            }
+        )
+    print(
+        f"commit_queries: commit run answers {len(kept)} of {len(molecules)} visible molecules "
+        f"(stratified={stratified}); the rest get the fallback, and the scoring rerun answers the whole test set",
+        flush=True,
+    )
     return subset
 
 
@@ -582,25 +782,11 @@ def unpack(archive: Path, sha256: str, out: Path) -> None:
 
 def copy_hashed(src: Path, dst: Path) -> str:
     """`src` copied to `dst` in one sequential read, hashed as it is read; its SHA-256. Both files' pages are dropped
-    behind the copy (written out first), so a 23 GB copy holds no more than a few hundred MB of page cache from the
-    stages running beside it."""
-    digest = hashlib.sha256()
-    with src.open("rb", buffering=0) as i, dst.open("wb", buffering=0) as o:
-        os.posix_fadvise(i.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
-        done = flushed = 0
-        while chunk := i.read(COPY_BLOCK):
-            digest.update(chunk)
-            o.write(chunk)
-            done += len(chunk)
-            if done - flushed >= 16 * COPY_BLOCK:
-                os.fdatasync(o.fileno())
-                for f in (i, o):
-                    os.posix_fadvise(f.fileno(), flushed, done - flushed, os.POSIX_FADV_DONTNEED)
-                flushed = done
-        os.fdatasync(o.fileno())
-        for f in (i, o):
-            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-    return digest.hexdigest()
+    behind the copy (written out first), overlapped with the next sequential read on a single reader thread so a 23 GB
+    copy holds no more than a few hundred MB of page cache without stalling gcsfuse on `fdatasync`."""
+    _, sha = _copy_streamed(src, dst, compute_sha256=True, drop_cache=True)
+    assert sha is not None
+    return sha
 
 
 # The inverse catalogue's local mirror (`start_mirror`): its spans are the database rows within MIRROR_PPM of a query's
@@ -1102,6 +1288,172 @@ def localize_v7_ortho_engines(
     return pkg_local
 
 
+def _write_ready_marker(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload) + "\n")
+    tmp.replace(path)
+
+
+def _copy_bundle_missing(
+    src_root: Path,
+    dst_root: Path,
+    *,
+    only_prefixes: tuple[str, ...] | None = None,
+    compute_sha256: bool = False,
+    digests_out: dict[str, str] | None = None,
+) -> int:
+    """Copy files from `src_root` into `dst_root` that are not already present, streaming sequentially."""
+    moved = 0
+    for f in sorted(src_root.rglob("*")):
+        rel = f.relative_to(src_root)
+        rel_posix = rel.as_posix()
+        if only_prefixes is not None and not any(rel_posix.startswith(p) for p in only_prefixes):
+            continue
+        dst_f = dst_root / rel
+        if f.is_dir():
+            dst_f.mkdir(parents=True, exist_ok=True)
+            continue
+        if dst_f.is_file():
+            continue
+        dst_f.parent.mkdir(parents=True, exist_ok=True)
+        nbytes, sha = _copy_streamed(f, dst_f, compute_sha256=compute_sha256)
+        moved += nbytes
+        if sha is not None and digests_out is not None:
+            digests_out[rel_posix] = sha
+    return moved
+
+
+def start_stage1_late_assets(
+    raw_assets: Path,
+    raw_overlay: Path,
+    assets: Path,
+    overlay: Path,
+    w1_header: dict,
+    tree: Path,
+    *,
+    after: threading.Thread | None = None,
+) -> tuple[threading.Thread, dict[str, str]]:
+    """Copy deferred Stage-1 assets (`assets/data/corpus/spectra_store` + `overlay/data/analog_reference`, ~5.1 GB)
+    in the background on `LANE` after `after` completes, then symlink & write atomic `CASMI_CORPUS_WAIT`."""
+    marker = tree / "data/.corpus.ready.json"
+    marker.unlink(missing_ok=True)
+
+    def _run() -> None:
+        if after is not None:
+            after.join()
+        ok = False
+        err_msg = ""
+        try:
+            with LANE.held("stage1 late assets (corpus + analog_reference)"):
+                t0 = time.monotonic()
+                moved = _copy_bundle_missing(
+                    raw_assets, assets, only_prefixes=("data/corpus/spectra_store/",)
+                )
+                moved += _copy_bundle_missing(
+                    raw_overlay, overlay, only_prefixes=("data/analog_reference/",)
+                )
+                # Symlink newly localized corpus spectra_store files into TREE/data/corpus/spectra_store
+                store_local = assets / "data/corpus/spectra_store"
+                if store_local.is_dir():
+                    for f in sorted(store_local.rglob("*")):
+                        if not f.is_file():
+                            continue
+                        dst = tree / f.relative_to(assets)
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        dst.unlink(missing_ok=True)
+                        dst.symlink_to(f)
+                mount_entropy_reference(w1_header, overlay, assets, tree)
+                secs = time.monotonic() - t0
+                stamp(
+                    f"stage1 late assets LOADED (corpus + analog_reference): "
+                    f"{moved / 1e9:.2f} GB in {secs:.0f} s ({moved / max(secs, 1e-3) / 1e6:.0f} MB/s)"
+                )
+                ok = True
+        except Exception as error:  # noqa: BLE001
+            err_msg = f"{type(error).__name__}: {error}"
+            stamp(f"stage1 late assets FAILED: {err_msg}")
+        finally:
+            _write_ready_marker(marker, {"ok": ok, "error": err_msg})
+
+    thread = threading.Thread(target=_run, name="stage1-late-assets", daemon=True)
+    thread.start()
+    return thread, {"CASMI_CORPUS_WAIT": str(marker)}
+
+
+def start_stage_b_assets(
+    raw_writer: Path,
+    writer: Path,
+    raw_v10: Path,
+    v10_local: Path,
+    v10_header: dict,
+    v7_marker: Path | None,
+    bundle_digests: dict[str, dict[str, str]],
+    tree: Path,
+    *,
+    after: threading.Thread | None = None,
+) -> tuple[threading.Thread, dict[str, str], dict[str, object]]:
+    """Copy deferred writer weights (~653 MB), full v10-release (~5.3 GB), and minimal package-v7 assets (~230 MB)
+    in the background on `LANE` with inline SHA-256 verification while Stage A runs."""
+    writer_marker = tree / "data/.writer.ready.json"
+    writer_marker.unlink(missing_ok=True)
+    state: dict[str, object] = {"ok": False, "error": None, "pkg_v7_local": None}
+
+    def _run() -> None:
+        if after is not None:
+            after.join()
+        writer_ok = False
+        writer_err = ""
+        try:
+            with LANE.held("stage-b assets (writer + v10-release + package-v7)"):
+                # 1. Writer weights (needed by w1.py writer stage after Stage-2 rerank)
+                t_w = time.monotonic()
+                w_dig = bundle_digests.setdefault("writer", {})
+                w_moved = _copy_bundle_missing(raw_writer, writer, compute_sha256=True, digests_out=w_dig)
+                verify(writer, "writer release", precomputed=w_dig)
+                writer_ok = True
+                _write_ready_marker(writer_marker, {"ok": True, "error": ""})
+                stamp(
+                    f"writer weights LOADED & verified: {w_moved / 1e6:.0f} MB in {time.monotonic() - t_w:.1f}s"
+                )
+
+                # 2. Remaining v10-release bundle (checkpoints, library_open_v2, specembed, src)
+                t_v = time.monotonic()
+                v_dig = bundle_digests.setdefault("v10-release", {})
+                v_moved = _copy_bundle_missing(raw_v10, v10_local, compute_sha256=True, digests_out=v_dig)
+                verify(v10_local, "v10-release bundle", precomputed=v_dig)
+                v_secs = time.monotonic() - t_v
+                stamp(
+                    f"v10-release background LOADED & verified: {v_moved / 1e9:.2f} GB in {v_secs:.0f} s "
+                    f"({v_moved / max(v_secs, 1e-3) / 1e6:.0f} MB/s)"
+                )
+
+                # 3. Minimal package-v7 assets (FormulaHead ±20ppm / legacy ortho only if needed)
+                ortho_cfg = v10_header.get("orthogonal_physics") or {}
+                ortho_enabled = bool(ortho_cfg.get("enabled", False))
+                ortho_needs_v7 = bool(ortho_enabled and ortho_cfg.get("uses_package_v7", True))
+                fh_cfg = v10_header.get("formula_head") or {}
+                fh_enabled = bool(fh_cfg.get("enabled", False))
+                if (ortho_needs_v7 or fh_enabled) and v7_marker is not None:
+                    state["pkg_v7_local"] = localize_v7_ortho_engines(
+                        v7_marker.parent,
+                        include_ortho=ortho_needs_v7,
+                        include_formula_head=fh_enabled,
+                    )
+                state["ok"] = True
+        except Exception as error:  # noqa: BLE001
+            err_s = f"{type(error).__name__}: {error}"
+            state["error"] = error
+            if not writer_ok:
+                writer_err = err_s
+                _write_ready_marker(writer_marker, {"ok": False, "error": writer_err})
+            stamp(f"stage-b background assets FAILED: {err_s}")
+
+    thread = threading.Thread(target=_run, name="stage-b-assets", daemon=True)
+    thread.start()
+    return thread, {"CASMI_WRITER_WAIT": str(writer_marker)}, state
+
+
 def run_v10_release_stage(
     *,
     work: Path,
@@ -1112,13 +1464,28 @@ def run_v10_release_stage(
     rerun: bool,
     v10_local: Path | None = None,
     writer: Path | None = None,
+    pkg_v7_local: Path | None = None,
+    catalogue_env: dict[str, str] | None = None,
+    commit_info: dict | None = None,
+    stage_b_bg: threading.Thread | None = None,
+    stage_b_state: dict[str, object] | None = None,
 ) -> None:
-    """Run Stage B (Pure `v10-Native`: 4x SpecUni + C1PeakFormer v2 + SpecEmbed-ANN v1 Union RAG on library_gnps)."""
+    """Run Stage B (`v10-Native` / `v11-Unify` / `v12` 2xT4 sharded scoring stage)."""
     earlier_fallbacks = [e["stage"] for e in events(ledger) if e.get("event") in ("fell_back", "raised")]
     if earlier_fallbacks:
         stamp(f"v10-release skipped because earlier stage fell back: {earlier_fallbacks}")
         return
     try:
+        if stage_b_bg is not None:
+            if stage_b_bg.is_alive():
+                stamp("v10-release: waiting for background stage-b asset localization...")
+            stage_b_bg.join()
+            if stage_b_state is not None:
+                if stage_b_state.get("error") is not None:
+                    raise RuntimeError(f"Background stage-b localization failed: {stage_b_state['error']}") from stage_b_state["error"]
+                if pkg_v7_local is None and stage_b_state.get("pkg_v7_local") is not None:
+                    pkg_v7_local = stage_b_state["pkg_v7_local"]  # type: ignore[assignment]
+
         if v10_local is None:
             with LANE.held("v10-release localize"):
                 v10_marker = find(V10_RELEASE)
@@ -1139,8 +1506,7 @@ def run_v10_release_stage(
         ortho_needs_v7 = bool(ortho_enabled and ortho_cfg.get("uses_package_v7", True))
         fh_cfg = v10_header.get("formula_head") or {}
         fh_enabled = bool(fh_cfg.get("enabled", False))
-        pkg_v7_local: Path | None = None
-        if ortho_needs_v7 or fh_enabled:
+        if (ortho_needs_v7 or fh_enabled) and pkg_v7_local is None:
             with LANE.held("package-v7 ortho/fh localize"):
                 v7_marker = find(V7_PACKAGE)
                 assert v7_marker is not None
@@ -1149,6 +1515,7 @@ def run_v10_release_stage(
                     include_ortho=ortho_needs_v7,
                     include_formula_head=fh_enabled,
                 )
+        if pkg_v7_local is not None:
             stray_v7 = unlocalized(pkg_v7_local, [str(pkg_v7_local)])
             if stray_v7:
                 raise RuntimeError(f"Fail-fast mount guard tripped for package-v7: {stray_v7[:3]}")
@@ -1309,9 +1676,13 @@ def run_v10_release_stage(
                 cmd.extend(["--specgen-v4-specembed-ckpt", str(v10_local / sg_cfg["specembed_relpath"])])
             if not sg_cfg.get("drop_legacy_written_ungated", True):
                 cmd.append("--specgen-v4-keep-legacy-ungated")
+        if commit_info and commit_info.get("active") and not rerun:
+            cmd.extend(["--commit-subset-queries", str(int(commit_info["live_queries"]))])
 
         env = {
             **os.environ,
+            **(catalogue_env or {}),
+            "CASMI_ISOMERS_DIR": str(TREE / "data/e2s/isomers"),
             "CASMI_SRC": str(v10_src),
             "PYTHONPATH": str(v10_src),
             "CASMI_CACHE_ROOT": str(TREE / "data/cache"),
@@ -1378,26 +1749,70 @@ def main() -> None:
         marked = find(MARKER, required=False) is not None
         isomers_marker = find(ISOMERS, required=False)
         v10_marker = find(V10_RELEASE, required=False)
+        v7_marker = find(V7_PACKAGE, required=False)
         catalogue_attached = find(CATALOGUE_MANIFEST, required=False) is not None
 
+        # Detect whether we can defer ~11.5 GB of late Stage-1 / Stage-B assets onto background LANE
+        # (requires normal pipeline mode + v10-release carrying stage_a_fast/overlay/src/casmi/cache.py).
+        raw_v10 = v10_marker.parent if v10_marker is not None else None
+        can_stage_bg = bool(
+            raw_v10 is not None
+            and check is None
+            and (raw_v10 / "stage_a_fast/overlay/src/casmi/cache.py").is_file()
+            and (token is None or json.loads(token.read_text()).get("stack", "inverse") == "full")
+        )
+
         bundles = {"competition": raw_test.parent, "assets": raw_assets, "overlay": raw_overlay, "writer": raw_writer}
-        if v10_marker is not None:
-            bundles["v10-release"] = v10_marker.parent
+        if raw_v10 is not None:
+            bundles["v10-release"] = raw_v10
         bundle_digests: dict[str, dict[str, str]] = {}
+        only_map: dict[str, tuple[str, ...]] = {"competition": ("test.parquet", "sample_submission.csv")}
+        skip_map: dict[str, tuple[str, ...]] = {}
+        if (raw_overlay / "data/models").exists():
+            skip_map["assets"] = ("data/models/",)
+        if can_stage_bg and raw_v10 is not None:
+            # Copy ONLY ~2.85 GB needed to launch w1.py immediately; defer ~11.5 GB onto background LANE!
+            skip_map["assets"] = (*skip_map.get("assets", ()), "data/corpus/spectra_store/", "src/")
+            skip_map["overlay"] = ("data/analog_reference/",)
+            skip_map["writer"] = ("run/", "aprime/", "f0/")
+            v10_startup_files = ["casmi-v10-release.json", "casmi-release.json"]
+            if (raw_v10 / "stage_a_fast").is_dir():
+                v10_startup_files.extend(
+                    sorted(f.relative_to(raw_v10).as_posix() for f in (raw_v10 / "stage_a_fast").rglob("*") if f.is_file())
+                )
+            only_map["v10-release"] = tuple(v10_startup_files)
+
         local = localize(
             bundles,
-            only={"competition": ("test.parquet", "sample_submission.csv")},
-            skip={"assets": ("data/models/",)} if (raw_overlay / "data/models").exists() else None,
+            only=only_map,
+            skip=skip_map or None,
             hash_bundles=frozenset({"writer", "v10-release"}),
             digests_out=bundle_digests,
         )
         test = local["competition"] / "test.parquet"
         assets, overlay, writer = local["assets"], local["overlay"], local["writer"]
         v10_local = local.get("v10-release")
-        verify(writer, precomputed=bundle_digests.get("writer"))
-        if v10_local is not None:
-            verify(v10_local, "v10-release bundle", precomputed=bundle_digests.get("v10-release"))
+        if can_stage_bg:
+            # `casmi.data.test_set` reads `data/corpus/spectra_store/adducts.txt` (~1 KB) immediately at
+            # startup before `start_stage1_late_assets` copies the large spectra_store payloads.
+            adducts_src = raw_assets / "data/corpus/spectra_store/adducts.txt"
+            if adducts_src.is_file():
+                adducts_dst = assets / "data/corpus/spectra_store/adducts.txt"
+                adducts_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(adducts_src, adducts_dst)
+            verify_subset(writer, "writer release (startup)", precomputed=bundle_digests.get("writer"))
+            if v10_local is not None:
+                verify_subset(v10_local, "v10-release bundle (startup)", precomputed=bundle_digests.get("v10-release"))
+        else:
+            verify(writer, precomputed=bundle_digests.get("writer"))
+            if v10_local is not None:
+                verify(v10_local, "v10-release bundle", precomputed=bundle_digests.get("v10-release"))
         header = json.loads((writer / "casmi-writer.json").read_text())
+        v10_header_startup = (
+            json.loads((v10_local / V10_RELEASE).read_text())
+            if v10_local is not None and (v10_local / V10_RELEASE).is_file()
+            else None
+        )
         wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
         subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
         runtime = install_runtime()
@@ -1407,6 +1822,8 @@ def main() -> None:
         shutil.copytree(overlay / "src", TREE / "src")
         own_models = (overlay / "data/models").exists()
         for root in (assets, overlay):
+            if not (root / "data").is_dir():
+                continue
             for f in (root / "data").rglob("*"):
                 if not f.is_file() or (root == assets and own_models and "models" in f.relative_to(root / "data").parts[:1]):
                     continue
@@ -1456,15 +1873,38 @@ def main() -> None:
     ledger.unlink(missing_ok=True)
     writer_env[LEDGER] = str(ledger)
     isomers = None
+    stage1_bg = None
+    stage_b_bg = None
+    stage_b_state: dict[str, object] | None = None
     try:
-        # The catalogues copy on MountLane beside the early stages: inverse catalogue mirror first (the pipeline
-        # waits for it), then the isomers Morgan2 catalogue (read by analog Morgan2 hook and guided seeds).
-        mirroring, catalogue = start_mirror(catalogue_env, test, TREE)
-        isomers = mount_isomers(TREE, isomers_marker, after=mirroring)
+        # Harden & apply commit_subset BEFORE start_mirror so fast-commit runs only mirror the N active molecules!
         hardened = harden(test, TREE / "hardened/test.parquet")
-        run("casmi.data.test_set", "--src", commit_subset(header, hardened, rerun, check))
+        commit_info: dict = {}
+        effective_test = commit_subset(
+            header, hardened, rerun, check, v10_header=v10_header_startup, info_out=commit_info
+        )
+        # Background LANE chain (strictly one sequential gcsfuse stream at a time):
+        #   1. inverse catalogue mirror (only spans of effective_test!)
+        #   2. deferred Stage-1 assets (corpus/spectra_store + analog_reference) if staged
+        #   3. deferred Stage-B assets (writer weights + v10-release + minimal package-v7) if staged
+        #   4. isomers Morgan2 catalogue (23.6 GB)
+        mirroring, catalogue = start_mirror(catalogue_env, effective_test, TREE)
+        last_bg = mirroring
+        corpus_wait_env: dict[str, str] = {}
+        writer_wait_env: dict[str, str] = {}
+        if can_stage_bg and raw_v10 is not None and v10_local is not None and v10_header_startup is not None:
+            stage1_bg, corpus_wait_env = start_stage1_late_assets(
+                raw_assets, raw_overlay, assets, overlay, w1_header, TREE, after=last_bg
+            )
+            stage_b_bg, writer_wait_env, stage_b_state = start_stage_b_assets(
+                raw_writer, writer, raw_v10, v10_local, v10_header_startup, v7_marker, bundle_digests, TREE, after=stage1_bg
+            )
+            last_bg = stage_b_bg
+        isomers = mount_isomers(TREE, isomers_marker, after=last_bg)
+        run("casmi.data.test_set", "--src", effective_test)
         stamp("test set converted")
-        mount_entropy_reference(w1_header, overlay, assets, TREE)
+        if not can_stage_bg:
+            mount_entropy_reference(w1_header, overlay, assets, TREE)
         can_wait_async = v10_local is not None and (v10_local / "stage_a_fast/overlay/src/casmi/cache.py").is_file()
         if mirroring is not None and not can_wait_async:
             mirroring.join()
@@ -1476,9 +1916,11 @@ def main() -> None:
             "--workers", workers, *([] if probe is None else ["--probe", probe]),
             *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
             "--workers", workers, "--out", out, module=False,
-            extra_env={**catalogue, **domains})
+            extra_env={**catalogue, **corpus_wait_env, **writer_wait_env, **domains})
         if mirroring is not None and mirroring.is_alive():
             mirroring.join()
+        if stage1_bg is not None and stage1_bg.is_alive():
+            stage1_bg.join()
         stamp("fsi-fix base stage complete; starting v10-release stage")
         run_v10_release_stage(
             work=work,
@@ -1489,6 +1931,10 @@ def main() -> None:
             rerun=rerun,
             v10_local=v10_local,
             writer=writer,
+            catalogue_env=catalogue,
+            commit_info=commit_info or None,
+            stage_b_bg=stage_b_bg,
+            stage_b_state=stage_b_state,
         )
     except Exception as error:  # noqa: BLE001 - whatever raised, the last level written is the answer
         reached = [e["stage"] for e in events(ledger) if e.get("event") == "reached"]

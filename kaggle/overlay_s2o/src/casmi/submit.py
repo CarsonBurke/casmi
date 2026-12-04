@@ -278,7 +278,8 @@ def score_part() -> None:
 
 
 def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore,
-                      work: Path, workers: int) -> pl.DataFrame:
+                      work: Path, workers: int,
+                      while_running: Callable[[], None] | None = None) -> pl.DataFrame:
     """`score_candidates` of `cands` (qid, ik14, smiles, formula; sorted by qid), split (`query_parts`) across the
     GPUs (`INVERSE_DEVICES` parts, round robin over them), each part a process of its own (`score_part`) on one GPU
     with its own model and a share of `workers` (and of Inductor's compile workers); rows in `cands`' order. A
@@ -291,6 +292,11 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
     part outlived its kill on (on Kaggle a T4 alone scores it in v7's time). The molecule caches are filled first,
     here and on every CPU, so the parts only read them. A pool under `SPLIT_ROWS`, fewer than two parts, or no GPU
     to split over is scored here, as v7 did.
+
+    When `while_running` is provided and the split path launches multi-GPU subprocesses, `while_running()` executes
+    on the main thread while the GPU parts are running (overlapping independent CPU stages such as library/analog
+    features at 0.0 ULP parity). Any exception raised by `while_running()` terminates the child parts cleanly and
+    propagates rather than falling back to unsplit GPU scoring.
 
     The parts die with the thread that starts them (PR_SET_PDEATHSIG follows the parent thread), so this runs on
     a thread that outlives them: submit's main thread."""
@@ -315,6 +321,7 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
     gpus: list[str] = []
     failed: list[str] = []
     survivors: set[str] = set()  # GPUs a part still runs on after its kill and the wait for it
+    cb_error: list[BaseException] = []
 
     def split() -> pl.DataFrame | None:
         """The pool scored in parts, or None when it is not split or a part failed (then `failed` says why)."""
@@ -336,7 +343,7 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
         print(f"inverse scores: parts of {[p.height for p in parts]} candidates on GPUs {devices}", flush=True)
         if torch.cuda.is_initialized():  # an earlier stage's (the GPU forest's): its cached blocks go to the parts
             torch.cuda.empty_cache()
-        share = str(max(1, workers // len(parts)))
+        share = "1" if (while_running is not None and workers <= 4) else str(max(1, workers // len(parts)))
         work.mkdir(parents=True, exist_ok=True)
         processes: list[subprocess.Popen] = []
         with tempfile.TemporaryDirectory(prefix=".inverse-parts-", dir=work, ignore_cleanup_errors=True) as scratch:
@@ -350,6 +357,12 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
                          str(scratch / "queries.parquet"), str(qstore.path), share, str(scratch / f"{k}.out.parquet")],
                         env={**os.environ, "CUDA_VISIBLE_DEVICES": gpu, "TORCHINDUCTOR_COMPILE_THREADS": share,
                              PART_PARENT: str(os.getpid())}, start_new_session=True))
+                if while_running is not None:
+                    try:
+                        while_running()
+                    except BaseException as exc:  # noqa: BLE001
+                        cb_error.append(exc)
+                        raise
                 deadline = time.monotonic() + PART_TIMEOUT_S
                 while None in (codes := [p.poll() for p in processes]):  # every part polled, each round
                     if any(codes):
@@ -377,7 +390,11 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
         if (scores := split()) is not None:
             return scores
     except Exception as error:  # noqa: BLE001 - the split only saves time; the pool is scored unsplit
+        if cb_error:
+            raise cb_error[0] from None
         failed.append(f"{type(error).__name__}: {error}")
+    if cb_error:
+        raise cb_error[0]
     if not failed:
         return unsplit()
     free = [k for k, gpu in enumerate(gpus) if gpu not in survivors]
@@ -431,47 +448,75 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
     evidence column (the inverse models' scores, library matches, analog features), and the analog search
     those read. A search `analogs` of the same queries is reused: its features of a candidate depend on that
     candidate alone (as `casmi.analogs --reuse-analogs` extends a pool's). Without one, it runs and is written
-    to `work`, with each analog's best spectrum, for stage 2's per-peak evidence."""
-    tables = []
-    for name, ckpt in inverse.items():
-        tables.append(named_scores(scored_on_devices(ckpt, unseen_lib, pool.select("qid", "ik14", "smiles", "formula"),
-                                                     queries, qstore, work, workers), name))
+    to `work`, with each analog's best spectrum, for stage 2's per-peak evidence.
+
+    When multi-GPU inverse scoring launches subprocesses (`scored_on_devices`), the independent CPU evidence
+    stages (`library_features`, `search_analogs`, `analog_features`) overlap on the main thread while both GPUs
+    run `inverse.pt` (0.0 ULP exact parity; saves ~6-7 min on 2xT4 Kaggle)."""
+    inv_tables: list[pl.DataFrame] = []
+    cpu_tables: list[pl.DataFrame] = []
+    analogs_box: list[pl.DataFrame | None] = [analogs]
+    cpu_done = False
+
+    def _run_cpu_evidence(cpu_workers: int) -> None:
+        nonlocal cpu_done
+        if cpu_done:
+            return
+        try:
+            from casmi.cache import wait_ready_marker
+        except ImportError:
+            wait_ready_marker = None
+        if wait_ready_marker is not None and not wait_ready_marker("CASMI_CORPUS_WAIT", "stage1 corpus/analog assets"):
+            raise RuntimeError("stage1 corpus/analog background staging failed or timed out")
+        corpus = SpectrumStore()
+        everything = np.ones(len(corpus), bool)
+        cpu_tables.append(library_features(pool.filter(pl.col("in_library")).select("qid", "ik14", "lib_mol_id"),
+                                           queries, qstore, corpus, everything))
+        done("library features")
+        cur_analogs = analogs_box[0]
+        if cur_analogs is None:
+            index = work / "analog_index"
+            if not index_ready(index, everything):
+                build_index(corpus, everything, index, cpu_workers)
+            searched = queries.select("qid", "spectra")
+            work.mkdir(parents=True, exist_ok=True)
+            hits = "analogs.parquet"
+            if wide_live_donors:
+                from casmi.spectral_tail import search_analog_depths
+
+                # Retrieve enough physical rows to refill the tail after alias/copy screening.
+                cur_analogs, wide = search_analog_depths(searched, qstore, index, (K_ANALOGS, 64), cpu_workers, rows=True)
+                hits = "iso-analogs.parquet"
+                wide.write_parquet(work / hits)
+            else:
+                cur_analogs = search_analogs(searched, qstore, index, cpu_workers, rows=True)
+            cur_analogs.write_parquet(work / "analogs.parquet")
+            searched.write_parquet(work / "analog-queries.parquet")
+            _write_hybrid_receipt(work, qstore.path, corpus.path, hits)
+            analogs_box[0] = cur_analogs
+        # ana_* as the frozen stage 1 reads them, and anb_* (each candidate's own structure withheld) for S2o-nbL's
+        # stage 2, in one pass: they differ only on candidates that are one of their query's analogs.
+        mol_smiles = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles", "key"])
+        cpu_tables.append(analog_features(pool.select("qid", "ik14", "smiles"), cur_analogs,
+                                          mol_smiles.cast({"mol_id": pl.Int64}), cpu_workers, withhold_own=True))
+        done("analog features")
+        cpu_done = True
+
+    overlap_workers = max(1, workers - 1)
+    for idx, (name, ckpt) in enumerate(inverse.items()):
+        cb = (lambda: _run_cpu_evidence(overlap_workers)) if idx == 0 else None
+        inv_tables.append(named_scores(scored_on_devices(ckpt, unseen_lib, pool.select("qid", "ik14", "smiles", "formula"),
+                                                         queries, qstore, work, workers, while_running=cb), name))
         done(f"inverse scores ({name or 'primary'}: {ckpt.name}), {pool.height} candidates")
 
-    corpus = SpectrumStore()
-    everything = np.ones(len(corpus), bool)
-    tables.append(library_features(pool.filter(pl.col("in_library")).select("qid", "ik14", "lib_mol_id"), queries, qstore,
-                                   corpus, everything))
-    done("library features")
-    if analogs is None:
-        index = work / "analog_index"
-        if not index_ready(index, everything):
-            build_index(corpus, everything, index, workers)
-        searched = queries.select("qid", "spectra")
-        work.mkdir(parents=True, exist_ok=True)
-        hits = "analogs.parquet"
-        if wide_live_donors:
-            from casmi.spectral_tail import search_analog_depths
+    if not cpu_done:
+        _run_cpu_evidence(workers)
 
-            # Retrieve enough physical rows to refill the tail after alias/copy screening.
-            analogs, wide = search_analog_depths(searched, qstore, index, (K_ANALOGS, 64), workers, rows=True)
-            hits = "iso-analogs.parquet"
-            wide.write_parquet(work / hits)
-        else:
-            analogs = search_analogs(searched, qstore, index, workers, rows=True)
-        analogs.write_parquet(work / "analogs.parquet")
-        searched.write_parquet(work / "analog-queries.parquet")
-        _write_hybrid_receipt(work, qstore.path, corpus.path, hits)
-    # ana_* as the frozen stage 1 reads them, and anb_* (each candidate's own structure withheld) for S2o-nbL's
-    # stage 2, in one pass: they differ only on candidates that are one of their query's analogs.
-    mol_smiles = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles", "key"])
-    tables.append(analog_features(pool.select("qid", "ik14", "smiles"), analogs, mol_smiles.cast({"mol_id": pl.Int64}),
-                                  workers, withhold_own=True))
-    done("analog features")
     evidence = pool.select(KEYS)
-    for scores in tables:
+    for scores in [*inv_tables, *cpu_tables]:
         evidence = evidence.join(scores, on=KEYS, how="left", maintain_order="left")
-    return evidence, analogs
+    assert analogs_box[0] is not None
+    return evidence, analogs_box[0]
 
 
 def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, masses: pl.DataFrame, cands: pl.DataFrame,

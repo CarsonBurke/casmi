@@ -265,7 +265,22 @@ def check_stage_receipt(
             expected=[],
         )
 
-    # 2. write_stats & row-count integrity
+    # 2. write_stats & row-count integrity (supports strict live-query checks under commit_subset mode)
+    cs_blk = receipt_data.get("commit_subset")
+    cs_active = isinstance(cs_blk, Mapping) and bool(cs_blk.get("active", False))
+    rep.metrics["commit_subset_active"] = cs_active
+    if cs_active:
+        cs_live_req = cs_blk.get("live_queries")
+        cs_pad = cs_blk.get("pad_rows")
+        rep.add_warn(
+            "COMMIT_SUBSET_ACTIVE",
+            "commit_subset",
+            f"Fast-commit subset mode active (live_queries={cs_live_req}, pad_rows={cs_pad}); "
+            "verifying strict 0-fallback Tier-1 invariants on all live queries + valid full submission.csv",
+            observed={"live_queries": cs_live_req, "pad_rows": cs_pad},
+            expected="non-rerun commit run only (100% ignored on KAGGLE_IS_COMPETITION_RERUN=1)",
+        )
+
     ws = receipt_data.get("write_stats")
     if isinstance(ws, Mapping):
         tot = ws.get("total_rows")
@@ -274,22 +289,72 @@ def check_stage_receipt(
         c_fb = ws.get("const_fallback_rows", 0)
         rep.metrics["total_rows"] = tot
         rep.metrics["v10_rows"] = v10_r
-        if tot is None or v10_r is None or int(v10_r) != int(tot):
-            rep.add_fail(
-                "ROW_COVERAGE_MISMATCH",
-                "fallback",
-                f"v10_rows ({v10_r}) != total_rows ({tot})",
-                observed=v10_r,
-                expected=tot,
-            )
-        if int(sa_fb or 0) > 0 or int(c_fb or 0) > 0:
-            rep.add_fail(
-                "FALLBACK_ROWS_PRESENT",
-                "fallback",
-                f"Fallback rows emitted (stage_a={sa_fb}, const={c_fb})",
-                observed={"stage_a_fallback_rows": sa_fb, "const_fallback_rows": c_fb},
-                expected={"stage_a_fallback_rows": 0, "const_fallback_rows": 0},
-            )
+        if cs_active:
+            live_q = ws.get("live_queries", cs_blk.get("live_queries") if isinstance(cs_blk, Mapping) else None)
+            req_m = cs_blk.get("requested_molecules") if isinstance(cs_blk, Mapping) else None
+            live_v10 = ws.get("live_v10_rows", v10_r)
+            live_sa_fb = ws.get("live_stage_a_fallback_rows", 0)
+            live_c_fb = ws.get("live_const_fallback_rows", 0)
+            pad_r = ws.get("commit_subset_pad_rows", 0)
+            rep.metrics["live_queries"] = live_q
+            rep.metrics["commit_subset_pad_rows"] = pad_r
+            if tot is None or live_q is None or int(live_q) <= 0 or int(live_q) > int(tot):
+                rep.add_fail(
+                    "COMMIT_SUBSET_INVALID_COUNT",
+                    "commit_subset",
+                    f"Invalid commit_subset live_queries ({live_q}) for total_rows ({tot})",
+                    observed=live_q,
+                    expected=f"1..{tot}",
+                )
+            elif req_m is not None and int(req_m) > 0 and int(live_q) != int(req_m):
+                rep.add_fail(
+                    "COMMIT_SUBSET_DROPPED_QUERIES",
+                    "commit_subset",
+                    f"commit_subset live_queries ({live_q}) != requested_molecules ({req_m})",
+                    observed=live_q,
+                    expected=req_m,
+                )
+            if v10_r is None or live_q is None or int(v10_r) != int(live_q) or int(live_v10 or 0) != int(live_q):
+                rep.add_fail(
+                    "ROW_COVERAGE_MISMATCH",
+                    "fallback",
+                    f"commit_subset live v10 coverage mismatch: v10_rows={v10_r}, live_v10_rows={live_v10}, live_queries={live_q}",
+                    observed={"v10_rows": v10_r, "live_v10_rows": live_v10},
+                    expected=live_q,
+                )
+            if int(live_sa_fb or 0) > 0 or int(live_c_fb or 0) > 0:
+                rep.add_fail(
+                    "FALLBACK_ROWS_PRESENT",
+                    "fallback",
+                    f"Live commit-subset fallback rows emitted (live_stage_a={live_sa_fb}, live_const={live_c_fb})",
+                    observed={"live_stage_a_fallback_rows": live_sa_fb, "live_const_fallback_rows": live_c_fb},
+                    expected={"live_stage_a_fallback_rows": 0, "live_const_fallback_rows": 0},
+                )
+            if tot is not None and v10_r is not None and int(v10_r) + int(pad_r or 0) != int(tot):
+                rep.add_fail(
+                    "COMMIT_SUBSET_ROW_ACCOUNTING",
+                    "submission",
+                    f"v10_rows ({v10_r}) + commit_subset_pad_rows ({pad_r}) != total_rows ({tot})",
+                    observed=int(v10_r) + int(pad_r or 0),
+                    expected=tot,
+                )
+        else:
+            if tot is None or v10_r is None or int(v10_r) != int(tot):
+                rep.add_fail(
+                    "ROW_COVERAGE_MISMATCH",
+                    "fallback",
+                    f"v10_rows ({v10_r}) != total_rows ({tot})",
+                    observed=v10_r,
+                    expected=tot,
+                )
+            if int(sa_fb or 0) > 0 or int(c_fb or 0) > 0:
+                rep.add_fail(
+                    "FALLBACK_ROWS_PRESENT",
+                    "fallback",
+                    f"Fallback rows emitted (stage_a={sa_fb}, const={c_fb})",
+                    observed={"stage_a_fallback_rows": sa_fb, "const_fallback_rows": c_fb},
+                    expected={"stage_a_fallback_rows": 0, "const_fallback_rows": 0},
+                )
         if expected_rows is not None and tot is not None and int(tot) != int(expected_rows):
             rep.add_fail(
                 "EXPECTED_ROWS_MISMATCH",
@@ -1058,6 +1123,40 @@ def check_staged_dataset(
                 observed=True,
                 expected=False,
             )
+        cq_hdr = hdr.get("commit_queries")
+        if cq_hdr is not None:
+            if not isinstance(cq_hdr, Mapping):
+                rep.add_fail(
+                    "HEADER_COMMIT_QUERIES_INVALID",
+                    "commit_subset",
+                    f"casmi-v10-release.json commit_queries must be a mapping, got {type(cq_hdr).__name__}",
+                    observed=cq_hdr,
+                )
+            else:
+                cq_m = cq_hdr.get("molecules")
+                cq_sha = cq_hdr.get("test_sha256")
+                if not isinstance(cq_m, int) or isinstance(cq_m, bool) or cq_m <= 0:
+                    rep.add_fail(
+                        "HEADER_COMMIT_QUERIES_INVALID",
+                        "commit_subset",
+                        f"commit_queries.molecules must be a positive int, got {cq_m!r}",
+                        observed=cq_m,
+                    )
+                if not isinstance(cq_sha, str) or len(cq_sha) != 64 or not all(c in "0123456789abcdef" for c in cq_sha.lower()):
+                    rep.add_fail(
+                        "HEADER_COMMIT_QUERIES_UNPINNED",
+                        "commit_subset",
+                        "commit_queries.test_sha256 must be a 64-hex SHA-256 pinning the visible commit test.parquet",
+                        observed=cq_sha,
+                    )
+                else:
+                    rep.add_warn(
+                        "HEADER_COMMIT_QUERIES_CONFIGURED",
+                        "commit_subset",
+                        f"Dataset enables fast-commit mode (molecules={cq_m}, stratified={cq_hdr.get('stratified', True)}, "
+                        f"pinned test_sha256={cq_sha[:12]}...; 100% ignored on KAGGLE_IS_COMPETITION_RERUN=1)",
+                        observed={"molecules": cq_m, "test_sha256": cq_sha[:12]},
+                    )
         # Verify all referenced relpaths in header actually exist inside the staged dataset
         ref_relpaths: list[tuple[str, str]] = []
         for k in (

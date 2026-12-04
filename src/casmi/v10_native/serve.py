@@ -554,16 +554,24 @@ def _resolve_selected_keys_for_c1(
 
                 # Prefilter ref_structures by (comp, rings) before passing to keys_sharing so skeletons() only
                 # touches the small ref subset sharing a composition with our slate!
+                # Any rare rem_smiles with unknown composition (`c == 0`) is resolved directly via
+                # `resolve_metric_keys` (~25ms each) instead of forcing skeletons() over all 400k ref SMILES!
                 c_sel, r_sel = composition_rings(pl.Series("smiles", rem_smiles, dtype=pl.String))
-                sel_cr = pl.DataFrame({"c": c_sel, "r": r_sel}).unique()
-                ref_smi_s = c1_ref_structures["smiles"].cast(pl.String).drop_nulls().unique()
-                c_ref, r_ref = composition_rings(ref_smi_s)
-                ref_cr = pl.DataFrame({"smiles": ref_smi_s, "c": c_ref, "r": r_ref})
-                has_loose = bool((sel_cr["c"] == 0).any())
-                if has_loose:
-                    cand_ref = ref_smi_s.to_list()
-                else:
-                    known_c = sel_cr.filter(pl.col("c") != 0)
+                loose_rem = [s for s, cv in zip(rem_smiles, c_sel.tolist(), strict=True) if int(cv) == 0]
+                if loose_rem:
+                    loose_km = resolve_metric_keys(loose_rem, {}, workers=workers)
+                    for sm, rk in loose_km.items():
+                        if rk:
+                            km[sm] = rk
+                tight_mask = [int(cv) != 0 for cv in c_sel.tolist()]
+                tight_smiles = [s for s, ok in zip(rem_smiles, tight_mask, strict=True) if ok]
+                if tight_smiles:
+                    tight_c = c_sel[tight_mask]
+                    tight_r = r_sel[tight_mask]
+                    known_c = pl.DataFrame({"c": tight_c, "r": tight_r}).unique()
+                    ref_smi_s = c1_ref_structures["smiles"].cast(pl.String).drop_nulls().unique()
+                    c_ref, r_ref = composition_rings(ref_smi_s)
+                    ref_cr = pl.DataFrame({"smiles": ref_smi_s, "c": c_ref, "r": r_ref})
                     matched_ref = pl.concat([
                         ref_cr.filter(pl.col("c") == 0),
                         ref_cr.filter((pl.col("c") != 0) & (pl.col("r") >= 0)).join(
@@ -576,13 +584,12 @@ def _resolve_selected_keys_for_c1(
                             known_c.filter(pl.col("r") < 0).select("c").unique(), on="c", how="semi"
                         ),
                     ]).unique("smiles")["smiles"].to_list()
-                    cand_ref = matched_ref
-                if cand_ref:
-                    shared_keys = keys_sharing(rem_smiles, cand_ref, workers=compile_cache.pool_size(workers))
-                    for sm, raw_k in zip(rem_smiles, shared_keys.tolist(), strict=True):
-                        k_str = raw_k.decode("ascii") if isinstance(raw_k, (bytes, bytearray)) else str(raw_k)
-                        if k_str:
-                            km[sm] = k_str
+                    if matched_ref:
+                        shared_keys = keys_sharing(tight_smiles, matched_ref, workers=compile_cache.pool_size(workers))
+                        for sm, raw_k in zip(tight_smiles, shared_keys.tolist(), strict=True):
+                            k_str = raw_k.decode("ascii") if isinstance(raw_k, (bytes, bytearray)) else str(raw_k)
+                            if k_str:
+                                km[sm] = k_str
 
     # Apply any newly resolved exact keys; keep deterministic "~<hash>" for remaining certified non-library singletons
     new_keys: list[str] = []
@@ -1201,7 +1208,7 @@ def _max_resident_specuni_models(device: torch.device) -> int:
     if tot_gib >= 20.0:
         return 8
     if tot_gib >= 12.0:
-        return 4
+        return 6
     return 2
 
 

@@ -993,10 +993,15 @@ def score_forward_tta_live(
         units.sort(key=_unit_regime)
         # Hybrid/exact-DAG models (e.g. Forward-v4.5 with frag_cascade_dag="hybrid" or
         # frag_cascade_modes > 0) materialize O(SL^2) fallback DAG attention under T4-FP16
-        # (_can_flex_dag=False); clamp pair_budget to 128k so peak VRAM stays < 3.5 GiB on
-        # 15 GiB Kaggle T4 instead of spiking to ~16.5 GiB!
+        # (_can_flex_dag=False); clamp pair_budget to 128k on <24 GiB GPUs (T4) so peak VRAM stays
+        # < 3.5 GiB, while allowing full pair_budget up to 512k on >=24 GiB GPUs (RTX 5090 / A100).
         needs_dag_clamp = bool(train_cfg.model.frag_cascade_dag) or (train_cfg.model.frag_cascade_modes > 0)
-        eff_budget = min(pair_budget, 128_000) if needs_dag_clamp else pair_budget
+        if needs_dag_clamp:
+            tot_gib = (torch.cuda.get_device_properties(device).total_memory / 2**30) if device.type == "cuda" else 0.0
+            dag_cap = 512_000 if tot_gib >= 24.0 else 128_000
+            eff_budget = min(pair_budget, dag_cap)
+        else:
+            eff_budget = pair_budget
         n_peaks = np.diff(spectra_store.peak_off)
         costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
         shape = fit_batch_shape(costs, train_cfg, min(train_cfg.pair_budget, eff_budget))
@@ -1266,6 +1271,46 @@ def _eb_ppm_aggregate_bag(
     return cal_spec_ll + float(absence_weight) * np.sum(smooth_log_m_ks, axis=1)
 
 
+class _V5EnergyStep(torch.nn.Module):
+    """Compiled per-energy FiLM + item decoder on static `PackedItems` buffers."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(
+        self,
+        h_in: torch.Tensor,
+        gamma_k: torch.Tensor,
+        beta_k: torch.Tensor,
+        pair_spec: torch.Tensor,
+    ) -> torch.Tensor:
+        return self.model._energy_capped(h_in, gamma_k, beta_k, pair_spec)
+
+
+class _V5GridEnergyStep(torch.nn.Module):
+    """Compiled broadcast scalar-CE FiLM + item decoder (zero `(N_pairs, 2*D)` gather allocation)."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(
+        self,
+        h_in: torch.Tensor,
+        gamma_1: torch.Tensor,
+        beta_1: torch.Tensor,
+    ) -> torch.Tensor:
+        import torch.nn.functional as F
+
+        scale = 1.0 + torch.tanh(gamma_1)
+        mod = h_in * scale + beta_1
+        hk = F.gelu(self.model.item_hidden_pre(mod)) if self.model.cfg.energy_before_hidden else F.gelu(mod)
+        with torch.autocast(hk.device.type, enabled=False):
+            raw = self.model.item_out(hk.float())
+            return LOGIT_CAP * torch.tanh(raw / LOGIT_CAP)
+
+
 class _V5PackedModule(torch.nn.Module):
     """Exact pre-matched `ForwardPhysicsV5` bilateral scorer on `Collator`/`PackedItems` buffers.
 
@@ -1275,9 +1320,17 @@ class _V5PackedModule(torch.nn.Module):
     (including `SpecDenoise ABC`, `ForwardLatentCEEstimator`, and optional zero-NN-FLOP `delta_ppm` TTA).
     """
 
-    def __init__(self, model):
+    def __init__(self, model, *, compile_heads: bool = False):
         super().__init__()
         self.model = model
+        e_step = _V5EnergyStep(model).eval()
+        g_step = _V5GridEnergyStep(model).eval()
+        if compile_heads:
+            self._energy_step = torch.compile(e_step, dynamic=False)
+            self._grid_energy_step = torch.compile(g_step, dynamic=False)
+        else:
+            self._energy_step = e_step
+            self._grid_energy_step = g_step
 
     def forward(
         self,
@@ -1346,33 +1399,28 @@ class _V5PackedModule(torch.nn.Module):
                     presorted=False,
                 )
 
-        if latent_ce_grid is None:
-            row_logits_k, _glob, cond_base = self.model.chem_energy_logits(
-                indexed, ce_eff, has_ce, presorted=False
-            )
-        else:
-            # Trunk-once decomposition: compute MoleculeEncoder + FragmentCascade + base FiLM ONCE!
-            frag, glob = self.model.fragment_states(indexed)
-            with torch.autocast(dev.type, enabled=False):
-                cond_base = self.model.base_cond(indexed["adduct_id"], indexed["mode"], indexed["precursor_mz"])
-                gamma_base, beta_base = self.model.film(cond_base).chunk(2, dim=-1)
-                gamma_e, beta_e = self.model.energy_cond(ce_eff, has_ce)
-            row_spec_l = indexed["row_spec"]
-            pair_row_l = indexed["pair_row"]
-            pair_spec_l = row_spec_l[pair_row_l]
-            R_rows = int(row_spec_l.shape[0])
-            projected = self.model.frag_proj(frag)
-            if self.model.cfg.frag_layers:
-                projected = self.model.fragment_context(projected, indexed, glob)
-            pair_x = projected[indexed["pair_frag"]]
-            h_pair = pair_x * (1.0 + torch.tanh(gamma_base[pair_spec_l])) + beta_base[pair_spec_l]
-            h_in = h_pair if self.model.cfg.energy_before_hidden else self.model.item_hidden_pre(h_pair)
-            K_e = ce_eff.shape[1]
-            per_k = [self.model._energy_capped(h_in, gamma_e[:, k], beta_e[:, k], pair_spec_l) for k in range(K_e)]
-            with torch.autocast(dev.type, enabled=False):
-                capped_all = per_k[0] if K_e == 1 else torch.cat(per_k, dim=-1)
-                pooled = segment_lse_2d(capped_all, pair_row_l, R_rows, presorted=False, all_finite=True)
-                row_logits_k = pooled.view(R_rows, K_e, ITEMS).permute(1, 0, 2)
+        # Trunk-once decomposition + compiled energy head (reused across stock and latent-CE grid views)
+        frag, glob = self.model.fragment_states(indexed)
+        with torch.autocast(dev.type, enabled=False):
+            cond_base = self.model.base_cond(indexed["adduct_id"], indexed["mode"], indexed["precursor_mz"])
+            gamma_base, beta_base = self.model.film(cond_base).chunk(2, dim=-1)
+            gamma_e, beta_e = self.model.energy_cond(ce_eff, has_ce)
+        row_spec_l = indexed["row_spec"]
+        pair_row_l = indexed["pair_row"]
+        pair_spec_l = row_spec_l[pair_row_l]
+        R_rows = int(row_spec_l.shape[0])
+        projected = self.model.frag_proj(frag)
+        if self.model.cfg.frag_layers:
+            projected = self.model.fragment_context(projected, indexed, glob)
+        pair_x = projected[indexed["pair_frag"]]
+        h_pair = pair_x * (1.0 + torch.tanh(gamma_base[pair_spec_l])) + beta_base[pair_spec_l]
+        h_in = h_pair if self.model.cfg.energy_before_hidden else self.model.item_hidden_pre(h_pair)
+        K_e = ce_eff.shape[1]
+        per_k = [self._energy_step(h_in, gamma_e[:, k], beta_e[:, k], pair_spec_l) for k in range(K_e)]
+        with torch.autocast(dev.type, enabled=False):
+            capped_all = per_k[0] if K_e == 1 else torch.cat(per_k, dim=-1)
+            pooled = segment_lse_2d(capped_all, pair_row_l, R_rows, presorted=False, all_finite=True)
+            row_logits_k = pooled.view(R_rows, K_e, ITEMS).permute(1, 0, 2)
         t = self.model.noise_logits(
             indexed,
             cond_base,
@@ -1382,24 +1430,25 @@ class _V5PackedModule(torch.nn.Module):
             peak_valid=peak_keep if denoise_on else None,
         )
 
-        # Precompute grid row_logits & noise_logits under the EXACT same autocast scope as stock
-        # (reusing self.model._energy_capped and self.model.noise_logits for 0-ULP AMP parity).
+        # Precompute grid row_logits & noise_logits with compiled broadcast energy step (zero gather overhead)
         grid_evals: list[tuple[torch.Tensor, torch.Tensor]] | None = None
         if latent_ce_grid is not None:
             S_b = int(inputs["spec_valid"].shape[0])
             live_1 = torch.ones((S_b, 1), dtype=torch.bool, device=dev)
             has_1 = torch.ones((S_b,), dtype=torch.float32, device=dev)
-            zero_ps = torch.zeros_like(pair_spec_l)
+            G_len = len(latent_ce_grid)
+            with torch.autocast(dev.type, enabled=False):
+                ce_grid_vec = torch.tensor(latent_ce_grid, dtype=torch.float32, device=dev).view(G_len, 1)
+                has_g = torch.ones((G_len,), dtype=torch.float32, device=dev)
+                ge_all, be_all = self.model.energy_cond(ce_grid_vec, has_g)  # (G, 1, D)
             grid_evals = []
-            for g_val in latent_ce_grid:
-                ce_g = torch.full((S_b, 1), float(g_val), dtype=torch.float32, device=dev)
-                with torch.autocast(dev.type, enabled=False):
-                    ge1, be1 = self.model.energy_cond(ce_g[:1], has_1[:1])
-                cap_g = self.model._energy_capped(h_in, ge1[:, 0], be1[:, 0], zero_ps)
+            for g_i, g_val in enumerate(latent_ce_grid):
+                cap_g = self._grid_energy_step(h_in, ge_all[g_i : g_i + 1, 0], be_all[g_i : g_i + 1, 0])
                 with torch.autocast(dev.type, enabled=False):
                     rl_g = segment_lse_2d(cap_g, pair_row_l, R_rows, presorted=False, all_finite=True).view(
                         1, R_rows, ITEMS
                     )
+                ce_g = torch.full((S_b, 1), float(g_val), dtype=torch.float32, device=dev)
                 t_g = self.model.noise_logits(
                     indexed,
                     cond_base,
@@ -1618,9 +1667,15 @@ def _run_forward_v5_live_core(
             for i, (m, specs) in enumerate(items)
             for j in range(0, len(specs), R)
         ]
-        # Clamp pair_budget for hybrid/exact DAG models on SM75 T4 FP16 so peak VRAM stays <= 2.5 GiB.
+        # GPU-aware DAG pair_budget: keep 128k on <24 GiB GPUs (15 GiB T4 -> <= 2.5 GiB VRAM),
+        # unlock up to 512k on >=24 GiB GPUs (RTX 5090 / A100) for 4x fewer batches.
         needs_dag_clamp = bool(mcfg.frag_cascade_dag)
-        eff_budget = min(pair_budget, 128_000) if needs_dag_clamp else pair_budget
+        if needs_dag_clamp:
+            tot_gib = (torch.cuda.get_device_properties(device).total_memory / 2**30) if device.type == "cuda" else 0.0
+            dag_cap = 512_000 if tot_gib >= 24.0 else 128_000
+            eff_budget = min(pair_budget, dag_cap)
+        else:
+            eff_budget = pair_budget
         n_peaks = np.diff(spectra_store.peak_off)
         costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
         shape = fit_batch_shape(costs, train_cfg, min(train_cfg.pair_budget, eff_budget))
@@ -1629,21 +1684,52 @@ def _run_forward_v5_live_core(
         ds = PackedItems(store, collator, units, costs)
         static = StaticBatch(shape, device) if device.type == "cuda" else None
         layout, _ = shape.layout()
-        v5_fn = _V5PackedModule(model).eval()
+        v5_fn = _V5PackedModule(model, compile_heads=(device.type == "cuda")).eval()
+
+        elem_masses_t = torch.as_tensor(ELEMENT_MASSES, dtype=torch.float64, device=device)
+        need_peak_mz = (mcfg.denoise_mode.strip().lower() not in ("", "raw", "none", "off")) or bool(mcfg.use_latent_ce)
+        use_pin = device.type == "cuda"
+        pmz_arr = np.asarray(spectra_store.precursor_mz, dtype=np.float64)
+        scan_mz_map = {int(s): sc.mz for s, sc in collator._scans.items()} if need_peak_mz else {}
+        scan_ch_map = {int(s): int(sc.charge) for s, sc in collator._scans.items()} if need_peak_mz else {}
+
+        def _prep_next(it):
+            if use_pin and device.type == "cuda":
+                torch.cuda.set_device(device)
+            batch = next(it, None)
+            if batch is None:
+                return None
+            owner_inst = batch["owner"].numpy()
+            n = int(batch["n_spectra"])
+            scans_b = inst_scan[owner_inst]
+            spmz_cpu = torch.zeros(shape.spectra, dtype=torch.float64, pin_memory=use_pin)
+            spmz_cpu[:n].copy_(torch.from_numpy(pmz_arr[scans_b]))
+            peak_mz_cpu = None
+            sc_cpu = None
+            if need_peak_mz:
+                peak_mz_cpu = torch.zeros(shape.peaks, dtype=torch.float64, pin_memory=use_pin)
+                pmz_np = peak_mz_cpu.numpy()
+                pos = 0
+                sc_cpu = torch.zeros(shape.spectra, dtype=torch.int32, pin_memory=use_pin)
+                sc_np = sc_cpu.numpy()
+                for idx_s, s in enumerate(scans_b.tolist()):
+                    mz_s = scan_mz_map[s]
+                    ln = len(mz_s)
+                    pmz_np[pos : pos + ln] = mz_s
+                    pos += ln
+                    sc_np[idx_s] = scan_ch_map[s]
+            return batch, owner_inst, n, spmz_cpu, peak_mz_cpu, sc_cpu
 
         def _iter_v5():
             it = iter(ds)
             with ThreadPoolExecutor(max_workers=1) as pool:
-                fut = pool.submit(next, it, None)
+                fut = pool.submit(_prep_next, it)
                 while True:
                     item = fut.result()
                     if item is None:
                         break
-                    fut = pool.submit(next, it, None)
+                    fut = pool.submit(_prep_next, it)
                     yield item
-
-        elem_masses_t = torch.as_tensor(ELEMENT_MASSES, dtype=torch.float64, device=device)
-        need_peak_mz = (mcfg.denoise_mode.strip().lower() not in ("", "raw", "none", "off")) or bool(mcfg.use_latent_ce)
 
         stock_inst = np.empty(total_inst, dtype=np.float32)
         unm_inst = np.empty(total_inst, dtype=np.float32)
@@ -1651,16 +1737,28 @@ def _run_forward_v5_live_core(
         ppm_inst = np.empty((total_inst, len(DELTA_PPM_GRID)), dtype=np.float32) if with_ppm_tta else None
         lce_inst = np.empty((total_inst, 1 + len(lce_cfg.ce_grid)), dtype=np.float32) if lce_cfg is not None else None
 
+        def _flush_v5(pending_item) -> None:
+            if pending_item is None:
+                return
+            ev, owner_p, ll_c, unm_c, lce_c, sm_c, ppm_c = pending_item
+            if ev is not None:
+                ev.synchronize()
+            stock_inst[owner_p] = ll_c.numpy()
+            unm_inst[owner_p] = unm_c.numpy() if unm_c is not None else 0.0
+            if lce_inst is not None and lce_c is not None:
+                lce_inst[owner_p] = lce_c.numpy()
+            if with_ppm_tta and sm_inst is not None and ppm_inst is not None and sm_c is not None and ppm_c is not None:
+                sm_inst[owner_p] = sm_c.numpy()
+                ppm_inst[owner_p] = ppm_c.numpy()
+
+        pending_d2h = None
         with torch.inference_mode():
-            for batch in _iter_v5():
+            for batch, owner_inst, n, spmz_cpu, peak_mz_cpu, sc_cpu in _iter_v5():
                 if static is not None:
                     static.load(batch["buf"])
                     inputs = static.views
                 else:
                     inputs = views(batch["buf"].to(device, non_blocking=True), layout)
-                owner_inst = batch["owner"].numpy()
-                n = int(batch["n_spectra"])
-                scans_b = inst_scan[owner_inst]
 
                 R_rows = int(inputs["row_spec"].shape[0])
                 f_mass = inputs["formula_vec"].double() @ elem_masses_t
@@ -1669,22 +1767,9 @@ def _run_forward_v5_live_core(
                 fid = inputs["frag_formula"][pf].long()
                 row_mass = torch.zeros(R_rows, dtype=torch.float64, device=device)
                 row_mass[pr] = f_mass[fid]
-                spmz = torch.zeros(shape.spectra, dtype=torch.float64, device=device)
-                spmz[:n] = torch.from_numpy(np.asarray(spectra_store.precursor_mz[scans_b], dtype=np.float64)).to(
-                    device, non_blocking=True
-                )
-                peak_mz_t = None
-                spec_charge_t = None
-                if need_peak_mz:
-                    mz_parts = [collator._scans[int(s)].mz for s in scans_b]
-                    peak_mz_np = np.zeros(shape.peaks, dtype=np.float64)
-                    if mz_parts:
-                        cat_mz = np.concatenate(mz_parts)
-                        peak_mz_np[: len(cat_mz)] = cat_mz
-                    peak_mz_t = torch.from_numpy(peak_mz_np).to(device, non_blocking=True)
-                    sc_np = np.zeros(shape.spectra, dtype=np.int32)
-                    sc_np[:n] = [collator._scans[int(s)].charge for s in scans_b]
-                    spec_charge_t = torch.from_numpy(sc_np).to(device, non_blocking=True)
+                spmz = spmz_cpu.to(device, non_blocking=True)
+                peak_mz_t = peak_mz_cpu.to(device, non_blocking=True) if peak_mz_cpu is not None else None
+                spec_charge_t = sc_cpu.to(device, non_blocking=True) if sc_cpu is not None else None
 
                 with cuda_autocast(device, amp_dtype):
                     if lce_cfg is not None:
@@ -1701,16 +1786,30 @@ def _run_forward_v5_live_core(
                     else:
                         b_ll, b_unm = v5_fn(inputs, row_mass, spmz, peak_mz_t, spec_charge_t, with_ppm_tta=False)
                         b_sm = b_ppm = b_lce = None
-                stock_inst[owner_inst] = b_ll[:n].float().cpu().numpy()
-                if b_unm is not None:
-                    unm_inst[owner_inst] = b_unm[:n].float().cpu().numpy()
-                else:
-                    unm_inst[owner_inst] = 0.0
-                if lce_inst is not None and b_lce is not None:
-                    lce_inst[owner_inst] = b_lce[:n].float().cpu().numpy()
-                if with_ppm_tta and sm_inst is not None and ppm_inst is not None and b_sm is not None and b_ppm is not None:
-                    sm_inst[owner_inst] = b_sm[:n].float().cpu().numpy()
-                    ppm_inst[owner_inst] = b_ppm[:n].float().cpu().numpy()
+
+                ll_c = b_ll[:n].float().to("cpu", non_blocking=use_pin)
+                unm_c = b_unm[:n].float().to("cpu", non_blocking=use_pin) if b_unm is not None else None
+                lce_c = (
+                    b_lce[:n].float().to("cpu", non_blocking=use_pin)
+                    if (lce_inst is not None and b_lce is not None)
+                    else None
+                )
+                sm_c = (
+                    b_sm[:n].float().to("cpu", non_blocking=use_pin)
+                    if (with_ppm_tta and b_sm is not None)
+                    else None
+                )
+                ppm_c = (
+                    b_ppm[:n].float().to("cpu", non_blocking=use_pin)
+                    if (with_ppm_tta and b_ppm is not None)
+                    else None
+                )
+                ev = torch.cuda.Event() if use_pin else None
+                if ev is not None:
+                    ev.record()
+                _flush_v5(pending_d2h)
+                pending_d2h = (ev, owner_inst, ll_c, unm_c, lce_c, sm_c, ppm_c)
+            _flush_v5(pending_d2h)
 
         if not np.isfinite(stock_inst).all():
             raise RuntimeError("score_forward_v5_live produced nonfinite bilateral_ll values")

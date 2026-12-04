@@ -68,11 +68,20 @@ class FormulaHeadV11Config:
 DEFAULT_FORMULA_HEAD_V11_CONFIG = FormulaHeadV11Config(enabled=True)
 
 
-def _fill_missing_formulas_by_smiles(slate: pl.DataFrame) -> pl.DataFrame:
-    """Populate null/empty `formula` entries on `slate` via RDKit once per unique SMILES."""
-    from rdkit import Chem
+def _calc_formula_chunk(smiles_list: list[str]) -> list[str]:
+    from rdkit import Chem, RDLogger
     from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
+    RDLogger.DisableLog("rdApp.*")
+    out: list[str] = []
+    for smi in smiles_list:
+        mol = Chem.MolFromSmiles(str(smi)) if smi else None
+        out.append(CalcMolFormula(mol) if mol is not None else "")
+    return out
+
+
+def _fill_missing_formulas_by_smiles(slate: pl.DataFrame, *, workers: int = 1) -> pl.DataFrame:
+    """Populate null/empty `formula` entries on `slate` via RDKit once per unique SMILES."""
     if slate.is_empty():
         if "formula" in slate.columns:
             return slate.with_columns(pl.col("formula").cast(pl.String))
@@ -91,10 +100,19 @@ def _fill_missing_formulas_by_smiles(slate: pl.DataFrame) -> pl.DataFrame:
     if missing.is_empty():
         return work
     sm_list = missing["smiles"].to_list()
-    f_list: list[str] = []
-    for smi in sm_list:
-        mol = Chem.MolFromSmiles(str(smi)) if smi else None
-        f_list.append(CalcMolFormula(mol) if mol is not None else "")
+    if workers > 1 and len(sm_list) >= 512:
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+
+        from casmi import compile_cache
+
+        eff_w = max(1, min(int(workers), compile_cache.pool_size(int(workers))))
+        step = max(128, -(-len(sm_list) // (4 * eff_w)))
+        parts = [sm_list[i : i + step] for i in range(0, len(sm_list), step)]
+        with ProcessPoolExecutor(eff_w, mp_context=mp.get_context("forkserver")) as ex:
+            f_list = [f for part in ex.map(_calc_formula_chunk, parts) for f in part]
+    else:
+        f_list = _calc_formula_chunk(sm_list)
     fmap = pl.DataFrame(
         {"smiles": pl.Series(sm_list, dtype=pl.String), "__calc_f": pl.Series(f_list, dtype=pl.String)}
     )

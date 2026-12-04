@@ -174,12 +174,35 @@ def merged(reports: list[dict], queries: list[int]) -> dict:
     return out
 
 
+def _wait_writer_ready(timeout_s: float = 3600.0) -> None:
+    """Await optional `CASMI_WRITER_WAIT` sentinel written when background `LANE` finishes localizing writer weights."""
+    wait_path = os.environ.get("CASMI_WRITER_WAIT")
+    if not wait_path:
+        return
+    marker = Path(wait_path)
+    t0 = time.monotonic()
+    logged = False
+    while not marker.is_file():
+        if not logged:
+            print("writer stage: waiting for background writer weights localization...", flush=True)
+            logged = True
+        if time.monotonic() - t0 > timeout_s:
+            raise TimeoutError(f"writer stage: timed out waiting for {marker} after {timeout_s:.0f}s")
+        time.sleep(0.25)
+    info = json.loads(marker.read_text())
+    if not info.get("ok"):
+        raise RuntimeError(f"writer weights localization failed: {info.get('error', 'unknown')}")
+    if logged:
+        print(f"writer stage: writer weights ready after {time.monotonic() - t0:.1f}s wait", flush=True)
+
+
 def staged(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
     """The table the answers are taken from (qid, ik14, smiles, score), of the release's final ranking `cands`. The
     stage runs as one process per GPU (`SHARDS`), each on its share of the queries (`shards`): every step of it is a
     query's own (its decode seeded by its qid, its reads and fusions within it), so the split changes no answer."""
     import torch
 
+    _wait_writer_ready()
     start = time.monotonic()
     args.work.mkdir(parents=True, exist_ok=True)
     ranked, out = args.work / "ranked.parquet", args.work / "answers.parquet"
