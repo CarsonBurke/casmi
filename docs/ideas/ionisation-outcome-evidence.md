@@ -46,3 +46,13 @@ leaves open a model of ionisation propensity conditioned on the protocol cell, r
 rivals rather than an absolute label rate.
 
 Failure locus: review
+
+
+### 2026-12-03: Full-coverage `IonizeBayes` (`v1-v4-full` & `v3-coupled`) pre-Arm2 live integration on `v11-Unify` and `v12-Unify`
+
+[Record](../experiments/2026-12-03_physics_ionize-and-ppm-coherence.md). Scored 100% of active `v11`/`v12` Top-48/64 slates (`237k` unique molecules via `MolStore`, SwapGuard STRICT PASS) and injected clean channels (`ll_bpi_only`, `ll_pres_minor`, `ll_bpi_pres_minor`, and decoupled `v1_bpi + v3_pres_minor`) directly inside `Arm1WithinFormulaModel` (before `Arm2`) and `PurePhysicsModel`:
+- Standalone AUC confirmed real orthogonal physics (`v1` W1 formate WF `.6260` / CF `.6524`, dual-pol `.5998/.6307`; `v3-coupled` CHO-rich `H1` `.6089/.6500`, `H1 formate` `.6670/.6878`, `NP500 has_neg` `.5874/.6312`, `NP500 dual_pol` `.5866/.6298`) and `58.8–68.8%` truth-vs-rank-1 win rates on `v12` multi-view misses.
+- On legacy `v11-Unify` (`configs/v11_unify_bundle.json`), `Arm1` + `v3 ll_pres_minor` (`w=0.10`, chosen by `5/5` W1 OOF folds) delivered statistically significant paired lift (`W1 ALL OOF +.00089* [+.00013,+.00182]`, `HG/HL=4/0`, `W1 dual_pol +.00172*`, `W1 EnvNP +.00142`, `W1 formate +.00669`, `H1 +.00087`, `NP500 +.00154`, `SwapGuard .68358/.09680/rho=.1043 PASS`), and hybrid `v1_bpi + v3_pres` hit `NP500 +.00270` (`Neg +.00228`).
+- On `v12-Unify` (`configs/v12_unify_bundle.json`), `_top25_neg_gap` + `wf_anchor_model` already eliminated `v11`'s `+6.0` head-clipping ties (`+0.01063` on `W1 formate`, `+0.00661` on `W1 dual_pol`, `+0.02352` on `H1`), and `5`-fold W1 OOF selected `w=0.00` across every channel/gating (`mg=0/1`, `PurePhysics`, 2-ch, `(1-g)` OOD gate). At `w=0.25 mg=1`, `v3_bpi_pres` still lifted zero-shot OOD `H1 +.00190 [-.00029,+.00487]` and `NP500 +.00220 [-.00024,+.00553]` (`HG/HL=2/0`, `SwapGuard .68355/.09695/.1184 PASS`) but dipped `W1 ALL -.00099`. Miss diagnosis showed `79–94%` of `v12` Top-8 misses share identical ionizable functional groups (`fg_diff = 0.06` on `W1 EnvNP dual_pol`, `0.10` on `W1 dual_pol`, `0.12` on `NP500 has_neg`), bounding post-hoc ionization re-ranking below 4-engine fragmentation consensus.
+
+Failure locus: inputs (ionization inputs carry 0.21-0.44 bits and 79-94% of v12-Unify Top-8 misses share identical functional-group profiles; SwapGuard-clean and SIG+ on legacy v11-Unify only).
