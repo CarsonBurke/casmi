@@ -283,6 +283,7 @@ class V10NativeConfig:
     k_member: int = 80
     k_written: int = 8
     k_edit: int = 8
+    member_rank_col: str = "release"
     top_slots: int = 25
     chunk_k: int = 32
     batch_queries: int = 2
@@ -620,29 +621,46 @@ def select_v10_native_slate(
     k_member: int = 80,
     k_written: int = 8,
     k_edit: int = 8,
+    member_rank_col: str = "release",
     key_map: dict[str, str] | None = None,
     workers: int = 4,
     keep_s2: bool = False,
     c1_ref_structures: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, dict[str, str]]:
-    """Select up to `k` unique `metric_key` candidates per query across ALL channels (ZERO `s2`).
+    """Select up to `k` unique `metric_key` candidates per query across ALL channels (ZERO `s2` by default).
 
     Channel-balanced quotas preserve DB shortlist (`member`), guided edits (`hyp & ~written`),
     and C3 writer hypotheses (`written`), with greedy backfill up to `k` unique `metric_key`s
     per query (preferring remaining members, then edits, then writes).
+    When `member_rank_col="s2"`, ranks DB members (`~hyp`) by Stage-A `s2` (falling back to
+    `release` where `s2` is null/non-finite) while ranking edits/written by `release`, and strips
+    `s2` from the returned slate unless `keep_s2=True`.
     Uses exact `(composition, rings, skeleton)` collision gating during selection/backfill so
     `TautomerEnumerator` never touches discarded buffer/backfill rows; when `c1_ref_structures`
     is supplied, also skips `TautomerEnumerator` on certified non-colliding, non-library singletons.
     """
     if k < 1:
         raise ValueError(f"top_k must be >= 1, got {k}")
-    clean = sanitize_v10_slots(slots, context="v10-native-select", keep_s2=keep_s2)
+    if member_rank_col not in ("release", "s2"):
+        raise ValueError(f"member_rank_col must be 'release' or 's2', got {member_rank_col!r}")
+    use_s2_mem = member_rank_col == "s2" and "s2" in slots.columns
+    clean = sanitize_v10_slots(slots, context="v10-native-select", keep_s2=keep_s2 or use_s2_mem)
     if clean.is_empty():
+        if use_s2_mem and not keep_s2 and "s2" in clean.columns:
+            clean = clean.drop("s2")
         return clean.with_columns(pl.lit("", dtype=pl.String).alias("metric_key")), dict(key_map or {})
 
+    base_prop = _proposal_rank_expr(clean)
+    prop_expr = (
+        pl.when((~pl.col("hyp")) & pl.col("s2").cast(pl.Float64).is_finite())
+        .then(pl.col("s2").cast(pl.Float64))
+        .otherwise(base_prop)
+        if use_s2_mem
+        else base_prop
+    )
     work = (
         clean.with_columns(
-            _proposal_rank_expr(clean).alias("__prop"),
+            prop_expr.alias("__prop"),
             pl.when(~pl.col("hyp"))
             .then(pl.lit(0, dtype=pl.Int8))
             .when(~pl.col("written"))
@@ -843,6 +861,8 @@ def select_v10_native_slate(
             if sm and mk and sm not in km:
                 km[sm] = mk
     selected = selected.sort(["qid", "ik14", "metric_key"])
+    if use_s2_mem and not keep_s2 and "s2" in selected.columns:
+        selected = selected.drop("s2")
     return selected, km
 
 
@@ -3206,6 +3226,7 @@ def serve_v10_native(
             k_member=cfg.k_member,
             k_written=cfg.k_written,
             k_edit=cfg.k_edit,
+            member_rank_col=cfg.member_rank_col,
             workers=workers,
             keep_s2=keep_s2,
         )
@@ -3253,6 +3274,7 @@ def serve_v10_native(
             mass_ppm=float(cfg.c1_se_mass_ppm),
             mass_min_da=float(cfg.c1_se_mass_min_da),
             exclude_keys=c1_exclude_keys,
+            exclude_same_lib=bool(cfg.quarantine),
             use_fp16=force_fp16,
         )
 

@@ -331,8 +331,18 @@ def _pack_query_spectra_for_v10(
     ]
     rq = rq.with_columns(pl.Series("spectra", filtered_scans, dtype=pl.List(pl.Int64)))
     capped_queries = cap_query_spectra_for_pack(rq, store, max_scans=max_scans)
+    used_scan_ids = sorted(
+        {
+            int(s)
+            for sp in capped_queries["spectra"].to_list()
+            if sp
+            for s in sp
+            if 0 <= int(s) < n_mask and bool(readable_mask[int(s)])
+        }
+    )
+    pack_ids = np.asarray(used_scan_ids, dtype=np.int64) if used_scan_ids else readable_ids[:0]
     out_spectra_dir.mkdir(parents=True, exist_ok=True)
-    PackedSpectra.build(store, ids=readable_ids, max_peaks=128, power=0.5).save(out_spectra_dir)
+    PackedSpectra.build(store, ids=pack_ids, max_peaks=128, power=0.5).save(out_spectra_dir)
     return capped_queries
 
 
@@ -390,6 +400,7 @@ def _run_single_shard(
     ortho_fwd45_ckpt: Path | None = None,
     v11_pl_config: Path | None = None,
     fwd5_ce_posteriors_in: Path | None = None,
+    rag_c1_exclude_keys: set[str] | None = None,
 ) -> dict:
     import torch
 
@@ -455,6 +466,8 @@ def _run_single_shard(
         c1_ckpt=c1_ckpt,
         c1_corpus_dir=c1_ref_root,
         c1_allow_cross_polarity=True,
+        rag_exclude_keys=rag_c1_exclude_keys,
+        c1_exclude_keys=rag_c1_exclude_keys,
         force_fp16=force_fp16,
         skip_allocation=skip_allocation,
         ortho_ckpts=ortho_ckpts_resolved,
@@ -617,6 +630,22 @@ def _extract_fallback_formulas_from_slots(slots_df: pl.DataFrame) -> dict[int, s
     return {int(q): str(f) for q, f in top_f.select(pl.col("qid").cast(pl.Int64), "formula").iter_rows()}
 
 
+def _resolve_writer_trunk_ckpt(ckpt_paths: list[Path], explicit_ckpt: Path | None) -> Path:
+    """Resolve the matching frozen SpecUni trunk checkpoint for `SpecGen v4` / `IsoRefine v2`.
+
+    Both checkpoints were trained against the `data10x_v1` trunk (`data10x_v1_c1rag` / `data10x_v1_sev2_pf3`,
+    0.0 max state-dict diff across all 113 trunk tensors). Prefer explicit override -> `data10x_v1` path match
+    -> `c1rag` path match -> first checkpoint.
+    """
+    if explicit_ckpt is not None:
+        return explicit_ckpt
+    for needle in ("data10x_v1", "c1rag"):
+        match = [p for p in ckpt_paths if needle in str(p).lower()]
+        if match:
+            return match[0]
+    return ckpt_paths[0]
+
+
 def _c3_pass2_flags(args: argparse.Namespace) -> tuple[bool, bool, bool]:
     """Return `(use_specgen_v4, use_isorefine_v2, use_modular_np_v2)` from parsed CLI args."""
     use_sg = getattr(args, "specgen_v4_ckpt", None) is not None or getattr(args, "specgen_v4_donor_store", None) is not None
@@ -672,6 +701,7 @@ def _run_specgen_v4_c3_pass2(
     ortho_enabled_any: bool,
     km: dict[str, str],
     workers: int,
+    rag_c1_exclude_keys: set[str] | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, str], dict]:
     """Run opt-in Pass-1-anchored `C3`-gated Pass-2 writing (`SpecGen v4`, `IsoRefine v2`, and/or `Modular NP v2`).
 
@@ -732,13 +762,12 @@ def _run_specgen_v4_c3_pass2(
             raise FileNotFoundError(f"SpecGen v4 donor store meta.json not found: {donor_meta_path}")
         validate_specgen_specembed_compatibility(json.loads(donor_meta_path.read_text()), se_ckpt_path=Path(se_ckpt))
 
-    if getattr(args, "specgen_v4_trunk_ckpt", None) is not None:
-        trunk_ckpt = args.specgen_v4_trunk_ckpt
-    elif getattr(args, "isorefine_v2_trunk_ckpt", None) is not None:
-        trunk_ckpt = args.isorefine_v2_trunk_ckpt
-    else:
-        c1rag_match = [p for p in ckpt_paths if "c1rag" in p.name]
-        trunk_ckpt = c1rag_match[0] if c1rag_match else ckpt_paths[0]
+    explicit_trunk = (
+        args.specgen_v4_trunk_ckpt
+        if getattr(args, "specgen_v4_trunk_ckpt", None) is not None
+        else getattr(args, "isorefine_v2_trunk_ckpt", None)
+    )
+    trunk_ckpt = _resolve_writer_trunk_ckpt(ckpt_paths, explicit_trunk)
 
     drop_legacy = not bool(args.specgen_v4_keep_legacy_ungated)
     eff_gate_frac = (
@@ -892,6 +921,7 @@ def _run_specgen_v4_c3_pass2(
                     donor_store=ir_donor_store,
                     vocab=ir_model.vocab,
                     q_emb_by_qid=q_emb_by_qid if q_emb_by_qid else None,
+                    exclude_keys=rag_c1_exclude_keys,
                     k_seeds=4,
                     key_map=km,
                     workers=workers,
@@ -934,10 +964,21 @@ def _run_specgen_v4_c3_pass2(
             if getattr(args, "modular_np_db_structures", None) is not None
             else args.fh_db_structures
         )
+        mn_data_dir = (
+            args.library_gnps.parent
+            if (args.library_gnps is not None and (args.library_gnps.parent / "splits").is_dir())
+            else (repo_root / "data")
+        )
+        mn_v4_clean = bool(getattr(args, "modular_np_v4_clean", False))
+        # Always preserve the full 95.5k V4 embargo set when local V4 embargo assets exist; only fall back to
+        # rag_c1_exclude_keys if those files are absent, and ALWAYS union rag_c1_exclude_keys via global_exclude_keys!
+        mn_has_v4_assets = (mn_data_dir / "splits/queries.parquet").is_file()
         mod_index = ModularNPIndex.load_default(
-            repo_root / "data",
+            mn_data_dir,
             include_hydro_parts=getattr(args, "modular_np_hydrolysis_dir", None) is not None,
-            v4_clean=bool(getattr(args, "modular_np_v4_clean", False)),
+            v4_clean=mn_v4_clean,
+            v4_embargo_keys=(rag_c1_exclude_keys if (mn_v4_clean and not mn_has_v4_assets and rag_c1_exclude_keys) else None),
+            global_exclude_keys=rag_c1_exclude_keys if rag_c1_exclude_keys else None,
             allow_degraded=True,
             donor_store_dir=sg_donor if (sg_donor is not None and Path(sg_donor).is_dir()) else None,
             library_structures_path=args.library_gnps / "structures.parquet",
@@ -1013,6 +1054,7 @@ def _run_specgen_v4_c3_pass2(
                     spectra_by_qid,
                     q_emb_by_qid,
                     cfg=serve_cfg,
+                    exclude_keys=rag_c1_exclude_keys,
                     workers=workers,
                     source_tag="specgen_v4",
                     se_model_meta=se_meta,
@@ -1059,8 +1101,8 @@ def _run_specgen_v4_c3_pass2(
                 km[str(sm)] = str(mk)
 
     # Inject Pass-2 written candidates ONLY on gated_qids & score Pass-2 subset cleanly.
-    # On standalone allocation (`v11_unify_bundle is None`), promote any unselected `full_slots` DB row
-    # matched by a generated tautomer into Pass 2 as the sole representative instead of dropping both (P2-B2).
+    # Always promote any unselected `full_slots` row matched by a generated tautomer into Pass 2
+    # so Pass-2 neural engines score it instead of dropping the match while leaving the full_slots row unscored!
     pruned_slots = _prune_legacy_written(slots_df)
     inj_slate, inj_stats = inject_c3_gated_written(
         pre_slate,
@@ -1070,7 +1112,7 @@ def _run_specgen_v4_c3_pass2(
         k_written_empty_db=eff_k_empty,
         drop_legacy_written_ungated=drop_legacy,
         full_slots=pruned_slots,
-        promote_matched_full_slots=(args.v11_unify_bundle is None),
+        promote_matched_full_slots=True,
         key_map=km,
         workers=workers,
     )
@@ -1100,16 +1142,19 @@ def _run_specgen_v4_c3_pass2(
     p1_ce_post = args.work / "serve/fwd5_ce_posteriors.npz"
     p1_ce_post_arg = p1_ce_post if p1_ce_post.is_file() else None
 
+    from dataclasses import replace as dc_replace
+
+    p2_cfg = dc_replace(cfg, c1_se_inject=False)
     p2_qids = sorted(p2_pre_slate["qid"].unique().to_list())
     if len(devs) > 1 and len(p2_qids) >= len(devs):
-        if cfg.orthogonal_physics.enabled and not p2_pre_slate.is_empty():
+        if p2_cfg.orthogonal_physics.enabled and not p2_pre_slate.is_empty():
             from casmi.inverse.fingerprint import fp_cache
 
             fc_parent = fp_cache()
             uniq_p2 = p2_pre_slate["smiles"].drop_nulls().unique()
             if fc_parent.found(uniq_p2).height < uniq_p2.len():
                 fc_parent.rows(uniq_p2, workers=workers)
-        shards = _build_balanced_shards(p2_pre_slate, len(devs), batch_queries=cfg.batch_queries)
+        shards = _build_balanced_shards(p2_pre_slate, len(devs), batch_queries=p2_cfg.batch_queries)
         procs: list[tuple[str, Path, subprocess.Popen]] = []
         sub_workers = max(1, workers // len(devs))
         parent_numba_dir = Path(os.environ["NUMBA_CACHE_DIR"])
@@ -1141,6 +1186,7 @@ def _run_specgen_v4_c3_pass2(
                 "--k-member", str(args.k_member),
                 "--k-written", str(args.k_written),
                 "--k-edit", str(args.k_edit),
+                "--member-rank-col", str(args.member_rank_col),
                 "--chunk-k", str(args.chunk_k),
                 "--batch-queries", str(args.batch_queries),
                 "--max-scans", str(args.max_scans),
@@ -1155,6 +1201,8 @@ def _run_specgen_v4_c3_pass2(
                 cmd.extend(["--specembed-ckpt", str(args.specembed_ckpt)])
             if args.specembed_index is not None:
                 cmd.extend(["--specembed-index", str(args.specembed_index)])
+            if args.rag_c1_exclude_keys_json is not None:
+                cmd.extend(["--rag-c1-exclude-keys-json", str(args.rag_c1_exclude_keys_json)])
             if args.flash_corpus_dir is not None:
                 cmd.extend(["--flash-corpus-dir", str(args.flash_corpus_dir)])
             if args.native_bf16:
@@ -1220,7 +1268,7 @@ def _run_specgen_v4_c3_pass2(
         _merge_shards_and_allocate(
             [sh_dir for _, sh_dir, _ in procs],
             len(ckpt_paths),
-            cfg=cfg,
+            cfg=p2_cfg,
             key_map=km,
             out_serve_dir=p2_dir / "serve",
             workers=workers,
@@ -1241,7 +1289,7 @@ def _run_specgen_v4_c3_pass2(
             test_dir=args.test_dir,
             flash_corpus_dir=args.flash_corpus_dir,
             work_dir=p2_dir / "serve",
-            cfg=cfg,
+            cfg=p2_cfg,
             workers=workers,
             force_fp16=not args.native_bf16,
             skip_allocation=False,
@@ -1254,6 +1302,7 @@ def _run_specgen_v4_c3_pass2(
             ortho_fwd45_ckpt=args.ortho_fwd45_ckpt,
             v11_pl_config=args.v11_pl_config,
             fwd5_ce_posteriors_in=p1_ce_post_arg,
+            rag_c1_exclude_keys=rag_c1_exclude_keys,
         )
 
     pass2_scored = pl.read_parquet(p2_dir / "serve/scored_slate.parquet")
@@ -1310,6 +1359,25 @@ def main() -> None:
     ap.add_argument("--k-member", type=int, default=80)
     ap.add_argument("--k-written", type=int, default=8)
     ap.add_argument("--k-edit", type=int, default=8)
+    ap.add_argument(
+        "--member-rank-col",
+        choices=("release", "s2"),
+        default="release",
+        help="Stage-B DB-member quota ordering column ('release' default, or 's2' for 48/24/24 s2-ranked DB members)",
+    )
+    ap.add_argument(
+        "--c1-se-inject",
+        action="store_true",
+        help="Enable opt-in V4-clean SpecEmbed-v2 ±20ppm C1 library candidate injection into Pass-1 slate",
+    )
+    ap.add_argument("--c1-se-max-inject", type=int, default=5)
+    ap.add_argument("--c1-se-min-cos", type=float, default=0.55)
+    ap.add_argument(
+        "--rag-c1-exclude-keys-json",
+        type=Path,
+        default=None,
+        help="Optional offline-eval JSON list of 14-char keys excluded from RAG, C1, c1_se_inject, and Pass-2 donors (V4 embargo)",
+    )
     ap.add_argument("--chunk-k", type=int, default=32)
     ap.add_argument("--batch-queries", type=int, default=2)
     ap.add_argument("--max-scans", type=int, default=16)
@@ -1571,15 +1639,25 @@ def main() -> None:
         consensus_mode=str(args.consensus_mode),
         v11_pl_weight=float(args.v11_pl_weight),
     )
+    rag_c1_exclude_keys: set[str] | None = None
+    if args.rag_c1_exclude_keys_json is not None:
+        if not args.rag_c1_exclude_keys_json.is_file():
+            raise FileNotFoundError(f"--rag-c1-exclude-keys-json not found: {args.rag_c1_exclude_keys_json}")
+        rag_c1_exclude_keys = {str(k)[:14] for k in json.loads(args.rag_c1_exclude_keys_json.read_text()) if k}
+
     cfg = V10NativeConfig(
         top_k=args.top_k,
         k_member=args.k_member,
         k_written=args.k_written,
         k_edit=args.k_edit,
+        member_rank_col=str(args.member_rank_col),
         chunk_k=args.chunk_k,
         batch_queries=args.batch_queries,
         s_max=int(args.max_scans),
         c1_min_prob=args.c1_min_prob,
+        c1_se_inject=bool(args.c1_se_inject),
+        c1_se_max_inject=int(args.c1_se_max_inject),
+        c1_se_min_cos=float(args.c1_se_min_cos),
         rag_delta_cap=args.rag_delta_cap,
         quarantine=bool(args.quarantine),
         decision=V10NativeDecisionParams(
@@ -1629,6 +1707,7 @@ def main() -> None:
             ortho_fwd45_ckpt=args.ortho_fwd45_ckpt,
             v11_pl_config=args.v11_pl_config,
             fwd5_ce_posteriors_in=args.fwd5_ce_posteriors_in,
+            rag_c1_exclude_keys=rag_c1_exclude_keys,
         )
         print(json.dumps({"shard": args.work.name, "wall_s": summary["wall_s"]}), flush=True)
         return
@@ -1636,10 +1715,14 @@ def main() -> None:
     slots_path = collect_slot_fill(args.writer_work, args.work / "slot_fill.parquet")
     slots_df = pl.read_parquet(slots_path).with_columns(pl.col("qid").cast(pl.Int64))
 
-    # Attach formula metadata (and pre-writer s2 when opt-in w_s2 > 0 or v11-Unify bundle enabled) from ranked.parquet
+    # Attach formula metadata (and pre-writer s2 when opt-in w_s2 > 0, member_rank_col=='s2', or v11-Unify bundle enabled) from ranked.parquet
     ranked_path = args.writer_work / "ranked.parquet"
     need_formula = "formula" not in slots_df.columns
-    need_s2 = (float(args.w_s2) > 0.0 or args.v11_unify_bundle is not None) and "s2" not in slots_df.columns
+    need_s2 = (
+        float(args.w_s2) > 0.0
+        or str(args.member_rank_col) == "s2"
+        or args.v11_unify_bundle is not None
+    ) and "s2" not in slots_df.columns
     if (need_formula or need_s2) and ranked_path.is_file():
         r_lf = pl.scan_parquet(ranked_path)
         r_cols = r_lf.collect_schema().names()
@@ -1687,6 +1770,7 @@ def main() -> None:
         k_member=cfg.k_member,
         k_written=cfg.k_written,
         k_edit=cfg.k_edit,
+        member_rank_col=cfg.member_rank_col,
         workers=workers,
         keep_s2=(float(cfg.decision.w_s2) > 0.0),
         c1_ref_structures=c1_ref_struct_df,
@@ -1805,6 +1889,7 @@ def main() -> None:
                 "--k-member", str(args.k_member),
                 "--k-written", str(args.k_written),
                 "--k-edit", str(args.k_edit),
+                "--member-rank-col", str(args.member_rank_col),
                 "--chunk-k", str(args.chunk_k),
                 "--batch-queries", str(args.batch_queries),
                 "--max-scans", str(args.max_scans),
@@ -1819,6 +1904,16 @@ def main() -> None:
                 cmd.extend(["--specembed-ckpt", str(args.specembed_ckpt)])
             if args.specembed_index is not None:
                 cmd.extend(["--specembed-index", str(args.specembed_index)])
+            if args.c1_se_inject:
+                cmd.extend(
+                    [
+                        "--c1-se-inject",
+                        "--c1-se-max-inject", str(args.c1_se_max_inject),
+                        "--c1-se-min-cos", str(args.c1_se_min_cos),
+                    ]
+                )
+            if args.rag_c1_exclude_keys_json is not None:
+                cmd.extend(["--rag-c1-exclude-keys-json", str(args.rag_c1_exclude_keys_json)])
             if args.flash_corpus_dir is not None:
                 cmd.extend(["--flash-corpus-dir", str(args.flash_corpus_dir)])
             if args.native_bf16:
@@ -1917,6 +2012,7 @@ def main() -> None:
             ortho_fwd5_ckpt=args.ortho_fwd5_ckpt,
             ortho_fwd45_ckpt=args.ortho_fwd45_ckpt,
             v11_pl_config=args.v11_pl_config,
+            rag_c1_exclude_keys=rag_c1_exclude_keys,
         )
         shard_summaries.append(summary)
         decision_diag = summary.get("decision")
@@ -1926,6 +2022,7 @@ def main() -> None:
     specgen_tel: dict | None = None
     if any(_c3_pass2_flags(args)):
         pass1_scored = pl.read_parquet(args.work / "serve/scored_slate.parquet")
+        pass1_scored.write_parquet(args.work / "serve/pass1_scored_slate.parquet")
         merged_scored, slots_df, km, specgen_tel = _run_specgen_v4_c3_pass2(
             pass1_scored=pass1_scored,
             pre_slate=pre_slate,
@@ -1942,6 +2039,7 @@ def main() -> None:
             ortho_enabled_any=ortho_enabled_any,
             km=km,
             workers=workers,
+            rag_c1_exclude_keys=rag_c1_exclude_keys,
         )
         merged_scored.write_parquet(args.work / "serve/scored_slate.parquet")
         if args.v11_unify_bundle is None:
