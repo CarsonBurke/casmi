@@ -195,11 +195,14 @@ def peak_features(mz: torch.Tensor, w: torch.Tensor, spec: torch.Tensor, pmz: to
     """`casmi.forward.data.peak_features` of every peak of a batch's distinct spectra, on the device: (peaks,
     N_PEAK_FEATURES) float32. Peaks (float64 m/z `mz`, weights `w` = intensity^.5 normalised, so relative intensity is
     (w / w_max)^2 and the rank order is w's) are laid out per spectrum in m/z order; `spec` (peaks,) each peak's
-    spectrum (`pmz.shape[0]` for padding peaks), `pmz` and `npk` per spectrum. A peak's 13C partners are the
-    `candidates` peaks from the start of its window (a sorted search; a window holding more is the one inexactness)."""
+    spectrum (`pmz.shape[0]` for padding peaks), `pmz` and `npk` per spectrum. Both 13C partner checks are exact
+    for arbitrary window widths (static Sparse Table interval-max RMQ for the lower window and closest-neighbor
+    existence check for the upper window; `candidates` is retained only for API compatibility)."""
     S = pmz.shape[0]
     Pn = mz.shape[0]
     dev = mz.device
+    if Pn == 0:
+        return torch.empty((0, N_PEAK_FEATURES), dtype=torch.float32, device=dev)
     ends = torch.cumsum(npk, 0)
     start = ends - npk
     total_peaks = ends[-1] if S > 0 else torch.zeros((), dtype=ends.dtype, device=dev)
@@ -215,19 +218,58 @@ def peak_features(mz: torch.Tensor, w: torch.Tensor, spec: torch.Tensor, pmz: to
     order = torch.sort(key, stable=True).indices
     rank = torch.empty(Pn, dtype=torch.int64, device=dev).scatter_(0, order, torch.arange(Pn, device=dev)) - start[sp]
     n = npk[sp].clamp(min=1).to(torch.float64)
-    # 13C partners by a sorted search over (spectrum, m/z).
+    # Exact 13C partners over sorted (spectrum, m/z) with zero fixed-window truncation.
     skey = torch.where(valid, sp.to(torch.float64) * SCALE + mz_safe, SCALE * (S + 1))
     tol = torch.clamp(tol_ppm * 1e-6 * mz_safe, min=tol_abs)
-    off = torch.arange(candidates, device=dev)
-    lo = torch.searchsorted(skey, skey - C13_SHIFT - tol - 1e-6)
-    j = (lo[:, None] + off).clamp(max=Pn - 1)
-    below = ((spec_eff[j] == spec_eff[:, None]) & ((mz_safe[:, None] - mz_safe[j] - C13_SHIFT).abs() <= tol[:, None])
-             & (w64[j] > w64[:, None])).any(1)
-    tol_up = torch.clamp(tol_ppm * 1e-6 * (mz_safe + C13_SHIFT + 1), min=tol_abs)
-    lo = torch.searchsorted(skey, skey + C13_SHIFT - tol_up - 1e-6)
-    k = (lo[:, None] + off).clamp(max=Pn - 1)
-    tol_k = torch.clamp(tol_ppm * 1e-6 * mz_safe[k], min=tol_abs)
-    above = ((spec_eff[k] == spec_eff[:, None]) & ((mz_safe[k] - mz_safe[:, None] - C13_SHIFT).abs() <= tol_k)).any(1)
+    sp_start = start[sp]
+    sp_end = ends[sp]
+
+    # Lower window (`isotope_of_stronger`): exact interval-max RMQ over [lo_b, hi_b) in the same spectrum.
+    lo_b = torch.searchsorted(skey, skey - C13_SHIFT - tol, right=False).clamp(min=sp_start, max=sp_end)
+    hi_b = torch.searchsorted(skey, skey - C13_SHIFT + tol, right=True).clamp(min=sp_start, max=sp_end)
+    # 1-step exact float64 mz polish removes any 1-ULP rounding from skey = sp * SCALE + mz at window edges.
+    lo_prev = (lo_b - 1).clamp(min=0, max=Pn - 1)
+    lo_b = torch.where((lo_b > sp_start) & ((mz_safe - mz_safe[lo_prev] - C13_SHIFT).abs() <= tol), lo_b - 1, lo_b)
+    lo_cur = lo_b.clamp(min=0, max=Pn - 1)
+    lo_b = torch.where((lo_b < hi_b) & ((mz_safe - mz_safe[lo_cur] - C13_SHIFT).abs() > tol), lo_b + 1, lo_b)
+    hi_cur = hi_b.clamp(min=0, max=Pn - 1)
+    hi_b = torch.where((hi_b < sp_end) & ((mz_safe - mz_safe[hi_cur] - C13_SHIFT).abs() <= tol), hi_b + 1, hi_b)
+    hi_prev = (hi_b - 1).clamp(min=0, max=Pn - 1)
+    hi_b = torch.where((lo_b < hi_b) & ((mz_safe - mz_safe[hi_prev] - C13_SHIFT).abs() > tol), hi_b - 1, hi_b)
+
+    max_level = Pn.bit_length() - 1
+    st_levels = [w64]
+    cur_lvl = w64
+    for lev in range(1, max_level + 1):
+        stride = 1 << (lev - 1)
+        cur_lvl = torch.cat((torch.maximum(cur_lvl[:-stride], cur_lvl[stride:]), cur_lvl[-stride:]), dim=0)
+        st_levels.append(cur_lvl)
+    st = torch.stack(st_levels, dim=0)  # (max_level + 1, Pn)
+
+    span = (hi_b - lo_b).clamp(min=0)
+    span_pos = span.clamp(min=1)
+    lvl = torch.floor(torch.log2(span_pos.to(torch.float64))).to(torch.int64).clamp(min=0, max=max_level)
+    one_i64 = torch.ones_like(lvl)
+    lvl = torch.where((one_i64 << lvl) > span_pos, lvl - 1, lvl).clamp(min=0)
+    if max_level > 0:
+        lvl_up = (lvl + 1).clamp(max=max_level)
+        lvl = torch.where((lvl < max_level) & ((one_i64 << lvl_up) <= span_pos), lvl_up, lvl)
+    step = one_i64 << lvl
+    left_idx = lo_b.clamp(min=0, max=Pn - 1)
+    right_idx = (hi_b - step).clamp(min=0, max=Pn - 1)
+    w_max_below = torch.maximum(st[lvl, left_idx], st[lvl, right_idx])
+    below = (span > 0) & (w_max_below > w64)
+
+    # Upper window (`has_isotope`): by strict monotonicity of |m - target| - max(p*m, a) on each side of
+    # target = mz + C13_SHIFT (since tol_ppm * 1e-6 < 1), a match exists iff the closest peak <= target or >= target matches.
+    idx_up = torch.searchsorted(skey, skey + C13_SHIFT, right=False).clamp(min=sp_start, max=sp_end)
+    k_lo = (idx_up - 1).clamp(min=0, max=Pn - 1)
+    k_hi = idx_up.clamp(min=0, max=Pn - 1)
+    tol_k_lo = torch.clamp(tol_ppm * 1e-6 * mz_safe[k_lo], min=tol_abs)
+    tol_k_hi = torch.clamp(tol_ppm * 1e-6 * mz_safe[k_hi], min=tol_abs)
+    ok_lo = (idx_up > sp_start) & ((mz_safe[k_lo] - mz_safe - C13_SHIFT).abs() <= tol_k_lo)
+    ok_hi = (idx_up < sp_end) & ((mz_safe[k_hi] - mz_safe - C13_SHIFT).abs() <= tol_k_hi)
+    above = ok_lo | ok_hi
     p = pmz[sp]
     loss = p - mz_safe
     two_pi = 2 * math.pi

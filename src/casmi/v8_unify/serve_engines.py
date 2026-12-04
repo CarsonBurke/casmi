@@ -878,6 +878,7 @@ def score_forward_tta_live(
     *,
     with_bilat: bool = False,
     pair_budget: int = 512_000,
+    preloaded_state: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, dict]:
     """Live FP16/BF16-safe shared-trunk `Forward-TTA v1_fast` (+ optional zero-FLOP `unmatched_sum`).
 
@@ -909,7 +910,7 @@ def score_forward_tta_live(
     if device.type == "cuda":
         torch.empty(0, device=device)
         torch.cuda.reset_peak_memory_stats(device)
-    state = torch.load(fwd_ckpt, map_location="cpu", weights_only=False)
+    state = preloaded_state if preloaded_state is not None else torch.load(fwd_ckpt, map_location="cpu", weights_only=False)
     config = state["config"]
     train_cfg = TrainConfig()
     apply_overrides(train_cfg, config, ignore_unknown=True)
@@ -1236,9 +1237,8 @@ def score_treecross_tta_live(
     }
 
 
-def is_forward_v5_checkpoint(ckpt_path: Path) -> bool:
-    """Return True if `ckpt_path` is a `ForwardPhysicsV5` checkpoint (vs legacy `ForwardModel` v4.x)."""
-    state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+def is_forward_v5_state(state: dict) -> bool:
+    """Return True if a loaded checkpoint dict is a `ForwardPhysicsV5` checkpoint (vs legacy `ForwardModel` v4.x)."""
     config = state.get("config", {})
     fmt = str(config.get("format", ""))
     if fmt.startswith("casmi-forward-v5-"):
@@ -1247,6 +1247,11 @@ def is_forward_v5_checkpoint(ckpt_path: Path) -> bool:
     return isinstance(mcfg, dict) and (
         "no_ce_quadrature" in mcfg or "absence_weight" in mcfg or "use_latent_ce" in mcfg
     )
+
+
+def is_forward_v5_checkpoint(ckpt_path: Path) -> bool:
+    """Return True if `ckpt_path` is a `ForwardPhysicsV5` checkpoint (vs legacy `ForwardModel` v4.x)."""
+    return is_forward_v5_state(torch.load(ckpt_path, map_location="cpu", weights_only=False))
 
 
 def _eb_ppm_aggregate_bag(
@@ -1619,6 +1624,7 @@ def _run_forward_v5_live_core(
     latent_ce_cfg=None,
     ce_posteriors_in: Mapping[int, np.ndarray] | None = None,
     ce_posteriors_out: dict[int, np.ndarray] | None = None,
+    preloaded_state: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """Shared FP16/BF16-safe `Forward-v5-Physics` live scorer returning `(tta_bilat, stock_bilat, mean_unm, report)`."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1642,7 +1648,7 @@ def _run_forward_v5_live_core(
     if device.type == "cuda":
         torch.empty(0, device=device)
         torch.cuda.reset_peak_memory_stats(device)
-    state = torch.load(fwd5_ckpt, map_location="cpu", weights_only=False)
+    state = preloaded_state if preloaded_state is not None else torch.load(fwd5_ckpt, map_location="cpu", weights_only=False)
     config = state["config"]
     train_cfg = TrainConfig()
     apply_overrides(train_cfg, config, ignore_unknown=True)
@@ -1980,6 +1986,7 @@ def score_forward_v5_tta_live(
     ce_posteriors_in: Mapping[int, np.ndarray] | None = None,
     ce_posteriors_out: dict[int, np.ndarray] | None = None,
     pair_budget: int = 512_000,
+    preloaded_state: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """Drop-in `ForwardPhysicsV5` live scorer with optional `delta_ppm` TTA or anchored trunk-once Latent-CE.
 
@@ -1999,6 +2006,7 @@ def score_forward_v5_tta_live(
         latent_ce_cfg=latent_ce_cfg,
         ce_posteriors_in=ce_posteriors_in,
         ce_posteriors_out=ce_posteriors_out,
+        preloaded_state=preloaded_state,
     )
 
 

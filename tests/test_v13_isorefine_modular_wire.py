@@ -694,3 +694,388 @@ def test_build_query_scans_from_real_spectrum_store_and_retriever_pack(tmp_path:
     packed = pack_query_scans_for_retriever(scans, 200.1, max_peaks=16)
     assert int(packed["p_mask"].sum()) == 4
     assert set(packed["p_pol"][packed["p_mask"]].tolist()) == {1, 2}
+
+
+def test_pass2_writer_prep_reuse_and_overlap_preserves_exact_order_and_provenance(
+    run_stage_mod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Pass-2 shared trunk/donor_store/acquired reuse + overlapped Modular NP prep keeps 0.0 ULP order & provenance."""
+    import argparse
+    import types
+
+    import torch
+
+    import casmi.analogs_embed as ae_mod
+    import casmi.generate.donor_retriever as dr_mod
+    import casmi.generate.modular_np as mnp_mod
+    import casmi.v10_native.specgen_serve as sgs
+    import casmi.writer.specgen_v4 as sg4_mod
+    from casmi.v10_native.serve import V10NativeConfig
+
+    # 1. can_reuse_specgen_acquired exact check
+    cfg_a = types.SimpleNamespace(spectra=8, peaks=128)
+    cfg_b = types.SimpleNamespace(spectra=8, peaks=128)
+    cfg_c = types.SimpleNamespace(spectra=8, peaks=64)
+    v1 = types.SimpleNamespace(tokens=("C", "O", "N"))
+    v2 = types.SimpleNamespace(tokens=("C", "O", "N"))
+    v3 = types.SimpleNamespace(tokens=("C", "O", "S"))
+    assert sgs.can_reuse_specgen_acquired(types.SimpleNamespace(config=cfg_a, vocab=v1), types.SimpleNamespace(config=cfg_b, vocab=v2))
+    assert not sgs.can_reuse_specgen_acquired(types.SimpleNamespace(config=cfg_a, vocab=v1), types.SimpleNamespace(config=cfg_c, vocab=v2))
+    assert not sgs.can_reuse_specgen_acquired(types.SimpleNamespace(config=cfg_a, vocab=v1), types.SimpleNamespace(config=cfg_b, vocab=v3))
+
+    # 2. End-to-end Pass-2 writer prep wiring with lightweight fakes:
+    #    - 1 trunk load, 1 donor_store load, 1 build_specgen_acquired_from_store call across IsoRefine + SpecGen
+    #    - Overlapped Modular NP CPU prep
+    #    - Exact [IsoRefine v2, Modular NP v2, SpecGen v4] priority order & 0.0 ULP union output!
+    store_dir = tmp_path / "q_store"
+    store_dir.mkdir()
+    (store_dir / "adducts.txt").write_text("[M+H]+")
+    np.save(store_dir / "mz.npy", np.array([100.0, 150.0], dtype=np.float64))
+    np.save(store_dir / "intensity.npy", np.array([1.0, 0.5], dtype=np.float32))
+    np.save(store_dir / "peak_off.npy", np.array([0, 2], dtype=np.int64))
+    np.save(store_dir / "ce.npy", np.array([20.0], dtype=np.float32))
+    pl.DataFrame(
+        {"mol_id": [0], "adduct_id": [0], "precursor_mz": [181.07], "lib_id": [0], "domain_id": [0], "high_res": [1]}
+    ).write_parquet(store_dir / "meta.parquet")
+
+    donor_dir = tmp_path / "donor_store"
+    donor_dir.mkdir()
+    (donor_dir / "meta.json").write_text(json.dumps({"specembed_ckpt_sha256": "a" * 64}))
+    lib_dir = tmp_path / "lib_gnps"
+    lib_dir.mkdir()
+    (lib_dir / "structures.parquet").write_bytes(b"")
+    bank_dir = tmp_path / "mn_bank"
+    bank_dir.mkdir()
+    ir_ckpt = tmp_path / "ir.pt"
+    sg_ckpt = tmp_path / "sg.pt"
+    mn_ckpt = tmp_path / "mn.pt"
+    se_ckpt = tmp_path / "se.pt"
+    su_ckpt = tmp_path / "su.pt"
+    for p in (ir_ckpt, sg_ckpt, mn_ckpt, se_ckpt, su_ckpt):
+        p.write_bytes(b"ckpt")
+
+    counters = {"trunk_loads": 0, "donor_loads": 0, "acq_builds": 0, "mn_loads": 0}
+    sentinel_trunk = object()
+    sentinel_donor = types.SimpleNamespace(n_donors=10)
+    fake_model = types.SimpleNamespace(config=cfg_a, vocab=v1)
+
+    def _fake_load_ir(*_a, **_kw):
+        counters["trunk_loads"] += 1
+        return fake_model, sentinel_trunk, {"ckpt": str(ir_ckpt)}
+
+    def _fake_load_sg(*_a, preloaded_trunk=None, preloaded_donor_store=None, **_kw):
+        if preloaded_trunk is None:
+            counters["trunk_loads"] += 1
+        if preloaded_donor_store is None:
+            counters["donor_loads"] += 1
+        return (
+            fake_model,
+            preloaded_trunk if preloaded_trunk is not None else sentinel_trunk,
+            preloaded_donor_store if preloaded_donor_store is not None else sentinel_donor,
+            {"ckpt": str(sg_ckpt), "reused_trunk": preloaded_trunk is not None, "reused_donor_store": preloaded_donor_store is not None},
+        )
+
+    class _FakeDonorStore:
+        def __init__(self, _p):
+            counters["donor_loads"] += 1
+            self.n_donors = 10
+
+    def _fake_acq(_store, raw_scans, _vocab, *, peaks):
+        counters["acq_builds"] += 1
+        return {"peaks": peaks}, [np.asarray(s, dtype=np.int64) for s in raw_scans]
+
+    ir_out = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "smiles": ["CCO", "CCC"],
+            "ik14": ["IRKEY000000001", "SHAREDKEY00001"],
+            "metric_key": ["IRKEY000000001", "SHAREDKEY00001"],
+            "formula": ["C2H6O", "C3H8"],
+            "w_score": [-0.5, -0.8],
+            "w_rank": pl.Series([1, 2], dtype=pl.Int32),
+            "fh_rank": pl.Series([1, 1], dtype=pl.Int32),
+            "fh_prob": [0.9, 0.9],
+            "fh_logp": [-0.1, -0.1],
+            "source": ["isorefine_v2", "isorefine_v2"],
+            "member": [False, False],
+            "hyp": [True, True],
+            "written": [True, True],
+            "generated": [True, True],
+            "in_library": [False, False],
+        }
+    )
+    mn_out = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "smiles": ["CCCC", "CCC"],
+            "ik14": ["MNKEY000000001", "SHAREDKEY00001"],
+            "metric_key": ["MNKEY000000001", "SHAREDKEY00001"],
+            "formula": ["C4H10", "C3H8"],
+            "w_score": [0.95, 0.99],
+            "w_rank": pl.Series([1, 2], dtype=pl.Int32),
+            "fh_rank": pl.Series([1, 1], dtype=pl.Int32),
+            "fh_prob": [0.9, 0.9],
+            "fh_logp": [-0.1, -0.1],
+            "source": ["modular_np_v2", "modular_np_v2"],
+            "member": [False, False],
+            "hyp": [True, True],
+            "written": [True, True],
+            "generated": [True, True],
+            "in_library": [False, False],
+        }
+    )
+    sg_out = pl.DataFrame(
+        {
+            "qid": [1],
+            "smiles": ["CCCCC"],
+            "ik14": ["SGKEY000000001"],
+            "metric_key": ["SGKEY000000001"],
+            "formula": ["C5H12"],
+            "w_score": [-0.3],
+            "w_rank": pl.Series([1], dtype=pl.Int32),
+            "fh_rank": pl.Series([1], dtype=pl.Int32),
+            "fh_prob": [0.9],
+            "fh_logp": [-0.1],
+            "source": ["specgen_v4"],
+            "member": [False],
+            "hyp": [True],
+            "written": [True],
+            "generated": [True],
+            "in_library": [False],
+        }
+    )
+
+    monkeypatch.setattr(sgs, "validate_specgen_specembed_compatibility", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ae_mod, "load_specembed_checkpoint", lambda *_a, **_kw: (object(), {"d_model": 4}))
+    monkeypatch.setattr(
+        ae_mod,
+        "encode_query_bags_specembed",
+        lambda *_a, **_kw: (torch.ones((1, 4), dtype=torch.float32), np.array([1], dtype=np.int64), np.array([False])),
+    )
+    monkeypatch.setattr(sgs, "load_isorefine_v2_bundle", _fake_load_ir)
+    monkeypatch.setattr(sgs, "load_specgen_v4_bundle", _fake_load_sg)
+    monkeypatch.setattr(sg4_mod, "SpecEmbedDonorStore", _FakeDonorStore)
+    monkeypatch.setattr(sgs, "build_specgen_acquired_from_store", _fake_acq)
+    monkeypatch.setattr(sgs, "extract_isorefine_pass1_seeds", lambda *_a, **_kw: ([["CC"]], [[0.5]], {1: {"SEEDKEY0000001"}}))
+    monkeypatch.setattr(sgs, "decode_isorefine_v2_blind", lambda *_a, **_kw: (ir_out, {"rows_out": 2}))
+    monkeypatch.setattr(sgs, "decode_specgen_v4_blind", lambda *_a, **_kw: (sg_out, {"rows_out": 1}))
+    monkeypatch.setattr(dr_mod.DonorEmbeddingBank, "load", classmethod(lambda cls, _p: object()))
+    monkeypatch.setattr(dr_mod, "load_donor_retriever", lambda *_a, **_kw: object())
+
+    def _fake_mn_load_default(*_a, **_kw):
+        counters["mn_loads"] += 1
+        return types.SimpleNamespace(donor_bank=None)
+
+    monkeypatch.setattr(mnp_mod.ModularNPIndex, "load_default", classmethod(lambda cls, *_a, **_kw: _fake_mn_load_default()))
+    seen_mn_seed_excl: list[dict] = []
+
+    def _fake_mn_assemble(*_a, per_qid_exclude_keys=None, **_kw):
+        seen_mn_seed_excl.append(dict(per_qid_exclude_keys or {}))
+        return mn_out, {"rows_out": 2}
+
+    monkeypatch.setattr(sgs, "assemble_modular_np_v2_blind", _fake_mn_assemble)
+
+    captured_p2_slate: list[pl.DataFrame] = []
+
+    def _fake_single_shard(*, preselected_slate, work_dir, skip_post_allocation=False, pass2_anchored_new_only=False, **_kw):
+        assert skip_post_allocation is True
+        assert pass2_anchored_new_only is True
+        captured_p2_slate.append(preselected_slate)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        preselected_slate.with_columns(
+            pl.lit(1.0, dtype=pl.Float64).alias("specuni_rag"),
+            pl.lit(1.0, dtype=pl.Float64).alias("specuni_norag"),
+            pl.lit(1.0, dtype=pl.Float64).alias("specuni_fwd"),
+            pl.lit(0.5, dtype=pl.Float64).alias("specuni_p_absent"),
+        ).write_parquet(work_dir / "scored_slate.parquet")
+        return {"wall_s": 0.01}
+
+    monkeypatch.setattr(run_stage_mod, "_run_single_shard", _fake_single_shard)
+
+    pass1_scored = pl.DataFrame(
+        {
+            "qid": [1],
+            "ik14": ["DBMEM000000001"],
+            "metric_key": ["DBMEM000000001"],
+            "smiles": ["CC"],
+            "formula": ["C2H6"],
+            "member": [True],
+            "hyp": [False],
+            "written": [False],
+            "generated": [False],
+            "in_library": [False],
+            "specuni_rag": [2.0],
+            "specuni_norag": [2.0],
+            "specuni_fwd": [2.0],
+            "specuni_p_absent": [0.9],
+        }
+    )
+    pre_slate = pass1_scored.drop(["specuni_rag", "specuni_norag", "specuni_fwd", "specuni_p_absent"])
+    fh_preds = pl.DataFrame(
+        {"qid": [1], "formula": ["C2H6O"], "fh_rank": pl.Series([1], dtype=pl.Int32), "fh_prob": [0.9], "fh_logp": [-0.1]}
+    )
+    pack_q = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+    args = argparse.Namespace(
+        work=tmp_path / "work",
+        writer_work=tmp_path / "ww",
+        test_dir=tmp_path / "td",
+        library_gnps=lib_dir,
+        c1_ckpt=tmp_path / "c1.pt",
+        specembed_ckpt=se_ckpt,
+        specembed_index=None,
+        flash_corpus_dir=None,
+        sample=tmp_path / "s.csv",
+        native_bf16=False,
+        v11_unify_bundle=None,
+        slot_fill_weights=None,
+        specgen_v4_ckpt=sg_ckpt,
+        specgen_v4_donor_store=donor_dir,
+        specgen_v4_trunk_ckpt=None,
+        specgen_v4_specembed_ckpt=se_ckpt,
+        specgen_v4_c3_gate_frac=1.0,
+        specgen_v4_k_written=16,
+        specgen_v4_k_written_empty_db=48,
+        specgen_v4_split_mode="top1_only",
+        specgen_v4_keep_legacy_ungated=False,
+        isorefine_v2_ckpt=ir_ckpt,
+        isorefine_v2_trunk_ckpt=None,
+        isorefine_v2_c3_gate_frac=1.0,
+        isorefine_v2_k_written=32,
+        isorefine_v2_split_mode="top1_only",
+        modular_np_retriever_ckpt=mn_ckpt,
+        modular_np_donor_bank=bank_dir,
+        modular_np_db_structures=None,
+        modular_np_hydrolysis_dir=None,
+        modular_np_k_written=16,
+        modular_np_v4_clean=False,
+        fh_db_structures=None,
+        ortho_package_v7=None,
+        ortho_e2e_ckpt=None,
+        ortho_tc_ckpt=None,
+        ortho_tcv2_ckpt=None,
+        ortho_fwd5_ckpt=None,
+        ortho_fwd45_ckpt=None,
+        v11_pl_config=None,
+    )
+    km = {
+        "CC": "DBMEM000000001",
+        "CCO": "IRKEY000000001",
+        "CCC": "SHAREDKEY00001",
+        "CCCC": "MNKEY000000001",
+        "CCCCC": "SGKEY000000001",
+    }
+    _merged, _slots, _km, tel = run_stage_mod._run_specgen_v4_c3_pass2(
+        pass1_scored=pass1_scored,
+        pre_slate=pre_slate,
+        slots_df=pre_slate,
+        fh_preds=fh_preds,
+        pack_queries=pack_q,
+        query_store_dir=store_dir,
+        spectra_dir=tmp_path / "spec_pack",
+        pack_q_path=tmp_path / "pq.parquet",
+        devs=["cpu"],
+        args=args,
+        ckpt_paths=[su_ckpt],
+        cfg=V10NativeConfig(),
+        ortho_enabled_any=False,
+        km=dict(km),
+        workers=1,
+    )
+
+    # Zero redundant loads/builds!
+    assert counters == {"trunk_loads": 1, "donor_loads": 1, "acq_builds": 1, "mn_loads": 1}
+    assert tel["shared_writer_trunk"] is True
+    assert tel["shared_donor_store"] is True
+    assert tel["shared_acquired"] is True
+    assert tel["overlapped_modular_np_prep"] is True
+    assert seen_mn_seed_excl == [{1: {"SEEDKEY0000001"}}]
+
+    # Exact canonical [IsoRefine v2, Modular NP v2, SpecGen v4] union order & provenance (0.0 ULP vs direct union)!
+    ref_union, _ = sgs.union_pass2_written_candidates(
+        [ir_out, mn_out, sg_out],
+        max_per_qid=48,
+        seed_exclude_by_qid={1: {"SEEDKEY0000001"}},
+        key_map=dict(km),
+        workers=1,
+    )
+    got_w = captured_p2_slate[0].filter(pl.col("written"))
+    assert got_w["metric_key"].to_list() == ref_union["metric_key"].to_list()
+    assert got_w["smiles"].to_list() == ref_union["smiles"].to_list()
+    # Shared key `SHAREDKEY00001` at rank 2 in both IR and MN MUST keep IsoRefine v2 provenance (priority 0 < 1)!
+    shared_row = ref_union.filter(pl.col("metric_key") == "SHAREDKEY00001")
+    assert shared_row["source"].to_list() == ["isorefine_v2"]
+
+
+def test_pass2_rescoring_union_rag_merge_and_skip_post_alloc_0ulp(run_stage_mod, tmp_path: Path) -> None:
+    """Verify shard union_rag_hits merge, skip_post_allocation=True, and anchored Pass-2 merge are 0.0 ULP exact."""
+    from casmi.v10_native.serve import V10NativeConfig
+    from casmi.v10_native.specgen_serve import merge_c3_pass2_scores
+
+    s0 = tmp_path / "sh0"
+    s1 = tmp_path / "sh1"
+    s0.mkdir()
+    s1.mkdir()
+
+    def _mk_shard(d: Path, qid: int, rag0: list[float], nr0: list[float]) -> None:
+        pl.DataFrame(
+            {
+                "qid": [qid, qid],
+                "ik14": [f"M{qid:013d}", f"W{qid:013d}"],
+                "metric_key": [f"M{qid:013d}", f"W{qid:013d}"],
+                "smiles": ["CCO", "CCC"],
+                "formula": ["C2H6O", "C3H8"],
+                "member": [True, False],
+                "written": [False, True],
+                "hyp": [False, True],
+                "ana_tan": [0.0, 0.77],
+                "ana_s1": [0.0, 0.42],
+                "__m0_rag": rag0,
+                "__m0_norag": nr0,
+                "__m0_fwd": nr0,
+                "__m0_pabs": [0.2, 0.2],
+            }
+        ).write_parquet(d / "shard_scores.parquet")
+        pl.DataFrame(
+            {"qid": [qid], "mol_id": [10 + qid], "lib_row": [100 + qid], "sim": [0.85]}
+        ).write_parquet(d / "union_rag_hits.parquet")
+        (d / "union_rag_qids.json").write_text(json.dumps([qid]))
+
+    _mk_shard(s0, 10, [1.5, 2.2], [1.2, 1.9])
+    _mk_shard(s1, 20, [0.8, 1.4], [0.7, 1.1])
+
+    cfg = V10NativeConfig()
+    km = {"CCO": "M0000000000010", "CCC": "W0000000000010"}
+
+    # Full merge (Pass 1 style): merges union_rag_hits.parquet + union_rag_qids.json & allocates top25
+    out_full = tmp_path / "serve_full"
+    run_stage_mod._merge_shards_and_allocate(
+        [s0, s1], 1, cfg=cfg, key_map=km, out_serve_dir=out_full, workers=1, skip_post_allocation=False
+    )
+    assert (out_full / "union_rag_hits.parquet").is_file()
+    assert json.loads((out_full / "union_rag_qids.json").read_text()) == [10, 20]
+    assert (out_full / "top25.parquet").is_file()
+
+    # Pass-2 merge (skip_post_allocation=True): skips consensus/allocation/top25 while scored_slate is 0.0 ULP identical!
+    out_fast = tmp_path / "serve_fast"
+    run_stage_mod._merge_shards_and_allocate(
+        [s0, s1], 1, cfg=cfg, key_map=km, out_serve_dir=out_fast, workers=1, skip_post_allocation=True
+    )
+    assert (out_fast / "scored_slate.parquet").is_file()
+    assert not (out_fast / "top25.parquet").exists()
+
+    df_full = pl.read_parquet(out_full / "scored_slate.parquet")
+    df_fast = pl.read_parquet(out_fast / "scored_slate.parquet")
+    for col in ("specuni_rag", "specuni_norag", "specuni_fwd", "specuni_p_absent", "ana_tan", "ana_s1"):
+        np.testing.assert_array_equal(df_full[col].to_numpy(), df_fast[col].to_numpy())
+
+    # Anchored merge preserves Pass-1 non-written ana_tan/ana_s1 (0.91/0.55) at 0.0 ULP while keeping Pass-2 written (0.77/0.42)!
+    pass1 = df_full.filter(~pl.col("written")).with_columns(
+        pl.lit(0.91, dtype=pl.Float64).alias("ana_tan"),
+        pl.lit(0.55, dtype=pl.Float64).alias("ana_s1"),
+    )
+    merged_full = merge_c3_pass2_scores(pass1, df_full, [10, 20], anchor_pass1_nonwritten=True)
+    merged_fast = merge_c3_pass2_scores(pass1, df_fast, [10, 20], anchor_pass1_nonwritten=True)
+    for col in ("specuni_rag", "specuni_norag", "specuni_fwd", "specuni_p_absent", "ana_tan", "ana_s1"):
+        np.testing.assert_array_equal(merged_full[col].to_numpy(), merged_fast[col].to_numpy())
+    assert merged_fast.filter(~pl.col("written"))["ana_tan"].to_list() == [0.91, 0.91]
+    assert merged_fast.filter(pl.col("written"))["ana_tan"].to_list() == [0.77, 0.77]

@@ -745,3 +745,93 @@ def test_donor_retriever_forward_loss_and_guided_assembly(tmp_path: Path):
     fin_ret = finalize_batch_candidates([raw_ret], ModularNPConfig(), workers=1)[0]
     assert [c.metric_key for c in fin_ret] == [c.metric_key for c in cands_ret]
     assert [c.score for c in fin_ret] == pytest.approx([c.score for c in cands_ret])
+
+
+def test_modular_np_excluded_donors_filtered_before_topk_no_crowding() -> None:
+    """Excluded donors ranked in top-K (even > top_k + 32) must NEVER crowd out eligible donors."""
+    import torch
+
+    from casmi.generate.donor_retriever import DonorEmbeddingBank
+    from casmi.v10_native.specgen_serve import _retrieve_modular_np_donors_batched_torch
+
+    top_k = 5
+    n_global_excl = 45  # exceeds old `top_k + 32` buffer!
+    n_per_q_excl = 20
+    n_elig = 12
+    n_tot = n_global_excl + n_per_q_excl + n_elig
+
+    # Construct unit query vector [1, 0, ...] and bank embeddings whose cosine similarity strictly decreases with rank:
+    # ranks 0..44 = globally excluded, ranks 45..64 = excluded for qid=101 only, ranks 65..76 = eligible for all.
+    d = 8
+    z = np.zeros(d, dtype=np.float32)
+    z[0] = 1.0
+
+    keys: list[str] = []
+    masses: list[float] = []
+    embs = np.zeros((n_tot, d), dtype=np.float32)
+    global_excl: set[str] = set()
+    q101_excl: set[str] = set()
+    elig_keys: list[str] = []
+
+    for r in range(n_tot):
+        sim = 0.99 - 0.005 * r
+        embs[r, 0] = sim
+        embs[r, 1] = float(np.sqrt(max(0.0, 1.0 - sim * sim)))
+        masses.append(100.0 + float(r))
+        if r < n_global_excl:
+            k = f"GEXCL{r:09d}"
+            global_excl.add(k)
+        elif r < n_global_excl + n_per_q_excl:
+            k = f"QEXCL{r:09d}"
+            q101_excl.add(k)
+        else:
+            k = f"ELIGK{r:09d}"
+            elig_keys.append(k)
+        keys.append(k)
+
+    bank = DonorEmbeddingBank(keys=keys, masses=np.asarray(masses, dtype=np.float64), embeddings_fp16=embs.astype(np.float16))
+
+    # 1. CPU path (`DonorEmbeddingBank.retrieve_top_k`) with small chunk_rows to exercise multi-chunk merging
+    cpu_hits_101 = bank.retrieve_top_k(
+        z,
+        max_mass=500.0,
+        exclude_keys=q101_excl,
+        global_exclude_keys=frozenset(global_excl),
+        top_k=top_k,
+        chunk_rows=17,
+    )
+    assert [k for k, _ in cpu_hits_101] == elig_keys[:top_k]
+
+    # Query 102 does NOT exclude q101_excl -> gets top_k of q101_excl (still skipping all 45 global_excl!)
+    cpu_hits_102 = bank.retrieve_top_k(
+        z,
+        max_mass=500.0,
+        exclude_keys=set(),
+        global_exclude_keys=frozenset(global_excl),
+        top_k=top_k,
+        chunk_rows=17,
+    )
+    expected_102 = [f"QEXCL{r:09d}" for r in range(n_global_excl, n_global_excl + top_k)]
+    assert [k for k, _ in cpu_hits_102] == expected_102
+
+    # 2. Batched PyTorch path (`_retrieve_modular_np_donors_batched_torch`, chunked)
+    z_batch = torch.from_numpy(np.stack([z, z], axis=0))
+    max_masses = np.asarray([500.0, 500.0], dtype=np.float64)
+    dev = torch.device("cpu")
+    ret_e, ret_n = _retrieve_modular_np_donors_batched_torch(
+        bank,
+        z_batch.to(dev),
+        z_batch.to(dev),
+        [101, 102],
+        max_masses,
+        g_excl=global_excl,
+        per_qid_exclude_keys={101: q101_excl},
+        top_k=top_k,
+        device=dev,
+        chunk_rows=17,
+    )
+    assert [k for k, _ in ret_e[101]] == elig_keys[:top_k]
+    assert [k for k, _ in ret_n[101]] == elig_keys[:top_k]
+    assert [k for k, _ in ret_e[102]] == expected_102
+    assert [k for k, _ in ret_n[102]] == expected_102
+    assert not (set(k for k, _ in ret_e[101]) & (global_excl | q101_excl))

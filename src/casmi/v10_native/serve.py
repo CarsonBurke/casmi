@@ -1820,9 +1820,9 @@ def score_v10_native_specuni(
         rag_delta_floor=rag_delta_floor,
     )
 
-    if int(overflow_stats["edge_overflow_remaining"]) > 0:
+    if int(overflow_stats["edge_overflow_remaining"]) > 0 or int(overflow_stats["hit_overflow_remaining"]) > 0:
         raise RuntimeError(
-            f"v10-Native SpecUni scoring ended with non-zero edge_overflow_remaining: {overflow_stats}"
+            f"v10-Native SpecUni scoring ended with non-zero edge/hit overflow: {overflow_stats}"
         )
 
     rows_scored = int(np.isfinite(out_rag).sum())
@@ -2431,7 +2431,7 @@ def score_v10_native_orthogonal_physics(
                 raise ValueError("Forward engine requires query_store_dir (SpectrumStore)")
             from casmi.spectra import SpectrumStore
             from casmi.v8_unify.serve_engines import (
-                is_forward_v5_checkpoint,
+                is_forward_v5_state,
                 score_forward_tta_live,
                 score_forward_v5_tta_live,
             )
@@ -2439,7 +2439,8 @@ def score_v10_native_orthogonal_physics(
             q_store_f = SpectrumStore(check_unsealed(query_store_dir))
             q_to_spectra = {int(q): [int(s) for s in sp] for q, sp in q_sub_eff.select("qid", "spectra").iter_rows()}
             fwd_ckpt_p = check_unsealed(ortho_ckpts.fwd40_ckpt)
-            if is_forward_v5_checkpoint(fwd_ckpt_p):
+            fwd_state = torch.load(fwd_ckpt_p, map_location="cpu", weights_only=False)
+            if is_forward_v5_state(fwd_state):
                 # Single-pass native bilateral_ll (`with_ppm_tta=False`), with opt-in trunk-once Anchored Latent-CE.
                 use_lce = bool(ortho_cfg.fwd5_latent_ce)
                 tta_v5, stock_v5, unm_v5, rep40 = score_forward_v5_tta_live(
@@ -2455,7 +2456,9 @@ def score_v10_native_orthogonal_physics(
                     ce_posteriors_in=fwd5_ce_posteriors_in if use_lce else None,
                     ce_posteriors_out=fwd5_ce_posteriors_out if use_lce else None,
                     pair_budget=int(ortho_cfg.fwd40_pair_budget),
+                    preloaded_state=fwd_state,
                 )
+                del fwd_state
                 tta_arr = np.asarray(stock_v5, dtype=np.float64)
                 unm_arr = np.asarray(unm_v5, dtype=np.float64)
                 bilat_arr = np.asarray(tta_v5, dtype=np.float64)
@@ -2472,7 +2475,9 @@ def score_v10_native_orthogonal_physics(
                     workers,
                     with_bilat=True,
                     pair_budget=int(ortho_cfg.fwd40_pair_budget),
+                    preloaded_state=fwd_state,
                 )
+                del fwd_state
                 tta_arr = np.asarray(tta40, dtype=np.float64)
                 unm_arr = np.asarray(unm40, dtype=np.float64)
                 bilat_arr = compute_fwd40_bilat(tta_arr, unm_arr, alpha_bilat=float(ortho_cfg.alpha_bilat))
@@ -3186,6 +3191,9 @@ def serve_v10_native(
     v11_pl_config: Path | None = None,
     model_cache_dir: Path | None = None,
     fwd5_ce_posteriors_in: Path | None = None,
+    union_rag_hits_in: Path | None = None,
+    pass2_anchored_new_only: bool = False,
+    skip_post_allocation: bool = False,
 ) -> dict:
     """End-to-end `v10-Native` Zero-LGBM 100%-coverage Stage-2 serving pipeline.
 
@@ -3442,29 +3450,56 @@ def serve_v10_native(
             lib_rows.select("qid", pl.col("_lib_ik14").alias("ik14")).write_parquet(slate_p)
             ref_r = check_unsealed(reference_root)
             if use_union_rag:
-                from casmi.analogs_embed import build_union_rag_hits
-                from casmi.spectra import SpectrumStore
+                reused_union_rag = False
+                need_qids_set = {int(q) for q in q_sub["qid"].unique().to_list()}
+                if union_rag_hits_in is not None and Path(union_rag_hits_in).is_file():
+                    qids_meta_p = Path(union_rag_hits_in).with_name("union_rag_qids.json")
+                    if qids_meta_p.is_file():
+                        covered_qids = {int(q) for q in json.loads(qids_meta_p.read_text())}
+                        if need_qids_set.issubset(covered_qids):
+                            t_ur_reuse = time.monotonic()
+                            reused_df = (
+                                pl.read_parquet(union_rag_hits_in)
+                                .with_columns(pl.col("qid").cast(pl.Int64))
+                                .filter(pl.col("qid").is_in(sorted(need_qids_set)))
+                            )
+                            h_hits = tmp_p / "union_rag_hits.parquet"
+                            reused_df.write_parquet(h_hits)
+                            union_rag_s = round(time.monotonic() - t_ur_reuse, 2)
+                            union_rag_tel = {
+                                "reused_pass1": True,
+                                "rows_out": int(reused_df.height),
+                                "queries_covered": int(len(need_qids_set)),
+                                "wall_s": union_rag_s,
+                            }
+                            reused_union_rag = True
+                if not reused_union_rag:
+                    from casmi.analogs_embed import build_union_rag_hits
+                    from casmi.spectra import SpectrumStore
 
-                q_store_rag = SpectrumStore(check_unsealed(query_store_dir))
-                h_hits, union_rag_tel = build_union_rag_hits(
-                    q_sub.select("qid", "spectra"),
-                    q_store_rag,
-                    check_unsealed(specembed_ckpt),
-                    check_unsealed(specembed_index_dir),
-                    ref_r,
-                    tmp_p / "union_rag_hits.parquet",
-                    device,
-                    flash_hits=check_unsealed(hybrid_hits) if hybrid_hits is not None else None,
-                    flash_reference_root=(
-                        check_unsealed(flash_reference_root) if flash_reference_root is not None else None
-                    ),
-                    exclude_keys=rag_exclude_keys,
-                    se_top=union_se_top,
-                    fl_top=union_fl_top,
-                    out_top=32,
-                    use_fp16=force_fp16,
-                )
-                union_rag_s = round(float(union_rag_tel["wall_s"]), 2)
+                    q_store_rag = SpectrumStore(check_unsealed(query_store_dir))
+                    h_hits, union_rag_tel = build_union_rag_hits(
+                        q_sub.select("qid", "spectra"),
+                        q_store_rag,
+                        check_unsealed(specembed_ckpt),
+                        check_unsealed(specembed_index_dir),
+                        ref_r,
+                        tmp_p / "union_rag_hits.parquet",
+                        device,
+                        flash_hits=check_unsealed(hybrid_hits) if hybrid_hits is not None else None,
+                        flash_reference_root=(
+                            check_unsealed(flash_reference_root) if flash_reference_root is not None else None
+                        ),
+                        exclude_keys=rag_exclude_keys,
+                        se_top=union_se_top,
+                        fl_top=union_fl_top,
+                        out_top=32,
+                        use_fp16=force_fp16,
+                    )
+                    union_rag_s = round(float(union_rag_tel["wall_s"]), 2)
+                    # Persist immutable per-query Union RAG hits so Pass 2 reuses them at 0.0 ULP!
+                    pl.read_parquet(h_hits).write_parquet(out_dir / "union_rag_hits.parquet")
+                    (out_dir / "union_rag_qids.json").write_text(json.dumps(sorted(need_qids_set)))
                 h_q = (
                     _align_hybrid_queries_to_capped(hybrid_queries, q_sub, tmp_p / "hybrid_queries_capped.parquet")
                     if q_sub_was_capped
@@ -3829,22 +3864,57 @@ def serve_v10_native(
         from casmi.analogs_c2 import load_flash_c2_donors, score_c2_tanimoto
 
         fl_ref_root = check_unsealed(flash_reference_root if flash_reference_root is not None else reference_root)
-        fl_donors = load_flash_c2_donors(
-            check_unsealed(hybrid_hits),
-            fl_ref_root,
-            qids=set(int(q) for q in mat_slate["qid"].unique().to_list()),
-            exclude_keys=rag_exclude_keys,
-            top_k=32,
-        )
-        ana_tan, ana_s1, ana_c2_tel = score_c2_tanimoto(
-            mat_slate,
-            fl_donors,
-            agg="max_st",
-            t_min=0.30,
-            withhold_own=True,
-            key_col="metric_key",
-            workers=workers,
-        )
+        if pass2_anchored_new_only and not mat_slate.is_empty():
+            is_w_e = pl.col("written").fill_null(False) if "written" in mat_slate.columns else pl.lit(False)
+            is_p_e = (
+                pl.col("specgen_db_promoted").fill_null(False)
+                if "specgen_db_promoted" in mat_slate.columns
+                else pl.lit(False)
+            )
+            new_mask = mat_slate.select((is_w_e | is_p_e).alias("__is_new"))["__is_new"].to_numpy()
+            new_idx = np.flatnonzero(new_mask)
+            ana_tan = np.zeros(mat_slate.height, dtype=np.float64)
+            ana_s1 = np.zeros(mat_slate.height, dtype=np.float64)
+            if len(new_idx) > 0:
+                sub_new = mat_slate.filter(pl.Series(new_mask))
+                fl_donors = load_flash_c2_donors(
+                    check_unsealed(hybrid_hits),
+                    fl_ref_root,
+                    qids=set(int(q) for q in sub_new["qid"].unique().to_list()),
+                    exclude_keys=rag_exclude_keys,
+                    top_k=32,
+                )
+                sub_tan, sub_s1, sub_tel = score_c2_tanimoto(
+                    sub_new,
+                    fl_donors,
+                    agg="max_st",
+                    t_min=0.30,
+                    withhold_own=True,
+                    key_col="metric_key",
+                    workers=workers,
+                )
+                ana_tan[new_idx] = sub_tan
+                ana_s1[new_idx] = sub_s1
+                ana_c2_tel = {**sub_tel, "pass2_anchored_new_only": True, "rows_skipped_pass1": int(mat_slate.height - len(new_idx))}
+            else:
+                ana_c2_tel = {"pass2_anchored_new_only": True, "rows_scored": 0, "rows_skipped_pass1": int(mat_slate.height)}
+        else:
+            fl_donors = load_flash_c2_donors(
+                check_unsealed(hybrid_hits),
+                fl_ref_root,
+                qids=set(int(q) for q in mat_slate["qid"].unique().to_list()),
+                exclude_keys=rag_exclude_keys,
+                top_k=32,
+            )
+            ana_tan, ana_s1, ana_c2_tel = score_c2_tanimoto(
+                mat_slate,
+                fl_donors,
+                agg="max_st",
+                t_min=0.30,
+                withhold_own=True,
+                key_col="metric_key",
+                workers=workers,
+            )
         mat_slate = mat_slate.with_columns(
             pl.Series("ana_tan", ana_tan, dtype=pl.Float64),
             pl.Series("ana_s1", ana_s1, dtype=pl.Float64),
@@ -3928,6 +3998,38 @@ def serve_v10_native(
         pl.Series("specuni_p_absent", su_pabs),
         *trunk_series,
     )
+
+    if skip_post_allocation:
+        scored_slate.write_parquet(out_dir / "scored_slate.parquet")
+        wall_s = round(time.monotonic() - t0, 2)
+        summary = {
+            "format": "casmi-v10-native-serve-v1",
+            "zero_lgbm": float(cfg.decision.w_s2) == 0.0,
+            "zero_legacy_s2": float(cfg.decision.w_s2) == 0.0,
+            "w_s2": float(cfg.decision.w_s2),
+            "zero_legacy_e0": not cfg.orthogonal_physics.enabled,
+            "zero_standalone_forward": not cfg.orthogonal_physics.enabled,
+            "skip_post_allocation": True,
+            "config": cfg.to_dict(),
+            "selection_s": sel_s,
+            "pack": pack_stats,
+            "live_filter": live_filter_stats,
+            "union_rag_s": union_rag_s,
+            "union_rag": union_rag_tel,
+            "ana_c2": ana_c2_tel,
+            "library_sidecar_s": lib_wall_s,
+            "library_live": lib_rep,
+            "c1_live_s": c1_wall_s,
+            "c1_live": c1_tel,
+            "specuni": su_tel,
+            "orthogonal_physics": ortho_tel,
+            "consensus": None,
+            "decision_s": 0.0,
+            "decision": None,
+            "wall_s": wall_s,
+        }
+        (out_dir / "v10_native_receipt.json").write_text(json.dumps(summary, indent=2))
+        return summary
 
     cons_tel: dict | None = None
     if cfg.orthogonal_physics.enabled:

@@ -515,10 +515,40 @@ class DonorEmbeddingBank:
             self.role_masks = np.asarray(role_masks, dtype=np.int32) if role_masks is not None else None
 
         self.key_to_row: dict[str, int] = {}
+        self._extra_key_rows: dict[str, list[int]] = {}
+        self._global_excl_cache: tuple[frozenset[str], np.ndarray] | None = None
         for i, k in enumerate(self.keys):
-            if k and k not in self.key_to_row:
+            if not k:
+                continue
+            if k not in self.key_to_row:
                 self.key_to_row[k] = i
+            else:
+                self._extra_key_rows.setdefault(k, []).append(i)
         self.d_model = int(self.emb.shape[1]) if n > 0 else 256
+
+    def excluded_row_indices(self, keys: set[str] | frozenset[str] | Sequence[str]) -> np.ndarray:
+        """Return sorted unique bank row indices whose key is in ``keys`` (handles duplicate keys cleanly)."""
+        if not keys or not self.keys:
+            return np.empty(0, dtype=np.int64)
+        if isinstance(keys, frozenset) and self._global_excl_cache is not None and self._global_excl_cache[0] == keys:
+            return self._global_excl_cache[1]
+        k2r = self.key_to_row
+        extra = self._extra_key_rows
+        rows: list[int] = []
+        for k in keys:
+            ks = str(k)
+            r = k2r.get(ks)
+            if r is None and len(ks) > 14:
+                r = k2r.get(ks[:14])
+                ks = ks[:14]
+            if r is not None:
+                rows.append(r)
+                if extra and ks in extra:
+                    rows.extend(extra[ks])
+        arr = np.unique(np.asarray(rows, dtype=np.int64)) if rows else np.empty(0, dtype=np.int64)
+        if isinstance(keys, frozenset):
+            self._global_excl_cache = (keys, arr)
+        return arr
 
     @classmethod
     def load(cls, bank_dir: Path | str) -> DonorEmbeddingBank:
@@ -579,15 +609,30 @@ class DonorEmbeddingBank:
         Uses chunked float32 dot products over the contiguous mass slice ``[lo:hi]`` to keep
         peak temporary RAM under ~128 MB even for a 2M-row bank on CPU.
         """
-        if len(self.keys) == 0 or max_mass <= min_mass:
+        if len(self.keys) == 0 or max_mass <= min_mass or int(top_k) <= 0:
             return []
         lo = int(np.searchsorted(self.masses, min_mass, side="left"))
         hi = int(np.searchsorted(self.masses, max_mass, side="right"))
         if hi <= lo:
             return []
 
+        g_excl_rows = self.excluded_row_indices(global_exclude_keys) if global_exclude_keys else np.empty(0, dtype=np.int64)
+        q_excl_rows = self.excluded_row_indices(exclude_keys) if exclude_keys else np.empty(0, dtype=np.int64)
+        if len(g_excl_rows) > 0:
+            g_lo = int(np.searchsorted(g_excl_rows, lo, side="left"))
+            g_hi = int(np.searchsorted(g_excl_rows, hi, side="left"))
+            g_excl_slice = g_excl_rows[g_lo:g_hi]
+        else:
+            g_excl_slice = g_excl_rows
+        if len(q_excl_rows) > 0:
+            q_lo = int(np.searchsorted(q_excl_rows, lo, side="left"))
+            q_hi = int(np.searchsorted(q_excl_rows, hi, side="left"))
+            q_excl_slice = q_excl_rows[q_lo:q_hi]
+        else:
+            q_excl_slice = q_excl_rows
+
         z32 = np.asarray(z_vec, dtype=np.float32)
-        k_buf = top_k + len(exclude_keys) + 32
+        k_buf = min(hi - lo, int(top_k))
         best_rows: np.ndarray = np.empty(0, dtype=np.int64)
         best_scs: np.ndarray = np.empty(0, dtype=np.float32)
 
@@ -598,6 +643,17 @@ class DonorEmbeddingBank:
             if role_any_mask and self.role_masks is not None:
                 ok_role = (self.role_masks[start:end] & role_any_mask) != 0
                 sc = np.where(ok_role, sc, -2.0)
+            # Filter excluded donors BEFORE bounded Top-K so excluded donors can NEVER crowd out eligible donors!
+            if len(g_excl_slice) > 0:
+                c_lo = int(np.searchsorted(g_excl_slice, start, side="left"))
+                c_hi = int(np.searchsorted(g_excl_slice, end, side="left"))
+                if c_hi > c_lo:
+                    sc[g_excl_slice[c_lo:c_hi] - start] = -2.0
+            if len(q_excl_slice) > 0:
+                c_lo = int(np.searchsorted(q_excl_slice, start, side="left"))
+                c_hi = int(np.searchsorted(q_excl_slice, end, side="left"))
+                if c_hi > c_lo:
+                    sc[q_excl_slice[c_lo:c_hi] - start] = -2.0
             n_c = end - start
             take = min(n_c, k_buf)
             if n_c > take:

@@ -2000,6 +2000,23 @@ def project_kaggle_2xt4_minutes(
     return round((eff_q * (float(ms_per_query_5090) / 1000.0) * float(t4_scale)) / 60.0, 2)
 
 
+def can_reuse_specgen_acquired(model_a, model_b) -> bool:
+    """Return True iff two writer models (`IsoRefine v2`, `SpecGen v4`) share identical `Acquired` pack inputs."""
+    cfg_a = getattr(model_a, "config", None)
+    cfg_b = getattr(model_b, "config", None)
+    va = getattr(model_a, "vocab", None)
+    vb = getattr(model_b, "vocab", None)
+    if cfg_a is None or cfg_b is None or va is None or vb is None:
+        return False
+    if int(cfg_a.spectra) != int(cfg_b.spectra) or int(cfg_a.peaks) != int(cfg_b.peaks):
+        return False
+    if va == vb:
+        return True
+    ta = getattr(va, "tokens", None)
+    tb = getattr(vb, "tokens", None)
+    return ta is not None and tb is not None and tuple(ta) == tuple(tb)
+
+
 def load_specgen_v4_bundle(
     repo_root: Path,
     device: torch.device,
@@ -2007,6 +2024,8 @@ def load_specgen_v4_bundle(
     ckpt_path: Path | None = None,
     donor_store_path: Path | None = None,
     specuni_ckpt_path: Path | None = None,
+    preloaded_trunk: SpecUniTrunkWrapper | None = None,
+    preloaded_donor_store: SpecEmbedDonorStore | None = None,
 ) -> tuple[SpecGenWriterV4, SpecUniTrunkWrapper, SpecEmbedDonorStore, dict]:
     """Load promoted `SpecGen v4` (`runs/specgen/v4_analog_maxrl/best.pt`), frozen `SpecUni` trunk, and donor store."""
     root = Path(repo_root)
@@ -2020,7 +2039,11 @@ def load_specgen_v4_bundle(
         ds_p = Path(saved_ds) if saved_ds else ds_p
         if not ds_p.is_absolute():
             ds_p = root / ds_p
-    donor_store = SpecEmbedDonorStore(check_unsealed(ds_p))
+    donor_store = (
+        preloaded_donor_store
+        if preloaded_donor_store is not None
+        else SpecEmbedDonorStore(check_unsealed(ds_p))
+    )
 
     su_p = specuni_ckpt_path if specuni_ckpt_path is not None else (root / DEFAULT_SPECGEN_V4_SPECUNI_TRUNK)
     if not su_p.is_file():
@@ -2028,7 +2051,11 @@ def load_specgen_v4_bundle(
         su_p = Path(saved_su) if saved_su else su_p
         if not su_p.is_absolute():
             su_p = root / su_p
-    trunk = SpecUniTrunkWrapper(check_unsealed(su_p)).to(device).eval()
+    trunk = (
+        preloaded_trunk
+        if preloaded_trunk is not None
+        else SpecUniTrunkWrapper(check_unsealed(su_p)).to(device).eval()
+    )
 
     meta = {
         "ckpt": str(ckpt),
@@ -2038,6 +2065,8 @@ def load_specgen_v4_bundle(
         "d_specuni": int(state.get("d_specuni", 384)),
         "d_se": int(state.get("d_se", 256)),
         "n_donors": int(donor_store.n_donors),
+        "reused_trunk": bool(preloaded_trunk is not None),
+        "reused_donor_store": bool(preloaded_donor_store is not None),
     }
     gc.collect()
     return model, trunk, donor_store, meta
@@ -2121,6 +2150,7 @@ def load_isorefine_v2_bundle(
     *,
     ckpt_path: Path | None = None,
     specuni_ckpt_path: Path | None = None,
+    preloaded_trunk: SpecUniTrunkWrapper | None = None,
 ) -> tuple[object, SpecUniTrunkWrapper, dict]:
     """Load promoted `IsoRefine v2` (`runs/isorefine/v2_cotrain_ls0/best.pt`) and frozen `SpecUni` trunk."""
     from casmi.writer.isorefine import IsoRefineWriter
@@ -2136,7 +2166,11 @@ def load_isorefine_v2_bundle(
         su_p = Path(saved_su) if saved_su else su_p
         if not su_p.is_absolute():
             su_p = root / su_p
-    trunk = SpecUniTrunkWrapper(check_unsealed(su_p)).to(device).eval()
+    trunk = (
+        preloaded_trunk
+        if preloaded_trunk is not None
+        else SpecUniTrunkWrapper(check_unsealed(su_p)).to(device).eval()
+    )
     meta = {
         "ckpt": str(ckpt),
         "ckpt_sha256": _file_sha256(ckpt),
@@ -2144,6 +2178,7 @@ def load_isorefine_v2_bundle(
         "step": int(state.get("step", 0)),
         "d_specuni": int(state.get("d_specuni", 384)),
         "d_se": int(state.get("d_se", 256)),
+        "reused_trunk": bool(preloaded_trunk is not None),
     }
     gc.collect()
     return model, trunk, meta
@@ -2654,6 +2689,143 @@ def build_query_scans_from_store(q_store, scan_ids: Sequence[int]) -> list[objec
     return scans
 
 
+def _retrieve_modular_np_donors_batched_torch(
+    donor_bank,
+    ze_t: torch.Tensor,
+    zn_t: torch.Tensor,
+    active_qids: Sequence[int],
+    max_masses: np.ndarray,
+    *,
+    g_excl: set[str] | frozenset[str],
+    per_qid_exclude_keys: Mapping[int, set[str]] | None,
+    top_k: int,
+    device: torch.device,
+    chunk_rows: int = 262144,
+) -> tuple[dict[int, list[tuple[str, float]]], dict[int, list[tuple[str, float]]]]:
+    """Batched chunked Top-K donor retrieval on PyTorch/CUDA with exclusion masking BEFORE Top-K selection.
+
+    Masks both global exclusions (`g_excl`) and per-query exclusions (`per_qid_exclude_keys`) out of the
+    similarity matrix prior to `torch.topk` so excluded donors can never crowd out eligible donors.
+    """
+    n_q = len(active_qids)
+    n_bank = len(donor_bank.keys)
+    ret_e_by_q: dict[int, list[tuple[str, float]]] = {int(q): [] for q in active_qids}
+    ret_n_by_q: dict[int, list[tuple[str, float]]] = {int(q): [] for q in active_qids}
+    if n_q == 0 or n_bank == 0 or int(top_k) <= 0:
+        return ret_e_by_q, ret_n_by_q
+
+    lo = int(np.searchsorted(donor_bank.masses, 32.0, side="left"))
+    hi = int(np.searchsorted(donor_bank.masses, float(np.max(max_masses)), side="right"))
+    if hi <= lo:
+        return ret_e_by_q, ret_n_by_q
+
+    g_excl_set = frozenset(str(k)[:14] for k in g_excl if k)
+    global_ok_np = np.ones(n_bank, dtype=np.bool_)
+    if g_excl_set:
+        if hasattr(donor_bank, "excluded_row_indices"):
+            g_rows = donor_bank.excluded_row_indices(g_excl_set)
+            if len(g_rows) > 0:
+                global_ok_np[g_rows] = False
+        else:
+            for r_idx, dk in enumerate(donor_bank.keys):
+                if str(dk)[:14] in g_excl_set:
+                    global_ok_np[r_idx] = False
+
+    per_q_excl_sets: list[set[str]] = []
+    q_excl_pairs_q: list[int] = []
+    q_excl_pairs_r: list[int] = []
+    for i, qid in enumerate(active_qids):
+        q_only = {str(k)[:14] for k in (per_qid_exclude_keys or {}).get(qid, ()) if k}
+        per_q_excl_sets.append(q_only | set(g_excl_set))
+        if q_only:
+            if hasattr(donor_bank, "excluded_row_indices"):
+                q_rows = donor_bank.excluded_row_indices(q_only)
+            else:
+                q_rows = np.asarray([r for r, dk in enumerate(donor_bank.keys) if str(dk)[:14] in q_only], dtype=np.int64)
+            for r_val in q_rows.tolist():
+                if lo <= r_val < hi and global_ok_np[r_val]:
+                    q_excl_pairs_q.append(i)
+                    q_excl_pairs_r.append(r_val)
+
+    if q_excl_pairs_r:
+        pq_q_np = np.asarray(q_excl_pairs_q, dtype=np.int64)
+        pq_r_np = np.asarray(q_excl_pairs_r, dtype=np.int64)
+        pq_ord = np.argsort(pq_r_np, kind="mergesort")
+        pq_q_np = pq_q_np[pq_ord]
+        pq_r_np = pq_r_np[pq_ord]
+    else:
+        pq_q_np = np.empty(0, dtype=np.int64)
+        pq_r_np = np.empty(0, dtype=np.int64)
+
+    k_buf = min(hi - lo, int(top_k))
+    mat_dt = torch.float16 if device.type == "cuda" else torch.float32
+    ze_m = ze_t.to(device=device, dtype=mat_dt)
+    zn_m = zn_t.to(device=device, dtype=mat_dt)
+    best_e_sc = torch.full((n_q, k_buf), -2.0, dtype=torch.float32, device=device)
+    best_e_id = torch.zeros((n_q, k_buf), dtype=torch.int64, device=device)
+    best_n_sc = torch.full((n_q, k_buf), -2.0, dtype=torch.float32, device=device)
+    best_n_id = torch.zeros((n_q, k_buf), dtype=torch.int64, device=device)
+    max_m_t = torch.from_numpy(max_masses.astype(np.float32)).to(device)
+
+    with torch.inference_mode():
+        for start in range(lo, hi, chunk_rows):
+            end = min(start + chunk_rows, hi)
+            b_emb = torch.from_numpy(
+                np.asarray(donor_bank.emb[start:end], dtype=np.float16 if mat_dt == torch.float16 else np.float32)
+            ).to(device=device, dtype=mat_dt, non_blocking=True)
+            b_m = torch.from_numpy(donor_bank.masses[start:end].astype(np.float32)).to(device, non_blocking=True)
+            g_ok = torch.from_numpy(global_ok_np[start:end]).to(device, non_blocking=True)
+            valid_m = (b_m[None, :] >= 32.0) & (b_m[None, :] <= max_m_t[:, None]) & g_ok[None, :]
+            if len(pq_r_np) > 0:
+                p_lo = int(np.searchsorted(pq_r_np, start, side="left"))
+                p_hi = int(np.searchsorted(pq_r_np, end, side="left"))
+                if p_hi > p_lo:
+                    qi_t = torch.from_numpy(pq_q_np[p_lo:p_hi]).to(device, non_blocking=True)
+                    ci_t = torch.from_numpy(pq_r_np[p_lo:p_hi] - start).to(device, non_blocking=True)
+                    valid_m[qi_t, ci_t] = False
+            tk = min(k_buf, end - start)
+            for z_q, best_sc, best_id in ((ze_m, best_e_sc, best_e_id), (zn_m, best_n_sc, best_n_id)):
+                sims = (z_q @ b_emb.T).float().masked_fill(~valid_m, -2.0)
+                c_sc, c_rel = torch.topk(sims, k=tk, dim=-1)
+                c_id = c_rel + start
+                comb_sc = torch.cat([best_sc, c_sc], dim=-1)
+                comb_id = torch.cat([best_id, c_id], dim=-1)
+                n_sc, n_pos = torch.topk(comb_sc, k=k_buf, dim=-1)
+                n_id = torch.gather(comb_id, -1, n_pos)
+                best_sc.copy_(n_sc)
+                best_id.copy_(n_id)
+
+    e_sc_cpu = best_e_sc.cpu().numpy()
+    e_id_cpu = best_e_id.cpu().numpy()
+    n_sc_cpu = best_n_sc.cpu().numpy()
+    n_id_cpu = best_n_id.cpu().numpy()
+    for i, qid in enumerate(active_qids):
+        q_ex = per_q_excl_sets[i]
+        el_l: list[tuple[str, float]] = []
+        for idx_b, sc_b in zip(e_id_cpu[i].tolist(), e_sc_cpu[i].tolist(), strict=True):
+            if sc_b <= -1.5:
+                continue
+            dk = donor_bank.keys[idx_b]
+            if str(dk)[:14] in q_ex:
+                continue
+            el_l.append((dk, float(sc_b)))
+            if len(el_l) >= top_k:
+                break
+        nu_l: list[tuple[str, float]] = []
+        for idx_b, sc_b in zip(n_id_cpu[i].tolist(), n_sc_cpu[i].tolist(), strict=True):
+            if sc_b <= -1.5:
+                continue
+            dk = donor_bank.keys[idx_b]
+            if str(dk)[:14] in q_ex:
+                continue
+            nu_l.append((dk, float(sc_b)))
+            if len(nu_l) >= top_k:
+                break
+        ret_e_by_q[int(qid)] = el_l
+        ret_n_by_q[int(qid)] = nu_l
+    return ret_e_by_q, ret_n_by_q
+
+
 def assemble_modular_np_v2_blind(
     retriever_model,
     donor_bank,
@@ -2845,65 +3017,17 @@ def assemble_modular_np_v2_blind(
     ret_e_by_q: dict[int, list[tuple[str, float]]] = {}
     ret_n_by_q: dict[int, list[tuple[str, float]]] = {}
     if device.type == "cuda" and len(donor_bank.keys) > 0:
-        n_bank = len(donor_bank.keys)
-        k_buf = min(n_bank, top_k + 32)
-        ze_f16 = ze_t.to(torch.float16)
-        zn_f16 = zn_t.to(torch.float16)
-        best_e_sc = torch.full((n_q, k_buf), -2.0, dtype=torch.float32, device=device)
-        best_e_id = torch.zeros((n_q, k_buf), dtype=torch.int64, device=device)
-        best_n_sc = torch.full((n_q, k_buf), -2.0, dtype=torch.float32, device=device)
-        best_n_id = torch.zeros((n_q, k_buf), dtype=torch.int64, device=device)
-        max_m_t = torch.from_numpy(max_masses.astype(np.float32)).to(device)
-        chunk_rows = 262144
-        with torch.inference_mode():
-            for start in range(0, n_bank, chunk_rows):
-                end = min(start + chunk_rows, n_bank)
-                b_emb = torch.from_numpy(np.asarray(donor_bank.emb[start:end], dtype=np.float16)).to(
-                    device, non_blocking=True
-                )
-                b_m = torch.from_numpy(donor_bank.masses[start:end].astype(np.float32)).to(
-                    device, non_blocking=True
-                )
-                valid_m = (b_m[None, :] >= 32.0) & (b_m[None, :] <= max_m_t[:, None])
-                for z_q, best_sc, best_id in ((ze_f16, best_e_sc, best_e_id), (zn_f16, best_n_sc, best_n_id)):
-                    sims = (z_q @ b_emb.T).float().masked_fill(~valid_m, -2.0)
-                    tk = min(k_buf, end - start)
-                    c_sc, c_rel = torch.topk(sims, k=tk, dim=-1)
-                    c_id = c_rel + start
-                    comb_sc = torch.cat([best_sc, c_sc], dim=-1)
-                    comb_id = torch.cat([best_id, c_id], dim=-1)
-                    n_sc, n_pos = torch.topk(comb_sc, k=k_buf, dim=-1)
-                    n_id = torch.gather(comb_id, -1, n_pos)
-                    best_sc.copy_(n_sc)
-                    best_id.copy_(n_id)
-        e_sc_cpu = best_e_sc.cpu().numpy()
-        e_id_cpu = best_e_id.cpu().numpy()
-        n_sc_cpu = best_n_sc.cpu().numpy()
-        n_id_cpu = best_n_id.cpu().numpy()
-        for i, qid in enumerate(active_qids):
-            q_ex = {str(k)[:14] for k in (per_qid_exclude_keys or {}).get(qid, ())} | g_excl
-            el_l: list[tuple[str, float]] = []
-            for idx_b, sc_b in zip(e_id_cpu[i].tolist(), e_sc_cpu[i].tolist(), strict=True):
-                if sc_b <= -1.5:
-                    continue
-                dk = donor_bank.keys[idx_b]
-                if dk in q_ex:
-                    continue
-                el_l.append((dk, float(sc_b)))
-                if len(el_l) >= top_k:
-                    break
-            nu_l: list[tuple[str, float]] = []
-            for idx_b, sc_b in zip(n_id_cpu[i].tolist(), n_sc_cpu[i].tolist(), strict=True):
-                if sc_b <= -1.5:
-                    continue
-                dk = donor_bank.keys[idx_b]
-                if dk in q_ex:
-                    continue
-                nu_l.append((dk, float(sc_b)))
-                if len(nu_l) >= top_k:
-                    break
-            ret_e_by_q[qid] = el_l
-            ret_n_by_q[qid] = nu_l
+        ret_e_by_q, ret_n_by_q = _retrieve_modular_np_donors_batched_torch(
+            donor_bank,
+            ze_t,
+            zn_t,
+            active_qids,
+            max_masses,
+            g_excl=g_excl,
+            per_qid_exclude_keys=per_qid_exclude_keys,
+            top_k=top_k,
+            device=device,
+        )
     else:
         for i, qid in enumerate(active_qids):
             q_ex = {str(k)[:14] for k in (per_qid_exclude_keys or {}).get(qid, ())}
