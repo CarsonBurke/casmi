@@ -374,8 +374,8 @@ def _run_zeroce_diagnostic_v29(
     out_dir.mkdir(parents=True, exist_ok=True)
     panels = {}
     for pname, p_in_rel, p_ev_rel, sc_name, c1_name in (
-        ("h1_zeroce", "wide-donors/h1-k128-input", "eval/h1-k128", "h1_k128", "h1_c1_scores.parquet"),
-        ("np500_zeroce", "wide-donors/np500-k128-input", "eval/np500-k128", "np500_k128", "np500_c1_scores.parquet"),
+        ("h1_zeroce", "wide-donors/h1-k128-input", "eval/h1-k128", "h1", "h1_c1_scores.parquet"),
+        ("np500_zeroce", "wide-donors/np500-k128-input", "eval/np500-k128", "np500", "np500_c1_scores.parquet"),
     ):
         p_in = DATA / "tmp/iso_rag_20261125" / p_in_rel
         p_ev = DATA / "tmp/iso_unified_20261124" / p_ev_rel
@@ -389,7 +389,7 @@ def _run_zeroce_diagnostic_v29(
             .join(lbl_c, on=["bag_id", "qid", "ik14"], how="left")
             .with_columns(pl.col("is_true").fill_null(False))
         )
-        sc_dir = _resolve_panel_sidecar(sidecar_root, sc_name)
+        sc_dir = _resolve_panel_sidecar(sidecar_root, sc_name, "r4")
         lib = LibrarySidecar.open(
             sc_dir, p_in, p_in / "read-table/spectra", p_in / "read-table/packed",
             donor_readout=True, flash_analog=True,
@@ -550,7 +550,6 @@ def main(argv: list[str] | None = None) -> None:
             prev_pp = env.get("PYTHONPATH", "")
             env["PYTHONPATH"] = f"{_HERE}:{prev_pp}" if prev_pp else str(_HERE)
             env["CASMI_SRC"] = str(_HERE / "src")
-            env.setdefault("CASMI_FILE_IDENTITY_REBIND", "")
             subprocess.run(cmd, check=True, cwd=str(ROOT), env=env)
             print(f"[v29] Scratch ForwardPhysicsV5 done in {time.monotonic() - t0:.1f}s -> {fwd_ckpt}", flush=True)
 

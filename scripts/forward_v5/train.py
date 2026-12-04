@@ -727,7 +727,6 @@ def main():
     p.add_argument("--use-latent-ce", action="store_true")
     p.add_argument("--ce-aux-weight", type=float, default=0.0)
     p.add_argument("--ce-missing", type=float, default=CE_MISSING)
-    p.add_argument("--seed", type=int, default=SEED)
     p.add_argument("--domain-weights", type=str, default=None, help="comma-sep dom=w, e.g. timstof=0.8,orbitrap=1.15,qtof=1.4,itft=1.25")
     p.add_argument("--unweighted", action="store_true")
     p.add_argument("--workers", type=int, choices=(1, 2), default=2)

@@ -65,8 +65,10 @@ submit_gpu() {
     --env "XDG_RUNTIME_DIR=${XDG_RT}"
     --env "DBUS_SESSION_BUS_ADDRESS=${DBUS_ADDR}"
     --env "CASMI_SRC=${ROOT}/src"
-    --env "CASMI_FILE_IDENTITY_REBIND="
   )
+  if [[ -n "${CASMI_FILE_IDENTITY_REBIND:-}" ]]; then
+    cmd+=(--env "CASMI_FILE_IDENTITY_REBIND=${CASMI_FILE_IDENTITY_REBIND}")
+  fi
   if [[ -n "${dep_id}" ]]; then
     cmd+=(--after-success "${dep_id}")
   fi

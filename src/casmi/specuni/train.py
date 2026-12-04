@@ -467,17 +467,16 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
         model.recycle_layer = torch.compile(model.recycle_layer, dynamic=True)  # type: ignore[assignment]
     if model.post_cand is not None:
         model.post_cand = torch.compile(model.post_cand, dynamic=True)  # type: ignore[assignment]
-    # Compile SpecUniDuelHead (at d_cross!=256, compile heavy inner blocks to avoid Inductor CantSplit on symbolic G*K*d_duel)
-    if int(model.cfg.d_cross) == 256:
-        model.duel_head = torch.compile(model.duel_head, dynamic=True)  # type: ignore[assignment]
-    else:
-        for i in range(len(model.duel_head.obs_axial)):
-            model.duel_head.obs_axial[i] = torch.compile(model.duel_head.obs_axial[i], dynamic=True)  # type: ignore[assignment]
-        for i in range(len(model.duel_head.abs_axial)):
-            model.duel_head.abs_axial[i] = torch.compile(model.duel_head.abs_axial[i], dynamic=True)  # type: ignore[assignment]
-        if model.duel_head.peak_duel is not None:
-            model.duel_head.peak_duel = torch.compile(model.duel_head.peak_duel, dynamic=True)  # type: ignore[assignment]
-        model.duel_head.duel_mlp = torch.compile(model.duel_head.duel_mlp, dynamic=True)  # type: ignore[assignment]
+    # Compile SpecUniDuelHead heavy inner blocks (avoids Inductor CantSplit on symbolic (G-s)*K*d_duel across all d_cross/seeds)
+    for i in range(len(model.duel_head.obs_axial)):
+        model.duel_head.obs_axial[i] = torch.compile(model.duel_head.obs_axial[i], dynamic=True)  # type: ignore[assignment]
+    for i in range(len(model.duel_head.abs_axial)):
+        model.duel_head.abs_axial[i] = torch.compile(model.duel_head.abs_axial[i], dynamic=True)  # type: ignore[assignment]
+    if model.duel_head.peak_duel is not None:
+        model.duel_head.peak_duel = torch.compile(model.duel_head.peak_duel, dynamic=True)  # type: ignore[assignment]
+    if model.duel_head.peak_residual_duel is not None:
+        model.duel_head.peak_residual_duel = torch.compile(model.duel_head.peak_residual_duel, dynamic=True)  # type: ignore[assignment]
+    model.duel_head.duel_mlp = torch.compile(model.duel_head.duel_mlp, dynamic=True)  # type: ignore[assignment]
     model.run_head4_absent = torch.compile(model.run_head4_absent, dynamic=True)  # type: ignore[method-assign]
 
 
