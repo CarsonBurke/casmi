@@ -1481,7 +1481,6 @@ class GraphCompletionDecoder(nn.Module):
         for ji, dc in enumerate(d_counts):
             job_off[ji + 1] = job_off[ji] + dc
         total = int(job_off[-1])
-        rng = np.random.default_rng(seed)
 
         atoms_z = np.zeros((total, max_n), dtype=np.int16)
         bonds = np.zeros((total, max_n, max_n), dtype=np.int8)
@@ -1559,45 +1558,65 @@ class GraphCompletionDecoder(nn.Module):
         pmask_rep = peak_mask.index_select(0, q_idx_t)
 
         el_t = torch.from_numpy(atoms_z.astype(np.int64)).to(device)
-        atom_mask_t = el_t.ne(0)
-        pair_valid_t = _pair_mask(atom_mask_t)
         hq_null_rep = h_query_null.index_select(0, q_idx_t) if (use_cfg and h_query_null is not None) else None
         hp_null_rep = h_peak_null.index_select(0, q_idx_t) if (use_cfg and h_peak_null is not None) else None
         null_pmask_rep = torch.zeros_like(pmask_rep) if use_cfg else None
 
-        def _eval_step(r_idx: int) -> tuple[GraphCompletionOutputs, torch.Tensor, torch.Tensor]:
+        def _eval_step(r_idx: int, row_indices: np.ndarray) -> tuple[GraphCompletionOutputs, torch.Tensor, torch.Tensor, int]:
+            sub_n_atoms = n_atoms[row_indices]
+            sub_max_n = int(sub_n_atoms.max())
             obs_rem, max_rem, comp_m, prog, obs_q = compute_observed_partial_features_batch(
-                atoms_z,
-                bonds,
-                donor_mask,
-                donor_charges,
-                h_target,
-                n_atoms,
+                atoms_z[row_indices, :sub_max_n],
+                bonds[row_indices, :sub_max_n, :sub_max_n],
+                donor_mask[row_indices, :sub_max_n],
+                donor_charges[row_indices, :sub_max_n],
+                h_target[row_indices],
+                sub_n_atoms,
                 CERTIFIED_VALENCE_TABLE,
                 ORGANIC_MAX_VALENCE_TABLE,
                 _MASS_BY_Z,
                 _H_MASS,
             )
-            cb_t = torch.from_numpy(bonds.astype(np.int64)).to(device, non_blocking=True)
+            idx_t = torch.from_numpy(row_indices).to(device)
+            el_sub = el_t.index_select(0, idx_t)[:, :sub_max_n]
+            atom_mask_sub = el_sub.ne(0)
+            pair_valid_sub = _pair_mask(atom_mask_sub)
+            cb_t = torch.from_numpy(bonds[row_indices, :sub_max_n, :sub_max_n].astype(np.int64)).to(
+                device, non_blocking=True
+            )
             oq_t = torch.from_numpy(obs_q).to(device, non_blocking=True)
             or_t = torch.from_numpy(obs_rem).to(device, non_blocking=True)
             mr_t = torch.from_numpy(max_rem).to(device, non_blocking=True)
-            dm_t = torch.from_numpy(donor_mask).to(device, non_blocking=True)
-            dp_t = torch.from_numpy(donor_pair_state.astype(np.int64)).to(device, non_blocking=True)
+            dm_t = torch.from_numpy(donor_mask[row_indices, :sub_max_n]).to(device, non_blocking=True)
+            dp_t = torch.from_numpy(donor_pair_state[row_indices, :sub_max_n, :sub_max_n].astype(np.int64)).to(
+                device, non_blocking=True
+            )
             cm_t = torch.from_numpy(comp_m).to(device, non_blocking=True)
             pr_t = torch.from_numpy(prog).to(device=device, dtype=dtype, non_blocking=True)
 
+            hq_s = hq_rep.index_select(0, idx_t)
+            hp_s = hp_rep.index_select(0, idx_t)
+            pmz_s = pmz_rep.index_select(0, idx_t)
+            pnl_s = pnl_rep.index_select(0, idx_t)
+            pint_s = pint_rep.index_select(0, idx_t)
+            padd_s = padd_rep.index_select(0, idx_t)
+            ppol_s = ppol_rep.index_select(0, idx_t)
+            pmask_s = pmask_rep.index_select(0, idx_t)
+
             out_c = self.decode_step(
-                el_t, cb_t, oq_t, or_t, mr_t, dm_t, dp_t, cm_t, pr_t,
-                hq_rep, hp_rep, pmz_rep, pnl_rep, pint_rep, padd_rep, ppol_rep, pmask_rep,
+                el_sub, cb_t, oq_t, or_t, mr_t, dm_t, dp_t, cm_t, pr_t,
+                hq_s, hp_s, pmz_s, pnl_s, pint_s, padd_s, ppol_s, pmask_s,
             )
             bond_l = out_c.bond_logits[..., :4].float()
             att_l = out_c.attach_logits.float()
 
             if use_cfg and hq_null_rep is not None and hp_null_rep is not None and null_pmask_rep is not None:
                 out_u = self.decode_step(
-                    el_t, cb_t, oq_t, or_t, mr_t, dm_t, dp_t, cm_t, pr_t,
-                    hq_null_rep, hp_null_rep, pmz_rep, pnl_rep, pint_rep, padd_rep, ppol_rep, null_pmask_rep,
+                    el_sub, cb_t, oq_t, or_t, mr_t, dm_t, dp_t, cm_t, pr_t,
+                    hq_null_rep.index_select(0, idx_t),
+                    hp_null_rep.index_select(0, idx_t),
+                    pmz_s, pnl_s, pint_s, padd_s, ppol_s,
+                    null_pmask_rep.index_select(0, idx_t),
                 )
                 bond_u = out_u.bond_logits[..., :4].float()
                 att_u = out_u.attach_logits.float()
@@ -1605,27 +1624,41 @@ class GraphCompletionDecoder(nn.Module):
                 att_l = att_l + float(cfg_scale) * (att_l - att_u)
 
             # Fail closed BEFORE frontier selection if ANY active decoder logit is non-finite (NaN / +-Inf).
-            active_bond_ok = (not bool(pair_valid_t.any())) or bool(torch.isfinite(bond_l[pair_valid_t]).all().item())
-            active_atom_ok = (not bool(atom_mask_t.any())) or (
-                bool(torch.isfinite(att_l[atom_mask_t]).all().item())
-                and bool(torch.isfinite(out_c.valence_logits[atom_mask_t]).all().item())
-                and (r_idx > 0 or bool(torch.isfinite(out_c.charge_logits[atom_mask_t]).all().item()))
+            active_bond_ok = (not bool(pair_valid_sub.any())) or bool(torch.isfinite(bond_l[pair_valid_sub]).all().item())
+            active_atom_ok = (not bool(atom_mask_sub.any())) or (
+                bool(torch.isfinite(att_l[atom_mask_sub]).all().item())
+                and bool(torch.isfinite(out_c.valence_logits[atom_mask_sub]).all().item())
+                and (r_idx > 0 or bool(torch.isfinite(out_c.charge_logits[atom_mask_sub]).all().item()))
             )
             if not (active_bond_ok and active_atom_ok):
                 raise RuntimeError(
                     f"Non-finite active logits detected in GraphCompletionDecoder.sample_complete_graphs "
                     f"at round {r_idx} (active_bond_ok={active_bond_ok}, active_atom_ok={active_atom_ok})"
                 )
-            return out_c, bond_l, att_l
+            return out_c, bond_l, att_l, sub_max_n
 
-        last_bond_l: torch.Tensor | None = None
+        # Strictly batch-independent per-draw lifecycle: once a draw completes (`e_rem == 0 and n_comp == 1`),
+        # freeze its state & snapshotted bond score permanently so batch peers can NEVER mutate or re-score it!
+        finalized = (n_atoms <= 0).copy()
+        final_bonded_sc = np.full(total, -5.0, dtype=np.float64)
+        raw_kek_logp = np.zeros((total, max_n, max_n, 4), dtype=np.float32)
+        att_logp = np.zeros((total, max_n), dtype=np.float32)
+        v_log_np = np.zeros((total, max_n, 7), dtype=np.float32)
+        c_log_np = np.zeros((total, max_n, 5), dtype=np.float32)
+
         for r in range(rounds):
-            out, bond_l, att_l = _eval_step(r)
-            last_bond_l = bond_l
+            active_rows = np.flatnonzero(~finalized)
+            if len(active_rows) == 0:
+                break
+            out, bond_l, att_l, sub_max_n = _eval_step(r, active_rows)
 
-            v_log_np = out.valence_logits.float().log_softmax(dim=-1).cpu().numpy()
+            v_log_np[active_rows, :sub_max_n] = out.valence_logits.float().log_softmax(dim=-1).cpu().numpy()
+            raw_kek_logp[active_rows, :sub_max_n, :sub_max_n] = bond_l.log_softmax(dim=-1).cpu().numpy()
+            att_logp[active_rows, :sub_max_n] = F.logsigmoid(att_l).cpu().numpy()
+            active_n_atoms = np.where(finalized, 0, n_atoms).astype(np.int32)
+
             if r == 0:
-                c_log_np = out.charge_logits.float().log_softmax(dim=-1).cpu().numpy()
+                c_log_np[active_rows, :sub_max_n] = out.charge_logits.float().log_softmax(dim=-1).cpu().numpy()
                 for ji, st in enumerate(init_states):
                     if st is None:
                         continue
@@ -1636,8 +1669,11 @@ class GraphCompletionDecoder(nn.Module):
                         idx = lo + d
                         t_d = float(temps_all[idx])
                         if (d_off + d) > 0 and t_d > 0.0:
-                            u_c = np.clip(rng.random((n, 5)), 1e-7, 1.0 - 1e-7)
-                            u_v = np.clip(rng.random((n, 7)), 1e-7, 1.0 - 1e-7)
+                            draw_rng = np.random.default_rng(
+                                (int(seed) ^ ((int(d_off + d) + 1) * 0x9E3779B1)) & 0x7FFFFFFF
+                            )
+                            u_c = np.clip(draw_rng.random((n, 5)), 1e-7, 1.0 - 1e-7)
+                            u_v = np.clip(draw_rng.random((n, 7)), 1e-7, 1.0 - 1e-7)
                             c_sc = c_log_np[idx, :n] - t_d * 0.5 * np.log(-np.log(u_c))
                             v_sc = v_log_np[idx, :n] - t_d * 0.5 * np.log(-np.log(u_v))
                         else:
@@ -1679,19 +1715,16 @@ class GraphCompletionDecoder(nn.Module):
                     n_comp,
                     e_rem,
                     h_target,
-                    n_atoms,
+                    active_n_atoms,
                     forbidden,
                     v_log_np,
                     step_temps,
                     seed + r * 6131,
                 )
 
-            kek_logp = bond_l.log_softmax(dim=-1).cpu().numpy()
-            att_logp = F.logsigmoid(att_l).cpu().numpy()
-
             if allow_core_rewrite and r <= rounds - 3:
                 lim_r = int(max_round0_breaks) if r == 0 else int(max_mid_breaks)
-                has_bonds = (bonds.reshape(total, -1).sum(axis=-1) > 0)
+                has_bonds = (~finalized) & (bonds.reshape(total, -1).sum(axis=-1) > 0)
                 mb_arr = np.where(has_bonds, lim_r, 0).astype(np.int32)
                 broken_mask.fill(False)
                 n_br = try_core_rewrite_batch(
@@ -1702,12 +1735,12 @@ class GraphCompletionDecoder(nn.Module):
                     n_comp,
                     e_rem,
                     h_target,
-                    n_atoms,
+                    active_n_atoms,
                     donor_mask,
                     donor_charges,
                     donor_pair_state,
                     forbidden,
-                    kek_logp,
+                    raw_kek_logp,
                     rw_thresh_all,
                     mb_arr,
                     broken_mask,
@@ -1718,12 +1751,15 @@ class GraphCompletionDecoder(nn.Module):
                 )
                 if np.any(n_br > 0):
                     broken_ttl[broken_mask] = 2
-                    # On Round 0 core-audit rewrite, re-evaluate logits on the opened/cleaned core BEFORE adding bonds!
+                    # On Round 0 core-audit rewrite, re-evaluate logits ONLY on draws that actually broke bonds!
                     if r == 0:
-                        out, bond_l, att_l = _eval_step(r)
-                        last_bond_l = bond_l
-                        kek_logp = bond_l.log_softmax(dim=-1).cpu().numpy()
-                        att_logp = F.logsigmoid(att_l).cpu().numpy()
+                        broken_rows = np.flatnonzero((n_br > 0) & (~finalized))
+                        if len(broken_rows) > 0:
+                            _, bond_l_br, att_l_br, br_max_n = _eval_step(r, broken_rows)
+                            raw_kek_logp[broken_rows, :br_max_n, :br_max_n] = (
+                                bond_l_br.log_softmax(dim=-1).cpu().numpy()
+                            )
+                            att_logp[broken_rows, :br_max_n] = F.logsigmoid(att_l_br).cpu().numpy()
             elif allow_reversible and 1 <= r <= rounds - 3:
                 try_reversible_edits_batch(
                     bonds,
@@ -1733,21 +1769,24 @@ class GraphCompletionDecoder(nn.Module):
                     n_comp,
                     e_rem,
                     h_target,
-                    n_atoms,
+                    active_n_atoms,
                     donor_mask,
                     forbidden,
-                    kek_logp,
+                    raw_kek_logp,
                     2.5,
                 )
 
-            # Soft taboo penalty on recently broken pairs (NEVER hard-masked -> 100% invariant safe!)
+            # Soft taboo penalty on recently broken pairs (NEVER mutates `raw_kek_logp` used for scoring!)
             if allow_core_rewrite and np.any(broken_ttl > 0):
-                taboo = broken_ttl > 0
-                kek_logp[taboo, 1:] -= 1.5
+                step_kek_logp = raw_kek_logp.copy()
+                taboo = (broken_ttl > 0) & (~finalized)[:, None, None]
+                step_kek_logp[taboo, 1:] -= 1.5
                 broken_ttl[taboo] -= 1
+            else:
+                step_kek_logp = raw_kek_logp
 
             rem_rounds = rounds - r
-            k_steps = np.where(e_rem > 0, (e_rem + rem_rounds - 1) // rem_rounds, 0).astype(np.int32)
+            k_steps = np.where((~finalized) & (e_rem > 0), (e_rem + rem_rounds - 1) // rem_rounds, 0).astype(np.int32)
             advance_frontier_batch(
                 atoms_z,
                 donor_mask,
@@ -1758,8 +1797,8 @@ class GraphCompletionDecoder(nn.Module):
                 n_comp,
                 e_rem,
                 h_target,
-                n_atoms,
-                kek_logp,
+                active_n_atoms,
+                step_kek_logp,
                 att_logp,
                 forbidden,
                 k_steps,
@@ -1771,10 +1810,25 @@ class GraphCompletionDecoder(nn.Module):
                 8,
                 seed + r * 7919,
             )
-            if not np.any(e_rem > 0):
+
+            # Freeze every draw that reached completion on this round (strictly independent of batch peers!)
+            newly_done = (~finalized) & (e_rem == 0) & (n_comp == 1)
+            if np.any(newly_done):
+                for idx in np.flatnonzero(newly_done).tolist():
+                    n_i = int(n_atoms[idx])
+                    iu_i, iv_i = np.triu_indices(n_i, k=1)
+                    b_ord_i = bonds[idx, iu_i, iv_i]
+                    pos_m_i = b_ord_i > 0
+                    final_bonded_sc[idx] = (
+                        float(raw_kek_logp[idx, iu_i[pos_m_i], iv_i[pos_m_i], b_ord_i[pos_m_i]].mean())
+                        if np.any(pos_m_i)
+                        else -5.0
+                    )
+                    finalized[idx] = True
+                    broken_ttl[idx] = 0
+            if bool(np.all(finalized)):
                 break
 
-        final_logp = (last_bond_l if last_bond_l is not None else out.bond_logits[..., :4].float()).log_softmax(dim=-1).cpu().numpy()
         out_graphs: list[
             list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None]
         ] = []
@@ -1784,15 +1838,12 @@ class GraphCompletionDecoder(nn.Module):
                 out_graphs.append([None] * (hi - lo))
                 continue
             n = st.n_atoms
-            iu, iv = np.triu_indices(n, k=1)
             row_g: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None] = []
             for idx in range(lo, hi):
-                if int(e_rem[idx]) != 0 or int(n_comp[idx]) != 1:
+                if (not bool(finalized[idx])) or int(e_rem[idx]) != 0 or int(n_comp[idx]) != 1:
                     row_g.append(None)
                     continue
-                b_ord = bonds[idx, iu, iv]
-                pos_m = b_ord > 0
-                bonded_sc = float(final_logp[idx, iu[pos_m], iv[pos_m], b_ord[pos_m]].mean()) if np.any(pos_m) else -5.0
+                bonded_sc = float(final_bonded_sc[idx])
                 taken_sc = (
                     float(taken_logp_sum[idx] / max(int(taken_steps[idx]), 1))
                     if int(taken_steps[idx]) > 0

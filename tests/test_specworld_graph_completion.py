@@ -995,19 +995,39 @@ def test_p1_xform_neighbor_digest_binding_and_train_split_invariant(tmp_path: Pa
     np.save(prep / "mol_dist_idx.npy", np.array([-1, -1, 0, -1], dtype=np.int32))
     np.save(prep / "mol_atom_off.npy", np.array([0, 6, 13, 21, 30], dtype=np.int64))
     np.save(prep / "mol_bond_off.npy", np.array([0, 6, 13, 21, 30], dtype=np.int64))
+    # Graph payload arrays + ordered structure keys (bound into neighbor digest!)
+    atom_z_orig = np.full(30, 6, dtype=np.uint8)
+    np.save(prep / "mol_atom_z.npy", atom_z_orig)
+    np.save(prep / "mol_atom_q.npy", np.zeros(30, dtype=np.int8))
+    np.save(prep / "mol_atom_h.npy", np.full(30, 2, dtype=np.uint8))
+    np.save(prep / "mol_atom_v.npy", np.full(30, 4, dtype=np.uint8))
+    np.save(prep / "mol_atom_ring.npy", np.zeros(30, dtype=np.uint8))
+    bond_uv_orig = np.stack([np.arange(30, dtype=np.uint8) % 6, (np.arange(30, dtype=np.uint8) + 1) % 6], axis=-1)
+    np.save(prep / "mol_bond_uv.npy", bond_uv_orig)
+    np.save(prep / "mol_bond_order.npy", np.ones(30, dtype=np.uint8))
+    np.save(prep / "mol_bond_flags.npy", np.zeros(30, dtype=np.uint8))
+    mol_keys_orig = np.array(["KEYAAAAAAAAAAA", "KEYBBBBBBBBBBB", "KEYCCCCCCCCCCC", "KEYDDDDDDDDDDD"], dtype="U14")
+    np.save(prep / "mol_key.npy", mol_keys_orig)
     split = np.array([0, 0, 0, 1], dtype=np.uint8)
     np.save(prep / "mol_split.npy", split)
 
     xd = tmp_path / "xform_nbrs"
     xd.mkdir()
 
-    def _write_nbrs(idx_arr: np.ndarray, cnt_arr: np.ndarray, *, include_digests: bool = True) -> None:
+    def _write_nbrs(
+        idx_arr: np.ndarray,
+        cnt_arr: np.ndarray,
+        *,
+        include_digests: bool = True,
+        include_cnt_sha: bool = True,
+    ) -> None:
         np.save(xd / "xform_nbr_idx.npy", idx_arr.astype(np.int32))
         np.save(xd / "xform_nbr_cnt.npy", cnt_arr.astype(np.uint8))
-        man = {
+        man: dict[str, object] = {
             "idx_sha256": hashlib.file_digest((xd / "xform_nbr_idx.npy").open("rb"), "sha256").hexdigest(),
-            "cnt_sha256": hashlib.file_digest((xd / "xform_nbr_cnt.npy").open("rb"), "sha256").hexdigest(),
         }
+        if include_cnt_sha:
+            man["cnt_sha256"] = hashlib.file_digest((xd / "xform_nbr_cnt.npy").open("rb"), "sha256").hexdigest()
         if include_digests:
             man.update(compute_prep_molecule_split_digests(prep))
         (xd / "manifest.json").write_text(json.dumps(man))
@@ -1018,6 +1038,29 @@ def test_p1_xform_neighbor_digest_binding_and_train_split_invariant(tmp_path: Pa
     _write_nbrs(clean_idx, clean_cnt)
     li, lc = verify_xform_neighbor_store(prep, xd, split, n_mols)
     assert li.shape == (4, 2) and lc.tolist() == [2, 1, 1, 0]
+
+    # Same-size graph payload substitution (identical formula, mass, offsets, keys!) -> MUST fail closed!
+    bond_uv_tampered = bond_uv_orig.copy()
+    bond_uv_tampered[0, 1] = 2
+    np.save(prep / "mol_bond_uv.npy", bond_uv_tampered)
+    with pytest.raises(ValueError, match="prep_mol_order_sha256|prep_graph_payload_sha256"):
+        verify_xform_neighbor_store(prep, xd, split, n_mols)
+    np.save(prep / "mol_bond_uv.npy", bond_uv_orig)
+
+    # Ordered structure key substitution (same count & payloads!) -> MUST fail closed!
+    np.save(
+        prep / "mol_key.npy",
+        np.array(["KEYBBBBBBBBBBB", "KEYAAAAAAAAAAA", "KEYCCCCCCCCCCC", "KEYDDDDDDDDDDD"], dtype="U14"),
+    )
+    with pytest.raises(ValueError, match="prep_mol_order_sha256|prep_keys_sha256"):
+        verify_xform_neighbor_store(prep, xd, split, n_mols)
+    np.save(prep / "mol_key.npy", mol_keys_orig)
+
+    # Missing `cnt_sha256` in manifest -> MUST fail closed!
+    _write_nbrs(clean_idx, clean_cnt, include_cnt_sha=False)
+    with pytest.raises(ValueError, match="xform_nbr_cnt.npy SHA-256 missing or mismatch"):
+        verify_xform_neighbor_store(prep, xd, split, n_mols)
+    _write_nbrs(clean_idx, clean_cnt, include_cnt_sha=True)
 
     # Reorder molecules in prep (same count, stale indices!) -> MUST fail closed on `prep_mol_order_sha256`!
     np.save(prep / "mol_mass.npy", np.array([110.0, 100.0, 120.0, 130.0], dtype=np.float32))
@@ -1322,3 +1365,520 @@ def test_v4_sample_complete_graphs_core_rewrite_and_cfg_fp16_zero_nans():
             smi, ik14, _, sc = m16.render_graph_payload(item, compute_metric_key=False)
             assert smi and ik14 and np.isfinite(sc)
             assert parse_formula(rdMolDescriptors.CalcMolFormula(Chem.MolFromSmiles(smi))) == want
+
+
+def test_retainer_p1_batch_composition_independence_c3h6_vs_c8h18() -> None:
+    """Retainer P1 #1: Completed GCv4 draws freeze permanently on their own per-draw stopping horizon
+    so batch peers (e.g. an unrelated C8H18 job) NEVER trigger extra rewrites or alter scores."""
+    from casmi.specworld.discrete_generator import GraphCompletionOutputs
+
+    cfg = GraphCompletionConfig(
+        d_model=24, d_pair=24, n_layers=1, n_heads=2, triangle_rank=4,
+        spec_layers=1, spec_heads=2, max_atoms=16, fp_bits=16, dropout=0.0,
+    )
+    model = GraphCompletionDecoder(cfg).eval()
+
+    # C3H6 cyclopropane donor (m == n == 3, e_rem == 0): 3 single bonds (0,1), (1,2), (0,2).
+    # Fixed logits strongly prefer breaking (0,2) -> 0 AND double-bonding (0,1) -> 2 (propene),
+    # while ALSO scoring (1,2) -> 0 high enough that a second rewrite round would re-break the completed propene!
+    c3_atoms = np.array([6, 6, 6], dtype=np.int16)
+    c3_bonds = np.array([[0, 1, 1], [1, 0, 1], [1, 1, 0]], dtype=np.int8)
+    c3_charges = np.zeros(3, dtype=np.int8)
+
+    def _fixed_decode(elements_z, cur_bonds, *args, **kwargs):
+        bsz, n_pad = elements_z.shape
+        bond_logits = torch.zeros((bsz, n_pad, n_pad, 5), dtype=torch.float32)
+        attach_logits = torch.zeros((bsz, n_pad), dtype=torch.float32)
+        charge_logits = torch.full((bsz, n_pad, 5), -10.0, dtype=torch.float32)
+        charge_logits[..., 2] = 10.0  # neutral
+        h_logits = torch.zeros((bsz, n_pad, 5), dtype=torch.float32)
+        valence_logits = torch.full((bsz, n_pad, 7), -10.0, dtype=torch.float32)
+        valence_logits[..., 4] = 10.0  # carbon valence 4
+        fp_logits = torch.zeros((bsz, cfg.fp_bits), dtype=torch.float32)
+
+        for bi in range(bsz):
+            n_real = int(elements_z[bi].ne(0).sum().item())
+            if n_real == 3:
+                # If cyclopropane (all 3 single bonds present): strongly prefer breaking (0,2) -> 0
+                # If propene (0,1)=2, (1,2)=1: ALSO strongly prefer breaking (0,1) -> 1 and adding (0,2)=1
+                # (so if a completed draw were re-entered on round 1 while C8H18 runs, it would flip back to cyclopropane!)
+                if int(cur_bonds[bi, 0, 2].item()) == 1 and int(cur_bonds[bi, 0, 1].item()) == 1:
+                    bond_logits[bi, 0, 2, :] = torch.tensor([8.0, -4.0, -8.0, -8.0, 0.0])
+                    bond_logits[bi, 2, 0, :] = bond_logits[bi, 0, 2, :]
+                    bond_logits[bi, 0, 1, :] = torch.tensor([-4.0, 1.0, 6.0, -8.0, 0.0])
+                    bond_logits[bi, 1, 0, :] = bond_logits[bi, 0, 1, :]
+                    bond_logits[bi, 1, 2, :] = torch.tensor([-4.0, 5.0, -4.0, -8.0, 0.0])
+                    bond_logits[bi, 2, 1, :] = bond_logits[bi, 1, 2, :]
+                elif int(cur_bonds[bi, 0, 2].item()) == 0 and int(cur_bonds[bi, 0, 1].item()) == 1:
+                    # Opened C3H6 after Round-0 break: close into propene (0,1)=2
+                    bond_logits[bi, 0, 1, :] = torch.tensor([-6.0, 0.0, 9.0, -8.0, 0.0])
+                    bond_logits[bi, 1, 0, :] = bond_logits[bi, 0, 1, :]
+                    bond_logits[bi, 0, 2, :] = torch.tensor([6.0, -5.0, -8.0, -8.0, 0.0])
+                    bond_logits[bi, 2, 0, :] = bond_logits[bi, 0, 2, :]
+                    bond_logits[bi, 1, 2, :] = torch.tensor([-4.0, 6.0, -4.0, -8.0, 0.0])
+                    bond_logits[bi, 2, 1, :] = bond_logits[bi, 1, 2, :]
+                else:
+                    # Completed propene (0,1)=2, (1,2)=1: adversarial round-1 logits trying to rewrite it back to cyclopropane!
+                    bond_logits[bi, 0, 1, :] = torch.tensor([-8.0, 9.0, -6.0, -8.0, 0.0])
+                    bond_logits[bi, 1, 0, :] = bond_logits[bi, 0, 1, :]
+                    bond_logits[bi, 0, 2, :] = torch.tensor([-6.0, 9.0, -8.0, -8.0, 0.0])
+                    bond_logits[bi, 2, 0, :] = bond_logits[bi, 0, 2, :]
+                    bond_logits[bi, 1, 2, :] = torch.tensor([-6.0, 6.0, -8.0, -8.0, 0.0])
+                    bond_logits[bi, 2, 1, :] = bond_logits[bi, 1, 2, :]
+            else:
+                # C8H18: chain-favoring logits
+                for i in range(n_real - 1):
+                    bond_logits[bi, i, i + 1, 1] = 4.0
+                    bond_logits[bi, i + 1, i, 1] = 4.0
+        return GraphCompletionOutputs(bond_logits, attach_logits, charge_logits, h_logits, valence_logits, fp_logits)
+
+    model.decode_step = _fixed_decode  # type: ignore[method-assign]
+
+    def _spec_tensors(n_q: int):
+        pmz = torch.full((n_q, 4), 42.0)
+        pnl = torch.full((n_q, 4), 10.0)
+        pint = torch.ones((n_q, 4))
+        padd = torch.zeros((n_q, 4), dtype=torch.long)
+        pce = torch.full((n_q, 4), 0.3)
+        phce = torch.ones((n_q, 4))
+        ppol = torch.ones((n_q, 4), dtype=torch.long)
+        pmask = torch.ones((n_q, 4), dtype=torch.bool)
+        pmass = torch.full((n_q,), 42.0)
+        fvec = torch.zeros((n_q, len(ELEMENTS)))
+        fvec[:, 0] = 3.0
+        fvec[:, 1] = 6.0
+        return pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec
+
+    c3_donor = (c3_atoms, c3_bonds, c3_charges)
+    kw = dict(
+        draws=1,
+        rounds=6,
+        temperatures=(0.0,),
+        allow_core_rewrite=True,
+        rewrite_thresholds=(0.5,),
+        max_round0_breaks=1,
+        max_mid_breaks=1,
+        seed=7,
+    )
+
+    out_alone = model.sample_complete_graphs(["C3H6"], *_spec_tensors(1), donor_subgraphs=[c3_donor], **kw)[0][0]
+    out_first = model.sample_complete_graphs(
+        ["C3H6", "C8H18"], *_spec_tensors(2), donor_subgraphs=[c3_donor, None], **kw
+    )[0][0]
+    out_second = model.sample_complete_graphs(
+        ["C8H18", "C3H6"], *_spec_tensors(2), donor_subgraphs=[None, c3_donor], **kw
+    )[1][0]
+
+    assert out_alone is not None and out_first is not None and out_second is not None
+    smi_a, _, _, sc_a = model.render_graph_payload(out_alone, compute_metric_key=False)
+    smi_f, _, _, sc_f = model.render_graph_payload(out_first, compute_metric_key=False)
+    smi_s, _, _, sc_s = model.render_graph_payload(out_second, compute_metric_key=False)
+    assert smi_a == "C=CC", f"Expected propene C=CC, got {smi_a}"
+    assert smi_f == smi_a and smi_s == smi_a
+    assert sc_f == sc_a and sc_s == sc_a
+    for arr_idx in range(5):
+        assert np.array_equal(out_first[arr_idx], out_alone[arr_idx])
+        assert np.array_equal(out_second[arr_idx], out_alone[arr_idx])
+
+
+def test_retainer_p1_gc_serve_checkpoint_metadata_binding_v4_vs_v3(tmp_path: Path) -> None:
+    """Retainer P1 #2: `gc_serve.py` explicitly binds donor policy, core-rewrite, and 0.5|0.0 split-budget CFG
+    to checkpoint metadata (activating v4 for v4 checkpoints, keeping v3 checkpoints v3, and failing closed on mismatch)."""
+    from unittest import mock
+
+    import polars as pl
+
+    from casmi.specworld.gc_serve import (
+        GraphCompletionServeConfig,
+        detect_gc_checkpoint_version,
+        resolve_gc_serve_policy,
+        sample_graph_completion_gpu_only,
+    )
+
+    mcfg = GraphCompletionConfig(
+        d_model=24, d_pair=24, n_layers=1, n_heads=2, triangle_rank=4,
+        spec_layers=1, spec_heads=2, max_atoms=32, max_peaks=16, fp_bits=16,
+    )
+    tiny_model = GraphCompletionDecoder(mcfg).eval()
+    v4_ckpt = tmp_path / "gc_v4.pt"
+    v3_ckpt = tmp_path / "gc_v3.pt"
+    torch.save({"config": mcfg.to_dict(), "curriculum": "v4", "model": tiny_model.state_dict()}, v4_ckpt)
+    torch.save({"config": mcfg.to_dict(), "curriculum": "v3", "model": tiny_model.state_dict()}, v3_ckpt)
+
+    assert detect_gc_checkpoint_version({"curriculum": "v4"}) == "v4"
+    assert detect_gc_checkpoint_version({"enable_core_rewrite": True}) == "v4"
+    assert detect_gc_checkpoint_version({"cfg_drop_prob": 0.1}) == "v4"
+    assert detect_gc_checkpoint_version({"version": "v4"}) == "v4"
+    assert detect_gc_checkpoint_version({"curriculum": "v3"}) == "v3"
+    assert detect_gc_checkpoint_version({}) == "v2"
+
+    # Also verify real v4 checkpoint on disk (if present) is auto-detected as v4 without editing the .pt file!
+    real_v4_p = Path(__file__).resolve().parents[1] / "runs/specworld/gc_real_distill_v4/best.pt"
+    if not real_v4_p.is_file():
+        real_v4_p = Path(__file__).resolve().parents[3] / "runs/specworld/gc_real_distill_v4/best.pt"
+    if real_v4_p.is_file():
+        real_ck = torch.load(real_v4_p, map_location="cpu", weights_only=False)
+        real_pol = resolve_gc_serve_policy(real_ck, GraphCompletionServeConfig())
+        assert real_pol.ckpt_version == "v4" and real_pol.donor_policy == "v4"
+        assert real_pol.allow_core_rewrite is True and real_pol.cfg_scales == (0.5, 0.0)
+
+    class _FakeAdducts:
+        names = ["[M+H]+"]
+
+    class _FakeSpecStore:
+        adducts = _FakeAdducts()
+        adduct_id = np.array([0], dtype=np.int32)
+        precursor_mz = np.array([95.049], dtype=np.float64)
+        ce = np.array([[20.0]], dtype=np.float32)
+
+        def __len__(self) -> int:
+            return 1
+
+        def peaks(self, idx: int) -> tuple[np.ndarray, np.ndarray]:
+            return np.array([65.039, 95.049], dtype=np.float64), np.array([0.4, 1.0], dtype=np.float32)
+
+    q_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+    base_cfg = GraphCompletionServeConfig(max_donors=6, draws_per_donor=8, draws_empty=16, rounds=4)
+    # Seed is C6H6O (7 heavy atoms) + one cross-formula analog with sim=0.65 (passes v4 fallback 0.62, fails v3 0.70!)
+    seeds = {1: ["Oc1ccccc1"]}
+    cross = {1: [("COc1ccccc1", 0.65, "lib")]}
+
+    def _run_spy(ckpt_path: Path, cfg_use: GraphCompletionServeConfig):
+        calls: list[dict] = []
+
+        def _fake_sample(self_m, formulas, *args, **kwargs):
+            calls.append({"n_jobs": len(formulas), **kwargs})
+            return [[None] * d for d in (kwargs.get("draws_per_job") or [1] * len(formulas))]
+
+        with mock.patch.object(GraphCompletionDecoder, "sample_complete_graphs", _fake_sample):
+            bundle, tel = sample_graph_completion_gpu_only(
+                gc_ckpt=ckpt_path,
+                gated_qids=[1],
+                queries_df=q_df,
+                query_store=_FakeSpecStore(),  # type: ignore[arg-type]
+                fh_top2_by_qid={1: [("C6H6O", 0.99)]},
+                seed_smiles_by_qid=seeds,
+                cross_donors_by_qid=cross,
+                device=torch.device("cpu"),
+                cfg=cfg_use,
+                force_fp16=False,
+            )
+        return calls, bundle, tel
+
+    # 1. v4 checkpoint auto-activates v4 donor policy (full m==n seed + 0.62 fallback) + core rewrite + 0.5|0.0 split CFG!
+    v4_calls, _, v4_tel = _run_spy(v4_ckpt, base_cfg)
+    assert v4_tel["serve_policy"]["ckpt_version"] == "v4"
+    assert v4_tel["serve_policy"]["donor_policy"] == "v4"
+    assert v4_tel["serve_policy"]["allow_core_rewrite"] is True
+    assert v4_tel["serve_policy"]["cfg_scales"] == [0.5, 0.0]
+    assert len(v4_calls) == 2
+    assert [c["cfg_scale"] for c in v4_calls] == [0.5, 0.0]
+    assert all(c["allow_core_rewrite"] is True for c in v4_calls)
+    assert v4_calls[0]["precomputed_null_spec"] is not None
+    assert v4_calls[1]["precomputed_null_spec"] is None
+    # One fixed draw budget split evenly: each donor's 8 draws -> 4 + 4; empty's 16 draws -> 8 + 8!
+    assert v4_calls[0]["draws_per_job"] == v4_calls[1]["draws_per_job"]
+    assert v4_calls[0]["draws_per_job"][-1] == 8  # half of draws_empty=16
+    # v4 donor builder MUST include the full m==n=7 regioisomer seed!
+    v4_donor_sizes = [len(d[0]) for d in v4_calls[0]["donor_subgraphs"] if d is not None]
+    assert 7 in v4_donor_sizes, f"Expected full m==n=7 seed in v4 donors, got sizes {v4_donor_sizes}"
+
+    # 2. v3 checkpoint stays v3: NO core rewrite, single cfg=0.0 call, NO m==n full seed!
+    v3_calls, _, v3_tel = _run_spy(v3_ckpt, base_cfg)
+    assert v3_tel["serve_policy"]["ckpt_version"] == "v3"
+    assert v3_tel["serve_policy"]["donor_policy"] == "v3"
+    assert v3_tel["serve_policy"]["allow_core_rewrite"] is False
+    assert v3_tel["serve_policy"]["cfg_scales"] == [0.0]
+    assert len(v3_calls) == 1
+    assert v3_calls[0]["allow_core_rewrite"] is False
+    assert v3_calls[0]["cfg_scale"] == 0.0
+    assert v3_calls[0]["precomputed_null_spec"] is None
+    v3_donor_sizes = [len(d[0]) for d in v3_calls[0]["donor_subgraphs"] if d is not None]
+    assert 7 not in v3_donor_sizes, f"v3 must NOT emit full m==n=7 donor, got sizes {v3_donor_sizes}"
+
+    # 3. Fail-closed on mismatched explicit serve_mode / flags!
+    with pytest.raises(ValueError, match="serve_mode='v3'"):
+        _run_spy(v4_ckpt, GraphCompletionServeConfig(serve_mode="v3"))
+    with pytest.raises(ValueError, match="allow_core_rewrite=False"):
+        _run_spy(v4_ckpt, GraphCompletionServeConfig(allow_core_rewrite=False))
+    with pytest.raises(ValueError, match="serve_mode='v4'"):
+        _run_spy(v3_ckpt, GraphCompletionServeConfig(serve_mode="v4"))
+
+
+def test_retainer_p2_bond_frontier_double_bridge_and_donor_pair_state_cleanup() -> None:
+    """Retainer P2 #4: On a 3-carbon C0-C1=C2 fixture:
+    (a) `allow_bridge=False` tests connectivity after the FULL proposed bond decrement (blocking double-bond bridge deletion in BOTH Numba and Python);
+    (b) releasing a detached neutral donor atom clears its entire incident `donor_pair_state` row & column."""
+    from casmi.specworld.bond_frontier import try_core_rewrite_batch
+
+    # 3-carbon propene: C0-C1=C2 (bonds[0,1]=1, bonds[1,2]=2; donor_pair_state[0,2]=2 donor-nonbond!)
+    elems = np.array([6, 6, 6], dtype=np.int16)
+    bmat = np.array([[0, 1, 0], [1, 0, 2], [0, 2, 0]], dtype=np.int8)
+    chg = np.zeros(3, dtype=np.int8)
+
+    # 4a-Python: `break_bond(1, 2, delta=2, allow_bridge=False)` MUST raise ValueError (double bond is a bridge!)
+    st_py = BondFrontierState.from_formula("C3H6", donor_atoms=elems, donor_bonds=bmat, donor_charges=chg)
+    with pytest.raises(ValueError, match="allow_bridge=False"):
+        st_py.break_bond(1, 2, delta=2, allow_bridge=False)
+    assert int(st_py.bonds[1, 2]) == 2 and st_py.n_components == 1
+    # Decrementing by 1 stays connected -> allowed even with allow_bridge=False!
+    st_py.break_bond(1, 2, delta=1, allow_bridge=False)
+    assert int(st_py.bonds[1, 2]) == 1 and st_py.n_components == 1
+
+    # 4a-Numba: `try_core_rewrite_batch(..., allow_bridge=False)` MUST NOT delete double-bond bridge (1,2) to 0!
+    st = BondFrontierState.from_formula("C3H6", donor_atoms=elems, donor_bonds=bmat, donor_charges=chg)
+    bm = st.bonds[None].copy()
+    rem = st.rem[None].copy()
+    roots = st.roots[None].copy()
+    crem = st.comp_rem[None].copy()
+    nc = np.array([st.n_components], dtype=np.int32)
+    er = np.array([st.e_rem], dtype=np.int32)
+    ht = np.array([st.h_target], dtype=np.int32)
+    na = np.array([3], dtype=np.int32)
+    dmask = np.array([[True, True, True]], dtype=np.bool_)
+    dchg = np.zeros((1, 3), dtype=np.int8)
+    dp = np.array([[[0, 1, 2], [1, 0, 1], [2, 1, 0]]], dtype=np.int8)
+    forb = np.zeros((1, 3, 3), dtype=np.bool_)
+    bmask = np.zeros((1, 3, 3), dtype=np.bool_)
+    # Logits strongly favor breaking (1,2) all the way to 0 (`s_zero > s_dec + 0.5` -> cand_delta=2!)
+    scores = np.zeros((1, 3, 3, 4), dtype=np.float32)
+    scores[0, 1, 2] = scores[0, 2, 1] = np.array([10.0, 0.0, -5.0, -5.0], dtype=np.float32)
+    scores[0, 0, 1] = scores[0, 1, 0] = np.array([-5.0, 10.0, -5.0, -5.0], dtype=np.float32)
+
+    n_br_nobridge = try_core_rewrite_batch(
+        bm, rem, roots, crem, nc, er, ht, na, dmask, dchg, dp, forb,
+        scores, np.array([0.5], dtype=np.float32), np.array([1], dtype=np.int32),
+        bmask, True, False, None, 0,
+    )
+    assert int(n_br_nobridge[0]) == 0, "allow_bridge=False MUST reject full deletion of bridging double bond (1,2)!"
+    assert int(bm[0, 1, 2]) == 2 and int(nc[0]) == 1
+
+    # 4b-Numba: With `allow_bridge=True`, breaking (1,2) -> 0 detaches neutral donor atom 2 AND clears its
+    # ENTIRE incident `donor_pair_state` row & column (including stale donor-nonbond `(0,2)` == 2 -> 0)!
+    n_br_ok = try_core_rewrite_batch(
+        bm, rem, roots, crem, nc, er, ht, na, dmask, dchg, dp, forb,
+        scores, np.array([0.5], dtype=np.float32), np.array([1], dtype=np.int32),
+        bmask, True, True, None, 0,
+    )
+    assert int(n_br_ok[0]) == 1
+    assert int(bm[0, 1, 2]) == 0 and int(nc[0]) == 2
+    assert bool(dmask[0, 2]) is False
+    assert np.all(dp[0, 2, :] == 0) and np.all(dp[0, :, 2] == 0), f"Stale donor_pair_state left on detached atom 2: {dp[0]}"
+    # Remaining connected donor bond (0,1) stays intact
+    assert bool(dmask[0, 0]) and bool(dmask[0, 1]) and int(dp[0, 0, 1]) == 1
+
+
+def test_retainer_p2_wrong_core_rejects_unchanged_pentane_hexane_and_disconnected_synth() -> None:
+    """Retainer P2 #5: Wrong-core donor admission rejects unchanged pentane->hexane, and synthetic
+    wrong-core edits reject disconnected cores and unchanged cores."""
+    from casmi.specworld.graph_completion_data import (
+        _is_connected_bmat,
+        align_incompatible_donor_core,
+        apply_synthetic_wrong_core_edits,
+    )
+
+    # 5a. Pentane (donor) -> Hexane (target): pentane is an exact unchanged subgraph -> MUST be rejected!
+    t_hex = _mol_csr("CCCCCC")
+    d_pent = _mol_csr("CCCCC")
+    t_ord, d_bm, d_qv = align_incompatible_donor_core(
+        t_hex[0], t_hex[1], t_hex[4], t_hex[5], t_hex[6],
+        d_pent[0], d_pent[1], d_pent[4], d_pent[5], d_pent[6],
+        0.95, False,
+    )
+    assert len(t_ord) == 0 and d_bm.size == 0 and d_qv.size == 0, "Unchanged pentane->hexane must be rejected!"
+
+    # Passing an unchanged or disconnected `external_incompat` to `corrupt_and_align_graph` must NOT admit it!
+    rng = np.random.default_rng(123)
+    unchanged_bm = np.zeros((5, 5), dtype=np.int8)
+    for i in range(4):
+        unchanged_bm[i, i + 1] = unchanged_bm[i + 1, i] = 1
+    g_fb = corrupt_and_align_graph(
+        t_hex[0], t_hex[1], t_hex[2], t_hex[3], t_hex[4], t_hex[5], t_hex[6], t_hex[7],
+        rng, force_mode="xform_incompat",
+        external_incompat=(np.arange(5, dtype=np.int64), unchanged_bm, np.zeros(5, dtype=np.int8)),
+        curriculum="v4",
+    )
+    m_fb = int(g_fb["donor_atom_mask"].sum())
+    assert m_fb >= 3
+    cb_sub = g_fb["cur_bonds"][:m_fb, :m_fb].astype(np.int8)
+    tb_sub = g_fb["target_bonds"][:m_fb, :m_fb].astype(np.int8)
+    assert _is_connected_bmat(cb_sub, m_fb)
+    assert not np.array_equal(cb_sub, tb_sub)
+
+    # 5b. Synthetic edit: CF4 has NO chemically valid connected edit -> MUST return ok=False (never unchanged!)
+    ez_cf4 = np.array([6, 9, 9, 9, 9], dtype=np.int64)
+    aq_cf4 = np.zeros(5, dtype=np.int8)
+    bm_cf4 = np.zeros((5, 5), dtype=np.int8)
+    for j in range(1, 5):
+        bm_cf4[0, j] = bm_cf4[j, 0] = 1
+    _, ok_cf4 = apply_synthetic_wrong_core_edits(bm_cf4, bm_cf4, ez_cf4, aq_cf4, np.random.default_rng(0))
+    assert ok_cf4 is False, "Uneditable CF4 core must return ok=False instead of unchanged core"
+
+    # Synthetic edit on branched alkane across 60 seeds: EVERY edit must stay strictly connected AND genuinely changed!
+    t_br = _mol_csr("CCC(C)CCC")
+    for s in range(60):
+        g_wc = corrupt_and_align_graph(
+            t_br[0], t_br[1], t_br[2], t_br[3], t_br[4], t_br[5], t_br[6], t_br[7],
+            np.random.default_rng(s), force_mode="wrong_core_synth", allow_perturb=False, curriculum="v4",
+        )
+        m_wc = int(g_wc["donor_atom_mask"].sum())
+        assert m_wc >= 3
+        cb_w = g_wc["cur_bonds"][:m_wc, :m_wc].astype(np.int8)
+        tb_w = g_wc["target_bonds"][:m_wc, :m_wc].astype(np.int8)
+        assert _is_connected_bmat(cb_w, m_wc), f"Disconnected synthetic wrong-core at seed={s}!"
+        assert not np.array_equal(cb_w, tb_w), f"Unchanged synthetic wrong-core at seed={s}!"
+
+
+def test_retainer_p1_p2_eval_v4_formula_guard_fp2_keying_provenance_and_full_copy_audit() -> None:
+    """Retainer P1 #3 & P2 #7:
+    (a) Guarded formula resolver never falls back to oracle `blind_formula` on empty roster;
+    (b) Formula #2 candidates are scored with `(qid, formula_2)`'s FP (never formula #1's FP!);
+    (c) Donor vs empty-start provenance is preserved and attributed cleanly;
+    (d) Forensic copy audit inspects ALL admitted donor jobs across both channels & misses, not just z_np hits."""
+    from scripts.specworld.eval_graph_completion_v3 import resolve_query_formula_menu
+    from scripts.specworld.eval_graph_completion_v4 import (
+        audit_admitted_donor_jobs,
+        dedup_and_score_query_refs,
+        summarize_hit_provenance,
+    )
+
+    # (a) Guarded formula resolver: empty roster + missing from fh_map -> MUST be unresolved (never inherit blind_formula!)
+    rec_empty = {
+        "qid": 777,
+        "truth_formula": "C40H60O12",
+        "blind_formula": "C40H60O12",
+        "seed_smiles": [],
+        "seed_mks": [],
+    }
+    fm, qts, unres = resolve_query_formula_menu(rec_empty, formula_field="blind_formula", fh_top2_map={})
+    assert unres is True and fm == [] and qts == []
+
+    # (b) & (c): Key fingerprints by `(qid, formula)` + preserve donor vs empty-start provenance
+    fp_bits_a = np.zeros(2048, dtype=np.uint8)
+    fp_bits_a[:64] = 1
+    fp_bits_b = np.zeros(2048, dtype=np.uint8)
+    fp_bits_b[64:128] = 1
+    packed_a = np.packbits(fp_bits_a)
+    packed_b = np.packbits(fp_bits_b)
+
+    # Formula #1 FP prefers Candidate A; Formula #2 FP prefers Candidate B!
+    pred_fp_by_q_form = {
+        (100, "C6H10O2"): fp_bits_a.astype(np.float16),
+        (100, "C6H12O2"): fp_bits_b.astype(np.float16),
+    }
+    rendered = {
+        0: ("SMIA", "IKAAAAAAAAAAAA", "MKAAAAAAAAAAAA", packed_a),
+        1: ("SMIB", "IKBBBBBBBBBBBB", "MKBBBBBBBBBBBB", packed_b),
+    }
+    # Both candidates belong to fi=1, formula="C6H12O2" with equal raw decode score -1.0!
+    refs_q = [
+        (1, 12, "C6H12O2", 0, -1.0, "empty_start"),
+        (1, 12, "C6H12O2", 1, -1.0, "donor_full_regio"),
+        (1, 12, "C6H12O2", 1, -1.2, "donor_partial_cross"),
+    ]
+    by_fi_mk, pre_provs, valid_cnt = dedup_and_score_query_refs(100, refs_q, rendered, pred_fp_by_q_form, set())
+    assert valid_cnt == 3
+    d_fi1 = by_fi_mk[1][1]
+    sc_a = d_fi1["MKAAAAAAAAAAAA"][1]
+    sc_b = d_fi1["MKBBBBBBBBBBBB"][1]
+    assert sc_b > sc_a + 1.0, f"Formula #2 must use (100, 'C6H12O2') FP favoring B, got sc_b={sc_b} <= sc_a={sc_a}"
+    assert d_fi1["MKBBBBBBBBBBBB"][3] == {"donor_full_regio", "donor_partial_cross"}
+    assert pre_provs["MKAAAAAAAAAAAA"] == {"empty_start"}
+
+    prov_sum = summarize_hit_provenance(
+        [100, 101, 102],
+        {
+            100: {"donor_full_regio", "donor_partial_cross"},
+            101: {"empty_start"},
+            102: {"donor_partial_same", "empty_start"},
+        },
+    )
+    assert prov_sum["donor_only"] == 1
+    assert prov_sum["empty_only"] == 1
+    assert prov_sum["both_donor_and_empty"] == 1
+    assert prov_sum["any_donor"] == 2
+    assert prov_sum["donor_full_regio"] == 1
+
+    # (d) Forensic copy audit catches leaks on MISSED queries across BOTH same_seed and cross_analog + embargo!
+    phenol = "Oc1ccccc1"
+    anisole = "COc1ccccc1"
+    mk_phenol = (metric_key(phenol) or "")[:14]
+    mk_anisole = (metric_key(anisole) or "")[:14]
+    recs_audit = [
+        {"qid": 201, "truth_key": mk_phenol, "truth_ik14": mk_phenol},
+        {"qid": 202, "truth_key": "ZZZZZZZZZZZZZZ", "truth_ik14": "ZZZZZZZZZZZZZZ"},
+    ]
+    admitted = [
+        [
+            {"provenance": "donor_full_regio", "source_smiles": phenol, "source_channel": "same_seed_full", "full_subgraph_mk14": mk_phenol, "full_subgraph_ik14": mk_phenol},
+            {"provenance": "empty_start", "source_smiles": "", "source_channel": "empty", "full_subgraph_mk14": "", "full_subgraph_ik14": ""},
+        ],
+        [
+            {"provenance": "donor_partial_cross", "source_smiles": anisole, "source_channel": "cross_distill", "full_subgraph_mk14": "", "full_subgraph_ik14": ""},
+        ],
+    ]
+    aud = audit_admitted_donor_jobs(recs_audit, admitted, global_embargo_keys={mk_anisole})
+    assert aud["n_admitted_donor_jobs"] == 2
+    assert aud["n_empty_start_jobs"] == 1
+    assert aud["truth_copy_source_leaks"] == 1
+    assert aud["truth_copy_full_subgraph_leaks"] == 1
+    assert aud["embargo_leaks"] == 1
+    assert aud["leaked_qids"] == [201]
+    assert aud["embargo_leaked_qids"] == [202]
+
+    # (e) Realistic capped-donor timing probe runs donor + empty workload under live autocast with max_total_draws cap
+    from scripts.specworld.eval_graph_completion_v3 import summarize_fp16_graph_draws
+    from scripts.specworld.eval_graph_completion_v4 import _run_real_capped_autocast_fp16_timing_probe
+
+    mcfg_p = GraphCompletionConfig(
+        d_model=24, d_pair=24, n_layers=1, n_heads=2, triangle_rank=4,
+        spec_layers=1, spec_heads=2, max_atoms=16, max_peaks=128, fp_bits=16, dropout=0.0,
+    )
+    m_probe = GraphCompletionDecoder(mcfg_p).eval()
+
+    class _ProbeAdducts:
+        names = ["[M+H]+"]
+
+    class _ProbeSpecStore:
+        adducts = _ProbeAdducts()
+        adduct_id = np.array([0], dtype=np.int32)
+        precursor_mz = np.array([95.049], dtype=np.float64)
+        ce = np.array([[20.0]], dtype=np.float32)
+
+        def __len__(self) -> int:
+            return 1
+
+        def peaks(self, idx: int) -> tuple[np.ndarray, np.ndarray]:
+            return np.array([65.039, 95.049], dtype=np.float64), np.array([0.4, 1.0], dtype=np.float32)
+
+    _, phe_e, phe_q, _, phe_b = _mol_to_kekule_arrays("Oc1ccccc1")
+    probe_pre = {
+        "probe_qids": [10],
+        "probe_unresolved_skipped": 1,
+        "donor_build_wall_s": 0.05,
+        "probe_jobs": [
+            (0, 0, 32, "C6H6O", (phe_e, phe_b, phe_q), 2, "donor_full_regio"),
+            (0, 0, 32, "C6H6O", None, 2, "empty_start"),
+        ],
+    }
+    probe_out = _run_real_capped_autocast_fp16_timing_probe(
+        m_probe,
+        [{"qid": 10, "raw_spectra": [0]}],
+        _ProbeSpecStore(),  # type: ignore[arg-type]
+        np.array([0, 10], dtype=np.int64),
+        np.array([1, 1], dtype=np.int64),
+        torch.device("cpu"),
+        probe_pre,
+        rounds=3,
+        allow_core_rewrite=True,
+        rewrite_thresholds=(1e9, 0.8),
+        max_round0_breaks=2,
+        max_mid_breaks=1,
+        cfg_scales=(0.5, 0.0),
+        seed=11,
+    )
+    assert probe_out["workload"] == "real_capped_v4_donors_autocast_fp16"
+    assert probe_out["n_probe_donor_jobs"] == 1 and probe_out["n_probe_empty_jobs"] == 1
+    assert probe_out["probe_unresolved_skipped"] == 1
+    stats_p = summarize_fp16_graph_draws(probe_out["graphs"])
+    assert stats_p["draws"] == 4 and stats_p["valid"] == 4 and stats_p["nans"] == 0

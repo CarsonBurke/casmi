@@ -735,8 +735,10 @@ def adjust_hypervalent_batch(
 
 
 @njit(cache=True, nogil=True)
-def _is_non_bridge_single(bonds: np.ndarray, u: int, v: int) -> bool:
-    """True iff `(u, v)` stays connected after decrementing single bond `(u, v)`."""
+def _is_non_bridge_decrement(bonds: np.ndarray, u: int, v: int, delta: int) -> bool:
+    """True iff `(u, v)` stays connected after subtracting `delta` bond units from `(u, v)`."""
+    if int(bonds[u, v]) - delta > 0:
+        return True
     n = len(bonds)
     visited = np.zeros(n, dtype=np.bool_)
     queue = np.empty(n, dtype=np.int32)
@@ -753,7 +755,7 @@ def _is_non_bridge_single(bonds: np.ndarray, u: int, v: int) -> bool:
                 continue
             w = int(bonds[cur, nb])
             if (cur == u and nb == v) or (cur == v and nb == u):
-                w -= 1
+                w -= delta
             if w > 0:
                 if nb == v:
                     return True
@@ -761,6 +763,12 @@ def _is_non_bridge_single(bonds: np.ndarray, u: int, v: int) -> bool:
                 queue[tail] = nb
                 tail += 1
     return False
+
+
+@njit(cache=True, nogil=True)
+def _is_non_bridge_single(bonds: np.ndarray, u: int, v: int) -> bool:
+    """True iff `(u, v)` stays connected after decrementing single bond `(u, v)` by 1."""
+    return _is_non_bridge_decrement(bonds, u, v, 1)
 
 
 @njit(cache=True, nogil=True, parallel=True)
@@ -905,11 +913,11 @@ def try_core_rewrite_batch(
                         or int(rem[idx, v]) + cand_delta > cur_h + cur_e + cand_delta
                     ):
                         continue
-                    # Optional bridge check if caller disables bridge-breaking
+                    # Optional bridge check if caller disables bridge-breaking (test FULL cand_delta decrement!)
                     if (
                         (not allow_bridge)
                         and (old - cand_delta == 0)
-                        and (not _is_non_bridge_single(bonds[idx, :n, :n], u, v))
+                        and (not _is_non_bridge_decrement(bonds[idx, :n, :n], u, v, cand_delta))
                     ):
                         continue
                     best_gain = gain
@@ -936,6 +944,7 @@ def try_core_rewrite_batch(
                 donor_pair_state[idx, best_u, best_v] = 0
                 donor_pair_state[idx, best_v, best_u] = 0
                 # If a neutral donor atom becomes completely detached (deg==0), release its donor tag
+                # AND clear its entire incident donor_pair_state row/column so no stale donor-nonbond remains!
                 for end_a in (best_u, best_v):
                     if donor_mask[idx, end_a] and int(donor_charges[idx, end_a]) == 0:
                         deg_a = 0
@@ -943,6 +952,9 @@ def try_core_rewrite_batch(
                             deg_a += int(bonds[idx, end_a, k])
                         if deg_a == 0:
                             donor_mask[idx, end_a] = False
+                            for k in range(n):
+                                donor_pair_state[idx, end_a, k] = 0
+                                donor_pair_state[idx, k, end_a] = 0
             else:
                 if not need_uf_rebuild:
                     ru = _uf_find(roots[idx, :n], best_u)
@@ -1967,7 +1979,7 @@ class BondFrontierState:
             self.comp_rem[ru] -= 2 * delta
         self.e_rem -= delta
 
-    def break_bond(self, u: int, v: int, delta: int = 1) -> None:
+    def break_bond(self, u: int, v: int, delta: int = 1, *, allow_bridge: bool = True) -> None:
         """Break `delta` bond-order units (`1..bonds[u, v]`) on `(u, v)` (ring OR bridge, donor OR non-donor),
         mathematically preserving ALL exact-formula, valence, H-reachability, connectivity, and capacity invariants.
         """
@@ -1978,6 +1990,8 @@ class BondFrontierState:
             raise ValueError(f"Cannot break {delta} units from bond order {old} on ({u}, {v})")
         if self.forbidden_pairs[u, v]:
             raise ValueError(f"Cannot break bond on forbidden pair ({u}, {v})")
+        if not allow_bridge and old - delta == 0 and not _is_non_bridge_decrement(self.bonds, u, v, delta):
+            raise ValueError(f"Breaking ({u}, {v}, -{delta}) disconnects a bridge with allow_bridge=False")
         new_e = self.e_rem + delta
         if int(self.rem[u]) + delta > self.h_target + new_e or int(self.rem[v]) + delta > self.h_target + new_e:
             raise ValueError(f"Breaking ({u}, {v}, -{delta}) violates non-stranding invariant")

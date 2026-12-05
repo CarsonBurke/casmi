@@ -59,7 +59,7 @@ _MASS_BY_EIDX = np.asarray(ELEMENT_MASSES, dtype=np.float64)
 
 @dataclass(frozen=True)
 class GraphCompletionServeConfig:
-    """Runtime hyperparameters for live `GraphCompletionDecoder v2/v3` Pass-2 C3 generation."""
+    """Runtime hyperparameters for live `GraphCompletionDecoder v2/v3/v4` Pass-2 C3 generation."""
 
     k_per_query: int = 24
     k_empty_db: int = 32
@@ -71,6 +71,7 @@ class GraphCompletionServeConfig:
     specembed_top_k: int = 8
     specembed_min_cos: float = 0.0
     cos_gate: float = 0.70
+    fallback_cos_gate: float = 0.62
     distill_cos_penalty: float = 0.04
     max_scans: int = 6
     max_peaks: int = 128
@@ -78,6 +79,139 @@ class GraphCompletionServeConfig:
     min_total_draws: int = 4
     draw_atom_sq_budget: int = 62_208
     seed: int = 20261205
+    serve_mode: str = "auto"  # "auto" (bind from checkpoint metadata), "v3", or "v4"
+    allow_core_rewrite: bool | None = None
+    rewrite_thresholds: tuple[float, ...] = (1e9, 1.8, 1.1, 0.55)
+    max_round0_breaks: int = 5
+    max_mid_breaks: int = 2
+    cfg_scales: tuple[float, ...] | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedGCServePolicy:
+    """Checkpoint-bound serving policy ensuring GC v4 checkpoints never silently serve v3 behavior."""
+
+    ckpt_version: str
+    donor_policy: str
+    allow_core_rewrite: bool
+    rewrite_thresholds: tuple[float, ...]
+    max_round0_breaks: int
+    max_mid_breaks: int
+    cfg_scales: tuple[float, ...]
+    fallback_cos_gate: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ckpt_version": self.ckpt_version,
+            "donor_policy": self.donor_policy,
+            "allow_core_rewrite": self.allow_core_rewrite,
+            "rewrite_thresholds": list(self.rewrite_thresholds),
+            "max_round0_breaks": int(self.max_round0_breaks),
+            "max_mid_breaks": int(self.max_mid_breaks),
+            "cfg_scales": list(self.cfg_scales),
+            "fallback_cos_gate": float(self.fallback_cos_gate),
+        }
+
+
+def detect_gc_checkpoint_version(ck: Mapping[str, Any]) -> str:
+    """Detect GraphCompletion checkpoint generation (`'v4'`, `'v3'`, or `'v2'`) from checkpoint metadata."""
+    cfg_d = ck.get("config") or ck.get("cfg") or {}
+    if not isinstance(cfg_d, Mapping):
+        cfg_d = {}
+    ver_raw = str(ck.get("version") or cfg_d.get("version") or "").strip().lower()
+    curr_raw = str(ck.get("curriculum") or cfg_d.get("curriculum") or "").strip().lower()
+    enable_rw = bool(ck.get("enable_core_rewrite", cfg_d.get("enable_core_rewrite", False)))
+    cfg_drop = float(ck.get("cfg_drop_prob", cfg_d.get("cfg_drop_prob", 0.0)) or 0.0)
+    val_d = ck.get("val") if isinstance(ck.get("val"), Mapping) else {}
+    has_v4_val = ("val_mean_v4" in val_d) or ("wrong_core_loss" in val_d)
+    if ver_raw == "v4" or curr_raw == "v4" or enable_rw or cfg_drop > 0.0 or has_v4_val:
+        return "v4"
+    if ver_raw == "v3" or curr_raw == "v3":
+        return "v3"
+    return "v2"
+
+
+def resolve_gc_serve_policy(
+    ck: Mapping[str, Any],
+    cfg: GraphCompletionServeConfig,
+) -> ResolvedGCServePolicy:
+    """Bind donor builder, core-rewrite flags, and CFG schedule to checkpoint metadata (fail-closed on mismatch)."""
+    mode = str(cfg.serve_mode).strip().lower()
+    if mode not in ("auto", "v3", "v4"):
+        raise ValueError(f"Unsupported GraphCompletionServeConfig.serve_mode: {cfg.serve_mode!r}")
+
+    ckpt_ver = detect_gc_checkpoint_version(ck)
+    if ckpt_ver == "v4":
+        if mode == "v3":
+            raise ValueError(
+                "Refusing to serve a GC v4 checkpoint with serve_mode='v3' "
+                "(would silently disable v4 donors, core-rewrite, and CFG)"
+            )
+        if cfg.allow_core_rewrite is False:
+            raise ValueError(
+                "Refusing to serve a GC v4 checkpoint with allow_core_rewrite=False "
+                "(pass serve_mode='v4' with core-rewrite enabled)"
+            )
+        cfg_scales = tuple(float(x) for x in cfg.cfg_scales) if cfg.cfg_scales is not None else (0.5, 0.0)
+        if not cfg_scales or any(not np.isfinite(s) or s < 0.0 for s in cfg_scales):
+            raise ValueError(f"Invalid GC v4 cfg_scales: {cfg_scales!r}")
+        return ResolvedGCServePolicy(
+            ckpt_version=ckpt_ver,
+            donor_policy="v4",
+            allow_core_rewrite=True,
+            rewrite_thresholds=tuple(float(x) for x in cfg.rewrite_thresholds),
+            max_round0_breaks=int(cfg.max_round0_breaks),
+            max_mid_breaks=int(cfg.max_mid_breaks),
+            cfg_scales=cfg_scales,
+            fallback_cos_gate=float(cfg.fallback_cos_gate),
+        )
+
+    if mode == "v4":
+        raise ValueError(
+            f"Refusing to serve GC {ckpt_ver} checkpoint with serve_mode='v4' "
+            "(checkpoint lacks v4 core-rewrite / CFG training metadata)"
+        )
+    if cfg.allow_core_rewrite is True:
+        raise ValueError(
+            f"Refusing to enable allow_core_rewrite=True on GC {ckpt_ver} checkpoint"
+        )
+    if cfg.cfg_scales is not None and any(float(s) > 0.0 for s in cfg.cfg_scales):
+        raise ValueError(
+            f"Refusing to enable non-zero cfg_scales={cfg.cfg_scales!r} on GC {ckpt_ver} checkpoint"
+        )
+    return ResolvedGCServePolicy(
+        ckpt_version=ckpt_ver,
+        donor_policy="v3",
+        allow_core_rewrite=False,
+        rewrite_thresholds=tuple(float(x) for x in cfg.rewrite_thresholds),
+        max_round0_breaks=int(cfg.max_round0_breaks),
+        max_mid_breaks=int(cfg.max_mid_breaks),
+        cfg_scales=(0.0,),
+        fallback_cos_gate=float(cfg.cos_gate),
+    )
+
+
+def _split_jobs_across_cfg_scales(
+    jobs: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray] | None, int]],
+    cfg_scales: tuple[float, ...],
+) -> list[tuple[float, list[tuple[np.ndarray, np.ndarray, np.ndarray] | None], list[int]]]:
+    """Split each job's fixed draw budget evenly across `cfg_scales` (sum of draws across scales == original budget)."""
+    k = len(cfg_scales)
+    if k == 1:
+        return [(float(cfg_scales[0]), [j[0] for j in jobs], [int(j[1]) for j in jobs])]
+    out: list[tuple[float, list[tuple[np.ndarray, np.ndarray, np.ndarray] | None], list[int]]] = []
+    for si, scale in enumerate(cfg_scales):
+        sub_donors: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] = []
+        sub_draws: list[int] = []
+        for d_sub, n_dr in jobs:
+            base, rem = divmod(int(n_dr), k)
+            take = base + (1 if si < rem else 0)
+            if take > 0:
+                sub_donors.append(d_sub)
+                sub_draws.append(take)
+        if sub_draws:
+            out.append((float(scale), sub_donors, sub_draws))
+    return out
 
 
 def compute_gc_max_total_draws(n_heavy: int, *, cfg: GraphCompletionServeConfig) -> int:
@@ -763,6 +897,78 @@ def build_partial_donors_v3_live(
     return donors
 
 
+def build_partial_donors_v4_live(
+    seed_smiles: list[str],
+    target_formula: str,
+    *,
+    cross_formula_donors: list[tuple[str, float, str]] | list[str] | None = None,
+    cos_gate: float = 0.70,
+    fallback_cos_gate: float = 0.62,
+    max_donors: int = 12,
+    base_draws: int = 8,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    key_map: Mapping[str, str] | None = None,
+) -> list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]]:
+    """`GC v4` live donor builder: preserves `v3`'s homologous multi-donor cores PLUS:
+      1. Adds up to 2 full same-formula regioisomer seeds (`m == n`, `e_rem == 0`) for Round-0 core rewrite.
+      2. Relaxes `cos_gate` to `fallback_cos_gate` when `< 2` cross-formula donors pass `cos_gate`.
+      3. Applies strict `exclude_keys` filtering BEFORE any graph construction.
+    """
+    if exclude_keys:
+        ex_cache: dict[str, tuple[str, str]] = {}
+        seed_smiles = filter_gc_excluded_smiles(seed_smiles, exclude_keys, key_map=key_map, _local_cache=ex_cache)
+        if cross_formula_donors is not None:
+            cross_formula_donors = filter_gc_excluded_cross_donors(
+                list(cross_formula_donors), exclude_keys, key_map=key_map, _local_cache=ex_cache
+            )
+
+    eff_gate = float(cos_gate)
+    if cross_formula_donors:
+        n_hi = 0
+        for item in cross_formula_donors:
+            sim_v = max(float(cos_gate), 0.75) if isinstance(item, str) else float(item[1])
+            if sim_v >= float(cos_gate):
+                n_hi += 1
+        if n_hi < 2:
+            eff_gate = min(float(cos_gate), float(fallback_cos_gate))
+
+    full_seeds: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]] = []
+    seen_full_sig: set[bytes] = set()
+    full_cap = 2 if max_donors >= 6 else (1 if max_donors >= 4 else 0)
+    for smi in seed_smiles[:3]:
+        if len(full_seeds) >= full_cap:
+            break
+        arr = _mol_kekule_arrays(smi)
+        if arr is None:
+            continue
+        _mol, elems, kek, charges, _in_ring = arr
+        if len(elems) < 4:
+            continue
+        sig = elems.tobytes() + kek.tobytes() + charges.tobytes()
+        if sig in seen_full_sig:
+            continue
+        if BondFrontierState.can_seed(target_formula, elems, kek, charges):
+            seen_full_sig.add(sig)
+            full_seeds.append(((elems, kek, charges), int(base_draws)))
+
+    v3_donors = build_partial_donors_v3_live(
+        seed_smiles,
+        target_formula,
+        cross_formula_donors=cross_formula_donors,
+        cos_gate=eff_gate,
+        max_donors=max(1, max_donors - len(full_seeds)),
+        base_draws=base_draws,
+    )
+    out = list(v3_donors)
+    existing_sigs = {s[0].tobytes() + s[1].tobytes() + s[2].tobytes() for s, _ in out}
+    for sub, ndr in full_seeds:
+        sig = sub[0].tobytes() + sub[1].tobytes() + sub[2].tobytes()
+        if sig not in existing_sigs and len(out) < max_donors:
+            existing_sigs.add(sig)
+            out.append((sub, ndr))
+    return out
+
+
 def build_partial_donors_live(
     seed_smiles: list[str],
     target_formula: str,
@@ -1060,9 +1266,12 @@ def sample_graph_completion_gpu_only(
 
     ckpt_p = check_unsealed(gc_ckpt)
     ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
+    policy = resolve_gc_serve_policy(ck, cfg)
     mcfg = GraphCompletionConfig(**(ck.get("config") or ck["cfg"]))
     model = GraphCompletionDecoder(mcfg).to(device)
-    model.load_state_dict(ck["ema_model"] if "ema_model" in ck else ck["model"], strict=True)
+    weights = ck["ema_model"] if "ema_model" in ck else ck["model"]
+    cleaned = {k.removeprefix("_orig_mod."): v for k, v in weights.items()}
+    model.load_state_dict(cleaned, strict=True)
     model.eval()
     del ck
 
@@ -1137,11 +1346,19 @@ def sample_graph_completion_gpu_only(
             pmass_1 = torch.tensor([pmass], dtype=torch.float32, device=device)
             fvec_1 = torch.from_numpy(fvec[None]).to(device)
             # Encode query spectrum ONCE per (qid, formula) and reuse across fp_head + ALL donor/empty jobs!
+            need_null_spec = any(s > 0.0 for s in policy.cfg_scales)
+            null_spec: tuple[torch.Tensor, torch.Tensor] | None = None
             with torch.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda", cache_enabled=False):
                 h_query, h_peak = model.encode_spectrum(
                     pmz_1, pnl_1, pint_1, padd_1, pce_1, phce_1, ppol_1, pmask_1, pmass_1, fvec_1
                 )
                 fp_pf = torch.sigmoid(model.fp_head(h_query).float())
+                if need_null_spec:
+                    null_mask_1 = torch.zeros_like(pmask_1)
+                    h_q_null, h_p_null = model.encode_spectrum(
+                        pmz_1, pnl_1, pint_1, padd_1, pce_1, phce_1, ppol_1, null_mask_1, pmass_1, fvec_1
+                    )
+                    null_spec = (h_q_null, h_p_null)
             fp_np = fp_pf[0].float().cpu().numpy()
             if not np.isfinite(fp_np).all():
                 n_nan += int((~np.isfinite(fp_np)).sum())
@@ -1151,48 +1368,66 @@ def sample_graph_completion_gpu_only(
             n_d_max = max(3, int(round(cfg.max_donors * scale))) if len(f_menu_use) > 1 else cfg.max_donors
             n_emp_q = max(8, int(round(cfg.draws_empty * scale)))
 
-            donors_with_draws = build_partial_donors_v3_live(
-                seeds_q,
-                form,
-                cross_formula_donors=cross_q,
-                cos_gate=cfg.cos_gate,
-                max_donors=n_d_max,
-                base_draws=cfg.draws_per_donor,
-            )
+            if policy.donor_policy == "v4":
+                donors_with_draws = build_partial_donors_v4_live(
+                    seeds_q,
+                    form,
+                    cross_formula_donors=cross_q,
+                    cos_gate=cfg.cos_gate,
+                    fallback_cos_gate=policy.fallback_cos_gate,
+                    max_donors=n_d_max,
+                    base_draws=cfg.draws_per_donor,
+                )
+            else:
+                donors_with_draws = build_partial_donors_v3_live(
+                    seeds_q,
+                    form,
+                    cross_formula_donors=cross_q,
+                    cos_gate=cfg.cos_gate,
+                    max_donors=n_d_max,
+                    base_draws=cfg.draws_per_donor,
+                )
             jobs: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray] | None, int]] = list(donors_with_draws)
             jobs.append((None, n_emp_q))
 
             n_heavy = max(1, int(round(float(fvec.sum() - fvec[ELEMENT_INDEX["H"]]))))
             max_draws_cap = compute_gc_max_total_draws(n_heavy, cfg=cfg)
-            draws_list = [int(d) for _, d in jobs]
             q_seed = int((cfg.seed + int(qid) * 1000003 + fi * 13) & 0x7FFFFFFF)
-            with torch.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda", cache_enabled=False):
-                g_rows = model.sample_complete_graphs(
-                    [form] * len(jobs),
-                    pmz_1, pnl_1, pint_1, padd_1, pce_1, phce_1, ppol_1, pmask_1, pmass_1, fvec_1,
-                    donor_subgraphs=[j[0] for j in jobs],
-                    query_indices=[0] * len(jobs),
-                    draws=max(draws_list),
-                    draws_per_job=draws_list,
-                    rounds=cfg.rounds,
-                    temperatures=cfg.temperatures,
-                    seed=q_seed,
-                    precomputed_spec=(h_query, h_peak),
-                    max_total_draws=max_draws_cap,
-                )
-            for row in g_rows:
-                for payload in row:
-                    total_draws += 1
-                    if payload is None:
-                        continue
-                    sc_f = float(payload[8])
-                    if not np.isfinite(sc_f):
-                        n_nan += 1
-                        sc_f = -100.0
-                    sig = graph_payload_dedup_signature(str(form), payload)
-                    if sig not in unique_payloads:
-                        unique_payloads[sig] = payload
-                    refs_q.append((fi, quota, str(form), sig, sc_f))
+            cfg_passes = _split_jobs_across_cfg_scales(jobs, policy.cfg_scales)
+            for pass_i, (cfg_s, sub_donors, sub_draws) in enumerate(cfg_passes):
+                with torch.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda", cache_enabled=False):
+                    g_rows = model.sample_complete_graphs(
+                        [form] * len(sub_draws),
+                        pmz_1, pnl_1, pint_1, padd_1, pce_1, phce_1, ppol_1, pmask_1, pmass_1, fvec_1,
+                        donor_subgraphs=sub_donors,
+                        query_indices=[0] * len(sub_draws),
+                        draws=max(sub_draws),
+                        draws_per_job=sub_draws,
+                        rounds=cfg.rounds,
+                        temperatures=cfg.temperatures,
+                        allow_core_rewrite=policy.allow_core_rewrite,
+                        rewrite_thresholds=policy.rewrite_thresholds,
+                        max_round0_breaks=policy.max_round0_breaks,
+                        max_mid_breaks=policy.max_mid_breaks,
+                        cfg_scale=cfg_s,
+                        seed=q_seed + pass_i * 10007,
+                        precomputed_spec=(h_query, h_peak),
+                        precomputed_null_spec=(null_spec if cfg_s > 0.0 else None),
+                        max_total_draws=max_draws_cap,
+                    )
+                for row in g_rows:
+                    for payload in row:
+                        total_draws += 1
+                        if payload is None:
+                            continue
+                        sc_f = float(payload[8])
+                        if not np.isfinite(sc_f):
+                            n_nan += 1
+                            sc_f = -100.0
+                        sig = graph_payload_dedup_signature(str(form), payload)
+                        if sig not in unique_payloads:
+                            unique_payloads[sig] = payload
+                        refs_q.append((fi, quota, str(form), sig, sc_f))
         if refs_q:
             q_refs[qid] = refs_q
 
@@ -1208,6 +1443,7 @@ def sample_graph_completion_gpu_only(
         "pred_fp_by_q_fi": pred_fp_by_q_fi,
         "total_draws": total_draws,
         "n_nan": n_nan,
+        "serve_policy": policy.to_dict(),
     }
     tel = {
         "n_gated": len(gated_qids),
@@ -1216,6 +1452,7 @@ def sample_graph_completion_gpu_only(
         "n_nan": n_nan,
         "peak_vram_gib": peak_vram,
         "wall_s": round(time.monotonic() - t0, 2),
+        "serve_policy": policy.to_dict(),
     }
     return raw_bundle, tel
 
