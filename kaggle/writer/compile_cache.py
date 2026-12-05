@@ -15,8 +15,84 @@ MANIFEST = "casmi-writer-compiler.json"
 PAYLOAD = "writer-compiler.bin"
 
 
+def _check_forbidden_path_parts(path: Path, *, context: str, label: str) -> None:
+    """Pure-stdlib forbidden-path guard matching the v14 launcher & release contract."""
+    parts = [p.lower() for p in path.parts]
+    for idx, part in enumerate(parts):
+        if part.startswith("h2_frozen"):
+            raise ValueError(f"{context}: forbidden sealed H2 {label} path rejected: {path}")
+        if part == "splits" and idx + 1 < len(parts) and parts[idx + 1].startswith("h2"):
+            raise ValueError(f"{context}: forbidden splits/h2* {label} path rejected: {path}")
+        if part.startswith("nist"):
+            raise ValueError(f"{context}: forbidden NIST {label} path rejected: {path}")
+        if "pc_sid" in part or "pcsid" in part:
+            raise ValueError(f"{context}: forbidden pc_sids {label} path rejected: {path}")
+
+
+def _assert_confined_path(path: Path, *, allow_root: Path, context: str) -> Path:
+    """Confine `path` (logical path, raw symlink target, resolved target + forbidden-path guard) to `allow_root` BEFORE open()."""
+    raw_p = Path(path)
+    root_p = Path(allow_root)
+    _check_forbidden_path_parts(raw_p, context=context, label="logical")
+    _check_forbidden_path_parts(root_p, context=context, label="allow-root")
+    if os.path.islink(root_p):
+        _check_forbidden_path_parts(Path(os.readlink(root_p)), context=context, label="allow-root-symlink")
+    root_norm = Path(os.path.normpath(os.path.abspath(os.fspath(root_p))))
+    root_res = Path(os.path.realpath(os.fspath(root_p)))
+    _check_forbidden_path_parts(root_res, context=context, label="allow-root-resolved")
+
+    base_p = root_p
+    try:
+        rel_parts = raw_p.relative_to(root_p).parts
+    except ValueError:
+        try:
+            rel_parts = raw_p.relative_to(root_res).parts
+            base_p = root_res
+        except ValueError as exc:
+            raise ValueError(f"{context}: path {raw_p} is outside allowed root {root_p}") from exc
+    if ".." in rel_parts:
+        raise ValueError(f"{context}: parent traversal '..' rejected in confined path {raw_p}")
+
+    cur = base_p
+    for seg in rel_parts:
+        cur = cur / seg
+        if os.path.islink(cur):
+            raw_link = Path(os.readlink(cur))
+            _check_forbidden_path_parts(raw_link, context=context, label="symlink-target")
+            cand = raw_link if raw_link.is_absolute() else cur.parent / raw_link
+            cand_norm = Path(os.path.normpath(os.path.abspath(os.fspath(cand))))
+            _check_forbidden_path_parts(cand_norm, context=context, label="symlink-normalized")
+            if not cand_norm.is_relative_to(root_norm) and not cand_norm.is_relative_to(root_res):
+                raise ValueError(
+                    f"{context}: symlink component escapes allowed root {root_res}: {cur} -> {cand_norm}"
+                )
+            cur_res = Path(os.path.realpath(os.fspath(cur)))
+            _check_forbidden_path_parts(cur_res, context=context, label="symlink-resolved")
+            if not cur_res.is_relative_to(root_res):
+                raise ValueError(
+                    f"{context}: symlink component escapes allowed root {root_res}: {cur} -> {cur_res}"
+                )
+
+    if os.path.islink(raw_p):
+        raw_link = Path(os.readlink(raw_p))
+        _check_forbidden_path_parts(raw_link, context=context, label="symlink-target")
+        cand = raw_link if raw_link.is_absolute() else raw_p.parent / raw_link
+        cand_norm = Path(os.path.normpath(os.path.abspath(os.fspath(cand))))
+        _check_forbidden_path_parts(cand_norm, context=context, label="symlink-normalized")
+        if not cand_norm.is_relative_to(root_norm) and not cand_norm.is_relative_to(root_res):
+            raise ValueError(f"{context}: resolved path escapes allowed root {root_res}: {raw_p} -> {cand_norm}")
+    resolved = Path(os.path.realpath(os.fspath(raw_p)))
+    _check_forbidden_path_parts(resolved, context=context, label="resolved")
+    if not resolved.is_relative_to(root_res):
+        raise ValueError(f"{context}: resolved path escapes allowed root {root_res}: {raw_p} -> {resolved}")
+    return resolved
+
+
 def writer_binding(release: Path) -> str:
-    files = json.loads((release / "casmi-release.json").read_text())["files"]
+    _assert_confined_path(release, allow_root=release, context="compile_cache.writer_binding:release")
+    manifest_p = release / "casmi-release.json"
+    _assert_confined_path(manifest_p, allow_root=release, context="compile_cache.writer_binding:casmi-release.json")
+    files = json.loads(manifest_p.read_text())["files"]
     model = {name: receipt for name, receipt in files.items() if name.startswith("src/") or name == "run/best.pt"}
     return hashlib.sha256(json.dumps(model, sort_keys=True).encode()).hexdigest()
 
@@ -46,13 +122,30 @@ def runtime_binding(gpu: list) -> dict:
 
 
 def restore(release: Path, archive: Path, gpu: list) -> None:
+    archive_root = Path(archive)
+    release_root = Path(release)
+    # Enforce attachment confinement + forbidden-path guard on BOTH manifest AND `writer-compiler.bin` BEFORE open()!
+    _assert_confined_path(archive_root, allow_root=archive_root, context="compile_cache.restore:archive")
+    manifest_p = archive_root / MANIFEST
+    _assert_confined_path(manifest_p, allow_root=archive_root, context="compile_cache.restore:manifest")
+    payload_p = archive_root / PAYLOAD
+    _assert_confined_path(payload_p, allow_root=archive_root, context="compile_cache.restore:payload")
+    _assert_confined_path(release_root, allow_root=release_root, context="compile_cache.restore:release")
+    _assert_confined_path(
+        release_root / "casmi-release.json",
+        allow_root=release_root,
+        context="compile_cache.restore:release_manifest",
+    )
+
     import torch
 
-    manifest = json.loads((archive / MANIFEST).read_text())
-    if manifest["writer"] != writer_binding(release) or manifest["runtime"] != runtime_binding(gpu):
+    manifest = json.loads(manifest_p.read_text())
+    if manifest["writer"] != writer_binding(release_root) or manifest["runtime"] != runtime_binding(gpu):
         print("writer compiler archive does not match the writer or runtime", flush=True)
         return
-    payload = (archive / PAYLOAD).read_bytes()
+    # Re-verify confinement right before opening `writer-compiler.bin`
+    _assert_confined_path(payload_p, allow_root=archive_root, context="compile_cache.restore:payload")
+    payload = payload_p.read_bytes()
     if hashlib.sha256(payload).hexdigest() != manifest["sha256"]:
         raise ValueError("writer compiler archive digest mismatch")
     if torch.compiler.load_cache_artifacts(payload) is None:

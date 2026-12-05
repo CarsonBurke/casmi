@@ -6138,3 +6138,506 @@ def test_r7_p1_empty_db_last_ranked_proposal_perturbation_zero_ulp_invariant() -
     assert da_sc[0] == db_sc[0] and da_sc[1] == db_sc[1] and da_sc[2] == db_sc[2]
 
 
+def test_r8_p0_1_writer_compiler_archive_confines_payload_before_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8-P0-1: BOTH the launcher compiler handoff AND `kaggle/writer/compile_cache.py:restore()`
+    confine `casmi-writer-compiler.json` AND `writer-compiler.bin` (logical path, raw symlink target,
+    resolved target + forbidden-path guard) to the compiler attachment root BEFORE `open()`."""
+    import builtins
+    import hashlib
+    import os
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r8_p0_1_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r8_p0_1_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    cc_p = REPO_ROOT / "kaggle/writer/compile_cache.py"
+    cc_spec = importlib.util.spec_from_file_location("_test_r8_p0_1_compile_cache", cc_p)
+    assert cc_spec is not None and cc_spec.loader is not None
+    cc_mod = importlib.util.module_from_spec(cc_spec)
+    sys.modules["_test_r8_p0_1_compile_cache"] = cc_mod
+    cc_spec.loader.exec_module(cc_mod)
+
+    inp_root = tmp_path / "input"
+    comp_dir = inp_root / "compiler"
+    comp_dir.mkdir(parents=True)
+    writer_dir = inp_root / "writer"
+    writer_dir.mkdir(parents=True)
+    (writer_dir / "casmi-release.json").write_text(
+        json.dumps({"files": {"run/best.pt": {"bytes": 4, "sha256": "a" * 64}}}),
+        encoding="utf-8",
+    )
+
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir(parents=True)
+    outside_bin = outside_dir / "leaked_compiler.bin"
+    outside_bin.write_bytes(b"OUTSIDE-COMPILER-SECRET")
+    outside_sha = hashlib.sha256(outside_bin.read_bytes()).hexdigest()
+
+    h2_dir = tmp_path / "h2_frozen_20261127"
+    h2_dir.mkdir(parents=True)
+    h2_bin = h2_dir / "sealed.bin"
+    h2_bin.write_bytes(b"SEALED-H2")
+
+    manifest_p = comp_dir / "casmi-writer-compiler.json"
+    manifest_p.write_text(
+        json.dumps({"writer": "w", "runtime": {"gpu": ["T4", 7, 5]}, "sha256": outside_sha}),
+        encoding="utf-8",
+    )
+    payload_p = comp_dir / "writer-compiler.bin"
+    payload_p.symlink_to(outside_bin)
+
+    opened_paths: list[str] = []
+    orig_path_open = Path.open
+    orig_builtin_open = builtins.open
+
+    def _spy_path_open(self: Path, *args, **kwargs):
+        opened_paths.append(str(self))
+        return orig_path_open(self, *args, **kwargs)
+
+    def _spy_builtin_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            opened_paths.append(os.fspath(file))
+        return orig_builtin_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _spy_path_open)
+    monkeypatch.setattr(builtins, "open", _spy_builtin_open)
+
+    # 1. Launcher handoff validator rejects escaping `writer-compiler.bin` symlink BEFORE `open()`.
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod._validate_writer_compiler_archive(manifest_p, input_root=inp_root, context="test:handoff")
+    assert not any(
+        "writer-compiler.bin" in p or "leaked_compiler.bin" in p or "casmi-writer-compiler.json" in p
+        for p in opened_paths
+    ), f"Unexpected open before confinement check: {opened_paths}"
+
+    # 2. `compile_cache.py:restore()` rejects escaping `writer-compiler.bin` symlink BEFORE `open()`.
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        cc_mod.restore(writer_dir, comp_dir, ["T4", 7, 5])
+    assert not any(
+        "writer-compiler.bin" in p or "leaked_compiler.bin" in p or "casmi-writer-compiler.json" in p
+        for p in opened_paths
+    ), f"compile_cache.restore opened file before confinement check: {opened_paths}"
+
+    # 3. Forbidden H2 symlink target also rejected BEFORE `open()` in BOTH launcher AND `compile_cache.py`.
+    payload_p.unlink()
+    payload_p.symlink_to(h2_bin)
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="forbidden sealed H2"):
+        l_mod._validate_writer_compiler_archive(manifest_p, input_root=inp_root, context="test:handoff_h2")
+    assert not any("writer-compiler.bin" in p or "h2_frozen" in p for p in opened_paths)
+
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="forbidden sealed H2"):
+        cc_mod.restore(writer_dir, comp_dir, ["T4", 7, 5])
+    assert not any("writer-compiler.bin" in p or "h2_frozen" in p for p in opened_paths)
+
+    # 4. End-to-end `main()` fails closed BEFORE opening `writer-compiler.bin` when attached under `INPUT`.
+    payload_p.unlink()
+    payload_p.symlink_to(outside_bin)
+    (inp_root / "comp").mkdir()
+    (inp_root / "comp/test.parquet").write_bytes(b"x")
+    (inp_root / "comp/sample_submission.csv").write_text("molecule_id,smiles\n1,CCO\n", encoding="utf-8")
+    (inp_root / "assets").mkdir()
+    (inp_root / "assets/casmi-assets.json").write_text("{}", encoding="utf-8")
+    (inp_root / "overlay").mkdir()
+    (inp_root / "overlay/casmi-overlay.json").write_text("{}", encoding="utf-8")
+    (writer_dir / "casmi-writer.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(l_mod, "INPUT", inp_root)
+    monkeypatch.setattr(l_mod, "WORK", tmp_path / "work")
+    monkeypatch.setattr(l_mod, "TREE", tmp_path / "tree")
+    monkeypatch.setenv(l_mod.RERUN, "1")
+    l_mod._FIND_CACHE.clear()
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.main()
+    assert not any("writer-compiler.bin" in p or "leaked_compiler.bin" in p for p in opened_paths)
+    monkeypatch.delenv(l_mod.RERUN, raising=False)
+
+    # 5. Clean confined compiler archive passes launcher validation and `compile_cache.restore()` proceeds cleanly.
+    payload_p.unlink()
+    payload_p.write_bytes(b"VALID-COMPILED-PAYLOAD")
+    assert l_mod._validate_writer_compiler_archive(manifest_p, input_root=inp_root) == comp_dir
+    monkeypatch.setattr(Path, "open", orig_path_open)
+    monkeypatch.setattr(builtins, "open", orig_builtin_open)
+    # Writer binding mismatches dummy `"w"`, so `restore()` prints mismatch and returns cleanly without confinement error.
+    cc_mod.restore(writer_dir, comp_dir, ["T4", 7, 5])
+
+
+def test_r8_p0_2_unpack_rejects_malicious_tar_zip_members_before_extracting_any_file(
+    tmp_path: Path,
+) -> None:
+    """R8-P0-2: `unpack()` inspects EVERY tar/zip archive member BEFORE extracting a single file:
+    rejects escaping/all symlinks, hardlinks, `../` traversal, absolute paths, device/FIFO special files,
+    and forbidden path parts; and `_verify_extracted_tree_confined()` rejects symlinks before `sys.path`."""
+    import hashlib
+    import io
+    import tarfile
+    import zipfile
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r8_p0_2_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r8_p0_2_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    def _add_file(tf: tarfile.TarFile, name: str, data: bytes, *, mode: int = 0o644) -> None:
+        info = tarfile.TarInfo(name=name)
+        info.size = len(data)
+        info.mode = mode
+        tf.addfile(info, io.BytesIO(data))
+
+    outside_target = tmp_path / "outside_secret.py"
+    outside_target.write_text("SECRET = 1\n", encoding="utf-8")
+
+    # Case 1: Tar containing a benign member FIRST followed by a malicious symlink pointing outside extraction root
+    sym_tar = tmp_path / "malicious_symlink.tar.gz"
+    with tarfile.open(sym_tar, "w:gz") as tf:
+        _add_file(tf, "pkg/good.py", b"OK = 1\n")
+        sym = tarfile.TarInfo(name="pkg/evil_link.py")
+        sym.type = tarfile.SYMTYPE
+        sym.linkname = str(outside_target)
+        tf.addfile(sym)
+    sym_sha = hashlib.sha256(sym_tar.read_bytes()).hexdigest()
+    out_sym = tmp_path / "extract_sym"
+    with pytest.raises(ValueError, match="symlink member rejected"):
+        l_mod.unpack(sym_tar, sym_sha, out_sym, allow_root=tmp_path)
+    assert not out_sym.exists(), "unpack() must NOT create output dir or extract good.py on malicious symlink tar"
+
+    # Case 2: Tar containing a benign member FIRST followed by a `../escape.py` parent-traversal member
+    trav_tar = tmp_path / "malicious_traversal.tar"
+    with tarfile.open(trav_tar, "w") as tf:
+        _add_file(tf, "pkg/good.py", b"OK = 1\n")
+        _add_file(tf, "../escape.py", b"PWNED = 1\n")
+    trav_sha = hashlib.sha256(trav_tar.read_bytes()).hexdigest()
+    out_trav = tmp_path / "extract_trav/site"
+    with pytest.raises(ValueError, match="parent traversal"):
+        l_mod.unpack(trav_tar, trav_sha, out_trav, allow_root=tmp_path)
+    assert not out_trav.exists(), "unpack() must NOT extract any file on ../escape.py"
+    assert not (tmp_path / "extract_trav/escape.py").exists()
+
+    # Case 3: Absolute path, hardlink, FIFO special file, and forbidden H2 member path — ALL rejected before extraction!
+    for case_name, builder_fn, err_pat in (
+        (
+            "abs",
+            lambda tf: _add_file(tf, "/tmp/abs_escape.py", b"X=1\n"),
+            "unsafe archive member path",
+        ),
+        (
+            "hardlink",
+            lambda tf: tf.addfile(
+                type("_T", (), {})()  # placeholder replaced below
+            ),
+            "hardlink member rejected",
+        ),
+        (
+            "fifo",
+            lambda tf: None,
+            "special device/FIFO member rejected",
+        ),
+        (
+            "h2_forbidden",
+            lambda tf: _add_file(tf, "pkg/h2_frozen_20261127/leak.py", b"X=1\n"),
+            "forbidden sealed H2",
+        ),
+    ):
+        arc = tmp_path / f"bad_{case_name}.tar"
+        with tarfile.open(arc, "w") as tf:
+            _add_file(tf, "pkg/good.py", b"OK = 1\n")
+            if case_name == "hardlink":
+                hl = tarfile.TarInfo(name="pkg/hl.py")
+                hl.type = tarfile.LNKTYPE
+                hl.linkname = "pkg/good.py"
+                tf.addfile(hl)
+            elif case_name == "fifo":
+                ff = tarfile.TarInfo(name="pkg/evil_fifo")
+                ff.type = tarfile.FIFOTYPE
+                tf.addfile(ff)
+            else:
+                builder_fn(tf)
+        arc_sha = hashlib.sha256(arc.read_bytes()).hexdigest()
+        out_case = tmp_path / f"extract_{case_name}"
+        with pytest.raises(ValueError, match=err_pat):
+            l_mod.unpack(arc, arc_sha, out_case, allow_root=tmp_path)
+        assert not out_case.exists(), f"unpack() extracted files for malicious case {case_name}"
+
+    # Case 4: Malicious ZIP archives (symlink + `../escape.py`) rejected BEFORE extracting a single file
+    zip_sym = tmp_path / "bad_sym.zip"
+    with zipfile.ZipFile(zip_sym, "w") as zf:
+        zf.writestr("pkg/good.py", "OK = 1\n")
+        zi = zipfile.ZipInfo("pkg/evil_link.py")
+        zi.external_attr = (0o120777 << 16)
+        zf.writestr(zi, str(outside_target))
+    out_zsym = tmp_path / "extract_zsym"
+    with pytest.raises(ValueError, match="symlink member rejected"):
+        l_mod.unpack(zip_sym, hashlib.sha256(zip_sym.read_bytes()).hexdigest(), out_zsym, allow_root=tmp_path)
+    assert not out_zsym.exists()
+
+    zip_trav = tmp_path / "bad_trav.zip"
+    with zipfile.ZipFile(zip_trav, "w") as zf:
+        zf.writestr("pkg/good.py", "OK = 1\n")
+        zf.writestr("../escape.py", "PWNED = 1\n")
+    out_ztrav = tmp_path / "extract_ztrav/site"
+    with pytest.raises(ValueError, match="parent traversal"):
+        l_mod.unpack(zip_trav, hashlib.sha256(zip_trav.read_bytes()).hexdigest(), out_ztrav, allow_root=tmp_path)
+    assert not out_ztrav.exists()
+
+    # Case 5: Clean tar archive (including `.` and `./` prefix, executable mode preserved) unpacks cleanly
+    clean_tar = tmp_path / "clean_site.tar.gz"
+    with tarfile.open(clean_tar, "w:gz") as tf:
+        dot = tarfile.TarInfo(name=".")
+        dot.type = tarfile.DIRTYPE
+        tf.addfile(dot)
+        _add_file(tf, "./pkg/__init__.py", b"VER = 1\n", mode=0o644)
+        _add_file(tf, "./bin/ptxas", b"#!/bin/sh\n", mode=0o755)
+    out_clean = tmp_path / "extract_clean"
+    l_mod.unpack(clean_tar, hashlib.sha256(clean_tar.read_bytes()).hexdigest(), out_clean, allow_root=tmp_path)
+    assert (out_clean / "pkg/__init__.py").read_text(encoding="utf-8") == "VER = 1\n"
+    assert (out_clean / "bin/ptxas").stat().st_mode & 0o111 != 0
+
+    # Case 6: Post-extraction re-verification rejects an escaping symlink planted before `sys.path` insertion
+    (out_clean / "pkg/planted_escape.py").symlink_to(outside_target)
+    with pytest.raises(ValueError, match="escaping symlink rejected"):
+        l_mod._verify_extracted_tree_confined(out_clean, context="test:post_verify")
+
+
+def test_r8_p1_start_mirror_signature_fail_closed_and_catalogue_payload_confinement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8-P1:
+    (a) `start_mirror` calls `catalogue.py:mirror` with compatible arguments (no incompatible `threads=8` TypeError)
+        and FAILS CLOSED (raises on `thread.join()`) on mirror worker failure instead of silently continuing;
+    (b) an escaping payload symlink inside the inverse catalogue dir is rejected BEFORE `stat`/`mmap`/`copy`
+        in BOTH the launcher handoff AND BOTH `src/casmi/inverse/catalogue.py` &
+        `kaggle/frozen_w1_updates/src/casmi/inverse/catalogue.py`."""
+    import builtins
+    import hashlib
+    import os
+    import shutil
+
+    import rdkit
+
+    from casmi.cache import KeyIndex, write_part
+    from casmi.inverse import catalogue as live_cat
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r8_p1_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r8_p1_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    frozen_cat_p = REPO_ROOT / "kaggle/frozen_w1_updates/src/casmi/inverse/catalogue.py"
+    fc_spec = importlib.util.spec_from_file_location("_test_r8_p1_frozen_catalogue", frozen_cat_p)
+    assert fc_spec is not None and fc_spec.loader is not None
+    frozen_cat = importlib.util.module_from_spec(fc_spec)
+    sys.modules["_test_r8_p1_frozen_catalogue"] = frozen_cat
+    fc_spec.loader.exec_module(frozen_cat)
+
+    def _build_catalogue(cat_root: Path) -> str:
+        cat_root.mkdir(parents=True)
+        shard = cat_root / "shard-0"
+        shard.mkdir()
+        np.save(shard / "fp_off.npy", np.array([0, 2, 4], dtype=np.int64))
+        np.save(shard / "fp_idx.npy", np.array([1, 2, 3, 4], dtype=np.uint16))
+        np.save(shard / "fp_val.npy", np.array([1, 1, 2, 2], dtype=np.uint8))
+        np.save(shard / "graph_off.npy", np.array([0, 1, 2], dtype=np.int64))
+        np.save(shard / "graph_idx.npy", np.array([7, 8], dtype=np.uint8))
+        parts_dir = cat_root.parent / f"{cat_root.name}_parts"
+        parts_dir.mkdir(parents=True, exist_ok=True)
+        part = parts_dir / "000000000000.parquet"
+        write_part(pl.DataFrame({"smiles": ["CCO", "c1ccccc1O"], "row": [0, 1]}), part)
+        KeyIndex(cat_root).refresh([part], 2, "db-r8-fixture", workers=1)
+        files_meta: dict[str, dict[str, object]] = {}
+        for f in sorted(cat_root.rglob("*")):
+            if f.is_file():
+                raw = f.read_bytes()
+                files_meta[f.relative_to(cat_root).as_posix()] = {
+                    "bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                }
+        manifest = {
+            "format": live_cat.FORMAT,
+            "rdkit": rdkit.__version__,
+            "catalogue_sha256": "db-r8-fixture",
+            "rows": 2,
+            "shards": [{"path": "shard-0", "rows": 2}],
+            "files": files_meta,
+        }
+        man_p = cat_root / live_cat.MANIFEST
+        man_bytes = json.dumps(manifest).encode("utf-8")
+        man_p.write_bytes(man_bytes)
+        return hashlib.sha256(man_bytes).hexdigest()
+
+    # Build synthetic test.parquet + structures.parquet + staged tree using REAL frozen_w1_updates catalogue.py!
+    cat_clean = tmp_path / "cat_clean"
+    pin_clean = _build_catalogue(cat_clean)
+
+    tree = tmp_path / "tree"
+    (tree / "data/db").mkdir(parents=True)
+    pl.DataFrame({"mono": [100.0, 200.0]}).write_parquet(tree / "data/db/structures.parquet")
+    test_pq = tmp_path / "test.parquet"
+    pl.DataFrame(
+        {
+            "molecule_id": ["m1"],
+            "adduct": ["[M+H]+"],
+            "precursor_mz": [101.007276],
+        }
+    ).write_parquet(test_pq)
+
+    # Populate `tree/src/casmi` with real `casmi.chem`, `casmi.cache`, and `frozen_w1_updates/catalogue.py`!
+    for rel_src, actual_src in (
+        ("casmi/__init__.py", REPO_ROOT / "src/casmi/__init__.py"),
+        ("casmi/chem.py", REPO_ROOT / "src/casmi/chem.py"),
+        ("casmi/cache.py", REPO_ROOT / "src/casmi/cache.py"),
+        ("casmi/compile_cache.py", REPO_ROOT / "src/casmi/compile_cache.py"),
+        ("casmi/numba_cache.py", REPO_ROOT / "src/casmi/numba_cache.py"),
+        ("casmi/inverse/__init__.py", REPO_ROOT / "src/casmi/inverse/__init__.py"),
+        ("casmi/inverse/catalogue.py", frozen_cat_p),
+    ):
+        dst_src = tree / "src" / rel_src
+        dst_src.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(actual_src, dst_src)
+
+    # (a.1) Empty env (mirroring disabled) returns (None, {})
+    assert l_mod.start_mirror({}, test_pq, tree) == (None, {})
+
+    # (a.2) Real `start_mirror` against frozen_w1_updates `catalogue.py` succeeds (no `threads=8` TypeError!)
+    env_ok = {"CASMI_INVERSE_CATALOGUE": str(cat_clean), "CASMI_INVERSE_CATALOGUE_SHA256": pin_clean}
+    thr, ready = l_mod.start_mirror(env_ok, test_pq, tree)
+    assert thr is not None
+    thr.join(timeout=30.0)
+    assert not thr.is_alive()
+    dest_dir = tree / "data/inverse-catalogue"
+    assert ready["CASMI_INVERSE_CATALOGUE"] == str(dest_dir)
+    assert (dest_dir / live_cat.MANIFEST).is_file()
+    assert (dest_dir / live_cat.SPANS).is_file()
+
+    # (a.3) Worker failure FAILS CLOSED (`thread.join()` raises RuntimeError instead of silently continuing!)
+    fail_tree = tmp_path / "fail_tree"
+    (fail_tree / "data/db").mkdir(parents=True)
+    shutil.copy2(tree / "data/db/structures.parquet", fail_tree / "data/db/structures.parquet")
+    (fail_tree / "src/casmi/inverse").mkdir(parents=True)
+    (fail_tree / "src/casmi/__init__.py").write_text("", encoding="utf-8")
+    (fail_tree / "src/casmi/chem.py").write_text(
+        "class _A:\n    def neutral_mass(self, mz): return mz - 1.007276\ndef parse_adduct(a): return _A()\n",
+        encoding="utf-8",
+    )
+    (fail_tree / "src/casmi/inverse/__init__.py").write_text("", encoding="utf-8")
+    (fail_tree / "src/casmi/inverse/catalogue.py").write_text(
+        "def mirror(*args, **kwargs):\n    raise RuntimeError('simulated mirror failure')\n",
+        encoding="utf-8",
+    )
+    thr_fail, ready_fail = l_mod.start_mirror(env_ok, test_pq, fail_tree)
+    assert thr_fail is not None
+    with pytest.raises(RuntimeError, match="inverse catalogue mirror FAILED"):
+        thr_fail.join(timeout=30.0)
+    assert ready_fail == {}
+
+    # (b) Escaping payload symlink inside inverse catalogue dir is rejected BEFORE `stat`/`mmap`/`open`/`copy`!
+    outside_dir = tmp_path / "outside_cat"
+    outside_dir.mkdir(parents=True)
+    outside_npy = outside_dir / "leaked_payload.npy"
+    np.save(outside_npy, np.array([1, 2, 3, 4], dtype=np.uint16))
+
+    cat_evil = tmp_path / "cat_evil"
+    pin_evil = _build_catalogue(cat_evil)
+    evil_link = cat_evil / "shard-0/fp_idx.npy"
+    evil_link.unlink()
+    evil_link.symlink_to(outside_npy)
+
+    touched: list[str] = []
+    orig_path_stat = Path.stat
+    orig_os_open = os.open
+    orig_np_load = np.load
+    orig_path_open = Path.open
+    orig_builtin_open = builtins.open
+
+    def _spy_stat(self: Path, *args, **kwargs):
+        touched.append(f"stat:{self}")
+        return orig_path_stat(self, *args, **kwargs)
+
+    def _spy_os_open(path, *args, **kwargs):
+        touched.append(f"os.open:{path}")
+        return orig_os_open(path, *args, **kwargs)
+
+    def _spy_np_load(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            touched.append(f"np.load:{os.fspath(file)}")
+        return orig_np_load(file, *args, **kwargs)
+
+    def _spy_path_open(self: Path, *args, **kwargs):
+        touched.append(f"open:{self}")
+        return orig_path_open(self, *args, **kwargs)
+
+    def _spy_builtin_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            touched.append(f"open:{os.fspath(file)}")
+        return orig_builtin_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", _spy_stat)
+    monkeypatch.setattr(os, "open", _spy_os_open)
+    monkeypatch.setattr(np, "load", _spy_np_load)
+    monkeypatch.setattr(Path, "open", _spy_path_open)
+    monkeypatch.setattr(builtins, "open", _spy_builtin_open)
+
+    def _assert_untouched(where: str) -> None:
+        bad = [t for t in touched if "fp_idx.npy" in t or "leaked_payload.npy" in t]
+        assert not bad, f"{where} touched escaping payload before confinement rejection: {bad}"
+
+    # (b.1) Launcher `start_mirror` rejects escaping payload symlink BEFORE `stat`/`mmap`/`copy` or spawning worker
+    touched.clear()
+    env_evil = {"CASMI_INVERSE_CATALOGUE": str(cat_evil), "CASMI_INVERSE_CATALOGUE_SHA256": pin_evil}
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.start_mirror(env_evil, test_pq, tree)
+    _assert_untouched("start_mirror")
+
+    # (b.2) BOTH `src/casmi/inverse/catalogue.py` AND `kaggle/frozen_w1_updates/src/casmi/inverse/catalogue.py`
+    #       reject escaping payload symlink in `open_catalogue()`, `mirror()`, AND `_copy_ranges()` BEFORE stat/mmap/open!
+    for mod_label, cat_mod in (("src", live_cat), ("frozen_w1_updates", frozen_cat)):
+        cat_mod.open_catalogue.cache_clear()
+        touched.clear()
+        with pytest.raises(ValueError, match="escapes allowed root"):
+            cat_mod.open_catalogue(cat_evil, pin_evil)
+        _assert_untouched(f"{mod_label}.open_catalogue")
+
+        cat_mod.open_catalogue.cache_clear()
+        touched.clear()
+        with pytest.raises(ValueError, match="escapes allowed root"):
+            cat_mod.mirror(cat_evil, tmp_path / f"dst_{mod_label}", pin_evil, np.array([[0, 1]], dtype=np.int64))
+        _assert_untouched(f"{mod_label}.mirror")
+
+        touched.clear()
+        with pytest.raises(ValueError, match="escapes allowed root"):
+            cat_mod._copy_ranges(
+                evil_link,
+                tmp_path / f"cp_{mod_label}.npy",
+                [(0, 8)],
+                1024,
+                0,
+                source_root=cat_evil,
+                destination_root=tmp_path,
+            )
+        _assert_untouched(f"{mod_label}._copy_ranges")
+
+    # (b.3) Rogue escaping symlink inside `keys/` version dir rejected BEFORE `KeyIndex.open()` stats/mmaps it!
+    cat_evil_keys = tmp_path / "cat_evil_keys"
+    pin_evil_keys = _build_catalogue(cat_evil_keys)
+    (cat_evil_keys / "keys/999999999999").symlink_to(outside_dir)
+    for mod_label, cat_mod in (("src", live_cat), ("frozen_w1_updates", frozen_cat)):
+        cat_mod.open_catalogue.cache_clear()
+        touched.clear()
+        with pytest.raises(ValueError, match="escapes allowed root"):
+            cat_mod.open_catalogue(cat_evil_keys, pin_evil_keys)
+        bad_k = [t for t in touched if "999999999999" in t or "outside_cat" in t]
+        assert not bad_k, f"{mod_label}.open_catalogue touched rogue keys symlink: {bad_k}"
+
+
+
