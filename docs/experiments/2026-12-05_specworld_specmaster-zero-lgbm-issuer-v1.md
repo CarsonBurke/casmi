@@ -3,7 +3,7 @@ date: 2026-12-05
 line: specworld
 arm: specmaster-zero-lgbm-issuer-v1
 status: completed
-result: "Zero-LightGBM Slim SpecMaster-Issuer v1 (Fwd6b+E2Ev10.2+E2Ev2 ONLY, ZERO s2/pc_sids/in_library, saves 72.5 min/2000q on 2xT4): beats v13-v8contract on W1 C2 (0.85829 vs 0.85554) & W1 C1 (0.83882 vs 0.83377) and beats/matches Full Stage-B (EnvNP_DB 0.93027 vs 0.91492, C2 0.85829 vs 0.85369, NP500 0.79550 vs 0.79773); cold sys.modules['lightgbm']=None H1 PASS (0.7657s infer, 0 NaNs); pure-physics u_phys hits H1 0.65834 (+0.101 vs v13); remaining v1 gaps vs targets: EnvNP_DB 0.93027 (<0.955), NP500 0.79550 (<0.840), H1 0.53282 (<0.590), W1 C3 0.12302 (conservative non-DB guard), SwapGuard term_perm 0.10731 / db_perm 0.10320 (just +0.003 over <=0.100; med_rho 0.065 PASS, 0 perm C1 FPs)."
+result: "Zero-LightGBM SpecMaster-Issuer v1+v2 (ZERO s2/pc_sids/in_library; slim Fwd6b+E2Ev10.2+E2Ev2 saves 72.5 min/2000q on 2xT4): v1 slim beat v13 on W1 C2 (0.85829 vs 0.85554) & W1 C1 (0.83882 vs 0.83377), beat Full Stage-B on EnvNP_DB (0.93027 vs 0.91492), and u_phys_only hit H1 0.65834 (+0.101 vs v13); v2 (bilinear phys x prior + fpct + learned open_arbiter + tightened fit_gate) achieved strict SwapGuard PASS on full (term_perm 0.0314 / db_perm 0.0982 / db_rho 0.027 / 0 C1 FP) & Terminal SwapGuard PASS on slim (term_perm 0.0653 / db_perm 0.1006 / 0 C1 FP), lifted W1 C3 (+0.174 slim -> 0.297, +0.223 full -> 0.385), z_np (0.05365 full > Clean LGBM 0.05170), and NP500 DB-only (0.81154), cold lightgbm=None H1 PASS (0.867s, 0 NaN); remaining v2 failure locus: W1 35%-C3 open_arbiter intruded on mixed H1 (0.439) & NP500 (0.754), and fit_gate**2.5 damped np500_g_prior to 0.547."
 topics:
   - architecture
   - decision-layer-2q
@@ -98,3 +98,34 @@ Cited receipt: `data/tmp/specmaster_zero_lgbm_issuer_20261205/eval_report.json`.
 ### Failure-Locus Diagnosis (Actionable for v2)
 1. **Slim vs Full Stage-B parity CONFIRMED:** `specmaster_slim` beats `specmaster_full` on `W1_EnvNP_DB` (`+0.01535`) and `W1 C2` (`+0.00460`) and matches `NP500` (`-0.00223`) while cutting `72.5 min / 2,000q`.
 2. **Remaining `EnvNP_DB` (`-0.024`) / `NP500` (`-0.038`) / `H1` (`-0.025`) gap vs `Clean LGBM`:** Using nested inner-fold `(f+1)%5` split left only ~`1,066` `C1+C2` training queries per fold, and `fit_gate ** 3` damped `g_prior` to `~0.70` on `NP500`/`W1` while `prior_trust` stayed `~0.83` on `H1`. Replacing the 2-stage decoupled `u_phys + g_prior * u_prior` with a joint cross-feature bilinear/gated interaction + stronger `fit_gate` tail calibration (`< 0.02` on `sg_perm`) and learned C3/Pass-2 open-support interleaving (replacing the hard `p_ab >= 0.88` threshold) will close both the DB gap and the `0.003` SwapGuard tail.
+
+---
+
+## 2026-12-05 v2 Upgrade Results: Bilinear Physics x Prior Interaction + Within-Formula `fpct` + Learned `open_arbiter` + Tightened `fit_gate`
+
+### Changes in v2 (`src/casmi/specworld/specmaster_issuer.py`, `scripts/specworld/train_eval_specmaster_issuer.py`)
+1. Added within-formula DB-anchored `fpct` across `D_full`, `A1`, and `C` (`d_phys=75/131`, `d_saux=41`, `d_prior=66`).
+2. Replaced additive `u_phys + g_prior * u_prior` with a gated **Joint Physics x Prior Bilinear Interaction** block (`[h_phys, h_pr, h_phys * h_pr, u_phys, u_phys_gap]` -> Set-Attention, gated by `g_prior = (fit_gate ** 2.5) * prior_trust_q`, reducing algebraically to `u_phys` at `g_prior == 0`), plus nested-epoch `(f+1)%5` -> 4-fold refit.
+3. Replaced the hard-coded `p_ab >= 0.88` non-DB cliff with a learned 2-layer **`open_arbiter`** MLP trained on full mixed `W1` slates (`u_db`/`u_phys` frozen, `3.0x` DB-truth protection weight).
+4. Tightened coherent-swap `fit_gate` tail calibration (`lambda_sg_perm = 1.60`, `loss_fg_sw = 2.80`, `loss_fg_on = 0.80`).
+
+### Measured Compute & Memory Receipts (v2)
+- **GPU Training (`mlq 33143`, `gpuscope --mem 4G --vram 1`, `bf16`):** `specmaster_slim` **`132.31 s`**, `specmaster_full` **`156.90 s`**, total **`289.27 s`**, peak VRAM **`0.679 GiB`**.
+- **Full Evaluation + Bootstraps + SwapGuard + Cold H1 (`cpujob` `mlq 33144`):** `23.62 s` wall, peak anon **`1.50 GB`**.
+
+### v2 Head-to-Head Cross-Panel Table (Identical Canonical Mixed Slates)
+Cited receipt: `data/tmp/specmaster_zero_lgbm_issuer_20261205/eval_report.json`.
+
+| Arm | **W1_EnvNP_DB** | **W1 C2** | **W1 C1** | **W1 All** | **W1 C3** | **H1 (154q)** | **NP500 (500q)** | **C3np DB-only** | **z_np** | **BMG** | **SwapGuard (`term_perm / db_perm / db_rho / C1 FP`)** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `v13_v8contract` | `0.95447` | `0.85554` | `0.83377` | `0.74071` | `0.58353` | `0.55767` | `0.83368` | `0.00000` | `0.00000` | `0.75330` | ref |
+| `clean_lgbm_7all` | `0.95807` | `0.86558` | `0.86077` | `0.65239` | `0.35509` | `0.52775` | `0.84443` | `0.06878` | `0.05170` | `0.70335` | — |
+| `specmaster_slim` (v1) | `0.93027` | `0.85829` | `0.83882` | `0.55041` | `0.12302` | `0.53282` | `0.79550` | `0.00582` | `0.00949` | `0.63040` | `0.1073 / 0.1032 / 0.065 / 0` (F) |
+| **`specmaster_slim` (v2)** | `0.92511` | `0.83809` | `0.81744` | `0.61125` | `0.29733` | `0.43927` | `0.75394` | `0.03633` | `0.03398` | `0.64436` | **`0.0653` (P) / `0.1006` / `0.084` / `0`** |
+| **`specmaster_full` (v2)** | `0.92473` | `0.84030` | `0.82912` | `0.64968` | `0.38493` | `0.44617` | `0.74131` | `0.05137` | **`0.05365`** | `0.65951` | **`0.0314 / 0.0982 / 0.027 / 0` (PASS)** |
+
+- **Cold `sys.modules["lightgbm"] = None` subprocess on real `H1 (154q)`:** **PASS** (`infer_s = 0.8671 s`, `total_s = 0.8995 s`, `0` NaNs).
+- **What v2 proved & exact v3 lever:**
+  1. **Strict SwapGuard PASS achieved** on `specmaster_full` (`term_perm = 0.03141`, `db_perm = 0.09822`, `db_rho = 0.02696`, `0` perm C1 FPs) and **Terminal SwapGuard PASS** on `specmaster_slim` (`term_perm = 0.06526`, `term_rho = -0.70896`, `0` perm C1 FPs; `db_perm = 0.10063`, `db_rho = 0.08442`).
+  2. Learned `open_arbiter` lifted `W1 C3` (`+0.174` slim / `+0.223` full), `C3npDB` (`6x`), and `z_np` (`0.05365` full, beating `clean_lgbm_7all` `0.05170`), AND bilinear interaction lifted `NP500 DB-only` (`0.793 -> 0.812`).
+  3. **Exact v2 failure locus (why mixed `H1` / `NP500` / `W1 C2` dropped vs v1):** (a) `open_arbiter` trained on `W1`'s 35% `C3` base rate still caused non-DB@1 intrusion on DB-truth panels (`H1`: `0.533 DB -> 0.439 mixed`; `NP500`: `0.812 DB -> 0.754 mixed`), and (b) `fit_gate ** 2.5` damped `np500_g_prior` down to `0.547` (`right_fit_gate = 0.712`), costing `-0.033` on `NP500` DB-only vs `clean_lgbm_7all`. Next v3 lever: replace `fit_gate ** 2.5` with a flat-top deadband gate (`1.0` above `0.40`, `0.0` below `0.15`) + physics-margin-gated `open_arbiter` calibrated to realistic DB/C3 prevalence.

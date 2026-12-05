@@ -46,6 +46,7 @@ from casmi.specworld.specmaster_issuer import (
     assert_no_lightgbm_loaded,
     extract_specmaster_features,
     make_open_support_targets,
+    train_open_arbiter_fold,
     train_specmaster_fold,
 )
 from casmi.v8_unify.decision import make_family_folds
@@ -492,9 +493,11 @@ def _train_arm(
         val_inner = (f + 1) % 5
         tr_m = (q_folds != f) & (q_folds != val_inner) & (q_folds >= 0)
         in_m = q_folds == val_inner
+        full_tr_m = (q_folds != f) & (q_folds >= 0)
 
+        # 1. Nested inner-fold `(f+1)%5` selection of optimal epoch `e*` (100% leak-free!)
         t_cfg = TrainSpecMasterConfig(epochs=epochs, seed=20261205 + f)
-        mdl, log = train_specmaster_fold(
+        _, log = train_specmaster_fold(
             cfg,
             _slice_packed(packed_w1_db, tr_m),
             targets[tr_m],
@@ -505,6 +508,34 @@ def _train_arm(
             t_cfg,
             device=device,
         )
+        # 2. Refit cleanly on all 4 training folds (`q_folds != f`) for the nested-selected epoch `e*`
+        e_star = max(8, int(log["best_epoch"]))
+        t_cfg_refit = TrainSpecMasterConfig(epochs=e_star, seed=20261205 + f)
+        mdl, _ = train_specmaster_fold(
+            cfg,
+            _slice_packed(packed_w1_db, full_tr_m),
+            targets[full_tr_m],
+            q_weights[full_tr_m],
+            truth_hashes[full_tr_m],
+            _slice_packed(packed_w1_db, in_m),
+            targets[in_m],
+            t_cfg_refit,
+            device=device,
+        )
+        # 3. Train learned mixed-slate open-support arbiter on FULL mixed W1 folds (u_db & u_phys FROZEN!)
+        tr_mix_idx = np.flatnonzero((w1_row_folds != f) & (w1_row_folds != val_inner) & (w1_row_folds >= 0))
+        in_mix_idx = np.flatnonzero(w1_row_folds == val_inner)
+        arb_log = train_open_arbiter_fold(
+            mdl,
+            w1_df[tr_mix_idx.tolist()],
+            w1_df[in_mix_idx.tolist()],
+            q_to_truth,
+            q_to_cls,
+            q_to_pool,
+            epochs=40,
+            device=device,
+        )
+        log.update(arb_log)
         fold_models.append(mdl)
         fold_logs.append(log)
 
@@ -522,7 +553,11 @@ def _train_arm(
                     oof_p_abs[gi] = float(pa)
                     oof_p_omi[gi] = float(po)
                     oof_g_prior[gi] = float(gp)
-        print(f"  [{arm_name}] fold {f}: inner_val_mrr={log['best_val_mrr']:.5f} (ep={log['best_epoch']})", flush=True)
+        print(
+            f"  [{arm_name}] fold {f}: db_val_mrr={log['best_val_mrr']:.5f} (ep={log['best_epoch']}) "
+            f"| mixed_arb_mrr={log['arb_val_mrr']:.5f}",
+            flush=True,
+        )
 
     ens = SpecMasterZeroLGBMIssuer(cfg, fold_models)
     mdl_dir = out_dir / "models"

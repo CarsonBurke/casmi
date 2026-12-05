@@ -290,6 +290,7 @@ def _compute_rel_transforms(
     pct = np.full(n, 0.5, dtype=np.float64)
     gap = np.full(n, -4.0, dtype=np.float64)
     fgap = np.full(n, -4.0, dtype=np.float64)
+    fpct = np.full(n, 0.5, dtype=np.float64)
     fmean = np.zeros(n, dtype=np.float64)
     fmax_gap = np.full(n, -4.0, dtype=np.float64)
 
@@ -340,6 +341,19 @@ def _compute_rel_transforms(
         fgap[idx] = np.where(f, np.clip(z_seg - f_mx, -6.0, 2.0), -4.5)
         fmean[idx] = np.where(f, np.clip(z_seg - f_mu, -4.5, 4.5), 0.0)
         fmax_gap[idx] = np.clip(f_mx - q_max_z[idx], -6.0, 2.0)
+        # Within-formula percentile anchored on DB rows
+        anc_f_pos = np.flatnonzero(use_f)
+        fv_f_anc = np.sort(vals[idx[anc_f_pos]])
+        kf = len(fv_f_anc)
+        ff_pos = np.flatnonzero(f)
+        if kf <= 1:
+            fpct[idx[ff_pos]] = 1.0
+        else:
+            fv_f_all = vals[idx[ff_pos]]
+            lo_f = np.searchsorted(fv_f_anc, fv_f_all, side="left").astype(np.float64)
+            hi_f = np.searchsorted(fv_f_anc, fv_f_all, side="right").astype(np.float64)
+            fpct[idx[ff_pos]] = np.clip((0.5 * (lo_f + hi_f)) / float(kf), 0.0, 1.0)
+        fpct[idx[~f]] = 0.0
 
     return {
         "z": z,
@@ -347,6 +361,7 @@ def _compute_rel_transforms(
         "pct": pct,
         "gap": gap,
         "fgap": fgap,
+        "fpct": fpct,
         "fmean": fmean,
         "fmax_gap": fmax_gap,
     }
@@ -463,7 +478,7 @@ def extract_specmaster_features(
         rel = _compute_rel_transforms(raw, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_mask)
         z_by_eng[eng_name] = rel["z"]
         m_by_eng[eng_name] = rel["m"]
-        for tk in ("z", "m", "pct", "gap", "fgap", "fmean", "fmax_gap"):
+        for tk in ("z", "m", "pct", "gap", "fgap", "fpct", "fmean", "fmax_gap"):
             phys_cols.append(rel[tk])
             phys_names.append(f"{eng_name}__{tk}")
         if weight > 0.0:
@@ -692,7 +707,7 @@ def extract_specmaster_features(
     s1u_rel = _compute_rel_transforms(raw_s1u, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_mask, sd_floor=0.50)
     spec_aux_cols.append(abs_s1u)
     spec_aux_names.append("s1u_v5_scaled")
-    for tk in ("z", "m", "pct", "gap", "fgap", "fmean"):
+    for tk in ("z", "m", "pct", "gap", "fgap", "fpct", "fmean"):
         spec_aux_cols.append(s1u_rel[tk])
         spec_aux_names.append(f"s1u_v5__{tk}")
 
@@ -807,7 +822,7 @@ def extract_specmaster_features(
         ("log_pc_lit", log_pc_lit, None),
     ):
         r = pre_rel if pre_rel is not None else _compute_rel_transforms(arr, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_mask, sd_floor=0.25)
-        for tk in ("z", "pct", "gap", "fgap", "fmean", "fmax_gap"):
+        for tk in ("z", "pct", "gap", "fgap", "fpct", "fmean", "fmax_gap"):
             prior_cols.append(r[tk])
             prior_names.append(f"{cname}__{tk}")
 
@@ -824,7 +839,7 @@ def extract_specmaster_features(
         prior_cols.append(scaled)
         prior_names.append(f"{cname}_scaled")
         r = _compute_rel_transforms(arr, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_mask, sd_floor=0.50)
-        for tk in ("z", "m", "pct", "gap", "fgap", "fmean"):
+        for tk in ("z", "m", "pct", "gap", "fgap", "fpct", "fmean"):
             prior_cols.append(r[tk])
             prior_names.append(f"{cname}__{tk}")
 
@@ -1092,10 +1107,11 @@ class SpecMasterIssuerConfig:
     abs_msk_idx: tuple[int, ...] = (5, 6, 7, 8, 9)
     phys_cons_idx: int = 0
     c1_hc_aux_idx: int = 6
-    prior_tanh_bound: float = 4.5
-    p2_open_thr: float = 0.45
-    p2_phys_margin_thr: float = 0.25
+    prior_tanh_bound: float = 8.0
+    p2_open_thr: float = 0.25
+    p2_phys_margin_thr: float = -0.25
     c1_promote_thr: float = 0.85
+    d_open_arb: int = 14
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1186,9 +1202,17 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         self.spec_aux_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1))
         self.spec_aux_lin = nn.Linear(cfg.d_spec_aux, 1)
 
-        # Branch 3: Gated Prior/Generative Set-Attention (`A1 + c2`)
+        # Branch 3: Gated Joint Physics x Prior/Aux Bilinear Interaction Set-Attention (`A1 + c2`)
+        # Computes `[h_phys, h_pr, h_phys * h_pr, u_phys_clean, u_phys_gap]` -> residual Set-Attention head,
+        # strictly gated by `g_prior = fit_gate * prior_trust_q` so `g_prior == 0` reduces EXACTLY to `u_phys`!
+        self.prior_drop = nn.Dropout(0.15)
         self.prior_in = nn.Sequential(
-            nn.Linear(cfg.d_prior + d + 1, d),
+            nn.Linear(cfg.d_prior, d),
+            nn.LayerNorm(d),
+            nn.SiLU(),
+        )
+        self.joint_in = nn.Sequential(
+            nn.Linear(d * 3 + 2, d),
             nn.LayerNorm(d),
             nn.SiLU(),
         )
@@ -1197,6 +1221,18 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         )
         self.prior_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1))
         self.prior_lin = nn.Linear(cfg.d_prior, 1)
+
+        # Learned Mixed-Slate Open-Support Arbiter (trains on full mixed W1 with frozen `u_db`/`u_phys`!)
+        self.open_arbiter = nn.Sequential(
+            nn.Linear(cfg.d_open_arb, d),
+            nn.LayerNorm(d),
+            nn.SiLU(),
+            nn.Dropout(0.15),
+            nn.Linear(d, d // 2),
+            nn.SiLU(),
+            nn.Linear(d // 2, 1),
+        )
+        self.register_buffer("open_arb_trained", torch.tensor(False, dtype=torch.bool))
 
         # Calibrated residual scalars
         self.alpha_phys_raw = nn.Parameter(torch.tensor(0.3, dtype=torch.float32))
@@ -1278,8 +1314,8 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         pp_w = torch.softmax(pp_logits, dim=-1).unsqueeze(-1)
         h_phys_pool = (pp_w * h_phys).sum(dim=1)  # (B, D)
         prior_trust_q = torch.sigmoid(self.prior_trust_head(torch.cat([q_gate_ctx, h_phys_pool], dim=-1)))  # (B, 1)
-        # Cube `fit_gate` so `0.11` on `sg_perm` becomes `0.0013` (hard SwapGuard kill) while `0.95` stays `0.86`!
-        fg_eff = fit_gate * fit_gate * fit_gate
+        # Sharp `fit_gate` (`fit_gate ** 2.5` keeps `0.96^2.5 = 0.90` on real spectra while crushing `0.06^2.5 = 0.0009` on perm!)
+        fg_eff = fit_gate.clamp(min=1e-6).pow(2.5)
         g_prior = (fg_eff * prior_trust_q) * v_f  # (B, N)
 
         # Spectrum-conditioned Aux Set-Attention (`B + s1u_v5 + F`), gated by `fg_eff`
@@ -1293,13 +1329,20 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         u_saux_c = (u_saux_raw - sa_mean) * v_f
         u_spec_aux = fg_eff * u_saux_c
 
-        # Prior/Generative Set-Attention (`A1 + c2`), gated by `g_prior = fit_gate * prior_trust_gate`
+        # Joint Physics x Prior/Aux Bilinear Interaction (`[h_phys, h_pr, h_phys * h_pr, u_phys, u_phys_gap]`)
         xpr_n = ((x_prior - self.prior_mu) / self.prior_sd).clamp(-6.0, 6.0).masked_fill(~valid_mask.unsqueeze(-1), 0.0)
-        pr_in = torch.cat([xpr_n, h_phys, u_phys_clean.unsqueeze(-1)], dim=-1)
-        h_pr = self.prior_in(pr_in).masked_fill(~valid_mask.unsqueeze(-1), 0.0)
+        xpr_d = self.prior_drop(xpr_n)
+        h_pr0 = self.prior_in(xpr_d).masked_fill(~valid_mask.unsqueeze(-1), 0.0)
+        u_phys_max = u_phys.max(dim=-1, keepdim=True).values
+        u_phys_gap = ((u_phys_clean - u_phys_max) * v_f).clamp(-10.0, 0.0)
+        joint_cat = torch.cat(
+            [h_phys, h_pr0, h_phys * h_pr0, u_phys_clean.unsqueeze(-1), u_phys_gap.unsqueeze(-1)],
+            dim=-1,
+        )
+        h_pr = self.joint_in(joint_cat).masked_fill(~valid_mask.unsqueeze(-1), 0.0)
         for blk in self.prior_blocks:
             h_pr = blk(h_pr, valid_mask)
-        u_pr_raw = self.prior_head(h_pr).squeeze(-1) + self.prior_lin(xpr_n).squeeze(-1)
+        u_pr_raw = self.prior_head(h_pr).squeeze(-1) + self.prior_lin(xpr_d).squeeze(-1)
         pr_mean = (u_pr_raw * v_f).sum(dim=-1, keepdim=True) / v_den
         bound = float(self.cfg.prior_tanh_bound)
         u_prior_c = bound * torch.tanh(((u_pr_raw - pr_mean) * v_f) / bound)
@@ -1351,13 +1394,13 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
 
 @dataclass(frozen=True)
 class TrainSpecMasterConfig:
-    epochs: int = 32
+    epochs: int = 36
     batch_size: int = 64
-    lr: float = 2.0e-3
-    weight_decay: float = 2.0e-2
-    w_phys_loss: float = 0.35
-    w_mrr_margin: float = 0.35
-    lambda_sg_perm: float = 1.25
+    lr: float = 1.8e-3
+    weight_decay: float = 3.0e-2
+    w_phys_loss: float = 0.30
+    w_mrr_margin: float = 0.25
+    lambda_sg_perm: float = 1.60
     flat_prior_aug_prob: float = 0.15
     use_bf16: bool = True
     seed: int = 20261205
@@ -1423,10 +1466,10 @@ def _compute_specmaster_loss(
         # On real W1 slates, push prior_trust toward 1.0 when phys_winner_prior_pct >= 0.45,
         # and gently lower when phys_winner_prior_pct < 0.35 (in-training obscure W1 truths!)
         pw_pr_pct = q_gate_ctx[:, 11]
-        clean_agree = (on_slate & (pw_pr_pct >= 0.40)).float()
-        clean_conflict = (on_slate & (pw_pr_pct < 0.30)).float()
+        clean_agree = (on_slate & (pw_pr_pct >= 0.52)).float()
+        clean_conflict = (on_slate & (pw_pr_pct < 0.42)).float()
         loss_pt_clean = ((-torch.log(pt_clean)) * clean_agree).sum() / clean_agree.sum().clamp(min=1.0)
-        loss_pt_conf_real = ((-torch.log(1.0 - 0.55 * pt_clean)) * clean_conflict).sum() / clean_conflict.sum().clamp(min=1.0)
+        loss_pt_conf_real = ((-torch.log(1.0 - 0.65 * pt_clean)) * clean_conflict).sum() / clean_conflict.sum().clamp(min=1.0)
         conf_ctx = q_gate_ctx.clone()
         conf_ctx[:, 10] = -0.25  # negative phys_prior_corr
         conf_ctx[:, 11] = 0.25   # low phys_winner_prior_pct
@@ -1436,8 +1479,8 @@ def _compute_specmaster_loss(
             pp_w = torch.softmax(model.phys_pool_score(h_ph_det).squeeze(-1).masked_fill(~valid_mask, -1e4), dim=-1).unsqueeze(-1)
             h_ph_pool_det = (pp_w * h_ph_det).sum(dim=1)
         pt_syn = torch.sigmoid(model.prior_trust_head(torch.cat([conf_ctx, h_ph_pool_det], dim=-1))).squeeze(-1).clamp(1e-5, 1.0 - 1e-5)
-        loss_pt_syn = (-torch.log(1.0 - 0.70 * pt_syn)).mean()
-        loss_flat = 1.00 * loss_pt_clean + 0.30 * loss_pt_conf_real + 0.25 * loss_pt_syn
+        loss_pt_syn = (-torch.log(1.0 - 0.75 * pt_syn)).mean()
+        loss_flat = 1.00 * loss_pt_clean + 0.50 * loss_pt_conf_real + 0.30 * loss_pt_syn
     else:
         loss_flat = logits_full.new_zeros(())
 
@@ -1452,13 +1495,14 @@ def _compute_specmaster_loss(
         s0, s1, s2, s3, s4 = model.cfg.abs_val_idx
         m0, m1, m2, m3, m4 = model.cfg.abs_msk_idx
         u_rnd = torch.rand((b_sz, 1), device=x_phys.device, dtype=x_phys.dtype)
-        # Directly sample degraded sensors in exact `sg_perm` quantiles (including 50% e2e_v2 missingness!)
-        xp_swap[:, :, s0] = (xp_swap[:, :, s0] * (0.04 + 0.22 * u_rnd)).clamp(0.0, 0.30)
-        xp_swap[:, :, s1] = (-1.5 - 2.0 * u_rnd).expand_as(xp_swap[:, :, s1])
-        xp_swap[:, :, s2] = (-1.2 - 2.0 * u_rnd).expand_as(xp_swap[:, :, s2])
-        xp_swap[:, :, s3] = (-1.8 - 2.0 * u_rnd).expand_as(xp_swap[:, :, s3])
-        xp_swap[:, :, s4] = (-1.1 - 2.0 * u_rnd).expand_as(xp_swap[:, :, s4])
-        drop_e2e2 = (torch.rand((b_sz, 1), device=x_phys.device) < 0.65).to(xp_swap.dtype)
+        # Directly sample degraded sensors covering the FULL `sg_perm` tail (including top-10% false-positive tail!)
+        # W1 p10: s1u=+0.73, expl=0.50; sg_perm p90: s1u=-0.14, expl=0.63 -> separate jointly across all 4-5 sensors!
+        xp_swap[:, :, s0] = (xp_swap[:, :, s0] * (0.04 + 0.42 * u_rnd)).clamp(0.0, 0.48)
+        xp_swap[:, :, s1] = (-0.55 - 2.6 * u_rnd).expand_as(xp_swap[:, :, s1])
+        xp_swap[:, :, s2] = (-0.25 - 2.6 * u_rnd).expand_as(xp_swap[:, :, s2])
+        xp_swap[:, :, s3] = (-0.80 - 2.5 * u_rnd).expand_as(xp_swap[:, :, s3])
+        xp_swap[:, :, s4] = (0.15 - 2.8 * u_rnd).expand_as(xp_swap[:, :, s4])
+        drop_e2e2 = (torch.rand((b_sz, 1), device=x_phys.device) < 0.70).to(xp_swap.dtype)
         xp_swap[:, :, m3] = xp_swap[:, :, m3] * (1.0 - drop_e2e2)
         xp_swap = xp_swap.masked_fill(~valid_mask.unsqueeze(-1), 0.0)
 
@@ -1493,7 +1537,7 @@ def _compute_specmaster_loss(
         fg_on = out["fit_gate"].clamp(1e-5, 1.0 - 1e-5)
         loss_fg_on = ((-torch.log(fg_on)) * vm_on).sum() / vm_on.sum().clamp(min=1.0)
 
-        loss_sg = 0.35 * loss_neither + 1.50 * loss_fg_sw + 0.60 * loss_pr_sw + 0.35 * loss_fg_on
+        loss_sg = 0.35 * loss_neither + 2.80 * loss_fg_sw + 0.80 * loss_pr_sw + 0.80 * loss_fg_on
     else:
         loss_sg = logits_full.new_zeros(())
 
@@ -1654,6 +1698,186 @@ def train_specmaster_fold(
         model.load_state_dict(best_state)
     model.eval()
     return model, {"best_val_mrr": round(best_score, 5), "best_epoch": best_epoch}
+
+
+def _build_mixed_arbiter_tensors(
+    df_mixed: pl.DataFrame,
+    packed_all: PackedSpecMasterSlates,
+    packed_db: PackedSpecMasterSlates,
+    pred_db: Mapping[str, np.ndarray],
+    pred_phys_all: Mapping[str, np.ndarray],
+    db_row_idx: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build per-query `(u_db_aligned, arb_feats, is_db_pad, is_nd_pad, valid_pad)` for `open_arbiter`.
+
+    `arb_feats` has shape `(B, N, 14)` and is non-zero strictly on non-DB rows.
+    """
+    b_sz, n_max = packed_all.valid_mask.shape
+    db_q_map = {int(q): qi for qi, q in enumerate(packed_db.qids.tolist())}
+
+    is_edit_all = _safe_bool(df_mixed, "is_edit_stagea", False)
+    is_wri_all = _safe_bool(df_mixed, "is_wri_stagea", False)
+    is_p2_all = _safe_bool(df_mixed, "is_pass2_c3", False)
+    is_gc_all = _safe_bool(df_mixed, "is_gc_v3", False)
+    f6_expl_all = np.clip(_safe_f64(df_mixed, "fwd6_explained", 0.0), 0.0, 1.0)
+
+    u_db_pad = np.full((b_sz, n_max), -1e4, dtype=np.float32)
+    best_db_lk_arr = np.zeros(b_sz, dtype=np.float32)
+    arb_feats = np.zeros((b_sz, n_max, 14), dtype=np.float32)
+
+    for qi in range(b_sz):
+        qid = int(packed_all.qids[qi])
+        nv = int(packed_all.valid_mask[qi].sum())
+        if nv == 0:
+            continue
+        ridx = packed_all.row_indices[qi, :nv]
+        is_db_q = packed_all.is_db[qi, :nv]
+        pc_q = packed_all.phys_consensus[qi, :nv].astype(np.float64)
+        up_q = pred_phys_all["u_phys"][qi, :nv].astype(np.float64)
+        expl_q = f6_expl_all[ridx]
+
+        db_qi = db_q_map.get(qid)
+        if db_qi is not None and is_db_q.any():
+            nv_db = int(packed_db.valid_mask[db_qi].sum())
+            db_ridx_orig = db_row_idx[packed_db.row_indices[db_qi, :nv_db]]
+            db_logits = pred_db["logits_keys"][db_qi, :nv_db].astype(np.float64)
+            d_ord = np.argsort(-db_logits)
+            best_db_lk = float(db_logits[d_ord[0]])
+            db_margin = float(db_logits[d_ord[0]] - db_logits[d_ord[1]]) if len(d_ord) > 1 else 2.0
+            r_to_lk = dict(zip(db_ridx_orig.tolist(), db_logits.tolist(), strict=True))
+            for j in range(nv):
+                if is_db_q[j]:
+                    u_db_pad[qi, j] = float(r_to_lk.get(int(ridx[j]), -50.0))
+            p_om = float(pred_db["p_omitted"][db_qi])
+            p_ab = float(pred_db["p_absent"][db_qi])
+            fg_q = float(pred_db["fit_gate"][db_qi, :nv_db].mean()) if nv_db > 0 else 0.5
+            best_db_up = float(np.max(up_q[is_db_q]))
+            best_db_pc = float(np.max(pc_q[is_db_q]))
+            best_db_expl = float(np.max(expl_q[is_db_q]))
+        else:
+            best_db_lk = 0.0
+            db_margin = 0.0
+            p_om = 0.0
+            p_ab = 0.95
+            fg_q = float(pred_phys_all["fit_gate"][qi, :nv].mean())
+            best_db_up = 0.0
+            best_db_pc = -2.5
+            best_db_expl = 0.0
+
+        best_db_lk_arr[qi] = best_db_lk
+        q_c1_max = float(np.max(np.where(packed_all.c1_verified_hi[qi, :nv], packed_all.c1_prob_raw[qi, :nv], 0.0)))
+
+        nd_mask = ~is_db_q
+        if nd_mask.any():
+            nd_pos = np.flatnonzero(nd_mask)
+            nd_ridx = ridx[nd_pos]
+            arb_feats[qi, nd_pos, 0] = np.clip((up_q[nd_pos] - best_db_up) / 3.0, -4.0, 4.0)
+            arb_feats[qi, nd_pos, 1] = np.clip(pc_q[nd_pos] - best_db_pc, -5.0, 5.0)
+            arb_feats[qi, nd_pos, 2] = expl_q[nd_pos]
+            arb_feats[qi, nd_pos, 3] = best_db_expl
+            arb_feats[qi, nd_pos, 4] = expl_q[nd_pos] - best_db_expl
+            arb_feats[qi, nd_pos, 5] = p_ab
+            arb_feats[qi, nd_pos, 6] = p_om
+            arb_feats[qi, nd_pos, 7] = fg_q
+            arb_feats[qi, nd_pos, 8] = np.clip(db_margin / 3.0, 0.0, 4.0)
+            arb_feats[qi, nd_pos, 9] = q_c1_max
+            arb_feats[qi, nd_pos, 10] = is_edit_all[nd_ridx].astype(np.float32)
+            arb_feats[qi, nd_pos, 11] = is_wri_all[nd_ridx].astype(np.float32)
+            arb_feats[qi, nd_pos, 12] = is_p2_all[nd_ridx].astype(np.float32)
+            arb_feats[qi, nd_pos, 13] = is_gc_all[nd_ridx].astype(np.float32)
+
+    return u_db_pad, best_db_lk_arr, arb_feats, packed_all.is_db, (~packed_all.is_db) & packed_all.valid_mask
+
+
+def train_open_arbiter_fold(
+    model: SpecMasterZeroLGBMIssuerNet,
+    train_mixed_df: pl.DataFrame,
+    val_mixed_df: pl.DataFrame,
+    truth_key_by_qid: Mapping[int, str],
+    cls_by_qid: Mapping[int, str],
+    pool_by_qid: Mapping[int, str],
+    *,
+    epochs: int = 35,
+    lr: float = 4.0e-3,
+    device: torch.device | str = "cuda",
+) -> dict[str, Any]:
+    """Train `model.open_arbiter` on FULL mixed slates (DB + Stage-A edits/writers + Pass-2)
+    with `u_db` and `u_phys` FROZEN so within-DB ranking is 100% preserved while learning
+    exact open-support displacement for `W1 C3`, `C3np DB-only`, and `z_np`!
+    """
+    dev = torch.device(device if (str(device) != "cuda" or torch.cuda.is_available()) else "cpu")
+    model.to(dev)
+    model.eval()
+    single = SpecMasterZeroLGBMIssuer(model.cfg, [model])
+
+    def _prep_split(df_m: pl.DataFrame):
+        p_all = extract_specmaster_features(df_m, slim_engines=model.cfg.slim_engines)
+        is_db_c = _safe_bool(df_m, "is_db", True)
+        db_ridx = np.flatnonzero(is_db_c)
+        p_db = extract_specmaster_features(df_m[db_ridx.tolist()], slim_engines=model.cfg.slim_engines)
+        pr_db = single.predict_packed(p_db, device=dev, physics_only=False, enforce_no_lightgbm=True)
+        pr_ph = single.predict_packed(p_all, device=dev, physics_only=True, enforce_no_lightgbm=True)
+        u_db_p, bdb_lk, arb_f, db_m, nd_m = _build_mixed_arbiter_tensors(df_m, p_all, p_db, pr_db, pr_ph, db_ridx)
+        tgts, _ = make_open_support_targets(p_all, truth_key_by_qid, cls_by_qid)
+        n_max = p_all.valid_mask.shape[1]
+        on_m = tgts < n_max
+        w = np.array(
+            [
+                (2.5 if pool_by_qid.get(int(q)) == "np" else 1.0) * (3.0 if cls_by_qid.get(int(q)) in ("C1", "C2") else 1.0)
+                for q in p_all.qids.tolist()
+            ],
+            dtype=np.float32,
+        )
+        return (
+            torch.from_numpy(u_db_p[on_m]).to(dev),
+            torch.from_numpy(bdb_lk[on_m]).to(dev),
+            torch.from_numpy(arb_f[on_m]).to(dev),
+            torch.from_numpy(db_m[on_m]).to(dev),
+            torch.from_numpy(nd_m[on_m]).to(dev),
+            torch.from_numpy(tgts[on_m]).to(dev),
+            torch.from_numpy(w[on_m]).to(dev),
+        )
+
+    tr_udb, tr_bdb, tr_af, tr_dbm, tr_ndm, tr_t, tr_w = _prep_split(train_mixed_df)
+    va_udb, va_bdb, va_af, va_dbm, va_ndm, va_t, _ = _prep_split(val_mixed_df)
+
+    opt = torch.optim.AdamW(model.open_arbiter.parameters(), lr=lr, weight_decay=2e-2)
+    best_mrr = -1.0
+    best_st = None
+    w_den = tr_w.sum().clamp(min=1.0)
+
+    for _ in range(epochs):
+        model.open_arbiter.train()
+        opt.zero_grad(set_to_none=True)
+        delta_nd = model.open_arbiter(tr_af).squeeze(-1)  # (B, N)
+        nd_logits = tr_bdb.unsqueeze(1) + delta_nd
+        full_lk = torch.where(tr_dbm, tr_udb, torch.where(tr_ndm, nd_logits, torch.full_like(tr_udb, -1e4)))
+        loss_ce = (F.cross_entropy(full_lk, tr_t, reduction="none") * tr_w).sum() / w_den
+        # Keep non-DB suppressed when fit_gate_q == 0 (SwapGuard perm protection!)
+        af_sg = tr_af.clone()
+        af_sg[:, :, 7] = 0.0  # fit_gate_q = 0
+        delta_sg = model.open_arbiter(af_sg).squeeze(-1)
+        loss_sg_nd = (F.relu(delta_sg + 2.0) * tr_ndm.float()).sum() / tr_ndm.float().sum().clamp(min=1.0)
+        loss = loss_ce + 0.50 * loss_sg_nd
+        loss.backward()
+        opt.step()
+
+        model.open_arbiter.eval()
+        with torch.inference_mode():
+            v_del = model.open_arbiter(va_af).squeeze(-1)
+            v_lk = torch.where(va_dbm, va_udb, torch.where(va_ndm, va_bdb.unsqueeze(1) + v_del, torch.full_like(va_udb, -1e4)))
+            pos_s = v_lk.gather(1, va_t.unsqueeze(1))
+            ranks = (v_lk > pos_s).sum(dim=1).float() + 1.0
+            mrr = float(torch.where(ranks <= 25.0, 1.0 / ranks, torch.zeros_like(ranks)).mean().cpu())
+        if mrr > best_mrr:
+            best_mrr = mrr
+            best_st = {k: v.detach().cpu().clone() for k, v in model.open_arbiter.state_dict().items()}
+
+    if best_st is not None:
+        model.open_arbiter.load_state_dict(best_st)
+    model.open_arb_trained.fill_(True)
+    model.eval()
+    return {"arb_val_mrr": round(best_mrr, 5)}
 
 
 # ---------------------------------------------------------------------------
@@ -1831,11 +2055,26 @@ class SpecMasterZeroLGBMIssuer:
             pred_db = self.predict_packed(packed_db, device=device, physics_only=False, enforce_no_lightgbm=enforce_no_lightgbm)
             pred_phys_all = self.predict_packed(packed_all, device=device, physics_only=True, enforce_no_lightgbm=enforce_no_lightgbm)
             db_q_map = {int(q): qi for qi, q in enumerate(packed_db.qids.tolist())}
+            use_learned_arb = all(bool(m.open_arb_trained.item()) for m in self.models)
+            if use_learned_arb:
+                _, _, arb_feats_np, _, _ = _build_mixed_arbiter_tensors(df, packed_all, packed_db, pred_db, pred_phys_all, db_row_idx)
+                dev = torch.device(device if (str(device) != "cuda" or torch.cuda.is_available()) else "cpu")
+                af_t = torch.from_numpy(arb_feats_np).to(dev)
+                arb_delta_acc = torch.zeros(af_t.shape[:2], device=dev)
+                with torch.inference_mode():
+                    for m in self.models:
+                        m.to(dev)
+                        m.eval()
+                        arb_delta_acc += m.open_arbiter(af_t).squeeze(-1) / float(len(self.models))
+                arb_delta_np = arb_delta_acc.cpu().numpy()
+            else:
+                arb_delta_np = None
         else:
             packed_db = packed_all
             pred_db = self.predict_packed(packed_all, device=device, physics_only=physics_only, enforce_no_lightgbm=enforce_no_lightgbm)
             pred_phys_all = pred_db
             db_q_map = {int(q): qi for qi, q in enumerate(packed_all.qids.tolist())}
+            arb_delta_np = None
 
         open_thr = float(self.cfg.p2_open_thr if p2_open_thr is None else p2_open_thr)
         pm_thr = float(self.cfg.p2_phys_margin_thr if p2_phys_margin_thr is None else p2_phys_margin_thr)
@@ -1927,17 +2166,18 @@ class SpecMasterZeroLGBMIssuer:
                     nd_u = pred_phys_all["u_phys"][qi, :n_v][nd_elig].astype(np.float64)
                     nd_pc = pc_q[nd_elig].astype(np.float64)
                     if is_db_q.any():
-                        db_u_phys = pred_phys_all["u_phys"][qi, :n_v][is_db_q].astype(np.float64)
-                        best_db_up = float(np.max(db_u_phys))
-                        # Strict open-support displacement guard: non-DB only displaces DB Rank-1 when
-                        # BOTH `p_absent >= 0.88` AND pure-physics consensus beats DB by `+1.25`!
-                        can_beat_r1 = (p_ab >= 0.88) & (nd_pc >= best_db_pc + 1.25)
-                        nd_scores = np.where(
-                            can_beat_r1,
-                            best_db_lk + 0.25 + np.maximum(nd_u - best_db_up, 0.0),
-                            best_db_lk - 4.0 + np.minimum(nd_u - best_db_up, 0.0),
-                        )
-                        lk[nd_elig] = nd_scores
+                        if arb_delta_np is not None:
+                            lk[nd_elig] = best_db_lk + arb_delta_np[qi, :n_v][nd_elig].astype(np.float64)
+                        else:
+                            db_u_phys = pred_phys_all["u_phys"][qi, :n_v][is_db_q].astype(np.float64)
+                            best_db_up = float(np.max(db_u_phys))
+                            can_beat_r1 = (p_ab >= 0.88) & (nd_pc >= best_db_pc + 1.25)
+                            nd_scores = np.where(
+                                can_beat_r1,
+                                best_db_lk + 0.25 + np.maximum(nd_u - best_db_up, 0.0),
+                                best_db_lk - 4.0 + np.minimum(nd_u - best_db_up, 0.0),
+                            )
+                            lk[nd_elig] = nd_scores
                     else:
                         lk[nd_elig] = nd_u
             else:
