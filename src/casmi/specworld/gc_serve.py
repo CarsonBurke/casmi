@@ -258,6 +258,16 @@ def _split_jobs_across_cfg_scales(
     return out
 
 
+def resolve_gc_query_cap(*, has_db_incumbents: bool, cfg: GraphCompletionServeConfig) -> int:
+    """Shared production per-query output cap (`k_per_query=24` with DB incumbents, `k_empty_db=32` when empty DB)."""
+    return int(cfg.k_per_query) if has_db_incumbents else int(cfg.k_empty_db)
+
+
+def resolve_gc_amp_dtype(*, force_fp16: bool = True) -> torch.dtype:
+    """Shared production autocast dtype (`torch.float16` by default, matching live `gc_serve`)."""
+    return torch.float16 if force_fp16 else torch.bfloat16
+
+
 def compute_gc_max_total_draws(n_heavy: int, *, cfg: GraphCompletionServeConfig) -> int:
     """Compute an explicit atom-aware `max_total_draws` budget at the sampler boundary.
 
@@ -302,13 +312,21 @@ def graph_payload_dedup_signature(form: str, payload: tuple[Any, ...]) -> bytes:
 
 def _smiles_exclusion_keys(
     smi: str,
-    key_map: Mapping[str, str] | None = None,
-    _local_cache: dict[str, tuple[str, str]] | None = None,
-) -> tuple[str, str]:
-    """Return `(canonical_metric_key[:14], raw_ik14[:14])` for strict donor/seed exclusion."""
+    *,
+    canonical_key_map: Mapping[str, str] | None = None,
+    raw_key_map: Mapping[str, str] | None = None,
+    _local_cache: dict[str, tuple[str, str, str]] | None = None,
+) -> tuple[str, str, str]:
+    """Return `(canonical_metric_key[:14], rdkit_raw_ik14[:14], hint_raw_ik14[:14])` for strict exclusion.
+
+    Raw key hints (`raw_key_map`) are NEVER treated as canonical `metric_key`s and NEVER skip
+    canonical tautomerization (`metric_key(smi)`). Only an explicitly verified `canonical_key_map`
+    (e.g., from `MetricKeys`) can supply precomputed canonical keys.
+    """
     if _local_cache is not None and smi in _local_cache:
         return _local_cache[smi]
-    mk14 = str((key_map or {}).get(smi) or "")[:14]
+    mk14 = str((canonical_key_map or {}).get(smi) or "")[:14]
+    raw_hint14 = str((raw_key_map or {}).get(smi) or "")[:14]
     ik14 = ""
     mol = Chem.MolFromSmiles(smi)
     if mol is not None:
@@ -321,31 +339,43 @@ def _smiles_exclusion_keys(
                 mk14 = str(metric_key(smi) or "")[:14]
             except Exception:
                 mk14 = ""
-    pair = (mk14, ik14)
+    triple = (mk14, ik14, raw_hint14)
     if _local_cache is not None:
-        _local_cache[smi] = pair
-    return pair
+        _local_cache[smi] = triple
+    return triple
 
 
 def filter_gc_excluded_smiles(
     smiles_list: list[str],
     exclude_keys: set[str] | frozenset[str] | None,
     *,
+    canonical_key_map: Mapping[str, str] | None = None,
+    raw_key_map: Mapping[str, str] | None = None,
     key_map: Mapping[str, str] | None = None,
-    _local_cache: dict[str, tuple[str, str]] | None = None,
+    _local_cache: dict[str, tuple[str, str, str]] | None = None,
 ) -> list[str]:
-    """Strip any SMILES matching `exclude_keys` (by canonical `metric_key` OR raw `ik14`) BEFORE graph construction."""
+    """Strip any SMILES matching `exclude_keys` (by canonical `metric_key`, RDKit raw `ik14`, or `raw_key_map`).
+
+    Legacy `key_map` is conservatively treated as `raw_key_map` so raw InChIKey hints can NEVER bypass
+    canonical `metric_key(smi)` matching; pass verified canonical keys only via `canonical_key_map`.
+    """
     if not exclude_keys or not smiles_list:
         return list(smiles_list)
     forbid = {str(k)[:14] for k in exclude_keys if k}
     if not forbid:
         return list(smiles_list)
+    eff_raw = raw_key_map if raw_key_map is not None else key_map
     out: list[str] = []
     for smi in smiles_list:
         if not smi:
             continue
-        mk14, ik14 = _smiles_exclusion_keys(smi, key_map=key_map, _local_cache=_local_cache)
-        if (mk14 and mk14 in forbid) or (ik14 and ik14 in forbid):
+        mk14, ik14, hint14 = _smiles_exclusion_keys(
+            smi,
+            canonical_key_map=canonical_key_map,
+            raw_key_map=eff_raw,
+            _local_cache=_local_cache,
+        )
+        if (mk14 and mk14 in forbid) or (ik14 and ik14 in forbid) or (hint14 and hint14 in forbid):
             continue
         out.append(smi)
     return out
@@ -355,8 +385,10 @@ def filter_gc_excluded_cross_donors(
     cross_donors: list[Any],
     exclude_keys: set[str] | frozenset[str] | None,
     *,
+    canonical_key_map: Mapping[str, str] | None = None,
+    raw_key_map: Mapping[str, str] | None = None,
     key_map: Mapping[str, str] | None = None,
-    _local_cache: dict[str, tuple[str, str]] | None = None,
+    _local_cache: dict[str, tuple[str, str, str]] | None = None,
 ) -> list[Any]:
     """Strip any cross-formula donor matching `exclude_keys` BEFORE graph construction."""
     if not exclude_keys or not cross_donors:
@@ -364,13 +396,19 @@ def filter_gc_excluded_cross_donors(
     forbid = {str(k)[:14] for k in exclude_keys if k}
     if not forbid:
         return list(cross_donors)
+    eff_raw = raw_key_map if raw_key_map is not None else key_map
     out: list[Any] = []
     for item in cross_donors:
         smi = item if isinstance(item, str) else (str(item[0]) if isinstance(item, (tuple, list)) and item else "")
         if not smi:
             continue
-        mk14, ik14 = _smiles_exclusion_keys(smi, key_map=key_map, _local_cache=_local_cache)
-        if (mk14 and mk14 in forbid) or (ik14 and ik14 in forbid):
+        mk14, ik14, hint14 = _smiles_exclusion_keys(
+            smi,
+            canonical_key_map=canonical_key_map,
+            raw_key_map=eff_raw,
+            _local_cache=_local_cache,
+        )
+        if (mk14 and mk14 in forbid) or (ik14 and ik14 in forbid) or (hint14 and hint14 in forbid):
             continue
         out.append(item)
     return out
@@ -813,6 +851,8 @@ def build_partial_donors_v3_live(
     max_donors: int = 12,
     base_draws: int = 8,
     exclude_keys: set[str] | frozenset[str] | None = None,
+    canonical_key_map: Mapping[str, str] | None = None,
+    raw_key_map: Mapping[str, str] | None = None,
     key_map: Mapping[str, str] | None = None,
     return_provenance: bool = False,
 ) -> list[Any]:
@@ -826,11 +866,23 @@ def build_partial_donors_v3_live(
       - When `exclude_keys` is provided, strips ALL matching seeds AND cross-formula donors BEFORE graph construction!
     """
     if exclude_keys:
-        ex_cache: dict[str, tuple[str, str]] = {}
-        seed_smiles = filter_gc_excluded_smiles(seed_smiles, exclude_keys, key_map=key_map, _local_cache=ex_cache)
+        ex_cache: dict[str, tuple[str, str, str]] = {}
+        seed_smiles = filter_gc_excluded_smiles(
+            seed_smiles,
+            exclude_keys,
+            canonical_key_map=canonical_key_map,
+            raw_key_map=raw_key_map,
+            key_map=key_map,
+            _local_cache=ex_cache,
+        )
         if cross_formula_donors is not None:
             cross_formula_donors = filter_gc_excluded_cross_donors(
-                list(cross_formula_donors), exclude_keys, key_map=key_map, _local_cache=ex_cache
+                list(cross_formula_donors),
+                exclude_keys,
+                canonical_key_map=canonical_key_map,
+                raw_key_map=raw_key_map,
+                key_map=key_map,
+                _local_cache=ex_cache,
             )
     donors: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int, str, str, str]] = []
     seen_sig: set[bytes] = set()
@@ -1005,6 +1057,8 @@ def build_partial_donors_v4_live(
     max_donors: int = 12,
     base_draws: int = 8,
     exclude_keys: set[str] | frozenset[str] | None = None,
+    canonical_key_map: Mapping[str, str] | None = None,
+    raw_key_map: Mapping[str, str] | None = None,
     key_map: Mapping[str, str] | None = None,
     return_provenance: bool = False,
 ) -> list[Any]:
@@ -1014,11 +1068,23 @@ def build_partial_donors_v4_live(
       3. Applies strict `exclude_keys` filtering BEFORE any graph construction.
     """
     if exclude_keys:
-        ex_cache: dict[str, tuple[str, str]] = {}
-        seed_smiles = filter_gc_excluded_smiles(seed_smiles, exclude_keys, key_map=key_map, _local_cache=ex_cache)
+        ex_cache: dict[str, tuple[str, str, str]] = {}
+        seed_smiles = filter_gc_excluded_smiles(
+            seed_smiles,
+            exclude_keys,
+            canonical_key_map=canonical_key_map,
+            raw_key_map=raw_key_map,
+            key_map=key_map,
+            _local_cache=ex_cache,
+        )
         if cross_formula_donors is not None:
             cross_formula_donors = filter_gc_excluded_cross_donors(
-                list(cross_formula_donors), exclude_keys, key_map=key_map, _local_cache=ex_cache
+                list(cross_formula_donors),
+                exclude_keys,
+                canonical_key_map=canonical_key_map,
+                raw_key_map=raw_key_map,
+                key_map=key_map,
+                _local_cache=ex_cache,
             )
 
     eff_gate = float(cos_gate)
@@ -1077,28 +1143,48 @@ def plan_gc_query_jobs(
     seed_smiles: list[str],
     cross_donors: list[Any] | None = None,
     donor_policy: str = "v4",
-    k_cap: int = 32,
+    k_cap: int | None = None,
+    has_db_incumbents: bool | None = None,
     cfg: GraphCompletionServeConfig | None = None,
     exclude_keys: set[str] | frozenset[str] | None = None,
+    canonical_key_map: Mapping[str, str] | None = None,
+    raw_key_map: Mapping[str, str] | None = None,
     key_map: Mapping[str, str] | None = None,
-    _local_cache: dict[str, tuple[str, str]] | None = None,
+    _local_cache: dict[str, tuple[str, str, str]] | None = None,
 ) -> tuple[list[tuple[str, float]], list[int], list[GCPlannedJob]]:
     """Single shared production donor builder & draw-budget planner used identically by live
     `gc_serve.py`, `eval_graph_completion_v4.py`, and the FP16 timing probe."""
     use_cfg = cfg if cfg is not None else GraphCompletionServeConfig()
-    f_menu_use, quotas = plan_gc_formula_quotas(f_menu, k_cap=k_cap)
+    if k_cap is None:
+        has_inc = bool(seed_smiles) if has_db_incumbents is None else bool(has_db_incumbents)
+        eff_k_cap = resolve_gc_query_cap(has_db_incumbents=has_inc, cfg=use_cfg)
+    else:
+        eff_k_cap = int(k_cap)
+    f_menu_use, quotas = plan_gc_formula_quotas(f_menu, k_cap=eff_k_cap)
     if not f_menu_use:
         return [], [], []
 
     ex_cache = _local_cache if _local_cache is not None else {}
-    seeds_q = filter_gc_excluded_smiles(seed_smiles, exclude_keys, key_map=key_map, _local_cache=ex_cache)
+    seeds_q = filter_gc_excluded_smiles(
+        seed_smiles,
+        exclude_keys,
+        canonical_key_map=canonical_key_map,
+        raw_key_map=raw_key_map,
+        key_map=key_map,
+        _local_cache=ex_cache,
+    )
     cross_q = filter_gc_excluded_cross_donors(
-        list(cross_donors) if cross_donors else [], exclude_keys, key_map=key_map, _local_cache=ex_cache
+        list(cross_donors) if cross_donors else [],
+        exclude_keys,
+        canonical_key_map=canonical_key_map,
+        raw_key_map=raw_key_map,
+        key_map=key_map,
+        _local_cache=ex_cache,
     )
 
     planned: list[GCPlannedJob] = []
     for fi, ((form, _fp), quota) in enumerate(zip(f_menu_use, quotas, strict=True)):
-        scale = quota / max(1.0, float(k_cap))
+        scale = quota / max(1.0, float(eff_k_cap))
         n_d_max = max(3, int(round(use_cfg.max_donors * scale))) if len(f_menu_use) > 1 else use_cfg.max_donors
         n_emp_q = max(8, int(round(use_cfg.draws_empty * scale)))
 
@@ -1460,7 +1546,7 @@ def sample_graph_completion_gpu_only(
     model.eval()
     del ck
 
-    amp_dtype = torch.float16 if force_fp16 else torch.bfloat16
+    amp_dtype = resolve_gc_amp_dtype(force_fp16=force_fp16)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
@@ -1472,7 +1558,7 @@ def sample_graph_completion_gpu_only(
     }
     empty_set = empty_db_qids or set()
     global_donor_excl = {str(k)[:14] for k in (donor_exclude_keys_global or ()) if k}
-    excl_smi_cache: dict[str, tuple[str, str]] = {}
+    excl_smi_cache: dict[str, tuple[str, str, str]] = {}
 
     unique_payloads: dict[bytes, tuple[Any, ...]] = {}
     q_refs: dict[int, list[tuple[int, int, str, bytes, float]]] = {}
@@ -1497,7 +1583,7 @@ def sample_graph_completion_gpu_only(
         ppol_1 = torch.from_numpy(sp["peak_pol"][None]).to(device)
         pmask_1 = torch.from_numpy(sp["peak_mask"][None]).to(device)
 
-        k_cap = cfg.k_empty_db if qid in empty_set else cfg.k_per_query
+        k_cap = resolve_gc_query_cap(has_db_incumbents=(qid not in empty_set), cfg=cfg)
         q_excl_set = set(global_donor_excl)
         if donor_exclude_keys_by_qid and qid in donor_exclude_keys_by_qid:
             q_excl_set.update(str(k)[:14] for k in donor_exclude_keys_by_qid[qid] if k)
@@ -1510,7 +1596,7 @@ def sample_graph_completion_gpu_only(
             k_cap=k_cap,
             cfg=cfg,
             exclude_keys=q_excl_set,
-            key_map=key_map,
+            raw_key_map=key_map,
             _local_cache=excl_smi_cache,
         )
         jobs_by_fi: dict[int, list[GCPlannedJob]] = defaultdict(list)

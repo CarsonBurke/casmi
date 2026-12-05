@@ -2018,6 +2018,7 @@ def test_retainer_p1_checkpoint_version_explicit_only_and_conflict_fail_closed()
 def test_retainer_p1_eval_v4_legacy_and_unaudited_cache_fail_closed() -> None:
     """Retainer P1-3: Legacy cached jobs without versioned prep receipts or missing audit fields MUST fail closed
     (never bypass formula guard or default missing audit counters to 0)."""
+    from casmi.specworld.gc_serve import GraphCompletionServeConfig
     from scripts.specworld.eval_graph_completion_v4 import (
         REQUIRED_REGIME_AUDIT_POOLS,
         _normalize_job_tuple,
@@ -2027,11 +2028,17 @@ def test_retainer_p1_eval_v4_legacy_and_unaudited_cache_fail_closed() -> None:
         validate_timing_probe_cache,
     )
 
-    recs = [{"qid": 10}, {"qid": 20}]
+    serve_cfg = GraphCompletionServeConfig()
+    recs = [
+        {"qid": 10, "raw_spectra": [101], "blind_formula": "C6H6O", "seed_smiles": ["Oc1ccccc1"]},
+        {"qid": 20, "raw_spectra": [202], "blind_formula": "C8H10O", "seed_smiles": []},
+    ]
+    fh_map = {10: [("C6H6O", 1.0)]}
+    good_jobs = [(0, 0, 24, "C6H6O", None, 16, "empty_start")]
     good_audit = {
         "n_queries_audited": 2,
-        "n_admitted_donor_jobs": 4,
-        "n_empty_start_jobs": 2,
+        "n_admitted_donor_jobs": 0,
+        "n_empty_start_jobs": 1,
         "truth_copy_source_leaks": 0,
         "truth_copy_full_subgraph_leaks": 0,
         "embargo_leaks": 0,
@@ -2040,36 +2047,43 @@ def test_retainer_p1_eval_v4_legacy_and_unaudited_cache_fail_closed() -> None:
         regime="v4clean",
         panel="z_np",
         ret_tag="Rret",
+        spec_field="raw_spectra",
         records=recs,
         formula_entries=[(10, ["C6H6O"], False), (20, [], True)],
         unresolved_qids=[20],
+        jobs=good_jobs,
+        donor_copy_audit=good_audit,
+        serve_cfg=serve_cfg,
     )
     good_cache = {
         "prep_receipt": good_receipt,
-        "jobs": [],
+        "jobs": good_jobs,
         "unresolved_formula_queries": 1,
         "unresolved_formula_qids": [20],
         "donor_copy_audit": good_audit,
     }
-    assert validate_prebuilt_arm_cache(good_cache, recs, regime="v4clean", panel="z_np", ret_tag="Rret")["format"]
+    assert validate_prebuilt_arm_cache(
+        good_cache, recs, regime="v4clean", panel="z_np", ret_tag="Rret",
+        spec_field="raw_spectra", fh_top2_map=fh_map, serve_cfg=serve_cfg,
+    )["format"]
 
     # 1. Legacy cache missing `prep_receipt` -> fail closed!
     with pytest.raises(ValueError, match="prep_receipt"):
-        validate_prebuilt_arm_cache({"jobs": []}, recs, regime="v4clean", panel="z_np", ret_tag="Rret")
+        validate_prebuilt_arm_cache({"jobs": []}, recs, regime="v4clean", panel="z_np", ret_tag="Rret", fh_top2_map=fh_map)
 
     # 2. Reordered query IDs -> ordered_qids_sha256 mismatch -> fail closed!
     with pytest.raises(ValueError, match="ordered_qids_sha256"):
-        validate_prebuilt_arm_cache(good_cache, [{"qid": 20}, {"qid": 10}], regime="v4clean", panel="z_np", ret_tag="Rret")
+        validate_prebuilt_arm_cache(good_cache, [recs[1], recs[0]], regime="v4clean", panel="z_np", ret_tag="Rret", fh_top2_map=fh_map)
 
     # 3. Missing `donor_copy_audit` or missing leak counter -> fail closed (NEVER default to 0)!
     bad_no_audit = dict(good_cache, donor_copy_audit=None)
     with pytest.raises(ValueError, match="donor_copy_audit"):
-        validate_prebuilt_arm_cache(bad_no_audit, recs, regime="v4clean", panel="z_np", ret_tag="Rret")
+        validate_prebuilt_arm_cache(bad_no_audit, recs, regime="v4clean", panel="z_np", ret_tag="Rret", fh_top2_map=fh_map)
 
     bad_partial_audit = dict(good_audit)
     del bad_partial_audit["truth_copy_source_leaks"]
     with pytest.raises(ValueError, match="truth_copy_source_leaks"):
-        validate_prebuilt_arm_cache(dict(good_cache, donor_copy_audit=bad_partial_audit), recs, regime="v4clean", panel="z_np", ret_tag="Rret")
+        validate_prebuilt_arm_cache(dict(good_cache, donor_copy_audit=bad_partial_audit), recs, regime="v4clean", panel="z_np", ret_tag="Rret", fh_top2_map=fh_map)
 
     # 4. Regime audit aggregation fails closed if ANY of the 4 pools is missing!
     partial_pools = {k: good_audit for k in REQUIRED_REGIME_AUDIT_POOLS[:-1]}
@@ -2082,7 +2096,7 @@ def test_retainer_p1_eval_v4_legacy_and_unaudited_cache_fail_closed() -> None:
 
     # 6. Timing probe missing prep_receipt -> fail closed!
     with pytest.raises(ValueError, match="prep_receipt"):
-        validate_timing_probe_cache({"probe_qids": [10], "probe_jobs": []}, regime="v4clean")
+        validate_timing_probe_cache({"probe_qids": [10], "probe_jobs": []}, recs, regime="v4clean", fh_top2_map=fh_map)
 
 
 def test_retainer_p1_gc_serve_and_eval_v4_unified_donor_planner_parity(tmp_path: Path) -> None:
@@ -2205,3 +2219,318 @@ def test_retainer_p1_gc_serve_and_eval_v4_unified_donor_planner_parity(tmp_path:
                 assert gd is None
             else:
                 assert gd is not None and all(np.array_equal(gd[i], ed[i]) for i in range(3))
+
+
+def test_retainer_r3_p1_raw_seed_mks_cannot_bypass_canonical_embargo() -> None:
+    """Retainer Round-3 P1-1: Raw InChIKey hints (`seed_mks`) MUST NEVER skip canonical tautomerization
+    (`metric_key`) during donor exclusion (acetone embargo rejects enol WITH or WITHOUT raw hint!), and
+    `v4clean` audit validation fails closed immediately on any embargo leak."""
+    from rdkit import Chem
+
+    from casmi.specworld.gc_serve import (
+        GraphCompletionServeConfig,
+        filter_gc_excluded_smiles,
+    )
+    from scripts.specworld.eval_graph_completion_v4 import (
+        _build_v4_jobs_worker,
+        validate_donor_copy_audit,
+    )
+
+    acetone = "CC(=O)C"
+    enol = "C=C(O)C"
+    acetone_mk = (metric_key(acetone) or "")[:14]
+    enol_mk = (metric_key(enol) or "")[:14]
+    enol_raw_ik = Chem.MolToInchiKey(Chem.MolFromSmiles(enol))[:14]
+    assert acetone_mk == enol_mk and enol_raw_ik != acetone_mk, (
+        f"Expected acetone/enol tautomer split: canonical={acetone_mk}, raw_enol={enol_raw_ik}"
+    )
+
+    forbid = {acetone_mk}
+    # 1. Without hints, with raw_key_map, AND even with legacy key_map -> enol MUST be rejected!
+    assert filter_gc_excluded_smiles([enol], forbid) == []
+    assert filter_gc_excluded_smiles([enol], forbid, raw_key_map={enol: enol_raw_ik}) == []
+    assert filter_gc_excluded_smiles([enol], forbid, key_map={enol: enol_raw_ik}) == []
+
+    # 2. `_build_v4_jobs_worker` passing W1 raw `seed_mks` MUST still reject enol under acetone embargo!
+    res = _build_v4_jobs_worker(
+        {
+            "qi": 0,
+            "f_menu": [("C3H6O", 1.0)],
+            "seed_smiles": [enol],
+            "seed_mks": [enol_raw_ik],
+            "has_db_incumbents": True,
+            "donor_forbid": forbid,
+            "cross_donors": [],
+            "serve_cfg": GraphCompletionServeConfig(),
+        }
+    )
+    assert all(j[6] == "empty_start" for j in res["jobs"]), (
+        f"Raw seed_mks bypassed acetone embargo and admitted enol donor: {res['admitted_meta']}"
+    )
+
+    # 3. `v4clean` audit validator MUST fail closed on any embargo leak!
+    leaked_audit = {
+        "n_queries_audited": 1,
+        "n_admitted_donor_jobs": 1,
+        "n_empty_start_jobs": 1,
+        "truth_copy_source_leaks": 0,
+        "truth_copy_full_subgraph_leaks": 0,
+        "embargo_leaks": 1,
+        "embargo_leaked_qids": [0],
+    }
+    with pytest.raises(ValueError, match="embargo leak"):
+        validate_donor_copy_audit(leaked_audit, expected_n_queries=1, fail_on_embargo_leak=True, context="v4clean/test")
+
+
+def test_retainer_r3_p1_prep_receipts_reject_formula_job_audit_and_retrieval_mismatches() -> None:
+    """Retainer Round-3 P1-2: Receipts MUST bind ordered `(qid, scan_ids)`, current guarded formulas,
+    planner config, exact serialized job payloads, and exact per-pool audit counts — rejecting the
+    `C2H6` receipt + `C3H8` donor job + zero-donor audit + `C4H10` runtime formula mismatch AND
+    positional retrieval joins."""
+    from casmi.specworld.gc_serve import GraphCompletionServeConfig
+    from scripts.specworld.eval_graph_completion_v4 import (
+        build_prep_receipt,
+        build_raw_retrieval_pool,
+        validate_prebuilt_arm_cache,
+        validate_raw_retrieval_pool,
+    )
+
+    serve_cfg = GraphCompletionServeConfig()
+    donor_c3 = (
+        np.array([6, 6, 6], dtype=np.int16),
+        np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]], dtype=np.int8),
+        np.zeros(3, dtype=np.int8),
+    )
+
+    # 1. Exact `C2H6` receipt + `C3H8` donor job + zero-donor audit + `C4H10` current formula -> ALL fail closed!
+    recs_c2 = [{"qid": 1, "raw_spectra": [11], "blind_formula": "C2H6", "seed_smiles": ["CC"]}]
+    fh_c2 = {1: [("C2H6", 1.0)]}
+    fh_c4 = {1: [("C4H10", 1.0)]}
+    zero_audit = {
+        "n_queries_audited": 1,
+        "n_admitted_donor_jobs": 0,
+        "n_empty_start_jobs": 0,
+        "truth_copy_source_leaks": 0,
+        "truth_copy_full_subgraph_leaks": 0,
+        "embargo_leaks": 0,
+    }
+    bad_jobs_c3 = [(0, 0, 24, "C3H8", donor_c3, 8, "donor_partial_same")]
+    rec_c2_signed = build_prep_receipt(
+        regime="v4clean",
+        panel="z_np",
+        ret_tag="Rret",
+        spec_field="raw_spectra",
+        records=recs_c2,
+        formula_entries=[(1, ["C2H6"], False)],
+        unresolved_qids=[],
+        jobs=bad_jobs_c3,
+        donor_copy_audit=zero_audit,
+        serve_cfg=serve_cfg,
+    )
+    bad_cache = {
+        "prep_receipt": rec_c2_signed,
+        "jobs": bad_jobs_c3,
+        "unresolved_formula_queries": 0,
+        "unresolved_formula_qids": [],
+        "donor_copy_audit": zero_audit,
+    }
+    # Fails when current formula is C4H10 (formula_provenance_sha256 mismatch)
+    with pytest.raises(ValueError, match="formula_provenance_sha256"):
+        validate_prebuilt_arm_cache(
+            bad_cache, recs_c2, regime="v4clean", panel="z_np", ret_tag="Rret",
+            spec_field="raw_spectra", fh_top2_map=fh_c4, serve_cfg=serve_cfg,
+        )
+    # Fails EVEN when current formula matches C2H6 (C3H8 job != C2H6 guarded formula!)
+    with pytest.raises(ValueError, match="Job formula mismatch"):
+        validate_prebuilt_arm_cache(
+            bad_cache, recs_c2, regime="v4clean", panel="z_np", ret_tag="Rret",
+            spec_field="raw_spectra", fh_top2_map=fh_c2, serve_cfg=serve_cfg,
+        )
+
+    # Even with matching formula C3H8, donor job + zero-donor audit MUST fail closed!
+    recs_c3 = [{"qid": 1, "raw_spectra": [11], "blind_formula": "C3H8", "seed_smiles": ["CCC"]}]
+    fh_c3 = {1: [("C3H8", 1.0)]}
+    rec_c3_zero_audit = build_prep_receipt(
+        regime="v4clean",
+        panel="z_np",
+        ret_tag="Rret",
+        spec_field="raw_spectra",
+        records=recs_c3,
+        formula_entries=[(1, ["C3H8"], False)],
+        unresolved_qids=[],
+        jobs=bad_jobs_c3,
+        donor_copy_audit=zero_audit,
+        serve_cfg=serve_cfg,
+    )
+    with pytest.raises(ValueError, match="donor job count mismatch"):
+        validate_prebuilt_arm_cache(
+            {
+                "prep_receipt": rec_c3_zero_audit,
+                "jobs": bad_jobs_c3,
+                "unresolved_formula_queries": 0,
+                "unresolved_formula_qids": [],
+                "donor_copy_audit": zero_audit,
+            },
+            recs_c3,
+            regime="v4clean",
+            panel="z_np",
+            ret_tag="Rret",
+            spec_field="raw_spectra",
+            fh_top2_map=fh_c3,
+            serve_cfg=serve_cfg,
+        )
+
+    # Valid cache passes, then fails on scan-id change, planner cap change, or tampered donor graph!
+    one_audit = dict(zero_audit, n_admitted_donor_jobs=1)
+    good_rec = build_prep_receipt(
+        regime="v4clean",
+        panel="z_np",
+        ret_tag="Rret",
+        spec_field="raw_spectra",
+        records=recs_c3,
+        formula_entries=[(1, ["C3H8"], False)],
+        unresolved_qids=[],
+        jobs=bad_jobs_c3,
+        donor_copy_audit=one_audit,
+        serve_cfg=serve_cfg,
+    )
+    good_cache = {
+        "prep_receipt": good_rec,
+        "jobs": bad_jobs_c3,
+        "unresolved_formula_queries": 0,
+        "unresolved_formula_qids": [],
+        "donor_copy_audit": one_audit,
+    }
+    assert validate_prebuilt_arm_cache(
+        good_cache, recs_c3, regime="v4clean", panel="z_np", ret_tag="Rret",
+        spec_field="raw_spectra", fh_top2_map=fh_c3, serve_cfg=serve_cfg,
+    )
+    # Scan identity change -> fail closed!
+    recs_c3_diff_scan = [{"qid": 1, "raw_spectra": [99], "blind_formula": "C3H8", "seed_smiles": ["CCC"]}]
+    with pytest.raises(ValueError, match="panel_scan_identity_sha256"):
+        validate_prebuilt_arm_cache(
+            good_cache, recs_c3_diff_scan, regime="v4clean", panel="z_np", ret_tag="Rret",
+            spec_field="raw_spectra", fh_top2_map=fh_c3, serve_cfg=serve_cfg,
+        )
+    # Planner cap change (`k_per_query=32` vs `24`) -> fail closed!
+    with pytest.raises(ValueError, match="planner_config_sha256"):
+        validate_prebuilt_arm_cache(
+            good_cache, recs_c3, regime="v4clean", panel="z_np", ret_tag="Rret",
+            spec_field="raw_spectra", fh_top2_map=fh_c3,
+            serve_cfg=GraphCompletionServeConfig(k_per_query=32),
+        )
+    # Swapped donor graph payload of identical shape -> jobs_payload_sha256 fails closed!
+    donor_c3_alt = (
+        np.array([6, 6, 6], dtype=np.int16),
+        np.array([[0, 1, 1], [1, 0, 1], [1, 1, 0]], dtype=np.int8),
+        np.zeros(3, dtype=np.int8),
+    )
+    with pytest.raises(ValueError, match="jobs_payload_sha256"):
+        validate_prebuilt_arm_cache(
+            dict(good_cache, jobs=[(0, 0, 24, "C3H8", donor_c3_alt, 8, "donor_partial_same")]),
+            recs_c3, regime="v4clean", panel="z_np", ret_tag="Rret",
+            spec_field="raw_spectra", fh_top2_map=fh_c3, serve_cfg=serve_cfg,
+        )
+
+    # 2. Positional retrieval list vs keyed receipted retrieval pool!
+    recs_pair = [
+        {"qid": 10, "raw_spectra": [101]},
+        {"qid": 20, "raw_spectra": [202]},
+    ]
+    # Bare positional list MUST fail closed!
+    with pytest.raises(ValueError, match="positional retrieval pool"):
+        validate_raw_retrieval_pool(
+            [[("CCC", 0.8, "lib")], [("CCCC", 0.8, "lib")]],
+            recs_pair, regime="v4clean", panel="z_np", ret_tag="Rret", spec_field="raw_spectra",
+        )
+    pool = build_raw_retrieval_pool(
+        recs_pair, [[("CCC", 0.8, "lib")], [("CCCC", 0.8, "lib")]],
+        regime="v4clean", panel="z_np", ret_tag="Rret", spec_field="raw_spectra",
+    )
+    by_qid = validate_raw_retrieval_pool(
+        pool, recs_pair, regime="v4clean", panel="z_np", ret_tag="Rret", spec_field="raw_spectra",
+    )
+    assert by_qid[10] == [("CCC", 0.8, "lib")] and by_qid[20] == [("CCCC", 0.8, "lib")]
+    # Reordered panel OR altered scan IDs -> fail closed!
+    with pytest.raises(ValueError, match="ordered_qids_sha256"):
+        validate_raw_retrieval_pool(
+            pool, [recs_pair[1], recs_pair[0]],
+            regime="v4clean", panel="z_np", ret_tag="Rret", spec_field="raw_spectra",
+        )
+    with pytest.raises(ValueError, match="panel_scan_identity_sha256"):
+        validate_raw_retrieval_pool(
+            pool, [{"qid": 10, "raw_spectra": [999]}, {"qid": 20, "raw_spectra": [202]}],
+            regime="v4clean", panel="z_np", ret_tag="Rret", spec_field="raw_spectra",
+        )
+
+
+def test_retainer_r3_p1_eval_v4_matches_live_cap_quotas_policy_and_fp16_dtype() -> None:
+    """Retainer Round-3 P1-3: `eval_graph_completion_v4.py` MUST match live `gc_serve.py` in per-query
+    DB-incumbent cap (`24` -> `[16, 8]` with DB incumbents; `32` -> `[21, 11]` when empty DB),
+    checkpoint-resolved v4 policy, and default `torch.float16` autocast dtype."""
+    import argparse
+    import inspect
+
+    from casmi.specworld.gc_serve import (
+        GraphCompletionServeConfig,
+        plan_gc_query_jobs,
+        resolve_gc_amp_dtype,
+        resolve_gc_query_cap,
+        resolve_gc_serve_policy,
+    )
+    from scripts.specworld.eval_graph_completion_v4 import (
+        _build_v4_jobs_worker,
+        _decode_v4_arm,
+        _run_real_capped_autocast_fp16_timing_probe,
+        build_eval_serve_config,
+    )
+
+    live_cfg = GraphCompletionServeConfig()
+    eval_cfg = build_eval_serve_config(argparse.Namespace())
+    assert eval_cfg.k_per_query == live_cfg.k_per_query == 24
+    assert eval_cfg.k_empty_db == live_cfg.k_empty_db == 32
+    assert eval_cfg.draws_empty == live_cfg.draws_empty == 16
+    assert eval_cfg.cfg_scales is None and eval_cfg.allow_core_rewrite is None
+
+    # Checkpoint policy resolution matches live serving (`split (0.5, 0.0)`, `allow_core_rewrite=True`)
+    pol_live = resolve_gc_serve_policy({"curriculum": "v4"}, live_cfg)
+    pol_eval = resolve_gc_serve_policy({"curriculum": "v4"}, eval_cfg)
+    assert pol_eval == pol_live and pol_eval.cfg_scales == (0.5, 0.0) and pol_eval.allow_core_rewrite is True
+
+    # Default autocast dtype matches live `gc_serve` (`torch.float16`) in BOTH decode and timing probe!
+    assert resolve_gc_amp_dtype(force_fp16=True) == torch.float16
+    assert inspect.signature(_decode_v4_arm).parameters["amp_dtype"].default == torch.float16
+    assert inspect.signature(_run_real_capped_autocast_fp16_timing_probe).parameters["amp_dtype"].default == torch.float16
+
+    # Exact cap & quota parity: DB incumbents -> cap 24 -> [16, 8]; empty DB -> cap 32 -> [21, 11]!
+    f_menu = [("C15H10O7", 0.72), ("C15H12O7", 0.28)]
+    morin = "O=c1c(O)c(-c2ccc(O)cc2O)oc2cc(O)cc(O)c12"
+    kaempferol = "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12"
+
+    for has_inc, exp_cap, exp_quotas in ((True, 24, [16, 8]), (False, 32, [21, 11])):
+        assert resolve_gc_query_cap(has_db_incumbents=has_inc, cfg=live_cfg) == exp_cap
+        seeds = [morin] if has_inc else []
+        _fm_s, qts_s, jobs_s = plan_gc_query_jobs(
+            f_menu=f_menu,
+            seed_smiles=seeds,
+            cross_donors=[(kaempferol, 0.72, "lib")],
+            donor_policy="v4",
+            has_db_incumbents=has_inc,
+            cfg=live_cfg,
+        )
+        res_e = _build_v4_jobs_worker(
+            {
+                "qi": 0,
+                "f_menu": f_menu,
+                "seed_smiles": seeds,
+                "seed_mks": [],
+                "has_db_incumbents": has_inc,
+                "donor_forbid": set(),
+                "cross_donors": [(kaempferol, 0.72, "lib")],
+                "serve_cfg": eval_cfg,
+            }
+        )
+        assert qts_s == exp_quotas and res_e["quotas"] == exp_quotas
+        assert [(j.fi, j.quota, j.formula, j.n_draws, j.provenance) for j in jobs_s] == [
+            (ej[1], ej[2], ej[3], ej[5], ej[6]) for ej in res_e["jobs"]
+        ]
