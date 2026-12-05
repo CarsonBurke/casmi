@@ -80,15 +80,42 @@ C1_CORPUS_REQUIRED_RELPATHS: tuple[str, ...] = (
 )
 C1_CORPUS_ALLOWLIST: frozenset[str] = frozenset(C1_CORPUS_REQUIRED_RELPATHS)
 
-# Authoritative on-disk SHA-256 of `data/library_open_v2/structures.parquet` and `spectra_store/meta.parquet`
+# Authoritative on-disk SHA-256 digests & byte sizes of `data/library_open_v2/`
+# (`structures.parquet` + all 6 files in `spectra_store/`).
 LIBRARY_OPEN_V2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
 LIBRARY_OPEN_V2_SPECTRA_META_SHA256 = "8bec3d6eac5f5ec668704ca444650f800c0a04df7717e2a5ca5cbd04e887e8cd"
+LIBRARY_OPEN_V2_SPECTRA_STORE_SHA256: dict[str, str] = {
+    "adducts.txt": "154a3879e57401fd0c7229edbfcfa232cbde5903c299003a767072d74b0eadb6",
+    "ce.npy": "fbbcc183156de9f03ef7c6b202fc84006d0870fdd83fc302295f72a44c39dc9c",
+    "intensity.npy": "d260f8886d7f9838af565334f9009cb5ef3b927308133f436fd6043af581863c",
+    "meta.parquet": LIBRARY_OPEN_V2_SPECTRA_META_SHA256,
+    "mz.npy": "289bc5c26ec12472099fe3d63c8ab16aa5264eacda83849509705181011da9ee",
+    "peak_off.npy": "eacda6520db334559b8abb94f54619ef511baa994e1fefdfaa31c2f741324073",
+}
+LIBRARY_OPEN_V2_SPECTRA_STORE_BYTES: dict[str, int] = {
+    "adducts.txt": 206,
+    "ce.npy": 61_913_240,
+    "intensity.npy": 1_177_850_448,
+    "meta.parquet": 21_885_447,
+    "mz.npy": 2_355_700_768,
+    "peak_off.npy": 20_637_840,
+}
 C1_PINNED_CORPUS_STRUCTURES_SHA256_BY_NAME: dict[str, str] = {
     "library_open_v2": LIBRARY_OPEN_V2_STRUCTURES_SHA256,
 }
 C1_PINNED_CORPUS_SPECTRA_META_SHA256_BY_NAME: dict[str, str] = {
     "library_open_v2": LIBRARY_OPEN_V2_SPECTRA_META_SHA256,
 }
+C1_PINNED_CORPUS_SPECTRA_STORE_SHA256_BY_NAME: dict[str, dict[str, str]] = {
+    "library_open_v2": LIBRARY_OPEN_V2_SPECTRA_STORE_SHA256,
+}
+C1_PINNED_CORPUS_SPECTRA_STORE_BYTES_BY_NAME: dict[str, dict[str, int]] = {
+    "library_open_v2": LIBRARY_OPEN_V2_SPECTRA_STORE_BYTES,
+}
+# Large binary peak arrays eligible for manifest-backed verification ONLY during commit-stub preflight
+# (`verify_payload_hashes=False` AND file size > 100 MiB) so slow Kaggle gcsfuse stays well under 60s.
+SPECTRUM_STORE_LARGE_PAYLOAD_FILES: frozenset[str] = frozenset({"mz.npy", "intensity.npy"})
+SPECTRUM_STORE_STUB_HASH_THRESHOLD_BYTES: int = 100 * 1024 * 1024
 
 # Exact runtime inference files loaded by `casmi.writer.specgen_v4.SpecEmbedDonorStore.__init__` / `.donor_keys`
 SPECGEN_DONOR_STORE_REQUIRED_FILES: tuple[str, ...] = (
@@ -689,6 +716,7 @@ class V14BundleIdentity:
     c1_pinned_corpus_structures_sha256: str | None
     pass2_enabled: bool
     c1_pinned_corpus_spectra_meta_sha256: str | None = None
+    c1_pinned_corpus_spectra_store_sha256: dict[str, str] | None = None
 
 
 def resolve_pinned_c1_corpus_name(
@@ -800,23 +828,129 @@ def resolve_pinned_c1_corpus_spectra_meta_sha256(
     )
 
 
+def _normalize_spectra_store_sha256_map(
+    raw_map: object,
+    *,
+    pinned_corpus_name: str | None = None,
+    context: str = "c1_corpus",
+    field_name: str = "c1_pinned_corpus_spectra_store_sha256",
+) -> dict[str, str]:
+    """Validate and normalize a complete 6-file `spectra_store/` SHA-256 pin mapping."""
+    if not isinstance(raw_map, Mapping):
+        raise ValueError(
+            f"{context}: {field_name} must be a mapping of all {len(SPECTRUM_STORE_REQUIRED_FILES)} "
+            f"SpectrumStore files, got {type(raw_map).__name__}"
+        )
+    req_set = set(SPECTRUM_STORE_REQUIRED_FILES)
+    raw_keys = set(raw_map.keys())
+    missing = sorted(req_set - raw_keys)
+    extra = sorted(raw_keys - req_set)
+    if missing or extra:
+        raise ValueError(
+            f"{context}: {field_name} must pin exact 6 SpectrumStore files "
+            f"(missing={missing}, unexpected={extra})"
+        )
+    norm: dict[str, str] = {}
+    for fname in sorted(SPECTRUM_STORE_REQUIRED_FILES):
+        val = raw_map.get(fname)
+        s = str(val).strip().lower() if val is not None else ""
+        if not is_hex64(s):
+            raise ValueError(f"{context}: invalid {field_name}[{fname!r}] SHA-256 {val!r}")
+        norm[fname] = s
+    if pinned_corpus_name is not None:
+        canonical = C1_PINNED_CORPUS_SPECTRA_STORE_SHA256_BY_NAME.get(str(pinned_corpus_name).strip())
+        if canonical is not None:
+            for fname in sorted(SPECTRUM_STORE_REQUIRED_FILES):
+                if norm[fname] != canonical[fname]:
+                    raise ValueError(
+                        f"{context}: {field_name}[{fname!r}]={norm[fname][:12]} disagrees with canonical "
+                        f"{pinned_corpus_name!r} digest {canonical[fname][:12]}"
+                    )
+    return norm
+
+
+def resolve_pinned_c1_corpus_spectra_store_sha256(
+    bundle_raw: Mapping[str, object] | None,
+    *,
+    c1_gate_exact_eligible: bool = False,
+    pinned_corpus_name: str | None = None,
+    context: str = "c1_corpus",
+) -> dict[str, str] | None:
+    """Resolve and validate the mandatory full 6-file `spectra_store/` SHA-256 manifest pin for a pinned C1 corpus.
+
+    For canonical `'library_open_v2'`, ALWAYS enforces all 6 digests in `LIBRARY_OPEN_V2_SPECTRA_STORE_SHA256`
+    (rejecting any bundle attempting to substitute any file digest under `'library_open_v2'`).
+    For any other explicit `c1_pinned_corpus`, requires an explicit valid 6-file
+    `c1_pinned_corpus_spectra_store_sha256` mapping in `displacement_policy`.
+    """
+    eff_name = (
+        pinned_corpus_name.strip()
+        if isinstance(pinned_corpus_name, str) and pinned_corpus_name.strip()
+        else resolve_pinned_c1_corpus_name(bundle_raw, c1_gate_exact_eligible=c1_gate_exact_eligible)
+    )
+    if eff_name is None:
+        return None
+    disp_obj = (bundle_raw or {}).get("displacement_policy")
+    disp = disp_obj if isinstance(disp_obj, Mapping) else {}
+    raw_store = disp.get("c1_pinned_corpus_spectra_store_sha256")
+    canonical = C1_PINNED_CORPUS_SPECTRA_STORE_SHA256_BY_NAME.get(eff_name)
+    if raw_store is not None:
+        norm = _normalize_spectra_store_sha256_map(
+            raw_store,
+            pinned_corpus_name=eff_name,
+            context=context,
+        )
+    elif canonical is not None:
+        norm = dict(canonical)
+    else:
+        raise ValueError(
+            f"{context}: pinned C1 corpus {eff_name!r} requires explicit 6-file "
+            "c1_pinned_corpus_spectra_store_sha256 content pin"
+        )
+    raw_meta = disp.get("c1_pinned_corpus_spectra_meta_sha256")
+    if raw_meta is not None and str(raw_meta).strip():
+        norm_meta = str(raw_meta).strip().lower()
+        if not is_hex64(norm_meta):
+            raise ValueError(
+                f"{context}: invalid c1_pinned_corpus_spectra_meta_sha256 {raw_meta!r} for pinned corpus {eff_name!r}"
+            )
+        if norm_meta != norm["meta.parquet"]:
+            raise ValueError(
+                f"{context}: c1_pinned_corpus_spectra_meta_sha256={norm_meta[:12]} disagrees with "
+                f"c1_pinned_corpus_spectra_store_sha256['meta.parquet']={norm['meta.parquet'][:12]}"
+            )
+    return norm
+
+
 def validate_c1_corpus_dir(
     path: str | Path,
     *,
     expected_structures_sha256: str | None = None,
     expected_spectra_meta_sha256: str | None = None,
+    expected_spectra_store_sha256: Mapping[str, str] | None = None,
     pinned_corpus_name: str | None = None,
+    verify_payload_hashes: bool = True,
+    release_manifest_files: Mapping[str, Mapping[str, object]] | None = None,
+    corpus_relpath_prefix: str | None = None,
+    large_payload_threshold_bytes: int = SPECTRUM_STORE_STUB_HASH_THRESHOLD_BYTES,
     context: str = "c1_corpus",
 ) -> str:
     """Verify `path` has complete `SpectrumStore` payload (`spectra_store/`) + aligned `structures.parquet`
-    matching any pinned SHA-256 digests (`structures.parquet` AND `spectra_store/meta.parquet`).
+    matching pinned SHA-256 digests (`structures.parquet` AND all 6 `spectra_store/` files).
 
     Checks:
       1. `spectra_store/` directory and non-empty `structures.parquet` exist and stay confined.
       2. Every exact file loaded by `casmi.spectra.SpectrumStore.__init__`
          (`mz.npy`, `intensity.npy`, `peak_off.npy`, `ce.npy`, `meta.parquet`, `adducts.txt`)
          exists, stays confined, and is non-empty.
-      3. Pinned `structures.parquet` AND `spectra_store/meta.parquet` SHA-256 digests match (when required).
+      3. Pinned `structures.parquet` AND all 6 `spectra_store/` SHA-256 digests match:
+         - When `verify_payload_hashes=True` (default; build, `run_v8_stage`, `serve_v8_on_v7fix`,
+           rerun entry & `localize_v8_assets`), hashes EVERY one of the 6 files on disk fail-closed.
+         - When `verify_payload_hashes=False` (commit-stub preflight ONLY), STILL hashes
+           `adducts.txt`, `meta.parquet`, `peak_off.npy`, `ce.npy` (and any `mz.npy`/`intensity.npy`
+           <= `large_payload_threshold_bytes`, default 100 MiB) on disk, AND for >100 MiB
+           `mz.npy`/`intensity.npy` requires `casmi-release.json` manifest to carry the EXACT pinned
+           SHA-256 digest + exact on-disk byte size (failing closed on any mismatch or missing manifest).
       4. `adducts.txt` has at least one non-empty adduct, NumPy `.npy` headers & shapes/endpoints
          are self-consistent (`len(mz) == len(intensity)`, `peak_off[0] == 0`, `peak_off[-1] == len(mz)`,
          `len(peak_off) == n_scans + 1 >= 2`, `ce.shape[0] == n_scans`), and both Parquet files carry
@@ -851,9 +985,14 @@ def validate_c1_corpus_dir(
             f"{context}: C1 corpus {p}/spectra_store missing required SpectrumStore file(s): {missing_store}"
         )
 
+    eff_pinned = (
+        str(pinned_corpus_name).strip()
+        if pinned_corpus_name is not None and str(pinned_corpus_name).strip()
+        else None
+    )
     exp_sha = expected_structures_sha256
-    if exp_sha is None and pinned_corpus_name is not None:
-        exp_sha = C1_PINNED_CORPUS_STRUCTURES_SHA256_BY_NAME.get(str(pinned_corpus_name).strip())
+    if exp_sha is None and eff_pinned is not None:
+        exp_sha = C1_PINNED_CORPUS_STRUCTURES_SHA256_BY_NAME.get(eff_pinned)
     obs_sha = _sha256_file_hex(structs_p)
     if exp_sha is not None:
         norm_exp = str(exp_sha).strip().lower()
@@ -865,22 +1004,98 @@ def validate_c1_corpus_dir(
                 f"{pinned_corpus_name!r} in {p} (got {obs_sha[:12]}, expected {norm_exp[:12]})"
             )
 
+    exp_store_sha: dict[str, str] | None = None
+    if expected_spectra_store_sha256 is not None:
+        exp_store_sha = _normalize_spectra_store_sha256_map(
+            expected_spectra_store_sha256,
+            pinned_corpus_name=eff_pinned,
+            context=context,
+            field_name="expected_spectra_store_sha256",
+        )
+    elif eff_pinned is not None and eff_pinned in C1_PINNED_CORPUS_SPECTRA_STORE_SHA256_BY_NAME:
+        exp_store_sha = dict(C1_PINNED_CORPUS_SPECTRA_STORE_SHA256_BY_NAME[eff_pinned])
+
     meta_p = spectra_dir / "meta.parquet"
     exp_meta_sha = expected_spectra_meta_sha256
-    if exp_meta_sha is None and pinned_corpus_name is not None:
-        exp_meta_sha = C1_PINNED_CORPUS_SPECTRA_META_SHA256_BY_NAME.get(str(pinned_corpus_name).strip())
+    if exp_meta_sha is None and eff_pinned is not None:
+        exp_meta_sha = C1_PINNED_CORPUS_SPECTRA_META_SHA256_BY_NAME.get(eff_pinned)
     if exp_meta_sha is not None:
         norm_exp_meta = str(exp_meta_sha).strip().lower()
         if not is_hex64(norm_exp_meta):
             raise ValueError(
                 f"{context}: invalid expected C1 corpus spectra_store/meta.parquet SHA-256 {exp_meta_sha!r}"
             )
-        obs_meta_sha = _sha256_file_hex(meta_p)
-        if obs_meta_sha != norm_exp_meta:
+        if exp_store_sha is not None and norm_exp_meta != exp_store_sha["meta.parquet"]:
             raise ValueError(
-                f"{context}: C1 corpus spectra_store/meta.parquet SHA-256 mismatch for pinned corpus "
-                f"{pinned_corpus_name!r} in {p} (got {obs_meta_sha[:12]}, expected {norm_exp_meta[:12]})"
+                f"{context}: expected_spectra_meta_sha256={norm_exp_meta[:12]} disagrees with "
+                f"expected_spectra_store_sha256['meta.parquet']={exp_store_sha['meta.parquet'][:12]}"
             )
+        if exp_store_sha is None:
+            obs_meta_sha = _sha256_file_hex(meta_p)
+            if obs_meta_sha != norm_exp_meta:
+                raise ValueError(
+                    f"{context}: C1 corpus spectra_store/meta.parquet SHA-256 mismatch for pinned corpus "
+                    f"{pinned_corpus_name!r} in {p} (got {obs_meta_sha[:12]}, expected {norm_exp_meta[:12]})"
+                )
+
+    canonical_bytes = (
+        C1_PINNED_CORPUS_SPECTRA_STORE_BYTES_BY_NAME.get(eff_pinned)
+        if eff_pinned is not None
+        else None
+    )
+    rel_prefix = (corpus_relpath_prefix or "").strip().strip("/")
+    if exp_store_sha is not None:
+        for fname in sorted(SPECTRUM_STORE_REQUIRED_FILES):
+            fp = spectra_dir / fname
+            exp_f_sha = exp_store_sha[fname]
+            obs_sz = fp.stat().st_size
+            if canonical_bytes is not None and obs_sz != canonical_bytes[fname]:
+                raise ValueError(
+                    f"{context}: C1 corpus spectra_store/{fname} byte size mismatch for pinned corpus "
+                    f"{pinned_corpus_name!r} in {p} (got {obs_sz}, expected {canonical_bytes[fname]})"
+                )
+            manifest_rel = f"{rel_prefix}/spectra_store/{fname}" if rel_prefix else f"spectra_store/{fname}"
+            if release_manifest_files is not None:
+                m_entry = release_manifest_files.get(manifest_rel)
+                if (
+                    not isinstance(m_entry, Mapping)
+                    or "bytes" not in m_entry
+                    or not is_hex64(m_entry.get("sha256"))
+                ):
+                    raise ValueError(
+                        f"{context}: casmi-release.json missing valid bytes/sha256 entry for {manifest_rel!r}"
+                    )
+                m_sha = str(m_entry["sha256"]).strip().lower()
+                m_bytes = int(m_entry["bytes"])
+                if m_sha != exp_f_sha:
+                    raise ValueError(
+                        f"{context}: C1 corpus spectra_store/{fname} SHA-256 mismatch in casmi-release.json "
+                        f"for pinned corpus {pinned_corpus_name!r} ({manifest_rel!r}: got {m_sha[:12]}, "
+                        f"expected {exp_f_sha[:12]})"
+                    )
+                if m_bytes != obs_sz:
+                    raise ValueError(
+                        f"{context}: casmi-release.json byte size for {manifest_rel!r} ({m_bytes}) "
+                        f"!= on-disk size ({obs_sz})"
+                    )
+            defer_large_hash = (
+                (not verify_payload_hashes)
+                and (fname in SPECTRUM_STORE_LARGE_PAYLOAD_FILES)
+                and (obs_sz > int(large_payload_threshold_bytes))
+            )
+            if defer_large_hash:
+                if release_manifest_files is None:
+                    raise ValueError(
+                        f"{context}: verify_payload_hashes=False for large spectra_store/{fname} "
+                        f"({obs_sz}B > {large_payload_threshold_bytes}B) requires casmi-release.json manifest"
+                    )
+                continue
+            obs_f_sha = _sha256_file_hex(fp)
+            if obs_f_sha != exp_f_sha:
+                raise ValueError(
+                    f"{context}: C1 corpus spectra_store/{fname} SHA-256 mismatch for pinned corpus "
+                    f"{pinned_corpus_name!r} in {p} (got {obs_f_sha[:12]}, expected {exp_f_sha[:12]})"
+                )
 
     adduct_lines = [ln.strip() for ln in (spectra_dir / "adducts.txt").read_text(encoding="utf-8").splitlines() if ln.strip()]
     if not adduct_lines:
@@ -963,6 +1178,16 @@ def validate_v14_bundle_identity(
         if c1_pinned is not None
         else None
     )
+    c1_pinned_store_sha = (
+        resolve_pinned_c1_corpus_spectra_store_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=c1_gate,
+            pinned_corpus_name=c1_pinned,
+            context=context,
+        )
+        if c1_pinned is not None
+        else None
+    )
 
     if require_v14:
         if not version or not version.startswith("v14"):
@@ -1029,6 +1254,23 @@ def validate_v14_bundle_identity(
                     f"{context}: casmi-v8-release.json c1_pinned_corpus_spectra_meta_sha256={norm_hdr_c1_meta[:12]} != "
                     f"expected {c1_pinned_meta_sha[:12]}"
                 )
+        hdr_c1_store_sha = v8_header.get("c1_pinned_corpus_spectra_store_sha256")
+        if hdr_c1_store_sha is not None:
+            norm_hdr_store = _normalize_spectra_store_sha256_map(
+                hdr_c1_store_sha,
+                pinned_corpus_name=c1_pinned,
+                context=f"{context}:casmi-v8-release.json",
+                field_name="c1_pinned_corpus_spectra_store_sha256",
+            )
+            if c1_pinned_store_sha is not None and norm_hdr_store != c1_pinned_store_sha:
+                diff = [
+                    f"{k}:{norm_hdr_store[k][:8]}!={c1_pinned_store_sha[k][:8]}"
+                    for k in sorted(SPECTRUM_STORE_REQUIRED_FILES)
+                    if norm_hdr_store[k] != c1_pinned_store_sha[k]
+                ]
+                raise ValueError(
+                    f"{context}: casmi-v8-release.json c1_pinned_corpus_spectra_store_sha256 mismatch: {diff}"
+                )
 
     return V14BundleIdentity(
         bundle_version=version,
@@ -1040,4 +1282,5 @@ def validate_v14_bundle_identity(
         c1_pinned_corpus_structures_sha256=c1_pinned_sha,
         pass2_enabled=pass2_enabled,
         c1_pinned_corpus_spectra_meta_sha256=c1_pinned_meta_sha,
+        c1_pinned_corpus_spectra_store_sha256=c1_pinned_store_sha,
     )

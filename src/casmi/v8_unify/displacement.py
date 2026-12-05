@@ -83,6 +83,7 @@ class Top25DisplacementConfig:
     c1_pinned_corpus: str | None = None
     c1_pinned_corpus_structures_sha256: str | None = None
     c1_pinned_corpus_spectra_meta_sha256: str | None = None
+    c1_pinned_corpus_spectra_store_sha256: dict[str, str] | None = None
 
     # --- Channel 2: Strictly RAG-free DB-only C3 Gate ---
     pass2_enabled: bool = True
@@ -125,7 +126,7 @@ class Top25DisplacementConfig:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Top25DisplacementConfig:
         valid = {
-            k: tuple(v) if isinstance(v, list) else v
+            k: tuple(v) if isinstance(v, list) else (dict(v) if isinstance(v, dict) else v)
             for k, v in d.items()
             if k in cls.__dataclass_fields__
         }

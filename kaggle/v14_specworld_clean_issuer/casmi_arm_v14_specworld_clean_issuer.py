@@ -317,7 +317,7 @@ def _assert_confined_path(
     cur = root_p
     for seg in rel_parts:
         cur = cur / seg
-        if cur.is_symlink():
+        if os.path.islink(cur):
             _check_forbidden_path_parts_local(Path(os.readlink(cur)), context=context, label="symlink-target")
             cur_res = cur.resolve(strict=False)
             _check_forbidden_path_parts_local(cur_res, context=context, label="symlink-resolved")
@@ -326,7 +326,7 @@ def _assert_confined_path(
                     f"{context}: symlink component escapes allowed root {root_res}: {cur} -> {cur_res}"
                 )
 
-    if raw_p.is_symlink():
+    if os.path.islink(raw_p):
         _check_forbidden_path_parts_local(Path(os.readlink(raw_p)), context=context, label="symlink-target")
     resolved = raw_p.resolve(strict=False)
     _check_forbidden_path_parts_local(resolved, context=context, label="resolved")
@@ -439,20 +439,66 @@ def stamp(what: str) -> None:
     print(f"[{time.monotonic() - START:7.0f}s] [{free:6.1f} GiB free] {what}", flush=True)
 
 
-def verify(root: Path, what: str = "release bundle", streamed: frozenset[str] = frozenset()) -> None:
+def _assert_confined_manifest_member(root: Path, rel: object, *, what: str) -> Path:
+    """Validate a manifest member relpath against forbidden-path policy, traversal, symlinks & root confinement BEFORE stat/open."""
+    if not isinstance(rel, str) or not rel.strip() or "\x00" in rel:
+        raise ValueError(f"{what}: invalid manifest path {rel!r}")
+    rel_p = Path(rel)
+    if rel_p.is_absolute() or rel.startswith(("/", "\\")) or ".." in rel_p.parts:
+        raise ValueError(f"{what}: unsafe manifest path {rel!r}")
+    _check_forbidden_path_parts_local(rel_p, context=what, label="manifest-logical")
+    dst_f = root / rel_p
+    _assert_confined_path(dst_f, allow_root=root, context=f"{what}:manifest:{rel}")
+    return dst_f
+
+
+def _walk_release_files(root: Path, *, what: str) -> set[str]:
+    """Walk `root` via scandir, rejecting forbidden paths & escaping symlinks BEFORE stat(), is_file(), or open()."""
     root_res = root.resolve(strict=False)
-    man_p = root / "casmi-release.json"
-    if not man_p.resolve(strict=False).is_relative_to(root_res):
-        raise ValueError(f"{what}: casmi-release.json escapes root {root_res}")
-    expected = json.loads(man_p.read_text())["files"]
     actual: set[str] = set()
-    for p in root.rglob("*"):
-        if p.is_symlink() and not p.resolve(strict=False).is_relative_to(root_res):
-            raise ValueError(f"{what}: symlink escapes release root {root_res}: {p}")
-        if p.is_file():
-            rel = p.relative_to(root).as_posix()
-            if rel not in {"casmi-release.json", "dataset-metadata.json"}:
-                actual.add(rel)
+    stack: list[Path] = [root]
+    while stack:
+        cur = stack.pop()
+        with os.scandir(cur) as it:
+            for entry in it:
+                ep = Path(entry.path)
+                _check_forbidden_path_parts_local(ep, context=what, label="walk-logical")
+                _check_forbidden_path_parts_local(ep.relative_to(root), context=what, label="walk-relative")
+                if entry.is_symlink():
+                    raw_link = Path(os.readlink(ep))
+                    _check_forbidden_path_parts_local(raw_link, context=what, label="walk-symlink-target")
+                    ep_res = ep.resolve(strict=False)
+                    _check_forbidden_path_parts_local(ep_res, context=what, label="walk-symlink-resolved")
+                    if not ep_res.is_relative_to(root_res):
+                        raise ValueError(f"{what}: symlink escapes release root {root_res}: {ep} -> {ep_res}")
+                    if ep.is_file():
+                        rel = ep.relative_to(root).as_posix()
+                        if rel not in {"casmi-release.json", "dataset-metadata.json"}:
+                            actual.add(rel)
+                elif entry.is_dir(follow_symlinks=False):
+                    stack.append(ep)
+                elif entry.is_file(follow_symlinks=False):
+                    rel = ep.relative_to(root).as_posix()
+                    if rel not in {"casmi-release.json", "dataset-metadata.json"}:
+                        actual.add(rel)
+    return actual
+
+
+def verify(root: Path, what: str = "release bundle", streamed: frozenset[str] = frozenset()) -> None:
+    _assert_confined_path(root, allow_root=root, context=f"{what}:root")
+    man_p = root / "casmi-release.json"
+    _assert_confined_path(man_p, allow_root=root, context=f"{what}:casmi-release.json")
+    expected_raw = json.loads(man_p.read_text())
+    expected = expected_raw.get("files") if isinstance(expected_raw, dict) else None
+    if not isinstance(expected, dict):
+        raise ValueError(f"{what}: casmi-release.json has missing or invalid 'files' mapping")
+
+    # Enforce forbidden-path, symlink, & root-confinement guards on EVERY manifest member BEFORE walk/stat/open!
+    validated_members: dict[str, Path] = {}
+    for name in expected:
+        validated_members[name] = _assert_confined_manifest_member(root, name, what=what)
+
+    actual = _walk_release_files(root, what=what)
     if actual != set(expected):
         raise ValueError(
             f"{what} mismatch: missing={sorted(set(expected) - actual)}, unexpected={sorted(actual - set(expected))}"
@@ -460,12 +506,7 @@ def verify(root: Path, what: str = "release bundle", streamed: frozenset[str] = 
     for name, receipt in expected.items():
         if name in streamed:
             continue
-        rel_p = Path(name)
-        if rel_p.is_absolute() or ".." in rel_p.parts:
-            raise ValueError(f"{what}: unsafe manifest path {name!r}")
-        dst_f = root / rel_p
-        if not dst_f.resolve(strict=False).is_relative_to(root_res):
-            raise ValueError(f"{what}: manifest path escapes release root {root_res}: {name!r}")
+        dst_f = validated_members[name]
         if "bytes" in receipt and dst_f.stat().st_size != int(receipt["bytes"]):
             raise ValueError(f"{what}: size mismatch for {name}: got {dst_f.stat().st_size}, expected {receipt['bytes']}")
         with dst_f.open("rb") as stream:
@@ -597,6 +638,7 @@ def validate_v14_release_bundle(
     v8_header: dict,
     *,
     v7_root: Path | None = None,
+    verify_c1_payload_hashes: bool = True,
     context: str = "v14",
 ):
     """Single shared v14 bundle identity, confinement, C1 SpectrumStore, bank, & embargo JSON check
@@ -674,21 +716,42 @@ def validate_v14_release_bundle(
         if pinned_c1 is not None
         else None
     )
+    pinned_c1_store_sha = (
+        contract.resolve_pinned_c1_corpus_spectra_store_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=bool(
+                v8_header.get("c1_gate_exact_eligible", False) or ident.c1_gate_exact_eligible
+            ),
+            pinned_corpus_name=pinned_c1,
+            context=f"{context}:c1_corpus_relpath",
+        )
+        if pinned_c1 is not None
+        else None
+    )
     if ident.c1_enabled and pinned_c1 is not None:
         if "c1_corpus_relpath" not in checked_paths:
             raise ValueError(
                 f"{context}: v14 C1 gating requires explicit c1_corpus_relpath for pinned corpus {pinned_c1!r}"
             )
+        c1_rel_norm = checked_paths["c1_corpus_relpath"].relative_to(v8_root).as_posix()
         contract.validate_c1_corpus_dir(
             checked_paths["c1_corpus_relpath"],
             expected_structures_sha256=pinned_c1_sha,
             expected_spectra_meta_sha256=pinned_c1_meta_sha,
+            expected_spectra_store_sha256=pinned_c1_store_sha,
             pinned_corpus_name=pinned_c1,
+            verify_payload_hashes=verify_c1_payload_hashes,
+            release_manifest_files=manifest_files,
+            corpus_relpath_prefix=c1_rel_norm,
             context=f"{context}:c1_corpus_relpath",
         )
     elif "c1_corpus_relpath" in checked_paths:
+        c1_rel_norm = checked_paths["c1_corpus_relpath"].relative_to(v8_root).as_posix()
         contract.validate_c1_corpus_dir(
             checked_paths["c1_corpus_relpath"],
+            verify_payload_hashes=verify_c1_payload_hashes,
+            release_manifest_files=manifest_files,
+            corpus_relpath_prefix=c1_rel_norm,
             context=f"{context}:c1_corpus_relpath",
         )
 
@@ -1328,40 +1391,33 @@ def _should_stub_hash_file(rel: str, obs_sz: int, max_hash_bytes: int) -> bool:
 
 
 def _stat_verify_manifest(root: Path, what: str, *, max_hash_bytes: int = STUB_SMALL_HASH_MAX_BYTES) -> int:
-    """Verify exact manifest membership, confinement, byte sizes, SHA-256 metadata, and control/entrypoint digests."""
-    root_res = root.resolve(strict=False)
+    """Verify exact manifest membership, forbidden-path & confinement guards, byte sizes, SHA-256 metadata, and control/entrypoint digests."""
+    ctx = f"commit_stub preflight: {what}"
+    _assert_confined_path(root, allow_root=root, context=f"{ctx}:root")
     manifest_p = root / "casmi-release.json"
-    if not manifest_p.resolve(strict=False).is_relative_to(root_res):
-        raise ValueError(f"commit_stub preflight: {what} casmi-release.json escapes root {root_res}")
+    _assert_confined_path(manifest_p, allow_root=root, context=f"{ctx}:casmi-release.json")
     if not manifest_p.is_file():
         raise FileNotFoundError(f"commit_stub preflight: {what} missing casmi-release.json under {root}")
     data = json.loads(manifest_p.read_text())
-    files = data.get("files")
+    files = data.get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict) or not files:
         raise ValueError(f"commit_stub preflight: {what} casmi-release.json has missing or empty 'files' mapping")
 
-    actual: set[str] = set()
-    for p in root.rglob("*"):
-        if p.is_symlink() and not p.resolve(strict=False).is_relative_to(root_res):
-            raise ValueError(f"commit_stub preflight: {what} symlink escapes release root {root_res}: {p}")
-        if p.is_file():
-            rel = p.relative_to(root).as_posix()
-            if rel not in {"casmi-release.json", "dataset-metadata.json"}:
-                actual.add(rel)
+    # Enforce forbidden-path, symlink, & root-confinement guards on EVERY manifest member BEFORE walk/stat/open!
+    validated_members: dict[str, Path] = {}
+    for rel in files:
+        validated_members[rel] = _assert_confined_manifest_member(root, rel, what=ctx)
+
+    actual = _walk_release_files(root, what=ctx)
     expected_keys = set(files.keys())
     missing = sorted(expected_keys - actual)
     unexpected = sorted(actual - expected_keys)
     size_bad: list[str] = []
     sha_bad: list[str] = []
     for rel, entry in files.items():
-        rel_p = Path(rel)
-        if rel_p.is_absolute() or ".." in rel_p.parts:
-            raise ValueError(f"commit_stub preflight: {what} contains unsafe manifest path {rel!r}")
         if rel in missing:
             continue
-        fp = root / rel_p
-        if not fp.resolve(strict=False).is_relative_to(root_res):
-            raise ValueError(f"commit_stub preflight: {what} manifest path escapes release root {root_res}: {rel!r}")
+        fp = validated_members[rel]
         if not isinstance(entry, dict) or "bytes" not in entry or not _is_hex64(entry.get("sha256")):
             size_bad.append(f"{rel} (missing bytes/sha256 metadata)")
             continue
@@ -1500,13 +1556,15 @@ def run_commit_stub_preflight(
             )
         bundles_checked[name] = True
 
-    for src_name, src_dir in (
-        ("overlay/src", raw_overlay / "src"),
-        ("writer/src", raw_writer / "src"),
-        ("v8-release/src", raw_v8 / "src"),
+    for src_name, src_root, src_dir in (
+        ("overlay/src", raw_overlay, raw_overlay / "src"),
+        ("writer/src", raw_writer, raw_writer / "src"),
+        ("v8-release/src", raw_v8, raw_v8 / "src"),
     ):
+        _assert_confined_path(src_dir, allow_root=src_root, context=f"commit_stub:{src_name}")
         if not src_dir.is_dir():
             raise FileNotFoundError(f"commit_stub preflight: missing required source tree {src_name} at {src_dir}")
+    _assert_confined_path(raw_assets / "wheels", allow_root=raw_assets, context="commit_stub:assets/wheels")
     if not any((raw_assets / "wheels").glob("*.whl")):
         raise FileNotFoundError(f"commit_stub preflight: missing offline wheels under {raw_assets / 'wheels'}")
 
@@ -1563,6 +1621,7 @@ def run_commit_stub_preflight(
         raw_v8,
         v8_header,
         v7_root=v7_root,
+        verify_c1_payload_hashes=False,
         context="commit_stub preflight",
     )
     eng_cols = list((bundle_raw.get("pure_physics") or {}).get("engine_cols") or [])
@@ -1945,7 +2004,12 @@ def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threadin
         try:
             header = json.loads(marker.read_text())
             root = marker.parent
+            _assert_confined_path(root, allow_root=root, context="mount_isomers:root")
+            _assert_confined_path(root / "casmi-release.json", allow_root=root, context="mount_isomers:casmi-release.json")
             receipts = json.loads((root / "casmi-release.json").read_text())["files"]
+            validated_isomer_srcs: dict[str, Path] = {}
+            for name in header["files"]:
+                validated_isomer_srcs[name] = _assert_confined_manifest_member(root, name, what="mount_isomers")
             need = sum(receipts[name]["bytes"] for name in header["files"])
             free = shutil.disk_usage(next(p for p in (tree, *tree.parents) if p.exists())).free
             if free < need + (16 << 30):
@@ -1955,7 +2019,11 @@ def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threadin
             staging.mkdir(parents=True)
             t0 = time.monotonic()
             for name in sorted(header["files"], key=lambda n: receipts[n]["bytes"]):
-                if copy_hashed(root / name, staging / name) != receipts[name]["sha256"]:
+                src_f = validated_isomer_srcs[name]
+                dst_f = staging / Path(name)
+                _assert_confined_path(dst_f, allow_root=staging, context=f"mount_isomers:dst:{name}")
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                if copy_hashed(src_f, dst_f) != receipts[name]["sha256"]:
                     raise ValueError(f"{name}: SHA256 mismatch")
             with (tree / header["database"]).open("rb") as db:
                 mounted = hashlib.file_digest(db, "sha256").hexdigest()
@@ -1983,14 +2051,18 @@ def install_runtime() -> None:
     pinned = runtime["packages"]
     if (site := runtime.get("site")) is not None:
         verify(manifest.parent, "torch runtime", streamed=frozenset({site}))
+        site_p = _assert_confined_manifest_member(manifest.parent, site, what="torch runtime")
         receipt = json.loads((manifest.parent / "casmi-release.json").read_text())["files"][site]
-        unpack(manifest.parent / site, receipt["sha256"], TREE / "site")
+        unpack(site_p, receipt["sha256"], TREE / "site")
         pth = Path(sysconfig.get_paths()["purelib"]) / SITE_PTH
         pth.write_text(f"import sys; sys.path.insert(0, {str(TREE / 'site')!r})\n")
         stamp(f"torch runtime unpacked: {site} into {TREE / 'site'}")
     else:
         verify(manifest.parent, "torch runtime")
-        wheels = [str(manifest.parent / "wheels" / name) for name in runtime["wheels"]]
+        wheels = [
+            str(_assert_confined_manifest_member(manifest.parent, f"wheels/{name}", what="torch runtime"))
+            for name in runtime["wheels"]
+        ]
         subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
         stamp(f"torch runtime installed: {len(wheels)} wheels")
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
@@ -2020,8 +2092,13 @@ def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Pat
     if (binding := header.get("entropy_reference")) is None:
         return
     reference = overlay / ENTROPY_REFERENCE
-    raw = (reference / "complete.json").read_bytes()
-    assets_manifest = (assets / "casmi-release.json").read_bytes()
+    _assert_confined_path(reference, allow_root=overlay, context="mount_entropy_reference:reference")
+    complete_p = reference / "complete.json"
+    _assert_confined_path(complete_p, allow_root=overlay, context="mount_entropy_reference:complete.json")
+    assets_man_p = assets / "casmi-release.json"
+    _assert_confined_path(assets_man_p, allow_root=assets, context="mount_entropy_reference:assets_manifest")
+    raw = complete_p.read_bytes()
+    assets_manifest = assets_man_p.read_bytes()
     if (
         hashlib.sha256(raw).hexdigest() != binding["receipt_sha256"]
         or hashlib.sha256(assets_manifest).hexdigest() != binding["assets_sha256"]
@@ -2032,6 +2109,7 @@ def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Pat
         if path.is_absolute() or ".." in path.parts:
             raise ValueError(f"entropy reference payload mismatch: {name}")
         mounted = reference / path
+        _assert_confined_path(mounted, allow_root=overlay, context=f"mount_entropy_reference:{name}")
         check_digest = path.name in {"usable.sha256", "information.json"}
         if mounted.stat().st_size != receipt["bytes"] or (
             check_digest and hashlib.sha256(mounted.read_bytes()).hexdigest() != receipt["sha256"]
@@ -2042,6 +2120,191 @@ def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Pat
         return
     index.parent.mkdir(parents=True, exist_ok=True)
     index.symlink_to(reference.resolve(), target_is_directory=True)
+
+
+def _plan_safe_copy_tree(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    allow_root: Path,
+    context: str,
+) -> tuple[list[Path], list[tuple[Path, Path]]]:
+    """Validate EVERY entry under `src_dir` against attachment confinement & forbidden-path policy BEFORE copying."""
+    _assert_confined_path(allow_root, allow_root=allow_root, context=f"{context}:allow_root")
+    _assert_confined_path(src_dir, allow_root=allow_root, context=f"{context}:src_dir")
+    if not src_dir.is_dir():
+        raise FileNotFoundError(f"{context}: missing source directory {src_dir}")
+
+    root_res = allow_root.resolve(strict=False)
+    dirs_to_create: list[Path] = [dst_dir]
+    files_to_copy: list[tuple[Path, Path]] = []
+    visited_dirs: set[Path] = {src_dir.resolve(strict=False)}
+    stack: list[Path] = [src_dir]
+
+    while stack:
+        cur = stack.pop()
+        with os.scandir(cur) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            ep = Path(entry.path)
+            rel = ep.relative_to(src_dir)
+            _check_forbidden_path_parts_local(ep, context=context, label="logical")
+            _check_forbidden_path_parts_local(rel, context=context, label="relative")
+            if entry.is_symlink():
+                raw_link = Path(os.readlink(ep))
+                _check_forbidden_path_parts_local(raw_link, context=context, label="symlink-target")
+                ep_res = ep.resolve(strict=False)
+                _check_forbidden_path_parts_local(ep_res, context=context, label="symlink-resolved")
+                if not ep_res.is_relative_to(root_res):
+                    raise ValueError(
+                        f"{context}: symlink escapes attachment root {root_res}: {ep} -> {ep_res}"
+                    )
+                _assert_confined_path(ep, allow_root=allow_root, context=f"{context}:{rel.as_posix()}")
+                if ep_res.is_dir():
+                    if ep_res in visited_dirs:
+                        raise ValueError(f"{context}: cyclic directory symlink inside {allow_root}: {ep} -> {ep_res}")
+                    visited_dirs.add(ep_res)
+                    dirs_to_create.append(dst_dir / rel)
+                    stack.append(ep)
+                elif ep_res.is_file():
+                    files_to_copy.append((ep, dst_dir / rel))
+                else:
+                    raise ValueError(f"{context}: broken or unsupported symlink inside {allow_root}: {ep} -> {ep_res}")
+            elif entry.is_dir(follow_symlinks=False):
+                ep_res = ep.resolve(strict=False)
+                visited_dirs.add(ep_res)
+                dirs_to_create.append(dst_dir / rel)
+                stack.append(ep)
+            elif entry.is_file(follow_symlinks=False):
+                files_to_copy.append((ep, dst_dir / rel))
+
+    return dirs_to_create, files_to_copy
+
+
+def _safe_copy_tree(src_dir: Path, dst_dir: Path, *, allow_root: Path, context: str) -> int:
+    """Two-pass confined directory copy: validates 100% of source entries BEFORE creating/copying anything."""
+    dirs_to_create, files_to_copy = _plan_safe_copy_tree(
+        src_dir, dst_dir, allow_root=allow_root, context=context
+    )
+    for d in dirs_to_create:
+        d.mkdir(parents=True, exist_ok=True)
+    for src_f, dst_f in files_to_copy:
+        dst_f.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_f, dst_f)
+    return len(files_to_copy)
+
+
+def _plan_safe_link_data_trees(assets: Path, overlay: Path, tree: Path) -> list[tuple[Path, Path]]:
+    """Validate EVERY entry under `assets/data` and `overlay/data` BEFORE creating ANY symlink in `tree`."""
+    _assert_confined_path(assets, allow_root=assets, context="rerun_payload:assets")
+    _assert_confined_path(overlay, allow_root=overlay, context="rerun_payload:overlay")
+
+    overlay_models = overlay / "data/models"
+    if os.path.islink(overlay_models) or overlay_models.exists():
+        _assert_confined_path(overlay_models, allow_root=overlay, context="rerun_payload:overlay:data/models")
+    own_models = overlay_models.exists()
+
+    links_to_create: list[tuple[Path, Path]] = []
+    for label, root in (("assets", assets), ("overlay", overlay)):
+        ctx = f"rerun_payload:{label}/data"
+        data_dir = root / "data"
+        if os.path.islink(data_dir) or data_dir.exists():
+            _assert_confined_path(data_dir, allow_root=root, context=ctx)
+        if not data_dir.is_dir():
+            continue
+        root_res = root.resolve(strict=False)
+        visited_dirs: set[Path] = {data_dir.resolve(strict=False)}
+        stack: list[Path] = [data_dir]
+        while stack:
+            cur = stack.pop()
+            with os.scandir(cur) as it:
+                entries = sorted(it, key=lambda e: e.name)
+            for entry in entries:
+                ep = Path(entry.path)
+                rel_from_root = ep.relative_to(root)
+                rel_from_data = ep.relative_to(data_dir)
+                # Enforce forbidden-path & confinement on EVERY entry BEFORE any `own_models` skip or symlink!
+                _check_forbidden_path_parts_local(ep, context=ctx, label="logical")
+                _check_forbidden_path_parts_local(rel_from_root, context=ctx, label="relative")
+                if entry.is_symlink():
+                    raw_link = Path(os.readlink(ep))
+                    _check_forbidden_path_parts_local(raw_link, context=ctx, label="symlink-target")
+                    ep_res = ep.resolve(strict=False)
+                    _check_forbidden_path_parts_local(ep_res, context=ctx, label="symlink-resolved")
+                    if not ep_res.is_relative_to(root_res):
+                        raise ValueError(
+                            f"{ctx}: symlink escapes attachment root {root_res}: {ep} -> {ep_res}"
+                        )
+                    _assert_confined_path(ep, allow_root=root, context=f"{ctx}:{rel_from_root.as_posix()}")
+                    if ep_res.is_dir():
+                        if ep_res in visited_dirs:
+                            raise ValueError(f"{ctx}: cyclic directory symlink inside {root}: {ep} -> {ep_res}")
+                        visited_dirs.add(ep_res)
+                        stack.append(ep)
+                    elif ep_res.is_file():
+                        if root == assets and own_models and "models" in rel_from_data.parts[:1]:
+                            continue
+                        links_to_create.append((ep, tree / rel_from_root))
+                    else:
+                        raise ValueError(f"{ctx}: broken or unsupported symlink inside {root}: {ep} -> {ep_res}")
+                elif entry.is_dir(follow_symlinks=False):
+                    visited_dirs.add(ep.resolve(strict=False))
+                    stack.append(ep)
+                elif entry.is_file(follow_symlinks=False):
+                    if root == assets and own_models and "models" in rel_from_data.parts[:1]:
+                        continue
+                    links_to_create.append((ep, tree / rel_from_root))
+    return links_to_create
+
+
+def _collect_confined_wheels(assets: Path) -> list[str]:
+    """Validate `assets/wheels` and every wheel entry against attachment confinement & forbidden-path policy."""
+    wheels_dir = assets / "wheels"
+    _assert_confined_path(wheels_dir, allow_root=assets, context="rerun_payload:assets/wheels")
+    if not wheels_dir.is_dir():
+        return []
+    wheels: list[str] = []
+    with os.scandir(wheels_dir) as it:
+        entries = sorted(it, key=lambda e: e.name)
+    for entry in entries:
+        ep = Path(entry.path)
+        _check_forbidden_path_parts_local(ep, context="rerun_payload:assets/wheels", label="logical")
+        if entry.is_symlink() or ep.suffix == ".whl":
+            _assert_confined_path(ep, allow_root=assets, context=f"rerun_payload:assets/wheels:{entry.name}")
+        if ep.suffix == ".whl" and ep.is_file():
+            wheels.append(str(ep))
+    return wheels
+
+
+def stage_rerun_payloads(assets: Path, overlay: Path, writer: Path, tree: Path) -> Path:
+    """Confined, atomic two-pass rerun payload transfer for overlay/src, assets+overlay data, and writer/src.
+
+    Validates 100% of source entries (logical path, raw symlink target, resolved target) against
+    each bundle's attachment root AND forbidden-path policy BEFORE copying or symlinking anything.
+    """
+    _assert_confined_path(assets, allow_root=assets, context="rerun_payload:assets")
+    _assert_confined_path(overlay, allow_root=overlay, context="rerun_payload:overlay")
+    _assert_confined_path(writer, allow_root=writer, context="rerun_payload:writer")
+
+    source = tree / "src-writer"
+    ov_dirs, ov_files = _plan_safe_copy_tree(
+        overlay / "src", tree / "src", allow_root=overlay, context="rerun_payload:overlay/src"
+    )
+    data_links = _plan_safe_link_data_trees(assets, overlay, tree)
+    wr_dirs, wr_files = _plan_safe_copy_tree(
+        writer / "src", source, allow_root=writer, context="rerun_payload:writer/src"
+    )
+
+    for d in (*ov_dirs, *wr_dirs):
+        d.mkdir(parents=True, exist_ok=True)
+    for src_f, dst_f in (*ov_files, *wr_files):
+        dst_f.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_f, dst_f)
+    for src_f, dst_f in data_links:
+        dst_f.parent.mkdir(parents=True, exist_ok=True)
+        dst_f.unlink(missing_ok=True)
+        dst_f.symlink_to(src_f)
+    return source
 
 
 def localize_v8_assets(
@@ -2099,7 +2362,7 @@ def localize_v8_assets(
             raise ValueError(f"package-v7 SHA256 mismatch after localize for {rel}")
         moved += dst.stat().st_size
 
-    # Validate confinement & manifest membership on v8_root BEFORE copytree (never follow escaping symlinks!)
+    # Validate confinement & manifest membership on v8_root BEFORE copying (never follow escaping/forbidden symlinks!)
     validate_v14_release_bundle(
         v8_root,
         hdr,
@@ -2108,7 +2371,7 @@ def localize_v8_assets(
     )
     v8_local = TREE / "input/v8-release"
     shutil.rmtree(v8_local, ignore_errors=True)
-    shutil.copytree(v8_root, v8_local)
+    _safe_copy_tree(v8_root, v8_local, allow_root=v8_root, context="localize_v8_assets:v8_root")
     # Re-verify shared v14 bundle identity + FormulaHead index + every required artifact after localization
     _loc_ident, bundle_raw = validate_v14_release_bundle(
         v8_local,
@@ -2684,24 +2947,13 @@ def main() -> None:
     )
     verify(writer, "writer release")
     header = json.loads((writer / "casmi-writer.json").read_text())
-    wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
+    wheels = _collect_confined_wheels(assets)
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
     install_runtime()
 
-    shutil.copytree(overlay / "src", TREE / "src")
-    own_models = (overlay / "data/models").exists()
-    for root in (assets, overlay):
-        for f in (root / "data").rglob("*"):
-            if not f.is_file() or (root == assets and own_models and "models" in f.relative_to(root / "data").parts[:1]):
-                continue
-            dst = TREE / f.relative_to(root)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.unlink(missing_ok=True)
-            dst.symlink_to(f)
+    source = stage_rerun_payloads(assets, overlay, writer, TREE)
     w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
     mode = w1_header["mode"]
-    source = TREE / "src-writer"
-    shutil.copytree(writer / "src", source)
     workers = int(os.environ.get("CASMI_WORKERS", min(len(os.sched_getaffinity(0)), 8)))
     compiler = writer / "compile_cache.py"
     work, keep = TREE / "writer/work", WORK / "writer"
