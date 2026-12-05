@@ -970,3 +970,107 @@ def test_p2_full_store_copy_quarantine_and_missing_packed_graph_coverage(tmp_pat
         c1_st, mat_slate, c1_mapped=None, gate_enabled=True, packed_dir=tmp_path / "nonexistent", require_graph_coverage=True
     )
     assert conf_no_dir == set()
+
+
+def test_r4_p1_2_raw_enol_exclusion_blocks_keto_owner_via_train_ik14s_in_c1_and_rag(tmp_path: Path) -> None:
+    """R4-P1-2: A raw enol exclusion key matching a reference owner's `train_ik14s` whose canonical
+    `key`/`metric_key` is the keto form excludes that owner in BOTH C1 pairing/scoring AND live RAG
+    (for both global `exclude_keys` and per-query `per_qid_exclude_keys`)."""
+    from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs
+
+    keto_key = "KETOKEYAAAAAAA"
+    enol_key = "ENOLKEYBBBBBBB"
+    ctrl_key = "CTRLKEYCCCCCCC"
+
+    qstore = _make_store(
+        tmp_path,
+        "q_enol",
+        [
+            {"mol_id": 1, "lib": "enveda-np-examples", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+             "mz": [139.055, 178.068, 301.107], "inten": [1.0, 0.8, 0.5]},
+            {"mol_id": 2, "lib": "enveda-np-examples", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+             "mz": [139.055, 178.068, 301.107], "inten": [0.9, 0.7, 0.6]},
+        ],
+    )
+    rstore = _make_store(
+        tmp_path,
+        "r_enol",
+        [
+            {"mol_id": 42, "lib": "gnps", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+             "mz": [139.055, 178.068, 301.107], "inten": [0.95, 0.85, 0.4]},
+            {"mol_id": 43, "lib": "massbank", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+             "mz": [145.060, 190.070, 301.107], "inten": [1.0, 0.75, 0.3]},
+        ],
+    )
+    ref_structs = pl.DataFrame(
+        {
+            "mol_id": [42, 43],
+            "key": [keto_key, ctrl_key],
+            "formula": ["C17H16O5", "C17H16O5"],
+            "train_ik14s": [[keto_key, enol_key], [ctrl_key]],
+        }
+    )
+    queries_df = pl.DataFrame({"qid": [1, 2], "spectra": [[0], [1]]})
+    # Candidate slate carries ONLY the canonical keto key (both metric_key and ik14 are KETOKEYAAAAAAA!)
+    cands = pl.DataFrame(
+        {
+            "qid": [1, 1, 2, 2],
+            "metric_key": [keto_key, ctrl_key, keto_key, ctrl_key],
+            "ik14": [keto_key, ctrl_key, keto_key, ctrl_key],
+        }
+    )
+
+    # 1a. Baseline (no exclusions): keto owner pairs for both qid=1 and qid=2
+    pairs_base, _ = build_live_c1_pairs(cands, queries_df, qstore, rstore, ref_structs, quarantine=False)
+    assert set(pairs_base.select("bag_id", "key").iter_rows()) == {
+        (1, keto_key), (1, ctrl_key), (2, keto_key), (2, ctrl_key),
+    }
+
+    # 1b. Global raw enol exclusion -> excludes keto owner for ALL queries in C1 pairing!
+    pairs_g, _ = build_live_c1_pairs(
+        cands, queries_df, qstore, rstore, ref_structs, quarantine=False, exclude_keys={enol_key}
+    )
+    assert set(pairs_g.select("bag_id", "key").iter_rows()) == {(1, ctrl_key), (2, ctrl_key)}
+
+    # 1c. Per-query raw enol exclusion on qid=1 ONLY -> excludes keto owner for qid=1 while keeping qid=2!
+    pairs_pq, _ = build_live_c1_pairs(
+        cands, queries_df, qstore, rstore, ref_structs, quarantine=False, per_qid_exclude_keys={1: {enol_key}}
+    )
+    assert set(pairs_pq.select("bag_id", "key").iter_rows()) == {(1, ctrl_key), (2, keto_key), (2, ctrl_key)}
+
+    # 1d. Direct `score_live_c1_pairs` also blocks raw enol via ref_structures.train_ik14s!
+    cfg = C1BagGraphConfig(d_model=32, n_heads=2, d_ff=64, p_max=8, dropout=0.0)
+    model = C1BagGraphMatcher(cfg).eval()
+    scored_g = score_live_c1_pairs(
+        pairs_base, qstore, rstore, model, torch.device("cpu"),
+        use_fp16=False, ref_structures=ref_structs, exclude_keys={enol_key},
+    )
+    assert keto_key not in set(scored_g["key"].to_list())
+    scored_pq = score_live_c1_pairs(
+        pairs_base, qstore, rstore, model, torch.device("cpu"),
+        use_fp16=False, ref_structures=ref_structs, per_qid_exclude_keys={1: {enol_key}},
+    )
+    assert (1, keto_key) not in set(scored_pq.select("bag_id", "key").iter_rows())
+    assert (2, keto_key) in set(scored_pq.select("bag_id", "key").iter_rows())
+
+    # 2. Live RAG `live_donors`: raw enol exclusion blocks keto owner via `train_ik14s` BEFORE donor ranking!
+    hits = pl.DataFrame(
+        {
+            "qid": [1, 1, 2, 2],
+            "mol_id": [42, 43, 42, 43],
+            "lib_row": [0, 1, 0, 1],
+            "sim": [0.95, 0.80, 0.95, 0.80],
+        }
+    )
+    owners_rag = ref_structs.rename({"key": "metric_key"})
+    don_g, rep_g = live_donors(
+        queries_df, queries_df, hits, qstore, rstore, owners_rag, quarantine=False, exclude_keys={enol_key}
+    )
+    assert rep_g["excluded_donor_rows"] == 2
+    assert set(don_g.select("bag_id", "key").iter_rows()) == {(1, ctrl_key), (2, ctrl_key)}
+
+    don_pq, rep_pq = live_donors(
+        queries_df, queries_df, hits, qstore, rstore, owners_rag, quarantine=False, per_qid_exclude_keys={1: {enol_key}}
+    )
+    assert rep_pq["excluded_donor_rows"] == 1
+    assert set(don_pq.select("bag_id", "key").iter_rows()) == {(1, ctrl_key), (2, keto_key), (2, ctrl_key)}

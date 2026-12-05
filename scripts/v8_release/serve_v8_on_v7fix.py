@@ -65,6 +65,8 @@ from casmi.v8_unify.pass2_clean import (  # noqa: E402
     save_ce_posteriors,
 )
 from casmi.v8_unify.release_contract import (  # noqa: E402
+    parse_exclude_keys_global_file,
+    parse_per_qid_exclude_keys_file,
     resolve_pinned_c1_corpus_name,
     resolve_pinned_c1_corpus_structures_sha256,
     validate_c1_corpus_dir,
@@ -96,18 +98,7 @@ def load_exclude_keys_global(path: Path | None) -> set[str] | None:
     if path is None:
         return None
     p = check_unsealed(path)
-    if not p.is_file():
-        raise FileNotFoundError(f"Missing global exclude keys file: {p}")
-    txt = p.read_text(encoding="utf-8").strip()
-    if not txt:
-        return set()
-    if p.suffix.lower() == ".json":
-        raw = json.loads(txt)
-        items = raw.get("keys", []) if isinstance(raw, dict) else raw
-        if not isinstance(items, list):
-            raise ValueError(f"Expected JSON list (or dict with 'keys') in {p}")
-        return {str(k).strip()[:14] for k in items if k and str(k).strip()}
-    return {line.strip()[:14] for line in txt.splitlines() if line.strip() and not line.strip().startswith("#")}
+    return set(parse_exclude_keys_global_file(p, context="serve_v8_on_v7fix:exclude_keys_global"))
 
 
 def load_per_qid_exclude_keys(path: Path | None) -> dict[int, set[str]] | None:
@@ -115,23 +106,8 @@ def load_per_qid_exclude_keys(path: Path | None) -> dict[int, set[str]] | None:
     if path is None:
         return None
     p = check_unsealed(path)
-    if not p.is_file():
-        raise FileNotFoundError(f"Missing per-qid exclude keys file: {p}")
-    raw = json.loads(p.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError(f"Expected JSON object mapping qid -> keys in {p}")
-    out: dict[int, set[str]] = {}
-    for q_k, v in raw.items():
-        qi = int(q_k)
-        if isinstance(v, str):
-            ks = {v.strip()[:14]} if v.strip() else set()
-        elif isinstance(v, (list, tuple, set)):
-            ks = {str(x).strip()[:14] for x in v if x and str(x).strip()}
-        else:
-            ks = set()
-        if ks:
-            out[qi] = ks
-    return out
+    parsed = parse_per_qid_exclude_keys_file(p, context="serve_v8_on_v7fix:per_qid_exclude_keys")
+    return {int(q): set(ks) for q, ks in parsed.items() if ks}
 
 
 def _serialize_pass2_artifacts(artifacts: LivePass2Artifacts) -> dict[str, object]:

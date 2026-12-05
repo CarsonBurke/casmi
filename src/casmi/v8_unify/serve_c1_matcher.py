@@ -45,6 +45,7 @@ from casmi.isoformer.c1_peakformer import (
 )
 from casmi.isoformer.c1_sidecar import C1CandidateStore
 from casmi.isoformer.library_copy import quarantine_donors
+from casmi.isoformer.library_live import expand_exclusions_via_structures
 from casmi.spectra import LIB_ALIASES, SpectrumStore
 from casmi.specworld.data import check_unsealed
 from casmi.v8_unify import assert_no_forbidden_features
@@ -221,11 +222,21 @@ def score_live_c1_pairs(
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> pl.DataFrame:
     """Score live `(bag_id, row, key, query_row, lib_row)` pairs with `C1BagGraphMatcher`, `C1PeakFormer`, or `C1NeuralMatcher`."""
+    eff_exclude_keys = exclude_keys
+    eff_per_qid_exclude = per_qid_exclude_keys
     if exclude_keys or per_qid_exclude_keys:
+        if ref_structures is not None:
+            exp_g, exp_pq, _, _ = expand_exclusions_via_structures(
+                ref_structures,
+                exclude_keys=exclude_keys,
+                per_qid_exclude_keys=per_qid_exclude_keys,
+            )
+            eff_exclude_keys = exp_g or None
+            eff_per_qid_exclude = exp_pq or None
         pairs, _ = _filter_pairs_by_exclusions(
             pairs,
-            exclude_keys=exclude_keys,
-            per_qid_exclude_keys=per_qid_exclude_keys,
+            exclude_keys=eff_exclude_keys,
+            per_qid_exclude_keys=eff_per_qid_exclude,
             id_col="bag_id",
             key_col="key",
         )
@@ -243,8 +254,8 @@ def score_live_c1_pairs(
             mol_cache_obj=mol_cache_obj,
             key_to_mol_row=key_to_mol_row,
             use_fp16=use_fp16,
-            exclude_keys=exclude_keys,
-            per_qid_exclude_keys=per_qid_exclude_keys,
+            exclude_keys=eff_exclude_keys,
+            per_qid_exclude_keys=eff_per_qid_exclude,
         )
     m_max = int(getattr(model.cfg, "m_max", DEFAULT_M_MAX))
     if isinstance(model, C1PeakFormer):
@@ -337,15 +348,25 @@ def build_live_c1_pairs(
     else:
         cand_key_col = "metric_key" if has_mk else "ik14"
         key_expr = pl.col(cand_key_col).cast(pl.String).alias("key")
+    # Expand raw global & per-query exclusions through reference owners' canonical keys & `train_ik14s`
+    # BEFORE candidate pre-filtering and C1 owner pairing so raw tautomer keys never leak!
+    exp_g_keys, exp_pq_keys, exp_g_mols, exp_pq_mols = expand_exclusions_via_structures(
+        ref_structures,
+        exclude_keys=exclude_keys,
+        per_qid_exclude_keys=per_qid_exclude_keys,
+    )
+    eff_g_excl = exp_g_keys or None
+    eff_pq_excl = exp_pq_keys or None
+
     # Pre-filter excluded candidates on BOTH metric_key and ik14 BEFORE pairing so tautomer aliases never slip through!
     cands_in = cands
     n_excluded_cands = 0
-    if exclude_keys or per_qid_exclude_keys:
+    if eff_g_excl or eff_pq_excl:
         if has_mk:
             cands_in, n_ex_mk = _filter_pairs_by_exclusions(
                 cands_in,
-                exclude_keys=exclude_keys,
-                per_qid_exclude_keys=per_qid_exclude_keys,
+                exclude_keys=eff_g_excl,
+                per_qid_exclude_keys=eff_pq_excl,
                 id_col=id_col,
                 key_col="metric_key",
             )
@@ -353,8 +374,8 @@ def build_live_c1_pairs(
         if has_ik and not cands_in.is_empty():
             cands_in, n_ex_ik = _filter_pairs_by_exclusions(
                 cands_in,
-                exclude_keys=exclude_keys,
-                per_qid_exclude_keys=per_qid_exclude_keys,
+                exclude_keys=eff_g_excl,
+                per_qid_exclude_keys=eff_pq_excl,
                 id_col=id_col,
                 key_col="ik14",
             )
@@ -371,11 +392,11 @@ def build_live_c1_pairs(
         .with_row_index("row")
         .with_columns(pl.col("row").cast(pl.Int64))
     )
-    if exclude_keys or per_qid_exclude_keys:
+    if eff_g_excl or eff_pq_excl:
         cand_keys, n_ex_key = _filter_pairs_by_exclusions(
             cand_keys,
-            exclude_keys=exclude_keys,
-            per_qid_exclude_keys=per_qid_exclude_keys,
+            exclude_keys=eff_g_excl,
+            per_qid_exclude_keys=eff_pq_excl,
             id_col="bag_id",
             key_col="key",
         )
@@ -395,15 +416,18 @@ def build_live_c1_pairs(
         .filter(pl.col("key").is_not_null() & (pl.col("key").str.len_bytes() == 14))
         .join(wanted_keys, on="key", how="semi")
     )
-    if exclude_keys:
-        g_excl = sorted({str(k).strip()[:14] for k in exclude_keys if k and str(k).strip()})
-        if g_excl:
-            ref_owners = ref_owners.filter(
-                ~pl.col("key").str.slice(0, 14).is_in(pl.Series(g_excl, dtype=pl.String).implode())
-            )
+    if exp_g_keys:
+        ref_owners = ref_owners.filter(
+            ~pl.col("key").str.slice(0, 14).is_in(pl.Series(sorted(exp_g_keys), dtype=pl.String).implode())
+        )
+    if exp_g_mols:
+        ref_owners = ref_owners.filter(
+            ~pl.col("mol_id").is_in(pl.Series(sorted(exp_g_mols), dtype=pl.Int64).implode())
+        )
     if ref_owners.is_empty():
         return pl.DataFrame(schema=empty_schema), {
             "n_cand_keys": cand_keys.height,
+            "n_excluded_cands": n_excluded_cands,
             "n_ref_scans": 0,
             "n_quarantined": 0,
             "n_pairs": 0,
@@ -428,6 +452,7 @@ def build_live_c1_pairs(
     else:
         ref_filt = ref_filt.with_columns(r_lib=pl.lit(None, dtype=pl.String))
     ref_df = ref_filt.select(
+        "mol_id",
         "key",
         "mode",
         pl.col("adduct").cast(pl.String).alias("r_adduct"),
@@ -496,6 +521,22 @@ def build_live_c1_pairs(
         matched = matched.filter(
             pl.col("q_lib").is_null() | pl.col("r_lib").is_null() | (pl.col("q_lib") != pl.col("r_lib"))
         )
+    if exp_pq_mols and not matched.is_empty():
+        pq_mol_rows = [(int(q), int(m)) for q, ms in exp_pq_mols.items() for m in ms]
+        if pq_mol_rows:
+            pq_mdf = pl.DataFrame(
+                pq_mol_rows,
+                schema={"__pq_bag": pl.Int64, "__pq_mid": pl.Int64},
+                orient="row",
+            ).unique()
+            matched = (
+                matched.with_columns(
+                    pl.col("bag_id").cast(pl.Int64).alias("__pq_bag"),
+                    pl.col("mol_id").cast(pl.Int64).alias("__pq_mid"),
+                )
+                .join(pq_mdf, on=["__pq_bag", "__pq_mid"], how="anti")
+                .drop("__pq_bag", "__pq_mid")
+            )
 
     pairs = matched.select("bag_id", "row", "key", "query_row", "lib_row").unique()
     n_quarantined = 0
@@ -1119,10 +1160,15 @@ def build_live_c1_store(
     assert_no_forbidden_features(mat_slate.columns, context="serve-c1-store-slate")
     t0 = time.monotonic()
     if precomputed_pairs is not None:
-        pairs, n_pre_excl = _filter_pairs_by_exclusions(
-            precomputed_pairs,
+        exp_g, exp_pq, _, _ = expand_exclusions_via_structures(
+            ref_structures,
             exclude_keys=exclude_keys,
             per_qid_exclude_keys=per_qid_exclude_keys,
+        )
+        pairs, n_pre_excl = _filter_pairs_by_exclusions(
+            precomputed_pairs,
+            exclude_keys=exp_g or None,
+            per_qid_exclude_keys=exp_pq or None,
             id_col="bag_id",
             key_col="key",
         )

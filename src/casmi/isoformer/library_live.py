@@ -31,6 +31,121 @@ def live_donor_width(binding: dict) -> int:
 PRECURSOR_DA = 0.02
 
 
+def expand_exclusions_via_structures(
+    structures: pl.DataFrame | None,
+    *,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
+) -> tuple[set[str], dict[int, set[str]], set[int], dict[int, set[int]]]:
+    """Expand raw global and per-query exclusion keys through reference owners' canonical keys & `train_ik14s`.
+
+    If ANY key belonging to a reference owner (canonical `metric_key`/`key`, `ik14`, or any entry
+    in `train_ik14s`) intersects the global or per-query exclusion set, that owner's canonical key
+    AND `mol_id` are added to the expanded exclusion masks so raw tautomer keys (e.g. an enol
+    `ik14` listed in `train_ik14s`) NEVER leak past canonical keto `metric_key` matching.
+    """
+    exp_g_keys: set[str] = {str(k).strip()[:14] for k in (exclude_keys or ()) if k and str(k).strip()}
+    exp_pq_keys: dict[int, set[str]] = {}
+    if per_qid_exclude_keys:
+        for q, ks in per_qid_exclude_keys.items():
+            norm = {str(k).strip()[:14] for k in ks if k and str(k).strip()}
+            if norm:
+                exp_pq_keys[int(q)] = norm
+    exp_g_mols: set[int] = set()
+    exp_pq_mols: dict[int, set[int]] = {}
+
+    all_raw: set[str] = set(exp_g_keys)
+    key_to_qids: dict[str, list[int]] = {}
+    for q, ks in exp_pq_keys.items():
+        all_raw.update(ks)
+        for k in ks:
+            key_to_qids.setdefault(k, []).append(q)
+
+    if structures is None or structures.is_empty() or not all_raw:
+        return exp_g_keys, exp_pq_keys, exp_g_mols, exp_pq_mols
+
+    cols = set(structures.columns)
+    canon_col = "metric_key" if "metric_key" in cols else ("key" if "key" in cols else None)
+    has_mol_id = "mol_id" in cols
+    has_ik14 = "ik14" in cols
+    has_train_ik14s = "train_ik14s" in cols
+    if canon_col is None and not has_mol_id:
+        return exp_g_keys, exp_pq_keys, exp_g_mols, exp_pq_mols
+
+    mid_expr = pl.col("mol_id").cast(pl.Int64).alias("__mid") if has_mol_id else pl.lit(None, dtype=pl.Int64).alias("__mid")
+    ck_expr = (
+        pl.col(canon_col).cast(pl.String).str.strip_chars().str.slice(0, 14).alias("__ck")
+        if canon_col is not None
+        else pl.lit(None, dtype=pl.String).alias("__ck")
+    )
+    raw_imploded = pl.Series(sorted(all_raw), dtype=pl.String).implode()
+
+    match_parts: list[pl.DataFrame] = []
+    if canon_col is not None:
+        part = (
+            structures.select(mid_expr, ck_expr)
+            .filter(pl.col("__ck").is_not_null() & pl.col("__ck").is_in(raw_imploded))
+            .with_columns(pl.col("__ck").alias("__ak"))
+        )
+        if not part.is_empty():
+            match_parts.append(part)
+    if has_ik14:
+        part = (
+            structures.select(
+                mid_expr,
+                ck_expr,
+                pl.col("ik14").cast(pl.String).str.strip_chars().str.slice(0, 14).alias("__ak"),
+            )
+            .filter(pl.col("__ak").is_not_null() & pl.col("__ak").is_in(raw_imploded))
+        )
+        if not part.is_empty():
+            match_parts.append(part)
+    if has_train_ik14s:
+        tik_dtype = structures.schema["train_ik14s"]
+        if isinstance(tik_dtype, pl.List):
+            part = (
+                structures.select(mid_expr, ck_expr, "train_ik14s")
+                .explode("train_ik14s", empty_as_null=False)
+                .filter(pl.col("train_ik14s").is_not_null())
+                .with_columns(
+                    pl.col("train_ik14s").cast(pl.String).str.strip_chars().str.slice(0, 14).alias("__ak")
+                )
+                .filter(pl.col("__ak").is_in(raw_imploded))
+                .select("__mid", "__ck", "__ak")
+            )
+        else:
+            part = (
+                structures.select(
+                    mid_expr,
+                    ck_expr,
+                    pl.col("train_ik14s").cast(pl.String).str.strip_chars().str.slice(0, 14).alias("__ak"),
+                )
+                .filter(pl.col("__ak").is_not_null() & pl.col("__ak").is_in(raw_imploded))
+            )
+        if not part.is_empty():
+            match_parts.append(part)
+
+    if not match_parts:
+        return exp_g_keys, exp_pq_keys, exp_g_mols, exp_pq_mols
+
+    matched = pl.concat(match_parts, how="vertical").unique()
+    for mid, ck, ak in matched.iter_rows():
+        if ak in exp_g_keys:
+            if ck:
+                exp_g_keys.add(str(ck))
+            if mid is not None:
+                exp_g_mols.add(int(mid))
+        qids = key_to_qids.get(str(ak))
+        if qids:
+            for q in qids:
+                if ck:
+                    exp_pq_keys.setdefault(q, set()).add(str(ck))
+                if mid is not None:
+                    exp_pq_mols.setdefault(q, set()).add(int(mid))
+
+    return exp_g_keys, exp_pq_keys, exp_g_mols, exp_pq_mols
+
+
 def _live_queries(rows: pl.DataFrame, query_store: SpectrumStore) -> pl.DataFrame:
     queries = rows.select(pl.col("qid").cast(pl.Int64), pl.col("spectra").cast(pl.List(pl.Int64)))
     scans = queries["spectra"].explode(empty_as_null=False)
@@ -117,45 +232,71 @@ def live_donors(
     raw_rows = candidate["lib_row"].to_numpy()
     valid = library.high_res[raw_rows] & (library.adduct_id[raw_rows] >= 0)
     valid &= np.isfinite(library.precursor_mz[raw_rows]) & (library.precursor_mz[raw_rows] > 0)
-    owners = structures.select(pl.col("mol_id").cast(pl.Int64), "formula", key="metric_key")
+    key_col = "metric_key" if "metric_key" in structures.columns else "key"
+    owners = structures.select(pl.col("mol_id").cast(pl.Int64), "formula", pl.col(key_col).alias("key"))
     eligible_donors = (
         candidate.filter(pl.Series(valid))
         .join(owners, on="mol_id", how="left", validate="m:1")
         .filter((pl.col("key").str.len_bytes() == 14) & (pl.col("formula").str.len_bytes() > 0))
     )
-    # Apply global + per-query donor exclusion masks strictly BEFORE RAG donor ranking & selection!
+    # Expand raw global + per-query exclusion sets through reference owners' canonical keys & `train_ik14s`,
+    # then filter strictly BEFORE RAG donor ranking & selection!
     n_excluded_donors = 0
-    if exclude_keys and not eligible_donors.is_empty():
-        g_excl = sorted({str(k).strip()[:14] for k in exclude_keys if k and str(k).strip()})
-        if g_excl:
+    if (exclude_keys or per_qid_exclude_keys) and not eligible_donors.is_empty():
+        exp_g_keys, exp_pq_keys, exp_g_mols, exp_pq_mols = expand_exclusions_via_structures(
+            structures,
+            exclude_keys=exclude_keys,
+            per_qid_exclude_keys=per_qid_exclude_keys,
+        )
+        if exp_g_keys or exp_g_mols:
             n_prev = eligible_donors.height
-            eligible_donors = eligible_donors.filter(
-                ~pl.col("key").str.slice(0, 14).is_in(pl.Series(g_excl, dtype=pl.String).implode())
-            )
-            n_excluded_donors += n_prev - eligible_donors.height
-    if per_qid_exclude_keys and not eligible_donors.is_empty():
-        pq_rows = [
-            (int(q), str(k).strip()[:14])
-            for q, ks in per_qid_exclude_keys.items()
-            for k in ks
-            if k and str(k).strip()
-        ]
-        if pq_rows:
-            pq_df = pl.DataFrame(
-                pq_rows,
-                schema={"__pq_qid": pl.Int64, "__pq_key": pl.String},
-                orient="row",
-            ).unique()
-            n_prev = eligible_donors.height
-            eligible_donors = (
-                eligible_donors.with_columns(
-                    pl.col("qid").cast(pl.Int64).alias("__pq_qid"),
-                    pl.col("key").str.slice(0, 14).alias("__pq_key"),
+            mask = pl.lit(True)
+            if exp_g_keys:
+                mask = mask & ~pl.col("key").str.slice(0, 14).is_in(
+                    pl.Series(sorted(exp_g_keys), dtype=pl.String).implode()
                 )
-                .join(pq_df, on=["__pq_qid", "__pq_key"], how="anti")
-                .drop("__pq_qid", "__pq_key")
-            )
+            if exp_g_mols:
+                mask = mask & ~pl.col("mol_id").cast(pl.Int64).is_in(
+                    pl.Series(sorted(exp_g_mols), dtype=pl.Int64).implode()
+                )
+            eligible_donors = eligible_donors.filter(mask)
             n_excluded_donors += n_prev - eligible_donors.height
+        if exp_pq_keys and not eligible_donors.is_empty():
+            pq_rows = [(int(q), k) for q, ks in exp_pq_keys.items() for k in ks if k]
+            if pq_rows:
+                pq_df = pl.DataFrame(
+                    pq_rows,
+                    schema={"__pq_qid": pl.Int64, "__pq_key": pl.String},
+                    orient="row",
+                ).unique()
+                n_prev = eligible_donors.height
+                eligible_donors = (
+                    eligible_donors.with_columns(
+                        pl.col("qid").cast(pl.Int64).alias("__pq_qid"),
+                        pl.col("key").str.slice(0, 14).alias("__pq_key"),
+                    )
+                    .join(pq_df, on=["__pq_qid", "__pq_key"], how="anti")
+                    .drop("__pq_qid", "__pq_key")
+                )
+                n_excluded_donors += n_prev - eligible_donors.height
+        if exp_pq_mols and not eligible_donors.is_empty():
+            pq_mol_rows = [(int(q), int(m)) for q, ms in exp_pq_mols.items() for m in ms]
+            if pq_mol_rows:
+                pq_mdf = pl.DataFrame(
+                    pq_mol_rows,
+                    schema={"__pq_qid": pl.Int64, "__pq_mid": pl.Int64},
+                    orient="row",
+                ).unique()
+                n_prev = eligible_donors.height
+                eligible_donors = (
+                    eligible_donors.with_columns(
+                        pl.col("qid").cast(pl.Int64).alias("__pq_qid"),
+                        pl.col("mol_id").cast(pl.Int64).alias("__pq_mid"),
+                    )
+                    .join(pq_mdf, on=["__pq_qid", "__pq_mid"], how="anti")
+                    .drop("__pq_qid", "__pq_mid")
+                )
+                n_excluded_donors += n_prev - eligible_donors.height
 
     ranked = (
         eligible_donors.sort("qid", "sim", "lib_row", descending=[False, True, False])
@@ -252,7 +393,12 @@ def build_live_library(
     query_store = SpectrumStore(query_path)
     reference_store = SpectrumStore(physical)
     structures_path = reference_root / "structures.parquet"
-    structures = pl.read_parquet(structures_path, columns=["mol_id", "smiles", "formula", "key"]).rename(
+    avail_s_cols = set(pl.scan_parquet(structures_path).collect_schema().names())
+    read_s_cols = ["mol_id", "smiles", "formula", "key"]
+    for extra_col in ("train_ik14s", "ik14"):
+        if extra_col in avail_s_cols:
+            read_s_cols.append(extra_col)
+    structures = pl.read_parquet(structures_path, columns=read_s_cols).rename(
         {"key": "metric_key"},
     )
     queries = pl.read_parquet(table / "queries.parquet", columns=["qid", "spectra"])
