@@ -29,7 +29,11 @@ import polars as pl
 
 from casmi import compile_cache, receipt
 from casmi.specworld.data import check_unsealed
-from casmi.v8_unify.release_contract import resolve_pinned_c1_corpus_name
+from casmi.v8_unify.release_contract import (
+    resolve_pinned_c1_corpus_name,
+    resolve_pinned_c1_corpus_structures_sha256,
+    validate_c1_corpus_dir,
+)
 from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack, select_top64_union
 
 
@@ -58,10 +62,18 @@ def resolve_c1_corpus_dir(
                 "refusing to silently substitute Stage-A --corpus-dir"
             )
         p = check_unsealed(c1_corpus_dir)
-        if not (p / "spectra_store").is_dir() or not (p / "structures.parquet").is_file():
-            raise FileNotFoundError(
-                f"Pinned C1 corpus {pinned!r} missing spectra_store or structures.parquet in {p}"
-            )
+        exp_sha = resolve_pinned_c1_corpus_structures_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=bool(c1_gate_exact_eligible),
+            pinned_corpus_name=pinned,
+            context="run_v8_stage:c1_corpus_dir",
+        )
+        validate_c1_corpus_dir(
+            p,
+            expected_structures_sha256=exp_sha,
+            pinned_corpus_name=pinned,
+            context="run_v8_stage:c1_corpus_dir",
+        )
         return p
     return c1_corpus_dir if c1_corpus_dir is not None else stage_a_corpus_dir
 
@@ -560,6 +572,10 @@ def main() -> None:
         "active_qids": active_qids_list,
         "slot_fill_queries": len(slot_fill_qids_list),
         "slot_fill_qids": slot_fill_qids_list,
+        "upstream_processed_qids": rec.get("upstream_processed_qids"),
+        "upstream_empty_qids": rec.get("upstream_empty_qids"),
+        "dropped_queries": rec.get("dropped_queries"),
+        "dropped_qids": rec.get("dropped_qids"),
         "processed_queries": rec.get("processed_queries"),
         "processed_qids": rec.get("processed_qids"),
         "nonempty_issued_queries": rec.get("nonempty_issued_queries"),

@@ -13,6 +13,7 @@ ZERO sealed H2, ZERO NIST, ZERO `pc_sids`.
 from __future__ import annotations
 
 import gc
+import math
 import tempfile
 import time
 from collections import defaultdict
@@ -161,6 +162,12 @@ DEFAULT_PASS2_PHYSICS_ENGINES: tuple[tuple[str, float, float], ...] = (
     ("fwd45_tta_ll", 0.10, 1.5),
 )
 
+DEFAULT_PASS2_ENGINE_WEIGHTS: tuple[tuple[str, float], ...] = tuple(
+    (col, w) for col, w, _ in DEFAULT_PASS2_PHYSICS_ENGINES
+)
+
+P2_PHYS_Z_PREFIX = "p2_phys_z_"
+
 DEFAULT_ENGINE_SD_PRIORS: dict[str, float] = {
     "su29_norag": 2.5,
     "specuni_norag": 2.5,
@@ -169,6 +176,47 @@ DEFAULT_ENGINE_SD_PRIORS: dict[str, float] = {
     "fwd6_lce_bilat": 1.8,
     "fwd45_tta_ll": 1.5,
 }
+
+
+def shared_engine_physics_margin(
+    challenger_z: Mapping[str, float | None] | None,
+    incumbent_z: Mapping[str, float | None] | None,
+    *,
+    engine_weights: Sequence[tuple[str, float]] = DEFAULT_PASS2_ENGINE_WEIGHTS,
+) -> tuple[float | None, tuple[str, ...]]:
+    """Compute weighted comparative physics margin STRICTLY over engines finite on BOTH rows.
+
+    Returns ``(margin, shared_engine_names)``.
+    Fail-closed: returns ``(None, ())`` if fewer than 1 engine is finite on both rows.
+    """
+    if not challenger_z or not incumbent_z:
+        return None, ()
+    weight_map = {str(col): float(w) for col, w in engine_weights}
+    extra_cols = sorted(
+        k for k in (set(challenger_z.keys()) & set(incumbent_z.keys())) if k not in weight_map
+    )
+    ordered_cols = [*weight_map.keys(), *extra_cols]
+    num = 0.0
+    den = 0.0
+    shared: list[str] = []
+    for col in ordered_cols:
+        vc = challenger_z.get(col)
+        vi = incumbent_z.get(col)
+        if vc is None or vi is None:
+            continue
+        fc = float(vc)
+        fi = float(vi)
+        if not (math.isfinite(fc) and math.isfinite(fi)):
+            continue
+        w = float(weight_map.get(col, 1.0))
+        if w <= 0.0:
+            continue
+        num += w * (fc - fi)
+        den += w
+        shared.append(col)
+    if not shared or den <= 0.0:
+        return None, ()
+    return float(num / den), tuple(shared)
 
 
 def anchor_pass2_pure_physics(
@@ -205,10 +253,13 @@ def anchor_pass2_pure_physics(
     active_engs = [
         (col, float(w), float(priors.get(col, 1.8)))
         for col, w in engine_weights
-        if col in p2_raw_df.columns
+        if col in p2_raw_df.columns or col in db_phys_df.columns
     ]
     if not active_engs:
-        raise ValueError(f"No configured physics columns present in p2_raw_df: {p2_raw_df.columns}")
+        raise ValueError(
+            f"No configured physics columns present in db_phys_df/p2_raw_df: "
+            f"{db_phys_df.columns} / {p2_raw_df.columns}"
+        )
 
     # Compute per-query (median, sd, mad, count) strictly from Stage-A reference rows when available
     db_stats_parts: list[pl.Expr] = []
@@ -230,22 +281,24 @@ def anchor_pass2_pure_physics(
     # Fallback within-query stats on p2_raw_df for empty-DB / sparse-reference queries
     p2_stats_parts: list[pl.Expr] = []
     for col, _, _ in active_engs:
-        x = pl.when(pl.col(col).cast(pl.Float64).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
-        p2_stats_parts.extend([
-            x.median().alias(f"__p2mu_{col}"),
-            x.std().alias(f"__p2sd_{col}"),
-            (x - x.median()).abs().median().alias(f"__p2mad_{col}"),
-            x.count().alias(f"__p2cnt_{col}"),
-        ])
+        if col in p2_raw_df.columns:
+            x = pl.when(pl.col(col).cast(pl.Float64).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
+            p2_stats_parts.extend([
+                x.median().alias(f"__p2mu_{col}"),
+                x.std().alias(f"__p2sd_{col}"),
+                (x - x.median()).abs().median().alias(f"__p2mad_{col}"),
+                x.count().alias(f"__p2cnt_{col}"),
+            ])
     p2_stats = (
         p2_raw_df.group_by(pl.col("qid").cast(pl.Int64)).agg(p2_stats_parts)
-        if not p2_raw_df.is_empty()
+        if (not p2_raw_df.is_empty() and p2_stats_parts)
         else pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64)})
     )
 
     def _apply_anchor(df: pl.DataFrame) -> pl.DataFrame:
+        z_empty_exprs = [pl.lit(None, dtype=pl.Float64).alias(f"{P2_PHYS_Z_PREFIX}{col}") for col, _, _ in active_engs]
         if df.is_empty():
-            return df.with_columns(pl.lit(None, dtype=pl.Float64).alias("p2_phys_score"))
+            return df.with_columns(pl.lit(None, dtype=pl.Float64).alias("p2_phys_score"), *z_empty_exprs)
         work = df.with_columns(pl.col("qid").cast(pl.Int64))
         if not db_stats.is_empty():
             work = work.join(db_stats, on="qid", how="left", maintain_order="left")
@@ -253,10 +306,9 @@ def anchor_pass2_pure_physics(
             work = work.join(p2_stats, on="qid", how="left", maintain_order="left")
         num_terms: list[pl.Expr] = []
         den_terms: list[pl.Expr] = []
+        z_exprs: list[pl.Expr] = []
         drop_cols: list[str] = []
         for col, w, sp in active_engs:
-            if col not in work.columns:
-                continue
             mu_c = f"__mu_{col}"
             sd_c = f"__sd_{col}"
             mad_c = f"__mad_{col}"
@@ -268,6 +320,9 @@ def anchor_pass2_pure_physics(
             for tmpc in (mu_c, sd_c, mad_c, cnt_c, p2mu_c, p2sd_c, p2mad_c, p2cnt_c):
                 if tmpc in work.columns:
                     drop_cols.append(tmpc)
+            if col not in work.columns:
+                z_exprs.append(pl.lit(None, dtype=pl.Float64).alias(f"{P2_PHYS_Z_PREFIX}{col}"))
+                continue
             has_db_cols = cnt_c in work.columns and mu_c in work.columns and sd_c in work.columns
             if p2cnt_c in work.columns and p2sd_c in work.columns:
                 n_p2 = pl.col(p2cnt_c).fill_null(0).cast(pl.Float64)
@@ -304,11 +359,15 @@ def anchor_pass2_pure_physics(
             sd_safe = pl.when(sd_expr.is_finite()).then(sd_expr.clip(lower_bound=0.25)).otherwise(pl.lit(sp))
             fin = pl.col(col).cast(pl.Float64).is_finite()
             z = ((pl.col(col).cast(pl.Float64) - mu_expr) / sd_safe).clip(-6.0, 6.0)
+            z_exprs.append(pl.when(fin).then(z).otherwise(None).cast(pl.Float64).alias(f"{P2_PHYS_Z_PREFIX}{col}"))
             num_terms.append(pl.when(fin).then(float(w) * z.fill_null(0.0)).otherwise(0.0))
             den_terms.append(pl.when(fin).then(float(w)).otherwise(0.0))
-        den = sum(den_terms)
-        sc_expr = pl.when(den > 0.0).then(sum(num_terms) / den).otherwise(None).cast(pl.Float64).alias("p2_phys_score")
-        out = work.with_columns(sc_expr)
+        if den_terms:
+            den = sum(den_terms)
+            sc_expr = pl.when(den > 0.0).then(sum(num_terms) / den).otherwise(None).cast(pl.Float64).alias("p2_phys_score")
+        else:
+            sc_expr = pl.lit(None, dtype=pl.Float64).alias("p2_phys_score")
+        out = work.with_columns(sc_expr, *z_exprs)
         if drop_cols:
             out = out.drop(list(dict.fromkeys(drop_cols)))
         return out
@@ -483,10 +542,21 @@ def score_pass2_pure_physics_live(
 
     amp_dtype = torch.float16 if force_fp16 else torch.bfloat16
     work = p2_cands.with_columns(pl.col("qid").cast(pl.Int64))
-    slate_cands = work.select("qid", "ik14", "smiles", "formula").unique(["qid", "ik14"]).sort(["qid", "ik14"])
+    has_metric_key = "metric_key" in work.columns
+    # Carry canonical identity (`qid, metric_key, smiles` + unique `__score_row_id`) so two distinct
+    # same-formula `metric_key` candidates sharing `(qid, ik14)` NEVER collide or overwrite each other!
+    join_keys = ["qid", "metric_key", "smiles"] if has_metric_key else ["qid", "smiles"]
+    sort_keys = ["qid", "ik14", *(["metric_key"] if has_metric_key else []), "smiles"]
+    slate_cols = ["qid", "ik14", *(["metric_key"] if has_metric_key else []), "smiles", "formula"]
+    slate_cands = (
+        work.select(*slate_cols)
+        .unique(join_keys, keep="first", maintain_order=True)
+        .sort(sort_keys)
+        .with_row_index("__score_row_id")
+    )
     tel: dict[str, Any] = {"rows": slate_cands.height, "engines": {}}
     peak_vram = 0.0
-    sc_df = slate_cands.select("qid", "ik14")
+    sc_df = slate_cands.select("__score_row_id", *join_keys)
 
     # 0. Optional SpecUni v29 norag (100% RAG-free; note serve_pass2_v14 scores incumbents+novels on ONE shared slate)
     if specuni_ckpt is not None and Path(specuni_ckpt).is_file():
@@ -586,9 +656,16 @@ def score_pass2_pure_physics_live(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    drop_old = [c for c in sc_df.columns if c not in ("qid", "ik14") and c in work.columns]
+    score_cols = [c for c in sc_df.columns if c not in ("__score_row_id", *join_keys)]
+    drop_old = [c for c in score_cols if c in work.columns]
     base_w = work.drop(drop_old) if drop_old else work
-    out = base_w.join(sc_df, on=["qid", "ik14"], how="left", maintain_order="left")
+    out = base_w.join(
+        sc_df.select(*join_keys, *score_cols),
+        on=join_keys,
+        how="left",
+        validate="m:1",
+        maintain_order="left",
+    )
     tel["peak_vram_gib"] = round(peak_vram, 3)
     tel["wall_s"] = round(time.monotonic() - t0, 2)
     return out, tel

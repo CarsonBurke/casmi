@@ -93,6 +93,7 @@ def issue_top25_from_scores(
     head_limit: int = 60,
     workers: int = 1,
     active_qids: Sequence[int] | None = None,
+    upstream_processed_qids: Sequence[int] | None = None,
 ) -> tuple[pl.DataFrame, dict[str, str]]:
     """Exact literal top-k distinct metric_key issuance from per-row final scores.
 
@@ -101,9 +102,10 @@ def issue_top25_from_scores(
     Sanitizes IEEE ``NaN`` to ``null`` before descending sort (Polars sorts ``NaN``
     above ``+inf`` otherwise) and escalates ``head_limit`` if duplicate keys leave < k items.
 
-    When ``active_qids`` is supplied, EVERY active query ID is emitted explicitly (with an
-    empty ``[]`` SMILES list when a processed query had 0 valid nominees), cleanly
-    distinguishing processed-empty queries from dropped/unprocessed queries.
+    When ``upstream_processed_qids`` is supplied, ONLY queries proven to have entered and
+    completed upstream Stage-B processing are emitted with an empty ``[]`` SMILES list when
+    they have 0 valid nominees; any active query absent from ``upstream_processed_qids`` is
+    NEVER padded (preserving upstream-dropped queries so fail-closed publishers reject them!).
     """
     if len(scores) != slots.height:
         raise ValueError(f"scores length {len(scores)} != slots height {slots.height}")
@@ -144,7 +146,16 @@ def issue_top25_from_scores(
             more = sorted_all.filter(pl.col("qid").is_in(short_qids))
             extra_map, km_out = _pick_from_head(more, km_out)
             picked_map.update(extra_map)
-    if active_qids is not None:
+    if upstream_processed_qids is not None:
+        up_set = {int(q) for q in upstream_processed_qids}
+        pad_targets = (
+            [int(aq) for aq in active_qids if int(aq) in up_set]
+            if active_qids is not None
+            else sorted(up_set)
+        )
+        for pq in pad_targets:
+            picked_map.setdefault(pq, [])
+    elif active_qids is not None:
         for aq in active_qids:
             picked_map.setdefault(int(aq), [])
     qids_out = sorted(picked_map.keys())

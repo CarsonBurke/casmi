@@ -28,6 +28,7 @@ from scipy.optimize import minimize
 
 from casmi.v8_unify import assert_no_forbidden_features
 from casmi.v8_unify.board_gate import BoardGateConfig, compute_board_w1_weights
+from casmi.v8_unify.pass2_clean import P2_PHYS_Z_PREFIX, shared_engine_physics_margin
 from casmi.v8_unify.replay import resolve_metric_keys
 
 DEFAULT_C3_GATE_FEATURES: tuple[str, ...] = (
@@ -80,6 +81,7 @@ class Top25DisplacementConfig:
     c1_gate_exact_eligible: bool = True
     c1_gate_exact_prob: float = 0.80
     c1_pinned_corpus: str | None = None
+    c1_pinned_corpus_structures_sha256: str | None = None
 
     # --- Channel 2: Strictly RAG-free DB-only C3 Gate ---
     pass2_enabled: bool = True
@@ -699,11 +701,13 @@ def apply_top25_displacement_policy(
     c1_df: pl.DataFrame | None = None,
     pass2_cands: pl.DataFrame | None = None,
     phys_scores: np.ndarray | None = None,
+    slot_phys_z: pl.DataFrame | None = None,
     u_member_scores: np.ndarray | None = None,
     key_map: dict[str, str] | None = None,
     workers: int = 1,
     include_per_query_audit: bool = False,
     active_qids: Sequence[int] | None = None,
+    upstream_processed_qids: Sequence[int] | None = None,
 ) -> tuple[pl.DataFrame, np.ndarray, dict[str, str], dict[str, Any]]:
     """Apply the auditable `Top25DisplacementPolicy` strictly between `score_bundle` and `issue_top25_from_scores`.
 
@@ -828,6 +832,51 @@ def apply_top25_displacement_policy(
         for row in q_feats_df.iter_rows(named=True)
     }
 
+    # Extract per-engine anchored z-scores (`p2_phys_z_*`) when present so Rank-1 protection and
+    # takeover checks compare STRICTLY over the shared finite engine subset present on BOTH rows!
+    slots_z_src = slot_phys_z if slot_phys_z is not None else slots
+    if slots_z_src.height != slots.height:
+        raise ValueError(f"slot_phys_z height {slots_z_src.height} != slots height {slots.height}")
+    slot_z_cols = [c for c in slots_z_src.columns if c.startswith(P2_PHYS_Z_PREFIX)]
+    p2_z_cols = (
+        [c for c in pass2_cands.columns if c.startswith(P2_PHYS_Z_PREFIX)]
+        if (pass2_cands is not None and not pass2_cands.is_empty())
+        else []
+    )
+    use_shared_engine_z = bool(slot_z_cols or p2_z_cols)
+    slot_z_arrays: dict[str, np.ndarray] = {
+        c.removeprefix(P2_PHYS_Z_PREFIX): slots_z_src[c].cast(pl.Float64).fill_null(np.nan).to_numpy()
+        for c in slot_z_cols
+    }
+
+    def _slot_engine_z(row_idx: int | None) -> dict[str, float]:
+        if row_idx is None or not slot_z_arrays:
+            return {}
+        out_z: dict[str, float] = {}
+        for eng_name, arr_z in slot_z_arrays.items():
+            val = float(arr_z[row_idx])
+            if math.isfinite(val):
+                out_z[eng_name] = val
+        return out_z
+
+    def _comparative_physics_margin(
+        challenger_phys: float | None,
+        challenger_z: dict[str, float] | None,
+        incumbent_row: int | None,
+        incumbent_phys: float | None,
+    ) -> float | None:
+        if use_shared_engine_z:
+            inc_z = _slot_engine_z(incumbent_row)
+            margin, _shared = shared_engine_physics_margin(challenger_z, inc_z)
+            return margin
+        if (
+            challenger_phys is None
+            or incumbent_phys is None
+            or not (math.isfinite(challenger_phys) and math.isfinite(incumbent_phys))
+        ):
+            return None
+        return float(challenger_phys - incumbent_phys)
+
     # Group Pass-2 candidates by qid (strictly canonical metric_key deduped per query!)
     # Reject ANY candidate with non-finite (NaN / Inf / None) physics score BEFORE arbitration!
     p2_by_q: dict[int, list[dict[str, Any]]] = {}
@@ -864,6 +913,13 @@ def apply_top25_displacement_policy(
                 continue
             src_raw = str(row["source"] or SRC_PASS2_C3) if has_src_p2 else SRC_PASS2_C3
             src = SRC_GC_V2 if src_raw == SRC_GC_V2 else SRC_PASS2_C3
+            eng_z_row: dict[str, float] = {}
+            for zc in p2_z_cols:
+                zv = row[zc]
+                if zv is not None:
+                    zf = float(zv)
+                    if math.isfinite(zf):
+                        eng_z_row[zc.removeprefix(P2_PHYS_Z_PREFIX)] = zf
             p2_by_q.setdefault(qi, []).append(
                 {
                     "qid": qi,
@@ -873,6 +929,7 @@ def apply_top25_displacement_policy(
                     "formula": str(row["formula"] or "") if has_form_p2 else "",
                     "source": src,
                     "p2_phys": raw_sc,
+                    "engine_z": eng_z_row,
                     "fh_gap": fh_g,
                     "rank_score": rank_sc,
                 }
@@ -904,7 +961,9 @@ def apply_top25_displacement_policy(
         q_to_indices.setdefault(int(qi), []).append(idx_i)
 
     all_qid_set = set(q_to_indices.keys()) | set(p2_by_q.keys())
-    if active_qids is not None:
+    if upstream_processed_qids is not None:
+        all_qid_set |= {int(q) for q in upstream_processed_qids}
+    elif active_qids is not None:
         all_qid_set |= {int(q) for q in active_qids}
     all_qids = sorted(all_qid_set)
     out_scores_base = base_arr.copy()
@@ -914,6 +973,8 @@ def apply_top25_displacement_policy(
     # Telemetry accumulators
     n_q = len(all_qids)
     n_processed_empty_q = 0
+    disp_processed_qids: list[int] = []
+    disp_empty_qids: list[int] = []
     tot_mem25 = 0
     tot_edit25 = 0
     tot_wri25 = 0
@@ -995,6 +1056,7 @@ def apply_top25_displacement_policy(
 
         if not policy.enabled:
             # Exact 0.0 ULP no-op + telemetry
+            disp_processed_qids.append(qi)
             for _mk, _smi, src, _rk, _r in base_top:
                 if src == SRC_MEM:
                     tot_mem25 += 1
@@ -1006,6 +1068,7 @@ def apply_top25_displacement_policy(
                 r1_counts[base_top1_src] = r1_counts.get(base_top1_src, 0) + 1
             else:
                 n_processed_empty_q += 1
+                disp_empty_qids.append(qi)
             if base_top1_src == SRC_WRI:
                 n_base_wri_r1 += 1
                 n_kept_wri_r1 += 1
@@ -1095,8 +1158,9 @@ def apply_top25_displacement_policy(
                     target_pos = next_t2_pos
 
                 # Protect existing Rank-1 Stage-A writer BEFORE C1 insertion unless C1 proves
-                # explicit actual-displaced-key margin >= p2_old_writer_override_margin!
+                # explicit actual-displaced-key margin >= p2_old_writer_override_margin on SHARED finite engines!
                 c1_phys_val = float(phys_arr[r]) if np.isfinite(phys_arr[r]) else None
+                c1_eng_z = _slot_engine_z(r)
                 if (
                     target_pos == 0
                     and cur_list
@@ -1110,10 +1174,10 @@ def apply_top25_displacement_policy(
                         if (wri_r1_row is not None and np.isfinite(phys_arr[wri_r1_row]))
                         else None
                     )
+                    c1_vs_wri_r1 = _comparative_physics_margin(c1_phys_val, c1_eng_z, wri_r1_row, wri_r1_phys)
                     can_override_r1_wri = (
-                        c1_phys_val is not None
-                        and wri_r1_phys is not None
-                        and (c1_phys_val - wri_r1_phys) >= float(policy.p2_old_writer_override_margin)
+                        c1_vs_wri_r1 is not None
+                        and c1_vs_wri_r1 >= float(policy.p2_old_writer_override_margin)
                     )
                     if not can_override_r1_wri:
                         target_pos = 1
@@ -1153,10 +1217,10 @@ def apply_top25_displacement_policy(
                                 if (tail_row is not None and np.isfinite(phys_arr[tail_row]))
                                 else None
                             )
+                            c1_vs_tail = _comparative_physics_margin(c1_phys_val, c1_eng_z, tail_row, tail_phys)
                             can_evict_tail_wri = (
-                                c1_phys_val is not None
-                                and tail_phys is not None
-                                and (c1_phys_val - tail_phys) >= float(policy.p2_old_writer_override_margin)
+                                c1_vs_tail is not None
+                                and c1_vs_tail >= float(policy.p2_old_writer_override_margin)
                             )
                             if not can_evict_tail_wri:
                                 continue
@@ -1179,11 +1243,8 @@ def apply_top25_displacement_policy(
                     if (prev_slot_row is not None and np.isfinite(phys_arr[prev_slot_row]))
                     else None
                 )
-                c1_margin_disp = (
-                    round(float(c1_phys_val - prev_slot_phys), 3)
-                    if (c1_phys_val is not None and prev_slot_phys is not None)
-                    else None
-                )
+                c1_vs_prev = _comparative_physics_margin(c1_phys_val, c1_eng_z, prev_slot_row, prev_slot_phys)
+                c1_margin_disp = round(float(c1_vs_prev), 3) if c1_vs_prev is not None else None
                 cur_list.insert(ins_at, item)
                 if len(cur_list) > k_top:
                     cur_list = cur_list[:k_top]
@@ -1276,8 +1337,8 @@ def apply_top25_displacement_policy(
                 p_disp = (1.0 - 1e-6) if m_cnt_q == 0 else _compute_p2_disp_prob(feat_q, policy)
 
                 # Compare incoming `h1` directly against the ACTUAL incumbent Rank-1 key (DB, edit, OR old writer!).
-                # Require finite, comparable physics evidence on BOTH the incoming challenger AND the present
-                # Rank-1 incumbent before authorizing any Rank-1 displacement (fail closed -> keep incumbent!).
+                # Compute comparative physics margin STRICTLY over the shared finite engine subset present on BOTH
+                # rows (requiring >= 1 shared finite engine; 0 shared finite engines fails closed -> keep incumbent!).
                 inc_r1_src = cur_list[0][2] if cur_list else "none"
                 inc_r1_row = cur_list[0][4] if cur_list else None
                 inc_r1_phys = (
@@ -1285,9 +1346,15 @@ def apply_top25_displacement_policy(
                     if (inc_r1_row is not None and np.isfinite(phys_arr[inc_r1_row]))
                     else None
                 )
+                raw_h1_vs_inc_r1 = _comparative_physics_margin(
+                    h1_phys_val if has_h1_phys else None,
+                    h1.get("engine_z"),
+                    inc_r1_row,
+                    inc_r1_phys,
+                )
                 h1_vs_inc_r1 = (
-                    float(np.clip(h1_phys_val - inc_r1_phys, -4.0, 4.0))
-                    if (has_h1_phys and inc_r1_phys is not None)
+                    float(np.clip(raw_h1_vs_inc_r1, -4.0, 4.0))
+                    if raw_h1_vs_inc_r1 is not None
                     else None
                 )
 
@@ -1557,9 +1624,15 @@ def apply_top25_displacement_policy(
                                 if (disp_slot_row is not None and np.isfinite(phys_arr[disp_slot_row]))
                                 else None
                             )
+                            raw_margin_vs_disp = _comparative_physics_margin(
+                                float(cand_obj["p2_phys"]),
+                                cand_obj.get("engine_z"),
+                                disp_slot_row,
+                                disp_slot_phys,
+                            )
                             margin_vs_disp = (
-                                round(float(float(cand_obj["p2_phys"]) - disp_slot_phys), 3)
-                                if disp_slot_phys is not None
+                                round(float(raw_margin_vs_disp), 3)
+                                if raw_margin_vs_disp is not None
                                 else None
                             )
                             entering_log.append(
@@ -1636,6 +1709,7 @@ def apply_top25_displacement_policy(
                 tot_p2c3_25 += 1
             elif src == SRC_GC_V2:
                 tot_gcv2_25 += 1
+        disp_processed_qids.append(qi)
         final_top1_src = final_entries[0][2] if final_entries else "none"
         final_top1_mk = final_entries[0][0] if final_entries else ""
         if final_entries:
@@ -1644,6 +1718,7 @@ def apply_top25_displacement_policy(
                 r1_counts["c1_promoted"] += 1
         else:
             n_processed_empty_q += 1
+            disp_empty_qids.append(qi)
 
         wri_r1_kept = True
         if base_top1_src == SRC_WRI:
@@ -1718,6 +1793,8 @@ def apply_top25_displacement_policy(
         "policy_enabled": bool(policy.enabled),
         "n_queries": n_q,
         "processed_empty_queries": n_processed_empty_q,
+        "upstream_processed_qids": sorted(disp_processed_qids),
+        "upstream_empty_qids": sorted(disp_empty_qids),
         "pi_p50": round(float(base_diag["pi_p50"]), 5) if (base_diag and "pi_p50" in base_diag) else None,
         "w_c2_mean": round(float(base_diag["w_c2_mean"]), 5) if (base_diag and "w_c2_mean" in base_diag) else None,
         "mean_at_25": {

@@ -195,6 +195,7 @@ def run_live_pass2_v14(
     fwd5_ce_posteriors: Mapping[int, np.ndarray] | None = None,
     fwd6_ce_posteriors: Mapping[int, np.ndarray] | None = None,
     slots_su29_out: list[pl.DataFrame] | None = None,
+    slots_anc_out: list[pl.DataFrame] | None = None,
 ) -> tuple[pl.DataFrame, np.ndarray, dict[str, str], dict]:
     """Run live gated Pass-2 C3 + `GraphCompletionDecoder v2` and pure-physics anchoring.
 
@@ -252,14 +253,23 @@ def run_live_pass2_v14(
         gated_qids, _gate_probs, gate_tel = predict_clean_c3_gate(qdb, policy, all_qids=all_qids)
 
     if not gated_qids or not artifacts.has_any_generator():
+        if slots_anc_out is not None and has_fwd_cols:
+            slots_anc_out.append(slots_anc)
         return (
             pl.DataFrame(),
             phys_arr,
             km,
-            {"gate": gate_tel, "skipped": True, "reason": "no_gated_or_no_generators", "wall_s": round(time.monotonic() - t0, 2)},
+            {
+                "gate": gate_tel,
+                "processed_qids": [],
+                "skipped": True,
+                "reason": "no_gated_or_no_generators",
+                "wall_s": round(time.monotonic() - t0, 2),
+            },
         )
 
     gated_pq = qdf_norm.filter(pl.col("qid").is_in(gated_qids)).sort("qid")
+    ran_qids = sorted(int(q) for q in gated_pq["qid"].unique().to_list())
     q_to_sp = {int(q): [int(s) for s in sp] for q, sp in gated_pq.select("qid", "spectra").iter_rows()}
 
     # 1. Blind FormulaHead on gated queries ONLY
@@ -579,11 +589,19 @@ def run_live_pass2_v14(
         .sort(["qid", "metric_key"])
     )
     if comb.is_empty():
+        if slots_anc_out is not None and has_fwd_cols:
+            slots_anc_out.append(slots_anc)
         return (
             comb,
             phys_arr,
             km,
-            {"gate": gate_tel, "gen": gen_tel, "rows": 0, "wall_s": round(time.monotonic() - t0, 2)},
+            {
+                "gate": gate_tel,
+                "gen": gen_tel,
+                "processed_qids": ran_qids,
+                "rows": 0,
+                "wall_s": round(time.monotonic() - t0, 2),
+            },
         )
 
     q_l = comb["qid"].to_list()
@@ -622,7 +640,7 @@ def run_live_pass2_v14(
                 .group_by("qid", maintain_order=True)
                 .head(40)
                 .select("qid", "ik14", "smiles", "formula")
-                .unique(["qid", "ik14"])
+                .unique(["qid", "ik14", "smiles"])
             )
             if not g_stagea.is_empty():
                 shared_parts.append(g_stagea.select("qid", "smiles", "formula"))
@@ -658,14 +676,14 @@ def run_live_pass2_v14(
                     on=["qid", "smiles"],
                     how="left",
                     maintain_order="left",
-                ).select("qid", "ik14", "su29_norag")
+                ).select("qid", "ik14", "smiles", "su29_norag")
                 if slots_su29_out is not None:
                     slots_su29_out.append(su_p1_df)
                 drop_su = ["su29_norag"] if "su29_norag" in slots.columns else []
                 slots_for_anc = (
                     (slots.drop(drop_su) if drop_su else slots)
                     .with_columns(pl.col("qid").cast(pl.Int64))
-                    .join(su_p1_df, on=["qid", "ik14"], how="left", maintain_order="left")
+                    .join(su_p1_df, on=["qid", "ik14", "smiles"], how="left", maintain_order="left")
                 )
             drop_su_c = [c for c in ("su29_norag", "su29_fwd") if c in comb.columns]
             comb_for_fwd = (
@@ -692,6 +710,8 @@ def run_live_pass2_v14(
         phys_tel.setdefault("engines", {})["su29_norag_shared_slate"] = su29_shared_tel
     scored = _attach_fh_gap(scored, fh_df)
     slots_anc2, p2_anc = anchor_pass2_pure_physics(slots_for_anc, scored)
+    if slots_anc_out is not None:
+        slots_anc_out.append(slots_anc2)
     if not slots_anc2.is_empty():
         phys_arr = slots_anc2["p2_phys_score"].to_numpy()
 
@@ -702,6 +722,7 @@ def run_live_pass2_v14(
         {
             "gate": gate_tel,
             "gen": gen_tel,
+            "processed_qids": ran_qids,
             "pure_physics_scoring": phys_tel,
             "n_3way_rows": p2_3way.height,
             "n_gcv2_rows": gc_clean.height,

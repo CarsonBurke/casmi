@@ -29,12 +29,17 @@ if _REPO_SRC not in sys.path:
     sys.path.insert(0, _REPO_SRC)
 
 from casmi.v8_unify.release_contract import (  # noqa: E402
-    C1_CORPUS_REQUIRED_RELPATHS,
     DATA_ROOT_OPTIONAL_RELPATHS,
     DATA_ROOT_REQUIRED_RELPATHS,
+    SOURCE_TREE_ALLOWED_EXTENSIONS,
+    SOURCE_TREE_ALLOWED_FILENAMES,
     assert_safe_staging_path,
     resolve_pinned_c1_corpus_name,
+    resolve_pinned_c1_corpus_structures_sha256,
+    validate_c1_corpus_dir,
     validate_formula_index_dir,
+    validate_modular_np_bank_dir,
+    validate_specgen_donor_store_dir,
     validate_v14_bundle_identity,
 )
 
@@ -72,12 +77,29 @@ def _git_head(repo: Path) -> str:
 
 
 def _copy_src_tree(src_root: Path, dst_root: Path) -> int:
+    """Copy clean Python source files from `src_root` with fail-closed path, symlink, & extension guards."""
+    assert_safe_staging_path(src_root, context="copy_src_tree")
     count = 0
     for f in sorted(src_root.rglob("*")):
+        rel = f.relative_to(src_root)
+        # Check symlinks BEFORE any skip or stat/copy so a symlink to forbidden H2/NIST always fails closed!
+        if f.is_symlink():
+            resolved = assert_safe_staging_path(f, allow_root=src_root, context=f"copy_src_tree:{rel.as_posix()}")
+        else:
+            if "__pycache__" in rel.parts or f.suffix in {".pyc", ".pyo"}:
+                continue
+            resolved = assert_safe_staging_path(f, allow_root=src_root, context=f"copy_src_tree:{rel.as_posix()}")
+        if "__pycache__" in rel.parts or f.suffix in {".pyc", ".pyo"}:
+            continue
         if not f.is_file():
             continue
-        rel = f.relative_to(src_root)
-        if "__pycache__" in rel.parts or f.suffix in {".pyc", ".pyo"}:
+        if (
+            f.suffix not in SOURCE_TREE_ALLOWED_EXTENSIONS
+            and f.name not in SOURCE_TREE_ALLOWED_FILENAMES
+        ) or (
+            resolved.suffix not in SOURCE_TREE_ALLOWED_EXTENSIONS
+            and resolved.name not in SOURCE_TREE_ALLOWED_FILENAMES
+        ):
             continue
         dst = dst_root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -173,11 +195,12 @@ def _copy_dir_tree(src_dir: Path, dst_dir: Path) -> list[str]:
     dst_dir.mkdir(parents=True, exist_ok=True)
     for f in sorted(src_dir.rglob("*")):
         rel = f.relative_to(src_dir)
+        # Enforce forbidden-path & symlink-escape checks BEFORE skipping, following, or opening any entry!
+        if f.is_symlink():
+            assert_safe_staging_path(f, allow_root=src_dir, context=f"copy_dir_tree:{dst_dir.name}")
         if "__pycache__" in rel.parts or f.suffix in {".pyc", ".pyo"}:
             continue
-        # Enforce forbidden-path & symlink-escape checks BEFORE following/opening any entry!
-        if f.is_symlink() or f.is_file():
-            assert_safe_staging_path(f, allow_root=src_dir, context=f"copy_dir_tree:{dst_dir.name}")
+        assert_safe_staging_path(f, allow_root=src_dir, context=f"copy_dir_tree:{dst_dir.name}")
         if not f.is_file():
             continue
         dst = dst_dir / rel
@@ -265,6 +288,16 @@ def _verify_staged_v14_dependencies(
         bundle_raw,
         c1_gate_exact_eligible=bool(c1_gate_exact_eligible or ident.c1_gate_exact_eligible),
     )
+    pinned_c1_sha = (
+        resolve_pinned_c1_corpus_structures_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=bool(c1_gate_exact_eligible or ident.c1_gate_exact_eligible),
+            pinned_corpus_name=pinned_c1,
+            context="build_kaggle_release:c1_corpus",
+        )
+        if pinned_c1 is not None
+        else None
+    )
     if ident.c1_enabled and pinned_c1 is not None and not relpaths.get("c1_corpus_relpath"):
         missing.append(f"c1_corpus_relpath (pinned corpus {pinned_c1!r})")
     if ident.pass2_enabled:
@@ -299,15 +332,29 @@ def _verify_staged_v14_dependencies(
 
     if relpaths.get("c1_corpus_relpath"):
         c1_dir = staging / str(relpaths["c1_corpus_relpath"])
-        for req_sub in C1_CORPUS_REQUIRED_RELPATHS:
-            sp = c1_dir / req_sub
-            if not (sp.is_dir() if req_sub == "spectra_store" else sp.is_file()):
-                raise FileNotFoundError(f"Staged c1_corpus missing required asset: {req_sub}")
+        validate_c1_corpus_dir(
+            c1_dir,
+            expected_structures_sha256=pinned_c1_sha,
+            pinned_corpus_name=pinned_c1,
+            context="build_kaggle_release:c1_corpus",
+        )
 
     if relpaths.get("fh_index_relpath"):
         validate_formula_index_dir(
             staging / str(relpaths["fh_index_relpath"]),
             context="build_kaggle_release:fh_index_dir",
+        )
+
+    if relpaths.get("specgen_donor_store_relpath"):
+        validate_specgen_donor_store_dir(
+            staging / str(relpaths["specgen_donor_store_relpath"]),
+            context="build_kaggle_release:specgen_donor_store",
+        )
+
+    if relpaths.get("modular_np_bank_relpath"):
+        validate_modular_np_bank_dir(
+            staging / str(relpaths["modular_np_bank_relpath"]),
+            context="build_kaggle_release:modular_np_bank",
         )
 
     # Verify donor cache manifests exist and have required files inside staging
@@ -379,6 +426,8 @@ def stage_dataset(
     require_v14: bool = False,
 ) -> dict:
     # Enforce fail-closed forbidden-path guard BEFORE opening or reading any top-level input!
+    assert_safe_staging_path(repo_root, context="repo_root")
+    assert_safe_staging_path(out_dir, context="out_dir")
     assert_safe_staging_path(bundle_json, context="bundle_json")
     assert_safe_staging_path(fwd45_ckpt, context="fwd45_ckpt")
     if slot_fill_weights is not None:
@@ -403,6 +452,20 @@ def stage_dataset(
         or bool(disp_raw.get("enabled"))
         or str(bundle_raw.get("version", "")).startswith("v14")
     )
+    pinned_c1_name = resolve_pinned_c1_corpus_name(
+        bundle_raw,
+        c1_gate_exact_eligible=bool(c1_gate_exact_eligible),
+    )
+    pinned_c1_sha = (
+        resolve_pinned_c1_corpus_structures_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=bool(c1_gate_exact_eligible),
+            pinned_corpus_name=pinned_c1_name,
+            context="build_kaggle_release:c1_corpus",
+        )
+        if pinned_c1_name is not None
+        else None
+    )
     if is_v14_target:
         validate_v14_bundle_identity(
             bundle_raw=bundle_raw,
@@ -412,24 +475,57 @@ def stage_dataset(
     if fh_index_dir is not None:
         assert_safe_staging_path(fh_index_dir, context="fh_index_dir")
         validate_formula_index_dir(fh_index_dir, context="build_kaggle_release:fh_index_dir")
+    if c1_corpus_dir is not None:
+        assert_safe_staging_path(c1_corpus_dir, context="c1_corpus_dir")
+        validate_c1_corpus_dir(
+            c1_corpus_dir,
+            expected_structures_sha256=pinned_c1_sha,
+            pinned_corpus_name=pinned_c1_name,
+            context="build_kaggle_release:c1_corpus",
+        )
+    if specgen_donor_store is not None:
+        assert_safe_staging_path(specgen_donor_store, context="specgen_donor_store")
+        validate_specgen_donor_store_dir(
+            specgen_donor_store,
+            context="build_kaggle_release:specgen_donor_store",
+        )
+    if modular_np_bank is not None:
+        assert_safe_staging_path(modular_np_bank, context="modular_np_bank")
+        validate_modular_np_bank_dir(
+            modular_np_bank,
+            context="build_kaggle_release:modular_np_bank",
+        )
 
     staging = out_dir.with_name(f".{out_dir.name}.staging")
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, exist_ok=True)
 
-    # 1. Copy clean src/casmi/
-    n_src = _copy_src_tree(repo_root / "src/casmi", staging / "src/casmi")
-    if n_src < 50:
-        raise RuntimeError(f"Unexpectedly few files copied from src/casmi: {n_src}")
+    # 1. Copy clean src/casmi/ (fail-closed forbidden-path, symlink-escape, & extension guards)
+    try:
+        src_casmi_root = repo_root / "src/casmi"
+        assert_safe_staging_path(src_casmi_root, allow_root=repo_root, context="src_tree")
+        n_src = _copy_src_tree(src_casmi_root, staging / "src/casmi")
+        if n_src < 50:
+            raise RuntimeError(f"Unexpectedly few files copied from src/casmi: {n_src}")
 
-    # 2. Copy serving scripts
-    scripts_dst = staging / "scripts/v8_release"
-    scripts_dst.mkdir(parents=True, exist_ok=True)
-    for name in ("serve_v8_on_v7fix.py", "run_v8_stage.py"):
-        src_p = repo_root / "scripts/v8_release" / name
-        if not src_p.is_file():
-            raise FileNotFoundError(f"Missing serving script: {src_p}")
-        shutil.copy2(src_p, scripts_dst / name)
+        # 2. Copy serving scripts (fail-closed path & symlink guards BEFORE opening/copying!)
+        scripts_src_root = repo_root / "scripts/v8_release"
+        assert_safe_staging_path(scripts_src_root, allow_root=repo_root, context="serving_scripts_dir")
+        scripts_dst = staging / "scripts/v8_release"
+        scripts_dst.mkdir(parents=True, exist_ok=True)
+        for name in ("serve_v8_on_v7fix.py", "run_v8_stage.py"):
+            src_p = scripts_src_root / name
+            resolved_src = assert_safe_staging_path(
+                src_p, allow_root=scripts_src_root, context=f"serving_script:{name}"
+            )
+            if resolved_src.suffix != ".py":
+                raise ValueError(f"serving_script:{name}: expected .py script, got {resolved_src}")
+            if not src_p.is_file():
+                raise FileNotFoundError(f"Missing serving script: {src_p}")
+            shutil.copy2(src_p, scripts_dst / name)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
     # 2b. Verify 0 missing transitive casmi.* imports
     missing_imports = verify_zero_missing_transitive_imports(staging)
@@ -594,6 +690,8 @@ def stage_dataset(
         "no_fwd40": bool(no_fwd40),
         "fwd5_latent_ce": bool(fwd5_latent_ce),
         "c1_gate_exact_eligible": bool(c1_gate_exact_eligible or c1_ckpt is not None),
+        "c1_pinned_corpus": pinned_c1_name,
+        "c1_pinned_corpus_structures_sha256": pinned_c1_sha,
         "e2e_tta_mode": "fast_v1",
         "e2e_v2_tta_mode": "fast_v2_step_e3_nan" if e2e_v2_ckpt is not None else None,
         "e2e_max_candidates": int(e2e_max_candidates),
