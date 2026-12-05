@@ -73,6 +73,7 @@ def live_donors(
     *,
     donor_width: int = DONOR_WIDTH,
     quarantine: bool = True,
+    c1_confirmed_keys: set[tuple[int, str]] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
     """Copy-quarantine the prospective donor rows before making any Iso-RAG slots.
 
@@ -122,6 +123,17 @@ def live_donors(
     aligned = ranked["rank"] < DONOR_WIDTH
     exact = np.zeros(ranked.height, dtype=bool)
     exact[aligned.to_numpy()] = _same_ion(ranked.filter(aligned), query_store, library)
+    raw_exact_count = int(exact.sum())
+    c1_rejected_unconfirmed = 0
+    if c1_confirmed_keys is not None and raw_exact_count > 0:
+        # Permanently eliminate unconfirmed same-formula library decoys (e.g. Kaggle `enveda-np-examples`
+        # vs `enveda-180` proxy-lib flood): authorize `exact_eligible` ONLY for C1-confirmed matches!
+        qids_arr = ranked["qid"].to_numpy()
+        keys_list = ranked["key"].to_list()
+        for idx_i in np.flatnonzero(exact):
+            if (int(qids_arr[idx_i]), str(keys_list[idx_i])) not in c1_confirmed_keys:
+                exact[idx_i] = False
+                c1_rejected_unconfirmed += 1
     donors = ranked.with_columns(exact_eligible=pl.Series(exact)).select(
         bag_id="qid", lib_row="lib_row", key="key", formula="formula", rank="rank",
         exact_eligible="exact_eligible", sim="sim",
@@ -133,6 +145,9 @@ def live_donors(
         "tail_slots": int((~aligned).sum()), "tail_bags": donors.filter(~aligned)["bag_id"].n_unique(),
         "donor_slots": donors.height, "donor_bags": donors["bag_id"].n_unique(),
         "exact_eligible_slots": int(donors["exact_eligible"].sum()),
+        "exact_eligible_raw_same_ion": raw_exact_count,
+        "exact_eligible_rejected_unconfirmed": c1_rejected_unconfirmed,
+        "exact_eligible_c1_gated": c1_confirmed_keys is not None,
     }
 
 
@@ -174,6 +189,7 @@ def build_live_library(
     counted_query_path: Path | None = None,
     donor_width: int = DONOR_WIDTH,
     quarantine: bool = True,
+    c1_confirmed_keys: set[tuple[int, str]] | None = None,
 ) -> tuple[dict, dict]:
     """Build an ephemeral signed sidecar from the live stage-1 and counted stage-2 inputs."""
     from casmi.isoformer.library_pack import pack_live_library
@@ -194,7 +210,7 @@ def build_live_library(
     donors, report = live_donors(active, pl.read_parquet(hybrid_queries, columns=["qid", "spectra"]),
                                 pl.read_parquet(hybrid_hits, columns=["qid", "mol_id", "lib_row", "sim"]),
                                 query_store, reference_store, structures, donor_width=donor_width,
-                                quarantine=quarantine)
+                                quarantine=quarantine, c1_confirmed_keys=c1_confirmed_keys)
     binding = report | {name: receipt.file_digest(path) for name, path in (
         ("hybrid_manifest", hybrid_manifest), ("reference_structures", structures_path),
     )}
