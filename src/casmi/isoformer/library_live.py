@@ -74,6 +74,7 @@ def live_donors(
     donor_width: int = DONOR_WIDTH,
     quarantine: bool = True,
     c1_confirmed_keys: set[tuple[int, str]] | None = None,
+    require_c1_gate: bool = False,
 ) -> tuple[pl.DataFrame, dict]:
     """Copy-quarantine the prospective donor rows before making any Iso-RAG slots.
 
@@ -124,6 +125,9 @@ def live_donors(
     exact = np.zeros(ranked.height, dtype=bool)
     exact[aligned.to_numpy()] = _same_ion(ranked.filter(aligned), query_store, library)
     raw_exact_count = int(exact.sum())
+    if require_c1_gate and c1_confirmed_keys is None:
+        # Fail closed when C1 exact-donor gating is required but no confirmation set was supplied.
+        c1_confirmed_keys = set()
     c1_rejected_unconfirmed = 0
     if c1_confirmed_keys is not None and raw_exact_count > 0:
         # Permanently eliminate unconfirmed same-formula library decoys (e.g. Kaggle `enveda-np-examples`
@@ -190,6 +194,7 @@ def build_live_library(
     donor_width: int = DONOR_WIDTH,
     quarantine: bool = True,
     c1_confirmed_keys: set[tuple[int, str]] | None = None,
+    require_c1_gate: bool = False,
 ) -> tuple[dict, dict]:
     """Build an ephemeral signed sidecar from the live stage-1 and counted stage-2 inputs."""
     from casmi.isoformer.library_pack import pack_live_library
@@ -210,7 +215,8 @@ def build_live_library(
     donors, report = live_donors(active, pl.read_parquet(hybrid_queries, columns=["qid", "spectra"]),
                                 pl.read_parquet(hybrid_hits, columns=["qid", "mol_id", "lib_row", "sim"]),
                                 query_store, reference_store, structures, donor_width=donor_width,
-                                quarantine=quarantine, c1_confirmed_keys=c1_confirmed_keys)
+                                quarantine=quarantine, c1_confirmed_keys=c1_confirmed_keys,
+                                require_c1_gate=require_c1_gate)
     binding = report | {name: receipt.file_digest(path) for name, path in (
         ("hybrid_manifest", hybrid_manifest), ("reference_structures", structures_path),
     )}

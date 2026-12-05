@@ -133,18 +133,23 @@ def _open_mol_store_for_c1(
             p_dir = p_raw
         elif (p_raw / "packed" / "packed.json").is_file():
             p_dir = p_raw / "packed"
-        if p_dir is not None:
-            from casmi.e2s.kpack import PackedStore
+        if p_dir is None:
+            # Fail closed when an explicit packed_dir was requested but has no valid packed store.
+            return None, None, None
+        from casmi.e2s.kpack import PackedStore
 
-            ps = PackedStore(p_dir)
-            key_to_row: dict[str, int] = {}
-            for col_k in ("metric_key", "ik14"):
-                if col_k in mat_slate.columns:
-                    for kv, rv in mat_slate.select(col_k, "row").drop_nulls().iter_rows():
-                        ks = str(kv)
-                        if ks and ks not in key_to_row:
-                            key_to_row[ks] = int(rv)
-            return ps, None, key_to_row
+        ps = PackedStore(p_dir)
+        status_arr = np.asarray(ps.status, dtype=np.int8)
+        n_store = len(status_arr)
+        key_to_row: dict[str, int] = {}
+        for col_k in ("metric_key", "ik14"):
+            if col_k in mat_slate.columns:
+                for kv, rv in mat_slate.select(col_k, "row").drop_nulls().iter_rows():
+                    ks = str(kv)
+                    rv_i = int(rv)
+                    if ks and ks not in key_to_row and 0 <= rv_i < n_store and int(status_arr[rv_i]) == 0:
+                        key_to_row[ks] = rv_i
+        return ps, None, key_to_row
     if use_mol_cache_fallback:
         try:
             from casmi.molstore import MolStore, mol_cache
@@ -396,9 +401,11 @@ def build_live_c1_pairs(
     pairs = matched.select("bag_id", "row", "key", "query_row", "lib_row").unique()
     n_quarantined = 0
     if quarantine and not pairs.is_empty():
-        used_q = pairs["query_row"].unique().to_numpy().astype(np.int64)
+        # Quarantine against the FULL bound acquisition store (matching `library_live.live_donors`),
+        # not only query scans present in the C1 pair roster.
+        all_q = np.arange(len(query_store), dtype=np.int64)
         used_r = pairs["lib_row"].unique().to_numpy().astype(np.int64)
-        veto = quarantine_donors(query_store, ref_store, used_q, used_r)
+        veto = quarantine_donors(query_store, ref_store, all_q, used_r)
         if len(veto) > 0:
             n_quarantined = int(len(veto))
             pairs = pairs.filter(~pl.col("lib_row").is_in(pl.Series(veto, dtype=pl.Int64).implode()))
@@ -977,11 +984,12 @@ def build_live_c1_store(
     precomputed_pair_stats: dict | None = None,
     c1_mapped_out: list[pl.DataFrame] | None = None,
     packed_dir: Path | None = None,
-) -> tuple[C1CandidateStore | None, dict]:
+) -> tuple[C1CandidateStore, dict]:
     """Build a live V4-clean `C1CandidateStore` for `SpecUni` Stage-2b using `C1NeuralMatcher` or `C1PeakFormer`.
 
     Maps `(bag_id, key) -> (id_col, row)` onto `mat_slate`'s packed row IDs and returns
-    `(c1_store, telemetry)`. Zero-matched-peak candidates retain exact `0.0` probability.
+    `(c1_store, telemetry)`. Zero-pair shards return `C1CandidateStore.empty()` (never `None`) so
+    downstream exact-donor gating fails closed. Zero-matched-peak candidates retain exact `0.0` probability.
     """
     assert_no_forbidden_features(mat_slate.columns, context="serve-c1-store-slate")
     t0 = time.monotonic()
@@ -1002,12 +1010,14 @@ def build_live_c1_store(
             id_col=id_col,
         )
     if pairs.is_empty():
-        return None, {
+        return C1CandidateStore.empty(), {
             "wall_s": round(time.monotonic() - t0, 3),
             "peak_vram_gib": 0.0,
             "arch": None,
             "n_cand_bags": 0,
             "n_mapped_rows": 0,
+            "n_active_c1": 0,
+            "n_missing_graph": 0,
             **pair_stats,
         }
 
@@ -1045,13 +1055,16 @@ def build_live_c1_store(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    store: C1CandidateStore | None = None
+    store: C1CandidateStore = C1CandidateStore.empty()
     n_mapped = 0
     n_active = 0
     n_ge_050 = 0
     n_ge_070 = 0
     n_ge_080 = 0
+    n_missing_graph = 0
     if not c1_df.is_empty():
+        if "c1_has_graph" in c1_df.columns:
+            n_missing_graph = int((~c1_df["c1_has_graph"].fill_null(False)).sum())
         for chk_col in ("c1_prob", "c1_logit"):
             if chk_col in c1_df.columns:
                 arr_c = c1_df[chk_col].cast(pl.Float64).to_numpy()
@@ -1127,6 +1140,7 @@ def build_live_c1_store(
         "n_ge_050": n_ge_050,
         "n_ge_070": n_ge_070,
         "n_ge_080": n_ge_080,
+        "n_missing_graph": n_missing_graph,
         **pair_stats,
     }
     return store, telemetry

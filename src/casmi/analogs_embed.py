@@ -1272,15 +1272,28 @@ def build_union_rag_hits(
         )
     search_dtype = torch.float16 if (use_fp16 and device.type == "cuda") else torch.float32
     z_q_s = z_q.to(device=device, dtype=search_dtype)
-    z_lib = torch.from_numpy(np.array(emb_mm, dtype=np.float16, copy=True)).to(device=device, dtype=search_dtype)
-    overfetch = min(max(se_top * 2, 64), z_lib.shape[0])
-    se_idx, se_sims = search_specembed_ann(z_q_s, z_lib, top_k=overfetch)
+    # Apply `exclude_keys` BEFORE top-K ranking so excluded donors can never consume top-K slots.
+    if excl:
+        keep_lib_idx = np.array([i for i, lk in enumerate(lib_keys) if lk not in excl], dtype=np.int64)
+    else:
+        keep_lib_idx = np.arange(len(lib_keys), dtype=np.int64)
+    if len(keep_lib_idx) > 0:
+        z_lib = torch.from_numpy(np.array(emb_mm[keep_lib_idx], dtype=np.float16, copy=True)).to(
+            device=device, dtype=search_dtype
+        )
+        overfetch = min(max(se_top * 2, 64), z_lib.shape[0])
+        se_idx_sub, se_sims = search_specembed_ann(z_q_s, z_lib, top_k=overfetch)
+        se_idx = keep_lib_idx[se_idx_sub]
+        del z_lib
+    else:
+        se_idx = np.zeros((len(qids), 0), dtype=np.int64)
+        se_sims = np.zeros((len(qids), 0), dtype=np.float32)
     peak_vram_gib = (
         round(float(torch.cuda.max_memory_allocated(device)) / (1024**3), 3)
         if device.type == "cuda"
         else 0.0
     )
-    del z_lib, z_q, z_q_s
+    del z_q, z_q_s
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -1305,8 +1318,11 @@ def build_union_rag_hits(
             fh_df.filter(pl.col("sim").is_finite() & (pl.col("sim") > 0.0))
             .join(fl_struct, on="mol_id", how="inner")
             .filter(pl.col("key").is_not_null() & (pl.col("key").str.len_bytes() == 14))
-            .sort(["qid", "sim"], descending=[False, True])
-            .unique(["qid", "key"], keep="first", maintain_order=True)
+        )
+        if excl:
+            fh_k = fh_k.filter(~pl.col("key").is_in(pl.Series(sorted(excl), dtype=pl.String).implode()))
+        fh_k = fh_k.sort(["qid", "sim"], descending=[False, True]).unique(
+            ["qid", "key"], keep="first", maintain_order=True
         )
         for q_key, grp in fh_k.group_by("qid", maintain_order=True):
             qid_i = int(q_key[0])

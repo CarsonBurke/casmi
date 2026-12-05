@@ -672,3 +672,301 @@ def test_sparse_bipartite_stratification_preserves_matches_and_guards_empty_grid
     assert float(row_ghost["c1_logit"][0]) == pytest.approx(ZERO_MATCH_FLOOR, abs=1e-4)
     assert float(row_ghost["c1_prob"][0]) == 0.0
     assert float(row_solo_in_both["c1_logit"][0]) == pytest.approx(float(out_solo["c1_logit"][0]), abs=1e-5)
+
+
+def test_p1_zero_pair_shard_and_prebuilt_c1_store_gate_fail_closed(tmp_path: Path) -> None:
+    """P1 regression: zero-pair shard returns empty `C1CandidateStore` + empty `set()` (blocking ALL unconfirmed
+    exact_eligible donors), `require_c1_gate=True` fails closed on `None`, and prebuilt `C1CandidateStore`
+    derives identical confirmed keys to freshly scored stores."""
+    from casmi.e2s.kpack import pack_store
+    from casmi.isoformer.c1_sidecar import C1CandidateStore
+    from casmi.molstore import MolStore, build_store
+    from casmi.v8_unify.serve_c1_matcher import build_live_c1_store
+    from casmi.v10_native.serve import derive_c1_confirmed_keys
+
+    # Build a 2-molecule PackedStore so both candidate rows have valid packed graphs
+    build_store(["CC(=O)Oc1ccccc1C(=O)O", "COc1ccc(C=O)cc1O"], tmp_path / "mol", workers=1)
+    ms = MolStore(tmp_path / "mol")
+    packed_dir = tmp_path / "packed"
+    pack_store([(ms, 0), (ms, 1)], packed_dir)
+
+    qstore = _make_store(
+        tmp_path,
+        "q_zero",
+        [{"mol_id": 1, "lib": "enveda-np-examples", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+          "mz": [139.055, 178.068, 301.107], "inten": [1.0, 0.8, 0.5]}],
+    )
+    rstore = _make_store(
+        tmp_path,
+        "r_zero",
+        [
+            {"mol_id": 100, "lib": "enveda-180", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+             "mz": [153.070, 164.052, 301.107], "inten": [1.0, 0.9, 0.5]},
+            {"mol_id": 101, "lib": "gnps", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+             "mz": [139.055, 178.068, 301.107], "inten": [0.9, 1.0, 0.3]},
+        ],
+    )
+    # Candidate slate with keys absent from ref_structures -> 0 C1 pairs!
+    mat_slate_zero = pl.DataFrame(
+        {"qid": [1, 1], "row": [0, 1], "metric_key": ["UNMATCHEDAAAAA", "UNMATCHEDBBBBB"]}
+    )
+    rstruct_zero = pl.DataFrame({"mol_id": [100], "key": ["OTHERKEYCCCCCC"]})
+    queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+    dummy_ckpt = tmp_path / "unused_ckpt.pt"
+
+    zero_store, zero_tel = build_live_c1_store(
+        dummy_ckpt,
+        mat_slate_zero,
+        queries_df,
+        qstore,
+        rstore,
+        rstruct_zero,
+        torch.device("cpu"),
+        quarantine=False,
+        packed_dir=packed_dir,
+    )
+    assert isinstance(zero_store, C1CandidateStore)
+    assert len(zero_store.keys) == 0
+    assert zero_tel["n_pairs"] == 0
+
+    confirmed_zero = derive_c1_confirmed_keys(
+        zero_store, mat_slate_zero, gate_enabled=True, packed_dir=packed_dir, require_graph_coverage=True
+    )
+    assert confirmed_zero == set() and confirmed_zero is not None
+
+    # Live donors with zero-pair shard `set()` MUST reject ALL unconfirmed exact_eligible donors
+    hits = pl.DataFrame({"qid": [1, 1], "mol_id": [100, 101], "lib_row": [0, 1], "sim": [0.85, 0.80]})
+    owners = pl.DataFrame(
+        {"mol_id": [100, 101], "formula": ["C17H16O5", "C17H16O5"], "metric_key": ["DECOYAAAAAAAAA", "TRUEBBBBBBBBBB"]}
+    )
+    d_zero, rep_zero = live_donors(
+        queries_df, queries_df, hits, qstore, rstore, owners,
+        quarantine=False, c1_confirmed_keys=confirmed_zero, require_c1_gate=True,
+    )
+    assert rep_zero["exact_eligible_slots"] == 0
+    assert rep_zero["exact_eligible_c1_gated"] is True
+    assert not bool(d_zero["exact_eligible"].any())
+
+    # Defense in depth: `require_c1_gate=True` fails closed even if `c1_confirmed_keys=None`
+    d_none_fc, rep_none_fc = live_donors(
+        queries_df, queries_df, hits, qstore, rstore, owners,
+        quarantine=False, c1_confirmed_keys=None, require_c1_gate=True,
+    )
+    assert rep_none_fc["exact_eligible_slots"] == 0
+    assert rep_none_fc["exact_eligible_c1_gated"] is True
+    assert not bool(d_none_fc["exact_eligible"].any())
+
+    # Prebuilt `C1CandidateStore` (no `c1_mapped`) honors exact-donor gate identically to freshly scored store
+    mat_slate = pl.DataFrame(
+        {"qid": [1, 1], "row": [0, 1], "metric_key": ["DECOYAAAAAAAAA", "TRUEBBBBBBBBBB"], "ik14": ["DECOYAAAAAAAAA", "TRUEBBBBBBBBBB"]}
+    )
+    c1_df = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "row": [0, 1],
+            "ik14": ["DECOYAAAAAAAAA", "TRUEBBBBBBBBBB"],
+            "c1_logit": [-3.0, 4.5],
+            "c1_prob": [0.05, 0.95],
+            "c1_max_n_matched": [1, 4],
+            "c1_compat_pol_match_frac": [0.0, 1.0],
+            "c1_has_graph": [True, True],
+        }
+    )
+    prebuilt = C1CandidateStore.from_dataframe(c1_df, id_col="qid", min_prob=0.80)
+    conf_prebuilt = derive_c1_confirmed_keys(
+        prebuilt, mat_slate, c1_mapped=None, gate_enabled=True, packed_dir=packed_dir, require_graph_coverage=True
+    )
+    conf_fresh = derive_c1_confirmed_keys(
+        prebuilt, mat_slate, c1_mapped=c1_df, gate_enabled=True, packed_dir=packed_dir, require_graph_coverage=True
+    )
+    assert conf_prebuilt == {(1, "TRUEBBBBBBBBBB")}
+    assert conf_fresh == conf_prebuilt
+    d_pre, rep_pre = live_donors(
+        queries_df, queries_df, hits, qstore, rstore, owners,
+        quarantine=False, c1_confirmed_keys=conf_prebuilt, require_c1_gate=True,
+    )
+    assert rep_pre["exact_eligible_slots"] == 1
+    assert bool(d_pre.filter(pl.col("key") == "TRUEBBBBBBBBBB")["exact_eligible"][0]) is True
+    assert bool(d_pre.filter(pl.col("key") == "DECOYAAAAAAAAA")["exact_eligible"][0]) is False
+
+
+def test_p1_flash_only_fallback_embargo_and_union_cache_binding(tmp_path: Path) -> None:
+    """P1 regression: flash-only fallback enforces `exclude_keys` BEFORE top-K ranking, and Union RAG cache
+    reuse binds `(donor_index_identity, query_scans_identity, exclude_keys_digest)` and fails closed on drift."""
+    import json
+
+    from casmi.v10_native.serve import (
+        _filter_flash_hybrid_hits,
+        _try_reuse_union_rag_hits,
+        _union_rag_cache_binding,
+    )
+
+    # 1. Flash-only fallback enforces `exclude_keys` BEFORE top-K ranking
+    ref_root = tmp_path / "ref"
+    ref_root.mkdir()
+    pl.DataFrame(
+        {
+            "mol_id": [10, 20, 30],
+            "key": ["EMBARGOEDAAAAA", "CLEANBBBBBBBBB", "TRAINEEC14CCCC"],
+            "train_ik14s": [["EMBARGOEDAAAAA"], ["CLEANBBBBBBBBB"], ["BLOCKEDALIASDD"]],
+        }
+    ).write_parquet(ref_root / "structures.parquet")
+
+    raw_h = pl.DataFrame(
+        {
+            "qid": [1, 1, 1],
+            "mol_id": [10, 20, 30],
+            "lib_row": [0, 1, 2],
+            "sim": [0.99, 0.85, 0.90],
+        }
+    )
+    hq_qids = pl.Series("qid", [1], dtype=pl.Int64).implode()
+    filtered = _filter_flash_hybrid_hits(
+        raw_h,
+        hq_qids,
+        ref_root,
+        exclude_keys={"EMBARGOEDAAAAA", "BLOCKEDALIASDD"},
+        top_k=1,
+    )
+    # Embargoed top-1 (sim=0.99) and train_ik14s-aliased (sim=0.90) are removed BEFORE top-1 -> CLEAN survives!
+    assert filtered["mol_id"].to_list() == [20]
+
+    # 2. Union RAG cache binding & invalidation on exclude_keys / query scans / donor index / missing meta
+    q_dir = tmp_path / "qstore"
+    q_dir.mkdir()
+    (q_dir / "meta.parquet").write_bytes(b"qmeta-v1")
+    r_sp = ref_root / "spectra_store"
+    r_sp.mkdir()
+    (r_sp / "meta.parquet").write_bytes(b"rmeta-v1")
+    se_ck = tmp_path / "se.pt"
+    se_ck.write_bytes(b"ckpt-v1")
+    se_idx = tmp_path / "se_idx"
+    se_idx.mkdir()
+    (se_idx / "embeddings.npy").write_bytes(b"emb-v1")
+    (se_idx / "keys.parquet").write_bytes(b"keys-v1")
+    (se_idx / "meta.json").write_text('{"v":1}')
+
+    q_sub = pl.DataFrame({"qid": [1, 2], "spectra": [[0, 1], [2]]})
+    b_orig = _union_rag_cache_binding(
+        q_sub, q_dir, se_ck, se_idx, ref_root, exclude_keys={"KEYAAAAAAAAAAA"}
+    )
+    cache_dir = tmp_path / "cache_p1"
+    cache_dir.mkdir()
+    cached_hits = cache_dir / "union_rag_hits.parquet"
+    pl.DataFrame({"qid": [1, 2], "mol_id": [20, 20], "lib_row": [1, 1], "sim": [0.8, 0.7]}).write_parquet(cached_hits)
+    (cache_dir / "union_rag_qids.json").write_text(json.dumps([1, 2]))
+    (cache_dir / "union_rag_meta.json").write_text(json.dumps(b_orig))
+
+    # Exact match reuses cleanly (including subset of qids)
+    out_reuse = tmp_path / "reused.parquet"
+    b_sub = _union_rag_cache_binding(
+        q_sub.filter(pl.col("qid") == 1), q_dir, se_ck, se_idx, ref_root, exclude_keys={"KEYAAAAAAAAAAA"}
+    )
+    res_ok = _try_reuse_union_rag_hits(cached_hits, {1}, b_sub, out_reuse)
+    assert res_ok is not None and res_ok[1]["reused_pass1"] is True
+
+    # Changed exclude_keys MUST invalidate cache!
+    b_diff_excl = _union_rag_cache_binding(
+        q_sub, q_dir, se_ck, se_idx, ref_root, exclude_keys={"KEYAAAAAAAAAAA", "NEWBLOCKEDBBBB"}
+    )
+    assert _try_reuse_union_rag_hits(cached_hits, {1, 2}, b_diff_excl, out_reuse) is None
+
+    # Changed scan list for a query MUST invalidate cache!
+    q_sub_diff = pl.DataFrame({"qid": [1, 2], "spectra": [[0, 3], [2]]})
+    b_diff_scan = _union_rag_cache_binding(
+        q_sub_diff, q_dir, se_ck, se_idx, ref_root, exclude_keys={"KEYAAAAAAAAAAA"}
+    )
+    assert _try_reuse_union_rag_hits(cached_hits, {1, 2}, b_diff_scan, out_reuse) is None
+
+    # Changed donor index MUST invalidate cache!
+    (se_idx / "meta.json").write_text('{"v":2}')
+    b_diff_idx = _union_rag_cache_binding(
+        q_sub, q_dir, se_ck, se_idx, ref_root, exclude_keys={"KEYAAAAAAAAAAA"}
+    )
+    assert _try_reuse_union_rag_hits(cached_hits, {1, 2}, b_diff_idx, out_reuse) is None
+
+    # Missing union_rag_meta.json (legacy unverified cache) MUST fail closed!
+    (cache_dir / "union_rag_meta.json").unlink()
+    assert _try_reuse_union_rag_hits(cached_hits, {1, 2}, b_orig, out_reuse) is None
+
+
+def test_p2_full_store_copy_quarantine_and_missing_packed_graph_coverage(tmp_path: Path) -> None:
+    """P2 regression: (1) `build_live_c1_pairs` quarantines against the FULL bound acquisition store, not just
+    query scans in the pair roster; (2) missing packed graph rows are denied exact C1 confirmation."""
+    from casmi.e2s.kpack import pack_store
+    from casmi.isoformer.c1_sidecar import C1CandidateStore
+    from casmi.molstore import MolStore, build_store
+    from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs
+    from casmi.v10_native.serve import derive_c1_confirmed_keys
+
+    # 1. Full-store copy quarantine:
+    # q_row=0 is in the C1 pair roster for qid=1 (distinct peaks); q_row=1 is another acquisition in `qstore`
+    # NOT in `queries_df` (no nominees) whose peak list is an exact copy of ref `lib_row=0`!
+    qstore = _make_store(
+        tmp_path,
+        "q_full_quar",
+        [
+            {"mol_id": 1, "lib": "enveda-np-examples", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+             "mz": [101.01, 151.02, 201.03, 301.107], "inten": [1.0, 0.8, 0.6, 0.4]},
+            {"mol_id": 2, "lib": "enveda-np-examples", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+             "mz": [139.055, 178.068, 221.080, 301.107], "inten": [1.0, 0.9, 0.5, 0.3]},
+        ],
+    )
+    rstore = _make_store(
+        tmp_path,
+        "r_full_quar",
+        [
+            {"mol_id": 100, "lib": "gnps", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+             "mz": [139.055, 178.068, 221.080, 301.107], "inten": [1.0, 0.9, 0.5, 0.3]},  # Copy of q_row=1!
+            {"mol_id": 100, "lib": "gnps", "mode": "positive", "adduct": "[M+H]+", "pmz": 301.107,
+             "mz": [115.040, 165.050, 245.060, 301.107], "inten": [0.9, 0.7, 0.6, 0.4]},  # Clean independent scan
+        ],
+    )
+    cands = pl.DataFrame({"qid": [1], "metric_key": ["TARGETKEYAAAAA"]})
+    queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})  # Only q_row=0, NOT q_row=1!
+    rstruct = pl.DataFrame({"mol_id": [100], "key": ["TARGETKEYAAAAA"]})
+
+    pairs_q, stats_q = build_live_c1_pairs(cands, queries_df, qstore, rstore, rstruct, quarantine=True)
+    assert stats_q["n_quarantined"] == 1
+    assert pairs_q["lib_row"].to_list() == [1], "lib_row=0 (copy of non-roster q_row=1) must be quarantined"
+
+    # 2. Missing packed graph coverage denies exact C1 confirmation (fail closed)
+    build_store(["CC(=O)Oc1ccccc1C(=O)O"], tmp_path / "mol_cov", workers=1)
+    ms = MolStore(tmp_path / "mol_cov")
+    packed_dir = tmp_path / "packed_cov"
+    pack_store([(ms, 0)], packed_dir)
+
+    mat_slate = pl.DataFrame(
+        {"qid": [1, 1], "row": [0, 99], "metric_key": ["HASGRAPHAAAAAA", "NOGRAPHBBBBBBB"]}
+    )
+    c1_df = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "row": [0, 99],
+            "ik14": ["HASGRAPHAAAAAA", "NOGRAPHBBBBBBB"],
+            "c1_logit": [5.0, 5.0],
+            "c1_prob": [0.98, 0.98],
+            "c1_max_n_matched": [4, 4],
+            "c1_compat_pol_match_frac": [1.0, 1.0],
+            "c1_has_graph": [True, False],
+        }
+    )
+    c1_st = C1CandidateStore.from_dataframe(c1_df, id_col="qid", min_prob=0.80)
+
+    # Both c1_has_graph=False AND absent PackedStore row 99 deny confirmation; valid row 0 succeeds
+    conf_with_mapped = derive_c1_confirmed_keys(
+        c1_st, mat_slate, c1_mapped=c1_df, gate_enabled=True, packed_dir=packed_dir, require_graph_coverage=True
+    )
+    assert conf_with_mapped == {(1, "HASGRAPHAAAAAA")}
+
+    # Even without c1_mapped (prebuilt store), missing PackedStore row 99 is denied!
+    conf_prebuilt = derive_c1_confirmed_keys(
+        c1_st, mat_slate, c1_mapped=None, gate_enabled=True, packed_dir=packed_dir, require_graph_coverage=True
+    )
+    assert conf_prebuilt == {(1, "HASGRAPHAAAAAA")}
+
+    # Missing packed_dir fails closed to empty set()
+    conf_no_dir = derive_c1_confirmed_keys(
+        c1_st, mat_slate, c1_mapped=None, gate_enabled=True, packed_dir=tmp_path / "nonexistent", require_graph_coverage=True
+    )
+    assert conf_no_dir == set()

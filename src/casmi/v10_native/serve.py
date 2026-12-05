@@ -3154,6 +3154,316 @@ def _write_empty_v10_outputs(
     return summary
 
 
+UNION_RAG_CACHE_FORMAT = "casmi.v10_native.union_rag_cache.v1"
+
+
+def _sha256_canonical_json(payload: object) -> str:
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _packed_row_has_graph(ps: PackedStore, row: int) -> bool:
+    status_arr = np.asarray(ps.status, dtype=np.int8)
+    if row < 0 or row >= len(status_arr) or int(status_arr[row]) != 0:
+        return False
+    atoms = np.asarray(ps.atoms(row), dtype=np.int8)
+    if len(atoms) <= 0:
+        return False
+    _, f_mass = ps.formula_table(row)
+    return len(f_mass) > 0
+
+
+def derive_c1_confirmed_keys(
+    active_c1: C1CandidateStore | None,
+    mat_slate: pl.DataFrame,
+    *,
+    c1_mapped: pl.DataFrame | None = None,
+    gate_enabled: bool = True,
+    packed_dir: Path | None = None,
+    require_graph_coverage: bool = True,
+) -> set[tuple[int, str]] | None:
+    """Derive C1-confirmed `(qid, key)` pairs for `live_donors` exact-donor gating.
+
+    Always returns a `set` (NEVER `None`) when `gate_enabled=True` so zero-pair shards,
+    empty stores, and prebuilt stores all fail closed identically. When
+    `require_graph_coverage=True`, candidates lacking a valid packed graph row (or flagged
+    `c1_has_graph=False` by `C1BagGraphMatcher`) are denied exact confirmation.
+    """
+    if not gate_enabled:
+        return None
+    confirmed: set[tuple[int, str]] = set()
+    if active_c1 is None or len(active_c1.keys) == 0:
+        return confirmed
+
+    nm2_thr = float(np.log1p(2.0) / 3.0) - 1e-5
+    ok_mask = (active_c1.feats[:, 4] > 0.5) & (active_c1.feats[:, 2] >= nm2_thr)
+    if not ok_mask.any():
+        return confirmed
+
+    ok_qr: set[tuple[int, int]] = {
+        (int(qv), int(rv)) for qv, rv in active_c1.keys[ok_mask].tolist()
+    }
+    if require_graph_coverage:
+        if c1_mapped is not None and not c1_mapped.is_empty() and "c1_has_graph" in c1_mapped.columns:
+            graph_ok_qr = {
+                (int(qv), int(rv))
+                for qv, rv, hg in c1_mapped.select(
+                    pl.col("qid").cast(pl.Int64),
+                    pl.col("row").cast(pl.Int64),
+                    pl.col("c1_has_graph").fill_null(False).cast(pl.Boolean),
+                ).iter_rows()
+                if bool(hg)
+            }
+            ok_qr &= graph_ok_qr
+        if packed_dir is not None and ok_qr:
+            p_raw = Path(packed_dir)
+            p_dir: Path | None = None
+            if (p_raw / "packed.json").is_file():
+                p_dir = p_raw
+            elif (p_raw / "packed" / "packed.json").is_file():
+                p_dir = p_raw / "packed"
+            if p_dir is None:
+                return set()
+            ps = PackedStore(p_dir)
+            row_ok_cache: dict[int, bool] = {}
+            filtered_qr: set[tuple[int, int]] = set()
+            for qv, rv in ok_qr:
+                ok_r = row_ok_cache.get(rv)
+                if ok_r is None:
+                    ok_r = _packed_row_has_graph(ps, rv)
+                    row_ok_cache[rv] = ok_r
+                if ok_r:
+                    filtered_qr.add((qv, rv))
+            ok_qr = filtered_qr
+
+    if not ok_qr:
+        return confirmed
+
+    if c1_mapped is not None and not c1_mapped.is_empty() and "ik14" in c1_mapped.columns:
+        for qv, rv, kv in (
+            c1_mapped.select(
+                pl.col("qid").cast(pl.Int64),
+                pl.col("row").cast(pl.Int64),
+                pl.col("ik14").cast(pl.String),
+            )
+            .drop_nulls()
+            .iter_rows()
+        ):
+            if kv and (int(qv), int(rv)) in ok_qr:
+                confirmed.add((int(qv), str(kv)))
+    for key_col in ("metric_key", "ik14"):
+        if key_col in mat_slate.columns:
+            for qv, rv, kv in (
+                mat_slate.select(
+                    pl.col("qid").cast(pl.Int64),
+                    pl.col("row").cast(pl.Int64),
+                    pl.col(key_col).cast(pl.String),
+                )
+                .drop_nulls()
+                .iter_rows()
+            ):
+                if kv and (int(qv), int(rv)) in ok_qr:
+                    confirmed.add((int(qv), str(kv)))
+    return confirmed
+
+
+def _filter_flash_hybrid_hits(
+    raw_h: pl.DataFrame,
+    hq_qids: pl.Series,
+    ref_root: Path,
+    *,
+    exclude_keys: set[str] | None = None,
+    top_k: int | None = None,
+) -> pl.DataFrame:
+    """Filter flash-only hybrid hits and enforce donor `exclude_keys` BEFORE top-K ranking."""
+    filt_h = raw_h.drop_nulls().filter(
+        pl.col("qid").is_in(hq_qids) & pl.col("sim").is_finite() & (pl.col("sim") > 0.0)
+    )
+    if exclude_keys and not filt_h.is_empty():
+        excl_raw = {str(k) for k in exclude_keys if k}
+        excl_14 = {k[:14] for k in excl_raw}
+        excl_all = excl_raw | excl_14
+        struct_p = Path(ref_root) / "structures.parquet"
+        if not struct_p.is_file():
+            raise FileNotFoundError(
+                f"Cannot enforce donor exclude_keys in flash-only fallback: missing {struct_p}"
+            )
+        st_cols = pl.read_parquet_schema(struct_p)
+        wanted_cols = ["mol_id"]
+        for c in ("key", "metric_key", "ik14", "train_ik14s"):
+            if c in st_cols:
+                wanted_cols.append(c)
+        if len(wanted_cols) == 1:
+            raise ValueError(f"structures.parquet missing key/metric_key/ik14 columns: {list(st_cols)}")
+        st_df = pl.read_parquet(struct_p, columns=wanted_cols)
+        used_mids = filt_h.select(pl.col("mol_id").cast(pl.Int64)).unique()
+        st_sub = st_df.with_columns(pl.col("mol_id").cast(pl.Int64)).join(used_mids, on="mol_id", how="semi")
+        blocked_mids: set[int] = set()
+        for row_d in st_sub.iter_rows(named=True):
+            mid = int(row_d["mol_id"])
+            hit = False
+            for kcol in ("key", "metric_key", "ik14"):
+                kv = row_d.get(kcol)
+                if kv:
+                    ks = str(kv)
+                    if ks in excl_all or ks[:14] in excl_14:
+                        hit = True
+                        break
+            if not hit and "train_ik14s" in row_d and row_d["train_ik14s"]:
+                for tk in row_d["train_ik14s"]:
+                    if tk:
+                        tks = str(tk)
+                        if tks in excl_all or tks[:14] in excl_14:
+                            hit = True
+                            break
+            if hit:
+                blocked_mids.add(mid)
+        if blocked_mids:
+            filt_h = filt_h.filter(~pl.col("mol_id").is_in(pl.Series(sorted(blocked_mids), dtype=pl.Int64).implode()))
+
+    ranked = (
+        filt_h.sort(["qid", "sim", "lib_row"], descending=[False, True, False])
+        .unique(["qid", "mol_id"], keep="first", maintain_order=True)
+    )
+    if top_k is not None and top_k > 0:
+        ranked = ranked.group_by("qid", maintain_order=True).head(int(top_k))
+    return ranked
+
+
+def _union_rag_cache_binding(
+    q_sub: pl.DataFrame,
+    query_store_dir: Path,
+    specembed_ckpt: Path,
+    specembed_index_dir: Path,
+    reference_root: Path,
+    *,
+    flash_hits: Path | None = None,
+    flash_reference_root: Path | None = None,
+    exclude_keys: set[str] | None = None,
+    se_top: int = 32,
+    fl_top: int = 16,
+    out_top: int = 32,
+    use_fp16: bool = True,
+) -> dict[str, object]:
+    """Compute a fail-closed binding digest covering donor index, query scans, and exclusion keys."""
+    from casmi import receipt
+    from casmi.data.library import STORE_FILES
+    from casmi.omni.startup import file_identity
+
+    q_dir = Path(query_store_dir).resolve()
+    se_ck = Path(specembed_ckpt).resolve()
+    se_idx = Path(specembed_index_dir).resolve()
+    ref_r = Path(reference_root).resolve()
+
+    idx_ident: dict[str, object] = {
+        "dir": str(se_idx),
+        "embeddings": file_identity(se_idx / "embeddings.npy") if (se_idx / "embeddings.npy").is_file() else None,
+        "keys": file_identity(se_idx / "keys.parquet") if (se_idx / "keys.parquet").is_file() else None,
+        "meta_digest": receipt.file_digest(se_idx / "meta.json") if (se_idx / "meta.json").is_file() else None,
+    }
+    donor_payload: dict[str, object] = {
+        "query_store": {name: file_identity(q_dir / name) for name in STORE_FILES if (q_dir / name).is_file()},
+        "specembed_ckpt": file_identity(se_ck) if se_ck.is_file() else str(se_ck),
+        "specembed_index": idx_ident,
+        "reference_root": {
+            "dir": str(ref_r),
+            "structures": (
+                file_identity(ref_r / "structures.parquet") if (ref_r / "structures.parquet").is_file() else None
+            ),
+            "spectra_store": {
+                name: file_identity(ref_r / "spectra_store" / name)
+                for name in STORE_FILES
+                if (ref_r / "spectra_store" / name).is_file()
+            },
+        },
+        "flash_hits": (
+            receipt.file_digest(Path(flash_hits))
+            if (flash_hits is not None and Path(flash_hits).is_file())
+            else None
+        ),
+        "flash_reference_root": (
+            file_identity(Path(flash_reference_root) / "structures.parquet")
+            if (flash_reference_root is not None and (Path(flash_reference_root) / "structures.parquet").is_file())
+            else None
+        ),
+        "se_top": int(se_top),
+        "fl_top": int(fl_top),
+        "out_top": int(out_top),
+        "use_fp16": bool(use_fp16),
+    }
+    donor_index_identity = _sha256_canonical_json(donor_payload)
+    exclude_keys_digest = _sha256_canonical_json(sorted({str(k) for k in (exclude_keys or ()) if k}))
+
+    query_scans_by_qid: dict[str, str] = {}
+    for qid_v, scans_v in q_sub.select(pl.col("qid").cast(pl.Int64), "spectra").iter_rows():
+        scans_norm = sorted(int(s) for s in (scans_v or []) if s is not None)
+        query_scans_by_qid[str(int(qid_v))] = _sha256_canonical_json(scans_norm)
+    query_scans_identity = _sha256_canonical_json(sorted(query_scans_by_qid.items()))
+    return {
+        "format": UNION_RAG_CACHE_FORMAT,
+        "donor_index_identity": donor_index_identity,
+        "exclude_keys_digest": exclude_keys_digest,
+        "query_scans_identity": query_scans_identity,
+        "query_scans_by_qid": query_scans_by_qid,
+    }
+
+
+def _try_reuse_union_rag_hits(
+    union_rag_hits_in: Path | None,
+    need_qids_set: set[int],
+    expected_binding: Mapping[str, object],
+    out_hits_path: Path,
+) -> tuple[Path, dict] | None:
+    """Reuse cached Union RAG hits ONLY when donor index, query scans, and exclude_keys all match."""
+    if union_rag_hits_in is None:
+        return None
+    hits_p = Path(union_rag_hits_in)
+    qids_meta_p = hits_p.with_name("union_rag_qids.json")
+    meta_p = hits_p.with_name("union_rag_meta.json")
+    if not (hits_p.is_file() and qids_meta_p.is_file() and meta_p.is_file()):
+        return None
+    try:
+        cached_meta = json.loads(meta_p.read_text())
+        covered_qids = {int(q) for q in json.loads(qids_meta_p.read_text())}
+    except Exception:
+        return None
+    if not isinstance(cached_meta, Mapping):
+        return None
+    if cached_meta.get("format") != UNION_RAG_CACHE_FORMAT:
+        return None
+    if cached_meta.get("donor_index_identity") != expected_binding["donor_index_identity"]:
+        return None
+    if cached_meta.get("exclude_keys_digest") != expected_binding["exclude_keys_digest"]:
+        return None
+    if not need_qids_set.issubset(covered_qids):
+        return None
+    cached_scans = cached_meta.get("query_scans_by_qid")
+    expected_scans = expected_binding["query_scans_by_qid"]
+    if not isinstance(cached_scans, Mapping) or not isinstance(expected_scans, Mapping):
+        return None
+    for q in need_qids_set:
+        qs = str(q)
+        if cached_scans.get(qs) != expected_scans.get(qs):
+            return None
+
+    t_ur_reuse = time.monotonic()
+    reused_df = (
+        pl.read_parquet(hits_p)
+        .with_columns(pl.col("qid").cast(pl.Int64))
+        .filter(pl.col("qid").is_in(sorted(need_qids_set)))
+    )
+    reused_df.write_parquet(out_hits_path)
+    union_rag_s = round(time.monotonic() - t_ur_reuse, 2)
+    return out_hits_path, {
+        "reused_pass1": True,
+        "rows_out": int(reused_df.height),
+        "queries_covered": int(len(need_qids_set)),
+        "donor_index_identity": str(expected_binding["donor_index_identity"])[:16],
+        "exclude_keys_digest": str(expected_binding["exclude_keys_digest"])[:16],
+        "wall_s": union_rag_s,
+    }
+
+
 def serve_v10_native(
     *,
     slots: pl.DataFrame,
@@ -3406,7 +3716,9 @@ def serve_v10_native(
         c1_tel: dict | None = None
         c1_shared_ctx: tuple | None = None
         c1_mapped_buf: list[pl.DataFrame] = []
-        c1_confirmed_keys: set[tuple[int, str]] | None = None
+        # Whenever `c1_gate_exact_eligible=True`, initialize to empty `set()` (NEVER `None`!)
+        # so zero-pair shards and prebuilt stores always fail closed identically.
+        c1_confirmed_keys: set[tuple[int, str]] | None = set() if cfg.c1_gate_exact_eligible else None
         c1_root = c1_corpus_dir or reference_root
         if want_live_lib:
             # Filter out candidates with unsupported elements / empty formula / morgan_cache=-1 before live C1 & library
@@ -3500,43 +3812,17 @@ def serve_v10_native(
                 elif "c1_prob" not in mat_slate.columns:
                     mat_slate = mat_slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_prob"))
 
-            # Derive confirmed `(qid, key)` pairs from `active_c1` (works for both freshly built
-            # and prebuilt `c1_store` AND honors `c1_margin_gate=True`).
-            if cfg.c1_gate_exact_eligible and active_c1 is not None:
-                c1_confirmed_keys = set()
-                if len(active_c1.keys) > 0:
-                    nm2_thr = float(np.log1p(2.0) / 3.0) - 1e-5
-                    ok_mask = (active_c1.feats[:, 4] > 0.5) & (active_c1.feats[:, 2] >= nm2_thr)
-                    if ok_mask.any():
-                        ok_qr = {
-                            (int(qv), int(rv))
-                            for qv, rv in active_c1.keys[ok_mask].tolist()
-                        }
-                        if c1_mapped_buf and not c1_mapped_buf[0].is_empty() and "ik14" in c1_mapped_buf[0].columns:
-                            for qv, rv, kv in (
-                                c1_mapped_buf[0]
-                                .select(
-                                    pl.col("qid").cast(pl.Int64),
-                                    pl.col("row").cast(pl.Int64),
-                                    pl.col("ik14").cast(pl.String),
-                                )
-                                .iter_rows()
-                            ):
-                                if kv and (int(qv), int(rv)) in ok_qr:
-                                    c1_confirmed_keys.add((int(qv), str(kv)))
-                        for key_col in ("metric_key", "ik14"):
-                            if key_col in mat_slate.columns:
-                                for qv, rv, kv in (
-                                    mat_slate.select(
-                                        pl.col("qid").cast(pl.Int64),
-                                        pl.col("row").cast(pl.Int64),
-                                        pl.col(key_col).cast(pl.String),
-                                    )
-                                    .drop_nulls()
-                                    .iter_rows()
-                                ):
-                                    if kv and (int(qv), int(rv)) in ok_qr:
-                                        c1_confirmed_keys.add((int(qv), str(kv)))
+        # Derive confirmed `(qid, key)` pairs UNCONDITIONALLY outside the live-build guard so
+        # freshly scored C1 stores, zero-pair shards, AND prebuilt `c1_store` honor the gate
+        # identically AND require non-missing packed graph coverage before exact confirmation.
+        c1_confirmed_keys = derive_c1_confirmed_keys(
+            active_c1,
+            mat_slate,
+            c1_mapped=c1_mapped_buf[0] if c1_mapped_buf else None,
+            gate_enabled=bool(cfg.c1_gate_exact_eligible),
+            packed_dir=packed_dir,
+            require_graph_coverage=True,
+        )
 
         if want_live_lib:
             t_lib = time.monotonic()
@@ -3574,27 +3860,29 @@ def serve_v10_native(
             if use_union_rag:
                 reused_union_rag = False
                 need_qids_set = {int(q) for q in q_sub["qid"].unique().to_list()}
-                if union_rag_hits_in is not None and Path(union_rag_hits_in).is_file():
-                    qids_meta_p = Path(union_rag_hits_in).with_name("union_rag_qids.json")
-                    if qids_meta_p.is_file():
-                        covered_qids = {int(q) for q in json.loads(qids_meta_p.read_text())}
-                        if need_qids_set.issubset(covered_qids):
-                            t_ur_reuse = time.monotonic()
-                            reused_df = (
-                                pl.read_parquet(union_rag_hits_in)
-                                .with_columns(pl.col("qid").cast(pl.Int64))
-                                .filter(pl.col("qid").is_in(sorted(need_qids_set)))
-                            )
-                            h_hits = tmp_p / "union_rag_hits.parquet"
-                            reused_df.write_parquet(h_hits)
-                            union_rag_s = round(time.monotonic() - t_ur_reuse, 2)
-                            union_rag_tel = {
-                                "reused_pass1": True,
-                                "rows_out": int(reused_df.height),
-                                "queries_covered": int(len(need_qids_set)),
-                                "wall_s": union_rag_s,
-                            }
-                            reused_union_rag = True
+                ur_binding = _union_rag_cache_binding(
+                    q_sub.select("qid", "spectra"),
+                    check_unsealed(query_store_dir),
+                    check_unsealed(specembed_ckpt),
+                    check_unsealed(specembed_index_dir),
+                    ref_r,
+                    flash_hits=check_unsealed(hybrid_hits) if hybrid_hits is not None else None,
+                    flash_reference_root=(
+                        check_unsealed(flash_reference_root) if flash_reference_root is not None else None
+                    ),
+                    exclude_keys=rag_exclude_keys,
+                    se_top=union_se_top,
+                    fl_top=union_fl_top,
+                    out_top=32,
+                    use_fp16=force_fp16,
+                )
+                reused_res = _try_reuse_union_rag_hits(
+                    union_rag_hits_in, need_qids_set, ur_binding, tmp_p / "union_rag_hits.parquet"
+                )
+                if reused_res is not None:
+                    h_hits, union_rag_tel = reused_res
+                    union_rag_s = float(union_rag_tel["wall_s"])
+                    reused_union_rag = True
                 if not reused_union_rag:
                     from casmi.analogs_embed import build_union_rag_hits
                     from casmi.spectra import SpectrumStore
@@ -3619,9 +3907,10 @@ def serve_v10_native(
                         use_fp16=force_fp16,
                     )
                     union_rag_s = round(float(union_rag_tel["wall_s"]), 2)
-                    # Persist immutable per-query Union RAG hits so Pass 2 reuses them at 0.0 ULP!
+                    # Persist immutable per-query Union RAG hits + binding digest so Pass 2 reuses them ONLY on exact match!
                     pl.read_parquet(h_hits).write_parquet(out_dir / "union_rag_hits.parquet")
                     (out_dir / "union_rag_qids.json").write_text(json.dumps(sorted(need_qids_set)))
+                    (out_dir / "union_rag_meta.json").write_text(json.dumps(ur_binding, sort_keys=True, indent=2))
                 h_q = (
                     _align_hybrid_queries_to_capped(hybrid_queries, q_sub, tmp_p / "hybrid_queries_capped.parquet")
                     if q_sub_was_capped
@@ -3633,8 +3922,8 @@ def serve_v10_native(
                     if q_sub_was_capped
                     else (check_unsealed(hybrid_queries) if hybrid_queries is not None else (mat_dir / "queries.parquet"))
                 )
-                # Filter & sanitize Flash hybrid_hits to h_q's exact qid set (critical for 2-GPU sharding
-                # where TREE/data/test/work/analogs.parquet holds all 400 qids while each shard's h_q holds 200).
+                # Filter & sanitize Flash hybrid_hits to h_q's exact qid set AND enforce `rag_exclude_keys`
+                # BEFORE top-K ranking (critical for 2-GPU sharding & donor embargo integrity).
                 hq_qids = (
                     pl.read_parquet(h_q, columns=["qid"])["qid"].cast(pl.Int64).unique().implode()
                 )
@@ -3644,15 +3933,11 @@ def serve_v10_native(
                     pl.col("lib_row").cast(pl.Int64),
                     pl.col("sim").cast(pl.Float64),
                 )
-                filt_h = (
-                    raw_h.drop_nulls()
-                    .filter(
-                        pl.col("qid").is_in(hq_qids)
-                        & pl.col("sim").is_finite()
-                        & (pl.col("sim") > 0.0)
-                    )
-                    .sort(["qid", "sim", "lib_row"], descending=[False, True, False])
-                    .unique(["qid", "mol_id"], keep="first", maintain_order=True)
+                filt_h = _filter_flash_hybrid_hits(
+                    raw_h,
+                    hq_qids,
+                    ref_r,
+                    exclude_keys=rag_exclude_keys,
                 )
                 h_hits = tmp_p / "hybrid_hits_shard.parquet"
                 filt_h.write_parquet(h_hits)
@@ -3672,6 +3957,7 @@ def serve_v10_native(
                 donor_width=25,
                 quarantine=bool(cfg.quarantine),
                 c1_confirmed_keys=c1_confirmed_keys,
+                require_c1_gate=bool(cfg.c1_gate_exact_eligible),
             )
             v3_sha, topo_sha = upgrade_live_library_to_v3(
                 lib_opts["library_sidecar"], lib_opts["library_inputs"], workers
