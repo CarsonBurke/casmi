@@ -221,6 +221,7 @@ def score_specuni_panel(
     s_max: int = 12,
     library_sidecar: LibrarySidecar | None = None,
     c1_store: C1CandidateStore | None = None,
+    c1_gate_exact_eligible: bool = False,
     use_tta: bool = False,
     denoise_mode: str = "raw",
     store: PackedStore | None = None,
@@ -296,7 +297,28 @@ def score_specuni_panel(
         packer = FastBagPacker(
             store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max, orig_local_idx=orig_local_idx
         )
-        chunks = [ordered_bags[i0 : i0 + batch_queries] for i0 in range(0, len(ordered_bags), batch_queries)]
+        if batch_queries > 1 and hasattr(store, "frag_off"):
+            # Keep every multi-query chunk <= 160k fragments so giant NP bags never concatenate into >2M-frag OOMs
+            # (0.0 ULP bit-identical to unsplit batching since SpecUni is strictly per-query independent).
+            frag_off = store.frag_off
+            max_chunk_frags = 160_000
+            chunks = []
+            cur_ch: list[dict] = []
+            cur_f = 0
+            for b in ordered_bags:
+                r_arr = np.asarray(b["rows"], dtype=np.int64)
+                bf = int((frag_off[r_arr + 1] - frag_off[r_arr]).sum()) if len(r_arr) else 0
+                if cur_ch and (len(cur_ch) >= batch_queries or (cur_f + bf > max_chunk_frags)):
+                    chunks.append(cur_ch)
+                    cur_ch = [b]
+                    cur_f = bf
+                else:
+                    cur_ch.append(b)
+                    cur_f += bf
+            if cur_ch:
+                chunks.append(cur_ch)
+        else:
+            chunks = [ordered_bags[i0 : i0 + batch_queries] for i0 in range(0, len(ordered_bags), batch_queries)]
 
     def _pack_chunk(ch: list[dict]):
         assert packer is not None
@@ -342,6 +364,10 @@ def score_specuni_panel(
             if c1_store is not None:
                 b_ids = np.asarray([b["id"] for b in chunk], dtype=np.int64)
                 lib_cpu = attach_c1_features(lib_cpu, c1_store.assemble(b_ids, meta_cpu["cand_row_global"]))
+                if c1_gate_exact_eligible:
+                    from casmi.specuni.train import _apply_c1_gate_exact_eligible
+
+                    lib_cpu = _apply_c1_gate_exact_eligible(lib_cpu)
             lib_ev = move_library(lib_cpu, device)
 
         try:
@@ -1133,6 +1159,7 @@ def _eval_rag_swapguard(
     *,
     batch_queries: int = 4,
     c1_store: C1CandidateStore | None = None,
+    c1_gate_exact_eligible: bool = False,
     denoise_mode: str = "raw",
     sidecar_root: Path | None = None,
 ) -> dict:
@@ -1236,6 +1263,10 @@ def _eval_rag_swapguard(
             )
             if c1_store is not None:
                 lib_r_cpu = attach_c1_features(lib_r_cpu, c1_store.assemble(bids_r, meta_r_cpu["cand_row_global"]))
+                if c1_gate_exact_eligible:
+                    from casmi.specuni.train import _apply_c1_gate_exact_eligible
+
+                    lib_r_cpu = _apply_c1_gate_exact_eligible(lib_r_cpu)
             lib_r = move_library(lib_r_cpu, device)
             with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
                 out_r_nr, out_r_rg = run_unified_step_from_raw(
@@ -1328,8 +1359,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--batch-queries", type=int, default=4)
     p.add_argument("--rag-eval", action="store_true")
     p.add_argument("--sidecar-root", type=Path, default=None, help="Override directory containing panel LibrarySidecars")
-    p.add_argument("--c1-cache-dir", type=Path, default=None, help="Directory with V4-clean C1Matcher v3 score parquets")
+    p.add_argument("--c1-cache-dir", type=Path, default=None, help="Directory with V4-clean C1Matcher v3/v4 score parquets")
     p.add_argument("--c1-min-prob", type=float, default=0.0, help="Minimum calibrated C1 probability threshold")
+    p.add_argument("--c1-gate-exact-eligible", action=argparse.BooleanOptionalAction, default=False, help="Gate same_key by confirmed C1 evidence")
     p.add_argument("--tta", action="store_true", help="Enable zero-retraining shared-trunk SpecUni-TTA")
     p.add_argument("--eval-p-max", type=int, default=0, help="Override model.cfg.p_max during eval (0 = use checkpoint p_max)")
     p.add_argument("--denoise-mode", type=str, default="", help="Override denoise mode (empty = use checkpoint cfg.denoise_mode)")
@@ -1410,6 +1442,7 @@ def main(argv: list[str] | None = None) -> None:
         np_sc = score_specuni_panel(
             model, np_b, np_c, np_in / "read-table/spectra", np_in / "read-table/packed",
             device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=np_lib, c1_store=np_c1,
+            c1_gate_exact_eligible=bool(args.c1_gate_exact_eligible),
             use_tta=args.tta, denoise_mode=denoise_mode,
         )
         np_wall_s = time.monotonic() - t_np0
@@ -1450,6 +1483,7 @@ def main(argv: list[str] | None = None) -> None:
         h1_sc = score_specuni_panel(
             model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed",
             device, id_col="bag_id", batch_queries=1, library_sidecar=h1_lib, c1_store=h1_c1,
+            c1_gate_exact_eligible=bool(args.c1_gate_exact_eligible),
             use_tta=args.tta, denoise_mode=denoise_mode,
         )
         h1_wall_s = time.monotonic() - t_h10
@@ -1478,6 +1512,7 @@ def main(argv: list[str] | None = None) -> None:
             w1_sc = score_specuni_panel(
                 model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed",
                 device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib, c1_store=w1_c1,
+                c1_gate_exact_eligible=bool(args.c1_gate_exact_eligible),
                 use_tta=args.tta, denoise_mode=denoise_mode,
             )
             w1_sc.write_parquet(out_dir / "w1.parquet")

@@ -22,6 +22,7 @@ class SpecUniConfig:
     d_pair: int = 128
     frag_layers: int = 2
     frag_heads: int = 4
+    frag_cascade_dag: bool | str = False
     n_adducts: int = 22
     n_energies: int = 3
     noise_dim: int = 128
@@ -194,7 +195,7 @@ class SpecUniConfig:
             frag_cascade=True,
             frag_cascade_scale=False,
             frag_cascade_asym=False,
-            frag_cascade_dag=False,
+            frag_cascade_dag=self.frag_cascade_dag,
             n_energies=self.n_energies,
             absence_weight=self.absence_weight,
             absence_floor_nats=self.absence_floor_nats,
@@ -202,6 +203,7 @@ class SpecUniConfig:
             grass_tau=self.fwd_grass_tau,
             censored_floor=self.censored_floor,
             energy_before_hidden=self.energy_before_hidden,
+            checkpoint_cascade=self.grad_checkpoint_layers,
             checkpoint_energies=self.checkpoint_energies,
             no_ce_quadrature=self.no_ce_quadrature,
             learned_stepped_weights=self.learned_stepped_weights,
@@ -250,6 +252,7 @@ class SpecUniConfig:
             "d_pair": int(mc.get("d_pair", 128)),
             "frag_layers": int(mc.get("frag_layers", 2)),
             "frag_heads": int(mc.get("frag_heads", 4)),
+            "frag_cascade_dag": mc.get("frag_cascade_dag", False),
             "n_adducts": int(mc.get("n_adducts", 22)),
             "n_energies": int(mc.get("n_energies", 3)),
             "noise_dim": int(mc.get("noise_dim", 128)),

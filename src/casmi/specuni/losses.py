@@ -22,6 +22,7 @@ class SpecUniLossOut(NamedTuple):
     l_rel: torch.Tensor
     l_l2sp: torch.Tensor
     l_ce_aux: torch.Tensor | None = None
+    l_recip: torch.Tensor | None = None
 
 
 def listwise_present_loss(
@@ -38,6 +39,73 @@ def listwise_present_loss(
     masked = score.float().masked_fill(~cand_valid, -1e9)
     ce = F.cross_entropy(masked, tgt, reduction="none")
     return (ce * has_t.float()).sum() / has_t.float().sum().clamp(min=1.0)
+
+
+def reciprocal_isomer_loss(
+    score: torch.Tensor,  # (B_q, C)
+    truth_idx: torch.Tensor,  # (B_q,) int64
+    partner_idx: torch.Tensor | None,  # (B_q,) int64 (-1 if not reciprocal)
+    mate_bag: torch.Tensor | None,  # (B_q,) int64 (-1 if not reciprocal)
+    cand_valid: torch.Tensor,  # (B_q, C) bool
+    bag_has_truth: torch.Tensor,  # (B_q,) bool
+    active: torch.Tensor,  # (B_q,) bool
+) -> torch.Tensor:
+    """SwapGuard-proof reciprocal measured-isomer loss on `(A, B)` under `(S_A, S_B)`.
+
+    Combines:
+      1. Symmetric directional logistic loss `0.5 * (softplus(-d_A) + softplus(-d_B))` where
+         `d_A = s(S_A, A) - s(S_A, B)` and `d_B = s(S_B, B) - s(S_B, A)` — strictly convex in
+         any spectrum-independent bias `b(A) - b(B)`, strictly minimized at `b(A) == b(B)`.
+      2. Crossed double-difference loss `softplus(-0.5 * (d_A + d_B))` — 100% algebraically
+         invariant to any static molecular prior `b(mol)` and any scan offset `c(S)`.
+    """
+    if partner_idx is None or mate_bag is None:
+        return score.new_zeros((), dtype=torch.float32)
+    B_q, C = score.shape
+    dev = score.device
+    ar = torch.arange(B_q, device=dev)
+    m = mate_bag.long()
+    in_range = (m >= 0) & (m < B_q) & (ar < m)
+    m_safe = m.clamp(0, max(0, B_q - 1))
+
+    t_a = truth_idx.long()
+    p_a = partner_idx.long()
+    t_b = truth_idx.long()[m_safe]
+    p_b = partner_idx.long()[m_safe]
+
+    ta_ok = (t_a >= 0) & (t_a < C)
+    pa_ok = (p_a >= 0) & (p_a < C) & (p_a != t_a)
+    tb_ok = (t_b >= 0) & (t_b < C)
+    pb_ok = (p_b >= 0) & (p_b < C) & (p_b != t_b)
+
+    ta_s = t_a.clamp(0, C - 1)
+    pa_s = p_a.clamp(0, C - 1)
+    tb_s = t_b.clamp(0, C - 1)
+    pb_s = p_b.clamp(0, C - 1)
+
+    pair_ok = (
+        in_range
+        & active.bool()
+        & active.bool()[m_safe]
+        & bag_has_truth.bool()
+        & bag_has_truth.bool()[m_safe]
+        & ta_ok
+        & pa_ok
+        & tb_ok
+        & pb_ok
+        & cand_valid[ar, ta_s]
+        & cand_valid[ar, pa_s]
+        & cand_valid[m_safe, tb_s]
+        & cand_valid[m_safe, pb_s]
+    )
+
+    s = score.float()
+    d_a = s[ar, ta_s] - s[ar, pa_s]
+    d_b = s[m_safe, tb_s] - s[m_safe, pb_s]
+    l_dir = 0.5 * (F.softplus(-d_a) + F.softplus(-d_b))
+    l_cross = F.softplus(-0.5 * (d_a + d_b))
+    loss_per = 0.5 * l_dir + 0.5 * l_cross
+    return (loss_per * pair_ok.float()).sum() / pair_ok.float().sum().clamp(min=1.0)
 
 
 def absent_bce_loss(
@@ -307,6 +375,9 @@ def compute_specuni_loss(
     aux_rcross0_weight: float = 0.0,
     aux_duel_weight: float = 0.20,
     ce_aux_weight: float = 0.0,
+    recip_partner_idx: torch.Tensor | None = None,
+    recip_mate_bag: torch.Tensor | None = None,
+    recip_weight: float = 0.0,
     detach_fwd_from_list: bool = True,
 ) -> SpecUniLossOut:
     """Complete anti-interference SpecUni v1 training objective.
@@ -377,6 +448,13 @@ def compute_specuni_loss(
     else:
         l_ce_aux = out.score.new_zeros((), dtype=torch.float32)
 
+    if recip_weight > 0.0 and recip_partner_idx is not None and recip_mate_bag is not None:
+        l_recip = reciprocal_isomer_loss(
+            score_list, truth_idx, recip_partner_idx, recip_mate_bag, cand_valid, bag_has_truth, active
+        )
+    else:
+        l_recip = out.score.new_zeros((), dtype=torch.float32)
+
     total = (
         l_list
         + float(absent_weight) * l_absent
@@ -386,6 +464,7 @@ def compute_specuni_loss(
         + float(rel_weight) * l_rel
         + float(l2sp_weight) * l_l2sp
         + float(ce_aux_weight) * l_ce_aux
+        + float(recip_weight) * l_recip
     )
     return SpecUniLossOut(
         total=total,
@@ -398,4 +477,5 @@ def compute_specuni_loss(
         l_rel=l_rel,
         l_l2sp=l_l2sp,
         l_ce_aux=l_ce_aux,
+        l_recip=l_recip,
     )

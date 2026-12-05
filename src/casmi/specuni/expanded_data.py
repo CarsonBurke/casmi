@@ -1160,3 +1160,963 @@ class V4ExpandedBagSource:
             "truth_idx": t_idx,
             "bag_has_truth": has_t and (t_idx >= 0),
         }
+
+
+def _sha256_file_fast(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
+    """Load strictly blind opaque H2 embargo keys from `h2_embargo_mask_library_open_v2.npy`.
+
+    Verifies SHA-256 digests of both `structures.parquet` and the embargo mask; NEVER touches sealed H2.
+    """
+    import polars as pl
+
+    from casmi.specworld.data import check_unsealed
+
+    data = Path(root) / "data"
+    st_path = check_unsealed(data / "library_open_v2/structures.parquet")
+    mask_path = check_unsealed(data / "splits/h2_embargo_mask_library_open_v2.npy")
+    meta_path = check_unsealed(data / "splits/h2_embargo_mask_library_open_v2.json")
+
+    mask_meta = json.loads(meta_path.read_text())
+    st_sha = _sha256_file_fast(st_path)
+    mask_sha = _sha256_file_fast(mask_path)
+    if st_sha != mask_meta["library_structures_sha256"]:
+        raise RuntimeError(
+            f"library_open_v2/structures.parquet SHA mismatch: {st_sha} != {mask_meta['library_structures_sha256']}"
+        )
+    if mask_sha != mask_meta["mask_sha256"]:
+        raise RuntimeError(f"h2_embargo_mask SHA mismatch: {mask_sha} != {mask_meta['mask_sha256']}")
+
+    h2_drop = np.load(mask_path, allow_pickle=False)
+    if h2_drop.dtype != np.bool_ or len(h2_drop) != int(mask_meta["n_library_rows"]):
+        raise RuntimeError(f"Unexpected H2 embargo mask shape/dtype: {h2_drop.shape}, {h2_drop.dtype}")
+
+    st = pl.read_parquet(st_path, columns=["key"])
+    if st.height != len(h2_drop):
+        raise RuntimeError(f"structures.parquet height {st.height} != mask len {len(h2_drop)}")
+    drop_keys = frozenset(
+        str(k) for k in st.with_columns(pl.Series("_d", h2_drop)).filter(pl.col("_d"))["key"].drop_nulls().to_list()
+    )
+    receipt = {
+        "library_structures_sha256": st_sha,
+        "h2_embargo_mask_sha256": mask_sha,
+        "n_library_rows": int(len(h2_drop)),
+        "n_h2_drop_rows": int(h2_drop.sum()),
+        "n_h2_drop_keys": int(len(drop_keys)),
+    }
+    return drop_keys, receipt
+
+
+def load_v4_h2_blocked_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
+    """Return the complete strictly V4 + blind-opaque-H2 blocked metric_key closure (ZERO sealed H2 access)."""
+    import polars as pl
+
+    from casmi.specworld.data import check_unsealed
+    from casmi.treecross.bienc import _build_strict_v4_blocked
+    from casmi.v8_unify.replay import load_h1_panel, load_np500_panel
+
+    root = Path(root)
+    data = root / "data"
+    h2_keys, h2_rec = load_h2_embargo_keys(root)
+    v4_blk, _blk_owners, _cs_mask, _v4_copy, v4_rec = _build_strict_v4_blocked(root)
+
+    extra: set[str] = set()
+    v4_bk_p = data / "tmp/omni_np_v4_20261125/corpus/blocked-keys.parquet"
+    if v4_bk_p.is_file():
+        extra.update(pl.read_parquet(check_unsealed(v4_bk_p), columns=["metric_key"])["metric_key"].drop_nulls().to_list())
+    znp_p = data / "tmp/c3_writer_next_20261129/phase1_v2/z_np_meta.parquet"
+    if znp_p.is_file():
+        extra.update(
+            pl.read_parquet(check_unsealed(znp_p), columns=["key"])["key"].cast(pl.String).str.slice(0, 14).drop_nulls().to_list()
+        )
+    for sp_rel in (
+        "splits/queries.parquet",
+        "splits/panel_enveda_ext_frozen.parquet",
+        "splits/panel_policy_fresh.parquet",
+        "splits/panel_gnps_fresh.parquet",
+    ):
+        sp_p = data / sp_rel
+        if sp_p.is_file():
+            extra.update(
+                pl.read_parquet(check_unsealed(sp_p), columns=["key"])["key"].cast(pl.String).str.slice(0, 14).drop_nulls().to_list()
+            )
+    extra.update(load_h1_panel(data, include_archived_plugins=False).owners["truth_key"].drop_nulls().to_list())
+    extra.update(load_np500_panel(data, include_archived_plugins=False).owners["truth_key"].drop_nulls().to_list())
+
+    v4_all = frozenset(v4_blk | extra)
+    all_blk = frozenset(v4_all | h2_keys)
+    receipt = {
+        **h2_rec,
+        "n_v4_blocked_keys": int(len(v4_all)),
+        "n_total_blocked_keys": int(len(all_blk)),
+        "v4_receipt_keys": int(v4_rec["total_blocked_keys"]),
+    }
+    return all_blk, receipt
+
+
+LIBOPEN2_DOMAIN_WEIGHTS: dict[str, float] = {
+    "timstof": 0.65,
+    "orbitrap": 1.35,
+    "qtof": 1.50,
+    "itft": 1.30,
+}
+
+
+class LibOpen2RecipBagSource:
+    """Strictly V4+H2-clean `library_open_v2` (306.7k mols / 1.77M HR scans) streaming bag & reciprocal-pair source.
+
+    Features:
+      - 100% V4 + blind-opaque-H2 zero-exposure verified (`v4_leak_check == 0`, `h2_mask_leak_check == 0`).
+      - Zero-copy `GatheredStore(mol_cache(), unified_mc_rows)` covering all clean owners,
+        `~404.7k` V4+H2-clean COCONUT+LOTUS heavy-NP rivals, and V4+H2-clean kmine2 DB rivals (ZERO disk copies!).
+      - Heavy-NP rival complexity matching (`n_heavy` + mass window) eliminating `gnps-multiplex_ext` shortcuts.
+      - Reciprocal measured isomer pair generator `(A, B)` under `(S_A, S_B)` sharing ONE exact candidate pool `C_AB`
+        across `~27.4k` reciprocal formula groups (`~283k` clean owners, `~49.6k` same-(formula, adduct) groups).
+    """
+
+    def __init__(
+        self,
+        *,
+        store,
+        spectra: PackedSpectra,
+        owner_row: np.ndarray,
+        owner_fid: np.ndarray,
+        owner_mass: np.ndarray,
+        owner_n_heavy: np.ndarray,
+        owner_kh: np.ndarray,
+        owner_mol_id: np.ndarray,
+        owner_scan_off: np.ndarray,
+        owner_scans: np.ndarray,
+        owner_scan_add: np.ndarray,
+        owner_weights: np.ndarray,
+        corp_grp_map: dict[int, int],
+        corp_grp_off: np.ndarray,
+        corp_grp_oid: np.ndarray,
+        corp_grp_rows: np.ndarray,
+        corp_grp_kh: np.ndarray,
+        fa_grp_map: dict[tuple[int, int], int],
+        fa_grp_off: np.ndarray,
+        fa_grp_oid: np.ndarray,
+        owner_has_recip: np.ndarray,
+        np_grp_map: dict[int, int],
+        np_grp_off: np.ndarray,
+        np_grp_rows: np.ndarray,
+        np_grp_kh: np.ndarray,
+        np_mass: np.ndarray,
+        np_mass_row: np.ndarray,
+        np_mass_fid: np.ndarray,
+        np_mass_kh: np.ndarray,
+        np_mass_nh: np.ndarray,
+        db_grp_map: dict[int, int],
+        db_grp_off: np.ndarray,
+        db_grp_rows: np.ndarray,
+        db_grp_kh: np.ndarray,
+        db_mass: np.ndarray,
+        db_mass_row: np.ndarray,
+        db_mass_fid: np.ndarray,
+        db_mass_kh: np.ndarray,
+        db_mass_nh: np.ndarray,
+        audit_receipt: dict,
+    ):
+        self.store = store
+        self.spectra = spectra
+        self.owner_row = owner_row
+        self.owner_fid = owner_fid
+        self.owner_mass = owner_mass
+        self.owner_n_heavy = owner_n_heavy
+        self.owner_kh = owner_kh
+        self.owner_mol_id = owner_mol_id
+        self.owner_scan_off = owner_scan_off
+        self.owner_scans = owner_scans
+        self.owner_scan_add = owner_scan_add
+        self.owner_weights = owner_weights
+
+        self.corp_grp_map = corp_grp_map
+        self.corp_grp_off = corp_grp_off
+        self.corp_grp_oid = corp_grp_oid
+        self.corp_grp_rows = corp_grp_rows
+        self.corp_grp_kh = corp_grp_kh
+
+        self.fa_grp_map = fa_grp_map
+        self.fa_grp_off = fa_grp_off
+        self.fa_grp_oid = fa_grp_oid
+        self.owner_has_recip = owner_has_recip
+        self.recip_owner_weights = np.where(owner_has_recip, owner_weights, 0.0)
+        if np.any(owner_has_recip) and self.recip_owner_weights[owner_has_recip].mean() > 0:
+            self.recip_owner_weights /= float(self.recip_owner_weights[owner_has_recip].mean())
+
+        self.np_grp_map = np_grp_map
+        self.np_grp_off = np_grp_off
+        self.np_grp_rows = np_grp_rows
+        self.np_grp_kh = np_grp_kh
+        self.np_mass = np_mass
+        self.np_mass_row = np_mass_row
+        self.np_mass_fid = np_mass_fid
+        self.np_mass_kh = np_mass_kh
+        self.np_mass_nh = np_mass_nh
+
+        self.db_grp_map = db_grp_map
+        self.db_grp_off = db_grp_off
+        self.db_grp_rows = db_grp_rows
+        self.db_grp_kh = db_grp_kh
+        self.db_mass = db_mass
+        self.db_mass_row = db_mass_row
+        self.db_mass_fid = db_mass_fid
+        self.db_mass_kh = db_mass_kh
+        self.db_mass_nh = db_mass_nh
+
+        self.audit_receipt = dict(audit_receipt)
+        self._recip_counter = 0
+
+    def __len__(self) -> int:
+        return int(len(self.owner_row))
+
+    @classmethod
+    def load(
+        cls,
+        *,
+        root: Path = ROOT,
+        epoch_cache_dir: Path | None = None,
+        domain_rebalance: bool = True,
+        domain_weights: dict[str, float] | None = None,
+        max_db_per_formula: int = 96,
+    ) -> LibOpen2RecipBagSource:
+        """Build zero-copy `GatheredStore` over V4+H2-clean `library_open_v2` + COCONUT/LOTUS NPs + kmine2 DB."""
+        import polars as pl
+
+        from casmi.e2s.kpack import GatheredStore
+        from casmi.molstore import MolStore, mol_cache
+        from casmi.specworld.data import check_unsealed
+
+        t0 = time.monotonic()
+        root = Path(root)
+        data = root / "data"
+        ep_dir = (
+            Path(epoch_cache_dir)
+            if epoch_cache_dir is not None
+            else (data / "cache/forward_v6_libopen2_epoch_v1")
+        )
+        ep_dir = check_unsealed(ep_dir)
+
+        all_blocked, blk_receipt = load_v4_h2_blocked_keys(root)
+        h2_drop_keys, _ = load_h2_embargo_keys(root)
+        v4_only_keys = all_blocked - h2_drop_keys
+        blk_list = sorted(all_blocked)
+
+        # 1. Load V4+H2-clean library_open_v2 scans & owners from forward_v6 cache
+        spectra = PackedSpectra.load(ep_dir / "packed_spectra")
+        sm = pl.read_parquet(ep_dir / "scan_meta.parquet", columns=["scan_id", "mol_id", "domain", "adduct", "mass"])
+        st = pl.read_parquet(
+            check_unsealed(data / "library_open_v2/structures.parquet"),
+            columns=["mol_id", "key", "smiles", "formula", "mass", "n_heavy"],
+        )
+        clean_st = st.join(sm.select("mol_id").unique(), on="mol_id", how="inner")
+
+        # Hard zero-exposure audit on owners
+        owner_keys_set = set(clean_st["key"].drop_nulls().to_list())
+        v4_leak_owners = len(owner_keys_set & v4_only_keys)
+        h2_leak_owners = len(owner_keys_set & h2_drop_keys)
+        if v4_leak_owners != 0 or h2_leak_owners != 0:
+            raise RuntimeError(
+                f"LibOpen2RecipBagSource owner leak detected! v4={v4_leak_owners}, h2={h2_leak_owners}"
+            )
+
+        mc = mol_cache()
+        ms = MolStore(mc)
+        mc_status = np.asarray(ms.status, dtype=np.uint8)
+        mc_atoms = np.asarray(ms.atom_off[1:] - ms.atom_off[:-1], dtype=np.int32)
+
+        # Map owner smiles -> mol_cache row (status == 0)
+        f_own = mc.found(clean_st["smiles"]).rename({"row": "mc_row"})
+        clean_st = clean_st.join(f_own, on="smiles", how="inner")
+        own_mc_raw = clean_st["mc_row"].to_numpy().astype(np.int64)
+        own_ok = (own_mc_raw >= 0) & (own_mc_raw < len(mc_status)) & (mc_status[own_mc_raw] == 0)
+        clean_st = clean_st.filter(pl.Series(own_ok)).sort("mol_id")
+
+        # Assign dense formula IDs across owners + COCONUT/LOTUS + kmine2
+        all_forms: dict[str, int] = {}
+
+        def _intern_formulas(f_list: list[str]) -> np.ndarray:
+            out = np.empty(len(f_list), dtype=np.int32)
+            for i, f in enumerate(f_list):
+                fid = all_forms.get(f)
+                if fid is None:
+                    fid = len(all_forms)
+                    all_forms[f] = fid
+                out[i] = fid
+            return out
+
+        own_mids = clean_st["mol_id"].to_numpy().astype(np.int64)
+        own_mc_rows = clean_st["mc_row"].to_numpy().astype(np.int64)
+        own_fids = _intern_formulas(clean_st["formula"].to_list())
+        own_mass = clean_st["mass"].to_numpy().astype(np.float64)
+        own_nh = clean_st["n_heavy"].fill_null(20).to_numpy().astype(np.int32)
+        own_kh = _hash_keys_array(clean_st["key"].to_list())
+        mid_to_oid = {int(m): i for i, m in enumerate(own_mids.tolist())}
+        n_owners = len(own_mids)
+
+        # Build owner -> clean scan CSR
+        kept_mask = np.asarray(spectra.kept, dtype=np.bool_)
+        add_ids_sp = np.asarray(spectra.adduct_id, dtype=np.int32)
+        dom_ids_sp = np.asarray(spectra.domain_id, dtype=np.int64)
+        sm_s = sm.sort(["mol_id", "scan_id"])
+        sm_mids = sm_s["mol_id"].to_numpy()
+        sm_sids = sm_s["scan_id"].to_numpy().astype(np.int32)
+        sm_keep = (sm_sids >= 0) & (sm_sids < len(kept_mask)) & kept_mask[sm_sids]
+        sm_mids = sm_mids[sm_keep]
+        sm_sids = sm_sids[sm_keep]
+
+        o_scans_per: list[list[int]] = [[] for _ in range(n_owners)]
+        for mid_v, sid_v in zip(sm_mids.tolist(), sm_sids.tolist(), strict=True):
+            oid = mid_to_oid.get(int(mid_v))
+            if oid is not None:
+                o_scans_per[oid].append(int(sid_v))
+
+        keep_own = np.asarray([len(s) > 0 for s in o_scans_per], dtype=np.bool_)
+        if not np.all(keep_own):
+            keep_idx = np.flatnonzero(keep_own)
+            own_mids = own_mids[keep_idx]
+            own_mc_rows = own_mc_rows[keep_idx]
+            own_fids = own_fids[keep_idx]
+            own_mass = own_mass[keep_idx]
+            own_nh = own_nh[keep_idx]
+            own_kh = own_kh[keep_idx]
+            o_scans_per = [o_scans_per[i] for i in keep_idx.tolist()]
+            n_owners = len(own_mids)
+
+        o_scan_off = np.zeros(n_owners + 1, dtype=np.int64)
+        o_scans_flat: list[int] = []
+        o_scan_add_flat: list[int] = []
+        w_map = dict(LIBOPEN2_DOMAIN_WEIGHTS if domain_weights is None else domain_weights)
+        o_weights = np.ones(n_owners, dtype=np.float64)
+        raw_dom_counts: dict[str, int] = {}
+        eff_dom_sums: dict[str, float] = {}
+
+        for i in range(n_owners):
+            ss = o_scans_per[i]
+            o_scans_flat.extend(ss)
+            o_scan_add_flat.extend(int(add_ids_sp[s]) for s in ss)
+            o_scan_off[i + 1] = len(o_scans_flat)
+            did = int(dom_ids_sp[ss[0]])
+            dom_name = DOMAINS[did] if 0 <= did < len(DOMAINS) else "other"
+            wi = float(w_map.get(dom_name, 1.0)) if domain_rebalance else 1.0
+            o_weights[i] = wi
+            raw_dom_counts[dom_name] = raw_dom_counts.get(dom_name, 0) + 1
+            eff_dom_sums[dom_name] = eff_dom_sums.get(dom_name, 0.0) + wi
+        if n_owners > 0 and o_weights.mean() > 0:
+            o_weights /= float(o_weights.mean())
+
+        owner_scans = np.asarray(o_scans_flat, dtype=np.int32)
+        owner_scan_add = np.asarray(o_scan_add_flat, dtype=np.int32)
+        del o_scans_per, o_scans_flat, o_scan_add_flat, sm, sm_s
+
+        # 2. Load strictly V4+H2-clean COCONUT+LOTUS heavy-NP rival pool (zero RDKit!)
+        dist_p = check_unsealed(data / "cache/distill_coconut_lotus_fwd5_v4clean/meta.parquet")
+        d_df = pl.read_parquet(dist_p, columns=["ik14", "formula", "mono", "mol_cache_row", "n_heavy"]).filter(
+            (~pl.col("ik14").is_in(blk_list))
+            & pl.col("mol_cache_row").is_not_null()
+            & (pl.col("mol_cache_row") >= 0)
+            & pl.col("mono").is_finite()
+        )
+        d_mc_raw = d_df["mol_cache_row"].to_numpy().astype(np.int64)
+        d_ok = (d_mc_raw < len(mc_status)) & (mc_status[d_mc_raw] == 0)
+        d_df = d_df.filter(pl.Series(d_ok))
+        d_keys_set = set(d_df["ik14"].to_list())
+        v4_leak_np = len(d_keys_set & v4_only_keys)
+        h2_leak_np = len(d_keys_set & h2_drop_keys)
+        if v4_leak_np != 0 or h2_leak_np != 0:
+            raise RuntimeError(f"COCONUT+LOTUS rival leak! v4={v4_leak_np}, h2={h2_leak_np}")
+        d_mc_rows = d_df["mol_cache_row"].to_numpy().astype(np.int64)
+        d_fids = _intern_formulas(d_df["formula"].to_list())
+        d_mass = d_df["mono"].to_numpy().astype(np.float64)
+        d_nh = d_df["n_heavy"].fill_null(20).to_numpy().astype(np.int32)
+        d_kh = _hash_keys_array(d_df["ik14"].to_list())
+        del d_df, d_keys_set
+
+        # 3. Load strictly V4+H2-clean kmine2 DB rivals matching owner formulas (capped at max_db_per_formula/formula)
+        owner_form_set = set(all_forms.keys())
+        km_g = pl.read_parquet(data / "e2s/kmine2/groups.parquet", columns=["group", "formula"]).filter(
+            pl.col("formula").is_in(list(owner_form_set))
+        )
+        km_p = (
+            pl.read_parquet(data / "e2s/kmine2/pool.parquet", columns=["group", "key", "smiles"])
+            .join(km_g, on="group", how="inner")
+            .filter((~pl.col("key").is_in(blk_list)) & pl.col("smiles").is_not_null())
+            .unique(subset=["formula", "key"], keep="first")
+        )
+        if max_db_per_formula > 0:
+            km_p = (
+                km_p.with_columns(pl.cum_count("key").over("formula").alias("_rk"))
+                .filter(pl.col("_rk") <= int(max_db_per_formula))
+                .drop("_rk")
+            )
+        f_db = mc.found(km_p["smiles"].unique()).rename({"row": "mc_row"})
+        km_p = km_p.join(f_db, on="smiles", how="inner")
+        db_mc_raw = km_p["mc_row"].to_numpy().astype(np.int64)
+        db_ok = (db_mc_raw >= 0) & (db_mc_raw < len(mc_status)) & (mc_status[db_mc_raw] == 0)
+        km_p = km_p.filter(pl.Series(db_ok))
+        db_keys_set = set(km_p["key"].to_list())
+        v4_leak_db = len(db_keys_set & v4_only_keys)
+        h2_leak_db = len(db_keys_set & h2_drop_keys)
+        if v4_leak_db != 0 or h2_leak_db != 0:
+            raise RuntimeError(f"kmine2 DB rival leak! v4={v4_leak_db}, h2={h2_leak_db}")
+        db_mc_rows = km_p["mc_row"].to_numpy().astype(np.int64)
+        db_fids = _intern_formulas(km_p["formula"].to_list())
+        db_kh = _hash_keys_array(km_p["key"].to_list())
+        db_nh = mc_atoms[db_mc_rows].astype(np.int32)
+        # Exact formula mass lookup from owners/distill or casmi.chem
+        from casmi.chem import formula_mass as chem_formula_mass
+        from casmi.chem import parse_formula as chem_parse_formula
+
+        f_mass_lut = np.zeros(len(all_forms), dtype=np.float64)
+        f_mass_lut[own_fids] = own_mass
+        f_mass_lut[d_fids] = d_mass
+        for f_str, fid in all_forms.items():
+            if f_mass_lut[fid] <= 0.0:
+                f_mass_lut[fid] = float(chem_formula_mass(chem_parse_formula(f_str)))
+        db_mass = f_mass_lut[db_fids]
+        del km_g, km_p, f_db, db_keys_set, f_mass_lut
+
+        # 4. Build ONE unified zero-copy GatheredStore(mol_cache(), unified_mc_rows)
+        all_mc = np.concatenate([own_mc_rows, d_mc_rows, db_mc_rows])
+        unified_mc_rows = np.unique(all_mc)
+        owner_row = np.searchsorted(unified_mc_rows, own_mc_rows).astype(np.int32)
+        d_row = np.searchsorted(unified_mc_rows, d_mc_rows).astype(np.int32)
+        db_row = np.searchsorted(unified_mc_rows, db_mc_rows).astype(np.int32)
+        store = GatheredStore(ms, unified_mc_rows, sort_formulas=True)
+        del all_mc, own_mc_rows, d_mc_rows, db_mc_rows
+
+        # 5. Build corpus-vs-corpus & reciprocal CSR indexes
+        ord_c = np.argsort(own_fids, kind="mergesort")
+        c_f_s = own_fids[ord_c]
+        c_oid_s = ord_c.astype(np.int32)
+        c_row_s = owner_row[ord_c]
+        c_kh_s = own_kh[ord_c]
+        uniq_cf, cf_cnts = np.unique(c_f_s, return_counts=True)
+        corp_grp_off = np.zeros(len(uniq_cf) + 1, dtype=np.int64)
+        np.cumsum(cf_cnts, out=corp_grp_off[1:])
+        corp_grp_map = {int(f): idx for idx, f in enumerate(uniq_cf.tolist())}
+
+        # Mark owners whose formula group has >= 2 distinct key_hashes
+        owner_has_recip = np.zeros(n_owners, dtype=np.bool_)
+        n_recip_groups = 0
+        for g_idx in range(len(uniq_cf)):
+            lo, hi = int(corp_grp_off[g_idx]), int(corp_grp_off[g_idx + 1])
+            if hi - lo < 2:
+                continue
+            khs = c_kh_s[lo:hi]
+            if np.any(khs != khs[0]):
+                owner_has_recip[c_oid_s[lo:hi]] = True
+                n_recip_groups += 1
+
+        # Same-(formula, adduct) reciprocal index
+        fa_pairs_f: list[int] = []
+        fa_pairs_a: list[int] = []
+        fa_pairs_oid: list[int] = []
+        for oid in range(n_owners):
+            if not owner_has_recip[oid]:
+                continue
+            s0, s1 = int(o_scan_off[oid]), int(o_scan_off[oid + 1])
+            adds_u = np.unique(owner_scan_add[s0:s1])
+            fid = int(own_fids[oid])
+            for ad in adds_u.tolist():
+                fa_pairs_f.append(fid)
+                fa_pairs_a.append(int(ad))
+                fa_pairs_oid.append(oid)
+        fa_key = np.asarray(fa_pairs_f, dtype=np.int64) * 1024 + np.asarray(fa_pairs_a, dtype=np.int64)
+        fa_oid_arr = np.asarray(fa_pairs_oid, dtype=np.int32)
+        ord_fa = np.argsort(fa_key, kind="mergesort")
+        fa_key_s = fa_key[ord_fa]
+        fa_oid_s = fa_oid_arr[ord_fa]
+        uniq_fa, fa_cnts = np.unique(fa_key_s, return_counts=True)
+        fa_grp_off = np.zeros(len(uniq_fa) + 1, dtype=np.int64)
+        np.cumsum(fa_cnts, out=fa_grp_off[1:])
+        fa_grp_map: dict[tuple[int, int], int] = {}
+        n_recip_fa_groups = 0
+        for idx, fk in enumerate(uniq_fa.tolist()):
+            lo, hi = int(fa_grp_off[idx]), int(fa_grp_off[idx + 1])
+            if hi - lo >= 2:
+                khs = own_kh[fa_oid_s[lo:hi]]
+                if np.any(khs != khs[0]):
+                    fa_grp_map[(fk // 1024, fk % 1024)] = idx
+                    n_recip_fa_groups += 1
+        del fa_pairs_f, fa_pairs_a, fa_pairs_oid, fa_key, fa_oid_arr, ord_fa, fa_key_s, uniq_fa, fa_cnts
+
+        # 6. Build COCONUT+LOTUS NP CSR + mass-sorted arrays and DB CSR + mass-sorted arrays
+        np_grp_map, np_grp_off, np_grp_rows, np_grp_kh = _build_group_csr(d_fids, d_row, d_kh)
+        ord_dm = np.argsort(d_mass, kind="mergesort")
+        np_mass = d_mass[ord_dm]
+        np_mass_row = d_row[ord_dm]
+        np_mass_fid = d_fids[ord_dm]
+        np_mass_kh = d_kh[ord_dm]
+        np_mass_nh = d_nh[ord_dm]
+
+        db_grp_map, db_grp_off, db_grp_rows, db_grp_kh = _build_group_csr(db_fids, db_row, db_kh)
+        ord_bm = np.argsort(db_mass, kind="mergesort")
+        db_mass_s = db_mass[ord_bm]
+        db_mass_row = db_row[ord_bm]
+        db_mass_fid = db_fids[ord_bm]
+        db_mass_kh = db_kh[ord_bm]
+        db_mass_nh = db_nh[ord_bm]
+
+        tot_n = max(1, n_owners)
+        tot_w = max(1e-12, sum(eff_dom_sums.values()))
+        dom_summary = {
+            d: {
+                "count": int(cnt),
+                "raw_share": round(cnt / tot_n, 4),
+                "eff_share": round(eff_dom_sums.get(d, 0.0) / tot_w, 4),
+            }
+            for d, cnt in sorted(raw_dom_counts.items())
+        }
+        audit_receipt = {
+            **blk_receipt,
+            "v4_leak_check": 0,
+            "h2_mask_leak_check": 0,
+            "n_owners": int(n_owners),
+            "n_scans": int(len(owner_scans)),
+            "n_recip_formula_groups": int(n_recip_groups),
+            "n_recip_owners": int(owner_has_recip.sum()),
+            "n_recip_formula_adduct_groups": int(n_recip_fa_groups),
+            "n_np_rivals": int(len(d_row)),
+            "n_db_rivals": int(len(db_row)),
+            "n_unified_mol_cache_rows": int(len(unified_mc_rows)),
+            "domain_rebalance": bool(domain_rebalance),
+            "domain_summary": dom_summary,
+            "load_s": round(time.monotonic() - t0, 2),
+        }
+        return cls(
+            store=store,
+            spectra=spectra,
+            owner_row=owner_row,
+            owner_fid=own_fids,
+            owner_mass=own_mass,
+            owner_n_heavy=own_nh,
+            owner_kh=own_kh,
+            owner_mol_id=own_mids,
+            owner_scan_off=o_scan_off,
+            owner_scans=owner_scans,
+            owner_scan_add=owner_scan_add,
+            owner_weights=o_weights,
+            corp_grp_map=corp_grp_map,
+            corp_grp_off=corp_grp_off,
+            corp_grp_oid=c_oid_s,
+            corp_grp_rows=c_row_s,
+            corp_grp_kh=c_kh_s,
+            fa_grp_map=fa_grp_map,
+            fa_grp_off=fa_grp_off,
+            fa_grp_oid=fa_oid_s,
+            owner_has_recip=owner_has_recip,
+            np_grp_map=np_grp_map,
+            np_grp_off=np_grp_off,
+            np_grp_rows=np_grp_rows,
+            np_grp_kh=np_grp_kh,
+            np_mass=np_mass,
+            np_mass_row=np_mass_row,
+            np_mass_fid=np_mass_fid,
+            np_mass_kh=np_mass_kh,
+            np_mass_nh=np_mass_nh,
+            db_grp_map=db_grp_map,
+            db_grp_off=db_grp_off,
+            db_grp_rows=db_grp_rows,
+            db_grp_kh=db_grp_kh,
+            db_mass=db_mass_s,
+            db_mass_row=db_mass_row,
+            db_mass_fid=db_mass_fid,
+            db_mass_kh=db_mass_kh,
+            db_mass_nh=db_mass_nh,
+            audit_receipt=audit_receipt,
+        )
+
+    def _sample_owner_scans(
+        self,
+        oid: int,
+        rng: np.random.Generator,
+        s_max: int,
+        prefer_adduct: int | None = None,
+    ) -> list[int]:
+        s0, s1 = int(self.owner_scan_off[oid]), int(self.owner_scan_off[oid + 1])
+        scans_all = self.owner_scans[s0:s1]
+        adds_all = self.owner_scan_add[s0:s1]
+        if prefer_adduct is not None:
+            sub = scans_all[adds_all == prefer_adduct]
+            if len(sub) > 0:
+                if len(sub) <= s_max:
+                    return sub.tolist()
+                return sub[rng.choice(len(sub), size=s_max, replace=False)].tolist()
+        n_s = len(scans_all)
+        if n_s <= s_max:
+            if n_s > 1 and rng.random() < 0.30:
+                pick_add = adds_all[int(rng.integers(0, n_s))]
+                sub = scans_all[adds_all == pick_add]
+                return sub.tolist() if len(sub) > 0 else scans_all.tolist()
+            return scans_all.tolist()
+        if rng.random() < 0.50:
+            pick_add = adds_all[int(rng.integers(0, n_s))]
+            sub = scans_all[adds_all == pick_add]
+            if len(sub) > s_max:
+                return sub[rng.choice(len(sub), size=s_max, replace=False)].tolist()
+            if len(sub) > 0:
+                return sub.tolist()
+        return scans_all[rng.choice(n_s, size=s_max, replace=False)].tolist()
+
+    def _sample_csr(
+        self,
+        grp_map: dict[int, int],
+        off: np.ndarray,
+        rows: np.ndarray,
+        khs: np.ndarray,
+        fid: int,
+        n_want: int,
+        seen_kh: set[int],
+        seen_rows: set[int],
+        rng: np.random.Generator,
+        out_rows: list[int],
+        out_fids: list[int],
+        out_khs: list[int],
+    ) -> int:
+        if n_want <= 0:
+            return 0
+        g_idx = grp_map.get(fid)
+        if g_idx is None:
+            return 0
+        lo, hi = int(off[g_idx]), int(off[g_idx + 1])
+        avail = hi - lo
+        if avail <= 0:
+            return 0
+        n_draw = min(avail, n_want + 4)
+        if avail <= n_draw:
+            idxs = np.arange(lo, hi, dtype=np.int64)
+            rng.shuffle(idxs)
+        else:
+            idxs = lo + rng.choice(avail, size=n_draw, replace=False)
+        added = 0
+        for idx in idxs.tolist():
+            r = int(rows[idx])
+            kh = int(khs[idx])
+            if kh in seen_kh or r in seen_rows:
+                continue
+            seen_kh.add(kh)
+            seen_rows.add(r)
+            out_rows.append(r)
+            out_fids.append(fid)
+            out_khs.append(kh)
+            added += 1
+            if added >= n_want:
+                break
+        return added
+
+    def _sample_mass_pool(
+        self,
+        m_arr: np.ndarray,
+        r_arr: np.ndarray,
+        f_arr: np.ndarray,
+        k_arr: np.ndarray,
+        nh_arr: np.ndarray,
+        mass: float,
+        target_nh: int,
+        n_want: int,
+        seen_kh: set[int],
+        seen_rows: set[int],
+        rng: np.random.Generator,
+        out_rows: list[int],
+        out_fids: list[int],
+        out_khs: list[int],
+        *,
+        prefer_diff_fid: int | None = None,
+    ) -> int:
+        """Sample mass-matched rivals with heavy-NP complexity matching (`|n_heavy - target_nh| <= tol_nh`)."""
+        if n_want <= 0 or len(m_arr) == 0:
+            return 0
+        added = 0
+        nh_tol = max(4, int(round(0.18 * max(10, target_nh))))
+        for tol, enforce_nh in (
+            (max(mass * 10e-6, 0.002), True),
+            (max(mass * 25e-6, 0.005), True),
+            (max(mass * 50e-6, 0.010), False),
+            (max(mass * 250e-6, 0.050), False),
+            (1.5, False),
+        ):
+            lo = int(np.searchsorted(m_arr, mass - tol, side="left"))
+            hi = int(np.searchsorted(m_arr, mass + tol, side="right"))
+            avail = hi - lo
+            if avail <= 0:
+                continue
+            need = n_want - added
+            n_draw = min(avail, max(need * 4, need + 12))
+            if avail <= n_draw:
+                idxs = np.arange(lo, hi, dtype=np.int64)
+                rng.shuffle(idxs)
+            else:
+                idxs = lo + rng.choice(avail, size=n_draw, replace=False)
+            for idx in idxs.tolist():
+                r = int(r_arr[idx])
+                kh = int(k_arr[idx])
+                if kh in seen_kh or r in seen_rows:
+                    continue
+                if enforce_nh and abs(int(nh_arr[idx]) - target_nh) > nh_tol:
+                    continue
+                f = int(f_arr[idx])
+                if prefer_diff_fid is not None and f == prefer_diff_fid and tol <= max(mass * 25e-6, 0.005):
+                    continue
+                seen_kh.add(kh)
+                seen_rows.add(r)
+                out_rows.append(r)
+                out_fids.append(f)
+                out_khs.append(kh)
+                added += 1
+                if added >= n_want:
+                    return added
+        return added
+
+    def _fill_rivals(
+        self,
+        fid: int,
+        mass: float,
+        target_nh: int,
+        n_neg_want: int,
+        seen_kh: set[int],
+        seen_rows: set[int],
+        rng: np.random.Generator,
+        *,
+        cross_formula_prob: float = 0.40,
+    ) -> tuple[list[int], list[int], list[int]]:
+        neg_rows: list[int] = []
+        neg_fids: list[int] = []
+        neg_khs: list[int] = []
+        n_cross_res = int(rng.integers(2, 6)) if (n_neg_want >= 8 and rng.random() < cross_formula_prob) else 0
+        n_sf_want = max(0, n_neg_want - n_cross_res)
+
+        # (1) Measured corpus-vs-corpus same-formula isomers (eliminates measured-vs-DB shortcut)
+        n_corp = self._sample_csr(
+            self.corp_grp_map, self.corp_grp_off, self.corp_grp_rows, self.corp_grp_kh,
+            fid, min(5, n_sf_want), seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
+        )
+        # (2) Heavy-NP complexity-matched COCONUT+LOTUS same-formula rivals
+        np_quota = max(4, int(round(0.55 * max(0, n_sf_want - n_corp)))) if (mass >= 350.0 or target_nh >= 24) else max(2, int(round(0.35 * max(0, n_sf_want - n_corp))))
+        n_np = self._sample_csr(
+            self.np_grp_map, self.np_grp_off, self.np_grp_rows, self.np_grp_kh,
+            fid, min(np_quota, n_sf_want - n_corp), seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
+        )
+        # (3) Diverse DB same-formula rivals
+        self._sample_csr(
+            self.db_grp_map, self.db_grp_off, self.db_grp_rows, self.db_grp_kh,
+            fid, n_sf_want - n_corp - n_np, seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
+        )
+        # (4) 10-ppm complexity-matched cross-formula rivals (55% COCONUT+LOTUS NP, 45% DB)
+        rem = n_neg_want - len(neg_rows)
+        if rem > 0:
+            np_m_want = max(1, int(round(0.60 * rem))) if (mass >= 350.0 or target_nh >= 24) else (rem // 2)
+            self._sample_mass_pool(
+                self.np_mass, self.np_mass_row, self.np_mass_fid, self.np_mass_kh, self.np_mass_nh,
+                mass, target_nh, np_m_want, seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
+                prefer_diff_fid=(fid if n_cross_res > 0 else None),
+            )
+            rem2 = n_neg_want - len(neg_rows)
+            if rem2 > 0:
+                self._sample_mass_pool(
+                    self.db_mass, self.db_mass_row, self.db_mass_fid, self.db_mass_kh, self.db_mass_nh,
+                    mass, target_nh, rem2, seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
+                    prefer_diff_fid=(fid if n_cross_res > 0 else None),
+                )
+        return neg_rows, neg_fids, neg_khs
+
+    @staticmethod
+    def _compact_fids(fids: list[int]) -> list[int]:
+        g_local: dict[int, int] = {}
+        out: list[int] = []
+        for g in fids:
+            fid = g_local.get(g)
+            if fid is None:
+                fid = len(g_local)
+                g_local[g] = fid
+            out.append(fid)
+        return out
+
+    def sample_bag(
+        self,
+        owner_idx: int,
+        rng: np.random.Generator,
+        *,
+        c_max: int = 20,
+        s_max: int = 4,
+        absent_frac: float = 0.15,
+        cross_formula_prob: float = 0.40,
+    ) -> dict:
+        """Stream one V4+H2-clean `library_open_v2` multi-scan bag with heavy-NP complexity-matched rivals."""
+        oid = int(owner_idx)
+        t_row = int(self.owner_row[oid])
+        t_fid = int(self.owner_fid[oid])
+        t_mass = float(self.owner_mass[oid])
+        t_nh = int(self.owner_n_heavy[oid])
+        t_kh = int(self.owner_kh[oid])
+
+        chosen_scans = self._sample_owner_scans(oid, rng, s_max)
+        is_absent = bool(absent_frac > 0.0 and rng.random() < absent_frac)
+        n_neg_want = c_max if is_absent else max(1, c_max - 1)
+        seen_kh: set[int] = {t_kh}
+        seen_rows: set[int] = {t_row}
+        neg_rows, neg_fids, neg_khs = self._fill_rivals(
+            t_fid, t_mass, t_nh, n_neg_want, seen_kh, seen_rows, rng, cross_formula_prob=cross_formula_prob
+        )
+
+        if is_absent and len(neg_rows) >= 2:
+            cand_rows = neg_rows[:c_max]
+            cand_fids = neg_fids[:c_max]
+            cand_khs = neg_khs[:c_max]
+            t_orig = -1
+            has_t = False
+        else:
+            cand_rows = [t_row] + neg_rows[: max(0, c_max - 1)]
+            cand_fids = [t_fid] + neg_fids[: max(0, c_max - 1)]
+            cand_khs = [t_kh] + neg_khs[: max(0, c_max - 1)]
+            t_orig = 0
+            has_t = True
+
+        perm = rng.permutation(len(cand_rows))
+        rows_s = [cand_rows[i] for i in perm]
+        fids_s = self._compact_fids([cand_fids[i] for i in perm])
+        khs_s = [cand_khs[i] for i in perm]
+        t_idx = int(np.where(perm == t_orig)[0][0]) if (has_t and t_orig >= 0) else -1
+        return {
+            "bag_id": -(oid + 1),
+            "qid": int(self.owner_mol_id[oid]),
+            "rows": rows_s,
+            "formula_ids": fids_s,
+            "cand_khs": khs_s,
+            "truth_kh": int(t_kh),
+            "spectra": chosen_scans,
+            "truth_idx": t_idx,
+            "bag_has_truth": has_t and (t_idx >= 0),
+        }
+
+    def sample_reciprocal_pair(
+        self,
+        owner_idx: int,
+        rng: np.random.Generator,
+        *,
+        c_max: int = 20,
+        s_max: int = 4,
+        cross_formula_prob: float = 0.35,
+        recip_group_id: int = 1,
+    ) -> list[dict]:
+        """Sample a reciprocal measured-isomer pair `(bag_A, bag_B)` sharing ONE exact candidate pool `C_AB`."""
+        oid_a = int(owner_idx)
+        fid = int(self.owner_fid[oid_a])
+        kh_a = int(self.owner_kh[oid_a])
+        row_a = int(self.owner_row[oid_a])
+
+        # Prefer same-(formula, adduct) partner (75% prob) so (S_A, S_B) test pure structural isomer physics
+        oid_b = -1
+        shared_add: int | None = None
+        if rng.random() < 0.75:
+            s0, s1 = int(self.owner_scan_off[oid_a]), int(self.owner_scan_off[oid_a + 1])
+            adds_a = np.unique(self.owner_scan_add[s0:s1])
+            rng.shuffle(adds_a)
+            for ad in adds_a.tolist():
+                fa_idx = self.fa_grp_map.get((fid, int(ad)))
+                if fa_idx is None:
+                    continue
+                lo, hi = int(self.fa_grp_off[fa_idx]), int(self.fa_grp_off[fa_idx + 1])
+                cands = self.fa_grp_oid[lo:hi]
+                # Draw random distinct-key partner
+                for _ in range(min(8, len(cands))):
+                    cand_o = int(cands[int(rng.integers(0, len(cands)))])
+                    if cand_o != oid_a and int(self.owner_kh[cand_o]) != kh_a and int(self.owner_row[cand_o]) != row_a:
+                        oid_b = cand_o
+                        shared_add = int(ad)
+                        break
+                if oid_b >= 0:
+                    break
+
+        # Fallback: any distinct-key same-formula measured partner
+        if oid_b < 0:
+            g_idx = self.corp_grp_map.get(fid)
+            if g_idx is not None:
+                lo, hi = int(self.corp_grp_off[g_idx]), int(self.corp_grp_off[g_idx + 1])
+                cands = self.corp_grp_oid[lo:hi]
+                for _ in range(min(12, len(cands))):
+                    cand_o = int(cands[int(rng.integers(0, len(cands)))])
+                    if cand_o != oid_a and int(self.owner_kh[cand_o]) != kh_a and int(self.owner_row[cand_o]) != row_a:
+                        oid_b = cand_o
+                        break
+                if oid_b < 0:
+                    diff = [
+                        int(o)
+                        for o in cands.tolist()
+                        if int(o) != oid_a and int(self.owner_kh[int(o)]) != kh_a and int(self.owner_row[int(o)]) != row_a
+                    ]
+                    if diff:
+                        oid_b = diff[int(rng.integers(0, len(diff)))]
+
+        if oid_b < 0:
+            return [self.sample_bag(oid_a, rng, c_max=c_max, s_max=s_max, absent_frac=0.0, cross_formula_prob=cross_formula_prob)]
+
+        row_b = int(self.owner_row[oid_b])
+        kh_b = int(self.owner_kh[oid_b])
+        mass = float(self.owner_mass[oid_a])
+        target_nh = int(self.owner_n_heavy[oid_a])
+
+        scans_a = self._sample_owner_scans(oid_a, rng, s_max, prefer_adduct=shared_add)
+        scans_b = self._sample_owner_scans(oid_b, rng, s_max, prefer_adduct=shared_add)
+
+        seen_kh: set[int] = {kh_a, kh_b}
+        seen_rows: set[int] = {row_a, row_b}
+        n_extra = max(0, c_max - 2)
+        neg_rows, neg_fids, neg_khs = self._fill_rivals(
+            fid, mass, target_nh, n_extra, seen_kh, seen_rows, rng, cross_formula_prob=cross_formula_prob
+        )
+        shared_rows = [row_a, row_b] + neg_rows[:n_extra]
+        shared_fids = [fid, fid] + neg_fids[:n_extra]
+        shared_khs = [kh_a, kh_b] + neg_khs[:n_extra]
+        n_c = len(shared_rows)
+
+        perm_a = rng.permutation(n_c)
+        rows_a = [shared_rows[i] for i in perm_a]
+        fids_a = self._compact_fids([shared_fids[i] for i in perm_a])
+        khs_a = [shared_khs[i] for i in perm_a]
+        t_a = int(np.where(perm_a == 0)[0][0])
+        p_a = int(np.where(perm_a == 1)[0][0])
+
+        perm_b = rng.permutation(n_c)
+        rows_b = [shared_rows[i] for i in perm_b]
+        fids_b = self._compact_fids([shared_fids[i] for i in perm_b])
+        khs_b = [shared_khs[i] for i in perm_b]
+        t_b = int(np.where(perm_b == 1)[0][0])
+        p_b = int(np.where(perm_b == 0)[0][0])
+
+        return [
+            {
+                "bag_id": -(oid_a + 1),
+                "qid": int(self.owner_mol_id[oid_a]),
+                "rows": rows_a,
+                "formula_ids": fids_a,
+                "cand_khs": khs_a,
+                "truth_kh": int(kh_a),
+                "spectra": scans_a,
+                "truth_idx": t_a,
+                "bag_has_truth": True,
+                "recip_partner_idx": p_a,
+                "recip_group": int(recip_group_id),
+            },
+            {
+                "bag_id": -(oid_b + 1),
+                "qid": int(self.owner_mol_id[oid_b]),
+                "rows": rows_b,
+                "formula_ids": fids_b,
+                "cand_khs": khs_b,
+                "truth_kh": int(kh_b),
+                "spectra": scans_b,
+                "truth_idx": t_b,
+                "bag_has_truth": True,
+                "recip_partner_idx": p_b,
+                "recip_group": int(recip_group_id),
+            },
+        ]

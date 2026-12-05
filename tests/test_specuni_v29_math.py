@@ -606,8 +606,10 @@ def test_clean_unfrozen_stage1_backward_finite():
     cfg_tr = _tiny_cfg(clean_head1_math=True, use_latent_ce=True, use_zeroce_multice_head1=False)
     m_tr = SpecUni(cfg_tr).train()
     _amplify_model_weights(m_tr)
+    bags_4 = _make_4_bags(rows, shared_mol=True)
+    # Pair bags[0] and bags[3]: share candidate rows[2] while having disjoint truths so perm swap is genuinely foreign.
     raw_m, shape_m, meta_m = FastBagPacker(store, sp_mix, p_max=cfg_tr.p_max).pack(
-        _make_4_bags(rows, shared_mol=True)[:2], c_max=3, s_max=2, perm_b=1
+        [bags_4[0], bags_4[3]], c_max=3, s_max=2, perm_b=1
     )
     out_m, perm_m = run_unified_step_from_raw(m_tr, raw_m, shape_m, meta_m, compute_perm=True)
     loss_m = compute_specuni_loss(
