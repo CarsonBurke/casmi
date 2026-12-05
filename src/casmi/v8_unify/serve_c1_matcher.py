@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import gc
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -161,6 +162,49 @@ def _open_mol_store_for_c1(
     return None, None, None
 
 
+def _filter_pairs_by_exclusions(
+    pairs: pl.DataFrame,
+    *,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
+    id_col: str = "bag_id",
+    key_col: str = "key",
+) -> tuple[pl.DataFrame, int]:
+    """Filter `(id_col, key_col)` rows against global + per-query donor exclusion masks."""
+    if pairs.is_empty():
+        return pairs, 0
+    n_before = pairs.height
+    out = pairs
+    if exclude_keys:
+        g_excl = sorted({str(k).strip()[:14] for k in exclude_keys if k and str(k).strip()})
+        if g_excl:
+            out = out.filter(
+                ~pl.col(key_col).cast(pl.String).str.slice(0, 14).is_in(pl.Series(g_excl, dtype=pl.String).implode())
+            )
+    if per_qid_exclude_keys and not out.is_empty():
+        pq_rows = [
+            (int(q), str(k).strip()[:14])
+            for q, ks in per_qid_exclude_keys.items()
+            for k in ks
+            if k and str(k).strip()
+        ]
+        if pq_rows:
+            pq_df = pl.DataFrame(
+                pq_rows,
+                schema={"__pq_id": pl.Int64, "__pq_key": pl.String},
+                orient="row",
+            ).unique()
+            out = (
+                out.with_columns(
+                    pl.col(id_col).cast(pl.Int64).alias("__pq_id"),
+                    pl.col(key_col).cast(pl.String).str.slice(0, 14).alias("__pq_key"),
+                )
+                .join(pq_df, on=["__pq_id", "__pq_key"], how="anti")
+                .drop("__pq_id", "__pq_key")
+            )
+    return out, n_before - out.height
+
+
 def score_live_c1_pairs(
     pairs: pl.DataFrame,
     query_store: SpectrumStore,
@@ -173,8 +217,18 @@ def score_live_c1_pairs(
     mol_store: object | None = None,
     mol_cache_obj: object | None = None,
     key_to_mol_row: dict[str, int] | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> pl.DataFrame:
     """Score live `(bag_id, row, key, query_row, lib_row)` pairs with `C1BagGraphMatcher`, `C1PeakFormer`, or `C1NeuralMatcher`."""
+    if exclude_keys or per_qid_exclude_keys:
+        pairs, _ = _filter_pairs_by_exclusions(
+            pairs,
+            exclude_keys=exclude_keys,
+            per_qid_exclude_keys=per_qid_exclude_keys,
+            id_col="bag_id",
+            key_col="key",
+        )
     if isinstance(model, C1BagGraphMatcher):
         if mol_store is None and mol_cache_obj is None and key_to_mol_row is None and ref_structures is not None:
             mol_store, mol_cache_obj, key_to_mol_row = _open_mol_store_for_c1(None, None, use_mol_cache_fallback=True)
@@ -189,6 +243,8 @@ def score_live_c1_pairs(
             mol_cache_obj=mol_cache_obj,
             key_to_mol_row=key_to_mol_row,
             use_fp16=use_fp16,
+            exclude_keys=exclude_keys,
+            per_qid_exclude_keys=per_qid_exclude_keys,
         )
     m_max = int(getattr(model.cfg, "m_max", DEFAULT_M_MAX))
     if isinstance(model, C1PeakFormer):
@@ -235,7 +291,8 @@ def build_live_c1_pairs(
     precursor_da: float = 0.02,
     quarantine: bool = True,
     exclude_same_lib: bool = True,
-    exclude_keys: set[str] | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
     allow_cross_polarity: bool = True,
     id_col: str = "qid",
 ) -> tuple[pl.DataFrame, dict]:
@@ -280,8 +337,31 @@ def build_live_c1_pairs(
     else:
         cand_key_col = "metric_key" if has_mk else "ik14"
         key_expr = pl.col(cand_key_col).cast(pl.String).alias("key")
+    # Pre-filter excluded candidates on BOTH metric_key and ik14 BEFORE pairing so tautomer aliases never slip through!
+    cands_in = cands
+    n_excluded_cands = 0
+    if exclude_keys or per_qid_exclude_keys:
+        if has_mk:
+            cands_in, n_ex_mk = _filter_pairs_by_exclusions(
+                cands_in,
+                exclude_keys=exclude_keys,
+                per_qid_exclude_keys=per_qid_exclude_keys,
+                id_col=id_col,
+                key_col="metric_key",
+            )
+            n_excluded_cands += n_ex_mk
+        if has_ik and not cands_in.is_empty():
+            cands_in, n_ex_ik = _filter_pairs_by_exclusions(
+                cands_in,
+                exclude_keys=exclude_keys,
+                per_qid_exclude_keys=per_qid_exclude_keys,
+                id_col=id_col,
+                key_col="ik14",
+            )
+            n_excluded_cands += n_ex_ik
+
     cand_keys = (
-        cands.select(
+        cands_in.select(
             pl.col(id_col).cast(pl.Int64).alias("bag_id"),
             key_expr,
         )
@@ -291,10 +371,23 @@ def build_live_c1_pairs(
         .with_row_index("row")
         .with_columns(pl.col("row").cast(pl.Int64))
     )
-    if exclude_keys:
-        cand_keys = cand_keys.filter(~pl.col("key").is_in(pl.Series(sorted(exclude_keys), dtype=pl.String).implode()))
+    if exclude_keys or per_qid_exclude_keys:
+        cand_keys, n_ex_key = _filter_pairs_by_exclusions(
+            cand_keys,
+            exclude_keys=exclude_keys,
+            per_qid_exclude_keys=per_qid_exclude_keys,
+            id_col="bag_id",
+            key_col="key",
+        )
+        n_excluded_cands += n_ex_key
     if cand_keys.is_empty():
-        return pl.DataFrame(schema=empty_schema), {"n_cand_keys": 0, "n_ref_scans": 0, "n_quarantined": 0, "n_pairs": 0}
+        return pl.DataFrame(schema=empty_schema), {
+            "n_cand_keys": 0,
+            "n_excluded_cands": n_excluded_cands,
+            "n_ref_scans": 0,
+            "n_quarantined": 0,
+            "n_pairs": 0,
+        }
 
     wanted_keys = cand_keys.select("key").unique()
     ref_owners = (
@@ -302,6 +395,12 @@ def build_live_c1_pairs(
         .filter(pl.col("key").is_not_null() & (pl.col("key").str.len_bytes() == 14))
         .join(wanted_keys, on="key", how="semi")
     )
+    if exclude_keys:
+        g_excl = sorted({str(k).strip()[:14] for k in exclude_keys if k and str(k).strip()})
+        if g_excl:
+            ref_owners = ref_owners.filter(
+                ~pl.col("key").str.slice(0, 14).is_in(pl.Series(g_excl, dtype=pl.String).implode())
+            )
     if ref_owners.is_empty():
         return pl.DataFrame(schema=empty_schema), {
             "n_cand_keys": cand_keys.height,
@@ -412,6 +511,7 @@ def build_live_c1_pairs(
 
     return pairs, {
         "n_cand_keys": cand_keys.height,
+        "n_excluded_cands": n_excluded_cands,
         "n_ref_scans": ref_df.height,
         "n_quarantined": n_quarantined,
         "n_pairs": pairs.height,
@@ -432,7 +532,8 @@ def score_c1_matcher_live(
     use_fp16: bool = True,
     quarantine: bool = True,
     exclude_same_lib: bool = True,
-    exclude_keys: set[str] | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
     allow_cross_polarity: bool = True,
     packed_dir: Path | None = None,
     mat_slate: pl.DataFrame | None = None,
@@ -471,6 +572,7 @@ def score_c1_matcher_live(
         quarantine=quarantine,
         exclude_same_lib=exclude_same_lib,
         exclude_keys=exclude_keys,
+        per_qid_exclude_keys=per_qid_exclude_keys,
         allow_cross_polarity=allow_cross_polarity,
     )
     if pairs.is_empty():
@@ -519,6 +621,8 @@ def score_c1_matcher_live(
             mol_store=ms_obj,
             mol_cache_obj=mc_obj,
             key_to_mol_row=k2r,
+            exclude_keys=exclude_keys,
+            per_qid_exclude_keys=per_qid_exclude_keys,
         )
         if device.type == "cuda":
             peak_vram_bytes = int(torch.cuda.max_memory_allocated(device))
@@ -992,7 +1096,8 @@ def build_live_c1_store(
     use_fp16: bool = True,
     quarantine: bool = True,
     exclude_same_lib: bool = True,
-    exclude_keys: set[str] | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
     allow_cross_polarity: bool = True,
     id_col: str = "qid",
     min_prob: float = 0.0,
@@ -1014,8 +1119,17 @@ def build_live_c1_store(
     assert_no_forbidden_features(mat_slate.columns, context="serve-c1-store-slate")
     t0 = time.monotonic()
     if precomputed_pairs is not None:
-        pairs = precomputed_pairs
+        pairs, n_pre_excl = _filter_pairs_by_exclusions(
+            precomputed_pairs,
+            exclude_keys=exclude_keys,
+            per_qid_exclude_keys=per_qid_exclude_keys,
+            id_col="bag_id",
+            key_col="key",
+        )
         pair_stats = dict(precomputed_pair_stats or {"n_pairs": int(pairs.height)})
+        if n_pre_excl:
+            pair_stats["n_excluded_precomputed_pairs"] = n_pre_excl
+            pair_stats["n_pairs"] = int(pairs.height)
     else:
         pairs, pair_stats = build_live_c1_pairs(
             mat_slate,
@@ -1026,6 +1140,7 @@ def build_live_c1_store(
             quarantine=quarantine,
             exclude_same_lib=exclude_same_lib,
             exclude_keys=exclude_keys,
+            per_qid_exclude_keys=per_qid_exclude_keys,
             allow_cross_polarity=allow_cross_polarity,
             id_col=id_col,
         )
@@ -1066,6 +1181,8 @@ def build_live_c1_store(
             mol_store=ms_obj,
             mol_cache_obj=mc_obj,
             key_to_mol_row=k2r,
+            exclude_keys=exclude_keys,
+            per_qid_exclude_keys=per_qid_exclude_keys,
         )
         if device.type == "cuda":
             peak_vram_bytes = int(torch.cuda.max_memory_allocated(device))

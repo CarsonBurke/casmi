@@ -877,6 +877,8 @@ def test_p1_1_single_manifest_drives_preflight_localize_and_stage_b(tmp_path: Pa
         "e2e_v2/best.pt",
         "tc_v3/ema_best.pt",
         "c1_v4/best.pt",
+        "c1_corpus/structures.parquet",
+        "c1_corpus/spectra_store/meta.parquet",
         "gc_v2/best.pt",
         "specuni_v29/ema_stage2b.pt",
         "specembed_v3/best.pt",
@@ -898,6 +900,7 @@ def test_p1_1_single_manifest_drives_preflight_localize_and_stage_b(tmp_path: Pa
     v8_header = {
         "bundle_relpath": "model_bundle.json",
         "bundle_version": "v14-specworld-clean-issuer-v1",
+        "bundle_sha256": _sha256_file_hex(v8_root / "model_bundle.json"),
         "slot_fill_weights_relpath": "slot_fill.json",
         "zero_nist": True,
         "zero_pc_sids": True,
@@ -910,6 +913,7 @@ def test_p1_1_single_manifest_drives_preflight_localize_and_stage_b(tmp_path: Pa
         "e2e_v2_relpath": "e2e_v2/best.pt",
         "tc_v3_relpath": "tc_v3/ema_best.pt",
         "c1_relpath": "c1_v4/best.pt",
+        "c1_corpus_relpath": "c1_corpus",
         "gc_v2_relpath": "gc_v2/best.pt",
         "specuni_v29_relpath": "specuni_v29/ema_stage2b.pt",
         "specembed_v3_relpath": "specembed_v3/best.pt",
@@ -1015,9 +1019,17 @@ def test_p1_2_release_builder_v14_complete_set_and_fail_closed_v13_receipt_rejec
     mn_bank = tmp_path / "mn_bank"
     mn_bank.mkdir()
     (mn_bank / "bank.npy").write_bytes(b"bank")
+    c1_corp = tmp_path / "c1_corpus"
+    (c1_corp / "spectra_store").mkdir(parents=True)
+    (c1_corp / "structures.parquet").write_bytes(b"PAR1-c1-struct")
+    (c1_corp / "spectra_store/meta.parquet").write_bytes(b"PAR1-c1-meta")
+    from casmi.v8_unify.release_contract import DATA_ROOT_REQUIRED_RELPATHS
+
     data_r = tmp_path / "data_root"
-    data_r.mkdir()
-    (data_r / "index.json").write_text("{}")
+    for req_rel in DATA_ROOT_REQUIRED_RELPATHS:
+        rp = data_r / req_rel
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_bytes(b"allowlisted-" + req_rel.encode())
 
     # Incomplete v14 build (missing distill_se3_cache + specuni_v29) MUST fail closed!
     with pytest.raises(ValueError, match="incomplete v14 release bundle"):
@@ -1047,6 +1059,7 @@ def test_p1_2_release_builder_v14_complete_set_and_fail_closed_v13_receipt_rejec
         e2e_v2_ckpt=ckpts["e2e_v2"],
         tc_v3_ckpt=ckpts["tc_v3"],
         c1_ckpt=ckpts["c1"],
+        c1_corpus_dir=c1_corp,
         gc_v2_ckpt=ckpts["gc_v2"],
         specuni_v29_ckpt=ckpts["specuni_v29"],
         specembed_v3_ckpt=ckpts["specembed_v3"],
@@ -1899,4 +1912,885 @@ def test_p2_9_qids_json_never_gates_omitted_queries_into_pass2() -> None:
     assert tel["gate"]["n_total"] == 2, f"Omitted queries leaked into gate universe: {tel['gate']}"
     assert tel["gate"]["n_empty_db"] == 0, f"Omitted queries treated as empty-DB: {tel['gate']}"
     assert tel["gate"]["n_gated"] == 0
+
+
+def _make_fake_builder_repo(root: Path) -> Path:
+    fake_repo = root / "repo"
+    (fake_repo / "src/casmi/v8_unify").mkdir(parents=True)
+    (fake_repo / "src/casmi/__init__.py").write_text("", encoding="utf-8")
+    (fake_repo / "src/casmi/v8_unify/__init__.py").write_text("", encoding="utf-8")
+    (fake_repo / "src/casmi/v8_unify/release_contract.py").write_text(
+        (REPO_ROOT / "src/casmi/v8_unify/release_contract.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    for i in range(52):
+        (fake_repo / f"src/casmi/m{i:02d}.py").write_text(f"V = {i}\n", encoding="utf-8")
+    (fake_repo / "scripts/v8_release").mkdir(parents=True)
+    (fake_repo / "scripts/v8_release/run_v8_stage.py").write_text("import casmi.m00\n", encoding="utf-8")
+    (fake_repo / "scripts/v8_release/serve_v8_on_v7fix.py").write_text("import casmi.m01\n", encoding="utf-8")
+    return fake_repo
+
+
+def _make_complete_v14_builder_inputs(tmp_path: Path) -> dict[str, Path]:
+    from casmi.v8_unify.release_contract import DATA_ROOT_REQUIRED_RELPATHS
+
+    sf = tmp_path / "slot_fill.json"
+    sf.write_text('{"weights": {}}\n', encoding="utf-8")
+    out: dict[str, Path] = {"slot_fill_weights": sf}
+    for nm in (
+        "fwd45", "fwd5", "fwd6", "e2e_v2", "tc_v3", "c1", "gc_v2",
+        "specuni_v29", "specembed_v3", "isorefine_v2", "specgen_v4",
+        "specembed_v2", "specuni_trunk", "modular_np",
+    ):
+        p = tmp_path / f"{nm}.pt"
+        p.write_bytes(f"ckpt-{nm}".encode())
+        out[f"{nm}_ckpt"] = p
+
+    lib_st = tmp_path / "lib_structures.parquet"
+    lib_st.write_bytes(b"PAR1-lib")
+    out["lib_open_structures"] = lib_st
+
+    c1_corp = tmp_path / "c1_corpus"
+    (c1_corp / "spectra_store").mkdir(parents=True)
+    (c1_corp / "structures.parquet").write_bytes(b"PAR1-c1")
+    (c1_corp / "spectra_store/meta.parquet").write_bytes(b"PAR1-c1-meta")
+    out["c1_corpus_dir"] = c1_corp
+
+    se3_cache = tmp_path / "se3_cache"
+    se3_cache.mkdir()
+    (se3_cache / "meta.json").write_text(json.dumps({"ckpt_sha256": "a" * 64}), encoding="utf-8")
+    (se3_cache / "keys.parquet").write_bytes(b"PAR1-keys")
+    (se3_cache / "embeddings.npy").write_bytes(b"NPY-emb")
+    out["specembed_v3_cache"] = se3_cache
+
+    dist_cache = tmp_path / "dist_cache"
+    dist_cache.mkdir()
+    (dist_cache / "meta.json").write_text(json.dumps({"ckpt_sha256": "a" * 64}), encoding="utf-8")
+    (dist_cache / "polarity_manifest.json").write_text(json.dumps({"polarity_manifest_sha256": "b" * 64}), encoding="utf-8")
+    (dist_cache / "keys.parquet").write_bytes(b"PAR1-dkeys")
+    for fn in ("embeddings.npy", "embeddings_pos.npy", "embeddings_neg.npy"):
+        (dist_cache / fn).write_bytes(b"NPY-" + fn.encode())
+    out["distill_se3_cache"] = dist_cache
+
+    sg_store = tmp_path / "sg_store"
+    sg_store.mkdir()
+    (sg_store / "meta.json").write_text("{}", encoding="utf-8")
+    out["specgen_donor_store"] = sg_store
+
+    mn_bank = tmp_path / "mn_bank"
+    mn_bank.mkdir()
+    (mn_bank / "bank.npy").write_bytes(b"bank")
+    out["modular_np_bank"] = mn_bank
+
+    data_r = tmp_path / "data_root"
+    for req_rel in DATA_ROOT_REQUIRED_RELPATHS:
+        rp = data_r / req_rel
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_bytes(b"allowlisted-" + req_rel.encode())
+    out["data_root"] = data_r
+    return out
+
+
+def test_r2_p0_build_kaggle_release_data_root_allowlist_and_forbidden_path_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-P0: `--data-root` uses an explicit runtime file allowlist and NEVER copies, hashes, or opens sealed H2/NIST
+    files or symlinks pointing into them; forbidden logical or symlink-resolved paths fail closed BEFORE open()."""
+    from casmi.v8_unify.release_contract import DATA_ROOT_REQUIRED_RELPATHS
+
+    builder_p = REPO_ROOT / "scripts/v8_release/build_kaggle_release.py"
+    b_spec = importlib.util.spec_from_file_location("_test_r2_p0_builder", builder_p)
+    assert b_spec is not None and b_spec.loader is not None
+    b_mod = importlib.util.module_from_spec(b_spec)
+    sys.modules["_test_r2_p0_builder"] = b_mod
+    b_spec.loader.exec_module(b_mod)
+
+    fake_repo = _make_fake_builder_repo(tmp_path)
+    inputs = _make_complete_v14_builder_inputs(tmp_path)
+    data_r = inputs["data_root"]
+    v14_bundle = REPO_ROOT / "configs/v14_specworld_clean_issuer_bundle.json"
+
+    # Plant forbidden sealed H2 file, forbidden NIST file, AND a non-allowlisted symlink into H2 inside --data-root!
+    h2_secret = data_r / "splits/h2_frozen_20261127/secret.parquet"
+    h2_secret.parent.mkdir(parents=True, exist_ok=True)
+    h2_secret.write_bytes(b"SEALED-H2-SECRET-DO-NOT-TOUCH")
+    nist_secret = data_r / "nist23/private.parquet"
+    nist_secret.parent.mkdir(parents=True, exist_ok=True)
+    nist_secret.write_bytes(b"NIST-SECRET-DO-NOT-TOUCH")
+    unlisted_h2_link = data_r / "splits/evil_h2_link.parquet"
+    unlisted_h2_link.symlink_to(h2_secret)
+
+    # Intercept BOTH builtins.open AND Path.open to prove secret.parquet / nist23 are NEVER opened!
+    import builtins
+
+    opened_paths: list[str] = []
+    orig_builtin_open = builtins.open
+    orig_path_open = Path.open
+
+    def _check_not_forbidden_open(file_arg: object) -> None:
+        s = str(file_arg)
+        opened_paths.append(s)
+        if "h2_frozen" in s.lower() or "nist23" in s.lower() or "secret.parquet" in s.lower():
+            raise AssertionError(f"FORBIDDEN FILE WAS OPENED: {s}")
+
+    def _guarded_builtin_open(file, *args, **kwargs):
+        _check_not_forbidden_open(file)
+        return orig_builtin_open(file, *args, **kwargs)
+
+    def _guarded_path_open(self: Path, *args, **kwargs):
+        _check_not_forbidden_open(self)
+        return orig_path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _guarded_builtin_open)
+    monkeypatch.setattr(Path, "open", _guarded_path_open)
+
+    # 1. Clean allowlisted build MUST succeed while NEVER touching h2_frozen_20261127/secret.parquet or nist23!
+    out_ok = tmp_path / "out_allowlisted"
+    b_mod.stage_dataset(
+        repo_root=fake_repo,
+        bundle_json=v14_bundle,
+        bundle_name="v14_specworld_clean_issuer",
+        out_dir=out_ok,
+        no_fwd40=True,
+        fwd5_latent_ce=True,
+        commit_stub=True,
+        **inputs,
+    )
+    staged_data_files = sorted(
+        p.relative_to(out_ok / "modular_data_root").as_posix()
+        for p in (out_ok / "modular_data_root").rglob("*")
+        if p.is_file()
+    )
+    assert staged_data_files == sorted(DATA_ROOT_REQUIRED_RELPATHS)
+    manifest = json.loads((out_ok / "casmi-release.json").read_text(encoding="utf-8"))["files"]
+    assert not any("h2_frozen" in k.lower() or "nist23" in k.lower() or "secret" in k.lower() for k in manifest)
+    assert not any("h2_frozen" in s.lower() or "secret.parquet" in s.lower() for s in opened_paths)
+
+    # 2. Symlink at an allowlisted path pointing into sealed H2 -> MUST fail closed BEFORE opening secret.parquet!
+    allowlisted_q = data_r / "splits/queries.parquet"
+    allowlisted_q.unlink()
+    allowlisted_q.symlink_to(h2_secret)
+    with pytest.raises(ValueError, match=r"forbidden (sealed H2|splits/h2)"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            out_dir=tmp_path / "out_symlink_h2",
+            no_fwd40=True,
+            fwd5_latent_ce=True,
+            commit_stub=True,
+            **inputs,
+        )
+
+    # 3. Symlink at an allowlisted path pointing to a non-allowlisted file inside data_root -> MUST fail closed (escapes allowlist)!
+    non_allowlisted = data_r / "extra_unlisted.parquet"
+    non_allowlisted.write_bytes(b"UNLISTED")
+    allowlisted_q.unlink()
+    allowlisted_q.symlink_to(non_allowlisted)
+    with pytest.raises(ValueError, match="escapes explicit runtime allowlist"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            out_dir=tmp_path / "out_symlink_escape",
+            no_fwd40=True,
+            fwd5_latent_ce=True,
+            commit_stub=True,
+            **inputs,
+        )
+
+    # 3b. Symlink at an allowlisted path pointing into forbidden NIST -> MUST fail closed BEFORE open()!
+    allowlisted_q.unlink()
+    allowlisted_q.symlink_to(nist_secret)
+    with pytest.raises(ValueError, match="forbidden NIST"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            out_dir=tmp_path / "out_symlink_nist",
+            no_fwd40=True,
+            fwd5_latent_ce=True,
+            commit_stub=True,
+            **inputs,
+        )
+
+    # 4. Forbidden symlink inside a bounded directory (`specgen_donor_store`) -> MUST fail closed BEFORE open()!
+    allowlisted_q.unlink()
+    allowlisted_q.write_bytes(b"clean-queries")
+    (inputs["specgen_donor_store"] / "sneaky_link.parquet").symlink_to(h2_secret)
+    with pytest.raises(ValueError, match=r"forbidden (sealed H2|splits/h2)"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            out_dir=tmp_path / "out_dir_symlink_h2",
+            no_fwd40=True,
+            fwd5_latent_ce=True,
+            commit_stub=True,
+            **inputs,
+        )
+
+
+def test_r2_p1_2_shared_v14_identity_and_formula_head_dir_rejected_in_build_stub_and_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2-P1-2: Build, commit-stub preflight, and rerun entry share ONE typed v14 bundle identity check
+    (rejecting legacy v13 identity) and ONE typed FormulaHead directory check (requiring a complete supported pair)."""
+    import csv
+    from unittest import mock
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r2_p1_2_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r2_p1_2_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    builder_p = REPO_ROOT / "scripts/v8_release/build_kaggle_release.py"
+    b_spec = importlib.util.spec_from_file_location("_test_r2_p1_2_builder", builder_p)
+    assert b_spec is not None and b_spec.loader is not None
+    b_mod = importlib.util.module_from_spec(b_spec)
+    sys.modules["_test_r2_p1_2_builder"] = b_mod
+    b_spec.loader.exec_module(b_mod)
+
+    def _write_manifest(bundle_root: Path) -> None:
+        files: dict[str, dict[str, object]] = {}
+        for f in sorted(bundle_root.rglob("*")):
+            if not f.is_file():
+                continue
+            rel = f.relative_to(bundle_root).as_posix()
+            if rel in {"casmi-release.json", "dataset-metadata.json"}:
+                continue
+            files[rel] = {"bytes": f.stat().st_size, "sha256": _sha256_file_hex(f)}
+        (bundle_root / "casmi-release.json").write_text(
+            json.dumps({"format": "casmi-release-v1", "files": files}, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
+    def _make_stub_env(
+        base: Path,
+        *,
+        bundle_src: Path,
+        header_version: str,
+        custom_fh_files: dict[str, bytes] | None = None,
+    ) -> dict[str, object]:
+        comp = base / "comp"
+        comp.mkdir(parents=True)
+        raw_test = comp / "test.parquet"
+        raw_test.write_bytes(b"PAR1-v14-visible-test")
+        raw_sample = comp / "sample_submission.csv"
+        with raw_sample.open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["molecule_id", "smiles"])
+            w.writerow(["MOL_1", "CCO"])
+        t_sha = _sha256_file_hex(raw_test)
+        s_sha = _sha256_file_hex(raw_sample)
+        monkeypatch.setattr(l_mod, "VISIBLE_TEST_SHA256", t_sha)
+        monkeypatch.setattr(l_mod, "VISIBLE_TEST_BYTES", raw_test.stat().st_size)
+        monkeypatch.setattr(l_mod, "VISIBLE_SAMPLE_SHA256", s_sha)
+        monkeypatch.setattr(l_mod, "VISIBLE_SAMPLE_BYTES", raw_sample.stat().st_size)
+        monkeypatch.delenv("KAGGLE_IS_COMPETITION_RERUN", raising=False)
+        monkeypatch.delenv("KAGGLE_KERNEL_RUN_TYPE", raising=False)
+
+        raw_assets = base / "casmi-assets"
+        (raw_assets / "wheels").mkdir(parents=True)
+        (raw_assets / "casmi-assets.json").write_text(json.dumps({"format": "v1"}))
+        (raw_assets / "wheels/d-0.1-py3-none-any.whl").write_bytes(b"whl")
+        _write_manifest(raw_assets)
+
+        raw_overlay = base / "casmi-overlay"
+        (raw_overlay / "src/casmi").mkdir(parents=True)
+        (raw_overlay / "casmi-overlay.json").write_text(json.dumps({"mode": "ranker"}))
+
+        raw_writer = base / "casmi-writer"
+        (raw_writer / "src/casmi").mkdir(parents=True)
+        (raw_writer / "casmi-writer.json").write_text(json.dumps({"arguments": {}}))
+        (raw_writer / "w1.py").write_text("print('ok')\n")
+        (raw_writer / "slot_fill.json").write_text('{"weights": {}}\n')
+        _write_manifest(raw_writer)
+
+        raw_rt = base / "casmi-torch-site"
+        raw_rt.mkdir()
+        (raw_rt / "site.tar").write_bytes(b"site")
+        rt_marker = raw_rt / l_mod.RUNTIME
+        rt_marker.write_text(json.dumps({"packages": {"torch": "2.6.0"}, "site": "site.tar"}))
+        _write_manifest(raw_rt)
+
+        raw_v7 = base / "casmi-package-v7"
+        v7_files: dict[str, dict[str, object]] = {}
+        for rel in (*l_mod.V7_NEEDED, l_mod.V7_FH_WRITER_RELPATH, *l_mod.V7_FH_INDEX_FILES):
+            p = raw_v7 / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"v7-" + rel.encode())
+            v7_files[rel] = {"bytes": p.stat().st_size, "sha256": _sha256_file_hex(p)}
+        v7_marker = raw_v7 / l_mod.V7_PACKAGE
+        v7_marker.write_text(json.dumps({"format": "casmi-c3-v7", "files": v7_files}))
+
+        raw_v8 = base / "casmi-v14-release"
+        (raw_v8 / "src/casmi/v8_unify").mkdir(parents=True)
+        (raw_v8 / "src/casmi/__init__.py").write_text("")
+        (raw_v8 / "src/casmi/v8_unify/release_contract.py").write_text(
+            (REPO_ROOT / "src/casmi/v8_unify/release_contract.py").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (raw_v8 / "scripts/v8_release").mkdir(parents=True)
+        (raw_v8 / "scripts/v8_release/run_v8_stage.py").write_text(
+            (REPO_ROOT / "scripts/v8_release/run_v8_stage.py").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (raw_v8 / "scripts/v8_release/serve_v8_on_v7fix.py").write_text("print('serve')\n")
+        (raw_v8 / "model_bundle.json").write_text(bundle_src.read_text(encoding="utf-8"), encoding="utf-8")
+        (raw_v8 / "slot_fill.json").write_text('{"weights": {}}\n')
+        for rel in (
+            "fwd45/ema_fixed.pt", "fwd5/ema_best.pt", "fwd6b/ema_best.pt", "e2e_v2/best.pt",
+            "tc_v3/ema_best.pt", "c1_v4/best.pt", "c1_corpus/structures.parquet",
+            "c1_corpus/spectra_store/meta.parquet", "gc_v2/best.pt", "specuni_v29/ema_stage2b.pt",
+            "specembed_v3/best.pt", "lib_open/structures.parquet", "specembed_v3_cache/meta.json",
+            "specembed_v3_cache/keys.parquet", "specembed_v3_cache/embeddings.npy",
+            "distill_se3_cache/meta.json", "distill_se3_cache/polarity_manifest.json",
+            "distill_se3_cache/keys.parquet", "distill_se3_cache/embeddings.npy",
+            "distill_se3_cache/embeddings_pos.npy", "distill_se3_cache/embeddings_neg.npy",
+        ):
+            p = raw_v8 / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"v14-" + rel.encode())
+
+        hdr: dict[str, object] = {
+            "format": "casmi-v8-release-delta-v1",
+            "bundle_name": "v14_specworld_clean_issuer",
+            "bundle_version": header_version,
+            "bundle_sha256": _sha256_file_hex(raw_v8 / "model_bundle.json"),
+            "bundle_relpath": "model_bundle.json",
+            "slot_fill_weights_relpath": "slot_fill.json",
+            "zero_nist": True,
+            "zero_pc_sids": True,
+            "no_fwd40": True,
+            "fwd5_latent_ce": True,
+            "c1_gate_exact_eligible": True,
+            "fwd45_relpath": "fwd45/ema_fixed.pt",
+            "fwd5_relpath": "fwd5/ema_best.pt",
+            "fwd6_relpath": "fwd6b/ema_best.pt",
+            "e2e_v2_relpath": "e2e_v2/best.pt",
+            "tc_v3_relpath": "tc_v3/ema_best.pt",
+            "c1_relpath": "c1_v4/best.pt",
+            "c1_corpus_relpath": "c1_corpus",
+            "gc_v2_relpath": "gc_v2/best.pt",
+            "specuni_v29_relpath": "specuni_v29/ema_stage2b.pt",
+            "specembed_v3_relpath": "specembed_v3/best.pt",
+            "specembed_v3_cache_relpath": "specembed_v3_cache",
+            "distill_se3_cache_relpath": "distill_se3_cache",
+            "lib_open_structures_relpath": "lib_open/structures.parquet",
+            "commit_stub": {"enabled": True, "test_sha256": t_sha, "sample_sha256": s_sha},
+        }
+        if custom_fh_files is not None:
+            fh_dir = raw_v8 / "formula_head/index"
+            fh_dir.mkdir(parents=True, exist_ok=True)
+            for fn, payload in custom_fh_files.items():
+                (fh_dir / fn).write_bytes(payload)
+            hdr["fh_index_relpath"] = "formula_head/index"
+        (raw_v8 / l_mod.V8_RELEASE).write_text(json.dumps(hdr, indent=2, sort_keys=True) + "\n")
+        _write_manifest(raw_v8)
+        return {
+            "raw_test": raw_test,
+            "raw_sample": raw_sample,
+            "raw_assets": raw_assets,
+            "raw_overlay": raw_overlay,
+            "raw_writer": raw_writer,
+            "raw_v8": raw_v8,
+            "v8_header": hdr,
+            "v7_marker": v7_marker,
+            "runtime_marker": rt_marker,
+            "out_dir": base / "working",
+        }
+
+    cpu_cuda = {"probe": "nvidia-smi", "available": False, "device_count": 0, "devices": []}
+    v14_bundle = REPO_ROOT / "configs/v14_specworld_clean_issuer_bundle.json"
+    v13_bundle = REPO_ROOT / "configs/v13_v8contract_cleanlib_bundle.json"
+
+    # 1. Valid v14 bundle passes commit-stub preflight cleanly
+    env_ok = _make_stub_env(tmp_path / "ok", bundle_src=v14_bundle, header_version="v14-specworld-clean-issuer-v1")
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda):
+        rec_ok = l_mod.run_commit_stub_preflight(**env_ok, stub_required=True)
+    assert rec_ok is not None and rec_ok["stub_active"] is True
+
+    # 2. Legacy v13 release identity MUST be rejected by commit-stub preflight AND rerun entry AND v14 build!
+    env_v13 = _make_stub_env(tmp_path / "v13", bundle_src=v13_bundle, header_version="v13-v8contract-cleanlib-v1")
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        ValueError, match="expected v14 bundle version"
+    ):
+        l_mod.run_commit_stub_preflight(**env_v13, stub_required=True)
+    with pytest.raises(ValueError, match="expected v14 bundle version"):
+        l_mod.validate_v14_release_bundle(
+            env_v13["raw_v8"], env_v13["v8_header"], v7_root=env_v13["v7_marker"].parent, context="rerun entry"
+        )
+    fake_repo = _make_fake_builder_repo(tmp_path / "bld")
+    inputs = _make_complete_v14_builder_inputs(tmp_path / "bld")
+    with pytest.raises(ValueError, match="expected v14 bundle version"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v13_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            dataset_slug="marvintmb/casmi-v14-specworld-clean-issuer",
+            require_v14=True,
+            out_dir=tmp_path / "bld/out_v13_reject",
+            **inputs,
+        )
+
+    # 3. Custom FormulaHead index directory missing supported pair -> rejected by commit-stub, rerun entry, AND build!
+    env_bad_fh = _make_stub_env(
+        tmp_path / "bad_fh",
+        bundle_src=v14_bundle,
+        header_version="v14-specworld-clean-issuer-v1",
+        custom_fh_files={"meta.json": b"{}", "group_mass.npy": b"half-pair-only"},
+    )
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        FileNotFoundError, match="Formula index not found"
+    ):
+        l_mod.run_commit_stub_preflight(**env_bad_fh, stub_required=True)
+    with pytest.raises(FileNotFoundError, match="Formula index not found"):
+        l_mod.validate_v14_release_bundle(
+            env_bad_fh["raw_v8"], env_bad_fh["v8_header"], v7_root=env_bad_fh["v7_marker"].parent, context="rerun entry"
+        )
+    bad_fh_dir = tmp_path / "bad_fh_dir"
+    bad_fh_dir.mkdir()
+    (bad_fh_dir / "meta.json").write_text("{}")
+    with pytest.raises(FileNotFoundError, match="Formula index not found"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            fh_index_dir=bad_fh_dir,
+            out_dir=tmp_path / "bld/out_bad_fh",
+            **inputs,
+        )
+
+    # 4. Custom FormulaHead index with valid WriterPack pair (`f_mass.npy` + `f_formula.npy`) passes!
+    env_wp_fh = _make_stub_env(
+        tmp_path / "wp_fh",
+        bundle_src=v14_bundle,
+        header_version="v14-specworld-clean-issuer-v1",
+        custom_fh_files={"f_mass.npy": b"mass-arr", "f_formula.npy": b"form-arr"},
+    )
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda):
+        rec_wp = l_mod.run_commit_stub_preflight(**env_wp_fh, stub_required=True)
+    assert rec_wp is not None and rec_wp["stub_active"] is True
+
+
+def test_r2_p1_3_c1_and_live_rag_donor_exclusions_and_pinned_c1_corpus_fail_closed(tmp_path: Path) -> None:
+    """R2-P1-3: Global + per-query donor exclusions block donors BEFORE C1 pairing, BEFORE C1 scoring,
+    and BEFORE live-library RAG donor selection; omitting a pinned C1 corpus (`library_open_v2`) fails closed."""
+    import torch
+
+    from casmi.isoformer.c1_bag_graph import (
+        C1BagGraphConfig,
+        C1BagGraphMatcher,
+        score_candidate_pairs_bag_graph,
+    )
+    from casmi.isoformer.library_live import live_donors
+    from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs, build_live_c1_store
+
+    class _FakeAdducts:
+        names = ["[M+H]+"]
+        charge = np.array([1], dtype=np.int32)
+
+    class _FakeStore:
+        def __init__(self, path: Path, lib_name: str, mol_ids: list[int], pmz: list[float]) -> None:
+            self.path = path
+            self.adducts = _FakeAdducts()
+            self.adduct_id = np.zeros(len(pmz), dtype=np.int32)
+            self.precursor_mz = np.asarray(pmz, dtype=np.float64)
+            self.high_res = np.ones(len(pmz), dtype=bool)
+            self.mol_id = np.asarray(mol_ids, dtype=np.int64)
+            self.meta = pl.DataFrame(
+                {
+                    "mol_id": mol_ids,
+                    "high_res": [True] * len(pmz),
+                    "n_peaks": [8] * len(pmz),
+                    "adduct_id": [0] * len(pmz),
+                    "adduct": ["[M+H]+"] * len(pmz),
+                    "mode": [1] * len(pmz),
+                    "precursor_mz": pmz,
+                    "lib": [lib_name] * len(pmz),
+                }
+            )
+
+        def __len__(self) -> int:
+            return len(self.precursor_mz)
+
+    q_store = _FakeStore(tmp_path / "qstore", "enveda-np-examples", [0, 1], [301.1400, 301.1400])
+    r_store = _FakeStore(tmp_path / "rstore", "gnps", [10, 11, 12], [301.1401, 301.1402, 301.1403])
+    ref_structs = pl.DataFrame(
+        {
+            "mol_id": [10, 11, 12],
+            "formula": ["C18H20O4", "C18H20O4", "C18H20O4"],
+            "key": ["GLOBEXCL000001", "PERQEXCL000002", "CLEANKEY000003"],
+            "metric_key": ["GLOBEXCL000001", "PERQEXCL000002", "CLEANKEY000003"],
+        }
+    )
+    q_df = pl.DataFrame({"qid": [1, 2], "spectra": [[0], [1]]})
+    cands = pl.DataFrame(
+        {
+            "qid": [1, 1, 1, 2, 2, 2],
+            "ik14": ["GLOBEXCL000001", "PERQEXCL000002", "CLEANKEY000003"] * 2,
+            "metric_key": ["GLOBEXCL000001", "PERQEXCL000002", "CLEANKEY000003"] * 2,
+            "row": [0, 1, 2, 0, 1, 2],
+        }
+    )
+
+    # 1. C1 pairing blocks globally excluded key everywhere AND per-qid excluded key strictly for qid=1!
+    pairs, pstats = build_live_c1_pairs(
+        cands,
+        q_df,
+        q_store,  # type: ignore[arg-type]
+        r_store,  # type: ignore[arg-type]
+        ref_structs,
+        quarantine=False,
+        exclude_keys={"GLOBEXCL000001"},
+        per_qid_exclude_keys={1: {"PERQEXCL000002"}},
+    )
+    got_pairs = sorted((int(b), str(k)) for b, k in pairs.select("bag_id", "key").iter_rows())
+    assert got_pairs == [(1, "CLEANKEY000003"), (2, "CLEANKEY000003"), (2, "PERQEXCL000002")]
+    assert pstats["n_excluded_cands"] >= 3
+
+    # 2. `score_candidate_pairs_bag_graph` and `build_live_c1_store` also enforce exclusions even on precomputed pairs!
+    raw_pairs = pl.DataFrame(
+        {
+            "bag_id": [1, 1],
+            "row": [0, 1],
+            "key": ["GLOBEXCL000001", "PERQEXCL000002"],
+            "query_row": [0, 0],
+            "lib_row": [0, 1],
+        }
+    )
+    tiny_c1 = C1BagGraphMatcher(C1BagGraphConfig(d_model=16, n_heads=2, n_grid_layers=1, n_comp_layers=1, p_max=8, s_q_max=2, s_r_max=2))
+    scored_empty = score_candidate_pairs_bag_graph(
+        raw_pairs,
+        q_store,  # type: ignore[arg-type]
+        r_store,  # type: ignore[arg-type]
+        tiny_c1,
+        torch.device("cpu"),
+        use_fp16=False,
+        exclude_keys={"GLOBEXCL000001"},
+        per_qid_exclude_keys={1: {"PERQEXCL000002"}},
+    )
+    assert scored_empty.is_empty()
+    c1_store, st_tel = build_live_c1_store(
+        tmp_path / "unused_ckpt.pt",
+        cands,
+        q_df,
+        q_store,  # type: ignore[arg-type]
+        r_store,  # type: ignore[arg-type]
+        ref_structs,
+        torch.device("cpu"),
+        precomputed_pairs=raw_pairs,
+        exclude_keys={"GLOBEXCL000001"},
+        per_qid_exclude_keys={1: {"PERQEXCL000002"}},
+    )
+    assert len(c1_store.keys) == 0 and st_tel["n_pairs"] == 0 and st_tel["n_excluded_precomputed_pairs"] == 2
+
+    # 3. Live-library RAG `live_donors` applies global + per-qid exclusions BEFORE donor ranking & head(donor_width)!
+    hits = pl.DataFrame(
+        {
+            "qid": [1, 1, 1, 2, 2, 2],
+            "mol_id": [10, 11, 12, 10, 11, 12],
+            "lib_row": [0, 1, 2, 0, 1, 2],
+            "sim": [0.99, 0.95, 0.80, 0.99, 0.95, 0.80],
+        }
+    )
+    don_df, don_rep = live_donors(
+        q_df,
+        q_df,
+        hits,
+        q_store,  # type: ignore[arg-type]
+        r_store,  # type: ignore[arg-type]
+        ref_structs,
+        donor_width=4,
+        quarantine=False,
+        exclude_keys={"GLOBEXCL000001"},
+        per_qid_exclude_keys={1: {"PERQEXCL000002"}},
+    )
+    got_donors = sorted((int(b), str(k)) for b, k in don_df.select("bag_id", "key").iter_rows())
+    assert got_donors == [(1, "CLEANKEY000003"), (2, "CLEANKEY000003"), (2, "PERQEXCL000002")]
+    assert don_rep["excluded_donor_rows"] == 3
+
+    # 4. Omitting pinned C1 corpus (`library_open_v2`) FAILS CLOSED in BOTH `run_v8_stage.py` AND `serve_v8_on_v7fix.py`!
+    stage_p = REPO_ROOT / "scripts/v8_release/run_v8_stage.py"
+    st_spec = importlib.util.spec_from_file_location("_test_r2_p1_3_stage", stage_p)
+    assert st_spec is not None and st_spec.loader is not None
+    stage_mod = importlib.util.module_from_spec(st_spec)
+    sys.modules["_test_r2_p1_3_stage"] = stage_mod
+    st_spec.loader.exec_module(stage_mod)
+
+    serve_p = REPO_ROOT / "scripts/v8_release/serve_v8_on_v7fix.py"
+    sv_spec = importlib.util.spec_from_file_location("_test_r2_p1_3_serve", serve_p)
+    assert sv_spec is not None and sv_spec.loader is not None
+    serve_mod = importlib.util.module_from_spec(sv_spec)
+    sys.modules["_test_r2_p1_3_serve"] = serve_mod
+    sv_spec.loader.exec_module(serve_mod)
+
+    v14_bundle_raw = json.loads((REPO_ROOT / "configs/v14_specworld_clean_issuer_bundle.json").read_text(encoding="utf-8"))
+    stage_a_corp = tmp_path / "stage_a_corpus"
+    (stage_a_corp / "spectra_store").mkdir(parents=True)
+    (stage_a_corp / "structures.parquet").write_bytes(b"PAR1-stage-a")
+    fake_c1_ckpt = tmp_path / "c1.pt"
+    fake_c1_ckpt.write_bytes(b"c1")
+
+    with pytest.raises(ValueError, match="pinned corpus 'library_open_v2'"):
+        stage_mod.resolve_c1_corpus_dir(
+            c1_ckpt=fake_c1_ckpt,
+            c1_corpus_dir=None,
+            stage_a_corpus_dir=stage_a_corp,
+            c1_gate_exact_eligible=True,
+            bundle_raw=v14_bundle_raw,
+        )
+    with pytest.raises(ValueError, match="pinned corpus 'library_open_v2'"):
+        serve_mod._resolve_effective_c1_corpus_dir(
+            c1_ckpt=fake_c1_ckpt,
+            c1_corpus_dir=None,
+            reference_root=stage_a_corp,
+            pinned_corpus_name="library_open_v2",
+        )
+    # Missing files in an explicitly supplied pinned C1 corpus also fail closed!
+    empty_c1_corp = tmp_path / "empty_c1_corp"
+    empty_c1_corp.mkdir()
+    with pytest.raises(FileNotFoundError, match="missing spectra_store or structures.parquet"):
+        stage_mod.resolve_c1_corpus_dir(
+            c1_ckpt=fake_c1_ckpt,
+            c1_corpus_dir=empty_c1_corp,
+            stage_a_corpus_dir=stage_a_corp,
+            c1_gate_exact_eligible=True,
+            bundle_raw=v14_bundle_raw,
+        )
+    # Verify serve_v8_on_v7fix.py forwards exclusions into BOTH C1 and build_live_library (including 2xT4 shards!)
+    serve_src = serve_p.read_text(encoding="utf-8")
+    assert "exclude_keys=exclude_keys_global" in serve_src
+    assert "per_qid_exclude_keys=per_qid_exclude_keys" in serve_src
+
+
+def test_r2_p1_4_processed_empty_query_obeys_bounded_fallback_while_dropped_query_fails_closed(tmp_path: Path) -> None:
+    """R2-P1-4: A processed-empty query (0 valid nominees -> bounded CCO fallback) obeys the bounded fallback
+    allowance and publishes cleanly, whereas an actual dropped/unprocessed query STILL fails closed!"""
+    # 1. `issue_top25_from_scores(..., active_qids=...)` emits processed-empty queries explicitly with `smiles=[]`
+    s1, b1, km1 = _make_synthetic_slots(qid=1, n_mem=3, n_hyp=1)
+    s2, b2, km2 = _make_synthetic_slots(qid=2, n_mem=3, n_hyp=1)
+    slots = pl.concat([s1, s2], how="vertical")
+    scores = np.concatenate([b1, b2])
+    issued, _ = issue_top25_from_scores(slots, scores, {**km1, **km2}, workers=1, active_qids=[1, 2, 3])
+    assert issued["qid"].to_list() == [1, 2, 3]
+    assert len(issued["smiles"][0]) > 0
+    assert len(issued["smiles"][1]) > 0
+    assert issued["smiles"][2].to_list() == []
+
+    # 2. Load v14 launcher and test exact single-processed-empty-query receipt vs dropped-query receipt
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r2_p1_4_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r2_p1_4_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    v8_work = tmp_path / "v8_work"
+    (v8_work / "out").mkdir(parents=True)
+    csv_lines = ["molecule_id,smiles"] + [f"MOL_{i},CCCO" for i in range(1, 10)] + ["MOL_10,CCO"]
+    csv_bytes = ("\n".join(csv_lines) + "\n").encode("utf-8")
+    (v8_work / "out/submission.csv").write_bytes(csv_bytes)
+    csv_sha = _sha256_file_hex(v8_work / "out/submission.csv")
+    bundle_sha = "a" * 64
+    ledger = tmp_path / "ledger.jsonl"
+
+    active_ids = list(range(1, 11))
+    # Case A: Single processed-empty query (qid=10 ran through Stage-B with 0 valid nominees -> CCO fallback) -> PASSES!
+    rec_processed_empty = {
+        "format": "casmi-v8-stage-v1",
+        "bundle_version": "v14-specworld-clean-issuer-v1",
+        "bundle_sha256": bundle_sha,
+        "wall_s": 12.0,
+        "devices": "0,1",
+        "active_queries": 10,
+        "active_qids": active_ids,
+        "slot_fill_queries": 9,
+        "slot_fill_qids": list(range(1, 10)),
+        "processed_queries": 10,
+        "processed_qids": active_ids,
+        "nonempty_issued_queries": 9,
+        "processed_empty_queries": 1,
+        "processed_empty_qids": [10],
+        "receipt": {
+            "bundle_version": "v14-specworld-clean-issuer-v1",
+            "bundle_sha256": bundle_sha,
+            "nan_scores": 0,
+            "active_queries": 10,
+            "active_qids": active_ids,
+            "processed_queries": 10,
+            "processed_qids": active_ids,
+            "nonempty_issued_queries": 9,
+            "processed_empty_queries": 1,
+            "processed_empty_qids": [10],
+            "queries": 10,
+            "displacement_audit": {
+                "policy_enabled": True,
+                "n_queries": 10,
+                "processed_empty_queries": 1,
+                "mean_at_25": {"mem": 9.0},
+                "rank1_rates": {"mem": 0.9},
+                "old_writer_retention": {"top1": 1.0, "top25": 1.0},
+            },
+            "pass2_v14": {"gate": {"n_total": 10, "n_gated": 4}},
+        },
+        "submission": {
+            "rows": 10,
+            "const_cco_rows": 1,
+            "duplicate_metric_keys": 0,
+            "sha256": csv_sha,
+            "bytes": len(csv_bytes),
+        },
+    }
+    (v8_work / "v8_stage_receipt.json").write_text(json.dumps(rec_processed_empty), encoding="utf-8")
+    out_ok = tmp_path / "pub_ok/submission.csv"
+    pub = l_mod.validate_and_publish_stage_b(
+        v8_work=v8_work,
+        out=out_ok,
+        ledger=ledger,
+        rerun=True,
+        expected_rows=10,
+        expected_bundle_version="v14-specworld-clean-issuer-v1",
+        expected_bundle_sha256=bundle_sha,
+    )
+    assert out_ok.is_file() and out_ok.read_bytes() == csv_bytes
+    assert pub["processed_empty_qids"] == [10]
+
+    # Case B: Actual DROPPED/UNPROCESSED query (qid=10 absent from processed_qids!) -> MUST FAIL CLOSED!
+    rec_dropped = json.loads(json.dumps(rec_processed_empty))
+    rec_dropped["processed_qids"] = list(range(1, 10))
+    rec_dropped["processed_queries"] = 9
+    rec_dropped["processed_empty_qids"] = []
+    rec_dropped["processed_empty_queries"] = 0
+    rec_dropped["receipt"]["processed_qids"] = list(range(1, 10))
+    rec_dropped["receipt"]["processed_queries"] = 9
+    rec_dropped["receipt"]["processed_empty_qids"] = []
+    rec_dropped["receipt"]["processed_empty_queries"] = 0
+    rec_dropped["receipt"]["queries"] = 9
+    (v8_work / "v8_stage_receipt.json").write_text(json.dumps(rec_dropped), encoding="utf-8")
+    out_dropped = tmp_path / "pub_dropped/submission.csv"
+    with pytest.raises(RuntimeError, match="dropped/unprocessed active queries"):
+        l_mod.validate_and_publish_stage_b(
+            v8_work=v8_work,
+            out=out_dropped,
+            ledger=ledger,
+            rerun=True,
+            expected_rows=10,
+            expected_bundle_version="v14-specworld-clean-issuer-v1",
+            expected_bundle_sha256=bundle_sha,
+        )
+    assert not out_dropped.exists()
+
+    # Case C: Too many processed-empty queries (6/10 > bounded cap max(5, ceil(0.05*10))=5) -> MUST FAIL CLOSED!
+    rec_too_many = json.loads(json.dumps(rec_processed_empty))
+    rec_too_many["processed_empty_qids"] = [5, 6, 7, 8, 9, 10]
+    rec_too_many["processed_empty_queries"] = 6
+    rec_too_many["nonempty_issued_queries"] = 4
+    rec_too_many["receipt"]["processed_empty_qids"] = [5, 6, 7, 8, 9, 10]
+    rec_too_many["receipt"]["processed_empty_queries"] = 6
+    rec_too_many["receipt"]["nonempty_issued_queries"] = 4
+    rec_too_many["submission"]["const_cco_rows"] = 6
+    (v8_work / "v8_stage_receipt.json").write_text(json.dumps(rec_too_many), encoding="utf-8")
+    out_too_many = tmp_path / "pub_too_many/submission.csv"
+    with pytest.raises(RuntimeError, match="too many fallback/unissued queries"):
+        l_mod.validate_and_publish_stage_b(
+            v8_work=v8_work,
+            out=out_too_many,
+            ledger=ledger,
+            rerun=True,
+            expected_rows=10,
+            expected_bundle_version="v14-specworld-clean-issuer-v1",
+            expected_bundle_sha256=bundle_sha,
+        )
+    assert not out_too_many.exists()
+
+
+def test_r2_p1_5_missing_incumbent_physics_never_authorizes_rank1_takeover() -> None:
+    """R2-P1-5: Missing incumbent physics NEVER fabricates a +2.0 margin or authorizes Pass-2 Rank-1 takeover
+    on a 25-member incumbent slate (both bayes & interleave modes, both all-missing and Rank-1-only-missing)."""
+    rows = []
+    sc = []
+    km: dict[str, str] = {}
+    for i in range(25):
+        sm = _SMILES_POOL[i]
+        ik = f"MEM25M{i:08d}"
+        km[sm] = ik
+        rows.append((90, ik, sm, "C6H12O", True, False, False, 5.0 - 0.1 * i, 5.0 - 0.1 * i, np.nan))
+        sc.append(-0.3 - 0.2 * i)
+    slots_25 = pl.DataFrame(
+        rows,
+        schema={
+            "qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "formula": pl.String,
+            "member": pl.Boolean, "hyp": pl.Boolean, "written": pl.Boolean,
+            "release": pl.Float64, "s2": pl.Float64, "fwd5_lce_bilat": pl.Float64,
+        },
+        orient="row",
+    )
+    base_25 = np.asarray(sc, dtype=np.float64)
+    p2_sm = _SMILES_POOL[26]
+    km[p2_sm] = "P2TAKE00000001"
+    p2_df = pl.DataFrame(
+        {
+            "qid": [90],
+            "ik14": ["P2TAKE00000001"],
+            "metric_key": ["P2TAKE00000001"],
+            "smiles": [p2_sm],
+            "formula": ["C6H12O"],
+            "source": [SRC_GC_V2],
+            "p2_phys_score": [3.5],
+            "fh_gap": [0.0],
+        }
+    )
+
+    for mode in ("bayes", "interleave"):
+        pol = Top25DisplacementConfig(
+            enabled=True,
+            c1_enabled=False,
+            pass2_enabled=True,
+            p2_merge_mode=mode,
+            p2_feature_names=("h1_vs_mmax_phys",),
+            p2_bias=2.0,  # Very aggressive bias so ONLY the missing-physics guard can hold Rank 1!
+            p2_weights=(1.5,),
+            p2_insert_thresh=0.10,
+            p2_rank1_thresh=0.10,
+            p2_rank1_min_margin=0.25,
+            p2_max_slots_db_present=5,
+        )
+
+        # Case A: phys_scores=None (entire 25-member incumbent slate missing physics) -> MUST NOT take over Rank 1!
+        out_none, sc_none, km_none, aud_none = apply_top25_displacement_policy(
+            slots_25, base_25, pol, pass2_cands=p2_df, phys_scores=None, key_map=km, workers=1
+        )
+        iss_none, _ = issue_top25_from_scores(out_none, sc_none, km_none, workers=1)
+        assert km_none[iss_none["smiles"][0][0]] == "MEM25M00000000", f"mode={mode}: Pass-2 stole Rank 1 with phys_scores=None!"
+        assert aud_none["pass2_displacements"]["rank1_entered"] == 0
+
+        # Case B: all-NaN phys_scores on 25-member incumbent slate -> MUST NOT take over Rank 1!
+        out_nan, sc_nan, km_nan, aud_nan = apply_top25_displacement_policy(
+            slots_25, base_25, pol, pass2_cands=p2_df, phys_scores=np.full(25, np.nan), key_map=km, workers=1
+        )
+        iss_nan, _ = issue_top25_from_scores(out_nan, sc_nan, km_nan, workers=1)
+        assert km_nan[iss_nan["smiles"][0][0]] == "MEM25M00000000", f"mode={mode}: Pass-2 stole Rank 1 with all-NaN phys!"
+        assert aud_nan["pass2_displacements"]["rank1_entered"] == 0
+
+        # Case C: ONLY Rank-1 incumbent has NaN physics while Ranks 2..25 have finite physics -> MUST NOT take over Rank 1!
+        phys_r1_nan = np.zeros(25, dtype=np.float64)
+        phys_r1_nan[0] = np.nan
+        out_r1nan, sc_r1nan, km_r1nan, aud_r1nan = apply_top25_displacement_policy(
+            slots_25, base_25, pol, pass2_cands=p2_df, phys_scores=phys_r1_nan, key_map=km, workers=1
+        )
+        iss_r1nan, _ = issue_top25_from_scores(out_r1nan, sc_r1nan, km_r1nan, workers=1)
+        assert km_r1nan[iss_r1nan["smiles"][0][0]] == "MEM25M00000000", f"mode={mode}: Pass-2 stole Rank 1 with NaN Rank-1 phys!"
+        assert aud_r1nan["pass2_displacements"]["rank1_entered"] == 0
+
+        # Case D: Contrast — when BOTH Rank-1 incumbent AND challenger have finite comparable physics (0.5 vs 3.5) -> MAY take Rank 1!
+        phys_valid = np.full(25, 0.5, dtype=np.float64)
+        out_ok, sc_ok, km_ok, aud_ok = apply_top25_displacement_policy(
+            slots_25, base_25, pol, pass2_cands=p2_df, phys_scores=phys_valid, key_map=km, workers=1
+        )
+        iss_ok, _ = issue_top25_from_scores(out_ok, sc_ok, km_ok, workers=1)
+        assert km_ok[iss_ok["smiles"][0][0]] == "P2TAKE00000001", f"mode={mode}: Valid +3.0 margin should authorize Rank 1!"
+        assert aud_ok["pass2_displacements"]["rank1_entered"] == 1
+
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -75,6 +76,8 @@ def live_donors(
     quarantine: bool = True,
     c1_confirmed_keys: set[tuple[int, str]] | None = None,
     require_c1_gate: bool = False,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
     """Copy-quarantine the prospective donor rows before making any Iso-RAG slots.
 
@@ -115,12 +118,52 @@ def live_donors(
     valid = library.high_res[raw_rows] & (library.adduct_id[raw_rows] >= 0)
     valid &= np.isfinite(library.precursor_mz[raw_rows]) & (library.precursor_mz[raw_rows] > 0)
     owners = structures.select(pl.col("mol_id").cast(pl.Int64), "formula", key="metric_key")
-    ranked = (candidate.filter(pl.Series(valid)).join(owners, on="mol_id", how="left", validate="m:1")
-              .filter((pl.col("key").str.len_bytes() == 14) & (pl.col("formula").str.len_bytes() > 0))
-              .sort("qid", "sim", "lib_row", descending=[False, True, False])
-              .unique(["qid", "key"], keep="first", maintain_order=True)
-              .group_by("qid", maintain_order=True).head(donor_width)
-              .with_columns(rank=pl.col("lib_row").cum_count().over("qid") - 1))
+    eligible_donors = (
+        candidate.filter(pl.Series(valid))
+        .join(owners, on="mol_id", how="left", validate="m:1")
+        .filter((pl.col("key").str.len_bytes() == 14) & (pl.col("formula").str.len_bytes() > 0))
+    )
+    # Apply global + per-query donor exclusion masks strictly BEFORE RAG donor ranking & selection!
+    n_excluded_donors = 0
+    if exclude_keys and not eligible_donors.is_empty():
+        g_excl = sorted({str(k).strip()[:14] for k in exclude_keys if k and str(k).strip()})
+        if g_excl:
+            n_prev = eligible_donors.height
+            eligible_donors = eligible_donors.filter(
+                ~pl.col("key").str.slice(0, 14).is_in(pl.Series(g_excl, dtype=pl.String).implode())
+            )
+            n_excluded_donors += n_prev - eligible_donors.height
+    if per_qid_exclude_keys and not eligible_donors.is_empty():
+        pq_rows = [
+            (int(q), str(k).strip()[:14])
+            for q, ks in per_qid_exclude_keys.items()
+            for k in ks
+            if k and str(k).strip()
+        ]
+        if pq_rows:
+            pq_df = pl.DataFrame(
+                pq_rows,
+                schema={"__pq_qid": pl.Int64, "__pq_key": pl.String},
+                orient="row",
+            ).unique()
+            n_prev = eligible_donors.height
+            eligible_donors = (
+                eligible_donors.with_columns(
+                    pl.col("qid").cast(pl.Int64).alias("__pq_qid"),
+                    pl.col("key").str.slice(0, 14).alias("__pq_key"),
+                )
+                .join(pq_df, on=["__pq_qid", "__pq_key"], how="anti")
+                .drop("__pq_qid", "__pq_key")
+            )
+            n_excluded_donors += n_prev - eligible_donors.height
+
+    ranked = (
+        eligible_donors.sort("qid", "sim", "lib_row", descending=[False, True, False])
+        .unique(["qid", "key"], keep="first", maintain_order=True)
+        .group_by("qid", maintain_order=True)
+        .head(donor_width)
+        .with_columns(rank=pl.col("lib_row").cum_count().over("qid") - 1)
+    )
     aligned = ranked["rank"] < DONOR_WIDTH
     exact = np.zeros(ranked.height, dtype=bool)
     exact[aligned.to_numpy()] = _same_ion(ranked.filter(aligned), query_store, library)
@@ -145,6 +188,7 @@ def live_donors(
     return donors, {
         "format": LIVE_LIBRARY_FORMAT, "queried_scans": len(query_store),
         "prospective_rows": len(proposed), "vetoed_rows": len(veto),
+        "excluded_donor_rows": n_excluded_donors,
         "donor_width": donor_width, "peak_width": DONOR_WIDTH,
         "tail_slots": int((~aligned).sum()), "tail_bags": donors.filter(~aligned)["bag_id"].n_unique(),
         "donor_slots": donors.height, "donor_bags": donors["bag_id"].n_unique(),
@@ -195,6 +239,8 @@ def build_live_library(
     quarantine: bool = True,
     c1_confirmed_keys: set[tuple[int, str]] | None = None,
     require_c1_gate: bool = False,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[dict, dict]:
     """Build an ephemeral signed sidecar from the live stage-1 and counted stage-2 inputs."""
     from casmi.isoformer.library_pack import pack_live_library
@@ -216,7 +262,8 @@ def build_live_library(
                                 pl.read_parquet(hybrid_hits, columns=["qid", "mol_id", "lib_row", "sim"]),
                                 query_store, reference_store, structures, donor_width=donor_width,
                                 quarantine=quarantine, c1_confirmed_keys=c1_confirmed_keys,
-                                require_c1_gate=require_c1_gate)
+                                require_c1_gate=require_c1_gate, exclude_keys=exclude_keys,
+                                per_qid_exclude_keys=per_qid_exclude_keys)
     binding = report | {name: receipt.file_digest(path) for name, path in (
         ("hybrid_manifest", hybrid_manifest), ("reference_structures", structures_path),
     )}

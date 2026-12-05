@@ -21,13 +21,49 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from casmi import compile_cache, receipt
+from casmi.specworld.data import check_unsealed
+from casmi.v8_unify.release_contract import resolve_pinned_c1_corpus_name
 from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack, select_top64_union
+
+
+def resolve_c1_corpus_dir(
+    *,
+    c1_ckpt: Path | None,
+    c1_corpus_dir: Path | None,
+    stage_a_corpus_dir: Path | None,
+    c1_gate_exact_eligible: bool,
+    bundle_raw: Mapping[str, object] | None = None,
+) -> Path | None:
+    """Resolve the C1 corpus directory fail-closed when a pinned corpus (e.g. `library_open_v2`) is configured.
+
+    NEVER silently substitutes the Stage-A `--corpus-dir` when C1 gating pins a dedicated corpus!
+    """
+    if c1_ckpt is None:
+        return None
+    pinned = resolve_pinned_c1_corpus_name(
+        bundle_raw,
+        c1_gate_exact_eligible=bool(c1_gate_exact_eligible),
+    )
+    if pinned is not None:
+        if c1_corpus_dir is None:
+            raise ValueError(
+                f"C1 gating configured for pinned corpus {pinned!r} requires explicit --c1-corpus-dir; "
+                "refusing to silently substitute Stage-A --corpus-dir"
+            )
+        p = check_unsealed(c1_corpus_dir)
+        if not (p / "spectra_store").is_dir() or not (p / "structures.parquet").is_file():
+            raise FileNotFoundError(
+                f"Pinned C1 corpus {pinned!r} missing spectra_store or structures.parquet in {p}"
+            )
+        return p
+    return c1_corpus_dir if c1_corpus_dir is not None else stage_a_corpus_dir
 
 
 def collect_slot_fill(writer_work: Path, out_path: Path) -> Path:
@@ -299,6 +335,20 @@ def main() -> None:
 
     t0 = time.monotonic()
     args.work.mkdir(parents=True, exist_ok=True)
+    bundle_bytes = args.bundle_json.read_bytes()
+    bundle_sha256 = hashlib.sha256(bundle_bytes).hexdigest()
+    bundle_obj = json.loads(bundle_bytes.decode("utf-8"))
+    bundle_version = str(bundle_obj.get("version", ""))
+
+    # Fail fast BEFORE packing if C1 gating requires a pinned corpus and `--c1-corpus-dir` is omitted/missing!
+    c1_dir_eff = resolve_c1_corpus_dir(
+        c1_ckpt=args.c1_ckpt,
+        c1_corpus_dir=args.c1_corpus_dir,
+        stage_a_corpus_dir=args.corpus_dir,
+        c1_gate_exact_eligible=bool(args.c1_gate_exact_eligible),
+        bundle_raw=bundle_obj,
+    )
+
     ranked_path = args.writer_work / "ranked.parquet"
     if not ranked_path.is_file():
         raise FileNotFoundError(f"Missing ranked.parquet: {ranked_path}")
@@ -429,8 +479,6 @@ def main() -> None:
         cmd.append("--c1-gate-exact-eligible")
     if args.c1_ckpt is not None:
         cmd.extend(["--c1-ckpt", str(args.c1_ckpt), "--c1-prob-thresh", str(args.c1_prob_thresh), "--c1-min-peaks", str(args.c1_min_peaks)])
-        # Ensure C1 matcher always gets a corpus root even when analogs.parquet is absent
-        c1_dir_eff = args.c1_corpus_dir if args.c1_corpus_dir is not None else args.corpus_dir
         if c1_dir_eff is not None:
             cmd.extend(["--c1-corpus-dir", str(c1_dir_eff)])
     for flag, val in (
@@ -487,23 +535,36 @@ def main() -> None:
 
     sub_p = out_dir / "submission.csv"
     sub_check = verify_submission_csv(sub_p, args.sample, workers=args.workers)
-    slot_fill_queries = int(pl.scan_parquet(slots_path).select(pl.col("qid").n_unique()).collect().item())
-    active_queries_cnt = (
-        len(active_qids)
-        if active_qids is not None
-        else int(_read_final_queries(queries_path).select(pl.col("qid").n_unique()).item())
+    slot_fill_qids_list = sorted(
+        int(q)
+        for q in pl.scan_parquet(slots_path)
+        .select(pl.col("qid").cast(pl.Int64).unique())
+        .collect()["qid"]
+        .to_list()
     )
-    bundle_bytes = args.bundle_json.read_bytes()
-    bundle_sha256 = hashlib.sha256(bundle_bytes).hexdigest()
-    bundle_version = str(json.loads(bundle_bytes.decode("utf-8")).get("version", ""))
+    active_qids_list = (
+        sorted(int(q) for q in active_qids)
+        if active_qids is not None
+        else sorted(
+            int(q)
+            for q in _read_final_queries(queries_path)["qid"].cast(pl.Int64).unique().to_list()
+        )
+    )
     stage_summary = {
         "format": "casmi-v8-stage-v1",
         "bundle_version": bundle_version,
         "bundle_sha256": bundle_sha256,
         "wall_s": round(time.monotonic() - t0, 2),
         "devices": devices_arg or "0",
-        "active_queries": active_queries_cnt,
-        "slot_fill_queries": slot_fill_queries,
+        "active_queries": len(active_qids_list),
+        "active_qids": active_qids_list,
+        "slot_fill_queries": len(slot_fill_qids_list),
+        "slot_fill_qids": slot_fill_qids_list,
+        "processed_queries": rec.get("processed_queries"),
+        "processed_qids": rec.get("processed_qids"),
+        "nonempty_issued_queries": rec.get("nonempty_issued_queries"),
+        "processed_empty_queries": rec.get("processed_empty_queries"),
+        "processed_empty_qids": rec.get("processed_empty_qids"),
         "pack": pack_rep,
         "submission": sub_check,
         "receipt": rec,

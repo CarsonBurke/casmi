@@ -110,6 +110,7 @@
   "c1_gate_exact_prob": 0.8,
   "c1_max_promote_per_query": 2,
   "c1_min_peaks": 2,
+  "c1_pinned_corpus": "library_open_v2",
   "c1_rank1_min_phys_z": -1.0,
   "c1_rank1_thresh": 0.85,
   "c1_slot2_min_phys_z": 0.0,

@@ -79,6 +79,7 @@ class Top25DisplacementConfig:
     c1_exclude_pass2_prob: float = 0.80
     c1_gate_exact_eligible: bool = True
     c1_gate_exact_prob: float = 0.80
+    c1_pinned_corpus: str | None = None
 
     # --- Channel 2: Strictly RAG-free DB-only C3 Gate ---
     pass2_enabled: bool = True
@@ -702,6 +703,7 @@ def apply_top25_displacement_policy(
     key_map: dict[str, str] | None = None,
     workers: int = 1,
     include_per_query_audit: bool = False,
+    active_qids: Sequence[int] | None = None,
 ) -> tuple[pl.DataFrame, np.ndarray, dict[str, str], dict[str, Any]]:
     """Apply the auditable `Top25DisplacementPolicy` strictly between `score_bundle` and `issue_top25_from_scores`.
 
@@ -901,13 +903,17 @@ def apply_top25_displacement_policy(
     for idx_i, qi in enumerate(q_arr.tolist()):
         q_to_indices.setdefault(int(qi), []).append(idx_i)
 
-    all_qids = sorted(set(q_to_indices.keys()) | set(p2_by_q.keys()))
+    all_qid_set = set(q_to_indices.keys()) | set(p2_by_q.keys())
+    if active_qids is not None:
+        all_qid_set |= {int(q) for q in active_qids}
+    all_qids = sorted(all_qid_set)
     out_scores_base = base_arr.copy()
     appended_rows: list[dict[str, Any]] = []
     appended_scores: list[float] = []
 
     # Telemetry accumulators
     n_q = len(all_qids)
+    n_processed_empty_q = 0
     tot_mem25 = 0
     tot_edit25 = 0
     tot_wri25 = 0
@@ -998,6 +1004,8 @@ def apply_top25_displacement_policy(
                     tot_wri25 += 1
             if base_top:
                 r1_counts[base_top1_src] = r1_counts.get(base_top1_src, 0) + 1
+            else:
+                n_processed_empty_q += 1
             if base_top1_src == SRC_WRI:
                 n_base_wri_r1 += 1
                 n_kept_wri_r1 += 1
@@ -1247,14 +1255,17 @@ def apply_top25_displacement_policy(
             if p2_sorted:
                 m_cnt_q = int(round(float(qf["m_cnt"])))
                 h1 = p2_sorted[0]
-                h2_phys = float(p2_sorted[1]["p2_phys"]) if len(p2_sorted) >= 2 else (float(h1["p2_phys"]) - 1.0)
+                h1_phys_val = float(h1["p2_phys"])
+                has_h1_phys = math.isfinite(h1_phys_val)
+                h2_phys = float(p2_sorted[1]["p2_phys"]) if len(p2_sorted) >= 2 else (h1_phys_val - 1.0)
                 # `p2_phys` is ALREADY in bag-size-invariant Stage-A sigma units — compare against ALL Stage-A!
+                # NEVER fabricate a positive +2.0 margin when incumbent physics is missing: default to 0.0 (no advantage).
                 h1_vs_mmax = (
-                    float(np.clip(float(h1["p2_phys"]) - sa_max_p, -4.0, 4.0))
-                    if (m_cnt_q > 0 and has_sa_phys)
-                    else 2.0
+                    float(np.clip(h1_phys_val - sa_max_p, -4.0, 4.0))
+                    if (has_sa_phys and has_h1_phys)
+                    else 0.0
                 )
-                h1_margin = float(np.clip(float(h1["p2_phys"]) - h2_phys, 0.0, 4.0))
+                h1_margin = float(np.clip(h1_phys_val - h2_phys, 0.0, 4.0)) if has_h1_phys else 0.0
 
                 feat_q = {
                     **qf,
@@ -1264,8 +1275,9 @@ def apply_top25_displacement_policy(
                 }
                 p_disp = (1.0 - 1e-6) if m_cnt_q == 0 else _compute_p2_disp_prob(feat_q, policy)
 
-                # Compare incoming `h1` directly against the ACTUAL incumbent Rank-1 key (DB OR old writer/edit!)
-                # so Pass-2 NEVER overrides a stronger or unscored Stage-A old writer using only a DB-member margin!
+                # Compare incoming `h1` directly against the ACTUAL incumbent Rank-1 key (DB, edit, OR old writer!).
+                # Require finite, comparable physics evidence on BOTH the incoming challenger AND the present
+                # Rank-1 incumbent before authorizing any Rank-1 displacement (fail closed -> keep incumbent!).
                 inc_r1_src = cur_list[0][2] if cur_list else "none"
                 inc_r1_row = cur_list[0][4] if cur_list else None
                 inc_r1_phys = (
@@ -1274,35 +1286,37 @@ def apply_top25_displacement_policy(
                     else None
                 )
                 h1_vs_inc_r1 = (
-                    float(np.clip(float(h1["p2_phys"]) - inc_r1_phys, -4.0, 4.0))
-                    if inc_r1_phys is not None
+                    float(np.clip(h1_phys_val - inc_r1_phys, -4.0, 4.0))
+                    if (has_h1_phys and inc_r1_phys is not None)
                     else None
                 )
 
-                # Determine whether Pass-2 can displace Rank-1 (direct comparison against ACTUAL Rank-1!)
+                # Determine whether Pass-2 can displace Rank-1 (fail-closed when incumbent physics is missing!)
                 c1_protected_prefix = c1_t1_locked
-                if m_cnt_q == 0:
-                    if not cur_list:
-                        can_take_r1 = True
-                    elif policy.p2_protect_stagea_top1_writer and inc_r1_src == SRC_WRI:
+                if not cur_list:
+                    can_take_r1 = has_h1_phys
+                elif not has_h1_phys or inc_r1_phys is None or h1_vs_inc_r1 is None:
+                    # Present incumbent has missing/non-finite physics -> NEVER authorize a Rank-1 takeover!
+                    can_take_r1 = False
+                elif m_cnt_q == 0:
+                    if policy.p2_protect_stagea_top1_writer and inc_r1_src == SRC_WRI:
                         can_take_r1 = (
-                            h1_vs_inc_r1 is not None
+                            c1_protected_prefix == 0
                             and h1_vs_inc_r1 >= float(policy.p2_old_writer_override_margin)
                         )
                     else:
-                        can_take_r1 = c1_protected_prefix == 0
+                        can_take_r1 = (
+                            c1_protected_prefix == 0
+                            and h1_vs_inc_r1 >= float(policy.p2_rank1_min_margin)
+                        )
                 else:
                     if inc_r1_src == SRC_WRI and policy.p2_protect_stagea_top1_writer:
-                        can_beat_inc_r1 = (
-                            h1_vs_inc_r1 is not None
-                            and h1_vs_inc_r1 >= float(policy.p2_old_writer_override_margin)
-                        )
-                    elif inc_r1_phys is not None and h1_vs_inc_r1 is not None:
-                        can_beat_inc_r1 = h1_vs_inc_r1 >= float(policy.p2_rank1_min_margin)
+                        can_beat_inc_r1 = h1_vs_inc_r1 >= float(policy.p2_old_writer_override_margin)
                     else:
-                        can_beat_inc_r1 = h1_vs_mmax >= float(policy.p2_rank1_min_margin)
+                        can_beat_inc_r1 = h1_vs_inc_r1 >= float(policy.p2_rank1_min_margin)
                     can_take_r1 = (
                         c1_protected_prefix == 0
+                        and has_sa_phys
                         and p_disp >= float(policy.p2_rank1_thresh)
                         and h1_vs_mmax >= float(policy.p2_rank1_min_margin)
                         and can_beat_inc_r1
@@ -1628,6 +1642,8 @@ def apply_top25_displacement_policy(
             r1_counts[final_top1_src] = r1_counts.get(final_top1_src, 0) + 1
             if any(mk == final_top1_mk and tier == 1 for mk, tier, _ in c1_promoted_here):
                 r1_counts["c1_promoted"] += 1
+        else:
+            n_processed_empty_q += 1
 
         wri_r1_kept = True
         if base_top1_src == SRC_WRI:
@@ -1701,6 +1717,7 @@ def apply_top25_displacement_policy(
     audit: dict[str, Any] = {
         "policy_enabled": bool(policy.enabled),
         "n_queries": n_q,
+        "processed_empty_queries": n_processed_empty_q,
         "pi_p50": round(float(base_diag["pi_p50"]), 5) if (base_diag and "pi_p50" in base_diag) else None,
         "w_c2_mean": round(float(base_diag["w_c2_mean"]), 5) if (base_diag and "w_c2_mean" in base_diag) else None,
         "mean_at_25": {
