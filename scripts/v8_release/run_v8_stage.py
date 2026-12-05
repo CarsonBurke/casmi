@@ -276,6 +276,8 @@ def main() -> None:
     ap.add_argument("--modular-np-bank", type=Path, default=None)
     ap.add_argument("--db-structures", type=Path, default=None)
     ap.add_argument("--data-root", type=Path, default=None)
+    ap.add_argument("--exclude-keys-global", type=Path, default=None)
+    ap.add_argument("--per-qid-exclude-keys", type=Path, default=None)
     ap.add_argument("--sample", type=Path, required=True, help="sample_submission.csv")
     ap.add_argument("--work", type=Path, required=True, help="Working directory (TREE/v8)")
     ap.add_argument("--workers", type=int, default=4)
@@ -304,14 +306,22 @@ def main() -> None:
     queries_path = args.test_dir / "queries.parquet"
     spectra_store_dir = args.test_dir / "spectra_store"
 
-    # Optional qids subsetting for fast local dry runs
+    # Optional qids subsetting for fast local dry runs: filter BOTH slots AND queries to exact active_qids!
+    active_qids: list[int] | None = None
     if args.qids_json is not None:
-        keep_q = set(json.loads(args.qids_json.read_text()))
+        from casmi.queries import read_queries as _read_sub_queries
+
+        active_qids = sorted({int(q) for q in json.loads(args.qids_json.read_text())})
         sub_slots = args.work / "sub_slot_fill.parquet"
         pl.read_parquet(slots_path).with_columns(pl.col("qid").cast(pl.Int64)).filter(
-            pl.col("qid").is_in(sorted(keep_q))
+            pl.col("qid").is_in(active_qids)
         ).write_parquet(sub_slots)
         slots_path = sub_slots
+        sub_queries = args.work / "sub_queries.parquet"
+        _read_sub_queries(queries_path).with_columns(pl.col("qid").cast(pl.Int64)).filter(
+            pl.col("qid").is_in(active_qids)
+        ).write_parquet(sub_queries)
+        queries_path = sub_queries
 
     pack_dir = args.work / "iso_pack"
     drawings_path = args.work / "drawings.parquet"
@@ -441,6 +451,9 @@ def main() -> None:
         ("--modular-np-bank", args.modular_np_bank),
         ("--db-structures", args.db_structures),
         ("--data-root", args.data_root),
+        ("--exclude-keys-global", args.exclude_keys_global),
+        ("--per-qid-exclude-keys", args.per_qid_exclude_keys),
+        ("--qids-json", args.qids_json),
     ):
         if val is not None:
             cmd.extend([flag, str(val)])
@@ -470,13 +483,26 @@ def main() -> None:
     rec = json.loads(rec_p.read_text())
     if int(rec.get("nan_scores", -1)) != 0:
         raise RuntimeError(f"v8-release produced nan_scores={rec.get('nan_scores')}")
+    from casmi.queries import read_queries as _read_final_queries
+
     sub_p = out_dir / "submission.csv"
     sub_check = verify_submission_csv(sub_p, args.sample, workers=args.workers)
     slot_fill_queries = int(pl.scan_parquet(slots_path).select(pl.col("qid").n_unique()).collect().item())
+    active_queries_cnt = (
+        len(active_qids)
+        if active_qids is not None
+        else int(_read_final_queries(queries_path).select(pl.col("qid").n_unique()).item())
+    )
+    bundle_bytes = args.bundle_json.read_bytes()
+    bundle_sha256 = hashlib.sha256(bundle_bytes).hexdigest()
+    bundle_version = str(json.loads(bundle_bytes.decode("utf-8")).get("version", ""))
     stage_summary = {
         "format": "casmi-v8-stage-v1",
+        "bundle_version": bundle_version,
+        "bundle_sha256": bundle_sha256,
         "wall_s": round(time.monotonic() - t0, 2),
         "devices": devices_arg or "0",
+        "active_queries": active_queries_cnt,
         "slot_fill_queries": slot_fill_queries,
         "pack": pack_rep,
         "submission": sub_check,

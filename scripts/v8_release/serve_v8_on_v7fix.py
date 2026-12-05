@@ -23,12 +23,15 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import importlib.util
 import json
 import os
 import subprocess
 import sys
 import time
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -52,8 +55,15 @@ from casmi.v8_unify.decision import (  # noqa: E402
 from casmi.v8_unify.displacement import (  # noqa: E402
     Top25DisplacementConfig,
     apply_top25_displacement_policy,
+    compute_clean_c3_gate_features,
+    predict_clean_c3_gate,
 )
-from casmi.v8_unify.pass2_clean import anchor_pass2_pure_physics  # noqa: E402
+from casmi.v8_unify.pass2_clean import (  # noqa: E402
+    anchor_pass2_pure_physics,
+    load_ce_posteriors,
+    merge_ce_posteriors,
+    save_ce_posteriors,
+)
 from casmi.v8_unify.replay import (  # noqa: E402
     KEYS,
     EnginePlugin,
@@ -74,6 +84,146 @@ from casmi.v8_unify.serve_engines import (  # noqa: E402
 )
 from casmi.v8_unify.serve_pass2_v14 import LivePass2Artifacts, run_live_pass2_v14  # noqa: E402
 from casmi.v8_unify.serve_specuni import score_specuni_live  # noqa: E402
+
+
+def load_exclude_keys_global(path: Path | None) -> set[str] | None:
+    """Load global donor exclusion keys from a JSON list/dict or newline-delimited text file."""
+    if path is None:
+        return None
+    p = check_unsealed(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Missing global exclude keys file: {p}")
+    txt = p.read_text(encoding="utf-8").strip()
+    if not txt:
+        return set()
+    if p.suffix.lower() == ".json":
+        raw = json.loads(txt)
+        items = raw.get("keys", []) if isinstance(raw, dict) else raw
+        if not isinstance(items, list):
+            raise ValueError(f"Expected JSON list (or dict with 'keys') in {p}")
+        return {str(k).strip()[:14] for k in items if k and str(k).strip()}
+    return {line.strip()[:14] for line in txt.splitlines() if line.strip() and not line.strip().startswith("#")}
+
+
+def load_per_qid_exclude_keys(path: Path | None) -> dict[int, set[str]] | None:
+    """Load per-query donor exclusion sets `{qid: {key1, key2, ...}}` from JSON (preserving ALL keys per query)."""
+    if path is None:
+        return None
+    p = check_unsealed(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Missing per-qid exclude keys file: {p}")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected JSON object mapping qid -> keys in {p}")
+    out: dict[int, set[str]] = {}
+    for q_k, v in raw.items():
+        qi = int(q_k)
+        if isinstance(v, str):
+            ks = {v.strip()[:14]} if v.strip() else set()
+        elif isinstance(v, (list, tuple, set)):
+            ks = {str(x).strip()[:14] for x in v if x and str(x).strip()}
+        else:
+            ks = set()
+        if ks:
+            out[qi] = ks
+    return out
+
+
+def _serialize_pass2_artifacts(artifacts: LivePass2Artifacts) -> dict[str, object]:
+    d = asdict(artifacts)
+    return {k: (str(v) if isinstance(v, Path) else v) for k, v in d.items()}
+
+
+def _deserialize_pass2_artifacts(data: Mapping[str, object]) -> LivePass2Artifacts:
+    path_fields = {
+        "fwd5_ckpt", "fwd6_ckpt", "fwd45_ckpt", "specuni_v29_ckpt", "fh_writer_ckpt", "fh_index_dir",
+        "fh_precomputed_parquet", "gc_v2_ckpt", "specembed_v3_ckpt", "specembed_v3_cache", "distill_se3_cache",
+        "lib_open_structures", "isorefine_v2_ckpt", "specgen_v4_ckpt", "specgen_donor_store", "specuni_trunk_ckpt",
+        "specembed_v2_ckpt", "modular_np_ckpt", "modular_np_bank", "db_structures", "data_root",
+    }
+    kwargs: dict[str, object] = {}
+    for k, v in data.items():
+        if k in path_fields:
+            kwargs[k] = Path(str(v)) if v is not None else None
+        else:
+            kwargs[k] = v
+    return LivePass2Artifacts(**kwargs)  # type: ignore[arg-type]
+
+
+def _run_pass2_worker_from_spec(spec_path: Path) -> None:
+    """Execute one query-sharded Pass-2 worker on its dedicated GPU (`CUDA_VISIBLE_DEVICES`)."""
+    import torch
+
+    import casmi.device as _p2_prec
+    import casmi.forward.cascade as _p2_fc
+    from casmi.isoformer.kaggle_serve import configure_fp16 as _p2_cfg_fp16
+    from casmi.queries import read_queries as _read_p2_queries
+    from casmi.spectra import SpectrumStore as _P2SpectrumStore
+
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    force_fp16 = bool(spec.get("force_fp16", True))
+    if force_fp16 and torch.cuda.is_available():
+        _p2_cfg_fp16()
+        _p2_prec.amp_dtype = lambda _device=None: torch.float16
+        _p2_prec.inference_autocast_dtype = lambda _device=None, fp32=False: None if fp32 else torch.float16
+        torch.backends.cuda.enable_flash_sdp(False)
+        torch.backends.cuda.enable_cudnn_sdp(False)
+        _p2_fc._can_flex_cascade = lambda _dev: False
+        if hasattr(_p2_fc, "_can_flex_dag"):
+            _p2_fc._can_flex_dag = lambda _dev: False
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        torch.use_deterministic_algorithms(False)
+
+    out_dir = Path(spec["out_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    slots_sh = pl.read_parquet(Path(spec["slots_path"]))
+    base_sc_sh = np.load(Path(spec["base_scores_path"]), allow_pickle=False)
+    u_mem_sh = np.load(Path(spec["u_member_scores_path"]), allow_pickle=False)
+    c1_p = Path(spec["c1_df_path"]) if spec.get("c1_df_path") else None
+    c1_sh = pl.read_parquet(c1_p) if (c1_p is not None and c1_p.is_file()) else None
+    policy = Top25DisplacementConfig.from_dict(spec["policy"])
+    artifacts = _deserialize_pass2_artifacts(spec["artifacts"])
+    shard_qids = [int(q) for q in spec["shard_qids"]]
+    p2_qdf = _read_p2_queries(check_unsealed(Path(spec["queries_path"]))).select(
+        pl.col("qid").cast(pl.Int64), "spectra"
+    )
+    p2_qstore = _P2SpectrumStore(check_unsealed(Path(spec["query_store_dir"])))
+    excl_g = {str(k)[:14] for k in spec.get("exclude_keys_global", [])} or None
+    excl_pq = (
+        {int(q): {str(k)[:14] for k in ks} for q, ks in spec.get("per_qid_exclude_keys", {}).items()}
+        if spec.get("per_qid_exclude_keys")
+        else None
+    )
+    fwd5_ce = load_ce_posteriors(Path(spec["fwd5_ce_path"])) if spec.get("fwd5_ce_path") else None
+    fwd6_ce = load_ce_posteriors(Path(spec["fwd6_ce_path"])) if spec.get("fwd6_ce_path") else None
+    p2_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    su_parts: list[pl.DataFrame] = []
+
+    p2_df, _, km_out, tel = run_live_pass2_v14(
+        slots=slots_sh,
+        base_scores=base_sc_sh,
+        u_member_scores=u_mem_sh,
+        c1_df=c1_sh,
+        policy=policy,
+        queries_df=p2_qdf,
+        query_store=p2_qstore,
+        artifacts=artifacts,
+        device=p2_dev,
+        force_fp16=force_fp16,
+        workers=int(spec.get("workers", 2)),
+        exclude_keys_global=excl_g,
+        per_qid_exclude_keys=excl_pq,
+        active_qids=shard_qids,
+        precomputed_gated_qids=shard_qids,
+        fwd5_ce_posteriors=fwd5_ce or None,
+        fwd6_ce_posteriors=fwd6_ce or None,
+        slots_su29_out=su_parts,
+    )
+    p2_df.write_parquet(out_dir / "pass2_scored.parquet")
+    if su_parts:
+        pl.concat(su_parts, how="vertical_relaxed").write_parquet(out_dir / "slots_su29.parquet")
+    (out_dir / "key_map.json").write_text(json.dumps(km_out), encoding="utf-8")
+    receipt.write(out_dir / "pass2_shard_telemetry.json", tel)
 
 
 def _load_v7_stage2_module(package_v7: Path):
@@ -338,10 +488,12 @@ def _run_live_engines(
         if not f5_path.is_file():
             raise FileNotFoundError(f"Forward-v5 checkpoint not found: {f5_path}")
         p5 = out_scores_dir / "forward_v5.parquet"
+        p5_ce = out_scores_dir / "fwd5_ce_posteriors.npz"
         if fwd5_latent_ce:
-            if resume_live and p5.is_file():
+            if resume_live and p5.is_file() and p5_ce.is_file():
                 rep5 = {"reused": True, "rows_scored": pl.read_parquet(p5).height, "with_latent_ce": True}
             else:
+                ce_post_5: dict[int, np.ndarray] = {}
                 lce5, st5, unm5, rep5 = score_forward_v5_tta_live(
                     f5_path,
                     slate_cands,
@@ -352,8 +504,11 @@ def _run_live_engines(
                     workers,
                     with_ppm_tta=False,
                     with_latent_ce=True,
+                    ce_posteriors_out=ce_post_5,
                     pair_budget=512_000,
                 )
+                save_ce_posteriors(p5_ce, ce_post_5)
+                rep5["ce_posteriors_saved"] = len(ce_post_5)
                 slate_cands.select("qid", "ik14").with_columns(
                     fwd5_lce_bilat=pl.Series(lce5),
                     fwd5_stock_bilat=pl.Series(st5),
@@ -389,9 +544,11 @@ def _run_live_engines(
         if not f6_path.is_file():
             raise FileNotFoundError(f"Forward-v6b checkpoint not found: {f6_path}")
         p6 = out_scores_dir / "forward_v6.parquet"
-        if resume_live and p6.is_file():
+        p6_ce = out_scores_dir / "fwd6_ce_posteriors.npz"
+        if resume_live and p6.is_file() and p6_ce.is_file():
             rep6 = {"reused": True, "rows_scored": pl.read_parquet(p6).height, "with_latent_ce": True}
         else:
+            ce_post_6: dict[int, np.ndarray] = {}
             lce6, st6, unm6, rep6 = score_forward_v5_tta_live(
                 f6_path,
                 slate_cands,
@@ -402,8 +559,11 @@ def _run_live_engines(
                 workers,
                 with_ppm_tta=False,
                 with_latent_ce=True,
+                ce_posteriors_out=ce_post_6,
                 pair_budget=512_000,
             )
+            save_ce_posteriors(p6_ce, ce_post_6)
+            rep6["ce_posteriors_saved"] = len(ce_post_6)
             slate_cands.select("qid", "ik14").with_columns(
                 fwd6_lce_bilat=pl.Series(lce6),
                 fwd6_stock_bilat=pl.Series(st6),
@@ -599,6 +759,7 @@ def _run_live_engines(
                     hybrid_manifest=h_manifest,
                     donor_width=25,
                     c1_confirmed_keys=c1_confirmed_keys,
+                    require_c1_gate=bool(c1_gate_exact_eligible),
                 )
                 v3_sha, topo_sha = upgrade_live_library_to_v3(
                     opts["library_sidecar"], opts["library_inputs"], workers
@@ -1101,12 +1262,19 @@ def run_v8_on_v7fix(
     c1_scores_paths: list[Path] | None = None,
     pass2_artifacts: LivePass2Artifacts | None = None,
     pass2_cands_parquet: Path | None = None,
+    exclude_keys_global: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
+    fwd5_ce_posteriors: Mapping[int, np.ndarray] | None = None,
+    fwd6_ce_posteriors: Mapping[int, np.ndarray] | None = None,
+    pass2_devices: Sequence[str] | None = None,
     strict_required_engines: bool = True,
 ) -> dict:
     """Execute the complete `v8-release` decision stage on top of `v7-fix`."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
-    bundle: UnifiedBundle = load_bundle(check_unsealed(bundle_json))
+    bundle_p = check_unsealed(bundle_json)
+    bundle_sha256 = hashlib.sha256(bundle_p.read_bytes()).hexdigest()
+    bundle: UnifiedBundle = load_bundle(bundle_p)
     sf_path = slot_fill_weights_path
     if sf_path is None:
         sf_path = Path(_REPO_ROOT) / "data" / bundle.slot_fill_weights_rel
@@ -1121,9 +1289,11 @@ def run_v8_on_v7fix(
             if isinstance(bundle.displacement_policy, Top25DisplacementConfig)
             else None
         )
+        # Fail-closed C1 exact-donor gate: whenever CLI OR policy enables C1 gating, keep require_c1_gate=True
+        # even if c1_ckpt is absent so missing confirmations NEVER restore legacy exact_eligible!
         eff_c1_gate = bool(
             c1_gate_exact_eligible
-            or (policy is not None and policy.enabled and policy.c1_enabled and policy.c1_gate_exact_eligible and c1_ckpt is not None)
+            or (policy is not None and policy.enabled and policy.c1_enabled and policy.c1_gate_exact_eligible)
         )
         eff_c1_gate_prob = float(
             policy.c1_gate_exact_prob
@@ -1260,6 +1430,8 @@ def run_v8_on_v7fix(
             c1_qdf = _read_c1_queries(check_unsealed(queries_path)).select(
                 pl.col("qid").cast(pl.Int64), "spectra"
             )
+            if qids_filter is not None:
+                c1_qdf = c1_qdf.filter(pl.col("qid").is_in(sorted(int(q) for q in qids_filter)))
             c1_qstore = _C1SpectrumStore(check_unsealed(query_store_dir))
             use_policy_c1 = bool(policy is not None and policy.enabled and policy.c1_enabled)
             c1_boost, c1_df_for_policy, c1_telemetry = score_c1_matcher_live(
@@ -1288,6 +1460,26 @@ def run_v8_on_v7fix(
         displacement_audit: dict | None = None
         pass2_telemetry: dict = {}
 
+        # Resolve exact active query universe shared across Stage-A, Stage-B, and Pass-2!
+        if qids_filter is not None:
+            active_qids = sorted(int(q) for q in qids_filter)
+        elif queries_path is not None and check_unsealed(queries_path).is_file():
+            from casmi.queries import read_queries as _read_act_q
+
+            active_qids = sorted(
+                int(q) for q in _read_act_q(check_unsealed(queries_path))["qid"].cast(pl.Int64).unique().to_list()
+            )
+        else:
+            active_qids = sorted(int(q) for q in slots["qid"].unique().to_list()) if not slots.is_empty() else []
+
+        # Auto-load Stage-A Latent-CE posteriors for Fwd5 / Fwd6b when present in live_scores/
+        eff_fwd5_ce = fwd5_ce_posteriors
+        if eff_fwd5_ce is None and (out_dir / "live_scores/fwd5_ce_posteriors.npz").is_file():
+            eff_fwd5_ce = load_ce_posteriors(out_dir / "live_scores/fwd5_ce_posteriors.npz")
+        eff_fwd6_ce = fwd6_ce_posteriors
+        if eff_fwd6_ce is None and (out_dir / "live_scores/fwd6_ce_posteriors.npz").is_file():
+            eff_fwd6_ce = load_ce_posteriors(out_dir / "live_scores/fwd6_ce_posteriors.npz")
+
         if policy is not None and policy.enabled:
             mod_u, sc1b_u, _, _ = bundle.arm1_within_formula.apply_to_slots(
                 slots, sf_weights, upgrade_hypotheses=True, member_only_within_formula=True
@@ -1305,6 +1497,8 @@ def run_v8_on_v7fix(
 
             if pass2_cands_parquet is not None and pass2_cands_parquet.is_file():
                 p2_raw = pl.read_parquet(check_unsealed(pass2_cands_parquet))
+                if qids_filter is not None and not p2_raw.is_empty():
+                    p2_raw = p2_raw.with_columns(pl.col("qid").cast(pl.Int64)).filter(pl.col("qid").is_in(active_qids))
                 _, p2_for_policy = anchor_pass2_pure_physics(db_df_cur, p2_raw)
                 _, slots_anc_cur = anchor_pass2_pure_physics(db_df_cur, slots)
                 phys_arr = slots_anc_cur["p2_phys_score"].to_numpy() if not slots_anc_cur.is_empty() else np.zeros(0, dtype=np.float64)
@@ -1324,37 +1518,204 @@ def run_v8_on_v7fix(
                 from casmi.queries import read_queries as _read_p2_queries
                 from casmi.spectra import SpectrumStore as _P2SpectrumStore
 
-                if force_fp16:
-                    _p2_cfg_fp16()
-                    _p2_prec.amp_dtype = lambda _device=None: torch.float16
-                    _p2_prec.inference_autocast_dtype = lambda _device=None, fp32=False: None if fp32 else torch.float16
-                    torch.backends.cuda.enable_flash_sdp(False)
-                    torch.backends.cuda.enable_cudnn_sdp(False)
-                    _p2_fc._can_flex_cascade = lambda _dev: False
-                    if hasattr(_p2_fc, "_can_flex_dag"):
-                        _p2_fc._can_flex_dag = lambda _dev: False
-                    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-                    torch.use_deterministic_algorithms(False)
-
-                p2_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-                p2_qdf = _read_p2_queries(check_unsealed(queries_path)).select(
-                    pl.col("qid").cast(pl.Int64), "spectra"
-                )
-                p2_qstore = _P2SpectrumStore(check_unsealed(query_store_dir))
-                p2_for_policy, phys_arr, km_serve, pass2_telemetry = run_live_pass2_v14(
-                    slots=slots,
-                    base_scores=final_scores,
-                    u_member_scores=u_mem_sc,
+                # Run global RAG-free C3 gate ONCE over the exact `active_qids` universe BEFORE any GPU sharding!
+                qdb_global = compute_clean_c3_gate_features(
+                    slots,
+                    final_scores,
                     c1_df=c1_df_for_policy,
-                    policy=policy,
-                    queries_df=p2_qdf,
-                    query_store=p2_qstore,
-                    artifacts=pass2_artifacts,
-                    device=p2_dev,
-                    force_fp16=force_fp16,
-                    workers=workers,
-                    key_map=km_serve,
+                    u_member_scores=u_mem_sc,
                 )
+                global_gated_qids, _, global_gate_tel = predict_clean_c3_gate(
+                    qdb_global, policy, all_qids=active_qids
+                )
+
+                eff_p2_devs: list[str] = []
+                if pass2_devices:
+                    eff_p2_devs = [str(d).strip().removeprefix("cuda:") for d in pass2_devices if str(d).strip()]
+                elif torch.cuda.is_available() and torch.cuda.device_count() >= 2:
+                    eff_p2_devs = [str(i) for i in range(torch.cuda.device_count())]
+
+                if len(eff_p2_devs) >= 2 and len(global_gated_qids) >= 2:
+                    # Shard query-local Pass-2 cleanly across available GPUs (`cuda:0`, `cuda:1`, ...) after global gating!
+                    t_p2_sh = time.monotonic()
+                    q_shards = [global_gated_qids[i :: len(eff_p2_devs)] for i in range(len(eff_p2_devs))]
+                    active_p2_pairs = [(d, qs) for d, qs in zip(eff_p2_devs, q_shards, strict=True) if qs]
+                    p2_procs = []
+                    p2_sdirs: list[Path] = []
+                    slots_with_row_idx = slots.with_row_index("__slot_idx") if not slots.is_empty() else slots
+                    for s_idx, (dev_id, q_sh) in enumerate(active_p2_pairs):
+                        sdir = out_dir / f"pass2_shard_{s_idx}"
+                        sdir.mkdir(parents=True, exist_ok=True)
+                        p2_sdirs.append(sdir)
+                        if not slots.is_empty():
+                            sh_mask = slots_with_row_idx["qid"].cast(pl.Int64).is_in(q_sh)
+                            sl_sh = slots_with_row_idx.filter(sh_mask)
+                            row_ids = sl_sh["__slot_idx"].to_numpy()
+                            sl_sh.drop("__slot_idx").write_parquet(sdir / "slots.parquet")
+                            np.save(sdir / "base_scores.npy", final_scores[row_ids])
+                            np.save(sdir / "u_member_scores.npy", np.asarray(u_mem_sc, dtype=np.float64)[row_ids])
+                        else:
+                            slots.write_parquet(sdir / "slots.parquet")
+                            np.save(sdir / "base_scores.npy", np.zeros(0, dtype=np.float64))
+                            np.save(sdir / "u_member_scores.npy", np.zeros(0, dtype=np.float64))
+                        c1_sh_p: str | None = None
+                        if c1_df_for_policy is not None and not c1_df_for_policy.is_empty():
+                            id_c1 = "qid" if "qid" in c1_df_for_policy.columns else "bag_id"
+                            c1_df_for_policy.filter(pl.col(id_c1).cast(pl.Int64).is_in(q_sh)).write_parquet(sdir / "c1.parquet")
+                            c1_sh_p = str(sdir / "c1.parquet")
+                        fwd5_ce_p: str | None = None
+                        if eff_fwd5_ce:
+                            sub5 = {q: eff_fwd5_ce[q] for q in q_sh if q in eff_fwd5_ce}
+                            if sub5:
+                                save_ce_posteriors(sdir / "fwd5_ce.npz", sub5)
+                                fwd5_ce_p = str(sdir / "fwd5_ce.npz")
+                        fwd6_ce_p: str | None = None
+                        if eff_fwd6_ce:
+                            sub6 = {q: eff_fwd6_ce[q] for q in q_sh if q in eff_fwd6_ce}
+                            if sub6:
+                                save_ce_posteriors(sdir / "fwd6_ce.npz", sub6)
+                                fwd6_ce_p = str(sdir / "fwd6_ce.npz")
+                        per_q_sh = (
+                            {str(q): sorted(per_qid_exclude_keys[q]) for q in q_sh if q in per_qid_exclude_keys}
+                            if per_qid_exclude_keys
+                            else {}
+                        )
+                        spec_obj = {
+                            "out_dir": str(sdir),
+                            "slots_path": str(sdir / "slots.parquet"),
+                            "base_scores_path": str(sdir / "base_scores.npy"),
+                            "u_member_scores_path": str(sdir / "u_member_scores.npy"),
+                            "c1_df_path": c1_sh_p,
+                            "policy": policy.to_dict(),
+                            "artifacts": _serialize_pass2_artifacts(pass2_artifacts),
+                            "shard_qids": [int(q) for q in q_sh],
+                            "queries_path": str(check_unsealed(queries_path)),
+                            "query_store_dir": str(check_unsealed(query_store_dir)),
+                            "force_fp16": bool(force_fp16),
+                            "workers": max(1, workers // len(active_p2_pairs)),
+                            "exclude_keys_global": sorted(exclude_keys_global) if exclude_keys_global else [],
+                            "per_qid_exclude_keys": per_q_sh,
+                            "fwd5_ce_path": fwd5_ce_p,
+                            "fwd6_ce_path": fwd6_ce_p,
+                        }
+                        spec_p = sdir / "pass2_worker_spec.json"
+                        spec_p.write_text(json.dumps(spec_obj), encoding="utf-8")
+                        w_cmd = [
+                            sys.executable,
+                            str(Path(__file__).resolve()),
+                            "--pass2-worker-spec", str(spec_p),
+                        ]
+                        w_env = {**os.environ, "CUDA_VISIBLE_DEVICES": dev_id}
+                        p2_procs.append(subprocess.Popen(w_cmd, env=w_env))
+                    try:
+                        for proc in p2_procs:
+                            rc = proc.wait()
+                            if rc != 0:
+                                raise RuntimeError(f"Pass-2 GPU shard worker exited with code {rc}")
+                    except BaseException:
+                        for proc in p2_procs:
+                            if proc.poll() is None:
+                                proc.terminate()
+                        for proc in p2_procs:
+                            try:
+                                proc.wait(timeout=10)
+                            except subprocess.TimeoutExpired:
+                                proc.kill()
+                        raise
+
+                    # Merge shard Pass-2 results + shared-slate su29_norag scores back onto slots & re-anchor (0.0 ULP per-query!)
+                    p2_parts: list[pl.DataFrame] = []
+                    su29_parts: list[pl.DataFrame] = []
+                    shard_tels: list[dict] = []
+                    for sdir in p2_sdirs:
+                        pp = sdir / "pass2_scored.parquet"
+                        if pp.is_file():
+                            df_p = pl.read_parquet(pp)
+                            if not df_p.is_empty():
+                                p2_parts.append(df_p)
+                        sp_su = sdir / "slots_su29.parquet"
+                        if sp_su.is_file():
+                            df_su = pl.read_parquet(sp_su)
+                            if not df_su.is_empty():
+                                su29_parts.append(df_su)
+                        km_p = sdir / "key_map.json"
+                        if km_p.is_file():
+                            km_serve.update(json.loads(km_p.read_text(encoding="utf-8")))
+                        tp = sdir / "pass2_shard_telemetry.json"
+                        if tp.is_file():
+                            shard_tels.append(json.loads(tp.read_text(encoding="utf-8")))
+
+                    slots_for_anc_m = slots
+                    if su29_parts and not slots.is_empty():
+                        su_all = pl.concat(su29_parts, how="vertical_relaxed").unique(["qid", "ik14"], keep="first")
+                        drop_su = ["su29_norag"] if "su29_norag" in slots.columns else []
+                        slots_for_anc_m = (
+                            (slots.drop(drop_su) if drop_su else slots)
+                            .with_columns(pl.col("qid").cast(pl.Int64))
+                            .join(su_all, on=["qid", "ik14"], how="left", maintain_order="left")
+                        )
+                    if p2_parts:
+                        p2_merged = (
+                            pl.concat(p2_parts, how="vertical_relaxed")
+                            .sort(["qid", "metric_key"])
+                        )
+                        slots_anc_m, p2_for_policy = anchor_pass2_pure_physics(slots_for_anc_m, p2_merged)
+                        phys_arr = slots_anc_m["p2_phys_score"].to_numpy() if not slots_anc_m.is_empty() else np.zeros(0, dtype=np.float64)
+                    else:
+                        p2_for_policy = pl.DataFrame()
+                        if not slots_for_anc_m.is_empty() and any(
+                            c in slots_for_anc_m.columns for c in ("su29_norag", "fwd5_lce_bilat", "fwd6_lce_bilat", "fwd45_tta_ll")
+                        ):
+                            slots_anc_m, _ = anchor_pass2_pure_physics(slots_for_anc_m, slots_for_anc_m.head(0))
+                            phys_arr = slots_anc_m["p2_phys_score"].to_numpy()
+                        else:
+                            phys_arr = np.full(slots.height, np.nan, dtype=np.float64)
+                    pass2_telemetry = {
+                        "gate": global_gate_tel,
+                        "sharded_devices": [d for d, _ in active_p2_pairs],
+                        "shards": shard_tels,
+                        "n_union_rows": p2_for_policy.height,
+                        "wall_s": round(time.monotonic() - t_p2_sh, 2),
+                    }
+                else:
+                    if force_fp16:
+                        _p2_cfg_fp16()
+                        _p2_prec.amp_dtype = lambda _device=None: torch.float16
+                        _p2_prec.inference_autocast_dtype = lambda _device=None, fp32=False: None if fp32 else torch.float16
+                        torch.backends.cuda.enable_flash_sdp(False)
+                        torch.backends.cuda.enable_cudnn_sdp(False)
+                        _p2_fc._can_flex_cascade = lambda _dev: False
+                        if hasattr(_p2_fc, "_can_flex_dag"):
+                            _p2_fc._can_flex_dag = lambda _dev: False
+                        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+                        torch.use_deterministic_algorithms(False)
+
+                    p2_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+                    p2_qdf = _read_p2_queries(check_unsealed(queries_path)).select(
+                        pl.col("qid").cast(pl.Int64), "spectra"
+                    )
+                    p2_qstore = _P2SpectrumStore(check_unsealed(query_store_dir))
+                    p2_for_policy, phys_arr, km_serve, pass2_telemetry = run_live_pass2_v14(
+                        slots=slots,
+                        base_scores=final_scores,
+                        u_member_scores=u_mem_sc,
+                        c1_df=c1_df_for_policy,
+                        policy=policy,
+                        queries_df=p2_qdf,
+                        query_store=p2_qstore,
+                        artifacts=pass2_artifacts,
+                        device=p2_dev,
+                        force_fp16=force_fp16,
+                        workers=workers,
+                        key_map=km_serve,
+                        exclude_keys_global=exclude_keys_global,
+                        per_qid_exclude_keys=per_qid_exclude_keys,
+                        active_qids=active_qids,
+                        precomputed_gated_qids=global_gated_qids,
+                        fwd5_ce_posteriors=eff_fwd5_ce or None,
+                        fwd6_ce_posteriors=eff_fwd6_ce or None,
+                    )
+                    pass2_telemetry["gate"] = global_gate_tel
                 if not p2_for_policy.is_empty():
                     p2_for_policy.write_parquet(out_dir / "pass2_scored.parquet")
                 print(f"  [LIVE pass2_v14] {pass2_telemetry}", flush=True)
@@ -1403,7 +1764,9 @@ def run_v8_on_v7fix(
     summary = {
         "format": "casmi-v8-release-serve-v1",
         "bundle_version": bundle.version,
+        "bundle_sha256": bundle_sha256,
         "arm": arm,
+        "active_queries": len(active_qids),
         "queries": issued.height,
         "slot_rows": slots.height,
         "attached_plugins": attached,
@@ -1427,6 +1790,13 @@ def run_v8_on_v7fix(
 
 
 def main() -> None:
+    if "--pass2-worker-spec" in sys.argv:
+        wp = argparse.ArgumentParser(add_help=False)
+        wp.add_argument("--pass2-worker-spec", type=Path, required=True)
+        w_args, _ = wp.parse_known_args()
+        _run_pass2_worker_from_spec(w_args.pass2_worker_spec)
+        return
+
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--slots", type=Path, required=True, help="v7-fix slot_fill.parquet")
     ap.add_argument("--ranked", type=Path, required=True, help="v7-fix Stage-2 ranked.parquet")
@@ -1501,6 +1871,10 @@ def main() -> None:
     ap.add_argument("--modular-np-bank", type=Path, default=None, help="Optional Modular NP v2 donor embedding bank directory")
     ap.add_argument("--db-structures", type=Path, default=None, help="Optional data/db/structures.parquet")
     ap.add_argument("--data-root", type=Path, default=None, help="Optional data root for Modular NP v2")
+    ap.add_argument("--exclude-keys-global", type=Path, default=None, help="Optional global donor exclusion keys JSON/txt")
+    ap.add_argument("--per-qid-exclude-keys", type=Path, default=None, help="Optional per-query donor exclusion keys JSON")
+    ap.add_argument("--qids-json", type=Path, default=None, help="Optional active query universe JSON subset")
+    ap.add_argument("--pass2-worker-spec", type=Path, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--prebuilt-pack", action="store_true")
     ap.add_argument("--drawings", type=Path, default=None)
     ap.add_argument("--library-sidecar", type=Path, default=None)
@@ -1518,6 +1892,13 @@ def main() -> None:
 
     workers = compile_cache.pool_size(args.workers)
     extra = load_plugin_specs(args.extra_plugins)
+    excl_global = load_exclude_keys_global(args.exclude_keys_global)
+    excl_per_qid = load_per_qid_exclude_keys(args.per_qid_exclude_keys)
+    cli_qids_filter = (
+        {int(q) for q in json.loads(check_unsealed(args.qids_json).read_text(encoding="utf-8"))}
+        if args.qids_json is not None
+        else None
+    )
     e2e_mode = None if args.e2e_tta_mode == "none" else args.e2e_tta_mode
     e2e_v2_mode = None if args.e2e_v2_tta_mode == "none" else args.e2e_v2_tta_mode
     specuni_ckpts: list[Path] | None = None
@@ -1558,6 +1939,8 @@ def main() -> None:
         devs = [d.strip().removeprefix("cuda:") for d in args.devices.split(",") if d.strip()]
         slots_all = pl.read_parquet(check_unsealed(args.slots), columns=["qid"]).with_columns(pl.col("qid").cast(pl.Int64))
         uniq_q = sorted(slots_all["qid"].unique().to_list())
+        if cli_qids_filter is not None:
+            uniq_q = [q for q in uniq_q if int(q) in cli_qids_filter]
         shards = [uniq_q[i :: len(devs)] for i in range(len(devs))]
         active_pairs = [(d, qs) for d, qs in zip(devs, shards, strict=True) if qs]
         args.out.mkdir(parents=True, exist_ok=True)
@@ -1715,6 +2098,12 @@ def main() -> None:
             for sd in shard_dirs
             if (sd / "live_scores/c1_matcher_scores.parquet").is_file()
         ]
+        merged_fwd5_ce = merge_ce_posteriors([sd / "live_scores/fwd5_ce_posteriors.npz" for sd in shard_dirs])
+        merged_fwd6_ce = merge_ce_posteriors([sd / "live_scores/fwd6_ce_posteriors.npz" for sd in shard_dirs])
+        if merged_fwd5_ce:
+            save_ce_posteriors(args.out / "live_scores/fwd5_ce_posteriors.npz", merged_fwd5_ce)
+        if merged_fwd6_ce:
+            save_ce_posteriors(args.out / "live_scores/fwd6_ce_posteriors.npz", merged_fwd6_ce)
         summary = run_v8_on_v7fix(
             slots_path=args.slots,
             ranked_path=args.ranked,
@@ -1731,6 +2120,7 @@ def main() -> None:
             reference_root=args.reference_root,
             queries_path=args.queries,
             sample_path=args.sample,
+            qids_filter=cli_qids_filter,
             c1_ckpt=args.c1_ckpt,
             c1_corpus_dir=args.c1_corpus_dir,
             c1_prob_thresh=args.c1_prob_thresh,
@@ -1740,6 +2130,11 @@ def main() -> None:
             c1_scores_paths=shard_c1_parts or None,
             pass2_artifacts=pass2_artifacts if pass2_artifacts.has_any_generator() else None,
             pass2_cands_parquet=args.pass2_cands_parquet,
+            exclude_keys_global=excl_global,
+            per_qid_exclude_keys=excl_per_qid,
+            fwd5_ce_posteriors=merged_fwd5_ce or None,
+            fwd6_ce_posteriors=merged_fwd6_ce or None,
+            pass2_devices=devs,
             out_dir=args.out,
         )
         summary["live"] = {"sharded_devices": [d for d, _ in active_pairs], "shards": shard_telemetry}
@@ -1748,7 +2143,11 @@ def main() -> None:
         return
 
     qids_env = os.environ.get("V8REL_QIDS_JSON")
-    qids_filter = set(json.loads(Path(qids_env).read_text())) if qids_env else None
+    env_qids_filter = set(json.loads(Path(qids_env).read_text())) if qids_env else None
+    if cli_qids_filter is not None and env_qids_filter is not None:
+        qids_filter = cli_qids_filter & env_qids_filter
+    else:
+        qids_filter = env_qids_filter if env_qids_filter is not None else cli_qids_filter
     if args.scores_only:
         bundle_sh = load_bundle(check_unsealed(args.bundle_json))
         pol_sh = (
@@ -1758,7 +2157,7 @@ def main() -> None:
         )
         eff_c1_gate_sh = bool(
             args.c1_gate_exact_eligible
-            or (pol_sh is not None and pol_sh.enabled and pol_sh.c1_enabled and args.c1_ckpt is not None)
+            or (pol_sh is not None and pol_sh.enabled and pol_sh.c1_enabled and pol_sh.c1_gate_exact_eligible)
         )
         slots = prepare_v7fix_slots(args.slots, args.ranked, flags_path=args.flags, qids_filter=qids_filter)
         _, live_tel = _run_live_engines(
@@ -1859,6 +2258,13 @@ def main() -> None:
         c1_gate_exact_eligible=args.c1_gate_exact_eligible,
         pass2_artifacts=pass2_artifacts if pass2_artifacts.has_any_generator() else None,
         pass2_cands_parquet=args.pass2_cands_parquet,
+        exclude_keys_global=excl_global,
+        per_qid_exclude_keys=excl_per_qid,
+        pass2_devices=(
+            [d.strip().removeprefix("cuda:") for d in args.devices.split(",") if d.strip()]
+            if args.devices
+            else None
+        ),
     )
     print(json.dumps(summary, indent=2), flush=True)
 

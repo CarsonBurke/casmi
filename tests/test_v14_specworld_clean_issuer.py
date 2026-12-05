@@ -831,3 +831,1072 @@ def test_build_partial_donors_v3_live_cosine_gate_and_round_robin() -> None:
     )
     assert len(strong) >= 2
     assert any(nd >= 10 for _, nd in strong)
+
+
+def _sha256_file_hex(p: Path) -> str:
+    import hashlib
+
+    with p.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def test_p1_1_single_manifest_drives_preflight_localize_and_stage_b(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1-1: Every path verified in preflight (including package-v7 FormulaHead) is localized & passed identically to Stage-B."""
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    spec = importlib.util.spec_from_file_location("_test_v14_p1_1", launcher_p)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["_test_v14_p1_1"] = mod
+    spec.loader.exec_module(mod)
+
+    v7_root = tmp_path / "package-v7"
+    v7_files_map: dict[str, dict[str, object]] = {}
+    all_v7_rels = (*mod.V7_NEEDED, mod.V7_FH_WRITER_RELPATH, *mod.V7_FH_INDEX_FILES)
+    for rel in all_v7_rels:
+        p = v7_root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = f"v7-payload-{rel}".encode()
+        p.write_bytes(payload)
+        v7_files_map[rel] = {"bytes": len(payload), "sha256": _sha256_file_hex(p)}
+    (v7_root / mod.V7_PACKAGE).write_text(json.dumps({"format": "casmi-c3-v7", "files": v7_files_map}))
+
+    v8_root = tmp_path / "v8-release"
+    (v8_root / "scripts/v8_release").mkdir(parents=True)
+    (v8_root / "scripts/v8_release/run_v8_stage.py").write_text(
+        (REPO_ROOT / "scripts/v8_release/run_v8_stage.py").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (v8_root / "scripts/v8_release/serve_v8_on_v7fix.py").write_text("print('serve')\n", encoding="utf-8")
+    (v8_root / "model_bundle.json").write_text(
+        (REPO_ROOT / "configs/v14_specworld_clean_issuer_bundle.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (v8_root / "slot_fill.json").write_text('{"weights": {}}\n', encoding="utf-8")
+    for rel in (
+        "fwd45/ema_fixed.pt",
+        "fwd5/ema_best.pt",
+        "fwd6b/ema_best.pt",
+        "e2e_v2/best.pt",
+        "tc_v3/ema_best.pt",
+        "c1_v4/best.pt",
+        "gc_v2/best.pt",
+        "specuni_v29/ema_stage2b.pt",
+        "specembed_v3/best.pt",
+        "lib_open/structures.parquet",
+        "specembed_v3_cache/meta.json",
+        "specembed_v3_cache/keys.parquet",
+        "specembed_v3_cache/embeddings.npy",
+        "distill_se3_cache/meta.json",
+        "distill_se3_cache/polarity_manifest.json",
+        "distill_se3_cache/keys.parquet",
+        "distill_se3_cache/embeddings.npy",
+        "distill_se3_cache/embeddings_pos.npy",
+        "distill_se3_cache/embeddings_neg.npy",
+    ):
+        p = v8_root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"v14-artifact-" + rel.encode())
+
+    v8_header = {
+        "bundle_relpath": "model_bundle.json",
+        "bundle_version": "v14-specworld-clean-issuer-v1",
+        "slot_fill_weights_relpath": "slot_fill.json",
+        "zero_nist": True,
+        "zero_pc_sids": True,
+        "no_fwd40": True,
+        "fwd5_latent_ce": True,
+        "c1_gate_exact_eligible": True,
+        "fwd45_relpath": "fwd45/ema_fixed.pt",
+        "fwd5_relpath": "fwd5/ema_best.pt",
+        "fwd6_relpath": "fwd6b/ema_best.pt",
+        "e2e_v2_relpath": "e2e_v2/best.pt",
+        "tc_v3_relpath": "tc_v3/ema_best.pt",
+        "c1_relpath": "c1_v4/best.pt",
+        "gc_v2_relpath": "gc_v2/best.pt",
+        "specuni_v29_relpath": "specuni_v29/ema_stage2b.pt",
+        "specembed_v3_relpath": "specembed_v3/best.pt",
+        "specembed_v3_cache_relpath": "specembed_v3_cache",
+        "distill_se3_cache_relpath": "distill_se3_cache",
+        "lib_open_structures_relpath": "lib_open/structures.parquet",
+    }
+    (v8_root / mod.V8_RELEASE).write_text(json.dumps(v8_header), encoding="utf-8")
+
+    tree_dir = tmp_path / "tree"
+    monkeypatch.setattr(mod, "TREE", tree_dir)
+    manifest = mod.build_stage_b_artifact_manifest(v8_header, v7_manifest=v7_files_map)
+    assert mod.V7_FH_WRITER_RELPATH in manifest["v7_files"]
+    for fh_f in mod.V7_FH_INDEX_FILES:
+        assert fh_f in manifest["v7_files"]
+
+    # Localize using the exact same manifest -> FormulaHead MUST exist under pkg_local!
+    pkg_local, v8_local = mod.localize_v8_assets(v7_root, v8_root, v8_header=v8_header, artifact_manifest=manifest)
+    for rel in manifest["v7_files"]:
+        assert (pkg_local / rel).is_file(), f"Verified v7 file missing after localization: {rel}"
+
+    cmd = mod._build_v8_stage_cmd(
+        v8_local=v8_local,
+        v8_header=v8_header,
+        pkg_local=pkg_local,
+        writer_work=tree_dir / "writer/work",
+        tree_dir=tree_dir,
+        slot_fill_weights=v8_local / "slot_fill.json",
+        sample=tmp_path / "sample.csv",
+        v8_work=tree_dir / "v8",
+        workers=4,
+        artifact_manifest=manifest,
+    )
+    # Every path bound in manifest MUST resolve to an existing localized file/dir AND appear identically in Stage-B cmd
+    for binding in manifest["cli_bindings"]:
+        flag = str(binding["cli_flag"])
+        idx = cmd.index(flag)
+        bound_p = Path(cmd[idx + 1])
+        assert (bound_p.is_dir() if binding["is_dir"] else bound_p.is_file()), f"{flag} -> {bound_p} missing!"
+    assert Path(cmd[cmd.index("--fh-writer-ckpt") + 1]) == pkg_local / mod.V7_FH_WRITER_RELPATH
+    assert Path(cmd[cmd.index("--fh-index-dir") + 1]) == pkg_local / mod.V7_FH_INDEX_DIR_RELPATH
+    # Validate CLI compatibility against real run_v8_stage.py argparse
+    mod._verify_stage_cli_compat(cmd, (v8_local / "scripts/v8_release/run_v8_stage.py").read_text(encoding="utf-8"))
+
+    # Tamper a FormulaHead file in v7_root -> localize MUST fail closed with SHA256 mismatch!
+    (v7_root / mod.V7_FH_WRITER_RELPATH).write_bytes(b"tampered-fh-ckpt-bytes!")
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        mod.localize_v8_assets(v7_root, v8_root, v8_header=v8_header, artifact_manifest=manifest)
+
+
+def test_p1_2_release_builder_v14_complete_set_and_fail_closed_v13_receipt_rejection(tmp_path: Path) -> None:
+    """P1-2: Release builder enforces complete v14 dependency set; v14 publisher rejects synthetic v13 receipts."""
+    builder_p = REPO_ROOT / "scripts/v8_release/build_kaggle_release.py"
+    b_spec = importlib.util.spec_from_file_location("_test_v14_builder", builder_p)
+    assert b_spec is not None and b_spec.loader is not None
+    b_mod = importlib.util.module_from_spec(b_spec)
+    sys.modules["_test_v14_builder"] = b_mod
+    b_spec.loader.exec_module(b_mod)
+
+    # Create tiny fake repo for staging tests
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "src/casmi").mkdir(parents=True)
+    (fake_repo / "src/casmi/__init__.py").write_text("")
+    for i in range(52):
+        (fake_repo / f"src/casmi/m{i:02d}.py").write_text(f"V = {i}\n")
+    (fake_repo / "scripts/v8_release").mkdir(parents=True)
+    (fake_repo / "scripts/v8_release/run_v8_stage.py").write_text("import casmi.m00\n")
+    (fake_repo / "scripts/v8_release/serve_v8_on_v7fix.py").write_text("import casmi.m01\n")
+
+    v14_bundle = REPO_ROOT / "configs/v14_specworld_clean_issuer_bundle.json"
+    sf = tmp_path / "slot_fill.json"
+    sf.write_text('{"weights": {}}\n')
+
+    ckpts: dict[str, Path] = {}
+    for nm in (
+        "fwd45", "fwd5", "fwd6", "e2e_v2", "tc_v3", "c1", "gc_v2",
+        "specuni_v29", "specembed_v3", "isorefine_v2", "specgen_v4",
+        "specembed_v2", "specuni_trunk", "modular_np",
+    ):
+        p = tmp_path / f"{nm}.pt"
+        p.write_bytes(f"ckpt-{nm}".encode())
+        ckpts[nm] = p
+
+    lib_st = tmp_path / "lib_structures.parquet"
+    lib_st.write_bytes(b"PAR1-lib")
+    se3_cache = tmp_path / "se3_cache"
+    se3_cache.mkdir()
+    (se3_cache / "meta.json").write_text(json.dumps({"ckpt_sha256": "a" * 64}))
+    (se3_cache / "keys.parquet").write_bytes(b"PAR1-keys")
+    (se3_cache / "embeddings.npy").write_bytes(b"NPY-emb")
+
+    dist_cache = tmp_path / "dist_cache"
+    dist_cache.mkdir()
+    (dist_cache / "meta.json").write_text(json.dumps({"ckpt_sha256": "a" * 64}))
+    (dist_cache / "polarity_manifest.json").write_text(json.dumps({"polarity_manifest_sha256": "b" * 64}))
+    (dist_cache / "keys.parquet").write_bytes(b"PAR1-dkeys")
+    for fn in ("embeddings.npy", "embeddings_pos.npy", "embeddings_neg.npy"):
+        (dist_cache / fn).write_bytes(b"NPY-" + fn.encode())
+
+    sg_store = tmp_path / "sg_store"
+    sg_store.mkdir()
+    (sg_store / "meta.json").write_text("{}")
+    mn_bank = tmp_path / "mn_bank"
+    mn_bank.mkdir()
+    (mn_bank / "bank.npy").write_bytes(b"bank")
+    data_r = tmp_path / "data_root"
+    data_r.mkdir()
+    (data_r / "index.json").write_text("{}")
+
+    # Incomplete v14 build (missing distill_se3_cache + specuni_v29) MUST fail closed!
+    with pytest.raises(ValueError, match="incomplete v14 release bundle"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            fwd45_ckpt=ckpts["fwd45"],
+            fwd5_ckpt=ckpts["fwd5"],
+            fwd6_ckpt=ckpts["fwd6"],
+            e2e_v2_ckpt=ckpts["e2e_v2"],
+            tc_v3_ckpt=ckpts["tc_v3"],
+            c1_ckpt=ckpts["c1"],
+            gc_v2_ckpt=ckpts["gc_v2"],
+            out_dir=tmp_path / "out_incomplete",
+        )
+
+    # Complete v14 build stages EVERY required donor store, cache, polarity_manifest.json, and bundle_sha256!
+    out_ok = tmp_path / "out_v14_ok"
+    summary = b_mod.stage_dataset(
+        repo_root=fake_repo,
+        bundle_json=v14_bundle,
+        bundle_name="v14_specworld_clean_issuer",
+        slot_fill_weights=sf,
+        fwd45_ckpt=ckpts["fwd45"],
+        fwd5_ckpt=ckpts["fwd5"],
+        fwd6_ckpt=ckpts["fwd6"],
+        e2e_v2_ckpt=ckpts["e2e_v2"],
+        tc_v3_ckpt=ckpts["tc_v3"],
+        c1_ckpt=ckpts["c1"],
+        gc_v2_ckpt=ckpts["gc_v2"],
+        specuni_v29_ckpt=ckpts["specuni_v29"],
+        specembed_v3_ckpt=ckpts["specembed_v3"],
+        specembed_v3_cache=se3_cache,
+        distill_se3_cache=dist_cache,
+        lib_open_structures=lib_st,
+        isorefine_v2_ckpt=ckpts["isorefine_v2"],
+        specgen_v4_ckpt=ckpts["specgen_v4"],
+        specgen_donor_store=sg_store,
+        specembed_v2_ckpt=ckpts["specembed_v2"],
+        specuni_trunk_ckpt=ckpts["specuni_trunk"],
+        modular_np_ckpt=ckpts["modular_np"],
+        modular_np_bank=mn_bank,
+        data_root=data_r,
+        no_fwd40=True,
+        fwd5_latent_ce=True,
+        commit_stub=True,
+        out_dir=out_ok,
+    )
+    assert summary["missing_transitive_imports"] == 0
+    hdr = json.loads((out_ok / "casmi-v8-release.json").read_text())
+    assert hdr["bundle_version"] == "v14-specworld-clean-issuer-v1"
+    assert hdr["bundle_sha256"] == _sha256_file_hex(v14_bundle)
+    assert hdr["distill_se3_cache_relpath"] == "distill_se3_cache"
+    assert hdr["specembed_v3_cache_relpath"] == "specembed_v3_cache"
+    assert hdr["specuni_v29_relpath"] == "specuni_v29/ema_stage2b.pt"
+    assert (out_ok / "distill_se3_cache/polarity_manifest.json").is_file()
+
+    # Now verify v14 publication gate REJECTS a synthetic legacy v13 receipt fail-closed!
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_v14_pub", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_v14_pub"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    v8_work = tmp_path / "v8_work"
+    (v8_work / "out").mkdir(parents=True)
+    csv_bytes = b"molecule_id,smiles\nMOL_1,CCO\n"
+    (v8_work / "out/submission.csv").write_bytes(csv_bytes)
+    csv_sha = _sha256_file_hex(v8_work / "out/submission.csv")
+    out_csv = tmp_path / "working/submission.csv"
+    ledger = tmp_path / "ledger.jsonl"
+
+    # Synthetic legacy v13 receipt (passes old v13 checks, MUST FAIL v14 publication gate!)
+    legacy_v13_receipt = {
+        "format": "casmi-v8-stage-v1",
+        "wall_s": 12.0,
+        "devices": "0,1",
+        "slot_fill_queries": 1,
+        "receipt": {
+            "bundle_version": "v13-v8contract-cleanlib-v1",
+            "nan_scores": 0,
+            "queries": 1,
+        },
+        "submission": {
+            "rows": 1,
+            "const_cco_rows": 0,
+            "duplicate_metric_keys": 0,
+            "sha256": csv_sha,
+            "bytes": len(csv_bytes),
+        },
+    }
+    (v8_work / "v8_stage_receipt.json").write_text(json.dumps(legacy_v13_receipt))
+    with pytest.raises(RuntimeError, match="expected v14 bundle_version"):
+        l_mod.validate_and_publish_stage_b(
+            v8_work=v8_work,
+            out=out_csv,
+            ledger=ledger,
+            rerun=True,
+            expected_rows=1,
+            expected_bundle_version="v14-specworld-clean-issuer-v1",
+            expected_bundle_sha256=hdr["bundle_sha256"],
+        )
+    assert not out_csv.exists()
+
+    # Valid v14 bundle_version + digest, but missing displacement_audit -> MUST FAIL!
+    bad_no_disp = {
+        "format": "casmi-v8-stage-v1",
+        "bundle_version": "v14-specworld-clean-issuer-v1",
+        "bundle_sha256": hdr["bundle_sha256"],
+        "active_queries": 1,
+        "slot_fill_queries": 1,
+        "wall_s": 12.0,
+        "devices": "0,1",
+        "receipt": {"nan_scores": 0, "queries": 1, "displacement_audit": None, "pass2_v14": {"gate": {"n_total": 1}}},
+        "submission": {"rows": 1, "const_cco_rows": 0, "duplicate_metric_keys": 0, "sha256": csv_sha, "bytes": len(csv_bytes)},
+    }
+    (v8_work / "v8_stage_receipt.json").write_text(json.dumps(bad_no_disp))
+    with pytest.raises(RuntimeError, match="displacement_audit"):
+        l_mod.validate_and_publish_stage_b(
+            v8_work=v8_work, out=out_csv, ledger=ledger, rerun=True, expected_rows=1,
+            expected_bundle_version="v14-specworld-clean-issuer-v1", expected_bundle_sha256=hdr["bundle_sha256"],
+        )
+    assert not out_csv.exists()
+
+    # Complete v14 receipt -> atomically publishes!
+    good_v14 = {
+        **bad_no_disp,
+        "receipt": {
+            "bundle_version": "v14-specworld-clean-issuer-v1",
+            "bundle_sha256": hdr["bundle_sha256"],
+            "nan_scores": 0,
+            "queries": 1,
+            "displacement_audit": {
+                "policy_enabled": True,
+                "n_queries": 1,
+                "mean_at_25": {"mem": 1.0},
+                "rank1_rates": {"mem": 1.0},
+                "old_writer_retention": {"top1": 1.0, "top25": 1.0},
+            },
+            "pass2_v14": {"gate": {"n_total": 1, "n_gated": 1}},
+        },
+    }
+    (v8_work / "v8_stage_receipt.json").write_text(json.dumps(good_v14))
+    rec_pub = l_mod.validate_and_publish_stage_b(
+        v8_work=v8_work, out=out_csv, ledger=ledger, rerun=True, expected_rows=1,
+        expected_bundle_version="v14-specworld-clean-issuer-v1", expected_bundle_sha256=hdr["bundle_sha256"],
+    )
+    assert out_csv.is_file() and out_csv.read_bytes() == csv_bytes
+    assert rec_pub["bundle_sha256"] == hdr["bundle_sha256"]
+
+
+def test_p1_3_donor_exclusions_gc_seeds_specgen_multikey_manifests_and_require_c1_gate(tmp_path: Path) -> None:
+    """P1-3: Multi-key per-query SpecGen exclusions, GC seed exclusion pre-filtering, GC donor cache manifest
+    verification (including polarity_manifest.json + embargo alignment), and fail-closed `require_c1_gate=True`."""
+    from casmi.chem import metric_key
+    from casmi.isoformer.library_live import live_donors
+    from casmi.specworld.gc_serve import (
+        _distill_polarity_manifest_sha256,
+        _ordered_keys_sha256,
+        build_partial_donors_v3_live,
+        verify_distill_donor_cache_manifest,
+        verify_specembed_library_cache_manifest,
+    )
+    from casmi.v10_native.specgen_serve import retrieve_specgen_v4_donors_blind
+
+    # 1. SpecGen multi-key per-query exclusion: ALL 3 excluded keys masked (never reduced to 1 key!)
+    class _FakeDonorStore:
+        n_donors = 4
+        d_emb = 4
+        donor_keys = ["DONORKEY000001", "DONORKEY000002", "DONORKEY000003", "DONORKEY000004"]
+        donor_emb = np.array(
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.99, 0.1, 0.0, 0.0],
+                [0.98, 0.2, 0.0, 0.0],
+                [0.50, 0.5, 0.5, 0.5],
+            ],
+            dtype=np.float32,
+        )
+        donor_formula = np.zeros((4, 16), dtype=np.int16)
+
+    q_emb = np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32)
+    q_form = np.zeros((1, 16), dtype=np.int16)
+    nb, _, stats = retrieve_specgen_v4_donors_blind(
+        q_emb,
+        q_form,
+        _FakeDonorStore(),  # type: ignore[arg-type]
+        k_retrieve=2,
+        pool_k=4,
+        formula_w=0.0,
+        per_row_exclude_keys=[{"DONORKEY000001", "DONORKEY000002", "DONORKEY000003"}],
+        device=__import__("torch").device("cpu"),
+    )
+    assert stats["donor_leaks"] == 0
+    valid_nb = [int(x) for x in nb[0].tolist() if x >= 0]
+    assert valid_nb == [3], f"Expected ONLY donor index 3 after excluding 3 keys, got {valid_nb}"
+
+    # 2. GC seeds stripped BEFORE graph construction when excluded
+    phenol = "c1ccccc1O"
+    mk_phenol = (metric_key(phenol) or "")[:14]
+    assert mk_phenol
+    donors_unmasked = build_partial_donors_v3_live([phenol], "C6H6O", max_donors=4)
+    assert len(donors_unmasked) >= 1
+    donors_masked = build_partial_donors_v3_live([phenol], "C6H6O", max_donors=4, exclude_keys={mk_phenol})
+    assert donors_masked == [], "Excluded seed SMILES must produce ZERO partial donor subgraphs!"
+
+    # 3. GC donor cache manifest verification (library_open_v2 + DistillStore polarity_manifest.json + embargo alignment)
+    se3_ckpt = tmp_path / "se3.pt"
+    se3_ckpt.write_bytes(b"fake-se3-checkpoint")
+    se3_sha = _sha256_file_hex(se3_ckpt)
+    st_p = tmp_path / "structures.parquet"
+    pl.DataFrame({"mol_id": [1, 2], "smiles": ["CCO", "CCC"], "key": ["KEYAAAAAAAAAAA", "KEYBBBBBBBBBBB"]}).write_parquet(st_p)
+    st_sha = _sha256_file_hex(st_p)
+
+    lib_cache = tmp_path / "lib_cache"
+    lib_cache.mkdir()
+    pl.DataFrame({"key": ["KEYAAAAAAAAAAA", "KEYBBBBBBBBBBB"], "mol_id": [1, 2]}).write_parquet(lib_cache / "keys.parquet")
+    np.save(lib_cache / "embeddings.npy", np.ones((2, 4), dtype=np.float16))
+    (lib_cache / "meta.json").write_text(
+        json.dumps(
+            {
+                "ckpt_digest": {"sha256": se3_sha},
+                "keys": {"sha256": _sha256_file_hex(lib_cache / "keys.parquet")},
+                "embeddings": {"sha256": _sha256_file_hex(lib_cache / "embeddings.npy")},
+                "structures_digest": {"sha256": st_sha},
+            }
+        )
+    )
+    verify_specembed_library_cache_manifest(lib_cache, se_ckpt_path=se3_ckpt, library_structures_path=st_p)
+
+    dist_cache = tmp_path / "dist_cache"
+    dist_cache.mkdir()
+    d_keys = ["KEYAAAAAAAAAAA", "KEYBBBBBBBBBBB"]
+    pl.DataFrame({"key": d_keys, "smiles": ["CCO", "CCC"], "n_heavy": [3, 3]}).write_parquet(dist_cache / "keys.parquet")
+    np.save(dist_cache / "embeddings.npy", np.ones((2, 4), dtype=np.float16))
+    np.save(dist_cache / "embeddings_pos.npy", np.full((2, 4), 2.0, dtype=np.float16))
+    np.save(dist_cache / "embeddings_neg.npy", np.full((2, 4), 3.0, dtype=np.float16))
+    k_sha = _sha256_file_hex(dist_cache / "keys.parquet")
+    e_sha = _sha256_file_hex(dist_cache / "embeddings.npy")
+    ep_sha = _sha256_file_hex(dist_cache / "embeddings_pos.npy")
+    en_sha = _sha256_file_hex(dist_cache / "embeddings_neg.npy")
+    ord_sha = _ordered_keys_sha256(d_keys)
+    pm_sha = _distill_polarity_manifest_sha256(
+        ordered_keys_sha256=ord_sha,
+        n_keys=2,
+        dim=4,
+        keys_sha256=k_sha,
+        embeddings_all6_sha256=e_sha,
+        embeddings_pos_sha256=ep_sha,
+        embeddings_neg_sha256=en_sha,
+    )
+    h2_sha = "c" * 64
+    (dist_cache / "meta.json").write_text(
+        json.dumps(
+            {
+                "ckpt_digest": {"sha256": se3_sha},
+                "h2_mask_sha256": h2_sha,
+                "v4_overlap": 0,
+                "h2_lib_overlap": 0,
+                "keys": {"sha256": k_sha},
+                "embeddings": {"sha256": e_sha},
+            }
+        )
+    )
+    (dist_cache / "polarity_manifest.json").write_text(
+        json.dumps(
+            {
+                "ordered_keys_sha256": ord_sha,
+                "keys": {"sha256": k_sha},
+                "embeddings": {"sha256": e_sha},
+                "embeddings_pos": {"sha256": ep_sha},
+                "embeddings_neg": {"sha256": en_sha},
+                "polarity_manifest_sha256": pm_sha,
+                "h2_mask_sha256": h2_sha,
+                "library_structures_sha256": st_sha,
+            }
+        )
+    )
+    ver_d = verify_distill_donor_cache_manifest(dist_cache, se_ckpt_path=se3_ckpt, library_structures_path=st_p)
+    assert ver_d["polarity_manifest_sha256"] == pm_sha
+
+    # Tamper embeddings_pos -> MUST fail closed!
+    np.save(dist_cache / "embeddings_pos.npy", np.full((2, 4), 9.0, dtype=np.float16))
+    with pytest.raises(ValueError, match="embeddings_pos SHA-256 mismatch"):
+        verify_distill_donor_cache_manifest(dist_cache, se_ckpt_path=se3_ckpt, library_structures_path=st_p)
+    np.save(dist_cache / "embeddings_pos.npy", np.full((2, 4), 2.0, dtype=np.float16))
+
+    # Tamper library structures.parquet -> BOTH caches MUST fail closed!
+    pl.DataFrame({"mol_id": [1, 2], "smiles": ["CCC", "CCO"], "key": ["KEYBBBBBBBBBBB", "KEYAAAAAAAAAAA"]}).write_parquet(st_p)
+    with pytest.raises(ValueError, match="structures_digest SHA-256 mismatch"):
+        verify_specembed_library_cache_manifest(lib_cache, se_ckpt_path=se3_ckpt, library_structures_path=st_p)
+    with pytest.raises(ValueError, match="library_structures_sha256 mismatch"):
+        verify_distill_donor_cache_manifest(dist_cache, se_ckpt_path=se3_ckpt, library_structures_path=st_p)
+
+    # 4. `require_c1_gate=True` fails closed when `c1_confirmed_keys=None` (NEVER restores legacy exact_eligible!)
+    class _FakeAdducts:
+        names = ["[M+H]+"]
+        charge = np.array([1], dtype=np.int32)
+
+    class _FakeStore:
+        def __init__(self, path: Path, lib_name: str, mol_ids: list[int], pmz: list[float]) -> None:
+            self.path = path
+            self.adducts = _FakeAdducts()
+            self.adduct_id = np.zeros(len(pmz), dtype=np.int32)
+            self.precursor_mz = np.asarray(pmz, dtype=np.float64)
+            self.high_res = np.ones(len(pmz), dtype=bool)
+            self.mol_id = np.asarray(mol_ids, dtype=np.int64)
+            self.meta = pl.DataFrame({"lib": [lib_name] * len(pmz)})
+
+        def __len__(self) -> int:
+            return len(self.precursor_mz)
+
+    q_store = _FakeStore(tmp_path / "fq", "enveda-np-examples", [0], [301.1400])
+    l_store = _FakeStore(tmp_path / "fl", "enveda-180", [10, 11], [301.1401, 301.1402])
+    active = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+    hits = pl.DataFrame({"qid": [1, 1], "mol_id": [10, 11], "lib_row": [0, 1], "sim": [0.92, 0.88]})
+    structs = pl.DataFrame({"mol_id": [10, 11], "formula": ["C18H20O4", "C18H20O4"], "metric_key": ["KEY00000000001", "KEY00000000002"]})
+    don_fc, rep_fc = live_donors(
+        active, active, hits, q_store, l_store, structs, quarantine=False, c1_confirmed_keys=None, require_c1_gate=True
+    )
+    assert rep_fc["exact_eligible_c1_gated"] is True
+    assert rep_fc["exact_eligible_slots"] == 0
+    assert int(don_fc["exact_eligible"].sum()) == 0
+    # Verify serve_v8_on_v7fix.py passes require_c1_gate=bool(c1_gate_exact_eligible)
+    serve_src = (REPO_ROOT / "scripts/v8_release/serve_v8_on_v7fix.py").read_text(encoding="utf-8")
+    assert "require_c1_gate=bool(c1_gate_exact_eligible)" in serve_src
+
+
+def test_p1_4_stagea_latent_ce_reuse_and_shared_formula_aware_specuni_slate(tmp_path: Path) -> None:
+    """P1-4: Stage-A Latent-CE posteriors roundtrip & propagate into Pass-2 Fwd5/Fwd6b; SpecUni scores incumbents+novels
+    on ONE shared formula-aware slate with real distinct formula_ids (not all 0 and not separate chunks!)."""
+    from unittest import mock
+
+    from casmi.v8_unify.pass2_clean import (
+        build_specuni_norag_formula_aware_bags,
+        load_ce_posteriors,
+        merge_ce_posteriors,
+        save_ce_posteriors,
+        score_pass2_pure_physics_live,
+    )
+
+    # 1. Latent-CE posterior save/load/merge roundtrip (exact 0.0 ULP)
+    p_a = tmp_path / "ce_a.npz"
+    p_b = tmp_path / "ce_b.npz"
+    q1_post = np.array([[0.1, 0.2, 0.7], [0.0, 0.5, 0.5]], dtype=np.float64)
+    q2_post = np.array([[0.3, 0.3, 0.4]], dtype=np.float64)
+    save_ce_posteriors(p_a, {1: q1_post})
+    save_ce_posteriors(p_b, {2: q2_post})
+    merged = merge_ce_posteriors([p_a, p_b])
+    assert np.array_equal(merged[1], q1_post) and np.array_equal(merged[2], q2_post)
+    assert np.array_equal(load_ce_posteriors(p_a)[1], q1_post)
+
+    # 2. score_pass2_pure_physics_live forwards Stage-A `ce_posteriors_in` to Fwd5 & Fwd6b (0.0 ULP invariant to novel peers!)
+    f5_p = tmp_path / "f5.pt"
+    f6_p = tmp_path / "f6.pt"
+    f5_p.write_bytes(b"f5")
+    f6_p.write_bytes(b"f6")
+    p2_df = pl.DataFrame({"qid": [1, 1], "ik14": ["P1", "P2"], "smiles": ["CCO", "CCCO"], "formula": ["C2H6O", "C3H8O"]})
+    seen_ce_in: list[object] = []
+
+    def _fake_fwd5(ckpt, cands_df, q_to_sp, store, dev, amp, workers, **kw):
+        seen_ce_in.append((ckpt.name, kw.get("ce_posteriors_in")))
+        # Exact linear contraction using frozen Stage-A posterior -> 0.0 ULP invariant to adding peers!
+        ce_in = kw.get("ce_posteriors_in")
+        assert ce_in is not None and 1 in ce_in
+        scores = np.array([float(np.sum(ce_in[1])) * (i + 1.0) for i in range(cands_df.height)], dtype=np.float64)
+        return scores, scores, np.zeros_like(scores), {"peak_vram_gib": 0.1}
+
+    with mock.patch("casmi.v8_unify.pass2_clean.score_forward_v5_tta_live", side_effect=_fake_fwd5):
+        out_two, tel = score_pass2_pure_physics_live(
+            p2_cands=p2_df,
+            q_to_spectra={1: [0, 1]},
+            spectra_store=mock.MagicMock(),
+            fwd5_ckpt=f5_p,
+            fwd6_ckpt=f6_p,
+            fwd45_ckpt=None,
+            specuni_ckpt=None,
+            device=__import__("torch").device("cpu"),
+            fwd5_ce_posteriors={1: q1_post},
+            fwd6_ce_posteriors={1: q1_post},
+        )
+        out_one, _ = score_pass2_pure_physics_live(
+            p2_cands=p2_df.head(1),
+            q_to_spectra={1: [0, 1]},
+            spectra_store=mock.MagicMock(),
+            fwd5_ckpt=f5_p,
+            fwd6_ckpt=f6_p,
+            fwd45_ckpt=None,
+            specuni_ckpt=None,
+            device=__import__("torch").device("cpu"),
+            fwd5_ce_posteriors={1: q1_post},
+            fwd6_ce_posteriors={1: q1_post},
+        )
+    assert len(seen_ce_in) == 4
+    assert tel["engines"]["fwd5_lce"]["reused_stagea_ce_posteriors"] == 1
+    assert tel["engines"]["fwd6_lce"]["reused_stagea_ce_posteriors"] == 1
+    assert float(out_two["fwd5_lce_bilat"][0]) == float(out_one["fwd5_lce_bilat"][0])
+
+    # 3. Shared formula-aware SpecUni bag builder: 40 incumbents + 20 novels across 3 formulas -> ONE single bag & 3 distinct formula_ids!
+    smis_3f = [f"{'C' * (i + 2)}O" for i in range(25)] + [f"{'C' * (i + 2)}N" for i in range(20)] + [f"{'C' * (i + 2)}S" for i in range(15)]
+    forms_3f = ["C6H14O"] * 25 + ["C6H15N"] * 20 + ["C6H14S"] * 15
+    shared_df = pl.DataFrame({"qid": [7] * 60, "smiles": smis_3f, "formula": forms_3f})
+    smi_to_row = {s: idx for idx, s in enumerate(smis_3f)}
+    bags = build_specuni_norag_formula_aware_bags(shared_df, {7: [0, 1]}, smi_to_row, kept_mask=np.array([True, True]))
+    assert len(bags) == 1, f"All 60 candidates of qid=7 must stay in ONE shared bag (got {len(bags)})"
+    assert len(bags[0]["rows"]) == 60
+    fids = bags[0]["formula_ids"]
+    assert len(set(fids)) == 3, f"Distinct formulas MUST get distinct formula_ids, got {set(fids)}"
+    # Same formula shares the same formula_id, different formulas get different formula_ids
+    assert len(set(fids[:25])) == 1
+    assert len(set(fids[25:45])) == 1
+    assert len(set(fids[45:])) == 1
+    assert len({fids[0], fids[25], fids[45]}) == 3
+
+    # 4. Verify `run_live_pass2_v14` invokes `score_specuni_norag_smiles_live` ONCE on ONE shared incumbent+novel slate!
+    from casmi.v8_unify.serve_pass2_v14 import LivePass2Artifacts, run_live_pass2_v14
+
+    su_ckpt = tmp_path / "su29.pt"
+    su_ckpt.write_bytes(b"su29")
+    gc_ckpt = tmp_path / "gc.pt"
+    gc_ckpt.write_bytes(b"gc")
+    slots_s, base_s, km_s = _make_synthetic_slots(qid=5, n_mem=3, n_hyp=1)
+    qdf_s = pl.DataFrame({"qid": [5], "spectra": [[0]]})
+    fh_s = pl.DataFrame({"qid": [5], "formula": ["C6H12O"], "fh_rank": [1], "fh_prob": [0.95], "fh_logp": [-0.05]})
+    gc_out_s = pl.DataFrame(
+        {
+            "qid": [5],
+            "ik14": ["NOVELGC0000001"],
+            "metric_key": ["NOVELGC0000001"],
+            "smiles": [_SMILES_POOL[20]],
+            "formula": ["C7H8O"],
+            "source": [SRC_GC_V2],
+        }
+    )
+    su_calls: list[pl.DataFrame] = []
+
+    def _spy_su29(ckpt, df_in, q2sp, store, dev, **kw):
+        su_calls.append(df_in.clone())
+        vals = np.linspace(1.0, 2.0, df_in.height, dtype=np.float64)
+        return vals, vals, {"rows": df_in.height, "n_bags": 1}
+
+    pol_s = Top25DisplacementConfig(
+        enabled=True, c1_enabled=False, pass2_enabled=True,
+        c3_gate_bias=5.0, c3_gate_weights=(0.0, 0.0, 0.0, 0.0), c3_gate_min_prob=0.1, c3_gate_max_frac=1.0,
+    )
+    with (
+        mock.patch("casmi.v8_unify.serve_pass2_v14._score_blind_fh_for_gated", return_value=fh_s),
+        mock.patch(
+            "casmi.v8_unify.serve_pass2_v14.generate_graph_completion_v2_live",
+            return_value=(gc_out_s, {**km_s, _SMILES_POOL[20]: "NOVELGC0000001"}, {"n_emitted": 1}),
+        ),
+        mock.patch("casmi.v8_unify.serve_pass2_v14.score_specuni_norag_smiles_live", side_effect=_spy_su29),
+    ):
+        run_live_pass2_v14(
+            slots=slots_s,
+            base_scores=base_s,
+            u_member_scores=base_s,
+            c1_df=None,
+            policy=pol_s,
+            queries_df=qdf_s,
+            query_store=mock.MagicMock(),
+            artifacts=LivePass2Artifacts(gc_v2_ckpt=gc_ckpt, specuni_v29_ckpt=su_ckpt),
+            device=__import__("torch").device("cpu"),
+            key_map=km_s,
+        )
+    assert len(su_calls) == 1, f"SpecUni must run ONCE on ONE shared incumbent+novel slate, got {len(su_calls)} calls!"
+    scored_smis = set(su_calls[0]["smiles"].to_list())
+    assert _SMILES_POOL[0] in scored_smis and _SMILES_POOL[20] in scored_smis
+    assert "formula" in su_calls[0].columns and len(set(su_calls[0]["formula"].to_list())) == 2
+
+
+def test_p1_5_c1_protects_writers_and_empty_db_nan_pass2_rejected() -> None:
+    """P1-5: (a) C1 protects Rank-1 & Rank-25 Stage-A writers before insertion; (b) Empty-DB NaN/Inf Pass-2 candidate is NEVER issued."""
+    # Fixture A: C1 Tier-1 vs Rank-1 protected Stage-A writer
+    slots_a, base_a, km_a = _make_synthetic_slots(qid=81, n_mem=5, n_hyp=2)
+    base_a = base_a.copy()
+    base_a[5] = 9.0  # HYPKEY00000000 (written=True) is Rank-1!
+    c1_a = pl.DataFrame({"bag_id": [81], "key": ["MEMKEY00000004"], "c1_prob": [0.96], "c1_max_n_matched": [8]})
+    pol_a = Top25DisplacementConfig(
+        enabled=True,
+        c1_enabled=True,
+        c1_rank1_thresh=0.85,
+        c1_rank1_min_phys_z=-5.0,
+        pass2_enabled=False,
+        p2_protect_stagea_top1_writer=True,
+        p2_old_writer_override_margin=1.5,
+    )
+    # Unscored Rank-1 writer (NaN physics) -> C1 MUST NOT steal Rank-1!
+    phys_unscored = np.array([0.5, 0.3, 0.1, 0.0, 2.0, np.nan, np.nan])
+    out_sl_a, out_sc_a, km_a2, aud_a = apply_top25_displacement_policy(
+        slots_a, base_a, pol_a, c1_df=c1_a, phys_scores=phys_unscored, key_map=km_a, workers=1
+    )
+    iss_a, _ = issue_top25_from_scores(out_sl_a, out_sc_a, km_a2, workers=1)
+    keys_a = [km_a2[s] for s in iss_a["smiles"][0]]
+    assert keys_a[0] == "HYPKEY00000000", f"C1 stole protected Rank-1 writer! top={keys_a[:3]}"
+    assert keys_a[1] == "MEMKEY00000004"
+    assert aud_a["old_writer_retention"]["top1"] == 1.0
+
+    # Fixture B: C1 from OUTSIDE Top-25 vs Rank-25 protected Stage-A writer
+    rows_b = []
+    sc_b = []
+    km_b: dict[str, str] = {}
+    for i in range(24):
+        sm = _SMILES_POOL[i]
+        ik = f"MEM25K{i:08d}"
+        km_b[sm] = ik
+        rows_b.append((82, ik, sm, "C6H12O", True, False, False, 20.0 - 0.5 * i, 20.0 - 0.5 * i, 0.0))
+        sc_b.append(20.0 - 0.5 * i)
+    # Rank-25 is a Stage-A writer!
+    sm_w25 = _SMILES_POOL[24]
+    km_b[sm_w25] = "WRI25K00000025"
+    rows_b.append((82, "WRI25K00000025", sm_w25, "C6H12O", False, True, True, 1.0, 1.0, np.nan))
+    sc_b.append(1.0)
+    # Rank-26 (outside Top-25!) is a DB member with strong C1 Tier-1
+    sm_c1_out = _SMILES_POOL[25]
+    km_b[sm_c1_out] = "MEMOUT00000026"
+    rows_b.append((82, "MEMOUT00000026", sm_c1_out, "C6H12O", True, False, False, -5.0, -5.0, 2.0))
+    sc_b.append(-5.0)
+    slots_b = pl.DataFrame(
+        rows_b,
+        schema={
+            "qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "formula": pl.String,
+            "member": pl.Boolean, "hyp": pl.Boolean, "written": pl.Boolean,
+            "release": pl.Float64, "s2": pl.Float64, "fwd5_lce_bilat": pl.Float64,
+        },
+        orient="row",
+    )
+    c1_b = pl.DataFrame({"bag_id": [82], "key": ["MEMOUT00000026"], "c1_prob": [0.97], "c1_max_n_matched": [9]})
+    pol_b = Top25DisplacementConfig(
+        enabled=True, c1_enabled=True, c1_rank1_thresh=0.85, c1_rank1_min_phys_z=-5.0,
+        pass2_enabled=False, p2_protect_stagea_writers_in_top25=True,
+    )
+    out_sl_b, out_sc_b, km_b2, aud_b = apply_top25_displacement_policy(
+        slots_b, np.asarray(sc_b, dtype=np.float64), pol_b, c1_df=c1_b, key_map=km_b, workers=1
+    )
+    iss_b, _ = issue_top25_from_scores(out_sl_b, out_sc_b, km_b2, workers=1)
+    keys_b = [km_b2[s] for s in iss_b["smiles"][0]]
+    assert len(keys_b) == 25
+    assert keys_b[0] == "MEMOUT00000026"
+    assert "WRI25K00000025" in keys_b, "C1 from outside Top-25 MUST NOT evict protected Rank-25 writer!"
+    assert keys_b[-1] == "WRI25K00000025"
+    assert aud_b["old_writer_retention"]["top25"] == 1.0
+
+    # Fixture C: Empty-DB query with NaN / Inf / None Pass-2 candidates -> ALL rejected BEFORE arbitration!
+    empty_slots = slots_b.head(0)
+    p2_nan = pl.DataFrame(
+        {
+            "qid": [99, 99, 99, 99],
+            "ik14": ["NANKEY00000001", "INFKEY00000002", "NINFKY00000003", "NULKEY00000004"],
+            "metric_key": ["NANKEY00000001", "INFKEY00000002", "NINFKY00000003", "NULKEY00000004"],
+            "smiles": [_SMILES_POOL[0], _SMILES_POOL[1], _SMILES_POOL[2], _SMILES_POOL[3]],
+            "formula": ["C2H6O", "C3H8O", "C4H10O", "C5H12O"],
+            "source": [SRC_GC_V2, SRC_PASS2_C3, SRC_GC_V2, SRC_PASS2_C3],
+            "p2_phys_score": [float("nan"), float("inf"), float("-inf"), None],
+            "fh_gap": [0.0, 0.0, 0.0, 0.0],
+        }
+    )
+    pol_c = Top25DisplacementConfig(enabled=True, c1_enabled=False, pass2_enabled=True)
+    out_sl_c, out_sc_c, _, aud_c = apply_top25_displacement_policy(
+        empty_slots, np.zeros(0, dtype=np.float64), pol_c, pass2_cands=p2_nan, workers=1
+    )
+    assert out_sl_c.height == 0 and len(out_sc_c) == 0, "Empty-DB NaN/Inf Pass-2 candidate must NEVER be issued!"
+    assert aud_c["pass2_displacements"]["invalid_score_rejected"] == 4
+    assert aud_c["pass2_displacements"]["queries_entered"] == 0
+
+
+def test_p2_6_bayes_writer_retention_preserves_incumbent_order() -> None:
+    """P2-6: Reserving Stage-A writer membership BEFORE Bayes slot merging strictly preserves incumbent relative order
+    (a Rank-25 writer can NEVER jump to Rank 6 ahead of higher-ranked incumbents!)."""
+    rows = []
+    sc = []
+    phys = []
+    km: dict[str, str] = {}
+    for i in range(24):
+        sm = _SMILES_POOL[i]
+        ik = f"MEMORD{i:08d}"
+        km[sm] = ik
+        rows.append((77, ik, sm, "C6H12O", True, False, False, 0.0, 0.0, 0.0))
+        sc.append(-0.2 - 0.25 * i)
+        phys.append(1.0 - 0.1 * i)
+    # Rank-25 is a Stage-A writer!
+    sm_w25 = _SMILES_POOL[24]
+    km[sm_w25] = "WRIORD00000025"
+    rows.append((77, "WRIORD00000025", sm_w25, "C6H12O", False, True, True, 0.0, 0.0, np.nan))
+    sc.append(-6.5)
+    phys.append(np.nan)
+
+    slots = pl.DataFrame(
+        rows,
+        schema={
+            "qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "formula": pl.String,
+            "member": pl.Boolean, "hyp": pl.Boolean, "written": pl.Boolean,
+            "release": pl.Float64, "s2": pl.Float64, "fwd5_lce_bilat": pl.Float64,
+        },
+        orient="row",
+    )
+    p2_rows = []
+    for j in range(5):
+        sm = _SMILES_POOL[25 + j]
+        ik = f"P2STRG{j:08d}"
+        km[sm] = ik
+        p2_rows.append((77, ik, ik, sm, "C6H12O", SRC_PASS2_C3, 3.0 - 0.1 * j, 0.0))
+    p2_df = pl.DataFrame(
+        p2_rows,
+        schema={
+            "qid": pl.Int64, "ik14": pl.String, "metric_key": pl.String, "smiles": pl.String,
+            "formula": pl.String, "source": pl.String, "p2_phys_score": pl.Float64, "fh_gap": pl.Float64,
+        },
+        orient="row",
+    )
+    for mode in ("bayes", "interleave"):
+        pol = Top25DisplacementConfig(
+            enabled=True,
+            c1_enabled=False,
+            pass2_enabled=True,
+            p2_merge_mode=mode,
+            p2_feature_names=("h1_vs_mmax_phys",),
+            p2_bias=0.5,
+            p2_weights=(0.8,),
+            p2_insert_thresh=0.25,
+            p2_top3_thresh=0.40,
+            p2_top3_min_margin=0.2,
+            p2_rank1_thresh=0.99,  # Keep Rank-1 DB locked so Pass-2 enters Ranks 2..6
+            p2_max_slots_db_present=5,
+            p2_protect_stagea_writers_in_top25=True,
+        )
+        out_sl, out_sc, km2, aud = apply_top25_displacement_policy(
+            slots, np.asarray(sc, dtype=np.float64), pol,
+            pass2_cands=p2_df, phys_scores=np.asarray(phys, dtype=np.float64), key_map=km, workers=1,
+        )
+        iss, _ = issue_top25_from_scores(out_sl, out_sc, km2, workers=1)
+        top_mks = [km2[s] for s in iss["smiles"][0]]
+        assert len(top_mks) == 25
+        assert "WRIORD00000025" in top_mks, f"mode={mode}: Rank-25 writer was dropped!"
+        assert aud["old_writer_retention"]["top25"] == 1.0
+        # Verify STRICT preservation of original incumbent relative ordering: WRIORD00000025 MUST stay LAST among incumbents!
+        orig_order = [f"MEMORD{i:08d}" for i in range(24)] + ["WRIORD00000025"]
+        orig_pos = {k: i for i, k in enumerate(orig_order)}
+        surviving_inc_pos = [orig_pos[k] for k in top_mks if k in orig_pos]
+        assert surviving_inc_pos == sorted(surviving_inc_pos), (
+            f"mode={mode}: incumbent relative order violated! top_mks={top_mks}"
+        )
+        assert top_mks.index("WRIORD00000025") > top_mks.index("MEMORD00000000")
+        assert top_mks.index("WRIORD00000025") == 24, f"mode={mode}: Rank-25 writer jumped to rank {top_mks.index('WRIORD00000025') + 1}!"
+
+
+def test_p2_7_gc_dedup_signature_distinct_ch6os2_isomers_no_collision() -> None:
+    """P2-7: Two distinct valid `CH6OS2` graphs with identical `(az, bm, chg)` and differing `rem_h`/`vals` produce ZERO collision."""
+    from casmi.specworld.bond_frontier import BondFrontierState
+    from casmi.specworld.discrete_generator import GraphCompletionDecoder
+    from casmi.specworld.gc_serve import graph_payload_dedup_signature
+
+    form_tup = BondFrontierState.from_formula("CH6OS2").formula
+    az = np.array([6, 16, 16, 8], dtype=np.int16)
+    bm = np.array(
+        [
+            [0, 1, 0, 0],
+            [1, 0, 1, 0],
+            [0, 1, 0, 1],
+            [0, 0, 1, 0],
+        ],
+        dtype=np.int8,
+    )
+    chg = np.array([0, 0, 0, 0], dtype=np.int8)
+    # Isomer A: C[SH2]SO (S1 has valence 4 / 2 explicit H; S2 has valence 2 / 0 H)
+    payload_a = (az, bm, chg, np.array([4, 4, 2, 2], dtype=np.int16), np.array([3, 2, 0, 1], dtype=np.int16), 6, 0, form_tup, -0.5)
+    # Isomer B: CS[SH2]O (S1 has valence 2 / 0 H; S2 has valence 4 / 2 explicit H)
+    payload_b = (az, bm, chg, np.array([4, 2, 4, 2], dtype=np.int16), np.array([3, 0, 2, 1], dtype=np.int16), 6, 0, form_tup, -0.5)
+
+    smi_a, ik_a, _, _ = GraphCompletionDecoder.render_graph_payload(payload_a, compute_metric_key=False)
+    smi_b, ik_b, _, _ = GraphCompletionDecoder.render_graph_payload(payload_b, compute_metric_key=False)
+    assert smi_a and smi_b and smi_a != smi_b, f"Expected two distinct valid CH6OS2 isomers, got {smi_a!r} vs {smi_b!r}"
+    assert ik_a and ik_b and ik_a != ik_b
+
+    sig_a = graph_payload_dedup_signature("CH6OS2", payload_a)
+    sig_b = graph_payload_dedup_signature("CH6OS2", payload_b)
+    assert sig_a != sig_b, "Distinct valid CH6OS2 isomers collided in GC dedup signature!"
+
+
+def test_p2_8_gc_reuses_spectrum_encoding_atom_aware_draw_cap_and_pass2_sharding(tmp_path: Path) -> None:
+    """P2-8: (a) GC encodes spectrum ONCE per (qid, formula) and enforces atom-aware `max_total_draws`;
+    (b) Multi-GPU Pass-2 sharding dispatches across `pass2_devices` after global gating."""
+    from unittest import mock
+
+    import torch
+
+    from casmi.specworld.discrete_generator import GraphCompletionConfig, GraphCompletionDecoder
+    from casmi.specworld.gc_serve import (
+        GraphCompletionServeConfig,
+        compute_gc_max_total_draws,
+        sample_graph_completion_gpu_only,
+    )
+
+    cfg = GraphCompletionServeConfig(max_total_draws=64, min_total_draws=4, draw_atom_sq_budget=62_208)
+    assert compute_gc_max_total_draws(16, cfg=cfg) == 64
+    assert compute_gc_max_total_draws(36, cfg=cfg) == 48
+    assert compute_gc_max_total_draws(64, cfg=cfg) == 15
+    assert compute_gc_max_total_draws(96, cfg=cfg) == 6
+
+    # Build a tiny GC checkpoint on CPU and verify encode_spectrum runs EXACTLY ONCE across 7+ donor jobs
+    mcfg = GraphCompletionConfig(d_model=24, d_pair=24, n_layers=1, n_heads=2, triangle_rank=4, spec_layers=1, spec_heads=2, max_atoms=32, max_peaks=16, fp_bits=16)
+    tiny_model = GraphCompletionDecoder(mcfg).eval()
+    ckpt_p = tmp_path / "tiny_gc.pt"
+    torch.save({"config": mcfg.to_dict(), "model": tiny_model.state_dict()}, ckpt_p)
+
+    class _FakeAdducts:
+        names = ["[M+H]+"]
+
+    class _FakeSpecStore:
+        adducts = _FakeAdducts()
+        adduct_id = np.array([0], dtype=np.int32)
+        precursor_mz = np.array([95.049, ], dtype=np.float64)
+        ce = np.array([[20.0]], dtype=np.float32)
+
+        def __len__(self) -> int:
+            return 1
+
+        def peaks(self, idx: int) -> tuple[np.ndarray, np.ndarray]:
+            return np.array([65.039, 95.049], dtype=np.float64), np.array([0.4, 1.0], dtype=np.float32)
+
+    enc_calls = 0
+    seen_sample_kwargs: list[dict] = []
+    orig_enc = GraphCompletionDecoder.encode_spectrum
+
+    def _spy_enc(self_m, *args, **kwargs):
+        nonlocal enc_calls
+        enc_calls += 1
+        return orig_enc(self_m, *args, **kwargs)
+
+    def _fake_sample(self_m, formulas, *args, **kwargs):
+        seen_sample_kwargs.append({"n_jobs": len(formulas), **kwargs})
+        return [[None] * d for d in (kwargs.get("draws_per_job") or [1] * len(formulas))]
+
+    q_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+    with (
+        mock.patch.object(GraphCompletionDecoder, "encode_spectrum", _spy_enc),
+        mock.patch.object(GraphCompletionDecoder, "sample_complete_graphs", _fake_sample),
+    ):
+        sample_graph_completion_gpu_only(
+            gc_ckpt=ckpt_p,
+            gated_qids=[1],
+            queries_df=q_df,
+            query_store=_FakeSpecStore(),  # type: ignore[arg-type]
+            fh_top2_by_qid={1: [("C6H6O", 0.99)]},
+            seed_smiles_by_qid={1: ["c1ccccc1O", "CCc1ccccc1", "Cc1ccccc1O"]},
+            device=torch.device("cpu"),
+            cfg=cfg,
+            force_fp16=False,
+        )
+    assert enc_calls == 1, f"Expected EXACTLY 1 encode_spectrum call reused across fp_head + all donor jobs, got {enc_calls}"
+    assert len(seen_sample_kwargs) == 1
+    assert seen_sample_kwargs[0]["precomputed_spec"] is not None
+    assert seen_sample_kwargs[0]["query_indices"] == [0] * seen_sample_kwargs[0]["n_jobs"]
+    assert seen_sample_kwargs[0]["max_total_draws"] == compute_gc_max_total_draws(7, cfg=cfg)
+
+    # Verify multi-GPU Pass-2 sharding dispatches to cuda:0 and cuda:1 after global gating!
+    serve_p = REPO_ROOT / "scripts/v8_release/serve_v8_on_v7fix.py"
+    s_spec = importlib.util.spec_from_file_location("_test_serve_p2sh", serve_p)
+    assert s_spec is not None and s_spec.loader is not None
+    serve_mod = importlib.util.module_from_spec(s_spec)
+    sys.modules["_test_serve_p2sh"] = serve_mod
+    s_spec.loader.exec_module(serve_mod)
+
+    s1, _, _ = _make_synthetic_slots(qid=101, n_mem=3, n_hyp=1)
+    s2, _, _ = _make_synthetic_slots(qid=102, n_mem=3, n_hyp=1)
+    slots_df = pl.concat([s1, s2], how="vertical").drop(["formula", "s2"]).with_columns(
+        prior=pl.lit(0.0, dtype=pl.Float64), f0=pl.lit(0.0, dtype=pl.Float64),
+        q=pl.col("release"), s=pl.col("release"), m=pl.col("release"), a=pl.col("release"),
+        n=pl.lit(3, dtype=pl.Int64), generated=pl.col("written"), sampled=pl.lit(False),
+        w_rank=pl.when(pl.col("written")).then(pl.lit(1, dtype=pl.Int64)).otherwise(None),
+        in_library=pl.lit(False), fwd6_lce_bilat=pl.col("fwd5_lce_bilat"), fwd45_tta_ll=pl.col("fwd5_lce_bilat"),
+        e2e_score=pl.col("release"), e2e_v2_score=pl.col("release"), tc_rag=pl.col("release"),
+        tc_v3_norag=pl.col("release"), e2e_p_absent=pl.lit(0.8, dtype=pl.Float64),
+    )
+    slots_p = tmp_path / "slot_fill.parquet"
+    ranked_p = tmp_path / "ranked.parquet"
+    queries_p = tmp_path / "queries.parquet"
+    slots_df.write_parquet(slots_p)
+    slots_df.filter(~pl.col("written")).select("qid", "ik14", pl.lit("C6H12O").alias("formula"), pl.col("release").alias("score")).write_parquet(ranked_p)
+    pl.DataFrame({"qid": [101, 102], "spectra": [[0], [0]]}).write_parquet(queries_p)
+
+    sf_src = REPO_ROOT / "data/kaggle/casmi-writer-c2-slotfill-safe/slot_fill.json"
+    if not sf_src.is_file():
+        sf_src = REPO_ROOT.parents[1] / "data/kaggle/casmi-writer-c2-slotfill-safe/slot_fill.json"
+    pol = Top25DisplacementConfig(
+        enabled=True, c1_enabled=False, pass2_enabled=True,
+        c3_gate_bias=5.0, c3_gate_weights=(0.0, 0.0, 0.0, 0.0), c3_gate_min_prob=0.1, c3_gate_max_frac=1.0,
+    )
+    bundle = replace(load_bundle(REPO_ROOT / "configs/v13_v8contract_cleanlib_bundle.json"), version="v14-sh-test", displacement_policy=pol)
+    bundle_p = tmp_path / "b.json"
+    save_artifact(bundle_p, bundle.to_dict())
+
+    spawned: list[tuple[str, dict]] = []
+
+    class _FakeWorkerProc:
+        def __init__(self, cmd, env):
+            spec_p = Path(cmd[cmd.index("--pass2-worker-spec") + 1])
+            sp_obj = json.loads(spec_p.read_text(encoding="utf-8"))
+            spawned.append((env["CUDA_VISIBLE_DEVICES"], sp_obj))
+            sd = Path(sp_obj["out_dir"])
+            pl.DataFrame(
+                schema={
+                    "qid": pl.Int64, "ik14": pl.String, "metric_key": pl.String, "smiles": pl.String,
+                    "formula": pl.String, "source": pl.String, "fwd5_lce_bilat": pl.Float64,
+                    "fh_gap": pl.Float64, "p2_phys_score": pl.Float64,
+                }
+            ).write_parquet(sd / "pass2_scored.parquet")
+            (sd / "key_map.json").write_text("{}")
+            (sd / "pass2_shard_telemetry.json").write_text(json.dumps({"shard_qids": sp_obj["shard_qids"]}))
+
+        def wait(self, timeout=None):
+            return 0
+
+    from casmi.v8_unify.serve_pass2_v14 import LivePass2Artifacts
+
+    with mock.patch.object(serve_mod.subprocess, "Popen", side_effect=lambda cmd, env=None: _FakeWorkerProc(cmd, env)):
+        summary = serve_mod.run_v8_on_v7fix(
+            slots_path=slots_p,
+            ranked_path=ranked_p,
+            bundle_json=bundle_p,
+            slot_fill_weights_path=sf_src,
+            out_dir=tmp_path / "sh_out",
+            workers=2,
+            queries_path=queries_p,
+            query_store_dir=tmp_path / "qstore",
+            pass2_artifacts=LivePass2Artifacts(gc_v2_ckpt=ckpt_p),
+            exclude_keys_global={"EXCLGLOB000001"},
+            per_qid_exclude_keys={101: {"EXCLQ101A00001", "EXCLQ101B00002"}},
+            pass2_devices=["0", "1"],
+        )
+    assert [d for d, _ in spawned] == ["0", "1"]
+    assert sorted(q for _, sp in spawned for q in sp["shard_qids"]) == [101, 102]
+    assert summary["pass2_v14"]["sharded_devices"] == ["0", "1"]
+    # Verify donor exclusions propagated intact into shard specs!
+    sp_101 = next(sp for _, sp in spawned if 101 in sp["shard_qids"])
+    assert sp_101["exclude_keys_global"] == ["EXCLGLOB000001"]
+    assert set(sp_101["per_qid_exclude_keys"]["101"]) == {"EXCLQ101A00001", "EXCLQ101B00002"}
+
+
+def test_p2_9_qids_json_never_gates_omitted_queries_into_pass2() -> None:
+    """P2-9: Passing `active_qids` ensures omitted queries in `queries_df` are NEVER treated as empty-DB and gated into Pass-2."""
+    from unittest import mock
+
+    import torch
+
+    from casmi.v8_unify.serve_pass2_v14 import LivePass2Artifacts, run_live_pass2_v14
+
+    s1, b1, _ = _make_synthetic_slots(qid=1, n_mem=4, n_hyp=1)
+    s2, b2, _ = _make_synthetic_slots(qid=2, n_mem=4, n_hyp=1)
+    slots = pl.concat([s1, s2], how="vertical")
+    base_sc = np.concatenate([b1, b2])
+    # Full queries_df includes omitted queries 3 and 4!
+    full_queries_df = pl.DataFrame({"qid": [1, 2, 3, 4], "spectra": [[0], [0], [0], [0]]})
+    pol = Top25DisplacementConfig(
+        enabled=True,
+        c1_enabled=False,
+        pass2_enabled=True,
+        # Very high gate threshold so DB-present queries 1 & 2 are NOT gated; ONLY empty-DB would be gated!
+        c3_gate_bias=-10.0,
+        c3_gate_weights=(0.0, 0.0, 0.0, 0.0),
+        c3_gate_min_prob=0.90,
+        c3_gate_max_frac=0.40,
+    )
+    p2_df, _, _, tel = run_live_pass2_v14(
+        slots=slots,
+        base_scores=base_sc,
+        u_member_scores=base_sc,
+        c1_df=None,
+        policy=pol,
+        queries_df=full_queries_df,
+        query_store=mock.MagicMock(),
+        artifacts=LivePass2Artifacts(gc_v2_ckpt=Path("/tmp/nonexistent_gc.pt")),
+        device=torch.device("cpu"),
+        active_qids=[1, 2],
+    )
+    assert p2_df.is_empty()
+    assert tel["skipped"] is True
+    assert tel["gate"]["n_total"] == 2, f"Omitted queries leaked into gate universe: {tel['gate']}"
+    assert tel["gate"]["n_empty_db"] == 0, f"Omitted queries treated as empty-DB: {tel['gate']}"
+    assert tel["gate"]["n_gated"] == 0
+

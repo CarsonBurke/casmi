@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import gc
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -188,8 +188,13 @@ def run_live_pass2_v14(
     force_fp16: bool = True,
     workers: int = 4,
     key_map: dict[str, str] | None = None,
-    exclude_keys_global: set[str] | None = None,
-    per_qid_exclude_keys: Mapping[int, set[str]] | None = None,
+    exclude_keys_global: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
+    active_qids: Sequence[int] | None = None,
+    precomputed_gated_qids: Sequence[int] | None = None,
+    fwd5_ce_posteriors: Mapping[int, np.ndarray] | None = None,
+    fwd6_ce_posteriors: Mapping[int, np.ndarray] | None = None,
+    slots_su29_out: list[pl.DataFrame] | None = None,
 ) -> tuple[pl.DataFrame, np.ndarray, dict[str, str], dict]:
     """Run live gated Pass-2 C3 + `GraphCompletionDecoder v2` and pure-physics anchoring.
 
@@ -197,7 +202,13 @@ def run_live_pass2_v14(
     """
     t0 = time.monotonic()
     km = {} if key_map is None else dict(key_map)
-    all_qids = sorted(int(q) for q in queries_df["qid"].unique().to_list())
+    qdf_norm = queries_df.with_columns(pl.col("qid").cast(pl.Int64))
+    if active_qids is not None:
+        all_qids = sorted({int(q) for q in active_qids})
+        qdf_norm = qdf_norm.filter(pl.col("qid").is_in(all_qids))
+    else:
+        all_qids = sorted(int(q) for q in qdf_norm["qid"].unique().to_list())
+    active_set = set(all_qids)
     is_mem = (
         (slots["member"].fill_null(False) & ~slots["written"].fill_null(False)).to_numpy()
         if not slots.is_empty()
@@ -217,16 +228,28 @@ def run_live_pass2_v14(
         db_anc = db_df.with_columns(pl.lit(None, dtype=pl.Float64).alias("p2_phys_score"))
         phys_arr = np.full(slots.height, np.nan, dtype=np.float64)
 
-    qdb = compute_clean_c3_gate_features(
-        slots,
-        base_scores,
-        c1_df=c1_df,
-        u_member_scores=u_member_scores,
+    empty_db_qids = active_set - (
+        {int(q) for q in db_df["qid"].unique().to_list() if int(q) in active_set}
+        if not db_df.is_empty()
+        else set()
     )
-    gated_qids, _gate_probs, gate_tel = predict_clean_c3_gate(qdb, policy, all_qids=all_qids)
-    empty_db_qids = set(all_qids) - (
-        {int(q) for q in db_df["qid"].unique().to_list()} if not db_df.is_empty() else set()
-    )
+    if precomputed_gated_qids is not None:
+        gated_qids = sorted({int(q) for q in precomputed_gated_qids if int(q) in active_set})
+        gate_tel = {
+            "n_total": len(all_qids),
+            "n_gated": len(gated_qids),
+            "n_empty_db": len(empty_db_qids),
+            "gate_frac": round(len(gated_qids) / max(1, len(all_qids)), 4),
+            "precomputed": True,
+        }
+    else:
+        qdb = compute_clean_c3_gate_features(
+            slots,
+            base_scores,
+            c1_df=c1_df,
+            u_member_scores=u_member_scores,
+        )
+        gated_qids, _gate_probs, gate_tel = predict_clean_c3_gate(qdb, policy, all_qids=all_qids)
 
     if not gated_qids or not artifacts.has_any_generator():
         return (
@@ -236,35 +259,52 @@ def run_live_pass2_v14(
             {"gate": gate_tel, "skipped": True, "reason": "no_gated_or_no_generators", "wall_s": round(time.monotonic() - t0, 2)},
         )
 
-    gated_pq = (
-        queries_df.with_columns(pl.col("qid").cast(pl.Int64))
-        .filter(pl.col("qid").is_in(gated_qids))
-        .sort("qid")
-    )
+    gated_pq = qdf_norm.filter(pl.col("qid").is_in(gated_qids)).sort("qid")
     q_to_sp = {int(q): [int(s) for s in sp] for q, sp in gated_pq.select("qid", "spectra").iter_rows()}
 
     # 1. Blind FormulaHead on gated queries ONLY
     fh_df = _score_blind_fh_for_gated(gated_pq, query_store, artifacts, device)
     fh_top2 = _fh_top2_from_df(fh_df)
 
-    # Extract top-4 Pass-1 DB seeds + exclude sets per gated query
+    # Normalize global & per-query donor exclusions (ALL keys preserved, NEVER reduced to 1 key!)
+    global_excl: set[str] = {str(k)[:14] for k in (exclude_keys_global or ()) if k}
+    per_q_excl: dict[int, set[str]] = {
+        int(q): {str(k)[:14] for k in ks if k}
+        for q, ks in (per_qid_exclude_keys or {}).items()
+        if ks
+    }
+
+    # Extract top-4 Pass-1 DB seeds (strictly excluding donor-excluded keys!) + DB output dedupe sets
     km = resolve_metric_keys(db_anc["smiles"].unique().to_list() if not db_anc.is_empty() else [], km, workers=workers)
     seed_smiles_by_qid: dict[int, list[str]] = {}
     exclude_mks_by_qid: dict[int, set[str]] = {}
     if not db_anc.is_empty():
-        for qv, sm in (
+        has_ik_db = "ik14" in db_anc.columns
+        sel_db = ["qid", "smiles", "ik14"] if has_ik_db else ["qid", "smiles"]
+        for row_db in (
             db_anc.filter(pl.col("qid").is_in(gated_qids))
             .sort(["qid", "p2_phys_score"], descending=[False, True], nulls_last=True)
-            .select("qid", "smiles")
+            .select(sel_db)
             .iter_rows()
         ):
-            qi = int(qv)
+            qi = int(row_db[0])
+            sm = row_db[1]
+            ik_raw = str(row_db[2] or "")[:14] if has_ik_db else ""
             if sm:
-                if len(seed_smiles_by_qid.setdefault(qi, [])) < 4 and sm not in seed_smiles_by_qid[qi]:
-                    seed_smiles_by_qid[qi].append(sm)
-                mk = km.get(sm, "")
+                mk = str(km.get(sm, "") or "")[:14]
                 if mk:
                     exclude_mks_by_qid.setdefault(qi, set()).add(mk)
+                q_forbid = per_q_excl.get(qi, set())
+                is_excluded_donor = (
+                    (bool(mk) and (mk in global_excl or mk in q_forbid))
+                    or (bool(ik_raw) and (ik_raw in global_excl or ik_raw in q_forbid))
+                )
+                if (
+                    not is_excluded_donor
+                    and len(seed_smiles_by_qid.setdefault(qi, [])) < 4
+                    and sm not in seed_smiles_by_qid[qi]
+                ):
+                    seed_smiles_by_qid[qi].append(sm)
 
     gen_tel: dict = {}
     w3_parts: list[pl.DataFrame] = []
@@ -330,7 +370,8 @@ def run_live_pass2_v14(
                         donor_store=shared_donor_store,
                         vocab=ir_model.vocab,
                         q_emb_by_qid=q_emb_by_qid,
-                        exclude_keys=exclude_keys_global,
+                        exclude_keys=global_excl or None,
+                        per_qid_exclude_keys=per_q_excl or None,
                         k_seeds=4,
                         score_col="p2_phys_score",
                         key_map=km,
@@ -381,11 +422,6 @@ def run_live_pass2_v14(
                 spec_by_q_sg = {int(q): mapped_sg[i] for i, q in enumerate(gated_pq["qid"].to_list())}
                 valid_t_sg = [t for t in targets if len(spec_by_q_sg.get(t.qid, ())) > 0]
                 if valid_t_sg:
-                    per_q_excl_one = (
-                        {q: next(iter(s)) for q, s in per_qid_exclude_keys.items() if s}
-                        if per_qid_exclude_keys
-                        else None
-                    )
                     sg_df, sg_stats = decode_specgen_v4_blind(
                         sg_model,
                         sg_trunk,
@@ -395,8 +431,8 @@ def run_live_pass2_v14(
                         spec_by_q_sg,
                         q_emb_by_qid,
                         cfg=SpecGenServeConfig(force_fp16=force_fp16, max_written_extract=48, k_written_with_db=16, k_written_empty_db=48),
-                        exclude_keys=exclude_keys_global,
-                        per_qid_exclude_key=per_q_excl_one,
+                        exclude_keys=global_excl or None,
+                        per_qid_exclude_keys=per_q_excl or None,
                         workers=workers,
                         source_tag="specgen_v4",
                         se_model_meta=se2_meta,
@@ -422,7 +458,7 @@ def run_live_pass2_v14(
             check_unsealed(artifacts.data_root),
             include_hydro_parts=False,
             v4_clean=True,
-            global_exclude_keys=exclude_keys_global,
+            global_exclude_keys=global_excl or None,
             allow_degraded=True,
             donor_store_dir=check_unsealed(artifacts.specgen_donor_store) if artifacts.specgen_donor_store else None,
             library_structures_path=check_unsealed(artifacts.lib_open_structures) if artifacts.lib_open_structures else None,
@@ -440,8 +476,8 @@ def run_live_pass2_v14(
             fh_df,
             device,
             cfg=ModularNPServeConfig(max_candidates=16, force_fp16=force_fp16),
-            exclude_keys=exclude_keys_global,
-            per_qid_exclude_keys=per_qid_exclude_keys,
+            exclude_keys=global_excl or None,
+            per_qid_exclude_keys=per_q_excl or None,
             filter_outputs_by_exclude=False,  # Mask donors/parts strictly; never delete valid assembled outputs!
             workers=workers,
             source_tag="modular_np_v2",
@@ -495,9 +531,9 @@ def run_live_pass2_v14(
                 check_unsealed(artifacts.lib_open_structures),
                 device,
                 distill_cache_dir=check_unsealed(artifacts.distill_se3_cache) if artifacts.distill_se3_cache else None,
-                exclude_keys_global=exclude_keys_global,
+                exclude_keys_global=global_excl or None,
                 exclude_keys_by_qid={
-                    q: (exclude_mks_by_qid.get(q, set()) | (per_qid_exclude_keys.get(q, set()) if per_qid_exclude_keys else set()))
+                    q: (exclude_mks_by_qid.get(q, set()) | per_q_excl.get(q, set()))
                     for q in gated_qids
                 },
                 top_k=8,
@@ -515,6 +551,8 @@ def run_live_pass2_v14(
             device=device,
             empty_db_qids=empty_db_qids,
             cross_donors_by_qid=cross_donors,
+            donor_exclude_keys_global=global_excl or None,
+            donor_exclude_keys_by_qid=per_q_excl or None,
             key_map=km,
             cfg=GraphCompletionServeConfig(
                 k_per_query=int(artifacts.gc_k_per_query),
@@ -558,56 +596,100 @@ def run_live_pass2_v14(
     )
 
     # 4. Pairwise 100% RAG-free pure-physics scoring (`SpecUni v29 norag + Fwd5-LCE + Fwd6b-LCE + Fwd4.5`)
-    # When `specuni_v29_ckpt` is provided, score gated Pass-1 Stage-A DB/top-1 rows AND Pass-2 novel candidates
-    # with the EXACT same `SpecUni v29 norag` pass so DB and Pass-2 share identical calibration!
+    # Score Stage-A incumbents AND Pass-2 novel candidates TOGETHER on ONE SHARED formula-aware SpecUni slate
+    # per query (real formula_ids, single bag per query -> exact shared context!), and reuse frozen Stage-A
+    # Latent-CE posteriors for `Fwd5`/`Fwd6b` instead of refitting CE on novel candidates!
     slots_for_anc = slots
-    su29_p1_tel: dict | None = None
-    if artifacts.specuni_v29_ckpt is not None and Path(artifacts.specuni_v29_ckpt).is_file() and not slots.is_empty():
+    comb_for_fwd = comb
+    su29_shared_tel: dict | None = None
+    if artifacts.specuni_v29_ckpt is not None and Path(artifacts.specuni_v29_ckpt).is_file():
         g_set = set(int(q) for q in gated_qids)
-        # Keep top-40 Stage-A rows per gated query (covers all top-25 DB + top-1 incumbent writers!)
-        sl_with_sc = slots.with_columns(
-            pl.col("qid").cast(pl.Int64),
-            pl.Series("__b_sc", np.asarray(base_scores, dtype=np.float64)),
+        shared_parts: list[pl.DataFrame] = []
+        g_stagea = pl.DataFrame(schema={"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "formula": pl.String})
+        if not slots.is_empty():
+            sl_with_sc = slots.with_columns(
+                pl.col("qid").cast(pl.Int64),
+                pl.Series("__b_sc", np.asarray(base_scores, dtype=np.float64)),
+                (
+                    pl.col("formula").cast(pl.String).fill_null("")
+                    if "formula" in slots.columns
+                    else pl.lit("", dtype=pl.String).alias("formula")
+                ),
+            )
+            g_stagea = (
+                sl_with_sc.filter(pl.col("qid").is_in(list(g_set)) & pl.col("smiles").is_not_null())
+                .sort(["qid", "__b_sc"], descending=[False, True], nulls_last=True)
+                .group_by("qid", maintain_order=True)
+                .head(40)
+                .select("qid", "ik14", "smiles", "formula")
+                .unique(["qid", "ik14"])
+            )
+            if not g_stagea.is_empty():
+                shared_parts.append(g_stagea.select("qid", "smiles", "formula"))
+        shared_parts.append(
+            comb.select(
+                pl.col("qid").cast(pl.Int64),
+                pl.col("smiles").cast(pl.String),
+                pl.col("formula").cast(pl.String).fill_null(""),
+            )
         )
-        g_stagea = (
-            sl_with_sc.filter(pl.col("qid").is_in(list(g_set)) & pl.col("smiles").is_not_null())
-            .sort(["qid", "__b_sc"], descending=[False, True], nulls_last=True)
-            .group_by("qid", maintain_order=True)
-            .head(40)
-            .select("qid", "ik14", "smiles")
-            .unique(["qid", "ik14"])
+        shared_df = (
+            pl.concat(shared_parts, how="vertical")
+            .filter(pl.col("smiles").is_not_null() & (pl.col("smiles").str.len_bytes() > 0))
+            .unique(["qid", "smiles"], keep="first", maintain_order=True)
+            .sort(["qid", "smiles"])
         )
-        if not g_stagea.is_empty():
-            su_nr_p1, _, su29_p1_tel = score_specuni_norag_smiles_live(
+        if not shared_df.is_empty():
+            su_nr_all, su_fw_all, su29_shared_tel = score_specuni_norag_smiles_live(
                 check_unsealed(artifacts.specuni_v29_ckpt),
-                g_stagea,
+                shared_df,
                 q_to_sp,
                 query_store,
                 device,
                 force_fp16=force_fp16,
             )
-            su_p1_df = g_stagea.select("qid", "ik14").with_columns(pl.Series("su29_norag", su_nr_p1, dtype=pl.Float64))
-            drop_su = ["su29_norag"] if "su29_norag" in slots.columns else []
-            slots_for_anc = (
-                (slots.drop(drop_su) if drop_su else slots)
+            su_map_df = shared_df.select("qid", "smiles").with_columns(
+                pl.Series("su29_norag", su_nr_all, dtype=pl.Float64),
+                pl.Series("su29_fwd", su_fw_all, dtype=pl.Float64),
+            )
+            if not g_stagea.is_empty():
+                su_p1_df = g_stagea.select("qid", "ik14", "smiles").join(
+                    su_map_df.select("qid", "smiles", "su29_norag"),
+                    on=["qid", "smiles"],
+                    how="left",
+                    maintain_order="left",
+                ).select("qid", "ik14", "su29_norag")
+                if slots_su29_out is not None:
+                    slots_su29_out.append(su_p1_df)
+                drop_su = ["su29_norag"] if "su29_norag" in slots.columns else []
+                slots_for_anc = (
+                    (slots.drop(drop_su) if drop_su else slots)
+                    .with_columns(pl.col("qid").cast(pl.Int64))
+                    .join(su_p1_df, on=["qid", "ik14"], how="left", maintain_order="left")
+                )
+            drop_su_c = [c for c in ("su29_norag", "su29_fwd") if c in comb.columns]
+            comb_for_fwd = (
+                (comb.drop(drop_su_c) if drop_su_c else comb)
                 .with_columns(pl.col("qid").cast(pl.Int64))
-                .join(su_p1_df, on=["qid", "ik14"], how="left", maintain_order="left")
+                .join(su_map_df, on=["qid", "smiles"], how="left", maintain_order="left")
             )
 
     scored, phys_tel = score_pass2_pure_physics_live(
-        p2_cands=comb,
+        p2_cands=comb_for_fwd,
         q_to_spectra=q_to_sp,
         spectra_store=query_store,
         fwd5_ckpt=check_unsealed(artifacts.fwd5_ckpt) if artifacts.fwd5_ckpt else None,
         fwd6_ckpt=check_unsealed(artifacts.fwd6_ckpt) if artifacts.fwd6_ckpt else None,
         fwd45_ckpt=check_unsealed(artifacts.fwd45_ckpt) if artifacts.fwd45_ckpt else None,
-        specuni_ckpt=check_unsealed(artifacts.specuni_v29_ckpt) if artifacts.specuni_v29_ckpt else None,
+        specuni_ckpt=None,  # Already scored above on ONE shared incumbent+novel formula-aware slate!
         device=device,
         force_fp16=force_fp16,
         workers=workers,
+        fwd5_ce_posteriors=fwd5_ce_posteriors,
+        fwd6_ce_posteriors=fwd6_ce_posteriors,
     )
-    if su29_p1_tel is not None:
-        phys_tel["su29_norag_pass1_gated"] = su29_p1_tel
+    if su29_shared_tel is not None:
+        phys_tel.setdefault("engines", {})["su29_norag_shared_slate"] = su29_shared_tel
     scored = _attach_fh_gap(scored, fh_df)
     slots_anc2, p2_anc = anchor_pass2_pure_physics(slots_for_anc, scored)
     if not slots_anc2.is_empty():

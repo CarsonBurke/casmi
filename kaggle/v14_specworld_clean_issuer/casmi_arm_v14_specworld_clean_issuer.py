@@ -83,6 +83,13 @@ V7_NEEDED = (
     "engines/treecross/ema_fixed.pt",
     "kaggle/writer/v7_stage2_infer.py",
 )
+V7_FH_WRITER_RELPATH = "engines/writer_v5/best_bf16.pt"
+V7_FH_INDEX_DIR_RELPATH = "formula/index"
+V7_FH_INDEX_FILES = (
+    "formula/index/group_formula.npy",
+    "formula/index/group_mass.npy",
+    "formula/index/meta.json",
+)
 # Checkpoints expected for a v14-specworld-clean-issuer release (verified in commit-stub + live)
 V13_CHECKPOINT_KEYS = (
     "fwd45_relpath",
@@ -92,14 +99,56 @@ V13_CHECKPOINT_KEYS = (
     "tc_v3_relpath",
     "c1_relpath",
 )
+V14_PASS2_GENERATOR_KEYS = (
+    "gc_v2_relpath",
+    "isorefine_v2_relpath",
+    "specgen_v4_relpath",
+    "modular_np_relpath",
+)
 V14_OPTIONAL_CHECKPOINT_KEYS = (
     "gc_v2_relpath",
+    "specuni_v29_relpath",
     "isorefine_v2_relpath",
     "specgen_v4_relpath",
     "modular_np_relpath",
     "specembed_v2_relpath",
     "specembed_v3_relpath",
     "specuni_trunk_relpath",
+)
+V14_CLI_PATH_BINDINGS: tuple[tuple[str, str, bool], ...] = (
+    ("c1_corpus_relpath", "--c1-corpus-dir", True),
+    ("gc_v2_relpath", "--gc-v2-ckpt", False),
+    ("specuni_v29_relpath", "--specuni-v29-ckpt", False),
+    ("distill_se3_cache_relpath", "--distill-se3-cache", True),
+    ("fh_writer_relpath", "--fh-writer-ckpt", False),
+    ("fh_index_relpath", "--fh-index-dir", True),
+    ("isorefine_v2_relpath", "--isorefine-v2-ckpt", False),
+    ("specgen_v4_relpath", "--specgen-v4-ckpt", False),
+    ("specgen_donor_store_relpath", "--specgen-donor-store", True),
+    ("modular_np_relpath", "--modular-np-ckpt", False),
+    ("modular_np_bank_relpath", "--modular-np-bank", True),
+    ("specembed_v2_relpath", "--specembed-v2-ckpt", False),
+    ("specembed_v3_relpath", "--specembed-v3-ckpt", False),
+    ("specembed_v3_cache_relpath", "--specembed-v3-cache", True),
+    ("specuni_trunk_relpath", "--specuni-trunk-ckpt", False),
+    ("lib_open_structures_relpath", "--lib-open-structures", False),
+    ("db_structures_relpath", "--db-structures", False),
+    ("data_root_relpath", "--data-root", True),
+    ("exclude_keys_global_relpath", "--exclude-keys-global", False),
+    ("per_qid_exclude_keys_relpath", "--per-qid-exclude-keys", False),
+)
+DISTILL_CACHE_REQUIRED_FILES = (
+    "meta.json",
+    "polarity_manifest.json",
+    "keys.parquet",
+    "embeddings.npy",
+    "embeddings_pos.npy",
+    "embeddings_neg.npy",
+)
+SPECEMBED_CACHE_REQUIRED_FILES = (
+    "meta.json",
+    "keys.parquet",
+    "embeddings.npy",
 )
 
 SCHEMA = {
@@ -342,6 +391,187 @@ def _resolve_slot_fill_weights_path(
     return found
 
 
+def build_stage_b_artifact_manifest(
+    v8_header: dict,
+    *,
+    v7_manifest: dict[str, dict] | None = None,
+) -> dict[str, object]:
+    """Single source-of-truth checksummed artifact manifest driving preflight, localization, and Stage-B CLI.
+
+    Guarantees that EVERY path verified in preflight is localized into `TREE/input/*` (with SHA-256 check)
+    and passed identically to `run_v8_stage.py`, making it impossible for FormulaHead or any donor store/index
+    to pass preflight and then crash the live rerun due to omitted localization.
+    """
+    any_p2_gen = any(bool(v8_header.get(k)) for k in V14_PASS2_GENERATOR_KEYS)
+    v7_files: list[str] = list(V7_NEEDED)
+    cli_bindings: list[dict[str, object]] = []
+    v8_entries: list[dict[str, object]] = []
+
+    bundle_rel = str(v8_header.get("bundle_relpath") or "model_bundle.json")
+    fwd45_rel = str(v8_header.get("fwd45_relpath") or "fwd45/ema_fixed.pt")
+    v8_entries.append({"role": "bundle_relpath", "relpath": bundle_rel, "is_dir": False, "cli_flag": "--bundle-json", "required_subfiles": ()})
+    v8_entries.append({"role": "fwd45_relpath", "relpath": fwd45_rel, "is_dir": False, "cli_flag": "--fwd45-ckpt", "required_subfiles": ()})
+    cli_bindings.append({"cli_flag": "--bundle-json", "bundle": "v8", "relpath": bundle_rel, "is_dir": False})
+    cli_bindings.append({"cli_flag": "--fwd45-ckpt", "bundle": "v8", "relpath": fwd45_rel, "is_dir": False})
+
+    for hdr_k, cli_flag in (
+        ("fwd5_relpath", "--fwd5-ckpt"),
+        ("fwd6_relpath", "--fwd6-ckpt"),
+        ("e2e_v2_relpath", "--e2e-v2-ckpt"),
+        ("tc_v3_relpath", "--tc-v3-ckpt"),
+        ("c1_relpath", "--c1-ckpt"),
+    ):
+        rel = v8_header.get(hdr_k)
+        if rel:
+            rel_s = str(rel)
+            v8_entries.append({"role": hdr_k, "relpath": rel_s, "is_dir": False, "cli_flag": cli_flag, "required_subfiles": ()})
+            cli_bindings.append({"cli_flag": cli_flag, "bundle": "v8", "relpath": rel_s, "is_dir": False})
+
+    for hdr_k, cli_flag, is_dir in V14_CLI_PATH_BINDINGS:
+        rel = v8_header.get(hdr_k)
+        if not rel:
+            continue
+        rel_s = str(rel)
+        req_sub: tuple[str, ...] = ()
+        if hdr_k == "distill_se3_cache_relpath":
+            req_sub = DISTILL_CACHE_REQUIRED_FILES
+        elif hdr_k == "specembed_v3_cache_relpath":
+            req_sub = SPECEMBED_CACHE_REQUIRED_FILES
+        v8_entries.append({"role": hdr_k, "relpath": rel_s, "is_dir": is_dir, "cli_flag": cli_flag, "required_subfiles": req_sub})
+        cli_bindings.append({"cli_flag": cli_flag, "bundle": "v8", "relpath": rel_s, "is_dir": is_dir})
+
+    # Blind FormulaHead paths when any Pass-2 generator is configured: either in v8-release OR localized from package-v7!
+    if any_p2_gen:
+        if not v8_header.get("fh_writer_relpath"):
+            if V7_FH_WRITER_RELPATH not in v7_files:
+                v7_files.append(V7_FH_WRITER_RELPATH)
+            cli_bindings.append({"cli_flag": "--fh-writer-ckpt", "bundle": "v7", "relpath": V7_FH_WRITER_RELPATH, "is_dir": False})
+        if not v8_header.get("fh_index_relpath"):
+            for f_rel in V7_FH_INDEX_FILES:
+                if f_rel not in v7_files:
+                    v7_files.append(f_rel)
+            if isinstance(v7_manifest, dict):
+                prefix = f"{V7_FH_INDEX_DIR_RELPATH}/"
+                for m_rel in sorted(v7_manifest.keys()):
+                    if m_rel.startswith(prefix) and m_rel not in v7_files:
+                        v7_files.append(m_rel)
+            cli_bindings.append({"cli_flag": "--fh-index-dir", "bundle": "v7", "relpath": V7_FH_INDEX_DIR_RELPATH, "is_dir": True})
+
+    return {
+        "any_p2_gen": any_p2_gen,
+        "v7_files": tuple(v7_files),
+        "v8_entries": v8_entries,
+        "cli_bindings": cli_bindings,
+    }
+
+
+def _verify_v7_manifest_files(
+    v7_root: Path,
+    v7_manifest: dict[str, dict],
+    v7_files: tuple[str, ...],
+    *,
+    full_hash: bool,
+    context: str,
+) -> list[str]:
+    """Verify every required `package-v7` file against `casmi-c3-v7.json` (existence, bytes, SHA-256)."""
+    missing = [rel for rel in v7_files if not (v7_root / rel).is_file()]
+    if missing:
+        raise FileNotFoundError(f"{context}: package-v7 missing required file(s): {missing}")
+    bad: list[str] = []
+    for rel in v7_files:
+        entry = v7_manifest.get(rel)
+        if not isinstance(entry, dict) or "bytes" not in entry or not _is_hex64(entry.get("sha256")):
+            bad.append(f"{rel} (missing bytes/sha256 in {V7_PACKAGE})")
+            continue
+        fp = v7_root / rel
+        obs_sz = fp.stat().st_size
+        exp_sz = int(entry["bytes"])
+        if obs_sz != exp_sz:
+            bad.append(f"{rel} (got {obs_sz}, expected {exp_sz})")
+        elif full_hash or obs_sz <= STUB_SMALL_HASH_MAX_BYTES:
+            with fp.open("rb") as fh:
+                if hashlib.file_digest(fh, "sha256").hexdigest() != str(entry["sha256"]).lower():
+                    bad.append(f"{rel} (sha256 mismatch)")
+    if bad:
+        raise ValueError(f"{context}: package-v7 integrity check failed: {bad[:5]}")
+    return list(v7_files)
+
+
+def _verify_v8_artifact_entries(
+    v8_root: Path,
+    v8_header: dict,
+    manifest: dict[str, object],
+    *,
+    is_v13_bundle: bool,
+    context: str,
+) -> dict[str, int]:
+    """Verify every required v8/v14 artifact entry + companion dependency contract against `v8_root`."""
+    req_ckpt_keys = V13_CHECKPOINT_KEYS if is_v13_bundle else ("fwd45_relpath",)
+    checked_ckpts: dict[str, int] = {}
+    missing_items: list[str] = []
+
+    for k in V13_CHECKPOINT_KEYS:
+        rel = v8_header.get(k)
+        if k == "fwd45_relpath" and not rel:
+            rel = "fwd45/ema_fixed.pt"
+        if not rel:
+            if k in req_ckpt_keys:
+                missing_items.append(f"{k} (unset in {V8_RELEASE})")
+            continue
+        p = v8_root / str(rel)
+        if not p.is_file() or p.stat().st_size <= 0:
+            missing_items.append(f"{k}={rel}")
+        else:
+            checked_ckpts[str(rel)] = p.stat().st_size
+
+    for entry in manifest["v8_entries"]:  # type: ignore[union-attr]
+        role = str(entry["role"])
+        rel = str(entry["relpath"])
+        is_dir = bool(entry["is_dir"])
+        req_sub = tuple(entry.get("required_subfiles", ()))
+        p = v8_root / rel
+        if is_dir:
+            if not p.is_dir():
+                missing_items.append(f"{role}={rel} (missing dir)")
+                continue
+            for sub in req_sub:
+                sp = p / sub
+                if not sp.is_file() or sp.stat().st_size <= 0:
+                    missing_items.append(f"{role}/{sub} (missing required store file)")
+        else:
+            if not p.is_file() or p.stat().st_size <= 0:
+                missing_items.append(f"{role}={rel}")
+            elif role in V14_OPTIONAL_CHECKPOINT_KEYS:
+                checked_ckpts[rel] = p.stat().st_size
+
+    if v8_header.get("distill_se3_cache_relpath"):
+        for dep_k in ("specembed_v3_relpath", "specembed_v3_cache_relpath", "lib_open_structures_relpath"):
+            dep_rel = v8_header.get(dep_k)
+            if not dep_rel or not (v8_root / str(dep_rel)).exists():
+                missing_items.append(f"pass2_dep:{dep_k}={dep_rel}")
+    if v8_header.get("specembed_v3_cache_relpath"):
+        for dep_k in ("specembed_v3_relpath", "lib_open_structures_relpath"):
+            dep_rel = v8_header.get(dep_k)
+            if not dep_rel or not (v8_root / str(dep_rel)).exists():
+                missing_items.append(f"pass2_dep:{dep_k}={dep_rel}")
+    if v8_header.get("isorefine_v2_relpath") or v8_header.get("specgen_v4_relpath"):
+        for dep_k in ("specembed_v2_relpath", "specuni_trunk_relpath", "specgen_donor_store_relpath"):
+            dep_rel = v8_header.get(dep_k)
+            if not dep_rel or not (v8_root / str(dep_rel)).exists():
+                missing_items.append(f"pass2_dep:{dep_k}={dep_rel}")
+    if v8_header.get("modular_np_relpath"):
+        for dep_k in ("modular_np_bank_relpath", "data_root_relpath"):
+            dep_rel = v8_header.get(dep_k)
+            if not dep_rel or not (v8_root / str(dep_rel)).exists():
+                missing_items.append(f"pass2_dep:{dep_k}={dep_rel}")
+
+    if missing_items:
+        raise FileNotFoundError(
+            f"{context}: missing required artifact(s) for release bundle: {missing_items}"
+        )
+    return checked_ckpts
+
+
 def _build_v8_stage_cmd(
     *,
     v8_local: Path,
@@ -353,10 +583,10 @@ def _build_v8_stage_cmd(
     sample: Path,
     v8_work: Path,
     workers: int,
+    artifact_manifest: dict[str, object] | None = None,
 ) -> list[str]:
-    """Build the exact CLI invocation for `scripts/v8_release/run_v8_stage.py` (shared by live & commit-stub)."""
-    bundle_rel = str(v8_header.get("bundle_relpath") or "model_bundle.json")
-    fwd45_rel = str(v8_header.get("fwd45_relpath") or "fwd45/ema_fixed.pt")
+    """Build the exact CLI invocation for `scripts/v8_release/run_v8_stage.py` from ONE shared artifact manifest."""
+    manifest = artifact_manifest if artifact_manifest is not None else build_stage_b_artifact_manifest(v8_header)
     cmd = [
         sys.executable,
         "-B",
@@ -365,9 +595,7 @@ def _build_v8_stage_cmd(
         "--test-dir", str(tree_dir / "data/test"),
         "--corpus-dir", str(tree_dir / "data/corpus"),
         "--package-v7", str(pkg_local),
-        "--bundle-json", str(v8_local / bundle_rel),
         "--slot-fill-weights", str(slot_fill_weights),
-        "--fwd45-ckpt", str(v8_local / fwd45_rel),
         "--sample", str(sample),
         "--work", str(v8_work),
         "--workers", str(workers),
@@ -379,56 +607,15 @@ def _build_v8_stage_cmd(
     ]
     if bool(v8_header.get("no_fwd40", False)):
         cmd.append("--no-fwd40")
-    if v8_header.get("fwd5_relpath"):
-        cmd.extend(["--fwd5-ckpt", str(v8_local / str(v8_header["fwd5_relpath"]))])
     if bool(v8_header.get("fwd5_latent_ce", False)):
         cmd.append("--fwd5-latent-ce")
-    if v8_header.get("fwd6_relpath"):
-        cmd.extend(["--fwd6-ckpt", str(v8_local / str(v8_header["fwd6_relpath"]))])
     if v8_header.get("e2e_v2_relpath"):
-        cmd.extend(
-            [
-                "--e2e-v2-ckpt", str(v8_local / str(v8_header["e2e_v2_relpath"])),
-                "--e2e-v2-tta-mode", str(v8_header.get("e2e_v2_tta_mode") or "fast_v2_step_e3_nan"),
-            ]
-        )
-    if v8_header.get("tc_v3_relpath"):
-        cmd.extend(["--tc-v3-ckpt", str(v8_local / str(v8_header["tc_v3_relpath"]))])
-    if v8_header.get("c1_relpath"):
-        cmd.extend(["--c1-ckpt", str(v8_local / str(v8_header["c1_relpath"]))])
+        cmd.extend(["--e2e-v2-tta-mode", str(v8_header.get("e2e_v2_tta_mode") or "fast_v2_step_e3_nan")])
     if bool(v8_header.get("c1_gate_exact_eligible", False)):
         cmd.append("--c1-gate-exact-eligible")
-    for hdr_k, cli_flag in (
-        ("c1_corpus_relpath", "--c1-corpus-dir"),
-        ("gc_v2_relpath", "--gc-v2-ckpt"),
-        ("specuni_v29_relpath", "--specuni-v29-ckpt"),
-        ("distill_se3_cache_relpath", "--distill-se3-cache"),
-        ("fh_writer_relpath", "--fh-writer-ckpt"),
-        ("fh_index_relpath", "--fh-index-dir"),
-        ("isorefine_v2_relpath", "--isorefine-v2-ckpt"),
-        ("specgen_v4_relpath", "--specgen-v4-ckpt"),
-        ("specgen_donor_store_relpath", "--specgen-donor-store"),
-        ("modular_np_relpath", "--modular-np-ckpt"),
-        ("modular_np_bank_relpath", "--modular-np-bank"),
-        ("specembed_v2_relpath", "--specembed-v2-ckpt"),
-        ("specembed_v3_relpath", "--specembed-v3-ckpt"),
-        ("specembed_v3_cache_relpath", "--specembed-v3-cache"),
-        ("specuni_trunk_relpath", "--specuni-trunk-ckpt"),
-        ("lib_open_structures_relpath", "--lib-open-structures"),
-        ("db_structures_relpath", "--db-structures"),
-        ("data_root_relpath", "--data-root"),
-    ):
-        if v8_header.get(hdr_k):
-            cmd.extend([cli_flag, str(v8_local / str(v8_header[hdr_k]))])
-    # Default blind FormulaHead paths from localized package-v7 when any Pass-2 generator is configured
-    any_p2_gen = any(
-        v8_header.get(k) for k in ("gc_v2_relpath", "isorefine_v2_relpath", "specgen_v4_relpath", "modular_np_relpath")
-    )
-    if any_p2_gen:
-        if not v8_header.get("fh_writer_relpath"):
-            cmd.extend(["--fh-writer-ckpt", str(pkg_local / "engines/writer_v5/best_bf16.pt")])
-        if not v8_header.get("fh_index_relpath"):
-            cmd.extend(["--fh-index-dir", str(pkg_local / "formula/index")])
+    for binding in manifest["cli_bindings"]:  # type: ignore[union-attr]
+        base = v8_local if binding["bundle"] == "v8" else pkg_local
+        cmd.extend([str(binding["cli_flag"]), str(base / str(binding["relpath"]))])
     return cmd
 
 
@@ -630,6 +817,8 @@ def _should_stub_hash_file(rel: str, obs_sz: int, max_hash_bytes: int) -> bool:
             "scripts/v8_release/serve_v8_on_v7fix.py",
         }
         or rel.startswith("configs/")
+        or rel.endswith("/polarity_manifest.json")
+        or rel.endswith("/meta.json")
     )
 
 
@@ -830,30 +1019,18 @@ def run_commit_stub_preflight(
         raise FileNotFoundError(f"commit_stub preflight: required package-v7 ({V7_PACKAGE}) is not attached")
     v7_root = v7_marker.parent
     v7_manifest = json.loads(v7_marker.read_text()).get("files", {})
-    missing_v7 = [rel for rel in V7_NEEDED if not (v7_root / rel).is_file()]
-    if missing_v7:
-        raise FileNotFoundError(f"commit_stub preflight: package-v7 missing required file(s): {missing_v7}")
-    bad_v7: list[str] = []
-    for rel in V7_NEEDED:
-        entry = v7_manifest.get(rel)
-        if not isinstance(entry, dict) or "bytes" not in entry or not _is_hex64(entry.get("sha256")):
-            bad_v7.append(f"{rel} (missing bytes/sha256 in {V7_PACKAGE})")
-            continue
-        fp = v7_root / rel
-        obs_sz = fp.stat().st_size
-        exp_sz = int(entry["bytes"])
-        if obs_sz != exp_sz:
-            bad_v7.append(f"{rel} (got {obs_sz}, expected {exp_sz})")
-        elif obs_sz <= STUB_SMALL_HASH_MAX_BYTES:
-            with fp.open("rb") as fh:
-                if hashlib.file_digest(fh, "sha256").hexdigest() != str(entry["sha256"]).lower():
-                    bad_v7.append(f"{rel} (sha256 mismatch)")
-    if bad_v7:
-        raise ValueError(f"commit_stub preflight: package-v7 integrity check failed: {bad_v7[:5]}")
+    artifact_manifest = build_stage_b_artifact_manifest(v8_header, v7_manifest=v7_manifest)
+    v7_files_verified = _verify_v7_manifest_files(
+        v7_root,
+        v7_manifest,
+        artifact_manifest["v7_files"],  # type: ignore[arg-type]
+        full_hash=False,
+        context="commit_stub preflight",
+    )
     bundles_checked["package-v7"] = True
     bundles_checked["isomers"] = bool(isomers_marker is not None and isomers_marker.is_file())
 
-    # 2. Validate casmi-v8-release.json header, model_bundle.json, slot_fill.json, and all configured checkpoints
+    # 2. Validate casmi-v8-release.json header, model_bundle.json, slot_fill.json, and ALL required v14 artifacts
     if v8_header.get("zero_nist") is not True:
         raise ValueError(f"commit_stub preflight: {V8_RELEASE} zero_nist={v8_header.get('zero_nist')!r} != True")
     if v8_header.get("zero_pc_sids") is not True:
@@ -874,65 +1051,14 @@ def run_commit_stub_preflight(
     # Verify slot_fill.json parses cleanly
     json.loads(sf_w_path.read_text(encoding="utf-8"))
 
-    # Verify all configured checkpoints (and require all 5 when bundle is v13)
-    req_ckpt_keys = V13_CHECKPOINT_KEYS if is_v13_bundle else ("fwd45_relpath",)
-    checked_ckpts: dict[str, int] = {}
-    missing_ckpts: list[str] = []
-    for k in V13_CHECKPOINT_KEYS:
-        rel = v8_header.get(k)
-        if k == "fwd45_relpath" and not rel:
-            rel = "fwd45/ema_fixed.pt"
-        if not rel:
-            if k in req_ckpt_keys:
-                missing_ckpts.append(f"{k} (unset in {V8_RELEASE})")
-            continue
-        p = raw_v8 / str(rel)
-        if not p.is_file() or p.stat().st_size <= 0:
-            missing_ckpts.append(f"{k}={rel}")
-        else:
-            checked_ckpts[str(rel)] = p.stat().st_size
-    # Verify all configured optional v14 Pass-2 checkpoints & companion dependency contract fail-fast!
-    for k in V14_OPTIONAL_CHECKPOINT_KEYS:
-        rel = v8_header.get(k)
-        if not rel:
-            continue
-        p = raw_v8 / str(rel)
-        if not p.is_file() or p.stat().st_size <= 0:
-            missing_ckpts.append(f"{k}={rel}")
-        else:
-            checked_ckpts[str(rel)] = p.stat().st_size
-    any_p2_gen = any(
-        v8_header.get(k) for k in ("gc_v2_relpath", "isorefine_v2_relpath", "specgen_v4_relpath", "modular_np_relpath")
+    # Verify ALL required v8/v14 checkpoints, donor stores, caches, and manifests from the single artifact manifest
+    checked_ckpts = _verify_v8_artifact_entries(
+        raw_v8,
+        v8_header,
+        artifact_manifest,
+        is_v13_bundle=is_v13_bundle,
+        context="commit_stub preflight",
     )
-    if any_p2_gen:
-        fh_w_p = (
-            raw_v8 / str(v8_header["fh_writer_relpath"])
-            if v8_header.get("fh_writer_relpath")
-            else v7_root / "engines/writer_v5/best_bf16.pt"
-        )
-        fh_i_p = (
-            raw_v8 / str(v8_header["fh_index_relpath"])
-            if v8_header.get("fh_index_relpath")
-            else v7_root / "formula/index"
-        )
-        if not fh_w_p.is_file():
-            missing_ckpts.append(f"fh_writer_ckpt={fh_w_p}")
-        if not fh_i_p.is_dir():
-            missing_ckpts.append(f"fh_index_dir={fh_i_p}")
-    if v8_header.get("isorefine_v2_relpath") or v8_header.get("specgen_v4_relpath"):
-        for dep_k in ("specembed_v2_relpath", "specuni_trunk_relpath", "specgen_donor_store_relpath"):
-            dep_rel = v8_header.get(dep_k)
-            if not dep_rel or not (raw_v8 / str(dep_rel)).exists():
-                missing_ckpts.append(f"pass2_dep:{dep_k}={dep_rel}")
-    if v8_header.get("modular_np_relpath"):
-        for dep_k in ("modular_np_bank_relpath", "data_root_relpath"):
-            dep_rel = v8_header.get(dep_k)
-            if not dep_rel or not (raw_v8 / str(dep_rel)).exists():
-                missing_ckpts.append(f"pass2_dep:{dep_k}={dep_rel}")
-    if missing_ckpts:
-        raise FileNotFoundError(
-            f"commit_stub preflight: missing required checkpoint(s) for release bundle: {missing_ckpts}"
-        )
 
     # 3. Verify exact membership, byte sizes, and control/entrypoint SHA-256s in casmi-release.json
     v8_manifest_files = _stat_verify_manifest(raw_v8, "v8-release")
@@ -940,7 +1066,7 @@ def run_commit_stub_preflight(
     stamp(
         f"commit_stub preflight: verified manifests "
         f"(v8-release={v8_manifest_files}, writer={writer_manifest_files}, runtime={runtime_manifest_files} files, "
-        f"ckpts={len(checked_ckpts)})"
+        f"v7_files={len(v7_files_verified)}, ckpts={len(checked_ckpts)})"
     )
 
     # 4. Syntax-compile staged serving scripts & validate exact launcher argv via real parse-only argparse
@@ -963,6 +1089,7 @@ def run_commit_stub_preflight(
         sample=raw_sample,
         v8_work=TREE / "v8",
         workers=4,
+        artifact_manifest=artifact_manifest,
     )
     checked_cli_flags = _verify_stage_cli_compat(planned_cmd, run_stage_src)
     stamp(
@@ -1026,6 +1153,7 @@ def run_commit_stub_preflight(
         "submission_rows": len(sub_ids),
         "submission_bytes": sub_out.stat().st_size,
         "bundles_checked": bundles_checked,
+        "v7_files_verified": v7_files_verified,
         "checkpoints_verified": checked_ckpts,
         "slot_fill_weights": str(sf_w_path),
         "cli_flags_verified": checked_cli_flags,
@@ -1395,34 +1523,72 @@ def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Pat
     index.symlink_to(reference.resolve(), target_is_directory=True)
 
 
-def localize_v8_assets(v7_root: Path, v8_root: Path) -> tuple[Path, Path]:
-    """Copy minimal ~254 MB package-v7 checkpoints (SHA-256 verified) + ~296 MB v13 delta."""
+def localize_v8_assets(
+    v7_root: Path,
+    v8_root: Path,
+    *,
+    v8_header: dict | None = None,
+    artifact_manifest: dict[str, object] | None = None,
+) -> tuple[Path, Path]:
+    """Copy & SHA-256-verify EVERY artifact from the single Stage-B manifest (package-v7 + v14 release)."""
     t0 = time.monotonic()
     moved = 0
     v7_files_manifest = json.loads((v7_root / V7_PACKAGE).read_text()).get("files", {})
+    hdr = v8_header if v8_header is not None else json.loads((v8_root / V8_RELEASE).read_text())
+    manifest = (
+        artifact_manifest
+        if artifact_manifest is not None
+        else build_stage_b_artifact_manifest(hdr, v7_manifest=v7_files_manifest)
+    )
     pkg_local = TREE / "input/package-v7"
+    shutil.rmtree(pkg_local, ignore_errors=True)
     pkg_local.mkdir(parents=True, exist_ok=True)
-    for rel in V7_NEEDED:
-        src = v7_root / rel
+    for rel in manifest["v7_files"]:  # type: ignore[union-attr]
+        src = v7_root / str(rel)
         if not src.is_file():
             raise FileNotFoundError(f"Missing required package-v7 file: {src}")
-        dst = pkg_local / rel
+        dst = pkg_local / str(rel)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
-        if rel in v7_files_manifest:
-            expected = v7_files_manifest[rel]
-            with dst.open("rb") as fh:
-                obs_sha = hashlib.file_digest(fh, "sha256").hexdigest()
-            if dst.stat().st_size != int(expected["bytes"]) or obs_sha != str(expected["sha256"]).lower():
-                raise ValueError(f"package-v7 SHA256 mismatch after localize for {rel}")
+        entry = v7_files_manifest.get(str(rel))
+        if not isinstance(entry, dict) or "bytes" not in entry or not _is_hex64(entry.get("sha256")):
+            raise ValueError(f"package-v7 manifest missing bytes/sha256 for required file {rel}")
+        with dst.open("rb") as fh:
+            obs_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+        if dst.stat().st_size != int(entry["bytes"]) or obs_sha != str(entry["sha256"]).lower():
+            raise ValueError(f"package-v7 SHA256 mismatch after localize for {rel}")
         moved += dst.stat().st_size
 
     v8_local = TREE / "input/v8-release"
     shutil.rmtree(v8_local, ignore_errors=True)
     shutil.copytree(v8_root, v8_local)
+    # Re-verify every required v8/v14 artifact entry exists after localization
+    bundle_rel = str(hdr.get("bundle_relpath") or "model_bundle.json")
+    bundle_raw = json.loads((v8_local / bundle_rel).read_text(encoding="utf-8"))
+    eng_cols = list((bundle_raw.get("pure_physics") or {}).get("engine_cols") or [])
+    is_v13_bundle = "fwd_v13_family" in eng_cols or "e2e_v2_score" in eng_cols or "tc_v3_norag" in eng_cols
+    _verify_v8_artifact_entries(
+        v8_local,
+        hdr,
+        manifest,
+        is_v13_bundle=is_v13_bundle,
+        context="localize_v8_assets",
+    )
+    # Assert every CLI path binding resolves cleanly on the localized filesystem
+    for binding in manifest["cli_bindings"]:  # type: ignore[union-attr]
+        base = v8_local if binding["bundle"] == "v8" else pkg_local
+        target = base / str(binding["relpath"])
+        ok = target.is_dir() if binding["is_dir"] else target.is_file()
+        if not ok:
+            raise FileNotFoundError(
+                f"localize_v8_assets: localized CLI binding {binding['cli_flag']} missing at {target}"
+            )
     moved += sum(f.stat().st_size for f in v8_local.rglob("*") if f.is_file())
     dt = max(time.monotonic() - t0, 1e-3)
-    stamp(f"v13-v8contract assets localized & verified: {moved / 1e6:.1f} MB in {dt:.1f} s ({moved / dt / 1e6:.0f} MB/s)")
+    stamp(
+        f"v14-specworld-clean-issuer assets localized & verified "
+        f"({len(manifest['v7_files'])} v7 files): {moved / 1e6:.1f} MB in {dt:.1f} s ({moved / dt / 1e6:.0f} MB/s)"
+    )
     return pkg_local, v8_local
 
 
@@ -1458,16 +1624,21 @@ def validate_and_publish_stage_b(
     ledger: Path,
     rerun: bool,
     expected_rows: int | None = None,
+    expected_bundle_version: str | None = None,
+    expected_bundle_sha256: str | None = None,
+    expect_pass2: bool = True,
 ) -> dict:
-    """FAIL-CLOSED Stage-B receipt validation + atomic publication.
+    """FAIL-CLOSED v14 Stage-B receipt validation + atomic publication.
 
     Requires:
       1. `v8_stage_receipt.json` exists and parses cleanly;
-      2. `receipt.nan_scores == 0` and `submission.duplicate_metric_keys == 0`;
-      3. Per-query Stage-B coverage: `receipt.queries >= slot_fill_queries > 0`, exact row count
-         when `expected_rows` is supplied, and `const_cco_rows <= max(0, rows - receipt.queries)`
-         (plus explicit accounting: no more than 5% or unreadable-only `CCO` fallback rows);
-      4. `out/submission.csv` exists and matches exact SHA-256 & byte size in `v8_stage_receipt.json`.
+      2. Exact v14 bundle identity & SHA-256 digest pin (rejects legacy v13 receipts!);
+      3. Explicit `displacement_audit` with `policy_enabled=True` + full required audit sections
+         AND explicit `pass2_v14` telemetry (when `expect_pass2=True`);
+      4. `receipt.nan_scores == 0` and `submission.duplicate_metric_keys == 0`;
+      5. Full active-query coverage: `receipt.queries >= active_queries > 0`, `displacement_audit.n_queries >= active_queries`,
+         exact row count when `expected_rows` is supplied, and explicit `const_cco_rows` accounting;
+      6. `out/submission.csv` exists and matches exact SHA-256 & byte size in `v8_stage_receipt.json`.
     Raises on ANY defect without publishing `out`.
     """
     stage_rec_p = v8_work / "v8_stage_receipt.json"
@@ -1476,6 +1647,28 @@ def validate_and_publish_stage_b(
     stage_rec = json.loads(stage_rec_p.read_text(encoding="utf-8"))
     rec_inner = stage_rec.get("receipt") or {}
     sub_info = stage_rec.get("submission") or {}
+
+    # 1. Pin exact v14 bundle identity & SHA-256 digest (rejects synthetic/legacy v13 receipts!)
+    rec_bundle_ver = str(stage_rec.get("bundle_version") or rec_inner.get("bundle_version") or "").strip()
+    if not rec_bundle_ver or not rec_bundle_ver.startswith("v14"):
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: expected v14 bundle_version, got {rec_bundle_ver!r} (rejecting non-v14/legacy receipt)"
+        )
+    if expected_bundle_version is not None and rec_bundle_ver != str(expected_bundle_version):
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: bundle_version={rec_bundle_ver!r} != expected {expected_bundle_version!r}"
+        )
+    rec_bundle_sha = str(stage_rec.get("bundle_sha256") or rec_inner.get("bundle_sha256") or "").strip().lower()
+    if not _is_hex64(rec_bundle_sha):
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: receipt missing valid bundle_sha256 digest (got {rec_bundle_sha!r})"
+        )
+    if expected_bundle_sha256 is not None and rec_bundle_sha != str(expected_bundle_sha256).strip().lower():
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: bundle_sha256={rec_bundle_sha[:12]} != expected {str(expected_bundle_sha256)[:12]}"
+        )
+
+    # 2. Numeric & key integrity checks
     nan_scores = rec_inner.get("nan_scores")
     if nan_scores != 0:
         raise RuntimeError(f"FAIL-CLOSED Stage-B: expected nan_scores == 0, got {nan_scores!r}")
@@ -1489,14 +1682,57 @@ def validate_and_publish_stage_b(
         raise RuntimeError(
             f"FAIL-CLOSED Stage-B: submission rows={sub_rows} != expected sample rows={expected_rows}"
         )
+
+    # 3. Full active-query coverage
     issued_q = int(rec_inner.get("queries", -1))
     slot_q = stage_rec.get("slot_fill_queries")
+    active_q_raw = stage_rec.get("active_queries", rec_inner.get("active_queries"))
+    if active_q_raw is None:
+        raise RuntimeError("FAIL-CLOSED Stage-B: receipt missing required active_queries accounting")
+    active_q = int(active_q_raw)
+    if active_q <= 0:
+        raise RuntimeError(f"FAIL-CLOSED Stage-B: expected active_queries > 0, got {active_q!r}")
     if issued_q <= 0:
         raise RuntimeError(f"FAIL-CLOSED Stage-B: expected issued queries > 0, got {issued_q!r}")
+    if issued_q < active_q:
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: incomplete active-query coverage issued_queries={issued_q} < active_queries={active_q}"
+        )
     if slot_q is not None and issued_q < int(slot_q):
         raise RuntimeError(
             f"FAIL-CLOSED Stage-B: incomplete Stage-B coverage issued_queries={issued_q} < slot_fill_queries={slot_q}"
         )
+
+    # 4. Require explicit v14 displacement_audit + pass2_v14 telemetry
+    disp = rec_inner.get("displacement_audit")
+    if not isinstance(disp, dict) or disp.get("policy_enabled") is not True:
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: receipt missing enabled v14 displacement_audit (got {disp!r})"
+        )
+    for req_audit_k in ("mean_at_25", "rank1_rates", "old_writer_retention"):
+        if not isinstance(disp.get(req_audit_k), dict):
+            raise RuntimeError(f"FAIL-CLOSED Stage-B: displacement_audit missing required section {req_audit_k!r}")
+    disp_n_q = int(disp.get("n_queries", -1))
+    if disp_n_q < active_q:
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: displacement_audit.n_queries={disp_n_q} < active_queries={active_q}"
+        )
+
+    p2_tel = rec_inner.get("pass2_v14")
+    if expect_pass2:
+        if not isinstance(p2_tel, dict) or not p2_tel:
+            raise RuntimeError("FAIL-CLOSED Stage-B: receipt missing required pass2_v14 telemetry")
+        if "gate" not in p2_tel and "source" not in p2_tel:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: pass2_v14 telemetry missing 'gate' or 'source' summary: {sorted(p2_tel)}"
+            )
+        if isinstance(p2_tel.get("gate"), dict):
+            gate_total = int(p2_tel["gate"].get("n_total", -1))
+            if gate_total < active_q:
+                raise RuntimeError(
+                    f"FAIL-CLOSED Stage-B: pass2_v14.gate.n_total={gate_total} < active_queries={active_q}"
+                )
+
     unaccounted_missing = max(0, sub_rows - issued_q)
     const_cco = sub_info.get("const_cco_rows")
     if const_cco is None:
@@ -1523,7 +1759,10 @@ def validate_and_publish_stage_b(
         "v14_specworld_clean_issuer",
         wall_s=stage_rec.get("wall_s"),
         devices=stage_rec.get("devices"),
+        bundle_version=rec_bundle_ver,
+        bundle_sha256=rec_bundle_sha,
         issued_queries=issued_q,
+        active_queries=active_q,
         const_cco_rows=int(const_cco),
     )
     if not rerun:
@@ -1575,12 +1814,24 @@ def run_v8_release_stage(
         )
     )
 
-    pkg_local, v8_local = localize_v8_assets(v7_root, v8_root)
+    v7_files_manifest = json.loads(v7_marker.read_text()).get("files", {})
+    artifact_manifest = build_stage_b_artifact_manifest(v8_header, v7_manifest=v7_files_manifest)
+    pkg_local, v8_local = localize_v8_assets(
+        v7_root, v8_root, v8_header=v8_header, artifact_manifest=artifact_manifest
+    )
     v8_work = TREE / "v8"
     v8_src = v8_local / "src"
     budget_s = LIMIT_S - 20 * 60 - (time.monotonic() - START)
     if budget_s < 600:
         raise TimeoutError(f"FAIL-CLOSED Stage-B: insufficient time budget ({budget_s:.0f}s left)")
+
+    bundle_rel = str(v8_header.get("bundle_relpath") or "model_bundle.json")
+    bundle_local_p = v8_local / bundle_rel
+    bundle_local_bytes = bundle_local_p.read_bytes()
+    expected_bundle_sha = hashlib.sha256(bundle_local_bytes).hexdigest()
+    bundle_local_obj = json.loads(bundle_local_bytes.decode("utf-8"))
+    expected_bundle_ver = str(bundle_local_obj.get("version") or v8_header.get("bundle_version") or "")
+    expect_pass2 = bool((bundle_local_obj.get("displacement_policy") or {}).get("pass2_enabled", True))
 
     sf_w_path = _resolve_slot_fill_weights_path(v8_header, v8_local, writer_root=writer)
     cmd = _build_v8_stage_cmd(
@@ -1593,6 +1844,7 @@ def run_v8_release_stage(
         sample=sample,
         v8_work=v8_work,
         workers=workers,
+        artifact_manifest=artifact_manifest,
     )
     env = {
         **os.environ,
@@ -1623,6 +1875,9 @@ def run_v8_release_stage(
         ledger=ledger,
         rerun=rerun,
         expected_rows=len(_read_csv_header_and_ids(sample)[1]),
+        expected_bundle_version=expected_bundle_ver,
+        expected_bundle_sha256=expected_bundle_sha,
+        expect_pass2=expect_pass2,
     )
 
 

@@ -16,6 +16,7 @@ import gc
 import tempfile
 import time
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,131 @@ import torch
 from casmi.spectra import SpectrumStore
 from casmi.specworld.data import check_unsealed
 from casmi.v8_unify.serve_engines import score_forward_tta_live, score_forward_v5_tta_live
+
+
+def save_ce_posteriors(path: Path, posteriors: Mapping[int, np.ndarray]) -> Path:
+    """Persist per-query Stage-A Latent-CE scan posteriors `{qid: (S_q, 1+G)}` as an uncompressed `.npz`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    arrays = {str(int(q)): np.asarray(v, dtype=np.float64) for q, v in sorted(posteriors.items())}
+    np.savez(path, **arrays)
+    return path
+
+
+def load_ce_posteriors(path: Path) -> dict[int, np.ndarray]:
+    """Load per-query Stage-A Latent-CE scan posteriors saved by `save_ce_posteriors`."""
+    if not path.is_file():
+        return {}
+    out: dict[int, np.ndarray] = {}
+    with np.load(path, allow_pickle=False) as z:
+        for k in z.files:
+            out[int(k)] = np.asarray(z[k], dtype=np.float64)
+    return out
+
+
+def merge_ce_posteriors(paths: Sequence[Path]) -> dict[int, np.ndarray]:
+    """Merge disjoint per-shard Stage-A Latent-CE posterior `.npz` files."""
+    merged: dict[int, np.ndarray] = {}
+    for p in paths:
+        if p.is_file():
+            merged.update(load_ce_posteriors(p))
+    return merged
+
+
+def _resolve_canonical_formulas_for_smiles(
+    smiles_list: Sequence[str],
+    formula_hints: Sequence[str | None] | None = None,
+) -> list[str]:
+    """Resolve exact molecular formula string per row, computing once per unique SMILES when missing."""
+    from rdkit import Chem, RDLogger
+    from rdkit.Chem import rdMolDescriptors
+
+    RDLogger.DisableLog("rdApp.*")
+    hints = list(formula_hints) if formula_hints is not None else [None] * len(smiles_list)
+    smi_cache: dict[str, str] = {}
+    out: list[str] = []
+    for smi, hint in zip(smiles_list, hints, strict=True):
+        h_str = str(hint).strip() if hint is not None else ""
+        if h_str:
+            out.append(h_str)
+            continue
+        if smi in smi_cache:
+            out.append(smi_cache[smi])
+            continue
+        f_calc = ""
+        if smi:
+            mol = Chem.MolFromSmiles(smi)
+            if mol is not None:
+                try:
+                    f_calc = str(rdMolDescriptors.CalcMolFormula(mol))
+                except Exception:
+                    f_calc = ""
+        smi_cache[smi] = f_calc
+        out.append(f_calc)
+    return out
+
+
+def build_specuni_norag_formula_aware_bags(
+    cands_df: pl.DataFrame,
+    q_to_spectra: Mapping[int, list[int]],
+    smi_to_row: Mapping[str, int],
+    *,
+    kept_mask: np.ndarray | None = None,
+    s_max: int = 12,
+) -> list[dict[str, Any]]:
+    """Build ONE shared formula-aware SpecUni bag per query (incumbents + novels together).
+
+    - NEVER splits a query's candidates across disconnected chunks (SpecUni's `chunk_k` handles internal VRAM tiling).
+    - Assigns a real integer `formula_id` per distinct molecular formula within each query (NEVER collapses all to `0`).
+    """
+    if cands_df.is_empty():
+        return []
+    q_arr = cands_df["qid"].cast(pl.Int64).to_list()
+    sm_list = [str(s or "") for s in cands_df["smiles"].cast(pl.String).to_list()]
+    f_hints = cands_df["formula"].cast(pl.String).to_list() if "formula" in cands_df.columns else None
+    formulas = _resolve_canonical_formulas_for_smiles(sm_list, f_hints)
+
+    q_items: dict[int, list[tuple[str, str]]] = defaultdict(list)
+    q_seen: dict[int, set[str]] = defaultdict(set)
+    for qi, sm, fm in zip(q_arr, sm_list, formulas, strict=True):
+        if sm and sm in smi_to_row and sm not in q_seen[qi]:
+            q_seen[qi].add(sm)
+            q_items[qi].append((sm, fm))
+
+    bags: list[dict[str, Any]] = []
+    for qi, items in sorted(q_items.items()):
+        raw_scans = q_to_spectra.get(int(qi), [])[:s_max]
+        if kept_mask is not None:
+            scans = [int(s) for s in raw_scans if 0 <= int(s) < len(kept_mask) and bool(kept_mask[int(s)])]
+        else:
+            scans = [int(s) for s in raw_scans if int(s) >= 0]
+        if not scans or not items:
+            continue
+        # Deterministic per-query formula vocabulary: distinct formulas strictly get distinct formula_ids!
+        uniq_forms = sorted({fm for _, fm in items if fm})
+        f_to_id = {fm: idx for idx, fm in enumerate(uniq_forms)}
+        next_unknown_id = len(f_to_id)
+        sub_smis: list[str] = []
+        sub_rows: list[int] = []
+        sub_fids: list[int] = []
+        for sm, fm in items:
+            sub_smis.append(sm)
+            sub_rows.append(int(smi_to_row[sm]))
+            if fm:
+                sub_fids.append(f_to_id[fm])
+            else:
+                sub_fids.append(next_unknown_id)
+                next_unknown_id += 1
+        bags.append(
+            {
+                "qid": int(qi),
+                "smiles": sub_smis,
+                "rows": sub_rows,
+                "formula_ids": sub_fids,
+                "spectra": scans,
+                "is_true": [False] * len(sub_rows),
+            }
+        )
+    return bags
 
 DEFAULT_PASS2_PHYSICS_ENGINES: tuple[tuple[str, float, float], ...] = (
     # (column_name, weight, sd_floor_from_w1_db_median)
@@ -261,38 +387,29 @@ def score_specuni_norag_smiles_live(
         adduct_map = _build_adduct_map(spectra, specuni.cfg.adducts)
         packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=specuni.cfg.p_max)
 
-        chunks: list[dict[str, Any]] = []
-        for qi, smis in sorted(q_to_smis.items()):
-            scans = [
-                int(s)
-                for s in q_to_spectra.get(int(qi), [])[:s_max]
-                if 0 <= int(s) < len(spectra.kept) and spectra.kept[int(s)]
-            ]
-            if not scans:
-                continue
-            valid_smis = [s for s in smis if s in smi_to_row]
-            for c0 in range(0, len(valid_smis), chunk_k):
-                sub = valid_smis[c0 : c0 + chunk_k]
-                rows = [smi_to_row[s] for s in sub]
-                chunks.append(
-                    {
-                        "qid": int(qi),
-                        "smiles": sub,
-                        "rows": rows,
-                        "formula_ids": [0] * len(rows),
-                        "spectra": scans,
-                        "is_true": [False] * len(rows),
-                    }
-                )
+        chunks = build_specuni_norag_formula_aware_bags(
+            cands_df,
+            q_to_spectra,
+            smi_to_row,
+            kept_mask=spectra.kept,
+            s_max=s_max,
+        )
 
-        # Sort chunks by candidate length for minimal padding waste
+        # Sort bags by candidate length for minimal padding waste (preserving 1 shared bag per query!)
         chunks.sort(key=lambda ch: len(ch["rows"]))
         amp_dtype = torch.float16 if force_fp16 else torch.bfloat16
         use_amp = device.type == "cuda"
         sc_map: dict[tuple[int, str], tuple[float, float]] = {}
 
-        for i0 in range(0, len(chunks), batch_queries):
-            ch = chunks[i0 : i0 + batch_queries]
+        i0 = 0
+        while i0 < len(chunks):
+            # Keep peak T4 VRAM bounded when a shared incumbent+novel bag has >64 candidates
+            cur_bs = 1 if len(chunks[i0]["rows"]) > 64 else max(1, int(batch_queries))
+            ch = chunks[i0 : i0 + cur_bs]
+            if cur_bs > 1 and max(len(x["rows"]) for x in ch) > 64:
+                ch = [chunks[i0]]
+                cur_bs = 1
+            i0 += len(ch)
             c_max = max(len(x["rows"]) for x in ch)
             raw_cpu, shape, meta_cpu = packer.pack(ch, c_max=c_max, s_max=s_max, hits=4, perm_b=0, pin=False)
             raw = _move_to_dev(raw_cpu, device)
@@ -331,6 +448,7 @@ def score_specuni_norag_smiles_live(
         nan_cnt = int(np.isnan(su_nr).sum())
         return su_nr, su_fw, {
             "rows": n_rows,
+            "n_bags": len(chunks),
             "unique_smiles": len(all_smiles),
             "wall_s": round(time.monotonic() - t0, 2),
             "peak_vram_gib": round(peak_vram, 3),
@@ -354,9 +472,11 @@ def score_pass2_pure_physics_live(
     force_fp16: bool = True,
     workers: int = 4,
     pair_budget: int = 256_000,
+    fwd5_ce_posteriors: Mapping[int, np.ndarray] | None = None,
+    fwd6_ce_posteriors: Mapping[int, np.ndarray] | None = None,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
     """Score candidates (`qid, ik14, smiles, formula, ...`) with 100% RAG-free pairwise pure-physics:
-    optional `SpecUni v29 norag` + `Fwd5-LCE` + `Fwd6b-LCE` + `Fwd4.5`."""
+    optional `SpecUni v29 norag` + `Fwd5-LCE` + `Fwd6b-LCE` + `Fwd4.5`, reusing Stage-A Latent-CE posteriors."""
     t0 = time.monotonic()
     if p2_cands.is_empty():
         return p2_cands, {"rows": 0, "wall_s": 0.0, "peak_vram_gib": 0.0}
@@ -368,7 +488,7 @@ def score_pass2_pure_physics_live(
     peak_vram = 0.0
     sc_df = slate_cands.select("qid", "ik14")
 
-    # 0. Optional SpecUni v29 norag (100% RAG-free pairwise!)
+    # 0. Optional SpecUni v29 norag (100% RAG-free; note serve_pass2_v14 scores incumbents+novels on ONE shared slate)
     if specuni_ckpt is not None and Path(specuni_ckpt).is_file():
         su_nr, su_fw, rep_su = score_specuni_norag_smiles_live(
             check_unsealed(specuni_ckpt),
@@ -388,7 +508,7 @@ def score_pass2_pure_physics_live(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    # 1. Optional Forward-v5-LCE
+    # 1. Optional Forward-v5-LCE (reusing Stage-A per-scan Latent-CE posteriors!)
     if fwd5_ckpt is not None and Path(fwd5_ckpt).is_file():
         lce5, st5, _, rep5 = score_forward_v5_tta_live(
             check_unsealed(fwd5_ckpt),
@@ -400,7 +520,11 @@ def score_pass2_pure_physics_live(
             workers,
             with_ppm_tta=False,
             with_latent_ce=True,
+            ce_posteriors_in=fwd5_ce_posteriors,
             pair_budget=pair_budget,
+        )
+        rep5["reused_stagea_ce_posteriors"] = int(
+            sum(1 for q in slate_cands["qid"].unique().to_list() if fwd5_ce_posteriors and int(q) in fwd5_ce_posteriors)
         )
         tel["engines"]["fwd5_lce"] = rep5
         peak_vram = max(peak_vram, float(rep5.get("peak_vram_gib", 0.0)))
@@ -412,7 +536,7 @@ def score_pass2_pure_physics_live(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    # 2. Forward-v6b-LCE
+    # 2. Forward-v6b-LCE (reusing Stage-A per-scan Latent-CE posteriors!)
     if fwd6_ckpt is not None and Path(fwd6_ckpt).is_file():
         lce6, st6, _, rep6 = score_forward_v5_tta_live(
             check_unsealed(fwd6_ckpt),
@@ -424,7 +548,11 @@ def score_pass2_pure_physics_live(
             workers,
             with_ppm_tta=False,
             with_latent_ce=True,
+            ce_posteriors_in=fwd6_ce_posteriors,
             pair_budget=pair_budget,
+        )
+        rep6["reused_stagea_ce_posteriors"] = int(
+            sum(1 for q in slate_cands["qid"].unique().to_list() if fwd6_ce_posteriors and int(q) in fwd6_ce_posteriors)
         )
         tel["engines"]["fwd6_lce"] = rep6
         peak_vram = max(peak_vram, float(rep6.get("peak_vram_gib", 0.0)))
