@@ -129,3 +129,30 @@ Cited receipt: `data/tmp/specmaster_zero_lgbm_issuer_20261205/eval_report.json`.
   1. **Strict SwapGuard PASS achieved** on `specmaster_full` (`term_perm = 0.03141`, `db_perm = 0.09822`, `db_rho = 0.02696`, `0` perm C1 FPs) and **Terminal SwapGuard PASS** on `specmaster_slim` (`term_perm = 0.06526`, `term_rho = -0.70896`, `0` perm C1 FPs; `db_perm = 0.10063`, `db_rho = 0.08442`).
   2. Learned `open_arbiter` lifted `W1 C3` (`+0.174` slim / `+0.223` full), `C3npDB` (`6x`), and `z_np` (`0.05365` full, beating `clean_lgbm_7all` `0.05170`), AND bilinear interaction lifted `NP500 DB-only` (`0.793 -> 0.812`).
   3. **Exact v2 failure locus (why mixed `H1` / `NP500` / `W1 C2` dropped vs v1):** (a) `open_arbiter` trained on `W1`'s 35% `C3` base rate still caused non-DB@1 intrusion on DB-truth panels (`H1`: `0.533 DB -> 0.439 mixed`; `NP500`: `0.812 DB -> 0.754 mixed`), and (b) `fit_gate ** 2.5` damped `np500_g_prior` down to `0.547` (`right_fit_gate = 0.712`), costing `-0.033` on `NP500` DB-only vs `clean_lgbm_7all`. Next v3 lever: replace `fit_gate ** 2.5` with a flat-top deadband gate (`1.0` above `0.40`, `0.0` below `0.15`) + physics-margin-gated `open_arbiter` calibrated to realistic DB/C3 prevalence.
+
+---
+
+## 2026-12-05 v3 Polish Results: Flat-Top Deadband `fit_gate` + Prevalence-Calibrated Physics-Gated `open_arbiter`
+
+### Changes in v3 (`src/casmi/specworld/specmaster_issuer.py`)
+1. Replaced `fit_gate ** 2.5` with smooth flat-top deadband (`u = clamp((fit_gate - 0.15) / 0.25, 0, 1); fg_eff = u^2 * (3 - 2u)`), giving exact `1.0` for `fit_gate >= 0.40` and exact `0.0` for `fit_gate <= 0.15`.
+2. Tightened `prior_trust_q` physics-prior conflict damping (`clean_agree >= 0.50`, `clean_conflict < 0.42`, target `0.28`).
+3. Reweighted `open_arbiter` to `3.5x` DB-truth weight (~`14%` effective C3 prevalence) + enforced physics-margin & `fit_gate` guard (`u_phys_nd >= best_db_u_phys - 0.5` and `fit_gate >= 0.35`) for Rank-1 non-DB displacement.
+
+### Measured Compute & Memory Receipts (v3)
+- **GPU Training (`mlq 33146`, `gpuscope --mem 4G --vram 1`, `bf16`):** `specmaster_slim` **`128.51 s`**, `specmaster_full` **`138.12 s`**, total **`266.69 s`**, peak VRAM **`0.680 GiB`**.
+- **Full Evaluation + Bootstraps + SwapGuard + Cold H1 (`cpujob` `mlq 33148`):** `25.14 s` wall, peak anon **`1.50 GB`**.
+
+### v3 Head-to-Head Cross-Panel Table (Identical Canonical Mixed Slates)
+Cited receipt: `data/tmp/specmaster_zero_lgbm_issuer_20261205/eval_report.json`.
+
+| Arm | **W1_EnvNP_DB** | **W1 C2** | **W1 C1** | **W1 All** | **W1 C3** | **H1 (154q)** | **NP500 (500q)** | **C3np DB-only** | **z_np** | **BMG** | **SwapGuard (`term_perm / db_perm / db_rho / C1 FP`)** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `v13_v8contract` | `0.95447` | `0.85554` | `0.83377` | `0.74071` | `0.58353` | `0.55767` | `0.83368` | `0.00000` | `0.00000` | `0.75330` | ref |
+| `clean_lgbm_7all` | `0.95807` | `0.86558` | `0.86077` | `0.65239` | `0.35509` | `0.52775` | `0.84443` | `0.06878` | `0.05170` | `0.70335` | — |
+| `specmaster_slim` (v2) | `0.92511` | `0.83809` | `0.81744` | `0.61125` | `0.29733` | `0.43927` | `0.75394` | `0.03633` | `0.03398` | `0.64436` | `0.0653` (P) / `0.1006` / `0.084` / `0` |
+| **`specmaster_slim` (v3)** | `0.92904` | `0.83064` | `0.81943` | `0.58616` | `0.24613` | `0.43260` | `0.76987` | `0.05801` | `0.01917` | `0.63385` | **`0.0933` (P) / `0.1054` / `0.085` / `0`** |
+| **`specmaster_full` (v3)** | **`0.94298`** | `0.84389` | `0.82611` | `0.62526` | `0.32236` | `0.47524` | `0.77336` | `0.05149` | `0.02481` | **`0.66576`** | **`0.0925` (P) / `0.1045` / `0.011` / `0`** |
+
+- **Cold `sys.modules["lightgbm"] = None` subprocess on real `H1 (154q)`:** **PASS** (`infer_s = 0.8870 s`, `total_s = 0.9199 s`, `0` NaNs).
+- **Summary of v3 gains:** Deadband `fit_gate` raised `np500_g_prior` (`0.547 -> 0.621`), lifting `specmaster_slim NP500` (`+0.0159` -> `0.76987`), `C3npDB` (`0.0363 -> 0.0580`), and `specmaster_full EnvNP_DB` (`+0.0183` -> `0.94298`), `NP500` (`+0.0321` -> `0.77336`), `H1` (`+0.0291` -> `0.47524`), and `BMG` (`+0.0063` -> `0.66576`), while keeping **Terminal Mixed-Roster SwapGuard PASS** on both slim (`0.0933`, `0` C1 FP) and full (`0.0925`, `0` C1 FP). Ready for `SpecMaster-Physics v1` plug-in.

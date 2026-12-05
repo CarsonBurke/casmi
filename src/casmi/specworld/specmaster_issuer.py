@@ -1314,8 +1314,11 @@ class SpecMasterZeroLGBMIssuerNet(nn.Module):
         pp_w = torch.softmax(pp_logits, dim=-1).unsqueeze(-1)
         h_phys_pool = (pp_w * h_phys).sum(dim=1)  # (B, D)
         prior_trust_q = torch.sigmoid(self.prior_trust_head(torch.cat([q_gate_ctx, h_phys_pool], dim=-1)))  # (B, 1)
-        # Sharp `fit_gate` (`fit_gate ** 2.5` keeps `0.96^2.5 = 0.90` on real spectra while crushing `0.06^2.5 = 0.0009` on perm!)
-        fg_eff = fit_gate.clamp(min=1e-6).pow(2.5)
+        # Smooth flat-top deadband `fit_gate`:
+        #   - `fg_eff == 1.0` for `fit_gate >= 0.40` (ZERO damping on real W1/H1/NP500 spectra!)
+        #   - `fg_eff == 0.0` for `fit_gate <= 0.15` (hard SwapGuard kill on permuted spectra!)
+        u_fg = ((fit_gate - 0.15) / 0.25).clamp(0.0, 1.0)
+        fg_eff = u_fg * u_fg * (3.0 - 2.0 * u_fg)
         g_prior = (fg_eff * prior_trust_q) * v_f  # (B, N)
 
         # Spectrum-conditioned Aux Set-Attention (`B + s1u_v5 + F`), gated by `fg_eff`
@@ -1466,10 +1469,10 @@ def _compute_specmaster_loss(
         # On real W1 slates, push prior_trust toward 1.0 when phys_winner_prior_pct >= 0.45,
         # and gently lower when phys_winner_prior_pct < 0.35 (in-training obscure W1 truths!)
         pw_pr_pct = q_gate_ctx[:, 11]
-        clean_agree = (on_slate & (pw_pr_pct >= 0.52)).float()
+        clean_agree = (on_slate & (pw_pr_pct >= 0.50)).float()
         clean_conflict = (on_slate & (pw_pr_pct < 0.42)).float()
         loss_pt_clean = ((-torch.log(pt_clean)) * clean_agree).sum() / clean_agree.sum().clamp(min=1.0)
-        loss_pt_conf_real = ((-torch.log(1.0 - 0.65 * pt_clean)) * clean_conflict).sum() / clean_conflict.sum().clamp(min=1.0)
+        loss_pt_conf_real = ((-torch.log(1.0 - 0.72 * pt_clean)) * clean_conflict).sum() / clean_conflict.sum().clamp(min=1.0)
         conf_ctx = q_gate_ctx.clone()
         conf_ctx[:, 10] = -0.25  # negative phys_prior_corr
         conf_ctx[:, 11] = 0.25   # low phys_winner_prior_pct
@@ -1479,8 +1482,8 @@ def _compute_specmaster_loss(
             pp_w = torch.softmax(model.phys_pool_score(h_ph_det).squeeze(-1).masked_fill(~valid_mask, -1e4), dim=-1).unsqueeze(-1)
             h_ph_pool_det = (pp_w * h_ph_det).sum(dim=1)
         pt_syn = torch.sigmoid(model.prior_trust_head(torch.cat([conf_ctx, h_ph_pool_det], dim=-1))).squeeze(-1).clamp(1e-5, 1.0 - 1e-5)
-        loss_pt_syn = (-torch.log(1.0 - 0.75 * pt_syn)).mean()
-        loss_flat = 1.00 * loss_pt_clean + 0.50 * loss_pt_conf_real + 0.30 * loss_pt_syn
+        loss_pt_syn = (-torch.log(1.0 - 0.80 * pt_syn)).mean()
+        loss_flat = 1.00 * loss_pt_clean + 0.65 * loss_pt_conf_real + 0.35 * loss_pt_syn
     else:
         loss_flat = logits_full.new_zeros(())
 
@@ -1821,9 +1824,10 @@ def train_open_arbiter_fold(
         tgts, _ = make_open_support_targets(p_all, truth_key_by_qid, cls_by_qid)
         n_max = p_all.valid_mask.shape[1]
         on_m = tgts < n_max
+        # Reweight W1's artificial 35% C3 prevalence to realistic ~14% (`3.5x` on C1+C2 DB truths)
         w = np.array(
             [
-                (2.5 if pool_by_qid.get(int(q)) == "np" else 1.0) * (3.0 if cls_by_qid.get(int(q)) in ("C1", "C2") else 1.0)
+                (2.5 if pool_by_qid.get(int(q)) == "np" else 1.0) * (3.5 if cls_by_qid.get(int(q)) in ("C1", "C2") else 1.0)
                 for q in p_all.qids.tolist()
             ],
             dtype=np.float32,
@@ -1850,6 +1854,10 @@ def train_open_arbiter_fold(
         model.open_arbiter.train()
         opt.zero_grad(set_to_none=True)
         delta_nd = model.open_arbiter(tr_af).squeeze(-1)  # (B, N)
+        # Physics-margin gate: non-DB candidate losing badly to DB on pure physics (`arb_feats[:,:,0] < -0.17`,
+        # i.e. `u_phys_nd < best_db_u_phys - 0.5`) cannot displace DB Rank-1!
+        phys_ok = tr_af[:, :, 0] >= -0.17
+        delta_nd = torch.where(phys_ok, delta_nd, torch.minimum(delta_nd, torch.full_like(delta_nd, -1.5)))
         nd_logits = tr_bdb.unsqueeze(1) + delta_nd
         full_lk = torch.where(tr_dbm, tr_udb, torch.where(tr_ndm, nd_logits, torch.full_like(tr_udb, -1e4)))
         loss_ce = (F.cross_entropy(full_lk, tr_t, reduction="none") * tr_w).sum() / w_den
@@ -1865,6 +1873,7 @@ def train_open_arbiter_fold(
         model.open_arbiter.eval()
         with torch.inference_mode():
             v_del = model.open_arbiter(va_af).squeeze(-1)
+            v_del = torch.where(va_af[:, :, 0] >= -0.17, v_del, torch.minimum(v_del, torch.full_like(v_del, -1.5)))
             v_lk = torch.where(va_dbm, va_udb, torch.where(va_ndm, va_bdb.unsqueeze(1) + v_del, torch.full_like(va_udb, -1e4)))
             pos_s = v_lk.gather(1, va_t.unsqueeze(1))
             ranks = (v_lk > pos_s).sum(dim=1).float() + 1.0
@@ -2167,7 +2176,13 @@ class SpecMasterZeroLGBMIssuer:
                     nd_pc = pc_q[nd_elig].astype(np.float64)
                     if is_db_q.any():
                         if arb_delta_np is not None:
-                            lk[nd_elig] = best_db_lk + arb_delta_np[qi, :n_v][nd_elig].astype(np.float64)
+                            d_nd = arb_delta_np[qi, :n_v][nd_elig].astype(np.float64)
+                            db_u_phys = pred_phys_all["u_phys"][qi, :n_v][is_db_q].astype(np.float64)
+                            best_db_up = float(np.max(db_u_phys))
+                            # Enforce physics-margin + fit_gate guard on Rank-1 non-DB displacement
+                            phys_ok = (nd_u >= best_db_up - 0.5) & (fg_mean >= 0.35)
+                            d_nd = np.where(phys_ok, d_nd, np.minimum(d_nd, -1.5))
+                            lk[nd_elig] = best_db_lk + d_nd
                         else:
                             db_u_phys = pred_phys_all["u_phys"][qi, :n_v][is_db_q].astype(np.float64)
                             best_db_up = float(np.max(db_u_phys))
