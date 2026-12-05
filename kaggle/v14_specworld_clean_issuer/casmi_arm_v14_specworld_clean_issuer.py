@@ -36,13 +36,16 @@ import math
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import sysconfig
+import tarfile
 import tempfile
 import threading
 import time
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath
 
 INPUT = Path(os.environ.get("CASMI_INPUT", "/kaggle/input"))
 WORK = Path(os.environ.get("CASMI_WORK", "/kaggle/working"))
@@ -68,6 +71,8 @@ ISOMERS_EXPECTED_DATABASE = "data/db/structures.parquet"
 COPY_BLOCK = 1 << 24
 RUNTIME = "casmi-torch.json"
 SITE_PTH = "casmi-runtime.pth"
+WRITER_COMPILER_MANIFEST = "casmi-writer-compiler.json"
+WRITER_COMPILER_PAYLOAD = "writer-compiler.bin"
 TOKEN_PROBE = "casmi-token-probe.json"
 LEDGER = "CASMI_LEDGER"
 MARKER = "casmi-fallback-marker.json"
@@ -307,25 +312,38 @@ def _assert_confined_path(
 
     _check_forbidden_path_parts_local(raw_p, context=context, label="logical")
     _check_forbidden_path_parts_local(root_p, context=context, label="allow-root")
-    root_res = root_p.resolve(strict=False)
+    if os.path.islink(root_p):
+        _check_forbidden_path_parts_local(Path(os.readlink(root_p)), context=context, label="allow-root-symlink")
+    root_norm = Path(os.path.normpath(os.path.abspath(os.fspath(root_p))))
+    root_res = Path(os.path.realpath(os.fspath(root_p)))
     _check_forbidden_path_parts_local(root_res, context=context, label="allow-root-resolved")
 
+    base_p = root_p
     try:
         rel_parts = raw_p.relative_to(root_p).parts
     except ValueError:
         try:
             rel_parts = raw_p.relative_to(root_res).parts
+            base_p = root_res
         except ValueError as exc:
             raise ValueError(f"{context}: path {raw_p} is outside allowed root {root_p}") from exc
     if ".." in rel_parts:
         raise ValueError(f"{context}: parent traversal '..' rejected in confined path {raw_p}")
 
-    cur = root_p
+    cur = base_p
     for seg in rel_parts:
         cur = cur / seg
         if os.path.islink(cur):
-            _check_forbidden_path_parts_local(Path(os.readlink(cur)), context=context, label="symlink-target")
-            cur_res = cur.resolve(strict=False)
+            raw_link = Path(os.readlink(cur))
+            _check_forbidden_path_parts_local(raw_link, context=context, label="symlink-target")
+            cand = raw_link if raw_link.is_absolute() else cur.parent / raw_link
+            cand_norm = Path(os.path.normpath(os.path.abspath(os.fspath(cand))))
+            _check_forbidden_path_parts_local(cand_norm, context=context, label="symlink-normalized")
+            if not cand_norm.is_relative_to(root_norm) and not cand_norm.is_relative_to(root_res):
+                raise ValueError(
+                    f"{context}: symlink component escapes allowed root {root_res}: {cur} -> {cand_norm}"
+                )
+            cur_res = Path(os.path.realpath(os.fspath(cur)))
             _check_forbidden_path_parts_local(cur_res, context=context, label="symlink-resolved")
             if not cur_res.is_relative_to(root_res):
                 raise ValueError(
@@ -333,8 +351,14 @@ def _assert_confined_path(
                 )
 
     if os.path.islink(raw_p):
-        _check_forbidden_path_parts_local(Path(os.readlink(raw_p)), context=context, label="symlink-target")
-    resolved = raw_p.resolve(strict=False)
+        raw_link = Path(os.readlink(raw_p))
+        _check_forbidden_path_parts_local(raw_link, context=context, label="symlink-target")
+        cand = raw_link if raw_link.is_absolute() else raw_p.parent / raw_link
+        cand_norm = Path(os.path.normpath(os.path.abspath(os.fspath(cand))))
+        _check_forbidden_path_parts_local(cand_norm, context=context, label="symlink-normalized")
+        if not cand_norm.is_relative_to(root_norm) and not cand_norm.is_relative_to(root_res):
+            raise ValueError(f"{context}: resolved path escapes allowed root {root_res}: {raw_p} -> {cand_norm}")
+    resolved = Path(os.path.realpath(os.fspath(raw_p)))
     _check_forbidden_path_parts_local(resolved, context=context, label="resolved")
     if not resolved.is_relative_to(root_res):
         raise ValueError(f"{context}: resolved path escapes allowed root {root_res}: {raw_p} -> {resolved}")
@@ -366,6 +390,31 @@ def _assert_confined_discovered_marker(
     root = Path(allow_root) if allow_root is not None else _attachment_root_for_input_path(p, input_root=input_root)
     _assert_confined_path(p, allow_root=root, context=context)
     return p
+
+
+def _validate_writer_compiler_archive(
+    archive_marker: Path,
+    *,
+    input_root: Path | None = None,
+    context: str = "writer_compiler_archive",
+) -> Path:
+    """Confine BOTH `casmi-writer-compiler.json` AND `writer-compiler.bin` (logical path, raw symlink target,
+    resolved target + forbidden-path guard) to the compiler attachment root BEFORE handoff or open()."""
+    marker_p = Path(archive_marker)
+    archive_root = marker_p.parent
+    attach_root: Path | None = None
+    if input_root is not None:
+        attach_root = _attachment_root_for_input_path(marker_p, input_root=input_root)
+        _assert_confined_path(attach_root, allow_root=attach_root, context=f"{context}:attach_root", check_forbidden=True)
+        _assert_confined_path(archive_root, allow_root=attach_root, context=f"{context}:archive_dir", check_forbidden=True)
+        _assert_confined_path(marker_p, allow_root=attach_root, context=f"{context}:marker_attach", check_forbidden=True)
+    _assert_confined_path(archive_root, allow_root=archive_root, context=f"{context}:root", check_forbidden=True)
+    _assert_confined_path(marker_p, allow_root=archive_root, context=f"{context}:manifest", check_forbidden=True)
+    payload_p = archive_root / WRITER_COMPILER_PAYLOAD
+    if attach_root is not None:
+        _assert_confined_path(payload_p, allow_root=attach_root, context=f"{context}:payload_attach", check_forbidden=True)
+    _assert_confined_path(payload_p, allow_root=archive_root, context=f"{context}:payload", check_forbidden=True)
+    return archive_root
 
 
 def _scan_input_markers(root: Path) -> dict[str, list[Path]]:
@@ -1937,27 +1986,255 @@ def note(ledger: Path, event: str, stage: str, **detail: object) -> None:
         f.write(json.dumps({"event": event, "stage": stage, "time": time.time(), **detail}) + "\n")
 
 
+def _validate_archive_member_path(name: str, *, context: str) -> Path:
+    """Validate an archive member path against absolute paths, traversal, backslashes, NULs, and forbidden path parts."""
+    if not isinstance(name, str) or not name or "\x00" in name:
+        raise ValueError(f"{context}: invalid archive member name: {name!r}")
+    if "\\" in name or name.startswith("/"):
+        raise ValueError(f"{context}: unsafe archive member path rejected: {name!r}")
+    raw_segments = name.split("/")
+    if ".." in raw_segments:
+        raise ValueError(f"{context}: parent traversal '..' rejected in archive member: {name!r}")
+    posix = PurePosixPath(name)
+    if posix.is_absolute():
+        raise ValueError(f"{context}: absolute archive member path rejected: {name!r}")
+    raw_parts = posix.parts
+    if not raw_parts:
+        if all(seg in ("", ".") for seg in raw_segments):
+            return Path(".")
+        raise ValueError(f"{context}: empty archive member path rejected: {name!r}")
+    if ":" in raw_parts[0]:
+        raise ValueError(f"{context}: drive-qualified archive member path rejected: {name!r}")
+    if ".." in raw_parts:
+        raise ValueError(f"{context}: parent traversal '..' rejected in archive member: {name!r}")
+    _check_forbidden_path_parts_local(Path(*raw_parts), context=context, label="archive-member-raw")
+    norm_parts = [p for p in raw_parts if p not in ("", ".")]
+    if not norm_parts:
+        return Path(".")
+    rel = Path(*norm_parts)
+    _check_forbidden_path_parts_local(rel, context=context, label="archive-member")
+    return rel
+
+
+def _validate_tar_member(member: tarfile.TarInfo, *, out_res: Path, context: str) -> Path:
+    """Validate a single tar member's path, type, and destination confinement BEFORE extracting anything."""
+    rel = _validate_archive_member_path(member.name, context=context)
+    if member.issym():
+        raise ValueError(f"{context}: symlink member rejected in runtime archive: {member.name!r} -> {member.linkname!r}")
+    if member.islnk():
+        raise ValueError(f"{context}: hardlink member rejected in runtime archive: {member.name!r} -> {member.linkname!r}")
+    if member.ischr() or member.isblk() or member.isfifo() or member.isdev():
+        raise ValueError(f"{context}: special device/FIFO member rejected in runtime archive: {member.name!r}")
+    if not (member.isdir() or member.isreg()):
+        raise ValueError(f"{context}: unsupported archive member type ({member.type!r}) rejected: {member.name!r}")
+    if member.isreg() and rel == Path("."):
+        raise ValueError(f"{context}: regular file member cannot target archive root: {member.name!r}")
+    target_res = (out_res / rel).resolve(strict=False)
+    _check_forbidden_path_parts_local(target_res, context=context, label="archive-target")
+    if not target_res.is_relative_to(out_res):
+        raise ValueError(f"{context}: archive member escapes extraction root {out_res}: {member.name!r} -> {target_res}")
+    return rel
+
+
+def _verify_extracted_tree_confined(root: Path, *, context: str) -> None:
+    """Re-verify an extracted runtime tree contains zero symlinks, zero special files, and zero forbidden/escaping paths."""
+    root_p = Path(root)
+    _assert_confined_path(root_p, allow_root=root_p, context=f"{context}:root", check_forbidden=True)
+    if not root_p.is_dir():
+        raise FileNotFoundError(f"{context}: extracted directory missing: {root_p}")
+    root_res = root_p.resolve(strict=False)
+    stack: list[Path] = [root_p]
+    while stack:
+        cur = stack.pop()
+        with os.scandir(cur) as it:
+            for entry in it:
+                ep = Path(entry.path)
+                rel = ep.relative_to(root_p)
+                _check_forbidden_path_parts_local(ep, context=context, label="extracted-logical")
+                _check_forbidden_path_parts_local(rel, context=context, label="extracted-relative")
+                if entry.is_symlink():
+                    raw_link = Path(os.readlink(ep))
+                    _check_forbidden_path_parts_local(raw_link, context=context, label="extracted-symlink-target")
+                    ep_res = ep.resolve(strict=False)
+                    _check_forbidden_path_parts_local(ep_res, context=context, label="extracted-symlink-resolved")
+                    if not ep_res.is_relative_to(root_res):
+                        raise ValueError(
+                            f"{context}: escaping symlink rejected in extracted tree {root_res}: {ep} -> {ep_res}"
+                        )
+                    raise ValueError(f"{context}: symlink rejected in extracted runtime tree: {ep} -> {raw_link}")
+                if entry.is_dir(follow_symlinks=False):
+                    ep_res = ep.resolve(strict=False)
+                    if not ep_res.is_relative_to(root_res):
+                        raise ValueError(f"{context}: extracted directory escapes root {root_res}: {ep} -> {ep_res}")
+                    stack.append(ep)
+                elif not entry.is_file(follow_symlinks=False):
+                    raise ValueError(f"{context}: non-regular special file rejected in extracted tree: {ep}")
+
+
 def unpack(archive: Path, sha256: str, out: Path, *, allow_root: Path | None = None) -> None:
+    archive_p = Path(archive)
+    out_p = Path(out)
     _assert_confined_path(
-        archive,
-        allow_root=allow_root if allow_root is not None else archive.parent,
+        archive_p,
+        allow_root=allow_root if allow_root is not None else archive_p.parent,
         context="unpack:archive",
         check_forbidden=True,
     )
-    out.mkdir(parents=True)
-    digest = hashlib.sha256()
-    with archive.open("rb") as stream, subprocess.Popen(
-        ["tar", "-x", "-C", str(out), "-f", "-"], stdin=subprocess.PIPE
-    ) as untar:
-        assert untar.stdin is not None
-        while chunk := stream.read(1 << 24):
-            digest.update(chunk)
-            untar.stdin.write(chunk)
-        untar.stdin.close()
-        code = untar.wait()
-    if code or digest.hexdigest() != sha256:
-        shutil.rmtree(out)
-        raise ValueError(f"{archive}: " + (f"tar exited {code}" if code else "SHA256 mismatch"))
+    _assert_confined_path(
+        out_p,
+        allow_root=out_p.parent,
+        context="unpack:out",
+        check_forbidden=True,
+    )
+    # 1. Verify archive SHA-256 BEFORE inspecting/extracting a single file.
+    with archive_p.open("rb") as stream:
+        obs_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    if obs_sha != str(sha256).lower():
+        raise ValueError(f"{archive_p}: SHA256 mismatch")
+
+    out_res = out_p.resolve(strict=False)
+
+    # 2. Inspect EVERY member (paths, types, symlinks/hardlinks, devices/FIFOs, forbidden parts) BEFORE extracting a single file!
+    if zipfile.is_zipfile(archive_p):
+        with zipfile.ZipFile(archive_p, "r") as zf:
+            infos = zf.infolist()
+            validated_zip: list[tuple[zipfile.ZipInfo, Path, int]] = []
+            for info in infos:
+                rel = _validate_archive_member_path(info.filename, context="unpack:zip_member")
+                unix_mode = info.external_attr >> 16
+                if unix_mode:
+                    ftype = stat.S_IFMT(unix_mode)
+                    if ftype == stat.S_IFLNK:
+                        raise ValueError(f"unpack:zip_member: symlink member rejected in runtime archive: {info.filename!r}")
+                    if ftype not in (0, stat.S_IFREG, stat.S_IFDIR):
+                        raise ValueError(
+                            f"unpack:zip_member: special member rejected in runtime archive: {info.filename!r} (mode={oct(unix_mode)})"
+                        )
+                if not info.is_dir() and rel == Path("."):
+                    raise ValueError(f"unpack:zip_member: regular file cannot target archive root: {info.filename!r}")
+                target_res = (out_res / rel).resolve(strict=False)
+                _check_forbidden_path_parts_local(target_res, context="unpack:zip_member", label="archive-target")
+                if not target_res.is_relative_to(out_res):
+                    raise ValueError(
+                        f"unpack:zip_member: archive member escapes extraction root {out_res}: {info.filename!r} -> {target_res}"
+                    )
+                validated_zip.append((info, rel, unix_mode))
+
+            out_p.mkdir(parents=True)
+            try:
+                for info, rel, unix_mode in validated_zip:
+                    if rel == Path("."):
+                        continue
+                    dst = out_p / rel
+                    if info.is_dir():
+                        dst.mkdir(parents=True, exist_ok=True)
+                    else:
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        if os.path.islink(dst):
+                            raise ValueError(f"unpack:zip_member: refusing to write through symlink {dst}")
+                        with zf.open(info, "r") as src_f, dst.open("wb") as dst_f:
+                            shutil.copyfileobj(src_f, dst_f, length=1 << 20)
+                        if unix_mode and (unix_mode & 0o777):
+                            os.chmod(dst, unix_mode & 0o777)
+                _verify_extracted_tree_confined(out_p, context="unpack:post_extract")
+            except BaseException:
+                shutil.rmtree(out_p, ignore_errors=True)
+                raise
+        return
+
+    with archive_p.open("rb") as head_f:
+        magic = head_f.read(4)
+    is_zstd = magic == b"\x28\xb5\x2f\xfd"
+
+    if is_zstd:
+        # Pass 1: inspect every tar member from streaming zstd BEFORE creating `out_p` or writing anything.
+        with subprocess.Popen(["zstd", "-dc", str(archive_p)], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            assert proc.stdout is not None
+            try:
+                with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
+                    for member in tf:
+                        _validate_tar_member(member, out_res=out_res, context="unpack:tar_member")
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
+            _, err = proc.communicate()
+            if proc.returncode != 0:
+                raise ValueError(f"{archive_p}: zstd exited {proc.returncode}: {err.decode(errors='replace')[-500:]}")
+        # Pass 2: extract validated regular files & directories safely.
+        out_p.mkdir(parents=True)
+        try:
+            dir_mtimes: list[tuple[Path, float]] = []
+            with subprocess.Popen(["zstd", "-dc", str(archive_p)], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                assert proc.stdout is not None
+                try:
+                    with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
+                        for member in tf:
+                            rel = _validate_tar_member(member, out_res=out_res, context="unpack:tar_member")
+                            if rel == Path("."):
+                                continue
+                            dst = out_p / rel
+                            if member.isdir():
+                                dst.mkdir(parents=True, exist_ok=True)
+                                dir_mtimes.append((dst, member.mtime))
+                            else:
+                                dst.parent.mkdir(parents=True, exist_ok=True)
+                                if os.path.islink(dst):
+                                    raise ValueError(f"unpack:tar_member: refusing to write through symlink {dst}")
+                                src_f = tf.extractfile(member)
+                                assert src_f is not None
+                                with src_f, dst.open("wb") as dst_f:
+                                    shutil.copyfileobj(src_f, dst_f, length=1 << 20)
+                                os.chmod(dst, (member.mode & 0o777) or 0o644)
+                                os.utime(dst, (member.mtime, member.mtime))
+                except BaseException:
+                    proc.kill()
+                    proc.wait()
+                    raise
+                _, err = proc.communicate()
+                if proc.returncode != 0:
+                    raise ValueError(f"{archive_p}: zstd exited {proc.returncode}: {err.decode(errors='replace')[-500:]}")
+            for d_path, mtime in sorted(dir_mtimes, key=lambda item: len(item[0].parts), reverse=True):
+                with contextlib.suppress(OSError):
+                    os.utime(d_path, (mtime, mtime))
+            _verify_extracted_tree_confined(out_p, context="unpack:post_extract")
+        except BaseException:
+            shutil.rmtree(out_p, ignore_errors=True)
+            raise
+        return
+
+    with tarfile.open(archive_p, mode="r:*") as tf:
+        members = tf.getmembers()
+        validated_tar: list[tuple[tarfile.TarInfo, Path]] = [
+            (m, _validate_tar_member(m, out_res=out_res, context="unpack:tar_member")) for m in members
+        ]
+        out_p.mkdir(parents=True)
+        try:
+            dir_mtimes = []
+            for member, rel in validated_tar:
+                if rel == Path("."):
+                    continue
+                dst = out_p / rel
+                if member.isdir():
+                    dst.mkdir(parents=True, exist_ok=True)
+                    dir_mtimes.append((dst, member.mtime))
+                else:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if os.path.islink(dst):
+                        raise ValueError(f"unpack:tar_member: refusing to write through symlink {dst}")
+                    src_f = tf.extractfile(member)
+                    assert src_f is not None
+                    with src_f, dst.open("wb") as dst_f:
+                        shutil.copyfileobj(src_f, dst_f, length=1 << 20)
+                    os.chmod(dst, (member.mode & 0o777) or 0o644)
+                    os.utime(dst, (member.mtime, member.mtime))
+            for d_path, mtime in sorted(dir_mtimes, key=lambda item: len(item[0].parts), reverse=True):
+                with contextlib.suppress(OSError):
+                    os.utime(d_path, (mtime, mtime))
+            _verify_extracted_tree_confined(out_p, context="unpack:post_extract")
+        except BaseException:
+            shutil.rmtree(out_p, ignore_errors=True)
+            raise
 
 
 def copy_hashed(
@@ -2004,7 +2281,7 @@ def copy_hashed(
 MIRROR_PPM = 20
 MIRROR_THREADS = 8
 MIRROR = r"""
-import json, sys
+import inspect, json, sys
 from pathlib import Path
 
 import numpy as np
@@ -2037,12 +2314,17 @@ for g in range(pf.num_row_groups):
     lo.append(a[b > a] + base)
     hi.append(b[b > a] + base)
     base += len(mono)
-a, b = np.concatenate(lo).astype(np.int64), np.concatenate(hi).astype(np.int64)
+a, b = (
+    (np.concatenate(lo).astype(np.int64), np.concatenate(hi).astype(np.int64))
+    if lo
+    else (np.zeros(0, np.int64), np.zeros(0, np.int64))
+)
 order = np.argsort(a, kind="stable")
 a, b = a[order], b[order]
 new = np.r_[True, a[1:] > np.maximum.accumulate(b)[:-1]] if len(a) else np.zeros(0, bool)
 spans = np.stack([a[new], np.maximum.reduceat(b, np.flatnonzero(new))], 1) if len(a) else np.zeros((0, 2), np.int64)
-tally = mirror(Path(source), Path(dest), pin, spans, threads=int(threads))
+mirror_kwargs = {"threads": int(threads)} if "threads" in inspect.signature(mirror).parameters else {}
+tally = mirror(Path(source), Path(dest), pin, spans, **mirror_kwargs)
 print(json.dumps({"queries": len(m), **tally}))
 """
 
@@ -2143,6 +2425,97 @@ def _validate_isomers_attachment(
     return root, header, receipts, validated_isomer_srcs, db_source, db_allow_root
 
 
+class _FailClosedThread(threading.Thread):
+    """Thread whose `join()` re-raises any uncaught exception from its worker target."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.error: BaseException | None = None
+
+    def run(self) -> None:
+        try:
+            super().run()
+        except BaseException as exc:  # noqa: BLE001
+            self.error = exc
+
+    def join(self, timeout: float | None = None) -> None:
+        super().join(timeout)
+        if not self.is_alive() and self.error is not None:
+            raise self.error
+
+
+def _validate_inverse_catalogue_payloads(cat_dir: Path, expected_sha256: str, *, context: str = "start_mirror") -> dict:
+    """Confine `cat_dir`, `casmi-inverse-catalogue.json`, payload dirs, EVERY shard/index/key payload file,
+    and optional `mirror-spans.npy` to `cat_dir` + forbidden-path guard BEFORE `stat()`, `mmap`, or handoff."""
+    cat_root = Path(cat_dir)
+    _assert_confined_path(cat_root, allow_root=cat_root, context=f"{context}:catalogue_dir", check_forbidden=True)
+    manifest_p = cat_root / CATALOGUE_MANIFEST
+    _assert_confined_path(manifest_p, allow_root=cat_root, context=f"{context}:manifest", check_forbidden=True)
+    raw = manifest_p.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError(f"{context}: inverse catalogue manifest digest mismatch")
+    manifest = json.loads(raw)
+    if not isinstance(manifest, dict):
+        raise ValueError(f"{context}: inverse catalogue manifest must be a JSON object")
+
+    shards = manifest.get("shards")
+    files_map = manifest.get("files")
+    if not isinstance(shards, list) or not shards or not isinstance(files_map, dict) or not files_map:
+        raise ValueError(f"{context}: inverse catalogue manifest missing valid 'shards' or 'files'")
+
+    for s in shards:
+        sp = s.get("path") if isinstance(s, dict) else None
+        if not isinstance(sp, str) or not sp or sp in {".", ".."} or Path(sp).name != sp or int(s.get("rows", 0)) <= 0:
+            raise ValueError(f"{context}: invalid inverse catalogue shard spec: {s!r}")
+        _check_forbidden_path_parts_local(Path(sp), context=f"{context}:shard", label="logical")
+
+    keys_direct = cat_root / "keys"
+    if os.path.islink(keys_direct) or keys_direct.exists():
+        _assert_confined_path(keys_direct, allow_root=cat_root, context=f"{context}:keys_dir", check_forbidden=True)
+    if keys_direct.is_dir():
+        payload = dict.fromkeys([*(s["path"] for s in shards), "keys"], cat_root)
+    else:
+        width = -(-len(shards) // 48)
+        count = -(-len(shards) // width)
+        payload = {s["path"]: cat_root / f"payload-{i // width:03d}" for i, s in enumerate(shards)}
+        payload["keys"] = cat_root / f"payload-{count:03d}"
+        for label, p_dir in payload.items():
+            _assert_confined_path(p_dir, allow_root=cat_root, context=f"{context}:payload_root:{label}", check_forbidden=True)
+
+    for name in files_map:
+        if not isinstance(name, str) or not name.strip() or "\x00" in name or "\\" in name:
+            raise ValueError(f"{context}: invalid inverse catalogue payload path: {name!r}")
+        rel_p = Path(name)
+        if rel_p.is_absolute() or ".." in rel_p.parts or not rel_p.parts or rel_p.parts[0] not in payload:
+            raise ValueError(f"{context}: unsafe inverse catalogue payload path: {name!r}")
+        _check_forbidden_path_parts_local(rel_p, context=f"{context}:payload", label="logical")
+        member_p = payload[rel_p.parts[0]] / rel_p
+        _assert_confined_path(member_p, allow_root=cat_root, context=f"{context}:payload:{name}", check_forbidden=True)
+
+    keys_root = payload["keys"] / "keys"
+    _assert_confined_path(keys_root, allow_root=cat_root, context=f"{context}:keys_root", check_forbidden=True)
+    if keys_root.is_dir():
+        with os.scandir(keys_root) as it:
+            for entry in it:
+                ep = Path(entry.path)
+                _assert_confined_path(ep, allow_root=cat_root, context=f"{context}:keys_entry:{entry.name}", check_forbidden=True)
+                if entry.name[:1].isdigit() and ep.is_dir():
+                    for kfile in ("keys.json", "hash.npy", "check.npy", "row.npy"):
+                        kp = ep / kfile
+                        if os.path.islink(kp) or kp.exists():
+                            _assert_confined_path(
+                                kp,
+                                allow_root=cat_root,
+                                context=f"{context}:key_file:{entry.name}/{kfile}",
+                                check_forbidden=True,
+                            )
+
+    spans_p = cat_root / "mirror-spans.npy"
+    if os.path.islink(spans_p) or spans_p.exists():
+        _assert_confined_path(spans_p, allow_root=cat_root, context=f"{context}:spans", check_forbidden=True)
+    return manifest
+
+
 def start_mirror(
     env: dict[str, str],
     test: Path,
@@ -2155,7 +2528,8 @@ def start_mirror(
     if not env:
         return None, ready
     cat_dir = Path(env["CASMI_INVERSE_CATALOGUE"])
-    _assert_confined_path(cat_dir, allow_root=cat_dir, context="start_mirror:catalogue_dir", check_forbidden=True)
+    pin = env["CASMI_INVERSE_CATALOGUE_SHA256"]
+    _validate_inverse_catalogue_payloads(cat_dir, pin, context="start_mirror")
     _assert_confined_path(test, allow_root=test.parent, context="start_mirror:test", check_forbidden=True)
     db_source, _db_root = _resolve_confined_database_source(
         tree=tree,
@@ -2166,6 +2540,7 @@ def start_mirror(
     )
     assert db_source is not None
     dest = tree / "data/inverse-catalogue"
+    _assert_confined_path(dest, allow_root=tree, context="start_mirror:dest", check_forbidden=True)
 
     def copy() -> None:
         t0 = time.monotonic()
@@ -2176,7 +2551,7 @@ def start_mirror(
                 MIRROR,
                 str(cat_dir),
                 str(dest),
-                env["CASMI_INVERSE_CATALOGUE_SHA256"],
+                pin,
                 str(test),
                 str(db_source),
                 str(MIRROR_PPM),
@@ -2189,14 +2564,20 @@ def start_mirror(
         )
         seconds = time.monotonic() - t0
         if done.returncode:
-            stamp(f"inverse catalogue mirror FAILED (exit {done.returncode}, {seconds:.0f} s): {done.stderr[-2000:]}")
-            return
-        tally = json.loads(done.stdout.strip().splitlines()[-1])
+            msg = f"inverse catalogue mirror FAILED (exit {done.returncode}, {seconds:.0f} s): {done.stderr[-2000:]}"
+            stamp(msg)
+            raise RuntimeError(msg)
+        lines = done.stdout.strip().splitlines()
+        if not lines:
+            msg = f"inverse catalogue mirror FAILED (empty stdout, {seconds:.0f} s): {done.stderr[-2000:]}"
+            stamp(msg)
+            raise RuntimeError(msg)
+        tally = json.loads(lines[-1])
         ready.update(env, CASMI_INVERSE_CATALOGUE=str(dest))
         moved = tally["bytes"]
         stamp(f"inverse catalogue mirror LOADED: {moved / 1e9:.1f} GB in {seconds:.0f} s ({moved / max(seconds, 1e-3) / 1e6:.0f} MB/s)")
 
-    thread = threading.Thread(target=copy, name="catalogue-mirror", daemon=True)
+    thread = _FailClosedThread(target=copy, name="catalogue-mirror", daemon=True)
     thread.start()
     return thread, ready
 
@@ -2279,6 +2660,7 @@ def install_runtime() -> None:
         _assert_confined_path(rt_man_p, allow_root=manifest.parent, context="install_runtime:casmi-release.json", check_forbidden=True)
         receipt = json.loads(rt_man_p.read_text())["files"][site]
         unpack(site_p, receipt["sha256"], TREE / "site", allow_root=manifest.parent)
+        _verify_extracted_tree_confined(TREE / "site", context="install_runtime:site")
         pth = Path(sysconfig.get_paths()["purelib"]) / SITE_PTH
         pth.write_text(f"import sys; sys.path.insert(0, {str(TREE / 'site')!r})\n")
         stamp(f"torch runtime unpacked: {site} into {TREE / 'site'}")
@@ -3126,7 +3508,9 @@ def main() -> None:
         overlay = find("casmi-overlay.json", allow_recursive_fallback=allow_fb).parent  # type: ignore[union-attr]
         writer = find("casmi-writer.json", allow_recursive_fallback=allow_fb).parent  # type: ignore[union-attr]
         check = find("casmi-ranked.json", required=False, allow_recursive_fallback=False)
-        archive = find("casmi-writer-compiler.json", required=False, allow_recursive_fallback=False)
+        archive = find(WRITER_COMPILER_MANIFEST, required=False, allow_recursive_fallback=False)
+        if archive is not None:
+            _validate_writer_compiler_archive(archive, input_root=INPUT, context="main:writer_compiler_archive")
         marker = find("casmi-probe.json", required=False, allow_recursive_fallback=False)
         if marker is not None:
             _assert_confined_discovered_marker(marker, input_root=INPUT, context="main:casmi-probe.json")
@@ -3209,7 +3593,10 @@ def main() -> None:
     if archive is not None:
         if not compiler.is_file():
             raise ValueError("attached compiler archive requires a writer bundle with compile_cache.py")
-        writer_env["CASMI_WRITER_COMPILER_ARCHIVE"] = str(archive.parent)
+        archive_root = _validate_writer_compiler_archive(
+            archive, input_root=INPUT, context="main:writer_compiler_handoff"
+        )
+        writer_env["CASMI_WRITER_COMPILER_ARCHIVE"] = str(archive_root)
     print("W1:", overlay, "mode:", mode, "writer:", json.dumps(header), "rerun:", rerun, flush=True)
 
     def run(*args: object, path: Path = TREE / "src", module: bool = True, extra_env: dict | None = None) -> None:
