@@ -434,8 +434,11 @@ def score_c1_matcher_live(
     exclude_same_lib: bool = True,
     exclude_keys: set[str] | None = None,
     allow_cross_polarity: bool = True,
+    packed_dir: Path | None = None,
+    mat_slate: pl.DataFrame | None = None,
+    allow_zero_weight: bool = False,
 ) -> tuple[np.ndarray, pl.DataFrame, dict]:
-    """Run live FP16 `C1NeuralMatcher v2` on `slots` against `corpus_dir` and return per-row additive boost.
+    """Run live FP16 `C1BagGraphMatcher` / `C1PeakFormer` / `C1NeuralMatcher` on `slots` against `corpus_dir`.
 
     Returns
     -------
@@ -446,7 +449,7 @@ def score_c1_matcher_live(
     t0 = time.monotonic()
     n_rows = slots.height
     zero_boost = np.zeros(n_rows, dtype=np.float64)
-    if n_rows == 0 or weight <= 0.0:
+    if n_rows == 0 or (weight <= 0.0 and not allow_zero_weight):
         return zero_boost, pl.DataFrame(), {"wall_s": 0.0, "n_pairs": 0, "n_boosted_rows": 0, "n_boosted_qids": 0}
 
     ref_root = check_unsealed(Path(corpus_dir))
@@ -471,7 +474,16 @@ def score_c1_matcher_live(
         allow_cross_polarity=allow_cross_polarity,
     )
     if pairs.is_empty():
-        return zero_boost, pl.DataFrame(), {
+        empty_c1 = pl.DataFrame(
+            schema={
+                "bag_id": pl.Int64,
+                "key": pl.String,
+                "c1_prob": pl.Float64,
+                "c1_max_n_matched": pl.Int32,
+                "c1_boost": pl.Float64,
+            }
+        )
+        return zero_boost, empty_c1, {
             "wall_s": round(time.monotonic() - t0, 3),
             **pair_stats,
             "n_cand_bags": 0,
@@ -490,6 +502,11 @@ def score_c1_matcher_live(
 
     model, meta = load_c1_matcher_checkpoint(ckpt_path, device)
     peak_vram_bytes = 0
+    ms_obj, mc_obj, k2r = (
+        _open_mol_store_for_c1(packed_dir, mat_slate, use_mol_cache_fallback=True)
+        if isinstance(model, C1BagGraphMatcher)
+        else (None, None, None)
+    )
     try:
         c1_df = score_live_c1_pairs(
             pairs,
@@ -499,6 +516,9 @@ def score_c1_matcher_live(
             device,
             use_fp16=use_fp16,
             ref_structures=ref_structs,
+            mol_store=ms_obj,
+            mol_cache_obj=mc_obj,
+            key_to_mol_row=k2r,
         )
         if device.type == "cuda":
             peak_vram_bytes = int(torch.cuda.max_memory_allocated(device))

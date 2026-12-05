@@ -2839,6 +2839,7 @@ def assemble_modular_np_v2_blind(
     cfg: ModularNPServeConfig | None = None,
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str]] | None = None,
+    filter_outputs_by_exclude: bool = True,
     workers: int = 4,
     source_tag: str = "modular_np_v2",
     key_map: dict[str, str] | None = None,
@@ -3078,10 +3079,10 @@ def assemble_modular_np_v2_blind(
             smi = str(cand.smiles or "")
             if not mk or not smi:
                 continue
-            if mk in excl_global:
+            if filter_outputs_by_exclude and mk in excl_global:
                 v4_leaks_dropped += 1
                 continue
-            if mk in q_seed_ex:
+            if filter_outputs_by_exclude and mk in q_seed_ex:
                 seed_repeats_dropped += 1
                 continue
             if mk in seen_mk:

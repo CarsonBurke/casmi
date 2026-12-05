@@ -163,6 +163,16 @@ def stage_dataset(
     fwd6_ckpt: Path | None = None,
     e2e_v2_ckpt: Path | None = None,
     tc_v3_ckpt: Path | None = None,
+    c1_ckpt: Path | None = None,
+    c1_gate_exact_eligible: bool = False,
+    gc_v2_ckpt: Path | None = None,
+    specuni_v29_ckpt: Path | None = None,
+    isorefine_v2_ckpt: Path | None = None,
+    specgen_v4_ckpt: Path | None = None,
+    modular_np_ckpt: Path | None = None,
+    specembed_v2_ckpt: Path | None = None,
+    specembed_v3_ckpt: Path | None = None,
+    specuni_trunk_ckpt: Path | None = None,
     slot_fill_weights: Path | None = None,
     no_fwd40: bool = False,
     fwd5_latent_ce: bool = False,
@@ -224,12 +234,29 @@ def stage_dataset(
         "fwd6_relpath": None,
         "e2e_v2_relpath": None,
         "tc_v3_relpath": None,
+        "c1_relpath": None,
+        "gc_v2_relpath": None,
+        "isorefine_v2_relpath": None,
+        "specgen_v4_relpath": None,
+        "modular_np_relpath": None,
+        "specembed_v2_relpath": None,
+        "specembed_v3_relpath": None,
+        "specuni_trunk_relpath": None,
     }
     for hdr_key, rel_dst, src_opt in (
         ("fwd5_relpath", "fwd5/ema_best.pt", fwd5_ckpt),
         ("fwd6_relpath", "fwd6b/ema_best.pt", fwd6_ckpt),
         ("e2e_v2_relpath", "e2e_v2/best.pt", e2e_v2_ckpt),
         ("tc_v3_relpath", "tc_v3/ema_best.pt", tc_v3_ckpt),
+        ("c1_relpath", "c1_v4/best.pt", c1_ckpt),
+        ("gc_v2_relpath", "gc_v2/best.pt", gc_v2_ckpt),
+        ("specuni_v29_relpath", "specuni_v29/ema_stage2b.pt", specuni_v29_ckpt),
+        ("isorefine_v2_relpath", "isorefine_v2/best.pt", isorefine_v2_ckpt),
+        ("specgen_v4_relpath", "specgen_v4/best.pt", specgen_v4_ckpt),
+        ("modular_np_relpath", "modular_np/best.pt", modular_np_ckpt),
+        ("specembed_v2_relpath", "specembed_v2/best.pt", specembed_v2_ckpt),
+        ("specembed_v3_relpath", "specembed_v3/best.pt", specembed_v3_ckpt),
+        ("specuni_trunk_relpath", "specuni_trunk/ema_stage2b.pt", specuni_trunk_ckpt),
     ):
         if src_opt is not None:
             if not src_opt.is_file():
@@ -262,6 +289,7 @@ def stage_dataset(
         "zero_pc_sids": True,
         "no_fwd40": bool(no_fwd40),
         "fwd5_latent_ce": bool(fwd5_latent_ce),
+        "c1_gate_exact_eligible": bool(c1_gate_exact_eligible or c1_ckpt is not None),
         "e2e_tta_mode": "fast_v1",
         "e2e_v2_tta_mode": "fast_v2_step_e3_nan" if e2e_v2_ckpt is not None else None,
         "e2e_max_candidates": int(e2e_max_candidates),
@@ -320,6 +348,7 @@ def stage_dataset(
         "commit_stub_enabled": bool(commit_stub),
         "no_fwd40": bool(no_fwd40),
         "fwd5_latent_ce": bool(fwd5_latent_ce),
+        "c1_gate_exact_eligible": bool(c1_gate_exact_eligible or c1_ckpt is not None),
         "e2e_max_candidates": int(e2e_max_candidates),
         "slot_fill_staged": slot_fill_rel is not None,
         "checkpoints": {k: v for k, v in ckpt_relpaths.items() if v is not None},
@@ -341,6 +370,16 @@ def main() -> None:
     ap.add_argument("--fwd6-ckpt", type=Path, default=None)
     ap.add_argument("--e2e-v2-ckpt", type=Path, default=None)
     ap.add_argument("--tc-v3-ckpt", type=Path, default=None)
+    ap.add_argument("--c1-ckpt", type=Path, default=None)
+    ap.add_argument("--c1-gate-exact-eligible", action="store_true")
+    ap.add_argument("--gc-v2-ckpt", type=Path, default=None)
+    ap.add_argument("--specuni-v29-ckpt", type=Path, default=None)
+    ap.add_argument("--isorefine-v2-ckpt", type=Path, default=None)
+    ap.add_argument("--specgen-v4-ckpt", type=Path, default=None)
+    ap.add_argument("--modular-np-ckpt", type=Path, default=None)
+    ap.add_argument("--specembed-v2-ckpt", type=Path, default=None)
+    ap.add_argument("--specembed-v3-ckpt", type=Path, default=None)
+    ap.add_argument("--specuni-trunk-ckpt", type=Path, default=None)
     ap.add_argument("--no-fwd40", action="store_true")
     ap.add_argument("--fwd5-latent-ce", action="store_true")
     ap.add_argument("--e2e-max-candidates", type=int, default=64)
@@ -358,6 +397,16 @@ def main() -> None:
         fwd6_ckpt=args.fwd6_ckpt.resolve() if args.fwd6_ckpt is not None else None,
         e2e_v2_ckpt=args.e2e_v2_ckpt.resolve() if args.e2e_v2_ckpt is not None else None,
         tc_v3_ckpt=args.tc_v3_ckpt.resolve() if args.tc_v3_ckpt is not None else None,
+        c1_ckpt=args.c1_ckpt.resolve() if args.c1_ckpt is not None else None,
+        c1_gate_exact_eligible=bool(args.c1_gate_exact_eligible),
+        gc_v2_ckpt=args.gc_v2_ckpt.resolve() if args.gc_v2_ckpt is not None else None,
+        specuni_v29_ckpt=args.specuni_v29_ckpt.resolve() if args.specuni_v29_ckpt is not None else None,
+        isorefine_v2_ckpt=args.isorefine_v2_ckpt.resolve() if args.isorefine_v2_ckpt is not None else None,
+        specgen_v4_ckpt=args.specgen_v4_ckpt.resolve() if args.specgen_v4_ckpt is not None else None,
+        modular_np_ckpt=args.modular_np_ckpt.resolve() if args.modular_np_ckpt is not None else None,
+        specembed_v2_ckpt=args.specembed_v2_ckpt.resolve() if args.specembed_v2_ckpt is not None else None,
+        specembed_v3_ckpt=args.specembed_v3_ckpt.resolve() if args.specembed_v3_ckpt is not None else None,
+        specuni_trunk_ckpt=args.specuni_trunk_ckpt.resolve() if args.specuni_trunk_ckpt is not None else None,
         no_fwd40=bool(args.no_fwd40),
         fwd5_latent_ce=bool(args.fwd5_latent_ce),
         e2e_max_candidates=int(args.e2e_max_candidates),

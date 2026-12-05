@@ -254,6 +254,28 @@ def main() -> None:
         default="fast_v2_step_e3_nan",
     )
     ap.add_argument("--tc-v3-ckpt", type=Path, default=None, help="Optional TreeCross-v3 ema_best.pt (100%% library-free NoRAG)")
+    ap.add_argument("--c1-ckpt", type=Path, default=None, help="Optional C1BagGraphMatcher v4 checkpoint")
+    ap.add_argument("--c1-corpus-dir", type=Path, default=None, help="Optional open library dir for C1BagGraphMatcher v4")
+    ap.add_argument("--c1-prob-thresh", type=float, default=0.80)
+    ap.add_argument("--c1-min-peaks", type=int, default=2)
+    ap.add_argument("--c1-gate-exact-eligible", action="store_true", help="Gate LibrarySidecar exact_eligible strictly on C1-confirmed matches")
+    ap.add_argument("--gc-v2-ckpt", type=Path, default=None, help="Optional SpecWorld GraphCompletionDecoder v2/v3 checkpoint")
+    ap.add_argument("--specuni-v29-ckpt", type=Path, default=None, help="Optional SpecUni v29 checkpoint for RAG-free Pass-2 pure-physics scoring")
+    ap.add_argument("--distill-se3-cache", type=Path, default=None, help="Optional 404.6k DistillStore SpecEmbed-v3 donor cache")
+    ap.add_argument("--fh-writer-ckpt", type=Path, default=None)
+    ap.add_argument("--fh-index-dir", type=Path, default=None)
+    ap.add_argument("--specembed-v3-ckpt", type=Path, default=None)
+    ap.add_argument("--specembed-v3-cache", type=Path, default=None)
+    ap.add_argument("--lib-open-structures", type=Path, default=None)
+    ap.add_argument("--isorefine-v2-ckpt", type=Path, default=None)
+    ap.add_argument("--specgen-v4-ckpt", type=Path, default=None)
+    ap.add_argument("--specgen-donor-store", type=Path, default=None)
+    ap.add_argument("--specuni-trunk-ckpt", type=Path, default=None)
+    ap.add_argument("--specembed-v2-ckpt", type=Path, default=None)
+    ap.add_argument("--modular-np-ckpt", type=Path, default=None)
+    ap.add_argument("--modular-np-bank", type=Path, default=None)
+    ap.add_argument("--db-structures", type=Path, default=None)
+    ap.add_argument("--data-root", type=Path, default=None)
     ap.add_argument("--sample", type=Path, required=True, help="sample_submission.csv")
     ap.add_argument("--work", type=Path, required=True, help="Working directory (TREE/v8)")
     ap.add_argument("--workers", type=int, default=4)
@@ -393,6 +415,35 @@ def main() -> None:
         cmd.extend(["--e2e-v2-ckpt", str(args.e2e_v2_ckpt), "--e2e-v2-tta-mode", args.e2e_v2_tta_mode])
     if args.tc_v3_ckpt is not None:
         cmd.extend(["--tc-v3-ckpt", str(args.tc_v3_ckpt)])
+    if args.c1_gate_exact_eligible:
+        cmd.append("--c1-gate-exact-eligible")
+    if args.c1_ckpt is not None:
+        cmd.extend(["--c1-ckpt", str(args.c1_ckpt), "--c1-prob-thresh", str(args.c1_prob_thresh), "--c1-min-peaks", str(args.c1_min_peaks)])
+        # Ensure C1 matcher always gets a corpus root even when analogs.parquet is absent
+        c1_dir_eff = args.c1_corpus_dir if args.c1_corpus_dir is not None else args.corpus_dir
+        if c1_dir_eff is not None:
+            cmd.extend(["--c1-corpus-dir", str(c1_dir_eff)])
+    for flag, val in (
+        ("--gc-v2-ckpt", args.gc_v2_ckpt),
+        ("--specuni-v29-ckpt", args.specuni_v29_ckpt),
+        ("--distill-se3-cache", args.distill_se3_cache),
+        ("--fh-writer-ckpt", args.fh_writer_ckpt),
+        ("--fh-index-dir", args.fh_index_dir),
+        ("--specembed-v3-ckpt", args.specembed_v3_ckpt),
+        ("--specembed-v3-cache", args.specembed_v3_cache),
+        ("--lib-open-structures", args.lib_open_structures),
+        ("--isorefine-v2-ckpt", args.isorefine_v2_ckpt),
+        ("--specgen-v4-ckpt", args.specgen_v4_ckpt),
+        ("--specgen-donor-store", args.specgen_donor_store),
+        ("--specuni-trunk-ckpt", args.specuni_trunk_ckpt),
+        ("--specembed-v2-ckpt", args.specembed_v2_ckpt),
+        ("--modular-np-ckpt", args.modular_np_ckpt),
+        ("--modular-np-bank", args.modular_np_bank),
+        ("--db-structures", args.db_structures),
+        ("--data-root", args.data_root),
+    ):
+        if val is not None:
+            cmd.extend([flag, str(val)])
     if args.native_bf16:
         cmd.append("--native-bf16")
     if devices_arg:

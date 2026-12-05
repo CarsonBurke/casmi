@@ -706,7 +706,7 @@ class SoftFragmentCrossAttention(nn.Module):
         k_p, v_p = kv_p[0], kv_p[1]
         scale = self.head_dim ** -0.5
         logits_ap = torch.matmul(q_a, k_p.transpose(-1, -2)).float() * scale + m_bias  # (B, H, N, P)
-        logits_ap = logits_ap.masked_fill(~peak_mask[:, None, None, :], -1e9)
+        logits_ap = logits_ap.masked_fill(~peak_mask[:, None, None, :], -1e4 if logits_ap.dtype == torch.float16 else -1e9)
         dust_ap = self.atom_dustbin(a_norm).permute(0, 2, 1).float().unsqueeze(-1)  # (B, H, N, 1)
         attn_ap = torch.softmax(torch.cat((logits_ap, dust_ap), dim=-1), dim=-1)[..., :p]
         attn_ap = attn_ap * peak_mask[:, None, None, :].float()
@@ -717,7 +717,7 @@ class SoftFragmentCrossAttention(nn.Module):
         q_p = self.resp_peak_q(p_norm).view(b, p, self.n_heads, self.head_dim).permute(0, 2, 1, 3).to(mm_dtype)
         k_a = self.resp_atom_k(a_norm).view(b, n, self.n_heads, self.head_dim).permute(0, 2, 1, 3).to(mm_dtype)
         logits_pa = torch.matmul(q_p, k_a.transpose(-1, -2)).float() * scale + m_bias.transpose(-1, -2)  # (B, H, P, N)
-        logits_pa = logits_pa.masked_fill(~atom_mask[:, None, None, :], -1e9)
+        logits_pa = logits_pa.masked_fill(~atom_mask[:, None, None, :], -1e4 if logits_pa.dtype == torch.float16 else -1e9)
         dust_pa = self.resp_dustbin(p_norm).permute(0, 2, 1).float().unsqueeze(-1)  # (B, H, P, 1)
         resp = torch.softmax(torch.cat((logits_pa, dust_pa), dim=-1), dim=-1)[..., :n]
         resp = resp * (atom_mask[:, None, None, :] & peak_mask[:, None, :, None]).float()
