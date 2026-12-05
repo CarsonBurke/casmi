@@ -49,6 +49,11 @@ from casmi.v8_unify.decision import (  # noqa: E402
     score_bundle,
     validate_required_physics_engines,
 )
+from casmi.v8_unify.displacement import (  # noqa: E402
+    Top25DisplacementConfig,
+    apply_top25_displacement_policy,
+)
+from casmi.v8_unify.pass2_clean import anchor_pass2_pure_physics  # noqa: E402
 from casmi.v8_unify.replay import (  # noqa: E402
     KEYS,
     EnginePlugin,
@@ -67,6 +72,7 @@ from casmi.v8_unify.serve_engines import (  # noqa: E402
     select_top64_union,
     upgrade_live_library_to_v3,
 )
+from casmi.v8_unify.serve_pass2_v14 import LivePass2Artifacts, run_live_pass2_v14  # noqa: E402
 from casmi.v8_unify.serve_specuni import score_specuni_live  # noqa: E402
 
 
@@ -185,6 +191,11 @@ def _run_live_engines(
     specuni_ckpts: list[Path] | None = None,
     specuni_tta: bool = False,
     specuni_chunk_k: int = 32,
+    c1_ckpt: Path | None = None,
+    c1_corpus_dir: Path | None = None,
+    c1_gate_exact_eligible: bool = False,
+    c1_gate_prob_thresh: float = 0.80,
+    c1_min_peaks: int = 2,
 ) -> tuple[list[EnginePlugin], dict]:
     """Run all requested live FP16/BF16 engines on the exact top-K union slate and return EnginePlugins + telemetry."""
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -479,6 +490,79 @@ def _run_live_engines(
                     )
                 fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
 
+            # 4.0 Optional C1BagGraphMatcher v4 BEFORE live library build so `c1_gate_exact_eligible=True`
+            # blocks unconfirmed same-formula library decoys (e.g. `enveda-180` proxy-lib flood) before
+            # E2E / E2E-v2 / TreeCross read LibrarySidecar! Uses zero-RDKit `mat_dir/packed` directly.
+            c1_confirmed_keys: set[tuple[int, str]] | None = None
+            c1_root = c1_corpus_dir or reference_root
+            if c1_ckpt is not None and c1_root is not None:
+                pc1 = out_scores_dir / "c1_matcher_scores.parquet"
+                if resume_live and pc1.is_file():
+                    c1_df_live = pl.read_parquet(pc1)
+                    rep_c1 = {"reused": True, "rows_scored": c1_df_live.height}
+                else:
+                    # Resolve canonical tautomer `metric_key` onto slots & mat_cands so `ik14 != key` (1.9%
+                    # of `library_open_v2`) matches both C1 scoring and `PackedStore` graphs cleanly!
+                    from casmi.v8_unify.replay import resolve_metric_keys as _res_c1_mk
+
+                    c1_slots_in = slots
+                    c1_mat_in = mat_cands
+                    if "metric_key" not in c1_slots_in.columns and "smiles" in c1_slots_in.columns:
+                        c1_km = _res_c1_mk(
+                            c1_slots_in["smiles"].drop_nulls().unique().to_list(), {}, workers=workers
+                        )
+                        c1_slots_in = c1_slots_in.with_columns(
+                            pl.Series(
+                                "metric_key",
+                                [c1_km.get(s, "") if s else "" for s in c1_slots_in["smiles"].to_list()],
+                                dtype=pl.String,
+                            )
+                        )
+                        if "metric_key" not in c1_mat_in.columns and "smiles" in c1_mat_in.columns:
+                            c1_mat_in = c1_mat_in.with_columns(
+                                pl.Series(
+                                    "metric_key",
+                                    [c1_km.get(s, "") if s else "" for s in c1_mat_in["smiles"].to_list()],
+                                    dtype=pl.String,
+                                )
+                            )
+                    _, c1_df_live, rep_c1 = score_c1_matcher_live(
+                        check_unsealed(c1_ckpt),
+                        c1_slots_in,
+                        fwd_queries,
+                        spectra_store,
+                        check_unsealed(c1_root),
+                        device,
+                        prob_thresh=c1_gate_prob_thresh,
+                        weight=0.0,
+                        min_peaks=c1_min_peaks,
+                        use_fp16=force_fp16,
+                        packed_dir=mat_dir / "packed",
+                        mat_slate=c1_mat_in,
+                        allow_zero_weight=True,
+                    )
+                    c1_df_live.write_parquet(pc1)
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                if c1_gate_exact_eligible:
+                    c1_confirmed_keys = set()
+                    if not c1_df_live.is_empty():
+                        id_c1 = "qid" if "qid" in c1_df_live.columns else "bag_id"
+                        k_c1 = "key" if "key" in c1_df_live.columns else ("metric_key" if "metric_key" in c1_df_live.columns else "ik14")
+                        nm_c1 = "c1_max_n_matched" if "c1_max_n_matched" in c1_df_live.columns else (
+                            "c1_n_match" if "c1_n_match" in c1_df_live.columns else None
+                        )
+                        cond_c1 = pl.col("c1_prob") >= float(c1_gate_prob_thresh)
+                        if nm_c1 is not None:
+                            cond_c1 = cond_c1 & (pl.col(nm_c1) >= int(c1_min_peaks))
+                        conf = c1_df_live.filter(cond_c1)
+                        for bv, kv in conf.select(id_c1, k_c1).iter_rows():
+                            c1_confirmed_keys.add((int(bv), str(kv)))
+                    rep_c1["c1_gate_exact_eligible"] = True
+                    rep_c1["c1_confirmed_pairs"] = len(c1_confirmed_keys)
+                telemetry["engines"]["c1_matcher"] = rep_c1
+                print(f"  [LIVE c1_matcher] {rep_c1}", flush=True)
+
             # Shared LibrarySidecar v3 + topology companion (+ anchored <=64 E2E chunking for 15 GiB T4 safety!)
             lib_opts: dict = {}
             tc_lib_paths: tuple[Path, Path] | None = None
@@ -502,7 +586,7 @@ def _run_live_engines(
 
             def _build_chunk_live_lib(chunk_slate_p: Path, out_lib_dir: Path) -> dict:
                 assert ref_r is not None and h_hits is not None and h_q is not None and h_manifest is not None
-                opts, _ = build_live_library(
+                opts, lib_rep = build_live_library(
                     mat_dir,
                     chunk_slate_p,
                     slate_cands.with_columns(pl.col("qid").cast(raw_qid_dtype)),
@@ -514,12 +598,14 @@ def _run_live_engines(
                     workers,
                     hybrid_manifest=h_manifest,
                     donor_width=25,
+                    c1_confirmed_keys=c1_confirmed_keys,
                 )
                 v3_sha, topo_sha = upgrade_live_library_to_v3(
                     opts["library_sidecar"], opts["library_inputs"], workers
                 )
                 opts["library_sha"] = v3_sha
                 opts["library_topology_sha"] = topo_sha
+                telemetry.setdefault("live_library", []).append(lib_rep)
                 return opts
 
             if library_sidecar is not None and library_inputs is not None:
@@ -1011,6 +1097,10 @@ def run_v8_on_v7fix(
     c1_prob_thresh: float = 0.80,
     c1_weight: float = 35.0,
     c1_min_peaks: int = 2,
+    c1_gate_exact_eligible: bool = False,
+    c1_scores_paths: list[Path] | None = None,
+    pass2_artifacts: LivePass2Artifacts | None = None,
+    pass2_cands_parquet: Path | None = None,
     strict_required_engines: bool = True,
 ) -> dict:
     """Execute the complete `v8-release` decision stage on top of `v7-fix`."""
@@ -1026,6 +1116,25 @@ def run_v8_on_v7fix(
         slots = prepare_v7fix_slots(slots_path, ranked_path, flags_path=flags_path, qids_filter=qids_filter)
         all_plugins: list[EnginePlugin] = []
         live_telemetry: dict = {}
+        policy: Top25DisplacementConfig | None = (
+            bundle.displacement_policy
+            if isinstance(bundle.displacement_policy, Top25DisplacementConfig)
+            else None
+        )
+        eff_c1_gate = bool(
+            c1_gate_exact_eligible
+            or (policy is not None and policy.enabled and policy.c1_enabled and policy.c1_gate_exact_eligible and c1_ckpt is not None)
+        )
+        eff_c1_gate_prob = float(
+            policy.c1_gate_exact_prob
+            if (policy is not None and policy.enabled and policy.c1_enabled)
+            else c1_prob_thresh
+        )
+        eff_c1_min_peaks = int(
+            policy.c1_min_peaks
+            if (policy is not None and policy.enabled and policy.c1_enabled)
+            else c1_min_peaks
+        )
         if live_engines:
             if package_v7 is None or iso_pack is None or query_store_dir is None:
                 raise ValueError("--live-engines requires --package-v7, --iso-pack, and --query-store")
@@ -1066,6 +1175,11 @@ def run_v8_on_v7fix(
                 specuni_ckpts=specuni_ckpts,
                 specuni_tta=specuni_tta,
                 specuni_chunk_k=specuni_chunk_k,
+                c1_ckpt=c1_ckpt,
+                c1_corpus_dir=c1_corpus_dir,
+                c1_gate_exact_eligible=eff_c1_gate,
+                c1_gate_prob_thresh=eff_c1_gate_prob,
+                c1_min_peaks=eff_c1_min_peaks,
             )
             all_plugins.extend(live_plugins)
         if extra_plugins:
@@ -1079,10 +1193,64 @@ def run_v8_on_v7fix(
             validate_required_physics_engines(slots, bundle.pure_physics, context="serve-v8-on-v7fix")
 
         t_dec = time.monotonic()
-        final_scores, diag = score_bundle(slots, bundle, sf_weights, arm=arm)
+        base_scores, diag = score_bundle(slots, bundle, sf_weights, arm=arm)
         c1_telemetry: dict = {}
+        c1_df_for_policy: pl.DataFrame | None = None
         c1_root = c1_corpus_dir or reference_root
-        if c1_ckpt is not None and c1_root is not None and query_store_dir is not None and queries_path is not None:
+
+        # Reuse pre-computed C1 scores from live_engines or 2xT4 shards when available
+        use_policy_c1 = bool(policy is not None and policy.enabled and policy.c1_enabled)
+        live_c1_p = out_dir / "live_scores/c1_matcher_scores.parquet"
+        if c1_scores_paths:
+            parts_c1 = [pl.read_parquet(check_unsealed(p)) for p in c1_scores_paths if p.is_file()]
+            nonempty_c1 = [df_p for df_p in parts_c1 if not df_p.is_empty() and len(df_p.columns) > 0]
+            if nonempty_c1:
+                c1_df_for_policy = pl.concat(nonempty_c1, how="vertical_relaxed")
+                c1_df_for_policy.write_parquet(out_dir / "c1_matcher_scores.parquet")
+                c1_telemetry = {"merged_shards": len(parts_c1), "nonempty_shards": len(nonempty_c1), "rows": c1_df_for_policy.height}
+            elif parts_c1:
+                c1_df_for_policy = parts_c1[0]
+                c1_telemetry = {"merged_shards": len(parts_c1), "nonempty_shards": 0, "rows": 0}
+        elif live_c1_p.is_file():
+            c1_df_for_policy = pl.read_parquet(live_c1_p)
+            c1_df_for_policy.write_parquet(out_dir / "c1_matcher_scores.parquet")
+            c1_telemetry = dict(live_telemetry.get("engines", {}).get("c1_matcher", {}))
+
+        # Preserve legacy additive C1 boost when C1 was pre-scored with weight=0.0 on a non-policy bundle!
+        if (
+            c1_df_for_policy is not None
+            and not c1_df_for_policy.is_empty()
+            and not use_policy_c1
+            and float(c1_weight) > 0.0
+        ):
+            id_c1 = "qid" if "qid" in c1_df_for_policy.columns else "bag_id"
+            k_c1 = "key" if "key" in c1_df_for_policy.columns else "ik14"
+            nm_c1 = "c1_max_n_matched" if "c1_max_n_matched" in c1_df_for_policy.columns else None
+            b_map: dict[tuple[int, str], float] = {}
+            sel_c1 = [pl.col(id_c1).cast(pl.Int64), pl.col(k_c1).cast(pl.String), pl.col("c1_prob").cast(pl.Float64)]
+            if nm_c1 is not None:
+                sel_c1.append(pl.col(nm_c1).cast(pl.Int32).fill_null(0))
+            for r_c1 in c1_df_for_policy.select(sel_c1).iter_rows():
+                qv, kv, pv = int(r_c1[0]), str(r_c1[1]), float(r_c1[2])
+                nmv = int(r_c1[3]) if nm_c1 is not None else int(c1_min_peaks)
+                if nmv >= int(c1_min_peaks) and pv >= float(c1_prob_thresh):
+                    b_val = float(c1_weight) * (pv - float(c1_prob_thresh))
+                    b_map[(qv, kv)] = max(b_map.get((qv, kv), 0.0), b_val)
+            if b_map:
+                add_b = np.array(
+                    [b_map.get((int(q), str(ik)), 0.0) for q, ik in slots.select("qid", "ik14").iter_rows()],
+                    dtype=np.float64,
+                )
+                base_scores = np.asarray(base_scores, dtype=np.float64) + add_b
+
+        # Score C1 here ONLY if not already computed inside `_run_live_engines` / shards
+        if (
+            c1_df_for_policy is None
+            and c1_ckpt is not None
+            and c1_root is not None
+            and query_store_dir is not None
+            and queries_path is not None
+        ):
             import torch
 
             from casmi.queries import read_queries as _read_c1_queries
@@ -1093,29 +1261,128 @@ def run_v8_on_v7fix(
                 pl.col("qid").cast(pl.Int64), "spectra"
             )
             c1_qstore = _C1SpectrumStore(check_unsealed(query_store_dir))
-            c1_boost, c1_df_out, c1_telemetry = score_c1_matcher_live(
-                c1_ckpt,
+            use_policy_c1 = bool(policy is not None and policy.enabled and policy.c1_enabled)
+            c1_boost, c1_df_for_policy, c1_telemetry = score_c1_matcher_live(
+                check_unsealed(c1_ckpt),
                 slots,
                 c1_qdf,
                 c1_qstore,
-                c1_root,
+                check_unsealed(c1_root),
                 c1_dev,
                 prob_thresh=c1_prob_thresh,
-                weight=c1_weight,
+                weight=0.0 if use_policy_c1 else c1_weight,
                 min_peaks=c1_min_peaks,
                 use_fp16=force_fp16,
+                allow_zero_weight=use_policy_c1,
             )
-            final_scores = np.asarray(final_scores, dtype=np.float64) + c1_boost
-            if not c1_df_out.is_empty():
-                c1_df_out.write_parquet(out_dir / "c1_matcher_scores.parquet")
+            if not c1_df_for_policy.is_empty():
+                c1_df_for_policy.write_parquet(out_dir / "c1_matcher_scores.parquet")
+            if not use_policy_c1:
+                base_scores = np.asarray(base_scores, dtype=np.float64) + c1_boost
             print(f"  [LIVE c1_matcher] {c1_telemetry}", flush=True)
+
+        # Auditable Top-25 Displacement Policy sitting strictly between `score_bundle` and `issue_top25_from_scores`
+        slots_out = slots
+        final_scores = np.asarray(base_scores, dtype=np.float64)
+        km_serve: dict[str, str] = {}
+        displacement_audit: dict | None = None
+        pass2_telemetry: dict = {}
+
+        if policy is not None and policy.enabled:
+            mod_u, sc1b_u, _, _ = bundle.arm1_within_formula.apply_to_slots(
+                slots, sf_weights, upgrade_hypotheses=True, member_only_within_formula=True
+            )
+            u_mem_sc = mod_u["__u_member"].fill_null(0.0).to_numpy() if "__u_member" in mod_u.columns else sc1b_u
+
+            p2_for_policy: pl.DataFrame | None = None
+            phys_arr: np.ndarray | None = None
+            is_mem_arr = (
+                (slots["member"].fill_null(False) & ~slots["written"].fill_null(False)).to_numpy()
+                if not slots.is_empty()
+                else np.zeros(0, dtype=bool)
+            )
+            db_df_cur = slots.filter(pl.Series(is_mem_arr)) if not slots.is_empty() else slots
+
+            if pass2_cands_parquet is not None and pass2_cands_parquet.is_file():
+                p2_raw = pl.read_parquet(check_unsealed(pass2_cands_parquet))
+                _, p2_for_policy = anchor_pass2_pure_physics(db_df_cur, p2_raw)
+                _, slots_anc_cur = anchor_pass2_pure_physics(db_df_cur, slots)
+                phys_arr = slots_anc_cur["p2_phys_score"].to_numpy() if not slots_anc_cur.is_empty() else np.zeros(0, dtype=np.float64)
+                pass2_telemetry = {"source": "precomputed_parquet", "rows": p2_for_policy.height}
+            elif (
+                policy.pass2_enabled
+                and pass2_artifacts is not None
+                and pass2_artifacts.has_any_generator()
+                and query_store_dir is not None
+                and queries_path is not None
+            ):
+                import torch
+
+                import casmi.device as _p2_prec
+                import casmi.forward.cascade as _p2_fc
+                from casmi.isoformer.kaggle_serve import configure_fp16 as _p2_cfg_fp16
+                from casmi.queries import read_queries as _read_p2_queries
+                from casmi.spectra import SpectrumStore as _P2SpectrumStore
+
+                if force_fp16:
+                    _p2_cfg_fp16()
+                    _p2_prec.amp_dtype = lambda _device=None: torch.float16
+                    _p2_prec.inference_autocast_dtype = lambda _device=None, fp32=False: None if fp32 else torch.float16
+                    torch.backends.cuda.enable_flash_sdp(False)
+                    torch.backends.cuda.enable_cudnn_sdp(False)
+                    _p2_fc._can_flex_cascade = lambda _dev: False
+                    if hasattr(_p2_fc, "_can_flex_dag"):
+                        _p2_fc._can_flex_dag = lambda _dev: False
+                    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+                    torch.use_deterministic_algorithms(False)
+
+                p2_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+                p2_qdf = _read_p2_queries(check_unsealed(queries_path)).select(
+                    pl.col("qid").cast(pl.Int64), "spectra"
+                )
+                p2_qstore = _P2SpectrumStore(check_unsealed(query_store_dir))
+                p2_for_policy, phys_arr, km_serve, pass2_telemetry = run_live_pass2_v14(
+                    slots=slots,
+                    base_scores=final_scores,
+                    u_member_scores=u_mem_sc,
+                    c1_df=c1_df_for_policy,
+                    policy=policy,
+                    queries_df=p2_qdf,
+                    query_store=p2_qstore,
+                    artifacts=pass2_artifacts,
+                    device=p2_dev,
+                    force_fp16=force_fp16,
+                    workers=workers,
+                    key_map=km_serve,
+                )
+                if not p2_for_policy.is_empty():
+                    p2_for_policy.write_parquet(out_dir / "pass2_scored.parquet")
+                print(f"  [LIVE pass2_v14] {pass2_telemetry}", flush=True)
+            elif not db_df_cur.is_empty() and any(c in slots.columns for c in ("fwd5_lce_bilat", "fwd6_lce_bilat", "fwd45_tta_ll")):
+                _, slots_anc_cur = anchor_pass2_pure_physics(db_df_cur, slots)
+                phys_arr = slots_anc_cur["p2_phys_score"].to_numpy()
+
+            slots_out, final_scores, km_serve, displacement_audit = apply_top25_displacement_policy(
+                slots,
+                final_scores,
+                policy,
+                base_diag=diag,
+                c1_df=c1_df_for_policy,
+                pass2_cands=p2_for_policy,
+                phys_scores=phys_arr,
+                u_member_scores=u_mem_sc,
+                key_map=km_serve,
+                workers=workers,
+            )
+            print(f"  [DISPLACEMENT POLICY] {displacement_audit}", flush=True)
+
         n_nonfinite = int((~np.isfinite(final_scores)).sum())
         if n_nonfinite > 0:
             raise RuntimeError(f"score_bundle produced {n_nonfinite} nonfinite (NaN/inf) scores")
-        issued, _ = issue_top25_from_scores(slots, final_scores, workers=workers)
+        issued, _ = issue_top25_from_scores(slots_out, final_scores, km_serve, workers=workers)
         decision_s = round(time.monotonic() - t_dec, 2)
 
-        answers = slots.select("qid", "ik14", "smiles").with_columns(
+        answers = slots_out.select("qid", "ik14", "smiles").with_columns(
             pl.Series("score", np.asarray(final_scores, dtype=np.float64))
         )
         answers_p = out_dir / "answers.parquet"
@@ -1145,6 +1412,8 @@ def run_v8_on_v7fix(
         "nan_scores": n_nonfinite,
         "diagnostics": diag,
         "c1_matcher": c1_telemetry,
+        "pass2_v14": pass2_telemetry,
+        "displacement_audit": displacement_audit,
         "live": live_telemetry,
         "usage": scope.report(),
         "outputs": {
@@ -1206,11 +1475,32 @@ def main() -> None:
     )
     ap.add_argument("--specuni-tta", action="store_true", help="Enable SpecUni-TTA during live SpecUni scoring")
     ap.add_argument("--specuni-chunk-k", type=int, default=32, help="Candidate chunk size for T4-safe SpecUni FP16 VRAM")
-    ap.add_argument("--c1-ckpt", type=Path, default=None, help="Optional C1NeuralMatcher v2 checkpoint for open-library C1 boost")
-    ap.add_argument("--c1-corpus-dir", type=Path, default=None, help="Open spectral library dir for C1NeuralMatcher (defaults to --reference-root)")
-    ap.add_argument("--c1-prob-thresh", type=float, default=0.80, help="C1NeuralMatcher calibrated probability threshold")
-    ap.add_argument("--c1-weight", type=float, default=35.0, help="C1NeuralMatcher additive boost slope above threshold")
-    ap.add_argument("--c1-min-peaks", type=int, default=2, help="Minimum matched fragment peaks for C1NeuralMatcher boost")
+    ap.add_argument("--c1-ckpt", type=Path, default=None, help="Optional C1BagGraphMatcher v4 / C1NeuralMatcher checkpoint")
+    ap.add_argument("--c1-corpus-dir", type=Path, default=None, help="Open spectral library dir for C1 matcher (defaults to --reference-root)")
+    ap.add_argument("--c1-prob-thresh", type=float, default=0.80, help="C1 matcher calibrated probability threshold (also exact_eligible confirm threshold)")
+    ap.add_argument("--c1-weight", type=float, default=35.0, help="Legacy C1 additive boost slope when displacement_policy is disabled")
+    ap.add_argument("--c1-min-peaks", type=int, default=2, help="Minimum matched fragment peaks for C1 matcher")
+    ap.add_argument("--c1-gate-exact-eligible", action="store_true", help="Gate LibrarySidecar exact_eligible slots strictly on C1-confirmed pairs")
+    # Optional v14 live Pass-2 C3 + SpecWorld GraphCompletionDecoder v2 artifacts
+    ap.add_argument("--pass2-cands-parquet", type=Path, default=None, help="Optional pre-scored Pass-2 candidate parquet for replay/testing")
+    ap.add_argument("--gc-v2-ckpt", type=Path, default=None, help="Optional SpecWorld GraphCompletionDecoder v2/v3 checkpoint")
+    ap.add_argument("--specuni-v29-ckpt", type=Path, default=None, help="Optional SpecUni v29 checkpoint for 100% RAG-free Pass-2 pure-physics scoring")
+    ap.add_argument("--distill-se3-cache", type=Path, default=None, help="Optional 404.6k DistillStore SpecEmbed-v3 polarity-matched donor cache")
+    ap.add_argument("--fh-writer-ckpt", type=Path, default=None, help="Optional Writer V5 checkpoint for blind FormulaHead on gated Pass-2 queries")
+    ap.add_argument("--fh-index-dir", type=Path, default=None, help="Optional formula index dir for blind FormulaHead on gated Pass-2 queries")
+    ap.add_argument("--fh-precomputed-parquet", type=Path, default=None, help="Optional precomputed blind FormulaHead parquet")
+    ap.add_argument("--specembed-v3-ckpt", type=Path, default=None, help="Optional SpecEmbed-v3 checkpoint for GC v2 cross-formula donor retrieval")
+    ap.add_argument("--specembed-v3-cache", type=Path, default=None, help="Optional SpecEmbed-v3 open-library embedding cache")
+    ap.add_argument("--lib-open-structures", type=Path, default=None, help="Optional library_open_v2/structures.parquet")
+    ap.add_argument("--isorefine-v2-ckpt", type=Path, default=None, help="Optional IsoRefine v2 checkpoint")
+    ap.add_argument("--specgen-v4-ckpt", type=Path, default=None, help="Optional SpecGen v4 checkpoint")
+    ap.add_argument("--specgen-donor-store", type=Path, default=None, help="Optional SpecGen v4 donor store directory")
+    ap.add_argument("--specuni-trunk-ckpt", type=Path, default=None, help="Optional shared SpecUni trunk checkpoint for IsoRefine v2 / SpecGen v4")
+    ap.add_argument("--specembed-v2-ckpt", type=Path, default=None, help="Optional SpecEmbed-v2 checkpoint for SpecGen v4 / IsoRefine v2")
+    ap.add_argument("--modular-np-ckpt", type=Path, default=None, help="Optional Modular NP v2 donor retriever checkpoint")
+    ap.add_argument("--modular-np-bank", type=Path, default=None, help="Optional Modular NP v2 donor embedding bank directory")
+    ap.add_argument("--db-structures", type=Path, default=None, help="Optional data/db/structures.parquet")
+    ap.add_argument("--data-root", type=Path, default=None, help="Optional data root for Modular NP v2")
     ap.add_argument("--prebuilt-pack", action="store_true")
     ap.add_argument("--drawings", type=Path, default=None)
     ap.add_argument("--library-sidecar", type=Path, default=None)
@@ -1238,6 +1528,30 @@ def main() -> None:
             for part in str(item).split(",")
             if part.strip()
         ] or None
+
+    pass2_artifacts = LivePass2Artifacts(
+        fwd5_ckpt=args.fwd5_ckpt,
+        fwd6_ckpt=args.fwd6_ckpt,
+        fwd45_ckpt=args.fwd45_ckpt,
+        specuni_v29_ckpt=args.specuni_v29_ckpt,
+        fh_writer_ckpt=args.fh_writer_ckpt,
+        fh_index_dir=args.fh_index_dir,
+        fh_precomputed_parquet=args.fh_precomputed_parquet,
+        gc_v2_ckpt=args.gc_v2_ckpt,
+        specembed_v3_ckpt=args.specembed_v3_ckpt,
+        specembed_v3_cache=args.specembed_v3_cache,
+        distill_se3_cache=args.distill_se3_cache,
+        lib_open_structures=args.lib_open_structures,
+        isorefine_v2_ckpt=args.isorefine_v2_ckpt,
+        specgen_v4_ckpt=args.specgen_v4_ckpt,
+        specgen_donor_store=args.specgen_donor_store,
+        specuni_trunk_ckpt=args.specuni_trunk_ckpt,
+        specembed_v2_ckpt=args.specembed_v2_ckpt,
+        modular_np_ckpt=args.modular_np_ckpt,
+        modular_np_bank=args.modular_np_bank,
+        db_structures=args.db_structures,
+        data_root=args.data_root,
+    )
 
     # Optional multi-GPU 2xT4 query sharding (shards live GPU scoring across devices, merges cleanly before score_bundle)
     if args.live_engines and args.devices and "," in args.devices:
@@ -1294,6 +1608,10 @@ def main() -> None:
                 cmd.extend(["--e2e-v2-tta-mode", args.e2e_v2_tta_mode])
             if args.specuni_tta:
                 cmd.append("--specuni-tta")
+            if args.c1_gate_exact_eligible:
+                cmd.append("--c1-gate-exact-eligible")
+            if args.c1_ckpt is not None:
+                cmd.extend(["--c1-prob-thresh", str(args.c1_prob_thresh), "--c1-min-peaks", str(args.c1_min_peaks)])
             if specuni_ckpts:
                 for ck_p in specuni_ckpts:
                     cmd.extend(["--specuni-ckpt", str(ck_p)])
@@ -1305,6 +1623,8 @@ def main() -> None:
                 ("--fwd6-ckpt", args.fwd6_ckpt),
                 ("--e2e-v2-ckpt", args.e2e_v2_ckpt),
                 ("--tc-v3-ckpt", args.tc_v3_ckpt),
+                ("--c1-ckpt", args.c1_ckpt),
+                ("--c1-corpus-dir", args.c1_corpus_dir),
                 ("--drawings", args.drawings),
                 ("--library-sidecar", args.library_sidecar),
                 ("--library-inputs", args.library_inputs),
@@ -1390,6 +1710,11 @@ def main() -> None:
             for sd in shard_dirs
             if (sd / "live_telemetry.json").is_file()
         ]
+        shard_c1_parts = [
+            sd / "live_scores/c1_matcher_scores.parquet"
+            for sd in shard_dirs
+            if (sd / "live_scores/c1_matcher_scores.parquet").is_file()
+        ]
         summary = run_v8_on_v7fix(
             slots_path=args.slots,
             ranked_path=args.ranked,
@@ -1411,6 +1736,10 @@ def main() -> None:
             c1_prob_thresh=args.c1_prob_thresh,
             c1_weight=args.c1_weight,
             c1_min_peaks=args.c1_min_peaks,
+            c1_gate_exact_eligible=args.c1_gate_exact_eligible,
+            c1_scores_paths=shard_c1_parts or None,
+            pass2_artifacts=pass2_artifacts if pass2_artifacts.has_any_generator() else None,
+            pass2_cands_parquet=args.pass2_cands_parquet,
             out_dir=args.out,
         )
         summary["live"] = {"sharded_devices": [d for d, _ in active_pairs], "shards": shard_telemetry}
@@ -1421,6 +1750,16 @@ def main() -> None:
     qids_env = os.environ.get("V8REL_QIDS_JSON")
     qids_filter = set(json.loads(Path(qids_env).read_text())) if qids_env else None
     if args.scores_only:
+        bundle_sh = load_bundle(check_unsealed(args.bundle_json))
+        pol_sh = (
+            bundle_sh.displacement_policy
+            if isinstance(bundle_sh.displacement_policy, Top25DisplacementConfig)
+            else None
+        )
+        eff_c1_gate_sh = bool(
+            args.c1_gate_exact_eligible
+            or (pol_sh is not None and pol_sh.enabled and pol_sh.c1_enabled and args.c1_ckpt is not None)
+        )
         slots = prepare_v7fix_slots(args.slots, args.ranked, flags_path=args.flags, qids_filter=qids_filter)
         _, live_tel = _run_live_engines(
             slots=slots,
@@ -1458,6 +1797,11 @@ def main() -> None:
             specuni_ckpts=specuni_ckpts,
             specuni_tta=args.specuni_tta,
             specuni_chunk_k=args.specuni_chunk_k,
+            c1_ckpt=args.c1_ckpt,
+            c1_corpus_dir=args.c1_corpus_dir,
+            c1_gate_exact_eligible=eff_c1_gate_sh,
+            c1_gate_prob_thresh=args.c1_prob_thresh,
+            c1_min_peaks=args.c1_min_peaks,
         )
         receipt.write(args.out / "live_telemetry.json", live_tel)
         return
@@ -1512,6 +1856,9 @@ def main() -> None:
         c1_prob_thresh=args.c1_prob_thresh,
         c1_weight=args.c1_weight,
         c1_min_peaks=args.c1_min_peaks,
+        c1_gate_exact_eligible=args.c1_gate_exact_eligible,
+        pass2_artifacts=pass2_artifacts if pass2_artifacts.has_any_generator() else None,
+        pass2_cands_parquet=args.pass2_cands_parquet,
     )
     print(json.dumps(summary, indent=2), flush=True)
 

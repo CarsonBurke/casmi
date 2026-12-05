@@ -3419,24 +3419,47 @@ def save_artifact(path: Path, payload: dict) -> None:
 
 @dataclass(frozen=True)
 class UnifiedBundle:
-    """Serialized serving bundle combining PurePhysics, Arm 1, and Arm 2."""
+    """Serialized serving bundle combining PurePhysics, Arm 1, Arm 2, and optional Top-25 Displacement Policy."""
 
     version: str
     pure_physics: PurePhysicsModel
     arm1_within_formula: Arm1WithinFormulaModel
     arm2_cross_channel: Arm2CrossChannelInterleave
     slot_fill_weights_rel: str
+    displacement_policy: object | None = None
+
+    def to_dict(self) -> dict:
+        out = {
+            "version": self.version,
+            "pure_physics": self.pure_physics.to_dict(),
+            "arm1_within_formula": self.arm1_within_formula.to_dict(),
+            "arm2_cross_channel": self.arm2_cross_channel.to_dict(),
+            "slot_fill_weights": self.slot_fill_weights_rel,
+        }
+        if self.displacement_policy is not None:
+            if hasattr(self.displacement_policy, "to_dict"):
+                out["displacement_policy"] = self.displacement_policy.to_dict()
+            else:
+                out["displacement_policy"] = asdict(self.displacement_policy)
+        return out
 
 
 def load_bundle(path: Path) -> UnifiedBundle:
     """Load a saved ``model_bundle.json`` artifact for live serving or replay."""
     raw = json.loads(Path(path).read_text())
+    disp_raw = raw.get("displacement_policy")
+    disp_cfg = None
+    if isinstance(disp_raw, dict):
+        from casmi.v8_unify.displacement import Top25DisplacementConfig
+
+        disp_cfg = Top25DisplacementConfig.from_dict(disp_raw)
     return UnifiedBundle(
         version=str(raw["version"]),
         pure_physics=PurePhysicsModel.from_dict(raw["pure_physics"]),
         arm1_within_formula=Arm1WithinFormulaModel.from_dict(raw["arm1_within_formula"]),
         arm2_cross_channel=Arm2CrossChannelInterleave.from_dict(raw["arm2_cross_channel"]),
         slot_fill_weights_rel=str(raw["slot_fill_weights"]),
+        displacement_policy=disp_cfg,
     )
 
 
