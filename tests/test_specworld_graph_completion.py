@@ -2534,3 +2534,251 @@ def test_retainer_r3_p1_eval_v4_matches_live_cap_quotas_policy_and_fp16_dtype() 
         assert [(j.fi, j.quota, j.formula, j.n_draws, j.provenance) for j in jobs_s] == [
             (ej[1], ej[2], ej[3], ej[5], ej[6]) for ej in res_e["jobs"]
         ]
+
+
+def test_retainer_r4_p1_prep_receipt_binds_quotas_and_db_incumbents() -> None:
+    """Retainer Round-4 P1-1: Prep receipt MUST bind resolved formula quotas AND DB-incumbent state,
+    rejecting stale `[19, 5]` quotas when the current planner returns `[16, 8]` and rejecting flips in
+    `has_db_incumbents`."""
+    from casmi.specworld.gc_serve import GraphCompletionServeConfig
+    from scripts.specworld.eval_graph_completion_v4 import (
+        build_prep_receipt,
+        validate_prebuilt_arm_cache,
+    )
+
+    serve_cfg = GraphCompletionServeConfig()
+    recs_inc = [{"qid": 7, "raw_spectra": [70], "blind_formula": "C15H10O7", "seed_smiles": [], "has_db_incumbents": True}]
+    # p2 = 0.28 >= 0.05 with cap=24 -> current planner returns quotas [16, 8] (NOT [19, 5]!)
+    fh_map = {7: [("C15H10O7", 0.72), ("C15H12O7", 0.28)]}
+    audit_empty2 = {
+        "n_queries_audited": 1,
+        "n_admitted_donor_jobs": 0,
+        "n_empty_start_jobs": 2,
+        "truth_copy_source_leaks": 0,
+        "truth_copy_full_subgraph_leaks": 0,
+        "embargo_leaks": 0,
+    }
+    good_jobs = [
+        (0, 0, 16, "C15H10O7", None, 11, "empty_start"),
+        (0, 1, 8, "C15H12O7", None, 8, "empty_start"),
+    ]
+    good_plan = [(7, True, 24, [("C15H10O7", 16), ("C15H12O7", 8)], False)]
+    good_rec = build_prep_receipt(
+        regime="v4clean",
+        panel="z_np",
+        ret_tag="Rret",
+        spec_field="raw_spectra",
+        records=recs_inc,
+        formula_entries=[(7, ["C15H10O7", "C15H12O7"], False)],
+        plan_entries=good_plan,
+        unresolved_qids=[],
+        jobs=good_jobs,
+        donor_copy_audit=audit_empty2,
+        serve_cfg=serve_cfg,
+    )
+    good_cache = {
+        "prep_receipt": good_rec,
+        "jobs": good_jobs,
+        "unresolved_formula_queries": 0,
+        "unresolved_formula_qids": [],
+        "donor_copy_audit": audit_empty2,
+    }
+    assert validate_prebuilt_arm_cache(
+        good_cache, recs_inc, regime="v4clean", panel="z_np", ret_tag="Rret",
+        spec_field="raw_spectra", fh_top2_map=fh_map, serve_cfg=serve_cfg,
+    )
+
+    # 1. Stale [19, 5] quotas signed in receipt -> formula_quota_plan_sha256 fails closed!
+    stale_jobs = [
+        (0, 0, 19, "C15H10O7", None, 13, "empty_start"),
+        (0, 1, 5, "C15H12O7", None, 8, "empty_start"),
+    ]
+    stale_plan = [(7, True, 24, [("C15H10O7", 19), ("C15H12O7", 5)], False)]
+    stale_rec = build_prep_receipt(
+        regime="v4clean",
+        panel="z_np",
+        ret_tag="Rret",
+        spec_field="raw_spectra",
+        records=recs_inc,
+        formula_entries=[(7, ["C15H10O7", "C15H12O7"], False)],
+        plan_entries=stale_plan,
+        unresolved_qids=[],
+        jobs=stale_jobs,
+        donor_copy_audit=audit_empty2,
+        serve_cfg=serve_cfg,
+    )
+    with pytest.raises(ValueError, match="formula_quota_plan_sha256"):
+        validate_prebuilt_arm_cache(
+            dict(good_cache, prep_receipt=stale_rec, jobs=stale_jobs),
+            recs_inc, regime="v4clean", panel="z_np", ret_tag="Rret",
+            spec_field="raw_spectra", fh_top2_map=fh_map, serve_cfg=serve_cfg,
+        )
+
+    # 2. Even if receipt header claims [16, 8], stale [19, 5] cached jobs fail closed on per-job quota check!
+    forged_rec = build_prep_receipt(
+        regime="v4clean",
+        panel="z_np",
+        ret_tag="Rret",
+        spec_field="raw_spectra",
+        records=recs_inc,
+        formula_entries=[(7, ["C15H10O7", "C15H12O7"], False)],
+        plan_entries=good_plan,
+        unresolved_qids=[],
+        jobs=stale_jobs,
+        donor_copy_audit=audit_empty2,
+        serve_cfg=serve_cfg,
+    )
+    with pytest.raises(ValueError, match="Job quota mismatch"):
+        validate_prebuilt_arm_cache(
+            dict(good_cache, prep_receipt=forged_rec, jobs=stale_jobs),
+            recs_inc, regime="v4clean", panel="z_np", ret_tag="Rret",
+            spec_field="raw_spectra", fh_top2_map=fh_map, serve_cfg=serve_cfg,
+        )
+
+    # 3. Flipping DB-incumbent state (`True -> False`, changing cap 24->32 / [16,8]->[21,11]) fails closed!
+    recs_empty_db = [dict(recs_inc[0], has_db_incumbents=False)]
+    with pytest.raises(ValueError, match="formula_quota_plan_sha256"):
+        validate_prebuilt_arm_cache(
+            good_cache, recs_empty_db, regime="v4clean", panel="z_np", ret_tag="Rret",
+            spec_field="raw_spectra", fh_top2_map=fh_map, serve_cfg=serve_cfg,
+        )
+
+
+def test_retainer_r4_p1_render_and_rerank_handoffs_validate_identity_and_join_by_qid() -> None:
+    """Retainer Round-4 P1-2: Decode->render (`q_refs_by_qid`) and render->rerank (`dedup_by_qid`)
+    handoffs MUST validate ordered `(qid, scan_ids)` and join strictly by `qid` (rejecting positional lists)."""
+    from scripts.specworld.eval_graph_completion_v4 import (
+        build_arm_handoff_receipt,
+        validate_arm_handoff_cache,
+    )
+
+    recs = [
+        {"qid": 101, "raw_spectra": [1, 2]},
+        {"qid": 202, "raw_spectra": [3, 4]},
+    ]
+    for data_key, sample_val in (
+        ("q_refs_by_qid", {101: [("refA",)], 202: [("refB",)]}),
+        ("dedup_by_qid", {101: {0: (24, {})}, 202: {0: (24, {})}}),
+    ):
+        receipt = build_arm_handoff_receipt(
+            recs, regime="v4clean", panel="z_np", arm_name="z_np_Rret_Rdec", spec_field="raw_spectra"
+        )
+        good_arm = {"handoff_receipt": receipt, data_key: sample_val}
+        out_by_qid = validate_arm_handoff_cache(
+            good_arm, recs, data_key=data_key, regime="v4clean",
+            panel="z_np", arm_name="z_np_Rret_Rdec", spec_field="raw_spectra",
+        )
+        assert out_by_qid[101] == sample_val[101] and out_by_qid[202] == sample_val[202]
+
+        # 1. Missing handoff_receipt -> fail closed!
+        with pytest.raises(ValueError, match="handoff_receipt"):
+            validate_arm_handoff_cache(
+                {data_key: sample_val}, recs, data_key=data_key, regime="v4clean",
+                panel="z_np", arm_name="z_np_Rret_Rdec", spec_field="raw_spectra",
+            )
+        # 2. Bare positional list -> fail closed!
+        with pytest.raises(ValueError, match="positional handoff"):
+            validate_arm_handoff_cache(
+                {"handoff_receipt": receipt, data_key: [sample_val[101], sample_val[202]]},
+                recs, data_key=data_key, regime="v4clean",
+                panel="z_np", arm_name="z_np_Rret_Rdec", spec_field="raw_spectra",
+            )
+        # 3. Reordered query IDs -> ordered_qids_sha256 fails closed!
+        with pytest.raises(ValueError, match="ordered_qids_sha256"):
+            validate_arm_handoff_cache(
+                good_arm, [recs[1], recs[0]], data_key=data_key, regime="v4clean",
+                panel="z_np", arm_name="z_np_Rret_Rdec", spec_field="raw_spectra",
+            )
+        # 4. Altered scan IDs -> panel_scan_identity_sha256 fails closed!
+        with pytest.raises(ValueError, match="panel_scan_identity_sha256"):
+            validate_arm_handoff_cache(
+                good_arm, [{"qid": 101, "raw_spectra": [1, 999]}, recs[1]], data_key=data_key,
+                regime="v4clean", panel="z_np", arm_name="z_np_Rret_Rdec", spec_field="raw_spectra",
+            )
+        # 5. Missing qid key in mapping -> fail closed!
+        with pytest.raises(ValueError, match="do not match current panel qids"):
+            validate_arm_handoff_cache(
+                {"handoff_receipt": receipt, data_key: {101: sample_val[101]}},
+                recs, data_key=data_key, regime="v4clean",
+                panel="z_np", arm_name="z_np_Rret_Rdec", spec_field="raw_spectra",
+            )
+
+
+def test_retainer_r4_p1_db_incumbents_independent_of_usable_donors_eval_and_probe() -> None:
+    """Retainer Round-4 P1-3: Actual DB-incumbent presence (`has_db_incumbents=True`) with ZERO
+    usable donor seeds (`seed_smiles=[]`, `seed_mks=[]`) MUST STILL resolve cap=24 (`[16, 8]`) in
+    BOTH quality eval (`_build_v4_jobs_worker`) AND timing probe (`build_timing_probe_items`),
+    matching `serve_pass2_v14.py:232`."""
+    from casmi.specworld.gc_serve import GraphCompletionServeConfig
+    from scripts.specworld.eval_graph_completion_v4 import (
+        _build_v4_jobs_worker,
+        build_timing_probe_items,
+        record_has_db_incumbents,
+    )
+
+    serve_cfg = GraphCompletionServeConfig()
+    f_menu = [("C15H10O7", 0.72), ("C15H12O7", 0.28)]
+
+    rec_db_no_seeds = {
+        "qid": 432,
+        "is_heavy_500": True,
+        "raw_spectra": [501],
+        "blind_formula": "C15H10O7",
+        "truth_key": "AAAAAAAAAAAAAA",
+        "truth_ik14": "AAAAAAAAAAAAAA",
+        "seed_smiles": [],
+        "seed_mks": [],
+        "has_db_incumbents": True,
+    }
+    rec_empty_db = dict(rec_db_no_seeds, qid=433, has_db_incumbents=False)
+    assert record_has_db_incumbents(rec_db_no_seeds) is True
+    assert record_has_db_incumbents(rec_empty_db) is False
+    assert record_has_db_incumbents({"seed_smiles": [], "n_db_cands": 3}) is True
+    assert record_has_db_incumbents({"seed_smiles": [], "n_db_cands": 0}) is False
+
+    # 1. Quality eval worker: has DB incumbents + 0 usable seeds -> cap 24 -> [16, 8]!
+    res_eval_inc = _build_v4_jobs_worker(
+        {
+            "qi": 0,
+            "f_menu": f_menu,
+            "seed_smiles": [],
+            "seed_mks": [],
+            "has_db_incumbents": record_has_db_incumbents(rec_db_no_seeds),
+            "donor_forbid": set(),
+            "cross_donors": [],
+            "serve_cfg": serve_cfg,
+        }
+    )
+    assert res_eval_inc["quotas"] == [16, 8]
+    assert [j[2] for j in res_eval_inc["jobs"]] == [16, 8]
+
+    res_eval_empty = _build_v4_jobs_worker(
+        {
+            "qi": 1,
+            "f_menu": f_menu,
+            "seed_smiles": [],
+            "seed_mks": [],
+            "has_db_incumbents": record_has_db_incumbents(rec_empty_db),
+            "donor_forbid": set(),
+            "cross_donors": [],
+            "serve_cfg": serve_cfg,
+        }
+    )
+    assert res_eval_empty["quotas"] == [21, 11]
+    assert [j[2] for j in res_eval_empty["jobs"]] == [21, 11]
+
+    # 2. Timing probe builder: identical DB-incumbent cap 24 ([16, 8]) vs empty-DB cap 32 ([21, 11])!
+    probe_items, probe_qids, _probe_recs, _p_fe, probe_plan, _skip = build_timing_probe_items(
+        [rec_db_no_seeds, rec_empty_db],
+        {432: f_menu, 433: f_menu},
+        {432: [], 433: []},
+        forbid_base=None,
+        serve_cfg=serve_cfg,
+        max_queries=16,
+    )
+    assert probe_qids == [432, 433]
+    assert probe_plan[0][1:4] == (True, 24, [("C15H10O7", 16), ("C15H12O7", 8)])
+    assert probe_plan[1][1:4] == (False, 32, [("C15H10O7", 21), ("C15H12O7", 11)])
+    probe_res = [_build_v4_jobs_worker(it) for it in probe_items]
+    assert probe_res[0]["quotas"] == [16, 8] and [j[2] for j in probe_res[0]["jobs"]] == [16, 8]
+    assert probe_res[1]["quotas"] == [21, 11] and [j[2] for j in probe_res[1]["jobs"]] == [21, 11]

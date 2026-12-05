@@ -72,6 +72,7 @@ from casmi.specworld.gc_serve import (  # noqa: E402
     _split_jobs_across_cfg_scales,
     build_partial_donors_v4_live,
     compute_gc_max_total_draws,
+    plan_gc_formula_quotas,
     plan_gc_query_jobs,
     resolve_gc_amp_dtype,
     resolve_gc_query_cap,
@@ -110,7 +111,8 @@ from scripts.specworld.eval_graph_completion_v3 import (  # noqa: E402
 RDLogger.DisableLog("rdApp.*")
 
 RETRIEVAL_RECEIPT_FORMAT: str = "casmi_gcv4_retrieval_receipt_v1"
-PREP_RECEIPT_FORMAT: str = "casmi_gcv4_prep_receipt_v3"
+PREP_RECEIPT_FORMAT: str = "casmi_gcv4_prep_receipt_v4"
+HANDOFF_RECEIPT_FORMAT: str = "casmi_gcv4_handoff_receipt_v1"
 FORMULA_GUARD_TAG: str = "resolve_query_formula_menu_blind_v3"
 UNIFIED_DONOR_POLICY_TAG: str = "gc_serve_v4_unified"
 REQUIRED_AUDIT_INT_FIELDS: tuple[str, ...] = (
@@ -289,26 +291,151 @@ def validate_raw_retrieval_pool(
     return norm_by_qid
 
 
+def record_has_db_incumbents(rec: Mapping[str, Any]) -> bool:
+    """Resolve actual DB-incumbent presence independently of usable donor seed availability
+    (matching `serve_pass2_v14.py`: a query with DB rows still gets `k_per_query=24` even if
+    0 usable donor SMILES survive!)."""
+    if "has_db_incumbents" in rec and rec["has_db_incumbents"] is not None:
+        return bool(rec["has_db_incumbents"])
+    if "n_db_cands" in rec and rec["n_db_cands"] is not None:
+        return int(rec["n_db_cands"]) > 0
+    if "db_incumbent_count" in rec and rec["db_incumbent_count"] is not None:
+        return int(rec["db_incumbent_count"]) > 0
+    return bool(rec.get("seed_mks") or rec.get("seed_smiles"))
+
+
+def _load_eval_panels() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load `z_np`, `npex`, and `W1 C3/np` panels with persisted `has_db_incumbents` resolved from
+    actual DB candidate rows (`lists_s3.parquet` for W1) independently of usable donor seeds."""
+    znp_records, npex_records, w1_c3_records = _load_panels()
+    w1_lists_p = DATA_ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input/lists_s3.parquet"
+    w1_db_bags: set[int] | None = None
+    if w1_lists_p.is_file():
+        w1_db_bags = {
+            int(b)
+            for b in pl.read_parquet(check_unsealed(w1_lists_p), columns=["bag_id"])["bag_id"].unique().to_list()
+        }
+    for rec in znp_records:
+        if "has_db_incumbents" not in rec or rec["has_db_incumbents"] is None:
+            rec["has_db_incumbents"] = record_has_db_incumbents(rec)
+    for rec in w1_c3_records:
+        if "has_db_incumbents" not in rec or rec["has_db_incumbents"] is None:
+            if w1_db_bags is not None and "bag_id" in rec:
+                rec["has_db_incumbents"] = int(rec["bag_id"]) in w1_db_bags
+            else:
+                rec["has_db_incumbents"] = record_has_db_incumbents(rec)
+    return znp_records, npex_records, w1_c3_records
+
+
+def compute_formula_quota_plan_sha256(
+    plan_entries: list[tuple[int, bool, int, list[tuple[str, int]], bool]],
+) -> str:
+    h = hashlib.sha256()
+    h.update(f"{len(plan_entries)}\n".encode())
+    for qid, has_inc, k_cap, fq_list, unres in plan_entries:
+        fq_str = ",".join(f"{fi}:{f}:{int(q)}" for fi, (f, q) in enumerate(fq_list))
+        h.update(f"{int(qid)}|{'1' if has_inc else '0'}|{int(k_cap)}|{'1' if unres else '0'}|{fq_str}\n".encode())
+    return h.hexdigest()
+
+
+def build_arm_handoff_receipt(
+    records: list[dict[str, Any]],
+    *,
+    regime: str,
+    panel: str,
+    arm_name: str,
+    spec_field: str,
+) -> dict[str, Any]:
+    qids = [int(r["qid"]) for r in records]
+    return {
+        "format": HANDOFF_RECEIPT_FORMAT,
+        "regime": str(regime),
+        "panel": str(panel),
+        "arm_name": str(arm_name),
+        "spec_field": str(spec_field),
+        "n_queries": len(qids),
+        "ordered_qids_sha256": compute_ordered_qids_sha256(qids),
+        "panel_scan_identity_sha256": compute_panel_scan_identity_sha256(records, spec_field),
+    }
+
+
+def validate_arm_handoff_cache(
+    arm_data: Any,
+    records: list[dict[str, Any]],
+    *,
+    data_key: str,
+    regime: str,
+    panel: str,
+    arm_name: str,
+    spec_field: str,
+) -> dict[int, Any]:
+    """Fail-closed validator for decode->render (`q_refs_by_qid`) and render->rerank (`dedup_by_qid`)
+    handoffs: verifies ordered `(qid, scan_ids)` and rejects positional lists so all joins are strictly by `qid`."""
+    ctx = f"{regime}/{arm_name}/{data_key}"
+    if not isinstance(arm_data, Mapping):
+        raise ValueError(f"Arm handoff payload for {ctx} is not a mapping")
+    receipt = arm_data.get("handoff_receipt")
+    if not isinstance(receipt, Mapping):
+        raise ValueError(f"Legacy or unaudited arm handoff for {ctx}: missing required `handoff_receipt`")
+    if str(receipt.get("format") or "") != HANDOFF_RECEIPT_FORMAT:
+        raise ValueError(
+            f"Unsupported handoff_receipt format for {ctx}: got {receipt.get('format')!r}, "
+            f"expected {HANDOFF_RECEIPT_FORMAT!r}"
+        )
+    for k, exp in (("regime", regime), ("panel", panel), ("arm_name", arm_name), ("spec_field", spec_field)):
+        if str(receipt.get(k) or "") != str(exp):
+            raise ValueError(f"Handoff receipt mismatch for {ctx}: {k}={receipt.get(k)!r} != {exp!r}")
+    exp_qids = [int(r["qid"]) for r in records]
+    if int(receipt.get("n_queries", -1)) != len(exp_qids):
+        raise ValueError(f"Handoff receipt query count mismatch for {ctx}: {receipt.get('n_queries')} != {len(exp_qids)}")
+    if str(receipt.get("ordered_qids_sha256") or "") != compute_ordered_qids_sha256(exp_qids):
+        raise ValueError(f"Handoff receipt ordered_qids_sha256 mismatch for {ctx}")
+    if str(receipt.get("panel_scan_identity_sha256") or "") != compute_panel_scan_identity_sha256(records, spec_field):
+        raise ValueError(f"Handoff receipt panel_scan_identity_sha256 mismatch for {ctx}")
+    payload = arm_data.get(data_key)
+    if not isinstance(payload, Mapping):
+        raise ValueError(
+            f"Legacy positional handoff payload rejected for {ctx}: expected `qid`-keyed mapping `{data_key}`"
+        )
+    norm_by_qid = {int(k): v for k, v in payload.items()}
+    if set(norm_by_qid.keys()) != set(exp_qids):
+        raise ValueError(f"Handoff `{data_key}` keys do not match current panel qids for {ctx}")
+    return norm_by_qid
+
+
 def _resolve_panel_formula_state(
     records: list[dict[str, Any]],
     *,
     fh_top2_map: dict[int, list[tuple[str, float]]] | None,
+    serve_cfg: GraphCompletionServeConfig | None = None,
     formula_field: str = "blind_formula",
-) -> tuple[list[tuple[int, list[str], bool]], list[int], dict[int, set[str]]]:
-    entries: list[tuple[int, list[str], bool]] = []
+) -> tuple[
+    list[tuple[int, list[str], bool]],
+    list[tuple[int, bool, int, list[tuple[str, int]], bool]],
+    list[int],
+    dict[int, dict[int, tuple[str, int]]],
+]:
+    use_cfg = serve_cfg if serve_cfg is not None else GraphCompletionServeConfig()
+    formula_entries: list[tuple[int, list[str], bool]] = []
+    plan_entries: list[tuple[int, bool, int, list[tuple[str, int]], bool]] = []
     unresolved_qids: list[int] = []
-    allowed_by_qid: dict[int, set[str]] = {}
+    expected_plan_by_qid: dict[int, dict[int, tuple[str, int]]] = {}
     for rec in records:
         qid = int(rec["qid"])
         f_menu, _raw_q, unres = resolve_query_formula_menu(
             rec, formula_field=formula_field, fh_top2_map=fh_top2_map
         )
-        forms = [str(f) for f, _ in f_menu[:2]]
+        has_inc = record_has_db_incumbents(rec)
+        k_cap = resolve_gc_query_cap(has_db_incumbents=has_inc, cfg=use_cfg)
+        f_menu_use, quotas = plan_gc_formula_quotas(f_menu, k_cap=k_cap)
+        forms = [str(f) for f, _ in f_menu_use]
+        fq_list = [(str(f), int(q)) for (f, _), q in zip(f_menu_use, quotas, strict=True)]
         if unres:
             unresolved_qids.append(qid)
-        entries.append((qid, forms, bool(unres)))
-        allowed_by_qid[qid] = set(forms)
-    return entries, unresolved_qids, allowed_by_qid
+        formula_entries.append((qid, forms, bool(unres)))
+        plan_entries.append((qid, has_inc, int(k_cap), fq_list, bool(unres)))
+        expected_plan_by_qid[qid] = {fi: (form, quota) for fi, (form, quota) in enumerate(fq_list)}
+    return formula_entries, plan_entries, unresolved_qids, expected_plan_by_qid
 
 
 def build_prep_receipt(
@@ -323,6 +450,7 @@ def build_prep_receipt(
     jobs: list[tuple[Any, ...]],
     donor_copy_audit: Mapping[str, Any],
     serve_cfg: GraphCompletionServeConfig,
+    plan_entries: list[tuple[int, bool, int, list[tuple[str, int]], bool]] | None = None,
     donor_policy: str = UNIFIED_DONOR_POLICY_TAG,
 ) -> dict[str, Any]:
     qids = [int(r["qid"]) for r in records]
@@ -336,6 +464,16 @@ def build_prep_receipt(
             n_donor_jobs += 1
         else:
             raise ValueError(f"Inconsistent job provenance/donor_subgraph pair: prov={prov!r}, has_donor={d_sub is not None}")
+    if plan_entries is None:
+        # Derive plan_entries from records + formula_entries when called directly in fixtures
+        plan_entries = []
+        for rec, (qid_e, forms_e, unres_e) in zip(records, formula_entries, strict=True):
+            has_inc = record_has_db_incumbents(rec)
+            k_cap = resolve_gc_query_cap(has_db_incumbents=has_inc, cfg=serve_cfg)
+            syn_menu = [(f, 0.5) for f in forms_e]
+            fm_u, qts_u = plan_gc_formula_quotas(syn_menu, k_cap=k_cap)
+            fq_u = [(str(f), int(q)) for (f, _), q in zip(fm_u, qts_u, strict=True)]
+            plan_entries.append((int(qid_e), has_inc, int(k_cap), fq_u, bool(unres_e)))
     return {
         "format": PREP_RECEIPT_FORMAT,
         "formula_guard": FORMULA_GUARD_TAG,
@@ -348,6 +486,7 @@ def build_prep_receipt(
         "ordered_qids_sha256": compute_ordered_qids_sha256(qids),
         "panel_scan_identity_sha256": compute_panel_scan_identity_sha256(records, spec_field),
         "formula_provenance_sha256": compute_formula_provenance_sha256(formula_entries),
+        "formula_quota_plan_sha256": compute_formula_quota_plan_sha256(plan_entries),
         "planner_config_sha256": compute_planner_config_sha256(serve_cfg, donor_policy=donor_policy),
         "jobs_payload_sha256": compute_jobs_payload_sha256(jobs, records),
         "n_jobs": len(jobs),
@@ -394,7 +533,7 @@ def _validate_jobs_against_receipt(
     jobs_raw: Any,
     records: list[dict[str, Any]],
     receipt: Mapping[str, Any],
-    allowed_by_qid: dict[int, set[str]],
+    expected_plan_by_qid: dict[int, dict[int, tuple[str, int]]],
     audit: Mapping[str, Any],
     *,
     context: str,
@@ -416,10 +555,21 @@ def _validate_jobs_against_receipt(
                 raise ValueError(f"Job query index qi={qi} out of bounds [0, {len(records)}) for {context}")
             local_qi = qi
         qid = int(records[local_qi]["qid"])
-        if form not in allowed_by_qid.get(qid, set()):
+        exp_slots = expected_plan_by_qid.get(qid, {})
+        if fi not in exp_slots:
             raise ValueError(
-                f"Job formula mismatch for {context} qid={qid}: job formula {form!r} not in current guarded "
-                f"formulas {sorted(allowed_by_qid.get(qid, set()))!r}"
+                f"Job formula-slot mismatch for {context} qid={qid}: fi={fi} not in current plan slots {sorted(exp_slots)!r}"
+            )
+        exp_form, exp_quota = exp_slots[fi]
+        if form != exp_form:
+            raise ValueError(
+                f"Job formula mismatch for {context} qid={qid} fi={fi}: job formula {form!r} != current guarded "
+                f"formula {exp_form!r}"
+            )
+        if int(quota) != int(exp_quota):
+            raise ValueError(
+                f"Job quota mismatch for {context} qid={qid} fi={fi} ({form}): cached quota={quota} != "
+                f"current planned quota={exp_quota}"
             )
         if prov == "empty_start":
             if d_sub is not None:
@@ -500,16 +650,23 @@ def validate_prebuilt_arm_cache(
     if str(receipt.get("panel_scan_identity_sha256") or "") != compute_panel_scan_identity_sha256(records, eff_spec_field):
         raise ValueError(f"Prebuilt cache panel_scan_identity_sha256 mismatch for {ctx}")
 
-    # Recompute CURRENT guarded formulas and verify exact receipt + unresolved match!
-    cur_f_entries, cur_unres_qids, cur_allowed = _resolve_panel_formula_state(records, fh_top2_map=fh_top2_map)
-    exp_f_sha = compute_formula_provenance_sha256(cur_f_entries)
-    if str(receipt.get("formula_provenance_sha256") or "") != exp_f_sha:
-        raise ValueError(f"Prebuilt cache formula_provenance_sha256 mismatch vs current guarded formulas for {ctx}")
-
     if serve_cfg is not None:
         exp_p_sha = compute_planner_config_sha256(serve_cfg, donor_policy=expected_donor_policy)
         if str(receipt.get("planner_config_sha256") or "") != exp_p_sha:
             raise ValueError(f"Prebuilt cache planner_config_sha256 mismatch vs current serve config for {ctx}")
+
+    # Recompute CURRENT guarded formulas + DB-incumbent state + resolved quotas and verify exact match!
+    cur_f_entries, cur_plan_entries, cur_unres_qids, cur_expected_plan = _resolve_panel_formula_state(
+        records, fh_top2_map=fh_top2_map, serve_cfg=serve_cfg
+    )
+    exp_f_sha = compute_formula_provenance_sha256(cur_f_entries)
+    if str(receipt.get("formula_provenance_sha256") or "") != exp_f_sha:
+        raise ValueError(f"Prebuilt cache formula_provenance_sha256 mismatch vs current guarded formulas for {ctx}")
+    exp_qplan_sha = compute_formula_quota_plan_sha256(cur_plan_entries)
+    if str(receipt.get("formula_quota_plan_sha256") or "") != exp_qplan_sha:
+        raise ValueError(
+            f"Prebuilt cache formula_quota_plan_sha256 mismatch vs current DB-incumbent/quota plan for {ctx}"
+        )
 
     if "unresolved_formula_queries" not in pre_arm or "unresolved_formula_qids" not in pre_arm:
         raise ValueError(f"Prebuilt cache for {ctx} missing required unresolved_formula_queries/qids")
@@ -531,7 +688,7 @@ def validate_prebuilt_arm_cache(
         pre_arm.get("jobs"),
         records,
         receipt,
-        cur_allowed,
+        cur_expected_plan,
         audit,
         context=ctx,
     )
@@ -596,14 +753,20 @@ def validate_timing_probe_cache(
             qi_to_local[orig_qi] = local_i
         if str(receipt.get("panel_scan_identity_sha256") or "") != compute_panel_scan_identity_sha256(probe_recs, "raw_spectra"):
             raise ValueError(f"Timing probe panel_scan_identity_sha256 mismatch for {regime}")
-        cur_f_entries, _cur_unres, cur_allowed = _resolve_panel_formula_state(probe_recs, fh_top2_map=fh_top2_map)
+        cur_f_entries, cur_plan_entries, _cur_unres, cur_expected_plan = _resolve_panel_formula_state(
+            probe_recs, fh_top2_map=fh_top2_map, serve_cfg=serve_cfg
+        )
         if str(receipt.get("formula_provenance_sha256") or "") != compute_formula_provenance_sha256(cur_f_entries):
             raise ValueError(f"Timing probe formula_provenance_sha256 mismatch vs current guarded formulas for {regime}")
+        if str(receipt.get("formula_quota_plan_sha256") or "") != compute_formula_quota_plan_sha256(cur_plan_entries):
+            raise ValueError(
+                f"Timing probe formula_quota_plan_sha256 mismatch vs current DB-incumbent/quota plan for {regime}"
+            )
         _validate_jobs_against_receipt(
             probe_pre.get("probe_jobs"),
             probe_recs,
             receipt,
-            cur_allowed,
+            cur_expected_plan,
             audit,
             context=ctx,
             index_by_qid_lookup=qi_to_local,
@@ -868,8 +1031,8 @@ def _build_v4_jobs_worker(item: dict[str, Any]) -> dict[str, Any]:
     seed_mks = list(item.get("seed_mks", []))
     has_db_incumbents = (
         bool(item["has_db_incumbents"])
-        if "has_db_incumbents" in item
-        else bool(seed_smiles or seed_mks)
+        if "has_db_incumbents" in item and item["has_db_incumbents"] is not None
+        else record_has_db_incumbents(item)
     )
     k_cap = (
         int(item["k_cap"])
@@ -949,7 +1112,7 @@ def run_phase_gpu_retrieve_se(args: argparse.Namespace) -> None:
     with usage.Scope() as sc:
         t0 = time.monotonic()
         sp_store = SpectrumStore(check_unsealed(DATA_ROOT / DEFAULT_SPECTRA_STORE))
-        znp_records, npex_records, w1_c3_records = _load_panels()
+        znp_records, npex_records, w1_c3_records = _load_eval_panels()
         v4_h2_forbid = _build_v4_forbid(znp_records, npex_records)
 
         out_by_regime: dict[str, dict[str, Any]] = {}
@@ -1002,6 +1165,73 @@ def run_phase_gpu_retrieve_se(args: argparse.Namespace) -> None:
     print(f"[scope] {sc.report()}", flush=True)
 
 
+def build_timing_probe_items(
+    znp_records: list[dict[str, Any]],
+    fh_znp: dict[int, list[tuple[str, float]]] | None,
+    z_se_real_by_qid: Mapping[int, list[Any]],
+    *,
+    forbid_base: set[str] | None,
+    serve_cfg: GraphCompletionServeConfig,
+    max_queries: int = 16,
+) -> tuple[
+    list[dict[str, Any]],
+    list[int],
+    list[dict[str, Any]],
+    list[tuple[int, list[str], bool]],
+    list[tuple[int, bool, int, list[tuple[str, int]], bool]],
+    int,
+]:
+    """Select up to `max_queries` resolved heavy `z_np` queries and build production-identical
+    timing-probe worker items preserving actual DB-incumbent presence (`record_has_db_incumbents`)
+    independently of usable donor availability."""
+    probe_items: list[dict[str, Any]] = []
+    probe_qids: list[int] = []
+    probe_recs: list[dict[str, Any]] = []
+    probe_formula_entries: list[tuple[int, list[str], bool]] = []
+    probe_plan_entries: list[tuple[int, bool, int, list[tuple[str, int]], bool]] = []
+    probe_unresolved_skipped = 0
+    for qi, rec in enumerate(znp_records):
+        if not rec.get("is_heavy_500"):
+            continue
+        f_menu, _raw_q, unresolved = resolve_query_formula_menu(
+            rec, formula_field="blind_formula", fh_top2_map=fh_znp
+        )
+        if unresolved or not f_menu:
+            probe_unresolved_skipped += 1
+            continue
+        qid = int(rec["qid"])
+        has_db_inc = record_has_db_incumbents(rec)
+        k_cap_q = resolve_gc_query_cap(has_db_incumbents=has_db_inc, cfg=serve_cfg)
+        fm_use, qts_use = plan_gc_formula_quotas(f_menu, k_cap=k_cap_q)
+        fq_list = [(str(f), int(q)) for (f, _), q in zip(fm_use, qts_use, strict=True)]
+        probe_qids.append(qid)
+        probe_recs.append(rec)
+        probe_formula_entries.append((qid, [f for f, _ in fq_list], False))
+        probe_plan_entries.append((qid, has_db_inc, int(k_cap_q), fq_list, False))
+        probe_items.append(
+            {
+                "qi": qi,
+                "f_menu": f_menu,
+                "seed_smiles": rec.get("seed_smiles", []),
+                "seed_mks": rec.get("seed_mks", []),
+                "has_db_incumbents": has_db_inc,
+                "donor_forbid": _record_donor_forbid(rec, forbid_base),
+                "cross_donors": z_se_real_by_qid[qid],
+                "serve_cfg": serve_cfg,
+            }
+        )
+        if len(probe_items) >= int(max_queries):
+            break
+    return (
+        probe_items,
+        probe_qids,
+        probe_recs,
+        probe_formula_entries,
+        probe_plan_entries,
+        probe_unresolved_skipped,
+    )
+
+
 def run_phase_cpu_donors(args: argparse.Namespace) -> None:
     """Build `v4` prebuilt donor jobs on CPU (`cpujob --threads 4`, 0 GPU) using the shared production
     `gc_serve.plan_gc_query_jobs` planner (`k_per_query=24` with DB incumbents, `k_empty_db=32` when empty),
@@ -1012,7 +1242,7 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
         t0 = time.monotonic()
         with (args.stage1_dir / "donors_raw.pkl").open("rb") as fh:
             raw = pickle.load(fh)
-        znp_records, npex_records, w1_c3_records = _load_panels()
+        znp_records, npex_records, w1_c3_records = _load_eval_panels()
         v4_h2_forbid = _build_v4_forbid(znp_records, npex_records)
         fh_znp = _load_fh_top2_map("z_np")
         n_workers = args.workers if args.workers > 0 else max(1, min(4, compile_cache.grant()))
@@ -1044,15 +1274,22 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
                         items = []
                         unresolved_qids: list[int] = []
                         formula_entries: list[tuple[int, list[str], bool]] = []
+                        plan_entries: list[tuple[int, bool, int, list[tuple[str, int]], bool]] = []
+                        has_db_inc_by_qid: dict[int, bool] = {}
                         for qi, rec in enumerate(recs):
                             qid = int(rec["qid"])
                             f_menu, _raw_q, unresolved = resolve_query_formula_menu(
                                 rec, formula_field="blind_formula", fh_top2_map=fh_map
                             )
+                            has_db_inc = record_has_db_incumbents(rec)
+                            has_db_inc_by_qid[qid] = has_db_inc
+                            k_cap_q = resolve_gc_query_cap(has_db_incumbents=has_db_inc, cfg=serve_cfg)
+                            fm_use, qts_use = plan_gc_formula_quotas(f_menu, k_cap=k_cap_q)
+                            fq_list = [(str(f), int(q)) for (f, _), q in zip(fm_use, qts_use, strict=True)]
                             if unresolved:
                                 unresolved_qids.append(qid)
-                            formula_entries.append((qid, [str(f) for f, _ in f_menu[:2]], bool(unresolved)))
-                            has_db_inc = bool(rec.get("seed_smiles") or rec.get("seed_mks"))
+                            formula_entries.append((qid, [f for f, _ in fq_list], bool(unresolved)))
+                            plan_entries.append((qid, has_db_inc, int(k_cap_q), fq_list, bool(unresolved)))
                             items.append(
                                 {
                                     "qi": qi,
@@ -1088,6 +1325,7 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
                             spec_field=spec_field,
                             records=recs,
                             formula_entries=formula_entries,
+                            plan_entries=plan_entries,
                             unresolved_qids=unresolved_qids,
                             jobs=arm_jobs,
                             donor_copy_audit=copy_audit,
@@ -1098,6 +1336,7 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
                             "prep_receipt": receipt,
                             "jobs": arm_jobs,
                             "q_top0_form": q_top0_form,
+                            "has_db_incumbents_by_qid": has_db_inc_by_qid,
                             "unresolved_formula_queries": len(unresolved_qids),
                             "unresolved_formula_qids": unresolved_qids,
                             "donor_copy_audit": copy_audit,
@@ -1114,39 +1353,21 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
 
                 # Measure real single-threaded live donor construction via the EXACT SAME `plan_gc_query_jobs`!
                 t_probe_don = time.monotonic()
-                probe_items = []
-                probe_qids: list[int] = []
-                probe_recs: list[dict[str, Any]] = []
-                probe_formula_entries: list[tuple[int, list[str], bool]] = []
-                probe_unresolved_skipped = 0
-                for qi, rec in enumerate(znp_records):
-                    if not rec.get("is_heavy_500"):
-                        continue
-                    f_menu, _raw_q, unresolved = resolve_query_formula_menu(
-                        rec, formula_field="blind_formula", fh_top2_map=fh_znp
-                    )
-                    if unresolved or not f_menu:
-                        probe_unresolved_skipped += 1
-                        continue
-                    qid = int(rec["qid"])
-                    probe_qids.append(qid)
-                    probe_recs.append(rec)
-                    probe_formula_entries.append((qid, [str(f) for f, _ in f_menu[:2]], False))
-                    has_db_inc = bool(rec.get("seed_smiles") or rec.get("seed_mks"))
-                    probe_items.append(
-                        {
-                            "qi": qi,
-                            "f_menu": f_menu,
-                            "seed_smiles": rec.get("seed_smiles", []),
-                            "seed_mks": rec.get("seed_mks", []),
-                            "has_db_incumbents": has_db_inc,
-                            "donor_forbid": _record_donor_forbid(rec, forbid_base),
-                            "cross_donors": z_se_real_by_qid[qid],
-                            "serve_cfg": serve_cfg,
-                        }
-                    )
-                    if len(probe_items) >= 16:
-                        break
+                (
+                    probe_items,
+                    probe_qids,
+                    probe_recs,
+                    probe_formula_entries,
+                    probe_plan_entries,
+                    probe_unresolved_skipped,
+                ) = build_timing_probe_items(
+                    znp_records,
+                    fh_znp,
+                    z_se_real_by_qid,
+                    forbid_base=forbid_base,
+                    serve_cfg=serve_cfg,
+                    max_queries=16,
+                )
                 probe_res = [_build_v4_jobs_worker(it) for it in probe_items]
                 probe_donor_wall = time.monotonic() - t_probe_don
                 probe_jobs = [j for r in probe_res for j in r["jobs"]]
@@ -1174,6 +1395,7 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
                     spec_field="raw_spectra",
                     records=probe_recs,
                     formula_entries=probe_formula_entries,
+                    plan_entries=probe_plan_entries,
                     unresolved_qids=[],
                     jobs=probe_jobs_local,
                     donor_copy_audit=probe_audit,
@@ -1185,6 +1407,7 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
                     "probe_qids": probe_qids,
                     "probe_unresolved_skipped": probe_unresolved_skipped,
                     "probe_jobs": probe_jobs,
+                    "has_db_incumbents_by_qid": {int(r["qid"]): record_has_db_incumbents(r) for r in probe_recs},
                     "donor_copy_audit": probe_audit,
                     "donor_build_wall_s": round(probe_donor_wall, 4),
                 }
@@ -1244,6 +1467,9 @@ def _decode_v4_arm(
     shuffle_spec: bool,
     seed: int,
     amp_dtype: torch.dtype = torch.float16,
+    regime: str = "",
+    panel: str = "",
+    arm_name: str = "",
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     n_q = len(records)
@@ -1269,7 +1495,7 @@ def _decode_v4_arm(
     pred_fp_by_q_form: dict[tuple[int, str], np.ndarray] = {}
     unique_payloads: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str]] = []
     sig_to_uid: dict[bytes, int] = {}
-    q_refs: list[list[tuple[int, int, str, int, float, str]]] = [[] for _ in range(n_q)]
+    q_refs_by_qid: dict[int, list[tuple[int, int, str, int, float, str]]] = {int(r["qid"]): [] for r in records}
     total_draws = 0
     total_completed = 0
 
@@ -1390,7 +1616,7 @@ def _decode_v4_arm(
                                 uid = len(unique_payloads)
                                 sig_to_uid[sig] = uid
                                 unique_payloads.append((az, bm, chg, vals, rem_h, ht, qt, form))
-                            q_refs[qi].append((fi, quota, str(form_j), uid, float(sc), prov_j))
+                            q_refs_by_qid[int(records[qi]["qid"])].append((fi, quota, str(form_j), uid, float(sc), prov_j))
 
     wall_s = time.monotonic() - t0
     print(
@@ -1400,11 +1626,21 @@ def _decode_v4_arm(
         f"gpu={wall_s:.1f}s ({total_draws / max(wall_s, 1e-3):.1f} dr/s)",
         flush=True,
     )
+    eff_regime = regime or str(pre["prep_receipt"].get("regime") or "")
+    eff_panel = panel or str(pre["prep_receipt"].get("panel") or "")
+    eff_arm = arm_name or f"{eff_panel}_arm"
     return {
         "n_queries": n_q,
         "shuffle_spec": shuffle_spec,
         "seed": seed,
         "prep_receipt": pre["prep_receipt"],
+        "handoff_receipt": build_arm_handoff_receipt(
+            records,
+            regime=eff_regime,
+            panel=eff_panel,
+            arm_name=eff_arm,
+            spec_field=spec_field,
+        ),
         "unresolved_formula_queries": int(pre["unresolved_formula_queries"]),
         "unresolved_formula_qids": list(pre["unresolved_formula_qids"]),
         "donor_copy_audit": pre["donor_copy_audit"],
@@ -1414,7 +1650,7 @@ def _decode_v4_arm(
         "gpu_wall_s": round(wall_s, 2),
         "pred_fp_by_q_form": pred_fp_by_q_form,
         "unique_payloads": unique_payloads,
-        "q_refs": q_refs,
+        "q_refs_by_qid": q_refs_by_qid,
     }
 
 
@@ -1570,7 +1806,7 @@ def run_phase_gpu_decode(args: argparse.Namespace) -> None:
 
     with usage.Scope() as sc:
         t0 = time.monotonic()
-        znp_records, _, w1_c3_records = _load_panels()
+        znp_records, _, w1_c3_records = _load_eval_panels()
         fh_znp = _load_fh_top2_map("z_np")
 
         with (args.work_dir / "v4_prebuilt_donors.pkl").open("rb") as fh:
@@ -1646,18 +1882,22 @@ def run_phase_gpu_decode(args: argparse.Namespace) -> None:
             ("Rret_Fdec", "Rret", True),
             ("Fret_Fdec", "Fret", True),
         ):
-            arms[f"z_np_{tag}"] = _decode_v4_arm(
+            aname = f"z_np_{tag}"
+            arms[aname] = _decode_v4_arm(
                 model, znp_records, sp_store, adduct_lut, pol_lut, "raw_spectra", device,
-                pre_reg[f"z_np_{ret_tag}"], shuffle_spec=shuf_dec, seed=serve_cfg.seed, **dec_kw,
+                pre_reg[f"z_np_{ret_tag}"], shuffle_spec=shuf_dec, seed=serve_cfg.seed,
+                regime=args.regime, panel="z_np", arm_name=aname, **dec_kw,
             )
         for tag, ret_tag, shuf_dec in (
             ("Rret_Rdec", "Rret", False),
             ("Rret_Fdec", "Rret", True),
             ("Fret_Fdec", "Fret", True),
         ):
-            arms[f"w1_c3np_{tag}"] = _decode_v4_arm(
+            aname = f"w1_c3np_{tag}"
+            arms[aname] = _decode_v4_arm(
                 model, w1_c3_records, sp_store, adduct_lut, pol_lut, "w1_spectra", device,
-                pre_reg[f"w1_c3np_{ret_tag}"], shuffle_spec=shuf_dec, seed=serve_cfg.seed, **dec_kw,
+                pre_reg[f"w1_c3np_{ret_tag}"], shuffle_spec=shuf_dec, seed=serve_cfg.seed,
+                regime=args.regime, panel="w1_c3np", arm_name=aname, **dec_kw,
             )
 
         timing_probe = _run_real_capped_autocast_fp16_timing_probe(
@@ -1736,7 +1976,7 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
         with (out_dir / "v4_phase_a.pkl").open("rb") as fh:
             bundle = pickle.load(fh)
         validate_regime_donor_audits(bundle.get("regime_donor_audits"), regime=args.regime)
-        znp_records, _, w1_c3_records = _load_panels()
+        znp_records, _, w1_c3_records = _load_eval_panels()
         n_workers = args.workers if args.workers > 0 else max(1, min(4, compile_cache.grant()))
 
         global_payloads: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str]] = []
@@ -1820,17 +2060,29 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
 
         arms_rendered: dict[str, Any] = {}
         for aname, adata in bundle["arms"].items():
-            recs = znp_records if aname.startswith("z_np") else w1_c3_records
+            is_z = aname.startswith("z_np")
+            panel = "z_np" if is_z else "w1_c3np"
+            spec_field = "raw_spectra" if is_z else "w1_spectra"
+            recs = znp_records if is_z else w1_c3_records
+            q_refs_by_qid = validate_arm_handoff_cache(
+                adata,
+                recs,
+                data_key="q_refs_by_qid",
+                regime=args.regime,
+                panel=panel,
+                arm_name=aname,
+                spec_field=spec_field,
+            )
             uid2gid = arm_uid_to_gid[aname]
             pred_fp_by_q_form: dict[tuple[int, str], np.ndarray] = adata["pred_fp_by_q_form"]
 
-            dedup_by_q: list[dict[int, tuple[int, dict[str, tuple[str, float, int, set[str], str]]]]] = []
+            dedup_by_qid: dict[int, dict[int, tuple[int, dict[str, tuple[str, float, int, set[str], str]]]]] = {}
             pre_cap_hits: list[int] = []
             pre_cap_hit_provs: dict[int, set[str]] = {}
             total_valid = 0
 
             rendered_local = {uid: rendered[gid] for uid, gid in enumerate(uid2gid)}
-            for qi, rec in enumerate(recs):
+            for rec in recs:
                 qid = int(rec["qid"])
                 tkey = str(rec["truth_key"])
                 excl = set(rec.get("seed_mks", []))
@@ -1839,22 +2091,33 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
                     if ms:
                         excl.add(ms)
                 by_fi_mk, pre_provs_by_mk, valid_q = dedup_and_score_query_refs(
-                    qid, adata["q_refs"][qi], rendered_local, pred_fp_by_q_form, excl
+                    qid, q_refs_by_qid[qid], rendered_local, pred_fp_by_q_form, excl
                 )
                 total_valid += valid_q
                 if tkey in pre_provs_by_mk:
                     pre_cap_hits.append(qid)
                     pre_cap_hit_provs[qid] = set(pre_provs_by_mk[tkey])
-                dedup_by_q.append(by_fi_mk)
+                dedup_by_qid[qid] = by_fi_mk
 
             arms_rendered[aname] = {
-                "meta": {k: v for k, v in adata.items() if k not in ("pred_fp_by_q_form", "unique_payloads", "q_refs")},
+                "meta": {
+                    k: v
+                    for k, v in adata.items()
+                    if k not in ("pred_fp_by_q_form", "unique_payloads", "q_refs_by_qid", "handoff_receipt")
+                },
+                "handoff_receipt": build_arm_handoff_receipt(
+                    recs,
+                    regime=args.regime,
+                    panel=panel,
+                    arm_name=aname,
+                    spec_field=spec_field,
+                ),
                 "total_valid": total_valid,
                 "validity_rate": round(total_valid / max(int(adata["total_draws"]), 1), 5),
                 "raw_hits_pre_cap": len(pre_cap_hits),
                 "pre_cap_hit_qids": pre_cap_hits,
                 "pre_cap_provenance": summarize_hit_provenance(pre_cap_hits, pre_cap_hit_provs),
-                "dedup_by_q": dedup_by_q,
+                "dedup_by_qid": dedup_by_qid,
             }
             print(
                 f"[v4 cpu_render] {args.tag}_{args.regime} {aname:20s} valid={total_valid:,}/{adata['total_draws']:,} "
@@ -1897,7 +2160,7 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
         audits = validate_regime_donor_audits(bdata.get("regime_donor_audits"), regime=args.regime)
 
         sp_store = SpectrumStore(check_unsealed(DATA_ROOT / DEFAULT_SPECTRA_STORE))
-        znp_records, _, w1_c3_records = _load_panels()
+        znp_records, _, w1_c3_records = _load_eval_panels()
         seed_mk_cache: dict[str, str] = bdata["seed_mk_cache"]
 
         scan_ids_z = sorted({int(s) for r in znp_records for s in r["raw_spectra"]})
@@ -1908,14 +2171,14 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
 
         def _cap_and_score(
             recs: list[dict[str, Any]],
-            dedup_by_q: list[dict[int, tuple[int, dict[str, tuple[str, float, int, set[str], str]]]]],
+            dedup_by_qid: Mapping[int, dict[int, tuple[int, dict[str, tuple[str, float, int, set[str], str]]]]],
             su_by_qid: dict[int, dict[str, dict]],
             use_specuni: bool,
         ) -> tuple[list[list[tuple[str, str, float]]], dict[str, Any]]:
             props_out: list[list[tuple[str, str, float]]] = []
             h8, h16, h25, h32, hh32 = [], [], [], [], []
             hit32_provs: dict[int, set[str]] = {}
-            for qi, rec in enumerate(recs):
+            for rec in recs:
                 qid = int(rec["qid"])
                 tkey = str(rec["truth_key"])
                 excl = set(rec.get("seed_mks", []))
@@ -1926,8 +2189,9 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
                 su_q = su_by_qid.get(qid, {}) if use_specuni else {}
                 final_props: list[tuple[str, str, float, set[str]]] = []
                 seen_mk: set[str] = set(excl)
-                for fi in sorted(dedup_by_q[qi].keys()):
-                    quota, d_mk = dedup_by_q[qi][fi]
+                q_dedup = dedup_by_qid[qid]
+                for fi in sorted(q_dedup.keys()):
+                    quota, d_mk = q_dedup[fi]
                     if use_specuni and su_q:
                         def _kf(kv, _su=su_q):
                             smi_k, sc_k, cnt_k, _provs_k, _bp_k = kv[1]
@@ -1987,23 +2251,34 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
 
         for aname, adata in bdata["arms"].items():
             is_z = aname.startswith("z_np")
+            panel = "z_np" if is_z else "w1_c3np"
             recs = znp_records if is_z else w1_c3_records
             spec_field = "raw_spectra" if is_z else "w1_spectra"
             pk_spec = spectra_znp if is_z else spectra_w1
+            dedup_by_qid = validate_arm_handoff_cache(
+                adata,
+                recs,
+                data_key="dedup_by_qid",
+                regime=args.regime,
+                panel=panel,
+                arm_name=aname,
+                spec_field=spec_field,
+            )
             shuf = bool(adata["meta"]["shuffle_spec"])
             n_q = len(recs)
             perm = _derangement(n_q, seed=20269999) if (shuf and n_q > 1) else np.arange(n_q, dtype=np.int64)
 
             bags = []
             for qi, rec in enumerate(recs):
+                qid = int(rec["qid"])
                 cand_smis = list(
                     dict.fromkeys(
-                        ent[0] for _, d_mk in adata["dedup_by_q"][qi].values() for ent in d_mk.values()
+                        ent[0] for _, d_mk in dedup_by_qid[qid].values() for ent in d_mk.values()
                     )
                 )
                 scans = [int(s) for s in recs[int(perm[qi])][spec_field]]
                 if cand_smis and scans:
-                    bags.append({"qid": int(rec["qid"]), "spectra": scans, "smiles": cand_smis})
+                    bags.append({"qid": qid, "spectra": scans, "smiles": cand_smis})
             su_by_qid = (
                 score_smiles_bags_plddt(
                     specuni, plddt_head, bags, pk_spec, out_dir / f"rr_{aname}", device,
@@ -2012,8 +2287,8 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
                 if bags
                 else {}
             )
-            _, nat_m = _cap_and_score(recs, adata["dedup_by_q"], {}, use_specuni=False)
-            rr_props, rr_m = _cap_and_score(recs, adata["dedup_by_q"], su_by_qid, use_specuni=bool(su_by_qid))
+            _, nat_m = _cap_and_score(recs, dedup_by_qid, {}, use_specuni=False)
+            rr_props, rr_m = _cap_and_score(recs, dedup_by_qid, su_by_qid, use_specuni=bool(su_by_qid))
             if aname == "w1_c3np_Rret_Rdec":
                 w1_rr_props = rr_props
             if "unresolved_formula_queries" not in adata["meta"]:
