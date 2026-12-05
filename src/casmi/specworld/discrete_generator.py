@@ -26,6 +26,7 @@ from casmi.specworld.bond_frontier import (
     formula_to_heavy_inventory,
     formula_vector_to_heavy_inventory,
     kekulize_drawn_bonds,
+    try_core_rewrite_batch,
     try_reversible_edits_batch,
 )
 from casmi.specworld.contracts import SpecAnalogState
@@ -1095,9 +1096,12 @@ class GraphCompletionDecoder(nn.Module):
         occupancy = torch.logsumexp(kek_logits[..., 1:4], dim=-1)
         pres_bce = F.binary_cross_entropy_with_logits(occupancy, bonded.float(), reduction="none")
         missing_pos = bonded & unrevealed
-        pos_boost = torch.where(missing_pos, 4.0, 1.0)
+        false_pos_existing = (~bonded) & cur_bonds.ne(0) & pairs
+        pos_boost = torch.where(missing_pos | false_pos_existing, 4.0, 1.0)
         w_pres = pair_w * pos_boost
         loss_pres = (pres_bce * w_pres).sum() / w_pres.sum().clamp(min=1.0)
+        fp_mask_f = false_pos_existing.float()
+        loss_wrong_bond = (pres_bce * fp_mask_f).sum() / fp_mask_f.sum().clamp(min=1.0)
 
         order_ce = F.cross_entropy(
             kek_logits[..., 1:4].permute(0, 3, 1, 2),
@@ -1188,6 +1192,7 @@ class GraphCompletionDecoder(nn.Module):
         )
         metrics = {
             "loss_pres": loss_pres.detach(),
+            "loss_wrong_bond": loss_wrong_bond.detach(),
             "loss_order": loss_order.detach(),
             "loss_arom": loss_arom.detach(),
             "loss_attach": loss_attach.detach(),
@@ -1290,8 +1295,14 @@ class GraphCompletionDecoder(nn.Module):
         attach_weight: float = 0.15,
         lock_donor_nonbonds: bool = False,
         allow_reversible: bool = True,
+        allow_core_rewrite: bool = False,
+        rewrite_thresholds: tuple[float, ...] = (1e9, 1.8, 1.1, 0.55),
+        max_round0_breaks: int = 5,
+        max_mid_breaks: int = 2,
+        cfg_scale: float = 0.0,
         seed: int = 0,
         precomputed_spec: tuple[torch.Tensor, torch.Tensor] | None = None,
+        precomputed_null_spec: tuple[torch.Tensor, torch.Tensor] | None = None,
         max_total_draws: int | None = None,
         _draw_offsets: list[int] | None = None,
     ) -> list[list[tuple[np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None]]:
@@ -1335,6 +1346,27 @@ class GraphCompletionDecoder(nn.Module):
                 precursor_mass,
                 formula_vec,
             )
+
+        use_cfg = float(cfg_scale) > 0.0
+        if use_cfg:
+            if precomputed_null_spec is not None:
+                h_query_null, h_peak_null = precomputed_null_spec
+            else:
+                null_mask = torch.zeros_like(peak_mask)
+                h_query_null, h_peak_null = self.encode_spectrum(
+                    peak_mz,
+                    peak_nl,
+                    peak_int,
+                    peak_adduct,
+                    peak_ce,
+                    peak_has_ce,
+                    peak_pol,
+                    null_mask,
+                    precursor_mass,
+                    formula_vec,
+                )
+        else:
+            h_query_null = h_peak_null = None
 
         # Enforce `max_total_draws` at the sampler boundary BEFORE allocating `(total, max_n, max_n)` state/pair tensors.
         if cap_draws is not None and sum(d_counts) > cap_draws:
@@ -1397,8 +1429,14 @@ class GraphCompletionDecoder(nn.Module):
                     attach_weight=attach_weight,
                     lock_donor_nonbonds=lock_donor_nonbonds,
                     allow_reversible=allow_reversible,
+                    allow_core_rewrite=allow_core_rewrite,
+                    rewrite_thresholds=rewrite_thresholds,
+                    max_round0_breaks=max_round0_breaks,
+                    max_mid_breaks=max_mid_breaks,
+                    cfg_scale=cfg_scale,
                     seed=seed + chunk_seq * 10007,
                     precomputed_spec=(h_query, h_peak),
+                    precomputed_null_spec=(h_query_null, h_peak_null) if use_cfg else None,
                     max_total_draws=None,
                     _draw_offsets=sub_offs,
                 )
@@ -1466,6 +1504,9 @@ class GraphCompletionDecoder(nn.Module):
         q_idx_for_draw = np.empty(total, dtype=np.int64)
         temps_all = np.empty(total, dtype=np.float32)
         step_temps = np.empty(total, dtype=np.float32)
+        rw_thresh_all = np.full(total, 1e9, dtype=np.float32)
+        broken_mask = np.zeros((total, max_n, max_n), dtype=np.bool_)
+        broken_ttl = np.zeros((total, max_n, max_n), dtype=np.int8)
 
         for ji, st in enumerate(init_states):
             q_src = int(query_indices[ji]) if query_indices is not None else ji
@@ -1478,6 +1519,8 @@ class GraphCompletionDecoder(nn.Module):
                 t_val = float(temperatures[g_d % len(temperatures)])
                 temps_all[lo + d] = t_val
                 step_temps[lo + d] = 0.0 if g_d == 0 else t_val  # Global draw 0 per job is strictly greedy!
+                if allow_core_rewrite and len(rewrite_thresholds) > 0:
+                    rw_thresh_all[lo + d] = float(rewrite_thresholds[g_d % len(rewrite_thresholds)])
             if st is None:
                 continue
             n = st.n_atoms
@@ -1516,12 +1559,13 @@ class GraphCompletionDecoder(nn.Module):
         pmask_rep = peak_mask.index_select(0, q_idx_t)
 
         el_t = torch.from_numpy(atoms_z.astype(np.int64)).to(device)
-        dmask_t = torch.from_numpy(donor_mask).to(device)
-        dpair_t = torch.from_numpy(donor_pair_state.astype(np.int64)).to(device)
         atom_mask_t = el_t.ne(0)
         pair_valid_t = _pair_mask(atom_mask_t)
+        hq_null_rep = h_query_null.index_select(0, q_idx_t) if (use_cfg and h_query_null is not None) else None
+        hp_null_rep = h_peak_null.index_select(0, q_idx_t) if (use_cfg and h_peak_null is not None) else None
+        null_pmask_rep = torch.zeros_like(pmask_rep) if use_cfg else None
 
-        for r in range(rounds):
+        def _eval_step(r_idx: int) -> tuple[GraphCompletionOutputs, torch.Tensor, torch.Tensor]:
             obs_rem, max_rem, comp_m, prog, obs_q = compute_observed_partial_features_batch(
                 atoms_z,
                 bonds,
@@ -1534,41 +1578,50 @@ class GraphCompletionDecoder(nn.Module):
                 _MASS_BY_Z,
                 _H_MASS,
             )
+            cb_t = torch.from_numpy(bonds.astype(np.int64)).to(device, non_blocking=True)
+            oq_t = torch.from_numpy(obs_q).to(device, non_blocking=True)
+            or_t = torch.from_numpy(obs_rem).to(device, non_blocking=True)
+            mr_t = torch.from_numpy(max_rem).to(device, non_blocking=True)
+            dm_t = torch.from_numpy(donor_mask).to(device, non_blocking=True)
+            dp_t = torch.from_numpy(donor_pair_state.astype(np.int64)).to(device, non_blocking=True)
+            cm_t = torch.from_numpy(comp_m).to(device, non_blocking=True)
+            pr_t = torch.from_numpy(prog).to(device=device, dtype=dtype, non_blocking=True)
 
-            out = self.decode_step(
-                el_t,
-                torch.from_numpy(bonds.astype(np.int64)).to(device, non_blocking=True),
-                torch.from_numpy(obs_q).to(device, non_blocking=True),
-                torch.from_numpy(obs_rem).to(device, non_blocking=True),
-                torch.from_numpy(max_rem).to(device, non_blocking=True),
-                dmask_t,
-                dpair_t,
-                torch.from_numpy(comp_m).to(device, non_blocking=True),
-                torch.from_numpy(prog).to(device=device, dtype=dtype, non_blocking=True),
-                hq_rep,
-                hp_rep,
-                pmz_rep,
-                pnl_rep,
-                pint_rep,
-                padd_rep,
-                ppol_rep,
-                pmask_rep,
+            out_c = self.decode_step(
+                el_t, cb_t, oq_t, or_t, mr_t, dm_t, dp_t, cm_t, pr_t,
+                hq_rep, hp_rep, pmz_rep, pnl_rep, pint_rep, padd_rep, ppol_rep, pmask_rep,
             )
+            bond_l = out_c.bond_logits[..., :4].float()
+            att_l = out_c.attach_logits.float()
+
+            if use_cfg and hq_null_rep is not None and hp_null_rep is not None and null_pmask_rep is not None:
+                out_u = self.decode_step(
+                    el_t, cb_t, oq_t, or_t, mr_t, dm_t, dp_t, cm_t, pr_t,
+                    hq_null_rep, hp_null_rep, pmz_rep, pnl_rep, pint_rep, padd_rep, ppol_rep, null_pmask_rep,
+                )
+                bond_u = out_u.bond_logits[..., :4].float()
+                att_u = out_u.attach_logits.float()
+                bond_l = bond_l + float(cfg_scale) * (bond_l - bond_u)
+                att_l = att_l + float(cfg_scale) * (att_l - att_u)
 
             # Fail closed BEFORE frontier selection if ANY active decoder logit is non-finite (NaN / +-Inf).
-            active_bond_ok = (not bool(pair_valid_t.any())) or bool(
-                torch.isfinite(out.bond_logits[..., :4][pair_valid_t]).all().item()
-            )
+            active_bond_ok = (not bool(pair_valid_t.any())) or bool(torch.isfinite(bond_l[pair_valid_t]).all().item())
             active_atom_ok = (not bool(atom_mask_t.any())) or (
-                bool(torch.isfinite(out.attach_logits[atom_mask_t]).all().item())
-                and bool(torch.isfinite(out.valence_logits[atom_mask_t]).all().item())
-                and (r > 0 or bool(torch.isfinite(out.charge_logits[atom_mask_t]).all().item()))
+                bool(torch.isfinite(att_l[atom_mask_t]).all().item())
+                and bool(torch.isfinite(out_c.valence_logits[atom_mask_t]).all().item())
+                and (r_idx > 0 or bool(torch.isfinite(out_c.charge_logits[atom_mask_t]).all().item()))
             )
             if not (active_bond_ok and active_atom_ok):
                 raise RuntimeError(
                     f"Non-finite active logits detected in GraphCompletionDecoder.sample_complete_graphs "
-                    f"at round {r} (active_bond_ok={active_bond_ok}, active_atom_ok={active_atom_ok})"
+                    f"at round {r_idx} (active_bond_ok={active_bond_ok}, active_atom_ok={active_atom_ok})"
                 )
+            return out_c, bond_l, att_l
+
+        last_bond_l: torch.Tensor | None = None
+        for r in range(rounds):
+            out, bond_l, att_l = _eval_step(r)
+            last_bond_l = bond_l
 
             v_log_np = out.valence_logits.float().log_softmax(dim=-1).cpu().numpy()
             if r == 0:
@@ -1633,10 +1686,45 @@ class GraphCompletionDecoder(nn.Module):
                     seed + r * 6131,
                 )
 
-            kek_logp = out.bond_logits[..., :4].float().log_softmax(dim=-1).cpu().numpy()
-            att_logp = F.logsigmoid(out.attach_logits.float()).cpu().numpy()
+            kek_logp = bond_l.log_softmax(dim=-1).cpu().numpy()
+            att_logp = F.logsigmoid(att_l).cpu().numpy()
 
-            if allow_reversible and 1 <= r <= rounds - 3:
+            if allow_core_rewrite and r <= rounds - 3:
+                lim_r = int(max_round0_breaks) if r == 0 else int(max_mid_breaks)
+                has_bonds = (bonds.reshape(total, -1).sum(axis=-1) > 0)
+                mb_arr = np.where(has_bonds, lim_r, 0).astype(np.int32)
+                broken_mask.fill(False)
+                n_br = try_core_rewrite_batch(
+                    bonds,
+                    rem,
+                    roots,
+                    comp_rem,
+                    n_comp,
+                    e_rem,
+                    h_target,
+                    n_atoms,
+                    donor_mask,
+                    donor_charges,
+                    donor_pair_state,
+                    forbidden,
+                    kek_logp,
+                    rw_thresh_all,
+                    mb_arr,
+                    broken_mask,
+                    True,
+                    True,
+                    step_temps,
+                    seed + r * 4327,
+                )
+                if np.any(n_br > 0):
+                    broken_ttl[broken_mask] = 2
+                    # On Round 0 core-audit rewrite, re-evaluate logits on the opened/cleaned core BEFORE adding bonds!
+                    if r == 0:
+                        out, bond_l, att_l = _eval_step(r)
+                        last_bond_l = bond_l
+                        kek_logp = bond_l.log_softmax(dim=-1).cpu().numpy()
+                        att_logp = F.logsigmoid(att_l).cpu().numpy()
+            elif allow_reversible and 1 <= r <= rounds - 3:
                 try_reversible_edits_batch(
                     bonds,
                     rem,
@@ -1651,6 +1739,12 @@ class GraphCompletionDecoder(nn.Module):
                     kek_logp,
                     2.5,
                 )
+
+            # Soft taboo penalty on recently broken pairs (NEVER hard-masked -> 100% invariant safe!)
+            if allow_core_rewrite and np.any(broken_ttl > 0):
+                taboo = broken_ttl > 0
+                kek_logp[taboo, 1:] -= 1.5
+                broken_ttl[taboo] -= 1
 
             rem_rounds = rounds - r
             k_steps = np.where(e_rem > 0, (e_rem + rem_rounds - 1) // rem_rounds, 0).astype(np.int32)
@@ -1680,7 +1774,7 @@ class GraphCompletionDecoder(nn.Module):
             if not np.any(e_rem > 0):
                 break
 
-        final_logp = out.bond_logits[..., :4].float().log_softmax(dim=-1).cpu().numpy()
+        final_logp = (last_bond_l if last_bond_l is not None else out.bond_logits[..., :4].float()).log_softmax(dim=-1).cpu().numpy()
         out_graphs: list[
             list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None]
         ] = []
