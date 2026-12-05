@@ -835,17 +835,54 @@ def _merge_shards_and_allocate(
         np.savez(out_serve_dir / "fwd5_ce_posteriors.npz", **merged_ce_post)
     ur_parts: list[pl.DataFrame] = []
     ur_qids: set[int] = set()
+    ur_metas: list[dict] = []
+    ur_meta_ok = True
     for sd in shard_dirs:
         for ur_p in (sd / "union_rag_hits.parquet", sd / "serve/union_rag_hits.parquet"):
             q_p = ur_p.with_name("union_rag_qids.json")
             if ur_p.is_file() and q_p.is_file():
                 ur_parts.append(pl.read_parquet(ur_p))
                 ur_qids.update(int(q) for q in json.loads(q_p.read_text()))
+                m_p = ur_p.with_name("union_rag_meta.json")
+                if m_p.is_file():
+                    ur_metas.append(json.loads(m_p.read_text()))
+                else:
+                    ur_meta_ok = False
                 break
     if ur_parts and ur_qids:
         ur_cat = pl.concat(ur_parts, how="vertical_relaxed") if len(ur_parts) > 1 else ur_parts[0]
         ur_cat.write_parquet(out_serve_dir / "union_rag_hits.parquet")
         (out_serve_dir / "union_rag_qids.json").write_text(json.dumps(sorted(ur_qids)))
+        if ur_meta_ok and len(ur_metas) == len(ur_parts):
+            first_m = ur_metas[0]
+            same_binding = all(
+                m.get("format") == first_m.get("format")
+                and m.get("donor_index_identity") == first_m.get("donor_index_identity")
+                and m.get("exclude_keys_digest") == first_m.get("exclude_keys_digest")
+                for m in ur_metas[1:]
+            )
+            if same_binding:
+                merged_scans: dict[str, str] = {}
+                for m in ur_metas:
+                    for qk, sv in (m.get("query_scans_by_qid") or {}).items():
+                        prev = merged_scans.get(str(qk))
+                        if prev is not None and prev != sv:
+                            same_binding = False
+                            break
+                        merged_scans[str(qk)] = str(sv)
+                if same_binding:
+                    from casmi.v10_native.serve import _sha256_canonical_json
+
+                    merged_meta = {
+                        "format": first_m["format"],
+                        "donor_index_identity": first_m["donor_index_identity"],
+                        "exclude_keys_digest": first_m["exclude_keys_digest"],
+                        "query_scans_identity": _sha256_canonical_json(sorted(merged_scans.items())),
+                        "query_scans_by_qid": merged_scans,
+                    }
+                    (out_serve_dir / "union_rag_meta.json").write_text(
+                        json.dumps(merged_meta, sort_keys=True, indent=2)
+                    )
     return top25, dec_diag
 
 

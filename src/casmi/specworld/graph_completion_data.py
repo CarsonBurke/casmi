@@ -10,6 +10,8 @@ heavy-atom buckets (`<=20`, `21-35`, `36-50`, `51-72`, `73-96`) for zero-recompi
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -738,6 +740,128 @@ def corrupt_and_align_graph(
     }
 
 
+PREP_MOL_ORDER_FILES: tuple[str, ...] = (
+    "mol_formula.npy",
+    "mol_mass.npy",
+    "mol_n_heavy.npy",
+    "mol_source.npy",
+    "mol_real_idx.npy",
+    "mol_dist_idx.npy",
+    "mol_atom_off.npy",
+    "mol_bond_off.npy",
+)
+
+
+def _sha256_file_hex(path: Path) -> str:
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def compute_prep_molecule_split_digests(prep_dir: Path) -> dict[str, str]:
+    """Compute ordered molecule-table & split SHA-256 digests binding sidecar indices to a prep store."""
+    d = Path(prep_dir)
+    mol_h = hashlib.sha256()
+    for fname in PREP_MOL_ORDER_FILES:
+        fp = d / fname
+        if not fp.is_file():
+            raise FileNotFoundError(f"Prep store missing required molecule identity array: {fp}")
+        mol_h.update(f"{fname}:{_sha256_file_hex(fp)}\n".encode())
+    split_p = d / "mol_split.npy"
+    if not split_p.is_file():
+        raise FileNotFoundError(f"Prep store missing required split array: {split_p}")
+    return {
+        "prep_mol_order_sha256": mol_h.hexdigest(),
+        "prep_split_sha256": _sha256_file_hex(split_p),
+    }
+
+
+def verify_xform_neighbor_store(
+    prep_dir: Path,
+    xform_nbr_dir: Path,
+    split: np.ndarray,
+    n_mols: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Load and verify cross-formula training neighbor arrays against ordered molecule + split digests.
+
+    Fails closed if `manifest.json` or required digests are missing/mismatched, if array shapes are
+    incompatible, if any non-train row has neighbors, or if ANY loaded neighbor has `split[nbr_idx] != 0`.
+    """
+    xd = Path(xform_nbr_dir)
+    idx_p = xd / "xform_nbr_idx.npy"
+    cnt_p = xd / "xform_nbr_cnt.npy"
+    man_p = xd / "manifest.json"
+    for req_p in (idx_p, cnt_p, man_p):
+        if not req_p.is_file():
+            raise FileNotFoundError(f"xform neighbor store missing required file: {req_p}")
+
+    manifest = json.loads(man_p.read_text())
+    if not isinstance(manifest, dict):
+        raise ValueError(f"xform neighbor manifest is not a JSON object: {man_p}")
+
+    expected_digests = compute_prep_molecule_split_digests(prep_dir)
+    for k_dig, exp_val in expected_digests.items():
+        got_val = manifest.get(k_dig)
+        if not got_val:
+            raise ValueError(
+                f"xform neighbor manifest {man_p} missing required digest `{k_dig}`; "
+                "refusing to load unbound neighbor indices"
+            )
+        if str(got_val) != exp_val:
+            raise ValueError(
+                f"xform neighbor manifest {k_dig} mismatch for {xd}: "
+                f"expected {exp_val[:16]}..., got {str(got_val)[:16]}... (stale neighbor indices)"
+            )
+
+    rec_idx_sha = manifest.get("idx_sha256")
+    if not rec_idx_sha or str(rec_idx_sha) != _sha256_file_hex(idx_p):
+        raise ValueError(f"xform_nbr_idx.npy SHA-256 mismatch against {man_p}")
+    rec_cnt_sha = manifest.get("cnt_sha256")
+    if rec_cnt_sha is not None and str(rec_cnt_sha) != _sha256_file_hex(cnt_p):
+        raise ValueError(f"xform_nbr_cnt.npy SHA-256 mismatch against {man_p}")
+
+    nbr_idx = np.load(idx_p, mmap_mode="r")
+    nbr_cnt = np.load(cnt_p, mmap_mode="r")
+    if nbr_idx.ndim != 2 or nbr_idx.shape[0] != n_mols:
+        raise ValueError(f"xform_nbr_idx shape {nbr_idx.shape} != ({n_mols}, K)")
+    if nbr_cnt.ndim != 1 or nbr_cnt.shape[0] != n_mols:
+        raise ValueError(f"xform_nbr_cnt shape {nbr_cnt.shape} != ({n_mols},)")
+
+    k = int(nbr_idx.shape[1])
+    cnt_arr = np.asarray(nbr_cnt, dtype=np.int64)
+    idx_arr = np.asarray(nbr_idx, dtype=np.int64)
+    split_arr = np.asarray(split)
+    if (cnt_arr < 0).any() or (cnt_arr > k).any():
+        raise ValueError(f"xform_nbr_cnt has out-of-range counts (expected in [0, {k}])")
+
+    non_train_mask = split_arr != 0
+    if bool(non_train_mask.any()) and (
+        int(cnt_arr[non_train_mask].sum()) != 0 or bool((idx_arr[non_train_mask] >= 0).any())
+    ):
+        raise ValueError("xform neighbor store assigns neighbors to non-train (split != 0) rows")
+
+    # Every active slot `j < cnt[m]` must be in bounds and point strictly to `split == 0`.
+    active_slots = np.arange(k, dtype=np.int64)[None, :] < cnt_arr[:, None]
+    if bool(active_slots.any()):
+        active_nbrs = idx_arr[active_slots]
+        if bool(((active_nbrs < 0) | (active_nbrs >= n_mols)).any()):
+            raise ValueError("xform_nbr_idx contains negative or out-of-bounds active neighbor indices")
+        bad_split = int((split_arr[active_nbrs] != 0).sum())
+        if bad_split > 0:
+            raise ValueError(f"xform_nbr_idx leaks {bad_split} non-train (split != 0) active neighbors")
+
+    # Also check ALL non-negative entries anywhere in `nbr_idx` (even beyond `cnt`).
+    nonneg_mask = idx_arr >= 0
+    if bool(nonneg_mask.any()):
+        all_nbrs = idx_arr[nonneg_mask]
+        if bool((all_nbrs >= n_mols).any()):
+            raise ValueError("xform_nbr_idx contains out-of-bounds neighbor indices")
+        bad_all = int((split_arr[all_nbrs] != 0).sum())
+        if bad_all > 0:
+            raise ValueError(f"xform_nbr_idx leaks {bad_all} non-train (split != 0) neighbors")
+
+    return nbr_idx, nbr_cnt
+
+
 @dataclass
 class PreparedGraphStore:
     """Memory-mapped reader for `prep_graph_completion_data.py` output + spectra & Morgan2 stores."""
@@ -781,12 +905,13 @@ class PreparedGraphStore:
             )
         self.xform_nbr_idx = None
         self.xform_nbr_cnt = None
-        if self.xform_nbr_dir is not None and (Path(self.xform_nbr_dir) / "xform_nbr_idx.npy").is_file():
-            xd = Path(self.xform_nbr_dir)
-            self.xform_nbr_idx = np.load(xd / "xform_nbr_idx.npy", mmap_mode="r")
-            self.xform_nbr_cnt = np.load(xd / "xform_nbr_cnt.npy", mmap_mode="r")
-            if len(self.xform_nbr_idx) != len(self.n_heavy):
-                raise ValueError("xform_nbr_idx length mismatch with prep store")
+        if self.xform_nbr_dir is not None:
+            self.xform_nbr_idx, self.xform_nbr_cnt = verify_xform_neighbor_store(
+                d,
+                Path(self.xform_nbr_dir),
+                self.split,
+                len(self.n_heavy),
+            )
 
         self.sp_store = SpectrumStore(self.lib_spectra_dir)
         self.adduct_lut = _build_store_adduct_lut(self.sp_store)
@@ -873,12 +998,18 @@ class PreparedGraphStore:
     def _sample_xform_mcs_core(self, m: int, rng: np.random.Generator) -> np.ndarray | None:
         if self.xform_nbr_idx is None or self.xform_nbr_cnt is None:
             return None
+        if int(self.split[m]) != 0:
+            raise ValueError(f"Refusing to sample xform training neighbor for non-train row m={m} (split={int(self.split[m])})")
         cnt = int(self.xform_nbr_cnt[m])
         if cnt <= 0:
             return None
         d_idx = int(self.xform_nbr_idx[m, int(rng.integers(cnt))])
-        if d_idx < 0:
+        if d_idx < 0 or d_idx >= len(self.split):
             return None
+        if int(self.split[d_idx]) != 0:
+            raise ValueError(
+                f"Loaded xform neighbor d_idx={d_idx} for row m={m} is not in train split (split={int(self.split[d_idx])})"
+            )
         ta0, ta1 = int(self.atom_off[m]), int(self.atom_off[m + 1])
         tb0, tb1 = int(self.bond_off[m]), int(self.bond_off[m + 1])
         da0, da1 = int(self.atom_off[d_idx]), int(self.atom_off[d_idx + 1])

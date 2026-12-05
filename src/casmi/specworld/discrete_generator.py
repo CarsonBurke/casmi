@@ -774,7 +774,6 @@ class _GraphCompletionPairBlock(nn.Module):
         pair_valid: torch.Tensor, # (B, N, N) bool
     ) -> tuple[torch.Tensor, torch.Tensor]:
         b, n, d = atom.shape
-        dtype = atom.dtype
         dp = self.dropout if self.training else 0.0
 
         # 1. Pair-biased atom self-attention (keep self-diagonal open on pad rows so SDPA never sees all -inf in FP16)
@@ -783,19 +782,22 @@ class _GraphCompletionPairBlock(nn.Module):
         bias = self.pair_bias(self.pair_bias_norm(pair)).permute(0, 3, 1, 2).to(q.dtype)
         diag = torch.eye(n, device=atom.device, dtype=torch.bool)[None, None, :, :]
         key_ok = atom_mask[:, None, None, :] | diag
-        bias = bias.masked_fill(~key_ok, -1e4 if dtype == torch.float16 else -1e9)
+        # Derive mask sentinel from `bias.dtype` (NOT `atom.dtype`!) so FP32 weights under FP16 autocast
+        # never fill FP16 `bias` with `-1e9` (which overflows FP16 to `-inf` and crashes/NaNs SDPA!).
+        mask_val = -1e4 if bias.dtype == torch.float16 else max(float(torch.finfo(bias.dtype).min) * 0.25, -1e9)
+        bias = bias.masked_fill(~key_ok, mask_val)
         attn = F.scaled_dot_product_attention(q, k, v, attn_mask=bias, dropout_p=dp)
         atom = atom + F.dropout(self.atom_out(attn.transpose(1, 2).contiguous().view(b, n, d)), p=dp, training=self.training)
         atom = atom + F.dropout(self.atom_mlp(atom), p=dp, training=self.training)
-        atom = atom * atom_mask[..., None].to(dtype)
+        atom = atom * atom_mask[..., None].to(atom.dtype)
 
         # 2. Outer sum atom -> pair update + pre-scaled low-rank gated triangle update (FP16 overflow-safe)
         la, ra = self.atom_to_pair(atom).chunk(2, dim=-1)
-        pair = pair + (la[:, :, None, :] + ra[:, None, :, :]) * pair_valid[..., None].to(dtype)
+        pair = pair + (la[:, :, None, :] + ra[:, None, :, :]) * pair_valid[..., None].to(la.dtype)
 
         p_norm = self.tri_norm(pair)
         left, right, l_gate, r_gate = self.tri_in(p_norm).chunk(4, dim=-1)
-        inv_sqrt_n = atom_mask.sum(-1).float().clamp(min=1.0).rsqrt().to(dtype)[:, None, None, None]
+        inv_sqrt_n = atom_mask.sum(-1).float().clamp(min=1.0).rsqrt().to(left.dtype)[:, None, None, None]
         v_mask = pair_valid[..., None]
         # Pre-scale both factors by N^-0.25 (product = N^-0.5) so FP16 matmul never overflows!
         inv_q = torch.sqrt(inv_sqrt_n)
@@ -804,7 +806,7 @@ class _GraphCompletionPairBlock(nn.Module):
         tri = torch.matmul(left_p, right_p).permute(0, 2, 3, 1)
         pair = pair + F.dropout(self.tri_out(tri) * self.tri_gate(p_norm).sigmoid(), p=dp, training=self.training)
         pair = pair + F.dropout(self.pair_mlp(pair), p=dp, training=self.training)
-        pair = pair * pair_valid[..., None].to(dtype)
+        pair = pair * pair_valid[..., None].to(pair.dtype)
         return atom, pair
 
 
@@ -1290,14 +1292,17 @@ class GraphCompletionDecoder(nn.Module):
         allow_reversible: bool = True,
         seed: int = 0,
         precomputed_spec: tuple[torch.Tensor, torch.Tensor] | None = None,
+        max_total_draws: int | None = None,
+        _draw_offsets: list[int] | None = None,
     ) -> list[list[tuple[np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None]]:
         """Batched multi-round constrained bond-frontier sampling returning compact integer graph payloads
         with ZERO RDKit calls on the GPU lease.
 
         Supports cross-query batching via `query_indices` (mapping each job in `formulas` to its row in
-        `peak_*` / `precomputed_spec`) and heterogeneous `draws_per_job`!
+        `peak_*` / `precomputed_spec`), heterogeneous `draws_per_job`, and hard `max_total_draws`
+        chunking before allocation (including splitting oversized single jobs).
 
-        Returns per-job list of `(atoms_z, bonds, charges, h_target, q_target, formula, log_score)` or `None`.
+        Returns per-job list of `(atoms_z, bonds, charges, valences, rem, h_target, q_target, formula, log_score)` or `None`.
         """
         device = peak_mz.device
         dtype = next(self.parameters()).dtype
@@ -1307,6 +1312,12 @@ class GraphCompletionDecoder(nn.Module):
         d_counts = [int(x) for x in draws_per_job] if draws_per_job is not None else [int(draws)] * b
         if len(d_counts) != b or any(d < 1 for d in d_counts):
             return [[] for _ in range(b)]
+        if max_total_draws is not None:
+            cap_draws = int(max_total_draws)
+            if cap_draws < 1:
+                raise ValueError(f"max_total_draws must be >= 1, got {cap_draws}")
+        else:
+            cap_draws = None
 
         # 1. Encode unique query scan-bags ONCE (or reuse precomputed encodings!)
         if precomputed_spec is not None:
@@ -1324,6 +1335,77 @@ class GraphCompletionDecoder(nn.Module):
                 precursor_mass,
                 formula_vec,
             )
+
+        # Enforce `max_total_draws` at the sampler boundary BEFORE allocating `(total, max_n, max_n)` state/pair tensors.
+        if cap_draws is not None and sum(d_counts) > cap_draws:
+            # Split any single oversized job into chunks `<= cap_draws`, then pack chunks into sub-batches `<= cap_draws`.
+            pieces: list[tuple[int, int, int]] = []  # (orig_ji, draw_offset, chunk_draws)
+            for ji, dc in enumerate(d_counts):
+                base_off = int(_draw_offsets[ji]) if _draw_offsets is not None else 0
+                rem_dc = dc
+                cur_off = base_off
+                while rem_dc > 0:
+                    take = min(rem_dc, cap_draws)
+                    pieces.append((ji, cur_off, take))
+                    cur_off += take
+                    rem_dc -= take
+
+            out_accum: list[list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None]] = [
+                [] for _ in range(b)
+            ]
+            p_pos = 0
+            chunk_seq = 0
+            while p_pos < len(pieces):
+                batch_pieces: list[tuple[int, int, int]] = []
+                batch_dr = 0
+                while p_pos < len(pieces):
+                    _, _, p_dr = pieces[p_pos]
+                    if batch_pieces and batch_dr + p_dr > cap_draws:
+                        break
+                    batch_pieces.append(pieces[p_pos])
+                    batch_dr += p_dr
+                    p_pos += 1
+                sub_forms = [formulas[ji] for ji, _, _ in batch_pieces]
+                sub_dons = (
+                    [donor_subgraphs[ji] for ji, _, _ in batch_pieces]
+                    if donor_subgraphs is not None
+                    else None
+                )
+                sub_qidx = [
+                    int(query_indices[ji]) if query_indices is not None else ji
+                    for ji, _, _ in batch_pieces
+                ]
+                sub_drs = [p_dr for _, _, p_dr in batch_pieces]
+                sub_offs = [p_off for _, p_off, _ in batch_pieces]
+                sub_out = self.sample_complete_graphs(
+                    sub_forms,
+                    peak_mz,
+                    peak_nl,
+                    peak_int,
+                    peak_adduct,
+                    peak_ce,
+                    peak_has_ce,
+                    peak_pol,
+                    peak_mask,
+                    precursor_mass,
+                    formula_vec,
+                    donor_subgraphs=sub_dons,
+                    query_indices=sub_qidx,
+                    draws_per_job=sub_drs,
+                    rounds=rounds,
+                    temperatures=temperatures,
+                    attach_weight=attach_weight,
+                    lock_donor_nonbonds=lock_donor_nonbonds,
+                    allow_reversible=allow_reversible,
+                    seed=seed + chunk_seq * 10007,
+                    precomputed_spec=(h_query, h_peak),
+                    max_total_draws=None,
+                    _draw_offsets=sub_offs,
+                )
+                for (orig_ji, _, _), row_g in zip(batch_pieces, sub_out, strict=True):
+                    out_accum[orig_ji].extend(row_g)
+                chunk_seq += 1
+            return out_accum
 
         # 2. Initialize exact heavy-atom inventory + optional partial donor states per job
         init_states: list[BondFrontierState | None] = []
@@ -1389,11 +1471,13 @@ class GraphCompletionDecoder(nn.Module):
             q_src = int(query_indices[ji]) if query_indices is not None else ji
             lo, hi = int(job_off[ji]), int(job_off[ji + 1])
             dc = hi - lo
+            d_off = int(_draw_offsets[ji]) if _draw_offsets is not None else 0
             q_idx_for_draw[lo:hi] = q_src
             for d in range(dc):
-                t_val = float(temperatures[d % len(temperatures)])
+                g_d = d_off + d
+                t_val = float(temperatures[g_d % len(temperatures)])
                 temps_all[lo + d] = t_val
-                step_temps[lo + d] = 0.0 if d == 0 else t_val  # Draw 0 per job is strictly greedy!
+                step_temps[lo + d] = 0.0 if g_d == 0 else t_val  # Global draw 0 per job is strictly greedy!
             if st is None:
                 continue
             n = st.n_atoms
@@ -1434,6 +1518,8 @@ class GraphCompletionDecoder(nn.Module):
         el_t = torch.from_numpy(atoms_z.astype(np.int64)).to(device)
         dmask_t = torch.from_numpy(donor_mask).to(device)
         dpair_t = torch.from_numpy(donor_pair_state.astype(np.int64)).to(device)
+        atom_mask_t = el_t.ne(0)
+        pair_valid_t = _pair_mask(atom_mask_t)
 
         for r in range(rounds):
             obs_rem, max_rem, comp_m, prog, obs_q = compute_observed_partial_features_batch(
@@ -1469,6 +1555,21 @@ class GraphCompletionDecoder(nn.Module):
                 pmask_rep,
             )
 
+            # Fail closed BEFORE frontier selection if ANY active decoder logit is non-finite (NaN / +-Inf).
+            active_bond_ok = (not bool(pair_valid_t.any())) or bool(
+                torch.isfinite(out.bond_logits[..., :4][pair_valid_t]).all().item()
+            )
+            active_atom_ok = (not bool(atom_mask_t.any())) or (
+                bool(torch.isfinite(out.attach_logits[atom_mask_t]).all().item())
+                and bool(torch.isfinite(out.valence_logits[atom_mask_t]).all().item())
+                and (r > 0 or bool(torch.isfinite(out.charge_logits[atom_mask_t]).all().item()))
+            )
+            if not (active_bond_ok and active_atom_ok):
+                raise RuntimeError(
+                    f"Non-finite active logits detected in GraphCompletionDecoder.sample_complete_graphs "
+                    f"at round {r} (active_bond_ok={active_bond_ok}, active_atom_ok={active_atom_ok})"
+                )
+
             v_log_np = out.valence_logits.float().log_softmax(dim=-1).cpu().numpy()
             if r == 0:
                 c_log_np = out.charge_logits.float().log_softmax(dim=-1).cpu().numpy()
@@ -1477,10 +1578,11 @@ class GraphCompletionDecoder(nn.Module):
                         continue
                     n = st.n_atoms
                     lo, hi = int(job_off[ji]), int(job_off[ji + 1])
+                    d_off = int(_draw_offsets[ji]) if _draw_offsets is not None else 0
                     for d in range(hi - lo):
                         idx = lo + d
                         t_d = float(temps_all[idx])
-                        if d > 0 and t_d > 0.0:
+                        if (d_off + d) > 0 and t_d > 0.0:
                             u_c = np.clip(rng.random((n, 5)), 1e-7, 1.0 - 1e-7)
                             u_v = np.clip(rng.random((n, 7)), 1e-7, 1.0 - 1e-7)
                             c_sc = c_log_np[idx, :n] - t_d * 0.5 * np.log(-np.log(u_c))
@@ -1673,6 +1775,7 @@ class GraphCompletionDecoder(nn.Module):
         allow_reversible: bool = True,
         seed: int = 0,
         compute_metric_key: bool = True,
+        max_total_draws: int | None = None,
     ) -> list[list[tuple[str, str, str, float]]]:
         """Multi-round constrained bond-frontier sampling returning 100% formula-valid connected molecules."""
         graphs = self.sample_complete_graphs(
@@ -1695,6 +1798,7 @@ class GraphCompletionDecoder(nn.Module):
             lock_donor_nonbonds=lock_donor_nonbonds,
             allow_reversible=allow_reversible,
             seed=seed,
+            max_total_draws=max_total_draws,
         )
         return [
             [self.render_graph_payload(item, compute_metric_key=compute_metric_key) for item in row_g]

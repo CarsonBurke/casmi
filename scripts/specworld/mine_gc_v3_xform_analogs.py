@@ -36,6 +36,7 @@ if str(ROOT / "src") not in sys.path:
 
 from casmi import usage  # noqa: E402
 from casmi.specuni.train import _enable_cuda_fast_math  # noqa: E402
+from casmi.specworld.graph_completion_data import compute_prep_molecule_split_digests  # noqa: E402
 
 
 def _formula_hashes(formulas: np.ndarray) -> np.ndarray:
@@ -167,9 +168,12 @@ def mine_cross_formula_neighbors(
     tr_dist = source[train_idx] == 1
     peak_vram = round(torch.cuda.max_memory_reserved(device) / (1024**3), 3) if device.type == "cuda" else 0.0
 
+    prep_digests = compute_prep_molecule_split_digests(prep_dir)
     manifest = {
         "format": "gc_v3_xform_train_neighbors_v1",
         "prep_dir": str(prep_dir),
+        "n_total_mols": int(n_total),
+        **prep_digests,
         "h2_mask_sha256": prep_manifest["h2_mask_sha256"],
         "v4_overlap": 0,
         "h2_lib_overlap": 0,
@@ -188,6 +192,7 @@ def mine_cross_formula_neighbors(
         "peak_vram_reserved_gib": peak_vram,
         "wall_s": round(time.monotonic() - t0, 2),
         "idx_sha256": hashlib.file_digest((out_dir / "xform_nbr_idx.npy").open("rb"), "sha256").hexdigest(),
+        "cnt_sha256": hashlib.file_digest((out_dir / "xform_nbr_cnt.npy").open("rb"), "sha256").hexdigest(),
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest, indent=2), flush=True)

@@ -2338,6 +2338,7 @@ def score_candidate_pairs_bag_graph(
         "c1_compat_add_match_frac": pl.Float32,
         "c1_compat_ce_match_frac": pl.Float32,
         "c1_n_pairs": pl.UInt32,
+        "c1_has_graph": pl.Boolean,
     }
     if pairs.is_empty():
         return pl.DataFrame(schema=schema)
@@ -2429,6 +2430,7 @@ def score_candidate_pairs_bag_graph(
     q_1cut_fracs = np.zeros(n_cands, dtype=np.float32)
     comp_logits = np.full(n_cands, ZERO_MATCH_FLOOR, dtype=np.float32)
     comp_probs = np.zeros(n_cands, dtype=np.float32)
+    has_graph_all = np.zeros(n_cands, dtype=np.bool_)
 
     active_cand_idx = np.flatnonzero(max_nm > 0)
     if len(active_cand_idx) > 0:
@@ -2654,6 +2656,7 @@ def score_candidate_pairs_bag_graph(
             mol_cache_obj=mol_cache_obj,
             key_to_mol_row=key_to_mol_row,
         )
+        has_graph_all[active_cand_idx] = mol_tbl.has_graph[act_mol_idx]
 
         cand_q_locs = np.zeros((n_act, sq_max), dtype=np.int32)
         cand_q_cnt = np.zeros(n_act, dtype=np.int32)
@@ -2830,6 +2833,7 @@ def score_candidate_pairs_bag_graph(
             pl.Series("c1_prob", comp_probs),
             pl.Series("c1_marg_logit", marg_logits),
             pl.Series("c1_max_pair_logit", max_pair_logits),
+            pl.Series("c1_has_graph", has_graph_all),
         )
         .select(
             "bag_id",
@@ -2845,5 +2849,6 @@ def score_candidate_pairs_bag_graph(
             "c1_compat_add_match_frac",
             "c1_compat_ce_match_frac",
             "c1_n_pairs",
+            "c1_has_graph",
         )
     )

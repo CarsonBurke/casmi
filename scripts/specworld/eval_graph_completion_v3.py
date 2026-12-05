@@ -83,6 +83,9 @@ from casmi.specworld.graph_completion_data import (  # noqa: E402
     _build_store_adduct_lut,
     _build_store_pol_lut,
 )
+from scripts.specworld.build_specembed_v3_distill_index import (  # noqa: E402
+    verify_distill_polarity_manifest,
+)
 from scripts.specworld.eval_graph_completion import (  # noqa: E402
     DEFAULT_PLDDT_CKPT,
     DEFAULT_SPECEMBED_V3_CACHE,
@@ -125,6 +128,219 @@ def _bucket_for_formula(formula: str) -> int:
         if nh <= hi:
             return bi
     return len(DECODE_BUCKETS) - 1
+
+
+def _smiles_embargo_keys(smi: str, key_cache: dict[str, tuple[str, str] | None] | None = None) -> tuple[str, str] | None:
+    """Return `(metric_key[:14], inchikey[:14])` for `smi`, or `None` if unparseable."""
+    if key_cache is not None and smi in key_cache:
+        return key_cache[smi]
+    mol = Chem.MolFromSmiles(smi)
+    if mol is None:
+        if key_cache is not None:
+            key_cache[smi] = None
+        return None
+    mk = (metric_key(smi) or "")[:14]
+    try:
+        ik14 = (Chem.MolToInchiKey(mol) or "")[:14]
+    except Exception:
+        ik14 = ""
+    res = (mk, ik14)
+    if key_cache is not None:
+        key_cache[smi] = res
+    return res
+
+
+def filter_embargoed_smiles(
+    smiles_list: list[str],
+    forbid_keys: set[str] | None,
+    *,
+    key_hints: list[str] | None = None,
+    key_cache: dict[str, tuple[str, str] | None] | None = None,
+) -> tuple[list[str], int]:
+    """Filter donor SMILES against `forbid_keys` (fail-closed on match or unparseable SMILES)."""
+    if not forbid_keys or not smiles_list:
+        return list(smiles_list), 0
+    forbid_14 = {str(k)[:14] for k in forbid_keys if k}
+    if not forbid_14:
+        return list(smiles_list), 0
+    kept: list[str] = []
+    n_dropped = 0
+    for i, smi in enumerate(smiles_list):
+        if not smi:
+            n_dropped += 1
+            continue
+        if key_hints is not None and i < len(key_hints) and key_hints[i] and str(key_hints[i])[:14] in forbid_14:
+            n_dropped += 1
+            continue
+        pair = _smiles_embargo_keys(smi, key_cache)
+        if pair is None:
+            n_dropped += 1
+            continue
+        mk14, ik14 = pair
+        if (mk14 and mk14 in forbid_14) or (ik14 and ik14 in forbid_14):
+            n_dropped += 1
+            continue
+        kept.append(smi)
+    return kept, n_dropped
+
+
+def filter_embargoed_cross_donors(
+    cross_donors: list[tuple[str, float, str]] | None,
+    forbid_keys: set[str] | None,
+    *,
+    key_cache: dict[str, tuple[str, str] | None] | None = None,
+) -> tuple[list[tuple[str, float, str]], int]:
+    """Filter `(smiles, sim, src)` cross-formula donors against `forbid_keys` (fail-closed)."""
+    if not cross_donors or not forbid_keys:
+        return list(cross_donors or []), 0
+    forbid_14 = {str(k)[:14] for k in forbid_keys if k}
+    if not forbid_14:
+        return list(cross_donors), 0
+    kept: list[tuple[str, float, str]] = []
+    n_dropped = 0
+    for smi, sim, src in cross_donors:
+        pair = _smiles_embargo_keys(smi, key_cache) if smi else None
+        if pair is None:
+            n_dropped += 1
+            continue
+        mk14, ik14 = pair
+        if (mk14 and mk14 in forbid_14) or (ik14 and ik14 in forbid_14):
+            n_dropped += 1
+            continue
+        kept.append((smi, sim, src))
+    return kept, n_dropped
+
+
+def _record_donor_forbid(rec: dict[str, Any], base_forbid: set[str] | None) -> set[str]:
+    """Combine global donor embargo with per-query truth keys so no truth structure ever seeds a donor."""
+    out = set(base_forbid) if base_forbid else set()
+    for col in ("truth_key", "truth_ik14"):
+        kv = str(rec.get(col, "") or "")[:14]
+        if kv:
+            out.add(kv)
+    return out
+
+
+def resolve_query_formula_menu(
+    rec: dict[str, Any],
+    *,
+    formula_field: str = "blind_formula",
+    fh_top2_map: dict[int, list[tuple[str, float]]] | None = None,
+) -> tuple[list[tuple[str, float]], list[int], bool]:
+    """Resolve `(formula_menu, quotas, unresolved)` for a query record.
+
+    In blind mode (`formula_field == 'blind_formula'`), queries with an empty candidate roster
+    (and no independent `fh_top2_map` prediction) are marked UNRESOLVED and NEVER inherit
+    `truth_formula`.
+    """
+    qid = int(rec["qid"])
+    if formula_field == "truth_formula":
+        tf = str(rec.get("truth_formula") or "").strip()
+        return ([(tf, 1.0)], [32], False) if tf else ([], [], True)
+
+    if fh_top2_map is not None:
+        fh_menu = fh_top2_map.get(qid)
+        if fh_menu:
+            quotas = ([20, 12] if fh_menu[1][1] >= 0.05 else [24, 8]) if len(fh_menu) == 2 else [32]
+            return list(fh_menu), quotas, False
+
+    has_roster = (
+        bool(rec.get("seed_smiles"))
+        or bool(rec.get("seed_mks"))
+        or int(rec.get("n_candidates", 0) or 0) > 0
+    )
+    if (
+        formula_field == "blind_formula"
+        and (not has_roster or bool(rec.get("blind_formula_unresolved")))
+    ):
+        return [], [], True
+
+    bf = str(rec.get(formula_field) or "").strip()
+    if not bf:
+        return [], [], True
+    return [(bf, 1.0)], [32], False
+
+
+def plan_bucket_decode_batches(
+    jobs_meta: list[tuple[int, int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int]],
+    *,
+    buckets: tuple[tuple[int, int], ...] = DECODE_BUCKETS,
+) -> list[tuple[int, int, list[tuple[int, int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int, int]]]]:
+    """Split oversized single jobs to `<= max_draws_per_bucket` BEFORE allocation and pack into bounded batches.
+
+    Returns list of `(bucket_idx, max_dr_batch, batch_jobs)` where each entry in `batch_jobs` is
+    `(qi, fi, quota, s_idx, form, d_sub, chunk_draws, draw_offset)` and
+    `sum(chunk_draws) <= max_dr_batch` holds strictly for every batch.
+    """
+    by_bucket: dict[int, list[tuple[int, int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int, int]]] = defaultdict(list)
+    for job in jobs_meta:
+        qi, fi, quota, s_idx, form, d_sub, n_dr = job
+        bi = _bucket_for_formula(form)
+        if bi >= len(buckets):
+            bi = len(buckets) - 1
+        max_dr_batch = int(buckets[bi][1])
+        rem_dr = int(n_dr)
+        draw_off = 0
+        while rem_dr > 0:
+            take = min(rem_dr, max_dr_batch)
+            by_bucket[bi].append((qi, fi, quota, s_idx, form, d_sub, take, draw_off))
+            draw_off += take
+            rem_dr -= take
+
+    planned: list[tuple[int, int, list[tuple[int, int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int, int]]]] = []
+    for bi in sorted(by_bucket.keys()):
+        max_dr_batch = int(buckets[bi][1])
+        chunk_list = by_bucket[bi]
+        pos = 0
+        while pos < len(chunk_list):
+            cur_jobs: list[tuple[int, int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int, int]] = []
+            cur_dr = 0
+            while pos < len(chunk_list):
+                jb = chunk_list[pos]
+                dr_j = int(jb[6])
+                if cur_jobs and cur_dr + dr_j > max_dr_batch:
+                    break
+                cur_jobs.append(jb)
+                cur_dr += dr_j
+                pos += 1
+            planned.append((bi, max_dr_batch, cur_jobs))
+    return planned
+
+
+def summarize_fp16_graph_draws(
+    graphs: list[list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None]],
+) -> dict[str, Any]:
+    """Count valid, failed (`None`), render-failed, and non-finite score draws (NEVER silently skip `None`)."""
+    draws = 0
+    valid = 0
+    failed_none = 0
+    nonfinite_scores = 0
+    render_failed = 0
+    for row_g in graphs:
+        for item in row_g:
+            draws += 1
+            if item is None:
+                failed_none += 1
+                continue
+            if not np.isfinite(item[8]):
+                nonfinite_scores += 1
+                continue
+            smi, ik14, _mk, _ = GraphCompletionDecoder.render_graph_payload(item, compute_metric_key=False)
+            if smi and ik14:
+                valid += 1
+            else:
+                render_failed += 1
+    return {
+        "draws": draws,
+        "valid": valid,
+        "failed_none": failed_none,
+        "nonfinite_scores": nonfinite_scores,
+        "render_failed": render_failed,
+        "nans": nonfinite_scores,
+        "failed_or_nonfinite": failed_none + nonfinite_scores,
+        "validity_rate": round(valid / max(draws, 1), 5),
+        "failed_none_rate": round(failed_none / max(draws, 1), 5),
+    }
 
 
 def _prune_cross_formula_donor_v3(
@@ -222,14 +438,26 @@ def build_partial_donors_v3(
     cos_gate: float = 0.70,
     max_donors: int = 12,
     base_draws: int = 8,
+    donor_forbid: set[str] | None = None,
+    seed_mks: list[str] | None = None,
+    key_cache: dict[str, tuple[str, str] | None] | None = None,
 ) -> list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]]:
     """Cosine-gated (`sim >= cos_gate`) multi-donor core builder with dynamic beam allocation.
 
     Returns list of `(donor_subgraph, n_draws)` tuples:
+      - Enforces `donor_forbid` on EVERY donor source (both original `seed_smiles` AND `cross_formula_donors`)
+        BEFORE any subgraph construction.
       - Weak cross-formula analogs (`sim < cos_gate`) NEVER displace same-formula `Atom-pLDDT` cores.
       - Strong homologous cross-formula analogs (`sim >= cos_gate`) receive expanded slot share AND
         higher draw budgets (`12` draws for `sim >= 0.78`, `10` for `>= 0.73`, `8` otherwise).
     """
+    if donor_forbid:
+        seed_smiles, _ = filter_embargoed_smiles(
+            seed_smiles, donor_forbid, key_hints=seed_mks, key_cache=key_cache
+        )
+        cross_formula_donors, _ = filter_embargoed_cross_donors(
+            cross_formula_donors, donor_forbid, key_cache=key_cache
+        )
     donors: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]] = []
     seen_sig: set[bytes] = set()
 
@@ -496,6 +724,10 @@ def retrieve_unified_specembed_v3_donors(
         dist_cache = check_unsealed(DATA_ROOT / DEFAULT_DISTILL_SE3_CACHE)
         validate_specembed_index_compatibility(dist_cache, se_ckpt_path=ckpt_p)
         pol_dir = DATA_ROOT / DEFAULT_DISTILL_SE3_POL_DIR
+        pos_p = dist_cache / "embeddings_pos.npy" if (dist_cache / "embeddings_pos.npy").is_file() else (pol_dir / "embeddings_pos.npy")
+        neg_p = dist_cache / "embeddings_neg.npy" if (dist_cache / "embeddings_neg.npy").is_file() else (pol_dir / "embeddings_neg.npy")
+        # Fail closed unless ordered keys + all6/pos/neg polarity arrays match a single verified manifest SHA-256!
+        verify_distill_polarity_manifest(dist_cache, pos_path=pos_p, neg_path=neg_p, require_polarity=True)
         emb_d_all = np.load(dist_cache / "embeddings.npy", mmap_mode="r")
         d_df = pl.read_parquet(dist_cache / "keys.parquet", columns=["key", "smiles", "n_heavy"])
         dist_keys = [str(k)[:14] for k in d_df["key"].to_list()]
@@ -505,13 +737,8 @@ def retrieve_unified_specembed_v3_donors(
         if v4_clean_forbid:
             dist_blk = np.array([k in v4_clean_forbid for k in dist_keys], dtype=np.bool_)
         dv_a, di_a = _chunked_topk(emb_d_all, dist_blk, top_n=48)
-        pos_p = dist_cache / "embeddings_pos.npy" if (dist_cache / "embeddings_pos.npy").is_file() else (pol_dir / "embeddings_pos.npy")
-        neg_p = dist_cache / "embeddings_neg.npy" if (dist_cache / "embeddings_neg.npy").is_file() else (pol_dir / "embeddings_neg.npy")
-        if pos_p.is_file() and neg_p.is_file():
-            dv_p, di_p = _chunked_topk(np.load(pos_p, mmap_mode="r"), dist_blk, top_n=48)
-            dv_n, di_n = _chunked_topk(np.load(neg_p, mmap_mode="r"), dist_blk, top_n=48)
-        else:
-            dv_p, di_p, dv_n, di_n = dv_a, di_a, dv_a, di_a
+        dv_p, di_p = _chunked_topk(np.load(pos_p, mmap_mode="r"), dist_blk, top_n=48)
+        dv_n, di_n = _chunked_topk(np.load(neg_p, mmap_mode="r"), dist_blk, top_n=48)
 
     del z_q
     torch.cuda.empty_cache()
@@ -578,13 +805,20 @@ def score_donors_with_plddt_v3(
     device: torch.device,
     *,
     shuffle_spec: bool = False,
+    donor_forbid: set[str] | None = None,
 ) -> list[dict[str, np.ndarray]]:
     n_q = len(records)
     perm = _derangement(n_q, seed=20269999) if (shuffle_spec and n_q > 1) else np.arange(n_q, dtype=np.int64)
     bags: list[dict[str, Any]] = []
+    key_cache: dict[str, tuple[str, str] | None] = {}
     for qi, rec in enumerate(records):
-        c_smis = [s for s, _sim, _src in cross_donors[qi][:8]]
-        smis = list(dict.fromkeys(list(rec.get("seed_smiles", [])[:4]) + c_smis))
+        eff_forbid = _record_donor_forbid(rec, donor_forbid)
+        clean_seeds, _ = filter_embargoed_smiles(
+            list(rec.get("seed_smiles", [])), eff_forbid, key_hints=rec.get("seed_mks"), key_cache=key_cache
+        )
+        clean_cross, _ = filter_embargoed_cross_donors(cross_donors[qi], eff_forbid, key_cache=key_cache)
+        c_smis = [s for s, _sim, _src in clean_cross[:8]]
+        smis = list(dict.fromkeys(clean_seeds[:4] + c_smis))
         scans = [int(s) for s in records[int(perm[qi])][spec_field]]
         if smis and scans:
             bags.append({"qid": int(rec["qid"]), "spectra": scans, "smiles": smis})
@@ -630,6 +864,7 @@ def generate_panel_graphs_gpu(
     shuffle_spec: bool = False,
     cross_donors_by_q: list[list[tuple[str, float, str]]] | None = None,
     atom_scores_by_q: list[dict[str, np.ndarray]] | None = None,
+    donor_forbid: set[str] | None = None,
     seed: int = 20261205,
 ) -> dict[str, Any]:
     """Cross-query atom-count-bucketed GPU graph generation with ZERO RDKit rendering on GPU!
@@ -653,15 +888,20 @@ def generate_panel_graphs_gpu(
     jobs_meta: list[tuple[int, int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int]] = []
     n_cross_used = 0
     n_distill_used = 0
+    unresolved_qids: list[int] = []
+    n_seeds_embargo_filtered = 0
+    n_cross_embargo_filtered = 0
+    key_cache: dict[str, tuple[str, str] | None] = {}
 
     for qi, rec in enumerate(records):
         qid = int(rec["qid"])
-        if fh_top2_map is not None:
-            f_menu = fh_top2_map.get(qid) or [(str(rec[formula_field]), 1.0)]
-            quotas = ([20, 12] if f_menu[1][1] >= 0.05 else [24, 8]) if len(f_menu) == 2 else [32]
-        else:
-            f_menu = [(str(rec[formula_field]), 1.0)]
-            quotas = [32]
+        f_menu, quotas, is_unresolved = resolve_query_formula_menu(
+            rec, formula_field=formula_field, fh_top2_map=fh_top2_map
+        )
+        if is_unresolved or not f_menu:
+            unresolved_qids.append(qid)
+            q_top0_sidx.append(-1)
+            continue
 
         # Register top-0 formula for Morgan2 prediction
         k0 = (qi, f_menu[0][0])
@@ -670,7 +910,15 @@ def generate_panel_graphs_gpu(
             spec_items.append(k0)
         q_top0_sidx.append(spec_key_to_idx[k0])
 
-        c_don = cross_donors_by_q[qi] if cross_donors_by_q is not None else None
+        eff_forbid = _record_donor_forbid(rec, donor_forbid)
+        clean_seeds, n_sd_drop = filter_embargoed_smiles(
+            list(rec.get("seed_smiles", [])), eff_forbid, key_hints=rec.get("seed_mks"), key_cache=key_cache
+        )
+        n_seeds_embargo_filtered += n_sd_drop
+        raw_c_don = cross_donors_by_q[qi] if cross_donors_by_q is not None else None
+        c_don, n_cd_drop = filter_embargoed_cross_donors(raw_c_don, eff_forbid, key_cache=key_cache)
+        n_cross_embargo_filtered += n_cd_drop
+
         if c_don and any(s >= cos_gate for _, s, _ in c_don):
             n_cross_used += 1
             if any(s >= cos_gate and src == "distill" for _, s, src in c_don):
@@ -690,13 +938,15 @@ def generate_panel_graphs_gpu(
             if mode in ("partial", "hybrid"):
                 a_sc = atom_scores_by_q[qi] if atom_scores_by_q is not None else None
                 donors = build_partial_donors_v3(
-                    rec.get("seed_smiles", []),
+                    clean_seeds,
                     form,
                     atom_scores=a_sc,
                     cross_formula_donors=c_don,
                     cos_gate=cos_gate,
                     max_donors=n_d_max,
                     base_draws=base_draws,
+                    donor_forbid=eff_forbid,
+                    key_cache=key_cache,
                 )
                 for d_sub, n_dr in donors:
                     jobs_meta.append((qi, fi, quota, s_idx, form, d_sub, n_dr))
@@ -706,79 +956,69 @@ def generate_panel_graphs_gpu(
 
     # 2. Encode ALL unique `(query, formula)` scan bags ONCE in large GPU batches (`bs=128`) + predict Morgan2 probs!
     n_spec = len(spec_items)
-    pmz_all = np.stack([packed_specs[qi]["peak_mz"] for qi, _ in spec_items], axis=0)
-    pnl_all = np.stack([packed_specs[qi]["peak_nl"] for qi, _ in spec_items], axis=0)
-    pint_all = np.stack([packed_specs[qi]["peak_int"] for qi, _ in spec_items], axis=0)
-    padd_all = np.stack([packed_specs[qi]["peak_adduct"] for qi, _ in spec_items], axis=0)
-    pce_all = np.stack([packed_specs[qi]["peak_ce"] for qi, _ in spec_items], axis=0)
-    phce_all = np.stack([packed_specs[qi]["peak_has_ce"] for qi, _ in spec_items], axis=0)
-    ppol_all = np.stack([packed_specs[qi]["peak_pol"] for qi, _ in spec_items], axis=0)
-    pmask_all = np.stack([packed_specs[qi]["peak_mask"] for qi, _ in spec_items], axis=0)
-    fvecs, pmasses = zip(*(_formula_vec_and_mass(f) for _, f in spec_items), strict=True)
-    fvec_all = np.stack(fvecs, axis=0)
-    pmass_all = np.asarray(pmasses, dtype=np.float32)
-
-    pmz_t = torch.from_numpy(pmz_all).to(device)
-    pnl_t = torch.from_numpy(pnl_all).to(device)
-    pint_t = torch.from_numpy(pint_all).to(device)
-    padd_t = torch.from_numpy(padd_all).to(device)
-    pce_t = torch.from_numpy(pce_all).to(device)
-    phce_t = torch.from_numpy(phce_all).to(device)
-    ppol_t = torch.from_numpy(ppol_all).to(device)
-    pmask_t = torch.from_numpy(pmask_all).to(device)
-    pmass_t = torch.from_numpy(pmass_all).to(device)
-    fvec_t = torch.from_numpy(fvec_all).to(device)
-
-    hq_chunks, hp_chunks, fp_chunks = [], [], []
-    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda", cache_enabled=False):
-        for s0 in range(0, n_spec, 128):
-            s1 = min(s0 + 128, n_spec)
-            hq_b, hp_b = model.encode_spectrum(
-                pmz_t[s0:s1], pnl_t[s0:s1], pint_t[s0:s1], padd_t[s0:s1],
-                pce_t[s0:s1], phce_t[s0:s1], ppol_t[s0:s1], pmask_t[s0:s1],
-                pmass_t[s0:s1], fvec_t[s0:s1],
-            )
-            hq_chunks.append(hq_b)
-            hp_chunks.append(hp_b)
-            fp_chunks.append(torch.sigmoid(model.fp_head(hq_b).float()).cpu().numpy())
-    hq_all = torch.cat(hq_chunks, dim=0)
-    hp_all = torch.cat(hp_chunks, dim=0)
-    fp_all = np.concatenate(fp_chunks, axis=0)
-    pred_fp_by_q = fp_all[np.asarray(q_top0_sidx, dtype=np.int64)].astype(np.float16)
-
-    # 3. Group jobs into static atom-count buckets and execute large batched GPU decoding!
-    by_bucket: dict[int, list[int]] = defaultdict(list)
-    for j_idx, job in enumerate(jobs_meta):
-        by_bucket[_bucket_for_formula(job[4])].append(j_idx)
-
-    # Deduplicate identical graph payloads across the ENTIRE arm BEFORE CPU RDKit rendering!
+    fp_bits = int(model.cfg.fp_bits)
+    pred_fp_by_q = np.zeros((n_q, fp_bits), dtype=np.float16)
     unique_payloads: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str]] = []
     sig_to_uid: dict[bytes, int] = {}
     q_refs: list[list[tuple[int, int, int, float]]] = [[] for _ in range(n_q)]  # (fi, quota, uid, score)
     total_draws = 0
     total_completed = 0
 
-    for bi in sorted(by_bucket.keys()):
-        j_list = by_bucket[bi]
-        max_dr_batch = DECODE_BUCKETS[bi][1]
-        pos = 0
-        batch_seq = 0
-        while pos < len(j_list):
-            cur_idxs: list[int] = []
-            cur_dr = 0
-            while pos < len(j_list):
-                ji = j_list[pos]
-                dr_j = jobs_meta[ji][6]
-                if cur_idxs and cur_dr + dr_j > max_dr_batch:
-                    break
-                cur_idxs.append(ji)
-                cur_dr += dr_j
-                pos += 1
+    if n_spec > 0:
+        pmz_all = np.stack([packed_specs[qi]["peak_mz"] for qi, _ in spec_items], axis=0)
+        pnl_all = np.stack([packed_specs[qi]["peak_nl"] for qi, _ in spec_items], axis=0)
+        pint_all = np.stack([packed_specs[qi]["peak_int"] for qi, _ in spec_items], axis=0)
+        padd_all = np.stack([packed_specs[qi]["peak_adduct"] for qi, _ in spec_items], axis=0)
+        pce_all = np.stack([packed_specs[qi]["peak_ce"] for qi, _ in spec_items], axis=0)
+        phce_all = np.stack([packed_specs[qi]["peak_has_ce"] for qi, _ in spec_items], axis=0)
+        ppol_all = np.stack([packed_specs[qi]["peak_pol"] for qi, _ in spec_items], axis=0)
+        pmask_all = np.stack([packed_specs[qi]["peak_mask"] for qi, _ in spec_items], axis=0)
+        fvecs, pmasses = zip(*(_formula_vec_and_mass(f) for _, f in spec_items), strict=True)
+        fvec_all = np.stack(fvecs, axis=0)
+        pmass_all = np.asarray(pmasses, dtype=np.float32)
 
-            sub_forms = [jobs_meta[ji][4] for ji in cur_idxs]
-            sub_sidxs = [jobs_meta[ji][3] for ji in cur_idxs]
-            sub_dons = [jobs_meta[ji][5] for ji in cur_idxs]
-            sub_drs = [jobs_meta[ji][6] for ji in cur_idxs]
+        pmz_t = torch.from_numpy(pmz_all).to(device)
+        pnl_t = torch.from_numpy(pnl_all).to(device)
+        pint_t = torch.from_numpy(pint_all).to(device)
+        padd_t = torch.from_numpy(padd_all).to(device)
+        pce_t = torch.from_numpy(pce_all).to(device)
+        phce_t = torch.from_numpy(phce_all).to(device)
+        ppol_t = torch.from_numpy(ppol_all).to(device)
+        pmask_t = torch.from_numpy(pmask_all).to(device)
+        pmass_t = torch.from_numpy(pmass_all).to(device)
+        fvec_t = torch.from_numpy(fvec_all).to(device)
+
+        hq_chunks, hp_chunks, fp_chunks = [], [], []
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda", cache_enabled=False):
+            for s0 in range(0, n_spec, 128):
+                s1 = min(s0 + 128, n_spec)
+                hq_b, hp_b = model.encode_spectrum(
+                    pmz_t[s0:s1], pnl_t[s0:s1], pint_t[s0:s1], padd_t[s0:s1],
+                    pce_t[s0:s1], phce_t[s0:s1], ppol_t[s0:s1], pmask_t[s0:s1],
+                    pmass_t[s0:s1], fvec_t[s0:s1],
+                )
+                hq_chunks.append(hq_b)
+                hp_chunks.append(hp_b)
+                fp_chunks.append(torch.sigmoid(model.fp_head(hq_b).float()).cpu().numpy())
+        hq_all = torch.cat(hq_chunks, dim=0)
+        hp_all = torch.cat(hp_chunks, dim=0)
+        fp_all = np.concatenate(fp_chunks, axis=0)
+        for qi, sidx in enumerate(q_top0_sidx):
+            if sidx >= 0:
+                pred_fp_by_q[qi] = fp_all[sidx].astype(np.float16)
+
+        # 3. Split oversized jobs `<= max_dr_batch` BEFORE allocation and execute bounded GPU batches!
+        planned_batches = plan_bucket_decode_batches(jobs_meta, buckets=DECODE_BUCKETS)
+        batch_seq_by_bucket: dict[int, int] = defaultdict(int)
+        for bi, max_dr_batch, cur_jobs in planned_batches:
+            batch_seq = batch_seq_by_bucket[bi]
+            batch_seq_by_bucket[bi] += 1
+
+            sub_forms = [jb[4] for jb in cur_jobs]
+            sub_sidxs = [jb[3] for jb in cur_jobs]
+            sub_dons = [jb[5] for jb in cur_jobs]
+            sub_drs = [jb[6] for jb in cur_jobs]
+            sub_offs = [jb[7] for jb in cur_jobs]
 
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda", cache_enabled=False):
                 out_g = model.sample_complete_graphs(
@@ -791,11 +1031,12 @@ def generate_panel_graphs_gpu(
                     temperatures=(0.25, 0.45, 0.70, 1.00),
                     seed=seed + bi * 100003 + batch_seq * 97,
                     precomputed_spec=(hq_all, hp_all),
+                    max_total_draws=max_dr_batch,
+                    _draw_offsets=sub_offs,
                 )
-            batch_seq += 1
 
-            for ji, row_g in zip(cur_idxs, out_g, strict=True):
-                qi, fi, quota, _, _, _, want_d = jobs_meta[ji]
+            for jb, row_g in zip(cur_jobs, out_g, strict=True):
+                qi, fi, quota, _, _, _, want_d, _ = jb
                 for item in row_g[:want_d]:
                     total_draws += 1
                     if item is None:
@@ -815,7 +1056,9 @@ def generate_panel_graphs_gpu(
         f"[gpu_gen] n={n_q} field={formula_field} fh2={fh_top2_map is not None} mode={mode} shuf={shuffle_spec}: "
         f"draws={total_draws:,} comp={total_completed:,} uniq_graphs={len(unique_payloads):,} "
         f"(dedup={100.0 * (1.0 - len(unique_payloads) / max(total_completed, 1)):.1f}%) "
-        f"xform_q={n_cross_used}/{n_q} (distill={n_distill_used}) gpu={gpu_wall_s:.2f}s",
+        f"xform_q={n_cross_used}/{n_q} (distill={n_distill_used}) "
+        f"unresolved={len(unresolved_qids)} embargo_drop_seeds={n_seeds_embargo_filtered} "
+        f"gpu={gpu_wall_s:.2f}s",
         flush=True,
     )
     return {
@@ -830,6 +1073,10 @@ def generate_panel_graphs_gpu(
         "n_unique_graphs": len(unique_payloads),
         "n_queries_with_gated_cross_donor": n_cross_used,
         "n_queries_with_gated_distill_donor": n_distill_used,
+        "n_unresolved_blind_queries": len(unresolved_qids),
+        "unresolved_blind_qids": unresolved_qids,
+        "n_seeds_embargo_filtered": n_seeds_embargo_filtered,
+        "n_cross_embargo_filtered": n_cross_embargo_filtered,
         "gpu_wall_s": round(gpu_wall_s, 2),
         "pred_fp_by_q": pred_fp_by_q,
         "unique_payloads": unique_payloads,
@@ -926,19 +1173,19 @@ def run_phase_gpu_gen(args: argparse.Namespace) -> None:
 
         z_atom_sc = score_donors_with_plddt_v3(
             specuni, plddt_head, znp_records, z_se_real, spectra_znp, "raw_spectra",
-            work_dir / "plddt_z_real", device, shuffle_spec=False,
+            work_dir / "plddt_z_real", device, shuffle_spec=False, donor_forbid=v4_h2_forbid,
         )
         z_atom_sc_shuf = score_donors_with_plddt_v3(
             specuni, plddt_head, znp_records, z_se_shuf, spectra_znp, "raw_spectra",
-            work_dir / "plddt_z_shuf", device, shuffle_spec=True,
+            work_dir / "plddt_z_shuf", device, shuffle_spec=True, donor_forbid=v4_h2_forbid,
         )
         w1_atom_sc = score_donors_with_plddt_v3(
             specuni, plddt_head, w1_c3_records, w1_se_real, spectra_w1, "w1_spectra",
-            work_dir / "plddt_w1_real", device, shuffle_spec=False,
+            work_dir / "plddt_w1_real", device, shuffle_spec=False, donor_forbid=v4_h2_forbid,
         )
         w1_atom_sc_shuf = score_donors_with_plddt_v3(
             specuni, plddt_head, w1_c3_records, w1_se_shuf, spectra_w1, "w1_spectra",
-            work_dir / "plddt_w1_shuf", device, shuffle_spec=True,
+            work_dir / "plddt_w1_shuf", device, shuffle_spec=True, donor_forbid=v4_h2_forbid,
         )
         del specuni, plddt_head
         gc.collect()
@@ -952,6 +1199,7 @@ def run_phase_gpu_gen(args: argparse.Namespace) -> None:
             max_donors=args.max_donors,
             cos_gate=args.cos_gate,
             rounds=args.rounds,
+            donor_forbid=v4_h2_forbid,
         )
         arms["z_np_fh_top2_hybrid"] = generate_panel_graphs_gpu(
             model, znp_records, sp_store, adduct_lut, pol_lut, "raw_spectra", device,
@@ -992,16 +1240,26 @@ def run_phase_gpu_gen(args: argparse.Namespace) -> None:
             cross_donors_by_q=w1_se_real, atom_scores_by_q=w1_atom_sc, **common,
         )
 
-        # Pure FP16 heavy-NP GPU timing check (16 heavy z_np x 16 draws, ZERO RDKit inside GPU timer!)
-        heavy_16 = [r for r in znp_records if r["is_heavy_500"]][:16]
+        # Pure FP16 heavy-NP GPU timing check (16 resolved heavy z_np x 16 draws, ZERO RDKit inside GPU timer!)
+        heavy_resolved: list[tuple[dict[str, Any], str]] = []
+        for r in znp_records:
+            if not r["is_heavy_500"]:
+                continue
+            f_m, _, unres = resolve_query_formula_menu(r, formula_field="blind_formula", fh_top2_map=fh_znp)
+            if not unres and f_m:
+                heavy_resolved.append((r, f_m[0][0]))
+            if len(heavy_resolved) >= 16:
+                break
+        heavy_16 = [r for r, _ in heavy_resolved]
+        heavy_16_forms = [f for _, f in heavy_resolved]
         m16 = copy.deepcopy(model).to(device=device, dtype=torch.float16).eval()
         sp16 = [_load_query_scans(sp_store, adduct_lut, pol_lut, [int(s) for s in r["raw_spectra"]]) for r in heavy_16]
-        fv16, pm16 = zip(*(_formula_vec_and_mass(str(r["blind_formula"])) for r in heavy_16), strict=True)
+        fv16, pm16 = zip(*(_formula_vec_and_mass(f) for f in heavy_16_forms), strict=True)
         if device.type == "cuda":
             torch.cuda.synchronize()
         t_fp16 = time.monotonic()
         g16 = m16.sample_complete_graphs(
-            [str(r["blind_formula"]) for r in heavy_16],
+            heavy_16_forms,
             torch.from_numpy(np.stack([s["peak_mz"] for s in sp16])).to(device),
             torch.from_numpy(np.stack([s["peak_nl"] for s in sp16])).to(device),
             torch.from_numpy(np.stack([s["peak_int"] for s in sp16])).to(device=device, dtype=torch.float16),
@@ -1015,6 +1273,7 @@ def run_phase_gpu_gen(args: argparse.Namespace) -> None:
             draws=16,
             rounds=args.rounds,
             seed=args.seed + 500,
+            max_total_draws=DECODE_BUCKETS[-1][1],
         )
         if device.type == "cuda":
             torch.cuda.synchronize()
@@ -1109,20 +1368,8 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
         all_seed_smis = [s for r in (*znp_records, *w1_c3_records) for s in r.get("seed_smiles", [])]
         _resolve_mkeys_and_fps(all_seed_smis, seed_mk_cache, seed_fp_cache, mk_store, workers=n_workers)
 
-        # Render FP16 heavy16 graphs too
-        fp16_nans = 0
-        fp16_valid = 0
-        fp16_draws = 0
-        for row_g in bundle["fp16_heavy16_graphs"]:
-            for item in row_g:
-                fp16_draws += 1
-                if item is None:
-                    continue
-                if not np.isfinite(item[8]):
-                    fp16_nans += 1
-                smi, ik14, _mk, _ = GraphCompletionDecoder.render_graph_payload(item, compute_metric_key=False)
-                if smi and ik14:
-                    fp16_valid += 1
+        # Render FP16 heavy16 graphs too (explicitly counting failed `None` and non-finite draws!)
+        fp16_summary = summarize_fp16_graph_draws(bundle["fp16_heavy16_graphs"])
 
         # 2. Deduplicate per query BEFORE capping & compute native `@8/@16/@32` + pre-cap stats + prepare Phase C bags
         arms_rendered: dict[str, Any] = {}
@@ -1190,14 +1437,17 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
             "seed_mk_cache": seed_mk_cache,
             "arms": arms_rendered,
             "fp16_t4_safety": {
-                "n_heavy_queries": 16,
-                "draws": fp16_draws,
-                "valid": fp16_valid,
-                "validity_rate": round(fp16_valid / max(fp16_draws, 1), 5),
-                "nans": fp16_nans,
-                "ms_per_query_5090_gpu": round(1000.0 * bundle["fp16_heavy16_gpu_wall_s"] / 16.0, 1),
+                "n_heavy_queries": len(bundle["fp16_heavy16_graphs"]),
+                **fp16_summary,
+                "ms_per_query_5090_gpu": round(
+                    1000.0 * bundle["fp16_heavy16_gpu_wall_s"] / max(len(bundle["fp16_heavy16_graphs"]), 1), 1
+                ),
                 "proj_2xt4_400q_min": round(
-                    (1000.0 * bundle["fp16_heavy16_gpu_wall_s"] / 16.0) * 1.25 * 400.0 / 60_000.0, 2
+                    (1000.0 * bundle["fp16_heavy16_gpu_wall_s"] / max(len(bundle["fp16_heavy16_graphs"]), 1))
+                    * 1.25
+                    * 400.0
+                    / 60_000.0,
+                    2,
                 ),
             },
             "cpu_render_wall_s": round(time.monotonic() - t0, 2),
