@@ -375,22 +375,12 @@ def test_checkpoint_roundtrip_and_fp16_parity(tmp_path):
     assert torch.equal(o_orig.likelihood_score, o_load.likelihood_score)
     assert torch.equal(o_orig.arbiter_logit, o_load.arbiter_logit)
 
-    # BF16/FP16 autocast parity check (CPU uses bfloat16; CUDA tests float16 if available)
-    if torch.cuda.is_available():
-        dev = torch.device("cuda")
-        m_gpu = loaded.to(dev)
-        b_gpu = batch.to(dev)
-        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float16):
-            o_fp16 = m_gpu(b_gpu, apply_training_dropout=False)
-        assert torch.isfinite(o_fp16.likelihood_score).all()
-        assert torch.isfinite(o_fp16.arbiter_logit).all()
-        assert torch.allclose(o_orig.likelihood_score, o_fp16.likelihood_score.cpu(), atol=5e-2, rtol=5e-2)
-    else:
-        with torch.no_grad(), torch.amp.autocast("cpu", dtype=torch.bfloat16):
-            o_bf16 = loaded(batch, apply_training_dropout=False)
-        assert torch.isfinite(o_bf16.likelihood_score).all()
-        assert torch.isfinite(o_bf16.arbiter_logit).all()
-        assert torch.allclose(o_orig.likelihood_score, o_bf16.likelihood_score, atol=5e-2, rtol=5e-2)
+    # CPU bfloat16 autocast parity check (keeps unit test CPU-only per conftest CUDA guard)
+    with torch.no_grad(), torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        o_bf16 = loaded(batch, apply_training_dropout=False)
+    assert torch.isfinite(o_bf16.likelihood_score).all()
+    assert torch.isfinite(o_bf16.arbiter_logit).all()
+    assert torch.allclose(o_orig.likelihood_score, o_bf16.likelihood_score, atol=5e-2, rtol=5e-2)
 
 
 def test_wide_roster_k24_inference_and_invariance():
