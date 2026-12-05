@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from numba import njit
 
 from casmi.chem import ELEMENTS
 from casmi.distill.store import CHANNEL_ADDUCT, CHANNEL_CE, PROTON_MASS, DistillStore
@@ -37,6 +38,213 @@ ATOM_BUCKETS: tuple[tuple[int, int, int, int], ...] = (
     (51, 72, 72, 16),
     (73, 96, 96, 8),
 )
+
+# High-utilization RTX 5090 buckets (equalized B*N^2 across buckets -> >=455 W / >=1,400 g/s in BF16!)
+ATOM_BUCKETS_V3: tuple[tuple[int, int, int, int], ...] = (
+    (2, 20, 20, 512),
+    (21, 35, 36, 288),
+    (36, 50, 52, 144),
+    (51, 72, 72, 72),
+    (73, 96, 96, 36),
+)
+
+
+@njit(cache=True)
+def _mix64(x: np.uint64) -> np.uint64:
+    x ^= x >> np.uint64(30)
+    x *= np.uint64(0xBF58476D1CE4E5B9)
+    x ^= x >> np.uint64(27)
+    x *= np.uint64(0x94D049BB133111EB)
+    x ^= x >> np.uint64(31)
+    return x
+
+
+@njit(cache=True)
+def _build_adj_and_wl2(
+    n: int,
+    atom_z: np.ndarray,
+    atom_q: np.ndarray,
+    atom_ring: np.ndarray,
+    uv: np.ndarray,
+    b_order: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build dense bond matrix `(n, n)` and 0/1/2-hop Weisfeiler-Lehman atom environment hashes."""
+    bmat = np.zeros((n, n), dtype=np.int8)
+    for k in range(len(uv)):
+        u = int(uv[k, 0])
+        v = int(uv[k, 1])
+        o = int(b_order[k])
+        bmat[u, v] = o
+        bmat[v, u] = o
+
+    h0 = np.empty(n, dtype=np.uint64)
+    for i in range(n):
+        r_bit = np.uint64(1 if int(atom_ring[i]) > 0 else 0)
+        q_off = np.uint64(int(atom_q[i]) + 4)
+        h0[i] = _mix64(np.uint64(int(atom_z[i])) * np.uint64(131) + q_off * np.uint64(17) + r_bit)
+
+    h1 = np.empty(n, dtype=np.uint64)
+    for i in range(n):
+        s_acc = np.uint64(0)
+        x_acc = np.uint64(0)
+        deg = 0
+        for j in range(n):
+            o = int(bmat[i, j])
+            if o > 0:
+                term = _mix64(h0[j] ^ (np.uint64(o) * np.uint64(0x9E3779B97F4A7C15)))
+                s_acc += term
+                x_acc ^= term
+                deg += 1
+        h1[i] = _mix64(h0[i] ^ (s_acc * np.uint64(31)) ^ x_acc ^ (np.uint64(deg) * np.uint64(0x517CC1B727220A95)))
+
+    h2 = np.empty(n, dtype=np.uint64)
+    for i in range(n):
+        s_acc = np.uint64(0)
+        x_acc = np.uint64(0)
+        for j in range(n):
+            o = int(bmat[i, j])
+            if o > 0:
+                term = _mix64(h1[j] ^ (np.uint64(o) * np.uint64(0x9E3779B97F4A7C15)))
+                s_acc += term
+                x_acc ^= term
+        h2[i] = _mix64(h1[i] ^ (s_acc * np.uint64(37)) ^ x_acc)
+    return bmat, h0, h1, h2
+
+
+@njit(cache=True)
+def extract_wl2_mcs_core(
+    t_z: np.ndarray,
+    t_q: np.ndarray,
+    t_ring: np.ndarray,
+    t_uv: np.ndarray,
+    t_bo: np.ndarray,
+    d_z: np.ndarray,
+    d_q: np.ndarray,
+    d_ring: np.ndarray,
+    d_uv: np.ndarray,
+    d_bo: np.ndarray,
+) -> np.ndarray:
+    """Fast zero-RDKit Numba extractor of the largest connected induced common subgraph (`MCS` proxy)
+    between target graph `T` and a real cross-formula analog `D`.
+
+    Returns sorted target atom indices in the matched core (empty if no valid core >= 2 atoms found).
+    """
+    nt = len(t_z)
+    nd = len(d_z)
+    if nt < 4 or nd < 3:
+        return np.empty(0, dtype=np.int64)
+
+    tb, th0, th1, th2 = _build_adj_and_wl2(nt, t_z, t_q, t_ring, t_uv, t_bo)
+    db, dh0, dh1, dh2 = _build_adj_and_wl2(nd, d_z, d_q, d_ring, d_uv, d_bo)
+
+    # Collect up to 8 seed anchor pairs: prefer WL-2 ring matches, then WL-2 any, then WL-1 ring/any
+    seed_t = np.empty(8, dtype=np.int32)
+    seed_d = np.empty(8, dtype=np.int32)
+    n_seeds = 0
+    for level in range(4):
+        if n_seeds >= 8:
+            break
+        for i in range(nt):
+            if n_seeds >= 8:
+                break
+            if (level == 0 or level == 2) and int(t_ring[i]) == 0:
+                continue
+            for j in range(nd):
+                if int(t_z[i]) != int(d_z[j]):
+                    continue
+                ok = (th2[i] == dh2[j]) if level < 2 else (th1[i] == dh1[j])
+                if ok:
+                    seed_t[n_seeds] = i
+                    seed_d[n_seeds] = j
+                    n_seeds += 1
+                    break
+
+    if n_seeds == 0:
+        return np.empty(0, dtype=np.int64)
+
+    best_mask = np.zeros(nt, dtype=np.bool_)
+    best_cnt = 0
+
+    t2d = np.empty(nt, dtype=np.int32)
+    used_d = np.empty(nd, dtype=np.bool_)
+    q_t = np.empty(nt, dtype=np.int32)
+
+    for si in range(n_seeds):
+        t2d.fill(-1)
+        used_d.fill(False)
+        st_i = seed_t[si]
+        sd_i = seed_d[si]
+        t2d[st_i] = sd_i
+        used_d[sd_i] = True
+        q_t[0] = st_i
+        head = 0
+        tail = 1
+
+        while head < tail:
+            ut = q_t[head]
+            head += 1
+            ud = t2d[ut]
+            for vt in range(nt):
+                o_t = int(tb[ut, vt])
+                if o_t == 0 or t2d[vt] >= 0:
+                    continue
+                # Find best consistent unmatched neighbor vd of ud in D
+                best_vd = -1
+                best_prio = -1
+                for vd in range(nd):
+                    if used_d[vd] or int(db[ud, vd]) != o_t or int(d_z[vd]) != int(t_z[vt]):
+                        continue
+                    # Enforce exact induced subgraph consistency with all already-matched neighbors of vt!
+                    consistent = True
+                    for wt in range(nt):
+                        wd = t2d[wt]
+                        if wd >= 0 and int(tb[vt, wt]) != int(db[vd, wd]):
+                            consistent = False
+                            break
+                    if not consistent:
+                        continue
+                    prio = 3 if th2[vt] == dh2[vd] else (2 if th1[vt] == dh1[vd] else (1 if th0[vt] == dh0[vd] else 0))
+                    if prio > best_prio:
+                        best_prio = prio
+                        best_vd = vd
+                        if prio == 3:
+                            break
+                if best_vd >= 0:
+                    t2d[vt] = best_vd
+                    used_d[best_vd] = True
+                    q_t[tail] = vt
+                    tail += 1
+
+        if tail > best_cnt:
+            best_cnt = tail
+            best_mask.fill(False)
+            for k in range(tail):
+                best_mask[q_t[k]] = True
+
+    if best_cnt < 2:
+        return np.empty(0, dtype=np.int64)
+
+    # Ensure strictly proper subgraph (`best_cnt < nt`) by dropping 1 peripheral atom if needed
+    if best_cnt >= nt:
+        drop_u = nt - 1
+        for i in range(nt):
+            deg_i = 0
+            for j in range(nt):
+                if tb[i, j] > 0:
+                    deg_i += 1
+            if deg_i == 1:
+                drop_u = i
+                break
+        best_mask[drop_u] = False
+        best_cnt -= 1
+
+    out = np.empty(best_cnt, dtype=np.int64)
+    p = 0
+    for i in range(nt):
+        if best_mask[i]:
+            out[p] = i
+            p += 1
+    return out
 
 _ADDUCT_STR_CACHE: dict[int, int] = {}
 
@@ -264,15 +472,19 @@ def corrupt_and_align_graph(
     *,
     force_mode: str | None = None,
     allow_perturb: bool = True,
+    external_core: np.ndarray | None = None,
+    curriculum: str = "v2",
 ) -> dict[str, np.ndarray]:
     """Multi-scale serving-matched curriculum corruption with ZERO target-valence leak.
 
-    Modes:
-      - `local` (20%): 1-2 substituent deletions (preserve 75-95% connected core as donor `0..m-1`),
-      - `ring_del` (20%): whole outer-ring + pendant-branch deletion (matches serving ring-pruned cores!),
-      - `ring_half` (20%): missing half-core removal (preserve 30-70% connected core as donor `0..m-1`),
-      - `frontier` (20%): connected BFS frontier (10-85% bonds revealed on element-sorted slots),
-      - `empty` (20%): 100% masked de-novo assembly on element-sorted slots (`0..n-1` sorted by Z).
+    `curriculum="v2"` modes: `local` (20%), `ring_del` (20%), `ring_half` (20%), `frontier` (20%), `empty` (20%).
+    `curriculum="v3"` donor-conditioned scaffold-hop modes:
+      - `xform_mcs` (25%): real cross-formula analog WL-2-hop MCS core (+ 30% realistic noisy donor boundary),
+      - `low_keep` (20%): small connected core (`10%–40%` keep fraction, ring/heteroatom-anchored scaffold hop!),
+      - `ring_del` (15%): whole outer-ring + pendant-branch deletion,
+      - `local` (10%): `75%–95%` local substituent deletion,
+      - `frontier` (15%): connected BFS frontier (`10%–85%` bonds revealed),
+      - `empty` (15%): `0%` masked de-novo assembly.
 
     All observed inputs (`cur_rem`, `cur_max_rem`, `cur_charges`, `comp_mass`, `progress`) are
     computed STRICTLY via `compute_observed_partial_features` from `(elements_z, cur_bonds,
@@ -281,16 +493,30 @@ def corrupt_and_align_graph(
     n = len(atom_z)
     if force_mode is None:
         u_mode = float(rng.random())
-        if u_mode < 0.20:
-            mode = "local"
-        elif u_mode < 0.40:
-            mode = "ring_del"
-        elif u_mode < 0.60:
-            mode = "ring_half"
-        elif u_mode < 0.80:
-            mode = "frontier"
+        if curriculum == "v3":
+            if u_mode < 0.25:
+                mode = "xform_mcs" if (external_core is not None and 2 <= len(external_core) < n) else "low_keep"
+            elif u_mode < 0.45:
+                mode = "low_keep"
+            elif u_mode < 0.60:
+                mode = "ring_del"
+            elif u_mode < 0.70:
+                mode = "local"
+            elif u_mode < 0.85:
+                mode = "frontier"
+            else:
+                mode = "empty"
         else:
-            mode = "empty"
+            if u_mode < 0.20:
+                mode = "local"
+            elif u_mode < 0.40:
+                mode = "ring_del"
+            elif u_mode < 0.60:
+                mode = "ring_half"
+            elif u_mode < 0.80:
+                mode = "frontier"
+            else:
+                mode = "empty"
     else:
         mode = force_mode
 
@@ -303,12 +529,28 @@ def corrupt_and_align_graph(
     donor_pair_state = np.zeros((n, n), dtype=np.int8)
     cur_bonds = np.zeros((n, n), dtype=np.int8)
 
-    if mode in ("local", "ring_del", "ring_half") and n >= 4:
+    if mode in ("xform_mcs", "low_keep", "local", "ring_del", "ring_half") and n >= 4:
         kept: list[int] | None = None
-        if mode == "ring_del":
+        if mode == "xform_mcs" and external_core is not None and 2 <= len(external_core) < n:
+            # Optionally trim oversized MCS cores (30% chance) to also train scaffold-hop extensions from real analogs!
+            c_list = external_core.tolist()
+            if len(c_list) > max(4, int(0.75 * n)) and rng.random() < 0.30:
+                target_m = max(2, min(len(c_list) - 1, int(round(len(c_list) * float(rng.uniform(0.45, 0.80))))))
+                c_set = set(c_list)
+                sub_adj = [[nb for nb in adj[i] if nb in c_set] for i in range(n)]
+                start_c = int(c_list[int(rng.integers(len(c_list)))])
+                kept = sorted(_bfs_connected_subset(n, sub_adj, target_m, start_c, rng))
+            else:
+                kept = sorted(c_list)
+        elif mode == "ring_del":
             kept = _delete_one_ring_core(n, adj, atom_ring, rng)
         if kept is None:
-            frac = float(rng.uniform(0.75, 0.95)) if mode == "local" else float(rng.uniform(0.30, 0.70))
+            if mode == "local":
+                frac = float(rng.uniform(0.75, 0.95))
+            elif mode == "low_keep":
+                frac = float(rng.uniform(0.10, 0.40))
+            else:
+                frac = float(rng.uniform(0.30, 0.70))
             target_m = max(2, min(n - 1, int(round(n * frac))))
             ring_atoms = np.flatnonzero(atom_ring > 0)
             if len(ring_atoms) > 0 and rng.random() < 0.75:
@@ -351,13 +593,11 @@ def corrupt_and_align_graph(
 
     if m > 0:
         cur_bonds[:m, :m] = tb[:m, :m]
-        for i in range(m):
-            for j in range(i + 1, m):
-                code = 1 if cur_bonds[i, j] > 0 else 2
-                donor_pair_state[i, j] = donor_pair_state[j, i] = code
+        dp_sub = np.where(cur_bonds[:m, :m] > 0, 1, 2).astype(np.int8)
+        np.fill_diagonal(dp_sub, 0)
+        donor_pair_state[:m, :m] = dp_sub
         # With 30% chance, also reveal a connected frontier step beyond the donor (mid-decoding alignment!)
         if rng.random() < 0.30 and len(uv) > 0:
-            # Grow connected edges outward from the donor core
             frontier_nodes = set(range(m))
             cand_edges = [(int(u), int(v)) for u, v in zip(pu.tolist(), pv.tolist(), strict=True) if u >= m or v >= m]
             if cand_edges:
@@ -378,7 +618,6 @@ def corrupt_and_align_graph(
                     if added_e >= k_extra:
                         break
     elif mode == "frontier" and len(uv) > 0:
-        # Grow a CONNECTED BFS frontier of 10-85% of edges on element-sorted slots (matches serving!)
         keep_frac = float(rng.uniform(0.10, 0.85))
         n_edges = len(uv)
         k_keep = max(1, min(n_edges - 1, int(round(n_edges * keep_frac))))
@@ -410,12 +649,48 @@ def corrupt_and_align_graph(
                 if revealed >= k_keep:
                     break
 
-    # Optional imperfect-prefix perturbation (15% of non-empty training samples) to match serving errors
-    if allow_perturb and mode != "empty" and n >= 5 and rng.random() < 0.15:
+    # Realistic imperfect-donor / imperfect-prefix perturbations!
+    # In v3 `xform_mcs` (30% chance), ALSO perturb a peripheral donor-boundary bond (mismatching donor branch
+    # or bond order) so the model learns to detect & repair imperfect real cross-formula donors!
+    perturb_prob = 0.30 if (curriculum == "v3" and mode == "xform_mcs") else 0.15
+    if allow_perturb and mode != "empty" and n >= 5 and rng.random() < perturb_prob:
         cur_deg_tmp = cur_bonds.sum(axis=1).astype(np.int16)
         active_nodes = [i for i in range(n) if cur_deg_tmp[i] > 0]
-        if len(active_nodes) >= 2:
-            # Try adding 1 spurious single bond or bumping 1 bond order without exceeding standard valence
+        if curriculum == "v3" and mode == "xform_mcs" and m >= 3 and rng.random() < 0.50:
+            # Perturb 1 peripheral boundary bond on the donor core (spurious bond to residual atom OR bond-order tweak)
+            boundary_nodes = [i for i in range(m) if any(tb[i, j] > 0 for j in range(m, n))]
+            if not boundary_nodes:
+                boundary_nodes = list(range(m))
+            u = int(boundary_nodes[int(rng.integers(len(boundary_nodes)))])
+            if m < n and rng.random() < 0.65:
+                # Attach 1 wrong peripheral single bond from donor boundary atom to a random residual atom
+                for _att in range(5):
+                    v = int(rng.integers(m, n))
+                    if cur_bonds[u, v] > 0 or tb[u, v] > 0:
+                        continue
+                    qu = int(aq_signed[u])
+                    vu = int(ORGANIC_MAX_VALENCE_TABLE[int(ez[u]), qu + 2])
+                    vv = int(ORGANIC_MAX_VALENCE_TABLE[int(ez[v]), 2])
+                    if cur_deg_tmp[u] + 1 <= vu and cur_deg_tmp[v] + 1 <= vv:
+                        cur_bonds[u, v] = cur_bonds[v, u] = 1
+                        break
+            else:
+                # Perturb order of 1 existing bond touching boundary atom `u` (e.g. C-O vs C=O donor mismatch)
+                nbs_u = [j for j in range(m) if cur_bonds[u, j] > 0]
+                if nbs_u:
+                    v = int(nbs_u[int(rng.integers(len(nbs_u)))])
+                    if cur_bonds[u, v] >= 2:
+                        cur_bonds[u, v] -= 1
+                        cur_bonds[v, u] -= 1
+                    else:
+                        qu = int(aq_signed[u])
+                        qv = int(aq_signed[v])
+                        vu = int(ORGANIC_MAX_VALENCE_TABLE[int(ez[u]), qu + 2])
+                        vv = int(ORGANIC_MAX_VALENCE_TABLE[int(ez[v]), qv + 2])
+                        if cur_deg_tmp[u] + 1 <= vu and cur_deg_tmp[v] + 1 <= vv:
+                            cur_bonds[u, v] += 1
+                            cur_bonds[v, u] += 1
+        elif len(active_nodes) >= 2:
             for _attempt in range(6):
                 u = int(active_nodes[int(rng.integers(len(active_nodes)))])
                 v = int(active_nodes[int(rng.integers(len(active_nodes)))])
@@ -471,6 +746,7 @@ class PreparedGraphStore:
     lib_spectra_dir: Path
     distill_dir: Path | None = None
     fp_path: Path | None = None
+    xform_nbr_dir: Path | None = None
 
     def __post_init__(self) -> None:
         d = Path(self.prep_dir)
@@ -503,6 +779,14 @@ class PreparedGraphStore:
             raise ValueError(
                 f"Morgan2 sidecar rows ({len(self.morgan_fp)}) != prep molecules ({len(self.n_heavy)})"
             )
+        self.xform_nbr_idx = None
+        self.xform_nbr_cnt = None
+        if self.xform_nbr_dir is not None and (Path(self.xform_nbr_dir) / "xform_nbr_idx.npy").is_file():
+            xd = Path(self.xform_nbr_dir)
+            self.xform_nbr_idx = np.load(xd / "xform_nbr_idx.npy", mmap_mode="r")
+            self.xform_nbr_cnt = np.load(xd / "xform_nbr_cnt.npy", mmap_mode="r")
+            if len(self.xform_nbr_idx) != len(self.n_heavy):
+                raise ValueError("xform_nbr_idx length mismatch with prep store")
 
         self.sp_store = SpectrumStore(self.lib_spectra_dir)
         self.adduct_lut = _build_store_adduct_lut(self.sp_store)
@@ -586,6 +870,33 @@ class PreparedGraphStore:
                 scans.append((mz, pr, pmz, aid, ce_n, hce, pol))
         return pack_scans_for_completion(scans, max_peaks=max_peaks)
 
+    def _sample_xform_mcs_core(self, m: int, rng: np.random.Generator) -> np.ndarray | None:
+        if self.xform_nbr_idx is None or self.xform_nbr_cnt is None:
+            return None
+        cnt = int(self.xform_nbr_cnt[m])
+        if cnt <= 0:
+            return None
+        d_idx = int(self.xform_nbr_idx[m, int(rng.integers(cnt))])
+        if d_idx < 0:
+            return None
+        ta0, ta1 = int(self.atom_off[m]), int(self.atom_off[m + 1])
+        tb0, tb1 = int(self.bond_off[m]), int(self.bond_off[m + 1])
+        da0, da1 = int(self.atom_off[d_idx]), int(self.atom_off[d_idx + 1])
+        db0, db1 = int(self.bond_off[d_idx]), int(self.bond_off[d_idx + 1])
+        core = extract_wl2_mcs_core(
+            np.asarray(self.atom_z[ta0:ta1]),
+            np.asarray(self.atom_q[ta0:ta1]),
+            np.asarray(self.atom_ring[ta0:ta1]),
+            np.asarray(self.bond_uv[tb0:tb1]),
+            np.asarray(self.bond_order[tb0:tb1]),
+            np.asarray(self.atom_z[da0:da1]),
+            np.asarray(self.atom_q[da0:da1]),
+            np.asarray(self.atom_ring[da0:da1]),
+            np.asarray(self.bond_uv[db0:db1]),
+            np.asarray(self.bond_order[db0:db1]),
+        )
+        return core if len(core) >= 2 else None
+
     def build_bucket_batch(
         self,
         mol_indices: np.ndarray,
@@ -595,6 +906,8 @@ class PreparedGraphStore:
         max_peaks: int = 128,
         deterministic: bool = False,
         force_mode: str | None = None,
+        curriculum: str = "v2",
+        pin_memory: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Materialize one static-shape `(B, pad_n, max_peaks)` batch dict (zero RDKit!)."""
         b = len(mol_indices)
@@ -625,10 +938,34 @@ class PreparedGraphStore:
         pmass = np.zeros((b,), dtype=np.float32)
         fvec = np.zeros((b, len(ELEMENTS)), dtype=np.float32)
 
+        use_xform_mcs = (curriculum == "v3") and (not deterministic) and (force_mode is None or force_mode == "xform_mcs")
         for i, m in enumerate(mol_indices.tolist()):
             a0, a1 = int(self.atom_off[m]), int(self.atom_off[m + 1])
             b0, b1 = int(self.bond_off[m]), int(self.bond_off[m + 1])
             na = a1 - a0
+            # Only run WL-2 MCS when this sample will draw from `xform_mcs` (avoids 75% wasted work!)
+            ext_core: np.ndarray | None = None
+            fm_i = force_mode
+            if use_xform_mcs and force_mode is None:
+                u_m = float(rng.random())
+                if u_m < 0.25:
+                    ext_core = self._sample_xform_mcs_core(m, rng)
+                    fm_i = "xform_mcs" if ext_core is not None else "low_keep"
+                elif u_m < 0.45:
+                    fm_i = "low_keep"
+                elif u_m < 0.60:
+                    fm_i = "ring_del"
+                elif u_m < 0.70:
+                    fm_i = "local"
+                elif u_m < 0.85:
+                    fm_i = "frontier"
+                else:
+                    fm_i = "empty"
+            elif use_xform_mcs and force_mode == "xform_mcs":
+                ext_core = self._sample_xform_mcs_core(m, rng)
+                if ext_core is None:
+                    fm_i = "low_keep"
+
             g = corrupt_and_align_graph(
                 np.asarray(self.atom_z[a0:a1]),
                 np.asarray(self.atom_q[a0:a1]),
@@ -639,8 +976,10 @@ class PreparedGraphStore:
                 np.asarray(self.bond_order[b0:b1]),
                 np.asarray(self.bond_flags[b0:b1]),
                 rng,
-                force_mode=force_mode,
+                force_mode=fm_i,
                 allow_perturb=not deterministic,
+                external_core=ext_core,
+                curriculum=curriculum,
             )
             el[i, :na] = g["elements_z"]
             cb[i, :na, :na] = g["cur_bonds"]
@@ -677,7 +1016,7 @@ class PreparedGraphStore:
             tfp = np.zeros((b, 2048), dtype=np.float32)
             has_fp = np.zeros((b,), dtype=np.bool_)
 
-        return {
+        out = {
             "elements_z": torch.from_numpy(el),
             "cur_bonds": torch.from_numpy(cb),
             "cur_charges": torch.from_numpy(cq),
@@ -705,13 +1044,14 @@ class PreparedGraphStore:
             "target_fp": torch.from_numpy(tfp),
             "has_fp": torch.from_numpy(has_fp),
         }
+        if pin_memory and torch.cuda.is_available():
+            out = {k: v.pin_memory() for k, v in out.items()}
+        return out
 
 
 class BucketedCompletionStream:
-    """Weighted heavy-atom-bucketed batch sampler (supports `real_only` and `real_distill` arms).
-
-    Upweights natural products (`is_np`) and medium/heavy NPs so the decoder never floods on
-    small synthetic `e180` compounds (learned from `IsoRefine v2`!).
+    """Weighted heavy-atom-bucketed batch sampler (supports `real_only` and `real_distill` arms,
+    v2 and v3 donor-conditioned scaffold-hop curricula, and `>= 500 Da` heavy-NP upweighting).
     """
 
     def __init__(
@@ -720,36 +1060,59 @@ class BucketedCompletionStream:
         *,
         include_distill: bool = False,
         real_np_boost: float = 4.0,
+        heavy_500_boost: float = 1.0,
         distill_share: float = 0.55,
         batch_sizes: tuple[int, ...] | None = None,
+        bucket_probs: tuple[float, ...] | None = None,
+        curriculum: str = "v2",
+        pin_memory: bool = False,
         seed: int = 20261204,
     ) -> None:
         self.store = store
         self.include_distill = include_distill
+        self.real_np_boost = float(real_np_boost)
+        self.heavy_500_boost = float(heavy_500_boost)
+        self.distill_share = float(distill_share)
+        self.batch_sizes = batch_sizes
+        self.curriculum = curriculum
+        self.pin_memory = pin_memory
         self.rng = np.random.default_rng(seed)
 
         sp = np.asarray(store.split)
         src = np.asarray(store.source)
         nh = np.asarray(store.n_heavy)
         is_np = np.asarray(store.is_np)
+        mass = np.asarray(store.mass)
 
         self.buckets: list[dict[str, Any]] = []
         bucket_weights: list[float] = []
-        # Target bucket sampling probabilities emphasizing medium & heavy NPs (`b1..b3`) while covering `b0` and `b4`!
-        target_b_probs = (0.18, 0.34, 0.28, 0.16, 0.04)
+        target_b_probs = (
+            bucket_probs
+            if bucket_probs is not None
+            else ((0.14, 0.30, 0.30, 0.20, 0.06) if curriculum == "v3" else (0.18, 0.34, 0.28, 0.16, 0.04))
+        )
+        self._target_b_probs = target_b_probs
+        base_buckets = ATOM_BUCKETS_V3 if (curriculum == "v3" and batch_sizes is None) else ATOM_BUCKETS
 
-        for bi, (lo, hi, pad_n, def_bs) in enumerate(ATOM_BUCKETS):
+        for bi, (lo, hi, pad_n, def_bs) in enumerate(base_buckets):
             bs = batch_sizes[bi] if batch_sizes is not None else def_bs
             mask_real = (sp == 0) & (src == 0) & (nh >= lo) & (nh <= hi)
             idx_real = np.flatnonzero(mask_real)
             w_real = np.where(is_np[idx_real], real_np_boost, 1.0).astype(np.float64)
+            if heavy_500_boost != 1.0 and len(idx_real) > 0:
+                w_real *= np.where(mass[idx_real] >= 500.0, heavy_500_boost, 1.0)
             if w_real.sum() > 0:
                 w_real /= w_real.sum()
 
             idx_dist = np.empty(0, dtype=np.int64)
+            p_dist: np.ndarray | None = None
             if include_distill and store.distill is not None:
                 mask_dist = (sp == 0) & (src == 1) & (nh >= lo) & (nh <= hi)
                 idx_dist = np.flatnonzero(mask_dist)
+                if heavy_500_boost != 1.0 and len(idx_dist) > 0:
+                    w_d = np.where(mass[idx_dist] >= 500.0, heavy_500_boost, 1.0).astype(np.float64)
+                    w_d /= w_d.sum()
+                    p_dist = w_d
 
             if len(idx_real) == 0 and len(idx_dist) == 0:
                 continue
@@ -761,6 +1124,7 @@ class BucketedCompletionStream:
                     "idx_real": idx_real,
                     "p_real": w_real,
                     "idx_dist": idx_dist,
+                    "p_dist": p_dist,
                     "dist_share": distill_share if len(idx_dist) > 0 and len(idx_real) > 0 else (1.0 if len(idx_real) == 0 else 0.0),
                 }
             )
@@ -780,11 +1144,17 @@ class BucketedCompletionStream:
         if n_real > 0 and len(binfo["idx_real"]) > 0:
             picks.append(self.rng.choice(binfo["idx_real"], size=n_real, replace=True, p=binfo["p_real"]))
         if n_dist > 0 and len(binfo["idx_dist"]) > 0:
-            picks.append(self.rng.choice(binfo["idx_dist"], size=n_dist, replace=True))
+            picks.append(self.rng.choice(binfo["idx_dist"], size=n_dist, replace=True, p=binfo["p_dist"]))
         mols = np.concatenate(picks) if len(picks) > 1 else picks[0]
         if len(mols) < bs:
-            # Pad to exact static batch size if needed
             extra = self.rng.choice(mols, size=bs - len(mols), replace=True)
             mols = np.concatenate((mols, extra))
         self.rng.shuffle(mols)
-        return binfo["id"], self.store.build_bucket_batch(mols, binfo["pad_n"], self.rng, max_peaks=max_peaks)
+        return binfo["id"], self.store.build_bucket_batch(
+            mols,
+            binfo["pad_n"],
+            self.rng,
+            max_peaks=max_peaks,
+            curriculum=self.curriculum,
+            pin_memory=self.pin_memory,
+        )

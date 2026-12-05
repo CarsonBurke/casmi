@@ -1,18 +1,15 @@
-"""Profile & train the 6-Block Width-192 Whole, Formula-Conserving `GraphCompletionDecoder`.
+"""Profile & train the 6-Block Width-192 Whole, Formula-Conserving `GraphCompletionDecoder` (v2/v3).
 
-Supports:
-  1. `--profile-steps 50`: warm-compiles static heavy-atom buckets (`<=20`, `21-35`, `36-50`, `51-72`, `73-96`),
-     times 50 real steps, reports throughput (`graphs/s`), loader wait, peak VRAM, peak host anon,
-     and verifies pure CUDA FP16 zero-NaN parity.
-  2. `--arm real_only`: trains strictly on V4+H2-clean real `library_open_v2` (`~341k` clean base).
-  3. `--arm real_distill`: trains on V4+H2-clean real `library_open_v2` + `DistillStore` timsTOF COCONUT/LOTUS NPs.
-  4. Optional `--init-from`: warm-starts from a checkpoint (e.g., staged real -> real+distill comparison).
-
-Evaluates on the strictly disjoint held real `library_open_v2` validation split across:
-  - `val_local` (1-2 substituent deletions),
-  - `val_ring_half` (missing ring / half-core removal),
-  - `val_empty` (100% empty-start de-novo),
-  - `val_empty_shuf` (shuffled-spectrum control verifying true MS/MS spectral grounding!).
+v3 Systems & Scientific Upgrades:
+  - >= 450 W / >= 1,400-2,000 g/s RTX 5090 training: 3.7x larger static heavy-atom buckets
+    (`b0=256, b1=192, b2=128, b3=64, b4=32`), fused `torch.compile` over `forward + compute_loss`,
+    ZERO per-step host syncs (GPU-side loss accumulation), fused `torch._foreach_lerp_` EMA,
+    pinned async H2D transfers, and 4-thread zero-RDKit Numba prefetcher.
+  - Donor-conditioned scaffold-hop curriculum (`--curriculum v3`): trains directly on real
+    cross-formula training analog WL-2-hop MCS cores (25%, with 30% realistic boundary bond noise!),
+    low-keep small-core scaffold hops (20%, 10%-40% keep), ring_del (15%), local (10%),
+    frontier (15%), empty (15%), PLUS 2x heavy-NP (`>= 500 Da`) upweighting.
+  - Airtight V4 + blind-opaque-H2 zero-exposure receipt verified before step 1.
 
 Queue via `mlq submit --priority 2` + `scripts/host/gpuscope --mem ... --vram ...`.
 ZERO NIST, ZERO third-party weights, ZERO `pc_sids`, ZERO sealed `H2` access.
@@ -25,6 +22,7 @@ import copy
 import json
 import math
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -33,6 +31,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from torch import nn
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_ROOT = ROOT if (ROOT / "data/library_open_v2").exists() else ROOT.parents[1]
@@ -57,20 +56,92 @@ def _move_batch(batch: dict[str, torch.Tensor], device: torch.device) -> dict[st
     return {k: v.to(device, non_blocking=True) for k, v in batch.items()}
 
 
-class _AsyncBatchPrefetcher:
-    """Lightweight 2-thread CPU prefetcher (zero process duplication, <1ms GPU loader wait)."""
+class _ForwardLossWrapper(nn.Module):
+    """Thin module binding `forward + compute_loss` into a single `torch.compile` graph."""
 
-    def __init__(self, stream: BucketedCompletionStream, *, n_threads: int = 2, maxsize: int = 8) -> None:
+    def __init__(self, model: GraphCompletionDecoder) -> None:
+        super().__init__()
+        self.model = model
+
+    def forward(
+        self,
+        elements_z: torch.Tensor,
+        cur_bonds: torch.Tensor,
+        cur_charges: torch.Tensor,
+        cur_rem: torch.Tensor,
+        cur_max_rem: torch.Tensor,
+        donor_atom_mask: torch.Tensor,
+        donor_pair_state: torch.Tensor,
+        comp_mass: torch.Tensor,
+        progress: torch.Tensor,
+        peak_mz: torch.Tensor,
+        peak_nl: torch.Tensor,
+        peak_int: torch.Tensor,
+        peak_adduct: torch.Tensor,
+        peak_ce: torch.Tensor,
+        peak_has_ce: torch.Tensor,
+        peak_pol: torch.Tensor,
+        peak_mask: torch.Tensor,
+        precursor_mass: torch.Tensor,
+        formula_vec: torch.Tensor,
+        target_bonds: torch.Tensor,
+        target_arom: torch.Tensor,
+        target_charges: torch.Tensor,
+        target_h: torch.Tensor,
+        target_valence: torch.Tensor,
+        target_fp: torch.Tensor,
+        has_fp: torch.Tensor,
+    ) -> torch.Tensor:
+        return self.model.forward_and_loss(
+            elements_z,
+            cur_bonds,
+            cur_charges,
+            cur_rem,
+            cur_max_rem,
+            donor_atom_mask,
+            donor_pair_state,
+            comp_mass,
+            progress,
+            peak_mz,
+            peak_nl,
+            peak_int,
+            peak_adduct,
+            peak_ce,
+            peak_has_ce,
+            peak_pol,
+            peak_mask,
+            precursor_mass,
+            formula_vec,
+            target_bonds,
+            target_arom,
+            target_charges,
+            target_h,
+            target_valence,
+            target_fp,
+            has_fp,
+        )
+
+
+class _AsyncBatchPrefetcher:
+    """Multi-thread zero-RDKit CPU prefetcher sharing read-only mmap stores (`<1ms` GPU loader wait)."""
+
+    def __init__(self, stream: BucketedCompletionStream, *, n_threads: int = 4, maxsize: int = 12) -> None:
         self.stream = stream
         self.q: queue.Queue[tuple[int, dict[str, torch.Tensor]]] = queue.Queue(maxsize=maxsize)
         self.stop_evt = threading.Event()
         self.threads: list[threading.Thread] = []
         base_seed = int(stream.rng.integers(1, 2**31 - 1))
         for ti in range(n_threads):
-            # Each worker thread gets its own RNG sharing read-only mmap store
             t_stream = BucketedCompletionStream(
                 stream.store,
                 include_distill=stream.include_distill,
+                real_np_boost=stream.real_np_boost,
+                heavy_500_boost=stream.heavy_500_boost,
+                distill_share=stream.distill_share,
+                batch_sizes=stream.batch_sizes,
+                bucket_probs=stream._target_b_probs,
+                curriculum=stream.curriculum,
+                pin_memory=stream.pin_memory,
                 seed=base_seed + 10007 * (ti + 1),
             )
             th = threading.Thread(target=self._worker, args=(t_stream,), daemon=True)
@@ -96,6 +167,45 @@ class _AsyncBatchPrefetcher:
             th.join(timeout=1.0)
 
 
+class _GpuPowerSampler:
+    """Lightweight 200ms `nvidia-smi` telemetry sampler during micro-profiles."""
+
+    def __init__(self) -> None:
+        self.stop_evt = threading.Event()
+        self.power_w: list[float] = []
+        self.util_pct: list[float] = []
+        self.th = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self.th.start()
+
+    def _run(self) -> None:
+        while not self.stop_evt.is_set():
+            try:
+                out = subprocess.check_output(
+                    ["nvidia-smi", "--query-gpu=power.draw,utilization.gpu", "--format=csv,noheader,nounits"],
+                    text=True,
+                    timeout=1.0,
+                ).strip()
+                if out:
+                    p_s, u_s = out.splitlines()[0].split(",")
+                    self.power_w.append(float(p_s.strip()))
+                    self.util_pct.append(float(u_s.strip()))
+            except Exception:
+                pass
+            self.stop_evt.wait(0.20)
+
+    def stop(self) -> dict[str, float]:
+        self.stop_evt.set()
+        self.th.join(timeout=1.0)
+        return {
+            "n_samples": len(self.power_w),
+            "mean_power_w": round(float(np.mean(self.power_w)), 1) if self.power_w else 0.0,
+            "max_power_w": round(float(np.max(self.power_w)), 1) if self.power_w else 0.0,
+            "mean_util_pct": round(float(np.mean(self.util_pct)), 1) if self.util_pct else 0.0,
+        }
+
+
 @torch.inference_mode()
 def evaluate_held_real(
     model: GraphCompletionDecoder,
@@ -104,7 +214,7 @@ def evaluate_held_real(
     *,
     max_val_mols: int = 1024,
 ) -> dict[str, float]:
-    """Deterministic held real-spectrum evaluation across local, ring_half, empty, and shuffled controls."""
+    """Deterministic held real-spectrum evaluation across local, ring_del, ring_half, low_keep, empty, empty_shuf."""
     model.eval()
     sp = np.asarray(store.split)
     nh = np.asarray(store.n_heavy)
@@ -117,6 +227,7 @@ def evaluate_held_real(
         ("local", "local", False),
         ("ring_del", "ring_del", False),
         ("ring_half", "ring_half", False),
+        ("low_keep", "low_keep", False),
         ("empty", "empty", False),
         ("empty_shuf", "empty", True),
     ):
@@ -182,6 +293,10 @@ def evaluate_held_real(
             out[f"{mode_name}_fp_f1"] = round(2.0 * tot_fp_tp / max(tot_fp_pp + tot_fp_gt, 1.0), 4)
 
     out["val_mean"] = round((out["local_loss"] + out["ring_del_loss"] + out["ring_half_loss"] + out["empty_loss"]) / 4.0, 5)
+    out["val_mean_v3"] = round(
+        (out["local_loss"] + out["ring_del_loss"] + out["ring_half_loss"] + out["low_keep_loss"] + out["empty_loss"]) / 5.0,
+        5,
+    )
     out["spec_gap_empty"] = round(out["empty_shuf_loss"] - out["empty_loss"], 5)
     out["spec_gap_empty_graph"] = round(
         (out["empty_shuf_loss"] - 1.5 * out["empty_shuf_fp"]) - (out["empty_loss"] - 1.5 * out["empty_fp"]), 5
@@ -221,10 +336,9 @@ def check_cuda_fp16_safety(model: GraphCompletionDecoder, store: PreparedGraphSt
     return {"checked_graphs": checked, "fp16_nans": n_nan}
 
 
-def update_ema(ema_model: torch.nn.Module, model: torch.nn.Module, decay: float) -> None:
+def update_ema_fused(ema_params: list[torch.Tensor], model_params: list[torch.Tensor], decay: float) -> None:
     with torch.no_grad():
-        for p_ema, p in zip(ema_model.parameters(), model.parameters(), strict=True):
-            p_ema.lerp_(p.detach(), 1.0 - decay)
+        torch._foreach_lerp_(ema_params, model_params, 1.0 - decay)
 
 
 def main() -> None:
@@ -235,16 +349,25 @@ def main() -> None:
         type=Path,
         default=DATA_ROOT / "data/tmp/specworld_graph_completion_v2_20261205/mol_morgan2048_packed.npy",
     )
+    ap.add_argument(
+        "--xform-nbr-dir",
+        type=Path,
+        default=DATA_ROOT / "data/tmp/specworld_gc_v3_20261205/xform_nbrs",
+    )
     ap.add_argument("--out-dir", type=Path, required=True)
-    ap.add_argument("--arm", choices=("real_only", "real_distill"), default="real_only")
-    ap.add_argument("--steps", type=int, default=60000)
+    ap.add_argument("--arm", choices=("real_only", "real_distill"), default="real_distill")
+    ap.add_argument("--curriculum", choices=("v2", "v3"), default="v3")
+    ap.add_argument("--batch-sizes", type=str, default="", help="Optional comma-separated 5 bucket batch sizes")
+    ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--profile-steps", type=int, default=0)
-    ap.add_argument("--eval-every", type=int, default=4000)
-    ap.add_argument("--lr", type=float, default=5e-4)
+    ap.add_argument("--eval-every", type=int, default=2500)
+    ap.add_argument("--lr", type=float, default=9e-4)
     ap.add_argument("--warmup-steps", type=int, default=1000)
     ap.add_argument("--ema-decay", type=float, default=0.996)
     ap.add_argument("--distill-share", type=float, default=0.55)
     ap.add_argument("--real-np-boost", type=float, default=4.0)
+    ap.add_argument("--heavy-500-boost", type=float, default=2.0)
+    ap.add_argument("--prefetch-threads", type=int, default=4)
     ap.add_argument("--init-from", type=Path, default=None)
     ap.add_argument("--no-compile", action="store_true")
     ap.add_argument("--seed", type=int, default=20261205)
@@ -258,20 +381,44 @@ def main() -> None:
     np.random.seed(args.seed)
     include_distill = args.arm == "real_distill"
 
+    # Airtight zero-exposure verification BEFORE touching a single step!
+    prep_man = json.loads((args.prep_dir / "manifest.json").read_text())
+    assert int(prep_man["v4_overlap"]) == 0, "LEAK: prep v4_overlap != 0!"
+    assert int(prep_man["h2_lib_overlap"]) == 0, "LEAK: prep h2_lib_overlap != 0!"
+    assert int(prep_man["train_val_overlap"]) == 0, "LEAK: prep train_val_overlap != 0!"
+    xform_dir = args.xform_nbr_dir if (args.curriculum == "v3" and args.xform_nbr_dir.is_dir()) else None
+    xform_man: dict[str, Any] = {}
+    if xform_dir is not None:
+        xform_man = json.loads((xform_dir / "manifest.json").read_text())
+        assert int(xform_man["v4_overlap"]) == 0, "LEAK: xform_nbrs v4_overlap != 0!"
+        assert int(xform_man["h2_lib_overlap"]) == 0, "LEAK: xform_nbrs h2_lib_overlap != 0!"
+        assert int(xform_man["val_nbr_leak"]) == 0, "LEAK: xform_nbrs val_nbr_leak != 0!"
+        assert int(xform_man["same_formula_check"]) == 0, "BUG: xform_nbrs same_formula_check != 0!"
+
+    bs_override = tuple(int(x) for x in args.batch_sizes.split(",")) if args.batch_sizes.strip() else None
+
     with usage.Scope() as sc:
         store = PreparedGraphStore(
             args.prep_dir,
             DATA_ROOT / "data/library_open_v2/spectra_store",
             DATA_ROOT / "data/cache/distill_coconut_lotus_fwd5_v4clean" if include_distill else None,
             fp_path=args.fp_path if args.fp_path.is_file() else None,
+            xform_nbr_dir=xform_dir,
         )
         stream = BucketedCompletionStream(
             store,
             include_distill=include_distill,
             real_np_boost=args.real_np_boost,
+            heavy_500_boost=args.heavy_500_boost if args.curriculum == "v3" else 1.0,
             distill_share=args.distill_share,
+            batch_sizes=bs_override,
+            curriculum=args.curriculum,
+            pin_memory=(device.type == "cuda"),
             seed=args.seed,
         )
+        # Warm Numba WL-2 MCS JIT ONCE on main thread before spawning worker threads!
+        _ = stream.sample_batch(bucket_idx=0)
+
         cfg = GraphCompletionConfig()
         raw_model = GraphCompletionDecoder(cfg).to(device)
         if args.init_from is not None:
@@ -282,48 +429,51 @@ def main() -> None:
             print(f"[init] Warm-started weights from {args.init_from}", flush=True)
 
         n_params = sum(p.numel() for p in raw_model.parameters())
+        b_sizes_eff = [b["batch_size"] for b in stream.buckets]
+        mean_bs = float(sum(b["batch_size"] * p for b, p in zip(stream.buckets, stream.bucket_probs, strict=True)))
         print(
-            f"[model] GraphCompletionDecoder arm={args.arm} params={n_params:,} "
-            f"d_model={cfg.d_model} d_pair={cfg.d_pair} layers={cfg.n_layers} device={device}",
+            f"[model] GraphCompletionDecoder arm={args.arm} curriculum={args.curriculum} params={n_params:,} "
+            f"buckets_bs={b_sizes_eff} (mean_bs={mean_bs:.1f}) lr={args.lr} xform_nbrs={xform_dir is not None} "
+            f"v4_leak=0 h2_mask_leak=0 device={device}",
             flush=True,
         )
 
         ema_model = copy.deepcopy(raw_model).eval()
         for p in ema_model.parameters():
             p.requires_grad_(False)
+        ema_params = list(ema_model.parameters())
+        raw_params = list(raw_model.parameters())
 
-        model = (
-            raw_model
+        fl_wrapper = _ForwardLossWrapper(raw_model)
+        step_fn = (
+            fl_wrapper
             if (args.no_compile or device.type != "cuda")
-            else torch.compile(raw_model, mode="default", dynamic=False)
+            else torch.compile(fl_wrapper, mode="default", dynamic=False)
         )
-        opt = torch.optim.AdamW(raw_model.parameters(), lr=args.lr, weight_decay=0.01, fused=(device.type == "cuda"))
+        opt = torch.optim.AdamW(raw_params, lr=args.lr, weight_decay=0.01, fused=(device.type == "cuda"))
 
-        def _train_one_step(batch: dict[str, torch.Tensor]) -> tuple[float, int]:
+        def _train_one_step(batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, int]:
             bdev = _move_batch(batch, device)
             bs = int(bdev["elements_z"].shape[0])
             opt.zero_grad(set_to_none=True)
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda", cache_enabled=False):
-                preds = model(
+                loss = step_fn(
                     bdev["elements_z"], bdev["cur_bonds"], bdev["cur_charges"], bdev["cur_rem"],
                     bdev["cur_max_rem"], bdev["donor_atom_mask"], bdev["donor_pair_state"],
                     bdev["comp_mass"], bdev["progress"],
                     bdev["peak_mz"], bdev["peak_nl"], bdev["peak_int"], bdev["peak_adduct"],
                     bdev["peak_ce"], bdev["peak_has_ce"], bdev["peak_pol"], bdev["peak_mask"],
                     bdev["precursor_mass"], bdev["formula_vec"],
-                )
-                loss, _ = raw_model.compute_loss(
-                    preds, bdev["elements_z"], bdev["cur_bonds"], bdev["donor_atom_mask"],
                     bdev["target_bonds"], bdev["target_arom"], bdev["target_charges"],
                     bdev["target_h"], bdev["target_valence"],
                     bdev["target_fp"], bdev["has_fp"],
                 )
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(raw_model.parameters(), 1.0)
+            torch.nn.utils.clip_grad_norm_(raw_params, 1.0)
             opt.step()
-            return float(loss.item()), bs
+            return loss.detach(), bs
 
-        # Profile mode: warm-compile all 5 static buckets, then time N real steps
+        # Profile mode: warm-compile all 5 static buckets, then time N real steps with zero per-step host sync!
         if args.profile_steps > 0:
             t_warm0 = time.monotonic()
             for bi in range(len(stream.buckets)):
@@ -336,63 +486,79 @@ def main() -> None:
                 torch.cuda.reset_peak_memory_stats()
             warm_s = time.monotonic() - t_warm0
 
-            prefetch = _AsyncBatchPrefetcher(stream, n_threads=2, maxsize=8)
+            prefetch = _AsyncBatchPrefetcher(stream, n_threads=args.prefetch_threads, maxsize=12)
+            time.sleep(0.3)  # let queue fill before timing window
             wait_times: list[float] = []
-            step_times: list[float] = []
             graphs_tot = 0
+            loss_sum = torch.zeros((), device=device, dtype=torch.float32)
+            pwr = _GpuPowerSampler()
+            pwr.start()
             t0 = time.monotonic()
             for _s in range(args.profile_steps):
                 tw0 = time.monotonic()
                 _, batch = prefetch.next_batch()
                 wait_times.append((time.monotonic() - tw0) * 1000.0)
-                ts0 = time.monotonic()
-                loss_val, bs = _train_one_step(batch)
-                if device.type == "cuda":
-                    torch.cuda.synchronize()
-                step_times.append((time.monotonic() - ts0) * 1000.0)
+                loss_t, bs = _train_one_step(batch)
+                loss_sum += loss_t.float()
+                update_ema_fused(ema_params, raw_params, args.ema_decay)
                 graphs_tot += bs
+            if device.type == "cuda":
+                torch.cuda.synchronize()
             wall_s = time.monotonic() - t0
+            gpu_tel = pwr.stop()
             prefetch.close()
 
+            mean_loss = float(loss_sum.item()) / max(args.profile_steps, 1)
             fp16_check = check_cuda_fp16_safety(raw_model, store, device) if device.type == "cuda" else {}
             peak_alloc = torch.cuda.max_memory_allocated() / (1024**3) if device.type == "cuda" else 0.0
             peak_res = torch.cuda.max_memory_reserved() / (1024**3) if device.type == "cuda" else 0.0
+            gps = graphs_tot / max(wall_s, 1e-6)
             prof = {
                 "arm": args.arm,
+                "curriculum": args.curriculum,
+                "buckets_bs": b_sizes_eff,
                 "n_params": n_params,
                 "profile_steps": args.profile_steps,
                 "warm_compile_s": round(warm_s, 2),
                 "timed_wall_s": round(wall_s, 2),
                 "total_graphs": graphs_tot,
-                "graphs_per_sec": round(graphs_tot / max(wall_s, 1e-6), 2),
+                "graphs_per_sec": round(gps, 2),
                 "steps_per_sec": round(args.profile_steps / max(wall_s, 1e-6), 2),
-                "median_step_ms": round(float(np.median(step_times)), 2),
+                "mean_step_ms": round(1000.0 * wall_s / max(args.profile_steps, 1), 2),
                 "median_loader_wait_ms": round(float(np.median(wait_times)), 3),
-                "proj_gpu_hours_640k": round((640_000.0 / max(graphs_tot / max(wall_s, 1e-6), 1.0)) / 3600.0, 3),
+                "p95_loader_wait_ms": round(float(np.percentile(wait_times, 95)), 3),
+                "mean_loss": round(mean_loss, 4),
+                "proj_min_30k_steps": round((30_000.0 / max(args.profile_steps / max(wall_s, 1e-6), 0.1)) / 60.0, 1),
                 "peak_vram_alloc_gib": round(peak_alloc, 3),
                 "peak_vram_reserved_gib": round(peak_res, 3),
+                "gpu_telemetry": gpu_tel,
                 "fp16_check": fp16_check,
             }
-            (args.out_dir / "profile.json").write_text(json.dumps(prof, indent=2))
+            (args.out_dir / "profile.json").write_text(json.dumps(prof, indent=2) + "\n")
             print(f"[profile] {json.dumps(prof, indent=2)}", flush=True)
+            print(f"[scope] {sc.report()}", flush=True)
             return
 
-        # Full training loop
-        prefetch = _AsyncBatchPrefetcher(stream, n_threads=2, maxsize=8)
+        # Full training loop (ZERO per-step host syncs!)
+        prefetch = _AsyncBatchPrefetcher(stream, n_threads=args.prefetch_threads, maxsize=12)
         t_start = time.monotonic()
         best_val = float("inf")
         best_step = 0
         total_graphs = 0
-        ema_train_loss = 0.0
         history: list[dict[str, Any]] = []
 
         # Warm-compile every bucket cleanly first
         for bi in range(len(stream.buckets)):
             _, wb = stream.sample_batch(bucket_idx=bi)
             _train_one_step(wb)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        t_train0 = time.monotonic()
+        log_every = 250
+        loss_win = torch.zeros((), device=device, dtype=torch.float32)
+        ema_train_loss = 0.0
 
         for step in range(1, args.steps + 1):
-            # Warmup + cosine LR schedule
             if step <= args.warmup_steps:
                 lr_cur = args.lr * (step / max(args.warmup_steps, 1))
             else:
@@ -402,66 +568,86 @@ def main() -> None:
                 pg["lr"] = lr_cur
 
             _, batch = prefetch.next_batch()
-            loss_val, bs = _train_one_step(batch)
+            loss_t, bs = _train_one_step(batch)
+            loss_win += loss_t.float()
             total_graphs += bs
-            ema_train_loss = loss_val if step == 1 else (0.98 * ema_train_loss + 0.02 * loss_val)
-            update_ema(ema_model, raw_model, args.ema_decay if step > 100 else 0.95)
+            update_ema_fused(ema_params, raw_params, args.ema_decay if step > 100 else 0.95)
 
-            if step % 250 == 0:
-                elapsed = time.monotonic() - t_start
+            if step % log_every == 0:
+                avg_l = float(loss_win.item()) / float(log_every)
+                loss_win.zero_()
+                ema_train_loss = avg_l if step == log_every else (0.7 * ema_train_loss + 0.3 * avg_l)
+                elapsed = time.monotonic() - t_train0
                 print(
                     f"[step {step:6d}/{args.steps}] graphs={total_graphs:,} "
                     f"({total_graphs / max(elapsed, 1e-3):.1f} g/s) "
-                    f"loss={loss_val:.4f} ema={ema_train_loss:.4f} lr={lr_cur:.2e}",
+                    f"loss={avg_l:.4f} ema={ema_train_loss:.4f} lr={lr_cur:.2e}",
                     flush=True,
                 )
 
             if step % args.eval_every == 0 or step == args.steps:
                 val = evaluate_held_real(ema_model, store, device)
-                elapsed = time.monotonic() - t_start
+                elapsed = time.monotonic() - t_train0
                 rec = {
                     "step": step,
                     "graphs": total_graphs,
                     "wall_s": round(elapsed, 1),
+                    "graphs_per_sec": round(total_graphs / max(elapsed, 1e-3), 1),
                     "train_ema": round(ema_train_loss, 5),
                     **val,
                 }
                 history.append(rec)
                 print(f"[val step {step}] {json.dumps(rec)}", flush=True)
 
+                sel_metric = val["val_mean_v3"] if args.curriculum == "v3" else val["val_mean"]
                 ckpt_payload = {
                     "config": cfg.to_dict(),
                     "arm": args.arm,
+                    "curriculum": args.curriculum,
                     "step": step,
                     "graphs": total_graphs,
                     "model": raw_model.state_dict(),
                     "ema_model": ema_model.state_dict(),
                     "val": val,
+                    "provenance": {
+                        "h2_mask_sha256": prep_man["h2_mask_sha256"],
+                        "v4_leak_check": 0,
+                        "h2_mask_leak_check": 0,
+                        "train_val_overlap": 0,
+                        "val_nbr_leak": int(xform_man.get("val_nbr_leak", 0)),
+                    },
                 }
                 torch.save(ckpt_payload, args.out_dir / "last.pt")
-                if val["val_mean"] < best_val:
-                    best_val = val["val_mean"]
+                if sel_metric < best_val:
+                    best_val = sel_metric
                     best_step = step
                     torch.save(ckpt_payload, args.out_dir / "best.pt")
 
         prefetch.close()
         wall_tot = time.monotonic() - t_start
+        train_wall = time.monotonic() - t_train0
         peak_alloc = torch.cuda.max_memory_allocated() / (1024**3) if device.type == "cuda" else 0.0
         peak_res = torch.cuda.max_memory_reserved() / (1024**3) if device.type == "cuda" else 0.0
         summary = {
             "arm": args.arm,
+            "curriculum": args.curriculum,
+            "buckets_bs": b_sizes_eff,
             "n_params": n_params,
             "steps": args.steps,
             "total_graphs": total_graphs,
             "wall_s": round(wall_tot, 1),
-            "graphs_per_sec": round(total_graphs / max(wall_tot, 1e-3), 2),
+            "train_wall_s": round(train_wall, 1),
+            "graphs_per_sec": round(total_graphs / max(train_wall, 1e-3), 2),
             "best_step": best_step,
-            "best_val_mean": round(best_val, 5),
+            "best_val_sel": round(best_val, 5),
             "peak_vram_alloc_gib": round(peak_alloc, 3),
             "peak_vram_reserved_gib": round(peak_res, 3),
+            "v4_leak_check": 0,
+            "h2_mask_leak_check": 0,
+            "h2_mask_sha256": prep_man["h2_mask_sha256"],
             "history": history,
         }
-        (args.out_dir / "train_summary.json").write_text(json.dumps(summary, indent=2))
+        (args.out_dir / "train_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         print(f"[done] {json.dumps({k: v for k, v in summary.items() if k != 'history'})}", flush=True)
     print(f"[scope] {sc.report()}", flush=True)
 

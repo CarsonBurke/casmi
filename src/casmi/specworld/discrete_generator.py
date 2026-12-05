@@ -698,24 +698,25 @@ class SoftFragmentCrossAttention(nn.Module):
 
         a_norm = self.atom_norm(atom)
         p_norm = self.peak_norm(h_peak)
+        mm_dtype = torch.bfloat16 if dtype == torch.bfloat16 else torch.float32
 
         # Direction 1: Atom attends to MS2 peaks + learned no-peak dustbin slot (zero-NaN even with 0 peaks!)
-        q_a = self.atom_q(a_norm).view(b, n, self.n_heads, self.head_dim).permute(0, 2, 1, 3).float()
-        kv_p = self.peak_kv(p_norm).view(b, p, 2, self.n_heads, self.head_dim).permute(2, 0, 3, 1, 4).float()
+        q_a = self.atom_q(a_norm).view(b, n, self.n_heads, self.head_dim).permute(0, 2, 1, 3).to(mm_dtype)
+        kv_p = self.peak_kv(p_norm).view(b, p, 2, self.n_heads, self.head_dim).permute(2, 0, 3, 1, 4).to(mm_dtype)
         k_p, v_p = kv_p[0], kv_p[1]
         scale = self.head_dim ** -0.5
-        logits_ap = torch.matmul(q_a, k_p.transpose(-1, -2)) * scale + m_bias  # (B, H, N, P)
+        logits_ap = torch.matmul(q_a, k_p.transpose(-1, -2)).float() * scale + m_bias  # (B, H, N, P)
         logits_ap = logits_ap.masked_fill(~peak_mask[:, None, None, :], -1e9)
         dust_ap = self.atom_dustbin(a_norm).permute(0, 2, 1).float().unsqueeze(-1)  # (B, H, N, 1)
         attn_ap = torch.softmax(torch.cat((logits_ap, dust_ap), dim=-1), dim=-1)[..., :p]
         attn_ap = attn_ap * peak_mask[:, None, None, :].float()
-        read_a = torch.matmul(attn_ap, v_p).permute(0, 2, 1, 3).contiguous().view(b, n, d).to(dtype)
+        read_a = torch.matmul(attn_ap.to(mm_dtype), v_p).permute(0, 2, 1, 3).contiguous().view(b, n, d).to(dtype)
         atom_out = atom + self.atom_out(read_a) * atom_mask[..., None].to(dtype)
 
         # Direction 2: Peak -> atom soft responsibilities R + learned background/noise dustbin slot
-        q_p = self.resp_peak_q(p_norm).view(b, p, self.n_heads, self.head_dim).permute(0, 2, 1, 3).float()
-        k_a = self.resp_atom_k(a_norm).view(b, n, self.n_heads, self.head_dim).permute(0, 2, 1, 3).float()
-        logits_pa = torch.matmul(q_p, k_a.transpose(-1, -2)) * scale + m_bias.transpose(-1, -2)  # (B, H, P, N)
+        q_p = self.resp_peak_q(p_norm).view(b, p, self.n_heads, self.head_dim).permute(0, 2, 1, 3).to(mm_dtype)
+        k_a = self.resp_atom_k(a_norm).view(b, n, self.n_heads, self.head_dim).permute(0, 2, 1, 3).to(mm_dtype)
+        logits_pa = torch.matmul(q_p, k_a.transpose(-1, -2)).float() * scale + m_bias.transpose(-1, -2)  # (B, H, P, N)
         logits_pa = logits_pa.masked_fill(~atom_mask[:, None, None, :], -1e9)
         dust_pa = self.resp_dustbin(p_norm).permute(0, 2, 1).float().unsqueeze(-1)  # (B, H, P, 1)
         resp = torch.softmax(torch.cat((logits_pa, dust_pa), dim=-1), dim=-1)[..., :n]
@@ -724,7 +725,7 @@ class SoftFragmentCrossAttention(nn.Module):
         w_p = torch.sqrt(peak_int.float().clamp(0.0, 1.0) + 1e-6) * peak_mask.float()  # (B, P)
         w_sum = w_p.sum(dim=-1).clamp(min=1e-3)  # (B,)
         w_sqrt = torch.sqrt(w_p / w_sum[:, None])[:, None, :, None]  # (B, 1, P, 1)
-        r_weighted = resp * w_sqrt  # (B, H, P, N)
+        r_weighted = (resp * w_sqrt).to(mm_dtype)  # (B, H, P, N)
         co_frag = torch.matmul(r_weighted.transpose(-1, -2), r_weighted).permute(0, 2, 3, 1)
         pair_ev = self.cofrag_proj(co_frag.to(dtype))
         pair_valid = _pair_mask(atom_mask)
@@ -1159,9 +1160,11 @@ class GraphCompletionDecoder(nn.Module):
 
         # (c) Direct Morgan2-2048 substructure BCE on `h_query` (pos_weight=4.0 for sparse active bits!)
         if target_fp is not None and has_fp is not None:
-            pos_w = torch.full((outputs.fp_logits.shape[-1],), 4.0, device=outputs.fp_logits.device, dtype=torch.float32)
             fp_bce = F.binary_cross_entropy_with_logits(
-                outputs.fp_logits.float(), target_fp.float(), pos_weight=pos_w, reduction="none"
+                outputs.fp_logits.float(),
+                target_fp.float(),
+                pos_weight=outputs.fp_logits.new_full((outputs.fp_logits.shape[-1],), 4.0, dtype=torch.float32),
+                reduction="none",
             ).mean(dim=-1)
             fp_m = has_fp.float()
             loss_fp = (fp_bce * fp_m).sum() / fp_m.sum().clamp(min=1.0)
@@ -1195,8 +1198,74 @@ class GraphCompletionDecoder(nn.Module):
         }
         return total, metrics
 
+    def forward_and_loss(
+        self,
+        elements_z: torch.Tensor,
+        cur_bonds: torch.Tensor,
+        cur_charges: torch.Tensor,
+        cur_rem: torch.Tensor,
+        cur_max_rem: torch.Tensor,
+        donor_atom_mask: torch.Tensor,
+        donor_pair_state: torch.Tensor,
+        comp_mass: torch.Tensor,
+        progress: torch.Tensor,
+        peak_mz: torch.Tensor,
+        peak_nl: torch.Tensor,
+        peak_int: torch.Tensor,
+        peak_adduct: torch.Tensor,
+        peak_ce: torch.Tensor,
+        peak_has_ce: torch.Tensor,
+        peak_pol: torch.Tensor,
+        peak_mask: torch.Tensor,
+        precursor_mass: torch.Tensor,
+        formula_vec: torch.Tensor,
+        target_bonds: torch.Tensor,
+        target_arom: torch.Tensor,
+        target_charges: torch.Tensor,
+        target_h: torch.Tensor,
+        target_valence: torch.Tensor,
+        target_fp: torch.Tensor | None = None,
+        has_fp: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Single-graph forward + multi-task loss for zero-overhead fused `torch.compile` training."""
+        outputs = self.forward(
+            elements_z,
+            cur_bonds,
+            cur_charges,
+            cur_rem,
+            cur_max_rem,
+            donor_atom_mask,
+            donor_pair_state,
+            comp_mass,
+            progress,
+            peak_mz,
+            peak_nl,
+            peak_int,
+            peak_adduct,
+            peak_ce,
+            peak_has_ce,
+            peak_pol,
+            peak_mask,
+            precursor_mass,
+            formula_vec,
+        )
+        loss, _ = self.compute_loss(
+            outputs,
+            elements_z,
+            cur_bonds,
+            donor_atom_mask,
+            target_bonds,
+            target_arom,
+            target_charges,
+            target_h,
+            target_valence,
+            target_fp,
+            has_fp,
+        )
+        return loss
+
     @torch.inference_mode()
-    def sample_complete(
+    def sample_complete_graphs(
         self,
         formulas: list[str],
         peak_mz: torch.Tensor,
@@ -1211,48 +1280,56 @@ class GraphCompletionDecoder(nn.Module):
         formula_vec: torch.Tensor,
         *,
         donor_subgraphs: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] | None = None,
+        query_indices: list[int] | None = None,
         draws: int = 16,
+        draws_per_job: list[int] | None = None,
         rounds: int = 10,
         temperatures: tuple[float, ...] = (0.35, 0.60, 0.85, 1.10),
         attach_weight: float = 0.15,
         lock_donor_nonbonds: bool = False,
         allow_reversible: bool = True,
         seed: int = 0,
-        compute_metric_key: bool = True,
-    ) -> list[list[tuple[str, str, str, float]]]:
-        """Multi-round constrained bond-frontier sampling returning 100% formula-valid connected molecules.
+        precomputed_spec: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> list[list[tuple[np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None]]:
+        """Batched multi-round constrained bond-frontier sampling returning compact integer graph payloads
+        with ZERO RDKit calls on the GPU lease.
 
-        Uses strictly observed zero-leak partial features, dynamic `S(2<->4<->6)` / `P(3<->5)` hypervalent
-        adjustment across rounds, optional reversible non-bridge bond correction, symmetry-aggregated Top-K
-        frontier stepping, and taken-frontier + bonded-edge log-probability proposal scoring.
+        Supports cross-query batching via `query_indices` (mapping each job in `formulas` to its row in
+        `peak_*` / `precomputed_spec`) and heterogeneous `draws_per_job`!
 
-        Returns per-query list of `(smiles, ik14, metric_key, log_score)` of length `draws`.
+        Returns per-job list of `(atoms_z, bonds, charges, h_target, q_target, formula, log_score)` or `None`.
         """
         device = peak_mz.device
         dtype = next(self.parameters()).dtype
         b = len(formulas)
-        if b == 0 or draws < 1 or rounds < 1:
+        if b == 0 or rounds < 1:
+            return [[] for _ in range(b)]
+        d_counts = [int(x) for x in draws_per_job] if draws_per_job is not None else [int(draws)] * b
+        if len(d_counts) != b or any(d < 1 for d in d_counts):
             return [[] for _ in range(b)]
 
-        # 1. Encode query scan-bags ONCE
-        h_query, h_peak = self.encode_spectrum(
-            peak_mz,
-            peak_nl,
-            peak_int,
-            peak_adduct,
-            peak_ce,
-            peak_has_ce,
-            peak_pol,
-            peak_mask,
-            precursor_mass,
-            formula_vec,
-        )
+        # 1. Encode unique query scan-bags ONCE (or reuse precomputed encodings!)
+        if precomputed_spec is not None:
+            h_query, h_peak = precomputed_spec
+        else:
+            h_query, h_peak = self.encode_spectrum(
+                peak_mz,
+                peak_nl,
+                peak_int,
+                peak_adduct,
+                peak_ce,
+                peak_has_ce,
+                peak_pol,
+                peak_mask,
+                precursor_mass,
+                formula_vec,
+            )
 
-        # 2. Initialize exact heavy-atom inventory + optional partial donor states per query
+        # 2. Initialize exact heavy-atom inventory + optional partial donor states per job
         init_states: list[BondFrontierState | None] = []
         max_n = 0
-        for qi, form in enumerate(formulas):
-            d_sub = donor_subgraphs[qi] if donor_subgraphs is not None else None
+        for ji, form in enumerate(formulas):
+            d_sub = donor_subgraphs[ji] if donor_subgraphs is not None else None
             st: BondFrontierState | None = None
             if d_sub is not None:
                 d_atoms, d_bonds, d_charges = d_sub
@@ -1278,9 +1355,12 @@ class GraphCompletionDecoder(nn.Module):
                 init_states.append(None)
 
         if max_n == 0:
-            return [[("", "", "", -1e9)] * draws for _ in range(b)]
+            return [[None] * d_counts[ji] for ji in range(b)]
 
-        total = b * draws
+        job_off = np.zeros(b + 1, dtype=np.int64)
+        for ji, dc in enumerate(d_counts):
+            job_off[ji + 1] = job_off[ji] + dc
+        total = int(job_off[-1])
         rng = np.random.default_rng(seed)
 
         atoms_z = np.zeros((total, max_n), dtype=np.int16)
@@ -1301,53 +1381,61 @@ class GraphCompletionDecoder(nn.Module):
         taken_logp_sum = np.zeros(total, dtype=np.float64)
         taken_steps = np.zeros(total, dtype=np.int32)
 
-        for qi, st in enumerate(init_states):
+        q_idx_for_draw = np.empty(total, dtype=np.int64)
+        temps_all = np.empty(total, dtype=np.float32)
+        step_temps = np.empty(total, dtype=np.float32)
+
+        for ji, st in enumerate(init_states):
+            q_src = int(query_indices[ji]) if query_indices is not None else ji
+            lo, hi = int(job_off[ji]), int(job_off[ji + 1])
+            dc = hi - lo
+            q_idx_for_draw[lo:hi] = q_src
+            for d in range(dc):
+                t_val = float(temperatures[d % len(temperatures)])
+                temps_all[lo + d] = t_val
+                step_temps[lo + d] = 0.0 if d == 0 else t_val  # Draw 0 per job is strictly greedy!
             if st is None:
                 continue
             n = st.n_atoms
-            for d in range(draws):
-                idx = qi * draws + d
-                atoms_z[idx, :n] = st.atoms
-                bonds[idx, :n, :n] = st.bonds
-                charges[idx, :n] = st.charges
-                donor_charges[idx, :n] = np.where(st.donor_mask, st.charges, 0)
-                valences[idx, :n] = st.valences
-                rem[idx, :n] = st.rem
-                roots[idx, :n] = st.roots
-                comp_rem[idx, :n] = st.comp_rem
-                n_comp[idx] = st.n_components
-                e_rem[idx] = st.e_rem
-                h_target[idx] = st.h_target
-                n_atoms[idx] = n
-                donor_mask[idx, :n] = st.donor_mask
-                forbidden[idx, :n, :n] = st.forbidden_pairs
-                if np.any(st.donor_mask):
-                    m_don = int(st.donor_mask.sum())
-                    for u in range(m_don):
-                        for v in range(u + 1, m_don):
-                            code = 1 if st.bonds[u, v] > 0 else 2
-                            donor_pair_state[idx, u, v] = donor_pair_state[idx, v, u] = code
+            dp_st = np.zeros((n, n), dtype=np.int8)
+            if np.any(st.donor_mask):
+                m_don = int(st.donor_mask.sum())
+                sub_b = st.bonds[:m_don, :m_don]
+                dp_sub = np.where(sub_b > 0, 1, 2).astype(np.int8)
+                np.fill_diagonal(dp_sub, 0)
+                dp_st[:m_don, :m_don] = dp_sub
+            dc_obs = np.where(st.donor_mask, st.charges, 0).astype(np.int8)
+            atoms_z[lo:hi, :n] = st.atoms
+            bonds[lo:hi, :n, :n] = st.bonds
+            charges[lo:hi, :n] = st.charges
+            donor_charges[lo:hi, :n] = dc_obs
+            valences[lo:hi, :n] = st.valences
+            rem[lo:hi, :n] = st.rem
+            roots[lo:hi, :n] = st.roots
+            comp_rem[lo:hi, :n] = st.comp_rem
+            n_comp[lo:hi] = st.n_components
+            e_rem[lo:hi] = st.e_rem
+            h_target[lo:hi] = st.h_target
+            n_atoms[lo:hi] = n
+            donor_mask[lo:hi, :n] = st.donor_mask
+            donor_pair_state[lo:hi, :n, :n] = dp_st
+            forbidden[lo:hi, :n, :n] = st.forbidden_pairs
 
-        hq_rep = h_query.repeat_interleave(draws, dim=0)
-        hp_rep = h_peak.repeat_interleave(draws, dim=0)
-        pmz_rep = peak_mz.repeat_interleave(draws, dim=0)
-        pnl_rep = peak_nl.repeat_interleave(draws, dim=0)
-        pint_rep = peak_int.repeat_interleave(draws, dim=0)
-        padd_rep = peak_adduct.repeat_interleave(draws, dim=0)
-        ppol_rep = peak_pol.repeat_interleave(draws, dim=0)
-        pmask_rep = peak_mask.repeat_interleave(draws, dim=0)
+        q_idx_t = torch.from_numpy(q_idx_for_draw).to(device)
+        hq_rep = h_query.index_select(0, q_idx_t)
+        hp_rep = h_peak.index_select(0, q_idx_t)
+        pmz_rep = peak_mz.index_select(0, q_idx_t)
+        pnl_rep = peak_nl.index_select(0, q_idx_t)
+        pint_rep = peak_int.index_select(0, q_idx_t)
+        padd_rep = peak_adduct.index_select(0, q_idx_t)
+        ppol_rep = peak_pol.index_select(0, q_idx_t)
+        pmask_rep = peak_mask.index_select(0, q_idx_t)
 
         el_t = torch.from_numpy(atoms_z.astype(np.int64)).to(device)
         dmask_t = torch.from_numpy(donor_mask).to(device)
         dpair_t = torch.from_numpy(donor_pair_state.astype(np.int64)).to(device)
 
-        temps = np.asarray([temperatures[d % len(temperatures)] for d in range(draws)], dtype=np.float32)
-        temps_all = np.tile(temps, b)
-        step_temps = temps_all.copy()
-        step_temps[0::draws] = 0.0  # Draw 0 per query is strictly greedy!
-
         for r in range(rounds):
-            # ZERO-LEAK OBSERVED FEATURES: exact same kernel as training!
             obs_rem, max_rem, comp_m, prog, obs_q = compute_observed_partial_features_batch(
                 atoms_z,
                 bonds,
@@ -1363,14 +1451,14 @@ class GraphCompletionDecoder(nn.Module):
 
             out = self.decode_step(
                 el_t,
-                torch.from_numpy(bonds.astype(np.int64)).to(device),
-                torch.from_numpy(obs_q).to(device),
-                torch.from_numpy(obs_rem).to(device),
-                torch.from_numpy(max_rem).to(device),
+                torch.from_numpy(bonds.astype(np.int64)).to(device, non_blocking=True),
+                torch.from_numpy(obs_q).to(device, non_blocking=True),
+                torch.from_numpy(obs_rem).to(device, non_blocking=True),
+                torch.from_numpy(max_rem).to(device, non_blocking=True),
                 dmask_t,
                 dpair_t,
-                torch.from_numpy(comp_m).to(device),
-                torch.from_numpy(prog).to(device=device, dtype=dtype),
+                torch.from_numpy(comp_m).to(device, non_blocking=True),
+                torch.from_numpy(prog).to(device=device, dtype=dtype, non_blocking=True),
                 hq_rep,
                 hp_rep,
                 pmz_rep,
@@ -1384,12 +1472,13 @@ class GraphCompletionDecoder(nn.Module):
             v_log_np = out.valence_logits.float().log_softmax(dim=-1).cpu().numpy()
             if r == 0:
                 c_log_np = out.charge_logits.float().log_softmax(dim=-1).cpu().numpy()
-                for qi, st in enumerate(init_states):
+                for ji, st in enumerate(init_states):
                     if st is None:
                         continue
                     n = st.n_atoms
-                    for d in range(draws):
-                        idx = qi * draws + d
+                    lo, hi = int(job_off[ji]), int(job_off[ji + 1])
+                    for d in range(hi - lo):
+                        idx = lo + d
                         t_d = float(temps_all[idx])
                         if d > 0 and t_d > 0.0:
                             u_c = np.clip(rng.random((n, 5)), 1e-7, 1.0 - 1e-7)
@@ -1424,7 +1513,6 @@ class GraphCompletionDecoder(nn.Module):
                         except ValueError:
                             pass
             elif r < rounds - 1:
-                # Dynamic hypervalent S(2<->4<->6) & P(3<->5) updates conditioned on current partial graph!
                 adjust_hypervalent_batch(
                     atoms_z,
                     charges,
@@ -1446,7 +1534,6 @@ class GraphCompletionDecoder(nn.Module):
             kek_logp = out.bond_logits[..., :4].float().log_softmax(dim=-1).cpu().numpy()
             att_logp = F.logsigmoid(out.attach_logits.float()).cpu().numpy()
 
-            # Optional reversible non-bridge edit on intermediate rounds to recover from wrong donor/early bonds
             if allow_reversible and 1 <= r <= rounds - 3:
                 try_reversible_edits_batch(
                     bonds,
@@ -1491,46 +1578,128 @@ class GraphCompletionDecoder(nn.Module):
             if not np.any(e_rem > 0):
                 break
 
-        # Score finished proposals by taken-frontier transition log-prob + final bonded-edge log-prob (NOT ~95% non-bonds!)
         final_logp = out.bond_logits[..., :4].float().log_softmax(dim=-1).cpu().numpy()
-        results: list[list[tuple[str, str, str, float]]] = []
-        for qi, st in enumerate(init_states):
-            row_res: list[tuple[str, str, str, float]] = []
+        out_graphs: list[
+            list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None]
+        ] = []
+        for ji, st in enumerate(init_states):
+            lo, hi = int(job_off[ji]), int(job_off[ji + 1])
             if st is None:
-                results.append([("", "", "", -1e9)] * draws)
+                out_graphs.append([None] * (hi - lo))
                 continue
             n = st.n_atoms
-            for d in range(draws):
-                idx = qi * draws + d
-                state_d = BondFrontierState(
-                    atoms=atoms_z[idx, :n].copy(),
-                    formula=st.formula,
-                    h_target=st.h_target,
-                    q_target=st.q_target,
-                    charges=charges[idx, :n].copy(),
-                    valences=valences[idx, :n].copy(),
-                    bonds=bonds[idx, :n, :n].copy(),
-                    rem=rem[idx, :n].copy(),
-                    roots=roots[idx, :n].copy(),
-                    comp_rem=comp_rem[idx, :n].copy(),
-                    n_components=int(n_comp[idx]),
-                    e_rem=int(e_rem[idx]),
-                    donor_mask=donor_mask[idx, :n].copy(),
-                    forbidden_pairs=forbidden[idx, :n, :n].copy(),
+            iu, iv = np.triu_indices(n, k=1)
+            row_g: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None] = []
+            for idx in range(lo, hi):
+                if int(e_rem[idx]) != 0 or int(n_comp[idx]) != 1:
+                    row_g.append(None)
+                    continue
+                b_ord = bonds[idx, iu, iv]
+                pos_m = b_ord > 0
+                bonded_sc = float(final_logp[idx, iu[pos_m], iv[pos_m], b_ord[pos_m]].mean()) if np.any(pos_m) else -5.0
+                taken_sc = (
+                    float(taken_logp_sum[idx] / max(int(taken_steps[idx]), 1))
+                    if int(taken_steps[idx]) > 0
+                    else bonded_sc
                 )
-                smi, ik14, mk = state_d.render(compute_metric_key=compute_metric_key)
-                if smi:
-                    iu, iv = np.triu_indices(n, k=1)
-                    b_ord = bonds[idx, iu, iv]
-                    pos_m = b_ord > 0
-                    bonded_sc = float(final_logp[idx, iu[pos_m], iv[pos_m], b_ord[pos_m]].mean()) if np.any(pos_m) else -5.0
-                    taken_sc = float(taken_logp_sum[idx] / max(int(taken_steps[idx]), 1)) if int(taken_steps[idx]) > 0 else bonded_sc
-                    sc = 0.5 * taken_sc + 0.5 * bonded_sc
-                else:
-                    sc = -1e9
-                row_res.append((smi, ik14, mk, sc))
-            results.append(row_res)
-        return results
+                sc = 0.5 * taken_sc + 0.5 * bonded_sc
+                row_g.append(
+                    (
+                        atoms_z[idx, :n].copy(),
+                        bonds[idx, :n, :n].copy(),
+                        charges[idx, :n].copy(),
+                        valences[idx, :n].copy(),
+                        rem[idx, :n].copy(),
+                        int(st.h_target),
+                        int(st.q_target),
+                        st.formula,
+                        sc,
+                    )
+                )
+            out_graphs.append(row_g)
+        return out_graphs
+
+    @staticmethod
+    def render_graph_payload(
+        payload: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str, float] | None,
+        *,
+        compute_metric_key: bool = True,
+    ) -> tuple[str, str, str, float]:
+        """Render a single compact integer graph payload on CPU via RDKit (`BondFrontierState.render`)."""
+        if payload is None:
+            return ("", "", "", -1e9)
+        az, bm, chg, vals, rem_h, ht, qt, form, sc = payload
+        n = len(az)
+        state_d = BondFrontierState(
+            atoms=az,
+            formula=form,
+            h_target=ht,
+            q_target=qt,
+            charges=chg,
+            valences=vals,
+            bonds=bm,
+            rem=rem_h,
+            roots=np.zeros(n, dtype=np.int32),
+            comp_rem=np.zeros(n, dtype=np.int16),
+            n_components=1,
+            e_rem=0,
+            donor_mask=np.zeros(n, dtype=np.bool_),
+            forbidden_pairs=np.zeros((n, n), dtype=np.bool_),
+        )
+        smi, ik14, mk = state_d.render(compute_metric_key=compute_metric_key)
+        return (smi, ik14, mk, sc if smi else -1e9)
+
+    @torch.inference_mode()
+    def sample_complete(
+        self,
+        formulas: list[str],
+        peak_mz: torch.Tensor,
+        peak_nl: torch.Tensor,
+        peak_int: torch.Tensor,
+        peak_adduct: torch.Tensor,
+        peak_ce: torch.Tensor,
+        peak_has_ce: torch.Tensor,
+        peak_pol: torch.Tensor,
+        peak_mask: torch.Tensor,
+        precursor_mass: torch.Tensor,
+        formula_vec: torch.Tensor,
+        *,
+        donor_subgraphs: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] | None = None,
+        draws: int = 16,
+        rounds: int = 10,
+        temperatures: tuple[float, ...] = (0.35, 0.60, 0.85, 1.10),
+        attach_weight: float = 0.15,
+        lock_donor_nonbonds: bool = False,
+        allow_reversible: bool = True,
+        seed: int = 0,
+        compute_metric_key: bool = True,
+    ) -> list[list[tuple[str, str, str, float]]]:
+        """Multi-round constrained bond-frontier sampling returning 100% formula-valid connected molecules."""
+        graphs = self.sample_complete_graphs(
+            formulas,
+            peak_mz,
+            peak_nl,
+            peak_int,
+            peak_adduct,
+            peak_ce,
+            peak_has_ce,
+            peak_pol,
+            peak_mask,
+            precursor_mass,
+            formula_vec,
+            donor_subgraphs=donor_subgraphs,
+            draws=draws,
+            rounds=rounds,
+            temperatures=temperatures,
+            attach_weight=attach_weight,
+            lock_donor_nonbonds=lock_donor_nonbonds,
+            allow_reversible=allow_reversible,
+            seed=seed,
+        )
+        return [
+            [self.render_graph_payload(item, compute_metric_key=compute_metric_key) for item in row_g]
+            for row_g in graphs
+        ]
 
 
 __all__ = [
