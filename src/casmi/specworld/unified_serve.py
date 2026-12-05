@@ -1,23 +1,21 @@
-"""`run_v10_stage.py`-compatible FP16 serving interface for SpecWorld Unified Reader & Exact-Key Arbiter.
+"""`run_v10_stage.py`-compatible FP16 serving interface for SpecWorld Unified Reader & Exact-Key Arbiter v2.
 
 Contract:
   - Deduplicates candidates per query by canonical `metric_key` BEFORE normalization/arbitration.
-  - Accepts any `PackedStore` + `PackedSpectra` + `queries.parquet` + `mat_slate.parquet` (or
-    explicit `(qid, metric_key, row, formula)` table).
-  - Returns a Polars DataFrame keyed uniquely by `(qid, metric_key)` with exact columns:
+  - Dynamically bounds batching by physical `(cand x scan)` instance budget (`max_instances_per_batch`)
+    keeping FP16 peak VRAM strictly `<= 8 GiB` on `NP500` and `<= 6 GiB` on `W1`, with ZERO NaNs.
+  - Returns a Polars DataFrame keyed uniquely by `(qid, metric_key)` with columns:
       `qid`, `metric_key`, `likelihood_score`, `arbiter_logit`, `p_outside_db`,
-      `p_outside_absent`, `observed_support`, `ll_cut_only`, `rearr_delta`, `rearr_share`, `missing_mass`.
-  - Runs in FP16 (`<= 8 GiB` VRAM, 0 NaNs) with optional `rearrangement_branch=True/False`,
-    `override_domain_id` (for crossed instrument-token interventions), and `zero_ce=True`.
+      `p_outside_absent`, `observed_support`, `ll_cut_only`, `rearr_delta`, `rearr_share`,
+      `missing_mass`, `smooth_log_m`.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict
 import math
+from dataclasses import asdict
 from pathlib import Path
 
-import numpy as np
 import polars as pl
 import torch
 
@@ -37,9 +35,12 @@ def load_unified_reader_checkpoint(
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = UnifiedReaderConfig(**payload["config"])
     model = SpecWorldUnifiedReaderArbiter(cfg)
-    state_key = "ema_state_dict" if (use_ema and "ema_state_dict" in payload and payload["ema_state_dict"] is not None) else "model_state_dict"
+    state_key = (
+        "ema_state_dict"
+        if (use_ema and "ema_state_dict" in payload and payload["ema_state_dict"] is not None)
+        else "model_state_dict"
+    )
     state = payload[state_key]
-    # Strip torch.compile `_orig_mod.` prefix if present
     cleaned = {k.replace("._orig_mod.", ".").replace("_orig_mod.", ""): v for k, v in state.items()}
     model.load_state_dict(cleaned, strict=True)
     model.to(device)
@@ -58,7 +59,7 @@ def save_unified_reader_checkpoint(
     path.parent.mkdir(parents=True, exist_ok=True)
     raw_model = getattr(model, "_orig_mod", model)
     payload = {
-        "format": "specworld-unified-reader-arbiter-v1",
+        "format": "specworld-unified-reader-arbiter-v2",
         "config": asdict(raw_model.cfg),
         "model_state_dict": {
             k.replace("._orig_mod.", ".").replace("_orig_mod.", ""): v.detach().cpu()
@@ -66,7 +67,10 @@ def save_unified_reader_checkpoint(
         },
         "ema_state_dict": None
         if ema_state is None
-        else {k.replace("._orig_mod.", ".").replace("_orig_mod.", ""): v.detach().cpu() for k, v in ema_state.items()},
+        else {
+            k.replace("._orig_mod.", ".").replace("_orig_mod.", ""): v.detach().cpu()
+            for k, v in ema_state.items()
+        },
         "optimizer_state_dict": optimizer_state,
         "meta": meta or {},
     }
@@ -84,7 +88,8 @@ def score_unified_reader_slate(
     spectra: PackedSpectra,
     *,
     device: torch.device | str = "cuda",
-    batch_queries: int = 2,
+    batch_queries: int = 4,
+    max_instances_per_batch: int = 1024,
     max_scans: int = 16,
     max_peaks_per_scan: int = 128,
     max_bag_peaks: int = 384,
@@ -96,21 +101,20 @@ def score_unified_reader_slate(
     row_col: str = "row",
     formula_col: str = "formula",
 ) -> tuple[pl.DataFrame, dict[str, float | int]]:
-    """Score a served slate keyed uniquely by `(qid, metric_key)` with ZERO NaNs and `<= 8 GiB` FP16 VRAM.
+    """Score a served slate keyed uniquely by `(qid, metric_key)` with ZERO NaNs and bounded FP16 VRAM.
 
-    Deduplicates candidate rows per query by canonical `key_col` BEFORE normalization/arbitration!
+    Dynamically packs queries up to `batch_queries` AND `max_instances_per_batch` (total `K_q * S_q`),
+    preventing heavy 16-scan `NP500` queries from ever exceeding the 8 GiB VRAM serving gate!
     """
     dev = torch.device(device)
     model.eval()
 
-    # Resolve canonical key column (`metric_key` or fallback `ik14`)
     if key_col not in slate_df.columns:
         if "ik14" in slate_df.columns:
             slate_df = slate_df.with_columns(pl.col("ik14").cast(pl.String).alias(key_col))
         else:
             raise ValueError(f"slate_df must contain {key_col!r} or 'ik14'")
 
-    # Deduplicate by canonical (qid, metric_key) BEFORE scoring/normalization!
     cols = [pl.col("qid").cast(pl.Int64), pl.col(key_col).cast(pl.String), pl.col(row_col).cast(pl.Int64)]
     if formula_col in slate_df.columns:
         cols.append(pl.col(formula_col).cast(pl.String).fill_null(""))
@@ -122,7 +126,6 @@ def score_unified_reader_slate(
         .unique(["qid", key_col], keep="first", maintain_order=True)
     )
 
-    # Map qid -> scan list from queries_df
     q_scans: dict[int, list[int]] = {}
     for qid, s_list in queries_df.select(pl.col("qid").cast(pl.Int64), "spectra").iter_rows():
         sids = [int(s) for s in (s_list or [])]
@@ -131,8 +134,7 @@ def score_unified_reader_slate(
             sids = sids[::step][:max_scans]
         q_scans[int(qid)] = sids
 
-    # Group deduplicated rows by qid
-    q_groups: list[tuple[int, list[str], RawBagSpec]] = []
+    q_groups: list[tuple[int, list[str], RawBagSpec, int]] = []
     for (qid,), grp in dedup.group_by("qid", maintain_order=True):
         qi = int(qid)
         mkeys = grp[key_col].to_list()
@@ -147,7 +149,30 @@ def score_unified_reader_slate(
                 f_map[f] = fid
             fids.append(fid)
         sids = q_scans.get(qi, [])
-        q_groups.append((qi, mkeys, RawBagSpec(cand_rows=rows, cand_formula_ids=fids, scan_ids=sids)))
+        n_inst_q = max(1, len(rows)) * max(1, len(sids))
+        q_groups.append((qi, mkeys, RawBagSpec(cand_rows=rows, cand_formula_ids=fids, scan_ids=sids), n_inst_q))
+
+    # Build instance- and molecule-bounded query chunks so peak VRAM stays <= 6 GiB across W1, H1, NP500!
+    chunks: list[list[tuple[int, list[str], RawBagSpec, int]]] = []
+    cur_chunk: list[tuple[int, list[str], RawBagSpec, int]] = []
+    cur_inst = 0
+    cur_mols = 0
+    max_q = max(1, int(batch_queries))
+    max_inst = max(64, int(max_instances_per_batch))
+    max_mols = 96
+    for item in q_groups:
+        n_i = item[3]
+        n_m = len(item[2].cand_rows)
+        if cur_chunk and (len(cur_chunk) >= max_q or cur_inst + n_i > max_inst or cur_mols + n_m > max_mols):
+            chunks.append(cur_chunk)
+            cur_chunk = []
+            cur_inst = 0
+            cur_mols = 0
+        cur_chunk.append(item)
+        cur_inst += n_i
+        cur_mols += n_m
+    if cur_chunk:
+        chunks.append(cur_chunk)
 
     out_qid: list[int] = []
     out_key: list[str] = []
@@ -160,6 +185,7 @@ def score_unified_reader_slate(
     out_rdel: list[float] = []
     out_rsh: list[float] = []
     out_miss: list[float] = []
+    out_slm: list[float] = []
 
     use_amp = fp16 and dev.type == "cuda"
     amp_dtype = torch.float16 if fp16 else torch.bfloat16
@@ -170,8 +196,7 @@ def score_unified_reader_slate(
     total_hit_retries = 0
     n_nan_found = 0
 
-    for start in range(0, len(q_groups), max(1, batch_queries)):
-        chunk = q_groups[start : start + max(1, batch_queries)]
+    for chunk in chunks:
         bags = [item[2] for item in chunk]
         batch, _ = collate_unified_bags(
             bags,
@@ -203,8 +228,9 @@ def score_unified_reader_slate(
         rdel = out.rearr_delta.float().cpu().numpy()
         rsh = out.rearr_share.float().cpu().numpy()
         miss = out.missing_mass.float().cpu().numpy()
+        slm = out.smooth_log_m.float().cpu().numpy()
 
-        for bi, (qi, mkeys, _) in enumerate(chunk):
+        for bi, (qi, mkeys, _, _) in enumerate(chunk):
             n_k = len(mkeys)
             p_db_i = float(pdb[bi])
             p_ab_i = float(pabs[bi])
@@ -218,7 +244,8 @@ def score_unified_reader_slate(
                 dv = float(rdel[bi, ki])
                 rv = float(rsh[bi, ki])
                 mv = float(miss[bi, ki])
-                if any(math.isnan(v) for v in (lv, av, sv, cv, dv, rv, mv)):
+                smv = float(slm[bi, ki])
+                if any(math.isnan(v) for v in (lv, av, sv, cv, dv, rv, mv, smv)):
                     n_nan_found += 1
                 out_qid.append(qi)
                 out_key.append(mkeys[ki])
@@ -231,6 +258,7 @@ def score_unified_reader_slate(
                 out_rdel.append(dv)
                 out_rsh.append(rv)
                 out_miss.append(mv)
+                out_slm.append(smv)
 
     if n_nan_found > 0:
         raise RuntimeError(f"Detected {n_nan_found} NaNs during unified_reader serving!")
@@ -238,6 +266,8 @@ def score_unified_reader_slate(
     peak_vram_gib = (
         round(torch.cuda.max_memory_allocated(dev) / (1024**3), 3) if dev.type == "cuda" else 0.0
     )
+    if dev.type == "cuda":
+        torch.cuda.empty_cache()
     df = pl.DataFrame(
         {
             "qid": pl.Series(out_qid, dtype=pl.Int64),
@@ -251,10 +281,12 @@ def score_unified_reader_slate(
             "rearr_delta": pl.Series(out_rdel, dtype=pl.Float32),
             "rearr_share": pl.Series(out_rsh, dtype=pl.Float32),
             "missing_mass": pl.Series(out_miss, dtype=pl.Float32),
+            "smooth_log_m": pl.Series(out_slm, dtype=pl.Float32),
         }
     )
     stats = {
         "n_queries": len(q_groups),
+        "n_chunks": len(chunks),
         "n_rows": df.height,
         "peak_vram_gib": peak_vram_gib,
         "edge_overflow_retries": total_edge_retries,

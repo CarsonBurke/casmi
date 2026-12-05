@@ -61,7 +61,9 @@ from casmi.v8_unify.common_key import (  # noqa: E402
 )
 from casmi.v8_unify.decision import (  # noqa: E402
     extract_query_acquisition_features,
+    load_bundle,
     make_family_folds,
+    score_bundle,
 )
 from casmi.v8_unify.replay import (  # noqa: E402
     SLOT_WEIGHTS_REL,
@@ -70,7 +72,6 @@ from casmi.v8_unify.replay import (  # noqa: E402
     issue_top25_from_scores,
     load_h1_panel,
     load_np500_panel,
-    load_swapguard_tables,
     load_w1_held_panel,
     paired_family_bootstrap,
     resolve_metric_keys,
@@ -84,6 +85,7 @@ from scripts.v11_unify.fit_eval_v11_unify import (  # noqa: E402
     SEV2_5M_V28_NAMES,
     _build_truth_mask,
     _load_np500_strata,
+    _v8_e0_plugins,
     _v11_plugins,
 )
 from scripts.v12_grand.eval_no_specuni_and_v8_gate import _detailed_w1_slices  # noqa: E402
@@ -103,18 +105,21 @@ from scripts.v12_grand.fit_select_v12_grand_final import (  # noqa: E402
 )
 from scripts.v12_unify.fit_eval_regime_trust import (  # noqa: E402
     ENGINES_4,
-    WEIGHTS_4,
     _attach_acq_features,
     _attach_fh_su_basin,
     _attach_fwd5_lce,
     _build_specuni_df_with_basin_std,
     _load_per_model_with_v29,
-    _load_swapguard_specuni_v12,
 )
 from scripts.v13_gate.fit_eval_v13_tc42_bundle import (  # noqa: E402
     GRID_STD,
     WEIGHTS_W10,
     _fit_ck_oof_and_full,
+)
+from scripts.v13_gate.fit_eval_v13_v8contract_cleanlib import FWD6B_DIR  # noqa: E402
+from scripts.v13_gate.fit_eval_v13_v8contract_r2 import (  # noqa: E402
+    _attach_extra_upgraded,
+    _v8_w1_plugins,
 )
 
 E2E_STEP_DIR = check_unsealed(DATA / "tmp/v12_grand_20261204/e2ev2_stepped")
@@ -153,6 +158,7 @@ def _score_panel_pack(
     *,
     device: torch.device,
     batch_queries: int,
+    max_instances_per_batch: int = 1024,
     rearrangement_branch: bool,
     override_domain_id: int | None = None,
     zero_ce: bool = False,
@@ -185,6 +191,7 @@ def _score_panel_pack(
         spectra,
         device=device,
         batch_queries=batch_queries,
+        max_instances_per_batch=max_instances_per_batch,
         max_scans=16,
         max_peaks_per_scan=128,
         max_bag_peaks=384,
@@ -215,6 +222,7 @@ def _score_swapguard_table(
     *,
     device: torch.device,
     batch_queries: int,
+    max_instances_per_batch: int = 1024,
     rearrangement_branch: bool,
     override_domain_id: int | None = None,
     zero_ce: bool = False,
@@ -247,6 +255,7 @@ def _score_swapguard_table(
         spectra,
         device=device,
         batch_queries=batch_queries,
+        max_instances_per_batch=max_instances_per_batch,
         max_scans=16,
         max_peaks_per_scan=128,
         max_bag_peaks=384,
@@ -404,8 +413,12 @@ def cmd_score(args: argparse.Namespace) -> None:
             for split, tdir, k64p in (("sg_right", sg_r_dir, sg_r_k64), ("sg_perm", sg_p_dir, sg_p_k64)):
                 key = f"{split}_{tag}"
                 p = out_dir / f"{key}.parquet"
+                if args.skip_existing and p.exists():
+                    stats[key] = {"skipped_existing": True}
+                    continue
                 stats[key] = _score_swapguard_table(
-                    model, tdir, k64p, p, device=device, batch_queries=args.batch_queries, rearrangement_branch=r_on
+                    model, tdir, k64p, p, device=device, batch_queries=args.batch_queries,
+                    max_instances_per_batch=args.max_instances, rearrangement_branch=r_on
                 )
                 print(f"[{key}] {json.dumps(stats[key])}", flush=True)
 
@@ -413,12 +426,16 @@ def cmd_score(args: argparse.Namespace) -> None:
         h1_runs = [(f"h1_{t}", r, None) for t, r in branch_list] + [("h1_xdom_qtof", primary_rearr, DOMAIN_INDEX["qtof"])]
         for tag, r_on, dom_ov in h1_runs:
             p = out_dir / f"{tag}.parquet"
+            if args.skip_existing and p.exists():
+                stats[tag] = {"skipped_existing": True}
+                continue
             stats[tag] = _score_panel_pack(
                 model,
                 pack_dir / "h1",
                 p,
                 device=device,
                 batch_queries=args.batch_queries,
+                max_instances_per_batch=args.max_instances,
                 rearrangement_branch=r_on,
                 override_domain_id=dom_ov,
                 km=km_cache,
@@ -433,12 +450,16 @@ def cmd_score(args: argparse.Namespace) -> None:
         ]
         for tag, r_on, dom_ov, zce in np_runs:
             p = out_dir / f"{tag}.parquet"
+            if args.skip_existing and p.exists():
+                stats[tag] = {"skipped_existing": True}
+                continue
             stats[tag] = _score_panel_pack(
                 model,
                 pack_dir / "np500",
                 p,
                 device=device,
                 batch_queries=args.batch_queries,
+                max_instances_per_batch=args.max_instances,
                 rearrangement_branch=r_on,
                 override_domain_id=dom_ov,
                 zero_ce=zce,
@@ -449,12 +470,16 @@ def cmd_score(args: argparse.Namespace) -> None:
         # 4. W1 K=96 (2,735q)
         for tag, r_on in [(f"w1_k96_{t}", r) for t, r in branch_list]:
             p = out_dir / f"{tag}.parquet"
+            if args.skip_existing and p.exists():
+                stats[tag] = {"skipped_existing": True}
+                continue
             stats[tag] = _score_panel_pack(
                 model,
                 pack_dir / "w1_k96",
                 p,
                 device=device,
                 batch_queries=args.batch_queries,
+                max_instances_per_batch=args.max_instances,
                 rearrangement_branch=r_on,
                 km=km_cache,
             )
@@ -478,6 +503,7 @@ def cmd_score(args: argparse.Namespace) -> None:
                         p,
                         device=device,
                         batch_queries=max(args.batch_queries, 4),
+                        max_instances_per_batch=args.max_instances,
                         rearrangement_branch=primary_rearr,
                         roster_parquet=rp,
                         km=km_cache,
@@ -1093,7 +1119,136 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         top_np_fus, km = issue_top25_from_scores(np_f, zb_np + mean_beta * zu_np, km, workers=workers)
         rr_np_fus, _, km = eval_issued_rr(top_np_fus, np_base.owners, km, workers=workers)
 
+        # 3b. Exact 5-fold W1 OOF fusion check against `v13_v8contract_cleanlib` (ZeroSU champion!)
+        print("[3b/4] Running v13_v8contract_cleanlib baseline & 5-fold W1 OOF fusion...", flush=True)
+        v13_cl_bnd = load_bundle(check_unsealed(_REPO_ROOT / "configs/v13_v8contract_cleanlib_bundle.json"))
+        w1_cl_p = load_w1_held_panel(DATA, include_archived_plugins=True, extra_plugins=_v8_w1_plugins())
+        h1_cl_p = load_h1_panel(DATA, include_archived_plugins=True, extra_plugins=_v8_e0_plugins("h1"))
+        np_cl_p = load_np500_panel(DATA, include_archived_plugins=True, extra_plugins=_v8_e0_plugins("np500"))
+        for _p in (w1_cl_p, h1_cl_p, np_cl_p):
+            drop_v8 = [c for c in ("w5_q", "fwd44_ll") if c in _p.slots.columns]
+            if drop_v8:
+                _p.slots = _p.slots.drop(drop_v8)
+        w1_cl_sl = _attach_extra_upgraded(
+            w1_cl_p.slots,
+            e2ev2_path=V11_CACHE / "e2ev2_w1_k96.parquet",
+            e2ev2_step_path=E2E_STEP_DIR / "e2ev2_step_w1_k96.parquet",
+            tcv3_path=V11_CACHE / "tcv3_w1_k96.parquet",
+            fwd5_path=V12_CACHE / "fwd5_lce_w1_k96.parquet",
+            fwd6_path=FWD6B_DIR / "fwd6_lce_w1_k96.parquet",
+            iso_path=ev_ep1_dir / "w1_isodiff.parquet",
+        )
+        h1_cl_sl = _attach_extra_upgraded(
+            h1_cl_p.slots,
+            e2ev2_path=V11_CACHE / "e2ev2_h1.parquet",
+            e2ev2_step_path=None,
+            tcv3_path=V11_CACHE / "tcv3_h1.parquet",
+            fwd5_path=V12_CACHE / "fwd5_lce_h1.parquet",
+            fwd6_path=FWD6B_DIR / "fwd6_lce_h1.parquet",
+            iso_path=ev_ep1_dir / "h1_isodiff.parquet",
+        )
+        np_cl_sl = _attach_extra_upgraded(
+            np_cl_p.slots,
+            e2ev2_path=V11_CACHE / "e2ev2_np500.parquet",
+            e2ev2_step_path=E2E_STEP_DIR / "e2ev2_step_np500.parquet",
+            tcv3_path=V11_CACHE / "tcv3_np500.parquet",
+            fwd5_path=V12_CACHE / "fwd5_lce_np500.parquet",
+            fwd6_path=FWD6B_DIR / "fwd6_lce_np500.parquet",
+            iso_path=ev_ep1_dir / "np500_isodiff.parquet",
+        )
+        w1_cl_sl, km = _resolve_df_metric_key(w1_cl_sl, km, workers=workers)
+        h1_cl_sl, km = _resolve_df_metric_key(h1_cl_sl, km, workers=workers)
+        np_cl_sl, km = _resolve_df_metric_key(np_cl_sl, km, workers=workers)
+        prim_w1_pq = score_dir / ("w1_k96_rearr_on.parquet" if has_rearr_on else "w1_k96_rearr_off.parquet")
+        prim_h1_pq = score_dir / ("h1_rearr_on.parquet" if has_rearr_on else "h1_rearr_off.parquet")
+        w1_cl_sl = _attach_ura_scores(w1_cl_sl, prim_w1_pq, prim_tag)
+        h1_cl_sl = _attach_ura_scores(h1_cl_sl, prim_h1_pq, prim_tag)
+        np_cl_sl = _attach_ura_scores(np_cl_sl, prim_np_pq, prim_tag)
+
+        sc_w1_cl, _ = score_bundle(w1_cl_sl, v13_cl_bnd, sf_w, arm="arm2")
+        sc_h1_cl, _ = score_bundle(h1_cl_sl, v13_cl_bnd, sf_w, arm="arm2")
+        sc_np_cl, _ = score_bundle(np_cl_sl, v13_cl_bnd, sf_w, arm="arm2")
+        top_w1_cl, km = issue_top25_from_scores(w1_cl_sl, sc_w1_cl, km, workers=workers)
+        top_h1_cl, km = issue_top25_from_scores(h1_cl_sl, sc_h1_cl, km, workers=workers)
+        top_np_cl, km = issue_top25_from_scores(np_cl_sl, sc_np_cl, km, workers=workers)
+        rr_w1_cl, _, km = eval_issued_rr(top_w1_cl, w1_cl_p.owners, km, workers=workers)
+        rr_h1_cl, _, km = eval_issued_rr(top_h1_cl, h1_cl_p.owners, km, workers=workers)
+        rr_np_cl, _, km = eval_issued_rr(top_np_cl, np_cl_p.owners, km, workers=workers)
+
+        w1_cl_f = _z_within_q(w1_cl_sl, prim_arb_col, "__z_ura")
+        h1_cl_f = _z_within_q(h1_cl_sl, prim_arb_col, "__z_ura")
+        np_cl_f = _z_within_q(np_cl_sl, prim_arb_col, "__z_ura")
+        zb_w1_cl = _std_q(w1_cl_f, sc_w1_cl)
+        zb_h1_cl = _std_q(h1_cl_f, sc_h1_cl)
+        zb_np_cl = _std_q(np_cl_f, sc_np_cl)
+        zu_w1_cl = w1_cl_f["__z_ura"].to_numpy().astype(np.float64)
+        zu_h1_cl = h1_cl_f["__z_ura"].to_numpy().astype(np.float64)
+        zu_np_cl = np_cl_f["__z_ura"].to_numpy().astype(np.float64)
+        cl_row_folds = np.array([q_to_fold[int(q)] for q in w1_cl_f["qid"].to_list()], dtype=np.int32)
+
+        oof_fused_cl = np.zeros_like(zb_w1_cl)
+        cl_fold_betas = []
+        for fold in range(5):
+            tr_m = cl_row_folds != fold
+            va_m = cl_row_folds == fold
+            tr_q_mask = w1_folds != fold
+            tr_df = w1_cl_f.filter(pl.Series(tr_m))
+            tr_owners = w1_cl_p.owners.filter(pl.Series(tr_q_mask))
+            best_b = 0.0
+            best_mrr = -1.0
+            for beta in beta_grid:
+                sc_tr = zb_w1_cl[tr_m] + beta * zu_w1_cl[tr_m]
+                top_tr, km = issue_top25_from_scores(tr_df, sc_tr, km, workers=workers)
+                rr_tr, _, km = eval_issued_rr(top_tr, tr_owners, km, workers=workers)
+                m = float(np.sum(w1_bw[tr_q_mask] * rr_tr))
+                if m > best_mrr:
+                    best_mrr = m
+                    best_b = beta
+            cl_fold_betas.append(best_b)
+            oof_fused_cl[va_m] = zb_w1_cl[va_m] + best_b * zu_w1_cl[va_m]
+
+        cl_mean_beta = float(np.mean(cl_fold_betas))
+        top_w1_cl_fus, km = issue_top25_from_scores(w1_cl_f, oof_fused_cl, km, workers=workers)
+        rr_w1_cl_fus, _, km = eval_issued_rr(top_w1_cl_fus, w1_cl_p.owners, km, workers=workers)
+        top_h1_cl_fus, km = issue_top25_from_scores(h1_cl_f, zb_h1_cl + cl_mean_beta * zu_h1_cl, km, workers=workers)
+        rr_h1_cl_fus, _, km = eval_issued_rr(top_h1_cl_fus, h1_cl_p.owners, km, workers=workers)
+        top_np_cl_fus, km = issue_top25_from_scores(np_cl_f, zb_np_cl + cl_mean_beta * zu_np_cl, km, workers=workers)
+        rr_np_cl_fus, _, km = eval_issued_rr(top_np_cl_fus, np_cl_p.owners, km, workers=workers)
+
         v13_comparison = {
+            "v13_v8contract_cleanlib_base": {
+                "w1": _detailed_w1_slices(rr_w1_cl, w1_cl_p.owners),
+                "w1_forensic": _forensic_slice_scores(rr_w1_cl, f_masks),
+                "h1_mrr25": round(float(rr_h1_cl.mean()), 5),
+                "np500_mrr25": round(float(rr_np_cl.mean()), 5),
+                "bmg": compute_bmg_scalar(
+                    w1_rr=rr_w1_cl,
+                    w1_owners=w1_cl_p.owners,
+                    h1_rr=rr_h1_cl,
+                    np500_rr=rr_np_cl,
+                    protocol_meta=proto,
+                    cfg=bcfg,
+                ),
+            },
+            "v13_v8contract_cleanlib_plus_ura_oof": {
+                "fold_betas": cl_fold_betas,
+                "mean_beta": round(cl_mean_beta, 4),
+                "w1": _detailed_w1_slices(rr_w1_cl_fus, w1_cl_p.owners),
+                "w1_forensic": _forensic_slice_scores(rr_w1_cl_fus, f_masks),
+                "h1_mrr25": round(float(rr_h1_cl_fus.mean()), 5),
+                "np500_mrr25": round(float(rr_np_cl_fus.mean()), 5),
+                "bmg": compute_bmg_scalar(
+                    w1_rr=rr_w1_cl_fus,
+                    w1_owners=w1_cl_p.owners,
+                    h1_rr=rr_h1_cl_fus,
+                    np500_rr=rr_np_cl_fus,
+                    protocol_meta=proto,
+                    cfg=bcfg,
+                ),
+                "w1_paired_delta_vs_v13_cleanlib": paired_family_bootstrap(rr_w1_cl_fus, rr_w1_cl, w1_fam),
+                "h1_delta_vs_v13_cleanlib": round(float((rr_h1_cl_fus - rr_h1_cl).mean()), 5),
+                "np500_delta_vs_v13_cleanlib": round(float((rr_np_cl_fus - rr_np_cl).mean()), 5),
+            },
             "v13_hyb_ep1_base": {
                 "w1": _detailed_w1_slices(rr_w1_hyb, w1_base.owners),
                 "w1_forensic": _forensic_slice_scores(rr_w1_hyb, f_masks),
@@ -1169,8 +1324,10 @@ def main() -> None:
     sp.add_argument("--pack-dir", type=Path, default=DATA / "tmp/specworld_unified_reader_20261204/eval_pack")
     sp.add_argument("--rosters-dir", type=Path, default=None)
     sp.add_argument("--rearr-off-only", action="store_true")
+    sp.add_argument("--skip-existing", action="store_true")
     sp.add_argument("--out", type=Path, required=True)
-    sp.add_argument("--batch-queries", type=int, default=2)
+    sp.add_argument("--batch-queries", type=int, default=4)
+    sp.add_argument("--max-instances", type=int, default=512)
     sp.set_defaults(func=cmd_score)
 
     ep = sub.add_parser("evaluate")
