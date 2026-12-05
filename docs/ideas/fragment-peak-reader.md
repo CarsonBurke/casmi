@@ -118,3 +118,33 @@ epochs, and every interval spanned zero.
 Failure locus: objective. The frozen-Forward listwise residual learns
 only a temperature, and the variance the ensemble removes is not
 learnable by a residual head on one Forward.
+
+
+### 2026-12-05: FragAttrScorer v1 on frozen and gently unfrozen Forward-v5/v6b
+
+The [FragAttrScorer v1 run](../experiments/2026-12-05_specworld_frag-attr-scorer-v1.md)
+built a strictly candidate-independent `ScanCEEncoder` + `FragAttrHead` + `AtomBondAttrHead`
+(exact `0.0` null-spectrum vanishing, `0.0 ULP` `q_ce` slate-addition invariance, `2.55-2.56 GiB`
+FP16 VRAM `<= 4.0 GiB` T4-safe) on top of `Forward-v5` + `Forward-v6b` cut-trees, trained on
+tautomer-canonical V4/H2-clean reciprocal isomers (`443,951` pairs), S3 blockers (`11,783` bags),
+and writer/edit siblings (`1,960` bags) in two arms (Arm 1 frozen, Arm 2 gently unfrozen `v5` at
+`0.05x` LR + `w_l2sp=1.5` + anchored `ll_q_v5` `L_gen`). Verdict: NO-GO for v1. Arm 1 / Arm 2
+scored `H1-k128` `0.17543 / 0.18649` (vs `SpecUni v29 NoRAG 0.29855`, `50/50` blend `+0.0008 /
++0.0053` n.s.), failed full SwapGuard (`perm 0.1082 / 0.1061 > 0.100`, `z_perm_true 0.0860 / 0.0956`,
+though Arm 2 `frag_attr` alone passed at `0.5152 / 0.0993 / med_rho 0.0912 / z -0.0024`), and landed
+at chance on exact symmetry-aware same-graph `regio_swap_diff_bond_auc` (`0.5001 / 0.4945`, `n=472`
+tight regioisomers `MCS >= 0.80`). Positively, Arm 2's anchored `L_gen` + L2-SP solved
+`contrastive-v1`'s `-2.0 nat` collapse (`gen_ll_v5 -3.401 -> -2.055`, `+1.35 nats`, lifting `v5`
+standalone `+0.00914` on `H1-k128` and `+0.01432` on SwapGuard right while cutting `v5`
+`z_perm_true` `2.5x`).
+
+Failure locus: implementation, inputs (`row-pooling` at `src/casmi/specworld/frag_attr_scorer.py:777-783` and
+`:1397-1430`) and CE estimation. Taking `cap_t.amax(-1)` over charged-item states, averaging across
+CE nodes, and collapsing to one scalar weight per fragment per formula row discards item/pathway-
+and CE-specific assignments before observed-ion, absence, and neutral-loss attribution, stranding
+same-graph bond localization at chance and making `frag_attr` slightly degrade `frag_phys`. In
+addition, candidate-independent peak-only `ScanCEEncoder` loses `~0.04` on `0%-CE` Orbitrap `H1` vs
+`Forward-v5` Anchored Latent-CE, and frozen `v6b` (`H1 0.129`, `SG right 0.569 / perm 0.117-0.121`)
+drags down both ranking and SwapGuard. Next attempt (`FragAttr v2`) should preserve exact cut-set +
+charged-item/transition + CE intact via `src/casmi/forward/path_ion.py` with legal-edit value
+supervision while carrying forward Arm 2's anchored unfreezing recipe and zero-prior invariants.
