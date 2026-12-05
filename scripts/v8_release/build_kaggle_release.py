@@ -44,6 +44,7 @@ from casmi.v8_unify.release_contract import (  # noqa: E402
     parse_per_qid_exclude_keys_file,
     resolve_pinned_c1_corpus_name,
     resolve_pinned_c1_corpus_spectra_meta_sha256,
+    resolve_pinned_c1_corpus_spectra_store_sha256,
     resolve_pinned_c1_corpus_structures_sha256,
     validate_c1_corpus_dir,
     validate_formula_index_dir,
@@ -338,6 +339,16 @@ def _verify_staged_v14_dependencies(
         if pinned_c1 is not None
         else None
     )
+    pinned_c1_store_sha = (
+        resolve_pinned_c1_corpus_spectra_store_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=bool(c1_gate_exact_eligible or ident.c1_gate_exact_eligible),
+            pinned_corpus_name=pinned_c1,
+            context="build_kaggle_release:c1_corpus",
+        )
+        if pinned_c1 is not None
+        else None
+    )
     if ident.c1_enabled and pinned_c1 is not None and not relpaths.get("c1_corpus_relpath"):
         missing.append(f"c1_corpus_relpath (pinned corpus {pinned_c1!r})")
     if ident.pass2_enabled:
@@ -376,7 +387,9 @@ def _verify_staged_v14_dependencies(
             c1_dir,
             expected_structures_sha256=pinned_c1_sha,
             expected_spectra_meta_sha256=pinned_c1_meta_sha,
+            expected_spectra_store_sha256=pinned_c1_store_sha,
             pinned_corpus_name=pinned_c1,
+            verify_payload_hashes=True,
             context="build_kaggle_release:c1_corpus",
         )
 
@@ -530,6 +543,16 @@ def stage_dataset(
         if pinned_c1_name is not None
         else None
     )
+    pinned_c1_store_sha = (
+        resolve_pinned_c1_corpus_spectra_store_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=bool(c1_gate_exact_eligible),
+            pinned_corpus_name=pinned_c1_name,
+            context="build_kaggle_release:c1_corpus",
+        )
+        if pinned_c1_name is not None
+        else None
+    )
     if is_v14_target:
         validate_v14_bundle_identity(
             bundle_raw=bundle_raw,
@@ -545,7 +568,9 @@ def stage_dataset(
             c1_corpus_dir,
             expected_structures_sha256=pinned_c1_sha,
             expected_spectra_meta_sha256=pinned_c1_meta_sha,
+            expected_spectra_store_sha256=pinned_c1_store_sha,
             pinned_corpus_name=pinned_c1_name,
+            verify_payload_hashes=True,
             context="build_kaggle_release:c1_corpus",
         )
     if specgen_donor_store is not None:
@@ -793,6 +818,7 @@ def stage_dataset(
         "c1_pinned_corpus": pinned_c1_name,
         "c1_pinned_corpus_structures_sha256": pinned_c1_sha,
         "c1_pinned_corpus_spectra_meta_sha256": pinned_c1_meta_sha,
+        "c1_pinned_corpus_spectra_store_sha256": pinned_c1_store_sha,
         "e2e_tta_mode": "fast_v1",
         "e2e_v2_tta_mode": "fast_v2_step_e3_nan" if e2e_v2_ckpt is not None else None,
         "e2e_max_candidates": int(e2e_max_candidates),

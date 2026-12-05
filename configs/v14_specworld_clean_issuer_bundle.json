@@ -112,6 +112,14 @@
   "c1_min_peaks": 2,
   "c1_pinned_corpus": "library_open_v2",
   "c1_pinned_corpus_spectra_meta_sha256": "8bec3d6eac5f5ec668704ca444650f800c0a04df7717e2a5ca5cbd04e887e8cd",
+  "c1_pinned_corpus_spectra_store_sha256": {
+   "adducts.txt": "154a3879e57401fd0c7229edbfcfa232cbde5903c299003a767072d74b0eadb6",
+   "ce.npy": "fbbcc183156de9f03ef7c6b202fc84006d0870fdd83fc302295f72a44c39dc9c",
+   "intensity.npy": "d260f8886d7f9838af565334f9009cb5ef3b927308133f436fd6043af581863c",
+   "meta.parquet": "8bec3d6eac5f5ec668704ca444650f800c0a04df7717e2a5ca5cbd04e887e8cd",
+   "mz.npy": "289bc5c26ec12472099fe3d63c8ab16aa5264eacda83849509705181011da9ee",
+   "peak_off.npy": "eacda6520db334559b8abb94f54619ef511baa994e1fefdfaa31c2f741324073"
+  },
   "c1_pinned_corpus_structures_sha256": "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc",
   "c1_rank1_min_phys_z": -1.0,
   "c1_rank1_thresh": 0.85,

@@ -840,6 +840,14 @@ def _sha256_file_hex(p: Path) -> str:
         return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
+def _spectra_store_sha256_map(corpus_dir: Path) -> dict[str, str]:
+    """Compute the authoritative 6-file `spectra_store/` SHA-256 map for a synthetic C1 corpus fixture."""
+    from casmi.v8_unify.release_contract import SPECTRUM_STORE_REQUIRED_FILES
+
+    ss = corpus_dir / "spectra_store"
+    return {fn: _sha256_file_hex(ss / fn) for fn in sorted(SPECTRUM_STORE_REQUIRED_FILES)}
+
+
 def _write_valid_c1_corpus(
     corpus_dir: Path,
     *,
@@ -943,6 +951,9 @@ def test_p1_1_single_manifest_drives_preflight_localize_and_stage_b(tmp_path: Pa
     )
     v14_b_obj["displacement_policy"]["c1_pinned_corpus_spectra_meta_sha256"] = _sha256_file_hex(
         v8_root / "c1_corpus/spectra_store/meta.parquet"
+    )
+    v14_b_obj["displacement_policy"]["c1_pinned_corpus_spectra_store_sha256"] = _spectra_store_sha256_map(
+        v8_root / "c1_corpus"
     )
     (v8_root / "model_bundle.json").write_text(json.dumps(v14_b_obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -1095,6 +1106,7 @@ def test_p1_2_release_builder_v14_complete_set_and_fail_closed_v13_receipt_rejec
     v14_synth_obj["displacement_policy"]["c1_pinned_corpus_spectra_meta_sha256"] = _sha256_file_hex(
         c1_corp / "spectra_store/meta.parquet"
     )
+    v14_synth_obj["displacement_policy"]["c1_pinned_corpus_spectra_store_sha256"] = _spectra_store_sha256_map(c1_corp)
     v14_bundle = tmp_path / "v14_synth_bundle.json"
     v14_bundle.write_text(json.dumps(v14_synth_obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -2078,6 +2090,9 @@ def _make_synthetic_v14_bundle_for_c1_corpus(tmp_path: Path, c1_structures: Path
     obj["displacement_policy"]["c1_pinned_corpus_spectra_meta_sha256"] = _sha256_file_hex(
         c1_structures.parent / "spectra_store/meta.parquet"
     )
+    obj["displacement_policy"]["c1_pinned_corpus_spectra_store_sha256"] = _spectra_store_sha256_map(
+        c1_structures.parent
+    )
     p = tmp_path / "v14_synthetic_bundle.json"
     p.write_text(json.dumps(obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return p
@@ -2351,6 +2366,9 @@ def test_r2_p1_2_shared_v14_identity_and_formula_head_dir_rejected_in_build_stub
             )
             b_obj["displacement_policy"]["c1_pinned_corpus_spectra_meta_sha256"] = _sha256_file_hex(
                 raw_v8 / "c1_corpus/spectra_store/meta.parquet"
+            )
+            b_obj["displacement_policy"]["c1_pinned_corpus_spectra_store_sha256"] = _spectra_store_sha256_map(
+                raw_v8 / "c1_corpus"
             )
         (raw_v8 / "model_bundle.json").write_text(json.dumps(b_obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -5094,3 +5112,588 @@ def test_r5_p1_3_last_ranked_decoy_invariance_anchor_and_rank1_displacement() ->
         _, p2_anc_e = anchor_pass2_pure_physics(slots_m0.head(0), p2_only)
         empty_p2_scores.append(float(p2_anc_e["p2_phys_score"][0]))
     assert empty_p2_scores[0] == empty_p2_scores[1] == empty_p2_scores[2]
+
+
+def test_r6_p0_1_manifest_verifiers_reject_forbidden_paths_before_stat_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R6-P0-1: Both `verify()` and `_stat_verify_manifest()` reject prohibited manifest members
+    (logical path, raw symlink target, resolved path, streamed members, and unlisted disk files)
+    fail-closed BEFORE `stat()`, `is_file()`, or `open()` ever touches the prohibited path."""
+    import builtins
+    import os
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    spec = importlib.util.spec_from_file_location("_test_r6_p0_1_launcher", launcher_p)
+    assert spec is not None and spec.loader is not None
+    l_mod = importlib.util.module_from_spec(spec)
+    sys.modules["_test_r6_p0_1_launcher"] = l_mod
+    spec.loader.exec_module(l_mod)
+
+    orig_path_open = Path.open
+    orig_builtin_open = builtins.open
+    orig_path_stat = Path.stat
+    orig_os_stat = os.stat
+    opened_paths: list[str] = []
+    statted_paths: list[str] = []
+
+    def _spy_path_open(self: Path, *args, **kwargs):
+        opened_paths.append(str(self))
+        return orig_path_open(self, *args, **kwargs)
+
+    def _spy_builtin_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            opened_paths.append(os.fspath(file))
+        return orig_builtin_open(file, *args, **kwargs)
+
+    def _spy_path_stat(self: Path, *args, **kwargs):
+        statted_paths.append(str(self))
+        return orig_path_stat(self, *args, **kwargs)
+
+    def _spy_os_stat(path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)):
+            statted_paths.append(os.fspath(path))
+        return orig_os_stat(path, *args, **kwargs)
+
+    def _set_tree_mode(root: Path, *, readonly: bool) -> None:
+        all_paths = [root, *sorted(root.rglob("*"))]
+        if readonly:
+            for p in reversed(all_paths):
+                if not p.is_symlink():
+                    p.chmod(0o555 if p.is_dir() else 0o444)
+        else:
+            for p in all_paths:
+                if not p.is_symlink():
+                    p.chmod(0o755 if p.is_dir() else 0o644)
+
+    # Build read-only fixtures for each prohibited category
+    prohibited_cases = [
+        ("h2_member", "splits/h2_frozen_20261127/leak.bin", "leak.bin", "forbidden"),
+        ("pcsid_member", "pc_sids.parquet", "pc_sids.parquet", "forbidden"),
+        ("nist_member", "nist23/private.bin", "private.bin", "forbidden"),
+    ]
+    fixtures: list[tuple[Path, str, str, str]] = []
+    try:
+        for tag, rel_name, token, pattern in prohibited_cases:
+            ro_root = tmp_path / f"ro_{tag}"
+            ro_root.mkdir(parents=True)
+            benign_p = ro_root / "ok.txt"
+            benign_p.write_bytes(b"ok")
+            bad_p = ro_root / rel_name
+            bad_p.parent.mkdir(parents=True, exist_ok=True)
+            bad_p.write_bytes(b"SECRET-PROHIBITED-PAYLOAD")
+            files_map = {
+                "ok.txt": {"bytes": 2, "sha256": _sha256_file_hex(benign_p)},
+                rel_name: {"bytes": bad_p.stat().st_size, "sha256": _sha256_file_hex(bad_p)},
+            }
+            (ro_root / "casmi-release.json").write_text(json.dumps({"files": files_map}), encoding="utf-8")
+            _set_tree_mode(ro_root, readonly=True)
+            fixtures.append((ro_root, rel_name, token, pattern))
+
+        # Symlink fixture: benign logical manifest member `good.bin` symlinking to prohibited `splits/h2_frozen_20261127/leak.bin`
+        sym_root = tmp_path / "ro_sym_prohibited"
+        sym_root.mkdir(parents=True)
+        outside_h2 = tmp_path / "outside/splits/h2_frozen_20261127/leak.bin"
+        outside_h2.parent.mkdir(parents=True, exist_ok=True)
+        outside_h2.write_bytes(b"OUTSIDE-H2-SECRET")
+        (sym_root / "good.bin").symlink_to(outside_h2)
+        sym_files = {"good.bin": {"bytes": 17, "sha256": _sha256_file_hex(outside_h2)}}
+        (sym_root / "casmi-release.json").write_text(json.dumps({"files": sym_files}), encoding="utf-8")
+        _set_tree_mode(sym_root, readonly=True)
+
+        # Unlisted prohibited file on disk fixture (not in casmi-release.json)
+        unlisted_root = tmp_path / "ro_unlisted_prohibited"
+        unlisted_root.mkdir(parents=True)
+        ok_p = unlisted_root / "ok.txt"
+        ok_p.write_bytes(b"ok")
+        unlisted_bad = unlisted_root / "splits/h2_frozen_20261127/unlisted_leak.bin"
+        unlisted_bad.parent.mkdir(parents=True, exist_ok=True)
+        unlisted_bad.write_bytes(b"UNLISTED-H2-SECRET")
+        (unlisted_root / "casmi-release.json").write_text(
+            json.dumps({"files": {"ok.txt": {"bytes": 2, "sha256": _sha256_file_hex(ok_p)}}}),
+            encoding="utf-8",
+        )
+        _set_tree_mode(unlisted_root, readonly=True)
+
+        monkeypatch.setattr(Path, "open", _spy_path_open)
+        monkeypatch.setattr(builtins, "open", _spy_builtin_open)
+        monkeypatch.setattr(Path, "stat", _spy_path_stat)
+        monkeypatch.setattr(os, "stat", _spy_os_stat)
+
+        # 1. Prohibited manifest members rejected BEFORE stat() or open() in BOTH verify() & _stat_verify_manifest()
+        for ro_root, rel_name, token, pattern in fixtures:
+            opened_paths.clear()
+            statted_paths.clear()
+            with pytest.raises(ValueError, match=pattern):
+                l_mod.verify(ro_root, "ro release")
+            assert not any(token in p for p in opened_paths), f"verify() opened {token}: {opened_paths}"
+            assert not any(token in p for p in statted_paths), f"verify() statted {token}: {statted_paths}"
+
+            # Even if marked `streamed`, verify() MUST still reject prohibited manifest member!
+            opened_paths.clear()
+            statted_paths.clear()
+            with pytest.raises(ValueError, match=pattern):
+                l_mod.verify(ro_root, "ro release", streamed=frozenset({rel_name}))
+            assert not any(token in p for p in opened_paths)
+            assert not any(token in p for p in statted_paths)
+
+            opened_paths.clear()
+            statted_paths.clear()
+            with pytest.raises(ValueError, match=pattern):
+                l_mod._stat_verify_manifest(ro_root, "ro release")
+            assert not any(token in p for p in opened_paths), f"_stat_verify_manifest opened {token}: {opened_paths}"
+            assert not any(token in p for p in statted_paths), f"_stat_verify_manifest statted {token}: {statted_paths}"
+
+        # 2. Benign logical manifest member symlinking to prohibited path rejected BEFORE stat()/open() on target!
+        for fn in (lambda r: l_mod.verify(r, "sym release"), lambda r: l_mod._stat_verify_manifest(r, "sym release")):
+            opened_paths.clear()
+            statted_paths.clear()
+            with pytest.raises(ValueError, match="forbidden"):
+                fn(sym_root)
+            assert not any("leak.bin" in p or "good.bin" in p for p in opened_paths)
+            assert not any("leak.bin" in p for p in statted_paths)
+
+        # 3. Unlisted prohibited file on disk inside release bundle rejected during walk BEFORE stat()/open()!
+        for fn in (
+            lambda r: l_mod.verify(r, "unlisted release"),
+            lambda r: l_mod._stat_verify_manifest(r, "unlisted release"),
+        ):
+            opened_paths.clear()
+            statted_paths.clear()
+            with pytest.raises(ValueError, match="forbidden"):
+                fn(unlisted_root)
+            assert not any("unlisted_leak.bin" in p for p in opened_paths)
+            assert not any("unlisted_leak.bin" in p for p in statted_paths)
+    finally:
+        for ro_root, *_ in fixtures:
+            if ro_root.exists():
+                _set_tree_mode(ro_root, readonly=False)
+        for extra_r in (tmp_path / "ro_sym_prohibited", tmp_path / "ro_unlisted_prohibited"):
+            if extra_r.exists():
+                _set_tree_mode(extra_r, readonly=False)
+
+
+def test_r6_p0_2_rerun_payload_transfer_rejects_escaping_symlink_and_forbidden_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R6-P0-2: Rerun payload transfer (`stage_rerun_payloads`, `_collect_confined_wheels`,
+    `localize_v8_assets`) validates EVERY source entry (logical, raw symlink target, resolved target)
+    against its attachment root AND forbidden-path policy BEFORE copying or symlinking anything."""
+    import builtins
+    import os
+    import shutil
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    spec = importlib.util.spec_from_file_location("_test_r6_p0_2_launcher", launcher_p)
+    assert spec is not None and spec.loader is not None
+    l_mod = importlib.util.module_from_spec(spec)
+    sys.modules["_test_r6_p0_2_launcher"] = l_mod
+    spec.loader.exec_module(l_mod)
+
+    outside_dir = tmp_path / "outside_secret"
+    outside_dir.mkdir(parents=True)
+    outside_secret = outside_dir / "secret.bin"
+    outside_secret.write_bytes(b"OUTSIDE-ESCAPE-SECRET")
+
+    def _make_clean_bundles(base: Path) -> tuple[Path, Path, Path, Path]:
+        assets = base / "assets"
+        overlay = base / "overlay"
+        writer = base / "writer"
+        tree = base / "tree"
+        (assets / "data/db").mkdir(parents=True)
+        (assets / "data/db/structures.parquet").write_bytes(b"db-ok")
+        (assets / "data/models").mkdir(parents=True)
+        (assets / "data/models/base.pt").write_bytes(b"base-model")
+        (assets / "wheels").mkdir(parents=True)
+        (assets / "wheels/ok-0.1-py3-none-any.whl").write_bytes(b"wheel-ok")
+
+        (overlay / "src/casmi").mkdir(parents=True)
+        (overlay / "src/casmi/__init__.py").write_text("# overlay\n", encoding="utf-8")
+        (overlay / "data/models").mkdir(parents=True)
+        (overlay / "data/models/own.pt").write_bytes(b"own-model")
+
+        (writer / "src/casmi").mkdir(parents=True)
+        (writer / "src/casmi/__init__.py").write_text("# writer\n", encoding="utf-8")
+        return assets, overlay, writer, tree
+
+    # 1. Clean fixture succeeds, copies src trees, and symlinks data (respecting overlay own_models)
+    c_assets, c_overlay, c_writer, c_tree = _make_clean_bundles(tmp_path / "clean")
+    src_wr = l_mod.stage_rerun_payloads(c_assets, c_overlay, c_writer, c_tree)
+    assert src_wr == c_tree / "src-writer"
+    assert (c_tree / "src/casmi/__init__.py").is_file()
+    assert (c_tree / "src-writer/casmi/__init__.py").is_file()
+    assert (c_tree / "data/db/structures.parquet").is_symlink()
+    assert (c_tree / "data/models/own.pt").is_symlink()
+    assert not (c_tree / "data/models/base.pt").exists()
+    assert len(l_mod._collect_confined_wheels(c_assets)) == 1
+
+    # Spy on copy2, symlink_to, os.symlink, and open to prove ZERO copies/symlinks/opens on bad fixtures!
+    copied: list[str] = []
+    linked: list[str] = []
+    opened: list[str] = []
+    orig_copy2 = shutil.copy2
+    orig_symlink_to = Path.symlink_to
+    orig_os_symlink = os.symlink
+    orig_path_open = Path.open
+    orig_builtin_open = builtins.open
+
+    def _spy_copy2(src, dst, *args, **kwargs):
+        copied.append(str(src))
+        return orig_copy2(src, dst, *args, **kwargs)
+
+    def _spy_symlink_to(self: Path, target, *args, **kwargs):
+        linked.append(f"{self}->{target}")
+        return orig_symlink_to(self, target, *args, **kwargs)
+
+    def _spy_os_symlink(src, dst, *args, **kwargs):
+        linked.append(f"{dst}->{src}")
+        return orig_os_symlink(src, dst, *args, **kwargs)
+
+    def _spy_path_open(self: Path, *args, **kwargs):
+        opened.append(str(self))
+        return orig_path_open(self, *args, **kwargs)
+
+    def _spy_builtin_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            opened.append(os.fspath(file))
+        return orig_builtin_open(file, *args, **kwargs)
+
+    # Prepare all attack scenarios BEFORE activating spies
+    attacks: list[tuple[str, tuple[Path, Path, Path, Path], str]] = []
+
+    # A. Escaping symlink inside overlay/src
+    a_assets, a_overlay, a_writer, a_tree = _make_clean_bundles(tmp_path / "atk_ov_src_sym")
+    (a_overlay / "src/casmi/escape.py").symlink_to(outside_secret)
+    attacks.append(("overlay/src escaping symlink", (a_assets, a_overlay, a_writer, a_tree), "escapes attachment root"))
+
+    # B. Forbidden-name file inside overlay/src
+    b_assets, b_overlay, b_writer, b_tree = _make_clean_bundles(tmp_path / "atk_ov_src_forb")
+    bad_b = b_overlay / "src/splits/h2_frozen_20261127/leak.py"
+    bad_b.parent.mkdir(parents=True, exist_ok=True)
+    bad_b.write_text("SECRET\n", encoding="utf-8")
+    attacks.append(("overlay/src forbidden file", (b_assets, b_overlay, b_writer, b_tree), "forbidden"))
+
+    # C. Escaping symlink inside assets/data (even inside models/ which own_models skips!)
+    c2_assets, c2_overlay, c2_writer, c2_tree = _make_clean_bundles(tmp_path / "atk_assets_data_sym")
+    (c2_assets / "data/models/escape.pt").symlink_to(outside_secret)
+    attacks.append(("assets/data escaping symlink", (c2_assets, c2_overlay, c2_writer, c2_tree), "escapes attachment root"))
+
+    # D. Forbidden-name file inside assets/data (`pc_sids.parquet`)
+    d_assets, d_overlay, d_writer, d_tree = _make_clean_bundles(tmp_path / "atk_assets_data_forb")
+    (d_assets / "data/pc_sids.parquet").write_bytes(b"FORBIDDEN-PCSID")
+    attacks.append(("assets/data forbidden file", (d_assets, d_overlay, d_writer, d_tree), "forbidden"))
+
+    # E. Escaping symlink inside overlay/data
+    e_assets, e_overlay, e_writer, e_tree = _make_clean_bundles(tmp_path / "atk_overlay_data_sym")
+    (e_overlay / "data/escape_link.bin").symlink_to(outside_secret)
+    attacks.append(("overlay/data escaping symlink", (e_assets, e_overlay, e_writer, e_tree), "escapes attachment root"))
+
+    # F. Forbidden-name file inside overlay/data (`nist23/leak.parquet`)
+    f_assets, f_overlay, f_writer, f_tree = _make_clean_bundles(tmp_path / "atk_overlay_data_forb")
+    (f_overlay / "data/nist23").mkdir(parents=True)
+    (f_overlay / "data/nist23/leak.parquet").write_bytes(b"FORBIDDEN-NIST")
+    attacks.append(("overlay/data forbidden file", (f_assets, f_overlay, f_writer, f_tree), "forbidden"))
+
+    # G. Escaping symlink inside writer/src
+    g_assets, g_overlay, g_writer, g_tree = _make_clean_bundles(tmp_path / "atk_writer_src_sym")
+    (g_writer / "src/casmi/escape.py").symlink_to(outside_secret)
+    attacks.append(("writer/src escaping symlink", (g_assets, g_overlay, g_writer, g_tree), "escapes attachment root"))
+
+    # H. Escaping symlink inside assets/wheels
+    w_assets, _, _, _ = _make_clean_bundles(tmp_path / "atk_wheels_sym")
+    (w_assets / "wheels/evil-0.1-py3-none-any.whl").symlink_to(outside_secret)
+
+    # I. Escaping symlink inside v8_root for `_safe_copy_tree` (used by `localize_v8_assets`)
+    v8_bad = tmp_path / "atk_v8_sym"
+    v8_bad.mkdir()
+    (v8_bad / "ok.txt").write_bytes(b"ok")
+    (v8_bad / "escape.bin").symlink_to(outside_secret)
+
+    monkeypatch.setattr(shutil, "copy2", _spy_copy2)
+    monkeypatch.setattr(Path, "symlink_to", _spy_symlink_to)
+    monkeypatch.setattr(os, "symlink", _spy_os_symlink)
+    monkeypatch.setattr(Path, "open", _spy_path_open)
+    monkeypatch.setattr(builtins, "open", _spy_builtin_open)
+
+    for label, (assets_p, overlay_p, writer_p, tree_p), pattern in attacks:
+        copied.clear()
+        linked.clear()
+        opened.clear()
+        with pytest.raises(ValueError, match=pattern):
+            l_mod.stage_rerun_payloads(assets_p, overlay_p, writer_p, tree_p)
+        assert copied == [], f"{label}: copied files despite rejection: {copied}"
+        assert linked == [], f"{label}: created symlinks despite rejection: {linked}"
+        assert not tree_p.exists(), f"{label}: created TREE output despite rejection"
+        assert not any("secret.bin" in p or "leak" in p or "pc_sids" in p for p in opened)
+
+    copied.clear()
+    linked.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod._collect_confined_wheels(w_assets)
+    assert copied == [] and linked == []
+
+    copied.clear()
+    linked.clear()
+    with pytest.raises(ValueError, match="escapes attachment root"):
+        l_mod._safe_copy_tree(v8_bad, tmp_path / "v8_dst", allow_root=v8_bad, context="localize_v8_assets:v8_root")
+    assert copied == [] and linked == [] and not (tmp_path / "v8_dst").exists()
+
+
+def test_r6_p1_full_six_file_spectra_store_sha256_pin_and_commit_stub_manifest_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R6-P1: Authoritative full 6-file `SpectrumStore` SHA-256 manifest pin enforced in
+    `validate_c1_corpus_dir(verify_payload_hashes=True)` across build, rerun, `run_v8_stage`, and
+    `serve_v8_on_v7fix` (catching equal-length peak block swaps inside `mz.npy`!), while commit-stub
+    preflight (`verify_payload_hashes=False` for >100 MiB `mz.npy`/`intensity.npy`) still hashes the 4
+    small files on disk AND enforces exact pinned SHA-256 + exact on-disk byte size in `casmi-release.json`."""
+    from unittest import mock
+
+    from casmi.v8_unify.release_contract import (
+        LIBRARY_OPEN_V2_SPECTRA_META_SHA256,
+        LIBRARY_OPEN_V2_SPECTRA_STORE_SHA256,
+        LIBRARY_OPEN_V2_STRUCTURES_SHA256,
+        SPECTRUM_STORE_REQUIRED_FILES,
+        validate_c1_corpus_dir,
+    )
+
+    # 1. Canonical config + release_contract + Top25DisplacementConfig pin ALL 6 files identically!
+    assert set(LIBRARY_OPEN_V2_SPECTRA_STORE_SHA256.keys()) == set(SPECTRUM_STORE_REQUIRED_FILES)
+    assert LIBRARY_OPEN_V2_SPECTRA_STORE_SHA256["meta.parquet"] == LIBRARY_OPEN_V2_SPECTRA_META_SHA256
+
+    real_v14_bundle = REPO_ROOT / "configs/v14_specworld_clean_issuer_bundle.json"
+    real_v14_raw = json.loads(real_v14_bundle.read_text(encoding="utf-8"))
+    assert real_v14_raw["displacement_policy"]["c1_pinned_corpus"] == "library_open_v2"
+    assert (
+        real_v14_raw["displacement_policy"]["c1_pinned_corpus_structures_sha256"]
+        == LIBRARY_OPEN_V2_STRUCTURES_SHA256
+    )
+    assert (
+        real_v14_raw["displacement_policy"]["c1_pinned_corpus_spectra_store_sha256"]
+        == LIBRARY_OPEN_V2_SPECTRA_STORE_SHA256
+    )
+    loaded_v14 = load_bundle(real_v14_bundle)
+    assert loaded_v14.displacement_policy is not None
+    assert loaded_v14.displacement_policy.c1_pinned_corpus_spectra_store_sha256 == LIBRARY_OPEN_V2_SPECTRA_STORE_SHA256
+
+    builder_p = REPO_ROOT / "scripts/v8_release/build_kaggle_release.py"
+    b_spec = importlib.util.spec_from_file_location("_test_r6_p1_builder", builder_p)
+    assert b_spec is not None and b_spec.loader is not None
+    b_mod = importlib.util.module_from_spec(b_spec)
+    sys.modules["_test_r6_p1_builder"] = b_mod
+    b_spec.loader.exec_module(b_mod)
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r6_p1_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r6_p1_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    stage_p = REPO_ROOT / "scripts/v8_release/run_v8_stage.py"
+    st_spec = importlib.util.spec_from_file_location("_test_r6_p1_stage", stage_p)
+    assert st_spec is not None and st_spec.loader is not None
+    stage_mod = importlib.util.module_from_spec(st_spec)
+    sys.modules["_test_r6_p1_stage"] = stage_mod
+    st_spec.loader.exec_module(stage_mod)
+
+    serve_p = REPO_ROOT / "scripts/v8_release/serve_v8_on_v7fix.py"
+    sv_spec = importlib.util.spec_from_file_location("_test_r6_p1_serve", serve_p)
+    assert sv_spec is not None and sv_spec.loader is not None
+    serve_mod = importlib.util.module_from_spec(sv_spec)
+    sys.modules["_test_r6_p1_serve"] = serve_mod
+    sv_spec.loader.exec_module(serve_mod)
+
+    fake_repo = _make_fake_builder_repo(tmp_path / "bld")
+    inputs = _make_complete_v14_builder_inputs(tmp_path / "bld")
+    c1_dir = inputs["c1_corpus_dir"]
+    struct_sha = _sha256_file_hex(c1_dir / "structures.parquet")
+    meta_sha = _sha256_file_hex(c1_dir / "spectra_store/meta.parquet")
+    store_sha = _spectra_store_sha256_map(c1_dir)
+    v14_bundle = _make_synthetic_v14_bundle_for_c1_corpus(tmp_path / "bld", c1_dir / "structures.parquet")
+    v14_raw = json.loads(v14_bundle.read_text(encoding="utf-8"))
+
+    staged_v8 = tmp_path / "stub/v8"
+    b_mod.stage_dataset(
+        repo_root=fake_repo,
+        bundle_json=v14_bundle,
+        bundle_name="v14_specworld_clean_issuer",
+        out_dir=staged_v8,
+        no_fwd40=True,
+        fwd5_latent_ce=True,
+        commit_stub=True,
+        **inputs,
+    )
+    env = _build_r4_stub_env(tmp_path / "stub", l_mod, monkeypatch, staged_v8=staged_v8)
+    cpu_cuda = {"probe": "nvidia-smi", "available": False, "device_count": 0, "devices": []}
+
+    # 2. Swap two equal-length peak blocks inside `mz.npy` while keeping IDENTICAL byte length, shape,
+    #    `peak_off.npy`, `structures.parquet`, AND `meta.parquet`!
+    mz_p = c1_dir / "spectra_store/mz.npy"
+    orig_mz_bytes = mz_p.read_bytes()
+    orig_mz_arr = np.load(mz_p)
+    assert orig_mz_arr.shape == (4,)
+    swapped_mz_arr = np.concatenate([orig_mz_arr[2:4], orig_mz_arr[0:2]])
+    np.save(mz_p, swapped_mz_arr)
+    assert mz_p.stat().st_size == len(orig_mz_bytes)
+    assert _sha256_file_hex(c1_dir / "structures.parquet") == struct_sha
+    assert _sha256_file_hex(c1_dir / "spectra_store/meta.parquet") == meta_sha
+    assert _sha256_file_hex(mz_p) != store_sha["mz.npy"]
+
+    # FAILS CLOSED across validate_c1_corpus_dir, build, run_v8_stage, serve_v8_on_v7fix, rerun, and commit-stub!
+    with pytest.raises(ValueError, match=r"spectra_store/mz\.npy SHA-256 mismatch"):
+        validate_c1_corpus_dir(
+            c1_dir,
+            expected_structures_sha256=struct_sha,
+            expected_spectra_meta_sha256=meta_sha,
+            expected_spectra_store_sha256=store_sha,
+            pinned_corpus_name="synthetic_c1_corpus",
+        )
+    with pytest.raises(ValueError, match=r"spectra_store/mz\.npy SHA-256 mismatch"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            out_dir=tmp_path / "out_swapped_mz",
+            no_fwd40=True,
+            fwd5_latent_ce=True,
+            commit_stub=True,
+            **inputs,
+        )
+    with pytest.raises(ValueError, match=r"spectra_store/mz\.npy SHA-256 mismatch"):
+        stage_mod.resolve_c1_corpus_dir(
+            c1_ckpt=inputs["c1_ckpt"],
+            c1_corpus_dir=c1_dir,
+            stage_a_corpus_dir=c1_dir,
+            c1_gate_exact_eligible=True,
+            bundle_raw=v14_raw,
+        )
+    with pytest.raises(ValueError, match=r"spectra_store/mz\.npy SHA-256 mismatch"):
+        serve_mod._resolve_effective_c1_corpus_dir(
+            c1_ckpt=inputs["c1_ckpt"],
+            c1_corpus_dir=c1_dir,
+            reference_root=c1_dir,
+            pinned_corpus_name="synthetic_c1_corpus",
+            expected_structures_sha256=struct_sha,
+            expected_spectra_meta_sha256=meta_sha,
+            expected_spectra_store_sha256=store_sha,
+        )
+
+    # Restore source mz.npy; now mutate staged mz.npy inside staged_v8 & regenerate casmi-release.json!
+    mz_p.write_bytes(orig_mz_bytes)
+    staged_mz_p = staged_v8 / "c1_corpus/spectra_store/mz.npy"
+    orig_staged_mz = staged_mz_p.read_bytes()
+    np.save(staged_mz_p, swapped_mz_arr)
+    env["mk_man"](staged_v8)  # type: ignore[operator]
+    with pytest.raises(ValueError, match=r"c1_corpus/spectra_store/mz\.npy.*!= pinned|spectra_store/mz\.npy SHA-256 mismatch"):
+        l_mod.validate_v14_release_bundle(
+            staged_v8, env["v8_header"], v7_root=env["v7_marker"].parent, context="rerun entry"  # type: ignore[arg-type,union-attr]
+        )
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        ValueError, match=r"c1_corpus/spectra_store/mz\.npy.*!= pinned|spectra_store/mz\.npy SHA-256 mismatch"
+    ):
+        l_mod.run_commit_stub_preflight(
+            raw_test=env["raw_test"],  # type: ignore[arg-type]
+            raw_sample=env["raw_sample"],  # type: ignore[arg-type]
+            raw_assets=env["raw_assets"],  # type: ignore[arg-type]
+            raw_overlay=env["raw_overlay"],  # type: ignore[arg-type]
+            raw_writer=env["raw_writer"],  # type: ignore[arg-type]
+            raw_v8=staged_v8,
+            v8_header=env["v8_header"],  # type: ignore[arg-type]
+            v7_marker=env["v7_marker"],  # type: ignore[arg-type]
+            runtime_marker=env["runtime_marker"],  # type: ignore[arg-type]
+            out_dir=tmp_path / "stub/work_swapped_mz",
+            stub_required=True,
+        )
+    staged_mz_p.write_bytes(orig_staged_mz)
+    env["mk_man"](staged_v8)  # type: ignore[operator]
+
+    # 3. Test commit-stub deferred large-payload path (`verify_payload_hashes=False` with threshold < mz.npy size):
+    #    - STILL hashes adducts.txt, meta.parquet, peak_off.npy, ce.npy on disk!
+    #    - Requires casmi-release.json with EXACT pinned SHA-256 + exact on-disk byte size for mz.npy & intensity.npy!
+    man_files = json.loads((staged_v8 / "casmi-release.json").read_text(encoding="utf-8"))["files"]
+    # Missing manifest fails closed when deferring >threshold files
+    with pytest.raises(ValueError, match="requires casmi-release.json manifest"):
+        validate_c1_corpus_dir(
+            staged_v8 / "c1_corpus",
+            expected_structures_sha256=struct_sha,
+            expected_spectra_store_sha256=store_sha,
+            pinned_corpus_name="synthetic_c1_corpus",
+            verify_payload_hashes=False,
+            large_payload_threshold_bytes=16,
+        )
+
+    # With exact manifest + exact sizes, passes AND skips full on-disk hash of mz.npy & intensity.npy (>16B)
+    # while STILL hashing adducts.txt, ce.npy, meta.parquet, peak_off.npy on disk!
+    hashed_files: list[str] = []
+    import casmi.v8_unify.release_contract as rc_mod
+
+    orig_hash_fn = rc_mod._sha256_file_hex
+
+    def _spy_hash(p: Path) -> str:
+        hashed_files.append(p.name)
+        return orig_hash_fn(p)
+
+    with mock.patch.object(rc_mod, "_sha256_file_hex", side_effect=_spy_hash):
+        validate_c1_corpus_dir(
+            staged_v8 / "c1_corpus",
+            expected_structures_sha256=struct_sha,
+            expected_spectra_store_sha256=store_sha,
+            pinned_corpus_name="synthetic_c1_corpus",
+            verify_payload_hashes=False,
+            release_manifest_files=man_files,
+            corpus_relpath_prefix="c1_corpus",
+            large_payload_threshold_bytes=16,
+        )
+    assert {"structures.parquet", "adducts.txt", "ce.npy", "meta.parquet", "peak_off.npy"}.issubset(set(hashed_files))
+    assert "mz.npy" not in hashed_files and "intensity.npy" not in hashed_files
+
+    # Manifest digest mismatch for intensity.npy fails closed under verify_payload_hashes=False!
+    bad_man_sha = json.loads(json.dumps(man_files))
+    bad_man_sha["c1_corpus/spectra_store/intensity.npy"]["sha256"] = "0" * 64
+    with pytest.raises(ValueError, match=r"spectra_store/intensity\.npy SHA-256 mismatch in casmi-release\.json"):
+        validate_c1_corpus_dir(
+            staged_v8 / "c1_corpus",
+            expected_structures_sha256=struct_sha,
+            expected_spectra_store_sha256=store_sha,
+            pinned_corpus_name="synthetic_c1_corpus",
+            verify_payload_hashes=False,
+            release_manifest_files=bad_man_sha,
+            corpus_relpath_prefix="c1_corpus",
+            large_payload_threshold_bytes=16,
+        )
+
+    # Manifest byte-size mismatch for mz.npy fails closed under verify_payload_hashes=False!
+    bad_man_bytes = json.loads(json.dumps(man_files))
+    bad_man_bytes["c1_corpus/spectra_store/mz.npy"]["bytes"] = int(
+        bad_man_bytes["c1_corpus/spectra_store/mz.npy"]["bytes"]
+    ) + 8
+    with pytest.raises(ValueError, match=r"c1_corpus/spectra_store/mz\.npy.*!= on-disk size"):
+        validate_c1_corpus_dir(
+            staged_v8 / "c1_corpus",
+            expected_structures_sha256=struct_sha,
+            expected_spectra_store_sha256=store_sha,
+            pinned_corpus_name="synthetic_c1_corpus",
+            verify_payload_hashes=False,
+            release_manifest_files=bad_man_bytes,
+            corpus_relpath_prefix="c1_corpus",
+            large_payload_threshold_bytes=16,
+        )
+
+    # Mutating small `ce.npy` on disk (even keeping manifest identical!) STILL fails closed under verify_payload_hashes=False!
+    staged_ce_p = staged_v8 / "c1_corpus/spectra_store/ce.npy"
+    orig_ce = staged_ce_p.read_bytes()
+    np.save(staged_ce_p, np.full((2, 6), 25.0, dtype=np.float32))
+    with pytest.raises(ValueError, match=r"spectra_store/ce\.npy SHA-256 mismatch"):
+        validate_c1_corpus_dir(
+            staged_v8 / "c1_corpus",
+            expected_structures_sha256=struct_sha,
+            expected_spectra_store_sha256=store_sha,
+            pinned_corpus_name="synthetic_c1_corpus",
+            verify_payload_hashes=False,
+            release_manifest_files=man_files,
+            corpus_relpath_prefix="c1_corpus",
+            large_payload_threshold_bytes=16,
+        )
+    staged_ce_p.write_bytes(orig_ce)
+
