@@ -376,10 +376,22 @@ def validate_v14_release_bundle(
             context=f"{context}:package-v7/{V7_FH_INDEX_DIR_RELPATH}",
         )
 
-    # Validate pinned C1 corpus directory when C1 gating pins a dedicated corpus (e.g. library_open_v2)
+    # Validate pinned C1 corpus directory + authoritative structures.parquet SHA-256 content pin
     pinned_c1 = contract.resolve_pinned_c1_corpus_name(
         bundle_raw,
         c1_gate_exact_eligible=bool(v8_header.get("c1_gate_exact_eligible", False) or ident.c1_gate_exact_eligible),
+    )
+    pinned_c1_sha = (
+        contract.resolve_pinned_c1_corpus_structures_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=bool(
+                v8_header.get("c1_gate_exact_eligible", False) or ident.c1_gate_exact_eligible
+            ),
+            pinned_corpus_name=pinned_c1,
+            context=f"{context}:c1_corpus_relpath",
+        )
+        if pinned_c1 is not None
+        else None
     )
     if ident.c1_enabled and pinned_c1 is not None:
         c1_corp_rel = v8_header.get("c1_corpus_relpath")
@@ -388,10 +400,24 @@ def validate_v14_release_bundle(
                 f"{context}: v14 C1 gating requires explicit c1_corpus_relpath for pinned corpus {pinned_c1!r}"
             )
         c1_dir = v8_root / str(c1_corp_rel)
-        if not (c1_dir / "spectra_store").is_dir() or not (c1_dir / "structures.parquet").is_file():
-            raise FileNotFoundError(
-                f"{context}: c1_corpus_relpath={c1_corp_rel!r} missing spectra_store or structures.parquet under {c1_dir}"
-            )
+        contract.validate_c1_corpus_dir(
+            c1_dir,
+            expected_structures_sha256=pinned_c1_sha,
+            pinned_corpus_name=pinned_c1,
+            context=f"{context}:c1_corpus_relpath",
+        )
+
+    # Validate exact runtime files of SpecGen v4 donor store & Modular NP donor bank when staged
+    if v8_header.get("specgen_donor_store_relpath"):
+        contract.validate_specgen_donor_store_dir(
+            v8_root / str(v8_header["specgen_donor_store_relpath"]),
+            context=f"{context}:specgen_donor_store_relpath",
+        )
+    if v8_header.get("modular_np_bank_relpath"):
+        contract.validate_modular_np_bank_dir(
+            v8_root / str(v8_header["modular_np_bank_relpath"]),
+            context=f"{context}:modular_np_bank_relpath",
+        )
 
     return ident, bundle_raw
 
@@ -632,6 +658,16 @@ def _verify_v8_artifact_entries(
                     missing_items.append(f"{role}/spectra_store (missing required C1 corpus dir)")
                 if not (p / "structures.parquet").is_file() or (p / "structures.parquet").stat().st_size <= 0:
                     missing_items.append(f"{role}/structures.parquet (missing required C1 corpus file)")
+            elif role == "specgen_donor_store_relpath":
+                try:
+                    contract.validate_specgen_donor_store_dir(p, context=f"{context}:{role}")
+                except FileNotFoundError as exc:
+                    missing_items.append(str(exc))
+            elif role == "modular_np_bank_relpath":
+                try:
+                    contract.validate_modular_np_bank_dir(p, context=f"{context}:{role}")
+                except FileNotFoundError as exc:
+                    missing_items.append(str(exc))
             elif role == "data_root_relpath":
                 for sub in contract.DATA_ROOT_REQUIRED_RELPATHS:
                     sp = p / sub
@@ -1822,6 +1858,23 @@ def validate_and_publish_stage_b(
         stage_rec.get("active_qids", rec_inner.get("active_qids")),
         label="active_qids",
     )
+    upstream_processed_qids = _parse_unique_qid_list(
+        stage_rec.get("upstream_processed_qids", rec_inner.get("upstream_processed_qids")),
+        label="upstream_processed_qids",
+    )
+    upstream_empty_qids = _parse_unique_qid_list(
+        stage_rec.get("upstream_empty_qids", rec_inner.get("upstream_empty_qids")),
+        label="upstream_empty_qids",
+    )
+    declared_dropped_qids = _parse_unique_qid_list(
+        stage_rec.get("dropped_qids", rec_inner.get("dropped_qids")),
+        label="dropped_qids",
+    )
+    if declared_dropped_qids:
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: dropped/unprocessed active queries recorded in receipt "
+            f"(count={len(declared_dropped_qids)}, qids={declared_dropped_qids[:10]})"
+        )
     processed_qids = _parse_unique_qid_list(
         stage_rec.get("processed_qids", rec_inner.get("processed_qids")),
         label="processed_qids",
@@ -1833,17 +1886,41 @@ def validate_and_publish_stage_b(
     slot_fill_qids = _parse_unique_qid_list(stage_rec.get("slot_fill_qids"), label="slot_fill_qids")
     declared_empty_raw = stage_rec.get("processed_empty_queries", rec_inner.get("processed_empty_queries"))
     declared_nonempty_raw = stage_rec.get("nonempty_issued_queries", rec_inner.get("nonempty_issued_queries"))
+    disp_raw_early = rec_inner.get("displacement_audit")
+    disp_up_processed = _parse_unique_qid_list(
+        disp_raw_early.get("upstream_processed_qids") if isinstance(disp_raw_early, dict) else None,
+        label="displacement_audit.upstream_processed_qids",
+    )
 
     if active_qids is not None:
         if len(active_qids) != active_q:
             raise RuntimeError(
                 f"FAIL-CLOSED Stage-B: len(active_qids)={len(active_qids)} != active_queries={active_q}"
             )
+        if upstream_processed_qids is None:
+            raise RuntimeError(
+                "FAIL-CLOSED Stage-B: receipt supplies active_qids but is missing required upstream_processed_qids "
+                "(recorded before issue_top25_from_scores padding)"
+            )
         if processed_qids is None:
             raise RuntimeError(
                 "FAIL-CLOSED Stage-B: receipt supplies active_qids but is missing required processed_qids"
             )
         active_set = set(active_qids)
+        upstream_set = set(upstream_processed_qids)
+        upstream_dropped = sorted(active_set - upstream_set)
+        if upstream_dropped:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: upstream-dropped active queries detected before padding "
+                f"(count={len(upstream_dropped)}, qids={upstream_dropped[:10]})"
+            )
+        if disp_up_processed is not None:
+            disp_dropped = sorted(active_set - set(disp_up_processed))
+            if disp_dropped:
+                raise RuntimeError(
+                    f"FAIL-CLOSED Stage-B: displacement_audit missed upstream active queries "
+                    f"(count={len(disp_dropped)}, qids={disp_dropped[:10]})"
+                )
         processed_set = set(processed_qids)
         dropped_qids = sorted(active_set - processed_set)
         if dropped_qids:
@@ -1851,12 +1928,18 @@ def validate_and_publish_stage_b(
                 f"FAIL-CLOSED Stage-B: dropped/unprocessed active queries detected "
                 f"(count={len(dropped_qids)}, qids={dropped_qids[:10]})"
             )
+        untracked_processed = sorted(processed_set - upstream_set)
+        if untracked_processed:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: processed_qids contains queries absent from upstream_processed_qids "
+                f"(count={len(untracked_processed)}, qids={untracked_processed[:10]})"
+            )
         if slot_fill_qids is not None:
             if slot_q is not None and len(slot_fill_qids) != int(slot_q):
                 raise RuntimeError(
                     f"FAIL-CLOSED Stage-B: len(slot_fill_qids)={len(slot_fill_qids)} != slot_fill_queries={slot_q}"
                 )
-            dropped_slot_qids = sorted(set(slot_fill_qids) - processed_set)
+            dropped_slot_qids = sorted(set(slot_fill_qids) - upstream_set)
             if dropped_slot_qids:
                 raise RuntimeError(
                     f"FAIL-CLOSED Stage-B: dropped/unprocessed Stage-A slot_fill queries detected "
@@ -1868,11 +1951,23 @@ def validate_and_publish_stage_b(
                     "FAIL-CLOSED Stage-B: processed_empty_queries > 0 requires explicit processed_empty_qids list"
                 )
             processed_empty_qids = []
-        invalid_empty_qids = sorted(set(processed_empty_qids) - processed_set)
+        invalid_empty_qids = sorted(set(processed_empty_qids) - upstream_set)
         if invalid_empty_qids:
             raise RuntimeError(
-                f"FAIL-CLOSED Stage-B: processed_empty_qids not in processed_qids: {invalid_empty_qids[:10]}"
+                f"FAIL-CLOSED Stage-B: processed_empty_qids contains queries not in upstream_processed_qids: "
+                f"{invalid_empty_qids[:10]}"
             )
+        if upstream_empty_qids is not None:
+            invalid_up_empty = sorted(set(upstream_empty_qids) - upstream_set)
+            if invalid_up_empty:
+                raise RuntimeError(
+                    f"FAIL-CLOSED Stage-B: upstream_empty_qids not in upstream_processed_qids: {invalid_up_empty[:10]}"
+                )
+            if set(processed_empty_qids) != set(upstream_empty_qids):
+                raise RuntimeError(
+                    f"FAIL-CLOSED Stage-B: processed_empty_qids={processed_empty_qids[:10]} != "
+                    f"upstream_empty_qids={upstream_empty_qids[:10]}"
+                )
         n_processed = len(processed_qids)
         n_processed_empty = len(processed_empty_qids)
         if declared_empty_raw is not None and int(declared_empty_raw) != n_processed_empty:
@@ -1893,9 +1988,18 @@ def validate_and_publish_stage_b(
                 f"FAIL-CLOSED Stage-B: incomplete Stage-B coverage processed_queries={n_processed} < slot_fill_queries={slot_q}"
             )
     else:
-        if processed_qids is not None or processed_empty_qids is not None:
+        if (
+            processed_qids is not None
+            or processed_empty_qids is not None
+            or upstream_processed_qids is not None
+            or upstream_empty_qids is not None
+        ):
             raise RuntimeError(
-                "FAIL-CLOSED Stage-B: processed_qids/processed_empty_qids require matching active_qids"
+                "FAIL-CLOSED Stage-B: processed_qids/upstream_processed_qids/empty_qids require matching active_qids"
+            )
+        if declared_empty_raw is not None and int(declared_empty_raw) > 0:
+            raise RuntimeError(
+                "FAIL-CLOSED Stage-B: processed_empty_queries > 0 requires explicit active_qids and upstream_processed_qids"
             )
         if issued_q <= 0:
             raise RuntimeError(f"FAIL-CLOSED Stage-B: expected issued queries > 0, got {issued_q!r}")

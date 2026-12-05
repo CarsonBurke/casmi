@@ -64,7 +64,11 @@ from casmi.v8_unify.pass2_clean import (  # noqa: E402
     merge_ce_posteriors,
     save_ce_posteriors,
 )
-from casmi.v8_unify.release_contract import resolve_pinned_c1_corpus_name  # noqa: E402
+from casmi.v8_unify.release_contract import (  # noqa: E402
+    resolve_pinned_c1_corpus_name,
+    resolve_pinned_c1_corpus_structures_sha256,
+    validate_c1_corpus_dir,
+)
 from casmi.v8_unify.replay import (  # noqa: E402
     KEYS,
     EnginePlugin,
@@ -289,10 +293,12 @@ def _resolve_effective_c1_corpus_dir(
     c1_corpus_dir: Path | None,
     reference_root: Path | None,
     pinned_corpus_name: str | None,
+    expected_structures_sha256: str | None = None,
 ) -> Path | None:
     """Resolve C1 corpus directory fail-closed when C1 gating pins a dedicated corpus (e.g. `library_open_v2`).
 
-    NEVER silently substitutes the Stage-A `reference_root` when a pinned C1 corpus is configured!
+    NEVER silently substitutes the Stage-A `reference_root` when a pinned C1 corpus is configured,
+    and verifies the exact pinned `structures.parquet` SHA-256 digest!
     """
     if c1_ckpt is None:
         return c1_corpus_dir
@@ -303,10 +309,12 @@ def _resolve_effective_c1_corpus_dir(
                 "refusing to silently substitute Stage-A reference_root"
             )
         p = check_unsealed(c1_corpus_dir)
-        if not (p / "spectra_store").is_dir() or not (p / "structures.parquet").is_file():
-            raise FileNotFoundError(
-                f"Pinned C1 corpus {pinned_corpus_name!r} missing spectra_store or structures.parquet in {p}"
-            )
+        validate_c1_corpus_dir(
+            p,
+            expected_structures_sha256=expected_structures_sha256,
+            pinned_corpus_name=pinned_corpus_name,
+            context="serve_v8_on_v7fix:c1_corpus_dir",
+        )
         return p
     return c1_corpus_dir or reference_root
 
@@ -376,6 +384,7 @@ def _run_live_engines(
     c1_gate_prob_thresh: float = 0.80,
     c1_min_peaks: int = 2,
     c1_pinned_corpus: str | None = None,
+    c1_pinned_corpus_structures_sha256: str | None = None,
     exclude_keys_global: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[list[EnginePlugin], dict]:
@@ -386,6 +395,7 @@ def _run_live_engines(
         c1_corpus_dir=c1_corpus_dir,
         reference_root=reference_root,
         pinned_corpus_name=eff_c1_pinned,
+        expected_structures_sha256=c1_pinned_corpus_structures_sha256,
     )
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
@@ -1348,17 +1358,29 @@ def run_v8_on_v7fix(
             if (policy is not None and policy.enabled and policy.c1_enabled)
             else c1_min_peaks
         )
+        bundle_dict_for_c1 = bundle.to_dict()
         eff_c1_pinned_corpus = resolve_pinned_c1_corpus_name(
-            bundle.to_dict(),
+            bundle_dict_for_c1,
             c1_gate_exact_eligible=eff_c1_gate,
         )
-        # Fail fast if C1 gating requires a pinned corpus and `--c1-corpus-dir` is omitted/missing!
+        eff_c1_pinned_sha = (
+            resolve_pinned_c1_corpus_structures_sha256(
+                bundle_dict_for_c1,
+                c1_gate_exact_eligible=eff_c1_gate,
+                pinned_corpus_name=eff_c1_pinned_corpus,
+                context="serve_v8_on_v7fix:c1_corpus_dir",
+            )
+            if eff_c1_pinned_corpus is not None
+            else None
+        )
+        # Fail fast if C1 gating requires a pinned corpus and `--c1-corpus-dir` is omitted/missing or wrong digest!
         if c1_ckpt is not None and not c1_scores_paths and not (out_dir / "live_scores/c1_matcher_scores.parquet").is_file():
             resolved_c1_root_top = _resolve_effective_c1_corpus_dir(
                 c1_ckpt=c1_ckpt,
                 c1_corpus_dir=c1_corpus_dir,
                 reference_root=reference_root,
                 pinned_corpus_name=eff_c1_pinned_corpus,
+                expected_structures_sha256=eff_c1_pinned_sha,
             )
         else:
             resolved_c1_root_top = c1_corpus_dir or reference_root
@@ -1408,6 +1430,7 @@ def run_v8_on_v7fix(
                 c1_gate_prob_thresh=eff_c1_gate_prob,
                 c1_min_peaks=eff_c1_min_peaks,
                 c1_pinned_corpus=eff_c1_pinned_corpus,
+                c1_pinned_corpus_structures_sha256=eff_c1_pinned_sha,
                 exclude_keys_global=exclude_keys_global,
                 per_qid_exclude_keys=per_qid_exclude_keys,
             )
@@ -1542,6 +1565,13 @@ def run_v8_on_v7fix(
         if eff_fwd6_ce is None and (out_dir / "live_scores/fwd6_ce_posteriors.npz").is_file():
             eff_fwd6_ce = load_ce_posteriors(out_dir / "live_scores/fwd6_ce_posteriors.npz")
 
+        # Track queries that genuinely entered & completed upstream Stage-B scoring BEFORE issuance padding!
+        scored_slot_qids = (
+            sorted(int(q) for q in slots["qid"].unique().to_list()) if not slots.is_empty() else []
+        )
+        upstream_entered_set: set[int] = set(scored_slot_qids)
+        slots_anc_for_policy: pl.DataFrame | None = None
+
         if policy is not None and policy.enabled:
             mod_u, sc1b_u, _, _ = bundle.arm1_within_formula.apply_to_slots(
                 slots, sf_weights, upgrade_hypotheses=True, member_only_within_formula=True
@@ -1561,9 +1591,11 @@ def run_v8_on_v7fix(
                 p2_raw = pl.read_parquet(check_unsealed(pass2_cands_parquet))
                 if qids_filter is not None and not p2_raw.is_empty():
                     p2_raw = p2_raw.with_columns(pl.col("qid").cast(pl.Int64)).filter(pl.col("qid").is_in(active_qids))
-                _, p2_for_policy = anchor_pass2_pure_physics(db_df_cur, p2_raw)
-                _, slots_anc_cur = anchor_pass2_pure_physics(db_df_cur, slots)
+                slots_anc_cur, p2_for_policy = anchor_pass2_pure_physics(slots, p2_raw)
+                slots_anc_for_policy = slots_anc_cur
                 phys_arr = slots_anc_cur["p2_phys_score"].to_numpy() if not slots_anc_cur.is_empty() else np.zeros(0, dtype=np.float64)
+                if not p2_for_policy.is_empty():
+                    upstream_entered_set.update(int(q) for q in p2_for_policy["qid"].unique().to_list())
                 pass2_telemetry = {"source": "precomputed_parquet", "rows": p2_for_policy.height}
             elif (
                 policy.pass2_enabled
@@ -1709,12 +1741,18 @@ def run_v8_on_v7fix(
 
                     slots_for_anc_m = slots
                     if su29_parts and not slots.is_empty():
-                        su_all = pl.concat(su29_parts, how="vertical_relaxed").unique(["qid", "ik14"], keep="first")
+                        su_cat = pl.concat(su29_parts, how="vertical_relaxed")
+                        su_join_keys = (
+                            ["qid", "ik14", "smiles"]
+                            if ("smiles" in su_cat.columns and "smiles" in slots.columns)
+                            else ["qid", "ik14"]
+                        )
+                        su_all = su_cat.unique(su_join_keys, keep="first")
                         drop_su = ["su29_norag"] if "su29_norag" in slots.columns else []
                         slots_for_anc_m = (
                             (slots.drop(drop_su) if drop_su else slots)
                             .with_columns(pl.col("qid").cast(pl.Int64))
-                            .join(su_all, on=["qid", "ik14"], how="left", maintain_order="left")
+                            .join(su_all, on=su_join_keys, how="left", maintain_order="left")
                         )
                     if p2_parts:
                         p2_merged = (
@@ -1722,6 +1760,7 @@ def run_v8_on_v7fix(
                             .sort(["qid", "metric_key"])
                         )
                         slots_anc_m, p2_for_policy = anchor_pass2_pure_physics(slots_for_anc_m, p2_merged)
+                        slots_anc_for_policy = slots_anc_m
                         phys_arr = slots_anc_m["p2_phys_score"].to_numpy() if not slots_anc_m.is_empty() else np.zeros(0, dtype=np.float64)
                     else:
                         p2_for_policy = pl.DataFrame()
@@ -1729,13 +1768,23 @@ def run_v8_on_v7fix(
                             c in slots_for_anc_m.columns for c in ("su29_norag", "fwd5_lce_bilat", "fwd6_lce_bilat", "fwd45_tta_ll")
                         ):
                             slots_anc_m, _ = anchor_pass2_pure_physics(slots_for_anc_m, slots_for_anc_m.head(0))
+                            slots_anc_for_policy = slots_anc_m
                             phys_arr = slots_anc_m["p2_phys_score"].to_numpy()
                         else:
                             phys_arr = np.full(slots.height, np.nan, dtype=np.float64)
+                    sh_processed_qids = sorted(
+                        {
+                            int(q)
+                            for st in shard_tels
+                            for q in (st.get("processed_qids") or [])
+                        }
+                    )
+                    upstream_entered_set.update(sh_processed_qids)
                     pass2_telemetry = {
                         "gate": global_gate_tel,
                         "sharded_devices": [d for d, _ in active_p2_pairs],
                         "shards": shard_tels,
+                        "processed_qids": sh_processed_qids,
                         "n_union_rows": p2_for_policy.height,
                         "wall_s": round(time.monotonic() - t_p2_sh, 2),
                     }
@@ -1757,6 +1806,7 @@ def run_v8_on_v7fix(
                         pl.col("qid").cast(pl.Int64), "spectra"
                     )
                     p2_qstore = _P2SpectrumStore(check_unsealed(query_store_dir))
+                    slots_anc_box: list[pl.DataFrame] = []
                     p2_for_policy, phys_arr, km_serve, pass2_telemetry = run_live_pass2_v14(
                         slots=slots,
                         base_scores=final_scores,
@@ -1776,13 +1826,18 @@ def run_v8_on_v7fix(
                         precomputed_gated_qids=global_gated_qids,
                         fwd5_ce_posteriors=eff_fwd5_ce or None,
                         fwd6_ce_posteriors=eff_fwd6_ce or None,
+                        slots_anc_out=slots_anc_box,
                     )
+                    if slots_anc_box:
+                        slots_anc_for_policy = slots_anc_box[0]
+                    upstream_entered_set.update(int(q) for q in (pass2_telemetry.get("processed_qids") or []))
                     pass2_telemetry["gate"] = global_gate_tel
                 if not p2_for_policy.is_empty():
                     p2_for_policy.write_parquet(out_dir / "pass2_scored.parquet")
                 print(f"  [LIVE pass2_v14] {pass2_telemetry}", flush=True)
             elif not db_df_cur.is_empty() and any(c in slots.columns for c in ("fwd5_lce_bilat", "fwd6_lce_bilat", "fwd45_tta_ll")):
                 _, slots_anc_cur = anchor_pass2_pure_physics(db_df_cur, slots)
+                slots_anc_for_policy = slots_anc_cur
                 phys_arr = slots_anc_cur["p2_phys_score"].to_numpy()
 
             slots_out, final_scores, km_serve, displacement_audit = apply_top25_displacement_policy(
@@ -1793,28 +1848,44 @@ def run_v8_on_v7fix(
                 c1_df=c1_df_for_policy,
                 pass2_cands=p2_for_policy,
                 phys_scores=phys_arr,
+                slot_phys_z=slots_anc_for_policy,
                 u_member_scores=u_mem_sc,
                 key_map=km_serve,
                 workers=workers,
                 active_qids=active_qids,
+                upstream_processed_qids=sorted(upstream_entered_set),
             )
             print(f"  [DISPLACEMENT POLICY] {displacement_audit}", flush=True)
 
         n_nonfinite = int((~np.isfinite(final_scores)).sum())
         if n_nonfinite > 0:
             raise RuntimeError(f"score_bundle produced {n_nonfinite} nonfinite (NaN/inf) scores")
+
+        # Record upstream processing outcomes STRICTLY BEFORE `issue_top25_from_scores` pads anything!
+        if displacement_audit is not None and "upstream_processed_qids" in displacement_audit:
+            upstream_processed_qids = sorted(int(q) for q in displacement_audit["upstream_processed_qids"])
+        else:
+            upstream_processed_qids = sorted(upstream_entered_set)
+        dropped_qids = sorted(set(active_qids) - set(upstream_processed_qids))
+
         issued, _ = issue_top25_from_scores(
-            slots_out, final_scores, km_serve, workers=workers, active_qids=active_qids
+            slots_out,
+            final_scores,
+            km_serve,
+            workers=workers,
+            active_qids=active_qids,
+            upstream_processed_qids=upstream_processed_qids,
         )
         decision_s = round(time.monotonic() - t_dec, 2)
 
-        processed_qids = sorted(int(q) for q in issued["qid"].to_list())
+        processed_qids = list(upstream_processed_qids)
         nonempty_qids = sorted(
-            int(q) for q, sm_l in issued.select("qid", "smiles").iter_rows() if sm_l and len(sm_l) > 0
+            int(q)
+            for q, sm_l in issued.select("qid", "smiles").iter_rows()
+            if int(q) in set(upstream_processed_qids) and sm_l and len(sm_l) > 0
         )
-        processed_empty_qids = sorted(
-            int(q) for q, sm_l in issued.select("qid", "smiles").iter_rows() if not sm_l or len(sm_l) == 0
-        )
+        upstream_empty_qids = sorted(set(upstream_processed_qids) - set(nonempty_qids))
+        processed_empty_qids = list(upstream_empty_qids)
 
         answers = slots_out.select("qid", "ik14", "smiles").with_columns(
             pl.Series("score", np.asarray(final_scores, dtype=np.float64))
@@ -1841,6 +1912,10 @@ def run_v8_on_v7fix(
         "arm": arm,
         "active_queries": len(active_qids),
         "active_qids": active_qids,
+        "upstream_processed_qids": upstream_processed_qids,
+        "upstream_empty_qids": upstream_empty_qids,
+        "dropped_queries": len(dropped_qids),
+        "dropped_qids": dropped_qids,
         "processed_queries": len(processed_qids),
         "processed_qids": processed_qids,
         "nonempty_issued_queries": len(nonempty_qids),

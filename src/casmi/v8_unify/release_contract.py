@@ -7,6 +7,8 @@ as well as from `build_kaggle_release.py`, `formula_recall.py`, `run_v8_stage.py
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -16,6 +18,10 @@ FORMULA_INDEX_FILE_PAIRS: tuple[tuple[str, str], ...] = (
     ("group_mass.npy", "group_formula.npy"),
     ("f_mass.npy", "f_formula.npy"),
 )
+
+# Exact source-tree staging allowlist for `src/casmi/`
+SOURCE_TREE_ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".py", ".pyi"})
+SOURCE_TREE_ALLOWED_FILENAMES: frozenset[str] = frozenset({"py.typed"})
 
 # Exact runtime files read by `ModularNPIndex.load_default(..., include_hydro_parts=False, v4_clean=True)`
 # from `--data-root` (`load_v4_embargo_keys`). Nothing outside this allowlist is ever staged or read.
@@ -39,6 +45,35 @@ DATA_ROOT_ALLOWLIST: frozenset[str] = frozenset(
 C1_CORPUS_REQUIRED_RELPATHS: tuple[str, ...] = (
     "structures.parquet",
     "spectra_store",
+)
+
+# Authoritative on-disk SHA-256 of `data/library_open_v2/structures.parquet`
+LIBRARY_OPEN_V2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
+C1_PINNED_CORPUS_STRUCTURES_SHA256_BY_NAME: dict[str, str] = {
+    "library_open_v2": LIBRARY_OPEN_V2_STRUCTURES_SHA256,
+}
+
+# Exact runtime inference files loaded by `casmi.writer.specgen_v4.SpecEmbedDonorStore.__init__` / `.donor_keys`
+SPECGEN_DONOR_STORE_REQUIRED_FILES: tuple[str, ...] = (
+    "meta.json",
+    "adduct_carrier.npy",
+    "donor_cc_mz.npy",
+    "donor_cc_off.npy",
+    "donor_cc_w.npy",
+    "donor_emb.npy",
+    "donor_formula.npy",
+    "donor_keys.parquet",
+    "donor_len.npy",
+    "donor_mass.npy",
+    "donor_tok.npy",
+    "donor_tok_off.npy",
+)
+
+# Exact runtime files loaded by `casmi.generate.donor_retriever.DonorEmbeddingBank.load`
+MODULAR_NP_BANK_REQUIRED_FILES: tuple[str, ...] = (
+    "keys.npy",
+    "masses.npy",
+    "embeddings_fp16.npy",
 )
 
 
@@ -127,11 +162,16 @@ def validate_formula_index_dir(path: str | Path, *, context: str = "formula_inde
       - `WriterPack` `FormulaIndex`: `("f_mass.npy", "f_formula.npy")`
     """
     p = Path(path)
+    assert_safe_staging_path(p, context=context)
     if not p.is_dir():
         raise FileNotFoundError(f"{context}: formula index directory does not exist: {p}")
     for mass_name, form_name in FORMULA_INDEX_FILE_PAIRS:
         mass_p = p / mass_name
         form_p = p / form_name
+        if mass_p.is_symlink() or mass_p.exists():
+            assert_safe_staging_path(mass_p, allow_root=p, context=f"{context}:{mass_name}")
+        if form_p.is_symlink() or form_p.exists():
+            assert_safe_staging_path(form_p, allow_root=p, context=f"{context}:{form_name}")
         if (
             mass_p.is_file()
             and form_p.is_file()
@@ -145,6 +185,65 @@ def validate_formula_index_dir(path: str | Path, *, context: str = "formula_inde
     )
 
 
+def validate_specgen_donor_store_dir(
+    path: str | Path,
+    *,
+    context: str = "specgen_donor_store",
+) -> None:
+    """Verify `path` contains every exact runtime file loaded by `SpecEmbedDonorStore.__init__` / `.donor_keys`."""
+    p = Path(path)
+    assert_safe_staging_path(p, context=context)
+    if not p.is_dir():
+        raise FileNotFoundError(f"{context}: SpecGen donor store directory does not exist: {p}")
+    missing: list[str] = []
+    for fname in SPECGEN_DONOR_STORE_REQUIRED_FILES:
+        fp = p / fname
+        if fp.is_symlink() or fp.exists():
+            assert_safe_staging_path(fp, allow_root=p, context=f"{context}:{fname}")
+        if not fp.is_file() or fp.stat().st_size <= 0:
+            missing.append(fname)
+    if missing:
+        raise FileNotFoundError(
+            f"{context}: SpecGen donor store {p} missing required runtime file(s): {missing}"
+        )
+    meta = json.loads((p / "meta.json").read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError(f"{context}: SpecGen donor store meta.json must be a JSON object in {p}")
+    missing_meta = [k for k in ("d_emb", "n_donors", "k_retrieve") if k not in meta]
+    if missing_meta:
+        raise ValueError(
+            f"{context}: SpecGen donor store meta.json missing required key(s) {missing_meta} in {p}"
+        )
+
+
+def validate_modular_np_bank_dir(
+    path: str | Path,
+    *,
+    context: str = "modular_np_bank",
+) -> None:
+    """Verify `path` contains every exact runtime file loaded by `DonorEmbeddingBank.load`."""
+    p = Path(path)
+    assert_safe_staging_path(p, context=context)
+    if not p.is_dir():
+        raise FileNotFoundError(f"{context}: Modular NP donor bank directory does not exist: {p}")
+    missing: list[str] = []
+    for fname in MODULAR_NP_BANK_REQUIRED_FILES:
+        fp = p / fname
+        if fp.is_symlink() or fp.exists():
+            assert_safe_staging_path(fp, allow_root=p, context=f"{context}:{fname}")
+        if not fp.is_file() or fp.stat().st_size <= 0:
+            missing.append(fname)
+    if missing:
+        raise FileNotFoundError(
+            f"{context}: Modular NP donor bank {p} missing required runtime file(s): {missing}"
+        )
+
+
+def _sha256_file_hex(path: Path) -> str:
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
 @dataclass(frozen=True)
 class V14BundleIdentity:
     """Typed verified identity & policy flags for a `v14-specworld-clean-issuer` release bundle."""
@@ -155,6 +254,7 @@ class V14BundleIdentity:
     c1_enabled: bool
     c1_gate_exact_eligible: bool
     c1_pinned_corpus: str | None
+    c1_pinned_corpus_structures_sha256: str | None
     pass2_enabled: bool
 
 
@@ -177,6 +277,88 @@ def resolve_pinned_c1_corpus_name(
     if c1_gate_exact_eligible or policy_gated:
         return "library_open_v2"
     return None
+
+
+def resolve_pinned_c1_corpus_structures_sha256(
+    bundle_raw: Mapping[str, object] | None,
+    *,
+    c1_gate_exact_eligible: bool = False,
+    pinned_corpus_name: str | None = None,
+    context: str = "c1_corpus",
+) -> str | None:
+    """Resolve and validate the mandatory `structures.parquet` SHA-256 content pin for a pinned C1 corpus.
+
+    For canonical `'library_open_v2'`, ALWAYS enforces `LIBRARY_OPEN_V2_STRUCTURES_SHA256` (rejecting
+    any bundle that attempts to substitute a different digest under `'library_open_v2'`).
+    For any other explicit `c1_pinned_corpus`, requires an explicit valid 64-hex
+    `c1_pinned_corpus_structures_sha256` in `displacement_policy`.
+    """
+    eff_name = (
+        pinned_corpus_name.strip()
+        if isinstance(pinned_corpus_name, str) and pinned_corpus_name.strip()
+        else resolve_pinned_c1_corpus_name(bundle_raw, c1_gate_exact_eligible=c1_gate_exact_eligible)
+    )
+    if eff_name is None:
+        return None
+    disp_obj = (bundle_raw or {}).get("displacement_policy")
+    disp = disp_obj if isinstance(disp_obj, Mapping) else {}
+    raw_sha = disp.get("c1_pinned_corpus_structures_sha256")
+    canonical = C1_PINNED_CORPUS_STRUCTURES_SHA256_BY_NAME.get(eff_name)
+    if raw_sha is not None and str(raw_sha).strip():
+        norm_sha = str(raw_sha).strip().lower()
+        if not is_hex64(norm_sha):
+            raise ValueError(
+                f"{context}: invalid c1_pinned_corpus_structures_sha256 {raw_sha!r} for pinned corpus {eff_name!r}"
+            )
+        if canonical is not None and norm_sha != canonical:
+            raise ValueError(
+                f"{context}: c1_pinned_corpus_structures_sha256={norm_sha[:12]} disagrees with canonical "
+                f"{eff_name!r} digest {canonical[:12]}"
+            )
+        return norm_sha
+    if canonical is not None:
+        return canonical
+    raise ValueError(
+        f"{context}: pinned C1 corpus {eff_name!r} requires explicit c1_pinned_corpus_structures_sha256 content pin"
+    )
+
+
+def validate_c1_corpus_dir(
+    path: str | Path,
+    *,
+    expected_structures_sha256: str | None = None,
+    pinned_corpus_name: str | None = None,
+    context: str = "c1_corpus",
+) -> str:
+    """Verify `path` has `spectra_store/` + non-empty `structures.parquet` matching the pinned SHA-256 digest."""
+    p = Path(path)
+    assert_safe_staging_path(p, context=context)
+    if not p.is_dir():
+        raise FileNotFoundError(f"{context}: C1 corpus directory does not exist: {p}")
+    spectra_dir = p / "spectra_store"
+    structs_p = p / "structures.parquet"
+    if spectra_dir.is_symlink() or spectra_dir.exists():
+        assert_safe_staging_path(spectra_dir, allow_root=p, context=f"{context}:spectra_store")
+    if structs_p.is_symlink() or structs_p.exists():
+        assert_safe_staging_path(structs_p, allow_root=p, context=f"{context}:structures.parquet")
+    if not spectra_dir.is_dir() or not structs_p.is_file() or structs_p.stat().st_size <= 0:
+        raise FileNotFoundError(
+            f"{context}: C1 corpus {p} missing spectra_store or structures.parquet"
+        )
+    exp_sha = expected_structures_sha256
+    if exp_sha is None and pinned_corpus_name is not None:
+        exp_sha = C1_PINNED_CORPUS_STRUCTURES_SHA256_BY_NAME.get(str(pinned_corpus_name).strip())
+    obs_sha = _sha256_file_hex(structs_p)
+    if exp_sha is not None:
+        norm_exp = str(exp_sha).strip().lower()
+        if not is_hex64(norm_exp):
+            raise ValueError(f"{context}: invalid expected C1 corpus structures.parquet SHA-256 {exp_sha!r}")
+        if obs_sha != norm_exp:
+            raise ValueError(
+                f"{context}: C1 corpus structures.parquet SHA-256 mismatch for pinned corpus "
+                f"{pinned_corpus_name!r} in {p} (got {obs_sha[:12]}, expected {norm_exp[:12]})"
+            )
+    return obs_sha
 
 
 def validate_v14_bundle_identity(
@@ -202,6 +384,16 @@ def validate_v14_bundle_identity(
     c1_gate = bool(disp.get("c1_gate_exact_eligible", False)) if c1_enabled else False
     pass2_enabled = bool(disp.get("pass2_enabled", False)) if disp_enabled else False
     c1_pinned = resolve_pinned_c1_corpus_name(bundle_raw, c1_gate_exact_eligible=c1_gate)
+    c1_pinned_sha = (
+        resolve_pinned_c1_corpus_structures_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=c1_gate,
+            pinned_corpus_name=c1_pinned,
+            context=context,
+        )
+        if c1_pinned is not None
+        else None
+    )
 
     if require_v14:
         if not version or not version.startswith("v14"):
@@ -244,6 +436,18 @@ def validate_v14_bundle_identity(
                     f"model_bundle.json sha256={eff_sha[:12]}"
                 )
             eff_sha = hdr_sha
+        hdr_c1_sha = v8_header.get("c1_pinned_corpus_structures_sha256")
+        if hdr_c1_sha is not None and str(hdr_c1_sha).strip():
+            norm_hdr_c1 = str(hdr_c1_sha).strip().lower()
+            if not is_hex64(norm_hdr_c1):
+                raise ValueError(
+                    f"{context}: casmi-v8-release.json invalid c1_pinned_corpus_structures_sha256 {hdr_c1_sha!r}"
+                )
+            if c1_pinned_sha is not None and norm_hdr_c1 != c1_pinned_sha:
+                raise ValueError(
+                    f"{context}: casmi-v8-release.json c1_pinned_corpus_structures_sha256={norm_hdr_c1[:12]} != "
+                    f"expected {c1_pinned_sha[:12]}"
+                )
 
     return V14BundleIdentity(
         bundle_version=version,
@@ -252,5 +456,6 @@ def validate_v14_bundle_identity(
         c1_enabled=c1_enabled,
         c1_gate_exact_eligible=c1_gate,
         c1_pinned_corpus=c1_pinned,
+        c1_pinned_corpus_structures_sha256=c1_pinned_sha,
         pass2_enabled=pass2_enabled,
     )
