@@ -624,11 +624,13 @@ def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.nda
                 return shape
         res["count"] = count_universe(PackedStore(out / "packed"), PackedSpectra.load(out / "spectra"),
                                       keys[missing], replace(cfg, count_hits=COUNT_HITS), part, log,
-                                      otrain.isotope_counter(torch.device("cuda"), adducts), fit)
+                                      otrain.isotope_counter(torch.device("cuda"), adducts), fit,
+                                      allow_wider_hits=True)
         new = np.load(part)
         edges[missing] = new["edges"]
         widest = max(widest, int(new["widest"]))
-    np.savez(out / "edges.npz", keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(COUNT_HITS))
+    eff_hits = max(int(COUNT_HITS), int(widest))
+    np.savez(out / "edges.npz", keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(eff_hits))
     if missing.any():
         part.unlink()
     # count.json is written last: a count it does not record is redone.

@@ -521,12 +521,63 @@ def test_fail_closed_stage_b_publication_on_real_rerun(
             {
                 "wall_s": 10.0,
                 "devices": "0,1",
-                "receipt": {"nan_scores": 0},
-                "submission": {"rows": 1, "duplicate_metric_keys": 0, "sha256": "0" * 64, "bytes": csv_len},
+                "slot_fill_queries": 1,
+                "receipt": {"nan_scores": 0, "queries": 1},
+                "submission": {
+                    "rows": 1,
+                    "const_cco_rows": 0,
+                    "duplicate_metric_keys": 0,
+                    "sha256": "0" * 64,
+                    "bytes": csv_len,
+                },
             }
         )
     )
     with pytest.raises(ValueError, match="digest mismatch"):
+        v13_kernel.validate_and_publish_stage_b(v8_work=v8_work, out=out_csv, ledger=ledger, rerun=True)
+    assert not out_csv.exists()
+
+    # 4b. Unaccounted CCO fallback row -> raises, out_csv NOT created
+    rec_p.write_text(
+        json.dumps(
+            {
+                "wall_s": 10.0,
+                "devices": "0,1",
+                "slot_fill_queries": 1,
+                "receipt": {"nan_scores": 0, "queries": 1},
+                "submission": {
+                    "rows": 1,
+                    "const_cco_rows": 1,
+                    "duplicate_metric_keys": 0,
+                    "sha256": csv_sha,
+                    "bytes": csv_len,
+                },
+            }
+        )
+    )
+    with pytest.raises(RuntimeError, match="const_cco_rows"):
+        v13_kernel.validate_and_publish_stage_b(v8_work=v8_work, out=out_csv, ledger=ledger, rerun=True)
+    assert not out_csv.exists()
+
+    # 4c. Incomplete Stage-B coverage (issued_queries < slot_fill_queries) -> raises
+    rec_p.write_text(
+        json.dumps(
+            {
+                "wall_s": 10.0,
+                "devices": "0,1",
+                "slot_fill_queries": 10,
+                "receipt": {"nan_scores": 0, "queries": 8},
+                "submission": {
+                    "rows": 10,
+                    "const_cco_rows": 2,
+                    "duplicate_metric_keys": 0,
+                    "sha256": csv_sha,
+                    "bytes": csv_len,
+                },
+            }
+        )
+    )
+    with pytest.raises(RuntimeError, match="incomplete Stage-B coverage"):
         v13_kernel.validate_and_publish_stage_b(v8_work=v8_work, out=out_csv, ledger=ledger, rerun=True)
     assert not out_csv.exists()
 
@@ -536,12 +587,21 @@ def test_fail_closed_stage_b_publication_on_real_rerun(
             {
                 "wall_s": 10.0,
                 "devices": "0,1",
-                "receipt": {"nan_scores": 0},
-                "submission": {"rows": 1, "duplicate_metric_keys": 0, "sha256": csv_sha, "bytes": csv_len},
+                "slot_fill_queries": 1,
+                "receipt": {"nan_scores": 0, "queries": 1},
+                "submission": {
+                    "rows": 1,
+                    "const_cco_rows": 0,
+                    "duplicate_metric_keys": 0,
+                    "sha256": csv_sha,
+                    "bytes": csv_len,
+                },
             }
         )
     )
-    rec = v13_kernel.validate_and_publish_stage_b(v8_work=v8_work, out=out_csv, ledger=ledger, rerun=True)
+    rec = v13_kernel.validate_and_publish_stage_b(
+        v8_work=v8_work, out=out_csv, ledger=ledger, rerun=True, expected_rows=1
+    )
     assert out_csv.is_file()
     assert out_csv.read_bytes() == csv_bytes
     assert rec["receipt"]["nan_scores"] == 0
@@ -575,8 +635,10 @@ def test_fail_closed_stage_b_nonzero_exit_never_publishes_fsi_fix(
         def wait(self, timeout=None):
             return 2
 
-    with mock.patch.object(subprocess, "Popen", return_value=_FailProc()):
-        with pytest.raises(subprocess.CalledProcessError) as exc_info:
+    with (
+        mock.patch.object(subprocess, "Popen", return_value=_FailProc()),
+        pytest.raises(subprocess.CalledProcessError) as exc_info,
+    ):
             v13_kernel.run_v8_release_stage(
                 writer=env["raw_writer"],
                 work=work_dir,
@@ -590,20 +652,67 @@ def test_fail_closed_stage_b_nonzero_exit_never_publishes_fsi_fix(
     assert not out_csv.exists(), "FAIL-CLOSED violated: submission.csv must NOT exist when Stage-B exits non-zero"
 
 
-def test_stub_deadline_sigalrm_raises_timeout(v13_kernel) -> None:
-    """_stub_deadline arms SIGALRM and raises TimeoutError cleanly when exceeded."""
+def test_stub_deadline_sigalrm_raises_non_oserror_timeout(tmp_path: Path, v13_kernel) -> None:
+    """_stub_deadline arms SIGALRM and raises CommitStubTimeout (NOT OSError), escaping discovery scandir catches."""
     import signal
+
+    assert not issubclass(v13_kernel.CommitStubTimeout, OSError)
+    assert not issubclass(v13_kernel.CommitStubTimeout, Exception)
 
     with mock.patch.object(signal, "alarm") as m_alarm:
         m_alarm.return_value = 0
         with v13_kernel._stub_deadline(60):
-            # Trigger the registered SIGALRM handler directly without sleeping 60s
             handler = signal.getsignal(signal.SIGALRM)
             assert callable(handler)
-            with pytest.raises(TimeoutError, match="60s quota-protection deadline"):
+            with pytest.raises(v13_kernel.CommitStubTimeout, match="60s quota-protection deadline"):
                 handler(signal.SIGALRM, None)
+
+            # Inject CommitStubTimeout inside os.scandir during discovery: MUST NOT be swallowed!
+            def _alarm_scandir(_path):
+                handler(signal.SIGALRM, None)
+
+            v13_kernel._FIND_CACHE.clear()
+            with (
+                mock.patch.object(v13_kernel.os, "scandir", side_effect=_alarm_scandir),
+                pytest.raises(v13_kernel.CommitStubTimeout),
+            ):
+                    v13_kernel._scan_input_markers(tmp_path)
         assert m_alarm.call_args_list[0].args == (60,)
         assert m_alarm.call_args_list[-1].args == (0,)
+
+
+def test_count_universe_allows_wider_hits_past_32(tmp_path: Path) -> None:
+    """ktrain.count_universe(allow_wider_hits=True) accepts window width > 32 and records exact widest & hits."""
+    import numpy as np
+
+    from casmi.e2s import ktrain
+
+    cfg = ktrain.KConfig(count_hits=32)
+    out = tmp_path / "edges.npz"
+    keys = np.asarray([1, 2], dtype=np.int64)
+    fake_edges = np.asarray([33, 5], dtype=np.int64)
+    fake_costs = mock.MagicMock()
+    fake_costs.inst = np.zeros((2, len(ktrain.INST_COSTS)), dtype=np.int64)
+
+    with (
+        mock.patch.object(ktrain.Costs, "of", return_value=fake_costs),
+        mock.patch.object(ktrain.RaggedShape, "fit", return_value=mock.MagicMock()),
+        mock.patch.object(ktrain, "pack_instances", return_value=np.asarray([2], dtype=np.int64)),
+        mock.patch.object(ktrain, "CountShape", return_value=mock.MagicMock()),
+        mock.patch.object(ktrain, "CountCollator", return_value=mock.MagicMock()),
+        mock.patch.object(ktrain, "CountBatches", return_value=mock.MagicMock()),
+        mock.patch.object(ktrain, "count_pass", return_value=(fake_edges, 33)),
+    ):
+        with pytest.raises(AssertionError, match="window of 33 rows"):
+            ktrain.count_universe(mock.MagicMock(), mock.MagicMock(), keys, cfg, out, lambda *_: None)
+
+        res = ktrain.count_universe(
+            mock.MagicMock(), mock.MagicMock(), keys, cfg, out, lambda *_: None, allow_wider_hits=True
+        )
+    assert res["widest"] == 33
+    saved = np.load(out)
+    assert int(saved["widest"]) == 33
+    assert int(saved["hits"]) == 33
 
 
 def test_build_kaggle_release_commit_stub_and_transitive_import_guard(

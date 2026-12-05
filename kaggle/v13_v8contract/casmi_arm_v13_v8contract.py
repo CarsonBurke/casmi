@@ -29,6 +29,7 @@ import csv
 import glob
 import hashlib
 import json
+import math
 import os
 import shutil
 import signal
@@ -270,6 +271,10 @@ def _parse_commit_stub_required_flag() -> bool:
     )
 
 
+class CommitStubTimeout(BaseException):
+    """Dedicated non-OSError/non-Exception alarm so discovery `except OSError:` can never swallow SIGALRM."""
+
+
 @contextlib.contextmanager
 def _stub_deadline(seconds: int = COMMIT_STUB_DEADLINE_S):
     """Enforce a hard SIGALRM wall-clock bound (default 60s) on stub discovery & preflight."""
@@ -283,7 +288,7 @@ def _stub_deadline(seconds: int = COMMIT_STUB_DEADLINE_S):
         return
 
     def _on_timeout(_signum, _frame):
-        raise TimeoutError(f"commit_stub exceeded hard {seconds}s quota-protection deadline")
+        raise CommitStubTimeout(f"commit_stub exceeded hard {seconds}s quota-protection deadline")
 
     prev_handler = signal.signal(signal.SIGALRM, _on_timeout)
     prev_alarm = signal.alarm(int(seconds))
@@ -1359,13 +1364,17 @@ def validate_and_publish_stage_b(
     out: Path,
     ledger: Path,
     rerun: bool,
+    expected_rows: int | None = None,
 ) -> dict:
     """FAIL-CLOSED Stage-B receipt validation + atomic publication.
 
     Requires:
       1. `v8_stage_receipt.json` exists and parses cleanly;
       2. `receipt.nan_scores == 0` and `submission.duplicate_metric_keys == 0`;
-      3. `out/submission.csv` exists and matches exact SHA-256 & byte size in `v8_stage_receipt.json`.
+      3. Per-query Stage-B coverage: `receipt.queries >= slot_fill_queries > 0`, exact row count
+         when `expected_rows` is supplied, and `const_cco_rows <= max(0, rows - receipt.queries)`
+         (plus explicit accounting: no more than 5% or unreadable-only `CCO` fallback rows);
+      4. `out/submission.csv` exists and matches exact SHA-256 & byte size in `v8_stage_receipt.json`.
     Raises on ANY defect without publishing `out`.
     """
     stage_rec_p = v8_work / "v8_stage_receipt.json"
@@ -1380,14 +1389,50 @@ def validate_and_publish_stage_b(
     dup_mk = sub_info.get("duplicate_metric_keys")
     if dup_mk != 0:
         raise RuntimeError(f"FAIL-CLOSED Stage-B: expected duplicate_metric_keys == 0, got {dup_mk!r}")
-    if int(sub_info.get("rows", 0)) <= 0:
+    sub_rows = int(sub_info.get("rows", 0))
+    if sub_rows <= 0:
         raise RuntimeError(f"FAIL-CLOSED Stage-B: invalid submission row count {sub_info.get('rows')!r}")
+    if expected_rows is not None and sub_rows != int(expected_rows):
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: submission rows={sub_rows} != expected sample rows={expected_rows}"
+        )
+    issued_q = int(rec_inner.get("queries", -1))
+    slot_q = stage_rec.get("slot_fill_queries")
+    if issued_q <= 0:
+        raise RuntimeError(f"FAIL-CLOSED Stage-B: expected issued queries > 0, got {issued_q!r}")
+    if slot_q is not None and issued_q < int(slot_q):
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: incomplete Stage-B coverage issued_queries={issued_q} < slot_fill_queries={slot_q}"
+        )
+    unaccounted_missing = max(0, sub_rows - issued_q)
+    const_cco = sub_info.get("const_cco_rows")
+    if const_cco is None:
+        raise RuntimeError("FAIL-CLOSED Stage-B: receipt missing required submission.const_cco_rows accounting")
+    if int(const_cco) > unaccounted_missing:
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: const_cco_rows={const_cco} exceeds unissued/unreadable rows={unaccounted_missing} "
+            f"(sub_rows={sub_rows}, issued_queries={issued_q})"
+        )
+    max_unreadable = max(5, int(math.ceil(0.05 * sub_rows)))
+    if unaccounted_missing > max_unreadable:
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-B: too many unissued queries ({unaccounted_missing} > {max_unreadable}; "
+            f"sub_rows={sub_rows}, issued_queries={issued_q})"
+        )
     sub_sha = str(sub_info.get("sha256", ""))
     sub_bytes = int(sub_info.get("bytes", -1))
 
     candidate_csv = v8_work / "out/submission.csv"
     atomic_publish(candidate_csv, out, sub_sha, sub_bytes)
-    note(ledger, "reached", "v13_v8contract", wall_s=stage_rec.get("wall_s"), devices=stage_rec.get("devices"))
+    note(
+        ledger,
+        "reached",
+        "v13_v8contract",
+        wall_s=stage_rec.get("wall_s"),
+        devices=stage_rec.get("devices"),
+        issued_queries=issued_q,
+        const_cco_rows=int(const_cco),
+    )
     if not rerun:
         shutil.copy2(stage_rec_p, WORK / "v8_stage_receipt.json")
     stamp(f"v13-v8contract published (FAIL-CLOSED verified): wall={stage_rec.get('wall_s')}s sub={json.dumps(sub_info)}")
@@ -1479,7 +1524,13 @@ def run_v8_release_stage(
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd)
 
-    return validate_and_publish_stage_b(v8_work=v8_work, out=out, ledger=ledger, rerun=rerun)
+    return validate_and_publish_stage_b(
+        v8_work=v8_work,
+        out=out,
+        ledger=ledger,
+        rerun=rerun,
+        expected_rows=len(_read_csv_header_and_ids(sample)[1]),
+    )
 
 
 def main() -> None:

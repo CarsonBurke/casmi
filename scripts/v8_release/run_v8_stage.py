@@ -212,7 +212,10 @@ def verify_submission_csv(sub_path: Path, sample_path: Path, *, workers: int = 4
     mk_df = metric_keys(sorted(uniq_smiles), workers=compile_cache.pool_size(workers))
     mk_map = dict(mk_df.select("smiles", "key").iter_rows())
     total_dups = 0
+    const_cco_rows = 0
     for mid, parts in parsed_rows:
+        if parts == ["CCO"]:
+            const_cco_rows += 1
         mkeys = [mk_map.get(p) for p in parts]
         if any(mk is None for mk in mkeys):
             raise ValueError(f"Unparseable SMILES in submission for molecule_id={mid}")
@@ -224,6 +227,7 @@ def verify_submission_csv(sub_path: Path, sample_path: Path, *, workers: int = 4
         "rows": len(got_ids),
         "min_answers": min_k,
         "max_answers": max_k,
+        "const_cco_rows": const_cco_rows,
         "duplicate_metric_keys": total_dups,
         "sha256": hashlib.sha256(sub_path.read_bytes()).hexdigest(),
         "bytes": sub_path.stat().st_size,
@@ -417,10 +421,12 @@ def main() -> None:
         raise RuntimeError(f"v8-release produced nan_scores={rec.get('nan_scores')}")
     sub_p = out_dir / "submission.csv"
     sub_check = verify_submission_csv(sub_p, args.sample, workers=args.workers)
+    slot_fill_queries = int(pl.scan_parquet(slots_path).select(pl.col("qid").n_unique()).collect().item())
     stage_summary = {
         "format": "casmi-v8-stage-v1",
         "wall_s": round(time.monotonic() - t0, 2),
         "devices": devices_arg or "0",
+        "slot_fill_queries": slot_fill_queries,
         "pack": pack_rep,
         "submission": sub_check,
         "receipt": rec,

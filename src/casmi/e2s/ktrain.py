@@ -1499,9 +1499,10 @@ def count_pass(shape, loader, n_keys: int, log, name: str, rows_of=None, counter
 
 
 def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray, cfg: KConfig, out: Path, log,
-                   rows=None, fit=None, counter_of=None) -> dict:
+                   rows=None, fit=None, counter_of=None, *, allow_wider_hits: bool = False) -> dict:
     """Every (row, spectrum) of `keys` (unique, sorted): its edges (`count_pass`; a measurement made once and stored,
-    as `casmi.e2s.kpack` counts); raises if a window is wider than `count_hits`, the window cap a step matches with.
+    as `casmi.e2s.kpack` counts); raises if a window is wider than `count_hits`, the window cap a step matches with
+    (unless `allow_wider_hits=True`, in which case exact `widest` is recorded and `hits = max(count_hits, widest)`).
     `rows`: `count_edges`' (the kinetics head's isotope sub-rows). `fit`: the shape to count in, a function of the
     instances' costs (`kpack.Costs`; default `RaggedShape.fit` at `count_pairs`, quantile 1: the batches' own), as
     `casmi.omni.shapes.fit_count` gives one shape for many counts; the edges are the same in any shape that holds
@@ -1517,8 +1518,10 @@ def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray,
     loader = CountBatches(i_mol, i_spec, ends, CountCollator(store, spectra, shape), cfg.workers, torch.device("cuda"))
     edges, widest = count_pass(shape, loader, len(keys), log, out.name, None if rows is None else lambda v: rows,
                                None if counter_of is None else counter_of(shape))
-    assert widest <= cfg.count_hits, f"a window of {widest} rows: count with more hits"
-    np.savez(out, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(cfg.count_hits))
+    if not allow_wider_hits:
+        assert widest <= cfg.count_hits, f"a window of {widest} rows: count with more hits"
+    eff_hits = max(int(cfg.count_hits), int(widest))
+    np.savez(out, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(eff_hits))
     pairs = int(costs.inst[:, INST_COSTS.index("pairs")].sum())
     return {"instances": len(keys), "pairs": pairs, "batches": len(ends), "widest": widest, "seconds": time.monotonic() - t0,
             "edges": {"mean": float(edges.mean()), "p99": float(np.percentile(edges, 99)), "max": int(edges.max())}}
