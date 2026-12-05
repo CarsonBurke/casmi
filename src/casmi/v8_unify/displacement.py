@@ -650,19 +650,19 @@ def _interleave_pass2_with_base(
         n_p2_actual = min(len(p_rem), _max_pass2_interleave_capacity(rem_cap, len(b_rem), two_to_one=two_to_one))
         n_base_keep = max(0, rem_cap - n_p2_actual)
         if n_base_keep < len(b_rem):
-            kept_b = list(b_rem[:n_base_keep])
-            evicted_wri = [item for item in b_rem[n_base_keep:] if item[2] == SRC_WRI]
-            if evicted_wri:
-                # Replace lowest-ranked non-writer items inside kept_b with evicted Stage-A writers
-                for w_item in evicted_wri:
-                    rep_idx = next(
-                        (idx for idx in range(len(kept_b) - 1, -1, -1) if kept_b[idx][2] != SRC_WRI),
-                        None,
-                    )
-                    if rep_idx is None:
+            wri_idxs = [idx for idx, item in enumerate(b_rem) if item[2] == SRC_WRI]
+            if len(wri_idxs) >= n_base_keep:
+                keep_idxs = set(wri_idxs[:n_base_keep])
+            else:
+                keep_idxs = set(wri_idxs)
+                rem_non_wri = n_base_keep - len(keep_idxs)
+                for idx, item in enumerate(b_rem):
+                    if rem_non_wri <= 0:
                         break
-                    kept_b[rep_idx] = w_item
-                b_rem = kept_b
+                    if item[2] != SRC_WRI:
+                        keep_idxs.add(idx)
+                        rem_non_wri -= 1
+            b_rem = [b_rem[idx] for idx in sorted(keep_idxs)]
 
     bi = 0
     pi = 0
@@ -827,7 +827,9 @@ def apply_top25_displacement_policy(
     }
 
     # Group Pass-2 candidates by qid (strictly canonical metric_key deduped per query!)
+    # Reject ANY candidate with non-finite (NaN / Inf / None) physics score BEFORE arbitration!
     p2_by_q: dict[int, list[dict[str, Any]]] = {}
+    n_p2_invalid_rejected = 0
     if policy.enabled and policy.pass2_enabled and pass2_cands is not None and not pass2_cands.is_empty():
         has_mk_p2 = "metric_key" in pass2_cands.columns
         has_src_p2 = "source" in pass2_cands.columns
@@ -844,12 +846,20 @@ def apply_top25_displacement_policy(
             smi = str(row["smiles"] or "")
             if not smi:
                 continue
+            raw_val = row[p2_score_col]
+            if raw_val is None or not np.isfinite(float(raw_val)):
+                n_p2_invalid_rejected += 1
+                continue
+            raw_sc = float(raw_val)
             mk = str(row["metric_key"]) if (has_mk_p2 and row["metric_key"]) else km.get(smi, "")
             if not mk:
                 continue
             km[smi] = mk
-            raw_sc = float(row[p2_score_col]) if (row[p2_score_col] is not None and np.isfinite(row[p2_score_col])) else -1e6
-            fh_g = float(row["fh_gap"]) if (has_fh_p2 and row["fh_gap"] is not None and np.isfinite(row["fh_gap"])) else 0.0
+            fh_g = float(row["fh_gap"]) if (has_fh_p2 and row["fh_gap"] is not None and np.isfinite(float(row["fh_gap"]))) else 0.0
+            rank_sc = raw_sc + float(policy.p2_w_fh_hyp) * fh_g
+            if not np.isfinite(rank_sc):
+                n_p2_invalid_rejected += 1
+                continue
             src_raw = str(row["source"] or SRC_PASS2_C3) if has_src_p2 else SRC_PASS2_C3
             src = SRC_GC_V2 if src_raw == SRC_GC_V2 else SRC_PASS2_C3
             p2_by_q.setdefault(qi, []).append(
@@ -862,7 +872,7 @@ def apply_top25_displacement_policy(
                     "source": src,
                     "p2_phys": raw_sc,
                     "fh_gap": fh_g,
-                    "rank_score": raw_sc + float(policy.p2_w_fh_hyp) * fh_g,
+                    "rank_score": rank_sc,
                 }
             )
 
@@ -1066,6 +1076,7 @@ def apply_top25_displacement_policy(
             next_t2_pos = int(policy.c1_slot2_rank) - 1
             c1_t1_locked = 0
             c1_t2_locked = 0
+            c1_promoted_mks: set[str] = set()
             for tier, pv, _nmv, mk, r in c1_cands:
                 # Find current position if already in cur_list
                 cur_pos = next((idx_p for idx_p, item in enumerate(cur_list) if item[0] == mk), None)
@@ -1074,26 +1085,101 @@ def apply_top25_displacement_policy(
                 else:
                     next_t2_pos = max(next_t2_pos, next_t1_pos)
                     target_pos = next_t2_pos
+
+                # Protect existing Rank-1 Stage-A writer BEFORE C1 insertion unless C1 proves
+                # explicit actual-displaced-key margin >= p2_old_writer_override_margin!
+                c1_phys_val = float(phys_arr[r]) if np.isfinite(phys_arr[r]) else None
+                if (
+                    target_pos == 0
+                    and cur_list
+                    and cur_list[0][2] == SRC_WRI
+                    and cur_list[0][0] != mk
+                    and policy.p2_protect_stagea_top1_writer
+                ):
+                    wri_r1_row = cur_list[0][4]
+                    wri_r1_phys = (
+                        float(phys_arr[wri_r1_row])
+                        if (wri_r1_row is not None and np.isfinite(phys_arr[wri_r1_row]))
+                        else None
+                    )
+                    can_override_r1_wri = (
+                        c1_phys_val is not None
+                        and wri_r1_phys is not None
+                        and (c1_phys_val - wri_r1_phys) >= float(policy.p2_old_writer_override_margin)
+                    )
+                    if not can_override_r1_wri:
+                        target_pos = 1
+                        next_t1_pos = max(next_t1_pos, 1)
+
                 if cur_pos is not None and cur_pos <= target_pos:
                     # Already at or better than target slot — no displacement needed, but still locked!
+                    c1_promoted_mks.add(mk)
                     if tier == 1:
-                        next_t1_pos += 1
-                        c1_t1_locked += 1
+                        next_t1_pos = max(next_t1_pos + 1, cur_pos + 1)
+                        c1_t1_locked = max(c1_t1_locked, cur_pos + 1)
                     else:
                         next_t2_pos = max(next_t2_pos + 1, cur_pos + 1)
                         c1_t2_locked += 1
                     continue
+
+                ins_at = min(target_pos, len(cur_list))
+                evict_idx_for_wri: int | None = None
+                if cur_pos is None and len(cur_list) >= k_top and policy.p2_protect_stagea_writers_in_top25:
+                    # Inserting from outside Top-25 would evict cur_list[k_top - 1]. If that slot is a
+                    # protected Stage-A writer, evict the lowest-ranked non-writer non-C1 slot instead
+                    # (preserving incumbent relative order); if none exists, require explicit override margin!
+                    tail_item = cur_list[k_top - 1]
+                    if tail_item[2] == SRC_WRI:
+                        evict_idx_for_wri = next(
+                            (
+                                idx_e
+                                for idx_e in range(k_top - 2, -1, -1)
+                                if cur_list[idx_e][2] != SRC_WRI and cur_list[idx_e][0] not in c1_promoted_mks
+                            ),
+                            None,
+                        )
+                        if evict_idx_for_wri is None:
+                            tail_row = tail_item[4]
+                            tail_phys = (
+                                float(phys_arr[tail_row])
+                                if (tail_row is not None and np.isfinite(phys_arr[tail_row]))
+                                else None
+                            )
+                            can_evict_tail_wri = (
+                                c1_phys_val is not None
+                                and tail_phys is not None
+                                and (c1_phys_val - tail_phys) >= float(policy.p2_old_writer_override_margin)
+                            )
+                            if not can_evict_tail_wri:
+                                continue
+
                 if cur_pos is not None:
                     item = cur_list.pop(cur_pos)
                 else:
+                    if evict_idx_for_wri is not None:
+                        cur_list.pop(evict_idx_for_wri)
+                        if evict_idx_for_wri < ins_at:
+                            ins_at = max(0, ins_at - 1)
                     item = (mk, sm_arr[r], SRC_MEM, 0, r)
                     n_c1_from_out += 1
-                ins_at = min(target_pos, len(cur_list))
+                ins_at = min(ins_at, len(cur_list))
                 prev_slot_mk = cur_list[ins_at][0] if ins_at < len(cur_list) else ""
                 prev_slot_src = cur_list[ins_at][2] if ins_at < len(cur_list) else "none"
+                prev_slot_row = cur_list[ins_at][4] if ins_at < len(cur_list) else None
+                prev_slot_phys = (
+                    float(phys_arr[prev_slot_row])
+                    if (prev_slot_row is not None and np.isfinite(phys_arr[prev_slot_row]))
+                    else None
+                )
+                c1_margin_disp = (
+                    round(float(c1_phys_val - prev_slot_phys), 3)
+                    if (c1_phys_val is not None and prev_slot_phys is not None)
+                    else None
+                )
                 cur_list.insert(ins_at, item)
                 if len(cur_list) > k_top:
                     cur_list = cur_list[:k_top]
+                c1_promoted_mks.add(mk)
                 c1_promoted_here.append((mk, tier, pv))
                 entering_log.append(
                     {
@@ -1103,13 +1189,14 @@ def apply_top25_displacement_policy(
                         "displaced_origin": prev_slot_src,
                         "rank": ins_at + 1,
                         "evidence": round(pv, 4),
+                        "margin_vs_displaced": c1_margin_disp,
                     }
                 )
                 if ins_at == 0:
                     c1_r1_disp_origin[prev_slot_src] = c1_r1_disp_origin.get(prev_slot_src, 0) + 1
                 if tier == 1:
-                    next_t1_pos += 1
-                    c1_t1_locked += 1
+                    next_t1_pos = max(next_t1_pos, ins_at) + 1
+                    c1_t1_locked = max(c1_t1_locked, ins_at + 1)
                     n_c1_r1 += 1
                 else:
                     next_t2_pos = max(next_t2_pos, ins_at) + 1
@@ -1311,54 +1398,77 @@ def apply_top25_displacement_policy(
                             else:
                                 locked_prefix = min(max(c1_protected_prefix, int(policy.p2_min_start_rank_mid)), len(cur_list))
 
-                            # Lock protected Stage-A prefix strictly untouched; Bayes-merge remainder!
+                            # Lock protected Stage-A prefix strictly untouched; reserve Stage-A Top-25 writer
+                            # membership BEFORE Bayes slot merging, then merge surviving incumbents (in STRICT
+                            # original cur_list order!) with surviving Pass-2 candidates by Bayes mass!
                             prefix_raw: list[tuple[str, str, str, int | float, bool]] = [
                                 (mk, smi, src, brk, False)
                                 for mk, smi, src, brk, _r in cur_list[:locked_prefix]
                             ]
                             rem_k = max(0, k_top - len(prefix_raw))
-                            items_rem: list[tuple[float, int, int, str, str, str, int | float, bool]] = []
-                            for bi in range(locked_prefix, len(cur_list)):
-                                mk, smi, src, brk, _r = cur_list[bi]
-                                items_rem.append((-float(mass_b[bi]), 0, bi, mk, smi, src, brk, False))
-                            for pj, c_obj in enumerate(chosen_p2):
-                                m_val = float(chosen_masses[pj])
-                                # When Tier-1 `can_take_r1` explicitly cleared all safety & margin gates,
-                                # allow `h1` (pj == 0) to take Rank 1 cleanly over `cur_list[0]`!
-                                if pj == 0 and can_take_r1 and locked_prefix == 0 and len(mass_b) > 0:
-                                    m_val = max(m_val, float(mass_b[0]) + 1e-6)
-                                items_rem.append(
-                                    (
-                                        -m_val,
-                                        1,
-                                        pj,
-                                        c_obj["metric_key"],
-                                        c_obj["smiles"],
-                                        c_obj["source"],
-                                        float(c_obj["rank_score"]),
-                                        True,
-                                    )
-                                )
-                            items_rem.sort(key=lambda t: (t[0], t[1], t[2]))
-                            merged_raw = prefix_raw + [(t[3], t[4], t[5], t[6], t[7]) for t in items_rem[:rem_k]]
+                            eff_p2_masses = [float(chosen_masses[pj]) for pj in range(len(chosen_p2))]
+                            # When Tier-1 `can_take_r1` explicitly cleared all safety & margin gates,
+                            # allow `h1` (pj == 0) to take Rank 1 cleanly over `cur_list[0]`!
+                            if eff_p2_masses and can_take_r1 and locked_prefix == 0 and len(mass_b) > 0:
+                                eff_p2_masses[0] = max(eff_p2_masses[0], float(mass_b[0]) + 1e-6)
 
-                            # Protect Stage-A Top-25 old writers from falling out of Top-25 when configured
-                            if policy.p2_protect_stagea_writers_in_top25 and cur_list:
-                                kept_mks = {it[0] for it in merged_raw}
-                                dropped_wri = [
-                                    (mk, smi, src, brk, False)
-                                    for mk, smi, src, brk, _r in cur_list
-                                    if src == SRC_WRI and mk not in kept_mks
+                            rem_base_bis = list(range(locked_prefix, len(cur_list)))
+                            if policy.p2_protect_stagea_writers_in_top25:
+                                reserved_wri_bis = [bi for bi in rem_base_bis if cur_list[bi][2] == SRC_WRI]
+                                free_base_bis = [bi for bi in rem_base_bis if cur_list[bi][2] != SRC_WRI]
+                            else:
+                                reserved_wri_bis = []
+                                free_base_bis = rem_base_bis
+
+                            if len(reserved_wri_bis) >= rem_k:
+                                kept_base_bis = sorted(reserved_wri_bis[:rem_k])
+                                kept_p2_pjs: list[int] = []
+                            else:
+                                free_slots = rem_k - len(reserved_wri_bis)
+                                pool_rem: list[tuple[float, int, int, bool]] = [
+                                    (-float(mass_b[bi]), 0, bi, False) for bi in free_base_bis
                                 ]
-                                for dw in dropped_wri:
-                                    rep_i = next(
-                                        (idx_m for idx_m in range(len(merged_raw) - 1, -1, -1) if merged_raw[idx_m][4]),
-                                        None,
-                                    )
-                                    if rep_i is None:
-                                        break
-                                    merged_raw[rep_i] = dw
+                                for pj, m_val in enumerate(eff_p2_masses):
+                                    pool_rem.append((-m_val, 1, pj, True))
+                                pool_rem.sort(key=lambda t: (t[0], t[1], t[2]))
+                                winners = pool_rem[:free_slots]
+                                kept_base_bis = sorted(
+                                    set(reserved_wri_bis) | {t[2] for t in winners if not t[3]}
+                                )
+                                kept_p2_pjs = sorted(t[2] for t in winners if t[3])
 
+                            # Strict order-preserving two-pointer merge of surviving incumbents and Pass-2!
+                            merged_rem: list[tuple[str, str, str, int | float, bool]] = []
+                            bi_pos = 0
+                            pj_pos = 0
+                            while bi_pos < len(kept_base_bis) or pj_pos < len(kept_p2_pjs):
+                                if pj_pos >= len(kept_p2_pjs):
+                                    bi = kept_base_bis[bi_pos]
+                                    bi_pos += 1
+                                    mk, smi, src, brk, _r = cur_list[bi]
+                                    merged_rem.append((mk, smi, src, brk, False))
+                                elif bi_pos >= len(kept_base_bis):
+                                    pj = kept_p2_pjs[pj_pos]
+                                    pj_pos += 1
+                                    c_obj = chosen_p2[pj]
+                                    merged_rem.append(
+                                        (c_obj["metric_key"], c_obj["smiles"], c_obj["source"], float(c_obj["rank_score"]), True)
+                                    )
+                                else:
+                                    bi = kept_base_bis[bi_pos]
+                                    pj = kept_p2_pjs[pj_pos]
+                                    if float(eff_p2_masses[pj]) > float(mass_b[bi]):
+                                        pj_pos += 1
+                                        c_obj = chosen_p2[pj]
+                                        merged_rem.append(
+                                            (c_obj["metric_key"], c_obj["smiles"], c_obj["source"], float(c_obj["rank_score"]), True)
+                                        )
+                                    else:
+                                        bi_pos += 1
+                                        mk, smi, src, brk, _r = cur_list[bi]
+                                        merged_rem.append((mk, smi, src, brk, False))
+
+                            merged_raw = prefix_raw + merged_rem[:rem_k]
                             if any(it[4] for it in merged_raw):
                                 merged = merged_raw
                 else:
@@ -1628,6 +1738,7 @@ def apply_top25_displacement_policy(
             "rank1_entered": n_p2_r1,
             "pass2_c3_keys_entered": n_p2_c3_entered,
             "gc_v2_keys_entered": n_p2_gc_entered,
+            "invalid_score_rejected": n_p2_invalid_rejected,
             "rows_appended": len(appended_rows),
             "rank1_displaced_by_origin": p2_r1_disp_origin,
         },

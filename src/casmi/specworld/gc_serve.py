@@ -17,9 +17,12 @@ ZERO sealed H2, ZERO NIST, ZERO `pc_sids`.
 from __future__ import annotations
 
 import gc
+import hashlib
+import json
 import multiprocessing as mp
 import time
 from collections import defaultdict
+from collections.abc import Mapping
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,8 +36,12 @@ from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
 from casmi import compile_cache
-from casmi.analogs_embed import encode_query_bags_specembed, load_specembed_checkpoint
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS, parse_formula
+from casmi.analogs_embed import (
+    encode_query_bags_specembed,
+    load_specembed_checkpoint,
+    validate_specembed_index_compatibility,
+)
+from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS, metric_key, parse_formula
 from casmi.spectra import SpectrumStore
 from casmi.specworld.bond_frontier import _ATOMIC_TO_ELEM_IDX, BondFrontierState, kekulize_drawn_bonds
 from casmi.specworld.data import check_unsealed
@@ -67,7 +74,348 @@ class GraphCompletionServeConfig:
     distill_cos_penalty: float = 0.04
     max_scans: int = 6
     max_peaks: int = 128
+    max_total_draws: int = 64
+    min_total_draws: int = 4
+    draw_atom_sq_budget: int = 62_208
     seed: int = 20261205
+
+
+def compute_gc_max_total_draws(n_heavy: int, *, cfg: GraphCompletionServeConfig) -> int:
+    """Compute an explicit atom-aware `max_total_draws` budget at the sampler boundary.
+
+    Pair-tensor memory scales as `O(draws * N^2)`, so scaling inversely with `N^2` guarantees
+    VRAM safety on 15 GiB T4 for large 64..96-atom natural products while batching small molecules efficiently.
+    """
+    n = max(8, int(n_heavy))
+    raw = int(cfg.draw_atom_sq_budget // (n * n))
+    return max(int(cfg.min_total_draws), min(int(cfg.max_total_draws), raw))
+
+
+def graph_payload_dedup_signature(form: str, payload: tuple[Any, ...]) -> bytes:
+    """Collision-free dedup signature over ALL render-relevant graph state.
+
+    Includes formula, payload formula, atomic numbers, bond matrix, formal charges, atom valences,
+    residual explicit hydrogens (`rem_h`), `h_target`, `q_target`, and any extra render state
+    (e.g. atom isotopes) so distinct valid isomers (such as hypervalent `CH6OS2` graphs) NEVER collide.
+    """
+    az, bm, chg, vals, rem_h, ht, qt, pf, _sc, *extra = payload
+    az_a = np.ascontiguousarray(az, dtype=np.int16)
+    bm_a = np.ascontiguousarray(bm, dtype=np.int8)
+    chg_a = np.ascontiguousarray(chg, dtype=np.int8)
+    vals_a = np.ascontiguousarray(vals, dtype=np.int16)
+    rem_a = np.ascontiguousarray(rem_h, dtype=np.int16)
+    parts: list[bytes] = [
+        str(form).encode("utf-8"),
+        str(pf).encode("utf-8"),
+        f"{len(az_a)}:{int(ht)}:{int(qt)}".encode("ascii"),
+        az_a.tobytes(),
+        bm_a.tobytes(),
+        chg_a.tobytes(),
+        vals_a.tobytes(),
+        rem_a.tobytes(),
+    ]
+    for ex in extra:
+        if isinstance(ex, np.ndarray):
+            parts.append(np.ascontiguousarray(ex).tobytes())
+        else:
+            parts.append(repr(ex).encode("utf-8"))
+    return b"".join(len(p).to_bytes(4, "little") + p for p in parts)
+
+
+def _smiles_exclusion_keys(
+    smi: str,
+    key_map: Mapping[str, str] | None = None,
+    _local_cache: dict[str, tuple[str, str]] | None = None,
+) -> tuple[str, str]:
+    """Return `(canonical_metric_key[:14], raw_ik14[:14])` for strict donor/seed exclusion."""
+    if _local_cache is not None and smi in _local_cache:
+        return _local_cache[smi]
+    mk14 = str((key_map or {}).get(smi) or "")[:14]
+    ik14 = ""
+    mol = Chem.MolFromSmiles(smi)
+    if mol is not None:
+        try:
+            ik14 = str(Chem.MolToInchiKey(mol) or "")[:14]
+        except Exception:
+            ik14 = ""
+        if not mk14:
+            try:
+                mk14 = str(metric_key(smi) or "")[:14]
+            except Exception:
+                mk14 = ""
+    pair = (mk14, ik14)
+    if _local_cache is not None:
+        _local_cache[smi] = pair
+    return pair
+
+
+def filter_gc_excluded_smiles(
+    smiles_list: list[str],
+    exclude_keys: set[str] | frozenset[str] | None,
+    *,
+    key_map: Mapping[str, str] | None = None,
+    _local_cache: dict[str, tuple[str, str]] | None = None,
+) -> list[str]:
+    """Strip any SMILES matching `exclude_keys` (by canonical `metric_key` OR raw `ik14`) BEFORE graph construction."""
+    if not exclude_keys or not smiles_list:
+        return list(smiles_list)
+    forbid = {str(k)[:14] for k in exclude_keys if k}
+    if not forbid:
+        return list(smiles_list)
+    out: list[str] = []
+    for smi in smiles_list:
+        if not smi:
+            continue
+        mk14, ik14 = _smiles_exclusion_keys(smi, key_map=key_map, _local_cache=_local_cache)
+        if (mk14 and mk14 in forbid) or (ik14 and ik14 in forbid):
+            continue
+        out.append(smi)
+    return out
+
+
+def filter_gc_excluded_cross_donors(
+    cross_donors: list[Any],
+    exclude_keys: set[str] | frozenset[str] | None,
+    *,
+    key_map: Mapping[str, str] | None = None,
+    _local_cache: dict[str, tuple[str, str]] | None = None,
+) -> list[Any]:
+    """Strip any cross-formula donor matching `exclude_keys` BEFORE graph construction."""
+    if not exclude_keys or not cross_donors:
+        return list(cross_donors)
+    forbid = {str(k)[:14] for k in exclude_keys if k}
+    if not forbid:
+        return list(cross_donors)
+    out: list[Any] = []
+    for item in cross_donors:
+        smi = item if isinstance(item, str) else (str(item[0]) if isinstance(item, (tuple, list)) and item else "")
+        if not smi:
+            continue
+        mk14, ik14 = _smiles_exclusion_keys(smi, key_map=key_map, _local_cache=_local_cache)
+        if (mk14 and mk14 in forbid) or (ik14 and ik14 in forbid):
+            continue
+        out.append(item)
+    return out
+
+
+def _sha256_file_info(path: Path) -> dict[str, object]:
+    with path.open("rb") as fh:
+        return {"sha256": hashlib.file_digest(fh, "sha256").hexdigest(), "bytes": path.stat().st_size}
+
+
+def _ordered_keys_sha256(keys: list[str]) -> str:
+    h = hashlib.sha256()
+    h.update(f"{len(keys)}\n".encode())
+    for k in keys:
+        h.update(f"{str(k)[:14]}\n".encode())
+    return h.hexdigest()
+
+
+def _distill_polarity_manifest_sha256(
+    *,
+    ordered_keys_sha256: str,
+    n_keys: int,
+    dim: int,
+    keys_sha256: str,
+    embeddings_all6_sha256: str,
+    embeddings_pos_sha256: str,
+    embeddings_neg_sha256: str,
+) -> str:
+    payload = {
+        "format": "casmi-specembed-ann-distill-polarity-manifest-v1",
+        "n_keys": int(n_keys),
+        "dim": int(dim),
+        "ordered_keys_sha256": str(ordered_keys_sha256),
+        "keys_sha256": str(keys_sha256),
+        "embeddings_all6_sha256": str(embeddings_all6_sha256),
+        "embeddings_pos_sha256": str(embeddings_pos_sha256),
+        "embeddings_neg_sha256": str(embeddings_neg_sha256),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def verify_specembed_library_cache_manifest(
+    cache_dir: Path,
+    *,
+    se_ckpt_path: Path,
+    se_model_meta: Mapping[str, object] | None = None,
+    library_structures_path: Path | None = None,
+) -> dict[str, Any]:
+    """Fail-closed manifest verification for the `library_open_v2` SpecEmbed donor cache."""
+    d = check_unsealed(cache_dir)
+    validate_specembed_index_compatibility(d, se_ckpt_path=se_ckpt_path, se_model_meta=se_model_meta)
+    meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+    kp = d / "keys.parquet"
+    ap = d / "embeddings.npy"
+    for req_p in (kp, ap):
+        if not req_p.is_file():
+            raise FileNotFoundError(f"SpecEmbed library cache missing required file: {req_p}")
+
+    obs_keys = _sha256_file_info(kp)
+    obs_emb = _sha256_file_info(ap)
+    rec_keys_sha = str((meta.get("keys") or {}).get("sha256") or "") if isinstance(meta.get("keys"), Mapping) else ""
+    rec_emb_sha = str((meta.get("embeddings") or {}).get("sha256") or "") if isinstance(meta.get("embeddings"), Mapping) else ""
+    if not rec_keys_sha or rec_keys_sha != str(obs_keys["sha256"]):
+        raise ValueError(f"SpecEmbed library cache keys.parquet SHA-256 mismatch or missing in {d}/meta.json")
+    if not rec_emb_sha or rec_emb_sha != str(obs_emb["sha256"]):
+        raise ValueError(f"SpecEmbed library cache embeddings.npy SHA-256 mismatch or missing in {d}/meta.json")
+
+    obs_struct_sha: str | None = None
+    if library_structures_path is not None:
+        st_p = check_unsealed(library_structures_path)
+        if not st_p.is_file():
+            raise FileNotFoundError(f"Missing library structures.parquet: {st_p}")
+        obs_struct_sha = str(_sha256_file_info(st_p)["sha256"])
+        st_dig = meta.get("structures_digest")
+        rec_struct_sha = (
+            str(st_dig.get("sha256") or "")
+            if isinstance(st_dig, Mapping)
+            else str(meta.get("library_structures_sha256") or "")
+        )
+        if not rec_struct_sha or rec_struct_sha != obs_struct_sha:
+            raise ValueError(
+                f"SpecEmbed library cache structures_digest SHA-256 mismatch in {d}/meta.json: "
+                f"observed={obs_struct_sha[:16]}... != recorded={rec_struct_sha[:16]}..."
+            )
+
+    return {
+        "cache_dir": str(d),
+        "keys_sha256": str(obs_keys["sha256"]),
+        "embeddings_sha256": str(obs_emb["sha256"]),
+        "library_structures_sha256": obs_struct_sha,
+    }
+
+
+def verify_distill_donor_cache_manifest(
+    distill_cache_dir: Path,
+    *,
+    se_ckpt_path: Path,
+    se_model_meta: Mapping[str, object] | None = None,
+    library_structures_path: Path | None = None,
+    require_polarity: bool = True,
+) -> dict[str, Any]:
+    """Fail-closed manifest, `polarity_manifest.json`, and H2/V4 embargo alignment verification for DistillStore cache."""
+    d = check_unsealed(distill_cache_dir)
+    validate_specembed_index_compatibility(d, se_ckpt_path=se_ckpt_path, se_model_meta=se_model_meta)
+    meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+
+    # Check recorded V4 + H2 overlap counters if present (must be strictly 0!)
+    for ov_k in ("v4_overlap", "h2_lib_overlap"):
+        if ov_k in meta and int(meta[ov_k]) != 0:
+            raise ValueError(f"Distill cache {d} failed embargo check: {ov_k}={meta[ov_k]} != 0")
+
+    pol_man_p = d / "polarity_manifest.json"
+    pol_man: dict[str, Any] | None = None
+    if pol_man_p.is_file():
+        raw_pm = json.loads(pol_man_p.read_text(encoding="utf-8"))
+        if not isinstance(raw_pm, dict):
+            raise ValueError(f"Distill polarity_manifest.json is not a JSON object: {pol_man_p}")
+        pol_man = raw_pm
+    elif meta.get("polarity_manifest_sha256"):
+        pol_man = dict(meta)
+    elif require_polarity:
+        raise ValueError(
+            f"Distill cache {d} missing required polarity_manifest.json / polarity_manifest_sha256"
+        )
+
+    kp = d / "keys.parquet"
+    ap = d / "embeddings.npy"
+    pp = d / "embeddings_pos.npy"
+    np_p = d / "embeddings_neg.npy"
+    for req_p in (kp, ap):
+        if not req_p.is_file():
+            raise FileNotFoundError(f"Distill cache missing required file: {req_p}")
+
+    obs_keys = _sha256_file_info(kp)
+    obs_all6 = _sha256_file_info(ap)
+    rec_k_sha = str((meta.get("keys") or {}).get("sha256") or "") if isinstance(meta.get("keys"), Mapping) else ""
+    rec_e_sha = str((meta.get("embeddings") or {}).get("sha256") or "") if isinstance(meta.get("embeddings"), Mapping) else ""
+    if not rec_k_sha or rec_k_sha != str(obs_keys["sha256"]):
+        raise ValueError(f"Distill cache keys.parquet SHA-256 mismatch in {d}/meta.json")
+    if not rec_e_sha or rec_e_sha != str(obs_all6["sha256"]):
+        raise ValueError(f"Distill cache embeddings.npy SHA-256 mismatch in {d}/meta.json")
+
+    kdf = pl.read_parquet(kp, columns=["key"])
+    ordered_keys = [str(k)[:14] for k in kdf["key"].to_list()]
+    n_keys = len(ordered_keys)
+    e_all = np.load(ap, mmap_mode="r")
+    if e_all.ndim != 2 or e_all.shape[0] != n_keys:
+        raise ValueError(f"Distill embeddings.npy shape {e_all.shape} != ({n_keys}, D)")
+    dim = int(e_all.shape[1])
+    obs_ord_sha = _ordered_keys_sha256(ordered_keys)
+
+    # Verify H2 embargo mask alignment & library_structures_sha256 alignment across meta.json and polarity_manifest.json
+    meta_h2_sha = str(meta.get("h2_mask_sha256") or "").strip().lower()
+    pol_h2_sha = str((pol_man or {}).get("h2_mask_sha256") or "").strip().lower()
+    if not meta_h2_sha and not pol_h2_sha:
+        raise ValueError(f"Distill cache {d} missing required h2_mask_sha256 embargo alignment pin")
+    if meta_h2_sha and pol_h2_sha and meta_h2_sha != pol_h2_sha:
+        raise ValueError(
+            f"Distill cache {d} h2_mask_sha256 mismatch between meta.json ({meta_h2_sha[:16]}) "
+            f"and polarity_manifest.json ({pol_h2_sha[:16]})"
+        )
+    eff_h2_sha = meta_h2_sha or pol_h2_sha
+
+    if library_structures_path is not None:
+        st_p = check_unsealed(library_structures_path)
+        obs_struct_sha = str(_sha256_file_info(st_p)["sha256"])
+        rec_lib_sha = str(
+            (pol_man or {}).get("library_structures_sha256") or meta.get("library_structures_sha256") or ""
+        ).strip().lower()
+        if not rec_lib_sha or rec_lib_sha != obs_struct_sha:
+            raise ValueError(
+                f"Distill cache {d} library_structures_sha256 mismatch: "
+                f"observed={obs_struct_sha[:16]}... != recorded={rec_lib_sha[:16]}..."
+            )
+
+    obs_man_sha: str | None = None
+    if pol_man is not None:
+        if not pp.is_file() or not np_p.is_file():
+            raise FileNotFoundError(f"Distill polarity arrays missing in {d}: pos={pp}, neg={np_p}")
+        e_pos = np.load(pp, mmap_mode="r")
+        e_neg = np.load(np_p, mmap_mode="r")
+        if e_pos.shape != e_all.shape or e_neg.shape != e_all.shape:
+            raise ValueError(
+                f"Distill polarity shape mismatch in {d}: all6={e_all.shape}, pos={e_pos.shape}, neg={e_neg.shape}"
+            )
+        obs_pos = _sha256_file_info(pp)
+        obs_neg = _sha256_file_info(np_p)
+        exp_ord_sha = str(pol_man.get("ordered_keys_sha256") or "")
+        if not exp_ord_sha or exp_ord_sha != obs_ord_sha:
+            raise ValueError(f"Distill ordered_keys_sha256 mismatch in {d}")
+        if str((pol_man.get("keys") or {}).get("sha256") or "") != str(obs_keys["sha256"]):
+            raise ValueError(f"Distill polarity manifest keys SHA-256 mismatch in {d}")
+        if str((pol_man.get("embeddings") or {}).get("sha256") or "") != str(obs_all6["sha256"]):
+            raise ValueError(f"Distill polarity manifest embeddings_all6 SHA-256 mismatch in {d}")
+        if str((pol_man.get("embeddings_pos") or {}).get("sha256") or "") != str(obs_pos["sha256"]):
+            raise ValueError(f"Distill polarity manifest embeddings_pos SHA-256 mismatch in {d}")
+        if str((pol_man.get("embeddings_neg") or {}).get("sha256") or "") != str(obs_neg["sha256"]):
+            raise ValueError(f"Distill polarity manifest embeddings_neg SHA-256 mismatch in {d}")
+
+        obs_man_sha = _distill_polarity_manifest_sha256(
+            ordered_keys_sha256=obs_ord_sha,
+            n_keys=n_keys,
+            dim=dim,
+            keys_sha256=str(obs_keys["sha256"]),
+            embeddings_all6_sha256=str(obs_all6["sha256"]),
+            embeddings_pos_sha256=str(obs_pos["sha256"]),
+            embeddings_neg_sha256=str(obs_neg["sha256"]),
+        )
+        exp_man_sha = str(pol_man.get("polarity_manifest_sha256") or "")
+        if not exp_man_sha or obs_man_sha != exp_man_sha:
+            raise ValueError(
+                f"Distill polarity_manifest_sha256 mismatch in {d}: "
+                f"computed={obs_man_sha[:16]}... != recorded={exp_man_sha[:16]}..."
+            )
+
+    return {
+        "cache_dir": str(d),
+        "n_keys": n_keys,
+        "dim": dim,
+        "ordered_keys_sha256": obs_ord_sha,
+        "polarity_manifest_sha256": obs_man_sha,
+        "h2_mask_sha256": eff_h2_sha,
+    }
 
 
 def _formula_vec_and_mass(formula: str) -> tuple[np.ndarray, float]:
@@ -215,7 +563,7 @@ def _prune_cross_formula_donor(
             return False
         if not (3 <= len(sub[0]) < n_target_heavy):
             return False
-        sig = sub[0].tobytes() + sub[1].tobytes()
+        sig = sub[0].tobytes() + sub[1].tobytes() + sub[2].tobytes()
         if sig in seen_s:
             return False
         if BondFrontierState.can_seed(target_formula, sub[0], sub[1], sub[2]):
@@ -255,6 +603,8 @@ def build_partial_donors_v3_live(
     cos_gate: float = 0.70,
     max_donors: int = 12,
     base_draws: int = 8,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    key_map: Mapping[str, str] | None = None,
 ) -> list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]]:
     """Cosine-gated (`sim >= cos_gate`) proportional multi-donor builder with breadth-first round-robin allocation.
 
@@ -262,7 +612,15 @@ def build_partial_donors_v3_live(
       - Weak cross-formula analogs (`sim < cos_gate`) NEVER displace same-formula seed cores.
       - Strong homologous cross-formula analogs (`sim >= cos_gate`) get proportional `cross_frac` (`0.40–0.60`,
         floor `2` when `max_donors >= 3`), breadth-first round-robin across top-6 donors, and dynamic `n_draws`!
+      - When `exclude_keys` is provided, strips ALL matching seeds AND cross-formula donors BEFORE graph construction!
     """
+    if exclude_keys:
+        ex_cache: dict[str, tuple[str, str]] = {}
+        seed_smiles = filter_gc_excluded_smiles(seed_smiles, exclude_keys, key_map=key_map, _local_cache=ex_cache)
+        if cross_formula_donors is not None:
+            cross_formula_donors = filter_gc_excluded_cross_donors(
+                list(cross_formula_donors), exclude_keys, key_map=key_map, _local_cache=ex_cache
+            )
     donors: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]] = []
     seen_sig: set[bytes] = set()
 
@@ -270,7 +628,7 @@ def build_partial_donors_v3_live(
         if sub is None or len(donors) >= cap:
             return False
         de, db, dq = sub
-        sig = de.tobytes() + db.tobytes()
+        sig = de.tobytes() + db.tobytes() + dq.tobytes()
         if sig in seen_sig:
             return False
         if BondFrontierState.can_seed(target_formula, de, db, dq):
@@ -481,7 +839,27 @@ def retrieve_specembed_cross_donors_live(
     """
     if q_df.is_empty():
         return {}
-    se_model, _ = load_specembed_checkpoint(check_unsealed(specembed_ckpt), device)
+    se_ckpt_p = check_unsealed(specembed_ckpt)
+    se_model, se_meta = load_specembed_checkpoint(se_ckpt_p, device)
+
+    # Fail-closed manifest & embargo alignment checks on BOTH donor caches BEFORE encoding or loading arrays!
+    cache_p = check_unsealed(specembed_cache_dir)
+    st_path = check_unsealed(library_structures_path)
+    verify_specembed_library_cache_manifest(
+        cache_p,
+        se_ckpt_path=se_ckpt_p,
+        se_model_meta=se_meta,
+        library_structures_path=st_path,
+    )
+    if distill_cache_dir is not None:
+        verify_distill_donor_cache_manifest(
+            check_unsealed(distill_cache_dir),
+            se_ckpt_path=se_ckpt_p,
+            se_model_meta=se_meta,
+            library_structures_path=st_path,
+            require_polarity=True,
+        )
+
     z_q, _, _ = encode_query_bags_specembed(
         se_model, q_df.select("qid", "spectra"), sp_store, device, batch_size=256, use_fp16=use_fp16
     )
@@ -529,13 +907,11 @@ def retrieve_specembed_cross_donors_live(
             del eb, sims
         return bv.cpu().numpy(), bi.cpu().numpy()
 
-    # 1. Real `library_open_v2` bank
-    cache_p = check_unsealed(specembed_cache_dir)
+    # 1. Real `library_open_v2` bank (already manifest-verified above)
     emb_lib = np.load(cache_p / "embeddings.npy", mmap_mode="r")
     keys_df = pl.read_parquet(cache_p / "keys.parquet", columns=["key", "mol_id"])
     lib_keys = [str(k)[:14] for k in keys_df["key"].to_list()]
     lib_mids = keys_df["mol_id"].to_numpy()
-    st_path = check_unsealed(library_structures_path)
     st_cols = set(pl.read_parquet_schema(st_path).names())
     read_c = ["mol_id", "smiles"]
     if "n_heavy" in st_cols:
@@ -548,15 +924,16 @@ def retrieve_specembed_cross_donors_live(
     mid_to_tiks = dict(zip(st_df["mol_id"].to_list(), st_df["train_ik14s"].to_list(), strict=True)) if "train_ik14s" in st_df.columns else {}
     del keys_df, st_df
 
+    excl_g_norm = {str(k)[:14] for k in (exclude_keys_global or ()) if k}
     lib_blk: np.ndarray | None = None
-    if exclude_keys_global:
+    if excl_g_norm:
         lib_blk = np.zeros(len(lib_keys), dtype=np.bool_)
         for i, lk in enumerate(lib_keys):
-            if lk in exclude_keys_global:
+            if lk in excl_g_norm:
                 lib_blk[i] = True
                 continue
             tiks = mid_to_tiks.get(int(lib_mids[i])) or []
-            if any(str(t)[:14] in exclude_keys_global for t in tiks if t):
+            if any(str(t)[:14] in excl_g_norm for t in tiks if t):
                 lib_blk[i] = True
 
     lv, li = _chunked_topk(emb_lib, lib_blk)
@@ -567,7 +944,7 @@ def retrieve_specembed_cross_donors_live(
     dist_smis: list[str] = []
     dist_nh = np.empty(0, dtype=np.int16)
     dist_blk: np.ndarray | None = None
-    if distill_cache_dir is not None and Path(distill_cache_dir).is_dir():
+    if distill_cache_dir is not None:
         d_cache = check_unsealed(distill_cache_dir)
         emb_d_all = np.load(d_cache / "embeddings.npy", mmap_mode="r")
         d_df = pl.read_parquet(d_cache / "keys.parquet", columns=["key", "smiles", "n_heavy"])
@@ -575,16 +952,13 @@ def retrieve_specembed_cross_donors_live(
         dist_smis = d_df["smiles"].to_list()
         dist_nh = d_df["n_heavy"].to_numpy().astype(np.int16)
         del d_df
-        if exclude_keys_global:
-            dist_blk = np.array([k in exclude_keys_global for k in dist_keys], dtype=np.bool_)
+        if excl_g_norm:
+            dist_blk = np.array([k in excl_g_norm for k in dist_keys], dtype=np.bool_)
         dv_a, di_a = _chunked_topk(emb_d_all, dist_blk)
         pos_p = d_cache / "embeddings_pos.npy"
         neg_p = d_cache / "embeddings_neg.npy"
-        if pos_p.is_file() and neg_p.is_file():
-            dv_p, di_p = _chunked_topk(np.load(pos_p, mmap_mode="r"), dist_blk)
-            dv_n, di_n = _chunked_topk(np.load(neg_p, mmap_mode="r"), dist_blk)
-        else:
-            dv_p, di_p, dv_n, di_n = dv_a, di_a, dv_a, di_a
+        dv_p, di_p = _chunked_topk(np.load(pos_p, mmap_mode="r"), dist_blk)
+        dv_n, di_n = _chunked_topk(np.load(neg_p, mmap_mode="r"), dist_blk)
 
     del z_q, zq_f_outer
     if device.type == "cuda":
@@ -592,7 +966,8 @@ def retrieve_specembed_cross_donors_live(
 
     out: dict[int, list[Any]] = {}
     for qi, qid in enumerate(qids_list):
-        forbid = exclude_keys_by_qid.get(qid, set()) if exclude_keys_by_qid else set()
+        raw_forbid = exclude_keys_by_qid.get(qid, set()) if exclude_keys_by_qid else set()
+        forbid = {str(k)[:14] for k in raw_forbid if k}
         merged_cands: list[tuple[float, str, str, str]] = []  # (cal_sim, ik14, smi, src)
 
         for row_i, sc_i in zip(li[qi].tolist(), lv[qi].tolist(), strict=True):
@@ -660,13 +1035,16 @@ def sample_graph_completion_gpu_only(
     device: torch.device,
     empty_db_qids: set[int] | None = None,
     cross_donors_by_qid: dict[int, list[Any]] | None = None,
+    donor_exclude_keys_global: set[str] | frozenset[str] | None = None,
+    donor_exclude_keys_by_qid: Mapping[int, set[str] | frozenset[str]] | None = None,
+    key_map: Mapping[str, str] | None = None,
     cfg: GraphCompletionServeConfig | None = None,
     force_fp16: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """PURE-GPU GraphCompletion sampling phase (`sample_complete_graphs`, ZERO RDKit rendering on GPU!).
 
-    Returns `(raw_bundle, telemetry)` where `raw_bundle` can be passed straight to `finalize_graph_completion_cpu`
-    (either immediately in live Kaggle serving OR persisted across a `gpu_gen -> cpujob` boundary!).
+    Encodes each `(qid, formula)` query spectrum ONCE (reused across `fp_head` and ALL donor/empty jobs)
+    and enforces an explicit atom-aware `max_total_draws` cap at the sampler boundary.
     """
     if cfg is None:
         cfg = GraphCompletionServeConfig()
@@ -699,6 +1077,8 @@ def sample_graph_completion_gpu_only(
         for q, sp in queries_df.select(pl.col("qid").cast(pl.Int64), "spectra").iter_rows()
     }
     empty_set = empty_db_qids or set()
+    global_donor_excl = {str(k)[:14] for k in (donor_exclude_keys_global or ()) if k}
+    excl_smi_cache: dict[str, tuple[str, str]] = {}
 
     unique_payloads: dict[bytes, tuple[Any, ...]] = {}
     q_refs: dict[int, list[tuple[int, int, str, bytes, float]]] = {}
@@ -714,6 +1094,15 @@ def sample_graph_completion_gpu_only(
         sp = _load_query_scans(
             query_store, adduct_lut, pol_lut, sp_rows, max_scans=cfg.max_scans, max_peaks=cfg.max_peaks
         )
+        pmz_1 = torch.from_numpy(sp["peak_mz"][None]).to(device)
+        pnl_1 = torch.from_numpy(sp["peak_nl"][None]).to(device)
+        pint_1 = torch.from_numpy(sp["peak_int"][None]).to(device)
+        padd_1 = torch.from_numpy(sp["peak_adduct"][None]).to(device)
+        pce_1 = torch.from_numpy(sp["peak_ce"][None]).to(device)
+        phce_1 = torch.from_numpy(sp["peak_has_ce"][None]).to(device)
+        ppol_1 = torch.from_numpy(sp["peak_pol"][None]).to(device)
+        pmask_1 = torch.from_numpy(sp["peak_mask"][None]).to(device)
+
         k_cap = cfg.k_empty_db if qid in empty_set else cfg.k_per_query
         if len(f_menu) >= 2:
             p2 = float(f_menu[1][1])
@@ -724,26 +1113,35 @@ def sample_graph_completion_gpu_only(
             quotas = [k_cap]
             f_menu_use = f_menu[:1]
 
+        q_excl_set = set(global_donor_excl)
+        if donor_exclude_keys_by_qid and qid in donor_exclude_keys_by_qid:
+            q_excl_set.update(str(k)[:14] for k in donor_exclude_keys_by_qid[qid] if k)
+
         refs_q: list[tuple[int, int, str, bytes, float]] = []
-        seeds_q = seed_smiles_by_qid.get(qid, [])
-        cross_q = cross_donors_by_qid.get(qid, []) if cross_donors_by_qid else []
+        seeds_q = filter_gc_excluded_smiles(
+            seed_smiles_by_qid.get(qid, []),
+            q_excl_set,
+            key_map=key_map,
+            _local_cache=excl_smi_cache,
+        )
+        cross_q = filter_gc_excluded_cross_donors(
+            cross_donors_by_qid.get(qid, []) if cross_donors_by_qid else [],
+            q_excl_set,
+            key_map=key_map,
+            _local_cache=excl_smi_cache,
+        )
         for fi, ((form, _fp), quota) in enumerate(zip(f_menu_use, quotas, strict=True)):
             fvec, pmass = _formula_vec_and_mass(form)
             if pmass <= 0.0:
                 continue
+            pmass_1 = torch.tensor([pmass], dtype=torch.float32, device=device)
+            fvec_1 = torch.from_numpy(fvec[None]).to(device)
+            # Encode query spectrum ONCE per (qid, formula) and reuse across fp_head + ALL donor/empty jobs!
             with torch.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda", cache_enabled=False):
-                fp_pf = model.predict_fp_probs(
-                    torch.from_numpy(sp["peak_mz"][None]).to(device),
-                    torch.from_numpy(sp["peak_nl"][None]).to(device),
-                    torch.from_numpy(sp["peak_int"][None]).to(device),
-                    torch.from_numpy(sp["peak_adduct"][None]).to(device),
-                    torch.from_numpy(sp["peak_ce"][None]).to(device),
-                    torch.from_numpy(sp["peak_has_ce"][None]).to(device),
-                    torch.from_numpy(sp["peak_pol"][None]).to(device),
-                    torch.from_numpy(sp["peak_mask"][None]).to(device),
-                    torch.tensor([pmass], dtype=torch.float32, device=device),
-                    torch.from_numpy(fvec[None]).to(device),
+                h_query, h_peak = model.encode_spectrum(
+                    pmz_1, pnl_1, pint_1, padd_1, pce_1, phce_1, ppol_1, pmask_1, pmass_1, fvec_1
                 )
+                fp_pf = torch.sigmoid(model.fp_head(h_query).float())
             fp_np = fp_pf[0].float().cpu().numpy()
             if not np.isfinite(fp_np).all():
                 n_nan += int((~np.isfinite(fp_np)).sum())
@@ -764,47 +1162,37 @@ def sample_graph_completion_gpu_only(
             jobs: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray] | None, int]] = list(donors_with_draws)
             jobs.append((None, n_emp_q))
 
-            for a in range(0, len(jobs), 6):
-                sub_jobs = jobs[a : a + 6]
-                bs = len(sub_jobs)
-                draws_list = [int(d) for _, d in sub_jobs]
-                pmz_t = torch.from_numpy(np.repeat(sp["peak_mz"][None], bs, axis=0)).to(device)
-                pnl_t = torch.from_numpy(np.repeat(sp["peak_nl"][None], bs, axis=0)).to(device)
-                pint_t = torch.from_numpy(np.repeat(sp["peak_int"][None], bs, axis=0)).to(device)
-                padd_t = torch.from_numpy(np.repeat(sp["peak_adduct"][None], bs, axis=0)).to(device)
-                pce_t = torch.from_numpy(np.repeat(sp["peak_ce"][None], bs, axis=0)).to(device)
-                phce_t = torch.from_numpy(np.repeat(sp["peak_has_ce"][None], bs, axis=0)).to(device)
-                ppol_t = torch.from_numpy(np.repeat(sp["peak_pol"][None], bs, axis=0)).to(device)
-                pmask_t = torch.from_numpy(np.repeat(sp["peak_mask"][None], bs, axis=0)).to(device)
-                pmass_t = torch.full((bs,), pmass, dtype=torch.float32, device=device)
-                fvec_t = torch.from_numpy(np.repeat(fvec[None], bs, axis=0)).to(device)
-
-                q_seed = int((cfg.seed + int(qid) * 1000003 + fi * 13 + a) & 0x7FFFFFFF)
-                with torch.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda", cache_enabled=False):
-                    g_rows = model.sample_complete_graphs(
-                        [form] * bs,
-                        pmz_t, pnl_t, pint_t, padd_t, pce_t, phce_t, ppol_t, pmask_t, pmass_t, fvec_t,
-                        donor_subgraphs=[j[0] for j in sub_jobs],
-                        draws=max(draws_list),
-                        draws_per_job=draws_list,
-                        rounds=cfg.rounds,
-                        temperatures=cfg.temperatures,
-                        seed=q_seed,
-                    )
-                for row in g_rows:
-                    for payload in row:
-                        total_draws += 1
-                        if payload is None:
-                            continue
-                        az, bm, chg, _vals, _rem_h, _ht, _qt, _pf, sc = payload
-                        sc_f = float(sc)
-                        if not np.isfinite(sc_f):
-                            n_nan += 1
-                            sc_f = -100.0
-                        sig = str(form).encode("ascii") + b"|" + az.tobytes() + bm.tobytes() + chg.tobytes()
-                        if sig not in unique_payloads:
-                            unique_payloads[sig] = payload
-                        refs_q.append((fi, quota, str(form), sig, sc_f))
+            n_heavy = max(1, int(round(float(fvec.sum() - fvec[ELEMENT_INDEX["H"]]))))
+            max_draws_cap = compute_gc_max_total_draws(n_heavy, cfg=cfg)
+            draws_list = [int(d) for _, d in jobs]
+            q_seed = int((cfg.seed + int(qid) * 1000003 + fi * 13) & 0x7FFFFFFF)
+            with torch.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda", cache_enabled=False):
+                g_rows = model.sample_complete_graphs(
+                    [form] * len(jobs),
+                    pmz_1, pnl_1, pint_1, padd_1, pce_1, phce_1, ppol_1, pmask_1, pmass_1, fvec_1,
+                    donor_subgraphs=[j[0] for j in jobs],
+                    query_indices=[0] * len(jobs),
+                    draws=max(draws_list),
+                    draws_per_job=draws_list,
+                    rounds=cfg.rounds,
+                    temperatures=cfg.temperatures,
+                    seed=q_seed,
+                    precomputed_spec=(h_query, h_peak),
+                    max_total_draws=max_draws_cap,
+                )
+            for row in g_rows:
+                for payload in row:
+                    total_draws += 1
+                    if payload is None:
+                        continue
+                    sc_f = float(payload[8])
+                    if not np.isfinite(sc_f):
+                        n_nan += 1
+                        sc_f = -100.0
+                    sig = graph_payload_dedup_signature(str(form), payload)
+                    if sig not in unique_payloads:
+                        unique_payloads[sig] = payload
+                    refs_q.append((fi, quota, str(form), sig, sc_f))
         if refs_q:
             q_refs[qid] = refs_q
 
@@ -997,6 +1385,8 @@ def generate_graph_completion_v2_live(
     device: torch.device,
     empty_db_qids: set[int] | None = None,
     cross_donors_by_qid: dict[int, list[Any]] | None = None,
+    donor_exclude_keys_global: set[str] | frozenset[str] | None = None,
+    donor_exclude_keys_by_qid: Mapping[int, set[str] | frozenset[str]] | None = None,
     key_map: dict[str, str] | None = None,
     cfg: GraphCompletionServeConfig | None = None,
     force_fp16: bool = True,
@@ -1014,6 +1404,9 @@ def generate_graph_completion_v2_live(
         device=device,
         empty_db_qids=empty_db_qids,
         cross_donors_by_qid=cross_donors_by_qid,
+        donor_exclude_keys_global=donor_exclude_keys_global,
+        donor_exclude_keys_by_qid=donor_exclude_keys_by_qid,
+        key_map=key_map,
         cfg=cfg,
         force_fp16=force_fp16,
     )

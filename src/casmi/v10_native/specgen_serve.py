@@ -714,6 +714,24 @@ def plan_blind_formula_targets(
     return targets, stats
 
 
+def _normalize_row_exclude_keys(
+    item: str | set[str] | frozenset[str] | Sequence[str] | None,
+) -> frozenset[str]:
+    if item is None:
+        return frozenset()
+    if isinstance(item, str):
+        s = item.strip()
+        return frozenset({s, s[:14]}) if s else frozenset()
+    out: set[str] = set()
+    for k in item:
+        if k:
+            ks = str(k).strip()
+            if ks:
+                out.add(ks)
+                out.add(ks[:14])
+    return frozenset(out)
+
+
 @torch.no_grad()
 def retrieve_specgen_v4_donors_blind(
     q_embs: np.ndarray,
@@ -723,8 +741,8 @@ def retrieve_specgen_v4_donors_blind(
     k_retrieve: int = 4,
     pool_k: int = 64,
     formula_w: float = 0.35,
-    exclude_keys: set[str] | None = None,
-    per_row_exclude_keys: Sequence[str | None] | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_row_exclude_keys: Sequence[str | set[str] | frozenset[str] | Sequence[str] | None] | None = None,
     flash_donor_lists: Sequence[Sequence[int]] | None = None,
     device: torch.device | None = None,
     chunk_size: int = 256,
@@ -765,22 +783,35 @@ def retrieve_specgen_v4_donors_blind(
 
     dev = device if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
     donor_keys = donor_store.donor_keys
-    key_to_idx: dict[str, int] | None = None
+    key_to_idxs: dict[str, list[int]] | None = None
+    excl_g_norm = _normalize_row_exclude_keys(exclude_keys)
     global_excl_idx = np.empty(0, dtype=np.int64)
-    if exclude_keys:
-        key_to_idx = {key: i for i, key in enumerate(donor_keys)}
-        global_excl_idx = np.asarray(
-            sorted(key_to_idx[ek] for ek in exclude_keys if ek in key_to_idx), dtype=np.int64
-        )
-    row_excl_idx: np.ndarray | None = None
+    if excl_g_norm or per_row_exclude_keys is not None:
+        key_to_idxs = {}
+        for i, key in enumerate(donor_keys):
+            ks = str(key)
+            key_to_idxs.setdefault(ks, []).append(i)
+            k14 = ks[:14]
+            if k14 != ks:
+                key_to_idxs.setdefault(k14, []).append(i)
+    if excl_g_norm and key_to_idxs is not None:
+        g_set: set[int] = set()
+        for ek in excl_g_norm:
+            g_set.update(key_to_idxs.get(ek, ()))
+        global_excl_idx = np.asarray(sorted(g_set), dtype=np.int64)
+    row_excl_key_sets: list[frozenset[str]] | None = None
+    row_excl_idx_sets: list[frozenset[int]] | None = None
     if per_row_exclude_keys is not None:
         if len(per_row_exclude_keys) != n:
             raise ValueError(f"per_row_exclude_keys length {len(per_row_exclude_keys)} != {n}")
-        if key_to_idx is None:
-            key_to_idx = {key: i for i, key in enumerate(donor_keys)}
-        row_excl_idx = np.asarray(
-            [key_to_idx.get(ek, -1) if ek else -1 for ek in per_row_exclude_keys], dtype=np.int64
-        )
+        assert key_to_idxs is not None
+        row_excl_key_sets = [_normalize_row_exclude_keys(item) for item in per_row_exclude_keys]
+        row_excl_idx_sets = []
+        for kset in row_excl_key_sets:
+            idxs_i: set[int] = set()
+            for ek in kset:
+                idxs_i.update(key_to_idxs.get(ek, ()))
+            row_excl_idx_sets.append(frozenset(idxs_i))
 
     use_fp16 = dev.type == "cuda"
     d_dtype = torch.float16 if use_fp16 else torch.float32
@@ -801,12 +832,18 @@ def retrieve_specgen_v4_donors_blind(
             sims = torch.matmul(q_emb_t[start:stop], d_emb_t)  # (C, N_d)
             if global_excl_t is not None:
                 sims.index_fill_(1, global_excl_t, -1e4)
-            if row_excl_idx is not None:
-                s_slice = row_excl_idx[start:stop]
-                has_self = np.flatnonzero(s_slice >= 0)
-                if len(has_self) > 0:
-                    r_t = torch.from_numpy(has_self).to(dev, dtype=torch.long)
-                    c_t = torch.from_numpy(s_slice[has_self]).to(dev, dtype=torch.long)
+            if row_excl_idx_sets is not None:
+                r_coords: list[int] = []
+                c_coords: list[int] = []
+                for local_r, global_r in enumerate(range(start, stop)):
+                    ex_cols = row_excl_idx_sets[global_r]
+                    if ex_cols:
+                        for c_idx in ex_cols:
+                            r_coords.append(local_r)
+                            c_coords.append(c_idx)
+                if r_coords:
+                    r_t = torch.tensor(r_coords, device=dev, dtype=torch.long)
+                    c_t = torch.tensor(c_coords, device=dev, dtype=torch.long)
                     sims[r_t, c_t] = -1e4
 
             vals, idx = torch.topk(sims, k=eff_pool, dim=-1, largest=True, sorted=True)
@@ -845,7 +882,7 @@ def retrieve_specgen_v4_donors_blind(
         merged_nb = np.full((n, k), -1, dtype=np.int32)
         merged_sim = np.zeros((n, k), dtype=np.float32)
         for i in range(n):
-            self_i = int(row_excl_idx[i]) if row_excl_idx is not None else -1
+            self_set_i = row_excl_idx_sets[i] if row_excl_idx_sets is not None else frozenset()
             se_row = nb_out[i].tolist()
             se_srow = sim_out[i].tolist()
             fl_row = [int(d) for d in flash_donor_lists[i]]
@@ -858,7 +895,7 @@ def retrieve_specgen_v4_donors_blind(
                     break
                 if j < len(se_row):
                     d_se = int(se_row[j])
-                    if 0 <= d_se < donor_store.n_donors and d_se != self_i and d_se not in global_excl_set and d_se not in seen:
+                    if 0 <= d_se < donor_store.n_donors and d_se not in self_set_i and d_se not in global_excl_set and d_se not in seen:
                         seen.add(d_se)
                         md.append(d_se)
                         ms.append(float(se_srow[j]))
@@ -866,7 +903,7 @@ def retrieve_specgen_v4_donors_blind(
                     break
                 if j < len(fl_row):
                     d_fl = int(fl_row[j])
-                    if 0 <= d_fl < donor_store.n_donors and d_fl != self_i and d_fl not in global_excl_set and d_fl not in seen:
+                    if 0 <= d_fl < donor_store.n_donors and d_fl not in self_set_i and d_fl not in global_excl_set and d_fl not in seen:
                         seen.add(d_fl)
                         if qe is None:
                             qe = np.asarray(q_embs[i], dtype=np.float32)
@@ -879,14 +916,14 @@ def retrieve_specgen_v4_donors_blind(
 
     # Hard zero-leak post-check
     leaks = 0
-    if exclude_keys or per_row_exclude_keys is not None:
-        excl_g = exclude_keys or set()
+    if excl_g_norm or row_excl_key_sets is not None:
         for i in range(n):
-            ek_i = per_row_exclude_keys[i] if per_row_exclude_keys is not None else None
+            ek_set_i = row_excl_key_sets[i] if row_excl_key_sets is not None else frozenset()
             for d_id in nb_out[i].tolist():
                 if d_id >= 0:
-                    dk = donor_keys[int(d_id)]
-                    if dk in excl_g or (ek_i is not None and dk == ek_i):
+                    dk = str(donor_keys[int(d_id)])
+                    dk14 = dk[:14]
+                    if dk in excl_g_norm or dk14 in excl_g_norm or dk in ek_set_i or dk14 in ek_set_i:
                         leaks += 1
         if leaks > 0:
             raise RuntimeError(f"SpecGen v4 blind donor retrieval leaked {leaks} excluded donor keys!")
@@ -1107,8 +1144,9 @@ def decode_specgen_v4_blind(
     q_emb_by_qid: Mapping[int, np.ndarray],
     *,
     cfg: SpecGenServeConfig | None = None,
-    exclude_keys: set[str] | None = None,
-    per_qid_exclude_key: Mapping[int, str] | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_key: Mapping[int, str | set[str] | frozenset[str] | Sequence[str]] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str] | Sequence[str] | str] | None = None,
     flash_donors_by_qid: Mapping[int, Sequence[int]] | None = None,
     zero_analog: bool = False,
     workers: int = 4,
@@ -1164,9 +1202,16 @@ def decode_specgen_v4_blind(
         ],
         axis=0,
     )
-    per_row_excl = (
-        [per_qid_exclude_key.get(t.qid) for t in targets] if per_qid_exclude_key is not None else None
-    )
+    per_row_excl: list[frozenset[str]] | None = None
+    if per_qid_exclude_key is not None or per_qid_exclude_keys is not None:
+        per_row_excl = []
+        for t in targets:
+            s_row: set[str] = set()
+            if per_qid_exclude_key is not None and t.qid in per_qid_exclude_key:
+                s_row.update(_normalize_row_exclude_keys(per_qid_exclude_key[t.qid]))
+            if per_qid_exclude_keys is not None and t.qid in per_qid_exclude_keys:
+                s_row.update(_normalize_row_exclude_keys(per_qid_exclude_keys[t.qid]))
+            per_row_excl.append(frozenset(s_row))
     fl_lists = (
         [flash_donors_by_qid.get(t.qid, ()) for t in targets] if flash_donors_by_qid is not None else None
     )
@@ -2192,6 +2237,7 @@ def extract_isorefine_pass1_seeds(
     vocab=None,
     q_emb_by_qid: Mapping[int, np.ndarray] | None = None,
     exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str] | Sequence[str] | str] | None = None,
     k_seeds: int = 4,
     score_col: str = "specuni_rag",
     key_map: dict[str, str] | None = None,
@@ -2204,6 +2250,11 @@ def extract_isorefine_pass1_seeds(
     """
     km = key_map if key_map is not None else {}
     excl_global = {str(k)[:14] for k in (exclude_keys or ()) if k}
+    per_q_excl_norm: dict[int, frozenset[str]] = (
+        {int(q): _normalize_row_exclude_keys(v) for q, v in per_qid_exclude_keys.items()}
+        if per_qid_exclude_keys
+        else {}
+    )
     k_cap = max(1, int(k_seeds))
 
     # Index Pass-1 non-written DB members grouped by (qid, formula) sorted by best available score
@@ -2231,15 +2282,17 @@ def extract_isorefine_pass1_seeds(
                 fm = r.get("formula")
                 if not smi or not fm:
                     continue
+                qi = int(r["qid"])
                 ik_raw = str(r.get("ik14") or "")[:14]
-                if ik_raw and ik_raw in excl_global:
+                q_ex = per_q_excl_norm.get(qi, frozenset())
+                if ik_raw and (ik_raw in excl_global or ik_raw in q_ex):
                     continue
                 sc = (
                     float(r[rank_col])
                     if (rank_col is not None and r.get(rank_col) is not None and np.isfinite(r[rank_col]))
                     else 0.0
                 )
-                by_qf.setdefault((int(r["qid"]), str(fm)), []).append((sc, str(smi), ik_raw))
+                by_qf.setdefault((qi, str(fm)), []).append((sc, str(smi), ik_raw))
             for lst in by_qf.values():
                 lst.sort(key=lambda x: (-x[0], x[1]))
 
@@ -2260,6 +2313,7 @@ def extract_isorefine_pass1_seeds(
         if need_idxs:
             q_embs_sub = np.stack([np.asarray(q_emb_by_qid[int(targets[i].qid)], dtype=np.float32) for i in need_idxs], axis=0)
             q_f_sub = np.stack([np.asarray(targets[i].counts, dtype=np.int16) for i in need_idxs], axis=0)
+            per_row_sub = [per_q_excl_norm.get(int(targets[i].qid), frozenset()) for i in need_idxs] if per_q_excl_norm else None
             nb_sub, sim_sub, _ = retrieve_specgen_v4_donors_blind(
                 q_embs_sub,
                 q_f_sub,
@@ -2268,16 +2322,18 @@ def extract_isorefine_pass1_seeds(
                 pool_k=64,
                 formula_w=0.50,
                 exclude_keys=excl_global if excl_global else None,
+                per_row_exclude_keys=per_row_sub,
             )
             d_keys = donor_store.donor_keys
             for row_i, orig_idx in enumerate(need_idxs):
                 q_fvec = q_f_sub[row_i]
+                q_ex = per_q_excl_norm.get(int(targets[orig_idx].qid), frozenset())
                 fb_list: list[tuple[float, str, str]] = []
                 for di, sv in zip(nb_sub[row_i].tolist(), sim_sub[row_i].tolist(), strict=True):
                     if di < 0 or di >= donor_store.n_donors:
                         continue
                     dk = str(d_keys[di])[:14]
-                    if dk in excl_global:
+                    if dk in excl_global or dk in q_ex:
                         continue
                     if not np.array_equal(donor_store.donor_formula[di], q_fvec):
                         continue
@@ -2307,6 +2363,7 @@ def extract_isorefine_pass1_seeds(
     for idx, t in enumerate(targets):
         qid = int(t.qid)
         excl_q = seed_excl_by_qid.setdefault(qid, set())
+        q_ex = per_q_excl_norm.get(qid, frozenset())
         chosen_smis: list[str] = []
         chosen_comp: list[float] = []
         seen_mk: set[str] = set()
@@ -2319,7 +2376,7 @@ def extract_isorefine_pass1_seeds(
             if not csmi:
                 continue
             mk = str(km.get(csmi) or ik_raw or "")[:14]
-            if not mk or mk in excl_global or mk in seen_mk:
+            if not mk or mk in excl_global or mk in q_ex or (ik_raw and ik_raw in q_ex) or mk in seen_mk:
                 continue
             seen_mk.add(mk)
             excl_q.add(mk)

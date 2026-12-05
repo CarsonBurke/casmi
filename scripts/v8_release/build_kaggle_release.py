@@ -151,6 +151,98 @@ def verify_zero_missing_transitive_imports(staging: Path) -> list[str]:
     return sorted(set(missing))
 
 
+def _copy_dir_tree(src_dir: Path, dst_dir: Path) -> list[str]:
+    """Copy a directory tree (skipping caches/bytecode) and return sorted relative POSIX paths under `dst_dir`."""
+    rels: list[str] = []
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for f in sorted(src_dir.rglob("*")):
+        if not f.is_file():
+            continue
+        rel = f.relative_to(src_dir)
+        if "__pycache__" in rel.parts or f.suffix in {".pyc", ".pyo"}:
+            continue
+        dst = dst_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, dst)
+        rels.append(rel.as_posix())
+    return rels
+
+
+def _verify_staged_v14_dependencies(
+    *,
+    bundle_raw: dict,
+    staging: Path,
+    relpaths: dict[str, str | None],
+) -> None:
+    """Fail-closed completeness & manifest check for v14-specworld-clean-issuer releases."""
+    disp = bundle_raw.get("displacement_policy") or {}
+    is_v14 = bool(disp.get("enabled")) or str(bundle_raw.get("version", "")).startswith("v14")
+    if not is_v14:
+        return
+
+    missing: list[str] = []
+    for req_k in ("fwd45_relpath", "fwd5_relpath", "fwd6_relpath", "e2e_v2_relpath", "tc_v3_relpath"):
+        if not relpaths.get(req_k):
+            missing.append(req_k)
+    if bool(disp.get("c1_enabled", False)) and not relpaths.get("c1_relpath"):
+        missing.append("c1_relpath")
+    if bool(disp.get("pass2_enabled", False)):
+        if not relpaths.get("specuni_v29_relpath"):
+            missing.append("specuni_v29_relpath")
+        gen_keys = ("gc_v2_relpath", "isorefine_v2_relpath", "specgen_v4_relpath", "modular_np_relpath")
+        if not any(relpaths.get(k) for k in gen_keys):
+            missing.append(f"at least one Pass-2 generator ({'/'.join(gen_keys)})")
+        if relpaths.get("gc_v2_relpath"):
+            for dep_k in (
+                "specembed_v3_relpath",
+                "specembed_v3_cache_relpath",
+                "distill_se3_cache_relpath",
+                "lib_open_structures_relpath",
+            ):
+                if not relpaths.get(dep_k):
+                    missing.append(f"gc_v2:{dep_k}")
+        if relpaths.get("isorefine_v2_relpath") or relpaths.get("specgen_v4_relpath"):
+            for dep_k in ("specembed_v2_relpath", "specuni_trunk_relpath", "specgen_donor_store_relpath"):
+                if not relpaths.get(dep_k):
+                    missing.append(f"isorefine_or_specgen:{dep_k}")
+        if relpaths.get("modular_np_relpath"):
+            for dep_k in ("modular_np_bank_relpath", "data_root_relpath"):
+                if not relpaths.get(dep_k):
+                    missing.append(f"modular_np:{dep_k}")
+
+    if missing:
+        raise ValueError(
+            f"Refusing to stage incomplete v14 release bundle (version={bundle_raw.get('version')!r}); "
+            f"missing required dependencies: {missing}"
+        )
+
+    # Verify donor cache manifests exist and have required files inside staging
+    if relpaths.get("specembed_v3_cache_relpath"):
+        se3_dir = staging / str(relpaths["specembed_v3_cache_relpath"])
+        for req_f in ("meta.json", "keys.parquet", "embeddings.npy"):
+            if not (se3_dir / req_f).is_file():
+                raise FileNotFoundError(f"Staged specembed_v3_cache missing required file: {req_f}")
+        meta = json.loads((se3_dir / "meta.json").read_text(encoding="utf-8"))
+        if not isinstance(meta, dict):
+            raise ValueError(f"Invalid specembed_v3_cache meta.json in {se3_dir}")
+
+    if relpaths.get("distill_se3_cache_relpath"):
+        dist_dir = staging / str(relpaths["distill_se3_cache_relpath"])
+        for req_f in (
+            "meta.json",
+            "polarity_manifest.json",
+            "keys.parquet",
+            "embeddings.npy",
+            "embeddings_pos.npy",
+            "embeddings_neg.npy",
+        ):
+            if not (dist_dir / req_f).is_file():
+                raise FileNotFoundError(f"Staged distill_se3_cache missing required file: {req_f}")
+        pol_man = json.loads((dist_dir / "polarity_manifest.json").read_text(encoding="utf-8"))
+        if not isinstance(pol_man, dict) or not pol_man.get("polarity_manifest_sha256"):
+            raise ValueError("Staged distill_se3_cache polarity_manifest.json missing polarity_manifest_sha256")
+
+
 def stage_dataset(
     *,
     repo_root: Path,
@@ -164,15 +256,27 @@ def stage_dataset(
     e2e_v2_ckpt: Path | None = None,
     tc_v3_ckpt: Path | None = None,
     c1_ckpt: Path | None = None,
+    c1_corpus_dir: Path | None = None,
     c1_gate_exact_eligible: bool = False,
     gc_v2_ckpt: Path | None = None,
     specuni_v29_ckpt: Path | None = None,
+    distill_se3_cache: Path | None = None,
+    fh_writer_ckpt: Path | None = None,
+    fh_index_dir: Path | None = None,
     isorefine_v2_ckpt: Path | None = None,
     specgen_v4_ckpt: Path | None = None,
+    specgen_donor_store: Path | None = None,
     modular_np_ckpt: Path | None = None,
+    modular_np_bank: Path | None = None,
     specembed_v2_ckpt: Path | None = None,
     specembed_v3_ckpt: Path | None = None,
+    specembed_v3_cache: Path | None = None,
     specuni_trunk_ckpt: Path | None = None,
+    lib_open_structures: Path | None = None,
+    db_structures: Path | None = None,
+    data_root: Path | None = None,
+    exclude_keys_global: Path | None = None,
+    per_qid_exclude_keys: Path | None = None,
     slot_fill_weights: Path | None = None,
     no_fwd40: bool = False,
     fwd5_latent_ce: bool = False,
@@ -235,13 +339,26 @@ def stage_dataset(
         "e2e_v2_relpath": None,
         "tc_v3_relpath": None,
         "c1_relpath": None,
+        "c1_corpus_relpath": None,
         "gc_v2_relpath": None,
+        "specuni_v29_relpath": None,
+        "distill_se3_cache_relpath": None,
+        "fh_writer_relpath": None,
+        "fh_index_relpath": None,
         "isorefine_v2_relpath": None,
         "specgen_v4_relpath": None,
+        "specgen_donor_store_relpath": None,
         "modular_np_relpath": None,
+        "modular_np_bank_relpath": None,
         "specembed_v2_relpath": None,
         "specembed_v3_relpath": None,
+        "specembed_v3_cache_relpath": None,
         "specuni_trunk_relpath": None,
+        "lib_open_structures_relpath": None,
+        "db_structures_relpath": None,
+        "data_root_relpath": None,
+        "exclude_keys_global_relpath": None,
+        "per_qid_exclude_keys_relpath": None,
     }
     for hdr_key, rel_dst, src_opt in (
         ("fwd5_relpath", "fwd5/ema_best.pt", fwd5_ckpt),
@@ -251,21 +368,55 @@ def stage_dataset(
         ("c1_relpath", "c1_v4/best.pt", c1_ckpt),
         ("gc_v2_relpath", "gc_v2/best.pt", gc_v2_ckpt),
         ("specuni_v29_relpath", "specuni_v29/ema_stage2b.pt", specuni_v29_ckpt),
+        ("fh_writer_relpath", "formula_head/best_bf16.pt", fh_writer_ckpt),
         ("isorefine_v2_relpath", "isorefine_v2/best.pt", isorefine_v2_ckpt),
         ("specgen_v4_relpath", "specgen_v4/best.pt", specgen_v4_ckpt),
         ("modular_np_relpath", "modular_np/best.pt", modular_np_ckpt),
         ("specembed_v2_relpath", "specembed_v2/best.pt", specembed_v2_ckpt),
         ("specembed_v3_relpath", "specembed_v3/best.pt", specembed_v3_ckpt),
         ("specuni_trunk_relpath", "specuni_trunk/ema_stage2b.pt", specuni_trunk_ckpt),
+        ("lib_open_structures_relpath", "lib_open/structures.parquet", lib_open_structures),
+        ("db_structures_relpath", "db/structures.parquet", db_structures),
+        ("exclude_keys_global_relpath", "exclusions/exclude_keys_global.json", exclude_keys_global),
+        ("per_qid_exclude_keys_relpath", "exclusions/per_qid_exclude_keys.json", per_qid_exclude_keys),
     ):
         if src_opt is not None:
             if not src_opt.is_file():
-                raise FileNotFoundError(f"Missing optional checkpoint for {rel_dst}: {src_opt}")
+                shutil.rmtree(staging, ignore_errors=True)
+                raise FileNotFoundError(f"Missing optional artifact for {rel_dst}: {src_opt}")
             dst_p = staging / rel_dst
             dst_p.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_opt, dst_p)
             extra_artifacts[rel_dst] = _sha256_file(dst_p)
             ckpt_relpaths[hdr_key] = rel_dst
+
+    for hdr_key, rel_dst, src_dir_opt in (
+        ("c1_corpus_relpath", "c1_corpus", c1_corpus_dir),
+        ("distill_se3_cache_relpath", "distill_se3_cache", distill_se3_cache),
+        ("fh_index_relpath", "formula_head/index", fh_index_dir),
+        ("specgen_donor_store_relpath", "specgen_donor_store", specgen_donor_store),
+        ("modular_np_bank_relpath", "modular_np_bank", modular_np_bank),
+        ("specembed_v3_cache_relpath", "specembed_v3_cache", specembed_v3_cache),
+        ("data_root_relpath", "modular_data_root", data_root),
+    ):
+        if src_dir_opt is not None:
+            if not src_dir_opt.is_dir():
+                shutil.rmtree(staging, ignore_errors=True)
+                raise FileNotFoundError(f"Missing optional store/index directory for {rel_dst}: {src_dir_opt}")
+            copied_sub = _copy_dir_tree(src_dir_opt, staging / rel_dst)
+            if not copied_sub:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise ValueError(f"Staged directory {rel_dst} from {src_dir_opt} is empty")
+            for sub in copied_sub:
+                sub_rel = f"{rel_dst}/{sub}"
+                extra_artifacts[sub_rel] = _sha256_file(staging / sub_rel)
+            ckpt_relpaths[hdr_key] = rel_dst
+
+    try:
+        _verify_staged_v14_dependencies(bundle_raw=bundle_raw, staging=staging, relpaths=ckpt_relpaths)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
     commit_stub_spec = (
         {
@@ -278,10 +429,12 @@ def stage_dataset(
     )
 
     # 4. Write casmi-v8-release.json header
+    bundle_digest = _sha256_file(staging / "model_bundle.json")
     header = {
         "format": "casmi-v8-release-delta-v1",
         "bundle_name": bundle_name,
         "bundle_version": bundle_raw.get("version", "v8-unify-v1"),
+        "bundle_sha256": bundle_digest["sha256"],
         "bundle_relpath": "model_bundle.json",
         "slot_fill_weights_relpath": slot_fill_rel,
         "git_head": _git_head(repo_root),
@@ -299,7 +452,7 @@ def stage_dataset(
         "commit_stub": commit_stub_spec,
         **ckpt_relpaths,
         "artifacts": {
-            "model_bundle.json": _sha256_file(staging / "model_bundle.json"),
+            "model_bundle.json": bundle_digest,
             "fwd45/ema_fixed.pt": _sha256_file(staging / "fwd45/ema_fixed.pt"),
             **extra_artifacts,
             "scripts/v8_release/serve_v8_on_v7fix.py": _sha256_file(scripts_dst / "serve_v8_on_v7fix.py"),
@@ -371,15 +524,27 @@ def main() -> None:
     ap.add_argument("--e2e-v2-ckpt", type=Path, default=None)
     ap.add_argument("--tc-v3-ckpt", type=Path, default=None)
     ap.add_argument("--c1-ckpt", type=Path, default=None)
+    ap.add_argument("--c1-corpus-dir", type=Path, default=None)
     ap.add_argument("--c1-gate-exact-eligible", action="store_true")
     ap.add_argument("--gc-v2-ckpt", type=Path, default=None)
     ap.add_argument("--specuni-v29-ckpt", type=Path, default=None)
+    ap.add_argument("--distill-se3-cache", type=Path, default=None)
+    ap.add_argument("--fh-writer-ckpt", type=Path, default=None)
+    ap.add_argument("--fh-index-dir", type=Path, default=None)
     ap.add_argument("--isorefine-v2-ckpt", type=Path, default=None)
     ap.add_argument("--specgen-v4-ckpt", type=Path, default=None)
+    ap.add_argument("--specgen-donor-store", type=Path, default=None)
     ap.add_argument("--modular-np-ckpt", type=Path, default=None)
+    ap.add_argument("--modular-np-bank", type=Path, default=None)
     ap.add_argument("--specembed-v2-ckpt", type=Path, default=None)
     ap.add_argument("--specembed-v3-ckpt", type=Path, default=None)
+    ap.add_argument("--specembed-v3-cache", type=Path, default=None)
     ap.add_argument("--specuni-trunk-ckpt", type=Path, default=None)
+    ap.add_argument("--lib-open-structures", type=Path, default=None)
+    ap.add_argument("--db-structures", type=Path, default=None)
+    ap.add_argument("--data-root", type=Path, default=None)
+    ap.add_argument("--exclude-keys-global", type=Path, default=None)
+    ap.add_argument("--per-qid-exclude-keys", type=Path, default=None)
     ap.add_argument("--no-fwd40", action="store_true")
     ap.add_argument("--fwd5-latent-ce", action="store_true")
     ap.add_argument("--e2e-max-candidates", type=int, default=64)
@@ -398,15 +563,27 @@ def main() -> None:
         e2e_v2_ckpt=args.e2e_v2_ckpt.resolve() if args.e2e_v2_ckpt is not None else None,
         tc_v3_ckpt=args.tc_v3_ckpt.resolve() if args.tc_v3_ckpt is not None else None,
         c1_ckpt=args.c1_ckpt.resolve() if args.c1_ckpt is not None else None,
+        c1_corpus_dir=args.c1_corpus_dir.resolve() if args.c1_corpus_dir is not None else None,
         c1_gate_exact_eligible=bool(args.c1_gate_exact_eligible),
         gc_v2_ckpt=args.gc_v2_ckpt.resolve() if args.gc_v2_ckpt is not None else None,
         specuni_v29_ckpt=args.specuni_v29_ckpt.resolve() if args.specuni_v29_ckpt is not None else None,
+        distill_se3_cache=args.distill_se3_cache.resolve() if args.distill_se3_cache is not None else None,
+        fh_writer_ckpt=args.fh_writer_ckpt.resolve() if args.fh_writer_ckpt is not None else None,
+        fh_index_dir=args.fh_index_dir.resolve() if args.fh_index_dir is not None else None,
         isorefine_v2_ckpt=args.isorefine_v2_ckpt.resolve() if args.isorefine_v2_ckpt is not None else None,
         specgen_v4_ckpt=args.specgen_v4_ckpt.resolve() if args.specgen_v4_ckpt is not None else None,
+        specgen_donor_store=args.specgen_donor_store.resolve() if args.specgen_donor_store is not None else None,
         modular_np_ckpt=args.modular_np_ckpt.resolve() if args.modular_np_ckpt is not None else None,
+        modular_np_bank=args.modular_np_bank.resolve() if args.modular_np_bank is not None else None,
         specembed_v2_ckpt=args.specembed_v2_ckpt.resolve() if args.specembed_v2_ckpt is not None else None,
         specembed_v3_ckpt=args.specembed_v3_ckpt.resolve() if args.specembed_v3_ckpt is not None else None,
+        specembed_v3_cache=args.specembed_v3_cache.resolve() if args.specembed_v3_cache is not None else None,
         specuni_trunk_ckpt=args.specuni_trunk_ckpt.resolve() if args.specuni_trunk_ckpt is not None else None,
+        lib_open_structures=args.lib_open_structures.resolve() if args.lib_open_structures is not None else None,
+        db_structures=args.db_structures.resolve() if args.db_structures is not None else None,
+        data_root=args.data_root.resolve() if args.data_root is not None else None,
+        exclude_keys_global=args.exclude_keys_global.resolve() if args.exclude_keys_global is not None else None,
+        per_qid_exclude_keys=args.per_qid_exclude_keys.resolve() if args.per_qid_exclude_keys is not None else None,
         no_fwd40=bool(args.no_fwd40),
         fwd5_latent_ce=bool(args.fwd5_latent_ce),
         e2e_max_candidates=int(args.e2e_max_candidates),
