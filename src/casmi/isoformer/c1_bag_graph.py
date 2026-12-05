@@ -2346,33 +2346,46 @@ def score_candidate_pairs_bag_graph(
     if pairs.is_empty():
         return pl.DataFrame(schema=schema)
 
-    if exclude_keys:
-        g_excl = sorted({str(k).strip()[:14] for k in exclude_keys if k and str(k).strip()})
-        if g_excl:
-            pairs = pairs.filter(
-                ~pl.col("key").cast(pl.String).str.slice(0, 14).is_in(pl.Series(g_excl, dtype=pl.String).implode())
+    if exclude_keys or per_qid_exclude_keys:
+        eff_g = exclude_keys
+        eff_pq = per_qid_exclude_keys
+        if ref_structures is not None:
+            from casmi.isoformer.library_live import expand_exclusions_via_structures
+
+            exp_g, exp_pq, _, _ = expand_exclusions_via_structures(
+                ref_structures,
+                exclude_keys=exclude_keys,
+                per_qid_exclude_keys=per_qid_exclude_keys,
             )
-    if per_qid_exclude_keys and not pairs.is_empty():
-        pq_rows = [
-            (int(q), str(k).strip()[:14])
-            for q, ks in per_qid_exclude_keys.items()
-            for k in ks
-            if k and str(k).strip()
-        ]
-        if pq_rows:
-            pq_df = pl.DataFrame(
-                pq_rows,
-                schema={"__pq_bag": pl.Int64, "__pq_key": pl.String},
-                orient="row",
-            ).unique()
-            pairs = (
-                pairs.with_columns(
-                    pl.col("bag_id").cast(pl.Int64).alias("__pq_bag"),
-                    pl.col("key").cast(pl.String).str.slice(0, 14).alias("__pq_key"),
+            eff_g = exp_g or None
+            eff_pq = exp_pq or None
+        if eff_g:
+            g_excl = sorted({str(k).strip()[:14] for k in eff_g if k and str(k).strip()})
+            if g_excl:
+                pairs = pairs.filter(
+                    ~pl.col("key").cast(pl.String).str.slice(0, 14).is_in(pl.Series(g_excl, dtype=pl.String).implode())
                 )
-                .join(pq_df, on=["__pq_bag", "__pq_key"], how="anti")
-                .drop("__pq_bag", "__pq_key")
-            )
+        if eff_pq and not pairs.is_empty():
+            pq_rows = [
+                (int(q), str(k).strip()[:14])
+                for q, ks in eff_pq.items()
+                for k in ks
+                if k and str(k).strip()
+            ]
+            if pq_rows:
+                pq_df = pl.DataFrame(
+                    pq_rows,
+                    schema={"__pq_bag": pl.Int64, "__pq_key": pl.String},
+                    orient="row",
+                ).unique()
+                pairs = (
+                    pairs.with_columns(
+                        pl.col("bag_id").cast(pl.Int64).alias("__pq_bag"),
+                        pl.col("key").cast(pl.String).str.slice(0, 14).alias("__pq_key"),
+                    )
+                    .join(pq_df, on=["__pq_bag", "__pq_key"], how="anti")
+                    .drop("__pq_bag", "__pq_key")
+                )
     if pairs.is_empty():
         return pl.DataFrame(schema=schema)
 

@@ -29,17 +29,26 @@ if _REPO_SRC not in sys.path:
     sys.path.insert(0, _REPO_SRC)
 
 from casmi.v8_unify.release_contract import (  # noqa: E402
+    C1_CORPUS_ALLOWLIST,
     DATA_ROOT_OPTIONAL_RELPATHS,
     DATA_ROOT_REQUIRED_RELPATHS,
+    DISTILL_SE3_CACHE_ALLOWLIST,
+    FORMULA_INDEX_ALLOWLIST,
+    MODULAR_NP_BANK_ALLOWLIST,
     SOURCE_TREE_ALLOWED_EXTENSIONS,
     SOURCE_TREE_ALLOWED_FILENAMES,
+    SPECEMBED_V3_CACHE_ALLOWLIST,
+    SPECGEN_DONOR_STORE_ALLOWLIST,
     assert_safe_staging_path,
+    parse_exclude_keys_global_file,
+    parse_per_qid_exclude_keys_file,
     resolve_pinned_c1_corpus_name,
     resolve_pinned_c1_corpus_structures_sha256,
     validate_c1_corpus_dir,
     validate_formula_index_dir,
     validate_modular_np_bank_dir,
     validate_specgen_donor_store_dir,
+    validate_staged_exclude_keys_json,
     validate_v14_bundle_identity,
 )
 
@@ -188,25 +197,45 @@ def verify_zero_missing_transitive_imports(staging: Path) -> list[str]:
     return sorted(set(missing))
 
 
-def _copy_dir_tree(src_dir: Path, dst_dir: Path) -> list[str]:
-    """Copy a bounded store/index directory tree with fail-closed forbidden-path & symlink guards."""
+def _copy_dir_tree(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    allowed_relpaths: frozenset[str] | set[str],
+) -> list[str]:
+    """Copy ONLY explicitly allowlisted runtime files from a store/index directory.
+
+    Enforces fail-closed forbidden-path (`h2_frozen*`, `splits/h2*`, `nist*`, `pc_sids`/`pcsid`)
+    and symlink-escape checks on EVERY entry BEFORE skipping or opening, and never stages any
+    unallowlisted extra file.
+    """
+    if not allowed_relpaths:
+        raise ValueError(f"copy_dir_tree:{dst_dir.name}: explicit non-empty allowed_relpaths is required")
+    allow_set = frozenset(allowed_relpaths)
     assert_safe_staging_path(src_dir, context=f"copy_dir_tree:{dst_dir.name}")
     rels: list[str] = []
     dst_dir.mkdir(parents=True, exist_ok=True)
     for f in sorted(src_dir.rglob("*")):
         rel = f.relative_to(src_dir)
-        # Enforce forbidden-path & symlink-escape checks BEFORE skipping, following, or opening any entry!
-        if f.is_symlink():
-            assert_safe_staging_path(f, allow_root=src_dir, context=f"copy_dir_tree:{dst_dir.name}")
+        # Enforce forbidden-path & symlink-escape checks on EVERY entry BEFORE skipping, following, or opening!
+        assert_safe_staging_path(f, allow_root=src_dir, context=f"copy_dir_tree:{dst_dir.name}")
         if "__pycache__" in rel.parts or f.suffix in {".pyc", ".pyo"}:
             continue
-        assert_safe_staging_path(f, allow_root=src_dir, context=f"copy_dir_tree:{dst_dir.name}")
         if not f.is_file():
             continue
+        rel_posix = rel.as_posix()
+        if rel_posix not in allow_set:
+            continue
+        assert_safe_staging_path(
+            f,
+            allow_root=src_dir,
+            allowlist=allow_set,
+            context=f"copy_dir_tree:{dst_dir.name}:{rel_posix}",
+        )
         dst = dst_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(f, dst)
-        rels.append(rel.as_posix())
+        rels.append(rel_posix)
     return rels
 
 
@@ -382,6 +411,19 @@ def _verify_staged_v14_dependencies(
         pol_man = json.loads((dist_dir / "polarity_manifest.json").read_text(encoding="utf-8"))
         if not isinstance(pol_man, dict) or not pol_man.get("polarity_manifest_sha256"):
             raise ValueError("Staged distill_se3_cache polarity_manifest.json missing polarity_manifest_sha256")
+
+    if relpaths.get("exclude_keys_global_relpath"):
+        validate_staged_exclude_keys_json(
+            staging / str(relpaths["exclude_keys_global_relpath"]),
+            kind="global",
+            context="build_kaggle_release:exclude_keys_global",
+        )
+    if relpaths.get("per_qid_exclude_keys_relpath"):
+        validate_staged_exclude_keys_json(
+            staging / str(relpaths["per_qid_exclude_keys_relpath"]),
+            kind="per_qid",
+            context="build_kaggle_release:per_qid_exclude_keys",
+        )
 
 
 def stage_dataset(
@@ -590,8 +632,6 @@ def stage_dataset(
         ("specuni_trunk_relpath", "specuni_trunk/ema_stage2b.pt", specuni_trunk_ckpt),
         ("lib_open_structures_relpath", "lib_open/structures.parquet", lib_open_structures),
         ("db_structures_relpath", "db/structures.parquet", db_structures),
-        ("exclude_keys_global_relpath", "exclusions/exclude_keys_global.json", exclude_keys_global),
-        ("per_qid_exclude_keys_relpath", "exclusions/per_qid_exclude_keys.json", per_qid_exclude_keys),
     ):
         if src_opt is not None:
             try:
@@ -608,20 +648,57 @@ def stage_dataset(
             extra_artifacts[rel_dst] = _sha256_file(dst_p)
             ckpt_relpaths[hdr_key] = rel_dst
 
-    for hdr_key, rel_dst, src_dir_opt in (
-        ("c1_corpus_relpath", "c1_corpus", c1_corpus_dir),
-        ("distill_se3_cache_relpath", "distill_se3_cache", distill_se3_cache),
-        ("fh_index_relpath", "formula_head/index", fh_index_dir),
-        ("specgen_donor_store_relpath", "specgen_donor_store", specgen_donor_store),
-        ("modular_np_bank_relpath", "modular_np_bank", modular_np_bank),
-        ("specembed_v3_cache_relpath", "specembed_v3_cache", specembed_v3_cache),
+    # Parse any supported embargo format (JSON list/dict OR newline-delimited text) and serialize canonical sorted JSON!
+    if exclude_keys_global is not None:
+        rel_dst = "exclusions/exclude_keys_global.json"
+        try:
+            assert_safe_staging_path(exclude_keys_global, context=f"artifact:{rel_dst}")
+            parsed_global = parse_exclude_keys_global_file(
+                exclude_keys_global,
+                context="build_kaggle_release:exclude_keys_global",
+            )
+            dst_p = staging / rel_dst
+            dst_p.parent.mkdir(parents=True, exist_ok=True)
+            dst_p.write_text(json.dumps(parsed_global, indent=2) + "\n", encoding="utf-8")
+            validate_staged_exclude_keys_json(dst_p, kind="global", context="build_kaggle_release:exclude_keys_global")
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        extra_artifacts[rel_dst] = _sha256_file(dst_p)
+        ckpt_relpaths["exclude_keys_global_relpath"] = rel_dst
+
+    if per_qid_exclude_keys is not None:
+        rel_dst = "exclusions/per_qid_exclude_keys.json"
+        try:
+            assert_safe_staging_path(per_qid_exclude_keys, context=f"artifact:{rel_dst}")
+            parsed_pq = parse_per_qid_exclude_keys_file(
+                per_qid_exclude_keys,
+                context="build_kaggle_release:per_qid_exclude_keys",
+            )
+            dst_p = staging / rel_dst
+            dst_p.parent.mkdir(parents=True, exist_ok=True)
+            dst_p.write_text(json.dumps(parsed_pq, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            validate_staged_exclude_keys_json(dst_p, kind="per_qid", context="build_kaggle_release:per_qid_exclude_keys")
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        extra_artifacts[rel_dst] = _sha256_file(dst_p)
+        ckpt_relpaths["per_qid_exclude_keys_relpath"] = rel_dst
+
+    for hdr_key, rel_dst, src_dir_opt, allowlist_opt in (
+        ("c1_corpus_relpath", "c1_corpus", c1_corpus_dir, C1_CORPUS_ALLOWLIST),
+        ("distill_se3_cache_relpath", "distill_se3_cache", distill_se3_cache, DISTILL_SE3_CACHE_ALLOWLIST),
+        ("fh_index_relpath", "formula_head/index", fh_index_dir, FORMULA_INDEX_ALLOWLIST),
+        ("specgen_donor_store_relpath", "specgen_donor_store", specgen_donor_store, SPECGEN_DONOR_STORE_ALLOWLIST),
+        ("modular_np_bank_relpath", "modular_np_bank", modular_np_bank, MODULAR_NP_BANK_ALLOWLIST),
+        ("specembed_v3_cache_relpath", "specembed_v3_cache", specembed_v3_cache, SPECEMBED_V3_CACHE_ALLOWLIST),
     ):
         if src_dir_opt is not None:
             try:
                 assert_safe_staging_path(src_dir_opt, context=f"dir:{rel_dst}")
                 if not src_dir_opt.is_dir():
                     raise FileNotFoundError(f"Missing optional store/index directory for {rel_dst}: {src_dir_opt}")
-                copied_sub = _copy_dir_tree(src_dir_opt, staging / rel_dst)
+                copied_sub = _copy_dir_tree(src_dir_opt, staging / rel_dst, allowed_relpaths=allowlist_opt)
             except BaseException:
                 shutil.rmtree(staging, ignore_errors=True)
                 raise
@@ -722,6 +799,7 @@ def stage_dataset(
     files_map: dict[str, dict[str, object]] = {}
     total_bytes = 0
     for f in sorted(staging.rglob("*")):
+        assert_safe_staging_path(f, allow_root=staging, context="build_kaggle_release:manifest")
         if not f.is_file():
             continue
         rel = f.relative_to(staging).as_posix()

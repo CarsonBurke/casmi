@@ -840,6 +840,50 @@ def _sha256_file_hex(p: Path) -> str:
         return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
+def _write_valid_c1_corpus(
+    corpus_dir: Path,
+    *,
+    mol_ids: tuple[int, ...] = (10, 11),
+    keys: tuple[str, ...] = ("KEYC1SYNTH0001", "KEYC1SYNTH0002"),
+) -> Path:
+    """Write a tiny, schema-complete, aligned synthetic C1 corpus (`structures.parquet` + 6-file `spectra_store/`)."""
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    ss = corpus_dir / "spectra_store"
+    ss.mkdir(parents=True, exist_ok=True)
+    n = len(mol_ids)
+    pl.DataFrame(
+        {
+            "mol_id": pl.Series(list(mol_ids), dtype=pl.UInt32),
+            "key": list(keys),
+            "smiles": ["CCO"] * n,
+            "formula": ["C2H6O"] * n,
+            "train_ik14s": [[k] for k in keys],
+        }
+    ).write_parquet(corpus_dir / "structures.parquet")
+    np.save(ss / "mz.npy", np.array([100.0 + i for i in range(n * 2)], dtype=np.float64))
+    np.save(ss / "intensity.npy", np.array([1.0, 0.5] * n, dtype=np.float32))
+    np.save(ss / "peak_off.npy", np.arange(0, (n + 1) * 2, 2, dtype=np.int64))
+    np.save(ss / "ce.npy", np.full((n, 6), np.nan, dtype=np.float32))
+    (ss / "adducts.txt").write_text("[M+H]+\n", encoding="utf-8")
+    pl.DataFrame(
+        {
+            "spec_id": pl.Series(list(range(n)), dtype=pl.UInt32),
+            "mol_id": pl.Series(list(mol_ids), dtype=pl.UInt32),
+            "lib": ["gnps"] * n,
+            "domain": ["qtof"] * n,
+            "high_res": [True] * n,
+            "adduct": ["[M+H]+"] * n,
+            "mode": ["positive"] * n,
+            "precursor_mz": [301.1] * n,
+            "n_peaks": pl.Series([2] * n, dtype=pl.Int32),
+            "adduct_id": pl.Series([0] * n, dtype=pl.Int16),
+            "lib_id": pl.Series([0] * n, dtype=pl.Int8),
+            "domain_id": pl.Series([0] * n, dtype=pl.Int8),
+        }
+    ).write_parquet(ss / "meta.parquet")
+    return corpus_dir
+
+
 def test_p1_1_single_manifest_drives_preflight_localize_and_stage_b(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """P1-1: Every path verified in preflight (including package-v7 FormulaHead) is localized & passed identically to Stage-B."""
     launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
@@ -874,8 +918,6 @@ def test_p1_1_single_manifest_drives_preflight_localize_and_stage_b(tmp_path: Pa
         "e2e_v2/best.pt",
         "tc_v3/ema_best.pt",
         "c1_v4/best.pt",
-        "c1_corpus/structures.parquet",
-        "c1_corpus/spectra_store/meta.parquet",
         "gc_v2/best.pt",
         "specuni_v29/ema_stage2b.pt",
         "specembed_v3/best.pt",
@@ -893,6 +935,7 @@ def test_p1_1_single_manifest_drives_preflight_localize_and_stage_b(tmp_path: Pa
         p = v8_root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(b"v14-artifact-" + rel.encode())
+    _write_valid_c1_corpus(v8_root / "c1_corpus")
     v14_b_obj = json.loads((REPO_ROOT / "configs/v14_specworld_clean_issuer_bundle.json").read_text(encoding="utf-8"))
     v14_b_obj["displacement_policy"]["c1_pinned_corpus"] = "synthetic_c1_corpus"
     v14_b_obj["displacement_policy"]["c1_pinned_corpus_structures_sha256"] = _sha256_file_hex(
@@ -925,6 +968,12 @@ def test_p1_1_single_manifest_drives_preflight_localize_and_stage_b(tmp_path: Pa
         "lib_open_structures_relpath": "lib_open/structures.parquet",
     }
     (v8_root / mod.V8_RELEASE).write_text(json.dumps(v8_header), encoding="utf-8")
+    v8_files_map = {
+        f.relative_to(v8_root).as_posix(): {"bytes": f.stat().st_size, "sha256": _sha256_file_hex(f)}
+        for f in sorted(v8_root.rglob("*"))
+        if f.is_file() and f.relative_to(v8_root).as_posix() not in {"casmi-release.json", "dataset-metadata.json"}
+    }
+    (v8_root / "casmi-release.json").write_text(json.dumps({"files": v8_files_map}), encoding="utf-8")
 
     tree_dir = tmp_path / "tree"
     monkeypatch.setattr(mod, "TREE", tree_dir)
@@ -1033,10 +1082,7 @@ def test_p1_2_release_builder_v14_complete_set_and_fail_closed_v13_receipt_rejec
     mn_bank.mkdir()
     for fn in MODULAR_NP_BANK_REQUIRED_FILES:
         (mn_bank / fn).write_bytes(b"mn-" + fn.encode())
-    c1_corp = tmp_path / "c1_corpus"
-    (c1_corp / "spectra_store").mkdir(parents=True)
-    (c1_corp / "structures.parquet").write_bytes(b"PAR1-c1-struct")
-    (c1_corp / "spectra_store/meta.parquet").write_bytes(b"PAR1-c1-meta")
+    c1_corp = _write_valid_c1_corpus(tmp_path / "c1_corpus")
 
     v14_synth_obj = json.loads(v14_bundle.read_text(encoding="utf-8"))
     v14_synth_obj["displacement_policy"]["c1_pinned_corpus"] = "synthetic_c1_corpus"
@@ -1975,11 +2021,7 @@ def _make_complete_v14_builder_inputs(tmp_path: Path) -> dict[str, Path]:
     lib_st.write_bytes(b"PAR1-lib")
     out["lib_open_structures"] = lib_st
 
-    c1_corp = tmp_path / "c1_corpus"
-    (c1_corp / "spectra_store").mkdir(parents=True)
-    (c1_corp / "structures.parquet").write_bytes(b"PAR1-c1")
-    (c1_corp / "spectra_store/meta.parquet").write_bytes(b"PAR1-c1-meta")
-    out["c1_corpus_dir"] = c1_corp
+    out["c1_corpus_dir"] = _write_valid_c1_corpus(tmp_path / "c1_corpus")
 
     se3_cache = tmp_path / "se3_cache"
     se3_cache.mkdir()
@@ -2281,8 +2323,7 @@ def test_r2_p1_2_shared_v14_identity_and_formula_head_dir_rejected_in_build_stub
         (raw_v8 / "slot_fill.json").write_text('{"weights": {}}\n')
         for rel in (
             "fwd45/ema_fixed.pt", "fwd5/ema_best.pt", "fwd6b/ema_best.pt", "e2e_v2/best.pt",
-            "tc_v3/ema_best.pt", "c1_v4/best.pt", "c1_corpus/structures.parquet",
-            "c1_corpus/spectra_store/meta.parquet", "gc_v2/best.pt", "specuni_v29/ema_stage2b.pt",
+            "tc_v3/ema_best.pt", "c1_v4/best.pt", "gc_v2/best.pt", "specuni_v29/ema_stage2b.pt",
             "specembed_v3/best.pt", "lib_open/structures.parquet", "specembed_v3_cache/meta.json",
             "specembed_v3_cache/keys.parquet", "specembed_v3_cache/embeddings.npy",
             "distill_se3_cache/meta.json", "distill_se3_cache/polarity_manifest.json",
@@ -2292,6 +2333,7 @@ def test_r2_p1_2_shared_v14_identity_and_formula_head_dir_rejected_in_build_stub
             p = raw_v8 / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b"v14-" + rel.encode())
+        _write_valid_c1_corpus(raw_v8 / "c1_corpus")
         b_obj = json.loads(bundle_src.read_text(encoding="utf-8"))
         if isinstance(b_obj.get("displacement_policy"), dict) and b_obj["displacement_policy"].get("enabled"):
             b_obj["displacement_policy"]["c1_pinned_corpus"] = "synthetic_c1_corpus"
@@ -3009,11 +3051,12 @@ def test_r3_p1_2_c1_corpus_content_digest_pin_rejects_stage_a_layout_spoof(
     assert loaded_v14.displacement_policy is not None
     assert loaded_v14.displacement_policy.c1_pinned_corpus_structures_sha256 == LIBRARY_OPEN_V2_STRUCTURES_SHA256
 
-    # Stage-A-like spoof corpus with the EXACT same two filenames (`spectra_store/` + `structures.parquet`), wrong content!
-    stage_a_spoof = tmp_path / "stage_a_spoof_corpus"
-    (stage_a_spoof / "spectra_store").mkdir(parents=True)
-    (stage_a_spoof / "spectra_store/meta.parquet").write_bytes(b"PAR1-stage-a-meta")
-    (stage_a_spoof / "structures.parquet").write_bytes(b"PAR1-stage-a-wrong-structures")
+    # Stage-A-like spoof corpus with complete valid SpectrumStore layout (`spectra_store/` + `structures.parquet`), wrong content!
+    stage_a_spoof = _write_valid_c1_corpus(
+        tmp_path / "stage_a_spoof_corpus",
+        mol_ids=(100, 101),
+        keys=("SPOOFKEY000001", "SPOOFKEY000002"),
+    )
 
     # 1. release_contract.validate_c1_corpus_dir fails closed
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
@@ -3157,8 +3200,7 @@ def test_r3_p1_2_c1_corpus_content_digest_pin_rejects_stage_a_layout_spoof(
     (raw_v8 / "slot_fill.json").write_text('{"weights": {}}\n')
     for rel in (
         "fwd45/ema_fixed.pt", "fwd5/ema_best.pt", "fwd6b/ema_best.pt", "e2e_v2/best.pt",
-        "tc_v3/ema_best.pt", "c1_v4/best.pt", "c1_corpus/structures.parquet",
-        "c1_corpus/spectra_store/meta.parquet", "gc_v2/best.pt", "specuni_v29/ema_stage2b.pt",
+        "tc_v3/ema_best.pt", "c1_v4/best.pt", "gc_v2/best.pt", "specuni_v29/ema_stage2b.pt",
         "specembed_v3/best.pt", "lib_open/structures.parquet", "specembed_v3_cache/meta.json",
         "specembed_v3_cache/keys.parquet", "specembed_v3_cache/embeddings.npy",
         "distill_se3_cache/meta.json", "distill_se3_cache/polarity_manifest.json",
@@ -3168,6 +3210,11 @@ def test_r3_p1_2_c1_corpus_content_digest_pin_rejects_stage_a_layout_spoof(
         p = raw_v8 / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(b"spoof-" + rel.encode())
+    _write_valid_c1_corpus(
+        raw_v8 / "c1_corpus",
+        mol_ids=(200, 201),
+        keys=("SPOOFSTUB00001", "SPOOFSTUB00002"),
+    )
     hdr = {
         "format": "casmi-v8-release-delta-v1",
         "bundle_name": "v14_specworld_clean_issuer",
@@ -3815,3 +3862,618 @@ def test_r3_p1_6_rank1_protection_compares_strictly_over_shared_finite_engine_su
         iss_w, _ = issue_top25_from_scores(out_w, sc_w, km_w, workers=1)
         assert km_w[iss_w["smiles"][0][0]] == "P2CHALL0000095", f"mode={mode}: True shared-engine winner should authorize override!"
         assert aud_w["pass2_displacements"]["rank1_entered"] == 1
+
+
+def _build_r4_stub_env(
+    base: Path,
+    l_mod,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    staged_v8: Path | None = None,
+) -> dict[str, object]:
+    """Build a minimal complete commit-stub preflight environment for Round-4 regression tests."""
+    import csv
+
+    comp = base / "comp"
+    comp.mkdir(parents=True, exist_ok=True)
+    raw_test = comp / "test.parquet"
+    raw_test.write_bytes(b"PAR1-r4-visible-test")
+    raw_sample = comp / "sample_submission.csv"
+    with raw_sample.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["molecule_id", "smiles"])
+        w.writerow(["M1", "CCO"])
+    t_sha = _sha256_file_hex(raw_test)
+    s_sha = _sha256_file_hex(raw_sample)
+    monkeypatch.setattr(l_mod, "VISIBLE_TEST_SHA256", t_sha)
+    monkeypatch.setattr(l_mod, "VISIBLE_TEST_BYTES", raw_test.stat().st_size)
+    monkeypatch.setattr(l_mod, "VISIBLE_SAMPLE_SHA256", s_sha)
+    monkeypatch.setattr(l_mod, "VISIBLE_SAMPLE_BYTES", raw_sample.stat().st_size)
+    monkeypatch.delenv("KAGGLE_IS_COMPETITION_RERUN", raising=False)
+    monkeypatch.delenv("KAGGLE_KERNEL_RUN_TYPE", raising=False)
+
+    def _mk_man(root: Path) -> None:
+        files = {
+            f.relative_to(root).as_posix(): {"bytes": f.stat().st_size, "sha256": _sha256_file_hex(f)}
+            for f in sorted(root.rglob("*"))
+            if f.is_file() and f.relative_to(root).as_posix() not in {"casmi-release.json", "dataset-metadata.json"}
+        }
+        (root / "casmi-release.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+
+    raw_assets = base / "assets"
+    (raw_assets / "wheels").mkdir(parents=True, exist_ok=True)
+    (raw_assets / "casmi-assets.json").write_text("{}", encoding="utf-8")
+    (raw_assets / "wheels/d-0.1-py3-none-any.whl").write_bytes(b"whl")
+    raw_overlay = base / "overlay"
+    (raw_overlay / "src/casmi").mkdir(parents=True, exist_ok=True)
+    (raw_overlay / "casmi-overlay.json").write_text(json.dumps({"mode": "ranker"}), encoding="utf-8")
+    raw_writer = base / "writer"
+    (raw_writer / "src/casmi").mkdir(parents=True, exist_ok=True)
+    (raw_writer / "casmi-writer.json").write_text(json.dumps({"arguments": {}}), encoding="utf-8")
+    (raw_writer / "w1.py").write_text("print('ok')\n", encoding="utf-8")
+    (raw_writer / "slot_fill.json").write_text('{"weights": {}}\n', encoding="utf-8")
+    _mk_man(raw_writer)
+    raw_rt = base / "rt"
+    raw_rt.mkdir(parents=True, exist_ok=True)
+    (raw_rt / "site.tar").write_bytes(b"site")
+    rt_marker = raw_rt / l_mod.RUNTIME
+    rt_marker.write_text(json.dumps({"packages": {"torch": "2.6.0"}, "site": "site.tar"}), encoding="utf-8")
+    _mk_man(raw_rt)
+    raw_v7 = base / "v7"
+    v7_files = {}
+    for rel in (*l_mod.V7_NEEDED, l_mod.V7_FH_WRITER_RELPATH, *l_mod.V7_FH_INDEX_FILES):
+        p = raw_v7 / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"v7-" + rel.encode())
+        v7_files[rel] = {"bytes": p.stat().st_size, "sha256": _sha256_file_hex(p)}
+    v7_marker = raw_v7 / l_mod.V7_PACKAGE
+    v7_marker.write_text(json.dumps({"files": v7_files}), encoding="utf-8")
+
+    assert staged_v8 is not None
+    (staged_v8 / "src/casmi/v8_unify").mkdir(parents=True, exist_ok=True)
+    (staged_v8 / "src/casmi/v8_unify/release_contract.py").write_text(
+        (REPO_ROOT / "src/casmi/v8_unify/release_contract.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (staged_v8 / "scripts/v8_release/run_v8_stage.py").write_text(
+        (REPO_ROOT / "scripts/v8_release/run_v8_stage.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    hdr = json.loads((staged_v8 / l_mod.V8_RELEASE).read_text(encoding="utf-8"))
+    hdr["commit_stub"] = {"enabled": True, "test_sha256": t_sha, "sample_sha256": s_sha}
+    (staged_v8 / l_mod.V8_RELEASE).write_text(json.dumps(hdr, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _mk_man(staged_v8)
+    return {
+        "raw_test": raw_test,
+        "raw_sample": raw_sample,
+        "raw_assets": raw_assets,
+        "raw_overlay": raw_overlay,
+        "raw_writer": raw_writer,
+        "raw_v8": staged_v8,
+        "v8_header": hdr,
+        "v7_marker": v7_marker,
+        "runtime_marker": rt_marker,
+        "mk_man": _mk_man,
+    }
+
+
+def test_r4_p0_1_header_relpath_confinement_and_manifest_checked_before_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R4-P0-1: Launcher validates EVERY header-derived relpath against `release_root` confinement
+    AND `casmi-release.json` membership BEFORE opening or reading any file."""
+    import builtins
+    from unittest import mock
+
+    builder_p = REPO_ROOT / "scripts/v8_release/build_kaggle_release.py"
+    b_spec = importlib.util.spec_from_file_location("_test_r4_p0_1_builder", builder_p)
+    assert b_spec is not None and b_spec.loader is not None
+    b_mod = importlib.util.module_from_spec(b_spec)
+    sys.modules["_test_r4_p0_1_builder"] = b_mod
+    b_spec.loader.exec_module(b_mod)
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r4_p0_1_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r4_p0_1_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    fake_repo = _make_fake_builder_repo(tmp_path / "bld")
+    inputs = _make_complete_v14_builder_inputs(tmp_path / "bld")
+    v14_bundle = _make_synthetic_v14_bundle_for_c1_corpus(
+        tmp_path / "bld", inputs["c1_corpus_dir"] / "structures.parquet"
+    )
+    staged_v8 = tmp_path / "stub/v8"
+    b_mod.stage_dataset(
+        repo_root=fake_repo,
+        bundle_json=v14_bundle,
+        bundle_name="v14_specworld_clean_issuer",
+        out_dir=staged_v8,
+        no_fwd40=True,
+        fwd5_latent_ce=True,
+        commit_stub=True,
+        **inputs,
+    )
+    env = _build_r4_stub_env(tmp_path / "stub", l_mod, monkeypatch, staged_v8=staged_v8)
+    hdr_base = dict(env["v8_header"])  # type: ignore[arg-type]
+    cpu_cuda = {"probe": "nvidia-smi", "available": False, "device_count": 0, "devices": []}
+
+    # Create decoy files OUTSIDE `v8_root` AND an unmanifested file INSIDE `v8_root`
+    outside_bundle = tmp_path / "stub/outside/bundle.json"
+    outside_bundle.parent.mkdir(parents=True, exist_ok=True)
+    outside_bundle.write_text((staged_v8 / "model_bundle.json").read_text(encoding="utf-8"), encoding="utf-8")
+
+    unmanifested_bundle = staged_v8 / "unmanifested_bundle.json"
+    unmanifested_bundle.write_text((staged_v8 / "model_bundle.json").read_text(encoding="utf-8"), encoding="utf-8")
+
+    # Intercept builtins.open & Path.open to prove outside / unmanifested / symlink-escaped files are NEVER opened!
+    orig_builtin_open = builtins.open
+    orig_path_open = Path.open
+    forbidden_tokens = ("outside/bundle.json", "unmanifested_bundle.json", "escape_bundle.json")
+
+    def _guard_open(arg: object) -> None:
+        s = str(arg)
+        if any(tok in s for tok in forbidden_tokens):
+            raise AssertionError(f"UNCONFINED OR UNMANIFESTED FILE WAS OPENED: {s}")
+
+    monkeypatch.setattr(builtins, "open", lambda f, *a, **kw: (_guard_open(f), orig_builtin_open(f, *a, **kw))[1])
+    monkeypatch.setattr(Path, "open", lambda self, *a, **kw: (_guard_open(self), orig_path_open(self, *a, **kw))[1])
+
+    # Case 1: `bundle_relpath: "../outside/bundle.json"` -> rejected BEFORE opening in BOTH preflight & rerun!
+    hdr_trav = {**hdr_base, "bundle_relpath": "../outside/bundle.json"}
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        ValueError, match="unsafe release relative path"
+    ):
+        l_mod.run_commit_stub_preflight(
+            raw_test=env["raw_test"],  # type: ignore[arg-type]
+            raw_sample=env["raw_sample"],  # type: ignore[arg-type]
+            raw_assets=env["raw_assets"],  # type: ignore[arg-type]
+            raw_overlay=env["raw_overlay"],  # type: ignore[arg-type]
+            raw_writer=env["raw_writer"],  # type: ignore[arg-type]
+            raw_v8=staged_v8,
+            v8_header=hdr_trav,
+            v7_marker=env["v7_marker"],  # type: ignore[arg-type]
+            runtime_marker=env["runtime_marker"],  # type: ignore[arg-type]
+            out_dir=tmp_path / "stub/work_trav",
+            stub_required=True,
+        )
+    with pytest.raises(ValueError, match="unsafe release relative path"):
+        l_mod.validate_v14_release_bundle(staged_v8, hdr_trav, v7_root=env["v7_marker"].parent, context="rerun entry")  # type: ignore[union-attr]
+
+    # Case 2: Unmanifested path inside `v8_root` (`unmanifested_bundle.json`) -> rejected BEFORE opening!
+    hdr_unman = {**hdr_base, "bundle_relpath": "unmanifested_bundle.json"}
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        ValueError, match="not listed in casmi-release.json"
+    ):
+        l_mod.run_commit_stub_preflight(
+            raw_test=env["raw_test"],  # type: ignore[arg-type]
+            raw_sample=env["raw_sample"],  # type: ignore[arg-type]
+            raw_assets=env["raw_assets"],  # type: ignore[arg-type]
+            raw_overlay=env["raw_overlay"],  # type: ignore[arg-type]
+            raw_writer=env["raw_writer"],  # type: ignore[arg-type]
+            raw_v8=staged_v8,
+            v8_header=hdr_unman,
+            v7_marker=env["v7_marker"],  # type: ignore[arg-type]
+            runtime_marker=env["runtime_marker"],  # type: ignore[arg-type]
+            out_dir=tmp_path / "stub/work_unman",
+            stub_required=True,
+        )
+    with pytest.raises(ValueError, match="not listed in casmi-release.json"):
+        l_mod.validate_v14_release_bundle(staged_v8, hdr_unman, v7_root=env["v7_marker"].parent, context="rerun entry")  # type: ignore[union-attr]
+    unmanifested_bundle.unlink()
+
+    # Case 3: Symlink inside `v8_root` escaping to `../outside/bundle.json` (even if listed in manifest!) -> rejected BEFORE open!
+    esc_link = staged_v8 / "escape_bundle.json"
+    esc_link.symlink_to(outside_bundle)
+    man_obj = json.loads((staged_v8 / "casmi-release.json").read_text(encoding="utf-8"))
+    man_obj["files"]["escape_bundle.json"] = {"bytes": 10, "sha256": "a" * 64}
+    (staged_v8 / "casmi-release.json").write_text(json.dumps(man_obj), encoding="utf-8")
+    hdr_sym = {**hdr_base, "bundle_relpath": "escape_bundle.json"}
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        ValueError, match="escapes allowed root"
+    ):
+        l_mod.run_commit_stub_preflight(
+            raw_test=env["raw_test"],  # type: ignore[arg-type]
+            raw_sample=env["raw_sample"],  # type: ignore[arg-type]
+            raw_assets=env["raw_assets"],  # type: ignore[arg-type]
+            raw_overlay=env["raw_overlay"],  # type: ignore[arg-type]
+            raw_writer=env["raw_writer"],  # type: ignore[arg-type]
+            raw_v8=staged_v8,
+            v8_header=hdr_sym,
+            v7_marker=env["v7_marker"],  # type: ignore[arg-type]
+            runtime_marker=env["runtime_marker"],  # type: ignore[arg-type]
+            out_dir=tmp_path / "stub/work_sym",
+            stub_required=True,
+        )
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.validate_v14_release_bundle(staged_v8, hdr_sym, v7_root=env["v7_marker"].parent, context="rerun entry")  # type: ignore[union-attr]
+    esc_link.unlink()
+
+    # Case 4: Other header-derived relpath (`slot_fill_weights_relpath`) traversal -> rejected BEFORE opening!
+    hdr_sf_trav = {**hdr_base, "slot_fill_weights_relpath": "../outside/bundle.json"}
+    with pytest.raises(ValueError, match="unsafe release relative path"):
+        l_mod.validate_v14_release_bundle(staged_v8, hdr_sf_trav, v7_root=env["v7_marker"].parent, context="rerun entry")  # type: ignore[union-attr]
+
+
+def test_r4_p0_2_store_allowlists_and_forbidden_sid_artifacts_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R4-P0-2: `release_contract` forbids `pc_sids`/`pcsid` paths; `build_kaggle_release.py` enforces
+    explicit per-store allowlists (never staging `extra_junk.bin`) and fails closed BEFORE open on `*pc_sids*`/`*pcsid*`."""
+    import builtins
+
+    from casmi.v8_unify.release_contract import assert_safe_staging_path
+
+    builder_p = REPO_ROOT / "scripts/v8_release/build_kaggle_release.py"
+    b_spec = importlib.util.spec_from_file_location("_test_r4_p0_2_builder", builder_p)
+    assert b_spec is not None and b_spec.loader is not None
+    b_mod = importlib.util.module_from_spec(b_spec)
+    sys.modules["_test_r4_p0_2_builder"] = b_mod
+    b_spec.loader.exec_module(b_mod)
+
+    # 1. Direct contract check on pc_sids / pcsid filenames & directories
+    for bad_rel in ("pc_sids.parquet", "donor_pc_sids.npy", "pcsid_table.parquet", "pc_sids/sub.npy"):
+        with pytest.raises(ValueError, match="forbidden pc_sids"):
+            assert_safe_staging_path(tmp_path / bad_rel, context="test_sid")
+
+    fake_repo = _make_fake_builder_repo(tmp_path / "bld")
+    inputs = _make_complete_v14_builder_inputs(tmp_path / "bld")
+    v14_bundle = _make_synthetic_v14_bundle_for_c1_corpus(
+        tmp_path / "bld", inputs["c1_corpus_dir"] / "structures.parquet"
+    )
+
+    # 2. Plant unallowlisted `extra_junk.bin` inside EVERY store/bank directory BEFORE installing open() guard!
+    junk_paths = [
+        inputs["specgen_donor_store"] / "extra_junk.bin",
+        inputs["modular_np_bank"] / "extra_junk.bin",
+        inputs["c1_corpus_dir"] / "extra_junk.bin",
+        inputs["c1_corpus_dir"] / "spectra.parquet",
+        inputs["distill_se3_cache"] / "extra_junk.bin",
+        inputs["specembed_v3_cache"] / "extra_junk.bin",
+    ]
+    for jp in junk_paths:
+        jp.write_bytes(b"UNALLOWLISTED-JUNK-DO-NOT-STAGE")
+
+    # Intercept open() to prove extra_junk.bin and pc_sids artifacts are NEVER opened during staging!
+    orig_builtin_open = builtins.open
+    orig_path_open = Path.open
+    opened: list[str] = []
+
+    def _guard_open(arg: object) -> None:
+        s = str(arg)
+        opened.append(s)
+        low = s.lower()
+        if "extra_junk.bin" in low or "pc_sid" in low or "pcsid" in low:
+            raise AssertionError(f"UNALLOWLISTED OR FORBIDDEN FILE WAS OPENED: {s}")
+
+    monkeypatch.setattr(builtins, "open", lambda f, *a, **kw: (_guard_open(f), orig_builtin_open(f, *a, **kw))[1])
+    monkeypatch.setattr(Path, "open", lambda self, *a, **kw: (_guard_open(self), orig_path_open(self, *a, **kw))[1])
+
+    out_clean = tmp_path / "out_clean"
+    b_mod.stage_dataset(
+        repo_root=fake_repo,
+        bundle_json=v14_bundle,
+        bundle_name="v14_specworld_clean_issuer",
+        out_dir=out_clean,
+        no_fwd40=True,
+        fwd5_latent_ce=True,
+        commit_stub=True,
+        **inputs,
+    )
+    staged_rels = {
+        p.relative_to(out_clean).as_posix() for p in out_clean.rglob("*") if p.is_file()
+    }
+    assert not any("extra_junk.bin" in r for r in staged_rels)
+    assert "c1_corpus/spectra.parquet" not in staged_rels
+    man_files = set(json.loads((out_clean / "casmi-release.json").read_text(encoding="utf-8"))["files"].keys())
+    assert not any("extra_junk.bin" in r for r in man_files)
+
+    # 3. Synthetic `pc_sids.parquet` inside donor store -> build FAILS CLOSED BEFORE opening!
+    bad_pc = inputs["specgen_donor_store"] / "pc_sids.parquet"
+    with orig_path_open(bad_pc, "wb") as fh:
+        fh.write(b"PAR1-FORBIDDEN-SID")
+    with pytest.raises(ValueError, match="forbidden pc_sids"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            out_dir=tmp_path / "out_bad_pcsids",
+            no_fwd40=True,
+            fwd5_latent_ce=True,
+            commit_stub=True,
+            **inputs,
+        )
+    bad_pc.unlink()
+
+    # 4. Synthetic `pcsid_extra.npy` inside modular_np_bank -> build FAILS CLOSED BEFORE opening!
+    bad_pcsid = inputs["modular_np_bank"] / "pcsid_extra.npy"
+    with orig_path_open(bad_pcsid, "wb") as fh:
+        fh.write(b"FORBIDDEN-PCSID")
+    with pytest.raises(ValueError, match="forbidden pc_sids"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            out_dir=tmp_path / "out_bad_pcsid2",
+            no_fwd40=True,
+            fwd5_latent_ce=True,
+            commit_stub=True,
+            **inputs,
+        )
+
+
+def test_r4_p1_1_c1_corpus_validator_checks_full_spectrum_store_and_mol_id_alignment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R4-P1-1: A C1 corpus with a VALID pinned `structures.parquet` SHA-256 digest but missing
+    `spectra_store/mz.npy` (or misaligned `mol_id` in `meta.parquet`) fails closed across
+    `validate_c1_corpus_dir`, build, commit-stub preflight, rerun entry, `run_v8_stage`, and `serve_v8_on_v7fix`."""
+    from unittest import mock
+
+    from casmi.v8_unify.release_contract import validate_c1_corpus_dir
+
+    builder_p = REPO_ROOT / "scripts/v8_release/build_kaggle_release.py"
+    b_spec = importlib.util.spec_from_file_location("_test_r4_p1_1_builder", builder_p)
+    assert b_spec is not None and b_spec.loader is not None
+    b_mod = importlib.util.module_from_spec(b_spec)
+    sys.modules["_test_r4_p1_1_builder"] = b_mod
+    b_spec.loader.exec_module(b_mod)
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r4_p1_1_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r4_p1_1_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    stage_p = REPO_ROOT / "scripts/v8_release/run_v8_stage.py"
+    st_spec = importlib.util.spec_from_file_location("_test_r4_p1_1_stage", stage_p)
+    assert st_spec is not None and st_spec.loader is not None
+    stage_mod = importlib.util.module_from_spec(st_spec)
+    sys.modules["_test_r4_p1_1_stage"] = stage_mod
+    st_spec.loader.exec_module(stage_mod)
+
+    serve_p = REPO_ROOT / "scripts/v8_release/serve_v8_on_v7fix.py"
+    sv_spec = importlib.util.spec_from_file_location("_test_r4_p1_1_serve", serve_p)
+    assert sv_spec is not None and sv_spec.loader is not None
+    serve_mod = importlib.util.module_from_spec(sv_spec)
+    sys.modules["_test_r4_p1_1_serve"] = serve_mod
+    sv_spec.loader.exec_module(serve_mod)
+
+    fake_repo = _make_fake_builder_repo(tmp_path / "bld")
+    inputs = _make_complete_v14_builder_inputs(tmp_path / "bld")
+    c1_dir = inputs["c1_corpus_dir"]
+    valid_sha = _sha256_file_hex(c1_dir / "structures.parquet")
+    v14_bundle = _make_synthetic_v14_bundle_for_c1_corpus(tmp_path / "bld", c1_dir / "structures.parquet")
+    v14_raw = json.loads(v14_bundle.read_text(encoding="utf-8"))
+
+    # Stage a complete valid bundle first (for commit-stub & rerun-entry mutation tests)
+    staged_v8 = tmp_path / "stub/v8"
+    b_mod.stage_dataset(
+        repo_root=fake_repo,
+        bundle_json=v14_bundle,
+        bundle_name="v14_specworld_clean_issuer",
+        out_dir=staged_v8,
+        no_fwd40=True,
+        fwd5_latent_ce=True,
+        commit_stub=True,
+        **inputs,
+    )
+    env = _build_r4_stub_env(tmp_path / "stub", l_mod, monkeypatch, staged_v8=staged_v8)
+    cpu_cuda = {"probe": "nvidia-smi", "available": False, "device_count": 0, "devices": []}
+
+    # 1. Valid structures.parquet digest, but delete `spectra_store/mz.npy` -> FAILS CLOSED everywhere!
+    saved_mz = (c1_dir / "spectra_store/mz.npy").read_bytes()
+    (c1_dir / "spectra_store/mz.npy").unlink()
+    with pytest.raises(FileNotFoundError, match=r"missing required SpectrumStore file.*mz\.npy"):
+        validate_c1_corpus_dir(c1_dir, expected_structures_sha256=valid_sha, pinned_corpus_name="library_open_v2")
+    with pytest.raises(FileNotFoundError, match=r"missing required SpectrumStore file.*mz\.npy"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            out_dir=tmp_path / "out_missing_mz",
+            no_fwd40=True,
+            fwd5_latent_ce=True,
+            commit_stub=True,
+            **inputs,
+        )
+    with pytest.raises(FileNotFoundError, match=r"missing required SpectrumStore file.*mz\.npy"):
+        stage_mod.resolve_c1_corpus_dir(
+            c1_ckpt=inputs["c1_ckpt"],
+            c1_corpus_dir=c1_dir,
+            stage_a_corpus_dir=c1_dir,
+            c1_gate_exact_eligible=True,
+            bundle_raw=v14_raw,
+        )
+    with pytest.raises(FileNotFoundError, match=r"missing required SpectrumStore file.*mz\.npy"):
+        serve_mod._resolve_effective_c1_corpus_dir(
+            c1_ckpt=inputs["c1_ckpt"],
+            c1_corpus_dir=c1_dir,
+            reference_root=c1_dir,
+            pinned_corpus_name="synthetic_c1_corpus",
+            expected_structures_sha256=valid_sha,
+        )
+
+    # Also delete `mz.npy` inside staged bundle & regenerate manifest -> BOTH commit-stub & rerun fail closed!
+    saved_staged_mz = (staged_v8 / "c1_corpus/spectra_store/mz.npy").read_bytes()
+    (staged_v8 / "c1_corpus/spectra_store/mz.npy").unlink()
+    env["mk_man"](staged_v8)  # type: ignore[operator]
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        FileNotFoundError, match=r"missing required SpectrumStore file.*mz\.npy"
+    ):
+        l_mod.run_commit_stub_preflight(
+            raw_test=env["raw_test"],  # type: ignore[arg-type]
+            raw_sample=env["raw_sample"],  # type: ignore[arg-type]
+            raw_assets=env["raw_assets"],  # type: ignore[arg-type]
+            raw_overlay=env["raw_overlay"],  # type: ignore[arg-type]
+            raw_writer=env["raw_writer"],  # type: ignore[arg-type]
+            raw_v8=staged_v8,
+            v8_header=env["v8_header"],  # type: ignore[arg-type]
+            v7_marker=env["v7_marker"],  # type: ignore[arg-type]
+            runtime_marker=env["runtime_marker"],  # type: ignore[arg-type]
+            out_dir=tmp_path / "stub/work_no_mz",
+            stub_required=True,
+        )
+    with pytest.raises(FileNotFoundError, match=r"missing required SpectrumStore file.*mz\.npy"):
+        l_mod.validate_v14_release_bundle(
+            staged_v8, env["v8_header"], v7_root=env["v7_marker"].parent, context="rerun entry"  # type: ignore[arg-type,union-attr]
+        )
+    (staged_v8 / "c1_corpus/spectra_store/mz.npy").write_bytes(saved_staged_mz)
+    (c1_dir / "spectra_store/mz.npy").write_bytes(saved_mz)
+
+    # 2. All 6 files present + valid `structures.parquet` digest, BUT `meta.parquet` has unaligned `mol_id=99999`!
+    meta_p = c1_dir / "spectra_store/meta.parquet"
+    orig_meta = pl.read_parquet(meta_p)
+    orig_meta.with_columns(pl.lit(99999, dtype=pl.UInt32).alias("mol_id")).write_parquet(meta_p)
+    with pytest.raises(ValueError, match="absent from structures.parquet"):
+        validate_c1_corpus_dir(c1_dir, expected_structures_sha256=valid_sha, pinned_corpus_name="synthetic_c1_corpus")
+    with pytest.raises(ValueError, match="absent from structures.parquet"):
+        serve_mod._resolve_effective_c1_corpus_dir(
+            c1_ckpt=inputs["c1_ckpt"],
+            c1_corpus_dir=c1_dir,
+            reference_root=c1_dir,
+            pinned_corpus_name="synthetic_c1_corpus",
+            expected_structures_sha256=valid_sha,
+        )
+    orig_meta.write_parquet(meta_p)
+
+    # 3. Mismatched `intensity.npy` length -> fails closed!
+    np.save(c1_dir / "spectra_store/intensity.npy", np.array([1.0], dtype=np.float32))
+    with pytest.raises(ValueError, match="mz.npy shape.*intensity.npy shape"):
+        validate_c1_corpus_dir(c1_dir, expected_structures_sha256=valid_sha, pinned_corpus_name="synthetic_c1_corpus")
+
+
+def test_r4_p1_3_newline_txt_embargo_canonicalized_to_json_and_preflight_validates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R4-P1-3: Staging a newline-delimited `.txt` embargo file writes canonical sorted JSON;
+    commit-stub preflight validates staged `.json` embargo files (failing closed on malformed JSON);
+    and Stage-B `load_exclude_keys_global` parses the staged `.json` with zero `JSONDecodeError`."""
+    from unittest import mock
+
+    builder_p = REPO_ROOT / "scripts/v8_release/build_kaggle_release.py"
+    b_spec = importlib.util.spec_from_file_location("_test_r4_p1_3_builder", builder_p)
+    assert b_spec is not None and b_spec.loader is not None
+    b_mod = importlib.util.module_from_spec(b_spec)
+    sys.modules["_test_r4_p1_3_builder"] = b_mod
+    b_spec.loader.exec_module(b_mod)
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r4_p1_3_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r4_p1_3_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    serve_p = REPO_ROOT / "scripts/v8_release/serve_v8_on_v7fix.py"
+    sv_spec = importlib.util.spec_from_file_location("_test_r4_p1_3_serve", serve_p)
+    assert sv_spec is not None and sv_spec.loader is not None
+    serve_mod = importlib.util.module_from_spec(sv_spec)
+    sys.modules["_test_r4_p1_3_serve"] = serve_mod
+    sv_spec.loader.exec_module(serve_mod)
+
+    fake_repo = _make_fake_builder_repo(tmp_path / "bld")
+    inputs = _make_complete_v14_builder_inputs(tmp_path / "bld")
+    v14_bundle = _make_synthetic_v14_bundle_for_c1_corpus(
+        tmp_path / "bld", inputs["c1_corpus_dir"] / "structures.parquet"
+    )
+
+    # Newline-delimited `.txt` embargo with comments, blank lines, full 27-char InChIKeys, & duplicates!
+    txt_embargo = tmp_path / "embargo_keys.txt"
+    txt_embargo.write_text(
+        "# Frozen embargo keys\n"
+        "\n"
+        "ZZZZZZZZZZZZZZ-UHFFFAOYSA-N\n"
+        "AAAAAAAAAAAAAA-UHFFFAOYSA-N\n"
+        "AAAAAAAAAAAAAA\n"
+        "  BBBBBBBBBBBBBB  \n",
+        encoding="utf-8",
+    )
+    pq_embargo = tmp_path / "per_qid_embargo.json"
+    pq_embargo.write_text(
+        json.dumps({"10": ["CCCCCCCCCCCCCC-UHFFFAOYSA-N", "DDDDDDDDDDDDDD"], "2": "EEEEEEEEEEEEEE"}),
+        encoding="utf-8",
+    )
+
+    staged_v8 = tmp_path / "stub/v8"
+    b_mod.stage_dataset(
+        repo_root=fake_repo,
+        bundle_json=v14_bundle,
+        bundle_name="v14_specworld_clean_issuer",
+        out_dir=staged_v8,
+        exclude_keys_global=txt_embargo,
+        per_qid_exclude_keys=pq_embargo,
+        no_fwd40=True,
+        fwd5_latent_ce=True,
+        commit_stub=True,
+        **inputs,
+    )
+
+    staged_global = staged_v8 / "exclusions/exclude_keys_global.json"
+    staged_pq = staged_v8 / "exclusions/per_qid_exclude_keys.json"
+    assert staged_global.is_file() and staged_pq.is_file()
+    # Must be canonical sorted JSON!
+    assert json.loads(staged_global.read_text(encoding="utf-8")) == [
+        "AAAAAAAAAAAAAA",
+        "BBBBBBBBBBBBBB",
+        "ZZZZZZZZZZZZZZ",
+    ]
+    assert json.loads(staged_pq.read_text(encoding="utf-8")) == {
+        "2": ["EEEEEEEEEEEEEE"],
+        "10": ["CCCCCCCCCCCCCC", "DDDDDDDDDDDDDD"],
+    }
+    # Stage-B loader parses staged JSON with ZERO JSONDecodeError!
+    assert serve_mod.load_exclude_keys_global(staged_global) == {
+        "AAAAAAAAAAAAAA",
+        "BBBBBBBBBBBBBB",
+        "ZZZZZZZZZZZZZZ",
+    }
+    assert serve_mod.load_per_qid_exclude_keys(staged_pq) == {
+        2: {"EEEEEEEEEEEEEE"},
+        10: {"CCCCCCCCCCCCCC", "DDDDDDDDDDDDDD"},
+    }
+
+    # Commit-stub preflight passes cleanly on canonical staged JSON
+    env = _build_r4_stub_env(tmp_path / "stub", l_mod, monkeypatch, staged_v8=staged_v8)
+    cpu_cuda = {"probe": "nvidia-smi", "available": False, "device_count": 0, "devices": []}
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda):
+        rec_ok = l_mod.run_commit_stub_preflight(
+            raw_test=env["raw_test"],  # type: ignore[arg-type]
+            raw_sample=env["raw_sample"],  # type: ignore[arg-type]
+            raw_assets=env["raw_assets"],  # type: ignore[arg-type]
+            raw_overlay=env["raw_overlay"],  # type: ignore[arg-type]
+            raw_writer=env["raw_writer"],  # type: ignore[arg-type]
+            raw_v8=staged_v8,
+            v8_header=env["v8_header"],  # type: ignore[arg-type]
+            v7_marker=env["v7_marker"],  # type: ignore[arg-type]
+            runtime_marker=env["runtime_marker"],  # type: ignore[arg-type]
+            out_dir=tmp_path / "stub/work_ok",
+            stub_required=True,
+        )
+    assert rec_ok is not None and rec_ok["stub_active"] is True
+
+    # Corrupt staged `.json` with raw newline-delimited text -> BOTH commit-stub & rerun fail closed!
+    staged_global.write_text("AAAAAAAAAAAAAA\nBBBBBBBBBBBBBB\n", encoding="utf-8")
+    env["mk_man"](staged_v8)  # type: ignore[operator]
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        json.JSONDecodeError
+    ):
+        l_mod.run_commit_stub_preflight(
+            raw_test=env["raw_test"],  # type: ignore[arg-type]
+            raw_sample=env["raw_sample"],  # type: ignore[arg-type]
+            raw_assets=env["raw_assets"],  # type: ignore[arg-type]
+            raw_overlay=env["raw_overlay"],  # type: ignore[arg-type]
+            raw_writer=env["raw_writer"],  # type: ignore[arg-type]
+            raw_v8=staged_v8,
+            v8_header=env["v8_header"],  # type: ignore[arg-type]
+            v7_marker=env["v7_marker"],  # type: ignore[arg-type]
+            runtime_marker=env["runtime_marker"],  # type: ignore[arg-type]
+            out_dir=tmp_path / "stub/work_bad_json",
+            stub_required=True,
+        )
+    with pytest.raises(json.JSONDecodeError):
+        l_mod.validate_v14_release_bundle(
+            staged_v8, env["v8_header"], v7_root=env["v7_marker"].parent, context="rerun entry"  # type: ignore[arg-type,union-attr]
+        )

@@ -7,9 +7,12 @@ as well as from `build_kaggle_release.py`, `formula_recall.py`, `run_v8_stage.py
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+import math
 import os
+import struct
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +20,15 @@ from pathlib import Path
 FORMULA_INDEX_FILE_PAIRS: tuple[tuple[str, str], ...] = (
     ("group_mass.npy", "group_formula.npy"),
     ("f_mass.npy", "f_formula.npy"),
+)
+FORMULA_INDEX_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "group_mass.npy",
+        "group_formula.npy",
+        "f_mass.npy",
+        "f_formula.npy",
+        "meta.json",
+    }
 )
 
 # Exact source-tree staging allowlist for `src/casmi/`
@@ -42,10 +54,28 @@ DATA_ROOT_ALLOWLIST: frozenset[str] = frozenset(
     (*DATA_ROOT_REQUIRED_RELPATHS, *DATA_ROOT_OPTIONAL_RELPATHS)
 )
 
+# Exact runtime files loaded by `casmi.spectra.SpectrumStore.__init__` (matching `casmi.data.library.STORE_FILES`)
+SPECTRUM_STORE_REQUIRED_FILES: tuple[str, ...] = (
+    "mz.npy",
+    "intensity.npy",
+    "peak_off.npy",
+    "ce.npy",
+    "meta.parquet",
+    "adducts.txt",
+)
+SPECTRUM_STORE_META_REQUIRED_COLUMNS: tuple[str, ...] = (
+    "mol_id",
+    "precursor_mz",
+    "adduct_id",
+    "lib_id",
+    "domain_id",
+    "high_res",
+)
 C1_CORPUS_REQUIRED_RELPATHS: tuple[str, ...] = (
     "structures.parquet",
-    "spectra_store",
+    *(f"spectra_store/{fn}" for fn in SPECTRUM_STORE_REQUIRED_FILES),
 )
+C1_CORPUS_ALLOWLIST: frozenset[str] = frozenset(C1_CORPUS_REQUIRED_RELPATHS)
 
 # Authoritative on-disk SHA-256 of `data/library_open_v2/structures.parquet`
 LIBRARY_OPEN_V2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
@@ -68,6 +98,7 @@ SPECGEN_DONOR_STORE_REQUIRED_FILES: tuple[str, ...] = (
     "donor_tok.npy",
     "donor_tok_off.npy",
 )
+SPECGEN_DONOR_STORE_ALLOWLIST: frozenset[str] = frozenset(SPECGEN_DONOR_STORE_REQUIRED_FILES)
 
 # Exact runtime files loaded by `casmi.generate.donor_retriever.DonorEmbeddingBank.load`
 MODULAR_NP_BANK_REQUIRED_FILES: tuple[str, ...] = (
@@ -75,6 +106,31 @@ MODULAR_NP_BANK_REQUIRED_FILES: tuple[str, ...] = (
     "masses.npy",
     "embeddings_fp16.npy",
 )
+MODULAR_NP_BANK_OPTIONAL_FILES: tuple[str, ...] = (
+    "role_masks.npy",
+    "meta.json",
+)
+MODULAR_NP_BANK_ALLOWLIST: frozenset[str] = frozenset(
+    (*MODULAR_NP_BANK_REQUIRED_FILES, *MODULAR_NP_BANK_OPTIONAL_FILES)
+)
+
+# Exact runtime files loaded by `casmi.specworld.gc_serve` for SpecEmbed-v3 & DistillStore donor caches
+SPECEMBED_V3_CACHE_REQUIRED_FILES: tuple[str, ...] = (
+    "meta.json",
+    "keys.parquet",
+    "embeddings.npy",
+)
+SPECEMBED_V3_CACHE_ALLOWLIST: frozenset[str] = frozenset(SPECEMBED_V3_CACHE_REQUIRED_FILES)
+
+DISTILL_SE3_CACHE_REQUIRED_FILES: tuple[str, ...] = (
+    "meta.json",
+    "polarity_manifest.json",
+    "keys.parquet",
+    "embeddings.npy",
+    "embeddings_pos.npy",
+    "embeddings_neg.npy",
+)
+DISTILL_SE3_CACHE_ALLOWLIST: frozenset[str] = frozenset(DISTILL_SE3_CACHE_REQUIRED_FILES)
 
 
 def is_hex64(value: object) -> bool:
@@ -83,7 +139,7 @@ def is_hex64(value: object) -> bool:
 
 
 def _check_forbidden_path_parts(path: Path, *, context: str, label: str) -> None:
-    """Reject any path touching sealed H2 (`h2_frozen*`, `splits/h2*`) or forbidden `nist*` artifacts."""
+    """Reject any path touching sealed H2 (`h2_frozen*`, `splits/h2*`), `nist*`, or `pc_sids`/`pcsid`."""
     parts = [p.lower() for p in path.parts]
     for idx, part in enumerate(parts):
         if part.startswith("h2_frozen"):
@@ -92,6 +148,8 @@ def _check_forbidden_path_parts(path: Path, *, context: str, label: str) -> None
             raise ValueError(f"{context}: forbidden splits/h2* {label} path rejected: {path}")
         if part.startswith("nist"):
             raise ValueError(f"{context}: forbidden NIST {label} path rejected: {path}")
+        if "pc_sid" in part or "pcsid" in part:
+            raise ValueError(f"{context}: forbidden pc_sids {label} path rejected: {path}")
 
 
 def assert_safe_staging_path(
@@ -104,8 +162,9 @@ def assert_safe_staging_path(
     """Fail-closed path & symlink guard enforced BEFORE opening, reading, or copying any file.
 
     Checks:
-      1. Logical `path`, raw symlink target (if `path` is a symlink), and fully resolved target
-         must NEVER address `h2_frozen*`, `splits/h2*`, or `nist*`.
+      1. Logical `path`, raw symlink target (if `path` or any intermediate component under `allow_root`
+         is a symlink), and fully resolved target must NEVER address `h2_frozen*`, `splits/h2*`,
+         `nist*`, or `pc_sids`/`pcsid`.
       2. When `allow_root` is provided, resolved target must stay inside `allow_root.resolve()`.
       3. When `allowlist` is provided, BOTH the logical relative path AND the resolved relative
          path under `allow_root` must appear in `allowlist`.
@@ -117,12 +176,24 @@ def assert_safe_staging_path(
         raw_link = Path(os.readlink(raw_p))
         _check_forbidden_path_parts(raw_link, context=context, label="symlink-target")
 
+    if allow_root is not None:
+        root_p = Path(allow_root)
+        _check_forbidden_path_parts(root_p, context=context, label="allow-root")
+        try:
+            rel_parts = raw_p.relative_to(root_p).parts
+        except ValueError:
+            rel_parts = ()
+        cur = root_p
+        for seg in rel_parts:
+            cur = cur / seg
+            if cur.is_symlink():
+                _check_forbidden_path_parts(Path(os.readlink(cur)), context=context, label="symlink-target")
+
     resolved = raw_p.resolve(strict=False)
     _check_forbidden_path_parts(resolved, context=context, label="resolved")
 
     if allow_root is not None:
         root_p = Path(allow_root)
-        _check_forbidden_path_parts(root_p, context=context, label="allow-root")
         root_res = root_p.resolve(strict=False)
         _check_forbidden_path_parts(root_res, context=context, label="allow-root-resolved")
         if not resolved.is_relative_to(root_res):
@@ -152,6 +223,339 @@ def assert_safe_staging_path(
         raise ValueError(f"{context}: allowlist check requires allow_root")
 
     return resolved
+
+
+def assert_confined_release_relpath(
+    release_root: Path,
+    relpath: object,
+    *,
+    manifest_files: Mapping[str, object] | set[str] | frozenset[str] | None = None,
+    is_dir: bool | None = False,
+    context: str = "release_path",
+) -> Path:
+    """Validate a header-derived relative path against `release_root` confinement AND release manifest BEFORE opening.
+
+    Rejects non-strings, empty paths, NUL bytes, absolute paths, `..` traversal, symlinks escaping
+    `release_root`, forbidden paths (`h2_frozen*`, `splits/h2*`, `nist*`, `pc_sids`/`pcsid`), and
+    paths absent from `manifest_files` (when supplied).
+    """
+    if not isinstance(relpath, str) or not relpath.strip():
+        raise ValueError(f"{context}: invalid empty or non-string release relative path {relpath!r}")
+    if "\x00" in relpath:
+        raise ValueError(f"{context}: release relative path contains NUL byte: {relpath!r}")
+    raw_rel = relpath.strip()
+    rel_p = Path(raw_rel)
+    if rel_p.is_absolute() or raw_rel.startswith(("/", "\\")) or ".." in rel_p.parts:
+        raise ValueError(
+            f"{context}: unsafe release relative path escapes release root {release_root}: {relpath!r}"
+        )
+    rel_norm = rel_p.as_posix().rstrip("/")
+    if not rel_norm or rel_norm in {".", ".."} or rel_norm.startswith("/"):
+        raise ValueError(f"{context}: invalid normalized release relative path: {relpath!r}")
+
+    root_p = Path(release_root)
+    target = root_p / rel_norm
+    resolved = assert_safe_staging_path(target, allow_root=root_p, context=context)
+
+    if manifest_files is not None:
+        root_res = root_p.resolve(strict=False)
+        resolved_rel = resolved.relative_to(root_res).as_posix().rstrip("/")
+        manifest_keys = set(manifest_files.keys()) if isinstance(manifest_files, Mapping) else set(manifest_files)
+        if is_dir is True:
+            log_ok = any(k.startswith(f"{rel_norm}/") for k in manifest_keys)
+            res_ok = any(k.startswith(f"{resolved_rel}/") for k in manifest_keys)
+        elif is_dir is False:
+            log_ok = rel_norm in manifest_keys
+            res_ok = resolved_rel in manifest_keys
+        else:
+            log_ok = rel_norm in manifest_keys or any(k.startswith(f"{rel_norm}/") for k in manifest_keys)
+            res_ok = resolved_rel in manifest_keys or any(k.startswith(f"{resolved_rel}/") for k in manifest_keys)
+        if not log_ok or not res_ok:
+            raise ValueError(
+                f"{context}: release path {rel_norm!r} (resolved={resolved_rel!r}) is not listed in casmi-release.json"
+            )
+
+    return target
+
+
+_NPY_INT_STRUCT: dict[str, tuple[str, int]] = {
+    "<i8": ("<q", 8),
+    ">i8": (">q", 8),
+    "|i8": ("=q", 8),
+    "<u8": ("<Q", 8),
+    ">u8": (">Q", 8),
+    "<i4": ("<i", 4),
+    ">i4": (">i", 4),
+    "<u4": ("<I", 4),
+    ">u4": (">I", 4),
+}
+
+
+def _npy_itemsize(descr: str) -> int | None:
+    if len(descr) >= 3 and descr[0] in {"<", ">", "|", "="} and descr[1] in {"b", "i", "u", "f", "c"}:
+        try:
+            n = int(descr[2:])
+            return n if n > 0 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _read_npy_header(path: Path, *, context: str) -> tuple[tuple[int, ...], str, int]:
+    """Pure-stdlib NumPy `.npy` header reader (zero numpy import, constant O(1) I/O)."""
+    with path.open("rb") as fh:
+        magic = fh.read(6)
+        if magic != b"\x93NUMPY":
+            raise ValueError(f"{context}: {path.name} is not a valid NumPy .npy file (bad magic)")
+        ver_raw = fh.read(2)
+        if len(ver_raw) != 2:
+            raise ValueError(f"{context}: truncated .npy version header in {path.name}")
+        major, _minor = ver_raw[0], ver_raw[1]
+        if major == 1:
+            hdr_len_raw = fh.read(2)
+            if len(hdr_len_raw) != 2:
+                raise ValueError(f"{context}: truncated .npy v1 header length in {path.name}")
+            (hdr_len,) = struct.unpack("<H", hdr_len_raw)
+        elif major in (2, 3):
+            hdr_len_raw = fh.read(4)
+            if len(hdr_len_raw) != 4:
+                raise ValueError(f"{context}: truncated .npy v{major} header length in {path.name}")
+            (hdr_len,) = struct.unpack("<I", hdr_len_raw)
+        else:
+            raise ValueError(f"{context}: unsupported .npy version {major} in {path.name}")
+        if hdr_len <= 0 or hdr_len > 1_048_576:
+            raise ValueError(f"{context}: invalid .npy header length {hdr_len} in {path.name}")
+        hdr_bytes = fh.read(hdr_len)
+        if len(hdr_bytes) != hdr_len:
+            raise ValueError(f"{context}: truncated .npy header body in {path.name}")
+        data_offset = fh.tell()
+    try:
+        hdr = ast.literal_eval(hdr_bytes.decode("latin1").strip())
+    except Exception as exc:
+        raise ValueError(f"{context}: corrupt .npy header dict in {path.name}") from exc
+    if not isinstance(hdr, dict):
+        raise ValueError(f"{context}: invalid .npy header object in {path.name}")
+    shape = hdr.get("shape")
+    descr = hdr.get("descr")
+    if (
+        not isinstance(shape, tuple)
+        or not all(isinstance(d, int) and d >= 0 for d in shape)
+        or not isinstance(descr, str)
+    ):
+        raise ValueError(f"{context}: invalid .npy shape/descr in {path.name}: {hdr!r}")
+    itemsize = _npy_itemsize(descr)
+    if itemsize is not None:
+        min_bytes = data_offset + itemsize * math.prod(shape)
+        obs_bytes = path.stat().st_size
+        if obs_bytes < min_bytes:
+            raise ValueError(
+                f"{context}: truncated .npy payload in {path.name} "
+                f"(size={obs_bytes}B < expected {min_bytes}B for shape={shape}, descr={descr!r})"
+            )
+    return shape, descr, data_offset
+
+
+def _read_npy_int_at(path: Path, descr: str, data_offset: int, index: int, *, context: str) -> int:
+    spec = _NPY_INT_STRUCT.get(descr)
+    if spec is None:
+        raise ValueError(f"{context}: unsupported integer dtype {descr!r} in {path.name}")
+    fmt, sz = spec
+    with path.open("rb") as fh:
+        fh.seek(data_offset + index * sz)
+        raw = fh.read(sz)
+    if len(raw) != sz:
+        raise ValueError(f"{context}: truncated integer element {index} in {path.name}")
+    return int(struct.unpack(fmt, raw)[0])
+
+
+def _check_parquet_magic(path: Path, *, context: str) -> None:
+    sz = path.stat().st_size
+    if sz < 12:
+        raise ValueError(f"{context}: {path.name} is too small ({sz}B) to be a valid Parquet file")
+    with path.open("rb") as fh:
+        head = fh.read(4)
+        fh.seek(sz - 4)
+        tail = fh.read(4)
+    if head != b"PAR1" or tail != b"PAR1":
+        raise ValueError(f"{context}: {path.name} does not have valid PAR1 Parquet magic bytes")
+
+
+def _validate_c1_parquet_alignment(
+    structs_p: Path,
+    meta_p: Path,
+    *,
+    expected_n_scans: int,
+    context: str,
+) -> None:
+    """Verify non-empty `meta.parquet` + required SpectrumStore columns + `mol_id` alignment against `structures.parquet`.
+
+    Uses `polars` or `pyarrow.parquet` lazily when available so `release_contract.py` keeps zero
+    top-level third-party imports for pre-install Kaggle startup.
+    """
+    try:
+        import polars as pl
+    except ImportError:
+        pl = None
+
+    if pl is not None:
+        m_schema = pl.scan_parquet(meta_p).collect_schema().names()
+        missing_m_cols = [c for c in SPECTRUM_STORE_META_REQUIRED_COLUMNS if c not in m_schema]
+        if missing_m_cols:
+            raise ValueError(
+                f"{context}: C1 spectra_store/meta.parquet missing required columns {missing_m_cols} in {meta_p}"
+            )
+        s_schema = pl.scan_parquet(structs_p).collect_schema().names()
+        if "mol_id" not in s_schema or ("key" not in s_schema and "metric_key" not in s_schema):
+            raise ValueError(
+                f"{context}: C1 structures.parquet missing required (mol_id, key/metric_key) columns in {structs_p}"
+            )
+        meta_mols = pl.read_parquet(meta_p, columns=["mol_id"])
+        struct_mols = pl.read_parquet(structs_p, columns=["mol_id"])
+        if meta_mols.height <= 0:
+            raise ValueError(f"{context}: C1 spectra_store/meta.parquet is empty in {meta_p}")
+        if meta_mols.height != expected_n_scans:
+            raise ValueError(
+                f"{context}: C1 spectra_store/meta.parquet row count ({meta_mols.height}) != "
+                f"peak_off.npy scan count ({expected_n_scans}) in {meta_p}"
+            )
+        if struct_mols.height <= 0:
+            raise ValueError(f"{context}: C1 structures.parquet is empty in {structs_p}")
+        if meta_mols["mol_id"].null_count() > 0:
+            raise ValueError(f"{context}: C1 spectra_store/meta.parquet contains null mol_id values in {meta_p}")
+        unmatched = (
+            meta_mols.select(pl.col("mol_id").cast(pl.Int64))
+            .unique()
+            .join(struct_mols.select(pl.col("mol_id").cast(pl.Int64)).unique(), on="mol_id", how="anti")
+        )
+        if unmatched.height > 0:
+            sample_bad = unmatched["mol_id"].head(5).to_list()
+            raise ValueError(
+                f"{context}: C1 spectra_store/meta.parquet has {unmatched.height} mol_id(s) absent from "
+                f"structures.parquet (sample={sample_bad})"
+            )
+        return
+
+    try:
+        import pyarrow.parquet as pq
+    except ImportError:
+        return
+
+    m_pf = pq.ParquetFile(meta_p)
+    m_cols = set(m_pf.schema_arrow.names)
+    missing_m_cols = [c for c in SPECTRUM_STORE_META_REQUIRED_COLUMNS if c not in m_cols]
+    if missing_m_cols:
+        raise ValueError(
+            f"{context}: C1 spectra_store/meta.parquet missing required columns {missing_m_cols} in {meta_p}"
+        )
+    s_pf = pq.ParquetFile(structs_p)
+    s_cols = set(s_pf.schema_arrow.names)
+    if "mol_id" not in s_cols or ("key" not in s_cols and "metric_key" not in s_cols):
+        raise ValueError(
+            f"{context}: C1 structures.parquet missing required (mol_id, key/metric_key) columns in {structs_p}"
+        )
+    m_ids_raw = pq.read_table(meta_p, columns=["mol_id"]).column("mol_id").to_pylist()
+    s_ids_raw = pq.read_table(structs_p, columns=["mol_id"]).column("mol_id").to_pylist()
+    if len(m_ids_raw) <= 0:
+        raise ValueError(f"{context}: C1 spectra_store/meta.parquet is empty in {meta_p}")
+    if len(m_ids_raw) != expected_n_scans:
+        raise ValueError(
+            f"{context}: C1 spectra_store/meta.parquet row count ({len(m_ids_raw)}) != "
+            f"peak_off.npy scan count ({expected_n_scans}) in {meta_p}"
+        )
+    if len(s_ids_raw) <= 0:
+        raise ValueError(f"{context}: C1 structures.parquet is empty in {structs_p}")
+    if any(x is None for x in m_ids_raw):
+        raise ValueError(f"{context}: C1 spectra_store/meta.parquet contains null mol_id values in {meta_p}")
+    s_set = {int(x) for x in s_ids_raw if x is not None}
+    bad_ids = sorted({int(x) for x in m_ids_raw} - s_set)
+    if bad_ids:
+        raise ValueError(
+            f"{context}: C1 spectra_store/meta.parquet has {len(bad_ids)} mol_id(s) absent from "
+            f"structures.parquet (sample={bad_ids[:5]})"
+        )
+
+
+def parse_exclude_keys_global_file(path: str | Path, *, context: str = "exclude_keys_global") -> list[str]:
+    """Parse global donor exclusion keys from a JSON list/dict or newline-delimited text file into sorted 14-char keys."""
+    p = Path(path)
+    assert_safe_staging_path(p, context=context)
+    if not p.is_file():
+        raise FileNotFoundError(f"{context}: missing global exclude keys file: {p}")
+    txt = p.read_text(encoding="utf-8").strip()
+    if not txt:
+        if p.suffix.lower() == ".json":
+            raise ValueError(f"{context}: empty JSON file {p}")
+        return []
+    if p.suffix.lower() == ".json":
+        raw = json.loads(txt)
+        items = raw.get("keys") if isinstance(raw, dict) else raw
+        if not isinstance(items, list):
+            raise ValueError(f"{context}: expected JSON list (or dict with list 'keys') in {p}")
+        out: set[str] = set()
+        for item in items:
+            if not isinstance(item, str):
+                raise ValueError(f"{context}: expected string exclusion key in {p}, got {type(item).__name__}")
+            s = item.strip()[:14]
+            if s:
+                out.add(s)
+        return sorted(out)
+    return sorted(
+        {line.strip()[:14] for line in txt.splitlines() if line.strip() and not line.strip().startswith("#")}
+    )
+
+
+def parse_per_qid_exclude_keys_file(path: str | Path, *, context: str = "per_qid_exclude_keys") -> dict[str, list[str]]:
+    """Parse per-query donor exclusion JSON `{qid -> key | [keys]}` into canonical sorted `{str(int(qid)): [keys]}`."""
+    p = Path(path)
+    assert_safe_staging_path(p, context=context)
+    if not p.is_file():
+        raise FileNotFoundError(f"{context}: missing per-qid exclude keys file: {p}")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{context}: expected JSON object mapping qid -> keys in {p}")
+    out: dict[str, list[str]] = {}
+    for q_k, v in raw.items():
+        qi = int(q_k)
+        if isinstance(v, str):
+            ks = sorted({v.strip()[:14]} if v.strip() else set())
+        elif isinstance(v, list):
+            s_ks: set[str] = set()
+            for item in v:
+                if not isinstance(item, str):
+                    raise ValueError(
+                        f"{context}: expected string exclusion key for qid={qi} in {p}, got {type(item).__name__}"
+                    )
+                s = item.strip()[:14]
+                if s:
+                    s_ks.add(s)
+            ks = sorted(s_ks)
+        else:
+            raise ValueError(
+                f"{context}: expected string or list of keys for qid={qi} in {p}, got {type(v).__name__}"
+            )
+        if ks:
+            out[str(qi)] = ks
+    return dict(sorted(out.items(), key=lambda kv: int(kv[0])))
+
+
+def validate_staged_exclude_keys_json(
+    path: str | Path,
+    *,
+    kind: str,
+    context: str = "exclude_keys",
+) -> object:
+    """Strictly validate a staged `.json` embargo file parses as clean JSON matching the expected schema."""
+    p = Path(path)
+    assert_safe_staging_path(p, context=context)
+    if not p.is_file():
+        raise FileNotFoundError(f"{context}: missing staged exclude keys JSON file: {p}")
+    if p.suffix.lower() != ".json":
+        raise ValueError(f"{context}: staged embargo file must have .json suffix, got {p.name!r}")
+    if kind == "global":
+        return parse_exclude_keys_global_file(p, context=context)
+    if kind == "per_qid":
+        return parse_per_qid_exclude_keys_file(p, context=context)
+    raise ValueError(f"{context}: unknown exclude keys kind {kind!r}")
 
 
 def validate_formula_index_dir(path: str | Path, *, context: str = "formula_index") -> tuple[str, str]:
@@ -330,7 +734,20 @@ def validate_c1_corpus_dir(
     pinned_corpus_name: str | None = None,
     context: str = "c1_corpus",
 ) -> str:
-    """Verify `path` has `spectra_store/` + non-empty `structures.parquet` matching the pinned SHA-256 digest."""
+    """Verify `path` has complete `SpectrumStore` payload (`spectra_store/`) + aligned `structures.parquet`
+    matching any pinned SHA-256 digest.
+
+    Checks:
+      1. `spectra_store/` directory and non-empty `structures.parquet` exist and stay confined.
+      2. Every exact file loaded by `casmi.spectra.SpectrumStore.__init__`
+         (`mz.npy`, `intensity.npy`, `peak_off.npy`, `ce.npy`, `meta.parquet`, `adducts.txt`)
+         exists, stays confined, and is non-empty.
+      3. Pinned `structures.parquet` SHA-256 digest matches (when required).
+      4. `adducts.txt` has at least one non-empty adduct, NumPy `.npy` headers & shapes/endpoints
+         are self-consistent (`len(mz) == len(intensity)`, `peak_off[0] == 0`, `peak_off[-1] == len(mz)`,
+         `len(peak_off) == n_scans + 1 >= 2`, `ce.shape[0] == n_scans`), and both Parquet files carry
+         valid `PAR1` magic + non-empty `meta.parquet` with every `mol_id` present in `structures.parquet`.
+    """
     p = Path(path)
     assert_safe_staging_path(p, context=context)
     if not p.is_dir():
@@ -345,6 +762,19 @@ def validate_c1_corpus_dir(
         raise FileNotFoundError(
             f"{context}: C1 corpus {p} missing spectra_store or structures.parquet"
         )
+
+    missing_store: list[str] = []
+    for fname in SPECTRUM_STORE_REQUIRED_FILES:
+        fp = spectra_dir / fname
+        if fp.is_symlink() or fp.exists():
+            assert_safe_staging_path(fp, allow_root=p, context=f"{context}:spectra_store/{fname}")
+        if not fp.is_file() or fp.stat().st_size <= 0:
+            missing_store.append(fname)
+    if missing_store:
+        raise FileNotFoundError(
+            f"{context}: C1 corpus {p}/spectra_store missing required SpectrumStore file(s): {missing_store}"
+        )
+
     exp_sha = expected_structures_sha256
     if exp_sha is None and pinned_corpus_name is not None:
         exp_sha = C1_PINNED_CORPUS_STRUCTURES_SHA256_BY_NAME.get(str(pinned_corpus_name).strip())
@@ -358,6 +788,43 @@ def validate_c1_corpus_dir(
                 f"{context}: C1 corpus structures.parquet SHA-256 mismatch for pinned corpus "
                 f"{pinned_corpus_name!r} in {p} (got {obs_sha[:12]}, expected {norm_exp[:12]})"
             )
+
+    adduct_lines = [ln.strip() for ln in (spectra_dir / "adducts.txt").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if not adduct_lines:
+        raise ValueError(f"{context}: C1 corpus {p}/spectra_store/adducts.txt has no adduct entries")
+
+    mz_shape, _mz_descr, _ = _read_npy_header(spectra_dir / "mz.npy", context=f"{context}:spectra_store")
+    int_shape, _int_descr, _ = _read_npy_header(spectra_dir / "intensity.npy", context=f"{context}:spectra_store")
+    off_shape, off_descr, off_pos = _read_npy_header(spectra_dir / "peak_off.npy", context=f"{context}:spectra_store")
+    ce_shape, _ce_descr, _ = _read_npy_header(spectra_dir / "ce.npy", context=f"{context}:spectra_store")
+
+    if len(mz_shape) != 1 or len(int_shape) != 1 or mz_shape[0] != int_shape[0]:
+        raise ValueError(
+            f"{context}: C1 spectra_store mz.npy shape {mz_shape} != intensity.npy shape {int_shape} in {p}"
+        )
+    if len(off_shape) != 1 or off_shape[0] < 2:
+        raise ValueError(
+            f"{context}: C1 spectra_store peak_off.npy must be 1D with >= 2 elements, got {off_shape} in {p}"
+        )
+    n_scans = off_shape[0] - 1
+    first_off = _read_npy_int_at(spectra_dir / "peak_off.npy", off_descr, off_pos, 0, context=f"{context}:spectra_store")
+    last_off = _read_npy_int_at(
+        spectra_dir / "peak_off.npy", off_descr, off_pos, n_scans, context=f"{context}:spectra_store"
+    )
+    if first_off != 0 or last_off != mz_shape[0]:
+        raise ValueError(
+            f"{context}: C1 spectra_store peak_off.npy endpoints ({first_off}, {last_off}) do not match "
+            f"mz.npy length {mz_shape[0]} in {p}"
+        )
+    if len(ce_shape) not in (1, 2) or ce_shape[0] != n_scans:
+        raise ValueError(
+            f"{context}: C1 spectra_store ce.npy shape {ce_shape} does not match n_scans={n_scans} in {p}"
+        )
+
+    meta_p = spectra_dir / "meta.parquet"
+    _check_parquet_magic(structs_p, context=f"{context}:structures.parquet")
+    _check_parquet_magic(meta_p, context=f"{context}:spectra_store/meta.parquet")
+    _validate_c1_parquet_alignment(structs_p, meta_p, expected_n_scans=n_scans, context=context)
     return obs_sha
 
 

@@ -287,10 +287,19 @@ def stamp(what: str) -> None:
 
 
 def verify(root: Path, what: str = "release bundle", streamed: frozenset[str] = frozenset()) -> None:
-    expected = json.loads((root / "casmi-release.json").read_text())["files"]
-    actual = {
-        p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
-    } - {"casmi-release.json", "dataset-metadata.json"}
+    root_res = root.resolve(strict=False)
+    man_p = root / "casmi-release.json"
+    if not man_p.resolve(strict=False).is_relative_to(root_res):
+        raise ValueError(f"{what}: casmi-release.json escapes root {root_res}")
+    expected = json.loads(man_p.read_text())["files"]
+    actual: set[str] = set()
+    for p in root.rglob("*"):
+        if p.is_symlink() and not p.resolve(strict=False).is_relative_to(root_res):
+            raise ValueError(f"{what}: symlink escapes release root {root_res}: {p}")
+        if p.is_file():
+            rel = p.relative_to(root).as_posix()
+            if rel not in {"casmi-release.json", "dataset-metadata.json"}:
+                actual.add(rel)
     if actual != set(expected):
         raise ValueError(
             f"{what} mismatch: missing={sorted(set(expected) - actual)}, unexpected={sorted(actual - set(expected))}"
@@ -298,7 +307,12 @@ def verify(root: Path, what: str = "release bundle", streamed: frozenset[str] = 
     for name, receipt in expected.items():
         if name in streamed:
             continue
-        dst_f = root / name
+        rel_p = Path(name)
+        if rel_p.is_absolute() or ".." in rel_p.parts:
+            raise ValueError(f"{what}: unsafe manifest path {name!r}")
+        dst_f = root / rel_p
+        if not dst_f.resolve(strict=False).is_relative_to(root_res):
+            raise ValueError(f"{what}: manifest path escapes release root {root_res}: {name!r}")
         if "bytes" in receipt and dst_f.stat().st_size != int(receipt["bytes"]):
             raise ValueError(f"{what}: size mismatch for {name}: got {dst_f.stat().st_size}, expected {receipt['bytes']}")
         with dst_f.open("rb") as stream:
@@ -312,13 +326,15 @@ def _is_hex64(value: object) -> bool:
 
 def _load_release_contract(v8_root: Path | None = None):
     """Load the single shared `casmi.v8_unify.release_contract` module (works both pre-install on Kaggle and in repo)."""
-    candidates: list[Path] = []
+    candidates: list[tuple[Path, Path | None]] = []
     if v8_root is not None:
-        candidates.append(v8_root / "src/casmi/v8_unify/release_contract.py")
+        candidates.append((v8_root / "src/casmi/v8_unify/release_contract.py", v8_root))
     repo_cand = Path(__file__).resolve().parents[2] / "src/casmi/v8_unify/release_contract.py"
-    if repo_cand not in candidates:
-        candidates.append(repo_cand)
-    for cand in candidates:
+    if all(c != repo_cand for c, _ in candidates):
+        candidates.append((repo_cand, None))
+    for cand, root_guard in candidates:
+        if root_guard is not None and not cand.resolve(strict=False).is_relative_to(root_guard.resolve(strict=False)):
+            raise ValueError(f"release_contract.py escapes release root {root_guard}: {cand}")
         if cand.is_file():
             mod_name = "_casmi_v14_release_contract"
             spec = importlib.util.spec_from_file_location(mod_name, cand)
@@ -337,6 +353,92 @@ def _load_release_contract(v8_root: Path | None = None):
     return mod
 
 
+def _load_v8_manifest_files(v8_root: Path, contract, *, context: str) -> dict[str, dict]:
+    """Load and sanity-check `casmi-release.json` under `v8_root` BEFORE reading any header-derived relpath."""
+    contract.assert_safe_staging_path(v8_root, context=f"{context}:release_root")
+    manifest_p = v8_root / "casmi-release.json"
+    contract.assert_safe_staging_path(manifest_p, allow_root=v8_root, context=f"{context}:casmi-release.json")
+    if not manifest_p.is_file():
+        raise FileNotFoundError(f"{context}: missing casmi-release.json under {v8_root}")
+    data = json.loads(manifest_p.read_text(encoding="utf-8"))
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict) or not files:
+        raise ValueError(f"{context}: casmi-release.json has missing or empty 'files' mapping under {v8_root}")
+    return files
+
+
+def _validate_v8_header_relpaths(
+    v8_root: Path,
+    v8_header: dict,
+    manifest_files: dict[str, dict],
+    contract,
+    *,
+    context: str,
+) -> dict[str, Path]:
+    """Enforce root confinement, symlink guard, and manifest membership on EVERY header-derived relpath BEFORE open()."""
+    validated: dict[str, Path] = {}
+
+    bundle_rel = v8_header.get("bundle_relpath")
+    if bundle_rel is None or bundle_rel == "":
+        bundle_rel = "model_bundle.json"
+    validated["bundle_relpath"] = contract.assert_confined_release_relpath(
+        v8_root,
+        bundle_rel,
+        manifest_files=manifest_files,
+        is_dir=False,
+        context=f"{context}:bundle_relpath",
+    )
+
+    sf_rel = v8_header.get("slot_fill_weights_relpath")
+    if sf_rel is not None and sf_rel != "":
+        validated["slot_fill_weights_relpath"] = contract.assert_confined_release_relpath(
+            v8_root,
+            sf_rel,
+            manifest_files=manifest_files,
+            is_dir=False,
+            context=f"{context}:slot_fill_weights_relpath",
+        )
+
+    for ckpt_k in V13_CHECKPOINT_KEYS:
+        rel = v8_header.get(ckpt_k)
+        if ckpt_k == "fwd45_relpath" and (rel is None or rel == ""):
+            rel = "fwd45/ema_fixed.pt"
+        if rel is not None and rel != "":
+            validated[ckpt_k] = contract.assert_confined_release_relpath(
+                v8_root,
+                rel,
+                manifest_files=manifest_files,
+                is_dir=False,
+                context=f"{context}:{ckpt_k}",
+            )
+
+    dir_map: dict[str, bool] = {hdr_k: is_dir for hdr_k, _flag, is_dir in V14_CLI_PATH_BINDINGS}
+    for hdr_k, is_dir in dir_map.items():
+        rel = v8_header.get(hdr_k)
+        if rel is not None and rel != "":
+            validated[hdr_k] = contract.assert_confined_release_relpath(
+                v8_root,
+                rel,
+                manifest_files=manifest_files,
+                is_dir=is_dir,
+                context=f"{context}:{hdr_k}",
+            )
+
+    for hdr_k, rel in v8_header.items():
+        if hdr_k in validated or not isinstance(hdr_k, str) or not hdr_k.endswith("_relpath"):
+            continue
+        if rel is not None and rel != "":
+            validated[hdr_k] = contract.assert_confined_release_relpath(
+                v8_root,
+                rel,
+                manifest_files=manifest_files,
+                is_dir=None,
+                context=f"{context}:{hdr_k}",
+            )
+
+    return validated
+
+
 def validate_v14_release_bundle(
     v8_root: Path,
     v8_header: dict,
@@ -344,10 +446,13 @@ def validate_v14_release_bundle(
     v7_root: Path | None = None,
     context: str = "v14",
 ):
-    """Single shared v14 bundle identity + FormulaHead index check used by commit-stub preflight AND rerun entry."""
+    """Single shared v14 bundle identity, confinement, C1 SpectrumStore, bank, & embargo JSON check
+    used by commit-stub preflight, localize, AND rerun entry."""
     contract = _load_release_contract(v8_root)
-    bundle_rel = str(v8_header.get("bundle_relpath") or "model_bundle.json")
-    bundle_p = v8_root / bundle_rel
+    manifest_files = _load_v8_manifest_files(v8_root, contract, context=context)
+    checked_paths = _validate_v8_header_relpaths(v8_root, v8_header, manifest_files, contract, context=context)
+
+    bundle_p = checked_paths["bundle_relpath"]
     if not bundle_p.is_file():
         raise FileNotFoundError(f"{context}: missing model bundle {bundle_p}")
     bundle_bytes = bundle_p.read_bytes()
@@ -356,6 +461,18 @@ def validate_v14_release_bundle(
         raise ValueError(f"{context}: model_bundle.json references forbidden pc_sid token")
     bundle_raw = json.loads(bundle_text)
     bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
+
+    bundle_rel_norm = bundle_p.relative_to(v8_root).as_posix()
+    man_bundle_entry = manifest_files.get(bundle_rel_norm)
+    if (
+        isinstance(man_bundle_entry, dict)
+        and _is_hex64(man_bundle_entry.get("sha256"))
+        and bundle_sha != str(man_bundle_entry["sha256"]).lower()
+    ):
+        raise ValueError(
+            f"{context}: {bundle_rel_norm} SHA-256 {bundle_sha[:12]} != casmi-release.json "
+            f"{str(man_bundle_entry['sha256'])[:12]}"
+        )
 
     ident = contract.validate_v14_bundle_identity(
         bundle_raw=bundle_raw,
@@ -367,16 +484,15 @@ def validate_v14_release_bundle(
 
     # Validate FormulaHead index directory using the exact same pair check as `formula_recall.load_formula_index`!
     any_p2_gen = any(bool(v8_header.get(k)) for k in V14_PASS2_GENERATOR_KEYS)
-    fh_rel = v8_header.get("fh_index_relpath")
-    if fh_rel:
-        contract.validate_formula_index_dir(v8_root / str(fh_rel), context=f"{context}:fh_index_relpath")
+    if "fh_index_relpath" in checked_paths:
+        contract.validate_formula_index_dir(checked_paths["fh_index_relpath"], context=f"{context}:fh_index_relpath")
     elif any_p2_gen and v7_root is not None:
         contract.validate_formula_index_dir(
             v7_root / V7_FH_INDEX_DIR_RELPATH,
             context=f"{context}:package-v7/{V7_FH_INDEX_DIR_RELPATH}",
         )
 
-    # Validate pinned C1 corpus directory + authoritative structures.parquet SHA-256 content pin
+    # Validate pinned C1 corpus directory + SpectrumStore payload + structures.parquet SHA-256 content pin
     pinned_c1 = contract.resolve_pinned_c1_corpus_name(
         bundle_raw,
         c1_gate_exact_eligible=bool(v8_header.get("c1_gate_exact_eligible", False) or ident.c1_gate_exact_eligible),
@@ -394,29 +510,46 @@ def validate_v14_release_bundle(
         else None
     )
     if ident.c1_enabled and pinned_c1 is not None:
-        c1_corp_rel = v8_header.get("c1_corpus_relpath")
-        if not c1_corp_rel:
+        if "c1_corpus_relpath" not in checked_paths:
             raise ValueError(
                 f"{context}: v14 C1 gating requires explicit c1_corpus_relpath for pinned corpus {pinned_c1!r}"
             )
-        c1_dir = v8_root / str(c1_corp_rel)
         contract.validate_c1_corpus_dir(
-            c1_dir,
+            checked_paths["c1_corpus_relpath"],
             expected_structures_sha256=pinned_c1_sha,
             pinned_corpus_name=pinned_c1,
             context=f"{context}:c1_corpus_relpath",
         )
+    elif "c1_corpus_relpath" in checked_paths:
+        contract.validate_c1_corpus_dir(
+            checked_paths["c1_corpus_relpath"],
+            context=f"{context}:c1_corpus_relpath",
+        )
 
     # Validate exact runtime files of SpecGen v4 donor store & Modular NP donor bank when staged
-    if v8_header.get("specgen_donor_store_relpath"):
+    if "specgen_donor_store_relpath" in checked_paths:
         contract.validate_specgen_donor_store_dir(
-            v8_root / str(v8_header["specgen_donor_store_relpath"]),
+            checked_paths["specgen_donor_store_relpath"],
             context=f"{context}:specgen_donor_store_relpath",
         )
-    if v8_header.get("modular_np_bank_relpath"):
+    if "modular_np_bank_relpath" in checked_paths:
         contract.validate_modular_np_bank_dir(
-            v8_root / str(v8_header["modular_np_bank_relpath"]),
+            checked_paths["modular_np_bank_relpath"],
             context=f"{context}:modular_np_bank_relpath",
+        )
+
+    # Validate any staged embargo JSON files parse cleanly as valid JSON (fail closed on raw text / malformed JSON!)
+    if "exclude_keys_global_relpath" in checked_paths:
+        contract.validate_staged_exclude_keys_json(
+            checked_paths["exclude_keys_global_relpath"],
+            kind="global",
+            context=f"{context}:exclude_keys_global_relpath",
+        )
+    if "per_qid_exclude_keys_relpath" in checked_paths:
+        contract.validate_staged_exclude_keys_json(
+            checked_paths["per_qid_exclude_keys_relpath"],
+            kind="per_qid",
+            context=f"{context}:per_qid_exclude_keys_relpath",
         )
 
     return ident, bundle_raw
@@ -492,8 +625,18 @@ def _resolve_slot_fill_weights_path(
     """Shared `slot_fill.json` resolver used identically by commit-stub preflight AND live Stage-B."""
     candidates: list[Path] = []
     sf_rel = v8_header.get("slot_fill_weights_relpath")
-    if isinstance(sf_rel, str) and sf_rel.strip():
-        candidates.append(v8_root / sf_rel)
+    if sf_rel is not None and sf_rel != "":
+        contract = _load_release_contract(v8_root)
+        manifest_files = _load_v8_manifest_files(v8_root, contract, context="slot_fill_weights")
+        candidates.append(
+            contract.assert_confined_release_relpath(
+                v8_root,
+                sf_rel,
+                manifest_files=manifest_files,
+                is_dir=False,
+                context="slot_fill_weights_relpath",
+            )
+        )
     if (v8_root / "slot_fill.json") not in candidates:
         candidates.append(v8_root / "slot_fill.json")
     if writer_root is not None:
@@ -654,10 +797,10 @@ def _verify_v8_artifact_entries(
                 except FileNotFoundError as exc:
                     missing_items.append(str(exc))
             elif role == "c1_corpus_relpath":
-                if not (p / "spectra_store").is_dir():
-                    missing_items.append(f"{role}/spectra_store (missing required C1 corpus dir)")
-                if not (p / "structures.parquet").is_file() or (p / "structures.parquet").stat().st_size <= 0:
-                    missing_items.append(f"{role}/structures.parquet (missing required C1 corpus file)")
+                try:
+                    contract.validate_c1_corpus_dir(p, context=f"{context}:{role}")
+                except FileNotFoundError as exc:
+                    missing_items.append(str(exc))
             elif role == "specgen_donor_store_relpath":
                 try:
                     contract.validate_specgen_donor_store_dir(p, context=f"{context}:{role}")
@@ -956,14 +1099,18 @@ def _should_stub_hash_file(rel: str, obs_sz: int, max_hash_bytes: int) -> bool:
             "scripts/v8_release/serve_v8_on_v7fix.py",
         }
         or rel.startswith("configs/")
+        or rel.startswith("exclusions/")
         or rel.endswith("/polarity_manifest.json")
         or rel.endswith("/meta.json")
     )
 
 
 def _stat_verify_manifest(root: Path, what: str, *, max_hash_bytes: int = STUB_SMALL_HASH_MAX_BYTES) -> int:
-    """Verify exact manifest membership, byte sizes, SHA-256 metadata, and control/entrypoint digests."""
+    """Verify exact manifest membership, confinement, byte sizes, SHA-256 metadata, and control/entrypoint digests."""
+    root_res = root.resolve(strict=False)
     manifest_p = root / "casmi-release.json"
+    if not manifest_p.resolve(strict=False).is_relative_to(root_res):
+        raise ValueError(f"commit_stub preflight: {what} casmi-release.json escapes root {root_res}")
     if not manifest_p.is_file():
         raise FileNotFoundError(f"commit_stub preflight: {what} missing casmi-release.json under {root}")
     data = json.loads(manifest_p.read_text())
@@ -971,9 +1118,14 @@ def _stat_verify_manifest(root: Path, what: str, *, max_hash_bytes: int = STUB_S
     if not isinstance(files, dict) or not files:
         raise ValueError(f"commit_stub preflight: {what} casmi-release.json has missing or empty 'files' mapping")
 
-    actual = {
-        p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
-    } - {"casmi-release.json", "dataset-metadata.json"}
+    actual: set[str] = set()
+    for p in root.rglob("*"):
+        if p.is_symlink() and not p.resolve(strict=False).is_relative_to(root_res):
+            raise ValueError(f"commit_stub preflight: {what} symlink escapes release root {root_res}: {p}")
+        if p.is_file():
+            rel = p.relative_to(root).as_posix()
+            if rel not in {"casmi-release.json", "dataset-metadata.json"}:
+                actual.add(rel)
     expected_keys = set(files.keys())
     missing = sorted(expected_keys - actual)
     unexpected = sorted(actual - expected_keys)
@@ -986,6 +1138,8 @@ def _stat_verify_manifest(root: Path, what: str, *, max_hash_bytes: int = STUB_S
         if rel in missing:
             continue
         fp = root / rel_p
+        if not fp.resolve(strict=False).is_relative_to(root_res):
+            raise ValueError(f"commit_stub preflight: {what} manifest path escapes release root {root_res}: {rel!r}")
         if not isinstance(entry, dict) or "bytes" not in entry or not _is_hex64(entry.get("sha256")):
             size_bad.append(f"{rel} (missing bytes/sha256 metadata)")
             continue
@@ -1696,6 +1850,13 @@ def localize_v8_assets(
             raise ValueError(f"package-v7 SHA256 mismatch after localize for {rel}")
         moved += dst.stat().st_size
 
+    # Validate confinement & manifest membership on v8_root BEFORE copytree (never follow escaping symlinks!)
+    validate_v14_release_bundle(
+        v8_root,
+        hdr,
+        v7_root=v7_root,
+        context="localize_v8_assets:pre",
+    )
     v8_local = TREE / "input/v8-release"
     shutil.rmtree(v8_local, ignore_errors=True)
     shutil.copytree(v8_root, v8_local)

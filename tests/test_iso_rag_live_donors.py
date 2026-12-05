@@ -78,6 +78,7 @@ def test_live_pack_refuses_an_edited_hybrid_ledger(tmp_path):
 def test_library_query_map_allow_subset_for_chunked_e2e(tmp_path):
     """Chunked E2E slates pass signed subset rosters without dropping LibrarySidecar RAG."""
     import numpy as np
+
     from casmi.isoformer.serve import library_query_map
     from casmi.omni import data as odata
 
@@ -118,3 +119,65 @@ def test_library_query_map_allow_subset_for_chunked_e2e(tmp_path):
     bad_rows = pl.DataFrame({"qid": [1], "ik14": ["R99"], "row": [99], "formula": ["CH4"]})
     with pytest.raises(ValueError, match="absent from the signed roster"):
         library_query_map(inputs, bad_rows, queries, cells, allow_subset=True)
+
+
+def test_r4_p1_2_build_live_library_reads_train_ik14s_and_excludes_raw_enol_donor(tmp_path):
+    """R4-P1-2: `build_live_library` reads `train_ik14s` from `structures.parquet` and excludes a keto-keyed
+    donor whose `train_ik14s` matches a raw enol exclusion key BEFORE RAG donor ranking & packing."""
+    from unittest import mock
+
+    query_dir = tmp_path / "q"
+    ref_root = tmp_path / "corpus"
+    physical = ref_root / "spectra_store"
+    ref_root.mkdir()
+    _persist_spectrum_store(_Spectra([([50, 90, 150], 200)], [0]), query_dir)
+    _persist_spectrum_store(_Spectra([([50, 90, 140], 200), ([40, 80, 130], 190)], [10, 11]), physical)
+    for store, collection in ((query_dir, "enveda-np-examples"), (physical, "massbank")):
+        meta_path = store / "meta.parquet"
+        pl.read_parquet(meta_path).with_columns(lib=pl.lit(collection)).write_parquet(meta_path)
+
+    keto_key = "KETOKEYAAAAAAA"
+    enol_key = "ENOLKEYBBBBBBB"
+    ctrl_key = "CTRLKEYCCCCCCC"
+    pl.DataFrame(
+        {
+            "mol_id": [10, 11],
+            "smiles": ["CC(=O)CC(=O)C", "CCO"],
+            "formula": ["C5H8O2", "C2H6O"],
+            "key": [keto_key, ctrl_key],
+            "train_ik14s": [[keto_key, enol_key], [ctrl_key]],
+        }
+    ).write_parquet(ref_root / "structures.parquet")
+
+    table_dir = tmp_path / "table"
+    table_dir.mkdir()
+    pl.DataFrame({"qid": [1], "spectra": [[0]]}).write_parquet(table_dir / "queries.parquet")
+    slate_p = tmp_path / "slate.parquet"
+    pl.DataFrame({"qid": [1]}).write_parquet(slate_p)
+    hits_p = tmp_path / "hits.parquet"
+    pl.DataFrame({"qid": [1, 1], "mol_id": [10, 11], "lib_row": [0, 1], "sim": [0.95, 0.70]}).write_parquet(hits_p)
+    hq_p = tmp_path / "hq.parquet"
+    pl.DataFrame({"qid": [1], "spectra": [[0]]}).write_parquet(hq_p)
+    sig_p = tmp_path / "receipt.json"
+    sig_p.write_text(json.dumps(hybrid_binding(query_dir, physical, hits_p, hq_p)), encoding="utf-8")
+
+    captured_donors: list[pl.DataFrame] = []
+
+    def _spy_pack(_t, _s, _p, _qs, _rs, _st, donors, _out, _w, **_kw):
+        captured_donors.append(donors.clone())
+        return {"packed": True}
+
+    with mock.patch("casmi.isoformer.library_pack.pack_live_library", side_effect=_spy_pack):
+        _, rep_g = build_live_library(
+            table_dir, slate_p, pl.DataFrame(), query_dir, ref_root, hits_p, hq_p, tmp_path / "out_g", 1,
+            hybrid_manifest=sig_p, quarantine=False, exclude_keys={enol_key},
+        )
+        _, rep_pq = build_live_library(
+            table_dir, slate_p, pl.DataFrame(), query_dir, ref_root, hits_p, hq_p, tmp_path / "out_pq", 1,
+            hybrid_manifest=sig_p, quarantine=False, per_qid_exclude_keys={1: {enol_key}},
+        )
+
+    assert rep_g["excluded_donor_rows"] == 1
+    assert rep_pq["excluded_donor_rows"] == 1
+    assert captured_donors[0]["key"].to_list() == [ctrl_key]
+    assert captured_donors[1]["key"].to_list() == [ctrl_key]
