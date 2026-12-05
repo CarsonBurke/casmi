@@ -414,6 +414,28 @@ def _validate_writer_compiler_archive(
     if attach_root is not None:
         _assert_confined_path(payload_p, allow_root=attach_root, context=f"{context}:payload_attach", check_forbidden=True)
     _assert_confined_path(payload_p, allow_root=archive_root, context=f"{context}:payload", check_forbidden=True)
+    if not marker_p.is_file():
+        raise FileNotFoundError(f"{context}: marker is missing or not a regular file: {marker_p}")
+    try:
+        descriptor = json.loads(marker_p.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValueError(f"{context}: invalid JSON descriptor in {marker_p}: {exc}") from exc
+    if not isinstance(descriptor, dict):
+        raise ValueError(f"{context}: descriptor must be a JSON object: {marker_p}")
+    sha = descriptor.get("sha256")
+    if (
+        not isinstance(descriptor.get("writer"), str)
+        or not descriptor.get("writer")
+        or not isinstance(descriptor.get("runtime"), dict)
+        or not isinstance(sha, str)
+        or len(sha) != 64
+        or any(ch not in "0123456789abcdefABCDEF" for ch in sha)
+    ):
+        raise ValueError(f"{context}: incomplete writer compiler descriptor in {marker_p}")
+    if not payload_p.is_file():
+        raise FileNotFoundError(f"{context}: payload is missing or not a regular file: {payload_p}")
+    if payload_p.stat().st_size <= 0:
+        raise ValueError(f"{context}: payload is empty: {payload_p}")
     return archive_root
 
 

@@ -130,6 +130,10 @@ def restore(release: Path, archive: Path, gpu: list) -> None:
     _assert_confined_path(manifest_p, allow_root=archive_root, context="compile_cache.restore:manifest")
     payload_p = archive_root / PAYLOAD
     _assert_confined_path(payload_p, allow_root=archive_root, context="compile_cache.restore:payload")
+    if not manifest_p.is_file():
+        raise FileNotFoundError(f"writer compiler descriptor missing or not a regular file: {manifest_p}")
+    if not payload_p.is_file() or payload_p.stat().st_size <= 0:
+        raise FileNotFoundError(f"writer compiler payload missing, empty, or not a regular file: {payload_p}")
     _assert_confined_path(release_root, allow_root=release_root, context="compile_cache.restore:release")
     _assert_confined_path(
         release_root / "casmi-release.json",

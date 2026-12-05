@@ -6260,8 +6260,19 @@ def test_r8_p0_1_writer_compiler_archive_confines_payload_before_open(
     assert not any("writer-compiler.bin" in p or "leaked_compiler.bin" in p for p in opened_paths)
     monkeypatch.delenv(l_mod.RERUN, raising=False)
 
-    # 5. Clean confined compiler archive passes launcher validation and `compile_cache.restore()` proceeds cleanly.
+    # 5. Missing, directory, or empty `writer-compiler.bin` and malformed descriptor fail closed in preflight.
     payload_p.unlink()
+    with pytest.raises(FileNotFoundError, match="missing or not a regular file"):
+        l_mod._validate_writer_compiler_archive(manifest_p, input_root=inp_root)
+    payload_p.mkdir()
+    with pytest.raises(FileNotFoundError, match="missing or not a regular file"):
+        l_mod._validate_writer_compiler_archive(manifest_p, input_root=inp_root)
+    payload_p.rmdir()
+    payload_p.write_bytes(b"")
+    with pytest.raises(ValueError, match="payload is empty"):
+        l_mod._validate_writer_compiler_archive(manifest_p, input_root=inp_root)
+
+    # 6. Clean confined compiler archive passes launcher validation and `compile_cache.restore()` proceeds cleanly.
     payload_p.write_bytes(b"VALID-COMPILED-PAYLOAD")
     assert l_mod._validate_writer_compiler_archive(manifest_p, input_root=inp_root) == comp_dir
     monkeypatch.setattr(Path, "open", orig_path_open)
