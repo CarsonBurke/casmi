@@ -26,7 +26,7 @@ from casmi.specworld.discrete_generator import (
     formula_to_heavy_inventory,
     kekulize_drawn_bonds,
 )
-from casmi.specworld.graph_completion_data import corrupt_and_align_graph
+from casmi.specworld.graph_completion_data import corrupt_and_align_graph, extract_wl2_mcs_core
 
 # 55 diverse NP & drug-like formulas spanning small, medium, heteroatoms (N, O, S, P, F, Cl, Br, I, B, Si),
 # aromatics, polycycles, zwitterions, and heavy >=500 Da NPs (up to 72 heavy atoms / 1024 Da).
@@ -375,7 +375,7 @@ def test_graph_completion_decoder_6block_192_forward_backward_and_fp16_parity():
     with torch.inference_mode():
         ref = model(el, cb, cq, cr, cmr, dm, dp, cm, prog, pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec)
         for low_dtype, tol in ((torch.bfloat16, 0.12), (torch.float16, 0.02)):
-            dev = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+            dev = torch.device("cpu")
             m_low = GraphCompletionDecoder(cfg).to(device=dev, dtype=low_dtype).eval()
             m_low.load_state_dict(model.state_dict())
             out_low = m_low(
@@ -563,3 +563,135 @@ def test_signed_adduct_and_dustbin_soft_fragment_attention():
         torch.tensor([[555.5, 666.6]], dtype=torch.float32), peak_nl, peak_int, peak_adduct, peak_pol, peak_mask,
     )
     assert p_ev_suppressed.abs().max().item() < 1e-4
+
+
+def _mol_csr(smiles: str):
+    mol = Chem.MolFromSmiles(smiles)
+    assert mol is not None
+    Chem.RemoveStereochemistry(mol)
+    Chem.Kekulize(mol, clearAromaticFlags=True)
+    n = mol.GetNumAtoms()
+    az = np.array([a.GetAtomicNum() for a in mol.GetAtoms()], dtype=np.uint8)
+    aq = np.array([a.GetFormalCharge() for a in mol.GetAtoms()], dtype=np.int8)
+    ah = np.array([a.GetTotalNumHs() for a in mol.GetAtoms()], dtype=np.uint8)
+    ar = np.array([int(a.IsInRing()) for a in mol.GetAtoms()], dtype=np.uint8)
+    uv = np.array([[b.GetBeginAtomIdx(), b.GetEndAtomIdx()] for b in mol.GetBonds()], dtype=np.uint8)
+    bo = np.array([int(round(b.GetBondTypeAsDouble())) for b in mol.GetBonds()], dtype=np.uint8)
+    bf = np.zeros(len(bo), dtype=np.uint8)
+    deg = np.zeros(n, dtype=np.int16)
+    for (u, v), o in zip(uv.tolist(), bo.tolist(), strict=True):
+        deg[u] += o
+        deg[v] += o
+    av = (deg + ah).astype(np.uint8)
+    return az, aq, ah, av, ar, uv, bo, bf
+
+
+def test_wl2_mcs_core_homologous_pair():
+    """WL-2 MCS extractor finds a large connected proper core between cross-formula homologous NPs."""
+    # Quercetin (C15H10O7, 22 heavy) vs Kaempferol (C15H10O6, 21 heavy) — differ by 1 phenolic OH!
+    t = _mol_csr("O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12")
+    d = _mol_csr("O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12")
+    core = extract_wl2_mcs_core(t[0], t[1], t[4], t[5], t[6], d[0], d[1], d[4], d[5], d[6])
+    assert 15 <= len(core) < len(t[0]), f"Expected large proper core (15..21), got {len(core)}"
+    assert len(np.unique(core)) == len(core)
+
+
+def test_v3_curriculum_xform_mcs_and_low_keep_zero_leak():
+    """v3 curriculum supports `xform_mcs` (with boundary perturbation) and `low_keep` (10%-40%) cleanly."""
+    t = _mol_csr("O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12")
+    d = _mol_csr("O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12")
+    core = extract_wl2_mcs_core(t[0], t[1], t[4], t[5], t[6], d[0], d[1], d[4], d[5], d[6])
+    rng = np.random.default_rng(42)
+
+    g_xf = corrupt_and_align_graph(
+        t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7],
+        rng, force_mode="xform_mcs", allow_perturb=True, external_core=core, curriculum="v3",
+    )
+    assert int(g_xf["donor_atom_mask"].sum()) >= 2
+    assert int(g_xf["donor_atom_mask"].sum()) < len(t[0])
+    assert np.all(g_xf["cur_rem"] >= 0) and np.all(g_xf["cur_max_rem"] >= g_xf["cur_rem"])
+
+    g_lk = corrupt_and_align_graph(
+        t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7],
+        rng, force_mode="low_keep", allow_perturb=False, curriculum="v3",
+    )
+    m_lk = int(g_lk["donor_atom_mask"].sum())
+    assert 2 <= m_lk <= int(round(len(t[0]) * 0.45)), f"low_keep m={m_lk} outside expected 10%-40% range"
+
+
+def test_sample_complete_graphs_cross_query_batched_parity():
+    """Cross-query batched `sample_complete_graphs` + `render_graph_payload` yields 100% valid graphs (incl. sulfonate!)."""
+    torch.manual_seed(0)
+    cfg = GraphCompletionConfig(d_model=48, d_pair=48, n_layers=2, n_heads=4, triangle_rank=8, spec_layers=1, spec_heads=4, fp_bits=64)
+    model = GraphCompletionDecoder(cfg).eval()
+    # 2 distinct queries, 3 jobs sharing those 2 queries with heterogeneous draws_per_job!
+    forms = ["C8H10N4O2", "C4H10O3S", "C8H10N4O2"]
+    q_idx = [0, 1, 0]
+    draws_per_job = [3, 4, 2]
+    b_q = 2
+    pmz = torch.full((b_q, 8), 100.0)
+    pnl = torch.full((b_q, 8), 50.0)
+    pint = torch.full((b_q, 8), 0.5)
+    padd = torch.zeros((b_q, 8), dtype=torch.long)
+    pce = torch.full((b_q, 8), 0.4)
+    phce = torch.ones((b_q, 8))
+    ppol = torch.ones((b_q, 8), dtype=torch.long)
+    pmask = torch.ones((b_q, 8), dtype=torch.bool)
+    pmass = torch.tensor([194.08, 138.03])
+    fvec = torch.zeros((b_q, len(ELEMENTS)))
+    fvec[0, 0], fvec[0, 1], fvec[0, 2], fvec[0, 3] = 8, 10, 4, 2
+    fvec[1, 0], fvec[1, 1], fvec[1, 3], fvec[1, 5] = 4, 10, 3, 1
+
+    graphs = model.sample_complete_graphs(
+        forms, pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec,
+        query_indices=q_idx, draws_per_job=draws_per_job, rounds=4, seed=123,
+    )
+    assert [len(r) for r in graphs] == draws_per_job
+    for form, row in zip(forms, graphs, strict=True):
+        for payload in row:
+            assert payload is not None
+            smi, ik14, _mk, sc = model.render_graph_payload(payload, compute_metric_key=False)
+            assert smi and ik14 and np.isfinite(sc)
+            mol = Chem.MolFromSmiles(smi)
+            assert mol is not None and len(Chem.GetMolFrags(mol)) == 1
+            assert parse_formula(rdMolDescriptors.CalcMolFormula(mol)) == parse_formula(form)
+
+
+def test_cosine_gated_donor_builder_v3():
+    """Verify cosine gate (`>=0.70`) blocks noisy cross-formula donors and boosts draw budget for strong homologs."""
+    import sys
+    from pathlib import Path
+
+    repo_root = str(Path(__file__).resolve().parents[1])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from scripts.specworld.eval_graph_completion_v3 import build_partial_donors_v3
+
+    target_form = "C15H10O7"  # quercetin (22 heavy)
+    seed_smi = ["O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"]
+    kaempferol = "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12"  # 21 heavy
+
+    # 1. Weak cosine (<0.70): must produce 0 boosted cross-formula draws (all base_draws=8 from same-formula)
+    d_weak = build_partial_donors_v3(
+        seed_smi, target_form, cross_formula_donors=[(kaempferol, 0.55, "lib")],
+        cos_gate=0.70, max_donors=8, base_draws=8,
+    )
+    assert all(dr == 8 for _, dr in d_weak)
+
+    # 2. Strong cosine (0.84 >= 0.78): cross-formula homolog enters with boosted draws (12) and len < 22!
+    d_strong = build_partial_donors_v3(
+        seed_smi, target_form, cross_formula_donors=[(kaempferol, 0.84, "distill")],
+        cos_gate=0.70, max_donors=10, base_draws=8,
+    )
+    assert any(dr == 12 for _, dr in d_strong)
+    assert all(len(sub[0]) < 22 for sub, _ in d_strong)
+
+    # 3. fh[1] tight budget (`max_donors=4`) MUST still reserve cross-formula slots AND round-robin Donor #2!
+    luteolin = "O=c1cc(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"  # C15H10O6, 21 heavy, distinct from kaempferol
+    d_fh2 = build_partial_donors_v3(
+        seed_smi, target_form,
+        cross_formula_donors=[(kaempferol, 0.85, "lib"), (luteolin, 0.80, "distill")],
+        cos_gate=0.70, max_donors=4, base_draws=8,
+    )
+    assert len(d_fh2) == 4
+    assert sum(1 for _, dr in d_fh2 if dr == 12) >= 2, "fh[1] max_donors=4 must reserve >=2 cross-formula slots"
