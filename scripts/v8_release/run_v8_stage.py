@@ -31,6 +31,7 @@ from casmi import compile_cache, receipt
 from casmi.specworld.data import check_unsealed
 from casmi.v8_unify.release_contract import (
     resolve_pinned_c1_corpus_name,
+    resolve_pinned_c1_corpus_spectra_meta_sha256,
     resolve_pinned_c1_corpus_structures_sha256,
     validate_c1_corpus_dir,
 )
@@ -68,9 +69,16 @@ def resolve_c1_corpus_dir(
             pinned_corpus_name=pinned,
             context="run_v8_stage:c1_corpus_dir",
         )
+        exp_meta_sha = resolve_pinned_c1_corpus_spectra_meta_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=bool(c1_gate_exact_eligible),
+            pinned_corpus_name=pinned,
+            context="run_v8_stage:c1_corpus_dir",
+        )
         validate_c1_corpus_dir(
             p,
             expected_structures_sha256=exp_sha,
+            expected_spectra_meta_sha256=exp_meta_sha,
             pinned_corpus_name=pinned,
             context="run_v8_stage:c1_corpus_dir",
         )

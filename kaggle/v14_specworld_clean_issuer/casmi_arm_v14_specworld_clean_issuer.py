@@ -91,6 +91,18 @@ V7_FH_INDEX_FILES = (
     "formula/index/group_mass.npy",
     "formula/index/meta.json",
 )
+V7_FH_INDEX_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "formula/index/group_mass.npy",
+        "formula/index/group_formula.npy",
+        "formula/index/f_mass.npy",
+        "formula/index/f_formula.npy",
+        "formula/index/meta.json",
+    }
+)
+V7_ALLOWED_RELPATHS: frozenset[str] = frozenset(
+    (*V7_NEEDED, V7_FH_WRITER_RELPATH, *V7_FH_INDEX_ALLOWLIST)
+)
 # Checkpoints expected for a v14-specworld-clean-issuer release (verified in commit-stub + live)
 V13_CHECKPOINT_KEYS = (
     "fwd45_relpath",
@@ -238,6 +250,118 @@ def _input_dir_signature(root: Path) -> tuple[tuple[str, int], ...]:
         return ()
 
 
+def _check_forbidden_path_parts_local(path: Path, *, context: str, label: str) -> None:
+    """Pure-stdlib forbidden-path guard matching `release_contract._check_forbidden_path_parts`."""
+    parts = [p.lower() for p in path.parts]
+    for idx, part in enumerate(parts):
+        if part.startswith("h2_frozen"):
+            raise ValueError(f"{context}: forbidden sealed H2 {label} path rejected: {path}")
+        if part == "splits" and idx + 1 < len(parts) and parts[idx + 1].startswith("h2"):
+            raise ValueError(f"{context}: forbidden splits/h2* {label} path rejected: {path}")
+        if part.startswith("nist"):
+            raise ValueError(f"{context}: forbidden NIST {label} path rejected: {path}")
+        if "pc_sid" in part or "pcsid" in part:
+            raise ValueError(f"{context}: forbidden pc_sids {label} path rejected: {path}")
+
+
+def _attachment_root_for_input_path(path: Path, *, input_root: Path | None = None) -> Path:
+    """Return the attachment root (`INPUT/<attachment>` or `INPUT`) for a path discovered under `INPUT`."""
+    base = Path(input_root) if input_root is not None else INPUT
+    p = Path(path)
+    try:
+        rel = p.relative_to(base)
+    except ValueError:
+        try:
+            base_res = base.resolve(strict=False)
+            rel = p.relative_to(base_res)
+            base = base_res
+        except ValueError as exc:
+            raise ValueError(f"discovered path {p} is outside INPUT root {base}") from exc
+    if len(rel.parts) <= 1:
+        return base
+    return base / rel.parts[0]
+
+
+def _assert_confined_path(
+    path: Path,
+    *,
+    allow_root: Path,
+    allowlist: frozenset[str] | set[str] | None = None,
+    context: str = "confined_path",
+    contract=None,
+) -> Path:
+    """Enforce root confinement, symlink-escape checks, and optional allowlist BEFORE opening/copying."""
+    raw_p = Path(path)
+    root_p = Path(allow_root)
+    if contract is not None:
+        return contract.assert_safe_staging_path(
+            raw_p,
+            allow_root=root_p,
+            allowlist=allowlist,
+            context=context,
+        )
+
+    _check_forbidden_path_parts_local(raw_p, context=context, label="logical")
+    _check_forbidden_path_parts_local(root_p, context=context, label="allow-root")
+    root_res = root_p.resolve(strict=False)
+    _check_forbidden_path_parts_local(root_res, context=context, label="allow-root-resolved")
+
+    try:
+        rel_parts = raw_p.relative_to(root_p).parts
+    except ValueError:
+        try:
+            rel_parts = raw_p.relative_to(root_res).parts
+        except ValueError as exc:
+            raise ValueError(f"{context}: path {raw_p} is outside allowed root {root_p}") from exc
+
+    cur = root_p
+    for seg in rel_parts:
+        cur = cur / seg
+        if cur.is_symlink():
+            _check_forbidden_path_parts_local(Path(os.readlink(cur)), context=context, label="symlink-target")
+            cur_res = cur.resolve(strict=False)
+            _check_forbidden_path_parts_local(cur_res, context=context, label="symlink-resolved")
+            if not cur_res.is_relative_to(root_res):
+                raise ValueError(
+                    f"{context}: symlink component escapes allowed root {root_res}: {cur} -> {cur_res}"
+                )
+
+    if raw_p.is_symlink():
+        _check_forbidden_path_parts_local(Path(os.readlink(raw_p)), context=context, label="symlink-target")
+    resolved = raw_p.resolve(strict=False)
+    _check_forbidden_path_parts_local(resolved, context=context, label="resolved")
+    if not resolved.is_relative_to(root_res):
+        raise ValueError(f"{context}: resolved path escapes allowed root {root_res}: {raw_p} -> {resolved}")
+
+    if allowlist is not None:
+        try:
+            logical_rel = raw_p.relative_to(root_p).as_posix()
+        except ValueError:
+            logical_rel = raw_p.relative_to(root_res).as_posix()
+        resolved_rel = resolved.relative_to(root_res).as_posix()
+        if logical_rel not in allowlist:
+            raise ValueError(f"{context}: logical path {logical_rel!r} is outside explicit runtime allowlist")
+        if resolved_rel not in allowlist:
+            raise ValueError(
+                f"{context}: resolved symlink target {resolved_rel!r} escapes explicit runtime allowlist"
+            )
+    return resolved
+
+
+def _assert_confined_discovered_marker(
+    path: Path,
+    *,
+    allow_root: Path | None = None,
+    input_root: Path | None = None,
+    context: str = "discovered_marker",
+) -> Path:
+    """Confine a discovered marker/release file to its attachment root BEFORE opening or reading it."""
+    p = Path(path)
+    root = Path(allow_root) if allow_root is not None else _attachment_root_for_input_path(p, input_root=input_root)
+    _assert_confined_path(p, allow_root=root, context=context)
+    return p
+
+
 def _scan_input_markers(root: Path) -> dict[str, list[Path]]:
     """Single pruned scandir walk over `root` caching top-level/manifest filenames (avoids slow gcsfuse globs)."""
     sig = _input_dir_signature(root)
@@ -245,20 +369,47 @@ def _scan_input_markers(root: Path) -> dict[str, list[Path]]:
     if (cached := _FIND_CACHE.get(cache_key)) is not None:
         return cached
     index: dict[str, list[Path]] = {}
-    stack: list[tuple[Path, int]] = [(root, 0)]
+    root_res = root.resolve(strict=False)
+    stack: list[tuple[Path, int, Path, Path]] = [(root, 0, root, root_res)]
     while stack:
-        cur, depth = stack.pop()
+        cur, depth, attach_root, attach_root_res = stack.pop()
         try:
             with os.scandir(cur) as it:
                 for entry in it:
                     name = entry.name
-                    if entry.is_dir(follow_symlinks=(depth == 0)):
-                        if depth >= 1 and (name in _FIND_SKIP_DIRS or name.startswith("payload-")):
-                            continue
-                        if depth < 6:
-                            stack.append((Path(entry.path), depth + 1))
+                    ep = Path(entry.path)
+                    if depth == 0:
+                        if entry.is_dir(follow_symlinks=True):
+                            a_res = ep.resolve(strict=False)
+                            _check_forbidden_path_parts_local(ep, context="_scan_input_markers", label="attachment")
+                            _check_forbidden_path_parts_local(
+                                a_res, context="_scan_input_markers", label="attachment-resolved"
+                            )
+                            stack.append((ep, 1, ep, a_res))
+                        else:
+                            index.setdefault(name, []).append(ep)
                     else:
-                        index.setdefault(name, []).append(Path(entry.path))
+                        if entry.is_symlink():
+                            if entry.is_dir(follow_symlinks=True):
+                                ep_res = ep.resolve(strict=False)
+                                _check_forbidden_path_parts_local(
+                                    Path(os.readlink(ep)), context="_scan_input_markers", label="symlink-target"
+                                )
+                                if not ep_res.is_relative_to(attach_root_res):
+                                    raise ValueError(
+                                        f"_scan_input_markers: directory symlink {ep} escapes attachment root "
+                                        f"{attach_root_res} (-> {ep_res})"
+                                    )
+                                continue
+                            # Record leaf symlink so `find()` fails closed on it BEFORE open()
+                            index.setdefault(name, []).append(ep)
+                        elif entry.is_dir(follow_symlinks=False):
+                            if name in _FIND_SKIP_DIRS or name.startswith("payload-"):
+                                continue
+                            if depth < 6:
+                                stack.append((ep, depth + 1, attach_root, attach_root_res))
+                        else:
+                            index.setdefault(name, []).append(ep)
         except OSError:
             continue
     for hits in index.values():
@@ -269,10 +420,12 @@ def _scan_input_markers(root: Path) -> dict[str, list[Path]]:
 
 
 def find(name: str, required: bool = True, *, allow_recursive_fallback: bool = True) -> Path | None:
-    """Locate `name` under `INPUT` via pruned scandir cache (with optional recursive fallback on reruns)."""
+    """Locate `name` under `INPUT` via pruned scandir cache (with attachment-root confinement BEFORE return)."""
     hits = _scan_input_markers(INPUT).get(name, [])
     if not hits and required and allow_recursive_fallback:
         hits = [Path(h) for h in sorted(glob.glob(f"{INPUT}/**/{name}", recursive=True))]
+    for hit in hits:
+        _assert_confined_discovered_marker(hit, input_root=INPUT, context=f"find({name})")
     if len(hits) > 1:
         raise ValueError(f"multiple {name} files under {INPUT}: {[str(h) for h in hits]}")
     if required and not hits:
@@ -509,6 +662,18 @@ def validate_v14_release_bundle(
         if pinned_c1 is not None
         else None
     )
+    pinned_c1_meta_sha = (
+        contract.resolve_pinned_c1_corpus_spectra_meta_sha256(
+            bundle_raw,
+            c1_gate_exact_eligible=bool(
+                v8_header.get("c1_gate_exact_eligible", False) or ident.c1_gate_exact_eligible
+            ),
+            pinned_corpus_name=pinned_c1,
+            context=f"{context}:c1_corpus_relpath",
+        )
+        if pinned_c1 is not None
+        else None
+    )
     if ident.c1_enabled and pinned_c1 is not None:
         if "c1_corpus_relpath" not in checked_paths:
             raise ValueError(
@@ -517,6 +682,7 @@ def validate_v14_release_bundle(
         contract.validate_c1_corpus_dir(
             checked_paths["c1_corpus_relpath"],
             expected_structures_sha256=pinned_c1_sha,
+            expected_spectra_meta_sha256=pinned_c1_meta_sha,
             pinned_corpus_name=pinned_c1,
             context=f"{context}:c1_corpus_relpath",
         )
@@ -703,14 +869,29 @@ def build_stage_b_artifact_manifest(
                 v7_files.append(V7_FH_WRITER_RELPATH)
             cli_bindings.append({"cli_flag": "--fh-writer-ckpt", "bundle": "v7", "relpath": V7_FH_WRITER_RELPATH, "is_dir": False})
         if not v8_header.get("fh_index_relpath"):
-            for f_rel in V7_FH_INDEX_FILES:
-                if f_rel not in v7_files:
-                    v7_files.append(f_rel)
             if isinstance(v7_manifest, dict):
                 prefix = f"{V7_FH_INDEX_DIR_RELPATH}/"
                 for m_rel in sorted(v7_manifest.keys()):
-                    if m_rel.startswith(prefix) and m_rel not in v7_files:
-                        v7_files.append(m_rel)
+                    if isinstance(m_rel, str) and m_rel.startswith(prefix) and m_rel not in V7_FH_INDEX_ALLOWLIST:
+                        raise ValueError(
+                            f"package-v7 manifest contains non-allowlisted FormulaHead path: {m_rel!r}"
+                        )
+                selected_fh: list[str] = []
+                for mass_f, form_f in (
+                    ("formula/index/group_mass.npy", "formula/index/group_formula.npy"),
+                    ("formula/index/f_mass.npy", "formula/index/f_formula.npy"),
+                ):
+                    if mass_f in v7_manifest and form_f in v7_manifest:
+                        selected_fh.extend([mass_f, form_f])
+                if "formula/index/meta.json" in v7_manifest:
+                    selected_fh.append("formula/index/meta.json")
+                if not selected_fh:
+                    selected_fh = list(V7_FH_INDEX_FILES)
+            else:
+                selected_fh = list(V7_FH_INDEX_FILES)
+            for f_rel in selected_fh:
+                if f_rel not in v7_files:
+                    v7_files.append(f_rel)
             cli_bindings.append({"cli_flag": "--fh-index-dir", "bundle": "v7", "relpath": V7_FH_INDEX_DIR_RELPATH, "is_dir": True})
 
     return {
@@ -721,6 +902,33 @@ def build_stage_b_artifact_manifest(
     }
 
 
+def _assert_confined_v7_relpath(
+    root: Path,
+    rel: object,
+    *,
+    context: str,
+    contract=None,
+) -> Path:
+    """Validate a `package-v7` relative path against exact allowlist & root confinement BEFORE stat/open/copy."""
+    if not isinstance(rel, str) or not rel.strip() or "\x00" in rel:
+        raise ValueError(f"{context}: invalid package-v7 relative path {rel!r}")
+    rel_p = Path(rel)
+    if rel_p.is_absolute() or rel.startswith(("/", "\\")) or ".." in rel_p.parts:
+        raise ValueError(f"{context}: unsafe package-v7 relative path escapes root {root}: {rel!r}")
+    rel_norm = rel_p.as_posix()
+    if rel_norm not in V7_ALLOWED_RELPATHS:
+        raise ValueError(f"{context}: package-v7 path {rel_norm!r} is outside explicit FormulaHead/v7 allowlist")
+    target = Path(root) / rel_norm
+    _assert_confined_path(
+        target,
+        allow_root=Path(root),
+        allowlist=V7_ALLOWED_RELPATHS,
+        context=f"{context}:{rel_norm}",
+        contract=contract,
+    )
+    return target
+
+
 def _verify_v7_manifest_files(
     v7_root: Path,
     v7_manifest: dict[str, dict],
@@ -728,18 +936,30 @@ def _verify_v7_manifest_files(
     *,
     full_hash: bool,
     context: str,
+    contract=None,
 ) -> list[str]:
-    """Verify every required `package-v7` file against `casmi-c3-v7.json` (existence, bytes, SHA-256)."""
-    missing = [rel for rel in v7_files if not (v7_root / rel).is_file()]
+    """Verify every required `package-v7` file against `casmi-c3-v7.json` (confinement, allowlist, bytes, SHA-256)."""
+    if contract is None:
+        try:
+            contract = _load_release_contract()
+        except Exception:
+            contract = None
+    _assert_confined_path(v7_root, allow_root=v7_root, context=f"{context}:v7_root", contract=contract)
+
+    checked_paths: list[tuple[str, Path]] = []
+    for rel in v7_files:
+        fp = _assert_confined_v7_relpath(v7_root, rel, context=f"{context}:v7", contract=contract)
+        checked_paths.append((str(rel), fp))
+
+    missing = [rel for rel, fp in checked_paths if not fp.is_file()]
     if missing:
         raise FileNotFoundError(f"{context}: package-v7 missing required file(s): {missing}")
     bad: list[str] = []
-    for rel in v7_files:
+    for rel, fp in checked_paths:
         entry = v7_manifest.get(rel)
         if not isinstance(entry, dict) or "bytes" not in entry or not _is_hex64(entry.get("sha256")):
             bad.append(f"{rel} (missing bytes/sha256 in {V7_PACKAGE})")
             continue
-        fp = v7_root / rel
         obs_sz = fp.stat().st_size
         exp_sz = int(entry["bytes"])
         if obs_sz != exp_sz:
@@ -1049,6 +1269,8 @@ def check_commit_stub_locks(
         raise ValueError(
             "commit_stub FAIL-FAST (quota guard): cannot combine commit_stub with check/probe/token mode on billed commit"
         )
+    _assert_confined_discovered_marker(raw_test, allow_root=raw_test.parent, context="commit_stub:raw_test")
+    _assert_confined_discovered_marker(raw_sample, allow_root=raw_sample.parent, context="commit_stub:raw_sample")
     if not raw_test.is_file() or not raw_sample.is_file():
         raise FileNotFoundError(
             f"commit_stub FAIL-FAST (quota guard): raw test/sample missing "
@@ -1271,6 +1493,7 @@ def run_commit_stub_preflight(
         ("writer", raw_writer, "casmi-writer.json"),
         ("v8-release", raw_v8, V8_RELEASE),
     ):
+        _assert_confined_discovered_marker(root / marker_name, allow_root=root, context=f"commit_stub:{name}:{marker_name}")
         if not root.is_dir() or not (root / marker_name).is_file():
             raise FileNotFoundError(
                 f"commit_stub preflight: required attached bundle {name!r} missing {marker_name} under {root}"
@@ -1290,18 +1513,23 @@ def run_commit_stub_preflight(
     if runtime_marker is None or not runtime_marker.is_file():
         raise FileNotFoundError(f"commit_stub preflight: required torch runtime bundle ({RUNTIME}) is not attached")
     rt_root = runtime_marker.parent
+    _assert_confined_discovered_marker(runtime_marker, allow_root=rt_root, context="commit_stub:runtime_marker")
     rt_manifest = json.loads(runtime_marker.read_text())
     runtime_manifest_files = _stat_verify_manifest(rt_root, "torch runtime")
     if (site_rel := rt_manifest.get("site")) is not None:
+        _assert_confined_path(rt_root / site_rel, allow_root=rt_root, context="commit_stub:runtime_site")
         if not (rt_root / site_rel).is_file():
             raise FileNotFoundError(f"commit_stub preflight: torch runtime missing site archive {site_rel}")
     else:
         for whl in rt_manifest.get("wheels", ()):
+            _assert_confined_path(rt_root / "wheels" / whl, allow_root=rt_root, context="commit_stub:runtime_wheel")
             if not (rt_root / "wheels" / whl).is_file():
                 raise FileNotFoundError(f"commit_stub preflight: torch runtime missing wheel {whl}")
     bundles_checked["runtime"] = True
 
-    w1_header = json.loads((raw_overlay / "casmi-overlay.json").read_text())
+    overlay_marker = raw_overlay / "casmi-overlay.json"
+    _assert_confined_discovered_marker(overlay_marker, allow_root=raw_overlay, context="commit_stub:overlay_marker")
+    w1_header = json.loads(overlay_marker.read_text())
     if w1_header.get("inverse_catalogue_sha256") is not None:
         inverse_catalogue_env(w1_header, raw_overlay, raw_assets)
         bundles_checked["catalogue_pin_verified"] = True
@@ -1311,6 +1539,7 @@ def run_commit_stub_preflight(
     if v7_marker is None or not v7_marker.is_file():
         raise FileNotFoundError(f"commit_stub preflight: required package-v7 ({V7_PACKAGE}) is not attached")
     v7_root = v7_marker.parent
+    _assert_confined_discovered_marker(v7_marker, allow_root=v7_root, context="commit_stub:v7_marker")
     v7_manifest = json.loads(v7_marker.read_text()).get("files", {})
     artifact_manifest = build_stage_b_artifact_manifest(v8_header, v7_manifest=v7_manifest)
     v7_files_verified = _verify_v7_manifest_files(
@@ -1319,6 +1548,7 @@ def run_commit_stub_preflight(
         artifact_manifest["v7_files"],  # type: ignore[arg-type]
         full_hash=False,
         context="commit_stub preflight",
+        contract=_load_release_contract(raw_v8),
     )
     bundles_checked["package-v7"] = True
     bundles_checked["isomers"] = bool(isomers_marker is not None and isomers_marker.is_file())
@@ -1824,8 +2054,17 @@ def localize_v8_assets(
     """Copy & SHA-256-verify EVERY artifact from the single Stage-B manifest (package-v7 + v14 release)."""
     t0 = time.monotonic()
     moved = 0
-    v7_files_manifest = json.loads((v7_root / V7_PACKAGE).read_text()).get("files", {})
-    hdr = v8_header if v8_header is not None else json.loads((v8_root / V8_RELEASE).read_text())
+    contract = _load_release_contract(v8_root)
+    contract.assert_safe_staging_path(v7_root, context="localize_v8_assets:v7_root")
+    v7_pkg_p = v7_root / V7_PACKAGE
+    contract.assert_safe_staging_path(v7_pkg_p, allow_root=v7_root, context="localize_v8_assets:v7_package")
+    v7_files_manifest = json.loads(v7_pkg_p.read_text()).get("files", {})
+    if v8_header is not None:
+        hdr = v8_header
+    else:
+        v8_rel_p = v8_root / V8_RELEASE
+        contract.assert_safe_staging_path(v8_rel_p, allow_root=v8_root, context="localize_v8_assets:v8_release")
+        hdr = json.loads(v8_rel_p.read_text())
     manifest = (
         artifact_manifest
         if artifact_manifest is not None
@@ -1835,10 +2074,20 @@ def localize_v8_assets(
     shutil.rmtree(pkg_local, ignore_errors=True)
     pkg_local.mkdir(parents=True, exist_ok=True)
     for rel in manifest["v7_files"]:  # type: ignore[union-attr]
-        src = v7_root / str(rel)
+        src = _assert_confined_v7_relpath(
+            v7_root,
+            rel,
+            context="localize_v8_assets:src",
+            contract=contract,
+        )
+        dst = _assert_confined_v7_relpath(
+            pkg_local,
+            rel,
+            context="localize_v8_assets:dst",
+            contract=contract,
+        )
         if not src.is_file():
             raise FileNotFoundError(f"Missing required package-v7 file: {src}")
-        dst = pkg_local / str(rel)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
         entry = v7_files_manifest.get(str(rel))
@@ -2383,6 +2632,8 @@ def main() -> None:
         check = find("casmi-ranked.json", required=False, allow_recursive_fallback=False)
         archive = find("casmi-writer-compiler.json", required=False, allow_recursive_fallback=False)
         marker = find("casmi-probe.json", required=False, allow_recursive_fallback=False)
+        if marker is not None:
+            _assert_confined_discovered_marker(marker, input_root=INPUT, context="main:casmi-probe.json")
         probe = None if marker is None else json.loads(marker.read_text())["probe"]
         token = find(TOKEN_PROBE, required=False, allow_recursive_fallback=False)
         if (probe is not None or token is not None) and check is not None:
@@ -2393,8 +2644,11 @@ def main() -> None:
         runtime_marker = find(RUNTIME, required=False, allow_recursive_fallback=False)
 
         raw_v8 = v8_marker.parent if v8_marker is not None else None
+        if v8_marker is not None:
+            _assert_confined_discovered_marker(v8_marker, input_root=INPUT, context=f"main:{V8_RELEASE}")
         raw_v8_header = json.loads(v8_marker.read_text()) if v8_marker is not None and v8_marker.is_file() else None
         sample = test.parent / "sample_submission.csv"
+        _assert_confined_discovered_marker(sample, input_root=INPUT, context="main:sample_submission.csv")
 
         if (
             run_commit_stub_preflight(

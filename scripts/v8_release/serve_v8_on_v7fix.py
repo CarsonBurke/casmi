@@ -68,6 +68,7 @@ from casmi.v8_unify.release_contract import (  # noqa: E402
     parse_exclude_keys_global_file,
     parse_per_qid_exclude_keys_file,
     resolve_pinned_c1_corpus_name,
+    resolve_pinned_c1_corpus_spectra_meta_sha256,
     resolve_pinned_c1_corpus_structures_sha256,
     validate_c1_corpus_dir,
 )
@@ -270,11 +271,12 @@ def _resolve_effective_c1_corpus_dir(
     reference_root: Path | None,
     pinned_corpus_name: str | None,
     expected_structures_sha256: str | None = None,
+    expected_spectra_meta_sha256: str | None = None,
 ) -> Path | None:
     """Resolve C1 corpus directory fail-closed when C1 gating pins a dedicated corpus (e.g. `library_open_v2`).
 
     NEVER silently substitutes the Stage-A `reference_root` when a pinned C1 corpus is configured,
-    and verifies the exact pinned `structures.parquet` SHA-256 digest!
+    and verifies the exact pinned `structures.parquet` + `spectra_store/meta.parquet` SHA-256 digests!
     """
     if c1_ckpt is None:
         return c1_corpus_dir
@@ -288,6 +290,7 @@ def _resolve_effective_c1_corpus_dir(
         validate_c1_corpus_dir(
             p,
             expected_structures_sha256=expected_structures_sha256,
+            expected_spectra_meta_sha256=expected_spectra_meta_sha256,
             pinned_corpus_name=pinned_corpus_name,
             context="serve_v8_on_v7fix:c1_corpus_dir",
         )
@@ -361,6 +364,7 @@ def _run_live_engines(
     c1_min_peaks: int = 2,
     c1_pinned_corpus: str | None = None,
     c1_pinned_corpus_structures_sha256: str | None = None,
+    c1_pinned_corpus_spectra_meta_sha256: str | None = None,
     exclude_keys_global: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[list[EnginePlugin], dict]:
@@ -372,6 +376,7 @@ def _run_live_engines(
         reference_root=reference_root,
         pinned_corpus_name=eff_c1_pinned,
         expected_structures_sha256=c1_pinned_corpus_structures_sha256,
+        expected_spectra_meta_sha256=c1_pinned_corpus_spectra_meta_sha256,
     )
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
@@ -1349,6 +1354,16 @@ def run_v8_on_v7fix(
             if eff_c1_pinned_corpus is not None
             else None
         )
+        eff_c1_pinned_meta_sha = (
+            resolve_pinned_c1_corpus_spectra_meta_sha256(
+                bundle_dict_for_c1,
+                c1_gate_exact_eligible=eff_c1_gate,
+                pinned_corpus_name=eff_c1_pinned_corpus,
+                context="serve_v8_on_v7fix:c1_corpus_dir",
+            )
+            if eff_c1_pinned_corpus is not None
+            else None
+        )
         # Fail fast if C1 gating requires a pinned corpus and `--c1-corpus-dir` is omitted/missing or wrong digest!
         if c1_ckpt is not None and not c1_scores_paths and not (out_dir / "live_scores/c1_matcher_scores.parquet").is_file():
             resolved_c1_root_top = _resolve_effective_c1_corpus_dir(
@@ -1357,6 +1372,7 @@ def run_v8_on_v7fix(
                 reference_root=reference_root,
                 pinned_corpus_name=eff_c1_pinned_corpus,
                 expected_structures_sha256=eff_c1_pinned_sha,
+                expected_spectra_meta_sha256=eff_c1_pinned_meta_sha,
             )
         else:
             resolved_c1_root_top = c1_corpus_dir or reference_root
@@ -1407,6 +1423,7 @@ def run_v8_on_v7fix(
                 c1_min_peaks=eff_c1_min_peaks,
                 c1_pinned_corpus=eff_c1_pinned_corpus,
                 c1_pinned_corpus_structures_sha256=eff_c1_pinned_sha,
+                c1_pinned_corpus_spectra_meta_sha256=eff_c1_pinned_meta_sha,
                 exclude_keys_global=exclude_keys_global,
                 per_qid_exclude_keys=per_qid_exclude_keys,
             )
@@ -2291,9 +2308,30 @@ def main() -> None:
             args.c1_gate_exact_eligible
             or (pol_sh is not None and pol_sh.enabled and pol_sh.c1_enabled and pol_sh.c1_gate_exact_eligible)
         )
+        bundle_sh_dict = bundle_sh.to_dict()
         eff_c1_pinned_sh = resolve_pinned_c1_corpus_name(
-            bundle_sh.to_dict(),
+            bundle_sh_dict,
             c1_gate_exact_eligible=eff_c1_gate_sh,
+        )
+        eff_c1_pinned_sha_sh = (
+            resolve_pinned_c1_corpus_structures_sha256(
+                bundle_sh_dict,
+                c1_gate_exact_eligible=eff_c1_gate_sh,
+                pinned_corpus_name=eff_c1_pinned_sh,
+                context="serve_v8_on_v7fix:shard:c1_corpus_dir",
+            )
+            if eff_c1_pinned_sh is not None
+            else None
+        )
+        eff_c1_pinned_meta_sha_sh = (
+            resolve_pinned_c1_corpus_spectra_meta_sha256(
+                bundle_sh_dict,
+                c1_gate_exact_eligible=eff_c1_gate_sh,
+                pinned_corpus_name=eff_c1_pinned_sh,
+                context="serve_v8_on_v7fix:shard:c1_corpus_dir",
+            )
+            if eff_c1_pinned_sh is not None
+            else None
         )
         slots = prepare_v7fix_slots(args.slots, args.ranked, flags_path=args.flags, qids_filter=qids_filter)
         _, live_tel = _run_live_engines(
@@ -2338,6 +2376,8 @@ def main() -> None:
             c1_gate_prob_thresh=args.c1_prob_thresh,
             c1_min_peaks=args.c1_min_peaks,
             c1_pinned_corpus=eff_c1_pinned_sh,
+            c1_pinned_corpus_structures_sha256=eff_c1_pinned_sha_sh,
+            c1_pinned_corpus_spectra_meta_sha256=eff_c1_pinned_meta_sha_sh,
             exclude_keys_global=excl_global,
             per_qid_exclude_keys=excl_per_qid,
         )
