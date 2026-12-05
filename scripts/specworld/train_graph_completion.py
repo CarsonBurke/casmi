@@ -141,6 +141,7 @@ class _AsyncBatchPrefetcher:
                 batch_sizes=stream.batch_sizes,
                 bucket_probs=stream._target_b_probs,
                 curriculum=stream.curriculum,
+                spec_drop_prob=stream.spec_drop_prob,
                 pin_memory=stream.pin_memory,
                 seed=base_seed + 10007 * (ti + 1),
             )
@@ -228,12 +229,15 @@ def evaluate_held_real(
         ("ring_del", "ring_del", False),
         ("ring_half", "ring_half", False),
         ("low_keep", "low_keep", False),
+        ("wrong_core", "wrong_core_synth", False),
+        ("wrong_core_shuf", "wrong_core_synth", True),
         ("empty", "empty", False),
         ("empty_shuf", "empty", True),
     ):
         rng = np.random.default_rng(20261204)
         tot_loss = 0.0
         tot_pres = 0.0
+        tot_wb = 0.0
         tot_ord = 0.0
         tot_fp = 0.0
         tot_fp_tp = 0.0
@@ -275,6 +279,7 @@ def evaluate_held_real(
                 k = len(chunk)
                 tot_loss += float(loss.item()) * k
                 tot_pres += float(met["loss_pres"].item()) * k
+                tot_wb += float(met["loss_wrong_bond"].item()) * k
                 tot_ord += float(met["loss_order"].item()) * k
                 tot_fp += float(met["loss_fp"].item()) * k
                 if bool(bdev["has_fp"].any().item()):
@@ -287,6 +292,8 @@ def evaluate_held_real(
         denom = max(tot_n, 1)
         out[f"{mode_name}_loss"] = round(tot_loss / denom, 5)
         out[f"{mode_name}_pres"] = round(tot_pres / denom, 5)
+        if mode_name.startswith("wrong_core"):
+            out[f"{mode_name}_wb"] = round(tot_wb / denom, 5)
         out[f"{mode_name}_ord"] = round(tot_ord / denom, 5)
         out[f"{mode_name}_fp"] = round(tot_fp / denom, 5)
         if tot_fp_gt > 0.0:
@@ -297,10 +304,24 @@ def evaluate_held_real(
         (out["local_loss"] + out["ring_del_loss"] + out["ring_half_loss"] + out["low_keep_loss"] + out["empty_loss"]) / 5.0,
         5,
     )
+    out["val_mean_v4"] = round(
+        (
+            out["local_loss"]
+            + out["ring_del_loss"]
+            + out["ring_half_loss"]
+            + out["low_keep_loss"]
+            + out["wrong_core_loss"]
+            + out["empty_loss"]
+        )
+        / 6.0,
+        5,
+    )
     out["spec_gap_empty"] = round(out["empty_shuf_loss"] - out["empty_loss"], 5)
     out["spec_gap_empty_graph"] = round(
         (out["empty_shuf_loss"] - 1.5 * out["empty_shuf_fp"]) - (out["empty_loss"] - 1.5 * out["empty_fp"]), 5
     )
+    out["spec_gap_wrong_core"] = round(out["wrong_core_shuf_loss"] - out["wrong_core_loss"], 5)
+    out["spec_gap_wrong_bond"] = round(out["wrong_core_shuf_wb"] - out["wrong_core_wb"], 5)
     model.train()
     return out
 
@@ -356,7 +377,8 @@ def main() -> None:
     )
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--arm", choices=("real_only", "real_distill"), default="real_distill")
-    ap.add_argument("--curriculum", choices=("v2", "v3"), default="v3")
+    ap.add_argument("--curriculum", choices=("v2", "v3", "v4"), default="v3")
+    ap.add_argument("--spec-drop-prob", type=float, default=-1.0, help="Null-spectrum dropout prob for CFG (-1 => 0.10 on v4 else 0.0)")
     ap.add_argument("--batch-sizes", type=str, default="", help="Optional comma-separated 5 bucket batch sizes")
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--profile-steps", type=int, default=0)
@@ -386,7 +408,8 @@ def main() -> None:
     assert int(prep_man["v4_overlap"]) == 0, "LEAK: prep v4_overlap != 0!"
     assert int(prep_man["h2_lib_overlap"]) == 0, "LEAK: prep h2_lib_overlap != 0!"
     assert int(prep_man["train_val_overlap"]) == 0, "LEAK: prep train_val_overlap != 0!"
-    xform_dir = args.xform_nbr_dir if (args.curriculum == "v3" and args.xform_nbr_dir.is_dir()) else None
+    xform_dir = args.xform_nbr_dir if (args.curriculum in ("v3", "v4") and args.xform_nbr_dir.is_dir()) else None
+    spec_drop_prob = float(args.spec_drop_prob) if args.spec_drop_prob >= 0.0 else (0.10 if args.curriculum == "v4" else 0.0)
     xform_man: dict[str, Any] = {}
     if xform_dir is not None:
         xform_man = json.loads((xform_dir / "manifest.json").read_text())
@@ -409,10 +432,11 @@ def main() -> None:
             store,
             include_distill=include_distill,
             real_np_boost=args.real_np_boost,
-            heavy_500_boost=args.heavy_500_boost if args.curriculum == "v3" else 1.0,
+            heavy_500_boost=args.heavy_500_boost if args.curriculum in ("v3", "v4") else 1.0,
             distill_share=args.distill_share,
             batch_sizes=bs_override,
             curriculum=args.curriculum,
+            spec_drop_prob=spec_drop_prob,
             pin_memory=(device.type == "cuda"),
             seed=args.seed,
         )
@@ -433,8 +457,8 @@ def main() -> None:
         mean_bs = float(sum(b["batch_size"] * p for b, p in zip(stream.buckets, stream.bucket_probs, strict=True)))
         print(
             f"[model] GraphCompletionDecoder arm={args.arm} curriculum={args.curriculum} params={n_params:,} "
-            f"buckets_bs={b_sizes_eff} (mean_bs={mean_bs:.1f}) lr={args.lr} xform_nbrs={xform_dir is not None} "
-            f"v4_leak=0 h2_mask_leak=0 device={device}",
+            f"buckets_bs={b_sizes_eff} (mean_bs={mean_bs:.1f}) lr={args.lr} spec_drop={spec_drop_prob:.2f} "
+            f"xform_nbrs={xform_dir is not None} v4_leak=0 h2_mask_leak=0 device={device}",
             flush=True,
         )
 
@@ -547,6 +571,12 @@ def main() -> None:
         total_graphs = 0
         history: list[dict[str, Any]] = []
 
+        if args.init_from is not None:
+            val0 = evaluate_held_real(ema_model, store, device)
+            rec0 = {"step": 0, "graphs": 0, "wall_s": 0.0, **val0}
+            history.append(rec0)
+            print(f"[val step 0] {json.dumps(rec0)}", flush=True)
+
         # Warm-compile every bucket cleanly first
         for bi in range(len(stream.buckets)):
             _, wb = stream.sample_batch(bucket_idx=bi)
@@ -599,7 +629,11 @@ def main() -> None:
                 history.append(rec)
                 print(f"[val step {step}] {json.dumps(rec)}", flush=True)
 
-                sel_metric = val["val_mean_v3"] if args.curriculum == "v3" else val["val_mean"]
+                sel_metric = (
+                    val["val_mean_v4"]
+                    if args.curriculum == "v4"
+                    else (val["val_mean_v3"] if args.curriculum == "v3" else val["val_mean"])
+                )
                 ckpt_payload = {
                     "config": cfg.to_dict(),
                     "arm": args.arm,

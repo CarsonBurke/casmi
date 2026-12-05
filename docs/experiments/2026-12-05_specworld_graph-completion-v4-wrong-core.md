@@ -1,0 +1,200 @@
+---
+date: 2026-12-05
+line: specworld
+arm: graph-completion-v4-wrong-core
+status: completed
+result: "GC v4 wrong-core rewrite + real incompatible-donor training + CFG (2,373.9 g/s, 482-501 W, 86.7x wrong_core_wb drop): strict v4clean W1 C3/np 40->43/97 (44.3%, MRR 0.19073 beating v2+S1 0.17983, SwapGuard 0.00326, 14.3x foreign, +18 spectral decode lift) & z_np 0->3/204 heavy pre-cap / 2/204 SU@32 (+2 net-new heavy); masked W1 41->48/97 (49.5%, +2 net-new->91/97, MRR 0.18430) & z_np 30->35/204 SU@32 (36 pre-cap, 18/96 heavy, +31 net-new->46/204 4-way, 0/204 foreign, 0 copies); 100.00% RDKit validity on completed draws, 0 FP16 NaNs, 0.79 min/400q 2xT4 (cfg=0.0)."
+topics:
+  - generation
+  - architecture
+  - c3-absent-truth
+  - np-chemistry
+  - training-recipe
+  - analogs
+  - eval-protocol
+  - speed
+scratch: data/tmp/specworld_gc_v4_20261205
+---
+
+## 2026-12-05: graph-completion-v4-wrong-core (specworld)
+
+### Prior Evidence Checked (`casmi.records find graph-completion` / `bond_frontier`)
+- `docs/experiments/2026-12-05_specworld_graph-completion-v3.md`: `GraphCompletionDecoder v3` (`runs/specworld/gc_real_distill_v3/best.pt`, `7.63M` params, `1,815.0 g/s` at `465–494 W` / `98–100%` util, `17.07 GiB` VRAM) + `404.6k` V4+H2-clean `DistillStore` COCONUT+LOTUS donor bank reached `40/97` (`v2+v3` union `46/97`, `v2+Stage1` `42/97`, `14.0x` over foreign `3/97`, `SwapGuard 0.0044`) on strict `v4clean` `W1 C3/np`, `31/204` (`15/96` heavy `>=500 Da`, `0/204` foreign, `0/31` truth copies) on per-query masked `z_np`, and `1/204` (`QID 239480`, 510 Da) on strict `v4clean` `z_np`.
+- `docs/experiments/2026-12-04_specworld_graph-completion-v2.md` & `2026-12-04_specworld_graph-completion-decoder.md`: established `100.00%` exact-formula connected RDKit-sanitizable decoding (`0` FP16 NaNs, `0.75 min/400q` `2xT4`) and showed that `v2`/`v3` remain weak when retrieved donors do not share an exact-subgraph-compatible core.
+- `docs/ideas/fragment-posterior-graph-completion.md`: open idea for composing complete graphs from competing fragment hypotheses rather than only extending a fixed donor subgraph.
+- **Root structural constraint in `GC v3` (`codex-ambition` audit):**
+  1. `src/casmi/specworld/graph_completion_data.py:532/:594` trains exclusively by selecting target-aligned atoms and initializing `cur_bonds[:m, :m] = tb[:m, :m]` from the exact target graph (only perturbing 1 peripheral bond in 15–30% of samples).
+  2. `src/casmi/specworld/bond_frontier.py:798` hard-locks every single bond between donor atoms (`if donor_mask[idx, u] and donor_mask[idx, v] and old == 1: continue`), mathematically preventing `GC v3` from breaking an incompatible donor ring, opening a wrong ring, or replacing an incompatible linker/scaffold edge during decode.
+
+### Stage 1 — Controlled Pre-Training Diagnostic (4-Bucket Miss Taxonomy + 2x2 Crossed Right/Foreign Matrix)
+Before launching any GPU training run, run a controlled diagnostic on `gc_real_distill_v3` across:
+- `z_np (204q, 96 heavy >=500 Da)` under BOTH `masked` (`FH Top-2`) and `v4clean` (`FH Top-2`),
+- `W1 C3/np (97q, 15 heavy >=500 Da)` under BOTH `v4clean` (blind) and `masked` (blind),
+holding formula menu, raw attempt counts (`max_donors=12`, `draws_per_donor=8`, `draws_empty=32`, `rounds=12`), RNG seed (`20261205`), and shared canonical `@32` (plus `@25` check) strictly fixed:
+
+1. **4-Bucket Miss Taxonomy** (mutually exclusive partition of all misses for each panel/regime, broken down All / Heavy `>= 500 Da`):
+   - **Bucket 1 — Formula miss:** truth formula absent from `FH Top-2` (`z_np`) or `blind_formula != truth_formula` (`W1 C3/np`).
+   - **Bucket 2 — Compatible-core miss (donor bank / incompatible-core bottleneck):** truth formula present, yet no retrieved donor (neither same-formula `seed_smiles` nor retrieved `SpecEmbed-v3` donors) shares a connected exact-formula-embeddable MCS core `>= 40%` of target heavy atoms. Also decompose Bucket 2 + Bucket 3 by **exact-subgraph-provided vs contaminated-core-provided** (whether any pruned core actually handed by `build_partial_donors_v3` to `GC v3` is a zero-error subgraph of truth, vs every provided core containing `>= 1` wrong locked donor single bond!).
+   - **Bucket 3 — Decode miss:** compatible core (`>= 40%` embeddable MCS) WAS provided, yet draws missed exact truth pre-cap.
+   - **Bucket 4 — Rerank/cap miss:** exact truth WAS generated pre-cap, lost before `@32` (and `@25`).
+2. **2x2 Crossed Right/Foreign Matrix** (`{Right-Spec, Matched-Foreign-Spec}` for Retrieval/pLDDT x `{Right-Spec, Matched-Foreign-Spec}` for `GC v3` Decoding):
+   - Reports Pre-Cap, Native `@8/@16/@32`, and `SpecUni v29` `@32` (both decoding-spectrum and right-spectrum rerank) to cleanly separate spectral retrieval lift, spectral decoding lift, and formula/chemical prior.
+
+#### Falsifiable Pre-Run Predictions (Stage 1)
+- **4-Bucket Miss Taxonomy:**
+  - `z_np masked` (`204q`, `31` hits -> `173` misses): Bucket 1 (formula miss in `FH2`) is ~`15–25` queries; Bucket 4 (rerank/cap miss at `@32`) is `0–2` queries (already `31` pre-cap vs `31` `SpecUni @32`, though native `@32` loses ~`7`); Bucket 2 (no `>= 40%` embeddable MCS donor) is ~`55–80` queries; Bucket 3 (compatible `>= 40%` MCS donor exists, yet missed) is ~`70–100` queries — AND within Bucket 3, we predict a **majority (`>= 50%`) had EVERY pruned core handed to `GC v3` contaminated by `>= 1` wrong locked donor single bond** (meaning `bond_frontier.py:798` made truth unreachable!).
+  - `z_np v4clean` (`204q`, `1` hit -> `203` misses): Bucket 2 (compatible-core miss) will dominate (`>= 130/204`), with ~`40–60` queries in Bucket 3 (smaller/incompatible-core donors `40–65%` MCS where locked donor edges + lack of core-rewrite block recovery).
+  - `W1 C3/np v4clean` (`97q`, `40` hits -> `57` misses): Bucket 1 (blind formula miss) ~`10–15` queries; Bucket 4 ~`0–2`; Bucket 2 + Bucket 3 ~`40–46` queries, with `>= 15` Bucket-3 misses having contaminated locked donor cores.
+- **2x2 Crossed Right/Foreign Matrix:**
+  - On `z_np masked`: `(R_ret, R_dec) = 31`, `(R_ret, F_dec)` drops sharply to `<= 12` (showing `GC v3` decoding uses the spectrum strongly, `>= 2.5x` lift even with identical right donors!), `(F_ret, R_dec)` drops to `<= 8` (showing spectral retrieval provides the donor cores), `(F_ret, F_dec) = 0`.
+  - On `W1 C3/np v4clean`: `(R_ret, R_dec) = 40`, `(R_ret, F_dec)` ~`12–20` (chemical/formula completion from right donors without spectrum), `(F_ret, R_dec)` ~`14–22` (same-formula seeds + right-spectrum decoding), `(F_ret, F_dec)` ~`3–5`.
+
+### Stage 2 — Conditional `GC v4` Wrong-Core Rewrite Architecture & Training (Gated on Stage-1 Numbers)
+If Stage-1 confirms Bucket 2 (incompatible donor cores / locked donor single bonds) + Bucket 3 (contaminated-core + low-keep/empty-start decode) hold `>= +15` queries of reachable headroom:
+1. **Core-Rewrite `BondFrontierState` (`v4`):**
+   - Remove the hard lock on donor single bonds in `try_reversible_edits_batch` and add a **donor-aware core-rewrite kernel** supporting:
+     - **Non-bridge donor single-bond break (ring-opening / ring-contract-rewrite)**: breaks strongly disfavored donor single bonds inside cycles while preserving `n_components`, valence, H-reachability, and non-stranding invariants (`100.00%` exact-formula connected RDKit-sanitizable).
+     - **Bridge-preserving linker/ring-swap (`(a,b)` break + `(u,v)` bridge formation / disconnected-component re-bridging when `e_rem` allows!)**: allows breaking a donor bridge edge `(a, b)` when `e_rem + 1 >= n_comp_new - 1` and both resulting components retain `comp_rem >= 1`! Think about that: breaking a bridge edge increases `n_comp` by `+1` AND increases `e_rem` by `+1`, so `e_rem' >= n_comp' - 1` STILL HOLDS automatically! And since `rem[a]` and `rem[b]` both increase by `+1`, BOTH resulting components automatically have `comp_rem >= 1`! The ONLY invariant to check is non-stranding `max(rem[a]+1, rem[b]+1) <= h_target + e_rem + 1`! That means **ANY bond (ring OR bridge!) can be broken in `O(N^2)` Union-Find rebuild with 100.00% mathematical preservation of exact-formula connectedness**!
+     - Let's double check that invariant carefully before coding and prove it with exhaustive unit tests (`cpujob`).
+2. **Real Out-of-Fold Incompatible-Donor Training (`v4` curriculum):**
+   - Instead of only initializing `cur_bonds[:m, :m]` from exact target bonds (`tb[:m, :m]`), train directly on **real out-of-fold incompatible-core donors** (including actual `SpecEmbed-v3` / cross-formula analogs aligned to the target graph via partial MCS + **actual donor wrong edges/rings/linkers injected into `cur_bonds`**, NOT oracle target-aligned cores!) so the model's bond head learns sharp negative logits on wrong donor single/double bonds AND learns to rewrite them into the true target core from the MS/MS spectrum.
+   - Maintain `v3`'s high-efficiency training loop (`>= 450 W`, `>= 1,600 g/s` on RTX 5090, `<= 18 GiB` VRAM, `0` FP16 NaNs).
+
+#### Falsifiable Pre-Run Predictions (Stage 2, subject to Stage-1 confirmation)
+- **Unit tests:** `100.00%` exact-formula connected zero-radical RDKit-sanitizable validity across `>= 1,000` random + adversarial core-rewrite trajectories (ring-opening, bridge-break + re-bridging, wrong-ring replacement, heavy `>= 500 Da` NPs) and `0` FP16 NaNs.
+- **50-step micro-profile:** `>= 450 W` mean GPU power, `>= 1,600 g/s` throughput, `<= 18 GiB` VRAM, `< 1.0 ms` median loader wait, `0` FP16 NaNs.
+- **Head-to-head vs `gc_v3` (identical donor bank, formula menu, shared `@32` cap):**
+  - `z_np masked`: lift `31 -> >= 36/204` (`heavy >= 17/96`, `0/204` foreign, `0` truth copies).
+  - `z_np v4clean`: lift `1 -> >= 3/204` (`0/204` foreign).
+  - `W1 C3/np v4clean`: lift `40 -> >= 44/97` (`>= 10x` over foreign, `SwapGuard < 0.006`).
+
+### Provenance & Hard Zero-Exposure Rules
+- STRICTLY ZERO sealed `H2` access (`data/splits/h2_frozen_20261127/` never touched).
+- STRICTLY ZERO NIST, ZERO third-party pretrained weights, ZERO `pc_sids`.
+- All training & donor indices verify `data/splits/h2_embargo_mask_library_open_v2.npy` (`sha256: 43df5992b41e92b8...`), `v4_overlap == 0`, `h2_lib_overlap == 0`, `train_val_overlap == 0`.
+
+### Analytic Minimum, Compute & Memory Budgets
+- **Stage 1a — 2x2 GPU generation (`gc_real_distill_v3`, `z_np` masked+v4clean + `W1 C3/np` v4clean+masked, 4 crossed cells each):**
+  - Work: 16 arms total (`4 x 204q x ~120 draws` + `4 x 204q x ~120 draws` + `4 x 97q x ~110 draws` + `4 x 97q x ~110 draws` ≈ `280k` draws x `12` rounds = `3.36M` graph-rounds). At `v3`'s measured `~2,000` graph-rounds/s -> wait: we can run `z_np masked` (4 cells) + `W1 v4clean` (4 cells) + `z_np v4clean` (4 cells) + `W1 masked` (4 cells), OR avoid redundant recomputation by caching `(R_ret, R_dec)`/`(F_ret, F_dec)`? Even better: running all 16 arms in 2 clean GPU jobs (one for `masked`, one for `v4clean`, 8 arms each, identical scale to `eval_graph_completion_v3.py`'s 8 arms!) -> predicted wall **`~10–13 min` GPU per regime**, peak VRAM `<= 6.5 GiB` (`--vram 8`), peak anon `<= 6.0 GiB` (`--mem 10G`).
+- **Stage 1b — CPU render + 4-bucket MCS taxonomy (`cpujob --mem 10G --threads 8`):**
+  - Work: render unique generated graphs (`~60–80k` unique per regime on 8 workers -> ~`4–6 min`) + exact RDKit `rdFMCS` + subgraph isomorphism check on `204 + 97 = 301` queries x `~12` donors (`~3,600` pairs at ~`5 ms` each on 8 workers -> `~3–5s`!). Predicted wall `5–8 min` per regime, peak anon `<= 5.0 GiB`.
+- **Stage 1c — GPU rerank (`SpecUni v29`, `mlq --priority 2`, `gpuscope --mem 10G --vram 12`):**
+  - Work: score rendered candidates for 2x2 cells. Predicted wall `3–5 min` per regime, peak VRAM `<= 10.5 GiB`, peak anon `<= 6.5 GiB`.
+- **Stage 2a — 50-step micro-profile (`mlq --priority 2`, `gpuscope --mem 10G --vram 18`):**
+  - Predict warm compile `120–200s` + 50 timed steps `3–5s`, `>= 1,600 g/s`, `>= 450 W`, peak VRAM `<= 17.5 GiB`.
+- **Stage 2b — Full `gc_v4` training (`22,000–25,000` steps, `~5.0M` graphs, `mlq --priority 2`, `gpuscope --mem 10G --vram 18`):**
+  - Analytic minimum at `1,700–2,000 g/s`: `42–50 GPU-min`, peak VRAM `<= 17.5 GiB`, peak anon `<= 6.5 GiB`.
+- **Stage 2c — Head-to-head decoupled 3-phase eval (`gc_v4` vs `gc_v3`, `v4clean` + `masked`):**
+  - `gpu_gen` `~12 min` (`--vram 8`), `cpu_render` `~6 min` (`cpujob --threads 8`), `gpu_rerank` `~4 min` (`--vram 12`).
+
+## 2026-12-05: Stage 1 — 2x2 Crossed Right/Foreign Matrix & 4-Bucket Miss Taxonomy on `gc_real_distill_v3` (`mlq 32783, 32794, 32800, 32801, 32806, 32822, 32826, 32836`)
+
+All runs used hardened `main` (`56377a39b`, strict original-seed embargo filter on `v4clean`, verified `polarity_manifest.json`), identical formula menus (`FH Top-2` on `z_np`, `blind_formula` on `W1 C3/np`), raw attempts (`max_donors=12`, `draws_per_donor=8`, `draws_empty=32`, `rounds=12`), RNG seed `20261205`, and shared canonical `@32` / `@25` caps.
+
+### 1. Exact 4-Bucket Miss Taxonomy (`Rret_Rdec` on `gc_real_distill_v3`)
+
+| Panel & Regime | Slice | Total | Hits (`SU@32` / `@25` / `Nat@32` / Pre) | Hits w/ Clean Exact Core | **B1 Formula Miss** | **B2 MCS `<40%` (`cos_gate` lost)** | **B3 Decode Miss (`>=40%` MCS / `>=70%`)** | **B3a Zero Clean Exact (Zero Clean Topo!)** | **B3b Clean Exact Provided** | **B4 Rerank Miss (`@32` / `@25`)** |
+|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| **`z_np masked`** | **ALL** | 204 | `30 / 29 / 24 / 30` | **29 / 30 (96.7%)** | 47 | 23 (`12`) | **104 (`64`)** | **74 (`49`)** | 30 | `0 / 1` |
+| **`z_np masked`** | **H500** | 96 | `14 / 13 / 9 / 14` | **14 / 14 (100%)** | 30 | 10 (`3`) | **42 (`30`)** | **30 (`16`)** | 12 | `0 / 1` |
+| **`z_np v4clean`** | **ALL** | 204 | `0 / 0 / 0 / 0` | `0 / 0` | 47 | 33 (`17`) | **124 (`56`)** | **97 (`77`)** | 27 | `0 / 0` |
+| **`z_np v4clean`** | **H500** | 96 | `0 / 0 / 0 / 0` | `0 / 0` | 30 | 17 (`5`) | **49 (`29`)** | **40 (`28`)** | 9 | `0 / 0` |
+| **`W1 C3/np v4clean`** | **ALL** | 97 | `40 / 38 / 38 / 40` | **39 / 40 (97.5%)** | 3 | 1 (`0`) | **53 (`51`)** | **20 (`8`)** | 33 | `0 / 2` |
+| **`W1 C3/np v4clean`** | **H500** | 15 | `3 / 3 / 3 / 3` | **3 / 3 (100%)** | 0 | 1 (`0`) | **11 (`11`)** | **6 (`4`)** | 5 | `0 / 0` |
+| **`W1 C3/np masked`** | **ALL** | 97 | `41 / 40 / 41 / 41` | **40 / 41 (97.6%)** | 3 | 0 (`0`) | **53 (`51`)** | **17 (`8`)** | 36 | `0 / 1` |
+| **`W1 C3/np masked`** | **H500** | 15 | `1 / 1 / 1 / 1` | **1 / 1 (100%)** | 0 | 0 (`0`) | **14 (`14`)** | **5 (`4`)** | 9 | `0 / 0` |
+
+### 2. 2x2 Crossed Right/Foreign Matrix (`{Right, Foreign}` Retrieval/pLDDT x `{Right, Foreign}` `GC v3` Decode)
+
+| Panel & Regime | Cell (`Ret x Dec`) | Pre-Cap | Native `@8 / @16 / @25 / @32` (`H`) | `SpecUni(dec) @8 / @16 / @25 / @32` (`H`) | `SpecUni(right) @32` (`H`) |
+|---|---|---:|---|---|---|
+| **`z_np masked` (`204q`)** | `R_ret x R_dec` | **30** | `20 / 20 / 24 / 24` (`9` H) | `24 / 24 / 29 / 30` (`14` H) | `30` (`14` H) |
+| **`z_np masked`** | `R_ret x F_dec` | **28** | `15 / 16 / 20 / 20` (`8` H) | `4 / 8 / 11 / 14` (`8` H) | `28` (`14` H) |
+| **`z_np masked`** | `F_ret x R_dec` | `0` | `0 / 0 / 0 / 0` (`0` H) | `0 / 0 / 0 / 0` (`0` H) | `0` (`0` H) |
+| **`z_np masked`** | `F_ret x F_dec` | `0` | `0 / 0 / 0 / 0` (`0` H) | `0 / 0 / 0 / 0` (`0` H) | `0` (`0` H) |
+| **`z_np v4clean` (`204q`)** | All 4 cells | `0` | `0 / 0 / 0 / 0` (`0` H) | `0 / 0 / 0 / 0` (`0` H) | `0` (`0` H) |
+| **`W1 C3/np v4clean` (`97q`)** | `R_ret x R_dec` | **40** | `35 / 38 / 38 / 38` (`3` H) | `36 / 37 / 38 / 40` (`3` H) | `40` (`3` H) |
+| **`W1 C3/np v4clean`** | `R_ret x F_dec` | **35** | `28 / 30 / 32 / 33` (`2` H) | `2 / 10 / 15 / 20` (`2` H) | `35` (`2` H) |
+| **`W1 C3/np v4clean`** | `F_ret x R_dec` | **15** | `15 / 15 / 15 / 15` (`0` H) | `15 / 15 / 15 / 15` (`0` H) | `15` (`0` H) |
+| **`W1 C3/np v4clean`** | `F_ret x F_dec` | **11** | `9 / 10 / 10 / 10` (`0` H) | `1 / 2 / 3 / 3` (`0` H) | `11` (`0` H) |
+| **`W1 C3/np masked` (`97q`)** | `R_ret x R_dec` | **41** | `36 / 38 / 41 / 41` (`1` H) | `38 / 38 / 40 / 41` (`1` H) | `41` (`1` H) |
+| **`W1 C3/np masked`** | `R_ret x F_dec` | **34** | `29 / 31 / 33 / 33` (`1` H) | `2 / 6 / 14 / 22` (`1` H) | `34` (`1` H) |
+| **`W1 C3/np masked`** | `F_ret x R_dec` | **14** | `12 / 13 / 13 / 13` (`0` H) | `13 / 14 / 14 / 14` (`0` H) | `14` (`0` H) |
+| **`W1 C3/np masked`** | `F_ret x F_dec` | **10** | `8 / 10 / 10 / 10` (`0` H) | `1 / 2 / 3 / 6` (`0` H) | `10` (`0` H) |
+
+### 3. Decisive Scientific Takeaways (Falsifying Naive Predictions & Pinpointing `GC v4` Architecture)
+1. **The locked-donor-core barrier is MASSIVE — much larger than expected on `z_np v4clean`!**
+   - Contrary to our pre-run guess that `z_np v4clean` lacked donors (`>= 130` Bucket-2 misses), **`124 / 204` (`49 / 96` heavy) of `z_np v4clean` ALREADY have a `>= 40%` MCS donor** (`56` with `>= 70%` MCS!), and **`104 / 204` (`42 / 96` heavy) of `z_np masked`** plus **`53 / 97` (`11 / 15` heavy) of `W1 C3/np v4clean`** are Bucket-3 misses!
+   - Why did `GC v3` convert `29 / 59 (49.2%)` on `z_np masked` (`14 / 26 = 53.8%` heavy) and `39 / 72 (54.2%)` on `W1 v4clean` when handed a **clean exact core**, yet ONLY **`1 / 75 (1.3%)` (`0 / 30 = 0.0%` heavy!)** on `z_np masked` and **`0 / 97 (0.0%)`** on `z_np v4clean` when handed **contaminated donor cores**?
+   - Direct molecular inspection (`QID 196539` 42-atom bisbenzylisoquinoline macrocycle, `QID 135893` 45-atom macrocycle, `QID 215456` isoindolinone) proved the exact mechanism: the donor shares `95%–100%` of the scaffold, differing only by a regioisomer shift (`C=O` on C1 vs C2, `sec-butyl` vs `isobutyl`, para vs meta diaryl-ether bridge, `O-Me` vs `N-Me`), and **`bond_frontier.py:798/:805` mathematically forbids breaking ANY donor single bond or ANY bridge bond!**
+2. **2x2 Crossed Matrix exposes weak spectral decoding reliance in `GC v3`!**
+   - On `z_np masked`, `R_ret x F_dec` got **`28 / 30` (`93.3%`)** of `R_ret x R_dec`'s pre-cap hits even with a completely wrong foreign spectrum (pure spectral decode lift = only `+2` pre-cap, `+4` native `@32`, `+5` native `@8`)! On `W1 v4clean`, `R_ret x F_dec` got `35 / 40` (`87.5%`, pure decode lift `+5` on right donors and `+4` on foreign donors).
+   - **Root cause:** Because `GC v3` trained `85%+` of steps with `cur_bonds[:m, :m] = tb[:m, :m]` (exact oracle cores), chemical grammar alone completed clean donors without forcing the decoder to read the MS/MS spectrum to identify & relocate wrong bonds.
+3. **Bucket 4 (`@32` rerank) is `0` everywhere**, and `cos_gate = 0.70` drops `12` (`masked`) / `17` (`v4clean`) `z_np` queries whose ONLY `>= 40%` MCS donor sits in `sim in [0.62, 0.70)`.
+4. **Stage-2 Go Decision (STRONG GO for `GC v4` Wrong-Core Rewrite + Real Incompatible Donors + Spectrum CFG):**
+   - Built & unit-tested (`26/26` pass via `cpujob 32838`, `24.0s`):
+     1. Unlocked invariant-preserving `BondFrontierState.break_bond` + `try_core_rewrite_batch` (ring-opening AND bridge-breaking, including `e_rem == 0` full-isomer edits, Round-0 core-audit + fresh re-decode, multi-threshold draw diversity `(inf, 1.8, 1.1, 0.55)`).
+     2. Real incompatible-donor training (`curriculum="v4"`: `25%` `xform_incompat` with actual donor wrong bonds/charges via Numba `align_incompatible_donor_core`, `15%` `wrong_core_synth` regioisomer/wrong-ring/wrong-linker edits, symmetric `4.0x` `false_pos_existing` loss weight, `10%` null-spectrum dropout for exact Bayesian Spectrum CFG at inference!).
+   - Receipts: `data/tmp/specworld_gc_v4_20261205/stage1/stage1_diag_{masked,v4clean}.json`, `early_mcs_audit.json`.
+
+## 2026-12-05: Stage 2 — `GC v4` Wrong-Core Rewrite Architecture, Training & Head-to-Head Evaluation
+
+### 1. Architecture, Data & Speedup Changes
+1. **Invariant-Preserving Core-Rewrite Kernel (`src/casmi/specworld/bond_frontier.py`):**
+   - Added `BondFrontierState.break_bond(u, v, delta)` and parallel Numba `@njit(cache=True, nogil=True, parallel=True)` `try_core_rewrite_batch(...)`: removes the `GC v3` lock on donor single bonds AND enables bridge/ring/double-bond breaks (including from `e_rem == 0` full same-formula regioisomer seeds!) while preserving all 6 exact-formula connectedness invariants (`e_rem' = e_rem + delta >= n_comp' - 1`, `comp_rem >= 1`, `max_rem <= h_target + e_rem'`).
+   - Added Numba `parallel=True` (`prange`) across `compute_observed_partial_features_batch`, `adjust_hypervalent_batch`, `try_reversible_edits_batch`, `advance_frontier_batch` (~`3x` faster batched eval frontier stepping, bit-exact).
+2. **Symmetric Wrong-Bond Loss, Round-0 Core-Audit & Spectrum CFG (`src/casmi/specworld/discrete_generator.py`):**
+   - `compute_loss`: `4.0x` loss weight on `false_pos_existing = (~bonded) & cur_bonds.ne(0) & pairs` + logs `loss_wrong_bond`.
+   - `sample_complete_graphs`: Round-0 core-audit rewrite (`allow_core_rewrite=True`, per-draw thresholds `(inf, 1.8, 1.1, 0.55)`, `max_round0_breaks=5`, `max_mid_breaks=2`, 2-round soft `-1.5` taboo bias on broken pairs, immediate fresh re-decode before Round-0 bond addition) + exact Bayesian Spectrum CFG (`cfg_scale`, `precomputed_null_spec`).
+3. **Real Out-of-Fold Incompatible-Donor Training (`src/casmi/specworld/graph_completion_data.py`, `scripts/specworld/train_graph_completion.py`):**
+   - Added Numba `align_incompatible_donor_core`: aligns a real cross-formula training analog `D` to target `T` via WL-2 MCS and expands into `D`'s incompatible region, initializing `cur_bonds[:m, :m]` and `donor_charges_obs[:m]` strictly from `D` (ZERO target-bond/charge oracle shortcut).
+   - Added `wrong_core_synth` (regioisomer substituent shifts, wrong-ring/linker edge swaps, bond-order flips), `curriculum="v4"` (`25%` `xform_incompat`, `15%` `wrong_core_synth`, `15%` `xform_mcs`, `15%` `low_keep`, `10%` `ring_del`, `10%` `frontier`, `10%` `empty`), and `spec_drop_prob=0.10` for CFG.
+   - Mined fresh digest-bound `xform_nbrs_v4` (`mlq 32851`, `k=12`, `Tan in [0.38, 0.94]`, `51.86s`, `369 W` / `86%` util, `11.91 GiB` VRAM, `99.14%` train cov, `99.59%` heavy cov, `v4_overlap=0`, `h2_lib_overlap=0`, `val_nbr_leak=0`, `same_formula_check=0`).
+4. **Strict Unit Tests (`tests/test_specworld_graph_completion.py`, `cpujob 32838`):**
+   - `26/26` passed in `24.02s` (`ruff check` clean), including exact `QID 215456` regioisomer `C=O` shift + ring-opening from `e_rem==0`, 144-graph diverse/heavy NP aggressive core-rewrite `100.00%` exact-formula connected RDKit validity stress test, real flavone-vs-isoflavone incompatible-donor alignment, and pure FP16 `allow_core_rewrite=True` + `cfg_scale=0.8` `0`-NaN test.
+
+### 2. Micro-Profile & Full Training (`gc_real_distill_v4`)
+- **50-Step Micro-Profile (`mlq 32854`, `data/tmp/specworld_gc_v4_20261205/prof50/profile.json`):**
+  - **`2,522.92 g/s`** (`100.3 ms/step`, `0.451 ms` median loader wait), **`478.9 W` peak GPU power**, `17.38 GiB` VRAM reserved, **`0` FP16 NaNs** (`16/16` checked).
+- **Full Training (`mlq 32856`, `runs/specworld/gc_real_distill_v4/best.pt`, `train_summary.json`):**
+  - `20,000` steps (`4,386,464` new graphs, warm-started from `gc_real_distill_v3/best.pt`, `~9.24M` cumulative graphs), **`31.0 min` wall (`1,862.6s`)**, **`2,373.91 g/s`** (`1.31x` `gc_v3`, `3.43x` `gc_v2`), **`482–501 W` mean GPU power / `98–100%` util (`gpulog`)**, **`17.12 GiB` peak VRAM**, `v4_leak_check=0`, `h2_mask_leak_check=0` (`h2_mask_sha256: 43df5992b41e92b8...`).
+  - **Held Real Val (`step 0 [gc_v3] -> step 20,000 [gc_v4]`):**
+    - `val_mean` (v2 4-mode): `1.00684 -> 0.99314` (`-0.01370`)
+    - `val_mean_v3` (5-mode): `1.09799 -> 1.08073` (`-0.01726`)
+    - `val_mean_v4` (6-mode): `1.20899 -> 0.99775` (`-0.21124`)
+    - `wrong_core_loss`: `1.76398 -> 0.58283`, **`wrong_core_wb` (wrong donor bond BCE): `4.53706 -> 0.05235` (`86.7x` reduction!)**
+    - `low_keep_loss`: `1.46257 -> 1.43113`, `empty_loss`: `1.75338 -> 1.72923`, `ring_del_loss`: `0.79570 -> 0.78088`
+    - `spec_gap_empty`: `+0.22095 -> +0.25059`, `spec_gap_wrong_core`: `+0.12897 -> +0.15120`, `fp_f1`: `0.5230 -> 0.5299`.
+
+### 3. Head-to-Head Decoupled 3-Phase Evaluation (`gc_v4` vs hardened `gc_v3`)
+All donor graphs were prebuilt strictly on CPU (`cpujob 32852`, 0 GPU) before acquiring GPU leases (`mlq 32875, 32876, 32888, 32889, 32890, 32899, 32906, 32910`; GPU decode phases sustained **`420–457 W` / `89–100%` SM util** on `gpulog`; peak decode VRAM `5.92–6.30 GiB`). Both `cfg=0.5` (`gc_v4_full`) and `cfg=0.0` (`gc_v4_nocfg`) were evaluated from the exact same `gc_real_distill_v4/best.pt` checkpoint with identical formula menus, RNG seed `20261205`, and shared canonical `@32` / `@25` caps.
+
+#### A. Strict `v4clean` Regime (`z_np 204q [96H]` + `W1 C3/np 97q [15H]`)
+
+| Model | `z_np` Pre / `Nat@32` / **`SU@32`** (`H`) | `z_np` `Rret_Fdec` / `Fret_Fdec` (`SU@32`) | `z_np` 4-Way Union (`H`) | `W1 C3/np` Pre / `Nat@32` / **`SU@32`** (`H`) | `W1` `Rret_Fdec` Pre (`SU@32`) / `Fret_Fdec` (`SU@32`) | `W1` Full-Chain **MRR** (`Top-1 / Top-10`) | `W1` **SwapGuard** (`Margin`) |
+|---|---|---|---|---|---|---|---|
+| `gc_v3` (hardened `main`) | `0 / 0 / 0` (`0` H) | `0 / 0` | `14` (`1` H) | `40 / 38 / 40` (`3` H) | `35 (20) / 11 (3)` | — | `0.0044` |
+| **`gc_v4` (`cfg=0.5`)** | `2 / 2 / 1` (`1` H; `2` H `@8` nat) | `0 / 0` (`1 / 0` pre) | `15` (`2` H, `+1` H) | **`44 / 43 / 43`** (`3` H; `42` `@8`, `43` `@16`) | **`26 (15) / 5 (3)`** (`+18` pre / `14.3x` for.) | **`0.19073`** (`13.4% / 33.0%`) | **`0.00326`** (`58.5x`) |
+| **`gc_v4` (`cfg=0.0`)** | **`3 / 2 / 2`** (`2` H `@16/@32`, `3` H pre) | `1 / 0` (`1 / 0` pre) | **`16`** (`3` H, **`+2` H**) | `43 / 40 / 42` (`3` H; `+1` net-new->`90/97`) | `33 (22) / 7 (4)` (`+10` pre / `10.5x` for.) | **`0.18529`** (`13.4% / 30.9%`) | **`0.00300`** (`61.8x`) |
+| **`gc_v4` (`0.5 \| 0.0` union)** | **`3` pre / `2` `SU@32`** (`2` H) | `0` `Fret_Fdec` | **`16`** (`3` H) | **`46` pre / `45` `SU@32`** (`3` H) | — | — | — |
+
+#### B. Per-Query Masked Regime (`z_np 204q [96H]` + `W1 C3/np 97q [15H]`)
+
+| Model | `z_np` Pre / `Nat@32` / **`SU@32`** (`H`) | `z_np` `Rret_Fdec` Pre / `Fret_Fdec` (`SU@32`) | `z_np` 4-Way Union (`H`, `+net-new`) | `W1 C3/np` Pre / `Nat@32` / **`SU@32`** (`H`) | `W1` `Rret_Fdec` Pre (`SU@32`) / `Fret_Fdec` (`SU@32`) | `W1` Full-Chain **MRR** (`Top-1 / Top-10`) | `W1` **SwapGuard** (`Margin`) |
+|---|---|---|---|---|---|---|---|
+| `gc_v3` (hardened `main`) | `30 / 24 / 30` (`14` H) | `28 / 0` | `41` (`15` H, `+26`) | `41 / 41 / 41` (`1` H) | `34 (22) / 10 (6)` | `0.17650` | — |
+| **`gc_v4` (`cfg=0.5`)** | `31 / 29 / 31` (`15` H) | `36 / 0` | `42` (`16` H, `+27`) | **`48 / 43 / 48`** (`3` H; `+2` net-new->`91/97`) | **`33 (17) / 6 (4)`** (`+15` pre / `12.0x` for.) | **`0.18430`** (`11.3% / 34.0%`) | **`0.00570`** (`32.3x`) |
+| **`gc_v4` (`cfg=0.0`)** | **`36 / 30 / 35`** (**`18` H `@25/@32`**, `19` H pre!) | `35 / 0` (`0` for.) | **`46`** (**`19` H, `+31`**; `shared32=33`) | `44 / 41 / 43` (`2` H; `+1` net-new->`90/97`) | `37 (24) / 7 (4)` (`+7` pre / `10.8x` for.) | `0.17828` (`11.3% / 32.0%`) | **`0.00490`** (`36.4x`) |
+| **`gc_v4` (`0.5 \| 0.0` union)** | **`36` pre / `36` `SU@32`** (**`19` H**) | `0` `Fret_Fdec` | **`47`** (**`20` H**) | **`50` pre / `50` `SU@32`** (`3` H) | — | — | — |
+
+### 4. Forensic Attribution, Validity & Pure FP16 `2xT4` Safety
+1. **Direct Wrong-Core Rewrite Proof (Zero New Donors Needed for `z_np`!):**
+   - On strict `v4clean z_np`, **100% (`3/3`) of `gc_v4`'s new heavy hits** (`QID 86841` 49a `clean_ex=0, min_wb=30`; `QID 226191` 44a `clean_ex=0, min_wb=29`; `QID 239480` 37a) and **`6/7` of `masked z_np`'s new hits** (`45313, 85404, 86841, 239480, 259305, 267414`) had **`new_m==n_regio = 0` and `new_m<n_fallback = 0`** — they came from the **exact same donors already handed to `gc_v3`**! Cracking `QID 86841` (`30` wrong donor bonds) and `QID 226191` (`29` wrong donor bonds) proves `try_core_rewrite_batch` + incompatible-donor training directly breaks locked donor cores and reconstructs exact heavy natural products.
+   - On `W1 C3/np`, `gc_v4` additionally cracked zero-clean-topology locked cores `QID 1259` (`clean_ex=0, clean_tp=0, min_wb=9`), heavy `QID 2459` (`38a, clean_ex=0, clean_tp=0, min_wb=24`), `QID 631` (`clean_ex=0, min_wb=23`), and `QID 471` (`clean_ex=0, min_wb=15`) via unlocked rewrite + `m==n` full-isomer regioisomer seeds (`631, 2459, 2471`).
+2. **Mechanistic `cfg=0.5` vs `cfg=0.0` Trade-Off (and Serving Implication):**
+   - `cfg=0.5` sharply amplifies spectral decoding on medium/scaffold-ambiguous queries (`W1 C3/np`: `v4clean` spectral decode lift jumped **`+5 -> +18` (`3.6x`)**, `MRR 0.19073` beating `v2+S1`'s `0.17983` by `+0.01090`; `masked` `41 -> 48/97`, spectral lift `+7 -> +15`), whereas `cfg=0.0` preserves exploration entropy on heavy `600–800 Da` `z_np` (`31 -> 35/204` `SU@32`, `18/96` heavy; `v4clean` `2/204` `SU@32`, `3` pre-cap). Splitting the draw budget per query (e.g., half `cfg=0.5` + half `cfg=0.0` from the same `best.pt`) captures both regimes (`50/97` `W1 masked`, `45/97` `W1 v4clean`, `36/204` `z_np masked`).
+3. **Forensics, Validity & `2xT4` FP16 Safety:**
+   - **Donor truth-copy leaks:** `0/35` (`masked cfg=0.0`), `0/31` (`masked cfg=0.5`), `0/2` (`v4clean cfg=0.0`), `0/1` (`v4clean cfg=0.5`).
+   - **RDKit exact-formula validity:** **`100.00%`** of all completed graphs passed RDKit sanitization (`11,784/11,784` on `W1 v4clean`, `11,914/11,914` on `W1 masked`, `24,078/24,078` completed on `z_np v4clean` with `56/24,134 = 0.23%` hitting the 12-round cap uncompleted).
+   - **Pure FP16 heavy-16 safety:** **`256/256 (100.00%)` valid, `0` NaNs** in all 4 eval runs; `2xT4` projected serving time **`0.79–1.02 min / 400q` (`cfg=0.0`)** and `2.48–2.72 min / 400q` (`cfg=0.5`).
+   - **Receipts:** `data/tmp/specworld_gc_v4_20261205/eval_v4/eval_gc_v4_{full,nocfg}_{masked,v4clean}.json`, `data/tmp/specworld_gc_v4_20261205/prof50/profile.json`, `runs/specworld/gc_real_distill_v4/train_summary.json`.

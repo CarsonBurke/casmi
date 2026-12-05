@@ -1104,3 +1104,221 @@ def test_p2_oversized_decode_job_split_and_sampler_cap_enforcement() -> None:
     )
     assert len(out) == 1 and len(out[0]) == 10
     assert seen_batch_sizes and max(seen_batch_sizes) <= 3, f"Sampler exceeded cap: {seen_batch_sizes}"
+
+
+def test_v4_core_rewrite_ring_opening_bridge_break_and_regioisomer_shift():
+    """GC v4: `BondFrontierState.break_bond` unlocks donor single/double ring & bridge breaks (even at e_rem==0!),
+    reconstructing exact target regioisomer from a contaminated donor core with 100% invariant preservation."""
+    # Exact QID 215456 regioisomer shift: isoindolinone with =O on WRONG carbon (seed) -> TRUE carbon (truth)!
+    truth_smi = "Cc1c(O)c(O)c(O)c2c1CN(C(CC(C)C)C(=O)O)C2=O"
+    seed_smi = "Cc1c(O)c(O)c(O)c2c1C(=O)N(C(CC(C)C)C(=O)O)C2"
+    f_t, e_t, q_t, h_t, b_t = _mol_to_kekule_arrays(truth_smi)
+    f_s, e_s, q_s, h_s, b_s = _mol_to_kekule_arrays(seed_smi)
+    assert f_t == f_s
+
+    # Initialize BondFrontierState from the COMPLETE same-formula wrong regioisomer (`e_rem == 0`!)
+    st = BondFrontierState.from_formula(f_t, donor_atoms=e_s, donor_bonds=b_s, donor_charges=q_s)
+    assert st.e_rem == 0 and st.n_components == 1
+
+    # 1. Find the wrong carbonyl C=O inside the 5-membered ring (a bridge double bond!) and break it 2 -> 0
+    deg_s = b_s.sum(axis=1)
+    n_s = len(e_s)
+    c_wrong = -1
+    o_wrong = -1
+    c_ch2 = -1
+    for i in range(n_s):
+        if int(e_s[i]) == 8 and int(deg_s[i]) == 2:
+            nbs = np.flatnonzero(b_s[i] == 2)
+            if len(nbs) == 1:
+                # Check if neighbor carbon is bonded to N (isoindolinone carbonyl vs carboxylic acid!)
+                c_nb = int(nbs[0])
+                if any(int(e_s[k]) == 7 for k in np.flatnonzero(b_s[c_nb] > 0)):
+                    c_wrong, o_wrong = c_nb, i
+                    break
+    assert c_wrong >= 0 and o_wrong >= 0
+    # Find the CH2 carbon bonded to the same N (where the true =O belongs!)
+    n_atom = next(int(k) for k in np.flatnonzero(b_s[c_wrong] > 0) if int(e_s[k]) == 7)
+    for k in np.flatnonzero(b_s[n_atom] > 0):
+        if int(k) != c_wrong and int(e_s[k]) == 6 and int(h_s[k]) == 2:
+            c_ch2 = int(k)
+            break
+    assert c_ch2 >= 0
+
+    # Break the donor bridge double bond (c_wrong, o_wrong) -> e_rem becomes 2, n_components becomes 2!
+    st.break_bond(c_wrong, o_wrong, delta=2)
+    assert st.e_rem == 2 and st.n_components == 2
+    assert int(st.rem[c_wrong]) == 2 and int(st.rem[o_wrong]) == 2
+    assert int(st.rem.sum()) == st.h_target + 2 * st.e_rem
+
+    # Also test ring-opening a donor ring single bond (c_wrong, n_atom) and immediately re-closing it!
+    st.break_bond(c_wrong, n_atom, delta=1)
+    assert st.e_rem == 3 and st.n_components == 2
+    st.step(c_wrong, n_atom, 1)
+    assert st.e_rem == 2 and st.n_components == 2
+
+    # Now re-attach the detached oxygen onto the TRUE carbon c_ch2 as C=O -> exact truth metric_key!
+    st.step(c_ch2, o_wrong, 2)
+    assert st.is_complete
+    smi_out, ik14_out, mk_out = st.render(compute_metric_key=True)
+    assert smi_out and ik14_out and mk_out == metric_key(truth_smi)
+
+
+def test_v4_core_rewrite_100_percent_validity_stress_diverse_nps():
+    """GC v4: Aggressive unlocked core-rewrite (ring openings + bridge detaches + donor single breaks)
+    preserves 100.00% exact-formula connected zero-radical RDKit-sanitizable validity across diverse & heavy NPs."""
+    from casmi.specworld.bond_frontier import advance_frontier_batch, try_core_rewrite_batch
+
+    seed_smis = [
+        "c1ccccc1C(=O)O",
+        "Cn1cnc2c1c(=O)n(C)c(=O)n2C",
+        "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
+        "CC1(C)SC2C(NC(=O)Cc3ccccc3)C(=O)N2C1C(=O)O",
+        "Cc1c(O)c(O)c(O)c2c1C(=O)N(C(CC(C)C)C(=O)O)C2",
+        "COc1ccc(C(=O)O[C@H]2CC[C@@]3(C)C(=CC[C@H]4[C@@H]3CC[C@]3(C)[C@@H](C)CCC[C@@H]43)C2)cc1",
+    ]
+    rng = np.random.default_rng(20261205)
+    n_tested = 0
+    n_broken_total = 0
+
+    for smi in seed_smis:
+        form, elems, charges, _hs, bonds = _mol_to_kekule_arrays(smi)
+        n = len(elems)
+        b_sz = 24
+        st = BondFrontierState.from_formula(form, donor_atoms=elems, donor_bonds=bonds, donor_charges=charges)
+        az = np.broadcast_to(st.atoms[None, :], (b_sz, n)).copy()
+        bm = np.broadcast_to(st.bonds[None, :, :], (b_sz, n, n)).copy()
+        chg = np.broadcast_to(st.charges[None, :], (b_sz, n)).copy()
+        dchg = chg.copy()
+        vals = np.broadcast_to(st.valences[None, :], (b_sz, n)).copy()
+        rem = np.broadcast_to(st.rem[None, :], (b_sz, n)).copy()
+        roots = np.broadcast_to(st.roots[None, :], (b_sz, n)).copy()
+        crem = np.broadcast_to(st.comp_rem[None, :], (b_sz, n)).copy()
+        nc = np.full(b_sz, st.n_components, dtype=np.int32)
+        er = np.full(b_sz, st.e_rem, dtype=np.int32)
+        ht = np.full(b_sz, st.h_target, dtype=np.int32)
+        na = np.full(b_sz, n, dtype=np.int32)
+        dmask = np.ones((b_sz, n), dtype=np.bool_)
+        dp = np.where(bm > 0, 1, 2).astype(np.int8)
+        for i in range(n):
+            dp[:, i, i] = 0
+        forb = np.zeros((b_sz, n, n), dtype=np.bool_)
+        bmask = np.zeros((b_sz, n, n), dtype=np.bool_)
+
+        # Random logits strongly favoring bond=0 on some existing donor edges so breaks ALWAYS fire!
+        scores = rng.standard_normal((b_sz, n, n, 4)).astype(np.float32)
+        scores = 0.5 * (scores + np.swapaxes(scores, 1, 2))
+        scores[..., 0] += 2.0
+        rw_th = np.full(b_sz, 0.2, dtype=np.float32)
+        mb = np.full(b_sz, 5, dtype=np.int32)
+        temps = np.full(b_sz, 0.6, dtype=np.float32)
+
+        n_br = try_core_rewrite_batch(
+            bm, rem, roots, crem, nc, er, ht, na, dmask, dchg, dp, forb,
+            scores, rw_th, mb, bmask, True, True, temps, 77,
+        )
+        n_broken_total += int(n_br.sum())
+        assert int(n_br.sum()) > 0, f"Expected core-rewrite breaks to fire on {smi}"
+
+        # Complete all broken states back to connected exact-formula molecules!
+        att = rng.standard_normal((b_sz, n)).astype(np.float32)
+        lp_s = np.zeros(b_sz, dtype=np.float64)
+        st_c = np.zeros(b_sz, dtype=np.int32)
+        advance_frontier_batch(
+            az, dmask, bm, rem, roots, crem, nc, er, ht, na, scores, att, forb,
+            er.copy(), lp_s, st_c, 0.15, True, temps, 8, 99,
+        )
+        want = parse_formula(form)
+        for bi in range(b_sz):
+            assert int(er[bi]) == 0 and int(nc[bi]) == 1
+            st_out = BondFrontierState(
+                atoms=az[bi], formula=st.formula, h_target=st.h_target, q_target=st.q_target,
+                charges=chg[bi], valences=vals[bi], bonds=bm[bi], rem=rem[bi],
+                roots=roots[bi], comp_rem=crem[bi], n_components=int(nc[bi]), e_rem=int(er[bi]),
+                donor_mask=dmask[bi], forbidden_pairs=forb[bi],
+            )
+            smi_o, ik_o, _ = st_out.render(compute_metric_key=False)
+            assert smi_o and ik_o
+            mol = Chem.MolFromSmiles(smi_o)
+            assert mol is not None and len(Chem.GetMolFrags(mol)) == 1
+            assert all(a.GetNumRadicalElectrons() == 0 for a in mol.GetAtoms())
+            assert parse_formula(rdMolDescriptors.CalcMolFormula(mol)) == want
+            n_tested += 1
+    assert n_tested == len(seed_smis) * 24 and n_broken_total >= 200
+
+
+def test_v4_incompatible_donor_alignment_and_wrong_core_synth():
+    """GC v4: `align_incompatible_donor_core` injects real donor wrong bonds & `wrong_core_synth` injects
+    regioisomer/wrong-ring edits with zero target-valence leak and finite `loss_wrong_bond` gradients."""
+    from casmi.specworld.graph_completion_data import align_incompatible_donor_core
+
+    # Flavone (Quercetin) vs Isoflavone (Genistein, B-ring shifted C2 -> C3: genuine incompatible core!)
+    t = _mol_csr("O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12")  # quercetin (22 heavy)
+    d = _mol_csr("O=c1c(-c2ccc(O)cc2)coc2cc(O)cc(O)c12")       # genistein (20 heavy, incompatible ring attachment!)
+    t_ord, d_bm, d_qv = align_incompatible_donor_core(
+        t[0], t[1], t[4], t[5], t[6], d[0], d[1], d[4], d[5], d[6], 0.95, False
+    )
+    assert 12 <= len(t_ord) < len(t[0])
+    rng = np.random.default_rng(17)
+    g_inc = corrupt_and_align_graph(
+        t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7],
+        rng, force_mode="xform_incompat", external_incompat=(t_ord, d_bm, d_qv), curriculum="v4",
+    )
+    wrong_existing = (g_inc["cur_bonds"] > 0) & (g_inc["target_bonds"] == 0)
+    assert int(wrong_existing.sum()) > 0, "Expected real incompatible donor bonds to differ from target_bonds!"
+    assert np.all(g_inc["cur_rem"] >= 0) and np.all(g_inc["cur_max_rem"] >= g_inc["cur_rem"])
+
+    # Synthetic wrong-core mode (used in both training & held real validation)
+    g_wc = corrupt_and_align_graph(
+        t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7],
+        rng, force_mode="wrong_core_synth", curriculum="v4",
+    )
+    assert int(((g_wc["cur_bonds"] > 0) & (g_wc["target_bonds"] == 0)).sum()) > 0
+
+
+def test_v4_sample_complete_graphs_core_rewrite_and_cfg_fp16_zero_nans():
+    """GC v4: End-to-end `allow_core_rewrite=True` + `cfg_scale=0.8` produces 100% valid exact-formula graphs
+    and 0 NaNs even in pure FP16 with a 0-peak row and a contaminated donor core!"""
+    torch.manual_seed(42)
+    cfg = GraphCompletionConfig(
+        d_model=48, d_pair=48, n_layers=2, n_heads=4, triangle_rank=8, spec_layers=1, spec_heads=4, fp_bits=64,
+    )
+    model = GraphCompletionDecoder(cfg).eval()
+    (
+        forms, _el, _cb, _cq, _cr, _cmr, _dm, _dp, _cm, _prog,
+        pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec,
+    ) = _make_dummy_batch(b=2, n=12, p=16)
+    _, benz_e, benz_q, _, benz_b = _mol_to_kekule_arrays("c1ccccc1")
+
+    # FP32 check with core-rewrite + CFG
+    g32 = model.sample_complete_graphs(
+        forms, pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec,
+        donor_subgraphs=[(benz_e, benz_b, benz_q), None],
+        draws=4, rounds=5, allow_core_rewrite=True, rewrite_thresholds=(1e9, 0.5, 0.2, 0.0),
+        cfg_scale=0.8, seed=123,
+    )
+    for form, row in zip(forms, g32, strict=True):
+        want = parse_formula(form)
+        for item in row:
+            assert item is not None
+            smi, ik14, _, sc = model.render_graph_payload(item, compute_metric_key=False)
+            assert smi and ik14 and np.isfinite(sc)
+            mol = Chem.MolFromSmiles(smi)
+            assert mol is not None and len(Chem.GetMolFrags(mol)) == 1
+            assert parse_formula(rdMolDescriptors.CalcMolFormula(mol)) == want
+
+    # Pure FP16 check (0 NaNs on both active + 0-peak row + CFG + core-rewrite!)
+    m16 = GraphCompletionDecoder(cfg).to(dtype=torch.float16).eval()
+    m16.load_state_dict(model.state_dict())
+    g16 = m16.sample_complete_graphs(
+        forms, pmz, pnl, pint.half(), padd, pce.half(), phce.half(), ppol, pmask, pmass, fvec.half(),
+        donor_subgraphs=[(benz_e, benz_b, benz_q), None],
+        draws=4, rounds=5, allow_core_rewrite=True, rewrite_thresholds=(1e9, 0.5, 0.2, 0.0),
+        cfg_scale=0.8, seed=123,
+    )
+    for form, row in zip(forms, g16, strict=True):
+        want = parse_formula(form)
+        for item in row:
+            assert item is not None
+            smi, ik14, _, sc = m16.render_graph_payload(item, compute_metric_key=False)
+            assert smi and ik14 and np.isfinite(sc)
+            assert parse_formula(rdMolDescriptors.CalcMolFormula(Chem.MolFromSmiles(smi))) == want
