@@ -26,6 +26,11 @@ import polars as pl
 import torch
 
 from casmi.chem import parse_adduct
+from casmi.isoformer.c1_bag_graph import (
+    C1BagGraphConfig,
+    C1BagGraphMatcher,
+    score_candidate_pairs_bag_graph,
+)
 from casmi.isoformer.c1_matcher import (
     DEFAULT_M_MAX,
     C1MatcherConfig,
@@ -44,24 +49,46 @@ from casmi.specworld.data import check_unsealed
 from casmi.v8_unify import assert_no_forbidden_features
 
 
+def _is_bag_graph_cfg(cfg_dict: dict) -> bool:
+    """Return True iff `cfg_dict` belongs to a `C1BagGraphMatcher` (`C1PeakFormer v4`) checkpoint."""
+    return "n_grid_layers" in cfg_dict or "s_q_max" in cfg_dict
+
+
 def _is_peakformer_cfg(cfg_dict: dict) -> bool:
-    """Return True iff `cfg_dict` belongs to a `C1PeakFormer` checkpoint."""
-    return "n_cross_layers" in cfg_dict or "p_max" in cfg_dict
+    """Return True iff `cfg_dict` belongs to a `C1PeakFormer` (v1/v2/v3) checkpoint."""
+    return (not _is_bag_graph_cfg(cfg_dict)) and ("n_cross_layers" in cfg_dict or "p_max" in cfg_dict)
 
 
 def load_c1_matcher_checkpoint(
     ckpt_path: Path, device: torch.device
-) -> tuple[C1NeuralMatcher | C1PeakFormer, dict]:
-    """Load a `C1NeuralMatcher` or `C1PeakFormer` checkpoint onto `device` in strict eval mode."""
+) -> tuple[C1NeuralMatcher | C1PeakFormer | C1BagGraphMatcher, dict]:
+    """Load a `C1NeuralMatcher`, `C1PeakFormer`, or `C1BagGraphMatcher` checkpoint onto `device` in eval mode."""
     p = check_unsealed(Path(ckpt_path))
     if not p.is_file():
         raise FileNotFoundError(f"C1 matcher checkpoint not found: {p}")
     ck = torch.load(p, map_location="cpu", weights_only=False)
     cfg_raw = ck["cfg"]
     sd = ck["state_dict"] if "state_dict" in ck else ck["model"]
+    if _is_bag_graph_cfg(cfg_raw):
+        cfg_bg = C1BagGraphConfig.from_dict(cfg_raw)
+        model_bg = C1BagGraphMatcher(cfg_bg).to(device)
+        model_bg.load_state_dict(sd, strict=True)
+        model_bg.eval()
+        meta = {
+            "arch": "c1_bag_graph",
+            "ckpt": str(p),
+            "params": int(sum(param.numel() for param in model_bg.parameters())),
+            "cal_temp": round(float(model_bg.cal_temp.item()), 4),
+            "cal_bias": round(float(model_bg.cal_bias.item()), 4),
+            "p_max": int(cfg_bg.p_max),
+            "s_q_max": int(cfg_bg.s_q_max),
+            "s_r_max": int(cfg_bg.s_r_max),
+            "suppress_only": bool(cfg_bg.suppress_only),
+        }
+        return model_bg, meta
     if _is_peakformer_cfg(cfg_raw):
         cfg_pf = C1PeakFormerConfig.from_dict(cfg_raw)
-        model: C1NeuralMatcher | C1PeakFormer = C1PeakFormer(cfg_pf).to(device)
+        model: C1NeuralMatcher | C1PeakFormer | C1BagGraphMatcher = C1PeakFormer(cfg_pf).to(device)
         model.load_state_dict(sd, strict=True)
         model.eval()
         meta = {
@@ -92,16 +119,72 @@ def load_c1_matcher_checkpoint(
     return model, meta
 
 
+def _open_mol_store_for_c1(
+    packed_dir: Path | None,
+    mat_slate: pl.DataFrame | None,
+    *,
+    use_mol_cache_fallback: bool = True,
+) -> tuple[object | None, object | None, dict[str, int] | None]:
+    """Resolve zero-RDKit `MolStore`/`PackedStore` for `C1BagGraphMatcher` (preferring live `packed_dir`)."""
+    if packed_dir is not None and mat_slate is not None and "row" in mat_slate.columns:
+        p_raw = Path(packed_dir)
+        p_dir: Path | None = None
+        if (p_raw / "packed.json").is_file():
+            p_dir = p_raw
+        elif (p_raw / "packed" / "packed.json").is_file():
+            p_dir = p_raw / "packed"
+        if p_dir is not None:
+            from casmi.e2s.kpack import PackedStore
+
+            ps = PackedStore(p_dir)
+            key_to_row: dict[str, int] = {}
+            for col_k in ("metric_key", "ik14"):
+                if col_k in mat_slate.columns:
+                    for kv, rv in mat_slate.select(col_k, "row").drop_nulls().iter_rows():
+                        ks = str(kv)
+                        if ks and ks not in key_to_row:
+                            key_to_row[ks] = int(rv)
+            return ps, None, key_to_row
+    if use_mol_cache_fallback:
+        try:
+            from casmi.molstore import MolStore, mol_cache
+
+            mc = mol_cache()
+            return MolStore(mc), mc, None
+        except Exception:
+            return None, None, None
+    return None, None, None
+
+
 def score_live_c1_pairs(
     pairs: pl.DataFrame,
     query_store: SpectrumStore,
     ref_store: SpectrumStore,
-    model: C1NeuralMatcher | C1PeakFormer,
+    model: C1NeuralMatcher | C1PeakFormer | C1BagGraphMatcher,
     device: torch.device,
     *,
     use_fp16: bool = True,
+    ref_structures: pl.DataFrame | None = None,
+    mol_store: object | None = None,
+    mol_cache_obj: object | None = None,
+    key_to_mol_row: dict[str, int] | None = None,
 ) -> pl.DataFrame:
-    """Score live `(bag_id, row, key, query_row, lib_row)` pairs with `C1NeuralMatcher` or `C1PeakFormer`."""
+    """Score live `(bag_id, row, key, query_row, lib_row)` pairs with `C1BagGraphMatcher`, `C1PeakFormer`, or `C1NeuralMatcher`."""
+    if isinstance(model, C1BagGraphMatcher):
+        if mol_store is None and mol_cache_obj is None and key_to_mol_row is None and ref_structures is not None:
+            mol_store, mol_cache_obj, key_to_mol_row = _open_mol_store_for_c1(None, None, use_mol_cache_fallback=True)
+        return score_candidate_pairs_bag_graph(
+            pairs,
+            query_store,
+            ref_store,
+            model,
+            device,
+            ref_structures=ref_structures,
+            mol_store=mol_store,
+            mol_cache_obj=mol_cache_obj,
+            key_to_mol_row=key_to_mol_row,
+            use_fp16=use_fp16,
+        )
     m_max = int(getattr(model.cfg, "m_max", DEFAULT_M_MAX))
     if isinstance(model, C1PeakFormer):
         return score_candidate_pairs_peakformer(
@@ -408,6 +491,7 @@ def score_c1_matcher_live(
             model,
             device,
             use_fp16=use_fp16,
+            ref_structures=ref_structs,
         )
         if device.type == "cuda":
             peak_vram_bytes = int(torch.cuda.max_memory_allocated(device))
@@ -892,6 +976,7 @@ def build_live_c1_store(
     precomputed_pairs: pl.DataFrame | None = None,
     precomputed_pair_stats: dict | None = None,
     c1_mapped_out: list[pl.DataFrame] | None = None,
+    packed_dir: Path | None = None,
 ) -> tuple[C1CandidateStore | None, dict]:
     """Build a live V4-clean `C1CandidateStore` for `SpecUni` Stage-2b using `C1NeuralMatcher` or `C1PeakFormer`.
 
@@ -934,6 +1019,11 @@ def build_live_c1_store(
 
     model, meta = load_c1_matcher_checkpoint(ckpt_path, device)
     peak_vram_bytes = 0
+    ms_obj, mc_obj, k2r = (
+        _open_mol_store_for_c1(packed_dir, mat_slate, use_mol_cache_fallback=True)
+        if isinstance(model, C1BagGraphMatcher)
+        else (None, None, None)
+    )
     try:
         c1_df = score_live_c1_pairs(
             pairs,
@@ -942,6 +1032,10 @@ def build_live_c1_store(
             model,
             device,
             use_fp16=use_fp16,
+            ref_structures=ref_structures,
+            mol_store=ms_obj,
+            mol_cache_obj=mc_obj,
+            key_to_mol_row=k2r,
         )
         if device.type == "cuda":
             peak_vram_bytes = int(torch.cuda.max_memory_allocated(device))

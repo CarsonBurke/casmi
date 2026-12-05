@@ -296,6 +296,7 @@ class V10NativeConfig:
     rag_delta_cap: float | None = None
     rag_delta_floor: float | None = None
     c1_min_prob: float = 0.80
+    c1_gate_exact_eligible: bool = True
     c1_margin_gate: bool = False
     c1_margin_min_prob: float = 0.50
     c1_margin_min_gap: float = 0.15
@@ -3397,8 +3398,18 @@ def serve_v10_native(
                 q_sub, SpectrumStore(check_unsealed(query_store_dir)), max_scans=int(cfg.orthogonal_physics.max_scans)
             )
             q_sub_was_capped = True
+        # 3b. Run live V4-clean C1CandidateStore (`C1BagGraphMatcher` / `C1PeakFormer` / `C1NeuralMatcher`)
+        # BEFORE `build_live_library` so confirmed `(qid, key)` pairs cleanly gate `exact_eligible` and
+        # permanently eliminate unconfirmed same-formula library decoys from SpecUni/TreeCross/E2E RAG!
+        active_c1 = c1_store
+        c1_wall_s = 0.0
+        c1_tel: dict | None = None
+        c1_shared_ctx: tuple | None = None
+        c1_mapped_buf: list[pl.DataFrame] = []
+        c1_confirmed_keys: set[tuple[int, str]] | None = None
+        c1_root = c1_corpus_dir or reference_root
         if want_live_lib:
-            # Filter out candidates with unsupported elements / empty formula / morgan_cache=-1 before build_live_library
+            # Filter out candidates with unsupported elements / empty formula / morgan_cache=-1 before live C1 & library
             mat_slate, live_filter_stats = _filter_valid_live_candidates(mat_slate, workers=workers)
             if mat_slate.is_empty():
                 return _write_empty_v10_outputs(
@@ -3417,6 +3428,117 @@ def serve_v10_native(
             active_qids = sorted(mat_slate["qid"].unique().to_list())
             q_sub = q_sub.filter(pl.col("qid").is_in(active_qids)).sort("qid")
 
+        if query_store_dir is not None and c1_root is not None and (
+            (active_c1 is None and c1_ckpt is not None) or bool(extra_c1_passes)
+        ):
+            from casmi.spectra import SpectrumStore
+            from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs, build_live_c1_store
+
+            q_store = SpectrumStore(check_unsealed(query_store_dir))
+            r_root = check_unsealed(c1_root)
+            r_store = SpectrumStore(r_root / "spectra_store")
+            r_struct = pl.read_parquet(r_root / "structures.parquet")
+            shared_pairs, shared_pair_stats = build_live_c1_pairs(
+                mat_slate,
+                q_sub.select("qid", "spectra"),
+                q_store,
+                r_store,
+                r_struct,
+                quarantine=bool(cfg.quarantine),
+                exclude_same_lib=True,
+                exclude_keys=c1_exclude_keys,
+                allow_cross_polarity=c1_allow_cross_polarity,
+            )
+            c1_shared_ctx = (q_store, r_store, r_struct, shared_pairs, shared_pair_stats)
+            if active_c1 is None and c1_ckpt is not None:
+                active_c1, c1_tel = build_live_c1_store(
+                    check_unsealed(c1_ckpt),
+                    mat_slate,
+                    q_sub.select("qid", "spectra"),
+                    q_store,
+                    r_store,
+                    r_struct,
+                    device,
+                    use_fp16=force_fp16,
+                    quarantine=bool(cfg.quarantine),
+                    exclude_same_lib=True,
+                    exclude_keys=c1_exclude_keys,
+                    id_col="qid",
+                    min_prob=cfg.c1_min_prob,
+                    margin_gate=bool(cfg.c1_margin_gate),
+                    margin_min_prob=float(cfg.c1_margin_min_prob),
+                    margin_min_gap=float(cfg.c1_margin_min_gap),
+                    margin_min_peaks=int(cfg.c1_margin_min_peaks),
+                    precomputed_pairs=shared_pairs,
+                    precomputed_pair_stats=shared_pair_stats,
+                    c1_mapped_out=c1_mapped_buf,
+                    packed_dir=packed_dir,
+                )
+                if c1_se_inject_tel is not None:
+                    c1_tel["c1_se_inject"] = c1_se_inject_tel
+                c1_wall_s = round(float(c1_tel["wall_s"]), 2)
+                # Attach calibrated C1 probability (`c1_prob`) and matched-peak count (`c1_max_n_matched`)
+                if c1_mapped_buf and not c1_mapped_buf[0].is_empty() and "c1_prob" in c1_mapped_buf[0].columns:
+                    c1_aggs: list[pl.Expr] = [pl.col("c1_prob").cast(pl.Float64).max().alias("c1_prob")]
+                    has_nm_col = "c1_max_n_matched" in c1_mapped_buf[0].columns
+                    if has_nm_col:
+                        c1_aggs.append(pl.col("c1_max_n_matched").cast(pl.Int32).max().alias("c1_max_n_matched"))
+                    c1_join = (
+                        c1_mapped_buf[0]
+                        .group_by(["qid", "row"])
+                        .agg(c1_aggs)
+                        .cast({"qid": mat_slate.schema["qid"], "row": mat_slate.schema["row"]})
+                    )
+                    drop_c1 = [c for c in ("c1_prob", "c1_max_n_matched") if c in mat_slate.columns]
+                    base_mat = mat_slate.drop(drop_c1) if drop_c1 else mat_slate
+                    fill_exprs: list[pl.Expr] = [pl.col("c1_prob").fill_null(0.0).fill_nan(0.0)]
+                    if has_nm_col:
+                        fill_exprs.append(pl.col("c1_max_n_matched").fill_null(0).cast(pl.Int32))
+                    mat_slate = base_mat.join(c1_join, on=["qid", "row"], how="left", maintain_order="left").with_columns(
+                        fill_exprs
+                    )
+                elif "c1_prob" not in mat_slate.columns:
+                    mat_slate = mat_slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_prob"))
+
+            # Derive confirmed `(qid, key)` pairs from `active_c1` (works for both freshly built
+            # and prebuilt `c1_store` AND honors `c1_margin_gate=True`).
+            if cfg.c1_gate_exact_eligible and active_c1 is not None:
+                c1_confirmed_keys = set()
+                if len(active_c1.keys) > 0:
+                    nm2_thr = float(np.log1p(2.0) / 3.0) - 1e-5
+                    ok_mask = (active_c1.feats[:, 4] > 0.5) & (active_c1.feats[:, 2] >= nm2_thr)
+                    if ok_mask.any():
+                        ok_qr = {
+                            (int(qv), int(rv))
+                            for qv, rv in active_c1.keys[ok_mask].tolist()
+                        }
+                        if c1_mapped_buf and not c1_mapped_buf[0].is_empty() and "ik14" in c1_mapped_buf[0].columns:
+                            for qv, rv, kv in (
+                                c1_mapped_buf[0]
+                                .select(
+                                    pl.col("qid").cast(pl.Int64),
+                                    pl.col("row").cast(pl.Int64),
+                                    pl.col("ik14").cast(pl.String),
+                                )
+                                .iter_rows()
+                            ):
+                                if kv and (int(qv), int(rv)) in ok_qr:
+                                    c1_confirmed_keys.add((int(qv), str(kv)))
+                        for key_col in ("metric_key", "ik14"):
+                            if key_col in mat_slate.columns:
+                                for qv, rv, kv in (
+                                    mat_slate.select(
+                                        pl.col("qid").cast(pl.Int64),
+                                        pl.col("row").cast(pl.Int64),
+                                        pl.col(key_col).cast(pl.String),
+                                    )
+                                    .drop_nulls()
+                                    .iter_rows()
+                                ):
+                                    if kv and (int(qv), int(rv)) in ok_qr:
+                                        c1_confirmed_keys.add((int(qv), str(kv)))
+
+        if want_live_lib:
             t_lib = time.monotonic()
             from casmi import receipt
             from casmi.e2s.kpack import rows_id as _kpack_rows_id
@@ -3549,6 +3671,7 @@ def serve_v10_native(
                 hybrid_manifest=h_manifest,
                 donor_width=25,
                 quarantine=bool(cfg.quarantine),
+                c1_confirmed_keys=c1_confirmed_keys,
             )
             v3_sha, topo_sha = upgrade_live_library_to_v3(
                 lib_opts["library_sidecar"], lib_opts["library_inputs"], workers
@@ -3589,86 +3712,6 @@ def serve_v10_native(
                 pl.lit(True).alias("ok"),
             ).write_parquet(mat_dir / "table.parquet")
             q_sub.write_parquet(mat_dir / "queries.parquet")
-
-        # 4. Optional live V4-clean C1CandidateStore (`C1NeuralMatcher` or `C1PeakFormer`, auto-detected)
-        active_c1 = c1_store
-        c1_wall_s = 0.0
-        c1_tel: dict | None = None
-        c1_shared_ctx: tuple | None = None
-        c1_mapped_buf: list[pl.DataFrame] = []
-        c1_root = c1_corpus_dir or reference_root
-        if query_store_dir is not None and c1_root is not None and (
-            (active_c1 is None and c1_ckpt is not None) or bool(extra_c1_passes)
-        ):
-            from casmi.spectra import SpectrumStore
-            from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs, build_live_c1_store
-
-            q_store = SpectrumStore(check_unsealed(query_store_dir))
-            r_root = check_unsealed(c1_root)
-            r_store = SpectrumStore(r_root / "spectra_store")
-            r_struct = pl.read_parquet(r_root / "structures.parquet")
-            shared_pairs, shared_pair_stats = build_live_c1_pairs(
-                mat_slate,
-                q_sub.select("qid", "spectra"),
-                q_store,
-                r_store,
-                r_struct,
-                quarantine=bool(cfg.quarantine),
-                exclude_same_lib=True,
-                exclude_keys=c1_exclude_keys,
-                allow_cross_polarity=c1_allow_cross_polarity,
-            )
-            c1_shared_ctx = (q_store, r_store, r_struct, shared_pairs, shared_pair_stats)
-            if active_c1 is None and c1_ckpt is not None:
-                active_c1, c1_tel = build_live_c1_store(
-                    check_unsealed(c1_ckpt),
-                    mat_slate,
-                    q_sub.select("qid", "spectra"),
-                    q_store,
-                    r_store,
-                    r_struct,
-                    device,
-                    use_fp16=force_fp16,
-                    quarantine=bool(cfg.quarantine),
-                    exclude_same_lib=True,
-                    exclude_keys=c1_exclude_keys,
-                    id_col="qid",
-                    min_prob=cfg.c1_min_prob,
-                    margin_gate=bool(cfg.c1_margin_gate),
-                    margin_min_prob=float(cfg.c1_margin_min_prob),
-                    margin_min_gap=float(cfg.c1_margin_min_gap),
-                    margin_min_peaks=int(cfg.c1_margin_min_peaks),
-                    precomputed_pairs=shared_pairs,
-                    precomputed_pair_stats=shared_pair_stats,
-                    c1_mapped_out=c1_mapped_buf,
-                )
-                if c1_se_inject_tel is not None:
-                    c1_tel["c1_se_inject"] = c1_se_inject_tel
-                c1_wall_s = round(float(c1_tel["wall_s"]), 2)
-                # Attach calibrated C1PeakFormer probability (`c1_prob`) and matched-peak count
-                # (`c1_max_n_matched`) onto mat_slate (0 where absent) at zero extra FLOPs so
-                # downstream CommonKey / v11 fusion reads them directly.
-                if c1_mapped_buf and not c1_mapped_buf[0].is_empty() and "c1_prob" in c1_mapped_buf[0].columns:
-                    c1_aggs: list[pl.Expr] = [pl.col("c1_prob").cast(pl.Float64).max().alias("c1_prob")]
-                    has_nm_col = "c1_max_n_matched" in c1_mapped_buf[0].columns
-                    if has_nm_col:
-                        c1_aggs.append(pl.col("c1_max_n_matched").cast(pl.Int32).max().alias("c1_max_n_matched"))
-                    c1_join = (
-                        c1_mapped_buf[0]
-                        .group_by(["qid", "row"])
-                        .agg(c1_aggs)
-                        .cast({"qid": mat_slate.schema["qid"], "row": mat_slate.schema["row"]})
-                    )
-                    drop_c1 = [c for c in ("c1_prob", "c1_max_n_matched") if c in mat_slate.columns]
-                    base_mat = mat_slate.drop(drop_c1) if drop_c1 else mat_slate
-                    fill_exprs: list[pl.Expr] = [pl.col("c1_prob").fill_null(0.0).fill_nan(0.0)]
-                    if has_nm_col:
-                        fill_exprs.append(pl.col("c1_max_n_matched").fill_null(0).cast(pl.Int32))
-                    mat_slate = base_mat.join(c1_join, on=["qid", "row"], how="left", maintain_order="left").with_columns(
-                        fill_exprs
-                    )
-                elif "c1_prob" not in mat_slate.columns:
-                    mat_slate = mat_slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_prob"))
 
         # 5. Fused FP16 SpecUni pass over 100.0% of mat_slate
         mat_cands_sel = mat_slate.select(
@@ -3791,6 +3834,7 @@ def serve_v10_native(
                         min_prob=cfg.c1_min_prob,
                         precomputed_pairs=shared_pairs,
                         precomputed_pair_stats=shared_pair_stats,
+                        packed_dir=packed_dir,
                     )
                     alt_pm: dict[str, dict[str, np.ndarray]] = {}
                     _, _, _, _, alt_tel = score_v10_native_specuni(
