@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
@@ -695,3 +697,410 @@ def test_cosine_gated_donor_builder_v3():
     )
     assert len(d_fh2) == 4
     assert sum(1 for _, dr in d_fh2 if dr == 12) >= 2, "fh[1] max_donors=4 must reserve >=2 cross-formula slots"
+
+
+def test_p1_fp16_autocast_padded_graphs_and_nonfinite_logit_guard() -> None:
+    """P1 regression: (1) full FP32-weight decoder under FP16/BF16 autocast AND explicit FP16 pair-block on
+    padded graphs produces finite, valid outputs (zero `-1e9` FP16 overflow!); (2) non-finite active logits
+    fail closed BEFORE frontier selection; (3) `summarize_fp16_graph_draws` counts `None` draws explicitly."""
+    from casmi.specworld.discrete_generator import (
+        GraphCompletionConfig,
+        GraphCompletionDecoder,
+        GraphCompletionOutputs,
+        _GraphCompletionPairBlock,
+    )
+    from scripts.specworld.eval_graph_completion_v3 import summarize_fp16_graph_draws
+
+    torch.manual_seed(7)
+    # 1a. Explicit FP16 `_GraphCompletionPairBlock` with FP32 `atom` entering while `q/k/v/bias` are FP16
+    # (exact dtype pattern created by `torch.autocast(..., dtype=torch.float16)` on FP32 weights!)
+    blk = _GraphCompletionPairBlock(d_model=32, d_pair=16, n_heads=4, tri_rank=8, dropout=0.0).eval()
+    atom_mask = torch.tensor([[True, True, True, True, False, False], [True, True, True, False, False, False]])
+    pair_valid = (atom_mask[:, :, None] & atom_mask[:, None, :]) & (~torch.eye(6, dtype=torch.bool)[None])
+
+    # Run with FP16 weights & inputs on CPU (directly tests `bias.dtype == torch.float16` masked_fill path!)
+    blk_fp16 = _GraphCompletionPairBlock(d_model=32, d_pair=16, n_heads=4, tri_rank=8, dropout=0.0).half().eval()
+    with torch.no_grad():
+        a_out, p_out = blk_fp16(
+            torch.randn(2, 6, 32, dtype=torch.float16),
+            torch.randn(2, 6, 6, 16, dtype=torch.float16),
+            atom_mask,
+            pair_valid,
+        )
+    assert torch.isfinite(a_out).all() and torch.isfinite(p_out).all()
+
+    # Simulate FP32 `atom` + FP16 `q/k/v/bias` (exact autocast mismatch where `atom.dtype=fp32` & `bias.dtype=fp16`)
+    orig_qkv = blk.qkv
+    orig_pb = blk.pair_bias
+    orig_out = blk.atom_out
+
+    class _CastHalfLinear(torch.nn.Module):
+        def __init__(self, lin: torch.nn.Linear) -> None:
+            super().__init__()
+            self.lin = lin
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.lin(x.float()).half()
+
+    class _CastFloatLinear(torch.nn.Module):
+        def __init__(self, lin: torch.nn.Linear) -> None:
+            super().__init__()
+            self.lin = lin
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.lin(x.float())
+
+    blk.qkv = _CastHalfLinear(orig_qkv)  # type: ignore[assignment]
+    blk.pair_bias = _CastHalfLinear(orig_pb)  # type: ignore[assignment]
+    blk.atom_out = _CastFloatLinear(orig_out)  # type: ignore[assignment]
+    with torch.no_grad():
+        a_ac, p_ac = blk(
+            torch.randn(2, 6, 32, dtype=torch.float32),
+            torch.randn(2, 6, 6, 16, dtype=torch.float32),
+            atom_mask,
+            pair_valid,
+        )
+    assert torch.isfinite(a_ac).all() and torch.isfinite(p_ac).all()
+
+    # 1b. Full decoder with FP32 weights on padded heterogeneous graphs (C2H6O=3 atoms, C6H6=6 atoms -> padded!)
+    cfg = GraphCompletionConfig(
+        d_model=32, d_pair=16, n_heads=4, n_layers=2, triangle_rank=8,
+        spec_layers=1, spec_heads=4, max_atoms=16, fp_bits=32, dropout=0.0,
+    )
+    model = GraphCompletionDecoder(cfg).eval()
+    bsz, p_len = 2, 8
+    pmz = torch.rand(bsz, p_len) * 100.0 + 40.0
+    pnl = torch.rand(bsz, p_len) * 40.0
+    pint = torch.rand(bsz, p_len)
+    padd = torch.zeros(bsz, p_len, dtype=torch.long)
+    pce = torch.full((bsz, p_len), 0.2)
+    phce = torch.ones(bsz, p_len)
+    ppol = torch.ones(bsz, p_len, dtype=torch.long)
+    pmask = torch.ones(bsz, p_len, dtype=torch.bool)
+    pmass = torch.tensor([46.0419, 78.0470], dtype=torch.float32)
+    fvec = torch.zeros(bsz, 16, dtype=torch.float32)
+    fvec[0, 0], fvec[0, 1], fvec[0, 3] = 2.0, 6.0, 1.0
+    fvec[1, 0], fvec[1, 1] = 6.0, 6.0
+
+    for ac_dtype in (torch.float16, torch.bfloat16):
+        with torch.autocast("cpu", dtype=ac_dtype):
+            graphs = model.sample_complete_graphs(
+                ["C2H6O", "C6H6"],
+                pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec,
+                draws=2, rounds=4, seed=42,
+            )
+        assert len(graphs) == 2 and all(len(row) == 2 for row in graphs)
+        summary_ok = summarize_fp16_graph_draws(graphs)
+        assert summary_ok["draws"] == 4
+        assert summary_ok["nonfinite_scores"] == 0
+        assert summary_ok["valid"] == 4 and summary_ok["failed_none"] == 0
+
+    # 2. Non-finite active logits MUST raise BEFORE frontier selection
+    model_cpu = model
+    orig_decode = model_cpu.decode_step
+
+    def _nan_decode(*args, **kwargs):
+        res = orig_decode(*args, **kwargs)
+        bad_bond = res.bond_logits.clone()
+        bad_bond[0, 0, 1, 1] = float("nan")
+        return GraphCompletionOutputs(
+            bad_bond, res.attach_logits, res.charge_logits, res.h_logits, res.valence_logits, res.fp_logits
+        )
+
+    model_cpu.decode_step = _nan_decode  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="Non-finite active logits"):
+        model_cpu.sample_complete_graphs(
+            ["C2H6O"], pmz[:1], pnl[:1], pint[:1], padd[:1], pce[:1], phce[:1],
+            ppol[:1], pmask[:1], pmass[:1], fvec[:1], draws=1, rounds=2, seed=0,
+        )
+
+    # 3. `summarize_fp16_graph_draws` explicitly counts `None` & non-finite draws (NEVER hides them!)
+    bad_summary = summarize_fp16_graph_draws([[None, None], [graphs[0][0], (graphs[0][0][:8] + (float("nan"),))]])
+    assert bad_summary["draws"] == 4
+    assert bad_summary["failed_none"] == 2
+    assert bad_summary["nonfinite_scores"] == 1
+    assert bad_summary["failed_or_nonfinite"] == 3
+    assert bad_summary["valid"] == 1
+
+
+def test_p1_h2_embargo_mask_alignment_and_polarity_manifest_verification(tmp_path: Path) -> None:
+    """P1 regression: H2 mask verifies `library_structures_sha256` & length before masking; distill bank
+    verifies single `polarity_manifest_sha256` binding ordered keys + all6/pos/neg on load."""
+    import hashlib
+    import json
+
+    import polars as pl
+
+    from scripts.specworld.build_specembed_v3_distill_index import (
+        build_distill_polarity_manifest,
+        load_verified_h2_library_embargo_mask,
+        verify_distill_polarity_manifest,
+    )
+
+    # 1. H2 embargo mask alignment verification
+    st_p = tmp_path / "structures.parquet"
+    pl.DataFrame({"key": ["KEYAAAAAAAAAAA", "KEYBBBBBBBBBBB", "KEYCCCCCCCCCCC"]}).write_parquet(st_p)
+    st_sha = hashlib.file_digest(st_p.open("rb"), "sha256").hexdigest()
+    mask_p = tmp_path / "h2_mask.npy"
+    np.save(mask_p, np.array([False, True, False], dtype=np.bool_))
+    mask_sha = hashlib.file_digest(mask_p.open("rb"), "sha256").hexdigest()
+    meta_p = tmp_path / "h2_mask.json"
+    meta_p.write_text(
+        json.dumps(
+            {
+                "mask_sha256": mask_sha,
+                "library_structures_sha256": st_sha,
+                "n_library_rows": 3,
+                "n_keep": 2,
+            }
+        )
+    )
+
+    m_ok, info_ok = load_verified_h2_library_embargo_mask(mask_p, meta_p, st_p, expected_mask_sha256=mask_sha)
+    assert m_ok.tolist() == [False, True, False]
+    assert info_ok["library_structures_sha256"] == st_sha
+
+    # Tamper structures.parquet (same row count = 3, different order/hash!) -> MUST fail closed!
+    pl.DataFrame({"key": ["KEYCCCCCCCCCCC", "KEYBBBBBBBBBBB", "KEYAAAAAAAAAAA"]}).write_parquet(st_p)
+    with pytest.raises(RuntimeError, match="library_structures_sha256 mismatch"):
+        load_verified_h2_library_embargo_mask(mask_p, meta_p, st_p, expected_mask_sha256=mask_sha)
+
+    # Restore structures.parquet, tamper mask length -> MUST fail closed!
+    pl.DataFrame({"key": ["KEYAAAAAAAAAAA", "KEYBBBBBBBBBBB", "KEYCCCCCCCCCCC"]}).write_parquet(st_p)
+    np.save(mask_p, np.array([False, True], dtype=np.bool_))
+    bad_m_sha = hashlib.file_digest(mask_p.open("rb"), "sha256").hexdigest()
+    meta_p.write_text(
+        json.dumps(
+            {
+                "mask_sha256": bad_m_sha,
+                "library_structures_sha256": st_sha,
+                "n_library_rows": 3,
+                "n_keep": 2,
+            }
+        )
+    )
+    with pytest.raises(RuntimeError, match="length mismatch"):
+        load_verified_h2_library_embargo_mask(mask_p, meta_p, st_p, expected_mask_sha256=bad_m_sha)
+
+    # 2. Polarity manifest SHA-256 verification
+    dc = tmp_path / "distill_cache"
+    dc.mkdir()
+    k_p = dc / "keys.parquet"
+    pl.DataFrame({"key": ["KEYAAAAAAAAAAA", "KEYBBBBBBBBBBB"], "smiles": ["CCO", "CCC"], "n_heavy": [3, 3]}).write_parquet(k_p)
+    np.save(dc / "embeddings.npy", np.ones((2, 8), dtype=np.float16))
+    np.save(dc / "embeddings_pos.npy", np.full((2, 8), 2.0, dtype=np.float16))
+    np.save(dc / "embeddings_neg.npy", np.full((2, 8), 3.0, dtype=np.float16))
+
+    pol_man = build_distill_polarity_manifest(dc)
+    (dc / "polarity_manifest.json").write_text(json.dumps(pol_man))
+    (dc / "meta.json").write_text(
+        json.dumps({"keys": pol_man["keys"], "embeddings": pol_man["embeddings"]})
+    )
+    ver_ok = verify_distill_polarity_manifest(dc, require_polarity=True)
+    assert ver_ok["polarity_manifest_sha256"] == pol_man["polarity_manifest_sha256"]
+
+    # Tamper `embeddings_pos.npy` (same shape!) -> MUST fail closed!
+    np.save(dc / "embeddings_pos.npy", np.full((2, 8), 9.0, dtype=np.float16))
+    with pytest.raises(ValueError, match="embeddings_pos SHA-256 mismatch"):
+        verify_distill_polarity_manifest(dc, require_polarity=True)
+
+    # Restore pos, remove polarity_manifest.json -> MUST fail closed!
+    np.save(dc / "embeddings_pos.npy", np.full((2, 8), 2.0, dtype=np.float16))
+    (dc / "polarity_manifest.json").unlink()
+    with pytest.raises(ValueError, match="missing recorded `polarity_manifest_sha256`"):
+        verify_distill_polarity_manifest(dc, require_polarity=True)
+
+
+def test_p1_strict_eval_donor_embargo_and_empty_roster_unresolved() -> None:
+    """P1 regression: (1) original `seed_smiles` AND `cross_formula_donors` are filtered against donor embargo
+    BEFORE graph construction; (2) blind queries with empty candidate rosters are marked unresolved and NEVER
+    inherit `truth_formula`."""
+    from casmi.chem import metric_key
+    from scripts.specworld.eval_graph_completion_v3 import (
+        build_partial_donors_v3,
+        resolve_query_formula_menu,
+    )
+
+    quercetin = "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"  # C15H10O7
+    kaempferol = "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12"   # C15H10O6
+    mk_q = (metric_key(quercetin) or "")[:14]
+    mk_k = (metric_key(kaempferol) or "")[:14]
+    assert mk_q and mk_k
+
+    # Leak path 1: embargoed seed & embargoed cross-formula donor MUST be stripped BEFORE subgraph extraction!
+    donors_clean = build_partial_donors_v3(
+        [quercetin], "C15H10O7", cross_formula_donors=[(kaempferol, 0.90, "lib")],
+        cos_gate=0.70, max_donors=8, base_draws=8, donor_forbid=None,
+    )
+    assert len(donors_clean) > 0
+
+    donors_blocked = build_partial_donors_v3(
+        [quercetin], "C15H10O7", cross_formula_donors=[(kaempferol, 0.90, "lib")],
+        cos_gate=0.70, max_donors=8, base_draws=8, donor_forbid={mk_q, mk_k},
+    )
+    assert donors_blocked == [], "Embargoed original seed & cross donor must produce zero partial donor subgraphs"
+
+    # Leak path 2: blind query with empty candidate roster MUST be unresolved (NEVER inherit `truth_formula`!)
+    rec_empty_roster = {
+        "qid": 432,
+        "truth_formula": "C51H79NO13",
+        "blind_formula": "C51H79NO13",  # prep fallback inherited truth!
+        "seed_smiles": [],
+        "seed_mks": [],
+    }
+    f_menu, quotas, unresolved = resolve_query_formula_menu(
+        rec_empty_roster, formula_field="blind_formula", fh_top2_map=None
+    )
+    assert unresolved is True and f_menu == [] and quotas == []
+
+    # Same empty-roster query when missing from `fh_top2_map` MUST also be unresolved!
+    f_menu2, quotas2, unresolved2 = resolve_query_formula_menu(
+        rec_empty_roster, formula_field="blind_formula", fh_top2_map={999: [("C10H10O2", 0.9)]}
+    )
+    assert unresolved2 is True and f_menu2 == [] and quotas2 == []
+
+    # Explicit `fh_top2_map` entry (independent blind FormulaHead) resolves cleanly without touching truth_formula
+    f_menu3, quotas3, unresolved3 = resolve_query_formula_menu(
+        rec_empty_roster, formula_field="blind_formula", fh_top2_map={432: [("C50H77NO13", 0.90), ("C49H75NO14", 0.10)]}
+    )
+    assert unresolved3 is False and f_menu3[0][0] == "C50H77NO13" and quotas3 == [20, 12]
+
+    # Explicit oracle arm (`formula_field='truth_formula'`) still resolves `truth_formula`
+    f_menu_or, quotas_or, unres_or = resolve_query_formula_menu(
+        rec_empty_roster, formula_field="truth_formula", fh_top2_map=None
+    )
+    assert unres_or is False and f_menu_or == [("C51H79NO13", 1.0)] and quotas_or == [32]
+
+
+def test_p1_xform_neighbor_digest_binding_and_train_split_invariant(tmp_path: Path) -> None:
+    """P1 regression: `verify_xform_neighbor_store` binds ordered molecule + split digests and enforces
+    `split[nbr_idx] == 0` for all loaded training neighbors (fail closed on staleness or val leak)."""
+    import hashlib
+    import json
+
+    from casmi.specworld.graph_completion_data import (
+        compute_prep_molecule_split_digests,
+        verify_xform_neighbor_store,
+    )
+
+    prep = tmp_path / "prep"
+    prep.mkdir()
+    n_mols = 4
+    # 3 train molecules (0, 1, 2) and 1 held-val molecule (3)
+    np.save(prep / "mol_formula.npy", np.arange(n_mols * 16, dtype=np.int16).reshape(n_mols, 16))
+    np.save(prep / "mol_mass.npy", np.array([100.0, 110.0, 120.0, 130.0], dtype=np.float32))
+    np.save(prep / "mol_n_heavy.npy", np.array([6, 7, 8, 9], dtype=np.int16))
+    np.save(prep / "mol_source.npy", np.array([0, 0, 1, 0], dtype=np.uint8))
+    np.save(prep / "mol_real_idx.npy", np.array([0, 1, -1, 2], dtype=np.int32))
+    np.save(prep / "mol_dist_idx.npy", np.array([-1, -1, 0, -1], dtype=np.int32))
+    np.save(prep / "mol_atom_off.npy", np.array([0, 6, 13, 21, 30], dtype=np.int64))
+    np.save(prep / "mol_bond_off.npy", np.array([0, 6, 13, 21, 30], dtype=np.int64))
+    split = np.array([0, 0, 0, 1], dtype=np.uint8)
+    np.save(prep / "mol_split.npy", split)
+
+    xd = tmp_path / "xform_nbrs"
+    xd.mkdir()
+
+    def _write_nbrs(idx_arr: np.ndarray, cnt_arr: np.ndarray, *, include_digests: bool = True) -> None:
+        np.save(xd / "xform_nbr_idx.npy", idx_arr.astype(np.int32))
+        np.save(xd / "xform_nbr_cnt.npy", cnt_arr.astype(np.uint8))
+        man = {
+            "idx_sha256": hashlib.file_digest((xd / "xform_nbr_idx.npy").open("rb"), "sha256").hexdigest(),
+            "cnt_sha256": hashlib.file_digest((xd / "xform_nbr_cnt.npy").open("rb"), "sha256").hexdigest(),
+        }
+        if include_digests:
+            man.update(compute_prep_molecule_split_digests(prep))
+        (xd / "manifest.json").write_text(json.dumps(man))
+
+    # Clean train-only neighbors pass verification
+    clean_idx = np.array([[1, 2], [0, -1], [1, -1], [-1, -1]], dtype=np.int32)
+    clean_cnt = np.array([2, 1, 1, 0], dtype=np.uint8)
+    _write_nbrs(clean_idx, clean_cnt)
+    li, lc = verify_xform_neighbor_store(prep, xd, split, n_mols)
+    assert li.shape == (4, 2) and lc.tolist() == [2, 1, 1, 0]
+
+    # Reorder molecules in prep (same count, stale indices!) -> MUST fail closed on `prep_mol_order_sha256`!
+    np.save(prep / "mol_mass.npy", np.array([110.0, 100.0, 120.0, 130.0], dtype=np.float32))
+    with pytest.raises(ValueError, match="prep_mol_order_sha256 mismatch"):
+        verify_xform_neighbor_store(prep, xd, split, n_mols)
+    np.save(prep / "mol_mass.npy", np.array([100.0, 110.0, 120.0, 130.0], dtype=np.float32))
+
+    # Mutate split -> MUST fail closed on `prep_split_sha256`!
+    split_bad = np.array([0, 1, 0, 1], dtype=np.uint8)
+    np.save(prep / "mol_split.npy", split_bad)
+    with pytest.raises(ValueError, match="prep_split_sha256 mismatch"):
+        verify_xform_neighbor_store(prep, xd, split_bad, n_mols)
+    np.save(prep / "mol_split.npy", split)
+
+    # Neighbor pointing to held-val molecule (index 3, split=1) -> MUST fail closed even with fresh digests!
+    val_leak_idx = np.array([[1, 3], [0, -1], [1, -1], [-1, -1]], dtype=np.int32)
+    _write_nbrs(val_leak_idx, clean_cnt)
+    with pytest.raises(ValueError, match="non-train"):
+        verify_xform_neighbor_store(prep, xd, split, n_mols)
+
+    # Missing digests in manifest -> MUST fail closed!
+    _write_nbrs(clean_idx, clean_cnt, include_digests=False)
+    with pytest.raises(ValueError, match="missing required digest"):
+        verify_xform_neighbor_store(prep, xd, split, n_mols)
+
+
+def test_p2_oversized_decode_job_split_and_sampler_cap_enforcement() -> None:
+    """P2 regression: oversized single decode jobs are split to `<= max_draws_per_bucket` BEFORE allocation,
+    and `sample_complete_graphs(..., max_total_draws=...)` enforces the cap at the sampler boundary."""
+    from casmi.specworld.discrete_generator import GraphCompletionConfig, GraphCompletionDecoder
+    from scripts.specworld.eval_graph_completion_v3 import DECODE_BUCKETS, plan_bucket_decode_batches
+
+    # 1. `plan_bucket_decode_batches` splits an oversized 200-draw job on heavy bucket (cap=80) into [80, 80, 40]
+    heavy_form = "C55H80O20"  # 75 heavy atoms -> bucket 4 (cap=80)
+    jobs_meta = [
+        (0, 0, 32, 0, heavy_form, None, 200),
+        (1, 0, 32, 1, heavy_form, None, 30),
+    ]
+    planned = plan_bucket_decode_batches(jobs_meta, buckets=DECODE_BUCKETS)
+    assert len(planned) >= 3
+    total_by_q = {0: 0, 1: 0}
+    offsets_q0: list[int] = []
+    for bi, cap, batch_jobs in planned:
+        assert cap == DECODE_BUCKETS[bi][1] == 80
+        batch_sum = sum(jb[6] for jb in batch_jobs)
+        assert 1 <= batch_sum <= cap, f"Batch exceeded bucket cap: {batch_sum} > {cap}"
+        for jb in batch_jobs:
+            total_by_q[jb[0]] += jb[6]
+            if jb[0] == 0:
+                offsets_q0.append(jb[7])
+    assert total_by_q == {0: 200, 1: 30}
+    assert offsets_q0 == [0, 80, 160]
+
+    # 2. `sample_complete_graphs` enforces `max_total_draws=3` at the sampler boundary even for a single 10-draw job
+    torch.manual_seed(11)
+    cfg = GraphCompletionConfig(
+        d_model=32, d_pair=16, n_heads=4, n_layers=1, triangle_rank=8,
+        spec_layers=1, spec_heads=4, max_atoms=16, fp_bits=32, dropout=0.0,
+    )
+    model = GraphCompletionDecoder(cfg).eval()
+    seen_batch_sizes: list[int] = []
+    orig_decode = model.decode_step
+
+    def _spy_decode(elements_z, *args, **kwargs):
+        seen_batch_sizes.append(int(elements_z.shape[0]))
+        return orig_decode(elements_z, *args, **kwargs)
+
+    model.decode_step = _spy_decode  # type: ignore[method-assign]
+    pmz = torch.rand(1, 4) * 50.0 + 30.0
+    pnl = torch.rand(1, 4) * 20.0
+    pint = torch.rand(1, 4)
+    padd = torch.zeros(1, 4, dtype=torch.long)
+    pce = torch.full((1, 4), 0.2)
+    phce = torch.ones(1, 4)
+    ppol = torch.ones(1, 4, dtype=torch.long)
+    pmask = torch.ones(1, 4, dtype=torch.bool)
+    pmass = torch.tensor([46.0419], dtype=torch.float32)
+    fvec = torch.zeros(1, 16, dtype=torch.float32)
+    fvec[0, 0], fvec[0, 1], fvec[0, 3] = 2.0, 6.0, 1.0
+
+    out = model.sample_complete_graphs(
+        ["C2H6O"], pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec,
+        draws_per_job=[10], rounds=2, seed=5, max_total_draws=3,
+    )
+    assert len(out) == 1 and len(out[0]) == 10
+    assert seen_batch_sizes and max(seen_batch_sizes) <= 3, f"Sampler exceeded cap: {seen_batch_sizes}"

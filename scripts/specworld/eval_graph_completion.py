@@ -1076,13 +1076,20 @@ def score_w1_c3_mrr(
 
 
 def _load_v4_h2_clean_forbid() -> set[str]:
-    """Build strict V4+H2 clean donor bank forbid set (ZERO H2 file access; uses opaque mask + v4_embargo)."""
+    """Build strict V4+H2 clean donor bank forbid set (ZERO H2 file access; verifies mask + structures SHA-256)."""
+    from scripts.specworld.build_specembed_v3_distill_index import load_verified_h2_library_embargo_mask
+
     forbid = set(load_v4_embargo_keys(DATA_ROOT / "data"))
-    h2_mask = np.load(check_unsealed(DATA_ROOT / "data/splits/h2_embargo_mask_library_open_v2.npy"))
-    lib_df = pl.read_parquet(
-        check_unsealed(DATA_ROOT / "data/library_open_v2/structures.parquet"),
-        columns=["key", "train_ik14s"],
-    ).filter(pl.Series(h2_mask))
+    mask_path = check_unsealed(DATA_ROOT / "data/splits/h2_embargo_mask_library_open_v2.npy")
+    mask_meta_path = check_unsealed(DATA_ROOT / "data/splits/h2_embargo_mask_library_open_v2.json")
+    lib_struct_path = check_unsealed(DATA_ROOT / "data/library_open_v2/structures.parquet")
+    h2_mask, _ = load_verified_h2_library_embargo_mask(mask_path, mask_meta_path, lib_struct_path)
+    lib_full = pl.read_parquet(lib_struct_path, columns=["key", "train_ik14s"])
+    if lib_full.height != len(h2_mask):
+        raise RuntimeError(
+            f"H2 mask row count mismatch: structures.parquet has {lib_full.height} rows != mask len {len(h2_mask)}"
+        )
+    lib_df = lib_full.filter(pl.Series(h2_mask))
     for k, tiks in zip(lib_df["key"].to_list(), lib_df["train_ik14s"].to_list(), strict=True):
         if k:
             forbid.add(str(k)[:14])
