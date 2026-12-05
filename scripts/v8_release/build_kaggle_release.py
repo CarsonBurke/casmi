@@ -68,6 +68,11 @@ def stage_dataset(
     fwd45_ckpt: Path,
     out_dir: Path,
     dataset_slug: str = DATASET_SLUG,
+    bundle_name: str = "e0_all3_fast_lean",
+    fwd5_ckpt: Path | None = None,
+    fwd6_ckpt: Path | None = None,
+    e2e_v2_ckpt: Path | None = None,
+    tc_v3_ckpt: Path | None = None,
 ) -> dict:
     if not bundle_json.is_file():
         raise FileNotFoundError(f"Missing bundle_json: {bundle_json}")
@@ -98,18 +103,33 @@ def stage_dataset(
             raise FileNotFoundError(f"Missing serving script: {src_p}")
         shutil.copy2(src_p, scripts_dst / name)
 
-    # 3. Copy model_bundle.json + Forward-v4.5 checkpoint
+    # 3. Copy model_bundle.json + Forward-v4.5 + optional v13 pure-physics checkpoints
     shutil.copy2(bundle_json, staging / "model_bundle.json")
     (staging / "fwd45").mkdir(parents=True, exist_ok=True)
     shutil.copy2(fwd45_ckpt, staging / "fwd45/ema_fixed.pt")
+    extra_artifacts: dict[str, dict[str, object]] = {}
+    for rel_dst, src_opt in (
+        ("fwd5/ema_best.pt", fwd5_ckpt),
+        ("fwd6b/ema_best.pt", fwd6_ckpt),
+        ("e2e_v2/best.pt", e2e_v2_ckpt),
+        ("tc_v3/ema_best.pt", tc_v3_ckpt),
+    ):
+        if src_opt is not None:
+            if not src_opt.is_file():
+                raise FileNotFoundError(f"Missing optional checkpoint for {rel_dst}: {src_opt}")
+            dst_p = staging / rel_dst
+            dst_p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_opt, dst_p)
+            extra_artifacts[rel_dst] = _sha256_file(dst_p)
 
     # 4. Write casmi-v8-release.json header
     header = {
         "format": "casmi-v8-release-delta-v1",
-        "bundle_name": "e0_all3_fast_lean",
+        "bundle_name": bundle_name,
         "bundle_version": bundle_raw.get("version", "v8-unify-v1"),
         "git_head": _git_head(repo_root),
         "e2e_tta_mode": "fast_v1",
+        "e2e_v2_tta_mode": "fast_v2_step_e3_nan" if e2e_v2_ckpt is not None else None,
         "e2e_max_candidates": 96,
         "e2e_anchor": 16,
         "max_scans": 16,
@@ -117,6 +137,7 @@ def stage_dataset(
         "artifacts": {
             "model_bundle.json": _sha256_file(staging / "model_bundle.json"),
             "fwd45/ema_fixed.pt": _sha256_file(staging / "fwd45/ema_fixed.pt"),
+            **extra_artifacts,
             "scripts/v8_release/serve_v8_on_v7fix.py": _sha256_file(scripts_dst / "serve_v8_on_v7fix.py"),
             "scripts/v8_release/run_v8_stage.py": _sha256_file(scripts_dst / "run_v8_stage.py"),
         },
@@ -170,14 +191,24 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
     ap.add_argument("--bundle-json", type=Path, default=DEFAULT_BUNDLE)
+    ap.add_argument("--bundle-name", type=str, default="e0_all3_fast_lean")
     ap.add_argument("--fwd45-ckpt", type=Path, default=DEFAULT_FWD45)
+    ap.add_argument("--fwd5-ckpt", type=Path, default=None)
+    ap.add_argument("--fwd6-ckpt", type=Path, default=None)
+    ap.add_argument("--e2e-v2-ckpt", type=Path, default=None)
+    ap.add_argument("--tc-v3-ckpt", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--slug", type=str, default=DATASET_SLUG)
     args = ap.parse_args()
     stage_dataset(
         repo_root=args.repo.resolve(),
         bundle_json=args.bundle_json.resolve(),
+        bundle_name=args.bundle_name,
         fwd45_ckpt=args.fwd45_ckpt.resolve(),
+        fwd5_ckpt=args.fwd5_ckpt.resolve() if args.fwd5_ckpt is not None else None,
+        fwd6_ckpt=args.fwd6_ckpt.resolve() if args.fwd6_ckpt is not None else None,
+        e2e_v2_ckpt=args.e2e_v2_ckpt.resolve() if args.e2e_v2_ckpt is not None else None,
+        tc_v3_ckpt=args.tc_v3_ckpt.resolve() if args.tc_v3_ckpt is not None else None,
         out_dir=args.out.resolve(),
         dataset_slug=args.slug,
     )

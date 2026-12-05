@@ -242,6 +242,13 @@ def add_bilat_forward_column(
                 [pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None) for c in fwd5_base_cands]
             ).cast(pl.Float64).alias("fwd5_eff")
         )
+    fwd6_cands = [c for c in ("fwd6_lce_bilat", "fwd6_stock_bilat", "fwd6_bilat", "fwd6_ll") if c in work.columns]
+    if fwd6_cands and "fwd6_eff" not in work.columns:
+        extra_aliases.append(
+            pl.coalesce(
+                [pl.when(pl.col(c).is_finite()).then(pl.col(c).cast(pl.Float64)).otherwise(None) for c in fwd6_cands]
+            ).cast(pl.Float64).alias("fwd6_eff")
+        )
     su_cands = [c for c in ("specuni_rag", "specuni_norag", "specuni_score") if c in work.columns]
     if su_cands and "specuni_eff" not in work.columns:
         extra_aliases.append(
@@ -273,6 +280,42 @@ def add_bilat_forward_column(
         den_s = sum(den_v11)
         work = work.with_columns(
             pl.when(den_s > 0.0).then(sum(num_v11) / den_s).otherwise(None).cast(pl.Float64).alias("fwd_v11_family")
+        )
+
+    # ZeroCE-native v13 Dual-Forward family: 50/50 (Fwd5-LCE + Fwd6b-LCE) at 0.65 + Forward-v4.5 at 0.35 ([M+Na]+ coverage)
+    v13_fwd_avail = [
+        (c, w) for c, w in (("fwd5_eff", 0.325), ("fwd6_eff", 0.325), (v45_col, 0.35)) if c in work.columns
+    ]
+    if v13_fwd_avail and "fwd_v13_family" not in work.columns:
+        num_v13 = []
+        den_v13 = []
+        for c, w in v13_fwd_avail:
+            fin = pl.col(c).is_finite()
+            x = pl.when(fin).then(pl.col(c).cast(pl.Float64)).otherwise(None)
+            z = ((x - x.mean().over(grp)) / x.std().over(grp).fill_null(0.0).replace(0.0, 1.0)).clip(-4.5, 4.5)
+            num_v13.append(pl.when(fin).then(w * z.fill_null(0.0)).otherwise(0.0))
+            den_v13.append(pl.when(fin).then(w).otherwise(0.0))
+        den_13 = sum(den_v13)
+        work = work.with_columns(
+            pl.when(den_13 > 0.0).then(sum(num_v13) / den_13).otherwise(None).cast(pl.Float64).alias("fwd_v13_family")
+        )
+
+    # Quad-Forward family: Fwd4.0+bilat (0.25) + Fwd5-LCE (0.25) + Fwd6b-LCE (0.25) + Fwd4.5 (0.25)
+    v13_all4_avail = [
+        (c, w) for c, w in (("fwd40_bilat", 0.25), ("fwd5_eff", 0.25), ("fwd6_eff", 0.25), (v45_col, 0.25)) if c in work.columns
+    ]
+    if v13_all4_avail and "fwd_v13_all4_family" not in work.columns:
+        num_a4 = []
+        den_a4 = []
+        for c, w in v13_all4_avail:
+            fin = pl.col(c).is_finite()
+            x = pl.when(fin).then(pl.col(c).cast(pl.Float64)).otherwise(None)
+            z = ((x - x.mean().over(grp)) / x.std().over(grp).fill_null(0.0).replace(0.0, 1.0)).clip(-4.5, 4.5)
+            num_a4.append(pl.when(fin).then(w * z.fill_null(0.0)).otherwise(0.0))
+            den_a4.append(pl.when(fin).then(w).otherwise(0.0))
+        den_4 = sum(den_a4)
+        work = work.with_columns(
+            pl.when(den_4 > 0.0).then(sum(num_a4) / den_4).otherwise(None).cast(pl.Float64).alias("fwd_v13_all4_family")
         )
 
     # Combine collinear Forward-v4/v5 family into one clean consensus with per-row finite weight renorm
@@ -1749,6 +1792,7 @@ class Arm1WithinFormulaModel:
     hyp_fh_weight: float = 0.0
     null_safe_f0: bool = False
     additive_phys: bool = False
+    centered_hyp_phys: bool = False
     score_written_hyp_phys: bool = False
     use_r5_corr_pq_q: bool = False
     w_pq_ood: float = 0.0
@@ -2244,7 +2288,7 @@ class Arm1WithinFormulaModel:
                     if self.score_written_hyp_phys:
                         r_p_h = z_within_group(hf, "__p_phys_q", group=("qid",), clip_val=3.5)
                         m[hyp] = m[hyp] + self.hyp_phys_weight * r_p_h
-                    elif self.additive_phys:
+                    elif self.additive_phys and not self.centered_hyp_phys:
                         r_p_h = z_within_group(hf, "__p_phys_q", group=("qid",), clip_val=3.5)
                         m[hyp] = m[hyp] + np.where(is_lh, self.hyp_phys_weight * r_p_h, 0.0)
                     else:
@@ -2291,6 +2335,7 @@ class Arm1WithinFormulaModel:
         extra_plugin_cols: Sequence[str] = (),
         l2: float = 0.05,
         l2_gate: float = 0.10,
+        hyp_l2: float = 0.15,
         use_class_weights: bool = True,
         fit_hyp_upgrade: bool = True,
         ionize_margin_gate: float = 0.0,
@@ -2302,6 +2347,7 @@ class Arm1WithinFormulaModel:
         fit_hyp_fh: bool = False,
         null_safe_f0: bool = False,
         additive_phys: bool = False,
+        centered_hyp_phys: bool = False,
         score_written_hyp_phys: bool = False,
         use_r5_corr_pq_q: bool = False,
         fit_pq_ood: bool = False,
@@ -2342,6 +2388,7 @@ class Arm1WithinFormulaModel:
             cross_formula_member=cross_formula_member,
             fh_null_gap=fh_null_gap,
             additive_phys=additive_phys,
+            centered_hyp_phys=centered_hyp_phys,
             score_written_hyp_phys=score_written_hyp_phys,
             use_r5_corr_pq_q=use_r5_corr_pq_q,
             cf_v12_mode=cf_v12_mode,
@@ -2599,6 +2646,7 @@ class Arm1WithinFormulaModel:
             fh_null_gap=fh_null_gap,
             null_safe_f0=null_safe_f0,
             additive_phys=additive_phys,
+            centered_hyp_phys=centered_hyp_phys,
             score_written_hyp_phys=score_written_hyp_phys,
             use_r5_corr_pq_q=use_r5_corr_pq_q,
             w_pq_ood=float(p[i_pqo]),
@@ -2669,7 +2717,7 @@ class Arm1WithinFormulaModel:
         if score_written_hyp_phys:
             r_p = z_within_group(hf, "__p_phys_q", group=("qid",), clip_val=3.5)
             r_p_applied = r_p
-        elif additive_phys:
+        elif additive_phys and not centered_hyp_phys:
             r_p = z_within_group(hf, "__p_phys_q", group=("qid",), clip_val=3.5)
             r_p_applied = np.where(is_lh, r_p, 0.0)
         else:
@@ -2717,8 +2765,8 @@ class Arm1WithinFormulaModel:
         def hyp_obj(hp: np.ndarray) -> tuple[float, np.ndarray]:
             logits = hm_base + H_mat @ hp
             nll, dL = _group_softmax_nll_and_grad(logits, hs_a, he_a, ht_a, hw_a)
-            loss = nll + 0.5 * 0.15 * float(np.dot(hp, hp))
-            grad = H_mat.T @ dL + 0.15 * hp
+            loss = nll + 0.5 * hyp_l2 * float(np.dot(hp, hp))
+            grad = H_mat.T @ dL + hyp_l2 * hp
             return loss, grad
 
         hx0 = np.array([0.12, -0.25, 0.40, 0.40 if use_hyp_su else 0.0, 0.25 if use_hyp_fh else 0.0], dtype=np.float64)
@@ -2760,6 +2808,7 @@ class Arm1WithinFormulaModel:
             hyp_fh_weight=float(hp[4]),
             null_safe_f0=model_1a.null_safe_f0,
             additive_phys=model_1a.additive_phys,
+            centered_hyp_phys=model_1a.centered_hyp_phys,
             score_written_hyp_phys=model_1a.score_written_hyp_phys,
             use_r5_corr_pq_q=model_1a.use_r5_corr_pq_q,
             w_pq_ood=model_1a.w_pq_ood,
@@ -2805,6 +2854,7 @@ class Arm2CrossChannelInterleave:
     use_post_slotfill_h1_rel: bool = False
     top_k_sd: int | None = None
     member_gap_col: str = "s"
+    e2e_only_p_absent: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -2840,6 +2890,7 @@ class Arm2CrossChannelInterleave:
         use_post_slotfill_h1_rel: bool = False,
         top_k_sd: int | None = None,
         member_gap_col: str = "s",
+        e2e_only_p_absent: bool = False,
     ) -> dict[str, np.ndarray]:
         n = mod_slots.height
         a_col = anchor_col if (anchor_col in mod_slots.columns) else "s2"
@@ -2905,7 +2956,7 @@ class Arm2CrossChannelInterleave:
             pl.coalesce(
                 [
                     pl.col(c).cast(pl.Float64).fill_nan(None)
-                    for c in ("e2e_p_absent", "specuni_p_absent")
+                    for c in (("e2e_p_absent",) if e2e_only_p_absent else ("e2e_p_absent", "specuni_p_absent"))
                     if c in mod_slots.columns
                 ]
                 or [pl.lit(None, pl.Float64)]
@@ -3103,6 +3154,7 @@ class Arm2CrossChannelInterleave:
             use_post_slotfill_h1_rel=self.use_post_slotfill_h1_rel,
             top_k_sd=self.top_k_sd,
             member_gap_col=self.member_gap_col,
+            e2e_only_p_absent=self.e2e_only_p_absent,
         )
         qid = arr["qid"]
         hyp = arr["hyp"]
@@ -3165,6 +3217,7 @@ class Arm2CrossChannelInterleave:
         pi_feature_names: Sequence[str] | None = None,
         top_k_sd: int | None = None,
         member_gap_col: str = "s",
+        e2e_only_p_absent: bool = False,
     ) -> Arm2CrossChannelInterleave:
         assert_no_forbidden_features(mod_slots.columns, context="arm2-fit")
         if pi_feature_names is not None:
@@ -3189,6 +3242,7 @@ class Arm2CrossChannelInterleave:
             use_post_slotfill_h1_rel=use_post_slotfill_h1_rel,
             top_k_sd=top_k_sd,
             member_gap_col=member_gap_col,
+            e2e_only_p_absent=e2e_only_p_absent,
         )
         qid = arr["qid"]
         hyp = arr["hyp"]
@@ -3354,6 +3408,7 @@ class Arm2CrossChannelInterleave:
             use_post_slotfill_h1_rel=use_post_slotfill_h1_rel,
             top_k_sd=top_k_sd,
             member_gap_col=member_gap_col,
+            e2e_only_p_absent=e2e_only_p_absent,
         )
 
 
@@ -3425,11 +3480,16 @@ _V11_CANONICAL_ALIASES: dict[str, tuple[str, ...]] = {
     "fwd5_ll": ("fwd5_ll", "phys_fwd5_ll", "phys_fwd40_tta_ll"),
     "fwd5_unmatched": ("fwd5_unmatched", "phys_fwd5_unmatched"),
     "fwd5_explained": ("fwd5_explained", "phys_fwd5_explained"),
+    "fwd6_lce_bilat": ("fwd6_lce_bilat", "phys_fwd6_lce_bilat"),
+    "fwd6_stock_bilat": ("fwd6_stock_bilat", "phys_fwd6_stock_bilat"),
+    "fwd6_unmatched": ("fwd6_unmatched", "phys_fwd6_unmatched"),
+    "fwd6_explained": ("fwd6_explained", "phys_fwd6_explained"),
     "fwd45_tta_ll": ("fwd45_tta_ll", "phys_fwd45_tta_ll", "phys_fwd45_tta"),
     "fwd45_stock_ll": ("fwd45_stock_ll", "phys_fwd45_stock_ll"),
     "fwd45_ll": ("fwd45_ll", "phys_fwd45_ll", "phys_fwd45_tta_ll", "phys_fwd45_tta"),
     "fwd40_unm_sum": ("fwd40_unm_sum", "phys_fwd40_unm_sum"),
     "e2e_score": ("e2e_score", "phys_e2e_tta"),
+    "e2e_v2_score": ("e2e_v2_score", "phys_e2e_v2_tta"),
     "e2e_p_absent": ("e2e_p_absent",),
     "c1_prob": ("c1_prob",),
     "su_basin_std": ("su_basin_std",),
@@ -3478,15 +3538,41 @@ _ENGINE_REQUIRED_SOURCES: dict[str, tuple[str, ...]] = {
     "tc_v3_rag_eff": ("tc_v3_rag",),
     "tc_v3_norag": ("tc_v3_norag",),
     "fwd_v11_family": ("fwd5_lce_bilat", "fwd5_bilat", "fwd5_ll", "fwd45_tta_ll", "fwd45_ll"),
+    "fwd_v13_family": (
+        "fwd5_lce_bilat",
+        "fwd5_bilat",
+        "fwd5_ll",
+        "fwd6_lce_bilat",
+        "fwd6_stock_bilat",
+        "fwd45_tta_ll",
+        "fwd45_ll",
+    ),
+    "fwd_v13_all4_family": (
+        "fwd40_bilat",
+        "fwd40_ll",
+        "fwd40_tta_ll",
+        "fwd5_lce_bilat",
+        "fwd6_lce_bilat",
+        "fwd45_tta_ll",
+        "fwd45_ll",
+    ),
     "fwd5_eff": ("fwd5_lce_bilat", "fwd5_bilat", "fwd5_ll"),
+    "fwd6_eff": ("fwd6_lce_bilat", "fwd6_stock_bilat", "fwd6_bilat", "fwd6_ll"),
     "fwd45_eff": ("fwd45_tta_ll", "fwd45_ll"),
     "e2e_score": ("e2e_score",),
+    "e2e_v2_score": ("e2e_v2_score",),
     "tc_rag": ("tc_rag", "tc_v3_rag"),
-    "fwd_family": ("fwd40_bilat", "fwd40_ll", "fwd44_ll", "fwd45_ll", "fwd45_tta_ll"),
+    "fwd_family": ("fwd40_bilat", "fwd40_tta_ll", "fwd40_ll", "fwd44_ll", "fwd45_ll", "fwd45_tta_ll"),
 }
 _ENGINE_REQUIRED_GROUPS: dict[str, tuple[tuple[str, ...], ...]] = {
     # Require BOTH Forward-v5 AND Forward-v4.5 when fwd_v11_family is configured (never silently drop [M+Na]+ Fwd-v4.5!)
     "fwd_v11_family": (("fwd5_lce_bilat", "fwd5_bilat", "fwd5_ll"), ("fwd45_tta_ll", "fwd45_ll")),
+    # Require ALL THREE Forward-v5, Forward-v6b, AND Forward-v4.5 when fwd_v13_family is configured!
+    "fwd_v13_family": (
+        ("fwd5_lce_bilat", "fwd5_bilat", "fwd5_ll"),
+        ("fwd6_lce_bilat", "fwd6_stock_bilat", "fwd6_bilat", "fwd6_ll"),
+        ("fwd45_tta_ll", "fwd45_ll"),
+    ),
 }
 
 

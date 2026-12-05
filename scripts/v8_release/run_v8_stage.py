@@ -239,6 +239,17 @@ def main() -> None:
     ap.add_argument("--bundle-json", type=Path, required=True, help="e0_all3_fast_lean model_bundle.json")
     ap.add_argument("--slot-fill-weights", type=Path, required=True, help="writer/slot_fill.json")
     ap.add_argument("--fwd45-ckpt", type=Path, required=True, help="Forward-v4.5 ema_fixed.pt")
+    ap.add_argument("--no-fwd40", action="store_true", help="Skip Forward-v4.0 scoring (used by v13-v8contract-cleanlib)")
+    ap.add_argument("--fwd5-ckpt", type=Path, default=None, help="Optional Forward-v5-10xData-ZeroCE ema_best.pt")
+    ap.add_argument("--fwd5-latent-ce", action="store_true", help="Run Forward-v5 with anchored trunk-once Latent-CE")
+    ap.add_argument("--fwd6-ckpt", type=Path, default=None, help="Optional Forward-v6b 9.61M ema_best.pt (anchored Latent-CE)")
+    ap.add_argument("--e2e-v2-ckpt", type=Path, default=None, help="Optional E2E-v2-10xData-ZeroCE best.pt")
+    ap.add_argument(
+        "--e2e-v2-tta-mode",
+        choices=("prod_v1", "fast_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan", "none"),
+        default="fast_v2_step_e3_nan",
+    )
+    ap.add_argument("--tc-v3-ckpt", type=Path, default=None, help="Optional TreeCross-v3 ema_best.pt (100%% library-free NoRAG)")
     ap.add_argument("--sample", type=Path, required=True, help="sample_submission.csv")
     ap.add_argument("--work", type=Path, required=True, help="Working directory (TREE/v8)")
     ap.add_argument("--workers", type=int, default=4)
@@ -246,7 +257,11 @@ def main() -> None:
     ap.add_argument("--e2e-max-candidates", type=int, default=96)
     ap.add_argument("--e2e-anchor", type=int, default=16)
     ap.add_argument("--max-scans", type=int, default=16)
-    ap.add_argument("--e2e-tta-mode", choices=("prod_v1", "fast_v1", "none"), default="fast_v1")
+    ap.add_argument(
+        "--e2e-tta-mode",
+        choices=("prod_v1", "fast_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan", "none"),
+        default="fast_v1",
+    )
     ap.add_argument("--devices", type=str, default=None, help="Explicit CUDA devices (default: auto-detect all GPUs)")
     ap.add_argument("--native-bf16", action="store_true")
     ap.add_argument("--qids-json", type=Path, default=None, help="Optional subset of qids for local dry runs")
@@ -353,7 +368,6 @@ def main() -> None:
         "--package-v7", str(args.package_v7),
         "--iso-pack", str(pack_dir),
         "--query-store", str(spectra_store_dir),
-        "--fwd40-ckpt", str(fwd40_ckpt),
         "--fwd45-ckpt", str(args.fwd45_ckpt),
         "--e2e-tta-mode", args.e2e_tta_mode,
         "--e2e-max-candidates", str(args.e2e_max_candidates),
@@ -361,6 +375,20 @@ def main() -> None:
         "--queries", str(queries_path),
         "--sample", str(args.sample),
     ]
+    if args.no_fwd40:
+        cmd.append("--no-fwd40")
+    else:
+        cmd.extend(["--fwd40-ckpt", str(fwd40_ckpt)])
+    if args.fwd5_ckpt is not None:
+        cmd.extend(["--fwd5-ckpt", str(args.fwd5_ckpt)])
+    if args.fwd5_latent_ce:
+        cmd.append("--fwd5-latent-ce")
+    if args.fwd6_ckpt is not None:
+        cmd.extend(["--fwd6-ckpt", str(args.fwd6_ckpt)])
+    if args.e2e_v2_ckpt is not None:
+        cmd.extend(["--e2e-v2-ckpt", str(args.e2e_v2_ckpt), "--e2e-v2-tta-mode", args.e2e_v2_tta_mode])
+    if args.tc_v3_ckpt is not None:
+        cmd.extend(["--tc-v3-ckpt", str(args.tc_v3_ckpt)])
     if args.native_bf16:
         cmd.append("--native-bf16")
     if devices_arg:
