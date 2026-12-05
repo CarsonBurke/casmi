@@ -21,7 +21,22 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+_REPO_SRC = str(Path(__file__).resolve().parents[2] / "src")
+if _REPO_SRC not in sys.path:
+    sys.path.insert(0, _REPO_SRC)
+
+from casmi.v8_unify.release_contract import (  # noqa: E402
+    C1_CORPUS_REQUIRED_RELPATHS,
+    DATA_ROOT_OPTIONAL_RELPATHS,
+    DATA_ROOT_REQUIRED_RELPATHS,
+    assert_safe_staging_path,
+    resolve_pinned_c1_corpus_name,
+    validate_formula_index_dir,
+    validate_v14_bundle_identity,
+)
 
 VISIBLE_TEST_SHA256 = "2fa29c4aa06e93b48e0cd6619fd2de3f4e956f0019d242141678b7287f2b43e0"
 VISIBLE_SAMPLE_SHA256 = "34c45718efeb03b9d130c7f1ed5a1a72f92c8818479a49d5feef08b5a9f18e04"
@@ -152,14 +167,18 @@ def verify_zero_missing_transitive_imports(staging: Path) -> list[str]:
 
 
 def _copy_dir_tree(src_dir: Path, dst_dir: Path) -> list[str]:
-    """Copy a directory tree (skipping caches/bytecode) and return sorted relative POSIX paths under `dst_dir`."""
+    """Copy a bounded store/index directory tree with fail-closed forbidden-path & symlink guards."""
+    assert_safe_staging_path(src_dir, context=f"copy_dir_tree:{dst_dir.name}")
     rels: list[str] = []
     dst_dir.mkdir(parents=True, exist_ok=True)
     for f in sorted(src_dir.rglob("*")):
-        if not f.is_file():
-            continue
         rel = f.relative_to(src_dir)
         if "__pycache__" in rel.parts or f.suffix in {".pyc", ".pyo"}:
+            continue
+        # Enforce forbidden-path & symlink-escape checks BEFORE following/opening any entry!
+        if f.is_symlink() or f.is_file():
+            assert_safe_staging_path(f, allow_root=src_dir, context=f"copy_dir_tree:{dst_dir.name}")
+        if not f.is_file():
             continue
         dst = dst_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -168,25 +187,87 @@ def _copy_dir_tree(src_dir: Path, dst_dir: Path) -> list[str]:
     return rels
 
 
+def _copy_allowlisted_data_root(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    required_relpaths: tuple[str, ...] = DATA_ROOT_REQUIRED_RELPATHS,
+    optional_relpaths: tuple[str, ...] = DATA_ROOT_OPTIONAL_RELPATHS,
+) -> list[str]:
+    """Copy ONLY the explicit runtime allowlist from `--data-root` (NEVER walks or opens unallowlisted paths)."""
+    assert_safe_staging_path(src_dir, context="data_root")
+    allowlist = frozenset((*required_relpaths, *optional_relpaths))
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    rels: list[str] = []
+
+    for rel in required_relpaths:
+        rel_p = Path(rel)
+        if rel_p.is_absolute() or ".." in rel_p.parts:
+            raise ValueError(f"data_root allowlist contains unsafe relative path: {rel!r}")
+        cand = src_dir / rel_p
+        if not (cand.is_symlink() or cand.exists()):
+            raise FileNotFoundError(f"data_root missing required runtime allowlist file: {rel}")
+        assert_safe_staging_path(cand, allow_root=src_dir, allowlist=allowlist, context=f"data_root:{rel}")
+        if not cand.is_file():
+            raise FileNotFoundError(f"data_root required runtime allowlist entry is not a file: {rel}")
+        dst = dst_dir / rel_p
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cand, dst)
+        rels.append(rel_p.as_posix())
+
+    for rel in optional_relpaths:
+        rel_p = Path(rel)
+        if rel_p.is_absolute() or ".." in rel_p.parts:
+            raise ValueError(f"data_root optional allowlist contains unsafe relative path: {rel!r}")
+        cand = src_dir / rel_p
+        if not (cand.is_symlink() or cand.exists()):
+            continue
+        assert_safe_staging_path(cand, allow_root=src_dir, allowlist=allowlist, context=f"data_root:{rel}")
+        if not cand.is_file():
+            continue
+        dst = dst_dir / rel_p
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cand, dst)
+        rels.append(rel_p.as_posix())
+
+    return sorted(rels)
+
+
 def _verify_staged_v14_dependencies(
     *,
     bundle_raw: dict,
     staging: Path,
     relpaths: dict[str, str | None],
+    bundle_sha256: str | None = None,
+    c1_gate_exact_eligible: bool = False,
+    require_v14: bool = False,
 ) -> None:
-    """Fail-closed completeness & manifest check for v14-specworld-clean-issuer releases."""
+    """Fail-closed completeness, identity, FormulaHead, & manifest check for v14-specworld-clean-issuer releases."""
     disp = bundle_raw.get("displacement_policy") or {}
-    is_v14 = bool(disp.get("enabled")) or str(bundle_raw.get("version", "")).startswith("v14")
+    is_v14 = bool(require_v14 or disp.get("enabled") or str(bundle_raw.get("version", "")).startswith("v14"))
     if not is_v14:
         return
+
+    ident = validate_v14_bundle_identity(
+        bundle_raw=bundle_raw,
+        bundle_sha256=bundle_sha256,
+        require_v14=True,
+        context="build_kaggle_release",
+    )
 
     missing: list[str] = []
     for req_k in ("fwd45_relpath", "fwd5_relpath", "fwd6_relpath", "e2e_v2_relpath", "tc_v3_relpath"):
         if not relpaths.get(req_k):
             missing.append(req_k)
-    if bool(disp.get("c1_enabled", False)) and not relpaths.get("c1_relpath"):
+    if ident.c1_enabled and not relpaths.get("c1_relpath"):
         missing.append("c1_relpath")
-    if bool(disp.get("pass2_enabled", False)):
+    pinned_c1 = resolve_pinned_c1_corpus_name(
+        bundle_raw,
+        c1_gate_exact_eligible=bool(c1_gate_exact_eligible or ident.c1_gate_exact_eligible),
+    )
+    if ident.c1_enabled and pinned_c1 is not None and not relpaths.get("c1_corpus_relpath"):
+        missing.append(f"c1_corpus_relpath (pinned corpus {pinned_c1!r})")
+    if ident.pass2_enabled:
         if not relpaths.get("specuni_v29_relpath"):
             missing.append("specuni_v29_relpath")
         gen_keys = ("gc_v2_relpath", "isorefine_v2_relpath", "specgen_v4_relpath", "modular_np_relpath")
@@ -214,6 +295,19 @@ def _verify_staged_v14_dependencies(
         raise ValueError(
             f"Refusing to stage incomplete v14 release bundle (version={bundle_raw.get('version')!r}); "
             f"missing required dependencies: {missing}"
+        )
+
+    if relpaths.get("c1_corpus_relpath"):
+        c1_dir = staging / str(relpaths["c1_corpus_relpath"])
+        for req_sub in C1_CORPUS_REQUIRED_RELPATHS:
+            sp = c1_dir / req_sub
+            if not (sp.is_dir() if req_sub == "spectra_store" else sp.is_file()):
+                raise FileNotFoundError(f"Staged c1_corpus missing required asset: {req_sub}")
+
+    if relpaths.get("fh_index_relpath"):
+        validate_formula_index_dir(
+            staging / str(relpaths["fh_index_relpath"]),
+            context="build_kaggle_release:fh_index_dir",
         )
 
     # Verify donor cache manifests exist and have required files inside staging
@@ -282,7 +376,13 @@ def stage_dataset(
     fwd5_latent_ce: bool = False,
     e2e_max_candidates: int = 64,
     commit_stub: bool = False,
+    require_v14: bool = False,
 ) -> dict:
+    # Enforce fail-closed forbidden-path guard BEFORE opening or reading any top-level input!
+    assert_safe_staging_path(bundle_json, context="bundle_json")
+    assert_safe_staging_path(fwd45_ckpt, context="fwd45_ckpt")
+    if slot_fill_weights is not None:
+        assert_safe_staging_path(slot_fill_weights, context="slot_fill_weights")
     if not bundle_json.is_file():
         raise FileNotFoundError(f"Missing bundle_json: {bundle_json}")
     if not fwd45_ckpt.is_file():
@@ -295,6 +395,23 @@ def stage_dataset(
     bundle_raw = json.loads(bundle_text)
     if "pc_sid" in bundle_text.lower():
         raise ValueError("Refusing to stage model_bundle.json referencing forbidden pc_sid token")
+    disp_raw = bundle_raw.get("displacement_policy") or {}
+    is_v14_target = bool(
+        require_v14
+        or "v14" in str(dataset_slug).lower()
+        or str(bundle_name).lower().startswith("v14")
+        or bool(disp_raw.get("enabled"))
+        or str(bundle_raw.get("version", "")).startswith("v14")
+    )
+    if is_v14_target:
+        validate_v14_bundle_identity(
+            bundle_raw=bundle_raw,
+            require_v14=True,
+            context="build_kaggle_release",
+        )
+    if fh_index_dir is not None:
+        assert_safe_staging_path(fh_index_dir, context="fh_index_dir")
+        validate_formula_index_dir(fh_index_dir, context="build_kaggle_release:fh_index_dir")
 
     staging = out_dir.with_name(f".{out_dir.name}.staging")
     shutil.rmtree(staging, ignore_errors=True)
@@ -381,6 +498,11 @@ def stage_dataset(
         ("per_qid_exclude_keys_relpath", "exclusions/per_qid_exclude_keys.json", per_qid_exclude_keys),
     ):
         if src_opt is not None:
+            try:
+                assert_safe_staging_path(src_opt, context=f"artifact:{rel_dst}")
+            except BaseException:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
             if not src_opt.is_file():
                 shutil.rmtree(staging, ignore_errors=True)
                 raise FileNotFoundError(f"Missing optional artifact for {rel_dst}: {src_opt}")
@@ -397,13 +519,16 @@ def stage_dataset(
         ("specgen_donor_store_relpath", "specgen_donor_store", specgen_donor_store),
         ("modular_np_bank_relpath", "modular_np_bank", modular_np_bank),
         ("specembed_v3_cache_relpath", "specembed_v3_cache", specembed_v3_cache),
-        ("data_root_relpath", "modular_data_root", data_root),
     ):
         if src_dir_opt is not None:
-            if not src_dir_opt.is_dir():
+            try:
+                assert_safe_staging_path(src_dir_opt, context=f"dir:{rel_dst}")
+                if not src_dir_opt.is_dir():
+                    raise FileNotFoundError(f"Missing optional store/index directory for {rel_dst}: {src_dir_opt}")
+                copied_sub = _copy_dir_tree(src_dir_opt, staging / rel_dst)
+            except BaseException:
                 shutil.rmtree(staging, ignore_errors=True)
-                raise FileNotFoundError(f"Missing optional store/index directory for {rel_dst}: {src_dir_opt}")
-            copied_sub = _copy_dir_tree(src_dir_opt, staging / rel_dst)
+                raise
             if not copied_sub:
                 shutil.rmtree(staging, ignore_errors=True)
                 raise ValueError(f"Staged directory {rel_dst} from {src_dir_opt} is empty")
@@ -412,8 +537,35 @@ def stage_dataset(
                 extra_artifacts[sub_rel] = _sha256_file(staging / sub_rel)
             ckpt_relpaths[hdr_key] = rel_dst
 
+    # `--data-root` uses an EXPLICIT runtime file allowlist (NEVER recursive copy/hash!)
+    if data_root is not None:
+        rel_dst = "modular_data_root"
+        try:
+            assert_safe_staging_path(data_root, context="data_root")
+            if not data_root.is_dir():
+                raise FileNotFoundError(f"Missing data_root directory for {rel_dst}: {data_root}")
+            copied_sub = _copy_allowlisted_data_root(data_root, staging / rel_dst)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        if not copied_sub:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise ValueError(f"Staged allowlisted directory {rel_dst} from {data_root} is empty")
+        for sub in copied_sub:
+            sub_rel = f"{rel_dst}/{sub}"
+            extra_artifacts[sub_rel] = _sha256_file(staging / sub_rel)
+        ckpt_relpaths["data_root_relpath"] = rel_dst
+
+    bundle_digest = _sha256_file(staging / "model_bundle.json")
     try:
-        _verify_staged_v14_dependencies(bundle_raw=bundle_raw, staging=staging, relpaths=ckpt_relpaths)
+        _verify_staged_v14_dependencies(
+            bundle_raw=bundle_raw,
+            staging=staging,
+            relpaths=ckpt_relpaths,
+            bundle_sha256=str(bundle_digest["sha256"]),
+            c1_gate_exact_eligible=bool(c1_gate_exact_eligible),
+            require_v14=is_v14_target,
+        )
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -429,7 +581,6 @@ def stage_dataset(
     )
 
     # 4. Write casmi-v8-release.json header
-    bundle_digest = _sha256_file(staging / "model_bundle.json")
     header = {
         "format": "casmi-v8-release-delta-v1",
         "bundle_name": bundle_name,
@@ -459,6 +610,14 @@ def stage_dataset(
             "scripts/v8_release/run_v8_stage.py": _sha256_file(scripts_dst / "run_v8_stage.py"),
         },
     }
+    if is_v14_target:
+        validate_v14_bundle_identity(
+            bundle_raw=bundle_raw,
+            v8_header=header,
+            bundle_sha256=str(bundle_digest["sha256"]),
+            require_v14=True,
+            context="build_kaggle_release:header",
+        )
     (staging / "casmi-v8-release.json").write_text(json.dumps(header, indent=2, sort_keys=True) + "\n")
 
     # 5. Write casmi-release.json (exact SHA-256 + byte count for EVERY file except metadata/manifest)
@@ -549,45 +708,47 @@ def main() -> None:
     ap.add_argument("--fwd5-latent-ce", action="store_true")
     ap.add_argument("--e2e-max-candidates", type=int, default=64)
     ap.add_argument("--commit-stub", action="store_true")
+    ap.add_argument("--require-v14", action="store_true", help="Fail closed unless staging a complete v14 release bundle")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--slug", type=str, default=DATASET_SLUG)
     args = ap.parse_args()
     stage_dataset(
         repo_root=args.repo.resolve(),
-        bundle_json=args.bundle_json.resolve(),
+        bundle_json=args.bundle_json,
         bundle_name=args.bundle_name,
-        slot_fill_weights=args.slot_fill_weights.resolve() if args.slot_fill_weights is not None else None,
-        fwd45_ckpt=args.fwd45_ckpt.resolve(),
-        fwd5_ckpt=args.fwd5_ckpt.resolve() if args.fwd5_ckpt is not None else None,
-        fwd6_ckpt=args.fwd6_ckpt.resolve() if args.fwd6_ckpt is not None else None,
-        e2e_v2_ckpt=args.e2e_v2_ckpt.resolve() if args.e2e_v2_ckpt is not None else None,
-        tc_v3_ckpt=args.tc_v3_ckpt.resolve() if args.tc_v3_ckpt is not None else None,
-        c1_ckpt=args.c1_ckpt.resolve() if args.c1_ckpt is not None else None,
-        c1_corpus_dir=args.c1_corpus_dir.resolve() if args.c1_corpus_dir is not None else None,
+        slot_fill_weights=args.slot_fill_weights,
+        fwd45_ckpt=args.fwd45_ckpt,
+        fwd5_ckpt=args.fwd5_ckpt,
+        fwd6_ckpt=args.fwd6_ckpt,
+        e2e_v2_ckpt=args.e2e_v2_ckpt,
+        tc_v3_ckpt=args.tc_v3_ckpt,
+        c1_ckpt=args.c1_ckpt,
+        c1_corpus_dir=args.c1_corpus_dir,
         c1_gate_exact_eligible=bool(args.c1_gate_exact_eligible),
-        gc_v2_ckpt=args.gc_v2_ckpt.resolve() if args.gc_v2_ckpt is not None else None,
-        specuni_v29_ckpt=args.specuni_v29_ckpt.resolve() if args.specuni_v29_ckpt is not None else None,
-        distill_se3_cache=args.distill_se3_cache.resolve() if args.distill_se3_cache is not None else None,
-        fh_writer_ckpt=args.fh_writer_ckpt.resolve() if args.fh_writer_ckpt is not None else None,
-        fh_index_dir=args.fh_index_dir.resolve() if args.fh_index_dir is not None else None,
-        isorefine_v2_ckpt=args.isorefine_v2_ckpt.resolve() if args.isorefine_v2_ckpt is not None else None,
-        specgen_v4_ckpt=args.specgen_v4_ckpt.resolve() if args.specgen_v4_ckpt is not None else None,
-        specgen_donor_store=args.specgen_donor_store.resolve() if args.specgen_donor_store is not None else None,
-        modular_np_ckpt=args.modular_np_ckpt.resolve() if args.modular_np_ckpt is not None else None,
-        modular_np_bank=args.modular_np_bank.resolve() if args.modular_np_bank is not None else None,
-        specembed_v2_ckpt=args.specembed_v2_ckpt.resolve() if args.specembed_v2_ckpt is not None else None,
-        specembed_v3_ckpt=args.specembed_v3_ckpt.resolve() if args.specembed_v3_ckpt is not None else None,
-        specembed_v3_cache=args.specembed_v3_cache.resolve() if args.specembed_v3_cache is not None else None,
-        specuni_trunk_ckpt=args.specuni_trunk_ckpt.resolve() if args.specuni_trunk_ckpt is not None else None,
-        lib_open_structures=args.lib_open_structures.resolve() if args.lib_open_structures is not None else None,
-        db_structures=args.db_structures.resolve() if args.db_structures is not None else None,
-        data_root=args.data_root.resolve() if args.data_root is not None else None,
-        exclude_keys_global=args.exclude_keys_global.resolve() if args.exclude_keys_global is not None else None,
-        per_qid_exclude_keys=args.per_qid_exclude_keys.resolve() if args.per_qid_exclude_keys is not None else None,
+        gc_v2_ckpt=args.gc_v2_ckpt,
+        specuni_v29_ckpt=args.specuni_v29_ckpt,
+        distill_se3_cache=args.distill_se3_cache,
+        fh_writer_ckpt=args.fh_writer_ckpt,
+        fh_index_dir=args.fh_index_dir,
+        isorefine_v2_ckpt=args.isorefine_v2_ckpt,
+        specgen_v4_ckpt=args.specgen_v4_ckpt,
+        specgen_donor_store=args.specgen_donor_store,
+        modular_np_ckpt=args.modular_np_ckpt,
+        modular_np_bank=args.modular_np_bank,
+        specembed_v2_ckpt=args.specembed_v2_ckpt,
+        specembed_v3_ckpt=args.specembed_v3_ckpt,
+        specembed_v3_cache=args.specembed_v3_cache,
+        specuni_trunk_ckpt=args.specuni_trunk_ckpt,
+        lib_open_structures=args.lib_open_structures,
+        db_structures=args.db_structures,
+        data_root=args.data_root,
+        exclude_keys_global=args.exclude_keys_global,
+        per_qid_exclude_keys=args.per_qid_exclude_keys,
         no_fwd40=bool(args.no_fwd40),
         fwd5_latent_ce=bool(args.fwd5_latent_ce),
         e2e_max_candidates=int(args.e2e_max_candidates),
         commit_stub=bool(args.commit_stub),
+        require_v14=bool(args.require_v14),
         out_dir=args.out.resolve(),
         dataset_slug=args.slug,
     )

@@ -26,6 +26,7 @@ Eliminates the three fundamental ceilings of `C1PeakFormer v3`:
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -2322,6 +2323,8 @@ def score_candidate_pairs_bag_graph(
     bag_batch_size: int = 512,
     query_batch_size: int = 512,
     use_fp16: bool = True,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> pl.DataFrame:
     """Drop-in T4-safe FP16 scorer for `C1BagGraphMatcher` emitting the exact `C1PeakFormer` schema."""
     schema = {
@@ -2340,6 +2343,36 @@ def score_candidate_pairs_bag_graph(
         "c1_n_pairs": pl.UInt32,
         "c1_has_graph": pl.Boolean,
     }
+    if pairs.is_empty():
+        return pl.DataFrame(schema=schema)
+
+    if exclude_keys:
+        g_excl = sorted({str(k).strip()[:14] for k in exclude_keys if k and str(k).strip()})
+        if g_excl:
+            pairs = pairs.filter(
+                ~pl.col("key").cast(pl.String).str.slice(0, 14).is_in(pl.Series(g_excl, dtype=pl.String).implode())
+            )
+    if per_qid_exclude_keys and not pairs.is_empty():
+        pq_rows = [
+            (int(q), str(k).strip()[:14])
+            for q, ks in per_qid_exclude_keys.items()
+            for k in ks
+            if k and str(k).strip()
+        ]
+        if pq_rows:
+            pq_df = pl.DataFrame(
+                pq_rows,
+                schema={"__pq_bag": pl.Int64, "__pq_key": pl.String},
+                orient="row",
+            ).unique()
+            pairs = (
+                pairs.with_columns(
+                    pl.col("bag_id").cast(pl.Int64).alias("__pq_bag"),
+                    pl.col("key").cast(pl.String).str.slice(0, 14).alias("__pq_key"),
+                )
+                .join(pq_df, on=["__pq_bag", "__pq_key"], how="anti")
+                .drop("__pq_bag", "__pq_key")
+            )
     if pairs.is_empty():
         return pl.DataFrame(schema=schema)
 

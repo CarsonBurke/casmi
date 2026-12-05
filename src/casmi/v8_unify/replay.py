@@ -92,6 +92,7 @@ def issue_top25_from_scores(
     k: int = 25,
     head_limit: int = 60,
     workers: int = 1,
+    active_qids: Sequence[int] | None = None,
 ) -> tuple[pl.DataFrame, dict[str, str]]:
     """Exact literal top-k distinct metric_key issuance from per-row final scores.
 
@@ -99,46 +100,62 @@ def issue_top25_from_scores(
     with first-seen distinct ``metric_key`` deduplication up to ``k`` items.
     Sanitizes IEEE ``NaN`` to ``null`` before descending sort (Polars sorts ``NaN``
     above ``+inf`` otherwise) and escalates ``head_limit`` if duplicate keys leave < k items.
+
+    When ``active_qids`` is supplied, EVERY active query ID is emitted explicitly (with an
+    empty ``[]`` SMILES list when a processed query had 0 valid nominees), cleanly
+    distinguishing processed-empty queries from dropped/unprocessed queries.
     """
     if len(scores) != slots.height:
         raise ValueError(f"scores length {len(scores)} != slots height {slots.height}")
     arr = np.asarray(scores, dtype=np.float64)
-    scored = slots.select("qid", "ik14", "smiles").with_columns(
-        pl.Series("__score", arr).fill_nan(None)
-    )
-    sorted_all = scored.sort(["qid", "__score", "ik14"], descending=[False, True, False], nulls_last=True)
+    km_out: dict[str, str] = {} if key_map is None else key_map
+    picked_map: dict[int, list[str]] = {}
+    if slots.height > 0:
+        scored = slots.select("qid", "ik14", "smiles").with_columns(
+            pl.Series("__score", arr).fill_nan(None)
+        )
+        sorted_all = scored.sort(["qid", "__score", "ik14"], descending=[False, True, False], nulls_last=True)
 
-    def _pick_from_head(sub: pl.DataFrame, km: dict[str, str]) -> tuple[dict[int, list[str]], dict[str, str]]:
-        km = resolve_metric_keys(sub["smiles"].to_list(), km, workers=workers)
-        picked_map: dict[int, list[str]] = {}
-        for (qid,), grp in sub.group_by("qid", maintain_order=True):
-            seen: set[str] = set()
-            picked: list[str] = []
-            for sm in grp["smiles"].to_list():
-                if not sm:
-                    continue
-                mk = km.get(sm, "")
-                if not mk or mk in seen:
-                    continue
-                seen.add(mk)
-                picked.append(sm)
-                if len(picked) == k:
-                    break
-            picked_map[int(qid)] = picked
-        return picked_map, km
+        def _pick_from_head(sub: pl.DataFrame, km: dict[str, str]) -> tuple[dict[int, list[str]], dict[str, str]]:
+            km = resolve_metric_keys(sub["smiles"].to_list(), km, workers=workers)
+            local_map: dict[int, list[str]] = {}
+            for (qid,), grp in sub.group_by("qid", maintain_order=True):
+                seen: set[str] = set()
+                picked: list[str] = []
+                for sm in grp["smiles"].to_list():
+                    if not sm:
+                        continue
+                    mk = km.get(sm, "")
+                    if not mk or mk in seen:
+                        continue
+                    seen.add(mk)
+                    picked.append(sm)
+                    if len(picked) == k:
+                        break
+                local_map[int(qid)] = picked
+            return local_map, km
 
-    head = sorted_all.group_by("qid", maintain_order=True).head(head_limit)
-    picked_map, key_map = _pick_from_head(head, key_map or {})
-    # Escalate any query that got < k distinct keys while having > head_limit rows
-    q_counts = dict(sorted_all.group_by("qid").len().iter_rows())
-    short_qids = [q for q, lst in picked_map.items() if len(lst) < k and q_counts.get(q, 0) > head_limit]
-    if short_qids:
-        more = sorted_all.filter(pl.col("qid").is_in(short_qids))
-        extra_map, key_map = _pick_from_head(more, key_map)
-        picked_map.update(extra_map)
+        head = sorted_all.group_by("qid", maintain_order=True).head(head_limit)
+        picked_map, km_out = _pick_from_head(head, km_out)
+        # Escalate any query that got < k distinct keys while having > head_limit rows
+        q_counts = dict(sorted_all.group_by("qid").len().iter_rows())
+        short_qids = [q for q, lst in picked_map.items() if len(lst) < k and q_counts.get(q, 0) > head_limit]
+        if short_qids:
+            more = sorted_all.filter(pl.col("qid").is_in(short_qids))
+            extra_map, km_out = _pick_from_head(more, km_out)
+            picked_map.update(extra_map)
+    if active_qids is not None:
+        for aq in active_qids:
+            picked_map.setdefault(int(aq), [])
     qids_out = sorted(picked_map.keys())
     lists_out = [picked_map[q] for q in qids_out]
-    return pl.DataFrame({"qid": qids_out, "smiles": lists_out}), key_map
+    return (
+        pl.DataFrame(
+            {"qid": qids_out, "smiles": lists_out},
+            schema={"qid": pl.Int64, "smiles": pl.List(pl.String)},
+        ),
+        km_out,
+    )
 
 
 def eval_issued_rr(

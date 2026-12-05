@@ -64,6 +64,7 @@ from casmi.v8_unify.pass2_clean import (  # noqa: E402
     merge_ce_posteriors,
     save_ce_posteriors,
 )
+from casmi.v8_unify.release_contract import resolve_pinned_c1_corpus_name  # noqa: E402
 from casmi.v8_unify.replay import (  # noqa: E402
     KEYS,
     EnginePlugin,
@@ -282,6 +283,34 @@ def prepare_v7fix_slots(
     return slots
 
 
+def _resolve_effective_c1_corpus_dir(
+    *,
+    c1_ckpt: Path | None,
+    c1_corpus_dir: Path | None,
+    reference_root: Path | None,
+    pinned_corpus_name: str | None,
+) -> Path | None:
+    """Resolve C1 corpus directory fail-closed when C1 gating pins a dedicated corpus (e.g. `library_open_v2`).
+
+    NEVER silently substitutes the Stage-A `reference_root` when a pinned C1 corpus is configured!
+    """
+    if c1_ckpt is None:
+        return c1_corpus_dir
+    if pinned_corpus_name is not None:
+        if c1_corpus_dir is None:
+            raise ValueError(
+                f"C1 gating configured for pinned corpus {pinned_corpus_name!r} requires explicit --c1-corpus-dir; "
+                "refusing to silently substitute Stage-A reference_root"
+            )
+        p = check_unsealed(c1_corpus_dir)
+        if not (p / "spectra_store").is_dir() or not (p / "structures.parquet").is_file():
+            raise FileNotFoundError(
+                f"Pinned C1 corpus {pinned_corpus_name!r} missing spectra_store or structures.parquet in {p}"
+            )
+        return p
+    return c1_corpus_dir or reference_root
+
+
 def load_plugin_specs(spec_path: Path | None) -> list[EnginePlugin]:
     if spec_path is None:
         return []
@@ -346,8 +375,18 @@ def _run_live_engines(
     c1_gate_exact_eligible: bool = False,
     c1_gate_prob_thresh: float = 0.80,
     c1_min_peaks: int = 2,
+    c1_pinned_corpus: str | None = None,
+    exclude_keys_global: set[str] | frozenset[str] | None = None,
+    per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[list[EnginePlugin], dict]:
     """Run all requested live FP16/BF16 engines on the exact top-K union slate and return EnginePlugins + telemetry."""
+    eff_c1_pinned = c1_pinned_corpus or ("library_open_v2" if c1_gate_exact_eligible else None)
+    resolved_c1_root = _resolve_effective_c1_corpus_dir(
+        c1_ckpt=c1_ckpt,
+        c1_corpus_dir=c1_corpus_dir,
+        reference_root=reference_root,
+        pinned_corpus_name=eff_c1_pinned,
+    )
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
 
@@ -654,7 +693,7 @@ def _run_live_engines(
             # blocks unconfirmed same-formula library decoys (e.g. `enveda-180` proxy-lib flood) before
             # E2E / E2E-v2 / TreeCross read LibrarySidecar! Uses zero-RDKit `mat_dir/packed` directly.
             c1_confirmed_keys: set[tuple[int, str]] | None = None
-            c1_root = c1_corpus_dir or reference_root
+            c1_root = resolved_c1_root
             if c1_ckpt is not None and c1_root is not None:
                 pc1 = out_scores_dir / "c1_matcher_scores.parquet"
                 if resume_live and pc1.is_file():
@@ -697,6 +736,8 @@ def _run_live_engines(
                         weight=0.0,
                         min_peaks=c1_min_peaks,
                         use_fp16=force_fp16,
+                        exclude_keys=exclude_keys_global,
+                        per_qid_exclude_keys=per_qid_exclude_keys,
                         packed_dir=mat_dir / "packed",
                         mat_slate=c1_mat_in,
                         allow_zero_weight=True,
@@ -760,6 +801,8 @@ def _run_live_engines(
                     donor_width=25,
                     c1_confirmed_keys=c1_confirmed_keys,
                     require_c1_gate=bool(c1_gate_exact_eligible),
+                    exclude_keys=exclude_keys_global,
+                    per_qid_exclude_keys=per_qid_exclude_keys,
                 )
                 v3_sha, topo_sha = upgrade_live_library_to_v3(
                     opts["library_sidecar"], opts["library_inputs"], workers
@@ -1305,6 +1348,20 @@ def run_v8_on_v7fix(
             if (policy is not None and policy.enabled and policy.c1_enabled)
             else c1_min_peaks
         )
+        eff_c1_pinned_corpus = resolve_pinned_c1_corpus_name(
+            bundle.to_dict(),
+            c1_gate_exact_eligible=eff_c1_gate,
+        )
+        # Fail fast if C1 gating requires a pinned corpus and `--c1-corpus-dir` is omitted/missing!
+        if c1_ckpt is not None and not c1_scores_paths and not (out_dir / "live_scores/c1_matcher_scores.parquet").is_file():
+            resolved_c1_root_top = _resolve_effective_c1_corpus_dir(
+                c1_ckpt=c1_ckpt,
+                c1_corpus_dir=c1_corpus_dir,
+                reference_root=reference_root,
+                pinned_corpus_name=eff_c1_pinned_corpus,
+            )
+        else:
+            resolved_c1_root_top = c1_corpus_dir or reference_root
         if live_engines:
             if package_v7 is None or iso_pack is None or query_store_dir is None:
                 raise ValueError("--live-engines requires --package-v7, --iso-pack, and --query-store")
@@ -1350,6 +1407,9 @@ def run_v8_on_v7fix(
                 c1_gate_exact_eligible=eff_c1_gate,
                 c1_gate_prob_thresh=eff_c1_gate_prob,
                 c1_min_peaks=eff_c1_min_peaks,
+                c1_pinned_corpus=eff_c1_pinned_corpus,
+                exclude_keys_global=exclude_keys_global,
+                per_qid_exclude_keys=per_qid_exclude_keys,
             )
             all_plugins.extend(live_plugins)
         if extra_plugins:
@@ -1366,7 +1426,7 @@ def run_v8_on_v7fix(
         base_scores, diag = score_bundle(slots, bundle, sf_weights, arm=arm)
         c1_telemetry: dict = {}
         c1_df_for_policy: pl.DataFrame | None = None
-        c1_root = c1_corpus_dir or reference_root
+        c1_root = resolved_c1_root_top
 
         # Reuse pre-computed C1 scores from live_engines or 2xT4 shards when available
         use_policy_c1 = bool(policy is not None and policy.enabled and policy.c1_enabled)
@@ -1445,6 +1505,8 @@ def run_v8_on_v7fix(
                 weight=0.0 if use_policy_c1 else c1_weight,
                 min_peaks=c1_min_peaks,
                 use_fp16=force_fp16,
+                exclude_keys=exclude_keys_global,
+                per_qid_exclude_keys=per_qid_exclude_keys,
                 allow_zero_weight=use_policy_c1,
             )
             if not c1_df_for_policy.is_empty():
@@ -1734,14 +1796,25 @@ def run_v8_on_v7fix(
                 u_member_scores=u_mem_sc,
                 key_map=km_serve,
                 workers=workers,
+                active_qids=active_qids,
             )
             print(f"  [DISPLACEMENT POLICY] {displacement_audit}", flush=True)
 
         n_nonfinite = int((~np.isfinite(final_scores)).sum())
         if n_nonfinite > 0:
             raise RuntimeError(f"score_bundle produced {n_nonfinite} nonfinite (NaN/inf) scores")
-        issued, _ = issue_top25_from_scores(slots_out, final_scores, km_serve, workers=workers)
+        issued, _ = issue_top25_from_scores(
+            slots_out, final_scores, km_serve, workers=workers, active_qids=active_qids
+        )
         decision_s = round(time.monotonic() - t_dec, 2)
+
+        processed_qids = sorted(int(q) for q in issued["qid"].to_list())
+        nonempty_qids = sorted(
+            int(q) for q, sm_l in issued.select("qid", "smiles").iter_rows() if sm_l and len(sm_l) > 0
+        )
+        processed_empty_qids = sorted(
+            int(q) for q, sm_l in issued.select("qid", "smiles").iter_rows() if not sm_l or len(sm_l) == 0
+        )
 
         answers = slots_out.select("qid", "ik14", "smiles").with_columns(
             pl.Series("score", np.asarray(final_scores, dtype=np.float64))
@@ -1767,6 +1840,12 @@ def run_v8_on_v7fix(
         "bundle_sha256": bundle_sha256,
         "arm": arm,
         "active_queries": len(active_qids),
+        "active_qids": active_qids,
+        "processed_queries": len(processed_qids),
+        "processed_qids": processed_qids,
+        "nonempty_issued_queries": len(nonempty_qids),
+        "processed_empty_queries": len(processed_empty_qids),
+        "processed_empty_qids": processed_empty_qids,
         "queries": issued.height,
         "slot_rows": slots.height,
         "attached_plugins": attached,
@@ -2016,6 +2095,8 @@ def main() -> None:
                 ("--hybrid-hits", args.hybrid_hits),
                 ("--hybrid-queries", args.hybrid_queries),
                 ("--queries", args.queries),
+                ("--exclude-keys-global", args.exclude_keys_global),
+                ("--per-qid-exclude-keys", args.per_qid_exclude_keys),
             ):
                 if val is not None:
                     cmd.extend([flag, str(val)])
@@ -2159,6 +2240,10 @@ def main() -> None:
             args.c1_gate_exact_eligible
             or (pol_sh is not None and pol_sh.enabled and pol_sh.c1_enabled and pol_sh.c1_gate_exact_eligible)
         )
+        eff_c1_pinned_sh = resolve_pinned_c1_corpus_name(
+            bundle_sh.to_dict(),
+            c1_gate_exact_eligible=eff_c1_gate_sh,
+        )
         slots = prepare_v7fix_slots(args.slots, args.ranked, flags_path=args.flags, qids_filter=qids_filter)
         _, live_tel = _run_live_engines(
             slots=slots,
@@ -2201,6 +2286,9 @@ def main() -> None:
             c1_gate_exact_eligible=eff_c1_gate_sh,
             c1_gate_prob_thresh=args.c1_prob_thresh,
             c1_min_peaks=args.c1_min_peaks,
+            c1_pinned_corpus=eff_c1_pinned_sh,
+            exclude_keys_global=excl_global,
+            per_qid_exclude_keys=excl_per_qid,
         )
         receipt.write(args.out / "live_telemetry.json", live_tel)
         return

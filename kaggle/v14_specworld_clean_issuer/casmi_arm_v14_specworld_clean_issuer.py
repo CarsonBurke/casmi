@@ -30,6 +30,7 @@ import contextlib
 import csv
 import glob
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -309,6 +310,92 @@ def _is_hex64(value: object) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value.lower())
 
 
+def _load_release_contract(v8_root: Path | None = None):
+    """Load the single shared `casmi.v8_unify.release_contract` module (works both pre-install on Kaggle and in repo)."""
+    candidates: list[Path] = []
+    if v8_root is not None:
+        candidates.append(v8_root / "src/casmi/v8_unify/release_contract.py")
+    repo_cand = Path(__file__).resolve().parents[2] / "src/casmi/v8_unify/release_contract.py"
+    if repo_cand not in candidates:
+        candidates.append(repo_cand)
+    for cand in candidates:
+        if cand.is_file():
+            mod_name = "_casmi_v14_release_contract"
+            spec = importlib.util.spec_from_file_location(mod_name, cand)
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[mod_name] = mod
+                prev_dwb = sys.dont_write_bytecode
+                sys.dont_write_bytecode = True
+                try:
+                    spec.loader.exec_module(mod)
+                finally:
+                    sys.dont_write_bytecode = prev_dwb
+                return mod
+    import casmi.v8_unify.release_contract as mod
+
+    return mod
+
+
+def validate_v14_release_bundle(
+    v8_root: Path,
+    v8_header: dict,
+    *,
+    v7_root: Path | None = None,
+    context: str = "v14",
+):
+    """Single shared v14 bundle identity + FormulaHead index check used by commit-stub preflight AND rerun entry."""
+    contract = _load_release_contract(v8_root)
+    bundle_rel = str(v8_header.get("bundle_relpath") or "model_bundle.json")
+    bundle_p = v8_root / bundle_rel
+    if not bundle_p.is_file():
+        raise FileNotFoundError(f"{context}: missing model bundle {bundle_p}")
+    bundle_bytes = bundle_p.read_bytes()
+    bundle_text = bundle_bytes.decode("utf-8")
+    if "pc_sid" in bundle_text.lower():
+        raise ValueError(f"{context}: model_bundle.json references forbidden pc_sid token")
+    bundle_raw = json.loads(bundle_text)
+    bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
+
+    ident = contract.validate_v14_bundle_identity(
+        bundle_raw=bundle_raw,
+        v8_header=v8_header,
+        bundle_sha256=bundle_sha,
+        require_v14=True,
+        context=context,
+    )
+
+    # Validate FormulaHead index directory using the exact same pair check as `formula_recall.load_formula_index`!
+    any_p2_gen = any(bool(v8_header.get(k)) for k in V14_PASS2_GENERATOR_KEYS)
+    fh_rel = v8_header.get("fh_index_relpath")
+    if fh_rel:
+        contract.validate_formula_index_dir(v8_root / str(fh_rel), context=f"{context}:fh_index_relpath")
+    elif any_p2_gen and v7_root is not None:
+        contract.validate_formula_index_dir(
+            v7_root / V7_FH_INDEX_DIR_RELPATH,
+            context=f"{context}:package-v7/{V7_FH_INDEX_DIR_RELPATH}",
+        )
+
+    # Validate pinned C1 corpus directory when C1 gating pins a dedicated corpus (e.g. library_open_v2)
+    pinned_c1 = contract.resolve_pinned_c1_corpus_name(
+        bundle_raw,
+        c1_gate_exact_eligible=bool(v8_header.get("c1_gate_exact_eligible", False) or ident.c1_gate_exact_eligible),
+    )
+    if ident.c1_enabled and pinned_c1 is not None:
+        c1_corp_rel = v8_header.get("c1_corpus_relpath")
+        if not c1_corp_rel:
+            raise ValueError(
+                f"{context}: v14 C1 gating requires explicit c1_corpus_relpath for pinned corpus {pinned_c1!r}"
+            )
+        c1_dir = v8_root / str(c1_corp_rel)
+        if not (c1_dir / "spectra_store").is_dir() or not (c1_dir / "structures.parquet").is_file():
+            raise FileNotFoundError(
+                f"{context}: c1_corpus_relpath={c1_corp_rel!r} missing spectra_store or structures.parquet under {c1_dir}"
+            )
+
+    return ident, bundle_raw
+
+
 def _parse_rerun_flag() -> bool:
     """Strictly parse `KAGGLE_IS_COMPETITION_RERUN`: `'1'`/`'true'`/`'yes'` (case-insensitive) -> True,
     unset/empty -> False, ambiguous (`'0'`, `'false'`, `'no'`, etc.) -> raise."""
@@ -524,6 +611,7 @@ def _verify_v8_artifact_entries(
         else:
             checked_ckpts[str(rel)] = p.stat().st_size
 
+    contract = _load_release_contract(v8_root)
     for entry in manifest["v8_entries"]:  # type: ignore[union-attr]
         role = str(entry["role"])
         rel = str(entry["relpath"])
@@ -534,6 +622,21 @@ def _verify_v8_artifact_entries(
             if not p.is_dir():
                 missing_items.append(f"{role}={rel} (missing dir)")
                 continue
+            if role == "fh_index_relpath":
+                try:
+                    contract.validate_formula_index_dir(p, context=f"{context}:fh_index_relpath")
+                except FileNotFoundError as exc:
+                    missing_items.append(str(exc))
+            elif role == "c1_corpus_relpath":
+                if not (p / "spectra_store").is_dir():
+                    missing_items.append(f"{role}/spectra_store (missing required C1 corpus dir)")
+                if not (p / "structures.parquet").is_file() or (p / "structures.parquet").stat().st_size <= 0:
+                    missing_items.append(f"{role}/structures.parquet (missing required C1 corpus file)")
+            elif role == "data_root_relpath":
+                for sub in contract.DATA_ROOT_REQUIRED_RELPATHS:
+                    sp = p / sub
+                    if not sp.is_file() or sp.stat().st_size <= 0:
+                        missing_items.append(f"{role}/{sub} (missing required allowlisted runtime file)")
             for sub in req_sub:
                 sp = p / sub
                 if not sp.is_file() or sp.stat().st_size <= 0:
@@ -1030,20 +1133,18 @@ def run_commit_stub_preflight(
     bundles_checked["package-v7"] = True
     bundles_checked["isomers"] = bool(isomers_marker is not None and isomers_marker.is_file())
 
-    # 2. Validate casmi-v8-release.json header, model_bundle.json, slot_fill.json, and ALL required v14 artifacts
+    # 2. Validate casmi-v8-release.json header, shared v14 bundle identity, FormulaHead index, slot_fill.json, and ALL v14 artifacts
     if v8_header.get("zero_nist") is not True:
         raise ValueError(f"commit_stub preflight: {V8_RELEASE} zero_nist={v8_header.get('zero_nist')!r} != True")
     if v8_header.get("zero_pc_sids") is not True:
         raise ValueError(f"commit_stub preflight: {V8_RELEASE} zero_pc_sids={v8_header.get('zero_pc_sids')!r} != True")
 
-    bundle_rel = str(v8_header.get("bundle_relpath") or "model_bundle.json")
-    bundle_p = raw_v8 / bundle_rel
-    if not bundle_p.is_file():
-        raise FileNotFoundError(f"commit_stub preflight: missing model bundle {bundle_p}")
-    bundle_text = bundle_p.read_text(encoding="utf-8")
-    if "pc_sid" in bundle_text.lower():
-        raise ValueError("commit_stub preflight: model_bundle.json references forbidden pc_sid token")
-    bundle_raw = json.loads(bundle_text)
+    _v14_ident, bundle_raw = validate_v14_release_bundle(
+        raw_v8,
+        v8_header,
+        v7_root=v7_root,
+        context="commit_stub preflight",
+    )
     eng_cols = list((bundle_raw.get("pure_physics") or {}).get("engine_cols") or [])
     is_v13_bundle = "fwd_v13_family" in eng_cols or "e2e_v2_score" in eng_cols or "tc_v3_norag" in eng_cols
 
@@ -1562,9 +1663,13 @@ def localize_v8_assets(
     v8_local = TREE / "input/v8-release"
     shutil.rmtree(v8_local, ignore_errors=True)
     shutil.copytree(v8_root, v8_local)
-    # Re-verify every required v8/v14 artifact entry exists after localization
-    bundle_rel = str(hdr.get("bundle_relpath") or "model_bundle.json")
-    bundle_raw = json.loads((v8_local / bundle_rel).read_text(encoding="utf-8"))
+    # Re-verify shared v14 bundle identity + FormulaHead index + every required artifact after localization
+    _loc_ident, bundle_raw = validate_v14_release_bundle(
+        v8_local,
+        hdr,
+        v7_root=pkg_local,
+        context="localize_v8_assets",
+    )
     eng_cols = list((bundle_raw.get("pure_physics") or {}).get("engine_cols") or [])
     is_v13_bundle = "fwd_v13_family" in eng_cols or "e2e_v2_score" in eng_cols or "tc_v3_norag" in eng_cols
     _verify_v8_artifact_entries(
@@ -1617,6 +1722,24 @@ def atomic_publish(candidate: Path, out: Path, expected_sha256: str, expected_by
         raise
 
 
+def _parse_unique_qid_list(raw: object, *, label: str) -> list[int] | None:
+    """Strictly parse an optional JSON list of unique integer query IDs."""
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise RuntimeError(f"FAIL-CLOSED Stage-B: {label} must be a list of integer query IDs, got {type(raw).__name__}")
+    out: list[int] = []
+    seen: set[int] = set()
+    for item in raw:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise RuntimeError(f"FAIL-CLOSED Stage-B: {label} contains non-integer query ID {item!r}")
+        if item in seen:
+            raise RuntimeError(f"FAIL-CLOSED Stage-B: {label} contains duplicate query ID {item}")
+        seen.add(item)
+        out.append(item)
+    return sorted(out)
+
+
 def validate_and_publish_stage_b(
     *,
     v8_work: Path,
@@ -1636,8 +1759,10 @@ def validate_and_publish_stage_b(
       3. Explicit `displacement_audit` with `policy_enabled=True` + full required audit sections
          AND explicit `pass2_v14` telemetry (when `expect_pass2=True`);
       4. `receipt.nan_scores == 0` and `submission.duplicate_metric_keys == 0`;
-      5. Full active-query coverage: `receipt.queries >= active_queries > 0`, `displacement_audit.n_queries >= active_queries`,
-         exact row count when `expected_rows` is supplied, and explicit `const_cco_rows` accounting;
+      5. Exact active-query ID accounting cleanly distinguishing processed-empty queries (queries
+         that ran through Stage-B with 0 valid nominees and received the bounded fallback) from
+         dropped/unprocessed queries (which ALWAYS fail closed!), plus exact row count and
+         bounded `const_cco_rows` accounting;
       6. `out/submission.csv` exists and matches exact SHA-256 & byte size in `v8_stage_receipt.json`.
     Raises on ANY defect without publishing `out`.
     """
@@ -1683,7 +1808,7 @@ def validate_and_publish_stage_b(
             f"FAIL-CLOSED Stage-B: submission rows={sub_rows} != expected sample rows={expected_rows}"
         )
 
-    # 3. Full active-query coverage
+    # 3. Full active-query coverage distinguishing processed-empty queries from dropped/unprocessed queries!
     issued_q = int(rec_inner.get("queries", -1))
     slot_q = stage_rec.get("slot_fill_queries")
     active_q_raw = stage_rec.get("active_queries", rec_inner.get("active_queries"))
@@ -1692,16 +1817,99 @@ def validate_and_publish_stage_b(
     active_q = int(active_q_raw)
     if active_q <= 0:
         raise RuntimeError(f"FAIL-CLOSED Stage-B: expected active_queries > 0, got {active_q!r}")
-    if issued_q <= 0:
-        raise RuntimeError(f"FAIL-CLOSED Stage-B: expected issued queries > 0, got {issued_q!r}")
-    if issued_q < active_q:
-        raise RuntimeError(
-            f"FAIL-CLOSED Stage-B: incomplete active-query coverage issued_queries={issued_q} < active_queries={active_q}"
-        )
-    if slot_q is not None and issued_q < int(slot_q):
-        raise RuntimeError(
-            f"FAIL-CLOSED Stage-B: incomplete Stage-B coverage issued_queries={issued_q} < slot_fill_queries={slot_q}"
-        )
+
+    active_qids = _parse_unique_qid_list(
+        stage_rec.get("active_qids", rec_inner.get("active_qids")),
+        label="active_qids",
+    )
+    processed_qids = _parse_unique_qid_list(
+        stage_rec.get("processed_qids", rec_inner.get("processed_qids")),
+        label="processed_qids",
+    )
+    processed_empty_qids = _parse_unique_qid_list(
+        stage_rec.get("processed_empty_qids", rec_inner.get("processed_empty_qids")),
+        label="processed_empty_qids",
+    )
+    slot_fill_qids = _parse_unique_qid_list(stage_rec.get("slot_fill_qids"), label="slot_fill_qids")
+    declared_empty_raw = stage_rec.get("processed_empty_queries", rec_inner.get("processed_empty_queries"))
+    declared_nonempty_raw = stage_rec.get("nonempty_issued_queries", rec_inner.get("nonempty_issued_queries"))
+
+    if active_qids is not None:
+        if len(active_qids) != active_q:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: len(active_qids)={len(active_qids)} != active_queries={active_q}"
+            )
+        if processed_qids is None:
+            raise RuntimeError(
+                "FAIL-CLOSED Stage-B: receipt supplies active_qids but is missing required processed_qids"
+            )
+        active_set = set(active_qids)
+        processed_set = set(processed_qids)
+        dropped_qids = sorted(active_set - processed_set)
+        if dropped_qids:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: dropped/unprocessed active queries detected "
+                f"(count={len(dropped_qids)}, qids={dropped_qids[:10]})"
+            )
+        if slot_fill_qids is not None:
+            if slot_q is not None and len(slot_fill_qids) != int(slot_q):
+                raise RuntimeError(
+                    f"FAIL-CLOSED Stage-B: len(slot_fill_qids)={len(slot_fill_qids)} != slot_fill_queries={slot_q}"
+                )
+            dropped_slot_qids = sorted(set(slot_fill_qids) - processed_set)
+            if dropped_slot_qids:
+                raise RuntimeError(
+                    f"FAIL-CLOSED Stage-B: dropped/unprocessed Stage-A slot_fill queries detected "
+                    f"(count={len(dropped_slot_qids)}, qids={dropped_slot_qids[:10]})"
+                )
+        if processed_empty_qids is None:
+            if declared_empty_raw is not None and int(declared_empty_raw) > 0:
+                raise RuntimeError(
+                    "FAIL-CLOSED Stage-B: processed_empty_queries > 0 requires explicit processed_empty_qids list"
+                )
+            processed_empty_qids = []
+        invalid_empty_qids = sorted(set(processed_empty_qids) - processed_set)
+        if invalid_empty_qids:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: processed_empty_qids not in processed_qids: {invalid_empty_qids[:10]}"
+            )
+        n_processed = len(processed_qids)
+        n_processed_empty = len(processed_empty_qids)
+        if declared_empty_raw is not None and int(declared_empty_raw) != n_processed_empty:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: processed_empty_queries={declared_empty_raw} != len(processed_empty_qids)={n_processed_empty}"
+            )
+        if declared_nonempty_raw is not None:
+            nonempty_q = int(declared_nonempty_raw)
+        else:
+            nonempty_q = (issued_q - n_processed_empty) if issued_q == n_processed else issued_q
+        if nonempty_q < 0 or (nonempty_q + n_processed_empty) != n_processed:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: inconsistent query partition nonempty_issued_queries={nonempty_q} + "
+                f"processed_empty_queries={n_processed_empty} != processed_queries={n_processed}"
+            )
+        if slot_q is not None and n_processed < int(slot_q):
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: incomplete Stage-B coverage processed_queries={n_processed} < slot_fill_queries={slot_q}"
+            )
+    else:
+        if processed_qids is not None or processed_empty_qids is not None:
+            raise RuntimeError(
+                "FAIL-CLOSED Stage-B: processed_qids/processed_empty_qids require matching active_qids"
+            )
+        if issued_q <= 0:
+            raise RuntimeError(f"FAIL-CLOSED Stage-B: expected issued queries > 0, got {issued_q!r}")
+        if issued_q < active_q:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: incomplete active-query coverage issued_queries={issued_q} < active_queries={active_q}"
+            )
+        if slot_q is not None and issued_q < int(slot_q):
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-B: incomplete Stage-B coverage issued_queries={issued_q} < slot_fill_queries={slot_q}"
+            )
+        n_processed = issued_q
+        n_processed_empty = 0
+        nonempty_q = issued_q
 
     # 4. Require explicit v14 displacement_audit + pass2_v14 telemetry
     disp = rec_inner.get("displacement_audit")
@@ -1713,9 +1921,11 @@ def validate_and_publish_stage_b(
         if not isinstance(disp.get(req_audit_k), dict):
             raise RuntimeError(f"FAIL-CLOSED Stage-B: displacement_audit missing required section {req_audit_k!r}")
     disp_n_q = int(disp.get("n_queries", -1))
-    if disp_n_q < active_q:
+    min_disp_q = active_q - n_processed_empty
+    if disp_n_q < min_disp_q:
         raise RuntimeError(
-            f"FAIL-CLOSED Stage-B: displacement_audit.n_queries={disp_n_q} < active_queries={active_q}"
+            f"FAIL-CLOSED Stage-B: displacement_audit.n_queries={disp_n_q} < expected processed non-empty queries={min_disp_q} "
+            f"(active_queries={active_q}, processed_empty_queries={n_processed_empty})"
         )
 
     p2_tel = rec_inner.get("pass2_v14")
@@ -1733,20 +1943,24 @@ def validate_and_publish_stage_b(
                     f"FAIL-CLOSED Stage-B: pass2_v14.gate.n_total={gate_total} < active_queries={active_q}"
                 )
 
-    unaccounted_missing = max(0, sub_rows - issued_q)
+    # Total rows legitimately receiving bounded FALLBACK ("CCO"):
+    #   unreadable molecules dropped before Stage-A (sub_rows - active_q)
+    #   + processed-empty active queries with 0 valid nominees (n_processed_empty)
+    #   == sub_rows - nonempty_q (when processed_qids == active_qids)
+    total_fallback_rows = max(0, sub_rows - nonempty_q)
     const_cco = sub_info.get("const_cco_rows")
     if const_cco is None:
         raise RuntimeError("FAIL-CLOSED Stage-B: receipt missing required submission.const_cco_rows accounting")
-    if int(const_cco) > unaccounted_missing:
+    if int(const_cco) > total_fallback_rows:
         raise RuntimeError(
-            f"FAIL-CLOSED Stage-B: const_cco_rows={const_cco} exceeds unissued/unreadable rows={unaccounted_missing} "
-            f"(sub_rows={sub_rows}, issued_queries={issued_q})"
+            f"FAIL-CLOSED Stage-B: const_cco_rows={const_cco} exceeds fallback rows={total_fallback_rows} "
+            f"(sub_rows={sub_rows}, nonempty_issued_queries={nonempty_q}, processed_empty_queries={n_processed_empty})"
         )
     max_unreadable = max(5, int(math.ceil(0.05 * sub_rows)))
-    if unaccounted_missing > max_unreadable:
+    if total_fallback_rows > max_unreadable:
         raise RuntimeError(
-            f"FAIL-CLOSED Stage-B: too many unissued queries ({unaccounted_missing} > {max_unreadable}; "
-            f"sub_rows={sub_rows}, issued_queries={issued_q})"
+            f"FAIL-CLOSED Stage-B: too many fallback/unissued queries ({total_fallback_rows} > {max_unreadable}; "
+            f"sub_rows={sub_rows}, nonempty_issued_queries={nonempty_q}, processed_empty_queries={n_processed_empty})"
         )
     sub_sha = str(sub_info.get("sha256", ""))
     sub_bytes = int(sub_info.get("bytes", -1))
@@ -1761,7 +1975,9 @@ def validate_and_publish_stage_b(
         devices=stage_rec.get("devices"),
         bundle_version=rec_bundle_ver,
         bundle_sha256=rec_bundle_sha,
-        issued_queries=issued_q,
+        issued_queries=nonempty_q,
+        processed_queries=n_processed,
+        processed_empty_queries=n_processed_empty,
         active_queries=active_q,
         const_cco_rows=int(const_cco),
     )
@@ -1791,8 +2007,14 @@ def run_v8_release_stage(
     assert v8_marker is not None and v7_marker is not None
     v8_root = v8_marker.parent
     v7_root = v7_marker.parent
-    verify(v8_root, "v13-v8contract bundle")
+    verify(v8_root, "v14-specworld-clean-issuer bundle")
     v8_header = json.loads(v8_marker.read_text())
+    validate_v14_release_bundle(
+        v8_root,
+        v8_header,
+        v7_root=v7_root,
+        context="run_v8_release_stage",
+    )
     stamp(
         "v13-v8contract bundle verified: "
         + json.dumps(
@@ -1931,7 +2153,16 @@ def main() -> None:
         ):
             return
 
-    # Full scoring rerun path (or explicit CASMI_COMMIT_STUB_ONLY=0 rehearsal)
+    # Full scoring rerun path (or explicit CASMI_COMMIT_STUB_ONLY=0 rehearsal):
+    # Enforce the EXACT same shared v14 identity & FormulaHead index check BEFORE Stage-A!
+    if raw_v8 is None or raw_v8_header is None:
+        raise FileNotFoundError("rerun entry: required v14 release bundle (casmi-v8-release.json) is missing")
+    validate_v14_release_bundle(
+        raw_v8,
+        raw_v8_header,
+        v7_root=v7_marker.parent if v7_marker is not None else None,
+        context="rerun entry",
+    )
     verify(writer, "writer release")
     header = json.loads((writer / "casmi-writer.json").read_text())
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))

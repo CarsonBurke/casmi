@@ -30,6 +30,7 @@ from casmi.aligned.wdata import hypothesis_rows
 from casmi.aligned.writer import FORMULA_COUNT_CAP, N_ELEMENTS, c_feat_dim, context_len, evidence_fields
 from casmi.chem import ELEMENT_MASSES, ELEMENTS, hill
 from casmi.device import cuda_autocast, inference_autocast_dtype
+from casmi.v8_unify.release_contract import validate_formula_index_dir
 
 
 @dataclass(frozen=True)
@@ -45,16 +46,9 @@ def load_formula_index(path: str | Path) -> MassFormulaIndex:
     """Load a memory-mapped sorted `(mass, formula)` index from either `package-v7/formula/index`
     (`group_mass.npy`/`group_formula.npy`) or a `WriterPack` (`f_mass.npy`/`f_formula.npy`)."""
     p = Path(path)
-    if (p / "group_mass.npy").is_file() and (p / "group_formula.npy").is_file():
-        f_mass = np.load(p / "group_mass.npy", mmap_mode="r")
-        f_formula = np.load(p / "group_formula.npy", mmap_mode="r")
-    elif (p / "f_mass.npy").is_file() and (p / "f_formula.npy").is_file():
-        f_mass = np.load(p / "f_mass.npy", mmap_mode="r")
-        f_formula = np.load(p / "f_formula.npy", mmap_mode="r")
-    else:
-        raise FileNotFoundError(
-            f"Formula index not found in {p} (expected group_mass.npy/group_formula.npy or f_mass.npy/f_formula.npy)"
-        )
+    mass_name, form_name = validate_formula_index_dir(p, context="load_formula_index")
+    f_mass = np.load(p / mass_name, mmap_mode="r")
+    f_formula = np.load(p / form_name, mmap_mode="r")
     if len(f_mass) > 1 and not bool(np.all(np.diff(f_mass) >= 0)):
         order = np.argsort(f_mass, kind="mergesort")
         return MassFormulaIndex(
