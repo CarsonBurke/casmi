@@ -20,7 +20,13 @@ import torch
 from casmi.chem import ELEMENTS
 from casmi.distill.store import CHANNEL_ADDUCT, CHANNEL_CE, PROTON_MASS, DistillStore
 from casmi.spectra import SpectrumStore
-from casmi.specworld.bond_frontier import _H_MASS, _MASS_BY_Z, _init_components, _uf_find
+from casmi.specworld.bond_frontier import (
+    _H_MASS,
+    _MASS_BY_Z,
+    CERTIFIED_VALENCE_TABLE,
+    ORGANIC_MAX_VALENCE_TABLE,
+    compute_observed_partial_features,
+)
 from casmi.specworld.discrete_generator import MASK_CHARGE, encode_adduct_id
 
 # Heavy-atom buckets: (min_atoms, max_atoms, pad_N, default_batch_size)
@@ -164,6 +170,87 @@ def _bfs_connected_subset(n: int, adj: list[list[int]], target_m: int, start: in
     return visited
 
 
+def _largest_connected_subset(adj: list[list[int]], keep_set: set[int]) -> list[int]:
+    """Return sorted atom indices of the largest connected component induced by `keep_set`."""
+    visited_all: set[int] = set()
+    best: list[int] = []
+    for s in keep_set:
+        if s in visited_all:
+            continue
+        comp = [s]
+        visited_all.add(s)
+        head = 0
+        while head < len(comp):
+            u = comp[head]
+            head += 1
+            for v in adj[u]:
+                if v in keep_set and v not in visited_all:
+                    visited_all.add(v)
+                    comp.append(v)
+        if len(comp) > len(best):
+            best = comp
+    best.sort()
+    return best
+
+
+def _delete_one_ring_core(
+    n: int,
+    adj: list[list[int]],
+    atom_ring: np.ndarray,
+    rng: np.random.Generator,
+) -> list[int] | None:
+    """Delete one whole ring (preferring peripheral rings) + any disconnected pendant branches."""
+    ring_atoms = np.flatnonzero(atom_ring > 0)
+    if len(ring_atoms) < 3 or n < 6:
+        return None
+    # Prefer starting on a peripheral ring atom (ring degree == 2) so we delete an outer ring cleanly
+    periph = [int(i) for i in ring_atoms.tolist() if sum(1 for nb in adj[int(i)] if atom_ring[nb] > 0) <= 2]
+    start = int(periph[int(rng.integers(len(periph)))]) if periph else int(ring_atoms[int(rng.integers(len(ring_atoms)))])
+    # Collect 4..6 contiguous ring atoms around `start`
+    max_del = int(rng.integers(4, 7))
+    del_ring = [start]
+    del_set = {start}
+    head = 0
+    while head < len(del_ring) and len(del_ring) < max_del:
+        u = del_ring[head]
+        head += 1
+        nbs = [nb for nb in adj[u] if atom_ring[nb] > 0 and nb not in del_set]
+        # Prefer non-fusion ring neighbors first so we don't chew into an adjacent fused ring
+        nbs.sort(key=lambda nb: sum(1 for k in adj[nb] if atom_ring[k] > 0))
+        for nb in nbs:
+            if nb not in del_set:
+                del_set.add(nb)
+                del_ring.append(nb)
+                if len(del_ring) >= max_del:
+                    break
+    keep_set = {i for i in range(n) if i not in del_set}
+    if len(keep_set) < 2:
+        return None
+    kept = _largest_connected_subset(adj, keep_set)
+    if len(kept) < 2 or len(kept) >= n:
+        return None
+    return kept
+
+
+def _bfs_distances_from_set(n: int, adj: list[list[int]], seeds: list[int]) -> np.ndarray:
+    """Shortest-path distance in the target graph from `seeds` (for canonical frontier-first ordering)."""
+    dist = np.full(n, n + 1, dtype=np.int32)
+    q: list[int] = []
+    for s in seeds:
+        dist[s] = 0
+        q.append(s)
+    head = 0
+    while head < len(q):
+        u = q[head]
+        head += 1
+        du = int(dist[u]) + 1
+        for v in adj[u]:
+            if du < int(dist[v]):
+                dist[v] = du
+                q.append(v)
+    return dist
+
+
 def corrupt_and_align_graph(
     atom_z: np.ndarray,
     atom_q: np.ndarray,
@@ -176,20 +263,28 @@ def corrupt_and_align_graph(
     rng: np.random.Generator,
     *,
     force_mode: str | None = None,
+    allow_perturb: bool = True,
 ) -> dict[str, np.ndarray]:
-    """Multi-scale curriculum corruption + exact train-inference permutation alignment.
+    """Multi-scale serving-matched curriculum corruption with ZERO target-valence leak.
 
     Modes:
-      - `local` (25%): 1-2 substituent deletions (preserve 75-95% connected core as donor `0..m-1`),
-      - `ring_half` (35%): missing ring / half-core removal (preserve 30-70% connected core as donor `0..m-1`),
-      - `frontier` (20%): intermediate decoding frontier (10-85% bonds revealed on element-sorted slots),
+      - `local` (20%): 1-2 substituent deletions (preserve 75-95% connected core as donor `0..m-1`),
+      - `ring_del` (20%): whole outer-ring + pendant-branch deletion (matches serving ring-pruned cores!),
+      - `ring_half` (20%): missing half-core removal (preserve 30-70% connected core as donor `0..m-1`),
+      - `frontier` (20%): connected BFS frontier (10-85% bonds revealed on element-sorted slots),
       - `empty` (20%): 100% masked de-novo assembly on element-sorted slots (`0..n-1` sorted by Z).
+
+    All observed inputs (`cur_rem`, `cur_max_rem`, `cur_charges`, `comp_mass`, `progress`) are
+    computed STRICTLY via `compute_observed_partial_features` from `(elements_z, cur_bonds,
+    donor_atom_mask, donor_charges, h_target)` with ZERO dependence on target valence/charges/bonds!
     """
     n = len(atom_z)
     if force_mode is None:
         u_mode = float(rng.random())
-        if u_mode < 0.25:
+        if u_mode < 0.20:
             mode = "local"
+        elif u_mode < 0.40:
+            mode = "ring_del"
         elif u_mode < 0.60:
             mode = "ring_half"
         elif u_mode < 0.80:
@@ -199,7 +294,6 @@ def corrupt_and_align_graph(
     else:
         mode = force_mode
 
-    # Build adjacency list
     adj: list[list[int]] = [[] for _ in range(n)]
     for u, v in uv.tolist():
         adj[u].append(v)
@@ -209,26 +303,29 @@ def corrupt_and_align_graph(
     donor_pair_state = np.zeros((n, n), dtype=np.int8)
     cur_bonds = np.zeros((n, n), dtype=np.int8)
 
-    if mode in ("local", "ring_half") and n >= 4:
-        frac = float(rng.uniform(0.75, 0.95)) if mode == "local" else float(rng.uniform(0.30, 0.70))
-        target_m = max(2, min(n - 1, int(round(n * frac))))
-        # Prefer starting inside a ring (so terminal substituents / outer rings are deleted!)
-        ring_atoms = np.flatnonzero(atom_ring > 0)
-        if len(ring_atoms) > 0 and rng.random() < 0.75:
-            start = int(ring_atoms[int(rng.integers(len(ring_atoms)))])
-        else:
-            start = int(rng.integers(n))
-        kept = _bfs_connected_subset(n, adj, target_m, start, rng)
-        # Preserve canonical relative order within donor subgraph; sort residual atoms by (Z, canonical_pos)!
-        kept.sort()
+    if mode in ("local", "ring_del", "ring_half") and n >= 4:
+        kept: list[int] | None = None
+        if mode == "ring_del":
+            kept = _delete_one_ring_core(n, adj, atom_ring, rng)
+        if kept is None:
+            frac = float(rng.uniform(0.75, 0.95)) if mode == "local" else float(rng.uniform(0.30, 0.70))
+            target_m = max(2, min(n - 1, int(round(n * frac))))
+            ring_atoms = np.flatnonzero(atom_ring > 0)
+            if len(ring_atoms) > 0 and rng.random() < 0.75:
+                start = int(ring_atoms[int(rng.integers(len(ring_atoms)))])
+            else:
+                start = int(rng.integers(n))
+            kept = _bfs_connected_subset(n, adj, target_m, start, rng)
+            kept.sort()
         kept_set = set(kept)
+        # Canonical frontier-first ordering within each residual element block
+        bfs_d = _bfs_distances_from_set(n, adj, kept)
         rest = [i for i in range(n) if i not in kept_set]
-        rest.sort(key=lambda i: (int(atom_z[i]), i))
+        rest.sort(key=lambda i: (int(atom_z[i]), int(bfs_d[i]), i))
         perm = np.asarray(kept + rest, dtype=np.int64)
         m = len(kept)
         donor_atom_mask[:m] = True
     else:
-        # Element-grouped canonical ordering: matches `formula_to_heavy_inventory(F)` 100%!
         perm = np.argsort(atom_z.astype(np.int32) * 1024 + np.arange(n, dtype=np.int32), kind="stable")
         m = 0
 
@@ -236,7 +333,8 @@ def corrupt_and_align_graph(
     inv_perm[perm] = np.arange(n, dtype=np.int64)
 
     ez = atom_z[perm].astype(np.int64)
-    tq = (atom_q[perm].astype(np.int64) + 2).clip(0, 4)
+    aq_signed = atom_q[perm].astype(np.int8)
+    tq = (aq_signed.astype(np.int64) + 2).clip(0, 4)
     th = atom_h[perm].astype(np.int64).clip(0, 4)
     tv = atom_v[perm].astype(np.int64).clip(0, 6)
 
@@ -252,71 +350,107 @@ def corrupt_and_align_graph(
         ta[pv, pu] = is_ar
 
     if m > 0:
-        # Reveal exact donor bonds on 0..m-1
         cur_bonds[:m, :m] = tb[:m, :m]
         for i in range(m):
             for j in range(i + 1, m):
                 code = 1 if cur_bonds[i, j] > 0 else 2
                 donor_pair_state[i, j] = donor_pair_state[j, i] = code
-        # With 30% chance, also reveal a partial frontier step beyond the donor (mid-decoding alignment!)
+        # With 30% chance, also reveal a connected frontier step beyond the donor (mid-decoding alignment!)
         if rng.random() < 0.30 and len(uv) > 0:
-            rem_edges = [(int(u), int(v)) for u, v in zip(pu.tolist(), pv.tolist(), strict=True) if u >= m or v >= m]
-            if rem_edges:
-                k_extra = int(rng.integers(1, max(2, int(len(rem_edges) * 0.7) + 1)))
-                pick = rng.choice(len(rem_edges), size=min(k_extra, len(rem_edges)), replace=False)
-                for pi in pick.tolist():
-                    u, v = rem_edges[pi]
-                    cur_bonds[u, v] = cur_bonds[v, u] = tb[u, v]
+            # Grow connected edges outward from the donor core
+            frontier_nodes = set(range(m))
+            cand_edges = [(int(u), int(v)) for u, v in zip(pu.tolist(), pv.tolist(), strict=True) if u >= m or v >= m]
+            if cand_edges:
+                k_extra = int(rng.integers(1, max(2, int(len(cand_edges) * 0.7) + 1)))
+                added_e = 0
+                rng.shuffle(cand_edges)
+                for _pass in range(3):
+                    for u, v in cand_edges:
+                        if cur_bonds[u, v] > 0:
+                            continue
+                        if u in frontier_nodes or v in frontier_nodes:
+                            cur_bonds[u, v] = cur_bonds[v, u] = tb[u, v]
+                            frontier_nodes.add(u)
+                            frontier_nodes.add(v)
+                            added_e += 1
+                            if added_e >= k_extra:
+                                break
+                    if added_e >= k_extra:
+                        break
     elif mode == "frontier" and len(uv) > 0:
-        # Reveal a random fraction (10-85%) of target bonds on element-sorted slots!
+        # Grow a CONNECTED BFS frontier of 10-85% of edges on element-sorted slots (matches serving!)
         keep_frac = float(rng.uniform(0.10, 0.85))
         n_edges = len(uv)
         k_keep = max(1, min(n_edges - 1, int(round(n_edges * keep_frac))))
-        pick = rng.choice(n_edges, size=k_keep, replace=False)
-        for pi in pick.tolist():
-            u, v = int(pu[pi]), int(pv[pi])
-            cur_bonds[u, v] = cur_bonds[v, u] = tb[u, v]
-    # else mode == "empty": cur_bonds stays strictly 0, donor_atom_mask=False, donor_pair_state=0!
+        p_adj: list[list[int]] = [[] for _ in range(n)]
+        for u, v in zip(pu.tolist(), pv.tolist(), strict=True):
+            p_adj[u].append(v)
+            p_adj[v].append(u)
+        start = int(rng.integers(n))
+        vis = [start]
+        seen_v = {start}
+        head = 0
+        revealed = 0
+        while head < len(vis) and revealed < k_keep:
+            u = vis[head]
+            head += 1
+            nbs = p_adj[u]
+            if len(nbs) > 1:
+                order = rng.permutation(len(nbs))
+                iter_nbs = [nbs[int(oi)] for oi in order]
+            else:
+                iter_nbs = nbs
+            for v in iter_nbs:
+                if cur_bonds[u, v] == 0:
+                    cur_bonds[u, v] = cur_bonds[v, u] = tb[u, v]
+                    revealed += 1
+                if v not in seen_v:
+                    seen_v.add(v)
+                    vis.append(v)
+                if revealed >= k_keep:
+                    break
 
-    # Compute current remaining valence, Union-Find component masses, and progress features
-    cur_deg = cur_bonds.sum(axis=1).astype(np.int16)
-    rem_exact = np.maximum(tv.astype(np.int16) - cur_deg, 0)
-    roots, _, n_comp = _init_components(cur_bonds, rem_exact)
-    comp_m_root = np.zeros(n, dtype=np.float32)
-    for i in range(n):
-        r = int(_uf_find(roots, i))
-        comp_m_root[r] += float(_MASS_BY_Z[int(ez[i])]) + float(rem_exact[i]) * _H_MASS
-    comp_mass = np.empty(n, dtype=np.float32)
-    for i in range(n):
-        comp_mass[i] = comp_m_root[int(_uf_find(roots, i))]
+    # Optional imperfect-prefix perturbation (15% of non-empty training samples) to match serving errors
+    if allow_perturb and mode != "empty" and n >= 5 and rng.random() < 0.15:
+        cur_deg_tmp = cur_bonds.sum(axis=1).astype(np.int16)
+        active_nodes = [i for i in range(n) if cur_deg_tmp[i] > 0]
+        if len(active_nodes) >= 2:
+            # Try adding 1 spurious single bond or bumping 1 bond order without exceeding standard valence
+            for _attempt in range(6):
+                u = int(active_nodes[int(rng.integers(len(active_nodes)))])
+                v = int(active_nodes[int(rng.integers(len(active_nodes)))])
+                if u == v or cur_bonds[u, v] >= 3 or (donor_atom_mask[u] and donor_atom_mask[v]):
+                    continue
+                qu = int(aq_signed[u]) if donor_atom_mask[u] else 0
+                qv = int(aq_signed[v]) if donor_atom_mask[v] else 0
+                vu = int(ORGANIC_MAX_VALENCE_TABLE[int(ez[u]), qu + 2])
+                vv = int(ORGANIC_MAX_VALENCE_TABLE[int(ez[v]), qv + 2])
+                if cur_deg_tmp[u] + 1 <= vu and cur_deg_tmp[v] + 1 <= vv:
+                    cur_bonds[u, v] += 1
+                    cur_bonds[v, u] += 1
+                    break
 
-    # Charge & remaining-valence masking (matches Round 0 inference where free atoms have MASK_CHARGE)
-    mask_round0 = (mode == "empty") or (rng.random() < 0.30)
-    if mask_round0:
-        cur_charges = np.where(donor_atom_mask, tq, MASK_CHARGE)
-        cur_rem = np.where(donor_atom_mask, np.clip(rem_exact, 0, 6), 7)
-    else:
-        cur_charges = tq.copy()
-        cur_rem = np.clip(rem_exact, 0, 6)
-
-    b_tot = max(int(np.triu(tb, 1).sum()), 1)
-    b_cur = int(np.triu(cur_bonds, 1).sum())
-    e_rem_frac = float(max(b_tot - b_cur, 0)) / float(b_tot)
-    comp_frac = float(n_comp) / float(max(n, 1))
-    h_tot = float(atom_h.sum())
-    # Exact DBE from atom_z & h_tot
-    c_cnt = float((ez == 6).sum())
-    n_cnt = float((ez == 7).sum())
-    p_cnt = float((ez == 15).sum())
-    hal_cnt = float(((ez == 9) | (ez == 17) | (ez == 35) | (ez == 53)).sum())
-    dbe = c_cnt - 0.5 * h_tot + 0.5 * (n_cnt + p_cnt) - 0.5 * hal_cnt + 1.0
-    progress = np.asarray([e_rem_frac, comp_frac, h_tot / max(n, 1), dbe / max(n, 1)], dtype=np.float32)
+    # STRICT ZERO-LEAK OBSERVED FEATURES: identical kernel used at training AND serving!
+    donor_charges_obs = np.where(donor_atom_mask, aq_signed, 0).astype(np.int8)
+    h_tot_int = int(atom_h.sum())
+    obs_rem, max_rem, comp_mass, progress, obs_q_enc, _ = compute_observed_partial_features(
+        ez.astype(np.int16),
+        cur_bonds,
+        donor_atom_mask,
+        donor_charges_obs,
+        h_tot_int,
+        CERTIFIED_VALENCE_TABLE,
+        ORGANIC_MAX_VALENCE_TABLE,
+        _MASS_BY_Z,
+        _H_MASS,
+    )
 
     return {
         "elements_z": ez,
         "cur_bonds": cur_bonds.astype(np.int64),
-        "cur_charges": cur_charges.astype(np.int64),
-        "cur_rem": cur_rem.astype(np.int64),
+        "cur_charges": obs_q_enc.astype(np.int64),
+        "cur_rem": obs_rem.astype(np.int64),
+        "cur_max_rem": max_rem.astype(np.int64),
         "donor_atom_mask": donor_atom_mask,
         "donor_pair_state": donor_pair_state.astype(np.int64),
         "comp_mass": comp_mass,
@@ -331,11 +465,12 @@ def corrupt_and_align_graph(
 
 @dataclass
 class PreparedGraphStore:
-    """Memory-mapped reader for `prep_graph_completion_data.py` output + spectra stores."""
+    """Memory-mapped reader for `prep_graph_completion_data.py` output + spectra & Morgan2 stores."""
 
     prep_dir: Path
     lib_spectra_dir: Path
     distill_dir: Path | None = None
+    fp_path: Path | None = None
 
     def __post_init__(self) -> None:
         d = Path(self.prep_dir)
@@ -359,6 +494,15 @@ class PreparedGraphStore:
         self.dist_idx = np.load(d / "mol_dist_idx.npy", mmap_mode="r")
         self.real_scan_off = np.load(d / "real_scan_off.npy", mmap_mode="r")
         self.real_scan_lib_row = np.load(d / "real_scan_lib_row.npy", mmap_mode="r")
+        self.morgan_fp = (
+            np.load(self.fp_path, mmap_mode="r")
+            if (self.fp_path is not None and Path(self.fp_path).is_file())
+            else None
+        )
+        if self.morgan_fp is not None and len(self.morgan_fp) != len(self.n_heavy):
+            raise ValueError(
+                f"Morgan2 sidecar rows ({len(self.morgan_fp)}) != prep molecules ({len(self.n_heavy)})"
+            )
 
         self.sp_store = SpectrumStore(self.lib_spectra_dir)
         self.adduct_lut = _build_store_adduct_lut(self.sp_store)
@@ -458,6 +602,7 @@ class PreparedGraphStore:
         cb = np.zeros((b, pad_n, pad_n), dtype=np.int64)
         cq = np.full((b, pad_n), MASK_CHARGE, dtype=np.int64)
         cr = np.full((b, pad_n), 7, dtype=np.int64)
+        cmr = np.full((b, pad_n), 7, dtype=np.int64)
         dm = np.zeros((b, pad_n), dtype=np.bool_)
         dp = np.zeros((b, pad_n, pad_n), dtype=np.int64)
         cm = np.zeros((b, pad_n), dtype=np.float32)
@@ -495,11 +640,13 @@ class PreparedGraphStore:
                 np.asarray(self.bond_flags[b0:b1]),
                 rng,
                 force_mode=force_mode,
+                allow_perturb=not deterministic,
             )
             el[i, :na] = g["elements_z"]
             cb[i, :na, :na] = g["cur_bonds"]
             cq[i, :na] = g["cur_charges"]
             cr[i, :na] = g["cur_rem"]
+            cmr[i, :na] = g["cur_max_rem"]
             dm[i, :na] = g["donor_atom_mask"]
             dp[i, :na, :na] = g["donor_pair_state"]
             cm[i, :na] = g["comp_mass"]
@@ -522,11 +669,20 @@ class PreparedGraphStore:
             pmass[i] = float(self.mass[m])
             fvec[i] = np.asarray(self.formula[m], dtype=np.float32)
 
+        if self.morgan_fp is not None:
+            packed = np.asarray(self.morgan_fp[mol_indices], dtype=np.uint8)
+            tfp = np.unpackbits(packed, axis=-1).astype(np.float32)
+            has_fp = np.ones((b,), dtype=np.bool_)
+        else:
+            tfp = np.zeros((b, 2048), dtype=np.float32)
+            has_fp = np.zeros((b,), dtype=np.bool_)
+
         return {
             "elements_z": torch.from_numpy(el),
             "cur_bonds": torch.from_numpy(cb),
             "cur_charges": torch.from_numpy(cq),
             "cur_rem": torch.from_numpy(cr),
+            "cur_max_rem": torch.from_numpy(cmr),
             "donor_atom_mask": torch.from_numpy(dm),
             "donor_pair_state": torch.from_numpy(dp),
             "comp_mass": torch.from_numpy(cm),
@@ -546,6 +702,8 @@ class PreparedGraphStore:
             "target_charges": torch.from_numpy(tq),
             "target_h": torch.from_numpy(th),
             "target_valence": torch.from_numpy(tv),
+            "target_fp": torch.from_numpy(tfp),
+            "has_fp": torch.from_numpy(has_fp),
         }
 
 

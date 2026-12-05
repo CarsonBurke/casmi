@@ -13,16 +13,20 @@ from torch.nn import functional as F
 
 from casmi.chem import ELEMENTS
 from casmi.specworld.bond_frontier import (
+    _ATOMIC_TO_ELEM_IDX,
     _H_MASS,
     _MASS_BY_Z,
     CERTIFIED_VALENCE_DICT,
     CERTIFIED_VALENCE_TABLE,
+    ORGANIC_MAX_VALENCE_TABLE,
     BondFrontierState,
+    adjust_hypervalent_batch,
     advance_frontier_batch,
-    compute_component_masses_batch,
+    compute_observed_partial_features_batch,
     formula_to_heavy_inventory,
     formula_vector_to_heavy_inventory,
     kekulize_drawn_bonds,
+    try_reversible_edits_batch,
 )
 from casmi.specworld.contracts import SpecAnalogState
 from casmi.specworld.generator import _ATOMIC
@@ -317,17 +321,45 @@ DIAGNOSTIC_NEUTRAL_LOSSES: tuple[float, ...] = (
 ADDUCT_TO_ID: dict[str, int] = {
     "[M+H]+": 0,
     "[M-H]-": 1,
+    "[M-H-H2O]-": 1,
+    "[M-H2O-H]-": 1,
     "[M+Na]+": 2,
     "[M+NH4]+": 3,
     "[M-H2O+H]+": 4,
     "[M+H-H2O]+": 4,
     "[M+CH2O2-H]-": 5,
+    "[M+HCOO]-": 5,
     "[M+FA-H]-": 5,
     "[M+Cl]-": 6,
     "[M+K]+": 7,
     "[M-2H2O+H]+": 8,
+    "[M+H-2H2O]+": 8,
     "[M]+": 9,
 }
+
+# Signed carrier mass offset (ion_mz - neutral_mass) for each compact adduct ID 0..11
+ADDUCT_CARRIER_MASS: tuple[float, ...] = (
+    1.00727647,    # 0: [M+H]+
+    -1.00727647,   # 1: [M-H]-
+    22.989218,     # 2: [M+Na]+
+    18.033823,     # 3: [M+NH4]+
+    1.00727647,    # 4: [M-H2O+H]+ (fragment ions carry H+)
+    44.998201,     # 5: [M+HCOO]- / [M+CH2O2-H]-
+    34.969402,     # 6: [M+Cl]-
+    38.963158,     # 7: [M+K]+
+    1.00727647,    # 8: [M-2H2O+H]+
+    -0.00054858,   # 9: [M]+ (radical / fixed-charge cation)
+    1.00727647,    # 10: other positive
+    -1.00727647,   # 11: other negative
+)
+
+# Signed proton offset by scan polarity (0=pad, 1=pos, 2=neg)
+POL_PROTON_OFFSET: tuple[float, ...] = (0.0, 1.00727647, -1.00727647)
+
+# Lookup table mapping atomic number Z -> compact element index 0..15 (for vectorized symmetry losses)
+_Z_TO_EIDX_LIST: list[int] = [0] * (max(_ATOMIC) + 1)
+for _z_k, _e_v in _ATOMIC_TO_ELEM_IDX.items():
+    _Z_TO_EIDX_LIST[_z_k] = _e_v
 
 
 def encode_adduct_id(adduct: str | None, polarity: int = 1) -> int:
@@ -339,7 +371,7 @@ def encode_adduct_id(adduct: str | None, polarity: int = 1) -> int:
 
 @dataclass(frozen=True)
 class GraphCompletionConfig:
-    """Architecture configuration for the 6-block width-192 `GraphCompletionDecoder`."""
+    """Architecture configuration for the 6-block width-192 `GraphCompletionDecoder` v2."""
 
     d_model: int = 192
     d_pair: int = 192
@@ -352,6 +384,8 @@ class GraphCompletionConfig:
     max_atoms: int = 96
     max_peaks: int = 128
     n_adducts: int = N_ADDUCT_CLASSES
+    fp_bits: int = 2048
+    use_mid_frag_attn: bool = True
     dropout: float = 0.05
 
     def __post_init__(self) -> None:
@@ -359,7 +393,7 @@ class GraphCompletionConfig:
             raise ValueError(f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})")
         if self.d_model % self.spec_heads != 0:
             raise ValueError(f"d_model ({self.d_model}) must be divisible by spec_heads ({self.spec_heads})")
-        if min(self.d_model, self.d_pair, self.n_layers, self.triangle_rank, self.max_atoms) < 1:
+        if min(self.d_model, self.d_pair, self.n_layers, self.triangle_rank, self.max_atoms, self.fp_bits) < 1:
             raise ValueError("GraphCompletionConfig dimensions must be positive")
 
     def to_dict(self) -> dict:
@@ -377,6 +411,7 @@ class GraphCompletionOutputs(NamedTuple):
     charge_logits: torch.Tensor   # (B, N, 5): formal charge (-2..+2)
     h_logits: torch.Tensor        # (B, N, 5): final implicit H count (0..4)
     valence_logits: torch.Tensor  # (B, N, 7): total valence (0..6)
+    fp_logits: torch.Tensor       # (B, fp_bits): Morgan2-2048 spectral substructure logits
 
 
 class _SinusoidalMass(nn.Module):
@@ -576,8 +611,8 @@ class ScanBagEncoder(nn.Module):
 
 
 class SoftFragmentCrossAttention(nn.Module):
-    """Bidirectional atom <-> MS2 peak cross-attention with exact partial-component mass matching
-    and soft co-fragmentation outer-product pair evidence `R^T diag(w) R -> (B, N, N, d_pair)`.
+    """Bidirectional atom <-> MS2 peak cross-attention with signed adduct/polarity exact mass matching,
+    learned background/noise dustbin slots, and soft co-fragmentation pair potential `R^T diag(w) R`.
     """
 
     def __init__(self, d_model: int, d_pair: int, n_heads: int) -> None:
@@ -592,19 +627,41 @@ class SoftFragmentCrossAttention(nn.Module):
 
         self.resp_peak_q = nn.Linear(d_model, d_model, bias=False)
         self.resp_atom_k = nn.Linear(d_model, d_model, bias=False)
-        self.mass_bias = nn.Linear(6, n_heads, bias=False)
+        # 9 multi-scale mass-match channels: 3 carrier-adduct ion + 3 polarity-proton ion + 3 neutral loss
+        self.mass_bias = nn.Linear(9, n_heads, bias=False)
         self.cofrag_proj = nn.Linear(n_heads, d_pair, bias=False)
+
+        # Learned per-head background/noise dustbin logits for both directions
+        self.atom_dustbin = nn.Linear(d_model, n_heads)
+        self.resp_dustbin = nn.Linear(d_model, n_heads)
+        with torch.no_grad():
+            self.atom_dustbin.bias.fill_(0.0)
+            self.resp_dustbin.bias.fill_(0.5)
+
+        self.register_buffer("carrier_mass", torch.tensor(ADDUCT_CARRIER_MASS, dtype=torch.float32), persistent=False)
+        self.register_buffer("pol_offset", torch.tensor(POL_PROTON_OFFSET, dtype=torch.float32), persistent=False)
+
+    def _apply(self, fn, recurse: bool = True):
+        # Preserve exact float32 adduct/polarity mass offsets across fp16/bf16 casts
+        c_orig = self.carrier_mass
+        p_orig = self.pol_offset
+        out = super()._apply(fn, recurse=recurse)
+        self.carrier_mass = c_orig.to(device=self.carrier_mass.device, dtype=torch.float32)
+        self.pol_offset = p_orig.to(device=self.pol_offset.device, dtype=torch.float32)
+        return out
 
     def forward(
         self,
-        atom: torch.Tensor,        # (B, N, D)
-        atom_mask: torch.Tensor,   # (B, N) bool
-        comp_mass: torch.Tensor,   # (B, N) float32 partial component monoisotopic mass
-        h_peak: torch.Tensor,      # (B, P, D)
-        peak_mz: torch.Tensor,     # (B, P)
-        peak_nl: torch.Tensor,     # (B, P)
-        peak_int: torch.Tensor,    # (B, P)
-        peak_mask: torch.Tensor,   # (B, P) bool
+        atom: torch.Tensor,         # (B, N, D)
+        atom_mask: torch.Tensor,    # (B, N) bool
+        comp_mass: torch.Tensor,    # (B, N) float32 observed partial component monoisotopic mass
+        h_peak: torch.Tensor,       # (B, P, D)
+        peak_mz: torch.Tensor,      # (B, P)
+        peak_nl: torch.Tensor,      # (B, P)
+        peak_int: torch.Tensor,     # (B, P)
+        peak_adduct: torch.Tensor,  # (B, P) int64
+        peak_pol: torch.Tensor,     # (B, P) int64
+        peak_mask: torch.Tensor,    # (B, P) bool
     ) -> tuple[torch.Tensor, torch.Tensor]:
         b, n, d = atom.shape
         p = h_peak.shape[1]
@@ -612,56 +669,62 @@ class SoftFragmentCrossAttention(nn.Module):
         if p == 0:
             return atom, atom.new_zeros((b, n, n, self.cofrag_proj.out_features))
 
-        # Multi-scale exact mass match between current connected-component mass and observed MS2 ions / neutral losses
-        cm = comp_mass.float().unsqueeze(-1)               # (B, N, 1)
-        ion_m = (peak_mz.float() - 1.007276).unsqueeze(1)  # (B, 1, P)
-        nl_m = peak_nl.float().unsqueeze(1)                # (B, 1, P)
-        d_ion = (cm - ion_m).abs()
+        # Signed adduct & polarity neutral-fragment mass matching in float32 (zero FP16 drift)
+        cm = comp_mass.float().unsqueeze(-1)  # (B, N, 1)
+        add_off = self.carrier_mass[peak_adduct.clamp(0, len(ADDUCT_CARRIER_MASS) - 1)]  # (B, P)
+        pol_off = self.pol_offset[peak_pol.clamp(0, 2)]                                   # (B, P)
+        ion_m_add = (peak_mz.float() - add_off).unsqueeze(1)  # (B, 1, P) carrier-retaining ion
+        ion_m_pol = (peak_mz.float() - pol_off).unsqueeze(1)  # (B, 1, P) protonated/deprotonated ion
+        nl_m = peak_nl.float().unsqueeze(1)                   # (B, 1, P) neutral loss
+
+        d_add = (cm - ion_m_add).abs()
+        d_pol = (cm - ion_m_pol).abs()
         d_nl = (cm - nl_m).abs()
         mm = torch.stack(
             (
-                torch.exp(-((d_ion / 0.05) ** 2).clamp(max=40.0)),
-                torch.exp(-((d_ion / 0.50) ** 2).clamp(max=40.0)),
-                torch.exp(-((d_ion / 2.50) ** 2).clamp(max=40.0)),
+                torch.exp(-((d_add / 0.05) ** 2).clamp(max=40.0)),
+                torch.exp(-((d_add / 0.50) ** 2).clamp(max=40.0)),
+                torch.exp(-((d_add / 2.50) ** 2).clamp(max=40.0)),
+                torch.exp(-((d_pol / 0.05) ** 2).clamp(max=40.0)),
+                torch.exp(-((d_pol / 0.50) ** 2).clamp(max=40.0)),
+                torch.exp(-((d_pol / 2.50) ** 2).clamp(max=40.0)),
                 torch.exp(-((d_nl / 0.05) ** 2).clamp(max=40.0)),
                 torch.exp(-((d_nl / 0.50) ** 2).clamp(max=40.0)),
                 torch.exp(-((d_nl / 2.50) ** 2).clamp(max=40.0)),
             ),
             dim=-1,
-        )  # (B, N, P, 6) float32
-        # (B, H, N, P) float32 mass-match attention bias
-        m_bias = self.mass_bias(mm.to(dtype)).permute(0, 3, 1, 2).float()
+        )  # (B, N, P, 9) float32
+        m_bias = self.mass_bias(mm.to(dtype)).permute(0, 3, 1, 2).float()  # (B, H, N, P)
 
         a_norm = self.atom_norm(atom)
         p_norm = self.peak_norm(h_peak)
 
-        # Direction 1: Atom attends to MS2 peaks (computed in float32 softmax for pure FP16 zero-NaN guarantee)
+        # Direction 1: Atom attends to MS2 peaks + learned no-peak dustbin slot (zero-NaN even with 0 peaks!)
         q_a = self.atom_q(a_norm).view(b, n, self.n_heads, self.head_dim).permute(0, 2, 1, 3).float()
         kv_p = self.peak_kv(p_norm).view(b, p, 2, self.n_heads, self.head_dim).permute(2, 0, 3, 1, 4).float()
         k_p, v_p = kv_p[0], kv_p[1]
         scale = self.head_dim ** -0.5
         logits_ap = torch.matmul(q_a, k_p.transpose(-1, -2)) * scale + m_bias  # (B, H, N, P)
-        has_peaks = peak_mask.any(dim=-1)  # (B,)
         logits_ap = logits_ap.masked_fill(~peak_mask[:, None, None, :], -1e9)
-        attn_ap = torch.softmax(logits_ap, dim=-1)
-        attn_ap = attn_ap * (peak_mask[:, None, None, :] & has_peaks[:, None, None, None]).float()
+        dust_ap = self.atom_dustbin(a_norm).permute(0, 2, 1).float().unsqueeze(-1)  # (B, H, N, 1)
+        attn_ap = torch.softmax(torch.cat((logits_ap, dust_ap), dim=-1), dim=-1)[..., :p]
+        attn_ap = attn_ap * peak_mask[:, None, None, :].float()
         read_a = torch.matmul(attn_ap, v_p).permute(0, 2, 1, 3).contiguous().view(b, n, d).to(dtype)
         atom_out = atom + self.atom_out(read_a) * atom_mask[..., None].to(dtype)
 
-        # Direction 2: Soft fragment responsibilities R (B, H, P, N) -> co-fragmentation pair potential R^T diag(w) R
+        # Direction 2: Peak -> atom soft responsibilities R + learned background/noise dustbin slot
         q_p = self.resp_peak_q(p_norm).view(b, p, self.n_heads, self.head_dim).permute(0, 2, 1, 3).float()
         k_a = self.resp_atom_k(a_norm).view(b, n, self.n_heads, self.head_dim).permute(0, 2, 1, 3).float()
         logits_pa = torch.matmul(q_p, k_a.transpose(-1, -2)) * scale + m_bias.transpose(-1, -2)  # (B, H, P, N)
-        has_atoms = atom_mask.any(dim=-1)
         logits_pa = logits_pa.masked_fill(~atom_mask[:, None, None, :], -1e9)
-        resp = torch.softmax(logits_pa, dim=-1)
-        resp = resp * (atom_mask[:, None, None, :] & peak_mask[:, None, :, None] & has_atoms[:, None, None, None]).float()
+        dust_pa = self.resp_dustbin(p_norm).permute(0, 2, 1).float().unsqueeze(-1)  # (B, H, P, 1)
+        resp = torch.softmax(torch.cat((logits_pa, dust_pa), dim=-1), dim=-1)[..., :n]
+        resp = resp * (atom_mask[:, None, None, :] & peak_mask[:, None, :, None]).float()
 
         w_p = torch.sqrt(peak_int.float().clamp(0.0, 1.0) + 1e-6) * peak_mask.float()  # (B, P)
         w_sum = w_p.sum(dim=-1).clamp(min=1e-3)  # (B,)
         w_sqrt = torch.sqrt(w_p / w_sum[:, None])[:, None, :, None]  # (B, 1, P, 1)
         r_weighted = resp * w_sqrt  # (B, H, P, N)
-        # Symmetric co-fragmentation Gram matrix: (B, H, N, N) -> (B, N, N, H)
         co_frag = torch.matmul(r_weighted.transpose(-1, -2), r_weighted).permute(0, 2, 3, 1)
         pair_ev = self.cofrag_proj(co_frag.to(dtype))
         pair_valid = _pair_mask(atom_mask)
@@ -759,12 +822,25 @@ class GraphCompletionDecoder(nn.Module):
         c = self.cfg
         self.spec_enc = ScanBagEncoder(c)
         self.frag_attn = SoftFragmentCrossAttention(c.d_model, c.d_pair, c.n_heads)
+        self.frag_attn_mid = (
+            SoftFragmentCrossAttention(c.d_model, c.d_pair, c.n_heads) if c.use_mid_frag_attn else None
+        )
+
+        # Direct Morgan2-2048 substructure auxiliary head on `h_query` (permutation-invariant spectral grounding!)
+        self.fp_head = nn.Sequential(
+            nn.LayerNorm(c.d_model),
+            nn.Linear(c.d_model, 2 * c.d_model),
+            nn.GELU(),
+            nn.Linear(2 * c.d_model, c.fp_bits),
+        )
+        self.register_buffer("z_to_eidx", torch.tensor(_Z_TO_EIDX_LIST, dtype=torch.long), persistent=False)
 
         # Heavy-atom node embeddings
         self.atom_emb = nn.Embedding(max(_ATOMIC) + 1, c.d_model, padding_idx=0)
         self.slot_emb = nn.Embedding(c.max_atoms, c.d_model)
         self.deg_emb = nn.Embedding(8, c.d_model)
         self.rem_emb = nn.Embedding(8, c.d_model)
+        self.max_rem_emb = nn.Embedding(8, c.d_model)
         self.charge_in_emb = nn.Embedding(MASK_CHARGE + 1, c.d_model)
         self.donor_atom_emb = nn.Embedding(2, c.d_model)
         self.frontier_emb = nn.Embedding(2, c.d_model)
@@ -817,21 +893,53 @@ class GraphCompletionDecoder(nn.Module):
             formula_vec,
         )
 
+    @torch.inference_mode()
+    def predict_fp_probs(
+        self,
+        peak_mz: torch.Tensor,
+        peak_nl: torch.Tensor,
+        peak_int: torch.Tensor,
+        peak_adduct: torch.Tensor,
+        peak_ce: torch.Tensor,
+        peak_has_ce: torch.Tensor,
+        peak_pol: torch.Tensor,
+        peak_mask: torch.Tensor,
+        precursor_mass: torch.Tensor,
+        formula_vec: torch.Tensor,
+    ) -> torch.Tensor:
+        """Predict per-query `(B, fp_bits)` Morgan2-2048 substructure probabilities directly from MS/MS scan bags."""
+        h_query, _ = self.encode_spectrum(
+            peak_mz,
+            peak_nl,
+            peak_int,
+            peak_adduct,
+            peak_ce,
+            peak_has_ce,
+            peak_pol,
+            peak_mask,
+            precursor_mass,
+            formula_vec,
+        )
+        return torch.sigmoid(self.fp_head(h_query).float())
+
     def decode_step(
         self,
         elements_z: torch.Tensor,       # (B, N) int64 atomic numbers (0=pad)
         cur_bonds: torch.Tensor,        # (B, N, N) int64 current Kekule bonds (0..3, 0=unrevealed)
         cur_charges: torch.Tensor,      # (B, N) int64 (0..4 for -2..+2, 5=MASK_CHARGE)
-        cur_rem: torch.Tensor,          # (B, N) int64 remaining valence (0..6, 7=unknown)
+        cur_rem: torch.Tensor,          # (B, N) int64 observed remaining valence (0..6, 7=pad)
+        cur_max_rem: torch.Tensor,      # (B, N) int64 observed max hypervalent remaining (0..6, 7=pad)
         donor_atom_mask: torch.Tensor,  # (B, N) bool
         donor_pair_state: torch.Tensor, # (B, N, N) int64 (0=unrevealed/empty, 1=donor_bond, 2=donor_nonbond)
-        comp_mass: torch.Tensor,        # (B, N) float32 current connected-component mass
+        comp_mass: torch.Tensor,        # (B, N) float32 observed connected-component mass
         progress: torch.Tensor,         # (B, 4) float32 [e_rem_frac, comp_frac, h_per_atom, dbe_per_atom]
         h_query: torch.Tensor,          # (B, D)
         h_peak: torch.Tensor,           # (B, P, D)
         peak_mz: torch.Tensor,          # (B, P)
         peak_nl: torch.Tensor,          # (B, P)
         peak_int: torch.Tensor,         # (B, P)
+        peak_adduct: torch.Tensor,      # (B, P) int64
+        peak_pol: torch.Tensor,         # (B, P) int64
         peak_mask: torch.Tensor,        # (B, P) bool
     ) -> GraphCompletionOutputs:
         """One 6-block width-192 pair-model refinement pass over the current partial graph state."""
@@ -841,7 +949,7 @@ class GraphCompletionDecoder(nn.Module):
         pair_valid = _pair_mask(atom_mask)
 
         cur_deg = cur_bonds.clamp(0, 3).sum(dim=-1).clamp(0, 7)
-        is_frontier = ((cur_deg > 0) & (cur_rem > 0) & (cur_rem < 7) & atom_mask).long()
+        is_frontier = ((cur_deg > 0) & (cur_max_rem > 0) & (cur_max_rem < 7) & atom_mask).long()
 
         # Atom state representation
         slot_ids = torch.arange(n, device=elements_z.device)
@@ -851,6 +959,7 @@ class GraphCompletionDecoder(nn.Module):
             + self.slot_emb(slot_ids)[None, :, :]
             + self.deg_emb(cur_deg)
             + self.rem_emb(cur_rem.clamp(0, 7))
+            + self.max_rem_emb(cur_max_rem.clamp(0, 7))
             + self.charge_in_emb(cur_charges.clamp(0, MASK_CHARGE))
             + self.donor_atom_emb(donor_atom_mask.long())
             + self.frontier_emb(is_frontier)
@@ -858,9 +967,9 @@ class GraphCompletionDecoder(nn.Module):
         ).to(dtype)
         atom = atom * atom_mask[..., None].to(dtype)
 
-        # Soft fragment responsibilities -> atom update + co-fragmentation pair potential
+        # Layer-0 signed adduct-aware soft fragment cross-attention + dustbin
         atom, pair_cofrag = self.frag_attn(
-            atom, atom_mask, comp_mass, h_peak, peak_mz, peak_nl, peak_int, peak_mask
+            atom, atom_mask, comp_mass, h_peak, peak_mz, peak_nl, peak_int, peak_adduct, peak_pol, peak_mask
         )
 
         # Pair state: strictly zero-initialized for unrevealed pairs in empty-start mode (+ co-frag evidence)
@@ -871,8 +980,14 @@ class GraphCompletionDecoder(nn.Module):
         ).to(dtype)
         pair = pair * pair_valid[..., None].to(dtype)
 
-        for block in self.blocks:
+        mid_idx = len(self.blocks) // 2
+        for bi, block in enumerate(self.blocks):
             atom, pair = block(atom, pair, atom_mask, pair_valid)
+            if self.frag_attn_mid is not None and bi + 1 == mid_idx:
+                atom, pair_cofrag_mid = self.frag_attn_mid(
+                    atom, atom_mask, comp_mass, h_peak, peak_mz, peak_nl, peak_int, peak_adduct, peak_pol, peak_mask
+                )
+                pair = (pair + pair_cofrag_mid) * pair_valid[..., None].to(dtype)
 
         # Symmetric bond logits (B, N, N, 5): channels 0..3 = Kekule (none, single, double, triple), channel 4 = aromatic
         raw_bond = self.bond_head(pair)
@@ -886,7 +1001,8 @@ class GraphCompletionDecoder(nn.Module):
         charge_logits = self.charge_head(atom)
         h_logits = self.h_head(atom)
         valence_logits = self.valence_head(atom)
-        return GraphCompletionOutputs(bond_logits, attach_logits, charge_logits, h_logits, valence_logits)
+        fp_logits = self.fp_head(h_query)
+        return GraphCompletionOutputs(bond_logits, attach_logits, charge_logits, h_logits, valence_logits, fp_logits)
 
     def forward(
         self,
@@ -894,6 +1010,7 @@ class GraphCompletionDecoder(nn.Module):
         cur_bonds: torch.Tensor,
         cur_charges: torch.Tensor,
         cur_rem: torch.Tensor,
+        cur_max_rem: torch.Tensor,
         donor_atom_mask: torch.Tensor,
         donor_pair_state: torch.Tensor,
         comp_mass: torch.Tensor,
@@ -926,6 +1043,7 @@ class GraphCompletionDecoder(nn.Module):
             cur_bonds,
             cur_charges,
             cur_rem,
+            cur_max_rem,
             donor_atom_mask,
             donor_pair_state,
             comp_mass,
@@ -935,6 +1053,8 @@ class GraphCompletionDecoder(nn.Module):
             peak_mz,
             peak_nl,
             peak_int,
+            peak_adduct,
+            peak_pol,
             peak_mask,
         )
 
@@ -943,22 +1063,26 @@ class GraphCompletionDecoder(nn.Module):
         outputs: GraphCompletionOutputs,
         elements_z: torch.Tensor,
         cur_bonds: torch.Tensor,
+        donor_atom_mask: torch.Tensor,
         target_bonds: torch.Tensor,     # (B, N, N) int64 Kekule 0..3
         target_arom: torch.Tensor,      # (B, N, N) bool aromatic bonds
         target_charges: torch.Tensor,   # (B, N) int64 0..4 (-2..+2)
         target_h: torch.Tensor,         # (B, N) int64 0..4
         target_valence: torch.Tensor,   # (B, N) int64 0..6
+        target_fp: torch.Tensor | None = None,  # (B, fp_bits) float 0/1
+        has_fp: torch.Tensor | None = None,     # (B,) bool
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        """Multi-task permutation-aligned completion loss emphasizing unrevealed frontier bonds."""
+        """Multi-task completion loss + Morgan2 substructure BCE + symmetry-invariant frontier/global bond losses."""
         atom_mask = elements_z.ne(0)
         n = atom_mask.shape[1]
         legal = _pair_mask(atom_mask)
         upper = torch.ones((n, n), device=atom_mask.device, dtype=torch.bool).triu(1)[None, :, :]
         pairs = legal & upper
 
-        # Unrevealed / missing bond focus: weight unrevealed pairs 2x so the model focuses on completion, not copying
+        # Focus on unrevealed pairs AND perturbed revealed pairs (teaching reversal of wrong donor/prefix edges!)
         unrevealed = cur_bonds.eq(0) & pairs
-        pair_w = torch.where(unrevealed, 2.0, 0.5) * pairs.float()
+        mismatched = cur_bonds.ne(target_bonds) & pairs
+        pair_w = torch.where(unrevealed | mismatched, 2.0, 0.5) * pairs.float()
 
         b_logits = outputs.bond_logits.float()
         kek_logits = b_logits[..., :4]
@@ -967,7 +1091,6 @@ class GraphCompletionDecoder(nn.Module):
         bonded = target_bonds.ne(0)
         occupancy = torch.logsumexp(kek_logits[..., 1:4], dim=-1)
         pres_bce = F.binary_cross_entropy_with_logits(occupancy, bonded.float(), reduction="none")
-        # Emphasize true missing bonds (sparse positive class)
         missing_pos = bonded & unrevealed
         pos_boost = torch.where(missing_pos, 4.0, 1.0)
         w_pres = pair_w * pos_boost
@@ -979,7 +1102,7 @@ class GraphCompletionDecoder(nn.Module):
             reduction="none",
         )
         real_bonds = bonded & pairs
-        w_ord = torch.where(missing_pos, 2.0, 0.5) * real_bonds.float()
+        w_ord = torch.where(missing_pos | mismatched, 2.0, 0.5) * real_bonds.float()
         loss_order = (order_ce * w_ord).sum() / w_ord.sum().clamp(min=1.0)
 
         arom_bce = F.binary_cross_entropy_with_logits(arom_logit, target_arom.float(), reduction="none")
@@ -1005,6 +1128,46 @@ class GraphCompletionDecoder(nn.Module):
         loss_val = (v_ce * atom_mask.float()).sum() / denom_a
         loss_deg = (deg_l1 * atom_mask.float()).sum() / denom_a
 
+        # Permutation-invariant symmetry-marginalized losses (zero isolated-slot permutation noise!)
+        p_bond = torch.softmax(kek_logits, dim=-1)[..., 1:4] * legal[..., None].float()  # (B, N, N, 3)
+        t_bond_oh = F.one_hot(target_bonds.clamp(0, 3), 4)[..., 1:4].float() * legal[..., None].float()
+        e_idx = self.z_to_eidx[elements_z.clamp(0, max(_ATOMIC))]  # (B, N) in 0..15
+        e_oh = F.one_hot(e_idx, len(ELEMENTS)).float() * atom_mask[..., None].float()  # (B, N, 16)
+
+        # (a) Anchored-to-isolated symmetry-equivalent attachment count per (u, elem_v, order)
+        anchored = ((c_deg > 0) | donor_atom_mask) & atom_mask
+        isolated = atom_mask & ~anchored
+        iso_e = e_oh * isolated[..., None].float()  # (B, N, 16)
+        pred_front = torch.einsum("buvo,bve->bueo", p_bond, iso_e)
+        true_front = torch.einsum("buvo,bve->bueo", t_bond_oh, iso_e)
+        has_iso_e = iso_e.sum(dim=1) > 0.5  # (B, 16)
+        front_mask = (anchored[:, :, None] & has_iso_e[:, None, :])[..., None].float()  # (B, N, 16, 1)
+        loss_sym_front = (
+            F.smooth_l1_loss(pred_front, true_front, reduction="none") * front_mask
+        ).sum() / (front_mask.sum() * 3.0).clamp(min=1.0)
+
+        # (b) Global permutation-invariant element-pair bond-order counts (crucial for empty-start grounding!)
+        p_bond_u = p_bond * upper[..., None].float()
+        t_bond_u = t_bond_oh * upper[..., None].float()
+        pred_glob = torch.einsum("bue,buvo,bvf->befo", e_oh, p_bond_u, e_oh)
+        true_glob = torch.einsum("bue,buvo,bvf->befo", e_oh, t_bond_u, e_oh)
+        # Symmetrize (e, f) so element-pair counts are independent of index order
+        pred_glob = 0.5 * (pred_glob + pred_glob.transpose(1, 2))
+        true_glob = 0.5 * (true_glob + true_glob.transpose(1, 2))
+        n_scale = atom_mask.float().sum(dim=-1).clamp(min=1.0)[:, None, None, None]
+        loss_sym_glob = F.smooth_l1_loss(pred_glob / n_scale, true_glob / n_scale, reduction="mean") * 25.0
+
+        # (c) Direct Morgan2-2048 substructure BCE on `h_query` (pos_weight=4.0 for sparse active bits!)
+        if target_fp is not None and has_fp is not None:
+            pos_w = torch.full((outputs.fp_logits.shape[-1],), 4.0, device=outputs.fp_logits.device, dtype=torch.float32)
+            fp_bce = F.binary_cross_entropy_with_logits(
+                outputs.fp_logits.float(), target_fp.float(), pos_weight=pos_w, reduction="none"
+            ).mean(dim=-1)
+            fp_m = has_fp.float()
+            loss_fp = (fp_bce * fp_m).sum() / fp_m.sum().clamp(min=1.0)
+        else:
+            loss_fp = outputs.fp_logits.new_zeros((), dtype=torch.float32)
+
         total = (
             1.5 * loss_pres
             + 1.0 * loss_order
@@ -1014,6 +1177,9 @@ class GraphCompletionDecoder(nn.Module):
             + 0.50 * loss_h
             + 0.40 * loss_val
             + 0.15 * loss_deg
+            + 0.60 * loss_sym_front
+            + 0.30 * loss_sym_glob
+            + 1.50 * loss_fp
         )
         metrics = {
             "loss_pres": loss_pres.detach(),
@@ -1023,6 +1189,9 @@ class GraphCompletionDecoder(nn.Module):
             "loss_charge": loss_charge.detach(),
             "loss_h": loss_h.detach(),
             "loss_val": loss_val.detach(),
+            "loss_sym_front": loss_sym_front.detach(),
+            "loss_sym_glob": loss_sym_glob.detach(),
+            "loss_fp": loss_fp.detach(),
         }
         return total, metrics
 
@@ -1043,17 +1212,21 @@ class GraphCompletionDecoder(nn.Module):
         *,
         donor_subgraphs: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] | None = None,
         draws: int = 16,
-        rounds: int = 8,
-        temperatures: tuple[float, ...] = (0.7, 1.0, 1.2),
+        rounds: int = 10,
+        temperatures: tuple[float, ...] = (0.35, 0.60, 0.85, 1.10),
         attach_weight: float = 0.15,
         lock_donor_nonbonds: bool = False,
+        allow_reversible: bool = True,
         seed: int = 0,
         compute_metric_key: bool = True,
     ) -> list[list[tuple[str, str, str, float]]]:
         """Multi-round constrained bond-frontier sampling returning 100% formula-valid connected molecules.
 
-        Returns per-query list of `(smiles, ik14, metric_key, log_score)` of length `draws`
-        (empty strings only if the input formula itself is chemically unsupported).
+        Uses strictly observed zero-leak partial features, dynamic `S(2<->4<->6)` / `P(3<->5)` hypervalent
+        adjustment across rounds, optional reversible non-bridge bond correction, symmetry-aggregated Top-K
+        frontier stepping, and taken-frontier + bonded-edge log-probability proposal scoring.
+
+        Returns per-query list of `(smiles, ik14, metric_key, log_score)` of length `draws`.
         """
         device = peak_mz.device
         dtype = next(self.parameters()).dtype
@@ -1110,47 +1283,44 @@ class GraphCompletionDecoder(nn.Module):
         total = b * draws
         rng = np.random.default_rng(seed)
 
-        # Allocate padded batch arrays on CPU for Numba frontier stepping
         atoms_z = np.zeros((total, max_n), dtype=np.int16)
         bonds = np.zeros((total, max_n, max_n), dtype=np.int8)
         charges = np.zeros((total, max_n), dtype=np.int8)
+        donor_charges = np.zeros((total, max_n), dtype=np.int8)
         valences = np.zeros((total, max_n), dtype=np.int16)
         rem = np.zeros((total, max_n), dtype=np.int16)
         roots = np.zeros((total, max_n), dtype=np.int32)
         comp_rem = np.zeros((total, max_n), dtype=np.int16)
         n_comp = np.zeros(total, dtype=np.int32)
         e_rem = np.zeros(total, dtype=np.int32)
-        e_init = np.ones(total, dtype=np.int32)
         h_target = np.zeros(total, dtype=np.int32)
         n_atoms = np.zeros(total, dtype=np.int32)
         donor_mask = np.zeros((total, max_n), dtype=np.bool_)
         donor_pair_state = np.zeros((total, max_n, max_n), dtype=np.int8)
         forbidden = np.zeros((total, max_n, max_n), dtype=np.bool_)
-        dbe_arr = np.zeros(total, dtype=np.float32)
+        taken_logp_sum = np.zeros(total, dtype=np.float64)
+        taken_steps = np.zeros(total, dtype=np.int32)
 
         for qi, st in enumerate(init_states):
             if st is None:
                 continue
             n = st.n_atoms
-            fv = st.formula
-            dbe_q = float(fv[0] - 0.5 * fv[1] + 0.5 * (fv[2] + fv[4]) - 0.5 * (fv[6] + fv[7] + fv[8] + fv[9]) + 1.0)
             for d in range(draws):
                 idx = qi * draws + d
                 atoms_z[idx, :n] = st.atoms
                 bonds[idx, :n, :n] = st.bonds
                 charges[idx, :n] = st.charges
+                donor_charges[idx, :n] = np.where(st.donor_mask, st.charges, 0)
                 valences[idx, :n] = st.valences
                 rem[idx, :n] = st.rem
                 roots[idx, :n] = st.roots
                 comp_rem[idx, :n] = st.comp_rem
                 n_comp[idx] = st.n_components
                 e_rem[idx] = st.e_rem
-                e_init[idx] = max(st.e_rem, 1)
                 h_target[idx] = st.h_target
                 n_atoms[idx] = n
                 donor_mask[idx, :n] = st.donor_mask
                 forbidden[idx, :n, :n] = st.forbidden_pairs
-                dbe_arr[idx] = dbe_q
                 if np.any(st.donor_mask):
                     m_don = int(st.donor_mask.sum())
                     for u in range(m_don):
@@ -1158,42 +1328,45 @@ class GraphCompletionDecoder(nn.Module):
                             code = 1 if st.bonds[u, v] > 0 else 2
                             donor_pair_state[idx, u, v] = donor_pair_state[idx, v, u] = code
 
-        # Expand spectrum tensors across draws
         hq_rep = h_query.repeat_interleave(draws, dim=0)
         hp_rep = h_peak.repeat_interleave(draws, dim=0)
         pmz_rep = peak_mz.repeat_interleave(draws, dim=0)
         pnl_rep = peak_nl.repeat_interleave(draws, dim=0)
         pint_rep = peak_int.repeat_interleave(draws, dim=0)
+        padd_rep = peak_adduct.repeat_interleave(draws, dim=0)
+        ppol_rep = peak_pol.repeat_interleave(draws, dim=0)
         pmask_rep = peak_mask.repeat_interleave(draws, dim=0)
 
         el_t = torch.from_numpy(atoms_z.astype(np.int64)).to(device)
         dmask_t = torch.from_numpy(donor_mask).to(device)
         dpair_t = torch.from_numpy(donor_pair_state.astype(np.int64)).to(device)
 
-        # Assign per-draw temperatures
         temps = np.asarray([temperatures[d % len(temperatures)] for d in range(draws)], dtype=np.float32)
         temps_all = np.tile(temps, b)
+        step_temps = temps_all.copy()
+        step_temps[0::draws] = 0.0  # Draw 0 per query is strictly greedy!
 
-        # Round 0: predict initial charges/valences and re-project frontier states with Gumbel diversity!
         for r in range(rounds):
-            comp_m = compute_component_masses_batch(atoms_z, rem, roots, n_atoms, _MASS_BY_Z, _H_MASS)
-            prog = np.stack(
-                (
-                    e_rem.astype(np.float32) / np.maximum(e_init.astype(np.float32), 1.0),
-                    n_comp.astype(np.float32) / np.maximum(n_atoms.astype(np.float32), 1.0),
-                    h_target.astype(np.float32) / np.maximum(n_atoms.astype(np.float32), 1.0),
-                    dbe_arr / np.maximum(n_atoms.astype(np.float32), 1.0),
-                ),
-                axis=-1,
+            # ZERO-LEAK OBSERVED FEATURES: exact same kernel as training!
+            obs_rem, max_rem, comp_m, prog, obs_q = compute_observed_partial_features_batch(
+                atoms_z,
+                bonds,
+                donor_mask,
+                donor_charges,
+                h_target,
+                n_atoms,
+                CERTIFIED_VALENCE_TABLE,
+                ORGANIC_MAX_VALENCE_TABLE,
+                _MASS_BY_Z,
+                _H_MASS,
             )
-            cur_q_in = np.where(donor_mask | (r > 0), charges.astype(np.int64) + 2, MASK_CHARGE)
-            cur_rem_in = np.where(atoms_z > 0, np.clip(rem, 0, 6), 7)
 
             out = self.decode_step(
                 el_t,
                 torch.from_numpy(bonds.astype(np.int64)).to(device),
-                torch.from_numpy(cur_q_in).to(device),
-                torch.from_numpy(cur_rem_in.astype(np.int64)).to(device),
+                torch.from_numpy(obs_q).to(device),
+                torch.from_numpy(obs_rem).to(device),
+                torch.from_numpy(max_rem).to(device),
                 dmask_t,
                 dpair_t,
                 torch.from_numpy(comp_m).to(device),
@@ -1203,13 +1376,14 @@ class GraphCompletionDecoder(nn.Module):
                 pmz_rep,
                 pnl_rep,
                 pint_rep,
+                padd_rep,
+                ppol_rep,
                 pmask_rep,
             )
 
-            # On Round 0, project predicted charges & valences (with temperature-scaled Gumbel noise)
+            v_log_np = out.valence_logits.float().log_softmax(dim=-1).cpu().numpy()
             if r == 0:
                 c_log_np = out.charge_logits.float().log_softmax(dim=-1).cpu().numpy()
-                v_log_np = out.valence_logits.float().log_softmax(dim=-1).cpu().numpy()
                 for qi, st in enumerate(init_states):
                     if st is None:
                         continue
@@ -1217,7 +1391,6 @@ class GraphCompletionDecoder(nn.Module):
                     for d in range(draws):
                         idx = qi * draws + d
                         t_d = float(temps_all[idx])
-                        # Draw 0 is greedy (zero noise); draws >= 1 add temperature-scaled Gumbel diversity
                         if d > 0 and t_d > 0.0:
                             u_c = np.clip(rng.random((n, 5)), 1e-7, 1.0 - 1e-7)
                             u_v = np.clip(rng.random((n, 7)), 1e-7, 1.0 - 1e-7)
@@ -1248,19 +1421,53 @@ class GraphCompletionDecoder(nn.Module):
                             comp_rem[idx, :n] = st_d.comp_rem
                             n_comp[idx] = st_d.n_components
                             e_rem[idx] = st_d.e_rem
-                            e_init[idx] = max(st_d.e_rem, 1)
                         except ValueError:
                             pass
+            elif r < rounds - 1:
+                # Dynamic hypervalent S(2<->4<->6) & P(3<->5) updates conditioned on current partial graph!
+                adjust_hypervalent_batch(
+                    atoms_z,
+                    charges,
+                    valences,
+                    bonds,
+                    rem,
+                    roots,
+                    comp_rem,
+                    n_comp,
+                    e_rem,
+                    h_target,
+                    n_atoms,
+                    forbidden,
+                    v_log_np,
+                    step_temps,
+                    seed + r * 6131,
+                )
 
-            # Clean Kekule log-probabilities -> Top-K legal-frontier softmax sampling (zero O(N^2) Gumbel blowup!)
             kek_logp = out.bond_logits[..., :4].float().log_softmax(dim=-1).cpu().numpy()
             att_logp = F.logsigmoid(out.attach_logits.float()).cpu().numpy()
-            step_temps = temps_all.copy()
-            step_temps[0::draws] = 0.0  # Draw 0 per query is strictly greedy!
+
+            # Optional reversible non-bridge edit on intermediate rounds to recover from wrong donor/early bonds
+            if allow_reversible and 1 <= r <= rounds - 3:
+                try_reversible_edits_batch(
+                    bonds,
+                    rem,
+                    roots,
+                    comp_rem,
+                    n_comp,
+                    e_rem,
+                    h_target,
+                    n_atoms,
+                    donor_mask,
+                    forbidden,
+                    kek_logp,
+                    2.5,
+                )
 
             rem_rounds = rounds - r
             k_steps = np.where(e_rem > 0, (e_rem + rem_rounds - 1) // rem_rounds, 0).astype(np.int32)
             advance_frontier_batch(
+                atoms_z,
+                donor_mask,
                 bonds,
                 rem,
                 roots,
@@ -1273,6 +1480,8 @@ class GraphCompletionDecoder(nn.Module):
                 att_logp,
                 forbidden,
                 k_steps,
+                taken_logp_sum,
+                taken_steps,
                 attach_weight,
                 True,
                 step_temps,
@@ -1282,7 +1491,7 @@ class GraphCompletionDecoder(nn.Module):
             if not np.any(e_rem > 0):
                 break
 
-        # Final clean log-likelihood score from the last forward pass
+        # Score finished proposals by taken-frontier transition log-prob + final bonded-edge log-prob (NOT ~95% non-bonds!)
         final_logp = out.bond_logits[..., :4].float().log_softmax(dim=-1).cpu().numpy()
         results: list[list[tuple[str, str, str, float]]] = []
         for qi, st in enumerate(init_states):
@@ -1313,7 +1522,10 @@ class GraphCompletionDecoder(nn.Module):
                 if smi:
                     iu, iv = np.triu_indices(n, k=1)
                     b_ord = bonds[idx, iu, iv]
-                    sc = float(final_logp[idx, iu, iv, b_ord].mean())
+                    pos_m = b_ord > 0
+                    bonded_sc = float(final_logp[idx, iu[pos_m], iv[pos_m], b_ord[pos_m]].mean()) if np.any(pos_m) else -5.0
+                    taken_sc = float(taken_logp_sum[idx] / max(int(taken_steps[idx]), 1)) if int(taken_steps[idx]) > 0 else bonded_sc
+                    sc = 0.5 * taken_sc + 0.5 * bonded_sc
                 else:
                     sc = -1e9
                 row_res.append((smi, ik14, mk, sc))
@@ -1322,6 +1534,7 @@ class GraphCompletionDecoder(nn.Module):
 
 
 __all__ = [
+    "ADDUCT_CARRIER_MASS",
     "ADDUCT_TO_ID",
     "BondFrontierState",
     "BridgeCondition",
@@ -1335,6 +1548,8 @@ __all__ = [
     "MASK_BOND",
     "MASK_CHARGE",
     "N_ADDUCT_CLASSES",
+    "ORGANIC_MAX_VALENCE_TABLE",
+    "POL_PROTON_OFFSET",
     "POSTERIOR_BITS",
     "ScanBagEncoder",
     "SoftFragmentCrossAttention",
