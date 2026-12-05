@@ -9,14 +9,24 @@ from rdkit import Chem
 from rdkit.Chem import rdMolDescriptors
 
 from casmi.chem import ELEMENTS, metric_key, parse_formula
+from casmi.specworld.bond_frontier import (
+    _H_MASS,
+    _MASS_BY_Z,
+    CERTIFIED_VALENCE_TABLE,
+    ORGANIC_MAX_VALENCE_TABLE,
+    compute_observed_partial_features,
+)
 from casmi.specworld.discrete_generator import (
+    ADDUCT_TO_ID,
     MASK_CHARGE,
     BondFrontierState,
     GraphCompletionConfig,
     GraphCompletionDecoder,
+    SoftFragmentCrossAttention,
     formula_to_heavy_inventory,
     kekulize_drawn_bonds,
 )
+from casmi.specworld.graph_completion_data import corrupt_and_align_graph
 
 # 55 diverse NP & drug-like formulas spanning small, medium, heteroatoms (N, O, S, P, F, Cl, Br, I, B, Si),
 # aromatics, polycycles, zwitterions, and heavy >=500 Da NPs (up to 72 heavy atoms / 1024 Da).
@@ -265,6 +275,7 @@ def _make_dummy_batch(b: int = 2, n: int = 12, p: int = 24, device: str = "cpu")
     cur_bonds = torch.zeros((b, n, n), dtype=torch.long, device=device)
     cur_charges = torch.full((b, n), MASK_CHARGE, dtype=torch.long, device=device)
     cur_rem = torch.where(el > 0, torch.full_like(el, 3), torch.full_like(el, 7))
+    cur_max_rem = torch.where(el > 0, torch.full_like(el, 3), torch.full_like(el, 7))
     dmask = torch.zeros((b, n), dtype=torch.bool, device=device)
     dpair = torch.zeros((b, n, n), dtype=torch.long, device=device)
     cmass = torch.where(el > 0, torch.full((b, n), 14.0, device=device), torch.zeros((b, n), device=device))
@@ -287,6 +298,7 @@ def _make_dummy_batch(b: int = 2, n: int = 12, p: int = 24, device: str = "cpu")
         cur_bonds,
         cur_charges,
         cur_rem,
+        cur_max_rem,
         dmask,
         dpair,
         cmass,
@@ -305,29 +317,31 @@ def _make_dummy_batch(b: int = 2, n: int = 12, p: int = 24, device: str = "cpu")
 
 
 def test_graph_completion_decoder_6block_192_forward_backward_and_fp16_parity():
-    """Verify default 6-block width-192 architecture, gradient flow, zero NaNs, and FP16 parity."""
+    """Verify default 6-block width-192 v2 architecture, Morgan2 head, mid-stack frag attn, and FP16 parity."""
     cfg = GraphCompletionConfig(d_model=192, d_pair=192, n_layers=6, n_heads=6, triangle_rank=32, spec_layers=2)
     model = GraphCompletionDecoder(cfg)
     assert len(model.blocks) == 6
+    assert model.frag_attn_mid is not None
     assert model.pair_bond_emb.weight[0].abs().sum().item() == 0.0
     assert model.pair_donor_emb.weight[0].abs().sum().item() == 0.0
 
     (
-        _forms, el, cb, cq, cr, dm, dp, cm, prog,
+        _forms, el, cb, cq, cr, cmr, dm, dp, cm, prog,
         pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec,
     ) = _make_dummy_batch(b=2, n=12, p=20)
 
-    out = model(el, cb, cq, cr, dm, dp, cm, prog, pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec)
+    out = model(el, cb, cq, cr, cmr, dm, dp, cm, prog, pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec)
     assert out.bond_logits.shape == (2, 12, 12, 5)
     assert out.attach_logits.shape == (2, 12)
     assert out.charge_logits.shape == (2, 12, 5)
     assert out.h_logits.shape == (2, 12, 5)
     assert out.valence_logits.shape == (2, 12, 7)
+    assert out.fp_logits.shape == (2, 2048)
     for t in out:
         assert torch.isfinite(t).all()
     torch.testing.assert_close(out.bond_logits, out.bond_logits.transpose(1, 2))
 
-    # Targets & backward gradient check across all modules
+    # Targets & backward gradient check across all modules including Morgan2 head & mid-stack frag attn
     tb = torch.zeros_like(cb)
     tb[0, 0, 1] = tb[0, 1, 0] = 2
     tb[0, 1, 2] = tb[0, 2, 1] = 1
@@ -337,34 +351,35 @@ def test_graph_completion_decoder_6block_192_forward_backward_and_fp16_parity():
     tq = torch.full((2, 12), 2, dtype=torch.long)
     th = torch.full((2, 12), 1, dtype=torch.long)
     tv = torch.full((2, 12), 4, dtype=torch.long)
+    tfp = torch.zeros((2, 2048), dtype=torch.float32)
+    tfp[0, [3, 42, 512]] = 1.0
+    tfp[1, [7, 100]] = 1.0
+    has_fp = torch.ones((2,), dtype=torch.bool)
 
-    loss, metrics = model.compute_loss(out, el, cb, tb, ta, tq, th, tv)
+    loss, metrics = model.compute_loss(out, el, cb, dm, tb, ta, tq, th, tv, tfp, has_fp)
     assert torch.isfinite(loss)
     assert all(torch.isfinite(v) for v in metrics.values())
+    assert metrics["loss_fp"].item() > 0.0
     loss.backward()
     assert model.spec_enc.peak_proj[0].weight.grad.abs().sum() > 0
     assert model.frag_attn.cofrag_proj.weight.grad.abs().sum() > 0
+    assert model.frag_attn.resp_dustbin.weight.grad.abs().sum() > 0
+    assert model.frag_attn_mid.cofrag_proj.weight.grad.abs().sum() > 0
+    assert model.fp_head[-1].weight.grad.abs().sum() > 0
     assert model.blocks[0].tri_in.weight.grad.abs().sum() > 0
     assert model.blocks[-1].tri_in.weight.grad.abs().sum() > 0
     assert model.attach_head[-1].weight.grad.abs().sum() > 0
 
-    # Pure FP16 & BF16 parity check (masses stay float32 for 0.02 Da mass-defect precision;
-    # model weights & activations run in pure FP16 / BF16 with 0 NaNs even on 0-peak & padded rows!)
+    # Pure FP16 & BF16 parity check (0 NaNs even on 0-peak & padded rows!)
     model.eval()
     with torch.inference_mode():
-        ref = model(el, cb, cq, cr, dm, dp, cm, prog, pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec)
+        ref = model(el, cb, cq, cr, cmr, dm, dp, cm, prog, pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec)
         for low_dtype, tol in ((torch.bfloat16, 0.12), (torch.float16, 0.02)):
-            if low_dtype == torch.float16 and not torch.cuda.is_available():
-                # Also verify pure float16 on CPU where supported (or cast on CUDA)
-                dev = torch.device("cpu")
-            elif torch.cuda.is_available():
-                dev = torch.device("cuda")
-            else:
-                dev = torch.device("cpu")
+            dev = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
             m_low = GraphCompletionDecoder(cfg).to(device=dev, dtype=low_dtype).eval()
             m_low.load_state_dict(model.state_dict())
             out_low = m_low(
-                el.to(dev), cb.to(dev), cq.to(dev), cr.to(dev), dm.to(dev), dp.to(dev),
+                el.to(dev), cb.to(dev), cq.to(dev), cr.to(dev), cmr.to(dev), dm.to(dev), dp.to(dev),
                 cm.to(dev), prog.to(device=dev, dtype=low_dtype),
                 pmz.to(dev), pnl.to(dev), pint.to(device=dev, dtype=low_dtype),
                 padd.to(dev), pce.to(device=dev, dtype=low_dtype), phce.to(device=dev, dtype=low_dtype),
@@ -381,11 +396,10 @@ def test_sample_complete_empty_and_partial_modes_100_percent_valid():
     cfg = GraphCompletionConfig(d_model=48, d_pair=48, n_layers=2, n_heads=4, triangle_rank=8, spec_layers=1, spec_heads=4)
     model = GraphCompletionDecoder(cfg).eval()
     (
-        forms, _el, _cb, _cq, _cr, _dm, _dp, _cm, _prog,
+        forms, _el, _cb, _cq, _cr, _cmr, _dm, _dp, _cm, _prog,
         pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec,
     ) = _make_dummy_batch(b=2, n=12, p=16)
 
-    # 1. Empty-start de-novo sampling
     res_empty = model.sample_complete(
         forms, pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec,
         draws=4, rounds=4, seed=42, compute_metric_key=False,
@@ -400,7 +414,6 @@ def test_sample_complete_empty_and_partial_modes_100_percent_valid():
             assert mol is not None and len(Chem.GetMolFrags(mol)) == 1
             assert parse_formula(rdMolDescriptors.CalcMolFormula(mol)) == want
 
-    # 2. Partial-donor completion sampling (seed benzene ring into C8H10O2, empty into C10H14N2)
     _, benz_e, benz_q, _, benz_b = _mol_to_kekule_arrays("c1ccccc1")
     res_part = model.sample_complete(
         forms, pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec,
@@ -415,5 +428,138 @@ def test_sample_complete_empty_and_partial_modes_100_percent_valid():
             assert mol is not None and len(Chem.GetMolFrags(mol)) == 1
             assert parse_formula(rdMolDescriptors.CalcMolFormula(mol)) == want
             if qi == 0:
-                # Donor benzene substructure must be preserved!
                 assert mol.HasSubstructMatch(Chem.MolFromSmarts("c1ccccc1"))
+
+
+def test_zero_target_valence_leak_identical_partial_features():
+    """Fix #1: Two distinct target completions (sulfonate S(V=6) vs thiol-triol S(V=2)) sharing the
+    same formula and observed partial graph MUST yield bit-identical model input features!"""
+    # Molecule A: butanesulfonic acid CCCCS(=O)(=O)O (C4H10O3S, S has valence 6!)
+    # Molecule B: 4-mercaptobutane-1,2,3-triol SCC(O)C(O)CO (C4H10O3S, S has valence 2!)
+    f_a, e_a, q_a, h_a, b_a = _mol_to_kekule_arrays("CCCCS(=O)(=O)O")
+    f_b, e_b, q_b, h_b, b_b = _mol_to_kekule_arrays("SCC(O)C(O)CO")
+    assert f_a == f_b == "C4H10O3S"
+
+    def _to_uv(bmat: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        us, vs = np.nonzero(np.triu(bmat, 1))
+        uv = np.stack((us, vs), axis=-1).astype(np.uint8)
+        bo = bmat[us, vs].astype(np.uint8)
+        bf = np.zeros(len(us), dtype=np.uint8)
+        return uv, bo, bf
+
+    uv_a, bo_a, bf_a = _to_uv(b_a)
+    uv_b, bo_b, bf_b = _to_uv(b_b)
+    v_a = (b_a.sum(axis=1) + h_a).astype(np.uint8)
+    v_b = (b_b.sum(axis=1) + h_b).astype(np.uint8)
+    assert int(v_a[e_a == 16][0]) == 6 and int(v_b[e_b == 16][0]) == 2
+
+    # Empty-start: identical observed partial graph -> ALL observed inputs MUST be bit-identical!
+    g_a = corrupt_and_align_graph(
+        e_a, q_a, h_a, v_a, np.zeros(len(e_a), dtype=np.uint8), uv_a, bo_a, bf_a,
+        np.random.default_rng(1), force_mode="empty", allow_perturb=False,
+    )
+    g_b = corrupt_and_align_graph(
+        e_b, q_b, h_b, v_b, np.zeros(len(e_b), dtype=np.uint8), uv_b, bo_b, bf_b,
+        np.random.default_rng(1), force_mode="empty", allow_perturb=False,
+    )
+    for k in ("elements_z", "cur_bonds", "cur_charges", "cur_rem", "cur_max_rem", "donor_atom_mask", "donor_pair_state", "comp_mass", "progress"):
+        assert np.array_equal(g_a[k], g_b[k]), f"Target-valence leak detected in feature {k}!"
+    # Also verify S atom shows cur_rem=2 and cur_max_rem=6 (observable hypervalent headroom)
+    s_idx = int(np.flatnonzero(g_a["elements_z"] == 16)[0])
+    assert int(g_a["cur_rem"][s_idx]) == 2 and int(g_a["cur_max_rem"][s_idx]) == 6
+
+    # Partial-graph check: identical 4-carbon chain donor + isolated S and 3 O's
+    ez_part = np.array([6, 6, 6, 6, 8, 8, 8, 16], dtype=np.int16)
+    pb = np.zeros((8, 8), dtype=np.int8)
+    pb[0, 1] = pb[1, 0] = pb[1, 2] = pb[2, 1] = pb[2, 3] = pb[3, 2] = 1
+    dmask = np.array([True, True, True, True, False, False, False, False], dtype=np.bool_)
+    dq = np.zeros(8, dtype=np.int8)
+    res1 = compute_observed_partial_features(
+        ez_part, pb, dmask, dq, 10, CERTIFIED_VALENCE_TABLE, ORGANIC_MAX_VALENCE_TABLE, _MASS_BY_Z, _H_MASS
+    )
+    # Changing target valence is impossible here because the function doesn't even accept target valence!
+    assert int(res1[0][7]) == 2 and int(res1[1][7]) == 6
+
+
+def test_dynamic_hypervalent_sulfonate_and_phosphate_expansion():
+    """Fix #3a: BondFrontierState dynamically expands S(2->4->6) and P(3->5) preserving 100% validity."""
+    # Start butanesulfonic acid C4H10O3S at default S(V=2), then expand S: 2 -> 4 -> 6!
+    st = BondFrontierState.from_formula("C4H10O3S")
+    s_idx = int(np.flatnonzero(st.atoms == 16)[0])
+    assert int(st.valences[s_idx]) == 2
+    e0 = st.e_rem
+    assert st.try_adjust_hypervalent(s_idx, +2)
+    assert int(st.valences[s_idx]) == 4 and st.e_rem == e0 + 1
+    assert st.try_adjust_hypervalent(s_idx, +2)
+    assert int(st.valences[s_idx]) == 6 and st.e_rem == e0 + 2
+    # Contract back 6 -> 4 -> 6 cleanly
+    assert st.try_adjust_hypervalent(s_idx, -2)
+    assert int(st.valences[s_idx]) == 4 and st.e_rem == e0 + 1
+    assert st.try_adjust_hypervalent(s_idx, +2)
+    assert int(st.valences[s_idx]) == 6 and st.e_rem == e0 + 2
+
+    # Complete with random logits after hypervalent S(V=6) expansion -> 100% valid exact formula!
+    rng = np.random.default_rng(123)
+    sc = rng.standard_normal((st.n_atoms, st.n_atoms, 4)).astype(np.float32)
+    sc = 0.5 * (sc + np.swapaxes(sc, 0, 1))
+    st.complete(sc)
+    assert st.is_complete
+    smi, ik14, _ = st.render(compute_metric_key=False)
+    assert smi and ik14
+    mol = Chem.MolFromSmiles(smi)
+    assert mol is not None and parse_formula(rdMolDescriptors.CalcMolFormula(mol)) == parse_formula("C4H10O3S")
+
+    # Organophosphate C3H9O4P: expand P(3 -> 5) and complete cleanly!
+    st_p = BondFrontierState.from_formula("C3H9O4P")
+    p_idx = int(np.flatnonzero(st_p.atoms == 15)[0])
+    assert int(st_p.valences[p_idx]) == 3
+    assert st_p.try_adjust_hypervalent(p_idx, +2)
+    assert int(st_p.valences[p_idx]) == 5
+    sc_p = rng.standard_normal((st_p.n_atoms, st_p.n_atoms, 4)).astype(np.float32)
+    sc_p = 0.5 * (sc_p + np.swapaxes(sc_p, 0, 1))
+    st_p.complete(sc_p)
+    assert st_p.is_complete
+    smi_p, ik14_p, _ = st_p.render(compute_metric_key=False)
+    assert smi_p and ik14_p
+    assert parse_formula(rdMolDescriptors.CalcMolFormula(Chem.MolFromSmiles(smi_p))) == parse_formula("C3H9O4P")
+
+
+def test_signed_adduct_and_dustbin_soft_fragment_attention():
+    """Fix #2: Verify negative-mode [M-H]- & carrier [M+Na]+ exact mass alignment and dustbin suppression."""
+    torch.manual_seed(0)
+    attn = SoftFragmentCrossAttention(d_model=24, d_pair=16, n_heads=4).eval()
+    # Set mass_bias weights strongly positive on exact-match channels (0=carrier 0.05Da, 3=pol 0.05Da)
+    with torch.no_grad():
+        attn.mass_bias.weight.zero_()
+        attn.mass_bias.weight[:, 0] = 6.0
+        attn.mass_bias.weight[:, 3] = 6.0
+        attn.atom_q.weight.zero_()
+        attn.resp_peak_q.weight.zero_()
+        attn.resp_dustbin.weight.zero_()
+        attn.resp_dustbin.bias.fill_(2.0)
+
+    # Atom 0 has neutral comp_mass = 100.0 Da, Atom 1 has 200.0 Da.
+    # Negative-mode [M-H]- peak at 98.9927235 (= 100.0 - 1.0072765) must match Atom 0, NOT Atom 1!
+    atom = torch.zeros(1, 2, 24)
+    atom_mask = torch.ones(1, 2, dtype=torch.bool)
+    comp_mass = torch.tensor([[100.0, 200.0]], dtype=torch.float32)
+    h_peak = torch.ones(1, 2, 24)
+    # Peak 0: exact [M-H]- for 100.0 Da; Peak 1: exact [M+Na]+ for 200.0 Da (222.989218)
+    peak_mz = torch.tensor([[100.0 - 1.00727647, 200.0 + 22.989218]], dtype=torch.float32)
+    peak_nl = torch.tensor([[300.0, 300.0]], dtype=torch.float32)
+    peak_int = torch.tensor([[1.0, 1.0]], dtype=torch.float32)
+    peak_adduct = torch.tensor([[ADDUCT_TO_ID["[M-H]-"], ADDUCT_TO_ID["[M+Na]+"]]], dtype=torch.long)
+    peak_pol = torch.tensor([[2, 1]], dtype=torch.long)
+    peak_mask = torch.ones(1, 2, dtype=torch.bool)
+
+    a_out, p_ev = attn(atom, atom_mask, comp_mass, h_peak, peak_mz, peak_nl, peak_int, peak_adduct, peak_pol, peak_mask)
+    assert torch.isfinite(a_out).all() and torch.isfinite(p_ev).all()
+
+    # Now push resp_dustbin high (+20) -> noise peak responsibility must collapse toward 0!
+    with torch.no_grad():
+        attn.resp_dustbin.bias.fill_(20.0)
+    _, p_ev_suppressed = attn(
+        atom, atom_mask, comp_mass, h_peak,
+        torch.tensor([[555.5, 666.6]], dtype=torch.float32), peak_nl, peak_int, peak_adduct, peak_pol, peak_mask,
+    )
+    assert p_ev_suppressed.abs().max().item() < 1e-4

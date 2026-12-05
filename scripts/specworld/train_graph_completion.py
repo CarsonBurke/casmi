@@ -115,6 +115,7 @@ def evaluate_held_real(
     out: dict[str, float] = {}
     for mode_name, force_mode, shuffle_spec in (
         ("local", "local", False),
+        ("ring_del", "ring_del", False),
         ("ring_half", "ring_half", False),
         ("empty", "empty", False),
         ("empty_shuf", "empty", True),
@@ -123,6 +124,10 @@ def evaluate_held_real(
         tot_loss = 0.0
         tot_pres = 0.0
         tot_ord = 0.0
+        tot_fp = 0.0
+        tot_fp_tp = 0.0
+        tot_fp_pp = 0.0
+        tot_fp_gt = 0.0
         tot_n = 0
         for lo, hi, pad_n, def_bs in ATOM_BUCKETS:
             sub = val_all[(nh[val_all] >= lo) & (nh[val_all] <= hi)]
@@ -144,28 +149,43 @@ def evaluate_held_real(
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda", cache_enabled=False):
                     preds = model(
                         bdev["elements_z"], bdev["cur_bonds"], bdev["cur_charges"], bdev["cur_rem"],
-                        bdev["donor_atom_mask"], bdev["donor_pair_state"], bdev["comp_mass"], bdev["progress"],
+                        bdev["cur_max_rem"], bdev["donor_atom_mask"], bdev["donor_pair_state"],
+                        bdev["comp_mass"], bdev["progress"],
                         bdev["peak_mz"], bdev["peak_nl"], bdev["peak_int"], bdev["peak_adduct"],
                         bdev["peak_ce"], bdev["peak_has_ce"], bdev["peak_pol"], bdev["peak_mask"],
                         bdev["precursor_mass"], bdev["formula_vec"],
                     )
                     loss, met = model.compute_loss(
-                        preds, bdev["elements_z"], bdev["cur_bonds"],
+                        preds, bdev["elements_z"], bdev["cur_bonds"], bdev["donor_atom_mask"],
                         bdev["target_bonds"], bdev["target_arom"], bdev["target_charges"],
                         bdev["target_h"], bdev["target_valence"],
+                        bdev["target_fp"], bdev["has_fp"],
                     )
                 k = len(chunk)
                 tot_loss += float(loss.item()) * k
                 tot_pres += float(met["loss_pres"].item()) * k
                 tot_ord += float(met["loss_order"].item()) * k
+                tot_fp += float(met["loss_fp"].item()) * k
+                if bool(bdev["has_fp"].any().item()):
+                    p_bit = (preds.fp_logits.float() > 0.0).float()
+                    t_bit = bdev["target_fp"].float()
+                    tot_fp_tp += float((p_bit * t_bit).sum().item())
+                    tot_fp_pp += float(p_bit.sum().item())
+                    tot_fp_gt += float(t_bit.sum().item())
                 tot_n += k
         denom = max(tot_n, 1)
         out[f"{mode_name}_loss"] = round(tot_loss / denom, 5)
         out[f"{mode_name}_pres"] = round(tot_pres / denom, 5)
         out[f"{mode_name}_ord"] = round(tot_ord / denom, 5)
+        out[f"{mode_name}_fp"] = round(tot_fp / denom, 5)
+        if tot_fp_gt > 0.0:
+            out[f"{mode_name}_fp_f1"] = round(2.0 * tot_fp_tp / max(tot_fp_pp + tot_fp_gt, 1.0), 4)
 
-    out["val_mean"] = round((out["local_loss"] + out["ring_half_loss"] + out["empty_loss"]) / 3.0, 5)
+    out["val_mean"] = round((out["local_loss"] + out["ring_del_loss"] + out["ring_half_loss"] + out["empty_loss"]) / 4.0, 5)
     out["spec_gap_empty"] = round(out["empty_shuf_loss"] - out["empty_loss"], 5)
+    out["spec_gap_empty_graph"] = round(
+        (out["empty_shuf_loss"] - 1.5 * out["empty_shuf_fp"]) - (out["empty_loss"] - 1.5 * out["empty_fp"]), 5
+    )
     model.train()
     return out
 
@@ -188,7 +208,7 @@ def check_cuda_fp16_safety(model: GraphCompletionDecoder, store: PreparedGraphSt
         bdev = _move_batch(batch, device)
         out16 = m16(
             bdev["elements_z"], bdev["cur_bonds"], bdev["cur_charges"], bdev["cur_rem"],
-            bdev["donor_atom_mask"], bdev["donor_pair_state"], bdev["comp_mass"],
+            bdev["cur_max_rem"], bdev["donor_atom_mask"], bdev["donor_pair_state"], bdev["comp_mass"],
             bdev["progress"].half(), bdev["peak_mz"], bdev["peak_nl"], bdev["peak_int"].half(),
             bdev["peak_adduct"], bdev["peak_ce"].half(), bdev["peak_has_ce"].half(),
             bdev["peak_pol"], bdev["peak_mask"], bdev["precursor_mass"], bdev["formula_vec"].half(),
@@ -210,19 +230,24 @@ def update_ema(ema_model: torch.nn.Module, model: torch.nn.Module, decay: float)
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--prep-dir", type=Path, default=DATA_ROOT / "data/tmp/specworld_graph_completion_20261204/prep")
+    ap.add_argument(
+        "--fp-path",
+        type=Path,
+        default=DATA_ROOT / "data/tmp/specworld_graph_completion_v2_20261205/mol_morgan2048_packed.npy",
+    )
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--arm", choices=("real_only", "real_distill"), default="real_only")
-    ap.add_argument("--steps", type=int, default=16000)
+    ap.add_argument("--steps", type=int, default=60000)
     ap.add_argument("--profile-steps", type=int, default=0)
-    ap.add_argument("--eval-every", type=int, default=2000)
-    ap.add_argument("--lr", type=float, default=4e-4)
-    ap.add_argument("--warmup-steps", type=int, default=500)
-    ap.add_argument("--ema-decay", type=float, default=0.995)
+    ap.add_argument("--eval-every", type=int, default=4000)
+    ap.add_argument("--lr", type=float, default=5e-4)
+    ap.add_argument("--warmup-steps", type=int, default=1000)
+    ap.add_argument("--ema-decay", type=float, default=0.996)
     ap.add_argument("--distill-share", type=float, default=0.55)
     ap.add_argument("--real-np-boost", type=float, default=4.0)
     ap.add_argument("--init-from", type=Path, default=None)
     ap.add_argument("--no-compile", action="store_true")
-    ap.add_argument("--seed", type=int, default=20261204)
+    ap.add_argument("--seed", type=int, default=20261205)
     args = ap.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -238,6 +263,7 @@ def main() -> None:
             args.prep_dir,
             DATA_ROOT / "data/library_open_v2/spectra_store",
             DATA_ROOT / "data/cache/distill_coconut_lotus_fwd5_v4clean" if include_distill else None,
+            fp_path=args.fp_path if args.fp_path.is_file() else None,
         )
         stream = BucketedCompletionStream(
             store,
@@ -280,15 +306,17 @@ def main() -> None:
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda", cache_enabled=False):
                 preds = model(
                     bdev["elements_z"], bdev["cur_bonds"], bdev["cur_charges"], bdev["cur_rem"],
-                    bdev["donor_atom_mask"], bdev["donor_pair_state"], bdev["comp_mass"], bdev["progress"],
+                    bdev["cur_max_rem"], bdev["donor_atom_mask"], bdev["donor_pair_state"],
+                    bdev["comp_mass"], bdev["progress"],
                     bdev["peak_mz"], bdev["peak_nl"], bdev["peak_int"], bdev["peak_adduct"],
                     bdev["peak_ce"], bdev["peak_has_ce"], bdev["peak_pol"], bdev["peak_mask"],
                     bdev["precursor_mass"], bdev["formula_vec"],
                 )
                 loss, _ = raw_model.compute_loss(
-                    preds, bdev["elements_z"], bdev["cur_bonds"],
+                    preds, bdev["elements_z"], bdev["cur_bonds"], bdev["donor_atom_mask"],
                     bdev["target_bonds"], bdev["target_arom"], bdev["target_charges"],
                     bdev["target_h"], bdev["target_valence"],
+                    bdev["target_fp"], bdev["has_fp"],
                 )
             loss.backward()
             torch.nn.utils.clip_grad_norm_(raw_model.parameters(), 1.0)
