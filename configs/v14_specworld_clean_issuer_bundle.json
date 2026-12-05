@@ -111,6 +111,7 @@
   "c1_max_promote_per_query": 2,
   "c1_min_peaks": 2,
   "c1_pinned_corpus": "library_open_v2",
+  "c1_pinned_corpus_spectra_meta_sha256": "8bec3d6eac5f5ec668704ca444650f800c0a04df7717e2a5ca5cbd04e887e8cd",
   "c1_pinned_corpus_structures_sha256": "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc",
   "c1_rank1_min_phys_z": -1.0,
   "c1_rank1_thresh": 0.85,

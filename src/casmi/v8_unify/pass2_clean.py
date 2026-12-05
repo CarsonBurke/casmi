@@ -233,16 +233,20 @@ def anchor_pass2_pure_physics(
     sd_priors: dict[str, float] | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Standardize BOTH Stage-A reference rows and Pass-2 candidates strictly per-query against Stage-A
-    using bag-size-invariant lower-bounded spread:
+    using lower-tail-invariant robust upper-half spread:
 
-        sd_safe = max(sd_empirical, 1.4826 * MAD_empirical, sd_prior)
+        sd_safe = max(1.4826 * max(0.0, Q75 - median), sd_prior)
 
     Returns `(db_out, p2_out)` with `p2_phys_score` on the EXACT same per-query physical scale!
     - Eliminates small-DB (`n=2`) and stereoisomer (`sd=0.01`) Z-score explosions via `sd_prior` floor.
-    - NEVER shrinks multi-spectrum bags (`H1` `SD=15..20`) downward toward single-spectrum W1 priors!
-    - When a query has `>= 3` finite reference rows, uses reference `(median, max(sd, mad_sd, sd_prior))`;
-      when `1..2` reference rows, uses reference median and `max(p2_sd, sd_prior)`;
-      when `0` reference rows (empty DB), standardizes Pass-2 rows within-query.
+    - NEVER shrinks multi-spectrum bags (`H1` `SD=15..20`) downward toward single-spectrum W1 priors
+      (for Gaussian scores, `1.4826 * (Q75 - median) == 1.000 * SD`).
+    - Strictly 0.0 ULP invariant to changing a last-ranked decoy's score (50% lower-tail breakdown point,
+      never using non-robust `std()`), and NEVER lets Pass-2 decoys alter `sd_safe` when Stage-A
+      reference rows exist (`n_db >= 1`):
+        * `n_db >= 3`: reference `(median, max(1.4826 * (Q75_db - median_db), sd_prior))`;
+        * `1 <= n_db < 3`: reference `(median, sd_prior)` (zero Pass-2 contamination);
+        * `n_db == 0` (empty Stage-A): within-query Pass-2 `(median, max(1.4826 * (Q75_p2 - median_p2), sd_prior))`.
     - Guaranteed `0.0 ULP` invariant to other queries in the batch!
     """
     _ = eb_k0  # Kept for signature compatibility
@@ -261,15 +265,14 @@ def anchor_pass2_pure_physics(
             f"{db_phys_df.columns} / {p2_raw_df.columns}"
         )
 
-    # Compute per-query (median, sd, mad, count) strictly from Stage-A reference rows when available
+    # Compute per-query robust (median, Q75, count) strictly from Stage-A reference rows when available
     db_stats_parts: list[pl.Expr] = []
     for col, _, _ in active_engs:
         if col in db_phys_df.columns:
             x = pl.when(pl.col(col).cast(pl.Float64).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
             db_stats_parts.extend([
                 x.median().alias(f"__mu_{col}"),
-                x.std().alias(f"__sd_{col}"),
-                (x - x.median()).abs().median().alias(f"__mad_{col}"),
+                x.quantile(0.75, interpolation="linear").alias(f"__q75_{col}"),
                 x.count().alias(f"__cnt_{col}"),
             ])
 
@@ -278,15 +281,14 @@ def anchor_pass2_pure_physics(
     else:
         db_stats = pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64)})
 
-    # Fallback within-query stats on p2_raw_df for empty-DB / sparse-reference queries
+    # Fallback within-query robust stats on p2_raw_df strictly for empty-Stage-A (`n_db == 0`) queries
     p2_stats_parts: list[pl.Expr] = []
     for col, _, _ in active_engs:
         if col in p2_raw_df.columns:
             x = pl.when(pl.col(col).cast(pl.Float64).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
             p2_stats_parts.extend([
                 x.median().alias(f"__p2mu_{col}"),
-                x.std().alias(f"__p2sd_{col}"),
-                (x - x.median()).abs().median().alias(f"__p2mad_{col}"),
+                x.quantile(0.75, interpolation="linear").alias(f"__p2q75_{col}"),
                 x.count().alias(f"__p2cnt_{col}"),
             ])
     p2_stats = (
@@ -304,50 +306,47 @@ def anchor_pass2_pure_physics(
             work = work.join(db_stats, on="qid", how="left", maintain_order="left")
         if not p2_stats.is_empty():
             work = work.join(p2_stats, on="qid", how="left", maintain_order="left")
-        num_terms: list[pl.Expr] = []
-        den_terms: list[pl.Expr] = []
         z_exprs: list[pl.Expr] = []
+        z_cols_weights: list[tuple[str, float]] = []
         drop_cols: list[str] = []
         for col, w, sp in active_engs:
             mu_c = f"__mu_{col}"
-            sd_c = f"__sd_{col}"
-            mad_c = f"__mad_{col}"
+            q75_c = f"__q75_{col}"
             cnt_c = f"__cnt_{col}"
             p2mu_c = f"__p2mu_{col}"
-            p2sd_c = f"__p2sd_{col}"
-            p2mad_c = f"__p2mad_{col}"
+            p2q75_c = f"__p2q75_{col}"
             p2cnt_c = f"__p2cnt_{col}"
-            for tmpc in (mu_c, sd_c, mad_c, cnt_c, p2mu_c, p2sd_c, p2mad_c, p2cnt_c):
+            for tmpc in (mu_c, q75_c, cnt_c, p2mu_c, p2q75_c, p2cnt_c):
                 if tmpc in work.columns:
                     drop_cols.append(tmpc)
+            z_name = f"{P2_PHYS_Z_PREFIX}{col}"
             if col not in work.columns:
-                z_exprs.append(pl.lit(None, dtype=pl.Float64).alias(f"{P2_PHYS_Z_PREFIX}{col}"))
+                z_exprs.append(pl.lit(None, dtype=pl.Float64).alias(z_name))
                 continue
-            has_db_cols = cnt_c in work.columns and mu_c in work.columns and sd_c in work.columns
-            if p2cnt_c in work.columns and p2sd_c in work.columns:
+            has_db_cols = cnt_c in work.columns and mu_c in work.columns and q75_c in work.columns
+            if p2cnt_c in work.columns and p2mu_c in work.columns and p2q75_c in work.columns:
                 n_p2 = pl.col(p2cnt_c).fill_null(0).cast(pl.Float64)
-                sd_p2_emp = pl.when((n_p2 >= 3.0) & pl.col(p2sd_c).is_finite()).then(pl.col(p2sd_c)).otherwise(0.0)
-                mad_p2_emp = (
-                    pl.when((n_p2 >= 3.0) & pl.col(p2mad_c).is_finite()).then(pl.col(p2mad_c) * 1.4826).otherwise(0.0)
-                    if p2mad_c in work.columns
-                    else pl.lit(0.0)
+                usd_p2 = (
+                    pl.when((n_p2 >= 3.0) & pl.col(p2q75_c).is_finite() & pl.col(p2mu_c).is_finite())
+                    .then((pl.col(p2q75_c) - pl.col(p2mu_c)).clip(lower_bound=0.0) * 1.4826)
+                    .otherwise(0.0)
                 )
-                sd_p2_safe = pl.max_horizontal(sd_p2_emp, mad_p2_emp, pl.lit(sp))
+                sd_p2_safe = pl.max_horizontal(usd_p2, pl.lit(sp))
             else:
                 sd_p2_safe = pl.lit(sp)
 
             if has_db_cols:
                 n_db = pl.col(cnt_c).fill_null(0).cast(pl.Float64)
                 has_db_any = (n_db >= 1.0) & pl.col(mu_c).is_finite()
-                sd_db_emp = pl.when((n_db >= 3.0) & pl.col(sd_c).is_finite()).then(pl.col(sd_c)).otherwise(0.0)
-                mad_db_emp = (
-                    pl.when((n_db >= 3.0) & pl.col(mad_c).is_finite()).then(pl.col(mad_c) * 1.4826).otherwise(0.0)
-                    if mad_c in work.columns
-                    else pl.lit(0.0)
+                usd_db = (
+                    pl.when((n_db >= 3.0) & pl.col(q75_c).is_finite() & pl.col(mu_c).is_finite())
+                    .then((pl.col(q75_c) - pl.col(mu_c)).clip(lower_bound=0.0) * 1.4826)
+                    .otherwise(0.0)
                 )
+                # Reference-incumbent-only spread: NEVER contaminated by Pass-2 rows when Stage-A rows exist!
                 sd_db_safe = pl.when(n_db >= 3.0).then(
-                    pl.max_horizontal(sd_db_emp, mad_db_emp, pl.lit(sp))
-                ).otherwise(sd_p2_safe)
+                    pl.max_horizontal(usd_db, pl.lit(sp))
+                ).otherwise(pl.lit(sp))
 
                 mu_expr = pl.when(has_db_any).then(pl.col(mu_c)).otherwise(
                     pl.col(p2mu_c).fill_null(0.0) if p2mu_c in work.columns else pl.lit(0.0)
@@ -359,15 +358,27 @@ def anchor_pass2_pure_physics(
             sd_safe = pl.when(sd_expr.is_finite()).then(sd_expr.clip(lower_bound=0.25)).otherwise(pl.lit(sp))
             fin = pl.col(col).cast(pl.Float64).is_finite()
             z = ((pl.col(col).cast(pl.Float64) - mu_expr) / sd_safe).clip(-6.0, 6.0)
-            z_exprs.append(pl.when(fin).then(z).otherwise(None).cast(pl.Float64).alias(f"{P2_PHYS_Z_PREFIX}{col}"))
-            num_terms.append(pl.when(fin).then(float(w) * z.fill_null(0.0)).otherwise(0.0))
-            den_terms.append(pl.when(fin).then(float(w)).otherwise(0.0))
-        if den_terms:
-            den = sum(den_terms)
-            sc_expr = pl.when(den > 0.0).then(sum(num_terms) / den).otherwise(None).cast(pl.Float64).alias("p2_phys_score")
+            z_exprs.append(pl.when(fin).then(z).otherwise(None).cast(pl.Float64).alias(z_name))
+            z_cols_weights.append((z_name, float(w)))
+
+        out = work.with_columns(*z_exprs)
+        n_rows = out.height
+        if z_cols_weights:
+            num_arr = np.zeros(n_rows, dtype=np.float64)
+            den_arr = np.zeros(n_rows, dtype=np.float64)
+            for z_name, w in z_cols_weights:
+                z_arr = out[z_name].fill_null(np.nan).to_numpy().astype(np.float64, copy=False)
+                fin_m = np.isfinite(z_arr)
+                if np.any(fin_m):
+                    num_arr[fin_m] += w * z_arr[fin_m]
+                    den_arr[fin_m] += w
+            sc_list = [
+                float(num_arr[i] / den_arr[i]) if den_arr[i] > 0.0 else None
+                for i in range(n_rows)
+            ]
+            out = out.with_columns(pl.Series("p2_phys_score", sc_list, dtype=pl.Float64))
         else:
-            sc_expr = pl.lit(None, dtype=pl.Float64).alias("p2_phys_score")
-        out = work.with_columns(sc_expr, *z_exprs)
+            out = out.with_columns(pl.lit(None, dtype=pl.Float64).alias("p2_phys_score"))
         if drop_cols:
             out = out.drop(list(dict.fromkeys(drop_cols)))
         return out

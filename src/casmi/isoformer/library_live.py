@@ -44,22 +44,28 @@ def expand_exclusions_via_structures(
     AND `mol_id` are added to the expanded exclusion masks so raw tautomer keys (e.g. an enol
     `ik14` listed in `train_ik14s`) NEVER leak past canonical keto `metric_key` matching.
     """
-    exp_g_keys: set[str] = {str(k).strip()[:14] for k in (exclude_keys or ()) if k and str(k).strip()}
-    exp_pq_keys: dict[int, set[str]] = {}
+    raw_g_keys: frozenset[str] = frozenset(
+        str(k).strip()[:14] for k in (exclude_keys or ()) if k and str(k).strip()
+    )
+    raw_pq_keys: dict[int, frozenset[str]] = {}
     if per_qid_exclude_keys:
         for q, ks in per_qid_exclude_keys.items():
-            norm = {str(k).strip()[:14] for k in ks if k and str(k).strip()}
+            norm = frozenset(str(k).strip()[:14] for k in ks if k and str(k).strip())
             if norm:
-                exp_pq_keys[int(q)] = norm
+                raw_pq_keys[int(q)] = norm
+
+    exp_g_keys: set[str] = set(raw_g_keys)
+    exp_pq_keys: dict[int, set[str]] = {q: set(ks) for q, ks in raw_pq_keys.items()}
     exp_g_mols: set[int] = set()
     exp_pq_mols: dict[int, set[int]] = {}
 
-    all_raw: set[str] = set(exp_g_keys)
+    all_raw: set[str] = set(raw_g_keys)
     key_to_qids: dict[str, list[int]] = {}
-    for q, ks in exp_pq_keys.items():
+    for q, ks in raw_pq_keys.items():
         all_raw.update(ks)
         for k in ks:
             key_to_qids.setdefault(k, []).append(q)
+    raw_key_to_qids: dict[str, tuple[int, ...]] = {k: tuple(qs) for k, qs in key_to_qids.items()}
 
     if structures is None or structures.is_empty() or not all_raw:
         return exp_g_keys, exp_pq_keys, exp_g_mols, exp_pq_mols
@@ -130,12 +136,15 @@ def expand_exclusions_via_structures(
 
     matched = pl.concat(match_parts, how="vertical").unique()
     for mid, ck, ak in matched.iter_rows():
-        if ak in exp_g_keys:
+        if ak is None:
+            continue
+        ak_s = str(ak)
+        if ak_s in raw_g_keys:
             if ck:
                 exp_g_keys.add(str(ck))
             if mid is not None:
                 exp_g_mols.add(int(mid))
-        qids = key_to_qids.get(str(ak))
+        qids = raw_key_to_qids.get(ak_s)
         if qids:
             for q in qids:
                 if ck:

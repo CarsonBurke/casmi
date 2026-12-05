@@ -82,6 +82,7 @@ class Top25DisplacementConfig:
     c1_gate_exact_prob: float = 0.80
     c1_pinned_corpus: str | None = None
     c1_pinned_corpus_structures_sha256: str | None = None
+    c1_pinned_corpus_spectra_meta_sha256: str | None = None
 
     # --- Channel 2: Strictly RAG-free DB-only C3 Gate ---
     pass2_enabled: bool = True

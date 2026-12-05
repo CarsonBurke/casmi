@@ -941,6 +941,9 @@ def test_p1_1_single_manifest_drives_preflight_localize_and_stage_b(tmp_path: Pa
     v14_b_obj["displacement_policy"]["c1_pinned_corpus_structures_sha256"] = _sha256_file_hex(
         v8_root / "c1_corpus/structures.parquet"
     )
+    v14_b_obj["displacement_policy"]["c1_pinned_corpus_spectra_meta_sha256"] = _sha256_file_hex(
+        v8_root / "c1_corpus/spectra_store/meta.parquet"
+    )
     (v8_root / "model_bundle.json").write_text(json.dumps(v14_b_obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     v8_header = {
@@ -1088,6 +1091,9 @@ def test_p1_2_release_builder_v14_complete_set_and_fail_closed_v13_receipt_rejec
     v14_synth_obj["displacement_policy"]["c1_pinned_corpus"] = "synthetic_c1_corpus"
     v14_synth_obj["displacement_policy"]["c1_pinned_corpus_structures_sha256"] = _sha256_file_hex(
         c1_corp / "structures.parquet"
+    )
+    v14_synth_obj["displacement_policy"]["c1_pinned_corpus_spectra_meta_sha256"] = _sha256_file_hex(
+        c1_corp / "spectra_store/meta.parquet"
     )
     v14_bundle = tmp_path / "v14_synth_bundle.json"
     v14_bundle.write_text(json.dumps(v14_synth_obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -2069,6 +2075,9 @@ def _make_synthetic_v14_bundle_for_c1_corpus(tmp_path: Path, c1_structures: Path
     obj = json.loads((REPO_ROOT / "configs/v14_specworld_clean_issuer_bundle.json").read_text(encoding="utf-8"))
     obj["displacement_policy"]["c1_pinned_corpus"] = "synthetic_c1_corpus"
     obj["displacement_policy"]["c1_pinned_corpus_structures_sha256"] = _sha256_file_hex(c1_structures)
+    obj["displacement_policy"]["c1_pinned_corpus_spectra_meta_sha256"] = _sha256_file_hex(
+        c1_structures.parent / "spectra_store/meta.parquet"
+    )
     p = tmp_path / "v14_synthetic_bundle.json"
     p.write_text(json.dumps(obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return p
@@ -2339,6 +2348,9 @@ def test_r2_p1_2_shared_v14_identity_and_formula_head_dir_rejected_in_build_stub
             b_obj["displacement_policy"]["c1_pinned_corpus"] = "synthetic_c1_corpus"
             b_obj["displacement_policy"]["c1_pinned_corpus_structures_sha256"] = _sha256_file_hex(
                 raw_v8 / "c1_corpus/structures.parquet"
+            )
+            b_obj["displacement_policy"]["c1_pinned_corpus_spectra_meta_sha256"] = _sha256_file_hex(
+                raw_v8 / "c1_corpus/spectra_store/meta.parquet"
             )
         (raw_v8 / "model_bundle.json").write_text(json.dumps(b_obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -4477,3 +4489,608 @@ def test_r4_p1_3_newline_txt_embargo_canonicalized_to_json_and_preflight_validat
         l_mod.validate_v14_release_bundle(
             staged_v8, env["v8_header"], v7_root=env["v7_marker"].parent, context="rerun entry"  # type: ignore[arg-type,union-attr]
         )
+
+
+def test_r5_p0_v7_formulahead_allowlist_and_startup_marker_confinement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R5-P0: FormulaHead manifest traversal / escaping symlinks in `package-v7` AND startup leaf/parent
+    symlink markers escaping their attachment root are ALL rejected fail-closed BEFORE `open()`."""
+    import builtins
+    import hashlib
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r5_p0_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r5_p0_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    outside = tmp_path / "outside_secret"
+    outside.mkdir(parents=True, exist_ok=True)
+    secret_file = outside / "secret_payload.json"
+    secret_file.write_text('{"probe": "pwned", "secret": true}\n', encoding="utf-8")
+    secret_sha = _sha256_file_hex(secret_file)
+    secret_bytes = secret_file.stat().st_size
+
+    opened_paths: list[str] = []
+    orig_builtin_open = builtins.open
+    orig_path_open = Path.open
+
+    def _spy_builtin_open(file, *args, **kwargs):
+        opened_paths.append(str(file))
+        return orig_builtin_open(file, *args, **kwargs)
+
+    def _spy_path_open(self: Path, *args, **kwargs):
+        opened_paths.append(str(self))
+        return orig_path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _spy_builtin_open)
+    monkeypatch.setattr(Path, "open", _spy_path_open)
+
+    # --- Part A: package-v7 FormulaHead manifest traversal & escaping symlink ---
+    v7_root = tmp_path / "pkg_v7"
+    v7_manifest: dict[str, dict[str, object]] = {}
+    for rel in (*l_mod.V7_NEEDED, l_mod.V7_FH_WRITER_RELPATH, *l_mod.V7_FH_INDEX_FILES):
+        fp = v7_root / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        payload = f"v7-{rel}".encode()
+        with orig_path_open(fp, "wb") as fh:
+            fh.write(payload)
+        v7_manifest[rel] = {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+    with orig_path_open(v7_root / l_mod.V7_PACKAGE, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"format": "casmi-c3-v7", "files": v7_manifest}))
+
+    v8_hdr = {"gc_v2_relpath": "gc_v2/best.pt"}
+
+    # A1. Traversal key under `formula/index/` in `v7_manifest` is rejected by exact allowlist BEFORE open()!
+    bad_trav_rel = "formula/index/../../../outside_secret/secret_payload.json"
+    bad_v7_man = {**v7_manifest, bad_trav_rel: {"bytes": secret_bytes, "sha256": secret_sha}}
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="non-allowlisted FormulaHead path"):
+        l_mod.build_stage_b_artifact_manifest(v8_hdr, v7_manifest=bad_v7_man)
+    assert not any("secret_payload" in p for p in opened_paths)
+
+    # A2. Non-allowlisted extra file under `formula/index/` is also rejected!
+    bad_extra_man = {**v7_manifest, "formula/index/extra_unlisted.npy": {"bytes": 4, "sha256": "0" * 64}}
+    with pytest.raises(ValueError, match="non-allowlisted FormulaHead path"):
+        l_mod.build_stage_b_artifact_manifest(v8_hdr, v7_manifest=bad_extra_man)
+
+    # A3. Direct `_verify_v7_manifest_files` rejects traversal relpath BEFORE stat()/open()!
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes root|outside explicit"):
+        l_mod._verify_v7_manifest_files(
+            v7_root,
+            bad_v7_man,
+            (bad_trav_rel,),
+            full_hash=True,
+            context="test_v7_trav",
+        )
+    assert not any("secret_payload" in p for p in opened_paths)
+
+    # A4. Escaping symlink at allowlisted FormulaHead file (`formula/index/group_mass.npy -> outside_secret`)
+    # is rejected BEFORE open() in BOTH `_verify_v7_manifest_files` AND `localize_v8_assets`!
+    gm_p = v7_root / "formula/index/group_mass.npy"
+    gm_p.unlink()
+    gm_p.symlink_to(secret_file)
+    v7_manifest["formula/index/group_mass.npy"] = {"bytes": secret_bytes, "sha256": secret_sha}
+    with orig_path_open(v7_root / l_mod.V7_PACKAGE, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"format": "casmi-c3-v7", "files": v7_manifest}))
+
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root|escapes explicit"):
+        l_mod._verify_v7_manifest_files(
+            v7_root,
+            v7_manifest,
+            ("formula/index/group_mass.npy",),
+            full_hash=True,
+            context="test_v7_symlink",
+        )
+    assert not any("secret_payload" in p or "group_mass.npy" in p for p in opened_paths)
+
+    monkeypatch.setattr(l_mod, "TREE", tmp_path / "tree_loc")
+    v8_stub_root = tmp_path / "v8_dummy"
+    v8_stub_root.mkdir(parents=True, exist_ok=True)
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root|escapes explicit"):
+        l_mod.localize_v8_assets(
+            v7_root,
+            v8_stub_root,
+            v8_header=v8_hdr,
+            artifact_manifest={"v7_files": ("formula/index/group_mass.npy",), "v8_entries": [], "cli_bindings": []},
+        )
+    assert not any("secret_payload" in p or "group_mass.npy" in p for p in opened_paths)
+
+    # A5. Direct `localize_v8_assets` also rejects traversal in `v7_files` BEFORE copy/open!
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes root|outside explicit"):
+        l_mod.localize_v8_assets(
+            v7_root,
+            v8_stub_root,
+            v8_header=v8_hdr,
+            artifact_manifest={"v7_files": (bad_trav_rel,), "v8_entries": [], "cli_bindings": []},
+        )
+    assert not any("secret_payload" in p for p in opened_paths)
+
+    # --- Part B: Startup discovered markers (`_scan_input_markers` / `find()` / `main()`) ---
+    # B1. Leaf symlink `casmi-probe.json -> outside_secret/secret_payload.json` rejected BEFORE open()!
+    in_root = tmp_path / "input_leaf"
+    for sub, fname, content in (
+        ("comp", "test.parquet", "PAR1"),
+        ("comp", "sample_submission.csv", "molecule_id,smiles\nM1,CCO\n"),
+        ("assets", "casmi-assets.json", "{}"),
+        ("overlay", "casmi-overlay.json", "{}"),
+        ("writer", "casmi-writer.json", "{}"),
+    ):
+        d = in_root / sub
+        d.mkdir(parents=True, exist_ok=True)
+        with orig_path_open(d / fname, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    probe_dir = in_root / "probe_attach"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    (probe_dir / "casmi-probe.json").symlink_to(secret_file)
+
+    monkeypatch.setattr(l_mod, "INPUT", in_root)
+    monkeypatch.setattr(l_mod, "WORK", tmp_path / "work_leaf")
+    monkeypatch.delenv("KAGGLE_IS_COMPETITION_RERUN", raising=False)
+    l_mod._FIND_CACHE.clear()
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.find("casmi-probe.json", required=False, allow_recursive_fallback=False)
+    assert not any("casmi-probe.json" in p or "secret_payload" in p for p in opened_paths)
+
+    l_mod._FIND_CACHE.clear()
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.main()
+    assert not any("casmi-probe.json" in p or "secret_payload" in p for p in opened_paths)
+
+    # B2. Leaf symlink `casmi-v8-release.json -> outside_secret/secret_payload.json` rejected BEFORE open()!
+    (probe_dir / "casmi-probe.json").unlink()
+    v8_attach = in_root / "v8_attach"
+    v8_attach.mkdir(parents=True, exist_ok=True)
+    (v8_attach / l_mod.V8_RELEASE).symlink_to(secret_file)
+    l_mod._FIND_CACHE.clear()
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.main()
+    assert not any(l_mod.V8_RELEASE in p or "secret_payload" in p for p in opened_paths)
+
+    # B3. Parent directory symlink inside an attachment escaping root is rejected BEFORE open()!
+    (v8_attach / l_mod.V8_RELEASE).unlink()
+    (probe_dir / "escaped_subdir").symlink_to(outside, target_is_directory=True)
+    l_mod._FIND_CACHE.clear()
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes attachment root"):
+        l_mod.find("casmi-probe.json", required=False, allow_recursive_fallback=False)
+    assert not any("secret_payload" in p for p in opened_paths)
+
+
+def test_r5_p1_1_c1_corpus_requires_n_peaks_mode_adduct_and_pins_meta_sha256(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R5-P1-1: `validate_c1_corpus_dir` requires `n_peaks`/`mode`/`adduct` AND enforces the pinned
+    `spectra_store/meta.parquet` SHA-256 across build, commit-stub, rerun, `run_v8_stage`, and `serve_v8_on_v7fix`
+    so missing columns OR swapped valid `mol_id` rows fail closed."""
+    from unittest import mock
+
+    from casmi.v8_unify.release_contract import (
+        LIBRARY_OPEN_V2_SPECTRA_META_SHA256,
+        LIBRARY_OPEN_V2_STRUCTURES_SHA256,
+        validate_c1_corpus_dir,
+    )
+
+    real_v14_bundle = REPO_ROOT / "configs/v14_specworld_clean_issuer_bundle.json"
+    real_v14_raw = json.loads(real_v14_bundle.read_text(encoding="utf-8"))
+    assert real_v14_raw["displacement_policy"]["c1_pinned_corpus"] == "library_open_v2"
+    assert (
+        real_v14_raw["displacement_policy"]["c1_pinned_corpus_structures_sha256"]
+        == LIBRARY_OPEN_V2_STRUCTURES_SHA256
+    )
+    assert (
+        real_v14_raw["displacement_policy"]["c1_pinned_corpus_spectra_meta_sha256"]
+        == LIBRARY_OPEN_V2_SPECTRA_META_SHA256
+    )
+    loaded_v14 = load_bundle(real_v14_bundle)
+    assert loaded_v14.displacement_policy is not None
+    assert loaded_v14.displacement_policy.c1_pinned_corpus_spectra_meta_sha256 == LIBRARY_OPEN_V2_SPECTRA_META_SHA256
+
+    # 1. Missing `n_peaks`, `mode`, or `adduct` in `spectra_store/meta.parquet` MUST fail closed even unpinned!
+    c1_cols_dir = _write_valid_c1_corpus(tmp_path / "c1_missing_cols")
+    meta_cols_p = c1_cols_dir / "spectra_store/meta.parquet"
+    orig_meta_cols = pl.read_parquet(meta_cols_p)
+    for drop_col in ("n_peaks", "mode", "adduct"):
+        orig_meta_cols.drop(drop_col).write_parquet(meta_cols_p)
+        with pytest.raises(ValueError, match=f"missing required columns.*{drop_col}"):
+            validate_c1_corpus_dir(c1_cols_dir, context=f"test_drop_{drop_col}")
+    orig_meta_cols.write_parquet(meta_cols_p)
+    # Valid full schema passes when unpinned
+    validate_c1_corpus_dir(c1_cols_dir, context="test_full_schema")
+
+    # 2. Swapping two valid `mol_id` rows inside `meta.parquet` (valid schema, valid `mol_id` set,
+    #    unchanged `structures.parquet` SHA-256!) MUST fail closed across build, stub, rerun, stage, and serve!
+    builder_p = REPO_ROOT / "scripts/v8_release/build_kaggle_release.py"
+    b_spec = importlib.util.spec_from_file_location("_test_r5_p1_1_builder", builder_p)
+    assert b_spec is not None and b_spec.loader is not None
+    b_mod = importlib.util.module_from_spec(b_spec)
+    sys.modules["_test_r5_p1_1_builder"] = b_mod
+    b_spec.loader.exec_module(b_mod)
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    l_spec = importlib.util.spec_from_file_location("_test_r5_p1_1_launcher", launcher_p)
+    assert l_spec is not None and l_spec.loader is not None
+    l_mod = importlib.util.module_from_spec(l_spec)
+    sys.modules["_test_r5_p1_1_launcher"] = l_mod
+    l_spec.loader.exec_module(l_mod)
+
+    stage_p = REPO_ROOT / "scripts/v8_release/run_v8_stage.py"
+    st_spec = importlib.util.spec_from_file_location("_test_r5_p1_1_stage", stage_p)
+    assert st_spec is not None and st_spec.loader is not None
+    stage_mod = importlib.util.module_from_spec(st_spec)
+    sys.modules["_test_r5_p1_1_stage"] = stage_mod
+    st_spec.loader.exec_module(stage_mod)
+
+    serve_p = REPO_ROOT / "scripts/v8_release/serve_v8_on_v7fix.py"
+    sv_spec = importlib.util.spec_from_file_location("_test_r5_p1_1_serve", serve_p)
+    assert sv_spec is not None and sv_spec.loader is not None
+    serve_mod = importlib.util.module_from_spec(sv_spec)
+    sys.modules["_test_r5_p1_1_serve"] = serve_mod
+    sv_spec.loader.exec_module(serve_mod)
+
+    fake_repo = _make_fake_builder_repo(tmp_path / "bld")
+    inputs = _make_complete_v14_builder_inputs(tmp_path / "bld")
+    c1_dir = inputs["c1_corpus_dir"]
+    struct_sha = _sha256_file_hex(c1_dir / "structures.parquet")
+    meta_sha = _sha256_file_hex(c1_dir / "spectra_store/meta.parquet")
+    v14_bundle = _make_synthetic_v14_bundle_for_c1_corpus(tmp_path / "bld", c1_dir / "structures.parquet")
+    v14_raw = json.loads(v14_bundle.read_text(encoding="utf-8"))
+
+    staged_v8 = tmp_path / "stub/v8"
+    b_mod.stage_dataset(
+        repo_root=fake_repo,
+        bundle_json=v14_bundle,
+        bundle_name="v14_specworld_clean_issuer",
+        out_dir=staged_v8,
+        no_fwd40=True,
+        fwd5_latent_ce=True,
+        commit_stub=True,
+        **inputs,
+    )
+    env = _build_r4_stub_env(tmp_path / "stub", l_mod, monkeypatch, staged_v8=staged_v8)
+    cpu_cuda = {"probe": "nvidia-smi", "available": False, "device_count": 0, "devices": []}
+
+    # Swap valid mol_ids (10 <-> 11) in `meta.parquet` while keeping `structures.parquet` identical!
+    meta_p = c1_dir / "spectra_store/meta.parquet"
+    orig_meta = pl.read_parquet(meta_p)
+    swapped_meta = orig_meta.with_columns(
+        pl.Series("mol_id", list(reversed(orig_meta["mol_id"].to_list())), dtype=orig_meta.schema["mol_id"])
+    )
+    swapped_meta.write_parquet(meta_p)
+    assert _sha256_file_hex(c1_dir / "structures.parquet") == struct_sha
+
+    with pytest.raises(ValueError, match=r"spectra_store/meta\.parquet SHA-256 mismatch"):
+        validate_c1_corpus_dir(
+            c1_dir,
+            expected_structures_sha256=struct_sha,
+            expected_spectra_meta_sha256=meta_sha,
+            pinned_corpus_name="synthetic_c1_corpus",
+        )
+    with pytest.raises(ValueError, match=r"spectra_store/meta\.parquet SHA-256 mismatch"):
+        b_mod.stage_dataset(
+            repo_root=fake_repo,
+            bundle_json=v14_bundle,
+            bundle_name="v14_specworld_clean_issuer",
+            out_dir=tmp_path / "out_swapped_meta",
+            no_fwd40=True,
+            fwd5_latent_ce=True,
+            commit_stub=True,
+            **inputs,
+        )
+    with pytest.raises(ValueError, match=r"spectra_store/meta\.parquet SHA-256 mismatch"):
+        stage_mod.resolve_c1_corpus_dir(
+            c1_ckpt=inputs["c1_ckpt"],
+            c1_corpus_dir=c1_dir,
+            stage_a_corpus_dir=c1_dir,
+            c1_gate_exact_eligible=True,
+            bundle_raw=v14_raw,
+        )
+    with pytest.raises(ValueError, match=r"spectra_store/meta\.parquet SHA-256 mismatch"):
+        serve_mod._resolve_effective_c1_corpus_dir(
+            c1_ckpt=inputs["c1_ckpt"],
+            c1_corpus_dir=c1_dir,
+            reference_root=c1_dir,
+            pinned_corpus_name="synthetic_c1_corpus",
+            expected_structures_sha256=struct_sha,
+            expected_spectra_meta_sha256=meta_sha,
+        )
+
+    # Also swap `mol_id` inside staged bundle and regenerate casmi-release.json -> stub & rerun BOTH fail closed!
+    swapped_meta.write_parquet(staged_v8 / "c1_corpus/spectra_store/meta.parquet")
+    env["mk_man"](staged_v8)  # type: ignore[operator]
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        ValueError, match=r"spectra_store/meta\.parquet SHA-256 mismatch"
+    ):
+        l_mod.run_commit_stub_preflight(
+            raw_test=env["raw_test"],  # type: ignore[arg-type]
+            raw_sample=env["raw_sample"],  # type: ignore[arg-type]
+            raw_assets=env["raw_assets"],  # type: ignore[arg-type]
+            raw_overlay=env["raw_overlay"],  # type: ignore[arg-type]
+            raw_writer=env["raw_writer"],  # type: ignore[arg-type]
+            raw_v8=staged_v8,
+            v8_header=env["v8_header"],  # type: ignore[arg-type]
+            v7_marker=env["v7_marker"],  # type: ignore[arg-type]
+            runtime_marker=env["runtime_marker"],  # type: ignore[arg-type]
+            out_dir=tmp_path / "stub/work_swapped_meta",
+            stub_required=True,
+        )
+    with pytest.raises(ValueError, match=r"spectra_store/meta\.parquet SHA-256 mismatch"):
+        l_mod.validate_v14_release_bundle(
+            staged_v8, env["v8_header"], v7_root=env["v7_marker"].parent, context="rerun entry"  # type: ignore[arg-type,union-attr]
+        )
+
+
+def test_r5_p1_2_duplicate_normalized_qid_collision_and_independent_exclusion_expansion(
+    tmp_path: Path,
+) -> None:
+    """R5-P1-2: (a) `parse_per_qid_exclude_keys_file` rejects colliding normalized qids (`"1"` vs `"01"`
+    and duplicate JSON keys); (b) `expand_exclusions_via_structures` expands global and per-query exclusions
+    strictly independently so unrelated per-query exclusions NEVER alter the global mask."""
+    from casmi.isoformer.library_live import expand_exclusions_via_structures
+    from casmi.v8_unify.release_contract import (
+        parse_per_qid_exclude_keys_file,
+        validate_staged_exclude_keys_json,
+    )
+
+    # Part A: Duplicate normalized qid collisions fail closed!
+    coll_p = tmp_path / "colliding_qids.json"
+    coll_p.write_text(
+        json.dumps({"1": ["KEYAAAAAAAAAAA"], "01": ["KEYBBBBBBBBBBB"]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate normalized qid 1"):
+        parse_per_qid_exclude_keys_file(coll_p, context="test_coll")
+    with pytest.raises(ValueError, match="duplicate normalized qid 1"):
+        validate_staged_exclude_keys_json(coll_p, kind="per_qid", context="test_coll")
+
+    space_coll_p = tmp_path / "space_colliding_qids.json"
+    space_coll_p.write_text(
+        json.dumps({"1": ["KEYAAAAAAAAAAA"], " 1 ": ["KEYCCCCCCCCCCC"]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate normalized qid 1"):
+        parse_per_qid_exclude_keys_file(space_coll_p, context="test_space_coll")
+
+    dup_raw_p = tmp_path / "dup_raw_qids.json"
+    dup_raw_p.write_text('{"1": ["KEYAAAAAAAAAAA"], "1": ["KEYBBBBBBBBBBB"]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        parse_per_qid_exclude_keys_file(dup_raw_p, context="test_dup_raw")
+
+    # Part B: Overlapping-alias fixture proving global mask is bit-identical regardless of per-query exclusions!
+    # Owner 1 maps ALIAS_X -> CANON_A; Owner 2 maps CANON_A -> CANON_B.
+    # Previously, adding per_qid={99: {CANON_A}} caused matched to include Owner 2 and mutating exp_g_keys
+    # in place let global={ALIAS_X} hop through CANON_A and contaminate global with Owner 2 / CANON_B!
+    structures = pl.DataFrame(
+        {
+            "mol_id": pl.Series([1, 2, 3], dtype=pl.Int64),
+            "metric_key": ["CANONKEYAAAA01", "CANONKEYBBBB02", "CANONKEYCCCC03"],
+            "ik14": ["CANONKEYAAAA01", "CANONKEYBBBB02", "CANONKEYCCCC03"],
+            "train_ik14s": [
+                ["ALIASKEYXXXX01"],
+                ["CANONKEYAAAA01"],
+                ["CANONKEYBBBB02"],
+            ],
+        }
+    )
+    base_g_keys, _, base_g_mols, _ = expand_exclusions_via_structures(
+        structures,
+        exclude_keys={"ALIASKEYXXXX01"},
+        per_qid_exclude_keys=None,
+    )
+    assert base_g_keys == {"ALIASKEYXXXX01", "CANONKEYAAAA01"}
+    assert base_g_mols == {1}
+
+    # Repeat across different per-query sets (including overlapping canonical key CANONKEYAAAA01 and CANONKEYBBBB02)
+    with_pq_g_keys, with_pq_keys, with_pq_g_mols, with_pq_mols = expand_exclusions_via_structures(
+        structures,
+        exclude_keys={"ALIASKEYXXXX01"},
+        per_qid_exclude_keys={
+            99: {"CANONKEYAAAA01"},
+            100: {"CANONKEYBBBB02"},
+        },
+    )
+    # Global mask MUST be strictly identical (never contaminated with mol 2 / CANONKEYBBBB02 or mol 3!)
+    assert with_pq_g_keys == base_g_keys
+    assert with_pq_g_mols == base_g_mols
+    assert 2 not in with_pq_g_mols and "CANONKEYBBBB02" not in with_pq_g_keys
+    assert 3 not in with_pq_g_mols and "CANONKEYCCCC03" not in with_pq_g_keys
+
+    # Per-query masks MUST also be strictly independent of global and of each other!
+    _, solo_99_keys, _, solo_99_mols = expand_exclusions_via_structures(
+        structures,
+        exclude_keys=None,
+        per_qid_exclude_keys={99: {"CANONKEYAAAA01"}},
+    )
+    _, solo_100_keys, _, solo_100_mols = expand_exclusions_via_structures(
+        structures,
+        exclude_keys=None,
+        per_qid_exclude_keys={100: {"CANONKEYBBBB02"}},
+    )
+    assert with_pq_keys[99] == solo_99_keys[99]
+    assert with_pq_mols[99] == solo_99_mols[99]
+    assert with_pq_keys[100] == solo_100_keys[100]
+    assert with_pq_mols[100] == solo_100_mols[100]
+
+
+def test_r5_p1_3_last_ranked_decoy_invariance_anchor_and_rank1_displacement() -> None:
+    """R5-P1-3: Changing ONLY a last-ranked decoy's score by -100 / -1000 leaves the unchanged challenger's
+    shared-engine z-scores, margin, and Rank-1 displacement decision strictly 0.0 ULP invariant across:
+      1. `m_cnt_q == 0` with protected Stage-A writer incumbent + 3 Pass-2 candidates (last-ranked P2 decoy);
+      2. DB-present query (`n_db >= 3`) with last-ranked Stage-A DB decoy;
+      3. Empty-Stage-A (`n_db == 0`) with 3 Pass-2 candidates (last-ranked P2 decoy)."""
+    from casmi.v8_unify.pass2_clean import shared_engine_physics_margin
+
+    # --- Case 1: m_cnt_q == 0 (single protected Stage-A writer incumbent) + 3 Pass-2 candidates ---
+    km1: dict[str, str] = {}
+    wri_sm = _SMILES_POOL[0]
+    km1[wri_sm] = "WRI99PROTECT01"
+    slots_m0 = pl.DataFrame(
+        [(99, "WRI99PROTECT01", wri_sm, "C6H12O", False, True, True, 5.0, 5.0, 0.0, 0.0, 0.0, 0.0)],
+        schema={
+            "qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "formula": pl.String,
+            "member": pl.Boolean, "hyp": pl.Boolean, "written": pl.Boolean,
+            "release": pl.Float64, "s2": pl.Float64,
+            "su29_norag": pl.Float64, "fwd5_lce_bilat": pl.Float64,
+            "fwd6_lce_bilat": pl.Float64, "fwd45_tta_ll": pl.Float64,
+        },
+        orient="row",
+    )
+    base_m0 = np.array([5.0], dtype=np.float64)
+
+    p2_sm = [_SMILES_POOL[10], _SMILES_POOL[11], _SMILES_POOL[12]]
+    p2_iks = ["P2CHALL0000099", "P2MIDDL0000099", "P2DECOY0000099"]
+    for sm, ik in zip(p2_sm, p2_iks, strict=True):
+        km1[sm] = ik
+
+    pol_m0 = Top25DisplacementConfig(
+        enabled=True,
+        c1_enabled=False,
+        pass2_enabled=True,
+        p2_merge_mode="bayes",
+        p2_protect_stagea_top1_writer=True,
+        p2_old_writer_override_margin=1.5,
+        p2_rank1_min_margin=0.65,
+        p2_max_slots_empty_db=10,
+    )
+
+    m0_margins: list[float] = []
+    m0_r1_keys: list[str] = []
+    for decoy_sc in (-1.0, -101.0, -1001.0):
+        p2_df = pl.DataFrame(
+            {
+                "qid": [99, 99, 99],
+                "ik14": p2_iks,
+                "metric_key": p2_iks,
+                "smiles": p2_sm,
+                "formula": ["C6H12O"] * 3,
+                "source": [SRC_GC_V2] * 3,
+                "su29_norag": [5.0, 1.0, decoy_sc],
+                "fwd5_lce_bilat": [4.0, 0.5, decoy_sc],
+                "fwd6_lce_bilat": [4.0, 0.5, decoy_sc],
+                "fwd45_tta_ll": [3.5, 0.5, decoy_sc],
+                "fh_gap": [0.0, 0.0, 0.0],
+            }
+        )
+        sl_a, p2_a = anchor_pass2_pure_physics(slots_m0, p2_df)
+        z_cols = [c for c in p2_a.columns if c.startswith("p2_phys_z_")]
+        ch_z = {c.removeprefix("p2_phys_z_"): float(p2_a[c][0]) for c in z_cols}
+        inc_z = {c.removeprefix("p2_phys_z_"): float(sl_a[c][0]) for c in z_cols}
+        margin, _ = shared_engine_physics_margin(ch_z, inc_z)
+        assert margin is not None
+        m0_margins.append(margin)
+
+        out_sl, out_sc, km_o, aud = apply_top25_displacement_policy(
+            slots_m0,
+            base_m0,
+            pol_m0,
+            pass2_cands=p2_a,
+            phys_scores=sl_a["p2_phys_score"].to_numpy(),
+            slot_phys_z=sl_a,
+            key_map=km1,
+            workers=1,
+        )
+        iss, _ = issue_top25_from_scores(out_sl, out_sc, km_o, workers=1)
+        m0_r1_keys.append(km_o[iss["smiles"][0][0]])
+        assert aud["pass2_displacements"]["rank1_entered"] == 1
+
+    # Strictly 0.0 ULP invariant margin AND identical Rank-1 winner across decoy = -1, -101, -1001!
+    assert m0_margins[0] == m0_margins[1] == m0_margins[2]
+    assert m0_r1_keys == ["P2CHALL0000099", "P2CHALL0000099", "P2CHALL0000099"]
+
+    # --- Case 2: DB-present query (n_db >= 3) changing ONLY last-ranked Stage-A DB decoy by -100 / -1000 ---
+    km2: dict[str, str] = {}
+    pol_db = Top25DisplacementConfig(
+        enabled=True,
+        c1_enabled=False,
+        pass2_enabled=True,
+        p2_merge_mode="bayes",
+        p2_feature_names=("h1_vs_mmax_phys",),
+        p2_bias=2.0,
+        p2_weights=(1.5,),
+        p2_insert_thresh=0.10,
+        p2_rank1_thresh=0.10,
+        p2_rank1_min_margin=0.65,
+        p2_protect_stagea_top1_writer=False,
+        p2_max_slots_db_present=5,
+    )
+    db_margins: list[float] = []
+    db_r1_keys: list[str] = []
+    chall_sm2 = _SMILES_POOL[20]
+    km2[chall_sm2] = "P2CHALL0000101"
+    for last_decoy in (-2.0, -102.0, -1002.0):
+        rows2 = []
+        db_scores = [0.0, -0.5, -1.0, -1.5, last_decoy]
+        for i, sc_v in enumerate(db_scores):
+            sm = _SMILES_POOL[i]
+            ik = f"MEM101K{i:07d}"
+            km2[sm] = ik
+            rows2.append((101, ik, sm, "C6H12O", True, False, False, 5.0 - i, 5.0 - i, sc_v, sc_v, sc_v, sc_v))
+        slots_db = pl.DataFrame(
+            rows2,
+            schema=slots_m0.schema,
+            orient="row",
+        )
+        base_db = np.array([5.0, 4.0, 3.0, 2.0, 1.0], dtype=np.float64)
+        p2_db = pl.DataFrame(
+            {
+                "qid": [101],
+                "ik14": ["P2CHALL0000101"],
+                "metric_key": ["P2CHALL0000101"],
+                "smiles": [chall_sm2],
+                "formula": ["C6H12O"],
+                "source": [SRC_GC_V2],
+                "su29_norag": [4.0],
+                "fwd5_lce_bilat": [3.0],
+                "fwd6_lce_bilat": [3.0],
+                "fwd45_tta_ll": [2.5],
+                "fh_gap": [0.0],
+            }
+        )
+        sl_a, p2_a = anchor_pass2_pure_physics(slots_db, p2_db)
+        z_cols = [c for c in p2_a.columns if c.startswith("p2_phys_z_")]
+        ch_z = {c.removeprefix("p2_phys_z_"): float(p2_a[c][0]) for c in z_cols}
+        inc_z = {c.removeprefix("p2_phys_z_"): float(sl_a[c][0]) for c in z_cols}
+        margin, _ = shared_engine_physics_margin(ch_z, inc_z)
+        assert margin is not None
+        db_margins.append(margin)
+
+        out_sl, out_sc, km_o, aud = apply_top25_displacement_policy(
+            slots_db,
+            base_db,
+            pol_db,
+            pass2_cands=p2_a,
+            phys_scores=sl_a["p2_phys_score"].to_numpy(),
+            slot_phys_z=sl_a,
+            key_map=km2,
+            workers=1,
+        )
+        iss, _ = issue_top25_from_scores(out_sl, out_sc, km_o, workers=1)
+        db_r1_keys.append(km_o[iss["smiles"][0][0]])
+        assert aud["pass2_displacements"]["rank1_entered"] == 1
+
+    assert db_margins[0] == db_margins[1] == db_margins[2]
+    assert db_r1_keys == ["P2CHALL0000101", "P2CHALL0000101", "P2CHALL0000101"]
+
+    # --- Case 3: Empty Stage-A (`n_db == 0`) with 3 Pass-2 candidates ---
+    empty_p2_scores: list[float] = []
+    for decoy_sc in (-10.0, -110.0, -1010.0):
+        p2_only = pl.DataFrame(
+            {
+                "qid": [102, 102, 102],
+                "ik14": ["E1", "E2", "E3"],
+                "su29_norag": [20.0, 0.0, decoy_sc],
+                "fwd5_lce_bilat": [15.0, 0.0, decoy_sc],
+            }
+        )
+        _, p2_anc_e = anchor_pass2_pure_physics(slots_m0.head(0), p2_only)
+        empty_p2_scores.append(float(p2_anc_e["p2_phys_score"][0]))
+    assert empty_p2_scores[0] == empty_p2_scores[1] == empty_p2_scores[2]
