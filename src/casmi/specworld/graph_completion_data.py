@@ -249,6 +249,28 @@ def extract_wl2_mcs_core(
     return out
 
 @njit(cache=True)
+def _is_connected_bmat(bmat: np.ndarray, m: int) -> bool:
+    """True iff the `m`-atom bond matrix `bmat[:m, :m]` forms a single connected component."""
+    if m <= 1:
+        return True
+    visited = np.zeros(m, dtype=np.bool_)
+    queue = np.empty(m, dtype=np.int32)
+    visited[0] = True
+    queue[0] = 0
+    head = 0
+    tail = 1
+    while head < tail:
+        cur = int(queue[head])
+        head += 1
+        for nb in range(m):
+            if (not visited[nb]) and int(bmat[cur, nb]) > 0:
+                visited[nb] = True
+                queue[tail] = nb
+                tail += 1
+    return tail == m
+
+
+@njit(cache=True)
 def align_incompatible_donor_core(
     t_z: np.ndarray,
     t_q: np.ndarray,
@@ -429,15 +451,34 @@ def align_incompatible_donor_core(
     if cur_cnt < 3:
         return empty_idx, empty_b, empty_q
     if (not allow_full) and cur_cnt >= nt:
-        # Drop 1 non-MCS peripheral atom if possible
-        drop_i = -1
-        for i in range(nt - 1, -1, -1):
-            if best_t2d[i] >= 0:
-                drop_i = i
+        # Drop 1 atom whose removal preserves donor-subgraph connectivity!
+        dropped = False
+        for cand_drop in range(nt - 1, -1, -1):
+            if best_t2d[cand_drop] < 0:
+                continue
+            # Build trial donor adjacency over remaining `cur_cnt - 1` atoms
+            rem_n = cur_cnt - 1
+            rem_d = np.empty(rem_n, dtype=np.int32)
+            rp = 0
+            for i in range(nt):
+                if i != cand_drop and best_t2d[i] >= 0:
+                    rem_d[rp] = best_t2d[i]
+                    rp += 1
+            trial_b = np.zeros((rem_n, rem_n), dtype=np.int8)
+            for a in range(rem_n):
+                da = rem_d[a]
+                for b in range(a + 1, rem_n):
+                    o = int(db[da, rem_d[b]])
+                    if o > 0:
+                        trial_b[a, b] = o
+                        trial_b[b, a] = o
+            if _is_connected_bmat(trial_b, rem_n):
+                best_t2d[cand_drop] = -1
+                cur_cnt = rem_n
+                dropped = True
                 break
-        if drop_i >= 0:
-            best_t2d[drop_i] = -1
-            cur_cnt -= 1
+        if not dropped or cur_cnt < 3:
+            return empty_idx, empty_b, empty_q
 
     t_order = np.empty(cur_cnt, dtype=np.int64)
     d_order = np.empty(cur_cnt, dtype=np.int32)
@@ -450,14 +491,24 @@ def align_incompatible_donor_core(
 
     d_bonds = np.zeros((cur_cnt, cur_cnt), dtype=np.int8)
     d_charges = np.empty(cur_cnt, dtype=np.int8)
+    has_core_edit = False
     for a in range(cur_cnt):
         da = d_order[a]
+        ta = int(t_order[a])
         d_charges[a] = int(d_q[da])
+        if int(d_charges[a]) != int(t_q[ta]):
+            has_core_edit = True
         for b in range(a + 1, cur_cnt):
             o = int(db[da, d_order[b]])
             if o > 0:
                 d_bonds[a, b] = o
                 d_bonds[b, a] = o
+            if o != int(tb[ta, int(t_order[b])]):
+                has_core_edit = True
+
+    # Require BOTH a connected donor core AND at least one genuine mapped bond/charge edit!
+    if (not has_core_edit) or (not _is_connected_bmat(d_bonds, cur_cnt)):
+        return empty_idx, empty_b, empty_q
     return t_order, d_bonds, d_charges
 
 
@@ -674,6 +725,156 @@ def _bfs_distances_from_set(n: int, adj: list[list[int]], seeds: list[int]) -> n
     return dist
 
 
+def apply_synthetic_wrong_core_edits(
+    cur_bonds_sub: np.ndarray,
+    target_bonds_sub: np.ndarray,
+    ez_sub: np.ndarray,
+    aq_sub: np.ndarray,
+    rng: np.random.Generator,
+    *,
+    n_edits: int | None = None,
+) -> tuple[np.ndarray, bool]:
+    """Apply chemically valid synthetic wrong-core edits (leaf shift, connected edge swap, bond-order flip).
+
+    Strictly enforces BOTH:
+      1. Every committed edit preserves single-component connectivity of the `m`-atom core, and
+      2. Returns `(edited_bonds, True)` ONLY if the final core is connected AND has >= 1 genuine bond change
+         relative to `target_bonds_sub` (otherwise returns `(target_bonds_sub.copy(), False)`).
+    """
+    m = int(cur_bonds_sub.shape[0])
+    if m < 3:
+        return target_bonds_sub.copy(), False
+    out_b = np.asarray(cur_bonds_sub, dtype=np.int8).copy()
+    if not _is_connected_bmat(out_b, m):
+        return target_bonds_sub.copy(), False
+    cur_deg = out_b.sum(axis=1).astype(np.int16)
+
+    def _try_leaf_shift(b_i: int, a_i: int, ap: int) -> bool:
+        ord_ab = int(out_b[a_i, b_i])
+        if ord_ab <= 0 or ap in (a_i, b_i) or out_b[ap, b_i] > 0 or target_bonds_sub[ap, b_i] > 0:
+            return False
+        v_ap = int(ORGANIC_MAX_VALENCE_TABLE[int(ez_sub[ap]), int(aq_sub[ap]) + 2])
+        if int(cur_deg[ap]) + ord_ab > v_ap:
+            return False
+        out_b[a_i, b_i] = out_b[b_i, a_i] = 0
+        out_b[ap, b_i] = out_b[b_i, ap] = ord_ab
+        if not _is_connected_bmat(out_b, m):
+            out_b[ap, b_i] = out_b[b_i, ap] = 0
+            out_b[a_i, b_i] = out_b[b_i, a_i] = ord_ab
+            return False
+        cur_deg[a_i] -= ord_ab
+        cur_deg[ap] += ord_ab
+        return True
+
+    def _try_edge_swap(u_b: int, v_b: int, w_i: int) -> bool:
+        if int(out_b[u_b, v_b]) != 1 or w_i in (u_b, v_b) or out_b[u_b, w_i] > 0 or target_bonds_sub[u_b, w_i] > 0:
+            return False
+        v_w = int(ORGANIC_MAX_VALENCE_TABLE[int(ez_sub[w_i]), int(aq_sub[w_i]) + 2])
+        if int(cur_deg[w_i]) + 1 > v_w:
+            return False
+        out_b[u_b, v_b] = out_b[v_b, u_b] = 0
+        out_b[u_b, w_i] = out_b[w_i, u_b] = 1
+        if not _is_connected_bmat(out_b, m):
+            out_b[u_b, w_i] = out_b[w_i, u_b] = 0
+            out_b[u_b, v_b] = out_b[v_b, u_b] = 1
+            return False
+        cur_deg[v_b] -= 1
+        cur_deg[w_i] += 1
+        return True
+
+    def _try_bond_order_flip(u_b: int, v_b: int) -> bool:
+        old = int(out_b[u_b, v_b])
+        if old <= 0:
+            return False
+        if old >= 2:
+            if old - 1 == int(target_bonds_sub[u_b, v_b]) and np.array_equal(out_b, target_bonds_sub):
+                return False
+            out_b[u_b, v_b] = out_b[v_b, u_b] = old - 1
+            cur_deg[u_b] -= 1
+            cur_deg[v_b] -= 1
+            return True
+        vu = int(ORGANIC_MAX_VALENCE_TABLE[int(ez_sub[u_b]), int(aq_sub[u_b]) + 2])
+        vv = int(ORGANIC_MAX_VALENCE_TABLE[int(ez_sub[v_b]), int(aq_sub[v_b]) + 2])
+        if int(cur_deg[u_b]) + 1 <= vu and int(cur_deg[v_b]) + 1 <= vv:
+            out_b[u_b, v_b] = out_b[v_b, u_b] = 2
+            cur_deg[u_b] += 1
+            cur_deg[v_b] += 1
+            return True
+        return False
+
+    steps = int(rng.integers(1, 4)) if n_edits is None else int(n_edits)
+    for _ed in range(steps):
+        u_ed = float(rng.random())
+        if u_ed < 0.50:
+            leaves = [b_i for b_i in range(m) if int((out_b[:, b_i] > 0).sum()) == 1]
+            if leaves:
+                b_i = int(leaves[int(rng.integers(len(leaves)))])
+                a_i = int(np.flatnonzero(out_b[:, b_i] > 0)[0])
+                cands = [ap for ap in range(m) if ap not in (a_i, b_i)]
+                rng.shuffle(cands)
+                for ap in cands:
+                    if _try_leaf_shift(b_i, a_i, ap):
+                        break
+        elif u_ed < 0.80:
+            us_c, vs_c = np.nonzero(np.triu(out_b == 1, 1))
+            if len(us_c) > 0:
+                order_e = rng.permutation(len(us_c))
+                done_swap = False
+                for k_pick in order_e.tolist():
+                    u_b = int(us_c[k_pick])
+                    v_b = int(vs_c[k_pick])
+                    w_cands = [w_i for w_i in range(m) if w_i not in (u_b, v_b)]
+                    rng.shuffle(w_cands)
+                    for w_i in w_cands:
+                        if _try_edge_swap(u_b, v_b, w_i):
+                            done_swap = True
+                            break
+                    if done_swap:
+                        break
+        else:
+            us_c, vs_c = np.nonzero(np.triu(out_b > 0, 1))
+            if len(us_c) > 0:
+                order_e = rng.permutation(len(us_c))
+                for k_pick in order_e.tolist():
+                    if _try_bond_order_flip(int(us_c[k_pick]), int(vs_c[k_pick])):
+                        break
+
+    # Deterministic fallback if random attempts left the core unchanged
+    if np.array_equal(out_b, target_bonds_sub):
+        fixed = False
+        for b_i in range(m):
+            if int((out_b[:, b_i] > 0).sum()) == 1:
+                a_i = int(np.flatnonzero(out_b[:, b_i] > 0)[0])
+                for ap in range(m):
+                    if _try_leaf_shift(b_i, a_i, ap) and not np.array_equal(out_b, target_bonds_sub):
+                        fixed = True
+                        break
+            if fixed:
+                break
+        if not fixed:
+            us_c, vs_c = np.nonzero(np.triu(out_b == 1, 1))
+            for k_pick in range(len(us_c)):
+                u_b, v_b = int(us_c[k_pick]), int(vs_c[k_pick])
+                for w_i in range(m):
+                    if _try_edge_swap(u_b, v_b, w_i) and not np.array_equal(out_b, target_bonds_sub):
+                        fixed = True
+                        break
+                if fixed:
+                    break
+        if not fixed:
+            us_c, vs_c = np.nonzero(np.triu(out_b > 0, 1))
+            for k_pick in range(len(us_c)):
+                if _try_bond_order_flip(int(us_c[k_pick]), int(vs_c[k_pick])) and not np.array_equal(
+                    out_b, target_bonds_sub
+                ):
+                    break
+
+    ok = _is_connected_bmat(out_b, m) and (not np.array_equal(out_b, target_bonds_sub))
+    if not ok:
+        return target_bonds_sub.copy(), False
+    return out_b, True
+
+
 def corrupt_and_align_graph(
     atom_z: np.ndarray,
     atom_q: np.ndarray,
@@ -840,87 +1041,38 @@ def corrupt_and_align_graph(
 
     if m > 0:
         if incompat_bonds is not None:
-            # REAL incompatible donor graph bonds (NOT target bonds!) — directly teaches wrong-core rewrite!
-            cur_bonds[:m, :m] = incompat_bonds
+            # Verify incompatible donor core is BOTH connected AND genuinely edited (bond or charge change)!
+            has_inc_edit = (not np.array_equal(incompat_bonds, tb[:m, :m])) or (
+                incompat_charges is not None and (not np.array_equal(incompat_charges, aq_signed[:m]))
+            )
+            if has_inc_edit and _is_connected_bmat(incompat_bonds, m):
+                cur_bonds[:m, :m] = incompat_bonds
+            else:
+                # Reject unchanged or disconnected donor core -> synthesize a genuine connected wrong core
+                incompat_bonds = None
+                incompat_charges = None
+                mode = "wrong_core_synth"
+                cur_bonds[:m, :m] = tb[:m, :m]
         else:
             cur_bonds[:m, :m] = tb[:m, :m]
-        if mode == "wrong_core_synth" and m >= 5:
-            # Inject 1..3 chemically valid regioisomer / wrong-ring / wrong-linker / bond-order corruptions!
-            cur_deg_wc = cur_bonds[:m, :m].sum(axis=1).astype(np.int16)
-            n_edits = int(rng.integers(1, 4))
-            for _ed in range(n_edits):
-                u_ed = float(rng.random())
-                if u_ed < 0.50:
-                    # Regioisomer substituent shift: detach leaf (a, b) and re-attach b to a different core atom a'
-                    leaves = [
-                        b_i for b_i in range(m)
-                        if int((cur_bonds[:m, b_i] > 0).sum()) == 1
-                    ]
-                    if leaves:
-                        b_i = int(leaves[int(rng.integers(len(leaves)))])
-                        a_i = int(np.flatnonzero(cur_bonds[:m, b_i] > 0)[0])
-                        ord_ab = int(cur_bonds[a_i, b_i])
-                        cands = []
-                        for ap in range(m):
-                            if ap in (a_i, b_i) or cur_bonds[ap, b_i] > 0 or tb[ap, b_i] > 0:
-                                continue
-                            q_ap = int(aq_signed[ap])
-                            v_ap = int(ORGANIC_MAX_VALENCE_TABLE[int(ez[ap]), q_ap + 2])
-                            if int(cur_deg_wc[ap]) + ord_ab <= v_ap:
-                                cands.append(ap)
-                        if cands:
-                            ap = int(cands[int(rng.integers(len(cands)))])
-                            cur_bonds[a_i, b_i] = cur_bonds[b_i, a_i] = 0
-                            cur_bonds[ap, b_i] = cur_bonds[b_i, ap] = ord_ab
-                            cur_deg_wc[a_i] -= ord_ab
-                            cur_deg_wc[ap] += ord_ab
-                elif u_ed < 0.80:
-                    # Wrong-ring / wrong-linker edge swap: break 1 internal core single bond (u,v) & add wrong (u,w)
-                    us_c, vs_c = np.nonzero(np.triu(cur_bonds[:m, :m] == 1, 1))
-                    if len(us_c) > 0:
-                        k_pick = int(rng.integers(len(us_c)))
-                        u_b = int(us_c[k_pick])
-                        v_b = int(vs_c[k_pick])
-                        w_cands = []
-                        for w_i in range(m):
-                            if w_i in (u_b, v_b) or cur_bonds[u_b, w_i] > 0 or tb[u_b, w_i] > 0:
-                                continue
-                            q_w = int(aq_signed[w_i])
-                            v_w = int(ORGANIC_MAX_VALENCE_TABLE[int(ez[w_i]), q_w + 2])
-                            if int(cur_deg_wc[w_i]) + 1 <= v_w:
-                                w_cands.append(w_i)
-                        if w_cands:
-                            w_i = int(w_cands[int(rng.integers(len(w_cands)))])
-                            cur_bonds[u_b, v_b] = cur_bonds[v_b, u_b] = 0
-                            cur_bonds[u_b, w_i] = cur_bonds[w_i, u_b] = 1
-                            cur_deg_wc[v_b] -= 1
-                            cur_deg_wc[w_i] += 1
-                else:
-                    # Bond-order mismatch inside donor core (1 <-> 2)
-                    us_c, vs_c = np.nonzero(np.triu(cur_bonds[:m, :m] > 0, 1))
-                    if len(us_c) > 0:
-                        k_pick = int(rng.integers(len(us_c)))
-                        u_b = int(us_c[k_pick])
-                        v_b = int(vs_c[k_pick])
-                        if cur_bonds[u_b, v_b] >= 2:
-                            cur_bonds[u_b, v_b] -= 1
-                            cur_bonds[v_b, u_b] -= 1
-                            cur_deg_wc[u_b] -= 1
-                            cur_deg_wc[v_b] -= 1
-                        else:
-                            vu = int(ORGANIC_MAX_VALENCE_TABLE[int(ez[u_b]), int(aq_signed[u_b]) + 2])
-                            vv = int(ORGANIC_MAX_VALENCE_TABLE[int(ez[v_b]), int(aq_signed[v_b]) + 2])
-                            if int(cur_deg_wc[u_b]) + 1 <= vu and int(cur_deg_wc[v_b]) + 1 <= vv:
-                                cur_bonds[u_b, v_b] += 1
-                                cur_bonds[v_b, u_b] += 1
-                                cur_deg_wc[u_b] += 1
-                                cur_deg_wc[v_b] += 1
+        if mode == "wrong_core_synth" and m >= 3:
+            edited_b, ok_wc = apply_synthetic_wrong_core_edits(
+                cur_bonds[:m, :m], tb[:m, :m], ez[:m], aq_signed[:m], rng
+            )
+            if ok_wc:
+                cur_bonds[:m, :m] = edited_b
+            else:
+                # Reject unchanged/disconnected core: drop donor core cleanly to empty-start
+                donor_atom_mask[:m] = False
+                cur_bonds[:m, :m] = 0
+                m = 0
 
-        dp_sub = np.where(cur_bonds[:m, :m] > 0, 1, 2).astype(np.int8)
-        np.fill_diagonal(dp_sub, 0)
-        donor_pair_state[:m, :m] = dp_sub
+        if m > 0:
+            dp_sub = np.where(cur_bonds[:m, :m] > 0, 1, 2).astype(np.int8)
+            np.fill_diagonal(dp_sub, 0)
+            donor_pair_state[:m, :m] = dp_sub
         # With 30% chance (when clean/partial), also reveal a connected frontier step beyond the donor
-        if mode not in ("xform_incompat", "wrong_core_synth") and rng.random() < 0.30 and len(uv) > 0:
+        if m > 0 and mode not in ("xform_incompat", "wrong_core_synth") and rng.random() < 0.30 and len(uv) > 0:
             frontier_nodes = set(range(m))
             cand_edges = [(int(u), int(v)) for u, v in zip(pu.tolist(), pv.tolist(), strict=True) if u >= m or v >= m]
             if cand_edges:
@@ -1076,6 +1228,19 @@ PREP_MOL_ORDER_FILES: tuple[str, ...] = (
     "mol_bond_off.npy",
 )
 
+PREP_GRAPH_PAYLOAD_FILES: tuple[str, ...] = (
+    "mol_atom_z.npy",
+    "mol_atom_q.npy",
+    "mol_atom_h.npy",
+    "mol_atom_v.npy",
+    "mol_atom_ring.npy",
+    "mol_bond_uv.npy",
+    "mol_bond_order.npy",
+    "mol_bond_flags.npy",
+)
+
+PREP_KEY_FILE: str = "mol_key.npy"
+
 
 def _sha256_file_hex(path: Path) -> str:
     with path.open("rb") as fh:
@@ -1083,7 +1248,8 @@ def _sha256_file_hex(path: Path) -> str:
 
 
 def compute_prep_molecule_split_digests(prep_dir: Path) -> dict[str, str]:
-    """Compute ordered molecule-table & split SHA-256 digests binding sidecar indices to a prep store."""
+    """Compute ordered molecule-table, structure-key, graph-payload, and split SHA-256 digests
+    binding sidecar neighbor indices to the exact prep store payloads."""
     d = Path(prep_dir)
     mol_h = hashlib.sha256()
     for fname in PREP_MOL_ORDER_FILES:
@@ -1091,11 +1257,26 @@ def compute_prep_molecule_split_digests(prep_dir: Path) -> dict[str, str]:
         if not fp.is_file():
             raise FileNotFoundError(f"Prep store missing required molecule identity array: {fp}")
         mol_h.update(f"{fname}:{_sha256_file_hex(fp)}\n".encode())
+    payload_h = hashlib.sha256()
+    for fname in PREP_GRAPH_PAYLOAD_FILES:
+        fp = d / fname
+        if not fp.is_file():
+            raise FileNotFoundError(f"Prep store missing required graph payload array: {fp}")
+        f_sha = _sha256_file_hex(fp)
+        payload_h.update(f"{fname}:{f_sha}\n".encode())
+        mol_h.update(f"{fname}:{f_sha}\n".encode())
+    key_p = d / PREP_KEY_FILE
+    if not key_p.is_file():
+        raise FileNotFoundError(f"Prep store missing required ordered structure key array: {key_p}")
+    keys_sha = _sha256_file_hex(key_p)
+    mol_h.update(f"{PREP_KEY_FILE}:{keys_sha}\n".encode())
     split_p = d / "mol_split.npy"
     if not split_p.is_file():
         raise FileNotFoundError(f"Prep store missing required split array: {split_p}")
     return {
         "prep_mol_order_sha256": mol_h.hexdigest(),
+        "prep_graph_payload_sha256": payload_h.hexdigest(),
+        "prep_keys_sha256": keys_sha,
         "prep_split_sha256": _sha256_file_hex(split_p),
     }
 
@@ -1106,10 +1287,12 @@ def verify_xform_neighbor_store(
     split: np.ndarray,
     n_mols: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Load and verify cross-formula training neighbor arrays against ordered molecule + split digests.
+    """Load and verify cross-formula training neighbor arrays against ordered molecule, structure-key,
+    graph-payload, and split digests.
 
-    Fails closed if `manifest.json` or required digests are missing/mismatched, if array shapes are
-    incompatible, if any non-train row has neighbors, or if ANY loaded neighbor has `split[nbr_idx] != 0`.
+    Fails closed if `manifest.json`, ANY required prep digest, or EITHER sidecar hash (`idx_sha256`,
+    `cnt_sha256`) is missing/mismatched, if array shapes are incompatible, if any non-train row has
+    neighbors, or if ANY loaded neighbor has `split[nbr_idx] != 0`.
     """
     xd = Path(xform_nbr_dir)
     idx_p = xd / "xform_nbr_idx.npy"
@@ -1139,10 +1322,10 @@ def verify_xform_neighbor_store(
 
     rec_idx_sha = manifest.get("idx_sha256")
     if not rec_idx_sha or str(rec_idx_sha) != _sha256_file_hex(idx_p):
-        raise ValueError(f"xform_nbr_idx.npy SHA-256 mismatch against {man_p}")
+        raise ValueError(f"xform_nbr_idx.npy SHA-256 missing or mismatch against {man_p}")
     rec_cnt_sha = manifest.get("cnt_sha256")
-    if rec_cnt_sha is not None and str(rec_cnt_sha) != _sha256_file_hex(cnt_p):
-        raise ValueError(f"xform_nbr_cnt.npy SHA-256 mismatch against {man_p}")
+    if not rec_cnt_sha or str(rec_cnt_sha) != _sha256_file_hex(cnt_p):
+        raise ValueError(f"xform_nbr_cnt.npy SHA-256 missing or mismatch against {man_p}")
 
     nbr_idx = np.load(idx_p, mmap_mode="r")
     nbr_cnt = np.load(cnt_p, mmap_mode="r")
@@ -1390,7 +1573,7 @@ class PreparedGraphStore:
             keep_frac,
             allow_full,
         )
-        return (t_ord, d_bm, d_qv) if len(t_ord) >= 3 else None
+        return (t_ord, d_bm, d_qv) if (len(t_ord) >= 3 and _is_connected_bmat(d_bm, len(t_ord))) else None
 
     def build_bucket_batch(
         self,

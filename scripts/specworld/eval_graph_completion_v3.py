@@ -441,7 +441,8 @@ def build_partial_donors_v3(
     donor_forbid: set[str] | None = None,
     seed_mks: list[str] | None = None,
     key_cache: dict[str, tuple[str, str] | None] | None = None,
-) -> list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]]:
+    return_provenance: bool = False,
+) -> list[Any]:
     """Cosine-gated (`sim >= cos_gate`) multi-donor core builder with dynamic beam allocation.
 
     Returns list of `(donor_subgraph, n_draws)` tuples:
@@ -458,10 +459,17 @@ def build_partial_donors_v3(
         cross_formula_donors, _ = filter_embargoed_cross_donors(
             cross_formula_donors, donor_forbid, key_cache=key_cache
         )
-    donors: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]] = []
+    donors: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int, str, str, str]] = []
     seen_sig: set[bytes] = set()
 
-    def _try_add(sub: tuple[np.ndarray, np.ndarray, np.ndarray] | None, n_dr: int, cap: int) -> bool:
+    def _try_add(
+        sub: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
+        n_dr: int,
+        cap: int,
+        prov: str,
+        src_smi: str,
+        src_chan: str,
+    ) -> bool:
         if sub is None or len(donors) >= cap:
             return False
         de, db, dq = sub
@@ -470,7 +478,7 @@ def build_partial_donors_v3(
             return False
         if BondFrontierState.can_seed(target_formula, de, db, dq):
             seen_sig.add(sig)
-            donors.append((sub, int(n_dr)))
+            donors.append((sub, int(n_dr), prov, src_smi, src_chan))
             return True
         return False
 
@@ -516,10 +524,16 @@ def build_partial_donors_v3(
             rank = np.argsort(-sc)
             for frac in (0.90, 0.78, 0.62):
                 k = max(3, min(n - 1, int(round(n * frac))))
-                _try_add(_extract_connected_subgraph(elems, kek, charges, rank[:k].tolist()), base_draws, same_cap)
+                _try_add(
+                    _extract_connected_subgraph(elems, kek, charges, rank[:k].tolist()),
+                    base_draws, same_cap, "donor_partial_same", smi, "same_seed",
+                )
             hi_idx = [i for i in range(n) if float(sc[i]) >= 0.45]
             if 3 <= len(hi_idx) < n:
-                _try_add(_extract_connected_subgraph(elems, kek, charges, hi_idx), base_draws, same_cap)
+                _try_add(
+                    _extract_connected_subgraph(elems, kek, charges, hi_idx),
+                    base_draws, same_cap, "donor_partial_same", smi, "same_seed",
+                )
 
         rings = [list(r) for r in mol.GetRingInfo().AtomRings() if 3 <= len(r) <= 8]
         if rings:
@@ -539,7 +553,10 @@ def build_partial_donors_v3(
                     if not drop_set or len(drop_set) >= n - 2:
                         continue
                     keep = [i for i in range(n) if i not in drop_set]
-                    if _try_add(_extract_connected_subgraph(elems, kek, charges, keep), base_draws, same_cap):
+                    if _try_add(
+                        _extract_connected_subgraph(elems, kek, charges, keep),
+                        base_draws, same_cap, "donor_partial_same", smi, "same_seed",
+                    ):
                         break
 
         cut_cands: list[tuple[float, list[int]]] = []
@@ -570,7 +587,10 @@ def build_partial_donors_v3(
                     cut_cands.append((p_score, part))
         cut_cands.sort(key=lambda x: -x[0])
         for _, part in cut_cands[:2]:
-            _try_add(_extract_connected_subgraph(elems, kek, charges, part), base_draws, same_cap)
+            _try_add(
+                _extract_connected_subgraph(elems, kek, charges, part),
+                base_draws, same_cap, "donor_partial_same", smi, "same_seed",
+            )
 
         deg = (kek > 0).sum(axis=1)
         leaves = [i for i in range(n) if deg[i] == 1 and in_ring[i] == 0]
@@ -583,19 +603,25 @@ def build_partial_donors_v3(
                 if len(leaves) >= drop_k:
                     drop_set = set(leaves[:drop_k])
                     keep = [i for i in range(n) if i not in drop_set]
-                    _try_add(_extract_connected_subgraph(elems, kek, charges, keep), base_draws, same_cap)
+                    _try_add(
+                        _extract_connected_subgraph(elems, kek, charges, keep),
+                        base_draws, same_cap, "donor_partial_same", smi, "same_seed",
+                    )
 
         scaf = MurckoScaffold.GetScaffoldForMol(mol)
         if scaf is not None and 3 <= scaf.GetNumAtoms() < n:
             m_idx = mol.GetSubstructMatch(scaf)
             if m_idx:
-                _try_add(_extract_connected_subgraph(elems, kek, charges, list(m_idx)), base_draws, same_cap)
+                _try_add(
+                    _extract_connected_subgraph(elems, kek, charges, list(m_idx)),
+                    base_draws, same_cap, "donor_partial_same", smi, "same_seed",
+                )
 
     # E. Breadth-first (round-robin!) multi-donor allocation over cosine-gated cross-formula `SpecEmbed-v3` analogs!
     # Pass 0 takes the tightest homologous core from EACH top-K analog so Donor #1 never starves Donor #2/#3/#4,
     # followed by Passes 1..2 adding multi-scale pruned / ring-del / Murcko cores for top analogs!
-    cross_pools: list[tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], int]] = []
-    for rank_i, (smi, sim_v, _src) in enumerate(gated_cross[:6]):
+    cross_pools: list[tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], int, str, str]] = []
+    for rank_i, (smi, sim_v, src_tag) in enumerate(gated_cross[:6]):
         arr = _mol_kekule_arrays(smi)
         if arr is None:
             continue
@@ -607,18 +633,20 @@ def build_partial_donors_v3(
         n_dr = base_draws + 4 if (sim_v >= 0.78 and rank_i < 2) else (base_draws + 2 if sim_v >= 0.74 else base_draws)
         subs = _prune_cross_formula_donor_v3(mol, elems, kek, charges, in_ring, target_formula, sc, max_subs=3)
         if subs:
-            cross_pools.append((subs, n_dr))
+            cross_pools.append((subs, n_dr, smi, f"cross_{src_tag}"))
 
     for sub_level in range(3):
         if len(donors) >= max_donors:
             break
-        for subs, n_dr in cross_pools:
+        for subs, n_dr, src_smi, src_chan in cross_pools:
             if len(donors) >= max_donors:
                 break
             if sub_level < len(subs):
-                _try_add(subs[sub_level], n_dr, max_donors)
+                _try_add(subs[sub_level], n_dr, max_donors, "donor_partial_cross", src_smi, src_chan)
 
-    return donors
+    if return_provenance:
+        return donors
+    return [(sub, n_dr) for sub, n_dr, _prov, _smi, _chan in donors]
 
 
 @torch.inference_mode()

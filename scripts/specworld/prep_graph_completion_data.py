@@ -513,6 +513,7 @@ def build_dataset(
     np.save(out_dir / "mol_source.npy", np.asarray(mol_src_list, dtype=np.uint8))
     np.save(out_dir / "mol_is_np.npy", np.asarray(mol_np_list, dtype=np.bool_))
     np.save(out_dir / "mol_split.npy", np.asarray(mol_split_list, dtype=np.uint8))
+    np.save(out_dir / "mol_key.npy", np.asarray([str(k)[:14] for k in mol_key_list], dtype="U14"))
     np.save(out_dir / "mol_real_idx.npy", np.asarray(mol_real_idx, dtype=np.int32))
     np.save(out_dir / "mol_dist_idx.npy", np.asarray(mol_dist_idx, dtype=np.int32))
     np.save(out_dir / "real_scan_off.npy", np.asarray(real_scan_off, dtype=np.int64))

@@ -637,7 +637,10 @@ def main() -> None:
                 ckpt_payload = {
                     "config": cfg.to_dict(),
                     "arm": args.arm,
+                    "version": args.curriculum,
                     "curriculum": args.curriculum,
+                    "enable_core_rewrite": args.curriculum == "v4",
+                    "cfg_drop_prob": float(args.spec_drop_prob),
                     "step": step,
                     "graphs": total_graphs,
                     "model": raw_model.state_dict(),

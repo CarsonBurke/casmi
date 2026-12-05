@@ -707,6 +707,7 @@ def adjust_hypervalent_batch(
     v_logp: np.ndarray,
     temperatures: np.ndarray | None = None,
     base_seed: int = 0,
+    draw_seeds: np.ndarray | None = None,
 ) -> None:
     """Batch dynamic hypervalent `S(2<->4<->6)` / `P(3<->5)` adjustment."""
     b = len(n_atoms)
@@ -715,6 +716,7 @@ def adjust_hypervalent_batch(
         if n <= 1:
             continue
         temp = 0.0 if temperatures is None else float(temperatures[idx])
+        eff_seed = (int(draw_seeds[idx]) ^ int(base_seed)) if draw_seeds is not None else (base_seed + idx * 1307)
         new_e, _ = _try_adjust_hypervalent_single(
             atoms_z[idx, :n],
             charges[idx, :n],
@@ -729,14 +731,16 @@ def adjust_hypervalent_batch(
             forbidden_pairs[idx, :n, :n],
             v_logp[idx, :n],
             temp,
-            base_seed + idx * 1307,
+            eff_seed,
         )
         e_rem[idx] = new_e
 
 
 @njit(cache=True, nogil=True)
-def _is_non_bridge_single(bonds: np.ndarray, u: int, v: int) -> bool:
-    """True iff `(u, v)` stays connected after decrementing single bond `(u, v)`."""
+def _is_non_bridge_decrement(bonds: np.ndarray, u: int, v: int, delta: int) -> bool:
+    """True iff `(u, v)` stays connected after subtracting `delta` bond units from `(u, v)`."""
+    if int(bonds[u, v]) - delta > 0:
+        return True
     n = len(bonds)
     visited = np.zeros(n, dtype=np.bool_)
     queue = np.empty(n, dtype=np.int32)
@@ -753,7 +757,7 @@ def _is_non_bridge_single(bonds: np.ndarray, u: int, v: int) -> bool:
                 continue
             w = int(bonds[cur, nb])
             if (cur == u and nb == v) or (cur == v and nb == u):
-                w -= 1
+                w -= delta
             if w > 0:
                 if nb == v:
                     return True
@@ -761,6 +765,12 @@ def _is_non_bridge_single(bonds: np.ndarray, u: int, v: int) -> bool:
                 queue[tail] = nb
                 tail += 1
     return False
+
+
+@njit(cache=True, nogil=True)
+def _is_non_bridge_single(bonds: np.ndarray, u: int, v: int) -> bool:
+    """True iff `(u, v)` stays connected after decrementing single bond `(u, v)` by 1."""
+    return _is_non_bridge_decrement(bonds, u, v, 1)
 
 
 @njit(cache=True, nogil=True, parallel=True)
@@ -839,6 +849,7 @@ def try_core_rewrite_batch(
     allow_bridge: bool = True,
     temperatures: np.ndarray | None = None,
     base_seed: int = 0,
+    draw_seeds: np.ndarray | None = None,
 ) -> np.ndarray:
     """Unlocked invariant-preserving core-rewrite kernel (GC v4): breaks up to `max_breaks[idx]`
     disfavored bond units/bonds (including donor single bonds, ring openings, and bridge/linker/
@@ -858,7 +869,12 @@ def try_core_rewrite_batch(
         if n <= 2 or lim <= 0 or thresh > 1e8:
             continue
         temp = 0.0 if temperatures is None else float(temperatures[idx])
-        state_rng = np.uint64(base_seed + idx * 3571) * np.uint64(6364136223846793005) + np.uint64(1442695040888963407)
+        eff_seed = (
+            np.uint64(draw_seeds[idx]) ^ np.uint64(base_seed)
+            if draw_seeds is not None
+            else np.uint64(base_seed + idx * 3571)
+        )
+        state_rng = eff_seed * np.uint64(6364136223846793005) + np.uint64(1442695040888963407)
         cur_e = int(e_rem[idx])
         cur_h = int(h_target[idx])
         cur_nc = int(n_comp[idx])
@@ -905,11 +921,11 @@ def try_core_rewrite_batch(
                         or int(rem[idx, v]) + cand_delta > cur_h + cur_e + cand_delta
                     ):
                         continue
-                    # Optional bridge check if caller disables bridge-breaking
+                    # Optional bridge check if caller disables bridge-breaking (test FULL cand_delta decrement!)
                     if (
                         (not allow_bridge)
                         and (old - cand_delta == 0)
-                        and (not _is_non_bridge_single(bonds[idx, :n, :n], u, v))
+                        and (not _is_non_bridge_decrement(bonds[idx, :n, :n], u, v, cand_delta))
                     ):
                         continue
                     best_gain = gain
@@ -936,6 +952,7 @@ def try_core_rewrite_batch(
                 donor_pair_state[idx, best_u, best_v] = 0
                 donor_pair_state[idx, best_v, best_u] = 0
                 # If a neutral donor atom becomes completely detached (deg==0), release its donor tag
+                # AND clear its entire incident donor_pair_state row/column so no stale donor-nonbond remains!
                 for end_a in (best_u, best_v):
                     if donor_mask[idx, end_a] and int(donor_charges[idx, end_a]) == 0:
                         deg_a = 0
@@ -943,6 +960,9 @@ def try_core_rewrite_batch(
                             deg_a += int(bonds[idx, end_a, k])
                         if deg_a == 0:
                             donor_mask[idx, end_a] = False
+                            for k in range(n):
+                                donor_pair_state[idx, end_a, k] = 0
+                                donor_pair_state[idx, k, end_a] = 0
             else:
                 if not need_uf_rebuild:
                     ru = _uf_find(roots[idx, :n], best_u)
@@ -1422,6 +1442,7 @@ def advance_frontier_batch(
     temperatures: np.ndarray | None = None,
     top_k: int = 8,
     base_seed: int = 0,
+    draw_seeds: np.ndarray | None = None,
 ) -> None:
     """Advance a batch of `B` frontier states in-place via symmetry-aggregated Numba Top-K loop."""
     b = len(n_atoms)
@@ -1430,6 +1451,7 @@ def advance_frontier_batch(
         if n <= 1 or e_rem[idx] <= 0 or k_steps[idx] <= 0:
             continue
         temp = 0.0 if temperatures is None else float(temperatures[idx])
+        eff_seed = (int(draw_seeds[idx]) ^ int(base_seed)) if draw_seeds is not None else (base_seed + idx * 1009)
         nc, er, _, lp_s, st_c = _advance_frontier_single(
             atoms_z[idx, :n],
             donor_mask[idx, :n],
@@ -1448,7 +1470,7 @@ def advance_frontier_batch(
             prefer_frontier,
             temp,
             top_k,
-            base_seed + idx * 1009,
+            eff_seed,
         )
         n_comp[idx] = nc
         e_rem[idx] = er
@@ -1967,7 +1989,7 @@ class BondFrontierState:
             self.comp_rem[ru] -= 2 * delta
         self.e_rem -= delta
 
-    def break_bond(self, u: int, v: int, delta: int = 1) -> None:
+    def break_bond(self, u: int, v: int, delta: int = 1, *, allow_bridge: bool = True) -> None:
         """Break `delta` bond-order units (`1..bonds[u, v]`) on `(u, v)` (ring OR bridge, donor OR non-donor),
         mathematically preserving ALL exact-formula, valence, H-reachability, connectivity, and capacity invariants.
         """
@@ -1978,6 +2000,8 @@ class BondFrontierState:
             raise ValueError(f"Cannot break {delta} units from bond order {old} on ({u}, {v})")
         if self.forbidden_pairs[u, v]:
             raise ValueError(f"Cannot break bond on forbidden pair ({u}, {v})")
+        if not allow_bridge and old - delta == 0 and not _is_non_bridge_decrement(self.bonds, u, v, delta):
+            raise ValueError(f"Breaking ({u}, {v}, -{delta}) disconnects a bridge with allow_bridge=False")
         new_e = self.e_rem + delta
         if int(self.rem[u]) + delta > self.h_target + new_e or int(self.rem[v]) + delta > self.h_target + new_e:
             raise ValueError(f"Breaking ({u}, {v}, -{delta}) violates non-stranding invariant")

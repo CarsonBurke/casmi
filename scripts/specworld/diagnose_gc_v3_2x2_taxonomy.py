@@ -82,6 +82,7 @@ from scripts.specworld.eval_graph_completion_v3 import (  # noqa: E402
     build_partial_donors_v3,
     filter_embargoed_cross_donors,
     filter_embargoed_smiles,
+    resolve_query_formula_menu,
     retrieve_unified_specembed_v3_donors,
 )
 
@@ -498,18 +499,14 @@ def run_phase_cpu_donors_mcs(args: argparse.Namespace) -> None:
                         se_list = d[f"{key_pref}_se_{'real' if ret_tag == 'Rret' else 'shuf'}"]
                         asc_list = d[f"{key_pref}_atom_{'real' if ret_tag == 'Rret' else 'shuf'}"]
                         items = []
+                        unresolved_qids: list[int] = []
                         for qi, rec in enumerate(recs):
                             qid = int(rec["qid"])
-                            if fh_map is not None:
-                                f_menu = fh_map.get(qid)
-                                if not f_menu:
-                                    bf = str(rec.get("blind_formula") or "").strip()
-                                    f_menu = [(bf, 1.0)] if bf else []
-                                quotas = ([20, 12] if f_menu[1][1] >= 0.05 else [24, 8]) if len(f_menu) == 2 else ([32] if f_menu else [])
-                            else:
-                                bf = str(rec.get("blind_formula") or "").strip()
-                                f_menu = [(bf, 1.0)] if bf else []
-                                quotas = [32] if f_menu else []
+                            f_menu, quotas, unresolved = resolve_query_formula_menu(
+                                rec, formula_field="blind_formula", fh_top2_map=fh_map
+                            )
+                            if unresolved:
+                                unresolved_qids.append(qid)
                             eff_forbid = _record_donor_forbid(rec, forbid_base)
                             items.append(
                                 {
@@ -541,6 +538,8 @@ def run_phase_cpu_donors_mcs(args: argparse.Namespace) -> None:
                         prebuilt[regime][f"{panel}_{ret_tag}"] = {
                             "jobs": all_jobs,
                             "q_top0_form": q_top0_form,
+                            "unresolved_formula_queries": len(unresolved_qids),
+                            "unresolved_formula_qids": unresolved_qids,
                             "n_cross_used": sum(1 for r in res_list if r["has_gated_cross"]),
                             "n_distill_used": sum(1 for r in res_list if r["has_gated_distill"]),
                             "n_sd_drop": sum(r["n_sd_drop"] for r in res_list),
