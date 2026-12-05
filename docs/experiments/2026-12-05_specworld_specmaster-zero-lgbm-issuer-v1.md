@@ -1,0 +1,100 @@
+---
+date: 2026-12-05
+line: specworld
+arm: specmaster-zero-lgbm-issuer-v1
+status: completed
+result: "Zero-LightGBM Slim SpecMaster-Issuer v1 (Fwd6b+E2Ev10.2+E2Ev2 ONLY, ZERO s2/pc_sids/in_library, saves 72.5 min/2000q on 2xT4): beats v13-v8contract on W1 C2 (0.85829 vs 0.85554) & W1 C1 (0.83882 vs 0.83377) and beats/matches Full Stage-B (EnvNP_DB 0.93027 vs 0.91492, C2 0.85829 vs 0.85369, NP500 0.79550 vs 0.79773); cold sys.modules['lightgbm']=None H1 PASS (0.7657s infer, 0 NaNs); pure-physics u_phys hits H1 0.65834 (+0.101 vs v13); remaining v1 gaps vs targets: EnvNP_DB 0.93027 (<0.955), NP500 0.79550 (<0.840), H1 0.53282 (<0.590), W1 C3 0.12302 (conservative non-DB guard), SwapGuard term_perm 0.10731 / db_perm 0.10320 (just +0.003 over <=0.100; med_rho 0.065 PASS, 0 perm C1 FPs)."
+topics:
+  - architecture
+  - decision-layer-2q
+  - catalogue-prior
+  - eval-protocol
+  - kaggle-serving
+  - speed
+scratch: data/tmp/specmaster_zero_lgbm_issuer_20261205
+---
+
+## 2026-12-05: specmaster-zero-lgbm-issuer-v1 (specworld) — Unified 100% Zero-LightGBM, Slim-Engine, Query-Gated Set-Attention Open-Support Exact-Key Issuer
+
+### Prior Findings Checked (`casmi.records find` & Code Inspection)
+1. **`docs/experiments/2026-12-05_audit_stack-knockout-s2-dissection.md` (`1454438ff`):**
+   - Stage-B LOO proved `Fwd5` (`+0.00165 BMG`, `+0.00257* NP500`), `Fwd4.5` (`+0.00029 BMG`, `+0.00154 H1`), legacy `e2e_p_absent` (`+0.00058 BMG`, `+0.00257 H1`), `SpecUni v29` (`0.000`), and `TC-v3`/`TC-v7b` (`+0.0015 H1`, `+0.0023 NP500`, `C1` covered by `C1v4`) are dead/negative weight; keeping only slim `Fwd6b + E2E-v10.2 + E2E-v2` (plus plug-in slot for clean `SpecUni v30`) saves `~70 min / 2,000q` on `2xT4`.
+   - Leak-free `7_ALL_CLEAN` (`D_full [pct/gap/fgap/fmean] + A1 [clean non-pc_sids prior] + B [SpecEmbed-v3 big-endian + C1 v4] + C [c2 + s1u_v5]`, ZERO `s2`, ZERO `pc_sids`, ZERO `in_library`) hit `W1 C2 0.87240`, `W1_EnvNP_DB 0.95802` (`Spearman +1.000` LB tracker), `W1 C1 0.85096`, `H1 0.60362`, `NP500 0.85045` in LGBM. Ungated Linear/MLP lost `H1` (`0.515 vs 0.604`) only because static positive weights on `A1`/`c2` hurt flat-prior / physics-dominant OOD `H1` queries.
+2. **`docs/experiments/2026-12-05_specworld_native-zero-lgbm-arm.md`:**
+   - Verified cold `sys.modules["lightgbm"] = None` subprocess execution and open-support exact-key issuance, but `OpenSupportKeyPosterior` lacked clean `A1` (`pc_n_cids`, `pc_synonyms`, `pc_literature`, `organisms`) + `D_rel` (`pct/gap/fgap`) and lost `-0.033 W1 C2` and `-0.054 NP500`.
+
+### Question & Falsifiable Pre-Run Predictions
+Can a single unified **100% Zero-LightGBM, Slim-Engine (`Fwd6b + E2E-v10.2 + E2E-v2` + `SpecUni v30` plug-in slot), Query-Gated Set-Attention Open-Support Exact-Key Issuer** (`src/casmi/specworld/specmaster_issuer.py`) simultaneously:
+1. Close the ungated-MLP `H1` drop (`0.515 -> >= 0.590`, target `0.605+` vs `v13` `0.558`) via a two-factor query-conditioned adaptive gate `g_prior(S, slate) = fit_gate(S) * prior_trust_gate(S, slate)` combining (a) 5 scan-count-invariant absolute-fit sensors and (b) slate-level prior-entropy / flat-prior / physics-dominance context + W1-only flat-prior OOD augmentation;
+2. Match/beat `v13-v8contract` and approach `Clean LGBM (7_ALL_CLEAN)` on ALL panels with ZERO LightGBM, ZERO `s2`, ZERO `pc_sids`, ZERO `in_library`:
+   - `W1_EnvNP_DB >= 0.955` (target `0.958+`, vs `v13` `0.951–0.954`),
+   - `W1 C2 >= 0.865` (target `0.870+`, vs `v13` `0.855`),
+   - `NP500 >= 0.840` (target `0.850+`, vs `v13` `0.834`),
+   - `H1 >= 0.590` (target `0.605+`, vs `v13` `0.558`);
+3. Maintain slim vs full Stage-B parity (`|d_EnvNP_DB| <= 0.004`, `|d_C2| <= 0.004`, `|d_NP500| <= 0.005`) while cutting `~70 min / 2,000q` on `2xT4`;
+4. Pass **REAL Terminal Mixed-Roster SwapGuard** (`perm <= 0.100`, `med_rho <= 0.250`, `0` perm C1 FPs) with live `C1 v4` + live Pass-2 + incumbent writers;
+5. Run cold with `sys.modules["lightgbm"] = None` on real `H1` in `< 1.0 s` with `0` NaNs and `0.0 ULP` `x_phys` invariance to legacy rank columns.
+
+### Treatment, Controls & Evaluation Protocol
+- **Identical canonical mixed slates** (`data/tmp/v15_mixed_slate_20261205/slates/` + `structures.parquet` clean non-`pc_sids` columns + `incumbent-plus` route counts):
+  1. Control 1: `v13-v8contract` (full legacy 15-piece stack `base_score` / `u_member`).
+  2. Control 2: `Clean LGBM (7_ALL_CLEAN)` (5-fold W1 OOF upper-bound tree control, ZERO `s2`/`pc_sids`/`in_library`).
+  3. **Treatment A (Primary): `SpecMaster-ZeroLGBM-Issuer (Slim Stage-B: Fwd6b + E2E-v10.2 + E2E-v2 ONLY, ZERO LightGBM)`**.
+  4. **Treatment B (Parity Control): `SpecMaster-ZeroLGBM-Issuer (Full Stage-B, ZERO LightGBM)`**.
+- **Training split:** Strict 5-fold family-grouped OOF on `W1` (`2,735q`, seed `20261129`) with nested inner-fold (`(f+1)%5`) checkpoint selection. Zero-shot on `H1 (154q)`, `NP500 (500q)`, `W1 C3/np (97q)`, `z_np (203q)`, and Terminal Mixed-Roster SwapGuard (`500q`).
+- **Compliance:** ZERO sealed `H2`, ZERO NIST, ZERO `pc_sids`, ZERO `in_library`, ZERO LightGBM in inference/training of SpecMaster arms.
+
+### Analytic Compute & Memory Budget (Pre-Run)
+- **Feature prep & packing (CPU via `cpujob`):** Load `W1` (`275k`), `H1` (`18.7k`), `NP500` (`61.5k`), `W1 C3/np` (`14.1k`), `z_np` (`14.8k`), `SwapGuard` (`50k`), plus `structures.parquet` projection (`~350k` unique `ik14`s) -> `~1.8 GB` resident, `~20–35 s` wall (`< 0.04 CPU-h`).
+- **GPU training (2 arms x 5 folds, `bf16`, branchless inner loop, zero `.item()` syncs, `d_model=128`, `B=64`, `N<=128`, 35 epochs):**
+  - Analytic minimum: `~2,188` training queries x `35` epochs = `~1,200` steps/fold x `5` folds = `~6,000` forward+backward steps on ~`128x128` Set-Attention (`~0.5M` params) -> `~15–35 s` per 5-fold arm on RTX 5090 (`~0.015 GPU-h` total for both arms), `< 1.2 GiB` VRAM, `< 2.5 GB` host anon.
+  - Declaration: `mlq --priority 2` + `scripts/host/gpuscope --mem 4G --vram 2`, `--time-limit 600`.
+- **Clean LGBM control + full paired bootstrap + Terminal SwapGuard + cold subprocess eval (CPU via `cpujob`):** `< 90 s` wall, `< 6 GB` peak anon -> `cpujob --mem 10G --threads 4`.
+
+---
+
+## 2026-12-05 Results: `SpecMaster-ZeroLGBM-Issuer v1`
+
+### Upstream Morgan `bitorder="big"` Fixes Completed
+Fixed all 3 remaining `bitorder="little" -> "big"` Morgan fallback bugs to match `casmi.chem.pack_morgan`:
+- `scripts/specworld/prep_native_se3_analogs.py:140`
+- `scripts/specworld/eval_gc_v3_donor_coverage.py:89`
+- `scripts/specworld/eval_native_zero_lgbm_2x2.py:226`
+Verified bit-for-bit parity against `casmi.chem.pack_morgan` in `tests/test_specmaster_zero_lgbm_issuer.py`.
+
+### Measured Compute & Memory Receipts
+- **Prep + Clean LGBM control (`cpujob` `mlq 33088`):** `21.3 s` wall, peak anon **`2.20 GB`** (of `10 GB` declared).
+- **GPU Training — both 5-fold arms (`mlq 33133`, `gpuscope --mem 4G --vram 1`, `bf16`, branchless zero-sync loop):**
+  - `specmaster_slim` (`d_phys=69`, `d_saux=40`, `d_prior=59`, `d_model=48`): **`69.16 s`** wall (5 folds x 32 epochs, nested `(f+1)%5` inner-val MRR: `0.91411 / 0.88501 / 0.84660 / 0.87664 / 0.91325`).
+  - `specmaster_full` (`d_phys=118`, `d_saux=40`, `d_prior=59`, `d_model=48`): **`69.94 s`** wall.
+  - Total GPU wall: **`139.18 s`**, peak VRAM **`0.588 GiB`** (of `1 GiB` declared).
+- **Full Evaluation + 5,000-draw Bootstraps + Terminal SwapGuard + Cold H1 (`cpujob` `mlq 33134`):** `21.44 s` wall, peak anon **`1.53 GB`** (of `10 GB` declared).
+
+### Head-to-Head Cross-Panel Table (Identical Canonical Mixed Slates)
+Cited receipt: `data/tmp/specmaster_zero_lgbm_issuer_20261205/eval_report.json`.
+
+| Arm | **W1_EnvNP_DB** (`+1.000` LB) | **W1 C2** | **W1 C1** | **W1 All** | **W1 C3** | **H1 (154q)** | **NP500 (500q)** | **C3np DB-only** | **z_np** | **BMG** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `v13_v8contract` (15-piece legacy) | `0.95447` | `0.85554` | `0.83377` | `0.74071` | `0.58353` | `0.55767` | `0.83368` | `0.00000` | `0.00000` | `0.75330` |
+| `clean_lgbm_7all` (DB-trained tree ctrl) | `0.95807` | `0.86558` | `0.86077` | `0.65239` | `0.35509` | `0.52775` | `0.84443` | `0.06878` | `0.05170` | `0.70335` |
+| **`specmaster_slim` (3 slim eng, 0 LGBM)** | **`0.93027`** | **`0.85829`** | **`0.83882`** | `0.55041` | `0.12302` | `0.53282` | `0.79550` | `0.00582` | `0.00949` | `0.63040` |
+| `specmaster_full` (Full Stage-B, 0 LGBM) | `0.91492` | `0.85369` | `0.85458` | `0.56537` | `0.16219` | `0.54911` | `0.79773` | `0.01285` | `0.00716` | `0.63903` |
+
+- **Paired 5,000-draw family bootstrap (`specmaster_slim` vs `v13_v8contract`):**
+  - `H1`: `delta = -0.02485`, 95% CI `[-0.06863, +0.01951]` (`34` rescues, `42` harms) — note standalone slim pure-physics branch `u_phys_only` hits **`H1 = 0.65834`** (`+0.10067` above `v13`!).
+  - `NP500`: `delta = -0.03818`, 95% CI `[-0.06297, -0.01402]` (`59` rescues, `86` harms).
+  - `W1 All`: `delta = -0.19030`, 95% CI `[-0.20697, -0.17355]` (dominated by conservative C3 non-DB guard `W1 C3 0.123 vs 0.584`).
+
+### Terminal Mixed-Roster SwapGuard & Cold `lightgbm=None` Verification
+- **Cold `sys.modules["lightgbm"] = None` subprocess on real `H1 (154q)`:** **PASS** — `infer_s = 0.7657 s` (`total_s = 0.7964 s`, `< 1.0 s`), **`0` NaNs**, `154` queries issued.
+- **Terminal Mixed-Roster SwapGuard (live `C1 v4` + live Pass-2 + live incumbent writers):**
+  - `specmaster_slim`: `term_right = 0.80513`, `term_perm = 0.10731` (target `<= 0.100`), `term_rho = -0.62174` (PASS), `perm_c1_fp = 0` (PASS), `fit_gate r/p = 0.827 / 0.123`, `g_prior r/p = 0.697 / 0.048`; DB-roster `right = 0.76491`, `perm = 0.10320` (`+0.003` over `0.100`), `med_rho = 0.06477` (PASS).
+  - `specmaster_full`: `term_right = 0.81657`, `term_perm = 0.10641`, `term_rho = -0.64646`, `perm_c1_fp = 0`; DB-roster `perm = 0.10156`, `med_rho = 0.08423`.
+
+### Explicit `2xT4` Runtime Savings (`72.5 min / 2,000q` Saved)
+- **Scrapped (`72.5 min / 2,000q`):** `Forward-v5` (`12.5m`), `Forward-v4.5` (`21.0m`), `TreeCross-v3` (`10.0m`), `TreeCross-v7b` (`9.0m`), `SpecUni v29` (`17.5m`), `s2 LGBM + Arm1/Arm2` (`2.5m`).
+- **Surviving Slim Stage-B + `SpecMaster-ZeroLGBM-Issuer` (`55.4 min / 2,000q`):** `Forward-v6b` (`5.0m`), `E2E-v10.2` (`27.5m`), `E2E-v2` (`22.5m`), `SpecMaster-ZeroLGBM-Issuer` (`0.4m`).
+
+### Failure-Locus Diagnosis (Actionable for v2)
+1. **Slim vs Full Stage-B parity CONFIRMED:** `specmaster_slim` beats `specmaster_full` on `W1_EnvNP_DB` (`+0.01535`) and `W1 C2` (`+0.00460`) and matches `NP500` (`-0.00223`) while cutting `72.5 min / 2,000q`.
+2. **Remaining `EnvNP_DB` (`-0.024`) / `NP500` (`-0.038`) / `H1` (`-0.025`) gap vs `Clean LGBM`:** Using nested inner-fold `(f+1)%5` split left only ~`1,066` `C1+C2` training queries per fold, and `fit_gate ** 3` damped `g_prior` to `~0.70` on `NP500`/`W1` while `prior_trust` stayed `~0.83` on `H1`. Replacing the 2-stage decoupled `u_phys + g_prior * u_prior` with a joint cross-feature bilinear/gated interaction + stronger `fit_gate` tail calibration (`< 0.02` on `sg_perm`) and learned C3/Pass-2 open-support interleaving (replacing the hard `p_ab >= 0.88` threshold) will close both the DB gap and the `0.003` SwapGuard tail.

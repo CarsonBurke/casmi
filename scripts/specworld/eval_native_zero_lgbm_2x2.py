@@ -223,7 +223,7 @@ def _attach_se3_analog_tanimoto(
                     fp_cache_dict[s] = np.zeros(32, dtype=np.uint64)
                 else:
                     bits = gen.GetFingerprintAsNumPy(mol).astype(np.uint8)
-                    fp_cache_dict[s] = np.packbits(bits, bitorder="little").view(np.uint64)
+                    fp_cache_dict[s] = np.packbits(bits, bitorder="big").view(np.uint64)
 
     n = df.height
     qids = df["qid"].to_numpy().astype(np.int64)

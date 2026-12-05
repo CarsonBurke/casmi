@@ -137,7 +137,7 @@ def _pack_smiles_fps(smiles_list: list[str], mc) -> dict[str, np.ndarray]:
             if mol is None:
                 continue
             bits = gen.GetFingerprintAsNumPy(mol).astype(np.uint8)
-            out[s] = np.packbits(bits, bitorder="little").view(np.uint64)
+            out[s] = np.packbits(bits, bitorder="big").view(np.uint64)
     return out
 
 
