@@ -1004,6 +1004,18 @@ def cmd_pack(args: argparse.Namespace) -> None:
             columns=["metric_key"],
         )["metric_key"].to_list()
     )
+    h2_drop_keys: set[str] = set()
+    h2_embargo_rec: dict | None = None
+    if bool(getattr(args, "h2_embargo_filter", False)):
+        from casmi.specuni.expanded_data import load_h2_embargo_keys
+
+        h2_fs, h2_embargo_rec = load_h2_embargo_keys(data_root.parent)
+        h2_drop_keys = set(h2_fs)
+        print(
+            f"[pack] opaque-H2 donor embargo ACTIVE: {len(h2_drop_keys):,} blocked keys "
+            f"(mask_sha={h2_embargo_rec['h2_embargo_mask_sha256'][:16]})",
+            flush=True,
+        )
     ref_store = SpectrumStore(lib_dir / "spectra_store")
     ref_struct = pl.read_parquet(lib_dir / "structures.parquet", columns=["mol_id", "key", "smiles", "formula"])
     keys_df = pl.read_parquet(se_idx_dir / "keys.parquet")
@@ -1097,7 +1109,8 @@ def cmd_pack(args: argparse.Namespace) -> None:
                 if tk is not None and len(str(tk)) == 14
             }
             panel_truth_keys = set(truth_primary["truth_key"].drop_nulls().to_list())
-            global_excl = (v4_blocked | panel_truth_keys) if sp.exclude_truth_globally else set(v4_blocked)
+            base_excl = v4_blocked | h2_drop_keys
+            global_excl = (base_excl | panel_truth_keys) if sp.exclude_truth_globally else set(base_excl)
 
             # Load existing V4-clean FlashHybrid donors grouped by bag_id
             old_flash = pl.read_parquet(check_unsealed(sp.flash_donors_path), columns=["bag_id", "key", "sim"]).with_columns(
@@ -1277,11 +1290,18 @@ def cmd_pack(args: argparse.Namespace) -> None:
                     if bag_truth_map.get(int(b)) == str(k):
                         n_leak_se_self += 1
             v4_leak_check = n_leak_global + n_leak_veto + n_leak_samelib + n_leak_se_self
+            h2_mask_leak_check = (
+                int(donors_df.filter(pl.col("key").is_in(pl.Series(sorted(h2_drop_keys), dtype=pl.String).implode())).height)
+                if h2_drop_keys
+                else None
+            )
             if v4_leak_check != 0:
                 raise RuntimeError(
                     f"V4 LEAK VIOLATION on {name}: global={n_leak_global}, veto={n_leak_veto}, "
                     f"same_lib={n_leak_samelib}, se_self={n_leak_se_self}"
                 )
+            if h2_mask_leak_check is not None and h2_mask_leak_check != 0:
+                raise RuntimeError(f"H2 EMBARGO LEAK VIOLATION on {name}: h2_mask_leak_check={h2_mask_leak_check}")
 
             # Pack iso-rag-sidecar-v3 arrays in parallel
             t_pk = time.monotonic()
@@ -1313,6 +1333,9 @@ def cmd_pack(args: argparse.Namespace) -> None:
                 "vetoed_rows": len(veto_rows),
                 "donor_sources": src_counts,
             }
+            if h2_embargo_rec is not None:
+                extra_meta["h2_mask_leak_check"] = int(h2_mask_leak_check or 0)
+                extra_meta["h2_embargo_mask_sha256"] = h2_embargo_rec["h2_embargo_mask_sha256"]
             write_sidecar_v3(
                 out_dir,
                 sidecar,
@@ -1405,6 +1428,7 @@ def main() -> None:
     p_pk.add_argument("--out-dir", type=Path, required=True)
     p_pk.add_argument("--splits", type=str, default="s3_fit,w1,np500,h1")
     p_pk.add_argument("--workers", type=int, default=8)
+    p_pk.add_argument("--h2-embargo-filter", action="store_true")
     p_pk.add_argument("--overwrite", action="store_true")
 
     args = ap.parse_args()

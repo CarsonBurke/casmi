@@ -207,6 +207,85 @@ def _estimate_prepacked_bytes(obj: object) -> int:
     return 0
 
 
+def split_eval_bags_by_frags(
+    bags: list[dict],
+    frag_off: np.ndarray | None,
+    *,
+    max_bags: int,
+    max_frags: int = 160_000,
+) -> list[list[dict]]:
+    """Group eval bags into chunks capped at `<= max_bags` AND `<= max_frags`, splitting oversized singleton bags too."""
+    if frag_off is None:
+        return [bags[i0 : i0 + max_bags] for i0 in range(0, len(bags), max_bags)]
+    chunks: list[list[dict]] = []
+    cur_ch: list[dict] = []
+    cur_f = 0
+    for b in bags:
+        rows_l = b["rows"]
+        r_arr = np.asarray(rows_l, dtype=np.int64)
+        cand_f = (frag_off[r_arr + 1] - frag_off[r_arr]).astype(np.int64) if len(r_arr) else np.zeros(0, dtype=np.int64)
+        bf = int(cand_f.sum())
+        if bf > max_frags and len(rows_l) > 1:
+            if cur_ch:
+                chunks.append(cur_ch)
+                cur_ch = []
+                cur_f = 0
+            fids_l = b["formula_ids"]
+            ik_l = b.get("ik14")
+            tr_l = b.get("is_true")
+            sub_idx: list[int] = []
+            sub_f = 0
+            for ci in range(len(rows_l)):
+                cf = int(cand_f[ci])
+                if sub_idx and (sub_f + cf > max_frags):
+                    sub_b = {
+                        **b,
+                        "rows": [rows_l[j] for j in sub_idx],
+                        "formula_ids": [fids_l[j] for j in sub_idx],
+                    }
+                    if ik_l is not None:
+                        sub_b["ik14"] = [ik_l[j] for j in sub_idx]
+                    if tr_l is not None:
+                        sub_b["is_true"] = [tr_l[j] for j in sub_idx]
+                    chunks.append([sub_b])
+                    sub_idx = [ci]
+                    sub_f = cf
+                else:
+                    sub_idx.append(ci)
+                    sub_f += cf
+            if sub_idx:
+                sub_b = {
+                    **b,
+                    "rows": [rows_l[j] for j in sub_idx],
+                    "formula_ids": [fids_l[j] for j in sub_idx],
+                }
+                if ik_l is not None:
+                    sub_b["ik14"] = [ik_l[j] for j in sub_idx]
+                if tr_l is not None:
+                    sub_b["is_true"] = [tr_l[j] for j in sub_idx]
+                chunks.append([sub_b])
+        elif cur_ch and (len(cur_ch) >= max_bags or (cur_f + bf > max_frags)):
+            chunks.append(cur_ch)
+            cur_ch = [b]
+            cur_f = bf
+        else:
+            cur_ch.append(b)
+            cur_f += bf
+    if cur_ch:
+        chunks.append(cur_ch)
+    return chunks
+
+
+def _load_c1_store_fail_closed(c1_cache_dir: Path | None, name: str, *, min_prob: float) -> C1CandidateStore | None:
+    """Load offline C1 cache file; fail closed with FileNotFoundError if `c1_cache_dir` is set and file is missing."""
+    if c1_cache_dir is None:
+        return None
+    fp = Path(c1_cache_dir) / name
+    if not fp.is_file():
+        raise FileNotFoundError(f"Required offline C1 cache missing (fail-closed): {fp}")
+    return C1CandidateStore.load(fp, min_prob=min_prob)
+
+
 def score_specuni_panel(
     model: SpecUni,
     qdf: pl.DataFrame,
@@ -297,28 +376,12 @@ def score_specuni_panel(
         packer = FastBagPacker(
             store, spectra, adduct_map=adduct_map, p_max=model.cfg.p_max, orig_local_idx=orig_local_idx
         )
-        if batch_queries > 1 and hasattr(store, "frag_off"):
-            # Keep every multi-query chunk <= 160k fragments so giant NP bags never concatenate into >2M-frag OOMs
-            # (0.0 ULP bit-identical to unsplit batching since SpecUni is strictly per-query independent).
-            frag_off = store.frag_off
-            max_chunk_frags = 160_000
-            chunks = []
-            cur_ch: list[dict] = []
-            cur_f = 0
-            for b in ordered_bags:
-                r_arr = np.asarray(b["rows"], dtype=np.int64)
-                bf = int((frag_off[r_arr + 1] - frag_off[r_arr]).sum()) if len(r_arr) else 0
-                if cur_ch and (len(cur_ch) >= batch_queries or (cur_f + bf > max_chunk_frags)):
-                    chunks.append(cur_ch)
-                    cur_ch = [b]
-                    cur_f = bf
-                else:
-                    cur_ch.append(b)
-                    cur_f += bf
-            if cur_ch:
-                chunks.append(cur_ch)
-        else:
-            chunks = [ordered_bags[i0 : i0 + batch_queries] for i0 in range(0, len(ordered_bags), batch_queries)]
+        chunks = split_eval_bags_by_frags(
+            ordered_bags,
+            store.frag_off if hasattr(store, "frag_off") else None,
+            max_bags=batch_queries,
+            max_frags=160_000,
+        )
 
     def _pack_chunk(ch: list[dict]):
         assert packer is not None
@@ -359,15 +422,16 @@ def score_specuni_panel(
                     meta[_ce_k] = torch.full_like(meta[_ce_k], float("nan"))
 
         lib_ev = None
+        eff_c1_gate = bool(c1_gate_exact_eligible or getattr(model.cfg, "c1_gate_exact_eligible", False))
         if want_rag and lib_base_cpu is not None:
             lib_cpu = lib_base_cpu
             if c1_store is not None:
                 b_ids = np.asarray([b["id"] for b in chunk], dtype=np.int64)
                 lib_cpu = attach_c1_features(lib_cpu, c1_store.assemble(b_ids, meta_cpu["cand_row_global"]))
-                if c1_gate_exact_eligible:
-                    from casmi.specuni.train import _apply_c1_gate_exact_eligible
+            if eff_c1_gate:
+                from casmi.specuni.train import _apply_c1_gate_exact_eligible
 
-                    lib_cpu = _apply_c1_gate_exact_eligible(lib_cpu)
+                lib_cpu = _apply_c1_gate_exact_eligible(lib_cpu)
             lib_ev = move_library(lib_cpu, device)
 
         try:
@@ -1162,18 +1226,28 @@ def _eval_rag_swapguard(
     c1_gate_exact_eligible: bool = False,
     denoise_mode: str = "raw",
     sidecar_root: Path | None = None,
+    perm_sidecar_dir: Path | None = None,
+    perm_c1_store: C1CandidateStore | None = None,
 ) -> dict:
-    """RAG SwapGuard stress-test on NP500-k128 using `np500-k128-r4` or override sidecar.
+    """RAG SwapGuard stress-test on NP500-k128 with REAL candidate-by-shifted-donor `pair` AND real `C1` on BOTH arms.
 
-    Right pass: each bag gets its own spectrum + own `LibraryEvidence`.
-    Perm pass: circularly shifts each bag's spectrum AND `peak`/`donor` from bag `(i+1)%N`
-    (`same_key=False, same_metric_key=False`) while keeping bag `i`'s candidates and `pair`
-    features, verifying `perm <= 0.100, median_rho <= 0.250` under RAG!
+    Fail-closed: requires a real shifted-spectrum `perm_sidecar_dir` (and `perm_c1_store` when `c1_store` is active)
+    built on the exact circularly shifted spectra `ch_p` so candidate-by-donor structural `pair` features AND `C1`
+    probabilities are authentically computed for both arms (never grafting right-arm `pair` onto shifted donors).
     """
-    from casmi.isoformer.library import LibraryEvidence
     from casmi.specuni.data import FastBagPacker
     from casmi.specuni.denoise import DenoiseConfig
+    from casmi.specuni.train import _apply_c1_gate_exact_eligible
     from casmi.treecross.rag import assemble_sidecar_for_treecross
+
+    if perm_sidecar_dir is None:
+        raise ValueError(
+            "_eval_rag_swapguard requires `perm_sidecar_dir` built on the shifted NP500 spectra "
+            "(fail-closed: never graft right-arm pair features onto shifted donors)."
+        )
+    eff_c1_gate = bool(c1_gate_exact_eligible or getattr(model.cfg, "c1_gate_exact_eligible", False))
+    if c1_store is not None and perm_c1_store is None:
+        raise ValueError("_eval_rag_swapguard requires `perm_c1_store` whenever `c1_store` is provided.")
 
     flash_root = Path(sidecar_root) if sidecar_root is not None else (ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars")
     np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
@@ -1181,7 +1255,7 @@ def _eval_rag_swapguard(
     np_lbl_b = pl.read_parquet(np_ev / "bags.parquet").filter(pl.col("variant") == "primary")
     np_lbl_c = pl.read_parquet(np_ev / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
     p_ids = np_lbl_b["bag_id"].implode()
-    qdf = pl.read_parquet(np_in / "bags.parquet").filter(pl.col("bag_id").is_in(p_ids))
+    qdf = pl.read_parquet(np_in / "bags.parquet").filter(pl.col("bag_id").is_in(p_ids)).sort("bag_id")
     cdf = (
         pl.read_parquet(np_in / "lists_s3.parquet")
         .filter(pl.col("bag_id").is_in(p_ids))
@@ -1192,6 +1266,17 @@ def _eval_rag_swapguard(
     lib_sc = LibrarySidecar.open(
         _resolve_panel_sidecar(flash_root, "np500", sc_suffix),
         np_in,
+        np_in / "read-table/spectra",
+        np_in / "read-table/packed",
+        donor_readout=True,
+        flash_analog=True,
+    )
+    perm_bags_dir = Path(perm_sidecar_dir).parent / "np500_perm_bags"
+    if not (perm_bags_dir / "bags.parquet").is_file():
+        perm_bags_dir = np_in
+    lib_sc_perm = LibrarySidecar.open(
+        Path(perm_sidecar_dir),
+        perm_bags_dir,
         np_in / "read-table/spectra",
         np_in / "read-table/packed",
         donor_readout=True,
@@ -1213,7 +1298,7 @@ def _eval_rag_swapguard(
         pl.col("is_true").alias("_is_true"),
         pl.col("qid").first().alias("_qid"),
     )
-    joined = cg.join(qdf.select("bag_id", pl.col("spectra").alias("_spectra")), on="bag_id", how="inner")
+    joined = cg.join(qdf.select("bag_id", pl.col("spectra").alias("_spectra")), on="bag_id", how="inner").sort("bag_id")
     bags_meta = []
     for r in joined.iter_rows(named=True):
         scans = [int(s) for s in r["_spectra"] if 0 <= int(s) < len(spectra.kept) and spectra.kept[int(s)]][:12]
@@ -1241,10 +1326,8 @@ def _eval_rag_swapguard(
             ch_r = bags_meta[i0 : i0 + batch_queries]
             b_len = len(ch_r)
             ch_p = []
-            shift_bids = []
             for k in range(b_len):
                 src = bags_meta[(i0 + k + 1) % N]
-                shift_bids.append(src["bag_id"])
                 ch_p.append({**ch_r[k], "spectra": src["spectra"]})
 
             c_max = max(len(b["rows"]) for b in ch_r)
@@ -1263,44 +1346,32 @@ def _eval_rag_swapguard(
             )
             if c1_store is not None:
                 lib_r_cpu = attach_c1_features(lib_r_cpu, c1_store.assemble(bids_r, meta_r_cpu["cand_row_global"]))
-                if c1_gate_exact_eligible:
-                    from casmi.specuni.train import _apply_c1_gate_exact_eligible
-
-                    lib_r_cpu = _apply_c1_gate_exact_eligible(lib_r_cpu)
+            if eff_c1_gate:
+                lib_r_cpu = _apply_c1_gate_exact_eligible(lib_r_cpu)
             lib_r = move_library(lib_r_cpu, device)
             with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
                 out_r_nr, out_r_rg = run_unified_step_from_raw(
                     model, raw_r, shape_r, meta_r, chunk_k=32, library=None, rag_library=lib_r
                 )
-            r_scores_cpu = torch.stack([out_r_nr.score.float(), out_r_rg.score.float()], dim=0).to("cpu", non_blocking=use_fp16)
+            r_scores_cpu = torch.stack([out_r_nr.score.float(), out_r_rg.score.float()], dim=0).cpu()
             del out_r_nr, out_r_rg, raw_r, meta_r, lib_r
 
-            # 2. Perm pass (shifted spectrum + shifted peak/donor, bag i's candidates & pair, same_key=False)
+            # 2. Perm pass (real shifted-spectrum sidecar with authentic candidate-by-shifted-donor pair & C1!)
             raw_p_cpu, shape_p, meta_p_cpu = packer.pack(ch_p, c_max=c_max, s_max=12, perm_b=0, pin=use_fp16)
             raw_p = _move_to_dev(raw_p_cpu, device)
             meta_p = _move_to_dev(meta_p_cpu, device)
-            # Assemble shifted bag's peak & donor using shifted bag_ids (cand_rows = -1 so pair isn't looked up on wrong bag)
-            dummy_cands = np.full_like(meta_p_cpu["cand_row_global"], -1)
-            lib_shift_cpu = assemble_sidecar_for_treecross(
-                lib_sc,
-                np.asarray(shift_bids, dtype=np.int64),
-                dummy_cands,
+            lib_p_cpu = assemble_sidecar_for_treecross(
+                lib_sc_perm,
+                bids_r,
+                meta_p_cpu["cand_row_global"],
                 meta_p_cpu["peak_sid"],
                 meta_p_cpu["peak_orig_local"],
                 meta_p_cpu["sb_peak_valid"].numpy(),
             )
-            lib_p_cpu = LibraryEvidence(
-                peak=lib_shift_cpu.peak,
-                peak_valid=lib_shift_cpu.peak_valid,
-                direct=lib_shift_cpu.direct,
-                donor=lib_shift_cpu.donor,
-                pair=lib_r_cpu.pair,
-                same_key=torch.zeros_like(lib_r_cpu.same_key),
-                donor_valid=lib_shift_cpu.donor_valid,
-                flash_entropy=lib_shift_cpu.flash_entropy,
-                same_metric_key=torch.zeros_like(lib_r_cpu.same_metric_key) if lib_r_cpu.same_metric_key is not None else None,
-                c1_feat=torch.zeros_like(lib_r_cpu.c1_feat) if lib_r_cpu.c1_feat is not None else None,
-            )
+            if perm_c1_store is not None:
+                lib_p_cpu = attach_c1_features(lib_p_cpu, perm_c1_store.assemble(bids_r, meta_p_cpu["cand_row_global"]))
+            if eff_c1_gate:
+                lib_p_cpu = _apply_c1_gate_exact_eligible(lib_p_cpu)
             lib_p = move_library(lib_p_cpu, device)
             with torch.autocast(device.type, dtype=torch.float16, enabled=use_fp16):
                 out_p_nr, out_p_rg = run_unified_step_from_raw(
@@ -1359,6 +1430,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--batch-queries", type=int, default=4)
     p.add_argument("--rag-eval", action="store_true")
     p.add_argument("--sidecar-root", type=Path, default=None, help="Override directory containing panel LibrarySidecars")
+    p.add_argument("--perm-sidecar-dir", type=Path, default=None, help="Real shifted-spectrum NP500 sidecar for RAG SwapGuard")
     p.add_argument("--c1-cache-dir", type=Path, default=None, help="Directory with V4-clean C1Matcher v3/v4 score parquets")
     p.add_argument("--c1-min-prob", type=float, default=0.0, help="Minimum calibrated C1 probability threshold")
     p.add_argument("--c1-gate-exact-eligible", action=argparse.BooleanOptionalAction, default=False, help="Gate same_key by confirmed C1 evidence")
@@ -1400,9 +1472,15 @@ def main(argv: list[str] | None = None) -> None:
     results["swapguard_k64"] = {k: v for k, v in sg.items() if not k.endswith("_df")}
     print("SWAPGUARD:", json.dumps(results["swapguard_k64"], indent=2), flush=True)
 
-    if model.cfg.use_in_context_library:
+    if model.cfg.use_in_context_library and args.perm_sidecar_dir is not None:
         sg_rag = _eval_rag_swapguard(
-            model, out_dir, device, batch_queries=args.batch_queries, denoise_mode=denoise_mode, sidecar_root=args.sidecar_root
+            model,
+            out_dir,
+            device,
+            batch_queries=args.batch_queries,
+            denoise_mode=denoise_mode,
+            sidecar_root=args.sidecar_root,
+            perm_sidecar_dir=args.perm_sidecar_dir,
         )
         results["swapguard_rag_np500_k128"] = sg_rag
         print("SWAPGUARD_RAG:", json.dumps(sg_rag, indent=2), flush=True)
@@ -1412,12 +1490,15 @@ def main(argv: list[str] | None = None) -> None:
         use_rag = bool(args.rag_eval and (model.lib_readout is not None or model.cfg.use_in_context_library))
         sc_suffix = "r4" if (model.lib_readout is None and model.cfg.use_in_context_library) else "r25"
         c1_min_prob = float(args.c1_min_prob)
+        eff_c1_gate = bool(
+            args.c1_gate_exact_eligible
+            or getattr(cfg, "c1_gate_exact_eligible", False)
+            or ck.get("c1_gate_exact_eligible", False)
+        )
+        results["c1_gate_exact_eligible"] = eff_c1_gate
 
         def _load_c1(name: str) -> C1CandidateStore | None:
-            if args.c1_cache_dir is None:
-                return None
-            fp = Path(args.c1_cache_dir) / name
-            return C1CandidateStore.load(fp, min_prob=c1_min_prob) if fp.is_file() else None
+            return _load_c1_store_fail_closed(args.c1_cache_dir, name, min_prob=c1_min_prob)
 
         # 2. NP500-k128 (also timed for Kaggle 2xT4 FP16 serving cost projection)
         np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
@@ -1442,7 +1523,7 @@ def main(argv: list[str] | None = None) -> None:
         np_sc = score_specuni_panel(
             model, np_b, np_c, np_in / "read-table/spectra", np_in / "read-table/packed",
             device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=np_lib, c1_store=np_c1,
-            c1_gate_exact_eligible=bool(args.c1_gate_exact_eligible),
+            c1_gate_exact_eligible=eff_c1_gate,
             use_tta=args.tta, denoise_mode=denoise_mode,
         )
         np_wall_s = time.monotonic() - t_np0
@@ -1483,7 +1564,7 @@ def main(argv: list[str] | None = None) -> None:
         h1_sc = score_specuni_panel(
             model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed",
             device, id_col="bag_id", batch_queries=1, library_sidecar=h1_lib, c1_store=h1_c1,
-            c1_gate_exact_eligible=bool(args.c1_gate_exact_eligible),
+            c1_gate_exact_eligible=eff_c1_gate,
             use_tta=args.tta, denoise_mode=denoise_mode,
         )
         h1_wall_s = time.monotonic() - t_h10
@@ -1512,7 +1593,7 @@ def main(argv: list[str] | None = None) -> None:
             w1_sc = score_specuni_panel(
                 model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed",
                 device, id_col="bag_id", batch_queries=args.batch_queries, library_sidecar=w1_lib, c1_store=w1_c1,
-                c1_gate_exact_eligible=bool(args.c1_gate_exact_eligible),
+                c1_gate_exact_eligible=eff_c1_gate,
                 use_tta=args.tta, denoise_mode=denoise_mode,
             )
             w1_sc.write_parquet(out_dir / "w1.parquet")

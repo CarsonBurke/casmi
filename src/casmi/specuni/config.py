@@ -151,6 +151,9 @@ class SpecUniConfig:
     # Persisted in checkpoint config so Stage-2a, Stage-2b, and Eval always maintain exact parity!
     denoise_mode: str = "raw"
 
+    # C1 exact-eligible gate policy persisted in checkpoint config so eval/serve enforce it fail-closed.
+    c1_gate_exact_eligible: bool = False
+
     # Head 3: SpecDuel Antisymmetric Pairwise Arbitrator
     d_duel: int = 128
     d_frag_emb: int = 32

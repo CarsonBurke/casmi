@@ -1040,9 +1040,14 @@ class FastBagPacker:
         wl_f_cap = int(raw_cpu["m_frags"].numpy()[cm_flat][cv_flat].sum()) + 1
         wl_u_cap = int(raw_cpu["m_formulas"].numpy()[cm_flat][cv_flat].sum()) + 1
 
+        perm_target_idx = np.asarray(
+            [int(pb.get("perm_src_bag_idx", idx)) for idx, pb in enumerate(perm_bags)],
+            dtype=np.int64,
+        )
         meta_cpu: dict = {
             "b_right": B_r,
             "b_perm": B_p,
+            "perm_target_idx": torch.from_numpy(perm_target_idx),
             "cand_row_global": cand_row_global,
             "peak_sid": peak_sid_np,
             "peak_orig_local": peak_orig_local_np,
@@ -1225,6 +1230,7 @@ def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
                 "spectra": src_spec_bag["spectra"],
                 "truth_idx": bags[i].get("truth_idx", -1),
                 "bag_has_truth": bags[i].get("bag_has_truth", False),
+                "perm_src_bag_idx": int(i),
             }
         )
     return out
@@ -1756,6 +1762,9 @@ def run_unified_step_from_raw(
             ce_true_eff=out_all.ce_true_eff,
             ce_has_true=out_all.ce_has_true,
             s_bilat=out_all.s_bilat[:B_r] if out_all.s_bilat is not None else None,
+            score_fwd_detached=(
+                out_all.score_fwd_detached[:B_r] if out_all.score_fwd_detached is not None else None
+            ),
         )
         perm_out = {
             "r_cross_perm": out_all.r_cross[B_r : B_r + B_p],
@@ -1763,6 +1772,11 @@ def run_unified_step_from_raw(
             "A_neural_perm": out_all.A_neural[B_r : B_r + B_p],
             "bag_spec_gate_perm": out_all.bag_spec_gate[B_r : B_r + B_p],
             "cand_valid_perm": cand_valid[B_r : B_r + B_p],
+            "perm_target_idx": (
+                meta["perm_target_idx"]
+                if "perm_target_idx" in meta
+                else torch.arange(B_p, dtype=torch.long, device=dev)
+            ),
         }
         return out_r, perm_out
 

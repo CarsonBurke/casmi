@@ -279,6 +279,7 @@ def run_micro_profile(args: argparse.Namespace, device: torch.device) -> dict:
                     A_neural_perm=perm_out["A_neural_perm"] if perm_out else None,
                     bag_spec_gate_perm=perm_out["bag_spec_gate_perm"] if perm_out else None,
                     cand_valid_perm=perm_out.get("cand_valid_perm") if perm_out else None,
+                    perm_target_idx=perm_out.get("perm_target_idx") if perm_out else None,
                     l2sp_anchors=anchors,
                     l2sp_weight=0.0 if bool(args.freeze_head1) else 5e-3,
                     bilat_gen_weight=0.0 if bool(args.freeze_head1) else 0.25,
@@ -552,6 +553,46 @@ def run_stage1_gate(
         "overflow_stats": ov_w1,
     }
 
+    # 2b. k128 NoRAG SwapGuard check (exact primary 500q circular shift, BEFORE releasing model)
+    np_in_sg = DATA / "tmp/iso_rag_20261125/wide-donors/np500-k128-input"
+    np_ev_sg = DATA / "tmp/iso_unified_20261124/eval/np500-k128"
+    np_lbl_b_sg = pl.read_parquet(np_ev_sg / "bags.parquet").filter(pl.col("variant") == "primary")
+    np_lbl_c_sg = pl.read_parquet(np_ev_sg / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
+    p_ids_sg = np_lbl_b_sg["bag_id"].implode()
+    qdf_np = pl.read_parquet(np_in_sg / "bags.parquet").filter(pl.col("bag_id").is_in(p_ids_sg)).sort("bag_id")
+    cdf_np = (
+        pl.read_parquet(np_in_sg / "lists_s3.parquet")
+        .filter(pl.col("bag_id").is_in(p_ids_sg))
+        .join(np_lbl_c_sg, on=["bag_id", "qid", "ik14"], how="left")
+        .with_columns(pl.col("is_true").fill_null(False))
+    )
+    sp_col = qdf_np["spectra"].to_list()
+    qdf_np_perm = qdf_np.with_columns(pl.Series("spectra", sp_col[1:] + sp_col[:1]))
+    df_np_k128_perm = score_specuni_panel(
+        model, qdf_np_perm, cdf_np, np_in_sg / "read-table/spectra", np_in_sg / "read-table/packed",
+        device, id_col="bag_id", batch_queries=2, chunk_k=32, denoise_mode=dmode,
+    )
+    df_np_k128_right = scored_v30["np500"]
+    rp_128 = df_np_k128_right.select("bag_id", "ik14", pl.col("specuni_score").alias("sc_r")).join(
+        df_np_k128_perm.select("bag_id", "ik14", pl.col("specuni_score").alias("sc_p")), on=["bag_id", "ik14"], how="inner"
+    )
+    from scipy.stats import spearmanr as _spearmanr
+
+    rhos_128 = []
+    for _q, g in rp_128.group_by("bag_id"):
+        if g.height >= 10:
+            a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
+            if np.std(a) > 1e-8 and np.std(b) > 1e-8:
+                rhos_128.append(float(_spearmanr(a, b).statistic))
+    k128_perm = round(mrr25_denom(df_np_k128_perm, "bag_id", "is_true", "specuni_score", np_lbl_b_sg.height), 5)
+    k128_rho = round(float(np.median(rhos_128)) if rhos_128 else 0.0, 5)
+    res["swapguard_k128_norag"] = {
+        "right": round(res["panels"]["np500"]["norag"], 5),
+        "perm": k128_perm,
+        "median_rho": k128_rho,
+        "gate_pass_strict": bool(k128_perm <= 0.100 and k128_rho <= 0.250),
+    }
+
     del model
     gc.collect()
     if device.type == "cuda":
@@ -639,9 +680,28 @@ def run_stage1_gate(
                 w1_per_v30["_sc"].to_numpy()[np_m], w1_per_v29["_sc"].to_numpy()[np_m], fams_w1[np_m]
             ),
         }
+        zeroce_ok = bool(
+            abs(res["panels"]["h1"]["zeroce_drop"]) <= 0.005
+            and abs(res["panels"]["np500"]["zeroce_drop"]) <= 0.005
+        )
+        k128_ok = bool(res["swapguard_k128_norag"]["gate_pass_strict"])
+        h1_solo_ok = bool(res["panels"]["h1"]["norag"] > res["vs_v29"]["h1"]["v29_norag"])
+        blend_sig_ok = bool(res["vs_v29"]["h1"]["boot_blend_vs_v29"]["sig"])
+        res["gate_breakdown"] = {
+            "swapguard_k64_pass": bool(sg_rep["gate_pass"]),
+            "swapguard_k128_norag_pass": k128_ok,
+            "zeroce_drop_le_005": zeroce_ok,
+            "h1_beats_v29": h1_solo_ok,
+            "h1_blend_sig": blend_sig_ok,
+            "np500_beats_v29": bool(res["panels"]["np500"]["norag"] > res["vs_v29"]["np500"]["v29_norag"]),
+            "w1_envnp_beats_v29": bool(res["panels"]["w1"]["norag"]["envnp"] > res["vs_v29"]["w1"]["v29_norag"]["envnp"]),
+        }
+        # Promotion gate: strict SwapGuard k64 + k128 + Zero-CE stability + (beats v29 solo on H1 & SIG blend lift)
+        res["stage1_promotion_gate_pass"] = bool(
+            sg_rep["gate_pass"] and k128_ok and zeroce_ok and h1_solo_ok and blend_sig_ok
+        )
         res["stage1_hard_gate_pass"] = bool(
-            sg_rep["gate_pass"]
-            and res["panels"]["h1"]["norag"] > res["vs_v29"]["h1"]["v29_norag"]
+            res["stage1_promotion_gate_pass"]
             and res["panels"]["np500"]["norag"] > res["vs_v29"]["np500"]["v29_norag"]
             and res["panels"]["w1"]["norag"]["envnp"] > res["vs_v29"]["w1"]["v29_norag"]["envnp"]
         )
@@ -776,6 +836,24 @@ def build_c1v4_caches(c1_ckpt: Path, cache_dir: Path, device: torch.device) -> d
         else:
             stats[pname] = {"cached": True, "cand_bags": int(pl.read_parquet(p_out).height)}
 
+    # 3b. Permuted NP500-k128 C1BagGraphMatcher v4 cache (circularly shifted spectra for authentic RAG SwapGuard!)
+    np_perm_out = cache_dir / "np500_perm_c1_scores.parquet"
+    if not np_perm_out.is_file():
+        t1 = time.monotonic()
+        p_in = DATA / "tmp/iso_rag_20261125/wide-donors/np500-k128-input"
+        p_ev = DATA / "tmp/iso_unified_20261124/eval/np500-k128"
+        q_st = SpectrumStore(DATA / "bench/np-series/input-v1/input/spectra_store")
+        p_ids = pl.read_parquet(p_ev / "bags.parquet").filter(pl.col("variant") == "primary")["bag_id"].implode()
+        p_b = pl.read_parquet(p_in / "bags.parquet").filter(pl.col("bag_id").is_in(p_ids)).sort("bag_id")
+        sp_col = p_b["spectra"].to_list()
+        p_b_perm = p_b.with_columns(pl.Series("spectra", sp_col[1:] + sp_col[:1]))
+        p_c = pl.read_parquet(p_in / "lists_s3.parquet").filter(pl.col("bag_id").is_in(p_ids))
+        pairs_p = build_external_panel_c1_pairs(guard, q_st, p_b_perm, p_c, id_col="bag_id", key_col="key", max_scans=12)
+        df_pp = _score_bg(pairs_p, q_st, guard.store, p_in / "read-table/packed", np_perm_out)
+        stats["np500_perm"] = {"pairs": int(pairs_p.height), "cand_bags": int(df_pp.height), "elapsed_s": round(time.monotonic() - t1, 2)}
+    else:
+        stats["np500_perm"] = {"cached": True, "cand_bags": int(pl.read_parquet(np_perm_out).height)}
+
     stats["total_s"] = round(time.monotonic() - t0, 2)
     (cache_dir / "c1v4_cache_stats.json").write_text(json.dumps(stats, indent=2) + "\n")
     print("[c1v4_cache DONE]", json.dumps(stats, indent=2), flush=True)
@@ -807,6 +885,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--c1-min-prob", type=float, default=0.65)
     ap.add_argument("--c1-gate-scale", type=float, default=8.0)
     ap.add_argument("--sidecar-root", type=Path, default=DEFAULT_SEV2_SIDECAR_ROOT)
+    ap.add_argument("--h2clean-s3fit-sidecar", type=Path, default=None, help="V4+H2-clean s3_fit sidecar for Stage-2b (required when h2 embargo active)")
+    ap.add_argument("--np500-perm-sidecar", type=Path, default=None, help="Real shifted-spectrum NP500 sidecar for authentic RAG SwapGuard")
+    ap.add_argument("--advisory-gate", action="store_true", help="Do not fail-closed when stage1_gate fails promotion checks")
+    ap.add_argument("--allow-k128-perm-waiver", type=float, default=0.100, help="Max allowed k128 NoRAG perm MRR (default strict 0.100)")
     ap.add_argument("--out-work", type=Path, default=DATA / "tmp/specuni_v30_libopen2_recip_c1v4_20261205")
     ap.add_argument("--compile", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--seed", type=int, default=202630)
@@ -903,20 +985,42 @@ def main(argv: list[str] | None = None) -> None:
                 if ck_use == s2a_clean_ckpt
                 else ("v30_s1_t3" if ck_use == s1_t3_ckpt else ("v30_s1_t2" if ck_use == s1_t2_ckpt else "v30_s1_t1"))
             )
-            run_stage1_gate(ck_use, args.out_work / f"gate_{tag}", device, tag=tag)
+            gate_res = run_stage1_gate(ck_use, args.out_work / f"gate_{tag}", device, tag=tag)
+            if not bool(args.advisory_gate):
+                k128_p = float(gate_res.get("swapguard_k128_norag", {}).get("perm", 1.0))
+                k128_r = float(gate_res.get("swapguard_k128_norag", {}).get("median_rho", 1.0))
+                k128_waived_ok = (k128_p <= float(args.allow_k128_perm_waiver)) and (k128_r <= 0.250)
+                gb = gate_res.get("gate_breakdown", {})
+                passed_eff = bool(
+                    gb.get("swapguard_k64_pass", False)
+                    and k128_waived_ok
+                    and gb.get("zeroce_drop_le_005", False)
+                    and gb.get("h1_beats_v29", False)
+                    and gb.get("h1_blend_sig", False)
+                )
+                if not passed_eff:
+                    raise RuntimeError(
+                        f"FAIL-CLOSED stage1_gate ({tag}) FAILED: breakdown={gb}, "
+                        f"k128_norag={gate_res.get('swapguard_k128_norag')}, waiver={args.allow_k128_perm_waiver}"
+                    )
         elif st == "stage2a_clean":
             if s2a_clean_ckpt.is_file():
                 print(f"[v30] stage2a_clean already exists: {s2a_clean_ckpt}", flush=True)
             else:
-                init_p = s1_t3_ckpt if s1_t3_ckpt.is_file() else (s1_t2_ckpt if s1_t2_ckpt.is_file() else s1_ckpt)
+                init_p = (
+                    s1_t3_ckpt
+                    if s1_t3_ckpt.is_file()
+                    else (s1_t2_ckpt if s1_t2_ckpt.is_file() else (s1_ckpt if s1_ckpt.is_file() else None))
+                )
                 train_main(
                     [
                         "stage2a",
                         "--out-dir", str(s2a_clean_dir),
                         "--v5-run-dir", str(args.v5_run_dir),
-                        "--init-ckpt", str(init_p),
-                        "--init-head1-only",
-                        "--init-latent-ce",
+                        "--v5-ckpt-name", str(args.v5_ckpt_name),
+                    ]
+                    + (["--init-ckpt", str(init_p), "--init-head1-only", "--init-latent-ce"] if init_p is not None else [])
+                    + [
                         "--freeze-head1",
                         "--freeze-latent-ce",
                         "--l2sp-weight", "0.0",
@@ -966,13 +1070,16 @@ def main(argv: list[str] | None = None) -> None:
             if s1_t3_ckpt.is_file():
                 print(f"[v30] stage1_t3 already exists: {s1_t3_ckpt}", flush=True)
             else:
-                init_p = s1_t2_ckpt if s1_t2_ckpt.is_file() else s1_ckpt
+                init_p = s1_t2_ckpt if s1_t2_ckpt.is_file() else (s1_ckpt if s1_ckpt.is_file() else None)
                 train_main(
                     [
                         "stage2a",
                         "--out-dir", str(s1_t3_dir),
                         "--v5-run-dir", str(args.v5_run_dir),
-                        "--init-ckpt", str(init_p),
+                        "--v5-ckpt-name", str(args.v5_ckpt_name),
+                    ]
+                    + (["--init-ckpt", str(init_p)] if init_p is not None else [])
+                    + [
                         "--freeze-latent-ce",
                         "--freeze-bottom-gnn", "0",
                         "--bottom-gnn-lr-scale", "0.06",
@@ -1089,6 +1196,12 @@ def main(argv: list[str] | None = None) -> None:
                 raise FileNotFoundError(f"Missing Stage-1 ckpt: {base_ckpt}")
             if not (c1v4_dir / "s3_fit_c1_scores.parquet").is_file():
                 build_c1v4_caches(C1V4_CKPT, c1v4_dir, device)
+            fit_sc_2b = args.h2clean_s3fit_sidecar or (args.out_work / "sidecars_h2clean/s3_fit")
+            if not fit_sc_2b.is_dir():
+                raise FileNotFoundError(
+                    f"Missing V4+H2-clean Stage-2b s3_fit sidecar: {fit_sc_2b}. "
+                    "Build with scripts/specuni/build_sev2_union_sidecars.py pack --h2-embargo-filter."
+                )
             if s2b_ckpt.is_file():
                 print(f"[v30] stage2b already exists: {s2b_ckpt}", flush=True)
             else:
@@ -1097,7 +1210,7 @@ def main(argv: list[str] | None = None) -> None:
                         "stage2b",
                         "--out-dir", str(s2b_dir),
                         "--init-ckpt", str(base_ckpt),
-                        "--fit-sidecar", str(args.sidecar_root / "s3_fit"),
+                        "--fit-sidecar", str(fit_sc_2b),
                         "--h2-embargo-filter",
                         "--cache-batch-bags", "10",
                         "--rag-batch-bags", "32",
@@ -1142,19 +1255,28 @@ def main(argv: list[str] | None = None) -> None:
                         "--export-dir", str(args.out_work / "v8_export"),
                     ]
                 )
-            # RAG + C1v4 SwapGuard
+            # Authentic RAG + C1v4 SwapGuard (real shifted-spectrum sidecar + real shifted-spectrum C1v4!)
             sg_rag_p = args.out_work / "rag_swapguard.json"
             if not sg_rag_p.is_file():
+                perm_sc_dir = args.np500_perm_sidecar or (args.out_work / "sidecars_perm/np500_perm")
+                if not perm_sc_dir.is_dir():
+                    raise FileNotFoundError(
+                        f"Missing real shifted-spectrum NP500 sidecar for RAG SwapGuard: {perm_sc_dir}"
+                    )
+                if not (c1v4_dir / "np500_perm_c1_scores.parquet").is_file():
+                    build_c1v4_caches(C1V4_CKPT, c1v4_dir, device)
                 ck = torch.load(s2b_ckpt, map_location="cpu", weights_only=False)
                 cfg = SpecUniConfig(**ck["config"])
                 m = SpecUni(cfg).to(device)
                 m.load_state_dict(ck["model"], strict=True)
                 m.eval()
                 c1_np = C1CandidateStore.load(c1v4_dir / "np500_c1_scores.parquet", min_prob=args.c1_min_prob)
+                c1_np_perm = C1CandidateStore.load(c1v4_dir / "np500_perm_c1_scores.parquet", min_prob=args.c1_min_prob)
                 sg_rag = _eval_rag_swapguard(
                     m, args.out_work / "rag_swapguard", device,
                     batch_queries=1, c1_store=c1_np, c1_gate_exact_eligible=True,
                     denoise_mode=str(getattr(cfg, "denoise_mode", "ABC")), sidecar_root=args.sidecar_root,
+                    perm_sidecar_dir=perm_sc_dir, perm_c1_store=c1_np_perm,
                 )
                 sg_rag_p.write_text(json.dumps(sg_rag, indent=2) + "\n")
                 del m
@@ -1245,16 +1367,18 @@ def main(argv: list[str] | None = None) -> None:
                     "boot_blend_strict": paired_family_bootstrap(per_e["_sc"].to_numpy(), per_b["_sc"].to_numpy(), fams_w1),
                 }
 
-            # Zero-CE diagnostic for v30 & v29
-            for mtag, ck_p, edir in (("v30", s2b_ckpt, eval_dir), ("v29", V29_CKPT, v29_c1v4_dir)):
+            # Query-CE-masking diagnostic for v30 & v29 (holds entry point, batch_queries, AND r25 donor layout FIXED!)
+            h2h["query_ce_masked"] = {}
+            for mtag, ck_p, _edir in (("v30", s2b_ckpt, eval_dir), ("v29", V29_CKPT, v29_c1v4_dir)):
                 ck = torch.load(ck_p, map_location="cpu", weights_only=False)
                 cfg = SpecUniConfig(**ck["config"])
                 m = SpecUni(cfg).to(device)
                 m.load_state_dict(ck["model"], strict=True)
                 m.eval()
                 dm = str(getattr(cfg, "denoise_mode", "ABC"))
-                h2h["zeroce"][mtag] = {}
-                for pn, in_rel, ev_rel, sc_n, c1_n, fn in (
+                sc_sfx = "r4" if (m.lib_readout is None and m.cfg.use_in_context_library) else "r25"
+                h2h["query_ce_masked"][mtag] = {}
+                for pn, in_rel, ev_rel, sc_n, c1_n, _fn in (
                     ("h1", "wide-donors/h1-k128-input", "eval/h1-k128", "h1", "h1_c1_scores.parquet", "h1_k128.parquet"),
                     ("np500", "wide-donors/np500-k128-input", "eval/np500-k128", "np500", "np500_c1_scores.parquet", "np500_k128.parquet"),
                 ):
@@ -1271,12 +1395,22 @@ def main(argv: list[str] | None = None) -> None:
                         .with_columns(pl.col("is_true").fill_null(False))
                     )
                     lib = LibrarySidecar.open(
-                        _resolve_panel_sidecar(args.sidecar_root, sc_n, "r4"),
+                        _resolve_panel_sidecar(args.sidecar_root, sc_n, sc_sfx),
                         p_in, p_in / "read-table/spectra", p_in / "read-table/packed",
                         donor_readout=True, flash_analog=True,
                     )
                     c1 = C1CandidateStore.load(c1v4_dir / c1_n, min_prob=args.c1_min_prob)
-                    z_pq = z_dir / f"{mtag}_{pn}_zeroce.parquet"
+                    n_pq = z_dir / f"{mtag}_{pn}_normal_matched.parquet"
+                    z_pq = z_dir / f"{mtag}_{pn}_query_ce_masked.parquet"
+                    if n_pq.is_file():
+                        df_n = pl.read_parquet(n_pq)
+                    else:
+                        df_n = score_specuni_panel(
+                            m, qdf, cdf, p_in / "read-table/spectra", p_in / "read-table/packed",
+                            device, id_col="bag_id", batch_queries=1, library_sidecar=lib,
+                            c1_store=c1, c1_gate_exact_eligible=True, denoise_mode=dm, mask_zero_ce=False,
+                        )
+                        df_n.write_parquet(n_pq)
                     if z_pq.is_file():
                         df_z = pl.read_parquet(z_pq)
                     else:
@@ -1286,15 +1420,16 @@ def main(argv: list[str] | None = None) -> None:
                             c1_store=c1, c1_gate_exact_eligible=True, denoise_mode=dm, mask_zero_ce=True,
                         )
                         df_z.write_parquet(z_pq)
-                    df_n = pl.read_parquet(edir / fn)
                     n_q = lbl_b.height
-                    h2h["zeroce"][mtag][pn] = {
+                    h2h["query_ce_masked"][mtag][pn] = {
+                        "donor_layout": sc_sfx,
                         "norag_normal": round(mrr25_denom(df_n, "bag_id", "is_true", "specuni_score", n_q), 5),
-                        "norag_zeroce": round(mrr25_denom(df_z, "bag_id", "is_true", "specuni_score", n_q), 5),
+                        "norag_query_ce_masked": round(mrr25_denom(df_z, "bag_id", "is_true", "specuni_score", n_q), 5),
                         "rag_normal": round(mrr25_denom(df_n, "bag_id", "is_true", "specuni_rag", n_q), 5),
-                        "rag_zeroce": round(mrr25_denom(df_z, "bag_id", "is_true", "specuni_rag", n_q), 5),
+                        "rag_query_ce_masked": round(mrr25_denom(df_z, "bag_id", "is_true", "specuni_rag", n_q), 5),
                         "n_nan": int(df_z["specuni_rag"].is_nan().sum()),
                     }
+                h2h["zeroce"] = h2h["query_ce_masked"]
                 del m
                 gc.collect()
                 if device.type == "cuda":

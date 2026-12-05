@@ -1269,6 +1269,47 @@ LIBOPEN2_DOMAIN_WEIGHTS: dict[str, float] = {
 }
 
 
+def canonical_metric_keys_for_smiles(smiles: list[str], *, workers: int = 1) -> list[str]:
+    """Resolve tautomer-canonical `metric_key` (14-char) from persistent `metric_keys` cache."""
+    from casmi.chem import metric_keys as _cached_metric_keys
+
+    if not smiles:
+        return []
+    raw = _cached_metric_keys(smiles, workers=workers)
+    out: list[str] = []
+    for val in raw.tolist():
+        if val is None:
+            out.append("")
+        elif isinstance(val, (bytes, bytearray, np.bytes_)):
+            out.append(val.decode("ascii"))
+        else:
+            out.append(str(val))
+    return out
+
+
+def filter_rivals_by_canonical_metric_key(
+    df,
+    blocked_keys: frozenset[str],
+    *,
+    smiles_col: str = "smiles",
+    drawn_key_col: str | None = "ik14",
+    workers: int = 1,
+) -> tuple[object, np.ndarray]:
+    """Filter rival table fail-closed using tautomer-canonical `metric_key` (and drawn key if present) and hash it."""
+    import polars as pl
+
+    blk_list = sorted(blocked_keys)
+    sub = df.filter(pl.col(smiles_col).is_not_null())
+    if drawn_key_col is not None and drawn_key_col in sub.columns:
+        sub = sub.filter(~pl.col(drawn_key_col).is_in(blk_list))
+    mkeys = canonical_metric_keys_for_smiles(sub[smiles_col].to_list(), workers=workers)
+    sub = sub.with_columns(pl.Series("metric_key", mkeys, dtype=pl.String)).filter(
+        (pl.col("metric_key") != "") & (~pl.col("metric_key").is_in(blk_list))
+    )
+    kh = _hash_keys_array(sub["metric_key"].to_list())
+    return sub, kh
+
+
 class LibOpen2RecipBagSource:
     """Strictly V4+H2-clean `library_open_v2` (306.7k mols / 1.77M HR scans) streaming bag & reciprocal-pair source.
 
@@ -1517,10 +1558,11 @@ class LibOpen2RecipBagSource:
         owner_scan_add = np.asarray(o_scan_add_flat, dtype=np.int32)
         del o_scans_per, o_scans_flat, o_scan_add_flat, sm, sm_s
 
-        # 2. Load strictly V4+H2-clean COCONUT+LOTUS heavy-NP rival pool (zero RDKit!)
+        # 2. Load strictly V4+H2-clean COCONUT+LOTUS heavy-NP rival pool using tautomer-canonical `metric_key`!
         dist_p = check_unsealed(data / "cache/distill_coconut_lotus_fwd5_v4clean/meta.parquet")
-        d_df = pl.read_parquet(dist_p, columns=["ik14", "formula", "mono", "mol_cache_row", "n_heavy"]).filter(
+        d_df = pl.read_parquet(dist_p, columns=["ik14", "smiles", "formula", "mono", "mol_cache_row", "n_heavy"]).filter(
             (~pl.col("ik14").is_in(blk_list))
+            & pl.col("smiles").is_not_null()
             & pl.col("mol_cache_row").is_not_null()
             & (pl.col("mol_cache_row") >= 0)
             & pl.col("mono").is_finite()
@@ -1528,7 +1570,11 @@ class LibOpen2RecipBagSource:
         d_mc_raw = d_df["mol_cache_row"].to_numpy().astype(np.int64)
         d_ok = (d_mc_raw < len(mc_status)) & (mc_status[d_mc_raw] == 0)
         d_df = d_df.filter(pl.Series(d_ok))
-        d_keys_set = set(d_df["ik14"].to_list())
+        # Resolve tautomer-canonical `metric_key` from persistent cache (never rely on drawn `ik14`!)
+        d_df, d_kh = filter_rivals_by_canonical_metric_key(
+            d_df, all_blocked, smiles_col="smiles", drawn_key_col="ik14", workers=1
+        )
+        d_keys_set = set(d_df["metric_key"].to_list()) | set(d_df["ik14"].to_list())
         v4_leak_np = len(d_keys_set & v4_only_keys)
         h2_leak_np = len(d_keys_set & h2_drop_keys)
         if v4_leak_np != 0 or h2_leak_np != 0:
@@ -1537,7 +1583,6 @@ class LibOpen2RecipBagSource:
         d_fids = _intern_formulas(d_df["formula"].to_list())
         d_mass = d_df["mono"].to_numpy().astype(np.float64)
         d_nh = d_df["n_heavy"].fill_null(20).to_numpy().astype(np.int32)
-        d_kh = _hash_keys_array(d_df["ik14"].to_list())
         del d_df, d_keys_set
 
         # 3. Load strictly V4+H2-clean kmine2 DB rivals matching owner formulas (capped at max_db_per_formula/formula)
@@ -1562,14 +1607,16 @@ class LibOpen2RecipBagSource:
         db_mc_raw = km_p["mc_row"].to_numpy().astype(np.int64)
         db_ok = (db_mc_raw >= 0) & (db_mc_raw < len(mc_status)) & (mc_status[db_mc_raw] == 0)
         km_p = km_p.filter(pl.Series(db_ok))
-        db_keys_set = set(km_p["key"].to_list())
+        km_p, db_kh = filter_rivals_by_canonical_metric_key(
+            km_p, all_blocked, smiles_col="smiles", drawn_key_col="key", workers=1
+        )
+        db_keys_set = set(km_p["key"].to_list()) | set(km_p["metric_key"].to_list())
         v4_leak_db = len(db_keys_set & v4_only_keys)
         h2_leak_db = len(db_keys_set & h2_drop_keys)
         if v4_leak_db != 0 or h2_leak_db != 0:
             raise RuntimeError(f"kmine2 DB rival leak! v4={v4_leak_db}, h2={h2_leak_db}")
         db_mc_rows = km_p["mc_row"].to_numpy().astype(np.int64)
         db_fids = _intern_formulas(km_p["formula"].to_list())
-        db_kh = _hash_keys_array(km_p["key"].to_list())
         db_nh = mc_atoms[db_mc_rows].astype(np.int32)
         # Exact formula mass lookup from owners/distill or casmi.chem
         from casmi.chem import formula_mass as chem_formula_mass

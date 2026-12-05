@@ -3500,11 +3500,11 @@ def serve_v10_native(
                 elif "c1_prob" not in mat_slate.columns:
                     mat_slate = mat_slate.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("c1_prob"))
 
-            # Derive confirmed `(qid, key)` pairs from `active_c1` (works for both freshly built
-            # and prebuilt `c1_store` AND honors `c1_margin_gate=True`).
-            if cfg.c1_gate_exact_eligible and active_c1 is not None:
+            # Derive confirmed `(qid, key)` pairs from `active_c1` (fail-closed: if policy requires
+            # c1_gate_exact_eligible and active_c1 is None, confirmed set is empty so same_key is zeroed!).
+            if cfg.c1_gate_exact_eligible:
                 c1_confirmed_keys = set()
-                if len(active_c1.keys) > 0:
+                if active_c1 is not None and len(active_c1.keys) > 0:
                     nm2_thr = float(np.log1p(2.0) / 3.0) - 1e-5
                     ok_mask = (active_c1.feats[:, 4] > 0.5) & (active_c1.feats[:, 2] >= nm2_thr)
                     if ok_mask.any():

@@ -81,12 +81,138 @@ def _build_adduct_map(spectra: PackedSpectra, target_adducts: list[str]) -> np.n
 
 
 def _apply_c1_gate_exact_eligible(lib_ev):
-    """Gate `same_key` by confirmed C1 evidence (`active & n_matched >= 2`, exact parity with `serve_v10_native`)."""
-    if lib_ev is None or lib_ev.c1_feat is None:
+    """Gate `same_key` by confirmed C1 evidence (`active & n_matched >= 2`, fail-closed when C1 is absent)."""
+    if lib_ev is None:
         return lib_ev
+    if lib_ev.c1_feat is None:
+        return lib_ev._replace(same_key=torch.zeros_like(lib_ev.same_key))
     nm2_thr = float(math.log1p(2.0) / 3.0) - 1e-5
     c1_ok = (lib_ev.c1_feat[..., 4] > 0.5) & (lib_ev.c1_feat[..., 2] >= nm2_thr)
     return lib_ev._replace(same_key=lib_ev.same_key & c1_ok[:, :, None])
+
+
+def _load_v4_fit_veto_ids(root: Path = ROOT) -> set[int]:
+    """Fail-closed load of V4 copy-witness `blocked-fit-bags.parquet` bag_ids."""
+    blk_path = root / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
+    if not blk_path.is_file():
+        raise FileNotFoundError(f"Required V4 fit-bag veto file missing: {blk_path}")
+    return {int(x) for x in pl.read_parquet(blk_path)["bag_id"].to_list()}
+
+
+def verify_sidecar_embargo_manifest(
+    sidecar_dir: Path,
+    *,
+    require_v4_clean: bool = True,
+    require_h2_mask_sha256: str | None = None,
+) -> dict:
+    """Fail-closed verification of sidecar `manifest.json` V4 & opaque-H2 donor-owner/scan embargo receipts."""
+    mf_path = Path(sidecar_dir) / "manifest.json"
+    if not mf_path.is_file():
+        raise FileNotFoundError(f"Sidecar manifest missing (fail-closed): {mf_path}")
+    mf = json.loads(mf_path.read_text())
+    meta = mf.get("inputs", {}).get("sev2_union", mf.get("sev2_union", mf))
+    if require_v4_clean:
+        v4_lc = meta.get("v4_leak_check", None)
+        if v4_lc != 0:
+            raise RuntimeError(
+                f"Sidecar {sidecar_dir} failed V4 embargo check (v4_leak_check={v4_lc!r} != 0)"
+            )
+    if require_h2_mask_sha256 is not None:
+        h2_lc = meta.get("h2_mask_leak_check", None)
+        h2_sha = meta.get("h2_embargo_mask_sha256", None)
+        if h2_lc != 0 or h2_sha != require_h2_mask_sha256:
+            raise RuntimeError(
+                f"Sidecar {sidecar_dir} failed opaque-H2 donor embargo check: "
+                f"h2_mask_leak_check={h2_lc!r}, h2_embargo_mask_sha256={h2_sha!r} "
+                f"(expected 0 and {require_h2_mask_sha256!r}). Rebuild sidecar with --h2-embargo-filter."
+            )
+    return meta
+
+
+def plan_frag_bounded_pass0_units(
+    bags: list[dict],
+    frag_off: np.ndarray | None,
+    *,
+    max_bags: int,
+    max_frags: int = 160_000,
+) -> list[dict]:
+    """Plan Pass-0 bag units capping BOTH multi-bag slices AND oversized singleton bags at `<= max_frags`."""
+    if frag_off is None:
+        return [
+            {"kind": "range", "i0": i0, "i1": min(i0 + max_bags, len(bags))}
+            for i0 in range(0, len(bags), max_bags)
+        ]
+    units: list[dict] = []
+    s0 = 0
+    cur_f = 0
+    n_bags = len(bags)
+    for i_b, b_d in enumerate(bags):
+        rows_l = b_d["rows"]
+        r_arr = np.asarray(rows_l, dtype=np.int64)
+        cand_f = (frag_off[r_arr + 1] - frag_off[r_arr]).astype(np.int64) if len(r_arr) else np.zeros(0, dtype=np.int64)
+        bf = int(cand_f.sum())
+        if bf > max_frags and len(rows_l) > 1:
+            if i_b > s0:
+                units.append({"kind": "range", "i0": s0, "i1": i_b})
+            # Split oversized singleton bag into candidate sub-bags <= max_frags each
+            fids_l = b_d["formula_ids"]
+            t_orig = int(b_d.get("truth_idx", -1))
+            sub_slots: list[int] = []
+            sub_f = 0
+            chunk_idx = 0
+            for ci in range(len(rows_l)):
+                cf = int(cand_f[ci])
+                if sub_slots and (sub_f + cf > max_frags):
+                    t_sub = sub_slots.index(t_orig) if t_orig in sub_slots else -1
+                    units.append(
+                        {
+                            "kind": "singleton_split",
+                            "bag_idx": i_b,
+                            "chunk_idx": chunk_idx,
+                            "slots": list(sub_slots),
+                            "bag": {
+                                **b_d,
+                                "rows": [rows_l[j] for j in sub_slots],
+                                "formula_ids": [fids_l[j] for j in sub_slots],
+                                "truth_idx": t_sub,
+                                "bag_has_truth": bool(b_d.get("bag_has_truth", False)) and (t_sub >= 0),
+                            },
+                        }
+                    )
+                    chunk_idx += 1
+                    sub_slots = [ci]
+                    sub_f = cf
+                else:
+                    sub_slots.append(ci)
+                    sub_f += cf
+            if sub_slots:
+                t_sub = sub_slots.index(t_orig) if t_orig in sub_slots else -1
+                units.append(
+                    {
+                        "kind": "singleton_split",
+                        "bag_idx": i_b,
+                        "chunk_idx": chunk_idx,
+                        "slots": list(sub_slots),
+                        "bag": {
+                            **b_d,
+                            "rows": [rows_l[j] for j in sub_slots],
+                            "formula_ids": [fids_l[j] for j in sub_slots],
+                            "truth_idx": t_sub,
+                            "bag_has_truth": bool(b_d.get("bag_has_truth", False)) and (t_sub >= 0),
+                        },
+                    }
+                )
+            s0 = i_b + 1
+            cur_f = 0
+        elif i_b > s0 and ((i_b - s0) >= max_bags or (cur_f + bf > max_frags)):
+            units.append({"kind": "range", "i0": s0, "i1": i_b})
+            s0 = i_b
+            cur_f = bf
+        else:
+            cur_f += bf
+    if s0 < n_bags:
+        units.append({"kind": "range", "i0": s0, "i1": n_bags})
+    return units
 
 
 def _load_s3_bags(
@@ -96,26 +222,37 @@ def _load_s3_bags(
     max_scans: int = 12,
     seed: int = 42,
     h2_drop_keys: frozenset[str] | None = None,
+    blocked_bag_ids: set[int] | None = None,
+    blocked_keys: frozenset[str] | None = None,
 ) -> list[dict]:
     """Load `lists-s3-strict` bags into compact dicts ready for `pack_bags_to_raw`."""
     b_df = pl.read_parquet(s3_dir / "bags.parquet")
     if "split" in b_df.columns and split:
         b_df = b_df.filter(pl.col("split") == split)
+    if blocked_bag_ids:
+        b_df = b_df.filter(~pl.col("bag_id").is_in(sorted(blocked_bag_ids)))
     b_df = b_df.filter(pl.col("spectra").list.len() > 0)
+    drop_keys: set[str] = set()
     if h2_drop_keys:
-        h2_l = sorted(h2_drop_keys)
+        drop_keys.update(h2_drop_keys)
+    if blocked_keys:
+        drop_keys.update(blocked_keys)
+    if drop_keys:
+        drop_l = sorted(drop_keys)
         if "truth_key" in b_df.columns:
-            b_df = b_df.filter(~pl.col("truth_key").is_in(h2_l))
+            b_df = b_df.filter(~pl.col("truth_key").is_in(drop_l))
+            if b_df.filter(pl.col("truth_key").is_in(drop_l)).height != 0:
+                raise RuntimeError("S3 bag truth_key embargo check failed")
     l_df = pl.read_parquet(s3_dir / "lists_s3.parquet").join(
         b_df.select("bag_id", "bag_has_truth"), on="bag_id", how="inner"
     )
-    if h2_drop_keys:
-        h2_l = sorted(h2_drop_keys)
+    if drop_keys:
+        drop_l = sorted(drop_keys)
         k_col = "key" if "key" in l_df.columns else ("ik14" if "ik14" in l_df.columns else None)
         if k_col is not None:
-            l_df = l_df.filter(~pl.col(k_col).is_in(h2_l))
-            # Verify h2_mask_leak_check == 0 on both bags and candidate rows
-            assert l_df.filter(pl.col(k_col).is_in(h2_l)).height == 0
+            l_df = l_df.filter(~pl.col(k_col).is_in(drop_l))
+            if l_df.filter(pl.col(k_col).is_in(drop_l)).height != 0:
+                raise RuntimeError("S3 candidate key embargo check failed")
     # Assign integer formula IDs
     f_vocab = l_df.select("formula").unique(maintain_order=True).with_row_index("_fid")
     l_df = l_df.join(f_vocab, on="formula", how="left")
@@ -343,6 +480,8 @@ class _PrefetchBatches:
 
         self._q: queue.Queue = queue.Queue(maxsize=q_size)
         self._stop = threading.Event()
+        self._err_sentinel = object()
+        self._done_sentinel = object()
         self._pool = ThreadPoolExecutor(max_workers=n_workers)
         use_hn = hn_packer is not None and hn_bags is not None and len(hn_bags) >= batch_bags and hn_frac > 0.0
         use_exp = expanded_source is not None and len(expanded_source) > 0 and expanded_frac > 0.0
@@ -528,15 +667,38 @@ class _PrefetchBatches:
                                     break
                                 except queue.Full:
                                     continue
+            except BaseException as exc:
+                import contextlib
+
+                self._stop.set()
+                # Ensure consumer wakes immediately with the worker exception instead of deadlocking
+                while True:
+                    try:
+                        self._q.put_nowait((self._err_sentinel, exc))
+                        break
+                    except queue.Full:
+                        with contextlib.suppress(queue.Empty):
+                            self._q.get_nowait()
             finally:
+                import contextlib
+
                 for f in futs:
                     f.cancel()
+                if not self._stop.is_set():
+                    with contextlib.suppress(queue.Full):
+                        self._q.put_nowait((self._done_sentinel, None))
 
         self._thr = threading.Thread(target=_producer, daemon=True)
         self._thr.start()
 
     def next_batch(self):
-        return self._q.get()
+        item = self._q.get()
+        if isinstance(item, tuple) and len(item) == 2:
+            if item[0] is self._err_sentinel:
+                raise RuntimeError(f"Prefetch worker failed: {item[1]}") from item[1]
+            if item[0] is self._done_sentinel:
+                raise StopIteration("Prefetch producer stopped unexpectedly")
+        return item
 
     def close(self) -> None:
         self._stop.set()
@@ -685,13 +847,12 @@ def run_profile(args: argparse.Namespace) -> None:
     spectra = PackedSpectra.load(KMINE2_SPECTRA)
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     train_s_max = min(cfg.s_max, args.train_s_max)
-    bags = _load_s3_bags(S3_STRICT_DIR, split="fit", max_cands=args.cands, max_scans=train_s_max, seed=42)
+    v4_veto_ids = _load_v4_fit_veto_ids(ROOT)
+    bags = _load_s3_bags(
+        S3_STRICT_DIR, split="fit", max_cands=args.cands, max_scans=train_s_max, seed=42, blocked_bag_ids=v4_veto_ids
+    )
     fit_lib_sc = None
     if cfg.use_in_context_library:
-        blk_path = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
-        if blk_path.is_file():
-            blk_set = set(pl.read_parquet(blk_path)["bag_id"].to_list())
-            bags = [b for b in bags if int(b["bag_id"]) not in blk_set]
         fit_lib_sc = LibrarySidecar.open(
             args.in_ctx_sidecar, S3_STRICT_DIR, KMINE2_SPECTRA, KMINE2_PACKED, donor_readout=True, flash_analog=True
         )
@@ -749,6 +910,7 @@ def run_profile(args: argparse.Namespace) -> None:
                     A_neural_perm=perm_out["A_neural_perm"] if perm_out else None,
                     bag_spec_gate_perm=perm_out["bag_spec_gate_perm"] if perm_out else None,
                     cand_valid_perm=perm_out.get("cand_valid_perm") if perm_out else None,
+                    perm_target_idx=perm_out.get("perm_target_idx") if perm_out else None,
                     l2sp_anchors=anchors,
                     s3_perm_weight=0.50,
                     p_sd_floor=0.05,
@@ -1276,21 +1438,44 @@ def run_stage2a(args: argparse.Namespace) -> None:
     spectra = PackedSpectra.load(KMINE2_SPECTRA)
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     train_s_max = min(cfg.s_max, args.train_s_max)
-    h2_drop_keys = None
-    if bool(getattr(args, "h2_embargo_filter", False)) or bool(getattr(args, "libopen2_recip_data", False)):
+    from casmi.specuni.expanded_data import load_v4_h2_blocked_keys
+
+    v4_veto_ids = _load_v4_fit_veto_ids(ROOT)
+    v4_h2_blocked_all, v4_h2_rec = load_v4_h2_blocked_keys(ROOT)
+    use_h2_filter = bool(getattr(args, "h2_embargo_filter", False)) or bool(getattr(args, "libopen2_recip_data", False))
+    if use_h2_filter:
+        active_blocked_keys = v4_h2_blocked_all
+        print(
+            f"[stage2a] V4+H2 fail-closed embargo ACTIVE (veto_bags={len(v4_veto_ids)}, "
+            f"blocked_keys={len(active_blocked_keys):,}, h2_mask_sha={v4_h2_rec['h2_embargo_mask_sha256'][:16]})",
+            flush=True,
+        )
+    else:
         from casmi.specuni.expanded_data import load_h2_embargo_keys
 
-        h2_drop_keys, h2_rec = load_h2_embargo_keys(ROOT)
-        print(f"[stage2a] H2 blind embargo filter ACTIVE (h2_mask_leak_check=0): {json.dumps(h2_rec)}", flush=True)
+        h2_only_k, _ = load_h2_embargo_keys(ROOT)
+        active_blocked_keys = frozenset(v4_h2_blocked_all - h2_only_k)
+        print(
+            f"[stage2a] V4 fail-closed embargo ACTIVE (veto_bags={len(v4_veto_ids)}, "
+            f"v4_blocked_keys={len(active_blocked_keys):,})",
+            flush=True,
+        )
     fit_bags = _load_s3_bags(
-        S3_STRICT_DIR, split="fit", max_cands=args.cands, max_scans=train_s_max, seed=args.seed, h2_drop_keys=h2_drop_keys
+        S3_STRICT_DIR,
+        split="fit",
+        max_cands=args.cands,
+        max_scans=train_s_max,
+        seed=args.seed,
+        blocked_bag_ids=v4_veto_ids,
+        blocked_keys=active_blocked_keys,
     )
     fit_lib_sc = None
     if cfg.use_in_context_library:
-        blk_path = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
-        if blk_path.is_file():
-            blk_set = set(pl.read_parquet(blk_path)["bag_id"].to_list())
-            fit_bags = [b for b in fit_bags if int(b["bag_id"]) not in blk_set]
+        verify_sidecar_embargo_manifest(
+            args.in_ctx_sidecar,
+            require_v4_clean=True,
+            require_h2_mask_sha256=(v4_h2_rec["h2_embargo_mask_sha256"] if use_h2_filter else None),
+        )
         fit_lib_sc = LibrarySidecar.open(
             args.in_ctx_sidecar, S3_STRICT_DIR, KMINE2_SPECTRA, KMINE2_PACKED, donor_readout=True, flash_analog=True
         )
@@ -1475,6 +1660,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     A_neural_perm=perm_out["A_neural_perm"] if perm_out else None,
                     bag_spec_gate_perm=perm_out["bag_spec_gate_perm"] if perm_out else None,
                     cand_valid_perm=perm_out.get("cand_valid_perm") if perm_out else None,
+                    perm_target_idx=perm_out.get("perm_target_idx") if perm_out else None,
                     l2sp_anchors=anchors,
                     l2sp_weight=l2sp_weight,
                     bilat_gen_weight=float(getattr(args, "bilat_gen_weight", 0.25)),
@@ -1615,40 +1801,56 @@ def run_stage2b(args: argparse.Namespace) -> None:
     )
     ema = copy.deepcopy(model).eval()
 
-    # Load V4-embargoed fit-r25 (or override --fit-sidecar) sidecar against S3_STRICT_DIR
-    blk_path = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
-    b_df = pl.read_parquet(S3_STRICT_DIR / "bags.parquet").filter(pl.col("split") == "fit")
-    if blk_path.is_file():
-        blk = pl.read_parquet(blk_path)["bag_id"].implode()
-        b_df = b_df.filter(~pl.col("bag_id").is_in(blk))
-    if bool(getattr(args, "h2_embargo_filter", False)):
-        from casmi.specuni.expanded_data import load_h2_embargo_keys
+    # Fail-closed V4 (+ optional opaque-H2) embargo on fit bags, candidates, AND donor sidecar!
+    from casmi.specuni.expanded_data import load_h2_embargo_keys, load_v4_h2_blocked_keys
 
-        h2_drop_keys_2b, h2_rec_2b = load_h2_embargo_keys(ROOT)
-        h2_l_2b = sorted(h2_drop_keys_2b)
-        n_before_h2 = b_df.height
-        if "truth_key" in b_df.columns:
-            b_df = b_df.filter(~pl.col("truth_key").is_in(h2_l_2b))
-        print(
-            f"[stage2b] H2 blind embargo filter ACTIVE: {n_before_h2:,} -> {b_df.height:,} clean fit bags "
-            f"(dropped {n_before_h2 - b_df.height:,}, h2_mask_leak_check=0, mask_sha={h2_rec_2b['h2_embargo_mask_sha256'][:16]})",
-            flush=True,
-        )
+    v4_veto_ids_2b = _load_v4_fit_veto_ids(ROOT)
+    v4_h2_blk_2b, v4_h2_rec_2b = load_v4_h2_blocked_keys(ROOT)
+    use_h2_2b = bool(getattr(args, "h2_embargo_filter", False))
+    if use_h2_2b:
+        blk_keys_2b = v4_h2_blk_2b
+        req_h2_sha_2b = v4_h2_rec_2b["h2_embargo_mask_sha256"]
+    else:
+        h2_only_2b, _ = load_h2_embargo_keys(ROOT)
+        blk_keys_2b = frozenset(v4_h2_blk_2b - h2_only_2b)
+        req_h2_sha_2b = None
+    blk_keys_l_2b = sorted(blk_keys_2b)
+    b_df = pl.read_parquet(S3_STRICT_DIR / "bags.parquet").filter(pl.col("split") == "fit")
+    n_raw_2b = b_df.height
+    b_df = b_df.filter(~pl.col("bag_id").is_in(sorted(v4_veto_ids_2b)))
+    if "truth_key" in b_df.columns:
+        b_df = b_df.filter(~pl.col("truth_key").is_in(blk_keys_l_2b))
+        if b_df.filter(pl.col("truth_key").is_in(blk_keys_l_2b)).height != 0:
+            raise RuntimeError("[stage2b] truth_key embargo check failed")
+    print(
+        f"[stage2b] {'V4+H2' if use_h2_2b else 'V4'} fail-closed embargo ACTIVE: {n_raw_2b:,} -> {b_df.height:,} clean fit bags "
+        f"(dropped {n_raw_2b - b_df.height:,}, veto_bags={len(v4_veto_ids_2b)}, blocked_keys={len(blk_keys_2b):,})",
+        flush=True,
+    )
     b_df = b_df.filter(pl.col("spectra").list.len() > 0)
     l_df = pl.read_parquet(S3_STRICT_DIR / "lists_s3.parquet").join(b_df.select("bag_id", "bag_has_truth"), on="bag_id", how="inner")
-    if bool(getattr(args, "h2_embargo_filter", False)):
-        k_col_2b = "key" if "key" in l_df.columns else ("ik14" if "ik14" in l_df.columns else None)
-        if k_col_2b is not None:
-            l_df = l_df.filter(~pl.col(k_col_2b).is_in(h2_l_2b))
-            assert l_df.filter(pl.col(k_col_2b).is_in(h2_l_2b)).height == 0
+    k_col_2b = "key" if "key" in l_df.columns else ("ik14" if "ik14" in l_df.columns else None)
+    if k_col_2b is not None:
+        l_df = l_df.filter(~pl.col(k_col_2b).is_in(blk_keys_l_2b))
+        if l_df.filter(pl.col(k_col_2b).is_in(blk_keys_l_2b)).height != 0:
+            raise RuntimeError("[stage2b] candidate key embargo check failed")
     store = PackedStore(KMINE2_PACKED)
     spectra = PackedSpectra.load(KMINE2_SPECTRA)
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     fit_sidecar = Path(getattr(args, "fit_sidecar", FIT_R25_SIDECAR))
+    sc_meta_2b = verify_sidecar_embargo_manifest(
+        fit_sidecar,
+        require_v4_clean=True,
+        require_h2_mask_sha256=req_h2_sha_2b,
+    )
     lib_sc = LibrarySidecar.open(
         fit_sidecar, S3_STRICT_DIR, KMINE2_SPECTRA, KMINE2_PACKED, donor_readout=True, flash_analog=True
     )
-    print(f"[stage2b] opened LibrarySidecar from {fit_sidecar}", flush=True)
+    print(
+        f"[stage2b] opened verified LibrarySidecar from {fit_sidecar} "
+        f"(v4_leak_check={sc_meta_2b.get('v4_leak_check')}, h2_mask_leak_check={sc_meta_2b.get('h2_mask_leak_check')})",
+        flush=True,
+    )
 
     f_vocab = l_df.select("formula").unique(maintain_order=True).with_row_index("_fid")
     l_df = l_df.join(f_vocab, on="formula", how="left")
@@ -1753,75 +1955,103 @@ def run_stage2b(args: argparse.Namespace) -> None:
         packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=P, denoise_cfg=denoise_cfg_2b)
         B_cache = int(args.cache_batch_bags)
         use_cuda = device.type == "cuda"
-        # Cap multi-bag Pass-0 slices to <= 160k fragments so giant NP bags never OOM under d_pair=256.
-        slices: list[tuple[int, int]] = []
-        if hasattr(store, "frag_off"):
-            frag_off = store.frag_off
-            max_slice_frags = 160_000
-            s0 = 0
-            cur_f = 0
-            for i_b, b_d in enumerate(bags):
-                r_arr = np.asarray(b_d["rows"], dtype=np.int64)
-                bf = int((frag_off[r_arr + 1] - frag_off[r_arr]).sum()) if len(r_arr) else 0
-                if i_b > s0 and ((i_b - s0) >= B_cache or (cur_f + bf > max_slice_frags)):
-                    slices.append((s0, i_b))
-                    s0 = i_b
-                    cur_f = bf
-                else:
-                    cur_f += bf
-            if s0 < N_bags:
-                slices.append((s0, N_bags))
-        else:
-            slices = [(i0, min(i0 + B_cache, N_bags)) for i0 in range(0, N_bags, B_cache)]
+        # Cap BOTH multi-bag Pass-0 slices AND oversized singleton bags to <= 160k fragments under d_pair=256.
+        units = plan_frag_bounded_pass0_units(
+            bags,
+            store.frag_off if hasattr(store, "frag_off") else None,
+            max_bags=B_cache,
+            max_frags=160_000,
+        )
 
-        def _pack_slice(sl: tuple[int, int]):
-            a, b = sl
-            return a, b, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=use_cuda)
+        def _pack_unit(u: dict):
+            if u["kind"] == "range":
+                a, b = int(u["i0"]), int(u["i1"])
+                return u, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=use_cuda)
+            sub_b = u["bag"]
+            return u, packer.pack([sub_b], c_max=len(sub_b["rows"]), s_max=cfg.s_max, perm_b=0, pin=use_cuda)
 
         def _commit_cached(pending_item: tuple | None) -> None:
             if pending_item is None:
                 return
-            pi0, pi1, sc_c, hb_c, qp_c, gt_c, m_cpu, has_rec, has_gf, has_bilat = pending_item
-            c_h_base[pi0:pi1] = hb_c
-            c_qp[pi0:pi1] = qp_c
-            c_gate[pi0:pi1] = gt_c
-            c_ll_fwd[pi0:pi1] = sc_c[0]
-            c_ll_ion[pi0:pi1] = sc_c[1]
-            c_s_duel[pi0:pi1] = sc_c[2]
-            c_score_0[pi0:pi1] = sc_c[3]
-            c_r_cross_0[pi0:pi1] = sc_c[4]
-            c_expl[pi0:pi1] = sc_c[5]
-            c_unm[pi0:pi1] = sc_c[6]
-            s_idx = 7
-            if has_rec and c_r_rec is not None:
-                c_r_rec[pi0:pi1] = sc_c[s_idx]
-                s_idx += 1
-            if has_gf and c_r_gf is not None:
-                c_r_gf[pi0:pi1] = sc_c[s_idx]
-                s_idx += 1
-            if has_bilat and c_s_bilat is not None:
-                c_s_bilat[pi0:pi1] = sc_c[s_idx]
-            c_cvalid[pi0:pi1] = m_cpu["cand_valid"]
-            c_cfid[pi0:pi1] = m_cpu["cand_formula_id"]
-            c_truth[pi0:pi1] = m_cpu["truth_idx"]
-            c_has_t[pi0:pi1] = m_cpu["bag_has_truth"]
-            c_w[pi0:pi1] = m_cpu["sb_w"]
-            c_pvalid[pi0:pi1] = m_cpu["sb_peak_valid"]
-            c_row_glob[pi0:pi1] = m_cpu["cand_row_global"]
-            c_peak_sid[pi0:pi1] = m_cpu["peak_sid"]
-            c_peak_loc[pi0:pi1] = m_cpu["peak_orig_local"]
+            u_item, sc_c, hb_c, qp_c, gt_c, m_cpu, has_rec, has_gf, has_bilat, done_ev = pending_item
+            if done_ev is not None:
+                done_ev.synchronize()
+            if u_item["kind"] == "range":
+                pi0, pi1 = int(u_item["i0"]), int(u_item["i1"])
+                c_h_base[pi0:pi1] = hb_c
+                c_qp[pi0:pi1] = qp_c
+                c_gate[pi0:pi1] = gt_c
+                c_ll_fwd[pi0:pi1] = sc_c[0]
+                c_ll_ion[pi0:pi1] = sc_c[1]
+                c_s_duel[pi0:pi1] = sc_c[2]
+                c_score_0[pi0:pi1] = sc_c[3]
+                c_r_cross_0[pi0:pi1] = sc_c[4]
+                c_expl[pi0:pi1] = sc_c[5]
+                c_unm[pi0:pi1] = sc_c[6]
+                s_idx = 7
+                if has_rec and c_r_rec is not None:
+                    c_r_rec[pi0:pi1] = sc_c[s_idx]
+                    s_idx += 1
+                if has_gf and c_r_gf is not None:
+                    c_r_gf[pi0:pi1] = sc_c[s_idx]
+                    s_idx += 1
+                if has_bilat and c_s_bilat is not None:
+                    c_s_bilat[pi0:pi1] = sc_c[s_idx]
+                c_cvalid[pi0:pi1] = m_cpu["cand_valid"]
+                c_cfid[pi0:pi1] = m_cpu["cand_formula_id"]
+                c_truth[pi0:pi1] = m_cpu["truth_idx"]
+                c_has_t[pi0:pi1] = m_cpu["bag_has_truth"]
+                c_w[pi0:pi1] = m_cpu["sb_w"]
+                c_pvalid[pi0:pi1] = m_cpu["sb_peak_valid"]
+                c_row_glob[pi0:pi1] = m_cpu["cand_row_global"]
+                c_peak_sid[pi0:pi1] = m_cpu["peak_sid"]
+                c_peak_loc[pi0:pi1] = m_cpu["peak_orig_local"]
+            else:
+                bi = int(u_item["bag_idx"])
+                slots = u_item["slots"]
+                slots_t = torch.tensor(slots, dtype=torch.long)
+                n_s = len(slots)
+                c_h_base[bi, slots_t] = hb_c[0, :n_s]
+                c_ll_fwd[bi, slots_t] = sc_c[0, 0, :n_s]
+                c_ll_ion[bi, slots_t] = sc_c[1, 0, :n_s]
+                c_s_duel[bi, slots_t] = sc_c[2, 0, :n_s]
+                c_score_0[bi, slots_t] = sc_c[3, 0, :n_s]
+                c_r_cross_0[bi, slots_t] = sc_c[4, 0, :n_s]
+                c_expl[bi, slots_t] = sc_c[5, 0, :n_s]
+                c_unm[bi, slots_t] = sc_c[6, 0, :n_s]
+                s_idx = 7
+                if has_rec and c_r_rec is not None:
+                    c_r_rec[bi, slots_t] = sc_c[s_idx, 0, :n_s]
+                    s_idx += 1
+                if has_gf and c_r_gf is not None:
+                    c_r_gf[bi, slots_t] = sc_c[s_idx, 0, :n_s]
+                    s_idx += 1
+                if has_bilat and c_s_bilat is not None:
+                    c_s_bilat[bi, slots_t] = sc_c[s_idx, 0, :n_s]
+                c_cvalid[bi, slots_t] = m_cpu["cand_valid"][0, :n_s]
+                c_cfid[bi, slots_t] = m_cpu["cand_formula_id"][0, :n_s]
+                c_row_glob[bi, slots] = m_cpu["cand_row_global"][0, :n_s]
+                if int(u_item["chunk_idx"]) == 0:
+                    c_qp[bi] = qp_c[0]
+                    c_gate[bi] = gt_c[0]
+                    c_w[bi] = m_cpu["sb_w"][0]
+                    c_pvalid[bi] = m_cpu["sb_peak_valid"][0]
+                    c_peak_sid[bi] = m_cpu["peak_sid"][0]
+                    c_peak_loc[bi] = m_cpu["peak_orig_local"][0]
+                    c_truth[bi] = int(bags[bi]["truth_idx"])
+                    c_has_t[bi] = bool(bags[bi]["bag_has_truth"])
 
         model.eval()
         with torch.inference_mode(), ThreadPoolExecutor(max_workers=4) as ex:
-            futs: deque = deque(ex.submit(_pack_slice, sl) for sl in slices[:6])
+            futs: deque = deque(ex.submit(_pack_unit, u) for u in units[:6])
             next_sub = 6
             idx_s = 0
             pending = None
             while futs:
                 fut = futs.popleft()
-                i0, i1, (raw_cpu, shape, meta_cpu) = fut.result()
-                if next_sub < len(slices):
-                    futs.append(ex.submit(_pack_slice, slices[next_sub]))
+                u_cur, (raw_cpu, shape, meta_cpu) = fut.result()
+                if next_sub < len(units):
+                    futs.append(ex.submit(_pack_unit, units[next_sub]))
                     next_sub += 1
                 raw = _move_to_dev(raw_cpu, device)
                 meta = _move_to_dev(meta_cpu, device)
@@ -1850,12 +2080,17 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 hb_cpu = out.h_base.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().to("cpu", non_blocking=use_cuda)
                 qp_cpu = out.qp.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().to("cpu", non_blocking=use_cuda)
                 gt_cpu = out.bag_spec_gate.float().nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).to("cpu", non_blocking=use_cuda)
+                done_ev = None
+                if use_cuda:
+                    done_ev = torch.cuda.Event()
+                    done_ev.record()
                 del out, raw, meta
                 _commit_cached(pending)
-                pending = (i0, i1, scalars_cpu, hb_cpu, qp_cpu, gt_cpu, meta_cpu, has_rec, has_gf, has_bilat)
+                pending = (u_cur, scalars_cpu, hb_cpu, qp_cpu, gt_cpu, meta_cpu, has_rec, has_gf, has_bilat, done_ev)
                 idx_s += 1
-                if (idx_s % 200 == 0) or (i1 == N_bags):
-                    print(f"[stage2b cache] {i1:,}/{N_bags:,} bags cached in {time.monotonic()-t0:.1f}s", flush=True)
+                done_b = int(u_cur["i1"]) if u_cur["kind"] == "range" else (int(u_cur["bag_idx"]) + 1)
+                if (idx_s % 200 == 0) or (idx_s == len(units)):
+                    print(f"[stage2b cache] {done_b:,}/{N_bags:,} bags cached in {time.monotonic()-t0:.1f}s", flush=True)
             _commit_cached(pending)
         if cache_file is not None:
             cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1951,6 +2186,9 @@ def run_stage2b(args: argparse.Namespace) -> None:
 
     use_cuda_2b = device.type == "cuda"
     gate_exact_2b = bool(getattr(args, "c1_gate_exact_eligible", False))
+    cfg.c1_gate_exact_eligible = gate_exact_2b
+    model.cfg.c1_gate_exact_eligible = gate_exact_2b
+    ema.cfg.c1_gate_exact_eligible = gate_exact_2b
     step_indices: list[np.ndarray] = []
     order = rng.permutation(N_bags)
     ptr = 0
@@ -1977,8 +2215,8 @@ def run_stage2b(args: argparse.Namespace) -> None:
         )
         if c1_store is not None:
             lib_cpu = attach_c1_features(lib_cpu, c1_store.assemble(c_bag_ids[idx_np], c_row_glob[idx_np]))
-            if gate_exact_2b:
-                lib_cpu = _apply_c1_gate_exact_eligible(lib_cpu)
+        if gate_exact_2b:
+            lib_cpu = _apply_c1_gate_exact_eligible(lib_cpu)
         if use_cuda_2b:
             lib_cpu = lib_cpu._replace(
                 **{
@@ -2285,7 +2523,15 @@ def run_stage2b(args: argparse.Namespace) -> None:
                     flush=True,
                 )
 
-    save_atomic({"config": asdict(cfg), "step": total_steps, "model": ema.state_dict()}, out_dir / "ema_stage2b.pt")
+    save_atomic(
+        {
+            "config": asdict(cfg),
+            "step": total_steps,
+            "model": ema.state_dict(),
+            "c1_gate_exact_eligible": bool(gate_exact_2b),
+        },
+        out_dir / "ema_stage2b.pt",
+    )
     print(f"[stage2b] saved {out_dir / 'ema_stage2b.pt'} (total {time.monotonic()-t0:.1f}s)", flush=True)
 
 

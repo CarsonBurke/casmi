@@ -1,7 +1,9 @@
-"""Exact 5-Fold W1 OOF + Zero-Shot H1 / NP500 / SwapGuard Evaluation of `SpecUni v30 NoRAG` inside `v13-v8contract`.
+"""Exact 5-Fold W1 OOF + Zero-Shot H1 / NP500 / Champion SwapGuard DB-Reader Diagnostic inside `v13-v8contract`.
 
-Matches `scripts/v13_gate/select_v13_v8contract_champion.py` (`full5_22_18_12_8_40_v8arm2`, `BMG = 0.77262`,
-`W1 = 0.74076`, `H1 = 0.55767`, `NP500 = 0.83368`, `SwapGuard = 0.67161 / 0.09691 / 0.12816 PASS`) BIT-FOR-BIT:
+NOTE on scope (Union64 DB-Reader Diagnostic): `_mask_scores_to_union64` masks written hypothesis rows
+(`score_written_hyp_phys=False` in `v13-v8contract`), so this evaluates `SpecUni v30 NoRAG` strictly as a
+listed-DB physics reader inside `full5_22_18_12_8_40_v8arm2` (`BMG = 0.77262`, `W1 = 0.74076`, `H1 = 0.55767`,
+`NP500 = 0.83368`, exact champion `evaluate_swapguard = 0.67161 / 0.09691 / 0.12816 PASS`).
   1. `v13_zerosu_base` (`full5_22_18_12_8_40_v8arm2`: `e2e_score, e2e_v2_score, tc_rag, tc_v3_norag, fwd_v13_family`)
   2. `v13_plus_v29_w15` (`+ SpecUni v29 NoRAG` at `0.15`)
   3. `v13_plus_v30_w10` (`+ SpecUni v30 NoRAG` at `0.10`)
@@ -49,6 +51,7 @@ from casmi.v8_unify.replay import (  # noqa: E402
     SLOT_WEIGHTS_REL,
     EnginePlugin,
     eval_issued_rr,
+    evaluate_swapguard,
     issue_top25_from_scores,
     load_h1_panel,
     load_np500_panel,
@@ -79,7 +82,6 @@ from scripts.v12_grand.fit_select_v12_grand_final import (  # noqa: E402
 from scripts.v13_gate.fit_eval_v13_v8contract_cleanlib import (  # noqa: E402
     FWD6B_DIR,
     _attach_fwd_lce_col,
-    _eval_swapguard_phys,
     _mask_scores_to_union64,
 )
 from scripts.v13_gate.fit_eval_v13_v8contract_r2 import (  # noqa: E402
@@ -210,7 +212,7 @@ def main(argv: list[str] | None = None) -> None:
         # SwapGuard tables (exact match to select_v13_v8contract_champion.py)
         e2e_sg_r = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_e2e_v2_ortho_scores.parquet"
         e2e_sg_p = DATA / "tmp/e2e_v2_10x_zeroce_20261203/eval_fused/fused/swapguard/sg_table_perm_e2e_v2_ortho_scores.parquet"
-        sg_r, sg_p, _ = load_swapguard_tables(
+        sg_r, sg_p, sg_q = load_swapguard_tables(
             DATA,
             extra_right_plugins=[
                 EnginePlugin("fwd40_tta", (DATA / "tmp/v8_release_20261129/export/forward_tta/v40/np500-table.parquet",), {"fwd40_tta_ll": "fwd40_tta_ll", "fwd40_stock_ll": "fwd40_stock_ll", "fwd40_unm_sum": "fwd40_unm_sum"}, replace_existing=True),
@@ -336,7 +338,13 @@ def main(argv: list[str] | None = None) -> None:
             bmg = compute_bmg_scalar(
                 w1_rr=rr_w1, w1_owners=w1_p.owners, h1_rr=rr_h1, np500_rr=rr_np, protocol_meta=proto, cfg=bcfg
             )["bmg"]
-            sg = _eval_swapguard_phys(bundle.pure_physics, sg_r, sg_p)
+            sg_raw = evaluate_swapguard(sg_r, sg_p, sg_q, bundle.pure_physics.score(sg_r), bundle.pure_physics.score(sg_p))
+            sg = {
+                "right_mrr": round(float(sg_raw["right_mrr"]), 5),
+                "perm_mrr": round(float(sg_raw["perm_mrr"]), 5),
+                "median_rho": round(float(sg_raw["median_rho"]), 5),
+                "gate_pass": bool(sg_raw["passed"]),
+            }
             rr_cache[aname] = (rr_w1, rr_h1, rr_np)
             out_arms[aname] = {
                 "bmg": round(float(bmg), 5),
@@ -384,6 +392,9 @@ def main(argv: list[str] | None = None) -> None:
         }
 
         rep = {
+            "scope": "v13_v8contract_union64_db_reader_diagnostic",
+            "written_rows_masked": True,
+            "swapguard_evaluator": "casmi.v8_unify.replay.evaluate_swapguard",
             "arms": out_arms,
             "paired": paired,
             "wall_s": round(time.monotonic() - t0, 1),

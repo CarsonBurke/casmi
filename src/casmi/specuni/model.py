@@ -170,6 +170,7 @@ class SpecUniOut(NamedTuple):
     mass_cal_bag: torch.Tensor | None = None  # (B_q, C, 3) float32 (delta_s_hat/10, ppm_mad/10, cal_gain/10)
     s_bilat: torch.Tensor | None = None  # (B_q, C) float32 calibrated bilateral unexplained-peak penalty
     r_regio: torch.Tensor | None = None  # (B_q, C) float32 exact within-formula zero-mean FormulaDonorDiffRefiner residual
+    score_fwd_detached: torch.Tensor | None = None  # (B_q, C) float32 unified score with ll_fwd detached BEFORE beta_fwd
 
 
 N_BILAT_UNMATCHED_FEATURES = 4
@@ -4837,6 +4838,7 @@ class SpecUni(nn.Module):
                 r_cross = r_cross + r_gf.float()
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
             score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
+            score_fwd_detached = self.combine_scores(ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
             max_lib_sim = self._max_valid_lib_sim(library, cand_valid)
             z_absent, p_absent = self.run_head4_absent(
                 qp, peak_valid, score, cand_valid, explained_bag, unmatched_bag, bag_spec_gate, max_lib_sim=max_lib_sim
@@ -4859,6 +4861,7 @@ class SpecUni(nn.Module):
             h_base=h_base,
             s_bilat=s_bilat,
             r_regio=r_regio,
+            score_fwd_detached=score_fwd_detached,
         )
 
     def run_head4_absent(
@@ -5300,6 +5303,7 @@ class SpecUni(nn.Module):
                 )
                 r_cross = torch.where(cand_valid, r_cross.float() + r_regio, torch.zeros_like(r_cross, dtype=torch.float32))
         score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
+        score_fwd_detached = self.combine_scores(ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
 
         # 6. Head 4: Calibrated p_absent
         max_lib_sim = self._max_valid_lib_sim(library, cand_valid)
@@ -5335,4 +5339,5 @@ class SpecUni(nn.Module):
             ce_has_true=fwd_ev.get("ce_has_true"),
             mass_cal_bag=mass_cal_bag,
             s_bilat=s_bilat,
+            score_fwd_detached=score_fwd_detached,
         )
