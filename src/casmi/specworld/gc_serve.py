@@ -113,21 +113,65 @@ class ResolvedGCServePolicy:
         }
 
 
+_ALLOWED_CKPT_VERSIONS: dict[str, str] = {
+    "v1": "v2",
+    "v2": "v2",
+    "v3": "v3",
+    "v4": "v4",
+}
+
+
 def detect_gc_checkpoint_version(ck: Mapping[str, Any]) -> str:
-    """Detect GraphCompletion checkpoint generation (`'v4'`, `'v3'`, or `'v2'`) from checkpoint metadata."""
+    """Detect GraphCompletion checkpoint generation (`'v4'`, `'v3'`, or `'v2'`) strictly from explicit
+    `version` / `curriculum` / serving-flag metadata (NEVER from validation metrics!).
+
+    Fails closed (`ValueError`) on unsupported version strings or conflicting metadata fields.
+    """
     cfg_d = ck.get("config") or ck.get("cfg") or {}
     if not isinstance(cfg_d, Mapping):
         cfg_d = {}
-    ver_raw = str(ck.get("version") or cfg_d.get("version") or "").strip().lower()
-    curr_raw = str(ck.get("curriculum") or cfg_d.get("curriculum") or "").strip().lower()
-    enable_rw = bool(ck.get("enable_core_rewrite", cfg_d.get("enable_core_rewrite", False)))
-    cfg_drop = float(ck.get("cfg_drop_prob", cfg_d.get("cfg_drop_prob", 0.0)) or 0.0)
-    val_d = ck.get("val") if isinstance(ck.get("val"), Mapping) else {}
-    has_v4_val = ("val_mean_v4" in val_d) or ("wrong_core_loss" in val_d)
-    if ver_raw == "v4" or curr_raw == "v4" or enable_rw or cfg_drop > 0.0 or has_v4_val:
+
+    declared: list[tuple[str, str]] = []
+    for src_name, raw_val in (
+        ("ckpt.version", ck.get("version")),
+        ("config.version", cfg_d.get("version")),
+        ("ckpt.curriculum", ck.get("curriculum")),
+        ("config.curriculum", cfg_d.get("curriculum")),
+    ):
+        if raw_val is None:
+            continue
+        tok = str(raw_val).strip().lower()
+        if not tok:
+            continue
+        if tok not in _ALLOWED_CKPT_VERSIONS:
+            raise ValueError(f"Unsupported GraphCompletion checkpoint metadata {src_name}={raw_val!r}")
+        declared.append((src_name, _ALLOWED_CKPT_VERSIONS[tok]))
+
+    unique_vers = {v for _, v in declared}
+    if len(unique_vers) > 1:
+        detail = ", ".join(f"{k}={v}" for k, v in declared)
+        raise ValueError(f"Conflicting GraphCompletion checkpoint version/curriculum metadata: {detail}")
+
+    enable_rw_raw = ck.get("enable_core_rewrite", cfg_d.get("enable_core_rewrite"))
+    cfg_drop_raw = ck.get("cfg_drop_prob", cfg_d.get("cfg_drop_prob"))
+    cfg_drop_pos = cfg_drop_raw is not None and float(cfg_drop_raw) > 0.0
+
+    if unique_vers:
+        ver = next(iter(unique_vers))
+        if ver == "v4" and enable_rw_raw is False:
+            raise ValueError(
+                "Conflicting GraphCompletion checkpoint metadata: explicit v4 version/curriculum with enable_core_rewrite=False"
+            )
+        if ver != "v4" and (enable_rw_raw is True or cfg_drop_pos):
+            raise ValueError(
+                f"Conflicting GraphCompletion checkpoint metadata: explicit {ver} version/curriculum with "
+                f"enable_core_rewrite={enable_rw_raw!r}, cfg_drop_prob={cfg_drop_raw!r}"
+            )
+        return ver
+
+    # Legacy checkpoints without explicit version/curriculum fields
+    if enable_rw_raw is True or cfg_drop_pos:
         return "v4"
-    if ver_raw == "v3" or curr_raw == "v3":
-        return "v3"
     return "v2"
 
 
@@ -729,6 +773,37 @@ def _prune_cross_formula_donor(
     return out
 
 
+@dataclass(frozen=True)
+class GCPlannedJob:
+    """Single canonical donor/empty decode job emitted by the shared production planner."""
+
+    fi: int
+    quota: int
+    formula: str
+    donor_subgraph: tuple[np.ndarray, np.ndarray, np.ndarray] | None
+    n_draws: int
+    provenance: str
+    source_smiles: str
+    source_channel: str
+
+
+def plan_gc_formula_quotas(
+    f_menu: list[tuple[str, float]],
+    *,
+    k_cap: int = 32,
+) -> tuple[list[tuple[str, float]], list[int]]:
+    """Shared top-2 formula quota planner used identically by live `gc_serve` and `eval_graph_completion_v4`."""
+    if not f_menu or int(k_cap) <= 0:
+        return [], []
+    cap = int(k_cap)
+    if len(f_menu) >= 2:
+        p2 = float(f_menu[1][1])
+        q1 = int(round(cap * (0.65 if p2 >= 0.05 else 0.78)))
+        q1 = max(1, min(cap - 1, q1)) if cap >= 2 else 1
+        return list(f_menu[:2]), [q1, max(1, cap - q1)]
+    return list(f_menu[:1]), [cap]
+
+
 def build_partial_donors_v3_live(
     seed_smiles: list[str],
     target_formula: str,
@@ -739,10 +814,12 @@ def build_partial_donors_v3_live(
     base_draws: int = 8,
     exclude_keys: set[str] | frozenset[str] | None = None,
     key_map: Mapping[str, str] | None = None,
-) -> list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]]:
+    return_provenance: bool = False,
+) -> list[Any]:
     """Cosine-gated (`sim >= cos_gate`) proportional multi-donor builder with breadth-first round-robin allocation.
 
-    Returns list of `(donor_subgraph, n_draws)` tuples:
+    Returns list of `(donor_subgraph, n_draws)` tuples (or `(sub, n_draws, provenance, source_smiles, source_channel)`
+    when `return_provenance=True`):
       - Weak cross-formula analogs (`sim < cos_gate`) NEVER displace same-formula seed cores.
       - Strong homologous cross-formula analogs (`sim >= cos_gate`) get proportional `cross_frac` (`0.40–0.60`,
         floor `2` when `max_donors >= 3`), breadth-first round-robin across top-6 donors, and dynamic `n_draws`!
@@ -755,10 +832,17 @@ def build_partial_donors_v3_live(
             cross_formula_donors = filter_gc_excluded_cross_donors(
                 list(cross_formula_donors), exclude_keys, key_map=key_map, _local_cache=ex_cache
             )
-    donors: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]] = []
+    donors: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int, str, str, str]] = []
     seen_sig: set[bytes] = set()
 
-    def _try_add(sub: tuple[np.ndarray, np.ndarray, np.ndarray] | None, n_dr: int, cap: int) -> bool:
+    def _try_add(
+        sub: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
+        n_dr: int,
+        cap: int,
+        prov: str,
+        src_smi: str,
+        src_chan: str,
+    ) -> bool:
         if sub is None or len(donors) >= cap:
             return False
         de, db, dq = sub
@@ -767,7 +851,7 @@ def build_partial_donors_v3_live(
             return False
         if BondFrontierState.can_seed(target_formula, de, db, dq):
             seen_sig.add(sig)
-            donors.append((sub, int(n_dr)))
+            donors.append((sub, int(n_dr), prov, src_smi, src_chan))
             return True
         return False
 
@@ -823,7 +907,10 @@ def build_partial_donors_v3_live(
                     if not drop_set or len(drop_set) >= n - 2:
                         continue
                     keep = [i for i in range(n) if i not in drop_set]
-                    if _try_add(_extract_connected_subgraph(elems, kek, charges, keep), base_draws, same_cap):
+                    if _try_add(
+                        _extract_connected_subgraph(elems, kek, charges, keep),
+                        base_draws, same_cap, "donor_partial_same", smi, "same_seed",
+                    ):
                         break
 
         cut_cands: list[tuple[float, list[int]]] = []
@@ -853,7 +940,10 @@ def build_partial_donors_v3_live(
                     cut_cands.append((float(len(part)) / n, part))
         cut_cands.sort(key=lambda x: -x[0])
         for _, part in cut_cands[:2]:
-            _try_add(_extract_connected_subgraph(elems, kek, charges, part), base_draws, same_cap)
+            _try_add(
+                _extract_connected_subgraph(elems, kek, charges, part),
+                base_draws, same_cap, "donor_partial_same", smi, "same_seed",
+            )
 
         deg = (kek > 0).sum(axis=1)
         leaves = [i for i in range(n) if deg[i] == 1 and in_ring[i] == 0]
@@ -863,17 +953,23 @@ def build_partial_donors_v3_live(
                 if len(leaves) >= drop_k:
                     drop_set = set(leaves[:drop_k])
                     keep = [i for i in range(n) if i not in drop_set]
-                    _try_add(_extract_connected_subgraph(elems, kek, charges, keep), base_draws, same_cap)
+                    _try_add(
+                        _extract_connected_subgraph(elems, kek, charges, keep),
+                        base_draws, same_cap, "donor_partial_same", smi, "same_seed",
+                    )
 
         scaf = MurckoScaffold.GetScaffoldForMol(mol)
         if scaf is not None and 3 <= scaf.GetNumAtoms() < n:
             m_idx = mol.GetSubstructMatch(scaf)
             if m_idx:
-                _try_add(_extract_connected_subgraph(elems, kek, charges, list(m_idx)), base_draws, same_cap)
+                _try_add(
+                    _extract_connected_subgraph(elems, kek, charges, list(m_idx)),
+                    base_draws, same_cap, "donor_partial_same", smi, "same_seed",
+                )
 
     # Breadth-first round-robin multi-donor allocation over cosine-gated cross-formula analogs!
-    cross_pools: list[tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], int]] = []
-    for rank_i, (smi, sim_v, _src) in enumerate(gated_cross[:6]):
+    cross_pools: list[tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], int, str, str]] = []
+    for rank_i, (smi, sim_v, src_tag) in enumerate(gated_cross[:6]):
         arr = _mol_kekule_arrays(smi)
         if arr is None:
             continue
@@ -883,18 +979,20 @@ def build_partial_donors_v3_live(
         n_dr = base_draws + 4 if (sim_v >= 0.78 and rank_i < 2) else (base_draws + 2 if sim_v >= 0.74 else base_draws)
         subs = _prune_cross_formula_donor(mol, elems, kek, charges, in_ring, target_formula, max_subs=3)
         if subs:
-            cross_pools.append((subs, n_dr))
+            cross_pools.append((subs, n_dr, smi, f"cross_{src_tag}"))
 
     for sub_level in range(3):
         if len(donors) >= max_donors:
             break
-        for subs, n_dr in cross_pools:
+        for subs, n_dr, src_smi, src_chan in cross_pools:
             if len(donors) >= max_donors:
                 break
             if sub_level < len(subs):
-                _try_add(subs[sub_level], n_dr, max_donors)
+                _try_add(subs[sub_level], n_dr, max_donors, "donor_partial_cross", src_smi, src_chan)
 
-    return donors
+    if return_provenance:
+        return donors
+    return [(sub, n_dr) for sub, n_dr, _prov, _smi, _chan in donors]
 
 
 def build_partial_donors_v4_live(
@@ -908,7 +1006,8 @@ def build_partial_donors_v4_live(
     base_draws: int = 8,
     exclude_keys: set[str] | frozenset[str] | None = None,
     key_map: Mapping[str, str] | None = None,
-) -> list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]]:
+    return_provenance: bool = False,
+) -> list[Any]:
     """`GC v4` live donor builder: preserves `v3`'s homologous multi-donor cores PLUS:
       1. Adds up to 2 full same-formula regioisomer seeds (`m == n`, `e_rem == 0`) for Round-0 core rewrite.
       2. Relaxes `cos_gate` to `fallback_cos_gate` when `< 2` cross-formula donors pass `cos_gate`.
@@ -932,7 +1031,7 @@ def build_partial_donors_v4_live(
         if n_hi < 2:
             eff_gate = min(float(cos_gate), float(fallback_cos_gate))
 
-    full_seeds: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int]] = []
+    full_seeds: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int, str, str, str]] = []
     seen_full_sig: set[bytes] = set()
     full_cap = 2 if max_donors >= 6 else (1 if max_donors >= 4 else 0)
     for smi in seed_smiles[:3]:
@@ -949,7 +1048,7 @@ def build_partial_donors_v4_live(
             continue
         if BondFrontierState.can_seed(target_formula, elems, kek, charges):
             seen_full_sig.add(sig)
-            full_seeds.append(((elems, kek, charges), int(base_draws)))
+            full_seeds.append(((elems, kek, charges), int(base_draws), "donor_full_regio", smi, "same_seed_full"))
 
     v3_donors = build_partial_donors_v3_live(
         seed_smiles,
@@ -958,15 +1057,101 @@ def build_partial_donors_v4_live(
         cos_gate=eff_gate,
         max_donors=max(1, max_donors - len(full_seeds)),
         base_draws=base_draws,
+        return_provenance=True,
     )
     out = list(v3_donors)
-    existing_sigs = {s[0].tobytes() + s[1].tobytes() + s[2].tobytes() for s, _ in out}
-    for sub, ndr in full_seeds:
+    existing_sigs = {s[0].tobytes() + s[1].tobytes() + s[2].tobytes() for s, _, _, _, _ in out}
+    for sub, ndr, prov, src_smi, src_chan in full_seeds:
         sig = sub[0].tobytes() + sub[1].tobytes() + sub[2].tobytes()
         if sig not in existing_sigs and len(out) < max_donors:
             existing_sigs.add(sig)
-            out.append((sub, ndr))
-    return out
+            out.append((sub, ndr, prov, src_smi, src_chan))
+    if return_provenance:
+        return out
+    return [(sub, ndr) for sub, ndr, _prov, _smi, _chan in out]
+
+
+def plan_gc_query_jobs(
+    *,
+    f_menu: list[tuple[str, float]],
+    seed_smiles: list[str],
+    cross_donors: list[Any] | None = None,
+    donor_policy: str = "v4",
+    k_cap: int = 32,
+    cfg: GraphCompletionServeConfig | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    key_map: Mapping[str, str] | None = None,
+    _local_cache: dict[str, tuple[str, str]] | None = None,
+) -> tuple[list[tuple[str, float]], list[int], list[GCPlannedJob]]:
+    """Single shared production donor builder & draw-budget planner used identically by live
+    `gc_serve.py`, `eval_graph_completion_v4.py`, and the FP16 timing probe."""
+    use_cfg = cfg if cfg is not None else GraphCompletionServeConfig()
+    f_menu_use, quotas = plan_gc_formula_quotas(f_menu, k_cap=k_cap)
+    if not f_menu_use:
+        return [], [], []
+
+    ex_cache = _local_cache if _local_cache is not None else {}
+    seeds_q = filter_gc_excluded_smiles(seed_smiles, exclude_keys, key_map=key_map, _local_cache=ex_cache)
+    cross_q = filter_gc_excluded_cross_donors(
+        list(cross_donors) if cross_donors else [], exclude_keys, key_map=key_map, _local_cache=ex_cache
+    )
+
+    planned: list[GCPlannedJob] = []
+    for fi, ((form, _fp), quota) in enumerate(zip(f_menu_use, quotas, strict=True)):
+        scale = quota / max(1.0, float(k_cap))
+        n_d_max = max(3, int(round(use_cfg.max_donors * scale))) if len(f_menu_use) > 1 else use_cfg.max_donors
+        n_emp_q = max(8, int(round(use_cfg.draws_empty * scale)))
+
+        if donor_policy == "v4":
+            donors_meta = build_partial_donors_v4_live(
+                seeds_q,
+                form,
+                cross_formula_donors=cross_q,
+                cos_gate=use_cfg.cos_gate,
+                fallback_cos_gate=use_cfg.fallback_cos_gate,
+                max_donors=n_d_max,
+                base_draws=use_cfg.draws_per_donor,
+                return_provenance=True,
+            )
+        elif donor_policy == "v3":
+            donors_meta = build_partial_donors_v3_live(
+                seeds_q,
+                form,
+                cross_formula_donors=cross_q,
+                cos_gate=use_cfg.cos_gate,
+                max_donors=n_d_max,
+                base_draws=use_cfg.draws_per_donor,
+                return_provenance=True,
+            )
+        else:
+            raise ValueError(f"Unsupported donor_policy: {donor_policy!r}")
+
+        for d_sub, n_dr, prov, src_smi, src_chan in donors_meta:
+            planned.append(
+                GCPlannedJob(
+                    fi=fi,
+                    quota=int(quota),
+                    formula=str(form),
+                    donor_subgraph=d_sub,
+                    n_draws=int(n_dr),
+                    provenance=str(prov),
+                    source_smiles=str(src_smi),
+                    source_channel=str(src_chan),
+                )
+            )
+        planned.append(
+            GCPlannedJob(
+                fi=fi,
+                quota=int(quota),
+                formula=str(form),
+                donor_subgraph=None,
+                n_draws=int(n_emp_q),
+                provenance="empty_start",
+                source_smiles="",
+                source_channel="empty",
+            )
+        )
+    return f_menu_use, quotas, planned
 
 
 def build_partial_donors_live(
@@ -1313,33 +1498,30 @@ def sample_graph_completion_gpu_only(
         pmask_1 = torch.from_numpy(sp["peak_mask"][None]).to(device)
 
         k_cap = cfg.k_empty_db if qid in empty_set else cfg.k_per_query
-        if len(f_menu) >= 2:
-            p2 = float(f_menu[1][1])
-            q1 = int(round(k_cap * (0.65 if p2 >= 0.05 else 0.78)))
-            quotas = [max(1, q1), max(1, k_cap - q1)]
-            f_menu_use = f_menu[:2]
-        else:
-            quotas = [k_cap]
-            f_menu_use = f_menu[:1]
-
         q_excl_set = set(global_donor_excl)
         if donor_exclude_keys_by_qid and qid in donor_exclude_keys_by_qid:
             q_excl_set.update(str(k)[:14] for k in donor_exclude_keys_by_qid[qid] if k)
 
+        f_menu_use, quotas, planned_jobs = plan_gc_query_jobs(
+            f_menu=f_menu,
+            seed_smiles=seed_smiles_by_qid.get(qid, []),
+            cross_donors=cross_donors_by_qid.get(qid, []) if cross_donors_by_qid else [],
+            donor_policy=policy.donor_policy,
+            k_cap=k_cap,
+            cfg=cfg,
+            exclude_keys=q_excl_set,
+            key_map=key_map,
+            _local_cache=excl_smi_cache,
+        )
+        jobs_by_fi: dict[int, list[GCPlannedJob]] = defaultdict(list)
+        for pj in planned_jobs:
+            jobs_by_fi[pj.fi].append(pj)
+
         refs_q: list[tuple[int, int, str, bytes, float]] = []
-        seeds_q = filter_gc_excluded_smiles(
-            seed_smiles_by_qid.get(qid, []),
-            q_excl_set,
-            key_map=key_map,
-            _local_cache=excl_smi_cache,
-        )
-        cross_q = filter_gc_excluded_cross_donors(
-            cross_donors_by_qid.get(qid, []) if cross_donors_by_qid else [],
-            q_excl_set,
-            key_map=key_map,
-            _local_cache=excl_smi_cache,
-        )
         for fi, ((form, _fp), quota) in enumerate(zip(f_menu_use, quotas, strict=True)):
+            fi_jobs = jobs_by_fi.get(fi, [])
+            if not fi_jobs:
+                continue
             fvec, pmass = _formula_vec_and_mass(form)
             if pmass <= 0.0:
                 continue
@@ -1364,35 +1546,13 @@ def sample_graph_completion_gpu_only(
                 n_nan += int((~np.isfinite(fp_np)).sum())
                 fp_np = np.nan_to_num(fp_np, nan=0.0, posinf=1.0, neginf=0.0)
             pred_fp_by_q_fi[(qid, fi)] = fp_np
-            scale = quota / max(1.0, float(k_cap))
-            n_d_max = max(3, int(round(cfg.max_donors * scale))) if len(f_menu_use) > 1 else cfg.max_donors
-            n_emp_q = max(8, int(round(cfg.draws_empty * scale)))
 
-            if policy.donor_policy == "v4":
-                donors_with_draws = build_partial_donors_v4_live(
-                    seeds_q,
-                    form,
-                    cross_formula_donors=cross_q,
-                    cos_gate=cfg.cos_gate,
-                    fallback_cos_gate=policy.fallback_cos_gate,
-                    max_donors=n_d_max,
-                    base_draws=cfg.draws_per_donor,
-                )
-            else:
-                donors_with_draws = build_partial_donors_v3_live(
-                    seeds_q,
-                    form,
-                    cross_formula_donors=cross_q,
-                    cos_gate=cfg.cos_gate,
-                    max_donors=n_d_max,
-                    base_draws=cfg.draws_per_donor,
-                )
-            jobs: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray] | None, int]] = list(donors_with_draws)
-            jobs.append((None, n_emp_q))
+            jobs: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray] | None, int]] = [
+                (pj.donor_subgraph, pj.n_draws) for pj in fi_jobs
+            ]
 
             n_heavy = max(1, int(round(float(fvec.sum() - fvec[ELEMENT_INDEX["H"]]))))
             max_draws_cap = compute_gc_max_total_draws(n_heavy, cfg=cfg)
-            q_seed = int((cfg.seed + int(qid) * 1000003 + fi * 13) & 0x7FFFFFFF)
             cfg_passes = _split_jobs_across_cfg_scales(jobs, policy.cfg_scales)
             for pass_i, (cfg_s, sub_donors, sub_draws) in enumerate(cfg_passes):
                 with torch.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda", cache_enabled=False):
@@ -1401,6 +1561,7 @@ def sample_graph_completion_gpu_only(
                         pmz_1, pnl_1, pint_1, padd_1, pce_1, phce_1, ppol_1, pmask_1, pmass_1, fvec_1,
                         donor_subgraphs=sub_donors,
                         query_indices=[0] * len(sub_draws),
+                        query_ids=[int(qid)] * len(sub_draws),
                         draws=max(sub_draws),
                         draws_per_job=sub_draws,
                         rounds=cfg.rounds,
@@ -1410,7 +1571,7 @@ def sample_graph_completion_gpu_only(
                         max_round0_breaks=policy.max_round0_breaks,
                         max_mid_breaks=policy.max_mid_breaks,
                         cfg_scale=cfg_s,
-                        seed=q_seed + pass_i * 10007,
+                        seed=int(cfg.seed) + pass_i * 1000003,
                         precomputed_spec=(h_query, h_peak),
                         precomputed_null_spec=(null_spec if cfg_s > 0.0 else None),
                         max_total_draws=max_draws_cap,

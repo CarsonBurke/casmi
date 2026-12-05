@@ -1,22 +1,22 @@
 """Fully Decoupled GPU-Saturated Eval for `GraphCompletionDecoder v4` (Core-Rewrite + Spectrum CFG)
 head-to-head against `gc_real_distill_v3` on `z_np (204q, 96 heavy)` and `W1 C3/np (97q, 15 heavy)`
-under BOTH `masked` and `v4clean`, with 2x2 Right/Foreign decode checks, full-chain `W1 C3/np` MRR +
-`SwapGuard`, portfolio unions, full admitted-donor forensic 0-truth-copy audit, donor vs empty-start
-provenance attribution, and realistic capped-donor live `autocast('cuda', float16)` timing probe.
+under BOTH `masked` and `v4clean`, using the EXACT SAME shared production donor builder and job planner
+(`casmi.specworld.gc_serve.plan_gc_query_jobs`) as live serving.
 
 ZERO CPU RDKit inside GPU leases:
-  1. `--phase cpu_donors` (`cpujob --threads 4`): builds `v4` donor jobs using GCv3's guarded
-     `resolve_query_formula_menu` (never falling back to oracle truth `blind_formula`), tracks
-     `unresolved_formula_queries`, preserves job provenance (`donor_full_regio`, `donor_partial_same`,
-     `donor_partial_cross`, `empty_start`), audits ALL admitted donor jobs across both channels &
-     panels, and constructs the capped heavy-16 timing probe workload.
-  2. `--phase gpu_decode`: pure GPU batched decode (`allow_core_rewrite=True`, `cfg_scale` or split
-     `cfg_scales`, parallel Numba `prange`), keying predicted fingerprints by `(qid, formula)`, plus
-     live `torch.amp.autocast('cuda', dtype=torch.float16)` timing probe on the capped donor workload.
+  0. `--phase gpu_retrieve_se` (optional ~25s GPU): SpecEmbed-v3 donor retrieval for `masked` and `v4clean`
+     (zero Atom-pLDDT donor scoring, matching live `gc_serve.py`!).
+  1. `--phase cpu_donors` (`cpujob --threads 4`): resolves formulas via GCv3's guarded
+     `resolve_query_formula_menu`, plans jobs strictly via `gc_serve.plan_gc_query_jobs`, emits versioned
+     fail-closed `prep_receipt` (`casmi_gcv4_prep_receipt_v2`) + full `donor_copy_audit` across ALL admitted
+     donor jobs, and builds the identical-planner capped heavy-16 timing probe workload.
+  2. `--phase gpu_decode`: validates EVERY arm's versioned prep receipt & audit fail-closed, runs batch-order-
+     and cap-independent GPU decode (`query_ids`, per-draw identity RNG, `(qid, formula)` FP keying), plus the
+     live `torch.amp.autocast('cuda', dtype=torch.float16)` timing probe on the production donor planner.
   3. `--phase cpu_render` (`cpujob --threads 4`): parallel RDKit render, `(qid, formula)` FP scoring,
      provenance-preserving dedupe before capping, and probe CPU rendering + `summarize_fp16_graph_draws`.
-  4. `--phase gpu_rerank`: `SpecUni v29 + Atom-pLDDT` reranking, portfolio unions, `W1` MRR + `SwapGuard`,
-     4-bucket comparison vs `gc_v3`, hit provenance attribution, and full forensic audit.
+  4. `--phase gpu_rerank`: validates mandatory donor audits (fail-closed, zero default-to-0), `SpecUni v29`
+     reranking, portfolio unions, `W1` MRR + `SwapGuard`, hit provenance attribution, and forensic audit.
 
 ZERO NIST, ZERO third-party weights, ZERO `pc_sids`, ZERO sealed `H2` access.
 """
@@ -25,12 +25,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import multiprocessing as mp
 import pickle
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Mapping
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -67,7 +69,10 @@ from casmi.specworld.discrete_generator import (  # noqa: E402
 )
 from casmi.specworld.gc_serve import (  # noqa: E402
     GraphCompletionServeConfig,
+    _split_jobs_across_cfg_scales,
+    build_partial_donors_v4_live,
     compute_gc_max_total_draws,
+    plan_gc_query_jobs,
 )
 from casmi.specworld.graph_completion_data import (  # noqa: E402
     _build_store_adduct_lut,
@@ -85,7 +90,6 @@ from scripts.specworld.eval_graph_completion import (  # noqa: E402
     _formula_vec_and_mass,
     _load_fh_top2_map,
     _load_query_scans,
-    _mol_kekule_arrays,
     _resolve_mkeys_and_fps,
     _soft_fp_tanimoto,
     compute_portfolio_union,
@@ -95,18 +99,198 @@ from scripts.specworld.eval_graph_completion_v3 import (  # noqa: E402
     _record_donor_forbid,
     _render_payload_chunk,
     _smiles_embargo_keys,
-    build_partial_donors_v3,
-    filter_embargoed_cross_donors,
-    filter_embargoed_smiles,
     resolve_query_formula_menu,
+    retrieve_unified_specembed_v3_donors,
     summarize_fp16_graph_draws,
 )
 
 RDLogger.DisableLog("rdApp.*")
 
+PREP_RECEIPT_FORMAT: str = "casmi_gcv4_prep_receipt_v2"
+FORMULA_GUARD_TAG: str = "resolve_query_formula_menu_blind_v3"
+UNIFIED_DONOR_POLICY_TAG: str = "gc_serve_v4_unified"
+REQUIRED_AUDIT_INT_FIELDS: tuple[str, ...] = (
+    "n_queries_audited",
+    "n_admitted_donor_jobs",
+    "n_empty_start_jobs",
+    "truth_copy_source_leaks",
+    "truth_copy_full_subgraph_leaks",
+    "embargo_leaks",
+)
+REQUIRED_REGIME_AUDIT_POOLS: tuple[str, ...] = (
+    "z_np_Rret",
+    "z_np_Fret",
+    "w1_c3np_Rret",
+    "w1_c3np_Fret",
+)
 DONOR_PROVENANCE_TAGS: frozenset[str] = frozenset(
     {"donor_full_regio", "donor_partial_same", "donor_partial_cross", "donor_partial"}
 )
+
+
+def compute_ordered_qids_sha256(qids: list[int]) -> str:
+    h = hashlib.sha256()
+    h.update(f"{len(qids)}\n".encode())
+    for q in qids:
+        h.update(f"{int(q)}\n".encode())
+    return h.hexdigest()
+
+
+def compute_formula_provenance_sha256(entries: list[tuple[int, list[str], bool]]) -> str:
+    h = hashlib.sha256()
+    h.update(f"{len(entries)}\n".encode())
+    for qid, forms, unres in entries:
+        h.update(f"{int(qid)}|{'1' if unres else '0'}|{','.join(str(f) for f in forms)}\n".encode())
+    return h.hexdigest()
+
+
+def build_prep_receipt(
+    *,
+    regime: str,
+    panel: str,
+    ret_tag: str,
+    records: list[dict[str, Any]],
+    formula_entries: list[tuple[int, list[str], bool]],
+    unresolved_qids: list[int],
+    donor_policy: str = UNIFIED_DONOR_POLICY_TAG,
+) -> dict[str, Any]:
+    qids = [int(r["qid"]) for r in records]
+    return {
+        "format": PREP_RECEIPT_FORMAT,
+        "formula_guard": FORMULA_GUARD_TAG,
+        "donor_policy": str(donor_policy),
+        "regime": str(regime),
+        "panel": str(panel),
+        "ret_tag": str(ret_tag),
+        "n_queries": len(qids),
+        "ordered_qids_sha256": compute_ordered_qids_sha256(qids),
+        "formula_provenance_sha256": compute_formula_provenance_sha256(formula_entries),
+        "unresolved_formula_queries": len(unresolved_qids),
+        "unresolved_formula_qids": [int(q) for q in unresolved_qids],
+    }
+
+
+def validate_donor_copy_audit(
+    audit: Any,
+    *,
+    expected_n_queries: int | None = None,
+    context: str = "arm",
+) -> dict[str, Any]:
+    """Fail-closed validator for `donor_copy_audit` (NEVER defaults missing audit fields to 0!)."""
+    if not isinstance(audit, Mapping):
+        raise ValueError(f"Missing or invalid donor_copy_audit for {context} (refusing unaudited cache)")
+    for field in REQUIRED_AUDIT_INT_FIELDS:
+        if field not in audit or audit[field] is None or isinstance(audit[field], bool):
+            raise ValueError(f"donor_copy_audit for {context} missing required integer field `{field}`")
+        int(audit[field])
+    if expected_n_queries is not None and int(audit["n_queries_audited"]) != int(expected_n_queries):
+        raise ValueError(
+            f"donor_copy_audit for {context} audited {audit['n_queries_audited']} queries != expected {expected_n_queries}"
+        )
+    return dict(audit)
+
+
+def validate_prebuilt_arm_cache(
+    pre_arm: Any,
+    records: list[dict[str, Any]],
+    *,
+    regime: str,
+    panel: str,
+    ret_tag: str,
+) -> dict[str, Any]:
+    """Fail-closed validator for a prebuilt donor arm cache (rejects legacy/unaudited/mismatched caches)."""
+    ctx = f"{regime}/{panel}_{ret_tag}"
+    if not isinstance(pre_arm, Mapping):
+        raise ValueError(f"Prebuilt arm cache for {ctx} is not a mapping")
+    receipt = pre_arm.get("prep_receipt")
+    if not isinstance(receipt, Mapping):
+        raise ValueError(
+            f"Legacy or unaudited prebuilt cache for {ctx}: missing required `prep_receipt` "
+            "(rebuild with `--phase cpu_donors`)"
+        )
+    if str(receipt.get("format") or "") != PREP_RECEIPT_FORMAT:
+        raise ValueError(
+            f"Unsupported prep_receipt format for {ctx}: got {receipt.get('format')!r}, expected {PREP_RECEIPT_FORMAT!r}"
+        )
+    if str(receipt.get("formula_guard") or "") != FORMULA_GUARD_TAG:
+        raise ValueError(
+            f"Prebuilt cache for {ctx} failed formula_guard check: got {receipt.get('formula_guard')!r}, "
+            f"expected {FORMULA_GUARD_TAG!r}"
+        )
+    for k, exp in (("regime", regime), ("panel", panel), ("ret_tag", ret_tag)):
+        if str(receipt.get(k) or "") != str(exp):
+            raise ValueError(f"Prebuilt cache receipt mismatch for {ctx}: {k}={receipt.get(k)!r} != {exp!r}")
+    exp_qids = [int(r["qid"]) for r in records]
+    if int(receipt.get("n_queries", -1)) != len(exp_qids):
+        raise ValueError(
+            f"Prebuilt cache receipt query count mismatch for {ctx}: {receipt.get('n_queries')} != {len(exp_qids)}"
+        )
+    exp_q_sha = compute_ordered_qids_sha256(exp_qids)
+    if str(receipt.get("ordered_qids_sha256") or "") != exp_q_sha:
+        raise ValueError(f"Prebuilt cache ordered_qids_sha256 mismatch for {ctx}")
+    if not str(receipt.get("formula_provenance_sha256") or ""):
+        raise ValueError(f"Prebuilt cache missing formula_provenance_sha256 for {ctx}")
+
+    if "unresolved_formula_queries" not in pre_arm or "unresolved_formula_qids" not in pre_arm:
+        raise ValueError(f"Prebuilt cache for {ctx} missing required unresolved_formula_queries/qids")
+    u_cnt = int(pre_arm["unresolved_formula_queries"])
+    u_qids = [int(q) for q in pre_arm["unresolved_formula_qids"]]
+    if u_cnt != len(u_qids) or u_cnt != int(receipt.get("unresolved_formula_queries", -1)):
+        raise ValueError(f"Prebuilt cache unresolved_formula_queries inconsistency for {ctx}")
+
+    validate_donor_copy_audit(pre_arm.get("donor_copy_audit"), expected_n_queries=len(exp_qids), context=ctx)
+    return dict(receipt)
+
+
+def validate_timing_probe_cache(probe_pre: Any, *, regime: str) -> dict[str, Any]:
+    """Fail-closed validator for the heavy-16 timing probe prep cache."""
+    if not isinstance(probe_pre, Mapping):
+        raise ValueError(f"Missing timing_probe_heavy16 cache for {regime}")
+    receipt = probe_pre.get("prep_receipt")
+    if not isinstance(receipt, Mapping):
+        raise ValueError(f"Timing probe cache for {regime} missing required prep_receipt")
+    if str(receipt.get("format") or "") != PREP_RECEIPT_FORMAT:
+        raise ValueError(f"Timing probe cache for {regime} has unsupported format {receipt.get('format')!r}")
+    if str(receipt.get("formula_guard") or "") != FORMULA_GUARD_TAG:
+        raise ValueError(f"Timing probe cache for {regime} failed formula_guard check")
+    if str(receipt.get("donor_policy") or "") != UNIFIED_DONOR_POLICY_TAG:
+        raise ValueError(
+            f"Timing probe cache for {regime} uses divergent donor_policy={receipt.get('donor_policy')!r} "
+            f"!= {UNIFIED_DONOR_POLICY_TAG!r}"
+        )
+    probe_qids = [int(q) for q in probe_pre.get("probe_qids", [])]
+    if str(receipt.get("ordered_qids_sha256") or "") != compute_ordered_qids_sha256(probe_qids):
+        raise ValueError(f"Timing probe ordered_qids_sha256 mismatch for {regime}")
+    if not str(receipt.get("formula_provenance_sha256") or ""):
+        raise ValueError(f"Timing probe missing formula_provenance_sha256 for {regime}")
+    return dict(receipt)
+
+
+def validate_regime_donor_audits(audits: Any, *, regime: str) -> dict[str, dict[str, Any]]:
+    """Fail-closed validator for all 4 arm donor audits before summarizing `forensic_audit`."""
+    if not isinstance(audits, Mapping):
+        raise ValueError(f"Missing required `regime_donor_audits` for {regime} (refusing unaudited report)")
+    validated: dict[str, dict[str, Any]] = {}
+    for pool_k in REQUIRED_REGIME_AUDIT_POOLS:
+        if pool_k not in audits:
+            raise ValueError(f"Missing mandatory donor_copy_audit pool `{pool_k}` for {regime}")
+        validated[pool_k] = validate_donor_copy_audit(audits[pool_k], context=f"{regime}/{pool_k}")
+    return validated
+
+
+def build_eval_serve_config(args: argparse.Namespace) -> GraphCompletionServeConfig:
+    """Construct the exact shared `GraphCompletionServeConfig` used identically by live serving and eval."""
+    return GraphCompletionServeConfig(
+        k_empty_db=int(getattr(args, "k_cap", 32)),
+        k_per_query=int(getattr(args, "k_cap", 32)),
+        max_donors=int(args.max_donors),
+        draws_per_donor=int(args.draws_per_donor),
+        draws_empty=int(args.draws_empty),
+        rounds=int(args.rounds),
+        cos_gate=float(args.cos_gate),
+        fallback_cos_gate=float(args.fallback_cos_gate),
+        seed=int(args.seed),
+    )
 
 
 def build_partial_donors_v4(
@@ -124,67 +308,20 @@ def build_partial_donors_v4(
     key_cache: dict[str, tuple[str, str] | None] | None = None,
     return_provenance: bool = False,
 ) -> list[Any]:
-    """`GC v4` donor builder: preserves `v3`'s homologous multi-donor cores PLUS:
-      1. Adds up to 2 full same-formula regioisomer seeds (`m == n`, `e_rem == 0`) so `GC v4`'s
-         Round-0 core-rewrite can directly relocate wrong carbonyls/hydroxyls/ethers/linkers.
-      2. When `< 2` cross-formula donors pass `cos_gate = 0.70`, relaxes gate to `fallback_cos_gate = 0.62`.
-      3. Enforces `donor_forbid` BEFORE any subgraph construction when supplied.
-      4. When `return_provenance=True`, returns `(sub, n_draws, provenance, source_smiles, source_channel)`.
-    """
-    if donor_forbid:
-        seed_smiles, _ = filter_embargoed_smiles(
-            seed_smiles, donor_forbid, key_hints=seed_mks, key_cache=key_cache
-        )
-        cross_formula_donors, _ = filter_embargoed_cross_donors(
-            cross_formula_donors, donor_forbid, key_cache=key_cache
-        )
-
-    eff_gate = cos_gate
-    if cross_formula_donors:
-        n_hi = sum(1 for _, s, _ in cross_formula_donors if float(s) >= cos_gate)
-        if n_hi < 2:
-            eff_gate = min(cos_gate, fallback_cos_gate)
-
-    # Start with full same-formula seeds (up to 2 slots when max_donors >= 6, or 1 when >= 4)
-    full_seeds: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray], int, str, str, str]] = []
-    seen_sig: set[bytes] = set()
-    full_cap = 2 if max_donors >= 6 else (1 if max_donors >= 4 else 0)
-    for smi in seed_smiles[:3]:
-        if len(full_seeds) >= full_cap:
-            break
-        arr = _mol_kekule_arrays(smi)
-        if arr is None:
-            continue
-        _mol, elems, kek, charges, _in_ring = arr
-        if len(elems) < 4:
-            continue
-        sig = elems.tobytes() + kek.tobytes()
-        if sig in seen_sig:
-            continue
-        if BondFrontierState.can_seed(target_formula, elems, kek, charges):
-            seen_sig.add(sig)
-            full_seeds.append(((elems, kek, charges), base_draws, "donor_full_regio", smi, "same_seed_full"))
-
-    v3_donors = build_partial_donors_v3(
+    """Unified `GC v4` donor builder delegating directly to `gc_serve.build_partial_donors_v4_live`
+    so eval and live serving construct identical donor subgraphs (zero Atom-pLDDT divergence)."""
+    del atom_scores, seed_mks, key_cache
+    return build_partial_donors_v4_live(
         seed_smiles,
         target_formula,
-        atom_scores=atom_scores,
         cross_formula_donors=cross_formula_donors,
-        cos_gate=eff_gate,
-        max_donors=max(1, max_donors - len(full_seeds)),
+        cos_gate=cos_gate,
+        fallback_cos_gate=fallback_cos_gate,
+        max_donors=max_donors,
         base_draws=base_draws,
-        return_provenance=True,
+        exclude_keys=donor_forbid,
+        return_provenance=return_provenance,
     )
-    out = list(v3_donors)
-    existing_sigs = {s[0].tobytes() + s[1].tobytes() for s, _, _, _, _ in out}
-    for sub, ndr, prov, src_smi, src_chan in full_seeds:
-        sig = sub[0].tobytes() + sub[1].tobytes()
-        if sig not in existing_sigs and len(out) < max_donors:
-            existing_sigs.add(sig)
-            out.append((sub, ndr, prov, src_smi, src_chan))
-    if return_provenance:
-        return out
-    return [(sub, ndr) for sub, ndr, _prov, _smi, _chan in out]
 
 
 def audit_admitted_donor_jobs(
@@ -194,13 +331,7 @@ def audit_admitted_donor_jobs(
     global_embargo_keys: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Audit ALL admitted donor jobs across EVERY query and EVERY donor channel (same-formula seeds
-    AND cross-formula analogs; partial cores AND full regioisomer subgraphs).
-
-    Checks:
-      1. Source SMILES canonical `metric_key[:14]` AND `ik14[:14]` against each query's `truth_key`/`truth_ik14`,
-      2. Rendered full-graph (`donor_full_regio`) subgraphs against query truth keys, and
-      3. Source SMILES against `global_embargo_keys` (e.g. `v4_h2_forbid` in `v4clean`).
-    """
+    AND cross-formula analogs; partial cores AND full regioisomer subgraphs)."""
     key_cache: dict[str, tuple[str, str] | None] = {}
     forbid_g = {str(k)[:14] for k in (global_embargo_keys or ()) if k}
 
@@ -367,90 +498,126 @@ def summarize_hit_provenance(
 
 
 def _build_v4_jobs_worker(item: dict[str, Any]) -> dict[str, Any]:
+    """Plan jobs for one query strictly through the shared production `gc_serve.plan_gc_query_jobs`."""
     RDLogger.DisableLog("rdApp.*")
     qi = int(item["qi"])
     f_menu: list[tuple[str, float]] = list(item["f_menu"])
-    quotas: list[int] = list(item["quotas"])
     donor_forbid: set[str] | None = item["donor_forbid"]
-    key_cache: dict[str, tuple[str, str] | None] = {}
-    clean_seeds, _ = filter_embargoed_smiles(
-        list(item["seed_smiles"]), donor_forbid, key_hints=item.get("seed_mks"), key_cache=key_cache
-    )
-    c_don, _ = filter_embargoed_cross_donors(item["cross_donors"], donor_forbid, key_cache=key_cache)
-    atom_scores: dict[str, np.ndarray] = item["atom_scores"]
+    serve_cfg: GraphCompletionServeConfig = item["serve_cfg"]
+    k_cap = int(item["k_cap"])
+    key_map = dict(zip(item.get("seed_smiles", []), item.get("seed_mks", []), strict=False)) if item.get("seed_mks") else None
 
-    # 7-tuple: (qi, fi, quota, form, d_sub, n_dr, provenance)
+    f_menu_use, quotas, planned = plan_gc_query_jobs(
+        f_menu=f_menu,
+        seed_smiles=list(item["seed_smiles"]),
+        cross_donors=list(item["cross_donors"]),
+        donor_policy="v4",
+        k_cap=k_cap,
+        cfg=serve_cfg,
+        exclude_keys=donor_forbid,
+        key_map=key_map,
+    )
+
     jobs: list[tuple[int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int, str]] = []
     empty_jobs: list[tuple[int, int, int, str, tuple[np.ndarray, np.ndarray, np.ndarray] | None, int, str]] = []
     admitted_meta: list[dict[str, Any]] = []
 
-    for fi, ((form, _fp), quota) in enumerate(zip(f_menu, quotas, strict=True)):
-        scale = quota / 32.0
-        n_d_max = max(2, int(round(int(item["max_donors"]) * scale))) if len(f_menu) > 1 else int(item["max_donors"])
-        n_emp_q = max(8, int(round(max(16, int(item["draws_empty"]) // 2) * scale)))
-        donors_meta = build_partial_donors_v4(
-            clean_seeds,
-            form,
-            atom_scores=atom_scores,
-            cross_formula_donors=c_don,
-            cos_gate=float(item["cos_gate"]),
-            fallback_cos_gate=float(item["fallback_cos_gate"]),
-            max_donors=n_d_max,
-            base_draws=int(item["base_draws"]),
-            return_provenance=True,
-        )
-        for d_sub, n_dr, prov, src_smi, src_chan in donors_meta:
-            jobs.append((qi, fi, quota, form, d_sub, n_dr, prov))
-            full_mk14 = ""
-            full_ik14 = ""
-            if prov == "donor_full_regio":
-                try:
-                    st_f = BondFrontierState.from_formula(
-                        form, donor_atoms=d_sub[0], donor_bonds=d_sub[1], donor_charges=d_sub[2]
-                    )
-                    if st_f.is_complete:
-                        _smi_f, ik_f, mk_f = st_f.render(compute_metric_key=True)
-                        full_ik14 = str(ik_f or "")[:14]
-                        full_mk14 = str(mk_f or "")[:14]
-                except Exception:
-                    pass
-            admitted_meta.append(
-                {
-                    "fi": fi,
-                    "formula": form,
-                    "provenance": prov,
-                    "source_smiles": src_smi,
-                    "source_channel": src_chan,
-                    "n_draws": int(n_dr),
-                    "full_subgraph_mk14": full_mk14,
-                    "full_subgraph_ik14": full_ik14,
-                }
-            )
-        jobs.append((qi, fi, quota, form, None, n_emp_q, "empty_start"))
+    for pj in planned:
+        jobs.append((qi, pj.fi, pj.quota, pj.formula, pj.donor_subgraph, pj.n_draws, pj.provenance))
+        full_mk14 = ""
+        full_ik14 = ""
+        if pj.provenance == "donor_full_regio" and pj.donor_subgraph is not None:
+            try:
+                st_f = BondFrontierState.from_formula(
+                    pj.formula,
+                    donor_atoms=pj.donor_subgraph[0],
+                    donor_bonds=pj.donor_subgraph[1],
+                    donor_charges=pj.donor_subgraph[2],
+                )
+                if st_f.is_complete:
+                    _smi_f, ik_f, mk_f = st_f.render(compute_metric_key=True)
+                    full_ik14 = str(ik_f or "")[:14]
+                    full_mk14 = str(mk_f or "")[:14]
+            except Exception:
+                pass
         admitted_meta.append(
             {
-                "fi": fi,
-                "formula": form,
-                "provenance": "empty_start",
-                "source_smiles": "",
-                "source_channel": "empty",
-                "n_draws": int(n_emp_q),
-                "full_subgraph_mk14": "",
-                "full_subgraph_ik14": "",
+                "fi": pj.fi,
+                "formula": pj.formula,
+                "provenance": pj.provenance,
+                "source_smiles": pj.source_smiles,
+                "source_channel": pj.source_channel,
+                "n_draws": int(pj.n_draws),
+                "full_subgraph_mk14": full_mk14,
+                "full_subgraph_ik14": full_ik14,
             }
         )
-        empty_jobs.append((qi, fi, quota, form, None, int(item["draws_empty"]), "empty_start"))
-    return {"qi": qi, "jobs": jobs, "empty_jobs": empty_jobs, "admitted_meta": admitted_meta}
+    for fi, ((form, _fp), quota) in enumerate(zip(f_menu_use, quotas, strict=True)):
+        empty_jobs.append((qi, fi, int(quota), str(form), None, int(serve_cfg.draws_empty), "empty_start"))
+    return {
+        "qi": qi,
+        "f_menu_use": f_menu_use,
+        "quotas": quotas,
+        "jobs": jobs,
+        "empty_jobs": empty_jobs,
+        "admitted_meta": admitted_meta,
+    }
+
+
+def run_phase_gpu_retrieve_se(args: argparse.Namespace) -> None:
+    """Fast (~25s GPU) SpecEmbed-v3 donor retrieval for `masked` and `v4clean` (zero Atom-pLDDT scoring,
+    matching live `gc_serve.py`!)."""
+    args.stage1_dir.mkdir(parents=True, exist_ok=True)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_expandable_segments()
+    _enable_cuda_fast_math(device)
+
+    with usage.Scope() as sc:
+        t0 = time.monotonic()
+        sp_store = SpectrumStore(check_unsealed(DATA_ROOT / DEFAULT_SPECTRA_STORE))
+        znp_records, npex_records, w1_c3_records = _load_panels()
+        v4_h2_forbid = _build_v4_forbid(znp_records, npex_records)
+
+        out_by_regime: dict[str, dict[str, Any]] = {}
+        for regime in ("masked", "v4clean"):
+            forbid = v4_h2_forbid if regime == "v4clean" else None
+            out_by_regime[regime] = {
+                "z_se_real": retrieve_unified_specembed_v3_donors(
+                    znp_records, sp_store, "raw_spectra", device,
+                    v4_clean_forbid=forbid, use_distill_bank=True, shuffle_spec=False,
+                ),
+                "z_se_shuf": retrieve_unified_specembed_v3_donors(
+                    znp_records, sp_store, "raw_spectra", device,
+                    v4_clean_forbid=forbid, use_distill_bank=True, shuffle_spec=True,
+                ),
+                "w1_se_real": retrieve_unified_specembed_v3_donors(
+                    w1_c3_records, sp_store, "w1_spectra", device,
+                    v4_clean_forbid=forbid, use_distill_bank=True, shuffle_spec=False,
+                ),
+                "w1_se_shuf": retrieve_unified_specembed_v3_donors(
+                    w1_c3_records, sp_store, "w1_spectra", device,
+                    v4_clean_forbid=forbid, use_distill_bank=True, shuffle_spec=True,
+                ),
+            }
+        peak_vram = round(torch.cuda.max_memory_reserved() / (1024**3), 3) if device.type == "cuda" else 0.0
+        out_pkl = args.stage1_dir / "donors_raw.pkl"
+        with out_pkl.open("wb") as fh:
+            pickle.dump(
+                {"by_regime": out_by_regime, "wall_s": round(time.monotonic() - t0, 2), "vram_gib": peak_vram},
+                fh,
+                protocol=pickle.HIGHEST_PROTOCOL,
+            )
+        print(f"[gpu_retrieve_se DONE] saved {out_pkl} wall={time.monotonic()-t0:.1f}s vram={peak_vram} GiB", flush=True)
+    print(f"[scope] {sc.report()}", flush=True)
 
 
 def run_phase_cpu_donors(args: argparse.Namespace) -> None:
-    """Build `v4` prebuilt donor jobs on CPU (`cpujob --threads 4`, 0 GPU) from cached `donors_raw.pkl`.
-
-    Uses GCv3's guarded `resolve_query_formula_menu` (never falling back to oracle truth `blind_formula`),
-    tracks `unresolved_formula_queries`, audits ALL admitted donor jobs across both channels & panels,
-    and constructs & times the real capped heavy-16 donor workload timing probe.
-    """
+    """Build `v4` prebuilt donor jobs on CPU (`cpujob --threads 4`, 0 GPU) using the shared production
+    `gc_serve.plan_gc_query_jobs` planner, guarded `resolve_query_formula_menu`, versioned `prep_receipt`,
+    and full admitted-donor copy audit."""
     args.work_dir.mkdir(parents=True, exist_ok=True)
+    serve_cfg = build_eval_serve_config(args)
+    k_cap = int(args.k_cap)
     with usage.Scope() as sc:
         t0 = time.monotonic()
         with (args.stage1_dir / "donors_raw.pkl").open("rb") as fh:
@@ -473,42 +640,48 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
                 ):
                     for ret_tag in ("Rret", "Fret"):
                         se_list = d[f"{key_pref}_se_{'real' if ret_tag == 'Rret' else 'shuf'}"]
-                        asc_list = d[f"{key_pref}_atom_{'real' if ret_tag == 'Rret' else 'shuf'}"]
                         items = []
                         unresolved_qids: list[int] = []
+                        formula_entries: list[tuple[int, list[str], bool]] = []
                         for qi, rec in enumerate(recs):
                             qid = int(rec["qid"])
-                            f_menu, quotas, unresolved = resolve_query_formula_menu(
+                            f_menu, _raw_q, unresolved = resolve_query_formula_menu(
                                 rec, formula_field="blind_formula", fh_top2_map=fh_map
                             )
                             if unresolved:
                                 unresolved_qids.append(qid)
+                            formula_entries.append((qid, [str(f) for f, _ in f_menu[:2]], bool(unresolved)))
                             items.append(
                                 {
                                     "qi": qi,
                                     "f_menu": f_menu,
-                                    "quotas": quotas,
                                     "seed_smiles": rec.get("seed_smiles", []),
                                     "seed_mks": rec.get("seed_mks", []),
                                     "donor_forbid": _record_donor_forbid(rec, forbid_base),
                                     "cross_donors": se_list[qi],
-                                    "atom_scores": asc_list[qi],
-                                    "cos_gate": args.cos_gate,
-                                    "fallback_cos_gate": args.fallback_cos_gate,
-                                    "max_donors": args.max_donors,
-                                    "base_draws": args.draws_per_donor,
-                                    "draws_empty": args.draws_empty,
+                                    "serve_cfg": serve_cfg,
+                                    "k_cap": k_cap,
                                 }
                             )
                         res_list = list(ex.map(_build_v4_jobs_worker, items, chunksize=4))
-                        q_top0_form = [(it["f_menu"][0][0] if it["f_menu"] else "") for it in items]
+                        q_top0_form = [(r["f_menu_use"][0][0] if r["f_menu_use"] else "") for r in res_list]
                         admitted_by_qi = [r["admitted_meta"] for r in res_list]
                         copy_audit = audit_admitted_donor_jobs(
                             recs,
                             admitted_by_qi,
                             global_embargo_keys=forbid_base,
                         )
+                        receipt = build_prep_receipt(
+                            regime=regime,
+                            panel=panel,
+                            ret_tag=ret_tag,
+                            records=recs,
+                            formula_entries=formula_entries,
+                            unresolved_qids=unresolved_qids,
+                            donor_policy=UNIFIED_DONOR_POLICY_TAG,
+                        )
                         prebuilt[regime][f"{panel}_{ret_tag}"] = {
+                            "prep_receipt": receipt,
                             "jobs": [j for r in res_list for j in r["jobs"]],
                             "q_top0_form": q_top0_form,
                             "unresolved_formula_queries": len(unresolved_qids),
@@ -526,49 +699,60 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
                         )
                         if ret_tag == "Rret" and panel == "w1_c3np":
                             prebuilt[regime]["w1_c3np_empty"] = {
+                                "prep_receipt": receipt,
                                 "jobs": [j for r in res_list for j in r["empty_jobs"]],
                                 "q_top0_form": q_top0_form,
                                 "unresolved_formula_queries": len(unresolved_qids),
                                 "unresolved_formula_qids": unresolved_qids,
                             }
 
-                # Measure real single-threaded live donor construction for up to 16 resolved heavy z_np queries!
+                # Measure real single-threaded live donor construction via the EXACT SAME `plan_gc_query_jobs`!
                 t_probe_don = time.monotonic()
                 probe_items = []
                 probe_qids: list[int] = []
+                probe_recs: list[dict[str, Any]] = []
+                probe_formula_entries: list[tuple[int, list[str], bool]] = []
                 probe_unresolved_skipped = 0
                 for qi, rec in enumerate(znp_records):
                     if not rec.get("is_heavy_500"):
                         continue
-                    f_menu, quotas, unresolved = resolve_query_formula_menu(
+                    f_menu, _raw_q, unresolved = resolve_query_formula_menu(
                         rec, formula_field="blind_formula", fh_top2_map=fh_znp
                     )
                     if unresolved or not f_menu:
                         probe_unresolved_skipped += 1
                         continue
-                    probe_qids.append(int(rec["qid"]))
+                    qid = int(rec["qid"])
+                    probe_qids.append(qid)
+                    probe_recs.append(rec)
+                    probe_formula_entries.append((qid, [str(f) for f, _ in f_menu[:2]], False))
                     probe_items.append(
                         {
                             "qi": qi,
                             "f_menu": f_menu,
-                            "quotas": quotas,
                             "seed_smiles": rec.get("seed_smiles", []),
                             "seed_mks": rec.get("seed_mks", []),
                             "donor_forbid": _record_donor_forbid(rec, forbid_base),
                             "cross_donors": d["z_se_real"][qi],
-                            "atom_scores": d["z_atom_real"][qi],
-                            "cos_gate": args.cos_gate,
-                            "fallback_cos_gate": args.fallback_cos_gate,
-                            "max_donors": args.max_donors,
-                            "base_draws": args.draws_per_donor,
-                            "draws_empty": args.draws_empty,
+                            "serve_cfg": serve_cfg,
+                            "k_cap": k_cap,
                         }
                     )
                     if len(probe_items) >= 16:
                         break
                 probe_jobs = [j for it in probe_items for j in _build_v4_jobs_worker(it)["jobs"]]
                 probe_donor_wall = time.monotonic() - t_probe_don
+                probe_receipt = build_prep_receipt(
+                    regime=regime,
+                    panel="z_np_probe_heavy16",
+                    ret_tag="Rret",
+                    records=probe_recs,
+                    formula_entries=probe_formula_entries,
+                    unresolved_qids=[],
+                    donor_policy=UNIFIED_DONOR_POLICY_TAG,
+                )
                 prebuilt[regime]["timing_probe_heavy16"] = {
+                    "prep_receipt": probe_receipt,
                     "probe_qids": probe_qids,
                     "probe_unresolved_skipped": probe_unresolved_skipped,
                     "probe_jobs": probe_jobs,
@@ -577,7 +761,24 @@ def run_phase_cpu_donors(args: argparse.Namespace) -> None:
 
         out_pkl = args.work_dir / "v4_prebuilt_donors.pkl"
         with out_pkl.open("wb") as fh:
-            pickle.dump({"prebuilt": prebuilt, "wall_s": round(time.monotonic() - t0, 2)}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+            pickle.dump(
+                {
+                    "format": PREP_RECEIPT_FORMAT,
+                    "donor_policy": UNIFIED_DONOR_POLICY_TAG,
+                    "serve_cfg": {
+                        "k_cap": k_cap,
+                        "max_donors": serve_cfg.max_donors,
+                        "draws_per_donor": serve_cfg.draws_per_donor,
+                        "draws_empty": serve_cfg.draws_empty,
+                        "cos_gate": serve_cfg.cos_gate,
+                        "fallback_cos_gate": serve_cfg.fallback_cos_gate,
+                    },
+                    "prebuilt": prebuilt,
+                    "wall_s": round(time.monotonic() - t0, 2),
+                },
+                fh,
+                protocol=pickle.HIGHEST_PROTOCOL,
+            )
         print(f"[cpu_donors DONE] wall={time.monotonic()-t0:.1f}s saved {out_pkl}", flush=True)
     print(f"[scope] {sc.report()}", flush=True)
 
@@ -588,9 +789,7 @@ def _normalize_job_tuple(
     if len(raw_job) >= 7:
         qi, fi, quota, form, d_sub, n_dr, prov = raw_job[:7]
         return int(qi), int(fi), int(quota), str(form), d_sub, int(n_dr), str(prov)
-    qi, fi, quota, form, d_sub, n_dr = raw_job[:6]
-    prov = "empty_start" if d_sub is None else "donor_partial"
-    return int(qi), int(fi), int(quota), str(form), d_sub, int(n_dr), prov
+    raise ValueError(f"Legacy 6-tuple job lacks mandatory provenance field (len={len(raw_job)})")
 
 
 @torch.inference_mode()
@@ -637,7 +836,6 @@ def _decode_v4_arm(
     pred_fp_by_q_form: dict[tuple[int, str], np.ndarray] = {}
     unique_payloads: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, str]] = []
     sig_to_uid: dict[bytes, int] = {}
-    # Per-query refs: (fi, quota, form, uid, log_score, provenance)
     q_refs: list[list[tuple[int, int, str, int, float, str]]] = [[] for _ in range(n_q)]
     total_draws = 0
     total_completed = 0
@@ -683,7 +881,6 @@ def _decode_v4_arm(
         fp_all = np.concatenate(fp_chunks, axis=0)
         null_spec = (torch.cat(hq_null_chunks, dim=0), torch.cat(hp_null_chunks, dim=0)) if hq_null_chunks else None
 
-        # Key predicted fingerprints strictly by (qid, formula) — NEVER reuse formula #0's FP for formula #1!
         for sidx, (qi, form) in enumerate(spec_items):
             pred_fp_by_q_form[(int(records[qi]["qid"]), str(form))] = fp_all[sidx].astype(np.float16)
 
@@ -697,7 +894,6 @@ def _decode_v4_arm(
                 j_list = by_bucket[bi]
                 max_dr_batch = FAST_DECODE_BUCKETS[bi][1]
                 pos = 0
-                batch_seq = 0
                 while pos < len(j_list):
                     cur_idxs: list[int] = []
                     cur_drs: list[int] = []
@@ -721,14 +917,18 @@ def _decode_v4_arm(
 
                     sub_forms = [jobs_meta[ji][4] for ji in cur_idxs]
                     sub_sidxs = [jobs_meta[ji][3] for ji in cur_idxs]
+                    sub_qids = [int(records[jobs_meta[ji][0]]["qid"]) for ji in cur_idxs]
                     sub_dons = [jobs_meta[ji][5] for ji in cur_idxs]
 
+                    # ZERO bucket/batch-sequence RNG salt: per-draw identity seed depends ONLY on
+                    # (seed + pass_i * 1000003, qid, formula, donor_identity, abs_draw_idx)!
                     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda", cache_enabled=False):
                         out_g = model.sample_complete_graphs(
                             sub_forms,
                             pmz_t, pnl_t, pint_t, padd_t, pce_t, phce_t, ppol_t, pmask_t, pmass_t, fvec_t,
                             donor_subgraphs=sub_dons,
                             query_indices=sub_sidxs,
+                            query_ids=sub_qids,
                             draws_per_job=cur_drs,
                             rounds=rounds,
                             temperatures=(0.25, 0.45, 0.70, 1.00),
@@ -737,12 +937,11 @@ def _decode_v4_arm(
                             max_round0_breaks=max_round0_breaks,
                             max_mid_breaks=max_mid_breaks,
                             cfg_scale=float(cfg_s),
-                            seed=seed + pass_i * 1000003 + bi * 100003 + batch_seq * 97,
+                            seed=int(seed) + pass_i * 1000003,
                             precomputed_spec=(hq_all, hp_all),
                             precomputed_null_spec=(null_spec if float(cfg_s) > 0.0 else None),
                             max_total_draws=max_dr_batch,
                         )
-                    batch_seq += 1
 
                     for ji, want_d, row_g in zip(cur_idxs, cur_drs, out_g, strict=True):
                         qi, fi, quota, _, form_j, _, _, prov_j = jobs_meta[ji]
@@ -763,7 +962,7 @@ def _decode_v4_arm(
     wall_s = time.monotonic() - t0
     print(
         f"[v4 gpu_decode] n={n_q} shuf={shuffle_spec} rw={allow_core_rewrite} cfg={cfg_scales} "
-        f"unres={int(pre.get('unresolved_formula_queries', 0))}: "
+        f"unres={int(pre['unresolved_formula_queries'])}: "
         f"draws={total_draws:,} comp={total_completed:,} uniq={len(unique_payloads):,} "
         f"gpu={wall_s:.1f}s ({total_draws / max(wall_s, 1e-3):.1f} dr/s)",
         flush=True,
@@ -772,9 +971,10 @@ def _decode_v4_arm(
         "n_queries": n_q,
         "shuffle_spec": shuffle_spec,
         "seed": seed,
-        "unresolved_formula_queries": int(pre.get("unresolved_formula_queries", 0)),
-        "unresolved_formula_qids": list(pre.get("unresolved_formula_qids", [])),
-        "donor_copy_audit": pre.get("donor_copy_audit"),
+        "prep_receipt": pre["prep_receipt"],
+        "unresolved_formula_queries": int(pre["unresolved_formula_queries"]),
+        "unresolved_formula_qids": list(pre["unresolved_formula_qids"]),
+        "donor_copy_audit": pre["donor_copy_audit"],
         "total_draws": total_draws,
         "total_completed": total_completed,
         "n_unique_graphs": len(unique_payloads),
@@ -802,24 +1002,22 @@ def _run_real_capped_autocast_fp16_timing_probe(
     max_mid_breaks: int,
     cfg_scales: tuple[float, ...],
     seed: int,
+    serve_cfg: GraphCompletionServeConfig | None = None,
 ) -> dict[str, Any]:
-    """Measure the REAL capped donor workload on up to 16 resolved heavy z_np queries under LIVE
-    `torch.amp.autocast('cuda', dtype=torch.float16)` on the FP32 model (exact live serving path!)."""
+    """Measure the REAL capped production donor workload (`gc_serve.plan_gc_query_jobs`) on up to 16
+    resolved heavy `z_np` queries under LIVE `torch.amp.autocast('cuda', dtype=torch.float16)`."""
     probe_jobs = [_normalize_job_tuple(j) for j in probe_pre.get("probe_jobs", [])]
     probe_qids = list(probe_pre.get("probe_qids", []))
-    serve_cfg = GraphCompletionServeConfig()
+    use_cfg = serve_cfg if serve_cfg is not None else GraphCompletionServeConfig()
 
-    # Group probe jobs by (qi, form) just like live `gc_serve.py`
-    by_qf: dict[tuple[int, str], list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray] | None, int, str]]] = defaultdict(list)
-    for qi, _fi, _quota, form, d_sub, n_dr, prov in probe_jobs:
-        by_qf[(qi, form)].append((d_sub, n_dr, prov))
+    by_qf: dict[tuple[int, str], list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray] | None, int]]] = defaultdict(list)
+    for qi, _fi, _quota, form, d_sub, n_dr, _prov in probe_jobs:
+        by_qf[(qi, form)].append((d_sub, n_dr))
 
     n_donor_jobs = sum(1 for j in probe_jobs if j[6] != "empty_start")
     n_empty_jobs = sum(1 for j in probe_jobs if j[6] == "empty_start")
     need_null = any(float(s) > 0.0 for s in cfg_scales)
-    n_cfg = len(cfg_scales)
 
-    # Pre-load raw scans once (outside GPU decode timing)
     qis_used = sorted({qi for qi, _ in by_qf})
     scans_by_qi = {
         qi: _load_query_scans(sp_store, adduct_lut, pol_lut, [int(s) for s in znp_records[qi]["raw_spectra"]])
@@ -831,11 +1029,12 @@ def _run_real_capped_autocast_fp16_timing_probe(
         torch.cuda.synchronize()
     t_gpu0 = time.monotonic()
 
-    for qf_seq, ((qi, form), qf_jobs) in enumerate(sorted(by_qf.items())):
+    for (qi, form), qf_jobs in sorted(by_qf.items()):
+        qid = int(znp_records[qi]["qid"])
         sp = scans_by_qi[qi]
         fvec, pmass = _formula_vec_and_mass(form)
         n_heavy = max(1, int(round(float(fvec.sum() - fvec[ELEMENT_INDEX["H"]]))))
-        max_draws_cap = compute_gc_max_total_draws(n_heavy, cfg=serve_cfg)
+        max_draws_cap = compute_gc_max_total_draws(n_heavy, cfg=use_cfg)
 
         pmz_1 = torch.from_numpy(sp["peak_mz"][None]).to(device)
         pnl_1 = torch.from_numpy(sp["peak_nl"][None]).to(device)
@@ -860,33 +1059,25 @@ def _run_real_capped_autocast_fp16_timing_probe(
                 )
                 null_spec = (hq_u, hp_u)
 
-        for pass_i, cfg_s in enumerate(cfg_scales):
-            sub_dons = []
-            sub_drs = []
-            for d_sub, n_dr, _prov in qf_jobs:
-                base_d, rem_d = divmod(int(n_dr), n_cfg)
-                take = base_d + (1 if pass_i < rem_d else 0)
-                if take > 0:
-                    sub_dons.append(d_sub)
-                    sub_drs.append(take)
-            if not sub_drs:
-                continue
+        cfg_passes = _split_jobs_across_cfg_scales(qf_jobs, cfg_scales)
+        for pass_i, (cfg_s, sub_dons, sub_drs) in enumerate(cfg_passes):
             with torch.amp.autocast("cuda", dtype=torch.float16, enabled=device.type == "cuda", cache_enabled=False):
                 rows_g = model.sample_complete_graphs(
                     [form] * len(sub_drs),
                     pmz_1, pnl_1, pint_1, padd_1, pce_1, phce_1, ppol_1, pmask_1, pmass_1, fvec_1,
                     donor_subgraphs=sub_dons,
                     query_indices=[0] * len(sub_drs),
+                    query_ids=[qid] * len(sub_drs),
                     draws=max(sub_drs),
                     draws_per_job=sub_drs,
                     rounds=rounds,
-                    temperatures=(0.25, 0.45, 0.70, 1.00),
+                    temperatures=use_cfg.temperatures,
                     allow_core_rewrite=allow_core_rewrite,
                     rewrite_thresholds=rewrite_thresholds,
                     max_round0_breaks=max_round0_breaks,
                     max_mid_breaks=max_mid_breaks,
                     cfg_scale=float(cfg_s),
-                    seed=seed + 500 + qf_seq * 101 + pass_i * 10007,
+                    seed=int(seed) + pass_i * 1000003,
                     precomputed_spec=(hq, hp),
                     precomputed_null_spec=(null_spec if float(cfg_s) > 0.0 else None),
                     max_total_draws=max_draws_cap,
@@ -897,7 +1088,8 @@ def _run_real_capped_autocast_fp16_timing_probe(
         torch.cuda.synchronize()
     gpu_wall_s = time.monotonic() - t_gpu0
     return {
-        "workload": "real_capped_v4_donors_autocast_fp16",
+        "workload": "real_capped_gc_serve_v4_unified_autocast_fp16",
+        "donor_policy": UNIFIED_DONOR_POLICY_TAG,
         "n_probe_queries": len(probe_qids),
         "probe_qids": probe_qids,
         "probe_unresolved_skipped": int(probe_pre.get("probe_unresolved_skipped", 0)),
@@ -919,6 +1111,20 @@ def _parse_cfg_scales(args: argparse.Namespace) -> tuple[float, ...]:
     return (float(args.cfg_scale),)
 
 
+def _load_mcs_summary_optional(stage1_dir: Path, regime: str) -> dict[str, Any] | None:
+    pkl_p = stage1_dir / "prebuilt_donors_mcs.pkl"
+    if pkl_p.is_file():
+        with pkl_p.open("rb") as fh:
+            return pickle.load(fh)["mcs_summary"][regime]
+    json_p = stage1_dir / "early_mcs_audit.json"
+    if json_p.is_file():
+        return json.loads(json_p.read_text())[regime]
+    default_json_p = DATA_ROOT / "data/tmp/specworld_gc_v4_20261205/stage1/early_mcs_audit.json"
+    if default_json_p.is_file():
+        return json.loads(default_json_p.read_text())[regime]
+    return None
+
+
 def run_phase_gpu_decode(args: argparse.Namespace) -> None:
     out_dir = args.work_dir / f"{args.tag}_{args.regime}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -926,17 +1132,35 @@ def run_phase_gpu_decode(args: argparse.Namespace) -> None:
     use_expandable_segments()
     _enable_cuda_fast_math(device)
     numba.set_num_threads(max(1, compile_cache.grant()))
+    serve_cfg = build_eval_serve_config(args)
 
     with usage.Scope() as sc:
         t0 = time.monotonic()
-        with (args.stage1_dir / "prebuilt_donors_mcs.pkl").open("rb") as fh:
-            s1_bundle = pickle.load(fh)
+        znp_records, _, w1_c3_records = _load_panels()
+
         with (args.work_dir / "v4_prebuilt_donors.pkl").open("rb") as fh:
             v4_pre = pickle.load(fh)
         if args.donor_mode == "v3_exact":
+            with (args.stage1_dir / "prebuilt_donors_mcs.pkl").open("rb") as fh:
+                s1_bundle = pickle.load(fh)
             pre_reg = s1_bundle["prebuilt"][args.regime]
+            mcs_per_panel = s1_bundle["mcs_summary"][args.regime]
         else:
             pre_reg = v4_pre["prebuilt"][args.regime]
+            mcs_per_panel = _load_mcs_summary_optional(args.stage1_dir, args.regime)
+
+        # FAIL CLOSED on legacy / unaudited / mismatched caches BEFORE running ANY GPU decode!
+        validated_receipts: dict[str, dict[str, Any]] = {}
+        for panel, recs in (("z_np", znp_records), ("w1_c3np", w1_c3_records)):
+            for ret_tag in ("Rret", "Fret"):
+                pool_k = f"{panel}_{ret_tag}"
+                if pool_k not in pre_reg:
+                    raise ValueError(f"Prebuilt cache for {args.regime} missing required arm pool `{pool_k}`")
+                validated_receipts[pool_k] = validate_prebuilt_arm_cache(
+                    pre_reg[pool_k], recs, regime=args.regime, panel=panel, ret_tag=ret_tag
+                )
+        probe_pre = v4_pre["prebuilt"][args.regime].get("timing_probe_heavy16")
+        validate_timing_probe_cache(probe_pre, regime=args.regime)
 
         ckpt = torch.load(args.ckpt, map_location=device, weights_only=False)
         cfg = GraphCompletionConfig.from_dict(ckpt["config"])
@@ -948,7 +1172,6 @@ def run_phase_gpu_decode(args: argparse.Namespace) -> None:
         sp_store = SpectrumStore(check_unsealed(DATA_ROOT / DEFAULT_SPECTRA_STORE))
         adduct_lut = _build_store_adduct_lut(sp_store)
         pol_lut = _build_store_pol_lut(sp_store)
-        znp_records, _, w1_c3_records = _load_panels()
 
         rw_th = tuple(float(x) for x in args.rewrite_thresholds.split(","))
         cfg_scales = _parse_cfg_scales(args)
@@ -977,11 +1200,9 @@ def run_phase_gpu_decode(args: argparse.Namespace) -> None:
         ):
             arms[f"w1_c3np_{tag}"] = _decode_v4_arm(
                 model, w1_c3_records, sp_store, adduct_lut, pol_lut, "w1_spectra", device,
-                pre_reg[f"w1_c3np_{ret_tag}"], shuffle_spec=shuf_dec, seed=args.seed + 101, **dec_kw,
+                pre_reg[f"w1_c3np_{ret_tag}"], shuffle_spec=shuf_dec, seed=args.seed, **dec_kw,
             )
 
-        # Realistic capped-donor live `torch.amp.autocast('cuda', float16)` timing & safety probe
-        probe_pre = v4_pre["prebuilt"][args.regime]["timing_probe_heavy16"]
         timing_probe = _run_real_capped_autocast_fp16_timing_probe(
             model,
             znp_records,
@@ -997,21 +1218,16 @@ def run_phase_gpu_decode(args: argparse.Namespace) -> None:
             max_mid_breaks=args.max_mid_breaks,
             cfg_scales=cfg_scales,
             seed=args.seed,
+            serve_cfg=serve_cfg,
         )
 
-        # Full donor copy audits across ALL panels & retrieval tags in this regime (including Fret!)
-        regime_donor_audits = {
-            k: pre_reg[k].get("donor_copy_audit")
-            for k in ("z_np_Rret", "z_np_Fret", "w1_c3np_Rret", "w1_c3np_Fret")
-            if k in pre_reg and pre_reg[k].get("donor_copy_audit") is not None
-        }
+        regime_donor_audits = {k: pre_reg[k]["donor_copy_audit"] for k in REQUIRED_REGIME_AUDIT_POOLS}
         unresolved_summary = {
             k: {
-                "count": int(pre_reg[k].get("unresolved_formula_queries", 0)),
-                "qids": list(pre_reg[k].get("unresolved_formula_qids", [])),
+                "count": int(pre_reg[k]["unresolved_formula_queries"]),
+                "qids": list(pre_reg[k]["unresolved_formula_qids"]),
             }
             for k in ("z_np_Rret", "w1_c3np_Rret")
-            if k in pre_reg
         }
 
         peak_vram = round(torch.cuda.max_memory_reserved() / (1024**3), 3) if device.type == "cuda" else 0.0
@@ -1022,6 +1238,8 @@ def run_phase_gpu_decode(args: argparse.Namespace) -> None:
                 "regime": args.regime,
                 "tag": args.tag,
                 "donor_mode": args.donor_mode,
+                "donor_policy": UNIFIED_DONOR_POLICY_TAG if args.donor_mode == "v4_rewrite" else "v3_exact",
+                "prep_receipts": validated_receipts,
                 "allow_core_rewrite": not args.no_core_rewrite,
                 "rewrite_thresholds": list(rw_th),
                 "cfg_scale": float(cfg_scales[0]) if len(cfg_scales) == 1 else None,
@@ -1032,7 +1250,7 @@ def run_phase_gpu_decode(args: argparse.Namespace) -> None:
                 "gpu_decode_peak_vram_gib": peak_vram,
                 "unresolved_formula_queries": unresolved_summary,
             },
-            "mcs_per_panel": s1_bundle["mcs_summary"][args.regime],
+            "mcs_per_panel": mcs_per_panel,
             "regime_donor_audits": regime_donor_audits,
             "arms": arms,
             "timing_probe": timing_probe,
@@ -1055,6 +1273,7 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
         t0 = time.monotonic()
         with (out_dir / "v4_phase_a.pkl").open("rb") as fh:
             bundle = pickle.load(fh)
+        validate_regime_donor_audits(bundle.get("regime_donor_audits"), regime=args.regime)
         znp_records, _, w1_c3_records = _load_panels()
         n_workers = args.workers if args.workers > 0 else max(1, min(4, compile_cache.grant()))
 
@@ -1095,7 +1314,6 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
         all_seed_smis = [s for r in (*znp_records, *w1_c3_records) for s in r.get("seed_smiles", [])]
         _resolve_mkeys_and_fps(all_seed_smis, seed_mk_cache, seed_fp_cache, mk_store, workers=n_workers)
 
-        # Render & measure REAL CPU render time + full validity/None/NaN audit for the timing probe!
         tp = bundle["timing_probe"]
         t_probe_ren = time.monotonic()
         probe_fp16_stats = summarize_fp16_graph_draws(tp["graphs"])
@@ -1108,6 +1326,7 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
         tot_ms = round(don_ms + gpu_ms + ren_ms, 1)
         fp16_timing_report = {
             "workload": tp["workload"],
+            "donor_policy": tp["donor_policy"],
             "n_probe_queries": int(tp["n_probe_queries"]),
             "probe_unresolved_skipped": int(tp["probe_unresolved_skipped"]),
             "n_probe_jobs": int(tp["n_probe_jobs"]),
@@ -1148,7 +1367,6 @@ def run_phase_cpu_render(args: argparse.Namespace) -> None:
             pre_cap_hit_provs: dict[int, set[str]] = {}
             total_valid = 0
 
-            # Map local uid -> rendered entry directly for this arm
             rendered_local = {uid: rendered[gid] for uid, gid in enumerate(uid2gid)}
             for qi, rec in enumerate(recs):
                 qid = int(rec["qid"])
@@ -1213,6 +1431,8 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
         t0 = time.monotonic()
         with (out_dir / "v4_phase_b.pkl").open("rb") as fh:
             bdata = pickle.load(fh)
+        # FAIL CLOSED if ANY mandatory donor_copy_audit pool or field is missing (zero default-to-0!)
+        audits = validate_regime_donor_audits(bdata.get("regime_donor_audits"), regime=args.regime)
 
         sp_store = SpectrumStore(check_unsealed(DATA_ROOT / DEFAULT_SPECTRA_STORE))
         znp_records, _, w1_c3_records = _load_panels()
@@ -1334,9 +1554,11 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
             rr_props, rr_m = _cap_and_score(recs, adata["dedup_by_q"], su_by_qid, use_specuni=bool(su_by_qid))
             if aname == "w1_c3np_Rret_Rdec":
                 w1_rr_props = rr_props
+            if "unresolved_formula_queries" not in adata["meta"]:
+                raise ValueError(f"Arm `{aname}` missing mandatory `unresolved_formula_queries`")
             report[aname] = {
                 "total_draws": adata["meta"]["total_draws"],
-                "unresolved_formula_queries": int(adata["meta"].get("unresolved_formula_queries", 0)),
+                "unresolved_formula_queries": int(adata["meta"]["unresolved_formula_queries"]),
                 "validity_rate": adata["validity_rate"],
                 "raw_hits_pre_cap": adata["raw_hits_pre_cap"],
                 "pre_cap_hit_qids": adata["pre_cap_hit_qids"],
@@ -1354,31 +1576,30 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
                 flush=True,
             )
 
-        # 4-bucket taxonomy breakdown
-        tax: dict[str, Any] = {}
-        for pname in ("z_np", "w1_c3np"):
-            arm = report[f"{pname}_Rret_Rdec"]
-            tax[pname] = {
-                "all": _summarize_4bucket(
-                    bdata["mcs_per_panel"][pname],
-                    set(arm["pre_cap_hit_qids"]),
-                    set(arm["specuni_rerank"]["hit_qids_32"]),
-                    set(arm["specuni_rerank"]["hit_qids_25"]),
-                    set(arm["native"]["hit_qids_32"]),
-                    heavy_only=False,
-                ),
-                "heavy_500": _summarize_4bucket(
-                    bdata["mcs_per_panel"][pname],
-                    set(arm["pre_cap_hit_qids"]),
-                    set(arm["specuni_rerank"]["hit_qids_32"]),
-                    set(arm["specuni_rerank"]["hit_qids_25"]),
-                    set(arm["native"]["hit_qids_32"]),
-                    heavy_only=True,
-                ),
-            }
-        report["taxonomy_4bucket"] = tax
+        if bdata.get("mcs_per_panel") is not None:
+            tax: dict[str, Any] = {}
+            for pname in ("z_np", "w1_c3np"):
+                arm = report[f"{pname}_Rret_Rdec"]
+                tax[pname] = {
+                    "all": _summarize_4bucket(
+                        bdata["mcs_per_panel"][pname],
+                        set(arm["pre_cap_hit_qids"]),
+                        set(arm["specuni_rerank"]["hit_qids_32"]),
+                        set(arm["specuni_rerank"]["hit_qids_25"]),
+                        set(arm["native"]["hit_qids_32"]),
+                        heavy_only=False,
+                    ),
+                    "heavy_500": _summarize_4bucket(
+                        bdata["mcs_per_panel"][pname],
+                        set(arm["pre_cap_hit_qids"]),
+                        set(arm["specuni_rerank"]["hit_qids_32"]),
+                        set(arm["specuni_rerank"]["hit_qids_25"]),
+                        set(arm["native"]["hit_qids_32"]),
+                        heavy_only=True,
+                    ),
+                }
+            report["taxonomy_4bucket"] = tax
 
-        # Portfolio unions
         mod_reg = "v4clean" if args.regime == "v4clean" else "masked"
         report["union_vs_portfolio_specuni_rerank"] = compute_portfolio_union(
             znp_records, w1_c3_records,
@@ -1387,7 +1608,6 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
             modular_regime=mod_reg,
         )
 
-        # Full-chain W1 C3/np MRR + SwapGuard
         if not args.skip_mrr and w1_rr_props:
             w1_in = check_unsealed(DATA_ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input")
             w1_pk = check_unsealed(DATA_ROOT / "data/tmp/iso_unified_20261124/w1-packed")
@@ -1476,12 +1696,10 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
             report["w1_c3np_mrr_reranked32"] = _score_mrr(w1_rr_props, "rr", swap_spec=False)
             report["w1_c3np_swapguard_perm_mrr"] = _score_mrr(w1_rr_props, "swapguard", swap_spec=True)
 
-        # Full forensic donor-copy audit across ALL admitted donor jobs in BOTH channels, BOTH panels, Rret & Fret!
-        audits = bdata.get("regime_donor_audits", {})
-        tot_admitted_donor_jobs = sum(int(v.get("n_admitted_donor_jobs", 0)) for v in audits.values())
-        tot_src_leaks = sum(int(v.get("truth_copy_source_leaks", 0)) for v in audits.values())
-        tot_sub_leaks = sum(int(v.get("truth_copy_full_subgraph_leaks", 0)) for v in audits.values())
-        tot_emb_leaks = sum(int(v.get("embargo_leaks", 0)) for v in audits.values())
+        tot_admitted_donor_jobs = sum(int(audits[k]["n_admitted_donor_jobs"]) for k in REQUIRED_REGIME_AUDIT_POOLS)
+        tot_src_leaks = sum(int(audits[k]["truth_copy_source_leaks"]) for k in REQUIRED_REGIME_AUDIT_POOLS)
+        tot_sub_leaks = sum(int(audits[k]["truth_copy_full_subgraph_leaks"]) for k in REQUIRED_REGIME_AUDIT_POOLS)
+        tot_emb_leaks = sum(int(audits[k]["embargo_leaks"]) for k in REQUIRED_REGIME_AUDIT_POOLS)
         report["forensic_audit"] = {
             "scope": "all_admitted_donor_jobs_all_channels_all_panels",
             "regime": args.regime,
@@ -1501,7 +1719,11 @@ def run_phase_gpu_rerank(args: argparse.Namespace) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--phase", choices=("cpu_donors", "gpu_decode", "cpu_render", "gpu_rerank"), required=True)
+    ap.add_argument(
+        "--phase",
+        choices=("gpu_retrieve_se", "cpu_donors", "gpu_decode", "cpu_render", "gpu_rerank"),
+        required=True,
+    )
     ap.add_argument("--stage1-dir", type=Path, default=DATA_ROOT / "data/tmp/specworld_gc_v4_20261205/stage1")
     ap.add_argument("--work-dir", type=Path, default=DATA_ROOT / "data/tmp/specworld_gc_v4_20261205/eval_v4")
     ap.add_argument("--ckpt", type=Path, default=DATA_ROOT / "runs/specworld/gc_real_distill_v4/best.pt")
@@ -1518,7 +1740,8 @@ def main() -> None:
     ap.add_argument("--cos-gate", type=float, default=0.70)
     ap.add_argument("--fallback-cos-gate", type=float, default=0.62)
     ap.add_argument("--rounds", type=int, default=12)
-    ap.add_argument("--draws-empty", type=int, default=32)
+    ap.add_argument("--k-cap", type=int, default=32)
+    ap.add_argument("--draws-empty", type=int, default=16)
     ap.add_argument("--draws-per-donor", type=int, default=8)
     ap.add_argument("--max-donors", type=int, default=12)
     ap.add_argument("--workers", type=int, default=0)
@@ -1526,7 +1749,9 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=20261205)
     args = ap.parse_args()
 
-    if args.phase == "cpu_donors":
+    if args.phase == "gpu_retrieve_se":
+        run_phase_gpu_retrieve_se(args)
+    elif args.phase == "cpu_donors":
         run_phase_cpu_donors(args)
     elif args.phase == "gpu_decode":
         run_phase_gpu_decode(args)

@@ -1877,8 +1877,331 @@ def test_retainer_p1_p2_eval_v4_formula_guard_fp2_keying_provenance_and_full_cop
         cfg_scales=(0.5, 0.0),
         seed=11,
     )
-    assert probe_out["workload"] == "real_capped_v4_donors_autocast_fp16"
+    assert probe_out["workload"] == "real_capped_gc_serve_v4_unified_autocast_fp16"
     assert probe_out["n_probe_donor_jobs"] == 1 and probe_out["n_probe_empty_jobs"] == 1
     assert probe_out["probe_unresolved_skipped"] == 1
     stats_p = summarize_fp16_graph_draws(probe_out["graphs"])
     assert stats_p["draws"] == 4 and stats_p["valid"] == 4 and stats_p["nans"] == 0
+
+
+def test_retainer_p1_stochastic_batch_order_and_draw_cap_invariance() -> None:
+    """Retainer P1-1: Stochastic draws (`temp > 0`) MUST be 100% bit-identical across batch order
+    (`C6H14` alone vs prepended/appended with `C8H18`) AND across `max_total_draws` chunk caps!"""
+    from casmi.specworld.discrete_generator import GraphCompletionOutputs
+
+    cfg = GraphCompletionConfig(
+        d_model=24, d_pair=24, n_layers=1, n_heads=2, triangle_rank=4,
+        spec_layers=1, spec_heads=2, max_atoms=16, fp_bits=16, dropout=0.0,
+    )
+    model = GraphCompletionDecoder(cfg).eval()
+
+    # Deterministic fixed logits with near-tied legal C-C moves on C6H14 so stochastic Top-K sampling
+    # produces diverse isomers (methylpentane vs hexane etc.) and genuinely exercises the RNG!
+    def _fixed_decode(elements_z, cur_bonds, *args, **kwargs):
+        bsz, n_pad = elements_z.shape
+        bond_logits = torch.full((bsz, n_pad, n_pad, 5), -2.0, dtype=torch.float32)
+        bond_logits[..., 0] = 0.0
+        for i in range(n_pad):
+            for j in range(i + 1, n_pad):
+                # Mildly varied single-bond logits creating non-degenerate Top-K competition
+                val = 1.8 - 0.08 * ((i + 2 * j) % 5)
+                bond_logits[:, i, j, 1] = val
+                bond_logits[:, j, i, 1] = val
+        attach_logits = torch.zeros((bsz, n_pad), dtype=torch.float32)
+        charge_logits = torch.full((bsz, n_pad, 5), -10.0, dtype=torch.float32)
+        charge_logits[..., 2] = 10.0
+        h_logits = torch.zeros((bsz, n_pad, 5), dtype=torch.float32)
+        valence_logits = torch.full((bsz, n_pad, 7), -10.0, dtype=torch.float32)
+        valence_logits[..., 4] = 10.0
+        fp_logits = torch.zeros((bsz, cfg.fp_bits), dtype=torch.float32)
+        return GraphCompletionOutputs(bond_logits, attach_logits, charge_logits, h_logits, valence_logits, fp_logits)
+
+    model.decode_step = _fixed_decode  # type: ignore[method-assign]
+
+    def _spec_tensors(n_q: int):
+        pmz = torch.full((n_q, 4), 86.0)
+        pnl = torch.full((n_q, 4), 10.0)
+        pint = torch.ones((n_q, 4))
+        padd = torch.zeros((n_q, 4), dtype=torch.long)
+        pce = torch.full((n_q, 4), 0.3)
+        phce = torch.ones((n_q, 4))
+        ppol = torch.ones((n_q, 4), dtype=torch.long)
+        pmask = torch.ones((n_q, 4), dtype=torch.bool)
+        pmass = torch.full((n_q,), 86.0)
+        fvec = torch.zeros((n_q, len(ELEMENTS)))
+        fvec[:, 0] = 6.0
+        fvec[:, 1] = 14.0
+        return pmz, pnl, pint, padd, pce, phce, ppol, pmask, pmass, fvec
+
+    kw = dict(
+        draws=6,
+        rounds=5,
+        temperatures=(0.25, 0.70, 0.95, 1.15),
+        allow_core_rewrite=True,
+        rewrite_thresholds=(1e9, 1.2, 0.8, 0.5),
+        seed=20261205,
+    )
+
+    ref = model.sample_complete_graphs(["C6H14"], *_spec_tensors(1), max_total_draws=None, **kw)[0]
+    prepended = model.sample_complete_graphs(["C8H18", "C6H14"], *_spec_tensors(2), max_total_draws=None, **kw)[1]
+    appended = model.sample_complete_graphs(["C6H14", "C8H18"], *_spec_tensors(2), max_total_draws=None, **kw)[0]
+    capped_pair = model.sample_complete_graphs(["C8H18", "C6H14"], *_spec_tensors(2), max_total_draws=2, **kw)[1]
+    capped_one = model.sample_complete_graphs(["C6H14"], *_spec_tensors(1), max_total_draws=1, **kw)[0]
+
+    assert len(ref) == 6 and all(x is not None for x in ref)
+    ref_smis = [model.render_graph_payload(x, compute_metric_key=False)[0] for x in ref]
+    assert len(set(ref_smis)) >= 2, f"Expected stochastic draws to produce >=2 distinct C6H14 isomers, got {ref_smis}"
+
+    for label, cand in (
+        ("prepended_C8H18", prepended),
+        ("appended_C8H18", appended),
+        ("capped_max_total_draws_2", capped_pair),
+        ("capped_max_total_draws_1", capped_one),
+    ):
+        assert len(cand) == len(ref), f"{label}: length mismatch"
+        for di, (a, b) in enumerate(zip(ref, cand, strict=True)):
+            assert a is not None and b is not None
+            for arr_i in range(5):
+                assert np.array_equal(a[arr_i], b[arr_i]), f"{label} draw {di} array[{arr_i}] drifted!"
+            assert a[8] == b[8], f"{label} draw {di} score drifted: {a[8]} != {b[8]}"
+
+
+def test_retainer_p1_checkpoint_version_explicit_only_and_conflict_fail_closed() -> None:
+    """Retainer P1-2: Explicit v2/v3 checkpoints with trainer-emitted `val_mean_v4` / `wrong_core_loss`
+    MUST resolve strictly to v2/v3 (NEVER v4!), and conflicting version/curriculum/flag metadata MUST raise ValueError."""
+    from casmi.specworld.gc_serve import (
+        GraphCompletionServeConfig,
+        detect_gc_checkpoint_version,
+        resolve_gc_serve_policy,
+    )
+
+    trainer_val = {"val_mean": 1.0, "val_mean_v3": 1.05, "val_mean_v4": 1.15, "wrong_core_loss": 1.4}
+    ck_v2 = {
+        "version": "v2",
+        "curriculum": "v2",
+        "enable_core_rewrite": False,
+        "cfg_drop_prob": 0.0,
+        "val": trainer_val,
+    }
+    ck_v3 = {
+        "version": "v3",
+        "curriculum": "v3",
+        "enable_core_rewrite": False,
+        "cfg_drop_prob": 0.0,
+        "val": trainer_val,
+    }
+    ck_legacy = {"val": trainer_val}
+
+    assert detect_gc_checkpoint_version(ck_v2) == "v2"
+    assert detect_gc_checkpoint_version(ck_v3) == "v3"
+    assert detect_gc_checkpoint_version(ck_legacy) == "v2"
+
+    for ck in (ck_v2, ck_v3, ck_legacy):
+        pol = resolve_gc_serve_policy(ck, GraphCompletionServeConfig())
+        assert pol.donor_policy == "v3"
+        assert pol.allow_core_rewrite is False
+        assert pol.cfg_scales == (0.0,)
+
+    # Conflicting metadata MUST fail closed!
+    for bad_ck in (
+        {"version": "v3", "curriculum": "v4"},
+        {"version": "v2", "config": {"version": "v4"}},
+        {"curriculum": "v3", "enable_core_rewrite": True},
+        {"curriculum": "v2", "cfg_drop_prob": 0.1},
+        {"curriculum": "v4", "enable_core_rewrite": False},
+        {"version": "v99"},
+    ):
+        with pytest.raises(ValueError):
+            detect_gc_checkpoint_version(bad_ck)
+
+
+def test_retainer_p1_eval_v4_legacy_and_unaudited_cache_fail_closed() -> None:
+    """Retainer P1-3: Legacy cached jobs without versioned prep receipts or missing audit fields MUST fail closed
+    (never bypass formula guard or default missing audit counters to 0)."""
+    from scripts.specworld.eval_graph_completion_v4 import (
+        REQUIRED_REGIME_AUDIT_POOLS,
+        _normalize_job_tuple,
+        build_prep_receipt,
+        validate_prebuilt_arm_cache,
+        validate_regime_donor_audits,
+        validate_timing_probe_cache,
+    )
+
+    recs = [{"qid": 10}, {"qid": 20}]
+    good_audit = {
+        "n_queries_audited": 2,
+        "n_admitted_donor_jobs": 4,
+        "n_empty_start_jobs": 2,
+        "truth_copy_source_leaks": 0,
+        "truth_copy_full_subgraph_leaks": 0,
+        "embargo_leaks": 0,
+    }
+    good_receipt = build_prep_receipt(
+        regime="v4clean",
+        panel="z_np",
+        ret_tag="Rret",
+        records=recs,
+        formula_entries=[(10, ["C6H6O"], False), (20, [], True)],
+        unresolved_qids=[20],
+    )
+    good_cache = {
+        "prep_receipt": good_receipt,
+        "jobs": [],
+        "unresolved_formula_queries": 1,
+        "unresolved_formula_qids": [20],
+        "donor_copy_audit": good_audit,
+    }
+    assert validate_prebuilt_arm_cache(good_cache, recs, regime="v4clean", panel="z_np", ret_tag="Rret")["format"]
+
+    # 1. Legacy cache missing `prep_receipt` -> fail closed!
+    with pytest.raises(ValueError, match="prep_receipt"):
+        validate_prebuilt_arm_cache({"jobs": []}, recs, regime="v4clean", panel="z_np", ret_tag="Rret")
+
+    # 2. Reordered query IDs -> ordered_qids_sha256 mismatch -> fail closed!
+    with pytest.raises(ValueError, match="ordered_qids_sha256"):
+        validate_prebuilt_arm_cache(good_cache, [{"qid": 20}, {"qid": 10}], regime="v4clean", panel="z_np", ret_tag="Rret")
+
+    # 3. Missing `donor_copy_audit` or missing leak counter -> fail closed (NEVER default to 0)!
+    bad_no_audit = dict(good_cache, donor_copy_audit=None)
+    with pytest.raises(ValueError, match="donor_copy_audit"):
+        validate_prebuilt_arm_cache(bad_no_audit, recs, regime="v4clean", panel="z_np", ret_tag="Rret")
+
+    bad_partial_audit = dict(good_audit)
+    del bad_partial_audit["truth_copy_source_leaks"]
+    with pytest.raises(ValueError, match="truth_copy_source_leaks"):
+        validate_prebuilt_arm_cache(dict(good_cache, donor_copy_audit=bad_partial_audit), recs, regime="v4clean", panel="z_np", ret_tag="Rret")
+
+    # 4. Regime audit aggregation fails closed if ANY of the 4 pools is missing!
+    partial_pools = {k: good_audit for k in REQUIRED_REGIME_AUDIT_POOLS[:-1]}
+    with pytest.raises(ValueError, match="Missing mandatory donor_copy_audit pool"):
+        validate_regime_donor_audits(partial_pools, regime="v4clean")
+
+    # 5. Legacy 6-tuple job without provenance -> fail closed!
+    with pytest.raises(ValueError, match="provenance"):
+        _normalize_job_tuple((0, 0, 32, "C6H6O", None, 8))
+
+    # 6. Timing probe missing prep_receipt -> fail closed!
+    with pytest.raises(ValueError, match="prep_receipt"):
+        validate_timing_probe_cache({"probe_qids": [10], "probe_jobs": []}, regime="v4clean")
+
+
+def test_retainer_p1_gc_serve_and_eval_v4_unified_donor_planner_parity(tmp_path: Path) -> None:
+    """Retainer P1-4: Live `gc_serve.py` and `eval_graph_completion_v4.py` (including the FP16 timing probe)
+    MUST share ONE identical donor builder & draw planner producing bit-identical job lists and draw budgets."""
+    from unittest import mock
+
+    import polars as pl
+
+    from casmi.specworld.gc_serve import (
+        GraphCompletionServeConfig,
+        _split_jobs_across_cfg_scales,
+        plan_gc_query_jobs,
+        sample_graph_completion_gpu_only,
+    )
+    from scripts.specworld.eval_graph_completion_v4 import _build_v4_jobs_worker
+
+    quercetin = "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"  # C15H10O7
+    kaempferol = "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12"   # C15H10O6
+    morin = "O=c1c(O)c(-c2ccc(O)cc2O)oc2cc(O)cc(O)c12"       # C15H10O7 isomer
+    f_menu = [("C15H10O7", 0.72), ("C15H12O7", 0.28)]
+    cross_donors = [(kaempferol, 0.66, "distill")]  # triggers v4 fallback gate 0.62!
+    forbid = {(metric_key(quercetin) or "")[:14]}
+    serve_cfg = GraphCompletionServeConfig(
+        k_per_query=32, k_empty_db=32, max_donors=10, draws_per_donor=8, draws_empty=16, rounds=4
+    )
+
+    # 1. Direct parity between `gc_serve.plan_gc_query_jobs` and `eval_v4._build_v4_jobs_worker`
+    f_use, qts, serve_jobs = plan_gc_query_jobs(
+        f_menu=f_menu,
+        seed_smiles=[quercetin, morin],
+        cross_donors=cross_donors,
+        donor_policy="v4",
+        k_cap=32,
+        cfg=serve_cfg,
+        exclude_keys=forbid,
+    )
+    eval_res = _build_v4_jobs_worker(
+        {
+            "qi": 0,
+            "f_menu": f_menu,
+            "seed_smiles": [quercetin, morin],
+            "seed_mks": [],
+            "donor_forbid": forbid,
+            "cross_donors": cross_donors,
+            "serve_cfg": serve_cfg,
+            "k_cap": 32,
+        }
+    )
+    assert eval_res["f_menu_use"] == f_use and eval_res["quotas"] == qts
+    assert len(eval_res["jobs"]) == len(serve_jobs) and len(serve_jobs) > 2
+    for pj, ej in zip(serve_jobs, eval_res["jobs"], strict=True):
+        _qi, e_fi, e_q, e_form, e_sub, e_dr, e_prov = ej
+        assert (pj.fi, pj.quota, pj.formula, pj.n_draws, pj.provenance) == (e_fi, e_q, e_form, e_dr, e_prov)
+        if pj.donor_subgraph is None:
+            assert e_sub is None
+        else:
+            assert e_sub is not None
+            for ai in range(3):
+                assert np.array_equal(pj.donor_subgraph[ai], e_sub[ai])
+
+    # 2. End-to-end parity: `sample_graph_completion_gpu_only` passes exact same donor subgraphs & split draws!
+    mcfg = GraphCompletionConfig(
+        d_model=24, d_pair=24, n_layers=1, n_heads=2, triangle_rank=4,
+        spec_layers=1, spec_heads=2, max_atoms=32, max_peaks=16, fp_bits=16,
+    )
+    v4_ckpt = tmp_path / "gc_v4_parity.pt"
+    torch.save({"config": mcfg.to_dict(), "curriculum": "v4", "model": GraphCompletionDecoder(mcfg).state_dict()}, v4_ckpt)
+
+    class _FakeAdducts:
+        names = ["[M+H]+"]
+
+    class _FakeSpecStore:
+        adducts = _FakeAdducts()
+        adduct_id = np.array([0], dtype=np.int32)
+        precursor_mz = np.array([303.05], dtype=np.float64)
+        ce = np.array([[20.0]], dtype=np.float32)
+
+        def __len__(self) -> int:
+            return 1
+
+        def peaks(self, idx: int) -> tuple[np.ndarray, np.ndarray]:
+            return np.array([153.02, 303.05], dtype=np.float64), np.array([0.5, 1.0], dtype=np.float32)
+
+    seen_calls: list[dict] = []
+
+    def _spy_sample(self_m, formulas, *args, **kwargs):
+        seen_calls.append({"formulas": list(formulas), **kwargs})
+        return [[None] * d for d in kwargs["draws_per_job"]]
+
+    with mock.patch.object(GraphCompletionDecoder, "sample_complete_graphs", _spy_sample):
+        sample_graph_completion_gpu_only(
+            gc_ckpt=v4_ckpt,
+            gated_qids=[42],
+            queries_df=pl.DataFrame({"qid": [42], "spectra": [[0]]}),
+            query_store=_FakeSpecStore(),  # type: ignore[arg-type]
+            fh_top2_by_qid={42: f_menu},
+            seed_smiles_by_qid={42: [quercetin, morin]},
+            cross_donors_by_qid={42: cross_donors},
+            donor_exclude_keys_by_qid={42: forbid},
+            device=torch.device("cpu"),
+            cfg=serve_cfg,
+            force_fp16=False,
+        )
+
+    # 2 formulas x 2 CFG scales (0.5, 0.0) = 4 calls, matching eval_v4's planned jobs split across (0.5, 0.0)!
+    assert len(seen_calls) == 4
+    expected_calls = []
+    for fi in (0, 1):
+        fi_jobs = [(ej[4], ej[5]) for ej in eval_res["jobs"] if ej[1] == fi]
+        for cfg_s, s_dons, s_drs in _split_jobs_across_cfg_scales(fi_jobs, (0.5, 0.0)):
+            expected_calls.append((cfg_s, s_dons, s_drs))
+    for got_c, (exp_cfg, exp_dons, exp_drs) in zip(seen_calls, expected_calls, strict=True):
+        assert got_c["cfg_scale"] == exp_cfg
+        assert got_c["draws_per_job"] == exp_drs
+        assert got_c["query_ids"] == [42] * len(exp_drs)
+        assert len(got_c["donor_subgraphs"]) == len(exp_dons)
+        for gd, ed in zip(got_c["donor_subgraphs"], exp_dons, strict=True):
+            if ed is None:
+                assert gd is None
+            else:
+                assert gd is not None and all(np.array_equal(gd[i], ed[i]) for i in range(3))

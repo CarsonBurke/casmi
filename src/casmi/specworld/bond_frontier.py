@@ -707,6 +707,7 @@ def adjust_hypervalent_batch(
     v_logp: np.ndarray,
     temperatures: np.ndarray | None = None,
     base_seed: int = 0,
+    draw_seeds: np.ndarray | None = None,
 ) -> None:
     """Batch dynamic hypervalent `S(2<->4<->6)` / `P(3<->5)` adjustment."""
     b = len(n_atoms)
@@ -715,6 +716,7 @@ def adjust_hypervalent_batch(
         if n <= 1:
             continue
         temp = 0.0 if temperatures is None else float(temperatures[idx])
+        eff_seed = (int(draw_seeds[idx]) ^ int(base_seed)) if draw_seeds is not None else (base_seed + idx * 1307)
         new_e, _ = _try_adjust_hypervalent_single(
             atoms_z[idx, :n],
             charges[idx, :n],
@@ -729,7 +731,7 @@ def adjust_hypervalent_batch(
             forbidden_pairs[idx, :n, :n],
             v_logp[idx, :n],
             temp,
-            base_seed + idx * 1307,
+            eff_seed,
         )
         e_rem[idx] = new_e
 
@@ -847,6 +849,7 @@ def try_core_rewrite_batch(
     allow_bridge: bool = True,
     temperatures: np.ndarray | None = None,
     base_seed: int = 0,
+    draw_seeds: np.ndarray | None = None,
 ) -> np.ndarray:
     """Unlocked invariant-preserving core-rewrite kernel (GC v4): breaks up to `max_breaks[idx]`
     disfavored bond units/bonds (including donor single bonds, ring openings, and bridge/linker/
@@ -866,7 +869,12 @@ def try_core_rewrite_batch(
         if n <= 2 or lim <= 0 or thresh > 1e8:
             continue
         temp = 0.0 if temperatures is None else float(temperatures[idx])
-        state_rng = np.uint64(base_seed + idx * 3571) * np.uint64(6364136223846793005) + np.uint64(1442695040888963407)
+        eff_seed = (
+            np.uint64(draw_seeds[idx]) ^ np.uint64(base_seed)
+            if draw_seeds is not None
+            else np.uint64(base_seed + idx * 3571)
+        )
+        state_rng = eff_seed * np.uint64(6364136223846793005) + np.uint64(1442695040888963407)
         cur_e = int(e_rem[idx])
         cur_h = int(h_target[idx])
         cur_nc = int(n_comp[idx])
@@ -1434,6 +1442,7 @@ def advance_frontier_batch(
     temperatures: np.ndarray | None = None,
     top_k: int = 8,
     base_seed: int = 0,
+    draw_seeds: np.ndarray | None = None,
 ) -> None:
     """Advance a batch of `B` frontier states in-place via symmetry-aggregated Numba Top-K loop."""
     b = len(n_atoms)
@@ -1442,6 +1451,7 @@ def advance_frontier_batch(
         if n <= 1 or e_rem[idx] <= 0 or k_steps[idx] <= 0:
             continue
         temp = 0.0 if temperatures is None else float(temperatures[idx])
+        eff_seed = (int(draw_seeds[idx]) ^ int(base_seed)) if draw_seeds is not None else (base_seed + idx * 1009)
         nc, er, _, lp_s, st_c = _advance_frontier_single(
             atoms_z[idx, :n],
             donor_mask[idx, :n],
@@ -1460,7 +1470,7 @@ def advance_frontier_batch(
             prefer_frontier,
             temp,
             top_k,
-            base_seed + idx * 1009,
+            eff_seed,
         )
         n_comp[idx] = nc
         e_rem[idx] = er

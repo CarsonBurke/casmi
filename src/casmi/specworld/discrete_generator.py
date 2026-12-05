@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import asdict, dataclass
 from typing import NamedTuple
@@ -35,6 +36,31 @@ from casmi.specworld.generator import _ATOMIC
 MASK_BOND = 4
 MASK_CHARGE = 5
 POSTERIOR_BITS = 8192
+
+
+def _stable_draw_seed(
+    base_seed: int,
+    query_id: int | None,
+    formula: str,
+    donor_sub: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
+    abs_draw_idx: int,
+) -> int:
+    """Deterministic 63-bit per-draw seed bound strictly to `(base_seed, query_id, formula, donor_identity, abs_draw_idx)`.
+
+    Strictly independent of batch order, batch size, chunk index, and `max_total_draws` cap.
+    """
+    h = hashlib.sha256()
+    h.update(f"s={int(base_seed)}|q={'' if query_id is None else int(query_id)}|f={formula}|d={int(abs_draw_idx)}|".encode())
+    if donor_sub is None:
+        h.update(b"empty")
+    else:
+        da, db, dq = donor_sub
+        h.update(np.ascontiguousarray(da, dtype=np.int16).tobytes())
+        h.update(b"|")
+        h.update(np.ascontiguousarray(db, dtype=np.int8).tobytes())
+        h.update(b"|")
+        h.update(np.ascontiguousarray(dq, dtype=np.int8).tobytes())
+    return int.from_bytes(h.digest()[:8], "little") & 0x7FFFFFFFFFFFFFFF
 
 
 class BridgeCondition(NamedTuple):
@@ -1288,6 +1314,7 @@ class GraphCompletionDecoder(nn.Module):
         *,
         donor_subgraphs: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] | None = None,
         query_indices: list[int] | None = None,
+        query_ids: list[int] | None = None,
         draws: int = 16,
         draws_per_job: list[int] | None = None,
         rounds: int = 10,
@@ -1386,7 +1413,6 @@ class GraphCompletionDecoder(nn.Module):
                 [] for _ in range(b)
             ]
             p_pos = 0
-            chunk_seq = 0
             while p_pos < len(pieces):
                 batch_pieces: list[tuple[int, int, int]] = []
                 batch_dr = 0
@@ -1407,6 +1433,11 @@ class GraphCompletionDecoder(nn.Module):
                     int(query_indices[ji]) if query_indices is not None else ji
                     for ji, _, _ in batch_pieces
                 ]
+                sub_qids = (
+                    [int(query_ids[ji]) for ji, _, _ in batch_pieces]
+                    if query_ids is not None
+                    else None
+                )
                 sub_drs = [p_dr for _, _, p_dr in batch_pieces]
                 sub_offs = [p_off for _, p_off, _ in batch_pieces]
                 sub_out = self.sample_complete_graphs(
@@ -1423,6 +1454,7 @@ class GraphCompletionDecoder(nn.Module):
                     formula_vec,
                     donor_subgraphs=sub_dons,
                     query_indices=sub_qidx,
+                    query_ids=sub_qids,
                     draws_per_job=sub_drs,
                     rounds=rounds,
                     temperatures=temperatures,
@@ -1434,7 +1466,7 @@ class GraphCompletionDecoder(nn.Module):
                     max_round0_breaks=max_round0_breaks,
                     max_mid_breaks=max_mid_breaks,
                     cfg_scale=cfg_scale,
-                    seed=seed + chunk_seq * 10007,
+                    seed=seed,
                     precomputed_spec=(h_query, h_peak),
                     precomputed_null_spec=(h_query_null, h_peak_null) if use_cfg else None,
                     max_total_draws=None,
@@ -1442,7 +1474,6 @@ class GraphCompletionDecoder(nn.Module):
                 )
                 for (orig_ji, _, _), row_g in zip(batch_pieces, sub_out, strict=True):
                     out_accum[orig_ji].extend(row_g)
-                chunk_seq += 1
             return out_accum
 
         # 2. Initialize exact heavy-atom inventory + optional partial donor states per job
@@ -1501,6 +1532,7 @@ class GraphCompletionDecoder(nn.Module):
         taken_steps = np.zeros(total, dtype=np.int32)
 
         q_idx_for_draw = np.empty(total, dtype=np.int64)
+        draw_seeds = np.empty(total, dtype=np.int64)
         temps_all = np.empty(total, dtype=np.float32)
         step_temps = np.empty(total, dtype=np.float32)
         rw_thresh_all = np.full(total, 1e9, dtype=np.float32)
@@ -1509,12 +1541,15 @@ class GraphCompletionDecoder(nn.Module):
 
         for ji, st in enumerate(init_states):
             q_src = int(query_indices[ji]) if query_indices is not None else ji
+            qid_val = int(query_ids[ji]) if query_ids is not None else None
+            d_sub_j = donor_subgraphs[ji] if donor_subgraphs is not None else None
             lo, hi = int(job_off[ji]), int(job_off[ji + 1])
             dc = hi - lo
             d_off = int(_draw_offsets[ji]) if _draw_offsets is not None else 0
             q_idx_for_draw[lo:hi] = q_src
             for d in range(dc):
                 g_d = d_off + d
+                draw_seeds[lo + d] = _stable_draw_seed(seed, qid_val, formulas[ji], d_sub_j, g_d)
                 t_val = float(temperatures[g_d % len(temperatures)])
                 temps_all[lo + d] = t_val
                 step_temps[lo + d] = 0.0 if g_d == 0 else t_val  # Global draw 0 per job is strictly greedy!
@@ -1669,9 +1704,7 @@ class GraphCompletionDecoder(nn.Module):
                         idx = lo + d
                         t_d = float(temps_all[idx])
                         if (d_off + d) > 0 and t_d > 0.0:
-                            draw_rng = np.random.default_rng(
-                                (int(seed) ^ ((int(d_off + d) + 1) * 0x9E3779B1)) & 0x7FFFFFFF
-                            )
+                            draw_rng = np.random.default_rng(int(draw_seeds[idx]))
                             u_c = np.clip(draw_rng.random((n, 5)), 1e-7, 1.0 - 1e-7)
                             u_v = np.clip(draw_rng.random((n, 7)), 1e-7, 1.0 - 1e-7)
                             c_sc = c_log_np[idx, :n] - t_d * 0.5 * np.log(-np.log(u_c))
@@ -1719,7 +1752,8 @@ class GraphCompletionDecoder(nn.Module):
                     forbidden,
                     v_log_np,
                     step_temps,
-                    seed + r * 6131,
+                    r * 6131 + 17,
+                    draw_seeds,
                 )
 
             if allow_core_rewrite and r <= rounds - 3:
@@ -1747,7 +1781,8 @@ class GraphCompletionDecoder(nn.Module):
                     True,
                     True,
                     step_temps,
-                    seed + r * 4327,
+                    r * 4327 + 29,
+                    draw_seeds,
                 )
                 if np.any(n_br > 0):
                     broken_ttl[broken_mask] = 2
@@ -1808,7 +1843,8 @@ class GraphCompletionDecoder(nn.Module):
                 True,
                 step_temps,
                 8,
-                seed + r * 7919,
+                r * 7919 + 41,
+                draw_seeds,
             )
 
             # Freeze every draw that reached completion on this round (strictly independent of batch peers!)
