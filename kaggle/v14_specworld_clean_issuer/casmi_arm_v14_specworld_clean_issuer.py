@@ -64,6 +64,7 @@ START = time.monotonic()
 CATALOGUE_MANIFEST = "casmi-inverse-catalogue.json"
 ENTROPY_REFERENCE = Path("data/analog_reference")
 ISOMERS = "casmi-isomers.json"
+ISOMERS_EXPECTED_DATABASE = "data/db/structures.parquet"
 COPY_BLOCK = 1 << 24
 RUNTIME = "casmi-torch.json"
 SITE_PTH = "casmi-runtime.pth"
@@ -289,8 +290,11 @@ def _assert_confined_path(
     allowlist: frozenset[str] | set[str] | None = None,
     context: str = "confined_path",
     contract=None,
+    check_forbidden: bool = True,
 ) -> Path:
-    """Enforce root confinement, symlink-escape checks, and optional allowlist BEFORE opening/copying."""
+    """Enforce root confinement, symlink-escape checks, forbidden-path guard, and optional allowlist BEFORE opening/copying."""
+    if not check_forbidden:
+        raise ValueError(f"{context}: disabling forbidden-path validation is not permitted")
     raw_p = Path(path)
     root_p = Path(allow_root)
     if contract is not None:
@@ -313,6 +317,8 @@ def _assert_confined_path(
             rel_parts = raw_p.relative_to(root_res).parts
         except ValueError as exc:
             raise ValueError(f"{context}: path {raw_p} is outside allowed root {root_p}") from exc
+    if ".." in rel_parts:
+        raise ValueError(f"{context}: parent traversal '..' rejected in confined path {raw_p}")
 
     cur = root_p
     for seg in rel_parts:
@@ -523,12 +529,18 @@ def _load_release_contract(v8_root: Path | None = None):
     candidates: list[tuple[Path, Path | None]] = []
     if v8_root is not None:
         candidates.append((v8_root / "src/casmi/v8_unify/release_contract.py", v8_root))
-    repo_cand = Path(__file__).resolve().parents[2] / "src/casmi/v8_unify/release_contract.py"
+    repo_root = Path(__file__).resolve().parents[2]
+    repo_cand = repo_root / "src/casmi/v8_unify/release_contract.py"
     if all(c != repo_cand for c, _ in candidates):
-        candidates.append((repo_cand, None))
+        candidates.append((repo_cand, repo_root))
     for cand, root_guard in candidates:
-        if root_guard is not None and not cand.resolve(strict=False).is_relative_to(root_guard.resolve(strict=False)):
-            raise ValueError(f"release_contract.py escapes release root {root_guard}: {cand}")
+        if root_guard is not None:
+            _assert_confined_path(
+                cand,
+                allow_root=root_guard,
+                context="load_release_contract",
+                check_forbidden=True,
+            )
         if cand.is_file():
             mod_name = "_casmi_v14_release_contract"
             spec = importlib.util.spec_from_file_location(mod_name, cand)
@@ -852,28 +864,36 @@ def _resolve_slot_fill_weights_path(
     writer_root: Path | None = None,
 ) -> Path:
     """Shared `slot_fill.json` resolver used identically by commit-stub preflight AND live Stage-B."""
-    candidates: list[Path] = []
+    _assert_confined_path(v8_root, allow_root=v8_root, context="slot_fill_weights:v8_root", check_forbidden=True)
+    candidates: list[tuple[Path, Path]] = []
     sf_rel = v8_header.get("slot_fill_weights_relpath")
     if sf_rel is not None and sf_rel != "":
         contract = _load_release_contract(v8_root)
         manifest_files = _load_v8_manifest_files(v8_root, contract, context="slot_fill_weights")
         candidates.append(
-            contract.assert_confined_release_relpath(
+            (
+                contract.assert_confined_release_relpath(
+                    v8_root,
+                    sf_rel,
+                    manifest_files=manifest_files,
+                    is_dir=False,
+                    context="slot_fill_weights_relpath",
+                ),
                 v8_root,
-                sf_rel,
-                manifest_files=manifest_files,
-                is_dir=False,
-                context="slot_fill_weights_relpath",
             )
         )
-    if (v8_root / "slot_fill.json") not in candidates:
-        candidates.append(v8_root / "slot_fill.json")
+    v8_default = v8_root / "slot_fill.json"
+    if all(p != v8_default for p, _ in candidates):
+        candidates.append((v8_default, v8_root))
     if writer_root is not None:
-        candidates.append(writer_root / "slot_fill.json")
-    found = next((p for p in candidates if p.is_file()), None)
-    if found is None:
-        raise FileNotFoundError(f"v13-v8contract requires slot_fill.json; checked {[str(p) for p in candidates]}")
-    return found
+        _assert_confined_path(writer_root, allow_root=writer_root, context="slot_fill_weights:writer_root", check_forbidden=True)
+        candidates.append((writer_root / "slot_fill.json", writer_root))
+    for cand_p, cand_root in candidates:
+        if os.path.islink(cand_p) or cand_p.exists():
+            _assert_confined_path(cand_p, allow_root=cand_root, context="slot_fill_weights", check_forbidden=True)
+        if cand_p.is_file():
+            return cand_p
+    raise FileNotFoundError(f"v13-v8contract requires slot_fill.json; checked {[str(p) for p, _ in candidates]}")
 
 
 def build_stage_b_artifact_manifest(
@@ -1057,7 +1077,7 @@ def _verify_v8_artifact_entries(
             if k in req_ckpt_keys:
                 missing_items.append(f"{k} (unset in {V8_RELEASE})")
             continue
-        p = v8_root / str(rel)
+        p = _assert_confined_manifest_member(v8_root, rel, what=f"{context}:{k}")
         if not p.is_file() or p.stat().st_size <= 0:
             missing_items.append(f"{k}={rel}")
         else:
@@ -1069,7 +1089,7 @@ def _verify_v8_artifact_entries(
         rel = str(entry["relpath"])
         is_dir = bool(entry["is_dir"])
         req_sub = tuple(entry.get("required_subfiles", ()))
-        p = v8_root / rel
+        p = _assert_confined_manifest_member(v8_root, rel, what=f"{context}:{role}")
         if is_dir:
             if not p.is_dir():
                 missing_items.append(f"{role}={rel} (missing dir)")
@@ -1109,26 +1129,29 @@ def _verify_v8_artifact_entries(
             elif role in V14_OPTIONAL_CHECKPOINT_KEYS:
                 checked_ckpts[rel] = p.stat().st_size
 
+    def _has_dep(dep_k: str) -> bool:
+        dep_rel = v8_header.get(dep_k)
+        if not dep_rel:
+            return False
+        dep_p = _assert_confined_manifest_member(v8_root, dep_rel, what=f"{context}:pass2_dep:{dep_k}")
+        return dep_p.exists()
+
     if v8_header.get("distill_se3_cache_relpath"):
         for dep_k in ("specembed_v3_relpath", "specembed_v3_cache_relpath", "lib_open_structures_relpath"):
-            dep_rel = v8_header.get(dep_k)
-            if not dep_rel or not (v8_root / str(dep_rel)).exists():
-                missing_items.append(f"pass2_dep:{dep_k}={dep_rel}")
+            if not _has_dep(dep_k):
+                missing_items.append(f"pass2_dep:{dep_k}={v8_header.get(dep_k)}")
     if v8_header.get("specembed_v3_cache_relpath"):
         for dep_k in ("specembed_v3_relpath", "lib_open_structures_relpath"):
-            dep_rel = v8_header.get(dep_k)
-            if not dep_rel or not (v8_root / str(dep_rel)).exists():
-                missing_items.append(f"pass2_dep:{dep_k}={dep_rel}")
+            if not _has_dep(dep_k):
+                missing_items.append(f"pass2_dep:{dep_k}={v8_header.get(dep_k)}")
     if v8_header.get("isorefine_v2_relpath") or v8_header.get("specgen_v4_relpath"):
         for dep_k in ("specembed_v2_relpath", "specuni_trunk_relpath", "specgen_donor_store_relpath"):
-            dep_rel = v8_header.get(dep_k)
-            if not dep_rel or not (v8_root / str(dep_rel)).exists():
-                missing_items.append(f"pass2_dep:{dep_k}={dep_rel}")
+            if not _has_dep(dep_k):
+                missing_items.append(f"pass2_dep:{dep_k}={v8_header.get(dep_k)}")
     if v8_header.get("modular_np_relpath"):
         for dep_k in ("modular_np_bank_relpath", "data_root_relpath"):
-            dep_rel = v8_header.get(dep_k)
-            if not dep_rel or not (v8_root / str(dep_rel)).exists():
-                missing_items.append(f"pass2_dep:{dep_k}={dep_rel}")
+            if not _has_dep(dep_k):
+                missing_items.append(f"pass2_dep:{dep_k}={v8_header.get(dep_k)}")
 
     if missing_items:
         raise FileNotFoundError(
@@ -1480,7 +1503,13 @@ def _probe_cuda_preflight(timeout_s: float = 10.0) -> dict:
     }
 
 
-def _read_csv_header_and_ids(csv_path: Path) -> tuple[list[str], list[str]]:
+def _read_csv_header_and_ids(csv_path: Path, *, allow_root: Path | None = None) -> tuple[list[str], list[str]]:
+    _assert_confined_path(
+        csv_path,
+        allow_root=allow_root if allow_root is not None else csv_path.parent,
+        context="read_csv_header_and_ids",
+        check_forbidden=True,
+    )
     with csv_path.open(newline="", encoding="utf-8") as fh:
         reader = csv.reader(fh)
         hdr = next(reader, None)
@@ -1493,14 +1522,31 @@ def _read_csv_header_and_ids(csv_path: Path) -> tuple[list[str], list[str]]:
 def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str, str]:
     if (pin := header.get("inverse_catalogue_sha256")) is None:
         return {}
+    _assert_confined_path(overlay, allow_root=overlay, context="inverse_catalogue_env:overlay", check_forbidden=True)
+    _assert_confined_path(assets, allow_root=assets, context="inverse_catalogue_env:assets", check_forbidden=True)
     marker = find(CATALOGUE_MANIFEST)
     assert marker is not None
+    _assert_confined_discovered_marker(marker, allow_root=marker.parent, context="inverse_catalogue_env:marker")
     raw = marker.read_bytes()
     if hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError("inverse catalogue manifest does not match the W1 overlay pin")
-    db = "data/db/structures.parquet"
-    bundle = overlay if (overlay / db).is_file() else assets
-    receipt = json.loads((bundle / "casmi-release.json").read_text())["files"][db]
+    db = ISOMERS_EXPECTED_DATABASE
+    overlay_db = overlay / db
+    _assert_confined_path(overlay_db, allow_root=overlay, context="inverse_catalogue_env:overlay_db", check_forbidden=True)
+    if overlay_db.is_file():
+        bundle = overlay
+    else:
+        assets_db = assets / db
+        _assert_confined_path(assets_db, allow_root=assets, context="inverse_catalogue_env:assets_db", check_forbidden=True)
+        bundle = assets
+    manifest_p = bundle / "casmi-release.json"
+    _assert_confined_path(
+        manifest_p,
+        allow_root=bundle,
+        context="inverse_catalogue_env:casmi-release.json",
+        check_forbidden=True,
+    )
+    receipt = json.loads(manifest_p.read_text())["files"][db]
     if json.loads(raw)["catalogue_sha256"] != receipt["sha256"]:
         raise ValueError("inverse catalogue manifest belongs to another W1 database")
     return {"CASMI_INVERSE_CATALOGUE": str(marker.parent), "CASMI_INVERSE_CATALOGUE_SHA256": pin}
@@ -1550,6 +1596,14 @@ def run_commit_stub_preflight(
         ("v8-release", raw_v8, V8_RELEASE),
     ):
         _assert_confined_discovered_marker(root / marker_name, allow_root=root, context=f"commit_stub:{name}:{marker_name}")
+        rel_man = root / "casmi-release.json"
+        if os.path.islink(rel_man) or rel_man.exists():
+            _assert_confined_path(
+                rel_man,
+                allow_root=root,
+                context=f"commit_stub:{name}:casmi-release.json",
+                check_forbidden=True,
+            )
         if not root.is_dir() or not (root / marker_name).is_file():
             raise FileNotFoundError(
                 f"commit_stub preflight: required attached bundle {name!r} missing {marker_name} under {root}"
@@ -1575,13 +1629,15 @@ def run_commit_stub_preflight(
     rt_manifest = json.loads(runtime_marker.read_text())
     runtime_manifest_files = _stat_verify_manifest(rt_root, "torch runtime")
     if (site_rel := rt_manifest.get("site")) is not None:
-        _assert_confined_path(rt_root / site_rel, allow_root=rt_root, context="commit_stub:runtime_site")
-        if not (rt_root / site_rel).is_file():
+        site_p = _assert_confined_manifest_member(rt_root, site_rel, what="commit_stub:runtime_site")
+        if not site_p.is_file():
             raise FileNotFoundError(f"commit_stub preflight: torch runtime missing site archive {site_rel}")
     else:
         for whl in rt_manifest.get("wheels", ()):
-            _assert_confined_path(rt_root / "wheels" / whl, allow_root=rt_root, context="commit_stub:runtime_wheel")
-            if not (rt_root / "wheels" / whl).is_file():
+            if not isinstance(whl, str) or not whl.strip() or "\x00" in whl:
+                raise ValueError(f"commit_stub:runtime_wheel: invalid wheel name {whl!r}")
+            whl_p = _assert_confined_manifest_member(rt_root, f"wheels/{whl}", what="commit_stub:runtime_wheel")
+            if not whl_p.is_file():
                 raise FileNotFoundError(f"commit_stub preflight: torch runtime missing wheel {whl}")
     bundles_checked["runtime"] = True
 
@@ -1609,7 +1665,16 @@ def run_commit_stub_preflight(
         contract=_load_release_contract(raw_v8),
     )
     bundles_checked["package-v7"] = True
-    bundles_checked["isomers"] = bool(isomers_marker is not None and isomers_marker.is_file())
+    if isomers_marker is not None:
+        _validate_isomers_attachment(
+            isomers_marker,
+            assets=raw_assets,
+            overlay=raw_overlay,
+            require_db_exists=False,
+        )
+        bundles_checked["isomers"] = True
+    else:
+        bundles_checked["isomers"] = False
 
     # 2. Validate casmi-v8-release.json header, shared v14 bundle identity, FormulaHead index, slot_fill.json, and ALL v14 artifacts
     if v8_header.get("zero_nist") is not True:
@@ -1653,6 +1718,7 @@ def run_commit_stub_preflight(
     run_stage_py = raw_v8 / "scripts/v8_release/run_v8_stage.py"
     serve_py = raw_v8 / "scripts/v8_release/serve_v8_on_v7fix.py"
     for p in (run_stage_py, serve_py):
+        _assert_confined_path(p, allow_root=raw_v8, context=f"commit_stub:staged_script:{p.name}", check_forbidden=True)
         if not p.is_file():
             raise FileNotFoundError(f"commit_stub preflight: missing staged script {p}")
     run_stage_src = run_stage_py.read_text(encoding="utf-8")
@@ -1765,6 +1831,9 @@ def run_commit_stub_preflight(
 def harden(test: Path, out: Path) -> Path:
     import polars as pl
 
+    _assert_confined_path(test, allow_root=test.parent, context="harden:test", check_forbidden=True)
+    _assert_confined_path(out, allow_root=out.parent, context="harden:out", check_forbidden=True)
+
     sys.path.insert(0, str(TREE / "src"))
     try:
         from casmi.chem import parse_adduct
@@ -1851,6 +1920,8 @@ def harden(test: Path, out: Path) -> Path:
 
 
 def events(ledger: Path) -> list[dict]:
+    if os.path.islink(ledger) or ledger.exists():
+        _assert_confined_path(ledger, allow_root=ledger.parent, context="events:ledger", check_forbidden=True)
     if not ledger.is_file():
         return []
     out = []
@@ -1861,11 +1932,18 @@ def events(ledger: Path) -> list[dict]:
 
 
 def note(ledger: Path, event: str, stage: str, **detail: object) -> None:
+    _assert_confined_path(ledger, allow_root=ledger.parent, context="note:ledger", check_forbidden=True)
     with ledger.open("a") as f:
         f.write(json.dumps({"event": event, "stage": stage, "time": time.time(), **detail}) + "\n")
 
 
-def unpack(archive: Path, sha256: str, out: Path) -> None:
+def unpack(archive: Path, sha256: str, out: Path, *, allow_root: Path | None = None) -> None:
+    _assert_confined_path(
+        archive,
+        allow_root=allow_root if allow_root is not None else archive.parent,
+        context="unpack:archive",
+        check_forbidden=True,
+    )
     out.mkdir(parents=True)
     digest = hashlib.sha256()
     with archive.open("rb") as stream, subprocess.Popen(
@@ -1882,7 +1960,25 @@ def unpack(archive: Path, sha256: str, out: Path) -> None:
         raise ValueError(f"{archive}: " + (f"tar exited {code}" if code else "SHA256 mismatch"))
 
 
-def copy_hashed(src: Path, dst: Path) -> str:
+def copy_hashed(
+    src: Path,
+    dst: Path,
+    *,
+    src_root: Path | None = None,
+    dst_root: Path | None = None,
+) -> str:
+    _assert_confined_path(
+        src,
+        allow_root=src_root if src_root is not None else src.parent,
+        context="copy_hashed:src",
+        check_forbidden=True,
+    )
+    _assert_confined_path(
+        dst,
+        allow_root=dst_root if dst_root is not None else dst.parent,
+        context="copy_hashed:dst",
+        check_forbidden=True,
+    )
     digest = hashlib.sha256()
     with src.open("rb", buffering=0) as i, dst.open("wb", buffering=0) as o:
         with contextlib.suppress(OSError, AttributeError):
@@ -1951,10 +2047,124 @@ print(json.dumps({"queries": len(m), **tally}))
 """
 
 
-def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading.Thread | None, dict[str, str]]:
+def _resolve_confined_database_source(
+    *,
+    tree: Path | None = None,
+    assets: Path | None = None,
+    overlay: Path | None = None,
+    context: str,
+    require_exists: bool = True,
+) -> tuple[Path | None, Path | None]:
+    """Resolve and confine `data/db/structures.parquet` directly from validated attachment roots (never from untrusted header strings)."""
+    if overlay is not None or assets is not None:
+        if overlay is not None:
+            _assert_confined_path(overlay, allow_root=overlay, context=f"{context}:overlay", check_forbidden=True)
+            ov_db = overlay / ISOMERS_EXPECTED_DATABASE
+            _assert_confined_path(ov_db, allow_root=overlay, context=f"{context}:overlay_database", check_forbidden=True)
+            if ov_db.is_file():
+                return ov_db, overlay
+        if assets is not None:
+            _assert_confined_path(assets, allow_root=assets, context=f"{context}:assets", check_forbidden=True)
+            as_db = assets / ISOMERS_EXPECTED_DATABASE
+            _assert_confined_path(as_db, allow_root=assets, context=f"{context}:assets_database", check_forbidden=True)
+            if as_db.is_file():
+                return as_db, assets
+        if require_exists:
+            raise FileNotFoundError(
+                f"{context}: missing required {ISOMERS_EXPECTED_DATABASE} under validated overlay/assets attachments"
+            )
+        return None, None
+    if tree is None:
+        if require_exists:
+            raise FileNotFoundError(f"{context}: no attachment or tree root supplied for {ISOMERS_EXPECTED_DATABASE}")
+        return None, None
+    _assert_confined_path(tree, allow_root=tree, context=f"{context}:tree", check_forbidden=True)
+    tree_db = tree / ISOMERS_EXPECTED_DATABASE
+    _assert_confined_path(tree_db, allow_root=tree, context=f"{context}:tree_database", check_forbidden=True)
+    if require_exists and not tree_db.is_file():
+        raise FileNotFoundError(f"{context}: missing required {ISOMERS_EXPECTED_DATABASE} under {tree}")
+    return (tree_db, tree) if tree_db.is_file() else (None, None)
+
+
+def _validate_isomers_attachment(
+    marker: Path,
+    *,
+    tree: Path | None = None,
+    assets: Path | None = None,
+    overlay: Path | None = None,
+    require_db_exists: bool = True,
+) -> tuple[Path, dict, dict, dict[str, Path], Path | None, Path | None]:
+    """Validate `casmi-isomers.json`, `casmi-release.json`, all member files, expected `database` relpath,
+    and the validated attachment database source BEFORE copying or opening ANY target file."""
+    root = marker.parent
+    _assert_confined_path(root, allow_root=root, context="mount_isomers:root", check_forbidden=True)
+    _assert_confined_path(marker, allow_root=root, context="mount_isomers:marker", check_forbidden=True)
+    header = json.loads(marker.read_text())
+    if not isinstance(header, dict):
+        raise ValueError("mount_isomers: casmi-isomers.json must be a JSON object")
+
+    # Reject arbitrary / absolute / traversal / escaping `database` paths from header BEFORE open()!
+    db_rel = header.get("database")
+    if not isinstance(db_rel, str) or not db_rel.strip() or "\x00" in db_rel:
+        raise ValueError(f"mount_isomers: invalid database path in header: {db_rel!r}")
+    db_rel_p = Path(db_rel)
+    if db_rel_p.is_absolute() or db_rel.startswith(("/", "\\")) or ".." in db_rel_p.parts:
+        raise ValueError(f"mount_isomers: unsafe database path in header escapes root: {db_rel!r}")
+    _check_forbidden_path_parts_local(db_rel_p, context="mount_isomers:database", label="logical")
+    if db_rel_p.as_posix() != ISOMERS_EXPECTED_DATABASE:
+        raise ValueError(
+            f"mount_isomers: unexpected database path {db_rel!r} (expected {ISOMERS_EXPECTED_DATABASE!r})"
+        )
+
+    files_list = header.get("files")
+    if not isinstance(files_list, list) or not files_list:
+        raise ValueError("mount_isomers: casmi-isomers.json has missing or empty 'files' list")
+
+    man_p = root / "casmi-release.json"
+    _assert_confined_path(man_p, allow_root=root, context="mount_isomers:casmi-release.json", check_forbidden=True)
+    receipts_raw = json.loads(man_p.read_text())
+    receipts = receipts_raw.get("files") if isinstance(receipts_raw, dict) else None
+    if not isinstance(receipts, dict):
+        raise ValueError("mount_isomers: casmi-release.json has missing or invalid 'files' mapping")
+
+    validated_isomer_srcs: dict[str, Path] = {}
+    for name in files_list:
+        validated_isomer_srcs[name] = _assert_confined_manifest_member(root, name, what="mount_isomers")
+        if name not in receipts:
+            raise ValueError(f"mount_isomers: header file {name!r} missing from casmi-release.json")
+
+    db_source, db_allow_root = _resolve_confined_database_source(
+        tree=tree,
+        assets=assets,
+        overlay=overlay,
+        context="mount_isomers",
+        require_exists=require_db_exists,
+    )
+    return root, header, receipts, validated_isomer_srcs, db_source, db_allow_root
+
+
+def start_mirror(
+    env: dict[str, str],
+    test: Path,
+    tree: Path,
+    *,
+    assets: Path | None = None,
+    overlay: Path | None = None,
+) -> tuple[threading.Thread | None, dict[str, str]]:
     ready: dict[str, str] = {}
     if not env:
         return None, ready
+    cat_dir = Path(env["CASMI_INVERSE_CATALOGUE"])
+    _assert_confined_path(cat_dir, allow_root=cat_dir, context="start_mirror:catalogue_dir", check_forbidden=True)
+    _assert_confined_path(test, allow_root=test.parent, context="start_mirror:test", check_forbidden=True)
+    db_source, _db_root = _resolve_confined_database_source(
+        tree=tree,
+        assets=assets,
+        overlay=overlay,
+        context="start_mirror",
+        require_exists=True,
+    )
+    assert db_source is not None
     dest = tree / "data/inverse-catalogue"
 
     def copy() -> None:
@@ -1964,11 +2174,11 @@ def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading
                 sys.executable,
                 "-c",
                 MIRROR,
-                env["CASMI_INVERSE_CATALOGUE"],
+                str(cat_dir),
                 str(dest),
                 env["CASMI_INVERSE_CATALOGUE_SHA256"],
                 str(test),
-                str(tree / "data/db/structures.parquet"),
+                str(db_source),
                 str(MIRROR_PPM),
                 str(MIRROR_THREADS),
             ],
@@ -1991,25 +2201,33 @@ def start_mirror(env: dict[str, str], test: Path, tree: Path) -> tuple[threading
     return thread, ready
 
 
-def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threading.Thread | None:
+def mount_isomers(
+    tree: Path,
+    after: threading.Thread | None = None,
+    *,
+    assets: Path | None = None,
+    overlay: Path | None = None,
+) -> threading.Thread | None:
     marker = find(ISOMERS, required=False)
     if marker is None:
         stamp("isomers catalogue: not attached; guided seeds compute fingerprints")
         return None
+
+    # Fail-closed synchronous validation BEFORE spawning thread or opening any target/database path!
+    root, header, receipts, validated_isomer_srcs, db_source, db_allow_root = _validate_isomers_attachment(
+        marker,
+        tree=tree,
+        assets=assets,
+        overlay=overlay,
+        require_db_exists=True,
+    )
+    assert db_source is not None and db_allow_root is not None
 
     def copy() -> None:
         staging = tree / "data/e2s/.isomers-partial"
         if after is not None:
             after.join()
         try:
-            header = json.loads(marker.read_text())
-            root = marker.parent
-            _assert_confined_path(root, allow_root=root, context="mount_isomers:root")
-            _assert_confined_path(root / "casmi-release.json", allow_root=root, context="mount_isomers:casmi-release.json")
-            receipts = json.loads((root / "casmi-release.json").read_text())["files"]
-            validated_isomer_srcs: dict[str, Path] = {}
-            for name in header["files"]:
-                validated_isomer_srcs[name] = _assert_confined_manifest_member(root, name, what="mount_isomers")
             need = sum(receipts[name]["bytes"] for name in header["files"])
             free = shutil.disk_usage(next(p for p in (tree, *tree.parents) if p.exists())).free
             if free < need + (16 << 30):
@@ -2021,13 +2239,17 @@ def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threadin
             for name in sorted(header["files"], key=lambda n: receipts[n]["bytes"]):
                 src_f = validated_isomer_srcs[name]
                 dst_f = staging / Path(name)
-                _assert_confined_path(dst_f, allow_root=staging, context=f"mount_isomers:dst:{name}")
+                _assert_confined_path(dst_f, allow_root=staging, context=f"mount_isomers:dst:{name}", check_forbidden=True)
                 dst_f.parent.mkdir(parents=True, exist_ok=True)
-                if copy_hashed(src_f, dst_f) != receipts[name]["sha256"]:
+                if copy_hashed(src_f, dst_f, src_root=root, dst_root=staging) != receipts[name]["sha256"]:
                     raise ValueError(f"{name}: SHA256 mismatch")
-            with (tree / header["database"]).open("rb") as db:
+            # Hash the already-validated attachment database source directly (NEVER `tree / header["database"]`!)
+            _assert_confined_path(db_source, allow_root=db_allow_root, context="mount_isomers:db_source", check_forbidden=True)
+            with db_source.open("rb") as db:
                 mounted = hashlib.file_digest(db, "sha256").hexdigest()
-            built = json.loads((staging / "meta.json").read_text())["database"]["sha256"]
+            meta_p = staging / "meta.json"
+            _assert_confined_path(meta_p, allow_root=staging, context="mount_isomers:meta.json", check_forbidden=True)
+            built = json.loads(meta_p.read_text())["database"]["sha256"]
             (staging.parent / "isomers").unlink(missing_ok=True)
             staging.rename(staging.parent / "isomers")
             seconds = time.monotonic() - t0
@@ -2047,13 +2269,16 @@ def mount_isomers(tree: Path, after: threading.Thread | None = None) -> threadin
 def install_runtime() -> None:
     manifest = find(RUNTIME)
     assert manifest is not None
+    _assert_confined_discovered_marker(manifest, allow_root=manifest.parent, context="install_runtime:manifest")
     runtime = json.loads(manifest.read_text())
     pinned = runtime["packages"]
     if (site := runtime.get("site")) is not None:
         verify(manifest.parent, "torch runtime", streamed=frozenset({site}))
         site_p = _assert_confined_manifest_member(manifest.parent, site, what="torch runtime")
-        receipt = json.loads((manifest.parent / "casmi-release.json").read_text())["files"][site]
-        unpack(site_p, receipt["sha256"], TREE / "site")
+        rt_man_p = manifest.parent / "casmi-release.json"
+        _assert_confined_path(rt_man_p, allow_root=manifest.parent, context="install_runtime:casmi-release.json", check_forbidden=True)
+        receipt = json.loads(rt_man_p.read_text())["files"][site]
+        unpack(site_p, receipt["sha256"], TREE / "site", allow_root=manifest.parent)
         pth = Path(sysconfig.get_paths()["purelib"]) / SITE_PTH
         pth.write_text(f"import sys; sys.path.insert(0, {str(TREE / 'site')!r})\n")
         stamp(f"torch runtime unpacked: {site} into {TREE / 'site'}")
@@ -2091,12 +2316,15 @@ def install_runtime() -> None:
 def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Path) -> None:
     if (binding := header.get("entropy_reference")) is None:
         return
+    _assert_confined_path(overlay, allow_root=overlay, context="mount_entropy_reference:overlay", check_forbidden=True)
+    _assert_confined_path(assets, allow_root=assets, context="mount_entropy_reference:assets", check_forbidden=True)
+    _assert_confined_path(tree, allow_root=tree, context="mount_entropy_reference:tree", check_forbidden=True)
     reference = overlay / ENTROPY_REFERENCE
-    _assert_confined_path(reference, allow_root=overlay, context="mount_entropy_reference:reference")
+    _assert_confined_path(reference, allow_root=overlay, context="mount_entropy_reference:reference", check_forbidden=True)
     complete_p = reference / "complete.json"
-    _assert_confined_path(complete_p, allow_root=overlay, context="mount_entropy_reference:complete.json")
+    _assert_confined_path(complete_p, allow_root=overlay, context="mount_entropy_reference:complete.json", check_forbidden=True)
     assets_man_p = assets / "casmi-release.json"
-    _assert_confined_path(assets_man_p, allow_root=assets, context="mount_entropy_reference:assets_manifest")
+    _assert_confined_path(assets_man_p, allow_root=assets, context="mount_entropy_reference:assets_manifest", check_forbidden=True)
     raw = complete_p.read_bytes()
     assets_manifest = assets_man_p.read_bytes()
     if (
@@ -2105,17 +2333,16 @@ def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Pat
     ):
         raise ValueError("entropy reference does not match the W1 overlay and base pins")
     for name, receipt in json.loads(raw)["outputs"].items():
+        mounted = _assert_confined_manifest_member(reference, name, what="mount_entropy_reference")
+        _assert_confined_path(mounted, allow_root=overlay, context=f"mount_entropy_reference:{name}", check_forbidden=True)
         path = Path(name)
-        if path.is_absolute() or ".." in path.parts:
-            raise ValueError(f"entropy reference payload mismatch: {name}")
-        mounted = reference / path
-        _assert_confined_path(mounted, allow_root=overlay, context=f"mount_entropy_reference:{name}")
         check_digest = path.name in {"usable.sha256", "information.json"}
         if mounted.stat().st_size != receipt["bytes"] or (
             check_digest and hashlib.sha256(mounted.read_bytes()).hexdigest() != receipt["sha256"]
         ):
             raise ValueError(f"entropy reference payload mismatch: {name}")
     index = tree / "data/test/work/analog_index"
+    _assert_confined_path(index.parent, allow_root=tree, context="mount_entropy_reference:index_parent", check_forbidden=True)
     if index.is_symlink() and index.resolve() == reference.resolve():
         return
     index.parent.mkdir(parents=True, exist_ok=True)
@@ -2408,6 +2635,7 @@ def localize_v8_assets(
 
 def atomic_publish(candidate: Path, out: Path, expected_sha256: str, expected_bytes: int) -> None:
     """Atomically replace `out` ONLY after verifying exact candidate byte length and SHA-256."""
+    _assert_confined_path(candidate, allow_root=candidate.parent, context="atomic_publish:candidate", check_forbidden=True)
     if not candidate.is_file():
         raise FileNotFoundError(f"atomic_publish: missing candidate submission {candidate}")
     if not _is_hex64(expected_sha256) or int(expected_bytes) <= 0:
@@ -2475,7 +2703,9 @@ def validate_and_publish_stage_b(
       6. `out/submission.csv` exists and matches exact SHA-256 & byte size in `v8_stage_receipt.json`.
     Raises on ANY defect without publishing `out`.
     """
+    _assert_confined_path(v8_work, allow_root=v8_work, context="validate_and_publish_stage_b:v8_work", check_forbidden=True)
     stage_rec_p = v8_work / "v8_stage_receipt.json"
+    _assert_confined_path(stage_rec_p, allow_root=v8_work, context="validate_and_publish_stage_b:receipt", check_forbidden=True)
     if not stage_rec_p.is_file():
         raise FileNotFoundError(f"FAIL-CLOSED Stage-B: missing required receipt {stage_rec_p}")
     stage_rec = json.loads(stage_rec_p.read_text(encoding="utf-8"))
@@ -2743,6 +2973,7 @@ def validate_and_publish_stage_b(
     sub_bytes = int(sub_info.get("bytes", -1))
 
     candidate_csv = v8_work / "out/submission.csv"
+    _assert_confined_path(candidate_csv, allow_root=v8_work, context="validate_and_publish_stage_b:submission.csv", check_forbidden=True)
     atomic_publish(candidate_csv, out, sub_sha, sub_bytes)
     note(
         ledger,
@@ -2784,6 +3015,8 @@ def run_v8_release_stage(
     assert v8_marker is not None and v7_marker is not None
     v8_root = v8_marker.parent
     v7_root = v7_marker.parent
+    _assert_confined_discovered_marker(v8_marker, allow_root=v8_root, context="run_v8_release_stage:v8_marker")
+    _assert_confined_discovered_marker(v7_marker, allow_root=v7_root, context="run_v8_release_stage:v7_marker")
     verify(v8_root, "v14-specworld-clean-issuer bundle")
     v8_header = json.loads(v8_marker.read_text())
     validate_v14_release_bundle(
@@ -2825,7 +3058,7 @@ def run_v8_release_stage(
         raise TimeoutError(f"FAIL-CLOSED Stage-B: insufficient time budget ({budget_s:.0f}s left)")
 
     bundle_rel = str(v8_header.get("bundle_relpath") or "model_bundle.json")
-    bundle_local_p = v8_local / bundle_rel
+    bundle_local_p = _assert_confined_manifest_member(v8_local, bundle_rel, what="run_v8_release_stage:bundle")
     bundle_local_bytes = bundle_local_p.read_bytes()
     expected_bundle_sha = hashlib.sha256(bundle_local_bytes).hexdigest()
     bundle_local_obj = json.loads(bundle_local_bytes.decode("utf-8"))
@@ -2939,6 +3172,16 @@ def main() -> None:
     # Enforce the EXACT same shared v14 identity & FormulaHead index check BEFORE Stage-A!
     if raw_v8 is None or raw_v8_header is None:
         raise FileNotFoundError("rerun entry: required v14 release bundle (casmi-v8-release.json) is missing")
+    for b_name, b_root in (("assets", assets), ("overlay", overlay), ("writer", writer)):
+        _assert_confined_path(b_root, allow_root=b_root, context=f"rerun entry:{b_name}", check_forbidden=True)
+        rel_man = b_root / "casmi-release.json"
+        if os.path.islink(rel_man) or rel_man.exists():
+            _assert_confined_path(
+                rel_man,
+                allow_root=b_root,
+                context=f"rerun entry:{b_name}:casmi-release.json",
+                check_forbidden=True,
+            )
     validate_v14_release_bundle(
         raw_v8,
         raw_v8_header,
@@ -2946,16 +3189,21 @@ def main() -> None:
         context="rerun entry",
     )
     verify(writer, "writer release")
-    header = json.loads((writer / "casmi-writer.json").read_text())
+    writer_hdr_p = writer / "casmi-writer.json"
+    _assert_confined_path(writer_hdr_p, allow_root=writer, context="main:casmi-writer.json", check_forbidden=True)
+    header = json.loads(writer_hdr_p.read_text())
     wheels = _collect_confined_wheels(assets)
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
     install_runtime()
 
     source = stage_rerun_payloads(assets, overlay, writer, TREE)
-    w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
+    overlay_hdr_p = overlay / "casmi-overlay.json"
+    _assert_confined_path(overlay_hdr_p, allow_root=overlay, context="main:casmi-overlay.json", check_forbidden=True)
+    w1_header = json.loads(overlay_hdr_p.read_text())
     mode = w1_header["mode"]
     workers = int(os.environ.get("CASMI_WORKERS", min(len(os.sched_getaffinity(0)), 8)))
     compiler = writer / "compile_cache.py"
+    _assert_confined_path(compiler, allow_root=writer, context="main:compile_cache.py", check_forbidden=True)
     work, keep = TREE / "writer/work", WORK / "writer"
     writer_env: dict[str, str] = {}
     if archive is not None:
@@ -2982,8 +3230,14 @@ def main() -> None:
     ledger.unlink(missing_ok=True)
     writer_env[LEDGER] = str(ledger)
 
-    mirroring, catalogue = start_mirror(inverse_catalogue_env(w1_header, overlay, assets), test, TREE)
-    isomers = mount_isomers(TREE, after=mirroring)
+    mirroring, catalogue = start_mirror(
+        inverse_catalogue_env(w1_header, overlay, assets),
+        test,
+        TREE,
+        assets=assets,
+        overlay=overlay,
+    )
+    isomers = mount_isomers(TREE, after=mirroring, assets=assets, overlay=overlay)
     hardened = harden(test, TREE / "hardened/test.parquet")
     run("casmi.data.test_set", "--src", hardened)
     stamp("test set converted")

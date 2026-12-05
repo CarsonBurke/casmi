@@ -5697,3 +5697,444 @@ def test_r6_p1_full_six_file_spectra_store_sha256_pin_and_commit_stub_manifest_c
         )
     staged_ce_p.write_bytes(orig_ce)
 
+
+def test_r7_p0_1_mount_isomers_rejects_unconfined_header_database_before_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R7-P0-1: `mount_isomers` requires exact expected relative `database` path (`data/db/structures.parquet`),
+    rejects absolute / traversal / unexpected / forbidden `database` paths AND escaping database symlinks
+    BEFORE `open()`, and hashes the already-validated attachment source file directly."""
+    import builtins
+    import hashlib
+    import os
+    from unittest import mock
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    spec = importlib.util.spec_from_file_location("_test_r7_p0_1_launcher", launcher_p)
+    assert spec is not None and spec.loader is not None
+    l_mod = importlib.util.module_from_spec(spec)
+    sys.modules["_test_r7_p0_1_launcher"] = l_mod
+    spec.loader.exec_module(l_mod)
+
+    inp_root = tmp_path / "input"
+    tree = tmp_path / "tree"
+    assets = inp_root / "assets"
+    overlay = inp_root / "overlay"
+    iso_root = inp_root / "isomers"
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir(parents=True)
+    outside_db = outside_dir / "db.parquet"
+    outside_db.write_bytes(b"OUTSIDE-SECRET-DB")
+
+    db_bytes = b"VALID-ATTACHMENT-DB-BYTES"
+    db_sha = hashlib.sha256(db_bytes).hexdigest()
+    (assets / "data/db").mkdir(parents=True)
+    (assets / "data/db/structures.parquet").write_bytes(db_bytes)
+    overlay.mkdir(parents=True)
+    iso_root.mkdir(parents=True)
+
+    iso_files = {
+        "fp.npy": b"FPBYTES",
+        "db_to_row.npy": b"ROWBYTES",
+        "meta.json": json.dumps({"database": {"sha256": db_sha}}).encode("utf-8"),
+    }
+    receipts: dict[str, dict[str, object]] = {}
+    for fname, raw in iso_files.items():
+        (iso_root / fname).write_bytes(raw)
+        receipts[fname] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+    (iso_root / "casmi-release.json").write_text(json.dumps({"files": receipts}), encoding="utf-8")
+
+    monkeypatch.setattr(l_mod, "INPUT", inp_root)
+    monkeypatch.setattr(l_mod, "TREE", tree)
+    l_mod._FIND_CACHE.clear()
+
+    opened_paths: list[str] = []
+    orig_path_open = Path.open
+    orig_builtin_open = builtins.open
+
+    def _spy_path_open(self: Path, *args, **kwargs):
+        opened_paths.append(str(self))
+        return orig_path_open(self, *args, **kwargs)
+
+    def _spy_builtin_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            opened_paths.append(os.fspath(file))
+        return orig_builtin_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _spy_path_open)
+    monkeypatch.setattr(builtins, "open", _spy_builtin_open)
+
+    # 1. Malicious header `database` values rejected fail-closed BEFORE `open()` ever touches target!
+    for bad_db, token, err_pat in (
+        ("/etc/passwd", "/etc/passwd", "unsafe database path"),
+        ("../outside/db.parquet", "db.parquet", "unsafe database path"),
+        ("data/db/other.parquet", "other.parquet", "unexpected database path"),
+        ("splits/h2_frozen_20261127/structures.parquet", "h2_frozen", "forbidden"),
+    ):
+        (iso_root / l_mod.ISOMERS).write_text(
+            json.dumps({"files": list(iso_files), "database": bad_db}),
+            encoding="utf-8",
+        )
+        l_mod._FIND_CACHE.clear()
+        opened_paths.clear()
+        with pytest.raises(ValueError, match=err_pat):
+            l_mod.mount_isomers(tree, assets=assets, overlay=overlay)
+        assert not any(token in p for p in opened_paths), f"mount_isomers opened {token}: {opened_paths}"
+        assert not (tree / "data/e2s/isomers").exists()
+        assert not (tree / "data/e2s/.isomers-partial").exists()
+
+    # 2. Valid header `"database": "data/db/structures.parquet"`, BUT escaping symlink for attachment DB
+    #    is rejected BEFORE `open()`!
+    (iso_root / l_mod.ISOMERS).write_text(
+        json.dumps({"files": list(iso_files), "database": "data/db/structures.parquet"}),
+        encoding="utf-8",
+    )
+    bad_assets = tmp_path / "bad_assets"
+    (bad_assets / "data/db").mkdir(parents=True)
+    (bad_assets / "data/db/structures.parquet").symlink_to(outside_db)
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.mount_isomers(tree, assets=bad_assets, overlay=overlay)
+    assert not any("db.parquet" in p or "structures.parquet" in p for p in opened_paths)
+
+    # 3. Standalone `mount_isomers(tree)` (without assets/overlay) rejects escaping symlink at `tree/data/db/structures.parquet`
+    bad_tree = tmp_path / "bad_tree"
+    (bad_tree / "data/db").mkdir(parents=True)
+    (bad_tree / "data/db/structures.parquet").symlink_to(outside_db)
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.mount_isomers(bad_tree)
+    assert not any("db.parquet" in p or "structures.parquet" in p for p in opened_paths)
+
+    # 4. Positive path: valid header + validated attachment `assets/data/db/structures.parquet` (even without
+    #    a copy inside `tree`!) hashes the validated attachment file directly and mounts cleanly!
+    monkeypatch.setattr(Path, "open", orig_path_open)
+    monkeypatch.setattr(builtins, "open", orig_builtin_open)
+    fake_usage = mock.Mock(free=64 << 30)
+    with mock.patch.object(l_mod.shutil, "disk_usage", return_value=fake_usage):
+        thr = l_mod.mount_isomers(tree, assets=assets, overlay=overlay)
+        assert thr is not None
+        thr.join(timeout=10.0)
+        assert not thr.is_alive()
+    assert (tree / "data/e2s/isomers/fp.npy").read_bytes() == b"FPBYTES"
+    assert (tree / "data/e2s/isomers/db_to_row.npy").read_bytes() == b"ROWBYTES"
+    assert not (tree / "data/e2s/.isomers-partial").exists()
+
+
+def test_r7_p0_2_inverse_catalogue_and_launcher_reject_release_manifest_leaf_symlink_before_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R7-P0-2: Leaf symlinks for `assets/casmi-release.json` or `overlay/casmi-release.json` pointing
+    outside their attachment root are rejected BEFORE `open()` in `inverse_catalogue_env`, commit-stub
+    preflight, AND rerun entry — and `writer/slot_fill.json` leaf symlinks are also rejected BEFORE `open()`."""
+    import builtins
+    import hashlib
+    import os
+    from unittest import mock
+
+    launcher_p = REPO_ROOT / "kaggle/v14_specworld_clean_issuer/casmi_arm_v14_specworld_clean_issuer.py"
+    spec = importlib.util.spec_from_file_location("_test_r7_p0_2_launcher", launcher_p)
+    assert spec is not None and spec.loader is not None
+    l_mod = importlib.util.module_from_spec(spec)
+    sys.modules["_test_r7_p0_2_launcher"] = l_mod
+    spec.loader.exec_module(l_mod)
+
+    builder_p = REPO_ROOT / "scripts/v8_release/build_kaggle_release.py"
+    b_spec = importlib.util.spec_from_file_location("_test_r7_p0_2_builder", builder_p)
+    assert b_spec is not None and b_spec.loader is not None
+    b_mod = importlib.util.module_from_spec(b_spec)
+    sys.modules["_test_r7_p0_2_builder"] = b_mod
+    b_spec.loader.exec_module(b_mod)
+
+    fake_repo = _make_fake_builder_repo(tmp_path / "bld")
+    inputs = _make_complete_v14_builder_inputs(tmp_path / "bld")
+    v14_bundle = _make_synthetic_v14_bundle_for_c1_corpus(
+        tmp_path / "bld", inputs["c1_corpus_dir"] / "structures.parquet"
+    )
+    staged_v8 = tmp_path / "stub/v8"
+    b_mod.stage_dataset(
+        repo_root=fake_repo,
+        bundle_json=v14_bundle,
+        bundle_name="v14_specworld_clean_issuer",
+        out_dir=staged_v8,
+        no_fwd40=True,
+        fwd5_latent_ce=True,
+        commit_stub=True,
+        **inputs,
+    )
+    env = _build_r4_stub_env(tmp_path / "stub", l_mod, monkeypatch, staged_v8=staged_v8)
+    raw_assets: Path = env["raw_assets"]  # type: ignore[assignment]
+    raw_overlay: Path = env["raw_overlay"]  # type: ignore[assignment]
+    raw_writer: Path = env["raw_writer"]  # type: ignore[assignment]
+    raw_test: Path = env["raw_test"]  # type: ignore[assignment]
+    raw_sample: Path = env["raw_sample"]  # type: ignore[assignment]
+    v8_header: dict = env["v8_header"]  # type: ignore[assignment]
+    v7_marker: Path = env["v7_marker"]  # type: ignore[assignment]
+    runtime_marker: Path = env["runtime_marker"]  # type: ignore[assignment]
+    inp_root = tmp_path / "stub"
+    monkeypatch.setattr(l_mod, "INPUT", inp_root)
+    monkeypatch.setattr(l_mod, "WORK", tmp_path / "work")
+    monkeypatch.setattr(l_mod, "TREE", tmp_path / "tree")
+
+    # Attach a valid inverse-catalogue dataset + wire `inverse_catalogue_sha256` into overlay header
+    db_bytes = b"SYNTHETIC-W1-DB"
+    db_sha = hashlib.sha256(db_bytes).hexdigest()
+    (raw_assets / "data/db").mkdir(parents=True, exist_ok=True)
+    (raw_assets / "data/db/structures.parquet").write_bytes(db_bytes)
+    cat_dir = inp_root / "invcat"
+    cat_dir.mkdir(parents=True, exist_ok=True)
+    cat_manifest_bytes = json.dumps({"catalogue_sha256": db_sha}).encode("utf-8")
+    (cat_dir / l_mod.CATALOGUE_MANIFEST).write_bytes(cat_manifest_bytes)
+    cat_pin = hashlib.sha256(cat_manifest_bytes).hexdigest()
+    w1_hdr_with_pin = {"mode": "test", "inverse_catalogue_sha256": cat_pin}
+    (raw_overlay / "casmi-overlay.json").write_text(json.dumps(w1_hdr_with_pin), encoding="utf-8")
+
+    valid_rel_json = json.dumps(
+        {"files": {"data/db/structures.parquet": {"bytes": len(db_bytes), "sha256": db_sha}}}
+    )
+    (raw_assets / "casmi-release.json").write_text(valid_rel_json, encoding="utf-8")
+    l_mod._FIND_CACHE.clear()
+
+    # Baseline clean inverse_catalogue_env succeeds
+    cat_env = l_mod.inverse_catalogue_env(w1_hdr_with_pin, raw_overlay, raw_assets)
+    assert cat_env["CASMI_INVERSE_CATALOGUE"] == str(cat_dir)
+    assert cat_env["CASMI_INVERSE_CATALOGUE_SHA256"] == cat_pin
+
+    # Outside secret file targeted by malicious leaf symlinks
+    outside_secret = tmp_path / "outside_escape/leaked_manifest.json"
+    outside_secret.parent.mkdir(parents=True, exist_ok=True)
+    outside_secret.write_text(valid_rel_json, encoding="utf-8")
+
+    opened_paths: list[str] = []
+    orig_path_open = Path.open
+    orig_builtin_open = builtins.open
+
+    def _spy_path_open(self: Path, *args, **kwargs):
+        opened_paths.append(str(self))
+        return orig_path_open(self, *args, **kwargs)
+
+    def _spy_builtin_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            opened_paths.append(os.fspath(file))
+        return orig_builtin_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _spy_path_open)
+    monkeypatch.setattr(builtins, "open", _spy_builtin_open)
+    cpu_cuda = {"probe": "nvidia-smi", "available": False, "device_count": 0, "devices": []}
+
+    # Case A: Leaf symlink on `assets/casmi-release.json` pointing outside `assets`
+    (raw_assets / "casmi-release.json").unlink()
+    (raw_assets / "casmi-release.json").symlink_to(outside_secret)
+    l_mod._FIND_CACHE.clear()
+
+    # 1. Direct `inverse_catalogue_env` rejects BEFORE `open()`
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.inverse_catalogue_env(w1_hdr_with_pin, raw_overlay, raw_assets)
+    assert not any("leaked_manifest.json" in p or "assets/casmi-release.json" in p for p in opened_paths)
+
+    # 2. Commit-stub preflight rejects BEFORE `open()`
+    opened_paths.clear()
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        ValueError, match="escapes allowed root"
+    ):
+        l_mod.run_commit_stub_preflight(
+            raw_test=raw_test,
+            raw_sample=raw_sample,
+            raw_assets=raw_assets,
+            raw_overlay=raw_overlay,
+            raw_writer=raw_writer,
+            raw_v8=staged_v8,
+            v8_header=v8_header,
+            v7_marker=v7_marker,
+            runtime_marker=runtime_marker,
+            out_dir=tmp_path / "stub/work_sym_assets",
+            stub_required=True,
+        )
+    assert not any("leaked_manifest.json" in p or "assets/casmi-release.json" in p for p in opened_paths)
+
+    # 3. Rerun entry (`main()` with `KAGGLE_IS_COMPETITION_RERUN=1`) rejects BEFORE `open()`
+    monkeypatch.setenv(l_mod.RERUN, "1")
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.main()
+    assert not any("leaked_manifest.json" in p or "assets/casmi-release.json" in p for p in opened_paths)
+    monkeypatch.delenv(l_mod.RERUN, raising=False)
+
+    # Restore clean `assets/casmi-release.json`; now test Case B: leaf symlink on `overlay/casmi-release.json`!
+    (raw_assets / "casmi-release.json").unlink()
+    (raw_assets / "casmi-release.json").write_text(valid_rel_json, encoding="utf-8")
+    (raw_overlay / "data/db").mkdir(parents=True, exist_ok=True)
+    (raw_overlay / "data/db/structures.parquet").write_bytes(db_bytes)
+    (raw_overlay / "casmi-release.json").symlink_to(outside_secret)
+    l_mod._FIND_CACHE.clear()
+
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.inverse_catalogue_env(w1_hdr_with_pin, raw_overlay, raw_assets)
+    assert not any("leaked_manifest.json" in p or "overlay/casmi-release.json" in p for p in opened_paths)
+
+    opened_paths.clear()
+    with mock.patch.object(l_mod, "_probe_cuda_preflight", return_value=cpu_cuda), pytest.raises(
+        ValueError, match="escapes allowed root"
+    ):
+        l_mod.run_commit_stub_preflight(
+            raw_test=raw_test,
+            raw_sample=raw_sample,
+            raw_assets=raw_assets,
+            raw_overlay=raw_overlay,
+            raw_writer=raw_writer,
+            raw_v8=staged_v8,
+            v8_header=v8_header,
+            v7_marker=v7_marker,
+            runtime_marker=runtime_marker,
+            out_dir=tmp_path / "stub/work_sym_overlay",
+            stub_required=True,
+        )
+    assert not any("leaked_manifest.json" in p or "overlay/casmi-release.json" in p for p in opened_paths)
+
+    monkeypatch.setenv(l_mod.RERUN, "1")
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod.main()
+    assert not any("leaked_manifest.json" in p or "overlay/casmi-release.json" in p for p in opened_paths)
+    monkeypatch.delenv(l_mod.RERUN, raising=False)
+
+    # Case C (bonus audit guard): leaf symlink on fallback `writer/slot_fill.json` rejected BEFORE `open()`!
+    sym_v8 = tmp_path / "sf_v8"
+    sym_v8.mkdir()
+    sym_writer = tmp_path / "sf_writer"
+    sym_writer.mkdir()
+    (sym_writer / "slot_fill.json").symlink_to(outside_secret)
+    opened_paths.clear()
+    with pytest.raises(ValueError, match="escapes allowed root"):
+        l_mod._resolve_slot_fill_weights_path({}, sym_v8, writer_root=sym_writer)
+    assert not any("leaked_manifest.json" in p or "slot_fill.json" in p for p in opened_paths)
+
+
+def test_r7_p1_empty_db_last_ranked_proposal_perturbation_zero_ulp_invariant() -> None:
+    """R7-P1: On empty-DB (`n_db == 0`) queries with 3+ Pass-2 proposals, perturbing the last-ranked
+    proposal's SpecUni score by `-100` / `-1000` (even when it starts above the top two on SpecUni
+    while staying last overall via forward scores!) has EXACTLY `0.0 ULP` effect on the top two
+    proposals' per-engine `p2_phys_z_*`, `p2_phys_score`, and Rank-1 winner — and deep negative
+    forward log-likelihoods never saturate at `-6.0`."""
+    empty_slots = pl.DataFrame(
+        schema={
+            "qid": pl.Int64,
+            "ik14": pl.String,
+            "smiles": pl.String,
+            "formula": pl.String,
+            "member": pl.Boolean,
+            "hyp": pl.Boolean,
+            "written": pl.Boolean,
+            "release": pl.Float64,
+            "s2": pl.Float64,
+            "su29_norag": pl.Float64,
+            "fwd5_lce_bilat": pl.Float64,
+            "fwd6_lce_bilat": pl.Float64,
+            "fwd45_tta_ll": pl.Float64,
+        }
+    )
+    empty_base = np.zeros(0, dtype=np.float64)
+    pol_empty = Top25DisplacementConfig(
+        enabled=True,
+        c1_enabled=False,
+        pass2_enabled=True,
+        p2_merge_mode="bayes",
+        p2_protect_stagea_top1_writer=False,
+        p2_max_slots_empty_db=10,
+    )
+
+    p2_iks = ["P2TOPA00000107", "P2TOPB00000107", "P2LAST00000107"]
+    p2_sm = [_SMILES_POOL[10], _SMILES_POOL[11], _SMILES_POOL[12]]
+    km = dict(zip(p2_sm, p2_iks, strict=True))
+
+    # Adversarial empty-DB query:
+    #   - Proposal A: su29=10.0, fwd=-2.0 (strong forward, lower SpecUni)
+    #   - Proposal B: su29=14.0, fwd=-5.0 (strong SpecUni, moderate forward)
+    #   - Proposal C (strictly last-ranked overall due to fwd=-40.0): su29 starts at +30.0, then -70.0 (-100), -970.0 (-1000)!
+    # Under the old proposal-cohort median/Q75 calibration, perturbing C's su29 by -100 shrank su29's
+    # cohort SD from 11.86 to 2.97 and FLIPPED Rank 1 from A to B!
+    top_a_scores: list[float] = []
+    top_b_scores: list[float] = []
+    top_a_zs: list[tuple[float, ...]] = []
+    top_b_zs: list[tuple[float, ...]] = []
+    r1_winners: list[str] = []
+    r2_runners: list[str] = []
+    issued_top2_scores: list[tuple[float, float]] = []
+
+    for delta in (0.0, -100.0, -1000.0):
+        c_su29 = 30.0 + delta
+        p2_raw = pl.DataFrame(
+            {
+                "qid": [107, 107, 107],
+                "ik14": p2_iks,
+                "metric_key": p2_iks,
+                "smiles": p2_sm,
+                "formula": ["C6H12O"] * 3,
+                "source": [SRC_GC_V2, SRC_PASS2_C3, SRC_PASS2_C3],
+                "su29_norag": [10.0, 14.0, c_su29],
+                "fwd5_lce_bilat": [-2.0, -5.0, -40.0],
+                "fwd6_lce_bilat": [-2.0, -5.0, -40.0],
+                "fwd45_tta_ll": [-2.0, -5.0, -40.0],
+                "fh_gap": [0.0, 0.0, 0.0],
+            }
+        )
+        _, p2_anc = anchor_pass2_pure_physics(empty_slots, p2_raw)
+        sc_list = [float(v) for v in p2_anc["p2_phys_score"].to_list()]
+        # Confirm C strictly stays last-ranked across all perturbations!
+        assert sc_list[2] < min(sc_list[0], sc_list[1]), f"Expected C last-ranked, got {sc_list}"
+        top_a_scores.append(sc_list[0])
+        top_b_scores.append(sc_list[1])
+        z_cols = sorted(c for c in p2_anc.columns if c.startswith("p2_phys_z_"))
+        top_a_zs.append(tuple(float(p2_anc[c][0]) for c in z_cols))
+        top_b_zs.append(tuple(float(p2_anc[c][1]) for c in z_cols))
+
+        out_sl, out_sc, km_out, _aud = apply_top25_displacement_policy(
+            empty_slots,
+            empty_base,
+            pol_empty,
+            pass2_cands=p2_anc,
+            phys_scores=np.zeros(0, dtype=np.float64),
+            slot_phys_z=empty_slots,
+            key_map=dict(km),
+            workers=1,
+        )
+        iss, _ = issue_top25_from_scores(out_sl, out_sc, km_out, workers=1)
+        keys = [km_out[s] for s in iss["smiles"][0]]
+        assert keys[2] == "P2LAST00000107"
+        r1_winners.append(keys[0])
+        r2_runners.append(keys[1])
+        issued_top2_scores.append((float(out_sc[0]), float(out_sc[1])))
+
+    # Bit-for-bit (0.0 ULP) invariance across delta = 0, -100, -1000!
+    assert top_a_scores[0] == top_a_scores[1] == top_a_scores[2]
+    assert top_b_scores[0] == top_b_scores[1] == top_b_scores[2]
+    assert top_a_zs[0] == top_a_zs[1] == top_a_zs[2]
+    assert top_b_zs[0] == top_b_zs[1] == top_b_zs[2]
+    assert r1_winners[0] == r1_winners[1] == r1_winners[2]
+    assert r2_runners[0] == r2_runners[1] == r2_runners[2]
+    assert issued_top2_scores[0] == issued_top2_scores[1] == issued_top2_scores[2]
+
+    # Also verify deep negative forward log-likelihoods on empty-DB never saturate identically at -6.0!
+    p2_deep_a = pl.DataFrame(
+        {
+            "qid": [108, 108, 108, 108],
+            "ik14": ["D1", "D2", "D3", "D4"],
+            "su29_norag": [0.0, 0.0, 0.0, 0.0],
+            "fwd5_lce_bilat": [-20.0, -30.0, -40.0, -50.0],
+            "fwd6_lce_bilat": [-20.0, -30.0, -40.0, -50.0],
+            "fwd45_tta_ll": [-20.0, -30.0, -40.0, -50.0],
+        }
+    )
+    p2_deep_b = p2_deep_a.with_columns(
+        pl.when(pl.col("ik14") == "D4").then(pl.lit(-1000.0)).otherwise(pl.col("su29_norag")).alias("su29_norag")
+    )
+    _, anc_da = anchor_pass2_pure_physics(empty_slots, p2_deep_a)
+    _, anc_db = anchor_pass2_pure_physics(empty_slots, p2_deep_b)
+    da_sc = [float(v) for v in anc_da["p2_phys_score"].to_list()]
+    db_sc = [float(v) for v in anc_db["p2_phys_score"].to_list()]
+    assert da_sc[0] > da_sc[1] > da_sc[2] > da_sc[3], f"Deep negative LL saturated: {da_sc}"
+    assert da_sc[0] == db_sc[0] and da_sc[1] == db_sc[1] and da_sc[2] == db_sc[2]
+
+

@@ -177,6 +177,15 @@ DEFAULT_ENGINE_SD_PRIORS: dict[str, float] = {
     "fwd45_tta_ll": 1.5,
 }
 
+DEFAULT_ENGINE_MU_PRIORS: dict[str, float] = {
+    "su29_norag": 0.0,
+    "specuni_norag": 0.0,
+    "tc_v3_norag": 0.0,
+    "fwd5_lce_bilat": 0.0,
+    "fwd6_lce_bilat": 0.0,
+    "fwd45_tta_ll": 0.0,
+}
+
 
 def shared_engine_physics_margin(
     challenger_z: Mapping[str, float | None] | None,
@@ -231,6 +240,7 @@ def anchor_pass2_pure_physics(
     ),
     eb_k0: float = 5.0,
     sd_priors: dict[str, float] | None = None,
+    mu_priors: dict[str, float] | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Standardize BOTH Stage-A reference rows and Pass-2 candidates strictly per-query against Stage-A
     using lower-tail-invariant robust upper-half spread:
@@ -242,20 +252,25 @@ def anchor_pass2_pure_physics(
     - NEVER shrinks multi-spectrum bags (`H1` `SD=15..20`) downward toward single-spectrum W1 priors
       (for Gaussian scores, `1.4826 * (Q75 - median) == 1.000 * SD`).
     - Strictly 0.0 ULP invariant to changing a last-ranked decoy's score (50% lower-tail breakdown point,
-      never using non-robust `std()`), and NEVER lets Pass-2 decoys alter `sd_safe` when Stage-A
-      reference rows exist (`n_db >= 1`):
-        * `n_db >= 3`: reference `(median, max(1.4826 * (Q75_db - median_db), sd_prior))`;
-        * `1 <= n_db < 3`: reference `(median, sd_prior)` (zero Pass-2 contamination);
-        * `n_db == 0` (empty Stage-A): within-query Pass-2 `(median, max(1.4826 * (Q75_p2 - median_p2), sd_prior))`.
+      never using non-robust `std()`), and NEVER uses proposal-cohort statistics (`median`/`Q75`/`std`/`IQR`):
+        * `n_db >= 3`: reference `(median_db, max(1.4826 * (Q75_db - median_db), sd_prior))`, clipped to `[-6, 6]`;
+        * `1 <= n_db < 3`: reference `(median_db, sd_prior)`, clipped to `[-6, 6]` (zero Pass-2 contamination);
+        * `n_db == 0` (empty Stage-A): fixed per-engine calibration `(mu_prior, sd_prior)` (default `mu_prior=0.0`,
+          unclipped linear `(x - mu_prior) / sd_prior`, ZERO dependence on the proposal cohort so every proposal's
+          anchored score is strictly row-independent and perturbing a bottom-ranked proposal can NEVER alter the
+          scores or Rank-1 ordering of other proposals!).
     - Guaranteed `0.0 ULP` invariant to other queries in the batch!
     """
     _ = eb_k0  # Kept for signature compatibility
     priors = dict(DEFAULT_ENGINE_SD_PRIORS)
     if sd_priors:
         priors.update({str(k): float(v) for k, v in sd_priors.items()})
+    mu_map = dict(DEFAULT_ENGINE_MU_PRIORS)
+    if mu_priors:
+        mu_map.update({str(k): float(v) for k, v in mu_priors.items()})
 
     active_engs = [
-        (col, float(w), float(priors.get(col, 1.8)))
+        (col, float(w), float(priors.get(col, 1.8)), float(mu_map.get(col, 0.0)))
         for col, w in engine_weights
         if col in p2_raw_df.columns or col in db_phys_df.columns
     ]
@@ -265,9 +280,11 @@ def anchor_pass2_pure_physics(
             f"{db_phys_df.columns} / {p2_raw_df.columns}"
         )
 
-    # Compute per-query robust (median, Q75, count) strictly from Stage-A reference rows when available
+    # Compute per-query robust (median, Q75, count) strictly from Stage-A reference rows when available.
+    # NEVER compute proposal-cohort statistics on `p2_raw_df`: empty-DB (`n_db == 0`) queries strictly use
+    # fixed per-engine calibration `(mu_prior, sd_prior)` so each proposal row is 100% independent!
     db_stats_parts: list[pl.Expr] = []
-    for col, _, _ in active_engs:
+    for col, _, _, _ in active_engs:
         if col in db_phys_df.columns:
             x = pl.when(pl.col(col).cast(pl.Float64).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
             db_stats_parts.extend([
@@ -281,42 +298,21 @@ def anchor_pass2_pure_physics(
     else:
         db_stats = pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64)})
 
-    # Fallback within-query robust stats on p2_raw_df strictly for empty-Stage-A (`n_db == 0`) queries
-    p2_stats_parts: list[pl.Expr] = []
-    for col, _, _ in active_engs:
-        if col in p2_raw_df.columns:
-            x = pl.when(pl.col(col).cast(pl.Float64).is_finite()).then(pl.col(col).cast(pl.Float64)).otherwise(None)
-            p2_stats_parts.extend([
-                x.median().alias(f"__p2mu_{col}"),
-                x.quantile(0.75, interpolation="linear").alias(f"__p2q75_{col}"),
-                x.count().alias(f"__p2cnt_{col}"),
-            ])
-    p2_stats = (
-        p2_raw_df.group_by(pl.col("qid").cast(pl.Int64)).agg(p2_stats_parts)
-        if (not p2_raw_df.is_empty() and p2_stats_parts)
-        else pl.DataFrame({"qid": pl.Series([], dtype=pl.Int64)})
-    )
-
     def _apply_anchor(df: pl.DataFrame) -> pl.DataFrame:
-        z_empty_exprs = [pl.lit(None, dtype=pl.Float64).alias(f"{P2_PHYS_Z_PREFIX}{col}") for col, _, _ in active_engs]
+        z_empty_exprs = [pl.lit(None, dtype=pl.Float64).alias(f"{P2_PHYS_Z_PREFIX}{col}") for col, _, _, _ in active_engs]
         if df.is_empty():
             return df.with_columns(pl.lit(None, dtype=pl.Float64).alias("p2_phys_score"), *z_empty_exprs)
         work = df.with_columns(pl.col("qid").cast(pl.Int64))
         if not db_stats.is_empty():
             work = work.join(db_stats, on="qid", how="left", maintain_order="left")
-        if not p2_stats.is_empty():
-            work = work.join(p2_stats, on="qid", how="left", maintain_order="left")
         z_exprs: list[pl.Expr] = []
         z_cols_weights: list[tuple[str, float]] = []
         drop_cols: list[str] = []
-        for col, w, sp in active_engs:
+        for col, w, sp, mp in active_engs:
             mu_c = f"__mu_{col}"
             q75_c = f"__q75_{col}"
             cnt_c = f"__cnt_{col}"
-            p2mu_c = f"__p2mu_{col}"
-            p2q75_c = f"__p2q75_{col}"
-            p2cnt_c = f"__p2cnt_{col}"
-            for tmpc in (mu_c, q75_c, cnt_c, p2mu_c, p2q75_c, p2cnt_c):
+            for tmpc in (mu_c, q75_c, cnt_c):
                 if tmpc in work.columns:
                     drop_cols.append(tmpc)
             z_name = f"{P2_PHYS_Z_PREFIX}{col}"
@@ -324,17 +320,6 @@ def anchor_pass2_pure_physics(
                 z_exprs.append(pl.lit(None, dtype=pl.Float64).alias(z_name))
                 continue
             has_db_cols = cnt_c in work.columns and mu_c in work.columns and q75_c in work.columns
-            if p2cnt_c in work.columns and p2mu_c in work.columns and p2q75_c in work.columns:
-                n_p2 = pl.col(p2cnt_c).fill_null(0).cast(pl.Float64)
-                usd_p2 = (
-                    pl.when((n_p2 >= 3.0) & pl.col(p2q75_c).is_finite() & pl.col(p2mu_c).is_finite())
-                    .then((pl.col(p2q75_c) - pl.col(p2mu_c)).clip(lower_bound=0.0) * 1.4826)
-                    .otherwise(0.0)
-                )
-                sd_p2_safe = pl.max_horizontal(usd_p2, pl.lit(sp))
-            else:
-                sd_p2_safe = pl.lit(sp)
-
             if has_db_cols:
                 n_db = pl.col(cnt_c).fill_null(0).cast(pl.Float64)
                 has_db_any = (n_db >= 1.0) & pl.col(mu_c).is_finite()
@@ -348,16 +333,19 @@ def anchor_pass2_pure_physics(
                     pl.max_horizontal(usd_db, pl.lit(sp))
                 ).otherwise(pl.lit(sp))
 
-                mu_expr = pl.when(has_db_any).then(pl.col(mu_c)).otherwise(
-                    pl.col(p2mu_c).fill_null(0.0) if p2mu_c in work.columns else pl.lit(0.0)
-                )
-                sd_expr = pl.when(has_db_any).then(sd_db_safe).otherwise(sd_p2_safe)
+                mu_expr = pl.when(has_db_any).then(pl.col(mu_c)).otherwise(pl.lit(mp))
+                sd_expr = pl.when(has_db_any).then(sd_db_safe).otherwise(pl.lit(sp))
             else:
-                mu_expr = pl.col(p2mu_c).fill_null(0.0) if p2mu_c in work.columns else pl.lit(0.0)
-                sd_expr = sd_p2_safe
+                has_db_any = pl.lit(False)
+                mu_expr = pl.lit(mp)
+                sd_expr = pl.lit(sp)
             sd_safe = pl.when(sd_expr.is_finite()).then(sd_expr.clip(lower_bound=0.25)).otherwise(pl.lit(sp))
             fin = pl.col(col).cast(pl.Float64).is_finite()
-            z = ((pl.col(col).cast(pl.Float64) - mu_expr) / sd_safe).clip(-6.0, 6.0)
+            z_raw = (pl.col(col).cast(pl.Float64) - mu_expr) / sd_safe
+            # Apply [-6, 6] Z-clip strictly when anchored to Stage-A reference rows (`has_db_any`).
+            # On empty-DB (`n_db == 0`), preserve linear `(x - mu_prior) / sd_prior` so raw negative
+            # forward log-likelihoods never saturate identically at -6.0 and every row stays 100% independent.
+            z = pl.when(has_db_any).then(z_raw.clip(-6.0, 6.0)).otherwise(z_raw)
             z_exprs.append(pl.when(fin).then(z).otherwise(None).cast(pl.Float64).alias(z_name))
             z_cols_weights.append((z_name, float(w)))
 
