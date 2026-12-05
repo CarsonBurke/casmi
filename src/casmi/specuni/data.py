@@ -700,7 +700,7 @@ class FastBagPacker:
         from functools import partial
 
         from casmi.cache import random_access
-        from casmi.e2s.kpack import _copy_same
+        from casmi.e2s.kpack import GatheredStore, _copy_same
         from casmi.molstore import GROUPS
 
         self.store = store
@@ -732,12 +732,15 @@ class FastBagPacker:
                 mapped_bytes += int(arr.nbytes)
         self._large_store = mapped_bytes > (512 * 1024 * 1024)
 
-        self._copies = store.column_copies(
-            [name for group, names in GROUPS.items() if group is not None for name in names]
-        )
-        self._copies.append(
-            ("code", partial(_copy_same, np.asarray(store.code).reshape(-1), np.asarray(store.code_off), 1))
-        )
+        if isinstance(store, GatheredStore):
+            self._copies = None
+        else:
+            self._copies = store.column_copies(
+                [name for group, names in GROUPS.items() if group is not None for name in names]
+            )
+            self._copies.append(
+                ("code", partial(_copy_same, np.asarray(store.code).reshape(-1), np.asarray(store.code_off), 1))
+            )
         # When denoising on the fly, drop precomputed peak feats so Head 1 recomputes exact features on denoised peaks
         self._pf = 0 if self.denoise_cfg is not None else (14 if spectra.feat is not None else 0)
 
@@ -825,6 +828,20 @@ class FastBagPacker:
         cand_formula_id = np.full((B_tot, c_max), -1, dtype=np.int64)
         truth_idx = np.full((B_tot,), -1, dtype=np.int64)
         bag_has_truth = np.zeros((B_tot,), dtype=np.bool_)
+        recip_partner_idx = np.full((B_r,), -1, dtype=np.int64)
+        recip_mate_bag = np.full((B_r,), -1, dtype=np.int64)
+        recip_group_to_bags: dict[int, list[int]] = {}
+        for b_idx, bag_r in enumerate(bags):
+            rp = int(bag_r.get("recip_partner_idx", -1))
+            rg = bag_r.get("recip_group", None)
+            if rp >= 0 and rg is not None:
+                recip_partner_idx[b_idx] = rp
+                recip_group_to_bags.setdefault(int(rg), []).append(b_idx)
+        for _rg, b_list in recip_group_to_bags.items():
+            if len(b_list) == 2:
+                b0, b1 = b_list
+                recip_mate_bag[b0] = b1
+                recip_mate_bag[b1] = b0
         bag_spec_global = np.full((B_tot, s_max), -1, dtype=np.int64)
         bag_s_valid = np.zeros((B_tot, s_max), dtype=np.bool_)
 
@@ -1023,9 +1040,14 @@ class FastBagPacker:
         wl_f_cap = int(raw_cpu["m_frags"].numpy()[cm_flat][cv_flat].sum()) + 1
         wl_u_cap = int(raw_cpu["m_formulas"].numpy()[cm_flat][cv_flat].sum()) + 1
 
+        perm_target_idx = np.asarray(
+            [int(pb.get("perm_src_bag_idx", idx)) for idx, pb in enumerate(perm_bags)],
+            dtype=np.int64,
+        )
         meta_cpu: dict = {
             "b_right": B_r,
             "b_perm": B_p,
+            "perm_target_idx": torch.from_numpy(perm_target_idx),
             "cand_row_global": cand_row_global,
             "peak_sid": peak_sid_np,
             "peak_orig_local": peak_orig_local_np,
@@ -1035,6 +1057,8 @@ class FastBagPacker:
             "cand_formula_id": torch.from_numpy(cand_formula_id),
             "truth_idx": torch.from_numpy(truth_idx),
             "bag_has_truth": torch.from_numpy(bag_has_truth),
+            "recip_partner_idx": torch.from_numpy(recip_partner_idx),
+            "recip_mate_bag": torch.from_numpy(recip_mate_bag),
             "bag_scans": bag_scans_t,
             "bag_s_valid": bag_s_valid_t,
             "bs_to_g": torch.from_numpy(bs_to_g),
@@ -1160,14 +1184,43 @@ def pack_bags_to_raw(
 
 
 def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
-    """Create real wrong-spectrum bags by circularly shifting each bag's real scans to another bag's candidates."""
+    """Create strictly foreign wrong-spectrum bags by pairing each bag's candidates with a non-matching bag's scans.
+
+    Excludes any donor bag whose:
+      1. `recip_group` matches the target bag (same reciprocal isomer pair),
+      2. truth `row` appears anywhere in the target bag's candidate `rows`, OR
+      3. true owner `truth_kh` / `truth_key` appears anywhere in the target bag's `cand_khs` / `cand_keys`
+         (including absent bags and stereoisomer/tautomer alternate drawings).
+    """
     B = len(bags)
     if B < 2:
         return []
     k = min(B, max(2, b_p))
     out = []
     for i in range(k):
-        src_spec_bag = bags[(i + 1) % B]
+        rg_i = bags[i].get("recip_group", None)
+        rows_i = set(int(r) for r in bags[i]["rows"])
+        khs_i = set(bags[i]["cand_khs"]) if "cand_khs" in bags[i] else None
+        keys_i = set(bags[i]["cand_keys"]) if "cand_keys" in bags[i] else None
+        src_spec_bag = None
+        for off in range(1, B):
+            j = (i + off) % B
+            rg_j = bags[j].get("recip_group", None)
+            if rg_i is not None and rg_j is not None and int(rg_i) == int(rg_j):
+                continue
+            tj = int(bags[j].get("truth_idx", -1))
+            if 0 <= tj < len(bags[j]["rows"]) and int(bags[j]["rows"][tj]) in rows_i:
+                continue
+            tkh_j = bags[j].get("truth_kh", None)
+            if khs_i is not None and tkh_j is not None and tkh_j in khs_i:
+                continue
+            tkey_j = bags[j].get("truth_key", None)
+            if keys_i is not None and tkey_j is not None and tkey_j in keys_i:
+                continue
+            src_spec_bag = bags[j]
+            break
+        if src_spec_bag is None:
+            continue
         out.append(
             {
                 "bag_id": bags[i].get("bag_id", i),
@@ -1177,6 +1230,7 @@ def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
                 "spectra": src_spec_bag["spectra"],
                 "truth_idx": bags[i].get("truth_idx", -1),
                 "bag_has_truth": bags[i].get("bag_has_truth", False),
+                "perm_src_bag_idx": int(i),
             }
         )
     return out
@@ -1708,6 +1762,9 @@ def run_unified_step_from_raw(
             ce_true_eff=out_all.ce_true_eff,
             ce_has_true=out_all.ce_has_true,
             s_bilat=out_all.s_bilat[:B_r] if out_all.s_bilat is not None else None,
+            score_fwd_detached=(
+                out_all.score_fwd_detached[:B_r] if out_all.score_fwd_detached is not None else None
+            ),
         )
         perm_out = {
             "r_cross_perm": out_all.r_cross[B_r : B_r + B_p],
@@ -1715,6 +1772,11 @@ def run_unified_step_from_raw(
             "A_neural_perm": out_all.A_neural[B_r : B_r + B_p],
             "bag_spec_gate_perm": out_all.bag_spec_gate[B_r : B_r + B_p],
             "cand_valid_perm": cand_valid[B_r : B_r + B_p],
+            "perm_target_idx": (
+                meta["perm_target_idx"]
+                if "perm_target_idx" in meta
+                else torch.arange(B_p, dtype=torch.long, device=dev)
+            ),
         }
         return out_r, perm_out
 

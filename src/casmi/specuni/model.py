@@ -170,6 +170,7 @@ class SpecUniOut(NamedTuple):
     mass_cal_bag: torch.Tensor | None = None  # (B_q, C, 3) float32 (delta_s_hat/10, ppm_mad/10, cal_gain/10)
     s_bilat: torch.Tensor | None = None  # (B_q, C) float32 calibrated bilateral unexplained-peak penalty
     r_regio: torch.Tensor | None = None  # (B_q, C) float32 exact within-formula zero-mean FormulaDonorDiffRefiner residual
+    score_fwd_detached: torch.Tensor | None = None  # (B_q, C) float32 unified score with ll_fwd detached BEFORE beta_fwd
 
 
 N_BILAT_UNMATCHED_FEATURES = 4
@@ -1928,7 +1929,7 @@ def _presorted_pair_chunks(
 class SpecUni(nn.Module):
     """SpecUni v1: One unified 27.8M-param domain-free MS/MS identification model."""
 
-    _INFER_PAIR_CHUNK: int = 262_144
+    _INFER_PAIR_CHUNK: int = 32_768
 
     def __init__(self, cfg: SpecUniConfig):
         super().__init__()
@@ -2234,21 +2235,30 @@ class SpecUni(nn.Module):
         self.beta_fwd_raw = nn.Parameter(torch.tensor(-15.0))
         self.beta_ion_raw = nn.Parameter(torch.tensor(math.log(math.exp(0.35) - 1.0)))
         self._head1_frozen = False
+        self._latent_ce_frozen = False
 
-    def freeze_head1(self) -> int:
-        """Freeze Head-1 (`self.forward_v5`) parameters and eval mode so `ll_fwd` is bit-identical and runs under `torch.no_grad()`."""
+    def freeze_head1(self, *, freeze_latent_ce: bool = False) -> int:
+        """Freeze Head-1 (`self.forward_v5`, and optionally pretrained `self.latent_ce_est`) so `ll_fwd` runs under `torch.no_grad()`."""
         n_frozen = 0
         for p in self.forward_v5.parameters():
             p.requires_grad_(False)
             n_frozen += p.numel()
         self.forward_v5.eval()
         self._head1_frozen = True
+        if freeze_latent_ce and self.latent_ce_est is not None:
+            for p in self.latent_ce_est.parameters():
+                p.requires_grad_(False)
+                n_frozen += p.numel()
+            self.latent_ce_est.eval()
+            self._latent_ce_frozen = True
         return n_frozen
 
     def train(self, mode: bool = True) -> SpecUni:
         super().train(mode)
         if getattr(self, "_head1_frozen", False):
             self.forward_v5.eval()
+        if getattr(self, "_latent_ce_frozen", False) and self.latent_ce_est is not None:
+            self.latent_ce_est.eval()
         return self
 
     @property
@@ -2260,11 +2270,28 @@ class SpecUni(nn.Module):
         return F.softplus(self.beta_ion_raw)
 
     def load_forward_v5_warm_start(self, ckpt_path: Path) -> None:
-        """Warm-start the shared molecule/fragment trunk & Head 1 from Forward-v5-Physics-v3."""
+        """Warm-start the shared molecule/fragment trunk & Head 1 from Forward-v5/v6 (`ema_fixed.pt` / `ema_best.pt`).
+
+        If the checkpoint was trained with `ForwardPhysicsV5(use_latent_ce=True)` (e.g. `Forward-v6b`),
+        transfers its 10 `latent_ce.*` tensors cleanly into `self.latent_ce_est` when enabled.
+        """
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         sd = ck["weights"] if isinstance(ck, dict) and "weights" in ck else (
             ck["model"] if isinstance(ck, dict) and "model" in ck else ck
         )
+        lce_prefix = "latent_ce."
+        has_lce_in_sd = any(k.startswith(lce_prefix) for k in sd)
+        if has_lce_in_sd and not bool(getattr(self.forward_v5.cfg, "use_latent_ce", False)):
+            fwd_sd = {k: v for k, v in sd.items() if not k.startswith(lce_prefix)}
+            lce_sd = {k[len(lce_prefix) :]: v for k, v in sd.items() if k.startswith(lce_prefix)}
+            missing, unexpected = self.forward_v5.load_state_dict(fwd_sd, strict=True)
+            if missing or unexpected:
+                raise RuntimeError(f"Forward-v5 warm-start mismatch: missing={missing}, unexpected={unexpected}")
+            if self.latent_ce_est is not None and lce_sd:
+                lce_miss, lce_unexp = self.latent_ce_est.load_state_dict(lce_sd, strict=True)
+                if lce_miss or lce_unexp:
+                    raise RuntimeError(f"Forward latent_ce transfer mismatch: missing={lce_miss}, unexpected={lce_unexp}")
+            return
         missing, unexpected = self.forward_v5.load_state_dict(sd, strict=True)
         if missing or unexpected:
             raise RuntimeError(f"Forward-v5 warm-start mismatch: missing={missing}, unexpected={unexpected}")
@@ -2679,7 +2706,8 @@ class SpecUni(nn.Module):
         fwd = self.forward_v5
         clean_math = bool(self.cfg.clean_head1_math)
         ambient_grad = torch.is_grad_enabled()
-        head1_no_grad = clean_math and bool(getattr(self, "_head1_frozen", False)) and (self.latent_ce_est is None)
+        latent_ce_trainable = (self.latent_ce_est is not None) and not bool(getattr(self, "_latent_ce_frozen", False))
+        head1_no_grad = clean_math and bool(getattr(self, "_head1_frozen", False)) and (not latent_ce_trainable)
         indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in fwd_batch.items()}
         full = fwd_batch | fwd_physical
         row_spec = indexed["row_spec"]
@@ -2767,7 +2795,7 @@ class SpecUni(nn.Module):
                 if clean_math:
                     if precomputed_match is not None:
                         match_tup_clean = precomputed_match
-                    elif not torch.is_grad_enabled():
+                    elif (not self.training) and (not torch.is_grad_enabled()):
                         match_tup_clean, eff_edges, eff_hits, m_stats = compact_match_exact(
                             full_w, edges=eff_edges, hits=eff_hits
                         )
@@ -2990,20 +3018,30 @@ class SpecUni(nn.Module):
                                 pair_w_fb[p0:p1, None].to(frag_emb_fb.dtype) * frag_emb_fb[pair_frag_idx[p0:p1]],
                             )
             else:
-                pair_x = gather(projected, pair_frag_idx)
-                sc_base, b_base = gather(sb_spec, pair_spec, presorted=presorted).chunk(2, dim=-1)
-                h_pair = pair_x * sc_base + b_base
-                h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
-                per_k = []
-                for k in range(K_E):
-                    sk, bk = scale_e[:, k], beta_e[:, k]
-                    if use_ckpt:
-                        ck = grad_checkpoint(fwd._energy_capped, h_in, gamma_e[:, k], bk, pair_spec, use_reentrant=False)
-                    else:
-                        ck = fwd._energy_capped(h_in, sk, bk, pair_spec, scale_precomputed=True)
-                    per_k.append(ck)
+                if head1_no_grad and fwd._can_use_fused_energy_triton(projected):
+                    eff_scales = [(scale_base * scale_e[:, k]).float().contiguous() for k in range(K_E)]
+                    eff_betas = [(beta_base * scale_e[:, k] + beta_e[:, k]).float().contiguous() for k in range(K_E)]
+                    fused_w_pack = fwd._prepare_fused_energy_weights(projected)
+                    with torch.autocast(dev.type, enabled=False):
+                        capped_all = fwd._energy_capped_folded_into(
+                            projected, pair_frag_idx, pair_spec, eff_scales, eff_betas, fused_w_pack
+                        )
+                else:
+                    pair_x = gather(projected, pair_frag_idx)
+                    sc_base, b_base = gather(sb_spec, pair_spec, presorted=presorted).chunk(2, dim=-1)
+                    h_pair = pair_x * sc_base + b_base
+                    h_in = h_pair if fwd.cfg.energy_before_hidden else fwd.item_hidden_pre(h_pair)
+                    per_k = []
+                    for k in range(K_E):
+                        sk, bk = scale_e[:, k], beta_e[:, k]
+                        if use_ckpt:
+                            ck = grad_checkpoint(fwd._energy_capped, h_in, gamma_e[:, k], bk, pair_spec, use_reentrant=False)
+                        else:
+                            ck = fwd._energy_capped(h_in, sk, bk, pair_spec, scale_precomputed=True)
+                        per_k.append(ck)
+                    with torch.autocast(dev.type, enabled=False):
+                        capped_all = per_k[0] if K_E == 1 else torch.cat(per_k, dim=-1)
                 with torch.autocast(dev.type, enabled=False):
-                    capped_all = per_k[0] if K_E == 1 else torch.cat(per_k, dim=-1)
                     if self.cfg.use_attn_pooling:
                         if clean_math and item_valid_r is not None:
                             with torch.no_grad():
@@ -4800,6 +4838,7 @@ class SpecUni(nn.Module):
                 r_cross = r_cross + r_gf.float()
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
             score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
+            score_fwd_detached = self.combine_scores(ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
             max_lib_sim = self._max_valid_lib_sim(library, cand_valid)
             z_absent, p_absent = self.run_head4_absent(
                 qp, peak_valid, score, cand_valid, explained_bag, unmatched_bag, bag_spec_gate, max_lib_sim=max_lib_sim
@@ -4822,6 +4861,7 @@ class SpecUni(nn.Module):
             h_base=h_base,
             s_bilat=s_bilat,
             r_regio=r_regio,
+            score_fwd_detached=score_fwd_detached,
         )
 
     def run_head4_absent(
@@ -5263,6 +5303,7 @@ class SpecUni(nn.Module):
                 )
                 r_cross = torch.where(cand_valid, r_cross.float() + r_regio, torch.zeros_like(r_cross, dtype=torch.float32))
         score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
+        score_fwd_detached = self.combine_scores(ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
 
         # 6. Head 4: Calibrated p_absent
         max_lib_sim = self._max_valid_lib_sim(library, cand_valid)
@@ -5298,4 +5339,5 @@ class SpecUni(nn.Module):
             ce_has_true=fwd_ev.get("ce_has_true"),
             mass_cal_bag=mass_cal_bag,
             s_bilat=s_bilat,
+            score_fwd_detached=score_fwd_detached,
         )

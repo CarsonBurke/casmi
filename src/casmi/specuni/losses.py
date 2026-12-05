@@ -22,6 +22,7 @@ class SpecUniLossOut(NamedTuple):
     l_rel: torch.Tensor
     l_l2sp: torch.Tensor
     l_ce_aux: torch.Tensor | None = None
+    l_recip: torch.Tensor | None = None
 
 
 def listwise_present_loss(
@@ -38,6 +39,74 @@ def listwise_present_loss(
     masked = score.float().masked_fill(~cand_valid, -1e9)
     ce = F.cross_entropy(masked, tgt, reduction="none")
     return (ce * has_t.float()).sum() / has_t.float().sum().clamp(min=1.0)
+
+
+def reciprocal_isomer_loss(
+    score: torch.Tensor,  # (B_q, C)
+    truth_idx: torch.Tensor,  # (B_q,) int64
+    partner_idx: torch.Tensor | None,  # (B_q,) int64 (-1 if not reciprocal)
+    mate_bag: torch.Tensor | None,  # (B_q,) int64 (-1 if not reciprocal)
+    cand_valid: torch.Tensor,  # (B_q, C) bool
+    bag_has_truth: torch.Tensor,  # (B_q,) bool
+    active: torch.Tensor,  # (B_q,) bool
+) -> torch.Tensor:
+    """Reciprocal measured-isomer loss on `(A, B)` under `(S_A, S_B)`.
+
+    Combines:
+      1. Symmetric directional logistic loss `l_dir = 0.5 * (softplus(-d_A) + softplus(-d_B))` where
+         `d_A = s(S_A, A) - s(S_A, B)` and `d_B = s(S_B, B) - s(S_B, A)`, which penalizes per-spectrum
+         mistakes (invariant to scan offsets `c(S)` but NOT invariant to additive molecular priors `b(A) - b(B)`;
+         for equal margins it is minimized at `b(A) == b(B)`).
+      2. Crossed double-difference loss `l_cross = softplus(-0.5 * (d_A + d_B))` — ONLY this crossed term
+         is strictly algebraically invariant to any static additive molecular prior `b(mol)` and scan offset `c(S)`.
+    """
+    if partner_idx is None or mate_bag is None:
+        return score.new_zeros((), dtype=torch.float32)
+    B_q, C = score.shape
+    dev = score.device
+    ar = torch.arange(B_q, device=dev)
+    m = mate_bag.long()
+    in_range = (m >= 0) & (m < B_q) & (ar < m)
+    m_safe = m.clamp(0, max(0, B_q - 1))
+
+    t_a = truth_idx.long()
+    p_a = partner_idx.long()
+    t_b = truth_idx.long()[m_safe]
+    p_b = partner_idx.long()[m_safe]
+
+    ta_ok = (t_a >= 0) & (t_a < C)
+    pa_ok = (p_a >= 0) & (p_a < C) & (p_a != t_a)
+    tb_ok = (t_b >= 0) & (t_b < C)
+    pb_ok = (p_b >= 0) & (p_b < C) & (p_b != t_b)
+
+    ta_s = t_a.clamp(0, C - 1)
+    pa_s = p_a.clamp(0, C - 1)
+    tb_s = t_b.clamp(0, C - 1)
+    pb_s = p_b.clamp(0, C - 1)
+
+    pair_ok = (
+        in_range
+        & active.bool()
+        & active.bool()[m_safe]
+        & bag_has_truth.bool()
+        & bag_has_truth.bool()[m_safe]
+        & ta_ok
+        & pa_ok
+        & tb_ok
+        & pb_ok
+        & cand_valid[ar, ta_s]
+        & cand_valid[ar, pa_s]
+        & cand_valid[m_safe, tb_s]
+        & cand_valid[m_safe, pb_s]
+    )
+
+    s = score.float()
+    d_a = s[ar, ta_s] - s[ar, pa_s]
+    d_b = s[m_safe, tb_s] - s[m_safe, pb_s]
+    l_dir = 0.5 * (F.softplus(-d_a) + F.softplus(-d_b))
+    l_cross = F.softplus(-0.5 * (d_a + d_b))
+    loss_per = 0.5 * l_dir + 0.5 * l_cross
+    return (loss_per * pair_ok.float()).sum() / pair_ok.float().sum().clamp(min=1.0)
 
 
 def absent_bce_loss(
@@ -62,23 +131,29 @@ def absent_bce_loss(
 def r_cross_swapguard_loss(
     r_right: torch.Tensor,  # (B_q, C)
     r_perm: torch.Tensor | None,  # (B_p, C)
-    cand_valid: torch.Tensor,  # (B_p, C)
-    truth_idx: torch.Tensor,  # (B_p,)
-    bag_has_truth: torch.Tensor,  # (B_p,)
-    active: torch.Tensor,  # (B_p,)
+    cand_valid: torch.Tensor,  # (B_p, C) or (B_q, C)
+    truth_idx: torch.Tensor,  # (B_q,)
+    bag_has_truth: torch.Tensor,  # (B_q,)
+    active: torch.Tensor,  # (B_q,)
     *,
+    perm_target_idx: torch.Tensor | None = None,  # (B_p,) right-arm indices corresponding to each r_perm row
     p_sd_floor: float = 0.05,
     var_weight: float = 1.0,
     truth_contrast_weight: float = 1.0,
     cov_weight: float = 0.5,
 ) -> torch.Tensor:
     """Scale-normalized SwapGuard anti-prior loss (`s3_r_iso_perm_loss` with `p_sd_floor=0.05, var_weight=1.0, z_clip=0.0`)."""
-    if r_perm is None:
+    if r_perm is None or r_perm.shape[0] == 0:
         return r_right.new_zeros((), dtype=torch.float32)
     B_p, C = r_perm.shape
-    act = active[:B_p].bool() & cand_valid[:B_p].any(dim=-1)
-    cv = cand_valid[:B_p] & act[:, None]
-    r_r = r_right[:B_p].detach().float()
+    if perm_target_idx is not None:
+        idx = perm_target_idx.to(device=r_right.device, dtype=torch.long)
+    else:
+        idx = torch.arange(B_p, device=r_right.device, dtype=torch.long)
+    cv_in = cand_valid if cand_valid.shape[0] == B_p else cand_valid[idx]
+    act = active[idx].bool() & cv_in.any(dim=-1)
+    cv = cv_in & act[:, None]
+    r_r = r_right[idx].detach().float()
     r_p = r_perm.float()
 
     cnt = cv.float().sum(dim=-1, keepdim=True)
@@ -99,8 +174,9 @@ def r_cross_swapguard_loss(
     l_var = torch.where(act, dev_sq + 0.25 * off_sq, 0.0).sum() / act.float().sum().clamp(min=1.0)
 
     # 2. Scale-normalized truth-vs-decoy contrast under wrong spectrum
-    has_t = act & bag_has_truth[:B_p].bool() & (truth_idx[:B_p] >= 0) & (truth_idx[:B_p] < C)
-    tgt = truth_idx[:B_p].clamp(0, C - 1)
+    t_idx_p = truth_idx[idx]
+    has_t = act & bag_has_truth[idx].bool() & (t_idx_p >= 0) & (t_idx_p < C)
+    tgt = t_idx_p.clamp(0, C - 1)
     col_ar = torch.arange(C, device=r_p.device)[None, :]
     is_t = has_t[:, None] & (col_ar == tgt[:, None]) & cv
     is_d = cv & (~is_t)
@@ -293,6 +369,7 @@ def compute_specuni_loss(
     A_neural_perm: torch.Tensor | None = None,
     bag_spec_gate_perm: torch.Tensor | None = None,
     cand_valid_perm: torch.Tensor | None = None,
+    perm_target_idx: torch.Tensor | None = None,
     l2sp_anchors: list[tuple[nn.Parameter, torch.Tensor]] | None = None,
     # Weights
     absent_weight: float = 0.25,
@@ -307,6 +384,9 @@ def compute_specuni_loss(
     aux_rcross0_weight: float = 0.0,
     aux_duel_weight: float = 0.20,
     ce_aux_weight: float = 0.0,
+    recip_partner_idx: torch.Tensor | None = None,
+    recip_mate_bag: torch.Tensor | None = None,
+    recip_weight: float = 0.0,
     detach_fwd_from_list: bool = True,
 ) -> SpecUniLossOut:
     """Complete anti-interference SpecUni v1 training objective.
@@ -316,9 +396,13 @@ def compute_specuni_loss(
         into Head 1's calibrated generative emission (`LL_fwd` stays supervised strictly by `L_bilat_gen`).
       - Auxiliary `listwise(r_cross)` & `listwise(s_duel)` prevent residual collapse under SwapGuard reg.
     """
-    score_list = (
-        (out.score - out.ll_fwd + out.ll_fwd.detach()) if detach_fwd_from_list else out.score
-    )
+    if detach_fwd_from_list:
+        if out.score_fwd_detached is not None:
+            score_list = out.score_fwd_detached
+        else:
+            score_list = out.score - out.ll_fwd + out.ll_fwd.detach()
+    else:
+        score_list = out.score
     l_list = listwise_present_loss(score_list, truth_idx, cand_valid, bag_has_truth, active)
     if aux_rcross_weight > 0.0:
         l_list = l_list + float(aux_rcross_weight) * listwise_present_loss(
@@ -346,6 +430,7 @@ def compute_specuni_loss(
     cv_p = cand_valid if cand_valid_perm is None else cand_valid_perm
     l_rcross_perm = r_cross_swapguard_loss(
         out.r_cross, r_cross_perm, cv_p, truth_idx, bag_has_truth, active,
+        perm_target_idx=perm_target_idx,
         p_sd_floor=p_sd_floor, var_weight=var_weight,
     )
     #   (b) SpecDuel foreign-null strictly on A_neural, s_duel_perm, and bag_spec_gate
@@ -377,6 +462,13 @@ def compute_specuni_loss(
     else:
         l_ce_aux = out.score.new_zeros((), dtype=torch.float32)
 
+    if recip_weight > 0.0 and recip_partner_idx is not None and recip_mate_bag is not None:
+        l_recip = reciprocal_isomer_loss(
+            score_list, truth_idx, recip_partner_idx, recip_mate_bag, cand_valid, bag_has_truth, active
+        )
+    else:
+        l_recip = out.score.new_zeros((), dtype=torch.float32)
+
     total = (
         l_list
         + float(absent_weight) * l_absent
@@ -386,6 +478,7 @@ def compute_specuni_loss(
         + float(rel_weight) * l_rel
         + float(l2sp_weight) * l_l2sp
         + float(ce_aux_weight) * l_ce_aux
+        + float(recip_weight) * l_recip
     )
     return SpecUniLossOut(
         total=total,
@@ -398,4 +491,5 @@ def compute_specuni_loss(
         l_rel=l_rel,
         l_l2sp=l_l2sp,
         l_ce_aux=l_ce_aux,
+        l_recip=l_recip,
     )

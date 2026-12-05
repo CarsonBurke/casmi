@@ -80,21 +80,179 @@ def _build_adduct_map(spectra: PackedSpectra, target_adducts: list[str]) -> np.n
     return np.asarray([t2i.get(a, fallback) for a in src], dtype=np.int32)
 
 
+def _apply_c1_gate_exact_eligible(lib_ev):
+    """Gate `same_key` by confirmed C1 evidence (`active & n_matched >= 2`, fail-closed when C1 is absent)."""
+    if lib_ev is None:
+        return lib_ev
+    if lib_ev.c1_feat is None:
+        return lib_ev._replace(same_key=torch.zeros_like(lib_ev.same_key))
+    nm2_thr = float(math.log1p(2.0) / 3.0) - 1e-5
+    c1_ok = (lib_ev.c1_feat[..., 4] > 0.5) & (lib_ev.c1_feat[..., 2] >= nm2_thr)
+    return lib_ev._replace(same_key=lib_ev.same_key & c1_ok[:, :, None])
+
+
+def _load_v4_fit_veto_ids(root: Path = ROOT) -> set[int]:
+    """Fail-closed load of V4 copy-witness `blocked-fit-bags.parquet` bag_ids."""
+    blk_path = root / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
+    if not blk_path.is_file():
+        raise FileNotFoundError(f"Required V4 fit-bag veto file missing: {blk_path}")
+    return {int(x) for x in pl.read_parquet(blk_path)["bag_id"].to_list()}
+
+
+def verify_sidecar_embargo_manifest(
+    sidecar_dir: Path,
+    *,
+    require_v4_clean: bool = True,
+    require_h2_mask_sha256: str | None = None,
+) -> dict:
+    """Fail-closed verification of sidecar `manifest.json` V4 & opaque-H2 donor-owner/scan embargo receipts."""
+    mf_path = Path(sidecar_dir) / "manifest.json"
+    if not mf_path.is_file():
+        raise FileNotFoundError(f"Sidecar manifest missing (fail-closed): {mf_path}")
+    mf = json.loads(mf_path.read_text())
+    meta = mf.get("inputs", {}).get("sev2_union", mf.get("sev2_union", mf))
+    if require_v4_clean:
+        v4_lc = meta.get("v4_leak_check", None)
+        if v4_lc != 0:
+            raise RuntimeError(
+                f"Sidecar {sidecar_dir} failed V4 embargo check (v4_leak_check={v4_lc!r} != 0)"
+            )
+    if require_h2_mask_sha256 is not None:
+        h2_lc = meta.get("h2_mask_leak_check", None)
+        h2_sha = meta.get("h2_embargo_mask_sha256", None)
+        if h2_lc != 0 or h2_sha != require_h2_mask_sha256:
+            raise RuntimeError(
+                f"Sidecar {sidecar_dir} failed opaque-H2 donor embargo check: "
+                f"h2_mask_leak_check={h2_lc!r}, h2_embargo_mask_sha256={h2_sha!r} "
+                f"(expected 0 and {require_h2_mask_sha256!r}). Rebuild sidecar with --h2-embargo-filter."
+            )
+    return meta
+
+
+def plan_frag_bounded_pass0_units(
+    bags: list[dict],
+    frag_off: np.ndarray | None,
+    *,
+    max_bags: int,
+    max_frags: int = 160_000,
+) -> list[dict]:
+    """Plan Pass-0 bag units capping BOTH multi-bag slices AND oversized singleton bags at `<= max_frags`."""
+    if frag_off is None:
+        return [
+            {"kind": "range", "i0": i0, "i1": min(i0 + max_bags, len(bags))}
+            for i0 in range(0, len(bags), max_bags)
+        ]
+    units: list[dict] = []
+    s0 = 0
+    cur_f = 0
+    n_bags = len(bags)
+    for i_b, b_d in enumerate(bags):
+        rows_l = b_d["rows"]
+        r_arr = np.asarray(rows_l, dtype=np.int64)
+        cand_f = (frag_off[r_arr + 1] - frag_off[r_arr]).astype(np.int64) if len(r_arr) else np.zeros(0, dtype=np.int64)
+        bf = int(cand_f.sum())
+        if bf > max_frags and len(rows_l) > 1:
+            if i_b > s0:
+                units.append({"kind": "range", "i0": s0, "i1": i_b})
+            # Split oversized singleton bag into candidate sub-bags <= max_frags each
+            fids_l = b_d["formula_ids"]
+            t_orig = int(b_d.get("truth_idx", -1))
+            sub_slots: list[int] = []
+            sub_f = 0
+            chunk_idx = 0
+            for ci in range(len(rows_l)):
+                cf = int(cand_f[ci])
+                if sub_slots and (sub_f + cf > max_frags):
+                    t_sub = sub_slots.index(t_orig) if t_orig in sub_slots else -1
+                    units.append(
+                        {
+                            "kind": "singleton_split",
+                            "bag_idx": i_b,
+                            "chunk_idx": chunk_idx,
+                            "slots": list(sub_slots),
+                            "bag": {
+                                **b_d,
+                                "rows": [rows_l[j] for j in sub_slots],
+                                "formula_ids": [fids_l[j] for j in sub_slots],
+                                "truth_idx": t_sub,
+                                "bag_has_truth": bool(b_d.get("bag_has_truth", False)) and (t_sub >= 0),
+                            },
+                        }
+                    )
+                    chunk_idx += 1
+                    sub_slots = [ci]
+                    sub_f = cf
+                else:
+                    sub_slots.append(ci)
+                    sub_f += cf
+            if sub_slots:
+                t_sub = sub_slots.index(t_orig) if t_orig in sub_slots else -1
+                units.append(
+                    {
+                        "kind": "singleton_split",
+                        "bag_idx": i_b,
+                        "chunk_idx": chunk_idx,
+                        "slots": list(sub_slots),
+                        "bag": {
+                            **b_d,
+                            "rows": [rows_l[j] for j in sub_slots],
+                            "formula_ids": [fids_l[j] for j in sub_slots],
+                            "truth_idx": t_sub,
+                            "bag_has_truth": bool(b_d.get("bag_has_truth", False)) and (t_sub >= 0),
+                        },
+                    }
+                )
+            s0 = i_b + 1
+            cur_f = 0
+        elif i_b > s0 and ((i_b - s0) >= max_bags or (cur_f + bf > max_frags)):
+            units.append({"kind": "range", "i0": s0, "i1": i_b})
+            s0 = i_b
+            cur_f = bf
+        else:
+            cur_f += bf
+    if s0 < n_bags:
+        units.append({"kind": "range", "i0": s0, "i1": n_bags})
+    return units
+
+
 def _load_s3_bags(
     s3_dir: Path,
     split: str = "fit",
     max_cands: int = 16,
     max_scans: int = 12,
     seed: int = 42,
+    h2_drop_keys: frozenset[str] | None = None,
+    blocked_bag_ids: set[int] | None = None,
+    blocked_keys: frozenset[str] | None = None,
 ) -> list[dict]:
     """Load `lists-s3-strict` bags into compact dicts ready for `pack_bags_to_raw`."""
     b_df = pl.read_parquet(s3_dir / "bags.parquet")
     if "split" in b_df.columns and split:
         b_df = b_df.filter(pl.col("split") == split)
+    if blocked_bag_ids:
+        b_df = b_df.filter(~pl.col("bag_id").is_in(sorted(blocked_bag_ids)))
     b_df = b_df.filter(pl.col("spectra").list.len() > 0)
+    drop_keys: set[str] = set()
+    if h2_drop_keys:
+        drop_keys.update(h2_drop_keys)
+    if blocked_keys:
+        drop_keys.update(blocked_keys)
+    if drop_keys:
+        drop_l = sorted(drop_keys)
+        if "truth_key" in b_df.columns:
+            b_df = b_df.filter(~pl.col("truth_key").is_in(drop_l))
+            if b_df.filter(pl.col("truth_key").is_in(drop_l)).height != 0:
+                raise RuntimeError("S3 bag truth_key embargo check failed")
     l_df = pl.read_parquet(s3_dir / "lists_s3.parquet").join(
         b_df.select("bag_id", "bag_has_truth"), on="bag_id", how="inner"
     )
+    if drop_keys:
+        drop_l = sorted(drop_keys)
+        k_col = "key" if "key" in l_df.columns else ("ik14" if "ik14" in l_df.columns else None)
+        if k_col is not None:
+            l_df = l_df.filter(~pl.col(k_col).is_in(drop_l))
+            if l_df.filter(pl.col(k_col).is_in(drop_l)).height != 0:
+                raise RuntimeError("S3 candidate key embargo check failed")
     # Assign integer formula IDs
     f_vocab = l_df.select("formula").unique(maintain_order=True).with_row_index("_fid")
     l_df = l_df.join(f_vocab, on="formula", how="left")
@@ -109,13 +267,19 @@ def _load_s3_bags(
     b_cols = ["bag_id", "spectra", "bag_has_truth", "qid"]
     if "adduct" in b_df.columns:
         b_cols.append("adduct")
+    if "truth_key" in b_df.columns:
+        b_cols.append("truth_key")
+    k_col_s3 = "key" if "key" in l_df.columns else ("ik14" if "ik14" in l_df.columns else None)
+    agg_exprs = [
+        pl.col("row").alias("rows"),
+        pl.col("_fid").alias("fids"),
+        pl.col("is_true").alias("is_true"),
+    ]
+    if k_col_s3 is not None:
+        agg_exprs.append(pl.col(k_col_s3).cast(pl.String).alias("keys"))
     grouped = (
         l_df.group_by("bag_id", maintain_order=True)
-        .agg(
-            pl.col("row").alias("rows"),
-            pl.col("_fid").alias("fids"),
-            pl.col("is_true").alias("is_true"),
-        )
+        .agg(agg_exprs)
         .join(b_df.select(b_cols), on="bag_id", how="inner")
     )
     rng = np.random.default_rng(seed)
@@ -124,6 +288,7 @@ def _load_s3_bags(
         rows_l = list(row["rows"])
         fids_l = list(row["fids"])
         true_l = list(row["is_true"])
+        keys_l = list(row["keys"]) if "keys" in row and row["keys"] is not None else None
         # Shuffle candidate order so truth is never fixed at slot 0!
         perm = rng.permutation(len(rows_l))
         rows_s = [rows_l[i] for i in perm]
@@ -139,6 +304,10 @@ def _load_s3_bags(
             "truth_idx": t_idx,
             "bag_has_truth": bool(row["bag_has_truth"]) and (t_idx >= 0),
         }
+        if keys_l is not None:
+            bag_d["cand_keys"] = [keys_l[i] for i in perm]
+        if "truth_key" in row and row["truth_key"] is not None:
+            bag_d["truth_key"] = str(row["truth_key"])
         if "adduct" in row and row["adduct"] is not None:
             bag_d["adduct"] = str(row["adduct"])
         bags.append(bag_d)
@@ -296,16 +465,29 @@ class _PrefetchBatches:
         expanded_absent_frac: float = 0.15,
         expanded_cross_formula_prob: float = 0.50,
         expanded_tanimoto_hard_frac: float = 0.50,
+        libopen2_packer: FastBagPacker | None = None,
+        libopen2_source=None,
+        libopen2_frac: float = 0.0,
+        libopen2_batch_bags: int | None = None,
+        recip_pair_frac: float = 0.80,
+        libopen2_absent_frac: float = 0.15,
+        libopen2_cross_formula_prob: float = 0.40,
     ):
         import queue
         import threading
-        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
+        from concurrent.futures import wait as futures_wait
 
         self._q: queue.Queue = queue.Queue(maxsize=q_size)
         self._stop = threading.Event()
+        self._err_sentinel = object()
+        self._done_sentinel = object()
         self._pool = ThreadPoolExecutor(max_workers=n_workers)
         use_hn = hn_packer is not None and hn_bags is not None and len(hn_bags) >= batch_bags and hn_frac > 0.0
         use_exp = expanded_source is not None and len(expanded_source) > 0 and expanded_frac > 0.0
+        use_lo2 = libopen2_packer is not None and libopen2_source is not None and len(libopen2_source) > 0 and libopen2_frac > 0.0
+        b_lo2 = int(libopen2_batch_bags) if (libopen2_batch_bags is not None and int(libopen2_batch_bags) > 0) else int(batch_bags)
+        lo2_perm_b = max(2, b_lo2 // 2) if perm_b > 0 else 0
 
         def _next_order(rng: np.random.Generator) -> np.ndarray:
             if bag_weights is not None:
@@ -315,6 +497,14 @@ class _PrefetchBatches:
         def _next_exp_order(rng: np.random.Generator) -> np.ndarray:
             assert expanded_source is not None
             return sample_weighted_epoch_order(expanded_source.owner_weights, rng)
+
+        def _next_lo2_order(rng: np.random.Generator) -> np.ndarray:
+            assert libopen2_source is not None
+            return sample_weighted_epoch_order(libopen2_source.owner_weights, rng)
+
+        def _next_lo2_recip_order(rng: np.random.Generator) -> np.ndarray:
+            assert libopen2_source is not None
+            return sample_weighted_epoch_order(libopen2_source.recip_owner_weights, rng)
 
         def _shuffle_bag_cands(bag: dict, rng: np.random.Generator) -> dict:
             rows_l = bag["rows"]
@@ -337,13 +527,73 @@ class _PrefetchBatches:
             ptr = 0
             exp_order = _next_exp_order(rng) if use_exp else None
             exp_ptr = 0
+            lo2_order = _next_lo2_order(rng) if use_lo2 else None
+            lo2_ptr = 0
+            lo2_rec_order = _next_lo2_recip_order(rng) if use_lo2 else None
+            lo2_rec_ptr = 0
+            recip_gid = 1
             hn_order = rng.permutation(len(hn_bags)) if use_hn else None
             hn_ptr = 0
             futs = []
             try:
                 while not self._stop.is_set():
                     while len(futs) < n_workers * 2 and not self._stop.is_set():
-                        if use_hn and rng.random() < hn_frac:
+                        if use_lo2 and rng.random() < libopen2_frac:
+                            assert lo2_order is not None and lo2_rec_order is not None and libopen2_source is not None and libopen2_packer is not None
+                            n_pairs = min(b_lo2 // 2, int(round((b_lo2 * float(recip_pair_frac)) / 2.0)))
+                            n_singles = b_lo2 - 2 * n_pairs
+                            pair_picks: list[tuple[int, int]] = []
+                            for _ in range(n_pairs):
+                                if lo2_rec_ptr >= len(lo2_rec_order):
+                                    lo2_rec_order = _next_lo2_recip_order(rng)
+                                    lo2_rec_ptr = 0
+                                pair_picks.append((int(lo2_rec_order[lo2_rec_ptr]), recip_gid))
+                                lo2_rec_ptr += 1
+                                recip_gid += 1
+                            single_picks: list[int] = []
+                            for _ in range(n_singles):
+                                if lo2_ptr >= len(lo2_order):
+                                    lo2_order = _next_lo2_order(rng)
+                                    lo2_ptr = 0
+                                single_picks.append(int(lo2_order[lo2_ptr]))
+                                lo2_ptr += 1
+                            w_seed = int(rng.integers(0, 2**63 - 1))
+
+                            def _sample_and_pack_lo2(
+                                pp_=pair_picks,
+                                sp_=single_picks,
+                                seed_=w_seed,
+                                _src=libopen2_source,
+                                _pk=libopen2_packer,
+                            ):
+                                w_rng = np.random.default_rng(seed_)
+                                bb_local: list[dict] = []
+                                for oid_p, rgid in pp_:
+                                    bb_local.extend(
+                                        _src.sample_reciprocal_pair(
+                                            oid_p,
+                                            w_rng,
+                                            c_max=c_max,
+                                            s_max=s_max,
+                                            cross_formula_prob=libopen2_cross_formula_prob,
+                                            recip_group_id=rgid,
+                                        )
+                                    )
+                                for oid_s in sp_:
+                                    bb_local.append(
+                                        _src.sample_bag(
+                                            oid_s,
+                                            w_rng,
+                                            c_max=c_max,
+                                            s_max=s_max,
+                                            absent_frac=libopen2_absent_frac,
+                                            cross_formula_prob=libopen2_cross_formula_prob,
+                                        )
+                                    )
+                                return _pk.pack(bb_local, c_max=c_max, s_max=s_max, perm_b=lo2_perm_b, pin=pin)
+
+                            futs.append(self._pool.submit(_sample_and_pack_lo2))
+                        elif use_hn and rng.random() < hn_frac:
                             assert hn_order is not None and hn_bags is not None and hn_packer is not None
                             if hn_ptr + batch_bags > len(hn_order):
                                 hn_order = rng.permutation(len(hn_bags))
@@ -407,22 +657,48 @@ class _PrefetchBatches:
                                 self._pool.submit(packer.pack, bb, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin)
                             )
                     if futs:
-                        res = futs.pop(0).result()
-                        while not self._stop.is_set():
-                            try:
-                                self._q.put(res, timeout=0.5)
-                                break
-                            except queue.Full:
-                                continue
+                        done, _ = futures_wait(futs, return_when=FIRST_COMPLETED)
+                        for fut in done:
+                            futs.remove(fut)
+                            res = fut.result()
+                            while not self._stop.is_set():
+                                try:
+                                    self._q.put(res, timeout=0.5)
+                                    break
+                                except queue.Full:
+                                    continue
+            except BaseException as exc:
+                import contextlib
+
+                self._stop.set()
+                # Ensure consumer wakes immediately with the worker exception instead of deadlocking
+                while True:
+                    try:
+                        self._q.put_nowait((self._err_sentinel, exc))
+                        break
+                    except queue.Full:
+                        with contextlib.suppress(queue.Empty):
+                            self._q.get_nowait()
             finally:
+                import contextlib
+
                 for f in futs:
                     f.cancel()
+                if not self._stop.is_set():
+                    with contextlib.suppress(queue.Full):
+                        self._q.put_nowait((self._done_sentinel, None))
 
         self._thr = threading.Thread(target=_producer, daemon=True)
         self._thr.start()
 
     def next_batch(self):
-        return self._q.get()
+        item = self._q.get()
+        if isinstance(item, tuple) and len(item) == 2:
+            if item[0] is self._err_sentinel:
+                raise RuntimeError(f"Prefetch worker failed: {item[1]}") from item[1]
+            if item[0] is self._done_sentinel:
+                raise StopIteration("Prefetch producer stopped unexpectedly")
+        return item
 
     def close(self) -> None:
         self._stop.set()
@@ -535,13 +811,22 @@ def run_profile(args: argparse.Namespace) -> None:
     model.load_forward_v5_warm_start(V5_CKPT)
     _maybe_compile_model(model, enable=args.compile)
     if bool(getattr(args, "freeze_head1", False)):
-        n_f = model.freeze_head1()
+        freeze_lce = bool(getattr(args, "freeze_latent_ce", False))
+        n_f = model.freeze_head1(freeze_latent_ce=freeze_lce)
         n_tr = sum(p.numel() for p in model.parameters() if p.requires_grad)
         print(
-            f"[stage2a] --freeze-head1 enabled: froze forward_v5 ({n_f:,} params, eval+no_grad); "
+            f"[stage2a] --freeze-head1 enabled (freeze_latent_ce={freeze_lce}): froze {n_f:,} params (eval+no_grad); "
             f"trainable Heads 2/3/4/spec/ion = {n_tr:,} params",
             flush=True,
         )
+    elif bool(getattr(args, "freeze_latent_ce", False)) and model.latent_ce_est is not None:
+        n_lce = 0
+        for p in model.latent_ce_est.parameters():
+            p.requires_grad_(False)
+            n_lce += p.numel()
+        model.latent_ce_est.eval()
+        model._latent_ce_frozen = True
+        print(f"[stage2a] --freeze-latent-ce enabled (Head-1 unfrozen): froze {n_lce:,} latent_ce_est params", flush=True)
 
     l2sp_weight = float(getattr(args, "l2sp_weight", 1e-2))
     anchors = build_l2sp_anchors(model) if l2sp_weight > 0.0 else []
@@ -562,13 +847,12 @@ def run_profile(args: argparse.Namespace) -> None:
     spectra = PackedSpectra.load(KMINE2_SPECTRA)
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     train_s_max = min(cfg.s_max, args.train_s_max)
-    bags = _load_s3_bags(S3_STRICT_DIR, split="fit", max_cands=args.cands, max_scans=train_s_max, seed=42)
+    v4_veto_ids = _load_v4_fit_veto_ids(ROOT)
+    bags = _load_s3_bags(
+        S3_STRICT_DIR, split="fit", max_cands=args.cands, max_scans=train_s_max, seed=42, blocked_bag_ids=v4_veto_ids
+    )
     fit_lib_sc = None
     if cfg.use_in_context_library:
-        blk_path = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
-        if blk_path.is_file():
-            blk_set = set(pl.read_parquet(blk_path)["bag_id"].to_list())
-            bags = [b for b in bags if int(b["bag_id"]) not in blk_set]
         fit_lib_sc = LibrarySidecar.open(
             args.in_ctx_sidecar, S3_STRICT_DIR, KMINE2_SPECTRA, KMINE2_PACKED, donor_readout=True, flash_analog=True
         )
@@ -626,6 +910,7 @@ def run_profile(args: argparse.Namespace) -> None:
                     A_neural_perm=perm_out["A_neural_perm"] if perm_out else None,
                     bag_spec_gate_perm=perm_out["bag_spec_gate_perm"] if perm_out else None,
                     cand_valid_perm=perm_out.get("cand_valid_perm") if perm_out else None,
+                    perm_target_idx=perm_out.get("perm_target_idx") if perm_out else None,
                     l2sp_anchors=anchors,
                     s3_perm_weight=0.50,
                     p_sd_floor=0.05,
@@ -1066,23 +1351,38 @@ def run_stage2a(args: argparse.Namespace) -> None:
                 flush=True,
             )
         else:
-            v5_ckpt = Path(getattr(args, "v5_run_dir", None) or V5_RUN_DIR) / "ema_fixed.pt"
+            v5_ckpt_name = str(getattr(args, "v5_ckpt_name", "ema_fixed.pt") or "ema_fixed.pt")
+            v5_ckpt = Path(getattr(args, "v5_run_dir", None) or V5_RUN_DIR) / v5_ckpt_name
+            if not v5_ckpt.is_file() and v5_ckpt_name == "ema_fixed.pt":
+                alt = v5_ckpt.parent / "ema_best.pt"
+                if alt.is_file():
+                    v5_ckpt = alt
             model.load_forward_v5_warm_start(v5_ckpt)
             ema.load_state_dict(model.state_dict())
             print(
                 f"[stage2a] initialized forward_v5 from {v5_ckpt} "
-                f"(absence_w={cfg.absence_weight}, grass_tau={cfg.fwd_grass_tau}, cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})",
+                f"(d_pair={cfg.d_pair}, frag_heads={cfg.frag_heads}, frag_cascade_dag={cfg.frag_cascade_dag}, "
+                f"absence_w={cfg.absence_weight}, grass_tau={cfg.fwd_grass_tau}, cross={cfg.cross_layers}, duel={cfg.duel_axial_layers})",
                 flush=True,
             )
 
     if bool(getattr(args, "freeze_head1", False)):
-        n_f = model.freeze_head1()
+        freeze_lce = bool(getattr(args, "freeze_latent_ce", False))
+        n_f = model.freeze_head1(freeze_latent_ce=freeze_lce)
         n_tr = sum(p.numel() for p in model.parameters() if p.requires_grad)
         print(
-            f"[stage2a] --freeze-head1 enabled: froze forward_v5 ({n_f:,} params, eval+no_grad); "
+            f"[stage2a] --freeze-head1 enabled (freeze_latent_ce={freeze_lce}): froze {n_f:,} params (eval+no_grad); "
             f"trainable Heads 2/3/4/spec/ion = {n_tr:,} params",
             flush=True,
         )
+    elif bool(getattr(args, "freeze_latent_ce", False)) and model.latent_ce_est is not None:
+        n_lce = 0
+        for p in model.latent_ce_est.parameters():
+            p.requires_grad_(False)
+            n_lce += p.numel()
+        model.latent_ce_est.eval()
+        model._latent_ce_frozen = True
+        print(f"[stage2a] --freeze-latent-ce enabled (Head-1 unfrozen): froze {n_lce:,} latent_ce_est params", flush=True)
 
     l2sp_weight = float(getattr(args, "l2sp_weight", 1e-2))
     anchors = build_l2sp_anchors(model) if l2sp_weight > 0.0 else []
@@ -1138,13 +1438,44 @@ def run_stage2a(args: argparse.Namespace) -> None:
     spectra = PackedSpectra.load(KMINE2_SPECTRA)
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     train_s_max = min(cfg.s_max, args.train_s_max)
-    fit_bags = _load_s3_bags(S3_STRICT_DIR, split="fit", max_cands=args.cands, max_scans=train_s_max, seed=args.seed)
+    from casmi.specuni.expanded_data import load_v4_h2_blocked_keys
+
+    v4_veto_ids = _load_v4_fit_veto_ids(ROOT)
+    v4_h2_blocked_all, v4_h2_rec = load_v4_h2_blocked_keys(ROOT)
+    use_h2_filter = bool(getattr(args, "h2_embargo_filter", False)) or bool(getattr(args, "libopen2_recip_data", False))
+    if use_h2_filter:
+        active_blocked_keys = v4_h2_blocked_all
+        print(
+            f"[stage2a] V4+H2 fail-closed embargo ACTIVE (veto_bags={len(v4_veto_ids)}, "
+            f"blocked_keys={len(active_blocked_keys):,}, h2_mask_sha={v4_h2_rec['h2_embargo_mask_sha256'][:16]})",
+            flush=True,
+        )
+    else:
+        from casmi.specuni.expanded_data import load_h2_embargo_keys
+
+        h2_only_k, _ = load_h2_embargo_keys(ROOT)
+        active_blocked_keys = frozenset(v4_h2_blocked_all - h2_only_k)
+        print(
+            f"[stage2a] V4 fail-closed embargo ACTIVE (veto_bags={len(v4_veto_ids)}, "
+            f"v4_blocked_keys={len(active_blocked_keys):,})",
+            flush=True,
+        )
+    fit_bags = _load_s3_bags(
+        S3_STRICT_DIR,
+        split="fit",
+        max_cands=args.cands,
+        max_scans=train_s_max,
+        seed=args.seed,
+        blocked_bag_ids=v4_veto_ids,
+        blocked_keys=active_blocked_keys,
+    )
     fit_lib_sc = None
     if cfg.use_in_context_library:
-        blk_path = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
-        if blk_path.is_file():
-            blk_set = set(pl.read_parquet(blk_path)["bag_id"].to_list())
-            fit_bags = [b for b in fit_bags if int(b["bag_id"]) not in blk_set]
+        verify_sidecar_embargo_manifest(
+            args.in_ctx_sidecar,
+            require_v4_clean=True,
+            require_h2_mask_sha256=(v4_h2_rec["h2_embargo_mask_sha256"] if use_h2_filter else None),
+        )
         fit_lib_sc = LibrarySidecar.open(
             args.in_ctx_sidecar, S3_STRICT_DIR, KMINE2_SPECTRA, KMINE2_PACKED, donor_readout=True, flash_analog=True
         )
@@ -1239,11 +1570,43 @@ def run_stage2a(args: argparse.Namespace) -> None:
             f"[stage2a] loaded {len(hn_bags):,} V4-clean writer hard-negative bags from {hn_dir} (hn_frac={hn_frac:.2f})",
             flush=True,
         )
-    perm_b = max(2, B // 2)
+    libopen2_source = None
+    libopen2_packer = None
+    libopen2_frac = float(getattr(args, "libopen2_recip_frac", 0.85))
+    libopen2_batch_bags = int(getattr(args, "libopen2_batch_bags", 0)) or B
+    recip_pair_frac = float(getattr(args, "recip_pair_frac", 0.80))
+    libopen2_absent_frac = float(getattr(args, "libopen2_absent_frac", 0.15))
+    libopen2_cf_prob = float(getattr(args, "libopen2_cross_formula_prob", 0.40))
+    recip_weight = float(getattr(args, "recip_weight", 0.0))
+    if bool(getattr(args, "libopen2_recip_data", False)) and libopen2_frac > 0.0:
+        from casmi.specuni.expanded_data import LibOpen2RecipBagSource
+
+        libopen2_source = LibOpen2RecipBagSource.load(
+            root=ROOT,
+            epoch_cache_dir=getattr(args, "libopen2_epoch_cache", None),
+            domain_rebalance=args.domain_rebalance,
+            domain_weights=_parse_domain_weights(args.domain_weights) if args.domain_weights else None,
+        )
+        lo2_add_map = _build_adduct_map(libopen2_source.spectra, cfg.adducts)
+        libopen2_packer = FastBagPacker(
+            libopen2_source.store,
+            libopen2_source.spectra,
+            adduct_map=lo2_add_map,
+            p_max=cfg.p_max,
+            denoise_cfg=denoise_cfg,
+        )
+        print(
+            f"[stage2a] enabled LibOpen2RecipBagSource (frac={libopen2_frac:.2f}, lo2_B={libopen2_batch_bags}, "
+            f"recip_pair_frac={recip_pair_frac:.2f}, recip_w={recip_weight:.2f}, absent_frac={libopen2_absent_frac:.2f}): "
+            f"{json.dumps(libopen2_source.audit_receipt)}",
+            flush=True,
+        )
+    perm_b = max(2, max(B, libopen2_batch_bags) // 2)
+    n_pf = max(1, int(getattr(args, "prefetch_workers", 4)))
     pf = _AsyncDevicePrefetcher(
         _PrefetchBatches(
             packer, fit_bags, batch_bags=B, c_max=args.cands, s_max=train_s_max, perm_b=perm_b,
-            seed=args.seed + start_step, n_workers=4, q_size=8, pin=(device.type == "cuda"),
+            seed=args.seed + start_step, n_workers=n_pf, q_size=max(8, 2 * n_pf), pin=(device.type == "cuda"),
             bag_weights=bag_weights,
             hn_packer=hn_packer,
             hn_bags=hn_bags,
@@ -1253,6 +1616,13 @@ def run_stage2a(args: argparse.Namespace) -> None:
             expanded_absent_frac=expanded_absent_frac,
             expanded_cross_formula_prob=expanded_cf_prob,
             expanded_tanimoto_hard_frac=expanded_th_frac,
+            libopen2_packer=libopen2_packer,
+            libopen2_source=libopen2_source,
+            libopen2_frac=libopen2_frac,
+            libopen2_batch_bags=libopen2_batch_bags,
+            recip_pair_frac=recip_pair_frac,
+            libopen2_absent_frac=libopen2_absent_frac,
+            libopen2_cross_formula_prob=libopen2_cf_prob,
         ),
         device,
     )
@@ -1275,20 +1645,22 @@ def run_stage2a(args: argparse.Namespace) -> None:
             p_start = int(args.perm_ramp_start)
             p_span = max(1, int(args.perm_ramp_steps))
             perm_ramp = min(1.0, max(0.05, (step - p_start) / float(p_span))) if step > p_start else 0.05
+            B_cur = int(meta["b_right"])
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
                 out, perm_out = run_unified_step_from_raw(model, raw, shape, meta, compute_perm=True)
                 loss_out = compute_specuni_loss(
                     out,
-                    truth_idx=meta["truth_idx"][:B],
-                    cand_valid=meta["cand_valid"][:B],
-                    bag_has_truth=meta["bag_has_truth"][:B],
-                    active=torch.ones(B, dtype=torch.bool, device=device),
+                    truth_idx=meta["truth_idx"][:B_cur],
+                    cand_valid=meta["cand_valid"][:B_cur],
+                    bag_has_truth=meta["bag_has_truth"][:B_cur],
+                    active=torch.ones(B_cur, dtype=torch.bool, device=device),
                     truth_inst_mask=meta["inst_is_truth"],
                     r_cross_perm=perm_out["r_cross_perm"] if perm_out else None,
                     s_duel_perm=perm_out["s_duel_perm"] if perm_out else None,
                     A_neural_perm=perm_out["A_neural_perm"] if perm_out else None,
                     bag_spec_gate_perm=perm_out["bag_spec_gate_perm"] if perm_out else None,
                     cand_valid_perm=perm_out.get("cand_valid_perm") if perm_out else None,
+                    perm_target_idx=perm_out.get("perm_target_idx") if perm_out else None,
                     l2sp_anchors=anchors,
                     l2sp_weight=l2sp_weight,
                     bilat_gen_weight=float(getattr(args, "bilat_gen_weight", 0.25)),
@@ -1297,6 +1669,9 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     var_weight=1.0,
                     aux_rcross0_weight=(cfg.recycle_aux_w if cfg.use_recycle else 0.0),
                     ce_aux_weight=cfg.ce_aux_weight,
+                    recip_partner_idx=meta.get("recip_partner_idx"),
+                    recip_mate_bag=meta.get("recip_mate_bag"),
+                    recip_weight=recip_weight,
                 )
             loss_out.total.backward()
             torch.nn.utils.clip_grad_norm_(trainable_params, 2.0)
@@ -1319,6 +1694,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     "duel_null": round(float(loss_out.l_duel_null.item()), 4),
                     "duel_gate": round(float(loss_out.l_duel_gate.item()), 4),
                     "ce_aux": round(float(loss_out.l_ce_aux.item()), 4) if loss_out.l_ce_aux is not None else 0.0,
+                    "recip": round(float(loss_out.l_recip.item()), 4) if loss_out.l_recip is not None else 0.0,
                     "beta_fwd": round(float(model.beta_fwd.item()), 4),
                     "beta_ion": round(float(model.beta_ion.item()), 4),
                     "alpha_gf": round(float(model.grammar_free_nl.alpha_gf.item()), 4) if model.grammar_free_nl is not None else None,
@@ -1425,22 +1801,56 @@ def run_stage2b(args: argparse.Namespace) -> None:
     )
     ema = copy.deepcopy(model).eval()
 
-    # Load V4-embargoed fit-r25 (or override --fit-sidecar) sidecar against S3_STRICT_DIR
-    blk_path = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars/blocked-fit-bags.parquet"
+    # Fail-closed V4 (+ optional opaque-H2) embargo on fit bags, candidates, AND donor sidecar!
+    from casmi.specuni.expanded_data import load_h2_embargo_keys, load_v4_h2_blocked_keys
+
+    v4_veto_ids_2b = _load_v4_fit_veto_ids(ROOT)
+    v4_h2_blk_2b, v4_h2_rec_2b = load_v4_h2_blocked_keys(ROOT)
+    use_h2_2b = bool(getattr(args, "h2_embargo_filter", False))
+    if use_h2_2b:
+        blk_keys_2b = v4_h2_blk_2b
+        req_h2_sha_2b = v4_h2_rec_2b["h2_embargo_mask_sha256"]
+    else:
+        h2_only_2b, _ = load_h2_embargo_keys(ROOT)
+        blk_keys_2b = frozenset(v4_h2_blk_2b - h2_only_2b)
+        req_h2_sha_2b = None
+    blk_keys_l_2b = sorted(blk_keys_2b)
     b_df = pl.read_parquet(S3_STRICT_DIR / "bags.parquet").filter(pl.col("split") == "fit")
-    if blk_path.is_file():
-        blk = pl.read_parquet(blk_path)["bag_id"].implode()
-        b_df = b_df.filter(~pl.col("bag_id").is_in(blk))
+    n_raw_2b = b_df.height
+    b_df = b_df.filter(~pl.col("bag_id").is_in(sorted(v4_veto_ids_2b)))
+    if "truth_key" in b_df.columns:
+        b_df = b_df.filter(~pl.col("truth_key").is_in(blk_keys_l_2b))
+        if b_df.filter(pl.col("truth_key").is_in(blk_keys_l_2b)).height != 0:
+            raise RuntimeError("[stage2b] truth_key embargo check failed")
+    print(
+        f"[stage2b] {'V4+H2' if use_h2_2b else 'V4'} fail-closed embargo ACTIVE: {n_raw_2b:,} -> {b_df.height:,} clean fit bags "
+        f"(dropped {n_raw_2b - b_df.height:,}, veto_bags={len(v4_veto_ids_2b)}, blocked_keys={len(blk_keys_2b):,})",
+        flush=True,
+    )
     b_df = b_df.filter(pl.col("spectra").list.len() > 0)
     l_df = pl.read_parquet(S3_STRICT_DIR / "lists_s3.parquet").join(b_df.select("bag_id", "bag_has_truth"), on="bag_id", how="inner")
+    k_col_2b = "key" if "key" in l_df.columns else ("ik14" if "ik14" in l_df.columns else None)
+    if k_col_2b is not None:
+        l_df = l_df.filter(~pl.col(k_col_2b).is_in(blk_keys_l_2b))
+        if l_df.filter(pl.col(k_col_2b).is_in(blk_keys_l_2b)).height != 0:
+            raise RuntimeError("[stage2b] candidate key embargo check failed")
     store = PackedStore(KMINE2_PACKED)
     spectra = PackedSpectra.load(KMINE2_SPECTRA)
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     fit_sidecar = Path(getattr(args, "fit_sidecar", FIT_R25_SIDECAR))
+    sc_meta_2b = verify_sidecar_embargo_manifest(
+        fit_sidecar,
+        require_v4_clean=True,
+        require_h2_mask_sha256=req_h2_sha_2b,
+    )
     lib_sc = LibrarySidecar.open(
         fit_sidecar, S3_STRICT_DIR, KMINE2_SPECTRA, KMINE2_PACKED, donor_readout=True, flash_analog=True
     )
-    print(f"[stage2b] opened LibrarySidecar from {fit_sidecar}", flush=True)
+    print(
+        f"[stage2b] opened verified LibrarySidecar from {fit_sidecar} "
+        f"(v4_leak_check={sc_meta_2b.get('v4_leak_check')}, h2_mask_leak_check={sc_meta_2b.get('h2_mask_leak_check')})",
+        flush=True,
+    )
 
     f_vocab = l_df.select("formula").unique(maintain_order=True).with_row_index("_fid")
     l_df = l_df.join(f_vocab, on="formula", how="left")
@@ -1545,56 +1955,103 @@ def run_stage2b(args: argparse.Namespace) -> None:
         packer = FastBagPacker(store, spectra, adduct_map=adduct_map, p_max=P, denoise_cfg=denoise_cfg_2b)
         B_cache = int(args.cache_batch_bags)
         use_cuda = device.type == "cuda"
-        slices = [(i0, min(i0 + B_cache, N_bags)) for i0 in range(0, N_bags, B_cache)]
+        # Cap BOTH multi-bag Pass-0 slices AND oversized singleton bags to <= 160k fragments under d_pair=256.
+        units = plan_frag_bounded_pass0_units(
+            bags,
+            store.frag_off if hasattr(store, "frag_off") else None,
+            max_bags=B_cache,
+            max_frags=160_000,
+        )
 
-        def _pack_slice(sl: tuple[int, int]):
-            a, b = sl
-            return a, b, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=use_cuda)
+        def _pack_unit(u: dict):
+            if u["kind"] == "range":
+                a, b = int(u["i0"]), int(u["i1"])
+                return u, packer.pack(bags[a:b], c_max=C, s_max=cfg.s_max, perm_b=0, pin=use_cuda)
+            sub_b = u["bag"]
+            return u, packer.pack([sub_b], c_max=len(sub_b["rows"]), s_max=cfg.s_max, perm_b=0, pin=use_cuda)
 
         def _commit_cached(pending_item: tuple | None) -> None:
             if pending_item is None:
                 return
-            pi0, pi1, sc_c, hb_c, qp_c, gt_c, m_cpu, has_rec, has_gf, has_bilat = pending_item
-            c_h_base[pi0:pi1] = hb_c
-            c_qp[pi0:pi1] = qp_c
-            c_gate[pi0:pi1] = gt_c
-            c_ll_fwd[pi0:pi1] = sc_c[0]
-            c_ll_ion[pi0:pi1] = sc_c[1]
-            c_s_duel[pi0:pi1] = sc_c[2]
-            c_score_0[pi0:pi1] = sc_c[3]
-            c_r_cross_0[pi0:pi1] = sc_c[4]
-            c_expl[pi0:pi1] = sc_c[5]
-            c_unm[pi0:pi1] = sc_c[6]
-            s_idx = 7
-            if has_rec and c_r_rec is not None:
-                c_r_rec[pi0:pi1] = sc_c[s_idx]
-                s_idx += 1
-            if has_gf and c_r_gf is not None:
-                c_r_gf[pi0:pi1] = sc_c[s_idx]
-                s_idx += 1
-            if has_bilat and c_s_bilat is not None:
-                c_s_bilat[pi0:pi1] = sc_c[s_idx]
-            c_cvalid[pi0:pi1] = m_cpu["cand_valid"]
-            c_cfid[pi0:pi1] = m_cpu["cand_formula_id"]
-            c_truth[pi0:pi1] = m_cpu["truth_idx"]
-            c_has_t[pi0:pi1] = m_cpu["bag_has_truth"]
-            c_w[pi0:pi1] = m_cpu["sb_w"]
-            c_pvalid[pi0:pi1] = m_cpu["sb_peak_valid"]
-            c_row_glob[pi0:pi1] = m_cpu["cand_row_global"]
-            c_peak_sid[pi0:pi1] = m_cpu["peak_sid"]
-            c_peak_loc[pi0:pi1] = m_cpu["peak_orig_local"]
+            u_item, sc_c, hb_c, qp_c, gt_c, m_cpu, has_rec, has_gf, has_bilat, done_ev = pending_item
+            if done_ev is not None:
+                done_ev.synchronize()
+            if u_item["kind"] == "range":
+                pi0, pi1 = int(u_item["i0"]), int(u_item["i1"])
+                c_h_base[pi0:pi1] = hb_c
+                c_qp[pi0:pi1] = qp_c
+                c_gate[pi0:pi1] = gt_c
+                c_ll_fwd[pi0:pi1] = sc_c[0]
+                c_ll_ion[pi0:pi1] = sc_c[1]
+                c_s_duel[pi0:pi1] = sc_c[2]
+                c_score_0[pi0:pi1] = sc_c[3]
+                c_r_cross_0[pi0:pi1] = sc_c[4]
+                c_expl[pi0:pi1] = sc_c[5]
+                c_unm[pi0:pi1] = sc_c[6]
+                s_idx = 7
+                if has_rec and c_r_rec is not None:
+                    c_r_rec[pi0:pi1] = sc_c[s_idx]
+                    s_idx += 1
+                if has_gf and c_r_gf is not None:
+                    c_r_gf[pi0:pi1] = sc_c[s_idx]
+                    s_idx += 1
+                if has_bilat and c_s_bilat is not None:
+                    c_s_bilat[pi0:pi1] = sc_c[s_idx]
+                c_cvalid[pi0:pi1] = m_cpu["cand_valid"]
+                c_cfid[pi0:pi1] = m_cpu["cand_formula_id"]
+                c_truth[pi0:pi1] = m_cpu["truth_idx"]
+                c_has_t[pi0:pi1] = m_cpu["bag_has_truth"]
+                c_w[pi0:pi1] = m_cpu["sb_w"]
+                c_pvalid[pi0:pi1] = m_cpu["sb_peak_valid"]
+                c_row_glob[pi0:pi1] = m_cpu["cand_row_global"]
+                c_peak_sid[pi0:pi1] = m_cpu["peak_sid"]
+                c_peak_loc[pi0:pi1] = m_cpu["peak_orig_local"]
+            else:
+                bi = int(u_item["bag_idx"])
+                slots = u_item["slots"]
+                slots_t = torch.tensor(slots, dtype=torch.long)
+                n_s = len(slots)
+                c_h_base[bi, slots_t] = hb_c[0, :n_s]
+                c_ll_fwd[bi, slots_t] = sc_c[0, 0, :n_s]
+                c_ll_ion[bi, slots_t] = sc_c[1, 0, :n_s]
+                c_s_duel[bi, slots_t] = sc_c[2, 0, :n_s]
+                c_score_0[bi, slots_t] = sc_c[3, 0, :n_s]
+                c_r_cross_0[bi, slots_t] = sc_c[4, 0, :n_s]
+                c_expl[bi, slots_t] = sc_c[5, 0, :n_s]
+                c_unm[bi, slots_t] = sc_c[6, 0, :n_s]
+                s_idx = 7
+                if has_rec and c_r_rec is not None:
+                    c_r_rec[bi, slots_t] = sc_c[s_idx, 0, :n_s]
+                    s_idx += 1
+                if has_gf and c_r_gf is not None:
+                    c_r_gf[bi, slots_t] = sc_c[s_idx, 0, :n_s]
+                    s_idx += 1
+                if has_bilat and c_s_bilat is not None:
+                    c_s_bilat[bi, slots_t] = sc_c[s_idx, 0, :n_s]
+                c_cvalid[bi, slots_t] = m_cpu["cand_valid"][0, :n_s]
+                c_cfid[bi, slots_t] = m_cpu["cand_formula_id"][0, :n_s]
+                c_row_glob[bi, slots] = m_cpu["cand_row_global"][0, :n_s]
+                if int(u_item["chunk_idx"]) == 0:
+                    c_qp[bi] = qp_c[0]
+                    c_gate[bi] = gt_c[0]
+                    c_w[bi] = m_cpu["sb_w"][0]
+                    c_pvalid[bi] = m_cpu["sb_peak_valid"][0]
+                    c_peak_sid[bi] = m_cpu["peak_sid"][0]
+                    c_peak_loc[bi] = m_cpu["peak_orig_local"][0]
+                    c_truth[bi] = int(bags[bi]["truth_idx"])
+                    c_has_t[bi] = bool(bags[bi]["bag_has_truth"])
 
         model.eval()
         with torch.inference_mode(), ThreadPoolExecutor(max_workers=4) as ex:
-            futs: deque = deque(ex.submit(_pack_slice, sl) for sl in slices[:6])
+            futs: deque = deque(ex.submit(_pack_unit, u) for u in units[:6])
             next_sub = 6
             idx_s = 0
             pending = None
             while futs:
                 fut = futs.popleft()
-                i0, i1, (raw_cpu, shape, meta_cpu) = fut.result()
-                if next_sub < len(slices):
-                    futs.append(ex.submit(_pack_slice, slices[next_sub]))
+                u_cur, (raw_cpu, shape, meta_cpu) = fut.result()
+                if next_sub < len(units):
+                    futs.append(ex.submit(_pack_unit, units[next_sub]))
                     next_sub += 1
                 raw = _move_to_dev(raw_cpu, device)
                 meta = _move_to_dev(meta_cpu, device)
@@ -1623,12 +2080,17 @@ def run_stage2b(args: argparse.Namespace) -> None:
                 hb_cpu = out.h_base.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().to("cpu", non_blocking=use_cuda)
                 qp_cpu = out.qp.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).bfloat16().to("cpu", non_blocking=use_cuda)
                 gt_cpu = out.bag_spec_gate.float().nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).to("cpu", non_blocking=use_cuda)
+                done_ev = None
+                if use_cuda:
+                    done_ev = torch.cuda.Event()
+                    done_ev.record()
                 del out, raw, meta
                 _commit_cached(pending)
-                pending = (i0, i1, scalars_cpu, hb_cpu, qp_cpu, gt_cpu, meta_cpu, has_rec, has_gf, has_bilat)
+                pending = (u_cur, scalars_cpu, hb_cpu, qp_cpu, gt_cpu, meta_cpu, has_rec, has_gf, has_bilat, done_ev)
                 idx_s += 1
-                if (idx_s % 200 == 0) or (i1 == N_bags):
-                    print(f"[stage2b cache] {i1:,}/{N_bags:,} bags cached in {time.monotonic()-t0:.1f}s", flush=True)
+                done_b = int(u_cur["i1"]) if u_cur["kind"] == "range" else (int(u_cur["bag_idx"]) + 1)
+                if (idx_s % 200 == 0) or (idx_s == len(units)):
+                    print(f"[stage2b cache] {done_b:,}/{N_bags:,} bags cached in {time.monotonic()-t0:.1f}s", flush=True)
             _commit_cached(pending)
         if cache_file is not None:
             cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1719,264 +2181,357 @@ def run_stage2b(args: argparse.Namespace) -> None:
         if mod is not None:
             mod.train()
 
+    from collections import deque as _deque
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+
+    use_cuda_2b = device.type == "cuda"
+    gate_exact_2b = bool(getattr(args, "c1_gate_exact_eligible", False))
+    cfg.c1_gate_exact_eligible = gate_exact_2b
+    model.cfg.c1_gate_exact_eligible = gate_exact_2b
+    ema.cfg.c1_gate_exact_eligible = gate_exact_2b
+    step_indices: list[np.ndarray] = []
     order = rng.permutation(N_bags)
     ptr = 0
-    for step in range(1, total_steps + 1):
+    for _ in range(total_steps):
         if ptr + B > N_bags:
             order = rng.permutation(N_bags)
             ptr = 0
-        idx = order[ptr : ptr + B]
+        step_indices.append(order[ptr : ptr + B].copy())
         ptr += B
 
-        if step <= warmup:
-            lr_fac = step / max(1, warmup)
-        else:
-            prog = (step - warmup) / max(1, total_steps - warmup)
-            lr_fac = 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
-        for pg in opt.param_groups:
-            pg["lr"] = args.lr * float(pg.get("_scale", 1.0)) * lr_fac
+    def _pin_t(t: torch.Tensor | None) -> torch.Tensor | None:
+        if t is None:
+            return None
+        return t.pin_memory() if use_cuda_2b else t
 
-        lib_ev = assemble_sidecar_for_treecross(
+    def _prep_2b_batch(idx_np: np.ndarray):
+        lib_cpu = assemble_sidecar_for_treecross(
             lib_sc,
-            c_bag_ids[idx],
-            c_row_glob[idx],
-            c_peak_sid[idx],
-            c_peak_loc[idx],
-            c_pvalid[idx].numpy(),
+            c_bag_ids[idx_np],
+            c_row_glob[idx_np],
+            c_peak_sid[idx_np],
+            c_peak_loc[idx_np],
+            c_pvalid[idx_np].numpy(),
         )
         if c1_store is not None:
-            lib_ev = attach_c1_features(lib_ev, c1_store.assemble(c_bag_ids[idx], c_row_glob[idx]))
-        lib_ev = move_library(lib_ev, device)
-        idx_t = torch.from_numpy(idx)
-        h_base_b = c_h_base[idx_t].to(device, non_blocking=True)
-        qp_b = c_qp[idx_t].to(device, non_blocking=True)
-        w_b = c_w[idx_t].to(device, non_blocking=True)
-        pv_b = c_pvalid[idx_t].to(device, non_blocking=True)
-        cv_b = c_cvalid[idx_t].to(device, non_blocking=True)
-        cfid_b = c_cfid[idx_t].to(device, non_blocking=True)
-        ll_fwd_b = c_ll_fwd[idx_t].to(device, non_blocking=True)
-        ll_ion_b = c_ll_ion[idx_t].to(device, non_blocking=True)
-        s_duel_b = c_s_duel[idx_t].to(device, non_blocking=True)
-        score0_b = c_score_0[idx_t].to(device, non_blocking=True)
-        rc0_b = c_r_cross_0[idx_t].to(device, non_blocking=True)
-        r_rec_b = c_r_rec[idx_t].to(device, non_blocking=True) if c_r_rec is not None else None
-        r_gf_b = c_r_gf[idx_t].to(device, non_blocking=True) if c_r_gf is not None else None
-        s_bilat_b = c_s_bilat[idx_t].to(device, non_blocking=True) if c_s_bilat is not None else None
-        expl_b = c_expl[idx_t].to(device, non_blocking=True)
-        unm_b = c_unm[idx_t].to(device, non_blocking=True)
-        gate_b = c_gate[idx_t].to(device, non_blocking=True)
-        truth_b = c_truth[idx_t].to(device, non_blocking=True)
-        has_t_b = c_has_t[idx_t].to(device, non_blocking=True)
+            lib_cpu = attach_c1_features(lib_cpu, c1_store.assemble(c_bag_ids[idx_np], c_row_glob[idx_np]))
+        if gate_exact_2b:
+            lib_cpu = _apply_c1_gate_exact_eligible(lib_cpu)
+        if use_cuda_2b:
+            lib_cpu = lib_cpu._replace(
+                **{
+                    f: (getattr(lib_cpu, f).pin_memory() if isinstance(getattr(lib_cpu, f), torch.Tensor) else getattr(lib_cpu, f))
+                    for f in lib_cpu._fields
+                }
+            )
+        idx_t = torch.from_numpy(idx_np)
+        pack_cpu = (
+            _pin_t(c_h_base[idx_t]),
+            _pin_t(c_qp[idx_t]),
+            _pin_t(c_w[idx_t]),
+            _pin_t(c_pvalid[idx_t]),
+            _pin_t(c_cvalid[idx_t]),
+            _pin_t(c_cfid[idx_t]),
+            _pin_t(c_ll_fwd[idx_t]),
+            _pin_t(c_ll_ion[idx_t]),
+            _pin_t(c_s_duel[idx_t]),
+            _pin_t(c_score_0[idx_t]),
+            _pin_t(c_r_cross_0[idx_t]),
+            _pin_t(c_r_rec[idx_t]) if c_r_rec is not None else None,
+            _pin_t(c_r_gf[idx_t]) if c_r_gf is not None else None,
+            _pin_t(c_s_bilat[idx_t]) if c_s_bilat is not None else None,
+            _pin_t(c_expl[idx_t]),
+            _pin_t(c_unm[idx_t]),
+            _pin_t(c_gate[idx_t]),
+            _pin_t(c_truth[idx_t]),
+            _pin_t(c_has_t[idx_t]),
+        )
+        return lib_cpu, pack_cpu
 
-        opt.zero_grad(set_to_none=True)
-        # Simulate realistic full-span out-of-sample score_0 uncertainty (matching W1's ~16.8-nat span & ~50% Top-1)
-        # so c1_readout_net learns the true Bayesian log-odds scale (+15..+25 nats) without in-sample starvation!
-        # Pass clean frozen `score0_b` to FormulaDonorDiffRefiner and OOS-noised `score0_c1_ctx` strictly to C1 readout.
-        s0_mean = torch.where(cv_b, score0_b, torch.zeros_like(score0_b)).sum(dim=-1, keepdim=True) / cv_b.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
-        score0_oos = torch.where(cv_b, 0.60 * (score0_b - s0_mean) + 4.5 * torch.randn_like(score0_b), torch.zeros_like(score0_b))
-        score0_c1_ctx = score0_oos if c1_oos_weight > 0.0 else score0_b
-        if regio_s0_jitter > 0.0:
-            score0_reg_in = torch.where(
-                cv_b, 0.70 * (score0_b - s0_mean) + regio_s0_jitter * torch.randn_like(score0_b), torch.zeros_like(score0_b)
-            )
-        else:
-            score0_reg_in = score0_b
+    def _to_dev_2b(lib_cpu, pack_cpu):
+        lib_d = move_library(lib_cpu, device)
+        pack_d = tuple(t.to(device, non_blocking=True) if t is not None else None for t in pack_cpu)
+        return lib_d, pack_d
 
-        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
-            out = model.forward_rag_from_base(
-                h_base=h_base_b,
-                qp=qp_b,
-                w=w_b,
-                peak_valid=pv_b,
-                cand_valid=cv_b,
-                cand_formula_id=cfid_b,
-                ll_fwd=ll_fwd_b,
-                ll_ion=ll_ion_b,
-                s_duel=s_duel_b,
-                explained_bag=expl_b,
-                unmatched_bag=unm_b,
-                bag_spec_gate=gate_b,
-                library=lib_ev,
-                r_rec=r_rec_b,
-                r_gf=r_gf_b,
-                s_bilat=s_bilat_b,
-                score_0=score0_reg_in,
-                score_0_c1=score0_c1_ctx,
-            )
-            loss_out = compute_specuni_loss(
-                out,
-                truth_idx=truth_b,
-                cand_valid=cv_b,
-                bag_has_truth=has_t_b,
-                active=torch.ones(B, dtype=torch.bool, device=device),
-                absent_weight=0.40,
-                bilat_gen_weight=0.0,
-                s3_perm_weight=0.0,
-                duel_null_weight=0.0,
-                l2sp_weight=0.0,
-                aux_rcross_weight=0.25,
-                aux_duel_weight=0.0,
-            )
-            l_c1_oos = out.score.new_zeros((), dtype=torch.float32)
-            if c1_oos_weight > 0.0 and out.lib_out is not None and out.lib_out.r_lib_c1 is not None and lib_ev.c1_feat is not None:
-                has_c1_bag = ((lib_ev.c1_feat[..., 4] > 0.5) & cv_b).any(dim=-1)
-                if has_c1_bag.any():
-                    l_c1_oos = listwise_present_loss(
-                        score0_oos.detach() + out.lib_out.r_lib_c1.float(),
+    stage2b_trainable = [p for p in model.parameters() if p.requires_grad]
+    ema_cache_2b = None
+    h2d_stream = torch.cuda.Stream(device=device) if use_cuda_2b else None
+
+    with _TPE(max_workers=2) as pf_ex:
+        pf_futs: _deque = _deque()
+        next_sub = 0
+        while next_sub < min(8, total_steps):
+            pf_futs.append(pf_ex.submit(_prep_2b_batch, step_indices[next_sub]))
+            next_sub += 1
+
+        def _stage_next():
+            nonlocal next_sub
+            if not pf_futs:
+                return None
+            l_c, p_c = pf_futs.popleft().result()
+            if next_sub < total_steps:
+                pf_futs.append(pf_ex.submit(_prep_2b_batch, step_indices[next_sub]))
+                next_sub += 1
+            if h2d_stream is not None:
+                with torch.cuda.stream(h2d_stream):
+                    return _to_dev_2b(l_c, p_c)
+            return _to_dev_2b(l_c, p_c)
+
+        staged = _stage_next()
+
+        for step in range(1, total_steps + 1):
+            if step <= warmup:
+                lr_fac = step / max(1, warmup)
+            else:
+                prog = (step - warmup) / max(1, total_steps - warmup)
+                lr_fac = 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
+            for pg in opt.param_groups:
+                pg["lr"] = args.lr * float(pg.get("_scale", 1.0)) * lr_fac
+
+            assert staged is not None
+            if h2d_stream is not None:
+                cur_s = torch.cuda.current_stream(device)
+                cur_s.wait_stream(h2d_stream)
+            lib_ev, pack_dev = staged
+            if h2d_stream is not None:
+                for f in lib_ev._fields:
+                    v = getattr(lib_ev, f)
+                    if isinstance(v, torch.Tensor):
+                        v.record_stream(cur_s)
+                for t in pack_dev:
+                    if t is not None:
+                        t.record_stream(cur_s)
+            if step < total_steps:
+                l_c, p_c = pf_futs.popleft().result()
+                if next_sub < total_steps:
+                    pf_futs.append(pf_ex.submit(_prep_2b_batch, step_indices[next_sub]))
+                    next_sub += 1
+                if h2d_stream is not None:
+                    with torch.cuda.stream(h2d_stream):
+                        staged = _to_dev_2b(l_c, p_c)
+                else:
+                    staged = _to_dev_2b(l_c, p_c)
+            else:
+                staged = None
+
+            (
+                h_base_b, qp_b, w_b, pv_b, cv_b, cfid_b, ll_fwd_b, ll_ion_b, s_duel_b,
+                score0_b, rc0_b, r_rec_b, r_gf_b, s_bilat_b, expl_b, unm_b, gate_b, truth_b, has_t_b,
+            ) = pack_dev
+
+            opt.zero_grad(set_to_none=True)
+            # Simulate realistic full-span out-of-sample score_0 uncertainty (matching W1's ~16.8-nat span & ~50% Top-1)
+            # so c1_readout_net learns the true Bayesian log-odds scale (+15..+25 nats) without in-sample starvation!
+            # Pass clean frozen `score0_b` to FormulaDonorDiffRefiner and OOS-noised `score0_c1_ctx` strictly to C1 readout.
+            s0_mean = torch.where(cv_b, score0_b, torch.zeros_like(score0_b)).sum(dim=-1, keepdim=True) / cv_b.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
+            score0_oos = torch.where(cv_b, 0.60 * (score0_b - s0_mean) + 4.5 * torch.randn_like(score0_b), torch.zeros_like(score0_b))
+            score0_c1_ctx = score0_oos if c1_oos_weight > 0.0 else score0_b
+            if regio_s0_jitter > 0.0:
+                score0_reg_in = torch.where(
+                    cv_b, 0.70 * (score0_b - s0_mean) + regio_s0_jitter * torch.randn_like(score0_b), torch.zeros_like(score0_b)
+                )
+            else:
+                score0_reg_in = score0_b
+
+            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
+                out = model.forward_rag_from_base(
+                    h_base=h_base_b,
+                    qp=qp_b,
+                    w=w_b,
+                    peak_valid=pv_b,
+                    cand_valid=cv_b,
+                    cand_formula_id=cfid_b,
+                    ll_fwd=ll_fwd_b,
+                    ll_ion=ll_ion_b,
+                    s_duel=s_duel_b,
+                    explained_bag=expl_b,
+                    unmatched_bag=unm_b,
+                    bag_spec_gate=gate_b,
+                    library=lib_ev,
+                    r_rec=r_rec_b,
+                    r_gf=r_gf_b,
+                    s_bilat=s_bilat_b,
+                    score_0=score0_reg_in,
+                    score_0_c1=score0_c1_ctx,
+                )
+                loss_out = compute_specuni_loss(
+                    out,
+                    truth_idx=truth_b,
+                    cand_valid=cv_b,
+                    bag_has_truth=has_t_b,
+                    active=torch.ones(B, dtype=torch.bool, device=device),
+                    absent_weight=0.40,
+                    bilat_gen_weight=0.0,
+                    s3_perm_weight=0.0,
+                    duel_null_weight=0.0,
+                    l2sp_weight=0.0,
+                    aux_rcross_weight=0.25,
+                    aux_duel_weight=0.0,
+                )
+                l_c1_oos = out.score.new_zeros((), dtype=torch.float32)
+                if c1_oos_weight > 0.0 and out.lib_out is not None and out.lib_out.r_lib_c1 is not None and lib_ev.c1_feat is not None:
+                    has_c1_bag = ((lib_ev.c1_feat[..., 4] > 0.5) & cv_b).any(dim=-1)
+                    if has_c1_bag.any():
+                        l_c1_oos = listwise_present_loss(
+                            score0_oos.detach() + out.lib_out.r_lib_c1.float(),
+                            truth_b,
+                            cv_b,
+                            has_t_b,
+                            has_c1_bag,
+                        )
+                if (
+                    c1_oos_weight > 0.0
+                    and cfg.use_exact_flash_feat
+                    and out.lib_out is not None
+                    and out.lib_out.r_lib_exact is not None
+                    and out.lib_out.has_exact is not None
+                    and out.lib_out.has_exact.any()
+                ):
+                    l_c1_oos = l_c1_oos + 0.15 * listwise_present_loss(
+                        score0_oos.detach() + out.lib_out.r_lib_exact.float(),
                         truth_b,
                         cv_b,
                         has_t_b,
-                        has_c1_bag,
+                        out.lib_out.has_exact,
                     )
-            if (
-                c1_oos_weight > 0.0
-                and cfg.use_exact_flash_feat
-                and out.lib_out is not None
-                and out.lib_out.r_lib_exact is not None
-                and out.lib_out.has_exact is not None
-                and out.lib_out.has_exact.any()
-            ):
-                l_c1_oos = l_c1_oos + 0.15 * listwise_present_loss(
-                    score0_oos.detach() + out.lib_out.r_lib_exact.float(),
-                    truth_b,
-                    cv_b,
-                    has_t_b,
-                    out.lib_out.has_exact,
-                )
-            l_analog_mean = out.score.new_zeros((), dtype=torch.float32)
-            if analog_mean_weight > 0.0 and out.lib_out is not None and out.lib_out.r_lib_analog is not None:
-                a_mask = cv_b & (
-                    out.lib_out.has_analog[:, None]
-                    if out.lib_out.has_analog is not None
-                    else torch.ones((B, 1), dtype=torch.bool, device=device)
-                )
-                cnt_a = a_mask.float().sum(dim=-1)
-                has_a = cnt_a > 0.5
-                if has_a.any():
-                    r_la = out.lib_out.r_lib_analog.float()
-                    mean_a = torch.where(a_mask, r_la, torch.zeros_like(r_la)).sum(dim=-1) / cnt_a.clamp(min=1.0)
-                    l_analog_mean = (mean_a.square() * has_a.float()).sum() / has_a.float().sum().clamp(min=1.0)
-            l_sg = out.score.new_zeros((), dtype=torch.float32)
-            if sg_perm_bags > 0 and sg_perm_weight > 0.0 and B >= 2:
-                pb = min(sg_perm_bags, B)
-                sh = (torch.arange(pb, device=device) + 1) % B
-                # Leak-free cross-bag pair: randomly assign valid candidate-donor pairs from bag `sh`
-                # so bag `i`'s true-donor Tanimotos never leak into `_neighbor_aggregates` under SwapGuard.
-                pair_sh = lib_ev.pair[sh]
-                cv_sh = cv_b[sh]
-                k_p = pair_sh.shape[1]
-                rand_key = torch.rand((pb, k_p), device=device) + (~cv_sh).float() * 2.0
-                valid_order = rand_key.argsort(dim=-1)
-                m_sh = cv_sh.sum(dim=-1, keepdim=True).clamp(min=1)
-                slot_idx = torch.arange(k_p, device=device)[None, :] % m_sh
-                k_src = valid_order.gather(1, slot_idx)
-                pair_perm = pair_sh.gather(
-                    1, k_src[:, :, None, None].expand(-1, -1, pair_sh.shape[2], pair_sh.shape[3])
-                ).masked_fill(~cv_b[:pb, :, None, None], 0.0)
-                lib_perm = LibraryEvidence(
-                    peak=lib_ev.peak[sh],
-                    peak_valid=lib_ev.peak_valid[sh],
-                    direct=lib_ev.direct[sh],
-                    donor=lib_ev.donor[sh],
-                    pair=pair_perm,
-                    same_key=torch.zeros_like(lib_ev.same_key[:pb]),
-                    donor_valid=lib_ev.donor_valid[sh] if lib_ev.donor_valid is not None else None,
-                    flash_entropy=lib_ev.flash_entropy[sh] if lib_ev.flash_entropy is not None else None,
-                    same_metric_key=torch.zeros_like(lib_ev.same_metric_key[:pb]) if lib_ev.same_metric_key is not None else None,
-                    c1_feat=torch.zeros_like(lib_ev.c1_feat[:pb]) if lib_ev.c1_feat is not None else None,
-                )
-                out_perm = model.forward_rag_from_base(
-                    h_base=h_base_b[:pb],
-                    qp=qp_b[sh],
-                    w=w_b[sh],
-                    peak_valid=pv_b[sh],
-                    cand_valid=cv_b[:pb],
-                    cand_formula_id=cfid_b[:pb],
-                    ll_fwd=ll_fwd_b[:pb],
-                    ll_ion=ll_ion_b[:pb],
-                    s_duel=s_duel_b[:pb],
-                    explained_bag=expl_b[:pb],
-                    unmatched_bag=unm_b[:pb],
-                    bag_spec_gate=gate_b[sh],
-                    library=lib_perm,
-                    r_rec=r_rec_b[:pb] if r_rec_b is not None else None,
-                    r_gf=r_gf_b[:pb] if r_gf_b is not None else None,
-                    s_bilat=s_bilat_b[:pb] if s_bilat_b is not None else None,
-                    score_0=score0_b[:pb],
-                    score_0_c1=score0_c1_ctx[:pb],
-                )
-                l_sg = r_cross_swapguard_loss(
-                    out.r_cross[:pb] - rc0_b[:pb],
-                    out_perm.r_cross - rc0_b[:pb],
-                    cv_b[:pb],
-                    truth_b[:pb],
-                    has_t_b[:pb],
-                    torch.ones(pb, dtype=torch.bool, device=device),
-                    var_weight=sg_perm_var_weight,
-                )
-            l_analog_zm = out.score.new_zeros((), dtype=torch.float32)
-            if (
-                analog_zm_weight > 0.0
-                and out.lib_out is not None
-                and out.lib_out.r_lib_analog is not None
-                and out.lib_out.has_analog is not None
-                and out.lib_out.has_analog.any()
-            ):
-                r_a = out.lib_out.r_lib_analog.float()
-                valid_f = cv_b.float()
-                mean_a = (r_a * valid_f).sum(dim=-1) / valid_f.sum(dim=-1).clamp(min=1.0)
-                l_analog_zm = (mean_a[out.lib_out.has_analog] ** 2).mean()
-            l_regio_oos = out.score.new_zeros((), dtype=torch.float32)
-            if (
-                regio_oos_weight > 0.0
-                and out.r_regio is not None
-                and out.lib_out is not None
-                and out.lib_out.has_analog is not None
-            ):
-                t_safe = truth_b.clamp(0, C - 1)
-                t_fid = cfid_b.gather(1, t_safe[:, None])  # (B, 1)
-                sf_t = cv_b & (cfid_b == t_fid) & (t_fid >= 0)
-                ok_reg = has_t_b & (truth_b >= 0) & out.lib_out.has_analog & (sf_t.sum(dim=-1) >= 2)
-                if ok_reg.any():
-                    sf_f = sf_t.float()
-                    s0_fm = (score0_b * sf_f).sum(dim=-1, keepdim=True) / sf_f.sum(dim=-1, keepdim=True).clamp(min=1.0)
-                    s0_sf_oos = torch.where(
-                        sf_t,
-                        0.60 * (score0_b - s0_fm) + 2.0 * torch.randn_like(score0_b),
-                        torch.zeros_like(score0_b),
+                l_analog_mean = out.score.new_zeros((), dtype=torch.float32)
+                if analog_mean_weight > 0.0 and out.lib_out is not None and out.lib_out.r_lib_analog is not None:
+                    a_mask = cv_b & (
+                        out.lib_out.has_analog[:, None]
+                        if out.lib_out.has_analog is not None
+                        else torch.ones((B, 1), dtype=torch.bool, device=device)
                     )
-                    r_reg_f = out.r_regio.float()
-                    l_regio_oos = listwise_present_loss(
-                        s0_sf_oos.detach() + r_reg_f, truth_b, sf_t, has_t_b, ok_reg
-                    ) + 0.35 * listwise_present_loss(r_reg_f, truth_b, sf_t, has_t_b, ok_reg)
-            total_loss = (
-                loss_out.total
-                + c1_oos_weight * l_c1_oos
-                + regio_oos_weight * l_regio_oos
-                + sg_perm_weight * l_sg
-                + analog_zm_weight * l_analog_zm
-                + analog_mean_weight * l_analog_mean
-            )
-        if not torch.isfinite(total_loss):
-            print(f"[stage2b WARNING step {step}] non-finite loss ({total_loss.item()}); skipping step", flush=True)
-            opt.zero_grad(set_to_none=True)
-            continue
-        total_loss.backward()
-        torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 2.0)
-        opt.step()
-        _ema_update(ema, model, decay=0.995)
+                    cnt_a = a_mask.float().sum(dim=-1)
+                    has_a = cnt_a > 0.5
+                    if has_a.any():
+                        r_la = out.lib_out.r_lib_analog.float()
+                        mean_a = torch.where(a_mask, r_la, torch.zeros_like(r_la)).sum(dim=-1) / cnt_a.clamp(min=1.0)
+                        l_analog_mean = (mean_a.square() * has_a.float()).sum() / has_a.float().sum().clamp(min=1.0)
+                l_sg = out.score.new_zeros((), dtype=torch.float32)
+                if sg_perm_bags > 0 and sg_perm_weight > 0.0 and B >= 2:
+                    pb = min(sg_perm_bags, B)
+                    sh = (torch.arange(pb, device=device) + 1) % B
+                    # Leak-free cross-bag pair: randomly assign valid candidate-donor pairs from bag `sh`
+                    # so bag `i`'s true-donor Tanimotos never leak into `_neighbor_aggregates` under SwapGuard.
+                    pair_sh = lib_ev.pair[sh]
+                    cv_sh = cv_b[sh]
+                    k_p = pair_sh.shape[1]
+                    rand_key = torch.rand((pb, k_p), device=device) + (~cv_sh).float() * 2.0
+                    valid_order = rand_key.argsort(dim=-1)
+                    m_sh = cv_sh.sum(dim=-1, keepdim=True).clamp(min=1)
+                    slot_idx = torch.arange(k_p, device=device)[None, :] % m_sh
+                    k_src = valid_order.gather(1, slot_idx)
+                    pair_perm = pair_sh.gather(
+                        1, k_src[:, :, None, None].expand(-1, -1, pair_sh.shape[2], pair_sh.shape[3])
+                    ).masked_fill(~cv_b[:pb, :, None, None], 0.0)
+                    lib_perm = LibraryEvidence(
+                        peak=lib_ev.peak[sh],
+                        peak_valid=lib_ev.peak_valid[sh],
+                        direct=lib_ev.direct[sh],
+                        donor=lib_ev.donor[sh],
+                        pair=pair_perm,
+                        same_key=torch.zeros_like(lib_ev.same_key[:pb]),
+                        donor_valid=lib_ev.donor_valid[sh] if lib_ev.donor_valid is not None else None,
+                        flash_entropy=lib_ev.flash_entropy[sh] if lib_ev.flash_entropy is not None else None,
+                        same_metric_key=torch.zeros_like(lib_ev.same_metric_key[:pb]) if lib_ev.same_metric_key is not None else None,
+                        c1_feat=torch.zeros_like(lib_ev.c1_feat[:pb]) if lib_ev.c1_feat is not None else None,
+                    )
+                    out_perm = model.forward_rag_from_base(
+                        h_base=h_base_b[:pb],
+                        qp=qp_b[sh],
+                        w=w_b[sh],
+                        peak_valid=pv_b[sh],
+                        cand_valid=cv_b[:pb],
+                        cand_formula_id=cfid_b[:pb],
+                        ll_fwd=ll_fwd_b[:pb],
+                        ll_ion=ll_ion_b[:pb],
+                        s_duel=s_duel_b[:pb],
+                        explained_bag=expl_b[:pb],
+                        unmatched_bag=unm_b[:pb],
+                        bag_spec_gate=gate_b[sh],
+                        library=lib_perm,
+                        r_rec=r_rec_b[:pb] if r_rec_b is not None else None,
+                        r_gf=r_gf_b[:pb] if r_gf_b is not None else None,
+                        s_bilat=s_bilat_b[:pb] if s_bilat_b is not None else None,
+                        score_0=score0_b[:pb],
+                        score_0_c1=score0_c1_ctx[:pb],
+                    )
+                    l_sg = r_cross_swapguard_loss(
+                        out.r_cross[:pb] - rc0_b[:pb],
+                        out_perm.r_cross - rc0_b[:pb],
+                        cv_b[:pb],
+                        truth_b[:pb],
+                        has_t_b[:pb],
+                        torch.ones(pb, dtype=torch.bool, device=device),
+                        var_weight=sg_perm_var_weight,
+                    )
+                l_analog_zm = out.score.new_zeros((), dtype=torch.float32)
+                if (
+                    analog_zm_weight > 0.0
+                    and out.lib_out is not None
+                    and out.lib_out.r_lib_analog is not None
+                    and out.lib_out.has_analog is not None
+                    and out.lib_out.has_analog.any()
+                ):
+                    r_a = out.lib_out.r_lib_analog.float()
+                    valid_f = cv_b.float()
+                    mean_a = (r_a * valid_f).sum(dim=-1) / valid_f.sum(dim=-1).clamp(min=1.0)
+                    l_analog_zm = (mean_a[out.lib_out.has_analog] ** 2).mean()
+                l_regio_oos = out.score.new_zeros((), dtype=torch.float32)
+                if (
+                    regio_oos_weight > 0.0
+                    and out.r_regio is not None
+                    and out.lib_out is not None
+                    and out.lib_out.has_analog is not None
+                ):
+                    t_safe = truth_b.clamp(0, C - 1)
+                    t_fid = cfid_b.gather(1, t_safe[:, None])  # (B, 1)
+                    sf_t = cv_b & (cfid_b == t_fid) & (t_fid >= 0)
+                    ok_reg = has_t_b & (truth_b >= 0) & out.lib_out.has_analog & (sf_t.sum(dim=-1) >= 2)
+                    if ok_reg.any():
+                        sf_f = sf_t.float()
+                        s0_fm = (score0_b * sf_f).sum(dim=-1, keepdim=True) / sf_f.sum(dim=-1, keepdim=True).clamp(min=1.0)
+                        s0_sf_oos = torch.where(
+                            sf_t,
+                            0.60 * (score0_b - s0_fm) + 2.0 * torch.randn_like(score0_b),
+                            torch.zeros_like(score0_b),
+                        )
+                        r_reg_f = out.r_regio.float()
+                        l_regio_oos = listwise_present_loss(
+                            s0_sf_oos.detach() + r_reg_f, truth_b, sf_t, has_t_b, ok_reg
+                        ) + 0.35 * listwise_present_loss(r_reg_f, truth_b, sf_t, has_t_b, ok_reg)
+                total_loss = (
+                    loss_out.total
+                    + c1_oos_weight * l_c1_oos
+                    + regio_oos_weight * l_regio_oos
+                    + sg_perm_weight * l_sg
+                    + analog_zm_weight * l_analog_zm
+                    + analog_mean_weight * l_analog_mean
+                )
+            total_loss.backward()
+            torch.nn.utils.clip_grad_norm_(stage2b_trainable, 2.0)
+            opt.step()
+            ema_cache_2b = _ema_update(ema, model, decay=0.995, _cache=ema_cache_2b)
 
-        if step % 200 == 0 or step == total_steps:
-            ep_now = step / steps_per_epoch
-            print(
-                f"[stage2b ep={ep_now:.2f} {step:04d}/{total_steps}] lr={opt.param_groups[0]['lr']:.6f} "
-                f"tot={total_loss.item():.4f} list={loss_out.l_list.item():.4f} c1_oos={l_c1_oos.item():.4f} "
-                f"reg_oos={l_regio_oos.item():.4f} abs={loss_out.l_absent.item():.4f} sg={l_sg.item():.4f} azm={l_analog_zm.item():.4f} am={l_analog_mean.item():.4f} "
-                f"train_s={time.monotonic()-t_tr:.1f}s total_s={time.monotonic()-t0:.1f}s",
-                flush=True,
-            )
+            if step % 200 == 0 or step == total_steps:
+                ep_now = step / steps_per_epoch
+                print(
+                    f"[stage2b ep={ep_now:.2f} {step:04d}/{total_steps}] lr={opt.param_groups[0]['lr']:.6f} "
+                    f"tot={total_loss.item():.4f} list={loss_out.l_list.item():.4f} c1_oos={l_c1_oos.item():.4f} "
+                    f"reg_oos={l_regio_oos.item():.4f} abs={loss_out.l_absent.item():.4f} sg={l_sg.item():.4f} azm={l_analog_zm.item():.4f} am={l_analog_mean.item():.4f} "
+                    f"train_s={time.monotonic()-t_tr:.1f}s total_s={time.monotonic()-t0:.1f}s",
+                    flush=True,
+                )
 
-    save_atomic({"config": asdict(cfg), "step": total_steps, "model": ema.state_dict()}, out_dir / "ema_stage2b.pt")
+    save_atomic(
+        {
+            "config": asdict(cfg),
+            "step": total_steps,
+            "model": ema.state_dict(),
+            "c1_gate_exact_eligible": bool(gate_exact_2b),
+        },
+        out_dir / "ema_stage2b.pt",
+    )
     print(f"[stage2b] saved {out_dir / 'ema_stage2b.pt'} (total {time.monotonic()-t0:.1f}s)", flush=True)
 
 
@@ -2056,6 +2611,16 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--out-dir", type=Path, required=True)
     sp_2a.add_argument("--init-ckpt", type=Path, default=None)
     sp_2a.add_argument("--v5-run-dir", type=Path, default=V5_RUN_DIR, help="ForwardPhysicsV5 run dir for config & default Head-1 init")
+    sp_2a.add_argument("--v5-ckpt-name", type=str, default="ema_fixed.pt", help="Forward checkpoint filename inside --v5-run-dir")
+    sp_2a.add_argument("--h2-embargo-filter", action=argparse.BooleanOptionalAction, default=False, help="Exclude H2-embargoed bags & candidate keys via blind opaque mask")
+    sp_2a.add_argument("--libopen2-recip-data", action=argparse.BooleanOptionalAction, default=False, help="Stream V4+H2-clean library_open_v2 + heavy-NP rivals + reciprocal isomer pairs")
+    sp_2a.add_argument("--libopen2-recip-frac", type=float, default=0.85, help="Fraction of Stage-2a batches drawn from LibOpen2RecipBagSource")
+    sp_2a.add_argument("--libopen2-batch-bags", type=int, default=0, help="Batch bags for LibOpen2RecipBagSource batches (0 = use --batch-bags)")
+    sp_2a.add_argument("--recip-pair-frac", type=float, default=0.80, help="Fraction of bags in each libopen2 batch formed as reciprocal (A,B) isomer pairs")
+    sp_2a.add_argument("--recip-weight", type=float, default=0.50, help="Weight of SwapGuard-proof reciprocal isomer loss")
+    sp_2a.add_argument("--libopen2-absent-frac", type=float, default=0.15, help="Absent fraction on non-reciprocal single libopen2 bags")
+    sp_2a.add_argument("--libopen2-cross-formula-prob", type=float, default=0.40, help="Cross-formula 10-ppm rival probability in libopen2 bags")
+    sp_2a.add_argument("--libopen2-epoch-cache", type=Path, default=None, help="Override forward_v6_libopen2_epoch_v1 cache dir")
     sp_2a.add_argument("--scratch-head1", action=argparse.BooleanOptionalAction, default=False, help="Skip V5_CKPT warm-start and train forward_v5 from random initialization")
     sp_2a.add_argument("--batch-bags", type=int, default=4)
     sp_2a.add_argument("--cands", type=int, default=16)
@@ -2089,6 +2654,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--perm-ramp-steps", type=int, default=800)
     sp_2a.add_argument("--freeze-bottom-gnn", type=int, default=0)
     sp_2a.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False, help="Freeze Head-1 (forward_v5) completely (eval + no_grad + bit-identical EMA)")
+    sp_2a.add_argument("--freeze-latent-ce", action=argparse.BooleanOptionalAction, default=False, help="With --freeze-head1, also freeze pretrained latent_ce_est so Head-1 runs 100% under no_grad + Fused Energy Triton")
+    sp_2a.add_argument("--prefetch-workers", type=int, default=4, help="CPU prefetch worker threads for Stage-2a batch packing")
     sp_2a.add_argument("--init-head1-only", action=argparse.BooleanOptionalAction, default=False, help="When --init-ckpt is set, load ONLY forward_v5.* weights and keep all other modules freshly initialized")
     sp_2a.add_argument("--init-latent-ce", action=argparse.BooleanOptionalAction, default=False, help="With --init-head1-only, also warm-start shape-matching latent_ce_est.* weights from --init-ckpt")
     sp_2a.add_argument("--init-head1-and-duel", action=argparse.BooleanOptionalAction, default=False, help="When --init-ckpt is set, load forward_v5.* and compatible duel_head.* weights while keeping new peak_duel/cross_layers/atom_peak/spec/absent freshly initialized")
@@ -2168,6 +2735,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2b.add_argument("--c1-oos-weight", type=float, default=1.0)
     sp_2b.add_argument("--c1-scores-path", type=Path, default=None)
     sp_2b.add_argument("--c1-min-prob", type=float, default=0.0)
+    sp_2b.add_argument("--c1-gate-exact-eligible", action=argparse.BooleanOptionalAction, default=False, help="Gate same_key by confirmed C1 evidence (exact parity with serve_v10_native)")
+    sp_2b.add_argument("--h2-embargo-filter", action=argparse.BooleanOptionalAction, default=False, help="Exclude H2-embargoed fit bags & candidate keys via blind opaque mask")
     sp_2b.add_argument("--use-regio-donor-refiner", action="store_true", help="Attach same-formula FormulaDonorDiffRefiner in Stage-2b")
     sp_2b.add_argument("--regio-refiner-dim", type=int, default=64)
     sp_2b.add_argument("--regio-refiner-heads", type=int, default=4)
