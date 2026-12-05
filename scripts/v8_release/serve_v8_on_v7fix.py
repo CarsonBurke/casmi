@@ -43,7 +43,12 @@ from casmi import compile_cache, receipt, usage  # noqa: E402
 from casmi.absent import slotfill  # noqa: E402
 from casmi.specworld.data import check_unsealed  # noqa: E402
 from casmi.v8_unify import assert_no_forbidden_features  # noqa: E402
-from casmi.v8_unify.decision import UnifiedBundle, load_bundle, score_bundle  # noqa: E402
+from casmi.v8_unify.decision import (  # noqa: E402
+    UnifiedBundle,
+    load_bundle,
+    score_bundle,
+    validate_required_physics_engines,
+)
 from casmi.v8_unify.replay import (  # noqa: E402
     KEYS,
     EnginePlugin,
@@ -57,6 +62,7 @@ from casmi.v8_unify.serve_engines import (  # noqa: E402
     merge_chunked_e2e_scores,
     score_forward_tta_live,
     score_forward_v5_live,
+    score_forward_v5_tta_live,
     score_treecross_tta_live,
     select_top64_union,
     upgrade_live_library_to_v3,
@@ -156,8 +162,13 @@ def _run_live_engines(
     fwd40_ckpt: Path | None,
     fwd45_ckpt: Path | None,
     fwd5_ckpt: Path | None,
-    enable_e2e: bool,
-    enable_tc: bool,
+    fwd5_latent_ce: bool = False,
+    fwd6_ckpt: Path | None = None,
+    e2e_v2_ckpt: Path | None = None,
+    e2e_v2_tta_mode: str | None = "fast_v2_step_e3_nan",
+    tc_v3_ckpt: Path | None = None,
+    enable_e2e: bool = True,
+    enable_tc: bool = True,
     prebuilt_pack: bool,
     drawings_path: Path | None,
     library_sidecar: Path | None,
@@ -310,25 +321,102 @@ def _run_live_engines(
         telemetry["engines"]["forward_v4_5_tta"] = rep45
         print(f"  [LIVE forward_v4_5_tta] {rep45}", flush=True)
 
-    # 3. Optional Forward-v5-Physics (bilateral_ll, domain-blind!)
+    # 3. Optional Forward-v5-Physics (bilateral_ll or anchored Latent-CE, domain-blind!)
     if fwd5_ckpt is not None:
         f5_path = check_unsealed(fwd5_ckpt)
         if not f5_path.is_file():
             raise FileNotFoundError(f"Forward-v5 checkpoint not found: {f5_path}")
         p5 = out_scores_dir / "forward_v5.parquet"
-        if resume_live and p5.is_file():
-            rep5 = {"reused": True, "rows_scored": pl.read_parquet(p5).height}
-        else:
-            ll5, rep5 = score_forward_v5_live(
-                f5_path, slate_cands, q_to_spectra, spectra_store, device, amp_dtype, workers
+        if fwd5_latent_ce:
+            if resume_live and p5.is_file():
+                rep5 = {"reused": True, "rows_scored": pl.read_parquet(p5).height, "with_latent_ce": True}
+            else:
+                lce5, st5, unm5, rep5 = score_forward_v5_tta_live(
+                    f5_path,
+                    slate_cands,
+                    q_to_spectra,
+                    spectra_store,
+                    device,
+                    amp_dtype,
+                    workers,
+                    with_ppm_tta=False,
+                    with_latent_ce=True,
+                    pair_budget=512_000,
+                )
+                slate_cands.select("qid", "ik14").with_columns(
+                    fwd5_lce_bilat=pl.Series(lce5),
+                    fwd5_stock_bilat=pl.Series(st5),
+                    fwd5_ll=pl.Series(st5),
+                    fwd5_unm=pl.Series(unm5),
+                ).write_parquet(p5)
+            plugins.append(
+                EnginePlugin(
+                    name="live_forward_v5_lce",
+                    paths=(p5,),
+                    column_map={
+                        "fwd5_lce_bilat": "fwd5_lce_bilat",
+                        "fwd5_stock_bilat": "fwd5_stock_bilat",
+                        "fwd5_ll": "fwd5_ll",
+                    },
+                )
             )
-            slate_cands.select("qid", "ik14").with_columns(fwd5_ll=pl.Series(ll5)).write_parquet(p5)
-        plugins.append(EnginePlugin(name="live_forward_v5", paths=(p5,), column_map={"fwd5_ll": "fwd5_ll"}))
+        else:
+            if resume_live and p5.is_file():
+                rep5 = {"reused": True, "rows_scored": pl.read_parquet(p5).height}
+            else:
+                ll5, rep5 = score_forward_v5_live(
+                    f5_path, slate_cands, q_to_spectra, spectra_store, device, amp_dtype, workers
+                )
+                slate_cands.select("qid", "ik14").with_columns(fwd5_ll=pl.Series(ll5)).write_parquet(p5)
+            plugins.append(EnginePlugin(name="live_forward_v5", paths=(p5,), column_map={"fwd5_ll": "fwd5_ll"}))
         telemetry["engines"]["forward_v5"] = rep5
         print(f"  [LIVE forward_v5] {rep5}", flush=True)
 
-    # 4. Pack materialization + shared FP sidecar + LibrarySidecar v3 for E2E-TTA, TreeCross-TTA & SpecUni
-    if enable_e2e or enable_tc or specuni_ckpts:
+    # 3b. Optional Forward-v6b (9.61M scaled bilateral_ll + anchored Latent-CE, domain-blind!)
+    if fwd6_ckpt is not None:
+        f6_path = check_unsealed(fwd6_ckpt)
+        if not f6_path.is_file():
+            raise FileNotFoundError(f"Forward-v6b checkpoint not found: {f6_path}")
+        p6 = out_scores_dir / "forward_v6.parquet"
+        if resume_live and p6.is_file():
+            rep6 = {"reused": True, "rows_scored": pl.read_parquet(p6).height, "with_latent_ce": True}
+        else:
+            lce6, st6, unm6, rep6 = score_forward_v5_tta_live(
+                f6_path,
+                slate_cands,
+                q_to_spectra,
+                spectra_store,
+                device,
+                amp_dtype,
+                workers,
+                with_ppm_tta=False,
+                with_latent_ce=True,
+                pair_budget=512_000,
+            )
+            slate_cands.select("qid", "ik14").with_columns(
+                fwd6_lce_bilat=pl.Series(lce6),
+                fwd6_stock_bilat=pl.Series(st6),
+                fwd6_ll=pl.Series(st6),
+                fwd6_unm=pl.Series(unm6),
+            ).write_parquet(p6)
+        plugins.append(
+            EnginePlugin(
+                name="live_forward_v6_lce",
+                paths=(p6,),
+                column_map={
+                    "fwd6_lce_bilat": "fwd6_lce_bilat",
+                    "fwd6_stock_bilat": "fwd6_stock_bilat",
+                    "fwd6_ll": "fwd6_ll",
+                },
+            )
+        )
+        telemetry["engines"]["forward_v6"] = rep6
+        print(f"  [LIVE forward_v6] {rep6}", flush=True)
+
+    # 4. Pack materialization + shared FP sidecar + LibrarySidecar v3 for E2E/E2E-v2, TreeCross/TC-v3 & SpecUni
+    need_e2e_any = enable_e2e or (e2e_v2_ckpt is not None)
+    need_tc_any = enable_tc or (tc_v3_ckpt is not None)
+    if need_e2e_any or need_tc_any or specuni_ckpts:
         t_prep = time.monotonic()
         table_all = pl.read_parquet(check_unsealed(iso_pack / "table.parquet"), columns=["qid", "ik14", "formula", "row", "ok"]).with_columns(
             pl.col("qid").cast(pl.Int64)
@@ -371,10 +459,10 @@ def _run_live_engines(
                 ).sort("qid", "ik14")
                 n_packed = int(mat_tbl["row"].max()) + 1 if mat_tbl.height else 0
 
-            # Shared CountFP sidecar for E2E & TreeCross (skipped when running SpecUni-only!)
+            # Shared CountFP sidecar for E2E/E2E-v2 & TreeCross/TC-v3 (skipped when running SpecUni-only!)
             fp_dir: Path | None = None
             fp_sha = ""
-            if enable_e2e or enable_tc:
+            if need_e2e_any or need_tc_any:
                 if prebuilt_pack and (iso_pack.parent / "fp/manifest.json").is_file():
                     fp_dir = iso_pack.parent / "fp"
                 else:
@@ -468,7 +556,7 @@ def _run_live_engines(
 
             # Build anchored candidate chunks (<= e2e_max_candidates) when scoring live without a fixed prebuilt sidecar
             e2e_chunks: list[pl.DataFrame] | None = None
-            if enable_e2e and library_sidecar is None and e2e_max_candidates > 0:
+            if need_e2e_any and library_sidecar is None and e2e_max_candidates > 0:
                 slot_ord = (
                     slots.filter(~pl.col("written"))
                     .select("qid", "ik14", "release", "s2")
@@ -499,17 +587,13 @@ def _run_live_engines(
             telemetry["readable_rows"] = mat_cands.height
             telemetry["max_width"] = max_w
 
-            # 4a. Live E2E-TTA (`prod_v1` / `fast_v1` / stock) — strictly <= e2e_max_candidates per unit!
-            if enable_e2e:
-                if not (mat_dir / "edges.npz").is_file():
-                    raise FileNotFoundError(f"E2E-TTA enabled but edges.npz missing in {mat_dir}")
-                if force_fp16:
-                    configure_fp16()
-                if e2e_chunks is not None:
-                    chunk_dfs: list[pl.DataFrame] = []
-                    total_e2e_wall = 0.0
-                    peak_e2e_res = 0
-                    total_e2e_scored = 0
+            e2e_chunk_specs: list[tuple[Path, int, dict]] | None = None
+
+            def _ensure_e2e_chunk_specs() -> list[tuple[Path, int, dict]]:
+                nonlocal e2e_chunk_specs
+                if e2e_chunk_specs is None:
+                    assert e2e_chunks is not None
+                    specs_built: list[tuple[Path, int, dict]] = []
                     for ci, cdf in enumerate(e2e_chunks):
                         c_slate_p = tmp_p / f"e2e_slate_c{ci}.parquet"
                         cdf.select(pl.col("qid").cast(raw_qid_dtype), "ik14").write_parquet(c_slate_p)
@@ -519,17 +603,74 @@ def _run_live_engines(
                             if use_live_lib
                             else {}
                         )
-                        c_raw_p = tmp_p / f"e2e_raw_c{ci}.parquet"
-                        rep_c = score_packed(
+                        specs_built.append((c_slate_p, c_max_w, c_lib_opts))
+                    e2e_chunk_specs = specs_built
+                return e2e_chunk_specs
+
+            # 4a. Live E2E-TTA (`prod_v1` / `fast_v1` / stock) — strictly <= e2e_max_candidates per unit!
+            if enable_e2e:
+                if not (mat_dir / "edges.npz").is_file():
+                    raise FileNotFoundError(f"E2E-TTA enabled but edges.npz missing in {mat_dir}")
+                pe2e = out_scores_dir / "e2e_tta.parquet"
+                if resume_live and pe2e.is_file():
+                    telemetry["engines"]["e2e_tta"] = {"reused": True, "rows_scored": pl.read_parquet(pe2e).height}
+                else:
+                    if force_fp16:
+                        configure_fp16()
+                    if e2e_chunks is not None:
+                        chunk_dfs: list[pl.DataFrame] = []
+                        total_e2e_wall = 0.0
+                        peak_e2e_res = 0
+                        total_e2e_scored = 0
+                        for ci, (c_slate_p, c_max_w, c_lib_opts) in enumerate(_ensure_e2e_chunk_specs()):
+                            c_raw_p = tmp_p / f"e2e_raw_c{ci}.parquet"
+                            rep_c = score_packed(
+                                package_v7 / eng_cfg["e2e"]["bundle_relpath"],
+                                mat_dir,
+                                c_raw_p,
+                                slate=c_slate_p,
+                                backbone=package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"],
+                                backbone_sha=eng_cfg["e2e_backbone"]["sha256"],
+                                allow_tuned_backbone=True,
+                                p_max_eval=256,
+                                max_candidates=c_max_w,
+                                max_units=1,
+                                workers=workers,
+                                compile_iso=False,
+                                graph_backbone=False,
+                                fp_sidecar=fp_dir,
+                                fp_sidecar_sha=fp_sha,
+                                also_norag=False,
+                                tta_mode=e2e_tta_mode,
+                                **c_lib_opts,
+                            )
+                            c_out = pl.read_parquet(c_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
+                            chunk_dfs.append(c_out)
+                            total_e2e_wall += float(rep_c["wall_s"])
+                            peak_e2e_res = max(peak_e2e_res, int(rep_c["reserved_bytes"]))
+                            total_e2e_scored += c_out.height
+                            gc.collect()
+                            torch.cuda.empty_cache()
+                        eraw = merge_chunked_e2e_scores(chunk_dfs, score_col="score", absent_col="p_absent")
+                        rep_e2e = {
+                            "wall_s": total_e2e_wall,
+                            "reserved_bytes": peak_e2e_res,
+                            "chunks": len(e2e_chunks),
+                            "chunk_max_candidates": e2e_max_candidates,
+                            "chunk_rows_total": total_e2e_scored,
+                        }
+                    else:
+                        e2e_raw_p = tmp_p / "e2e_raw.parquet"
+                        rep_e2e = score_packed(
                             package_v7 / eng_cfg["e2e"]["bundle_relpath"],
                             mat_dir,
-                            c_raw_p,
-                            slate=c_slate_p,
+                            e2e_raw_p,
+                            slate=e2e_slate_path,
                             backbone=package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"],
                             backbone_sha=eng_cfg["e2e_backbone"]["sha256"],
                             allow_tuned_backbone=True,
                             p_max_eval=256,
-                            max_candidates=c_max_w,
+                            max_candidates=e2e_max_w,
                             max_units=1,
                             workers=workers,
                             compile_iso=False,
@@ -538,57 +679,32 @@ def _run_live_engines(
                             fp_sidecar_sha=fp_sha,
                             also_norag=False,
                             tta_mode=e2e_tta_mode,
-                            **c_lib_opts,
+                            **lib_opts,
                         )
-                        c_out = pl.read_parquet(c_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
-                        chunk_dfs.append(c_out)
-                        total_e2e_wall += float(rep_c["wall_s"])
-                        peak_e2e_res = max(peak_e2e_res, int(rep_c["reserved_bytes"]))
-                        total_e2e_scored += c_out.height
-                        gc.collect()
-                        torch.cuda.empty_cache()
-                    eraw = merge_chunked_e2e_scores(chunk_dfs, score_col="score", absent_col="p_absent")
-                    rep_e2e = {
-                        "wall_s": total_e2e_wall,
-                        "reserved_bytes": peak_e2e_res,
-                        "chunks": len(e2e_chunks),
-                        "chunk_max_candidates": e2e_max_candidates,
-                        "chunk_rows_total": total_e2e_scored,
+                        eraw = pl.read_parquet(e2e_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
+                    # Restrict to exact top-K union slate for clean serving parity
+                    eraw_top = eraw.join(slate_keys, on=["qid", "ik14"], how="semi")
+                    ecols = [
+                        "qid",
+                        "ik14",
+                        pl.col("score").cast(pl.Float64).alias("e2e_score"),
+                    ]
+                    if "p_absent" in eraw_top.columns:
+                        ecols.append(pl.col("p_absent").cast(pl.Float64).alias("e2e_p_absent"))
+                    eraw_top.select(ecols).write_parquet(pe2e)
+                    telemetry["engines"]["e2e_tta"] = {
+                        "wall_s": round(float(rep_e2e["wall_s"]), 2),
+                        "peak_vram_gib": round(float(rep_e2e["reserved_bytes"]) / 2**30, 3),
+                        "rows_scored": eraw.height,
+                        "union_rows_kept": eraw_top.height,
+                        "tta_mode": e2e_tta_mode,
+                        "chunks": int(rep_e2e.get("chunks", 1)),
+                        "e2e_max_candidates": int(e2e_max_candidates),
                     }
-                else:
-                    e2e_raw_p = tmp_p / "e2e_raw.parquet"
-                    rep_e2e = score_packed(
-                        package_v7 / eng_cfg["e2e"]["bundle_relpath"],
-                        mat_dir,
-                        e2e_raw_p,
-                        slate=e2e_slate_path,
-                        backbone=package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"],
-                        backbone_sha=eng_cfg["e2e_backbone"]["sha256"],
-                        allow_tuned_backbone=True,
-                        p_max_eval=256,
-                        max_candidates=e2e_max_w,
-                        max_units=1,
-                        workers=workers,
-                        compile_iso=False,
-                        graph_backbone=False,
-                        fp_sidecar=fp_dir,
-                        fp_sidecar_sha=fp_sha,
-                        also_norag=False,
-                        tta_mode=e2e_tta_mode,
-                        **lib_opts,
-                    )
-                    eraw = pl.read_parquet(e2e_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
-                # Restrict to exact top-K union slate for clean serving parity
-                eraw_top = eraw.join(slate_keys, on=["qid", "ik14"], how="semi")
-                pe2e = out_scores_dir / "e2e_tta.parquet"
-                ecols = [
-                    "qid",
-                    "ik14",
-                    pl.col("score").cast(pl.Float64).alias("e2e_score"),
-                ]
-                if "p_absent" in eraw_top.columns:
-                    ecols.append(pl.col("p_absent").cast(pl.Float64).alias("e2e_p_absent"))
-                eraw_top.select(ecols).write_parquet(pe2e)
+                    if force_fp16:
+                        torch.use_deterministic_algorithms(False)
+                    gc.collect()
+                    torch.cuda.empty_cache()
                 plugins.append(
                     EnginePlugin(
                         name="live_e2e_tta",
@@ -596,20 +712,113 @@ def _run_live_engines(
                         column_map={"e2e_score": "e2e_score", "e2e_p_absent": "e2e_p_absent"},
                     )
                 )
-                telemetry["engines"]["e2e_tta"] = {
-                    "wall_s": round(float(rep_e2e["wall_s"]), 2),
-                    "peak_vram_gib": round(float(rep_e2e["reserved_bytes"]) / 2**30, 3),
-                    "rows_scored": eraw.height,
-                    "union_rows_kept": eraw_top.height,
-                    "tta_mode": e2e_tta_mode,
-                    "chunks": int(rep_e2e.get("chunks", 1)),
-                    "e2e_max_candidates": int(e2e_max_candidates),
-                }
                 print(f"  [LIVE e2e_tta] {telemetry['engines']['e2e_tta']}", flush=True)
-                if force_fp16:
-                    torch.use_deterministic_algorithms(False)
-                gc.collect()
-                torch.cuda.empty_cache()
+
+            # 4a-2. Optional Live E2E-v2 stepped-CE (clean data/corpus RAG; emits ONLY `e2e_v2_score`, preserving `e2e_p_absent`!)
+            if e2e_v2_ckpt is not None:
+                e2e_v2_path = check_unsealed(e2e_v2_ckpt)
+                if not e2e_v2_path.is_file():
+                    raise FileNotFoundError(f"E2E-v2 checkpoint not found: {e2e_v2_path}")
+                if not (mat_dir / "edges.npz").is_file():
+                    raise FileNotFoundError(f"E2E-v2 enabled but edges.npz missing in {mat_dir}")
+                pe2e2 = out_scores_dir / "e2e_v2.parquet"
+                if resume_live and pe2e2.is_file():
+                    telemetry["engines"]["e2e_v2"] = {"reused": True, "rows_scored": pl.read_parquet(pe2e2).height}
+                else:
+                    if force_fp16:
+                        configure_fp16()
+                    if e2e_chunks is not None:
+                        chunk_dfs_v2: list[pl.DataFrame] = []
+                        total_v2_wall = 0.0
+                        peak_v2_res = 0
+                        total_v2_scored = 0
+                        for ci, (c_slate_p, c_max_w, c_lib_opts) in enumerate(_ensure_e2e_chunk_specs()):
+                            c_raw_p = tmp_p / f"e2e_v2_raw_c{ci}.parquet"
+                            rep_c = score_packed(
+                                e2e_v2_path,
+                                mat_dir,
+                                c_raw_p,
+                                slate=c_slate_p,
+                                backbone=package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"],
+                                backbone_sha=eng_cfg["e2e_backbone"]["sha256"],
+                                allow_tuned_backbone=True,
+                                p_max_eval=256,
+                                max_candidates=c_max_w,
+                                max_units=1,
+                                workers=workers,
+                                compile_iso=False,
+                                graph_backbone=False,
+                                fp_sidecar=fp_dir,
+                                fp_sidecar_sha=fp_sha,
+                                also_norag=False,
+                                tta_mode=e2e_v2_tta_mode,
+                                **c_lib_opts,
+                            )
+                            c_out = pl.read_parquet(c_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
+                            chunk_dfs_v2.append(c_out)
+                            total_v2_wall += float(rep_c["wall_s"])
+                            peak_v2_res = max(peak_v2_res, int(rep_c["reserved_bytes"]))
+                            total_v2_scored += c_out.height
+                            gc.collect()
+                            torch.cuda.empty_cache()
+                        eraw2 = merge_chunked_e2e_scores(chunk_dfs_v2, score_col="score", absent_col=None)
+                        rep_e2e2 = {
+                            "wall_s": total_v2_wall,
+                            "reserved_bytes": peak_v2_res,
+                            "chunks": len(e2e_chunks),
+                            "chunk_max_candidates": e2e_max_candidates,
+                            "chunk_rows_total": total_v2_scored,
+                        }
+                    else:
+                        e2e2_raw_p = tmp_p / "e2e_v2_raw.parquet"
+                        rep_e2e2 = score_packed(
+                            e2e_v2_path,
+                            mat_dir,
+                            e2e2_raw_p,
+                            slate=e2e_slate_path,
+                            backbone=package_v7 / eng_cfg["e2e_backbone"]["bundle_relpath"],
+                            backbone_sha=eng_cfg["e2e_backbone"]["sha256"],
+                            allow_tuned_backbone=True,
+                            p_max_eval=256,
+                            max_candidates=e2e_max_w,
+                            max_units=1,
+                            workers=workers,
+                            compile_iso=False,
+                            graph_backbone=False,
+                            fp_sidecar=fp_dir,
+                            fp_sidecar_sha=fp_sha,
+                            also_norag=False,
+                            tta_mode=e2e_v2_tta_mode,
+                            **lib_opts,
+                        )
+                        eraw2 = pl.read_parquet(e2e2_raw_p).with_columns(pl.col("qid").cast(pl.Int64))
+                    eraw2_top = eraw2.join(slate_keys, on=["qid", "ik14"], how="semi")
+                    eraw2_top.select(
+                        "qid",
+                        "ik14",
+                        pl.col("score").cast(pl.Float64).alias("e2e_v2_score"),
+                    ).write_parquet(pe2e2)
+                    telemetry["engines"]["e2e_v2"] = {
+                        "wall_s": round(float(rep_e2e2["wall_s"]), 2),
+                        "peak_vram_gib": round(float(rep_e2e2["reserved_bytes"]) / 2**30, 3),
+                        "rows_scored": eraw2.height,
+                        "union_rows_kept": eraw2_top.height,
+                        "tta_mode": e2e_v2_tta_mode,
+                        "chunks": int(rep_e2e2.get("chunks", 1)),
+                        "e2e_max_candidates": int(e2e_max_candidates),
+                    }
+                    if force_fp16:
+                        torch.use_deterministic_algorithms(False)
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                plugins.append(
+                    EnginePlugin(
+                        name="live_e2e_v2",
+                        paths=(pe2e2,),
+                        column_map={"e2e_v2_score": "e2e_v2_score"},
+                    )
+                )
+                print(f"  [LIVE e2e_v2] {telemetry['engines']['e2e_v2']}", flush=True)
 
             # 4b. Live TreeCross-TTA (or stock) — open LibrarySidecar lazily after E2E releases VRAM!
             if enable_tc:
@@ -654,6 +863,42 @@ def _run_live_engines(
                 del tc_sidecar
                 gc.collect()
                 torch.cuda.empty_cache()
+
+            # 4b-2. Optional Live TreeCross-v3 NoRAG (100% library-free, zero RAG decoy risk!)
+            if tc_v3_ckpt is not None:
+                tcv3_path = check_unsealed(tc_v3_ckpt)
+                if not tcv3_path.is_file():
+                    raise FileNotFoundError(f"TreeCross-v3 checkpoint not found: {tcv3_path}")
+                ptc3 = out_scores_dir / "treecross_v3.parquet"
+                if resume_live and ptc3.is_file():
+                    rep_tc3 = {"reused": True, "rows_scored": pl.read_parquet(ptc3).height}
+                else:
+                    tc3_norag, _, _, rep_tc3 = score_treecross_tta_live(
+                        tcv3_path,
+                        mat_dir / "packed",
+                        mat_dir / "spectra",
+                        fp_dir,
+                        query_store_dir / "adducts.txt",
+                        mat_cands.select("qid", "ik14", "formula", "row"),
+                        pack_queries,
+                        None,
+                        device,
+                        tta_enabled=False,
+                    )
+                    mat_cands.select("qid", "ik14").with_columns(
+                        tc_v3_norag=pl.Series(tc3_norag),
+                    ).write_parquet(ptc3)
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                plugins.append(
+                    EnginePlugin(
+                        name="live_treecross_v3",
+                        paths=(ptc3,),
+                        column_map={"tc_v3_norag": "tc_v3_norag"},
+                    )
+                )
+                telemetry["engines"]["treecross_v3"] = rep_tc3
+                print(f"  [LIVE treecross_v3] {rep_tc3}", flush=True)
 
             # 4c. Live SpecUni v2/v3 (FP16, K_chunk=32, <= 5 GiB VRAM, shared LibrarySidecar v3)
             if specuni_ckpts:
@@ -736,6 +981,11 @@ def run_v8_on_v7fix(
     fwd40_ckpt: Path | None = None,
     fwd45_ckpt: Path | None = None,
     fwd5_ckpt: Path | None = None,
+    fwd5_latent_ce: bool = False,
+    fwd6_ckpt: Path | None = None,
+    e2e_v2_ckpt: Path | None = None,
+    e2e_v2_tta_mode: str | None = "fast_v2_step_e3_nan",
+    tc_v3_ckpt: Path | None = None,
     enable_e2e: bool = True,
     enable_tc: bool = True,
     prebuilt_pack: bool = False,
@@ -761,6 +1011,7 @@ def run_v8_on_v7fix(
     c1_prob_thresh: float = 0.80,
     c1_weight: float = 35.0,
     c1_min_peaks: int = 2,
+    strict_required_engines: bool = True,
 ) -> dict:
     """Execute the complete `v8-release` decision stage on top of `v7-fix`."""
     t0 = time.monotonic()
@@ -792,6 +1043,11 @@ def run_v8_on_v7fix(
                 fwd40_ckpt=fwd40_ckpt,
                 fwd45_ckpt=fwd45_ckpt,
                 fwd5_ckpt=fwd5_ckpt,
+                fwd5_latent_ce=fwd5_latent_ce,
+                fwd6_ckpt=fwd6_ckpt,
+                e2e_v2_ckpt=e2e_v2_ckpt,
+                e2e_v2_tta_mode=e2e_v2_tta_mode,
+                tc_v3_ckpt=tc_v3_ckpt,
                 enable_e2e=enable_e2e,
                 enable_tc=enable_tc,
                 prebuilt_pack=prebuilt_pack,
@@ -819,6 +1075,8 @@ def run_v8_on_v7fix(
         else:
             attached = []
         assert_no_forbidden_features(slots.columns, context="serve-v8-final-slots")
+        if strict_required_engines:
+            validate_required_physics_engines(slots, bundle.pure_physics, context="serve-v8-on-v7fix")
 
         t_dec = time.monotonic()
         final_scores, diag = score_bundle(slots, bundle, sf_weights, arm=arm)
@@ -916,16 +1174,30 @@ def main() -> None:
     ap.add_argument("--iso-pack", type=Path, default=None)
     ap.add_argument("--query-store", type=Path, default=None)
     ap.add_argument("--native-bf16", action="store_true", help="Use BF16 instead of T4-FP16 autocast")
-    ap.add_argument("--e2e-tta-mode", choices=("prod_v1", "fast_v1", "none"), default="prod_v1")
+    ap.add_argument(
+        "--e2e-tta-mode",
+        choices=("prod_v1", "fast_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan", "none"),
+        default="prod_v1",
+    )
     ap.add_argument("--e2e-max-candidates", type=int, default=64, help="Max candidates per E2E comparative chunk (15 GiB T4 guard)")
     ap.add_argument("--e2e-anchor", type=int, default=16, help="Shared top anchor count across E2E overflow chunks")
+    ap.add_argument("--e2e-v2-ckpt", type=Path, default=None, help="Optional E2E-v2-10xData-ZeroCE checkpoint (emits e2e_v2_score)")
+    ap.add_argument(
+        "--e2e-v2-tta-mode",
+        choices=("prod_v1", "fast_v1", "fast_v2_step_e3", "fast_v2_step_e3_nan", "none"),
+        default="fast_v2_step_e3_nan",
+        help="E2E-TTA mode for optional --e2e-v2-ckpt (default: fast_v2_step_e3_nan)",
+    )
     ap.add_argument("--no-tc-tta", action="store_true")
     ap.add_argument("--no-e2e", action="store_true")
     ap.add_argument("--no-tc", action="store_true")
-    ap.add_argument("--no-fwd40", action="store_true", help="Skip Forward-v4.0 (e.g. for pure SpecUni v2+v3 + c2 serving)")
+    ap.add_argument("--tc-v3-ckpt", type=Path, default=None, help="Optional TreeCross-v3 checkpoint (100%% library-free NoRAG)")
+    ap.add_argument("--no-fwd40", action="store_true", help="Skip Forward-v4.0 (e.g. for v13-v8contract-cleanlib or pure SpecUni)")
     ap.add_argument("--fwd40-ckpt", type=Path, default=None)
     ap.add_argument("--fwd45-ckpt", type=Path, default=None)
     ap.add_argument("--fwd5-ckpt", type=Path, default=None)
+    ap.add_argument("--fwd5-latent-ce", action="store_true", help="Run Forward-v5 with anchored trunk-once Latent-CE (emits fwd5_lce_bilat)")
+    ap.add_argument("--fwd6-ckpt", type=Path, default=None, help="Optional Forward-v6b 9.61M checkpoint (anchored Latent-CE, emits fwd6_lce_bilat)")
     ap.add_argument(
         "--specuni-ckpt",
         action="append",
@@ -957,6 +1229,7 @@ def main() -> None:
     workers = compile_cache.pool_size(args.workers)
     extra = load_plugin_specs(args.extra_plugins)
     e2e_mode = None if args.e2e_tta_mode == "none" else args.e2e_tta_mode
+    e2e_v2_mode = None if args.e2e_v2_tta_mode == "none" else args.e2e_v2_tta_mode
     specuni_ckpts: list[Path] | None = None
     if args.specuni_ckpt:
         specuni_ckpts = [
@@ -1015,6 +1288,10 @@ def main() -> None:
                 cmd.append("--no-tc")
             if args.no_fwd40:
                 cmd.append("--no-fwd40")
+            if args.fwd5_latent_ce:
+                cmd.append("--fwd5-latent-ce")
+            if args.e2e_v2_ckpt is not None:
+                cmd.extend(["--e2e-v2-tta-mode", args.e2e_v2_tta_mode])
             if args.specuni_tta:
                 cmd.append("--specuni-tta")
             if specuni_ckpts:
@@ -1025,6 +1302,9 @@ def main() -> None:
                 ("--fwd40-ckpt", args.fwd40_ckpt),
                 ("--fwd45-ckpt", args.fwd45_ckpt),
                 ("--fwd5-ckpt", args.fwd5_ckpt),
+                ("--fwd6-ckpt", args.fwd6_ckpt),
+                ("--e2e-v2-ckpt", args.e2e_v2_ckpt),
+                ("--tc-v3-ckpt", args.tc_v3_ckpt),
                 ("--drawings", args.drawings),
                 ("--library-sidecar", args.library_sidecar),
                 ("--library-inputs", args.library_inputs),
@@ -1073,9 +1353,20 @@ def main() -> None:
                 "merged_fwd45_tta",
                 {"fwd45_tta_ll": "fwd45_tta_ll", "fwd45_stock_ll": "fwd45_stock_ll", "fwd45_ll": "fwd45_ll"},
             ),
-            ("forward_v5.parquet", "merged_fwd5", {"fwd5_ll": "fwd5_ll"}),
+            (
+                "forward_v5.parquet",
+                "merged_fwd5",
+                {"fwd5_lce_bilat": "fwd5_lce_bilat", "fwd5_stock_bilat": "fwd5_stock_bilat", "fwd5_ll": "fwd5_ll"},
+            ),
+            (
+                "forward_v6.parquet",
+                "merged_fwd6",
+                {"fwd6_lce_bilat": "fwd6_lce_bilat", "fwd6_stock_bilat": "fwd6_stock_bilat", "fwd6_ll": "fwd6_ll"},
+            ),
             ("e2e_tta.parquet", "merged_e2e_tta", {"e2e_score": "e2e_score", "e2e_p_absent": "e2e_p_absent"}),
+            ("e2e_v2.parquet", "merged_e2e_v2", {"e2e_v2_score": "e2e_v2_score"}),
             ("treecross_tta.parquet", "merged_tc_tta", {"tc_rag": "tc_rag", "tc_norag": "tc_norag", "tc_bi": "tc_bi"}),
+            ("treecross_v3.parquet", "merged_tc_v3", {"tc_v3_norag": "tc_v3_norag"}),
             (
                 "specuni.parquet",
                 "merged_specuni",
@@ -1089,7 +1380,10 @@ def main() -> None:
         ):
             parts = [sd / "live_scores" / fname for sd in shard_dirs if (sd / "live_scores" / fname).is_file()]
             if parts:
-                merged_plugins.append(EnginePlugin(name=cname, paths=tuple(parts), column_map=colmap))
+                avail_cols = set(pl.read_parquet_schema(parts[0]).names())
+                eff_map = {k: v for k, v in colmap.items() if k in avail_cols}
+                if eff_map:
+                    merged_plugins.append(EnginePlugin(name=cname, paths=tuple(parts), column_map=eff_map))
         merged_plugins.extend(extra)
         shard_telemetry = [
             json.loads((sd / "live_telemetry.json").read_text())
@@ -1142,6 +1436,11 @@ def main() -> None:
             fwd40_ckpt=args.fwd40_ckpt,
             fwd45_ckpt=args.fwd45_ckpt,
             fwd5_ckpt=args.fwd5_ckpt,
+            fwd5_latent_ce=args.fwd5_latent_ce,
+            fwd6_ckpt=args.fwd6_ckpt,
+            e2e_v2_ckpt=args.e2e_v2_ckpt,
+            e2e_v2_tta_mode=e2e_v2_mode,
+            tc_v3_ckpt=args.tc_v3_ckpt,
             enable_e2e=not args.no_e2e,
             enable_tc=not args.no_tc,
             prebuilt_pack=args.prebuilt_pack,
@@ -1182,6 +1481,11 @@ def main() -> None:
         fwd40_ckpt=args.fwd40_ckpt,
         fwd45_ckpt=args.fwd45_ckpt,
         fwd5_ckpt=args.fwd5_ckpt,
+        fwd5_latent_ce=args.fwd5_latent_ce,
+        fwd6_ckpt=args.fwd6_ckpt,
+        e2e_v2_ckpt=args.e2e_v2_ckpt,
+        e2e_v2_tta_mode=e2e_v2_mode,
+        tc_v3_ckpt=args.tc_v3_ckpt,
         enable_e2e=not args.no_e2e,
         enable_tc=not args.no_tc,
         prebuilt_pack=args.prebuilt_pack,
