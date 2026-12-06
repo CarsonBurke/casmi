@@ -446,6 +446,8 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
     work = out
     tmp_cols: list[str] = []
     for sh_col, sh_df in shift_joins:
+        if sh_col in work.columns:
+            work = work.drop(sh_col)
         work = work.join(sh_df, on="qid", how="left", maintain_order="left")
         tmp_cols.append(sh_col)
     work = work.with_columns(exprs)

@@ -1141,6 +1141,44 @@ def test_v32_issue_top25_e2e_eq_rejects_inline_cols_without_verified_parquet(tmp
     np.testing.assert_array_equal(sc_inline, sc_clean)
 
 
+def test_v32_issue_top25_e2e_eq_ignores_bogus_inline_shift_temp_cols(tmp_path: Path) -> None:
+    """Round-3 P1 regression: pre-existing __e2e_shift_* temp columns on df must be dropped before joining DB alignment shifts (exact 0.0 ULP parity with clean df)."""
+    from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=97)
+    df_null_wri = df.with_columns(
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_score")).alias("e2e_score"),
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_v2_score")).alias("e2e_v2_score"),
+    )
+    w1_eq_df = df.select(
+        pl.col("qid").cast(pl.Int64),
+        pl.col("ik14").cast(pl.String),
+        (pl.col("e2e_score").cast(pl.Float64) - 1.25).alias("e2e_v10_eq_score"),
+        (pl.col("e2e_v2_score").cast(pl.Float64) - 0.75).alias("e2e_v2_eq_score"),
+    )
+    eq_pq = _write_verified_e2e_eq_dir(tmp_path / "verified_e2e_eq", w1_eq_df)
+
+    df_attached, extra_cols = attach_extra_physics_parquets(
+        df_null_wri, [eq_pq], slim_engines=True, e2e_eq_mode="coalesce_sawri"
+    )
+    feats = extract_clean_slim_features(df_attached, slim_engines=True, extra_physics_cols=extra_cols)
+    cfg = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols, e2e_eq_mode="coalesce_sawri"),
+        e2e_eq_mode="coalesce_sawri",
+        mlp_hidden=16,
+    )
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=97)
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+
+    df_bogus_shift = df_null_wri.with_columns(
+        pl.lit(500.0, dtype=pl.Float64).alias("__e2e_shift_e2e_score"),
+        pl.lit(-500.0, dtype=pl.Float64).alias("__e2e_shift_e2e_v2_score"),
+    )
+    _, _, sc_clean, _ = issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[eq_pq])
+    _, _, sc_bogus, _ = issuer.issue_top25(df_bogus_shift, k=25, extra_physics_parquets=[eq_pq])
+    np.testing.assert_array_equal(sc_bogus, sc_clean)
+
+
 def test_v32_train_eval_e2e_eq_provenance_fail_closed(tmp_path: Path, monkeypatch) -> None:
     """train_eval_exact_key_issuer must reuse SHIP-verified fail-closed provenance and panel resolver."""
     import sys
