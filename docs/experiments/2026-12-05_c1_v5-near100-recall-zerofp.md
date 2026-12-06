@@ -103,3 +103,10 @@ result: "GO (promote C1 v5 retrieval fixes + C1BagGraphMatcher v5 + Physics-Veri
   - Training report: `data/tmp/c1_v5_near100_20261205/train_v5/report.json`
   - Full-slate v5 C1 scores: `data/tmp/c1_v5_near100_20261205/scores_v5_full/{w1,h1,np500}_c1_scores.parquet`, `sg_c1_{right,perm}.parquet`, `score_summary.json`
   - End-to-end slim issuer report: `data/tmp/c1_v5_near100_20261205/slim_e2e_v5/eval_report.json`
+
+### 2026-12-05: Retainer Audit Hardening (`codex-retainer` 4 P1 + 1 P2 closed)
+1. **Pinned 64-char SHA-256 + `train_ik14s` H2 embargo (`train_eval_bag_graph.py`, `score_v5_slates.py`):** Pinned full 64-char `PINNED_LIB2_STRUCTURES_SHA256` & `PINNED_H2_EMBARGO_MASK_SHA256`, expanded `train_ik14s` aliases into `h2_blocked_keys` / `eval_blocked`, and filtered returned reference structures strictly by `~h2_mask` in `score_v5_slates.py`.
+2. **Explicit opt-in `quarantine_active_only: bool = False` (`serve_c1_matcher.py`):** Removed the silent `> 50k` store-size cutoff; default is always full-store quarantine at any store size, with explicit opt-in only for offline multi-million-scan library eval.
+3. **`perm_c1_fp` & physics-veto cleanup (`clean_slim_issuer.py`, `train_eval_clean_slim_issuer.py`):** `c1_boosted_r1_queries` now counts ANY C1-boosted Rank-1 promotion (tier-1, `c1_phys_confirm`, AND tier-2 `c1_t2_boost` flips) in `perm_c1_fp`; when the physics veto (`phys_gap > c1_hi_phys_veto_gap`) fires, the vetoed candidate's DB score reverts cleanly to `u_phys` (note: C1 features remain in `u_full` for non-vetoed candidates while the veto blocks rank-1 C1 promotion and zeroes the C1/full boost on the vetoed row).
+4. **Calibration window parity & provenance separation (`train_eval_bag_graph.py`):** Aligned `--v5-mode` training calibration to `0.05 Da` (matching `score_v5_slates.py`), and preserved `train_provenance` separately from `calib_provenance` during recalibration.
+5. **Pairwise-diff physical high-res check (`serve_c1_matcher.py`):** `_infer_physical_high_res_kernel` now checks BOTH absolute m/z and adjacent peak-difference residuals, rejecting constant-shifted unit-spaced spectra (`k + 0.04`).

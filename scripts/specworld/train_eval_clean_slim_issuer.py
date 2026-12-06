@@ -266,7 +266,7 @@ def _run_terminal_swapguard(
     rr_r_mix, _ = _eval_issued_df_mrr(iss_r, sg_own)
     rr_p_mix, _ = _eval_issued_df_mrr(iss_p, sg_own)
     med_rho_mix = _terminal_issued_median_rho(iss_r, iss_p)
-    perm_c1_fp = int(aud_p["c1_promoted_queries"])
+    perm_c1_fp = int(aud_p.get("c1_boosted_r1_queries", aud_p["c1_promoted_queries"]))
     right_mix = round(float(rr_r_mix.mean()), 5)
     perm_mix = round(float(rr_p_mix.mean()), 5)
 

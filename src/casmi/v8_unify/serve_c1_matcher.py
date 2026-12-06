@@ -303,8 +303,10 @@ def _infer_physical_high_res_kernel(
 ) -> np.ndarray:
     """Detect genuinely high-resolution spectra from m/z decimal precision when metadata `high_res` is False/null.
 
-    Nominal-mass (1.0 Da) and unit/0.1-Da low-res spectra have `|mz * 10 - round(mz * 10)| ~ 0`,
-    whereas Q-TOF / Orbitrap / FT-ICR centroid spectra have median `|mz * 10 - round(mz * 10)| ~ 0.25`.
+    Checks BOTH absolute m/z residuals `|mz * 10 - round(mz * 10)| > frac10_thresh` AND adjacent
+    peak-difference residuals `|(mz[j] - mz[j-1]) * 10 - round((mz[j] - mz[j-1]) * 10)| > frac10_thresh`,
+    so nominal-mass (1.0 Da), 0.1-Da low-res, AND constant-shifted unit-spaced spectra (`k + 0.04`) are
+    all cleanly rejected while Q-TOF / Orbitrap / FT-ICR centroid spectra pass.
     """
     n = len(rows)
     out = np.zeros(n, dtype=np.bool_)
@@ -315,16 +317,27 @@ def _infer_physical_high_res_kernel(
         m = p1 - p0
         if m < 2:
             continue
-        above = 0
+        above_abs = 0
         valid = 0
+        above_diff = 0
+        n_diff = 0
+        prev_v = -1.0
         for j in range(p0, p1):
             v = float(mz_all[j])
             if np.isfinite(v) and v > 0.0:
                 valid += 1
                 s10 = v * 10.0
                 if abs(s10 - math.floor(s10 + 0.5)) > frac10_thresh:
-                    above += 1
-        if valid >= 2 and above * 2 > valid:
+                    above_abs += 1
+                if prev_v > 0.0:
+                    d = abs(v - prev_v)
+                    if d > 1e-6:
+                        n_diff += 1
+                        d10 = d * 10.0
+                        if abs(d10 - math.floor(d10 + 0.5)) > frac10_thresh:
+                            above_diff += 1
+                prev_v = v
+        if valid >= 2 and above_abs * 2 > valid and n_diff >= 1 and above_diff * 2 > n_diff:
             out[i] = True
     return out
 
@@ -338,6 +351,7 @@ def build_live_c1_pairs(
     *,
     precursor_da: float = 0.05,
     quarantine: bool = True,
+    quarantine_active_only: bool = False,
     exclude_same_lib: bool = True,
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
@@ -597,13 +611,13 @@ def build_live_c1_pairs(
     pairs = matched.select("bag_id", "row", "key", "query_row", "lib_row").unique()
     n_quarantined = 0
     if quarantine and not pairs.is_empty():
-        # Quarantine against the full bound acquisition store for test/live stores (<= 50k scans),
-        # or against all active query-bag scans when `query_store` is a multi-million-scan library store
-        # (avoids allocating 8+ GB for 2.2M unrelated library rows during offline W1 evaluation).
-        if len(query_store) <= 50_000:
-            all_q = np.arange(len(query_store), dtype=np.int64)
-        else:
+        # By default (`quarantine_active_only=False`), quarantine against the FULL bound acquisition
+        # store at any store size (matching `library_live.live_donors`). Callers doing offline eval
+        # against a multi-million-scan library store may explicitly opt in to `quarantine_active_only=True`.
+        if quarantine_active_only:
             all_q = q_df["query_row"].unique().to_numpy().astype(np.int64)
+        else:
+            all_q = np.arange(len(query_store), dtype=np.int64)
         used_r = pairs["lib_row"].unique().to_numpy().astype(np.int64)
         veto = quarantine_donors(query_store, ref_store, all_q, used_r)
         if len(veto) > 0:

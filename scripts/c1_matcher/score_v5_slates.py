@@ -40,7 +40,8 @@ MAIN_ROOT = ROOT if (ROOT / "data/library/spectra_store").exists() else ROOT.par
 DATA = MAIN_ROOT / "data"
 RUNS = MAIN_ROOT / "runs"
 
-EXPECTED_H2_MASK_SHA256_PREFIX = "43df5992"
+PINNED_LIB2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
+PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
 
 
 def _sha256_file(path: Path) -> str:
@@ -56,28 +57,40 @@ def _load_v4_h2_clean_ref() -> tuple[SpectrumStore, SpectrumStore, pl.DataFrame,
     _, base_components, _, _, _, (_fit_blocked, eval_blocked), _ = _load_v4_guard_and_components(lib_store)
     open_root = check_unsealed(DATA / "library_open_v2")
     ref_store = SpectrumStore(open_root / "spectra_store")
-    open_structs = pl.read_parquet(open_root / "structures.parquet")
+    st_path = open_root / "structures.parquet"
+    open_structs = pl.read_parquet(st_path)
 
     mask_p = check_unsealed(DATA / "splits/h2_embargo_mask_library_open_v2.npy")
+    st_sha = _sha256_file(st_path)
     mask_sha = _sha256_file(mask_p)
-    if not mask_sha.startswith(EXPECTED_H2_MASK_SHA256_PREFIX):
-        raise RuntimeError(f"Unexpected H2 embargo mask SHA-256: {mask_sha}")
-    h2_mask = np.load(mask_p).astype(np.bool_)
+    if st_sha != PINNED_LIB2_STRUCTURES_SHA256:
+        raise RuntimeError(f"structures.parquet SHA-256 mismatch: {st_sha} != {PINNED_LIB2_STRUCTURES_SHA256}")
+    if mask_sha != PINNED_H2_EMBARGO_MASK_SHA256:
+        raise RuntimeError(f"H2 embargo mask SHA-256 mismatch: {mask_sha} != {PINNED_H2_EMBARGO_MASK_SHA256}")
+    h2_mask = np.load(mask_p, allow_pickle=False).astype(np.bool_)
     if len(h2_mask) != open_structs.height:
         raise RuntimeError(f"H2 mask len {len(h2_mask)} != structures {open_structs.height}")
 
-    # Note: h2_mask is strictly for TRAINING embargo (verified SHA-256 above); at offline eval time
-    # on unsealed W1/H1/NP500, the open reference library is `open_structs` (strictly matching
-    # `train_eval_bag_graph.py` apples-to-apples, excluding `eval_blocked` on H1/NP500 and
-    # `same_lib`/`same_comp`/`quarantine` on W1; NEVER touching sealed H2).
+    # Strictly enforce the H2 embargo mask on returned reference structures and expand `train_ik14s` aliases
+    clean_structs = open_structs.filter(pl.Series(~h2_mask))
+    dropped_structs = open_structs.filter(pl.Series(h2_mask))
+    h2_keys = {str(k)[:14] for k in dropped_structs["key"].drop_nulls().to_list() if k}
+    if "train_ik14s" in dropped_structs.columns:
+        for tiks in dropped_structs["train_ik14s"].drop_nulls().to_list():
+            for t in tiks:
+                ts = str(t).strip()[:14]
+                if ts:
+                    h2_keys.add(ts)
+    eval_blocked_full = set(eval_blocked) | h2_keys
     prov = {
+        "library_structures_sha256": st_sha,
         "h2_mask_sha256": mask_sha,
         "n_structs_total": int(open_structs.height),
-        "n_structs_h2_embargoed_for_train": int(h2_mask.sum()),
-        "n_structs_clean_for_train": int((~h2_mask).sum()),
-        "n_eval_blocked_keys": int(len(eval_blocked)),
+        "n_structs_h2_dropped": int(h2_mask.sum()),
+        "n_structs_clean": int(clean_structs.height),
+        "n_eval_blocked_keys": int(len(eval_blocked_full)),
     }
-    return lib_store, ref_store, open_structs, base_components, set(eval_blocked), prov
+    return lib_store, ref_store, clean_structs, base_components, eval_blocked_full, prov
 
 
 def main() -> None:
@@ -130,6 +143,7 @@ def main() -> None:
         clean_structs,
         precursor_da=args.precursor_da,
         quarantine=True,
+        quarantine_active_only=True,
         exclude_same_lib=True,
         allow_cross_polarity=True,
         allow_inferred_high_res=allow_inf_hr,
@@ -179,7 +193,7 @@ def main() -> None:
     w1_perm_bags = w1_bags.with_columns(qid=pl.col("qid").replace_strict(shift_map))
     w1_sg_pairs, _ = build_live_c1_pairs(
         w1_df, w1_perm_bags, lib_store, ref_store, clean_structs,
-        precursor_da=args.precursor_da, quarantine=True, exclude_same_lib=True,
+        precursor_da=args.precursor_da, quarantine=True, quarantine_active_only=True, exclude_same_lib=True,
         allow_cross_polarity=True, allow_inferred_high_res=allow_inf_hr,
     )
     w1_sg_sc = score_candidate_pairs_bag_graph(

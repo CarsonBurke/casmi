@@ -403,6 +403,47 @@ def test_hard_p2_eligible_mask_c1_atomic_and_metric_key_dedupe() -> None:
     issuer_v = _make_stub_issuer(feats_v, fg_bias=+6.0, abs_bias=+2.0)
     _, _, _, aud_v = issuer_v.issue_top25(df_veto, k=25)
     assert aud_v["c1_promoted_queries"] == 0
+    assert aud_v["c1_boosted_r1_queries"] == 0
+
+
+def test_c1_boosted_r1_counts_tier2_flips_and_physics_veto_zeroes_boost() -> None:
+    """Verify:
+    1. A Tier-2 C1 boost (`c1_prob=0.70`, `phys_gap > c1_phys_confirm_gap` but `<= c1_hi_phys_veto_gap`)
+       that pushes a candidate to Rank 1 is counted in `c1_boosted_r1_queries` (for SwapGuard `perm_c1_fp`).
+    2. A physics-vetoed C1 candidate (`phys_gap > c1_hi_phys_veto_gap`) does not promote and reverts to `u_phys`.
+    """
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=41)
+    # Force Q1_DB_0 and Q1_DB_1 to nearly tie in physics (gap ~ 0.40, between confirm_gap=0.30 and veto_gap=1.25)
+    df = df.with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("metric_key") == "Q1_DB_1").then(4.9)
+        .otherwise(-2.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.80)
+        .when(pl.col("metric_key") == "Q1_DB_1").then(0.79)
+        .otherwise(0.10).alias("fwd6_explained"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("metric_key") == "Q1_DB_1").then(4.9)
+        .otherwise(-2.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("metric_key") == "Q1_DB_1").then(4.9)
+        .otherwise(-2.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(0.70).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(5.0).otherwise(0.0).alias("c1_max_n_matched"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(True).otherwise(False).alias("c1_verified"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+    # Use c1_phys_confirm_thr=0.80 (>0.70) and large t2 boost so Q1_DB_1 flips Rank 1 purely via Tier-2 C1 boost
+    object.__setattr__(
+        issuer,
+        "cfg",
+        CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=5.0),
+    )
+    iss, _, _, aud = issuer.issue_top25(df, k=25)
+    r1_key = iss.filter(pl.col("rank") == 1)["metric_key"].to_list()[0]
+    assert r1_key == "Q1_DB_1"
+    assert aud["c1_promoted_queries"] == 0
+    assert aud["c1_boosted_r1_queries"] == 1
 
 
 def test_extra_physics_plugin_interface(tmp_path: Path) -> None:

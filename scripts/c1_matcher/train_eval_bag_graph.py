@@ -104,6 +104,10 @@ DATA = MAIN_ROOT / "data"
 RUNS = MAIN_ROOT / "runs"
 
 
+PINNED_LIB2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
+PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
+
+
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -159,20 +163,35 @@ def _load_v4_h2_clean_library_open_v2(
     mask_meta = json.loads(mask_meta_path.read_text())
     st_sha = _sha256_file(st_path)
     mask_sha = _sha256_file(mask_path)
-    if st_sha != mask_meta["library_structures_sha256"]:
-        raise RuntimeError(f"structures.parquet SHA mismatch: {st_sha} != {mask_meta['library_structures_sha256']}")
-    if mask_sha != mask_meta["mask_sha256"]:
-        raise RuntimeError(f"H2 embargo mask SHA mismatch: {mask_sha} != {mask_meta['mask_sha256']}")
+    if st_sha != PINNED_LIB2_STRUCTURES_SHA256 or st_sha != mask_meta["library_structures_sha256"]:
+        raise RuntimeError(
+            f"structures.parquet SHA mismatch: {st_sha} != pinned {PINNED_LIB2_STRUCTURES_SHA256}"
+        )
+    if mask_sha != PINNED_H2_EMBARGO_MASK_SHA256 or mask_sha != mask_meta["mask_sha256"]:
+        raise RuntimeError(
+            f"H2 embargo mask SHA mismatch: {mask_sha} != pinned {PINNED_H2_EMBARGO_MASK_SHA256}"
+        )
 
     h2_drop = np.load(mask_path, allow_pickle=False)
     if h2_drop.dtype != np.bool_ or len(h2_drop) != int(mask_meta["n_library_rows"]):
         raise RuntimeError(f"Unexpected H2 embargo mask shape/dtype: {h2_drop.shape}, {h2_drop.dtype}")
 
-    open_structs = pl.read_parquet(st_path, columns=["mol_id", "key", "smiles", "formula", "mass"])
+    st_schema_cols = pl.read_parquet_schema(st_path)
+    read_cols = ["mol_id", "key", "smiles", "formula", "mass"]
+    if "train_ik14s" in st_schema_cols:
+        read_cols.append("train_ik14s")
+    open_structs = pl.read_parquet(st_path, columns=read_cols)
     if open_structs.height != len(h2_drop):
         raise RuntimeError(f"structures.parquet height {open_structs.height} != mask len {len(h2_drop)}")
-    h2_blocked_keys = set(open_structs.filter(pl.Series(h2_drop))["key"].drop_nulls().to_list())
-    h2_blocked_mol_ids = set(open_structs.filter(pl.Series(h2_drop))["mol_id"].to_list())
+    dropped_structs = open_structs.filter(pl.Series(h2_drop))
+    h2_blocked_keys = {str(k)[:14] for k in dropped_structs["key"].drop_nulls().to_list() if k}
+    if "train_ik14s" in dropped_structs.columns:
+        for tiks in dropped_structs["train_ik14s"].drop_nulls().to_list():
+            for t in tiks:
+                ts = str(t).strip()[:14]
+                if ts:
+                    h2_blocked_keys.add(ts)
+    h2_blocked_mol_ids = set(dropped_structs["mol_id"].to_list())
 
     # Base V4 guard + comprehensive unsealed eval blocked key union
     lib_store = SpectrumStore(check_unsealed(DATA / census.LIBRARY))
@@ -1862,7 +1881,9 @@ def main() -> None:
             )
             ck_raw["state_dict"] = {k: v.cpu().clone() for k, v in ema.state_dict().items()}
             ck_raw["calibration"] = cal_info
-            ck_raw["provenance"] = prov
+            if "train_provenance" not in ck_raw and "provenance" in ck_raw:
+                ck_raw["train_provenance"] = ck_raw["provenance"]
+            ck_raw["calib_provenance"] = prov
             torch.save(ck_raw, ckpt_path)
             print(f"[recalibrate] updated {ckpt_path} | cal={cal_info}", flush=True)
     else:
@@ -2085,7 +2106,9 @@ def main() -> None:
         ema.to(device).eval()
 
         cal_info = _fit_live_parity_calibration_v4(
-            ema, val_df, fit_df, store, open_structs, components, ms_obj, mc_obj, device, seed=args.seed
+            ema, val_df, fit_df, store, open_structs, components, ms_obj, mc_obj, device,
+            precursor_da=(0.05 if args.v5_mode else args.precursor_da),
+            seed=args.seed,
         )
         best_state = {k: v.cpu().clone() for k, v in ema.state_dict().items()}
         ckpt_path = args.ckpt_dir / "best.pt"
@@ -2096,6 +2119,7 @@ def main() -> None:
                 "val_metrics": best_val,
                 "calibration": cal_info,
                 "provenance": prov,
+                "train_provenance": prov,
                 "n_params": n_params,
             },
             ckpt_path,

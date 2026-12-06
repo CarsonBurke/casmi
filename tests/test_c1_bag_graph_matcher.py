@@ -1139,31 +1139,42 @@ def test_v5_canonical_key_inferred_high_res_and_precursor_window(tmp_path: Path)
                 "mz": [138.0472, 177.0615, 301.1473],
                 "inten": [1.0, 0.7, 0.5],
             },
+            {
+                "mol_id": 40,
+                "lib": "mona",
+                "mode": "positive",
+                "adduct": "[M+H]+",
+                "pmz": 300.100 + PROTON,
+                "ce": 20.0,
+                # Unit-spaced spectrum with constant +0.04 Da shift (`k + 0.04`): MUST be rejected!
+                "mz": [100.04, 101.04, 150.04, 200.04],
+                "inten": [1.0, 0.8, 0.6, 0.5],
+            },
         ],
     )
-    # Mark rows 0 and 1 as high_res=False in rstore.meta
+    # Mark rows 0, 1, 3 as high_res=False in rstore.meta
     rstore.meta = rstore.meta.with_columns(
-        pl.Series("high_res", [False, False, True], dtype=pl.Boolean)
+        pl.Series("high_res", [False, False, True, False], dtype=pl.Boolean)
     )
     inferred = _infer_physical_high_res_kernel(
-        np.array([0, 1, 2], dtype=np.int64),
+        np.array([0, 1, 2, 3], dtype=np.int64),
         np.asarray(rstore.mz, dtype=np.float32),
         np.asarray(rstore.peak_off, dtype=np.int64),
     )
-    assert inferred.tolist() == [True, False, True]
+    assert inferred.tolist() == [True, False, True, False]
 
     ref_structs = pl.DataFrame(
         {
-            "mol_id": [10, 20, 30],
-            "key": ["CANONKEYAAAAAA", "LOWRESKEYBBBBB", "OFFSETKEYCCCCC"],
+            "mol_id": [10, 20, 30, 40],
+            "key": ["CANONKEYAAAAAA", "LOWRESKEYBBBBB", "OFFSETKEYCCCCC", "SHIFTUNITDDDDD"],
         }
     )
     # Candidates table has `key` + `ik14` (NO `metric_key` column — reproduces lists_s3 bug!)
     cands = pl.DataFrame(
         {
-            "qid": [1, 1, 1],
-            "key": ["CANONKEYAAAAAA", "LOWRESKEYBBBBB", "OFFSETKEYCCCCC"],
-            "ik14": ["RAWTAUTOMERAAA", "LOWRESKEYBBBBB", "OFFSETKEYCCCCC"],
+            "qid": [1, 1, 1, 1],
+            "key": ["CANONKEYAAAAAA", "LOWRESKEYBBBBB", "OFFSETKEYCCCCC", "SHIFTUNITDDDDD"],
+            "ik14": ["RAWTAUTOMERAAA", "LOWRESKEYBBBBB", "OFFSETKEYCCCCC", "SHIFTUNITDDDDD"],
         }
     )
     queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
@@ -1174,4 +1185,102 @@ def test_v5_canonical_key_inferred_high_res_and_precursor_window(tmp_path: Path)
     assert "CANONKEYAAAAAA" in paired_keys
     assert "OFFSETKEYCCCCC" in paired_keys
     assert "LOWRESKEYBBBBB" not in paired_keys
+    assert "SHIFTUNITDDDDD" not in paired_keys
+
+
+def test_v5_default_full_store_quarantine_above_50k_and_optin_active_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify `build_live_c1_pairs` ALWAYS runs full-store quarantine by default even when `len(query_store) > 50,000`,
+    and only restricts to active query-bag scans when `quarantine_active_only=True` is explicitly passed.
+    """
+    import casmi.v8_unify.serve_c1_matcher as scm
+
+    qstore = _make_store(
+        tmp_path,
+        "q_big",
+        [
+            {
+                "mol_id": 1,
+                "lib": "enveda-np-examples",
+                "mode": "positive",
+                "adduct": "[M+H]+",
+                "pmz": 300.100 + PROTON,
+                "ce": 20.0,
+                "mz": [138.0472, 177.0615, 301.1073],
+                "inten": [1.0, 0.7, 0.5],
+            },
+        ],
+    )
+    rstore = _make_store(
+        tmp_path,
+        "r_big",
+        [
+            {
+                "mol_id": 10,
+                "lib": "gnps",
+                "mode": "positive",
+                "adduct": "[M+H]+",
+                "pmz": 300.100 + PROTON,
+                "ce": 20.0,
+                "mz": [138.0472, 177.0615, 301.1073],
+                "inten": [1.0, 0.7, 0.5],
+            },
+        ],
+    )
+    ref_structs = pl.DataFrame({"mol_id": [10], "key": ["CANONKEYAAAAAA"]})
+    cands = pl.DataFrame({"qid": [1], "metric_key": ["CANONKEYAAAAAA"]})
+    queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+
+    # Simulate a >50k query store via lightweight wrapper
+    class _BigStoreProxy:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __len__(self) -> int:
+            return 60_005
+
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
+
+    seen_lens: list[int] = []
+
+    def _fake_quarantine(_qs, _rs, all_q, used_r):
+        seen_lens.append(len(all_q))
+        return np.asarray(used_r, dtype=np.int64)
+
+    monkeypatch.setattr(scm, "quarantine_donors", _fake_quarantine)
+
+    # Default (`quarantine_active_only=False`): full-store quarantine across all 60,005 rows!
+    pairs_default, stats_default = scm.build_live_c1_pairs(
+        cands, queries_df, _BigStoreProxy(qstore), rstore, ref_structs, quarantine=True  # type: ignore[arg-type]
+    )
+    assert seen_lens[-1] == 60_005
+    assert pairs_default.is_empty()
+    assert stats_default["n_quarantined"] == 1
+
+    # Explicit opt-in (`quarantine_active_only=True`): restricts to active query-bag scans (len=1)
+    pairs_opt, _ = scm.build_live_c1_pairs(
+        cands, queries_df, _BigStoreProxy(qstore), rstore, ref_structs, quarantine=True, quarantine_active_only=True  # type: ignore[arg-type]
+    )
+    assert seen_lens[-1] == 1
+    assert pairs_opt.is_empty()
+
+
+def test_v5_pinned_64char_h2_embargo_digests() -> None:
+    """Verify full 64-char SHA-256 constants are pinned in both training & scoring scripts."""
+    import ast
+
+    root = Path(__file__).resolve().parents[1]
+    digests = {}
+    for rel in ("scripts/c1_matcher/score_v5_slates.py", "scripts/c1_matcher/train_eval_bag_graph.py"):
+        tree = ast.parse((root / rel).read_text())
+        vals = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                nm = node.targets[0].id
+                if nm in ("PINNED_LIB2_STRUCTURES_SHA256", "PINNED_H2_EMBARGO_MASK_SHA256") and isinstance(node.value, ast.Constant):
+                    vals[nm] = str(node.value.value)
+        assert len(vals.get("PINNED_LIB2_STRUCTURES_SHA256", "")) == 64
+        assert len(vals.get("PINNED_H2_EMBARGO_MASK_SHA256", "")) == 64
+        digests[rel] = vals
+    assert digests["scripts/c1_matcher/score_v5_slates.py"] == digests["scripts/c1_matcher/train_eval_bag_graph.py"]
 

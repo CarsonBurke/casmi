@@ -2024,6 +2024,7 @@ class CleanSlimStackIssuer:
 
         qs_rows: list[dict[str, Any]] = []
         c1_promoted_queries = 0
+        c1_boosted_r1_queries = 0
         p2_eligible_queries = 0
         p2_entered_top25 = 0
         sa_nd_r1_queries = 0
@@ -2059,6 +2060,9 @@ class CleanSlimStackIssuer:
             )
             c1_hi_q = c1_hi_ok | c1_med_ok
             c1_t2_q = feats.c1_verified_t2[idx] & (~c1_hi_q) & (phys_gap_q <= self.cfg.c1_hi_phys_veto_gap)
+            c1_vetoed_q = (feats.c1_verified_hi[idx] | feats.c1_verified_t2[idx]) & (
+                phys_gap_q > self.cfg.c1_hi_phys_veto_gap
+            )
 
             fg_q = float(fg_raw[qi])
             fge_q = float(fg_eff[qi])
@@ -2155,8 +2159,15 @@ class CleanSlimStackIssuer:
                 best_db_lp = -1e6
                 if has_db:
                     s_db_q = score_db[idx[is_db_q]].astype(np.float64).copy()
+                    # Physics veto: when a high-prob C1 candidate is strongly contradicted by u_phys
+                    # (`phys_gap > c1_hi_phys_veto_gap`), zero out its C1/full-head boost by reverting
+                    # that candidate's DB score to pure physics `u_phys`.
+                    if c1_vetoed_q[is_db_q].any():
+                        s_db_q = np.where(c1_vetoed_q[is_db_q], u_phys[idx[is_db_q]], s_db_q)
+                    s_db_pre_t2 = s_db_q.copy()
                     # Gentle Tier-2 C1 boost (physics-consistent, never steals from strong physics winner)
-                    if c1_t2_q[is_db_q].any():
+                    t2_applied = bool(c1_t2_q[is_db_q].any())
+                    if t2_applied:
                         s_db_q = s_db_q + self.cfg.c1_t2_boost * c1_t2_q[is_db_q].astype(np.float64)
 
                     if has_nd_sa:
@@ -2266,10 +2277,22 @@ class CleanSlimStackIssuer:
                             p2_r1_queries += 1
 
             # Atomic physics-verified C1 promotion (`0` SwapGuard FP!)
+            c1_r1_affected = False
             if has_c1_hi:
                 max_lk = float(np.max(lk))
                 lk = np.where(c1_hi_q, max_lk + 10.0 + feats.c1_prob_raw[idx] - 0.15 * phys_gap_q, lk)
                 c1_promoted_queries += 1
+                c1_r1_affected = True
+            elif (not physics_only) and (fge_q > 0.0) and has_db and bool(c1_t2_q[is_db_q].any()):
+                # Track if a Tier-2 C1 boost moved a boosted candidate to Rank 1
+                top_idx = int(np.argmax(lk))
+                if bool(c1_t2_q[top_idx]):
+                    db_positions = np.flatnonzero(is_db_q)
+                    top_pre_db = int(db_positions[int(np.argmax(s_db_pre_t2))])
+                    if top_pre_db != top_idx or float(s_db_q[np.searchsorted(db_positions, top_idx)]) > float(s_db_pre_t2[np.searchsorted(db_positions, top_idx)]):
+                        c1_r1_affected = True
+            if c1_r1_affected:
+                c1_boosted_r1_queries += 1
 
             row_scores[idx] = lk
 
@@ -2329,6 +2352,7 @@ class CleanSlimStackIssuer:
         audit = {
             "n_queries": nq,
             "c1_promoted_queries": c1_promoted_queries,
+            "c1_boosted_r1_queries": c1_boosted_r1_queries,
             "p2_eligible_queries": p2_eligible_queries,
             "p2_entered_top25_rows": p2_entered_top25,
             "sa_nondb_r1_queries": sa_nd_r1_queries,
