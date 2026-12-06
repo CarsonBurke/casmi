@@ -2131,5 +2131,69 @@ def test_e2e_eq_coalesce_and_substitute_invariants(tmp_path: Path) -> None:
         attach_extra_physics_parquets(df, [p_bad], slim_engines=True, e2e_eq_mode="coalesce")
 
 
+def test_coalesce_sawri_duplicate_db_anchor_zero_ulp_invariance(tmp_path: Path) -> None:
+    """P1 #2 regression: repeating an identical DB row must have exact 0.0 ULP effect on `coalesce_sawri` filled scores."""
+    df = _make_synthetic_slate(n_q=1, n_db=3, n_nd=1, n_p2=0, seed=431).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit(10.0))
+        .when(pl.col("metric_key") == "Q1_DB_1").then(pl.lit(2.0))
+        .when(pl.col("metric_key") == "Q1_DB_2").then(pl.lit(1.0))
+        .otherwise(pl.lit(None)).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit(9.0))
+        .when(pl.col("metric_key") == "Q1_DB_1").then(pl.lit(2.0))
+        .when(pl.col("metric_key") == "Q1_DB_2").then(pl.lit(1.0))
+        .otherwise(pl.lit(None)).alias("e2e_v2_score"),
+        pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea"),
+    )
+    plug = df.select(
+        "qid",
+        "ik14",
+        pl.lit(0.0).alias("e2e_v10_eq_score"),
+        pl.lit(0.0).alias("e2e_v2_eq_score"),
+    )
+    p = tmp_path / "e2e_eq_dup.parquet"
+    plug.write_parquet(p)
+
+    # Duplicate Q1_DB_0 three extra times: without canonical metric_key dedup, median shifts from 2.0 to 10.0!
+    dup_db0 = df.filter(pl.col("metric_key") == "Q1_DB_0")
+    df_dup = pl.concat([df, dup_db0, dup_db0, dup_db0], how="vertical")
+
+    out_base, _ = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+    out_dup, _ = attach_extra_physics_parquets(df_dup, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+
+    wri_base_v10 = float(out_base.filter(pl.col("is_wri_stagea"))["e2e_score"].item())
+    wri_dup_v10 = float(out_dup.filter(pl.col("is_wri_stagea"))["e2e_score"].item())
+    wri_base_v2 = float(out_base.filter(pl.col("is_wri_stagea"))["e2e_v2_score"].item())
+    wri_dup_v2 = float(out_dup.filter(pl.col("is_wri_stagea"))["e2e_v2_score"].item())
+    assert wri_base_v10 == 2.0 and wri_dup_v10 == wri_base_v10
+    assert wri_base_v2 == 2.0 and wri_dup_v2 == wri_base_v2
+
+
+def test_coalesce_sawri_missing_legacy_col_fills_only_sawri(tmp_path: Path) -> None:
+    """P1 #2 regression: when legacy `e2e_score`/`e2e_v2_score` is absent, `coalesce_sawri` fills ONLY `SA_wri` rows."""
+    df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=2, n_p2=0, seed=433).drop(["e2e_score", "e2e_v2_score"]).with_columns(
+        pl.when((~pl.col("is_db")) & (pl.col("metric_key").str.ends_with("_0")))
+        .then(pl.lit(True))
+        .otherwise(pl.lit(False))
+        .alias("is_wri_stagea")
+    )
+    plug = df.select(
+        "qid",
+        "ik14",
+        pl.lit(1.75).alias("e2e_v10_eq_score"),
+        pl.lit(1.25).alias("e2e_v2_eq_score"),
+    )
+    p = tmp_path / "e2e_eq_nolg.parquet"
+    plug.write_parquet(p)
+
+    out, att = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+    assert att == ()
+    wri = out.filter(pl.col("is_wri_stagea"))
+    non_wri = out.filter(~pl.col("is_wri_stagea"))
+    assert np.allclose(wri["e2e_score"].to_numpy(), 1.75)
+    assert np.allclose(wri["e2e_v2_score"].to_numpy(), 1.25)
+    assert int(non_wri["e2e_score"].is_null().sum()) == non_wri.height
+    assert int(non_wri["e2e_v2_score"].is_null().sum()) == non_wri.height
+
+
 
 

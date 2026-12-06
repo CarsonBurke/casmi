@@ -230,7 +230,17 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
         return out
     is_stagea_expr, is_p2_expr = _stagea_pass2_exprs(out)
 
+    is_wri_cols = [c for c in ("is_wri_stagea", "is_wri_sa") if c in out.columns]
+    is_wri_expr = (
+        pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in is_wri_cols])
+        if is_wri_cols
+        else pl.lit(False)
+    )
+    is_db_expr = pl.col("is_db").cast(pl.Boolean).fill_null(False) if "is_db" in out.columns else pl.lit(True)
+    mk_col = "metric_key" if "metric_key" in out.columns else ("ik14" if "ik14" in out.columns else None)
+
     exprs: list[pl.Expr] = []
+    shift_joins: list[tuple[str, pl.DataFrame]] = []
     for src_col, dst_col in _E2E_EQ_MAP:
         if src_col not in out.columns:
             raise ValueError(f"[{context}] FAIL-CLOSED: e2e_eq_mode={mode!r} requires {src_col}!")
@@ -249,17 +259,36 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
             dst_f = pl.col(dst_col).cast(pl.Float64)
             dst_fin = dst_f.is_not_null() & dst_f.is_finite()
             if mode in ("coalesce_anchored", "coalesce_sawri"):
-                # Per-query DB-anchored gauge shift: median(old_db - new_db) over finite DB rows
-                is_db_expr = pl.col("is_db").cast(pl.Boolean).fill_null(False) if "is_db" in out.columns else pl.lit(True)
-                anch = is_db_expr & dst_fin & src_f.is_not_null() & src_f.is_finite()
-                shift_expr = pl.when(anch).then(dst_f - src_f).otherwise(None).median().over("qid").fill_null(0.0)
-                src_aligned = src_f + shift_expr
-                if mode == "coalesce_sawri":
-                    is_wri_expr = (
-                        pl.col("is_wri_stagea").cast(pl.Boolean).fill_null(False)
-                        if "is_wri_stagea" in out.columns
-                        else pl.lit(False)
+                # Deduplicate DB anchors by canonical `(qid, metric_key)` BEFORE computing median shift
+                # so duplicating or reordering any DB row has exact 0.0 ULP effect on filled scores!
+                anch_df = out.filter(is_db_expr & dst_fin & src_f.is_not_null() & src_f.is_finite())
+                sh_col = f"__e2e_shift_{dst_col}"
+                if anch_df.height > 0:
+                    if mk_col is not None:
+                        anch_dedup = (
+                            anch_df.select(
+                                pl.col("qid").cast(pl.Int64),
+                                pl.col(mk_col).cast(pl.String).fill_null("").alias("__mk"),
+                                dst_f.alias("__dst"),
+                                src_f.alias("__src"),
+                            )
+                            .sort(["qid", "__mk", "__dst", "__src"], descending=[False, False, True, True])
+                            .unique(["qid", "__mk"], keep="first")
+                        )
+                    else:
+                        anch_dedup = anch_df.select(
+                            pl.col("qid").cast(pl.Int64),
+                            dst_f.alias("__dst"),
+                            src_f.alias("__src"),
+                        )
+                    sh_df = anch_dedup.group_by("qid").agg(
+                        (pl.col("__dst") - pl.col("__src")).median().alias(sh_col)
                     )
+                else:
+                    sh_df = pl.DataFrame(schema={"qid": pl.Int64, sh_col: pl.Float64})
+                shift_joins.append((sh_col, sh_df))
+                src_aligned = src_f + pl.col(sh_col).fill_null(0.0)
+                if mode == "coalesce_sawri":
                     exprs.append(pl.when(is_wri_expr & (~dst_fin)).then(src_aligned).otherwise(dst_f).alias(dst_col))
                 else:
                     exprs.append(pl.when(dst_fin).then(dst_f).otherwise(src_aligned).alias(dst_col))
@@ -273,7 +302,11 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
                     .alias(dst_col)
                 )
         else:
-            exprs.append(src_f.alias(dst_col))
+            if mode == "coalesce_sawri":
+                # Strictly SA_wri-only when legacy column is absent (never populate DB or SA_edit rows!)
+                exprs.append(pl.when(is_wri_expr).then(src_f).otherwise(pl.lit(None, dtype=pl.Float64)).alias(dst_col))
+            else:
+                exprs.append(src_f.alias(dst_col))
 
     if mode == "substitute":
         for tta_col in ("e2e_tta_score", "e2e_tta_stock"):
@@ -284,7 +317,15 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
                     .otherwise(pl.col(tta_col).cast(pl.Float64))
                     .alias(tta_col)
                 )
-    return out.with_columns(exprs)
+    work = out
+    tmp_cols: list[str] = []
+    for sh_col, sh_df in shift_joins:
+        work = work.join(sh_df, on="qid", how="left", maintain_order="left")
+        tmp_cols.append(sh_col)
+    work = work.with_columns(exprs)
+    if tmp_cols:
+        work = work.drop(tmp_cols)
+    return work
 
 
 def attach_extra_physics_parquets(

@@ -13,6 +13,7 @@ to automatically attach `SpecMaster-Physics v1` parquets and re-evaluate the ful
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -446,6 +447,48 @@ def _run_terminal_swapguard(
     }
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+_REGISTERED_SG_PERM_SHA256 = "cab797b9f42891ebbdafcca8685f88de3fd74533b2a12e29b009871e820a5071"
+
+
+def _verify_e2e_eq_provenance(e2e_eq_dir: Path, panels: tuple[str, ...] = ("w1", "h1", "np500", "sg_right", "sg_perm")) -> dict[str, Any]:
+    """Fail-closed SHA-256 verification of `e2e_eq_dir` parquets against `provenance.json`."""
+    prov_path = e2e_eq_dir / "provenance.json"
+    if not prov_path.is_file():
+        prov_path = e2e_eq_dir.parent / "provenance.json"
+    if not prov_path.is_file():
+        raise RuntimeError(f"[e2e_eq] FAIL-CLOSED: missing provenance.json in {e2e_eq_dir}!")
+    prov = json.loads(prov_path.read_text())
+    if prov.get("sg_perm_donor_sha256") != _REGISTERED_SG_PERM_SHA256:
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: sg_perm_donor_sha256 mismatch "
+            f"({prov.get('sg_perm_donor_sha256')} != {_REGISTERED_SG_PERM_SHA256})!"
+        )
+    if prov.get("max_scans_per_bag") is None or not str(prov.get("sg_perm_packed_scan_set_sha256", "")).strip():
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: {prov_path} missing required max_scans_per_bag / sg_perm_packed_scan_set_sha256!"
+        )
+    slate_hashes = prov.get("per_slate_sha256") or {}
+    for panel in panels:
+        pq = e2e_eq_dir / f"{panel}.parquet"
+        if not pq.is_file():
+            raise RuntimeError(f"[e2e_eq] FAIL-CLOSED: missing required parquet {pq}!")
+        exp_h = str(slate_hashes.get(panel, "")).strip()
+        live_h = _sha256_file(pq)
+        if not exp_h or live_h != exp_h:
+            raise RuntimeError(
+                f"[e2e_eq] FAIL-CLOSED: {pq} SHA-256 mismatch (live={live_h} != provenance={exp_h})!"
+            )
+    return prov
+
+
 def _find_plugin_parquets(plugin_dir: Path | None, panel_aliases: tuple[str, ...]) -> list[Path]:
     if plugin_dir is None or not plugin_dir.is_dir():
         return []
@@ -590,6 +633,8 @@ def main() -> None:
         need_e2e_eq = e2e_eq_mode != "none"
         if need_e2e_eq and e2e_eq_dir is None and extra_phys_dir is None:
             raise ValueError("--e2e-eq-mode requires --e2e-eq-dir or --extra-physics-dir")
+        if need_e2e_eq and e2e_eq_dir is not None:
+            _verify_e2e_eq_provenance(e2e_eq_dir)
 
         def _panel_plugs(aliases: tuple[str, ...]) -> list[Path]:
             p1 = _find_plugin_parquets(extra_phys_dir, aliases)

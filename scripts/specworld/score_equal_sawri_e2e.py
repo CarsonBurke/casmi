@@ -87,6 +87,15 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _scan_set_sha256(q_sub: pl.DataFrame) -> str:
+    """Deterministic SHA-256 of the exact `(qid, spectra)` scan-set actually packed for scoring."""
+    h = hashlib.sha256()
+    for q, sp in q_sub.sort("qid").select("qid", "spectra").iter_rows():
+        joined = ",".join(str(int(s)) for s in (sp or ()))
+        h.update(f"{int(q)}:{joined}\n".encode())
+    return h.hexdigest()
+
+
 def _panel_pack_sources(panel: str) -> tuple[Path, Path, Path, Path | None]:
     """Return `(queries_parquet, spectra_dir, spectra_store_dir, raw_peaks_npy_or_None)`."""
     if panel == "w1":
@@ -161,8 +170,10 @@ def _prep_pack_dir(
 
     qdf = pl.read_parquet(q_path, columns=["qid", "spectra"]).with_columns(pl.col("qid").cast(pl.Int64))
     q_sub = qdf.filter(pl.col("qid").is_in(mat_slate["qid"].unique().to_list())).sort("qid")
-    if max_scans > 0 and q_sub.height > 0 and int(q_sub["spectra"].list.len().max() or 0) > max_scans:
+    n_capped_bags = int((q_sub["spectra"].list.len() > max_scans).sum()) if (max_scans > 0 and q_sub.height > 0) else 0
+    if max_scans > 0 and q_sub.height > 0 and n_capped_bags > 0:
         q_sub = cap_query_spectra_for_pack(q_sub, SpectrumStore(store_src), max_scans=max_scans)
+    packed_scan_set_sha256 = _scan_set_sha256(q_sub)
     q_sub.write_parquet(pack_dir / "queries.parquet")
 
     spec_dst = pack_dir / "spectra"
@@ -207,6 +218,9 @@ def _prep_pack_dir(
         "rows": int(mat_slate.height),
         "queries": int(q_sub.height),
         "max_k": int(lib_rows.group_by("qid").len()["len"].max()),
+        "max_scans_per_bag": int(max_scans),
+        "n_capped_bags": int(n_capped_bags),
+        "packed_scan_set_sha256": packed_scan_set_sha256,
         "fp_sidecar_sha256": fp_sha,
         "queries_src": str(q_path.resolve()),
         "queries_src_sha256": _sha256_file(q_path),
@@ -529,6 +543,9 @@ def cmd_score(
     panel_dfs: dict[str, pl.DataFrame] = {}
     per_slate_sha256: dict[str, str] = {}
     per_slate_rows: dict[str, int] = {}
+    per_slate_capped_bags: dict[str, int] = {}
+    per_slate_packed_scan_set_sha256: dict[str, str] = {}
+    max_scans_per_bag: int | None = None
     telemetry: dict[str, Any] = {}
 
     for panel in panels:
@@ -540,6 +557,12 @@ def cmd_score(
             raise RuntimeError(
                 f"FAIL-CLOSED sg_perm pack donor SHA mismatch: {p_meta.get('queries_src_sha256')} != {EXPECTED_SG_PERM_SHA256}"
             )
+        if "max_scans_per_bag" in p_meta:
+            max_scans_per_bag = int(p_meta["max_scans_per_bag"])
+        if "n_capped_bags" in p_meta:
+            per_slate_capped_bags[panel] = int(p_meta["n_capped_bags"])
+        if "packed_scan_set_sha256" in p_meta:
+            per_slate_packed_scan_set_sha256[panel] = str(p_meta["packed_scan_set_sha256"])
 
         out_pq = export_dir / f"{panel}.parquet"
         cnt_s = _ensure_edges_counted(pack_dir, BACKBONE_CKPT)
@@ -620,6 +643,11 @@ def cmd_score(
         "backbone_ckpt_sha256": bb_sha,
         "sg_perm_donor_path": str(REGISTERED_SG_PERM_QUERIES.resolve()),
         "sg_perm_donor_sha256": sg_perm_sha,
+        "max_scans_per_bag": max_scans_per_bag if max_scans_per_bag is not None else 16,
+        "per_slate_capped_bags": per_slate_capped_bags,
+        "per_slate_packed_scan_set_sha256": per_slate_packed_scan_set_sha256,
+        "sg_perm_capped_bags": per_slate_capped_bags.get("sg_perm"),
+        "sg_perm_packed_scan_set_sha256": per_slate_packed_scan_set_sha256.get("sg_perm"),
         "total_rows": total_rows,
         "expected_total_rows": EXPECTED_TOTAL_ROWS,
         "nan_count": 0,
