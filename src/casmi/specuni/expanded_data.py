@@ -27,6 +27,8 @@ from casmi.specuni.data import DOMAIN_REBALANCE_WEIGHTS, ROOT
 
 TANIMOTO_HARD_K = 24
 DEFAULT_TANIMOTO_HARD_DIR = Path("data/cache/specuni_tanimoto_hard_v4_k24")
+DEFAULT_LIBOPEN2_TANIMOTO_HARD_DIR = Path("data/cache/specuni_libopen2_tanimoto_hard_v4h2_k24")
+LIBOPEN2_TANIMOTO_HARD_VERSION = "specuni_libopen2_tanimoto_hard_v4h2_k24_v2"
 
 
 @njit(cache=True)
@@ -1170,13 +1172,21 @@ def _sha256_file_fast(path: Path) -> str:
     return h.hexdigest()
 
 
-def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
-    """Load strictly blind opaque H2 embargo keys from `h2_embargo_mask_library_open_v2.npy`.
+PINNED_LIB2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
+PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
 
-    Verifies SHA-256 digests of both `structures.parquet` and the embargo mask; NEVER touches sealed H2.
-    """
-    import polars as pl
 
+def _v4_blocked_closure_sha256(blocked_keys: frozenset[str] | set[str]) -> str:
+    """Deterministic SHA-256 digest of a blocked metric_key closure."""
+    h = hashlib.sha256()
+    for k in sorted(blocked_keys):
+        h.update(k.encode("utf-8"))
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def load_verified_h2_library_embargo_mask(root: Path = ROOT) -> tuple[np.ndarray, dict]:
+    """Load and pin-verify `h2_embargo_mask_library_open_v2.npy` against repo-pinned SHA-256 digests."""
     from casmi.specworld.data import check_unsealed
 
     data = Path(root) / "data"
@@ -1187,28 +1197,57 @@ def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
     mask_meta = json.loads(meta_path.read_text())
     st_sha = _sha256_file_fast(st_path)
     mask_sha = _sha256_file_fast(mask_path)
-    if st_sha != mask_meta["library_structures_sha256"]:
+    if st_sha != PINNED_LIB2_STRUCTURES_SHA256 or st_sha != mask_meta["library_structures_sha256"]:
         raise RuntimeError(
-            f"library_open_v2/structures.parquet SHA mismatch: {st_sha} != {mask_meta['library_structures_sha256']}"
+            f"library_open_v2/structures.parquet SHA mismatch: got {st_sha}, "
+            f"pinned={PINNED_LIB2_STRUCTURES_SHA256}, meta={mask_meta['library_structures_sha256']}"
         )
-    if mask_sha != mask_meta["mask_sha256"]:
-        raise RuntimeError(f"h2_embargo_mask SHA mismatch: {mask_sha} != {mask_meta['mask_sha256']}")
+    if mask_sha != PINNED_H2_EMBARGO_MASK_SHA256 or mask_sha != mask_meta["mask_sha256"]:
+        raise RuntimeError(
+            f"h2_embargo_mask SHA mismatch: got {mask_sha}, "
+            f"pinned={PINNED_H2_EMBARGO_MASK_SHA256}, meta={mask_meta['mask_sha256']}"
+        )
 
     h2_drop = np.load(mask_path, allow_pickle=False)
     if h2_drop.dtype != np.bool_ or len(h2_drop) != int(mask_meta["n_library_rows"]):
         raise RuntimeError(f"Unexpected H2 embargo mask shape/dtype: {h2_drop.shape}, {h2_drop.dtype}")
-
-    st = pl.read_parquet(st_path, columns=["key"])
-    if st.height != len(h2_drop):
-        raise RuntimeError(f"structures.parquet height {st.height} != mask len {len(h2_drop)}")
-    drop_keys = frozenset(
-        str(k) for k in st.with_columns(pl.Series("_d", h2_drop)).filter(pl.col("_d"))["key"].drop_nulls().to_list()
-    )
-    receipt = {
+    return h2_drop, {
         "library_structures_sha256": st_sha,
         "h2_embargo_mask_sha256": mask_sha,
         "n_library_rows": int(len(h2_drop)),
         "n_h2_drop_rows": int(h2_drop.sum()),
+    }
+
+
+def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
+    """Load strictly blind opaque H2 embargo keys (including `train_ik14s` aliases) from pinned mask.
+
+    Verifies pinned SHA-256 digests of both `structures.parquet` and the embargo mask; NEVER touches sealed H2.
+    """
+    import polars as pl
+
+    from casmi.specworld.data import check_unsealed
+
+    h2_drop, base_rec = load_verified_h2_library_embargo_mask(root)
+    st_path = check_unsealed(Path(root) / "data/library_open_v2/structures.parquet")
+    schema_cols = set(pl.read_parquet_schema(st_path).keys())
+    read_cols = ["key"] + (["train_ik14s"] if "train_ik14s" in schema_cols else [])
+    st = pl.read_parquet(st_path, columns=read_cols)
+    if st.height != len(h2_drop):
+        raise RuntimeError(f"structures.parquet height {st.height} != mask len {len(h2_drop)}")
+    dropped_df = st.with_columns(pl.Series("_d", h2_drop)).filter(pl.col("_d"))
+    drop_set: set[str] = {str(k) for k in dropped_df["key"].drop_nulls().to_list()}
+    if "train_ik14s" in dropped_df.columns:
+        aliases = (
+            dropped_df.select("train_ik14s")
+            .explode("train_ik14s", empty_as_null=True)["train_ik14s"]
+            .drop_nulls()
+            .to_list()
+        )
+        drop_set.update(str(k) for k in aliases if k)
+    drop_keys = frozenset(drop_set)
+    receipt = {
+        **base_rec,
         "n_h2_drop_keys": int(len(drop_keys)),
     }
     return drop_keys, receipt
@@ -1310,6 +1349,331 @@ def filter_rivals_by_canonical_metric_key(
     return sub, kh
 
 
+def build_libopen2_tanimoto_hard_index(
+    *,
+    root: Path = ROOT,
+    out_dir: Path | None = None,
+    epoch_cache_dir: Path | None = None,
+    k: int = TANIMOTO_HARD_K,
+    max_db_per_formula: int = 96,
+) -> dict:
+    """Build & persist 100% tautomer-canonical V4+H2-clean Top-K big-endian Morgan2-2048 Tanimoto hard rival index.
+
+    Covers ALL clean `library_open_v2` owners (`status == 0`) against the combined same-formula pool of:
+      1. Clean `library_open_v2` owners (`v4=0, h2=0`),
+      2. Tautomer-canonical `metric_key` V4+H2-clean COCONUT+LOTUS NPs (`v4=0, h2=0`),
+      3. Tautomer-canonical `metric_key` V4+H2-clean `kmine2` DB rivals (`v4=0, h2=0`).
+    Uses ONLY precomputed big-endian Morgan2-2048 fingerprints (`morgan_cache()` + `isomers/fp.npy`, ZERO RDKit).
+    """
+    import polars as pl
+
+    from casmi.chem import morgan_cache, pack_morgan
+    from casmi.molstore import MolStore, mol_cache
+    from casmi.specworld.data import check_unsealed
+
+    t0 = time.monotonic()
+    root = Path(root)
+    data = root / "data"
+    out_dir = Path(out_dir) if out_dir is not None else (root / DEFAULT_LIBOPEN2_TANIMOTO_HARD_DIR)
+    ep_dir = (
+        Path(epoch_cache_dir)
+        if epoch_cache_dir is not None
+        else (data / "cache/forward_v6_libopen2_epoch_v1")
+    )
+    ep_dir = check_unsealed(ep_dir)
+
+    all_blocked, blk_receipt = load_v4_h2_blocked_keys(root)
+    h2_drop_keys, _ = load_h2_embargo_keys(root)
+    v4_only_keys = all_blocked - h2_drop_keys
+    blk_list = sorted(all_blocked)
+
+    # 1. Exact V4+H2-clean library_open_v2 owners (matching LibOpen2RecipBagSource.load order!)
+    spectra = PackedSpectra.load(ep_dir / "packed_spectra")
+    sm = pl.read_parquet(ep_dir / "scan_meta.parquet", columns=["scan_id", "mol_id"])
+    st = pl.read_parquet(
+        check_unsealed(data / "library_open_v2/structures.parquet"),
+        columns=["mol_id", "key", "smiles", "formula"],
+    )
+    clean_st = st.join(sm.select("mol_id").unique(), on="mol_id", how="inner")
+    owner_keys_set = set(clean_st["key"].drop_nulls().to_list())
+    v4_leak_owners = len(owner_keys_set & v4_only_keys)
+    h2_leak_owners = len(owner_keys_set & h2_drop_keys)
+    if v4_leak_owners != 0 or h2_leak_owners != 0:
+        raise RuntimeError(f"Owner embargo leak! v4={v4_leak_owners}, h2={h2_leak_owners}")
+
+    mc = mol_cache()
+    ms = MolStore(mc)
+    mc_status = np.asarray(ms.status, dtype=np.uint8)
+
+    f_own = mc.found(clean_st["smiles"]).rename({"row": "mc_row"})
+    clean_st = clean_st.join(f_own, on="smiles", how="inner")
+    own_mc_raw = clean_st["mc_row"].to_numpy().astype(np.int64)
+    own_ok = (own_mc_raw >= 0) & (own_mc_raw < len(mc_status)) & (mc_status[own_mc_raw] == 0)
+    clean_st = clean_st.filter(pl.Series(own_ok)).sort("mol_id")
+
+    # Keep only owners with >= 1 kept scan (identical to LibOpen2RecipBagSource.load)
+    kept_mask = np.asarray(spectra.kept, dtype=np.bool_)
+    sm_mids = sm["mol_id"].to_numpy()
+    sm_sids = sm["scan_id"].to_numpy().astype(np.int64)
+    sm_keep = (sm_sids >= 0) & (sm_sids < len(kept_mask)) & kept_mask[sm_sids]
+    kept_mids = set(sm_mids[sm_keep].tolist())
+    clean_st = clean_st.filter(pl.col("mol_id").is_in(list(kept_mids))).sort("mol_id")
+    del sm, st, kept_mids, owner_keys_set
+
+    all_forms: dict[str, int] = {}
+
+    def _intern_f(fl: list[str]) -> np.ndarray:
+        out = np.empty(len(fl), dtype=np.int64)
+        for i, f in enumerate(fl):
+            fid = all_forms.get(f)
+            if fid is None:
+                fid = len(all_forms)
+                all_forms[f] = fid
+            out[i] = fid
+        return out
+
+    own_mids = clean_st["mol_id"].to_numpy().astype(np.int64)
+    own_mc_rows = clean_st["mc_row"].to_numpy().astype(np.int32)
+    own_fids = _intern_f(clean_st["formula"].to_list())
+    own_kh = _hash_keys_array(clean_st["key"].to_list())
+    own_smiles = clean_st["smiles"].to_list()
+    del clean_st
+
+    # 2. Tautomer-canonical V4+H2-clean COCONUT+LOTUS NP rivals
+    dist_p = check_unsealed(data / "cache/distill_coconut_lotus_fwd5_v4clean/meta.parquet")
+    d_df = pl.read_parquet(dist_p, columns=["ik14", "smiles", "formula", "mol_cache_row"]).filter(
+        (~pl.col("ik14").is_in(blk_list))
+        & pl.col("smiles").is_not_null()
+        & pl.col("mol_cache_row").is_not_null()
+        & (pl.col("mol_cache_row") >= 0)
+        & pl.col("formula").is_in(list(all_forms.keys()))
+    )
+    d_mc_raw = d_df["mol_cache_row"].to_numpy().astype(np.int64)
+    d_ok = (d_mc_raw < len(mc_status)) & (mc_status[d_mc_raw] == 0)
+    d_df = d_df.filter(pl.Series(d_ok))
+    d_df, d_kh = filter_rivals_by_canonical_metric_key(
+        d_df, all_blocked, smiles_col="smiles", drawn_key_col="ik14", workers=1
+    )
+    d_keys_set = set(d_df["metric_key"].to_list()) | set(d_df["ik14"].to_list())
+    if (d_keys_set & v4_only_keys) or (d_keys_set & h2_drop_keys):
+        raise RuntimeError("COCONUT+LOTUS canonical rival embargo leak!")
+    d_mc_rows = d_df["mol_cache_row"].to_numpy().astype(np.int32)
+    d_fids = _intern_f(d_df["formula"].to_list())
+    d_smiles = d_df["smiles"].to_list()
+    del d_df, d_keys_set
+
+    # 3. Tautomer-canonical V4+H2-clean kmine2 DB rivals matching owner formulas
+    km_g = pl.read_parquet(data / "e2s/kmine2/groups.parquet", columns=["group", "formula"]).filter(
+        pl.col("formula").is_in(list(all_forms.keys()))
+    )
+    km_p = (
+        pl.read_parquet(data / "e2s/kmine2/pool.parquet", columns=["group", "key", "prow", "smiles"])
+        .join(km_g, on="group", how="inner")
+        .filter((~pl.col("key").is_in(blk_list)) & pl.col("smiles").is_not_null())
+        .sort(["formula", "key", "smiles"])
+        .unique(subset=["formula", "key"], keep="first", maintain_order=True)
+    )
+    if max_db_per_formula > 0:
+        km_p = (
+            km_p.with_columns(pl.cum_count("key").over("formula").alias("_rk"))
+            .filter(pl.col("_rk") <= int(max_db_per_formula))
+            .drop("_rk")
+        )
+    f_db = mc.found(km_p["smiles"].unique()).rename({"row": "mc_row"})
+    km_p = km_p.join(f_db, on="smiles", how="inner")
+    db_mc_raw = km_p["mc_row"].to_numpy().astype(np.int64)
+    db_ok = (db_mc_raw >= 0) & (db_mc_raw < len(mc_status)) & (mc_status[db_mc_raw] == 0)
+    km_p = km_p.filter(pl.Series(db_ok))
+    km_p, db_kh = filter_rivals_by_canonical_metric_key(
+        km_p, all_blocked, smiles_col="smiles", drawn_key_col="key", workers=1
+    )
+    db_keys_set = set(km_p["key"].to_list()) | set(km_p["metric_key"].to_list())
+    if (db_keys_set & v4_only_keys) or (db_keys_set & h2_drop_keys):
+        raise RuntimeError("kmine2 canonical rival embargo leak!")
+    db_mc_rows = km_p["mc_row"].to_numpy().astype(np.int32)
+    db_fids = _intern_f(km_p["formula"].to_list())
+    db_prows = km_p["prow"].to_numpy().astype(np.int64)
+    db_smiles = km_p["smiles"].to_list()
+    del km_g, km_p, f_db, db_keys_set
+
+    # 4. Big-endian uint64 Morgan2-2048 lookup from persistent morgan_cache() + isomers/fp.npy (ZERO RDKit!)
+    morg = morgan_cache()
+    idx_arr, _, off_arr = morg.arrays()
+
+    def _lookup_morgan(smis: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        n = len(smis)
+        fp_out = np.zeros((n, 32), dtype=np.uint64)
+        pop_out = np.zeros(n, dtype=np.int32)
+        uniq = list(dict.fromkeys(s for s in smis if s))
+        if not uniq:
+            return fp_out, pop_out
+        found = morg.found(pl.Series("smiles", uniq, dtype=pl.String))
+        if found.is_empty():
+            return fp_out, pop_out
+        f_rows = found["row"].to_numpy().astype(np.int64)
+        f_smis = found["smiles"].to_list()
+        n_u = len(f_rows)
+        u_fp = np.zeros((n_u, 32), dtype=np.uint64)
+        u_pop = (off_arr[f_rows + 1] - off_arr[f_rows]).astype(np.int32)
+        for c0 in range(0, n_u, 32768):
+            c1 = min(c0 + 32768, n_u)
+            u_fp[c0:c1] = pack_morgan(idx_arr, off_arr, f_rows[c0:c1])
+        s2u = {s: idx for idx, s in enumerate(f_smis)}
+        for i, s in enumerate(smis):
+            ui = s2u.get(s)
+            if ui is not None:
+                fp_out[i] = u_fp[ui]
+                pop_out[i] = u_pop[ui]
+        return fp_out, pop_out
+
+    own_fp, own_pop = _lookup_morgan(own_smiles)
+    d_fp, d_pop = _lookup_morgan(d_smiles)
+    db_fp, db_pop = _lookup_morgan(db_smiles)
+    # Fallback to isomers/fp.npy (also big-endian uint64) for any db rows missing from morgan_cache()
+    miss_db = np.flatnonzero((db_pop == 0) & (db_prows >= 0))
+    if len(miss_db) > 0:
+        iso_fp = np.load(data / "e2s/isomers/fp.npy", mmap_mode="r")
+        pr = db_prows[miss_db]
+        ord_pr = np.argsort(pr, kind="mergesort")
+        s_idx = miss_db[ord_pr]
+        s_pr = pr[ord_pr]
+        for c0 in range(0, len(s_pr), 65536):
+            c1 = min(c0 + 65536, len(s_pr))
+            blk = np.asarray(iso_fp[s_pr[c0:c1]], dtype=np.uint64)
+            db_fp[s_idx[c0:c1]] = blk
+            db_pop[s_idx[c0:c1]] = _popcount_fp_matrix(blk)
+        del iso_fp
+    del own_smiles, d_smiles, db_smiles, db_prows
+
+    # 5. Merge candidate pool (owners + canonical NP + canonical DB) with valid FP, dedup by (fid, mc_row)
+    c_fid = np.concatenate([own_fids[own_pop > 0], d_fids[d_pop > 0], db_fids[db_pop > 0]])
+    c_row = np.concatenate([own_mc_rows[own_pop > 0], d_mc_rows[d_pop > 0], db_mc_rows[db_pop > 0]])
+    c_kh = np.concatenate([own_kh[own_pop > 0], d_kh[d_pop > 0], db_kh[db_pop > 0]])
+    c_fp = np.concatenate([own_fp[own_pop > 0], d_fp[d_pop > 0], db_fp[db_pop > 0]], axis=0)
+    c_pop = np.concatenate([own_pop[own_pop > 0], d_pop[d_pop > 0], db_pop[db_pop > 0]])
+    del d_fids, d_mc_rows, d_kh, d_fp, d_pop, db_fids, db_mc_rows, db_kh, db_fp, db_pop
+
+    order = np.lexsort((c_row, c_fid))
+    c_fid = c_fid[order]
+    c_row = c_row[order]
+    c_kh = c_kh[order]
+    c_fp = c_fp[order]
+    c_pop = c_pop[order]
+    keep = np.ones(len(c_row), dtype=np.bool_)
+    if len(c_row) > 1:
+        keep[1:] = (c_fid[1:] != c_fid[:-1]) | (c_row[1:] != c_row[:-1])
+    c_fid = c_fid[keep]
+    c_row = np.ascontiguousarray(c_row[keep])
+    c_kh = np.ascontiguousarray(c_kh[keep])
+    c_fp = np.ascontiguousarray(c_fp[keep])
+    c_pop = np.ascontiguousarray(c_pop[keep])
+    del order, keep
+
+    uniq_f, f_cnts = np.unique(c_fid, return_counts=True)
+    cand_grp_off = np.zeros(len(uniq_f) + 1, dtype=np.int64)
+    np.cumsum(f_cnts, out=cand_grp_off[1:])
+    fid_to_gidx = {int(f): idx for idx, f in enumerate(uniq_f.tolist())}
+    own_grp_idx = np.asarray([fid_to_gidx.get(int(f), -1) for f in own_fids.tolist()], dtype=np.int64)
+
+    # 6. Numba-parallel exact Top-K Tanimoto mining (big-endian uint64 popcount)
+    t_mine = time.monotonic()
+    hard_mc_rows, hard_tan_f32 = _mine_topk_tanimoto_same_formula(
+        own_mc_rows,
+        own_kh,
+        own_grp_idx,
+        np.ascontiguousarray(own_fp),
+        np.ascontiguousarray(own_pop),
+        cand_grp_off,
+        c_row,
+        c_kh,
+        c_fp,
+        c_pop,
+        int(k),
+    )
+    mine_s = time.monotonic() - t_mine
+
+    # Build mc_row -> canonical key_hash lookup so hard_kh is stored compactly alongside hard_mc_rows
+    u_mc_ord = np.argsort(c_row, kind="mergesort")
+    c_row_s = c_row[u_mc_ord]
+    c_kh_s = c_kh[u_mc_ord]
+    u_keep = np.ones(len(c_row_s), dtype=np.bool_)
+    if len(c_row_s) > 1:
+        u_keep[1:] = c_row_s[1:] != c_row_s[:-1]
+    u_mc = c_row_s[u_keep]
+    u_kh = c_kh_s[u_keep]
+
+    valid_hr = hard_mc_rows >= 0
+    hard_kh = np.zeros_like(hard_mc_rows, dtype=np.int64)
+    if np.any(valid_hr):
+        pos = np.searchsorted(u_mc, hard_mc_rows[valid_hr])
+        hard_kh[valid_hr] = u_kh[pos]
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    np.save(out_dir / "owner_mol_id.npy", own_mids)
+    np.save(out_dir / "hard_mc_rows.npy", hard_mc_rows.astype(np.int32))
+    np.save(out_dir / "hard_kh.npy", hard_kh.astype(np.int64))
+    np.save(out_dir / "hard_tan.npy", hard_tan_f32.astype(np.float16))
+
+    n_valid_per_owner = valid_hr.sum(axis=1)
+    top1_tan = hard_tan_f32[:, 0][n_valid_per_owner > 0]
+    meta = {
+        "version": LIBOPEN2_TANIMOTO_HARD_VERSION,
+        "k": int(k),
+        "max_db_per_formula": int(max_db_per_formula),
+        "fp_bitorder": "big",
+        "v4_leak_check": 0,
+        "h2_mask_leak_check": 0,
+        "v4_blocked_sha256": _v4_blocked_closure_sha256(all_blocked),
+        "h2_embargo_mask_sha256": blk_receipt["h2_embargo_mask_sha256"],
+        "n_owners": int(len(own_mids)),
+        "n_owners_with_fp": int(np.count_nonzero(own_pop > 0)),
+        "n_pool_with_fp": int(len(c_row)),
+        "n_owners_ge1_hard": int(np.count_nonzero(n_valid_per_owner >= 1)),
+        "n_owners_ge8_hard": int(np.count_nonzero(n_valid_per_owner >= 8)),
+        "n_owners_ge24_hard": int(np.count_nonzero(n_valid_per_owner >= k)),
+        "mean_hard_per_owner": round(float(n_valid_per_owner.mean()), 2) if len(own_mids) else 0.0,
+        "mean_top1_tanimoto": round(float(top1_tan.mean()), 4) if len(top1_tan) else 0.0,
+        "median_top1_tanimoto": round(float(np.median(top1_tan)), 4) if len(top1_tan) else 0.0,
+        "mine_s": round(mine_s, 2),
+        "total_build_s": round(time.monotonic() - t0, 2),
+    }
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    return meta
+
+
+def validate_tanimoto_hard_cache(
+    th_meta: dict,
+    *,
+    live_v4_blocked_sha256: str,
+    live_h2_mask_sha256: str,
+    hard_mc_rows: np.ndarray,
+    hard_kh: np.ndarray,
+    live_blocked_kh: set[int],
+    live_pool_mc_rows: set[int],
+) -> None:
+    """Fail-closed validation of cached Tanimoto hard-rival index against live V4+H2 embargo closure & live pool."""
+    if (
+        str(th_meta.get("version", "")) != LIBOPEN2_TANIMOTO_HARD_VERSION
+        or int(th_meta.get("v4_leak_check", -1)) != 0
+        or int(th_meta.get("h2_mask_leak_check", -1)) != 0
+        or str(th_meta.get("h2_embargo_mask_sha256", "")) != str(live_h2_mask_sha256)
+        or str(th_meta.get("v4_blocked_sha256", "")) != str(live_v4_blocked_sha256)
+    ):
+        raise RuntimeError(
+            f"Tanimoto hard index failed live V4+H2 embargo digest check: "
+            f"cached v4_sha={th_meta.get('v4_blocked_sha256')!r} vs live={live_v4_blocked_sha256!r}, "
+            f"cached h2_sha={th_meta.get('h2_embargo_mask_sha256')!r} vs live={live_h2_mask_sha256!r}"
+        )
+    valid = hard_mc_rows >= 0
+    if np.any(valid):
+        khs_valid = hard_kh[valid]
+        if any(int(kh) in live_blocked_kh for kh in np.unique(khs_valid).tolist()):
+            raise RuntimeError("Cached Tanimoto hard index contains a live V4/H2-blocked key_hash!")
+        rows_u = np.unique(hard_mc_rows[valid]).tolist()
+        if any(int(r) not in live_pool_mc_rows for r in rows_u):
+            raise RuntimeError("Cached Tanimoto hard index contains mol_cache_row outside live clean pool!")
+
+
 class LibOpen2RecipBagSource:
     """Strictly V4+H2-clean `library_open_v2` (306.7k mols / 1.77M HR scans) streaming bag & reciprocal-pair source.
 
@@ -1365,6 +1729,8 @@ class LibOpen2RecipBagSource:
         db_mass_kh: np.ndarray,
         db_mass_nh: np.ndarray,
         audit_receipt: dict,
+        hard_rows: np.ndarray | None = None,
+        hard_kh: np.ndarray | None = None,
     ):
         self.store = store
         self.spectra = spectra
@@ -1414,6 +1780,8 @@ class LibOpen2RecipBagSource:
         self.db_mass_nh = db_mass_nh
 
         self.audit_receipt = dict(audit_receipt)
+        self.hard_rows = np.asarray(hard_rows, dtype=np.int32) if hard_rows is not None else None
+        self.hard_kh = np.asarray(hard_kh, dtype=np.int64) if hard_kh is not None else None
         self._recip_counter = 0
 
     def __len__(self) -> int:
@@ -1428,6 +1796,8 @@ class LibOpen2RecipBagSource:
         domain_rebalance: bool = True,
         domain_weights: dict[str, float] | None = None,
         max_db_per_formula: int = 96,
+        use_tanimoto_hard: bool = False,
+        tanimoto_hard_dir: Path | None = None,
     ) -> LibOpen2RecipBagSource:
         """Build zero-copy `GatheredStore` over V4+H2-clean `library_open_v2` + COCONUT/LOTUS NPs + kmine2 DB."""
         import polars as pl
@@ -1594,7 +1964,8 @@ class LibOpen2RecipBagSource:
             pl.read_parquet(data / "e2s/kmine2/pool.parquet", columns=["group", "key", "smiles"])
             .join(km_g, on="group", how="inner")
             .filter((~pl.col("key").is_in(blk_list)) & pl.col("smiles").is_not_null())
-            .unique(subset=["formula", "key"], keep="first")
+            .sort(["formula", "key", "smiles"])
+            .unique(subset=["formula", "key"], keep="first", maintain_order=True)
         )
         if max_db_per_formula > 0:
             km_p = (
@@ -1631,14 +2002,74 @@ class LibOpen2RecipBagSource:
         db_mass = f_mass_lut[db_fids]
         del km_g, km_p, f_db, db_keys_set, f_mass_lut
 
-        # 4. Build ONE unified zero-copy GatheredStore(mol_cache(), unified_mc_rows)
-        all_mc = np.concatenate([own_mc_rows, d_mc_rows, db_mc_rows])
+        # 4. Optional big-endian Morgan2-2048 Top-24 Tanimoto hard same-formula rivals (100% V4+H2-clean!)
+        hard_mc_raw: np.ndarray | None = None
+        hard_kh_arr: np.ndarray | None = None
+        th_meta: dict | None = None
+        if use_tanimoto_hard:
+            live_v4_sha = _v4_blocked_closure_sha256(all_blocked)
+            live_blocked_kh = set(_hash_keys_array(sorted(all_blocked)).tolist())
+            th_dir = (
+                Path(tanimoto_hard_dir)
+                if tanimoto_hard_dir is not None
+                else (root / DEFAULT_LIBOPEN2_TANIMOTO_HARD_DIR)
+            )
+            need_build = not (th_dir / "hard_mc_rows.npy").is_file() or not (th_dir / "meta.json").is_file()
+            if not need_build:
+                th_meta = json.loads((th_dir / "meta.json").read_text())
+                if (
+                    str(th_meta.get("version", "")) != LIBOPEN2_TANIMOTO_HARD_VERSION
+                    or str(th_meta.get("v4_blocked_sha256", "")) != live_v4_sha
+                    or str(th_meta.get("h2_embargo_mask_sha256", "")) != str(blk_receipt["h2_embargo_mask_sha256"])
+                    or int(th_meta.get("max_db_per_formula", -1)) != int(max_db_per_formula)
+                ):
+                    need_build = True
+            if need_build:
+                th_meta = build_libopen2_tanimoto_hard_index(
+                    root=root, out_dir=th_dir, epoch_cache_dir=ep_dir, max_db_per_formula=max_db_per_formula
+                )
+            assert th_meta is not None
+            th_mids = np.load(th_dir / "owner_mol_id.npy")
+            if len(th_mids) != len(own_mids) or not np.array_equal(th_mids, own_mids):
+                raise RuntimeError(
+                    f"Tanimoto hard index owner_mol_id mismatch ({len(th_mids)} vs {len(own_mids)}); rebuild {th_dir}"
+                )
+            hard_mc_raw = np.load(th_dir / "hard_mc_rows.npy").astype(np.int64)
+            hard_kh_arr = np.load(th_dir / "hard_kh.npy").astype(np.int64)
+            ok_hr = (hard_mc_raw >= 0) & (hard_mc_raw < len(mc_status))
+            ok_hr[ok_hr] &= mc_status[hard_mc_raw[ok_hr]] == 0
+            hard_mc_raw = np.where(ok_hr, hard_mc_raw, -1)
+            hard_kh_arr = np.where(ok_hr, hard_kh_arr, 0)
+            live_pool_mc_rows = set(np.concatenate([own_mc_rows, d_mc_rows, db_mc_rows]).tolist())
+            validate_tanimoto_hard_cache(
+                th_meta,
+                live_v4_blocked_sha256=live_v4_sha,
+                live_h2_mask_sha256=str(blk_receipt["h2_embargo_mask_sha256"]),
+                hard_mc_rows=hard_mc_raw,
+                hard_kh=hard_kh_arr,
+                live_blocked_kh=live_blocked_kh,
+                live_pool_mc_rows=live_pool_mc_rows,
+            )
+
+        # 5. Build ONE unified zero-copy GatheredStore(mol_cache(), unified_mc_rows)
+        mc_parts = [own_mc_rows, d_mc_rows, db_mc_rows]
+        if hard_mc_raw is not None:
+            valid_hmc = hard_mc_raw[hard_mc_raw >= 0]
+            if len(valid_hmc) > 0:
+                mc_parts.append(valid_hmc)
+        all_mc = np.concatenate(mc_parts)
         unified_mc_rows = np.unique(all_mc)
         owner_row = np.searchsorted(unified_mc_rows, own_mc_rows).astype(np.int32)
         d_row = np.searchsorted(unified_mc_rows, d_mc_rows).astype(np.int32)
         db_row = np.searchsorted(unified_mc_rows, db_mc_rows).astype(np.int32)
+        hard_rows_local: np.ndarray | None = None
+        if hard_mc_raw is not None:
+            hard_rows_local = np.full(hard_mc_raw.shape, -1, dtype=np.int32)
+            v_h = hard_mc_raw >= 0
+            hard_rows_local[v_h] = np.searchsorted(unified_mc_rows, hard_mc_raw[v_h]).astype(np.int32)
+            del hard_mc_raw
         store = GatheredStore(ms, unified_mc_rows, sort_formulas=True)
-        del all_mc, own_mc_rows, d_mc_rows, db_mc_rows
+        del all_mc, mc_parts, own_mc_rows, d_mc_rows, db_mc_rows
 
         # 5. Build corpus-vs-corpus & reciprocal CSR indexes
         ord_c = np.argsort(own_fids, kind="mergesort")
@@ -1737,6 +2168,8 @@ class LibOpen2RecipBagSource:
             "n_unified_mol_cache_rows": int(len(unified_mc_rows)),
             "domain_rebalance": bool(domain_rebalance),
             "domain_summary": dom_summary,
+            "use_tanimoto_hard": bool(use_tanimoto_hard),
+            "tanimoto_hard_meta": th_meta,
             "load_s": round(time.monotonic() - t0, 2),
         }
         return cls(
@@ -1780,6 +2213,8 @@ class LibOpen2RecipBagSource:
             db_mass_kh=db_mass_kh,
             db_mass_nh=db_mass_nh,
             audit_receipt=audit_receipt,
+            hard_rows=hard_rows_local,
+            hard_kh=hard_kh_arr,
         )
 
     def _sample_owner_scans(
@@ -1923,6 +2358,55 @@ class LibOpen2RecipBagSource:
                     return added
         return added
 
+    def _sample_tanimoto_hard(
+        self,
+        owner_oids: tuple[int, ...],
+        fid: int,
+        n_want: int,
+        seen_kh: set[int],
+        seen_rows: set[int],
+        rng: np.random.Generator,
+        out_rows: list[int],
+        out_fids: list[int],
+        out_khs: list[int],
+    ) -> int:
+        """Interleave Top-24 big-endian Morgan2-2048 Tanimoto hard same-formula rivals for `owner_oids`."""
+        if self.hard_rows is None or n_want <= 0 or not owner_oids:
+            return 0
+        # Build interleaved candidate list: top-ranked hardest first (half), then shuffled remaining top-24
+        cand_pairs: list[tuple[int, int]] = []
+        k_width = int(self.hard_rows.shape[1])
+        top_k_fixed = min(4, k_width)
+        for j in range(top_k_fixed):
+            for oid in owner_oids:
+                r = int(self.hard_rows[oid, j])
+                if r >= 0:
+                    kh = int(self.hard_kh[oid, j]) if self.hard_kh is not None else 0
+                    cand_pairs.append((r, kh))
+        if k_width > top_k_fixed:
+            tail_idx = np.arange(top_k_fixed, k_width, dtype=np.int64)
+            rng.shuffle(tail_idx)
+            for j in tail_idx.tolist():
+                for oid in owner_oids:
+                    r = int(self.hard_rows[oid, j])
+                    if r >= 0:
+                        kh = int(self.hard_kh[oid, j]) if self.hard_kh is not None else 0
+                        cand_pairs.append((r, kh))
+        added = 0
+        for r, kh in cand_pairs:
+            if r in seen_rows or (kh != 0 and kh in seen_kh):
+                continue
+            seen_rows.add(r)
+            if kh != 0:
+                seen_kh.add(kh)
+            out_rows.append(r)
+            out_fids.append(fid)
+            out_khs.append(kh)
+            added += 1
+            if added >= n_want:
+                break
+        return added
+
     def _fill_rivals(
         self,
         fid: int,
@@ -1934,6 +2418,8 @@ class LibOpen2RecipBagSource:
         rng: np.random.Generator,
         *,
         cross_formula_prob: float = 0.40,
+        owner_oids: tuple[int, ...] = (),
+        tanimoto_hard_frac: float = 0.0,
     ) -> tuple[list[int], list[int], list[int]]:
         neg_rows: list[int] = []
         neg_fids: list[int] = []
@@ -1941,21 +2427,31 @@ class LibOpen2RecipBagSource:
         n_cross_res = int(rng.integers(2, 6)) if (n_neg_want >= 8 and rng.random() < cross_formula_prob) else 0
         n_sf_want = max(0, n_neg_want - n_cross_res)
 
+        # (0) Big-endian Morgan2-2048 Top-24 Tanimoto hard same-formula rivals (interleaved across A/B for reciprocal pairs)
+        n_hard = 0
+        if self.hard_rows is not None and tanimoto_hard_frac > 0.0 and owner_oids and n_sf_want > 0:
+            n_hard_want = max(1, int(round(float(tanimoto_hard_frac) * n_sf_want)))
+            n_hard = self._sample_tanimoto_hard(
+                owner_oids, fid, n_hard_want, seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs
+            )
+        rem_sf = max(0, n_sf_want - n_hard)
+
         # (1) Measured corpus-vs-corpus same-formula isomers (eliminates measured-vs-DB shortcut)
         n_corp = self._sample_csr(
             self.corp_grp_map, self.corp_grp_off, self.corp_grp_rows, self.corp_grp_kh,
-            fid, min(5, n_sf_want), seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
+            fid, min(4, rem_sf), seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
         )
         # (2) Heavy-NP complexity-matched COCONUT+LOTUS same-formula rivals
-        np_quota = max(4, int(round(0.55 * max(0, n_sf_want - n_corp)))) if (mass >= 350.0 or target_nh >= 24) else max(2, int(round(0.35 * max(0, n_sf_want - n_corp))))
+        rem_sf2 = max(0, rem_sf - n_corp)
+        np_quota = max(3, int(round(0.55 * rem_sf2))) if (mass >= 350.0 or target_nh >= 24) else max(2, int(round(0.35 * rem_sf2)))
         n_np = self._sample_csr(
             self.np_grp_map, self.np_grp_off, self.np_grp_rows, self.np_grp_kh,
-            fid, min(np_quota, n_sf_want - n_corp), seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
+            fid, min(np_quota, rem_sf2), seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
         )
         # (3) Diverse DB same-formula rivals
         self._sample_csr(
             self.db_grp_map, self.db_grp_off, self.db_grp_rows, self.db_grp_kh,
-            fid, n_sf_want - n_corp - n_np, seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
+            fid, max(0, rem_sf2 - n_np), seen_kh, seen_rows, rng, neg_rows, neg_fids, neg_khs,
         )
         # (4) 10-ppm complexity-matched cross-formula rivals (55% COCONUT+LOTUS NP, 45% DB)
         rem = n_neg_want - len(neg_rows)
@@ -1996,8 +2492,9 @@ class LibOpen2RecipBagSource:
         s_max: int = 4,
         absent_frac: float = 0.15,
         cross_formula_prob: float = 0.40,
+        tanimoto_hard_frac: float = 0.55,
     ) -> dict:
-        """Stream one V4+H2-clean `library_open_v2` multi-scan bag with heavy-NP complexity-matched rivals."""
+        """Stream one V4+H2-clean `library_open_v2` multi-scan bag with Tanimoto-hard + heavy-NP rivals."""
         oid = int(owner_idx)
         t_row = int(self.owner_row[oid])
         t_fid = int(self.owner_fid[oid])
@@ -2011,7 +2508,16 @@ class LibOpen2RecipBagSource:
         seen_kh: set[int] = {t_kh}
         seen_rows: set[int] = {t_row}
         neg_rows, neg_fids, neg_khs = self._fill_rivals(
-            t_fid, t_mass, t_nh, n_neg_want, seen_kh, seen_rows, rng, cross_formula_prob=cross_formula_prob
+            t_fid,
+            t_mass,
+            t_nh,
+            n_neg_want,
+            seen_kh,
+            seen_rows,
+            rng,
+            cross_formula_prob=cross_formula_prob,
+            owner_oids=(oid,),
+            tanimoto_hard_frac=tanimoto_hard_frac,
         )
 
         if is_absent and len(neg_rows) >= 2:
@@ -2053,6 +2559,7 @@ class LibOpen2RecipBagSource:
         s_max: int = 4,
         cross_formula_prob: float = 0.35,
         recip_group_id: int = 1,
+        tanimoto_hard_frac: float = 0.55,
     ) -> list[dict]:
         """Sample a reciprocal measured-isomer pair `(bag_A, bag_B)` sharing ONE exact candidate pool `C_AB`."""
         oid_a = int(owner_idx)
@@ -2104,7 +2611,17 @@ class LibOpen2RecipBagSource:
                         oid_b = diff[int(rng.integers(0, len(diff)))]
 
         if oid_b < 0:
-            return [self.sample_bag(oid_a, rng, c_max=c_max, s_max=s_max, absent_frac=0.0, cross_formula_prob=cross_formula_prob)]
+            return [
+                self.sample_bag(
+                    oid_a,
+                    rng,
+                    c_max=c_max,
+                    s_max=s_max,
+                    absent_frac=0.0,
+                    cross_formula_prob=cross_formula_prob,
+                    tanimoto_hard_frac=tanimoto_hard_frac,
+                )
+            ]
 
         row_b = int(self.owner_row[oid_b])
         kh_b = int(self.owner_kh[oid_b])
@@ -2118,7 +2635,16 @@ class LibOpen2RecipBagSource:
         seen_rows: set[int] = {row_a, row_b}
         n_extra = max(0, c_max - 2)
         neg_rows, neg_fids, neg_khs = self._fill_rivals(
-            fid, mass, target_nh, n_extra, seen_kh, seen_rows, rng, cross_formula_prob=cross_formula_prob
+            fid,
+            mass,
+            target_nh,
+            n_extra,
+            seen_kh,
+            seen_rows,
+            rng,
+            cross_formula_prob=cross_formula_prob,
+            owner_oids=(oid_a, oid_b),
+            tanimoto_hard_frac=tanimoto_hard_frac,
         )
         shared_rows = [row_a, row_b] + neg_rows[:n_extra]
         shared_fids = [fid, fid] + neg_fids[:n_extra]

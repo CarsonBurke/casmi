@@ -472,6 +472,7 @@ class _PrefetchBatches:
         recip_pair_frac: float = 0.80,
         libopen2_absent_frac: float = 0.15,
         libopen2_cross_formula_prob: float = 0.40,
+        libopen2_tanimoto_hard_frac: float = 0.55,
     ):
         import queue
         import threading
@@ -577,6 +578,7 @@ class _PrefetchBatches:
                                             s_max=s_max,
                                             cross_formula_prob=libopen2_cross_formula_prob,
                                             recip_group_id=rgid,
+                                            tanimoto_hard_frac=libopen2_tanimoto_hard_frac,
                                         )
                                     )
                                 for oid_s in sp_:
@@ -588,6 +590,7 @@ class _PrefetchBatches:
                                             s_max=s_max,
                                             absent_frac=libopen2_absent_frac,
                                             cross_formula_prob=libopen2_cross_formula_prob,
+                                            tanimoto_hard_frac=libopen2_tanimoto_hard_frac,
                                         )
                                     )
                                 return _pk.pack(bb_local, c_max=c_max, s_max=s_max, perm_b=lo2_perm_b, pin=pin)
@@ -1577,6 +1580,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
     recip_pair_frac = float(getattr(args, "recip_pair_frac", 0.80))
     libopen2_absent_frac = float(getattr(args, "libopen2_absent_frac", 0.15))
     libopen2_cf_prob = float(getattr(args, "libopen2_cross_formula_prob", 0.40))
+    libopen2_th = bool(getattr(args, "libopen2_tanimoto_hard", False))
+    libopen2_th_frac = float(getattr(args, "libopen2_tanimoto_hard_frac", 0.55))
     recip_weight = float(getattr(args, "recip_weight", 0.0))
     if bool(getattr(args, "libopen2_recip_data", False)) and libopen2_frac > 0.0:
         from casmi.specuni.expanded_data import LibOpen2RecipBagSource
@@ -1586,6 +1591,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
             epoch_cache_dir=getattr(args, "libopen2_epoch_cache", None),
             domain_rebalance=args.domain_rebalance,
             domain_weights=_parse_domain_weights(args.domain_weights) if args.domain_weights else None,
+            use_tanimoto_hard=libopen2_th,
+            tanimoto_hard_dir=getattr(args, "libopen2_tanimoto_hard_dir", None),
         )
         lo2_add_map = _build_adduct_map(libopen2_source.spectra, cfg.adducts)
         libopen2_packer = FastBagPacker(
@@ -1597,7 +1604,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
         )
         print(
             f"[stage2a] enabled LibOpen2RecipBagSource (frac={libopen2_frac:.2f}, lo2_B={libopen2_batch_bags}, "
-            f"recip_pair_frac={recip_pair_frac:.2f}, recip_w={recip_weight:.2f}, absent_frac={libopen2_absent_frac:.2f}): "
+            f"recip_pair_frac={recip_pair_frac:.2f}, recip_w={recip_weight:.2f}, absent_frac={libopen2_absent_frac:.2f}, "
+            f"tanimoto_hard={libopen2_th}@{libopen2_th_frac:.2f}): "
             f"{json.dumps(libopen2_source.audit_receipt)}",
             flush=True,
         )
@@ -1623,6 +1631,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             recip_pair_frac=recip_pair_frac,
             libopen2_absent_frac=libopen2_absent_frac,
             libopen2_cross_formula_prob=libopen2_cf_prob,
+            libopen2_tanimoto_hard_frac=libopen2_th_frac,
         ),
         device,
     )
@@ -2620,6 +2629,9 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--recip-weight", type=float, default=0.50, help="Weight of SwapGuard-proof reciprocal isomer loss")
     sp_2a.add_argument("--libopen2-absent-frac", type=float, default=0.15, help="Absent fraction on non-reciprocal single libopen2 bags")
     sp_2a.add_argument("--libopen2-cross-formula-prob", type=float, default=0.40, help="Cross-formula 10-ppm rival probability in libopen2 bags")
+    sp_2a.add_argument("--libopen2-tanimoto-hard", action=argparse.BooleanOptionalAction, default=False, help="Use big-endian Morgan2-2048 Top-24 Tanimoto hard same-formula rivals in LibOpen2RecipBagSource")
+    sp_2a.add_argument("--libopen2-tanimoto-hard-frac", type=float, default=0.55, help="Fraction of same-formula rival slots reserved for Tanimoto-hard near-isomers")
+    sp_2a.add_argument("--libopen2-tanimoto-hard-dir", type=Path, default=None, help="Override Tanimoto hard rival index dir")
     sp_2a.add_argument("--libopen2-epoch-cache", type=Path, default=None, help="Override forward_v6_libopen2_epoch_v1 cache dir")
     sp_2a.add_argument("--scratch-head1", action=argparse.BooleanOptionalAction, default=False, help="Skip V5_CKPT warm-start and train forward_v5 from random initialization")
     sp_2a.add_argument("--batch-bags", type=int, default=4)

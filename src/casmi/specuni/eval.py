@@ -27,11 +27,23 @@ from casmi.specuni.train import _build_adduct_map, _enable_cuda_fast_math, _mayb
 
 
 def mrr25_per_query(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str) -> pl.DataFrame:
-    """Return `(q_col, mrr25)` per query in `df` (exact tie-aware ordinal rank, 0 if >25 or no truth)."""
+    """Return `(q_col, mrr25)` per query in `df` (exact tie-aware ordinal rank, 0 if >25, no truth, or non-finite truth).
+
+    Fail-closed non-finite handling: any `null`, `NaN`, or `+/-inf` score is strictly ranked below all finite scores
+    and a non-finite truth score always receives `RR = 0.0` (never beats a finite rival).
+    """
+    sc = pl.col(sc_col).cast(pl.Float64)
+    is_fin = sc.is_not_null() & sc.is_finite()
+    sc_safe = pl.when(is_fin).then(sc).otherwise(pl.lit(float("-inf")))
     r = df.with_columns(
-        pl.col(sc_col).fill_null(-1e9).rank(method="ordinal", descending=True).over(q_col).alias("_rk")
+        is_fin.alias("_is_fin"),
+        sc_safe.rank(method="ordinal", descending=True).over(q_col).alias("_rk"),
     )
-    t = r.filter(pl.col(t_col)).group_by(q_col).agg(pl.col("_rk").min().alias("_rk"))
+    t = (
+        r.filter(pl.col(t_col) & pl.col("_is_fin"))
+        .group_by(q_col)
+        .agg(pl.col("_rk").min().alias("_rk"))
+    )
     q_all = df.select(q_col).unique()
     out = q_all.join(t, on=q_col, how="left").with_columns(
         pl.when(pl.col("_rk").is_not_null() & (pl.col("_rk") <= 25))
@@ -45,6 +57,92 @@ def mrr25_per_query(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str) -> pl
 def mrr25_denom(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str, denom: int) -> float:
     pq = mrr25_per_query(df, q_col, t_col, sc_col)
     return float(pq["mrr25"].sum()) / float(max(1, denom))
+
+
+def build_acquisition_matched_derangement(
+    spectra_lists: list[list[int]],
+    acq_sigs: list[tuple[int, int]],
+    *,
+    truth_keys: list[str] | None = None,
+    seed: int = 20261205,
+) -> tuple[list[list[int]], np.ndarray]:
+    """Build a strict 1-to-1 per-stratum acquisition-matched disjoint-scan derangement (NEVER circular shift).
+
+    Within each `(domain_id, adduct_id)` stratum of size >= 2, pairs queries via a strict 1-to-1 bijection
+    (zero donor reuse, `donor != i`, disjoint scan sets, distinct `truth_key` when provided).
+    Singletons or queries with no valid in-stratum 1-to-1 mate are NEVER swapped across strata; instead,
+    `matched_mask[i] = False` so callers exclude unmatched queries cleanly.
+    """
+    n = len(spectra_lists)
+    if n < 2:
+        raise ValueError(f"Need >= 2 queries for a derangement, got {n}")
+    scan_sets = [set(int(s) for s in sp) for sp in spectra_lists]
+    rng = np.random.default_rng(seed)
+
+    buckets: dict[tuple[int, int], list[int]] = {}
+    for i, sig in enumerate(acq_sigs):
+        buckets.setdefault(sig, []).append(i)
+
+    def _valid_edge(i: int, j: int) -> bool:
+        if i == j:
+            return False
+        if truth_keys is not None and truth_keys[i] == truth_keys[j]:
+            return False
+        return scan_sets[i].isdisjoint(scan_sets[j])
+
+    def _dfs(u: int, visited: set[int], adj_map: dict[int, list[int]], m_right: dict[int, int]) -> bool:
+        for v in adj_map[u]:
+            if v in visited:
+                continue
+            visited.add(v)
+            if v not in m_right or _dfs(m_right[v], visited, adj_map, m_right):
+                m_right[v] = u
+                return True
+        return False
+
+    donor_of = [-1] * n
+    for _sig, idxs in buckets.items():
+        active = list(idxs)
+        rng.shuffle(active)
+        # Iteratively prune dead ends and re-match until we obtain a closed 1-to-1 derangement (`set(donors[S]) == set(S)`)
+        while len(active) >= 2:
+            # Step A: prune vertices with 0 valid neighbors in `active` (cannot participate in any closed derangement)
+            changed = True
+            while changed and len(active) >= 2:
+                adj: dict[int, list[int]] = {}
+                in_deg: dict[int, int] = {i: 0 for i in active}
+                for i in active:
+                    nbrs = [j for j in active if _valid_edge(i, j)]
+                    rng.shuffle(nbrs)
+                    adj[i] = nbrs
+                    for j in nbrs:
+                        in_deg[j] += 1
+                keep = [i for i in active if len(adj[i]) > 0 and in_deg[i] > 0]
+                changed = len(keep) < len(active)
+                active = keep
+            if len(active) < 2:
+                break
+
+            match_right: dict[int, int] = {}
+            for u in active:
+                _dfs(u, set(), adj, match_right)
+
+            left_matched = set(match_right.values())
+            right_matched = set(match_right.keys())
+            both = left_matched & right_matched
+            if len(both) == len(active):
+                for v, u in match_right.items():
+                    donor_of[u] = v
+                break
+            # Drop only ONE unmatched vertex (lowest degree first) and re-run Kuhn matching so valid 2-/3-cycles survive!
+            unmatched = [x for x in active if x not in both]
+            unmatched.sort(key=lambda x: len(adj[x]))
+            drop_v = unmatched[0]
+            active = [x for x in active if x != drop_v]
+
+    matched_mask = np.asarray([d >= 0 for d in donor_of], dtype=np.bool_)
+    perm_spectra = [list(spectra_lists[d]) if d >= 0 else [] for d in donor_of]
+    return perm_spectra, matched_mask
 
 
 def paired_family_bootstrap(
@@ -1180,16 +1278,16 @@ def _eval_swapguard(
         for _q, g in rp.group_by("qid"):
             if g.height >= 10:
                 a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
-                if np.std(a) > 1e-8 and np.std(b) > 1e-8:
+                if np.isfinite(a).all() and np.isfinite(b).all() and np.std(a) > 1e-8 and np.std(b) > 1e-8:
                     rhos.append(float(spearmanr(a, b).statistic))
-        med_rho = float(np.median(rhos)) if rhos else 0.0
+        med_rho = float(np.median(rhos)) if rhos else float("nan")
         mrr_r = mrr25_denom(rt, "qid", "is_true", col, 500)
         mrr_p = mrr25_denom(pm, "qid", "is_true", col, 500)
         return {
             "right": round(mrr_r, 5),
             "perm": round(mrr_p, 5),
-            "median_rho": round(med_rho, 5),
-            "gate_pass": bool(mrr_p <= 0.100 and med_rho <= 0.250),
+            "median_rho": round(med_rho, 5) if np.isfinite(med_rho) else float("nan"),
+            "gate_pass": bool(np.isfinite(mrr_p) and np.isfinite(med_rho) and mrr_p <= 0.100 and med_rho <= 0.250),
         }
 
     base_m = _sg_metrics("specuni_score")
