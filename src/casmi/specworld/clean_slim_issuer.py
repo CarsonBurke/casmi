@@ -79,6 +79,64 @@ PLUGIN_SPECMASTER_PHYSICS: tuple[tuple[str, str, float], ...] = (
 
 _KEY_COLS: frozenset[str] = frozenset({"qid", "metric_key", "key", "ik14", "smiles", "formula"})
 
+# Strict allowlist for external pure-physics plug-in columns (zero metadata/prior/leak columns!)
+ALLOWED_EXTRA_PHYSICS_EXACT: frozenset[str] = frozenset(
+    {"sm_phys_score", "sm_phys_fwd", "sm_phys_inv", "su30_norag", "su30_fwd"}
+)
+ALLOWED_EXTRA_PHYSICS_PREFIXES: tuple[str, ...] = (
+    "sm_phys_",
+    "su30_",
+    "su31_",
+    "specuni_",
+    "specmaster_phys_",
+    "phys_plug_",
+    "extra_phys_",
+)
+_FORBIDDEN_PLUGIN_SUBSTRINGS: tuple[str, ...] = (
+    "ana_lib",
+    "ana_uni",
+    "n_routes",
+    "is_true",
+    "pc_sids",
+    "in_library",
+    "prior",
+    "truth",
+    "label",
+    "base_score",
+    "u_member",
+    "c1_",
+    "c2_",
+)
+
+
+def is_allowed_extra_physics_col(col: str, *, slim_engines: bool = True) -> bool:
+    """Strict allowlist check for pure-physics plug-in columns."""
+    if col in _KEY_COLS or col in BANNED_LEGACY_AND_LEAK_COLUMNS:
+        return False
+    if any(sub in col for sub in _FORBIDDEN_PLUGIN_SUBSTRINGS):
+        return False
+    if slim_engines and any(col.startswith(s) for s in SCRAPPED_SLIM_ENGINE_COLUMNS):
+        return False
+    return (col in ALLOWED_EXTRA_PHYSICS_EXACT) or any(col.startswith(p) for p in ALLOWED_EXTRA_PHYSICS_PREFIXES)
+
+
+def _align_feature_matrix(
+    x: np.ndarray,
+    present_names: Sequence[str],
+    expected_names: Sequence[str],
+    *,
+    context: str,
+) -> np.ndarray:
+    """Align feature matrix `x` strictly by persisted feature name order; fail closed on missing columns."""
+    if tuple(present_names) == tuple(expected_names):
+        return x
+    name_to_idx = {nm: i for i, nm in enumerate(present_names)}
+    missing = [nm for nm in expected_names if nm not in name_to_idx]
+    if missing:
+        raise ValueError(f"[{context}] Missing required persisted feature column(s): {missing[:10]}")
+    cols = [name_to_idx[nm] for nm in expected_names]
+    return x[:, cols]
+
 
 def attach_extra_physics_parquets(
     df: pl.DataFrame,
@@ -86,10 +144,11 @@ def attach_extra_physics_parquets(
     *,
     slim_engines: bool = True,
 ) -> tuple[pl.DataFrame, tuple[str, ...]]:
-    """Join optional external physics score parquet(s) (e.g. SpecMaster-Physics v1 export).
+    """Join optional external physics score parquet(s) (e.g. SpecMaster-Physics v1 / SpecUni v31 export).
 
     Joins on `["qid", "metric_key"]` when available, else `["qid", "ik14"]`.
-    Strictly rejects any banned legacy/leak or scrapped-slim columns.
+    Uses a strict allowlist of pure-physics column names/prefixes and forbids overwriting
+    built-in non-plugin columns.
     Returns `(enriched_df, attached_physics_col_names)`.
     """
     if not extra_physics_parquets:
@@ -110,14 +169,8 @@ def attach_extra_physics_parquets(
         num_cols = [
             c
             for c in ext.columns
-            if c not in _KEY_COLS
-            and ext.schema[c].is_numeric()
-            and c not in BANNED_LEGACY_AND_LEAK_COLUMNS
-            and "pc_sids" not in c
-            and "in_library" not in c
+            if ext.schema[c].is_numeric() and is_allowed_extra_physics_col(c, slim_engines=slim_engines)
         ]
-        if slim_engines:
-            num_cols = [c for c in num_cols if not any(c.startswith(s) for s in SCRAPPED_SLIM_ENGINE_COLUMNS)]
         if not num_cols:
             continue
         assert_clean_feature_names(num_cols, slim_engines=slim_engines, context="extra_physics_plugin")
@@ -125,7 +178,7 @@ def attach_extra_physics_parquets(
             ext.select([pl.col("qid").cast(pl.Int64), pl.col(join_key).cast(pl.String)] + [pl.col(c).cast(pl.Float64) for c in num_cols])
             .unique(["qid", join_key], keep="first")
         )
-        drop_old = [c for c in num_cols if c in out.columns]
+        drop_old = [c for c in num_cols if c in out.columns and is_allowed_extra_physics_col(c, slim_engines=slim_engines)]
         if drop_old:
             out = out.drop(drop_old)
         out = out.join(ext_clean, on=["qid", join_key], how="left", maintain_order="left")
@@ -268,15 +321,16 @@ class FitGateV2Model:
             deadband_lo=-0.30,
             deadband_hi=0.10,
         )
+        if int(q_tr_mask.sum()) == 0:
+            raise ValueError("FitGateV2Model.fit_on_w1 requires at least 1 training query in q_tr_mask.")
         j_all = tmp.predict_j_max(feats)
-        j_tr = j_all[q_tr_mask] if int(q_tr_mask.sum()) >= 20 else j_all
-        if len(j_tr) > 0:
-            lo = float(np.quantile(j_tr, float(q_lo)))
-            hi = float(np.quantile(j_tr, float(q_hi)))
-            if hi <= lo + 1e-4:
-                hi = lo + 0.10
-            tmp.deadband_lo = lo
-            tmp.deadband_hi = hi
+        j_tr = j_all[q_tr_mask]
+        lo = float(np.quantile(j_tr, float(q_lo)))
+        hi = float(np.quantile(j_tr, float(q_hi)))
+        if hi <= lo + 1e-4:
+            hi = lo + 0.10
+        tmp.deadband_lo = lo
+        tmp.deadband_hi = hi
         return tmp
 
     def predict_j_max(self, feats: CleanSlimFeatures) -> np.ndarray:
@@ -299,14 +353,15 @@ class FitGateV2Model:
             z = np.where(fin, np.clip((arr - m50) / sc, sfl, 2.5), 0.0)
             num += np.where(fin, sw * z, 0.0)
             den += np.where(fin, sw, 0.0)
-        j_row = np.where(den > 1e-8, num / np.maximum(den, 1e-8), -2.0)
+        # Require multi-sensor / primary-sensor coverage (`den >= 0.45`) so Pass-2 rows
+        # scored ONLY by `fwd6_expl` (missing `s1u_v5`/`e2e_v2`) cannot hijack `j_max`
+        # with 100% weight on a single sensor (zero `is_db` / catalogue-flag dependency!).
+        j_row = np.where(den >= 0.45, num / np.maximum(den, 1e-8), -2.0)
 
         out = np.zeros(nq, dtype=np.float64)
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
             idx = feats.q_order[b:e]
-            db_m = feats.is_db[idx]
-            use = idx[db_m] if db_m.any() else idx
-            out[qi] = float(np.max(j_row[use]))
+            out[qi] = float(np.max(j_row[idx]))
         return out
 
     def predict_fg_eff(self, feats: CleanSlimFeatures) -> tuple[np.ndarray, np.ndarray]:
@@ -485,15 +540,16 @@ def extract_clean_slim_features(
         qf_id = qids.copy()
     qf_order, qf_beg, qf_end = _group_bounds(qf_id)
 
-    # Anchor DB statistics on Stage-A DB rows (prevents non-DB / Pass-2 drift)
+    # Anchor pure-physics `x_phys` strictly over ALL rows in each query (0.0 ULP invariant to catalogue flags!)
+    # Anchor DB-specific aux/prior features (`x_full`) on Stage-A DB rows (prevents non-DB / Pass-2 drift).
+    anchor_all = np.ones(n, dtype=np.bool_)
     anchor_db = is_db & is_stagea
     anchor_nd_sa = (~is_db) & is_stagea
 
     # -----------------------------------------------------------------------
-    # 1. Pure-Physics Feature Matrix `x_phys` (`D_full` ONLY — strictly SwapGuard-clean!)
-    #    Uses ONLY continuous relative transforms of Slim Stage-B engines + FormulaHead
-    #    (NO raw unnormalized magnitudes that domain-shift on OOD H1, NO missingness masks
-    #    `__m` that leak candidate-selection order on SwapGuard!).
+    # 1. Pure-Physics Feature Matrix `x_phys` (`D_full` + shift-invariant `s1u_v5` ONLY!)
+    #    Uses ONLY continuous relative transforms over ALL query rows (0.0 ULP invariant
+    #    to catalogue/route flags, priors, and legacy ranks; NO missingness masks `__m`).
     engines: list[tuple[str, str, str | None, str | None, float]] = list(SLIM_STAGEB_ENGINES)
     if not slim_engines:
         engines.extend(FULL_STAGEB_EXTRA_ENGINES)
@@ -504,6 +560,8 @@ def extract_clean_slim_features(
             engines.append((pname, pcol, None, None, pweight))
             seen_eng_cols.add(pcol)
     for col in extra_physics_cols:
+        if not is_allowed_extra_physics_col(col, slim_engines=slim_engines):
+            raise ValueError(f"[extract_clean_slim_features] Disallowed extra_physics_col: {col!r}")
         if col not in seen_eng_cols:
             engines.append((f"plug_{col}", col, None, None, 0.25))
             seen_eng_cols.add(col)
@@ -553,9 +611,9 @@ def extract_clean_slim_features(
         raw_gap_names.extend([f"{name}__rgap", f"{name}__rfgap", f"{name}__rfmax_gap"])
 
     for eng_name, base_c, tta_c, stock_c, weight in engines:
-        raw = _db_anchored_centered_tta(df, q_order, q_beg, q_end, anchor_db, base_c, tta_c, stock_c)
+        raw = _db_anchored_centered_tta(df, q_order, q_beg, q_end, anchor_all, base_c, tta_c, stock_c)
         raw_by_eng[eng_name] = raw
-        rel = _compute_rel_transforms(raw, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_db)
+        rel = _compute_rel_transforms(raw, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_all)
         _add_raw_gaps(eng_name, raw)
         # Keep fwd6_expl & missingness masks out of u_phys (strict SwapGuard hygiene), in x_full
         if eng_name in ("fwd6_expl", "fwd5_expl"):
@@ -601,7 +659,7 @@ def extract_clean_slim_features(
         qf_order,
         qf_beg,
         qf_end,
-        anchor_db,
+        anchor_all,
     )
     phys_cols.extend(
         [
@@ -646,8 +704,7 @@ def extract_clean_slim_features(
         seg = fh_lp_raw[idx]
         f = np.isfinite(seg)
         if f.any():
-            anc = f & anchor_db[idx]
-            mx = float(np.max(seg[anc])) if anc.any() else float(np.max(seg[f]))
+            mx = float(np.max(seg[f]))
             fh_logp_rel[idx] = np.where(f, np.clip(seg - mx, -8.0, 0.0), -4.0)
         elif np.isfinite(fh_gap_col[idx]).any():
             fh_logp_rel[idx] = np.where(np.isfinite(fh_gap_col[idx]), np.clip(fh_gap_col[idx], -8.0, 0.0), -2.0)
@@ -710,7 +767,7 @@ def extract_clean_slim_features(
 
     raw_s1u = _safe_f64(df, "s1u_v5", np.nan)
     abs_s1u = np.where(np.isfinite(raw_s1u), np.clip((raw_s1u - 14.0) / 3.0, -4.0, 4.0), 0.0)
-    s1u_rel = _compute_rel_transforms(raw_s1u, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_db, sd_floor=0.50)
+    s1u_rel = _compute_rel_transforms(raw_s1u, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_all, sd_floor=0.50)
 
     # Add shift-invariant s1u_v5 relative transforms (NO raw magnitude, NO missingness mask) into x_phys
     # so pure-spectrum u_phys_v2 captures inverse-model physics (lifts H1 & NP500 while staying SwapGuard-clean!)
@@ -1751,9 +1808,23 @@ class CleanSlimStackIssuer:
         all_v2_fg = all(isinstance(fm.fit_gate_model, FitGateV2Model) for fm in self.folds)
 
         for fm in self.folds:
-            up_f = fm.u_phys_booster.predict(feats.x_phys) if n > 0 else np.zeros(0, dtype=np.float64)
-            uf_f = fm.u_full_booster.predict(feats.x_full) if n > 0 else np.zeros(0, dtype=np.float64)
-            un_f = fm.u_nondb_sa_booster.predict(feats.x_nondb_sa) if n > 0 else np.zeros(0, dtype=np.float64)
+            if n > 0:
+                xp_use = _align_feature_matrix(
+                    feats.x_phys, feats.phys_feat_names, fm.phys_feat_names, context=f"fold{fm.fold}.u_phys"
+                )
+                xf_use = _align_feature_matrix(
+                    feats.x_full, feats.full_feat_names, fm.full_feat_names, context=f"fold{fm.fold}.u_full"
+                )
+                xn_use = _align_feature_matrix(
+                    feats.x_nondb_sa, feats.nondb_feat_names, fm.nondb_feat_names, context=f"fold{fm.fold}.u_nondb_sa"
+                )
+                up_f = fm.u_phys_booster.predict(xp_use)
+                uf_f = fm.u_full_booster.predict(xf_use)
+                un_f = fm.u_nondb_sa_booster.predict(xn_use)
+            else:
+                up_f = np.zeros(0, dtype=np.float64)
+                uf_f = np.zeros(0, dtype=np.float64)
+                un_f = np.zeros(0, dtype=np.float64)
             u_phys += up_f * inv_m
             u_full += uf_f * inv_m
             u_nd += un_f * inv_m
@@ -2000,12 +2071,11 @@ class CleanSlimStackIssuer:
 
             # Assemble final scores `lk` on this query's canonical mixed slate
             lk = np.full(nv, -1e6, dtype=np.float64)
-            q_has_stageb_gate = bool(feats.q_fit_feats[qi, 12] > 0.5 or feats.q_fit_feats[qi, 14] > 0.5)
 
-            if physics_only or (has_db and fge_q == 0.0 and q_has_stageb_gate):
+            if physics_only or (has_db and fge_q == 0.0):
                 # Pure-physics / SwapGuard-killed path: strictly `u_phys` on DB (0.0 ULP algebraic
-                # reduction, ZERO priors, ZERO C1!), and eligible Pass-2 rows enter below Rank-1
-                # unless huge fwd6 lead (0 R1 theft on NP500 + Terminal & DB SwapGuard PASS!).
+                # reduction, ZERO priors, ZERO C1, ZERO missingness shortcuts!), and eligible Pass-2
+                # rows enter below Rank-1 unless huge fwd6 lead.
                 if has_db:
                     lk[is_db_q] = u_phys[idx[is_db_q]]
                     if (not physics_only) and p2_elig.any():
@@ -2013,7 +2083,11 @@ class CleanSlimStackIssuer:
                         p2_sc = db_p_max + p2_fwd6_margin[p2_elig]
                         lk[p2_elig] = np.where(p2_fwd6_margin[p2_elig] > 1.25, p2_sc, np.minimum(p2_sc, db_p_max - 1e-3))
                 else:
-                    lk[p2_elig] = s_p2_q[p2_elig]
+                    # Empty-DB slate: score Stage-A non-DB candidates if present, plus eligible Pass-2
+                    if has_nd_sa:
+                        lk[is_nd_sa_q] = u_phys[idx[is_nd_sa_q]]
+                    if p2_elig.any():
+                        lk[p2_elig] = s_p2_q[p2_elig]
             else:
                 # Calibrated Open-Support Bayesian Interleaving
                 best_db_lp = -1e6
@@ -2060,12 +2134,21 @@ class CleanSlimStackIssuer:
                         lp_db = _log_softmax_1d(s_db_q / max(t_db, 0.1))
                         lk[is_db_q] = lp_db
                         best_db_lp = float(np.max(lp_db))
+                elif has_nd_sa:
+                    # Empty-DB Stage-A-only query: score eligible Stage-A non-DB candidates directly!
+                    s_nd_q = u_nd_sa[idx[is_nd_sa_q]].astype(np.float64)
+                    lk[is_nd_sa_q] = _log_softmax_1d(s_nd_q / max(t_nd, 0.1))
 
                 # Eligible Pass-2 interleaving
                 if p2_elig.any():
                     s_p2_e = s_p2_q[p2_elig]
                     if not has_db:
-                        lk[p2_elig] = _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
+                        if has_nd_sa:
+                            pi_p2_empty = 0.25
+                            lk[is_nd_sa_q] = lk[is_nd_sa_q] + math.log(1.0 - pi_p2_empty)
+                            lk[p2_elig] = math.log(pi_p2_empty) + _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
+                        else:
+                            lk[p2_elig] = _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
                     else:
                         max_p2_m = float(np.max(p2_fwd6_margin[p2_elig]))
                         # Pass-2 channel mass driven by DB-only absence probability + apples-to-apples fwd6 margin
@@ -2114,11 +2197,12 @@ class CleanSlimStackIssuer:
 
             row_scores[idx] = lk
 
-            # Canonical `metric_key` dedupe BEFORE capping at Top-`k`
-            order = np.argsort(-lk, kind="stable")
+            # Canonical `metric_key` dedupe BEFORE capping at Top-`k`, with deterministic
+            # `(-score, metric_key)` tie-breaking identical to `_eval_scores_mrr_at_25`.
+            order = sorted(range(nv), key=lambda j: (-float(lk[j]), feats.metric_keys[int(idx[j])]))
             seen_keys: set[str] = set()
             rank = 0
-            for j in order.tolist():
+            for j in order:
                 if lk[j] <= -5e5:
                     continue
                 r = int(idx[j])

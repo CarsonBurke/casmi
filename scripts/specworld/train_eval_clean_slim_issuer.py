@@ -236,10 +236,10 @@ def _run_terminal_swapguard(
     _, _, sc_p_phys, _ = issuer.issue_top25(sg_p_db, k=25, physics_only=True, extra_physics_parquets=extra_p)
     ev_phys = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r_phys, sc_p_phys)
 
-    # DB-roster SwapGuard on full issuer
-    n_r = sg_r_db.height
-    n_p = sg_p_db.height
-    ev_db = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r[:n_r], sc_p[:n_p])
+    # Independent DB-roster SwapGuard: run full issuer directly on the DB-only roster (never slice mixed scores!)
+    _, _, sc_r_db, _ = issuer.issue_top25(sg_r_db, k=25, extra_physics_parquets=extra_r)
+    _, _, sc_p_db, _ = issuer.issue_top25(sg_p_db, k=25, extra_physics_parquets=extra_p)
+    ev_db = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r_db, sc_p_db)
 
     # Terminal Mixed-Roster MRR@25 & median Spearman rho on ACTUAL Top-25 issued keys!
     sg_own = (
@@ -254,12 +254,10 @@ def _run_terminal_swapguard(
     right_mix = round(float(rr_r_mix.mean()), 5)
     perm_mix = round(float(rr_p_mix.mean()), 5)
 
-    passed = bool(
-        ev_db["passed"]
-        and (perm_mix <= 0.100)
-        and (med_rho_mix <= 0.250)
-        and (perm_c1_fp == 0)
-    )
+    # Strict 3-gate aggregate: Terminal Mixed-Roster (<= 0.095, rho <= 0.250, 0 C1 FP)
+    # AND DB-Roster (<= 0.100, rho <= 0.250) AND Pure-Physics (<= 0.100, rho <= 0.250)
+    term_passed = bool((perm_mix <= 0.095) and (med_rho_mix <= 0.250) and (perm_c1_fp == 0))
+    passed = bool(term_passed and ev_db["passed"] and ev_phys["passed"])
     return {
         "passed": passed,
         "terminal_right_mrr": right_mix,
@@ -425,10 +423,37 @@ def main() -> None:
         issuer = CleanSlimStackIssuer(cfg, fold_models)
         issuer.save(args.out_dir / "model")
 
-        # 3. Zero-shot evaluation on H1, NP500, C3np_DB, z_np_DB, z_np_Empty
+        # 3. Strict OOF evaluation on W1 C3/np DB-only (routed strictly through held-out outer fold!)
+        c3np_row_folds = np.array([q_to_fold.get(int(q), -1) for q in c3np_df["qid"].to_list()], dtype=np.int32)
+        sc_c3 = np.full(c3np_df.height, -1e9, dtype=np.float64)
+        c3_aud_p2_elig = 0
+        c3_aud_p2_r1 = 0
+        c3_aud_c1 = 0
+        for f, fm in enumerate(fold_models):
+            m_c3_f = c3np_row_folds == f
+            if not m_c3_f.any():
+                continue
+            fold_issuer = CleanSlimStackIssuer(cfg, [fm])
+            _, _, sc_c3_f, aud_c3_f = fold_issuer.issue_top25(
+                c3np_df.filter(pl.Series(m_c3_f)),
+                k=25,
+                extra_physics_parquets=c3_plug,
+            )
+            sc_c3[m_c3_f] = sc_c3_f
+            c3_aud_p2_elig += int(aud_c3_f["p2_eligible_queries"])
+            c3_aud_p2_r1 += int(aud_c3_f["p2_r1_queries"])
+            c3_aud_c1 += int(aud_c3_f["c1_promoted_queries"])
+        aud_c3 = {
+            "n_queries": int(c3np_owners.height),
+            "oof_strict": True,
+            "c1_promoted_queries": c3_aud_c1,
+            "p2_eligible_queries": c3_aud_p2_elig,
+            "p2_r1_queries": c3_aud_p2_r1,
+        }
+
+        # 3b. Zero-shot evaluation on blind panels (H1, NP500, z_np_DB, z_np_Empty)
         iss_h1, _, sc_h1, aud_h1 = issuer.issue_top25(h1_df, k=25, extra_physics_parquets=h1_plug)
         iss_np, _, sc_np, aud_np = issuer.issue_top25(np_df, k=25, extra_physics_parquets=np_plug)
-        iss_c3, _, sc_c3, aud_c3 = issuer.issue_top25(c3np_df, k=25, extra_physics_parquets=c3_plug)
         iss_zd, _, sc_zd, aud_zd = issuer.issue_top25(znp_db_df, k=25, extra_physics_parquets=zd_plug)
         iss_ze, _, sc_ze, aud_ze = issuer.issue_top25(znp_empty_df, k=25, extra_physics_parquets=ze_plug)
 

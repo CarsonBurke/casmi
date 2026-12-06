@@ -16,9 +16,11 @@ from casmi.specworld.clean_slim_issuer import (
     CleanSlimStackIssuer,
     FitGateV2Model,
     RegularizedLogisticModel,
+    _align_feature_matrix,
     attach_extra_physics_parquets,
     extract_clean_slim_features,
     flat_top_deadband,
+    is_allowed_extra_physics_col,
 )
 from casmi.specworld.specmaster_issuer import (
     BANNED_LEGACY_AND_LEAK_COLUMNS,
@@ -451,3 +453,135 @@ def test_fit_gate_v2_wires_extra_physics_and_is_prior_invariant(tmp_path: Path) 
     j_pert, e_pert = fg.predict_fg_eff(feats_pert)
     np.testing.assert_array_equal(j1, j_pert)
     np.testing.assert_array_equal(e1, e_pert)
+
+
+def test_fit_gate_v2_strict_training_mask_no_oof_leak() -> None:
+    df = _make_synthetic_slate(n_q=8, n_db=6, n_nd=0, n_p2=0, seed=51)
+    feats1 = extract_clean_slim_features(df, slim_engines=True)
+    # Perturb held-out queries (qid >= 5) massively; training mask has ONLY 4 queries (< 20!)
+    df_pert = df.with_columns(
+        pl.when(pl.col("qid") >= 5).then(pl.col("s1u_v5") - 100.0).otherwise(pl.col("s1u_v5")).alias("s1u_v5"),
+        pl.when(pl.col("qid") >= 5).then(pl.col("e2e_v2_score") - 100.0).otherwise(pl.col("e2e_v2_score")).alias("e2e_v2_score"),
+    )
+    feats2 = extract_clean_slim_features(df_pert, slim_engines=True)
+    row_tr = feats1.is_db & (feats1.qids <= 4)
+    q_tr = feats1.unique_qids <= 4
+    fg1 = FitGateV2Model.fit_on_w1(feats1, row_tr, q_tr, q_lo=0.05, q_hi=0.25)
+    fg2 = FitGateV2Model.fit_on_w1(feats2, row_tr, q_tr, q_lo=0.05, q_hi=0.25)
+    assert fg1.deadband_lo == fg2.deadband_lo
+    assert fg1.deadband_hi == fg2.deadband_hi
+    assert fg1.q50 == fg2.q50
+    assert fg1.scale == fg2.scale
+
+    with pytest.raises(ValueError):
+        FitGateV2Model.fit_on_w1(feats1, row_tr, np.zeros(len(feats1.unique_qids), dtype=np.bool_))
+
+
+def test_plugin_strict_allowlist_and_serving_schema_alignment(tmp_path: Path) -> None:
+    df = _make_synthetic_slate(n_q=2, n_db=4, n_nd=1, n_p2=0, seed=53)
+    plug_p = tmp_path / "mixed_plugin.parquet"
+    pl.DataFrame(
+        {
+            "qid": df["qid"],
+            "metric_key": df["metric_key"],
+            "su31_score": np.linspace(0.0, 1.0, df.height),
+            "ana_lib_leak": np.ones(df.height),
+            "n_routes": np.full(df.height, 99.0),
+            "is_true": np.ones(df.height),
+            "prior_custom": np.ones(df.height),
+            "fwd6_lce_bilat": np.full(df.height, -999.0),  # must NOT overwrite built-in sensor!
+            "s2": np.ones(df.height),
+        }
+    ).write_parquet(plug_p)
+
+    df_enr, attached = attach_extra_physics_parquets(df, [plug_p], slim_engines=True)
+    assert attached == ("su31_score",)
+    assert not is_allowed_extra_physics_col("ana_lib_leak")
+    assert not is_allowed_extra_physics_col("n_routes")
+    assert not is_allowed_extra_physics_col("is_true")
+    assert not is_allowed_extra_physics_col("prior_custom")
+    assert not is_allowed_extra_physics_col("fwd6_lce_bilat")
+    np.testing.assert_array_equal(df_enr["fwd6_lce_bilat"].to_numpy(), df["fwd6_lce_bilat"].to_numpy())
+
+    # Serving alignment: model trained WITHOUT extra cols must still align cleanly when extra cols are present!
+    f_base = extract_clean_slim_features(df, slim_engines=True)
+    issuer_base = _make_stub_issuer(f_base)
+    f_extra = extract_clean_slim_features(df_enr, slim_engines=True, extra_physics_cols=attached)
+    assert f_extra.x_phys.shape[1] > f_base.x_phys.shape[1]
+    comp = issuer_base.predict_components(f_extra)
+    assert comp["u_phys"].shape == (df_enr.height,)
+
+    # Fail-closed when a persisted feature column is missing
+    with pytest.raises(ValueError, match="Missing required persisted feature"):
+        _align_feature_matrix(f_base.x_phys, f_base.phys_feat_names, ("nonexistent_col",), context="test")
+
+
+def test_u_phys_zero_ulp_invariance_to_catalogue_flags() -> None:
+    df1 = _make_synthetic_slate(n_q=3, n_db=5, n_nd=3, n_p2=2, seed=61)
+    df2 = df1.with_columns(
+        (~pl.col("is_db")).alias("is_db"),
+        (~pl.col("is_stagea")).alias("is_stagea"),
+        (~pl.col("is_wri_stagea")).alias("is_wri_stagea"),
+        (~pl.col("is_edit_stagea")).alias("is_edit_stagea"),
+        (~pl.col("in_coconut")).alias("in_coconut"),
+        (~pl.col("in_lotus")).alias("in_lotus"),
+        (~pl.col("in_hmdb")).alias("in_hmdb"),
+        (~pl.col("in_chebi")).alias("in_chebi"),
+        (~pl.col("in_lipidmaps")).alias("in_lipidmaps"),
+        (~pl.col("in_npatlas")).alias("in_npatlas"),
+    )
+    f1 = extract_clean_slim_features(df1, slim_engines=True)
+    f2 = extract_clean_slim_features(df2, slim_engines=True)
+    np.testing.assert_array_equal(f1.x_phys, f2.x_phys)
+
+    issuer = _make_stub_issuer(f1)
+    np.testing.assert_array_equal(issuer.predict_components(f1)["u_phys"], issuer.predict_components(f2)["u_phys"])
+
+
+def test_fg_eff_zero_has_no_missingness_shortcut() -> None:
+    df = _make_synthetic_slate(n_q=2, n_db=5, n_nd=2, n_p2=0, seed=67).with_columns(
+        pl.lit(float("nan")).alias("e2e_score"),
+        pl.lit(float("nan")).alias("s1u_v5"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.95).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(4.0).otherwise(0.0).alias("c1_max_n_matched"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(True).otherwise(False).alias("c1_verified"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer_off = _make_stub_issuer(feats, fg_bias=-8.0)
+    comp_off = issuer_off.predict_components(feats)
+    _, _, sc_off, aud_off = issuer_off.issue_top25_from_components(feats, comp_off, k=25)
+    assert aud_off["c1_promoted_queries"] == 0
+    db_mask = df["is_db"].to_numpy()
+    np.testing.assert_array_equal(sc_off[db_mask], comp_off["u_phys"][db_mask])
+
+
+def test_stagea_empty_db_query_issues_all_candidates() -> None:
+    df = _make_synthetic_slate(n_q=1, n_db=0, n_nd=4, n_p2=0, seed=71)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0)
+
+    iss, _, sc, _ = issuer.issue_top25(df, k=25)
+    assert iss.height == 4
+    assert sorted(iss["metric_key"].to_list()) == ["Q1_ND_0", "Q1_ND_1", "Q1_ND_2", "Q1_ND_3"]
+    assert all(s > -5e5 for s in sc.tolist())
+
+    iss_phys, _, _, _ = issuer.issue_top25(df, k=25, physics_only=True)
+    assert iss_phys.height == 4
+
+
+def test_deterministic_canonical_metric_key_tie_breaking() -> None:
+    # 4 identical DB candidates with exact tied scores -> must sort by ascending metric_key regardless of input order
+    base = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=79)
+    # Make all numeric physics/prior features identical across the 4 rows so scores tie identically
+    row0 = base.head(1)
+    keys_a = ["KEY_D", "KEY_B", "KEY_C", "KEY_A"]
+    keys_b = ["KEY_A", "KEY_C", "KEY_B", "KEY_D"]
+    df_a = pl.concat([row0.with_columns(pl.lit(k).alias("metric_key"), pl.lit(k).alias("ik14")) for k in keys_a])
+    df_b = pl.concat([row0.with_columns(pl.lit(k).alias("metric_key"), pl.lit(k).alias("ik14")) for k in keys_b])
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True)
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0)
+    iss_a, _, _, _ = issuer.issue_top25(df_a, k=25)
+    iss_b, _, _, _ = issuer.issue_top25(df_b, k=25)
+    assert iss_a["metric_key"].to_list() == ["KEY_A", "KEY_B", "KEY_C", "KEY_D"]
+    assert iss_b["metric_key"].to_list() == ["KEY_A", "KEY_B", "KEY_C", "KEY_D"]
