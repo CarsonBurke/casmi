@@ -1,0 +1,247 @@
+"""Unit & contract tests for `v15-clean-5eng` (Clean 5-Engine Flagship Kaggle serving)."""
+
+from __future__ import annotations
+
+import csv
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from casmi.v15_clean.serve import (  # noqa: E402
+    FORBIDDEN_V15_COLS,
+    assert_no_forbidden_v15_cols,
+    prepare_v15_stagea_slate,
+    sha256_file,
+)
+from scripts.v15_clean.build_kaggle_release import verify_zero_missing_transitive_imports  # noqa: E402
+from scripts.v15_clean.run_v15_stage import build_parser  # noqa: E402
+
+KERNEL_PATH = REPO_ROOT / "kaggle/v15_clean_5eng/casmi_arm_v15_clean_5eng.py"
+
+
+def _load_kernel_module():
+    spec = importlib.util.spec_from_file_location("casmi_arm_v15_clean_5eng", KERNEL_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_forbidden_v15_cols_guard() -> None:
+    assert_no_forbidden_v15_cols(["qid", "ik14", "smiles", "su33_score", "sdelta_score"])
+    for bad in sorted(FORBIDDEN_V15_COLS):
+        with pytest.raises(ValueError, match="FAIL-CLOSED"):
+            assert_no_forbidden_v15_cols(["qid", bad])
+
+
+def test_prepare_stagea_slate_strips_forbidden_and_caps() -> None:
+    rows = []
+    for i in range(80):
+        rows.append(
+            {
+                "qid": 1,
+                "ik14": f"DBKEY{i:09d}",
+                "smiles": "CCO",
+                "written": False,
+                "member": True,
+                "generated": False,
+                "release": float(80 - i),
+                "s2": float(i),  # must be stripped!
+                "pc_sids": 999,  # must be stripped!
+                "in_library": True,  # must be stripped!
+            }
+        )
+    for i in range(25):
+        rows.append(
+            {
+                "qid": 1,
+                "ik14": f"EDKEY{i:09d}",
+                "smiles": "CCCO",
+                "written": False,
+                "member": False,
+                "generated": False,
+                "release": float(25 - i),
+                "s2": 1.0,
+                "pc_sids": 1,
+                "in_library": False,
+            }
+        )
+    for i in range(25):
+        rows.append(
+            {
+                "qid": 1,
+                "ik14": f"WRKEY{i:09d}",
+                "smiles": "CCCCO",
+                "written": True,
+                "member": False,
+                "generated": True,
+                "release": float(25 - i),
+                "s2": 1.0,
+                "pc_sids": 1,
+                "in_library": False,
+            }
+        )
+    slots = pl.DataFrame(rows)
+    slate = prepare_v15_stagea_slate(slots, k_db=64, k_edit=16, k_wri=16, workers=1)
+    assert slate.height == 64 + 16 + 16
+    assert_no_forbidden_v15_cols(slate.columns)
+    assert int(slate["is_db"].sum()) == 64
+    assert int(slate["is_edit_stagea"].sum()) == 16
+    assert int(slate["is_wri_stagea"].sum()) == 16
+    assert "metric_key" in slate.columns
+    assert "in_coconut" in slate.columns
+
+
+def test_kernel_default_commit_stub_and_rerun_flag_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+    km = _load_kernel_module()
+    assert km.DEFAULT_COMMIT_STUB_ONLY is True
+
+    monkeypatch.delenv("KAGGLE_IS_COMPETITION_RERUN", raising=False)
+    assert km._parse_rerun_flag() is False
+    monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", "")
+    assert km._parse_rerun_flag() is False
+    for truthy in ("1", "true", "True", "YES", " yes "):
+        monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", truthy)
+        assert km._parse_rerun_flag() is True
+    for ambig in ("0", "false", "no", "maybe"):
+        monkeypatch.setenv("KAGGLE_IS_COMPETITION_RERUN", ambig)
+        with pytest.raises(ValueError, match="ambiguous"):
+            km._parse_rerun_flag()
+
+
+def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
+    km = _load_kernel_module()
+    inp = tmp_path / "input"
+    work = tmp_path / "work"
+    v15 = inp / "casmi-v15-clean-5eng"
+    v7 = inp / "casmi-package-v7"
+    comp = inp / "comp"
+    v15.mkdir(parents=True)
+    v7.mkdir(parents=True)
+    comp.mkdir(parents=True)
+
+    # Copy real run_v15_stage.py into synthetic v15 bundle
+    stage_dst = v15 / "scripts/v15_clean/run_v15_stage.py"
+    stage_dst.parent.mkdir(parents=True)
+    stage_dst.write_text((REPO_ROOT / "scripts/v15_clean/run_v15_stage.py").read_text())
+
+    # Create dummy checkpoint/dir files
+    for rel in (
+        "fwd6b_v2/ema_best.pt",
+        "specuni_v33/ema_stage2a.pt",
+        "specdelta_v2/best.pt",
+        "e2e_v2/best.pt",
+        "c1_v5/best.pt",
+        "s1u_v5/ema_final.pt",
+        "se3/best.pt",
+        "se3_cache/meta.json",
+        "issuer_v32/exact_key_meta.json",
+    ):
+        p = v15 / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"ok")
+
+    header = {
+        "schema_version": "casmi_v15_clean_5eng_v1",
+        "release_name": "v15-clean-5eng",
+        "git_head": "testhead",
+        "run_stage_relpath": "scripts/v15_clean/run_v15_stage.py",
+        "issuer_model_relpath": "issuer_v32",
+        "fwd6b_v2_relpath": "fwd6b_v2/ema_best.pt",
+        "specuni_v33_relpath": "specuni_v33/ema_stage2a.pt",
+        "specdelta_v2_relpath": "specdelta_v2/best.pt",
+        "e2e_v2_relpath": "e2e_v2/best.pt",
+        "c1_v5_relpath": "c1_v5/best.pt",
+        "s1u_v5_relpath": "s1u_v5/ema_final.pt",
+        "se3_relpath": "se3/best.pt",
+        "se3_cache_relpath": "se3_cache",
+        "c1_corpus_relpath": "",
+        "pass2_enabled": False,
+    }
+    (v15 / "casmi-v15-release.json").write_text(json.dumps(header, indent=2) + "\n")
+
+    files_manifest = {}
+    for f in sorted(v15.rglob("*")):
+        if f.is_file() and f.name != "casmi-release.json":
+            files_manifest[f.relative_to(v15).as_posix()] = {
+                "sha256": sha256_file(f),
+                "bytes": int(f.stat().st_size),
+            }
+    (v15 / "casmi-release.json").write_text(json.dumps({"files": files_manifest}, indent=2) + "\n")
+
+    # Synthetic casmi-package-v7
+    (v7 / "casmi-c3-v7.json").write_text("{}\n")
+    for rel in km.V7_REQUIRED_FILES:
+        p = v7 / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"v7ok")
+
+    # Synthetic sample_submission.csv
+    sample = comp / "sample_submission.csv"
+    with sample.open("w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["molecule_id"] + [f"smiles_{i}" for i in range(1, 26)])
+        w.writerow(["mol_1"] + ["CCO"] * 25)
+
+    rep = km.run_commit_stub_preflight(input_root=inp, work_root=work, allow_custom_sample=True)
+    assert rep["status"] == "ok"
+    assert rep["mode"] == "commit_stub"
+    assert rep["pass2_enabled"] is False
+    assert (work / "submission.csv").is_file()
+    assert (work / "commit_stub_receipt.json").is_file()
+
+
+def test_validate_and_publish_stage_b_fail_closed(tmp_path: Path) -> None:
+    km = _load_kernel_module()
+    sample = tmp_path / "sample.csv"
+    cand = tmp_path / "cand.csv"
+    out = tmp_path / "out.csv"
+    rec_p = tmp_path / "receipt.json"
+
+    hdr = ["molecule_id"] + [f"smiles_{i}" for i in range(1, 26)]
+    for p in (sample, cand):
+        with p.open("w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(hdr)
+            w.writerow(["m1"] + ["CCO"] * 25)
+
+    rec = {
+        "nan_scores": 0,
+        "duplicate_metric_keys": 0,
+        "submission_sha256": sha256_file(cand),
+        "submission_bytes": int(cand.stat().st_size),
+    }
+    rec_p.write_text(json.dumps(rec))
+
+    # Good case succeeds atomically
+    km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
+    assert out.is_file()
+    assert sha256_file(out) == rec["submission_sha256"]
+
+    # Non-zero nan_scores fails closed
+    rec_bad = dict(rec, nan_scores=1)
+    rec_p.write_text(json.dumps(rec_bad))
+    with pytest.raises(RuntimeError, match="nan_scores"):
+        km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
+
+
+def test_zero_missing_transitive_imports_on_repo() -> None:
+    missing = verify_zero_missing_transitive_imports(REPO_ROOT)
+    assert missing == [], f"Missing transitive casmi imports: {missing}"
+
+
+def test_run_v15_stage_parser_exists() -> None:
+    ap = build_parser()
+    assert ap is not None
+    assert os.fspath(KERNEL_PATH).endswith("casmi_arm_v15_clean_5eng.py")
+    assert np.isfinite(0.0)
