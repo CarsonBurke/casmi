@@ -80,6 +80,7 @@ def load_c1_matcher_checkpoint(
         model_bg.eval()
         meta = {
             "arch": "c1_bag_graph",
+            "arch_version": int(getattr(cfg_bg, "arch_version", 4)),
             "ckpt": str(p),
             "params": int(sum(param.numel() for param in model_bg.parameters())),
             "cal_temp": round(float(model_bg.cal_temp.item()), 4),
@@ -278,6 +279,33 @@ def score_live_c1_pairs(
         device,
         m_max=m_max,
         use_fp16=use_fp16,
+    )
+
+
+def filter_compatible_precursor_pairs(
+    df: pl.DataFrame,
+    *,
+    precursor_da: float = 0.05,
+) -> pl.DataFrame:
+    """Shared exact same-adduct precursor OR neutral-mass compatibility filter for serving & calibration.
+
+    Handles same-adduct dimers/multimers (where monomer `q_neu`/`r_neu` is null/NaN) identically
+    across both `build_live_c1_pairs` and `_fit_live_parity_calibration_v4`.
+    """
+    return df.filter(
+        (
+            pl.col("q_adduct").is_not_null()
+            & pl.col("r_adduct").is_not_null()
+            & (pl.col("q_adduct") == pl.col("r_adduct"))
+            & pl.col("q_prec").is_finite()
+            & pl.col("r_prec").is_finite()
+            & ((pl.col("q_prec") - pl.col("r_prec")).abs() <= precursor_da)
+        )
+        | (
+            pl.col("q_neu").is_finite()
+            & pl.col("r_neu").is_finite()
+            & ((pl.col("q_neu") - pl.col("r_neu")).abs() <= precursor_da)
+        )
     )
 
 
@@ -579,13 +607,9 @@ def build_live_c1_pairs(
     )
 
     join_keys = ["key"] if allow_cross_polarity else ["key", "mode"]
-    matched = (
-        cand_keys.join(q_df, on="bag_id", how="inner")
-        .join(ref_df, on=join_keys, how="inner")
-        .filter(
-            ((pl.col("q_adduct") == pl.col("r_adduct")) & ((pl.col("q_prec") - pl.col("r_prec")).abs() <= precursor_da))
-            | ((pl.col("q_neu") - pl.col("r_neu")).abs() <= precursor_da)
-        )
+    matched = filter_compatible_precursor_pairs(
+        cand_keys.join(q_df, on="bag_id", how="inner").join(ref_df, on=join_keys, how="inner"),
+        precursor_da=precursor_da,
     )
     if exclude_same_lib:
         matched = matched.filter(
@@ -615,7 +639,16 @@ def build_live_c1_pairs(
         # store at any store size (matching `library_live.live_donors`). Callers doing offline eval
         # against a multi-million-scan library store may explicitly opt in to `quarantine_active_only=True`.
         if quarantine_active_only:
-            all_q = q_df["query_row"].unique().to_numpy().astype(np.int64)
+            # Quarantine against ALL scans across the full supplied `queries_df` (not just candidate-filtered rows),
+            # preventing cross-query donor copy leaks without self-quarantining a 2M-scan offline library store.
+            all_q = (
+                queries_df.select("spectra")
+                .explode("spectra", empty_as_null=False)["spectra"]
+                .drop_nulls()
+                .cast(pl.Int64)
+                .unique()
+                .to_numpy()
+            )
         else:
             all_q = np.arange(len(query_store), dtype=np.int64)
         used_r = pairs["lib_row"].unique().to_numpy().astype(np.int64)
@@ -1401,3 +1434,239 @@ def build_live_c1_store(
         **pair_stats,
     }
     return store, telemetry
+
+
+def filter_h2_alias_closure(
+    open_structs: pl.DataFrame,
+    h2_drop: np.ndarray,
+    *,
+    workers: int = 1,
+) -> tuple[pl.DataFrame, set[str], set[int], dict[str, int]]:
+    """Apply full `casmi.chem.metric_keys()` + `train_ik14s` opaque-H2 alias-closure filtering.
+
+    Matches `scripts/forward_v6/build_libopen2_epoch.py:filter_clean_libopen2_structures`:
+      1. Builds `h2_alias_keys` from masked (`h2_drop == True`) rows' `key`, `train_ik14s`, AND
+         canonical `metric_keys(smiles)`.
+      2. Rejects any surviving (`~h2_drop`) owner whose `key`, `train_ik14s`, OR canonical
+         `metric_keys(smiles)` hits `h2_alias_keys`.
+      3. Returns `(clean_structs, h2_alias_keys, h2_blocked_mol_ids, stats)` with verified
+         `h2_alias_closure_leak_check == 0`.
+    """
+    from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
+
+    if open_structs.height != len(h2_drop):
+        raise RuntimeError(f"structures height {open_structs.height} != h2_drop len {len(h2_drop)}")
+    drop_arr = np.asarray(h2_drop, dtype=np.bool_)
+    kcol = "key" if "key" in open_structs.columns else "metric_key"
+    dropped_df = open_structs.filter(pl.Series(drop_arr))
+    surv_df = open_structs.filter(pl.Series(~drop_arr))
+
+    h2_alias_keys: set[str] = {str(k).strip()[:14] for k in dropped_df[kcol].drop_nulls().to_list() if k and str(k).strip()}
+    if "train_ik14s" in dropped_df.columns:
+        for al in dropped_df["train_ik14s"].drop_nulls().to_list():
+            for a in al:
+                s = str(a).strip()[:14]
+                if s:
+                    h2_alias_keys.add(s)
+    if "smiles" in dropped_df.columns:
+        drop_sm = [str(s) for s in dropped_df["smiles"].drop_nulls().to_list() if s]
+        if drop_sm:
+            h2_alias_keys.update(
+                str(k).strip()[:14] for k in canonical_metric_keys_for_smiles(drop_sm, workers=workers) if k
+            )
+
+    n_surv = surv_df.height
+    keep_mask = np.ones(n_surv, dtype=np.bool_)
+    surv_keys = surv_df[kcol].to_list()
+    surv_tiks = surv_df["train_ik14s"].to_list() if "train_ik14s" in surv_df.columns else [None] * n_surv
+    surv_mkeys: list[str] = [""] * n_surv
+    if "smiles" in surv_df.columns and n_surv > 0:
+        surv_sm_all = surv_df["smiles"].to_list()
+        non_empty_pos = [pos for pos, s in enumerate(surv_sm_all) if s and str(s).strip()]
+        if non_empty_pos:
+            mkeys = canonical_metric_keys_for_smiles(
+                [str(surv_sm_all[p]) for p in non_empty_pos], workers=workers
+            )
+            for p_loc, mk in zip(non_empty_pos, mkeys, strict=True):
+                if mk:
+                    surv_mkeys[p_loc] = str(mk).strip()[:14]
+
+    # Build per-owner alias set {stored_key, canonical_metric_key(smiles), *train_ik14s}
+    row_aliases: list[set[str]] = []
+    for i in range(n_surv):
+        s_i: set[str] = set()
+        kv = surv_keys[i]
+        if kv:
+            ks = str(kv).strip()[:14]
+            if ks:
+                s_i.add(ks)
+        if surv_mkeys[i]:
+            s_i.add(surv_mkeys[i])
+        al = surv_tiks[i]
+        if al:
+            for a in al:
+                sa = str(a).strip()[:14]
+                if sa:
+                    s_i.add(sa)
+        row_aliases.append(s_i)
+
+    # True fixed-point alias-closure loop (handles arbitrary multi-hop alias chains A -> B -> C)
+    changed = True
+    while changed:
+        changed = False
+        for i in range(n_surv):
+            if keep_mask[i] and (row_aliases[i] & h2_alias_keys):
+                keep_mask[i] = False
+                h2_alias_keys.update(row_aliases[i])
+                changed = True
+
+    n_alias_dropped_post_mask = int((~keep_mask).sum())
+    clean_structs = surv_df.filter(pl.Series(keep_mask))
+    h2_blocked_mol_ids: set[int] = set()
+    if "mol_id" in open_structs.columns:
+        h2_blocked_mol_ids.update(int(x) for x in dropped_df["mol_id"].to_list())
+        if n_alias_dropped_post_mask > 0:
+            post_dropped = surv_df.filter(pl.Series(~keep_mask))
+            h2_blocked_mol_ids.update(int(x) for x in post_dropped["mol_id"].to_list())
+
+    # Explicit post-filter zero-leak check across ALL aliases of surviving owners
+    leak_cnt = sum(1 for i in range(n_surv) if keep_mask[i] and (row_aliases[i] & h2_alias_keys))
+    assert leak_cnt == 0, f"H2 alias-closure leak detected: {leak_cnt}"
+
+    stats = {
+        "n_structs_total": int(open_structs.height),
+        "n_structs_h2_masked": int(drop_arr.sum()),
+        "n_alias_dropped_post_mask": n_alias_dropped_post_mask,
+        "n_structs_clean": int(clean_structs.height),
+        "n_h2_alias_keys": int(len(h2_alias_keys)),
+        "h2_alias_closure_leak_check": int(leak_cnt),
+    }
+    return clean_structs, h2_alias_keys, h2_blocked_mol_ids, stats
+
+
+def build_same_precursor_derangement(
+    bags_df: pl.DataFrame,
+    qstore: SpectrumStore,
+    *,
+    id_col: str = "bag_id",
+    precursor_da: float = 0.05,
+    truth_keys: Mapping[int, str] | None = None,
+) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Build a deterministic same-polarity, within-`precursor_da` fixed-point-free SwapGuard derangement.
+
+    Pairs each query bag with a DIFFERENT query bag having the same dominant polarity and neutral mass
+    within `precursor_da` (and different `truth_key` when provided), so SwapGuard stresses thousands of
+    precursor-compatible foreign-spectrum pairs rather than failing precursor mass windows.
+    """
+    from casmi.isoformer.c1_matcher import build_adduct_carrier_table
+
+    car_tbl, pol_tbl = build_adduct_carrier_table(qstore.adducts.names)
+    ad_all = np.asarray(qstore.adduct_id, dtype=np.int64)
+    pmz_all = np.asarray(qstore.precursor_mz, dtype=np.float64)
+
+    items: list[tuple[int, float, int, str, frozenset[int]]] = []  # (pol, neutral_mass, bag_id, truth_key, scan_set)
+    for bid_raw, sps in bags_df.select(id_col, "spectra").iter_rows():
+        bid = int(bid_raw)
+        rows = np.asarray([int(x) for x in sps if x is not None], dtype=np.int64)
+        if len(rows) == 0:
+            continue
+        scan_set = frozenset(int(x) for x in rows.tolist())
+        ads = ad_all[rows]
+        ok = (ads >= 0) & (ads < len(car_tbl))
+        if not ok.any():
+            continue
+        rows_ok = rows[ok]
+        ads_ok = ads[ok]
+        neu = pmz_all[rows_ok] - car_tbl[ads_ok]
+        fin = np.isfinite(neu) & (neu > 20.0)
+        if not fin.any():
+            continue
+        nm = float(np.median(neu[fin]))
+        pols = pol_tbl[ads_ok[fin]]
+        dom_pol = 1 if int((pols >= 0).sum()) >= int((pols < 0).sum()) else -1
+        tk = str(truth_keys.get(bid, "")) if truth_keys is not None else ""
+        items.append((dom_pol, nm, bid, tk, scan_set))
+
+    items.sort(key=lambda t: (t[0], t[1], t[2]))
+    shift_map: dict[int, int] = {}
+    matched_dst_ids: set[int] = set()
+    n_compat_swaps = 0
+
+    # Group by polarity and form disjoint pairs / 3-cycles strictly within `precursor_da`,
+    # requiring strictly DISJOINT scan sets (`scan_set_a.isdisjoint(scan_set_b)`)!
+    by_pol: dict[int, list[tuple[float, int, str, frozenset[int]]]] = {}
+    for pol, nm, bid, tk, sset in items:
+        by_pol.setdefault(pol, []).append((nm, bid, tk, sset))
+
+    for _pol, arr in by_pol.items():
+        n = len(arr)
+        used = [False] * n
+        cycles: list[list[int]] = []
+        for i in range(n):
+            if used[i]:
+                continue
+            nm_i, bid_i, tk_i, sset_i = arr[i]
+            # Find nearest unused neighbor j > i within precursor_da (different truth_key & strictly disjoint scans)
+            best_j = -1
+            for j in range(i + 1, n):
+                if arr[j][0] - nm_i > precursor_da:
+                    break
+                if used[j]:
+                    continue
+                if tk_i and arr[j][2] and arr[j][2] == tk_i:
+                    continue
+                if not sset_i.isdisjoint(arr[j][3]):
+                    continue
+                best_j = j
+                break
+            if best_j >= 0:
+                used[i] = True
+                used[best_j] = True
+                cycles.append([i, best_j])
+            elif cycles:
+                last_c = cycles[-1]
+                if all(
+                    abs(nm_i - arr[m][0]) <= precursor_da
+                    and (not tk_i or arr[m][2] != tk_i)
+                    and sset_i.isdisjoint(arr[m][3])
+                    for m in last_c
+                ):
+                    used[i] = True
+                    last_c.append(i)
+
+        for cyc in cycles:
+            m = len(cyc)
+            for idx_c in range(m):
+                src_bid = arr[cyc[idx_c]][1]
+                dst_bid = arr[cyc[(idx_c + 1) % m]][1]
+                shift_map[src_bid] = dst_bid
+                matched_dst_ids.add(dst_bid)
+                n_compat_swaps += 1
+
+    # Fallback derangement for isolated bags (tracked separately via `sg_matched_precursor=False`!)
+    all_bids = [int(x) for x in bags_df[id_col].sort().to_list()]
+    unmapped = [b for b in all_bids if b not in shift_map]
+    if len(unmapped) >= 2:
+        for i, b in enumerate(unmapped):
+            shift_map[b] = unmapped[(i + 1) % len(unmapped)]
+    elif len(unmapped) == 1 and len(all_bids) >= 2:
+        b0 = unmapped[0]
+        partner = next(k for k in shift_map if k != b0)
+        old_dst = shift_map[partner]
+        shift_map[partner] = b0
+        shift_map[b0] = old_dst
+        matched_dst_ids.discard(b0)
+        matched_dst_ids.discard(old_dst)
+
+    perm_df = bags_df.with_columns(
+        pl.col(id_col).cast(pl.Int64).replace_strict(shift_map).alias(id_col),
+    ).with_columns(
+        pl.col(id_col).is_in(sorted(matched_dst_ids)).alias("sg_matched_precursor"),
+    )
+    n_matched_final = int(perm_df["sg_matched_precursor"].sum())
+    return perm_df, {
+        "n_total_bags": int(bags_df.height),
+        "n_same_precursor_deranged": n_matched_final,
+        "n_unmatched_fallback": int(bags_df.height - n_matched_final),
+        "n_fixed_points": int(sum(1 for k, v in shift_map.items() if k == v)),
+    }

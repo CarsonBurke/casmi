@@ -1284,3 +1284,414 @@ def test_v5_pinned_64char_h2_embargo_digests() -> None:
         digests[rel] = vals
     assert digests["scripts/c1_matcher/score_v5_slates.py"] == digests["scripts/c1_matcher/train_eval_bag_graph.py"]
 
+
+def test_v6_similarity_guided_scan_selection_and_invariance() -> None:
+    """v6 similarity-guided stratified selection locks in top-k_best scans and is strictly permutation-invariant."""
+    from casmi.isoformer.c1_bag_graph import select_matched_stratified_scans
+
+    n = 30
+    sids = np.arange(100, 100 + n, dtype=np.int64)
+    pols = np.ones(n, dtype=np.int8)
+    aks = np.zeros(n, dtype=np.int8)
+    ces = np.linspace(10.0, 80.0, n, dtype=np.float32)
+    scores = np.full(n, 0.25, dtype=np.float64)
+    counts = np.full(n, 5, dtype=np.int64)
+    # Plant 4 high-similarity scans at arbitrary positions
+    best_idx = [3, 11, 19, 27]
+    for k, idx in enumerate(best_idx):
+        scores[idx] = 0.90 + 0.02 * k
+        counts[idx] = 25 + k
+
+    sel1 = select_matched_stratified_scans(sids, pols, aks, ces, scores, counts, max_scans=12, k_best=6)
+    assert len(sel1) == 12
+    for idx in best_idx:
+        assert int(sids[idx]) in set(sel1.tolist()), "Top-scoring ref scan must NEVER be dropped!"
+
+    # Strictly permutation-invariant w.r.t. input order
+    rng = np.random.default_rng(42)
+    perm = rng.permutation(n)
+    sel2 = select_matched_stratified_scans(
+        sids[perm], pols[perm], aks[perm], ces[perm], scores[perm], counts[perm], max_scans=12, k_best=6
+    )
+    assert np.array_equal(sel1, sel2)
+
+
+def test_v6_sub_ppm_coherence_under_systematic_drift(tmp_path: Path) -> None:
+    """v6 _compute_pair_v6_extra_kernel detects tight sub-ppm coherence even under +10 ppm systematic drift."""
+    from casmi.isoformer.c1_bag_graph import (
+        SCAN_PEAK_DIM_V6,
+        _compute_pair_v6_extra_kernel,
+    )
+
+    pmz = 400.2000 + PROTON
+    base_mzs = np.array([120.0450, 165.0700, 210.0950, 255.1200, 310.1450], dtype=np.float64)
+    intens = np.array([1.0, 0.8, 0.6, 0.4, 0.2], dtype=np.float32)
+    # Scan 0: reference; Scan 1: +10 ppm systematic offset; Scan 2: random +/- 12 ppm scatter
+    shifted_mzs = base_mzs * (1.0 + 10.0e-6)
+    noisy_mzs = base_mzs * (1.0 + np.array([-15e-6, -7e-6, 0.0, 8e-6, 16e-6]))
+
+    store = _make_store(
+        tmp_path,
+        "v6_ppm",
+        [
+            {"mol_id": 1, "pmz": pmz, "ce": 20.0, "mz": base_mzs.tolist(), "inten": intens.tolist()},
+            {"mol_id": 1, "pmz": pmz, "ce": 20.0, "mz": shifted_mzs.tolist(), "inten": intens.tolist()},
+            {"mol_id": 2, "pmz": pmz, "ce": 20.0, "mz": noisy_mzs.tolist(), "inten": intens.tolist()},
+        ],
+    )
+    mz_idf = np.full(40000, 0.8, dtype=np.float32)
+    nl_idf = np.full(40000, 0.8, dtype=np.float32)
+    s_feat, s_mz, s_nl, s_mask, s_ctx, _, _, _ = extract_scans_v4(
+        np.array([0, 1, 2], dtype=np.int64), store, mz_idf, nl_idf, p_max=16, scan_peak_dim=SCAN_PEAK_DIM_V6
+    )
+    assert s_feat.shape == (3, 16, SCAN_PEAK_DIM_V6)
+
+    ex = _compute_pair_v6_extra_kernel(
+        np.array([1, 2], dtype=np.int32),
+        np.array([0, 0], dtype=np.int32),
+        np.zeros(2, dtype=np.float32),
+        np.ones(2, dtype=np.bool_),
+        s_mz, s_nl, s_feat, s_mask, s_ctx,
+        s_mz, s_nl, s_feat, s_mask, s_ctx,
+    )
+    assert ex.shape == (2, 14)
+    # Pair 0 (+10 ppm systematic drift) has near-1.0 drift-corrected coherence; Pair 1 (random scatter) is low!
+    assert float(ex[0, 7]) > 0.90, f"Expected high sub-ppm coherence under systematic drift, got {ex[0, 7]}"
+    assert float(ex[1, 7]) < 0.25, f"Expected low sub-ppm coherence under random scatter, got {ex[1, 7]}"
+
+
+def test_v6_end_to_end_scoring_invariance_and_zero_floor(tmp_path: Path) -> None:
+    """C1 Matcher v6: finite outputs, M=1 comp==marg, ZERO_MATCH_FLOOR on 0-peak decoys, 0.0 ULP scan/peak invariance."""
+    pmz = 300.1000 + PROTON
+    q_mzs = [110.0500, 155.0750, 210.1000, 260.1250]
+    q_ins = [0.9, 1.0, 0.6, 0.4]
+    store = _make_store(
+        tmp_path,
+        "v6_e2e",
+        [
+            {"mol_id": 1, "pmz": pmz, "ce": 20.0, "mz": q_mzs, "inten": q_ins},
+            {"mol_id": 1, "pmz": pmz, "ce": 40.0, "mz": q_mzs[::-1], "inten": [0.5, 0.8, 1.0, 0.3]},
+            {"mol_id": 2, "pmz": pmz, "ce": 20.0, "mz": [110.0502, 155.0751, 210.1003, 260.1252], "inten": [0.8, 1.0, 0.5, 0.4]},
+            {"mol_id": 3, "pmz": pmz, "ce": 20.0, "mz": [95.0100, 141.0300, 189.0500], "inten": [1.0, 0.7, 0.5]},
+        ],
+    )
+    ref_structs = pl.DataFrame(
+        {
+            "mol_id": [2, 3],
+            "key": ["KEYMATCHAAAAAA", "KEYZEROBBBBBBB"],
+            "formula": ["C16H20N2O4", "C16H20N2O4"],
+            "mass": [300.1000, 300.1000],
+        }
+    )
+    pairs = pl.DataFrame(
+        {
+            "bag_id": [1, 1, 1, 1],
+            "row": [0, 0, 1, 1],
+            "key": ["KEYMATCHAAAAAA", "KEYMATCHAAAAAA", "KEYZEROBBBBBBB", "KEYZEROBBBBBBB"],
+            "query_row": [0, 1, 0, 1],
+            "lib_row": [2, 2, 3, 3],
+        }
+    )
+    cfg = C1BagGraphConfig.v6(d_model=64, n_heads=4, d_ff=128, p_max=16)
+    torch.manual_seed(7)
+    model = C1BagGraphMatcher(cfg).eval()
+    dev = torch.device("cpu")
+
+    out1 = score_candidate_pairs_bag_graph(pairs, store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
+    out2 = score_candidate_pairs_bag_graph(pairs.reverse(), store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
+
+    assert out1.height == 2
+    r_match = out1.filter(pl.col("key") == "KEYMATCHAAAAAA")
+    r_zero = out1.filter(pl.col("key") == "KEYZEROBBBBBBB")
+    # 0-matched-peak decoy strictly floored
+    assert float(r_zero["c1_prob"][0]) == 0.0
+    assert float(r_zero["c1_logit"][0]) == ZERO_MATCH_FLOOR
+    # Sole active candidate: comp_logit == marg_logit
+    assert abs(float(r_match["c1_logit"][0]) - float(r_match["c1_marg_logit"][0])) < 1e-5
+    # Exact 0.0 ULP invariance to pair row permutation
+    assert float(out1.filter(pl.col("key") == "KEYMATCHAAAAAA")["c1_logit"][0]) == float(
+        out2.filter(pl.col("key") == "KEYMATCHAAAAAA")["c1_logit"][0]
+    )
+
+    # Checkpoint round-trip via load_c1_matcher_checkpoint
+    ckpt_p = tmp_path / "v6_test.pt"
+    torch.save({"cfg": cfg.to_dict(), "state_dict": model.state_dict()}, ckpt_p)
+    loaded, meta = load_c1_matcher_checkpoint(ckpt_p, dev)
+    assert meta["arch_version"] == 6
+    out3 = score_candidate_pairs_bag_graph(pairs, store, store, loaded, dev, ref_structures=ref_structs, use_fp16=False)
+    assert float(out3.filter(pl.col("key") == "KEYMATCHAAAAAA")["c1_logit"][0]) == float(r_match["c1_logit"][0])
+
+
+def test_p1_h2_alias_closure_rejects_train_ik14s_and_canonical_smiles() -> None:
+    """P1 #1: fixed-point filter_h2_alias_closure rejects 3-owner chains (A -> B -> C) via metric_keys & train_ik14s."""
+    from casmi.v8_unify.serve_c1_matcher import filter_h2_alias_closure
+
+    # 3-owner chain:
+    # Row 0 (masked H2): tautomer A of 2-pyridone ("O=c1cccc[nH]1")
+    # Row 1 (unmasked!): tautomer B ("Oc1ccccn1", shares canonical metric_key with Row 0) + introduces alias "BRIDGEKEYYYYYY"
+    # Row 2 (unmasked!): different SMILES ("CCO"), NO direct hit to Row 0, but train_ik14s hits "BRIDGEKEYYYYYY" from Row 1!
+    # Row 3 (unmasked!): clean molecule ("c1ccccc1") -> MUST survive!
+    st = pl.DataFrame(
+        {
+            "mol_id": [0, 1, 2, 3],
+            "key": ["H2MASKEDKEYAAA", "FAKEALTKEYBBBB", "CHAIN3KEYCCCCC", "CLEANBENZENEDD"],
+            "smiles": ["O=c1cccc[nH]1", "Oc1ccccn1", "CCO", "c1ccccc1"],
+            "train_ik14s": [
+                ["H2MASKEDKEYAAA"],
+                ["FAKEALTKEYBBBB", "BRIDGEKEYYYYYY"],
+                ["BRIDGEKEYYYYYY"],
+                ["CLEANBENZENEDD"],
+            ],
+        }
+    )
+    h2_drop = np.array([True, False, False, False], dtype=np.bool_)
+    clean, h2_keys, h2_mids, stats = filter_h2_alias_closure(st, h2_drop, workers=1)
+    assert stats["h2_alias_closure_leak_check"] == 0
+    assert stats["n_alias_dropped_post_mask"] == 2
+    assert clean["mol_id"].to_list() == [3]
+    assert {0, 1, 2}.issubset(h2_mids)
+    assert "BRIDGEKEYYYYYY" in h2_keys
+
+
+def test_p1_same_precursor_derangement_swapguard(tmp_path: Path) -> None:
+    """P1 #2: derangement swaps within 0.05 Da, rejects overlapping scan sets ([0,1] vs [0,2]), and separates matched vs fallback."""
+    from casmi.v8_unify.serve_c1_matcher import build_same_precursor_derangement
+
+    store = _make_store(
+        tmp_path,
+        "sg_derange",
+        [
+            {"mol_id": 0, "pmz": 300.100 + PROTON, "mz": [100.0, 200.0], "inten": [1.0, 0.5]},
+            {"mol_id": 1, "pmz": 300.105 + PROTON, "mz": [105.0, 205.0], "inten": [1.0, 0.5]},
+            {"mol_id": 2, "pmz": 300.110 + PROTON, "mz": [110.0, 210.0], "inten": [1.0, 0.5]},
+            {"mol_id": 3, "pmz": 300.115 + PROTON, "mz": [115.0, 215.0], "inten": [1.0, 0.5]},
+            {"mol_id": 4, "pmz": 500.200 + PROTON, "mz": [150.0, 250.0], "inten": [1.0, 0.5]},
+            {"mol_id": 5, "pmz": 700.300 + PROTON, "mz": [160.0, 260.0], "inten": [1.0, 0.5]},
+        ],
+    )
+    # Bag 10 ([0, 1]) & Bag 11 ([0, 2]) OVERLAP on scan 0 -> MUST NOT be paired with each other!
+    # Bag 20 ([3]) is disjoint and within 0.05 Da -> pairs with Bag 10 (matched!);
+    # Bag 11 ([0, 2]) has no disjoint 0.05 Da partner left -> fallback alongside isolated 30 & 40!
+    bags = pl.DataFrame(
+        {"bag_id": [10, 11, 20, 30, 40], "spectra": [[0, 1], [0, 2], [3], [4], [5]]}
+    )
+    perm, stats = build_same_precursor_derangement(bags, store, id_col="bag_id", precursor_da=0.05)
+    assert stats["n_fixed_points"] == 0
+    assert stats["n_same_precursor_deranged"] == 2
+    assert stats["n_unmatched_fallback"] == 3
+    matched_df = perm.filter(pl.col("sg_matched_precursor"))
+    assert matched_df.height == 2
+    orig_map = {int(b): set(int(x) for x in s) for b, s in bags.iter_rows()}
+    for bid, new_sps in matched_df.select("bag_id", "spectra").iter_rows():
+        assert orig_map[int(bid)].isdisjoint(set(int(x) for x in new_sps)), (
+            "Matched derangement must have strictly disjoint scan sets!"
+        )
+        orig_r = min(orig_map[int(bid)])
+        assert abs(float(store.precursor_mz[orig_r]) - float(store.precursor_mz[new_sps[0]])) <= 0.05
+
+
+def test_p1_equal_intensity_peak_cap_zero_ulp_invariance(tmp_path: Path) -> None:
+    """P1 #4a: Equal-intensity peaks at the p_max cap are tie-broken deterministically by m/z (0.0 ULP invariant)."""
+    from casmi.isoformer.c1_bag_graph import SCAN_PEAK_DIM_V6
+
+    pmz = 400.200 + PROTON
+    # 5 fragment peaks, 3 tied at intensity 0.50, p_max=4 (so cap splits the 3-way tie!)
+    mzs_fwd = [110.0500, 150.0700, 200.0900, 250.1100, 300.1300]
+    ins_fwd = [1.00, 0.80, 0.50, 0.50, 0.50]
+    store = _make_store(
+        tmp_path,
+        "tie_cap",
+        [
+            {"mol_id": 1, "pmz": pmz, "ce": 20.0, "mz": mzs_fwd, "inten": ins_fwd},
+            {"mol_id": 1, "pmz": pmz, "ce": 20.0, "mz": mzs_fwd[::-1], "inten": ins_fwd[::-1]},
+        ],
+    )
+    mz_idf = np.full(40000, 0.8, dtype=np.float32)
+    nl_idf = np.full(40000, 0.8, dtype=np.float32)
+    feat, mz, nl, mask, ctx, _, _, _ = extract_scans_v4(
+        np.array([0, 1], dtype=np.int64), store, mz_idf, nl_idf, p_max=4, scan_peak_dim=SCAN_PEAK_DIM_V6
+    )
+    assert np.array_equal(mz[0], mz[1]), f"Peak m/z differed under reversal: {mz[0]} vs {mz[1]}"
+    assert np.array_equal(feat[0], feat[1]), "Peak features differed under equal-intensity reversal!"
+    assert np.array_equal(mask[0], mask[1])
+    assert np.array_equal(ctx[0], ctx[1])
+
+
+def test_p1_v6_pure_stratified_parity_no_match_cherrypicking(tmp_path: Path) -> None:
+    """P1 #3: v6 serving & uncapped multi-scan calibration (10 q-scans > s_q_max=8, 14 r-scans > s_r_max=12) match 0.0 ULP."""
+    pmz = 350.150 + PROTON
+    # 10 query scans (> s_q_max=8) + 14 ref scans (> s_r_max=12)
+    scans = []
+    for qi in range(10):
+        scans.append({"mol_id": 0, "pmz": pmz, "ce": 12.0 + 6.0 * qi, "mz": [120.05, 180.08, 240.11], "inten": [1.0, 0.8, 0.6]})
+    for ri in range(14):
+        mzs = [120.05, 180.08, 240.11] if ri == 13 else [120.05, 130.0 + ri, 210.0 + ri]
+        scans.append({"mol_id": 1, "pmz": pmz, "ce": 10.0 + 5.0 * ri, "mz": mzs, "inten": [1.0, 0.7, 0.5]})
+    store = _make_store(tmp_path, "v6_parity", scans)
+    ref_structs = pl.DataFrame({"mol_id": [1], "key": ["PARITYKEYAAAAA"], "formula": ["C20H22N2O4"], "mass": [350.15]})
+    q_all = list(range(10))
+    r_all = list(range(10, 24))
+    pairs = pl.DataFrame(
+        {
+            "bag_id": [1] * (len(q_all) * len(r_all)),
+            "row": [0] * (len(q_all) * len(r_all)),
+            "key": ["PARITYKEYAAAAA"] * (len(q_all) * len(r_all)),
+            "query_row": [q for q in q_all for _ in r_all],
+            "lib_row": [r for _ in q_all for r in r_all],
+        }
+    )
+    # Pre-stratify BOTH query (8) & ref (12) using select_stratified_scans
+    sel_q8 = select_stratified_scans(
+        np.asarray(q_all, dtype=np.int64), np.ones(10, dtype=np.int8), np.zeros(10, dtype=np.int8),
+        np.array([12.0 + 6.0 * qi for qi in range(10)], dtype=np.float32), 8
+    )
+    sel_r12 = select_stratified_scans(
+        np.asarray(r_all, dtype=np.int64), np.ones(14, dtype=np.int8), np.zeros(14, dtype=np.int8),
+        np.array([10.0 + 5.0 * ri for ri in range(14)], dtype=np.float32), 12
+    )
+    pairs_pre = pairs.filter(pl.col("query_row").is_in(sel_q8.tolist()) & pl.col("lib_row").is_in(sel_r12.tolist()))
+
+    cfg = C1BagGraphConfig.v6(d_model=64, n_heads=4, d_ff=128, p_max=16)
+    torch.manual_seed(11)
+    model = C1BagGraphMatcher(cfg).eval()
+    dev = torch.device("cpu")
+    out_full = score_candidate_pairs_bag_graph(pairs, store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
+    out_pre = score_candidate_pairs_bag_graph(pairs_pre, store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
+    # Exact 0.0 ULP equality on uncapped multi-scan query (10->8) x ref (14->12) bag!
+    assert float(out_full["c1_logit"][0]) == float(out_pre["c1_logit"][0])
+
+
+def test_p1_quarantine_active_only_uses_full_queries_df(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1 #4b: quarantine_active_only=True quarantines against ALL scans in queries_df, not just candidate-filtered rows."""
+    import casmi.v8_unify.serve_c1_matcher as scm
+
+    qstore = _make_store(
+        tmp_path,
+        "q_full_df",
+        [
+            {"mol_id": 0, "lib": "qlib", "pmz": 300.100 + PROTON, "ce": 20.0, "mz": [138.0472, 177.0615], "inten": [1.0, 0.7]},
+            {"mol_id": 1, "lib": "qlib", "pmz": 450.200 + PROTON, "ce": 20.0, "mz": [199.0512, 240.0815], "inten": [1.0, 0.7]},
+        ],
+    )
+    rstore = _make_store(
+        tmp_path,
+        "r_full_df",
+        [{"mol_id": 10, "lib": "rlib", "pmz": 300.100 + PROTON, "ce": 20.0, "mz": [138.0472, 177.0615], "inten": [1.0, 0.7]}],
+    )
+    ref_structs = pl.DataFrame({"mol_id": [10], "key": ["CANONKEYAAAAAA"]})
+    # Only qid=1 has a candidate, while qid=2 is also in queries_df (scan row 1)
+    cands = pl.DataFrame({"qid": [1], "metric_key": ["CANONKEYAAAAAA"]})
+    queries_df = pl.DataFrame({"qid": [1, 2], "spectra": [[0], [1]]})
+
+    seen_q: list[list[int]] = []
+
+    def _fake_q(_qs, _rs, all_q, used_r):
+        seen_q.append(sorted(int(x) for x in all_q.tolist()))
+        return np.zeros(0, dtype=np.int64)
+
+    monkeypatch.setattr(scm, "quarantine_donors", _fake_q)
+    scm.build_live_c1_pairs(
+        cands, queries_df, qstore, rstore, ref_structs, quarantine=True, quarantine_active_only=True
+    )
+    assert seen_q[-1] == [0, 1], f"Expected full queries_df scan rows [0, 1], got {seen_q[-1]}"
+
+
+def test_p1_same_adduct_dimer_pair_parity_serving_and_calibration(tmp_path: Path) -> None:
+    """P1 #3b: Same-adduct dimer ([2M+H]+, neutral_mass=NaN, |pmz_q - pmz_r| <= 0.05) matches identically in serving & calib."""
+    import sys
+
+    from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs
+
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from scripts.c1_matcher.train_eval_bag_graph import _build_calib_compatible_pairs
+
+    # [2M+H]+ dimer has n_mol=2 -> monomer neutral_mass is NaN/None; same-adduct |pmz_q - pmz_r| = 0.02 <= 0.05
+    store = _make_store(
+        tmp_path,
+        "dimer_parity",
+        [
+            {"mol_id": 10, "lib": "qlib", "adduct": "[2M+H]+", "pmz": 601.200, "mz": [150.05, 301.10], "inten": [1.0, 0.8]},
+            {"mol_id": 10, "lib": "rlib", "adduct": "[2M+H]+", "pmz": 601.220, "mz": [150.05, 301.10], "inten": [0.9, 1.0]},
+            {"mol_id": 10, "lib": "rlib", "adduct": "[2M+H]+", "pmz": 601.500, "mz": [150.05, 301.10], "inten": [0.9, 1.0]},
+        ],
+    )
+    ref_structs = pl.DataFrame({"mol_id": [10], "key": ["DIMERKEYAAAAAA"]})
+    cands = pl.DataFrame({"qid": [1], "metric_key": ["DIMERKEYAAAAAA"]})
+    queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+
+    serve_pairs, _ = build_live_c1_pairs(
+        cands, queries_df, store, store, ref_structs, precursor_da=0.05, quarantine=False, exclude_same_lib=True
+    )
+    assert serve_pairs.height == 1
+    assert serve_pairs.select("query_row", "lib_row").to_dicts() == [{"query_row": 0, "lib_row": 1}]
+
+    val_groups = pl.DataFrame({"key": ["DIMERKEYAAAAAA"], "lib_canon": ["qlib"], "spectra": [[0]]})
+    clean_ref = pl.DataFrame({"spec_row": [0, 1, 2], "key": ["DIMERKEYAAAAAA"] * 3, "lib_canon": ["qlib", "rlib", "rlib"]})
+    cal_pairs, _ = _build_calib_compatible_pairs(
+        val_groups,
+        clean_ref,
+        store,
+        np.array([0, 1, 2], dtype=np.int64),
+        absent_keys=set(),
+        precursor_da=0.05,
+        rng=np.random.default_rng(0),
+    )
+    assert cal_pairs.height == 1
+    assert cal_pairs.select("query_row", "lib_row").to_dicts() == [{"query_row": 0, "lib_row": 1}]
+
+
+def test_p1_calib_filter_before_35_key_cap_no_eviction_by_incompatible_rivals(tmp_path: Path) -> None:
+    """P1: Filtering runs BEFORE the 35-key cap so 100 incompatible 300 Da rivals in a [200, 400] Da span never evict 200/400 Da keys."""
+    import sys
+
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from scripts.c1_matcher.train_eval_bag_graph import _build_calib_compatible_pairs
+
+    # Query bag spans neutral masses 200 Da and 400 Da; 100 incompatible rivals sit at 300 Da;
+    # two compatible non-truth candidates sit at 200 Da and 400 Da.
+    scans = [
+        {"mol_id": 0, "lib": "qlib", "adduct": "[M+H]+", "pmz": 200.100 + PROTON, "mz": [100.05, 150.08], "inten": [1.0, 0.7]},
+        {"mol_id": 0, "lib": "qlib", "adduct": "[M+H]+", "pmz": 400.200 + PROTON, "mz": [120.05, 250.10], "inten": [1.0, 0.7]},
+        {"mol_id": 1, "lib": "rlib", "adduct": "[M+H]+", "pmz": 200.100 + PROTON, "mz": [100.05, 150.08], "inten": [1.0, 0.7]},
+        {"mol_id": 2, "lib": "rlib", "adduct": "[M+H]+", "pmz": 400.200 + PROTON, "mz": [120.05, 250.10], "inten": [1.0, 0.7]},
+    ]
+    ref_rows = [2, 3]
+    ref_keys = ["COMPAT200AAAAA", "COMPAT400AAAAA"]
+    ref_libs = ["rlib", "rlib"]
+    for i in range(100):
+        scans.append(
+            {
+                "mol_id": 100 + i,
+                "lib": "rlib",
+                "adduct": "[M+H]+",
+                "pmz": 300.150 + PROTON,
+                "mz": [110.05, 210.09],
+                "inten": [1.0, 0.6],
+            }
+        )
+        ref_rows.append(4 + i)
+        ref_keys.append(f"RIVAL{i:09d}")
+        ref_libs.append("rlib")
+
+    store = _make_store(tmp_path, "calib_35cap_span", scans)
+    val_groups = pl.DataFrame({"key": ["QUERYBAGAAAAAA"], "lib_canon": ["qlib"], "spectra": [[0, 1]]})
+    clean_ref = pl.DataFrame({"spec_row": ref_rows, "key": ref_keys, "lib_canon": ref_libs})
+    cal_pairs, _ = _build_calib_compatible_pairs(
+        val_groups,
+        clean_ref,
+        store,
+        np.arange(len(scans), dtype=np.int64),
+        absent_keys={"QUERYBAGAAAAAA"},
+        precursor_da=0.05,
+        rng=np.random.default_rng(42),
+    )
+    assert set(cal_pairs["key"].to_list()) == {"COMPAT200AAAAA", "COMPAT400AAAAA"}
+    assert cal_pairs.select("query_row", "lib_row").sort(["query_row", "lib_row"]).to_dicts() == [
+        {"query_row": 0, "lib_row": 2},
+        {"query_row": 1, "lib_row": 3},
+    ]
+

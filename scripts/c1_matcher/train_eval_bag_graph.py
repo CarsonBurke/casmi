@@ -48,10 +48,12 @@ from casmi.isoformer.c1_bag_graph import (
     DEFAULT_P_MAX_V4,
     DEFAULT_S_Q_MAX,
     DEFAULT_S_R_MAX,
+    SCAN_PEAK_DIM,
     C1BagGraphConfig,
     C1BagGraphMatcher,
     MolGraphFragTable,
     _compute_pair_idf_and_prec_extra_kernel,
+    _compute_pair_v6_extra_kernel,
     build_adduct_kind_table,
     build_cand_bag_composites_and_verif_kernel,
     build_mol_graph_frag_table,
@@ -81,6 +83,9 @@ from casmi.v8_unify.replay import load_h1_panel, load_np500_panel, load_w1_held_
 from casmi.v8_unify.serve_c1_matcher import (
     _infer_physical_high_res_kernel,
     build_live_c1_pairs,
+    build_same_precursor_derangement,
+    filter_compatible_precursor_pairs,
+    filter_h2_alias_closure,
     load_c1_matcher_checkpoint,
     score_live_c1_pairs,
 )
@@ -181,17 +186,9 @@ def _load_v4_h2_clean_library_open_v2(
     if "train_ik14s" in st_schema_cols:
         read_cols.append("train_ik14s")
     open_structs = pl.read_parquet(st_path, columns=read_cols)
-    if open_structs.height != len(h2_drop):
-        raise RuntimeError(f"structures.parquet height {open_structs.height} != mask len {len(h2_drop)}")
-    dropped_structs = open_structs.filter(pl.Series(h2_drop))
-    h2_blocked_keys = {str(k)[:14] for k in dropped_structs["key"].drop_nulls().to_list() if k}
-    if "train_ik14s" in dropped_structs.columns:
-        for tiks in dropped_structs["train_ik14s"].drop_nulls().to_list():
-            for t in tiks:
-                ts = str(t).strip()[:14]
-                if ts:
-                    h2_blocked_keys.add(ts)
-    h2_blocked_mol_ids = set(dropped_structs["mol_id"].to_list())
+    clean_open_structs, h2_blocked_keys, h2_blocked_mol_ids, h2_closure_stats = filter_h2_alias_closure(
+        open_structs, h2_drop, workers=max(1, grant())
+    )
 
     # Base V4 guard + comprehensive unsealed eval blocked key union
     lib_store = SpectrumStore(check_unsealed(DATA / census.LIBRARY))
@@ -233,10 +230,10 @@ def _load_v4_h2_clean_library_open_v2(
         "library_open_v2 prefix mismatch against data/library!"
     )
 
-    # Key -> smiles / formula / mass maps across all library_open_v2
+    # Key -> smiles / formula / mass maps strictly across H2-alias-closure-clean structures
     key_to_formula: dict[str, str] = {}
     key_to_mass: dict[str, float] = {}
-    uniq_st = open_structs.drop_nulls(subset=["key"]).unique(subset=["key"], keep="first")
+    uniq_st = clean_open_structs.drop_nulls(subset=["key"]).unique(subset=["key"], keep="first")
     for k_s, sm_s, fm_s, ms_v in zip(
         uniq_st["key"].to_list(),
         uniq_st["smiles"].to_list(),
@@ -289,7 +286,7 @@ def _load_v4_h2_clean_library_open_v2(
     tail_raw = (
         store.meta.with_row_index("spec_row")
         .slice(n_lib_base)
-        .join(open_structs.select("mol_id", "key"), on="mol_id", how="left")
+        .join(clean_open_structs.select("mol_id", "key"), on="mol_id", how="inner")
         .filter(
             (pl.col("key").str.len_bytes() == 14)
             & ~pl.col("key").is_in(tail_blk_s)
@@ -343,6 +340,7 @@ def _load_v4_h2_clean_library_open_v2(
         "h2_embargo_mask_sha256": mask_sha,
         "h2_embargo_n_drop": int(h2_drop.sum()),
         "h2_embargo_n_keep": int((~h2_drop).sum()),
+        **h2_closure_stats,
         "v4_leak_check": int(v4_leak_fit + v4_leak_val),
         "h2_mask_leak_check": int(h2_leak_fit + h2_leak_val),
         "fit_val_overlap": int(fit_val_overlap),
@@ -356,7 +354,7 @@ def _load_v4_h2_clean_library_open_v2(
     return (
         lib_store,
         store,
-        open_structs,
+        clean_open_structs,
         fit_df,
         val_df,
         base_components,
@@ -686,9 +684,14 @@ def _sample_query_bags_v4(
                 q_r, q_comps = _maybe_mix_opp_q(gi, _cap_scans(spec_rows[q_pick], s_q_max))
                 r_ok = [idx for idx in r_loc if int(comps[idx]) not in q_comps]
                 if r_ok:
-                    sr = int(rng.integers(1, min(s_r_max, len(r_ok)) + 1))
-                    r_pick = rng.choice(np.asarray(r_ok, dtype=np.int64), size=sr, replace=False)
-                    return q_r, _maybe_mix_opp_pos(gi, q_comps, _cap_scans(spec_rows[r_pick], s_r_max)), 1
+                    if s_r_max >= 12:
+                        # Exact train/calib/serve parity: deterministic stratified selection over all r_ok scans
+                        r_sel = _cap_scans(spec_rows[np.asarray(r_ok, dtype=np.int64)], s_r_max)
+                    else:
+                        sr = int(rng.integers(1, min(s_r_max, len(r_ok)) + 1))
+                        r_pick = rng.choice(np.asarray(r_ok, dtype=np.int64), size=sr, replace=False)
+                        r_sel = _cap_scans(spec_rows[r_pick], s_r_max)
+                    return q_r, _maybe_mix_opp_pos(gi, q_comps, r_sel), 1
 
         idxs = np.arange(s, e)
         sq = int(rng.integers(1, min(5, len(idxs)) + 1))
@@ -1166,6 +1169,9 @@ class _GPUBagGraphDataset:
         s_r_max: int = DEFAULT_S_R_MAX,
         c_max: int = 8,
         min_rel: float = 0.001,
+        arch_version: int = 4,
+        scan_peak_dim: int = SCAN_PEAK_DIM,
+        gpu_resident_comp: bool = False,
     ) -> None:
         self.n_q = len(query_bags)
         self.c_max = c_max
@@ -1173,6 +1179,8 @@ class _GPUBagGraphDataset:
         self.s_r_max = s_r_max
         self.p_max = p_max
         self.device = device
+        self.arch_version = int(arch_version)
+        self.gpu_resident_comp = bool(gpu_resident_comp and device.type == "cuda")
 
         flat_q_scans: list[np.ndarray] = []
         flat_r_scans: list[np.ndarray] = []
@@ -1223,22 +1231,27 @@ class _GPUBagGraphDataset:
         u_rb = uniq["r"].to_numpy().astype(np.int64)
         self.n_uniq_pairs = len(u_qa)
 
-        # Deduplicate unique scans & extract v4 features + scan_ctx
+        # Deduplicate unique scans & extract v4/v6 features + scan_ctx
         u_scans = np.unique(np.concatenate([*flat_q_scans, *flat_r_scans]))
         self.n_uniq_scans = len(u_scans)
         s_feat, s_mz, s_nl, s_mask, s_ctx, s_pol, s_car, s_eff = extract_scans_v4(
-            u_scans, store, mz_idf, nl_idf, p_max=p_max, min_rel=min_rel
+            u_scans, store, mz_idf, nl_idf, p_max=p_max, min_rel=min_rel, scan_peak_dim=scan_peak_dim
         )
         qa_loc = np.searchsorted(u_scans, u_qa).astype(np.int32)
         rb_loc = np.searchsorted(u_scans, u_rb).astype(np.int32)
 
-        # Extract 28 base pair_ctx + 6 extra IDF/prec_surv features -> 34 dims
+        # Extract 28 base pair_ctx + 6 (v4/v5) or 14 (v6) extra features
         _, _, pc28, nm = extract_scan_pair_features(u_qa, u_rb, store, store, t_max=1)
         dcar, hcar = compute_pair_carrier_deltas(u_qa, u_rb, store, store)
-        extra6 = _compute_pair_idf_and_prec_extra_kernel(
-            qa_loc, rb_loc, dcar, hcar, s_mz, s_nl, s_feat, s_mask, s_ctx, s_mz, s_nl, s_feat, s_mask, s_ctx
-        )
-        pc34 = np.concatenate([pc28, extra6], axis=1)
+        if self.arch_version >= 6:
+            extra_p = _compute_pair_v6_extra_kernel(
+                qa_loc, rb_loc, dcar, hcar, s_mz, s_nl, s_feat, s_mask, s_ctx, s_mz, s_nl, s_feat, s_mask, s_ctx
+            )
+        else:
+            extra_p = _compute_pair_idf_and_prec_extra_kernel(
+                qa_loc, rb_loc, dcar, hcar, s_mz, s_nl, s_feat, s_mask, s_ctx, s_mz, s_nl, s_feat, s_mask, s_ctx
+            )
+        pc_full = np.concatenate([pc28, extra_p], axis=1)
 
         # Build zero-RDKit candidate MolGraphFragTable
         uniq_keys = list(dict.fromkeys(flat_keys))
@@ -1271,6 +1284,8 @@ class _GPUBagGraphDataset:
         cand_pol_mf = np.zeros(self.n_cands, dtype=np.float32)
         cand_add_mf = np.zeros(self.n_cands, dtype=np.float32)
         cand_ce_mf = np.zeros(self.n_cands, dtype=np.float32)
+        cand_ex_gstat = np.zeros((self.n_cands, 6), dtype=np.float32) if self.arch_version >= 6 else None
+        cand_ex_comp = np.zeros((self.n_cands, 3), dtype=np.float32) if self.arch_version >= 6 else None
 
         same_add_all = pc28[:, 21]
         same_pol_all = pc28[:, 22]
@@ -1295,6 +1310,17 @@ class _GPUBagGraphDataset:
             cand_pol_mf[i] = pmf
             cand_add_mf[i] = amf
             cand_ce_mf[i] = cmf
+            if cand_ex_gstat is not None and cand_ex_comp is not None and len(pids) > 0:
+                ep_s = extra_p[pids]
+                cand_ex_gstat[i, 0] = float(ep_s[:, 13].max())
+                cand_ex_gstat[i, 1] = float(ep_s[:, 2].max())
+                cand_ex_gstat[i, 2] = float(ep_s[:, 7].max())
+                cand_ex_gstat[i, 3] = float(ep_s[:, 8].max())
+                cand_ex_gstat[i, 4] = float(ep_s[:, 10].min())
+                cand_ex_gstat[i, 5] = float(ep_s[:, 11].min())
+                cand_ex_comp[i, 0] = cand_ex_gstat[i, 1]
+                cand_ex_comp[i, 1] = cand_ex_gstat[i, 4]
+                cand_ex_comp[i, 2] = cand_ex_gstat[i, 0]
 
         # Build bag-composite peaks + graph verification summary via Numba parallel kernel
         (
@@ -1319,7 +1345,7 @@ class _GPUBagGraphDataset:
 
         self.pair_qloc = torch.from_numpy(qa_loc).to(device)
         self.pair_rloc = torch.from_numpy(rb_loc).to(device)
-        self.pair_ctx = torch.from_numpy(pc34.astype(np.float16)).to(device)
+        self.pair_ctx = torch.from_numpy(pc_full.astype(np.float16)).to(device)
         self.pair_dcar = torch.from_numpy(dcar).to(device)
         self.pair_hcar = torch.from_numpy(hcar).to(device)
         self.pair_same_pol = torch.from_numpy((same_pol_all > 0.5).astype(np.bool_)).to(device)
@@ -1336,18 +1362,25 @@ class _GPUBagGraphDataset:
         self.cand_add_mf = torch.from_numpy(cand_add_mf).to(device)
         self.cand_ce_mf = torch.from_numpy(cand_ce_mf).to(device)
         self.cand_verif = torch.from_numpy(verif_all.astype(np.float16)).to(device)
+        self.cand_ex_gstat = (
+            torch.from_numpy(cand_ex_gstat).to(device) if cand_ex_gstat is not None else None
+        )
+        self.cand_ex_comp = (
+            torch.from_numpy(cand_ex_comp).to(device) if cand_ex_comp is not None else None
+        )
 
-        # Bag-composite peaks on CPU (compact fp16 + fp32 masses; indexed per batch & transferred non_blocking)
-        self.qc_f = torch.from_numpy(qc_f.astype(np.float16))
-        self.qc_mz = torch.from_numpy(qc_mz)
-        self.qc_me = torch.from_numpy(qc_me)
-        self.qc_nl = torch.from_numpy(qc_nl)
-        self.qc_m = torch.from_numpy(qc_m)
-        self.rc_f = torch.from_numpy(rc_f.astype(np.float16))
-        self.rc_mz = torch.from_numpy(rc_mz)
-        self.rc_me = torch.from_numpy(rc_me)
-        self.rc_nl = torch.from_numpy(rc_nl)
-        self.rc_m = torch.from_numpy(rc_m)
+        # Bag-composite peaks: GPU-resident in v6 (eliminates ALL CPU-GPU syncs & PCIe stalls!) or CPU in v4/v5
+        comp_dev = device if self.gpu_resident_comp else torch.device("cpu")
+        self.qc_f = torch.from_numpy(qc_f.astype(np.float16)).to(comp_dev)
+        self.qc_mz = torch.from_numpy(qc_mz).to(comp_dev)
+        self.qc_me = torch.from_numpy(qc_me).to(comp_dev)
+        self.qc_nl = torch.from_numpy(qc_nl).to(comp_dev)
+        self.qc_m = torch.from_numpy(qc_m).to(comp_dev)
+        self.rc_f = torch.from_numpy(rc_f.astype(np.float16)).to(comp_dev)
+        self.rc_mz = torch.from_numpy(rc_mz).to(comp_dev)
+        self.rc_me = torch.from_numpy(rc_me).to(comp_dev)
+        self.rc_nl = torch.from_numpy(rc_nl).to(comp_dev)
+        self.rc_m = torch.from_numpy(rc_m).to(comp_dev)
 
         self.q_cand_idx = torch.from_numpy(q_cand_idx).to(device)
         self.q_cand_mask = torch.from_numpy(q_cand_mask).to(device)
@@ -1369,18 +1402,21 @@ def _forward_query_batch_v4(
     ds: _GPUBagGraphDataset,
     q_idx: torch.Tensor,
     *,
+    pool_grid_fn=None,
     ce_dropout_p: float = 0.0,
     graph_dropout_p: float = 0.0,
     int_jitter: float = 0.0,
+    int_warp_p: float = 0.0,
     peak_dropout_p: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Batched forward over `B_q` query-bags with optional 50% CE-dropout, 15% graph-dropout & intensity jitter."""
+    """Batched zero-sync forward over `B_q` query-bags with CE-dropout, graph-dropout, intensity warp & peak dropout."""
     bq = q_idx.shape[0]
     c_max = ds.c_max
     sq = ds.s_q_max
     sr = ds.s_r_max
     d = model.cfg.d_model
     dev = q_idx.device
+    is_v6 = ds.arch_version >= 6
 
     c_idx = ds.q_cand_idx[q_idx]
     c_mask = ds.q_cand_mask[q_idx]
@@ -1399,24 +1435,26 @@ def _forward_query_batch_v4(
     ql = ds.pair_qloc[flat_p].long()
     rl = ds.pair_rloc[flat_p].long()
 
-    # Deduplicate unique scans within this batch
+    # Deduplicate unique scans within this batch with ZERO `.item()` host syncs!
     q_active_s = g_mask.any(dim=-1)
     r_active_s = g_mask.any(dim=-2)
-    all_s = torch.cat([ql, rl, q_locs_c[q_active_s].long(), r_locs_c[r_active_s].long()], dim=0)
+    q_locs_flat = q_locs_c.reshape(-1).long()
+    r_locs_flat = r_locs_c.reshape(-1).long()
+    all_s = torch.cat([ql, rl, q_locs_flat, r_locs_flat], dim=0)
     u_scans, inv = torch.unique(all_s, return_inverse=True)
     n_vp = flat_p.shape[0]
-    n_qs = int(q_active_s.sum().item())
+    n_qf = n_vc * sq
     q_inv = inv[:n_vp]
     r_inv = inv[n_vp : 2 * n_vp]
-    q_s_inv = inv[2 * n_vp : 2 * n_vp + n_qs]
-    r_s_inv = inv[2 * n_vp + n_qs :]
+    q_s_inv = inv[2 * n_vp : 2 * n_vp + n_qf].view(n_vc, sq)
+    r_s_inv = inv[2 * n_vp + n_qf :].view(n_vc, sr)
 
     s_feat_b = ds.scan_feat[u_scans].float()
     s_mask_b = ds.scan_mask[u_scans]
     s_ctx_b = ds.scan_ctx[u_scans].float()
     p_ctx_b = ds.pair_ctx[flat_p].float()
 
-    # Online training augmentations: 50% CE-dropout + mild peak intensity jitter
+    # Online training augmentations: 50% CE-dropout + realistic cross-instrument intensity warp + peak dropout
     if ce_dropout_p > 0.0:
         drop_s = (torch.rand(u_scans.shape[0], device=dev) < ce_dropout_p).unsqueeze(-1)
         s_ctx_b = s_ctx_b.clone()
@@ -1424,13 +1462,33 @@ def _forward_query_batch_v4(
         drop_p = (torch.rand(n_vp, device=dev) < ce_dropout_p).unsqueeze(-1)
         p_ctx_b = p_ctx_b.clone()
         p_ctx_b[:, 19:21] = torch.where(drop_p, torch.zeros_like(p_ctx_b[:, 19:21]), p_ctx_b[:, 19:21])
-    if int_jitter > 0.0:
+    if int_warp_p > 0.0:
+        # Cross-instrument / cross-CE power-law intensity warp (v -> v^gamma, gamma in [0.55, 1.75]) + log-normal noise
+        do_w = (torch.rand(s_feat_b.shape[0], 1, device=dev) < int_warp_p)
+        gamma = 0.55 + 1.20 * torch.rand(s_feat_b.shape[0], 1, device=dev)
+        noise = torch.exp(0.35 * torch.randn(s_feat_b.shape[0], s_feat_b.shape[1], device=dev)).clamp(0.35, 2.8)
+        raw_rel = s_feat_b[:, :, 4].clamp_min(1e-5)
+        warped = (raw_rel.pow(gamma) * noise) * s_mask_b.float()
+        w_max = warped.max(dim=-1, keepdim=True).values.clamp_min(1e-5)
+        warped_rel = (warped / w_max).clamp(0.0, 2.0)
+        new_rel = torch.where(do_w, warped_rel, s_feat_b[:, :, 4])
+        new_log = torch.log1p(100.0 * new_rel) / 4.61512051684126
+        s_feat_b = s_feat_b.clone()
+        s_feat_b[:, :, 3] = torch.where(do_w, new_log, s_feat_b[:, :, 3])
+        s_feat_b[:, :, 4] = new_rel
+        if s_feat_b.shape[-1] >= 14:
+            is_frag = s_mask_b & (s_feat_b[:, :, 5] < 0.5)
+            w_frag = new_rel * is_frag.float()
+            l2_den = w_frag.sum(dim=-1, keepdim=True).clamp_min(1e-6).sqrt()
+            s_feat_b[:, :, 10] = torch.where(
+                do_w & is_frag, w_frag.clamp_min(0.0).sqrt() / l2_den, s_feat_b[:, :, 10]
+            )
+    elif int_jitter > 0.0:
         jit = (1.0 + int_jitter * torch.randn(s_feat_b.shape[0], s_feat_b.shape[1], 1, device=dev)).clamp(0.6, 1.4)
         s_feat_b = s_feat_b.clone()
         s_feat_b[:, :, 3:5] = (s_feat_b[:, :, 3:5] * jit).clamp(0.0, 2.0)
     if peak_dropout_p > 0.0:
-        # Cross-instrument / sparse-peak augmentation: on `peak_dropout_p` of scans, randomly mask 30-70% of
-        # non-top-3 peaks (preserving slots 0..3 so precursor + top-3 intense fragments remain valid).
+        # Cross-instrument / sparse-peak augmentation: mask 30-70% of non-top-3 peaks in BOTH encode_scans & encode_scan_pairs!
         n_us, p_len = s_mask_b.shape
         if p_len > 4:
             do_drop = torch.rand(n_us, 1, device=dev) < peak_dropout_p
@@ -1445,17 +1503,17 @@ def _forward_query_batch_v4(
         u_emb[q_inv],
         ds.scan_mz[ql],
         ds.scan_nl[ql],
-        ds.scan_mask[ql],
+        s_mask_b[q_inv],
         u_emb[r_inv],
         ds.scan_mz[rl],
         ds.scan_nl[rl],
-        ds.scan_mask[rl],
+        s_mask_b[r_inv],
         ds.pair_dcar[flat_p],
         ds.pair_hcar[flat_p],
         p_ctx_b,
     )
 
-    # Scatter pair & scan embeddings into (N_vc, Sq, Sr, d) grid
+    # Scatter pair & scan embeddings into (N_vc, Sq, Sr, d) grid (zero host syncs!)
     g_emb = torch.zeros((n_vc, sq, sr, d), dtype=pe_flat.dtype, device=dev)
     g_log = torch.full((n_vc, sq, sr), ZERO_MATCH_FLOOR, dtype=pl_flat.dtype, device=dev)
     g_sp = torch.zeros((n_vc, sq, sr), dtype=torch.bool, device=dev)
@@ -1465,49 +1523,62 @@ def _forward_query_batch_v4(
     g_sp[g_mask] = ds.pair_same_pol[flat_p]
     g_sa[g_mask] = ds.pair_same_add[flat_p]
 
-    qz_g = torch.zeros((n_vc, sq, d), dtype=u_z.dtype, device=dev)
-    rz_g = torch.zeros((n_vc, sr, d), dtype=u_z.dtype, device=dev)
-    qz_g[q_active_s] = u_z[q_s_inv]
-    rz_g[r_active_s] = u_z[r_s_inv]
+    qz_g = u_z[q_s_inv] * q_active_s.unsqueeze(-1).to(u_z.dtype)
+    rz_g = u_z[r_s_inv] * r_active_s.unsqueeze(-1).to(u_z.dtype)
 
-    # Bag-composite + graph verification branch (Stage 1B)
-    vc_cpu = valid_c.cpu()
-    qcf = ds.qc_f[vc_cpu].to(dev, non_blocking=True).float()
-    qcmz = ds.qc_mz[vc_cpu].to(dev, non_blocking=True)
-    qcme = ds.qc_me[vc_cpu].to(dev, non_blocking=True)
-    qcnl = ds.qc_nl[vc_cpu].to(dev, non_blocking=True)
-    qcm = ds.qc_m[vc_cpu].to(dev, non_blocking=True)
-    rcf = ds.rc_f[vc_cpu].to(dev, non_blocking=True).float()
-    rcmz = ds.rc_mz[vc_cpu].to(dev, non_blocking=True)
-    rcme = ds.rc_me[vc_cpu].to(dev, non_blocking=True)
-    rcnl = ds.rc_nl[vc_cpu].to(dev, non_blocking=True)
-    rcm = ds.rc_m[vc_cpu].to(dev, non_blocking=True)
+    # Bag-composite + graph verification branch (Stage 1B; GPU-resident in v6 -> zero PCIe/CPU sync!)
+    if ds.gpu_resident_comp:
+        qcf = ds.qc_f[valid_c].float()
+        qcmz = ds.qc_mz[valid_c]
+        qcme = ds.qc_me[valid_c]
+        qcnl = ds.qc_nl[valid_c]
+        qcm = ds.qc_m[valid_c]
+        rcf = ds.rc_f[valid_c].float()
+        rcmz = ds.rc_mz[valid_c]
+        rcme = ds.rc_me[valid_c]
+        rcnl = ds.rc_nl[valid_c]
+        rcm = ds.rc_m[valid_c]
+    else:
+        vc_cpu = valid_c.cpu()
+        qcf = ds.qc_f[vc_cpu].to(dev, non_blocking=True).float()
+        qcmz = ds.qc_mz[vc_cpu].to(dev, non_blocking=True)
+        qcme = ds.qc_me[vc_cpu].to(dev, non_blocking=True)
+        qcnl = ds.qc_nl[vc_cpu].to(dev, non_blocking=True)
+        qcm = ds.qc_m[vc_cpu].to(dev, non_blocking=True)
+        rcf = ds.rc_f[vc_cpu].to(dev, non_blocking=True).float()
+        rcmz = ds.rc_mz[vc_cpu].to(dev, non_blocking=True)
+        rcme = ds.rc_me[vc_cpu].to(dev, non_blocking=True)
+        rcnl = ds.rc_nl[vc_cpu].to(dev, non_blocking=True)
+        rcm = ds.rc_m[vc_cpu].to(dev, non_blocking=True)
     mol_f = ds.mol_feat[ds.cand_mol_idx[valid_c].long()].float()
     verif_f = ds.cand_verif[valid_c].float()
 
     if graph_dropout_p > 0.0:
         drop_g = torch.rand(n_vc, device=dev) < graph_dropout_p
-        if drop_g.any():
-            dg_1 = drop_g.unsqueeze(-1)
-            dg_2 = drop_g.view(n_vc, 1, 1)
-            qcf = qcf.clone()
-            rcf = rcf.clone()
-            mol_f = mol_f.clone()
-            verif_f = verif_f.clone()
-            qcf[:, :, 14:19] = torch.where(dg_2, torch.zeros_like(qcf[:, :, 14:19]), qcf[:, :, 14:19])
-            rcf[:, :, 14:19] = torch.where(dg_2, torch.zeros_like(rcf[:, :, 14:19]), rcf[:, :, 14:19])
-            mol_f[:, 17:24] = torch.where(dg_1, torch.zeros_like(mol_f[:, 17:24]), mol_f[:, 17:24])
-            verif_f[:, 0:10] = torch.where(dg_1, torch.zeros_like(verif_f[:, 0:10]), verif_f[:, 0:10])
-            verif_f[:, 13:14] = torch.where(dg_1, torch.zeros_like(verif_f[:, 13:14]), verif_f[:, 13:14])
+        dg_1 = drop_g.unsqueeze(-1)
+        dg_2 = drop_g.view(n_vc, 1, 1)
+        g_off = qcf.shape[-1] - 5
+        qcf = qcf.clone()
+        rcf = rcf.clone()
+        mol_f = mol_f.clone()
+        verif_f = verif_f.clone()
+        qcf[:, :, g_off:] = torch.where(dg_2, torch.zeros_like(qcf[:, :, g_off:]), qcf[:, :, g_off:])
+        rcf[:, :, g_off:] = torch.where(dg_2, torch.zeros_like(rcf[:, :, g_off:]), rcf[:, :, g_off:])
+        mol_f[:, 17:24] = torch.where(dg_1, torch.zeros_like(mol_f[:, 17:24]), mol_f[:, 17:24])
+        verif_f[:, 0:10] = torch.where(dg_1, torch.zeros_like(verif_f[:, 0:10]), verif_f[:, 0:10])
+        verif_f[:, 13:14] = torch.where(dg_1, torch.zeros_like(verif_f[:, 13:14]), verif_f[:, 13:14])
 
     cb_e, cb_l, gm_e = enc_comp_fn(qcf, qcmz, qcme, qcnl, qcm, rcf, rcmz, rcme, rcnl, rcm, mol_f, verif_f)
 
     # 2D Axial Scan-Grid Transformer + Bag-Composite Fusion (Stage 2)
-    ce_v, ml_v, mpl_v = model.pool_scan_grid(
+    ex_gs = ds.cand_ex_gstat[valid_c] if (is_v6 and ds.cand_ex_gstat is not None) else None
+    grid_fn = pool_grid_fn if pool_grid_fn is not None else model.pool_scan_grid
+    ce_v, ml_v, mpl_v = grid_fn(
         g_emb, g_log, g_mask, qz_g, rz_g, g_sp, g_sa,
         cb_e, cb_l, gm_e,
         ds.cand_pol_mf[valid_c], ds.cand_add_mf[valid_c], ds.cand_ce_mf[valid_c],
         ds.cand_has_pk[valid_c],
+        extra_grid_stats=ex_gs,
     )
 
     # Within-bag competitive set self-attention (Stage 3)
@@ -1524,7 +1595,14 @@ def _forward_query_batch_v4(
     g1_q[c_mask] = verif_f[:, 0]
     hpk_q[c_mask] = ds.cand_has_pk[valid_c]
 
-    comp_q = model.compete_query_bags(ce_q, ml_q, mpl_q, cbl_q, g1_q, c_mask, has_any_peak_match=hpk_q)
+    exc_q = None
+    if is_v6 and ds.cand_ex_comp is not None:
+        exc_q = torch.zeros((bq, c_max, 3), dtype=verif_f.dtype, device=dev)
+        exc_q[c_mask] = ds.cand_ex_comp[valid_c].to(verif_f.dtype)
+
+    comp_q = model.compete_query_bags(
+        ce_q, ml_q, mpl_q, cbl_q, g1_q, c_mask, has_any_peak_match=hpk_q, extra_comp_feats=exc_q
+    )
     return comp_q, ml_q, mpl_q, cbl_q, c_mask, y, kind, target
 
 
@@ -1599,6 +1677,191 @@ def _eval_val_v4(model: C1BagGraphMatcher, ds: _GPUBagGraphDataset, batch_size: 
     }
 
 
+def _build_calib_compatible_pairs(
+    val_groups: pl.DataFrame,
+    clean_ref_df: pl.DataFrame,
+    store: SpectrumStore,
+    components: np.ndarray,
+    absent_keys: set[str],
+    *,
+    precursor_da: float,
+    rng: np.random.Generator,
+) -> tuple[pl.DataFrame, dict[int, str]]:
+    """Build live-parity calibration pairs using the EXACT shared `filter_compatible_precursor_pairs` rule.
+
+    Preserves same-adduct dimers/multimers (where monomer neutral mass is NaN) identically to
+    `serve_c1_matcher.build_live_c1_pairs` by indexing BOTH neutral-mass AND per-adduct precursor m/z
+    and filtering candidate pairs through `filter_compatible_precursor_pairs`.
+    """
+    empty_schema = {
+        "bag_id": pl.Int64,
+        "row": pl.Int64,
+        "key": pl.String,
+        "query_row": pl.Int64,
+        "lib_row": pl.Int64,
+    }
+    ad_names = list(store.adducts.names)
+    car_tbl, _ = build_adduct_carrier_table(ad_names)
+    ad_all_st = np.asarray(store.adduct_id, dtype=np.int64)
+    pmz_all_st = np.asarray(store.precursor_mz, dtype=np.float64)
+
+    ref_rows_all = clean_ref_df["spec_row"].to_numpy().astype(np.int64)
+    ref_keys_all = clean_ref_df["key"].to_numpy()
+    ref_libs_all = clean_ref_df["lib_canon"].to_numpy()
+    ref_precs = pmz_all_st[ref_rows_all]
+    ref_ads = ad_all_st[ref_rows_all]
+    ref_valid = (ref_ads >= 0) & (ref_ads < len(ad_names)) & np.isfinite(ref_precs) & (ref_precs > 0.0)
+    ref_rows_all = ref_rows_all[ref_valid]
+    ref_keys_all = ref_keys_all[ref_valid]
+    ref_libs_all = ref_libs_all[ref_valid]
+    ref_precs = ref_precs[ref_valid]
+    ref_ads = ref_ads[ref_valid]
+    ref_comps = components[ref_rows_all]
+    ref_car = np.where(ref_ads < len(car_tbl), car_tbl[np.minimum(ref_ads, len(car_tbl) - 1)], np.nan)
+    ref_neu = ref_precs - ref_car
+
+    # Index 1: finite monomer neutral mass (for cross-adduct + same-adduct neutral matching)
+    neu_mask = np.isfinite(ref_neu)
+    neu_idx = np.flatnonzero(neu_mask)
+    neu_ord = neu_idx[np.argsort(ref_neu[neu_idx])]
+    ref_neu_sorted = ref_neu[neu_ord]
+
+    # Index 2: per-adduct precursor_mz (handles same-adduct dimers/multimers where neutral mass is NaN!)
+    by_ad_idx: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for ad_i in np.unique(ref_ads).tolist():
+        loc = np.flatnonzero(ref_ads == ad_i)
+        o_p = loc[np.argsort(ref_precs[loc])]
+        by_ad_idx[int(ad_i)] = (o_p, ref_precs[o_p])
+
+    raw_rows: list[tuple[int, str, int, int, str, str, float, float, float, float]] = []
+    truth_by_bag: dict[int, str] = {}
+    bag_id = 0
+    for q_key, q_lib, q_sps in val_groups.iter_rows():
+        q_sps_arr = np.unique(np.asarray(q_sps, dtype=np.int64))
+        q_ads = ad_all_st[q_sps_arr]
+        q_precs = pmz_all_st[q_sps_arr]
+        q_ok = (q_ads >= 0) & (q_ads < len(ad_names)) & np.isfinite(q_precs) & (q_precs > 0.0)
+        q_sps_arr = q_sps_arr[q_ok]
+        q_ads = q_ads[q_ok]
+        q_precs = q_precs[q_ok]
+        if len(q_sps_arr) == 0:
+            continue
+        q_car = np.where(q_ads < len(car_tbl), car_tbl[np.minimum(q_ads, len(car_tbl) - 1)], np.nan)
+        q_neu = q_precs - q_car
+
+        # Gather union of candidate reference positions from BOTH per-scan neutral-mass AND same-adduct precursor windows
+        cand_pos_set: set[int] = set()
+        fin_q_neu = q_neu[np.isfinite(q_neu)]
+        if len(fin_q_neu) > 0 and len(ref_neu_sorted) > 0:
+            for qnm in fin_q_neu.tolist():
+                lo = int(np.searchsorted(ref_neu_sorted, float(qnm) - precursor_da, side="left"))
+                hi = int(np.searchsorted(ref_neu_sorted, float(qnm) + precursor_da, side="right"))
+                if hi > lo:
+                    cand_pos_set.update(int(x) for x in neu_ord[lo:hi].tolist())
+        for qi_loc in range(len(q_sps_arr)):
+            qa_i = int(q_ads[qi_loc])
+            qp_v = float(q_precs[qi_loc])
+            ad_entry = by_ad_idx.get(qa_i)
+            if ad_entry is not None:
+                o_p, p_sorted = ad_entry
+                lo_p = int(np.searchsorted(p_sorted, qp_v - precursor_da, side="left"))
+                hi_p = int(np.searchsorted(p_sorted, qp_v + precursor_da, side="right"))
+                if hi_p > lo_p:
+                    cand_pos_set.update(int(x) for x in o_p[lo_p:hi_p].tolist())
+        if not cand_pos_set:
+            continue
+
+        q_comps = set(components[q_sps_arr].tolist())
+        is_abs = str(q_key) in absent_keys
+        by_k_pos: dict[str, list[int]] = {}
+        for pos in sorted(cand_pos_set):
+            rk = str(ref_keys_all[pos])
+            if is_abs and rk == str(q_key):
+                continue
+            if str(ref_libs_all[pos]) == str(q_lib):
+                continue
+            if int(ref_comps[pos]) in q_comps:
+                continue
+            by_k_pos.setdefault(rk, []).append(pos)
+        if not by_k_pos:
+            continue
+
+        bag_id += 1
+        truth_by_bag[bag_id] = "" if is_abs else str(q_key)
+        for ck, pos_list in by_k_pos.items():
+            for pos in pos_list:
+                rr = int(ref_rows_all[pos])
+                r_ad_s = ad_names[int(ref_ads[pos])]
+                r_pr = float(ref_precs[pos])
+                r_nm = float(ref_neu[pos])
+                for qi_loc in range(len(q_sps_arr)):
+                    raw_rows.append(
+                        (
+                            bag_id,
+                            ck,
+                            int(q_sps_arr[qi_loc]),
+                            rr,
+                            ad_names[int(q_ads[qi_loc])],
+                            r_ad_s,
+                            float(q_precs[qi_loc]),
+                            r_pr,
+                            float(q_neu[qi_loc]),
+                            r_nm,
+                        )
+                    )
+
+    if not raw_rows:
+        return pl.DataFrame(schema=empty_schema), truth_by_bag
+
+    raw_df = pl.DataFrame(
+        raw_rows,
+        schema={
+            "bag_id": pl.Int64,
+            "key": pl.String,
+            "query_row": pl.Int64,
+            "lib_row": pl.Int64,
+            "q_adduct": pl.String,
+            "r_adduct": pl.String,
+            "q_prec": pl.Float64,
+            "r_prec": pl.Float64,
+            "q_neu": pl.Float64,
+            "r_neu": pl.Float64,
+        },
+        orient="row",
+    )
+    filt = filter_compatible_precursor_pairs(raw_df, precursor_da=precursor_da)
+    if filt.is_empty():
+        return pl.DataFrame(schema=empty_schema), truth_by_bag
+
+    # Apply the 35-key cap AFTER compatibility filtering so incompatible rivals can never evict compatible keys
+    keep_pairs: list[tuple[int, str]] = []
+    for (bid,), grp in filt.select("bag_id", "key").unique().sort(["bag_id", "key"]).group_by(["bag_id"], maintain_order=True):
+        bid_i = int(bid)
+        ks = grp["key"].to_list()
+        if len(ks) > 35:
+            t_key = truth_by_bag.get(bid_i, "")
+            has_t = bool(t_key) and (t_key in ks)
+            others = [k for k in ks if k != t_key]
+            pick_o = rng.choice(others, size=34 if has_t else 35, replace=False).tolist()
+            ks = ([t_key] + pick_o) if has_t else pick_o
+        for k in ks:
+            keep_pairs.append((bid_i, str(k)))
+
+    key_rows = (
+        pl.DataFrame(keep_pairs, schema={"bag_id": pl.Int64, "key": pl.String}, orient="row")
+        .sort(["bag_id", "key"])
+        .with_row_index("row")
+        .with_columns(pl.col("row").cast(pl.Int64))
+    )
+    cal_pairs = (
+        filt.select("bag_id", "key", "query_row", "lib_row")
+        .unique()
+        .join(key_rows, on=["bag_id", "key"], how="inner")
+        .select("bag_id", "row", "key", "query_row", "lib_row")
+    )
+    return cal_pairs, truth_by_bag
+
+
 def _fit_live_parity_calibration_v4(
     model: C1BagGraphMatcher,
     val_df: pl.DataFrame,
@@ -1613,110 +1876,33 @@ def _fit_live_parity_calibration_v4(
     precursor_da: float = 0.02,
     seed: int = 20261205,
 ) -> dict:
-    """Fit 2-param Platt/temperature calibration on LIVE-PARITY V4+H2-clean `selection-scans` vs full 311k clean library.
-
-    Why: tiny self-vs-self `val_df` bags (670 keys) have a ~20% positive base rate vs live ~5-6%, which
-    inflates `cal_bias` upward. Matching `selection-scans` (50% C1-present, 50% C2/C3-absent) against the
-    entire 311k V4+H2-clean library (`v4_leak_check=0, h2_mask_leak_check=0`) reproduces the exact live
-    isobaric rival density & base rate with ZERO eval-panel exposure!
-    """
+    """Fit 2-param Platt/temperature calibration on LIVE-PARITY V4+H2-clean `selection-scans` vs full 311k clean library."""
     rng = np.random.default_rng(seed)
-    # Build query bags per selection key (grouped by key & canonical lib, mimicking live queries)
     val_groups = (
         val_df.group_by(["key", "lib_canon"])
         .agg(pl.col("spec_row").cast(pl.Int64).alias("spectra"))
         .sort(["key", "lib_canon"])
     )
-    # Also include keys that have >= 2 independent components as C1-present; mask half to simulate C2/C3-absent!
     all_val_keys = sorted(val_df["key"].unique().to_list())
     rng.shuffle(all_val_keys)
     n_absent = len(all_val_keys) // 2
     absent_keys = set(all_val_keys[:n_absent])
 
-    # Build clean reference pool = fit_df U val_df (100% V4+H2-clean!)
     clean_ref_df = pl.concat([fit_df, val_df], how="vertical")
     ref_scan_set = set(clean_ref_df["spec_row"].to_list())
     ref_keys_allowed = set(clean_ref_df["key"].unique().to_list())
 
-    # Precompute neutral mass index over clean reference pool for fast 20-mDa matching
-    car_tbl, pol_tbl = build_adduct_carrier_table(store.adducts.names)
-    ref_rows_all = clean_ref_df["spec_row"].to_numpy().astype(np.int64)
-    ref_keys_all = clean_ref_df["key"].to_numpy()
-    ref_libs_all = clean_ref_df["lib_canon"].to_numpy()
-    ref_ads = store.adduct_id[ref_rows_all]
-    ref_ok = (ref_ads >= 0) & (ref_ads < len(car_tbl))
-    ref_car = np.where(ref_ok, car_tbl[np.maximum(ref_ads, 0)], np.nan)
-    ref_neu = store.precursor_mz[ref_rows_all] - ref_car
-    ref_valid = ref_ok & np.isfinite(ref_neu) & (ref_neu > 50.0)
-    ref_rows_all = ref_rows_all[ref_valid]
-    ref_keys_all = ref_keys_all[ref_valid]
-    ref_libs_all = ref_libs_all[ref_valid]
-    ref_neu = ref_neu[ref_valid]
-
-    ord_r = np.argsort(ref_neu)
-    ref_neu = ref_neu[ord_r]
-    ref_rows_all = ref_rows_all[ord_r]
-    ref_keys_all = ref_keys_all[ord_r]
-    ref_libs_all = ref_libs_all[ord_r]
-    ref_comps_all = components[ref_rows_all]
-
-    # Build live-parity (bag_id, row, key, query_row, lib_row) pairs
-    pair_rows: list[tuple[int, int, str, int, int]] = []
-    truth_by_bag: dict[int, str] = {}
-    bag_id = 0
-    for q_key, q_lib, q_sps in val_groups.iter_rows():
-        q_sps_arr = np.asarray(q_sps[:6], dtype=np.int64)
-        q_ads = store.adduct_id[q_sps_arr]
-        q_ok = (q_ads >= 0) & (q_ads < len(car_tbl))
-        q_sps_arr = q_sps_arr[q_ok]
-        if len(q_sps_arr) == 0:
-            continue
-        q_neu = store.precursor_mz[q_sps_arr] - car_tbl[store.adduct_id[q_sps_arr]]
-        q_neu = q_neu[np.isfinite(q_neu) & (q_neu > 50.0)]
-        if len(q_neu) == 0:
-            continue
-        nm = float(np.median(q_neu))
-        lo = int(np.searchsorted(ref_neu, nm - precursor_da, side="left"))
-        hi = int(np.searchsorted(ref_neu, nm + precursor_da, side="right"))
-        if hi <= lo:
-            continue
-        q_comps = set(components[q_sps_arr].tolist())
-        is_abs = str(q_key) in absent_keys
-        # Group matching ref scans by key (cap at 35 candidate keys per bag, keeping truth if present)
-        by_k: dict[str, list[int]] = {}
-        for j in range(lo, hi):
-            rk = str(ref_keys_all[j])
-            if is_abs and rk == str(q_key):
-                continue
-            if str(ref_libs_all[j]) == str(q_lib):
-                continue
-            if int(ref_comps_all[j]) in q_comps:
-                continue
-            by_k.setdefault(rk, []).append(int(ref_rows_all[j]))
-        if not by_k:
-            continue
-        cand_ks = list(by_k.keys())
-        if len(cand_ks) > 35:
-            has_t = str(q_key) in by_k
-            others = [k for k in cand_ks if k != str(q_key)]
-            pick_o = rng.choice(others, size=34 if has_t else 35, replace=False).tolist()
-            cand_ks = ([str(q_key)] + pick_o) if has_t else pick_o
-        bag_id += 1
-        truth_by_bag[bag_id] = "" if is_abs else str(q_key)
-        for ri, ck in enumerate(cand_ks):
-            r_list = by_k[ck][:12]
-            for qr in q_sps_arr.tolist():
-                for rr in r_list:
-                    pair_rows.append((bag_id, ri, ck, qr, rr))
-
-    if not pair_rows:
-        return {"cal_temp": 1.0, "cal_bias": 0.0, "pre_ece": 0.0, "post_ece": 0.0, "n_cal_cands": 0}
-
-    cal_pairs = pl.DataFrame(
-        pair_rows,
-        schema={"bag_id": pl.Int64, "row": pl.Int64, "key": pl.String, "query_row": pl.Int64, "lib_row": pl.Int64},
-        orient="row",
+    cal_pairs, truth_by_bag = _build_calib_compatible_pairs(
+        val_groups,
+        clean_ref_df,
+        store,
+        components,
+        absent_keys,
+        precursor_da=precursor_da,
+        rng=rng,
     )
+    if cal_pairs.is_empty():
+        return {"cal_temp": 1.0, "cal_bias": 0.0, "pre_ece": 0.0, "post_ece": 0.0, "n_cal_cands": 0}
     # Temporarily reset cal buffers while scoring raw logits
     with torch.no_grad():
         model.cal_temp.fill_(1.0)
@@ -1762,7 +1948,7 @@ def _fit_live_parity_calibration_v4(
         model.cal_bias.fill_(cal_bias)
     return {
         "mode": "live_parity_v4h2clean_selection",
-        "n_cal_bags": int(bag_id),
+        "n_cal_bags": int(len(truth_by_bag)),
         "n_cal_cands": int(cal_df.height),
         "n_cal_pos": int(y_np.sum()),
         "cal_pos_rate": round(float(y_np.mean()), 4),
@@ -1807,6 +1993,7 @@ def main() -> None:
     ap.add_argument("--graph-dropout", type=float, default=0.15)
     ap.add_argument("--peak-dropout", type=float, default=0.0)
     ap.add_argument("--v5-mode", action="store_true")
+    ap.add_argument("--v6-mode", action="store_true")
     ap.add_argument("--precursor-da", type=float, default=0.02)
     ap.add_argument("--no-compile", action="store_true")
     ap.add_argument("--profile-only", action="store_true")
@@ -1825,9 +2012,12 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     args.ckpt_dir.mkdir(parents=True, exist_ok=True)
 
+    use_v5_or_v6 = bool(args.v5_mode or args.v6_mode)
+    eff_prec_da = 0.05 if use_v5_or_v6 else args.precursor_da
     print(
-        f"[C1BagGraphMatcher v4] device={device} threads={n_threads} epochs={args.epochs} bs={args.batch_size} "
-        f"lr={args.lr} hard_neg={args.hard_neg_frac} ce_drop={args.ce_dropout} g_drop={args.graph_dropout}",
+        f"[C1BagGraphMatcher {'v6' if args.v6_mode else ('v5' if args.v5_mode else 'v4')}] device={device} "
+        f"threads={n_threads} epochs={args.epochs} bs={args.batch_size} lr={args.lr} "
+        f"hard_neg={args.hard_neg_frac} ce_drop={args.ce_dropout} g_drop={args.graph_dropout}",
         flush=True,
     )
 
@@ -1847,7 +2037,7 @@ def main() -> None:
         key_to_formula,
         key_to_mass,
         prov,
-    ) = _load_v4_h2_clean_library_open_v2(allow_inferred_high_res=args.v5_mode)
+    ) = _load_v4_h2_clean_library_open_v2(allow_inferred_high_res=use_v5_or_v6)
     n_lib_base = len(lib_store.meta)
     print(f"[provenance] {prov}", flush=True)
 
@@ -1856,7 +2046,7 @@ def main() -> None:
     morgan_root = check_unsealed(DATA / "cache/rdkit-2026.03.3/morgan2-2048")
     se_v3_dir = check_unsealed(DATA / "cache/specembed_ann_v3_library_open_v2")
 
-    cfg = C1BagGraphConfig()
+    cfg = C1BagGraphConfig.v6() if args.v6_mode else C1BagGraphConfig()
     train_s = 0.0
     data_s = 0.0
     train_peak_gib = 0.0
@@ -1876,7 +2066,7 @@ def main() -> None:
         if args.recalibrate_live_parity:
             cal_info = _fit_live_parity_calibration_v4(
                 ema, val_df, fit_df, store, open_structs, components, ms_obj, mc_obj, device,
-                precursor_da=(0.05 if args.v5_mode else args.precursor_da),
+                precursor_da=eff_prec_da,
                 seed=args.seed,
             )
             ck_raw["state_dict"] = {k: v.cpu().clone() for k, v in ema.state_dict().items()}
@@ -1909,6 +2099,8 @@ def main() -> None:
             n_q_pos_solo=max(100, int(args.n_q_pos_solo * tr_scale)),
             n_q_neg_iso=max(200, int(args.n_q_neg_iso * tr_scale)),
             n_q_neg_sg=max(100, int(args.n_q_neg_sg * tr_scale)),
+            s_q_max=cfg.s_q_max,
+            s_r_max=cfg.s_r_max,
             hard_neg_frac=args.hard_neg_frac,
             seed=args.seed,
         )
@@ -1918,6 +2110,8 @@ def main() -> None:
             n_q_pos_solo=max(50, int(400 * va_scale)),
             n_q_neg_iso=max(300, int(2600 * va_scale)),
             n_q_neg_sg=max(100, int(800 * va_scale)),
+            s_q_max=cfg.s_q_max,
+            s_r_max=cfg.s_r_max,
             hard_neg_frac=args.hard_neg_frac,
             seed=args.seed + 1,
         )
@@ -1925,10 +2119,14 @@ def main() -> None:
         tr_ds = _GPUBagGraphDataset(
             tr_qbags, store, mz_idf, nl_idf, key_to_smiles, key_to_formula, key_to_mass, ms_obj, mc_obj, device,
             p_max=cfg.p_max, s_q_max=cfg.s_q_max, s_r_max=cfg.s_r_max,
+            arch_version=cfg.arch_version, scan_peak_dim=cfg.scan_peak_dim,
+            gpu_resident_comp=bool(args.v6_mode),
         )
         va_ds = _GPUBagGraphDataset(
             va_qbags, store, mz_idf, nl_idf, key_to_smiles, key_to_formula, key_to_mass, ms_obj, mc_obj, device,
             p_max=cfg.p_max, s_q_max=cfg.s_q_max, s_r_max=cfg.s_r_max,
+            arch_version=cfg.arch_version, scan_peak_dim=cfg.scan_peak_dim,
+            gpu_resident_comp=bool(args.v6_mode),
         )
         del tr_qbags, va_qbags
         gc.collect()
@@ -1951,12 +2149,16 @@ def main() -> None:
             enc_scans_fn = torch.compile(model.encode_scans, dynamic=True)
             enc_pairs_fn = torch.compile(model.encode_scan_pairs, dynamic=True)
             enc_comp_fn = torch.compile(model.encode_bag_composite, dynamic=True)
+            pool_grid_fn = torch.compile(model.pool_scan_grid, dynamic=True) if args.v6_mode else None
         else:
             enc_scans_fn = model.encode_scans
             enc_pairs_fn = model.encode_scan_pairs
             enc_comp_fn = model.encode_bag_composite
+            pool_grid_fn = None
 
-        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
+        opt = torch.optim.AdamW(
+            model.parameters(), lr=args.lr, weight_decay=1e-2, fused=(device.type == "cuda")
+        )
         steps_per_ep = max(1, (tr_ds.n_q + args.batch_size - 1) // args.batch_size)
         n_epochs = 1 if args.profile_only else args.epochs
         total_steps = n_epochs * steps_per_ep
@@ -1989,10 +2191,12 @@ def main() -> None:
                 with torch.amp.autocast("cuda", enabled=amp, dtype=torch.bfloat16):
                     comp_q, ml_q, mpl_q, cbl_q, c_mask, y, kind, target = _forward_query_batch_v4(
                         model, enc_scans_fn, enc_pairs_fn, enc_comp_fn, tr_ds, q_idx,
+                        pool_grid_fn=pool_grid_fn,
                         ce_dropout_p=args.ce_dropout,
                         graph_dropout_p=args.graph_dropout,
                         int_jitter=0.15 if args.v5_mode else 0.12,
-                        peak_dropout_p=(0.25 if (args.v5_mode and args.peak_dropout <= 0.0) else args.peak_dropout),
+                        int_warp_p=0.50 if args.v6_mode else 0.0,
+                        peak_dropout_p=(0.25 if (use_v5_or_v6 and args.peak_dropout <= 0.0) else args.peak_dropout),
                     )
                     c_comp = comp_q[c_mask]
                     c_marg = ml_q[c_mask]
@@ -2001,7 +2205,32 @@ def main() -> None:
                     c_y = y[c_mask]
                     c_k = kind[c_mask]
 
-                    if args.v5_mode:
+                    if args.v6_mode:
+                        fp_w = torch.where(
+                            c_k == 6,
+                            torch.full_like(c_comp, 1.65),
+                            torch.where(
+                                c_k == 3,
+                                torch.full_like(c_comp, 1.50),
+                                torch.where(c_k == -1, torch.full_like(c_comp, 2.50), torch.full_like(c_comp, 0.85)),
+                            ),
+                        )
+                        loss_comp = (
+                            F.binary_cross_entropy_with_logits(c_comp, c_y, reduction="none")
+                            + (1.0 - c_y) * fp_w * F.relu(c_comp + 0.45).pow(2)
+                            + 0.35 * c_y * F.relu(1.00 - c_comp).pow(2)
+                        ).mean()
+                        loss_marg = (
+                            F.binary_cross_entropy_with_logits(c_marg, c_y, reduction="none")
+                            + (1.0 - c_y) * fp_w * F.relu(c_marg + 0.45).pow(2)
+                            + 0.35 * c_y * F.relu(1.00 - c_marg).pow(2)
+                        ).mean()
+                        loss_cbag = (
+                            F.binary_cross_entropy_with_logits(c_cbl, c_y, reduction="none")
+                            + (1.0 - c_y) * fp_w * F.relu(c_cbl + 0.45).pow(2)
+                            + 0.25 * c_y * F.relu(1.00 - c_cbl).pow(2)
+                        ).mean()
+                    elif args.v5_mode:
                         fp_w = torch.where(
                             c_k == 6,
                             torch.full_like(c_comp, 1.45),
@@ -2054,7 +2283,8 @@ def main() -> None:
                     null_col = model.null_logit.float().view(1, 1).expand(comp_q.shape[0], 1)
                     loss_list = F.cross_entropy(torch.cat([masked_comp, null_col], dim=-1), target)
 
-                    loss = loss_comp + 0.50 * loss_marg + 0.35 * loss_cbag + 0.50 * loss_list + 0.20 * loss_pair
+                    list_w = 0.65 if args.v6_mode else 0.50
+                    loss = loss_comp + 0.50 * loss_marg + 0.35 * loss_cbag + list_w * loss_list + 0.20 * loss_pair
 
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -2107,7 +2337,7 @@ def main() -> None:
 
         cal_info = _fit_live_parity_calibration_v4(
             ema, val_df, fit_df, store, open_structs, components, ms_obj, mc_obj, device,
-            precursor_da=(0.05 if args.v5_mode else args.precursor_da),
+            precursor_da=eff_prec_da,
             seed=args.seed,
         )
         best_state = {k: v.cpu().clone() for k, v in ema.state_dict().items()}
@@ -2147,10 +2377,12 @@ def main() -> None:
         if cw.height:
             cw_anti = cw.rename({"reference_row": "lib_row"})
 
-    # Permuted W1 bags for exact 2,736-query SwapGuard
-    bag_ids_sorted = w1_bags_df["bag_id"].sort().to_list()
-    shift_map = {bag_ids_sorted[i]: bag_ids_sorted[(i + 137) % len(bag_ids_sorted)] for i in range(len(bag_ids_sorted))}
-    perm_bags = w1_bags_df.with_columns(bag_id=pl.col("bag_id").replace_strict(shift_map))
+    # True same-precursor / within-precursor_da fixed-point-free SwapGuard derangement on W1 (2,736q)
+    w1_truth_map = {int(r[0]): str(r[1]) for r in strict_q.select("bag_id", "truth_key").drop_nulls().iter_rows()}
+    perm_bags, perm_derange_stats = build_same_precursor_derangement(
+        w1_bags_df, lib_store, id_col="bag_id", precursor_da=eff_prec_da, truth_keys=w1_truth_map
+    )
+    print(f"[SwapGuard W1 derangement] {perm_derange_stats}", flush=True)
 
     def _eval_standalone_w1(c1_df: pl.DataFrame, key_col: str = "key") -> tuple[dict, dict]:
         strict_c = (
@@ -2215,8 +2447,9 @@ def main() -> None:
         lib_store,
         store,
         clean_open_structs,
-        precursor_da=0.05 if args.v5_mode else args.precursor_da,
+        precursor_da=eff_prec_da,
         quarantine=True,
+        quarantine_active_only=True,
         exclude_same_lib=True,
         exclude_keys=h2_blocked_keys,
         allow_cross_polarity=True,
@@ -2384,8 +2617,9 @@ def main() -> None:
         lib_store,
         store,
         clean_open_structs,
-        precursor_da=0.05 if args.v5_mode else args.precursor_da,
+        precursor_da=eff_prec_da,
         quarantine=True,
+        quarantine_active_only=True,
         exclude_same_lib=True,
         exclude_keys=h2_blocked_keys,
         allow_cross_polarity=True,
@@ -2405,11 +2639,27 @@ def main() -> None:
         ref_structures=clean_open_structs, mol_store=ms_obj, mol_cache_obj=mc_obj, use_fp16=True,
     )
     sg_w1_strict = sg_w1_c1.filter(pl.col("bag_id").is_in(list(strict_bag_set)))
-    sg_w1_res = {}
+    w1_matched_bids = set(perm_bags.filter(pl.col("sg_matched_precursor"))["bag_id"].to_list()) & strict_bag_set
+    sg_w1_matched = sg_w1_strict.filter(pl.col("bag_id").is_in(list(w1_matched_bids)))
+    sg_w1_fallback = sg_w1_strict.filter(~pl.col("bag_id").is_in(list(w1_matched_bids)))
+    sg_w1_res = {
+        "derangement": perm_derange_stats,
+        "matched_only": {"n_bags": int(len(w1_matched_bids)), "sweeps": {}},
+        "unmatched_fallback": {"n_bags": int(strict_q.height - len(w1_matched_bids)), "sweeps": {}},
+    }
     for nm_s, p_t, w_t, mp, _, _, _ in sweeps:
-        sb = compute_c1_fusion_boost(sg_w1_strict, prob_thresh=p_t, weight=w_t, min_peaks=mp, id_col="key")
-        fp_b = sb.filter(pl.col("_boost") > 0.0)["bag_id"].n_unique() if not sb.is_empty() else 0
-        sg_w1_res[nm_s] = {"fp_bags": int(fp_b), "fp_pct": round(100.0 * fp_b / strict_q.height, 4)}
+        sb_m = compute_c1_fusion_boost(sg_w1_matched, prob_thresh=p_t, weight=w_t, min_peaks=mp, id_col="key")
+        fp_m = sb_m.filter(pl.col("_boost") > 0.0)["bag_id"].n_unique() if not sb_m.is_empty() else 0
+        sg_w1_res["matched_only"]["sweeps"][nm_s] = {
+            "fp_bags": int(fp_m),
+            "fp_pct": round(100.0 * fp_m / max(1, len(w1_matched_bids)), 4),
+        }
+        sb_f = compute_c1_fusion_boost(sg_w1_fallback, prob_thresh=p_t, weight=w_t, min_peaks=mp, id_col="key")
+        fp_f = sb_f.filter(pl.col("_boost") > 0.0)["bag_id"].n_unique() if not sb_f.is_empty() else 0
+        sg_w1_res["unmatched_fallback"]["sweeps"][nm_s] = {
+            "fp_bags": int(fp_f),
+            "fp_pct": round(100.0 * fp_f / max(1, strict_q.height - len(w1_matched_bids)), 4),
+        }
     print(f"[SwapGuard W1 2,736q] {sg_w1_res}", flush=True)
 
     # NP500 + NP500-Permuted SwapGuard + H1 (0%-CE Orbitrap) zero-exposure audit (save parquets for full-stack v13 OOF!)
@@ -2417,9 +2667,10 @@ def main() -> None:
     np_bags = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/queries.parquet"), columns=["qid", "spectra"])
     np_perm_bags = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table_perm/queries.parquet"), columns=["qid", "spectra"])
     np_panel = load_np500_panel(DATA, include_archived_plugins=False)
+    eval_blocked_full = set(eval_blocked) | set(h2_blocked_keys)
     np_pairs, _ = build_live_c1_pairs(
         np_panel.slots, np_bags, np_qstore, store, open_structs,
-        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked, allow_cross_polarity=True,
+        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked_full, allow_cross_polarity=True,
     )
     np_v4 = score_candidate_pairs_bag_graph(
         np_pairs, np_qstore, store, ema, device,
@@ -2429,7 +2680,7 @@ def main() -> None:
 
     np_sg_pairs, _ = build_live_c1_pairs(
         np_panel.slots, np_perm_bags, np_qstore, store, open_structs,
-        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked, allow_cross_polarity=True,
+        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked_full, allow_cross_polarity=True,
     )
     np_sg_c1 = score_candidate_pairs_bag_graph(
         np_sg_pairs, np_qstore, store, ema, device,
@@ -2448,7 +2699,7 @@ def main() -> None:
     h1_panel = load_h1_panel(DATA, include_archived_plugins=False)
     h1_pairs, _ = build_live_c1_pairs(
         h1_panel.slots, h1_bags, h1_qstore, store, open_structs,
-        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked, allow_cross_polarity=True,
+        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked_full, allow_cross_polarity=True,
     )
     h1_v4 = score_candidate_pairs_bag_graph(
         h1_pairs, h1_qstore, store, ema, device,
@@ -2501,7 +2752,7 @@ def main() -> None:
         sub_lists = w1_lists.filter(pl.col("bag_id").is_in(c23_qids)).rename({"bag_id": "qid"})
         proxy_pairs, _ = build_live_c1_pairs(
             sub_lists, sub_bags, proxy_qstore, store, open_structs,
-            precursor_da=0.02, quarantine=True, exclude_same_lib=True, allow_cross_polarity=False,
+            precursor_da=0.02, quarantine=True, quarantine_active_only=True, exclude_same_lib=True, allow_cross_polarity=False,
         )
         if not proxy_pairs.is_empty():
             # Create top-4 donor hits per qid (preferring enveda-180 donors to match Kaggle 400q regime!)

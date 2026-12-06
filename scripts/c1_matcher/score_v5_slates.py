@@ -28,7 +28,12 @@ from casmi.isoformer.c1_bag_graph import C1BagGraphMatcher, score_candidate_pair
 from casmi.molstore import MolStore, mol_cache
 from casmi.spectra import SpectrumStore
 from casmi.specworld.data import check_unsealed
-from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs, load_c1_matcher_checkpoint
+from casmi.v8_unify.serve_c1_matcher import (
+    build_live_c1_pairs,
+    build_same_precursor_derangement,
+    filter_h2_alias_closure,
+    load_c1_matcher_checkpoint,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -71,23 +76,15 @@ def _load_v4_h2_clean_ref() -> tuple[SpectrumStore, SpectrumStore, pl.DataFrame,
     if len(h2_mask) != open_structs.height:
         raise RuntimeError(f"H2 mask len {len(h2_mask)} != structures {open_structs.height}")
 
-    # Strictly enforce the H2 embargo mask on returned reference structures and expand `train_ik14s` aliases
-    clean_structs = open_structs.filter(pl.Series(~h2_mask))
-    dropped_structs = open_structs.filter(pl.Series(h2_mask))
-    h2_keys = {str(k)[:14] for k in dropped_structs["key"].drop_nulls().to_list() if k}
-    if "train_ik14s" in dropped_structs.columns:
-        for tiks in dropped_structs["train_ik14s"].drop_nulls().to_list():
-            for t in tiks:
-                ts = str(t).strip()[:14]
-                if ts:
-                    h2_keys.add(ts)
+    # Strictly enforce full `casmi.chem.metric_keys()` + `train_ik14s` H2 alias-closure embargo
+    clean_structs, h2_keys, _h2_mids, closure_stats = filter_h2_alias_closure(
+        open_structs, h2_mask, workers=max(1, grant())
+    )
     eval_blocked_full = set(eval_blocked) | h2_keys
     prov = {
         "library_structures_sha256": st_sha,
         "h2_mask_sha256": mask_sha,
-        "n_structs_total": int(open_structs.height),
-        "n_structs_h2_dropped": int(h2_mask.sum()),
-        "n_structs_clean": int(clean_structs.height),
+        **closure_stats,
         "n_eval_blocked_keys": int(len(eval_blocked_full)),
     }
     return lib_store, ref_store, clean_structs, base_components, eval_blocked_full, h2_keys, prov
@@ -143,6 +140,7 @@ def main() -> None:
         clean_structs,
         precursor_da=args.precursor_da,
         quarantine=True,
+        quarantine_active_only=True,
         exclude_same_lib=True,
         exclude_keys=h2_blocked_keys,
         allow_cross_polarity=True,
@@ -187,22 +185,55 @@ def main() -> None:
     }
     print(f"[W1] {summary['w1']}", flush=True)
 
-    # 2. W1 Permuted SwapGuard (2,736q)
-    bag_ids_sorted = w1_bags["qid"].sort().to_list()
-    shift_map = {bag_ids_sorted[i]: bag_ids_sorted[(i + 137) % len(bag_ids_sorted)] for i in range(len(bag_ids_sorted))}
-    w1_perm_bags = w1_bags.with_columns(qid=pl.col("qid").replace_strict(shift_map))
-    w1_sg_pairs, _ = build_live_c1_pairs(
+    # 2. W1 Same-Precursor Derangement SwapGuard (2,736q, identical same-component & contained-copy exclusions!)
+    truth_map = {int(r[0]): str(r[1]) for r in w1_own.select("qid", "truth_key").drop_nulls().iter_rows()}
+    w1_perm_bags, w1_perm_stats = build_same_precursor_derangement(
+        w1_bags, lib_store, id_col="qid", precursor_da=args.precursor_da, truth_keys=truth_map
+    )
+    w1_sg_pairs, w1_sg_pstats = build_live_c1_pairs(
         w1_df, w1_perm_bags, lib_store, ref_store, clean_structs,
-        precursor_da=args.precursor_da, quarantine=True, exclude_same_lib=True,
+        precursor_da=args.precursor_da, quarantine=True, quarantine_active_only=True, exclude_same_lib=True,
         exclude_keys=h2_blocked_keys, allow_cross_polarity=True, allow_inferred_high_res=allow_inf_hr,
     )
+    if not w1_sg_pairs.is_empty():
+        q_arr_sg = w1_sg_pairs["query_row"].to_numpy()
+        r_arr_sg = w1_sg_pairs["lib_row"].to_numpy()
+        in_base_sg = r_arr_sg < n_lib_base
+        same_comp_sg = np.zeros(len(q_arr_sg), dtype=bool)
+        same_comp_sg[in_base_sg] = base_components[q_arr_sg[in_base_sg]] == base_components[r_arr_sg[in_base_sg]]
+        if same_comp_sg.any():
+            w1_sg_pairs = w1_sg_pairs.filter(pl.Series(~same_comp_sg))
+        if cw_anti is not None:
+            w1_sg_pairs = w1_sg_pairs.join(cw_anti, on=["query_row", "lib_row"], how="anti")
     w1_sg_sc = score_candidate_pairs_bag_graph(
         w1_sg_pairs, lib_store, ref_store, model, device,
         ref_structures=clean_structs, mol_store=ms_obj, mol_cache_obj=mc_obj, use_fp16=True,
     )
+    matched_qids = set(
+        w1_perm_bags.filter(pl.col("sg_matched_precursor"))["qid"].to_list()
+    )
+    w1_sg_matched_pairs = w1_sg_pairs.filter(pl.col("bag_id").is_in(list(matched_qids)))
+    w1_sg_matched_sc = w1_sg_sc.filter(pl.col("bag_id").is_in(list(matched_qids)))
+    w1_sg_unmatched_sc = w1_sg_sc.filter(~pl.col("bag_id").is_in(list(matched_qids)))
     summary["w1_perm_2736q"] = {
-        f"fp_ge_{int(t*100)}": int(w1_sg_sc.filter((pl.col("c1_prob") >= t) & (pl.col("c1_max_n_matched") >= 2))["bag_id"].n_unique())
-        for t in (0.50, 0.65, 0.80, 0.85)
+        "derangement": w1_perm_stats,
+        "matched_only": {
+            "n_matched_bags": int(len(matched_qids)),
+            "n_perm_pairs": int(w1_sg_matched_pairs.height),
+            "n_perm_bags_scored": int(w1_sg_matched_sc["bag_id"].n_unique()) if not w1_sg_matched_sc.is_empty() else 0,
+            **{
+                f"fp_ge_{int(t*100)}": int(w1_sg_matched_sc.filter((pl.col("c1_prob") >= t) & (pl.col("c1_max_n_matched") >= 2))["bag_id"].n_unique())
+                for t in (0.50, 0.65, 0.80, 0.85)
+            },
+        },
+        "unmatched_fallback": {
+            "n_fallback_bags": int(w1_perm_bags.height - len(matched_qids)),
+            "n_perm_bags_scored": int(w1_sg_unmatched_sc["bag_id"].n_unique()) if not w1_sg_unmatched_sc.is_empty() else 0,
+            **{
+                f"fp_ge_{int(t*100)}": int(w1_sg_unmatched_sc.filter((pl.col("c1_prob") >= t) & (pl.col("c1_max_n_matched") >= 2))["bag_id"].n_unique())
+                for t in (0.50, 0.65, 0.80, 0.85)
+            },
+        },
     }
     print(f"[W1 Perm SG 2736q] {summary['w1_perm_2736q']}", flush=True)
 
