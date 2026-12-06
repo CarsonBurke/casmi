@@ -678,14 +678,16 @@ def extract_clean_slim_features(
             if cname and cname in df.columns and cname not in _rk_seen:
                 _rk_seen.add(cname)
                 _rk_col_names.append(cname)
-    for cname in ("s1u_v5", "s1u_v5_tta", "fh_logp", "fh_prob", *sorted(extra_physics_cols)):
+    for cname in ("s1u_v5", "s1u_v5_tta", "fh_logp", "fh_prob", "fh_gap", "fh_rank", *sorted(extra_physics_cols)):
         if cname in df.columns and cname not in _rk_seen:
             _rk_seen.add(cname)
             _rk_col_names.append(cname)
     _rk_cols = [np.nan_to_num(_safe_f64(df, c, -1e9), nan=-1e9) for c in _rk_col_names]
-    # Remaining aux/prior/C1/C2/route columns read by `x_full`/`x_nondb_sa` (used ONLY for
-    # `anchor_db`/`anchor_nd_sa` tie-breaking AFTER `(all_physics_cols..., smiles)` so
-    # `anchor_all`/`x_phys` remains 0.0 ULP invariant to catalogue/prior columns!).
+    _rk_formulas = df["formula"].cast(pl.String).fill_null("").to_list() if "formula" in df.columns else [""] * n
+    # Remaining aux/prior/C1/C2/route columns + any other clean columns in `df` (used ONLY for
+    # `anchor_db`/`anchor_nd_sa` tie-breaking AFTER `(all_physics_cols..., formula, smiles)` so
+    # `anchor_all`/`x_phys` remains 0.0 ULP invariant to catalogue/prior columns while
+    # `anchor_db`/`anchor_nd_sa` is mathematically complete over every clean column in `df`!).
     _aux_tie_names = (
         "ana_lib_max",
         "ana_lib_cos_tan",
@@ -712,20 +714,34 @@ def extract_clean_slim_features(
         "q",
         "pmi",
         "prior",
-        "fh_gap",
-        "fh_rank",
         "in_3way",
         "in_gc_v3",
         "in_gc_v2",
         "is_multi_route",
     )
+    _aux_seen = set(_rk_seen) | set(_KEY_COLS) | set(BANNED_LEGACY_AND_LEAK_COLUMNS)
     _rk_aux_cols: list[np.ndarray] = []
     for cname in _aux_tie_names:
-        if cname in df.columns and cname not in _rk_seen:
+        if cname in df.columns and cname not in _aux_seen:
+            _aux_seen.add(cname)
             if df.schema[cname] == pl.Boolean:
                 _rk_aux_cols.append(_safe_bool(df, cname, False).astype(np.float64))
             else:
                 _rk_aux_cols.append(np.nan_to_num(_safe_f64(df, cname, -1e9), nan=-1e9))
+    _rk_extra_meta: list[list[tuple[int, str]]] = []
+    for cname in sorted(df.columns):
+        cl = cname.lower()
+        if cname in _aux_seen or cl in BANNED_LEGACY_AND_LEAK_COLUMNS:
+            continue
+        if slim_engines and any(cl.startswith(s) for s in SCRAPPED_SLIM_ENGINE_COLUMNS):
+            continue
+        if df.schema[cname].is_numeric():
+            _rk_aux_cols.append(np.nan_to_num(_safe_f64(df, cname, -1e9), nan=-1e9))
+        elif df.schema[cname] == pl.Boolean:
+            _rk_aux_cols.append(_safe_bool(df, cname, False).astype(np.float64))
+        else:
+            vals_s = df[cname].cast(pl.String).fill_null("").to_list()
+            _rk_extra_meta.append([(1 if v else 0, v) for v in vals_s])
 
     def _canonical_rep_mask(subset: np.ndarray | None, *, include_aux: bool = False) -> np.ndarray:
         rep = np.zeros(n, dtype=np.bool_)
@@ -736,14 +752,16 @@ def extract_clean_slim_features(
             for r in sub_idx:
                 ri = int(r)
                 mk = mkeys[ri]
-                if include_aux and _rk_aux_cols:
+                f_s = _rk_formulas[ri]
+                base_rk = tuple(float(arr[ri]) for arr in _rk_cols) + (1 if f_s else 0, f_s, smis[ri])
+                if include_aux and (_rk_aux_cols or _rk_extra_meta):
                     rk = (
-                        tuple(float(arr[ri]) for arr in _rk_cols)
-                        + (smis[ri],)
+                        base_rk
                         + tuple(float(arr[ri]) for arr in _rk_aux_cols)
+                        + tuple(meta[ri] for meta in _rk_extra_meta)
                     )
                 else:
-                    rk = tuple(float(arr[ri]) for arr in _rk_cols) + (smis[ri],)
+                    rk = base_rk
                 prev = best_by_key.get(mk)
                 if prev is None or rk > prev[0]:
                     best_by_key[mk] = (rk, ri)

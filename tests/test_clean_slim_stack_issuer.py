@@ -1391,3 +1391,22 @@ def test_v22_identical_physics_smiles_different_catalogue_row_order_invariant() 
     assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
     assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
     assert np.allclose(iss_a["score"].to_numpy(), iss_b["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_identical_scores_smiles_different_formula_row_order_invariant() -> None:
+    """Reversing two same-key, same-SMILES, same-score rows differing ONLY in `formula`
+    (one non-empty, one empty/null) must leave Rank 1, scores, and SMILES invariant."""
+    df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=201)
+    dup_empty_formula = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit("").alias("formula"),
+    )
+    df_a = pl.concat([df, dup_empty_formula], how="vertical")
+    df_b = df_a.reverse()
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True)
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0)
+    iss_a, _, _, _ = issuer.issue_top25(df_a, k=25)
+    iss_b, _, _, _ = issuer.issue_top25(df_b, k=25)
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+    assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
+    assert np.allclose(iss_a["score"].to_numpy(), iss_b["score"].to_numpy(), atol=1e-12, rtol=0.0)
