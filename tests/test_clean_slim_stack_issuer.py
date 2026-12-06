@@ -1600,3 +1600,72 @@ def test_v23_r1_guard_tiebreak_phys_elig_row_order_invariant() -> None:
     assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
     assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
     assert np.array_equal(iss_a["score"].to_numpy(), iss_b["score"].to_numpy())
+
+
+def test_fit_gate_v2_ignores_nondb_writer_rows_and_excludes_s_duel(tmp_path: Path) -> None:
+    """Verify `FitGateV2Model`:
+    1. Excludes zero-sum relative `*_s_duel` sensors from `sensor_names` while wiring absolute `su31_score`/`sdelta_score`.
+    2. Evaluates `predict_j_max` strictly over DB rows (`feats.is_db`) so a high-scoring non-DB `SA_wri`
+       candidate (e.g. `sg_wri_perm` generated from a permuted spectrum) has 0.0 ULP effect on `fit_gate`.
+    """
+    df = _make_synthetic_slate(n_q=6, n_db=6, n_nd=4, n_p2=0, seed=311)
+    plug = df.select(
+        pl.col("qid"),
+        pl.col("ik14"),
+        pl.when(pl.col("is_db")).then(pl.lit(-5.0)).otherwise(pl.lit(15.0)).alias("su31_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(-2.0)).otherwise(pl.lit(12.0)).alias("sdelta_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(0.5)).otherwise(pl.lit(5.0)).alias("su31_s_duel"),
+    )
+    plug_path = tmp_path / "plug.parquet"
+    plug.write_parquet(plug_path)
+
+    df_ext, ecols = attach_extra_physics_parquets(df, [plug_path], slim_engines=True)
+    feats_with_wri = extract_clean_slim_features(df_ext, slim_engines=True, extra_physics_cols=ecols)
+    q_tr = np.ones(len(feats_with_wri.unique_qids), dtype=np.bool_)
+    fg = FitGateV2Model.fit_on_w1(feats_with_wri, feats_with_wri.is_db, q_tr, seed=7)
+
+    assert "plug_su31_score" in fg.sensor_names
+    assert "plug_sdelta_score" in fg.sensor_names
+    assert all(not nm.endswith("_s_duel") for nm in fg.sensor_names)
+
+    # Corrupt non-DB rows to extreme +999 scores -> predict_j_max MUST be 0.0 ULP identical!
+    df_ext_hi = df_ext.with_columns(
+        pl.when(~pl.col("is_db")).then(pl.lit(999.0)).otherwise(pl.col("su31_score")).alias("su31_score"),
+        pl.when(~pl.col("is_db")).then(pl.lit(999.0)).otherwise(pl.col("sdelta_score")).alias("sdelta_score"),
+    )
+    feats_hi = extract_clean_slim_features(df_ext_hi, slim_engines=True, extra_physics_cols=ecols)
+    j1 = fg.predict_j_max(feats_with_wri)
+    j2 = fg.predict_j_max(feats_hi)
+    assert np.array_equal(j1, j2)
+
+
+def test_v23_sa_phys_elig_require_s1u_flag(tmp_path: Path) -> None:
+    """Verify `sa_phys_elig_require_s1u=True` (default) vs `False` on an `SA_wri` row
+    with finite `su31_score`/`sdelta_score` (`has_core_phys=True`) and `s1u_v5=NaN`."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=1, n_p2=0, seed=321).with_columns(
+        pl.when(~pl.col("is_db")).then(pl.lit(float("nan"))).otherwise(pl.col("s1u_v5")).alias("s1u_v5"),
+    )
+    plug = df.select(
+        pl.col("qid"),
+        pl.col("ik14"),
+        pl.lit(3.0).alias("su31_score"),
+        pl.lit(2.0).alias("sdelta_score"),
+    )
+    plug_path = tmp_path / "plug_wri.parquet"
+    plug.write_parquet(plug_path)
+    df_ext, ecols = attach_extra_physics_parquets(df, [plug_path], slim_engines=True)
+    feats = extract_clean_slim_features(df_ext, slim_engines=True, extra_physics_cols=ecols)
+
+    db_idx = np.flatnonzero(feats.is_db)
+    nd_idx = np.flatnonzero((~feats.is_db) & feats.is_stagea)
+    u_phys = np.where(feats.is_db, 1.0, 2.5)
+    u_nd = np.where(feats.is_db, 0.0, 0.90)
+
+    from casmi.specworld.clean_slim_issuer import _sa_nd_top_key_phys_margin
+
+    hcp_req, dp_req = _sa_nd_top_key_phys_margin(feats, db_idx, nd_idx, u_phys, u_nd, require_s1u=True)
+    hcp_free, dp_free = _sa_nd_top_key_phys_margin(feats, db_idx, nd_idx, u_phys, u_nd, require_s1u=False)
+    assert hcp_req is False
+    assert hcp_free is True
+    assert dp_req == dp_free == 1.5
+

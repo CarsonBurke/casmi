@@ -346,10 +346,12 @@ class FitGateV2Model:
             ("fwd6_expl", 0.12, -1.5),
             ("e2e_v10", 0.08, -1.5),
         ]
-        # Automatically wire any attached extra physics sensors into fit_gate!
+        # Automatically wire any attached absolute extra physics sensors into fit_gate,
+        # excluding zero-sum within-slate relative duel heads (`*_s_duel`) which remain
+        # positive even on permuted spectra and are not absolute spectral-fit sensors!
         base_names = {s[0] for s in base_specs}
         for col in feats.fit_sensor_raws:
-            if col not in base_names:
+            if col not in base_names and not col.endswith("_s_duel"):
                 base_specs.append((col, 0.25, -1.5))
 
         names: list[str] = []
@@ -448,10 +450,15 @@ class FitGateV2Model:
         # with 100% weight on a single sensor (zero `is_db` / catalogue-flag dependency!).
         j_row = np.where(den >= 0.45, num / np.maximum(den, 1e-8), -2.0)
 
-        out = np.zeros(nq, dtype=np.float64)
+        # Evaluate DB spectral fit strictly over DB rows (`feats.is_db`) so non-DB writer
+        # candidates (e.g. `SA_wri` generated from a permuted spectrum in SwapGuard, or
+        # novel C3 structures not in DB) can NEVER hijack the DB prior/C1 fit gate!
+        out = np.full(nq, -2.0, dtype=np.float64)
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
             idx = feats.q_order[b:e]
-            out[qi] = float(np.max(j_row[idx]))
+            db_idx = idx[feats.is_db[idx]]
+            if len(db_idx) > 0:
+                out[qi] = float(np.max(j_row[db_idx]))
         return out
 
     def predict_fg_eff(self, feats: CleanSlimFeatures) -> tuple[np.ndarray, np.ndarray]:
@@ -1390,11 +1397,14 @@ def _sa_nd_top_key_phys_margin(
     nd_idx: np.ndarray,
     u_phys: np.ndarray,
     u_nondb_sa: np.ndarray,
+    *,
+    require_s1u: bool = True,
 ) -> tuple[bool, float]:
     """Row-order & duplicate-row invariant `(nd_top_has_core_phys, dp_top)` from the SINGLE winning `SA_nd` row.
 
     Selects the single winning `SA_nd` row via the exact final issuance tie-break
-    `(-u_nondb_sa, metric_key, -u_phys, smiles)` and evaluates `(has_core_phys & isfinite(raw_s1u), u_phys)`
+    `(-u_nondb_sa, metric_key, -is_phys_elig, -u_phys, smiles)` and evaluates `is_phys_elig`
+    (`has_core_phys & isfinite(raw_s1u)` when `require_s1u=True`, else `has_core_phys`)
     strictly on that winning row (NEVER mixing `u_nondb_sa`, `u_phys`, and `has_core_phys` across
     different tautomer/duplicate rows of the same `metric_key`).
     """
@@ -1405,7 +1415,9 @@ def _sa_nd_top_key_phys_margin(
     best_key: tuple[float, str, int, float, str] | None = None
     for r in nd_idx:
         ri = int(r)
-        is_phys_elig = bool(feats.has_core_phys[ri]) and bool(np.isfinite(feats.raw_s1u[ri]))
+        is_phys_elig = bool(feats.has_core_phys[ri]) and (
+            bool(np.isfinite(feats.raw_s1u[ri])) if require_s1u else True
+        )
         rk = (
             -float(u_nondb_sa[ri]),
             feats.metric_keys[ri],
@@ -1416,7 +1428,9 @@ def _sa_nd_top_key_phys_margin(
         if best_key is None or rk < best_key:
             best_key = rk
             best_ri = ri
-    top_hcp = bool(feats.has_core_phys[best_ri]) and bool(np.isfinite(feats.raw_s1u[best_ri]))
+    top_hcp = bool(feats.has_core_phys[best_ri]) and (
+        bool(np.isfinite(feats.raw_s1u[best_ri])) if require_s1u else True
+    )
     top_pv = float(u_phys[best_ri])
     return top_hcp, float(np.clip(top_pv - db_up_max, -5.0, 5.0))
 
@@ -1463,6 +1477,8 @@ def build_query_arbiter_features(
     u_phys: np.ndarray,
     u_full: np.ndarray,
     u_nondb_sa: np.ndarray,
+    *,
+    require_s1u: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Build per-query `(x_db_absent, x_sa_arbiter)` matrices strictly aligned to `feats.unique_qids`.
 
@@ -1527,7 +1543,9 @@ def build_query_arbiter_features(
             nd_m1, nd_marg, _ = _top1_margin_ent(und_nd_uniq)
             nd_up1, _, _ = _top1_margin_ent(up_nd_uniq)
             jd = float(np.clip(nd_m1 - db_j1, -8.0, 8.0))
-            nd_top_hcp, dp_top = _sa_nd_top_key_phys_margin(feats, db_idx, nd_idx, u_phys, u_nondb_sa)
+            nd_top_hcp, dp_top = _sa_nd_top_key_phys_margin(
+                feats, db_idx, nd_idx, u_phys, u_nondb_sa, require_s1u=require_s1u
+            )
             hcp_f = 1.0 if nd_top_hcp else 0.0
             d_up_ndtop = dp_top if nd_top_hcp else 0.0
 
@@ -1604,6 +1622,7 @@ class CleanSlimIssuerConfig:
     sa_r1_jdiff_thr: float = 1.45
     sa_r1_dp_floor: float = -0.15
     sa_r1_wri_jdiff_floor: float = 1.20
+    sa_phys_elig_require_s1u: bool = True
     sa_r1_jdiff_boost: float = 0.35
     sa_r2_protect_jdiff: float = 0.85
     sa_low_ch_cap: int = 4
@@ -1867,7 +1886,9 @@ def _calibrate_sa_interleave_inner(
         w_q = 3.0 if (pool == "np" and cls in ("C1", "C2")) else (1.8 if cls in ("C1", "C2") else 1.0)
         s_nd_q = u_nd_inner[nd_idx].astype(np.float64)
         jdiff_q = float(np.max(s_nd_q) - np.max(u_nd_inner[db_idx]))
-        nd_top_hcp, dp_top = _sa_nd_top_key_phys_margin(feats, db_idx, nd_idx, u_phys_inner, u_nd_inner)
+        nd_top_hcp, dp_top = _sa_nd_top_key_phys_margin(
+            feats, db_idx, nd_idx, u_phys_inner, u_nd_inner, require_s1u=cfg.sa_phys_elig_require_s1u
+        )
         has_c1_hi = bool(feats.c1_verified_hi[db_idx].any())
         q_records.append(
             (
@@ -2090,7 +2111,9 @@ def train_clean_slim_fold(
 
     sg_phys_cons, _, has_sg_anchor = _compute_sg_phys_anchors(feats, cfg.extra_physics_cols)
     u_phys_oof_anc = (0.15 * u_phys_oof + 0.85 * sg_phys_cons) if has_sg_anchor else u_phys_oof
-    x_db_abs_all, x_sa_arb_all = build_query_arbiter_features(feats, u_phys_oof_anc, u_full_oof, u_nd_oof)
+    x_db_abs_all, x_sa_arb_all = build_query_arbiter_features(
+        feats, u_phys_oof_anc, u_full_oof, u_nd_oof, require_s1u=cfg.sa_phys_elig_require_s1u
+    )
     q_folds = np.array([q_to_fold.get(int(q), -1) for q in feats.unique_qids], dtype=np.int32)
     q_is_c3 = np.array([1.0 if q_to_cls.get(int(q)) == "C3" else 0.0 for q in feats.unique_qids], dtype=np.float64)
     q_w = np.array([2.0 if q_to_pool.get(int(q)) == "np" else 1.0 for q in feats.unique_qids], dtype=np.float64)
@@ -2137,7 +2160,9 @@ def train_clean_slim_fold(
         u_nd_cal[m_va_in] = bn_cal_in.predict(feats.x_nondb_sa[m_va_in])
 
         u_phys_cal_anc = (0.15 * u_phys_cal + 0.85 * sg_phys_cons) if has_sg_anchor else u_phys_cal
-        _, x_sa_arb_cal = build_query_arbiter_features(feats, u_phys_cal_anc, u_full_cal, u_nd_cal)
+        _, x_sa_arb_cal = build_query_arbiter_features(
+            feats, u_phys_cal_anc, u_full_cal, u_nd_cal, require_s1u=cfg.sa_phys_elig_require_s1u
+        )
         sa_arbiter_cal = fit_regularized_logistic(
             x_sa_arb_cal[q_tr_in_m],
             q_is_c3[q_tr_in_m],
@@ -2298,7 +2323,9 @@ class CleanSlimStackIssuer:
                     fg_f = np.asarray(fm.fit_gate_model.predict(q_fit_use), dtype=np.float64)
                     fg_raw += fg_f * inv_m
                 up_f_anc = (0.15 * up_f + 0.85 * sg_phys_cons) if has_sg_anchor else up_f
-                x_da, x_sa = build_query_arbiter_features(feats, up_f_anc, uf_f, un_f)
+                x_da, x_sa = build_query_arbiter_features(
+                    feats, up_f_anc, uf_f, un_f, require_s1u=self.cfg.sa_phys_elig_require_s1u
+                )
                 p_abs_db += fm.db_absent_model.predict_proba(x_da) * inv_m
                 if hasattr(fm.sa_arbiter_model, "predict_proba"):
                     x_sa_use = _align_feature_matrix(
@@ -2511,7 +2538,14 @@ class CleanSlimStackIssuer:
                     jdiff_q = float(snd_max - np.max(u_nd_sa[idx[is_db_q]]))
                     lp_nd_bayes = math.log(pi_eff) + _dedup_log_softmax_1d(s_nd_q, nd_keys_q, t_nd)
 
-                    nd_top_hcp, dp_top = _sa_nd_top_key_phys_margin(feats, idx[is_db_q], nd_rows, u_phys, u_nd_sa)
+                    nd_top_hcp, dp_top = _sa_nd_top_key_phys_margin(
+                        feats,
+                        idx[is_db_q],
+                        nd_rows,
+                        u_phys,
+                        u_nd_sa,
+                        require_s1u=self.cfg.sa_phys_elig_require_s1u,
+                    )
                     phys_r1_ok = (
                         (dp_top >= self.cfg.sa_r1_dp_floor)
                         if nd_top_hcp
