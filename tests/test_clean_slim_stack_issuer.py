@@ -1298,3 +1298,74 @@ def test_v22_keto_enol_tautomer_always_emits_stronger_smiles() -> None:
     assert iss_k["metric_key"].to_list() == iss_e["metric_key"].to_list()
     assert iss_k["smiles"].to_list() == iss_e["smiles"].to_list()
     assert np.allclose(iss_k["score"].to_numpy(), iss_e["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_e2e_tta_rep_tiebreak_row_order_invariant() -> None:
+    """Same-key rows differing ONLY in `e2e_tta_score`, reversed, must yield identical Rank 1 & SMILES."""
+    df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=171).with_columns(
+        pl.Series("e2e_tta_score", [0.1, 0.2, 0.3, 0.4, 0.5], dtype=pl.Float64),
+    )
+    taut_hi_tta = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit(4.5).alias("e2e_tta_score"),
+        pl.lit("CC(=O)C").alias("smiles"),
+    )
+    df_a = pl.concat([df, taut_hi_tta], how="vertical")
+    df_b = df_a.reverse()
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True)
+    fb = extract_clean_slim_features(df_b, slim_engines=True)
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0)
+
+    iss_a, _, _, _ = issuer.issue_top25_from_components(fa, issuer.predict_components(fa), k=25)
+    iss_b, _, _, _ = issuer.issue_top25_from_components(fb, issuer.predict_components(fb), k=25)
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+    assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
+    assert np.allclose(iss_a["score"].to_numpy(), iss_b["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_c1_vetoed_enol_never_beats_nonvetoed_keto_smiles() -> None:
+    """When a C1-vetoed enol has a higher pre-veto `score_db` than its non-vetoed keto
+    counterpart sharing `metric_key`, final dedup MUST use post-veto `score_db` and ALWAYS
+    emit the non-vetoed keto SMILES regardless of row order."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=181).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit("CC(=O)C")).otherwise(pl.col("smiles")).alias("smiles"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(-1.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(-1.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(-1.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(18.0).otherwise(12.0).alias("s1u_v5"),
+    )
+    # Enol shares Q1_DB_0, has TERRIBLE physics (so phys_gap > 2.25 -> C1-vetoed!) + verified C1 flag
+    vetoed_enol = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit("CC(=C)O").alias("smiles"),
+        pl.lit(-10.0).alias("fwd6_lce_bilat"),
+        pl.lit(-10.0).alias("e2e_score"),
+        pl.lit(-10.0).alias("e2e_v2_score"),
+        pl.lit(4.0).alias("s1u_v5"),
+        pl.lit(0.90).alias("c1_prob"),
+        pl.lit(5.0).alias("c1_max_n_matched"),
+        pl.lit(True).alias("c1_verified"),
+    )
+    df_keto_first = pl.concat([df, vetoed_enol], how="vertical")
+    df_enol_first = pl.concat([vetoed_enol, df], how="vertical")
+
+    fk = extract_clean_slim_features(df_keto_first, slim_engines=True)
+    idx_c1 = fk.full_feat_names.index("c1_has_2peaks")
+    idx_f6 = fk.full_feat_names.index("fwd6_lce__z")
+
+    # Pre-veto u_full gives vetoed_enol a HUGE score via c1_has_2peaks (+20.0), while keto gets +3.0;
+    # post-veto, vetoed_enol reverts to u_phys (negative), so keto (+3.0) MUST win the emitted SMILES!
+    class _C1BiasedFullBooster:
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            return 2.0 * x[:, idx_f6].astype(np.float64) + 20.0 * x[:, idx_c1].astype(np.float64)
+
+    issuer = _make_stub_issuer(fk, fg_bias=+6.0, abs_bias=-4.0)
+    issuer.folds[0].u_full_booster = _C1BiasedFullBooster()
+
+    iss_k, _, _, _ = issuer.issue_top25(df_keto_first, k=25)
+    iss_e, _, _, _ = issuer.issue_top25(df_enol_first, k=25)
+    assert iss_k.filter(pl.col("rank") == 1)["metric_key"].to_list() == ["Q1_DB_0"]
+    assert iss_k.filter(pl.col("rank") == 1)["smiles"].to_list() == ["CC(=O)C"]
+    assert iss_e.filter(pl.col("rank") == 1)["smiles"].to_list() == ["CC(=O)C"]
+    assert iss_k["metric_key"].to_list() == iss_e["metric_key"].to_list()
+    assert iss_k["smiles"].to_list() == iss_e["smiles"].to_list()
+    assert np.allclose(iss_k["score"].to_numpy(), iss_e["score"].to_numpy(), atol=1e-12, rtol=0.0)

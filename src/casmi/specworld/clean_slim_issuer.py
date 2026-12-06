@@ -645,11 +645,43 @@ def extract_clean_slim_features(
         else list(mkeys)
     )
 
+    # -----------------------------------------------------------------------
+    # 1. Pure-Physics Feature Matrix `x_phys` (`D_full` + shift-invariant `s1u_v5` ONLY!)
+    #    Uses ONLY continuous relative transforms over unique canonical keys (0.0 ULP invariant
+    #    to catalogue/route flags, priors, duplicate rows, and legacy ranks; NO missingness masks `__m`).
+    engines: list[tuple[str, str, str | None, str | None, float]] = list(SLIM_STAGEB_ENGINES)
+    if not slim_engines:
+        engines.extend(FULL_STAGEB_EXTRA_ENGINES)
+
+    seen_eng_cols = {c[1] for c in engines}
+    plugin_spec_by_col = {pcol: (pname, pweight) for pname, pcol, pweight in PLUGIN_SPECMASTER_PHYSICS}
+    for col in extra_physics_cols:
+        if not is_allowed_extra_physics_col(col, slim_engines=slim_engines):
+            raise ValueError(f"[extract_clean_slim_features] Disallowed extra_physics_col: {col!r}")
+        if col not in seen_eng_cols:
+            if col in plugin_spec_by_col:
+                pname, pweight = plugin_spec_by_col[col]
+                engines.append((pname, col, None, None, pweight))
+            else:
+                engines.append((f"plug_{col}", col, None, None, 0.25))
+            seen_eng_cols.add(col)
+
     # Deduplicate canonical `metric_key`s BEFORE computing query-relative feature transforms so
     # exact duplicates or tautomer copies (winning OR non-winning) have 0.0 ULP effect on mean/std/pct!
-    # Tie-break strictly on ALL active pure-physics scores (including extra_physics_cols like
-    # `sdelta_score`/`su31_*`) + SMILES (zero catalogue/prior dependency -> x_phys stays 0.0 ULP prior-invariant).
-    _rk_col_names = ("fwd6_lce_bilat", "e2e_score", "e2e_v2_score", "s1u_v5") + tuple(sorted(extra_physics_cols))
+    # Tie-break structurally over EVERY active pure-physics input column (including all engine base/TTA/stock
+    # columns like `e2e_tta_score`, `s1u_v5`, FormulaHead, and all `extra_physics_cols`) + SMILES
+    # (zero catalogue/prior dependency -> x_phys stays 0.0 ULP prior-invariant).
+    _rk_seen: set[str] = set()
+    _rk_col_names: list[str] = []
+    for _, base_c, tta_c, stock_c, _ in engines:
+        for cname in (base_c, tta_c, stock_c):
+            if cname and cname in df.columns and cname not in _rk_seen:
+                _rk_seen.add(cname)
+                _rk_col_names.append(cname)
+    for cname in ("s1u_v5", "s1u_v5_tta", "fh_logp", "fh_prob", *sorted(extra_physics_cols)):
+        if cname in df.columns and cname not in _rk_seen:
+            _rk_seen.add(cname)
+            _rk_col_names.append(cname)
     _rk_cols = [np.nan_to_num(_safe_f64(df, c, -1e9), nan=-1e9) for c in _rk_col_names]
 
     def _canonical_rep_mask(subset: np.ndarray | None) -> np.ndarray:
@@ -675,27 +707,6 @@ def extract_clean_slim_features(
     anchor_all = _canonical_rep_mask(None)
     anchor_db = _canonical_rep_mask(is_db & is_stagea)
     anchor_nd_sa = _canonical_rep_mask((~is_db) & is_stagea)
-
-    # -----------------------------------------------------------------------
-    # 1. Pure-Physics Feature Matrix `x_phys` (`D_full` + shift-invariant `s1u_v5` ONLY!)
-    #    Uses ONLY continuous relative transforms over ALL query rows (0.0 ULP invariant
-    #    to catalogue/route flags, priors, and legacy ranks; NO missingness masks `__m`).
-    engines: list[tuple[str, str, str | None, str | None, float]] = list(SLIM_STAGEB_ENGINES)
-    if not slim_engines:
-        engines.extend(FULL_STAGEB_EXTRA_ENGINES)
-
-    seen_eng_cols = {c[1] for c in engines}
-    plugin_spec_by_col = {pcol: (pname, pweight) for pname, pcol, pweight in PLUGIN_SPECMASTER_PHYSICS}
-    for col in extra_physics_cols:
-        if not is_allowed_extra_physics_col(col, slim_engines=slim_engines):
-            raise ValueError(f"[extract_clean_slim_features] Disallowed extra_physics_col: {col!r}")
-        if col not in seen_eng_cols:
-            if col in plugin_spec_by_col:
-                pname, pweight = plugin_spec_by_col[col]
-                engines.append((pname, col, None, None, pweight))
-            else:
-                engines.append((f"plug_{col}", col, None, None, 0.25))
-            seen_eng_cols.add(col)
 
     phys_cols: list[np.ndarray] = []
     phys_names: list[str] = []
@@ -2443,6 +2454,7 @@ class CleanSlimStackIssuer:
             # Assemble final scores `lk` on this query's canonical mixed slate
             lk = np.full(nv, -1e6, dtype=np.float64)
             lk_pre_t2: np.ndarray | None = None
+            db_tiebreak_q = u_phys[idx].astype(np.float64).copy()
 
             if physics_only or (has_db and fge_q == 0.0):
                 # Pure-physics / SwapGuard-killed path: strictly `u_phys` on DB (0.0 ULP algebraic
@@ -2478,6 +2490,7 @@ class CleanSlimStackIssuer:
                     t2_applied = bool(c1_t2_q[is_db_q].any())
                     if t2_applied:
                         s_db_q = s_db_q + self.cfg.c1_t2_boost * c1_t2_q[is_db_q].astype(np.float64)
+                    db_tiebreak_q[is_db_q] = s_db_q
 
                 slate_kw = {
                     "nv": nv,
@@ -2521,7 +2534,7 @@ class CleanSlimStackIssuer:
                 key=lambda j: (
                     -float(lk[j]),
                     feats.metric_keys[int(idx[j])],
-                    -float(score_db[int(idx[j])])
+                    -float(db_tiebreak_q[j])
                     if bool(is_db_q[j])
                     else (-float(u_nd_sa[int(idx[j])]) if bool(is_nd_sa_q[j]) else -float(s_p2_q[j])),
                     -float(u_phys[int(idx[j])]),
