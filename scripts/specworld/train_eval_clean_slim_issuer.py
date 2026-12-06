@@ -13,8 +13,10 @@ to automatically attach `SpecMaster-Physics v1` parquets and re-evaluate the ful
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
+import re
 import sys
 import time
 from pathlib import Path
@@ -446,6 +448,127 @@ def _run_terminal_swapguard(
     }
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+_REGISTERED_SG_PERM_SHA256 = "cab797b9f42891ebbdafcca8685f88de3fd74533b2a12e29b009871e820a5071"
+_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256 = "d7fbd3b0c0a54d4a28544521497b4613e450e2b2119e687e6255fd8775574b99"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_E2E_EQ_VERIFIED_PANELS: tuple[str, ...] = ("w1", "h1", "np500", "sg_right", "sg_perm")
+_E2E_EQ_SCORE_COLS: frozenset[str] = frozenset({"e2e_v10_eq_score", "e2e_v2_eq_score"})
+
+
+def _scan_set_sha256_file(queries_pq: Path) -> str:
+    qdf = pl.read_parquet(queries_pq, columns=["qid", "spectra"]).sort("qid")
+    h = hashlib.sha256()
+    for q, sp in qdf.select("qid", "spectra").iter_rows():
+        joined = ",".join(str(int(s)) for s in (sp or ()))
+        h.update(f"{int(q)}:{joined}\n".encode())
+    return h.hexdigest()
+
+
+def _verify_e2e_eq_provenance(
+    e2e_eq_dir: Path,
+    panels: tuple[str, ...] = _E2E_EQ_VERIFIED_PANELS,
+) -> dict[str, Any]:
+    """Fail-closed SHA-256 verification of `e2e_eq_dir` parquets against `provenance.json`."""
+    prov_path = e2e_eq_dir / "provenance.json"
+    if not prov_path.is_file():
+        prov_path = e2e_eq_dir.parent / "provenance.json"
+    if not prov_path.is_file():
+        raise RuntimeError(f"[e2e_eq] FAIL-CLOSED: missing provenance.json in {e2e_eq_dir}!")
+    prov = json.loads(prov_path.read_text())
+    donor_sha = prov.get("sg_perm_donor_sha256")
+    if not isinstance(donor_sha, str) or not _SHA256_HEX_RE.fullmatch(donor_sha) or donor_sha != _REGISTERED_SG_PERM_SHA256:
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: sg_perm_donor_sha256 mismatch/invalid "
+            f"({donor_sha!r} != {_REGISTERED_SG_PERM_SHA256})!"
+        )
+    ms = prov.get("max_scans_per_bag")
+    if ms is None or isinstance(ms, bool) or not isinstance(ms, int) or ms != 16:
+        raise ValueError(
+            f"[e2e_eq] FAIL-CLOSED: {prov_path} invalid max_scans_per_bag={ms!r} (must be exact 16)!"
+        )
+    scan_sha = prov.get("sg_perm_packed_scan_set_sha256")
+    if not isinstance(scan_sha, str) or not _SHA256_HEX_RE.fullmatch(scan_sha):
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: {prov_path} missing/invalid 64-hex sg_perm_packed_scan_set_sha256={scan_sha!r}!"
+        )
+    if scan_sha != _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256:
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs registered cap-16 digest "
+            f"({scan_sha} != {_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256})!"
+        )
+    live_sg_perm_q = e2e_eq_dir.parent / "packs/sg_perm/queries.parquet"
+    if live_sg_perm_q.is_file():
+        live_scan_sha = _scan_set_sha256_file(live_sg_perm_q)
+        if scan_sha != live_scan_sha:
+            raise RuntimeError(
+                f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs live {live_sg_perm_q} "
+                f"({scan_sha} != {live_scan_sha})!"
+            )
+    slate_hashes = prov.get("per_slate_sha256") or {}
+    verified_paths: dict[str, Path] = {}
+    for panel in panels:
+        pq = e2e_eq_dir / f"{panel}.parquet"
+        if not pq.is_file():
+            raise RuntimeError(f"[e2e_eq] FAIL-CLOSED: missing required parquet {pq}!")
+        exp_h = slate_hashes.get(panel)
+        live_h = _sha256_file(pq)
+        if not isinstance(exp_h, str) or not _SHA256_HEX_RE.fullmatch(exp_h) or live_h != exp_h:
+            raise RuntimeError(
+                f"[e2e_eq] FAIL-CLOSED: {pq} SHA-256 mismatch (live={live_h} != provenance={exp_h!r})!"
+            )
+        verified_paths[panel] = pq.resolve()
+    prov["_verified_paths"] = verified_paths
+    return prov
+
+
+def _verified_e2e_eq_parquet(e2e_eq_prov: dict[str, Any] | None, panel: str) -> list[Path]:
+    """Return ONLY the hash-verified canonical `<panel>.parquet` from `e2e_eq_dir` (never unverified aliases!)."""
+    if not e2e_eq_prov:
+        return []
+    vp = e2e_eq_prov.get("_verified_paths") or {}
+    p = vp.get(panel)
+    return [p] if isinstance(p, Path) else []
+
+
+def _resolve_panel_plugin_parquets(
+    extra_phys_dir: Path | None,
+    e2e_eq_dir: Path | None,
+    e2e_eq_prov: dict[str, Any] | None,
+    *,
+    need_e2e_eq: bool,
+    panel_key: str,
+    aliases: tuple[str, ...],
+) -> list[Path]:
+    """Combine `extra_phys_dir` parquets with hash-verified `e2e_eq` canonical parquet.
+
+    Fail-closed: never appends unverified alias files when `extra_phys_dir == e2e_eq_dir`,
+    and rejects any unverified parquet carrying `e2e_v10_eq_score`/`e2e_v2_eq_score` columns.
+    """
+    verified_for_panel = (e2e_eq_prov or {}).get("_verified_paths", {}).get(panel_key)
+    same_dir = extra_phys_dir is not None and e2e_eq_dir is not None and extra_phys_dir.resolve() == e2e_eq_dir.resolve()
+    p1: list[Path] = []
+    if extra_phys_dir is not None and not same_dir and (e2e_eq_dir is not None or not need_e2e_eq):
+        for cand in _find_plugin_parquets(extra_phys_dir, aliases):
+            cand_res = cand.resolve()
+            if need_e2e_eq and cand_res != verified_for_panel:
+                cols = set(pl.read_parquet_schema(cand_res).keys())
+                if cols & _E2E_EQ_SCORE_COLS:
+                    raise RuntimeError(
+                        f"[e2e_eq] FAIL-CLOSED: unverified/cross-panel parquet {cand_res} contains {sorted(cols & _E2E_EQ_SCORE_COLS)}!"
+                    )
+            p1.append(cand_res)
+    p2 = _verified_e2e_eq_parquet(e2e_eq_prov, panel_key) if need_e2e_eq else []
+    return p1 + [p for p in p2 if p not in p1]
+
+
 def _find_plugin_parquets(plugin_dir: Path | None, panel_aliases: tuple[str, ...]) -> list[Path]:
     if plugin_dir is None or not plugin_dir.is_dir():
         return []
@@ -519,6 +642,18 @@ def main() -> None:
         action="store_true",
         help="Substitute legacy fwd6_lce_bilat/fwd6_explained with embargo-clean fwd6v2_* from extra-physics parquets",
     )
+    ap.add_argument(
+        "--e2e-eq-dir",
+        type=Path,
+        default=None,
+        help="Optional Equal-Evidence E2E-v10.2 + E2E-v2 export dir (w1/h1/np500/sg_right/sg_perm.parquet)",
+    )
+    ap.add_argument(
+        "--e2e-eq-mode",
+        choices=("none", "coalesce", "coalesce_anchored", "coalesce_sawri", "substitute"),
+        default="none",
+        help="How to apply e2e_v10_eq_score/e2e_v2_eq_score on Stage-A",
+    )
     ap.add_argument("--workers", type=int, default=0, help="CPU workers (0 = casmi.compile_cache.grant())")
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=20261205)
@@ -571,22 +706,48 @@ def main() -> None:
 
         # Attach optional external physics plug-in parquets (resolve symlink ONCE so all panels pin one generation!)
         extra_phys_dir = Path(args.extra_physics_dir).resolve() if args.extra_physics_dir is not None else None
-        w1_plug = _find_plugin_parquets(extra_phys_dir, ("w1", "w1_full_mixed", "w1_enriched"))
-        h1_plug = _find_plugin_parquets(extra_phys_dir, ("h1", "h1_mixed", "h1_enriched"))
-        np_plug = _find_plugin_parquets(extra_phys_dir, ("np500", "np500_mixed", "np500_enriched"))
-        c3_plug = _find_plugin_parquets(extra_phys_dir, ("c3np", "w1_c3np_dbonly_mixed", "c3np_enriched"))
-        zd_plug = _find_plugin_parquets(extra_phys_dir, ("z_np_dbdecoys", "znp", "znp_enriched"))
-        ze_plug = _find_plugin_parquets(extra_phys_dir, ("z_np_emptydb", "z_np_emptydb_mixed"))
-        sgr_plug = _find_plugin_parquets(extra_phys_dir, ("sg_right", "sg_right_enriched"))
-        sgp_plug = _find_plugin_parquets(extra_phys_dir, ("sg_perm", "sg_perm_enriched"))
+        e2e_eq_dir = Path(args.e2e_eq_dir).resolve() if args.e2e_eq_dir is not None else None
+        e2e_eq_mode = str(args.e2e_eq_mode)
+        if e2e_eq_dir is not None and e2e_eq_mode == "none":
+            e2e_eq_mode = "coalesce"
+        need_e2e_eq = e2e_eq_mode != "none"
+        if need_e2e_eq and e2e_eq_dir is None and extra_phys_dir is None:
+            raise ValueError("--e2e-eq-mode requires --e2e-eq-dir or --extra-physics-dir")
+        e2e_eq_prov: dict[str, Any] | None = None
+        if need_e2e_eq:
+            verify_dir = e2e_eq_dir if e2e_eq_dir is not None else extra_phys_dir
+            assert verify_dir is not None
+            e2e_eq_prov = _verify_e2e_eq_provenance(verify_dir)
+
+        def _panel_plugs(panel_key: str, aliases: tuple[str, ...]) -> list[Path]:
+            return _resolve_panel_plugin_parquets(
+                extra_phys_dir,
+                e2e_eq_dir,
+                e2e_eq_prov,
+                need_e2e_eq=need_e2e_eq,
+                panel_key=panel_key,
+                aliases=aliases,
+            )
+
+        w1_plug = _panel_plugs("w1", ("w1", "w1_full_mixed", "w1_enriched"))
+        h1_plug = _panel_plugs("h1", ("h1", "h1_mixed", "h1_enriched"))
+        np_plug = _panel_plugs("np500", ("np500", "np500_mixed", "np500_enriched"))
+        c3_plug = _panel_plugs("c3np", ("c3np", "w1_c3np_dbonly_mixed", "c3np_enriched"))
+        zd_plug = _panel_plugs("z_np_dbdecoys", ("z_np_dbdecoys", "znp", "znp_enriched"))
+        ze_plug = _panel_plugs("z_np_emptydb", ("z_np_emptydb", "z_np_emptydb_mixed"))
+        sgr_plug = _panel_plugs("sg_right", ("sg_right", "sg_right_enriched"))
+        sgp_plug = _panel_plugs("sg_perm", ("sg_perm", "sg_perm_enriched"))
+        c3_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "c3np"))
+        zd_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "z_np_dbdecoys"))
+        ze_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "z_np_emptydb"))
 
         sub_f6v2 = bool(args.substitute_fwd6v2)
         w1_df, extra_cols = attach_extra_physics_parquets(
-            w1_df, w1_plug, slim_engines=True, substitute_fwd6v2=sub_f6v2
+            w1_df, w1_plug, slim_engines=True, substitute_fwd6v2=sub_f6v2, e2e_eq_mode=e2e_eq_mode
         )
         print(
             f"[load] Loaded all panels in {time.monotonic() - t0:.1f}s "
-            f"(workers={workers}, substitute_fwd6v2={sub_f6v2}, extra_physics_cols={list(extra_cols)})",
+            f"(workers={workers}, substitute_fwd6v2={sub_f6v2}, e2e_eq_mode={e2e_eq_mode}, extra_physics_cols={list(extra_cols)})",
             flush=True,
         )
 
@@ -603,6 +764,7 @@ def main() -> None:
             slim_engines=True,
             extra_physics_cols=extra_cols,
             substitute_fwd6v2=sub_f6v2,
+            e2e_eq_mode=e2e_eq_mode,
             sa_phys_elig_require_s1u=(not bool(args.allow_sawri_phys_gate)),
         )
         w1_folds = make_family_folds(w1_owners["family"].to_numpy(), n_folds=5, seed=20261129)
@@ -638,7 +800,7 @@ def main() -> None:
             va_q_m = q_folds == f
             va_df = w1_df.filter(pl.Series(va_row_m))
             _, va_qs, va_sc, _ = fold_issuer.issue_top25(
-                va_df, k=25, extra_physics_parquets=w1_plug if sub_f6v2 else None
+                va_df, k=25, extra_physics_parquets=w1_plug if (sub_f6v2 or need_e2e_eq) else None
             )
             oof_row_scores[va_row_m] = va_sc
             oof_u_phys[va_row_m] = fm.u_phys_booster.predict(w1_feats.x_phys[va_row_m])
@@ -662,13 +824,13 @@ def main() -> None:
         # 3. Strict OOF evaluation on W1 C3/np DB-only (routed strictly through held-out outer fold!)
         c3np_row_folds = np.array([q_to_fold.get(int(q), -1) for q in c3np_df["qid"].to_list()], dtype=np.int32)
         sc_c3 = np.full(c3np_df.height, -1e9, dtype=np.float64)
-        if sub_f6v2 and not c3_plug:
+        if (sub_f6v2 and not c3_plug) or (need_e2e_eq and not c3_has_e2e):
             aud_c3 = {
                 "n_queries": int(c3np_owners.height),
                 "oof_strict": True,
-                "c3np_skipped_no_fwd6v2_sidecar": True,
+                "c3np_skipped_no_sidecar": True,
             }
-            print("[eval] Skipping C3/np DB-only (no c3np fwd6v2 sidecar in extra_physics_dir).", flush=True)
+            print("[eval] Skipping C3/np DB-only (no c3np sidecar).", flush=True)
         else:
             c3_aud_p2_elig = 0
             c3_aud_p2_r1 = 0
@@ -698,16 +860,16 @@ def main() -> None:
         # 3b. Zero-shot evaluation on blind panels (H1, NP500, z_np_DB, z_np_Empty)
         iss_h1, _, sc_h1, aud_h1 = issuer.issue_top25(h1_df, k=25, extra_physics_parquets=h1_plug)
         iss_np, _, sc_np, aud_np = issuer.issue_top25(np_df, k=25, extra_physics_parquets=np_plug)
-        if sub_f6v2 and not zd_plug:
+        if (sub_f6v2 and not zd_plug) or (need_e2e_eq and not zd_has_e2e):
             sc_zd = np.full(znp_db_df.height, -1e9, dtype=np.float64)
-            aud_zd = {"n_queries": int(znp_owners.height), "z_np_skipped_no_fwd6v2_sidecar": True}
-            print("[eval] Skipping z_np_DB (no z_np fwd6v2 sidecar in extra_physics_dir).", flush=True)
+            aud_zd = {"n_queries": int(znp_owners.height), "z_np_skipped_no_sidecar": True}
+            print("[eval] Skipping z_np_DB (no z_np sidecar).", flush=True)
         else:
             _, _, sc_zd, aud_zd = issuer.issue_top25(znp_db_df, k=25, extra_physics_parquets=zd_plug)
-        if sub_f6v2 and not ze_plug:
+        if (sub_f6v2 and not ze_plug) or (need_e2e_eq and not ze_has_e2e):
             sc_ze = np.full(znp_empty_df.height, -1e9, dtype=np.float64)
-            aud_ze = {"n_queries": int(znp_owners.height), "z_np_skipped_no_fwd6v2_sidecar": True}
-            print("[eval] Skipping z_np_Empty (no z_np fwd6v2 sidecar in extra_physics_dir).", flush=True)
+            aud_ze = {"n_queries": int(znp_owners.height), "z_np_skipped_no_sidecar": True}
+            print("[eval] Skipping z_np_Empty (no z_np sidecar).", flush=True)
         else:
             _, _, sc_ze, aud_ze = issuer.issue_top25(znp_empty_df, k=25, extra_physics_parquets=ze_plug)
 
@@ -774,16 +936,16 @@ def main() -> None:
         # Also check DB-only `u_phys` & `u_full` diagnostics on H1 / NP500 / W1_EnvNP_DB (with extra_physics attached!)
         h1_diag_df, _ = (
             attach_extra_physics_parquets(
-                h1_df, h1_plug, slim_engines=True, allowed_cols=extra_cols, substitute_fwd6v2=sub_f6v2
+                h1_df, h1_plug, slim_engines=True, allowed_cols=extra_cols, substitute_fwd6v2=sub_f6v2, e2e_eq_mode=e2e_eq_mode
             )
-            if (extra_cols or sub_f6v2)
+            if (extra_cols or sub_f6v2 or need_e2e_eq)
             else (h1_df, ())
         )
         np_diag_df, _ = (
             attach_extra_physics_parquets(
-                np_df, np_plug, slim_engines=True, allowed_cols=extra_cols, substitute_fwd6v2=sub_f6v2
+                np_df, np_plug, slim_engines=True, allowed_cols=extra_cols, substitute_fwd6v2=sub_f6v2, e2e_eq_mode=e2e_eq_mode
             )
-            if (extra_cols or sub_f6v2)
+            if (extra_cols or sub_f6v2 or need_e2e_eq)
             else (np_df, ())
         )
         h1_feats = extract_clean_slim_features(h1_diag_df, slim_engines=True, extra_physics_cols=extra_cols)
@@ -851,6 +1013,7 @@ def main() -> None:
         "workers": workers,
         "extra_physics_cols": list(extra_cols),
         "substitute_fwd6v2": sub_f6v2,
+        "e2e_eq_mode": e2e_eq_mode,
         "scope": scope.report(),
         "fold_logs": fold_logs,
         "arms": {

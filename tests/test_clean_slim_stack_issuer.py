@@ -2059,4 +2059,486 @@ def test_substitute_fwd6v2_stagea_precedence_over_gc_v3_flag(tmp_path: Path) -> 
         attach_extra_physics_parquets(df, [p], slim_engines=True, substitute_fwd6v2=True)
 
 
+def test_e2e_eq_coalesce_and_substitute_invariants(tmp_path: Path) -> None:
+    """Verify fail-closed `e2e_eq_mode` (`coalesce` & `substitute`):
+    1. `coalesce` fills ONLY missing (`null`/`NaN`) `e2e_score`/`e2e_v2_score`, leaving finite DB scores untouched.
+    2. `substitute` replaces Stage-A `e2e_score`/`e2e_v2_score` and clears Stage-A `e2e_tta_score`.
+    3. Both modes fail closed on missing sidecars or any null/non-finite Stage-A row (even if `is_gc_v3=True`).
+    4. `e2e_v10_eq_score`/`e2e_v2_eq_score` are NOT duplicated in `attached` extra physics columns.
+    """
+    df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=2, n_p2=1, seed=423).with_columns(
+        pl.when(pl.col("is_db")).then(pl.lit(3.25)).otherwise(pl.lit(None)).alias("e2e_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(2.75)).otherwise(pl.lit(float("nan"))).alias("e2e_v2_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(3.50)).otherwise(pl.lit(None)).alias("e2e_tta_score"),
+    )
+    plug = df.filter(~pl.col("is_pass2_c3")).select(
+        "qid",
+        "ik14",
+        pl.lit(1.50).alias("e2e_v10_eq_score"),
+        pl.lit(1.25).alias("e2e_v2_eq_score"),
+    )
+    p = tmp_path / "e2e_eq.parquet"
+    plug.write_parquet(p)
+
+    # 1. coalesce: preserves finite DB (3.25 / 2.75), fills non-DB Stage-A (1.50 / 1.25), drops temp cols
+    out_c, att_c = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce")
+    assert "e2e_v10_eq_score" not in out_c.columns and "e2e_v2_eq_score" not in out_c.columns
+    assert att_c == ()
+    db_rows = out_c.filter(pl.col("is_db"))
+    nd_rows = out_c.filter((~pl.col("is_db")) & pl.col("is_stagea"))
+    assert np.allclose(db_rows["e2e_score"].to_numpy(), 3.25)
+    assert np.allclose(db_rows["e2e_v2_score"].to_numpy(), 2.75)
+    assert np.allclose(nd_rows["e2e_score"].to_numpy(), 1.50)
+    assert np.allclose(nd_rows["e2e_v2_score"].to_numpy(), 1.25)
+
+    # 2. substitute: replaces ALL Stage-A (DB + non-DB) with 1.50 / 1.25 and clears Stage-A e2e_tta_score
+    out_s, att_s = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="substitute")
+    assert att_s == ()
+    sa_s = out_s.filter(~pl.col("is_pass2_c3"))
+    assert np.allclose(sa_s["e2e_score"].to_numpy(), 1.50)
+    assert np.allclose(sa_s["e2e_v2_score"].to_numpy(), 1.25)
+    assert int(sa_s["e2e_tta_score"].is_not_null().sum()) == 0
+
+    # 2b. coalesce_anchored: shifts non-DB fill by median(old_db - new_db) = (3.25 - 1.50) = +1.75 -> 3.25
+    out_a, att_a = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_anchored")
+    assert att_a == ()
+    nd_a = out_a.filter((~pl.col("is_db")) & pl.col("is_stagea"))
+    assert np.allclose(nd_a["e2e_score"].to_numpy(), 3.25)
+    assert np.allclose(nd_a["e2e_v2_score"].to_numpy(), 2.75)
+
+    # 2c. coalesce_sawri: fills ONLY is_wri_stagea rows (anchor-shifted), leaving missing SA_edit null!
+    df_wri = df.with_columns(
+        pl.when((~pl.col("is_db")) & pl.col("is_stagea") & (pl.col("metric_key").str.ends_with("_0")))
+        .then(pl.lit(True))
+        .otherwise(pl.lit(False))
+        .alias("is_wri_stagea")
+    )
+    out_w, att_w = attach_extra_physics_parquets(df_wri, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+    assert att_w == ()
+    wri_w = out_w.filter(pl.col("is_wri_stagea"))
+    ed_w = out_w.filter((~pl.col("is_db")) & pl.col("is_stagea") & (~pl.col("is_wri_stagea")))
+    assert np.allclose(wri_w["e2e_score"].to_numpy(), 3.25)
+    assert int(ed_w["e2e_score"].is_null().sum()) == ed_w.height
+
+    # 3. fail-closed on missing parquet or missing Stage-A row
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, None, slim_engines=True, e2e_eq_mode="coalesce")
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, [tmp_path / "missing.parquet"], slim_engines=True, e2e_eq_mode="coalesce")
+    p_bad = tmp_path / "e2e_eq_bad.parquet"
+    plug.slice(1, plug.height - 1).write_parquet(p_bad)
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, [p_bad], slim_engines=True, e2e_eq_mode="coalesce")
+
+
+def test_coalesce_sawri_duplicate_db_anchor_zero_ulp_invariance(tmp_path: Path) -> None:
+    """P1 #2 regression: repeating an identical DB row must have exact 0.0 ULP effect on `coalesce_sawri` filled scores."""
+    df = _make_synthetic_slate(n_q=1, n_db=3, n_nd=1, n_p2=0, seed=431).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit(10.0))
+        .when(pl.col("metric_key") == "Q1_DB_1").then(pl.lit(2.0))
+        .when(pl.col("metric_key") == "Q1_DB_2").then(pl.lit(1.0))
+        .otherwise(pl.lit(None)).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit(9.0))
+        .when(pl.col("metric_key") == "Q1_DB_1").then(pl.lit(2.0))
+        .when(pl.col("metric_key") == "Q1_DB_2").then(pl.lit(1.0))
+        .otherwise(pl.lit(None)).alias("e2e_v2_score"),
+        pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea"),
+    )
+    plug = df.select(
+        "qid",
+        "ik14",
+        pl.lit(0.0).alias("e2e_v10_eq_score"),
+        pl.lit(0.0).alias("e2e_v2_eq_score"),
+    )
+    p = tmp_path / "e2e_eq_dup.parquet"
+    plug.write_parquet(p)
+
+    # Duplicate Q1_DB_0 three extra times: without canonical metric_key dedup, median shifts from 2.0 to 10.0!
+    dup_db0 = df.filter(pl.col("metric_key") == "Q1_DB_0")
+    df_dup = pl.concat([df, dup_db0, dup_db0, dup_db0], how="vertical")
+
+    out_base, _ = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+    out_dup, _ = attach_extra_physics_parquets(df_dup, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+
+    wri_base_v10 = float(out_base.filter(pl.col("is_wri_stagea"))["e2e_score"].item())
+    wri_dup_v10 = float(out_dup.filter(pl.col("is_wri_stagea"))["e2e_score"].item())
+    wri_base_v2 = float(out_base.filter(pl.col("is_wri_stagea"))["e2e_v2_score"].item())
+    wri_dup_v2 = float(out_dup.filter(pl.col("is_wri_stagea"))["e2e_v2_score"].item())
+    assert wri_base_v10 == 2.0 and wri_dup_v10 == wri_base_v10
+    assert wri_base_v2 == 2.0 and wri_dup_v2 == wri_base_v2
+
+
+def test_coalesce_sawri_missing_legacy_col_fills_only_sawri(tmp_path: Path) -> None:
+    """P1 #2 regression: when legacy `e2e_score`/`e2e_v2_score` is absent, `coalesce_sawri` fills ONLY `SA_wri` rows."""
+    df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=2, n_p2=0, seed=433).drop(["e2e_score", "e2e_v2_score"]).with_columns(
+        pl.when((~pl.col("is_db")) & (pl.col("metric_key").str.ends_with("_0")))
+        .then(pl.lit(True))
+        .otherwise(pl.lit(False))
+        .alias("is_wri_stagea")
+    )
+    plug = df.select(
+        "qid",
+        "ik14",
+        pl.lit(1.75).alias("e2e_v10_eq_score"),
+        pl.lit(1.25).alias("e2e_v2_eq_score"),
+    )
+    p = tmp_path / "e2e_eq_nolg.parquet"
+    plug.write_parquet(p)
+
+    out, att = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+    assert att == ()
+    wri = out.filter(pl.col("is_wri_stagea"))
+    non_wri = out.filter(~pl.col("is_wri_stagea"))
+    assert np.allclose(wri["e2e_score"].to_numpy(), 1.75)
+    assert np.allclose(wri["e2e_v2_score"].to_numpy(), 1.25)
+    assert int(non_wri["e2e_score"].is_null().sum()) == non_wri.height
+    assert int(non_wri["e2e_v2_score"].is_null().sum()) == non_wri.height
+
+
+def test_coalesce_sawri_strict_route_precedence_over_writer_flag(tmp_path: Path) -> None:
+    """Round-2 P1 #3: DB or `is_edit_sa` rows carrying `is_wri_stagea=True` MUST NOT receive `coalesce_sawri` fill."""
+    df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=2, n_p2=0, seed=439).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit(4.0)).otherwise(pl.lit(None)).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit(3.0)).otherwise(pl.lit(None)).alias("e2e_v2_score"),
+        pl.lit(True).alias("is_wri_stagea"),
+        pl.when(pl.col("metric_key") == "Q1_ND_0").then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_edit_sa"),
+        pl.lit(False).alias("is_edit_stagea"),
+    )
+    plug = df.select(
+        "qid",
+        "ik14",
+        pl.lit(1.0).alias("e2e_v10_eq_score"),
+        pl.lit(1.0).alias("e2e_v2_eq_score"),
+    )
+    p = tmp_path / "e2e_eq_prec.parquet"
+    plug.write_parquet(p)
+
+    out, _ = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+    # Q1_DB_1 (is_db=True, e2e_score=None, is_wri_stagea=True) and Q1_ND_0 (is_edit_sa=True) MUST stay null!
+    assert out.filter(pl.col("metric_key") == "Q1_DB_1")["e2e_score"].item() is None
+    assert out.filter(pl.col("metric_key") == "Q1_ND_0")["e2e_score"].item() is None
+    # Q1_ND_1 (pure SA_wri: ~is_db & ~is_edit_sa & is_wri_stagea) MUST get anchor-shifted fill (1.0 + 3.0 = 4.0)!
+    assert np.isclose(float(out.filter(pl.col("metric_key") == "Q1_ND_1")["e2e_score"].item()), 4.0)
+
+
+def test_verify_e2e_eq_provenance_rejects_bad_max_scans_or_none_scan_sha(tmp_path: Path) -> None:
+    """Round-2 P1 #2: `_verify_e2e_eq_provenance` rejects max_scans_per_bag <= 0 and None/empty scan-set SHA-256."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+        _REGISTERED_SG_PERM_SHA256,
+        _sha256_file,
+        _verify_e2e_eq_provenance,
+    )
+
+    pq = tmp_path / "sg_perm.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]}).write_parquet(pq)
+    h = _sha256_file(pq)
+    base_prov = {
+        "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+        "max_scans_per_bag": 16,
+        "sg_perm_packed_scan_set_sha256": _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+        "per_slate_sha256": {"sg_perm": h},
+    }
+    prov_p = tmp_path / "provenance.json"
+    prov_p.write_text(json.dumps(base_prov))
+    assert _verify_e2e_eq_provenance(tmp_path, panels=("sg_perm",))["max_scans_per_bag"] == 16
+
+    for bad_patch in (
+        {"max_scans_per_bag": 0},
+        {"max_scans_per_bag": -1},
+        {"max_scans_per_bag": None},
+        {"sg_perm_packed_scan_set_sha256": None},
+        {"sg_perm_packed_scan_set_sha256": ""},
+        {"sg_perm_packed_scan_set_sha256": "None"},
+    ):
+        prov_p.write_text(json.dumps({**base_prov, **bad_patch}))
+        with pytest.raises((RuntimeError, ValueError), match="FAIL-CLOSED"):
+            _verify_e2e_eq_provenance(tmp_path, panels=("sg_perm",))
+
+
+def test_score_equal_sawri_e2e_live_scan_set_sha_check(tmp_path: Path) -> None:
+    """Round-2 P1 #1: `_verify_live_pack_scan_set_sha256` hashes live `queries.parquet` and fails closed on mismatch."""
+    from scripts.specworld.score_equal_sawri_e2e import _scan_set_sha256, _verify_live_pack_scan_set_sha256
+
+    qdf = pl.DataFrame({"qid": [1, 2], "spectra": [[10, 11], [20]]})
+    qdf.write_parquet(tmp_path / "queries.parquet")
+    live = _scan_set_sha256(qdf)
+    assert _verify_live_pack_scan_set_sha256(tmp_path, {"packed_scan_set_sha256": live}, "sg_perm") == live
+
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _verify_live_pack_scan_set_sha256(tmp_path, {"packed_scan_set_sha256": "0" * 64}, "sg_perm")
+
+
+def test_score_equal_sawri_e2e_live_scan_set_rejects_missing_or_nonhex(tmp_path: Path) -> None:
+    """Round-3 P1 #1: `_verify_live_pack_scan_set_sha256` fails closed on missing, None, or non-64-hex expected SHA."""
+    from scripts.specworld.score_equal_sawri_e2e import _verify_live_pack_scan_set_sha256
+
+    pl.DataFrame({"qid": [1], "spectra": [[10]]}).write_parquet(tmp_path / "queries.parquet")
+    for bad_meta in ({}, {"packed_scan_set_sha256": None}, {"packed_scan_set_sha256": "not-a-hex-sha"}):
+        with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+            _verify_live_pack_scan_set_sha256(tmp_path, bad_meta, "sg_perm")
+
+
+def test_verify_e2e_eq_provenance_requires_64hex_and_verified_only(tmp_path: Path) -> None:
+    """Round-3 P1 #2: require 64-hex SHA-256 and only return exact hash-verified canonical panel parquets."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+        _REGISTERED_SG_PERM_SHA256,
+        _sha256_file,
+        _verified_e2e_eq_parquet,
+        _verify_e2e_eq_provenance,
+    )
+
+    pq = tmp_path / "w1.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]}).write_parquet(pq)
+    # Create an unverified alias file in the same dir; _verified_e2e_eq_parquet MUST NOT return it!
+    (tmp_path / "w1_enriched.parquet").write_bytes(b"unverified")
+    h = _sha256_file(pq)
+    base_prov = {
+        "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+        "max_scans_per_bag": 16,
+        "sg_perm_packed_scan_set_sha256": _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+        "per_slate_sha256": {"w1": h},
+    }
+    prov_p = tmp_path / "provenance.json"
+    prov_p.write_text(json.dumps(base_prov))
+    verified = _verify_e2e_eq_provenance(tmp_path, panels=("w1",))
+    assert _verified_e2e_eq_parquet(verified, "w1") == [pq.resolve()]
+    assert _verified_e2e_eq_parquet(verified, "c3np") == []
+
+    # Reject non-64-hex sg_perm_packed_scan_set_sha256
+    prov_p.write_text(json.dumps({**base_prov, "sg_perm_packed_scan_set_sha256": "short_not_hex"}))
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _verify_e2e_eq_provenance(tmp_path, panels=("w1",))
+
+
+def test_coalesce_sawri_excludes_pass2_rows_with_writer_flag(tmp_path: Path) -> None:
+    """Round-3 P1 #3: Pass-2 rows (`is_pass2_c3` / `is_gc_v3`) carrying `is_wri_stagea=True` never get `coalesce_sawri` fill."""
+    df = _make_synthetic_slate(n_q=1, n_db=1, n_nd=1, n_p2=1, seed=443).with_columns(
+        pl.when(pl.col("is_db")).then(pl.lit(4.0)).otherwise(pl.lit(None)).alias("e2e_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(3.0)).otherwise(pl.lit(None)).alias("e2e_v2_score"),
+        pl.lit(True).alias("is_wri_stagea"),
+        pl.lit(False).alias("is_edit_stagea"),
+    )
+    plug = df.select(
+        "qid",
+        "ik14",
+        pl.lit(1.0).alias("e2e_v10_eq_score"),
+        pl.lit(1.0).alias("e2e_v2_eq_score"),
+    )
+    p = tmp_path / "e2e_eq_p2.parquet"
+    plug.write_parquet(p)
+
+    out, _ = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+    # Pass-2 row with is_wri_stagea=True MUST remain null; Stage-A SA_wri row gets anchor-shifted fill (4.0)!
+    assert out.filter(pl.col("is_pass2_c3"))["e2e_score"].item() is None
+    assert np.isclose(float(out.filter((~pl.col("is_db")) & pl.col("is_stagea"))["e2e_score"].item()), 4.0)
+
+
+def test_resolve_panel_plugin_parquets_rejects_unverified_e2e_aliases(tmp_path: Path) -> None:
+    """Round-4 P1 #1: same-dir `--extra-physics-dir == --e2e-eq-dir` skips unverified aliases, and separate-dir unverified e2e_eq aliases fail closed."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+        _REGISTERED_SG_PERM_SHA256,
+        _resolve_panel_plugin_parquets,
+        _sha256_file,
+        _verify_e2e_eq_provenance,
+    )
+
+    eq_dir = tmp_path / "eq"
+    eq_dir.mkdir()
+    pq = eq_dir / "sg_perm.parquet"
+    df_eq = pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]})
+    df_eq.write_parquet(pq)
+    df_eq.write_parquet(eq_dir / "sg_perm_scores.parquet")
+    (eq_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+                "max_scans_per_bag": 16,
+                "sg_perm_packed_scan_set_sha256": _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+                "per_slate_sha256": {"sg_perm": _sha256_file(pq)},
+            }
+        )
+    )
+    prov = _verify_e2e_eq_provenance(eq_dir, panels=("sg_perm",))
+    # Same directory: only the verified canonical parquet is returned (no sg_perm_scores.parquet!)
+    assert _resolve_panel_plugin_parquets(
+        eq_dir, eq_dir, prov, need_e2e_eq=True, panel_key="sg_perm", aliases=("sg_perm", "sg_perm_enriched")
+    ) == [pq.resolve()]
+    # Separate extra_phys_dir with an unverified e2e_*_eq_score file -> MUST fail closed!
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    df_eq.write_parquet(other_dir / "sg_perm_scores.parquet")
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _resolve_panel_plugin_parquets(
+            other_dir, eq_dir, prov, need_e2e_eq=True, panel_key="sg_perm", aliases=("sg_perm",)
+        )
+
+
+def test_verify_e2e_eq_provenance_rejects_zero_scan_sha_and_live_pack_mismatch(tmp_path: Path) -> None:
+    """Round-4 P1 #2: 64-zero scan-set SHA-256 and live `packs/sg_perm/queries.parquet` mismatch both fail closed."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_SHA256,
+        _sha256_file,
+        _verify_e2e_eq_provenance,
+    )
+
+    exp_dir = tmp_path / "export"
+    exp_dir.mkdir()
+    pq = exp_dir / "sg_perm.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]}).write_parquet(pq)
+    base = {
+        "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+        "max_scans_per_bag": 16,
+        "sg_perm_packed_scan_set_sha256": "0" * 64,
+        "per_slate_sha256": {"sg_perm": _sha256_file(pq)},
+    }
+    (exp_dir / "provenance.json").write_text(json.dumps(base))
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))
+
+    # With live packs/sg_perm/queries.parquet mismatched against registered cap-16 digest -> MUST fail closed!
+    pack_sg = tmp_path / "packs/sg_perm"
+    pack_sg.mkdir(parents=True)
+    pl.DataFrame({"qid": [1], "spectra": [[10, 20]]}).write_parquet(pack_sg / "queries.parquet")
+    (exp_dir / "provenance.json").write_text(json.dumps({**base, "sg_perm_packed_scan_set_sha256": "f" * 64}))
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))
+
+
+def test_coalesce_sawri_excludes_raw_pass2_even_when_is_stagea_true(tmp_path: Path) -> None:
+    """Round-4 P1 #3: a row with `is_stagea=True, is_pass2=True, is_wri_sa=True` MUST NOT receive `coalesce_sawri` fill."""
+    df = _make_synthetic_slate(n_q=1, n_db=1, n_nd=1, n_p2=0, seed=449).with_columns(
+        pl.when(pl.col("is_db")).then(pl.lit(4.0)).otherwise(pl.lit(None)).alias("e2e_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(3.0)).otherwise(pl.lit(None)).alias("e2e_v2_score"),
+        pl.lit(True).alias("is_stagea"),
+        pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_pass2"),
+        pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_sa"),
+        pl.lit(False).alias("is_edit_stagea"),
+    )
+    plug = df.select("qid", "ik14", pl.lit(1.0).alias("e2e_v10_eq_score"), pl.lit(1.0).alias("e2e_v2_eq_score"))
+    p = tmp_path / "e2e_eq_rawp2.parquet"
+    plug.write_parquet(p)
+
+    out, _ = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+    assert out.filter(pl.col("is_pass2"))["e2e_score"].item() is None
+
+
+def test_verify_e2e_eq_provenance_cap16_never_bypassed_by_tampered_live_pack(tmp_path: Path) -> None:
+    """Round-5 P1 #1: `max_scans_per_bag == 16` ALWAYS enforces `_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256`, even if a live pack matches a forged hash."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_SHA256,
+        _scan_set_sha256_file,
+        _sha256_file,
+        _verify_e2e_eq_provenance,
+    )
+
+    exp_dir = tmp_path / "export"
+    exp_dir.mkdir()
+    pq = exp_dir / "sg_perm.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]}).write_parquet(pq)
+    pack_sg = tmp_path / "packs/sg_perm"
+    pack_sg.mkdir(parents=True)
+    pl.DataFrame({"qid": [1], "spectra": [[10, 20]]}).write_parquet(pack_sg / "queries.parquet")
+    forged_h = _scan_set_sha256_file(pack_sg / "queries.parquet")
+    (exp_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+                "max_scans_per_bag": 16,
+                "sg_perm_packed_scan_set_sha256": forged_h,
+                "per_slate_sha256": {"sg_perm": _sha256_file(pq)},
+            }
+        )
+    )
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))
+
+
+def test_resolve_panel_plugin_parquets_rejects_cross_panel_verified_alias(tmp_path: Path) -> None:
+    """Round-5 P1 #2: verified parquet check is strictly per-panel so `sg_right.parquet` can NEVER be loaded as an alias for `sg_perm`."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+        _REGISTERED_SG_PERM_SHA256,
+        _resolve_panel_plugin_parquets,
+        _sha256_file,
+        _verify_e2e_eq_provenance,
+    )
+
+    eq_dir = tmp_path / "eq"
+    eq_dir.mkdir()
+    df_eq = pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]})
+    p_right = eq_dir / "sg_right.parquet"
+    p_perm = eq_dir / "sg_perm.parquet"
+    df_eq.write_parquet(p_right)
+    df_eq.write_parquet(p_perm)
+    (eq_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+                "max_scans_per_bag": 16,
+                "sg_perm_packed_scan_set_sha256": _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+                "per_slate_sha256": {"sg_right": _sha256_file(p_right), "sg_perm": _sha256_file(p_perm)},
+            }
+        )
+    )
+    prov = _verify_e2e_eq_provenance(eq_dir, panels=("sg_right", "sg_perm"))
+
+    # Symlink verified sg_right.parquet into a separate extra_phys_dir as sg_perm.parquet -> MUST fail closed!
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    (other_dir / "sg_perm.parquet").symlink_to(p_right)
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _resolve_panel_plugin_parquets(
+            other_dir, eq_dir, prov, need_e2e_eq=True, panel_key="sg_perm", aliases=("sg_perm",)
+        )
+
+
+def test_verify_e2e_eq_provenance_rejects_non16_max_scans(tmp_path: Path) -> None:
+    """Round-6 P1: declaring `max_scans_per_bag=8` with matching live sidecar digest MUST raise ValueError."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_SHA256,
+        _scan_set_sha256_file,
+        _sha256_file,
+        _verify_e2e_eq_provenance,
+    )
+
+    exp_dir = tmp_path / "export"
+    exp_dir.mkdir()
+    pq = exp_dir / "sg_perm.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]}).write_parquet(pq)
+    pack_sg = tmp_path / "packs/sg_perm"
+    pack_sg.mkdir(parents=True)
+    pl.DataFrame({"qid": [1], "spectra": [[10, 20]]}).write_parquet(pack_sg / "queries.parquet")
+    live_h = _scan_set_sha256_file(pack_sg / "queries.parquet")
+    (exp_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+                "max_scans_per_bag": 8,
+                "sg_perm_packed_scan_set_sha256": live_h,
+                "per_slate_sha256": {"sg_perm": _sha256_file(pq)},
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))
+
+
+
 
