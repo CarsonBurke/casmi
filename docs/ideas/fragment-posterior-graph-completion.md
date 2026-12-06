@@ -75,3 +75,25 @@ as optional channel constraints without a hard-anchor justification.
 Failure locus: inputs
 
 [Same-carrier complement](../experiments/2026-11-28_ideate-reach_same-carrier-complement.md)
+
+
+### 2026-12-06: Zero-training 4-arm partial-graph completion deciding test on z_np (204q)
+
+At strictly equal per-(qid, fi) draw budget on z_np (204q, blind FH Top-2, live-FP16 GC v4,
+0 leaks, 0 NIST, 0 H2), we tested a diagnostic Oracle upper bound (40–65% topology-correct truth
+partial anchors, incl. 1-frag cuts/cores and 2-frag disjoint pairs) and a zero-training blind
+multi-donor fragment-posterior selector (SpecEmbed-v3 top-24 clustered to 3.92 distinct families/slot,
+SpecDelta conserved/NL peak matching + cross-family WL consensus, plus closed-Kuhn acquisition-matched
+wrong-spectrum control on 199/204 queries). Oracle partial graphs lifted strict v4clean 4x–6x on
+<550 Da molecules (raw 2->12 [+10, CI +4..+17], SU@24/32 2->8 [+6, CI +1..+12], +7 net-new SU@24;
+masked +3 net-new SU@24 / +7 raw), YET solved only 12–13/157 formula-covered queries and 0/80
+heavy >=550 Da molecules (losing all 17/17 masked and 1/1 v4clean heavy hits of GC v4 whole-donor
+starts; 2-frag disjoint hit only 1/378 jobs). Zero-training blind multi-donor fragment-posterior
+recovered 0 net-new keys everywhere (masked 2/204 SU@24 both already in Control, vs 0/199 wrong-spectrum;
+v4clean 0/204 vs 0/199 wrong-spectrum). This rules out zero-training heuristic partial-graph selection
+on GC v4 and shows that realizing the idea requires both a heavy-capable partial/multi-fragment completion
+decoder and a learned spectrum-to-subgraph posterior model.
+
+Failure locus: implementation, inputs
+
+[z_np Fragment-Posterior Partial-Graph Deciding Test](../experiments/2026-12-06_specworld_znp-frag-partial-test.md)
