@@ -740,10 +740,11 @@ def extract_clean_slim_features(
             _rk_aux_cols.append(np.nan_to_num(_safe_f64(df, cname, -1e9), nan=-1e9))
         elif dt == pl.Boolean:
             _rk_aux_cols.append(_safe_bool(df, cname, False).astype(np.float64))
-        elif dt in (pl.String, pl.Utf8, pl.Categorical, pl.Date, pl.Time, pl.Duration) or isinstance(
-            dt, (pl.Enum, pl.Datetime)
-        ):
-            vals_s = df[cname].cast(pl.String).fill_null("").to_list()
+        elif dt in (pl.String, pl.Utf8, pl.Categorical) or isinstance(dt, pl.Enum):
+            try:
+                vals_s = df[cname].cast(pl.String).fill_null("").to_list()
+            except pl.exceptions.InvalidOperationError:
+                continue
             _rk_extra_meta.append([(1 if v else 0, v) for v in vals_s])
 
     def _canonical_rep_mask(subset: np.ndarray | None, *, include_aux: bool = False) -> np.ndarray:
