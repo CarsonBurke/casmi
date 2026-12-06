@@ -543,8 +543,8 @@ def run_gate(
             and np.isfinite(sg["median_rho"])
             and np.isfinite(z_perm_true)
             and sg["perm"] <= 0.100
-            and sg["median_rho"] <= 0.120
-            and z_perm_true <= 0.030
+            and sg["median_rho"] <= 0.100
+            and z_perm_true <= 0.020
             and (_count_non_finite(sg["right_df"], "specuni_score") + _count_non_finite(sg["perm_df"], "specuni_score")) == 0
         ),
     }
@@ -643,11 +643,21 @@ def run_gate(
         if "truth_key" in np_lbl_b_sg.columns and np_lbl_b_sg.height == qdf_np.height
         else None
     )
-    perm_sp_col = build_acquisition_matched_derangement(sp_col, acq_sigs, truth_keys=tkeys_np, seed=20261205)
-    qdf_np_perm = qdf_np.with_columns(pl.Series("spectra", perm_sp_col))
+    perm_sp_col, matched_mask = build_acquisition_matched_derangement(sp_col, acq_sigs, truth_keys=tkeys_np, seed=20261205)
+    qdf_np_perm = (
+        qdf_np.with_columns(
+            pl.Series("spectra", perm_sp_col),
+            pl.Series("_matched", matched_mask),
+        )
+        .filter(pl.col("_matched"))
+        .drop("_matched")
+    )
+    matched_ids = qdf_np_perm["bag_id"].implode()
+    cdf_np_perm = cdf_np.filter(pl.col("bag_id").is_in(matched_ids))
+    n_k128_matched = int(qdf_np_perm.height)
     ov_k128: dict[str, int] = {}
     df_np_k128_perm = score_specuni_panel(
-        model, qdf_np_perm, cdf_np, np_in_sg / "read-table/spectra", np_in_sg / "read-table/packed",
+        model, qdf_np_perm, cdf_np_perm, np_in_sg / "read-table/spectra", np_in_sg / "read-table/packed",
         device, id_col="bag_id", batch_queries=2, chunk_k=32, denoise_mode=dmode, overflow_stats=ov_k128,
     )
     df_np_k128_right = scored["np500"]
@@ -662,25 +672,27 @@ def run_gate(
             a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
             if np.isfinite(a).all() and np.isfinite(b).all() and np.std(a) > 1e-8 and np.std(b) > 1e-8:
                 rhos_128.append(float(_spearmanr(a, b).statistic))
-    k128_perm = round(mrr25_denom(df_np_k128_perm, "bag_id", "is_true", "specuni_score", np_lbl_b_sg.height), 5)
+    k128_perm = round(mrr25_denom(df_np_k128_perm, "bag_id", "is_true", "specuni_score", n_k128_matched), 5) if n_k128_matched > 0 else float("nan")
     k128_rho = round(float(np.median(rhos_128)), 5) if rhos_128 else float("nan")
-    k128_z = round(_compute_z_perm_true(df_np_k128_perm, "specuni_score", "bag_id"), 5)
+    k128_z = round(_compute_z_perm_true(df_np_k128_perm, "specuni_score", "bag_id"), 5) if n_k128_matched > 0 else float("nan")
     k128_nonfin = _count_non_finite(df_np_k128_perm, "specuni_score")
     res["swapguard_k128"] = {
         "right": round(res["panels"]["np500"]["norag"], 5),
         "perm": k128_perm,
         "median_rho": k128_rho,
+        "n_matched_queries": n_k128_matched,
         "n_comparable_queries": len(rhos_128),
         "z_perm_true": k128_z,
         "n_non_finite": k128_nonfin,
         "overflow_stats": ov_k128,
         "gate_pass": bool(
-            np.isfinite(k128_perm)
+            n_k128_matched > 0
+            and np.isfinite(k128_perm)
             and np.isfinite(k128_rho)
             and np.isfinite(k128_z)
             and k128_perm <= 0.100
-            and k128_rho <= 0.120
-            and k128_z <= 0.030
+            and k128_rho <= 0.100
+            and k128_z <= 0.020
             and k128_nonfin == 0
             and _overflow_remaining_total(ov_k128) == 0
         ),

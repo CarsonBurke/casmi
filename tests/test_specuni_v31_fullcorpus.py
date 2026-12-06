@@ -157,6 +157,7 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
             hard_mc_rows=hr,
             hard_kh=hk,
             live_blocked_kh={999},
+            live_pool_mc_rows={10, 11, 12},
         )
     # Live blocked key_hash inside cached hard_kh fails closed
     with pytest.raises(RuntimeError, match="blocked key_hash"):
@@ -167,8 +168,9 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
             hard_mc_rows=hr,
             hard_kh=hk,
             live_blocked_kh={101},
+            live_pool_mc_rows={10, 11, 12},
         )
-    # Out-of-pool mol_cache_row fails closed
+    # Out-of-pool mol_cache_row with unblocked hash fails closed (production signature requires live_pool_mc_rows!)
     with pytest.raises(RuntimeError, match="outside live clean pool"):
         validate_tanimoto_hard_cache(
             good_meta,
@@ -179,6 +181,13 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
             live_blocked_kh={999},
             live_pool_mc_rows={10},
         )
+    # Verify live_pool_mc_rows is required (not optional) and passed by LibOpen2RecipBagSource.load
+    import inspect
+
+    sig = inspect.signature(validate_tanimoto_hard_cache)
+    assert sig.parameters["live_pool_mc_rows"].default is inspect.Parameter.empty
+    src_load = inspect.getsource(LibOpen2RecipBagSource.load)
+    assert "live_pool_mc_rows=live_pool_mc_rows" in src_load
 
 
 def test_pinned_h2_embargo_mask_rejects_tampered_digest_and_includes_train_ik14s(tmp_path) -> None:
@@ -231,20 +240,27 @@ def test_pinned_h2_embargo_mask_rejects_tampered_digest_and_includes_train_ik14s
 
 
 def test_acquisition_matched_derangement_disjoint_and_same_bucket() -> None:
-    """P1-3: k128 SwapGuard derangement preserves (domain, adduct) buckets with strictly disjoint scans."""
+    """P1-3: k128 SwapGuard derangement is a strict 1-to-1 per-stratum bijection and excludes singletons cleanly."""
     from casmi.specuni.eval import build_acquisition_matched_derangement
 
-    spectra_lists = [[0, 1], [2, 3], [4, 5], [10, 11], [12, 13], [14, 15]]
-    acq_sigs = [(1, 0), (1, 0), (1, 0), (2, 1), (2, 1), (2, 1)]
-    tkeys = ["K0", "K1", "K2", "K3", "K4", "K5"]
-    perm = build_acquisition_matched_derangement(spectra_lists, acq_sigs, truth_keys=tkeys, seed=7)
+    # Last element (index 6) is a singleton acquisition stratum (9, 9) -> MUST be excluded (never cross-stratum!)
+    spectra_lists = [[0, 1], [2, 3], [4, 5], [10, 11], [12, 13], [14, 15], [99]]
+    acq_sigs = [(1, 0), (1, 0), (1, 0), (2, 1), (2, 1), (2, 1), (9, 9)]
+    tkeys = ["K0", "K1", "K2", "K3", "K4", "K5", "K6"]
+    perm, matched = build_acquisition_matched_derangement(spectra_lists, acq_sigs, truth_keys=tkeys, seed=7)
     assert len(perm) == len(spectra_lists)
-    for i, (orig, swapped) in enumerate(zip(spectra_lists, perm, strict=True)):
+    assert matched[:6].all()
+    assert not matched[6]
+    assert perm[6] == []
+    used_donors: set[int] = set()
+    for i in range(6):
+        orig, swapped = spectra_lists[i], perm[i]
         assert set(orig).isdisjoint(set(swapped))
-        # Matched back to same acquisition bucket
         j = spectra_lists.index(swapped)
         assert j != i
         assert acq_sigs[j] == acq_sigs[i]
+        assert j not in used_donors  # strict 1-to-1 bijection (zero donor reuse!)
+        used_donors.add(j)
 
 
 def test_mrr25_non_finite_truth_never_beats_finite_rival() -> None:

@@ -1646,9 +1646,9 @@ def validate_tanimoto_hard_cache(
     hard_mc_rows: np.ndarray,
     hard_kh: np.ndarray,
     live_blocked_kh: set[int],
-    live_pool_mc_rows: set[int] | None = None,
+    live_pool_mc_rows: set[int],
 ) -> None:
-    """Fail-closed validation of cached Tanimoto hard-rival index against live V4+H2 embargo closure & pool."""
+    """Fail-closed validation of cached Tanimoto hard-rival index against live V4+H2 embargo closure & live pool."""
     if (
         int(th_meta.get("v4_leak_check", -1)) != 0
         or int(th_meta.get("h2_mask_leak_check", -1)) != 0
@@ -1665,10 +1665,9 @@ def validate_tanimoto_hard_cache(
         khs_valid = hard_kh[valid]
         if any(int(kh) in live_blocked_kh for kh in np.unique(khs_valid).tolist()):
             raise RuntimeError("Cached Tanimoto hard index contains a live V4/H2-blocked key_hash!")
-        if live_pool_mc_rows is not None:
-            rows_u = np.unique(hard_mc_rows[valid]).tolist()
-            if any(int(r) not in live_pool_mc_rows for r in rows_u):
-                raise RuntimeError("Cached Tanimoto hard index contains mol_cache_row outside live clean pool!")
+        rows_u = np.unique(hard_mc_rows[valid]).tolist()
+        if any(int(r) not in live_pool_mc_rows for r in rows_u):
+            raise RuntimeError("Cached Tanimoto hard index contains mol_cache_row outside live clean pool!")
 
 
 class LibOpen2RecipBagSource:
@@ -2020,7 +2019,7 @@ class LibOpen2RecipBagSource:
                     need_build = True
             if need_build:
                 th_meta = build_libopen2_tanimoto_hard_index(
-                    root=root, out_dir=th_dir, epoch_cache_dir=ep_dir
+                    root=root, out_dir=th_dir, epoch_cache_dir=ep_dir, max_db_per_formula=max_db_per_formula
                 )
             assert th_meta is not None
             th_mids = np.load(th_dir / "owner_mol_id.npy")
@@ -2034,6 +2033,7 @@ class LibOpen2RecipBagSource:
             ok_hr[ok_hr] &= mc_status[hard_mc_raw[ok_hr]] == 0
             hard_mc_raw = np.where(ok_hr, hard_mc_raw, -1)
             hard_kh_arr = np.where(ok_hr, hard_kh_arr, 0)
+            live_pool_mc_rows = set(np.concatenate([own_mc_rows, d_mc_rows, db_mc_rows]).tolist())
             validate_tanimoto_hard_cache(
                 th_meta,
                 live_v4_blocked_sha256=live_v4_sha,
@@ -2041,6 +2041,7 @@ class LibOpen2RecipBagSource:
                 hard_mc_rows=hard_mc_raw,
                 hard_kh=hard_kh_arr,
                 live_blocked_kh=live_blocked_kh,
+                live_pool_mc_rows=live_pool_mc_rows,
             )
 
         # 5. Build ONE unified zero-copy GatheredStore(mol_cache(), unified_mc_rows)

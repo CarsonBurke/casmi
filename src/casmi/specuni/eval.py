@@ -65,12 +65,13 @@ def build_acquisition_matched_derangement(
     *,
     truth_keys: list[str] | None = None,
     seed: int = 20261205,
-) -> list[list[int]]:
-    """Build an acquisition-matched, strictly disjoint-scan derangement (NEVER naive circular shift).
+) -> tuple[list[list[int]], np.ndarray]:
+    """Build a strict 1-to-1 per-stratum acquisition-matched disjoint-scan derangement (NEVER circular shift).
 
-    Pairs each query `i` with a donor `j != i` from the same `(domain_id, adduct_id)` acquisition bucket
-    whose scan set is strictly disjoint from `spectra_lists[i]` (and distinct `truth_key` when provided).
-    Falls back to a global disjoint-scan donor only if an acquisition bucket has size < 2 or no disjoint mate.
+    Within each `(domain_id, adduct_id)` stratum of size >= 2, pairs queries via a strict 1-to-1 bijection
+    (zero donor reuse, `donor != i`, disjoint scan sets, distinct `truth_key` when provided).
+    Singletons or queries with no valid in-stratum 1-to-1 mate are NEVER swapped across strata; instead,
+    `matched_mask[i] = False` so callers exclude unmatched queries cleanly.
     """
     n = len(spectra_lists)
     if n < 2:
@@ -82,43 +83,48 @@ def build_acquisition_matched_derangement(
     for i, sig in enumerate(acq_sigs):
         buckets.setdefault(sig, []).append(i)
 
+    def _valid_edge(i: int, j: int) -> bool:
+        if i == j:
+            return False
+        if truth_keys is not None and truth_keys[i] == truth_keys[j]:
+            return False
+        return scan_sets[i].isdisjoint(scan_sets[j])
+
+    def _dfs(u: int, visited: set[int], adj_map: dict[int, list[int]], m_right: dict[int, int]) -> bool:
+        for v in adj_map[u]:
+            if v in visited:
+                continue
+            visited.add(v)
+            if v not in m_right or _dfs(m_right[v], visited, adj_map, m_right):
+                m_right[v] = u
+                return True
+        return False
+
     donor_of = [-1] * n
     for _sig, idxs in buckets.items():
-        if len(idxs) < 2:
+        m = len(idxs)
+        if m < 2:
             continue
-        perm = list(idxs)
-        rng.shuffle(perm)
-        for pos, i in enumerate(idxs):
-            chosen = -1
-            for off in range(1, len(perm) + 1):
-                j = perm[(pos + off) % len(perm)]
-                if j == i:
-                    continue
-                if truth_keys is not None and truth_keys[j] == truth_keys[i]:
-                    continue
-                if scan_sets[i].isdisjoint(scan_sets[j]):
-                    chosen = j
-                    break
-            if chosen >= 0:
-                donor_of[i] = chosen
+        # Maximum bipartite matching (Kuhn's algorithm) on shuffled stratum for exact 1-to-1 bijection
+        order = list(idxs)
+        rng.shuffle(order)
+        adj: dict[int, list[int]] = {}
+        for i in order:
+            nbrs = [j for j in order if _valid_edge(i, j)]
+            rng.shuffle(nbrs)
+            adj[i] = nbrs
 
-    all_perm = list(range(n))
-    rng.shuffle(all_perm)
-    for i in range(n):
-        if donor_of[i] >= 0:
-            continue
-        for j in all_perm:
-            if j == i:
-                continue
-            if truth_keys is not None and truth_keys[j] == truth_keys[i]:
-                continue
-            if scan_sets[i].isdisjoint(scan_sets[j]):
-                donor_of[i] = j
-                break
-        if donor_of[i] < 0:
-            raise RuntimeError(f"Unable to find a disjoint-scan SwapGuard donor for query index {i}")
+        match_right: dict[int, int] = {}
+        for u in order:
+            _dfs(u, set(), adj, match_right)
 
-    return [list(spectra_lists[j]) for j in donor_of]
+        # Extract strict 1-to-1 bijection over matched pairs (every matched right donor is unique!)
+        for v, u in match_right.items():
+            donor_of[u] = v
+
+    matched_mask = np.asarray([d >= 0 for d in donor_of], dtype=np.bool_)
+    perm_spectra = [list(spectra_lists[d]) if d >= 0 else [] for d in donor_of]
+    return perm_spectra, matched_mask
 
 
 def paired_family_bootstrap(
@@ -1254,16 +1260,16 @@ def _eval_swapguard(
         for _q, g in rp.group_by("qid"):
             if g.height >= 10:
                 a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
-                if np.std(a) > 1e-8 and np.std(b) > 1e-8:
+                if np.isfinite(a).all() and np.isfinite(b).all() and np.std(a) > 1e-8 and np.std(b) > 1e-8:
                     rhos.append(float(spearmanr(a, b).statistic))
-        med_rho = float(np.median(rhos)) if rhos else 0.0
+        med_rho = float(np.median(rhos)) if rhos else float("nan")
         mrr_r = mrr25_denom(rt, "qid", "is_true", col, 500)
         mrr_p = mrr25_denom(pm, "qid", "is_true", col, 500)
         return {
             "right": round(mrr_r, 5),
             "perm": round(mrr_p, 5),
-            "median_rho": round(med_rho, 5),
-            "gate_pass": bool(mrr_p <= 0.100 and med_rho <= 0.250),
+            "median_rho": round(med_rho, 5) if np.isfinite(med_rho) else float("nan"),
+            "gate_pass": bool(np.isfinite(mrr_p) and np.isfinite(med_rho) and mrr_p <= 0.100 and med_rho <= 0.250),
         }
 
     base_m = _sg_metrics("specuni_score")
