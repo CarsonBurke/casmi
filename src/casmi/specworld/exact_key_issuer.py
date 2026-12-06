@@ -68,15 +68,23 @@ def oof_cache_fingerprint(
     smiles: Sequence[str] | None = None,
     feature_arrays: Sequence[np.ndarray] = (),
     extra_physics_parquets: Sequence[Path | str] = (),
+    owner_labels: Sequence[tuple[int, str, str, str]] = (),
+    config_payload: Mapping[str, Any] | None = None,
+    seed: int | None = None,
 ) -> str:
-    """Compute a deterministic SHA-256 fingerprint of row identities, SMILES, feature arrays, fold split, and physics parquet digests."""
+    """Compute a deterministic SHA-256 fingerprint of row identities, SMILES, feature arrays, fold split, W1 labels/metadata, config, and physics parquet digests."""
     h = hashlib.sha256()
     h.update(f"extra_physics_dir={str(extra_physics_dir) if extra_physics_dir is not None else ''}\n".encode())
+    h.update(f"seed={seed}\n".encode())
+    if config_payload is not None:
+        h.update(f"cfg={json.dumps(config_payload, sort_keys=True)}\n".encode())
     for p_raw in extra_physics_parquets:
         p = Path(p_raw)
         if p.is_file():
             fh = hashlib.sha256(p.read_bytes()).hexdigest()
             h.update(f"parquet:{p.name}:{fh}\n".encode())
+    for qid, tk, cls, pool in sorted(owner_labels):
+        h.update(f"owner:{int(qid)}\t{tk}\t{cls}\t{pool}\n".encode())
     h.update(f"n={len(qids)}\n".encode())
     smis = smiles if smiles is not None else [""] * len(qids)
     for q, mk, smi, f in zip(qids.tolist(), metric_keys, smis, row_folds.tolist(), strict=True):

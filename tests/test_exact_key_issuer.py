@@ -355,3 +355,38 @@ def test_oof_cache_fail_closed_on_same_key_swap_and_parquet_replace(tmp_path: Pa
     )
     with pytest.raises(ValueError, match="Provenance mismatch"):
         load_base_oof_cache(cache_p, fp_rep)
+
+
+def test_oof_cache_fail_closed_on_truth_label_or_config_mutation(tmp_path: Path) -> None:
+    """Round-4 P1 regression: mutating ONLY W1 truth labels or config flags must raise ValueError."""
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import (
+        load_base_oof_cache,
+        oof_cache_fingerprint,
+        save_base_oof_cache,
+    )
+
+    qids = np.array([1, 1, 2], dtype=np.int64)
+    mks = ["K0", "K1", "K2"]
+    rfolds = np.array([0, 0, 1], dtype=np.int32)
+    owners_a = [(1, "K0", "C2", "np"), (2, "K2", "C3", "lib")]
+    owners_b = [(1, "K1", "C2", "np"), (2, "K2", "C3", "lib")]
+    cfg_a = {"use_base4_fit_gate": True, "fg_ctrl_q_lo": 0.925}
+    cfg_b = {"use_base4_fit_gate": False, "fg_ctrl_q_lo": 0.900}
+
+    fp_a = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, owner_labels=owners_a, config_payload=cfg_a, seed=42)
+    dummy = {f"{p}{f}": np.zeros(3, dtype=np.float64) for f in range(5) for p in ("p", "f", "n")}
+    cache_p = tmp_path / "oof_cache.npz"
+    save_base_oof_cache(cache_p, dummy, fp_a)
+    assert len(load_base_oof_cache(cache_p, fp_a)) == 5
+
+    # Mutate ONLY W1 truth_key -> MUST fail closed!
+    fp_mut_truth = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, owner_labels=owners_b, config_payload=cfg_a, seed=42)
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_mut_truth)
+
+    # Mutate ONLY config flags -> MUST fail closed!
+    fp_mut_cfg = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, owner_labels=owners_a, config_payload=cfg_b, seed=42)
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_mut_cfg)
