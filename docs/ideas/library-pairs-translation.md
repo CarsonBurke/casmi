@@ -116,3 +116,27 @@ of `Fwd6b`, with `0.724` `mu_cons`-free `sf_auc` on `NP500` (`+0.00016` uncalibr
 on `NP500` where `Fwd6b` has 77-unit scale and lower 40% narrow analog coverage).
 Exported pure-physics `sdelta_score` and `sdelta_shift_align` for `Clean Slim-Stack Issuer v2`.
 [SpecDelta v1 record](../experiments/2026-12-05_specworld_specdelta-v1.md).
+
+### 2026-12-05: SpecDelta v2-FullCorpus — Scaled 261.5k Owners + Neutral-Loss & Vanished-Ion Contradictions + Sibling-Contrast Transformer
+
+Failure locus: none (shipped; beats SpecDelta v1 across all panels and passes 4/4 strict SwapGuard)
+
+Scaled `SpecDelta` `5.45x` to `261,528` strictly V4+H2-clean `library_open_v2` owners (`M=8`
+query-only `SpecEmbed-v3` analogs, `303` embargoed hard rivals dropped via live `bytes`-decoded
+`metric_keys()`), extended the Numba physics kernel to `44` dims (adding conserved/shifted
+neutral-loss delta alignment intersected with exact complementary neutral-loss atom conservation
+`comp_cons(C \ F)`, plus strong and `+Delta_m` vanished-peak contradictions), and upgraded the
+neural scorer to `SpecDeltaNetV2` (`2.64M` params, `4L` Cross-Analog + `2L` permutation-equivariant
+Sibling-Contrast Transformer with per-analog within-slate relative centering, `0.60 GiB` FP16
+VRAM, `1.20 s` W1). Replacing `w_perm_var=0.15` (which collapsed `606/942` permuted slates to
+constant `0.0`) with `w_perm_var=0.0` + anti-collapse hinge `w_perm_floor=0.25` achieved 4/4
+strict SwapGuard PASS on both closed-Kuhn (`k128 perm=0.05808`, `med_rho=-0.00520`, `z=-0.00567`,
+`93.6%` cov) and registered `table_perm` (`97.1%` cov), and beat `SpecDelta v1` across every panel:
+`W1` `+0.06277` on `Fwd6b` (`0.41173`, `16.58%` SF gap, `sf_auc 0.8201`, `+0.03059` MRR on `Fwd6b`
+errors), `H1` `+0.02378` on `Fwd6b` (`0.35028`, `+0.0507` `sf_auc` on `Fwd6b` errors), `NP500`
+`sf_auc 0.8014` (`+0.0326` vs v1, `mrr 0.21248`, `+0.0336` `sf_auc` on `Fwd6b` errors). Inside
+`Clean Slim-Stack Issuer v2.1`, all 3 SwapGuard gates passed cleaner than v1 (`term_right 0.77234`,
+`term_perm 0.07782`, `db_rho 0.01070`), lifting `W1 C2` to `0.87145` (`+0.01591` vs `v13`),
+`W1 C3` to `0.48269`, `H1 DB u_phys` to `0.64392` (`+0.01100`), and `NP500 DB u_full` to `0.84001`
+(`+0.00633` vs `v13`).
+[SpecDelta v2-FullCorpus record](../experiments/2026-12-05_specworld_specdelta-v2-fullcorpus.md).

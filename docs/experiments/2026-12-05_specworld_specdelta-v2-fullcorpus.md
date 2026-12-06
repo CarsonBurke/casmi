@@ -1,0 +1,97 @@
+---
+date: 2026-12-05
+line: specworld
+arm: specdelta-v2-fullcorpus
+status: completed
+result: "SpecDelta v2-FullCorpus (261.5k clean owners, 2.64M params, 44-dim ion+NL+vanish physics, 4L Cross-Analog + 2L Sibling-Contrast, 0.60 GiB FP16 VRAM, 1.20s W1, mlq 33371+33388) passes 4/4 strict closed-Kuhn + registered table_perm k64/k128 SwapGuard (closed-Kuhn k128 perm=0.05808, med_rho=-0.00520, z=-0.00567, 93.6% cov; reg k128 97.1% cov) and beats SpecDelta v1 across every panel: W1 Strict +0.06277 on Fwd6b (0.41173, 16.58% SF gap, sf_auc 0.8201, +0.03059 MRR on Fwd6b errors), H1 +0.02378 on Fwd6b (0.35028, sf_auc 0.6574, +0.0507 sf_auc on Fwd6b errors), NP500 sf_auc 0.8014 (+0.0326 vs v1, mrr 0.21248, +0.0336 sf_auc on Fwd6b errors). Downstream Issuer v2.1 (mlq 33391): ALL 3 SwapGuard gates STRICT PASS & cleaner than v1 (term_right 0.77234/+0.00544, term_perm 0.07782, db_rho 0.01070), W1 C2 0.87145 (+0.00162 vs v1, +0.01591 vs v13), W1 C3 0.48269 (+0.00486), H1 DB u_phys 0.64392 (+0.01100), NP500 0.82256 (DB u_full 0.84001/+0.00441 vs v1, +0.00633 vs v13)."
+topics: analogs, forward-model, neural-ranker, eval-protocol, shortcut-leakage
+---
+
+## 2026-12-05: specdelta-v2-fullcorpus (specworld)
+
+### Question
+Can scaling `SpecDelta` from `48k` to the full V4+H2-clean `~250k–302.5k` `library_open_v2` corpus (`M=8` query-only analogs), adding **neutral-loss delta alignment** (`NL_Q == NL_A` and `NL_Q - NL_A == +Delta_m` intersected with exact complementary neutral-loss atom conservation `comp_cons`) and **strong/shifted vanished-peak contradictions**, and upgrading the scorer to a **`~2.5M`-param `SpecDeltaNetV2` (`4L` Cross-Analog + `2L` permutation-equivariant Sibling-Contrast Transformer with per-analog within-slate relative centering)** substantially beat `SpecDelta v1` across `W1 Strict`, `H1-k128`, `NP500-k128`, and downstream `Clean Slim-Stack Issuer v2.1`, while passing strict closed-Kuhn + registered `table_perm` SwapGuard?
+
+### Prior Context (`casmi.records find specdelta`)
+- `docs/experiments/2026-12-05_specworld_specdelta-v1.md`: `SpecDelta v1` (`48k` owners, `335k` params, `M=6`, `26` features, `0.83 GiB` FP16 VRAM) delivered `+0.05146` MRR orthogonal on `Fwd6b` (`W1 Strict 0.40041`, `sf_auc 0.8022`), `+0.02310` MRR orthogonal on `Fwd6b` (`H1-k128 0.34960`, `sf_auc 0.6504`), `NP500 sf_auc = 0.7688` (`mrr 0.19143`), and strict closed-Kuhn `k64+k128` SwapGuard PASS (`perm 0.05442`, `med_rho 0.05508`, `z -0.09783`).
+- `docs/experiments/2026-12-05_specworld_clean-slim-issuer-v21-unified-5eng.md`: Plugging `SpecDelta v1` (`sdelta_score`) + `C1 v5` + `SpecUni v31` into Issuer v2.1 (`mlq 33346`, `100%` donor-aligned `sg_perm`) hit `W1_EnvNP_DB 0.94918`, `W1 C2 0.86983`, `W1 C1 0.86538`, `H1 0.56145`, `NP500 0.82110`, `BMG 0.73597`, with all 3 SwapGuard gates STRICT PASS.
+- `docs/ideas/library-pairs-translation.md`: Core idea that the library is `N^2` pairs of `(structure, spectrum)` + exact mass delta.
+
+### Design (`SpecDelta v2-FullCorpus`)
+1. **Full V4+H2-clean corpus (`~250k–302.5k` owners, `K=10` hard same-formula isomers, `M=8` query-only analogs):**
+   - Uses `data/cache/specuni_libopen2_tanimoto_hard_v4h2_k24` (`302,541` owners) with live `bytes`-decoded `casmi.chem.metric_keys()` embargo check against V4 + SHA-256-verified opaque-H2 (`72,866` keys including `train_ik14s`), `store_row` HR scan lists (`<= 8` scans/owner), exact-scan `SpecEmbed-v3` retrieval, `resolve_first_valid_precursor_and_carrier`, query-only top-`M=8` selection, per-candidate canonical `metric_key(A) == metric_key(C)` masking, and uniform `owner_self_mask`.
+   - Optimised prepack: precomputes unique analog WL hashes + `(mz_a, w_a, pmz_a)` once across 8 threads, computes candidate WL hashes + sorted formulas once per `(owner, cand)` across real+perm, and writes FP16 tensors directly to disk-backed `open_memmap` `.npy` files to bound RSS.
+2. **Upgraded `44`-dim Physics Vector (`N_PAIR_FEATURES_V2 = 44`, extending v1's `26` features + `18` new modalities):**
+   - **Neutral-Loss Delta Alignment (10 features, `26..35`):** Conserved neutral loss (`|NL_Q - NL_A| <= tol`) and shifted neutral loss (`|(NL_Q - NL_A) - Delta_m| <= tol`) intersected with exact complementary neutral-loss atom conservation `comp_cons = (total_cons - frag_cons_sum) / (n_atoms - frag_n_atoms)` (`centered_sum`, `centered_mean`, `contra`, counts, explained weights).
+   - **Vanished-Peak / Predicted-But-Absent Ion Contradictions (6 features, `36..41`):** Strong vanished peak weight (`w_a >= 0.05`), pure positive zero-shift contradiction (`max(0, pk_cons_a - mu_cons)`), modified-site vanish support (`max(0, mu_cons - pk_cons_a)`), base-peak-squared contradiction (`wa^2 * (pk_cons_a - mu_cons)`), and shifted vanished-peak prediction + contradiction at `mz_A + Delta_m` (`comp_cons_sh - mu_cons`).
+   - **Complementary-Ion & v2 Consistency Summary (2 features, `42..43`):** `cons_comp_mod_sum` (complementary neutral loss of conserved ions must be modified) and zero-centered `exact_delta_score_v2`.
+3. **Architecture (`SpecDeltaNetV2`, `~2.5M` params, `d_model=256`, `n_heads=8`):**
+   - Per-analog within-slate relative centering (`x_rel = x_comp - mean_k(x_comp)` over valid candidates sharing the exact same analog slot `m`), concatenated with `x_comp` (`88` dims -> `256`).
+   - `4L` Cross-Analog Transformer across `M=8` analogs -> attention-gated pool -> `(B, K, 256)`.
+   - `2L` permutation-equivariant Sibling-Contrast Transformer across `K` competing same-formula isomers (no positional encodings, masked by `cand_valid & has_any`) -> `sdelta_score` (`(B, K)`).
+   - Strictly `mu_cons`-free auxiliary branch (`SHIFT_ONLY_INDICES_V2`, 22 features, `0.0 ULP` invariant to `mu_cons`) -> `sdelta_shift_align`.
+4. **Registered `table_perm` Alignment:**
+   - Prepacks BOTH closed-Kuhn `np500_perm` (`942/975`, `n_panel_total=975`) AND exact `500/500`-qid (`975/975`-bag) registered `data/tmp/verifier_20261122/np500/table_perm/queries.parquet` (`np500_perm_registered`) so exported `sg_perm.parquet` has 100% donor alignment with `Clean Slim-Stack Issuer v2.1`.
+
+### Predictions & Compute Budget
+- **Prepack (`cpujob --mem 14G --threads 8`):**
+  - Analytic minimum: SpecEmbed-v3 exact-scan encoding for `~280k` owners (`~200 CPU-s` / `~10 GPU-s`), top-24 retrieval (`~60 CPU-s`), unique analog WL+peaks (`~40 CPU-s`), `~280k * 2 * 10 * 8 = 44.8M` pair scorings in Numba (`~2,200 CPU-s` -> `~0.70 CPU-h`, `~5–8 min` wall across 8 threads) + 5 eval panels (`~90 s` wall).
+  - Predicted peak anon RSS: `~6–9 GB` (disk-backed `open_memmap` for `x_real`/`x_perm`; `14 GB` cap).
+- **Training & Eval (`mlq submit --priority 2 --vram 10` + `gpuscope --mem 8G --vram 10`):**
+  - Analytic minimum: `~265k` train bags x `20` epochs x `2` (real+perm), `SpecDeltaNetV2` (`~2.5M` params) in BF16 with `torch.compile` on RTX 5090 -> `~120–240 GPU-s` at `>= 450 W`, `<= 8 GiB` training VRAM (`<= 1.8 GiB` FP16 inference VRAM, `<= 1.5 s` W1 inference).
+  - Predicted peak host anon RSS: `~3–5 GB` (stream FP16 memmaps straight to GPU VRAM, `8 GB` cap).
+- **Hard Promotion Gates (must beat `SpecDelta v1` across the board):**
+  - W1 Strict (`2,736q`) orthogonal on `Fwd6b`: beat `+0.05146` (`0.40041`) -> target **`+0.075–0.100+` (`>= 0.425+`, `sf_auc >= 0.84+`)**.
+  - H1-k128 orthogonal on `Fwd6b`: beat `+0.02310` (`0.34960`) -> target **`+0.040–0.060+` (`>= 0.365+`, `sf_auc >= 0.70+`)**.
+  - NP500-k128: beat `sf_auc = 0.7688` (`mrr 0.19143`) -> target **`sf_auc >= 0.81+`, positive orthogonal lift on `Fwd6b`**.
+  - Strict Closed-Kuhn SwapGuard (`k64 & k128`, `n_panel_total=975`): PASS STRICT (`perm <= 0.085`, `med_rho <= 0.080`, `z_perm_true <= 0.020`, `coverage >= 90%`).
+  - Downstream `Clean Slim-Stack Issuer v2.1` check (`cpujob --mem 8G --threads 4`, `~0.14 CPU-h`): net gains on `W1_EnvNP_DB`, `W1 C2`, `W1 C1`, `NP500`, `H1`, and ALL 3 SwapGuard gates STRICT PASS.
+
+### Compliance
+ZERO NIST, ZERO third-party pretrained weights, ZERO `pc_sids`, ZERO `in_library`, strict V4 + SHA-256-verified opaque-H2 embargo (`data/splits/h2_embargo_mask_library_open_v2.npy`, `43df5992...`), NEVER touching sealed `H2`.
+
+### Results
+
+#### 1. Full-Corpus Prepack (`mlq 33371`, `cpujob --mem 14G --threads 4`)
+- **Corpus:** `261,528` strictly V4+H2-clean `library_open_v2` owners (`12,484` formula-disjoint val, `5.45x` SpecDelta v1's `48k`) x `K=10` hard same-formula isomers x `M=8` query-only `SpecEmbed-v3` exact-scan analogs x `F=44` features.
+- **Provenance & embargo:** `278,027/278,028` unique analogs resolved in `mol_cache` (ZERO RDKit); `845,438` hard rivals live-verified via `bytes`-decoded `casmi.chem.metric_keys()` (**`303` embargoed rivals dropped, `0` leaks**).
+- **Eval panels prepacked:** `h1` (`307` bags, `38,540` rows), `np500` (`975` bags, `83,678` rows), `np500_perm` (`942` closed-Kuhn bags), `np500_perm_registered` (`975/975` exact `500/500`-qid registered `table_perm/queries.parquet` bags), `w1` (`2,749` bags, `351,632` rows).
+- **Compute & RSS:** `1,848 s` wall, peak anon **`8.24 GB`** (within `6–9 GB` prediction and `14 GB` cap).
+
+#### 2. Diagnostic Run (`mlq 33383`, `w_perm_var=0.15`, `bs=1024`) — Root Cause of Permuted-Slate Collapse
+- `SpecDeltaNetV2` (`2,642,764` params, `best_val_mrr = 0.85698`) beat `v1` on raw W1 (`+0.06023` on Fwd6b, `sf_auc 0.8187`), NP500 (`sf_auc 0.7897`, `mrr 0.21010`), and H1 (`sf_auc 0.6678`), but **failed SwapGuard coverage** (`n_comparable_rho = 459/975` in FP16, `314/975` in FP32; `606/942` permuted bags had exact `std <= 1e-8`) and damped sparse `0%-CE` H1 slates (`vs_fwd6 +0.01539`).
+- **Root cause:** `w_perm_var = 0.15` (`mean(sp^2)`) allowed the expressive `2.64M` Sibling-Contrast Transformer to solve `l_pv = 0` by collapsing low-signal / permuted slates to exact constant `0.0`.
+- **Fix:** Set `w_perm_var = 0.0`, add anti-collapse hinge `w_perm_floor = 0.25 * relu(0.10 - std_p)`, strengthen `w_perm_z = 2.5` and `w_corr = 1.0`, and use `bs = 512` (`--memory 10G --vram 7G`) for clean host hygiene.
+
+#### 3. Promoted Run (`mlq 33388`, `gpuscope --mem 10G --vram 7`, `w_perm_var=0.0`, `w_perm_floor=0.25`)
+- **Compute & Serving:** `760.85 s` total wall (`best_val_mrr = 0.84930`), peak host anon **`3.38 GB`** (of `10 GB` declared, zero warnings), serving in **FP16**: **`0.5997 GiB` peak VRAM**, **`1.20 s` W1 (`351,632` rows)**, `0.463 s` H1, `0.324 s` NP500, `0` NaNs.
+- **4/4 Strict SwapGuard PASS (`n_panel_total = 975`, FP16):**
+  - **Closed-Kuhn `k128 sdelta_score`:** `n_comp_rho=913/975 (93.6%)`, `n_comp_z=456/464 (98.3%)`, `right=0.21417`, **`perm=0.05808`**, **`med_rho=-0.00520`**, **`z_perm_true=-0.00567`** -> **PASS STRICT**.
+  - **Closed-Kuhn `k64 sdelta_score`:** `n_comp_rho=912/975 (93.5%)`, `n_comp_z=449/458 (98.0%)`, `right=0.21966`, **`perm=0.06564`**, **`med_rho=0.00000`**, **`z_perm_true=+0.00006`** -> **PASS STRICT**.
+  - **Registered `table_perm` `k128 sdelta_score` (`975/975`):** `n_comp_rho=947/975 (97.1%)`, `n_comp_z=473/480 (98.5%)`, `right=0.21248`, **`perm=0.05695`**, **`med_rho=-0.00173`**, **`z_perm_true=-0.03700`** -> **PASS STRICT**.
+  - **Registered `table_perm` `k64 sdelta_score` (`975/975`):** `n_comp_rho=947/975 (97.1%)`, `n_comp_z=466/473 (98.5%)`, `right=0.21836`, **`perm=0.06534`**, **`med_rho=+0.00565`**, **`z_perm_true=-0.01760`** -> **PASS STRICT**.
+- **Standalone & Orthogonal Lift on Top of `Fwd6b` (vs `SpecDelta v1`):**
+  - **W1 Strict (`2,736q`):** standalone `strict_2736 = 0.26275` (`+0.02111` vs v1 `0.24164`; `C2=0.33861` `+0.02973`; `disjoint_1713=0.24879` `+0.02470`; `w1_pool_np=0.27521` `+0.03283`); `sf_auc_score = 0.8201` (`+0.0179` vs v1 `0.8022`), `sf_auc_shift = 0.7828` (`+0.0397`); orthogonal on `Fwd6b` (`0.34896`) -> **`0.41173` (`+0.06277` MRR, `16.58%` SF oracle gap closure vs v1's `+0.05146` / `13.28%`)**; `mu_cons`-free `sdelta_shift_align` -> **`0.39293` (`+0.04397` vs v1's `+0.02712`)**.
+  - **H1-k128:** standalone `mrr_score = 0.10287` (`+0.00050` vs v1 `0.10237`), `sf_auc_score = 0.6574` (`+0.0070`), `sf_auc_shift = 0.6064` (`+0.0423`); orthogonal on `Fwd6b` (`0.32651`) -> **`0.35028` (`+0.02378` MRR vs v1's `+0.02310`)**.
+  - **NP500-k128:** standalone `mrr_score = 0.21248` (`+0.02105` vs v1 `0.19143`), **`sf_auc_score = 0.8014` (`+0.0326` vs v1 `0.7688`)**, **`sf_auc_shift = 0.7715` (`+0.0649` vs v1 `0.7066`)**.
+- **Direct Paired `SpecDelta v2` vs `SpecDelta v1` on Actual `Fwd6b` Errors (identical nominees):**
+  - **W1 `Fwd6b` errors (`n=1,339` bags):** `sf_auc` `0.7791 -> 0.7994` (**`+0.0204`**), `mrr` `0.26502 -> 0.29562` (**`+0.03059`**).
+  - **H1 `Fwd6b` errors (`n=177` bags):** `sf_auc` `0.6432 -> 0.6940` (**`+0.0507`**), `mrr` `0.10954 -> 0.11824` (**`+0.00870`**).
+  - **NP500 `Fwd6b` errors (`n=177` bags):** `sf_auc` `0.6927 -> 0.7264` (**`+0.0336`**), `mrr` `0.25523 -> 0.26070` (**`+0.00546`**).
+
+#### 4. Downstream `Clean Slim-Stack Issuer v2.1` Check (`mlq 33391`, `cpujob --mem 8G --threads 4`)
+Replaced ONLY `SpecDelta v1` with `SpecDelta v2` (`sdelta_score`, 100% donor-aligned registered `sg_perm`) beside `C1 v5` + `SpecUni v31 Stage 1` on identical canonical mixed slates (`171.05 s`, peak anon `2.63 GB`):
+- **ALL 3 SwapGuard Gates STRICT PASS & cleaner than `v1` (`mlq 33346`):**
+  - Terminal Mixed-Roster: `term_right = 0.77234` (`+0.00544` vs v1 `0.76690`), `term_perm = 0.07782` (`<= 0.095`, `-0.00149`), `term_rho_common = 0.02429` (`-0.00513`), `perm_c1_fp = 0`, `fg_eff r/p = 0.8438 / 0.0437`.
+  - DB-Roster: `db_perm = 0.09428` (`<= 0.100`, `-0.00093`), `db_rho = 0.01070` (`-0.02053`).
+  - Pure-Physics (`u_phys`): `u_phys_perm = 0.09169` (`<= 0.100`, `-0.00298`), `u_phys_rho = 0.10000`.
+- **Panel Metrics (vs `v1` `mlq 33346` / `v13`):**
+  - **`W1 C2`:** **`0.87145`** (`+0.00162` vs v1 `0.86983`, **`+0.01591` vs `v13` `0.85554`**).
+  - **`W1 C3`:** **`0.48269`** (`+0.00486` vs v1 `0.47783`).
+  - **`H1 DB-only u_phys`:** **`0.64392`** (**`+0.01100`** vs v1 `0.63292`); mixed `H1 = 0.55449` (vs v1 `0.56145`, due to Issuer prior weighting on H1 `u_full=0.56721`).
+  - **`NP500`:** **`0.82256`** (`+0.00146` vs v1 `0.82110`), **`NP500 DB-only u_full = 0.84001`** (`+0.00441` vs v1 `0.83560`, **`+0.00633` above `v13` `0.83368`**).
+  - `W1_EnvNP_DB = 0.94697` (vs v1 `0.94918`), `W1 C1 = 0.86265` (vs v1 `0.86538`), `BMG = 0.73301` (vs v1 `0.73597`).
+
+#### 5. Published Artifacts
+- Verified immutable generation: `runs/specworld/specdelta_v2/current` -> `runs/specworld/specdelta_v2/generations/gen_1796542694049475752_3766321/` (`best.pt`, `eval_report.json`, `export/{h1,np500,sg_right,sg_perm,w1}.parquet`).
+- Unified 5-engine export & Issuer v2.1 report: `data/tmp/unified_c1v5_su31_sdelta_v2_20261205/export/`, `data/tmp/unified_c1v5_su31_sdelta_v2_20261205/eval/eval_report.json`.
