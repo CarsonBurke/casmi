@@ -1197,8 +1197,13 @@ def extract_clean_slim_features(
     # -----------------------------------------------------------------------
     # 4. Assemble Matrices & Enforce Zero-Leak Guards
     # -----------------------------------------------------------------------
+    # Expose prior-free raw-unit gaps vs DB (physics engines + s1u_v5 + c2, ZERO A1 priors!)
+    # to `x_nondb_sa` so `u_nondb_sa` sees exact raw-unit head-to-head margins on both SA_edit and SA_wri.
+    _prior_rg_prefixes = ("clean_prior_alg__", "log_pc_")
+    rg_nondb_idx = [i for i, nm in enumerate(raw_gap_names) if not nm.startswith(_prior_rg_prefixes)]
+    rg_nondb_names = [raw_gap_names[i] for i in rg_nondb_idx]
     full_names = phys_names + phys_aux_names + spec_aux_names + prior_names + c2_names + raw_gap_names + full_only_names
-    nondb_names = phys_names + phys_aux_names + spec_aux_names + c2_names + nd_rel_names
+    nondb_names = phys_names + phys_aux_names + spec_aux_names + c2_names + nd_rel_names + rg_nondb_names
     assert_clean_feature_names(phys_names, slim_engines=slim_engines, context="clean_slim_x_phys")
     assert_clean_feature_names(full_names, slim_engines=slim_engines, context="clean_slim_x_full")
     assert_clean_feature_names(nondb_names, slim_engines=slim_engines, context="clean_slim_x_nondb")
@@ -1215,7 +1220,8 @@ def extract_clean_slim_features(
         if full_only_cols:
             full_parts.append(np.column_stack(full_only_cols).astype(np.float32))
         x_full = np.concatenate(full_parts, axis=1)
-        x_nondb_sa = np.concatenate([x_phys, x_paux, x_saux, x_c2, x_nd_rel], axis=1)
+        x_rg_nd = x_rg[:, rg_nondb_idx] if rg_nondb_idx else np.zeros((n, 0), dtype=np.float32)
+        x_nondb_sa = np.concatenate([x_phys, x_paux, x_saux, x_c2, x_nd_rel, x_rg_nd], axis=1)
         for mat in (x_phys, x_full, x_nondb_sa):
             np.nan_to_num(mat, copy=False, nan=0.0, posinf=6.0, neginf=-6.0)
     else:
@@ -1338,18 +1344,101 @@ DB_ABSENT_FEATURE_NAMES: tuple[str, ...] = (
 
 SA_ARBITER_FEATURE_NAMES: tuple[str, ...] = (
     "joint_h1_minus_m1",
-    "db_u_full_margin",
-    "db_u_full_ent",
-    "db_has_c1_hi",
+    "jdiff_edit",
+    "jdiff_wri",
+    "delta_u_phys",
+    "delta_u_phys_ndtop",
+    "delta_u_phys_top2",
+    "db_u_phys_margin",
+    "db_u_phys_ent",
     "nd_u_nd_margin",
+    "db_has_c1_hi",
     "nd_max_e2e10_diff",
+    "nd_max_e2e2_diff",
     "nd_max_fwd6_lce_diff",
+    "nd_max_fwd6_expl_diff",
+    "nd_max_extra_phys_diff",
 )
 
 
 def _safe_max(arr: np.ndarray, default: float = -4.0) -> float:
     fin = arr[np.isfinite(arr)]
     return float(np.max(fin)) if len(fin) > 0 else float(default)
+
+
+def _eng_head_to_head_diff(
+    arr: np.ndarray,
+    db_idx: np.ndarray,
+    nd_idx: np.ndarray,
+    *,
+    scale: float = 1.0,
+    use_arcsinh: bool = False,
+) -> float:
+    """Scale-normalized pure-physics head-to-head margin `max_nd(arr) - max_db(arr)`."""
+    dm = _safe_max(arr[db_idx], np.nan)
+    nm = _safe_max(arr[nd_idx], np.nan)
+    if not (np.isfinite(dm) and np.isfinite(nm)):
+        return 0.0
+    if use_arcsinh:
+        return float(np.clip(np.arcsinh(nm / scale) - np.arcsinh(dm / scale), -4.0, 4.0))
+    return float(np.clip((nm - dm) / scale, -4.0, 4.0))
+
+
+def _sa_nd_top_key_phys_margin(
+    feats: CleanSlimFeatures,
+    db_idx: np.ndarray,
+    nd_idx: np.ndarray,
+    u_phys: np.ndarray,
+    u_nondb_sa: np.ndarray,
+) -> tuple[bool, float]:
+    """Row-order & duplicate-row invariant `(nd_top_has_core_phys, dp_top)` from the SINGLE winning `SA_nd` row.
+
+    Selects the single winning `SA_nd` row via the exact final issuance tie-break
+    `(-u_nondb_sa, metric_key, -u_phys, smiles)` and evaluates `(has_core_phys & isfinite(raw_s1u), u_phys)`
+    strictly on that winning row (NEVER mixing `u_nondb_sa`, `u_phys`, and `has_core_phys` across
+    different tautomer/duplicate rows of the same `metric_key`).
+    """
+    if len(nd_idx) == 0 or len(db_idx) == 0:
+        return False, -4.0
+    db_up_max = float(np.max(u_phys[db_idx]))
+    best_ri = -1
+    best_key: tuple[float, str, int, float, str] | None = None
+    for r in nd_idx:
+        ri = int(r)
+        is_phys_elig = bool(feats.has_core_phys[ri]) and bool(np.isfinite(feats.raw_s1u[ri]))
+        rk = (
+            -float(u_nondb_sa[ri]),
+            feats.metric_keys[ri],
+            -int(is_phys_elig),
+            -float(u_phys[ri]),
+            feats.smiles[ri],
+        )
+        if best_key is None or rk < best_key:
+            best_key = rk
+            best_ri = ri
+    top_hcp = bool(feats.has_core_phys[best_ri]) and bool(np.isfinite(feats.raw_s1u[best_ri]))
+    top_pv = float(u_phys[best_ri])
+    return top_hcp, float(np.clip(top_pv - db_up_max, -5.0, 5.0))
+
+
+def _cap_nd_challengers_by_key(
+    lp_nd: np.ndarray,
+    nd_keys: Sequence[str],
+    db_tail_floor: float,
+    k_cap: int,
+) -> np.ndarray:
+    """Keep the top-`k_cap` unique canonical `SA_nd` keys at their scores and push the rest below `db_tail_floor`."""
+    if k_cap <= 0 or len(lp_nd) <= k_cap:
+        return lp_nd
+    ukeys, uvals = _dedup_by_key_max(lp_nd, nd_keys)
+    if len(ukeys) <= k_cap:
+        return lp_nd
+    top_keys = {
+        ukeys[j]
+        for j in sorted(range(len(ukeys)), key=lambda j: (-float(uvals[j]), ukeys[j]))[:k_cap]
+    }
+    keep_ch = np.array([mk in top_keys for mk in nd_keys], dtype=np.bool_)
+    return np.where(keep_ch, lp_nd, np.minimum(lp_nd, db_tail_floor))
 
 
 def _top1_margin_ent(scores: np.ndarray) -> tuple[float, float, float]:
@@ -1375,10 +1464,21 @@ def build_query_arbiter_features(
     u_full: np.ndarray,
     u_nondb_sa: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Build per-query `(x_db_absent, x_sa_arbiter)` matrices strictly aligned to `feats.unique_qids`."""
+    """Build per-query `(x_db_absent, x_sa_arbiter)` matrices strictly aligned to `feats.unique_qids`.
+
+    All `DB` and `SA_nd` distributions are aggregated by canonical `metric_key` (`max` per key)
+    before computing margins, entropies, or top-1 physics differences so exact duplicates and
+    row permutations have 0.0 ULP effect. `x_sa_arbiter` is strictly pure-physics + `jdiff`
+    (ZERO catalogue priors, ZERO prior-contaminated `db_u_full_ent`, ZERO absolute `fit_gate`).
+    """
     nq = len(feats.unique_qids)
     x_db_abs = np.zeros((nq, len(DB_ABSENT_FEATURE_NAMES)), dtype=np.float64)
     x_sa_arb = np.zeros((nq, len(SA_ARBITER_FEATURE_NAMES)), dtype=np.float64)
+    extra_phys_arrs = [
+        arr
+        for nm, arr in feats.fit_sensor_raws.items()
+        if nm not in ("s1u_v5", "fwd6_expl", "e2e_v10", "e2e_v2")
+    ]
 
     for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
         idx = feats.q_order[b:e]
@@ -1389,22 +1489,24 @@ def build_query_arbiter_features(
             db_keys = [feats.metric_keys[int(r)] for r in db_idx]
             u_db_keys, uf_db_uniq = _dedup_by_key_max(u_full[db_idx], db_keys)
             _, up_db_uniq = _dedup_by_key_max(u_phys[db_idx], db_keys)
+            _, und_db_uniq = _dedup_by_key_max(u_nondb_sa[db_idx], db_keys)
             _, db_marg, db_ent = _top1_margin_ent(uf_db_uniq)
-            _, db_pmarg, _ = _top1_margin_ent(up_db_uniq)
-            db_f6 = _safe_max(feats.raw_fwd6_lce[db_idx], -5.0)
+            db_up1, db_pmarg, db_pent = _top1_margin_ent(up_db_uniq)
+            db_up2 = db_up1 - db_pmarg
+            db_j1 = float(np.max(und_db_uniq))
             db_f6e = _safe_max(feats.raw_fwd6_expl[db_idx], 0.0)
-            db_e10 = _safe_max(feats.raw_e2e10[db_idx], -5.0)
             db_ana = _safe_max(feats.raw_ana_lib[db_idx], 0.0)
             db_c1 = float(np.max(np.where(feats.c1_verified_hi[db_idx] | feats.c1_verified_t2[db_idx], feats.c1_prob_raw[db_idx], 0.0)))
             db_c1_hi = 1.0 if feats.c1_verified_hi[db_idx].any() else 0.0
             log_ndb = math.log1p(float(len(u_db_keys)))
         else:
-            db_marg, db_ent, db_pmarg = 0.0, 1.0, 0.0
-            db_f6, db_f6e, db_e10 = -5.0, 0.0, -5.0
-            db_ana, db_c1, db_c1_hi = 0.0, 0.0, 0.0
+            db_marg, db_ent = 0.0, 1.0
+            db_up1, db_up2, db_pmarg, db_pent = -4.0, -4.0, 0.0, 1.0
+            db_j1 = -4.0
+            db_f6e, db_ana, db_c1, db_c1_hi = 0.0, 0.0, 0.0, 0.0
             log_ndb = 0.0
 
-        db_vec = np.array(
+        x_db_abs[qi] = np.array(
             [
                 db_marg,
                 db_ent,
@@ -1417,27 +1519,52 @@ def build_query_arbiter_features(
             ],
             dtype=np.float64,
         )
-        x_db_abs[qi] = db_vec
 
         if len(nd_idx) > 0:
-            nd_m1, nd_marg, _ = _top1_margin_ent(u_nondb_sa[nd_idx])
-            db_j1 = float(np.max(u_nondb_sa[db_idx])) if len(db_idx) > 0 else -4.0
-            nd_f6 = _safe_max(feats.raw_fwd6_lce[nd_idx], db_f6)
-            nd_e10 = _safe_max(feats.raw_e2e10[nd_idx], db_e10)
+            nd_keys = [feats.metric_keys[int(r)] for r in nd_idx]
+            _, und_nd_uniq = _dedup_by_key_max(u_nondb_sa[nd_idx], nd_keys)
+            _, up_nd_uniq = _dedup_by_key_max(u_phys[nd_idx], nd_keys)
+            nd_m1, nd_marg, _ = _top1_margin_ent(und_nd_uniq)
+            nd_up1, _, _ = _top1_margin_ent(up_nd_uniq)
+            jd = float(np.clip(nd_m1 - db_j1, -8.0, 8.0))
+            nd_top_hcp, dp_top = _sa_nd_top_key_phys_margin(feats, db_idx, nd_idx, u_phys, u_nondb_sa)
+            hcp_f = 1.0 if nd_top_hcp else 0.0
+            d_up_ndtop = dp_top if nd_top_hcp else 0.0
+
+            d_e10 = _eng_head_to_head_diff(feats.raw_e2e10, db_idx, nd_idx, scale=4.0, use_arcsinh=True) if len(db_idx) > 0 else 0.0
+            d_e2 = _eng_head_to_head_diff(feats.raw_e2e2, db_idx, nd_idx, scale=4.0, use_arcsinh=True) if len(db_idx) > 0 else 0.0
+            d_f6 = _eng_head_to_head_diff(feats.raw_fwd6_lce, db_idx, nd_idx, scale=5.0, use_arcsinh=True) if len(db_idx) > 0 else 0.0
+            d_f6e = _eng_head_to_head_diff(feats.raw_fwd6_expl, db_idx, nd_idx, scale=0.25, use_arcsinh=False) if len(db_idx) > 0 else 0.0
+            d_ex = (
+                float(np.mean([_eng_head_to_head_diff(a, db_idx, nd_idx, scale=1.0, use_arcsinh=False) for a in extra_phys_arrs]))
+                if (extra_phys_arrs and len(db_idx) > 0)
+                else 0.0
+            )
             x_sa_arb[qi] = np.array(
                 [
-                    np.clip(nd_m1 - db_j1, -8.0, 8.0),
-                    db_marg,
-                    db_ent,
-                    db_c1_hi,
+                    jd,
+                    jd * hcp_f,
+                    jd * (1.0 - hcp_f),
+                    float(np.clip(nd_up1 - db_up1, -5.0, 5.0)),
+                    d_up_ndtop,
+                    float(np.clip(nd_up1 - db_up2, -5.0, 5.0)),
+                    db_pmarg,
+                    db_pent,
                     nd_marg,
-                    np.clip(np.arcsinh(nd_e10 / 4.0) - np.arcsinh(db_e10 / 4.0), -4.0, 4.0),
-                    np.clip(np.arcsinh(nd_f6 / 5.0) - np.arcsinh(db_f6 / 5.0), -4.0, 4.0),
+                    db_c1_hi,
+                    d_e10,
+                    d_e2,
+                    d_f6,
+                    d_f6e,
+                    d_ex,
                 ],
                 dtype=np.float64,
             )
         else:
-            x_sa_arb[qi] = np.array([-6.0, db_marg, db_ent, db_c1_hi, 0.0, -2.0, -2.0], dtype=np.float64)
+            x_sa_arb[qi] = np.array(
+                [-6.0, 0.0, -6.0, -4.0, 0.0, -4.0, db_pmarg, db_pent, 0.0, db_c1_hi, -2.0, -2.0, -2.0, -2.0, -2.0],
+                dtype=np.float64,
+            )
 
     return x_db_abs, x_sa_arb
 
@@ -1469,12 +1596,16 @@ class CleanSlimIssuerConfig:
     c1_veto_revert_gap: float = 2.25
     c1_phys_confirm_thr: float = 0.65
     c1_phys_confirm_gap: float = 0.30
-    # Stage-A DB vs Non-DB open-support calibration (fitted on nested inner fold)
-    sa_temp_db: float = 0.75
+    # Stage-A DB vs Non-DB open-support calibration (v2.3 Pure-Physics Arbiter, nested inner fold)
+    sa_temp_db: float = 0.70
     sa_temp_nd: float = 0.75
-    sa_logit_shift: float = 0.80
-    sa_r1_pi_floor: float = 0.62
+    sa_logit_shift: float = -0.80
+    sa_r1_pi_floor: float = 0.35
     sa_r1_jdiff_thr: float = 1.45
+    sa_r1_dp_floor: float = -0.15
+    sa_r1_wri_jdiff_floor: float = 1.20
+    sa_r1_jdiff_boost: float = 0.35
+    sa_r2_protect_jdiff: float = 0.85
     sa_low_ch_cap: int = 4
     # Pass-2 open-support calibration (hard p2_eligible mask + Rank-1 protection)
     p2_open_thr: float = 0.22
@@ -1647,29 +1778,78 @@ def _train_fit_gate_on_w1(
     return mdl
 
 
+def _compute_sg_phys_anchors(
+    feats: CleanSlimFeatures,
+    extra_physics_cols: Sequence[str],
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Compute SwapGuard-clean pure-spectrum anchor `(sg_phys_cons, sg_phys_c1_safe, has_anchor)`."""
+    n = len(feats.qids)
+    pnames = list(feats.phys_feat_names)
+    i_e10 = pnames.index("e2e_v10__z") if "e2e_v10__z" in pnames else -1
+    i_f6 = pnames.index("fwd6_lce__z") if "fwd6_lce__z" in pnames else -1
+    i_e2 = pnames.index("e2e_v2__z") if "e2e_v2__z" in pnames else -1
+    i_s1u = pnames.index("s1u_v5__z") if "s1u_v5__z" in pnames else -1
+    if n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0 and i_s1u >= 0:
+        sg_phys_base = (
+            0.385 * feats.x_phys[:, i_e10].astype(np.float64)
+            + 0.210 * feats.x_phys[:, i_f6].astype(np.float64)
+            + 0.300 * feats.x_phys[:, i_s1u].astype(np.float64)
+            + 0.105 * feats.x_phys[:, i_e2].astype(np.float64)
+        )
+        trained_extra_z = {
+            f"{col}__z" if col in {p[1] for p in PLUGIN_SPECMASTER_PHYSICS} else f"plug_{col}__z"
+            for col in extra_physics_cols
+        }
+        extra_z_cols = [
+            feats.x_phys[:, i].astype(np.float64)
+            for i, nm in enumerate(pnames)
+            if nm in trained_extra_z
+        ]
+        # Exact-key-safe physics consensus (excludes leave-exact-key-out analog `sdelta_score`
+        # so C1 exact matches are never falsely vetoed by `c1_hi_phys_veto_gap`).
+        extra_z_c1_safe = [
+            feats.x_phys[:, i].astype(np.float64)
+            for i, nm in enumerate(pnames)
+            if nm in trained_extra_z and nm != "plug_sdelta_score__z"
+        ]
+        sg_phys_cons = 0.75 * sg_phys_base + 0.25 * np.mean(extra_z_cols, axis=0) if extra_z_cols else sg_phys_base
+        sg_phys_c1_safe = (
+            0.75 * sg_phys_base + 0.25 * np.mean(extra_z_c1_safe, axis=0) if extra_z_c1_safe else sg_phys_base
+        )
+        return sg_phys_cons, sg_phys_c1_safe, True
+    if n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0:
+        sg_phys_cons = (
+            0.60 * feats.x_phys[:, i_e10].astype(np.float64)
+            + 0.30 * feats.x_phys[:, i_f6].astype(np.float64)
+            + 0.10 * feats.x_phys[:, i_e2].astype(np.float64)
+        )
+        return sg_phys_cons, sg_phys_cons, True
+    return feats.phys_consensus, feats.phys_consensus, False
+
+
 def _calibrate_sa_interleave_inner(
     feats: CleanSlimFeatures,
     inner_q_mask: np.ndarray,
+    u_phys_inner: np.ndarray,
     u_db_inner: np.ndarray,
     u_nd_inner: np.ndarray,
     sa_logits_inner: np.ndarray,
     q_to_truth: Mapping[int, str],
     q_to_cls: Mapping[int, str],
     q_to_pool: Mapping[int, str],
-    *,
-    target_pi_p50: float = 0.20,
+    cfg: CleanSlimIssuerConfig,
 ) -> tuple[float, float, float]:
     """Low-DOF nested inner-fold calibration of `(sa_logit_shift, sa_temp_db, sa_temp_nd)`.
 
-    Matches realistic `pi_p50 ~ 0.19-0.21` while maximizing weighted MRR@25 (protecting
-    `W1_EnvNP_DB` & `C1/C2` against non-DB Rank-1 theft and capturing `W1 C3`).
+    Evaluates the exact v2.3 pure-physics-gated smooth Bayes interleaving rule strictly on
+    the nested W1 inner fold (`(val_fold + 1) % 5`), maximizing weighted MRR@25 (protecting
+    `W1_EnvNP_DB` & `C1/C2` against non-DB Rank-1 theft while capturing `W1 C3`).
     """
     inner_qis = np.flatnonzero(inner_q_mask)
     if len(inner_qis) == 0:
-        return -0.95, 0.70, 0.75
+        return -0.90, 0.70, 0.75
 
-    # Pre-extract per-query arrays for fast inner grid evaluation
-    q_records: list[tuple[np.ndarray, np.ndarray, list[str], list[str], str, float, float]] = []
+    q_records: list[tuple[np.ndarray, np.ndarray, list[str], list[str], str, float, float, float, bool, float, bool]] = []
     for qi in inner_qis:
         qid = int(feats.unique_qids[qi])
         tk = q_to_truth.get(qid, "")
@@ -1685,37 +1865,56 @@ def _calibrate_sa_interleave_inner(
         pool = q_to_pool.get(qid, "lib")
         # Emphasize EnvNP_DB & C1/C2 protection while scoring C3 accurately
         w_q = 3.0 if (pool == "np" and cls in ("C1", "C2")) else (1.8 if cls in ("C1", "C2") else 1.0)
+        s_nd_q = u_nd_inner[nd_idx].astype(np.float64)
+        jdiff_q = float(np.max(s_nd_q) - np.max(u_nd_inner[db_idx]))
+        nd_top_hcp, dp_top = _sa_nd_top_key_phys_margin(feats, db_idx, nd_idx, u_phys_inner, u_nd_inner)
+        has_c1_hi = bool(feats.c1_verified_hi[db_idx].any())
         q_records.append(
             (
-                u_db_inner[db_idx],
-                u_nd_inner[nd_idx],
+                u_db_inner[db_idx].astype(np.float64),
+                s_nd_q,
                 [feats.metric_keys[int(r)] for r in db_idx],
                 [feats.metric_keys[int(r)] for r in nd_idx],
                 tk,
                 float(sa_logits_inner[qi]),
                 w_q,
+                jdiff_q,
+                nd_top_hcp,
+                dp_top,
+                has_c1_hi,
             )
         )
 
     if not q_records:
-        return -1.15, 0.70, 0.75
+        return -0.90, 0.70, 0.75
 
     best_obj = -1e9
-    best_params = (-1.15, 0.70, 0.75)
+    best_params = (-0.90, 0.70, 0.75)
 
-    for shift in (-1.60, -1.35, -1.15, -0.95, -0.75):
-        pis = np.array([_sigmoid(rec[5] + shift) for rec in q_records], dtype=np.float64)
-        pi_p50 = float(np.median(pis))
-        # Keep pi_p50 tightly anchored around realistic [0.18, 0.22] band
-        pi_pen = 0.25 * max(0.0, abs(pi_p50 - target_pi_p50) - 0.02)
-        for t_db in (0.55, 0.70, 0.85):
-            for t_nd in (0.60, 0.75, 0.90):
+    for shift in (-1.30, -1.10, -0.90, -0.75, -0.60):
+        for t_db in (0.60, 0.70, 0.80):
+            for t_nd in (0.65, 0.75, 0.85):
                 num = 0.0
                 den = 0.0
-                for s_db, s_nd, mk_db, mk_nd, tk, logit_q, w_q in q_records:
-                    pi = float(np.clip(_sigmoid(logit_q + shift), 1e-4, 1.0 - 1e-4))
-                    lp_db = math.log(1.0 - pi) + _log_softmax_1d(s_db / t_db)
-                    lp_nd = math.log(pi) + _log_softmax_1d(s_nd / t_nd)
+                for s_db, s_nd, mk_db, mk_nd, tk, logit_q, w_q, jdiff_q, nd_top_hcp, dp_top, has_c1_hi in q_records:
+                    pi = float(np.clip(_sigmoid(np.array([logit_q + shift]))[0], 1e-4, 0.995))
+                    if has_c1_hi:
+                        pi = min(pi, 0.01)
+                    lp_db = math.log(1.0 - pi) + _dedup_log_softmax_1d(s_db, mk_db, t_db)
+                    best_db_lp = float(np.max(lp_db))
+                    lp_nd_bayes = math.log(pi) + _dedup_log_softmax_1d(s_nd, mk_nd, t_nd)
+                    phys_r1_ok = (dp_top >= cfg.sa_r1_dp_floor) if nd_top_hcp else (jdiff_q >= cfg.sa_r1_wri_jdiff_floor)
+                    can_take_r1 = (not has_c1_hi) and (pi >= cfg.sa_r1_pi_floor) and phys_r1_ok
+                    lp_cand = lp_nd_bayes + (cfg.sa_r1_jdiff_boost * max(0.0, jdiff_q) if can_take_r1 else 0.0)
+                    if can_take_r1 and float(np.max(lp_cand)) > best_db_lp:
+                        lp_nd = lp_cand
+                    elif jdiff_q < cfg.sa_r2_protect_jdiff or has_c1_hi:
+                        lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 2.00)
+                        lp_nd = _cap_nd_challengers_by_key(lp_nd, mk_nd, float(np.min(lp_db)) - 1.0, int(cfg.sa_low_ch_cap))
+                    else:
+                        lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 1e-3)
+                        lp_nd = _cap_nd_challengers_by_key(lp_nd, mk_nd, float(np.min(lp_db)) - 1.0, 4)
+
                     all_sc = np.concatenate([lp_db, lp_nd])
                     all_mk = mk_db + mk_nd
                     ord_k = np.argsort(-all_sc, kind="stable")
@@ -1735,7 +1934,7 @@ def _calibrate_sa_interleave_inner(
                             break
                     num += w_q * rr
                     den += w_q
-                obj = (num / max(den, 1e-12)) - pi_pen
+                obj = num / max(den, 1e-12)
                 if obj > best_obj:
                     best_obj = obj
                     best_params = (float(shift), float(t_db), float(t_nd))
@@ -1889,12 +2088,15 @@ def train_clean_slim_fold(
         u_full_oof[m_hva] = bf.predict(feats.x_full[m_hva])
         u_nd_oof[m_hva] = bn.predict(feats.x_nondb_sa[m_hva])
 
-    x_db_abs_all, x_sa_arb_all = build_query_arbiter_features(feats, u_phys_oof, u_full_oof, u_nd_oof)
+    sg_phys_cons, _, has_sg_anchor = _compute_sg_phys_anchors(feats, cfg.extra_physics_cols)
+    u_phys_oof_anc = (0.15 * u_phys_oof + 0.85 * sg_phys_cons) if has_sg_anchor else u_phys_oof
+    x_db_abs_all, x_sa_arb_all = build_query_arbiter_features(feats, u_phys_oof_anc, u_full_oof, u_nd_oof)
     q_folds = np.array([q_to_fold.get(int(q), -1) for q in feats.unique_qids], dtype=np.int32)
     q_is_c3 = np.array([1.0 if q_to_cls.get(int(q)) == "C3" else 0.0 for q in feats.unique_qids], dtype=np.float64)
     q_w = np.array([2.0 if q_to_pool.get(int(q)) == "np" else 1.0 for q in feats.unique_qids], dtype=np.float64)
 
     q_in_m = q_folds == inner_fold
+    q_tr_in_m = (q_folds != val_fold) & (q_folds != inner_fold) & (q_folds >= 0)
     q_tr_m = (q_folds != val_fold) & (q_folds >= 0)
 
     db_absent_model = fit_regularized_logistic(
@@ -1904,27 +2106,67 @@ def train_clean_slim_fold(
         sample_weight=q_w[q_tr_m],
         l2=0.10,
     )
-    # Ultra-clean low-DOF 7-feature logistic Stage-A arbiter anchored on prior-free `joint_h1_minus_m1`!
+    # Strictly nested OOF calibration: ZERO `inner_fold` rows or labels ever enter any base booster,
+    # early-stopping callback, or `sa_arbiter_cal`!
+    # 1) Populate 2-way OOF predictions strictly within the 3 inner-train folds (`tr_in_folds`) using fixed
+    #    boost rounds (NO early stopping on `inner_fold`) for fitting `sa_arbiter_cal`.
+    # 2) Score `inner_fold` (`m_va_in`) with fixed-round 3-fold boosters trained strictly on `m_tr_in` (NO `eval_set`).
+    # 3) If the small-sample guard triggers, fall back cleanly to neutral defaults `(0.0, 1.0, 1.0)` without touching `inner_fold`.
+    tr_in_folds = [f for f in tr_folds if f != inner_fold]
+    if int(q_tr_in_m.sum()) >= 5 and int(q_in_m.sum()) > 0 and len(tr_in_folds) >= 2:
+        cal_it_phys, cal_it_full, cal_it_nd = 100, 270, 220
+        u_phys_cal = np.zeros(len(feats.qids), dtype=np.float64)
+        u_full_cal = np.zeros(len(feats.qids), dtype=np.float64)
+        u_nd_cal = np.zeros(len(feats.qids), dtype=np.float64)
+        in_a = {tr_in_folds[0]}
+        in_b = set(tr_in_folds[1:])
+        for ci, (tr_set, va_set) in enumerate(((in_a, in_b), (in_b, in_a))):
+            m_ctr = np.isin(row_folds, list(tr_set))
+            m_cva = np.isin(row_folds, list(va_set))
+            bpc = _fit_fixed(feats.x_phys, m_ctr & feats.is_db & row_is_db_q, feats.phys_feat_names, 11, 80, 0.80, cal_it_phys, seed + val_fold * 30 + ci * 3 + 1, reg_lambda=10.0)
+            bfc = _fit_fixed(feats.x_full, m_ctr & feats.is_db & row_is_db_q, feats.full_feat_names, 15, 60, 0.65, cal_it_full, seed + val_fold * 30 + ci * 3 + 2, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
+            bnc = _fit_fixed(feats.x_nondb_sa, m_ctr & feats.is_stagea, feats.nondb_feat_names, 31, 35, 0.75, cal_it_nd, seed + val_fold * 30 + ci * 3 + 3)
+            u_phys_cal[m_cva] = bpc.predict(feats.x_phys[m_cva])
+            u_full_cal[m_cva] = bfc.predict(feats.x_full[m_cva])
+            u_nd_cal[m_cva] = bnc.predict(feats.x_nondb_sa[m_cva])
+        bp_cal_in = _fit_fixed(feats.x_phys, db_tr_in, feats.phys_feat_names, 11, 80, 0.80, cal_it_phys, seed + val_fold * 30 + 7, reg_lambda=10.0)
+        bf_cal_in = _fit_fixed(feats.x_full, db_tr_in, feats.full_feat_names, 15, 60, 0.65, cal_it_full, seed + val_fold * 30 + 8, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
+        bn_cal_in = _fit_fixed(feats.x_nondb_sa, nd_tr_in, feats.nondb_feat_names, 31, 35, 0.75, cal_it_nd, seed + val_fold * 30 + 9)
+        u_phys_cal[m_va_in] = bp_cal_in.predict(feats.x_phys[m_va_in])
+        u_full_cal[m_va_in] = bf_cal_in.predict(feats.x_full[m_va_in])
+        u_nd_cal[m_va_in] = bn_cal_in.predict(feats.x_nondb_sa[m_va_in])
+
+        u_phys_cal_anc = (0.15 * u_phys_cal + 0.85 * sg_phys_cons) if has_sg_anchor else u_phys_cal
+        _, x_sa_arb_cal = build_query_arbiter_features(feats, u_phys_cal_anc, u_full_cal, u_nd_cal)
+        sa_arbiter_cal = fit_regularized_logistic(
+            x_sa_arb_cal[q_tr_in_m],
+            q_is_c3[q_tr_in_m],
+            SA_ARBITER_FEATURE_NAMES,
+            sample_weight=q_w[q_tr_in_m],
+            l2=0.10,
+        )
+        sa_logits_in = sa_arbiter_cal.predict_logit(x_sa_arb_cal)
+        sa_shift, t_db, t_nd = _calibrate_sa_interleave_inner(
+            feats,
+            q_in_m,
+            u_phys_cal_anc,
+            u_full_cal,
+            u_nd_cal,
+            sa_logits_in,
+            q_to_truth,
+            q_to_cls,
+            q_to_pool,
+            cfg,
+        )
+    else:
+        sa_shift, t_db, t_nd = 0.0, 1.0, 1.0
+    # Refit production 15-feature Pure-Physics + jdiff Stage-A arbiter on all 4 non-outer folds
     sa_arbiter_model = fit_regularized_logistic(
         x_sa_arb_all[q_tr_m],
         q_is_c3[q_tr_m],
         SA_ARBITER_FEATURE_NAMES,
         sample_weight=q_w[q_tr_m],
         l2=0.10,
-    )
-
-    # Calibrate `(sa_logit_shift, sa_temp_db, sa_temp_nd)` on `inner_fold`
-    sa_logits_in = sa_arbiter_model.predict_logit(x_sa_arb_all)
-    sa_shift, t_db, t_nd = _calibrate_sa_interleave_inner(
-        feats,
-        q_in_m,
-        u_full_oof,
-        u_nd_oof,
-        sa_logits_in,
-        q_to_truth,
-        q_to_cls,
-        q_to_pool,
-        target_pi_p50=0.19,
     )
 
     # 2. Refit all 3 LightGBM rankers on all 4 training folds using nested `best_iter`
@@ -2017,48 +2259,7 @@ class CleanSlimStackIssuer:
 
         # Compute SwapGuard-clean pure-spectrum anchor strictly from e2e_v10, fwd6_lce, s1u_v5, e2e_v2
         # (+ any plugged-in extra physics __z when present)
-        pnames = list(feats.phys_feat_names)
-        i_e10 = pnames.index("e2e_v10__z") if "e2e_v10__z" in pnames else -1
-        i_f6 = pnames.index("fwd6_lce__z") if "fwd6_lce__z" in pnames else -1
-        i_e2 = pnames.index("e2e_v2__z") if "e2e_v2__z" in pnames else -1
-        i_s1u = pnames.index("s1u_v5__z") if "s1u_v5__z" in pnames else -1
-        if n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0 and i_s1u >= 0:
-            sg_phys_base = (
-                0.385 * feats.x_phys[:, i_e10].astype(np.float64)
-                + 0.210 * feats.x_phys[:, i_f6].astype(np.float64)
-                + 0.300 * feats.x_phys[:, i_s1u].astype(np.float64)
-                + 0.105 * feats.x_phys[:, i_e2].astype(np.float64)
-            )
-            trained_extra_z = {
-                f"{col}__z" if col in {p[1] for p in PLUGIN_SPECMASTER_PHYSICS} else f"plug_{col}__z"
-                for col in self.cfg.extra_physics_cols
-            }
-            extra_z_cols = [
-                feats.x_phys[:, i].astype(np.float64)
-                for i, nm in enumerate(pnames)
-                if nm in trained_extra_z
-            ]
-            # Exact-key-safe physics consensus (excludes leave-exact-key-out analog `sdelta_score`
-            # so C1 exact matches are never falsely vetoed by `c1_hi_phys_veto_gap`).
-            extra_z_c1_safe = [
-                feats.x_phys[:, i].astype(np.float64)
-                for i, nm in enumerate(pnames)
-                if nm in trained_extra_z and nm != "plug_sdelta_score__z"
-            ]
-            sg_phys_cons = 0.75 * sg_phys_base + 0.25 * np.mean(extra_z_cols, axis=0) if extra_z_cols else sg_phys_base
-            sg_phys_c1_safe = (
-                0.75 * sg_phys_base + 0.25 * np.mean(extra_z_c1_safe, axis=0) if extra_z_c1_safe else sg_phys_base
-            )
-        elif n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0:
-            sg_phys_cons = (
-                0.60 * feats.x_phys[:, i_e10].astype(np.float64)
-                + 0.30 * feats.x_phys[:, i_f6].astype(np.float64)
-                + 0.10 * feats.x_phys[:, i_e2].astype(np.float64)
-            )
-            sg_phys_c1_safe = sg_phys_cons
-        else:
-            sg_phys_cons = feats.phys_consensus
-            sg_phys_c1_safe = sg_phys_cons
+        sg_phys_cons, sg_phys_c1_safe, has_sg_anchor = _compute_sg_phys_anchors(feats, self.cfg.extra_physics_cols)
 
         q_fit_use = _add_max_sensor_col(feats.q_fit_feats) if nq > 0 else feats.q_fit_feats
         fg_eff_v2 = np.zeros(nq, dtype=np.float64)
@@ -2096,10 +2297,14 @@ class CleanSlimStackIssuer:
                 else:
                     fg_f = np.asarray(fm.fit_gate_model.predict(q_fit_use), dtype=np.float64)
                     fg_raw += fg_f * inv_m
-                x_da, x_sa = build_query_arbiter_features(feats, up_f, uf_f, un_f)
+                up_f_anc = (0.15 * up_f + 0.85 * sg_phys_cons) if has_sg_anchor else up_f
+                x_da, x_sa = build_query_arbiter_features(feats, up_f_anc, uf_f, un_f)
                 p_abs_db += fm.db_absent_model.predict_proba(x_da) * inv_m
                 if hasattr(fm.sa_arbiter_model, "predict_proba"):
-                    p_sa_f = fm.sa_arbiter_model.predict_proba(x_sa, logit_shift=fm.sa_logit_shift)
+                    x_sa_use = _align_feature_matrix(
+                        x_sa, SA_ARBITER_FEATURE_NAMES, fm.sa_arbiter_model.feature_names, context=f"fold{fm.fold}.sa_arbiter"
+                    )
+                    p_sa_f = fm.sa_arbiter_model.predict_proba(x_sa_use, logit_shift=fm.sa_logit_shift)
                 else:
                     sa_raw = np.asarray(fm.sa_arbiter_model.predict(x_sa.astype(np.float32), raw_score=True), dtype=np.float64)
                     p_sa_f = _sigmoid(sa_raw + float(fm.sa_logit_shift))
@@ -2118,18 +2323,10 @@ class CleanSlimStackIssuer:
         # On flat-prior / physics-contradicting OOD slates (where the physics winner has low
         # prior rank and prior winner has poor physics), `prior_trust` smoothly shifts weight
         # toward pure-spectrum `u_phys`; when `fg_eff == 0.0`, `score_db == u_phys` (0.0 ULP!).
-        u_phys_anchored = (
-            (0.15 * u_phys + 0.85 * sg_phys_cons)
-            if (n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0)
-            else u_phys
-        )
+        u_phys_anchored = (0.15 * u_phys + 0.85 * sg_phys_cons) if has_sg_anchor else u_phys
         # Strictly 0.0 ULP SpecDelta-free physics consensus (0% of any booster reading `sdelta_score`!)
         # used ONLY for C1 confirmation/veto so leave-exact-key-out analog masking has 0.0 ULP effect.
-        u_phys_c1_safe = (
-            sg_phys_c1_safe
-            if (n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0)
-            else u_phys
-        )
+        u_phys_c1_safe = sg_phys_c1_safe if has_sg_anchor else u_phys
         fg_row = np.zeros(n, dtype=np.float64)
         pt_q_arr = np.ones(nq, dtype=np.float64)
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
@@ -2307,42 +2504,33 @@ class CleanSlimStackIssuer:
                     lk_out[is_db_q] = lp_db
                     best_db_lp = float(np.max(lp_db))
 
-                    s_nd_q = u_nd_sa[idx[is_nd_sa_q]].astype(np.float64)
+                    nd_rows = idx[is_nd_sa_q]
+                    nd_keys_q = [feats.metric_keys[int(r)] for r in nd_rows]
+                    s_nd_q = u_nd_sa[nd_rows].astype(np.float64)
                     snd_max = float(np.max(s_nd_q))
                     jdiff_q = float(snd_max - np.max(u_nd_sa[idx[is_db_q]]))
-                    lp_nd_bayes = math.log(pi_eff) + _log_softmax_1d(s_nd_q / max(t_nd, 0.1))
-                    if jdiff_q < 0.85 or has_c1_hi:
+                    lp_nd_bayes = math.log(pi_eff) + _dedup_log_softmax_1d(s_nd_q, nd_keys_q, t_nd)
+
+                    nd_top_hcp, dp_top = _sa_nd_top_key_phys_margin(feats, idx[is_db_q], nd_rows, u_phys, u_nd_sa)
+                    phys_r1_ok = (
+                        (dp_top >= self.cfg.sa_r1_dp_floor)
+                        if nd_top_hcp
+                        else (jdiff_q >= self.cfg.sa_r1_wri_jdiff_floor)
+                    )
+                    can_take_r1 = (not has_c1_hi) and (pi_eff >= self.cfg.sa_r1_pi_floor) and phys_r1_ok
+                    lp_cand = lp_nd_bayes + (
+                        self.cfg.sa_r1_jdiff_boost * max(0.0, jdiff_q) if can_take_r1 else 0.0
+                    )
+                    if can_take_r1 and float(np.max(lp_cand)) > best_db_lp:
+                        lp_nd = lp_cand
+                    elif jdiff_q < self.cfg.sa_r2_protect_jdiff or has_c1_hi:
                         lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 2.00)
-                        k_low_cap = int(self.cfg.sa_low_ch_cap)
-                        if k_low_cap > 0 and len(lp_nd) > k_low_cap:
-                            nd_rows = idx[is_nd_sa_q]
-                            top_ch = sorted(
-                                range(len(lp_nd)),
-                                key=lambda j: (-float(lp_nd[j]), feats.metric_keys[int(nd_rows[j])]),
-                            )[:k_low_cap]
-                            keep_ch = np.zeros(len(lp_nd), dtype=np.bool_)
-                            keep_ch[top_ch] = True
-                            db_tail_floor = float(np.min(lp_db)) - 1.0
-                            lp_nd = np.where(keep_ch, lp_nd, np.minimum(lp_nd, db_tail_floor))
-                    elif jdiff_q >= self.cfg.sa_r1_jdiff_thr and pi_eff >= self.cfg.sa_r1_pi_floor:
-                        lp_nd = (
-                            best_db_lp
-                            + 0.55 * (jdiff_q - (self.cfg.sa_r1_jdiff_thr - 0.10))
-                            + (s_nd_q - snd_max) / max(t_nd, 0.25)
+                        lp_nd = _cap_nd_challengers_by_key(
+                            lp_nd, nd_keys_q, float(np.min(lp_db)) - 1.0, int(self.cfg.sa_low_ch_cap)
                         )
                     else:
                         lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 1e-3)
-                        k_ch_cap = 4
-                        if len(lp_nd) > k_ch_cap:
-                            nd_rows = idx[is_nd_sa_q]
-                            top_ch = sorted(
-                                range(len(lp_nd)),
-                                key=lambda j: (-float(lp_nd[j]), feats.metric_keys[int(nd_rows[j])]),
-                            )[:k_ch_cap]
-                            keep_ch = np.zeros(len(lp_nd), dtype=np.bool_)
-                            keep_ch[top_ch] = True
-                            db_tail_floor = float(np.min(lp_db)) - 1.0
-                            lp_nd = np.where(keep_ch, lp_nd, np.minimum(lp_nd, db_tail_floor))
+                        lp_nd = _cap_nd_challengers_by_key(lp_nd, nd_keys_q, float(np.min(lp_db)) - 1.0, 4)
                     lk_out[is_nd_sa_q] = lp_nd
                     if float(np.max(lp_nd)) > best_db_lp:
                         sa_r1 = True

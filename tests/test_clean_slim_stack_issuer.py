@@ -1436,3 +1436,167 @@ def test_v22_nested_list_column_ignored_cleanly() -> None:
     assert iss_exotic["metric_key"].to_list() == iss_base["metric_key"].to_list()
     assert iss_exotic["smiles"].to_list() == iss_base["smiles"].to_list()
     assert np.array_equal(iss_exotic["score"].to_numpy(), iss_base["score"].to_numpy())
+
+
+def test_v23_pure_physics_arbiter_zero_prior_leak_and_duplicate_invariance() -> None:
+    """Verify v2.3 SA arbiter features contain ZERO prior/u_full columns, are 0.0 ULP invariant
+    to arbitrary catalogue prior perturbations, and are bit-identical under SA_nd/DB duplication & reversal."""
+    from casmi.specworld.clean_slim_issuer import SA_ARBITER_FEATURE_NAMES, build_query_arbiter_features
+
+    assert "db_u_full_ent" not in SA_ARBITER_FEATURE_NAMES
+    assert "db_u_full_margin" not in SA_ARBITER_FEATURE_NAMES
+    assert "delta_u_phys" in SA_ARBITER_FEATURE_NAMES
+    assert "delta_u_phys_ndtop" in SA_ARBITER_FEATURE_NAMES
+
+    df = _make_synthetic_slate(n_q=2, n_db=6, n_nd=6, n_p2=0, seed=221)
+    df_pri = df.with_columns(
+        pl.lit(9999.0).alias("pc_synonyms"),
+        pl.lit(9999.0).alias("pc_literature"),
+        pl.lit(True).alias("in_coconut"),
+    )
+    f_base = extract_clean_slim_features(df, slim_engines=True)
+    f_pri = extract_clean_slim_features(df_pri, slim_engines=True)
+    rng = np.random.default_rng(222)
+    up = rng.normal(0.0, 1.0, len(f_base.qids))
+    uf = rng.normal(0.0, 1.0, len(f_base.qids))
+    un = rng.normal(0.0, 1.0, len(f_base.qids))
+    _, x_sa_base = build_query_arbiter_features(f_base, up, uf, un)
+    _, x_sa_pri = build_query_arbiter_features(f_pri, up, uf + 10.0, un)
+    np.testing.assert_array_equal(x_sa_base, x_sa_pri)
+
+    # Duplicate winning SA_nd row + reverse entire slate -> bit-identical issued output
+    dup_nd = df.filter(pl.col("metric_key") == "Q1_ND_0")
+    df_dup = pl.concat([df, dup_nd], how="vertical")
+    df_dup_rev = df_dup.reverse()
+    issuer = _make_stub_issuer(f_base, fg_bias=+6.0, abs_bias=-4.0)
+    iss_base, _, _, _ = issuer.issue_top25(df, k=25)
+    iss_dup, _, _, _ = issuer.issue_top25(df_dup, k=25)
+    iss_rev, _, _, _ = issuer.issue_top25(df_dup_rev, k=25)
+    assert iss_base["metric_key"].to_list() == iss_dup["metric_key"].to_list() == iss_rev["metric_key"].to_list()
+    assert np.allclose(iss_base["score"].to_numpy(), iss_dup["score"].to_numpy(), atol=1e-12, rtol=0.0)
+    assert np.allclose(iss_base["score"].to_numpy(), iss_rev["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v23_pure_physics_r1_guard_blocks_low_phys_allows_high_phys() -> None:
+    """Verify v2.3 pure-physics R1 guard: when pi_eff >= sa_r1_pi_floor, an SA_edit candidate
+    beating DB on pure physics takes Rank 1, whereas one losing on pure physics is capped below Rank 1."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=3, n_p2=0, seed=231)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+    comp = issuer.predict_components(feats)
+    comp["fg_eff"] = np.array([1.0], dtype=np.float64)
+    comp["p_sa_nondb"] = np.array([0.85], dtype=np.float64)
+    comp["score_db"] = np.array([1.0, 0.2, 0.0, -0.5, 0.0, 0.0, 0.0], dtype=np.float64)
+    comp["u_nondb_sa"] = np.array([0.0, -0.5, -0.8, -1.0, 2.5, 0.2, -0.3], dtype=np.float64)
+
+    # Case 1: SA_edit top candidate BEATS DB on pure physics (dp_top = +1.0 >= -0.15) -> wins Rank 1!
+    comp_win = dict(comp)
+    comp_win["u_phys"] = np.array([0.5, 0.0, -0.2, -0.5, 1.5, -0.3, -0.5], dtype=np.float64)
+    comp_win["u_phys_c1_safe"] = comp_win["u_phys"].copy()
+    iss_win, _, _, aud_win = issuer.issue_top25_from_components(feats, comp_win, k=25)
+    assert aud_win["sa_nondb_r1_queries"] == 1
+    assert iss_win.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_ND_0"
+
+    # Case 2: SA_edit top candidate LOSES to DB on pure physics (dp_top = -1.5 < -0.15) -> blocked from Rank 1!
+    comp_lose = dict(comp)
+    comp_lose["u_phys"] = np.array([2.0, 0.0, -0.2, -0.5, 0.5, -0.3, -0.5], dtype=np.float64)
+    comp_lose["u_phys_c1_safe"] = comp_lose["u_phys"].copy()
+    iss_lose, _, _, aud_lose = issuer.issue_top25_from_components(feats, comp_lose, k=25)
+    assert aud_lose["sa_nondb_r1_queries"] == 0
+    assert iss_lose.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_0"
+
+
+def test_v23_su32_plugin_allowlist_and_nondb_raw_gaps_prior_free() -> None:
+    """Verify `su32_*` is allowed as pure-physics plug-in and `x_nondb_sa` exposes prior-free raw gaps."""
+    from casmi.specworld.clean_slim_issuer import is_allowed_extra_physics_col
+
+    assert is_allowed_extra_physics_col("su32_score")
+    assert is_allowed_extra_physics_col("su32_ll_fwd")
+    assert is_allowed_extra_physics_col("su32_r_cross")
+    assert is_allowed_extra_physics_col("su32_s_duel")
+    assert not is_allowed_extra_physics_col("su32_prior_leak")
+
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=2, n_p2=0, seed=241)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    assert "fwd6_lce__rgap" in feats.nondb_feat_names
+    assert "c2_q__rgap" in feats.nondb_feat_names
+    assert not any(nm.startswith(("clean_prior_alg__", "log_pc_")) for nm in feats.nondb_feat_names)
+
+
+def test_v23_single_row_r1_guard_blocks_enol_borrowing_keto_physics() -> None:
+    """Verify P1 #2 single-row canonical Rank-1 guard: adding a weaker-`u_nd` physics-supported
+    keto row of the SAME `metric_key` NEVER lets an unsupported (or low-physics) enol row
+    borrow keto's physics to steal Rank 1."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=2, n_p2=0, seed=251)
+    # Create a keto tautomer row sharing Q1_ND_0's metric_key with strong core physics
+    keto_row = df.filter(pl.col("metric_key") == "Q1_ND_0").with_columns(
+        pl.lit("KETO_SMILES").alias("smiles"),
+        pl.lit(18.0).alias("s1u_v5"),
+    )
+    # Mark original Q1_ND_0 as an unsupported enol (NaN s1u_v5, no core physics)
+    df_enol = df.with_columns(
+        pl.when(pl.col("metric_key") == "Q1_ND_0").then(pl.lit("ENOL_SMILES")).otherwise(pl.col("smiles")).alias("smiles"),
+        pl.when(pl.col("metric_key") == "Q1_ND_0").then(pl.lit(float("nan"))).otherwise(pl.col("s1u_v5")).alias("s1u_v5"),
+    )
+    df_both = pl.concat([df_enol, keto_row], how="vertical")
+    feats = extract_clean_slim_features(df_both, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+    comp = issuer.predict_components(feats)
+    comp["fg_eff"] = np.array([1.0], dtype=np.float64)
+    comp["p_sa_nondb"] = np.array([0.85], dtype=np.float64)
+    # Indices: 0..3 DB, 4 enol (Q1_ND_0), 5 Q1_ND_1, 6 keto (Q1_ND_0)
+    comp["score_db"] = np.array([1.0, 0.2, 0.0, -0.5, 0.0, 0.0, 0.0], dtype=np.float64)
+    # Enol wins u_nd (0.90 over DB max 0.0 -> jdiff=0.90 < wri_jdiff_floor=1.20), keto is weaker (0.50)
+    comp["u_nondb_sa"] = np.array([0.0, -0.5, -0.8, -1.0, 0.90, -0.3, 0.50], dtype=np.float64)
+    # Keto has huge u_phys (+3.0 > DB max +1.0), enol has low u_phys (-2.0)
+    comp["u_phys"] = np.array([1.0, 0.0, -0.2, -0.5, -2.0, -0.5, 3.0], dtype=np.float64)
+    comp["u_phys_c1_safe"] = comp["u_phys"].copy()
+
+    iss, _, _, aud = issuer.issue_top25_from_components(feats, comp, k=25)
+    assert aud["sa_nondb_r1_queries"] == 0
+    assert iss.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_0"
+
+    # Also verify row-reversal invariance of the single-row guard
+    feats_rev = extract_clean_slim_features(df_both.reverse(), slim_engines=True)
+    comp_rev = {
+        k: (v[::-1] if isinstance(v, np.ndarray) and len(v) == len(feats.qids) else v)
+        for k, v in comp.items()
+    }
+    iss_rev, _, _, aud_rev = issuer.issue_top25_from_components(feats_rev, comp_rev, k=25)
+    assert aud_rev["sa_nondb_r1_queries"] == 0
+    assert iss_rev.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_0"
+
+
+def test_v23_r1_guard_tiebreak_phys_elig_row_order_invariant() -> None:
+    """Verify P1 #2 tie-break invariance: reversing two same-key SA_nd rows tied on
+    `(u_nondb_sa, u_phys, smiles)` where only one has finite `raw_s1u` MUST produce
+    bit-identical Rank-1 decisions and scores."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=1, n_p2=0, seed=261)
+    row_fin = df.filter(pl.col("metric_key") == "Q1_ND_0").with_columns(
+        pl.lit("SAME_SMILES").alias("smiles"),
+        pl.lit(18.0).alias("s1u_v5"),
+    )
+    row_nan = row_fin.with_columns(pl.lit(float("nan")).alias("s1u_v5"))
+    df_db = df.filter(pl.col("is_db"))
+    df_a = pl.concat([df_db, row_fin, row_nan], how="vertical")
+    df_b = pl.concat([df_db, row_nan, row_fin], how="vertical")
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True)
+    fb = extract_clean_slim_features(df_b, slim_engines=True)
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0)
+
+    comp = issuer.predict_components(fa)
+    comp["fg_eff"] = np.array([1.0], dtype=np.float64)
+    comp["p_sa_nondb"] = np.array([0.85], dtype=np.float64)
+    # 0..3 DB, 4 & 5 same-key SA_nd tied on (u_nondb_sa=0.90, u_phys=2.0, smiles="SAME_SMILES")
+    comp["score_db"] = np.array([1.0, 0.2, 0.0, -0.5, 0.0, 0.0], dtype=np.float64)
+    comp["u_nondb_sa"] = np.array([0.0, -0.5, -0.8, -1.0, 0.90, 0.90], dtype=np.float64)
+    comp["u_phys"] = np.array([1.0, 0.0, -0.2, -0.5, 2.0, 2.0], dtype=np.float64)
+    comp["u_phys_c1_safe"] = comp["u_phys"].copy()
+
+    iss_a, _, _, aud_a = issuer.issue_top25_from_components(fa, comp, k=25)
+    iss_b, _, _, aud_b = issuer.issue_top25_from_components(fb, comp, k=25)
+    assert aud_a["sa_nondb_r1_queries"] == aud_b["sa_nondb_r1_queries"] == 1
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+    assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
+    assert np.array_equal(iss_a["score"].to_numpy(), iss_b["score"].to_numpy())
