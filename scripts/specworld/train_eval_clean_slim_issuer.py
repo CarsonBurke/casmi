@@ -500,6 +500,16 @@ def _verify_e2e_eq_provenance(
             f"[e2e_eq] FAIL-CLOSED: {prov_path} missing/invalid 64-hex sg_perm_packed_scan_set_sha256={scan_sha!r}!"
         )
     live_sg_perm_q = e2e_eq_dir.parent / "packs/sg_perm/queries.parquet"
+    if ms == 16:
+        if scan_sha != _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256:
+            raise RuntimeError(
+                f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs registered cap-16 digest "
+                f"({scan_sha} != {_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256})!"
+            )
+    elif not live_sg_perm_q.is_file():
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: non-16 max_scans_per_bag={ms} requires live {live_sg_perm_q} for verification!"
+        )
     if live_sg_perm_q.is_file():
         live_scan_sha = _scan_set_sha256_file(live_sg_perm_q)
         if scan_sha != live_scan_sha:
@@ -507,16 +517,6 @@ def _verify_e2e_eq_provenance(
                 f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs live {live_sg_perm_q} "
                 f"({scan_sha} != {live_scan_sha})!"
             )
-    elif ms == 16:
-        if scan_sha != _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256:
-            raise RuntimeError(
-                f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs registered cap-16 digest "
-                f"({scan_sha} != {_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256})!"
-            )
-    else:
-        raise RuntimeError(
-            f"[e2e_eq] FAIL-CLOSED: non-16 max_scans_per_bag={ms} requires live {live_sg_perm_q} for verification!"
-        )
     slate_hashes = prov.get("per_slate_sha256") or {}
     verified_paths: dict[str, Path] = {}
     for panel in panels:
@@ -557,17 +557,17 @@ def _resolve_panel_plugin_parquets(
     Fail-closed: never appends unverified alias files when `extra_phys_dir == e2e_eq_dir`,
     and rejects any unverified parquet carrying `e2e_v10_eq_score`/`e2e_v2_eq_score` columns.
     """
-    verified_set = set((e2e_eq_prov or {}).get("_verified_paths", {}).values())
+    verified_for_panel = (e2e_eq_prov or {}).get("_verified_paths", {}).get(panel_key)
     same_dir = extra_phys_dir is not None and e2e_eq_dir is not None and extra_phys_dir.resolve() == e2e_eq_dir.resolve()
     p1: list[Path] = []
     if extra_phys_dir is not None and not same_dir and (e2e_eq_dir is not None or not need_e2e_eq):
         for cand in _find_plugin_parquets(extra_phys_dir, aliases):
             cand_res = cand.resolve()
-            if need_e2e_eq and cand_res not in verified_set:
+            if need_e2e_eq and cand_res != verified_for_panel:
                 cols = set(pl.read_parquet_schema(cand_res).keys())
                 if cols & _E2E_EQ_SCORE_COLS:
                     raise RuntimeError(
-                        f"[e2e_eq] FAIL-CLOSED: unverified parquet {cand_res} contains {sorted(cols & _E2E_EQ_SCORE_COLS)}!"
+                        f"[e2e_eq] FAIL-CLOSED: unverified/cross-panel parquet {cand_res} contains {sorted(cols & _E2E_EQ_SCORE_COLS)}!"
                     )
             p1.append(cand_res)
     p2 = _verified_e2e_eq_parquet(e2e_eq_prov, panel_key) if need_e2e_eq else []

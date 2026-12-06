@@ -2407,14 +2407,18 @@ def test_verify_e2e_eq_provenance_rejects_zero_scan_sha_and_live_pack_mismatch(t
     with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
         _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))
 
-    # With live packs/sg_perm/queries.parquet present, exact live hash passes and tampered hash fails closed
+    # With non-16 max_scans_per_bag and live packs/sg_perm/queries.parquet, exact live hash passes and tampered hash fails closed
     pack_sg = tmp_path / "packs/sg_perm"
     pack_sg.mkdir(parents=True)
     pl.DataFrame({"qid": [1], "spectra": [[10, 20]]}).write_parquet(pack_sg / "queries.parquet")
     live_h = _scan_set_sha256_file(pack_sg / "queries.parquet")
-    (exp_dir / "provenance.json").write_text(json.dumps({**base, "sg_perm_packed_scan_set_sha256": live_h}))
+    (exp_dir / "provenance.json").write_text(
+        json.dumps({**base, "max_scans_per_bag": 8, "sg_perm_packed_scan_set_sha256": live_h})
+    )
     assert _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))["sg_perm_packed_scan_set_sha256"] == live_h
-    (exp_dir / "provenance.json").write_text(json.dumps({**base, "sg_perm_packed_scan_set_sha256": "f" * 64}))
+    (exp_dir / "provenance.json").write_text(
+        json.dumps({**base, "max_scans_per_bag": 8, "sg_perm_packed_scan_set_sha256": "f" * 64})
+    )
     with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
         _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))
 
@@ -2435,6 +2439,80 @@ def test_coalesce_sawri_excludes_raw_pass2_even_when_is_stagea_true(tmp_path: Pa
 
     out, _ = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
     assert out.filter(pl.col("is_pass2"))["e2e_score"].item() is None
+
+
+def test_verify_e2e_eq_provenance_cap16_never_bypassed_by_tampered_live_pack(tmp_path: Path) -> None:
+    """Round-5 P1 #1: `max_scans_per_bag == 16` ALWAYS enforces `_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256`, even if a live pack matches a forged hash."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_SHA256,
+        _scan_set_sha256_file,
+        _sha256_file,
+        _verify_e2e_eq_provenance,
+    )
+
+    exp_dir = tmp_path / "export"
+    exp_dir.mkdir()
+    pq = exp_dir / "sg_perm.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]}).write_parquet(pq)
+    pack_sg = tmp_path / "packs/sg_perm"
+    pack_sg.mkdir(parents=True)
+    pl.DataFrame({"qid": [1], "spectra": [[10, 20]]}).write_parquet(pack_sg / "queries.parquet")
+    forged_h = _scan_set_sha256_file(pack_sg / "queries.parquet")
+    (exp_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+                "max_scans_per_bag": 16,
+                "sg_perm_packed_scan_set_sha256": forged_h,
+                "per_slate_sha256": {"sg_perm": _sha256_file(pq)},
+            }
+        )
+    )
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))
+
+
+def test_resolve_panel_plugin_parquets_rejects_cross_panel_verified_alias(tmp_path: Path) -> None:
+    """Round-5 P1 #2: verified parquet check is strictly per-panel so `sg_right.parquet` can NEVER be loaded as an alias for `sg_perm`."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+        _REGISTERED_SG_PERM_SHA256,
+        _resolve_panel_plugin_parquets,
+        _sha256_file,
+        _verify_e2e_eq_provenance,
+    )
+
+    eq_dir = tmp_path / "eq"
+    eq_dir.mkdir()
+    df_eq = pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]})
+    p_right = eq_dir / "sg_right.parquet"
+    p_perm = eq_dir / "sg_perm.parquet"
+    df_eq.write_parquet(p_right)
+    df_eq.write_parquet(p_perm)
+    (eq_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+                "max_scans_per_bag": 16,
+                "sg_perm_packed_scan_set_sha256": _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+                "per_slate_sha256": {"sg_right": _sha256_file(p_right), "sg_perm": _sha256_file(p_perm)},
+            }
+        )
+    )
+    prov = _verify_e2e_eq_provenance(eq_dir, panels=("sg_right", "sg_perm"))
+
+    # Symlink verified sg_right.parquet into a separate extra_phys_dir as sg_perm.parquet -> MUST fail closed!
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    (other_dir / "sg_perm.parquet").symlink_to(p_right)
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _resolve_panel_plugin_parquets(
+            other_dir, eq_dir, prov, need_e2e_eq=True, panel_key="sg_perm", aliases=("sg_perm",)
+        )
 
 
 
