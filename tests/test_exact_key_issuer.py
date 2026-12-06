@@ -272,3 +272,37 @@ def test_empty_db_duplicate_pass2_zero_ulp_invariance() -> None:
     iss_dup, _, _, _ = issuer.issue_top25(df_empty_dup, k=25)
     assert iss_orig["metric_key"].to_list() == iss_dup["metric_key"].to_list()
     np.testing.assert_array_equal(iss_orig["score"].to_numpy(), iss_dup["score"].to_numpy())
+
+
+def test_oof_cache_fail_closed_on_row_shuffle(tmp_path: Path) -> None:
+    """P1 regression: OOF cache loader must fail closed on row-shuffled or missing-fingerprint caches."""
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import (
+        load_base_oof_cache,
+        oof_cache_fingerprint,
+        save_base_oof_cache,
+    )
+
+    qids = np.array([1, 1, 2, 2], dtype=np.int64)
+    mks = ["K0", "K1", "K2", "K3"]
+    rfolds = np.array([0, 0, 1, 1], dtype=np.int32)
+    fp = oof_cache_fingerprint(qids, mks, rfolds, Path("/tmp/export"))
+
+    dummy = {f"{p}{f}": np.zeros(4, dtype=np.float64) for f in range(5) for p in ("p", "f", "n")}
+    cache_p = tmp_path / "oof_cache.npz"
+    save_base_oof_cache(cache_p, dummy, fp)
+
+    loaded = load_base_oof_cache(cache_p, fp)
+    assert len(loaded) == 5
+
+    # Row-shuffled same-length arrays MUST fail closed with ValueError!
+    fp_shuf = oof_cache_fingerprint(qids[::-1], list(reversed(mks)), rfolds[::-1], Path("/tmp/export"))
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_shuf)
+
+    # Missing fingerprint cache MUST fail closed with ValueError!
+    legacy_p = tmp_path / "legacy_cache.npz"
+    np.savez_compressed(legacy_p, **dummy)
+    with pytest.raises(ValueError, match="Missing required provenance fingerprint"):
+        load_base_oof_cache(legacy_p, fp)

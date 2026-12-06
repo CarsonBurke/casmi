@@ -23,6 +23,7 @@ unified exact-key posterior over canonical finalists `{finalist_1, ..., finalist
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Mapping, Sequence
@@ -56,6 +57,48 @@ from casmi.specworld.clean_slim_issuer import (
     flat_top_deadband,
     train_clean_slim_fold,
 )
+
+
+def oof_cache_fingerprint(
+    qids: np.ndarray,
+    metric_keys: Sequence[str],
+    row_folds: np.ndarray,
+    extra_physics_dir: Path | str | None,
+) -> str:
+    """Compute a deterministic SHA-256 fingerprint of row identities, fold split, and physics export."""
+    h = hashlib.sha256()
+    h.update(f"extra_physics_dir={str(extra_physics_dir) if extra_physics_dir is not None else ''}\n".encode())
+    h.update(f"n={len(qids)}\n".encode())
+    for q, mk, f in zip(qids.tolist(), metric_keys, row_folds.tolist(), strict=True):
+        h.update(f"{int(q)}\t{mk}\t{int(f)}\n".encode())
+    return h.hexdigest()
+
+
+def save_base_oof_cache(
+    cache_path: Path,
+    oof_dict: dict[str, np.ndarray],
+    fingerprint: str,
+) -> None:
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(cache_path, fingerprint=np.array(fingerprint), **oof_dict)
+
+
+def load_base_oof_cache(
+    cache_path: Path,
+    expected_fingerprint: str,
+) -> dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Load cached 5-fold inner OOF predictions, failing closed on missing or mismatched fingerprint."""
+    with np.load(cache_path) as z:
+        if "fingerprint" not in z.files:
+            raise ValueError(f"[base_oof_cache] Missing required provenance fingerprint in {cache_path}")
+        actual = str(z["fingerprint"].item())
+        if actual != expected_fingerprint:
+            raise ValueError(
+                f"[base_oof_cache] Provenance mismatch in {cache_path}: "
+                f"expected {expected_fingerprint[:16]}..., got {actual[:16]}..."
+            )
+        return {f: (z[f"p{f}"].copy(), z[f"f{f}"].copy(), z[f"n{f}"].copy()) for f in range(5)}
+
 
 # ---------------------------------------------------------------------------
 # Feature Schema & Physical Monotonicity Bounds

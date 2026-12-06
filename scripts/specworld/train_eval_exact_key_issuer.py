@@ -37,6 +37,9 @@ from casmi.specworld.exact_key_issuer import (  # noqa: E402
     OUT_FEATURE_NAMES,
     ExactKeyIssuerConfig,
     UnifiedExactKeyIssuer,
+    load_base_oof_cache,
+    oof_cache_fingerprint,
+    save_base_oof_cache,
     train_exact_key_fold,
 )
 from casmi.v8_unify.decision import make_family_folds  # noqa: E402
@@ -208,16 +211,15 @@ def main() -> None:
             np_upweight=args.np_upweight,
         )
 
-        oof_cache_in: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-        if args.base_oof_cache is not None and args.base_oof_cache.is_file():
-            z = np.load(args.base_oof_cache)
-            for f in range(5):
-                oof_cache_in[f] = (z[f"p{f}"], z[f"f{f}"], z[f"n{f}"])
-            print(f"[cache] Loaded base inner OOF predictions from {args.base_oof_cache}", flush=True)
-
         w1_folds = make_family_folds(w1_owners["family"].to_numpy(), n_folds=5, seed=20261129)
         q_to_fold = dict(zip(w1_owners["qid"].to_list(), w1_folds.tolist(), strict=True))
         row_folds = np.array([q_to_fold.get(int(q), -1) for q in w1_feats.qids], dtype=np.int32)
+        cache_fp = oof_cache_fingerprint(w1_feats.qids, w1_feats.metric_keys, row_folds, extra_phys_dir)
+
+        oof_cache_in: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        if args.base_oof_cache is not None and args.base_oof_cache.is_file():
+            oof_cache_in = load_base_oof_cache(args.base_oof_cache, cache_fp)
+            print(f"[cache] Loaded verified base inner OOF predictions from {args.base_oof_cache}", flush=True)
 
         fold_models = []
         fold_logs = []
@@ -254,9 +256,8 @@ def main() -> None:
             )
 
         if args.base_oof_cache is not None and not args.base_oof_cache.is_file():
-            args.base_oof_cache.parent.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(args.base_oof_cache, **oof_save_dict)
-            print(f"[cache] Saved base inner OOF predictions to {args.base_oof_cache}", flush=True)
+            save_base_oof_cache(args.base_oof_cache, oof_save_dict, cache_fp)
+            print(f"[cache] Saved verified base inner OOF predictions to {args.base_oof_cache}", flush=True)
 
         print(f"[train] 5-fold Issuer v3.0 completed in {time.monotonic() - t_tr:.1f}s.", flush=True)
         issuer = UnifiedExactKeyIssuer(cfg, fold_models)
