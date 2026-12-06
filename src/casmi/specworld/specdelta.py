@@ -1382,18 +1382,23 @@ def promote_verified_artifacts(
     report: dict,
     *,
     write_parquet_fn=None,
+    replace_fn=None,
 ) -> None:
-    """Stage all export parquets + report into `export_staging` before atomically promoting `best.pt`
-    and live export parquets. Cleans up staging on any error without touching existing live artifacts."""
+    """Stage all export parquets + report into `export_staging` before promoting `best.pt`
+    and live export parquets with full backup-and-restore rollback on any mid-swap error."""
     import os
     import shutil
 
+    do_replace = replace_fn if replace_fn is not None else os.replace
     staging_dir = export_dir.parent / f".{export_dir.name}_staging_{os.getpid()}"
-    if staging_dir.exists():
-        shutil.rmtree(staging_dir, ignore_errors=True)
-    staging_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir = export_dir.parent / f".{export_dir.name}_backup_{os.getpid()}"
+    for d in (staging_dir, backup_dir):
+        if d.exists():
+            shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True, exist_ok=True)
     staged_ckpt = best_ckpt_path.parent / f".{best_ckpt_path.name}.tmp.{os.getpid()}"
     staged_report = report_path.parent / f".{report_path.name}.tmp.{os.getpid()}"
+    replaced_log: list[tuple[Path, Path | None]] = []
     try:
         staged_parquets: dict[str, Path] = {}
         for name, df_in in export_tables.items():
@@ -1408,16 +1413,30 @@ def promote_verified_artifacts(
         shutil.copy2(cand_ckpt_path, staged_ckpt)
         staged_report.write_text(json.dumps(report, indent=2) + "\n")
 
-        # All writes succeeded: atomically promote staged parquets, best.pt, and report!
+        # All writes succeeded: promote with backup-and-restore rollback if any replace raises!
         export_dir.mkdir(parents=True, exist_ok=True)
-        for name, src in staged_parquets.items():
-            os.replace(src, export_dir / name)
-        os.replace(staged_ckpt, best_ckpt_path)
-        os.replace(staged_report, report_path)
+        swaps: list[tuple[Path, Path]] = [(src, export_dir / name) for name, src in staged_parquets.items()]
+        swaps.append((staged_ckpt, best_ckpt_path))
+        swaps.append((staged_report, report_path))
+
+        for idx, (src, dst) in enumerate(swaps):
+            bak: Path | None = None
+            if dst.exists():
+                bak = backup_dir / f"bak_{idx}_{dst.name}"
+                shutil.copy2(dst, bak)
+            do_replace(src, dst)
+            replaced_log.append((dst, bak))
     except Exception:
+        # Restore every already-replaced live file in reverse order
+        for dst, bak in reversed(replaced_log):
+            if bak is not None and bak.exists():
+                os.replace(bak, dst)
+            else:
+                dst.unlink(missing_ok=True)
         for p in (staged_ckpt, staged_report):
             if p.exists():
                 p.unlink(missing_ok=True)
         raise
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
+        shutil.rmtree(backup_dir, ignore_errors=True)

@@ -504,8 +504,33 @@ def test_promote_verified_artifacts_atomic_rollback_on_failure(tmp_path) -> None
     assert best_pt.read_bytes() == b"OLD_WEIGHTS"
     assert pl.read_parquet(live_h1)["ik14"].to_list() == ["OLD"]
     assert not any(tmp_path.glob(".*_staging_*"))
+    assert not any(tmp_path.glob(".*_backup_*"))
 
-    # Happy path promotes atomically
+    # Inject failure on the 2nd os.replace (after h1.parquet was already replaced!): must restore h1.parquet!
+    import os
+
+    calls = {"n": 0}
+
+    def _boom_on_second_replace(src, dst) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("simulated replace failure")
+        os.replace(src, dst)
+
+    with pytest.raises(OSError, match="simulated replace failure"):
+        promote_verified_artifacts(
+            cand_pt, best_pt, exp_dir, rep_p,
+            {"h1.parquet": df_new, "np500.parquet": df_new},
+            ["sdelta_score"], {"promoted": True},
+            replace_fn=_boom_on_second_replace,
+        )
+    assert best_pt.read_bytes() == b"OLD_WEIGHTS"
+    assert pl.read_parquet(live_h1)["ik14"].to_list() == ["OLD"]
+    assert not (exp_dir / "np500.parquet").exists()
+    assert not any(tmp_path.glob(".*_staging_*"))
+    assert not any(tmp_path.glob(".*_backup_*"))
+
+    # Happy path promotes cleanly
     promote_verified_artifacts(
         cand_pt, best_pt, exp_dir, rep_p,
         {"h1.parquet": df_new, "np500.parquet": df_new},
