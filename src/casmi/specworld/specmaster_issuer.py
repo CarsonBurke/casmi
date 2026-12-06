@@ -251,21 +251,15 @@ def _db_anchored_centered_tta(
         if stock is not None:
             s_seg = stock[idx]
             both = t_fin & np.isfinite(s_seg)
-            if both.any():
-                if anchor_mask is not None:
-                    anc = both & anchor_mask[idx]
-                    shift = float(np.mean(s_seg[anc] - t_seg[anc])) if anc.any() else 0.0
-                else:
-                    shift = float(np.mean(s_seg[both] - t_seg[both]))
+            use_s = (both & anchor_mask[idx]) if anchor_mask is not None else both
+            if use_s.any():
+                shift = float(np.mean(s_seg[use_s] - t_seg[use_s]))
                 out[idx] = np.where(t_fin, t_seg + shift, b_seg)
                 continue
         both_b = t_fin & np.isfinite(b_seg)
-        if both_b.any():
-            if anchor_mask is not None:
-                anc = both_b & anchor_mask[idx]
-                shift = float(np.mean(b_seg[anc] - t_seg[anc])) if anc.any() else 0.0
-            else:
-                shift = float(np.mean(b_seg[both_b] - t_seg[both_b]))
+        use_b = (both_b & anchor_mask[idx]) if anchor_mask is not None else both_b
+        if use_b.any():
+            shift = float(np.mean(b_seg[use_b] - t_seg[use_b]))
             out[idx] = np.where(t_fin, t_seg + shift, b_seg)
         else:
             out[idx] = np.where(t_fin, t_seg, b_seg)

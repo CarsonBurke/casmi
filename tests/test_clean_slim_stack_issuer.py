@@ -1720,6 +1720,24 @@ def test_fit_gate_v2_db_nan_stock_writer_tta_zero_ulp_invariant() -> None:
     np.testing.assert_array_equal(f1.q_fit_feats, f2.q_fit_feats)
 
 
+def test_fit_gate_v2_removing_writer_finite_stock_zero_ulp_invariant() -> None:
+    """When DB rows have NaN stock (`e2e_v10=NaN`) and `SA_wri` rows have finite stock,
+    removing ALL `SA_wri` rows MUST leave `FitGateV2Model.predict_j_max` and `q_fit_feats`
+    0.0 ULP identical (stock-vs-base branch choice strictly respects `anchor_mask`)."""
+    df = _make_synthetic_slate(n_q=6, n_db=6, n_nd=4, n_p2=0, seed=353).with_columns(
+        pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea"),
+        pl.lit(False).alias("is_edit_stagea"),
+        pl.when(pl.col("is_db")).then(pl.lit(float("nan"))).otherwise(pl.col("e2e_score") + 2.0).alias("e2e_v10"),
+        (pl.col("e2e_score") + 0.5).alias("e2e_tta_score"),
+    )
+    f_with = extract_clean_slim_features(df, slim_engines=True)
+    fg = FitGateV2Model.fit_on_w1(f_with, f_with.is_db, np.ones(len(f_with.unique_qids), dtype=np.bool_), seed=23)
+
+    f_no_wri = extract_clean_slim_features(df.filter(~pl.col("is_wri_stagea")), slim_engines=True)
+    np.testing.assert_array_equal(fg.predict_j_max(f_with), fg.predict_j_max(f_no_wri))
+    np.testing.assert_array_equal(f_with.q_fit_feats, f_no_wri.q_fit_feats)
+
+
 def test_v23_sa_phys_elig_require_s1u_flag(tmp_path: Path) -> None:
     """Verify `sa_phys_elig_require_s1u=True` (default) vs `False` on an `SA_wri` row
     with finite `su31_score`/`sdelta_score` (`has_core_phys=True`) and `s1u_v5=NaN`."""
