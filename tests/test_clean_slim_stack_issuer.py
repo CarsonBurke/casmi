@@ -498,8 +498,9 @@ def test_c1_boosted_r1_counts_tier2_flips_and_physics_veto_zeroes_boost() -> Non
     assert iss_i1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_P2_0"
     assert aud_i1["c1_boosted_r1_queries"] == 1
 
-    # Stage-A -> Pass-2 indirect flip: Tier-2 boost on DB_1 lowers `best_db_lp`, which shifts Stage-A `lp_nd`
-    # below unboosted Pass-2 `Q1_P2_0` (only caught when counterfactual calls `_score_query_slate` identically!)
+    # Stage-A + Pass-2 protection (Issuer v2.2): when Stage-A non-DB is present on a DB query (`fge > 0`),
+    # Pass-2 is capped below `best_db_lp - 1e-3`, so a Tier-2 C1 boost on DB_1 cannot indirectly flip
+    # Stage-A Rank-1 (`Q1_ND_0`) over to Pass-2 (`Q1_P2_0`).
     df_sa = _make_synthetic_slate(n_q=1, n_db=3, n_nd=1, n_p2=2, seed=61).with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).when(pl.col("metric_key") == "Q1_ND_0").then(8.0).when(pl.col("metric_key") == "Q1_P2_0").then(6.0).otherwise(-5.0).alias("fwd6_lce_bilat"),
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.80).when(pl.col("metric_key") == "Q1_DB_1").then(0.79).when(pl.col("metric_key") == "Q1_ND_0").then(0.95).when(pl.col("metric_key") == "Q1_P2_0").then(0.90).otherwise(0.05).alias("fwd6_explained"),
@@ -521,8 +522,8 @@ def test_c1_boosted_r1_counts_tier2_flips_and_physics_veto_zeroes_boost() -> Non
     assert aud_sa0["c1_boosted_r1_queries"] == 0
     object.__setattr__(issuer_sa, "cfg", CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=gap_sa * 0.99, sa_r1_jdiff_thr=jt_sa, sa_r1_pi_floor=0.10))
     iss_sa1, _, _, aud_sa1 = issuer_sa.issue_top25(df_sa, k=25)
-    assert iss_sa1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_P2_0"
-    assert aud_sa1["c1_boosted_r1_queries"] == 1
+    assert iss_sa1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_ND_0"
+    assert aud_sa1["c1_boosted_r1_queries"] == 0
 
 
 def test_extra_physics_plugin_interface(tmp_path: Path) -> None:
@@ -1047,3 +1048,37 @@ def test_c1_counterfactual_catches_below_tier_learned_u_full_r1_flip() -> None:
     assert iss_c1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_1"
     # Exact C1-zeroed counterfactual MUST catch this learned C1 Rank-1 flip!
     assert mod._count_c1_counterfactual_r1_flips(issuer, df, iss_c1, k=25) == 1
+
+
+def test_v22_arbitration_invariants() -> None:
+    """Verify Issuer v2.2 arbitration invariants:
+    1. `sa_low_ch_cap` caps Stage-A non-DB challengers above the DB tail when `jdiff_q < 0.85`.
+    2. `prior_trust` stays 1.0 when `u_full` and `u_phys` agree at Rank 1.
+    """
+    df = _make_synthetic_slate(n_q=1, n_db=6, n_nd=10, n_p2=0, seed=101).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(8.0).otherwise(-1.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(8.0).otherwise(-1.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(8.0).otherwise(-1.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.0).otherwise(500.0).alias("pc_synonyms"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.0).otherwise(500.0).alias("pc_literature"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(False).otherwise(True).alias("in_coconut"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+
+    # 1. When u_full agrees with u_phys on Q1_DB_0, prior_trust MUST remain 1.0 even though Q1_DB_0 has bottom prior!
+    class _AgreeFullBooster:
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            out = np.zeros(len(x), dtype=np.float64)
+            out[0] = 5.0
+            return out
+
+    issuer.folds[0].u_full_booster = _AgreeFullBooster()
+    comp = issuer.predict_components(feats)
+    assert float(comp["prior_trust"][0]) == 1.0
+
+    # 2. With 10 Stage-A non-DB rows and jdiff_q < 0.85, at most sa_low_ch_cap (=4) stay above db_tail_floor!
+    _, _, sc, _ = issuer.issue_top25_from_components(feats, comp, k=25)
+    db_min = float(np.min(sc[feats.is_db]))
+    nd_above_tail = int((sc[(~feats.is_db) & feats.is_stagea] > db_min - 0.5).sum())
+    assert nd_above_tail <= issuer.cfg.sa_low_ch_cap

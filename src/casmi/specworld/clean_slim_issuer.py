@@ -1328,6 +1328,7 @@ class CleanSlimIssuerConfig:
     c1_min_peaks: int = 2
     c1_t2_boost: float = 0.35
     c1_hi_phys_veto_gap: float = 1.25
+    c1_veto_revert_gap: float = 2.25
     c1_phys_confirm_thr: float = 0.65
     c1_phys_confirm_gap: float = 0.30
     # Stage-A DB vs Non-DB open-support calibration (fitted on nested inner fold)
@@ -1336,6 +1337,7 @@ class CleanSlimIssuerConfig:
     sa_logit_shift: float = 0.80
     sa_r1_pi_floor: float = 0.62
     sa_r1_jdiff_thr: float = 1.45
+    sa_low_ch_cap: int = 4
     # Pass-2 open-support calibration (hard p2_eligible mask + Rank-1 protection)
     p2_open_thr: float = 0.22
     p2_phys_margin_thr: float = -0.25
@@ -1998,16 +2000,20 @@ class CleanSlimStackIssuer:
             pt_q = 1.0
             if len(db_idx) >= 4:
                 p_db = u_phys_anchored[db_idx]
+                f_db = u_full[db_idx]
                 pr_db = feats.clean_prior_alg[db_idx]
                 p_top_i = int(np.argmax(p_db))
-                pw_pr_pct = float(np.mean(pr_db <= pr_db[p_top_i]))
-                pr_top_i = int(np.argmax(pr_db))
-                p_gap = float(p_db[pr_top_i] - p_db[p_top_i])
-                # Strict conflict guard: fires ONLY when physics winner is in bottom 30% of prior
-                # AND prior winner trails physics by > 0.95 sigma (lifts OOD H1 while preserving W1_EnvNP_DB & NP500!)
-                if pw_pr_pct < 0.30 and p_gap < -0.95:
-                    conf_sev = float(np.clip((0.30 - pw_pr_pct) / 0.22, 0.0, 1.0) * np.clip((-0.95 - p_gap) / 1.25, 0.0, 1.0))
-                    pt_q = 1.0 - 0.70 * conf_sev
+                f_top_i = int(np.argmax(f_db))
+                # Only damp u_full toward u_phys when both heads actually disagree at Rank 1!
+                if p_top_i != f_top_i:
+                    pw_pr_pct = float(np.mean(pr_db <= pr_db[p_top_i]))
+                    pr_top_i = int(np.argmax(pr_db))
+                    p_gap = float(p_db[pr_top_i] - p_db[p_top_i])
+                    # Strict conflict guard: fires ONLY when physics winner is in bottom 30% of prior
+                    # AND prior winner trails physics by > 0.95 sigma (lifts OOD H1 while preserving W1_EnvNP_DB & NP500!)
+                    if pw_pr_pct < 0.30 and p_gap < -0.95:
+                        conf_sev = float(np.clip((0.30 - pw_pr_pct) / 0.22, 0.0, 1.0) * np.clip((-0.95 - p_gap) / 1.25, 0.0, 1.0))
+                        pt_q = 1.0 - 0.70 * conf_sev
             pt_q_arr[qi] = pt_q
             fg_row[idx] = fg_eff[qi] * pt_q
         score_db = np.where(
@@ -2152,6 +2158,17 @@ class CleanSlimStackIssuer:
                     lp_nd_bayes = math.log(pi_eff) + _log_softmax_1d(s_nd_q / max(t_nd, 0.1))
                     if jdiff_q < 0.85 or has_c1_hi:
                         lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 2.00)
+                        k_low_cap = int(self.cfg.sa_low_ch_cap)
+                        if k_low_cap > 0 and len(lp_nd) > k_low_cap:
+                            nd_rows = idx[is_nd_sa_q]
+                            top_ch = sorted(
+                                range(len(lp_nd)),
+                                key=lambda j: (-float(lp_nd[j]), feats.metric_keys[int(nd_rows[j])]),
+                            )[:k_low_cap]
+                            keep_ch = np.zeros(len(lp_nd), dtype=np.bool_)
+                            keep_ch[top_ch] = True
+                            db_tail_floor = float(np.min(lp_db)) - 1.0
+                            lp_nd = np.where(keep_ch, lp_nd, np.minimum(lp_nd, db_tail_floor))
                     elif jdiff_q >= self.cfg.sa_r1_jdiff_thr and pi_eff >= self.cfg.sa_r1_pi_floor:
                         lp_nd = (
                             best_db_lp
@@ -2194,13 +2211,29 @@ class CleanSlimStackIssuer:
                 else:
                     max_p2_m = float(np.max(p2_fwd6_margin[p2_elig]))
                     if has_nd_sa:
-                        pi_p2 = float(
-                            np.clip(
-                                0.35 * p_ab_q * _sigmoid(1.5 * (max_p2_m - 0.35)),
-                                0.005,
-                                0.35,
+                        # When Stage-A non-DB is already present on a DB query (`fge_q > 0`),
+                        # Pass-2 (weaker fwd6-only physics) enters below DB Rank-1 only when
+                        # BOTH DB absence and fwd6 lead are strongly elevated; otherwise it stays
+                        # cleanly in the tail below DB so it never displaces DB or Stage-A ranks.
+                        if p_ab_q >= 0.72 and max_p2_m >= 0.60:
+                            pi_p2 = float(
+                                np.clip(
+                                    0.15 * p_ab_q * _sigmoid(1.5 * (max_p2_m - 0.60)),
+                                    0.002,
+                                    0.15,
+                                )
                             )
-                        )
+                            lp_p2 = _cap_below_monotonic(
+                                math.log(pi_p2) + _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1)),
+                                best_db_lp - 1e-3,
+                            )
+                        else:
+                            tail_ceil = float(np.min(lk_out[is_db_q])) - 0.50
+                            lp_p2 = _cap_below_monotonic(
+                                _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1)),
+                                tail_ceil,
+                            )
+                        lk_out[p2_elig] = lp_p2
                     else:
                         pi_p2 = float(
                             np.clip(
@@ -2209,21 +2242,19 @@ class CleanSlimStackIssuer:
                                 self.cfg.p2_max_pi,
                             )
                         )
-                    lp_p2 = math.log(pi_p2) + _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
-                    if not has_nd_sa:
+                        lp_p2 = math.log(pi_p2) + _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
                         lk_out[is_db_q] = lk_out[is_db_q] + math.log(1.0 - pi_p2)
                         best_db_lp = float(np.max(lk_out[is_db_q]))
-                    allow_p2_r1 = (
-                        (not has_c1_hi)
-                        and (p_ab_q >= self.cfg.p2_r1_open_thr)
-                        and (max_p2_m >= self.cfg.p2_r1_margin_thr)
-                        and (not has_nd_sa or p_ab_q >= 0.72)
-                    )
-                    if not allow_p2_r1:
-                        lp_p2 = _cap_below_monotonic(lp_p2, best_db_lp - 1e-3)
-                    lk_out[p2_elig] = lp_p2
-                    if float(np.max(lp_p2)) > best_db_lp:
-                        p2_r1 = True
+                        allow_p2_r1 = (
+                            (not has_c1_hi)
+                            and (p_ab_q >= self.cfg.p2_r1_open_thr)
+                            and (max_p2_m >= self.cfg.p2_r1_margin_thr)
+                        )
+                        if not allow_p2_r1:
+                            lp_p2 = _cap_below_monotonic(lp_p2, best_db_lp - 1e-3)
+                        lk_out[p2_elig] = lp_p2
+                        if float(np.max(lp_p2)) > best_db_lp:
+                            p2_r1 = True
             return lk_out, sa_r1, p2_r1
 
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
@@ -2257,7 +2288,7 @@ class CleanSlimStackIssuer:
             c1_hi_q = c1_hi_ok | c1_med_ok
             c1_t2_q = feats.c1_verified_t2[idx] & (~c1_hi_q) & (phys_gap_q <= self.cfg.c1_hi_phys_veto_gap)
             c1_vetoed_q = (feats.c1_verified_hi[idx] | feats.c1_verified_t2[idx]) & (
-                phys_gap_q > self.cfg.c1_hi_phys_veto_gap
+                phys_gap_q > self.cfg.c1_veto_revert_gap
             )
 
             fg_q = float(fg_raw[qi])
