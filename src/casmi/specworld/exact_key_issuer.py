@@ -164,7 +164,7 @@ def load_base_oof_cache(
 # ---------------------------------------------------------------------------
 
 BASE4_FIT_SENSORS: frozenset[str] = frozenset({"s1u_v5", "e2e_v2", "fwd6_expl", "e2e_v10"})
-EXACT_KEY_SCHEMA_VERSION: str = "v3.3_r1"
+EXACT_KEY_SCHEMA_VERSION: str = "v3.3_r2"
 
 # The 5 orthogonal physics engines used for cross-engine DB consensus & non-DB agreement
 FIVE_PHYSICS_ENGINES: tuple[tuple[str, float], ...] = (
@@ -860,8 +860,6 @@ def build_query_finalist_slates(
         # (All DB gaps are strictly zero-anchored <= 0.0 on DB, 0.0 on non-DB, decoupled from fg_eff!)
         db_eng_gaps: dict[str, np.ndarray] = {}
         eng_r1_votes = np.zeros(m, dtype=np.float64)
-        eng_z_sum = np.zeros(m, dtype=np.float64)
-        eng_z_cnt = np.zeros(m, dtype=np.float64)
         nd_eng_wins = np.zeros(m, dtype=np.float64)
         n_avail_eng = 0
         for ename, sfloor in FIVE_PHYSICS_ENGINES:
@@ -875,8 +873,6 @@ def build_query_finalist_slates(
                 z_e = np.where(fin_db, np.clip((vals - mx_e) / sd_e, -6.0, 0.0), 0.0)
                 db_eng_gaps[ename] = z_e
                 eng_r1_votes += np.where(fin_db & (vals >= mx_e - 1e-9), 1.0, 0.0)
-                eng_z_sum += np.where(fin_db, z_e, 0.0)
-                eng_z_cnt += np.where(fin_db, 1.0, 0.0)
                 nd_eng_wins += np.where(fin & (~f_is_db) & (vals > mx_e), 1.0, 0.0)
             else:
                 db_eng_gaps[ename] = np.zeros(m, dtype=np.float64)
@@ -885,18 +881,46 @@ def build_query_finalist_slates(
             db_eng_r1_frac = np.where(f_is_db, eng_r1_votes / float(n_avail_eng), 0.0)
             eng_agree_q = float(np.max(db_eng_r1_frac[f_is_db]))
             db_eng_r1_gap = np.where(f_is_db, db_eng_r1_frac - eng_agree_q, 0.0)
-            db_eng_mean_z = np.where(f_is_db & (eng_z_cnt > 0.0), eng_z_sum / np.maximum(eng_z_cnt, 1.0), 0.0)
             nd_eng_win_frac = np.where(~f_is_db, nd_eng_wins / float(n_avail_eng), 0.0) * fge_scale
         else:
             db_eng_r1_frac = np.zeros(m, dtype=np.float64)
             eng_agree_q = 0.0
             db_eng_r1_gap = np.zeros(m, dtype=np.float64)
-            db_eng_mean_z = np.zeros(m, dtype=np.float64)
             nd_eng_win_frac = np.zeros(m, dtype=np.float64)
 
-        # Group A3: Continuous Inner-OOF Calibrated C1xPhysics Joint Log-Odds Evidence
+        # Group A3: Continuous Inner-OOF Calibrated C1xPhysics Joint Log-Odds Evidence.
+        # Computed strictly over the deterministic booster-free pure-physics DB context
+        # (`top_db_c1_phys | c1_active_keys`) so train and serve C1 features are 0.0 ULP identical!
         c1_p_arr = np.array([by_key[k]["c1_prob"] for k in fin_keys], dtype=np.float64)
-        max_c1_p_db = float(np.max(c1_p_arr[f_is_db])) if has_db else 0.0
+        top_db_c1_phys = sorted(db_keys, key=lambda k: (-by_key[k]["u_phys_c1"], k))[: cfg.k_db_phys]
+        c1_ctx_keys = sorted(set(top_db_c1_phys) | set(c1_active_keys))
+        max_c1_p_db = max((by_key[k]["c1_prob"] for k in c1_ctx_keys), default=0.0)
+        c1_eng_r1_votes = np.zeros(m, dtype=np.float64)
+        c1_eng_z_sum = np.zeros(m, dtype=np.float64)
+        c1_eng_z_cnt = np.zeros(m, dtype=np.float64)
+        n_c1_avail_eng = 0
+        if c1_ctx_keys:
+            for ename, sfloor in FIVE_PHYSICS_ENGINES:
+                ctx_vals = np.array([by_key[k]["sensors"][ename] for k in c1_ctx_keys], dtype=np.float64)
+                ctx_fin = np.isfinite(ctx_vals)
+                if not bool(ctx_fin.any()):
+                    continue
+                n_c1_avail_eng += 1
+                mx_ec = float(np.max(ctx_vals[ctx_fin]))
+                sd_ec = max(float(np.std(ctx_vals[ctx_fin])), float(sfloor))
+                vals = np.array([by_key[k]["sensors"][ename] for k in fin_keys], dtype=np.float64)
+                fin_db = np.isfinite(vals) & f_is_db
+                z_ec = np.where(fin_db, np.clip((vals - mx_ec) / sd_ec, -6.0, 0.0), 0.0)
+                c1_eng_r1_votes += np.where(fin_db & (vals >= mx_ec - 1e-9), 1.0, 0.0)
+                c1_eng_z_sum += np.where(fin_db, z_ec, 0.0)
+                c1_eng_z_cnt += np.where(fin_db, 1.0, 0.0)
+        if n_c1_avail_eng > 0 and has_db:
+            c1_eng_r1_frac = np.where(f_is_db, c1_eng_r1_votes / float(n_c1_avail_eng), 0.0)
+            c1_eng_mean_z = np.where(f_is_db & (c1_eng_z_cnt > 0.0), c1_eng_z_sum / np.maximum(c1_eng_z_cnt, 1.0), 0.0)
+        else:
+            c1_eng_r1_frac = np.zeros(m, dtype=np.float64)
+            c1_eng_mean_z = np.zeros(m, dtype=np.float64)
+
         c1_p_clip = np.clip(c1_p_arr, 1e-4, 0.9995)
         c1_logit_p = np.clip(np.log(c1_p_clip / (1.0 - c1_p_clip)), -6.0, 8.0)
         c1_prob_gap_best = np.where(f_is_db, c1_p_arr - max_c1_p_db, -1.0)
@@ -916,8 +940,8 @@ def build_query_finalist_slates(
                 np.clip(c1_compat_v, 0.0, 1.0),
                 c1_pg_v,
                 c1_is_top_p,
-                db_eng_r1_frac,
-                np.clip(db_eng_mean_z, -4.0, 0.0),
+                c1_eng_r1_frac,
+                np.clip(c1_eng_mean_z, -4.0, 0.0),
             ]
         )
         if c1_models_by_qid is not None:
