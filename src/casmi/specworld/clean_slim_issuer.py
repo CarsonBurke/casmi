@@ -162,10 +162,9 @@ _FWD6V2_SUB_SRCS: frozenset[str] = frozenset(src for src, _ in _FWD6V2_SUB_MAP)
 def _apply_fwd6v2_substitution(out: pl.DataFrame, *, context: str) -> pl.DataFrame:
     """Fail-closed substitution of `fwd6v2_*` into `fwd6_*` on Stage-A (`~is_pass2`) rows;
     only Pass-2 rows may fall back to legacy `fwd6_*` via coalesce."""
-    if "is_pass2_c3" in out.columns:
-        is_p2_expr = pl.col("is_pass2_c3").cast(pl.Boolean).fill_null(False)
-    elif "is_pass2" in out.columns:
-        is_p2_expr = pl.col("is_pass2").cast(pl.Boolean).fill_null(False)
+    p2_cols = [c for c in ("is_pass2_c3", "is_gc_v3", "is_pass2") if c in out.columns]
+    if p2_cols:
+        is_p2_expr = pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in p2_cols])
     else:
         is_p2_expr = pl.lit(False)
     is_stagea_expr = ~is_p2_expr

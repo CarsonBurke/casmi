@@ -662,36 +662,54 @@ def main() -> None:
         # 3. Strict OOF evaluation on W1 C3/np DB-only (routed strictly through held-out outer fold!)
         c3np_row_folds = np.array([q_to_fold.get(int(q), -1) for q in c3np_df["qid"].to_list()], dtype=np.int32)
         sc_c3 = np.full(c3np_df.height, -1e9, dtype=np.float64)
-        c3_aud_p2_elig = 0
-        c3_aud_p2_r1 = 0
-        c3_aud_c1 = 0
-        for f, fm in enumerate(fold_models):
-            m_c3_f = c3np_row_folds == f
-            if not m_c3_f.any():
-                continue
-            fold_issuer = CleanSlimStackIssuer(cfg, [fm])
-            _, _, sc_c3_f, aud_c3_f = fold_issuer.issue_top25(
-                c3np_df.filter(pl.Series(m_c3_f)),
-                k=25,
-                extra_physics_parquets=c3_plug,
-            )
-            sc_c3[m_c3_f] = sc_c3_f
-            c3_aud_p2_elig += int(aud_c3_f["p2_eligible_queries"])
-            c3_aud_p2_r1 += int(aud_c3_f["p2_r1_queries"])
-            c3_aud_c1 += int(aud_c3_f["c1_promoted_queries"])
-        aud_c3 = {
-            "n_queries": int(c3np_owners.height),
-            "oof_strict": True,
-            "c1_promoted_queries": c3_aud_c1,
-            "p2_eligible_queries": c3_aud_p2_elig,
-            "p2_r1_queries": c3_aud_p2_r1,
-        }
+        if sub_f6v2 and not c3_plug:
+            aud_c3 = {
+                "n_queries": int(c3np_owners.height),
+                "oof_strict": True,
+                "c3np_skipped_no_fwd6v2_sidecar": True,
+            }
+            print("[eval] Skipping C3/np DB-only (no c3np fwd6v2 sidecar in extra_physics_dir).", flush=True)
+        else:
+            c3_aud_p2_elig = 0
+            c3_aud_p2_r1 = 0
+            c3_aud_c1 = 0
+            for f, fm in enumerate(fold_models):
+                m_c3_f = c3np_row_folds == f
+                if not m_c3_f.any():
+                    continue
+                fold_issuer = CleanSlimStackIssuer(cfg, [fm])
+                _, _, sc_c3_f, aud_c3_f = fold_issuer.issue_top25(
+                    c3np_df.filter(pl.Series(m_c3_f)),
+                    k=25,
+                    extra_physics_parquets=c3_plug,
+                )
+                sc_c3[m_c3_f] = sc_c3_f
+                c3_aud_p2_elig += int(aud_c3_f["p2_eligible_queries"])
+                c3_aud_p2_r1 += int(aud_c3_f["p2_r1_queries"])
+                c3_aud_c1 += int(aud_c3_f["c1_promoted_queries"])
+            aud_c3 = {
+                "n_queries": int(c3np_owners.height),
+                "oof_strict": True,
+                "c1_promoted_queries": c3_aud_c1,
+                "p2_eligible_queries": c3_aud_p2_elig,
+                "p2_r1_queries": c3_aud_p2_r1,
+            }
 
         # 3b. Zero-shot evaluation on blind panels (H1, NP500, z_np_DB, z_np_Empty)
         iss_h1, _, sc_h1, aud_h1 = issuer.issue_top25(h1_df, k=25, extra_physics_parquets=h1_plug)
         iss_np, _, sc_np, aud_np = issuer.issue_top25(np_df, k=25, extra_physics_parquets=np_plug)
-        iss_zd, _, sc_zd, aud_zd = issuer.issue_top25(znp_db_df, k=25, extra_physics_parquets=zd_plug)
-        iss_ze, _, sc_ze, aud_ze = issuer.issue_top25(znp_empty_df, k=25, extra_physics_parquets=ze_plug)
+        if sub_f6v2 and not zd_plug:
+            sc_zd = np.full(znp_db_df.height, -1e9, dtype=np.float64)
+            aud_zd = {"n_queries": int(znp_owners.height), "z_np_skipped_no_fwd6v2_sidecar": True}
+            print("[eval] Skipping z_np_DB (no z_np fwd6v2 sidecar in extra_physics_dir).", flush=True)
+        else:
+            _, _, sc_zd, aud_zd = issuer.issue_top25(znp_db_df, k=25, extra_physics_parquets=zd_plug)
+        if sub_f6v2 and not ze_plug:
+            sc_ze = np.full(znp_empty_df.height, -1e9, dtype=np.float64)
+            aud_ze = {"n_queries": int(znp_owners.height), "z_np_skipped_no_fwd6v2_sidecar": True}
+            print("[eval] Skipping z_np_Empty (no z_np fwd6v2 sidecar in extra_physics_dir).", flush=True)
+        else:
+            _, _, sc_ze, aud_ze = issuer.issue_top25(znp_empty_df, k=25, extra_physics_parquets=ze_plug)
 
         h1_r1_theft = _count_r1_theft(iss_h1, h1_owners)
         np_r1_theft = _count_r1_theft(iss_np, np_owners)
