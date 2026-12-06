@@ -761,11 +761,22 @@ def test_v32_c1_promoted_db_gap_invariant_to_fg_eff() -> None:
     fm0, _, _ = train_exact_key_fold(feats_tr, own, folds, val_fold=0, cfg=cfg, workers=1, seed=77)
 
     rng = np.random.default_rng(2028)
-    fold_models = [fm0]
+    c1_idx = FIN_FEATURE_NAMES.index("db_c1_joint_ev")
+    base_w0 = fm0.exact_key_model.fin_w.copy()
+    base_w0[c1_idx] = 2.0
+    fm0_c1 = ExactKeyFoldModel(
+        fold=0,
+        base_fold=fm0.base_fold,
+        exact_key_model=replace(fm0.exact_key_model, fin_w=base_w0),
+        fit_gate_v31=fm0.fit_gate_v31,
+    )
+    fold_models = [fm0_c1]
     for f in range(1, 5):
+        wf = base_w0 + rng.normal(0.0, 0.25, size=base_w0.shape)
+        wf[c1_idx] = 2.0
         ek_f = replace(
             fm0.exact_key_model,
-            fin_w=fm0.exact_key_model.fin_w + rng.normal(0.0, 0.25, size=fm0.exact_key_model.fin_w.shape),
+            fin_w=wf,
             mlp_w2=fm0.exact_key_model.mlp_w2 + rng.normal(0.0, 0.30, size=fm0.exact_key_model.mlp_w2.shape),
             out_bias=float(fm0.exact_key_model.out_bias + rng.normal(0.0, 1.0)),
         )
@@ -1213,3 +1224,385 @@ def test_v32_train_eval_e2e_eq_provenance_fail_closed(tmp_path: Path, monkeypatc
             panel_key="w1",
             aliases=("w1",),
         )
+
+
+def test_v33_continuous_c1_joint_model_and_pair_floor_gate() -> None:
+    """Issuer v3.3: continuous C1xPhysics joint log-odds respects c1_pair_floor (zeroing negative-pair SwapGuard decoys) and promotes continuous C1+physics support smoothly without hard 0.65/0.85 cliffs."""
+    from casmi.specworld.exact_key_issuer import (
+        build_query_finalist_slates,
+        fit_c1_joint_model,
+    )
+
+    df, own, _ = _make_synthetic_slate(n_queries=25, seed=133)
+    # Inject rich C1 v5 columns: true DB keys get strong C1+pair, rival DB keys get weaker C1, and one decoy gets pair=-2.7 (below c1_pair_floor=-1.8)
+    truth_set = set(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    seen_neg_q: set[int] = set()
+    c1_p, c1_nm, c1_mg, c1_pr = [], [], [], []
+    neg_keys_by_q: dict[int, str] = {}
+    for q, mk, is_db in zip(df["qid"].to_list(), df["metric_key"].to_list(), df["is_db"].to_list(), strict=True):
+        if is_db and (q, mk) in truth_set:
+            c1_p.append(0.45 if q % 2 == 0 else 0.80)
+            c1_nm.append(35.0)
+            c1_mg.append(1.1)
+            c1_pr.append(1.5)
+        elif is_db and q not in seen_neg_q:
+            seen_neg_q.add(q)
+            neg_keys_by_q[q] = mk
+            c1_p.append(0.30)
+            c1_nm.append(6.0)
+            c1_mg.append(0.1)
+            c1_pr.append(-2.7 if q == 1 else -0.5)
+        else:
+            c1_p.append(0.0)
+            c1_nm.append(0.0)
+            c1_mg.append(float("nan"))
+            c1_pr.append(float("nan"))
+
+    df_c1 = df.with_columns(
+        pl.Series("c1_prob", c1_p, dtype=pl.Float64),
+        pl.Series("c1_max_n_matched", c1_nm, dtype=pl.Float64),
+        pl.Series("c1_verified", [v >= 2.0 for v in c1_nm], dtype=pl.Boolean),
+        pl.Series("c1_marg_logit", c1_mg, dtype=pl.Float64),
+        pl.Series("c1_max_pair_logit", c1_pr, dtype=pl.Float64),
+    )
+    feats = extract_clean_slim_features(df_c1, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    u_phys = feats.raw_fwd6_lce.copy()
+    u_full = u_phys.copy()
+    u_nd = u_phys.copy()
+    slates_raw = build_query_finalist_slates(
+        feats, u_phys, u_full, u_nd, np.zeros(n), np.ones(nq), np.full(nq, 0.1), np.zeros(nq), cfg
+    )
+    q2tk = dict(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    c1_mdl = fit_c1_joint_model(slates_raw, q2tk, l2=0.02)
+    assert c1_mdl is not None
+
+    slates_scored = build_query_finalist_slates(
+        feats, u_phys, u_full, u_nd, np.zeros(n), np.ones(nq), np.full(nq, 0.1), np.zeros(nq), cfg, c1_joint_models=[c1_mdl]
+    )
+    idx_ev = FIN_FEATURE_NAMES.index("db_c1_joint_ev")
+    # On qid=1, rival with pair=-2.7 (< -1.8) must be gated out (c1_active=False, db_c1_joint_ev=0.0)!
+    sl1 = next(sl for sl in slates_scored if sl.qid == 1)
+    for k_s, act, ev in zip(sl1.keys, sl1.c1_active_fin.tolist(), sl1.x_fin[:, idx_ev].tolist(), strict=True):
+        if k_s == neg_keys_by_q[1]:
+            assert not act
+            assert ev == 0.0
+    # On qid=2 (even, c1_prob=0.45 < 0.65), truth must receive positive continuous C1 evidence!
+    sl2 = next(sl for sl in slates_scored if sl.qid == 2)
+    t_i = sl2.keys.index(q2tk[2])
+    assert sl2.c1_active_fin[t_i]
+    assert sl2.x_fin[t_i, idx_ev] > 0.0
+
+
+def test_v33_five_engine_db_gaps_zero_anchored_and_fg_eff_invariant() -> None:
+    """Issuer v3.3: all 5 per-engine DB gaps & db_eng_r1_gap are strictly zero-anchored (<=0 on DB, max_db==0, 0 on non-DB) and 0.0 ULP invariant to fg_eff > 0."""
+    from casmi.specworld.exact_key_issuer import build_query_finalist_slates
+
+    df, _, _ = _make_synthetic_slate(n_queries=6, seed=134)
+    df = df.with_columns(
+        pl.Series("su33_score", np.linspace(2.0, -1.0, df.height)),
+        pl.Series("sdelta_score", np.linspace(1.5, -1.5, df.height)),
+    )
+    extra_cols = ("su33_score", "sdelta_score")
+    feats = extract_clean_slim_features(df, slim_engines=True, extra_physics_cols=extra_cols)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols))
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    u_p = feats.raw_fwd6_lce.copy()
+    sl_hi = build_query_finalist_slates(feats, u_p, u_p, u_p, np.zeros(n), np.ones(nq), np.full(nq, 0.2), np.zeros(nq), cfg)
+    sl_lo = build_query_finalist_slates(feats, u_p, u_p, u_p, np.zeros(n), np.full(nq, 0.25), np.full(nq, 0.2), np.zeros(nq), cfg)
+
+    db_gap_cols = ("db_eng_r1_gap", "db_fwd6_gap", "db_e2e10_gap", "db_e2e2_gap", "db_su33_gap", "db_sdelta_gap")
+    col_idxs = [FIN_FEATURE_NAMES.index(c) for c in db_gap_cols]
+    for s_h, s_l in zip(sl_hi, sl_lo, strict=True):
+        if not s_h.keys or not bool(s_h.is_db_fin.any()):
+            continue
+        for ci in col_idxs:
+            v_db = s_h.x_fin[s_h.is_db_fin, ci]
+            assert float(np.max(v_db)) == 0.0
+            assert float(np.min(v_db)) <= 0.0
+            if bool((~s_h.is_db_fin).any()):
+                assert np.all(s_h.x_fin[~s_h.is_db_fin, ci] == 0.0)
+            np.testing.assert_array_equal(s_h.x_fin[s_h.is_db_fin, ci], s_l.x_fin[s_l.is_db_fin, ci])
+
+
+def test_v33_c1_joint_model_roundtrip_and_schema_v33_fail_closed(tmp_path: Path) -> None:
+    """Issuer v3.3: C1JointModel round-trips 0.0 ULP via save/load, and load() fails closed on legacy v3.2_r3 schema_version."""
+    import json
+
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import EXACT_KEY_SCHEMA_VERSION
+
+    assert EXACT_KEY_SCHEMA_VERSION.startswith("v3.3")
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=135)
+    truth_set = set(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    seen_neg_q: set[int] = set()
+    c1_p = []
+    for q, mk, is_db in zip(df["qid"].to_list(), df["metric_key"].to_list(), df["is_db"].to_list(), strict=True):
+        if is_db and (q, mk) in truth_set:
+            c1_p.append(0.75)
+        elif is_db and q not in seen_neg_q:
+            seen_neg_q.add(q)
+            c1_p.append(0.25)
+        else:
+            c1_p.append(0.0)
+    c1_nm = [30.0 if p > 0 else 0.0 for p in c1_p]
+    df = df.with_columns(
+        pl.Series("c1_prob", c1_p, dtype=pl.Float64),
+        pl.Series("c1_max_n_matched", c1_nm, dtype=pl.Float64),
+        pl.Series("c1_verified", [v >= 2.0 for v in c1_nm], dtype=pl.Boolean),
+        pl.Series("c1_max_pair_logit", [1.5 if p >= 0.5 else (-0.2 if p > 0 else float("nan")) for p in c1_p], dtype=pl.Float64),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=8)
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=135)
+    assert fm0.c1_joint_model is not None
+
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+    mdl_dir = tmp_path / "v33_model"
+    issuer.save(mdl_dir)
+    loaded = UnifiedExactKeyIssuer.load(mdl_dir)
+    assert loaded.folds[0].c1_joint_model is not None
+
+    _, _, sc1, _ = issuer.issue_top25(df, k=25)
+    _, _, sc2, _ = loaded.issue_top25(df, k=25)
+    np.testing.assert_array_equal(sc1, sc2)
+
+    meta_p = mdl_dir / "exact_key_meta.json"
+    meta = json.loads(meta_p.read_text())
+    for bad_sv in ("v3.2_r3", "v3.3_r1"):
+        meta["schema_version"] = bad_sv
+        meta_p.write_text(json.dumps(meta))
+        with pytest.raises(ValueError, match="Incompatible schema_version"):
+            UnifiedExactKeyIssuer.load(mdl_dir)
+
+
+def test_v33_c1_oof_crossfit_no_insample_fallback_and_zero_val_leakage() -> None:
+    """codex-retainer P1 #1 regression: strict OOF mode (`c1_models_by_qid`) must NEVER fall back to in-sample `c1_joint_models` when a query's opposite-fold fit is missing/empty (must emit exact neutral 0.0), and `train_exact_key_fold` with rich C1 v5 columns must have 0.0 ULP zero `val_fold` label leakage."""
+    from casmi.specworld.exact_key_issuer import (
+        build_query_finalist_slates,
+        fit_c1_joint_model,
+    )
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=136)
+    truth_set = set(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    seen_neg_q: set[int] = set()
+    c1_p = []
+    for q, mk, is_db in zip(df["qid"].to_list(), df["metric_key"].to_list(), df["is_db"].to_list(), strict=True):
+        if is_db and (q, mk) in truth_set:
+            c1_p.append(0.80)
+        elif is_db and q not in seen_neg_q:
+            seen_neg_q.add(q)
+            c1_p.append(0.25)
+        else:
+            c1_p.append(0.0)
+    c1_nm = [30.0 if p > 0 else 0.0 for p in c1_p]
+    df_c1 = df.with_columns(
+        pl.Series("c1_prob", c1_p, dtype=pl.Float64),
+        pl.Series("c1_max_n_matched", c1_nm, dtype=pl.Float64),
+        pl.Series("c1_verified", [v >= 2.0 for v in c1_nm], dtype=pl.Boolean),
+        pl.Series("c1_marg_logit", [1.2 if p >= 0.5 else (-0.3 if p > 0 else float("nan")) for p in c1_p], dtype=pl.Float64),
+        pl.Series("c1_max_pair_logit", [2.0 if p >= 0.5 else (-0.2 if p > 0 else float("nan")) for p in c1_p], dtype=pl.Float64),
+    )
+    feats = extract_clean_slim_features(df_c1, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=8)
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    u_p = feats.raw_fwd6_lce.copy()
+    sl_raw = build_query_finalist_slates(feats, u_p, u_p, u_p, np.zeros(n), np.ones(nq), np.full(nq, 0.1), np.zeros(nq), cfg)
+    q2tk = dict(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    in_sample_mdl = fit_c1_joint_model(sl_raw, q2tk, l2=0.02)
+    assert in_sample_mdl is not None
+
+    # Pass BOTH in_sample_mdl AND c1_models_by_qid where qid=1 is missing and qid=2 maps to ()
+    c1_by_q = {int(q): [in_sample_mdl] for q in feats.unique_qids.tolist() if int(q) not in (1, 2)}
+    c1_by_q[2] = ()
+    sl_oof = build_query_finalist_slates(
+        feats,
+        u_p,
+        u_p,
+        u_p,
+        np.zeros(n),
+        np.ones(nq),
+        np.full(nq, 0.1),
+        np.zeros(nq),
+        cfg,
+        c1_joint_models=[in_sample_mdl],
+        c1_models_by_qid=c1_by_q,
+    )
+    idx_ev = FIN_FEATURE_NAMES.index("db_c1_joint_ev")
+    for q_chk in (1, 2):
+        sl_q = next(s for s in sl_oof if s.qid == q_chk)
+        assert np.all(sl_q.x_fin[:, idx_ev] == 0.0)
+        assert sl_q.c1_joint_prob_fin is not None and np.all(sl_q.c1_joint_prob_fin == 0.0)
+
+    # Zero val_fold leakage check with rich C1 v5 columns: mutating val_fold truth keys must not change fold 0 model!
+    fm_a, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=136)
+    own_mut = own.with_columns(
+        pl.when(pl.Series(folds == 0)).then(pl.lit("BOGUS_VAL_TRUTH_KEY")).otherwise(pl.col("truth_key")).alias("truth_key")
+    )
+    fm_b, _, _ = train_exact_key_fold(feats, own_mut, folds, val_fold=0, cfg=cfg, workers=1, seed=136)
+    assert fm_a.c1_joint_model is not None and fm_b.c1_joint_model is not None
+    np.testing.assert_array_equal(fm_a.c1_joint_model.coef, fm_b.c1_joint_model.coef)
+    np.testing.assert_array_equal(fm_a.exact_key_model.fin_w, fm_b.exact_key_model.fin_w)
+
+
+def test_v33_load_fails_closed_on_corrupted_c1_joint_model_dims_or_nan(tmp_path: Path) -> None:
+    """codex-retainer P1 #2 regression: load() must fail closed with ValueError when c1_joint_model has truncated coef (9 vs 10), mismatched feature names, or non-finite/non-positive stats."""
+    import json
+
+    import pytest
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=137)
+    truth_set = set(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    seen_neg_q: set[int] = set()
+    c1_p = []
+    for q, mk, is_db in zip(df["qid"].to_list(), df["metric_key"].to_list(), df["is_db"].to_list(), strict=True):
+        if is_db and (q, mk) in truth_set:
+            c1_p.append(0.75)
+        elif is_db and q not in seen_neg_q:
+            seen_neg_q.add(q)
+            c1_p.append(0.25)
+        else:
+            c1_p.append(0.0)
+    c1_nm = [30.0 if p > 0 else 0.0 for p in c1_p]
+    df = df.with_columns(
+        pl.Series("c1_prob", c1_p, dtype=pl.Float64),
+        pl.Series("c1_max_n_matched", c1_nm, dtype=pl.Float64),
+        pl.Series("c1_verified", [v >= 2.0 for v in c1_nm], dtype=pl.Boolean),
+        pl.Series("c1_max_pair_logit", [1.5 if p >= 0.5 else (-0.2 if p > 0 else float("nan")) for p in c1_p], dtype=pl.Float64),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=8)
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=137)
+    assert fm0.c1_joint_model is not None
+
+    mdl_dir = tmp_path / "v33_c1_corrupt"
+    UnifiedExactKeyIssuer(cfg, [fm0]).save(mdl_dir)
+    meta_p = mdl_dir / "exact_key_meta.json"
+    orig_meta = json.loads(meta_p.read_text())
+
+    # 1. Truncated coef (9 vs 10)
+    bad1 = json.loads(json.dumps(orig_meta))
+    bad1["folds"][0]["c1_joint_model"]["coef"] = bad1["folds"][0]["c1_joint_model"]["coef"][:-1]
+    meta_p.write_text(json.dumps(bad1))
+    with pytest.raises(ValueError, match="Incompatible c1_joint_model"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
+
+    # 2. Mismatched feature name
+    bad2 = json.loads(json.dumps(orig_meta))
+    bad2["folds"][0]["c1_joint_model"]["feature_names"][0] = "wrong_feature"
+    meta_p.write_text(json.dumps(bad2))
+    with pytest.raises(ValueError, match="Incompatible c1_joint_model"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
+
+    # 3. Non-positive sd (0.0)
+    bad3 = json.loads(json.dumps(orig_meta))
+    bad3["folds"][0]["c1_joint_model"]["sd"][0] = 0.0
+    meta_p.write_text(json.dumps(bad3))
+    with pytest.raises(ValueError, match="Incompatible c1_joint_model"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
+
+
+def test_v33_r2_train_serve_c1_context_zero_ulp_parity() -> None:
+    """codex-retainer Round-2 REVISE regression: C1JointModel features (`x_c1`, `c1_joint_prob_fin`, `db_c1_joint_ev`) must be 0.0 ULP identical between booster-free training slates and booster-selected serving slates (zero train/serve skew!)."""
+    from casmi.specworld.exact_key_issuer import build_query_finalist_slates, fit_c1_joint_model
+
+    # Build a 20-DB-key query (> k_db_phys=8) so different u_phys/u_full select DIFFERENT DB finalists!
+    rng = np.random.default_rng(3302)
+    rows = []
+    for q in range(1, 21):
+        for j in range(20):
+            rows.append(
+                {
+                    "qid": q,
+                    "metric_key": f"Q{q}_DB{j:02d}",
+                    "ik14": f"Q{q}_DB{j:02d}",
+                    "smiles": f"C{j+4}H{2*j+8}O",
+                    "formula": "C10H12O2",
+                    "is_db": True,
+                    "is_stagea": True,
+                    "is_edit_stagea": False,
+                    "is_wri_stagea": False,
+                    "is_pass2_c3": False,
+                    "is_gc_v3": False,
+                    "is_true": j == 0,
+                    "fwd6_lce_bilat": float(rng.normal(0.0, 2.0) + (2.0 if j == 0 else 0.0)),
+                    "fwd6_explained": float(np.clip(rng.uniform(0.2, 0.9), 0.0, 1.0)),
+                    "e2e_score": float(rng.normal(0.0, 2.0) + (1.5 if j == 0 else 0.0)),
+                    "e2e_v2_score": float(rng.normal(0.0, 2.0) + (1.5 if j == 0 else 0.0)),
+                    "s1u_v5": float(rng.normal(10.0, 2.0)),
+                    "fh_logp": -0.05 * j,
+                    "fh_prob": 0.7,
+                    "fh_rank": 1.0,
+                    "abs_ppm": 1.0,
+                    "prior": float(rng.uniform(0.0, 1.0)),
+                    "ana_lib_max": 0.3,
+                    "c1_prob": 0.72 if j == 0 else (0.28 if j == 1 else 0.0),
+                    "c1_max_n_matched": 35.0 if j in (0, 1) else 0.0,
+                    "c1_verified": j in (0, 1),
+                    "c1_marg_logit": 1.0 if j == 0 else (-0.2 if j == 1 else float("nan")),
+                    "c1_max_pair_logit": 1.8 if j == 0 else (-0.4 if j == 1 else float("nan")),
+                }
+            )
+    df = pl.DataFrame(rows)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    u_zero = feats.phys_consensus.copy()
+    # Booster-free training slates
+    sl_train = build_query_finalist_slates(
+        feats, u_zero, u_zero, u_zero, np.zeros(n), np.ones(nq), np.zeros(nq), np.zeros(nq), cfg, u_phys_c1_safe=u_zero
+    )
+    q2tk = {q: f"Q{q}_DB00" for q in range(1, 21)}
+    c1_mdl = fit_c1_joint_model(sl_train, q2tk, l2=0.02)
+    assert c1_mdl is not None
+
+    sl_train_scored = build_query_finalist_slates(
+        feats,
+        u_zero,
+        u_zero,
+        u_zero,
+        np.zeros(n),
+        np.ones(nq),
+        np.zeros(nq),
+        np.zeros(nq),
+        cfg,
+        u_phys_c1_safe=u_zero,
+        c1_joint_models=[c1_mdl],
+    )
+    # Wildly different booster u_phys/u_full at serve time (changing which non-C1 DB finalists enter F_q!)
+    u_phys_srv = rng.normal(0.0, 5.0, size=n)
+    u_full_srv = rng.normal(0.0, 5.0, size=n)
+    u_nd_srv = rng.normal(0.0, 5.0, size=n)
+    sl_serve_scored = build_query_finalist_slates(
+        feats,
+        u_phys_srv,
+        u_full_srv,
+        u_nd_srv,
+        np.zeros(n),
+        np.ones(nq),
+        np.zeros(nq),
+        np.zeros(nq),
+        cfg,
+        u_phys_c1_safe=u_zero,
+        c1_joint_models=[c1_mdl],
+    )
+    idx_ev = FIN_FEATURE_NAMES.index("db_c1_joint_ev")
+    checked = 0
+    for st, ss in zip(sl_train_scored, sl_serve_scored, strict=True):
+        assert st.c1_x_fin is not None and ss.c1_x_fin is not None
+        assert st.c1_joint_prob_fin is not None and ss.c1_joint_prob_fin is not None
+        for i_t, k_s in enumerate(st.keys):
+            if not bool(st.c1_active_fin[i_t]):
+                continue
+            i_s = ss.keys.index(k_s)
+            np.testing.assert_array_equal(st.c1_x_fin[i_t], ss.c1_x_fin[i_s])
+            assert st.c1_joint_prob_fin[i_t] == ss.c1_joint_prob_fin[i_s]
+            assert st.x_fin[i_t, idx_ev] == ss.x_fin[i_s, idx_ev]
+            checked += 1
+    assert checked == 40

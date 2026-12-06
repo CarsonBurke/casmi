@@ -942,6 +942,14 @@ class CleanSlimFeatures:
     nondb_feat_names: tuple[str, ...]
     fit_feat_names: tuple[str, ...]
     extra_physics_cols: tuple[str, ...] = ()
+    c1_n_matched: np.ndarray | None = None  # (N_rows,) float64
+    c1_marg_logit: np.ndarray | None = None  # (N_rows,) float64 (NaN if absent)
+    c1_max_pair_logit: np.ndarray | None = None  # (N_rows,) float64 (NaN if absent)
+    c1_match_frac: np.ndarray | None = None  # (N_rows,) float64
+    c1_compat_pol: np.ndarray | None = None  # (N_rows,) float64
+    c1_compat_add: np.ndarray | None = None  # (N_rows,) float64
+    c1_compat_ce: np.ndarray | None = None  # (N_rows,) float64
+    n_scans: np.ndarray | None = None  # (N_rows,) float64
 
 
 FIT_GATE_FEATURE_NAMES: tuple[str, ...] = tuple(
@@ -1342,6 +1350,13 @@ def extract_clean_slim_features(
     c1_verified_t2 = c1_ver & (c1_prob_raw >= float(c1_gate_thr)) & (~c1_verified_hi)
     c1_high_conf = np.where(c1_verified_hi, c1_log_odds, 0.0)
     c1_has_2p = c1_ver.astype(np.float64)
+    c1_marg_logit_arr = _safe_f64(df, "c1_marg_logit", np.nan)
+    c1_max_pair_logit_arr = _safe_f64(df, "c1_max_pair_logit", np.nan)
+    c1_match_frac_arr = np.clip(_safe_f64(df, "c1_match_frac", 0.0), 0.0, 1.0)
+    c1_compat_pol_arr = np.clip(_safe_f64(df, "c1_compat_pol_match_frac", 0.0), 0.0, 1.0)
+    c1_compat_add_arr = np.clip(_safe_f64(df, "c1_compat_add_match_frac", 0.0), 0.0, 1.0)
+    c1_compat_ce_arr = np.clip(_safe_f64(df, "c1_compat_ce_match_frac", 0.0), 0.0, 1.0)
+    n_scans_arr = np.clip(_safe_f64(df, "n_scans", 1.0), 1.0, 100.0)
 
     ana_phys_syn = np.clip(ana_lib_max - 0.40, 0.0, 0.60) * np.clip(phys_consensus, -2.0, 4.0)
 
@@ -1701,6 +1716,14 @@ def extract_clean_slim_features(
         nondb_feat_names=tuple(nondb_names),
         fit_feat_names=FIT_GATE_FEATURE_NAMES,
         extra_physics_cols=tuple(extra_physics_cols),
+        c1_n_matched=c1_nm,
+        c1_marg_logit=c1_marg_logit_arr,
+        c1_max_pair_logit=c1_max_pair_logit_arr,
+        c1_match_frac=c1_match_frac_arr,
+        c1_compat_pol=c1_compat_pol_arr,
+        c1_compat_add=c1_compat_add_arr,
+        c1_compat_ce=c1_compat_ce_arr,
+        n_scans=n_scans_arr,
     )
 
 
