@@ -229,25 +229,38 @@ def load_h2_embargo_alias_closure_keys(
         alias_keys.update(_decode_ik14(k) for k in chem_metric_keys(dropped_smis, workers=min(int(workers), 4)) if k)
     alias_keys.discard("")
 
-    # Pass 2: surviving unmasked rows whose canonical metric_key(smiles) or train_ik14s hits
-    # `alias_keys` must ALSO have their stored `key` (and aliases) added to `alias_keys`!
+    # Fixed-point alias closure over surviving unmasked rows: whenever ANY key of a row
+    # (stored `key`, canonical `metric_key(smiles)`, or any `train_ik14s` alias) hits `alias_keys`,
+    # add ALL of that row's keys to `alias_keys` and repeat until convergence.
     if surviving.height > 0 and alias_keys:
         surv_keys = [_decode_ik14(k) for k in surviving["key"].to_list()]
         surv_smis = [str(s or "") for s in surviving["smiles"].to_list()]
         surv_mkeys = [
             _decode_ik14(k) for k in chem_metric_keys(surv_smis, workers=min(int(workers), 4))
         ]
-        surv_train_al = surviving["train_ik14s"].to_list() if "train_ik14s" in surviving.columns else [None] * surviving.height
-        extra: set[str] = set()
+        surv_train_al = (
+            surviving["train_ik14s"].to_list() if "train_ik14s" in surviving.columns else [None] * surviving.height
+        )
+        row_key_sets: list[set[str]] = []
         for sk, mk, al in zip(surv_keys, surv_mkeys, surv_train_al, strict=True):
-            al_dec = [_decode_ik14(a) for a in (al or ()) if a]
-            if (mk and mk in alias_keys) or any(a in alias_keys for a in al_dec):
-                if sk:
-                    extra.add(sk)
-                if mk:
-                    extra.add(mk)
-                extra.update(al_dec)
-        alias_keys.update(extra)
+            ks: set[str] = set()
+            if sk:
+                ks.add(sk)
+            if mk:
+                ks.add(mk)
+            for a in al or ():
+                ad = _decode_ik14(a)
+                if ad:
+                    ks.add(ad)
+            if ks:
+                row_key_sets.append(ks)
+        changed = True
+        while changed:
+            changed = False
+            for ks in row_key_sets:
+                if ks & alias_keys and not ks.issubset(alias_keys):
+                    alias_keys.update(ks)
+                    changed = True
         alias_keys.discard("")
 
     return alias_keys, obs_sha

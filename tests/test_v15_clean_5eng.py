@@ -368,23 +368,30 @@ def test_h2_embargo_mask_fails_closed_on_wrong_sha256(tmp_path: Path) -> None:
             load_h2_embargo_alias_closure_keys(real_mask, tmp_path, workers=1)
 
 
-def test_h2_embargo_two_pass_surviving_alias_closure(tmp_path: Path) -> None:
-    """Surviving unmasked row sharing canonical metric_key(smiles) with a masked row gets its stored key blocked."""
+def test_h2_embargo_fixed_point_alias_closure_chain(tmp_path: Path) -> None:
+    """Fixed-point closure blocks multi-hop alias chains (masked -> alias X -> owner2 -> alias Y -> owner3)."""
     mask_p = tmp_path / "mask.npy"
-    np.save(mask_p, np.array([True, False, False], dtype=np.bool_))
+    np.save(mask_p, np.array([True, False, False, False], dtype=np.bool_))
     pl.DataFrame(
         {
-            "mol_id": [0, 1, 2],
-            "key": ["MASKEDKEY00001", "SURVIVINGALIAS", "UNRELATEDKEY01"],
-            # Row 0 (masked) and Row 1 (surviving) are both ethanol (same canonical metric_key!)
-            "smiles": ["CCO", "OCC", "CCCCCO"],
-            "train_ik14s": [["MASKEDKEY00001"], ["SURVIVINGALIAS"], ["UNRELATEDKEY01"]],
+            "mol_id": [0, 1, 2, 3],
+            "key": ["MASKEDKEY00001", "OWNER2KEY00002", "OWNER3KEY00003", "UNRELATEDKEY04"],
+            # Row 0 (masked) & Row 1 share ethanol canonical metric_key; Row 1 & Row 2 share alias Y ("SHAREDALIASY00")
+            "smiles": ["CCO", "OCC", "CCCO", "CCCCCO"],
+            "train_ik14s": [
+                ["MASKEDKEY00001"],
+                ["OWNER2KEY00002", "SHAREDALIASY00"],
+                ["OWNER3KEY00003", "SHAREDALIASY00"],
+                ["UNRELATEDKEY04"],
+            ],
         }
     ).write_parquet(tmp_path / "structures.parquet")
     keys, _ = load_h2_embargo_alias_closure_keys(mask_p, tmp_path, workers=1, verify_pinned_sha256=False)
     assert "MASKEDKEY00001" in keys
-    assert "SURVIVINGALIAS" in keys
-    assert "UNRELATEDKEY01" not in keys
+    assert "OWNER2KEY00002" in keys
+    assert "SHAREDALIASY00" in keys
+    assert "OWNER3KEY00003" in keys
+    assert "UNRELATEDKEY04" not in keys
 
 
 def test_run_v15_stage_parser_exists() -> None:
