@@ -1410,3 +1410,18 @@ def test_v22_identical_scores_smiles_different_formula_row_order_invariant() -> 
     assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
     assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
     assert np.allclose(iss_a["score"].to_numpy(), iss_b["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_nested_list_column_ignored_cleanly() -> None:
+    """Passing an unused nested column (e.g. `spectra: List[Int64]`) into `issue_top25` must not
+    raise Polars `InvalidOperationError` and must yield bit-identical output."""
+    df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=1, n_p2=1, seed=211)
+    df_nested = df.with_columns(pl.Series("spectra", [[1, 2, 3]] * df.height, dtype=pl.List(pl.Int64)))
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+
+    iss_base, _, _, _ = issuer.issue_top25(df, k=25)
+    iss_nest, _, _, _ = issuer.issue_top25(df_nested, k=25)
+    assert iss_nest["metric_key"].to_list() == iss_base["metric_key"].to_list()
+    assert iss_nest["smiles"].to_list() == iss_base["smiles"].to_list()
+    assert np.array_equal(iss_nest["score"].to_numpy(), iss_base["score"].to_numpy())

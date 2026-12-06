@@ -735,11 +735,14 @@ def extract_clean_slim_features(
             continue
         if slim_engines and any(cl.startswith(s) for s in SCRAPPED_SLIM_ENGINE_COLUMNS):
             continue
-        if df.schema[cname].is_numeric():
+        dt = df.schema[cname]
+        if dt.is_numeric():
             _rk_aux_cols.append(np.nan_to_num(_safe_f64(df, cname, -1e9), nan=-1e9))
-        elif df.schema[cname] == pl.Boolean:
+        elif dt == pl.Boolean:
             _rk_aux_cols.append(_safe_bool(df, cname, False).astype(np.float64))
-        else:
+        elif dt in (pl.String, pl.Utf8, pl.Categorical, pl.Date, pl.Time, pl.Duration) or isinstance(
+            dt, (pl.Enum, pl.Datetime)
+        ):
             vals_s = df[cname].cast(pl.String).fill_null("").to_list()
             _rk_extra_meta.append([(1 if v else 0, v) for v in vals_s])
 
