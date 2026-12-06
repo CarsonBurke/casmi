@@ -1,0 +1,213 @@
+"""Unit tests for Issuer v3.0 (Unified Exact-Key Finalist Posterior across ALL Routes)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from casmi.specworld.clean_slim_issuer import (
+    CleanSlimIssuerConfig,
+    extract_clean_slim_features,
+)
+from casmi.specworld.exact_key_issuer import (
+    FIN_FEATURE_NAMES,
+    OUT_FEATURE_NAMES,
+    ExactKeyIssuerConfig,
+    UnifiedExactKeyIssuer,
+    build_query_finalist_slates,
+    fit_unified_exact_key_model,
+    train_exact_key_fold,
+)
+
+
+def _make_synthetic_slate(n_queries: int = 25, seed: int = 20261206) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    rows: list[dict] = []
+    owners: list[dict] = []
+    for q in range(n_queries):
+        cls = "C3" if q % 5 == 0 else ("C1" if q % 7 == 0 else "C2")
+        pool = "np" if q % 3 == 0 else "lib"
+        truth_mk = f"Q{q}_ND0" if cls == "C3" else f"Q{q}_DB0"
+        owners.append({"qid": q, "truth_key": truth_mk, "cls": cls, "pool": pool, "family": f"fam_{q}"})
+
+        # 6 DB candidates + 3 SA_edit + 2 SA_wri
+        for j in range(6):
+            mk = f"Q{q}_DB{j}"
+            is_t = mk == truth_mk
+            boost = 2.0 if is_t else 0.0
+            rows.append(
+                {
+                    "qid": q,
+                    "metric_key": mk,
+                    "ik14": mk,
+                    "smiles": f"C{q}O{j}",
+                    "formula": "C10H12O2" if j < 4 else "C9H10O3",
+                    "is_db": True,
+                    "is_stagea": True,
+                    "is_edit_stagea": False,
+                    "is_wri_stagea": False,
+                    "is_pass2_c3": False,
+                    "is_gc_v3": False,
+                    "is_true": is_t,
+                    "fwd6_lce_bilat": float(boost + rng.normal(0.0, 0.5)),
+                    "fwd6_explained": float(np.clip(0.75 + 0.15 * is_t + rng.normal(0.0, 0.05), 0.05, 0.99)),
+                    "e2e_score": float(boost + rng.normal(0.0, 0.5)),
+                    "e2e_v2_score": float(boost + rng.normal(0.0, 0.5)),
+                    "s1u_v5": float(boost + rng.normal(0.0, 0.5)),
+                    "fh_logp": float(-0.2 * j),
+                    "fh_prob": float(max(0.05, 0.8 - 0.1 * j)),
+                    "fh_rank": float(j + 1),
+                    "abs_ppm": 1.2,
+                    "prior": float(0.8 - 0.1 * j),
+                    "ana_lib_max": float(0.6 if is_t else 0.2),
+                    "c1_prob": 0.92 if (cls == "C1" and is_t) else 0.05,
+                    "c1_max_n_matched": 3.0 if (cls == "C1" and is_t) else 0.0,
+                    "c1_verified": bool(cls == "C1" and is_t),
+                }
+            )
+        for j in range(5):
+            mk = f"Q{q}_ND{j}"
+            is_t = mk == truth_mk
+            is_wri = j >= 3
+            boost = 2.5 if is_t else -0.5
+            rows.append(
+                {
+                    "qid": q,
+                    "metric_key": mk,
+                    "ik14": mk,
+                    "smiles": f"N{q}C{j}",
+                    "formula": "C10H12O2",
+                    "is_db": False,
+                    "is_stagea": True,
+                    "is_edit_stagea": not is_wri,
+                    "is_wri_stagea": is_wri,
+                    "is_pass2_c3": False,
+                    "is_gc_v3": False,
+                    "is_true": is_t,
+                    "fwd6_lce_bilat": float(boost + rng.normal(0.0, 0.5)),
+                    "fwd6_explained": float(np.clip(0.70 + 0.20 * is_t + rng.normal(0.0, 0.05), 0.05, 0.99)),
+                    "e2e_score": float(boost + rng.normal(0.0, 0.5)),
+                    "e2e_v2_score": float(boost + rng.normal(0.0, 0.5)),
+                    "s1u_v5": float(boost + rng.normal(0.0, 0.5)),
+                    "fh_logp": float(-0.1 * j),
+                    "fh_prob": 0.7,
+                    "fh_rank": 1.0,
+                    "abs_ppm": 1.0,
+                    "prior": 0.0,
+                    "ana_lib_max": float(0.7 if is_t else 0.1),
+                    "c1_prob": 0.0,
+                    "c1_max_n_matched": 0.0,
+                    "c1_verified": False,
+                }
+            )
+    df = pl.DataFrame(rows)
+    own_df = pl.DataFrame(owners)
+    folds = np.array([q % 5 for q in range(n_queries)], dtype=np.int32)
+    return df, own_df, folds
+
+
+def test_exact_key_feature_schema_clean() -> None:
+    banned = ("s2", "pc_sids", "in_library", "truth", "label")
+    for nm in FIN_FEATURE_NAMES + OUT_FEATURE_NAMES:
+        low = nm.lower()
+        assert not any(b in low for b in banned), f"Banned token in feature {nm}"
+
+
+def test_exact_key_probability_conservation_and_outside_finalists() -> None:
+    df, own, _ = _make_synthetic_slate(n_queries=15)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    rng = np.random.default_rng(7)
+    u_phys = rng.normal(0.0, 1.0, size=n)
+    u_full = rng.normal(0.0, 1.0, size=n)
+    u_nd = rng.normal(0.0, 1.0, size=n)
+    j_row = rng.normal(0.0, 0.5, size=n)
+    fg_eff = np.ones(nq, dtype=np.float64)
+    p_abs = np.full(nq, 0.3, dtype=np.float64)
+    sa_log = np.zeros(nq, dtype=np.float64)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+
+    slates = build_query_finalist_slates(feats, u_phys, u_full, u_nd, j_row, fg_eff, p_abs, sa_log, cfg)
+    q2t = dict(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    # Force 3 queries to have truth outside finalists -> tests OUTSIDE_FINALISTS target!
+    q2t[0] = "MISSING_OUTSIDE_0"
+    q2t[1] = "MISSING_OUTSIDE_1"
+    q2t[2] = "MISSING_OUTSIDE_2"
+
+    mdl = fit_unified_exact_key_model(slates, q2t, [1.0] * len(slates), l2_fin=2.0, l2_out=2.0)
+    for sl in slates:
+        lp_fin, lp_out = mdl.predict_query(sl.x_fin, sl.x_out, is_db_fin=sl.is_db_fin)
+        total_p = float(np.sum(np.exp(lp_fin)) + np.exp(lp_out))
+        assert abs(total_p - 1.0) < 1e-11
+        assert 0.0 < float(np.exp(lp_out)) < 1.0
+
+
+def test_exact_key_invariances_swapguard_and_roundtrip(tmp_path: Path) -> None:
+    df, own, folds = _make_synthetic_slate(n_queries=25)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+
+    fm0, log0, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=42)
+    assert log0["ek_n_tr_queries"] > 0
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+
+    # 1. Row-order invariance (0.0 ULP!)
+    iss_orig, _, sc_orig, _ = issuer.issue_top25(df, k=25)
+    df_rev = df.reverse()
+    iss_rev, _, _, _ = issuer.issue_top25(df_rev, k=25)
+    assert iss_orig["metric_key"].to_list() == iss_rev["metric_key"].to_list()
+    np.testing.assert_array_equal(iss_orig["score"].to_numpy(), iss_rev["score"].to_numpy())
+
+    # 2. Duplicate-row invariance (0.0 ULP!)
+    df_dup = pl.concat([df, df.head(15)], how="vertical")
+    iss_dup, _, _, _ = issuer.issue_top25(df_dup, k=25)
+    assert iss_orig["metric_key"].to_list() == iss_dup["metric_key"].to_list()
+    np.testing.assert_array_equal(iss_orig["score"].to_numpy(), iss_dup["score"].to_numpy())
+
+    # 2b. Float32/Float64 dtype invariance
+    f64_cols = [c for c, dt in df.schema.items() if dt == pl.Float64]
+    df_f32 = df.with_columns([pl.col(c).cast(pl.Float32) for c in f64_cols])
+    iss_f32, _, _, _ = issuer.issue_top25(df_f32, k=25)
+    assert iss_orig["metric_key"].to_list() == iss_f32["metric_key"].to_list()
+    np.testing.assert_allclose(iss_orig["score"].to_numpy(), iss_f32["score"].to_numpy(), atol=1e-5, rtol=1e-5)
+
+    # 3. Algebraic 0.0 ULP SwapGuard pure-physics reduction when fg_eff == 0.0
+    comp = issuer.predict_components(feats)
+    comp_zero = dict(comp)
+    comp_zero["fg_eff"] = np.zeros_like(comp["fg_eff"])
+    _, _, sc_zero, _ = issuer.issue_top25_from_components(feats, comp_zero, k=25)
+    _, _, sc_phys, _ = issuer.issue_top25_from_components(feats, comp, k=25, physics_only=True)
+    np.testing.assert_array_equal(sc_zero[feats.is_db], comp["u_phys"][feats.is_db])
+    np.testing.assert_array_equal(sc_phys[feats.is_db], comp["u_phys"][feats.is_db])
+
+    # 4. Save/Load round-trip identity (0.0 ULP!)
+    mdl_dir = tmp_path / "v3_model"
+    issuer.save(mdl_dir)
+    loaded = UnifiedExactKeyIssuer.load(mdl_dir)
+    iss_load, _, sc_load, _ = loaded.issue_top25(df, k=25)
+    assert iss_orig["metric_key"].to_list() == iss_load["metric_key"].to_list()
+    np.testing.assert_array_equal(sc_orig, sc_load)
+
+
+def test_zero_val_fold_leakage() -> None:
+    df, own, folds = _make_synthetic_slate(n_queries=25)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+
+    fm_a, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=123)
+
+    # Corrupt ALL labels in val_fold == 0 -> trained model MUST be 0.0 ULP identical!
+    own_mut = own.with_columns(
+        pl.when(pl.Series(folds == 0))
+        .then(pl.lit("CORRUPTED_VAL_TRUTH"))
+        .otherwise(pl.col("truth_key"))
+        .alias("truth_key")
+    )
+    fm_b, _, _ = train_exact_key_fold(feats, own_mut, folds, val_fold=0, cfg=cfg, workers=1, seed=123)
+    np.testing.assert_array_equal(fm_a.exact_key_model.fin_w, fm_b.exact_key_model.fin_w)
+    np.testing.assert_array_equal(fm_a.exact_key_model.out_w, fm_b.exact_key_model.out_w)
+    assert fm_a.exact_key_model.out_bias == fm_b.exact_key_model.out_bias
+    assert fm_a.exact_key_model.nondb_logit_shift == fm_b.exact_key_model.nondb_logit_shift

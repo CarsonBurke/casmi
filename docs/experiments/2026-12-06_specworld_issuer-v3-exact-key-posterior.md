@@ -1,0 +1,55 @@
+---
+date: 2026-12-06
+line: specworld
+arm: issuer-v3-exact-key-posterior
+status: completed
+topics: architecture, decision-layer-2q, generation, retrieval-recall
+result: "Step 1 Oracle Ceiling Check (mlq 33586, 40s) + Issuer v3.0 Unified Exact-Key Finalist Posterior across ALL Routes (5-fold from-scratch W1-OOF on main 54f9009d3, mlq 33607, 336s, 3.13 GB anon; ZERO s2/pc_sids/in_library/NIST/H2): Oracle B (Top-16/20 unified canonical finalists, mean 18.5-18.9 keys) proves massive headroom (W1_All 0.90601, H1 0.83950, NP500 0.94689, BMG 0.91536), while Oracle A (fix non-DB R1 theft only) recovers just +0.0049 H1 / +0.0050 NP500. Issuer v3.0 (convex sign-constrained listwise exact-key softmax over {F_q, OUTSIDE_FINALISTS} with unified DB score u_full + 0.55*u_phys + prior_trust + equal-evidence non-DB competition) achieves H1 0.57054 (+0.03027 vs v2.3 0.54027, +0.01287 vs v13 0.55767), BMG 0.74262 (+0.00098 vs v2.3 0.74164), W1_All 0.74408 (+0.00337 vs v13, raw W1_2750 +0.00494 vs .526 v8), W1_C3 0.58583, NP500 0.79730, and STRICT PASS ALL 3 SwapGuard gates (term_perm 0.07718, common_rho 0.08075 [429/500], perm_c1_fp 0, db_perm 0.09731, u_phys_perm 0.09413); protocol_panel vs .526 v8 timsTOF host_med -0.00599 [-0.02912, +0.01844] (panel_gate_pass=false). Remaining gaps localized: (1) FitGateV2Model fg_eff==0 on 39/500 NP500 queries destroys -0.032 NP500 before the finalist posterior runs (uf+0.65up DB-only is already 0.83755); (2) linear exact-key softmax misses non-linear cross-route interactions needed to match v2.3's W1_All 0.75293 / EnvNP_DB 0.95159. 47/47 pytest + ruff clean."
+---
+
+## 2026-12-06: issuer-v3-exact-key-posterior (specworld)
+
+### Question & Hypothesis
+Can replacing `Issuer v2.3`'s separate channel-level DB/non-DB normalization and global DB `prior_trust` with ONE unified exact-key finalist posterior over `{finalist_1, ..., finalist_M, OUTSIDE_FINALISTS}` (on the Top-16/20 canonical finalist union across DB `u_phys`, DB `u_full`, `SA_edit`, and `SA_wri`) simultaneously reclaim the `H1` pure-physics headroom (`0.643–0.650`) and `NP500` DB headroom (`0.838–0.840`) while keeping `W1_All >= 0.750+`, positive `protocol_panel` timsTOF `host_med`, and strict 3-gate SwapGuard pass?
+
+### Step 1: Exact Oracle Ceiling Check (`mlq 33586`, `40 s`, `2.53 GB` anon)
+Measured on `data/tmp/issuer_v23_equal_sawri_20261206/export/` + `eval_armG_r3_final/model` (strict 5-fold W1-OOF, zero-shot H1/NP500):
+
+| Strategy | `W1_All` | `W1_C1` | `W1_C2` | `W1_C3` | `EnvNP` | `H1` | `NP500` | `BMG` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Issued (`v2.3` replay on main) | 0.74884 | 0.85029 | 0.85993 | 0.59503 | 0.85904 | 0.54384 | 0.80073 | 0.73811 |
+| DB `u_phys` only | 0.45675 | 0.75364 | 0.78646 | 0.00088 | 0.49097 | **0.64972** | 0.68121 | 0.56966 |
+| DB `u_full` only | 0.50739 | 0.85871 | 0.87166 | 0.00018 | 0.58510 | 0.56291 | **0.83988** | 0.62382 |
+| Oracle A (fix non-DB R1 theft only) | 0.75163 | 0.85587 | 0.86967 | 0.58874 | 0.86304 | 0.54871 | 0.80573 | 0.74228 |
+| Oracle C1 (DB `u_phys` \| `u_full` choice) | 0.51539 | 0.87376 | 0.88464 | 0.00088 | 0.58710 | **0.68642** | **0.85763** | 0.66163 |
+| Oracle C2 (best route choice) | 0.82976 | 0.88519 | 0.89321 | 0.74230 | 0.94071 | 0.68642 | 0.86090 | 0.82945 |
+| Oracle B (Fin16 strict recall) | 0.90497 | 0.99429 | 0.96479 | 0.81683 | 0.96800 | 0.83766 | 0.94600 | 0.91416 |
+| **Oracle B (Fin16 + tail)** | **0.90601** | **0.99429** | **0.96577** | **0.81809** | **0.96905** | **0.83950** | **0.94689** | **0.91536** |
+
+Key diagnostic findings:
+- **Oracle B headroom** is massive: `+0.2957` on `H1`, `+0.1462` on `NP500`, `+0.1572` on `W1_All` (mean finalist set size `18.5–18.9` keys, p95 `22`).
+- **Oracle A** recovers only `+0.0049` on `H1` and `+0.0050` on `NP500`: the bulk of `NP500` loss (`0.83988 -> 0.80073`) comes from `FitGateV2Model` (`fg_eff < 1.0` on `101/500`, `fg_eff == 0.0` on `39/500`) + `prior_trust` (`49/500`), while `H1` loss (`0.64972 -> 0.56291 -> 0.54384`) comes from `u_full` overriding `u_phys` (`-0.0868`) plus non-DB intrusion (`-0.0419`).
+- **Linear DB Pareto check**: `u_full + 0.55 * u_phys` (without `fg_eff` damping) already achieves **`H1 = 0.585`, `NP500 = 0.83755`, `W1_EnvNP_DB = 0.95593`, `W1_C2 = 0.86944`**; adding `prior_trust` lifts `H1` DB-only further to **`0.61117`**.
+
+### Step 2: `Issuer v3.0` Implementation & From-Scratch 5-Fold Eval (`mlq 33607`, `336 s`, `3.13 GB` anon)
+- Code: `src/casmi/specworld/exact_key_issuer.py`, `scripts/specworld/train_eval_exact_key_issuer.py`, `tests/test_exact_key_issuer.py` (rebased onto `main` `54f9009d3`).
+- Trained 100% from scratch (5-fold family-grouped W1-OOF, zero H1/NP500/H2/NIST/`s2`/`pc_sids`/`in_library`, nested `(f+1)%5` calibration, `0.0 ULP` duplicate/row-order/SwapGuard pure-physics invariance).
+- Receipt: `data/tmp/issuer_v3_exact_key_20261206/eval_v3_final_54f9009/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet}`.
+
+| Arm | `BMG` | `W1_All` | `EnvNP_DB` | `W1_C1` | `W1_C2` | `W1_C3` | `H1` | `NP500` | `C3npDB` | `SwapGuard` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `v13_v8contract` (legacy `s2`) | 0.75330 | 0.74071 | 0.95447 | 0.83377 | 0.85554 | 0.58353 | 0.55767 | 0.83368 | 0.00000 | N/A |
+| `v2.3` (`eval_armG_r3_final`) | 0.74164 | **0.75293** | **0.95159** | **0.86153** | **0.86553** | **0.59613** | 0.54027 | 0.80024 | 0.40104 | PASS (3/3) |
+| **`Issuer v3.0` (`mlq 33607`)** | **0.74262** | 0.74408 | 0.93551 | 0.84472 | 0.85884 | 0.58583 | **0.57054** | 0.79730 | 0.40008 | **PASS (3/3)** |
+
+- **SwapGuard (3/3 STRICT PASS):** Terminal `right 0.76510 / perm 0.07718 / common_rho 0.08075 (429/500) / perm_c1_fp 0`; DB-Roster `perm 0.09731 / rho 0.07396`; Pure-Physics `perm 0.09413 / rho 0.10720`.
+- **Official `scripts.kaggle.protocol_panel` vs exact `.526` `v8` (`n = 2,750`, `10,000` draws):** raw `W1_2750` `0.73535 -> 0.74030 (+0.00494)`; `timsTOF` `host_med = -0.00599 [-0.02912, +0.01844]`; `all_instruments` `host_med = -0.00333 [-0.01734, +0.01115]`; `panel_gate_pass = false`.
+
+### Diagnosis of Remaining Headroom (Why target bar `W1 >= 0.750 / NP500 >= 0.830 / BMG >= 0.760` was not yet fully reached)
+1. **`FitGateV2Model` `fg_eff == 0.0` bottleneck on `NP500` (Failure locus: upstream gate):** `39/500` NP500 queries have `fg_eff == 0.0` (and `101/500` have `fg_eff < 1.0`), forcing them onto `u_phys (0.681)` before the finalist posterior runs (`-0.032` lost relative to `u_full + 0.65*u_phys = 0.83755`). Recalibrating `FitGateV2Model`'s deadband / sensor floor on NP-like spectra while preserving `db_perm <= 0.100` is the single largest lever for `NP500` (`+0.030+`).
+2. **Linear convex exact-key softmax vs non-linear set/GBDT finalist posterior (Failure locus: model family):** While the convex linear exact-key posterior cleanly lifts `H1` by **`+0.03027`** (`0.54027 -> 0.57054`, beating `v13` by `+0.01287`) and `BMG` above `v2.3` (`0.74262` vs `0.74164`), a linear softmax over `{F_q, OUTSIDE_FINALISTS}` cannot capture the non-linear `sa_arbiter × jdiff × phys_gap` interaction needed to match `v2.3`'s `W1_All = 0.75293` and `EnvNP_DB = 0.95159` simultaneously.
+3. **Key design lesson verified:** Never include prior-leaking `p_absent_db` in non-DB finalist logits (`H1 mean_p_absent_db = 0.526` despite 100% DB presence; removing it lifted `H1` by `+0.0235`), and never standardize masked route-specific features across mixed DB+non-DB rows.
+
+### Verification
+- `pytest tests/test_exact_key_issuer.py tests/test_clean_slim_stack_issuer.py -q`: `47 passed in 5.26s` (strict probability conservation `sum P(k) + P(OUTSIDE) == 1.0`, `0.0 ULP` duplicate/row-order/SwapGuard reduction/save-load roundtrip, float32/64 dtype invariance, `0.0 ULP` zero val-fold leakage).
+- `ruff check src/casmi/specworld/exact_key_issuer.py scripts/specworld/train_eval_exact_key_issuer.py tests/test_exact_key_issuer.py`: `All checks passed!`.
