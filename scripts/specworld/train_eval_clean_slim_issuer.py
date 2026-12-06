@@ -457,8 +457,19 @@ def _sha256_file(path: Path) -> str:
 
 
 _REGISTERED_SG_PERM_SHA256 = "cab797b9f42891ebbdafcca8685f88de3fd74533b2a12e29b009871e820a5071"
+_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256 = "d7fbd3b0c0a54d4a28544521497b4613e450e2b2119e687e6255fd8775574b99"
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _E2E_EQ_VERIFIED_PANELS: tuple[str, ...] = ("w1", "h1", "np500", "sg_right", "sg_perm")
+_E2E_EQ_SCORE_COLS: frozenset[str] = frozenset({"e2e_v10_eq_score", "e2e_v2_eq_score"})
+
+
+def _scan_set_sha256_file(queries_pq: Path) -> str:
+    qdf = pl.read_parquet(queries_pq, columns=["qid", "spectra"]).sort("qid")
+    h = hashlib.sha256()
+    for q, sp in qdf.select("qid", "spectra").iter_rows():
+        joined = ",".join(str(int(s)) for s in (sp or ()))
+        h.update(f"{int(q)}:{joined}\n".encode())
+    return h.hexdigest()
 
 
 def _verify_e2e_eq_provenance(
@@ -488,6 +499,24 @@ def _verify_e2e_eq_provenance(
         raise RuntimeError(
             f"[e2e_eq] FAIL-CLOSED: {prov_path} missing/invalid 64-hex sg_perm_packed_scan_set_sha256={scan_sha!r}!"
         )
+    live_sg_perm_q = e2e_eq_dir.parent / "packs/sg_perm/queries.parquet"
+    if live_sg_perm_q.is_file():
+        live_scan_sha = _scan_set_sha256_file(live_sg_perm_q)
+        if scan_sha != live_scan_sha:
+            raise RuntimeError(
+                f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs live {live_sg_perm_q} "
+                f"({scan_sha} != {live_scan_sha})!"
+            )
+    elif ms == 16:
+        if scan_sha != _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256:
+            raise RuntimeError(
+                f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs registered cap-16 digest "
+                f"({scan_sha} != {_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256})!"
+            )
+    else:
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: non-16 max_scans_per_bag={ms} requires live {live_sg_perm_q} for verification!"
+        )
     slate_hashes = prov.get("per_slate_sha256") or {}
     verified_paths: dict[str, Path] = {}
     for panel in panels:
@@ -512,6 +541,37 @@ def _verified_e2e_eq_parquet(e2e_eq_prov: dict[str, Any] | None, panel: str) -> 
     vp = e2e_eq_prov.get("_verified_paths") or {}
     p = vp.get(panel)
     return [p] if isinstance(p, Path) else []
+
+
+def _resolve_panel_plugin_parquets(
+    extra_phys_dir: Path | None,
+    e2e_eq_dir: Path | None,
+    e2e_eq_prov: dict[str, Any] | None,
+    *,
+    need_e2e_eq: bool,
+    panel_key: str,
+    aliases: tuple[str, ...],
+) -> list[Path]:
+    """Combine `extra_phys_dir` parquets with hash-verified `e2e_eq` canonical parquet.
+
+    Fail-closed: never appends unverified alias files when `extra_phys_dir == e2e_eq_dir`,
+    and rejects any unverified parquet carrying `e2e_v10_eq_score`/`e2e_v2_eq_score` columns.
+    """
+    verified_set = set((e2e_eq_prov or {}).get("_verified_paths", {}).values())
+    same_dir = extra_phys_dir is not None and e2e_eq_dir is not None and extra_phys_dir.resolve() == e2e_eq_dir.resolve()
+    p1: list[Path] = []
+    if extra_phys_dir is not None and not same_dir and (e2e_eq_dir is not None or not need_e2e_eq):
+        for cand in _find_plugin_parquets(extra_phys_dir, aliases):
+            cand_res = cand.resolve()
+            if need_e2e_eq and cand_res not in verified_set:
+                cols = set(pl.read_parquet_schema(cand_res).keys())
+                if cols & _E2E_EQ_SCORE_COLS:
+                    raise RuntimeError(
+                        f"[e2e_eq] FAIL-CLOSED: unverified parquet {cand_res} contains {sorted(cols & _E2E_EQ_SCORE_COLS)}!"
+                    )
+            p1.append(cand_res)
+    p2 = _verified_e2e_eq_parquet(e2e_eq_prov, panel_key) if need_e2e_eq else []
+    return p1 + [p for p in p2 if p not in p1]
 
 
 def _find_plugin_parquets(plugin_dir: Path | None, panel_aliases: tuple[str, ...]) -> list[Path]:
@@ -665,9 +725,14 @@ def main() -> None:
             e2e_eq_prov = _verify_e2e_eq_provenance(verify_dir)
 
         def _panel_plugs(panel_key: str, aliases: tuple[str, ...]) -> list[Path]:
-            p1 = _find_plugin_parquets(extra_phys_dir, aliases) if (extra_phys_dir is not None and (e2e_eq_dir is not None or not need_e2e_eq)) else []
-            p2 = _verified_e2e_eq_parquet(e2e_eq_prov, panel_key) if need_e2e_eq else []
-            return p1 + [p for p in p2 if p not in p1]
+            return _resolve_panel_plugin_parquets(
+                extra_phys_dir,
+                e2e_eq_dir,
+                e2e_eq_prov,
+                need_e2e_eq=need_e2e_eq,
+                panel_key=panel_key,
+                aliases=aliases,
+            )
 
         w1_plug = _panel_plugs("w1", ("w1", "w1_full_mixed", "w1_enriched"))
         h1_plug = _panel_plugs("h1", ("h1", "h1_mixed", "h1_enriched"))

@@ -243,8 +243,14 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
         if is_edit_cols
         else pl.lit(False)
     )
-    # Strict route precedence: DB, SA_edit, and Pass-2 rows carrying a writer flag NEVER receive coalesce_sawri fill!
-    is_wri_expr = raw_wri_expr & (~is_db_expr) & (~is_edit_expr) & (~is_p2_expr)
+    raw_p2_cols = [c for c in ("is_pass2_c3", "is_gc_v3", "is_pass2") if c in out.columns]
+    raw_p2_expr = (
+        pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in raw_p2_cols])
+        if raw_p2_cols
+        else pl.lit(False)
+    )
+    # Strict route precedence: DB, SA_edit, and ANY raw Pass-2 flag NEVER receive coalesce_sawri fill!
+    is_wri_expr = raw_wri_expr & (~is_db_expr) & (~is_edit_expr) & (~raw_p2_expr)
     mk_col = "metric_key" if "metric_key" in out.columns else ("ik14" if "ik14" in out.columns else None)
 
     exprs: list[pl.Expr] = []
