@@ -1370,3 +1370,54 @@ def swapguard_metrics(
         "z_perm_true": round(z_perm_true, 5) if np.isfinite(z_perm_true) else float("nan"),
         "pass_strict": bool(passed),
     }
+
+
+def promote_verified_artifacts(
+    cand_ckpt_path: Path,
+    best_ckpt_path: Path,
+    export_dir: Path,
+    report_path: Path,
+    export_tables: dict[str, pl.DataFrame],
+    export_cols: list[str],
+    report: dict,
+    *,
+    write_parquet_fn=None,
+) -> None:
+    """Stage all export parquets + report into `export_staging` before atomically promoting `best.pt`
+    and live export parquets. Cleans up staging on any error without touching existing live artifacts."""
+    import os
+    import shutil
+
+    staging_dir = export_dir.parent / f".{export_dir.name}_staging_{os.getpid()}"
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir, ignore_errors=True)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    staged_ckpt = best_ckpt_path.parent / f".{best_ckpt_path.name}.tmp.{os.getpid()}"
+    staged_report = report_path.parent / f".{report_path.name}.tmp.{os.getpid()}"
+    try:
+        staged_parquets: dict[str, Path] = {}
+        for name, df_in in export_tables.items():
+            out_df = df_in.group_by(["qid", "ik14"]).agg([pl.col(c).max().alias(c) for c in export_cols])
+            dst = staging_dir / name
+            if write_parquet_fn is not None:
+                write_parquet_fn(out_df, dst)
+            else:
+                out_df.write_parquet(dst)
+            staged_parquets[name] = dst
+
+        shutil.copy2(cand_ckpt_path, staged_ckpt)
+        staged_report.write_text(json.dumps(report, indent=2) + "\n")
+
+        # All writes succeeded: atomically promote staged parquets, best.pt, and report!
+        export_dir.mkdir(parents=True, exist_ok=True)
+        for name, src in staged_parquets.items():
+            os.replace(src, export_dir / name)
+        os.replace(staged_ckpt, best_ckpt_path)
+        os.replace(staged_report, report_path)
+    except Exception:
+        for p in (staged_ckpt, staged_report):
+            if p.exists():
+                p.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)

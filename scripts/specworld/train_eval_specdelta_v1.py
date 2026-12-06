@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import copy
 import json
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -32,6 +31,7 @@ if str(_WT_ROOT) not in sys.path:
 
 from casmi import usage  # noqa: E402
 from casmi.specworld.data import check_unsealed  # noqa: E402
+from casmi.specworld.specdelta import promote_verified_artifacts  # noqa: E402
 from casmi.specworld.specdelta_model import (  # noqa: E402
     SpecDeltaConfig,
     SpecDeltaNetV1,
@@ -402,25 +402,27 @@ def main() -> None:
             (args.out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
             raise RuntimeError("sdelta_score failed k64/k128 strict SwapGuard; refusing to promote best.pt or export!")
 
-        shutil.copy2(cand_ckpt_path, best_ckpt_path)
         report["ckpt"] = str(best_ckpt_path)
         report["promoted"] = True
-        export_cols = ["sdelta_score"]
-
-        def _export(df_in: pl.DataFrame, name: str) -> None:
-            df_in.group_by(["qid", "ik14"]).agg(
-                [pl.col(c).max().alias(c) for c in export_cols]
-            ).write_parquet(args.export_dir / name)
-
-        _export(h1_df, "h1.parquet")
-        _export(np_df, "np500.parquet")
-        _export(sg64_r, "sg_right.parquet")
-        _export(sg64_p, "sg_perm.parquet")
-        _export(w1_df, "w1.parquet")
         report["export_dir"] = str(args.export_dir)
+        export_cols = ["sdelta_score"]
         report["exported_cols"] = export_cols
+        promote_verified_artifacts(
+            cand_ckpt_path,
+            best_ckpt_path,
+            args.export_dir,
+            args.out_dir / "eval_report.json",
+            {
+                "h1.parquet": h1_df,
+                "np500.parquet": np_df,
+                "sg_right.parquet": sg64_r,
+                "sg_perm.parquet": sg64_p,
+                "w1.parquet": w1_df,
+            },
+            export_cols,
+            report,
+        )
 
-    (args.out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
     print("[SpecDelta v1 EVAL REPORT]", json.dumps(report, indent=2), flush=True)
 
 

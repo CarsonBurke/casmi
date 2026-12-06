@@ -468,3 +468,51 @@ def test_sodium_adduct_carrier_mass_matching() -> None:
     assert cm_neg == pytest.approx(-PROTON_MASS) and cm_pk == pytest.approx(-PROTON_MASS)
 
 
+def test_promote_verified_artifacts_atomic_rollback_on_failure(tmp_path) -> None:
+    """If any export write fails during staging, live best.pt & export parquets stay untouched and staging is cleaned."""
+    import polars as pl
+
+    from casmi.specworld.specdelta import promote_verified_artifacts
+
+    run_dir = tmp_path / "run"
+    exp_dir = tmp_path / "export"
+    run_dir.mkdir()
+    exp_dir.mkdir()
+    cand_pt = run_dir / "candidate.pt"
+    best_pt = run_dir / "best.pt"
+    rep_p = run_dir / "eval_report.json"
+    cand_pt.write_bytes(b"NEW_WEIGHTS")
+    best_pt.write_bytes(b"OLD_WEIGHTS")
+    live_h1 = exp_dir / "h1.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["OLD"], "sdelta_score": [0.1]}).write_parquet(live_h1)
+
+    df_new = pl.DataFrame({"qid": [1], "ik14": ["NEW"], "sdelta_score": [0.9]})
+
+    def _boom_on_second(df: pl.DataFrame, dst) -> None:
+        if dst.name == "np500.parquet":
+            raise OSError("simulated disk full")
+        df.write_parquet(dst)
+
+    with pytest.raises(OSError, match="simulated disk full"):
+        promote_verified_artifacts(
+            cand_pt, best_pt, exp_dir, rep_p,
+            {"h1.parquet": df_new, "np500.parquet": df_new},
+            ["sdelta_score"], {"promoted": True},
+            write_parquet_fn=_boom_on_second,
+        )
+    # Existing live artifacts untouched and staging directory cleaned up!
+    assert best_pt.read_bytes() == b"OLD_WEIGHTS"
+    assert pl.read_parquet(live_h1)["ik14"].to_list() == ["OLD"]
+    assert not any(tmp_path.glob(".*_staging_*"))
+
+    # Happy path promotes atomically
+    promote_verified_artifacts(
+        cand_pt, best_pt, exp_dir, rep_p,
+        {"h1.parquet": df_new, "np500.parquet": df_new},
+        ["sdelta_score"], {"promoted": True},
+    )
+    assert best_pt.read_bytes() == b"NEW_WEIGHTS"
+    assert pl.read_parquet(live_h1)["ik14"].to_list() == ["NEW"]
+    assert rep_p.is_file()
+
+
