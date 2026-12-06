@@ -646,6 +646,15 @@ def test_untrained_plugin_columns_zero_ulp_invariance(tmp_path: Path) -> None:
     np.testing.assert_array_equal(sc_a, sc_b)
     assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
 
+    # Inline `su30_norag` / `su30_fwd` columns directly in input df must also have 0.0 ULP effect when untrained!
+    df_inline = df.with_columns(
+        pl.Series("su30_norag", np.linspace(10.0, -10.0, df.height)),
+        pl.Series("su30_fwd", np.linspace(-8.0, 8.0, df.height)),
+    )
+    iss_inl, _, sc_inl, _ = issuer.issue_top25(df_inline, k=25)
+    np.testing.assert_array_equal(sc1, sc_inl)
+    assert iss1["metric_key"].to_list() == iss_inl["metric_key"].to_list()
+
 
 def test_stagea_monotonic_cap_no_crowding_25db_80nd() -> None:
     df = _make_synthetic_slate(n_q=1, n_db=25, n_nd=80, n_p2=0, seed=89)

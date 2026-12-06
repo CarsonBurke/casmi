@@ -537,6 +537,13 @@ def extract_clean_slim_features(
         + C (c2 + s1u_v5) + F (route)`.
       - Strictly asserts ZERO `pc_sids`, ZERO `in_library`, ZERO legacy `s2`, ZERO scrapped engines.
     """
+    # Ignore inline optional plug-in columns (`su30_norag`, `su30_fwd`) unless explicitly enabled
+    # in `extra_physics_cols` so untrained inline columns have exact 0.0 ULP effect!
+    extra_set = set(extra_physics_cols)
+    drop_inline_opt = [c for c in ("su30_norag", "su30_fwd") if c in df.columns and c not in extra_set]
+    if drop_inline_opt:
+        df = df.drop(drop_inline_opt)
+
     n = df.height
     qids = df["qid"].cast(pl.Int64).to_numpy()
     is_db = _safe_bool(df, "is_db", True) if "is_db" in df.columns else _safe_bool(df, "member", True)
