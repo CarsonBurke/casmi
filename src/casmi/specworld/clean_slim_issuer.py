@@ -260,12 +260,8 @@ def _dedup_log_softmax_1d(scores: np.ndarray, keys: Sequence[str], temp: float) 
     if len(ukeys) == len(scores):
         return _log_softmax_1d(scores / t)
     ulp = _log_softmax_1d(uvals / t)
-    key_to_max = dict(zip(ukeys, uvals.tolist(), strict=True))
     key_to_lp = dict(zip(ukeys, ulp.tolist(), strict=True))
-    return np.array(
-        [key_to_lp[k] + (float(s) - key_to_max[k]) / t for s, k in zip(scores.tolist(), keys, strict=True)],
-        dtype=np.float64,
-    )
+    return np.array([key_to_lp[k] for k in keys], dtype=np.float64)
 
 
 @dataclass
@@ -641,11 +637,45 @@ def extract_clean_slim_features(
         qf_id = qids.copy()
     qf_order, qf_beg, qf_end = _group_bounds(qf_id)
 
-    # Anchor pure-physics `x_phys` strictly over ALL rows in each query (0.0 ULP invariant to catalogue flags!)
-    # Anchor DB-specific aux/prior features (`x_full`) on Stage-A DB rows (prevents non-DB / Pass-2 drift).
-    anchor_all = np.ones(n, dtype=np.bool_)
-    anchor_db = is_db & is_stagea
-    anchor_nd_sa = (~is_db) & is_stagea
+    mk_col = "metric_key" if "metric_key" in df.columns else ("key" if "key" in df.columns else "ik14")
+    mkeys = df[mk_col].cast(pl.String).fill_null("").to_list()
+    smis = (
+        df["smiles"].cast(pl.String).fill_null(df[mk_col].cast(pl.String)).to_list()
+        if "smiles" in df.columns
+        else list(mkeys)
+    )
+
+    # Deduplicate canonical `metric_key`s BEFORE computing query-relative feature transforms so
+    # exact duplicates or tautomer copies (winning OR non-winning) have 0.0 ULP effect on mean/std/pct!
+    # Tie-break strictly on pure-physics scores + SMILES (zero catalogue/prior dependency -> x_phys stays 0.0 ULP prior-invariant).
+    _rk_f6 = np.nan_to_num(_safe_f64(df, "fwd6_lce_bilat", -1e9), nan=-1e9)
+    _rk_e10 = np.nan_to_num(_safe_f64(df, "e2e_score", -1e9), nan=-1e9)
+    _rk_e2 = np.nan_to_num(_safe_f64(df, "e2e_v2_score", -1e9), nan=-1e9)
+    _rk_s1u = np.nan_to_num(_safe_f64(df, "s1u_v5", -1e9), nan=-1e9)
+
+    def _canonical_rep_mask(subset: np.ndarray | None) -> np.ndarray:
+        rep = np.zeros(n, dtype=np.bool_)
+        for b, e in zip(q_beg, q_end, strict=True):
+            idx = q_order[b:e]
+            sub_idx = idx[subset[idx]] if subset is not None else idx
+            best_by_key: dict[str, tuple[tuple[float, float, float, float, str], int]] = {}
+            for r in sub_idx:
+                ri = int(r)
+                mk = mkeys[ri]
+                rk = (float(_rk_f6[ri]), float(_rk_e10[ri]), float(_rk_e2[ri]), float(_rk_s1u[ri]), smis[ri])
+                prev = best_by_key.get(mk)
+                if prev is None or rk > prev[0]:
+                    best_by_key[mk] = (rk, ri)
+            for _, ri in best_by_key.values():
+                rep[ri] = True
+        return rep
+
+    # Anchor pure-physics `x_phys` strictly over unique canonical keys across ALL rows in each query
+    # (0.0 ULP invariant to catalogue flags and duplicate rows!).
+    # Anchor DB-specific aux/prior features (`x_full`) on unique canonical Stage-A DB rows.
+    anchor_all = _canonical_rep_mask(None)
+    anchor_db = _canonical_rep_mask(is_db & is_stagea)
+    anchor_nd_sa = _canonical_rep_mask((~is_db) & is_stagea)
 
     # -----------------------------------------------------------------------
     # 1. Pure-Physics Feature Matrix `x_phys` (`D_full` + shift-invariant `s1u_v5` ONLY!)
@@ -1147,8 +1177,8 @@ def extract_clean_slim_features(
     q_fit_feats = np.zeros((nq, 15), dtype=np.float64)
     for qi, (b, e) in enumerate(zip(q_beg, q_end, strict=True)):
         idx = q_order[b:e]
-        db_m = is_db[idx]
-        use = idx[db_m] if db_m.any() else idx
+        db_m = anchor_db[idx]
+        use = idx[db_m] if db_m.any() else idx[anchor_all[idx]]
         av = abs_vals[use]
         am = abs_msks[use] > 0.5
         for si in range(5):
@@ -1164,14 +1194,6 @@ def extract_clean_slim_features(
     in_gc_v3 = _safe_bool(df, "in_gc_v3", False).astype(np.float64)
     in_gc_v2 = _safe_bool(df, "in_gc_v2", False).astype(np.float64)
     p2_route_bonus = 1.00 * (in_3way * np.maximum(in_gc_v3, in_gc_v2)) + 0.15 * is_multi_route.astype(np.float64)
-
-    mk_col = "metric_key" if "metric_key" in df.columns else ("key" if "key" in df.columns else "ik14")
-    mkeys = df[mk_col].cast(pl.String).fill_null("").to_list()
-    smis = (
-        df["smiles"].cast(pl.String).fill_null(df[mk_col].cast(pl.String)).to_list()
-        if "smiles" in df.columns
-        else list(mkeys)
-    )
 
     return CleanSlimFeatures(
         qids=qids,

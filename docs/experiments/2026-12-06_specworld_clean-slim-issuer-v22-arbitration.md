@@ -3,7 +3,7 @@ date: 2026-12-06
 line: specworld
 arm: clean-slim-issuer-v22-arbitration
 status: completed
-result: "100% CPU 3-Counterfactual Arbitration Audit & Clean Slim-Stack Issuer v2.2 on frozen 5-engine tape (C1 v5 + SpecUni v31 Stage 1 + SpecDelta v2, ZERO s2/pc_sids/in_library, post-P1 parity mlq 33434, 158.2s, 2.58 GB anon peak): 4 pure W1-OOF arbitration fixes + deterministic/deduplicated key-level DB normalization (c1_veto_revert_gap=2.25, Pass-2 tail-gating below min(DB, Stage-A) when has_nd_sa=True & fge>0, sa_low_ch_cap=4 in jdiff<0.85, prior_trust key-deduped disagreement guard, DB key-deduped log-softmax/arbiter/lce) STRICTLY IMPROVED EVERY PANEL SIMULTANEOUSLY vs v2.1 with ZERO DB-vs-C3 trade-off: W1_EnvNP_DB 0.95062->0.95427 (+0.00365, vs v13 0.95447), W1 C2 0.87328->0.87521 (+0.00193, +0.01968 vs v13), W1 C1 0.87324 (+0.03947 vs v13), W1 C3 0.48257->0.48296 (+0.00039), W1 C3/np DB-only 0.38682, H1 0.55076->0.55709 (+0.00633, vs v13 0.55767), NP500 0.82448->0.82560 (+0.00112, R1 theft 4->2/500), BMG 0.73392->0.73674 (+0.00282). ALL 3 SwapGuard gates STRICT PASS (term_perm 0.07895<=0.095, common_rho 0.02959 [429/500=85.8%], perm_c1_fp 0; db_perm 0.09426<=0.100; u_phys_perm 0.09340<=0.100). 24/24 pytest + ruff clean."
+result: "100% CPU 3-Counterfactual Arbitration Audit & Clean Slim-Stack Issuer v2.2 on frozen 5-engine tape (C1 v5 + SpecUni v31 Stage 1 + SpecDelta v2, ZERO s2/pc_sids/in_library, post-P1 parity mlq 33442, 165.2s, 2.94 GB anon peak): 4 pure W1-OOF arbitration fixes + full canonical metric_key deduplication before query-relative transforms/log-softmax/arbiter/prior_trust (c1_veto_revert_gap=2.25, Pass-2 tail-gating below min(DB, Stage-A) when has_nd_sa=True & fge>0, sa_low_ch_cap=4 in jdiff<0.85, prior_trust key-deduped disagreement guard) STRICTLY IMPROVED EVERY PANEL SIMULTANEOUSLY vs v2.1 with ZERO DB-vs-C3 trade-off: W1_EnvNP_DB 0.95062->0.95427 (+0.00365, vs v13 0.95447), W1 C2 0.87328->0.87521 (+0.00193, +0.01968 vs v13), W1 C1 0.87324 (+0.03947 vs v13), W1 C3 0.48257->0.48296 (+0.00039), W1 C3/np DB-only 0.38682, H1 0.55076->0.55709 (+0.00633, vs v13 0.55767), NP500 0.82448->0.82560 (+0.00112, R1 theft 4->2/500), BMG 0.73392->0.73674 (+0.00282). ALL 3 SwapGuard gates STRICT PASS (term_perm 0.07862<=0.095, common_rho 0.03139 [429/500=85.8%], perm_c1_fp 0; db_perm 0.09426<=0.100; u_phys_perm 0.09340<=0.100). 25/25 pytest + ruff clean."
 topics:
   - architecture
   - decision-layer-2q
@@ -107,5 +107,13 @@ Based on the attribution, we will implement ONE clean, principled W1-OOF fix (`I
   - `W1_EnvNP_DB = 0.95427`, `W1 C2 = 0.87521`, `W1 C1 = 0.87324`, `W1 C3 = 0.48296`, `W1_All = 0.71151`, `H1 = 0.55709`, `NP500 = 0.82560`, `BMG = 0.73674`, `W1 C3/np DB-only = 0.38682`, `z_np_dbdecoys = 0.03314`, `z_np_emptydb = 0.05564`.
   - **SwapGuard (ALL 3 GATES STRICT PASS, bit-identical to `mlq 33424`):** Terminal `right 0.77021 / perm 0.07895 <= 0.095 / union_rho -0.85173 / common_rho 0.02959 / perm_c1_fp 0`; DB-Roster `perm 0.09426 <= 0.100 / rho 0.03322`; Pure-Physics `perm 0.09340 <= 0.100 / rho 0.09292`.
 - **Tests & Lint:** `24/24` `pytest tests/test_clean_slim_stack_issuer.py` passed (`mlq 33433`, 2.94s, 0.52 GB peak anon), `ruff check` clean.
+
+### 2026-12-06 Round-4 Pre-Transform Canonical Deduplication & Parity (`mlq 33442`)
+- Added canonical `metric_key` representative deduplication (`_canonical_rep_mask`, pure-physics tie-break) to `anchor_all`, `anchor_db`, `anchor_nd_sa`, and `q_fit_feats` BEFORE query-relative transforms in `extract_clean_slim_features`, and simplified `_dedup_log_softmax_1d` so exact duplicates of winning/non-winning DB rows and tautomer copies are bit-for-bit invariant end-to-end through `issue_top25(df)`.
+- **Post-fix full eval (`mlq 33442`, `165.17s`, `2.94 GB` peak anon, receipt `data/tmp/clean_slim_issuer_v22_arbitration_20261206/eval_v22_r5/eval_report.json`):**
+  - Exact 5-decimal parity across all panels: `W1_EnvNP_DB = 0.95427`, `W1 C2 = 0.87521`, `W1 C1 = 0.87324`, `W1 C3 = 0.48296`, `W1_All = 0.71151`, `H1 = 0.55709`, `NP500 = 0.82560`, `BMG = 0.73674`, `C3npDB = 0.38682`, `z_np_dbdecoys = 0.03314`, `z_np_emptydb = 0.05564`.
+  - **SwapGuard (ALL 3 GATES STRICT PASS):** Terminal `right 0.77021 / perm 0.07862 <= 0.095 / union_rho -0.85173 / common_rho 0.03139 / perm_c1_fp 0`; DB-Roster `perm 0.09426 <= 0.100 / rho 0.03322`; Pure-Physics `perm 0.09340 <= 0.100 / rho 0.09292`.
+- **Tests & Lint:** `25/25` `pytest tests/test_clean_slim_stack_issuer.py` passed (`mlq 33441`, 3.11s, 0.51 GB peak anon), `ruff check` clean.
+
 
 

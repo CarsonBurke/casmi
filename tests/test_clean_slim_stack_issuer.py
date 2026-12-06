@@ -1197,3 +1197,41 @@ def test_v22_duplicate_winning_db_row_bit_identical() -> None:
     assert iss_base["metric_key"].to_list() == iss_dup["metric_key"].to_list()
     assert iss_base["rank"].to_list() == iss_dup["rank"].to_list()
     assert np.array_equal(iss_base["score"].to_numpy(), iss_dup["score"].to_numpy())
+
+
+def test_v22_full_issue_top25_duplicate_nonwinning_winning_and_tautomer_db_invariant() -> None:
+    """End-to-end `issue_top25(df)` (including query-relative feature transforms) must be
+    bit-for-bit invariant to duplicating a NON-winning DB row, a WINNING DB row, or adding
+    a weaker tautomer copy sharing the same canonical `metric_key`."""
+    df = _make_synthetic_slate(n_q=1, n_db=6, n_nd=2, n_p2=2, seed=141)
+    feats0 = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats0, fg_bias=+6.0, abs_bias=-0.5)
+    iss_base, _, _, _ = issuer.issue_top25(df, k=25)
+    win_key = iss_base.filter(pl.col("rank") == 1)["metric_key"].to_list()[0]
+    lose_key = [k for k in df.filter(pl.col("is_db"))["metric_key"].to_list() if k != win_key][-1]
+
+    # 1. Exact duplicate of a NON-winning DB row
+    df_dup_lose = pl.concat([df, df.filter(pl.col("metric_key") == lose_key)], how="vertical")
+    # 2. Exact duplicate of the WINNING DB row
+    df_dup_win = pl.concat([df, df.filter(pl.col("metric_key") == win_key)], how="vertical")
+    # 3. Tautomer copy sharing the same canonical metric_key (different SMILES, identical scores)
+    taut_same = df.filter(pl.col("metric_key") == win_key).with_columns(pl.lit("CC(=O)O").alias("smiles"))
+    df_dup_taut_same = pl.concat([df, taut_same], how="vertical")
+
+    for df_var in (df_dup_lose, df_dup_win, df_dup_taut_same):
+        iss_var, _, _, _ = issuer.issue_top25(df_var, k=25)
+        assert iss_var["metric_key"].to_list() == iss_base["metric_key"].to_list()
+        assert iss_var["rank"].to_list() == iss_base["rank"].to_list()
+        assert np.array_equal(iss_var["score"].to_numpy(), iss_base["score"].to_numpy())
+
+    # 4. Different-score tautomer copy is 100% order-invariant regardless of placement
+    taut_diff = df.filter(pl.col("metric_key") == win_key).with_columns(
+        (pl.col("fwd6_lce_bilat") - 1.5).alias("fwd6_lce_bilat"),
+        (pl.col("e2e_score") - 1.5).alias("e2e_score"),
+        pl.lit("CC(=O)O").alias("smiles"),
+    )
+    iss_ta, _, _, _ = issuer.issue_top25(pl.concat([df, taut_diff], how="vertical"), k=25)
+    iss_tb, _, _, _ = issuer.issue_top25(pl.concat([taut_diff, df], how="vertical"), k=25)
+    assert iss_ta["metric_key"].to_list() == iss_tb["metric_key"].to_list()
+    assert iss_ta["rank"].to_list() == iss_tb["rank"].to_list()
+    assert np.allclose(iss_ta["score"].to_numpy(), iss_tb["score"].to_numpy(), atol=1e-12, rtol=0.0)
