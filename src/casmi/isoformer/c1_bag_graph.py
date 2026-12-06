@@ -746,7 +746,9 @@ def _extract_one_scan_v4(
                 neg_fv[k] = -(v / base_v)
                 k += 1
 
-        ord_f = np.argsort(neg_fv)
+        # Stable lexicographical sort: descending intensity, tie-broken ascending by m/z (0.0 ULP peak-order invariant!)
+        ord_m = np.argsort(fm)
+        ord_f = ord_m[np.argsort(neg_fv[ord_m], kind="mergesort")]
         sum_rel = 0.0
         sum_rel_nl = 0.0
         for rk in range(n_take):
@@ -2973,16 +2975,18 @@ def score_candidate_pairs_bag_graph(
                             r_bcos[rvi] = cv
                         if nm_v > r_bnm.get(rvi, -1):
                             r_bnm[rvi] = nm_v
-            qs = _stratify_matched_first(
-                qrows_all[ci], sorted(m_q_set), q_ad_store, q_pol_tbl, q_ak_tbl, q_ce_store, sq_max,
-                row_best_cos=q_bcos if is_v6 else None,
-                row_best_nm=q_bnm if is_v6 else None,
-            )
-            rs = _stratify_matched_first(
-                rrows_all[ci], sorted(m_r_set), r_ad_store, r_pol_tbl, r_ak_tbl, r_ce_store, sr_max,
-                row_best_cos=r_bcos if is_v6 else None,
-                row_best_nm=r_bnm if is_v6 else None,
-            )
+            if is_v6:
+                # v6 exact train/calib/serve parity: pure deterministic stratified selection over ALL scans
+                # (no match-conditioned cherry-picking bias!).
+                qs = _stratify(qrows_all[ci], q_ad_store, q_pol_tbl, q_ak_tbl, q_ce_store, sq_max)
+                rs = _stratify(rrows_all[ci], r_ad_store, r_pol_tbl, r_ak_tbl, r_ce_store, sr_max)
+            else:
+                qs = _stratify_matched_first(
+                    qrows_all[ci], sorted(m_q_set), q_ad_store, q_pol_tbl, q_ak_tbl, q_ce_store, sq_max
+                )
+                rs = _stratify_matched_first(
+                    rrows_all[ci], sorted(m_r_set), r_ad_store, r_pol_tbl, r_ak_tbl, r_ce_store, sr_max
+                )
             act_q_scans.append(qs)
             act_r_scans.append(rs)
 
@@ -2999,6 +3003,19 @@ def score_candidate_pairs_bag_graph(
             if len(valid_p):
                 used_pid_parts.append(valid_p)
                 grid_has_pk[ai] = bool((n_matched[valid_p] > 0).any())
+                if is_v6:
+                    # Exact train/calib/serve parity: compute compat match fracs on the selected grid pairs
+                    nm_vp = n_matched[valid_p] >= 2
+                    sp_vp = all_same_pol[valid_p]
+                    sa_vp = all_same_add[valid_p]
+                    ce_vp = all_ce_compat[valid_p]
+                    base_mf = float(nm_vp.mean())
+                    p_mf = float((nm_vp & sp_vp).sum() / sp_vp.sum()) if sp_vp.any() else base_mf
+                    a_mf = float((nm_vp & sa_vp).sum() / sa_vp.sum()) if sa_vp.any() else p_mf
+                    c_mf = float((nm_vp & ce_vp).sum() / ce_vp.sum()) if ce_vp.any() else p_mf
+                    compat_pol_mf[ci] = p_mf
+                    compat_add_mf[ci] = a_mf
+                    compat_ce_mf[ci] = c_mf
 
         keep_act = np.flatnonzero(grid_has_pk)
         if len(keep_act) > 0:

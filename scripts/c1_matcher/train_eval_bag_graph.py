@@ -83,6 +83,8 @@ from casmi.v8_unify.replay import load_h1_panel, load_np500_panel, load_w1_held_
 from casmi.v8_unify.serve_c1_matcher import (
     _infer_physical_high_res_kernel,
     build_live_c1_pairs,
+    build_same_precursor_derangement,
+    filter_h2_alias_closure,
     load_c1_matcher_checkpoint,
     score_live_c1_pairs,
 )
@@ -183,17 +185,9 @@ def _load_v4_h2_clean_library_open_v2(
     if "train_ik14s" in st_schema_cols:
         read_cols.append("train_ik14s")
     open_structs = pl.read_parquet(st_path, columns=read_cols)
-    if open_structs.height != len(h2_drop):
-        raise RuntimeError(f"structures.parquet height {open_structs.height} != mask len {len(h2_drop)}")
-    dropped_structs = open_structs.filter(pl.Series(h2_drop))
-    h2_blocked_keys = {str(k)[:14] for k in dropped_structs["key"].drop_nulls().to_list() if k}
-    if "train_ik14s" in dropped_structs.columns:
-        for tiks in dropped_structs["train_ik14s"].drop_nulls().to_list():
-            for t in tiks:
-                ts = str(t).strip()[:14]
-                if ts:
-                    h2_blocked_keys.add(ts)
-    h2_blocked_mol_ids = set(dropped_structs["mol_id"].to_list())
+    clean_open_structs, h2_blocked_keys, h2_blocked_mol_ids, h2_closure_stats = filter_h2_alias_closure(
+        open_structs, h2_drop, workers=max(1, grant())
+    )
 
     # Base V4 guard + comprehensive unsealed eval blocked key union
     lib_store = SpectrumStore(check_unsealed(DATA / census.LIBRARY))
@@ -235,10 +229,10 @@ def _load_v4_h2_clean_library_open_v2(
         "library_open_v2 prefix mismatch against data/library!"
     )
 
-    # Key -> smiles / formula / mass maps across all library_open_v2
+    # Key -> smiles / formula / mass maps strictly across H2-alias-closure-clean structures
     key_to_formula: dict[str, str] = {}
     key_to_mass: dict[str, float] = {}
-    uniq_st = open_structs.drop_nulls(subset=["key"]).unique(subset=["key"], keep="first")
+    uniq_st = clean_open_structs.drop_nulls(subset=["key"]).unique(subset=["key"], keep="first")
     for k_s, sm_s, fm_s, ms_v in zip(
         uniq_st["key"].to_list(),
         uniq_st["smiles"].to_list(),
@@ -291,7 +285,7 @@ def _load_v4_h2_clean_library_open_v2(
     tail_raw = (
         store.meta.with_row_index("spec_row")
         .slice(n_lib_base)
-        .join(open_structs.select("mol_id", "key"), on="mol_id", how="left")
+        .join(clean_open_structs.select("mol_id", "key"), on="mol_id", how="inner")
         .filter(
             (pl.col("key").str.len_bytes() == 14)
             & ~pl.col("key").is_in(tail_blk_s)
@@ -345,6 +339,7 @@ def _load_v4_h2_clean_library_open_v2(
         "h2_embargo_mask_sha256": mask_sha,
         "h2_embargo_n_drop": int(h2_drop.sum()),
         "h2_embargo_n_keep": int((~h2_drop).sum()),
+        **h2_closure_stats,
         "v4_leak_check": int(v4_leak_fit + v4_leak_val),
         "h2_mask_leak_check": int(h2_leak_fit + h2_leak_val),
         "fit_val_overlap": int(fit_val_overlap),
@@ -358,7 +353,7 @@ def _load_v4_h2_clean_library_open_v2(
     return (
         lib_store,
         store,
-        open_structs,
+        clean_open_structs,
         fit_df,
         val_df,
         base_components,
@@ -688,9 +683,14 @@ def _sample_query_bags_v4(
                 q_r, q_comps = _maybe_mix_opp_q(gi, _cap_scans(spec_rows[q_pick], s_q_max))
                 r_ok = [idx for idx in r_loc if int(comps[idx]) not in q_comps]
                 if r_ok:
-                    sr = int(rng.integers(1, min(s_r_max, len(r_ok)) + 1))
-                    r_pick = rng.choice(np.asarray(r_ok, dtype=np.int64), size=sr, replace=False)
-                    return q_r, _maybe_mix_opp_pos(gi, q_comps, _cap_scans(spec_rows[r_pick], s_r_max)), 1
+                    if s_r_max >= 12:
+                        # Exact train/calib/serve parity: deterministic stratified selection over all r_ok scans
+                        r_sel = _cap_scans(spec_rows[np.asarray(r_ok, dtype=np.int64)], s_r_max)
+                    else:
+                        sr = int(rng.integers(1, min(s_r_max, len(r_ok)) + 1))
+                        r_pick = rng.choice(np.asarray(r_ok, dtype=np.int64), size=sr, replace=False)
+                        r_sel = _cap_scans(spec_rows[r_pick], s_r_max)
+                    return q_r, _maybe_mix_opp_pos(gi, q_comps, r_sel), 1
 
         idxs = np.arange(s, e)
         sq = int(rng.integers(1, min(5, len(idxs)) + 1))
@@ -1737,12 +1737,33 @@ def _fit_live_parity_calibration_v4(
     ref_libs_all = ref_libs_all[ord_r]
     ref_comps_all = components[ref_rows_all]
 
-    # Build live-parity (bag_id, row, key, query_row, lib_row) pairs
+    # Build live-parity (bag_id, row, key, query_row, lib_row) pairs with exact serving scan-selection parity
+    ak_tbl = build_adduct_kind_table(store.adducts.names)
+    ce_all_st = scalar_ce_from_store(store)
+    ad_all_st = np.asarray(store.adduct_id, dtype=np.int64)
+    sq_cap = int(model.cfg.s_q_max)
+    sr_cap = int(model.cfg.s_r_max)
+
+    def _cal_stratify(rows_in: list[int] | np.ndarray, k_cap: int) -> np.ndarray:
+        arr = np.unique(np.asarray(rows_in, dtype=np.int64))
+        if len(arr) <= k_cap:
+            return arr
+        ads = ad_all_st[arr]
+        pols = np.zeros(len(arr), dtype=np.int8)
+        aks = np.full(len(arr), 5, dtype=np.int8)
+        valid_a = (ads >= 0) & (ads < len(pol_tbl))
+        if valid_a.any():
+            pols[valid_a] = pol_tbl[ads[valid_a]]
+            aks[valid_a] = ak_tbl[ads[valid_a]]
+        ces = ce_all_st[arr]
+        eff = np.where(np.isfinite(ces) & (ces > 0.0), ces, 50.0)
+        return select_stratified_scans(arr, pols, aks, eff, k_cap)
+
     pair_rows: list[tuple[int, int, str, int, int]] = []
     truth_by_bag: dict[int, str] = {}
     bag_id = 0
     for q_key, q_lib, q_sps in val_groups.iter_rows():
-        q_sps_arr = np.asarray(q_sps[:6], dtype=np.int64)
+        q_sps_arr = _cal_stratify(q_sps, sq_cap)
         q_ads = store.adduct_id[q_sps_arr]
         q_ok = (q_ads >= 0) & (q_ads < len(car_tbl))
         q_sps_arr = q_sps_arr[q_ok]
@@ -1781,7 +1802,7 @@ def _fit_live_parity_calibration_v4(
         bag_id += 1
         truth_by_bag[bag_id] = "" if is_abs else str(q_key)
         for ri, ck in enumerate(cand_ks):
-            r_list = by_k[ck][:12]
+            r_list = _cal_stratify(by_k[ck], sr_cap).tolist()
             for qr in q_sps_arr.tolist():
                 for rr in r_list:
                     pair_rows.append((bag_id, ri, ck, qr, rr))
@@ -2268,10 +2289,12 @@ def main() -> None:
         if cw.height:
             cw_anti = cw.rename({"reference_row": "lib_row"})
 
-    # Permuted W1 bags for exact 2,736-query SwapGuard
-    bag_ids_sorted = w1_bags_df["bag_id"].sort().to_list()
-    shift_map = {bag_ids_sorted[i]: bag_ids_sorted[(i + 137) % len(bag_ids_sorted)] for i in range(len(bag_ids_sorted))}
-    perm_bags = w1_bags_df.with_columns(bag_id=pl.col("bag_id").replace_strict(shift_map))
+    # True same-precursor / within-precursor_da fixed-point-free SwapGuard derangement on W1 (2,736q)
+    w1_truth_map = {int(r[0]): str(r[1]) for r in strict_q.select("bag_id", "truth_key").drop_nulls().iter_rows()}
+    perm_bags, perm_derange_stats = build_same_precursor_derangement(
+        w1_bags_df, lib_store, id_col="bag_id", precursor_da=eff_prec_da, truth_keys=w1_truth_map
+    )
+    print(f"[SwapGuard W1 derangement] {perm_derange_stats}", flush=True)
 
     def _eval_standalone_w1(c1_df: pl.DataFrame, key_col: str = "key") -> tuple[dict, dict]:
         strict_c = (
@@ -2540,9 +2563,10 @@ def main() -> None:
     np_bags = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table/queries.parquet"), columns=["qid", "spectra"])
     np_perm_bags = pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table_perm/queries.parquet"), columns=["qid", "spectra"])
     np_panel = load_np500_panel(DATA, include_archived_plugins=False)
+    eval_blocked_full = set(eval_blocked) | set(h2_blocked_keys)
     np_pairs, _ = build_live_c1_pairs(
         np_panel.slots, np_bags, np_qstore, store, open_structs,
-        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked, allow_cross_polarity=True,
+        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked_full, allow_cross_polarity=True,
     )
     np_v4 = score_candidate_pairs_bag_graph(
         np_pairs, np_qstore, store, ema, device,
@@ -2552,7 +2576,7 @@ def main() -> None:
 
     np_sg_pairs, _ = build_live_c1_pairs(
         np_panel.slots, np_perm_bags, np_qstore, store, open_structs,
-        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked, allow_cross_polarity=True,
+        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked_full, allow_cross_polarity=True,
     )
     np_sg_c1 = score_candidate_pairs_bag_graph(
         np_sg_pairs, np_qstore, store, ema, device,
@@ -2571,7 +2595,7 @@ def main() -> None:
     h1_panel = load_h1_panel(DATA, include_archived_plugins=False)
     h1_pairs, _ = build_live_c1_pairs(
         h1_panel.slots, h1_bags, h1_qstore, store, open_structs,
-        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked, allow_cross_polarity=True,
+        precursor_da=0.02, quarantine=True, exclude_same_lib=True, exclude_keys=eval_blocked_full, allow_cross_polarity=True,
     )
     h1_v4 = score_candidate_pairs_bag_graph(
         h1_pairs, h1_qstore, store, ema, device,

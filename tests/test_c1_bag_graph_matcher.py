@@ -1422,3 +1422,157 @@ def test_v6_end_to_end_scoring_invariance_and_zero_floor(tmp_path: Path) -> None
     assert float(out3.filter(pl.col("key") == "KEYMATCHAAAAAA")["c1_logit"][0]) == float(r_match["c1_logit"][0])
 
 
+def test_p1_h2_alias_closure_rejects_train_ik14s_and_canonical_smiles() -> None:
+    """P1 #1: filter_h2_alias_closure rejects surviving owners colliding via train_ik14s OR canonical metric_keys."""
+    from casmi.v8_unify.serve_c1_matcher import filter_h2_alias_closure
+
+    # Row 0 (masked H2): tautomer A of 2-pyridone ("O=c1cccc[nH]1")
+    # Row 1 (unmasked!): tautomer B of 2-pyridone ("Oc1ccccn1") with DIFFERENT stored key -> MUST be dropped by metric_keys!
+    # Row 2 (unmasked!): different SMILES ("CCO") but train_ik14s hits row 0's key -> MUST be dropped by train_ik14s!
+    # Row 3 (unmasked!): clean molecule ("c1ccccc1") -> MUST survive!
+    st = pl.DataFrame(
+        {
+            "mol_id": [0, 1, 2, 3],
+            "key": ["H2MASKEDKEYAAA", "FAKEALTKEYBBBB", "ALIASCOLLIDECC", "CLEANBENZENEDD"],
+            "smiles": ["O=c1cccc[nH]1", "Oc1ccccn1", "CCO", "c1ccccc1"],
+            "train_ik14s": [["H2MASKEDKEYAAA"], ["FAKEALTKEYBBBB"], ["H2MASKEDKEYAAA"], ["CLEANBENZENEDD"]],
+        }
+    )
+    h2_drop = np.array([True, False, False, False], dtype=np.bool_)
+    clean, h2_keys, h2_mids, stats = filter_h2_alias_closure(st, h2_drop, workers=1)
+    assert stats["h2_alias_closure_leak_check"] == 0
+    assert stats["n_alias_dropped_post_mask"] == 2
+    assert clean["mol_id"].to_list() == [3]
+    assert {0, 1, 2}.issubset(h2_mids)
+    assert "H2MASKEDKEYAAA" in h2_keys
+
+
+def test_p1_same_precursor_derangement_swapguard(tmp_path: Path) -> None:
+    """P1 #2: build_same_precursor_derangement swaps bags within 0.05 Da with 0 fixed points."""
+    from casmi.v8_unify.serve_c1_matcher import build_same_precursor_derangement
+
+    store = _make_store(
+        tmp_path,
+        "sg_derange",
+        [
+            {"mol_id": 0, "pmz": 300.100 + PROTON, "mz": [100.0, 200.0], "inten": [1.0, 0.5]},
+            {"mol_id": 1, "pmz": 300.110 + PROTON, "mz": [110.0, 210.0], "inten": [1.0, 0.5]},
+            {"mol_id": 2, "pmz": 300.120 + PROTON, "mz": [120.0, 220.0], "inten": [1.0, 0.5]},
+            {"mol_id": 3, "pmz": 500.200 + PROTON, "mz": [150.0, 250.0], "inten": [1.0, 0.5]},
+            {"mol_id": 4, "pmz": 500.205 + PROTON, "mz": [160.0, 260.0], "inten": [1.0, 0.5]},
+        ],
+    )
+    bags = pl.DataFrame({"bag_id": [10, 20, 30, 40, 50], "spectra": [[0], [1], [2], [3], [4]]})
+    perm, stats = build_same_precursor_derangement(bags, store, id_col="bag_id", precursor_da=0.05)
+    assert stats["n_fixed_points"] == 0
+    assert stats["n_same_precursor_deranged"] == 5
+    # Verify every swapped bag changed its spectra AND stayed within 0.05 Da!
+    orig_map = {int(b): int(s[0]) for b, s in bags.iter_rows()}
+    perm_map = {int(b): int(s[0]) for b, s in perm.iter_rows()}
+    for bid, orig_row in orig_map.items():
+        new_row = perm_map[bid]
+        assert new_row != orig_row
+        assert abs(float(store.precursor_mz[orig_row]) - float(store.precursor_mz[new_row])) <= 0.05
+
+
+def test_p1_equal_intensity_peak_cap_zero_ulp_invariance(tmp_path: Path) -> None:
+    """P1 #4a: Equal-intensity peaks at the p_max cap are tie-broken deterministically by m/z (0.0 ULP invariant)."""
+    from casmi.isoformer.c1_bag_graph import SCAN_PEAK_DIM_V6
+
+    pmz = 400.200 + PROTON
+    # 5 fragment peaks, 3 tied at intensity 0.50, p_max=4 (so cap splits the 3-way tie!)
+    mzs_fwd = [110.0500, 150.0700, 200.0900, 250.1100, 300.1300]
+    ins_fwd = [1.00, 0.80, 0.50, 0.50, 0.50]
+    store = _make_store(
+        tmp_path,
+        "tie_cap",
+        [
+            {"mol_id": 1, "pmz": pmz, "ce": 20.0, "mz": mzs_fwd, "inten": ins_fwd},
+            {"mol_id": 1, "pmz": pmz, "ce": 20.0, "mz": mzs_fwd[::-1], "inten": ins_fwd[::-1]},
+        ],
+    )
+    mz_idf = np.full(40000, 0.8, dtype=np.float32)
+    nl_idf = np.full(40000, 0.8, dtype=np.float32)
+    feat, mz, nl, mask, ctx, _, _, _ = extract_scans_v4(
+        np.array([0, 1], dtype=np.int64), store, mz_idf, nl_idf, p_max=4, scan_peak_dim=SCAN_PEAK_DIM_V6
+    )
+    assert np.array_equal(mz[0], mz[1]), f"Peak m/z differed under reversal: {mz[0]} vs {mz[1]}"
+    assert np.array_equal(feat[0], feat[1]), "Peak features differed under equal-intensity reversal!"
+    assert np.array_equal(mask[0], mask[1])
+    assert np.array_equal(ctx[0], ctx[1])
+
+
+def test_p1_v6_pure_stratified_parity_no_match_cherrypicking(tmp_path: Path) -> None:
+    """P1 #3: v6 serving uses pure deterministic stratified selection independent of match-count cherry-picking."""
+    pmz = 350.150 + PROTON
+    # 1 query scan + 14 ref scans (> s_r_max=12): scan 14 matches strongly, scans 1..13 have varied CEs.
+    scans = [{"mol_id": 0, "pmz": pmz, "ce": 30.0, "mz": [120.05, 180.08, 240.11], "inten": [1.0, 0.8, 0.6]}]
+    for i in range(14):
+        # Scan i=13 has exact match, others have 1 peak match
+        mzs = [120.05, 180.08, 240.11] if i == 13 else [120.05, 130.0 + i, 210.0 + i]
+        scans.append({"mol_id": 1, "pmz": pmz, "ce": 10.0 + 5.0 * i, "mz": mzs, "inten": [1.0, 0.7, 0.5]})
+    store = _make_store(tmp_path, "v6_parity", scans)
+    ref_structs = pl.DataFrame({"mol_id": [1], "key": ["PARITYKEYAAAAA"], "formula": ["C20H22N2O4"], "mass": [350.15]})
+    pairs = pl.DataFrame(
+        {
+            "bag_id": [1] * 14,
+            "row": [0] * 14,
+            "key": ["PARITYKEYAAAAA"] * 14,
+            "query_row": [0] * 14,
+            "lib_row": list(range(1, 15)),
+        }
+    )
+    # Pre-stratify to 12 scans using select_stratified_scans (exact calibration/training selector)
+    r_all = np.arange(1, 15, dtype=np.int64)
+    sel_12 = select_stratified_scans(
+        r_all, np.ones(14, dtype=np.int8), np.zeros(14, dtype=np.int8),
+        np.array([10.0 + 5.0 * i for i in range(14)], dtype=np.float32), 12
+    )
+    pairs_pre = pairs.filter(pl.col("lib_row").is_in(sel_12.tolist()))
+
+    cfg = C1BagGraphConfig.v6(d_model=64, n_heads=4, d_ff=128, p_max=16)
+    torch.manual_seed(11)
+    model = C1BagGraphMatcher(cfg).eval()
+    dev = torch.device("cpu")
+    out_full = score_candidate_pairs_bag_graph(pairs, store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
+    out_pre = score_candidate_pairs_bag_graph(pairs_pre, store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
+    # Exact bit-for-bit equality proving serving selects the exact same stratified 12 scans as train/calib!
+    assert float(out_full["c1_logit"][0]) == float(out_pre["c1_logit"][0])
+
+
+def test_p1_quarantine_active_only_uses_full_queries_df(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P1 #4b: quarantine_active_only=True quarantines against ALL scans in queries_df, not just candidate-filtered rows."""
+    import casmi.v8_unify.serve_c1_matcher as scm
+
+    qstore = _make_store(
+        tmp_path,
+        "q_full_df",
+        [
+            {"mol_id": 0, "lib": "qlib", "pmz": 300.100 + PROTON, "ce": 20.0, "mz": [138.0472, 177.0615], "inten": [1.0, 0.7]},
+            {"mol_id": 1, "lib": "qlib", "pmz": 450.200 + PROTON, "ce": 20.0, "mz": [199.0512, 240.0815], "inten": [1.0, 0.7]},
+        ],
+    )
+    rstore = _make_store(
+        tmp_path,
+        "r_full_df",
+        [{"mol_id": 10, "lib": "rlib", "pmz": 300.100 + PROTON, "ce": 20.0, "mz": [138.0472, 177.0615], "inten": [1.0, 0.7]}],
+    )
+    ref_structs = pl.DataFrame({"mol_id": [10], "key": ["CANONKEYAAAAAA"]})
+    # Only qid=1 has a candidate, while qid=2 is also in queries_df (scan row 1)
+    cands = pl.DataFrame({"qid": [1], "metric_key": ["CANONKEYAAAAAA"]})
+    queries_df = pl.DataFrame({"qid": [1, 2], "spectra": [[0], [1]]})
+
+    seen_q: list[list[int]] = []
+
+    def _fake_q(_qs, _rs, all_q, used_r):
+        seen_q.append(sorted(int(x) for x in all_q.tolist()))
+        return np.zeros(0, dtype=np.int64)
+
+    monkeypatch.setattr(scm, "quarantine_donors", _fake_q)
+    scm.build_live_c1_pairs(
+        cands, queries_df, qstore, rstore, ref_structs, quarantine=True, quarantine_active_only=True
+    )
+    assert seen_q[-1] == [0, 1], f"Expected full queries_df scan rows [0, 1], got {seen_q[-1]}"
+
+
+

@@ -616,7 +616,16 @@ def build_live_c1_pairs(
         # store at any store size (matching `library_live.live_donors`). Callers doing offline eval
         # against a multi-million-scan library store may explicitly opt in to `quarantine_active_only=True`.
         if quarantine_active_only:
-            all_q = q_df["query_row"].unique().to_numpy().astype(np.int64)
+            # Quarantine against ALL scans across the full supplied `queries_df` (not just candidate-filtered rows),
+            # preventing cross-query donor copy leaks without self-quarantining a 2M-scan offline library store.
+            all_q = (
+                queries_df.select("spectra")
+                .explode("spectra", empty_as_null=False)["spectra"]
+                .drop_nulls()
+                .cast(pl.Int64)
+                .unique()
+                .to_numpy()
+            )
         else:
             all_q = np.arange(len(query_store), dtype=np.int64)
         used_r = pairs["lib_row"].unique().to_numpy().astype(np.int64)
@@ -1402,3 +1411,212 @@ def build_live_c1_store(
         **pair_stats,
     }
     return store, telemetry
+
+
+def filter_h2_alias_closure(
+    open_structs: pl.DataFrame,
+    h2_drop: np.ndarray,
+    *,
+    workers: int = 1,
+) -> tuple[pl.DataFrame, set[str], set[int], dict[str, int]]:
+    """Apply full `casmi.chem.metric_keys()` + `train_ik14s` opaque-H2 alias-closure filtering.
+
+    Matches `scripts/forward_v6/build_libopen2_epoch.py:filter_clean_libopen2_structures`:
+      1. Builds `h2_alias_keys` from masked (`h2_drop == True`) rows' `key`, `train_ik14s`, AND
+         canonical `metric_keys(smiles)`.
+      2. Rejects any surviving (`~h2_drop`) owner whose `key`, `train_ik14s`, OR canonical
+         `metric_keys(smiles)` hits `h2_alias_keys`.
+      3. Returns `(clean_structs, h2_alias_keys, h2_blocked_mol_ids, stats)` with verified
+         `h2_alias_closure_leak_check == 0`.
+    """
+    from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
+
+    if open_structs.height != len(h2_drop):
+        raise RuntimeError(f"structures height {open_structs.height} != h2_drop len {len(h2_drop)}")
+    drop_arr = np.asarray(h2_drop, dtype=np.bool_)
+    kcol = "key" if "key" in open_structs.columns else "metric_key"
+    dropped_df = open_structs.filter(pl.Series(drop_arr))
+    surv_df = open_structs.filter(pl.Series(~drop_arr))
+
+    h2_alias_keys: set[str] = {str(k).strip()[:14] for k in dropped_df[kcol].drop_nulls().to_list() if k and str(k).strip()}
+    if "train_ik14s" in dropped_df.columns:
+        for al in dropped_df["train_ik14s"].drop_nulls().to_list():
+            for a in al:
+                s = str(a).strip()[:14]
+                if s:
+                    h2_alias_keys.add(s)
+    if "smiles" in dropped_df.columns:
+        drop_sm = [str(s) for s in dropped_df["smiles"].drop_nulls().to_list() if s]
+        if drop_sm:
+            h2_alias_keys.update(
+                str(k).strip()[:14] for k in canonical_metric_keys_for_smiles(drop_sm, workers=workers) if k
+            )
+
+    n_surv = surv_df.height
+    keep_mask = np.ones(n_surv, dtype=np.bool_)
+    surv_keys = surv_df[kcol].to_list()
+    for i, kv in enumerate(surv_keys):
+        ks = str(kv).strip()[:14] if kv else ""
+        if ks and ks in h2_alias_keys:
+            keep_mask[i] = False
+    if "train_ik14s" in surv_df.columns:
+        for i, al in enumerate(surv_df["train_ik14s"].to_list()):
+            if keep_mask[i] and al:
+                for a in al:
+                    s = str(a).strip()[:14]
+                    if s and s in h2_alias_keys:
+                        keep_mask[i] = False
+                        break
+    if "smiles" in surv_df.columns:
+        rem_idx = np.flatnonzero(keep_mask)
+        if len(rem_idx) > 0:
+            rem_sm_all = surv_df["smiles"].to_list()
+            rem_sm = [str(rem_sm_all[i] or "") for i in rem_idx.tolist()]
+            non_empty_pos = [pos for pos, s in enumerate(rem_sm) if s]
+            if non_empty_pos:
+                mkeys = canonical_metric_keys_for_smiles([rem_sm[p] for p in non_empty_pos], workers=workers)
+                for p_loc, mk in zip(non_empty_pos, mkeys, strict=True):
+                    if mk and str(mk).strip()[:14] in h2_alias_keys:
+                        keep_mask[rem_idx[p_loc]] = False
+
+    n_alias_dropped_post_mask = int((~keep_mask).sum())
+    clean_structs = surv_df.filter(pl.Series(keep_mask))
+    h2_blocked_mol_ids: set[int] = set()
+    if "mol_id" in open_structs.columns:
+        h2_blocked_mol_ids.update(int(x) for x in dropped_df["mol_id"].to_list())
+        if n_alias_dropped_post_mask > 0:
+            post_dropped = surv_df.filter(pl.Series(~keep_mask))
+            h2_blocked_mol_ids.update(int(x) for x in post_dropped["mol_id"].to_list())
+            # Also add their keys / aliases into h2_alias_keys for full closure
+            for kv in post_dropped[kcol].drop_nulls().to_list():
+                ks = str(kv).strip()[:14]
+                if ks:
+                    h2_alias_keys.add(ks)
+
+    # Explicit post-filter zero-leak check
+    surv_final_keys = {str(k).strip()[:14] for k in clean_structs[kcol].drop_nulls().to_list() if k}
+    leak_cnt = len(surv_final_keys & h2_alias_keys)
+    assert leak_cnt == 0, f"H2 alias-closure leak detected: {leak_cnt}"
+
+    stats = {
+        "n_structs_total": int(open_structs.height),
+        "n_structs_h2_masked": int(drop_arr.sum()),
+        "n_alias_dropped_post_mask": n_alias_dropped_post_mask,
+        "n_structs_clean": int(clean_structs.height),
+        "n_h2_alias_keys": int(len(h2_alias_keys)),
+        "h2_alias_closure_leak_check": int(leak_cnt),
+    }
+    return clean_structs, h2_alias_keys, h2_blocked_mol_ids, stats
+
+
+def build_same_precursor_derangement(
+    bags_df: pl.DataFrame,
+    qstore: SpectrumStore,
+    *,
+    id_col: str = "bag_id",
+    precursor_da: float = 0.05,
+    truth_keys: Mapping[int, str] | None = None,
+) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Build a deterministic same-polarity, within-`precursor_da` fixed-point-free SwapGuard derangement.
+
+    Pairs each query bag with a DIFFERENT query bag having the same dominant polarity and neutral mass
+    within `precursor_da` (and different `truth_key` when provided), so SwapGuard stresses thousands of
+    precursor-compatible foreign-spectrum pairs rather than failing precursor mass windows.
+    """
+    from casmi.isoformer.c1_matcher import build_adduct_carrier_table
+
+    car_tbl, pol_tbl = build_adduct_carrier_table(qstore.adducts.names)
+    ad_all = np.asarray(qstore.adduct_id, dtype=np.int64)
+    pmz_all = np.asarray(qstore.precursor_mz, dtype=np.float64)
+
+    items: list[tuple[int, float, int, str]] = []  # (pol, neutral_mass, bag_id, truth_key)
+    for bid_raw, sps in bags_df.select(id_col, "spectra").iter_rows():
+        bid = int(bid_raw)
+        rows = np.asarray([int(x) for x in sps if x is not None], dtype=np.int64)
+        if len(rows) == 0:
+            continue
+        ads = ad_all[rows]
+        ok = (ads >= 0) & (ads < len(car_tbl))
+        if not ok.any():
+            continue
+        rows_ok = rows[ok]
+        ads_ok = ads[ok]
+        neu = pmz_all[rows_ok] - car_tbl[ads_ok]
+        fin = np.isfinite(neu) & (neu > 20.0)
+        if not fin.any():
+            continue
+        nm = float(np.median(neu[fin]))
+        pols = pol_tbl[ads_ok[fin]]
+        dom_pol = 1 if int((pols >= 0).sum()) >= int((pols < 0).sum()) else -1
+        tk = str(truth_keys.get(bid, "")) if truth_keys is not None else ""
+        items.append((dom_pol, nm, bid, tk))
+
+    items.sort(key=lambda t: (t[0], t[1], t[2]))
+    shift_map: dict[int, int] = {}
+    n_compat_swaps = 0
+
+    # Group by polarity and form disjoint pairs / 3-cycles strictly within `precursor_da`
+    by_pol: dict[int, list[tuple[float, int, str]]] = {}
+    for pol, nm, bid, tk in items:
+        by_pol.setdefault(pol, []).append((nm, bid, tk))
+
+    for _pol, arr in by_pol.items():
+        n = len(arr)
+        used = [False] * n
+        cycles: list[list[int]] = []
+        for i in range(n):
+            if used[i]:
+                continue
+            nm_i, bid_i, tk_i = arr[i]
+            # Find nearest unused neighbor j > i within precursor_da (different truth_key if known)
+            best_j = -1
+            for j in range(i + 1, n):
+                if arr[j][0] - nm_i > precursor_da:
+                    break
+                if used[j]:
+                    continue
+                if tk_i and arr[j][2] and arr[j][2] == tk_i:
+                    continue
+                best_j = j
+                break
+            if best_j >= 0:
+                used[i] = True
+                used[best_j] = True
+                cycles.append([i, best_j])
+            elif cycles:
+                # Try absorbing leftover `i` into the last cycle if within `precursor_da` of all its members
+                last_c = cycles[-1]
+                if all(abs(nm_i - arr[m][0]) <= precursor_da and (not tk_i or arr[m][2] != tk_i) for m in last_c):
+                    used[i] = True
+                    last_c.append(i)
+
+        for cyc in cycles:
+            m = len(cyc)
+            for idx_c in range(m):
+                src_bid = arr[cyc[idx_c]][1]
+                dst_bid = arr[cyc[(idx_c + 1) % m]][1]
+                shift_map[src_bid] = dst_bid
+                n_compat_swaps += 1
+
+    # Fallback derangement for any isolated bag without a within-0.05 Da neighbor (still fixed-point-free!)
+    all_bids = [int(x) for x in bags_df[id_col].sort().to_list()]
+    unmapped = [b for b in all_bids if b not in shift_map]
+    if len(unmapped) >= 2:
+        for i, b in enumerate(unmapped):
+            shift_map[b] = unmapped[(i + 1) % len(unmapped)]
+    elif len(unmapped) == 1 and len(all_bids) >= 2:
+        # Splice single leftover into an existing swap
+        b0 = unmapped[0]
+        partner = next(k for k in shift_map if k != b0)
+        old_dst = shift_map[partner]
+        shift_map[partner] = b0
+        shift_map[b0] = old_dst
+
+    perm_df = bags_df.with_columns(
+        pl.col(id_col).cast(pl.Int64).replace_strict(shift_map).alias(id_col)
+    )
+    return perm_df, {
+        "n_total_bags": int(bags_df.height),
+        "n_same_precursor_deranged": int(n_compat_swaps),
+        "n_fixed_points": int(sum(1 for k, v in shift_map.items() if k == v)),
+    }
