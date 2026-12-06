@@ -214,8 +214,9 @@ def evaluate_held_real(
     device: torch.device,
     *,
     max_val_mols: int = 1024,
+    val_sf_donor_map: dict[int, int] | None = None,
 ) -> dict[str, float]:
-    """Deterministic held real-spectrum evaluation across local, ring_del, ring_half, low_keep, empty, empty_shuf."""
+    """Deterministic held real-spectrum evaluation across local, ring_del, ring_half, low_keep, wrong_core, empty, and optional real_regio."""
     model.eval()
     sp = np.asarray(store.split)
     nh = np.asarray(store.n_heavy)
@@ -223,8 +224,7 @@ def evaluate_held_real(
     if len(val_all) > max_val_mols:
         val_all = val_all[:max_val_mols]
 
-    out: dict[str, float] = {}
-    for mode_name, force_mode, shuffle_spec in (
+    modes: list[tuple[str, str, bool]] = [
         ("local", "local", False),
         ("ring_del", "ring_del", False),
         ("ring_half", "ring_half", False),
@@ -233,7 +233,12 @@ def evaluate_held_real(
         ("wrong_core_shuf", "wrong_core_synth", True),
         ("empty", "empty", False),
         ("empty_shuf", "empty", True),
-    ):
+    ]
+    if val_sf_donor_map:
+        modes.extend([("real_regio", "real_regio", False), ("real_regio_shuf", "real_regio", True)])
+
+    out: dict[str, float] = {}
+    for mode_name, force_mode, shuffle_spec in modes:
         rng = np.random.default_rng(20261204)
         tot_loss = 0.0
         tot_pres = 0.0
@@ -244,14 +249,24 @@ def evaluate_held_real(
         tot_fp_pp = 0.0
         tot_fp_gt = 0.0
         tot_n = 0
+        eval_pool = (
+            np.asarray([m for m in val_all.tolist() if m in val_sf_donor_map], dtype=np.int64)
+            if force_mode == "real_regio" and val_sf_donor_map
+            else val_all
+        )
         for lo, hi, pad_n, def_bs in ATOM_BUCKETS:
-            sub = val_all[(nh[val_all] >= lo) & (nh[val_all] <= hi)]
+            sub = eval_pool[(nh[eval_pool] >= lo) & (nh[eval_pool] <= hi)]
             if len(sub) == 0:
                 continue
             for a in range(0, len(sub), def_bs):
                 chunk = sub[a : a + def_bs]
                 batch = store.build_bucket_batch(
-                    chunk, pad_n, rng, deterministic=True, force_mode=force_mode
+                    chunk,
+                    pad_n,
+                    rng,
+                    deterministic=True,
+                    force_mode=force_mode,
+                    explicit_donor_map=val_sf_donor_map if force_mode == "real_regio" else None,
                 )
                 if shuffle_spec and len(chunk) > 1:
                     perm = torch.roll(torch.arange(len(chunk)), shifts=1)
@@ -292,7 +307,7 @@ def evaluate_held_real(
         denom = max(tot_n, 1)
         out[f"{mode_name}_loss"] = round(tot_loss / denom, 5)
         out[f"{mode_name}_pres"] = round(tot_pres / denom, 5)
-        if mode_name.startswith("wrong_core"):
+        if mode_name.startswith("wrong_core") or mode_name.startswith("real_regio"):
             out[f"{mode_name}_wb"] = round(tot_wb / denom, 5)
         out[f"{mode_name}_ord"] = round(tot_ord / denom, 5)
         out[f"{mode_name}_fp"] = round(tot_fp / denom, 5)
@@ -322,6 +337,9 @@ def evaluate_held_real(
     )
     out["spec_gap_wrong_core"] = round(out["wrong_core_shuf_loss"] - out["wrong_core_loss"], 5)
     out["spec_gap_wrong_bond"] = round(out["wrong_core_shuf_wb"] - out["wrong_core_wb"], 5)
+    if "real_regio_loss" in out and "real_regio_shuf_loss" in out:
+        out["spec_gap_real_regio"] = round(out["real_regio_shuf_loss"] - out["real_regio_loss"], 5)
+        out["spec_gap_real_regio_wb"] = round(out["real_regio_shuf_wb"] - out["real_regio_wb"], 5)
     model.train()
     return out
 
@@ -375,10 +393,13 @@ def main() -> None:
         type=Path,
         default=DATA_ROOT / "data/tmp/specworld_gc_v3_20261205/xform_nbrs",
     )
+    ap.add_argument("--same-form-nbr-dir", type=Path, default=None)
+    ap.add_argument("--val-donor-dir", type=Path, default=None)
+    ap.add_argument("--model-preset", choices=("v4", "v6"), default="v4")
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--arm", choices=("real_only", "real_distill"), default="real_distill")
-    ap.add_argument("--curriculum", choices=("v2", "v3", "v4"), default="v3")
-    ap.add_argument("--spec-drop-prob", type=float, default=-1.0, help="Null-spectrum dropout prob for CFG (-1 => 0.10 on v4 else 0.0)")
+    ap.add_argument("--curriculum", choices=("v2", "v3", "v4", "v6", "v6b"), default="v3")
+    ap.add_argument("--spec-drop-prob", type=float, default=-1.0, help="Null-spectrum dropout prob for CFG (-1 => 0.10 on v4, 0.12 on v6, else 0.0)")
     ap.add_argument("--batch-sizes", type=str, default="", help="Optional comma-separated 5 bucket batch sizes")
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--profile-steps", type=int, default=0)
@@ -408,8 +429,14 @@ def main() -> None:
     assert int(prep_man["v4_overlap"]) == 0, "LEAK: prep v4_overlap != 0!"
     assert int(prep_man["h2_lib_overlap"]) == 0, "LEAK: prep h2_lib_overlap != 0!"
     assert int(prep_man["train_val_overlap"]) == 0, "LEAK: prep train_val_overlap != 0!"
-    xform_dir = args.xform_nbr_dir if (args.curriculum in ("v3", "v4") and args.xform_nbr_dir.is_dir()) else None
-    spec_drop_prob = float(args.spec_drop_prob) if args.spec_drop_prob >= 0.0 else (0.10 if args.curriculum == "v4" else 0.0)
+    xform_dir = args.xform_nbr_dir if (args.curriculum in ("v3", "v4", "v6", "v6b") and args.xform_nbr_dir.is_dir()) else None
+    same_form_dir = (
+        args.same_form_nbr_dir
+        if (args.curriculum in ("v6", "v6b") and args.same_form_nbr_dir is not None and args.same_form_nbr_dir.is_dir())
+        else None
+    )
+    default_drop = 0.12 if args.curriculum in ("v6", "v6b") else (0.10 if args.curriculum == "v4" else 0.0)
+    spec_drop_prob = float(args.spec_drop_prob) if args.spec_drop_prob >= 0.0 else default_drop
     xform_man: dict[str, Any] = {}
     if xform_dir is not None:
         xform_man = json.loads((xform_dir / "manifest.json").read_text())
@@ -417,6 +444,22 @@ def main() -> None:
         assert int(xform_man["h2_lib_overlap"]) == 0, "LEAK: xform_nbrs h2_lib_overlap != 0!"
         assert int(xform_man["val_nbr_leak"]) == 0, "LEAK: xform_nbrs val_nbr_leak != 0!"
         assert int(xform_man["same_formula_check"]) == 0, "BUG: xform_nbrs same_formula_check != 0!"
+    if same_form_dir is not None:
+        sf_man = json.loads((same_form_dir / "manifest.json").read_text())
+        assert int(sf_man["v4_overlap"]) == 0, "LEAK: same_form_nbrs v4_overlap != 0!"
+        assert int(sf_man["h2_lib_overlap"]) == 0, "LEAK: same_form_nbrs h2_lib_overlap != 0!"
+        assert int(sf_man["val_nbr_leak"]) == 0, "LEAK: same_form_nbrs val_nbr_leak != 0!"
+        assert int(sf_man["diff_formula_check"]) == 0, "BUG: same_form_nbrs diff_formula_check != 0!"
+        assert int(sf_man["same_key_check"]) == 0, "BUG: same_form_nbrs same_key_check != 0!"
+
+    val_sf_donor_map: dict[int, int] | None = None
+    if args.val_donor_dir is not None and args.val_donor_dir.is_dir():
+        vm = np.load(args.val_donor_dir / "val_mol_idx.npy")
+        vsf = np.load(args.val_donor_dir / "val_sf_idx.npy")
+        vsc = np.load(args.val_donor_dir / "val_sf_cnt.npy")
+        val_sf_donor_map = {
+            int(vm[i]): int(vsf[i, 0]) for i in range(len(vm)) if int(vsc[i]) > 0 and int(vsf[i, 0]) >= 0
+        }
 
     bs_override = tuple(int(x) for x in args.batch_sizes.split(",")) if args.batch_sizes.strip() else None
 
@@ -427,12 +470,13 @@ def main() -> None:
             DATA_ROOT / "data/cache/distill_coconut_lotus_fwd5_v4clean" if include_distill else None,
             fp_path=args.fp_path if args.fp_path.is_file() else None,
             xform_nbr_dir=xform_dir,
+            same_form_nbr_dir=same_form_dir,
         )
         stream = BucketedCompletionStream(
             store,
             include_distill=include_distill,
             real_np_boost=args.real_np_boost,
-            heavy_500_boost=args.heavy_500_boost if args.curriculum in ("v3", "v4") else 1.0,
+            heavy_500_boost=args.heavy_500_boost if args.curriculum in ("v3", "v4", "v6", "v6b") else 1.0,
             distill_share=args.distill_share,
             batch_sizes=bs_override,
             curriculum=args.curriculum,
@@ -443,7 +487,21 @@ def main() -> None:
         # Warm Numba WL-2 MCS JIT ONCE on main thread before spawning worker threads!
         _ = stream.sample_batch(bucket_idx=0)
 
-        cfg = GraphCompletionConfig()
+        if args.model_preset == "v6":
+            cfg = GraphCompletionConfig(
+                d_model=256,
+                d_pair=256,
+                n_layers=8,
+                n_heads=8,
+                triangle_rank=48,
+                spec_layers=6,
+                spec_heads=8,
+                use_mid_frag_attn=True,
+                dropout=0.05,
+                wrong_bond_weight=6.0,
+            )
+        else:
+            cfg = GraphCompletionConfig()
         raw_model = GraphCompletionDecoder(cfg).to(device)
         if args.init_from is not None:
             ckpt = torch.load(args.init_from, map_location=device, weights_only=False)
@@ -572,7 +630,7 @@ def main() -> None:
         history: list[dict[str, Any]] = []
 
         if args.init_from is not None:
-            val0 = evaluate_held_real(ema_model, store, device)
+            val0 = evaluate_held_real(ema_model, store, device, val_sf_donor_map=val_sf_donor_map)
             rec0 = {"step": 0, "graphs": 0, "wall_s": 0.0, **val0}
             history.append(rec0)
             print(f"[val step 0] {json.dumps(rec0)}", flush=True)
@@ -616,7 +674,7 @@ def main() -> None:
                 )
 
             if step % args.eval_every == 0 or step == args.steps:
-                val = evaluate_held_real(ema_model, store, device)
+                val = evaluate_held_real(ema_model, store, device, val_sf_donor_map=val_sf_donor_map)
                 elapsed = time.monotonic() - t_train0
                 rec = {
                     "step": step,
@@ -631,16 +689,16 @@ def main() -> None:
 
                 sel_metric = (
                     val["val_mean_v4"]
-                    if args.curriculum == "v4"
+                    if args.curriculum in ("v4", "v6", "v6b")
                     else (val["val_mean_v3"] if args.curriculum == "v3" else val["val_mean"])
                 )
                 ckpt_payload = {
                     "config": cfg.to_dict(),
                     "arm": args.arm,
-                    "version": args.curriculum,
+                    "version": "v6" if args.curriculum == "v6b" else args.curriculum,
                     "curriculum": args.curriculum,
-                    "enable_core_rewrite": args.curriculum == "v4",
-                    "cfg_drop_prob": float(args.spec_drop_prob),
+                    "enable_core_rewrite": args.curriculum in ("v4", "v6", "v6b"),
+                    "cfg_drop_prob": float(spec_drop_prob),
                     "step": step,
                     "graphs": total_graphs,
                     "model": raw_model.state_dict(),

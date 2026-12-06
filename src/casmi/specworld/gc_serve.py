@@ -118,6 +118,8 @@ _ALLOWED_CKPT_VERSIONS: dict[str, str] = {
     "v2": "v2",
     "v3": "v3",
     "v4": "v4",
+    "v6": "v6",
+    "v6b": "v6",
 }
 
 
@@ -158,11 +160,11 @@ def detect_gc_checkpoint_version(ck: Mapping[str, Any]) -> str:
 
     if unique_vers:
         ver = next(iter(unique_vers))
-        if ver == "v4" and enable_rw_raw is False:
+        if ver in ("v4", "v6") and enable_rw_raw is False:
             raise ValueError(
-                "Conflicting GraphCompletion checkpoint metadata: explicit v4 version/curriculum with enable_core_rewrite=False"
+                f"Conflicting GraphCompletion checkpoint metadata: explicit {ver} version/curriculum with enable_core_rewrite=False"
             )
-        if ver != "v4" and (enable_rw_raw is True or cfg_drop_pos):
+        if ver not in ("v4", "v6") and (enable_rw_raw is True or cfg_drop_pos):
             raise ValueError(
                 f"Conflicting GraphCompletion checkpoint metadata: explicit {ver} version/curriculum with "
                 f"enable_core_rewrite={enable_rw_raw!r}, cfg_drop_prob={cfg_drop_raw!r}"
@@ -181,19 +183,19 @@ def resolve_gc_serve_policy(
 ) -> ResolvedGCServePolicy:
     """Bind donor builder, core-rewrite flags, and CFG schedule to checkpoint metadata (fail-closed on mismatch)."""
     mode = str(cfg.serve_mode).strip().lower()
-    if mode not in ("auto", "v3", "v4"):
+    if mode not in ("auto", "v3", "v4", "v6"):
         raise ValueError(f"Unsupported GraphCompletionServeConfig.serve_mode: {cfg.serve_mode!r}")
 
     ckpt_ver = detect_gc_checkpoint_version(ck)
-    if ckpt_ver == "v4":
+    if ckpt_ver in ("v4", "v6"):
         if mode == "v3":
             raise ValueError(
-                "Refusing to serve a GC v4 checkpoint with serve_mode='v3' "
+                f"Refusing to serve a GC {ckpt_ver} checkpoint with serve_mode='v3' "
                 "(would silently disable v4 donors, core-rewrite, and CFG)"
             )
         if cfg.allow_core_rewrite is False:
             raise ValueError(
-                "Refusing to serve a GC v4 checkpoint with allow_core_rewrite=False "
+                f"Refusing to serve a GC {ckpt_ver} checkpoint with allow_core_rewrite=False "
                 "(pass serve_mode='v4' with core-rewrite enabled)"
             )
         cfg_scales = tuple(float(x) for x in cfg.cfg_scales) if cfg.cfg_scales is not None else (0.5, 0.0)
@@ -210,10 +212,10 @@ def resolve_gc_serve_policy(
             fallback_cos_gate=float(cfg.fallback_cos_gate),
         )
 
-    if mode == "v4":
+    if mode in ("v4", "v6"):
         raise ValueError(
-            f"Refusing to serve GC {ckpt_ver} checkpoint with serve_mode='v4' "
-            "(checkpoint lacks v4 core-rewrite / CFG training metadata)"
+            f"Refusing to serve GC {ckpt_ver} checkpoint with serve_mode={mode!r} "
+            "(checkpoint lacks v4/v6 core-rewrite / CFG training metadata)"
         )
     if cfg.allow_core_rewrite is True:
         raise ValueError(

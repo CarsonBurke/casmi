@@ -414,6 +414,7 @@ class GraphCompletionConfig:
     fp_bits: int = 2048
     use_mid_frag_attn: bool = True
     dropout: float = 0.05
+    wrong_bond_weight: float = 4.0
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads != 0:
@@ -1123,7 +1124,8 @@ class GraphCompletionDecoder(nn.Module):
         pres_bce = F.binary_cross_entropy_with_logits(occupancy, bonded.float(), reduction="none")
         missing_pos = bonded & unrevealed
         false_pos_existing = (~bonded) & cur_bonds.ne(0) & pairs
-        pos_boost = torch.where(missing_pos | false_pos_existing, 4.0, 1.0)
+        wb_w = float(self.cfg.wrong_bond_weight)
+        pos_boost = torch.where(false_pos_existing, wb_w, torch.where(missing_pos, 4.0, 1.0))
         w_pres = pair_w * pos_boost
         loss_pres = (pres_bce * w_pres).sum() / w_pres.sum().clamp(min=1.0)
         fp_mask_f = false_pos_existing.float()
