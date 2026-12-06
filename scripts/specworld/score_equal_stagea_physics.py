@@ -489,12 +489,15 @@ def run_score_su31(
     out_dir: Path,
     ckpt_path: Path = SU31_S1_CKPT,
     *,
+    prefix: str = "su31_",
     chunk_k: int = 24,
     max_frags_per_unit: int = 120_000,
     batch_queries: int = 2,
 ) -> dict:
-    """GPU stage: score all 5 Stage-A slates in FP16 (`cap120k, chunk_k=24`) with SpecUni v31 Stage-1."""
+    """GPU stage: score all 5 Stage-A slates in FP16 (`cap120k, chunk_k=24`) with SpecUni."""
     t0 = time.monotonic()
+    pfx = prefix if prefix.endswith("_") else f"{prefix}_"
+    pfx_tag = pfx.rstrip("_")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
@@ -508,7 +511,7 @@ def run_score_su31(
 
     mc = mol_cache(DATA / "cache")
     ms = MolStore(mc)
-    su_out = out_dir / "su31_scores"
+    su_out = out_dir / f"{pfx_tag}_scores"
     su_out.mkdir(parents=True, exist_ok=True)
     stats: dict[str, dict] = {}
 
@@ -577,6 +580,7 @@ def run_score_su31(
                 )
             )
         scored = pl.concat(parts, how="vertical_relaxed") if len(parts) > 1 else parts[0]
+        heavy_qids: list[int] = []
         if heavy_chunks:
             heavy_qids = sorted(set(int(q) for ch in heavy_chunks for q in ch["qid"].unique().to_list()))
             scored = _apply_intact_top32_duel(
@@ -598,37 +602,44 @@ def run_score_su31(
         peak_alloc = round(float(torch.cuda.max_memory_allocated(device)) / (1024**3), 3) if device.type == "cuda" else 0.0
         peak_res = round(float(torch.cuda.max_memory_reserved(device)) / (1024**3), 3) if device.type == "cuda" else 0.0
 
+        c_score = f"{pfx}score"
+        c_fwd = f"{pfx}ll_fwd"
+        c_cross = f"{pfx}r_cross"
+        c_duel = f"{pfx}s_duel"
         out_df = scored.select(
             pl.col("qid").cast(pl.Int64),
             pl.col("ik14").cast(pl.String),
-            pl.col("specuni_score").cast(pl.Float64).alias("su31_score"),
-            pl.col("specuni_ll_fwd").cast(pl.Float64).alias("su31_ll_fwd"),
-            pl.col("specuni_r_cross").cast(pl.Float64).alias("su31_r_cross"),
-            pl.col("specuni_s_duel").cast(pl.Float64).alias("su31_s_duel"),
+            pl.col("specuni_score").cast(pl.Float64).alias(c_score),
+            pl.col("specuni_ll_fwd").cast(pl.Float64).alias(c_fwd),
+            pl.col("specuni_r_cross").cast(pl.Float64).alias(c_cross),
+            pl.col("specuni_s_duel").cast(pl.Float64).alias(c_duel),
         )
         n_bad = sum(
             int(out_df.select((~pl.col(c).is_finite()).sum()).item())
-            for c in ("su31_score", "su31_ll_fwd", "su31_r_cross")
+            for c in (c_score, c_fwd, c_cross)
         )
-        assert n_bad == 0, f"[score_su31] {panel} had {n_bad} non-finite core values!"
-        assert out_df.height == cands.height, f"[score_su31] {panel} row count mismatch: {out_df.height} != {cands.height}"
+        assert n_bad == 0, f"[score_{pfx_tag}] {panel} had {n_bad} non-finite core values!"
+        assert out_df.height == cands.height, f"[score_{pfx_tag}] {panel} row count mismatch: {out_df.height} != {cands.height}"
+        n_duel_nan = int(out_df.select((~pl.col(c_duel).is_finite()).sum()).item())
         out_df.write_parquet(su_out / f"{panel}.parquet")
 
         stats[panel] = {
             "n_qids": int(cands["qid"].n_unique()),
             "n_rows": int(out_df.height),
+            "n_heavy_qids": len(heavy_qids),
             "n_heavy_chunks": len(heavy_chunks),
+            "n_non_finalist_duel_nan": n_duel_nan,
             "wall_s": wall_p,
             "ms_per_q": round(1000.0 * wall_p / max(1, int(cands["qid"].n_unique())), 1),
             "peak_alloc_gib": peak_alloc,
             "peak_reserved_gib": peak_res,
             "overflow_stats": ov,
         }
-        print(f"[score_su31] {panel}: {json.dumps(stats[panel])}", flush=True)
+        print(f"[score_{pfx_tag}] {panel}: {json.dumps(stats[panel])}", flush=True)
         del gs, scored, out_df
 
-    rep = {"ckpt": str(ckpt_path.resolve()), "panels": stats, "total_wall_s": round(time.monotonic() - t0, 2)}
-    (out_dir / "score_su31_report.json").write_text(json.dumps(rep, indent=2) + "\n")
+    rep = {"ckpt": str(ckpt_path.resolve()), "prefix": pfx, "panels": stats, "total_wall_s": round(time.monotonic() - t0, 2)}
+    (out_dir / f"score_{pfx_tag}_report.json").write_text(json.dumps(rep, indent=2) + "\n")
     return rep
 
 
@@ -708,12 +719,15 @@ def run_rescore_heavy_duel(
     out_dir: Path,
     ckpt_path: Path = SU31_S1_CKPT,
     *,
+    prefix: str = "su31_",
     max_frags_per_unit: int = 120_000,
     top_k: int = 32,
 ) -> dict:
-    """Fast GPU pass (~30s): replace chunk-dependent `s_duel` on the 890 split heavy queries
+    """Fast GPU pass: replace chunk-dependent `s_duel` on the 890 split heavy queries
     with a single intact Top-32 finalist duel pass, leaving unsplit queries 0.0 ULP untouched."""
     t0 = time.monotonic()
+    pfx = prefix if prefix.endswith("_") else f"{prefix}_"
+    pfx_tag = pfx.rstrip("_")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
@@ -727,8 +741,13 @@ def run_rescore_heavy_duel(
 
     mc = mol_cache(DATA / "cache")
     ms = MolStore(mc)
-    su_dir = out_dir / "su31_scores"
+    su_dir = out_dir / f"{pfx_tag}_scores"
     stats: dict[str, dict] = {}
+
+    c_score = f"{pfx}score"
+    c_fwd = f"{pfx}ll_fwd"
+    c_cross = f"{pfx}r_cross"
+    c_duel = f"{pfx}s_duel"
 
     for panel in PANELS:
         tp = time.monotonic()
@@ -736,10 +755,10 @@ def run_rescore_heavy_duel(
         qdf, spec_dir = _load_panel_queries_and_spectra(panel)
         prev = pl.read_parquet(su_dir / f"{panel}.parquet").rename(
             {
-                "su31_score": "specuni_score",
-                "su31_ll_fwd": "specuni_ll_fwd",
-                "su31_r_cross": "specuni_r_cross",
-                "su31_s_duel": "specuni_s_duel",
+                c_score: "specuni_score",
+                c_fwd: "specuni_ll_fwd",
+                c_cross: "specuni_r_cross",
+                c_duel: "specuni_s_duel",
             }
         )
 
@@ -809,18 +828,18 @@ def run_rescore_heavy_duel(
         out_df = updated.select(
             pl.col("qid").cast(pl.Int64),
             pl.col("ik14").cast(pl.String),
-            pl.col("specuni_score").cast(pl.Float64).alias("su31_score"),
-            pl.col("specuni_ll_fwd").cast(pl.Float64).alias("su31_ll_fwd"),
-            pl.col("specuni_r_cross").cast(pl.Float64).alias("su31_r_cross"),
-            pl.col("specuni_s_duel").cast(pl.Float64).alias("su31_s_duel"),
+            pl.col("specuni_score").cast(pl.Float64).alias(c_score),
+            pl.col("specuni_ll_fwd").cast(pl.Float64).alias(c_fwd),
+            pl.col("specuni_r_cross").cast(pl.Float64).alias(c_cross),
+            pl.col("specuni_s_duel").cast(pl.Float64).alias(c_duel),
         )
         assert out_df.height == cands.height, f"[rescore_heavy_duel] {panel} height mismatch!"
         n_bad_core = sum(
             int(out_df.select((~pl.col(c).is_finite()).sum()).item())
-            for c in ("su31_score", "su31_ll_fwd", "su31_r_cross")
+            for c in (c_score, c_fwd, c_cross)
         )
         assert n_bad_core == 0, f"[rescore_heavy_duel] {panel} had {n_bad_core} non-finite core scores!"
-        n_duel_nan = int(out_df.select((~pl.col("su31_s_duel").is_finite()).sum()).item())
+        n_duel_nan = int(out_df.select((~pl.col(c_duel).is_finite()).sum()).item())
         out_df.write_parquet(su_dir / f"{panel}.parquet")
         stats[panel] = {
             "n_heavy_qids": len(heavy_qids),
@@ -833,29 +852,44 @@ def run_rescore_heavy_duel(
         print(f"[rescore_heavy_duel] {panel}: {json.dumps(stats[panel])}", flush=True)
         del gs, updated, out_df
 
-    rep = {"ckpt": str(ckpt_path.resolve()), "top_k": top_k, "panels": stats, "total_wall_s": round(time.monotonic() - t0, 2)}
+    rep = {"ckpt": str(ckpt_path.resolve()), "prefix": pfx, "top_k": top_k, "panels": stats, "total_wall_s": round(time.monotonic() - t0, 2)}
     (out_dir / "rescore_heavy_duel_report.json").write_text(json.dumps(rep, indent=2) + "\n")
     return rep
 
 
-def run_merge_and_verify(out_dir: Path) -> dict:
-    """Merge `su31_scores` + `sdelta_scores` into `export/` and fail-closed assert 100% finite Stage-A coverage."""
+def run_merge_and_verify(
+    out_dir: Path,
+    *,
+    prefix: str = "su31_",
+    sdelta_scores_dir: Path | None = None,
+) -> dict:
+    """Merge `<prefix>_scores` + `sdelta_scores` into `export/` and fail-closed assert 100% finite Stage-A coverage."""
+    pfx = prefix if prefix.endswith("_") else f"{prefix}_"
+    pfx_tag = pfx.rstrip("_")
     exp_dir = out_dir / "export"
     exp_dir.mkdir(parents=True, exist_ok=True)
-    sd_dir = out_dir / "sdelta_scores"
-    su_dir = out_dir / "su31_scores"
+    sd_dir = sdelta_scores_dir if sdelta_scores_dir is not None else (out_dir / "sdelta_scores")
+    su_dir = out_dir / f"{pfx_tag}_scores"
     summary: dict[str, dict] = {}
+    c_score = f"{pfx}score"
+    c_fwd = f"{pfx}ll_fwd"
+    c_cross = f"{pfx}r_cross"
+    c_duel = f"{pfx}s_duel"
 
     for panel in PANELS:
         cands = _load_stagea_candidates(panel)
         su = pl.read_parquet(su_dir / f"{panel}.parquet").unique(["qid", "ik14"], keep="first")
-        sd = pl.read_parquet(sd_dir / f"{panel}.parquet").unique(["qid", "ik14"], keep="first")
+        sd = (
+            pl.read_parquet(sd_dir / f"{panel}.parquet")
+            .select(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String), pl.col("sdelta_score").cast(pl.Float32))
+            .unique(["qid", "ik14"], keep="first")
+        )
         merged = su.join(sd, on=["qid", "ik14"], how="inner")
 
         # Verify 100.00% finite coverage on all core scores across every bucket (DB, SA_edit, SA_wri)
-        # (`su31_s_duel` is intentionally NaN on non-finalists outside Top-32 of split heavy queries).
+        # (`<pfx>s_duel` is intentionally NaN on non-finalists outside Top-32 of split heavy queries).
         chk = cands.select("qid", "ik14", "bucket").join(merged, on=["qid", "ik14"], how="left")
-        core_cols = ("su31_score", "su31_ll_fwd", "su31_r_cross", "sdelta_score")
+        core_cols = (c_score, c_fwd, c_cross, "sdelta_score")
         bucket_stats: dict[str, dict] = {}
         for b in ("DB", "SA_edit", "SA_wri"):
             sub = chk.filter(pl.col("bucket") == b)
@@ -870,11 +904,23 @@ def run_merge_and_verify(out_dir: Path) -> dict:
                 raise RuntimeError(
                     f"[merge] FAIL-CLOSED: {panel}/{b} coverage {n_fin}/{sub.height} < 100%!"
                 )
-            n_duel_fin = int(sub.select((pl.col("su31_s_duel").is_not_null() & pl.col("su31_s_duel").is_finite()).sum()).item())
+            n_duel_fin = int(sub.select((pl.col(c_duel).is_not_null() & pl.col(c_duel).is_finite()).sum()).item())
             bucket_stats[b] = {"n_rows": int(sub.height), "n_finite": n_fin, "n_duel_finite": n_duel_fin, "pct": 100.0}
 
+        if panel == "sg_perm":
+            reg_qids = set(
+                pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table_perm/queries.parquet"))["qid"]
+                .cast(pl.Int64)
+                .to_list()
+            )
+            got_qids = set(merged["qid"].cast(pl.Int64).unique().to_list())
+            if got_qids != reg_qids:
+                raise RuntimeError(
+                    f"[merge] FAIL-CLOSED: sg_perm qid mismatch ({len(got_qids & reg_qids)}/{len(reg_qids)} registered)!"
+                )
+
         merged.write_parquet(exp_dir / f"{panel}.parquet")
-        summary[panel] = {"n_export_rows": int(merged.height), "buckets": bucket_stats}
+        summary[panel] = {"n_export_rows": int(merged.height), "n_qids": int(merged["qid"].n_unique()), "buckets": bucket_stats}
         print(f"[merge] {panel}: export_rows={merged.height:,} PASS 100.0% {json.dumps(bucket_stats)}", flush=True)
 
     (out_dir / "export_verify_report.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -890,6 +936,9 @@ def main() -> None:
         choices=("prep_sdelta", "score_sdelta", "score_su31", "rescore_heavy_duel", "merge"),
     )
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--specuni-ckpt", type=Path, default=SU31_S1_CKPT)
+    ap.add_argument("--specuni-prefix", type=str, default="su31_")
+    ap.add_argument("--sdelta-scores-dir", type=Path, default=None)
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--chunk-k", type=int, default=24)
     ap.add_argument("--max-frags", type=int, default=120_000)
@@ -898,6 +947,7 @@ def main() -> None:
 
     workers = int(args.workers) if args.workers > 0 else max(1, int(compile_cache.grant()))
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    sd_dir = args.sdelta_scores_dir if args.sdelta_scores_dir is not None else (args.out_dir / "sdelta_scores")
 
     with usage.Scope() as scope:
         if args.stage == "prep_sdelta":
@@ -907,18 +957,25 @@ def main() -> None:
         elif args.stage == "score_su31":
             run_score_su31(
                 args.out_dir,
+                ckpt_path=args.specuni_ckpt,
+                prefix=args.specuni_prefix,
                 chunk_k=args.chunk_k,
                 max_frags_per_unit=args.max_frags,
                 batch_queries=args.batch_queries,
             )
-            if all((args.out_dir / "sdelta_scores" / f"{p}.parquet").is_file() for p in PANELS):
-                run_merge_and_verify(args.out_dir)
+            if all((sd_dir / f"{p}.parquet").is_file() for p in PANELS):
+                run_merge_and_verify(args.out_dir, prefix=args.specuni_prefix, sdelta_scores_dir=sd_dir)
         elif args.stage == "rescore_heavy_duel":
-            run_rescore_heavy_duel(args.out_dir, max_frags_per_unit=args.max_frags)
-            if all((args.out_dir / "sdelta_scores" / f"{p}.parquet").is_file() for p in PANELS):
-                run_merge_and_verify(args.out_dir)
+            run_rescore_heavy_duel(
+                args.out_dir,
+                ckpt_path=args.specuni_ckpt,
+                prefix=args.specuni_prefix,
+                max_frags_per_unit=args.max_frags,
+            )
+            if all((sd_dir / f"{p}.parquet").is_file() for p in PANELS):
+                run_merge_and_verify(args.out_dir, prefix=args.specuni_prefix, sdelta_scores_dir=sd_dir)
         elif args.stage == "merge":
-            run_merge_and_verify(args.out_dir)
+            run_merge_and_verify(args.out_dir, prefix=args.specuni_prefix, sdelta_scores_dir=sd_dir)
     print(f"[usage] {scope.report()}", flush=True)
 
 
