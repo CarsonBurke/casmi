@@ -139,12 +139,20 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="missing required"):
         mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
 
+    valid_packed_prov = {
+        "sg_perm_donor_sha256": mod._sha256_file(reg_queries),
+        "x_npy_sha256": "a" * 64,
+        "valid_npy_sha256": "b" * 64,
+        "meta_parquet_sha256": "c" * 64,
+    }
+
     # 3. Mismatched sidecar donor SHA-256 MUST fail closed.
     (sd_dir / "sdelta_provenance.json").write_text(
         json.dumps(
             {
                 "sg_perm_donor_sha256": "0" * 64,
                 "sg_perm_parquet_sha256": mod._sha256_file(sd_dir / "sg_perm.parquet"),
+                "sg_perm_packed_provenance": valid_packed_prov,
             }
         )
     )
@@ -157,6 +165,7 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
             {
                 "sg_perm_donor_sha256": mod._sha256_file(reg_queries),
                 "sg_perm_parquet_sha256": mod._sha256_file(sd_dir / "sg_perm.parquet"),
+                "sg_perm_packed_provenance": valid_packed_prov,
             }
         )
     )
@@ -171,6 +180,7 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
             {
                 "sg_perm_donor_sha256": mod._sha256_file(reg_queries),
                 "sg_perm_parquet_sha256": mod._sha256_file(sd_dir / "sg_perm.parquet"),
+                "sg_perm_packed_provenance": valid_packed_prov,
             }
         )
     )
@@ -291,3 +301,81 @@ def test_score_sdelta_verifies_packed_provenance_fail_closed(tmp_path: Path, mon
     pl.DataFrame({"qid": [99, 100]}).write_parquet(reg_queries)
     with pytest.raises(RuntimeError, match="packed_provenance sg_perm_donor_sha256"):
         mod.run_score_sdelta(out_dir, ckpt_path=tmp_path / "unused.pt")
+
+
+def test_sdelta_sg_perm_requires_packed_provenance_fail_closed(tmp_path: Path) -> None:
+    mod = _load_script_module()
+    sd_dir = tmp_path / "sdelta_scores"
+    sd_dir.mkdir()
+    reg_queries = tmp_path / "queries.parquet"
+    pl.DataFrame({"qid": [1, 2, 3]}).write_parquet(reg_queries)
+
+    right_df = pl.DataFrame(
+        {
+            "qid": [1] * 20,
+            "ik14": [f"IK{i:012d}" for i in range(20)],
+            "sdelta_score": [float(i) * 0.1 for i in range(20)],
+        }
+    )
+    perm_df = right_df.with_columns((pl.col("sdelta_score") + 0.5).alias("sdelta_score"))
+    right_df.write_parquet(sd_dir / "sg_right.parquet")
+    perm_df.write_parquet(sd_dir / "sg_perm.parquet")
+
+    # 1. Missing sg_perm_packed_provenance in sdelta_provenance.json MUST fail closed.
+    (sd_dir / "sdelta_provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": mod._sha256_file(reg_queries),
+                "sg_perm_parquet_sha256": mod._sha256_file(sd_dir / "sg_perm.parquet"),
+            }
+        )
+    )
+    with pytest.raises(RuntimeError, match="missing required `sg_perm_packed_provenance`"):
+        mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
+
+    # 2. Missing x_npy_sha256 inside sg_perm_packed_provenance MUST fail closed.
+    (sd_dir / "sdelta_provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": mod._sha256_file(reg_queries),
+                "sg_perm_parquet_sha256": mod._sha256_file(sd_dir / "sg_perm.parquet"),
+                "sg_perm_packed_provenance": {
+                    "sg_perm_donor_sha256": mod._sha256_file(reg_queries),
+                    "valid_npy_sha256": "b" * 64,
+                    "meta_parquet_sha256": "c" * 64,
+                },
+            }
+        )
+    )
+    with pytest.raises(RuntimeError, match="missing required `x_npy_sha256`"):
+        mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
+
+
+def test_cli_merge_forwards_specuni_ckpt_fail_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_script_module()
+    out_dir = tmp_path / "cli_merge"
+    out_dir.mkdir()
+    _write_dummy_su_parquets(out_dir, "su33", mod.PANELS)
+    ckpt_good = tmp_path / "good.pt"
+    ckpt_bad = tmp_path / "bad.pt"
+    ckpt_good.write_bytes(b"good-ckpt")
+    ckpt_bad.write_bytes(b"bad-ckpt")
+    mod._write_specuni_provenance(out_dir, "su33", ckpt_good, mod._sha256_file(ckpt_good))
+
+    monkeypatch.setattr(
+        mod.sys,
+        "argv",
+        [
+            "score_equal_stagea_physics.py",
+            "--stage",
+            "merge",
+            "--out-dir",
+            str(out_dir),
+            "--specuni-prefix",
+            "su33_",
+            "--specuni-ckpt",
+            str(ckpt_bad),
+        ],
+    )
+    with pytest.raises(RuntimeError, match="checkpoint SHA-256 mismatch"):
+        mod.main()

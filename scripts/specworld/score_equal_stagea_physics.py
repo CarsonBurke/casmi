@@ -242,6 +242,16 @@ def _verify_sdelta_sg_perm_provenance(
         raise RuntimeError(
             f"[merge] FAIL-CLOSED: {sidecar_path} missing required `sg_perm_donor_sha256` or `sg_perm_parquet_sha256`!"
         )
+    sc_packed = sc.get("sg_perm_packed_provenance")
+    if not isinstance(sc_packed, dict):
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: {sidecar_path} missing required `sg_perm_packed_provenance`!"
+        )
+    for k in ("sg_perm_donor_sha256", "x_npy_sha256", "valid_npy_sha256", "meta_parquet_sha256"):
+        if not str(sc_packed.get(k, "")).strip():
+            raise RuntimeError(
+                f"[merge] FAIL-CLOSED: {sidecar_path} `sg_perm_packed_provenance` missing required `{k}`!"
+            )
 
     reg_sha = _sha256_file(sg_perm_queries_path)
     perm_sha = _sha256_file(perm_path)
@@ -249,10 +259,24 @@ def _verify_sdelta_sg_perm_provenance(
         raise RuntimeError(
             f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_donor_sha256 {sc_q_sha} != registered {reg_sha}!"
         )
+    if str(sc_packed["sg_perm_donor_sha256"]).strip() != reg_sha:
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_packed_provenance.sg_perm_donor_sha256 "
+            f"{sc_packed['sg_perm_donor_sha256']} != registered {reg_sha}!"
+        )
     if sc_p_sha != perm_sha:
         raise RuntimeError(
             f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_parquet_sha256 {sc_p_sha} != actual {perm_sha}!"
         )
+    packed_dir = sd_dir.parent / "sdelta_packed" / "sg_perm"
+    if packed_dir.is_dir():
+        live_packed = _verify_sdelta_packed_provenance(packed_dir, sg_perm_queries_path)
+        for k in ("sg_perm_donor_sha256", "x_npy_sha256", "valid_npy_sha256", "meta_parquet_sha256"):
+            if str(sc_packed[k]).strip() != str(live_packed[k]).strip():
+                raise RuntimeError(
+                    f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_packed_provenance.{k} "
+                    f"{sc_packed[k]} != packed_provenance.{k} {live_packed[k]}!"
+                )
 
     sd_r = (
         pl.read_parquet(right_path)
@@ -1232,7 +1256,12 @@ def main() -> None:
                     specuni_ckpt=args.specuni_ckpt,
                 )
         elif args.stage == "merge":
-            run_merge_and_verify(args.out_dir, prefix=args.specuni_prefix, sdelta_scores_dir=sd_dir)
+            run_merge_and_verify(
+                args.out_dir,
+                prefix=args.specuni_prefix,
+                sdelta_scores_dir=sd_dir,
+                specuni_ckpt=args.specuni_ckpt,
+            )
     print(f"[usage] {scope.report()}", flush=True)
 
 
