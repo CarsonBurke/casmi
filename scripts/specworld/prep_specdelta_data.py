@@ -52,7 +52,7 @@ from casmi.specworld.specdelta import (  # noqa: E402
     load_owner_scan_lists,
     load_v4_h2_embargo_keys,
     merge_peaks_sorted,
-    resolve_store_carrier_mass,
+    resolve_first_valid_precursor_and_carrier,
     score_candidate_against_analogs,
     score_unsorted_cand_against_analogs,
     select_query_only_top_m_analogs,
@@ -462,9 +462,8 @@ def prepack_training_corpus(
 
     def _get_peaks_from_rows(rows_s: list[int], is_neg: bool) -> tuple[np.ndarray, np.ndarray, float, float]:
         mzs_l, ws_l = [], []
-        pmz = 0.0
-        c_mass = resolve_store_carrier_mass(-1, lib_add_off_lut, is_neg)
-        got_cm = False
+        valid_pmzs: list[float] = []
+        valid_aids: list[int] = []
         for r in rows_s:
             if r < 0 or r >= len(lib_store):
                 continue
@@ -478,13 +477,11 @@ def prepack_training_corpus(
             if ws_sum > 0:
                 w_s = w_s / ws_sum
             ws_l.append(w_s)
-            if not got_cm:
-                c_mass = resolve_store_carrier_mass(int(lib_add_ids[r]), lib_add_off_lut, is_neg)
-                got_cm = True
-            if pmz <= 0.0 and np.isfinite(lib_store.precursor_mz[r]):
-                pmz = float(lib_store.precursor_mz[r])
+            valid_pmzs.append(float(lib_store.precursor_mz[r]))
+            valid_aids.append(int(lib_add_ids[r]))
+        pmz, c_mass = resolve_first_valid_precursor_and_carrier(valid_pmzs, valid_aids, lib_add_off_lut, is_neg)
         if not mzs_l:
-            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float32), 0.0, c_mass
+            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float32), pmz, c_mass
         mz_c, w_c = merge_peaks_sorted(np.concatenate(mzs_l), np.concatenate(ws_l), max_peaks=64)
         return mz_c, w_c, pmz, c_mass
 

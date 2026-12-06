@@ -88,7 +88,6 @@ ALLOWED_EXTRA_PHYSICS_EXACT: frozenset[str] = frozenset(
         "su30_norag",
         "su30_fwd",
         "sdelta_score",
-        "sdelta_shift_align",
     }
 )
 ALLOWED_EXTRA_PHYSICS_PREFIXES: tuple[str, ...] = (

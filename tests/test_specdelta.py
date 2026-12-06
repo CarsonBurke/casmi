@@ -206,9 +206,9 @@ def test_specdelta_net_masking_and_mu_cons_invariance() -> None:
     _, s_shift2 = model(x2, valid)
     assert torch.allclose(s_shift, s_shift2, atol=0.0, rtol=0.0)
 
-    # Explicit pure-physics allowlist check for Clean Slim-Stack Issuer v2 (rejects arbitrary sdelta_*)
+    # Explicit pure-physics allowlist check for Clean Slim-Stack Issuer v2 (only SwapGuard-passing sdelta_score)
     assert is_allowed_extra_physics_col("sdelta_score")
-    assert is_allowed_extra_physics_col("sdelta_shift_align")
+    assert not is_allowed_extra_physics_col("sdelta_shift_align")
     assert not is_allowed_extra_physics_col("sdelta_catalogue_flag")
     assert not is_allowed_extra_physics_col("sdelta_in_library")
     assert not is_allowed_extra_physics_col("sdelta_pc_sids")
@@ -439,5 +439,14 @@ def test_sodium_adduct_carrier_mass_matching() -> None:
     )
     assert f_wrong_h[8] == pytest.approx(0.0)
     assert f_right_na[8] == pytest.approx(1.0)
+
+    # 2-scan alignment regression: scan 0 has NaN precursor + [M+Na]+ carrier, scan 1 has finite precursor + [M+H]+
+    from casmi.specworld.specdelta import resolve_first_valid_precursor_and_carrier
+
+    pmz_sel, cm_sel = resolve_first_valid_precursor_and_carrier(
+        [float("nan"), 301.142], [1, 0], add_off_lut, is_neg=False
+    )
+    assert pmz_sel == pytest.approx(301.142)
+    assert cm_sel == pytest.approx(PROTON_MASS, abs=1e-3)
 
 

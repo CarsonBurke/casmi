@@ -389,11 +389,19 @@ def main() -> None:
         w1_res["vs_fwd6"] = eval_vs_fwd6(w1_df, FWD6_DIR / "fwd6_lce_w1_k96.parquet", 2736)
         report["w1"] = w1_res
 
-        # 4. Export clean pure-physics parquets for Clean Slim-Stack Issuer v2 (`--extra-physics-dir`)
+        # 4. Export ONLY heads that pass BOTH k64 and k128 strict SwapGuard for Clean Slim-Stack Issuer v2
+        sg_np = report["np500_k128"]
+        export_cols: list[str] = []
+        if sg_np["swapguard_k128_score"]["pass_strict"] and sg_np["swapguard_k64_score"]["pass_strict"]:
+            export_cols.append("sdelta_score")
+        if sg_np["swapguard_k128_shift"]["pass_strict"] and sg_np["swapguard_k64_shift"]["pass_strict"]:
+            export_cols.append("sdelta_shift_align")
+        if not export_cols:
+            raise RuntimeError("No SpecDelta head passed both k64 and k128 strict SwapGuard; refusing to export!")
+
         def _export(df_in: pl.DataFrame, name: str) -> None:
             df_in.group_by(["qid", "ik14"]).agg(
-                pl.col("sdelta_score").max().alias("sdelta_score"),
-                pl.col("sdelta_shift_align").max().alias("sdelta_shift_align"),
+                [pl.col(c).max().alias(c) for c in export_cols]
             ).write_parquet(args.export_dir / name)
 
         _export(h1_df, "h1.parquet")
@@ -402,6 +410,7 @@ def main() -> None:
         _export(sg64_p, "sg_perm.parquet")
         _export(w1_df, "w1.parquet")
         report["export_dir"] = str(args.export_dir)
+        report["exported_cols"] = export_cols
 
     (args.out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
     print("[SpecDelta v1 EVAL REPORT]", json.dumps(report, indent=2), flush=True)

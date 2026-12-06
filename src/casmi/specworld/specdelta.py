@@ -486,6 +486,25 @@ def resolve_store_carrier_mass(adduct_id: int, add_off_lut: np.ndarray, is_neg: 
     return -PROTON_MASS if is_neg else PROTON_MASS
 
 
+def resolve_first_valid_precursor_and_carrier(
+    precursor_mzs: list[float] | np.ndarray,
+    adduct_ids: list[int] | np.ndarray,
+    add_off_lut: np.ndarray,
+    is_neg: bool,
+) -> tuple[float, float]:
+    """Select `(precursor_mz, carrier_mass)` from the FIRST scan with a valid finite positive precursor
+    (exact parity with `build_consensus_from_packed`)."""
+    pmz = 0.0
+    c_mass = resolve_store_carrier_mass(-1, add_off_lut, is_neg)
+    for p, aid in zip(precursor_mzs, adduct_ids, strict=True):
+        pf = float(p)
+        if np.isfinite(pf) and pf > 0.0:
+            pmz = pf
+            c_mass = resolve_store_carrier_mass(int(aid), add_off_lut, is_neg)
+            break
+    return pmz, c_mass
+
+
 def build_consensus_from_packed(
     spectra: PackedSpectra,
     scan_ids: list[int] | np.ndarray,
