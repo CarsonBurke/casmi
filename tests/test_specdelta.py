@@ -356,21 +356,20 @@ def test_swapguard_strict_derangement_and_fail_closed_metrics() -> None:
             "s": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         }
     )
-    res = _swapguard_metrics(const_df, const_df, "s")
+    res = _swapguard_metrics(const_df, const_df, "s", n_panel_total=2)
     assert math.isnan(res["med_rho"]) and math.isnan(res["z_perm_true"])
     assert res["pass_strict"] is False
 
-    # Full-panel 80% coverage denominator: if perm_df covers only 10 of 20 panel bags, pass_strict MUST be False!
+    # Required explicit n_panel_total: even if all 10 scored bags match, n_panel_total=100 MUST fail (10 < 80)!
     rows_r, rows_p = [], []
-    for b in range(20):
+    for b in range(10):
         for k in range(4):
             rows_r.append((b, f"K{k}", k == 0, float(3 - k)))
-            if b < 10:  # only 50% of panel matched!
-                rows_p.append((b, f"K{k}", k == 0, float(k)))
+            rows_p.append((b, f"K{k}", k == 0, float(k)))
     df_r = pl.DataFrame(rows_r, schema=["bag_id", "ik14", "is_true", "s"], orient="row")
     df_p = pl.DataFrame(rows_p, schema=["bag_id", "ik14", "is_true", "s"], orient="row")
-    res_cov = _swapguard_metrics(df_r, df_p, "s")
-    assert res_cov["n_panel_total"] == 20 and res_cov["n_total"] == 10
+    res_cov = _swapguard_metrics(df_r, df_p, "s", n_panel_total=100)
+    assert res_cov["n_panel_total"] == 100 and res_cov["n_total"] == 10
     assert res_cov["pass_strict"] is False
 
 

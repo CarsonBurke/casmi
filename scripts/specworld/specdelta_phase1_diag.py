@@ -647,10 +647,10 @@ def main() -> None:
             "sf_auc_mirror_ctrl": round(np_auc_m, 4),
             "sf_auc_shuffle_ctrl": round(np_auc_s, 4),
             "sf_auc_n": np_nauc,
-            "swapguard_k128_raw": _swapguard_metrics(np_df, np_perm, "sdelta_raw"),
-            "swapguard_k128_expl": _swapguard_metrics(np_df, np_perm, "sdelta_with_expl"),
-            "swapguard_k64_raw": _swapguard_metrics(sg64_r, sg64_p, "sdelta_raw"),
-            "swapguard_k64_expl": _swapguard_metrics(sg64_r, sg64_p, "sdelta_with_expl"),
+            "swapguard_k128_raw": _swapguard_metrics(np_df, np_perm, "sdelta_raw", n_panel_total=np_lbl.height),
+            "swapguard_k128_expl": _swapguard_metrics(np_df, np_perm, "sdelta_with_expl", n_panel_total=np_lbl.height),
+            "swapguard_k64_raw": _swapguard_metrics(sg64_r, sg64_p, "sdelta_raw", n_panel_total=np_lbl.height),
+            "swapguard_k64_expl": _swapguard_metrics(sg64_r, sg64_p, "sdelta_with_expl", n_panel_total=np_lbl.height),
             "vs_fwd6": eval_orthogonal_vs_fwd6(np_df, FWD6_DIR / "fwd6_lce_np500.parquet", denom=np_lbl.height),
         }
         print("[NP500]", json.dumps(report["np500_k128"], indent=2), flush=True)

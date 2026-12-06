@@ -350,10 +350,10 @@ def main() -> None:
             "sf_auc_score": round(np_auc_f, 4),
             "sf_auc_shift": round(np_auc_s, 4),
             "sf_auc_n": np_n,
-            "swapguard_k128_score": _swapguard_metrics(np_df, np_perm_df, "sdelta_score"),
-            "swapguard_k128_shift": _swapguard_metrics(np_df, np_perm_df, "sdelta_shift_align"),
-            "swapguard_k64_score": _swapguard_metrics(sg64_r, sg64_p, "sdelta_score"),
-            "swapguard_k64_shift": _swapguard_metrics(sg64_r, sg64_p, "sdelta_shift_align"),
+            "swapguard_k128_score": _swapguard_metrics(np_df, np_perm_df, "sdelta_score", n_panel_total=np_lbl.height),
+            "swapguard_k128_shift": _swapguard_metrics(np_df, np_perm_df, "sdelta_shift_align", n_panel_total=np_lbl.height),
+            "swapguard_k64_score": _swapguard_metrics(sg64_r, sg64_p, "sdelta_score", n_panel_total=np_lbl.height),
+            "swapguard_k64_shift": _swapguard_metrics(sg64_r, sg64_p, "sdelta_shift_align", n_panel_total=np_lbl.height),
             "vs_fwd6": eval_vs_fwd6(np_df, FWD6_DIR / "fwd6_lce_np500.parquet", np_lbl.height),
         }
 

@@ -1217,18 +1217,18 @@ def swapguard_metrics(
     col: str,
     id_col: str = "bag_id",
     *,
-    n_panel_total: int | None = None,
+    n_panel_total: int,
 ) -> dict:
     """Strict matched-subset fail-closed SwapGuard evaluator.
 
     Computes `right_mrr` and `perm_mrr` on the EXACT same matched `id_col` subset,
     returns `float('nan')` when comparable sets are empty (never defaults to 0.0), and
-    enforces `n_comparable_rho >= max(10, int(0.80 * n_panel_total))` using the FULL
-    panel query count (not the shrunken matched intersection!).
+    enforces `n_comparable_rho >= max(10, int(0.80 * n_panel_total))` using the REQUIRED
+    explicit registered full-panel query count `n_panel_total` (never inferred from scored rows!).
     """
     from scipy.stats import spearmanr
 
-    panel_total = int(n_panel_total) if n_panel_total is not None else int(right_df[id_col].n_unique())
+    panel_total = int(n_panel_total)
     panel_with_truth = int(right_df.group_by(id_col).agg(pl.col("is_true").any().alias("_t"))["_t"].sum())
     matched_ids = right_df.select(id_col).unique().join(perm_df.select(id_col).unique(), on=id_col, how="inner")
     n_matched = int(matched_ids.height)

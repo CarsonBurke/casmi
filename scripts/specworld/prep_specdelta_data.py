@@ -429,19 +429,52 @@ def prepack_training_corpus(
     assert not bool(np.any(sel_is_val[perm_idx] != sel_is_val)), "Cross-split permutation donor detected!"
 
     lib_store = SpectrumStore(check_unsealed(DATA / "library_open_v2/spectra_store"))
+    # Align owner consensus spectra with multi-scan SpecEmbed-v3 bag pooling (<= 8 same-polarity scans per mol_id)
+    sel_mol_set = {int(se_mol_ids[i]) for i in sel_se_idx}
+    lib_spec_df = (
+        pl.read_parquet(check_unsealed(DATA / "library_open_v2/spectra.parquet"), columns=["mol_id", "row", "mode"])
+        .filter(pl.col("mol_id").is_in(list(sel_mol_set)))
+    )
+    owner_scan_map: dict[tuple[int, bool], list[int]] = {}
+    for mid_v, r_v, mode_v in lib_spec_df.iter_rows():
+        k_m = (int(mid_v), str(mode_v) == "negative")
+        lst = owner_scan_map.setdefault(k_m, [])
+        if len(lst) < 8:
+            lst.append(int(r_v))
 
-    def _get_lib_peaks(se_i: int, is_neg: bool) -> tuple[np.ndarray, np.ndarray, float]:
-        r = int(se_neg_row[se_i] if is_neg else se_pos_row[se_i])
-        if r < 0:
-            r = int(se_rep_row[se_i])
-        if r < 0 or r >= len(lib_store):
+    def _get_lib_peaks(se_i: int, is_neg: bool, *, multi_scan: bool = False) -> tuple[np.ndarray, np.ndarray, float]:
+        if multi_scan:
+            rows_s = owner_scan_map.get((int(se_mol_ids[se_i]), is_neg), [])
+        else:
+            r = int(se_neg_row[se_i] if is_neg else se_pos_row[se_i])
+            if r < 0:
+                r = int(se_rep_row[se_i])
+            rows_s = [r] if (0 <= r < len(lib_store)) else []
+        if not rows_s:
+            r = int(se_neg_row[se_i] if is_neg else se_pos_row[se_i])
+            if r < 0:
+                r = int(se_rep_row[se_i])
+            rows_s = [r] if (0 <= r < len(lib_store)) else []
+        mzs_l, ws_l = [], []
+        pmz = 0.0
+        for r in rows_s:
+            if r < 0 or r >= len(lib_store):
+                continue
+            lo = int(lib_store.peak_off[r])
+            hi = int(lib_store.peak_off[r + 1])
+            if hi <= lo:
+                continue
+            mzs_l.append(np.asarray(lib_store.mz[lo:hi], dtype=np.float64))
+            w_s = np.sqrt(np.maximum(np.asarray(lib_store.intensity[lo:hi], dtype=np.float32), 0.0))
+            ws_sum = float(w_s.sum())
+            if ws_sum > 0:
+                w_s = w_s / ws_sum
+            ws_l.append(w_s)
+            if pmz <= 0.0 and np.isfinite(lib_store.precursor_mz[r]):
+                pmz = float(lib_store.precursor_mz[r])
+        if not mzs_l:
             return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float32), 0.0
-        lo = int(lib_store.peak_off[r])
-        hi = int(lib_store.peak_off[r + 1])
-        mz = np.asarray(lib_store.mz[lo:hi], dtype=np.float64)
-        inten = np.asarray(lib_store.intensity[lo:hi], dtype=np.float32)
-        pmz = float(lib_store.precursor_mz[r]) if np.isfinite(lib_store.precursor_mz[r]) else 0.0
-        mz_c, w_c = merge_peaks_sorted(mz, np.sqrt(np.maximum(inten, 0.0)), max_peaks=64)
+        mz_c, w_c = merge_peaks_sorted(np.concatenate(mzs_l), np.concatenate(ws_l), max_peaks=64)
         return mz_c, w_c, pmz
 
     x_real = np.zeros((n_sel, k_cands, top_m, N_PAIR_FEATURES), dtype=np.float16)
@@ -500,7 +533,7 @@ def prepack_training_corpus(
         ):
             is_neg = bool(owner_is_neg[src_qi])
             c_mass = -PROTON_MASS if is_neg else PROTON_MASS
-            mz_q, w_q, pmz_q = _get_lib_peaks(int(sel_se_idx[src_qi]), is_neg)
+            mz_q, w_q, pmz_q = _get_lib_peaks(int(sel_se_idx[src_qi]), is_neg, multi_scan=True)
             if mz_q.shape[0] == 0:
                 continue
             m_cnt, ana_sim, ana_mass, ana_mc_rows, ana_mkeys, ana_mz_cat, ana_w_cat, p_off, ana_h_cat, a_off = _pack_analogs_for(src_qi)
