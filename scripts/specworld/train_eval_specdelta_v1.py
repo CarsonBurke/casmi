@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -296,7 +297,8 @@ def main() -> None:
                 best_state = copy.deepcopy(ema_model.state_dict())
 
         ema_model.load_state_dict(best_state)
-        ckpt_path = args.out_dir / "best.pt"
+        cand_ckpt_path = args.out_dir / "candidate.pt"
+        best_ckpt_path = args.out_dir / "best.pt"
         torch.save(
             {
                 "config": cfg.__dict__,
@@ -305,15 +307,15 @@ def main() -> None:
                 "param_count": ema_model.param_count(),
                 "history": history,
             },
-            ckpt_path,
+            cand_ckpt_path,
         )
         train_wall_s = time.monotonic() - t0
-        print(f"[SpecDelta Train DONE] best_val_mrr={best_val:.5f}, wall_s={train_wall_s:.2f}s, ckpt={ckpt_path}", flush=True)
+        print(f"[SpecDelta Train DONE] best_val_mrr={best_val:.5f}, wall_s={train_wall_s:.2f}s, candidate={cand_ckpt_path}", flush=True)
 
         # ---- FULL KILL-GATE EVALUATION ----
         ev_dir = args.packed_dir / "eval"
         report: dict = {
-            "ckpt": str(ckpt_path),
+            "candidate_ckpt": str(cand_ckpt_path),
             "param_count": ema_model.param_count(),
             "best_val_mrr": best_val,
             "train_wall_s": round(train_wall_s, 2),
@@ -389,15 +391,21 @@ def main() -> None:
         w1_res["vs_fwd6"] = eval_vs_fwd6(w1_df, FWD6_DIR / "fwd6_lce_w1_k96.parquet", 2736)
         report["w1"] = w1_res
 
-        # 4. Export ONLY heads that pass BOTH k64 and k128 strict SwapGuard for Clean Slim-Stack Issuer v2
+        # 4. Require `sdelta_score` specifically to pass BOTH k64 and k128 strict SwapGuard before
+        # promoting `candidate.pt -> best.pt` and exporting `sdelta_score` for Clean Slim-Stack Issuer v2.
         sg_np = report["np500_k128"]
-        export_cols: list[str] = []
-        if sg_np["swapguard_k128_score"]["pass_strict"] and sg_np["swapguard_k64_score"]["pass_strict"]:
-            export_cols.append("sdelta_score")
-        if sg_np["swapguard_k128_shift"]["pass_strict"] and sg_np["swapguard_k64_shift"]["pass_strict"]:
-            export_cols.append("sdelta_shift_align")
-        if not export_cols:
-            raise RuntimeError("No SpecDelta head passed both k64 and k128 strict SwapGuard; refusing to export!")
+        score_sg_pass = bool(
+            sg_np["swapguard_k128_score"]["pass_strict"] and sg_np["swapguard_k64_score"]["pass_strict"]
+        )
+        if not score_sg_pass:
+            report["promoted"] = False
+            (args.out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
+            raise RuntimeError("sdelta_score failed k64/k128 strict SwapGuard; refusing to promote best.pt or export!")
+
+        shutil.copy2(cand_ckpt_path, best_ckpt_path)
+        report["ckpt"] = str(best_ckpt_path)
+        report["promoted"] = True
+        export_cols = ["sdelta_score"]
 
         def _export(df_in: pl.DataFrame, name: str) -> None:
             df_in.group_by(["qid", "ik14"]).agg(

@@ -517,6 +517,7 @@ def build_consensus_from_packed(
     pmz = 0.0
     c_mass = PROTON_MASS
     chg = 1
+    got_chg = False
     for sid in scan_ids:
         s = int(sid)
         if s < 0 or s >= len(spectra.precursor_mz):
@@ -532,6 +533,10 @@ def build_consensus_from_packed(
             w = w / ws_sum
         mzs.append(m)
         ws.append(w)
+        if not got_chg:
+            chg = int(spectra.charge[s])
+            c_mass = -PROTON_MASS if chg < 0 else PROTON_MASS
+            got_chg = True
         if pmz <= 0.0 and np.isfinite(spectra.precursor_mz[s]) and float(spectra.precursor_mz[s]) > 0.0:
             pmz = float(spectra.precursor_mz[s])
             chg = int(spectra.charge[s])

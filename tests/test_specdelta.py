@@ -449,4 +449,22 @@ def test_sodium_adduct_carrier_mass_matching() -> None:
     assert pmz_sel == pytest.approx(301.142)
     assert cm_sel == pytest.approx(PROTON_MASS, abs=1e-3)
 
+    # Negative-mode missing-precursor parity: both helpers return -PROTON_MASS when no scan has a valid precursor
+    from types import SimpleNamespace
+
+    from casmi.specworld.specdelta import build_consensus_from_packed
+
+    pmz_neg, cm_neg = resolve_first_valid_precursor_and_carrier([float("nan")], [2], add_off_lut, is_neg=True)
+    fake_sp = SimpleNamespace(
+        precursor_mz=np.array([float("nan")]),
+        off=np.array([0, 1]),
+        mz=np.array([150.0]),
+        w=np.array([1.0], dtype=np.float32),
+        charge=np.array([-1]),
+        carrier_mass=np.array([float("nan")]),
+    )
+    _, _, pmz_pk, cm_pk, _ = build_consensus_from_packed(fake_sp, [0])
+    assert pmz_neg == 0.0 and pmz_pk == 0.0
+    assert cm_neg == pytest.approx(-PROTON_MASS) and cm_pk == pytest.approx(-PROTON_MASS)
+
 
