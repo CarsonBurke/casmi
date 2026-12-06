@@ -3,7 +3,7 @@ date: 2026-12-05
 line: specworld
 arm: clean-slim-stack-issuer-v2
 status: completed
-result: "100% CPU Clean Slim-Stack Open-Support Issuer v2 (Round-2 audit-clean SHIP, Slim 3-engine Stage-B Fwd6b+E2E-v10.2+E2E-v2, ZERO s2/pc_sids/in_library/Arm1/Arm2, saves 72.5m/2000q 2xT4, mlq 33229 148s 2.45GB): STRICT PASS on ALL 3 INDEPENDENT SwapGuard gates (Terminal Mixed-Roster full-denom right 0.75640 / perm 0.07645 <= 0.095 / tie-aware rho -0.85734 / 0 C1 FP; independent DB-Roster perm 0.09372 <= 0.100 / rho 0.05289; Pure-Physics perm 0.09028 <= 0.100 / rho 0.11590); beats v13 on H1 (0.57103 vs 0.55767, +0.01336, 2/154 R1 theft, 0 P2 theft), W1 C1 (0.84904 vs 0.83377, +0.01527), W1 C2 (0.86008 vs 0.85554, +0.00454), strict OOF W1 C3/np DB-only (0.37641), z_np DB/Empty (0.03314/0.05564); NP500 0.80222 (+0.02480 vs v1; DB u_full 0.83874 beats v13), W1_EnvNP_DB 0.93858; 15/15 pytest + ruff clean."
+result: "100% CPU Clean Slim-Stack Open-Support Issuer v2 (Round-3 audit-clean SHIP, Slim 3-engine Stage-B Fwd6b+E2E-v10.2+E2E-v2, ZERO s2/pc_sids/in_library/Arm1/Arm2, saves 72.5m/2000q 2xT4, mlq 33230 148s 2.21GB): STRICT PASS on ALL 3 INDEPENDENT SwapGuard gates (Terminal Mixed-Roster union-truth full-denom right 0.75640 / perm 0.07662 <= 0.095 / tie-aware rho -0.85734 / 0 C1 FP; independent DB-Roster perm 0.09372 <= 0.100 / rho 0.05289; Pure-Physics perm 0.09028 <= 0.100 / rho 0.11590); beats v13 on H1 (0.57144 vs 0.55767, +0.01377, 2/154 R1 theft, 0 P2 theft), W1 C1 (0.84904 vs 0.83377, +0.01527), W1 C2 (0.86000 vs 0.85554, +0.00446), strict OOF W1 C3/np DB-only (0.37641), z_np DB/Empty (0.03314/0.05564); NP500 0.80215 (+0.02473 vs v1; DB u_full 0.83874 beats v13), W1_EnvNP_DB 0.93858; 15/15 pytest + ruff clean."
 topics:
   - architecture
   - decision-layer-2q
@@ -98,3 +98,15 @@ Cited receipt: `data/tmp/clean_slim_stack_issuer_v2_20261205/release_pass/eval_r
   - Independent DB-Roster: **`passed = True`**, **`perm = 0.09372 <= 0.100`**, `med_rho = 0.05289`.
   - Pure-Physics (`u_phys`): **`passed = True`**, **`perm = 0.09028 <= 0.100`**, `med_rho = 0.11590`.
 - **Panels:** **`H1 = 0.57103`** (`+0.01336` vs `v13`; DB `u_phys = 0.62268`, `2/154` R1 theft, `0` P2 theft), **`W1 C1 = 0.84904`** (`+0.01527` vs `v13`), **`W1 C2 = 0.86008`** (`+0.00454` vs `v13`), **`NP500 = 0.80222`** (`+0.02480` vs `v1`; DB `u_full = 0.83874`), strict OOF **`W1 C3/np DB-only = 0.37641`**, **`z_np DB/Empty = 0.03314 / 0.05564`**, `W1_EnvNP_DB = 0.93858`, `W1 C3 = 0.45585`, `BMG = 0.72321`.
+
+## 2026-12-06: Round-3 Audit Fixes (`codex-retainer` 3 edge cases, `mlq 33230`)
+
+### Fixes Implemented & Verified (`tests/test_clean_slim_stack_issuer.py`, 15/15 passed, `ruff check` clean)
+1. **P1 — Union SwapGuard truth map & fail-closed empty-comparable `rho`:** Built `qid -> truth_key` from union of `sg_r_db`, `mix_r`, and `mix_p` (so writer/permuted hits are never undercounted); `_terminal_issued_median_rho` returns `float("nan")` when 0 comparable queries exist and `term_passed` requires `math.isfinite(med_rho_mix)`.
+2. **P1 — Case-insensitive plug-in filter & `predict_components` summary guard:** Lowercased column names in `is_allowed_extra_physics_col` (rejects `su31_S2_RANK`, `SU31_Prior_V1`, etc.); recorded `extra_physics_cols` on `CleanSlimFeatures` and fail-closed in `predict_components` if `feats.extra_physics_cols != self.cfg.extra_physics_cols`.
+3. **P1 — Stage-A intermediate `else`-branch slot cap:** Capped intermediate Stage-A challengers to top `K_ch = 4` in Top-25 (verified with 25-DB + 80 narrow-spread challengers: `>= 21/25` DB preserved, lifting `H1` to **`0.57144`**).
+
+### Final Verified Release Numbers (`mlq 33230`, `148.12 s`, `2.21 GB` peak anon)
+Cited receipt: `data/tmp/clean_slim_stack_issuer_v2_20261205/release_pass/eval_report.json`.
+- **All 3 Independent SwapGuard Gates — STRICT PASS:** Terminal Mixed-Roster `passed=True` (`right=0.75640`, `perm=0.07662 <= 0.095`, `med_rho=-0.85734`, `perm_c1_fp=0`, `fg_eff r/p=0.7291/0.0238`); DB-Roster `passed=True` (`perm=0.09372 <= 0.100`, `med_rho=0.05289`); Pure-Physics `passed=True` (`perm=0.09028 <= 0.100`, `med_rho=0.11590`).
+- **Panels:** **`H1 = 0.57144`** (`+0.01377` vs `v13`, `2/154` R1 theft, `0` P2 theft), **`W1 C1 = 0.84904`** (`+0.01527` vs `v13`), **`W1 C2 = 0.86000`** (`+0.00446` vs `v13`), **`NP500 = 0.80215`** (`+0.02473` vs `v1`; DB `u_full = 0.83874`), strict OOF **`W1 C3/np DB-only = 0.37641`**, **`z_np DB/Empty = 0.03314 / 0.05564`**, `W1_EnvNP_DB = 0.93858`, `W1 C3 = 0.45486`, `BMG = 0.72318`.

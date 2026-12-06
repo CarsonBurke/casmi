@@ -503,13 +503,16 @@ def test_plugin_strict_allowlist_and_serving_schema_alignment(tmp_path: Path) ->
     assert not is_allowed_extra_physics_col("fwd6_lce_bilat")
     np.testing.assert_array_equal(df_enr["fwd6_lce_bilat"].to_numpy(), df["fwd6_lce_bilat"].to_numpy())
 
-    # Serving alignment: model trained WITHOUT extra cols must still align cleanly when extra cols are present!
+    # Serving guard: predict_components MUST fail closed if pre-extracted feats contain untrained extra_physics_cols!
     f_base = extract_clean_slim_features(df, slim_engines=True)
     issuer_base = _make_stub_issuer(f_base)
     f_extra = extract_clean_slim_features(df_enr, slim_engines=True, extra_physics_cols=attached)
     assert f_extra.x_phys.shape[1] > f_base.x_phys.shape[1]
-    comp = issuer_base.predict_components(f_extra)
-    assert comp["u_phys"].shape == (df_enr.height,)
+    with pytest.raises(ValueError, match="extra_physics_cols mismatch"):
+        issuer_base.predict_components(f_extra)
+    # Direct feature-matrix alignment by persisted name still aligns cleanly when extra columns are present
+    aligned = _align_feature_matrix(f_extra.x_phys, f_extra.phys_feat_names, f_base.phys_feat_names, context="test_align")
+    assert aligned.shape == f_base.x_phys.shape
 
     # Fail-closed when a persisted feature column is missing
     with pytest.raises(ValueError, match="Missing required persisted feature"):
@@ -588,8 +591,17 @@ def test_deterministic_canonical_metric_key_tie_breaking() -> None:
 
 
 def test_untrained_plugin_columns_zero_ulp_invariance(tmp_path: Path) -> None:
-    # Forbidden substrings anywhere in the column name must be rejected
-    for bad_col in ("su31_s2_rank", "su31_route", "su31_prior_v1", "su31_rank", "sm_phys_s2", "su31_ana_lib"):
+    # Forbidden substrings anywhere in the column name (case-insensitive!) must be rejected
+    for bad_col in (
+        "su31_s2_rank",
+        "su31_S2_RANK",
+        "SU31_Prior_V1",
+        "su31_route",
+        "su31_prior_v1",
+        "su31_rank",
+        "sm_phys_s2",
+        "su31_ana_lib",
+    ):
         assert not is_allowed_extra_physics_col(bad_col), f"Expected {bad_col} to be rejected"
 
     df = _make_synthetic_slate(n_q=3, n_db=6, n_nd=2, n_p2=0, seed=83)
@@ -629,8 +641,8 @@ def test_stagea_monotonic_cap_no_crowding_25db_80nd() -> None:
     u_full[db_pos] = np.linspace(5.0, 0.2, len(db_pos))
     u_phys[db_pos] = u_full[db_pos]
     u_nd[db_pos] = np.linspace(2.0, 0.0, len(db_pos))
-    # 80 challengers: max is 3.0 (jdiff_q = 3.0 - 2.0 = 1.0, in [0.85, 1.45)), spread smoothly down
-    u_nd[nd_pos] = np.linspace(3.0, -3.0, len(nd_pos))
+    # 80 narrow-spread challengers: max is 3.0 (jdiff_q = 3.0 - 2.0 = 1.0, in [0.85, 1.45)), spread only 0.02!
+    u_nd[nd_pos] = np.linspace(3.0, 2.98, len(nd_pos))
 
     comp = {
         "u_phys": u_phys,
@@ -648,17 +660,19 @@ def test_stagea_monotonic_cap_no_crowding_25db_80nd() -> None:
     }
     iss, _, _, _ = issuer.issue_top25_from_components(feats, comp, k=25)
     assert iss.height == 25
-    # Rank 1 must be DB, challengers must NOT tie at a flat ceiling, and DB ranks 2..25 must NOT be crowded out!
+    # Rank 1 must be DB, challengers must NOT tie at a flat ceiling, and at most 4 challengers may enter Top-25!
     assert bool(iss["is_db"][0]) is True
     nd_scores = iss.filter(~pl.col("is_db"))["score"].to_numpy()
+    assert len(nd_scores) <= 4, f"Too many challengers crowded Top-25: {len(nd_scores)}"
     if len(nd_scores) >= 2:
         assert np.unique(np.round(nd_scores, 8)).size == len(nd_scores), "Challengers flattened into ties!"
     n_db_in_top25 = int(iss["is_db"].sum())
-    assert n_db_in_top25 >= 5, f"DB ranks 2..25 were crowded out by challengers (only {n_db_in_top25}/25 DB)"
+    assert n_db_in_top25 >= 21, f"DB ranks 2..25 were crowded out by narrow-spread challengers (only {n_db_in_top25}/25 DB)"
 
 
 def test_terminal_swapguard_tie_aware_spearman() -> None:
     import importlib.util
+    import math
 
     script_path = Path(__file__).resolve().parents[1] / "scripts/specworld/train_eval_clean_slim_issuer.py"
     spec = importlib.util.spec_from_file_location("train_eval_clean_slim_issuer_mod", script_path)
@@ -673,3 +687,7 @@ def test_terminal_swapguard_tie_aware_spearman() -> None:
     iss_r2 = pl.DataFrame({"qid": [1, 1, 1], "metric_key": ["Z", "Y", "X"], "rank": [1, 2, 3]})
     iss_p2 = pl.DataFrame({"qid": [1, 1, 1], "metric_key": ["C", "B", "A"], "rank": [1, 2, 3]})
     assert _terminal_issued_median_rho(iss_r1, iss_p1) == _terminal_issued_median_rho(iss_r2, iss_p2)
+
+    # Zero comparable queries must return NaN (fail-closed), NEVER 0.0!
+    empty_df = pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String, "rank": pl.Int32})
+    assert math.isnan(_terminal_issued_median_rho(empty_df, empty_df))

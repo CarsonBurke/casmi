@@ -113,14 +113,15 @@ _FORBIDDEN_PLUGIN_SUBSTRINGS: tuple[str, ...] = (
 
 
 def is_allowed_extra_physics_col(col: str, *, slim_engines: bool = True) -> bool:
-    """Strict allowlist check for pure-physics plug-in columns."""
-    if col in _KEY_COLS or col in BANNED_LEGACY_AND_LEAK_COLUMNS:
+    """Strict case-insensitive allowlist check for pure-physics plug-in columns."""
+    col_l = col.lower()
+    if col_l in _KEY_COLS or col_l in BANNED_LEGACY_AND_LEAK_COLUMNS:
         return False
-    if any(sub in col for sub in _FORBIDDEN_PLUGIN_SUBSTRINGS):
+    if any(sub in col_l for sub in _FORBIDDEN_PLUGIN_SUBSTRINGS):
         return False
-    if slim_engines and any(col.startswith(s) for s in SCRAPPED_SLIM_ENGINE_COLUMNS):
+    if slim_engines and any(col_l.startswith(s) for s in SCRAPPED_SLIM_ENGINE_COLUMNS):
         return False
-    return (col in ALLOWED_EXTRA_PHYSICS_EXACT) or any(col.startswith(p) for p in ALLOWED_EXTRA_PHYSICS_PREFIXES)
+    return (col_l in ALLOWED_EXTRA_PHYSICS_EXACT) or any(col_l.startswith(p) for p in ALLOWED_EXTRA_PHYSICS_PREFIXES)
 
 
 def _align_feature_matrix(
@@ -501,6 +502,7 @@ class CleanSlimFeatures:
     full_feat_names: tuple[str, ...]
     nondb_feat_names: tuple[str, ...]
     fit_feat_names: tuple[str, ...]
+    extra_physics_cols: tuple[str, ...] = ()
 
 
 FIT_GATE_FEATURE_NAMES: tuple[str, ...] = tuple(
@@ -1112,6 +1114,7 @@ def extract_clean_slim_features(
         full_feat_names=tuple(full_names),
         nondb_feat_names=tuple(nondb_names),
         fit_feat_names=FIT_GATE_FEATURE_NAMES,
+        extra_physics_cols=tuple(extra_physics_cols),
     )
 
 
@@ -1773,6 +1776,11 @@ class CleanSlimStackIssuer:
     ) -> dict[str, np.ndarray]:
         """Compute ensemble-averaged `u_phys`, `u_full`, `u_nondb_sa`, `fit_gate`, `fg_eff`,
         `score_db`, `p_absent_db`, and `p_sa_nondb`."""
+        if tuple(feats.extra_physics_cols) != tuple(self.cfg.extra_physics_cols):
+            raise ValueError(
+                f"[CleanSlimStackIssuer.predict_components] extra_physics_cols mismatch: "
+                f"feats has {feats.extra_physics_cols!r}, trained model expects {self.cfg.extra_physics_cols!r}."
+            )
         n = len(feats.qids)
         nq = len(feats.unique_qids)
         inv_m = 1.0 / float(len(self.folds))
@@ -2146,7 +2154,17 @@ class CleanSlimStackIssuer:
                                 + (s_nd_q - snd_max) / max(t_nd, 0.25)
                             )
                         else:
+                            # Intermediate jdiff: monotonic shift below DB Rank-1 AND cap at most
+                            # top `K_ch = 4` challengers in the top-25 window so narrow-spread
+                            # challengers can NEVER crowd out DB ranks 2..25!
                             lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 1e-3)
+                            k_ch_cap = 4
+                            if len(lp_nd) > k_ch_cap:
+                                top_ch = np.argsort(-lp_nd, kind="stable")[:k_ch_cap]
+                                keep_ch = np.zeros(len(lp_nd), dtype=np.bool_)
+                                keep_ch[top_ch] = True
+                                db_tail_floor = float(np.min(lp_db)) - 1.0
+                                lp_nd = np.where(keep_ch, lp_nd, np.minimum(lp_nd, db_tail_floor) - 1e-3 * np.arange(len(lp_nd), dtype=np.float64) / max(len(lp_nd), 1))
                         lk[is_nd_sa_q] = lp_nd
                         if float(np.max(lp_nd)) > best_db_lp:
                             sa_nd_r1_queries += 1

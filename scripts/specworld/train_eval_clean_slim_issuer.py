@@ -146,7 +146,7 @@ def _terminal_issued_median_rho(iss_r: pl.DataFrame, iss_p: pl.DataFrame) -> flo
         rho_val = float(spearmanr(rv, pv).statistic)
         if math.isfinite(rho_val):
             rhos.append(rho_val)
-    return round(float(np.median(rhos)), 5) if rhos else 0.0
+    return round(float(np.median(rhos)), 5) if rhos else float("nan")
 
 
 def _build_mixed_sg_slate(
@@ -241,11 +241,21 @@ def _run_terminal_swapguard(
     ev_db = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r_db, sc_p_db)
 
     # Terminal Mixed-Roster MRR@25 & median Spearman rho on ACTUAL Top-25 issued keys!
-    # Keep ALL registered `sg_queries` in the denominator (truth absent from right roster => 0.0 RR).
+    # Build qid -> truth_key from the UNION of right DB, right mixed, and permuted rosters
+    # so writer/permuted hits are never undercounted, and keep ALL registered `sg_queries`
+    # in the denominator (missing truth => 0.0 RR).
+    truth_parts = [
+        f.filter(pl.col("is_true").fill_null(False)).select(
+            pl.col("qid").cast(pl.Int64),
+            pl.col("metric_key").cast(pl.String).alias("truth_key"),
+        )
+        for f in (sg_r_db, mix_r, mix_p)
+        if "is_true" in f.columns and "metric_key" in f.columns
+    ]
     sg_truth = (
-        sg_r_db.filter(pl.col("is_true").fill_null(False))
-        .select(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String).alias("truth_key"))
-        .unique("qid", keep="first")
+        pl.concat(truth_parts, how="vertical").unique("qid", keep="first")
+        if truth_parts
+        else pl.DataFrame(schema={"qid": pl.Int64, "truth_key": pl.String})
     )
     sg_own = (
         sg_queries.select(pl.col("qid").cast(pl.Int64))
@@ -260,9 +270,9 @@ def _run_terminal_swapguard(
     right_mix = round(float(rr_r_mix.mean()), 5)
     perm_mix = round(float(rr_p_mix.mean()), 5)
 
-    # Strict 3-gate aggregate: Terminal Mixed-Roster (<= 0.095, rho <= 0.250, 0 C1 FP)
+    # Strict 3-gate aggregate: Terminal Mixed-Roster (<= 0.095, finite rho <= 0.250, 0 C1 FP)
     # AND DB-Roster (<= 0.100, rho <= 0.250) AND Pure-Physics (<= 0.100, rho <= 0.250)
-    term_passed = bool((perm_mix <= 0.095) and (med_rho_mix <= 0.250) and (perm_c1_fp == 0))
+    term_passed = bool((perm_mix <= 0.095) and math.isfinite(med_rho_mix) and (med_rho_mix <= 0.250) and (perm_c1_fp == 0))
     passed = bool(term_passed and ev_db["passed"] and ev_phys["passed"])
     return {
         "passed": passed,
