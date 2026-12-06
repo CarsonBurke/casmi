@@ -215,7 +215,7 @@ def _terminal_med_rho(iss_r: pl.DataFrame, iss_p: pl.DataFrame) -> float:
         r_val = float(spearmanr(rv, pv).statistic)
         if np.isfinite(r_val):
             rhos.append(r_val)
-    return float(np.median(rhos)) if rhos else 0.0
+    return float(np.median(rhos)) if rhos else float("nan")
 
 
 def _count_r1_thefts(base_ranks: np.ndarray, new_ranks: np.ndarray) -> int:
@@ -223,14 +223,26 @@ def _count_r1_thefts(base_ranks: np.ndarray, new_ranks: np.ndarray) -> int:
 
 
 def _load_h2_only_embargo_keys() -> set[str]:
-    """Load the strict canonical H2-only embargo key set from `h2_embargo_mask_library_open_v2.npy`."""
+    """Load SHA-256 digest-verified canonical H2-only embargo keys (including `train_ik14s` aliases)."""
+    from scripts.specworld.build_specembed_v3_distill_index import load_verified_h2_library_embargo_mask
+
     mask_p = check_unsealed(DATA / "splits/h2_embargo_mask_library_open_v2.npy")
+    meta_p = check_unsealed(DATA / "splits/h2_embargo_mask_library_open_v2.json")
     st_p = check_unsealed(DATA / "library_open_v2/structures.parquet")
-    mask = np.load(mask_p)
-    st = pl.read_parquet(st_p, columns=["key"])
-    if len(mask) != st.height:
-        raise ValueError(f"H2 embargo mask length {len(mask)} != library_open_v2 structures {st.height}")
-    return {str(k)[:14] for k, m in zip(st["key"].to_list(), mask.tolist(), strict=True) if m and k}
+    h2_mask, _ = load_verified_h2_library_embargo_mask(mask_p, meta_p, st_p)
+    lib_full = pl.read_parquet(st_p, columns=["key", "train_ik14s"])
+    if lib_full.height != len(h2_mask):
+        raise RuntimeError(f"H2 embargo mask length {len(h2_mask)} != library_open_v2 structures {lib_full.height}")
+    lib_df = lib_full.filter(pl.Series(h2_mask))
+    out: set[str] = set()
+    for k, tiks in zip(lib_df["key"].to_list(), lib_df["train_ik14s"].to_list(), strict=True):
+        if k:
+            out.add(str(k)[:14])
+        if tiks:
+            for t in tiks:
+                if t:
+                    out.add(str(t)[:14])
+    return out
 
 
 def _acquisition_matched_derangement(
@@ -286,7 +298,9 @@ def _acquisition_matched_derangement(
         while i < n:
             if n - i == 3:
                 group = items[i : i + 3]
-                if max(abs(group[1][1] - group[0][1]), abs(group[2][1] - group[0][1])) <= max_mass_jump_da:
+                s0, s1, s2 = set(q2sp[group[0][0]]), set(q2sp[group[1][0]]), set(q2sp[group[2][0]])
+                disjoint_3 = s0.isdisjoint(s1) and s1.isdisjoint(s2) and s2.isdisjoint(s0)
+                if disjoint_3 and max(abs(group[1][1] - group[0][1]), abs(group[2][1] - group[0][1])) <= max_mass_jump_da:
                     wrong_map[group[0][0]] = q2sp[group[1][0]]
                     wrong_map[group[1][0]] = q2sp[group[2][0]]
                     wrong_map[group[2][0]] = q2sp[group[0][0]]
@@ -295,7 +309,8 @@ def _acquisition_matched_derangement(
                 i += 3
             else:
                 (q0, m0), (q1, m1) = items[i], items[i + 1]
-                if abs(m1 - m0) <= max_mass_jump_da:
+                disjoint_2 = set(q2sp[q0]).isdisjoint(q2sp[q1])
+                if disjoint_2 and abs(m1 - m0) <= max_mass_jump_da:
                     wrong_map[q0] = q2sp[q1]
                     wrong_map[q1] = q2sp[q0]
                 else:
@@ -1261,7 +1276,7 @@ def run_eval_2x2(out_dir: Path) -> None:
             rr_sgr, _ = _eval_issued_mrr(iss_sgr, np500_owners)
             rr_sgp, _ = _eval_issued_mrr(iss_sgp, np500_owners)
             sg_rho = _terminal_med_rho(iss_sgr, iss_sgp)
-            sg_pass = (float(rr_sgp.mean()) <= 0.100) and (sg_rho <= 0.250)
+            sg_pass = bool(np.isfinite(sg_rho)) and (float(rr_sgp.mean()) <= 0.100) and (sg_rho <= 0.250)
 
             rr_store[cell_key] = {
                 "c3np": rr_c3,

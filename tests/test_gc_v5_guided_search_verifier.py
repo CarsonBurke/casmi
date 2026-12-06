@@ -480,3 +480,60 @@ def test_r2_p2_4_incumbent_context_blank_and_duplicate_key_invariance() -> None:
     assert ctx_a[1]["f6_m1"] == 8.0
     assert ctx_b[1]["f6_m1"] == 8.0
     assert ctx_a[1]["f6_exp_m1"] == ctx_b[1]["f6_exp_m1"] == 0.7
+
+
+def test_r3_p1_disjoint_scans_nan_rho_and_p2_c1_blank_e2e_tiebreak() -> None:
+    """Round-3 regression: disjoint scan-ID derangement, NaN SwapGuard rho on 0 comparable queries,
+    blank-key filtering before C1 lock, and e2e_v10/e2e_v2 tie-breaking invariance."""
+    import importlib.util
+    import math
+    from pathlib import Path
+    from unittest.mock import patch
+
+    script_p = Path(__file__).resolve().parents[1] / "scripts/specworld/eval_gc_v5_2x2.py"
+    spec = importlib.util.spec_from_file_location("eval_gc_v5_2x2_r3", script_p)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. Disjoint scan-ID check: QIDs 0 and 1 share scan ID 99 -> MUST be excluded!
+    class _FakeStore:
+        def __init__(self, _p: Path) -> None:
+            self.adduct_id = np.zeros(105, dtype=np.int32)
+            self.precursor_mz = np.full(105, 300.0, dtype=np.float64)
+            self.ce = np.full((105, 1), 30.0, dtype=np.float32)
+
+    with (
+        patch.object(mod, "SpectrumStore", _FakeStore),
+        patch.object(mod, "_build_store_pol_lut", lambda _s: np.array([1], dtype=np.int32)),
+        patch.object(mod, "check_unsealed", lambda p: p),
+    ):
+        wmap, n_excl = mod._acquisition_matched_derangement(
+            [{"qid": 0}, {"qid": 1}], {0: [1, 99], 1: [2, 99]}, Path("fake")
+        )
+    assert wmap == {}
+    assert n_excl == 2
+
+    # 2. SwapGuard _terminal_med_rho returns NaN (never 0.0!) when 0 queries are comparable
+    empty_iss = pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String, "rank": pl.Int32})
+    assert math.isnan(mod._terminal_med_rho(empty_iss, empty_iss))
+
+    # 3. P2: blank-key row with c1_prob=0.99 MUST NOT trigger C1 lock; exact (score, fwd6, expl) ties
+    #    break deterministically by (e2e_score, e2e_v2_score) regardless of row order!
+    df_a = pl.DataFrame(
+        {
+            "qid": [1, 1, 1],
+            "metric_key": ["", "MK_A", "MK_A"],
+            "base_score": [99.0, 5.0, 5.0],
+            "fwd6_lce_bilat": [10.0, 4.0, 4.0],
+            "fwd6_explained": [0.9, 0.5, 0.5],
+            "e2e_score": [5.0, 1.0, 3.5],
+            "e2e_v2_score": [5.0, 0.5, 2.0],
+            "c1_prob": [0.99, 0.10, 0.10],
+            "c1_max_n_matched": [5, 0, 0],
+        }
+    )
+    ctx_a = compute_incumbent_context(df_a)
+    ctx_b = compute_incumbent_context(df_a.reverse())
+    assert ctx_a[1]["inc_c1_m1_prob"] == 0.0
+    assert ctx_a[1]["inc_fit_gate"] == ctx_b[1]["inc_fit_gate"]

@@ -217,17 +217,29 @@ def compute_incumbent_context(
             if "fwd6_explained" in cols
             else np.full(grp.height, np.nan)
         )
-        # P2 #4: filter blank keys & deduplicate by canonical metric_key identically to issuance,
-        # breaking duplicate ties deterministically by (valid_rk, f6, f6_exp) so row reversal never changes ref!
+        e10_arr = (
+            grp[e2e10_col].cast(pl.Float64).fill_nan(None).to_numpy()
+            if e2e10_col is not None
+            else np.full(grp.height, np.nan)
+        )
+        e2_arr = (
+            grp[e2e2_col].cast(pl.Float64).fill_nan(None).to_numpy()
+            if e2e2_col is not None
+            else np.full(grp.height, np.nan)
+        )
+        # P2 #3/#4: filter blank keys & deduplicate by canonical metric_key identically to issuance,
+        # breaking duplicate ties deterministically by (valid_rk, f6, f6_exp, e10, e2) so row order never changes ref!
         if mk_col is not None:
             mks_q = [str(m or "") for m in grp[mk_col].cast(pl.String).to_list()]
-            best_by_mk: dict[str, tuple[tuple[float, float, float], int]] = {}
+            best_by_mk: dict[str, tuple[tuple[float, float, float, float, float], int]] = {}
             for idx, mk in enumerate(mks_q):
                 if not mk:
                     continue
                 f6_v = float(f6[idx]) if np.isfinite(f6[idx]) else -1e9
                 ex_v = float(f6_exp[idx]) if np.isfinite(f6_exp[idx]) else -1e9
-                key_tuple = (float(valid_rk[idx]), f6_v, ex_v)
+                e10_v = float(e10_arr[idx]) if np.isfinite(e10_arr[idx]) else -1e9
+                e2_v = float(e2_arr[idx]) if np.isfinite(e2_arr[idx]) else -1e9
+                key_tuple = (float(valid_rk[idx]), f6_v, ex_v, e10_v, e2_v)
                 prev = best_by_mk.get(mk)
                 if prev is None or key_tuple > prev[0]:
                     best_by_mk[mk] = (key_tuple, idx)
@@ -248,12 +260,12 @@ def compute_incumbent_context(
         f6_mmax = float(np.max(f6_fin)) if len(f6_fin) else f6_m1
         f6_exp_m1 = float(f6_exp[top1]) if np.isfinite(f6_exp[top1]) else 0.0
 
-        # C1 library confirmation
+        # C1 library confirmation (strictly over non-blank deduplicated rows!)
         c1_m1 = 0.0
         if "c1_prob" in cols:
-            c1_p = grp["c1_prob"].cast(pl.Float64).fill_nan(None).to_numpy()
+            c1_p = grp["c1_prob"].cast(pl.Float64).fill_nan(None).to_numpy()[dedup_arr]
             if "c1_max_n_matched" in cols:
-                c1_nm = grp["c1_max_n_matched"].cast(pl.Int32).fill_null(0).to_numpy()
+                c1_nm = grp["c1_max_n_matched"].cast(pl.Int32).fill_null(0).to_numpy()[dedup_arr]
                 c1_ok = np.isfinite(c1_p) & (c1_nm >= int(c1_min_peaks))
             else:
                 c1_ok = np.isfinite(c1_p)
