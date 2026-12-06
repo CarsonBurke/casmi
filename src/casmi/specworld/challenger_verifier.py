@@ -227,19 +227,33 @@ def compute_incumbent_context(
             if e2e2_col is not None
             else np.full(grp.height, np.nan)
         )
-        # P2 #3/#4: filter blank keys & deduplicate by canonical metric_key identically to issuance,
-        # breaking duplicate ties deterministically by (valid_rk, f6, f6_exp, e10, e2) so row order never changes ref!
+        # Per-row verified C1 probability (used both for tie-breaking and max-C1 preservation across duplicate keys!)
+        if "c1_prob" in cols:
+            c1_raw = grp["c1_prob"].cast(pl.Float64).fill_nan(None).to_numpy()
+            if "c1_max_n_matched" in cols:
+                c1_nm_raw = grp["c1_max_n_matched"].cast(pl.Int32).fill_null(0).to_numpy()
+                c1_ver_arr = np.where(np.isfinite(c1_raw) & (c1_nm_raw >= int(c1_min_peaks)), c1_raw, 0.0)
+            else:
+                c1_ver_arr = np.where(np.isfinite(c1_raw), c1_raw, 0.0)
+        else:
+            c1_ver_arr = np.zeros(grp.height, dtype=np.float64)
+
+        # P2 #3/#4 + R4 P1: filter blank keys & deduplicate by canonical metric_key identically to issuance,
+        # preserving max verified C1 across all non-blank rows and breaking ties deterministically!
+        non_blank_indices: list[int] = []
         if mk_col is not None:
             mks_q = [str(m or "") for m in grp[mk_col].cast(pl.String).to_list()]
-            best_by_mk: dict[str, tuple[tuple[float, float, float, float, float], int]] = {}
+            best_by_mk: dict[str, tuple[tuple[float, float, float, float, float, float], int]] = {}
             for idx, mk in enumerate(mks_q):
                 if not mk:
                     continue
+                non_blank_indices.append(idx)
                 f6_v = float(f6[idx]) if np.isfinite(f6[idx]) else -1e9
                 ex_v = float(f6_exp[idx]) if np.isfinite(f6_exp[idx]) else -1e9
                 e10_v = float(e10_arr[idx]) if np.isfinite(e10_arr[idx]) else -1e9
                 e2_v = float(e2_arr[idx]) if np.isfinite(e2_arr[idx]) else -1e9
-                key_tuple = (float(valid_rk[idx]), f6_v, ex_v, e10_v, e2_v)
+                c1_v = float(c1_ver_arr[idx])
+                key_tuple = (float(valid_rk[idx]), f6_v, ex_v, e10_v, e2_v, c1_v)
                 prev = best_by_mk.get(mk)
                 if prev is None or key_tuple > prev[0]:
                     best_by_mk[mk] = (key_tuple, idx)
@@ -247,6 +261,7 @@ def compute_incumbent_context(
                 continue
             dedup_indices = [idx for _, (_, idx) in sorted(best_by_mk.items(), key=lambda kv: (-kv[1][0][0], kv[0]))]
         else:
+            non_blank_indices = list(range(grp.height))
             dedup_indices = sorted(range(grp.height), key=lambda idx: -float(valid_rk[idx]))
 
         top1 = int(dedup_indices[0])
@@ -260,17 +275,8 @@ def compute_incumbent_context(
         f6_mmax = float(np.max(f6_fin)) if len(f6_fin) else f6_m1
         f6_exp_m1 = float(f6_exp[top1]) if np.isfinite(f6_exp[top1]) else 0.0
 
-        # C1 library confirmation (strictly over non-blank deduplicated rows!)
-        c1_m1 = 0.0
-        if "c1_prob" in cols:
-            c1_p = grp["c1_prob"].cast(pl.Float64).fill_nan(None).to_numpy()[dedup_arr]
-            if "c1_max_n_matched" in cols:
-                c1_nm = grp["c1_max_n_matched"].cast(pl.Int32).fill_null(0).to_numpy()[dedup_arr]
-                c1_ok = np.isfinite(c1_p) & (c1_nm >= int(c1_min_peaks))
-            else:
-                c1_ok = np.isfinite(c1_p)
-            if np.any(c1_ok):
-                c1_m1 = float(np.max(c1_p[c1_ok]))
+        # C1 library confirmation: max verified C1 across ALL non-blank rows (never dropped by dedupe!)
+        c1_m1 = float(np.max(c1_ver_arr[np.asarray(non_blank_indices, dtype=np.int64)])) if non_blank_indices else 0.0
 
         # E2E-v10.2 and E2E-v2 incumbent gaps & absolute fit
         e10_gap = 0.0

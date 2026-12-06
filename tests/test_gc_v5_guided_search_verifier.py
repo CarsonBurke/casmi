@@ -537,3 +537,20 @@ def test_r3_p1_disjoint_scans_nan_rho_and_p2_c1_blank_e2e_tiebreak() -> None:
     ctx_b = compute_incumbent_context(df_a.reverse())
     assert ctx_a[1]["inc_c1_m1_prob"] == 0.0
     assert ctx_a[1]["inc_fit_gate"] == ctx_b[1]["inc_fit_gate"]
+
+
+def test_r4_p1_duplicate_key_preserves_max_verified_c1_order_invariant() -> None:
+    """Round-4 P1 regression: reversing two tied same-key rows with c1=0.95 vs 0.0 preserves c1=0.95."""
+    df_a = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "metric_key": ["MK_A", "MK_A"],
+            "base_score": [5.0, 5.0],
+            "fwd6_lce_bilat": [4.0, 4.0],
+            "fwd6_explained": [0.5, 0.5],
+            "c1_prob": [0.95, 0.0],
+            "c1_max_n_matched": [4, 0],
+        }
+    )
+    assert compute_incumbent_context(df_a)[1]["inc_c1_m1_prob"] == 0.95
+    assert compute_incumbent_context(df_a.reverse())[1]["inc_c1_m1_prob"] == 0.95
