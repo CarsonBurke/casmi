@@ -442,6 +442,8 @@ def validate_and_publish_stage_b(
         raise RuntimeError(
             f"FAIL-CLOSED: Stage-B reported duplicate_smiles_post_padding={rec.get('duplicate_smiles_post_padding')}"
         )
+    if int(rec.get("n_fallback_rows", -1)) != 0:
+        raise RuntimeError(f"FAIL-CLOSED: Stage-B reported n_fallback_rows={rec.get('n_fallback_rows')} (expected 0)")
 
     with sample_path.open("r", newline="") as fh:
         s_rows = list(csv.reader(fh))

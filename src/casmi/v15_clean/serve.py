@@ -72,7 +72,7 @@ from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack, score_forwa
 from casmi.v10_native.formula_v11 import _fill_missing_formulas_by_smiles
 from casmi.writer.specuni_score import pack_cands_and_spectra
 
-FORBIDDEN_V15_COLS: frozenset[str] = frozenset({"s2", "pc_sids", "in_library"})
+FORBIDDEN_V15_COLS: frozenset[str] = frozenset({"s2", "pc_sids", "in_library", "release"})
 
 CLEAN_DB_PRIOR_COLS: tuple[str, ...] = (
     "in_coconut",
@@ -261,14 +261,15 @@ def _select_stagea_top_k(
     is_edit_expr = (~is_wri_raw) & (~is_mem_raw)
     is_wri_expr = is_wri_raw | (is_gen_raw & (~is_db_expr) & (~is_edit_expr))
 
-    # Order within each bucket by clean Stage-A release/s/q score (NEVER `s2`!).
+    # Order within each bucket strictly by clean Stage-A physics/writer score (`f0` / `s` / `q`),
+    # NEVER `release` / `s2` / `in_library` (already stripped on ingestion!).
     rank_expr = (
-        pl.col("release").cast(pl.Float64).fill_null(-1e9)
-        if "release" in df.columns
+        pl.col("f0").cast(pl.Float64).fill_null(-1e9)
+        if "f0" in df.columns
         else (
             pl.col("s").cast(pl.Float64).fill_null(-1e9)
             if "s" in df.columns
-            else pl.lit(0.0)
+            else (pl.col("q").cast(pl.Float64).fill_null(-1e9) if "q" in df.columns else pl.lit(0.0))
         )
     )
     df = df.with_columns(
@@ -1136,22 +1137,32 @@ def _score_e2e_equal_live(
         pl.col("ik14").cast(pl.String),
         pl.col("score").cast(pl.Float64).alias("e2e_v2_eq_score"),
     )
-    merged = (
-        slate.select("qid", "ik14", "is_db", "is_edit_stagea")
-        .join(d10, on=["qid", "ik14"], how="left")
-        .join(d2, on=["qid", "ik14"], how="left")
-        .with_columns(
-            pl.when(pl.col("is_db") | pl.col("is_edit_stagea"))
-            .then(pl.col("e2e_v10_eq_score"))
-            .otherwise(None)
-            .alias("e2e_score"),
-            pl.when(pl.col("is_db") | pl.col("is_edit_stagea"))
-            .then(pl.col("e2e_v2_eq_score"))
-            .otherwise(None)
-            .alias("e2e_v2_score"),
+    has_existing_e2e = "e2e_score" in slate.columns and "e2e_v2_score" in slate.columns
+    if has_existing_e2e:
+        # Offline replay parity: preserve existing DB/SA_edit `e2e_score` / `e2e_v2_score` 0.0 ULP
+        # untouched and emit ONLY `e2e_v10_eq_score` / `e2e_v2_eq_score` for `coalesce_sawri`!
+        merged = (
+            slate.select("qid", "ik14")
+            .join(d10, on=["qid", "ik14"], how="left")
+            .join(d2, on=["qid", "ik14"], how="left")
         )
-        .drop("is_db", "is_edit_stagea")
-    )
+    else:
+        merged = (
+            slate.select("qid", "ik14", "is_db", "is_edit_stagea")
+            .join(d10, on=["qid", "ik14"], how="left")
+            .join(d2, on=["qid", "ik14"], how="left")
+            .with_columns(
+                pl.when(pl.col("is_db") | pl.col("is_edit_stagea"))
+                .then(pl.col("e2e_v10_eq_score"))
+                .otherwise(None)
+                .alias("e2e_score"),
+                pl.when(pl.col("is_db") | pl.col("is_edit_stagea"))
+                .then(pl.col("e2e_v2_eq_score"))
+                .otherwise(None)
+                .alias("e2e_v2_score"),
+            )
+            .drop("is_db", "is_edit_stagea")
+        )
     return merged, {
         "wall_s": round(time.monotonic() - t0, 2),
         "peak_vram_gib": max(peak_v10, peak_v2),
@@ -1410,10 +1421,24 @@ def score_v15_shard_live(
     )
     peak_f6 = _clear_cuda(device)
     fwd6_expl = np.clip(1.0 - np.asarray(unm6, dtype=np.float64), 0.0, 1.0)
+    # Write Forward-v6b-v2 into dedicated `fwd6v2_*` columns; preserve existing base `fwd6_*`
+    # columns untouched (`substitute_fwd6v2: false` parity), coalescing ONLY when absent on live test.
     scored = slate.with_columns(
-        pl.Series("fwd6_lce_bilat", np.asarray(lce6, dtype=np.float64), dtype=pl.Float64),
-        pl.Series("fwd6_explained", fwd6_expl, dtype=pl.Float64),
+        pl.Series("fwd6v2_lce_bilat", np.asarray(lce6, dtype=np.float64), dtype=pl.Float64),
+        pl.Series("fwd6v2_explained", fwd6_expl, dtype=pl.Float64),
     )
+    if "fwd6_lce_bilat" in scored.columns:
+        scored = scored.with_columns(
+            pl.coalesce([pl.col("fwd6_lce_bilat").cast(pl.Float64), pl.col("fwd6v2_lce_bilat")]).alias("fwd6_lce_bilat")
+        )
+    else:
+        scored = scored.with_columns(pl.col("fwd6v2_lce_bilat").alias("fwd6_lce_bilat"))
+    if "fwd6_explained" in scored.columns:
+        scored = scored.with_columns(
+            pl.coalesce([pl.col("fwd6_explained").cast(pl.Float64), pl.col("fwd6v2_explained")]).alias("fwd6_explained")
+        )
+    else:
+        scored = scored.with_columns(pl.col("fwd6v2_explained").alias("fwd6_explained"))
     telemetry["fwd6b_v2"] = {
         "wall_s": round(time.monotonic() - t1, 2),
         "peak_vram_gib": peak_f6,

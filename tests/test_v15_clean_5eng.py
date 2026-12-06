@@ -110,21 +110,48 @@ def test_prepare_stagea_slate_strips_forbidden_and_caps() -> None:
 def test_prepare_stagea_dedups_before_route_caps() -> None:
     """Upstream duplicates (same canonical metric_key) must NOT displace unique candidates."""
     rows = [
-        # 4 duplicate drawings of ethanol (same canonical metric_key!) at top upstream ranks
-        {"qid": 1, "ik14": "ETH_A", "smiles": "CCO", "written": False, "member": True, "generated": False, "release": 100.0},
-        {"qid": 1, "ik14": "ETH_B", "smiles": "OCC", "written": False, "member": True, "generated": False, "release": 99.0},
-        {"qid": 1, "ik14": "ETH_C", "smiles": "C(C)O", "written": False, "member": True, "generated": False, "release": 98.0},
-        {"qid": 1, "ik14": "ETH_D", "smiles": "[CH3][CH2]O", "written": False, "member": True, "generated": False, "release": 97.0},
+        # 4 duplicate drawings of ethanol (same canonical metric_key!) at top upstream f0 ranks
+        {"qid": 1, "ik14": "ETH_A", "smiles": "CCO", "written": False, "member": True, "generated": False, "f0": 100.0},
+        {"qid": 1, "ik14": "ETH_B", "smiles": "OCC", "written": False, "member": True, "generated": False, "f0": 99.0},
+        {"qid": 1, "ik14": "ETH_C", "smiles": "C(C)O", "written": False, "member": True, "generated": False, "f0": 98.0},
+        {"qid": 1, "ik14": "ETH_D", "smiles": "[CH3][CH2]O", "written": False, "member": True, "generated": False, "f0": 97.0},
         # 2 unique candidates ranked below the duplicates; with k_db=3, ALL 3 unique keys must survive!
-        {"qid": 1, "ik14": "PROP_1", "smiles": "CCCO", "written": False, "member": True, "generated": False, "release": 50.0},
-        {"qid": 1, "ik14": "BUT_1", "smiles": "CCCCO", "written": False, "member": True, "generated": False, "release": 40.0},
-        {"qid": 1, "ik14": "PENT_1", "smiles": "CCCCCO", "written": False, "member": True, "generated": False, "release": 10.0},
+        {"qid": 1, "ik14": "PROP_1", "smiles": "CCCO", "written": False, "member": True, "generated": False, "f0": 50.0},
+        {"qid": 1, "ik14": "BUT_1", "smiles": "CCCCO", "written": False, "member": True, "generated": False, "f0": 40.0},
+        {"qid": 1, "ik14": "PENT_1", "smiles": "CCCCCO", "written": False, "member": True, "generated": False, "f0": 10.0},
     ]
     slate = prepare_v15_stagea_slate(pl.DataFrame(rows), k_db=3, k_edit=2, k_wri=2, workers=1)
     assert slate.height == 3
     iks = set(slate["ik14"].to_list())
-    # Best upstream drawing of ethanol ("ETH_A", release=100) + PROP_1 + BUT_1 survive (duplicates did not displace BUT_1!)
+    # Best upstream drawing of ethanol ("ETH_A", f0=100) + PROP_1 + BUT_1 survive (duplicates did not displace BUT_1!)
     assert iks == {"ETH_A", "PROP_1", "BUT_1"}
+
+
+def test_prepare_stagea_invariant_to_release_s2_in_library() -> None:
+    """Mutating forbidden legacy `release` / `s2` / `in_library` must cause 0.0 change in selected roster."""
+    base_rows = [
+        {
+            "qid": 1,
+            "ik14": f"DB{i:012d}",
+            "smiles": "C" * (i + 2) + "O",
+            "written": False,
+            "member": True,
+            "generated": False,
+            "f0": float(20 - i),
+            "release": float(20 - i),
+            "s2": float(20 - i),
+            "in_library": i % 2 == 0,
+        }
+        for i in range(15)
+    ]
+    mut_rows = [
+        dict(r, release=-float(r["release"]), s2=-float(r["s2"]), in_library=not r["in_library"])
+        for r in base_rows
+    ]
+    s_base = prepare_v15_stagea_slate(pl.DataFrame(base_rows), k_db=5, k_edit=2, k_wri=2, workers=1)
+    s_mut = prepare_v15_stagea_slate(pl.DataFrame(mut_rows), k_db=5, k_edit=2, k_wri=2, workers=1)
+    assert s_base.equals(s_mut)
+    assert_no_forbidden_v15_cols(s_base.columns)
 
 
 def test_kernel_default_commit_stub_and_rerun_flag_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -250,6 +277,7 @@ def test_validate_and_publish_stage_b_fail_closed(tmp_path: Path) -> None:
         "nan_scores": 0,
         "duplicate_metric_keys": 0,
         "duplicate_smiles_post_padding": 0,
+        "n_fallback_rows": 0,
         "submission_sha256": sha256_file(cand),
         "submission_bytes": int(cand.stat().st_size),
     }
@@ -263,6 +291,11 @@ def test_validate_and_publish_stage_b_fail_closed(tmp_path: Path) -> None:
     # Non-zero nan_scores fails closed
     rec_p.write_text(json.dumps(dict(rec, nan_scores=1)))
     with pytest.raises(RuntimeError, match="nan_scores"):
+        km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
+
+    # Non-zero n_fallback_rows fails closed
+    rec_p.write_text(json.dumps(dict(rec, n_fallback_rows=1)))
+    with pytest.raises(RuntimeError, match="n_fallback_rows"):
         km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
 
     # Duplicate post-padding SMILES in candidate CSV fails closed
