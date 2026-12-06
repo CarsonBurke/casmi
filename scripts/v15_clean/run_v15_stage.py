@@ -22,6 +22,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+# Must precede `import torch` / CUDA initialisation so `casmi.cuda_graph.use_expandable_segments()` succeeds.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 import polars as pl
 import torch
 
