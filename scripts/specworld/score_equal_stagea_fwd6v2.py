@@ -252,15 +252,21 @@ def _verify_triple_input_provenance(
                 f"[merge_triple] FAIL-CLOSED sdelta sg_right.parquet SHA-256 mismatch: "
                 f"{live_sd_right} != {sd_prov['sg_right_parquet_sha256']}"
             )
-    if isinstance(sd_prov.get("parquet_sha256"), dict):
-        for panel in panels:
-            exp_h = sd_prov["parquet_sha256"].get(panel)
-            if exp_h is not None:
-                live_h = _sha256_file(sdelta_scores_dir / f"{panel}.parquet")
-                if live_h != exp_h:
-                    raise RuntimeError(
-                        f"[merge_triple] FAIL-CLOSED sdelta_scores/{panel}.parquet SHA-256 mismatch: {live_h} != {exp_h}"
-                    )
+    sd_hashes = sd_prov.get("parquet_sha256")
+    if not isinstance(sd_hashes, dict):
+        raise RuntimeError(
+            f"[merge_triple] FAIL-CLOSED: {sd_prov_path} missing required per-slate parquet_sha256 map!"
+        )
+    for panel in panels:
+        sd_p = sdelta_scores_dir / f"{panel}.parquet"
+        if not sd_p.is_file():
+            raise RuntimeError(f"[merge_triple] FAIL-CLOSED: missing sdelta input {sd_p}")
+        exp_h = sd_hashes.get(panel)
+        live_h = _sha256_file(sd_p)
+        if not exp_h or live_h != exp_h:
+            raise RuntimeError(
+                f"[merge_triple] FAIL-CLOSED sdelta_scores/{panel}.parquet SHA-256 mismatch: {live_h} != {exp_h}"
+            )
     return fwd_prov, su_prov, sdelta_scores_dir, sd_prov
 
 

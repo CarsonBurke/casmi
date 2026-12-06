@@ -1915,6 +1915,7 @@ def test_merge_triple_input_provenance_fail_closed(tmp_path: Path) -> None:
                 "sg_perm_donor_sha256": EXPECTED_SG_PERM_SHA256,
                 "sg_perm_parquet_sha256": sd_h["sg_perm"],
                 "sg_right_parquet_sha256": sd_h["sg_right"],
+                "parquet_sha256": sd_h,
             }
         )
     )
@@ -1956,6 +1957,69 @@ def test_substitute_fwd6v2_fail_closed_on_missing_stagea(tmp_path: Path) -> None
     plug_nan.write_parquet(p_nan)
     with pytest.raises(ValueError, match="FAIL-CLOSED"):
         attach_extra_physics_parquets(df, [p_nan], slim_engines=True, substitute_fwd6v2=True)
+
+
+def test_merge_triple_requires_all_sdelta_slate_hashes(tmp_path: Path) -> None:
+    """Round-2 P1 #1: Triple merge fails closed if sdelta_provenance.json omits any panel's parquet_sha256."""
+    import json
+
+    from scripts.specworld.score_equal_stagea_fwd6v2 import (
+        EXPECTED_SG_PERM_SHA256,
+        _sha256_file,
+        _verify_triple_input_provenance,
+    )
+
+    panels = ("w1", "sg_right", "sg_perm")
+    fwd_dir, su_dir, sd_dir = tmp_path / "fwd", tmp_path / "su", tmp_path / "sd"
+    (fwd_dir / "fwd6v2_scores").mkdir(parents=True)
+    (su_dir / "su33_scores").mkdir(parents=True)
+    sd_dir.mkdir(parents=True)
+    fwd_h, su_h, sd_h = {}, {}, {}
+    for p in panels:
+        fp, sp, dp = fwd_dir / "fwd6v2_scores" / f"{p}.parquet", su_dir / "su33_scores" / f"{p}.parquet", sd_dir / f"{p}.parquet"
+        pl.DataFrame({"qid": [1], "ik14": ["K1"], "fwd6v2_lce_bilat": [1.0]}).write_parquet(fp)
+        pl.DataFrame({"qid": [1], "ik14": ["K1"], "su33_score": [1.0]}).write_parquet(sp)
+        pl.DataFrame({"qid": [1], "ik14": ["K1"], "sdelta_score": [1.0]}).write_parquet(dp)
+        fwd_h[p], su_h[p], sd_h[p] = _sha256_file(fp), _sha256_file(sp), _sha256_file(dp)
+
+    (fwd_dir / "provenance.json").write_text(json.dumps({"sg_perm_donor_sha256": EXPECTED_SG_PERM_SHA256, "per_slate_sha256": fwd_h}))
+    (su_dir / "su33_provenance.json").write_text(json.dumps({"specuni_ckpt_sha256": "su_ck", "parquet_sha256": su_h}))
+    (su_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "specuni_provenance": {"specuni_ckpt_sha256": "su_ck", "parquet_sha256": su_h},
+                "sdelta_sg_perm_provenance": {
+                    "sdelta_scores_dir": str(sd_dir),
+                    "sg_perm_donor_sha256": EXPECTED_SG_PERM_SHA256,
+                    "sg_perm_parquet_sha256": sd_h["sg_perm"],
+                },
+            }
+        )
+    )
+    # Missing w1 from parquet_sha256 -> must fail closed!
+    (sd_dir / "sdelta_provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": EXPECTED_SG_PERM_SHA256,
+                "sg_perm_parquet_sha256": sd_h["sg_perm"],
+                "sg_right_parquet_sha256": sd_h["sg_right"],
+                "parquet_sha256": {"sg_right": sd_h["sg_right"], "sg_perm": sd_h["sg_perm"]},
+            }
+        )
+    )
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED sdelta_scores/w1.parquet"):
+        _verify_triple_input_provenance(fwd_dir, su_dir, panels=panels)
+
+
+def test_substitute_fwd6v2_fail_closed_on_missing_parquets(tmp_path: Path) -> None:
+    """Round-2 P1 #2: `substitute_fwd6v2=True` raises ValueError when extra_physics_parquets is empty or missing."""
+    df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=1, n_p2=0, seed=411)
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, None, slim_engines=True, substitute_fwd6v2=True)
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, [], slim_engines=True, substitute_fwd6v2=True)
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, [tmp_path / "does_not_exist.parquet"], slim_engines=True, substitute_fwd6v2=True)
 
 
 

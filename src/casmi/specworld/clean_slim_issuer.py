@@ -174,6 +174,10 @@ def attach_extra_physics_parquets(
     Returns `(enriched_df, attached_physics_col_names)`.
     """
     if not extra_physics_parquets:
+        if substitute_fwd6v2:
+            raise ValueError(
+                "[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True requires extra_physics_parquets!"
+            )
         return df, ()
 
     _FWD6V2_SUB_MAP = (
@@ -189,6 +193,10 @@ def attach_extra_physics_parquets(
     for p_raw in extra_physics_parquets:
         p = Path(p_raw)
         if not p.is_file():
+            if substitute_fwd6v2:
+                raise ValueError(
+                    f"[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True missing parquet {p}!"
+                )
             continue
         ext = pl.read_parquet(p)
         if ext.height == 0 or "qid" not in ext.columns:
@@ -223,7 +231,11 @@ def attach_extra_physics_parquets(
             if c not in attached:
                 attached.append(c)
 
-    if substitute_fwd6v2 and loaded_any:
+    if substitute_fwd6v2:
+        if not loaded_any:
+            raise ValueError(
+                "[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True loaded no extra_physics_parquets!"
+            )
         if "is_pass2_c3" in out.columns:
             is_p2_expr = pl.col("is_pass2_c3").cast(pl.Boolean).fill_null(False)
         elif "is_pass2" in out.columns:
@@ -2517,7 +2529,7 @@ class CleanSlimStackIssuer:
         # Only attach/use the exact `extra_physics_cols` persisted in this trained bundle
         # so untrained plug-in columns (even predeclared slots like `su30_norag`) can NEVER
         # alter `u_phys`, `fit_gate`, or issued scores!
-        if self.cfg.extra_physics_cols or self.cfg.substitute_fwd6v2:
+        if extra_physics_parquets and (self.cfg.extra_physics_cols or self.cfg.substitute_fwd6v2):
             df_use, _ = attach_extra_physics_parquets(
                 df,
                 extra_physics_parquets=extra_physics_parquets,
