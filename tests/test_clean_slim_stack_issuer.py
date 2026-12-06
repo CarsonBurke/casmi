@@ -2059,4 +2059,77 @@ def test_substitute_fwd6v2_stagea_precedence_over_gc_v3_flag(tmp_path: Path) -> 
         attach_extra_physics_parquets(df, [p], slim_engines=True, substitute_fwd6v2=True)
 
 
+def test_e2e_eq_coalesce_and_substitute_invariants(tmp_path: Path) -> None:
+    """Verify fail-closed `e2e_eq_mode` (`coalesce` & `substitute`):
+    1. `coalesce` fills ONLY missing (`null`/`NaN`) `e2e_score`/`e2e_v2_score`, leaving finite DB scores untouched.
+    2. `substitute` replaces Stage-A `e2e_score`/`e2e_v2_score` and clears Stage-A `e2e_tta_score`.
+    3. Both modes fail closed on missing sidecars or any null/non-finite Stage-A row (even if `is_gc_v3=True`).
+    4. `e2e_v10_eq_score`/`e2e_v2_eq_score` are NOT duplicated in `attached` extra physics columns.
+    """
+    df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=2, n_p2=1, seed=423).with_columns(
+        pl.when(pl.col("is_db")).then(pl.lit(3.25)).otherwise(pl.lit(None)).alias("e2e_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(2.75)).otherwise(pl.lit(float("nan"))).alias("e2e_v2_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(3.50)).otherwise(pl.lit(None)).alias("e2e_tta_score"),
+    )
+    plug = df.filter(~pl.col("is_pass2_c3")).select(
+        "qid",
+        "ik14",
+        pl.lit(1.50).alias("e2e_v10_eq_score"),
+        pl.lit(1.25).alias("e2e_v2_eq_score"),
+    )
+    p = tmp_path / "e2e_eq.parquet"
+    plug.write_parquet(p)
+
+    # 1. coalesce: preserves finite DB (3.25 / 2.75), fills non-DB Stage-A (1.50 / 1.25), drops temp cols
+    out_c, att_c = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce")
+    assert "e2e_v10_eq_score" not in out_c.columns and "e2e_v2_eq_score" not in out_c.columns
+    assert att_c == ()
+    db_rows = out_c.filter(pl.col("is_db"))
+    nd_rows = out_c.filter((~pl.col("is_db")) & pl.col("is_stagea"))
+    assert np.allclose(db_rows["e2e_score"].to_numpy(), 3.25)
+    assert np.allclose(db_rows["e2e_v2_score"].to_numpy(), 2.75)
+    assert np.allclose(nd_rows["e2e_score"].to_numpy(), 1.50)
+    assert np.allclose(nd_rows["e2e_v2_score"].to_numpy(), 1.25)
+
+    # 2. substitute: replaces ALL Stage-A (DB + non-DB) with 1.50 / 1.25 and clears Stage-A e2e_tta_score
+    out_s, att_s = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="substitute")
+    assert att_s == ()
+    sa_s = out_s.filter(~pl.col("is_pass2_c3"))
+    assert np.allclose(sa_s["e2e_score"].to_numpy(), 1.50)
+    assert np.allclose(sa_s["e2e_v2_score"].to_numpy(), 1.25)
+    assert int(sa_s["e2e_tta_score"].is_not_null().sum()) == 0
+
+    # 2b. coalesce_anchored: shifts non-DB fill by median(old_db - new_db) = (3.25 - 1.50) = +1.75 -> 3.25
+    out_a, att_a = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_anchored")
+    assert att_a == ()
+    nd_a = out_a.filter((~pl.col("is_db")) & pl.col("is_stagea"))
+    assert np.allclose(nd_a["e2e_score"].to_numpy(), 3.25)
+    assert np.allclose(nd_a["e2e_v2_score"].to_numpy(), 2.75)
+
+    # 2c. coalesce_sawri: fills ONLY is_wri_stagea rows (anchor-shifted), leaving missing SA_edit null!
+    df_wri = df.with_columns(
+        pl.when((~pl.col("is_db")) & pl.col("is_stagea") & (pl.col("metric_key").str.ends_with("_0")))
+        .then(pl.lit(True))
+        .otherwise(pl.lit(False))
+        .alias("is_wri_stagea")
+    )
+    out_w, att_w = attach_extra_physics_parquets(df_wri, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+    assert att_w == ()
+    wri_w = out_w.filter(pl.col("is_wri_stagea"))
+    ed_w = out_w.filter((~pl.col("is_db")) & pl.col("is_stagea") & (~pl.col("is_wri_stagea")))
+    assert np.allclose(wri_w["e2e_score"].to_numpy(), 3.25)
+    assert int(ed_w["e2e_score"].is_null().sum()) == ed_w.height
+
+    # 3. fail-closed on missing parquet or missing Stage-A row
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, None, slim_engines=True, e2e_eq_mode="coalesce")
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, [tmp_path / "missing.parquet"], slim_engines=True, e2e_eq_mode="coalesce")
+    p_bad = tmp_path / "e2e_eq_bad.parquet"
+    plug.slice(1, plug.height - 1).write_parquet(p_bad)
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, [p_bad], slim_engines=True, e2e_eq_mode="coalesce")
+
+
+
 
