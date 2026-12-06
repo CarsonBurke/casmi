@@ -177,7 +177,7 @@ def run_build_index(args: argparse.Namespace) -> dict:
         root=ROOT,
         out_dir=args.tanimoto_hard_dir,
         k=24,
-        max_db_per_formula=256,
+        max_db_per_formula=96,
     )
     print("[v31 build_index DONE]", json.dumps(meta, indent=2), flush=True)
     return meta
@@ -654,13 +654,14 @@ def run_gate(
     )
     matched_ids = qdf_np_perm["bag_id"].implode()
     cdf_np_perm = cdf_np.filter(pl.col("bag_id").is_in(matched_ids))
+    n_k128_total = int(qdf_np.height)
     n_k128_matched = int(qdf_np_perm.height)
     ov_k128: dict[str, int] = {}
     df_np_k128_perm = score_specuni_panel(
         model, qdf_np_perm, cdf_np_perm, np_in_sg / "read-table/spectra", np_in_sg / "read-table/packed",
         device, id_col="bag_id", batch_queries=2, chunk_k=32, denoise_mode=dmode, overflow_stats=ov_k128,
     )
-    df_np_k128_right = scored["np500"]
+    df_np_k128_right = scored["np500"].filter(pl.col("bag_id").is_in(matched_ids))
     rp_128 = df_np_k128_right.select("bag_id", "ik14", pl.col("specuni_score").alias("sc_r")).join(
         df_np_k128_perm.select("bag_id", "ik14", pl.col("specuni_score").alias("sc_p")), on=["bag_id", "ik14"], how="inner"
     )
@@ -672,21 +673,27 @@ def run_gate(
             a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
             if np.isfinite(a).all() and np.isfinite(b).all() and np.std(a) > 1e-8 and np.std(b) > 1e-8:
                 rhos_128.append(float(_spearmanr(a, b).statistic))
+    k128_right = round(mrr25_denom(df_np_k128_right, "bag_id", "is_true", "specuni_score", n_k128_matched), 5) if n_k128_matched > 0 else float("nan")
     k128_perm = round(mrr25_denom(df_np_k128_perm, "bag_id", "is_true", "specuni_score", n_k128_matched), 5) if n_k128_matched > 0 else float("nan")
     k128_rho = round(float(np.median(rhos_128)), 5) if rhos_128 else float("nan")
     k128_z = round(_compute_z_perm_true(df_np_k128_perm, "specuni_score", "bag_id"), 5) if n_k128_matched > 0 else float("nan")
-    k128_nonfin = _count_non_finite(df_np_k128_perm, "specuni_score")
+    k128_nonfin = _count_non_finite(df_np_k128_perm, "specuni_score") + _count_non_finite(df_np_k128_right, "specuni_score")
+    min_k128_comp = max(10, int(0.80 * n_k128_total))
     res["swapguard_k128"] = {
-        "right": round(res["panels"]["np500"]["norag"], 5),
+        "right": k128_right,
         "perm": k128_perm,
         "median_rho": k128_rho,
+        "n_total_queries": n_k128_total,
         "n_matched_queries": n_k128_matched,
         "n_comparable_queries": len(rhos_128),
+        "min_comparable_required": min_k128_comp,
         "z_perm_true": k128_z,
         "n_non_finite": k128_nonfin,
         "overflow_stats": ov_k128,
         "gate_pass": bool(
             n_k128_matched > 0
+            and len(rhos_128) >= min_k128_comp
+            and np.isfinite(k128_right)
             and np.isfinite(k128_perm)
             and np.isfinite(k128_rho)
             and np.isfinite(k128_z)

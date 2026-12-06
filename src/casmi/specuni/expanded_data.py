@@ -1354,7 +1354,7 @@ def build_libopen2_tanimoto_hard_index(
     out_dir: Path | None = None,
     epoch_cache_dir: Path | None = None,
     k: int = TANIMOTO_HARD_K,
-    max_db_per_formula: int = 256,
+    max_db_per_formula: int = 96,
 ) -> dict:
     """Build & persist 100% tautomer-canonical V4+H2-clean Top-K big-endian Morgan2-2048 Tanimoto hard rival index.
 
@@ -1617,6 +1617,7 @@ def build_libopen2_tanimoto_hard_index(
     meta = {
         "version": "specuni_libopen2_tanimoto_hard_v4h2_k24_v1",
         "k": int(k),
+        "max_db_per_formula": int(max_db_per_formula),
         "fp_bitorder": "big",
         "v4_leak_check": 0,
         "h2_mask_leak_check": 0,
@@ -2015,6 +2016,7 @@ class LibOpen2RecipBagSource:
                 if (
                     str(th_meta.get("v4_blocked_sha256", "")) != live_v4_sha
                     or str(th_meta.get("h2_embargo_mask_sha256", "")) != str(blk_receipt["h2_embargo_mask_sha256"])
+                    or int(th_meta.get("max_db_per_formula", -1)) != int(max_db_per_formula)
                 ):
                     need_build = True
             if need_build:

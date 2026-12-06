@@ -102,25 +102,30 @@ def build_acquisition_matched_derangement(
 
     donor_of = [-1] * n
     for _sig, idxs in buckets.items():
-        m = len(idxs)
-        if m < 2:
-            continue
-        # Maximum bipartite matching (Kuhn's algorithm) on shuffled stratum for exact 1-to-1 bijection
-        order = list(idxs)
-        rng.shuffle(order)
-        adj: dict[int, list[int]] = {}
-        for i in order:
-            nbrs = [j for j in order if _valid_edge(i, j)]
-            rng.shuffle(nbrs)
-            adj[i] = nbrs
+        active = list(idxs)
+        rng.shuffle(active)
+        # Iteratively match & prune until we obtain a closed 1-to-1 derangement on `active` (`set(donors[S]) == set(S)`)
+        while len(active) >= 2:
+            active_set = set(active)
+            adj: dict[int, list[int]] = {}
+            for i in active:
+                nbrs = [j for j in active if _valid_edge(i, j)]
+                rng.shuffle(nbrs)
+                adj[i] = nbrs
 
-        match_right: dict[int, int] = {}
-        for u in order:
-            _dfs(u, set(), adj, match_right)
+            match_right: dict[int, int] = {}
+            for u in active:
+                _dfs(u, set(), adj, match_right)
 
-        # Extract strict 1-to-1 bijection over matched pairs (every matched right donor is unique!)
-        for v, u in match_right.items():
-            donor_of[u] = v
+            # Vertices matched on BOTH left (has a donor) and right (is someone's donor)
+            left_matched = set(match_right.values())
+            right_matched = set(match_right.keys())
+            both = left_matched & right_matched
+            if len(both) == len(active_set):
+                for v, u in match_right.items():
+                    donor_of[u] = v
+                break
+            active = [x for x in active if x in both]
 
     matched_mask = np.asarray([d >= 0 for d in donor_of], dtype=np.bool_)
     perm_spectra = [list(spectra_lists[d]) if d >= 0 else [] for d in donor_of]

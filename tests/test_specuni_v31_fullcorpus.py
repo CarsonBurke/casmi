@@ -181,13 +181,14 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
             live_blocked_kh={999},
             live_pool_mc_rows={10},
         )
-    # Verify live_pool_mc_rows is required (not optional) and passed by LibOpen2RecipBagSource.load
+    # Verify live_pool_mc_rows is required (not optional) and passed by LibOpen2RecipBagSource.load + max_db_per_formula check
     import inspect
 
     sig = inspect.signature(validate_tanimoto_hard_cache)
     assert sig.parameters["live_pool_mc_rows"].default is inspect.Parameter.empty
     src_load = inspect.getsource(LibOpen2RecipBagSource.load)
     assert "live_pool_mc_rows=live_pool_mc_rows" in src_load
+    assert 'th_meta.get("max_db_per_formula", -1)' in src_load
 
 
 def test_pinned_h2_embargo_mask_rejects_tampered_digest_and_includes_train_ik14s(tmp_path) -> None:
@@ -261,6 +262,16 @@ def test_acquisition_matched_derangement_disjoint_and_same_bucket() -> None:
         assert acq_sigs[j] == acq_sigs[i]
         assert j not in used_donors  # strict 1-to-1 bijection (zero donor reuse!)
         used_donors.add(j)
+    # Closed derangement property on S = matched indices: set(donors[S]) == set(S)!
+    matched_set = set(np.flatnonzero(matched).tolist())
+    assert used_donors == matched_set
+
+    # Also verify closed derangement when a stratum has a partially shared-scan outlier (must prune cleanly!)
+    sp2 = [[0, 1], [2, 3], [0, 2]]  # item 2 shares scans with BOTH 0 and 1 -> only {0, 1} forms a closed 2-cycle!
+    sig2 = [(1, 0), (1, 0), (1, 0)]
+    perm2, m2 = build_acquisition_matched_derangement(sp2, sig2, seed=7)
+    assert m2.tolist() == [True, True, False]
+    assert perm2[0] == [2, 3] and perm2[1] == [0, 1] and perm2[2] == []
 
 
 def test_mrr25_non_finite_truth_never_beats_finite_rival() -> None:
