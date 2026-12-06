@@ -570,8 +570,10 @@ def test_fit_gate_v2_wires_extra_physics_and_is_prior_invariant(tmp_path: Path) 
         q_lo=0.05,
         q_hi=0.20,
     )
-    assert "plug_su31_phys" in fg.sensor_names
+    # FitGateV2Model uses strictly candidate-local base sensors (never rival-coupled plug-ins or ana_lib)
+    assert "plug_su31_phys" not in fg.sensor_names
     assert "ana_lib" not in fg.sensor_names
+    assert set(fg.sensor_names) <= {"s1u_v5", "e2e_v2", "fwd6_expl", "e2e_v10"}
 
     # JSON round-trip preserves exact j_max and fg_eff
     fg_rt = FitGateV2Model.from_dict(fg.to_dict())
@@ -907,25 +909,26 @@ def test_fit_gate_v21_whole_row_resampling_and_5x_duplication_invariance(tmp_pat
 
     assert fg_ext.deadband_lo == fg_ext_2.deadband_lo
     assert fg_ext.deadband_hi == fg_ext_2.deadband_hi
+    # Orthogonal candidate-local `plug_su31_ll_fwd` lowers decoy null deadband while rival-coupled
+    # `su31_score`, `su31_s_duel`, `su31_r_cross`, and `sdelta_score` are strictly excluded!
     assert fg_ext.deadband_lo < fg_base.deadband_lo
     assert fg_ext.deadband_hi < fg_base.deadband_hi
     assert (fg_ext.deadband_hi - fg_ext.deadband_lo) >= 0.25 - 1e-9
 
-    # 5x sensor duplication invariance: replace all sensors with 5 identical copies of the same
-    # sensor array -> under joint whole-row resampling, deadband & fg_eff MUST be 100% unchanged!
+    # Duplicated correlated base sensors leave deadband & fg_eff unchanged under joint whole-row resampling
     s_raw = rng.normal(0.0, 1.5, df.height)
     feats_1x = extract_clean_slim_features(df, slim_engines=True)
-    feats_1x.fit_sensor_raws = {"plug_dup_0": s_raw.copy(), "plug_dup_a": s_raw.copy()}
-    feats_5x = extract_clean_slim_features(df, slim_engines=True)
-    feats_5x.fit_sensor_raws = {f"plug_dup_{i}": s_raw.copy() for i in range(10)}
+    feats_1x.fit_sensor_raws = {"s1u_v5": s_raw.copy()}
+    feats_4x = extract_clean_slim_features(df, slim_engines=True)
+    feats_4x.fit_sensor_raws = {k: s_raw.copy() for k in ("s1u_v5", "e2e_v2", "fwd6_expl", "e2e_v10")}
     fg_1x = FitGateV2Model.fit_on_w1(feats_1x, feats_1x.is_db, q_tr, row_decoy_tr_mask=dec_mask, seed=123)
-    fg_5x = FitGateV2Model.fit_on_w1(feats_5x, feats_5x.is_db, q_tr, row_decoy_tr_mask=dec_mask, seed=123)
-    assert abs(fg_1x.deadband_lo - fg_5x.deadband_lo) < 1e-12
-    assert abs(fg_1x.deadband_hi - fg_5x.deadband_hi) < 1e-12
+    fg_4x = FitGateV2Model.fit_on_w1(feats_4x, feats_4x.is_db, q_tr, row_decoy_tr_mask=dec_mask, seed=123)
+    assert abs(fg_1x.deadband_lo - fg_4x.deadband_lo) < 1e-12
+    assert abs(fg_1x.deadband_hi - fg_4x.deadband_hi) < 1e-12
     j1, e1 = fg_1x.predict_fg_eff(feats_1x)
-    j5, e5 = fg_5x.predict_fg_eff(feats_5x)
-    np.testing.assert_allclose(j1, j5, atol=1e-12)
-    np.testing.assert_allclose(e1, e5, atol=1e-12)
+    j4, e4 = fg_4x.predict_fg_eff(feats_4x)
+    np.testing.assert_allclose(j1, j4, atol=1e-12)
+    np.testing.assert_allclose(e1, e4, atol=1e-12)
 
 
 def test_c1_zero_ulp_specdelta_isolation_and_physics_veto_reverts_to_u_phys(tmp_path: Path) -> None:
@@ -1603,14 +1606,15 @@ def test_v23_r1_guard_tiebreak_phys_elig_row_order_invariant() -> None:
 
 
 def test_fit_gate_v2_ignores_nondb_writer_rows_and_excludes_s_duel(tmp_path: Path) -> None:
-    """Verify `FitGateV2Model`:
-    1. Excludes `*_s_duel`, `*_ll_fwd`, and `sdelta_score` from `sensor_names` while wiring absolute
-       `su31_score` and `su31_r_cross`.
-    2. Evaluates `predict_j_max` strictly over DB-anchored rows (`is_db | is_edit_sa`) so a high-scoring
-       de novo `SA_wri` candidate (e.g. `sg_wri_perm` generated from a permuted spectrum) has 0.0 ULP effect.
+    """Verify `FitGateV2Model` is strictly candidate-local & 0.0 ULP slate-independent:
+    1. Uses ONLY the 4 candidate-local base sensors (`s1u_v5`, `e2e_v2`, `fwd6_expl`, `e2e_v10`),
+       NEVER rival-coupled plug-ins (`su31_*`, `sdelta_*`).
+    2. Mutating `SA_wri` rows, removing all `SA_wri` rows, or perturbing `su31_*`/`sdelta_*` on
+       DB and non-DB rows causes exact 0.0 ULP change in `FitGateV2Model.predict_j_max`.
     """
     df = _make_synthetic_slate(n_q=6, n_db=6, n_nd=4, n_p2=0, seed=311).with_columns(
-        pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea")
+        pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea"),
+        pl.lit(False).alias("is_edit_stagea"),
     )
     plug = df.select(
         pl.col("qid"),
@@ -1629,18 +1633,51 @@ def test_fit_gate_v2_ignores_nondb_writer_rows_and_excludes_s_duel(tmp_path: Pat
     q_tr = np.ones(len(feats_with_wri.unique_qids), dtype=np.bool_)
     fg = FitGateV2Model.fit_on_w1(feats_with_wri, feats_with_wri.is_db, q_tr, seed=7)
 
-    assert "plug_su31_score" in fg.sensor_names
-    assert all(not nm.endswith(("_s_duel", "_ll_fwd", "_r_cross", "sdelta_score")) for nm in fg.sensor_names)
+    assert set(fg.sensor_names) == {"s1u_v5", "e2e_v2", "fwd6_expl", "e2e_v10", "plug_su31_ll_fwd"}
 
-    # Corrupt SA_wri rows to extreme +999 scores -> predict_j_max MUST be 0.0 ULP identical!
+    # 1. Corrupt SA_wri base & plug-in scores AND corrupt DB rival-coupled su31_score/s_duel/r_cross/sdelta_score -> 0.0 ULP identical!
     df_ext_hi = df_ext.with_columns(
-        pl.when(pl.col("is_wri_stagea")).then(pl.lit(999.0)).otherwise(pl.col("su31_score")).alias("su31_score"),
-        pl.when(pl.col("is_wri_stagea")).then(pl.lit(999.0)).otherwise(pl.col("su31_r_cross")).alias("su31_r_cross"),
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(999.0)).otherwise(pl.col("s1u_v5")).alias("s1u_v5"),
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(999.0)).otherwise(pl.col("su31_ll_fwd")).alias("su31_ll_fwd"),
+        pl.lit(999.0).alias("su31_score"),
+        pl.lit(999.0).alias("su31_s_duel"),
+        pl.lit(999.0).alias("su31_r_cross"),
+        pl.lit(999.0).alias("sdelta_score"),
     )
     feats_hi = extract_clean_slim_features(df_ext_hi, slim_engines=True, extra_physics_cols=ecols)
     j1 = fg.predict_j_max(feats_with_wri)
     j2 = fg.predict_j_max(feats_hi)
     assert np.array_equal(j1, j2)
+
+    # 2. Drop ALL SA_wri rows completely -> 0.0 ULP identical!
+    feats_no_wri = extract_clean_slim_features(
+        df_ext.filter(~pl.col("is_wri_stagea")), slim_engines=True, extra_physics_cols=ecols
+    )
+    j3 = fg.predict_j_max(feats_no_wri)
+    assert np.array_equal(j1, j3)
+
+
+def test_fit_gate_v2_adding_sawri_rows_and_mixed_flags_zero_ulp() -> None:
+    """Adding new `SA_wri` rows (even with extreme scores or `is_edit_stagea=True` accidentally set)
+    MUST have exact 0.0 ULP effect on `FitGateV2Model.predict_j_max`."""
+    df_base = _make_synthetic_slate(n_q=4, n_db=6, n_nd=0, n_p2=0, seed=333)
+    f_base = extract_clean_slim_features(df_base, slim_engines=True)
+    q_tr = np.ones(len(f_base.unique_qids), dtype=np.bool_)
+    fg = FitGateV2Model.fit_on_w1(f_base, f_base.is_db, q_tr, seed=11)
+
+    extra_wri = df_base.group_by("qid").head(2).with_columns(
+        pl.lit(False).alias("is_db"),
+        pl.lit(True).alias("is_stagea"),
+        pl.lit(True).alias("is_wri_stagea"),
+        pl.lit(True).alias("is_edit_stagea"),  # is_wri_stagea MUST still win exclusion!
+        pl.lit(999.0).alias("s1u_v5"),
+        pl.lit(999.0).alias("e2e_score"),
+        (pl.col("metric_key") + "_WRI").alias("metric_key"),
+        (pl.col("ik14") + "_W").alias("ik14"),
+    )
+    df_plus = pl.concat([df_base, extra_wri], how="vertical")
+    f_plus = extract_clean_slim_features(df_plus, slim_engines=True)
+    np.testing.assert_array_equal(fg.predict_j_max(f_base), fg.predict_j_max(f_plus))
 
 
 def test_v23_sa_phys_elig_require_s1u_flag(tmp_path: Path) -> None:

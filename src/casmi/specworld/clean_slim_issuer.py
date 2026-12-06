@@ -340,19 +340,21 @@ class FitGateV2Model:
         ctrl_n_sim: int = 4000,
         seed: int = 20261205,
     ) -> FitGateV2Model:
+        # Strictly candidate-local, 0.0 ULP slate-independent spectral-fit sensors ONLY!
+        # Wires the 4 candidate-local base sensors plus any attached candidate-local forward
+        # log-likelihood (`*_ll_fwd`, strictly per-(spectrum, candidate) and 0.0 ULP independent
+        # of rivals and `cap120k` chunking). NEVER wires rival-coupled heads (`*_score`,
+        # `*_s_duel`, `*_r_cross`, `sdelta_*`) into FitGateV2Model (all remain active in
+        # `u_phys`, `u_full`, `u_nondb_sa`, and `sa_arbiter`).
         base_specs: list[tuple[str, float, float]] = [
             ("s1u_v5", 0.45, -3.0),
             ("e2e_v2", 0.35, -1.5),
             ("fwd6_expl", 0.12, -1.5),
             ("e2e_v10", 0.08, -1.5),
         ]
-        # Automatically wire attached top-level absolute spectral-fit plug-in sensors into fit_gate,
-        # excluding sub-heads (`*_s_duel`, `*_ll_fwd`, `*_r_cross`) and analog-delta contrast
-        # (`sdelta_score`) — all of which remain active in `u_phys`, `u_full`, `u_nondb_sa`, and `sa_arbiter`.
         base_names = {s[0] for s in base_specs}
-        _fg_skip_suffixes = ("_s_duel", "_ll_fwd", "_r_cross", "sdelta_score")
         for col in feats.fit_sensor_raws:
-            if col not in base_names and not col.endswith(_fg_skip_suffixes):
+            if col not in base_names and col.endswith("_ll_fwd"):
                 base_specs.append((col, 0.25, -1.5))
 
         names: list[str] = []
@@ -454,7 +456,7 @@ class FitGateV2Model:
         # Evaluate spectral fit strictly over DB-anchored rows (`feats.is_db | feats.is_edit_sa`)
         # so spectrum-conditioned de novo writers (`SA_wri` e.g. `sg_wri_perm`, and `Pass-2`)
         # can NEVER hijack the DB prior/C1 fit gate!
-        db_anchored = feats.is_db | feats.is_edit_sa
+        db_anchored = feats.is_db | (feats.is_edit_sa & (~feats.is_wri_sa))
         out = np.full(nq, -2.0, dtype=np.float64)
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
             idx = feats.q_order[b:e]
