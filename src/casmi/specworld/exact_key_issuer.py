@@ -35,6 +35,7 @@ import polars as pl
 from scipy.optimize import minimize
 
 from casmi.specworld.clean_slim_issuer import (
+    DB_ABSENT_FEATURE_NAMES,
     SA_ARBITER_FEATURE_NAMES,
     CleanSlimFeatures,
     CleanSlimFoldModel,
@@ -45,11 +46,13 @@ from casmi.specworld.clean_slim_issuer import (
     _cap_below_monotonic,
     _compute_sg_phys_anchors,
     _dedup_by_key_max,
+    _dedup_log_softmax_1d,
     _log_softmax_1d,
     _sigmoid,
     attach_extra_physics_parquets,
     build_query_arbiter_features,
     extract_clean_slim_features,
+    fit_regularized_logistic,
     flat_top_deadband,
     train_clean_slim_fold,
 )
@@ -1107,50 +1110,50 @@ def train_exact_key_fold(
     else:
         fg_v31 = base_fm.fit_gate_model if isinstance(base_fm.fit_gate_model, FitGateV2Model) else None
 
+    def _fit_fixed(
+        x: np.ndarray,
+        mask: np.ndarray,
+        fnames: Sequence[str],
+        num_leaves: int,
+        min_child: int,
+        colsample: float,
+        n_rounds: int,
+        s: int,
+        *,
+        lr: float = 0.05,
+        reg_alpha: float = 1.0,
+        reg_lambda: float = 5.0,
+    ) -> lgb.Booster:
+        params = {
+            "objective": "lambdarank",
+            "metric": "ndcg",
+            "learning_rate": lr,
+            "num_leaves": num_leaves,
+            "min_child_samples": min_child,
+            "subsample": 0.80,
+            "subsample_freq": 1,
+            "colsample_bytree": colsample,
+            "reg_alpha": reg_alpha,
+            "reg_lambda": reg_lambda,
+            "n_jobs": workers,
+            "verbose": -1,
+            "seed": s,
+        }
+        ds = _build_lgb_rank_dataset(x[mask], row_y[mask], feats.qids[mask], row_w[mask], fnames)
+        return lgb.train(params, ds, num_boost_round=n_rounds)
+
+    row_w = np.array([2.5 if q_to_pool.get(int(q)) == "np" else 1.0 for q in feats.qids], dtype=np.float64)
+    row_is_db_q = np.array([q_to_cls.get(int(q)) in ("C1", "C2") for q in feats.qids], dtype=np.bool_)
+    tr_folds = [f for f in range(5) if f != val_fold]
+
     if precomputed_oof_preds is not None:
         u_phys_oof, u_full_oof, u_nd_oof = precomputed_oof_preds
     else:
-        row_w = np.array([2.5 if q_to_pool.get(int(q)) == "np" else 1.0 for q in feats.qids], dtype=np.float64)
-        row_is_db_q = np.array([q_to_cls.get(int(q)) in ("C1", "C2") for q in feats.qids], dtype=np.bool_)
-
-        tr_folds = [f for f in range(5) if f != val_fold]
         half_a = set(tr_folds[:2])
         half_b = set(tr_folds[2:])
         u_phys_oof = np.zeros(len(feats.qids), dtype=np.float64)
         u_full_oof = np.zeros(len(feats.qids), dtype=np.float64)
         u_nd_oof = np.zeros(len(feats.qids), dtype=np.float64)
-
-        def _fit_fixed(
-            x: np.ndarray,
-            mask: np.ndarray,
-            fnames: Sequence[str],
-            num_leaves: int,
-            min_child: int,
-            colsample: float,
-            n_rounds: int,
-            s: int,
-            *,
-            lr: float = 0.05,
-            reg_alpha: float = 1.0,
-            reg_lambda: float = 5.0,
-        ) -> lgb.Booster:
-            params = {
-                "objective": "lambdarank",
-                "metric": "ndcg",
-                "learning_rate": lr,
-                "num_leaves": num_leaves,
-                "min_child_samples": min_child,
-                "subsample": 0.80,
-                "subsample_freq": 1,
-                "colsample_bytree": colsample,
-                "reg_alpha": reg_alpha,
-                "reg_lambda": reg_lambda,
-                "n_jobs": workers,
-                "verbose": -1,
-                "seed": s,
-            }
-            ds = _build_lgb_rank_dataset(x[mask], row_y[mask], feats.qids[mask], row_w[mask], fnames)
-            return lgb.train(params, ds, num_boost_round=n_rounds)
 
         it_phys = int(base_log.get("it_phys", 100))
         it_full = int(base_log.get("it_full", 270))
@@ -1206,16 +1209,84 @@ def train_exact_key_fold(
     tr_slates = [sl for sl, qf in zip(all_slates, q_folds.tolist(), strict=True) if qf != val_fold and qf >= 0]
     tr_weights = [_q_weight(sl) for sl in tr_slates]
 
-    # Strictly nested inner-fold selection of `(l2_mlp, nondb_logit_shift)` (ZERO val_fold leakage!)
+    # Strictly 3-fold isolated nested inner calibration on `inner_fold = (val_fold + 1) % 5`:
+    # ZERO `inner_fold` rows or labels ever enter ANY base booster, FitGateV2, db_absent,
+    # sa_arbiter, or candidate exact-key model used to score `inner_fold`!
     inner_fold = (val_fold + 1) % 5
-    in_tr_sl = [sl for sl, qf in zip(all_slates, q_folds.tolist(), strict=True) if qf != val_fold and qf != inner_fold and qf >= 0]
-    in_tr_w = [_q_weight(sl) for sl in in_tr_sl]
-    in_va_sl = [sl for sl, qf in zip(all_slates, q_folds.tolist(), strict=True) if qf == inner_fold]
+    tr_in_folds = [f for f in tr_folds if f != inner_fold]
+    q_in_m = q_folds == inner_fold
+    q_tr_in_m = (q_folds != val_fold) & (q_folds != inner_fold) & (q_folds >= 0)
+    m_tr_in = (row_folds != val_fold) & (row_folds != inner_fold) & (row_folds >= 0)
+    m_va_in = row_folds == inner_fold
 
     best_l2_mlp = cfg.l2_mlp
     best_shift = 0.0
     best_inner_mrr = -1.0
-    if len(in_tr_sl) >= 20 and len(in_va_sl) >= 10:
+    if int(q_tr_in_m.sum()) >= 20 and int(q_in_m.sum()) >= 10 and len(tr_in_folds) >= 2:
+        cal_it_phys, cal_it_full, cal_it_nd = 100, 270, 220
+        u_phys_cal = np.zeros(len(feats.qids), dtype=np.float64)
+        u_full_cal = np.zeros(len(feats.qids), dtype=np.float64)
+        u_nd_cal = np.zeros(len(feats.qids), dtype=np.float64)
+        in_a = {tr_in_folds[0]}
+        in_b = set(tr_in_folds[1:])
+        for ci, (tr_set, va_set) in enumerate(((in_a, in_b), (in_b, in_a))):
+            m_ctr = np.isin(row_folds, list(tr_set))
+            m_cva = np.isin(row_folds, list(va_set))
+            bpc = _fit_fixed(feats.x_phys, m_ctr & feats.is_db & row_is_db_q, feats.phys_feat_names, 11, 80, 0.80, cal_it_phys, seed + val_fold * 60 + ci * 3 + 1, reg_lambda=10.0)
+            bfc = _fit_fixed(feats.x_full, m_ctr & feats.is_db & row_is_db_q, feats.full_feat_names, 15, 60, 0.65, cal_it_full, seed + val_fold * 60 + ci * 3 + 2, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
+            bnc = _fit_fixed(feats.x_nondb_sa, m_ctr & feats.is_stagea, feats.nondb_feat_names, 31, 35, 0.75, cal_it_nd, seed + val_fold * 60 + ci * 3 + 3)
+            u_phys_cal[m_cva] = bpc.predict(feats.x_phys[m_cva])
+            u_full_cal[m_cva] = bfc.predict(feats.x_full[m_cva])
+            u_nd_cal[m_cva] = bnc.predict(feats.x_nondb_sa[m_cva])
+        bp_in = _fit_fixed(feats.x_phys, m_tr_in & feats.is_db & row_is_db_q, feats.phys_feat_names, 11, 80, 0.80, cal_it_phys, seed + val_fold * 60 + 7, reg_lambda=10.0)
+        bf_in = _fit_fixed(feats.x_full, m_tr_in & feats.is_db & row_is_db_q, feats.full_feat_names, 15, 60, 0.65, cal_it_full, seed + val_fold * 60 + 8, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
+        bn_in = _fit_fixed(feats.x_nondb_sa, m_tr_in & feats.is_stagea, feats.nondb_feat_names, 31, 35, 0.75, cal_it_nd, seed + val_fold * 60 + 9)
+        u_phys_cal[m_va_in] = bp_in.predict(feats.x_phys[m_va_in])
+        u_full_cal[m_va_in] = bf_in.predict(feats.x_full[m_va_in])
+        u_nd_cal[m_va_in] = bn_in.predict(feats.x_nondb_sa[m_va_in])
+
+        u_phys_cal_anc = (0.15 * u_phys_cal + 0.85 * sg_phys_cons) if has_sg_anchor else u_phys_cal
+        u_phys_cal_c1 = sg_phys_c1_safe if has_sg_anchor else u_phys_cal_anc
+
+        fg_cal = _fit_base4_fit_gate(
+            feats,
+            m_tr_in & feats.is_db,
+            q_tr_in_m,
+            m_tr_in & feats.is_db & (row_y == 0),
+            cfg.base_cfg,
+            seed=seed + val_fold * 60 + 11,
+        )
+        j_row_cal = _row_abs_fit_j(feats, [fg_cal])
+        _, fg_eff_cal = fg_cal.predict_fg_eff(feats)
+
+        q_is_c3 = np.array([1.0 if q_to_cls.get(int(q)) == "C3" else 0.0 for q in feats.unique_qids], dtype=np.float64)
+        q_w_arb = np.array([2.0 if q_to_pool.get(int(q)) == "np" else 1.0 for q in feats.unique_qids], dtype=np.float64)
+        x_da_cal, x_sa_cal = build_query_arbiter_features(feats, u_phys_cal_anc, u_full_cal, u_nd_cal)
+        db_abs_cal = fit_regularized_logistic(
+            x_da_cal[q_tr_in_m], q_is_c3[q_tr_in_m], DB_ABSENT_FEATURE_NAMES, sample_weight=q_w_arb[q_tr_in_m], l2=0.10
+        )
+        sa_arb_cal = fit_regularized_logistic(
+            x_sa_cal[q_tr_in_m], q_is_c3[q_tr_in_m], SA_ARBITER_FEATURE_NAMES, sample_weight=q_w_arb[q_tr_in_m], l2=0.10
+        )
+        p_abs_cal = db_abs_cal.predict_proba(x_da_cal)
+        sa_logit_cal = sa_arb_cal.predict_logit(x_sa_cal)
+
+        cal_slates = build_query_finalist_slates(
+            feats,
+            u_phys_cal_anc,
+            u_full_cal,
+            u_nd_cal,
+            j_row_cal,
+            fg_eff_cal,
+            p_abs_cal,
+            sa_logit_cal,
+            cfg,
+            u_phys_c1_safe=u_phys_cal_c1,
+        )
+        in_tr_sl = [sl for sl, qf in zip(cal_slates, q_folds.tolist(), strict=True) if qf != val_fold and qf != inner_fold and qf >= 0]
+        in_tr_w = [_q_weight(sl) for sl in in_tr_sl]
+        in_va_sl = [sl for sl, qf in zip(cal_slates, q_folds.tolist(), strict=True) if qf == inner_fold]
+
         for cand_l2m in (60.0, 120.0, 240.0):
             m_cand = fit_unified_exact_key_model(
                 in_tr_sl,
@@ -1444,24 +1515,34 @@ class UnifiedExactKeyIssuer:
                 p2_ana = feats.raw_ana_lib[idx]
                 p2_rb = feats.p2_route_bonus[idx]
 
+                # Canonical metric_key deduplication BEFORE Pass-2 standardization (0.0 ULP duplicate invariant!)
                 p2_fin = is_p2_q & np.isfinite(p2_lce)
                 if p2_fin.any():
-                    mu_l = float(np.mean(p2_lce[p2_fin]))
-                    sd_l = max(float(np.std(p2_lce[p2_fin])), 1.00)
+                    _, uniq_lce = _dedup_by_key_max(
+                        p2_lce[p2_fin], [feats.metric_keys[int(r)] for r in idx[p2_fin]]
+                    )
+                    mu_l = float(np.mean(uniq_lce))
+                    sd_l = max(float(np.std(uniq_lce)), 1.00)
                     z_lce = np.where(np.isfinite(p2_lce), np.clip((p2_lce - mu_l) / sd_l, -4.5, 4.5), -3.5)
                 else:
                     z_lce = np.full(nv, -3.5, dtype=np.float64)
                 e_fin = is_p2_q & np.isfinite(p2_expl)
                 if e_fin.any():
-                    mu_e = float(np.mean(p2_expl[e_fin]))
-                    sd_e = max(float(np.std(p2_expl[e_fin])), 0.10)
+                    _, uniq_expl = _dedup_by_key_max(
+                        p2_expl[e_fin], [feats.metric_keys[int(r)] for r in idx[e_fin]]
+                    )
+                    mu_e = float(np.mean(uniq_expl))
+                    sd_e = max(float(np.std(uniq_expl)), 0.10)
                     z_expl = np.where(np.isfinite(p2_expl), np.clip((p2_expl - mu_e) / sd_e, -4.0, 4.0), 0.0)
                 else:
                     z_expl = np.zeros(nv, dtype=np.float64)
                 a_fin = is_p2_q & np.isfinite(p2_ana) & (p2_ana > 0.0)
                 if a_fin.any():
-                    mu_a = float(np.mean(p2_ana[a_fin]))
-                    sd_a = max(float(np.std(p2_ana[a_fin])), 0.12)
+                    _, uniq_ana = _dedup_by_key_max(
+                        p2_ana[a_fin], [feats.metric_keys[int(r)] for r in idx[a_fin]]
+                    )
+                    mu_a = float(np.mean(uniq_ana))
+                    sd_a = max(float(np.std(uniq_ana)), 0.12)
                     z_ana = np.where(np.isfinite(p2_ana), np.clip((p2_ana - mu_a) / sd_a, -3.0, 4.0), 0.0)
                 else:
                     z_ana = np.zeros(nv, dtype=np.float64)
@@ -1567,28 +1648,24 @@ class UnifiedExactKeyIssuer:
 
                 if p2_elig.any():
                     s_p2_e = s_p2_q[p2_elig]
+                    p2_keys_e = [feats.metric_keys[int(r)] for r in idx[p2_elig]]
+                    lp_p2_base = _dedup_log_softmax_1d(s_p2_e, p2_keys_e, base_cfg.p2_temp)
                     if not has_db:
                         if has_nd_sa and sl.keys:
                             pi_p2_empty = 0.25
                             lk[is_nd_sa_q] = lk[is_nd_sa_q] + math.log(1.0 - pi_p2_empty)
-                            lk[p2_elig] = math.log(pi_p2_empty) + _log_softmax_1d(s_p2_e / max(base_cfg.p2_temp, 0.1))
+                            lk[p2_elig] = math.log(pi_p2_empty) + lp_p2_base
                         else:
-                            lk[p2_elig] = _log_softmax_1d(s_p2_e / max(base_cfg.p2_temp, 0.1))
+                            lk[p2_elig] = lp_p2_base
                     else:
                         max_p2_m = float(np.max(p2_fwd6_margin[p2_elig]))
                         if has_nd_sa:
                             if p_ab_q >= 0.72 and max_p2_m >= 0.60:
                                 pi_p2 = float(np.clip(0.15 * p_ab_q * _sigmoid(1.5 * (max_p2_m - 0.60)), 0.002, 0.15))
-                                lp_p2 = _cap_below_monotonic(
-                                    math.log(pi_p2) + _log_softmax_1d(s_p2_e / max(base_cfg.p2_temp, 0.1)),
-                                    best_sa_lp - 1e-3,
-                                )
+                                lp_p2 = _cap_below_monotonic(math.log(pi_p2) + lp_p2_base, best_sa_lp - 1e-3)
                             else:
                                 min_sa_all = float(np.min(lk[is_db_q | is_nd_sa_q]))
-                                lp_p2 = _cap_below_monotonic(
-                                    _log_softmax_1d(s_p2_e / max(base_cfg.p2_temp, 0.1)),
-                                    min_sa_all - 1e-3,
-                                )
+                                lp_p2 = _cap_below_monotonic(lp_p2_base, min_sa_all - 1e-3)
                             lk[p2_elig] = lp_p2
                         else:
                             pi_p2 = float(
@@ -1598,7 +1675,7 @@ class UnifiedExactKeyIssuer:
                                     base_cfg.p2_max_pi,
                                 )
                             )
-                            lp_p2 = math.log(pi_p2) + _log_softmax_1d(s_p2_e / max(base_cfg.p2_temp, 0.1))
+                            lp_p2 = math.log(pi_p2) + lp_p2_base
                             lk[is_db_q] = lk[is_db_q] + math.log(1.0 - pi_p2)
                             best_db_lp = float(np.max(lk[is_db_q]))
                             allow_p2_r1 = (

@@ -223,3 +223,52 @@ def test_zero_val_fold_leakage() -> None:
     np.testing.assert_array_equal(fm_a.exact_key_model.out_w, fm_b.exact_key_model.out_w)
     assert fm_a.exact_key_model.out_bias == fm_b.exact_key_model.out_bias
     assert fm_a.exact_key_model.nondb_logit_shift == fm_b.exact_key_model.nondb_logit_shift
+
+
+def test_empty_db_duplicate_pass2_zero_ulp_invariance() -> None:
+    """P1 #2 regression: duplicating a Pass-2 candidate on an empty-DB slate must have 0.0 ULP score effect."""
+    df, own, folds = _make_synthetic_slate(n_queries=25)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=42)
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+
+    # Build an empty-DB slate with ONLY Pass-2 candidates
+    p2_rows = [
+        {
+            "qid": 999,
+            "metric_key": f"P2_KEY_{j}",
+            "ik14": f"P2_KEY_{j}",
+            "smiles": f"C10H12O{j}",
+            "formula": "C10H12O2",
+            "is_db": False,
+            "is_stagea": False,
+            "is_edit_stagea": False,
+            "is_wri_stagea": False,
+            "is_pass2_c3": True,
+            "is_gc_v3": False,
+            "is_true": j == 0,
+            "fwd6_lce_bilat": float(3.0 - 0.8 * j),
+            "fwd6_explained": float(0.85 - 0.10 * j),
+            "e2e_score": float(2.0 - 0.5 * j),
+            "e2e_v2_score": float(1.5 - 0.5 * j),
+            "s1u_v5": float(1.0 - 0.3 * j),
+            "fh_logp": -0.1 * j,
+            "fh_prob": 0.7,
+            "fh_rank": 1.0,
+            "abs_ppm": 1.0,
+            "prior": 0.0,
+            "ana_lib_max": float(0.6 - 0.1 * j),
+            "c1_prob": 0.0,
+            "c1_max_n_matched": 0.0,
+            "c1_verified": False,
+        }
+        for j in range(4)
+    ]
+    df_empty = pl.DataFrame(p2_rows)
+    df_empty_dup = pl.concat([df_empty, df_empty.head(1)], how="vertical")
+
+    iss_orig, _, _, _ = issuer.issue_top25(df_empty, k=25)
+    iss_dup, _, _, _ = issuer.issue_top25(df_empty_dup, k=25)
+    assert iss_orig["metric_key"].to_list() == iss_dup["metric_key"].to_list()
+    np.testing.assert_array_equal(iss_orig["score"].to_numpy(), iss_dup["score"].to_numpy())
