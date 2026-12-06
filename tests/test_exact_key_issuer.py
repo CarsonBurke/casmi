@@ -306,3 +306,52 @@ def test_oof_cache_fail_closed_on_row_shuffle(tmp_path: Path) -> None:
     np.savez_compressed(legacy_p, **dummy)
     with pytest.raises(ValueError, match="Missing required provenance fingerprint"):
         load_base_oof_cache(legacy_p, fp)
+
+
+def test_oof_cache_fail_closed_on_same_key_swap_and_parquet_replace(tmp_path: Path) -> None:
+    """Round-3 P1 regression: swapping two rows sharing (qid, metric_key, fold) OR replacing the parquet at the same path must raise ValueError."""
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import (
+        load_base_oof_cache,
+        oof_cache_fingerprint,
+        save_base_oof_cache,
+    )
+
+    pq_path = tmp_path / "w1.parquet"
+    pq_path.write_bytes(b"parquet-v1-bytes")
+
+    qids = np.array([1, 1, 2], dtype=np.int64)
+    mks = ["SAME_KEY", "SAME_KEY", "OTHER_KEY"]
+    smis = ["CCO", "COC", "CCC"]
+    rfolds = np.array([0, 0, 1], dtype=np.int32)
+    x_phys = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=np.float32)
+
+    fp = oof_cache_fingerprint(
+        qids, mks, rfolds, tmp_path, smiles=smis, feature_arrays=(x_phys,), extra_physics_parquets=(pq_path,)
+    )
+    dummy = {f"{p}{f}": np.zeros(3, dtype=np.float64) for f in range(5) for p in ("p", "f", "n")}
+    cache_p = tmp_path / "oof_cache.npz"
+    save_base_oof_cache(cache_p, dummy, fp)
+    assert len(load_base_oof_cache(cache_p, fp)) == 5
+
+    # Swap rows 0 & 1 which share identical (qid=1, metric_key="SAME_KEY", fold=0) but differ in SMILES & scores
+    fp_swap = oof_cache_fingerprint(
+        qids,
+        mks,
+        rfolds,
+        tmp_path,
+        smiles=["COC", "CCO", "CCC"],
+        feature_arrays=(x_phys[[1, 0, 2]],),
+        extra_physics_parquets=(pq_path,),
+    )
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_swap)
+
+    # Replace parquet bytes at the exact same path -> must invalidate cache!
+    pq_path.write_bytes(b"parquet-v2-bytes-replaced")
+    fp_rep = oof_cache_fingerprint(
+        qids, mks, rfolds, tmp_path, smiles=smis, feature_arrays=(x_phys,), extra_physics_parquets=(pq_path,)
+    )
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_rep)

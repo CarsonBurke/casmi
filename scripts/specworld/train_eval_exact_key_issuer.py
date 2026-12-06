@@ -214,7 +214,15 @@ def main() -> None:
         w1_folds = make_family_folds(w1_owners["family"].to_numpy(), n_folds=5, seed=20261129)
         q_to_fold = dict(zip(w1_owners["qid"].to_list(), w1_folds.tolist(), strict=True))
         row_folds = np.array([q_to_fold.get(int(q), -1) for q in w1_feats.qids], dtype=np.int32)
-        cache_fp = oof_cache_fingerprint(w1_feats.qids, w1_feats.metric_keys, row_folds, extra_phys_dir)
+        cache_fp = oof_cache_fingerprint(
+            w1_feats.qids,
+            w1_feats.metric_keys,
+            row_folds,
+            extra_phys_dir,
+            smiles=w1_feats.smiles,
+            feature_arrays=(w1_feats.x_phys, w1_feats.x_full, w1_feats.x_nondb_sa),
+            extra_physics_parquets=w1_plug,
+        )
 
         oof_cache_in: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         if args.base_oof_cache is not None and args.base_oof_cache.is_file():

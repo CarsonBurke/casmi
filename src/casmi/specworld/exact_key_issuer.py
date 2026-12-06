@@ -64,13 +64,27 @@ def oof_cache_fingerprint(
     metric_keys: Sequence[str],
     row_folds: np.ndarray,
     extra_physics_dir: Path | str | None,
+    *,
+    smiles: Sequence[str] | None = None,
+    feature_arrays: Sequence[np.ndarray] = (),
+    extra_physics_parquets: Sequence[Path | str] = (),
 ) -> str:
-    """Compute a deterministic SHA-256 fingerprint of row identities, fold split, and physics export."""
+    """Compute a deterministic SHA-256 fingerprint of row identities, SMILES, feature arrays, fold split, and physics parquet digests."""
     h = hashlib.sha256()
     h.update(f"extra_physics_dir={str(extra_physics_dir) if extra_physics_dir is not None else ''}\n".encode())
+    for p_raw in extra_physics_parquets:
+        p = Path(p_raw)
+        if p.is_file():
+            fh = hashlib.sha256(p.read_bytes()).hexdigest()
+            h.update(f"parquet:{p.name}:{fh}\n".encode())
     h.update(f"n={len(qids)}\n".encode())
-    for q, mk, f in zip(qids.tolist(), metric_keys, row_folds.tolist(), strict=True):
-        h.update(f"{int(q)}\t{mk}\t{int(f)}\n".encode())
+    smis = smiles if smiles is not None else [""] * len(qids)
+    for q, mk, smi, f in zip(qids.tolist(), metric_keys, smis, row_folds.tolist(), strict=True):
+        h.update(f"{int(q)}\t{mk}\t{smi}\t{int(f)}\n".encode())
+    for arr in feature_arrays:
+        c = np.ascontiguousarray(arr)
+        h.update(f"arr:{c.shape}:{c.dtype.str}\n".encode())
+        h.update(c.tobytes())
     return h.hexdigest()
 
 
