@@ -498,8 +498,9 @@ def test_c1_boosted_r1_counts_tier2_flips_and_physics_veto_zeroes_boost() -> Non
     assert iss_i1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_P2_0"
     assert aud_i1["c1_boosted_r1_queries"] == 1
 
-    # Stage-A -> Pass-2 indirect flip: Tier-2 boost on DB_1 lowers `best_db_lp`, which shifts Stage-A `lp_nd`
-    # below unboosted Pass-2 `Q1_P2_0` (only caught when counterfactual calls `_score_query_slate` identically!)
+    # Stage-A + Pass-2 protection (Issuer v2.2): when Stage-A non-DB is present on a DB query (`fge > 0`),
+    # Pass-2 is capped below `best_db_lp - 1e-3`, so a Tier-2 C1 boost on DB_1 cannot indirectly flip
+    # Stage-A Rank-1 (`Q1_ND_0`) over to Pass-2 (`Q1_P2_0`).
     df_sa = _make_synthetic_slate(n_q=1, n_db=3, n_nd=1, n_p2=2, seed=61).with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).when(pl.col("metric_key") == "Q1_ND_0").then(8.0).when(pl.col("metric_key") == "Q1_P2_0").then(6.0).otherwise(-5.0).alias("fwd6_lce_bilat"),
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.80).when(pl.col("metric_key") == "Q1_DB_1").then(0.79).when(pl.col("metric_key") == "Q1_ND_0").then(0.95).when(pl.col("metric_key") == "Q1_P2_0").then(0.90).otherwise(0.05).alias("fwd6_explained"),
@@ -521,8 +522,8 @@ def test_c1_boosted_r1_counts_tier2_flips_and_physics_veto_zeroes_boost() -> Non
     assert aud_sa0["c1_boosted_r1_queries"] == 0
     object.__setattr__(issuer_sa, "cfg", CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=gap_sa * 0.99, sa_r1_jdiff_thr=jt_sa, sa_r1_pi_floor=0.10))
     iss_sa1, _, _, aud_sa1 = issuer_sa.issue_top25(df_sa, k=25)
-    assert iss_sa1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_P2_0"
-    assert aud_sa1["c1_boosted_r1_queries"] == 1
+    assert iss_sa1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_ND_0"
+    assert aud_sa1["c1_boosted_r1_queries"] == 0
 
 
 def test_extra_physics_plugin_interface(tmp_path: Path) -> None:
@@ -1047,3 +1048,391 @@ def test_c1_counterfactual_catches_below_tier_learned_u_full_r1_flip() -> None:
     assert iss_c1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_1"
     # Exact C1-zeroed counterfactual MUST catch this learned C1 Rank-1 flip!
     assert mod._count_c1_counterfactual_r1_flips(issuer, df, iss_c1, k=25) == 1
+
+
+def test_v22_arbitration_invariants() -> None:
+    """Verify Issuer v2.2 arbitration invariants:
+    1. `sa_low_ch_cap` caps Stage-A non-DB challengers above the DB tail when `jdiff_q < 0.85`.
+    2. `prior_trust` stays 1.0 when `u_full` and `u_phys` agree at Rank 1.
+    """
+    df = _make_synthetic_slate(n_q=1, n_db=6, n_nd=10, n_p2=0, seed=101).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(8.0).otherwise(-1.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(8.0).otherwise(-1.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(8.0).otherwise(-1.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.0).otherwise(500.0).alias("pc_synonyms"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.0).otherwise(500.0).alias("pc_literature"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(False).otherwise(True).alias("in_coconut"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+
+    # 1. When u_full agrees with u_phys on Q1_DB_0, prior_trust MUST remain 1.0 even though Q1_DB_0 has bottom prior!
+    class _AgreeFullBooster:
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            out = np.zeros(len(x), dtype=np.float64)
+            out[0] = 5.0
+            return out
+
+    issuer.folds[0].u_full_booster = _AgreeFullBooster()
+    comp = issuer.predict_components(feats)
+    assert float(comp["prior_trust"][0]) == 1.0
+
+    # 2. With 10 Stage-A non-DB rows and jdiff_q < 0.85, at most sa_low_ch_cap (=4) stay above db_tail_floor!
+    _, _, sc, _ = issuer.issue_top25_from_components(feats, comp, k=25)
+    db_min = float(np.min(sc[feats.is_db]))
+    nd_above_tail = int((sc[(~feats.is_db) & feats.is_stagea] > db_min - 0.5).sum())
+    assert nd_above_tail <= issuer.cfg.sa_low_ch_cap
+
+
+def test_v22_prior_trust_tiebreak_row_order_invariant() -> None:
+    """Reversing 4 tied DB rows must leave `prior_trust` and Rank-1 `metric_key` bit-identical."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=111).with_columns(
+        pl.when(pl.col("metric_key").is_in(["Q1_DB_0", "Q1_DB_1"])).then(6.0).otherwise(-2.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key").is_in(["Q1_DB_0", "Q1_DB_1"])).then(6.0).otherwise(-2.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key").is_in(["Q1_DB_0", "Q1_DB_1"])).then(6.0).otherwise(-2.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key").is_in(["Q1_DB_0", "Q1_DB_1"])).then(18.0).otherwise(10.0).alias("s1u_v5"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.0).otherwise(500.0).alias("pc_synonyms"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.0).otherwise(500.0).alias("pc_literature"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(False).otherwise(True).alias("in_coconut"),
+    )
+    df_rev = df.reverse()
+    feats_fwd = extract_clean_slim_features(df, slim_engines=True)
+    feats_rev = extract_clean_slim_features(df_rev, slim_engines=True)
+
+    # Constant u_full tie across all 4 DB rows so raw argmax would flip under reversal, while (-score, metric_key) stays identical!
+    class _ConstFullBooster:
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            return np.zeros(len(x), dtype=np.float64)
+
+    issuer_fwd = _make_stub_issuer(feats_fwd, fg_bias=+6.0, abs_bias=-4.0)
+    issuer_rev = _make_stub_issuer(feats_rev, fg_bias=+6.0, abs_bias=-4.0)
+    issuer_fwd.folds[0].u_full_booster = _ConstFullBooster()
+    issuer_rev.folds[0].u_full_booster = _ConstFullBooster()
+
+    comp_fwd = issuer_fwd.predict_components(feats_fwd)
+    comp_rev = issuer_rev.predict_components(feats_rev)
+    assert float(comp_fwd["prior_trust"][0]) == float(comp_rev["prior_trust"][0])
+
+    iss_fwd, _, _, _ = issuer_fwd.issue_top25_from_components(feats_fwd, comp_fwd, k=25)
+    iss_rev, _, _, _ = issuer_rev.issue_top25_from_components(feats_rev, comp_rev, k=25)
+    assert iss_fwd.filter(pl.col("rank") == 1)["metric_key"].to_list() == iss_rev.filter(pl.col("rank") == 1)["metric_key"].to_list()
+
+    # Duplicate-key swap invariance: two duplicate Q1_DB_0 rows with tied physics and different priors
+    dup_hi = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(pl.lit(800.0).alias("pc_synonyms"), pl.lit(True).alias("in_coconut"))
+    df_dup_a = pl.concat([df, dup_hi], how="vertical")
+    df_dup_b = pl.concat([dup_hi, df], how="vertical")
+    fa, fb = extract_clean_slim_features(df_dup_a, slim_engines=True), extract_clean_slim_features(df_dup_b, slim_engines=True)
+    ia, ib = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0), _make_stub_issuer(fb, fg_bias=+6.0, abs_bias=-4.0)
+    ia.folds[0].u_full_booster, ib.folds[0].u_full_booster = _ConstFullBooster(), _ConstFullBooster()
+    assert float(ia.predict_components(fa)["prior_trust"][0]) == float(ib.predict_components(fb)["prior_trust"][0])
+
+
+def test_v22_pass2_tail_never_displaces_stagea_in_top25() -> None:
+    """With 20 DB + 10 Stage-A + 5 zero-margin Pass-2 rows, Pass-2 tail must sit below BOTH DB and Stage-A."""
+    df = _make_synthetic_slate(n_q=1, n_db=20, n_nd=10, n_p2=5, seed=121).with_columns(
+        pl.when(pl.col("is_db")).then(3.0).when(pl.col("is_stagea")).then(1.5).otherwise(2.5).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("is_db")).then(0.75).when(pl.col("is_stagea")).then(0.60).otherwise(0.65).alias("fwd6_explained"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    # p_ab_q moderate (<0.72) so Pass-2 takes the tail branch while p2_elig is True!
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-0.2)
+    comp = issuer.predict_components(feats)
+    iss, _, sc, _ = issuer.issue_top25_from_components(feats, comp, k=25)
+
+    p2_mask = feats.is_pass2
+    sa_mask = (~feats.is_db) & feats.is_stagea
+    assert float(np.max(sc[p2_mask])) < float(np.min(sc[feats.is_db]))
+    assert float(np.max(sc[p2_mask])) < float(np.min(sc[sa_mask]))
+    # Top-25 must contain all 20 DB + 5 Stage-A rows and 0 Pass-2 rows!
+    assert int(iss["is_pass2"].sum()) == 0
+
+
+def test_v22_duplicate_winning_db_row_bit_identical() -> None:
+    """Duplicating the winning DB row on a serving slate with Pass-2 candidates must leave
+    `issue_top25` ranks and scores bit-for-bit invariant (zero log(2) dilution or margin collapse)."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=3, seed=131).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("is_db")).then(1.0)
+        .otherwise(4.5).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.85)
+        .when(pl.col("is_db")).then(0.30)
+        .otherwise(0.80).alias("fwd6_explained"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("is_db")).then(0.5)
+        .otherwise(0.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("is_db")).then(0.5)
+        .otherwise(0.0).alias("e2e_v2_score"),
+    )
+    dup_win = df.filter(pl.col("metric_key") == "Q1_DB_0")
+    df_dup = pl.concat([df, dup_win], how="vertical")
+
+    feats_base = extract_clean_slim_features(df, slim_engines=True)
+    feats_dup = extract_clean_slim_features(df_dup, slim_engines=True)
+
+    # Constant-per-row-feature booster so any difference comes purely from issuance / DB normalization / arbiter!
+    class _FixedScoreBooster:
+        def __init__(self, key_scores: dict[str, float], keys: list[str]) -> None:
+            self._s = np.array([key_scores[k] for k in keys], dtype=np.float64)
+
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            return self._s[: len(x)].copy()
+
+    kmap = {"Q1_DB_0": 3.0, "Q1_DB_1": 0.5, "Q1_DB_2": 0.2, "Q1_DB_3": 0.0, "Q1_P2_0": 0.0, "Q1_P2_1": 0.0, "Q1_P2_2": 0.0}
+    issuer_base = _make_stub_issuer(feats_base, fg_bias=+6.0, abs_bias=-0.10)
+    issuer_dup = _make_stub_issuer(feats_dup, fg_bias=+6.0, abs_bias=-0.10)
+    for iss_obj, f_obj in ((issuer_base, feats_base), (issuer_dup, feats_dup)):
+        iss_obj.folds[0].u_phys_booster = _FixedScoreBooster(kmap, f_obj.metric_keys)
+        iss_obj.folds[0].u_full_booster = _FixedScoreBooster(kmap, f_obj.metric_keys)
+        # Give db_absent_model a strong negative weight on db_u_full_margin so margin collapse would trigger Pass-2!
+        iss_obj.folds[0].db_absent_model.coef[0] = -2.5
+
+    comp_base = issuer_base.predict_components(feats_base)
+    comp_dup = issuer_dup.predict_components(feats_dup)
+    assert float(comp_base["p_absent_db"][0]) == float(comp_dup["p_absent_db"][0])
+
+    iss_base, _, _, _ = issuer_base.issue_top25_from_components(feats_base, comp_base, k=25)
+    iss_dup, _, _, _ = issuer_dup.issue_top25_from_components(feats_dup, comp_dup, k=25)
+    assert iss_base.filter(pl.col("rank") == 1)["metric_key"].to_list() == ["Q1_DB_0"]
+    assert iss_base["metric_key"].to_list() == iss_dup["metric_key"].to_list()
+    assert iss_base["rank"].to_list() == iss_dup["rank"].to_list()
+    assert np.array_equal(iss_base["score"].to_numpy(), iss_dup["score"].to_numpy())
+
+
+def test_v22_full_issue_top25_duplicate_nonwinning_winning_and_tautomer_db_invariant() -> None:
+    """End-to-end `issue_top25(df)` (including query-relative feature transforms) must be
+    bit-for-bit invariant to duplicating a NON-winning DB row, a WINNING DB row, or adding
+    a weaker tautomer copy sharing the same canonical `metric_key`."""
+    df = _make_synthetic_slate(n_q=1, n_db=6, n_nd=2, n_p2=2, seed=141)
+    feats0 = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats0, fg_bias=+6.0, abs_bias=-0.5)
+    iss_base, _, _, _ = issuer.issue_top25(df, k=25)
+    win_key = iss_base.filter(pl.col("rank") == 1)["metric_key"].to_list()[0]
+    lose_key = [k for k in df.filter(pl.col("is_db"))["metric_key"].to_list() if k != win_key][-1]
+
+    # 1. Exact duplicate of a NON-winning DB row
+    df_dup_lose = pl.concat([df, df.filter(pl.col("metric_key") == lose_key)], how="vertical")
+    # 2. Exact duplicate of the WINNING DB row
+    df_dup_win = pl.concat([df, df.filter(pl.col("metric_key") == win_key)], how="vertical")
+    # 3. Tautomer copy sharing the same canonical metric_key (different SMILES, identical scores)
+    taut_same = df.filter(pl.col("metric_key") == win_key).with_columns(pl.lit("CC(=O)O").alias("smiles"))
+    df_dup_taut_same = pl.concat([df, taut_same], how="vertical")
+
+    for df_var in (df_dup_lose, df_dup_win, df_dup_taut_same):
+        iss_var, _, _, _ = issuer.issue_top25(df_var, k=25)
+        assert iss_var["metric_key"].to_list() == iss_base["metric_key"].to_list()
+        assert iss_var["rank"].to_list() == iss_base["rank"].to_list()
+        assert np.array_equal(iss_var["score"].to_numpy(), iss_base["score"].to_numpy())
+
+    # 4. Different-score tautomer copy is 100% order-invariant regardless of placement
+    taut_diff = df.filter(pl.col("metric_key") == win_key).with_columns(
+        (pl.col("fwd6_lce_bilat") - 1.5).alias("fwd6_lce_bilat"),
+        (pl.col("e2e_score") - 1.5).alias("e2e_score"),
+        pl.lit("CC(=O)O").alias("smiles"),
+    )
+    iss_ta, _, _, _ = issuer.issue_top25(pl.concat([df, taut_diff], how="vertical"), k=25)
+    iss_tb, _, _, _ = issuer.issue_top25(pl.concat([taut_diff, df], how="vertical"), k=25)
+    assert iss_ta["metric_key"].to_list() == iss_tb["metric_key"].to_list()
+    assert iss_ta["rank"].to_list() == iss_tb["rank"].to_list()
+    assert np.allclose(iss_ta["score"].to_numpy(), iss_tb["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_extra_physics_rep_tiebreak_row_order_invariant() -> None:
+    """Same-key rows tied on `(fwd6_lce, e2e, e2e_v2, s1u_v5)` but differing in `sdelta_score`
+    must yield identical Rank 1, scores, and emitted SMILES under full row reversal."""
+    df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=151).with_columns(
+        pl.Series("sdelta_score", [0.1, 0.2, 0.3, 0.4, 0.5], dtype=pl.Float64),
+    )
+    taut_hi_sd = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit(4.5).alias("sdelta_score"),
+        pl.lit("CC(=O)C").alias("smiles"),
+    )
+    df_a = pl.concat([df, taut_hi_sd], how="vertical")
+    df_b = df_a.reverse()
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True, extra_physics_cols=("sdelta_score",))
+    fb = extract_clean_slim_features(df_b, slim_engines=True, extra_physics_cols=("sdelta_score",))
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0)
+    object.__setattr__(issuer, "cfg", CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=("sdelta_score",)))
+
+    iss_a, _, _, _ = issuer.issue_top25_from_components(fa, issuer.predict_components(fa), k=25)
+    iss_b, _, _, _ = issuer.issue_top25_from_components(fb, issuer.predict_components(fb), k=25)
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+    assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
+    assert np.allclose(iss_a["score"].to_numpy(), iss_b["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_keto_enol_tautomer_always_emits_stronger_smiles() -> None:
+    """Reversing a keto/enol tautomer pair sharing `metric_key` must ALWAYS emit the stronger
+    tautomer SMILES (never the weaker enol) at identical rank & score."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=161).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit("CC(=O)C")).otherwise(pl.col("smiles")).alias("smiles"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(0.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(0.0).alias("e2e_score"),
+    )
+    enol = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit("CC(=C)O").alias("smiles"),
+        pl.lit(1.0).alias("fwd6_lce_bilat"),
+        pl.lit(1.0).alias("e2e_score"),
+    )
+    df_keto_first = pl.concat([df, enol], how="vertical")
+    df_enol_first = pl.concat([enol, df], how="vertical")
+
+    fk = extract_clean_slim_features(df_keto_first, slim_engines=True)
+
+    # Monotone booster scoring keto (`fwd6_lce=5.0`) strictly higher than enol (`fwd6_lce=1.0`)
+    idx_f6 = fk.full_feat_names.index("fwd6_lce__z")
+
+    class _MonoF6Booster:
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            return 2.0 * x[:, idx_f6].astype(np.float64)
+
+    issuer = _make_stub_issuer(fk, fg_bias=+6.0, abs_bias=-4.0)
+    issuer.folds[0].u_full_booster = _MonoF6Booster()
+
+    iss_k, _, _, _ = issuer.issue_top25(df_keto_first, k=25)
+    iss_e, _, _, _ = issuer.issue_top25(df_enol_first, k=25)
+    assert iss_k.filter(pl.col("rank") == 1)["metric_key"].to_list() == ["Q1_DB_0"]
+    assert iss_k.filter(pl.col("rank") == 1)["smiles"].to_list() == ["CC(=O)C"]
+    assert iss_e.filter(pl.col("rank") == 1)["smiles"].to_list() == ["CC(=O)C"]
+    assert iss_k["metric_key"].to_list() == iss_e["metric_key"].to_list()
+    assert iss_k["smiles"].to_list() == iss_e["smiles"].to_list()
+    assert np.allclose(iss_k["score"].to_numpy(), iss_e["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_e2e_tta_rep_tiebreak_row_order_invariant() -> None:
+    """Same-key rows differing ONLY in `e2e_tta_score`, reversed, must yield identical Rank 1 & SMILES."""
+    df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=171).with_columns(
+        pl.Series("e2e_tta_score", [0.1, 0.2, 0.3, 0.4, 0.5], dtype=pl.Float64),
+    )
+    taut_hi_tta = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit(4.5).alias("e2e_tta_score"),
+        pl.lit("CC(=O)C").alias("smiles"),
+    )
+    df_a = pl.concat([df, taut_hi_tta], how="vertical")
+    df_b = df_a.reverse()
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True)
+    fb = extract_clean_slim_features(df_b, slim_engines=True)
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0)
+
+    iss_a, _, _, _ = issuer.issue_top25_from_components(fa, issuer.predict_components(fa), k=25)
+    iss_b, _, _, _ = issuer.issue_top25_from_components(fb, issuer.predict_components(fb), k=25)
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+    assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
+    assert np.allclose(iss_a["score"].to_numpy(), iss_b["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_c1_vetoed_enol_never_beats_nonvetoed_keto_smiles() -> None:
+    """When a C1-vetoed enol has a higher pre-veto `score_db` than its non-vetoed keto
+    counterpart sharing `metric_key`, final dedup MUST use post-veto `score_db` and ALWAYS
+    emit the non-vetoed keto SMILES regardless of row order."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=181).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit("CC(=O)C")).otherwise(pl.col("smiles")).alias("smiles"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(-1.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(-1.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(-1.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(18.0).otherwise(12.0).alias("s1u_v5"),
+    )
+    # Enol shares Q1_DB_0, has TERRIBLE physics (so phys_gap > 2.25 -> C1-vetoed!) + verified C1 flag
+    vetoed_enol = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit("CC(=C)O").alias("smiles"),
+        pl.lit(-10.0).alias("fwd6_lce_bilat"),
+        pl.lit(-10.0).alias("e2e_score"),
+        pl.lit(-10.0).alias("e2e_v2_score"),
+        pl.lit(4.0).alias("s1u_v5"),
+        pl.lit(0.90).alias("c1_prob"),
+        pl.lit(5.0).alias("c1_max_n_matched"),
+        pl.lit(True).alias("c1_verified"),
+    )
+    df_keto_first = pl.concat([df, vetoed_enol], how="vertical")
+    df_enol_first = pl.concat([vetoed_enol, df], how="vertical")
+
+    fk = extract_clean_slim_features(df_keto_first, slim_engines=True)
+    idx_c1 = fk.full_feat_names.index("c1_has_2peaks")
+    idx_f6 = fk.full_feat_names.index("fwd6_lce__z")
+
+    # Pre-veto u_full gives vetoed_enol a HUGE score via c1_has_2peaks (+20.0), while keto gets +3.0;
+    # post-veto, vetoed_enol reverts to u_phys (negative), so keto (+3.0) MUST win the emitted SMILES!
+    class _C1BiasedFullBooster:
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            return 2.0 * x[:, idx_f6].astype(np.float64) + 20.0 * x[:, idx_c1].astype(np.float64)
+
+    issuer = _make_stub_issuer(fk, fg_bias=+6.0, abs_bias=-4.0)
+    issuer.folds[0].u_full_booster = _C1BiasedFullBooster()
+
+    iss_k, _, _, _ = issuer.issue_top25(df_keto_first, k=25)
+    iss_e, _, _, _ = issuer.issue_top25(df_enol_first, k=25)
+    assert iss_k.filter(pl.col("rank") == 1)["metric_key"].to_list() == ["Q1_DB_0"]
+    assert iss_k.filter(pl.col("rank") == 1)["smiles"].to_list() == ["CC(=O)C"]
+    assert iss_e.filter(pl.col("rank") == 1)["smiles"].to_list() == ["CC(=O)C"]
+    assert iss_k["metric_key"].to_list() == iss_e["metric_key"].to_list()
+    assert iss_k["smiles"].to_list() == iss_e["smiles"].to_list()
+    assert np.allclose(iss_k["score"].to_numpy(), iss_e["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_identical_physics_smiles_different_catalogue_row_order_invariant() -> None:
+    """Reversing two rows with identical `metric_key`, identical physics, and identical SMILES
+    differing ONLY in catalogue/prior counts must leave Rank 1, scores, and SMILES invariant."""
+    df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=191)
+    dup_hi_prior = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit(5000.0).alias("pc_synonyms"),
+        pl.lit(2000.0).alias("pc_literature"),
+        pl.lit(500.0).alias("pc_n_cids"),
+        pl.lit(True).alias("in_coconut"),
+    )
+    df_a = pl.concat([df, dup_hi_prior], how="vertical")
+    df_b = df_a.reverse()
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True)
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0)
+    iss_a, _, _, _ = issuer.issue_top25(df_a, k=25)
+    iss_b, _, _, _ = issuer.issue_top25(df_b, k=25)
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+    assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
+    assert np.allclose(iss_a["score"].to_numpy(), iss_b["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_identical_scores_smiles_different_formula_row_order_invariant() -> None:
+    """Reversing two same-key, same-SMILES, same-score rows differing ONLY in `formula`
+    (one non-empty, one empty/null) must leave Rank 1, scores, and SMILES invariant."""
+    df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=201)
+    dup_empty_formula = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit("").alias("formula"),
+    )
+    df_a = pl.concat([df, dup_empty_formula], how="vertical")
+    df_b = df_a.reverse()
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True)
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0)
+    iss_a, _, _, _ = issuer.issue_top25(df_a, k=25)
+    iss_b, _, _, _ = issuer.issue_top25(df_b, k=25)
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+    assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
+    assert np.allclose(iss_a["score"].to_numpy(), iss_b["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_nested_list_column_ignored_cleanly() -> None:
+    """Passing unused nested/temporal/binary columns (`List`, `Duration`, `Datetime`, `Date`,
+    `Binary`, `Struct`) into `issue_top25` must never raise `InvalidOperationError` and must
+    yield bit-identical output."""
+    from datetime import date, datetime, timedelta
+
+    df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=1, n_p2=1, seed=211)
+    n = df.height
+    df_exotic = df.with_columns(
+        pl.Series("spectra", [[1, 2, 3]] * n, dtype=pl.List(pl.Int64)),
+        pl.Series("rt_dur", [timedelta(seconds=1)] * n, dtype=pl.Duration("ns")),
+        pl.Series("acq_dt", [datetime(2026, 12, 6, 1, 2, 3)] * n),
+        pl.Series("acq_date", [date(2026, 12, 6)] * n),
+        pl.Series("raw_blob", [b"\x00\x01"] * n, dtype=pl.Binary),
+        pl.Series("meta_struct", [{"a": 1, "b": "x"}] * n),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+
+    iss_base, _, _, _ = issuer.issue_top25(df, k=25)
+    iss_exotic, _, _, _ = issuer.issue_top25(df_exotic, k=25)
+    assert iss_exotic["metric_key"].to_list() == iss_base["metric_key"].to_list()
+    assert iss_exotic["smiles"].to_list() == iss_base["smiles"].to_list()
+    assert np.array_equal(iss_exotic["score"].to_numpy(), iss_base["score"].to_numpy())
