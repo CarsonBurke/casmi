@@ -52,7 +52,7 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _load_v4_h2_clean_ref() -> tuple[SpectrumStore, SpectrumStore, pl.DataFrame, np.ndarray, set[str], dict]:
+def _load_v4_h2_clean_ref() -> tuple[SpectrumStore, SpectrumStore, pl.DataFrame, np.ndarray, set[str], set[str], dict]:
     lib_store = SpectrumStore(check_unsealed(DATA / "library/spectra_store"))
     _, base_components, _, _, _, (_fit_blocked, eval_blocked), _ = _load_v4_guard_and_components(lib_store)
     open_root = check_unsealed(DATA / "library_open_v2")
@@ -90,7 +90,7 @@ def _load_v4_h2_clean_ref() -> tuple[SpectrumStore, SpectrumStore, pl.DataFrame,
         "n_structs_clean": int(clean_structs.height),
         "n_eval_blocked_keys": int(len(eval_blocked_full)),
     }
-    return lib_store, ref_store, clean_structs, base_components, eval_blocked_full, prov
+    return lib_store, ref_store, clean_structs, base_components, eval_blocked_full, h2_keys, prov
 
 
 def main() -> None:
@@ -113,7 +113,7 @@ def main() -> None:
         flush=True,
     )
 
-    lib_store, ref_store, clean_structs, base_components, eval_blocked, prov = _load_v4_h2_clean_ref()
+    lib_store, ref_store, clean_structs, base_components, eval_blocked, h2_blocked_keys, prov = _load_v4_h2_clean_ref()
     n_lib_base = len(lib_store.meta)
     print(f"[provenance] {prov}", flush=True)
 
@@ -143,8 +143,8 @@ def main() -> None:
         clean_structs,
         precursor_da=args.precursor_da,
         quarantine=True,
-        quarantine_active_only=True,
         exclude_same_lib=True,
+        exclude_keys=h2_blocked_keys,
         allow_cross_polarity=True,
         allow_inferred_high_res=allow_inf_hr,
     )
@@ -193,8 +193,8 @@ def main() -> None:
     w1_perm_bags = w1_bags.with_columns(qid=pl.col("qid").replace_strict(shift_map))
     w1_sg_pairs, _ = build_live_c1_pairs(
         w1_df, w1_perm_bags, lib_store, ref_store, clean_structs,
-        precursor_da=args.precursor_da, quarantine=True, quarantine_active_only=True, exclude_same_lib=True,
-        allow_cross_polarity=True, allow_inferred_high_res=allow_inf_hr,
+        precursor_da=args.precursor_da, quarantine=True, exclude_same_lib=True,
+        exclude_keys=h2_blocked_keys, allow_cross_polarity=True, allow_inferred_high_res=allow_inf_hr,
     )
     w1_sg_sc = score_candidate_pairs_bag_graph(
         w1_sg_pairs, lib_store, ref_store, model, device,

@@ -2283,22 +2283,27 @@ class CleanSlimStackIssuer:
                 lk = np.where(c1_hi_q, max_lk + 10.0 + feats.c1_prob_raw[idx] - 0.15 * phys_gap_q, lk)
                 c1_promoted_queries += 1
                 c1_r1_affected = True
-            elif (not physics_only) and (fge_q > 0.0) and has_db and bool(c1_t2_q[is_db_q].any()):
-                # Track if a Tier-2 C1 boost moved a boosted candidate to Rank 1
-                top_idx = int(np.argmax(lk))
-                if bool(c1_t2_q[top_idx]):
-                    db_positions = np.flatnonzero(is_db_q)
-                    top_pre_db = int(db_positions[int(np.argmax(s_db_pre_t2))])
-                    if top_pre_db != top_idx or float(s_db_q[np.searchsorted(db_positions, top_idx)]) > float(s_db_pre_t2[np.searchsorted(db_positions, top_idx)]):
-                        c1_r1_affected = True
-            if c1_r1_affected:
-                c1_boosted_r1_queries += 1
 
             row_scores[idx] = lk
 
             # Canonical `metric_key` dedupe BEFORE capping at Top-`k`, with deterministic
             # `(-score, metric_key)` tie-breaking identical to `_eval_scores_mrr_at_25`.
             order = sorted(range(nv), key=lambda j: (-float(lk[j]), feats.metric_keys[int(idx[j])]))
+            if (not c1_r1_affected) and (not physics_only) and (fge_q > 0.0) and has_db and bool(c1_t2_q[is_db_q].any()):
+                # Use the EXACT same `(-score, metric_key)` deterministic tie-breaker for pre- and post-boost Rank-1!
+                top_idx = order[0]
+                if bool(c1_t2_q[top_idx]):
+                    db_positions = np.flatnonzero(is_db_q)
+                    pre_best_k = min(
+                        range(len(db_positions)),
+                        key=lambda k_db: (-float(s_db_pre_t2[k_db]), feats.metric_keys[int(idx[db_positions[k_db]])]),
+                    )
+                    pre_best_mk = feats.metric_keys[int(idx[db_positions[pre_best_k]])]
+                    post_best_mk = feats.metric_keys[int(idx[top_idx])]
+                    if post_best_mk != pre_best_mk or bool(c1_t2_q[top_idx]):
+                        c1_r1_affected = True
+            if c1_r1_affected:
+                c1_boosted_r1_queries += 1
             seen_keys: set[str] = set()
             rank = 0
             for j in order:

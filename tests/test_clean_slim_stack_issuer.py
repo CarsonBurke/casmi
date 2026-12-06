@@ -445,6 +445,28 @@ def test_c1_boosted_r1_counts_tier2_flips_and_physics_veto_zeroes_boost() -> Non
     assert aud["c1_promoted_queries"] == 0
     assert aud["c1_boosted_r1_queries"] == 1
 
+    # Exact score tie-break flip: Q1_DB_A (lexicographically < Q1_DB_Z) starts below Q1_DB_Z,
+    # and Tier-2 C1 boost raises Q1_DB_A into an EXACT score tie so it wins Rank 1 on metric_key order!
+    df_tie = df.with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit("Q1_DB_Z"))
+        .when(pl.col("metric_key") == "Q1_DB_1").then(pl.lit("Q1_DB_A"))
+        .otherwise(pl.col("metric_key")).alias("metric_key")
+    )
+    feats_t = extract_clean_slim_features(df_tie, slim_engines=True)
+    issuer_t = _make_stub_issuer(feats_t, fg_bias=+6.0, abs_bias=-4.0)
+    comp_t = issuer_t.predict_components(feats_t)
+    s_z = float(comp_t["score_db"][df_tie["metric_key"].to_list().index("Q1_DB_Z")])
+    s_a = float(comp_t["score_db"][df_tie["metric_key"].to_list().index("Q1_DB_A")])
+    exact_tie_boost = max(0.0, s_z - s_a)
+    object.__setattr__(
+        issuer_t,
+        "cfg",
+        CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=exact_tie_boost),
+    )
+    iss_t, _, _, aud_t = issuer_t.issue_top25(df_tie, k=25)
+    assert iss_t.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_A"
+    assert aud_t["c1_boosted_r1_queries"] == 1
+
 
 def test_extra_physics_plugin_interface(tmp_path: Path) -> None:
     df = _make_synthetic_slate(n_q=2, n_db=4, n_nd=1, n_p2=0, seed=31)

@@ -1842,7 +1842,7 @@ def main() -> None:
         components,
         _fit_blocked,
         eval_blocked,
-        _h2_blocked_keys,
+        h2_blocked_keys,
         key_to_smiles,
         key_to_formula,
         key_to_mass,
@@ -2207,15 +2207,18 @@ def main() -> None:
         )
 
     # 5A. Live-Parity W1 x library_open_v2 (406k, allow_cross_polarity=True) Head-to-Head vs C1PeakFormer v3!
+    h2_blk_s = pl.Series(sorted(h2_blocked_keys), dtype=pl.String).implode()
+    clean_open_structs = open_structs.filter(~pl.col("key").cast(pl.String).str.slice(0, 14).is_in(h2_blk_s))
     open2_pairs, open2_pair_stats = build_live_c1_pairs(
         w1_lists.rename({"bag_id": "qid"}),
         w1_bags_df.rename({"bag_id": "qid"}),
         lib_store,
         store,
-        open_structs,
-        precursor_da=0.02,
+        clean_open_structs,
+        precursor_da=0.05 if args.v5_mode else args.precursor_da,
         quarantine=True,
         exclude_same_lib=True,
+        exclude_keys=h2_blocked_keys,
         allow_cross_polarity=True,
     )
     if not open2_pairs.is_empty():
