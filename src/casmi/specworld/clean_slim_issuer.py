@@ -158,7 +158,9 @@ def attach_extra_physics_parquets(
 ) -> tuple[pl.DataFrame, tuple[str, ...]]:
     """Join optional external physics score parquet(s) (e.g. SpecMaster-Physics v1 / SpecUni v31 export).
 
-    Joins on `["qid", "metric_key"]` when available, else `["qid", "ik14"]`.
+    Joins on `["qid", "ik14"]` when both frames have `ik14` (avoiding dropped tautomer
+    scores when external physics exports are keyed by `ik14`), falling back to
+    `["qid", "metric_key"]` only if `ik14` is absent.
     Uses a strict allowlist of pure-physics column names/prefixes and forbids overwriting
     built-in non-plugin columns. When `allowed_cols` is provided (e.g. from a trained model's
     `cfg.extra_physics_cols`), only columns in `allowed_cols` are attached.
@@ -177,7 +179,7 @@ def attach_extra_physics_parquets(
         ext = pl.read_parquet(p)
         if ext.height == 0 or "qid" not in ext.columns:
             continue
-        join_key = "metric_key" if ("metric_key" in ext.columns and "metric_key" in out.columns) else "ik14"
+        join_key = "ik14" if ("ik14" in ext.columns and "ik14" in out.columns) else "metric_key"
         if join_key not in ext.columns or join_key not in out.columns:
             continue
         num_cols = [

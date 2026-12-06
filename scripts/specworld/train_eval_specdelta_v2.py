@@ -124,14 +124,34 @@ def score_prepacked_eval_v2(
     device: torch.device,
     *,
     max_batch_cands: int = 8192,
+    keep_bag_ik_keys: set[tuple[int, str]] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    """Score prepacked eval panel grouped by `(bag_id, formula)` sibling-contrast slates in FP16."""
+    """Score prepacked eval panel grouped by `(bag_id, formula)` sibling-contrast slates in FP16.
+
+    When `keep_bag_ik_keys` is provided (e.g. for `k64` SwapGuard), filters rows BEFORE
+    grouping into sibling-contrast slates so `SpecDeltaNetV2` scores the actual `k64` slates
+    rather than filtering post-attention `k128` logits!
+    """
     x_np = np.load(panel_dir / "x.npy", mmap_mode="r")
     v_np = np.load(panel_dir / "valid.npy", mmap_mode="r")
     meta = pl.read_parquet(panel_dir / "meta.parquet")
-    n, top_m, n_feat = x_np.shape
+    n_orig, top_m, n_feat = x_np.shape
 
-    # Group row indices by (bag_id, formula) so same-formula isomers attend to each other!
+    if keep_bag_ik_keys is not None:
+        keep_mask = np.array(
+            [
+                (int(b), str(ik)) in keep_bag_ik_keys
+                for b, ik in zip(meta["bag_id"].to_list(), meta["ik14"].to_list(), strict=True)
+            ],
+            dtype=np.bool_,
+        )
+        active_orig_idx = np.flatnonzero(keep_mask)
+        meta = meta.filter(pl.Series(keep_mask))
+    else:
+        active_orig_idx = np.arange(n_orig, dtype=np.int64)
+
+    n = len(active_orig_idx)
+    # Group LOCAL row indices `0..n-1` by (bag_id, formula) so same-formula isomers attend to each other!
     bids = meta["bag_id"].to_numpy()
     forms = meta["formula"].to_list()
     groups_dict: dict[tuple[int, str], list[int]] = {}
@@ -152,7 +172,6 @@ def score_prepacked_eval_v2(
     si = 0
     n_slates = len(slates)
     while si < n_slates:
-        # Pack a bucket of slates whose total padded B * K_max <= max_batch_cands
         batch_slates: list[list[int]] = []
         k_max = 0
         while si < n_slates:
@@ -170,9 +189,9 @@ def score_prepacked_eval_v2(
         cb_np = np.zeros((bsz, k_max), dtype=np.bool_)
         for bi, row_idxs in enumerate(batch_slates):
             kl = len(row_idxs)
-            idx_arr = np.asarray(row_idxs, dtype=np.int64)
-            xb_np[bi, :kl] = x_np[idx_arr]
-            vb_np[bi, :kl] = v_np[idx_arr]
+            orig_arr = active_orig_idx[np.asarray(row_idxs, dtype=np.int64)]
+            xb_np[bi, :kl] = x_np[orig_arr]
+            vb_np[bi, :kl] = v_np[orig_arr]
             cb_np[bi, :kl] = True
 
         xb = torch.from_numpy(xb_np).to(device, dtype=torch.float32, non_blocking=True)
@@ -224,6 +243,7 @@ def main() -> None:
     ap.add_argument("--n-sibling-layers", type=int, default=2)
     ap.add_argument("--ffn-dim", type=int, default=256)
     ap.add_argument("--no-compile", action="store_true")
+    ap.add_argument("--eval-only-ckpt", type=Path, default=None, help="Skip training and re-evaluate/export an existing checkpoint")
     args = ap.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -236,155 +256,173 @@ def main() -> None:
 
     t0 = time.monotonic()
     with usage.Scope() as scope:
-        tr_dir = args.packed_dir / "train"
-        is_val = np.load(tr_dir / "is_val.npy")
-        tr_idx = np.flatnonzero(~is_val)
-        va_idx = np.flatnonzero(is_val)
+        if args.eval_only_ckpt is not None:
+            ck = torch.load(args.eval_only_ckpt, map_location="cpu", weights_only=False)
+            cfg = SpecDeltaV2Config(**ck["config"])
+            ema_model = SpecDeltaNetV2(cfg).to(device).eval()
+            ema_model.load_state_dict(ck["model"])
+            best_val = float(ck.get("best_val_mrr", 0.0))
+            n_tr = int(ck.get("n_train", 249_044))
+            n_va = int(ck.get("n_val", 12_484))
+            cand_ckpt_path = args.eval_only_ckpt.resolve()
+            train_wall_s = 0.0
+            print(
+                f"[SpecDelta v2 Eval-Only] loaded {cand_ckpt_path} (params={ema_model.param_count():,}, best_val_mrr={best_val:.5f})",
+                flush=True,
+            )
+        else:
+            tr_dir = args.packed_dir / "train"
+            is_val = np.load(tr_dir / "is_val.npy")
+            tr_idx = np.flatnonzero(~is_val)
+            va_idx = np.flatnonzero(is_val)
+            n_va = len(va_idx)
 
-        # Keep large FP16 feature arrays disk-backed (mmap) and copy only each batch (7.2 MB) to GPU:
-        # cuts VRAM from ~7 GiB -> ~1.5 GiB and host anon RSS -> ~1.5 GB while keeping 5090 saturated!
-        x_real_mm = np.load(tr_dir / "x_real.npy", mmap_mode="r")
-        x_perm_mm = np.load(tr_dir / "x_perm.npy", mmap_mode="r")
-        v_real_all = torch.from_numpy(np.load(tr_dir / "v_real.npy"))
-        v_perm_all = torch.from_numpy(np.load(tr_dir / "v_perm.npy"))
-        c_all = torch.from_numpy(np.load(tr_dir / "cand_valid.npy"))
+            # Keep large FP16 feature arrays disk-backed (mmap) and copy only each batch (7.2 MB) to GPU:
+            # cuts VRAM from ~7 GiB -> ~1.5 GiB and host anon RSS -> ~1.5 GB while keeping 5090 saturated!
+            x_real_mm = np.load(tr_dir / "x_real.npy", mmap_mode="r")
+            x_perm_mm = np.load(tr_dir / "x_perm.npy", mmap_mode="r")
+            v_real_all = torch.from_numpy(np.load(tr_dir / "v_real.npy"))
+            v_perm_all = torch.from_numpy(np.load(tr_dir / "v_perm.npy"))
+            c_all = torch.from_numpy(np.load(tr_dir / "cand_valid.npy"))
 
-        # Uniform owner_self_mask: eliminate 7-vs-8 valid-analog-count shortcut on library_open_v2 owners
-        owner_self_mask = (~v_real_all[:, 0:1, :]) & (v_real_all[:, 1:, :].any(dim=1, keepdim=True))
-        v_real_all.bitwise_and_(~owner_self_mask)
-        del owner_self_mask
+            # Uniform owner_self_mask: eliminate 7-vs-8 valid-analog-count shortcut on library_open_v2 owners
+            owner_self_mask = (~v_real_all[:, 0:1, :]) & (v_real_all[:, 1:, :].any(dim=1, keepdim=True))
+            v_real_all.bitwise_and_(~owner_self_mask)
+            del owner_self_mask
 
-        # Small val split (~12.5k bags = ~175 MB FP16) fits directly on GPU for instant val MRR
-        x_va_r = _stream_memmap_to_device(tr_dir / "x_real.npy", va_idx, device)
-        v_va_r = v_real_all[va_idx].to(device)
-        x_va_p = _stream_memmap_to_device(tr_dir / "x_perm.npy", va_idx, device)
-        v_va_p = v_perm_all[va_idx].to(device)
-        c_va = c_all[va_idx].to(device)
+            # Small val split (~12.5k bags = ~175 MB FP16) fits directly on GPU for instant val MRR
+            x_va_r = _stream_memmap_to_device(tr_dir / "x_real.npy", va_idx, device)
+            v_va_r = v_real_all[va_idx].to(device)
+            x_va_p = _stream_memmap_to_device(tr_dir / "x_perm.npy", va_idx, device)
+            v_va_p = v_perm_all[va_idx].to(device)
+            c_va = c_all[va_idx].to(device)
 
-        n_feat = int(x_real_mm.shape[-1])
-        assert n_feat == N_PAIR_FEATURES_V2, f"Expected {N_PAIR_FEATURES_V2} features, got {n_feat}"
-        cfg = SpecDeltaV2Config(
-            n_features=n_feat,
-            d_model=args.d_model,
-            n_analog_layers=args.n_analog_layers,
-            n_sibling_layers=args.n_sibling_layers,
-            ffn_dim=args.ffn_dim,
-        )
-        base_model = SpecDeltaNetV2(cfg).to(device)
-        ema_model = copy.deepcopy(base_model).eval()
-        train_model: torch.nn.Module = base_model
-        if device.type == "cuda" and not args.no_compile:
-            train_model = torch.compile(base_model)
+            n_feat = int(x_real_mm.shape[-1])
+            assert n_feat == N_PAIR_FEATURES_V2, f"Expected {N_PAIR_FEATURES_V2} features, got {n_feat}"
+            cfg = SpecDeltaV2Config(
+                n_features=n_feat,
+                d_model=args.d_model,
+                n_analog_layers=args.n_analog_layers,
+                n_sibling_layers=args.n_sibling_layers,
+                ffn_dim=args.ffn_dim,
+            )
+            base_model = SpecDeltaNetV2(cfg).to(device)
+            ema_model = copy.deepcopy(base_model).eval()
+            train_model: torch.nn.Module = base_model
+            if device.type == "cuda" and not args.no_compile:
+                train_model = torch.compile(base_model)
 
-        opt = torch.optim.AdamW(base_model.parameters(), lr=args.lr, weight_decay=1e-2)
-        n_tr = len(tr_idx)
-        steps_per_ep = max(1, (n_tr + args.batch_size - 1) // args.batch_size)
-        total_steps = args.epochs * steps_per_ep
-        warmup_steps = min(steps_per_ep, 200)
+            opt = torch.optim.AdamW(base_model.parameters(), lr=args.lr, weight_decay=1e-2)
+            n_tr = len(tr_idx)
+            steps_per_ep = max(1, (n_tr + args.batch_size - 1) // args.batch_size)
+            total_steps = args.epochs * steps_per_ep
+            warmup_steps = min(steps_per_ep, 200)
 
-        def _lr_lambda(step: int) -> float:
-            if step < warmup_steps:
-                return float(step + 1) / float(max(1, warmup_steps))
-            prog = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
-            return 0.01 + 0.99 * 0.5 * (1.0 + float(np.cos(np.pi * prog)))
+            def _lr_lambda(step: int) -> float:
+                if step < warmup_steps:
+                    return float(step + 1) / float(max(1, warmup_steps))
+                prog = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+                return 0.01 + 0.99 * 0.5 * (1.0 + float(np.cos(np.pi * prog)))
 
-        sched = torch.optim.lr_scheduler.LambdaLR(opt, _lr_lambda)
-        use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
-        amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
-        scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
+            sched = torch.optim.lr_scheduler.LambdaLR(opt, _lr_lambda)
+            use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+            amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
+            scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
-        print(
-            f"[SpecDelta v2 Train] device={device}, dtype={amp_dtype}, params={base_model.param_count():,}, "
-            f"n_train={n_tr:,}, n_val={len(va_idx):,}, epochs={args.epochs}, bs={args.batch_size}",
-            flush=True,
-        )
+            print(
+                f"[SpecDelta v2 Train] device={device}, dtype={amp_dtype}, params={base_model.param_count():,}, "
+                f"n_train={n_tr:,}, n_val={n_va:,}, epochs={args.epochs}, bs={args.batch_size}",
+                flush=True,
+            )
 
-        best_val = -1.0
-        best_state = None
-        history = []
-        ema_decay = 0.995
-        rng = np.random.default_rng(20261205)
+            best_val = -1.0
+            best_state = None
+            history = []
+            ema_decay = 0.995
+            rng = np.random.default_rng(20261205)
 
-        for ep in range(1, args.epochs + 1):
-            train_model.train()
-            perm_rows = tr_idx[rng.permutation(n_tr)]
-            ep_loss = 0.0
-            ep_steps = 0
-            for i0 in range(0, n_tr, args.batch_size):
-                b_rows = perm_rows[i0 : i0 + args.batch_size]
-                xr_b = torch.from_numpy(np.array(x_real_mm[b_rows], copy=True)).to(device, non_blocking=True)
-                xp_b = torch.from_numpy(np.array(x_perm_mm[b_rows], copy=True)).to(device, non_blocking=True)
-                vr_b = v_real_all[b_rows].to(device, non_blocking=True)
-                vp_b = v_perm_all[b_rows].to(device, non_blocking=True)
-                cb = c_all[b_rows].to(device, non_blocking=True)
-                opt.zero_grad(set_to_none=True)
-                with torch.amp.autocast(device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
-                    sf_r, ss_r = train_model(xr_b.float(), vr_b, cb)
-                    sf_p, ss_p = train_model(xp_b.float(), vp_b, cb)
-                    loss, _ = specdelta_loss(
-                        sf_r,
-                        ss_r,
-                        cb,
-                        sf_p,
-                        ss_p,
-                        w_shift=args.w_shift,
-                        w_perm_z=args.w_perm_z,
-                        w_perm_var=args.w_perm_var,
-                        w_corr=args.w_corr,
-                        w_perm_floor=args.w_perm_floor,
-                    )
-                if scaler.is_enabled():
-                    scaler.scale(loss).backward()
-                    scaler.unscale_(opt)
-                    torch.nn.utils.clip_grad_norm_(base_model.parameters(), 1.0)
-                    scaler.step(opt)
-                    scaler.update()
-                else:
-                    loss.backward()
-                    torch.nn.utils.clip_grad_norm_(base_model.parameters(), 1.0)
-                    opt.step()
-                sched.step()
+            for ep in range(1, args.epochs + 1):
+                train_model.train()
+                perm_rows = tr_idx[rng.permutation(n_tr)]
+                ep_loss = 0.0
+                ep_steps = 0
+                for i0 in range(0, n_tr, args.batch_size):
+                    b_rows = perm_rows[i0 : i0 + args.batch_size]
+                    xr_b = torch.from_numpy(np.array(x_real_mm[b_rows], copy=True)).to(device, non_blocking=True)
+                    xp_b = torch.from_numpy(np.array(x_perm_mm[b_rows], copy=True)).to(device, non_blocking=True)
+                    vr_b = v_real_all[b_rows].to(device, non_blocking=True)
+                    vp_b = v_perm_all[b_rows].to(device, non_blocking=True)
+                    cb = c_all[b_rows].to(device, non_blocking=True)
+                    opt.zero_grad(set_to_none=True)
+                    with torch.amp.autocast(device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
+                        sf_r, ss_r = train_model(xr_b.float(), vr_b, cb)
+                        sf_p, ss_p = train_model(xp_b.float(), vp_b, cb)
+                        loss, _ = specdelta_loss(
+                            sf_r,
+                            ss_r,
+                            cb,
+                            sf_p,
+                            ss_p,
+                            w_shift=args.w_shift,
+                            w_perm_z=args.w_perm_z,
+                            w_perm_var=args.w_perm_var,
+                            w_corr=args.w_corr,
+                            w_perm_floor=args.w_perm_floor,
+                        )
+                    if scaler.is_enabled():
+                        scaler.scale(loss).backward()
+                        scaler.unscale_(opt)
+                        torch.nn.utils.clip_grad_norm_(base_model.parameters(), 1.0)
+                        scaler.step(opt)
+                        scaler.update()
+                    else:
+                        loss.backward()
+                        torch.nn.utils.clip_grad_norm_(base_model.parameters(), 1.0)
+                        opt.step()
+                    sched.step()
 
-                with torch.no_grad():
-                    for p_ema, p_cur in zip(ema_model.parameters(), base_model.parameters(), strict=True):
-                        p_ema.mul_(ema_decay).add_(p_cur, alpha=1.0 - ema_decay)
+                    with torch.no_grad():
+                        for p_ema, p_cur in zip(ema_model.parameters(), base_model.parameters(), strict=True):
+                            p_ema.mul_(ema_decay).add_(p_cur, alpha=1.0 - ema_decay)
 
-                ep_loss += float(loss.detach().item())
-                ep_steps += 1
+                    ep_loss += float(loss.detach().item())
+                    ep_steps += 1
 
-            val_m = _val_mrr_v2(ema_model, x_va_r, v_va_r, x_va_p, v_va_p, c_va, device)
-            val_m["epoch"] = ep
-            val_m["train_loss"] = round(ep_loss / max(1, ep_steps), 5)
-            history.append(val_m)
-            if ep == 1 or ep % 2 == 0 or ep == args.epochs:
-                print(f"  ep={ep:02d} {json.dumps(val_m)}", flush=True)
-            if val_m["val_mrr_full"] > best_val:
-                best_val = val_m["val_mrr_full"]
-                best_state = copy.deepcopy(ema_model.state_dict())
+                val_m = _val_mrr_v2(ema_model, x_va_r, v_va_r, x_va_p, v_va_p, c_va, device)
+                val_m["epoch"] = ep
+                val_m["train_loss"] = round(ep_loss / max(1, ep_steps), 5)
+                history.append(val_m)
+                if ep == 1 or ep % 2 == 0 or ep == args.epochs:
+                    print(f"  ep={ep:02d} {json.dumps(val_m)}", flush=True)
+                if val_m["val_mrr_full"] > best_val:
+                    best_val = val_m["val_mrr_full"]
+                    best_state = copy.deepcopy(ema_model.state_dict())
 
-        # Free training tensors before FP16 inference benchmarking so peak VRAM reflects serving!
-        del x_va_r, v_va_r, x_va_p, v_va_p, c_va, v_real_all, v_perm_all, c_all, train_model, base_model, opt
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
+            # Free training tensors before FP16 inference benchmarking so peak VRAM reflects serving!
+            del x_va_r, v_va_r, x_va_p, v_va_p, c_va, v_real_all, v_perm_all, c_all, train_model, base_model, opt
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
-        ema_model.load_state_dict(best_state)
-        cand_ckpt_path = args.out_dir / f"candidate_{os.getpid()}_{time.time_ns()}.pt"
-        torch.save(
-            {
-                "version": "v2",
-                "config": cfg.__dict__,
-                "model": best_state,
-                "best_val_mrr": best_val,
-                "param_count": ema_model.param_count(),
-                "history": history,
-            },
-            cand_ckpt_path,
-        )
-        train_wall_s = time.monotonic() - t0
-        print(
-            f"[SpecDelta v2 Train DONE] best_val_mrr={best_val:.5f}, wall_s={train_wall_s:.2f}s, candidate={cand_ckpt_path}",
-            flush=True,
-        )
+            ema_model.load_state_dict(best_state)
+            cand_ckpt_path = args.out_dir / f"candidate_{os.getpid()}_{time.time_ns()}.pt"
+            torch.save(
+                {
+                    "version": "v2",
+                    "config": cfg.__dict__,
+                    "model": best_state,
+                    "best_val_mrr": best_val,
+                    "n_train": n_tr,
+                    "n_val": n_va,
+                    "param_count": ema_model.param_count(),
+                    "history": history,
+                },
+                cand_ckpt_path,
+            )
+            train_wall_s = time.monotonic() - t0
+            print(
+                f"[SpecDelta v2 Train DONE] best_val_mrr={best_val:.5f}, wall_s={train_wall_s:.2f}s, candidate={cand_ckpt_path}",
+                flush=True,
+            )
 
         # ---- FULL KILL-GATE EVALUATION (FP16 SERVING PARITY) ----
         ev_dir = args.packed_dir / "eval"
@@ -393,7 +431,7 @@ def main() -> None:
             "candidate_ckpt": str(cand_ckpt_path),
             "param_count": ema_model.param_count(),
             "n_train": int(n_tr),
-            "n_val": int(len(va_idx)),
+            "n_val": int(n_va),
             "best_val_mrr": best_val,
             "train_wall_s": round(train_wall_s, 2),
         }
@@ -427,9 +465,13 @@ def main() -> None:
             .head(64)
         )
         k64_keys = np_c64.select("bag_id", "ik14").unique()
-        sg64_r = np_df.join(k64_keys, on=["bag_id", "ik14"], how="semi")
-        sg64_p = np_perm_df.join(k64_keys, on=["bag_id", "ik14"], how="semi")
-        sg64_p_reg = np_perm_reg_df.join(k64_keys, on=["bag_id", "ik14"], how="semi")
+        k64_key_set = {(int(b), str(ik)) for b, ik in k64_keys.iter_rows()}
+        # Rescore actual k64-filtered slates through SpecDeltaNetV2 (NEVER filter post-sibling-attention k128 logits!)
+        sg64_r, _ = score_prepacked_eval_v2(ema_model, ev_dir / "np500", device, keep_bag_ik_keys=k64_key_set)
+        sg64_p, _ = score_prepacked_eval_v2(ema_model, ev_dir / "np500_perm", device, keep_bag_ik_keys=k64_key_set)
+        sg64_p_reg, _ = score_prepacked_eval_v2(
+            ema_model, ev_dir / "np500_perm_registered", device, keep_bag_ik_keys=k64_key_set
+        )
 
         report["np500_k128"] = {
             "stats": np_st,
@@ -484,28 +526,48 @@ def main() -> None:
         report["w1"] = w1_res
         report["scope"] = scope.report()
 
-        # 4. Require `sdelta_score` to pass BOTH closed-Kuhn k64 & k128 strict SwapGuard before promotion
+        # 4. Require ALL FOUR strict SwapGuard gates (closed-Kuhn k128/k64 AND registered table_perm k128/k64)
         sg_np = report["np500_k128"]
         score_sg_pass = bool(
-            sg_np["swapguard_k128_score"]["pass_strict"] and sg_np["swapguard_k64_score"]["pass_strict"]
+            sg_np["swapguard_k128_score"]["pass_strict"]
+            and sg_np["swapguard_k64_score"]["pass_strict"]
+            and sg_np["swapguard_registered_k128_score"]["pass_strict"]
+            and sg_np["swapguard_registered_k64_score"]["pass_strict"]
         )
         if not score_sg_pass:
             report["promoted"] = False
             (args.out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
-            raise RuntimeError("SpecDelta v2 sdelta_score failed k64/k128 strict SwapGuard; refusing to promote!")
+            raise RuntimeError("SpecDelta v2 sdelta_score failed one or more of the 4 strict SwapGuard gates; refusing to promote!")
+
+        # Filter H1 & NP500 / SwapGuard exports strictly to natural unmasked primary bags ONLY (`variant == "primary"`):
+        # NEVER `.max()` across `truth_masked` / `same_formula` variants where held-out truth was removed!
+        h1_primary_bids = (
+            h1_lbl.filter(pl.col("variant") == "primary").select("bag_id").unique()
+            if "variant" in h1_lbl.columns
+            else h1_lbl.select("bag_id").unique()
+        )
+        np_primary_bids = (
+            np_lbl.filter(pl.col("variant") == "primary").select("bag_id").unique()
+            if "variant" in np_lbl.columns
+            else np_lbl.select("bag_id").unique()
+        )
+        h1_exp = h1_df.join(h1_primary_bids, on="bag_id", how="semi")
+        np_exp = np_df.join(np_primary_bids, on="bag_id", how="semi")
+        sg64_r_exp = sg64_r.join(np_primary_bids, on="bag_id", how="semi")
+        sg64_p_reg_exp = sg64_p_reg.join(np_primary_bids, on="bag_id", how="semi")
 
         report["promoted"] = True
         export_cols = ["sdelta_score"]
         report["exported_cols"] = export_cols
-        # Export sg_perm.parquet from exact 500/500-qid registered table_perm for 100% Issuer v2.1 donor alignment!
+        # Export sg_perm.parquet from exact 500/500-qid registered table_perm (primary unmasked bags ONLY!)
         gen_dir = promote_verified_artifacts(
             cand_ckpt_path,
             args.out_dir,
             {
-                "h1.parquet": h1_df,
-                "np500.parquet": np_df,
-                "sg_right.parquet": sg64_r,
-                "sg_perm.parquet": sg64_p_reg,
+                "h1.parquet": h1_exp,
+                "np500.parquet": np_exp,
+                "sg_right.parquet": sg64_r_exp,
+                "sg_perm.parquet": sg64_p_reg_exp,
                 "w1.parquet": w1_df,
             },
             export_cols,

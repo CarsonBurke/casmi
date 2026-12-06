@@ -1978,6 +1978,9 @@ def promote_verified_artifacts(
 
     try:
         for name, df_in in export_tables.items():
+            # Guard against leaking `truth_masked` / non-primary bag variants into qid-grouped exports!
+            if "variant" in df_in.columns:
+                df_in = df_in.filter(pl.col("variant") == "primary")
             out_df = df_in.group_by(["qid", "ik14"]).agg([pl.col(c).max().alias(c) for c in export_cols])
             dst = gen_export / name
             if write_parquet_fn is not None:

@@ -666,4 +666,88 @@ def test_v2_sibling_contrast_permutation_equivariance_and_mu_cons_invariance() -
     assert torch.allclose(s_lo, s_hi, atol=0.0, rtol=0.0)
 
 
+def test_p1_audit_fixes_k64_rescore_primary_export_and_ik14_join(tmp_path) -> None:
+    """Regression tests for codex-retainer P1 fixes:
+    1. `score_prepacked_eval_v2(keep_bag_ik_keys=...)` rescores the filtered sibling slate BEFORE attention.
+    2. `promote_verified_artifacts` filters out `variant == 'truth_masked'` rows (never .max() across variants).
+    3. `attach_extra_physics_parquets` joins on `('qid', 'ik14')` when both have `ik14`, recovering tautomer scores.
+    """
+    import sys
+    from pathlib import Path
+
+    import polars as pl
+    import torch
+
+    from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
+    from casmi.specworld.specdelta import N_PAIR_FEATURES_V2, promote_verified_artifacts
+    from casmi.specworld.specdelta_model import SpecDeltaNetV2, SpecDeltaV2Config
+
+    repo_root = str(Path(__file__).resolve().parents[1])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from scripts.specworld.train_eval_specdelta_v2 import score_prepacked_eval_v2
+
+    # 1. k64 slate rescoring differs from post-filtering k128 sibling-contrast logits
+    p_dir = tmp_path / "panel"
+    p_dir.mkdir()
+    torch.manual_seed(7)
+    rng = np.random.default_rng(7)
+    x = rng.normal(size=(4, 4, N_PAIR_FEATURES_V2)).astype(np.float16)
+    v = np.ones((4, 4), dtype=np.bool_)
+    np.save(p_dir / "x.npy", x)
+    np.save(p_dir / "valid.npy", v)
+    pl.DataFrame(
+        {
+            "bag_id": [1, 1, 1, 1],
+            "qid": [10, 10, 10, 10],
+            "ik14": ["A", "B", "C", "D"],
+            "formula": ["C10H10O"] * 4,
+            "is_true": [True, False, False, False],
+        }
+    ).write_parquet(p_dir / "meta.parquet")
+
+    m = SpecDeltaNetV2(
+        SpecDeltaV2Config(d_model=32, n_heads=2, n_analog_layers=1, n_sibling_layers=1, ffn_dim=32, d_shift=16)
+    ).eval()
+    df_all, _ = score_prepacked_eval_v2(m, p_dir, torch.device("cpu"))
+    df_sub, _ = score_prepacked_eval_v2(m, p_dir, torch.device("cpu"), keep_bag_ik_keys={(1, "A"), (1, "B")})
+    assert df_sub.height == 2 and set(df_sub["ik14"].to_list()) == {"A", "B"}
+    # Scores on {A, B} alone MUST differ from {A, B} inside {A, B, C, D} (true sibling-contrast rescoring!)
+    s_all_ab = df_all.filter(pl.col("ik14").is_in(["A", "B"])).sort("ik14")["sdelta_score"].to_numpy()
+    s_sub_ab = df_sub.sort("ik14")["sdelta_score"].to_numpy()
+    assert not np.allclose(s_all_ab, s_sub_ab, atol=1e-6)
+
+    # 2. promote_verified_artifacts drops truth_masked rows rather than taking .max() across variants
+    out_dir = tmp_path / "pub"
+    out_dir.mkdir()
+    cand_pt = out_dir / "cand.pt"
+    cand_pt.write_bytes(b"W")
+    df_var = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "ik14": ["K1", "K1"],
+            "variant": ["primary", "truth_masked"],
+            "sdelta_score": [0.25, 9.99],
+        }
+    )
+    gen = promote_verified_artifacts(cand_pt, out_dir, {"np500.parquet": df_var}, ["sdelta_score"], {"promoted": True})
+    exp = pl.read_parquet(gen / "export/np500.parquet")
+    assert exp.height == 1 and exp["sdelta_score"][0] == pytest.approx(0.25)
+
+    # 3. attach_extra_physics_parquets joins on (qid, ik14) when both have ik14 (preserving ik14 != metric_key tautomers)
+    ext_p = tmp_path / "ext.parquet"
+    pl.DataFrame({"qid": [1, 1], "ik14": ["TAUT_RAW_A", "STD_B"], "sdelta_score": [1.5, -0.5]}).write_parquet(ext_p)
+    slate = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "ik14": ["TAUT_RAW_A", "STD_B"],
+            "metric_key": ["CANON_KEY_A", "STD_B"],
+        }
+    )
+    enriched, cols = attach_extra_physics_parquets(slate, [ext_p])
+    assert cols == ("sdelta_score",)
+    assert enriched["sdelta_score"].to_list() == [1.5, -0.5]
+
+
+
 
