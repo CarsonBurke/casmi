@@ -1469,7 +1469,8 @@ def build_libopen2_tanimoto_hard_index(
         pl.read_parquet(data / "e2s/kmine2/pool.parquet", columns=["group", "key", "prow", "smiles"])
         .join(km_g, on="group", how="inner")
         .filter((~pl.col("key").is_in(blk_list)) & pl.col("smiles").is_not_null())
-        .unique(subset=["formula", "key"], keep="first")
+        .sort(["formula", "key", "smiles"])
+        .unique(subset=["formula", "key"], keep="first", maintain_order=True)
     )
     if max_db_per_formula > 0:
         km_p = (
@@ -1961,7 +1962,8 @@ class LibOpen2RecipBagSource:
             pl.read_parquet(data / "e2s/kmine2/pool.parquet", columns=["group", "key", "smiles"])
             .join(km_g, on="group", how="inner")
             .filter((~pl.col("key").is_in(blk_list)) & pl.col("smiles").is_not_null())
-            .unique(subset=["formula", "key"], keep="first")
+            .sort(["formula", "key", "smiles"])
+            .unique(subset=["formula", "key"], keep="first", maintain_order=True)
         )
         if max_db_per_formula > 0:
             km_p = (

@@ -266,6 +266,15 @@ def test_acquisition_matched_derangement_disjoint_and_same_bucket() -> None:
     matched_set = set(np.flatnonzero(matched).tolist())
     assert used_donors == matched_set
 
+    # Also verify closed derangement when a stratum has a path 0-1-2 (where 0 & 2 share scan 9 -> must preserve a valid 2-cycle!)
+    sp_path = [[1, 9], [2], [3, 9]]  # edges: 0<->1, 1<->2, NO edge 0<->2
+    sig_path = [(1, 0), (1, 0), (1, 0)]
+    perm_path, m_path = build_acquisition_matched_derangement(sp_path, sig_path, seed=7)
+    assert int(m_path.sum()) == 2
+    m_idx = set(np.flatnonzero(m_path).tolist())
+    d_idx = {sp_path.index(perm_path[i]) for i in m_idx}
+    assert d_idx == m_idx  # closed 2-cycle preserved!
+
     # Also verify closed derangement when a stratum has a partially shared-scan outlier (must prune cleanly!)
     sp2 = [[0, 1], [2, 3], [0, 2]]  # item 2 shares scans with BOTH 0 and 1 -> only {0, 1} forms a closed 2-cycle!
     sig2 = [(1, 0), (1, 0), (1, 0)]

@@ -104,28 +104,41 @@ def build_acquisition_matched_derangement(
     for _sig, idxs in buckets.items():
         active = list(idxs)
         rng.shuffle(active)
-        # Iteratively match & prune until we obtain a closed 1-to-1 derangement on `active` (`set(donors[S]) == set(S)`)
+        # Iteratively prune dead ends and re-match until we obtain a closed 1-to-1 derangement (`set(donors[S]) == set(S)`)
         while len(active) >= 2:
-            active_set = set(active)
-            adj: dict[int, list[int]] = {}
-            for i in active:
-                nbrs = [j for j in active if _valid_edge(i, j)]
-                rng.shuffle(nbrs)
-                adj[i] = nbrs
+            # Step A: prune vertices with 0 valid neighbors in `active` (cannot participate in any closed derangement)
+            changed = True
+            while changed and len(active) >= 2:
+                adj: dict[int, list[int]] = {}
+                in_deg: dict[int, int] = {i: 0 for i in active}
+                for i in active:
+                    nbrs = [j for j in active if _valid_edge(i, j)]
+                    rng.shuffle(nbrs)
+                    adj[i] = nbrs
+                    for j in nbrs:
+                        in_deg[j] += 1
+                keep = [i for i in active if len(adj[i]) > 0 and in_deg[i] > 0]
+                changed = len(keep) < len(active)
+                active = keep
+            if len(active) < 2:
+                break
 
             match_right: dict[int, int] = {}
             for u in active:
                 _dfs(u, set(), adj, match_right)
 
-            # Vertices matched on BOTH left (has a donor) and right (is someone's donor)
             left_matched = set(match_right.values())
             right_matched = set(match_right.keys())
             both = left_matched & right_matched
-            if len(both) == len(active_set):
+            if len(both) == len(active):
                 for v, u in match_right.items():
                     donor_of[u] = v
                 break
-            active = [x for x in active if x in both]
+            # Drop only ONE unmatched vertex (lowest degree first) and re-run Kuhn matching so valid 2-/3-cycles survive!
+            unmatched = [x for x in active if x not in both]
+            unmatched.sort(key=lambda x: len(adj[x]))
+            drop_v = unmatched[0]
+            active = [x for x in active if x != drop_v]
 
     matched_mask = np.asarray([d >= 0 for d in donor_of], dtype=np.bool_)
     perm_spectra = [list(spectra_lists[d]) if d >= 0 else [] for d in donor_of]
