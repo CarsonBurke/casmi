@@ -764,6 +764,39 @@ def test_p1_audit_fixes_k64_rescore_primary_export_and_ik14_join(tmp_path) -> No
     assert sg_res["rand_mrr"] == pytest.approx(0.52083, abs=1e-4)
     assert sg_res["pass_strict"] is False
 
+    # 5. Primary-only Kuhn matching gives strictly distinct primary donors (`set(donors) == set(targets)`)
+    from casmi.specworld.specdelta import build_matched_swapguard_perm, issuer_swapguard_metrics
+
+    bags_mix = pl.DataFrame(
+        {
+            "bag_id": [0, 1, 2, 10, 11, 12],
+            "variant": ["primary", "primary", "primary", "truth_masked", "truth_masked", "truth_masked"],
+            "spectra": [[10], [20], [30], [10], [20], [30]],
+            "truth_formula": ["C10H10O", "C11H12O", "C12H14O", "C10H10O", "C11H12O", "C12H14O"],
+            "pool": ["np"] * 6,
+            "adducts": [["[M+H]+"]] * 6,
+        }
+    )
+    pmap_prim = build_matched_swapguard_perm(bags_mix.filter(pl.col("variant") == "primary"))
+    assert set(pmap_prim.keys()) == {0, 1, 2}
+    donor_scans = [tuple(v) for v in pmap_prim.values()]
+    assert len(set(donor_scans)) == 3  # 0 donor reuse across primary targets!
+
+    # 6. Pre-promotion issuer_swapguard_metrics fails closed on high perm_mrr even when only ~50% have truth
+    r_rows, p_rows = [], []
+    for q in range(20):
+        for k in range(4):
+            r_rows.append((q, f"K{k}", k == 0, float(3 - k)))
+            # Only 10/20 perm queries contain truth, and all 10 rank truth #1 -> perm_mrr = 0.50 > 0.095 -> FAIL!
+            p_rows.append((q, f"K{k}", (q < 10 and k == 0), float(3 - k)))
+    ir_df = pl.DataFrame(r_rows, schema=["qid", "ik14", "is_true", "s"], orient="row")
+    ip_df = pl.DataFrame(p_rows, schema=["qid", "ik14", "is_true", "s"], orient="row")
+    isg = issuer_swapguard_metrics(ir_df, ip_df, "s", id_col="qid", n_panel_total=20)
+    assert isg["n_with_truth_in_perm"] == 10
+    assert isg["perm_mrr"] == pytest.approx(0.5)
+    assert isg["pass_strict"] is False
+
+
 
 
 

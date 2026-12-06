@@ -37,6 +37,7 @@ from casmi.specworld.data import check_unsealed  # noqa: E402
 from casmi.specworld.specdelta import (  # noqa: E402
     N_PAIR_FEATURES_V2,
     expected_rr25_canonical,
+    issuer_swapguard_metrics,
     promote_verified_artifacts,
     swapguard_metrics,
 )
@@ -546,18 +547,50 @@ def main() -> None:
         report["w1"] = w1_res
         report["scope"] = scope.report()
 
-        # 4. Require ALL FOUR strict SwapGuard gates (closed-Kuhn k128/k64 AND registered table_perm k128/k64)
+        # 4. Score the actual published Issuer `sg_perm` slate BEFORE promotion and gate on ALL 5 SwapGuard gates!
+        sg_perm_issuer_dir = ev_dir / "sg_perm_issuer"
+        sg_perm_exp, sg_perm_st = score_prepacked_eval_v2(ema_model, sg_perm_issuer_dir, device)
+        # Attach canonical truth labels (`metric_key == truth_key`) for the published Issuer sg_perm slate
+        sg_perm_slate = pl.read_parquet(
+            check_unsealed(DATA / "tmp/v15_mixed_slate_20261205/clean_r2/slates/sg_perm.parquet")
+        ).select("qid", "ik14", "metric_key")
+        np_truth_map = (
+            np_lbl.filter(pl.col("variant") == "primary")
+            if "variant" in np_lbl.columns
+            else np_lbl
+        ).select(pl.col("qid").cast(sg_perm_slate["qid"].dtype), "truth_key").unique("qid")
+        sg_perm_truth = (
+            sg_perm_slate.join(np_truth_map, on="qid", how="left")
+            .with_columns((pl.col("metric_key") == pl.col("truth_key")).fill_null(False).alias("_is_true"))
+            .group_by([pl.col("qid").cast(sg_perm_exp["qid"].dtype), pl.col("ik14").cast(pl.String)])
+            .agg(pl.col("_is_true").any().alias("_is_true"))
+        )
+        sg_perm_eval = (
+            sg_perm_exp.drop("is_true")
+            .join(sg_perm_truth, on=["qid", "ik14"], how="left")
+            .with_columns(pl.col("_is_true").fill_null(False).alias("is_true"))
+            .drop("_is_true")
+        )
+        issuer_sg_res = issuer_swapguard_metrics(
+            sg64_r_p, sg_perm_eval, "sdelta_score", id_col="qid", n_panel_total=n_np_primary
+        )
+        report["sg_perm_issuer_stats"] = sg_perm_st
+        report["np500_k128"]["swapguard_issuer_sg_perm_score"] = issuer_sg_res
+
+        # Require ALL FIVE strict SwapGuard gates (closed-Kuhn primary k128/k64, registered primary k128/k64,
+        # AND the actual published Issuer `sg_perm` slate) before promotion!
         sg_np = report["np500_k128"]
         score_sg_pass = bool(
             sg_np["swapguard_k128_score"]["pass_strict"]
             and sg_np["swapguard_k64_score"]["pass_strict"]
             and sg_np["swapguard_registered_k128_score"]["pass_strict"]
             and sg_np["swapguard_registered_k64_score"]["pass_strict"]
+            and sg_np["swapguard_issuer_sg_perm_score"]["pass_strict"]
         )
         if not score_sg_pass:
             report["promoted"] = False
             (args.out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
-            raise RuntimeError("SpecDelta v2 sdelta_score failed one or more of the 4 strict SwapGuard gates; refusing to promote!")
+            raise RuntimeError("SpecDelta v2 sdelta_score failed one or more of the 5 strict SwapGuard gates; refusing to promote!")
 
         # Filter H1 & NP500 / SwapGuard exports strictly to natural unmasked primary bags ONLY (`variant == "primary"`):
         h1_primary_bids = (
@@ -568,13 +601,6 @@ def main() -> None:
         h1_exp = h1_df.join(h1_primary_bids, on="bag_id", how="semi")
         np_exp = np_df_p
         sg64_r_exp = sg64_r_p
-        # Score 100% of actual Issuer `sg_perm.parquet` candidate rows (24,787 rows, 500 qids) when prepacked!
-        sg_perm_issuer_dir = ev_dir / "sg_perm_issuer"
-        if (sg_perm_issuer_dir / "x.npy").is_file():
-            sg_perm_exp, sg_perm_st = score_prepacked_eval_v2(ema_model, sg_perm_issuer_dir, device)
-            report["sg_perm_issuer_stats"] = sg_perm_st
-        else:
-            sg_perm_exp = sg64_p_reg_p
 
         report["promoted"] = True
         export_cols = ["sdelta_score"]

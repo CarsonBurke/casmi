@@ -984,7 +984,14 @@ def main() -> None:
                         args.out_dir, top_m=args.top_m, n_threads=n_threads,
                     )
                 if args.only_panel in (None, "np500_perm"):
-                    perm_map = build_matched_swapguard_perm(np_lbl if "truth_formula" in np_lbl.columns else np_b)
+                    # Filter strictly to primary unmasked bags (`variant == "primary"`, 500 queries) BEFORE
+                    # closed-Kuhn matching so all retained primary targets receive distinct primary donors!
+                    np_lbl_prim = (
+                        np_lbl.filter(pl.col("variant") == "primary")
+                        if "variant" in np_lbl.columns
+                        else np_lbl
+                    )
+                    perm_map = build_matched_swapguard_perm(np_lbl_prim if "truth_formula" in np_lbl_prim.columns else np_b)
                     summary["eval"]["np500_perm"] = prepack_eval_panel_v2(
                         "np500_perm", se_model, bank, np_b, np_c,
                         np_in / "read-table/spectra", np_in / "read-table/packed",
