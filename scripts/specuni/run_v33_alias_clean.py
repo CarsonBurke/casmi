@@ -148,6 +148,79 @@ def verify_v33_alias_clean_inputs(
     }
 
 
+def _extract_backbone_weights(raw_obj: dict) -> dict[str, torch.Tensor]:
+    sd = raw_obj.get("weights", raw_obj.get("model", raw_obj))
+    if not isinstance(sd, dict):
+        raise ValueError("Backbone checkpoint missing weight state dict")
+    return {k: v for k, v in sd.items() if isinstance(v, torch.Tensor)}
+
+
+def verify_ckpt_provenance_binding(
+    ckpt_path: Path,
+    receipt: dict,
+    *,
+    ck: dict | None = None,
+) -> dict:
+    """Fail-closed provenance check binding a gated/resumed checkpoint to the verified alias-clean backbone."""
+    if ck is None:
+        ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    model_sd = ck.get("model")
+    if not isinstance(model_sd, dict):
+        raise ValueError(f"Checkpoint missing 'model' state dict: {ckpt_path}")
+
+    # 1. Check persisted provenance metadata (inside checkpoint or sibling v33_provenance.json) if present
+    prov = ck.get("v33_provenance")
+    prov_path = ckpt_path.parent / "v33_provenance.json"
+    if prov is None and prov_path.is_file():
+        prov = json.loads(prov_path.read_text())
+    if prov is not None:
+        if prov.get("backbone_ckpt_sha256") != receipt["backbone_ckpt_sha256"]:
+            raise ValueError(
+                f"Checkpoint provenance backbone_ckpt_sha256 mismatch: "
+                f"{prov.get('backbone_ckpt_sha256')!r} != {receipt['backbone_ckpt_sha256']!r}"
+            )
+        if prov.get("backbone_audit", {}).get("h2_alias_closure_leak_check") != 0:
+            raise ValueError(f"Checkpoint provenance h2_alias_closure_leak_check != 0 ({ckpt_path})")
+        if prov.get("tanimoto_h2_mask_sha256") != receipt["tanimoto_h2_mask_sha256"]:
+            raise ValueError(f"Checkpoint provenance tanimoto_h2_mask_sha256 mismatch ({ckpt_path})")
+
+    # 2. Cryptographic tensor-level check: frozen forward_v5.* weights MUST match the verified clean backbone
+    bb_path = Path(receipt["backbone_ckpt"])
+    bb_raw = torch.load(bb_path, map_location="cpu", weights_only=False)
+    bb_sd = _extract_backbone_weights(bb_raw)
+    n_matched = 0
+    mismatched: list[str] = []
+    for k, v in bb_sd.items():
+        sk = f"forward_v5.{k}"
+        if sk in model_sd:
+            if torch.equal(model_sd[sk].detach().cpu(), v.detach().cpu()):
+                n_matched += 1
+            else:
+                mismatched.append(k)
+    if n_matched == 0 or mismatched:
+        raise ValueError(
+            f"Checkpoint {ckpt_path} frozen forward_v5 weights do NOT match verified clean backbone "
+            f"{bb_path} (matched={n_matched}, mismatched={len(mismatched)}, sample={mismatched[:3]})"
+        )
+    return {
+        "verified": True,
+        "backbone_ckpt_sha256": receipt["backbone_ckpt_sha256"],
+        "forward_v5_tensors_matched": n_matched,
+        "provenance_file_checked": prov is not None,
+    }
+
+
+def verify_stage1_resume_provenance(s1_dir: Path, receipt: dict) -> None:
+    """Fail closed if stage1 would auto-resume from an unverified or mismatched ckpt_last.pt."""
+    ckpt_last = s1_dir / "ckpt_last.pt"
+    if not ckpt_last.is_file():
+        return
+    prov_path = s1_dir / "v33_provenance.json"
+    if not prov_path.is_file():
+        raise ValueError(f"Refusing to resume from unverified {ckpt_last}: missing {prov_path}")
+    verify_ckpt_provenance_binding(ckpt_last, receipt)
+
+
 def run_v33_gate(
     ckpt_path: Path,
     out_dir: Path,
@@ -168,6 +241,11 @@ def run_v33_gate(
 
     ckpt_sha = _sha256_file(ckpt_path)
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    ckpt_binding = (
+        verify_ckpt_provenance_binding(ckpt_path, input_receipt, ck=ck)
+        if input_receipt is not None
+        else None
+    )
     cfg = SpecUniConfig(**ck["config"])
     model = SpecUni(cfg).to(device)
     model.load_state_dict(ck["model"], strict=True)
@@ -204,6 +282,7 @@ def run_v33_gate(
         "ckpt": str(ckpt_path),
         "ckpt_sha256": ckpt_sha,
         "input_receipt": input_receipt,
+        "ckpt_provenance_binding": ckpt_binding,
         "chunk_k": chunk_k,
         "max_frags_per_unit": max_frags_per_unit,
         "swapguard_k64": sg_rep,
@@ -471,6 +550,9 @@ def main() -> None:
         if st == "verify":
             continue
         elif st == "stage1":
+            verify_stage1_resume_provenance(args.s1_dir, receipt)
+            args.s1_dir.mkdir(parents=True, exist_ok=True)
+            (args.s1_dir / "v33_provenance.json").write_text(json.dumps(receipt, indent=2) + "\n")
             cli = [
                 "stage2a",
                 "--out-dir", str(args.s1_dir),
@@ -532,6 +614,10 @@ def main() -> None:
                 "--seed", str(args.seed),
             ]
             train_main(cli)
+            ema_p = args.s1_dir / "ema_stage2a.pt"
+            if ema_p.is_file():
+                prov_out = {**receipt, "ema_ckpt_sha256": _sha256_file(ema_p)}
+                (args.s1_dir / "v33_provenance.json").write_text(json.dumps(prov_out, indent=2) + "\n")
         elif st == "gate":
             ckpt = args.gate_ckpt or (args.s1_dir / "ema_stage2a.pt")
             run_v33_gate(
