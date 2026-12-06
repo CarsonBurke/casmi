@@ -973,9 +973,9 @@ def test_c1_zero_ulp_specdelta_isolation_and_physics_veto_reverts_to_u_phys(tmp_
     assert iss_v.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_1"
 
 
-def test_terminal_swapguard_common_candidate_rho() -> None:
+def test_terminal_swapguard_common_candidate_rho_and_coverage_floor() -> None:
     """Verify full-slate common-candidate Spearman rho catches identical rank order even when
-    Top-25 issued sets are completely disjoint (where union-Top25 rho is trivially negative!)."""
+    Top-25 issued sets are completely disjoint, and enforces `n_common_comparable >= max(10, 0.80 * n_total)`."""
     import importlib.util
     import math
 
@@ -990,13 +990,60 @@ def test_terminal_swapguard_common_candidate_rho() -> None:
     # Identical ordering on common candidates -> full-slate common rho MUST be +1.0!
     sc_r = np.array([4.0, 3.0, 2.0, 1.0])
     sc_p = np.array([40.0, 30.0, 20.0, 10.0])
-    assert mod._terminal_common_median_rho(mix_r, mix_p, sc_r, sc_p) == 1.0
+    rho_c, n_c = mod._terminal_common_median_rho(mix_r, mix_p, sc_r, sc_p)
+    assert rho_c == 1.0 and n_c == 1
+
+    # Coverage floor: 1 comparable query out of 100 MUST FAIL even when rho == 0.0!
+    assert not mod._terminal_swapguard_term_passed(
+        perm_mix=0.05, med_rho_mix=-0.8, med_rho_common=0.0, n_common_comparable=1, n_total=100, perm_c1_fp=0
+    )
+    assert not mod._terminal_swapguard_term_passed(
+        perm_mix=0.05, med_rho_mix=-0.8, med_rho_common=0.0, n_common_comparable=79, n_total=100, perm_c1_fp=0
+    )
+    assert mod._terminal_swapguard_term_passed(
+        perm_mix=0.05, med_rho_mix=-0.8, med_rho_common=0.0, n_common_comparable=80, n_total=100, perm_c1_fp=0
+    )
 
     # Disjoint Top-25 issued lists return (NaN, 0) for top25_common_rho
     iss_r = pl.DataFrame({"qid": [1, 1], "metric_key": ["A", "B"], "rank": [1, 2]})
     iss_p = pl.DataFrame({"qid": [1, 1], "metric_key": ["C", "D"], "rank": [1, 2]})
     rho_t25, n_t25 = mod._terminal_top25_common_median_rho(iss_r, iss_p)
     assert math.isnan(rho_t25) and n_t25 == 0
-    # Overlapping Top-25 issued lists with identical order return +1.0
     rho_same, n_same = mod._terminal_top25_common_median_rho(iss_r, iss_r)
     assert rho_same == 1.0 and n_same == 1
+
+
+def test_c1_counterfactual_catches_below_tier_learned_u_full_r1_flip() -> None:
+    """Verify `_count_c1_counterfactual_r1_flips` catches a Rank-1 flip caused by a below-tier
+    verified C1 feature (`c1_prob=0.10 < 0.65`, `c1_has_2peaks=1.0`) acting through `u_full`."""
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts/specworld/train_eval_clean_slim_issuer.py"
+    spec = importlib.util.spec_from_file_location("train_eval_clean_slim_issuer_mod3", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=91).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.0).otherwise(-2.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(0.10).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(3.0).otherwise(0.0).alias("c1_max_n_matched"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(True).otherwise(False).alias("c1_verified"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+    # Replace u_full booster with a stub that reads `c1_has_2peaks` (below-tier verified C1 feature!)
+    idx_c1_2p = feats.full_feat_names.index("c1_has_2peaks")
+
+    class _C1LearnedFullBooster:
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            return 0.1 * x[:, 0].astype(np.float64) + 10.0 * x[:, idx_c1_2p].astype(np.float64)
+
+    issuer.folds[0].u_full_booster = _C1LearnedFullBooster()
+    iss_c1, _, _, aud_c1 = issuer.issue_top25(df, k=25)
+    # Explicit tier-1/tier-2 counters are 0 (because c1_prob=0.10 < 0.65!), yet Rank-1 flipped to Q1_DB_1!
+    assert aud_c1["c1_promoted_queries"] == 0
+    assert aud_c1["c1_boosted_r1_queries"] == 0
+    assert iss_c1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_1"
+    # Exact C1-zeroed counterfactual MUST catch this learned C1 Rank-1 flip!
+    assert mod._count_c1_counterfactual_r1_flips(issuer, df, iss_c1, k=25) == 1

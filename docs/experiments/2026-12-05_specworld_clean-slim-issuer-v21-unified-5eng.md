@@ -3,7 +3,7 @@ date: 2026-12-05
 line: specworld
 arm: clean-slim-issuer-v21-unified-5eng
 status: completed
-result: "100% CPU Clean Slim-Stack Issuer v2.1 + Unified 5-Engine Replay (codex-retainer 4 P1s fixed, C1 v5 + SpecUni v31 Stage 1 + SpecDelta v1, ZERO s2/pc_sids/in_library, saves 72.5m/2000q 2xT4, mlq 33339 158.8s 2.75GB): joint whole-row W1 decoy FitGateV2 + 0.0 ULP SpecDelta-free u_phys_c1_safe + C1 veto reverts to u_phys + common-candidate Terminal SwapGuard rho. STRICT PASS ALL 3 SwapGuard gates (Terminal right 0.76690 / perm 0.07918 <= 0.095 / union rho -0.85734 / common-candidate rho 0.02429 / top25-common rho 0.09091 (183q) / 0 C1 FP; DB-Roster perm 0.09587 <= 0.100 / rho 0.02899; Pure-Physics perm 0.09318 <= 0.100 / rho 0.08792; fg_eff r/p 0.8425/0.0431). Beats v2+5eng across panels: W1_EnvNP_DB 0.94918 (+0.00902), W1 C2 0.86983 (+0.01429 vs v13 [95% CI +0.0023..+0.0261]), W1 C1 0.86538 (+0.03161 vs v13, +0.00769 vs v2+5eng), H1 0.56145 (+0.00378 vs v13; u_phys 0.63292), NP500 0.82110 (+0.00912 vs v2+5eng, +0.01895 vs v2; DB u_full 0.83560 beats v13), BMG 0.73597 (+0.00527); 19/19 pytest + ruff clean."
+result: "100% CPU Clean Slim-Stack Issuer v2.1 + Unified 5-Engine Replay (codex-retainer Round-2 3 P1s fixed, 100% donor-aligned SpecDelta sg_perm, C1 v5 + SpecUni v31 Stage 1 + SpecDelta v1, ZERO s2/pc_sids/in_library, saves 72.5m/2000q 2xT4, mlq 33346 161.6s 2.66GB): joint whole-row W1 decoy FitGateV2 + 0.0 ULP SpecDelta-free u_phys_c1_safe + C1 veto reverts to u_phys + common-candidate Terminal SwapGuard rho (>=80% coverage) + exact C1-zeroed counterfactual perm_c1_fp. STRICT PASS ALL 3 SwapGuard gates (Terminal right 0.76690 / perm 0.07931 <= 0.095 / union rho -0.85734 / common-candidate rho 0.02942 (429/500=85.8%) / top25-common rho 0.04242 (181q) / perm_c1_fp 0 / perm_c1_cf_r1_flips 0; DB-Roster perm 0.09521 <= 0.100 / rho 0.03123; Pure-Physics perm 0.09467 <= 0.100 / rho 0.09309; fg_eff r/p 0.8425/0.0440). Beats v2+5eng across panels: W1_EnvNP_DB 0.94918 (+0.00902), W1 C2 0.86983 (+0.01429 vs v13 [95% CI +0.0023..+0.0261]), W1 C1 0.86538 (+0.03161 vs v13, +0.00769 vs v2+5eng), H1 0.56145 (+0.00378 vs v13; u_phys 0.63292), NP500 0.82110 (+0.00912 vs v2+5eng, +0.01895 vs v2; DB u_full 0.83560 beats v13), BMG 0.73597 (+0.00527); 20/20 pytest + ruff clean."
 topics:
   - architecture
   - decision-layer-2q
@@ -105,5 +105,24 @@ Cited receipt: `data/tmp/clean_slim_issuer_v21_unified_5eng_20261205/eval_r3/eva
   - Independent DB-Roster: **`passed = True`**, `right = 0.77489`, **`perm = 0.09587 <= 0.100`**, `med_rho = 0.02899`.
   - Pure-Physics (`u_phys`): **`passed = True`**, `right = 0.67744`, **`perm = 0.09318 <= 0.100`**, `med_rho = 0.08792`.
 - **Panels:** **`W1_EnvNP_DB = 0.94918`** (`+0.00902` vs `v2` 5-eng), **`W1 C2 = 0.86983`** (`+0.01429` vs `v13`, 95% CI `[+0.0023, +0.0261]`), **`W1 C1 = 0.86538`** (`+0.03161` vs `v13`, `+0.00769` vs `v2` 5-eng), **`H1 = 0.56145`** (`+0.00378` vs `v13`; DB `u_phys = 0.63292`, DB `u_full = 0.57392`), **`NP500 = 0.82110`** (`+0.00912` vs `v2` 5-eng, `+0.01895` vs `v2` 3-eng; DB `u_full = 0.83560` beats `v13`), `W1 C3 = 0.48383`, strict OOF `W1 C3/np DB-only = 0.38842`, `z_np DB/Empty = 0.03314 / 0.05564`, `BMG = 0.73597` (`+0.00527` vs `v2` 5-eng).
+
+## 2026-12-06: Round-2 Audit Fixes (`codex-retainer` 3 P1s, `mlq 33344`, `mlq 33346`)
+
+### Fixes Implemented & Verified (`tests/test_clean_slim_stack_issuer.py`, 20/20 passed, `ruff check` clean)
+1. **P1 — 100% Registered SwapGuard Donor Alignment for `SpecDelta v1` (`mlq 33344`):**
+   - Re-packed and re-scored `SpecDelta v1` (`runs/specworld/specdelta_v1/best.pt`, `1.16 s` CPU, `0` NaN) on the exact 500/500 registered `data/tmp/verifier_20261122/np500/table_perm/queries.parquet` donor scan lists (`0` self-matches asserted), raising `sg_perm_enriched.parquet` DB coverage to `100.0%` (`data/tmp/clean_slim_issuer_v21_unified_5eng_20261205/aligned_export/sg_perm.parquet`).
+2. **P1 — Common-Candidate Spearman Coverage Floor (`scripts/specworld/train_eval_clean_slim_issuer.py`):**
+   - Enforced `n_common_comparable >= max(10, int(0.80 * n_total))` in `_terminal_swapguard_term_passed` and recorded `terminal_common_comparable_queries`, verified by `test_terminal_swapguard_common_candidate_rho_and_coverage_floor`.
+3. **P1 — Exact C1-Zeroed Counterfactual in `perm_c1_fp` (`scripts/specworld/train_eval_clean_slim_issuer.py`):**
+   - Added `_count_c1_counterfactual_r1_flips` zeroing ALL C1 columns (`c1_prob`, `c1_max_n_matched`, `c1_verified`) on `sg_perm` and counting ANY Rank-1 change (explicit tier-1, tier-2, OR learned `u_full` C1 features) in `perm_c1_fp`, verified by `test_c1_counterfactual_catches_below_tier_learned_u_full_r1_flip`.
+
+### Final 100%-Aligned Audit-Clean Verified Release Numbers (`mlq 33346`, `161.61 s`, `2.66 GB` peak anon)
+Cited receipt: `data/tmp/clean_slim_issuer_v21_unified_5eng_20261205/eval_r4_aligned/eval_report.json`.
+- **All 3 Independent SwapGuard Gates — STRICT PASS:**
+  - Terminal Mixed-Roster: **`passed = True`**, `right = 0.76690`, **`perm = 0.07931 <= 0.095`**, `union_rho = -0.85734`, **`common_rho = 0.02942 <= 0.250`** (**`429/500 = 85.8% >= 80%`** comparable), **`top25_common_rho = 0.04242`** (`181q`), **`perm_c1_fp = 0`**, **`perm_c1_cf_r1_flips = 0`**, `right_c1_promoted = 5`, `fg_eff r/p = 0.8425 / 0.0440`.
+  - Independent DB-Roster: **`passed = True`**, `right = 0.77489`, **`perm = 0.09521 <= 0.100`**, `med_rho = 0.03123`.
+  - Pure-Physics (`u_phys`): **`passed = True`**, `right = 0.67744`, **`perm = 0.09467 <= 0.100`**, `med_rho = 0.09309`.
+- **Panels:** Identical to `mlq 33339` (`W1_EnvNP_DB = 0.94918`, `W1 C2 = 0.86983`, `W1 C1 = 0.86538`, `H1 = 0.56145`, `NP500 = 0.82110`, `W1 C3/np DB-only = 0.38842`, `BMG = 0.73597`).
+
 
 

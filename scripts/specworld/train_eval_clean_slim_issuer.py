@@ -154,13 +154,14 @@ def _terminal_common_median_rho(
     mix_p: pl.DataFrame,
     sc_r: np.ndarray,
     sc_p: np.ndarray,
-) -> float:
+) -> tuple[float, int]:
     """Full-slate common-candidate tie-aware Spearman rho on terminal mixed-roster scores.
 
     Computes per-query Spearman rho strictly over `metric_key` candidates present in BOTH
     `mix_r` and `mix_p` (deduped by max terminal score per `(qid, metric_key)`), matching
     DB-Roster SwapGuard so disjoint Top-25 lists cannot trivially pass `rho` without
     verifying common-candidate rank decorrelation.
+    Returns `(median_rho, n_comparable_queries)`.
     """
     mk_r = "metric_key" if "metric_key" in mix_r.columns else "key"
     mk_p = "metric_key" if "metric_key" in mix_p.columns else "key"
@@ -203,7 +204,53 @@ def _terminal_common_median_rho(
         rho_val = float(spearmanr(rv, pv).statistic)
         if math.isfinite(rho_val):
             rhos.append(rho_val)
-    return round(float(np.median(rhos)), 5) if rhos else float("nan")
+    return (round(float(np.median(rhos)), 5), len(rhos)) if rhos else (float("nan"), 0)
+
+
+def _count_c1_counterfactual_r1_flips(
+    issuer: CleanSlimStackIssuer,
+    mix_df: pl.DataFrame,
+    iss_with_c1: pl.DataFrame,
+    *,
+    k: int = 25,
+    extra_physics_parquets: list[Path] | None = None,
+) -> int:
+    """Count queries where zeroing ALL C1 columns (`c1_prob`, `c1_max_n_matched`, `c1_verified`)
+    changes the Rank-1 issued `metric_key` (catches tier-1, tier-2, AND learned `u_full` C1 flips!)."""
+    zero_exprs: list[pl.Expr] = []
+    if "c1_prob" in mix_df.columns:
+        zero_exprs.append(pl.lit(0.0).cast(pl.Float64).alias("c1_prob"))
+    if "c1_max_n_matched" in mix_df.columns:
+        zero_exprs.append(pl.lit(0.0).cast(pl.Float64).alias("c1_max_n_matched"))
+    if "c1_verified" in mix_df.columns:
+        zero_exprs.append(pl.lit(False).cast(pl.Boolean).alias("c1_verified"))
+    mix_noc1 = mix_df.with_columns(zero_exprs) if zero_exprs else mix_df
+    iss_noc1, _, _, _ = issuer.issue_top25(mix_noc1, k=k, extra_physics_parquets=extra_physics_parquets)
+
+    r1_c1 = {int(q): str(mk) for q, mk in iss_with_c1.filter(pl.col("rank") == 1).select("qid", "metric_key").iter_rows()}
+    r1_no = {int(q): str(mk) for q, mk in iss_noc1.filter(pl.col("rank") == 1).select("qid", "metric_key").iter_rows()}
+    return sum(1 for q in (set(r1_c1) | set(r1_no)) if r1_c1.get(q) != r1_no.get(q))
+
+
+def _terminal_swapguard_term_passed(
+    *,
+    perm_mix: float,
+    med_rho_mix: float,
+    med_rho_common: float,
+    n_common_comparable: int,
+    n_total: int,
+    perm_c1_fp: int,
+) -> bool:
+    min_common = max(10, int(0.80 * n_total))
+    return bool(
+        (perm_mix <= 0.095)
+        and math.isfinite(med_rho_mix)
+        and (med_rho_mix <= 0.250)
+        and math.isfinite(med_rho_common)
+        and (med_rho_common <= 0.250)
+        and (n_common_comparable >= min_common)
+        and (perm_c1_fp == 0)
+    )
 
 
 def _terminal_top25_common_median_rho(iss_r: pl.DataFrame, iss_p: pl.DataFrame) -> tuple[float, int]:
@@ -349,21 +396,23 @@ def _run_terminal_swapguard(
     rr_r_mix, _ = _eval_issued_df_mrr(iss_r, sg_own)
     rr_p_mix, _ = _eval_issued_df_mrr(iss_p, sg_own)
     med_rho_mix = _terminal_issued_median_rho(iss_r, iss_p)
-    med_rho_common = _terminal_common_median_rho(mix_r, mix_p, sc_r, sc_p)
+    med_rho_common, n_common_comparable = _terminal_common_median_rho(mix_r, mix_p, sc_r, sc_p)
     top25_common_rho, top25_common_n = _terminal_top25_common_median_rho(iss_r, iss_p)
-    perm_c1_fp = int(aud_p.get("c1_boosted_r1_queries", aud_p["c1_promoted_queries"]))
+    c1_cf_r1_flips = _count_c1_counterfactual_r1_flips(issuer, mix_p, iss_p, k=25, extra_physics_parquets=extra_p)
+    perm_c1_fp = max(int(aud_p.get("c1_boosted_r1_queries", aud_p["c1_promoted_queries"])), c1_cf_r1_flips)
     right_mix = round(float(rr_r_mix.mean()), 5)
     perm_mix = round(float(rr_p_mix.mean()), 5)
 
     # Strict 3-gate aggregate: Terminal Mixed-Roster (<= 0.095, finite union & common-candidate
-    # rho <= 0.250, 0 C1 FP) AND DB-Roster (<= 0.100, rho <= 0.250) AND Pure-Physics (<= 0.100, rho <= 0.250)
-    term_passed = bool(
-        (perm_mix <= 0.095)
-        and math.isfinite(med_rho_mix)
-        and (med_rho_mix <= 0.250)
-        and math.isfinite(med_rho_common)
-        and (med_rho_common <= 0.250)
-        and (perm_c1_fp == 0)
+    # rho <= 0.250 with >= max(10, 80%) comparable coverage, 0 C1 FP including learned u_full flips)
+    # AND DB-Roster (<= 0.100, rho <= 0.250) AND Pure-Physics (<= 0.100, rho <= 0.250)
+    term_passed = _terminal_swapguard_term_passed(
+        perm_mix=perm_mix,
+        med_rho_mix=med_rho_mix,
+        med_rho_common=med_rho_common,
+        n_common_comparable=n_common_comparable,
+        n_total=int(sg_own.height),
+        perm_c1_fp=perm_c1_fp,
     )
     passed = bool(term_passed and ev_db["passed"] and ev_phys["passed"])
     return {
@@ -372,9 +421,11 @@ def _run_terminal_swapguard(
         "terminal_perm_mrr": perm_mix,
         "terminal_med_rho": med_rho_mix,
         "terminal_med_rho_common": med_rho_common,
+        "terminal_common_comparable_queries": n_common_comparable,
         "terminal_top25_common_rho": top25_common_rho if math.isfinite(top25_common_rho) else None,
         "terminal_top25_common_queries": top25_common_n,
         "perm_c1_fp": perm_c1_fp,
+        "perm_c1_cf_r1_flips": c1_cf_r1_flips,
         "right_c1_promoted": int(aud_r["c1_promoted_queries"]),
         "right_fit_gate_mean": aud_r["mean_fit_gate"],
         "perm_fit_gate_mean": aud_p["mean_fit_gate"],
