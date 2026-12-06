@@ -789,6 +789,7 @@ def extract_clean_slim_features(
     # (0.0 ULP invariant to catalogue flags, priors, and duplicate rows!).
     # Anchor DB-specific aux/prior features (`x_full`) on unique canonical Stage-A DB rows.
     anchor_all = _canonical_rep_mask(None, include_aux=False)
+    anchor_fit = _canonical_rep_mask(is_db | (is_edit_sa & (~is_wri_sa)), include_aux=False)
     anchor_db = _canonical_rep_mask(is_db & is_stagea, include_aux=True)
     anchor_nd_sa = _canonical_rep_mask((~is_db) & is_stagea, include_aux=True)
 
@@ -801,6 +802,7 @@ def extract_clean_slim_features(
     core_z_list: list[np.ndarray] = []
     core_m_list: list[np.ndarray] = []
     raw_by_eng: dict[str, np.ndarray] = {}
+    raw_fit_by_eng: dict[str, np.ndarray] = {}
 
     # Raw-unit query/formula gaps (matches d2_s2_dissection `7_ALL_CLEAN` exact recipe!)
     raw_gap_cols: list[np.ndarray] = []
@@ -839,6 +841,11 @@ def extract_clean_slim_features(
     for eng_name, base_c, tta_c, stock_c, weight in engines:
         raw = _db_anchored_centered_tta(df, q_order, q_beg, q_end, anchor_all, base_c, tta_c, stock_c)
         raw_by_eng[eng_name] = raw
+        raw_fit_by_eng[eng_name] = (
+            _db_anchored_centered_tta(df, q_order, q_beg, q_end, anchor_fit, base_c, tta_c, stock_c)
+            if tta_c is not None
+            else raw
+        )
         rel = _compute_rel_transforms(raw, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_all)
         _add_raw_gaps(eng_name, raw)
         # Keep fwd6_expl & missingness masks out of u_phys (strict SwapGuard hygiene), in x_full
@@ -957,10 +964,6 @@ def extract_clean_slim_features(
     raw_f6_lce = raw_by_eng["fwd6_lce"]
     raw_e2e10 = raw_by_eng["e2e_v10"]
     raw_e2e2 = raw_by_eng["e2e_v2"]
-    abs_f6_expl = np.where(np.isfinite(raw_f6_expl), np.clip(raw_f6_expl, 0.0, 1.0), 0.0)
-    abs_f6_lce = np.where(np.isfinite(raw_f6_lce), np.clip(np.arcsinh(raw_f6_lce / 5.0), -4.0, 4.0), 0.0)
-    abs_e2e10 = np.where(np.isfinite(raw_e2e10), np.clip(np.arcsinh(raw_e2e10 / 4.0), -4.0, 4.0), 0.0)
-    abs_e2e2 = np.where(np.isfinite(raw_e2e2), np.clip(np.arcsinh(raw_e2e2 / 4.0), -4.0, 4.0), 0.0)
 
     phys_cols.extend([fh_logp_rel, fh_prob, fh_rank_inv])
     phys_names.extend(["fh_logp_rel", "fh_prob", "fh_rank_inv"])
@@ -1244,29 +1247,41 @@ def extract_clean_slim_features(
     # 5. Query-Level Absolute Spectral-Fit Sensors + Candidate-Level Fit Sensor Map
     #    (automatically wires `--extra-physics-dir` columns into `fit_gate`!)
     # -----------------------------------------------------------------------
+    raw_f6_expl_fit = raw_fit_by_eng.get("fwd6_expl", raw_f6_expl)
+    raw_f6_lce_fit = raw_fit_by_eng.get("fwd6_lce", raw_f6_lce)
+    raw_e2e10_fit = raw_fit_by_eng.get("e2e_v10", raw_e2e10)
+    raw_e2e2_fit = raw_fit_by_eng.get("e2e_v2", raw_e2e2)
     fit_sensor_raws: dict[str, np.ndarray] = {
         "s1u_v5": raw_s1u,
-        "fwd6_expl": raw_f6_expl,
-        "e2e_v10": raw_e2e10,
-        "e2e_v2": raw_e2e2,
+        "fwd6_expl": raw_f6_expl_fit,
+        "e2e_v10": raw_e2e10_fit,
+        "e2e_v2": raw_e2e2_fit,
     }
     base_eng_names = {"fwd6_lce", "fwd6_expl", "e2e_v10", "e2e_v2", "su30_norag", "su30_fwd"}
     for eng_name, _, _, _, _ in engines:
-        if eng_name not in raw_by_eng:
+        if eng_name not in raw_fit_by_eng:
             continue
         if (eng_name not in base_eng_names) or (
-            eng_name in ("su30_norag", "su30_fwd") and np.isfinite(raw_by_eng[eng_name]).any()
+            eng_name in ("su30_norag", "su30_fwd") and np.isfinite(raw_fit_by_eng[eng_name]).any()
         ):
-            fit_sensor_raws[eng_name] = raw_by_eng[eng_name]
+            fit_sensor_raws[eng_name] = raw_fit_by_eng[eng_name]
 
-    abs_vals = np.column_stack([abs_f6_expl, abs_f6_lce, abs_e2e10, abs_e2e2, abs_s1u]) if n > 0 else np.zeros((0, 5))
+    abs_f6_expl_fit = np.where(np.isfinite(raw_f6_expl_fit), np.clip(raw_f6_expl_fit, 0.0, 1.0), 0.0)
+    abs_f6_lce_fit = np.where(np.isfinite(raw_f6_lce_fit), np.clip(np.arcsinh(raw_f6_lce_fit / 5.0), -4.0, 4.0), 0.0)
+    abs_e2e10_fit = np.where(np.isfinite(raw_e2e10_fit), np.clip(np.arcsinh(raw_e2e10_fit / 4.0), -4.0, 4.0), 0.0)
+    abs_e2e2_fit = np.where(np.isfinite(raw_e2e2_fit), np.clip(np.arcsinh(raw_e2e2_fit / 4.0), -4.0, 4.0), 0.0)
+    abs_vals = (
+        np.column_stack([abs_f6_expl_fit, abs_f6_lce_fit, abs_e2e10_fit, abs_e2e2_fit, abs_s1u])
+        if n > 0
+        else np.zeros((0, 5))
+    )
     abs_msks = (
         np.column_stack(
             [
-                np.isfinite(raw_f6_expl),
-                np.isfinite(raw_f6_lce),
-                np.isfinite(raw_e2e10),
-                np.isfinite(raw_e2e2),
+                np.isfinite(raw_f6_expl_fit),
+                np.isfinite(raw_f6_lce_fit),
+                np.isfinite(raw_e2e10_fit),
+                np.isfinite(raw_e2e2_fit),
                 np.isfinite(raw_s1u),
             ]
         ).astype(np.float64)

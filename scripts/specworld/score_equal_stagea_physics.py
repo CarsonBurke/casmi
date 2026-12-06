@@ -577,6 +577,21 @@ def run_score_su31(
                 )
             )
         scored = pl.concat(parts, how="vertical_relaxed") if len(parts) > 1 else parts[0]
+        if heavy_chunks:
+            heavy_qids = sorted(set(int(q) for ch in heavy_chunks for q in ch["qid"].unique().to_list()))
+            scored = _apply_intact_top32_duel(
+                model,
+                scored,
+                cdf,
+                qdf,
+                spec_dir,
+                gs,
+                device,
+                heavy_qids=heavy_qids,
+                dmode=dmode,
+                top_k=32,
+                overflow_stats=ov,
+            )
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         wall_p = round(time.monotonic() - tp, 2)
@@ -593,9 +608,9 @@ def run_score_su31(
         )
         n_bad = sum(
             int(out_df.select((~pl.col(c).is_finite()).sum()).item())
-            for c in ("su31_score", "su31_ll_fwd", "su31_r_cross", "su31_s_duel")
+            for c in ("su31_score", "su31_ll_fwd", "su31_r_cross")
         )
-        assert n_bad == 0, f"[score_su31] {panel} had {n_bad} non-finite values!"
+        assert n_bad == 0, f"[score_su31] {panel} had {n_bad} non-finite core values!"
         assert out_df.height == cands.height, f"[score_su31] {panel} row count mismatch: {out_df.height} != {cands.height}"
         out_df.write_parquet(su_out / f"{panel}.parquet")
 
@@ -617,6 +632,185 @@ def run_score_su31(
     return rep
 
 
+def _apply_intact_top32_duel(
+    model: SpecUni,
+    scored_df: pl.DataFrame,
+    cdf: pl.DataFrame,
+    qdf: pl.DataFrame,
+    spec_dir: Path,
+    gs: GatheredStore,
+    device: torch.device,
+    *,
+    heavy_qids: list[int],
+    dmode: str = "ABC",
+    top_k: int = 32,
+    overflow_stats: dict[str, int] | None = None,
+) -> pl.DataFrame:
+    """Replace chunk-dependent `s_duel` on `heavy_qids` with a single intact Top-`top_k` finalist duel pass.
+
+    Selects Top-`top_k` candidates per heavy query strictly by exact chunk-independent
+    `(specuni_ll_fwd + specuni_r_cross)` (deterministic tie-break by `ik14` ascending), runs ONE intact
+    forward pass per heavy query (`<= 32` candidates, zero chunk splitting!), and sets non-finalists
+    outside Top-`top_k` to `specuni_s_duel = NaN` and `specuni_score = specuni_ll_fwd + specuni_r_cross`
+    so ZERO rows ever carry chunk-dependent duel scores.
+    """
+    if not heavy_qids:
+        return scored_df
+    hq_set = set(int(q) for q in heavy_qids)
+    unsplit = scored_df.filter(~pl.col("qid").is_in(list(hq_set)))
+    heavy_base = scored_df.filter(pl.col("qid").is_in(list(hq_set)))
+
+    # Select deterministic Top-32 finalists by chunk-independent (ll_fwd + r_cross)
+    ranked = (
+        heavy_base.with_columns(
+            (pl.col("specuni_ll_fwd").cast(pl.Float64) + pl.col("specuni_r_cross").cast(pl.Float64)).alias("_local_sum")
+        )
+        .sort(["qid", "_local_sum", "ik14"], descending=[False, True, False])
+        .with_columns(pl.int_range(1, pl.len() + 1).over("qid").alias("_rk"))
+    )
+    fin_keys = ranked.filter(pl.col("_rk") <= top_k).select("qid", "ik14")
+    non_fin = (
+        ranked.filter(pl.col("_rk") > top_k)
+        .with_columns(
+            pl.col("_local_sum").alias("specuni_score"),
+            pl.lit(float("nan")).cast(pl.Float64).alias("specuni_s_duel"),
+        )
+        .drop("_local_sum", "_rk")
+    )
+
+    fin_cdf = cdf.join(fin_keys, on=["qid", "ik14"], how="inner")
+    fin_qdf = qdf.filter(pl.col("qid").is_in(list(hq_set)))
+    fin_scored = score_specuni_panel(
+        model,
+        fin_qdf,
+        fin_cdf,
+        spec_dir,
+        spec_dir,
+        device,
+        id_col="qid",
+        batch_queries=4,
+        chunk_k=top_k,
+        denoise_mode=dmode,
+        store=gs,
+        overflow_stats=overflow_stats,
+    )
+    # Align columns cleanly with unsplit / non_fin
+    common_cols = [c for c in scored_df.columns if c in fin_scored.columns]
+    return pl.concat(
+        [unsplit.select(common_cols), fin_scored.select(common_cols), non_fin.select(common_cols)],
+        how="vertical_relaxed",
+    )
+
+
+def run_rescore_heavy_duel(
+    out_dir: Path,
+    ckpt_path: Path = SU31_S1_CKPT,
+    *,
+    max_frags_per_unit: int = 120_000,
+    top_k: int = 32,
+) -> dict:
+    """Fast GPU pass (~30s): replace chunk-dependent `s_duel` on the 890 split heavy queries
+    with a single intact Top-32 finalist duel pass, leaving unsplit queries 0.0 ULP untouched."""
+    t0 = time.monotonic()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+    ck = torch.load(check_unsealed(ckpt_path), map_location="cpu", weights_only=False)
+    cfg = SpecUniConfig(**ck["config"])
+    model = SpecUni(cfg).to(device).eval()
+    model.load_state_dict(ck["model"], strict=True)
+    dmode = str(getattr(cfg, "denoise_mode", "ABC"))
+
+    mc = mol_cache(DATA / "cache")
+    ms = MolStore(mc)
+    su_dir = out_dir / "su31_scores"
+    stats: dict[str, dict] = {}
+
+    for panel in PANELS:
+        tp = time.monotonic()
+        cands = _load_stagea_candidates(panel)
+        qdf, spec_dir = _load_panel_queries_and_spectra(panel)
+        prev = pl.read_parquet(su_dir / f"{panel}.parquet").rename(
+            {
+                "su31_score": "specuni_score",
+                "su31_ll_fwd": "specuni_ll_fwd",
+                "su31_r_cross": "specuni_r_cross",
+                "su31_s_duel": "specuni_s_duel",
+            }
+        )
+
+        uniq_smis = cands["smiles"].drop_nulls().unique().to_list()
+        found = mc.found(pl.Series("smiles", uniq_smis, dtype=pl.String))
+        uniq_mc = np.sort(found["row"].unique().to_numpy().astype(np.int64))
+        mc_to_local = {int(r): i for i, r in enumerate(uniq_mc)}
+        found_loc = found.with_columns(
+            pl.col("row").cast(pl.Int64).replace_strict(mc_to_local).alias("local_row")
+        )
+        cdf = (
+            cands.select("qid", "ik14", "smiles")
+            .join(found_loc.select("smiles", pl.col("local_row").alias("row")), on="smiles", how="inner")
+            .with_columns(pl.lit(False).alias("is_true"))
+        )
+        gs = GatheredStore(ms, uniq_mc)
+        norm_df, heavy_chunks = _split_heavy_by_frags_store(cdf, gs.frag_off, max_frags_per_unit=max_frags_per_unit)
+        heavy_qids = sorted(set(int(q) for ch in heavy_chunks for q in ch["qid"].unique().to_list()))
+
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+        ov: dict[str, int] = {}
+        updated = _apply_intact_top32_duel(
+            model,
+            prev,
+            cdf,
+            qdf,
+            spec_dir,
+            gs,
+            device,
+            heavy_qids=heavy_qids,
+            dmode=dmode,
+            top_k=top_k,
+            overflow_stats=ov,
+        )
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        wall_p = round(time.monotonic() - tp, 2)
+        peak_alloc = round(float(torch.cuda.max_memory_allocated(device)) / (1024**3), 3) if device.type == "cuda" else 0.0
+
+        out_df = updated.select(
+            pl.col("qid").cast(pl.Int64),
+            pl.col("ik14").cast(pl.String),
+            pl.col("specuni_score").cast(pl.Float64).alias("su31_score"),
+            pl.col("specuni_ll_fwd").cast(pl.Float64).alias("su31_ll_fwd"),
+            pl.col("specuni_r_cross").cast(pl.Float64).alias("su31_r_cross"),
+            pl.col("specuni_s_duel").cast(pl.Float64).alias("su31_s_duel"),
+        )
+        assert out_df.height == cands.height, f"[rescore_heavy_duel] {panel} height mismatch!"
+        n_bad_core = sum(
+            int(out_df.select((~pl.col(c).is_finite()).sum()).item())
+            for c in ("su31_score", "su31_ll_fwd", "su31_r_cross")
+        )
+        assert n_bad_core == 0, f"[rescore_heavy_duel] {panel} had {n_bad_core} non-finite core scores!"
+        n_duel_nan = int(out_df.select((~pl.col("su31_s_duel").is_finite()).sum()).item())
+        out_df.write_parquet(su_dir / f"{panel}.parquet")
+        stats[panel] = {
+            "n_heavy_qids": len(heavy_qids),
+            "n_rows": int(out_df.height),
+            "n_non_finalist_duel_nan": n_duel_nan,
+            "wall_s": wall_p,
+            "peak_alloc_gib": peak_alloc,
+            "overflow_stats": ov,
+        }
+        print(f"[rescore_heavy_duel] {panel}: {json.dumps(stats[panel])}", flush=True)
+        del gs, updated, out_df
+
+    rep = {"ckpt": str(ckpt_path.resolve()), "top_k": top_k, "panels": stats, "total_wall_s": round(time.monotonic() - t0, 2)}
+    (out_dir / "rescore_heavy_duel_report.json").write_text(json.dumps(rep, indent=2) + "\n")
+    return rep
+
+
 def run_merge_and_verify(out_dir: Path) -> dict:
     """Merge `su31_scores` + `sdelta_scores` into `export/` and fail-closed assert 100% finite Stage-A coverage."""
     exp_dir = out_dir / "export"
@@ -631,9 +825,10 @@ def run_merge_and_verify(out_dir: Path) -> dict:
         sd = pl.read_parquet(sd_dir / f"{panel}.parquet").unique(["qid", "ik14"], keep="first")
         merged = su.join(sd, on=["qid", "ik14"], how="inner")
 
-        # Verify 100.00% finite coverage on every bucket (DB, SA_edit, SA_wri)
+        # Verify 100.00% finite coverage on all core scores across every bucket (DB, SA_edit, SA_wri)
+        # (`su31_s_duel` is intentionally NaN on non-finalists outside Top-32 of split heavy queries).
         chk = cands.select("qid", "ik14", "bucket").join(merged, on=["qid", "ik14"], how="left")
-        score_cols = ("su31_score", "su31_ll_fwd", "su31_r_cross", "su31_s_duel", "sdelta_score")
+        core_cols = ("su31_score", "su31_ll_fwd", "su31_r_cross", "sdelta_score")
         bucket_stats: dict[str, dict] = {}
         for b in ("DB", "SA_edit", "SA_wri"):
             sub = chk.filter(pl.col("bucket") == b)
@@ -641,14 +836,15 @@ def run_merge_and_verify(out_dir: Path) -> dict:
                 continue
             n_fin = int(
                 sub.select(
-                    pl.all_horizontal([pl.col(c).is_not_null() & pl.col(c).is_finite() for c in score_cols]).sum()
+                    pl.all_horizontal([pl.col(c).is_not_null() & pl.col(c).is_finite() for c in core_cols]).sum()
                 ).item()
             )
             if n_fin != sub.height:
                 raise RuntimeError(
                     f"[merge] FAIL-CLOSED: {panel}/{b} coverage {n_fin}/{sub.height} < 100%!"
                 )
-            bucket_stats[b] = {"n_rows": int(sub.height), "n_finite": n_fin, "pct": 100.0}
+            n_duel_fin = int(sub.select((pl.col("su31_s_duel").is_not_null() & pl.col("su31_s_duel").is_finite()).sum()).item())
+            bucket_stats[b] = {"n_rows": int(sub.height), "n_finite": n_fin, "n_duel_finite": n_duel_fin, "pct": 100.0}
 
         merged.write_parquet(exp_dir / f"{panel}.parquet")
         summary[panel] = {"n_export_rows": int(merged.height), "buckets": bucket_stats}
@@ -660,7 +856,12 @@ def run_merge_and_verify(out_dir: Path) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--stage", type=str, required=True, choices=("prep_sdelta", "score_sdelta", "score_su31", "merge"))
+    ap.add_argument(
+        "--stage",
+        type=str,
+        required=True,
+        choices=("prep_sdelta", "score_sdelta", "score_su31", "rescore_heavy_duel", "merge"),
+    )
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--chunk-k", type=int, default=24)
@@ -683,6 +884,10 @@ def main() -> None:
                 max_frags_per_unit=args.max_frags,
                 batch_queries=args.batch_queries,
             )
+            if all((args.out_dir / "sdelta_scores" / f"{p}.parquet").is_file() for p in PANELS):
+                run_merge_and_verify(args.out_dir)
+        elif args.stage == "rescore_heavy_duel":
+            run_rescore_heavy_duel(args.out_dir, max_frags_per_unit=args.max_frags)
             if all((args.out_dir / "sdelta_scores" / f"{p}.parquet").is_file() for p in PANELS):
                 run_merge_and_verify(args.out_dir)
         elif args.stage == "merge":
