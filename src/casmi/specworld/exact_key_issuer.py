@@ -1816,17 +1816,19 @@ class UnifiedExactKeyIssuer:
                                 lp_fin[tail_i] = min(lp_fin[tail_i], min_db_lp - 0.50)
                     key_to_lp = dict(zip(sl.keys, lp_fin.tolist(), strict=True))
                     min_fin_lp = float(np.min(lp_fin))
+                    min_db_fin_lp = float(np.min(lp_fin[sl.is_db_fin])) if bool(sl.is_db_fin.any()) else min_fin_lp
 
-                    tail_base = min_fin_lp - 2.0
+                    db_tail_base = min_db_fin_lp - 2.0
+                    nd_tail_base = min_fin_lp - 2.5
                     for j_i in range(nv):
                         r = int(idx[j_i])
                         mk = feats.metric_keys[r]
                         if mk in key_to_lp:
                             lk[j_i] = key_to_lp[mk]
                         elif bool(is_db_q[j_i]):
-                            lk[j_i] = tail_base + 0.01 * float(np.clip(u_phys[r], -20.0, 20.0))
+                            lk[j_i] = db_tail_base + 0.01 * float(np.clip(u_phys[r], -20.0, 20.0))
                         elif bool(is_nd_sa_q[j_i]):
-                            lk[j_i] = tail_base - 0.5 + 0.01 * float(np.clip(u_nd_sa[r], -20.0, 20.0))
+                            lk[j_i] = nd_tail_base + 0.01 * float(np.clip(u_nd_sa[r], -20.0, 20.0))
 
                     best_fin_i = min(range(len(sl.keys)), key=lambda i: (-float(lp_fin[i]), sl.keys[i]))
                     if not bool(sl.is_db_fin[best_fin_i]):
