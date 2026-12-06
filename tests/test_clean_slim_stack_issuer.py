@@ -1117,6 +1117,15 @@ def test_v22_prior_trust_tiebreak_row_order_invariant() -> None:
     iss_rev, _, _, _ = issuer_rev.issue_top25_from_components(feats_rev, comp_rev, k=25)
     assert iss_fwd.filter(pl.col("rank") == 1)["metric_key"].to_list() == iss_rev.filter(pl.col("rank") == 1)["metric_key"].to_list()
 
+    # Duplicate-key swap invariance: two duplicate Q1_DB_0 rows with tied physics and different priors
+    dup_hi = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(pl.lit(800.0).alias("pc_synonyms"), pl.lit(True).alias("in_coconut"))
+    df_dup_a = pl.concat([df, dup_hi], how="vertical")
+    df_dup_b = pl.concat([dup_hi, df], how="vertical")
+    fa, fb = extract_clean_slim_features(df_dup_a, slim_engines=True), extract_clean_slim_features(df_dup_b, slim_engines=True)
+    ia, ib = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0), _make_stub_issuer(fb, fg_bias=+6.0, abs_bias=-4.0)
+    ia.folds[0].u_full_booster, ib.folds[0].u_full_booster = _ConstFullBooster(), _ConstFullBooster()
+    assert float(ia.predict_components(fa)["prior_trust"][0]) == float(ib.predict_components(fb)["prior_trust"][0])
+
 
 def test_v22_pass2_tail_never_displaces_stagea_in_top25() -> None:
     """With 20 DB + 10 Stage-A + 5 zero-margin Pass-2 rows, Pass-2 tail must sit below BOTH DB and Stage-A."""

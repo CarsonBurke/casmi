@@ -1999,22 +1999,37 @@ class CleanSlimStackIssuer:
             db_idx = idx[feats.is_db[idx]]
             pt_q = 1.0
             if len(db_idx) >= 4:
-                p_db = u_phys_anchored[db_idx]
-                f_db = u_full[db_idx]
-                pr_db = feats.clean_prior_alg[db_idx]
-                db_keys = [feats.metric_keys[int(r)] for r in db_idx]
-                p_top_i = min(range(len(db_idx)), key=lambda j: (-float(p_db[j]), db_keys[j]))
-                f_top_i = min(range(len(db_idx)), key=lambda j: (-float(f_db[j]), db_keys[j]))
-                # Only damp u_full toward u_phys when both heads actually disagree at Rank 1!
-                if db_keys[p_top_i] != db_keys[f_top_i]:
-                    pw_pr_pct = float(np.mean(pr_db <= pr_db[p_top_i]))
-                    pr_top_i = min(range(len(db_idx)), key=lambda j: (-float(pr_db[j]), db_keys[j]))
-                    p_gap = float(p_db[pr_top_i] - p_db[p_top_i])
-                    # Strict conflict guard: fires ONLY when physics winner is in bottom 30% of prior
-                    # AND prior winner trails physics by > 0.95 sigma (lifts OOD H1 while preserving W1_EnvNP_DB & NP500!)
-                    if pw_pr_pct < 0.30 and p_gap < -0.95:
-                        conf_sev = float(np.clip((0.30 - pw_pr_pct) / 0.22, 0.0, 1.0) * np.clip((-0.95 - p_gap) / 1.25, 0.0, 1.0))
-                        pt_q = 1.0 - 0.70 * conf_sev
+                # Aggregate duplicate DB rows by canonical `metric_key` (`max` per key) so
+                # `prior_trust` is 100% row-order invariant even under tied duplicate keys!
+                by_key: dict[str, tuple[float, float, float]] = {}
+                for r in db_idx:
+                    ri = int(r)
+                    mk = feats.metric_keys[ri]
+                    pv = float(u_phys_anchored[ri])
+                    fv = float(u_full[ri])
+                    prv = float(feats.clean_prior_alg[ri])
+                    prev = by_key.get(mk)
+                    if prev is None:
+                        by_key[mk] = (pv, fv, prv)
+                    else:
+                        by_key[mk] = (max(prev[0], pv), max(prev[1], fv), max(prev[2], prv))
+                if len(by_key) >= 4:
+                    db_keys = sorted(by_key.keys())
+                    p_db = np.array([by_key[k][0] for k in db_keys], dtype=np.float64)
+                    f_db = np.array([by_key[k][1] for k in db_keys], dtype=np.float64)
+                    pr_db = np.array([by_key[k][2] for k in db_keys], dtype=np.float64)
+                    p_top_i = min(range(len(db_keys)), key=lambda j: (-float(p_db[j]), db_keys[j]))
+                    f_top_i = min(range(len(db_keys)), key=lambda j: (-float(f_db[j]), db_keys[j]))
+                    # Only damp u_full toward u_phys when both heads actually disagree at Rank 1!
+                    if db_keys[p_top_i] != db_keys[f_top_i]:
+                        pw_pr_pct = float(np.mean(pr_db <= pr_db[p_top_i]))
+                        pr_top_i = min(range(len(db_keys)), key=lambda j: (-float(pr_db[j]), db_keys[j]))
+                        p_gap = float(p_db[pr_top_i] - p_db[p_top_i])
+                        # Strict conflict guard: fires ONLY when physics winner is in bottom 30% of prior
+                        # AND prior winner trails physics by > 0.95 sigma (lifts OOD H1 while preserving W1_EnvNP_DB & NP500!)
+                        if pw_pr_pct < 0.30 and p_gap < -0.95:
+                            conf_sev = float(np.clip((0.30 - pw_pr_pct) / 0.22, 0.0, 1.0) * np.clip((-0.95 - p_gap) / 1.25, 0.0, 1.0))
+                            pt_q = 1.0 - 0.70 * conf_sev
             pt_q_arr[qi] = pt_q
             fg_row[idx] = fg_eff[qi] * pt_q
         score_db = np.where(
