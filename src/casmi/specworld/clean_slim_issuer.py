@@ -2106,12 +2106,15 @@ def train_clean_slim_fold(
         sample_weight=q_w[q_tr_m],
         l2=0.10,
     )
-    # Strictly nested OOF calibration: ZERO `inner_fold` rows ever enter base boosters or `sa_arbiter_cal`!
-    # 1) Populate 2-way OOF predictions strictly within the 3 inner-train folds (`tr_in_folds`) for fitting `sa_arbiter_cal`.
-    # 2) Score `inner_fold` (`m_va_in`) with the 3-fold `bst_*_in` boosters (trained strictly on `m_tr_in`).
+    # Strictly nested OOF calibration: ZERO `inner_fold` rows or labels ever enter any base booster,
+    # early-stopping callback, or `sa_arbiter_cal`!
+    # 1) Populate 2-way OOF predictions strictly within the 3 inner-train folds (`tr_in_folds`) using fixed
+    #    boost rounds (NO early stopping on `inner_fold`) for fitting `sa_arbiter_cal`.
+    # 2) Score `inner_fold` (`m_va_in`) with fixed-round 3-fold boosters trained strictly on `m_tr_in` (NO `eval_set`).
     # 3) If the small-sample guard triggers, fall back cleanly to neutral defaults `(0.0, 1.0, 1.0)` without touching `inner_fold`.
     tr_in_folds = [f for f in tr_folds if f != inner_fold]
     if int(q_tr_in_m.sum()) >= 5 and int(q_in_m.sum()) > 0 and len(tr_in_folds) >= 2:
+        cal_it_phys, cal_it_full, cal_it_nd = 100, 270, 220
         u_phys_cal = np.zeros(len(feats.qids), dtype=np.float64)
         u_full_cal = np.zeros(len(feats.qids), dtype=np.float64)
         u_nd_cal = np.zeros(len(feats.qids), dtype=np.float64)
@@ -2120,15 +2123,18 @@ def train_clean_slim_fold(
         for ci, (tr_set, va_set) in enumerate(((in_a, in_b), (in_b, in_a))):
             m_ctr = np.isin(row_folds, list(tr_set))
             m_cva = np.isin(row_folds, list(va_set))
-            bpc = _fit_fixed(feats.x_phys, m_ctr & feats.is_db & row_is_db_q, feats.phys_feat_names, 11, 80, 0.80, it_phys, seed + val_fold * 30 + ci * 3 + 1, reg_lambda=10.0)
-            bfc = _fit_fixed(feats.x_full, m_ctr & feats.is_db & row_is_db_q, feats.full_feat_names, 15, 60, 0.65, it_full, seed + val_fold * 30 + ci * 3 + 2, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
-            bnc = _fit_fixed(feats.x_nondb_sa, m_ctr & feats.is_stagea, feats.nondb_feat_names, 31, 35, 0.75, it_nd, seed + val_fold * 30 + ci * 3 + 3)
+            bpc = _fit_fixed(feats.x_phys, m_ctr & feats.is_db & row_is_db_q, feats.phys_feat_names, 11, 80, 0.80, cal_it_phys, seed + val_fold * 30 + ci * 3 + 1, reg_lambda=10.0)
+            bfc = _fit_fixed(feats.x_full, m_ctr & feats.is_db & row_is_db_q, feats.full_feat_names, 15, 60, 0.65, cal_it_full, seed + val_fold * 30 + ci * 3 + 2, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
+            bnc = _fit_fixed(feats.x_nondb_sa, m_ctr & feats.is_stagea, feats.nondb_feat_names, 31, 35, 0.75, cal_it_nd, seed + val_fold * 30 + ci * 3 + 3)
             u_phys_cal[m_cva] = bpc.predict(feats.x_phys[m_cva])
             u_full_cal[m_cva] = bfc.predict(feats.x_full[m_cva])
             u_nd_cal[m_cva] = bnc.predict(feats.x_nondb_sa[m_cva])
-        u_phys_cal[m_va_in] = bst_phys_in.predict(feats.x_phys[m_va_in])
-        u_full_cal[m_va_in] = bst_full_in.predict(feats.x_full[m_va_in])
-        u_nd_cal[m_va_in] = bst_nd_in.predict(feats.x_nondb_sa[m_va_in])
+        bp_cal_in = _fit_fixed(feats.x_phys, db_tr_in, feats.phys_feat_names, 11, 80, 0.80, cal_it_phys, seed + val_fold * 30 + 7, reg_lambda=10.0)
+        bf_cal_in = _fit_fixed(feats.x_full, db_tr_in, feats.full_feat_names, 15, 60, 0.65, cal_it_full, seed + val_fold * 30 + 8, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
+        bn_cal_in = _fit_fixed(feats.x_nondb_sa, nd_tr_in, feats.nondb_feat_names, 31, 35, 0.75, cal_it_nd, seed + val_fold * 30 + 9)
+        u_phys_cal[m_va_in] = bp_cal_in.predict(feats.x_phys[m_va_in])
+        u_full_cal[m_va_in] = bf_cal_in.predict(feats.x_full[m_va_in])
+        u_nd_cal[m_va_in] = bn_cal_in.predict(feats.x_nondb_sa[m_va_in])
 
         u_phys_cal_anc = (0.15 * u_phys_cal + 0.85 * sg_phys_cons) if has_sg_anchor else u_phys_cal
         _, x_sa_arb_cal = build_query_arbiter_features(feats, u_phys_cal_anc, u_full_cal, u_nd_cal)
