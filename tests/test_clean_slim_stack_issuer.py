@@ -1521,3 +1521,47 @@ def test_v23_su32_plugin_allowlist_and_nondb_raw_gaps_prior_free() -> None:
     assert "fwd6_lce__rgap" in feats.nondb_feat_names
     assert "c2_q__rgap" in feats.nondb_feat_names
     assert not any(nm.startswith(("clean_prior_alg__", "log_pc_")) for nm in feats.nondb_feat_names)
+
+
+def test_v23_single_row_r1_guard_blocks_enol_borrowing_keto_physics() -> None:
+    """Verify P1 #2 single-row canonical Rank-1 guard: adding a weaker-`u_nd` physics-supported
+    keto row of the SAME `metric_key` NEVER lets an unsupported (or low-physics) enol row
+    borrow keto's physics to steal Rank 1."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=2, n_p2=0, seed=251)
+    # Create a keto tautomer row sharing Q1_ND_0's metric_key with strong core physics
+    keto_row = df.filter(pl.col("metric_key") == "Q1_ND_0").with_columns(
+        pl.lit("KETO_SMILES").alias("smiles"),
+        pl.lit(18.0).alias("s1u_v5"),
+    )
+    # Mark original Q1_ND_0 as an unsupported enol (NaN s1u_v5, no core physics)
+    df_enol = df.with_columns(
+        pl.when(pl.col("metric_key") == "Q1_ND_0").then(pl.lit("ENOL_SMILES")).otherwise(pl.col("smiles")).alias("smiles"),
+        pl.when(pl.col("metric_key") == "Q1_ND_0").then(pl.lit(float("nan"))).otherwise(pl.col("s1u_v5")).alias("s1u_v5"),
+    )
+    df_both = pl.concat([df_enol, keto_row], how="vertical")
+    feats = extract_clean_slim_features(df_both, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+    comp = issuer.predict_components(feats)
+    comp["fg_eff"] = np.array([1.0], dtype=np.float64)
+    comp["p_sa_nondb"] = np.array([0.85], dtype=np.float64)
+    # Indices: 0..3 DB, 4 enol (Q1_ND_0), 5 Q1_ND_1, 6 keto (Q1_ND_0)
+    comp["score_db"] = np.array([1.0, 0.2, 0.0, -0.5, 0.0, 0.0, 0.0], dtype=np.float64)
+    # Enol wins u_nd (0.90 over DB max 0.0 -> jdiff=0.90 < wri_jdiff_floor=1.20), keto is weaker (0.50)
+    comp["u_nondb_sa"] = np.array([0.0, -0.5, -0.8, -1.0, 0.90, -0.3, 0.50], dtype=np.float64)
+    # Keto has huge u_phys (+3.0 > DB max +1.0), enol has low u_phys (-2.0)
+    comp["u_phys"] = np.array([1.0, 0.0, -0.2, -0.5, -2.0, -0.5, 3.0], dtype=np.float64)
+    comp["u_phys_c1_safe"] = comp["u_phys"].copy()
+
+    iss, _, _, aud = issuer.issue_top25_from_components(feats, comp, k=25)
+    assert aud["sa_nondb_r1_queries"] == 0
+    assert iss.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_0"
+
+    # Also verify row-reversal invariance of the single-row guard
+    feats_rev = extract_clean_slim_features(df_both.reverse(), slim_engines=True)
+    comp_rev = {
+        k: (v[::-1] if isinstance(v, np.ndarray) and len(v) == len(feats.qids) else v)
+        for k, v in comp.items()
+    }
+    iss_rev, _, _, aud_rev = issuer.issue_top25_from_components(feats_rev, comp_rev, k=25)
+    assert aud_rev["sa_nondb_r1_queries"] == 0
+    assert iss_rev.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_0"

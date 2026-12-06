@@ -1391,30 +1391,31 @@ def _sa_nd_top_key_phys_margin(
     u_phys: np.ndarray,
     u_nondb_sa: np.ndarray,
 ) -> tuple[bool, float]:
-    """Row-order & duplicate-row invariant `(nd_top_has_core_phys, dp_top)` for the top `SA_nd` canonical key.
+    """Row-order & duplicate-row invariant `(nd_top_has_core_phys, dp_top)` from the SINGLE winning `SA_nd` row.
 
-    Aggregates `SA_nd` rows strictly by canonical `metric_key` (`max` of `u_nondb_sa`,
-    `max` of `u_phys`, `any` of `has_core_phys & isfinite(raw_s1u)` per key), selects the
-    winning key via deterministic `(-u_nd, metric_key)`, and returns its pure-physics margin
-    vs `max_db(u_phys)`.
+    Selects the single winning `SA_nd` row via the exact final issuance tie-break
+    `(-u_nondb_sa, metric_key, -u_phys, smiles)` and evaluates `(has_core_phys & isfinite(raw_s1u), u_phys)`
+    strictly on that winning row (NEVER mixing `u_nondb_sa`, `u_phys`, and `has_core_phys` across
+    different tautomer/duplicate rows of the same `metric_key`).
     """
     if len(nd_idx) == 0 or len(db_idx) == 0:
         return False, -4.0
     db_up_max = float(np.max(u_phys[db_idx]))
-    by_key: dict[str, tuple[float, float, bool]] = {}
+    best_ri = -1
+    best_key: tuple[float, str, float, str] | None = None
     for r in nd_idx:
         ri = int(r)
-        mk = feats.metric_keys[ri]
-        uv = float(u_nondb_sa[ri])
-        pv = float(u_phys[ri])
-        hcp = bool(feats.has_core_phys[ri]) and bool(np.isfinite(feats.raw_s1u[ri]))
-        prev = by_key.get(mk)
-        if prev is None:
-            by_key[mk] = (uv, pv, hcp)
-        else:
-            by_key[mk] = (max(prev[0], uv), max(prev[1], pv), prev[2] or hcp)
-    top_mk = min(by_key.keys(), key=lambda mk: (-by_key[mk][0], mk))
-    _, top_pv, top_hcp = by_key[top_mk]
+        rk = (
+            -float(u_nondb_sa[ri]),
+            feats.metric_keys[ri],
+            -float(u_phys[ri]),
+            feats.smiles[ri],
+        )
+        if best_key is None or rk < best_key:
+            best_key = rk
+            best_ri = ri
+    top_hcp = bool(feats.has_core_phys[best_ri]) and bool(np.isfinite(feats.raw_s1u[best_ri]))
+    top_pv = float(u_phys[best_ri])
     return top_hcp, float(np.clip(top_pv - db_up_max, -5.0, 5.0))
 
 
@@ -2093,6 +2094,7 @@ def train_clean_slim_fold(
     q_w = np.array([2.0 if q_to_pool.get(int(q)) == "np" else 1.0 for q in feats.unique_qids], dtype=np.float64)
 
     q_in_m = q_folds == inner_fold
+    q_tr_in_m = (q_folds != val_fold) & (q_folds != inner_fold) & (q_folds >= 0)
     q_tr_m = (q_folds != val_fold) & (q_folds >= 0)
 
     db_absent_model = fit_regularized_logistic(
@@ -2102,17 +2104,18 @@ def train_clean_slim_fold(
         sample_weight=q_w[q_tr_m],
         l2=0.10,
     )
-    # Low-DOF 15-feature Pure-Physics + jdiff logistic Stage-A arbiter (ZERO priors, ZERO fit_gate!)
-    sa_arbiter_model = fit_regularized_logistic(
-        x_sa_arb_all[q_tr_m],
-        q_is_c3[q_tr_m],
+    # Strictly nested OOF calibration: fit `sa_arbiter_cal` on the 3 inner-train folds
+    # (excluding BOTH `val_fold` AND `inner_fold`) to tune `(sa_logit_shift, sa_temp_db, sa_temp_nd)`
+    # strictly out-of-fold on `inner_fold`, then refit `sa_arbiter_model` on all 4 non-outer folds!
+    q_cal_fit_m = q_tr_in_m if int(q_tr_in_m.sum()) >= 5 else q_tr_m
+    sa_arbiter_cal = fit_regularized_logistic(
+        x_sa_arb_all[q_cal_fit_m],
+        q_is_c3[q_cal_fit_m],
         SA_ARBITER_FEATURE_NAMES,
-        sample_weight=q_w[q_tr_m],
+        sample_weight=q_w[q_cal_fit_m],
         l2=0.10,
     )
-
-    # Calibrate `(sa_logit_shift, sa_temp_db, sa_temp_nd)` on `inner_fold`
-    sa_logits_in = sa_arbiter_model.predict_logit(x_sa_arb_all)
+    sa_logits_in = sa_arbiter_cal.predict_logit(x_sa_arb_all)
     sa_shift, t_db, t_nd = _calibrate_sa_interleave_inner(
         feats,
         q_in_m,
@@ -2124,6 +2127,14 @@ def train_clean_slim_fold(
         q_to_cls,
         q_to_pool,
         cfg,
+    )
+    # Refit production 15-feature Pure-Physics + jdiff Stage-A arbiter on all 4 non-outer folds
+    sa_arbiter_model = fit_regularized_logistic(
+        x_sa_arb_all[q_tr_m],
+        q_is_c3[q_tr_m],
+        SA_ARBITER_FEATURE_NAMES,
+        sample_weight=q_w[q_tr_m],
+        l2=0.10,
     )
 
     # 2. Refit all 3 LightGBM rankers on all 4 training folds using nested `best_iter`
