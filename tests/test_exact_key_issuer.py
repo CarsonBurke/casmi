@@ -1377,3 +1377,130 @@ def test_v33_c1_joint_model_roundtrip_and_schema_v33_fail_closed(tmp_path: Path)
     meta_p.write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="Incompatible schema_version"):
         UnifiedExactKeyIssuer.load(mdl_dir)
+
+
+def test_v33_c1_oof_crossfit_no_insample_fallback_and_zero_val_leakage() -> None:
+    """codex-retainer P1 #1 regression: strict OOF mode (`c1_models_by_qid`) must NEVER fall back to in-sample `c1_joint_models` when a query's opposite-fold fit is missing/empty (must emit exact neutral 0.0), and `train_exact_key_fold` with rich C1 v5 columns must have 0.0 ULP zero `val_fold` label leakage."""
+    from casmi.specworld.exact_key_issuer import (
+        build_query_finalist_slates,
+        fit_c1_joint_model,
+    )
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=136)
+    truth_set = set(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    seen_neg_q: set[int] = set()
+    c1_p = []
+    for q, mk, is_db in zip(df["qid"].to_list(), df["metric_key"].to_list(), df["is_db"].to_list(), strict=True):
+        if is_db and (q, mk) in truth_set:
+            c1_p.append(0.80)
+        elif is_db and q not in seen_neg_q:
+            seen_neg_q.add(q)
+            c1_p.append(0.25)
+        else:
+            c1_p.append(0.0)
+    c1_nm = [30.0 if p > 0 else 0.0 for p in c1_p]
+    df_c1 = df.with_columns(
+        pl.Series("c1_prob", c1_p, dtype=pl.Float64),
+        pl.Series("c1_max_n_matched", c1_nm, dtype=pl.Float64),
+        pl.Series("c1_verified", [v >= 2.0 for v in c1_nm], dtype=pl.Boolean),
+        pl.Series("c1_marg_logit", [1.2 if p >= 0.5 else (-0.3 if p > 0 else float("nan")) for p in c1_p], dtype=pl.Float64),
+        pl.Series("c1_max_pair_logit", [2.0 if p >= 0.5 else (-0.2 if p > 0 else float("nan")) for p in c1_p], dtype=pl.Float64),
+    )
+    feats = extract_clean_slim_features(df_c1, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=8)
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    u_p = feats.raw_fwd6_lce.copy()
+    sl_raw = build_query_finalist_slates(feats, u_p, u_p, u_p, np.zeros(n), np.ones(nq), np.full(nq, 0.1), np.zeros(nq), cfg)
+    q2tk = dict(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    in_sample_mdl = fit_c1_joint_model(sl_raw, q2tk, l2=0.02)
+    assert in_sample_mdl is not None
+
+    # Pass BOTH in_sample_mdl AND c1_models_by_qid where qid=1 is missing and qid=2 maps to ()
+    c1_by_q = {int(q): [in_sample_mdl] for q in feats.unique_qids.tolist() if int(q) not in (1, 2)}
+    c1_by_q[2] = ()
+    sl_oof = build_query_finalist_slates(
+        feats,
+        u_p,
+        u_p,
+        u_p,
+        np.zeros(n),
+        np.ones(nq),
+        np.full(nq, 0.1),
+        np.zeros(nq),
+        cfg,
+        c1_joint_models=[in_sample_mdl],
+        c1_models_by_qid=c1_by_q,
+    )
+    idx_ev = FIN_FEATURE_NAMES.index("db_c1_joint_ev")
+    for q_chk in (1, 2):
+        sl_q = next(s for s in sl_oof if s.qid == q_chk)
+        assert np.all(sl_q.x_fin[:, idx_ev] == 0.0)
+        assert sl_q.c1_joint_prob_fin is not None and np.all(sl_q.c1_joint_prob_fin == 0.0)
+
+    # Zero val_fold leakage check with rich C1 v5 columns: mutating val_fold truth keys must not change fold 0 model!
+    fm_a, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=136)
+    own_mut = own.with_columns(
+        pl.when(pl.Series(folds == 0)).then(pl.lit("BOGUS_VAL_TRUTH_KEY")).otherwise(pl.col("truth_key")).alias("truth_key")
+    )
+    fm_b, _, _ = train_exact_key_fold(feats, own_mut, folds, val_fold=0, cfg=cfg, workers=1, seed=136)
+    assert fm_a.c1_joint_model is not None and fm_b.c1_joint_model is not None
+    np.testing.assert_array_equal(fm_a.c1_joint_model.coef, fm_b.c1_joint_model.coef)
+    np.testing.assert_array_equal(fm_a.exact_key_model.fin_w, fm_b.exact_key_model.fin_w)
+
+
+def test_v33_load_fails_closed_on_corrupted_c1_joint_model_dims_or_nan(tmp_path: Path) -> None:
+    """codex-retainer P1 #2 regression: load() must fail closed with ValueError when c1_joint_model has truncated coef (9 vs 10), mismatched feature names, or non-finite/non-positive stats."""
+    import json
+
+    import pytest
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=137)
+    truth_set = set(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    seen_neg_q: set[int] = set()
+    c1_p = []
+    for q, mk, is_db in zip(df["qid"].to_list(), df["metric_key"].to_list(), df["is_db"].to_list(), strict=True):
+        if is_db and (q, mk) in truth_set:
+            c1_p.append(0.75)
+        elif is_db and q not in seen_neg_q:
+            seen_neg_q.add(q)
+            c1_p.append(0.25)
+        else:
+            c1_p.append(0.0)
+    c1_nm = [30.0 if p > 0 else 0.0 for p in c1_p]
+    df = df.with_columns(
+        pl.Series("c1_prob", c1_p, dtype=pl.Float64),
+        pl.Series("c1_max_n_matched", c1_nm, dtype=pl.Float64),
+        pl.Series("c1_verified", [v >= 2.0 for v in c1_nm], dtype=pl.Boolean),
+        pl.Series("c1_max_pair_logit", [1.5 if p >= 0.5 else (-0.2 if p > 0 else float("nan")) for p in c1_p], dtype=pl.Float64),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=8)
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=137)
+    assert fm0.c1_joint_model is not None
+
+    mdl_dir = tmp_path / "v33_c1_corrupt"
+    UnifiedExactKeyIssuer(cfg, [fm0]).save(mdl_dir)
+    meta_p = mdl_dir / "exact_key_meta.json"
+    orig_meta = json.loads(meta_p.read_text())
+
+    # 1. Truncated coef (9 vs 10)
+    bad1 = json.loads(json.dumps(orig_meta))
+    bad1["folds"][0]["c1_joint_model"]["coef"] = bad1["folds"][0]["c1_joint_model"]["coef"][:-1]
+    meta_p.write_text(json.dumps(bad1))
+    with pytest.raises(ValueError, match="Incompatible c1_joint_model"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
+
+    # 2. Mismatched feature name
+    bad2 = json.loads(json.dumps(orig_meta))
+    bad2["folds"][0]["c1_joint_model"]["feature_names"][0] = "wrong_feature"
+    meta_p.write_text(json.dumps(bad2))
+    with pytest.raises(ValueError, match="Incompatible c1_joint_model"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
+
+    # 3. Non-positive sd (0.0)
+    bad3 = json.loads(json.dumps(orig_meta))
+    bad3["folds"][0]["c1_joint_model"]["sd"][0] = 0.0
+    meta_p.write_text(json.dumps(bad3))
+    with pytest.raises(ValueError, match="Incompatible c1_joint_model"):
+        UnifiedExactKeyIssuer.load(mdl_dir)

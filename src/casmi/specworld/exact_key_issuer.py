@@ -540,6 +540,8 @@ def _score_c1_joint_models(
     x_c1: np.ndarray,
     c1_active: np.ndarray,
     c1_joint_models: Sequence[RegularizedLogisticModel] | None,
+    *,
+    allow_fallback: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return `(c1_joint_logit, c1_joint_prob)` over finalists (log-space ensemble average)."""
     m = len(c1_active)
@@ -555,10 +557,12 @@ def _score_c1_joint_models(
         for mdl in valid_models:
             acc += mdl.predict_logit(xa) * inv_m
         lg_a = np.clip(acc, -10.0, 10.0)
-    else:
+    elif allow_fallback:
         # Deterministic monotonic fallback when no C1JointModel is fit (e.g. tiny synthetic fixtures)
         # x_c1 cols: 0=c1_logit_p, 6=c1_phys_gap
         lg_a = np.clip(xa[:, 0] - 0.65 * xa[:, 6], -10.0, 10.0)
+    else:
+        return logits, probs
     logits[c1_active] = lg_a
     probs[c1_active] = _sigmoid(lg_a)
     return logits, probs
@@ -916,9 +920,17 @@ def build_query_finalist_slates(
                 np.clip(db_eng_mean_z, -4.0, 0.0),
             ]
         )
-        q_c1_models = c1_models_by_qid.get(qid, c1_joint_models) if c1_models_by_qid is not None else c1_joint_models
+        if c1_models_by_qid is not None:
+            # Strict OOF mode: NEVER fall back to an in-sample model; missing/failed fold maps to neutral 0.0.
+            q_c1_models = c1_models_by_qid.get(qid, ())
+            allow_c1_fb = False
+        else:
+            q_c1_models = c1_joint_models
+            allow_c1_fb = True
         if cfg.use_continuous_c1 and has_db:
-            c1_j_logit, c1_j_prob = _score_c1_joint_models(x_c1, f_c1_active, q_c1_models)
+            c1_j_logit, c1_j_prob = _score_c1_joint_models(
+                x_c1, f_c1_active, q_c1_models, allow_fallback=allow_c1_fb
+            )
             db_c1_joint_ev = np.where(f_c1_active, np.clip(np.maximum(0.0, c1_j_logit - float(cfg.c1_ev_offset)), 0.0, 6.0), 0.0)
         else:
             c1_j_prob = np.zeros(m, dtype=np.float64)
@@ -1649,34 +1661,40 @@ def train_exact_key_fold(
     p_abs_all = base_fm.db_absent_model.predict_proba(x_da_all)
     sa_logit_all = _sa_arbiter_logits(feats, u_phys_oof_anc, u_full_oof, u_nd_oof, [base_fm])
 
-    # Fit strictly out-of-fold C1xPhysics Joint Models for `tr_slates` (2-half OOF, ZERO in-sample overfit)
-    # and full `tr_folds` C1JointModel for `val_fold` / blind inference!
+    # Fit strictly leak-free leave-one-fold-out C1xPhysics Joint Models on booster-free pure-physics
+    # slates (ZERO label-trained booster dependence in finalist construction, ZERO in-sample fallback!):
+    u_phys_zero_label = sg_phys_c1_safe if has_sg_anchor else feats.phys_consensus
     raw_slates_for_c1 = build_query_finalist_slates(
         feats,
-        u_phys_oof_anc,
-        u_full_oof,
-        u_nd_oof,
-        j_row,
-        fg_eff_all,
-        p_abs_all,
-        sa_logit_all,
+        u_phys_zero_label,
+        u_phys_zero_label,
+        u_phys_zero_label,
+        np.zeros(len(feats.qids), dtype=np.float64),
+        np.ones(len(feats.unique_qids), dtype=np.float64),
+        np.zeros(len(feats.unique_qids), dtype=np.float64),
+        np.zeros(len(feats.unique_qids), dtype=np.float64),
         cfg,
-        u_phys_c1_safe=u_phys_c1,
+        u_phys_c1_safe=u_phys_zero_label,
     )
-    half_a_c1 = set(tr_folds[:2])
-    half_b_c1 = set(tr_folds[2:])
     sl_tr_all = [sl for sl, qf in zip(raw_slates_for_c1, q_folds.tolist(), strict=True) if qf != val_fold and qf >= 0]
-    sl_ha = [sl for sl, qf in zip(raw_slates_for_c1, q_folds.tolist(), strict=True) if qf in half_a_c1]
-    sl_hb = [sl for sl, qf in zip(raw_slates_for_c1, q_folds.tolist(), strict=True) if qf in half_b_c1]
-    c1_m_ha = fit_c1_joint_model(sl_ha, q_to_truth, l2=cfg.c1_joint_l2) if cfg.use_continuous_c1 else None
-    c1_m_hb = fit_c1_joint_model(sl_hb, q_to_truth, l2=cfg.c1_joint_l2) if cfg.use_continuous_c1 else None
     c1_joint_model = fit_c1_joint_model(sl_tr_all, q_to_truth, l2=cfg.c1_joint_l2) if cfg.use_continuous_c1 else None
+    c1_m_excl: dict[int, RegularizedLogisticModel | None] = {}
+    for f_ex in tr_folds:
+        sl_ex = [
+            sl
+            for sl, qf in zip(raw_slates_for_c1, q_folds.tolist(), strict=True)
+            if qf != val_fold and qf != f_ex and qf >= 0
+        ]
+        c1_m_excl[f_ex] = fit_c1_joint_model(sl_ex, q_to_truth, l2=cfg.c1_joint_l2) if cfg.use_continuous_c1 else None
     c1_oof_by_qid: dict[int, Sequence[RegularizedLogisticModel]] = {}
     for sl, qf in zip(raw_slates_for_c1, q_folds.tolist(), strict=True):
-        if qf in half_a_c1 and c1_m_hb is not None:
-            c1_oof_by_qid[sl.qid] = [c1_m_hb]
-        elif qf in half_b_c1 and c1_m_ha is not None:
-            c1_oof_by_qid[sl.qid] = [c1_m_ha]
+        if qf in c1_m_excl:
+            mdl_f = c1_m_excl[qf]
+            c1_oof_by_qid[sl.qid] = [mdl_f] if mdl_f is not None else ()
+        elif qf == val_fold:
+            c1_oof_by_qid[sl.qid] = [c1_joint_model] if c1_joint_model is not None else ()
+        else:
+            c1_oof_by_qid[sl.qid] = ()
 
     all_slates = build_query_finalist_slates(
         feats,
@@ -1689,7 +1707,6 @@ def train_exact_key_fold(
         sa_logit_all,
         cfg,
         u_phys_c1_safe=u_phys_c1,
-        c1_joint_models=[c1_joint_model] if c1_joint_model is not None else None,
         c1_models_by_qid=c1_oof_by_qid,
     )
 
@@ -1769,32 +1786,31 @@ def train_exact_key_fold(
         p_abs_cal = db_abs_cal.predict_proba(x_da_cal)
         sa_logit_cal = sa_arb_cal.predict_logit(x_sa_cal)
 
-        raw_cal_slates = build_query_finalist_slates(
-            feats,
-            u_phys_cal_anc,
-            u_full_cal,
-            u_nd_cal,
-            j_row_cal,
-            fg_eff_cal,
-            p_abs_cal,
-            sa_logit_cal,
-            cfg,
-            u_phys_c1_safe=u_phys_cal_c1,
-        )
-        cal_sl_in_a = [sl for sl, qf in zip(raw_cal_slates, q_folds.tolist(), strict=True) if qf in in_a]
-        cal_sl_in_b = [sl for sl, qf in zip(raw_cal_slates, q_folds.tolist(), strict=True) if qf in in_b]
-        cal_sl_in_all = [sl for sl, qf in zip(raw_cal_slates, q_folds.tolist(), strict=True) if qf != val_fold and qf != inner_fold and qf >= 0]
-        c1_cal_a = fit_c1_joint_model(cal_sl_in_a, q_to_truth, l2=cfg.c1_joint_l2) if cfg.use_continuous_c1 else None
-        c1_cal_b = fit_c1_joint_model(cal_sl_in_b, q_to_truth, l2=cfg.c1_joint_l2) if cfg.use_continuous_c1 else None
+        # Strictly 3-fold isolated leave-one-fold-out C1JointModel on booster-free pure-physics slates:
+        # ZERO inner_fold or val_fold labels, ZERO booster coupling, and fail-closed neutral 0.0 on empty fit!
+        cal_sl_in_all = [
+            sl
+            for sl, qf in zip(raw_slates_for_c1, q_folds.tolist(), strict=True)
+            if qf != val_fold and qf != inner_fold and qf >= 0
+        ]
         c1_cal_va = fit_c1_joint_model(cal_sl_in_all, q_to_truth, l2=cfg.c1_joint_l2) if cfg.use_continuous_c1 else None
+        c1_cal_excl: dict[int, RegularizedLogisticModel | None] = {}
+        for f_ex in tr_in_folds:
+            sl_ex = [
+                sl
+                for sl, qf in zip(raw_slates_for_c1, q_folds.tolist(), strict=True)
+                if qf != val_fold and qf != inner_fold and qf != f_ex and qf >= 0
+            ]
+            c1_cal_excl[f_ex] = fit_c1_joint_model(sl_ex, q_to_truth, l2=cfg.c1_joint_l2) if cfg.use_continuous_c1 else None
         c1_cal_by_qid: dict[int, Sequence[RegularizedLogisticModel]] = {}
-        for sl, qf in zip(raw_cal_slates, q_folds.tolist(), strict=True):
-            if qf in in_a and c1_cal_b is not None:
-                c1_cal_by_qid[sl.qid] = [c1_cal_b]
-            elif qf in in_b and c1_cal_a is not None:
-                c1_cal_by_qid[sl.qid] = [c1_cal_a]
-            elif qf == inner_fold and c1_cal_va is not None:
-                c1_cal_by_qid[sl.qid] = [c1_cal_va]
+        for sl, qf in zip(raw_slates_for_c1, q_folds.tolist(), strict=True):
+            if qf in c1_cal_excl:
+                mdl_f = c1_cal_excl[qf]
+                c1_cal_by_qid[sl.qid] = [mdl_f] if mdl_f is not None else ()
+            elif qf == inner_fold:
+                c1_cal_by_qid[sl.qid] = [c1_cal_va] if c1_cal_va is not None else ()
+            else:
+                c1_cal_by_qid[sl.qid] = ()
 
         cal_slates = build_query_finalist_slates(
             feats,
@@ -1807,7 +1823,6 @@ def train_exact_key_fold(
             sa_logit_cal,
             cfg,
             u_phys_c1_safe=u_phys_cal_c1,
-            c1_joint_models=[c1_cal_va] if c1_cal_va is not None else None,
             c1_models_by_qid=c1_cal_by_qid,
         )
         in_tr_sl = [sl for sl, qf in zip(cal_slates, q_folds.tolist(), strict=True) if qf != val_fold and qf != inner_fold and qf >= 0]
@@ -2045,7 +2060,7 @@ class UnifiedExactKeyIssuer:
                 [bool(is_db_q[j_i]) and c1_key_prob.get(feats.metric_keys[int(idx[j_i])], 0.0) >= 0.50 for j_i in range(nv)],
                 dtype=np.bool_,
             )
-            has_c1_hi = bool(c1_hi_q.any()) and any(v >= 0.70 for v in c1_key_prob.values())
+            has_c1_hi = bool(c1_hi_q.any())
 
             # Pass-2 pure-physics score (identical to v2.3)
             p2_fwd6_margin = np.full(nv, -4.0, dtype=np.float64)
@@ -2384,13 +2399,39 @@ class UnifiedExactKeyIssuer:
                     f"[UnifiedExactKeyIssuer.load] Incompatible OUTSIDE feature schema in {d} "
                     f"(fold {f}): got {len(ek_mdl.out_w)} features, expected {len(OUT_FEATURE_NAMES)}."
                 )
+            c1_mdl: RegularizedLogisticModel | None = None
+            if c1_raw is not None:
+                if not isinstance(c1_raw, dict):
+                    raise ValueError(
+                        f"[UnifiedExactKeyIssuer.load] Invalid c1_joint_model payload in {d} (fold {f}): expected dict or None."
+                    )
+                c1_mdl = RegularizedLogisticModel.from_dict(c1_raw)
+                n_c1 = len(C1_JOINT_FEATURE_NAMES)
+                if (
+                    c1_mdl.feature_names != C1_JOINT_FEATURE_NAMES
+                    or c1_mdl.coef.shape != (n_c1,)
+                    or c1_mdl.mu.shape != (n_c1,)
+                    or c1_mdl.sd.shape != (n_c1,)
+                    or not (
+                        bool(np.all(np.isfinite(c1_mdl.coef)))
+                        and bool(np.all(np.isfinite(c1_mdl.mu)))
+                        and bool(np.all(np.isfinite(c1_mdl.sd)))
+                        and bool(np.all(c1_mdl.sd > 0.0))
+                        and math.isfinite(c1_mdl.bias)
+                    )
+                ):
+                    raise ValueError(
+                        f"[UnifiedExactKeyIssuer.load] Incompatible c1_joint_model schema/params in {d} "
+                        f"(fold {f}): got names={c1_mdl.feature_names} coef_shape={c1_mdl.coef.shape}, "
+                        f"expected {n_c1} finite features ({C1_JOINT_FEATURE_NAMES[:4]}...)."
+                    )
             folds.append(
                 ExactKeyFoldModel(
                     fold=f,
                     base_fold=base_by_fold[f],
                     exact_key_model=ek_mdl,
                     fit_gate_v31=FitGateV2Model.from_dict(fg_raw) if isinstance(fg_raw, dict) else None,
-                    c1_joint_model=RegularizedLogisticModel.from_dict(c1_raw) if isinstance(c1_raw, dict) else None,
+                    c1_joint_model=c1_mdl,
                 )
             )
         return cls(cfg, folds)
