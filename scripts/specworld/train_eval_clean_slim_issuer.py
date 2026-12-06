@@ -509,6 +509,11 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--extra-physics-dir", type=Path, default=None, help="Plug-in dir (e.g. SpecMaster-Physics v1 export)")
     ap.add_argument("--c1-scores-dir", type=Path, default=None, help="Optional upgraded C1 scores dir (w1/h1/np500/sg_c1_right/sg_c1_perm)")
+    ap.add_argument(
+        "--allow-sawri-phys-gate",
+        action="store_true",
+        help="Allow SA_wri rows with finite SpecDelta+SpecUni (has_core_phys) to use delta_u_phys R1 gating without s1u_v5",
+    )
     ap.add_argument("--workers", type=int, default=0, help="CPU workers (0 = casmi.compile_cache.grant())")
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=20261205)
@@ -585,7 +590,11 @@ def main() -> None:
             flush=True,
         )
 
-        cfg = CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols)
+        cfg = CleanSlimIssuerConfig(
+            slim_engines=True,
+            extra_physics_cols=extra_cols,
+            sa_phys_elig_require_s1u=(not bool(args.allow_sawri_phys_gate)),
+        )
         w1_folds = make_family_folds(w1_owners["family"].to_numpy(), n_folds=5, seed=20261129)
         q_to_fold = dict(zip(w1_owners["qid"].to_list(), w1_folds.tolist(), strict=True))
         row_folds = np.array([q_to_fold.get(int(q), -1) for q in w1_feats.qids], dtype=np.int32)
