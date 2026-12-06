@@ -1242,6 +1242,7 @@ def _eval_swapguard(
     device: torch.device,
     *,
     batch_queries: int = 4,
+    chunk_k: int = 32,
     use_tta: bool = False,
     denoise_mode: str = "raw",
 ) -> dict:
@@ -1262,7 +1263,7 @@ def _eval_swapguard(
         )
         sc = score_specuni_panel(
             model, qdf, sub, tdir / "spectra", tdir / "packed", device, id_col="qid",
-            batch_queries=batch_queries, use_tta=use_tta, denoise_mode=denoise_mode,
+            batch_queries=batch_queries, chunk_k=chunk_k, use_tta=use_tta, denoise_mode=denoise_mode,
         )
         sc.write_parquet(out_dir / f"np500_{name}_k64.parquet")
         scored[name] = sc

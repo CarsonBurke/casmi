@@ -1613,13 +1613,24 @@ def run_unified_step_from_raw(
     )
 
     # 2. Head 1: Forward-v5-v3 + top-32 absent ions ONCE (covers BOTH right and real perm instances!)
-    # Training-only consistent per-unique-scan CE=NaN dropout for amortized latent CE_eff training
+    # Training-only consistent per-unique-scan and/or whole-bag CE=NaN dropout for amortized latent CE_eff & 0%-CE robustness
     ce_orig: torch.Tensor | None = None
     drop_u: torch.Tensor | None = None
     ce_drop_p = float(getattr(model.cfg, "ce_drop_prob", 0.0))
-    if model.training and ce_drop_p > 0.0:
+    bag_ce_drop_p = float(getattr(model.cfg, "bag_ce_drop_prob", 0.0))
+    if model.training and (ce_drop_p > 0.0 or bag_ce_drop_p > 0.0):
         Su_n = int(shape.uspectra)
-        drop_u = torch.rand(Su_n, device=dev) < ce_drop_p
+        if ce_drop_p > 0.0:
+            drop_u = torch.rand(Su_n, device=dev) < ce_drop_p
+        else:
+            drop_u = torch.zeros(Su_n, dtype=torch.bool, device=dev)
+        if bag_ce_drop_p > 0.0 and B_r > 0 and Su_n > 0:
+            drop_bag = torch.rand(B_r, device=dev) < bag_ce_drop_p
+            bs_r = meta["bag_scans"][:B_r].long().clamp(0, max(0, Su_n - 1))
+            sv_r_m = (meta["bag_s_valid"][:B_r].bool() & drop_bag[:, None]).to(torch.int32)
+            bag_drop_cnt = torch.zeros(Su_n, dtype=torch.int32, device=dev)
+            bag_drop_cnt.scatter_add_(0, bs_r.reshape(-1), sv_r_m.reshape(-1))
+            drop_u = drop_u | (bag_drop_cnt > 0)
         ce_orig = batch["ce"]
         i_spec_s = raw["i_spec"].long().clamp(0, max(0, Su_n - 1))
         drop_inst = drop_u[i_spec_s]
@@ -1767,6 +1778,7 @@ def run_unified_step_from_raw(
             ),
         )
         perm_out = {
+            "ll_fwd_perm": out_all.ll_fwd[B_r : B_r + B_p],
             "r_cross_perm": out_all.r_cross[B_r : B_r + B_p],
             "s_duel_perm": out_all.s_duel[B_r : B_r + B_p],
             "A_neural_perm": out_all.A_neural[B_r : B_r + B_p],
