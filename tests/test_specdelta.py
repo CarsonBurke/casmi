@@ -748,6 +748,23 @@ def test_p1_audit_fixes_k64_rescore_primary_export_and_ik14_join(tmp_path) -> No
     assert cols == ("sdelta_score",)
     assert enriched["sdelta_score"].to_list() == [1.5, -0.5]
 
+    # 4. swapguard_metrics MUST exclude truth_masked bags from the MRR denominator (never halve perm_mrr!)
+    from casmi.specworld.specdelta import swapguard_metrics
+
+    sg_rows = []
+    for b in range(12):
+        # 12 primary bags (truth ranked #1 -> perm_mrr = 1.0!) + 12 truth_masked bags (no truth -> 0.0!)
+        for k in range(4):
+            sg_rows.append((b, f"K{k}", k == 0, "primary", float(3 - k)))
+            sg_rows.append((100 + b, f"K{k}", False, "truth_masked", float(3 - k)))
+    df_sg = pl.DataFrame(sg_rows, schema=["bag_id", "ik14", "is_true", "variant", "s"], orient="row")
+    sg_res = swapguard_metrics(df_sg, df_sg, "s", n_panel_total=12)
+    assert sg_res["n_total"] == 12
+    assert sg_res["perm_mrr"] == pytest.approx(1.0)
+    assert sg_res["rand_mrr"] == pytest.approx(0.52083, abs=1e-4)
+    assert sg_res["pass_strict"] is False
+
+
 
 
 

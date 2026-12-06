@@ -183,6 +183,7 @@ def specdelta_loss(
     w_corr: float = 0.50,
     w_perm_floor: float = 0.0,
     perm_std_floor: float = 0.10,
+    w_perm_unif: float = 0.0,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Listwise CE on real bags (index 0 = truth) + explicit SwapGuard anti-shortcut loss."""
     # Real listwise cross-entropy (truth is always candidate index 0)
@@ -213,6 +214,14 @@ def specdelta_loss(
             l_pz = (z_true_p.mean()) ** 2 + 0.10 * (z_true_p ** 2).mean()
             l_pv = ((sp * vf) ** 2).sum() / vf.sum().clamp(min=1.0)
             l_floor = F.relu(perm_std_floor - std_p.squeeze(-1)).mean() if w_perm_floor > 0.0 else 0.0
+            if w_perm_unif > 0.0:
+                logits_p = (sp / temp).masked_fill(mask_neg, -1e4)
+                log_probs_p = F.log_softmax(logits_p, dim=-1)
+                unif_t = vf / cnt
+                # KL(Uniform || softmax(sp/temp)) = -sum(unif * log_p) - log(K_valid) >= 0
+                l_unif = (-(unif_t * log_probs_p).sum(dim=-1) - torch.log(cnt.squeeze(-1))).mean()
+            else:
+                l_unif = 0.0
 
             # Decorrelate permuted bag scores from real bag scores (drives med_rho -> 0)
             mu_r = (sr * vf).sum(dim=-1, keepdim=True) / cnt
@@ -222,7 +231,13 @@ def specdelta_loss(
             corr = num / den
             l_corr = (corr ** 2).mean()
 
-            total = total + mult * (w_perm_z * l_pz + w_perm_var * l_pv + w_corr * l_corr + w_perm_floor * l_floor)
+            total = total + mult * (
+                w_perm_z * l_pz
+                + w_perm_var * l_pv
+                + w_corr * l_corr
+                + w_perm_floor * l_floor
+                + w_perm_unif * l_unif
+            )
             if tag == "full":
                 metrics["perm_z"] = float(z_true_p.detach().mean().item())
                 metrics["perm_corr"] = float(corr.detach().mean().item())

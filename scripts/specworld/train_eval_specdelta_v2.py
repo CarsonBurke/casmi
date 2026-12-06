@@ -237,7 +237,9 @@ def main() -> None:
     ap.add_argument("--w-perm-z", type=float, default=2.5)
     ap.add_argument("--w-perm-var", type=float, default=0.0)
     ap.add_argument("--w-corr", type=float, default=1.0)
-    ap.add_argument("--w-perm-floor", type=float, default=0.25)
+    ap.add_argument("--w-perm-floor", type=float, default=0.20)
+    ap.add_argument("--perm-std-floor", type=float, default=0.03)
+    ap.add_argument("--w-perm-unif", type=float, default=2.0)
     ap.add_argument("--d-model", type=int, default=256)
     ap.add_argument("--n-analog-layers", type=int, default=4)
     ap.add_argument("--n-sibling-layers", type=int, default=2)
@@ -368,6 +370,8 @@ def main() -> None:
                             w_perm_var=args.w_perm_var,
                             w_corr=args.w_corr,
                             w_perm_floor=args.w_perm_floor,
+                            perm_std_floor=args.perm_std_floor,
+                            w_perm_unif=args.w_perm_unif,
                         )
                     if scaler.is_enabled():
                         scaler.scale(loss).backward()
@@ -473,24 +477,40 @@ def main() -> None:
             ema_model, ev_dir / "np500_perm_registered", device, keep_bag_ik_keys=k64_key_set
         )
 
+        # Filter strictly to natural unmasked primary bags ONLY (`variant == "primary"`, 500 queries!)
+        # BEFORE computing ALL FOUR SwapGuard gates (NEVER include 475 truth_masked 0-MRR bags in denominator!).
+        np_primary_bids = (
+            np_lbl.filter(pl.col("variant") == "primary").select("bag_id").unique()
+            if "variant" in np_lbl.columns
+            else np_lbl.select("bag_id").unique()
+        )
+        n_np_primary = int(np_primary_bids.height)
+        np_df_p = np_df.join(np_primary_bids, on="bag_id", how="semi")
+        np_perm_df_p = np_perm_df.join(np_primary_bids, on="bag_id", how="semi")
+        np_perm_reg_df_p = np_perm_reg_df.join(np_primary_bids, on="bag_id", how="semi")
+        sg64_r_p = sg64_r.join(np_primary_bids, on="bag_id", how="semi")
+        sg64_p_p = sg64_p.join(np_primary_bids, on="bag_id", how="semi")
+        sg64_p_reg_p = sg64_p_reg.join(np_primary_bids, on="bag_id", how="semi")
+
         report["np500_k128"] = {
             "stats": np_st,
-            "mrr_score": round(expected_rr25_canonical(np_df, "bag_id", "is_true", "sdelta_score", np_lbl.height), 5),
-            "mrr_shift": round(expected_rr25_canonical(np_df, "bag_id", "is_true", "sdelta_shift_align", np_lbl.height), 5),
+            "n_primary_queries": n_np_primary,
+            "mrr_score": round(expected_rr25_canonical(np_df_p, "bag_id", "is_true", "sdelta_score", n_np_primary), 5),
+            "mrr_shift": round(expected_rr25_canonical(np_df_p, "bag_id", "is_true", "sdelta_shift_align", n_np_primary), 5),
             "sf_auc_score": round(np_auc_f, 4),
             "sf_auc_shift": round(np_auc_s, 4),
             "sf_auc_n": np_n,
-            "swapguard_k128_score": swapguard_metrics(np_df, np_perm_df, "sdelta_score", n_panel_total=np_lbl.height),
-            "swapguard_k128_shift": swapguard_metrics(np_df, np_perm_df, "sdelta_shift_align", n_panel_total=np_lbl.height),
-            "swapguard_k64_score": swapguard_metrics(sg64_r, sg64_p, "sdelta_score", n_panel_total=np_lbl.height),
-            "swapguard_k64_shift": swapguard_metrics(sg64_r, sg64_p, "sdelta_shift_align", n_panel_total=np_lbl.height),
+            "swapguard_k128_score": swapguard_metrics(np_df_p, np_perm_df_p, "sdelta_score", n_panel_total=n_np_primary),
+            "swapguard_k128_shift": swapguard_metrics(np_df_p, np_perm_df_p, "sdelta_shift_align", n_panel_total=n_np_primary),
+            "swapguard_k64_score": swapguard_metrics(sg64_r_p, sg64_p_p, "sdelta_score", n_panel_total=n_np_primary),
+            "swapguard_k64_shift": swapguard_metrics(sg64_r_p, sg64_p_p, "sdelta_shift_align", n_panel_total=n_np_primary),
             "swapguard_registered_k128_score": swapguard_metrics(
-                np_df, np_perm_reg_df, "sdelta_score", n_panel_total=np_lbl.height
+                np_df_p, np_perm_reg_df_p, "sdelta_score", n_panel_total=n_np_primary
             ),
             "swapguard_registered_k64_score": swapguard_metrics(
-                sg64_r, sg64_p_reg, "sdelta_score", n_panel_total=np_lbl.height
+                sg64_r_p, sg64_p_reg_p, "sdelta_score", n_panel_total=n_np_primary
             ),
-            "vs_fwd6": eval_vs_fwd6(np_df, FWD6_DIR / "fwd6_lce_np500.parquet", np_lbl.height),
+            "vs_fwd6": eval_vs_fwd6(np_df_p, FWD6_DIR / "fwd6_lce_np500.parquet", n_np_primary),
         }
 
         # 3. W1 Strict (2,736q)
@@ -540,26 +560,25 @@ def main() -> None:
             raise RuntimeError("SpecDelta v2 sdelta_score failed one or more of the 4 strict SwapGuard gates; refusing to promote!")
 
         # Filter H1 & NP500 / SwapGuard exports strictly to natural unmasked primary bags ONLY (`variant == "primary"`):
-        # NEVER `.max()` across `truth_masked` / `same_formula` variants where held-out truth was removed!
         h1_primary_bids = (
             h1_lbl.filter(pl.col("variant") == "primary").select("bag_id").unique()
             if "variant" in h1_lbl.columns
             else h1_lbl.select("bag_id").unique()
         )
-        np_primary_bids = (
-            np_lbl.filter(pl.col("variant") == "primary").select("bag_id").unique()
-            if "variant" in np_lbl.columns
-            else np_lbl.select("bag_id").unique()
-        )
         h1_exp = h1_df.join(h1_primary_bids, on="bag_id", how="semi")
-        np_exp = np_df.join(np_primary_bids, on="bag_id", how="semi")
-        sg64_r_exp = sg64_r.join(np_primary_bids, on="bag_id", how="semi")
-        sg64_p_reg_exp = sg64_p_reg.join(np_primary_bids, on="bag_id", how="semi")
+        np_exp = np_df_p
+        sg64_r_exp = sg64_r_p
+        # Score 100% of actual Issuer `sg_perm.parquet` candidate rows (24,787 rows, 500 qids) when prepacked!
+        sg_perm_issuer_dir = ev_dir / "sg_perm_issuer"
+        if (sg_perm_issuer_dir / "x.npy").is_file():
+            sg_perm_exp, sg_perm_st = score_prepacked_eval_v2(ema_model, sg_perm_issuer_dir, device)
+            report["sg_perm_issuer_stats"] = sg_perm_st
+        else:
+            sg_perm_exp = sg64_p_reg_p
 
         report["promoted"] = True
         export_cols = ["sdelta_score"]
         report["exported_cols"] = export_cols
-        # Export sg_perm.parquet from exact 500/500-qid registered table_perm (primary unmasked bags ONLY!)
         gen_dir = promote_verified_artifacts(
             cand_ckpt_path,
             args.out_dir,
@@ -567,7 +586,7 @@ def main() -> None:
                 "h1.parquet": h1_exp,
                 "np500.parquet": np_exp,
                 "sg_right.parquet": sg64_r_exp,
-                "sg_perm.parquet": sg64_p_reg_exp,
+                "sg_perm.parquet": sg_perm_exp,
                 "w1.parquet": w1_df,
             },
             export_cols,

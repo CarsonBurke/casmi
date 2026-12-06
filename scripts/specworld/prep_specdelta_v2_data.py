@@ -115,6 +115,204 @@ def build_registered_table_perm_map(
     return out
 
 
+def prepack_sg_perm_issuer_v2(
+    se_model: torch.nn.Module,
+    bank: LibraryAnalogBank,
+    sg_perm_slate_path: Path,
+    perm_queries_path: Path,
+    spectra_dir: Path,
+    out_dir: Path,
+    *,
+    top_m: int = 8,
+    n_threads: int = 4,
+) -> dict:
+    """Prepack 100% of actual `sg_perm.parquet` candidate rows (24,787 rows, 500 qids) directly
+    from `mol_cache` against exact registered `table_perm/queries.parquet` donor scan lists."""
+    t0 = time.monotonic()
+    sgp = pl.read_parquet(check_unsealed(sg_perm_slate_path)).select("qid", "ik14", "metric_key", "smiles")
+    q_perm = pl.read_parquet(check_unsealed(perm_queries_path)).select("qid", "spectra")
+    spectra = PackedSpectra.load(check_unsealed(spectra_dir))
+
+    mc = mol_cache(DATA / "cache")
+    cols = mc.columns()
+    mc_status = cols["status"]
+    mc_atom_feat = cols["atom_feat"]
+    mc_atom_off = cols["atom_off"]
+    mc_bonds = cols["bonds"]
+    mc_bond_feat = cols["bond_feat"]
+    mc_bond_off = cols["bond_off"]
+    mc_frag_lo = cols["frag_lo"]
+    mc_frag_hi = cols["frag_hi"]
+    mc_frag_cuts = cols["frag_cuts"]
+    mc_frag_formula = cols["frag_formula"]
+    mc_frag_off = cols["frag_off"]
+    mc_formula_mass = cols["formula_mass"]
+    mc_formula_off = cols["formula_off"]
+
+    uniq_smis = sgp["smiles"].drop_nulls().unique().to_list()
+    found = mc.found(pl.Series("smiles", uniq_smis, dtype=pl.String))
+    smi_to_mc: dict[str, int] = dict(zip(found["smiles"].to_list(), found["row"].to_list(), strict=True))
+
+    q_scans_map: dict[int, list[int]] = {
+        int(q): [int(s) for s in (sp or ())]
+        for q, sp in q_perm.iter_rows()
+        if sp
+    }
+    cand_groups: dict[int, tuple[list[int], list[str], list[str]]] = {}
+    for (qv,), grp in sgp.group_by("qid", maintain_order=False):
+        qid = int(qv)
+        if qid not in q_scans_map:
+            continue
+        mrows = [smi_to_mc.get(str(s or ""), -1) for s in grp["smiles"].to_list()]
+        iks = [str(x) for x in grp["ik14"].to_list()]
+        mkeys = [str(x)[:14] for x in grp["metric_key"].to_list()]
+        cand_groups[qid] = (mrows, iks, mkeys)
+
+    active_qids = sorted(cand_groups.keys())
+    scan_lists = [q_scans_map[q] for q in active_qids]
+
+    z_q_t, q_is_neg = encode_packed_spectra_specembed(
+        se_model, scan_lists, spectra, torch.device("cpu"), batch_size=2048, use_fp16=False
+    )
+    top_v, top_i = _topk_cpu(z_q_t.numpy(), bank.emb, bank.blocked, top_n=max(24, top_m * 3))
+
+    q_analogs: list[list[tuple[int, float, str]]] = []
+    uniq_analogs: set[tuple[int, bool]] = set()
+    for qi in range(len(active_qids)):
+        is_neg = bool(q_is_neg[qi])
+        sel_a: list[tuple[int, float, str]] = []
+        seen_k: set[str] = set()
+        for j in range(top_i.shape[1]):
+            li = int(top_i[qi, j])
+            sim = float(top_v[qi, j])
+            if sim < -1e5:
+                continue
+            ak = bank.keys[li]
+            if ak in seen_k:
+                continue
+            r_pol = int(bank.neg_row[li] if is_neg else bank.pos_row[li])
+            if r_pol < 0:
+                continue
+            seen_k.add(ak)
+            sel_a.append((li, sim, ak))
+            uniq_analogs.add((li, is_neg))
+            if len(sel_a) >= top_m:
+                break
+        q_analogs.append(sel_a)
+
+    for li, is_neg in uniq_analogs:
+        bank.get_wl(li)
+        bank.get_peaks(li, is_neg)
+
+    total_rows = sum(len(cand_groups[q][0]) for q in active_qids)
+    p_dir = out_dir / "eval" / "sg_perm_issuer"
+    p_dir.mkdir(parents=True, exist_ok=True)
+    x_all = np.lib.format.open_memmap(
+        p_dir / "x.npy", mode="w+", dtype=np.float16, shape=(total_rows, top_m, N_PAIR_FEATURES_V2)
+    )
+    v_all = np.lib.format.open_memmap(p_dir / "valid.npy", mode="w+", dtype=np.bool_, shape=(total_rows, top_m))
+    x_all[:] = 0
+    v_all[:] = False
+
+    q_offsets = np.zeros(len(active_qids) + 1, dtype=np.int64)
+    for qi, qid in enumerate(active_qids):
+        q_offsets[qi + 1] = q_offsets[qi] + len(cand_groups[qid][0])
+
+    meta_bid = np.empty(total_rows, dtype=np.int64)
+    meta_qid = np.empty(total_rows, dtype=np.int64)
+    meta_ik: list[str] = [""] * total_rows
+
+    def _work(qi: int) -> None:
+        qid = active_qids[qi]
+        mrows, iks, mkeys = cand_groups[qid]
+        mz_q, w_q, pmz_q, c_mass, _ = build_consensus_from_packed(spectra, scan_lists[qi], max_peaks=64)
+        is_neg = bool(q_is_neg[qi])
+        analogs = q_analogs[qi]
+        m_cnt = len(analogs)
+
+        ana_sim = np.zeros(m_cnt, dtype=np.float32)
+        ana_mass = np.zeros(m_cnt, dtype=np.float64)
+        ana_pmz = np.zeros(m_cnt, dtype=np.float64)
+        ana_keys: list[str] = []
+        p_mzs, p_ws, a_hs = [], [], []
+        p_off = np.zeros(m_cnt + 1, dtype=np.int32)
+        a_off = np.zeros(m_cnt + 1, dtype=np.int32)
+        for m, (li, sim, ak) in enumerate(analogs):
+            ana_sim[m] = np.float32(sim)
+            ana_keys.append(ak)
+            wl = bank.get_wl(li)
+            pmz_a_arr, pw_a = bank.get_peaks(li, is_neg)
+            ana_pmz[m] = _bank_analog_pmz(bank, li, is_neg)
+            if wl is not None:
+                h_a, mass_a = wl
+                ana_mass[m] = mass_a
+                a_hs.append(h_a)
+                a_off[m + 1] = a_off[m] + h_a.shape[0]
+            else:
+                ana_mass[m] = bank.masses[li]
+                a_off[m + 1] = a_off[m]
+            p_mzs.append(pmz_a_arr)
+            p_ws.append(pw_a)
+            p_off[m + 1] = p_off[m] + pmz_a_arr.shape[0]
+
+        ana_mz_cat = np.concatenate(p_mzs) if (p_mzs and p_off[-1] > 0) else np.empty(0, dtype=np.float64)
+        ana_w_cat = np.concatenate(p_ws) if (p_ws and p_off[-1] > 0) else np.empty(0, dtype=np.float32)
+        ana_h_cat = np.concatenate(a_hs, axis=0) if (a_hs and a_off[-1] > 0) else np.empty((0, 4), dtype=np.uint64)
+
+        o0 = int(q_offsets[qi])
+        for ci in range(len(mrows)):
+            idx = o0 + ci
+            meta_bid[idx] = qid
+            meta_qid[idx] = qid
+            meta_ik[idx] = iks[ci]
+            mr = mrows[ci]
+            ckey = mkeys[ci]
+            if mr < 0 or mr >= len(mc_status) or mc_status[mr] == 2 or m_cnt == 0:
+                continue
+            ana_valid = np.array([0 if ana_keys[m] == ckey else 1 for m in range(m_cnt)], dtype=np.uint8)
+            a0, a1 = int(mc_atom_off[mr]), int(mc_atom_off[mr + 1])
+            b0, b1 = int(mc_bond_off[mr]), int(mc_bond_off[mr + 1])
+            f0, f1 = int(mc_frag_off[mr]), int(mc_frag_off[mr + 1])
+            u0, u1 = int(mc_formula_off[mr]), int(mc_formula_off[mr + 1])
+            f_form, f_mass, cand_mass = prepare_sorted_cand_formulas(
+                mc_frag_formula[f0:f1], mc_formula_mass[u0:u1]
+            )
+            if f_mass.shape[0] == 0:
+                continue
+            hashes_c = wl_atom_hashes(mc_atom_feat[a0:a1], mc_bonds[b0:b1], mc_bond_feat[b0:b1])
+            feats = score_candidate_against_analogs_v2(
+                mz_q, w_q, pmz_q, c_mass, cand_mass,
+                hashes_c,
+                mc_frag_lo[f0:f1], mc_frag_hi[f0:f1], mc_frag_cuts[f0:f1],
+                f_form, f_mass,
+                ana_valid, ana_sim, ana_mass, ana_pmz, ana_mz_cat, ana_w_cat, p_off, ana_h_cat, a_off,
+                False, 0,
+            )
+            x_all[idx, :m_cnt] = feats.astype(np.float16)
+            v_all[idx, :m_cnt] = ana_valid.astype(np.bool_)
+
+    with ThreadPoolExecutor(max_workers=n_threads) as ex:
+        list(ex.map(_work, range(len(active_qids))))
+
+    x_all.flush()
+    v_all.flush()
+    pl.DataFrame(
+        {
+            "bag_id": meta_bid,
+            "qid": meta_qid,
+            "ik14": meta_ik,
+            "formula": [""] * total_rows,
+            "is_true": np.zeros(total_rows, dtype=np.bool_),
+        }
+    ).write_parquet(p_dir / "meta.parquet")
+    return {
+        "panel": "sg_perm_issuer",
+        "n_bags": len(active_qids),
+        "n_rows": total_rows,
+        "wall_s": round(time.monotonic() - t0, 2),
+    }
+
+
 def prepack_eval_panel_v2(
     panel_name: str,
     se_model: torch.nn.Module,
@@ -727,7 +925,7 @@ def main() -> None:
         "--only-panel",
         type=str,
         default=None,
-        choices=["h1", "np500", "np500_perm", "np500_perm_registered", "w1"],
+        choices=["h1", "np500", "np500_perm", "np500_perm_registered", "sg_perm_issuer", "w1"],
     )
     args = ap.parse_args()
 
@@ -799,6 +997,19 @@ def main() -> None:
                         np_in / "read-table/spectra", np_in / "read-table/packed",
                         args.out_dir, top_m=args.top_m, perm_spectra_map=reg_perm_map, n_threads=n_threads,
                     )
+
+            if args.only_panel in (None, "sg_perm_issuer"):
+                np_in = check_unsealed(DATA / "tmp/iso_rag_20261125/wide-donors/np500-k128-input")
+                summary["eval"]["sg_perm_issuer"] = prepack_sg_perm_issuer_v2(
+                    se_model,
+                    bank,
+                    DATA / "tmp/v15_mixed_slate_20261205/clean_r2/slates/sg_perm.parquet",
+                    REGISTERED_PERM_QUERIES,
+                    np_in / "read-table/spectra",
+                    args.out_dir,
+                    top_m=args.top_m,
+                    n_threads=n_threads,
+                )
 
             if args.only_panel in (None, "w1"):
                 w1_in = check_unsealed(DATA / "tmp/iso_rag_20261125/wide-donors/w1-input")

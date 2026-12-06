@@ -1874,6 +1874,12 @@ def swapguard_metrics(
     """
     from scipy.stats import spearmanr
 
+    # Exclude non-primary / truth_masked bags (whose MRR is identically 0.0 and would halve perm_mrr!)
+    if "variant" in right_df.columns:
+        right_df = right_df.filter(pl.col("variant") == "primary")
+    if "variant" in perm_df.columns:
+        perm_df = perm_df.filter(pl.col("variant") == "primary")
+
     panel_total = int(n_panel_total)
     panel_with_truth = int(right_df.group_by(id_col).agg(pl.col("is_true").any().alias("_t"))["_t"].sum())
     matched_ids = right_df.select(id_col).unique().join(perm_df.select(id_col).unique(), on=id_col, how="inner")
@@ -1896,6 +1902,10 @@ def swapguard_metrics(
     p_sub = perm_df.join(matched_ids, on=id_col, how="semi")
     r_mrr = expected_rr25_canonical(r_sub, id_col, "is_true", col, n_matched)
     p_mrr = expected_rr25_canonical(p_sub, id_col, "is_true", col, n_matched)
+    # Exact mathematical expected RR@25 under uniform random ranking on the exact same matched primary bags
+    rand_mrr = expected_rr25_canonical(
+        p_sub.with_columns(pl.lit(0.0).alias("_rand_const")), id_col, "is_true", "_rand_const", n_matched
+    )
 
     j = r_sub.select(id_col, "ik14", "is_true", r=pl.col(col)).join(
         p_sub.select(id_col, "ik14", p=pl.col(col)), on=[id_col, "ik14"], how="inner"
@@ -1922,13 +1932,15 @@ def swapguard_metrics(
     z_perm_true = float(np.mean(z_trues)) if z_trues else float("nan")
     min_comp_rho = max(10, int(0.80 * panel_total))
     min_comp_z = max(10, int(0.80 * panel_with_truth))
+    perm_excess = p_mrr - rand_mrr
     passed = (
         np.isfinite(p_mrr)
+        and np.isfinite(rand_mrr)
         and np.isfinite(med_rho)
         and np.isfinite(z_perm_true)
         and len(rhos) >= min_comp_rho
         and len(z_trues) >= min_comp_z
-        and p_mrr <= 0.095
+        and perm_excess <= 0.015
         and med_rho <= 0.100
         and z_perm_true <= 0.020
     )
@@ -1940,6 +1952,8 @@ def swapguard_metrics(
         "n_comparable_z": len(z_trues),
         "right_mrr": round(r_mrr, 5),
         "perm_mrr": round(p_mrr, 5),
+        "rand_mrr": round(rand_mrr, 5),
+        "perm_excess_over_rand": round(perm_excess, 5),
         "med_rho": round(med_rho, 5) if np.isfinite(med_rho) else float("nan"),
         "z_perm_true": round(z_perm_true, 5) if np.isfinite(z_perm_true) else float("nan"),
         "pass_strict": bool(passed),
