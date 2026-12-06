@@ -298,10 +298,15 @@ def verify_e2e_eq_provenance(
     return prov
 
 
-def verify_e2e_eq_parquet_paths(extra_physics_parquets: Sequence[Path | str]) -> None:
+def verify_e2e_eq_parquet_paths(
+    extra_physics_parquets: Sequence[Path | str] | None,
+    *,
+    require_e2e_eq: bool = False,
+) -> None:
     """Fail-closed provenance check for any parquet in `extra_physics_parquets` carrying `e2e_*_eq_score`."""
     verified_dirs: dict[Path, set[Path]] = {}
-    for p_raw in extra_physics_parquets:
+    found_verified_e2e = False
+    for p_raw in extra_physics_parquets or ():
         p = Path(p_raw).resolve()
         if not p.is_file():
             continue
@@ -315,6 +320,11 @@ def verify_e2e_eq_parquet_paths(extra_physics_parquets: Sequence[Path | str]) ->
                 raise RuntimeError(
                     f"[e2e_eq] FAIL-CLOSED: unverified parquet {p} carries {sorted(cols & _E2E_EQ_SCORE_COLS)}!"
                 )
+            found_verified_e2e = True
+    if require_e2e_eq and not found_verified_e2e:
+        raise ValueError(
+            "[e2e_eq] FAIL-CLOSED: e2e_eq_mode requires at least one provenance-verified e2e_eq parquet in extra_physics_parquets!"
+        )
 
 
 def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame:

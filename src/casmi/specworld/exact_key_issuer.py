@@ -36,6 +36,7 @@ import polars as pl
 from scipy.optimize import minimize
 
 from casmi.specworld.clean_slim_issuer import (
+    _E2E_EQ_SCORE_COLS,
     _VALID_E2E_EQ_MODES,
     DB_ABSENT_FEATURE_NAMES,
     SA_ARBITER_FEATURE_NAMES,
@@ -1592,13 +1593,17 @@ class UnifiedExactKeyIssuer:
         extra_physics_parquets: Sequence[Path | str] | None = None,
     ) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray, dict[str, Any]]:
         need_e2e_eq = self.cfg.base_cfg.e2e_eq_mode != "none"
-        if need_e2e_eq and extra_physics_parquets:
-            verify_e2e_eq_parquet_paths(extra_physics_parquets)
+        df_in = df
+        if need_e2e_eq:
+            verify_e2e_eq_parquet_paths(extra_physics_parquets, require_e2e_eq=True)
+            inline_e2e = [c for c in _E2E_EQ_SCORE_COLS if c in df_in.columns]
+            if inline_e2e:
+                df_in = df_in.drop(inline_e2e)
         if extra_physics_parquets and (
             self.cfg.base_cfg.extra_physics_cols or self.cfg.base_cfg.substitute_fwd6v2 or need_e2e_eq
         ):
             df_use, _ = attach_extra_physics_parquets(
-                df,
+                df_in,
                 extra_physics_parquets=extra_physics_parquets,
                 slim_engines=self.cfg.base_cfg.slim_engines,
                 allowed_cols=self.cfg.base_cfg.extra_physics_cols,
@@ -1606,7 +1611,7 @@ class UnifiedExactKeyIssuer:
                 e2e_eq_mode=self.cfg.base_cfg.e2e_eq_mode,
             )
         else:
-            df_use = df
+            df_use = df_in
             if self.cfg.base_cfg.substitute_fwd6v2:
                 df_use = _apply_fwd6v2_substitution(df_use, context="issue_top25")
             if need_e2e_eq:

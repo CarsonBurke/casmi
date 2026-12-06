@@ -1083,6 +1083,64 @@ def test_v32_issue_top25_e2e_eq_fails_closed_on_tampered_or_unverified_parquet(t
         issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[eq_pq])
 
 
+def test_v32_issue_top25_e2e_eq_rejects_inline_cols_without_verified_parquet(tmp_path: Path) -> None:
+    """Round-2 P1 regression: inline e2e_*_eq_score columns on df with only an ordinary physics sidecar (or no e2e_eq parquet) must fail closed, and inline columns must be dropped before attaching a verified e2e_eq parquet."""
+    import pytest
+
+    from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=96)
+    df_null_wri = df.with_columns(
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_score")).alias("e2e_score"),
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_v2_score")).alias("e2e_v2_score"),
+    )
+    w1_eq_df = df.select(
+        pl.col("qid").cast(pl.Int64),
+        pl.col("ik14").cast(pl.String),
+        pl.col("e2e_score").cast(pl.Float64).alias("e2e_v10_eq_score"),
+        pl.col("e2e_v2_score").cast(pl.Float64).alias("e2e_v2_eq_score"),
+    )
+    eq_pq = _write_verified_e2e_eq_dir(tmp_path / "verified_e2e_eq", w1_eq_df)
+    # Ordinary physics sidecar (no e2e_*_eq_score columns)
+    ord_pq = tmp_path / "ordinary_phys.parquet"
+    df.select(
+        pl.col("qid").cast(pl.Int64),
+        pl.col("ik14").cast(pl.String),
+        pl.lit(0.5, dtype=pl.Float64).alias("sdelta_score"),
+    ).write_parquet(ord_pq)
+
+    df_attached, extra_cols = attach_extra_physics_parquets(
+        df_null_wri, [ord_pq, eq_pq], slim_engines=True, e2e_eq_mode="coalesce_sawri"
+    )
+    feats = extract_clean_slim_features(df_attached, slim_engines=True, extra_physics_cols=extra_cols)
+    cfg = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols, e2e_eq_mode="coalesce_sawri"),
+        e2e_eq_mode="coalesce_sawri",
+        mlp_hidden=16,
+    )
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=96)
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+
+    # Tampered inline e2e_*_eq_score columns on df
+    df_inline_tampered = df_null_wri.with_columns(
+        pl.lit(99.0, dtype=pl.Float64).alias("e2e_v10_eq_score"),
+        pl.lit(99.0, dtype=pl.Float64).alias("e2e_v2_eq_score"),
+    )
+
+    # Inline columns + only ordinary physics sidecar MUST fail closed with ValueError!
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        issuer.issue_top25(df_inline_tampered, k=25, extra_physics_parquets=[ord_pq])
+
+    # Inline columns + no sidecars at all MUST fail closed with ValueError!
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        issuer.issue_top25(df_inline_tampered, k=25, extra_physics_parquets=None)
+
+    # Inline columns + verified e2e_eq parquet: inline columns MUST be ignored (0.0 ULP parity with clean df)!
+    _, _, sc_clean, _ = issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[ord_pq, eq_pq])
+    _, _, sc_inline, _ = issuer.issue_top25(df_inline_tampered, k=25, extra_physics_parquets=[ord_pq, eq_pq])
+    np.testing.assert_array_equal(sc_inline, sc_clean)
+
+
 def test_v32_train_eval_e2e_eq_provenance_fail_closed(tmp_path: Path, monkeypatch) -> None:
     """train_eval_exact_key_issuer must reuse SHIP-verified fail-closed provenance and panel resolver."""
     import sys
