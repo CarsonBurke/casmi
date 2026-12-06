@@ -64,6 +64,7 @@ FALLBACK = "CCO"
 START = time.monotonic()
 
 V15_REQUIRED_FILE_KEYS = (
+    "run_stage_a_relpath",
     "run_stage_relpath",
     "fwd6b_v2_relpath",
     "specuni_v33_relpath",
@@ -243,6 +244,43 @@ def _verify_stage_cli_compat(cmd: list[str], stage_source: str) -> list[str]:
     argv = cmd[2:]
     parser.parse_args(argv)
     return argv
+
+
+def _build_stage_a_cmd(
+    *,
+    v15_root: Path,
+    v15_header: dict,
+    test: Path,
+    sample: Path,
+    assets: Path,
+    overlay: Path,
+    writer: Path,
+    tree: Path,
+    work_root: Path,
+    out_receipt: Path,
+    runtime_marker: Path | None,
+    workers: int,
+    rerun: bool,
+) -> list[str]:
+    script = _assert_confined_relpath(v15_root, str(v15_header["run_stage_a_relpath"]), context="cmd:run_stage_a")
+    cmd = [
+        sys.executable,
+        str(script),
+        "--test", str(test),
+        "--sample", str(sample),
+        "--assets", str(assets),
+        "--overlay", str(overlay),
+        "--writer", str(writer),
+        "--tree", str(tree),
+        "--work-root", str(work_root),
+        "--out-receipt", str(out_receipt),
+        "--workers", str(int(workers)),
+    ]
+    if runtime_marker is not None:
+        cmd.extend(["--runtime-marker", str(runtime_marker)])
+    if rerun:
+        cmd.append("--rerun")
+    return cmd
 
 
 def _build_v15_stage_cmd(
@@ -465,7 +503,27 @@ def run_commit_stub_preflight(
 
         bundle_stats = validate_v15_release_bundle(v15_root, v15_header, v7_root=v7_root, full_hash=False)
 
-        # Syntax-compile + parse-only argparse CLI compatibility check on staged run_v15_stage.py
+        # Syntax-compile + parse-only argparse CLI compatibility check on BOTH Stage-A and Stage-B scripts
+        stage_a_script = _assert_confined_relpath(v15_root, str(v15_header["run_stage_a_relpath"]), context="stub:stage_a")
+        stage_a_src = stage_a_script.read_text()
+        compile(stage_a_src, str(stage_a_script), "exec")
+        dummy_stage_a_cmd = _build_stage_a_cmd(
+            v15_root=v15_root,
+            v15_header=v15_header,
+            test=sample_p.parent / "test.parquet",
+            sample=sample_p,
+            assets=input_root / "casmi-assets",
+            overlay=input_root / "casmi-overlay",
+            writer=input_root / "casmi-writer",
+            tree=TREE,
+            work_root=work_root,
+            out_receipt=TREE / "writer/stage_a_receipt.json",
+            runtime_marker=None,
+            workers=4,
+            rerun=True,
+        )
+        _verify_stage_cli_compat(dummy_stage_a_cmd, stage_a_src)
+
         stage_script = _assert_confined_relpath(v15_root, str(v15_header["run_stage_relpath"]), context="stub:stage")
         stage_src = stage_script.read_text()
         compile(stage_src, str(stage_script), "exec")
@@ -473,8 +531,8 @@ def run_commit_stub_preflight(
             v15_root=v15_root,
             v15_header=v15_header,
             v7_root=v7_root,
-            writer_work=TREE / "work/w1/writer_work",
-            ranked=TREE / "work/w1/ranked.parquet",
+            writer_work=TREE / "writer/work",
+            ranked=TREE / "writer/work/ranked.parquet",
             queries=TREE / "data/test/queries.parquet",
             spectra_store=TREE / "data/test/spectra_store",
             sample=sample_p,
@@ -524,42 +582,89 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    # Real scoring rerun: delegate Stage-A setup to proven fsi-fix launcher contract, then Stage-B v15-clean-5eng!
+    # Real scoring rerun: Stage-A (fsi-fix w1.py) -> Stage-B (v15-clean-5eng 5-Engine Equal-Evidence FP16) -> atomic publish!
+    (WORK / "submission.csv").unlink(missing_ok=True)  # FAIL-CLOSED: never leave a stale CSV in WORK
     markers = _scan_input_markers(
         INPUT,
-        {V15_RELEASE, V7_PACKAGE, "sample_submission.csv"},
+        {
+            V15_RELEASE,
+            V7_PACKAGE,
+            "sample_submission.csv",
+            "test.parquet",
+            "casmi-assets.json",
+            "casmi-overlay.json",
+            "casmi-writer.json",
+            "casmi-torch.json",
+        },
         max_depth=4,
     )
-    if not markers[V15_RELEASE] or not markers[V7_PACKAGE] or not markers["sample_submission.csv"]:
-        raise RuntimeError("FAIL-CLOSED rerun: missing required v15/v7/sample_submission attachments")
+    for req in (V15_RELEASE, V7_PACKAGE, "sample_submission.csv", "test.parquet", "casmi-assets.json", "casmi-overlay.json", "casmi-writer.json"):
+        if not markers[req]:
+            raise RuntimeError(f"FAIL-CLOSED rerun: missing required attachment marker {req!r} under {INPUT}")
     v15_marker = markers[V15_RELEASE][0]
     v7_marker = markers[V7_PACKAGE][0]
     sample_p = markers["sample_submission.csv"][0]
+    test_p = markers["test.parquet"][0]
+    assets_root = markers["casmi-assets.json"][0].parent
+    overlay_root = markers["casmi-overlay.json"][0].parent
+    writer_root = markers["casmi-writer.json"][0].parent
+    runtime_marker = markers["casmi-torch.json"][0] if markers["casmi-torch.json"] else None
+
     v15_root = v15_marker.parent
     v7_root = v7_marker.parent
     v15_header = json.loads(v15_marker.read_text())
     validate_v15_release_bundle(v15_root, v15_header, v7_root=v7_root, full_hash=True)
 
+    devices = os.environ.get("CASMI_V15_DEVICES", "0,1")
+    workers = int(os.environ.get("CASMI_V15_WORKERS", "4"))
+
+    # 1. Stage-A (`fsi-fix` `w1.py` writing ONLY into TREE, never WORK/submission.csv)
+    stage_a_receipt_p = TREE / "writer/stage_a_receipt.json"
+    stage_a_cmd = _build_stage_a_cmd(
+        v15_root=v15_root,
+        v15_header=v15_header,
+        test=test_p,
+        sample=sample_p,
+        assets=assets_root,
+        overlay=overlay_root,
+        writer=writer_root,
+        tree=TREE,
+        work_root=WORK,
+        out_receipt=stage_a_receipt_p,
+        runtime_marker=runtime_marker,
+        workers=workers,
+        rerun=rerun,
+    )
+    stamp("Launching Stage-A (fsi-fix w1.py)...")
+    subprocess.run(stage_a_cmd, check=True)
+    if not stage_a_receipt_p.is_file():
+        raise RuntimeError(f"FAIL-CLOSED: missing Stage-A receipt {stage_a_receipt_p}")
+    sa_rec = json.loads(stage_a_receipt_p.read_text())
+    if sa_rec.get("status") != "ok" or sa_rec.get("stage_a_fallbacks"):
+        raise RuntimeError(f"FAIL-CLOSED: Stage-A did not complete cleanly: {sa_rec}")
+
+    # 2. Stage-B (`v15-clean-5eng` 5-Engine Equal-Evidence FP16 + Issuer v3.2)
     stage_b_work = TREE / "work/v15"
     stage_b_csv = stage_b_work / "submission.csv"
     stage_b_receipt = stage_b_work / "v15_stage_receipt.json"
-    db_struct = TREE / "data/db/structures.parquet"
-    devices = os.environ.get("CASMI_V15_DEVICES", "0,1")
-    workers = int(os.environ.get("CASMI_V15_WORKERS", "4"))
+    db_struct_str = str(sa_rec.get("db_structures") or "")
+    db_struct = Path(db_struct_str) if db_struct_str and Path(db_struct_str).is_file() else None
+    ranked_str = str(sa_rec.get("ranked") or "")
+    ranked_p = Path(ranked_str) if ranked_str else (Path(sa_rec["writer_work"]) / "ranked.parquet")
 
     cmd = _build_v15_stage_cmd(
         v15_root=v15_root,
         v15_header=v15_header,
         v7_root=v7_root,
-        writer_work=TREE / "work/w1/writer_work",
-        ranked=TREE / "work/w1/ranked.parquet",
-        queries=TREE / "data/test/queries.parquet",
-        spectra_store=TREE / "data/test/spectra_store",
+        writer_work=Path(sa_rec["writer_work"]),
+        ranked=ranked_p,
+        queries=Path(sa_rec["queries"]),
+        spectra_store=Path(sa_rec["spectra_store"]),
         sample=sample_p,
         out_csv=stage_b_csv,
         out_receipt=stage_b_receipt,
         work_dir=stage_b_work,
-        db_structures=db_struct if db_struct.is_file() else None,
+        db_structures=db_struct,
         devices=devices,
         workers=workers,
     )

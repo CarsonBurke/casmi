@@ -24,6 +24,7 @@ from casmi.v15_clean.serve import (  # noqa: E402
     sha256_file,
 )
 from scripts.v15_clean.build_kaggle_release import verify_zero_missing_transitive_imports  # noqa: E402
+from scripts.v15_clean.run_stage_a import build_parser as build_stage_a_parser  # noqa: E402
 from scripts.v15_clean.run_v15_stage import build_parser  # noqa: E402
 
 KERNEL_PATH = REPO_ROOT / "kaggle/v15_clean_5eng/casmi_arm_v15_clean_5eng.py"
@@ -46,12 +47,13 @@ def test_forbidden_v15_cols_guard() -> None:
 
 def test_prepare_stagea_slate_strips_forbidden_and_caps() -> None:
     rows = []
+    # Distinct valid SMILES (linear alkanols/ethers) so each has a unique canonical metric_key
     for i in range(80):
         rows.append(
             {
                 "qid": 1,
                 "ik14": f"DBKEY{i:09d}",
-                "smiles": "CCO",
+                "smiles": "C" * (i + 1) + "O",
                 "written": False,
                 "member": True,
                 "generated": False,
@@ -66,7 +68,7 @@ def test_prepare_stagea_slate_strips_forbidden_and_caps() -> None:
             {
                 "qid": 1,
                 "ik14": f"EDKEY{i:09d}",
-                "smiles": "CCCO",
+                "smiles": "C" * (i + 1) + "N",
                 "written": False,
                 "member": False,
                 "generated": False,
@@ -81,7 +83,7 @@ def test_prepare_stagea_slate_strips_forbidden_and_caps() -> None:
             {
                 "qid": 1,
                 "ik14": f"WRKEY{i:09d}",
-                "smiles": "CCCCO",
+                "smiles": "C" * (i + 1) + "S",
                 "written": True,
                 "member": False,
                 "generated": True,
@@ -100,6 +102,26 @@ def test_prepare_stagea_slate_strips_forbidden_and_caps() -> None:
     assert int(slate["is_wri_stagea"].sum()) == 16
     assert "metric_key" in slate.columns
     assert "in_coconut" in slate.columns
+
+
+def test_prepare_stagea_dedups_before_route_caps() -> None:
+    """Upstream duplicates (same canonical metric_key) must NOT displace unique candidates."""
+    rows = [
+        # 4 duplicate drawings of ethanol (same canonical metric_key!) at top upstream ranks
+        {"qid": 1, "ik14": "ETH_A", "smiles": "CCO", "written": False, "member": True, "generated": False, "release": 100.0},
+        {"qid": 1, "ik14": "ETH_B", "smiles": "OCC", "written": False, "member": True, "generated": False, "release": 99.0},
+        {"qid": 1, "ik14": "ETH_C", "smiles": "C(C)O", "written": False, "member": True, "generated": False, "release": 98.0},
+        {"qid": 1, "ik14": "ETH_D", "smiles": "[CH3][CH2]O", "written": False, "member": True, "generated": False, "release": 97.0},
+        # 2 unique candidates ranked below the duplicates; with k_db=3, ALL 3 unique keys must survive!
+        {"qid": 1, "ik14": "PROP_1", "smiles": "CCCO", "written": False, "member": True, "generated": False, "release": 50.0},
+        {"qid": 1, "ik14": "BUT_1", "smiles": "CCCCO", "written": False, "member": True, "generated": False, "release": 40.0},
+        {"qid": 1, "ik14": "PENT_1", "smiles": "CCCCCO", "written": False, "member": True, "generated": False, "release": 10.0},
+    ]
+    slate = prepare_v15_stagea_slate(pl.DataFrame(rows), k_db=3, k_edit=2, k_wri=2, workers=1)
+    assert slate.height == 3
+    iks = set(slate["ik14"].to_list())
+    # Best upstream drawing of ethanol ("ETH_A", release=100) + PROP_1 + BUT_1 survive (duplicates did not displace BUT_1!)
+    assert iks == {"ETH_A", "PROP_1", "BUT_1"}
 
 
 def test_kernel_default_commit_stub_and_rerun_flag_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,9 +152,11 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
     v7.mkdir(parents=True)
     comp.mkdir(parents=True)
 
-    # Copy real run_v15_stage.py into synthetic v15 bundle
+    # Copy real run_stage_a.py & run_v15_stage.py into synthetic v15 bundle
+    stage_a_dst = v15 / "scripts/v15_clean/run_stage_a.py"
+    stage_a_dst.parent.mkdir(parents=True)
+    stage_a_dst.write_text((REPO_ROOT / "scripts/v15_clean/run_stage_a.py").read_text())
     stage_dst = v15 / "scripts/v15_clean/run_v15_stage.py"
-    stage_dst.parent.mkdir(parents=True)
     stage_dst.write_text((REPO_ROOT / "scripts/v15_clean/run_v15_stage.py").read_text())
 
     # Create dummy checkpoint/dir files
@@ -155,6 +179,7 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
         "schema_version": "casmi_v15_clean_5eng_v1",
         "release_name": "v15-clean-5eng",
         "git_head": "testhead",
+        "run_stage_a_relpath": "scripts/v15_clean/run_stage_a.py",
         "run_stage_relpath": "scripts/v15_clean/run_v15_stage.py",
         "issuer_model_relpath": "issuer_v32",
         "fwd6b_v2_relpath": "fwd6b_v2/ema_best.pt",
@@ -241,7 +266,8 @@ def test_zero_missing_transitive_imports_on_repo() -> None:
 
 
 def test_run_v15_stage_parser_exists() -> None:
-    ap = build_parser()
-    assert ap is not None
+    ap_a = build_stage_a_parser()
+    ap_b = build_parser()
+    assert ap_a is not None and ap_b is not None
     assert os.fspath(KERNEL_PATH).endswith("casmi_arm_v15_clean_5eng.py")
     assert np.isfinite(0.0)

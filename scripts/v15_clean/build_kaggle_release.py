@@ -110,6 +110,7 @@ def verify_zero_missing_transitive_imports(staging: Path) -> list[str]:
     """AST-verify that every `casmi.*` import reachable from staged v15 scripts resolves under `staging/src`."""
     src_root = staging / "src"
     entry_files = [
+        staging / "scripts/v15_clean/run_stage_a.py",
         staging / "scripts/v15_clean/run_v15_stage.py",
         staging / "src/casmi/v15_clean/serve.py",
     ]
@@ -192,8 +193,9 @@ def build_v15_release(
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Copy clean src/casmi and scripts/v15_clean/run_v15_stage.py
+    # 1. Copy clean src/casmi and scripts/v15_clean/{run_stage_a.py,run_v15_stage.py}
     n_src = _copy_src_tree(_REPO_ROOT / "src/casmi", out_dir / "src/casmi")
+    _place_file(_REPO_ROOT / "scripts/v15_clean/run_stage_a.py", out_dir / "scripts/v15_clean/run_stage_a.py", link_mode="copy")
     _place_file(_REPO_ROOT / "scripts/v15_clean/run_v15_stage.py", out_dir / "scripts/v15_clean/run_v15_stage.py", link_mode="copy")
 
     missing = verify_zero_missing_transitive_imports(out_dir)
@@ -254,6 +256,7 @@ def build_v15_release(
         "dataset_slug": dataset_slug,
         "visible_test_sha256": VISIBLE_TEST_SHA256,
         "visible_sample_sha256": VISIBLE_SAMPLE_SHA256,
+        "run_stage_a_relpath": "scripts/v15_clean/run_stage_a.py",
         "run_stage_relpath": "scripts/v15_clean/run_v15_stage.py",
         "issuer_model_relpath": "issuer_v32",
         "fwd6b_v2_relpath": "fwd6b_v2/ema_best.pt",

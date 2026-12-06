@@ -216,12 +216,18 @@ def _select_stagea_top_k(
     k_edit: int = 16,
     k_wri: int = 16,
 ) -> pl.DataFrame:
-    """Select clean Stage-A candidate slate (`DB<=k_db`, `SA_edit<=k_edit`, `SA_wri<=k_wri`) without `s2`."""
+    """Select clean Stage-A candidate slate (`DB<=k_db`, `SA_edit<=k_edit`, `SA_wri<=k_wri`) without `s2`.
+
+    Deduplicates by canonical `(qid, metric_key)` (keeping the highest upstream rank per key)
+    within each route BEFORE applying route caps so upstream duplicates never displace unique keys.
+    """
     df = slots.with_columns(
         pl.col("qid").cast(pl.Int64),
         pl.col("ik14").cast(pl.String),
         pl.col("smiles").cast(pl.String),
     )
+    if "metric_key" not in df.columns:
+        df = df.with_columns(pl.col("ik14").str.slice(0, 14).alias("metric_key"))
     is_wri_raw = (
         pl.col("written").cast(pl.Boolean).fill_null(False)
         if "written" in df.columns
@@ -266,6 +272,7 @@ def _select_stagea_top_k(
         sub = (
             df.filter(pl.col(mask_col))
             .sort(["qid", "_v15_ord", "ik14"], descending=[False, True, False])
+            .unique(["qid", "metric_key"], keep="first", maintain_order=True)
             .group_by("qid", maintain_order=True)
             .head(int(cap))
         )
@@ -273,8 +280,13 @@ def _select_stagea_top_k(
             parts.append(sub)
     if not parts:
         return df.head(0).drop("_v15_ord")
+    combined = pl.concat(parts, how="vertical_relaxed")
+    # Preserve cross-route multiplicity BEFORE final (qid, ik14) dedup.
+    mk_counts = combined.group_by(["qid", "metric_key"]).len().rename({"len": "_mk_cnt"})
     out = (
-        pl.concat(parts, how="vertical_relaxed")
+        combined.join(mk_counts, on=["qid", "metric_key"], how="left")
+        .with_columns((pl.col("_mk_cnt") > 1).alias("is_multi_route"))
+        .drop("_mk_cnt")
         .sort(["qid", "is_db", "_v15_ord", "ik14"], descending=[False, True, True, False])
         .unique(["qid", "ik14"], keep="first", maintain_order=True)
         .drop("_v15_ord")
@@ -297,6 +309,20 @@ def prepare_v15_stagea_slate(
     drop_forb = [c for c in slots_df.columns if c.lower() in FORBIDDEN_V15_COLS]
     clean_slots = slots_df.drop(drop_forb) if drop_forb else slots_df
 
+    # Compute canonical tautomer-free stereo-free metric_key BEFORE route capping so
+    # upstream duplicates never displace unique keys in any of the 64/16/16 route caps!
+    uniq_smis = clean_slots["smiles"].drop_nulls().unique().to_list()
+    if uniq_smis:
+        mkeys_arr = chem_metric_keys(uniq_smis, workers=min(int(workers), 4))
+        smi_to_mk = dict(zip(uniq_smis, [str(k or "")[:14] for k in mkeys_arr], strict=True))
+    else:
+        smi_to_mk = {}
+    mk_list = [
+        smi_to_mk.get(str(s or ""), "") or str(ik or "")[:14]
+        for s, ik in zip(clean_slots["smiles"].to_list(), clean_slots["ik14"].to_list(), strict=True)
+    ]
+    clean_slots = clean_slots.with_columns(pl.Series("metric_key", mk_list, dtype=pl.String))
+
     slate = _select_stagea_top_k(clean_slots, k_db=k_db, k_edit=k_edit, k_wri=k_wri)
 
     # Attach missing formulas from ranked.parquet if available (NEVER reading `s2` or `in_library`!).
@@ -316,28 +342,6 @@ def prepare_v15_stagea_slate(
     if "formula" not in slate.columns:
         slate = slate.with_columns(pl.lit("").alias("formula"))
     slate = _fill_missing_formulas_by_smiles(slate)
-
-    # Canonical tautomer-free stereo-free metric_key via RDKit/InChIKey-14.
-    uniq_smis = slate["smiles"].drop_nulls().unique().to_list()
-    if uniq_smis:
-        mkeys_arr = chem_metric_keys(uniq_smis, workers=min(int(workers), 4))
-        smi_to_mk = dict(zip(uniq_smis, [str(k or "")[:14] for k in mkeys_arr], strict=True))
-    else:
-        smi_to_mk = {}
-    mk_list = [
-        smi_to_mk.get(str(s or ""), "") or str(ik or "")[:14]
-        for s, ik in zip(slate["smiles"].to_list(), slate["ik14"].to_list(), strict=True)
-    ]
-    slate = slate.with_columns(pl.Series("metric_key", mk_list, dtype=pl.String))
-
-    # Route multiplicity features.
-    if "is_multi_route" not in slate.columns:
-        mk_counts = slate.group_by(["qid", "metric_key"]).len().rename({"len": "_mk_cnt"})
-        slate = (
-            slate.join(mk_counts, on=["qid", "metric_key"], how="left")
-            .with_columns((pl.col("_mk_cnt") > 1).alias("is_multi_route"))
-            .drop("_mk_cnt")
-        )
 
     # Attach clean DB structure priors ONLY (strictly allowlisted, ZERO `pc_sids` / `in_library`!).
     if db_structures_path is not None and db_structures_path.is_file():
