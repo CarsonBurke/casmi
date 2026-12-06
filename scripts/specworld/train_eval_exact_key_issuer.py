@@ -236,6 +236,7 @@ def main() -> None:
             config_payload=cfg.to_dict(),
             seed=int(args.seed),
             precomputed_base_model_dir=args.precomputed_base_model_dir,
+            cache_path=args.base_oof_cache,
         )
 
         oof_cache_in: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}

@@ -426,3 +426,33 @@ def test_oof_cache_fail_closed_on_precomputed_base_mode(tmp_path: Path) -> None:
     (base_dir / "fold0_u_phys.txt").write_text("tree_v2")
     fp_pre_v2 = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, precomputed_base_model_dir=base_dir)
     assert fp_pre_v2 != fp_pre
+
+
+def test_oof_cache_saved_inside_precomputed_base_dir_reloads_cleanly(tmp_path: Path) -> None:
+    """Round-6 P1 regression: saving the OOF cache inside precomputed_base_model_dir must not self-invalidate on reload."""
+    from casmi.specworld.exact_key_issuer import (
+        load_base_oof_cache,
+        oof_cache_fingerprint,
+        save_base_oof_cache,
+    )
+
+    qids = np.array([1, 2], dtype=np.int64)
+    mks = ["K0", "K1"]
+    rfolds = np.array([0, 1], dtype=np.int32)
+
+    base_dir = tmp_path / "base_model"
+    base_dir.mkdir()
+    (base_dir / "fold0_u_phys.txt").write_text("tree_v1")
+    cache_p = base_dir / "my_custom_oof.npz"
+
+    fp_before = oof_cache_fingerprint(
+        qids, mks, rfolds, tmp_path, precomputed_base_model_dir=base_dir, cache_path=cache_p
+    )
+    dummy = {f"{p}{f}": np.zeros(2, dtype=np.float64) for f in range(5) for p in ("p", "f", "n")}
+    save_base_oof_cache(cache_p, dummy, fp_before)
+
+    fp_after = oof_cache_fingerprint(
+        qids, mks, rfolds, tmp_path, precomputed_base_model_dir=base_dir, cache_path=cache_p
+    )
+    assert fp_after == fp_before
+    assert len(load_base_oof_cache(cache_p, fp_after)) == 5

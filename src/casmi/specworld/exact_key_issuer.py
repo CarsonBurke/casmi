@@ -72,6 +72,7 @@ def oof_cache_fingerprint(
     config_payload: Mapping[str, Any] | None = None,
     seed: int | None = None,
     precomputed_base_model_dir: Path | str | None = None,
+    cache_path: Path | str | None = None,
 ) -> str:
     """Compute a deterministic SHA-256 fingerprint of row identities, SMILES, feature arrays, fold split, W1 labels/metadata, config, base-model mode, and physics parquet digests."""
     h = hashlib.sha256()
@@ -81,9 +82,14 @@ def oof_cache_fingerprint(
         h.update(b"base_model_mode=fresh\n")
     else:
         bdir = Path(precomputed_base_model_dir).resolve()
+        skip_cache = Path(cache_path).resolve() if cache_path is not None else None
         h.update(f"base_model_mode=precomputed:{bdir}\n".encode())
         if bdir.is_dir():
             for fp_child in sorted(p for p in bdir.rglob("*") if p.is_file()):
+                if (skip_cache is not None and fp_child.resolve() == skip_cache) or fp_child.name.startswith(
+                    "base_oof_cache"
+                ):
+                    continue
                 rel = fp_child.relative_to(bdir).as_posix()
                 ch = hashlib.sha256(fp_child.read_bytes()).hexdigest()
                 h.update(f"base_file:{rel}:{ch}\n".encode())
