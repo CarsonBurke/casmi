@@ -23,6 +23,7 @@ Stages:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -79,6 +80,230 @@ SDELTA_V2_CKPT = RUNS / "specworld/specdelta_v2/current/best.pt"
 SU31_S1_CKPT = RUNS / "specuni/v31_fullcorpus_stage1/ema_stage2a.pt"
 
 PANELS = ("w1", "h1", "np500", "sg_right", "sg_perm")
+SG_PERM_QUERIES_PATH = DATA / "tmp/verifier_20261122/np500/table_perm/queries.parquet"
+
+
+def _sha256_file(path: Path) -> str:
+    """Compute hex SHA-256 of `path` in 1 MiB chunks."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _write_specuni_provenance(
+    out_dir: Path,
+    pfx_tag: str,
+    ckpt_path: Path,
+    ckpt_sha256: str,
+    panels: tuple[str, ...] = PANELS,
+) -> Path:
+    """Write `<out_dir>/<pfx_tag>_provenance.json` binding checkpoint + per-slate parquet SHA-256s."""
+    su_dir = out_dir / f"{pfx_tag}_scores"
+    parquet_sha256: dict[str, str] = {}
+    for p in panels:
+        pq = su_dir / f"{p}.parquet"
+        if not pq.is_file():
+            raise RuntimeError(f"[provenance] FAIL-CLOSED: missing scored parquet {pq} while writing provenance!")
+        parquet_sha256[p] = _sha256_file(pq)
+    prov_path = out_dir / f"{pfx_tag}_provenance.json"
+    prov = {
+        "prefix": f"{pfx_tag}_",
+        "specuni_ckpt": str(ckpt_path.resolve()),
+        "specuni_ckpt_sha256": ckpt_sha256,
+        "parquet_sha256": parquet_sha256,
+    }
+    prov_path.write_text(json.dumps(prov, indent=2) + "\n")
+    return prov_path
+
+
+def _verify_specuni_ckpt_provenance(
+    out_dir: Path,
+    pfx_tag: str,
+    ckpt_path: Path | None = None,
+    panels: tuple[str, ...] = PANELS,
+) -> str:
+    """Fail-closed check that `<pfx_tag>_provenance.json` exists and matches per-slate parquet SHA-256s
+    (and exact checkpoint SHA-256 when `ckpt_path` is provided)."""
+    prov_path = out_dir / f"{pfx_tag}_provenance.json"
+    if not prov_path.is_file():
+        raise RuntimeError(
+            f"[provenance] FAIL-CLOSED: missing provenance sidecar {prov_path}; "
+            "cannot verify checkpoint and per-slate parquet SHA-256s!"
+        )
+    prov = json.loads(prov_path.read_text())
+    recorded_sha = str(prov.get("specuni_ckpt_sha256", "")).strip()
+    if not recorded_sha:
+        raise RuntimeError(f"[provenance] FAIL-CLOSED: {prov_path} missing `specuni_ckpt_sha256`!")
+    if ckpt_path is not None:
+        req_sha = _sha256_file(ckpt_path)
+        if req_sha != recorded_sha:
+            raise RuntimeError(
+                f"[provenance] FAIL-CLOSED: checkpoint SHA-256 mismatch: "
+                f"requested {req_sha} ({ckpt_path}) != recorded {recorded_sha} ({prov_path})!"
+            )
+    recorded_parquets = prov.get("parquet_sha256")
+    if not isinstance(recorded_parquets, dict):
+        raise RuntimeError(f"[provenance] FAIL-CLOSED: {prov_path} missing `parquet_sha256` map!")
+    su_dir = out_dir / f"{pfx_tag}_scores"
+    for p in panels:
+        rec_p_sha = str(recorded_parquets.get(p, "")).strip()
+        if not rec_p_sha:
+            raise RuntimeError(f"[provenance] FAIL-CLOSED: {prov_path} missing `parquet_sha256[{p!r}]`!")
+        pq = su_dir / f"{p}.parquet"
+        if not pq.is_file():
+            raise RuntimeError(f"[provenance] FAIL-CLOSED: missing scored parquet {pq}!")
+        cur_p_sha = _sha256_file(pq)
+        if cur_p_sha != rec_p_sha:
+            raise RuntimeError(
+                f"[provenance] FAIL-CLOSED: parquet SHA-256 mismatch for {p}: "
+                f"actual {cur_p_sha} ({pq}) != recorded {rec_p_sha} ({prov_path})!"
+            )
+    return recorded_sha
+
+
+def _write_sdelta_packed_provenance(
+    p_dir: Path,
+    sg_perm_queries_path: Path = SG_PERM_QUERIES_PATH,
+) -> Path:
+    """Write `<p_dir>/packed_provenance.json` binding `sg_perm` packed feature files to `table_perm/queries.parquet`."""
+    prov = {
+        "sg_perm_donor_sha256": _sha256_file(sg_perm_queries_path),
+        "x_npy_sha256": _sha256_file(p_dir / "x.npy"),
+        "valid_npy_sha256": _sha256_file(p_dir / "valid.npy"),
+        "meta_parquet_sha256": _sha256_file(p_dir / "meta.parquet"),
+    }
+    prov_path = p_dir / "packed_provenance.json"
+    prov_path.write_text(json.dumps(prov, indent=2) + "\n")
+    return prov_path
+
+
+def _verify_sdelta_packed_provenance(
+    p_dir: Path,
+    sg_perm_queries_path: Path = SG_PERM_QUERIES_PATH,
+) -> dict:
+    """Fail-closed check that `sdelta_packed/sg_perm/packed_provenance.json` matches BOTH current
+    `table_perm/queries.parquet` AND the packed feature files on disk."""
+    prov_path = p_dir / "packed_provenance.json"
+    if not prov_path.is_file():
+        raise RuntimeError(
+            f"[score_sdelta] FAIL-CLOSED: missing packed provenance sidecar {prov_path}; "
+            "cannot certify sg_perm donor provenance!"
+        )
+    prov = json.loads(prov_path.read_text())
+    reg_sha = _sha256_file(sg_perm_queries_path)
+    rec_donor = str(prov.get("sg_perm_donor_sha256", "")).strip()
+    if rec_donor != reg_sha:
+        raise RuntimeError(
+            f"[score_sdelta] FAIL-CLOSED: packed_provenance sg_perm_donor_sha256 {rec_donor} != registered {reg_sha}!"
+        )
+    for key, fname in (
+        ("x_npy_sha256", "x.npy"),
+        ("valid_npy_sha256", "valid.npy"),
+        ("meta_parquet_sha256", "meta.parquet"),
+    ):
+        rec_sha = str(prov.get(key, "")).strip()
+        fpath = p_dir / fname
+        if not rec_sha or not fpath.is_file():
+            raise RuntimeError(f"[score_sdelta] FAIL-CLOSED: missing {key} or packed file {fpath}!")
+        cur_sha = _sha256_file(fpath)
+        if cur_sha != rec_sha:
+            raise RuntimeError(
+                f"[score_sdelta] FAIL-CLOSED: packed file SHA-256 mismatch for {fname}: "
+                f"actual {cur_sha} != recorded {rec_sha}!"
+            )
+    return prov
+
+
+def _verify_sdelta_sg_perm_provenance(
+    sd_dir: Path,
+    sg_perm_queries_path: Path = SG_PERM_QUERIES_PATH,
+    *,
+    min_diff_frac: float = 0.95,
+) -> dict:
+    """Fail-closed check that `sdelta_scores/sg_perm.parquet` has a verified `sdelta_provenance.json`
+    sidecar matching registered `table_perm/queries.parquet` and is NOT a silent substitution of `sg_right`."""
+    perm_path = sd_dir / "sg_perm.parquet"
+    right_path = sd_dir / "sg_right.parquet"
+    if not perm_path.is_file() or not right_path.is_file():
+        raise RuntimeError(f"[merge] FAIL-CLOSED: missing sdelta sg_perm/sg_right parquet in {sd_dir}!")
+
+    sidecar_path = sd_dir / "sdelta_provenance.json"
+    if not sidecar_path.is_file():
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: missing sdelta provenance sidecar {sidecar_path}; "
+            "cannot verify sg_perm donor provenance!"
+        )
+    sc = json.loads(sidecar_path.read_text())
+    sc_q_sha = str(sc.get("sg_perm_donor_sha256", "")).strip()
+    sc_p_sha = str(sc.get("sg_perm_parquet_sha256", "")).strip()
+    if not sc_q_sha or not sc_p_sha:
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: {sidecar_path} missing required `sg_perm_donor_sha256` or `sg_perm_parquet_sha256`!"
+        )
+    sc_packed = sc.get("sg_perm_packed_provenance")
+    if not isinstance(sc_packed, dict):
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: {sidecar_path} missing required `sg_perm_packed_provenance`!"
+        )
+    for k in ("sg_perm_donor_sha256", "x_npy_sha256", "valid_npy_sha256", "meta_parquet_sha256"):
+        if not str(sc_packed.get(k, "")).strip():
+            raise RuntimeError(
+                f"[merge] FAIL-CLOSED: {sidecar_path} `sg_perm_packed_provenance` missing required `{k}`!"
+            )
+
+    reg_sha = _sha256_file(sg_perm_queries_path)
+    perm_sha = _sha256_file(perm_path)
+    if sc_q_sha != reg_sha:
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_donor_sha256 {sc_q_sha} != registered {reg_sha}!"
+        )
+    if str(sc_packed["sg_perm_donor_sha256"]).strip() != reg_sha:
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_packed_provenance.sg_perm_donor_sha256 "
+            f"{sc_packed['sg_perm_donor_sha256']} != registered {reg_sha}!"
+        )
+    if sc_p_sha != perm_sha:
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_parquet_sha256 {sc_p_sha} != actual {perm_sha}!"
+        )
+    packed_dir = sd_dir.parent / "sdelta_packed" / "sg_perm"
+    live_packed = _verify_sdelta_packed_provenance(packed_dir, sg_perm_queries_path)
+    for k in ("sg_perm_donor_sha256", "x_npy_sha256", "valid_npy_sha256", "meta_parquet_sha256"):
+        if str(sc_packed[k]).strip() != str(live_packed[k]).strip():
+            raise RuntimeError(
+                f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_packed_provenance.{k} "
+                f"{sc_packed[k]} != packed_provenance.{k} {live_packed[k]}!"
+            )
+
+    sd_r = (
+        pl.read_parquet(right_path)
+        .select(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String), pl.col("sdelta_score").cast(pl.Float64).alias("r"))
+        .unique(["qid", "ik14"], keep="first")
+    )
+    sd_p = (
+        pl.read_parquet(perm_path)
+        .select(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String), pl.col("sdelta_score").cast(pl.Float64).alias("p"))
+        .unique(["qid", "ik14"], keep="first")
+    )
+    joined = sd_r.join(sd_p, on=["qid", "ik14"], how="inner")
+    if joined.height == 0:
+        raise RuntimeError(f"[merge] FAIL-CLOSED: zero common (qid, ik14) rows between sdelta sg_right and sg_perm in {sd_dir}!")
+    diff_frac = float(((joined["r"] - joined["p"]).abs() > 1e-6).mean())
+    if diff_frac <= min_diff_frac:
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: sdelta sg_perm differs from sg_right on only {diff_frac:.4f} <= {min_diff_frac:.2f} "
+            f"of {joined.height} common rows (possible sg_right substitution)!"
+        )
+    return {
+        "sdelta_scores_dir": str(sd_dir.resolve()),
+        "sg_perm_donor_sha256": reg_sha,
+        "sg_perm_parquet_sha256": perm_sha,
+        "sdelta_perm_vs_right_diff_frac": round(diff_frac, 6),
+        "n_common_rows": int(joined.height),
+        "sidecar_verified": True,
+    }
 
 
 def _load_stagea_candidates(panel: str) -> pl.DataFrame:
@@ -414,6 +639,8 @@ def run_prep_sdelta(out_dir: Path, n_threads: int, top_m: int = 8) -> dict:
                 "is_true": np.zeros(total_rows, dtype=np.bool_),
             }
         ).write_parquet(p_dir / "meta.parquet")
+        if panel == "sg_perm":
+            _write_sdelta_packed_provenance(p_dir, check_unsealed(SG_PERM_QUERIES_PATH))
         wall_p = round(time.monotonic() - tp, 2)
         stats[panel] = {"n_qids": len(active_qids), "n_rows": total_rows, "wall_s": wall_p}
         print(f"[prep_sdelta] {panel}: qids={len(active_qids)}, rows={total_rows:,}, wall={wall_p:.2f}s", flush=True)
@@ -426,6 +653,10 @@ def run_prep_sdelta(out_dir: Path, n_threads: int, top_m: int = 8) -> dict:
 def run_score_sdelta(out_dir: Path, ckpt_path: Path = SDELTA_V2_CKPT) -> dict:
     """GPU stage: score all 5 prepacked Stage-A slates in FP16 with SpecDelta v2 (~0.6 GiB VRAM)."""
     t0 = time.monotonic()
+    sg_perm_packed_prov = _verify_sdelta_packed_provenance(
+        out_dir / "sdelta_packed" / "sg_perm",
+        check_unsealed(SG_PERM_QUERIES_PATH),
+    )
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ck = torch.load(check_unsealed(ckpt_path), map_location="cpu", weights_only=False)
     cfg = SpecDeltaV2Config(**ck["config"])
@@ -450,6 +681,15 @@ def run_score_sdelta(out_dir: Path, ckpt_path: Path = SDELTA_V2_CKPT) -> dict:
 
     rep = {"ckpt": str(ckpt_path.resolve()), "panels": stats, "total_wall_s": round(time.monotonic() - t0, 2)}
     (out_dir / "score_sdelta_report.json").write_text(json.dumps(rep, indent=2) + "\n")
+    sdelta_prov = {
+        "ckpt": str(ckpt_path.resolve()),
+        "ckpt_sha256": _sha256_file(ckpt_path),
+        "sg_perm_donor_sha256": sg_perm_packed_prov["sg_perm_donor_sha256"],
+        "sg_perm_packed_provenance": sg_perm_packed_prov,
+        "sg_perm_parquet_sha256": _sha256_file(sd_out / "sg_perm.parquet"),
+        "sg_right_parquet_sha256": _sha256_file(sd_out / "sg_right.parquet"),
+    }
+    (sd_out / "sdelta_provenance.json").write_text(json.dumps(sdelta_prov, indent=2) + "\n")
     return rep
 
 
@@ -489,12 +729,15 @@ def run_score_su31(
     out_dir: Path,
     ckpt_path: Path = SU31_S1_CKPT,
     *,
+    prefix: str = "su31_",
     chunk_k: int = 24,
     max_frags_per_unit: int = 120_000,
     batch_queries: int = 2,
 ) -> dict:
-    """GPU stage: score all 5 Stage-A slates in FP16 (`cap120k, chunk_k=24`) with SpecUni v31 Stage-1."""
+    """GPU stage: score all 5 Stage-A slates in FP16 (`cap120k, chunk_k=24`) with SpecUni."""
     t0 = time.monotonic()
+    pfx = prefix if prefix.endswith("_") else f"{prefix}_"
+    pfx_tag = pfx.rstrip("_")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
@@ -508,7 +751,7 @@ def run_score_su31(
 
     mc = mol_cache(DATA / "cache")
     ms = MolStore(mc)
-    su_out = out_dir / "su31_scores"
+    su_out = out_dir / f"{pfx_tag}_scores"
     su_out.mkdir(parents=True, exist_ok=True)
     stats: dict[str, dict] = {}
 
@@ -577,6 +820,7 @@ def run_score_su31(
                 )
             )
         scored = pl.concat(parts, how="vertical_relaxed") if len(parts) > 1 else parts[0]
+        heavy_qids: list[int] = []
         if heavy_chunks:
             heavy_qids = sorted(set(int(q) for ch in heavy_chunks for q in ch["qid"].unique().to_list()))
             scored = _apply_intact_top32_duel(
@@ -598,37 +842,52 @@ def run_score_su31(
         peak_alloc = round(float(torch.cuda.max_memory_allocated(device)) / (1024**3), 3) if device.type == "cuda" else 0.0
         peak_res = round(float(torch.cuda.max_memory_reserved(device)) / (1024**3), 3) if device.type == "cuda" else 0.0
 
+        c_score = f"{pfx}score"
+        c_fwd = f"{pfx}ll_fwd"
+        c_cross = f"{pfx}r_cross"
+        c_duel = f"{pfx}s_duel"
         out_df = scored.select(
             pl.col("qid").cast(pl.Int64),
             pl.col("ik14").cast(pl.String),
-            pl.col("specuni_score").cast(pl.Float64).alias("su31_score"),
-            pl.col("specuni_ll_fwd").cast(pl.Float64).alias("su31_ll_fwd"),
-            pl.col("specuni_r_cross").cast(pl.Float64).alias("su31_r_cross"),
-            pl.col("specuni_s_duel").cast(pl.Float64).alias("su31_s_duel"),
+            pl.col("specuni_score").cast(pl.Float64).alias(c_score),
+            pl.col("specuni_ll_fwd").cast(pl.Float64).alias(c_fwd),
+            pl.col("specuni_r_cross").cast(pl.Float64).alias(c_cross),
+            pl.col("specuni_s_duel").cast(pl.Float64).alias(c_duel),
         )
         n_bad = sum(
             int(out_df.select((~pl.col(c).is_finite()).sum()).item())
-            for c in ("su31_score", "su31_ll_fwd", "su31_r_cross")
+            for c in (c_score, c_fwd, c_cross)
         )
-        assert n_bad == 0, f"[score_su31] {panel} had {n_bad} non-finite core values!"
-        assert out_df.height == cands.height, f"[score_su31] {panel} row count mismatch: {out_df.height} != {cands.height}"
+        assert n_bad == 0, f"[score_{pfx_tag}] {panel} had {n_bad} non-finite core values!"
+        assert out_df.height == cands.height, f"[score_{pfx_tag}] {panel} row count mismatch: {out_df.height} != {cands.height}"
+        n_duel_nan = int(out_df.select((~pl.col(c_duel).is_finite()).sum()).item())
         out_df.write_parquet(su_out / f"{panel}.parquet")
 
         stats[panel] = {
             "n_qids": int(cands["qid"].n_unique()),
             "n_rows": int(out_df.height),
+            "n_heavy_qids": len(heavy_qids),
             "n_heavy_chunks": len(heavy_chunks),
+            "n_non_finalist_duel_nan": n_duel_nan,
             "wall_s": wall_p,
             "ms_per_q": round(1000.0 * wall_p / max(1, int(cands["qid"].n_unique())), 1),
             "peak_alloc_gib": peak_alloc,
             "peak_reserved_gib": peak_res,
             "overflow_stats": ov,
         }
-        print(f"[score_su31] {panel}: {json.dumps(stats[panel])}", flush=True)
+        print(f"[score_{pfx_tag}] {panel}: {json.dumps(stats[panel])}", flush=True)
         del gs, scored, out_df
 
-    rep = {"ckpt": str(ckpt_path.resolve()), "panels": stats, "total_wall_s": round(time.monotonic() - t0, 2)}
-    (out_dir / "score_su31_report.json").write_text(json.dumps(rep, indent=2) + "\n")
+    ckpt_sha256 = _sha256_file(check_unsealed(ckpt_path))
+    rep = {
+        "ckpt": str(ckpt_path.resolve()),
+        "specuni_ckpt_sha256": ckpt_sha256,
+        "prefix": pfx,
+        "panels": stats,
+        "total_wall_s": round(time.monotonic() - t0, 2),
+    }
+    (out_dir / f"score_{pfx_tag}_report.json").write_text(json.dumps(rep, indent=2) + "\n")
+    _write_specuni_provenance(out_dir, pfx_tag, ckpt_path, ckpt_sha256)
     return rep
 
 
@@ -708,12 +967,16 @@ def run_rescore_heavy_duel(
     out_dir: Path,
     ckpt_path: Path = SU31_S1_CKPT,
     *,
+    prefix: str = "su31_",
     max_frags_per_unit: int = 120_000,
     top_k: int = 32,
 ) -> dict:
-    """Fast GPU pass (~30s): replace chunk-dependent `s_duel` on the 890 split heavy queries
+    """Fast GPU pass: replace chunk-dependent `s_duel` on the 890 split heavy queries
     with a single intact Top-32 finalist duel pass, leaving unsplit queries 0.0 ULP untouched."""
     t0 = time.monotonic()
+    pfx = prefix if prefix.endswith("_") else f"{prefix}_"
+    pfx_tag = pfx.rstrip("_")
+    ckpt_sha256 = _verify_specuni_ckpt_provenance(out_dir, pfx_tag, check_unsealed(ckpt_path))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
@@ -727,8 +990,13 @@ def run_rescore_heavy_duel(
 
     mc = mol_cache(DATA / "cache")
     ms = MolStore(mc)
-    su_dir = out_dir / "su31_scores"
+    su_dir = out_dir / f"{pfx_tag}_scores"
     stats: dict[str, dict] = {}
+
+    c_score = f"{pfx}score"
+    c_fwd = f"{pfx}ll_fwd"
+    c_cross = f"{pfx}r_cross"
+    c_duel = f"{pfx}s_duel"
 
     for panel in PANELS:
         tp = time.monotonic()
@@ -736,10 +1004,10 @@ def run_rescore_heavy_duel(
         qdf, spec_dir = _load_panel_queries_and_spectra(panel)
         prev = pl.read_parquet(su_dir / f"{panel}.parquet").rename(
             {
-                "su31_score": "specuni_score",
-                "su31_ll_fwd": "specuni_ll_fwd",
-                "su31_r_cross": "specuni_r_cross",
-                "su31_s_duel": "specuni_s_duel",
+                c_score: "specuni_score",
+                c_fwd: "specuni_ll_fwd",
+                c_cross: "specuni_r_cross",
+                c_duel: "specuni_s_duel",
             }
         )
 
@@ -809,18 +1077,18 @@ def run_rescore_heavy_duel(
         out_df = updated.select(
             pl.col("qid").cast(pl.Int64),
             pl.col("ik14").cast(pl.String),
-            pl.col("specuni_score").cast(pl.Float64).alias("su31_score"),
-            pl.col("specuni_ll_fwd").cast(pl.Float64).alias("su31_ll_fwd"),
-            pl.col("specuni_r_cross").cast(pl.Float64).alias("su31_r_cross"),
-            pl.col("specuni_s_duel").cast(pl.Float64).alias("su31_s_duel"),
+            pl.col("specuni_score").cast(pl.Float64).alias(c_score),
+            pl.col("specuni_ll_fwd").cast(pl.Float64).alias(c_fwd),
+            pl.col("specuni_r_cross").cast(pl.Float64).alias(c_cross),
+            pl.col("specuni_s_duel").cast(pl.Float64).alias(c_duel),
         )
         assert out_df.height == cands.height, f"[rescore_heavy_duel] {panel} height mismatch!"
         n_bad_core = sum(
             int(out_df.select((~pl.col(c).is_finite()).sum()).item())
-            for c in ("su31_score", "su31_ll_fwd", "su31_r_cross")
+            for c in (c_score, c_fwd, c_cross)
         )
         assert n_bad_core == 0, f"[rescore_heavy_duel] {panel} had {n_bad_core} non-finite core scores!"
-        n_duel_nan = int(out_df.select((~pl.col("su31_s_duel").is_finite()).sum()).item())
+        n_duel_nan = int(out_df.select((~pl.col(c_duel).is_finite()).sum()).item())
         out_df.write_parquet(su_dir / f"{panel}.parquet")
         stats[panel] = {
             "n_heavy_qids": len(heavy_qids),
@@ -833,29 +1101,59 @@ def run_rescore_heavy_duel(
         print(f"[rescore_heavy_duel] {panel}: {json.dumps(stats[panel])}", flush=True)
         del gs, updated, out_df
 
-    rep = {"ckpt": str(ckpt_path.resolve()), "top_k": top_k, "panels": stats, "total_wall_s": round(time.monotonic() - t0, 2)}
+    rep = {
+        "ckpt": str(ckpt_path.resolve()),
+        "specuni_ckpt_sha256": ckpt_sha256,
+        "prefix": pfx,
+        "top_k": top_k,
+        "panels": stats,
+        "total_wall_s": round(time.monotonic() - t0, 2),
+    }
     (out_dir / "rescore_heavy_duel_report.json").write_text(json.dumps(rep, indent=2) + "\n")
+    _write_specuni_provenance(out_dir, pfx_tag, ckpt_path, ckpt_sha256)
     return rep
 
 
-def run_merge_and_verify(out_dir: Path) -> dict:
-    """Merge `su31_scores` + `sdelta_scores` into `export/` and fail-closed assert 100% finite Stage-A coverage."""
+def run_merge_and_verify(
+    out_dir: Path,
+    *,
+    prefix: str = "su31_",
+    sdelta_scores_dir: Path | None = None,
+    specuni_ckpt: Path | None = None,
+) -> dict:
+    """Merge `<prefix>_scores` + `sdelta_scores` into `export/` and fail-closed assert 100% finite Stage-A coverage."""
+    pfx = prefix if prefix.endswith("_") else f"{prefix}_"
+    pfx_tag = pfx.rstrip("_")
     exp_dir = out_dir / "export"
     exp_dir.mkdir(parents=True, exist_ok=True)
-    sd_dir = out_dir / "sdelta_scores"
-    su_dir = out_dir / "su31_scores"
+    sd_dir = sdelta_scores_dir if sdelta_scores_dir is not None else (out_dir / "sdelta_scores")
+    su_dir = out_dir / f"{pfx_tag}_scores"
+    _verify_specuni_ckpt_provenance(
+        out_dir,
+        pfx_tag,
+        ckpt_path=check_unsealed(specuni_ckpt) if specuni_ckpt is not None else None,
+    )
+    sdelta_prov = _verify_sdelta_sg_perm_provenance(sd_dir, check_unsealed(SG_PERM_QUERIES_PATH))
     summary: dict[str, dict] = {}
+    c_score = f"{pfx}score"
+    c_fwd = f"{pfx}ll_fwd"
+    c_cross = f"{pfx}r_cross"
+    c_duel = f"{pfx}s_duel"
 
     for panel in PANELS:
         cands = _load_stagea_candidates(panel)
         su = pl.read_parquet(su_dir / f"{panel}.parquet").unique(["qid", "ik14"], keep="first")
-        sd = pl.read_parquet(sd_dir / f"{panel}.parquet").unique(["qid", "ik14"], keep="first")
+        sd = (
+            pl.read_parquet(sd_dir / f"{panel}.parquet")
+            .select(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String), pl.col("sdelta_score").cast(pl.Float32))
+            .unique(["qid", "ik14"], keep="first")
+        )
         merged = su.join(sd, on=["qid", "ik14"], how="inner")
 
         # Verify 100.00% finite coverage on all core scores across every bucket (DB, SA_edit, SA_wri)
-        # (`su31_s_duel` is intentionally NaN on non-finalists outside Top-32 of split heavy queries).
+        # (`<pfx>s_duel` is intentionally NaN on non-finalists outside Top-32 of split heavy queries).
         chk = cands.select("qid", "ik14", "bucket").join(merged, on=["qid", "ik14"], how="left")
-        core_cols = ("su31_score", "su31_ll_fwd", "su31_r_cross", "sdelta_score")
+        core_cols = (c_score, c_fwd, c_cross, "sdelta_score")
         bucket_stats: dict[str, dict] = {}
         for b in ("DB", "SA_edit", "SA_wri"):
             sub = chk.filter(pl.col("bucket") == b)
@@ -870,14 +1168,32 @@ def run_merge_and_verify(out_dir: Path) -> dict:
                 raise RuntimeError(
                     f"[merge] FAIL-CLOSED: {panel}/{b} coverage {n_fin}/{sub.height} < 100%!"
                 )
-            n_duel_fin = int(sub.select((pl.col("su31_s_duel").is_not_null() & pl.col("su31_s_duel").is_finite()).sum()).item())
+            n_duel_fin = int(sub.select((pl.col(c_duel).is_not_null() & pl.col(c_duel).is_finite()).sum()).item())
             bucket_stats[b] = {"n_rows": int(sub.height), "n_finite": n_fin, "n_duel_finite": n_duel_fin, "pct": 100.0}
 
+        if panel == "sg_perm":
+            reg_qids = set(
+                pl.read_parquet(check_unsealed(DATA / "tmp/verifier_20261122/np500/table_perm/queries.parquet"))["qid"]
+                .cast(pl.Int64)
+                .to_list()
+            )
+            got_qids = set(merged["qid"].cast(pl.Int64).unique().to_list())
+            if got_qids != reg_qids:
+                raise RuntimeError(
+                    f"[merge] FAIL-CLOSED: sg_perm qid mismatch ({len(got_qids & reg_qids)}/{len(reg_qids)} registered)!"
+                )
+
         merged.write_parquet(exp_dir / f"{panel}.parquet")
-        summary[panel] = {"n_export_rows": int(merged.height), "buckets": bucket_stats}
+        summary[panel] = {"n_export_rows": int(merged.height), "n_qids": int(merged["qid"].n_unique()), "buckets": bucket_stats}
         print(f"[merge] {panel}: export_rows={merged.height:,} PASS 100.0% {json.dumps(bucket_stats)}", flush=True)
 
     (out_dir / "export_verify_report.json").write_text(json.dumps(summary, indent=2) + "\n")
+    prov_out: dict[str, object] = {
+        "prefix": pfx,
+        "sdelta_sg_perm_provenance": sdelta_prov,
+        "specuni_provenance": json.loads((out_dir / f"{pfx_tag}_provenance.json").read_text()),
+    }
+    (out_dir / "provenance.json").write_text(json.dumps(prov_out, indent=2) + "\n")
     return summary
 
 
@@ -890,6 +1206,9 @@ def main() -> None:
         choices=("prep_sdelta", "score_sdelta", "score_su31", "rescore_heavy_duel", "merge"),
     )
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--specuni-ckpt", type=Path, default=SU31_S1_CKPT)
+    ap.add_argument("--specuni-prefix", type=str, default="su31_")
+    ap.add_argument("--sdelta-scores-dir", type=Path, default=None)
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--chunk-k", type=int, default=24)
     ap.add_argument("--max-frags", type=int, default=120_000)
@@ -898,6 +1217,7 @@ def main() -> None:
 
     workers = int(args.workers) if args.workers > 0 else max(1, int(compile_cache.grant()))
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    sd_dir = args.sdelta_scores_dir if args.sdelta_scores_dir is not None else (args.out_dir / "sdelta_scores")
 
     with usage.Scope() as scope:
         if args.stage == "prep_sdelta":
@@ -907,18 +1227,40 @@ def main() -> None:
         elif args.stage == "score_su31":
             run_score_su31(
                 args.out_dir,
+                ckpt_path=args.specuni_ckpt,
+                prefix=args.specuni_prefix,
                 chunk_k=args.chunk_k,
                 max_frags_per_unit=args.max_frags,
                 batch_queries=args.batch_queries,
             )
-            if all((args.out_dir / "sdelta_scores" / f"{p}.parquet").is_file() for p in PANELS):
-                run_merge_and_verify(args.out_dir)
+            if all((sd_dir / f"{p}.parquet").is_file() for p in PANELS):
+                run_merge_and_verify(
+                    args.out_dir,
+                    prefix=args.specuni_prefix,
+                    sdelta_scores_dir=sd_dir,
+                    specuni_ckpt=args.specuni_ckpt,
+                )
         elif args.stage == "rescore_heavy_duel":
-            run_rescore_heavy_duel(args.out_dir, max_frags_per_unit=args.max_frags)
-            if all((args.out_dir / "sdelta_scores" / f"{p}.parquet").is_file() for p in PANELS):
-                run_merge_and_verify(args.out_dir)
+            run_rescore_heavy_duel(
+                args.out_dir,
+                ckpt_path=args.specuni_ckpt,
+                prefix=args.specuni_prefix,
+                max_frags_per_unit=args.max_frags,
+            )
+            if all((sd_dir / f"{p}.parquet").is_file() for p in PANELS):
+                run_merge_and_verify(
+                    args.out_dir,
+                    prefix=args.specuni_prefix,
+                    sdelta_scores_dir=sd_dir,
+                    specuni_ckpt=args.specuni_ckpt,
+                )
         elif args.stage == "merge":
-            run_merge_and_verify(args.out_dir)
+            run_merge_and_verify(
+                args.out_dir,
+                prefix=args.specuni_prefix,
+                sdelta_scores_dir=sd_dir,
+                specuni_ckpt=args.specuni_ckpt,
+            )
     print(f"[usage] {scope.report()}", flush=True)
 
 
