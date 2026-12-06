@@ -387,15 +387,20 @@ def _row_abs_fit_j(feats: CleanSlimFeatures, fit_gate_models: Sequence[Any]) -> 
 
 
 def _resolve_extra_sensor(fit_sensor_raws: Mapping[str, np.ndarray], sname: str) -> np.ndarray | None:
-    """Resolve extra physics sensor, preferring newer SpecUni prefixes (su33_ -> su32_ -> su31_)."""
+    """Resolve extra physics sensor, supporting `plug_` prefix and su33_ -> su32_ -> su31_."""
     if sname.startswith("su31_"):
         suffix = sname[len("su31_") :]
         for pref in ("su33_", "su32_", "su31_"):
-            arr = fit_sensor_raws.get(f"{pref}{suffix}")
-            if arr is not None:
-                return arr
+            for key in (f"plug_{pref}{suffix}", f"{pref}{suffix}"):
+                arr = fit_sensor_raws.get(key)
+                if arr is not None:
+                    return arr
         return None
-    return fit_sensor_raws.get(sname)
+    for key in (f"plug_{sname}", sname):
+        arr = fit_sensor_raws.get(key)
+        if arr is not None:
+            return arr
+    return None
 
 
 def _sensor_raw_arrays(feats: CleanSlimFeatures) -> dict[str, np.ndarray]:
@@ -637,7 +642,7 @@ def build_query_finalist_slates(
         # Group A: Zero-anchored rival-specific DB physics & physics-gated prior trust
         # (100% DECOUPLED from query-wide `fg_eff`; max over DB is ALWAYS 0.0 so the
         # DB-vs-non-DB decision boundary has zero shift!)
-        db_f = f_is_db.astype(np.float64) * fge_scale
+        db_f = f_is_db.astype(np.float64)
         if has_db:
             p_scale = max(float(cfg.prior_phys_scale), 1e-3)
             pg_raw = f_up - max_up_db  # <= 0 on DB
@@ -684,7 +689,7 @@ def build_query_finalist_slates(
         # Group C: Non-DB equal-evidence challenger terms
         edit_f = f_is_edit.astype(np.float64) * fge_scale
         wri_f = f_is_wri.astype(np.float64) * fge_scale
-        multi_f = f_multi_db_nd.astype(np.float64) * fge_scale
+        multi_f = f_multi_db_nd.astype(np.float64)
         nd_f = (~f_is_db).astype(np.float64) * fge_scale
         max_un_nd = float(np.max(f_un[~f_is_db])) if has_nd else max_un_all
         nd_within_gap = np.where(~f_is_db, np.clip(f_un - max_un_nd, -8.0, 0.0), 0.0)
@@ -832,7 +837,12 @@ class UnifiedExactKeyModel:
             xm = np.clip((x_mlp - self.mlp_mu) / self.mlp_sd, -6.0, 6.0)
             pre = xm @ self.mlp_w1 + self.mlp_b1
             h = pre * _sigmoid(pre)
-            z_fin = z_fin + float(fg_eff) * (h @ self.mlp_w2)
+            mlp_out = h @ self.mlp_w2
+            if is_db_fin is not None:
+                mlp_scale = np.where(is_db_fin, 1.0, float(fg_eff))
+                z_fin = z_fin + mlp_scale * mlp_out
+            else:
+                z_fin = z_fin + float(fg_eff) * mlp_out
         sh = self.nondb_logit_shift if nondb_shift_override is None else float(nondb_shift_override)
         if sh != 0.0 and is_db_fin is not None:
             z_fin = np.where(is_db_fin, z_fin, z_fin + sh)
@@ -963,6 +973,8 @@ def fit_unified_exact_key_model(
     q_lens = q_end - q_beg
     row_q_idx = np.repeat(np.arange(len(valid_slates), dtype=np.int64), q_lens)
     row_fge = q_fge[row_q_idx]
+    row_is_db = np.concatenate([sl.is_db_fin for sl in valid_slates])
+    row_mlp_scale = np.where(row_is_db, np.where(row_fge > 0.0, 1.0, 0.0), row_fge)
     is_in_fin = t_arr < q_lens
     pos_row_idx = q_beg[is_in_fin] + t_arr[is_in_fin]
     y_row = np.zeros(len(xf_all), dtype=np.float64)
@@ -1055,7 +1067,7 @@ def fit_unified_exact_key_model(
 
         pre = xm_norm @ w1 + b1  # (N, H)
         h, dh = _silu_and_grad(pre)
-        zf = xf_all @ wf + row_fge * (h @ w2)
+        zf = xf_all @ wf + row_mlp_scale * (h @ w2)
         zo = xo_norm @ wo + bo
 
         q_max = zo.copy()
@@ -1077,7 +1089,7 @@ def fit_unified_exact_key_model(
 
         diff_f = row_w * (pf - y_row) / w_sum
         diff_o = w_arr * (po - y_out) / w_sum
-        diff_mlp = diff_f * row_fge
+        diff_mlp = diff_f * row_mlp_scale
 
         g_wf = xf_all.T @ diff_f + (float(l2_fin) / w_sum) * wf
         g_wo = xo_norm.T @ diff_o + (float(l2_out) / w_sum) * wo
@@ -1921,6 +1933,13 @@ class UnifiedExactKeyIssuer:
         d.mkdir(parents=True, exist_ok=True)
         self.base_issuer.save(d / "base_model")
         ek_meta = {
+            "schema_version": "v3.2",
+            "n_fin_features": len(FIN_FEATURE_NAMES),
+            "n_mlp_features": len(MLP_FEATURE_NAMES),
+            "n_out_features": len(OUT_FEATURE_NAMES),
+            "fin_feature_names": list(FIN_FEATURE_NAMES),
+            "mlp_feature_names": list(MLP_FEATURE_NAMES),
+            "out_feature_names": list(OUT_FEATURE_NAMES),
             "cfg": self.cfg.to_dict(),
             "folds": [
                 {
@@ -1944,11 +1963,28 @@ class UnifiedExactKeyIssuer:
         for fmeta in ek_meta["folds"]:
             f = int(fmeta["fold"])
             fg_raw = fmeta.get("fit_gate_v31")
+            ek_mdl = UnifiedExactKeyModel.from_dict(fmeta["exact_key_model"])
+            if ek_mdl.fin_feature_names != FIN_FEATURE_NAMES or len(ek_mdl.fin_w) != len(FIN_FEATURE_NAMES):
+                raise ValueError(
+                    f"[UnifiedExactKeyIssuer.load] Incompatible finalist feature schema in {d} "
+                    f"(fold {f}): got {len(ek_mdl.fin_w)} features ({ek_mdl.fin_feature_names[:4]}...), "
+                    f"expected {len(FIN_FEATURE_NAMES)} ({FIN_FEATURE_NAMES[:4]}...)."
+                )
+            if ek_mdl.mlp_feature_names != MLP_FEATURE_NAMES or len(ek_mdl.mlp_mu) != len(MLP_FEATURE_NAMES):
+                raise ValueError(
+                    f"[UnifiedExactKeyIssuer.load] Incompatible MLP feature schema in {d} "
+                    f"(fold {f}): got {len(ek_mdl.mlp_mu)} features, expected {len(MLP_FEATURE_NAMES)}."
+                )
+            if ek_mdl.out_feature_names != OUT_FEATURE_NAMES or len(ek_mdl.out_w) != len(OUT_FEATURE_NAMES):
+                raise ValueError(
+                    f"[UnifiedExactKeyIssuer.load] Incompatible OUTSIDE feature schema in {d} "
+                    f"(fold {f}): got {len(ek_mdl.out_w)} features, expected {len(OUT_FEATURE_NAMES)}."
+                )
             folds.append(
                 ExactKeyFoldModel(
                     fold=f,
                     base_fold=base_by_fold[f],
-                    exact_key_model=UnifiedExactKeyModel.from_dict(fmeta["exact_key_model"]),
+                    exact_key_model=ek_mdl,
                     fit_gate_v31=FitGateV2Model.from_dict(fg_raw) if isinstance(fg_raw, dict) else None,
                 )
             )

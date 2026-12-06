@@ -493,15 +493,117 @@ def test_v32_rival_prior_decoupled_from_fg_eff_and_zero_anchored() -> None:
 
 
 def test_v32_specuni_prefix_resolution() -> None:
-    """Issuer v3.2: extra physics sensor resolution prefers su33_ -> su32_ -> su31_."""
+    """Issuer v3.2: extra physics sensor resolution prefers plug_ + su33_ -> su32_ -> su31_."""
     from casmi.specworld.exact_key_issuer import _resolve_extra_sensor
 
     a31 = np.array([1.0, 2.0])
     a32 = np.array([3.0, 4.0])
     a33 = np.array([5.0, 6.0])
+    asdelta = np.array([7.0, 8.0])
     np.testing.assert_array_equal(_resolve_extra_sensor({"su31_score": a31}, "su31_score"), a31)
+    np.testing.assert_array_equal(_resolve_extra_sensor({"plug_su31_score": a31}, "su31_score"), a31)
     np.testing.assert_array_equal(_resolve_extra_sensor({"su31_score": a31, "su32_score": a32}, "su31_score"), a32)
     np.testing.assert_array_equal(
-        _resolve_extra_sensor({"su31_score": a31, "su33_score": a33}, "su31_score"),
+        _resolve_extra_sensor({"plug_su31_score": a31, "plug_su33_score": a33}, "su31_score"),
         a33,
     )
+    np.testing.assert_array_equal(
+        _resolve_extra_sensor({"plug_sdelta_score": asdelta}, "sdelta_score"),
+        asdelta,
+    )
+
+
+def test_v32_plug_su33_and_sdelta_nonzero_in_finalist_features() -> None:
+    """P1 #1 regression: plug_su33_score and plug_sdelta_score must be NON-ZERO in finalist matrices."""
+    df, _, _ = _make_synthetic_slate(n_queries=8, seed=101)
+    # Attach distinct su33_score and sdelta_score where non-DB leads DB so lead_db != 0
+    df = df.with_columns(
+        pl.when(pl.col("is_db")).then(pl.lit(1.0)).otherwise(pl.lit(3.5)).alias("su33_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(0.5)).otherwise(pl.lit(2.75)).alias("sdelta_score"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True, extra_physics_cols=("su33_score", "sdelta_score"))
+    assert "plug_su33_score" in feats.fit_sensor_raws
+    assert "plug_sdelta_score" in feats.fit_sensor_raws
+
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    cfg = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=("su33_score", "sdelta_score"))
+    )
+    slates = build_query_finalist_slates(
+        feats,
+        np.zeros(n),
+        np.zeros(n),
+        np.zeros(n),
+        np.zeros(n),
+        np.ones(nq),
+        np.full(nq, 0.3),
+        np.zeros(nq),
+        cfg,
+    )
+    i_su = FIN_FEATURE_NAMES.index("su31_score_lead_db")
+    i_sd = FIN_FEATURE_NAMES.index("sdelta_score_lead_db")
+    i_mlp_su = MLP_FEATURE_NAMES.index("su31_score_lead_db")
+    i_mlp_sd = MLP_FEATURE_NAMES.index("sdelta_score_lead_db")
+    i_out_su = OUT_FEATURE_NAMES.index("best_su31_score")
+
+    assert any(float(np.max(np.abs(sl.x_fin[:, i_su]))) > 0.5 for sl in slates)
+    assert any(float(np.max(np.abs(sl.x_fin[:, i_sd]))) > 0.5 for sl in slates)
+    assert any(float(np.max(np.abs(sl.x_mlp[:, i_mlp_su]))) > 0.5 for sl in slates)
+    assert any(float(np.max(np.abs(sl.x_mlp[:, i_mlp_sd]))) > 0.5 for sl in slates)
+    assert all(float(sl.x_out[i_out_su]) > 3.0 for sl in slates)
+
+
+def test_v32_db_relative_log_odds_invariant_to_fg_eff() -> None:
+    """P1 #2 regression: relative DB log-odds must be invariant across fg_eff in {0.25, 0.5, 1.0}."""
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=77)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=16)
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=77)
+    assert float(np.linalg.norm(fm0.exact_key_model.mlp_w2)) > 0.0
+
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+    comp = issuer.predict_components(feats)
+    ref_diffs: list[np.ndarray] = []
+    for fge_val in (1.0, 0.5, 0.25):
+        c_mod = dict(comp)
+        c_mod["fg_eff"] = np.full_like(comp["fg_eff"], fge_val)
+        _, _, sc, _ = issuer.issue_top25_from_components(feats, c_mod, k=25)
+        cur_diffs: list[np.ndarray] = []
+        for b, e in zip(feats.q_beg, feats.q_end, strict=True):
+            idx = feats.q_order[b:e]
+            db_sc = sc[idx[feats.is_db[idx]]]
+            if len(db_sc) >= 2:
+                cur_diffs.append(db_sc - db_sc[0])
+        if not ref_diffs:
+            ref_diffs = cur_diffs
+        else:
+            for d_ref, d_cur in zip(ref_diffs, cur_diffs, strict=True):
+                np.testing.assert_allclose(d_cur, d_ref, atol=1e-13, rtol=0.0)
+
+
+def test_v32_load_fails_closed_on_legacy_24_feature_bundle(tmp_path: Path) -> None:
+    """P1 #3 regression: loading a legacy 24-feature v3.1 bundle must raise ValueError at load() time."""
+    import json
+
+    import pytest
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=91)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=91)
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+    mdl_dir = tmp_path / "legacy_v31_model"
+    issuer.save(mdl_dir)
+
+    meta_p = mdl_dir / "exact_key_meta.json"
+    meta = json.loads(meta_p.read_text())
+    assert meta["n_fin_features"] == len(FIN_FEATURE_NAMES)
+    # Simulate legacy 24-feature v3.1 fold model
+    ek0 = meta["folds"][0]["exact_key_model"]
+    ek0["fin_feature_names"] = ek0["fin_feature_names"][:24]
+    ek0["fin_w"] = ek0["fin_w"][:24]
+    meta_p.write_text(json.dumps(meta))
+
+    with pytest.raises(ValueError, match="Incompatible finalist feature schema"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
