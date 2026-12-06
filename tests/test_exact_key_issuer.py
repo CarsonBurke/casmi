@@ -456,3 +456,429 @@ def test_oof_cache_saved_inside_precomputed_base_dir_reloads_cleanly(tmp_path: P
     )
     assert fp_after == fp_before
     assert len(load_base_oof_cache(cache_p, fp_after)) == 5
+
+
+def test_v32_rival_prior_decoupled_from_fg_eff_and_zero_anchored() -> None:
+    """Issuer v3.2: rival-specific DB gaps are 0.0 ULP decoupled from fg_eff (>0) and strictly zero-anchored."""
+    df, _, _ = _make_synthetic_slate(n_queries=10)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    rng = np.random.default_rng(19)
+    u_phys = rng.normal(0.0, 1.0, size=n)
+    u_full = rng.normal(0.0, 2.0, size=n)
+    u_nd = rng.normal(0.0, 1.0, size=n)
+    j_row = rng.normal(0.0, 0.5, size=n)
+    p_abs = np.full(nq, 0.3, dtype=np.float64)
+    sa_log = np.zeros(nq, dtype=np.float64)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+
+    sl_hi = build_query_finalist_slates(feats, u_phys, u_full, u_nd, j_row, np.full(nq, 1.0), p_abs, sa_log, cfg)
+    sl_mid = build_query_finalist_slates(feats, u_phys, u_full, u_nd, j_row, np.full(nq, 0.25), p_abs, sa_log, cfg)
+
+    i_sig = FIN_FEATURE_NAMES.index("db_rival_sig_gap")
+    i_exp = FIN_FEATURE_NAMES.index("db_rival_exp_gap")
+    i_phys = FIN_FEATURE_NAMES.index("db_phys_gap")
+    for s1, s2 in zip(sl_hi, sl_mid, strict=True):
+        assert s1.keys == s2.keys
+        if bool(s1.is_db_fin.any()):
+            for col in (i_sig, i_exp, i_phys):
+                v1 = s1.x_fin[s1.is_db_fin, col]
+                v2 = s2.x_fin[s2.is_db_fin, col]
+                # 0.0 ULP decoupled from fg_eff when fg_eff > 0!
+                np.testing.assert_array_equal(v1, v2)
+                # Strictly zero-anchored at #1 DB finalist!
+                assert float(np.max(v1)) == 0.0
+                assert float(np.min(v1)) <= 0.0
+
+
+def test_v32_specuni_prefix_resolution() -> None:
+    """Issuer v3.2: extra physics sensor resolution prefers plug_ + su33_ -> su32_ -> su31_."""
+    from casmi.specworld.exact_key_issuer import _resolve_extra_sensor
+
+    a31 = np.array([1.0, 2.0])
+    a32 = np.array([3.0, 4.0])
+    a33 = np.array([5.0, 6.0])
+    asdelta = np.array([7.0, 8.0])
+    np.testing.assert_array_equal(_resolve_extra_sensor({"su31_score": a31}, "su31_score"), a31)
+    np.testing.assert_array_equal(_resolve_extra_sensor({"plug_su31_score": a31}, "su31_score"), a31)
+    np.testing.assert_array_equal(_resolve_extra_sensor({"su31_score": a31, "su32_score": a32}, "su31_score"), a32)
+    np.testing.assert_array_equal(
+        _resolve_extra_sensor({"plug_su31_score": a31, "plug_su33_score": a33}, "su31_score"),
+        a33,
+    )
+    np.testing.assert_array_equal(
+        _resolve_extra_sensor({"plug_sdelta_score": asdelta}, "sdelta_score"),
+        asdelta,
+    )
+
+
+def test_v32_plug_su33_and_sdelta_nonzero_in_finalist_features() -> None:
+    """P1 #1 regression: plug_su33_score and plug_sdelta_score must be NON-ZERO in finalist matrices."""
+    df, _, _ = _make_synthetic_slate(n_queries=8, seed=101)
+    # Attach distinct su33_score and sdelta_score where non-DB leads DB so lead_db != 0
+    df = df.with_columns(
+        pl.when(pl.col("is_db")).then(pl.lit(1.0)).otherwise(pl.lit(3.5)).alias("su33_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(0.5)).otherwise(pl.lit(2.75)).alias("sdelta_score"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True, extra_physics_cols=("su33_score", "sdelta_score"))
+    assert "plug_su33_score" in feats.fit_sensor_raws
+    assert "plug_sdelta_score" in feats.fit_sensor_raws
+
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    cfg = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=("su33_score", "sdelta_score"))
+    )
+    slates = build_query_finalist_slates(
+        feats,
+        np.zeros(n),
+        np.zeros(n),
+        np.zeros(n),
+        np.zeros(n),
+        np.ones(nq),
+        np.full(nq, 0.3),
+        np.zeros(nq),
+        cfg,
+    )
+    i_su = FIN_FEATURE_NAMES.index("su31_score_lead_db")
+    i_sd = FIN_FEATURE_NAMES.index("sdelta_score_lead_db")
+    i_mlp_su = MLP_FEATURE_NAMES.index("su31_score_lead_db")
+    i_mlp_sd = MLP_FEATURE_NAMES.index("sdelta_score_lead_db")
+    i_out_su = OUT_FEATURE_NAMES.index("best_su31_score")
+
+    assert any(float(np.max(np.abs(sl.x_fin[:, i_su]))) > 0.5 for sl in slates)
+    assert any(float(np.max(np.abs(sl.x_fin[:, i_sd]))) > 0.5 for sl in slates)
+    assert any(float(np.max(np.abs(sl.x_mlp[:, i_mlp_su]))) > 0.5 for sl in slates)
+    assert any(float(np.max(np.abs(sl.x_mlp[:, i_mlp_sd]))) > 0.5 for sl in slates)
+    assert all(float(sl.x_out[i_out_su]) > 3.0 for sl in slates)
+
+
+def test_v32_db_relative_log_odds_invariant_to_fg_eff() -> None:
+    """P1 #2 + Round-2 P1 #1 regression: 5-fold ensemble relative DB log-odds must be invariant across fg_eff in {0.25, 0.5, 1.0}."""
+    from dataclasses import replace
+
+    from casmi.specworld.exact_key_issuer import ExactKeyFoldModel
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=77)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=16)
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=77)
+    assert float(np.linalg.norm(fm0.exact_key_model.mlp_w2)) > 0.0
+
+    # Construct a 5-fold ensemble with distinct per-fold weights, MLP parameters, and out_bias
+    # (probability-space averaging would drift with fg_eff due to fold-varying denominators Z_f!).
+    rng = np.random.default_rng(2026)
+    fold_models = [fm0]
+    for f in range(1, 5):
+        ek_f = replace(
+            fm0.exact_key_model,
+            fin_w=fm0.exact_key_model.fin_w + rng.normal(0.0, 0.25, size=fm0.exact_key_model.fin_w.shape),
+            mlp_w1=fm0.exact_key_model.mlp_w1 + rng.normal(0.0, 0.15, size=fm0.exact_key_model.mlp_w1.shape),
+            mlp_w2=fm0.exact_key_model.mlp_w2 + rng.normal(0.0, 0.30, size=fm0.exact_key_model.mlp_w2.shape),
+            out_w=fm0.exact_key_model.out_w + rng.normal(0.0, 0.40, size=fm0.exact_key_model.out_w.shape),
+            out_bias=float(fm0.exact_key_model.out_bias + rng.normal(0.0, 1.5)),
+            nondb_logit_shift=float(-0.2 * f),
+        )
+        fold_models.append(
+            ExactKeyFoldModel(
+                fold=f,
+                base_fold=fm0.base_fold,
+                exact_key_model=ek_f,
+                fit_gate_v31=fm0.fit_gate_v31,
+            )
+        )
+
+    issuer = UnifiedExactKeyIssuer(cfg, fold_models)
+    comp = issuer.predict_components(feats)
+    ref_diffs: list[np.ndarray] = []
+    for fge_val in (1.0, 0.5, 0.25):
+        c_mod = dict(comp)
+        c_mod["fg_eff"] = np.full_like(comp["fg_eff"], fge_val)
+        _, _, sc, _ = issuer.issue_top25_from_components(feats, c_mod, k=25)
+        cur_diffs: list[np.ndarray] = []
+        for b, e in zip(feats.q_beg, feats.q_end, strict=True):
+            idx = feats.q_order[b:e]
+            db_sc = sc[idx[feats.is_db[idx]]]
+            if len(db_sc) >= 2:
+                cur_diffs.append(db_sc - db_sc[0])
+        if not ref_diffs:
+            ref_diffs = cur_diffs
+        else:
+            for d_ref, d_cur in zip(ref_diffs, cur_diffs, strict=True):
+                np.testing.assert_allclose(d_cur, d_ref, atol=1e-13, rtol=0.0)
+
+
+def test_v32_load_fails_closed_on_schema_version_mismatch(tmp_path: Path) -> None:
+    """Round-2 P1 #2 regression: loading a bundle with missing or mismatched schema_version must raise ValueError."""
+    import json
+
+    import pytest
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=93)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=93)
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+    mdl_dir = tmp_path / "mismatched_schema_model"
+    issuer.save(mdl_dir)
+
+    meta_p = mdl_dir / "exact_key_meta.json"
+    meta = json.loads(meta_p.read_text())
+
+    # 1. Pre-fix schema_version ("v3.2") MUST fail closed
+    meta_old = dict(meta)
+    meta_old["schema_version"] = "v3.2"
+    meta_p.write_text(json.dumps(meta_old))
+    with pytest.raises(ValueError, match="Incompatible schema_version"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
+
+    # 2. Missing schema_version MUST fail closed
+    meta_missing = dict(meta)
+    meta_missing.pop("schema_version", None)
+    meta_p.write_text(json.dumps(meta_missing))
+    with pytest.raises(ValueError, match="Incompatible schema_version"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
+
+
+def test_v32_db_tail_gap_invariant_to_fg_eff_24db_keys() -> None:
+    """Round-3 P1 regression: omitted DB tail keys must anchor strictly to min(db_finalists), keeping ALL DB finalist-to-tail gaps invariant across fg_eff in {0.25, 0.5, 1.0}."""
+    from dataclasses import replace
+
+    from casmi.specworld.exact_key_issuer import ExactKeyFoldModel
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=77)
+    feats_tr = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=16)
+    fm0, _, _ = train_exact_key_fold(feats_tr, own, folds, val_fold=0, cfg=cfg, workers=1, seed=77)
+
+    rng = np.random.default_rng(2027)
+    fold_models = [fm0]
+    for f in range(1, 5):
+        ek_f = replace(
+            fm0.exact_key_model,
+            fin_w=fm0.exact_key_model.fin_w + rng.normal(0.0, 0.25, size=fm0.exact_key_model.fin_w.shape),
+            mlp_w2=fm0.exact_key_model.mlp_w2 + rng.normal(0.0, 0.30, size=fm0.exact_key_model.mlp_w2.shape),
+            out_bias=float(fm0.exact_key_model.out_bias + rng.normal(0.0, 1.0)),
+        )
+        fold_models.append(
+            ExactKeyFoldModel(fold=f, base_fold=fm0.base_fold, exact_key_model=ek_f, fit_gate_v31=fm0.fit_gate_v31)
+        )
+    issuer = UnifiedExactKeyIssuer(cfg, fold_models)
+
+    # Build a 24-DB-key + 4-non-DB-key query so omitted DB tail keys (> k_db_phys/k_db_full) definitely exist
+    rows = []
+    for j in range(24):
+        rows.append(
+            {
+                "qid": 777,
+                "metric_key": f"TAIL_DB_{j:02d}",
+                "ik14": f"TAIL_DB_{j:02d}",
+                "smiles": f"C{j+5}H{2*j+10}O",
+                "formula": "C10H12O2",
+                "is_db": True,
+                "is_stagea": True,
+                "is_edit_stagea": False,
+                "is_wri_stagea": False,
+                "is_pass2_c3": False,
+                "is_gc_v3": False,
+                "is_true": j == 0,
+                "fwd6_lce_bilat": float(3.0 - 0.25 * j),
+                "fwd6_explained": float(max(0.10, 0.90 - 0.03 * j)),
+                "e2e_score": float(2.5 - 0.20 * j),
+                "e2e_v2_score": float(2.5 - 0.20 * j),
+                "s1u_v5": float(2.0 - 0.18 * j),
+                "fh_logp": -0.05 * j,
+                "fh_prob": 0.7,
+                "fh_rank": 1.0,
+                "abs_ppm": 1.0,
+                "prior": float(max(0.05, 0.9 - 0.03 * j)),
+                "ana_lib_max": 0.4,
+                "c1_prob": 0.05,
+                "c1_max_n_matched": 0.0,
+                "c1_verified": False,
+            }
+        )
+    for j in range(4):
+        rows.append(
+            {
+                "qid": 777,
+                "metric_key": f"TAIL_ND_{j:02d}",
+                "ik14": f"TAIL_ND_{j:02d}",
+                "smiles": f"N{j+5}C10",
+                "formula": "C10H12O2",
+                "is_db": False,
+                "is_stagea": True,
+                "is_edit_stagea": j < 2,
+                "is_wri_stagea": j >= 2,
+                "is_pass2_c3": False,
+                "is_gc_v3": False,
+                "is_true": False,
+                "fwd6_lce_bilat": float(-3.0 - 1.5 * j),
+                "fwd6_explained": 0.15,
+                "e2e_score": float(-3.0 - 1.0 * j),
+                "e2e_v2_score": float(-3.0 - 1.0 * j),
+                "s1u_v5": float(-3.0 - 1.0 * j),
+                "fh_logp": -0.5,
+                "fh_prob": 0.5,
+                "fh_rank": 2.0,
+                "abs_ppm": 1.0,
+                "prior": 0.0,
+                "ana_lib_max": 0.1,
+                "c1_prob": 0.0,
+                "c1_max_n_matched": 0.0,
+                "c1_verified": False,
+            }
+        )
+    df_24 = pl.DataFrame(rows)
+    feats_24 = extract_clean_slim_features(df_24, slim_engines=True)
+    comp_24 = issuer.predict_components(feats_24)
+
+    ref_db_gaps = None
+    for fge_val in (1.0, 0.5, 0.25):
+        c_mod = dict(comp_24)
+        c_mod["fg_eff"] = np.full_like(comp_24["fg_eff"], fge_val)
+        _, qs_df, sc, _ = issuer.issue_top25_from_components(feats_24, c_mod, k=25)
+        assert int(qs_df["n_finalists"][0]) < 24  # Confirms omitted DB tail keys exist!
+        db_sc = sc[feats_24.is_db]
+        assert len(db_sc) == 24
+        gaps = db_sc - db_sc[0]
+        if ref_db_gaps is None:
+            ref_db_gaps = gaps
+        else:
+            np.testing.assert_allclose(gaps, ref_db_gaps, atol=1e-12, rtol=0.0)
+
+
+def test_v32_c1_promoted_db_gap_invariant_to_fg_eff() -> None:
+    """Round-4 P1 regression: C1-promoted DB key anchors strictly to max(db_scores), keeping promoted DB finalist-to-tail gaps invariant across fg_eff in {0.25, 0.5, 1.0} even when a non-DB candidate outscores DB before promotion."""
+    from dataclasses import replace
+
+    from casmi.specworld.exact_key_issuer import ExactKeyFoldModel
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=77)
+    feats_tr = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=16)
+    fm0, _, _ = train_exact_key_fold(feats_tr, own, folds, val_fold=0, cfg=cfg, workers=1, seed=77)
+
+    rng = np.random.default_rng(2028)
+    fold_models = [fm0]
+    for f in range(1, 5):
+        ek_f = replace(
+            fm0.exact_key_model,
+            fin_w=fm0.exact_key_model.fin_w + rng.normal(0.0, 0.25, size=fm0.exact_key_model.fin_w.shape),
+            mlp_w2=fm0.exact_key_model.mlp_w2 + rng.normal(0.0, 0.30, size=fm0.exact_key_model.mlp_w2.shape),
+            out_bias=float(fm0.exact_key_model.out_bias + rng.normal(0.0, 1.0)),
+        )
+        fold_models.append(
+            ExactKeyFoldModel(fold=f, base_fold=fm0.base_fold, exact_key_model=ek_f, fit_gate_v31=fm0.fit_gate_v31)
+        )
+    issuer = UnifiedExactKeyIssuer(cfg, fold_models)
+
+    # 20 DB keys (key 0 is C1-promoted) + 2 very high-scoring non-DB keys that outscore DB pre-promotion
+    rows = []
+    for j in range(20):
+        rows.append(
+            {
+                "qid": 888,
+                "metric_key": f"C1_DB_{j:02d}",
+                "ik14": f"C1_DB_{j:02d}",
+                "smiles": f"C{j+5}H{2*j+10}O",
+                "formula": "C10H12O2",
+                "is_db": True,
+                "is_stagea": True,
+                "is_edit_stagea": False,
+                "is_wri_stagea": False,
+                "is_pass2_c3": False,
+                "is_gc_v3": False,
+                "is_true": j == 0,
+                "fwd6_lce_bilat": float(1.0 - 0.20 * j),
+                "fwd6_explained": float(max(0.10, 0.70 - 0.02 * j)),
+                "e2e_score": float(1.0 - 0.20 * j),
+                "e2e_v2_score": float(1.0 - 0.20 * j),
+                "s1u_v5": float(1.0 - 0.15 * j),
+                "fh_logp": -0.05 * j,
+                "fh_prob": 0.7,
+                "fh_rank": 1.0,
+                "abs_ppm": 1.0,
+                "prior": float(max(0.05, 0.8 - 0.03 * j)),
+                "ana_lib_max": 0.4,
+                "c1_prob": 0.96 if j == 0 else 0.02,
+                "c1_max_n_matched": 4.0 if j == 0 else 0.0,
+                "c1_verified": j == 0,
+            }
+        )
+    for j in range(2):
+        rows.append(
+            {
+                "qid": 888,
+                "metric_key": f"HIGH_ND_{j:02d}",
+                "ik14": f"HIGH_ND_{j:02d}",
+                "smiles": f"N{j+5}C10O",
+                "formula": "C10H12O2",
+                "is_db": False,
+                "is_stagea": True,
+                "is_edit_stagea": j == 0,
+                "is_wri_stagea": j == 1,
+                "is_pass2_c3": False,
+                "is_gc_v3": False,
+                "is_true": False,
+                "fwd6_lce_bilat": 6.0,
+                "fwd6_explained": 0.98,
+                "e2e_score": 6.0,
+                "e2e_v2_score": 6.0,
+                "s1u_v5": 6.0,
+                "fh_logp": 0.0,
+                "fh_prob": 0.95,
+                "fh_rank": 1.0,
+                "abs_ppm": 0.5,
+                "prior": 0.0,
+                "ana_lib_max": 0.9,
+                "c1_prob": 0.0,
+                "c1_max_n_matched": 0.0,
+                "c1_verified": False,
+            }
+        )
+    df_c1 = pl.DataFrame(rows)
+    feats_c1 = extract_clean_slim_features(df_c1, slim_engines=True)
+    comp_c1 = issuer.predict_components(feats_c1)
+
+    ref_db_gaps = None
+    for fge_val in (1.0, 0.5, 0.25):
+        c_mod = dict(comp_c1)
+        c_mod["fg_eff"] = np.full_like(comp_c1["fg_eff"], fge_val)
+        iss_c1, _, sc, aud = issuer.issue_top25_from_components(feats_c1, c_mod, k=25)
+        assert aud["c1_promoted_queries"] == 1
+        assert iss_c1.filter(pl.col("rank") == 1)["metric_key"][0] == "C1_DB_00"
+        db_sc = sc[feats_c1.is_db]
+        gaps = db_sc - db_sc[0]
+        if ref_db_gaps is None:
+            ref_db_gaps = gaps
+        else:
+            np.testing.assert_allclose(gaps, ref_db_gaps, atol=1e-12, rtol=0.0)
+
+
+def test_v32_load_fails_closed_on_legacy_24_feature_bundle(tmp_path: Path) -> None:
+    """P1 #3 regression: loading a legacy 24-feature v3.1 bundle must raise ValueError at load() time."""
+    import json
+
+    import pytest
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=91)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=91)
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+    mdl_dir = tmp_path / "legacy_v31_model"
+    issuer.save(mdl_dir)
+
+    meta_p = mdl_dir / "exact_key_meta.json"
+    meta = json.loads(meta_p.read_text())
+    assert meta["n_fin_features"] == len(FIN_FEATURE_NAMES)
+    # Simulate legacy 24-feature v3.1 fold model
+    ek0 = meta["folds"][0]["exact_key_model"]
+    ek0["fin_feature_names"] = ek0["fin_feature_names"][:24]
+    ek0["fin_w"] = ek0["fin_w"][:24]
+    meta_p.write_text(json.dumps(meta))
+
+    with pytest.raises(ValueError, match="Incompatible finalist feature schema"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
