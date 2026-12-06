@@ -1402,12 +1402,14 @@ def _sa_nd_top_key_phys_margin(
         return False, -4.0
     db_up_max = float(np.max(u_phys[db_idx]))
     best_ri = -1
-    best_key: tuple[float, str, float, str] | None = None
+    best_key: tuple[float, str, int, float, str] | None = None
     for r in nd_idx:
         ri = int(r)
+        is_phys_elig = bool(feats.has_core_phys[ri]) and bool(np.isfinite(feats.raw_s1u[ri]))
         rk = (
             -float(u_nondb_sa[ri]),
             feats.metric_keys[ri],
+            -int(is_phys_elig),
             -float(u_phys[ri]),
             feats.smiles[ri],
         )
@@ -2104,30 +2106,54 @@ def train_clean_slim_fold(
         sample_weight=q_w[q_tr_m],
         l2=0.10,
     )
-    # Strictly nested OOF calibration: fit `sa_arbiter_cal` on the 3 inner-train folds
-    # (excluding BOTH `val_fold` AND `inner_fold`) to tune `(sa_logit_shift, sa_temp_db, sa_temp_nd)`
-    # strictly out-of-fold on `inner_fold`, then refit `sa_arbiter_model` on all 4 non-outer folds!
-    q_cal_fit_m = q_tr_in_m if int(q_tr_in_m.sum()) >= 5 else q_tr_m
-    sa_arbiter_cal = fit_regularized_logistic(
-        x_sa_arb_all[q_cal_fit_m],
-        q_is_c3[q_cal_fit_m],
-        SA_ARBITER_FEATURE_NAMES,
-        sample_weight=q_w[q_cal_fit_m],
-        l2=0.10,
-    )
-    sa_logits_in = sa_arbiter_cal.predict_logit(x_sa_arb_all)
-    sa_shift, t_db, t_nd = _calibrate_sa_interleave_inner(
-        feats,
-        q_in_m,
-        u_phys_oof_anc,
-        u_full_oof,
-        u_nd_oof,
-        sa_logits_in,
-        q_to_truth,
-        q_to_cls,
-        q_to_pool,
-        cfg,
-    )
+    # Strictly nested OOF calibration: ZERO `inner_fold` rows ever enter base boosters or `sa_arbiter_cal`!
+    # 1) Populate 2-way OOF predictions strictly within the 3 inner-train folds (`tr_in_folds`) for fitting `sa_arbiter_cal`.
+    # 2) Score `inner_fold` (`m_va_in`) with the 3-fold `bst_*_in` boosters (trained strictly on `m_tr_in`).
+    # 3) If the small-sample guard triggers, fall back cleanly to neutral defaults `(0.0, 1.0, 1.0)` without touching `inner_fold`.
+    tr_in_folds = [f for f in tr_folds if f != inner_fold]
+    if int(q_tr_in_m.sum()) >= 5 and int(q_in_m.sum()) > 0 and len(tr_in_folds) >= 2:
+        u_phys_cal = np.zeros(len(feats.qids), dtype=np.float64)
+        u_full_cal = np.zeros(len(feats.qids), dtype=np.float64)
+        u_nd_cal = np.zeros(len(feats.qids), dtype=np.float64)
+        in_a = {tr_in_folds[0]}
+        in_b = set(tr_in_folds[1:])
+        for ci, (tr_set, va_set) in enumerate(((in_a, in_b), (in_b, in_a))):
+            m_ctr = np.isin(row_folds, list(tr_set))
+            m_cva = np.isin(row_folds, list(va_set))
+            bpc = _fit_fixed(feats.x_phys, m_ctr & feats.is_db & row_is_db_q, feats.phys_feat_names, 11, 80, 0.80, it_phys, seed + val_fold * 30 + ci * 3 + 1, reg_lambda=10.0)
+            bfc = _fit_fixed(feats.x_full, m_ctr & feats.is_db & row_is_db_q, feats.full_feat_names, 15, 60, 0.65, it_full, seed + val_fold * 30 + ci * 3 + 2, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
+            bnc = _fit_fixed(feats.x_nondb_sa, m_ctr & feats.is_stagea, feats.nondb_feat_names, 31, 35, 0.75, it_nd, seed + val_fold * 30 + ci * 3 + 3)
+            u_phys_cal[m_cva] = bpc.predict(feats.x_phys[m_cva])
+            u_full_cal[m_cva] = bfc.predict(feats.x_full[m_cva])
+            u_nd_cal[m_cva] = bnc.predict(feats.x_nondb_sa[m_cva])
+        u_phys_cal[m_va_in] = bst_phys_in.predict(feats.x_phys[m_va_in])
+        u_full_cal[m_va_in] = bst_full_in.predict(feats.x_full[m_va_in])
+        u_nd_cal[m_va_in] = bst_nd_in.predict(feats.x_nondb_sa[m_va_in])
+
+        u_phys_cal_anc = (0.15 * u_phys_cal + 0.85 * sg_phys_cons) if has_sg_anchor else u_phys_cal
+        _, x_sa_arb_cal = build_query_arbiter_features(feats, u_phys_cal_anc, u_full_cal, u_nd_cal)
+        sa_arbiter_cal = fit_regularized_logistic(
+            x_sa_arb_cal[q_tr_in_m],
+            q_is_c3[q_tr_in_m],
+            SA_ARBITER_FEATURE_NAMES,
+            sample_weight=q_w[q_tr_in_m],
+            l2=0.10,
+        )
+        sa_logits_in = sa_arbiter_cal.predict_logit(x_sa_arb_cal)
+        sa_shift, t_db, t_nd = _calibrate_sa_interleave_inner(
+            feats,
+            q_in_m,
+            u_phys_cal_anc,
+            u_full_cal,
+            u_nd_cal,
+            sa_logits_in,
+            q_to_truth,
+            q_to_cls,
+            q_to_pool,
+            cfg,
+        )
+    else:
+        sa_shift, t_db, t_nd = 0.0, 1.0, 1.0
     # Refit production 15-feature Pure-Physics + jdiff Stage-A arbiter on all 4 non-outer folds
     sa_arbiter_model = fit_regularized_logistic(
         x_sa_arb_all[q_tr_m],

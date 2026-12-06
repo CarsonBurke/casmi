@@ -1565,3 +1565,38 @@ def test_v23_single_row_r1_guard_blocks_enol_borrowing_keto_physics() -> None:
     iss_rev, _, _, aud_rev = issuer.issue_top25_from_components(feats_rev, comp_rev, k=25)
     assert aud_rev["sa_nondb_r1_queries"] == 0
     assert iss_rev.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_0"
+
+
+def test_v23_r1_guard_tiebreak_phys_elig_row_order_invariant() -> None:
+    """Verify P1 #2 tie-break invariance: reversing two same-key SA_nd rows tied on
+    `(u_nondb_sa, u_phys, smiles)` where only one has finite `raw_s1u` MUST produce
+    bit-identical Rank-1 decisions and scores."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=1, n_p2=0, seed=261)
+    row_fin = df.filter(pl.col("metric_key") == "Q1_ND_0").with_columns(
+        pl.lit("SAME_SMILES").alias("smiles"),
+        pl.lit(18.0).alias("s1u_v5"),
+    )
+    row_nan = row_fin.with_columns(pl.lit(float("nan")).alias("s1u_v5"))
+    df_db = df.filter(pl.col("is_db"))
+    df_a = pl.concat([df_db, row_fin, row_nan], how="vertical")
+    df_b = pl.concat([df_db, row_nan, row_fin], how="vertical")
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True)
+    fb = extract_clean_slim_features(df_b, slim_engines=True)
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0)
+
+    comp = issuer.predict_components(fa)
+    comp["fg_eff"] = np.array([1.0], dtype=np.float64)
+    comp["p_sa_nondb"] = np.array([0.85], dtype=np.float64)
+    # 0..3 DB, 4 & 5 same-key SA_nd tied on (u_nondb_sa=0.90, u_phys=2.0, smiles="SAME_SMILES")
+    comp["score_db"] = np.array([1.0, 0.2, 0.0, -0.5, 0.0, 0.0], dtype=np.float64)
+    comp["u_nondb_sa"] = np.array([0.0, -0.5, -0.8, -1.0, 0.90, 0.90], dtype=np.float64)
+    comp["u_phys"] = np.array([1.0, 0.0, -0.2, -0.5, 2.0, 2.0], dtype=np.float64)
+    comp["u_phys_c1_safe"] = comp["u_phys"].copy()
+
+    iss_a, _, _, aud_a = issuer.issue_top25_from_components(fa, comp, k=25)
+    iss_b, _, _, aud_b = issuer.issue_top25_from_components(fb, comp, k=25)
+    assert aud_a["sa_nondb_r1_queries"] == aud_b["sa_nondb_r1_queries"] == 1
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+    assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
+    assert np.array_equal(iss_a["score"].to_numpy(), iss_b["score"].to_numpy())
