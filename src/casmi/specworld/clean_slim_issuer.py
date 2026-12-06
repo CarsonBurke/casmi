@@ -773,7 +773,7 @@ def extract_clean_slim_features(
     ana_lib_cw = np.clip(_safe_f64(df, "ana_lib_cos_tan", 0.0), 0.0, 1.0)
     ana_uni_max = np.clip(_safe_f64(df, "ana_uni_max", 0.0), 0.0, 1.0)
 
-    # Atomic single-record verified C1BagGraphMatcher v4 (fail-closed: missing peaks -> 0)
+    # Atomic verified C1BagGraphMatcher v4/v5 + physics-consistency interaction
     c1_prob_raw = np.clip(_safe_f64(df, "c1_prob", 0.0), 0.0, 1.0)
     c1_nm = _safe_f64(df, "c1_max_n_matched", 0.0)
     if "c1_verified" in df.columns:
@@ -1262,11 +1262,14 @@ class CleanSlimIssuerConfig:
     fg_hi: float = 0.40
     fg_q_lo: float = 0.022
     fg_q_hi: float = 0.070
-    # Atomic verified C1BagGraphMatcher v4
+    # Atomic physics-verified C1BagGraphMatcher v4/v5
     c1_hi_thr: float = 0.85
     c1_t2_thr: float = 0.65
     c1_min_peaks: int = 2
     c1_t2_boost: float = 0.35
+    c1_hi_phys_veto_gap: float = 1.25
+    c1_phys_confirm_thr: float = 0.65
+    c1_phys_confirm_gap: float = 0.30
     # Stage-A DB vs Non-DB open-support calibration (fitted on nested inner fold)
     sa_temp_db: float = 0.75
     sa_temp_nd: float = 0.75
@@ -2038,8 +2041,24 @@ class CleanSlimStackIssuer:
             is_nd_sa_q = (~is_db_q) & is_sa_q
             is_p2_q = feats.is_pass2[idx]
             hcp_q = feats.has_core_phys[idx]
-            c1_hi_q = feats.c1_verified_hi[idx] & (feats.c1_prob_raw[idx] >= self.cfg.c1_hi_thr)
-            c1_t2_q = feats.c1_verified_t2[idx]
+            u_phys_q_all = u_phys[idx]
+            if bool(is_db_q.any()):
+                best_db_phys_q = float(np.max(u_phys_q_all[is_db_q]))
+                phys_gap_q = np.where(is_db_q, np.maximum(0.0, best_db_phys_q - u_phys_q_all), 99.0)
+            else:
+                phys_gap_q = np.full(nv, 99.0, dtype=np.float64)
+            c1_hi_ok = (
+                feats.c1_verified_hi[idx]
+                & (feats.c1_prob_raw[idx] >= self.cfg.c1_hi_thr)
+                & (phys_gap_q <= self.cfg.c1_hi_phys_veto_gap)
+            )
+            c1_med_ok = (
+                (feats.c1_verified_hi[idx] | feats.c1_verified_t2[idx])
+                & (feats.c1_prob_raw[idx] >= self.cfg.c1_phys_confirm_thr)
+                & (phys_gap_q <= self.cfg.c1_phys_confirm_gap)
+            )
+            c1_hi_q = c1_hi_ok | c1_med_ok
+            c1_t2_q = feats.c1_verified_t2[idx] & (~c1_hi_q) & (phys_gap_q <= self.cfg.c1_hi_phys_veto_gap)
 
             fg_q = float(fg_raw[qi])
             fge_q = float(fg_eff[qi])
@@ -2246,10 +2265,10 @@ class CleanSlimStackIssuer:
                         if float(np.max(lp_p2)) > best_db_lp:
                             p2_r1_queries += 1
 
-            # Atomic verified C1 promotion (`0` SwapGuard FP!)
+            # Atomic physics-verified C1 promotion (`0` SwapGuard FP!)
             if has_c1_hi:
                 max_lk = float(np.max(lk))
-                lk = np.where(c1_hi_q, max_lk + 10.0 + feats.c1_prob_raw[idx], lk)
+                lk = np.where(c1_hi_q, max_lk + 10.0 + feats.c1_prob_raw[idx] - 0.15 * phys_gap_q, lk)
                 c1_promoted_queries += 1
 
             row_scores[idx] = lk

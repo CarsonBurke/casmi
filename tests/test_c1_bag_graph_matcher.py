@@ -1074,3 +1074,104 @@ def test_r4_p1_2_raw_enol_exclusion_blocks_keto_owner_via_train_ik14s_in_c1_and_
     )
     assert rep_pq["excluded_donor_rows"] == 1
     assert set(don_pq.select("bag_id", "key").iter_rows()) == {(1, ctrl_key), (2, keto_key), (2, ctrl_key)}
+
+
+def test_v5_canonical_key_inferred_high_res_and_precursor_window(tmp_path: Path) -> None:
+    """Verify C1 v5 retrieval fixes:
+    1. Canonical `key` column is preferred over raw `ik14` when `metric_key` is absent.
+    2. Scans with metadata `high_res=False` but high-res m/z precision are recovered while
+       true nominal/0.1-Da low-res scans are still rejected.
+    3. Default `precursor_da=0.05` recovers 0.04-Da precursor matches.
+    """
+    from casmi.v8_unify.serve_c1_matcher import _infer_physical_high_res_kernel, build_live_c1_pairs
+
+    qstore = _make_store(
+        tmp_path,
+        "q_v5",
+        [
+            {
+                "mol_id": 1,
+                "lib": "enveda-np-examples",
+                "mode": "positive",
+                "adduct": "[M+H]+",
+                "pmz": 300.100 + PROTON,
+                "ce": 20.0,
+                "mz": [138.0472, 177.0615, 301.1073],
+                "inten": [1.0, 0.7, 0.5],
+            },
+        ],
+    )
+    # Build ref store with 3 scans:
+    # row 0: high_res=False in meta, BUT genuinely high-res m/z precision (should be RECOVERED!)
+    # row 1: high_res=False in meta, AND genuinely 0.1-Da low-res (should be REJECTED!)
+    # row 2: high_res=True, 0.04 Da precursor offset (should be RECOVERED under default precursor_da=0.05!)
+    rstore = _make_store(
+        tmp_path,
+        "r_v5",
+        [
+            {
+                "mol_id": 10,
+                "lib": "riken",
+                "mode": "positive",
+                "adduct": "[M+H]+",
+                "pmz": 300.100 + PROTON,
+                "ce": 20.0,
+                "mz": [138.0472, 177.0615, 215.0834, 301.1073],
+                "inten": [1.0, 0.7, 0.4, 0.5],
+            },
+            {
+                "mol_id": 20,
+                "lib": "massbank",
+                "mode": "positive",
+                "adduct": "[M+H]+",
+                "pmz": 300.100 + PROTON,
+                "ce": 20.0,
+                "mz": [138.0, 177.1, 215.1, 301.1],
+                "inten": [1.0, 0.7, 0.4, 0.5],
+            },
+            {
+                "mol_id": 30,
+                "lib": "gnps",
+                "mode": "positive",
+                "adduct": "[M+H]+",
+                "pmz": 300.140 + PROTON,
+                "ce": 20.0,
+                "mz": [138.0472, 177.0615, 301.1473],
+                "inten": [1.0, 0.7, 0.5],
+            },
+        ],
+    )
+    # Mark rows 0 and 1 as high_res=False in rstore.meta
+    rstore.meta = rstore.meta.with_columns(
+        pl.Series("high_res", [False, False, True], dtype=pl.Boolean)
+    )
+    inferred = _infer_physical_high_res_kernel(
+        np.array([0, 1, 2], dtype=np.int64),
+        np.asarray(rstore.mz, dtype=np.float32),
+        np.asarray(rstore.peak_off, dtype=np.int64),
+    )
+    assert inferred.tolist() == [True, False, True]
+
+    ref_structs = pl.DataFrame(
+        {
+            "mol_id": [10, 20, 30],
+            "key": ["CANONKEYAAAAAA", "LOWRESKEYBBBBB", "OFFSETKEYCCCCC"],
+        }
+    )
+    # Candidates table has `key` + `ik14` (NO `metric_key` column — reproduces lists_s3 bug!)
+    cands = pl.DataFrame(
+        {
+            "qid": [1, 1, 1],
+            "key": ["CANONKEYAAAAAA", "LOWRESKEYBBBBB", "OFFSETKEYCCCCC"],
+            "ik14": ["RAWTAUTOMERAAA", "LOWRESKEYBBBBB", "OFFSETKEYCCCCC"],
+        }
+    )
+    queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+    pairs, _ = build_live_c1_pairs(
+        cands, queries_df, qstore, rstore, ref_structs, quarantine=False, exclude_same_lib=True
+    )
+    paired_keys = set(pairs["key"].to_list())
+    assert "CANONKEYAAAAAA" in paired_keys
+    assert "OFFSETKEYCCCCC" in paired_keys
+    assert "LOWRESKEYBBBBB" not in paired_keys
+

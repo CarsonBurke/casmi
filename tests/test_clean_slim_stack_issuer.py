@@ -360,12 +360,16 @@ def test_flat_top_deadband_and_algebraic_fit_gate_reduction() -> None:
 
 def test_hard_p2_eligible_mask_c1_atomic_and_metric_key_dedupe() -> None:
     df = _make_synthetic_slate(n_q=2, n_db=6, n_nd=2, n_p2=3, seed=23)
-    # Give Q1 a verified high-confidence C1 match (must block Pass-2 & promote to Rank 1!)
+    # Give Q1_DB_3 physics-consistent scores + verified high-confidence C1 match (must block Pass-2 & promote to Rank 1!)
     # Give Q2 an unverified C1 match (n_matched=1 < 2: must NOT promote!)
     df = df.with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_3").then(0.92).when(pl.col("metric_key") == "Q2_DB_2").then(0.95).otherwise(0.0).alias("c1_prob"),
         pl.when(pl.col("metric_key") == "Q1_DB_3").then(3.0).when(pl.col("metric_key") == "Q2_DB_2").then(1.0).otherwise(0.0).alias("c1_max_n_matched"),
         pl.when(pl.col("metric_key") == "Q1_DB_3").then(True).when(pl.col("metric_key") == "Q2_DB_2").then(True).otherwise(False).alias("c1_verified"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(10.0).otherwise(pl.col("fwd6_lce_bilat")).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(0.95).otherwise(pl.col("fwd6_explained")).alias("fwd6_explained"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(10.0).otherwise(pl.col("e2e_score")).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(10.0).otherwise(pl.col("e2e_v2_score")).alias("e2e_v2_score"),
     )
     # Duplicate one DB metric_key row to verify canonical dedupe BEFORE capping
     dup_row = df.filter(pl.col("metric_key") == "Q2_DB_0").with_columns(pl.lit(-5.0).alias("fwd6_lce_bilat"))
@@ -388,6 +392,17 @@ def test_hard_p2_eligible_mask_c1_atomic_and_metric_key_dedupe() -> None:
     q2_keys = iss.filter(pl.col("qid") == 2)["metric_key"].to_list()
     assert q2_keys.count("Q2_DB_0") == 1
     assert len(q2_keys) == len(set(q2_keys))
+
+    # Physics veto check: a high-prob C1 FP with large u_phys deficit (gap > c1_hi_phys_veto_gap) MUST be vetoed!
+    df_veto = _make_synthetic_slate(n_q=2, n_db=6, n_nd=2, n_p2=3, seed=23).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(0.95).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(10.0).otherwise(0.0).alias("c1_max_n_matched"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(True).otherwise(False).alias("c1_verified"),
+    )
+    feats_v = extract_clean_slim_features(df_veto, slim_engines=True)
+    issuer_v = _make_stub_issuer(feats_v, fg_bias=+6.0, abs_bias=+2.0)
+    _, _, _, aud_v = issuer_v.issue_top25(df_veto, k=25)
+    assert aud_v["c1_promoted_queries"] == 0
 
 
 def test_extra_physics_plugin_interface(tmp_path: Path) -> None:

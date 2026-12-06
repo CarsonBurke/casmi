@@ -319,10 +319,50 @@ def _count_r1_theft(iss_df: pl.DataFrame, owners: pl.DataFrame) -> int:
     return int(theft.height)
 
 
+def _override_c1_scores(df: pl.DataFrame, c1_path: Path) -> pl.DataFrame:
+    """Replace `(c1_prob, c1_max_n_matched, c1_verified)` on `df` from an upgraded C1 scores parquet."""
+    if not c1_path.is_file():
+        return df
+    c1 = pl.read_parquet(c1_path)
+    ren = {}
+    if "qid" not in c1.columns and "bag_id" in c1.columns:
+        ren["bag_id"] = "qid"
+    if "metric_key" not in c1.columns and "key" in c1.columns:
+        ren["key"] = "metric_key"
+    if ren:
+        c1 = c1.rename(ren)
+    if "c1_verified" not in c1.columns and "c1_max_n_matched" in c1.columns:
+        c1 = c1.with_columns((pl.col("c1_max_n_matched").cast(pl.Float64).fill_null(0.0) >= 2.0).alias("c1_verified"))
+    c1_cols = [c for c in ("c1_prob", "c1_max_n_matched", "c1_verified") if c in c1.columns]
+    if not c1_cols or "qid" not in c1.columns:
+        return df
+    join_key = "metric_key" if ("metric_key" in c1.columns and "metric_key" in df.columns) else "ik14"
+    if join_key not in c1.columns or join_key not in df.columns:
+        return df
+    c1_clean = (
+        c1.select([pl.col("qid").cast(pl.Int64), pl.col(join_key).cast(pl.String)] + c1_cols)
+        .group_by(["qid", join_key])
+        .agg(
+            pl.col("c1_prob").max().alias("c1_prob"),
+            pl.col("c1_max_n_matched").max().alias("c1_max_n_matched"),
+            pl.col("c1_verified").max().alias("c1_verified"),
+        )
+    )
+    out = df.drop([c for c in c1_cols if c in df.columns]).join(
+        c1_clean, on=["qid", join_key], how="left", maintain_order="left"
+    )
+    return out.with_columns(
+        pl.col("c1_prob").fill_null(0.0),
+        pl.col("c1_max_n_matched").fill_null(0),
+        pl.col("c1_verified").fill_null(False),
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--extra-physics-dir", type=Path, default=None, help="Plug-in dir (e.g. SpecMaster-Physics v1 export)")
+    ap.add_argument("--c1-scores-dir", type=Path, default=None, help="Optional upgraded C1 scores dir (w1/h1/np500/sg_c1_right/sg_c1_perm)")
     ap.add_argument("--workers", type=int, default=0, help="CPU workers (0 = casmi.compile_cache.grant())")
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=20261205)
@@ -353,6 +393,18 @@ def main() -> None:
         sg_queries = pl.read_parquet(src / "sg_queries.parquet")
         sg_c1_r = pl.read_parquet(src / "sg_c1_right.parquet")
         sg_c1_p = pl.read_parquet(src / "sg_c1_perm.parquet")
+        if args.c1_scores_dir is not None and args.c1_scores_dir.is_dir():
+            c1d = check_unsealed(args.c1_scores_dir)
+            w1_df = _override_c1_scores(w1_df, c1d / "w1_c1_scores.parquet")
+            h1_df = _override_c1_scores(h1_df, c1d / "h1_c1_scores.parquet")
+            np_df = _override_c1_scores(np_df, c1d / "np500_c1_scores.parquet")
+            c3np_df = _override_c1_scores(c3np_df, c1d / "w1_c1_scores.parquet")
+            sg_r_df = _override_c1_scores(sg_r_df, c1d / "sg_c1_right.parquet")
+            sg_p_df = _override_c1_scores(sg_p_df, c1d / "sg_c1_perm.parquet")
+            if (c1d / "sg_c1_right.parquet").is_file():
+                sg_c1_r = pl.read_parquet(c1d / "sg_c1_right.parquet")
+            if (c1d / "sg_c1_perm.parquet").is_file():
+                sg_c1_p = pl.read_parquet(c1d / "sg_c1_perm.parquet")
         sg_p2_r = pl.read_parquet(src / "sg_p2_right.parquet")
         sg_p2_p = pl.read_parquet(src / "sg_p2_perm.parquet")
         sg_wri_r = pl.read_parquet(src / "sg_wri_right.parquet")
