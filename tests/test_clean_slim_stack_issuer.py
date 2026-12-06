@@ -624,6 +624,28 @@ def test_untrained_plugin_columns_zero_ulp_invariance(tmp_path: Path) -> None:
     np.testing.assert_array_equal(sc1, sc2)
     assert iss1["metric_key"].to_list() == iss2["metric_key"].to_list()
 
+    # Model configured ONLY for `su31_score` must ignore serving-only `su30_norag` (0.0 ULP delta!)
+    p_only = tmp_path / "su31_only.parquet"
+    p_both = tmp_path / "su31_and_su30.parquet"
+    su31_vals = np.linspace(-2.0, 2.0, df.height)
+    pl.DataFrame({"qid": df["qid"], "metric_key": df["metric_key"], "su31_score": su31_vals}).write_parquet(p_only)
+    pl.DataFrame(
+        {
+            "qid": df["qid"],
+            "metric_key": df["metric_key"],
+            "su31_score": su31_vals,
+            "su30_norag": np.linspace(10.0, -10.0, df.height),
+        }
+    ).write_parquet(p_both)
+    df_su31, att = attach_extra_physics_parquets(df, [p_only], slim_engines=True)
+    f_su31 = extract_clean_slim_features(df_su31, slim_engines=True, extra_physics_cols=att)
+    issuer_su31 = _make_stub_issuer(f_su31, fg_bias=+6.0)
+    issuer_su31.cfg = CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=att)
+    iss_a, _, sc_a, _ = issuer_su31.issue_top25(df, k=25, extra_physics_parquets=[p_only])
+    iss_b, _, sc_b, _ = issuer_su31.issue_top25(df, k=25, extra_physics_parquets=[p_both])
+    np.testing.assert_array_equal(sc_a, sc_b)
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+
 
 def test_stagea_monotonic_cap_no_crowding_25db_80nd() -> None:
     df = _make_synthetic_slate(n_q=1, n_db=25, n_nd=80, n_p2=0, seed=89)
@@ -668,6 +690,18 @@ def test_stagea_monotonic_cap_no_crowding_25db_80nd() -> None:
         assert np.unique(np.round(nd_scores, 8)).size == len(nd_scores), "Challengers flattened into ties!"
     n_db_in_top25 = int(iss["is_db"].sum())
     assert n_db_in_top25 >= 21, f"DB ranks 2..25 were crowded out by narrow-spread challengers (only {n_db_in_top25}/25 DB)"
+
+    # Reversing 80 tied challengers must select the EXACT same 4 keys via (-score, metric_key) tie-breaking!
+    u_nd_tied = u_nd.copy()
+    u_nd_tied[nd_pos] = 3.0
+    comp_tied = dict(comp, u_nondb_sa=u_nd_tied)
+    iss_t1, _, _, _ = issuer.issue_top25_from_components(feats, comp_tied, k=25)
+    df_rev = pl.concat([df.filter(pl.col("is_db")), df.filter(~pl.col("is_db")).reverse()])
+    feats_rev = extract_clean_slim_features(df_rev, slim_engines=True)
+    iss_t2, _, _, _ = issuer.issue_top25_from_components(feats_rev, comp_tied, k=25)
+    ch_t1 = iss_t1.filter(~pl.col("is_db"))["metric_key"].to_list()
+    ch_t2 = iss_t2.filter(~pl.col("is_db"))["metric_key"].to_list()
+    assert len(ch_t1) == 4 and ch_t1 == ch_t2
 
 
 def test_terminal_swapguard_tie_aware_spearman() -> None:

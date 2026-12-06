@@ -147,17 +147,20 @@ def attach_extra_physics_parquets(
     extra_physics_parquets: Sequence[Path | str] | None = None,
     *,
     slim_engines: bool = True,
+    allowed_cols: Sequence[str] | None = None,
 ) -> tuple[pl.DataFrame, tuple[str, ...]]:
     """Join optional external physics score parquet(s) (e.g. SpecMaster-Physics v1 / SpecUni v31 export).
 
     Joins on `["qid", "metric_key"]` when available, else `["qid", "ik14"]`.
     Uses a strict allowlist of pure-physics column names/prefixes and forbids overwriting
-    built-in non-plugin columns.
+    built-in non-plugin columns. When `allowed_cols` is provided (e.g. from a trained model's
+    `cfg.extra_physics_cols`), only columns in `allowed_cols` are attached.
     Returns `(enriched_df, attached_physics_col_names)`.
     """
     if not extra_physics_parquets:
         return df, ()
 
+    allowed_set = set(allowed_cols) if allowed_cols is not None else None
     out = df
     attached: list[str] = []
     for p_raw in extra_physics_parquets:
@@ -173,7 +176,9 @@ def attach_extra_physics_parquets(
         num_cols = [
             c
             for c in ext.columns
-            if ext.schema[c].is_numeric() and is_allowed_extra_physics_col(c, slim_engines=slim_engines)
+            if ext.schema[c].is_numeric()
+            and is_allowed_extra_physics_col(c, slim_engines=slim_engines)
+            and (allowed_set is None or c in allowed_set)
         ]
         if not num_cols:
             continue
@@ -1953,12 +1958,14 @@ class CleanSlimStackIssuer:
           5. Canonical `metric_key` dedupe BEFORE capping at Top-`k`.
         """
         # Only attach/use the exact `extra_physics_cols` persisted in this trained bundle
-        # so untrained plug-in columns can NEVER alter `u_phys`, `fit_gate`, or issued scores!
+        # so untrained plug-in columns (even predeclared slots like `su30_norag`) can NEVER
+        # alter `u_phys`, `fit_gate`, or issued scores!
         if self.cfg.extra_physics_cols:
             df_use, _ = attach_extra_physics_parquets(
                 df,
                 extra_physics_parquets=extra_physics_parquets,
                 slim_engines=self.cfg.slim_engines,
+                allowed_cols=self.cfg.extra_physics_cols,
             )
         else:
             df_use = df
@@ -2160,11 +2167,15 @@ class CleanSlimStackIssuer:
                             lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 1e-3)
                             k_ch_cap = 4
                             if len(lp_nd) > k_ch_cap:
-                                top_ch = np.argsort(-lp_nd, kind="stable")[:k_ch_cap]
+                                nd_rows = idx[is_nd_sa_q]
+                                top_ch = sorted(
+                                    range(len(lp_nd)),
+                                    key=lambda j: (-float(lp_nd[j]), feats.metric_keys[int(nd_rows[j])]),
+                                )[:k_ch_cap]
                                 keep_ch = np.zeros(len(lp_nd), dtype=np.bool_)
                                 keep_ch[top_ch] = True
                                 db_tail_floor = float(np.min(lp_db)) - 1.0
-                                lp_nd = np.where(keep_ch, lp_nd, np.minimum(lp_nd, db_tail_floor) - 1e-3 * np.arange(len(lp_nd), dtype=np.float64) / max(len(lp_nd), 1))
+                                lp_nd = np.where(keep_ch, lp_nd, np.minimum(lp_nd, db_tail_floor))
                         lk[is_nd_sa_q] = lp_nd
                         if float(np.max(lp_nd)) > best_db_lp:
                             sa_nd_r1_queries += 1
