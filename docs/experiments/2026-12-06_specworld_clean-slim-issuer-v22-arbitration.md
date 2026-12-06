@@ -114,6 +114,7 @@ Based on the attribution, we will implement ONE clean, principled W1-OOF fix (`I
   - Exact 5-decimal parity across all panels: `W1_EnvNP_DB = 0.95427`, `W1 C2 = 0.87521`, `W1 C1 = 0.87324`, `W1 C3 = 0.48296`, `W1_All = 0.71151`, `H1 = 0.55709`, `NP500 = 0.82560`, `BMG = 0.73674`, `C3npDB = 0.38682`, `z_np_dbdecoys = 0.03314`, `z_np_emptydb = 0.05564`.
   - **SwapGuard (ALL 3 GATES STRICT PASS):** Terminal `right 0.77021 / perm 0.07862 <= 0.095 / union_rho -0.85173 / common_rho 0.03139 / perm_c1_fp 0`; DB-Roster `perm 0.09426 <= 0.100 / rho 0.03322`; Pure-Physics `perm 0.09340 <= 0.100 / rho 0.09292`.
 - **Tests & Lint:** `25/25` `pytest tests/test_clean_slim_stack_issuer.py` passed (`mlq 33441`, 3.11s, 0.51 GB peak anon), `ruff check` clean.
+- **Round-5 Hardening (`mlq 33449`, `184.37s`, `2.90 GB` peak anon, receipt `data/tmp/clean_slim_issuer_v22_arbitration_20261206/eval_v22_r6/eval_report.json`):** Extended `_canonical_rep_mask` tie-break to include all active `extra_physics_cols` before `smiles`, and added within-key deterministic tie-break `(-pre_broadcast_score, -u_phys, smiles)` in final dedup so keto/enol tautomer reversal always emits the stronger tautomer SMILES. Exact 5-decimal parity on every panel and all 3 SwapGuard gates (`27/27` pytest `mlq 33448`, `ruff check` clean).
 
 
 

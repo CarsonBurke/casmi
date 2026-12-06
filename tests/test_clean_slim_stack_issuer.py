@@ -1235,3 +1235,66 @@ def test_v22_full_issue_top25_duplicate_nonwinning_winning_and_tautomer_db_invar
     assert iss_ta["metric_key"].to_list() == iss_tb["metric_key"].to_list()
     assert iss_ta["rank"].to_list() == iss_tb["rank"].to_list()
     assert np.allclose(iss_ta["score"].to_numpy(), iss_tb["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_extra_physics_rep_tiebreak_row_order_invariant() -> None:
+    """Same-key rows tied on `(fwd6_lce, e2e, e2e_v2, s1u_v5)` but differing in `sdelta_score`
+    must yield identical Rank 1, scores, and emitted SMILES under full row reversal."""
+    df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=151).with_columns(
+        pl.Series("sdelta_score", [0.1, 0.2, 0.3, 0.4, 0.5], dtype=pl.Float64),
+    )
+    taut_hi_sd = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit(4.5).alias("sdelta_score"),
+        pl.lit("CC(=O)C").alias("smiles"),
+    )
+    df_a = pl.concat([df, taut_hi_sd], how="vertical")
+    df_b = df_a.reverse()
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True, extra_physics_cols=("sdelta_score",))
+    fb = extract_clean_slim_features(df_b, slim_engines=True, extra_physics_cols=("sdelta_score",))
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0)
+    object.__setattr__(issuer, "cfg", CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=("sdelta_score",)))
+
+    iss_a, _, _, _ = issuer.issue_top25_from_components(fa, issuer.predict_components(fa), k=25)
+    iss_b, _, _, _ = issuer.issue_top25_from_components(fb, issuer.predict_components(fb), k=25)
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+    assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
+    assert np.allclose(iss_a["score"].to_numpy(), iss_b["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_keto_enol_tautomer_always_emits_stronger_smiles() -> None:
+    """Reversing a keto/enol tautomer pair sharing `metric_key` must ALWAYS emit the stronger
+    tautomer SMILES (never the weaker enol) at identical rank & score."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=161).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit("CC(=O)C")).otherwise(pl.col("smiles")).alias("smiles"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(0.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).otherwise(0.0).alias("e2e_score"),
+    )
+    enol = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit("CC(=C)O").alias("smiles"),
+        pl.lit(1.0).alias("fwd6_lce_bilat"),
+        pl.lit(1.0).alias("e2e_score"),
+    )
+    df_keto_first = pl.concat([df, enol], how="vertical")
+    df_enol_first = pl.concat([enol, df], how="vertical")
+
+    fk = extract_clean_slim_features(df_keto_first, slim_engines=True)
+
+    # Monotone booster scoring keto (`fwd6_lce=5.0`) strictly higher than enol (`fwd6_lce=1.0`)
+    idx_f6 = fk.full_feat_names.index("fwd6_lce__z")
+
+    class _MonoF6Booster:
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            return 2.0 * x[:, idx_f6].astype(np.float64)
+
+    issuer = _make_stub_issuer(fk, fg_bias=+6.0, abs_bias=-4.0)
+    issuer.folds[0].u_full_booster = _MonoF6Booster()
+
+    iss_k, _, _, _ = issuer.issue_top25(df_keto_first, k=25)
+    iss_e, _, _, _ = issuer.issue_top25(df_enol_first, k=25)
+    assert iss_k.filter(pl.col("rank") == 1)["metric_key"].to_list() == ["Q1_DB_0"]
+    assert iss_k.filter(pl.col("rank") == 1)["smiles"].to_list() == ["CC(=O)C"]
+    assert iss_e.filter(pl.col("rank") == 1)["smiles"].to_list() == ["CC(=O)C"]
+    assert iss_k["metric_key"].to_list() == iss_e["metric_key"].to_list()
+    assert iss_k["smiles"].to_list() == iss_e["smiles"].to_list()
+    assert np.allclose(iss_k["score"].to_numpy(), iss_e["score"].to_numpy(), atol=1e-12, rtol=0.0)

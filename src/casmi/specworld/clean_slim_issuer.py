@@ -647,22 +647,21 @@ def extract_clean_slim_features(
 
     # Deduplicate canonical `metric_key`s BEFORE computing query-relative feature transforms so
     # exact duplicates or tautomer copies (winning OR non-winning) have 0.0 ULP effect on mean/std/pct!
-    # Tie-break strictly on pure-physics scores + SMILES (zero catalogue/prior dependency -> x_phys stays 0.0 ULP prior-invariant).
-    _rk_f6 = np.nan_to_num(_safe_f64(df, "fwd6_lce_bilat", -1e9), nan=-1e9)
-    _rk_e10 = np.nan_to_num(_safe_f64(df, "e2e_score", -1e9), nan=-1e9)
-    _rk_e2 = np.nan_to_num(_safe_f64(df, "e2e_v2_score", -1e9), nan=-1e9)
-    _rk_s1u = np.nan_to_num(_safe_f64(df, "s1u_v5", -1e9), nan=-1e9)
+    # Tie-break strictly on ALL active pure-physics scores (including extra_physics_cols like
+    # `sdelta_score`/`su31_*`) + SMILES (zero catalogue/prior dependency -> x_phys stays 0.0 ULP prior-invariant).
+    _rk_col_names = ("fwd6_lce_bilat", "e2e_score", "e2e_v2_score", "s1u_v5") + tuple(sorted(extra_physics_cols))
+    _rk_cols = [np.nan_to_num(_safe_f64(df, c, -1e9), nan=-1e9) for c in _rk_col_names]
 
     def _canonical_rep_mask(subset: np.ndarray | None) -> np.ndarray:
         rep = np.zeros(n, dtype=np.bool_)
         for b, e in zip(q_beg, q_end, strict=True):
             idx = q_order[b:e]
             sub_idx = idx[subset[idx]] if subset is not None else idx
-            best_by_key: dict[str, tuple[tuple[float, float, float, float, str], int]] = {}
+            best_by_key: dict[str, tuple[tuple[Any, ...], int]] = {}
             for r in sub_idx:
                 ri = int(r)
                 mk = mkeys[ri]
-                rk = (float(_rk_f6[ri]), float(_rk_e10[ri]), float(_rk_e2[ri]), float(_rk_s1u[ri]), smis[ri])
+                rk = tuple(float(arr[ri]) for arr in _rk_cols) + (smis[ri],)
                 prev = best_by_key.get(mk)
                 if prev is None or rk > prev[0]:
                     best_by_key[mk] = (rk, ri)
@@ -2514,8 +2513,21 @@ class CleanSlimStackIssuer:
             row_scores[idx] = lk
 
             # Canonical `metric_key` dedupe BEFORE capping at Top-`k`, with deterministic
-            # `(-score, metric_key)` tie-breaking identical to `_eval_scores_mrr_at_25`.
-            order = sorted(range(nv), key=lambda j: (-float(lk[j]), feats.metric_keys[int(idx[j])]))
+            # `(-score, metric_key)` ordering identical to `_eval_scores_mrr_at_25`, plus
+            # deterministic within-key tie-breaking by `(-pre_broadcast_score, -u_phys, smiles)`
+            # so weaker tautomers NEVER steal the emitted SMILES under row reversal!
+            order = sorted(
+                range(nv),
+                key=lambda j: (
+                    -float(lk[j]),
+                    feats.metric_keys[int(idx[j])],
+                    -float(score_db[int(idx[j])])
+                    if bool(is_db_q[j])
+                    else (-float(u_nd_sa[int(idx[j])]) if bool(is_nd_sa_q[j]) else -float(s_p2_q[j])),
+                    -float(u_phys[int(idx[j])]),
+                    feats.smiles[int(idx[j])],
+                ),
+            )
             if (not c1_r1_affected) and (lk_pre_t2 is not None):
                 # Compare full-slate Rank-1 (DB + Stage-A non-DB + Pass-2) with vs without Tier-2 C1 boost
                 # using the exact `(-score, metric_key)` tie-breaker (catches direct AND indirect flips!).
