@@ -360,12 +360,16 @@ def test_flat_top_deadband_and_algebraic_fit_gate_reduction() -> None:
 
 def test_hard_p2_eligible_mask_c1_atomic_and_metric_key_dedupe() -> None:
     df = _make_synthetic_slate(n_q=2, n_db=6, n_nd=2, n_p2=3, seed=23)
-    # Give Q1 a verified high-confidence C1 match (must block Pass-2 & promote to Rank 1!)
+    # Give Q1_DB_3 physics-consistent scores + verified high-confidence C1 match (must block Pass-2 & promote to Rank 1!)
     # Give Q2 an unverified C1 match (n_matched=1 < 2: must NOT promote!)
     df = df.with_columns(
         pl.when(pl.col("metric_key") == "Q1_DB_3").then(0.92).when(pl.col("metric_key") == "Q2_DB_2").then(0.95).otherwise(0.0).alias("c1_prob"),
         pl.when(pl.col("metric_key") == "Q1_DB_3").then(3.0).when(pl.col("metric_key") == "Q2_DB_2").then(1.0).otherwise(0.0).alias("c1_max_n_matched"),
         pl.when(pl.col("metric_key") == "Q1_DB_3").then(True).when(pl.col("metric_key") == "Q2_DB_2").then(True).otherwise(False).alias("c1_verified"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(10.0).otherwise(pl.col("fwd6_lce_bilat")).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(0.95).otherwise(pl.col("fwd6_explained")).alias("fwd6_explained"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(10.0).otherwise(pl.col("e2e_score")).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(10.0).otherwise(pl.col("e2e_v2_score")).alias("e2e_v2_score"),
     )
     # Duplicate one DB metric_key row to verify canonical dedupe BEFORE capping
     dup_row = df.filter(pl.col("metric_key") == "Q2_DB_0").with_columns(pl.lit(-5.0).alias("fwd6_lce_bilat"))
@@ -388,6 +392,137 @@ def test_hard_p2_eligible_mask_c1_atomic_and_metric_key_dedupe() -> None:
     q2_keys = iss.filter(pl.col("qid") == 2)["metric_key"].to_list()
     assert q2_keys.count("Q2_DB_0") == 1
     assert len(q2_keys) == len(set(q2_keys))
+
+    # Physics veto check: a high-prob C1 FP with large u_phys deficit (gap > c1_hi_phys_veto_gap) MUST be vetoed!
+    df_veto = _make_synthetic_slate(n_q=2, n_db=6, n_nd=2, n_p2=3, seed=23).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(0.95).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(10.0).otherwise(0.0).alias("c1_max_n_matched"),
+        pl.when(pl.col("metric_key") == "Q1_DB_3").then(True).otherwise(False).alias("c1_verified"),
+    )
+    feats_v = extract_clean_slim_features(df_veto, slim_engines=True)
+    issuer_v = _make_stub_issuer(feats_v, fg_bias=+6.0, abs_bias=+2.0)
+    _, _, _, aud_v = issuer_v.issue_top25(df_veto, k=25)
+    assert aud_v["c1_promoted_queries"] == 0
+    assert aud_v["c1_boosted_r1_queries"] == 0
+
+
+def test_c1_boosted_r1_counts_tier2_flips_and_physics_veto_zeroes_boost() -> None:
+    """Verify:
+    1. A Tier-2 C1 boost (`c1_prob=0.70`, `phys_gap > c1_phys_confirm_gap` but `<= c1_hi_phys_veto_gap`)
+       that pushes a candidate to Rank 1 is counted in `c1_boosted_r1_queries` (for SwapGuard `perm_c1_fp`).
+    2. A physics-vetoed C1 candidate (`phys_gap > c1_hi_phys_veto_gap`) does not promote and reverts to `u_phys`.
+    """
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=41)
+    # Force Q1_DB_0 and Q1_DB_1 to nearly tie in physics (gap ~ 0.40, between confirm_gap=0.30 and veto_gap=1.25)
+    df = df.with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("metric_key") == "Q1_DB_1").then(4.9)
+        .otherwise(-2.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.80)
+        .when(pl.col("metric_key") == "Q1_DB_1").then(0.79)
+        .otherwise(0.10).alias("fwd6_explained"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("metric_key") == "Q1_DB_1").then(4.9)
+        .otherwise(-2.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("metric_key") == "Q1_DB_1").then(4.9)
+        .otherwise(-2.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(0.70).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(5.0).otherwise(0.0).alias("c1_max_n_matched"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(True).otherwise(False).alias("c1_verified"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+    # Use c1_phys_confirm_thr=0.80 (>0.70) and large t2 boost so Q1_DB_1 flips Rank 1 purely via Tier-2 C1 boost
+    object.__setattr__(
+        issuer,
+        "cfg",
+        CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=5.0),
+    )
+    iss, _, _, aud = issuer.issue_top25(df, k=25)
+    r1_key = iss.filter(pl.col("rank") == 1)["metric_key"].to_list()[0]
+    assert r1_key == "Q1_DB_1"
+    assert aud["c1_promoted_queries"] == 0
+    assert aud["c1_boosted_r1_queries"] == 1
+
+    # Exact score tie-break flip: Q1_DB_A (lexicographically < Q1_DB_Z) starts below Q1_DB_Z,
+    # and Tier-2 C1 boost raises Q1_DB_A into an EXACT score tie so it wins Rank 1 on metric_key order!
+    df_tie = df.with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(pl.lit("Q1_DB_Z"))
+        .when(pl.col("metric_key") == "Q1_DB_1").then(pl.lit("Q1_DB_A"))
+        .otherwise(pl.col("metric_key")).alias("metric_key")
+    )
+    feats_t = extract_clean_slim_features(df_tie, slim_engines=True)
+    issuer_t = _make_stub_issuer(feats_t, fg_bias=+6.0, abs_bias=-4.0)
+    comp_t = issuer_t.predict_components(feats_t)
+    s_z = float(comp_t["score_db"][df_tie["metric_key"].to_list().index("Q1_DB_Z")])
+    s_a = float(comp_t["score_db"][df_tie["metric_key"].to_list().index("Q1_DB_A")])
+    exact_tie_boost = max(0.0, s_z - s_a)
+    object.__setattr__(
+        issuer_t,
+        "cfg",
+        CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=exact_tie_boost),
+    )
+    iss_t, _, _, aud_t = issuer_t.issue_top25(df_tie, k=25)
+    assert iss_t.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_A"
+    assert aud_t["c1_boosted_r1_queries"] == 1
+
+    # Zero tier-2 boost (`c1_t2_boost=0.0`) on an already Rank-1 candidate MUST NOT flag a C1 boost flip!
+    df_z = df_tie.with_columns(pl.when(pl.col("metric_key") == "Q1_DB_A").then(8.0).otherwise(pl.col("fwd6_lce_bilat")).alias("fwd6_lce_bilat"))
+    issuer_z = _make_stub_issuer(extract_clean_slim_features(df_z, slim_engines=True), fg_bias=+6.0, abs_bias=-4.0)
+    object.__setattr__(issuer_z, "cfg", CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=0.0))
+    _, _, _, aud_z = issuer_z.issue_top25(df_z, k=25)
+    assert aud_z["c1_boosted_r1_queries"] == 0
+
+    # Indirect mixed-slate flip: Tier-2 boost on DB_1 lowers DB_0's log-softmax probability below an unboosted Pass-2 row!
+    df_ind = _make_synthetic_slate(n_q=1, n_db=3, n_nd=0, n_p2=2, seed=53).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).when(pl.col("metric_key") == "Q1_P2_0").then(5.5).otherwise(-5.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.80).when(pl.col("metric_key") == "Q1_DB_1").then(0.79).when(pl.col("metric_key") == "Q1_P2_0").then(0.85).otherwise(0.05).alias("fwd6_explained"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).otherwise(-5.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).otherwise(-5.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(0.70).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(5.0).otherwise(0.0).alias("c1_max_n_matched"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(True).otherwise(False).alias("c1_verified"),
+    )
+    feats_i = extract_clean_slim_features(df_ind, slim_engines=True)
+    issuer_i = _make_stub_issuer(feats_i, fg_bias=+6.0, abs_bias=-0.30)
+    comp_i = issuer_i.predict_components(feats_i)
+    gap_i = max(0.0, float(comp_i["score_db"][0] - comp_i["score_db"][1]))
+    # Without boost Q1_DB_0 is Rank 1; with Tier-2 boost on Q1_DB_1, DB log-softmax spreads mass and unboosted Q1_P2_0 wins Rank 1!
+    object.__setattr__(issuer_i, "cfg", CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=0.0, p2_max_pi=0.40))
+    iss_i0, _, _, aud_i0 = issuer_i.issue_top25(df_ind, k=25)
+    assert iss_i0.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_0"
+    assert aud_i0["c1_boosted_r1_queries"] == 0
+    object.__setattr__(issuer_i, "cfg", CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=gap_i * 0.99, p2_max_pi=0.40))
+    iss_i1, _, _, aud_i1 = issuer_i.issue_top25(df_ind, k=25)
+    assert iss_i1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_P2_0"
+    assert aud_i1["c1_boosted_r1_queries"] == 1
+
+    # Stage-A -> Pass-2 indirect flip: Tier-2 boost on DB_1 lowers `best_db_lp`, which shifts Stage-A `lp_nd`
+    # below unboosted Pass-2 `Q1_P2_0` (only caught when counterfactual calls `_score_query_slate` identically!)
+    df_sa = _make_synthetic_slate(n_q=1, n_db=3, n_nd=1, n_p2=2, seed=61).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).when(pl.col("metric_key") == "Q1_ND_0").then(8.0).when(pl.col("metric_key") == "Q1_P2_0").then(6.0).otherwise(-5.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.80).when(pl.col("metric_key") == "Q1_DB_1").then(0.79).when(pl.col("metric_key") == "Q1_ND_0").then(0.95).when(pl.col("metric_key") == "Q1_P2_0").then(0.90).otherwise(0.05).alias("fwd6_explained"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).when(pl.col("metric_key") == "Q1_ND_0").then(8.0).otherwise(-5.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).when(pl.col("metric_key") == "Q1_ND_0").then(8.0).otherwise(-5.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(0.70).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(5.0).otherwise(0.0).alias("c1_max_n_matched"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(True).otherwise(False).alias("c1_verified"),
+    )
+    feats_sa = extract_clean_slim_features(df_sa, slim_engines=True)
+    issuer_sa = _make_stub_issuer(feats_sa, fg_bias=+6.0, abs_bias=+2.0)
+    issuer_sa.folds[0].sa_arbiter_model.bias = 2.5
+    comp_sa = issuer_sa.predict_components(feats_sa)
+    gap_sa = max(0.0, float(comp_sa["score_db"][0] - comp_sa["score_db"][1]))
+    jt_sa = float(comp_sa["u_nondb_sa"][3] - max(comp_sa["u_nondb_sa"][:3])) - 0.5
+    object.__setattr__(issuer_sa, "cfg", CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=0.0, sa_r1_jdiff_thr=jt_sa, sa_r1_pi_floor=0.10))
+    iss_sa0, _, _, aud_sa0 = issuer_sa.issue_top25(df_sa, k=25)
+    assert iss_sa0.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_ND_0"
+    assert aud_sa0["c1_boosted_r1_queries"] == 0
+    object.__setattr__(issuer_sa, "cfg", CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=gap_sa * 0.99, sa_r1_jdiff_thr=jt_sa, sa_r1_pi_floor=0.10))
+    iss_sa1, _, _, aud_sa1 = issuer_sa.issue_top25(df_sa, k=25)
+    assert iss_sa1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_P2_0"
+    assert aud_sa1["c1_boosted_r1_queries"] == 1
 
 
 def test_extra_physics_plugin_interface(tmp_path: Path) -> None:

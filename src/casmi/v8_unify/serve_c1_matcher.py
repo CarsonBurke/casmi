@@ -18,6 +18,7 @@ Strict zero-leakage & SwapGuard invariants:
 from __future__ import annotations
 
 import gc
+import math
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -25,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
+from numba import njit, prange
 
 from casmi.chem import parse_adduct
 from casmi.isoformer.c1_bag_graph import (
@@ -292,6 +294,54 @@ def _adduct_neutral_offsets(adducts: pl.Series) -> dict[str, float]:
     return out
 
 
+@njit(parallel=True, cache=True)
+def _infer_physical_high_res_kernel(
+    rows: np.ndarray,
+    mz_all: np.ndarray,
+    off_all: np.ndarray,
+    frac10_thresh: float = 0.05,
+) -> np.ndarray:
+    """Detect genuinely high-resolution spectra from m/z decimal precision when metadata `high_res` is False/null.
+
+    Checks BOTH absolute m/z residuals `|mz * 10 - round(mz * 10)| > frac10_thresh` AND adjacent
+    peak-difference residuals `|(mz[j] - mz[j-1]) * 10 - round((mz[j] - mz[j-1]) * 10)| > frac10_thresh`,
+    so nominal-mass (1.0 Da), 0.1-Da low-res, AND constant-shifted unit-spaced spectra (`k + 0.04`) are
+    all cleanly rejected while Q-TOF / Orbitrap / FT-ICR centroid spectra pass.
+    """
+    n = len(rows)
+    out = np.zeros(n, dtype=np.bool_)
+    for i in prange(n):
+        r = int(rows[i])
+        p0 = int(off_all[r])
+        p1 = int(off_all[r + 1])
+        m = p1 - p0
+        if m < 2:
+            continue
+        above_abs = 0
+        valid = 0
+        above_diff = 0
+        n_diff = 0
+        prev_v = -1.0
+        for j in range(p0, p1):
+            v = float(mz_all[j])
+            if np.isfinite(v) and v > 0.0:
+                valid += 1
+                s10 = v * 10.0
+                if abs(s10 - math.floor(s10 + 0.5)) > frac10_thresh:
+                    above_abs += 1
+                if prev_v > 0.0:
+                    d = abs(v - prev_v)
+                    if d > 1e-6:
+                        n_diff += 1
+                        d10 = d * 10.0
+                        if abs(d10 - math.floor(d10 + 0.5)) > frac10_thresh:
+                            above_diff += 1
+                prev_v = v
+        if valid >= 2 and above_abs * 2 > valid and n_diff >= 1 and above_diff * 2 > n_diff:
+            out[i] = True
+    return out
+
+
 def build_live_c1_pairs(
     cands: pl.DataFrame,
     queries_df: pl.DataFrame,
@@ -299,12 +349,14 @@ def build_live_c1_pairs(
     ref_store: SpectrumStore,
     ref_structures: pl.DataFrame,
     *,
-    precursor_da: float = 0.02,
+    precursor_da: float = 0.05,
     quarantine: bool = True,
+    quarantine_active_only: bool = False,
     exclude_same_lib: bool = True,
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
     allow_cross_polarity: bool = True,
+    allow_inferred_high_res: bool = True,
     id_col: str = "qid",
 ) -> tuple[pl.DataFrame, dict]:
     """Build V4-clean candidate-anchored `(bag_id, row, key, query_row, lib_row)` pairs."""
@@ -319,20 +371,22 @@ def build_live_c1_pairs(
     if key_col not in ref_structures.columns or "mol_id" not in ref_structures.columns:
         raise ValueError(f"ref_structures missing required columns (mol_id, key/metric_key): {ref_structures.columns}")
 
-    # Match tautomer-canonical `metric_key` first (matches `library_open_v2/structures.parquet["key"]`),
-    # falling back to raw `ik14` when `metric_key` is absent from `ref_structures` (e.g. non-canonical refs).
-    has_mk = "metric_key" in cands.columns
+    # Match tautomer-canonical `metric_key` (or `key`) first (matches `library_open_v2/structures.parquet["key"]`),
+    # falling back to raw `ik14` when canonical key is absent from `ref_structures` (e.g. non-canonical refs).
+    canon_col = "metric_key" if "metric_key" in cands.columns else ("key" if "key" in cands.columns else None)
+    has_canon = canon_col is not None
     has_ik = "ik14" in cands.columns
-    if not has_mk and not has_ik:
-        raise ValueError(f"cands missing metric_key/ik14 columns: {cands.columns}")
+    if not has_canon and not has_ik:
+        raise ValueError(f"cands missing metric_key/key/ik14 columns: {cands.columns}")
     ref_valid_keys = (
         ref_structures.select(pl.col(key_col).cast(pl.String).alias("key"))
         .filter(pl.col("key").is_not_null() & (pl.col("key").str.len_bytes() == 14))
         .unique()
     )
     q_id_col = id_col if id_col in queries_df.columns else "qid"
-    if has_mk and has_ik:
-        mk_expr = pl.col("metric_key").cast(pl.String)
+    if has_canon and has_ik:
+        assert canon_col is not None
+        mk_expr = pl.col(canon_col).cast(pl.String)
         ik_expr = pl.col("ik14").cast(pl.String)
         ref_key_series = ref_valid_keys["key"].implode()
         key_expr = (
@@ -346,7 +400,8 @@ def build_live_c1_pairs(
             .alias("key")
         )
     else:
-        cand_key_col = "metric_key" if has_mk else "ik14"
+        cand_key_col = canon_col if has_canon else "ik14"
+        assert cand_key_col is not None
         key_expr = pl.col(cand_key_col).cast(pl.String).alias("key")
     # Expand raw global & per-query exclusions through reference owners' canonical keys & `train_ik14s`
     # BEFORE candidate pre-filtering and C1 owner pairing so raw tautomer keys never leak!
@@ -358,17 +413,18 @@ def build_live_c1_pairs(
     eff_g_excl = exp_g_keys or None
     eff_pq_excl = exp_pq_keys or None
 
-    # Pre-filter excluded candidates on BOTH metric_key and ik14 BEFORE pairing so tautomer aliases never slip through!
+    # Pre-filter excluded candidates on BOTH canonical key and ik14 BEFORE pairing so tautomer aliases never slip through!
     cands_in = cands
     n_excluded_cands = 0
     if eff_g_excl or eff_pq_excl:
-        if has_mk:
+        if has_canon:
+            assert canon_col is not None
             cands_in, n_ex_mk = _filter_pairs_by_exclusions(
                 cands_in,
                 exclude_keys=eff_g_excl,
                 per_qid_exclude_keys=eff_pq_excl,
                 id_col=id_col,
-                key_col="metric_key",
+                key_col=canon_col,
             )
             n_excluded_cands += n_ex_mk
         if has_ik and not cands_in.is_empty():
@@ -440,13 +496,27 @@ def build_live_c1_pairs(
     ref_filt = (
         rmeta.join(ref_owners, on="mol_id", how="inner")
         .filter(
-            pl.col("high_res").fill_null(False)
-            & (pl.col("n_peaks") >= 2)
+            (pl.col("n_peaks") >= 2)
             & (pl.col("adduct_id") >= 0)
             & pl.col("precursor_mz").is_finite()
             & (pl.col("precursor_mz") > 0.0)
         )
     )
+    if not ref_filt.is_empty():
+        hr_meta = ref_filt["high_res"].fill_null(False).to_numpy().astype(np.bool_)
+        if allow_inferred_high_res and not bool(hr_meta.all()):
+            chk_idx = np.flatnonzero(~hr_meta)
+            chk_rows = ref_filt["lib_row"].to_numpy().astype(np.int64)[chk_idx]
+            inferred_hr = _infer_physical_high_res_kernel(
+                chk_rows,
+                np.asarray(ref_store.mz, dtype=np.float32),
+                np.asarray(ref_store.peak_off, dtype=np.int64),
+            )
+            hr_keep = hr_meta.copy()
+            hr_keep[chk_idx] = inferred_hr
+        else:
+            hr_keep = hr_meta
+        ref_filt = ref_filt.filter(pl.Series(hr_keep))
     if "lib" in ref_filt.columns:
         ref_filt = ref_filt.with_columns(r_lib=pl.col("lib").cast(pl.String).replace(LIB_ALIASES))
     else:
@@ -541,9 +611,13 @@ def build_live_c1_pairs(
     pairs = matched.select("bag_id", "row", "key", "query_row", "lib_row").unique()
     n_quarantined = 0
     if quarantine and not pairs.is_empty():
-        # Quarantine against the FULL bound acquisition store (matching `library_live.live_donors`),
-        # not only query scans present in the C1 pair roster.
-        all_q = np.arange(len(query_store), dtype=np.int64)
+        # By default (`quarantine_active_only=False`), quarantine against the FULL bound acquisition
+        # store at any store size (matching `library_live.live_donors`). Callers doing offline eval
+        # against a multi-million-scan library store may explicitly opt in to `quarantine_active_only=True`.
+        if quarantine_active_only:
+            all_q = q_df["query_row"].unique().to_numpy().astype(np.int64)
+        else:
+            all_q = np.arange(len(query_store), dtype=np.int64)
         used_r = pairs["lib_row"].unique().to_numpy().astype(np.int64)
         veto = quarantine_donors(query_store, ref_store, all_q, used_r)
         if len(veto) > 0:

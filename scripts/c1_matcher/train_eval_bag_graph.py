@@ -79,6 +79,7 @@ from casmi.v8_unify.decision import load_bundle, score_bundle
 from casmi.v8_unify.plugins import build_plugin_manifest
 from casmi.v8_unify.replay import load_h1_panel, load_np500_panel, load_w1_held_panel
 from casmi.v8_unify.serve_c1_matcher import (
+    _infer_physical_high_res_kernel,
     build_live_c1_pairs,
     load_c1_matcher_checkpoint,
     score_live_c1_pairs,
@@ -103,6 +104,10 @@ DATA = MAIN_ROOT / "data"
 RUNS = MAIN_ROOT / "runs"
 
 
+PINNED_LIB2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
+PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
+
+
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -111,7 +116,29 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _load_v4_h2_clean_library_open_v2() -> tuple[
+def _filter_high_res_df(df: pl.DataFrame, store: SpectrumStore, allow_inferred_high_res: bool) -> pl.DataFrame:
+    if df.is_empty():
+        return df
+    hr_meta = df["high_res"].fill_null(False).to_numpy().astype(np.bool_)
+    if allow_inferred_high_res and not bool(hr_meta.all()):
+        chk_idx = np.flatnonzero(~hr_meta)
+        chk_rows = df["spec_row"].to_numpy().astype(np.int64)[chk_idx]
+        inf_hr = _infer_physical_high_res_kernel(
+            chk_rows,
+            np.asarray(store.mz, dtype=np.float32),
+            np.asarray(store.peak_off, dtype=np.int64),
+        )
+        hr_keep = hr_meta.copy()
+        hr_keep[chk_idx] = inf_hr
+    else:
+        hr_keep = hr_meta
+    return df.filter(pl.Series(hr_keep))
+
+
+def _load_v4_h2_clean_library_open_v2(
+    *,
+    allow_inferred_high_res: bool = False,
+) -> tuple[
     SpectrumStore,
     SpectrumStore,
     pl.DataFrame,
@@ -136,20 +163,35 @@ def _load_v4_h2_clean_library_open_v2() -> tuple[
     mask_meta = json.loads(mask_meta_path.read_text())
     st_sha = _sha256_file(st_path)
     mask_sha = _sha256_file(mask_path)
-    if st_sha != mask_meta["library_structures_sha256"]:
-        raise RuntimeError(f"structures.parquet SHA mismatch: {st_sha} != {mask_meta['library_structures_sha256']}")
-    if mask_sha != mask_meta["mask_sha256"]:
-        raise RuntimeError(f"H2 embargo mask SHA mismatch: {mask_sha} != {mask_meta['mask_sha256']}")
+    if st_sha != PINNED_LIB2_STRUCTURES_SHA256 or st_sha != mask_meta["library_structures_sha256"]:
+        raise RuntimeError(
+            f"structures.parquet SHA mismatch: {st_sha} != pinned {PINNED_LIB2_STRUCTURES_SHA256}"
+        )
+    if mask_sha != PINNED_H2_EMBARGO_MASK_SHA256 or mask_sha != mask_meta["mask_sha256"]:
+        raise RuntimeError(
+            f"H2 embargo mask SHA mismatch: {mask_sha} != pinned {PINNED_H2_EMBARGO_MASK_SHA256}"
+        )
 
     h2_drop = np.load(mask_path, allow_pickle=False)
     if h2_drop.dtype != np.bool_ or len(h2_drop) != int(mask_meta["n_library_rows"]):
         raise RuntimeError(f"Unexpected H2 embargo mask shape/dtype: {h2_drop.shape}, {h2_drop.dtype}")
 
-    open_structs = pl.read_parquet(st_path, columns=["mol_id", "key", "smiles", "formula", "mass"])
+    st_schema_cols = pl.read_parquet_schema(st_path)
+    read_cols = ["mol_id", "key", "smiles", "formula", "mass"]
+    if "train_ik14s" in st_schema_cols:
+        read_cols.append("train_ik14s")
+    open_structs = pl.read_parquet(st_path, columns=read_cols)
     if open_structs.height != len(h2_drop):
         raise RuntimeError(f"structures.parquet height {open_structs.height} != mask len {len(h2_drop)}")
-    h2_blocked_keys = set(open_structs.filter(pl.Series(h2_drop))["key"].drop_nulls().to_list())
-    h2_blocked_mol_ids = set(open_structs.filter(pl.Series(h2_drop))["mol_id"].to_list())
+    dropped_structs = open_structs.filter(pl.Series(h2_drop))
+    h2_blocked_keys = {str(k)[:14] for k in dropped_structs["key"].drop_nulls().to_list() if k}
+    if "train_ik14s" in dropped_structs.columns:
+        for tiks in dropped_structs["train_ik14s"].drop_nulls().to_list():
+            for t in tiks:
+                ts = str(t).strip()[:14]
+                if ts:
+                    h2_blocked_keys.add(ts)
+    h2_blocked_mol_ids = set(dropped_structs["mol_id"].to_list())
 
     # Base V4 guard + comprehensive unsealed eval blocked key union
     lib_store = SpectrumStore(check_unsealed(DATA / census.LIBRARY))
@@ -216,40 +258,48 @@ def _load_v4_h2_clean_library_open_v2() -> tuple[
     tr_blk_s = pl.Series(sorted(all_train_blocked), dtype=pl.String).implode()
     va_blk_s = pl.Series(sorted(all_val_blocked), dtype=pl.String).implode()
 
-    fit_base = meta.filter(
-        pl.col("spec_row").cast(pl.Int64).is_in(pl.Series(fit_scans, dtype=pl.Int64).implode())
-        & pl.col("high_res")
-        & (pl.col("key").str.len_bytes() == 14)
-        & ~pl.col("key").is_in(tr_blk_s)
-        & ~pl.col("mol_id").is_in(held_owner_s)
-        & ~pl.col("mol_id").cast(pl.UInt32).is_in(h2_mid_s)
-        & (pl.col("n_peaks") >= 2)
+    fit_base = _filter_high_res_df(
+        meta.filter(
+            pl.col("spec_row").cast(pl.Int64).is_in(pl.Series(fit_scans, dtype=pl.Int64).implode())
+            & (pl.col("key").str.len_bytes() == 14)
+            & ~pl.col("key").is_in(tr_blk_s)
+            & ~pl.col("mol_id").is_in(held_owner_s)
+            & ~pl.col("mol_id").cast(pl.UInt32).is_in(h2_mid_s)
+            & (pl.col("n_peaks") >= 2)
+        ),
+        lib_store,
+        allow_inferred_high_res,
     ).with_columns(lib_canon=pl.col("lib").replace(LIB_ALIASES))
 
-    val_df = meta.filter(
-        pl.col("spec_row").cast(pl.Int64).is_in(pl.Series(sel_scans, dtype=pl.Int64).implode())
-        & pl.col("high_res")
-        & (pl.col("key").str.len_bytes() == 14)
-        & ~pl.col("key").is_in(va_blk_s)
-        & ~pl.col("mol_id").cast(pl.UInt32).is_in(h2_mid_s)
-        & (pl.col("n_peaks") >= 2)
+    val_df = _filter_high_res_df(
+        meta.filter(
+            pl.col("spec_row").cast(pl.Int64).is_in(pl.Series(sel_scans, dtype=pl.Int64).implode())
+            & (pl.col("key").str.len_bytes() == 14)
+            & ~pl.col("key").is_in(va_blk_s)
+            & ~pl.col("mol_id").cast(pl.UInt32).is_in(h2_mid_s)
+            & (pl.col("n_peaks") >= 2)
+        ),
+        lib_store,
+        allow_inferred_high_res,
     ).with_columns(lib_canon=pl.col("lib").replace(LIB_ALIASES))
     val_keys = set(val_df["key"].unique().to_list())
 
     # Append strictly V4+H2-clean library_open_v2 tail scans (gnps-multiplex_ext, enveda180_zenodo, MassSpecGym1.5, hmdb)
     tail_blk_s = pl.Series(sorted(all_train_blocked | val_keys), dtype=pl.String).implode()
-    tail_df = (
+    tail_raw = (
         store.meta.with_row_index("spec_row")
         .slice(n_lib_base)
         .join(open_structs.select("mol_id", "key"), on="mol_id", how="left")
         .filter(
-            pl.col("high_res").fill_null(False)
-            & (pl.col("key").str.len_bytes() == 14)
+            (pl.col("key").str.len_bytes() == 14)
             & ~pl.col("key").is_in(tail_blk_s)
             & ~pl.col("mol_id").is_in(held_owner_s)
             & ~pl.col("mol_id").cast(pl.UInt32).is_in(h2_mid_s)
             & (pl.col("n_peaks") >= 2)
         )
+    )
+    tail_df = (
+        _filter_high_res_df(tail_raw, store, allow_inferred_high_res)
         .with_columns(lib_canon=pl.col("lib").replace(LIB_ALIASES))
         .select(fit_base.columns)
     )
@@ -1322,6 +1372,7 @@ def _forward_query_batch_v4(
     ce_dropout_p: float = 0.0,
     graph_dropout_p: float = 0.0,
     int_jitter: float = 0.0,
+    peak_dropout_p: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Batched forward over `B_q` query-bags with optional 50% CE-dropout, 15% graph-dropout & intensity jitter."""
     bq = q_idx.shape[0]
@@ -1377,6 +1428,17 @@ def _forward_query_batch_v4(
         jit = (1.0 + int_jitter * torch.randn(s_feat_b.shape[0], s_feat_b.shape[1], 1, device=dev)).clamp(0.6, 1.4)
         s_feat_b = s_feat_b.clone()
         s_feat_b[:, :, 3:5] = (s_feat_b[:, :, 3:5] * jit).clamp(0.0, 2.0)
+    if peak_dropout_p > 0.0:
+        # Cross-instrument / sparse-peak augmentation: on `peak_dropout_p` of scans, randomly mask 30-70% of
+        # non-top-3 peaks (preserving slots 0..3 so precursor + top-3 intense fragments remain valid).
+        n_us, p_len = s_mask_b.shape
+        if p_len > 4:
+            do_drop = torch.rand(n_us, 1, device=dev) < peak_dropout_p
+            drop_rate = 0.30 + 0.40 * torch.rand(n_us, 1, device=dev)
+            pk_rand = torch.rand(n_us, p_len, device=dev)
+            pos_idx = torch.arange(p_len, device=dev).unsqueeze(0)
+            drop_pk = do_drop & (pos_idx >= 4) & (pk_rand < drop_rate)
+            s_mask_b = s_mask_b & (~drop_pk)
 
     u_emb, u_z = enc_scans_fn(s_feat_b, s_mask_b, s_ctx_b)
     pe_flat, pl_flat = enc_pairs_fn(
@@ -1548,6 +1610,7 @@ def _fit_live_parity_calibration_v4(
     mol_cache_obj: object | None,
     device: torch.device,
     *,
+    precursor_da: float = 0.02,
     seed: int = 20261205,
 ) -> dict:
     """Fit 2-param Platt/temperature calibration on LIVE-PARITY V4+H2-clean `selection-scans` vs full 311k clean library.
@@ -1613,8 +1676,8 @@ def _fit_live_parity_calibration_v4(
         if len(q_neu) == 0:
             continue
         nm = float(np.median(q_neu))
-        lo = int(np.searchsorted(ref_neu, nm - 0.02, side="left"))
-        hi = int(np.searchsorted(ref_neu, nm + 0.02, side="right"))
+        lo = int(np.searchsorted(ref_neu, nm - precursor_da, side="left"))
+        hi = int(np.searchsorted(ref_neu, nm + precursor_da, side="right"))
         if hi <= lo:
             continue
         q_comps = set(components[q_sps_arr].tolist())
@@ -1742,6 +1805,9 @@ def main() -> None:
     ap.add_argument("--hard-neg-frac", type=float, default=0.87)
     ap.add_argument("--ce-dropout", type=float, default=0.50)
     ap.add_argument("--graph-dropout", type=float, default=0.15)
+    ap.add_argument("--peak-dropout", type=float, default=0.0)
+    ap.add_argument("--v5-mode", action="store_true")
+    ap.add_argument("--precursor-da", type=float, default=0.02)
     ap.add_argument("--no-compile", action="store_true")
     ap.add_argument("--profile-only", action="store_true")
     ap.add_argument("--eval-only-ckpt", type=Path, default=None)
@@ -1776,12 +1842,12 @@ def main() -> None:
         components,
         _fit_blocked,
         eval_blocked,
-        _h2_blocked_keys,
+        h2_blocked_keys,
         key_to_smiles,
         key_to_formula,
         key_to_mass,
         prov,
-    ) = _load_v4_h2_clean_library_open_v2()
+    ) = _load_v4_h2_clean_library_open_v2(allow_inferred_high_res=args.v5_mode)
     n_lib_base = len(lib_store.meta)
     print(f"[provenance] {prov}", flush=True)
 
@@ -1809,11 +1875,15 @@ def main() -> None:
         cal_info = ck_raw.get("calibration", {})
         if args.recalibrate_live_parity:
             cal_info = _fit_live_parity_calibration_v4(
-                ema, val_df, fit_df, store, open_structs, components, ms_obj, mc_obj, device, seed=args.seed
+                ema, val_df, fit_df, store, open_structs, components, ms_obj, mc_obj, device,
+                precursor_da=(0.05 if args.v5_mode else args.precursor_da),
+                seed=args.seed,
             )
             ck_raw["state_dict"] = {k: v.cpu().clone() for k, v in ema.state_dict().items()}
             ck_raw["calibration"] = cal_info
-            ck_raw["provenance"] = prov
+            if "train_provenance" not in ck_raw and "provenance" in ck_raw:
+                ck_raw["train_provenance"] = ck_raw["provenance"]
+            ck_raw["calib_provenance"] = prov
             torch.save(ck_raw, ckpt_path)
             print(f"[recalibrate] updated {ckpt_path} | cal={cal_info}", flush=True)
     else:
@@ -1921,7 +1991,8 @@ def main() -> None:
                         model, enc_scans_fn, enc_pairs_fn, enc_comp_fn, tr_ds, q_idx,
                         ce_dropout_p=args.ce_dropout,
                         graph_dropout_p=args.graph_dropout,
-                        int_jitter=0.12,
+                        int_jitter=0.15 if args.v5_mode else 0.12,
+                        peak_dropout_p=(0.25 if (args.v5_mode and args.peak_dropout <= 0.0) else args.peak_dropout),
                     )
                     c_comp = comp_q[c_mask]
                     c_marg = ml_q[c_mask]
@@ -1930,27 +2001,53 @@ def main() -> None:
                     c_y = y[c_mask]
                     c_k = kind[c_mask]
 
-                    fp_w = torch.where(
-                        c_k == 6,
-                        torch.full_like(c_comp, 1.25),
-                        torch.where(
-                            c_k == 3,
-                            torch.full_like(c_comp, 1.00),
-                            torch.where(c_k == -1, torch.full_like(c_comp, 1.40), torch.full_like(c_comp, 0.55)),
-                        ),
-                    )
-                    loss_comp = (
-                        F.binary_cross_entropy_with_logits(c_comp, c_y, reduction="none")
-                        + (1.0 - c_y) * fp_w * F.relu(c_comp + 0.5).pow(2)
-                    ).mean()
-                    loss_marg = (
-                        F.binary_cross_entropy_with_logits(c_marg, c_y, reduction="none")
-                        + (1.0 - c_y) * fp_w * F.relu(c_marg + 0.5).pow(2)
-                    ).mean()
-                    loss_cbag = (
-                        F.binary_cross_entropy_with_logits(c_cbl, c_y, reduction="none")
-                        + (1.0 - c_y) * fp_w * F.relu(c_cbl + 0.5).pow(2)
-                    ).mean()
+                    if args.v5_mode:
+                        fp_w = torch.where(
+                            c_k == 6,
+                            torch.full_like(c_comp, 1.45),
+                            torch.where(
+                                c_k == 3,
+                                torch.full_like(c_comp, 1.25),
+                                torch.where(c_k == -1, torch.full_like(c_comp, 1.50), torch.full_like(c_comp, 0.65)),
+                            ),
+                        )
+                        loss_comp = (
+                            F.binary_cross_entropy_with_logits(c_comp, c_y, reduction="none")
+                            + (1.0 - c_y) * fp_w * F.relu(c_comp + 0.35).pow(2)
+                            + 0.35 * c_y * F.relu(1.0 - c_comp).pow(2)
+                        ).mean()
+                        loss_marg = (
+                            F.binary_cross_entropy_with_logits(c_marg, c_y, reduction="none")
+                            + (1.0 - c_y) * fp_w * F.relu(c_marg + 0.35).pow(2)
+                            + 0.35 * c_y * F.relu(1.0 - c_marg).pow(2)
+                        ).mean()
+                        loss_cbag = (
+                            F.binary_cross_entropy_with_logits(c_cbl, c_y, reduction="none")
+                            + (1.0 - c_y) * fp_w * F.relu(c_cbl + 0.35).pow(2)
+                            + 0.25 * c_y * F.relu(1.0 - c_cbl).pow(2)
+                        ).mean()
+                    else:
+                        fp_w = torch.where(
+                            c_k == 6,
+                            torch.full_like(c_comp, 1.25),
+                            torch.where(
+                                c_k == 3,
+                                torch.full_like(c_comp, 1.00),
+                                torch.where(c_k == -1, torch.full_like(c_comp, 1.40), torch.full_like(c_comp, 0.55)),
+                            ),
+                        )
+                        loss_comp = (
+                            F.binary_cross_entropy_with_logits(c_comp, c_y, reduction="none")
+                            + (1.0 - c_y) * fp_w * F.relu(c_comp + 0.5).pow(2)
+                        ).mean()
+                        loss_marg = (
+                            F.binary_cross_entropy_with_logits(c_marg, c_y, reduction="none")
+                            + (1.0 - c_y) * fp_w * F.relu(c_marg + 0.5).pow(2)
+                        ).mean()
+                        loss_cbag = (
+                            F.binary_cross_entropy_with_logits(c_cbl, c_y, reduction="none")
+                            + (1.0 - c_y) * fp_w * F.relu(c_cbl + 0.5).pow(2)
+                        ).mean()
                     loss_pair = F.binary_cross_entropy_with_logits(c_mpl, c_y)
 
                     masked_comp = torch.where(c_mask, comp_q.float(), torch.full_like(comp_q.float(), -1e4))
@@ -2009,7 +2106,9 @@ def main() -> None:
         ema.to(device).eval()
 
         cal_info = _fit_live_parity_calibration_v4(
-            ema, val_df, fit_df, store, open_structs, components, ms_obj, mc_obj, device, seed=args.seed
+            ema, val_df, fit_df, store, open_structs, components, ms_obj, mc_obj, device,
+            precursor_da=(0.05 if args.v5_mode else args.precursor_da),
+            seed=args.seed,
         )
         best_state = {k: v.cpu().clone() for k, v in ema.state_dict().items()}
         ckpt_path = args.ckpt_dir / "best.pt"
@@ -2020,6 +2119,7 @@ def main() -> None:
                 "val_metrics": best_val,
                 "calibration": cal_info,
                 "provenance": prov,
+                "train_provenance": prov,
                 "n_params": n_params,
             },
             ckpt_path,
@@ -2107,15 +2207,18 @@ def main() -> None:
         )
 
     # 5A. Live-Parity W1 x library_open_v2 (406k, allow_cross_polarity=True) Head-to-Head vs C1PeakFormer v3!
+    h2_blk_s = pl.Series(sorted(h2_blocked_keys), dtype=pl.String).implode()
+    clean_open_structs = open_structs.filter(~pl.col("key").cast(pl.String).str.slice(0, 14).is_in(h2_blk_s))
     open2_pairs, open2_pair_stats = build_live_c1_pairs(
         w1_lists.rename({"bag_id": "qid"}),
         w1_bags_df.rename({"bag_id": "qid"}),
         lib_store,
         store,
-        open_structs,
-        precursor_da=0.02,
+        clean_open_structs,
+        precursor_da=0.05 if args.v5_mode else args.precursor_da,
         quarantine=True,
         exclude_same_lib=True,
+        exclude_keys=h2_blocked_keys,
         allow_cross_polarity=True,
     )
     if not open2_pairs.is_empty():
@@ -2280,15 +2383,26 @@ def main() -> None:
         perm_bags.rename({"bag_id": "qid"}),
         lib_store,
         store,
-        open_structs,
-        precursor_da=0.02,
+        clean_open_structs,
+        precursor_da=0.05 if args.v5_mode else args.precursor_da,
         quarantine=True,
         exclude_same_lib=True,
+        exclude_keys=h2_blocked_keys,
         allow_cross_polarity=True,
     )
+    if not sg_w1_pairs.is_empty():
+        q_arr_sg = sg_w1_pairs["query_row"].to_numpy()
+        r_arr_sg = sg_w1_pairs["lib_row"].to_numpy()
+        in_base_sg = r_arr_sg < n_lib_base
+        same_comp_sg = np.zeros(len(q_arr_sg), dtype=bool)
+        same_comp_sg[in_base_sg] = base_components[q_arr_sg[in_base_sg]] == base_components[r_arr_sg[in_base_sg]]
+        if same_comp_sg.any():
+            sg_w1_pairs = sg_w1_pairs.filter(pl.Series(~same_comp_sg))
+        if cw_anti is not None:
+            sg_w1_pairs = sg_w1_pairs.join(cw_anti, on=["query_row", "lib_row"], how="anti")
     sg_w1_c1 = score_candidate_pairs_bag_graph(
         sg_w1_pairs, lib_store, store, ema, device,
-        ref_structures=open_structs, mol_store=ms_obj, mol_cache_obj=mc_obj, use_fp16=True,
+        ref_structures=clean_open_structs, mol_store=ms_obj, mol_cache_obj=mc_obj, use_fp16=True,
     )
     sg_w1_strict = sg_w1_c1.filter(pl.col("bag_id").is_in(list(strict_bag_set)))
     sg_w1_res = {}
