@@ -127,9 +127,10 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
     """P1-1: Cached Tanimoto hard index must fail closed on v4_blocked_sha256 mismatch, blocked kh, or out-of-pool row."""
     import pytest
 
-    from casmi.specuni.expanded_data import validate_tanimoto_hard_cache
+    from casmi.specuni.expanded_data import LIBOPEN2_TANIMOTO_HARD_VERSION, validate_tanimoto_hard_cache
 
     good_meta = {
+        "version": LIBOPEN2_TANIMOTO_HARD_VERSION,
         "v4_leak_check": 0,
         "h2_mask_leak_check": 0,
         "v4_blocked_sha256": "abc123",
@@ -181,7 +182,18 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
             live_blocked_kh={999},
             live_pool_mc_rows={10},
         )
-    # Verify live_pool_mc_rows is required (not optional) and passed by LibOpen2RecipBagSource.load + max_db_per_formula check
+    # Stale v1 cache version fails closed
+    with pytest.raises(RuntimeError, match="embargo digest check"):
+        validate_tanimoto_hard_cache(
+            {**good_meta, "version": "specuni_libopen2_tanimoto_hard_v4h2_k24_v1"},
+            live_v4_blocked_sha256="abc123",
+            live_h2_mask_sha256="h2def",
+            hard_mc_rows=hr,
+            hard_kh=hk,
+            live_blocked_kh={999},
+            live_pool_mc_rows={10, 11, 12},
+        )
+    # Verify live_pool_mc_rows is required (not optional) and passed by LibOpen2RecipBagSource.load + max_db_per_formula/version checks
     import inspect
 
     sig = inspect.signature(validate_tanimoto_hard_cache)
@@ -189,6 +201,7 @@ def test_validate_tanimoto_hard_cache_fail_closed() -> None:
     src_load = inspect.getsource(LibOpen2RecipBagSource.load)
     assert "live_pool_mc_rows=live_pool_mc_rows" in src_load
     assert 'th_meta.get("max_db_per_formula", -1)' in src_load
+    assert 'th_meta.get("version", "")' in src_load
 
 
 def test_pinned_h2_embargo_mask_rejects_tampered_digest_and_includes_train_ik14s(tmp_path) -> None:

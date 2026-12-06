@@ -28,6 +28,7 @@ from casmi.specuni.data import DOMAIN_REBALANCE_WEIGHTS, ROOT
 TANIMOTO_HARD_K = 24
 DEFAULT_TANIMOTO_HARD_DIR = Path("data/cache/specuni_tanimoto_hard_v4_k24")
 DEFAULT_LIBOPEN2_TANIMOTO_HARD_DIR = Path("data/cache/specuni_libopen2_tanimoto_hard_v4h2_k24")
+LIBOPEN2_TANIMOTO_HARD_VERSION = "specuni_libopen2_tanimoto_hard_v4h2_k24_v2"
 
 
 @njit(cache=True)
@@ -1616,7 +1617,7 @@ def build_libopen2_tanimoto_hard_index(
     n_valid_per_owner = valid_hr.sum(axis=1)
     top1_tan = hard_tan_f32[:, 0][n_valid_per_owner > 0]
     meta = {
-        "version": "specuni_libopen2_tanimoto_hard_v4h2_k24_v1",
+        "version": LIBOPEN2_TANIMOTO_HARD_VERSION,
         "k": int(k),
         "max_db_per_formula": int(max_db_per_formula),
         "fp_bitorder": "big",
@@ -1652,7 +1653,8 @@ def validate_tanimoto_hard_cache(
 ) -> None:
     """Fail-closed validation of cached Tanimoto hard-rival index against live V4+H2 embargo closure & live pool."""
     if (
-        int(th_meta.get("v4_leak_check", -1)) != 0
+        str(th_meta.get("version", "")) != LIBOPEN2_TANIMOTO_HARD_VERSION
+        or int(th_meta.get("v4_leak_check", -1)) != 0
         or int(th_meta.get("h2_mask_leak_check", -1)) != 0
         or str(th_meta.get("h2_embargo_mask_sha256", "")) != str(live_h2_mask_sha256)
         or str(th_meta.get("v4_blocked_sha256", "")) != str(live_v4_blocked_sha256)
@@ -2016,7 +2018,8 @@ class LibOpen2RecipBagSource:
             if not need_build:
                 th_meta = json.loads((th_dir / "meta.json").read_text())
                 if (
-                    str(th_meta.get("v4_blocked_sha256", "")) != live_v4_sha
+                    str(th_meta.get("version", "")) != LIBOPEN2_TANIMOTO_HARD_VERSION
+                    or str(th_meta.get("v4_blocked_sha256", "")) != live_v4_sha
                     or str(th_meta.get("h2_embargo_mask_sha256", "")) != str(blk_receipt["h2_embargo_mask_sha256"])
                     or int(th_meta.get("max_db_per_formula", -1)) != int(max_db_per_formula)
                 ):
