@@ -172,6 +172,43 @@ def select_query_only_top_m_analogs(
     return sel_a
 
 
+def load_owner_scan_lists(
+    spectra_parquet: Path,
+    owner_mol_ids: np.ndarray,
+    owner_is_neg: np.ndarray,
+    fallback_rows: np.ndarray,
+    *,
+    max_scans: int = 8,
+) -> list[list[int]]:
+    """Select up to `max_scans` same-polarity HR `store_row`s per owner from `library_open_v2/spectra.parquet`.
+
+    Guarantees training retrieval (`encode_query_bags_specembed`) and delta-spectrum scoring
+    read the EXACT same scan list per owner (100% train/eval parity).
+    """
+    mol_list = sorted({int(m) for m in owner_mol_ids})
+    spec_df = pl.read_parquet(
+        spectra_parquet, columns=["mol_id", "store_row", "mode", "high_res"]
+    ).filter(pl.col("high_res") & pl.col("mol_id").is_in(mol_list))
+
+    by_mol_pol: dict[tuple[int, bool], list[int]] = {}
+    for mid_v, sr_v, mode_v in spec_df.select("mol_id", "store_row", "mode").iter_rows():
+        sr = int(sr_v)
+        if sr < 0:
+            continue
+        k = (int(mid_v), str(mode_v) == "negative")
+        lst = by_mol_pol.setdefault(k, [])
+        if len(lst) < max_scans:
+            lst.append(sr)
+
+    out: list[list[int]] = []
+    for mid, is_neg, fb in zip(owner_mol_ids, owner_is_neg, fallback_rows, strict=True):
+        scans = list(by_mol_pol.get((int(mid), bool(is_neg)), ()))
+        if not scans and int(fb) >= 0:
+            scans = [int(fb)]
+        out.append(scans)
+    return out
+
+
 def filter_embargoed_mc_rows(
     mc_rows_2d: np.ndarray,
     mc_row_to_mkey: dict[int, str],

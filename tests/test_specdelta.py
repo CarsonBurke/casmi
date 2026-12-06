@@ -373,3 +373,32 @@ def test_swapguard_strict_derangement_and_fail_closed_metrics() -> None:
     assert res_cov["pass_strict"] is False
 
 
+def test_owner_scan_lists_store_row_schema(tmp_path) -> None:
+    """Verify `load_owner_scan_lists` projects `store_row` (not `row`), filters HR & polarity, and caps at max_scans."""
+    import polars as pl
+
+    from casmi.specworld.specdelta import load_owner_scan_lists
+
+    sp_path = tmp_path / "spectra.parquet"
+    pl.DataFrame(
+        {
+            "mol_id": [1, 1, 1, 1, 2, 3],
+            "store_row": [10, 11, 12, 13, 20, 30],
+            "mode": ["positive", "positive", "negative", "positive", "negative", "positive"],
+            "high_res": [True, True, True, False, True, False],
+        }
+    ).write_parquet(sp_path)
+
+    scan_lists = load_owner_scan_lists(
+        sp_path,
+        np.array([1, 2, 3], dtype=np.int64),
+        np.array([False, True, False], dtype=np.bool_),
+        np.array([99, 98, 97], dtype=np.int64),
+        max_scans=8,
+    )
+    # mol 1 pos HR -> [10, 11] (excludes neg row 12 and low-res row 13)
+    # mol 2 neg HR -> [20]
+    # mol 3 pos HR empty -> falls back to [97]
+    assert scan_lists == [[10, 11], [20], [97]]
+
+

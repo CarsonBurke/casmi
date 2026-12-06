@@ -31,6 +31,7 @@ if str(_WT_ROOT) not in sys.path:
 
 from casmi import usage  # noqa: E402
 from casmi.analogs_embed import (  # noqa: E402
+    encode_query_bags_specembed,
     load_specembed_checkpoint,
     validate_specembed_index_compatibility,
 )
@@ -48,6 +49,7 @@ from casmi.specworld.specdelta import (  # noqa: E402
     canonical_keys_for_candidates,
     encode_packed_spectra_specembed,
     filter_embargoed_mc_rows,
+    load_owner_scan_lists,
     load_v4_h2_embargo_keys,
     merge_peaks_sorted,
     score_candidate_against_analogs,
@@ -361,10 +363,32 @@ def prepack_training_corpus(
     n_sel = len(keep)
     print(f"[Prep Train] Selected {n_sel} clean owners (val={int(sel_is_val.sum())})", flush=True)
 
-    # Retrieve top-18 non-exact analogs for all n_sel owners using precomputed SpecEmbed-v3 embeddings!
+    # Select exact same-polarity HR scan lists (`store_row`) per owner so retrieval & pair scoring
+    # read the EXACT same scan(s) (100% train/eval parity; never pooled cross-mode embeddings!)
+    owner_is_neg = np.array([se_pos_row[i] < 0 for i in sel_se_idx], dtype=np.bool_)
+    owner_fallback = np.where(owner_is_neg, se_neg_row[sel_se_idx], se_pos_row[sel_se_idx])
+    owner_fallback = np.where(owner_fallback >= 0, owner_fallback, se_rep_row[sel_se_idx])
+    owner_scan_lists = load_owner_scan_lists(
+        check_unsealed(DATA / "library_open_v2/spectra.parquet"),
+        se_mol_ids[sel_se_idx],
+        owner_is_neg,
+        owner_fallback,
+        max_scans=8,
+    )
+
+    lib_store = SpectrumStore(check_unsealed(DATA / "library_open_v2/spectra_store"))
+    se_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    se_model_tr, _ = load_specembed_checkpoint(check_unsealed(SE3_CKPT), se_dev)
+    se_model_tr.eval()
+    pack_q = pl.DataFrame({"qid": np.arange(n_sel, dtype=np.int64), "spectra": owner_scan_lists})
+    z_owners_t, _, _ = encode_query_bags_specembed(
+        se_model_tr, pack_q, lib_store, se_dev, use_fp16=(se_dev.type == "cuda")
+    )
+    z_owners = z_owners_t.float().cpu().numpy()
+    del se_model_tr, z_owners_t
+
+    # Retrieve top-18 analogs from the EXACT encoded query scan(s) (strictly query-spectrum-only!)
     emb = np.load(check_unsealed(LIB_SE3_DIR / "embeddings.npy"), mmap_mode="r")
-    z_owners = np.asarray(emb[sel_se_idx], dtype=np.float32)
-    # Chunked top-K in batches of 4096 owners to bound RAM (< 2 GB)
     top_n = max(16, top_m * 3)
     top_v = np.empty((n_sel, top_n), dtype=np.float32)
     top_i = np.empty((n_sel, top_n), dtype=np.int64)
@@ -373,11 +397,10 @@ def prepack_training_corpus(
         bv, bi = _topk_cpu(z_owners[b0:b1], emb, se_blocked, top_n=top_n, chunk=65536)
         top_v[b0:b1] = bv
         top_i[b0:b1] = bi
-    print(f"[Prep Train] SpecEmbed-v3 top-{top_n} retrieval done in {time.monotonic()-t0:.1f}s", flush=True)
+    print(f"[Prep Train] SpecEmbed-v3 exact-scan top-{top_n} retrieval done in {time.monotonic()-t0:.1f}s", flush=True)
 
     # Select top-M polarity-matched analogs strictly from query spectrum ONLY (EXACT same contract as eval;
     # NEVER pre-exclude owner before filling top-M! Per-candidate masking happens strictly at scoring time.)
-    owner_is_neg = np.array([se_pos_row[i] < 0 for i in sel_se_idx], dtype=np.bool_)
     owner_analogs: list[list[tuple[int, float]]] = []
     uniq_ana_se: set[int] = set()
     for qi in range(n_sel):
@@ -428,33 +451,7 @@ def prepack_training_corpus(
             perm_idx[qi] = chosen
     assert not bool(np.any(sel_is_val[perm_idx] != sel_is_val)), "Cross-split permutation donor detected!"
 
-    lib_store = SpectrumStore(check_unsealed(DATA / "library_open_v2/spectra_store"))
-    # Align owner consensus spectra with multi-scan SpecEmbed-v3 bag pooling (<= 8 same-polarity scans per mol_id)
-    sel_mol_set = {int(se_mol_ids[i]) for i in sel_se_idx}
-    lib_spec_df = (
-        pl.read_parquet(check_unsealed(DATA / "library_open_v2/spectra.parquet"), columns=["mol_id", "row", "mode"])
-        .filter(pl.col("mol_id").is_in(list(sel_mol_set)))
-    )
-    owner_scan_map: dict[tuple[int, bool], list[int]] = {}
-    for mid_v, r_v, mode_v in lib_spec_df.iter_rows():
-        k_m = (int(mid_v), str(mode_v) == "negative")
-        lst = owner_scan_map.setdefault(k_m, [])
-        if len(lst) < 8:
-            lst.append(int(r_v))
-
-    def _get_lib_peaks(se_i: int, is_neg: bool, *, multi_scan: bool = False) -> tuple[np.ndarray, np.ndarray, float]:
-        if multi_scan:
-            rows_s = owner_scan_map.get((int(se_mol_ids[se_i]), is_neg), [])
-        else:
-            r = int(se_neg_row[se_i] if is_neg else se_pos_row[se_i])
-            if r < 0:
-                r = int(se_rep_row[se_i])
-            rows_s = [r] if (0 <= r < len(lib_store)) else []
-        if not rows_s:
-            r = int(se_neg_row[se_i] if is_neg else se_pos_row[se_i])
-            if r < 0:
-                r = int(se_rep_row[se_i])
-            rows_s = [r] if (0 <= r < len(lib_store)) else []
+    def _get_peaks_from_rows(rows_s: list[int]) -> tuple[np.ndarray, np.ndarray, float]:
         mzs_l, ws_l = [], []
         pmz = 0.0
         for r in rows_s:
@@ -476,6 +473,12 @@ def prepack_training_corpus(
             return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float32), 0.0
         mz_c, w_c = merge_peaks_sorted(np.concatenate(mzs_l), np.concatenate(ws_l), max_peaks=64)
         return mz_c, w_c, pmz
+
+    def _get_lib_peaks(se_i: int, is_neg: bool) -> tuple[np.ndarray, np.ndarray, float]:
+        r = int(se_neg_row[se_i] if is_neg else se_pos_row[se_i])
+        if r < 0:
+            r = int(se_rep_row[se_i])
+        return _get_peaks_from_rows([r] if r >= 0 else [])
 
     x_real = np.zeros((n_sel, k_cands, top_m, N_PAIR_FEATURES), dtype=np.float16)
     v_real = np.zeros((n_sel, k_cands, top_m), dtype=np.bool_)
@@ -533,7 +536,7 @@ def prepack_training_corpus(
         ):
             is_neg = bool(owner_is_neg[src_qi])
             c_mass = -PROTON_MASS if is_neg else PROTON_MASS
-            mz_q, w_q, pmz_q = _get_lib_peaks(int(sel_se_idx[src_qi]), is_neg, multi_scan=True)
+            mz_q, w_q, pmz_q = _get_peaks_from_rows(owner_scan_lists[src_qi])
             if mz_q.shape[0] == 0:
                 continue
             m_cnt, ana_sim, ana_mass, ana_mc_rows, ana_mkeys, ana_mz_cat, ana_w_cat, p_off, ana_h_cat, a_off = _pack_analogs_for(src_qi)
