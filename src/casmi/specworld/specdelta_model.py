@@ -22,8 +22,9 @@ import torch.nn.functional as F
 
 from casmi.specworld.specdelta import N_PAIR_FEATURES
 
-# Indices strictly excluding `mu_cons` (index 3) for pure peak-shift localization branch
-SHIFT_ONLY_INDICES: tuple[int, ...] = tuple(i for i in range(N_PAIR_FEATURES) if i != 3)
+# Indices strictly independent of `mu_cons` (index 3) and ALL `mu_cons`-derived centered/contradiction
+# coordinates (indices 11..15, 18..19, 24..25): pure shift/conserved/novel/vanish ion & raw alignment only!
+SHIFT_ONLY_INDICES: tuple[int, ...] = (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 16, 17, 20, 21, 22, 23)
 
 
 @dataclass
@@ -200,7 +201,7 @@ def specdelta_loss(
         cnt = vf.sum(dim=-1, keepdim=True).clamp(min=1.0)
         for tag, sr, sp, mult in (
             ("full", s_real_full, s_perm_full, 1.0),
-            ("shift", s_real_shift, s_perm_shift, w_shift),
+            ("shift", s_real_shift, s_perm_shift, 1.0),
         ):
             mu_p = (sp * vf).sum(dim=-1, keepdim=True) / cnt
             diff_p = (sp - mu_p) * vf

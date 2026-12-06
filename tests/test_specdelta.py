@@ -9,8 +9,8 @@ from rdkit.Chem import Descriptors
 
 from casmi.molstore import atom_features, bond_features, process_smiles
 from casmi.specworld.specdelta import (
-    PROTON_MASS,
     N_PAIR_FEATURES,
+    PROTON_MASS,
     atom_conservation_scores,
     score_candidate_against_analogs,
     wl_atom_hashes,
@@ -81,7 +81,7 @@ def test_synthetic_isomer_conserved_vs_shifted_separation() -> None:
 
     # Query spectrum S_Q (of C1): Ring 1 CONSERVED (105.0335), Ring 2 SHIFTED (+14.01565 -> 135.0441)
     mz_q = np.array([105.03349, 121.02841 + delta_m], dtype=np.float64)
-    w_q = np.array([0.5, 0.5], dtype=np.float32)
+    w_q = np.array([0.7, 0.3], dtype=np.float32)
     pmz_q = mass_c1 + PROTON_MASS
 
     def _run(rec, ff, fm, mass, mirror=False):
@@ -206,9 +206,139 @@ def test_specdelta_net_masking_and_mu_cons_invariance() -> None:
     _, s_shift2 = model(x2, valid)
     assert torch.allclose(s_shift, s_shift2, atol=0.0, rtol=0.0)
 
-    # Pure-physics allowlist check for Clean Slim-Stack Issuer v2
+    # Explicit pure-physics allowlist check for Clean Slim-Stack Issuer v2 (rejects arbitrary sdelta_*)
     assert is_allowed_extra_physics_col("sdelta_score")
     assert is_allowed_extra_physics_col("sdelta_shift_align")
+    assert not is_allowed_extra_physics_col("sdelta_catalogue_flag")
     assert not is_allowed_extra_physics_col("sdelta_in_library")
     assert not is_allowed_extra_physics_col("sdelta_pc_sids")
+
+
+def test_upstream_mu_cons_perturbation_zero_ulp_shift_align() -> None:
+    """Perturbing `mu_cons` UPSTREAM inside `score_candidate_analog_pair` (which alters feat[3] and
+    all centered/contradiction features) MUST leave `sdelta_shift_align` 0.0 ULP invariant."""
+    import torch
+
+    from casmi.specworld.specdelta import score_candidate_analog_pair
+    from casmi.specworld.specdelta_model import SpecDeltaConfig, SpecDeltaNetV1
+
+    smi_a = "O=C(c1ccccc1)c1ccc(O)cc1"
+    smi_c1 = "Cc1cc(O)ccc1C(=O)c1ccccc1"
+    rec_a, _, _, mass_a = _pack_mol(smi_a)
+    rec_c1, ff1, fm1, mass_c1 = _pack_mol(smi_c1)
+    h_a = wl_atom_hashes(rec_a.atom_feat, rec_a.bonds, rec_a.bond_feat)
+    h_c = wl_atom_hashes(rec_c1.atom_feat, rec_c1.bonds, rec_c1.bond_feat)
+    ac, am = atom_conservation_scores(h_c, h_a)
+
+    mz_a = np.array([105.03349, 121.02841], dtype=np.float64)
+    w_a = np.array([0.5, 0.5], dtype=np.float32)
+    delta_m = mass_c1 - mass_a
+    mz_q = np.array([105.03349, 121.02841 + delta_m], dtype=np.float64)
+    w_q = np.array([0.7, 0.3], dtype=np.float32)
+    pmz_q = mass_c1 + PROTON_MASS
+
+    f_lo = score_candidate_analog_pair(
+        mz_q, w_q, pmz_q, PROTON_MASS, mz_a, w_a, delta_m, 0.85,
+        rec_c1.atom_feat.shape[0], ac, am,
+        rec_c1.frag_lo, rec_c1.frag_hi, rec_c1.frag_cuts, ff1, fm1,
+        mu_cons_override=0.15,
+    )
+    f_hi = score_candidate_analog_pair(
+        mz_q, w_q, pmz_q, PROTON_MASS, mz_a, w_a, delta_m, 0.85,
+        rec_c1.atom_feat.shape[0], ac, am,
+        rec_c1.frag_lo, rec_c1.frag_hi, rec_c1.frag_cuts, ff1, fm1,
+        mu_cons_override=0.85,
+    )
+    # Upstream mu_cons perturbation must actually change mu_cons and centered features
+    assert f_lo[3] != f_hi[3]
+    assert f_lo[13] != f_hi[13] and f_lo[14] != f_hi[14] and f_lo[25] != f_hi[25]
+
+    torch.manual_seed(1)
+    model = SpecDeltaNetV1(SpecDeltaConfig(d_model=32, n_heads=2, n_layers=1, d_shift=16)).eval()
+    v = torch.ones(1, 1, 1, dtype=torch.bool)
+    _, s_lo = model(torch.from_numpy(f_lo).view(1, 1, 1, N_PAIR_FEATURES), v)
+    _, s_hi = model(torch.from_numpy(f_hi).view(1, 1, 1, N_PAIR_FEATURES), v)
+    assert torch.allclose(s_lo, s_hi, atol=0.0, rtol=0.0)
+
+
+def test_embargo_hard_rivals_and_canonical_keto_enol_keys() -> None:
+    """Verify live embargo filtering of cached hard-rival rows and canonical keto/enol key resolution."""
+    import polars as pl
+
+    from casmi.specworld.specdelta import canonical_keys_for_candidates, filter_embargoed_mc_rows
+
+    # 1. Keto/enol tautomer parity (acetone vs propen-2-ol -> identical canonical metric_key)
+    df_taut = pl.DataFrame({"smiles": ["CC(=O)C", "CC(O)=C"]})
+    ks = canonical_keys_for_candidates(df_taut)
+    assert ks[0] == ks[1] and len(ks[0]) == 14
+
+    # 2. Fail-closed when only raw ik14 is present (no metric_key/key/smiles)
+    with pytest.raises(ValueError, match="refusing unsafe raw 'ik14' fallback"):
+        canonical_keys_for_candidates(pl.DataFrame({"ik14": ["AAAAAAAAAAAAAA"]}))
+
+    # 3. Live embargo filtering on cached hard-rival rows
+    mc_rows = np.array([[10, 20, 30, -1], [20, 40, 50, 60]], dtype=np.int64)
+    lut = {10: "CLEANKEY000001", 20: "FORBIDH2000001", 30: "CLEANKEY000002", 40: "FORBIDV4000001", 50: "CLEANKEY000003"}
+    forbid = {"FORBIDH2000001", "FORBIDV4000001"}
+    filtered, n_drop = filter_embargoed_mc_rows(mc_rows, lut, forbid)
+    # Row 20 dropped twice, row 40 dropped once, row 60 (missing from lut) dropped once -> 4 total
+    assert n_drop == 4
+    assert filtered.tolist() == [[10, -1, 30, -1], [-1, -1, 50, -1]]
+
+
+def test_swapguard_strict_derangement_and_fail_closed_metrics() -> None:
+    """Verify 1-to-1 acquisition-matched disjoint-scan SwapGuard derangement and fail-closed NaN metrics."""
+    import math
+
+    import polars as pl
+
+    from casmi.specworld.specdelta import (
+        build_matched_swapguard_perm as _build_matched_swapguard_perm,
+    )
+    from casmi.specworld.specdelta import (
+        swapguard_metrics as _swapguard_metrics,
+    )
+
+    # Two strata: stratum A (4 bags, bags 0&1 share scan 100!) and stratum B (3 bags) + singleton C (1 bag)
+    bags = pl.DataFrame(
+        {
+            "bag_id": [0, 1, 2, 3, 10, 11, 12, 99],
+            "spectra": [[100, 101], [100, 102], [103], [104], [200], [201], [202], [300]],
+            "truth_formula": ["C10H10O", "C10H10O", "C11H12O", "C12H14O", "C20H20O2", "C21H22O2", "C22H24O2", "C30H30O3"],
+            "pool": ["np", "np", "np", "np", "pub", "pub", "pub", "solo"],
+            "adducts": [["[M+H]+"]] * 8,
+        }
+    )
+    pmap = _build_matched_swapguard_perm(bags)
+    # Singleton stratum bag 99 must NOT be matched (zero cross-stratum swap)
+    assert 99 not in pmap
+    # All 7 bags in strata A & B must be matched 1-to-1 with zero donor reuse!
+    assert set(pmap.keys()) == {0, 1, 2, 3, 10, 11, 12}
+    donor_tuples = [tuple(v) for v in pmap.values()]
+    assert len(set(donor_tuples)) == len(donor_tuples), "Donor reuse detected!"
+
+    scan_by_bid = {int(r[0]): set(r[1]) for r in bags.select("bag_id", "spectra").iter_rows()}
+    pool_by_bid = {int(r[0]): str(r[1]) for r in bags.select("bag_id", "pool").iter_rows()}
+    form_by_bid = {int(r[0]): str(r[1]) for r in bags.select("bag_id", "truth_formula").iter_rows()}
+    scans_to_bid = {tuple(r[1]): int(r[0]) for r in bags.select("bag_id", "spectra").iter_rows()}
+    for bid, d_scans in pmap.items():
+        d_bid = scans_to_bid[tuple(d_scans)]
+        assert d_bid != bid
+        assert pool_by_bid[d_bid] == pool_by_bid[bid]
+        assert form_by_bid[d_bid] != form_by_bid[bid]
+        assert scan_by_bid[bid].isdisjoint(set(d_scans))
+
+    # Fail-closed metrics: constant/empty scores must produce NaN and pass_strict=False (never 0.0!)
+    const_df = pl.DataFrame(
+        {
+            "bag_id": [0, 0, 0, 1, 1, 1],
+            "ik14": ["A", "B", "C", "D", "E", "F"],
+            "is_true": [True, False, False, True, False, False],
+            "s": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        }
+    )
+    res = _swapguard_metrics(const_df, const_df, "s")
+    assert math.isnan(res["med_rho"]) and math.isnan(res["z_perm_true"])
+    assert res["pass_strict"] is False
+
 

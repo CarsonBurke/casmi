@@ -3,7 +3,7 @@ date: 2026-12-05
 line: specworld
 arm: specdelta-v1
 status: completed
-result: SpecDelta v1 (335k params, 0.72 GiB VRAM, 4/4 strict k64+k128 SwapGuard PASS) delivers +0.0577 MRR on W1 (13.6% SF gap closure) & +0.0191 MRR on H1 on top of Fwd6b, and 0.724 mu_cons-free SF-AUC on NP500
+result: SpecDelta v1 (335k params, 0.71 GiB VRAM) delivers +0.0536 MRR on W1 (13.8% SF gap closure) & +0.0239 MRR on H1 on top of Fwd6b; 0.0 ULP mu_cons-free sdelta_shift_align passes strict 1-to-1 SwapGuard (k64+k128, 96% comparable)
 topics: analogs, forward-model, neural-ranker, eval-protocol, shortcut-leakage
 ---
 
@@ -70,3 +70,18 @@ ZERO NIST, ZERO third-party pretrained weights, ZERO `pc_sids`, ZERO `in_library
 - **Artifacts:**
   - Checkpoint & report: `runs/specworld/specdelta_v1/best.pt`, `runs/specworld/specdelta_v1/eval_report.json`
   - Pure-physics export for `Clean Slim-Stack Issuer v2` (`--extra-physics-dir`, allowlisted `sdelta_score`, `sdelta_shift_align`): `data/tmp/specdelta_v1_20261205/export/{h1,np500,w1,sg_right,sg_perm}.parquet`.
+
+### 2026-12-06 Audit Hardening & Strict 1-to-1 SwapGuard Verification (`mlq 33289` + `mlq 33292`)
+Following `codex-retainer` (`baca419b`) review, hardened all 5 audit findings:
+1. **Live canonical embargo verification & provenance:** Added `filter_embargoed_mc_rows` using `casmi.chem.metric_keys()` on all cached hard-rival rows (`hard_mc_rows.npy`) against live V4+H2 embargo keys. Provenance note: the frozen retrieval encoder `SpecEmbed-v3` (`runs/analogs/specembed_ann_v3/best.pt`) is V4-clean (not H2-masked), while the `library_open_v2` retrieval index and all training owners/rivals are strictly V4+H2-embargoed (`72,866` keys including `train_ik14s`).
+2. **Canonical `metric_key(A) == metric_key(C)` masking & split-disjoint perms:** `canonical_keys_for_candidates` now fails closed on missing `metric_key`/`key`/`smiles` (never raw `ik14` fallback), catching keto/enol tautomers (`CC(=O)C` vs `CC(O)=C`). Training permutation donors are strictly restricted within-split (`train -> train`, `val -> val`).
+3. **True `0.0 ULP` upstream `mu_cons`-free `sdelta_shift_align`:** Restricted `SHIFT_ONLY_INDICES` to the 16 features with zero mathematical dependence on `mu_cons` (removing `mu_cons` and all centered/contradiction features derived from it); verified `0.0 ULP` invariance under upstream `mu_cons` perturbation inside `score_candidate_analog_pair`.
+4. **Strict closed 1-to-1 acquisition-matched disjoint-scan SwapGuard derangement (`mlq 33289`, `942/975` matched bags, `0` donor reuse, `0` shared scans, `0` cross-stratum swaps) + fail-closed `NaN` metrics & `>= 80%` comparable-coverage gate (`mlq 33292`, `334,808` params, `63.24 s`, `0.714 GiB` VRAM, `best_val_mrr = 0.81614`):**
+   - **H1-k128:** `sf_auc_score = 0.6469`, `sf_auc_shift = 0.5498`; orthogonal lift on `Fwd6b` (`0.32651`) -> **`0.35035` (`+0.02385` MRR, `5.24%` SF oracle gap closure)**; `sdelta_shift_align` `a=0.05` -> `0.33331` (`+0.00680`).
+   - **W1 Strict (`2,736q`):** `sf_auc_score = 0.8010`, `sf_auc_shift = 0.7475`, standalone `strict_2736 = 0.24620` (`C2=0.31459`, `disjoint_1713=0.23033`); orthogonal lift on `Fwd6b` (`0.34896`) -> **`0.40259` (`+0.05363` MRR, `13.83%` SF oracle gap closure)**; `sdelta_shift_align` `a=0.10` -> `0.38058` (`+0.03162`).
+   - **NP500-k128:** standalone `mrr_score = 0.19181`, `sf_auc_score = 0.7586`, `sf_auc_shift = 0.6899`.
+   - **Strict 1-to-1 SwapGuard (`n_total = 942`, `n_with_truth = 463` k128 / `457` k64):**
+     - `k128 sdelta_shift_align`: `n_comp_rho=905 (96.1%)`, `n_comp_z=452 (97.6%)`, `right=0.15309`, `perm=0.05006`, `med_rho=-0.00928`, `z_perm_true=-0.05115` -> **PASS STRICT**.
+     - `k64 sdelta_shift_align`: `n_comp_rho=905 (96.1%)`, `n_comp_z=446 (97.6%)`, `right=0.15938`, `perm=0.05708`, `med_rho=-0.00693`, `z_perm_true=-0.03612` -> **PASS STRICT**.
+     - `k128 sdelta_score`: `right=0.19149`, `perm=0.05730` (`<=0.095`), `med_rho=0.06916` (`<=0.100`), `z_perm_true=-0.09864` (`<=0.020`) — passes all 3 thresholds; `pass_strict=false` solely because `614/942` permuted bags collapse to exact constant `0.0` (`n_comp_rho=328/942`, `n_comp_z=183/463`). Same on `k64` (`perm=0.06514`, `med_rho=0.07794`, `z_perm_true=-0.08851`, `n_comp_rho=316/942`).
+5. **Explicit Issuer allowlist:** Removed wildcard `sdelta_` prefix from `ALLOWED_EXTRA_PHYSICS_PREFIXES` and allowlisted ONLY exact `{"sdelta_score", "sdelta_shift_align"}` in `ALLOWED_EXTRA_PHYSICS_EXACT` (rejecting arbitrary `sdelta_catalogue_flag`).

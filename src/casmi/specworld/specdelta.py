@@ -38,11 +38,11 @@ from numba import njit
 
 from casmi.analogs_embed import (
     MAX_ADDUCT_ID,
-    adduct_neutral_offset_lut,
     pack_scans_batch,
     pool_bag_embeddings,
 )
-from casmi.e2s.kpack import PackedSpectra, PackedStore
+from casmi.chem import metric_keys
+from casmi.e2s.kpack import PackedSpectra
 from casmi.generate.modular_np import load_v4_embargo_keys
 from casmi.molstore import atom_features, bond_features
 from casmi.specworld.data import check_unsealed
@@ -120,6 +120,43 @@ def load_v4_h2_embargo_keys(data_root: Path, *, verify_sha256: bool = True) -> t
                 if t:
                     forbid.add(str(t)[:14])
     return forbid, {"mask_sha256": mask_sha, "structures_sha256": struct_sha}
+
+
+def canonical_keys_for_candidates(cands_df: pl.DataFrame, *, workers: int = 1) -> list[str]:
+    """Resolve canonical 14-char metric keys for candidate rows. Fail closed (NEVER fall back to raw ik14)."""
+    if "metric_key" in cands_df.columns:
+        return [str(k or "")[:14] for k in cands_df["metric_key"].to_list()]
+    if "key" in cands_df.columns:
+        return [str(k or "")[:14] for k in cands_df["key"].to_list()]
+    if "smiles" in cands_df.columns:
+        mks = metric_keys(cands_df["smiles"].to_list(), workers=workers)
+        return [str(k or "")[:14] for k in mks.tolist()]
+    raise ValueError(
+        "Candidates table lacks canonical 'metric_key'/'key' and 'smiles'; refusing unsafe raw 'ik14' fallback."
+    )
+
+
+def filter_embargoed_mc_rows(
+    mc_rows_2d: np.ndarray,
+    mc_row_to_mkey: dict[int, str],
+    forbid_keys: set[str],
+) -> tuple[np.ndarray, int]:
+    """Mask out any cached hard-rival `mc_row` whose canonical metric_key is in `forbid_keys`.
+
+    Returns `(filtered_mc_rows_2d, n_dropped)`.
+    """
+    out = np.array(mc_rows_2d, dtype=np.int64, copy=True)
+    n_dropped = 0
+    for i in range(out.shape[0]):
+        for j in range(out.shape[1]):
+            mr = int(out[i, j])
+            if mr < 0:
+                continue
+            mk = mc_row_to_mkey.get(mr, "")
+            if (not mk) or (mk in forbid_keys):
+                out[i, j] = -1
+                n_dropped += 1
+    return out, n_dropped
 
 
 # ---------------------------------------------------------------------------
@@ -460,8 +497,9 @@ def score_candidate_analog_pair(
     formula_mass: np.ndarray,
     ppm: float = 15.0,
     abs_tol: float = 0.005,
+    mu_cons_override: float = -1.0,
 ) -> np.ndarray:
-    """Compute the 24-dim fragment-aligned delta-spectrum physics vector for one `(S_Q, C, S_A, A)` tuple.
+    """Compute the 26-dim fragment-aligned delta-spectrum physics vector for one `(S_Q, C, S_A, A)` tuple.
 
     Requires `formula_mass` sorted in ascending order (standard in `PackedStore(sort_formulas=True)`).
     """
@@ -474,10 +512,13 @@ def score_candidate_analog_pair(
     if n_atoms <= 0 or mz_q.shape[0] == 0 or mz_a.shape[0] == 0 or formula_mass.shape[0] == 0:
         return feat
 
-    mu_cons = 0.0
-    for i in range(n_atoms):
-        mu_cons += float(atom_cons[i])
-    mu_cons /= float(n_atoms)
+    if mu_cons_override >= 0.0:
+        mu_cons = float(mu_cons_override)
+    else:
+        mu_cons = 0.0
+        for i in range(n_atoms):
+            mu_cons += float(atom_cons[i])
+        mu_cons /= float(n_atoms)
     mu_mod = 1.0 - mu_cons
     feat[3] = np.float32(mu_cons)
 
@@ -994,3 +1035,196 @@ def encode_packed_spectra_specembed(
     )
     z_q = torch.nan_to_num(z_q, nan=0.0, posinf=0.0, neginf=0.0).to(torch.float16)
     return z_q, q_is_neg_only
+
+
+def expected_rr25_canonical(
+    df: pl.DataFrame,
+    q_col: str,
+    t_col: str,
+    sc_col: str,
+    denom: int,
+    *,
+    key_col: str = "ik14",
+) -> float:
+    """Canonical-key expected RR@25 with exact expectation over tied ranks."""
+    agg = df.group_by([q_col, key_col]).agg(
+        pl.col(sc_col).max().alias("_sc"),
+        pl.col(t_col).any().alias("_t"),
+    )
+    tot_rr = 0.0
+    for _, grp in agg.group_by(q_col, maintain_order=False):
+        tr = grp["_t"].to_numpy()
+        if not tr.any():
+            continue
+        sc = grp["_sc"].to_numpy().astype(np.float64)
+        t_sc = float(sc[tr].max())
+        gt = int((sc > t_sc).sum())
+        eq = int((sc == t_sc).sum())
+        ranks = np.arange(gt + 1, gt + eq + 1, dtype=np.float64)
+        tot_rr += float(np.where(ranks <= 25.0, 1.0 / ranks, 0.0).mean())
+    return tot_rr / float(max(1, denom))
+
+
+def build_matched_swapguard_perm(bags_df: pl.DataFrame) -> dict[int, list[int]]:
+    """Build a strict closed 1-to-1 acquisition-matched disjoint-scan derangement over bags.
+
+    Invariants enforced by construction & assertion:
+      - Zero donor reuse (strict 1-to-1 bijection within each acquisition stratum)
+      - Zero self-swaps (`donor_bag != target_bag`)
+      - Zero cross-stratum swaps (matched by `(pool, adducts)` acquisition stratum when present)
+      - Zero shared scan IDs (`set(scans_target).isdisjoint(set(scans_donor))`)
+      - Strictly different formula (or `|mass_target - mass_donor| > 1.0` when formula unavailable)
+    """
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import maximum_bipartite_matching
+
+    bids = [int(x) for x in bags_df["bag_id"].to_list()]
+    scans = [[int(s) for s in sl] for sl in bags_df["spectra"].to_list()]
+    scan_sets = [frozenset(sl) for sl in scans]
+    forms = [str(x or "") for x in bags_df["truth_formula"].to_list()] if "truth_formula" in bags_df.columns else [""] * len(bids)
+    mass_col = "mass" if "mass" in bags_df.columns else ("precursor_mz" if "precursor_mz" in bags_df.columns else None)
+    masses = [float(x) if (x is not None and np.isfinite(x)) else 0.0 for x in bags_df[mass_col].to_list()] if mass_col else [0.0] * len(bids)
+
+    pools = [str(x or "") for x in bags_df["pool"].to_list()] if "pool" in bags_df.columns else [""] * len(bids)
+    if "adducts" in bags_df.columns:
+        adducts_k = [tuple(sorted(str(a) for a in (x or ()))) for x in bags_df["adducts"].to_list()]
+    else:
+        adducts_k = [() for _ in bids]
+
+    strata: dict[tuple[str, tuple[str, ...]], list[int]] = {}
+    for i in range(len(bids)):
+        if not scans[i]:
+            continue
+        sk = (pools[i], adducts_k[i])
+        strata.setdefault(sk, []).append(i)
+
+    perm_map: dict[int, list[int]] = {}
+    used_donors: set[int] = set()
+
+    for _, idxs in sorted(strata.items(), key=lambda kv: str(kv[0])):
+        m = len(idxs)
+        if m < 2:
+            continue
+        shift = max(1, m // 3)
+        rows_g: list[int] = []
+        cols_g: list[int] = []
+        for a in range(m):
+            ia = idxs[a]
+            fa = forms[ia]
+            ma = masses[ia]
+            sa = scan_sets[ia]
+            added = 0
+            for off in range(1, m):
+                b = (a + shift + off) % m
+                if b == a:
+                    continue
+                ib = idxs[b]
+                fb = forms[ib]
+                mb = masses[ib]
+                if fa and fb:
+                    if fa == fb:
+                        continue
+                elif abs(ma - mb) <= 1.0:
+                    continue
+                if not sa.isdisjoint(scan_sets[ib]):
+                    continue
+                rows_g.append(a)
+                cols_g.append(b)
+                added += 1
+                if added >= 64:
+                    break
+        if not rows_g:
+            continue
+        graph = csr_matrix((np.ones(len(rows_g), dtype=np.int8), (rows_g, cols_g)), shape=(m, m))
+        match = maximum_bipartite_matching(graph, perm_type="column")
+        for a in range(m):
+            b = int(match[a])
+            if b < 0:
+                continue
+            ia = idxs[a]
+            ib = idxs[b]
+            assert ia != ib
+            assert ib not in used_donors, "Donor reuse detected in SwapGuard derangement!"
+            assert scan_sets[ia].isdisjoint(scan_sets[ib]), "Shared scan detected in SwapGuard derangement!"
+            if forms[ia] and forms[ib]:
+                assert forms[ia] != forms[ib], "Same-formula swap detected in SwapGuard derangement!"
+            used_donors.add(ib)
+            perm_map[bids[ia]] = list(scans[ib])
+
+    return perm_map
+
+
+def swapguard_metrics(right_df: pl.DataFrame, perm_df: pl.DataFrame, col: str, id_col: str = "bag_id") -> dict:
+    """Strict matched-subset fail-closed SwapGuard evaluator.
+
+    Computes both `right_mrr` and `perm_mrr` on the EXACT same matched `id_col` subset,
+    returns `float('nan')` when comparable sets are empty (never defaults to 0.0), and
+    enforces `n_comparable >= max(10, int(0.80 * n_total))` inside `pass_strict`.
+    """
+    from scipy.stats import spearmanr
+
+    matched_ids = right_df.select(id_col).unique().join(perm_df.select(id_col).unique(), on=id_col, how="inner")
+    n_total = int(matched_ids.height)
+    if n_total == 0:
+        return {
+            "n_total": 0,
+            "n_comparable_rho": 0,
+            "n_comparable_z": 0,
+            "right_mrr": float("nan"),
+            "perm_mrr": float("nan"),
+            "med_rho": float("nan"),
+            "z_perm_true": float("nan"),
+            "pass_strict": False,
+        }
+
+    r_sub = right_df.join(matched_ids, on=id_col, how="semi")
+    p_sub = perm_df.join(matched_ids, on=id_col, how="semi")
+    r_mrr = expected_rr25_canonical(r_sub, id_col, "is_true", col, n_total)
+    p_mrr = expected_rr25_canonical(p_sub, id_col, "is_true", col, n_total)
+
+    j = r_sub.select(id_col, "ik14", "is_true", r=pl.col(col)).join(
+        p_sub.select(id_col, "ik14", p=pl.col(col)), on=[id_col, "ik14"], how="inner"
+    )
+    rhos: list[float] = []
+    z_trues: list[float] = []
+    n_with_truth = 0
+    for _, grp in j.group_by(id_col, maintain_order=False):
+        rv = grp["r"].to_numpy()
+        pv = grp["p"].to_numpy()
+        if len(rv) >= 3 and np.std(rv) > 1e-8 and np.std(pv) > 1e-8:
+            rho = float(spearmanr(rv, pv).statistic)
+            if np.isfinite(rho):
+                rhos.append(rho)
+        tr = grp["is_true"].to_numpy()
+        if tr.any():
+            n_with_truth += 1
+            if np.std(pv) > 1e-8:
+                z = float((pv[tr].max() - pv.mean()) / pv.std())
+                if np.isfinite(z):
+                    z_trues.append(z)
+
+    med_rho = float(np.median(rhos)) if rhos else float("nan")
+    z_perm_true = float(np.mean(z_trues)) if z_trues else float("nan")
+    min_comp_rho = max(10, int(0.80 * n_total))
+    min_comp_z = max(10, int(0.80 * n_with_truth))
+    passed = (
+        np.isfinite(p_mrr)
+        and np.isfinite(med_rho)
+        and np.isfinite(z_perm_true)
+        and len(rhos) >= min_comp_rho
+        and len(z_trues) >= min_comp_z
+        and p_mrr <= 0.095
+        and med_rho <= 0.100
+        and z_perm_true <= 0.020
+    )
+    return {
+        "n_total": n_total,
+        "n_with_truth": n_with_truth,
+        "n_comparable_rho": len(rhos),
+        "n_comparable_z": len(z_trues),
+        "right_mrr": round(r_mrr, 5),
+        "perm_mrr": round(p_mrr, 5),
+        "med_rho": round(med_rho, 5) if np.isfinite(med_rho) else float("nan"),
+        "z_perm_true": round(z_perm_true, 5) if np.isfinite(z_perm_true) else float("nan"),
+        "pass_strict": bool(passed),
+    }

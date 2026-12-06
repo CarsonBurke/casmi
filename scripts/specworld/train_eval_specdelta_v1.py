@@ -200,7 +200,7 @@ def main() -> None:
     np.random.seed(20261205)
 
     t0 = time.monotonic()
-    with usage.Scope() as scope:
+    with usage.Scope():
         tr_dir = args.packed_dir / "train"
         x_real = torch.from_numpy(np.load(tr_dir / "x_real.npy"))
         v_real = torch.from_numpy(np.load(tr_dir / "v_real.npy"))

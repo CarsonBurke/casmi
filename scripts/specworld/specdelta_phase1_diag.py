@@ -31,7 +31,7 @@ import numpy as np
 import polars as pl
 import torch
 from rdkit import RDLogger
-from scipy.stats import spearmanr
+from scipy.stats import spearmanr  # noqa: F401
 
 _WT_ROOT = Path(__file__).resolve().parents[2]
 _DATA_ROOT = _WT_ROOT if (_WT_ROOT / "data/library_open_v2").exists() else _WT_ROOT.parents[1]
@@ -50,13 +50,20 @@ from casmi.e2s.kpack import PackedSpectra, PackedStore  # noqa: E402
 from casmi.spectra import SpectrumStore  # noqa: E402
 from casmi.specworld.data import check_unsealed  # noqa: E402
 from casmi.specworld.specdelta import (  # noqa: E402
-    N_PAIR_FEATURES,
     build_consensus_from_packed,
+    canonical_keys_for_candidates,
     encode_packed_spectra_specembed,
+    expected_rr25_canonical,
     load_v4_h2_embargo_keys,
     merge_peaks_sorted,
     score_candidate_against_analogs,
     wl_hashes_from_smiles,
+)
+from casmi.specworld.specdelta import (  # noqa: E402
+    build_matched_swapguard_perm as _build_matched_swapguard_perm,
+)
+from casmi.specworld.specdelta import (  # noqa: E402
+    swapguard_metrics as _swapguard_metrics,
 )
 
 RDLogger.DisableLog("rdApp.*")
@@ -65,33 +72,6 @@ DATA = _DATA_ROOT / "data"
 SE3_CKPT = _DATA_ROOT / "runs/analogs/specembed_ann_v3/best.pt"
 LIB_SE3_DIR = DATA / "cache/specembed_ann_v3_library_open_v2"
 FWD6_DIR = DATA / "tmp/forward_v6_20261204/eval_scores_v6b"
-
-
-def expected_rr25_canonical(
-    df: pl.DataFrame,
-    q_col: str,
-    t_col: str,
-    sc_col: str,
-    denom: int,
-    *,
-    key_col: str = "ik14",
-) -> float:
-    agg = df.group_by([q_col, key_col]).agg(
-        pl.col(sc_col).max().alias("_sc"),
-        pl.col(t_col).any().alias("_t"),
-    )
-    tot_rr = 0.0
-    for _, grp in agg.group_by(q_col, maintain_order=False):
-        tr = grp["_t"].to_numpy()
-        if not tr.any():
-            continue
-        sc = grp["_sc"].to_numpy().astype(np.float64)
-        t_sc = float(sc[tr].max())
-        gt = int((sc > t_sc).sum())
-        eq = int((sc == t_sc).sum())
-        ranks = np.arange(gt + 1, gt + eq + 1, dtype=np.float64)
-        tot_rr += float(np.where(ranks <= 25.0, 1.0 / ranks, 0.0).mean())
-    return tot_rr / float(max(1, denom))
 
 
 def within_formula_auc(
@@ -126,59 +106,6 @@ def within_formula_auc(
         auc = float(((t_sc > r_sc).sum() + 0.5 * (t_sc == r_sc).sum()) / len(r_sc))
         aucs.append(auc)
     return (float(np.mean(aucs)) if aucs else float("nan")), len(aucs)
-
-
-def _swapguard_metrics(right_df: pl.DataFrame, perm_df: pl.DataFrame, col: str, id_col: str = "bag_id") -> dict:
-    r_mrr = expected_rr25_canonical(right_df, id_col, "is_true", col, right_df[id_col].n_unique())
-    p_mrr = expected_rr25_canonical(perm_df, id_col, "is_true", col, perm_df[id_col].n_unique())
-    j = right_df.select(id_col, "ik14", "is_true", r=pl.col(col)).join(
-        perm_df.select(id_col, "ik14", p=pl.col(col)), on=[id_col, "ik14"], how="inner"
-    )
-    rhos: list[float] = []
-    z_trues: list[float] = []
-    for _, grp in j.group_by(id_col, maintain_order=False):
-        rv = grp["r"].to_numpy()
-        pv = grp["p"].to_numpy()
-        if len(rv) >= 3 and np.std(rv) > 1e-8 and np.std(pv) > 1e-8:
-            rho = float(spearmanr(rv, pv).statistic)
-            if np.isfinite(rho):
-                rhos.append(rho)
-        tr = grp["is_true"].to_numpy()
-        if tr.any() and np.std(pv) > 1e-8:
-            z = float((pv[tr].max() - pv.mean()) / pv.std())
-            if np.isfinite(z):
-                z_trues.append(z)
-    med_rho = float(np.median(rhos)) if rhos else 0.0
-    z_perm_true = float(np.mean(z_trues)) if z_trues else 0.0
-    return {
-        "right_mrr": round(r_mrr, 5),
-        "perm_mrr": round(p_mrr, 5),
-        "med_rho": round(med_rho, 5),
-        "z_perm_true": round(z_perm_true, 5),
-        "pass_strict": bool(p_mrr <= 0.095 and med_rho <= 0.100 and z_perm_true <= 0.020),
-    }
-
-
-def _build_matched_swapguard_perm(bags_df: pl.DataFrame) -> dict[int, list[int]]:
-    bids = bags_df["bag_id"].to_list()
-    scans = bags_df["spectra"].to_list()
-    forms = bags_df["truth_formula"].to_list() if "truth_formula" in bags_df.columns else [""] * len(bids)
-    pmzs = bags_df["precursor_mz"].to_list() if "precursor_mz" in bags_df.columns else [0.0] * len(bids)
-    n = len(bids)
-    perm_map: dict[int, list[int]] = {}
-    for i in range(n):
-        fi = str(forms[i])
-        mi = float(pmzs[i])
-        chosen = (i + 1) % n
-        for off in range(1, n):
-            j = (i + off) % n
-            fj = str(forms[j])
-            mj = float(pmzs[j])
-            if (fi and fj and fi != fj) or abs(mi - mj) > 1.0:
-                chosen = j
-                break
-        perm_map[int(bids[i])] = [int(s) for s in scans[chosen]]
-    return perm_map
 
 
 def _topk_cpu(z_q: np.ndarray, emb_mmap: np.ndarray, blocked: np.ndarray, top_n: int = 24, chunk: int = 65536) -> tuple[np.ndarray, np.ndarray]:
@@ -284,14 +211,14 @@ def score_panel_phase1(
     mol_store = PackedStore(check_unsealed(packed_dir), sort_formulas=True)
     spectra = PackedSpectra.load(check_unsealed(spectra_dir))
 
-    # Group candidates by bag_id
+    # Group candidates by bag_id (strict canonical metric_key, NEVER raw ik14 fallback)
     row_col = "mol_row" if "mol_row" in cands_df.columns else "row"
-    key_col = "key" if "key" in cands_df.columns else "ik14"
-    has_true = "is_true" in cands_df.columns
-    has_qid = "qid" in cands_df.columns
-    has_form = "formula" in cands_df.columns
+    cands_with_mkey = cands_df.with_columns(pl.Series("_mkey", canonical_keys_for_candidates(cands_df)))
+    has_true = "is_true" in cands_with_mkey.columns
+    has_qid = "qid" in cands_with_mkey.columns
+    has_form = "formula" in cands_with_mkey.columns
     sel = (
-        ["bag_id", row_col, "ik14", key_col]
+        ["bag_id", row_col, "ik14", "_mkey"]
         + (["is_true"] if has_true else [])
         + (["qid"] if has_qid else [])
         + (["formula"] if has_form else [])
@@ -299,11 +226,11 @@ def score_panel_phase1(
     sel = list(dict.fromkeys(sel))
 
     cand_groups: dict[int, tuple[list[int], list[str], list[str], list[bool], list[int], list[str]]] = {}
-    for kt, grp in cands_df.select(sel).group_by("bag_id", maintain_order=False):
+    for kt, grp in cands_with_mkey.select(sel).group_by("bag_id", maintain_order=False):
         bid = int(kt[0])
         mrows = [int(x) for x in grp[row_col].to_list()]
         iks = [str(x) for x in grp["ik14"].to_list()]
-        keys = [str(x)[:14] for x in grp[key_col].to_list()]
+        keys = [str(x)[:14] for x in grp["_mkey"].to_list()]
         trs = [bool(x) for x in grp["is_true"].to_list()] if has_true else [False] * len(mrows)
         qids = [int(x) for x in grp["qid"].to_list()] if has_qid else [bid] * len(mrows)
         forms = [str(x) for x in grp["formula"].to_list()] if has_form else [""] * len(mrows)
@@ -315,7 +242,12 @@ def score_panel_phase1(
         bid = int(row[0])
         if bid not in cand_groups:
             continue
-        scans = list(perm_spectra_map[bid]) if (perm_spectra_map is not None and bid in perm_spectra_map) else [int(s) for s in row[1]]
+        if perm_spectra_map is not None:
+            if bid not in perm_spectra_map:
+                continue
+            scans = list(perm_spectra_map[bid])
+        else:
+            scans = [int(s) for s in row[1]]
         if not scans:
             continue
         active_bids.append(bid)
