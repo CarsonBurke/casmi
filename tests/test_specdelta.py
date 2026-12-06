@@ -531,6 +531,10 @@ def test_promote_verified_artifacts_atomic_rollback_on_failure(tmp_path) -> None
     assert cur.resolve() == gen2.resolve()
     assert (cur / "best.pt").read_bytes() == b"NEW_WEIGHTS"
     assert pl.read_parquet(cur / "export/h1.parquet")["ik14"].to_list() == ["NEW"]
-    assert (cur / "eval_report.json").is_file()
+    import json
+
+    rep_d = json.loads((cur / "eval_report.json").read_text())
+    assert rep_d["generation_dir"] == str(gen2.resolve())
+    assert "current" not in rep_d["export_dir"] and str(gen2.resolve()) in rep_d["export_dir"]
 
 

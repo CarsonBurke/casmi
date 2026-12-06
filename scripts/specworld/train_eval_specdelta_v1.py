@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -183,7 +184,6 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--packed-dir", type=Path, default=DATA / "tmp/specdelta_v1_20261205/packed")
     ap.add_argument("--out-dir", type=Path, default=_DATA_ROOT / "runs/specworld/specdelta_v1")
-    ap.add_argument("--export-dir", type=Path, default=DATA / "tmp/specdelta_v1_20261205/export")
     ap.add_argument("--epochs", type=int, default=25)
     ap.add_argument("--batch-size", type=int, default=1024)
     ap.add_argument("--lr", type=float, default=1.5e-3)
@@ -194,7 +194,6 @@ def main() -> None:
     args = ap.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    args.export_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(20261205)
     np.random.seed(20261205)
@@ -297,7 +296,7 @@ def main() -> None:
                 best_state = copy.deepcopy(ema_model.state_dict())
 
         ema_model.load_state_dict(best_state)
-        cand_ckpt_path = args.out_dir / "candidate.pt"
+        cand_ckpt_path = args.out_dir / f"candidate_{os.getpid()}_{time.time_ns()}.pt"
         torch.save(
             {
                 "config": cfg.__dict__,
@@ -417,9 +416,9 @@ def main() -> None:
             export_cols,
             report,
         )
-        report["generation_dir"] = str(gen_dir)
-        report["ckpt"] = str(args.out_dir / "current/best.pt")
-        report["export_dir"] = str(args.out_dir / "current/export")
+        report["generation_dir"] = str(gen_dir.resolve())
+        report["ckpt"] = str((gen_dir / "best.pt").resolve())
+        report["export_dir"] = str((gen_dir / "export").resolve())
 
     print("[SpecDelta v1 EVAL REPORT]", json.dumps(report, indent=2), flush=True)
 

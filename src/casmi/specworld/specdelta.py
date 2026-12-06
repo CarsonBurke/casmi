@@ -1414,8 +1414,9 @@ def promote_verified_artifacts(
         shutil.copy2(cand_ckpt_path, gen_dir / "best.pt")
         gen_report = dict(report)
         gen_report["generation"] = gen_name
-        gen_report["ckpt"] = str(current_link / "best.pt")
-        gen_report["export_dir"] = str(current_link / "export")
+        gen_report["generation_dir"] = str(gen_dir.resolve())
+        gen_report["ckpt"] = str((gen_dir / "best.pt").resolve())
+        gen_report["export_dir"] = str(gen_export.resolve())
         (gen_dir / "eval_report.json").write_text(json.dumps(gen_report, indent=2) + "\n")
 
         if tmp_link.exists() or tmp_link.is_symlink():
