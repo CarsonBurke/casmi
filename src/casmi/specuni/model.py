@@ -4510,22 +4510,23 @@ class SpecUni(nn.Module):
         frag_mask_t = (
             tta_h2_cache["frag_mask_t"]
             if use_lcache
-            else (frag_mask.transpose(1, 2).contiguous() if (not torch.is_grad_enabled()) else None)
+            else frag_mask.transpose(1, 2).contiguous()
         )
         layer_caches = tta_h2_cache.get("layer_caches") if use_lcache else None
         cand_attn_bias_c = tta_h2_cache.get("cand_attn_bias") if use_lcache else None
 
         for li, layer in enumerate(self.cross_layers):
             if checkpoint_layers and self.training and torch.is_grad_enabled():
-                def _run_layer(_x, _a, _pv, _av, _ba, _fm, _pb, _c, _s, _cv, _lay=layer):
+                def _run_layer(_x, _a, _pv, _av, _ba, _fm, _fmt, _pb, _c, _s, _cv, _lay=layer):
                     return _lay(
                         _x, _a, _pv, _av, _ba, _fm, _pb, self.cross_rope, _c, _s, B_q, C, _cv, cand_attn_mask,
                         pair_bias_preclamped=True,
+                        frag_mask_t=_fmt,
                     )
 
                 x, a = grad_checkpoint(
                     _run_layer,
-                    x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p, cand_valid,
+                    x, a, p_valid_pair, a_valid, b_adj, frag_mask, frag_mask_t, pair_bias, cos_p, sin_p, cand_valid,
                     use_reentrant=False,
                 )
             else:

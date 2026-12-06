@@ -1287,31 +1287,26 @@ class TreeCrossAxialLayer(nn.Module):
         H, hd = self.heads, self.hd
 
         if self.p2a_hit_bias is not None:
-            if not torch.is_grad_enabled():
-                act_dt = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
-                p2a_bias = layer_cache.get("p2a_bias") if layer_cache is not None else None
-                if (
-                    p2a_bias is None
-                    or p2a_bias.dtype != act_dt
-                    or p2a_bias.shape != (N, H, P, a.shape[1])
-                ):
-                    any_a = atom_valid.any(dim=-1, keepdim=True)
-                    safe_a = atom_valid | (~any_a & (torch.arange(a.shape[1], device=a.device)[None, :] == 0))
-                    neg_x = _neg_mask(act_dt)
-                    w_p2a_c = self.p2a_hit_bias.to(act_dt).clamp(min=neg_x)
-                    p2a_bias = torch.where(
-                        safe_a[:, None, None, :],
-                        w_p2a_c * frag_mask[:, None, :, :].to(act_dt),
-                        neg_x,
-                    ).contiguous()
-                    if layer_cache is not None:
-                        layer_cache["p2a_bias"] = p2a_bias
-                p2a_upd = self.p2a(x, a, atom_valid, attn_bias=p2a_bias, bias_premasked=True)
-            else:
-                fm_p2a = frag_mask.contiguous().view(N, 1, -1).to(x.dtype)
-                w_p2a = self.p2a_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
-                p2a_bias = torch.bmm(w_p2a, fm_p2a).view(N, H, P, a.shape[1])
-                p2a_upd = self.p2a(x, a, atom_valid, attn_bias=p2a_bias)
+            act_dt = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
+            use_cache = (not torch.is_grad_enabled()) and (layer_cache is not None)
+            p2a_bias = layer_cache.get("p2a_bias") if use_cache else None
+            if (
+                p2a_bias is None
+                or p2a_bias.dtype != act_dt
+                or p2a_bias.shape != (N, H, P, a.shape[1])
+            ):
+                any_a = atom_valid.any(dim=-1, keepdim=True)
+                safe_a = atom_valid | (~any_a & (torch.arange(a.shape[1], device=a.device)[None, :] == 0))
+                neg_x = _neg_mask(act_dt)
+                w_p2a_c = self.p2a_hit_bias.to(act_dt).clamp(min=neg_x)
+                p2a_bias = torch.where(
+                    safe_a[:, None, None, :],
+                    w_p2a_c * frag_mask[:, None, :, :].to(act_dt),
+                    neg_x,
+                ).contiguous()
+                if use_cache:
+                    layer_cache["p2a_bias"] = p2a_bias
+            p2a_upd = self.p2a(x, a, atom_valid, attn_bias=p2a_bias, bias_premasked=True)
         else:
             p2a_upd = self.p2a(x, a, atom_valid)
         if self.ls_p2a is not None:
@@ -1347,33 +1342,27 @@ class TreeCrossAxialLayer(nn.Module):
         x = x * peak_valid[..., None].to(x.dtype)
 
         if self.a2p is not None:
-            if not torch.is_grad_enabled():
-                act_dt = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
-                hit_bias = layer_cache.get("a2p_bias") if layer_cache is not None else None
-                if (
-                    hit_bias is None
-                    or hit_bias.dtype != act_dt
-                    or hit_bias.shape != (N, H, a.shape[1], P)
-                ):
-                    fm_t_3d = frag_mask_t if frag_mask_t is not None else frag_mask.transpose(1, 2).contiguous()
-                    any_p = peak_valid.any(dim=-1, keepdim=True)
-                    safe_p = peak_valid | (~any_p & (torch.arange(P, device=x.device)[None, :] == 0))
-                    neg_x = _neg_mask(act_dt)
-                    w_a2p_c = self.a2p_hit_bias.to(act_dt).clamp(min=neg_x)
-                    hit_bias = torch.where(
-                        safe_p[:, None, None, :],
-                        w_a2p_c * fm_t_3d[:, None, :, :].to(act_dt),
-                        neg_x,
-                    ).contiguous()
-                    if layer_cache is not None:
-                        layer_cache["a2p_bias"] = hit_bias
-                a2p_upd = self.a2p(a, x, peak_valid, attn_bias=hit_bias, bias_premasked=True)
-            else:
-                # Head-major bmm guarantees stride-1 last dim P for Inductor efficient attention in fwd + ckpt bwd
-                fm_t = frag_mask.transpose(1, 2).contiguous().view(N, 1, -1).to(x.dtype)
-                w_hit = self.a2p_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
-                hit_bias = torch.bmm(w_hit, fm_t).view(N, H, a.shape[1], P)
-                a2p_upd = self.a2p(a, x, peak_valid, attn_bias=hit_bias)
+            act_dt = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
+            use_cache = (not torch.is_grad_enabled()) and (layer_cache is not None)
+            hit_bias = layer_cache.get("a2p_bias") if use_cache else None
+            if (
+                hit_bias is None
+                or hit_bias.dtype != act_dt
+                or hit_bias.shape != (N, H, a.shape[1], P)
+            ):
+                fm_t_3d = frag_mask_t if frag_mask_t is not None else frag_mask.transpose(1, 2).contiguous()
+                any_p = peak_valid.any(dim=-1, keepdim=True)
+                safe_p = peak_valid | (~any_p & (torch.arange(P, device=x.device)[None, :] == 0))
+                neg_x = _neg_mask(act_dt)
+                w_a2p_c = self.a2p_hit_bias.to(act_dt).clamp(min=neg_x)
+                hit_bias = torch.where(
+                    safe_p[:, None, None, :],
+                    w_a2p_c * fm_t_3d[:, None, :, :].to(act_dt),
+                    neg_x,
+                ).contiguous()
+                if use_cache:
+                    layer_cache["a2p_bias"] = hit_bias
+            a2p_upd = self.a2p(a, x, peak_valid, attn_bias=hit_bias, bias_premasked=True)
             if self.ls_a2p is not None:
                 a2p_upd = a2p_upd * self.ls_a2p.to(a2p_upd.dtype)
             a = a + a2p_upd
