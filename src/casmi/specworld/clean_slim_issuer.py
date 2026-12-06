@@ -39,8 +39,10 @@ Architecture:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -215,6 +217,116 @@ def _apply_fwd6v2_substitution(out: pl.DataFrame, *, context: str) -> pl.DataFra
     return out.with_columns(sub_exprs)
 
 
+_REGISTERED_SG_PERM_SHA256 = "cab797b9f42891ebbdafcca8685f88de3fd74533b2a12e29b009871e820a5071"
+_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256 = "d7fbd3b0c0a54d4a28544521497b4613e450e2b2119e687e6255fd8775574b99"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_E2E_EQ_VERIFIED_PANELS: tuple[str, ...] = ("w1", "h1", "np500", "sg_right", "sg_perm")
+_E2E_EQ_SCORE_COLS: frozenset[str] = frozenset({"e2e_v10_eq_score", "e2e_v2_eq_score"})
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _scan_set_sha256_file(queries_pq: Path) -> str:
+    qdf = pl.read_parquet(queries_pq, columns=["qid", "spectra"]).sort("qid")
+    h = hashlib.sha256()
+    for q, sp in qdf.select("qid", "spectra").iter_rows():
+        joined = ",".join(str(int(s)) for s in (sp or ()))
+        h.update(f"{int(q)}:{joined}\n".encode())
+    return h.hexdigest()
+
+
+def verify_e2e_eq_provenance(
+    e2e_eq_dir: Path,
+    panels: tuple[str, ...] = _E2E_EQ_VERIFIED_PANELS,
+) -> dict[str, Any]:
+    """Fail-closed SHA-256 verification of `e2e_eq_dir` parquets against `provenance.json`."""
+    prov_path = e2e_eq_dir / "provenance.json"
+    if not prov_path.is_file():
+        prov_path = e2e_eq_dir.parent / "provenance.json"
+    if not prov_path.is_file():
+        raise RuntimeError(f"[e2e_eq] FAIL-CLOSED: missing provenance.json in {e2e_eq_dir}!")
+    prov = json.loads(prov_path.read_text())
+    donor_sha = prov.get("sg_perm_donor_sha256")
+    if not isinstance(donor_sha, str) or not _SHA256_HEX_RE.fullmatch(donor_sha) or donor_sha != _REGISTERED_SG_PERM_SHA256:
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: sg_perm_donor_sha256 mismatch/invalid "
+            f"({donor_sha!r} != {_REGISTERED_SG_PERM_SHA256})!"
+        )
+    ms = prov.get("max_scans_per_bag")
+    if ms is None or isinstance(ms, bool) or not isinstance(ms, int) or ms != 16:
+        raise ValueError(
+            f"[e2e_eq] FAIL-CLOSED: {prov_path} invalid max_scans_per_bag={ms!r} (must be exact 16)!"
+        )
+    scan_sha = prov.get("sg_perm_packed_scan_set_sha256")
+    if not isinstance(scan_sha, str) or not _SHA256_HEX_RE.fullmatch(scan_sha):
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: {prov_path} missing/invalid 64-hex sg_perm_packed_scan_set_sha256={scan_sha!r}!"
+        )
+    if scan_sha != _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256:
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs registered cap-16 digest "
+            f"({scan_sha} != {_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256})!"
+        )
+    live_sg_perm_q = e2e_eq_dir.parent / "packs/sg_perm/queries.parquet"
+    if live_sg_perm_q.is_file():
+        live_scan_sha = _scan_set_sha256_file(live_sg_perm_q)
+        if scan_sha != live_scan_sha:
+            raise RuntimeError(
+                f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs live {live_sg_perm_q} "
+                f"({scan_sha} != {live_scan_sha})!"
+            )
+    slate_hashes = prov.get("per_slate_sha256") or {}
+    verified_paths: dict[str, Path] = {}
+    for panel in panels:
+        pq = e2e_eq_dir / f"{panel}.parquet"
+        if not pq.is_file():
+            raise RuntimeError(f"[e2e_eq] FAIL-CLOSED: missing required parquet {pq}!")
+        exp_h = slate_hashes.get(panel)
+        live_h = _sha256_file(pq)
+        if not isinstance(exp_h, str) or not _SHA256_HEX_RE.fullmatch(exp_h) or live_h != exp_h:
+            raise RuntimeError(
+                f"[e2e_eq] FAIL-CLOSED: {pq} SHA-256 mismatch (live={live_h} != provenance={exp_h!r})!"
+            )
+        verified_paths[panel] = pq.resolve()
+    prov["_verified_paths"] = verified_paths
+    return prov
+
+
+def verify_e2e_eq_parquet_paths(
+    extra_physics_parquets: Sequence[Path | str] | None,
+    *,
+    require_e2e_eq: bool = False,
+) -> None:
+    """Fail-closed provenance check for any parquet in `extra_physics_parquets` carrying `e2e_*_eq_score`."""
+    verified_dirs: dict[Path, set[Path]] = {}
+    found_verified_e2e = False
+    for p_raw in extra_physics_parquets or ():
+        p = Path(p_raw).resolve()
+        if not p.is_file():
+            continue
+        cols = set(pl.read_parquet_schema(p).keys())
+        if cols & _E2E_EQ_SCORE_COLS:
+            parent = p.parent
+            if parent not in verified_dirs:
+                prov = verify_e2e_eq_provenance(parent)
+                verified_dirs[parent] = set(prov["_verified_paths"].values())
+            if p not in verified_dirs[parent]:
+                raise RuntimeError(
+                    f"[e2e_eq] FAIL-CLOSED: unverified parquet {p} carries {sorted(cols & _E2E_EQ_SCORE_COLS)}!"
+                )
+            found_verified_e2e = True
+    if require_e2e_eq and not found_verified_e2e:
+        raise ValueError(
+            "[e2e_eq] FAIL-CLOSED: e2e_eq_mode requires at least one provenance-verified e2e_eq parquet in extra_physics_parquets!"
+        )
+
+
 def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame:
     """Fail-closed application of equal-evidence `e2e_v10_eq_score` & `e2e_v2_eq_score` on Stage-A.
 
@@ -334,6 +446,8 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
     work = out
     tmp_cols: list[str] = []
     for sh_col, sh_df in shift_joins:
+        if sh_col in work.columns:
+            work = work.drop(sh_col)
         work = work.join(sh_df, on="qid", how="left", maintain_order="left")
         tmp_cols.append(sh_col)
     work = work.with_columns(exprs)

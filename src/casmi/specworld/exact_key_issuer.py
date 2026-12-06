@@ -27,7 +27,7 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +36,8 @@ import polars as pl
 from scipy.optimize import minimize
 
 from casmi.specworld.clean_slim_issuer import (
+    _E2E_EQ_SCORE_COLS,
+    _VALID_E2E_EQ_MODES,
     DB_ABSENT_FEATURE_NAMES,
     SA_ARBITER_FEATURE_NAMES,
     CleanSlimFeatures,
@@ -44,6 +46,8 @@ from casmi.specworld.clean_slim_issuer import (
     CleanSlimStackIssuer,
     FitGateV2Model,
     _align_feature_matrix,
+    _apply_e2e_eq,
+    _apply_fwd6v2_substitution,
     _cap_below_monotonic,
     _compute_sg_phys_anchors,
     _dedup_by_key_max,
@@ -56,6 +60,7 @@ from casmi.specworld.clean_slim_issuer import (
     fit_regularized_logistic,
     flat_top_deadband,
     train_clean_slim_fold,
+    verify_e2e_eq_parquet_paths,
 )
 
 
@@ -68,15 +73,24 @@ def oof_cache_fingerprint(
     smiles: Sequence[str] | None = None,
     feature_arrays: Sequence[np.ndarray] = (),
     extra_physics_parquets: Sequence[Path | str] = (),
+    e2e_eq_dir: Path | str | None = None,
+    e2e_eq_mode: str = "none",
+    e2e_eq_parquets: Sequence[Path | str] = (),
     owner_labels: Sequence[tuple[int, str, str, str]] = (),
     config_payload: Mapping[str, Any] | None = None,
     seed: int | None = None,
     precomputed_base_model_dir: Path | str | None = None,
     cache_path: Path | str | None = None,
 ) -> str:
-    """Compute a deterministic SHA-256 fingerprint of row identities, SMILES, feature arrays, fold split, W1 labels/metadata, config, base-model mode, and physics parquet digests."""
+    """Compute a deterministic SHA-256 fingerprint of row identities, SMILES, feature arrays, fold split, W1 labels/metadata, config, base-model mode, and physics/e2e_eq parquet digests."""
+    if e2e_eq_mode not in _VALID_E2E_EQ_MODES:
+        raise ValueError(
+            f"[oof_cache_fingerprint] Invalid e2e_eq_mode={e2e_eq_mode!r}; expected {sorted(_VALID_E2E_EQ_MODES)}"
+        )
     h = hashlib.sha256()
     h.update(f"extra_physics_dir={str(extra_physics_dir) if extra_physics_dir is not None else ''}\n".encode())
+    h.update(f"e2e_eq_mode={e2e_eq_mode}\n".encode())
+    h.update(f"e2e_eq_dir={str(Path(e2e_eq_dir).resolve()) if e2e_eq_dir is not None else ''}\n".encode())
     h.update(f"seed={seed}\n".encode())
     if precomputed_base_model_dir is None:
         h.update(b"base_model_mode=fresh\n")
@@ -100,6 +114,11 @@ def oof_cache_fingerprint(
         if p.is_file():
             fh = hashlib.sha256(p.read_bytes()).hexdigest()
             h.update(f"parquet:{p.name}:{fh}\n".encode())
+    for p_res in sorted((Path(p).resolve() for p in e2e_eq_parquets), key=lambda p: str(p)):
+        if not p_res.is_file():
+            raise FileNotFoundError(f"[oof_cache_fingerprint] Missing verified e2e_eq parquet: {p_res}")
+        fh = hashlib.sha256(p_res.read_bytes()).hexdigest()
+        h.update(f"e2e_eq_parquet:{p_res.name}:{fh}\n".encode())
     for qid, tk, cls, pool in sorted(owner_labels):
         h.update(f"owner:{int(qid)}\t{tk}\t{cls}\t{pool}\n".encode())
     h.update(f"n={len(qids)}\n".encode())
@@ -271,6 +290,27 @@ class ExactKeyIssuerConfig:
     np_upweight: float = 2.5
     disagree_upweight: float = 1.5
     prior_fg_power: float = 1.0
+    e2e_eq_mode: str = "none"
+
+    def __post_init__(self) -> None:
+        if self.e2e_eq_mode not in _VALID_E2E_EQ_MODES:
+            raise ValueError(
+                f"[ExactKeyIssuerConfig] Invalid e2e_eq_mode={self.e2e_eq_mode!r}; expected {sorted(_VALID_E2E_EQ_MODES)}"
+            )
+        if self.base_cfg.e2e_eq_mode not in _VALID_E2E_EQ_MODES:
+            raise ValueError(
+                f"[ExactKeyIssuerConfig] Invalid base_cfg.e2e_eq_mode={self.base_cfg.e2e_eq_mode!r}; "
+                f"expected {sorted(_VALID_E2E_EQ_MODES)}"
+            )
+        if self.e2e_eq_mode == "none" and self.base_cfg.e2e_eq_mode != "none":
+            self.e2e_eq_mode = self.base_cfg.e2e_eq_mode
+        elif self.e2e_eq_mode != "none" and self.base_cfg.e2e_eq_mode == "none":
+            self.base_cfg = replace(self.base_cfg, e2e_eq_mode=self.e2e_eq_mode)
+        elif self.e2e_eq_mode != self.base_cfg.e2e_eq_mode:
+            raise ValueError(
+                f"[ExactKeyIssuerConfig] Conflicting e2e_eq_mode={self.e2e_eq_mode!r} vs "
+                f"base_cfg.e2e_eq_mode={self.base_cfg.e2e_eq_mode!r}!"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -1552,15 +1592,30 @@ class UnifiedExactKeyIssuer:
         physics_only: bool = False,
         extra_physics_parquets: Sequence[Path | str] | None = None,
     ) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray, dict[str, Any]]:
-        if self.cfg.base_cfg.extra_physics_cols:
+        need_e2e_eq = self.cfg.base_cfg.e2e_eq_mode != "none"
+        df_in = df
+        if need_e2e_eq:
+            verify_e2e_eq_parquet_paths(extra_physics_parquets, require_e2e_eq=True)
+            inline_e2e = [c for c in _E2E_EQ_SCORE_COLS if c in df_in.columns]
+            if inline_e2e:
+                df_in = df_in.drop(inline_e2e)
+        if extra_physics_parquets and (
+            self.cfg.base_cfg.extra_physics_cols or self.cfg.base_cfg.substitute_fwd6v2 or need_e2e_eq
+        ):
             df_use, _ = attach_extra_physics_parquets(
-                df,
+                df_in,
                 extra_physics_parquets=extra_physics_parquets,
                 slim_engines=self.cfg.base_cfg.slim_engines,
                 allowed_cols=self.cfg.base_cfg.extra_physics_cols,
+                substitute_fwd6v2=self.cfg.base_cfg.substitute_fwd6v2,
+                e2e_eq_mode=self.cfg.base_cfg.e2e_eq_mode,
             )
         else:
-            df_use = df
+            df_use = df_in
+            if self.cfg.base_cfg.substitute_fwd6v2:
+                df_use = _apply_fwd6v2_substitution(df_use, context="issue_top25")
+            if need_e2e_eq:
+                df_use = _apply_e2e_eq(df_use, mode=self.cfg.base_cfg.e2e_eq_mode, context="issue_top25")
         feats = extract_clean_slim_features(
             df_use,
             slim_engines=self.cfg.base_cfg.slim_engines,

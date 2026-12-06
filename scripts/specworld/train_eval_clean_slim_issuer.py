@@ -13,10 +13,8 @@ to automatically attach `SpecMaster-Physics v1` parquets and re-evaluate the ful
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
-import re
 import sys
 import time
 from pathlib import Path
@@ -28,11 +26,30 @@ from scipy.stats import spearmanr
 
 from casmi import compile_cache, usage
 from casmi.specworld.clean_slim_issuer import (
+    _E2E_EQ_SCORE_COLS,
     CleanSlimIssuerConfig,
     CleanSlimStackIssuer,
     attach_extra_physics_parquets,
     extract_clean_slim_features,
     train_clean_slim_fold,
+)
+from casmi.specworld.clean_slim_issuer import (
+    _E2E_EQ_VERIFIED_PANELS as _E2E_EQ_VERIFIED_PANELS,
+)
+from casmi.specworld.clean_slim_issuer import (
+    _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256 as _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+)
+from casmi.specworld.clean_slim_issuer import (
+    _REGISTERED_SG_PERM_SHA256 as _REGISTERED_SG_PERM_SHA256,
+)
+from casmi.specworld.clean_slim_issuer import (
+    _scan_set_sha256_file as _scan_set_sha256_file,
+)
+from casmi.specworld.clean_slim_issuer import (
+    _sha256_file as _sha256_file,
+)
+from casmi.specworld.clean_slim_issuer import (
+    verify_e2e_eq_provenance as _verify_e2e_eq_provenance,
 )
 from casmi.specworld.data import check_unsealed
 from casmi.v8_unify.decision import make_family_folds
@@ -446,87 +463,6 @@ def _run_terminal_swapguard(
             "med_rho": round(float(ev_phys["median_rho"]), 5),
         },
     }
-
-
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-_REGISTERED_SG_PERM_SHA256 = "cab797b9f42891ebbdafcca8685f88de3fd74533b2a12e29b009871e820a5071"
-_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256 = "d7fbd3b0c0a54d4a28544521497b4613e450e2b2119e687e6255fd8775574b99"
-_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-_E2E_EQ_VERIFIED_PANELS: tuple[str, ...] = ("w1", "h1", "np500", "sg_right", "sg_perm")
-_E2E_EQ_SCORE_COLS: frozenset[str] = frozenset({"e2e_v10_eq_score", "e2e_v2_eq_score"})
-
-
-def _scan_set_sha256_file(queries_pq: Path) -> str:
-    qdf = pl.read_parquet(queries_pq, columns=["qid", "spectra"]).sort("qid")
-    h = hashlib.sha256()
-    for q, sp in qdf.select("qid", "spectra").iter_rows():
-        joined = ",".join(str(int(s)) for s in (sp or ()))
-        h.update(f"{int(q)}:{joined}\n".encode())
-    return h.hexdigest()
-
-
-def _verify_e2e_eq_provenance(
-    e2e_eq_dir: Path,
-    panels: tuple[str, ...] = _E2E_EQ_VERIFIED_PANELS,
-) -> dict[str, Any]:
-    """Fail-closed SHA-256 verification of `e2e_eq_dir` parquets against `provenance.json`."""
-    prov_path = e2e_eq_dir / "provenance.json"
-    if not prov_path.is_file():
-        prov_path = e2e_eq_dir.parent / "provenance.json"
-    if not prov_path.is_file():
-        raise RuntimeError(f"[e2e_eq] FAIL-CLOSED: missing provenance.json in {e2e_eq_dir}!")
-    prov = json.loads(prov_path.read_text())
-    donor_sha = prov.get("sg_perm_donor_sha256")
-    if not isinstance(donor_sha, str) or not _SHA256_HEX_RE.fullmatch(donor_sha) or donor_sha != _REGISTERED_SG_PERM_SHA256:
-        raise RuntimeError(
-            f"[e2e_eq] FAIL-CLOSED: sg_perm_donor_sha256 mismatch/invalid "
-            f"({donor_sha!r} != {_REGISTERED_SG_PERM_SHA256})!"
-        )
-    ms = prov.get("max_scans_per_bag")
-    if ms is None or isinstance(ms, bool) or not isinstance(ms, int) or ms != 16:
-        raise ValueError(
-            f"[e2e_eq] FAIL-CLOSED: {prov_path} invalid max_scans_per_bag={ms!r} (must be exact 16)!"
-        )
-    scan_sha = prov.get("sg_perm_packed_scan_set_sha256")
-    if not isinstance(scan_sha, str) or not _SHA256_HEX_RE.fullmatch(scan_sha):
-        raise RuntimeError(
-            f"[e2e_eq] FAIL-CLOSED: {prov_path} missing/invalid 64-hex sg_perm_packed_scan_set_sha256={scan_sha!r}!"
-        )
-    if scan_sha != _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256:
-        raise RuntimeError(
-            f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs registered cap-16 digest "
-            f"({scan_sha} != {_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256})!"
-        )
-    live_sg_perm_q = e2e_eq_dir.parent / "packs/sg_perm/queries.parquet"
-    if live_sg_perm_q.is_file():
-        live_scan_sha = _scan_set_sha256_file(live_sg_perm_q)
-        if scan_sha != live_scan_sha:
-            raise RuntimeError(
-                f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs live {live_sg_perm_q} "
-                f"({scan_sha} != {live_scan_sha})!"
-            )
-    slate_hashes = prov.get("per_slate_sha256") or {}
-    verified_paths: dict[str, Path] = {}
-    for panel in panels:
-        pq = e2e_eq_dir / f"{panel}.parquet"
-        if not pq.is_file():
-            raise RuntimeError(f"[e2e_eq] FAIL-CLOSED: missing required parquet {pq}!")
-        exp_h = slate_hashes.get(panel)
-        live_h = _sha256_file(pq)
-        if not isinstance(exp_h, str) or not _SHA256_HEX_RE.fullmatch(exp_h) or live_h != exp_h:
-            raise RuntimeError(
-                f"[e2e_eq] FAIL-CLOSED: {pq} SHA-256 mismatch (live={live_h} != provenance={exp_h!r})!"
-            )
-        verified_paths[panel] = pq.resolve()
-    prov["_verified_paths"] = verified_paths
-    return prov
 
 
 def _verified_e2e_eq_parquet(e2e_eq_prov: dict[str, Any] | None, panel: str) -> list[Path]:
