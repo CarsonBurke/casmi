@@ -207,12 +207,6 @@ def compute_incumbent_context(
         q = int(qid)
         rk = grp[use_rank_col].cast(pl.Float64).fill_nan(None).to_numpy()
         valid_rk = np.where(np.isfinite(rk), rk, -1e9)
-        # P2 #6: deterministic tie-breaking by canonical metric_key ascending (matching issue_top25!)
-        mks_q = [str(m or "") for m in grp[mk_col].cast(pl.String).to_list()] if mk_col is not None else [""] * grp.height
-        order = sorted(range(grp.height), key=lambda idx: (-float(valid_rk[idx]), mks_q[idx]))
-        top1 = int(order[0])
-        top2 = int(order[1]) if len(order) >= 2 else top1
-
         f6 = (
             grp["fwd6_lce_bilat"].cast(pl.Float64).fill_nan(None).to_numpy()
             if "fwd6_lce_bilat" in cols
@@ -223,7 +217,32 @@ def compute_incumbent_context(
             if "fwd6_explained" in cols
             else np.full(grp.height, np.nan)
         )
-        f6_fin = f6[np.isfinite(f6)]
+        # P2 #4: filter blank keys & deduplicate by canonical metric_key identically to issuance,
+        # breaking duplicate ties deterministically by (valid_rk, f6, f6_exp) so row reversal never changes ref!
+        if mk_col is not None:
+            mks_q = [str(m or "") for m in grp[mk_col].cast(pl.String).to_list()]
+            best_by_mk: dict[str, tuple[tuple[float, float, float], int]] = {}
+            for idx, mk in enumerate(mks_q):
+                if not mk:
+                    continue
+                f6_v = float(f6[idx]) if np.isfinite(f6[idx]) else -1e9
+                ex_v = float(f6_exp[idx]) if np.isfinite(f6_exp[idx]) else -1e9
+                key_tuple = (float(valid_rk[idx]), f6_v, ex_v)
+                prev = best_by_mk.get(mk)
+                if prev is None or key_tuple > prev[0]:
+                    best_by_mk[mk] = (key_tuple, idx)
+            if not best_by_mk:
+                continue
+            dedup_indices = [idx for _, (_, idx) in sorted(best_by_mk.items(), key=lambda kv: (-kv[1][0][0], kv[0]))]
+        else:
+            dedup_indices = sorted(range(grp.height), key=lambda idx: -float(valid_rk[idx]))
+
+        top1 = int(dedup_indices[0])
+        top2 = int(dedup_indices[1]) if len(dedup_indices) >= 2 else top1
+        dedup_arr = np.asarray(dedup_indices, dtype=np.int64)
+        f6_dedup = f6[dedup_arr]
+        rk_dedup = rk[dedup_arr]
+        f6_fin = f6_dedup[np.isfinite(f6_dedup)]
         f6_sd = _robust_upper_sd(f6_fin, fwd6_sd_floor)
         f6_m1 = float(f6[top1]) if np.isfinite(f6[top1]) else (float(np.max(f6_fin)) if len(f6_fin) else 0.0)
         f6_mmax = float(np.max(f6_fin)) if len(f6_fin) else f6_m1
@@ -276,7 +295,7 @@ def compute_incumbent_context(
         )
 
         ctx[q] = {
-            "m_cnt": float(grp.height),
+            "m_cnt": float(len(dedup_indices)),
             "f6_m1": f6_m1,
             "f6_mmax": f6_mmax,
             "f6_sd": f6_sd,
@@ -284,7 +303,7 @@ def compute_incumbent_context(
             "inc_c1_m1_prob": float(np.clip(c1_m1, 0.0, 1.0)),
             "inc_e2e_v10_gap": e10_gap,
             "inc_e2e_v2_gap": e2_gap,
-            "inc_mem_ent": _softmax_entropy(rk),
+            "inc_mem_ent": _softmax_entropy(rk_dedup),
             "inc_se3_anb_m1": anb_m1,
             "inc_fit_gate": fit_gate,
             "base_m1_score": float(valid_rk[top1]),
@@ -502,7 +521,8 @@ def calibrate_thresholds_nested(
             return None
         return max(elig, key=lambda i: (float(val_probs[i]), float(val_d_fwd6_z[i])))
 
-    best_r1 = 0.99
+    # P1 #1: fail-closed default 1.01 disables Rank-1 promotion if NO threshold satisfies theft limit!
+    best_r1 = 1.01
     best_r1_score = -1e9
     r1_grid = (0.70, 0.78, 0.84, 0.88, 0.92, 0.95, 0.97, 0.99)
     for r1_t in r1_grid:
@@ -751,13 +771,18 @@ def issue_top25_with_challenger_verifier(
             mk = c_mks[i]
             if not mk:
                 continue
+            # P1 #1: reject non-finite Forward scores so NaN/inf candidates can NEVER be issued!
+            if not np.isfinite(c_f6[i]):
+                continue
             q = int(c_qids[i])
             p = float(cand_probs[i])
-            f6_i = float(c_f6[i]) if np.isfinite(c_f6[i]) else -1e9
+            if not math.isfinite(p):
+                continue
+            f6_i = float(c_f6[i])
             exp_i = float(np.clip(c_exp[i], 0.0, 1.0)) if np.isfinite(c_exp[i]) else 0.0
             key = (q, mk)
             prev = best_c.get(key)
-            if prev is None or (p, f6_i) > (prev["prob"], prev["f6"]):
+            if prev is None or (p, f6_i, exp_i) > (prev["prob"], prev["f6"], prev["expl"]):
                 best_c[key] = {"mk": mk, "prob": p, "f6": f6_i, "expl": exp_i}
         for (q, _mk), item in best_c.items():
             cand_by_q.setdefault(q, []).append(item)

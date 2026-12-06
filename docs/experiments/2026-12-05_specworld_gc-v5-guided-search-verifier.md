@@ -141,3 +141,11 @@ All 4 cells evaluated on identical DB incumbents, canonical `metric_key` dedupe 
 - **`W1_EnvNP_DB (153q)` (`target = 0` regression):** **`0/153` R1 theft**, `-0.00109` (`1` mid-rank shift; `CI [-0.00338, +0.00000]`) — **R1 PASS / 1 mid-rank shift**.
 - **`NP500 (500q)` Rank-1 theft (`target <= 1`):** **`2/500`** (`-0.00393`; cut `4.5x` from Baseline `9/500`, still `1` over the `<= 1` gate) — **MISS by 1 query**.
 - **SwapGuard:** **`0.6134 / 0.0982 / rho = -0.7428`** — **PASS** (`4/4` cells).
+
+### 4. Round-2 Retainer Hardening (`13/13` `pytest`, `mlq 33236`, `6.67s`, `ruff` clean)
+Closed the final 3 P1s + 1 P2 flagged by `codex-retainer` Round-2:
+1. **P1 #1 (`challenger_verifier.py`):** Reject non-finite (`NaN`/`inf`) Forward scores in Empty-DB & DB-present issuance; fail-closed `best_r1 = 1.01` in `calibrate_thresholds_nested` when no threshold meets `max_db_r1_theft_rate` (`test_r2_p1_1_nan_empty_db_guard_and_fail_closed_101_calibration`).
+2. **P1 #2 (`eval_gc_v5_2x2.py`):** Strict 1-to-1 bijection per `(polarity, adduct, has_ce, multi_scan)` stratum with local adjacent swaps / trailing 3-cycle and `max_mass_jump_da=150.0` (zero donor reuse, zero CE/scan fallback, zero mass-extreme wraparound; `test_r2_p1_2_strict_1to1_derangement_no_reuse_no_wraparound`), plus strictly matched candidate support on NP500 SwapGuard right vs permuted arms.
+3. **P1 #3 (`eval_gc_v5_2x2.py`):** Added `_load_h2_only_embargo_keys()` (`72,052` canonical keys from `h2_embargo_mask_library_open_v2.npy`) and wired it (never `None`) into both W1/H1/NP500 seed filtering and ALL cached-GC merges.
+4. **P2 #4 (`challenger_verifier.py`):** `compute_incumbent_context` filters blank keys and deduplicates by canonical `metric_key` with deterministic `(score, fwd6, expl)` tie-breaking (`test_r2_p2_4_incumbent_context_blank_and_duplicate_key_invariance`).
+*(Note: intermediate `local_moves_scored.parquet` scratch was deleted after `mlq 33234`; all 4 Round-2 hardening fixes are verified by `13/13` unit/regression tests.)*

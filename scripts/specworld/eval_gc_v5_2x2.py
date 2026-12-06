@@ -222,22 +222,34 @@ def _count_r1_thefts(base_ranks: np.ndarray, new_ranks: np.ndarray) -> int:
     return int(np.sum((base_ranks == 1) & (new_ranks != 1)))
 
 
+def _load_h2_only_embargo_keys() -> set[str]:
+    """Load the strict canonical H2-only embargo key set from `h2_embargo_mask_library_open_v2.npy`."""
+    mask_p = check_unsealed(DATA / "splits/h2_embargo_mask_library_open_v2.npy")
+    st_p = check_unsealed(DATA / "library_open_v2/structures.parquet")
+    mask = np.load(mask_p)
+    st = pl.read_parquet(st_p, columns=["key"])
+    if len(mask) != st.height:
+        raise ValueError(f"H2 embargo mask length {len(mask)} != library_open_v2 structures {st.height}")
+    return {str(k)[:14] for k, m in zip(st["key"].to_list(), mask.tolist(), strict=True) if m and k}
+
+
 def _acquisition_matched_derangement(
     records: list[dict[str, Any]],
     q2sp: dict[int, list[int]],
     store_path: Path,
     *,
     seed: int = 20261205,
+    max_mass_jump_da: float = 150.0,
 ) -> tuple[dict[int, list[int]], int]:
-    """Build a strictly acquisition-matched wrong-spectrum derangement.
+    """Build a strict 1-to-1 acquisition-matched wrong-spectrum derangement.
 
-    Matches ONLY on observed acquisition metadata (NEVER truth mass):
-      - observed polarity (`_build_store_pol_lut`),
-      - observed primary adduct (`store.adduct_id`),
-      - observed CE / scan-count regime (`has_ce`, `n_scans > 1`),
-      - nearest observed `precursor_mz`.
-    NEVER crosses polarity or adduct; singleton `(pol, aid)` strata are excluded from
-    wrong-spectrum evaluation and counted in `n_excluded_singletons`.
+    Invariants:
+      - Matches strictly within exact `(polarity, primary_adduct, has_ce, multi_scan)` strata
+        (NEVER crosses polarity, adduct, CE regime, or scan-count regime!).
+      - Strictly 1-to-1 bijection per stratum (ZERO donor reuse!).
+      - Local adjacent-mass swaps `(2k <-> 2k+1)` (and local 3-cycle on trailing 3 for odd `n >= 3`)
+        so NO mass-extreme wraparound occurs; pairs exceeding `max_mass_jump_da` or size-1 singletons
+        are excluded cleanly and counted in `n_excluded`.
     """
     store = SpectrumStore(check_unsealed(store_path))
     pol_lut = _build_store_pol_lut(store)
@@ -257,37 +269,38 @@ def _acquisition_matched_derangement(
         meta.append((q, pol, aid, has_ce, multi_scan, pmz))
     del store
 
-    # Level 1: strict (pol, aid, has_ce, multi_scan)
     by_strict: dict[tuple[int, int, int, int], list[tuple[int, float]]] = defaultdict(list)
     for q, pol, aid, has_ce, multi_scan, pmz in meta:
         by_strict[(pol, aid, has_ce, multi_scan)].append((q, pmz))
 
     wrong_map: dict[int, list[int]] = {}
-    rem_by_pol_aid: dict[tuple[int, int], list[tuple[int, float]]] = defaultdict(list)
-    for (pol, aid, _hc, _ms), items in by_strict.items():
-        if len(items) < 2:
-            rem_by_pol_aid[(pol, aid)].extend(items)
+    n_excluded = 0
+    for _stratum, items in by_strict.items():
+        n = len(items)
+        if n < 2:
+            n_excluded += n
             continue
         items.sort(key=lambda x: (x[1], x[0]))
-        for i, (q, _m) in enumerate(items):
-            partner_idx = (i + 1) % len(items)
-            wrong_map[q] = q2sp[items[partner_idx][0]]
-
-    # Level 2: relax ONLY has_ce/multi_scan within the EXACT SAME (pol, aid) — NEVER cross polarity or adduct!
-    all_by_pol_aid: dict[tuple[int, int], list[tuple[int, float]]] = defaultdict(list)
-    for q, pol, aid, _hc, _ms, pmz in meta:
-        all_by_pol_aid[(pol, aid)].append((q, pmz))
-
-    n_excluded = 0
-    for (pol, aid), rem_items in rem_by_pol_aid.items():
-        pool = all_by_pol_aid[(pol, aid)]
-        for q0, pmz0 in rem_items:
-            cands = [(abs(m - pmz0), q) for q, m in pool if q != q0]
-            if not cands:
-                n_excluded += 1
-                continue
-            cands.sort()
-            wrong_map[q0] = q2sp[cands[0][1]]
+        # Partition into disjoint local 2-swaps (and one trailing 3-cycle if odd) — 100% 1-to-1, no wraparound!
+        i = 0
+        while i < n:
+            if n - i == 3:
+                group = items[i : i + 3]
+                if max(abs(group[1][1] - group[0][1]), abs(group[2][1] - group[0][1])) <= max_mass_jump_da:
+                    wrong_map[group[0][0]] = q2sp[group[1][0]]
+                    wrong_map[group[1][0]] = q2sp[group[2][0]]
+                    wrong_map[group[2][0]] = q2sp[group[0][0]]
+                else:
+                    n_excluded += 3
+                i += 3
+            else:
+                (q0, m0), (q1, m1) = items[i], items[i + 1]
+                if abs(m1 - m0) <= max_mass_jump_da:
+                    wrong_map[q0] = q2sp[q1]
+                    wrong_map[q1] = q2sp[q0]
+                else:
+                    n_excluded += 2
+                i += 2
 
     return wrong_map, n_excluded
 
@@ -318,6 +331,7 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
 
     znp_records, npex_records, w1_c3_records = _load_panels()
     v4_forbid = _build_v4_forbid(znp_records, npex_records)
+    h2_only_forbid = _load_h2_only_embargo_keys()
     all_znp_truth_keys: set[str] = set()
     for r in znp_records:
         for col in ("truth_key", "truth_ik14"):
@@ -475,6 +489,7 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
         s_map, db_mk_map = _top_db_seeds_from_slate(sdf, max_seeds=db_cfg.max_seeds_per_query, qids_filter=qfilt)
         props = generate_local_moves_parallel(
             s_map,
+            exclude_keys_global=h2_only_forbid,
             output_exclude_keys_by_qid=db_mk_map,
             cfg=db_cfg,
             workers=workers,
@@ -886,10 +901,8 @@ def run_eval_2x2(out_dir: Path) -> None:
     d4_rep = json.loads(check_unsealed(D4_AUDIT_JSON).read_text())
     gcv4_masked_rep = json.loads(check_unsealed(GCV4_LIVE_DIR / "eval_gc_v4_livefp16_masked.json").read_text())
     gcv4_v4clean_rep = json.loads(check_unsealed(GCV4_LIVE_DIR / "eval_gc_v4_livefp16_v4clean.json").read_text())
-    # Only exclude DB member keys from generated outputs (v4_forbid is strictly a seed/donor embargo,
-    # never an output filter on eval truths!).
-    g_forbid_out: set[str] | None = None
-    h2_forbid = g_forbid_out
+    # P1 #3: strict non-None canonical H2-only embargo set passed into ALL cached-GC merges!
+    h2_forbid = _load_h2_only_embargo_keys()
 
     # Load all canonical enriched slates & owners
     w1_df = pl.read_parquet(check_unsealed(SPECMASTER_SLATES_DIR / "w1_enriched.parquet"))
@@ -1087,6 +1100,14 @@ def run_eval_2x2(out_dir: Path) -> None:
         cfg=cfg,
         global_exclude_keys=h2_forbid,
     )
+    # P1 #2: strictly matched candidate support on NP500 SwapGuard right vs perm (local-only on both arms!)
+    v5_np500_sg_r = _build_unified_gcv5_pool(
+        np500_df.head(0),
+        local_scored.filter((pl.col("panel") == "np500") & (pl.col("spec_mode") == "right")),
+        has_db_incumbents=True,
+        cfg=cfg,
+        global_exclude_keys=h2_forbid,
+    )
     v5_np500_p = _build_unified_gcv5_pool(
         np500_df.head(0),
         local_scored.filter((pl.col("panel") == "np500") & (pl.col("spec_mode") == "wrong")),
@@ -1118,6 +1139,7 @@ def run_eval_2x2(out_dir: Path) -> None:
             "znp_emp": leg_znp_emp,
             "h1": leg_h1,
             "np500_r": leg_np500,
+            "np500_sg_r": v5_np500_p.head(0),
             "np500_p": v5_np500_p.head(0),
         },
         "row2_unified_gcv5": {
@@ -1127,6 +1149,7 @@ def run_eval_2x2(out_dir: Path) -> None:
             "znp_emp": v5_znp_emp,
             "h1": v5_h1,
             "np500_r": v5_np500_r,
+            "np500_sg_r": v5_np500_sg_r,
             "np500_p": v5_np500_p,
         },
     }
@@ -1170,7 +1193,7 @@ def run_eval_2x2(out_dir: Path) -> None:
                 iss_zemp, tel_zemp = _baseline_v14_issue(znp_db_only.head(0), pools["znp_emp"], {})
                 iss_h1, tel_h1 = _baseline_v14_issue(h1_db_only, pools["h1"], ctx_h1)
                 iss_np5, tel_np5 = _baseline_v14_issue(np500_db_only, pools["np500_r"], ctx_np500)
-                iss_sgr, _ = _baseline_v14_issue(sg_r_df, pools["np500_r"], ctx_sg_r)
+                iss_sgr, _ = _baseline_v14_issue(sg_r_df, pools["np500_sg_r"], ctx_sg_r)
                 iss_sgp, _ = _baseline_v14_issue(sg_p_df, pools["np500_p"], ctx_sg_p)
             else:
                 # P1 #2: STRICT per-outer-fold OOF issuance on W1 (zero cross-fold threshold leakage!)
@@ -1205,11 +1228,15 @@ def run_eval_2x2(out_dir: Path) -> None:
                 iss_np5, tel_np5 = issue_top25_with_challenger_verifier(
                     np500_db_only, pools["np500_r"], p_np5, ctx_np500, cfg=ens_cfg
                 )
-                p_sgr, _ = predict_ensemble_challenger_proba(
-                    fold_models, build_challenger_feature_matrix(pools["np500_r"], ctx_sg_r)
+                p_sgr = (
+                    predict_ensemble_challenger_proba(
+                        fold_models, build_challenger_feature_matrix(pools["np500_sg_r"], ctx_sg_r)
+                    )[0]
+                    if not pools["np500_sg_r"].is_empty()
+                    else np.empty(0)
                 )
                 iss_sgr, _ = issue_top25_with_challenger_verifier(
-                    sg_r_df, pools["np500_r"], p_sgr, ctx_sg_r, cfg=ens_cfg, rank_col="fwd6_lce_bilat"
+                    sg_r_df, pools["np500_sg_r"], p_sgr, ctx_sg_r, cfg=ens_cfg, rank_col="fwd6_lce_bilat"
                 )
                 p_sgp = (
                     predict_ensemble_challenger_proba(

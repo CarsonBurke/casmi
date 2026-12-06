@@ -385,3 +385,98 @@ def test_p2_6_incumbent_tie_breaking_matches_issuance() -> None:
     iss_b, _ = issue_top25_with_challenger_verifier(df_b, empty_c, np.empty(0), ctx_b)
     assert iss_a.filter(pl.col("rank") == 1)["metric_key"].to_list() == ["MK_AAA"]
     assert iss_b.filter(pl.col("rank") == 1)["metric_key"].to_list() == ["MK_AAA"]
+
+
+def test_r2_p1_1_nan_empty_db_guard_and_fail_closed_101_calibration() -> None:
+    """Round-2 P1 #1 regression: NaN/inf Forward scores rejected in Empty-DB; fail-closed 1.01 when all thresholds steal."""
+    from casmi.specworld.challenger_verifier import calibrate_thresholds_nested
+
+    # 1. NaN/inf Forward candidate can NEVER be issued in Empty-DB even with high prob & explained!
+    emp_db = pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String, "base_score": pl.Float64})
+    cands = pl.DataFrame(
+        {
+            "qid": [1, 1, 1],
+            "metric_key": ["NAN_MK", "INF_MK", "GOOD_MK"],
+            "fwd6_lce_bilat": [float("nan"), float("inf"), -4.0],
+            "fwd6_explained": [0.99, 0.99, 0.55],
+        }
+    )
+    iss, _ = issue_top25_with_challenger_verifier(
+        emp_db, cands, np.array([0.999, 0.999, 0.70]), {}, cfg=ChallengerVerifierConfig()
+    )
+    assert iss["metric_key"].to_list() == ["GOOD_MK"]
+
+    # 2. If EVERY threshold in grid violates max_db_r1_theft_rate, calibrate returns 1.01 (disabling promotion!)
+    cal = calibrate_thresholds_nested(
+        val_probs=np.array([0.999]),
+        val_d_fwd6_z=np.array([3.0]),
+        val_abs_expl=np.array([0.90]),
+        val_c1_prob=np.array([0.0]),
+        val_qids=np.array([1]),
+        val_is_true=np.array([False]),
+        val_is_db_present=np.array([True]),
+        base_cfg=ChallengerVerifierConfig(r1_min_d_fwd6_z=1.40, r1_min_abs_expl=0.40),
+        max_db_r1_theft_rate=0.0,
+    )
+    assert cal.r1_prob_thresh == 1.01
+
+
+def test_r2_p1_2_strict_1to1_derangement_no_reuse_no_wraparound() -> None:
+    """Round-2 P1 #2 regression: strict 1-to-1 bijection per stratum, no donor reuse, no mass-extreme wraparound."""
+    import importlib.util
+    from pathlib import Path
+    from unittest.mock import patch
+
+    script_p = Path(__file__).resolve().parents[1] / "scripts/specworld/eval_gc_v5_2x2.py"
+    spec = importlib.util.spec_from_file_location("eval_gc_v5_2x2_r2", script_p)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    class _FakeStore:
+        def __init__(self, _p: Path) -> None:
+            # 5 queries in same (pol=1, aid=0, has_ce=1, multi=0) at masses 200, 210, 220, 230, 500 (outlier!)
+            # plus 1 singleton in aid=1 at mass 205
+            self.adduct_id = np.array([0, 0, 0, 0, 0, 1], dtype=np.int32)
+            self.precursor_mz = np.array([200.0, 210.0, 220.0, 230.0, 500.0, 205.0], dtype=np.float64)
+            self.ce = np.full((6, 1), 30.0, dtype=np.float32)
+
+    records = [{"qid": i} for i in range(6)]
+    q2sp = {i: [i] for i in range(6)}
+
+    with (
+        patch.object(mod, "SpectrumStore", _FakeStore),
+        patch.object(mod, "_build_store_pol_lut", lambda _s: np.array([1, 1], dtype=np.int32)),
+        patch.object(mod, "check_unsealed", lambda p: p),
+    ):
+        wmap, n_excl = mod._acquisition_matched_derangement(records, q2sp, Path("fake"), max_mass_jump_da=100.0)
+
+    # Query 5 (singleton aid=1) and trailing 3-group (2,3,4 where 4 is 500 Da -> jump 280 > 100) excluded!
+    # Queries 0 and 1 swap cleanly 1-to-1 (no self-map, no donor reuse, no wraparound 200<->500!).
+    assert set(wmap.keys()) == {0, 1}
+    assert wmap[0] == [1] and wmap[1] == [0]
+    assert n_excl == 4
+    # Verify bijection (no donor reused)
+    assigned = [tuple(v) for v in wmap.values()]
+    assert len(assigned) == len(set(assigned))
+
+
+def test_r2_p2_4_incumbent_context_blank_and_duplicate_key_invariance() -> None:
+    """Round-2 P2 #4 regression: blank keys ignored and tied duplicate canonical keys break deterministically."""
+    df_a = pl.DataFrame(
+        {
+            "qid": [1, 1, 1, 1],
+            "metric_key": ["", "MK_A", "MK_A", "MK_B"],
+            "base_score": [99.0, 5.0, 5.0, 4.0],
+            "fwd6_lce_bilat": [50.0, 2.0, 8.0, 1.0],
+            "fwd6_explained": [0.99, 0.3, 0.7, 0.2],
+        }
+    )
+    df_b = df_a.reverse()
+    ctx_a = compute_incumbent_context(df_a)
+    ctx_b = compute_incumbent_context(df_b)
+    # Blank key (score 99.0) MUST be ignored; duplicate MK_A must pick higher (f6=8.0, expl=0.7) regardless of order!
+    assert ctx_a[1]["m_cnt"] == 2.0
+    assert ctx_a[1]["f6_m1"] == 8.0
+    assert ctx_b[1]["f6_m1"] == 8.0
+    assert ctx_a[1]["f6_exp_m1"] == ctx_b[1]["f6_exp_m1"] == 0.7
