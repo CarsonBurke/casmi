@@ -1699,6 +1699,27 @@ def test_fit_gate_v2_writer_e2e_tta_mutation_zero_ulp_invariant() -> None:
     np.testing.assert_array_equal(f1.q_fit_feats, f2.q_fit_feats)
 
 
+def test_fit_gate_v2_db_nan_stock_writer_tta_zero_ulp_invariant() -> None:
+    """When DB rows have NaN stock scores (`e2e_v10=NaN`) and `SA_wri` rows have finite
+    stock + mutated `e2e_tta_score`, `_db_anchored_centered_tta` MUST NEVER fall back to
+    writer rows outside `anchor_mask` (exact 0.0 ULP invariance of `j_max` and `q_fit_feats`)."""
+    df = _make_synthetic_slate(n_q=6, n_db=6, n_nd=4, n_p2=0, seed=347).with_columns(
+        pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea"),
+        pl.lit(False).alias("is_edit_stagea"),
+        pl.when(pl.col("is_db")).then(pl.lit(float("nan"))).otherwise(pl.col("e2e_score") + 1.0).alias("e2e_v10"),
+        (pl.col("e2e_score") + 0.5).alias("e2e_tta_score"),
+    )
+    f1 = extract_clean_slim_features(df, slim_engines=True)
+    fg = FitGateV2Model.fit_on_w1(f1, f1.is_db, np.ones(len(f1.unique_qids), dtype=np.bool_), seed=19)
+
+    df_mut = df.with_columns(
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(500.0)).otherwise(pl.col("e2e_tta_score")).alias("e2e_tta_score")
+    )
+    f2 = extract_clean_slim_features(df_mut, slim_engines=True)
+    np.testing.assert_array_equal(fg.predict_j_max(f1), fg.predict_j_max(f2))
+    np.testing.assert_array_equal(f1.q_fit_feats, f2.q_fit_feats)
+
+
 def test_v23_sa_phys_elig_require_s1u_flag(tmp_path: Path) -> None:
     """Verify `sa_phys_elig_require_s1u=True` (default) vs `False` on an `SA_wri` row
     with finite `su31_score`/`sdelta_score` (`has_core_phys=True`) and `s1u_v5=NaN`."""

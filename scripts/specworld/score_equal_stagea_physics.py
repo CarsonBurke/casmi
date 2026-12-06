@@ -660,22 +660,24 @@ def _apply_intact_top32_duel(
     unsplit = scored_df.filter(~pl.col("qid").is_in(list(hq_set)))
     heavy_base = scored_df.filter(pl.col("qid").is_in(list(hq_set)))
 
-    # Select deterministic Top-32 finalists by chunk-independent (ll_fwd + r_cross)
+    # Select deterministic Top-32 finalists strictly by exact chunk-independent non-duel model score:
+    # `score_no_duel = specuni_score - specuni_s_duel = beta_fwd * ll_fwd + beta_ion * ll_ion + r_cross (+ s_bilat)`
+    # (0.0 ULP exact match to `SpecUni.combine_scores(..., s_duel=0)` -> ZERO scale jump at Top-32 cutoff!).
     ranked = (
         heavy_base.with_columns(
-            (pl.col("specuni_ll_fwd").cast(pl.Float64) + pl.col("specuni_r_cross").cast(pl.Float64)).alias("_local_sum")
+            (pl.col("specuni_score").cast(pl.Float64) - pl.col("specuni_s_duel").cast(pl.Float64)).alias("_no_duel")
         )
-        .sort(["qid", "_local_sum", "ik14"], descending=[False, True, False])
+        .sort(["qid", "_no_duel", "ik14"], descending=[False, True, False])
         .with_columns(pl.int_range(1, pl.len() + 1).over("qid").alias("_rk"))
     )
     fin_keys = ranked.filter(pl.col("_rk") <= top_k).select("qid", "ik14")
     non_fin = (
         ranked.filter(pl.col("_rk") > top_k)
         .with_columns(
-            pl.col("_local_sum").alias("specuni_score"),
+            pl.col("_no_duel").alias("specuni_score"),
             pl.lit(float("nan")).cast(pl.Float64).alias("specuni_s_duel"),
         )
-        .drop("_local_sum", "_rk")
+        .drop("_no_duel", "_rk")
     )
 
     fin_cdf = cdf.join(fin_keys, on=["qid", "ik14"], how="inner")
@@ -761,9 +763,34 @@ def run_rescore_heavy_duel(
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         ov: dict[str, int] = {}
+        # Re-score the split heavy chunks directly to recover exact `score_no_duel = specuni_score - specuni_s_duel`
+        # (including `beta_fwd`, `beta_ion * ll_ion`, `r_cross`, and `s_bilat`) on every heavy-query row!
+        hq_set = set(heavy_qids)
+        unsplit_prev = prev.filter(~pl.col("qid").is_in(list(hq_set)))
+        chunk_parts: list[pl.DataFrame] = []
+        for ch in heavy_chunks:
+            chunk_parts.append(
+                score_specuni_panel(
+                    model,
+                    qdf,
+                    ch,
+                    spec_dir,
+                    spec_dir,
+                    device,
+                    id_col="qid",
+                    batch_queries=1,
+                    chunk_k=24,
+                    denoise_mode=dmode,
+                    store=gs,
+                    overflow_stats=ov,
+                )
+            )
+        common_cols = [c for c in prev.columns if c in chunk_parts[0].columns] if chunk_parts else prev.columns
+        heavy_chunked = pl.concat([p.select(common_cols) for p in chunk_parts], how="vertical_relaxed") if chunk_parts else prev.head(0)
+        combined_in = pl.concat([unsplit_prev.select(common_cols), heavy_chunked], how="vertical_relaxed")
         updated = _apply_intact_top32_duel(
             model,
-            prev,
+            combined_in,
             cdf,
             qdf,
             spec_dir,
