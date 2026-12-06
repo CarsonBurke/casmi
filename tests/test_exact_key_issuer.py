@@ -882,3 +882,160 @@ def test_v32_load_fails_closed_on_legacy_24_feature_bundle(tmp_path: Path) -> No
 
     with pytest.raises(ValueError, match="Incompatible finalist feature schema"):
         UnifiedExactKeyIssuer.load(mdl_dir)
+
+
+def test_v32_oof_cache_fingerprint_invalidates_on_e2e_eq_mode_and_parquet_hash(tmp_path: Path) -> None:
+    """oof_cache_fingerprint must change on e2e_eq_mode, e2e_eq_dir, or verified parquet bytes, and fail closed on missing/invalid inputs."""
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import oof_cache_fingerprint
+
+    qids = np.array([1, 1, 2], dtype=np.int64)
+    mkeys = ["K1", "K2", "K3"]
+    rfolds = np.array([0, 0, 1], dtype=np.int32)
+    eq_dir = tmp_path / "e2e_eq"
+    eq_dir.mkdir()
+    pq_w1 = eq_dir / "w1.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["K1"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]}).write_parquet(
+        pq_w1
+    )
+
+    fp_none = oof_cache_fingerprint(qids, mkeys, rfolds, None, e2e_eq_mode="none")
+    fp_sawri = oof_cache_fingerprint(
+        qids, mkeys, rfolds, None, e2e_eq_dir=eq_dir, e2e_eq_mode="coalesce_sawri", e2e_eq_parquets=[pq_w1]
+    )
+    fp_coal = oof_cache_fingerprint(
+        qids, mkeys, rfolds, None, e2e_eq_dir=eq_dir, e2e_eq_mode="coalesce", e2e_eq_parquets=[pq_w1]
+    )
+    assert fp_none != fp_sawri
+    assert fp_sawri != fp_coal
+
+    # Mutating verified parquet bytes must invalidate fingerprint
+    pl.DataFrame({"qid": [1], "ik14": ["K1"], "e2e_v10_eq_score": [2.5], "e2e_v2_eq_score": [1.0]}).write_parquet(
+        pq_w1
+    )
+    fp_sawri_mut = oof_cache_fingerprint(
+        qids, mkeys, rfolds, None, e2e_eq_dir=eq_dir, e2e_eq_mode="coalesce_sawri", e2e_eq_parquets=[pq_w1]
+    )
+    assert fp_sawri_mut != fp_sawri
+
+    # Fail closed on missing verified parquet or invalid mode
+    with pytest.raises(FileNotFoundError, match="Missing verified e2e_eq parquet"):
+        oof_cache_fingerprint(
+            qids,
+            mkeys,
+            rfolds,
+            None,
+            e2e_eq_dir=eq_dir,
+            e2e_eq_mode="coalesce_sawri",
+            e2e_eq_parquets=[eq_dir / "missing.parquet"],
+        )
+    with pytest.raises(ValueError, match="Invalid e2e_eq_mode"):
+        oof_cache_fingerprint(qids, mkeys, rfolds, None, e2e_eq_mode="bogus_mode")
+
+
+def test_v32_config_e2e_eq_mode_sync_and_conflict_fail_closed() -> None:
+    """ExactKeyIssuerConfig must sync e2e_eq_mode with base_cfg and fail closed on conflicts or invalid modes."""
+    import pytest
+
+    c1 = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True, e2e_eq_mode="coalesce_sawri"))
+    assert c1.e2e_eq_mode == "coalesce_sawri"
+    assert c1.base_cfg.e2e_eq_mode == "coalesce_sawri"
+
+    c2 = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), e2e_eq_mode="coalesce_sawri")
+    assert c2.e2e_eq_mode == "coalesce_sawri"
+    assert c2.base_cfg.e2e_eq_mode == "coalesce_sawri"
+
+    # Round-trip & legacy dict without top-level e2e_eq_mode
+    d = c2.to_dict()
+    assert d["e2e_eq_mode"] == "coalesce_sawri"
+    assert ExactKeyIssuerConfig.from_dict(d).e2e_eq_mode == "coalesce_sawri"
+    d_legacy = dict(d)
+    d_legacy.pop("e2e_eq_mode")
+    assert ExactKeyIssuerConfig.from_dict(d_legacy).e2e_eq_mode == "coalesce_sawri"
+
+    with pytest.raises(ValueError, match="Conflicting e2e_eq_mode"):
+        ExactKeyIssuerConfig(
+            base_cfg=CleanSlimIssuerConfig(slim_engines=True, e2e_eq_mode="coalesce"),
+            e2e_eq_mode="coalesce_sawri",
+        )
+    with pytest.raises(ValueError, match="Invalid e2e_eq_mode"):
+        ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), e2e_eq_mode="invalid")
+
+
+def test_v32_issue_top25_e2e_eq_coalesce_sawri_and_fail_closed(tmp_path: Path) -> None:
+    """UnifiedExactKeyIssuer.issue_top25 must apply coalesce_sawri when parquets are supplied and fail closed when missing."""
+    import pytest
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=94)
+    # Clear legacy e2e scores on SA_wri rows (matching real canonical slates where SA_wri has null E2E)
+    df_null_wri = df.with_columns(
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_score")).alias("e2e_score"),
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_v2_score")).alias("e2e_v2_score"),
+    )
+    eq_pq = tmp_path / "w1_eq.parquet"
+    df.select(
+        pl.col("qid").cast(pl.Int64),
+        pl.col("ik14").cast(pl.String),
+        pl.col("e2e_score").cast(pl.Float64).alias("e2e_v10_eq_score"),
+        pl.col("e2e_v2_score").cast(pl.Float64).alias("e2e_v2_eq_score"),
+    ).write_parquet(eq_pq)
+
+    from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
+
+    df_attached, extra_cols = attach_extra_physics_parquets(
+        df_null_wri, [eq_pq], slim_engines=True, e2e_eq_mode="coalesce_sawri"
+    )
+    feats = extract_clean_slim_features(df_attached, slim_engines=True, extra_physics_cols=extra_cols)
+    cfg = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols, e2e_eq_mode="coalesce_sawri"),
+        e2e_eq_mode="coalesce_sawri",
+        mlp_hidden=16,
+    )
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=94)
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+
+    # With verified e2e_eq parquet: succeeds and produces finite scores
+    iss_df, _, sc, _ = issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[eq_pq])
+    assert iss_df.height > 0
+    assert np.all(np.isfinite(sc))
+
+    # Without e2e_eq parquet and without source columns: MUST fail closed!
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=None)
+
+
+def test_v32_train_eval_e2e_eq_provenance_fail_closed(tmp_path: Path, monkeypatch) -> None:
+    """train_eval_exact_key_issuer must reuse SHIP-verified fail-closed provenance and panel resolver."""
+    import sys
+
+    import pytest
+
+    repo_root = str(Path(__file__).resolve().parents[1])
+    monkeypatch.syspath_prepend(repo_root)
+    sys.modules.pop("scripts.specworld.train_eval_exact_key_issuer", None)
+    sys.modules.pop("scripts.specworld.train_eval_clean_slim_issuer", None)
+    from scripts.specworld import train_eval_clean_slim_issuer as slim_cli
+    from scripts.specworld import train_eval_exact_key_issuer as ek_cli
+
+    assert ek_cli._verify_e2e_eq_provenance is slim_cli._verify_e2e_eq_provenance
+    assert ek_cli._resolve_panel_plugin_parquets is slim_cli._resolve_panel_plugin_parquets
+
+    bad_dir = tmp_path / "missing_prov"
+    bad_dir.mkdir()
+    with pytest.raises(RuntimeError, match="missing provenance.json"):
+        ek_cli._verify_e2e_eq_provenance(bad_dir)
+
+    # Unverified parquet carrying e2e_v10_eq_score in extra_phys_dir must be rejected fail-closed
+    rogue_dir = tmp_path / "rogue_extra"
+    rogue_dir.mkdir()
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0]}).write_parquet(rogue_dir / "w1.parquet")
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED: unverified/cross-panel parquet"):
+        ek_cli._resolve_panel_plugin_parquets(
+            rogue_dir,
+            tmp_path / "verified_dir",
+            {"_verified_paths": {"w1": (tmp_path / "verified_dir/w1.parquet").resolve()}},
+            need_e2e_eq=True,
+            panel_key="w1",
+            aliases=("w1",),
+        )

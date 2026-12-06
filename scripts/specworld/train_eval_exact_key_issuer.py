@@ -52,9 +52,11 @@ from scripts.specworld.train_eval_clean_slim_issuer import (  # noqa: E402
     _compute_bmg,
     _count_r1_theft,
     _eval_scores_mrr_at_25,
-    _find_plugin_parquets,
     _override_c1_scores,
+    _resolve_panel_plugin_parquets,
     _run_terminal_swapguard,
+    _verified_e2e_eq_parquet,
+    _verify_e2e_eq_provenance,
     _w1_slices,
 )
 
@@ -113,6 +115,18 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--extra-physics-dir", type=Path, default=None)
     ap.add_argument("--c1-scores-dir", type=Path, default=None)
+    ap.add_argument(
+        "--e2e-eq-dir",
+        type=Path,
+        default=None,
+        help="Optional Equal-Evidence E2E-v10.2 + E2E-v2 export dir (w1/h1/np500/sg_right/sg_perm.parquet)",
+    )
+    ap.add_argument(
+        "--e2e-eq-mode",
+        choices=("none", "coalesce", "coalesce_anchored", "coalesce_sawri", "substitute"),
+        default="none",
+        help="How to apply e2e_v10_eq_score/e2e_v2_eq_score on Stage-A",
+    )
     ap.add_argument("--precomputed-base-model-dir", type=Path, default=None, help="Optional saved CleanSlimStackIssuer dir to skip base LGBM refit during fast ablations")
     ap.add_argument("--base-oof-cache", type=Path, default=None, help="Optional npz cache for 5-fold inner OOF base predictions during fast ablations")
     ap.add_argument("--beta-db-phys", type=float, default=0.75)
@@ -175,18 +189,47 @@ def main() -> None:
         c3np_owners = w1_owners.filter(pl.col("qid").is_in(c3np_qids))
 
         extra_phys_dir = Path(args.extra_physics_dir).resolve() if args.extra_physics_dir is not None else None
-        w1_plug = _find_plugin_parquets(extra_phys_dir, ("w1", "w1_full_mixed", "w1_enriched"))
-        h1_plug = _find_plugin_parquets(extra_phys_dir, ("h1", "h1_mixed", "h1_enriched"))
-        np_plug = _find_plugin_parquets(extra_phys_dir, ("np500", "np500_mixed", "np500_enriched"))
-        c3_plug = _find_plugin_parquets(extra_phys_dir, ("c3np", "w1_c3np_dbonly_mixed", "c3np_enriched"))
-        zd_plug = _find_plugin_parquets(extra_phys_dir, ("z_np_dbdecoys", "znp", "znp_enriched"))
-        ze_plug = _find_plugin_parquets(extra_phys_dir, ("z_np_emptydb", "z_np_emptydb_mixed"))
-        sgr_plug = _find_plugin_parquets(extra_phys_dir, ("sg_right", "sg_right_enriched"))
-        sgp_plug = _find_plugin_parquets(extra_phys_dir, ("sg_perm", "sg_perm_enriched"))
+        e2e_eq_dir = Path(args.e2e_eq_dir).resolve() if args.e2e_eq_dir is not None else None
+        e2e_eq_mode = str(args.e2e_eq_mode)
+        if e2e_eq_dir is not None and e2e_eq_mode == "none":
+            e2e_eq_mode = "coalesce"
+        need_e2e_eq = e2e_eq_mode != "none"
+        if need_e2e_eq and e2e_eq_dir is None and extra_phys_dir is None:
+            raise ValueError("--e2e-eq-mode requires --e2e-eq-dir or --extra-physics-dir")
+        e2e_eq_prov: dict[str, Any] | None = None
+        if need_e2e_eq:
+            verify_dir = e2e_eq_dir if e2e_eq_dir is not None else extra_phys_dir
+            assert verify_dir is not None
+            e2e_eq_prov = _verify_e2e_eq_provenance(verify_dir)
 
-        w1_df, extra_cols = attach_extra_physics_parquets(w1_df, w1_plug, slim_engines=True)
+        def _panel_plugs(panel_key: str, aliases: tuple[str, ...]) -> list[Path]:
+            return _resolve_panel_plugin_parquets(
+                extra_phys_dir,
+                e2e_eq_dir,
+                e2e_eq_prov,
+                need_e2e_eq=need_e2e_eq,
+                panel_key=panel_key,
+                aliases=aliases,
+            )
+
+        w1_plug = _panel_plugs("w1", ("w1", "w1_full_mixed", "w1_enriched"))
+        h1_plug = _panel_plugs("h1", ("h1", "h1_mixed", "h1_enriched"))
+        np_plug = _panel_plugs("np500", ("np500", "np500_mixed", "np500_enriched"))
+        c3_plug = _panel_plugs("c3np", ("c3np", "w1_c3np_dbonly_mixed", "c3np_enriched"))
+        zd_plug = _panel_plugs("z_np_dbdecoys", ("z_np_dbdecoys", "znp", "znp_enriched"))
+        ze_plug = _panel_plugs("z_np_emptydb", ("z_np_emptydb", "z_np_emptydb_mixed"))
+        sgr_plug = _panel_plugs("sg_right", ("sg_right", "sg_right_enriched"))
+        sgp_plug = _panel_plugs("sg_perm", ("sg_perm", "sg_perm_enriched"))
+        c3_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "c3np"))
+        zd_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "z_np_dbdecoys"))
+        ze_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "z_np_emptydb"))
+
+        w1_df, extra_cols = attach_extra_physics_parquets(
+            w1_df, w1_plug, slim_engines=True, e2e_eq_mode=e2e_eq_mode
+        )
         print(
-            f"[load] Loaded all panels in {time.monotonic() - t0:.1f}s (workers={workers}, extra_physics_cols={list(extra_cols)})",
+            f"[load] Loaded all panels in {time.monotonic() - t0:.1f}s "
+            f"(workers={workers}, e2e_eq_mode={e2e_eq_mode}, extra_physics_cols={list(extra_cols)})",
             flush=True,
         )
 
@@ -201,11 +244,16 @@ def main() -> None:
         pre_base_by_fold: dict[int, Any] = {}
         if args.precomputed_base_model_dir is not None and args.precomputed_base_model_dir.is_dir():
             pre_iss = CleanSlimStackIssuer.load(args.precomputed_base_model_dir)
+            if pre_iss.cfg.e2e_eq_mode != e2e_eq_mode:
+                raise ValueError(
+                    f"[base] FAIL-CLOSED: precomputed base model has e2e_eq_mode={pre_iss.cfg.e2e_eq_mode!r}, "
+                    f"expected {e2e_eq_mode!r}!"
+                )
             pre_base_by_fold = {fm.fold: fm for fm in pre_iss.folds}
             base_cfg = pre_iss.cfg
             print(f"[base] Reusing precomputed base folds from {args.precomputed_base_model_dir}", flush=True)
         else:
-            base_cfg = CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols)
+            base_cfg = CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols, e2e_eq_mode=e2e_eq_mode)
 
         cfg = ExactKeyIssuerConfig(
             base_cfg=base_cfg,
@@ -219,6 +267,7 @@ def main() -> None:
             db_cls_upweight=args.db_cls_upweight,
             disagree_upweight=args.disagree_upweight,
             np_upweight=args.np_upweight,
+            e2e_eq_mode=e2e_eq_mode,
         )
 
         w1_folds = make_family_folds(w1_owners["family"].to_numpy(), n_folds=5, seed=20261129)
@@ -234,6 +283,7 @@ def main() -> None:
                 strict=True,
             )
         ]
+        verified_e2e_parquets = list((e2e_eq_prov or {}).get("_verified_paths", {}).values())
         cache_fp = oof_cache_fingerprint(
             w1_feats.qids,
             w1_feats.metric_keys,
@@ -242,6 +292,9 @@ def main() -> None:
             smiles=w1_feats.smiles,
             feature_arrays=(w1_feats.x_phys, w1_feats.x_full, w1_feats.x_nondb_sa),
             extra_physics_parquets=w1_plug,
+            e2e_eq_dir=e2e_eq_dir,
+            e2e_eq_mode=e2e_eq_mode,
+            e2e_eq_parquets=verified_e2e_parquets,
             owner_labels=owner_labels,
             config_payload=cfg.to_dict(),
             seed=int(args.seed),
@@ -279,7 +332,9 @@ def main() -> None:
             fold_issuer = UnifiedExactKeyIssuer(cfg, [fm])
             va_row_m = row_folds == f
             va_df = w1_df.filter(pl.Series(va_row_m))
-            _, _, va_sc, _ = fold_issuer.issue_top25(va_df, k=25)
+            _, _, va_sc, _ = fold_issuer.issue_top25(
+                va_df, k=25, extra_physics_parquets=w1_plug if need_e2e_eq else None
+            )
             oof_row_scores[va_row_m] = va_sc
             print(
                 f"  [fold {f}] ek_l2_mlp={log['ek_best_l2']} shift={log['ek_nondb_shift']:+.2f} "
@@ -307,23 +362,36 @@ def main() -> None:
         # Strict OOF evaluation on W1 C3/np DB-only
         c3np_row_folds = np.array([q_to_fold.get(int(q), -1) for q in c3np_df["qid"].to_list()], dtype=np.int32)
         sc_c3 = np.full(c3np_df.height, -1e9, dtype=np.float64)
-        for f, fm in enumerate(fold_models):
-            m_c3_f = c3np_row_folds == f
-            if not m_c3_f.any():
-                continue
-            fold_issuer = UnifiedExactKeyIssuer(cfg, [fm])
-            _, _, sc_c3_f, _ = fold_issuer.issue_top25(
-                c3np_df.filter(pl.Series(m_c3_f)),
-                k=25,
-                extra_physics_parquets=c3_plug,
-            )
-            sc_c3[m_c3_f] = sc_c3_f
+        if need_e2e_eq and not c3_has_e2e:
+            print("[eval] Skipping C3/np DB-only (no c3np e2e_eq sidecar).", flush=True)
+        else:
+            for f, fm in enumerate(fold_models):
+                m_c3_f = c3np_row_folds == f
+                if not m_c3_f.any():
+                    continue
+                fold_issuer = UnifiedExactKeyIssuer(cfg, [fm])
+                _, _, sc_c3_f, _ = fold_issuer.issue_top25(
+                    c3np_df.filter(pl.Series(m_c3_f)),
+                    k=25,
+                    extra_physics_parquets=c3_plug,
+                )
+                sc_c3[m_c3_f] = sc_c3_f
 
         # Blind panels (zero-shot)
         iss_h1, _, sc_h1, aud_h1 = issuer.issue_top25(h1_df, k=25, extra_physics_parquets=h1_plug)
         iss_np, _, sc_np, aud_np = issuer.issue_top25(np_df, k=25, extra_physics_parquets=np_plug)
-        iss_zd, _, sc_zd, aud_zd = issuer.issue_top25(znp_db_df, k=25, extra_physics_parquets=zd_plug)
-        iss_ze, _, sc_ze, aud_ze = issuer.issue_top25(znp_empty_df, k=25, extra_physics_parquets=ze_plug)
+        if need_e2e_eq and not zd_has_e2e:
+            sc_zd = np.full(znp_db_df.height, -1e9, dtype=np.float64)
+            aud_zd: dict[str, Any] = {"n_queries": int(znp_owners.height), "z_np_skipped_no_sidecar": True}
+            print("[eval] Skipping z_np_DB (no z_np e2e_eq sidecar).", flush=True)
+        else:
+            _, _, sc_zd, aud_zd = issuer.issue_top25(znp_db_df, k=25, extra_physics_parquets=zd_plug)
+        if need_e2e_eq and not ze_has_e2e:
+            sc_ze = np.full(znp_empty_df.height, -1e9, dtype=np.float64)
+            aud_ze: dict[str, Any] = {"n_queries": int(znp_owners.height), "z_np_skipped_no_sidecar": True}
+            print("[eval] Skipping z_np_Empty (no z_np e2e_eq sidecar).", flush=True)
+        else:
+            _, _, sc_ze, aud_ze = issuer.issue_top25(znp_empty_df, k=25, extra_physics_parquets=ze_plug)
 
         h1_r1_theft = _count_r1_theft(iss_h1, h1_owners)
         np_r1_theft = _count_r1_theft(iss_np, np_owners)
@@ -444,6 +512,9 @@ def main() -> None:
     report = {
         "wall_s": round(time.monotonic() - t0, 2),
         "workers": workers,
+        "e2e_eq_mode": e2e_eq_mode,
+        "e2e_eq_dir": str(e2e_eq_dir) if e2e_eq_dir is not None else None,
+        "e2e_eq_per_slate_sha256": (e2e_eq_prov or {}).get("per_slate_sha256"),
         "cfg": cfg.to_dict(),
         "scope": scope.report(),
         "fold_logs": fold_logs,
