@@ -828,6 +828,12 @@ def main() -> None:
         "runtime_savings_2xt4_min_per_2000q": 72.5,
     }
     (args.out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
+    pl.DataFrame(
+        {
+            "qid": w1_owners["qid"].cast(pl.Int64),
+            "rr": pl.Series(rr_css["w1"], dtype=pl.Float64),
+        }
+    ).write_parquet(args.out_dir / "w1_oof_rr.parquet")
     print(f"[done] Saved report to {args.out_dir / 'eval_report.json'} in {report['wall_s']:.2f}s.", flush=True)
 
 
