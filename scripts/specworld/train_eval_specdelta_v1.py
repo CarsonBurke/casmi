@@ -111,8 +111,7 @@ def score_prepacked_eval(
         i1 = min(i0 + batch_rows, n)
         xb = torch.from_numpy(np.array(x_np[i0:i1], dtype=np.float32, copy=True)).to(device, non_blocking=True)
         vb = torch.from_numpy(np.array(v_np[i0:i1], dtype=np.bool_, copy=True)).to(device, non_blocking=True)
-        with torch.amp.autocast(device.type, dtype=torch.float16, enabled=(device.type == "cuda")):
-            sf, ss = model(xb, vb)
+        sf, ss = model(xb, vb)
         out_full[i0:i1] = sf.float().cpu().numpy()
         out_shift[i0:i1] = ss.float().cpu().numpy()
     if device.type == "cuda":
@@ -213,6 +212,12 @@ def main() -> None:
         va_idx = torch.from_numpy(np.flatnonzero(is_val))
 
         # Keep entire compact dataset resident on GPU (only ~300 MB) for zero-stall training!
+        # Guard against owner-self-slot count shortcut: if analog slot m is masked for the owner (ci=0)
+        # while unmasked for rivals (because owner is in library_open_v2), mask slot m for ALL candidates
+        # in that bag so truth and rivals always see the exact same non-exact analog set (matching eval!).
+        owner_self_mask = (~v_real[:, 0:1, :]) & (v_real[:, 1:, :].any(dim=1, keepdim=True))
+        v_real = v_real & (~owner_self_mask)
+
         x_tr_r = x_real[tr_idx].to(device)
         v_tr_r = v_real[tr_idx].to(device)
         x_tr_p = x_perm[tr_idx].to(device)

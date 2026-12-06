@@ -402,3 +402,42 @@ def test_owner_scan_lists_store_row_schema(tmp_path) -> None:
     assert scan_lists == [[10, 11], [20], [97]]
 
 
+def test_sodium_adduct_carrier_mass_matching() -> None:
+    """Verify `[M+Na]+` carrier mass resolution (+22.98922 Da) restores conserved explained weight."""
+    from casmi.analogs_embed import adduct_neutral_offset_lut
+    from casmi.specworld.specdelta import resolve_store_carrier_mass, score_candidate_analog_pair
+
+    add_off_lut, _ = adduct_neutral_offset_lut(["[M+H]+", "[M+Na]+", "[M-H]-"])
+    cm_na = resolve_store_carrier_mass(1, add_off_lut, is_neg=False)
+    cm_h = resolve_store_carrier_mass(0, add_off_lut, is_neg=False)
+    assert cm_na == pytest.approx(22.98922, abs=1e-3)
+    assert cm_h == pytest.approx(PROTON_MASS, abs=1e-3)
+
+    # Synthetic [M+Na]+ conserved peak for phenyl-CO fragment: neutral C7H4O (104.02621) + Na+ (22.98922)
+    smi_a = "O=C(c1ccccc1)c1ccc(O)cc1"
+    smi_c1 = "Cc1cc(O)ccc1C(=O)c1ccccc1"
+    rec_a, _, _, mass_a = _pack_mol(smi_a)
+    rec_c1, ff1, fm1, mass_c1 = _pack_mol(smi_c1)
+    h_a = wl_atom_hashes(rec_a.atom_feat, rec_a.bonds, rec_a.bond_feat)
+    h_c = wl_atom_hashes(rec_c1.atom_feat, rec_c1.bonds, rec_c1.bond_feat)
+    ac, am = atom_conservation_scores(h_c, h_a)
+
+    mz_na = np.array([104.02621 + cm_na], dtype=np.float64)
+    w_one = np.array([1.0], dtype=np.float32)
+    pmz_na = mass_c1 + cm_na
+    delta_m = mass_c1 - mass_a
+
+    f_wrong_h = score_candidate_analog_pair(
+        mz_na, w_one, pmz_na, cm_h, mz_na, w_one, delta_m, 0.85,
+        rec_c1.atom_feat.shape[0], ac, am,
+        rec_c1.frag_lo, rec_c1.frag_hi, rec_c1.frag_cuts, ff1, fm1,
+    )
+    f_right_na = score_candidate_analog_pair(
+        mz_na, w_one, pmz_na, cm_na, mz_na, w_one, delta_m, 0.85,
+        rec_c1.atom_feat.shape[0], ac, am,
+        rec_c1.frag_lo, rec_c1.frag_hi, rec_c1.frag_cuts, ff1, fm1,
+    )
+    assert f_wrong_h[8] == pytest.approx(0.0)
+    assert f_right_na[8] == pytest.approx(1.0)
+
+

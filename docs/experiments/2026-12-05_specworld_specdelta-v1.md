@@ -3,7 +3,7 @@ date: 2026-12-05
 line: specworld
 arm: specdelta-v1
 status: completed
-result: SpecDelta v1 (335k params, 0.71 GiB VRAM, 4/4 strict closed-Kuhn k64+k128 SwapGuard PASS at 93.8% full-panel coverage) delivers +0.0536 MRR on W1 (13.8% SF gap closure) & +0.0239 MRR on H1 on top of Fwd6b
+result: SpecDelta v1 (335k params, 0.83 GiB VRAM, 100% clean-provenance retrain mlq 33308+33316) passes strict closed-Kuhn k64+k128 SwapGuard (93.8% full-panel coverage) and delivers +0.0515 MRR on W1 (13.3% SF gap closure), +0.0231 MRR on H1, and 0.769 SF-AUC on NP500
 topics: analogs, forward-model, neural-ranker, eval-protocol, shortcut-leakage
 ---
 
@@ -96,3 +96,15 @@ Following `codex-retainer` (`baca419b`) review, hardened all 5 audit findings:
   - `k64 sdelta_score`: `n_comp_rho=915/975 (93.8%)`, `n_comp_z=453/458 (98.9%)`, `right=0.20499`, `perm=0.06615`, `med_rho=0.04933`, `z_perm_true=-0.02001` -> **PASS STRICT**.
   - `k64 sdelta_shift_align`: `n_comp_rho=912/975 (93.5%)`, `n_comp_z=451/458 (98.5%)`, `right=0.16058`, `perm=0.06842`, `med_rho=-0.00259`, `z_perm_true=+0.00059` -> **PASS STRICT**.
 - **Checkpoint provenance & Round-3 hardening:** `runs/specworld/specdelta_v1/best.pt` was trained in `mlq 33292` (prior to the Round-2 `bytes` decode, query-only top-`M`, and Round-3 multi-scan owner consensus prep fixes) and evaluated on the Round-2 closed-Kuhn FP32 SwapGuard in `mlq 33299` (`n_panel_total=975` now a required explicit parameter on `swapguard_metrics`). Full clean re-prep/retrain on the hardened `prep_specdelta_data.py` is queued for `SpecDelta v2`.
+
+### 2026-12-06 Round-5 Clean Provenance Retrain (`mlq 33308` prep + `mlq 33316` GPU train/eval)
+- **Clean training prepack (`mlq 33308`, `cpujob` 4 threads, `356s`, `7.91 GB` peak anon):** Full hardened `prep_specdelta_data.py` with `store_row` HR scan lists (`<=8` scans/owner), exact-scan `SpecEmbed-v3` retrieval (`106.9s`), live `bytes`-decoded `casmi.chem.metric_keys()` verification across `308,321` hard rivals (**`49` embargoed rivals dropped**), query-only top-`M` parity, and exact scan `carrier_mass` (`resolve_store_carrier_mass`, fixing `[M+Na]+` `+22.989 Da` matching).
+- **Clean GPU retrain & eval (`mlq 33316`, `gpuscope --mem 4G --vram 2`, `59.60s`, `0.831 GiB` peak VRAM, `0` NaNs):** Added uniform `owner_self_mask` in `train_eval_specdelta_v1.py` so the owner's masked self-match slot in `library_open_v2` is masked uniformly for all candidates in a training bag (eliminating the `5-vs-6` valid-analog-count shortcut). `best_val_mrr = 0.80524`.
+- **Clean-provenance metrics (`runs/specworld/specdelta_v1/best.pt` + `data/tmp/specdelta_v1_20261205/export/`):**
+  - **H1-k128:** `mrr_score = 0.10237`, `sf_auc_score = 0.6504`, `sf_auc_shift = 0.5641`; orthogonal on `Fwd6b` (`0.32651`) -> **`0.34960` (`+0.02310` MRR, `5.05%` SF gap closure)**; `mu_cons`-free `sdelta_shift_align` `a=0.05` -> `0.33049` (`+0.00399`).
+  - **W1 Strict (`2,736q`):** `strict_2736 = 0.24164` (`C2=0.30888`, `disjoint_1713=0.22409`, `sf_auc_score = 0.8022`, `sf_auc_shift = 0.7431`); orthogonal on `Fwd6b` (`0.34896`) -> **`0.40041` (`+0.05146` MRR, `13.28%` SF gap closure)**; `mu_cons`-free `sdelta_shift_align` `a=0.10` -> `0.37608` (`+0.02712`).
+  - **NP500-k128:** `mrr_score = 0.19143`, **`sf_auc_score = 0.7688`**, `sf_auc_shift = 0.7066`.
+  - **Strict Closed-Kuhn SwapGuard (`n_panel_total = 975`, `n_total = 942`):**
+    - `k128 sdelta_score`: `n_comp_rho=915/975 (93.8%)`, `n_comp_z=459/464 (98.9%)`, `right=0.19220`, `perm=0.05442`, `med_rho=0.05508`, `z_perm_true=-0.09783` -> **PASS STRICT**.
+    - `k64 sdelta_score`: `n_comp_rho=914/975 (93.7%)`, `n_comp_z=453/458 (98.9%)`, `right=0.19810`, `perm=0.06013`, `med_rho=0.04956`, `z_perm_true=-0.09900` -> **PASS STRICT**.
+    - `k128 / k64 sdelta_shift_align`: `n_comp_rho=913/975 (93.6%)`, `perm=0.05933 / 0.06801`, `med_rho=-0.02366 / -0.02450`, `z_perm_true=+0.05488 / +0.05202` (slightly above `0.020` strict gate; `sdelta_score` is the primary SwapGuard-passing head).

@@ -475,6 +475,17 @@ def _effective_carrier_mass(carrier_mass: float, charge: int) -> float:
     return PROTON_MASS
 
 
+def resolve_store_carrier_mass(adduct_id: int, add_off_lut: np.ndarray, is_neg: bool) -> float:
+    """Resolve exact ion carrier mass (`+22.98922` for `[M+Na]+`, `+1.00728` for `[M+H]+`, etc.)
+    from `adduct_neutral_offset_lut`, falling back to `±PROTON_MASS` only when unavailable/NaN.
+    """
+    if 0 <= adduct_id < len(add_off_lut):
+        off = float(add_off_lut[adduct_id])
+        if np.isfinite(off) and abs(off) > 0.1:
+            return -off
+    return -PROTON_MASS if is_neg else PROTON_MASS
+
+
 def build_consensus_from_packed(
     spectra: PackedSpectra,
     scan_ids: list[int] | np.ndarray,

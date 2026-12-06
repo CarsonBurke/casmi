@@ -31,6 +31,7 @@ if str(_WT_ROOT) not in sys.path:
 
 from casmi import usage  # noqa: E402
 from casmi.analogs_embed import (  # noqa: E402
+    adduct_neutral_offset_lut,
     encode_query_bags_specembed,
     load_specembed_checkpoint,
     validate_specembed_index_compatibility,
@@ -43,7 +44,6 @@ from casmi.spectra import SpectrumStore  # noqa: E402
 from casmi.specworld.data import check_unsealed  # noqa: E402
 from casmi.specworld.specdelta import (  # noqa: E402
     N_PAIR_FEATURES,
-    PROTON_MASS,
     _decode_mkey,
     build_consensus_from_packed,
     canonical_keys_for_candidates,
@@ -52,6 +52,7 @@ from casmi.specworld.specdelta import (  # noqa: E402
     load_owner_scan_lists,
     load_v4_h2_embargo_keys,
     merge_peaks_sorted,
+    resolve_store_carrier_mass,
     score_candidate_against_analogs,
     score_unsorted_cand_against_analogs,
     select_query_only_top_m_analogs,
@@ -421,7 +422,12 @@ def prepack_training_corpus(
     # Resolve canonical metric_keys for ALL selected hard-rival rows & filter against live V4+H2 embargo
     raw_rival_mc = np.asarray(hard_mc[cand_owner_indices, : k_cands - 1], dtype=np.int64)
     uniq_rival_rows = np.unique(raw_rival_mc[raw_rival_mc >= 0])
-    mc_idx_df = mc.index().filter(pl.col("row").is_in(uniq_rival_rows.tolist())).select("row", "smiles")
+    mc_idx_df = (
+        mc.index()
+        .filter(pl.col("row").is_in(uniq_rival_rows.tolist()))
+        .select("row", "smiles")
+        .collect()
+    )
     rival_smis = mc_idx_df["smiles"].to_list()
     rival_mkeys = metric_keys(rival_smis, workers=n_threads)
     rival_mc_to_mkey: dict[int, str] = {
@@ -451,9 +457,14 @@ def prepack_training_corpus(
             perm_idx[qi] = chosen
     assert not bool(np.any(sel_is_val[perm_idx] != sel_is_val)), "Cross-split permutation donor detected!"
 
-    def _get_peaks_from_rows(rows_s: list[int]) -> tuple[np.ndarray, np.ndarray, float]:
+    lib_add_off_lut, _ = adduct_neutral_offset_lut(list(lib_store.adducts.names))
+    lib_add_ids = lib_store.meta["adduct_id"].to_numpy().astype(np.int64)
+
+    def _get_peaks_from_rows(rows_s: list[int], is_neg: bool) -> tuple[np.ndarray, np.ndarray, float, float]:
         mzs_l, ws_l = [], []
         pmz = 0.0
+        c_mass = resolve_store_carrier_mass(-1, lib_add_off_lut, is_neg)
+        got_cm = False
         for r in rows_s:
             if r < 0 or r >= len(lib_store):
                 continue
@@ -467,18 +478,21 @@ def prepack_training_corpus(
             if ws_sum > 0:
                 w_s = w_s / ws_sum
             ws_l.append(w_s)
+            if not got_cm:
+                c_mass = resolve_store_carrier_mass(int(lib_add_ids[r]), lib_add_off_lut, is_neg)
+                got_cm = True
             if pmz <= 0.0 and np.isfinite(lib_store.precursor_mz[r]):
                 pmz = float(lib_store.precursor_mz[r])
         if not mzs_l:
-            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float32), 0.0
+            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float32), 0.0, c_mass
         mz_c, w_c = merge_peaks_sorted(np.concatenate(mzs_l), np.concatenate(ws_l), max_peaks=64)
-        return mz_c, w_c, pmz
+        return mz_c, w_c, pmz, c_mass
 
-    def _get_lib_peaks(se_i: int, is_neg: bool) -> tuple[np.ndarray, np.ndarray, float]:
+    def _get_lib_peaks(se_i: int, is_neg: bool) -> tuple[np.ndarray, np.ndarray, float, float]:
         r = int(se_neg_row[se_i] if is_neg else se_pos_row[se_i])
         if r < 0:
             r = int(se_rep_row[se_i])
-        return _get_peaks_from_rows([r] if r >= 0 else [])
+        return _get_peaks_from_rows([r] if r >= 0 else [], is_neg)
 
     x_real = np.zeros((n_sel, k_cands, top_m, N_PAIR_FEATURES), dtype=np.float16)
     v_real = np.zeros((n_sel, k_cands, top_m), dtype=np.bool_)
@@ -511,7 +525,7 @@ def prepack_training_corpus(
                 a_off[m + 1] = a_off[m] + ha.shape[0]
             else:
                 a_off[m + 1] = a_off[m]
-            pmz_a, pw_a, _ = _get_lib_peaks(li, is_neg)
+            pmz_a, pw_a, _, _ = _get_lib_peaks(li, is_neg)
             p_mzs.append(pmz_a)
             p_ws.append(pw_a)
             p_off[m + 1] = p_off[m] + pmz_a.shape[0]
@@ -535,8 +549,7 @@ def prepack_training_corpus(
             (1, int(perm_idx[qi]), x_perm, v_perm),
         ):
             is_neg = bool(owner_is_neg[src_qi])
-            c_mass = -PROTON_MASS if is_neg else PROTON_MASS
-            mz_q, w_q, pmz_q = _get_peaks_from_rows(owner_scan_lists[src_qi])
+            mz_q, w_q, pmz_q, c_mass = _get_peaks_from_rows(owner_scan_lists[src_qi], is_neg)
             if mz_q.shape[0] == 0:
                 continue
             m_cnt, ana_sim, ana_mass, ana_mc_rows, ana_mkeys, ana_mz_cat, ana_w_cat, p_off, ana_h_cat, a_off = _pack_analogs_for(src_qi)
