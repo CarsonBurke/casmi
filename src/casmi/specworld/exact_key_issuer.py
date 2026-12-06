@@ -59,6 +59,7 @@ from casmi.specworld.clean_slim_issuer import (
     fit_regularized_logistic,
     flat_top_deadband,
     train_clean_slim_fold,
+    verify_e2e_eq_parquet_paths,
 )
 
 
@@ -1591,6 +1592,8 @@ class UnifiedExactKeyIssuer:
         extra_physics_parquets: Sequence[Path | str] | None = None,
     ) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray, dict[str, Any]]:
         need_e2e_eq = self.cfg.base_cfg.e2e_eq_mode != "none"
+        if need_e2e_eq and extra_physics_parquets:
+            verify_e2e_eq_parquet_paths(extra_physics_parquets)
         if extra_physics_parquets and (
             self.cfg.base_cfg.extra_physics_cols or self.cfg.base_cfg.substitute_fwd6v2 or need_e2e_eq
         ):

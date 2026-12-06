@@ -963,8 +963,35 @@ def test_v32_config_e2e_eq_mode_sync_and_conflict_fail_closed() -> None:
         ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), e2e_eq_mode="invalid")
 
 
+def _write_verified_e2e_eq_dir(eq_dir: Path, w1_eq_df: pl.DataFrame) -> Path:
+    """Create a provenance-verified synthetic e2e_eq export dir and return its canonical `w1.parquet`."""
+    import json
+
+    from casmi.specworld.clean_slim_issuer import (
+        _E2E_EQ_VERIFIED_PANELS,
+        _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+        _REGISTERED_SG_PERM_SHA256,
+        _sha256_file,
+    )
+
+    eq_dir.mkdir(parents=True, exist_ok=True)
+    hashes: dict[str, str] = {}
+    for panel in _E2E_EQ_VERIFIED_PANELS:
+        pq = eq_dir / f"{panel}.parquet"
+        w1_eq_df.write_parquet(pq)
+        hashes[panel] = _sha256_file(pq)
+    prov = {
+        "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+        "max_scans_per_bag": 16,
+        "sg_perm_packed_scan_set_sha256": _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256,
+        "per_slate_sha256": hashes,
+    }
+    (eq_dir / "provenance.json").write_text(json.dumps(prov, indent=2) + "\n")
+    return eq_dir / "w1.parquet"
+
+
 def test_v32_issue_top25_e2e_eq_coalesce_sawri_and_fail_closed(tmp_path: Path) -> None:
-    """UnifiedExactKeyIssuer.issue_top25 must apply coalesce_sawri when parquets are supplied and fail closed when missing."""
+    """UnifiedExactKeyIssuer.issue_top25 must apply coalesce_sawri when verified parquets are supplied and fail closed when missing."""
     import pytest
 
     df, own, folds = _make_synthetic_slate(n_queries=25, seed=94)
@@ -973,13 +1000,13 @@ def test_v32_issue_top25_e2e_eq_coalesce_sawri_and_fail_closed(tmp_path: Path) -
         pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_score")).alias("e2e_score"),
         pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_v2_score")).alias("e2e_v2_score"),
     )
-    eq_pq = tmp_path / "w1_eq.parquet"
-    df.select(
+    w1_eq_df = df.select(
         pl.col("qid").cast(pl.Int64),
         pl.col("ik14").cast(pl.String),
         pl.col("e2e_score").cast(pl.Float64).alias("e2e_v10_eq_score"),
         pl.col("e2e_v2_score").cast(pl.Float64).alias("e2e_v2_eq_score"),
-    ).write_parquet(eq_pq)
+    )
+    eq_pq = _write_verified_e2e_eq_dir(tmp_path / "verified_e2e_eq", w1_eq_df)
 
     from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
 
@@ -1003,6 +1030,57 @@ def test_v32_issue_top25_e2e_eq_coalesce_sawri_and_fail_closed(tmp_path: Path) -
     # Without e2e_eq parquet and without source columns: MUST fail closed!
     with pytest.raises(ValueError, match="FAIL-CLOSED"):
         issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=None)
+
+
+def test_v32_issue_top25_e2e_eq_fails_closed_on_tampered_or_unverified_parquet(tmp_path: Path) -> None:
+    """Serving P1 regression: UnifiedExactKeyIssuer.issue_top25() must reject unverified, tampered, or alias e2e_eq parquets fail-closed."""
+    import pytest
+
+    from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=95)
+    df_null_wri = df.with_columns(
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_score")).alias("e2e_score"),
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(None, dtype=pl.Float64)).otherwise(pl.col("e2e_v2_score")).alias("e2e_v2_score"),
+    )
+    w1_eq_df = df.select(
+        pl.col("qid").cast(pl.Int64),
+        pl.col("ik14").cast(pl.String),
+        pl.col("e2e_score").cast(pl.Float64).alias("e2e_v10_eq_score"),
+        pl.col("e2e_v2_score").cast(pl.Float64).alias("e2e_v2_eq_score"),
+    )
+    ver_dir = tmp_path / "verified_e2e_eq"
+    eq_pq = _write_verified_e2e_eq_dir(ver_dir, w1_eq_df)
+
+    df_attached, extra_cols = attach_extra_physics_parquets(
+        df_null_wri, [eq_pq], slim_engines=True, e2e_eq_mode="coalesce_sawri"
+    )
+    feats = extract_clean_slim_features(df_attached, slim_engines=True, extra_physics_cols=extra_cols)
+    cfg = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols, e2e_eq_mode="coalesce_sawri"),
+        e2e_eq_mode="coalesce_sawri",
+        mlp_hidden=16,
+    )
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=95)
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+
+    # 1. Unverified dir (missing provenance.json) MUST fail closed
+    unver_pq = tmp_path / "unverified" / "w1.parquet"
+    unver_pq.parent.mkdir()
+    w1_eq_df.write_parquet(unver_pq)
+    with pytest.raises(RuntimeError, match="missing provenance.json"):
+        issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[unver_pq])
+
+    # 2. Unverified alias filename inside an otherwise verified dir MUST fail closed
+    alias_pq = ver_dir / "w1_alias.parquet"
+    w1_eq_df.write_parquet(alias_pq)
+    with pytest.raises(RuntimeError, match="unverified parquet"):
+        issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[alias_pq])
+
+    # 3. Tampered canonical parquet bytes (SHA-256 mismatch) MUST fail closed
+    w1_eq_df.with_columns((pl.col("e2e_v10_eq_score") + 1.0).alias("e2e_v10_eq_score")).write_parquet(eq_pq)
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
+        issuer.issue_top25(df_null_wri, k=25, extra_physics_parquets=[eq_pq])
 
 
 def test_v32_train_eval_e2e_eq_provenance_fail_closed(tmp_path: Path, monkeypatch) -> None:
