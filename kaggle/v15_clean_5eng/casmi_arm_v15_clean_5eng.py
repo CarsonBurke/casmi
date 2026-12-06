@@ -1,7 +1,10 @@
 """Kaggle submission kernel for `v15-clean-5eng` (Clean 5-Engine Equal-Evidence Flagship).
 
-Serves `UnifiedExactKeyIssuer v3.2` (`v32_5eng_coalesce_sawri`) over Stage-A (`fsi-fix` `w1.py`)
-with 5 clean live FP16 engines + lightweight aux sensors on `2xT4`:
+Serves `UnifiedExactKeyIssuer v3.2` (`v32_5eng_coalesce_sawri`) over Stage-A (`fsi-fix` `w1.py`,
+the exact Stage-A candidate generator matching offline `mlq 33648`) with 5 clean live FP16 engines
++ lightweight aux sensors on `2xT4` (Stage-B scoring & Issuer v3.2 use ZERO `s2`/`pc_sids`/
+`in_library`/`release`; `library_open_v2` is the competition-allowed NIST-free open reference
+library for live test inference, with explicit `--exclude-keys-global` embargo for offline eval):
   - Engine 1: Forward-v6b-v2-AliasClean (`ema_best.pt`)
   - Engine 2: SpecUni v33-AliasClean (`ema_stage2a.pt`, `cap120k + chunk_k=24` + intact Top-32 duel)
   - Engine 3: SpecDelta v2 (`best.pt`) + SpecEmbed-v3 open-library analog bank

@@ -13,8 +13,14 @@ Serves `UnifiedExactKeyIssuer v3.2` (`v32_5eng_coalesce_sawri`) over Stage-A can
      `library_open_v2`
   6. Aux: Stage1-Unified v5 (`s1u_v5`) + FormulaHead (`fh_logp`, `fh_prob`, `fh_rank`, `abs_ppm`)
 
-Strict invariants:
-  - ZERO `s2`, ZERO `pc_sids`, ZERO `in_library` passed into Issuer v3.2 (fail-closed guard).
+Strict invariants & scope:
+  - Stage-A (`w1.py`) is the exact Stage-A candidate generator matching offline `mlq 33648`;
+    Stage-B scoring, route capping, and `UnifiedExactKeyIssuer v3.2` use ZERO `s2`, ZERO
+    `pc_sids`, ZERO `in_library`, and ZERO `release` (enforced fail-closed).
+  - On Kaggle live test inference, `library_open_v2` is the competition-allowed NIST-free open
+    reference library (`embargo_mode: "kaggle_live_open_library"`, zero competition test leakage);
+    offline benchmark evaluations (H1/H2) pass explicit `--exclude-keys-global` (`embargo_mode:
+    "offline_embargoed"`).
   - ZERO NIST, ZERO third-party weights, ZERO sealed `H2` inspection.
   - Sequential per-engine execution with `torch.cuda.empty_cache()` so peak FP16 VRAM stays
     well below `14.5 GiB` per Tesla T4.
@@ -261,17 +267,10 @@ def _select_stagea_top_k(
     is_edit_expr = (~is_wri_raw) & (~is_mem_raw)
     is_wri_expr = is_wri_raw | (is_gen_raw & (~is_db_expr) & (~is_edit_expr))
 
-    # Order within each bucket strictly by clean Stage-A physics/writer score (`f0` / `s` / `q`),
+    # Order within each bucket strictly by clean Stage-A inverse/writer/f0 score (`s` -> `q` -> `f0`),
     # NEVER `release` / `s2` / `in_library` (already stripped on ingestion!).
-    rank_expr = (
-        pl.col("f0").cast(pl.Float64).fill_null(-1e9)
-        if "f0" in df.columns
-        else (
-            pl.col("s").cast(pl.Float64).fill_null(-1e9)
-            if "s" in df.columns
-            else (pl.col("q").cast(pl.Float64).fill_null(-1e9) if "q" in df.columns else pl.lit(0.0))
-        )
-    )
+    avail_rank_cols = [pl.col(c).cast(pl.Float64) for c in ("s", "q", "f0") if c in df.columns]
+    rank_expr = pl.coalesce(avail_rank_cols).fill_null(-1e9) if avail_rank_cols else pl.lit(0.0)
     df = df.with_columns(
         is_db_expr.alias("is_db"),
         pl.lit(True).alias("is_stagea"),
