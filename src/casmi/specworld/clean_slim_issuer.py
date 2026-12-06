@@ -303,6 +303,11 @@ class FitGateV2Model:
         *,
         q_lo: float = 0.015,
         q_hi: float = 0.060,
+        ctrl_q_lo: float = 0.95,
+        ctrl_q_hi: float = 0.995,
+        ctrl_min_width: float = 0.25,
+        ctrl_n_sim: int = 4000,
+        seed: int = 20261205,
     ) -> FitGateV2Model:
         base_specs: list[tuple[str, float, float]] = [
             ("s1u_v5", 0.45, -3.0),
@@ -321,6 +326,7 @@ class FitGateV2Model:
         floors: list[float] = []
         q50s: list[float] = []
         scales: list[float] = []
+        z_shift_pools: list[np.ndarray] = []
         for sname, sw, sfl in base_specs:
             arr = feats.fit_sensor_raws.get(sname)
             if arr is None:
@@ -331,11 +337,16 @@ class FitGateV2Model:
             vals = arr[fin]
             m50 = float(np.quantile(vals, 0.50))
             m95 = float(np.quantile(vals, 0.95))
+            sc = max(m95 - m50, 1e-3)
             names.append(sname)
             weights.append(float(sw))
             floors.append(float(sfl))
             q50s.append(m50)
-            scales.append(max(m95 - m50, 1e-3))
+            scales.append(sc)
+            # W1-internal shifted-spectrum control pool: shift same-formula decoy
+            # distribution down by 1.0 scale unit (q95 - q50) and clip to [sfl, 2.5].
+            z_tr = np.clip((vals - m50) / sc, float(sfl), 2.5)
+            z_shift_pools.append(np.clip(z_tr - 1.0, float(sfl), 2.5))
 
         tmp = cls(
             sensor_names=tuple(names),
@@ -348,12 +359,32 @@ class FitGateV2Model:
         )
         if int(q_tr_mask.sum()) == 0:
             raise ValueError("FitGateV2Model.fit_on_w1 requires at least 1 training query in q_tr_mask.")
-        j_all = tmp.predict_j_max(feats)
-        j_tr = j_all[q_tr_mask]
-        lo = float(np.quantile(j_tr, float(q_lo)))
-        hi = float(np.quantile(j_tr, float(q_hi)))
-        if hi <= lo + 1e-4:
-            hi = lo + 0.10
+
+        if z_shift_pools and ctrl_n_sim > 0:
+            # Adaptive W1-OOF deadband calibrated against independent-sensor W1 shifted-spectrum
+            # controls: automatically tightens when stronger orthogonal physics sensors concentrate
+            # the mismatched-spectrum noise tail, holding control leakage <= ~0.025 without touching
+            # NP500 / H1 / SwapGuard!
+            db_sizes = [
+                int(feats.is_db[feats.q_order[b:e]].sum())
+                for b, e in zip(feats.q_beg[q_tr_mask], feats.q_end[q_tr_mask], strict=True)
+            ]
+            med_k = max(int(np.median(db_sizes)) if db_sizes else 35, 25)
+            rng = np.random.default_rng(int(seed))
+            num_n = np.zeros((int(ctrl_n_sim), med_k), dtype=np.float64)
+            den_n = float(sum(weights))
+            for zp, sw in zip(z_shift_pools, weights, strict=True):
+                num_n += float(sw) * zp[rng.integers(0, len(zp), size=(int(ctrl_n_sim), med_k))]
+            j_ctrl = np.max(num_n / max(den_n, 1e-8), axis=1)
+            lo = float(np.quantile(j_ctrl, float(ctrl_q_lo)))
+            hi = float(max(np.quantile(j_ctrl, float(ctrl_q_hi)), lo + float(ctrl_min_width)))
+        else:
+            j_all = tmp.predict_j_max(feats)
+            j_tr = j_all[q_tr_mask]
+            lo = float(np.quantile(j_tr, float(q_lo)))
+            hi = float(np.quantile(j_tr, float(q_hi)))
+            if hi <= lo + 1e-4:
+                hi = lo + 0.10
         tmp.deadband_lo = lo
         tmp.deadband_hi = hi
         return tmp
@@ -841,6 +872,12 @@ def extract_clean_slim_features(
         for tk in ("z", "pct", "gap", "fgap"):
             spec_aux_cols.append(r[tk])
             spec_aux_names.append(f"{cname}__{tk}")
+    # When exact-key-masked `sdelta_score` is present, expose a gated-C1-discounted interaction in
+    # `x_full` ONLY (0.0 ULP invariant for `x_phys`; zero ungated soft-C1 leakage on OOD panels).
+    if "plug_sdelta_score__z" in phys_names:
+        sd_z = phys_cols[phys_names.index("plug_sdelta_score__z")]
+        spec_aux_cols.append(sd_z * (1.0 - c1_prob_gated))
+        spec_aux_names.append("sdelta_x_no_c1")
     # Note: s1u_v5 relative transforms (z/pct/gap/fgap/fpct/fmean/fmax_gap) are already in phys_cols;
     # keep s1u_v5__m in spec_aux_cols ONLY (never in x_phys).
     spec_aux_cols.append(s1u_rel["m"])
@@ -1264,11 +1301,14 @@ def build_query_arbiter_features(
 class CleanSlimIssuerConfig:
     slim_engines: bool = True
     extra_physics_cols: tuple[str, ...] = ()
-    # Flat-top deadband for fit_gate (v2 same-candidate zero-prior spectral fit -> SwapGuard PASS!)
+    # Flat-top deadband for fit_gate (v2.1 W1-OOF shifted-spectrum control calibration)
     fg_lo: float = 0.15
     fg_hi: float = 0.40
     fg_q_lo: float = 0.022
     fg_q_hi: float = 0.070
+    fg_ctrl_q_lo: float = 0.95
+    fg_ctrl_q_hi: float = 0.995
+    fg_ctrl_min_width: float = 0.25
     # Atomic physics-verified C1BagGraphMatcher v4/v5
     c1_hi_thr: float = 0.85
     c1_t2_thr: float = 0.65
@@ -1749,6 +1789,10 @@ def train_clean_slim_fold(
         q_tr_m,
         q_lo=cfg.fg_q_lo,
         q_hi=cfg.fg_q_hi,
+        ctrl_q_lo=cfg.fg_ctrl_q_lo,
+        ctrl_q_hi=cfg.fg_ctrl_q_hi,
+        ctrl_min_width=cfg.fg_ctrl_min_width,
+        seed=seed + val_fold,
     )
 
     fold_model = CleanSlimFoldModel(
@@ -1824,7 +1868,7 @@ class CleanSlimStackIssuer:
         i_e2 = pnames.index("e2e_v2__z") if "e2e_v2__z" in pnames else -1
         i_s1u = pnames.index("s1u_v5__z") if "s1u_v5__z" in pnames else -1
         if n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0 and i_s1u >= 0:
-            sg_phys_cons = (
+            sg_phys_base = (
                 0.385 * feats.x_phys[:, i_e10].astype(np.float64)
                 + 0.210 * feats.x_phys[:, i_f6].astype(np.float64)
                 + 0.300 * feats.x_phys[:, i_s1u].astype(np.float64)
@@ -1839,16 +1883,27 @@ class CleanSlimStackIssuer:
                 for i, nm in enumerate(pnames)
                 if nm in trained_extra_z
             ]
-            if extra_z_cols:
-                sg_phys_cons = 0.75 * sg_phys_cons + 0.25 * np.mean(extra_z_cols, axis=0)
+            # Exact-key-safe physics consensus (excludes leave-exact-key-out analog `sdelta_score`
+            # so C1 exact matches are never falsely vetoed by `c1_hi_phys_veto_gap`).
+            extra_z_c1_safe = [
+                feats.x_phys[:, i].astype(np.float64)
+                for i, nm in enumerate(pnames)
+                if nm in trained_extra_z and nm != "plug_sdelta_score__z"
+            ]
+            sg_phys_cons = 0.75 * sg_phys_base + 0.25 * np.mean(extra_z_cols, axis=0) if extra_z_cols else sg_phys_base
+            sg_phys_c1_safe = (
+                0.75 * sg_phys_base + 0.25 * np.mean(extra_z_c1_safe, axis=0) if extra_z_c1_safe else sg_phys_base
+            )
         elif n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0:
             sg_phys_cons = (
                 0.60 * feats.x_phys[:, i_e10].astype(np.float64)
                 + 0.30 * feats.x_phys[:, i_f6].astype(np.float64)
                 + 0.10 * feats.x_phys[:, i_e2].astype(np.float64)
             )
+            sg_phys_c1_safe = sg_phys_cons
         else:
             sg_phys_cons = feats.phys_consensus
+            sg_phys_c1_safe = sg_phys_cons
 
         q_fit_use = _add_max_sensor_col(feats.q_fit_feats) if nq > 0 else feats.q_fit_feats
         fg_eff_v2 = np.zeros(nq, dtype=np.float64)
@@ -1913,6 +1968,11 @@ class CleanSlimStackIssuer:
             if (n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0)
             else u_phys
         )
+        u_phys_c1_safe = (
+            (0.15 * u_phys + 0.85 * sg_phys_c1_safe)
+            if (n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0)
+            else u_phys
+        )
         fg_row = np.zeros(n, dtype=np.float64)
         pt_q_arr = np.ones(nq, dtype=np.float64)
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
@@ -1941,6 +2001,7 @@ class CleanSlimStackIssuer:
 
         return {
             "u_phys": u_phys_anchored,
+            "u_phys_c1_safe": u_phys_c1_safe,
             "u_full": u_full,
             "u_nondb_sa": u_nd,
             "fit_gate": fg_raw,
@@ -2011,6 +2072,7 @@ class CleanSlimStackIssuer:
         row_scores = np.full(n, -1e9, dtype=np.float64)
 
         u_phys = comp["u_phys"]
+        u_phys_c1 = comp.get("u_phys_c1_safe", u_phys)
         score_db = u_phys if physics_only else comp["score_db"]
         u_nd_sa = comp["u_nondb_sa"]
         fg_raw = comp["fit_gate"]
@@ -2160,9 +2222,13 @@ class CleanSlimStackIssuer:
             is_p2_q = feats.is_pass2[idx]
             hcp_q = feats.has_core_phys[idx]
             u_phys_q_all = u_phys[idx]
+            u_phys_c1_q = u_phys_c1[idx]
             if bool(is_db_q.any()):
                 best_db_phys_q = float(np.max(u_phys_q_all[is_db_q]))
-                phys_gap_q = np.where(is_db_q, np.maximum(0.0, best_db_phys_q - u_phys_q_all), 99.0)
+                best_db_c1_phys_q = float(np.max(u_phys_c1_q[is_db_q]))
+                pg_full = np.where(is_db_q, np.maximum(0.0, best_db_phys_q - u_phys_q_all), 99.0)
+                pg_c1 = np.where(is_db_q, np.maximum(0.0, best_db_c1_phys_q - u_phys_c1_q), 99.0)
+                phys_gap_q = np.minimum(pg_full, pg_c1)
             else:
                 phys_gap_q = np.full(nv, 99.0, dtype=np.float64)
             c1_hi_ok = (
@@ -2177,9 +2243,6 @@ class CleanSlimStackIssuer:
             )
             c1_hi_q = c1_hi_ok | c1_med_ok
             c1_t2_q = feats.c1_verified_t2[idx] & (~c1_hi_q) & (phys_gap_q <= self.cfg.c1_hi_phys_veto_gap)
-            c1_vetoed_q = (feats.c1_verified_hi[idx] | feats.c1_verified_t2[idx]) & (
-                phys_gap_q > self.cfg.c1_hi_phys_veto_gap
-            )
 
             fg_q = float(fg_raw[qi])
             fge_q = float(fg_eff[qi])
@@ -2280,11 +2343,9 @@ class CleanSlimStackIssuer:
                 t2_applied = False
                 if has_db:
                     s_db_q = score_db[idx[is_db_q]].astype(np.float64).copy()
-                    # Physics veto: when a high-prob C1 candidate is strongly contradicted by u_phys
-                    # (`phys_gap > c1_hi_phys_veto_gap`), zero out its C1/full-head boost by reverting
-                    # that candidate's DB score to pure physics `u_phys`.
-                    if c1_vetoed_q[is_db_q].any():
-                        s_db_q = np.where(c1_vetoed_q[is_db_q], u_phys[idx[is_db_q]], s_db_q)
+                    # Physics veto suppresses C1 promotion/Tier-2 boost (`c1_hi_q`/`c1_t2_q` are
+                    # already False when `phys_gap_q > c1_hi_phys_veto_gap`) without punishing
+                    # `score_db` below `u_full`.
                     s_db_pre_t2 = s_db_q.copy()
                     t2_applied = bool(c1_t2_q[is_db_q].any())
                     if t2_applied:

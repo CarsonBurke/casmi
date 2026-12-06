@@ -586,9 +586,19 @@ def main() -> None:
         sum_v13, rr_v13 = _summarize("v13_v8contract", v13_w1, v13_h1, v13_np, v13_c3, v13_zd, v13_ze)
         sum_css, rr_css = _summarize("clean_slim_issuer_v2", oof_row_scores, sc_h1, sc_np, sc_c3, sc_zd, sc_ze)
 
-        # Also check DB-only `u_phys` & `u_full` diagnostics on H1 / NP500 / W1_EnvNP_DB
-        h1_feats = extract_clean_slim_features(h1_df, slim_engines=True, extra_physics_cols=extra_cols)
-        np_feats = extract_clean_slim_features(np_df, slim_engines=True, extra_physics_cols=extra_cols)
+        # Also check DB-only `u_phys` & `u_full` diagnostics on H1 / NP500 / W1_EnvNP_DB (with extra_physics attached!)
+        h1_diag_df, _ = (
+            attach_extra_physics_parquets(h1_df, h1_plug, slim_engines=True, allowed_cols=extra_cols)
+            if extra_cols
+            else (h1_df, ())
+        )
+        np_diag_df, _ = (
+            attach_extra_physics_parquets(np_df, np_plug, slim_engines=True, allowed_cols=extra_cols)
+            if extra_cols
+            else (np_df, ())
+        )
+        h1_feats = extract_clean_slim_features(h1_diag_df, slim_engines=True, extra_physics_cols=extra_cols)
+        np_feats = extract_clean_slim_features(np_diag_df, slim_engines=True, extra_physics_cols=extra_cols)
         h1_comp = issuer.predict_components(h1_feats)
         np_comp = issuer.predict_components(np_feats)
         db_only_h1_phys, _ = _eval_scores_mrr_at_25(h1_df, np.where(h1_feats.is_db, h1_comp["u_phys"], -1e9), h1_owners)

@@ -869,3 +869,86 @@ def test_terminal_swapguard_tie_aware_spearman() -> None:
     # Zero comparable queries must return NaN (fail-closed), NEVER 0.0!
     empty_df = pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String, "rank": pl.Int32})
     assert math.isnan(_terminal_issued_median_rho(empty_df, empty_df))
+
+
+def test_fit_gate_v21_adaptive_deadband_tightens_with_more_sensors(tmp_path: Path) -> None:
+    """Verify v2.1 W1-OOF shifted-spectrum control deadband automatically lowers when
+    stronger orthogonal extra physics sensors are attached, while remaining deterministic."""
+    df = _make_synthetic_slate(n_q=12, n_db=8, n_nd=0, n_p2=0, seed=71)
+    rng = np.random.default_rng(72)
+    plug_p = tmp_path / "extra_5eng.parquet"
+    pl.DataFrame(
+        {
+            "qid": df["qid"],
+            "metric_key": df["metric_key"],
+            "su31_score": rng.normal(0.0, 1.5, df.height),
+            "su31_ll_fwd": rng.normal(-1.0, 1.5, df.height),
+            "su31_r_cross": rng.normal(1.0, 1.2, df.height),
+            "su31_s_duel": rng.normal(0.0, 1.0, df.height),
+            "sdelta_score": rng.normal(5.0, 2.5, df.height),
+        }
+    ).write_parquet(plug_p)
+
+    df_ext, attached = attach_extra_physics_parquets(df, [plug_p], slim_engines=True)
+    feats_base = extract_clean_slim_features(df, slim_engines=True)
+    feats_ext = extract_clean_slim_features(df_ext, slim_engines=True, extra_physics_cols=attached)
+
+    q_tr = np.ones(len(feats_base.unique_qids), dtype=np.bool_)
+    fg_base = FitGateV2Model.fit_on_w1(feats_base, feats_base.is_db, q_tr, seed=123)
+    fg_ext = FitGateV2Model.fit_on_w1(feats_ext, feats_ext.is_db, q_tr, seed=123)
+    fg_ext_2 = FitGateV2Model.fit_on_w1(feats_ext, feats_ext.is_db, q_tr, seed=123)
+
+    assert fg_ext.deadband_lo == fg_ext_2.deadband_lo
+    assert fg_ext.deadband_hi == fg_ext_2.deadband_hi
+    assert fg_ext.deadband_lo < fg_base.deadband_lo
+    assert fg_ext.deadband_hi < fg_base.deadband_hi
+    assert (fg_ext.deadband_hi - fg_ext.deadband_lo) >= 0.25 - 1e-9
+
+
+def test_c1_exact_key_safe_phys_gap_and_non_punishing_veto(tmp_path: Path) -> None:
+    """Verify v2.1 C1 safeguards:
+    1. Exact-key-masked `sdelta_score` low on a true C1 match does not trigger a false physics veto
+       because `u_phys_c1_safe` excludes `plug_sdelta_score__z`.
+    2. A physics-vetoed C1 candidate does not promote or get Tier-2 boost, and its `score_db`
+       is never punished below `u_full`.
+    """
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=81)
+    # Candidate Q1_DB_0 has high u_full (+3.0), moderate C1 (0.70), and low u_phys (-2.0 vs +2.0 for Q1_DB_1)
+    df = df.with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.70).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(4.0).otherwise(0.0).alias("c1_max_n_matched"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(True).otherwise(False).alias("c1_verified"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
+    comp = issuer.predict_components(feats)
+    # Craft explicit u_phys / u_full where Q1_DB_0 is physics-vetoed (gap 4.0 > 1.25) but wins u_full (+3.0 vs +1.0)
+    comp_v = dict(comp)
+    comp_v["u_phys"] = np.array([-2.0, 2.0, -1.0, -1.0], dtype=np.float64)
+    comp_v["u_phys_c1_safe"] = np.array([-2.0, 2.0, -1.0, -1.0], dtype=np.float64)
+    comp_v["u_full"] = np.array([3.0, 1.0, 0.0, 0.0], dtype=np.float64)
+    comp_v["score_db"] = comp_v["u_full"].copy()
+    comp_v["fg_eff"] = np.array([1.0], dtype=np.float64)
+    iss, _, _, aud = issuer.issue_top25_from_components(feats, comp_v, k=25)
+    # Must NOT promote or boost C1, AND must NOT punish Q1_DB_0 below its u_full (+3.0)
+    assert aud["c1_promoted_queries"] == 0
+    assert aud["c1_boosted_r1_queries"] == 0
+    assert iss.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_0"
+
+    # Now verify `u_phys_c1_safe` ignores `plug_sdelta_score__z` so exact-key masking cannot veto a C1 match!
+    plug_p = tmp_path / "sdelta.parquet"
+    pl.DataFrame(
+        {
+            "qid": df["qid"],
+            "metric_key": df["metric_key"],
+            "sdelta_score": [-10.0, 10.0, 0.0, 0.0],
+        }
+    ).write_parquet(plug_p)
+    df_sd, attached = attach_extra_physics_parquets(df, [plug_p], slim_engines=True)
+    feats_sd = extract_clean_slim_features(df_sd, slim_engines=True, extra_physics_cols=attached)
+    assert "sdelta_x_no_c1" in feats_sd.full_feat_names
+    assert "sdelta_x_no_c1" not in feats_sd.phys_feat_names
+    issuer_sd = _make_stub_issuer(feats_sd, fg_bias=+6.0, abs_bias=-4.0)
+    object.__setattr__(issuer_sd, "cfg", CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=attached))
+    comp_sd = issuer_sd.predict_components(feats_sd)
+    assert comp_sd["u_phys_c1_safe"][0] > comp_sd["u_phys"][0]
