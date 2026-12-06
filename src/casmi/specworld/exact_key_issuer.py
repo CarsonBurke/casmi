@@ -144,6 +144,7 @@ def load_base_oof_cache(
 # ---------------------------------------------------------------------------
 
 BASE4_FIT_SENSORS: frozenset[str] = frozenset({"s1u_v5", "e2e_v2", "fwd6_expl", "e2e_v10"})
+EXACT_KEY_SCHEMA_VERSION: str = "v3.2_r3"
 
 EXTRA_SENSOR_SPECS: tuple[tuple[str, float], ...] = (
     ("su31_score", 1.5),
@@ -818,7 +819,7 @@ class UnifiedExactKeyModel:
     out_bias: float
     nondb_logit_shift: float = 0.0
 
-    def predict_query(
+    def predict_query_logits(
         self,
         x_fin: np.ndarray,
         x_out: np.ndarray,
@@ -828,7 +829,7 @@ class UnifiedExactKeyModel:
         is_db_fin: np.ndarray | None = None,
         nondb_shift_override: float | None = None,
     ) -> tuple[np.ndarray, float]:
-        """Return `(log_p_fin, log_p_out)` strictly normalized over `{F_q, OUTSIDE_FINALISTS}`."""
+        """Return unnormalized `(z_fin, z_out)` logits over `{F_q, OUTSIDE_FINALISTS}`."""
         m = len(x_fin)
         if m == 0:
             return np.zeros(0, dtype=np.float64), 0.0
@@ -848,6 +849,30 @@ class UnifiedExactKeyModel:
             z_fin = np.where(is_db_fin, z_fin, z_fin + sh)
         xo = np.clip((x_out - self.out_mu) / self.out_sd, -6.0, 6.0)
         z_out = float(xo @ self.out_w + self.out_bias)
+        return z_fin, z_out
+
+    def predict_query(
+        self,
+        x_fin: np.ndarray,
+        x_out: np.ndarray,
+        *,
+        x_mlp: np.ndarray | None = None,
+        fg_eff: float = 1.0,
+        is_db_fin: np.ndarray | None = None,
+        nondb_shift_override: float | None = None,
+    ) -> tuple[np.ndarray, float]:
+        """Return `(log_p_fin, log_p_out)` strictly normalized over `{F_q, OUTSIDE_FINALISTS}`."""
+        m = len(x_fin)
+        if m == 0:
+            return np.zeros(0, dtype=np.float64), 0.0
+        z_fin, z_out = self.predict_query_logits(
+            x_fin,
+            x_out,
+            x_mlp=x_mlp,
+            fg_eff=fg_eff,
+            is_db_fin=is_db_fin,
+            nondb_shift_override=nondb_shift_override,
+        )
         all_z = np.empty(m + 1, dtype=np.float64)
         all_z[:m] = z_fin
         all_z[m] = z_out
@@ -1753,20 +1778,28 @@ class UnifiedExactKeyIssuer:
                         lk[p2_elig] = s_p2_q[p2_elig]
             else:
                 if sl.keys:
-                    p_fin_acc = np.zeros(len(sl.keys), dtype=np.float64)
-                    p_out_acc = 0.0
+                    # Average raw fold logits in log-space BEFORE ONE joint log-softmax over
+                    # `{F_q, OUTSIDE_FINALISTS}` so 5-fold relative DB log-odds are strictly
+                    # invariant to `0 < fg_eff <= 1.0` (exact probability conservation preserved!).
+                    m_fin = len(sl.keys)
+                    z_fin_acc = np.zeros(m_fin, dtype=np.float64)
+                    z_out_acc = 0.0
                     for fm in self.folds:
-                        lpf, lpo = fm.exact_key_model.predict_query(
+                        zf, zo = fm.exact_key_model.predict_query_logits(
                             sl.x_fin,
                             sl.x_out,
                             x_mlp=sl.x_mlp,
                             fg_eff=sl.fg_eff,
                             is_db_fin=sl.is_db_fin,
                         )
-                        p_fin_acc += np.exp(lpf) * inv_m
-                        p_out_acc += math.exp(lpo) * inv_m
-                    p_outside_q = float(np.clip(p_out_acc, 0.0, 1.0))
-                    lp_fin = np.log(np.maximum(p_fin_acc, 1e-15))
+                        z_fin_acc += zf * inv_m
+                        z_out_acc += zo * inv_m
+                    all_z = np.empty(m_fin + 1, dtype=np.float64)
+                    all_z[:m_fin] = z_fin_acc
+                    all_z[m_fin] = z_out_acc
+                    lp_all = _log_softmax_1d(all_z)
+                    lp_fin = lp_all[:m_fin]
+                    p_outside_q = float(np.clip(math.exp(float(lp_all[m_fin])), 0.0, 1.0))
                     if bool(sl.is_db_fin.any()) and bool((~sl.is_db_fin).any()):
                         best_db_lp = float(np.max(lp_fin[sl.is_db_fin]))
                         min_db_lp = float(np.min(lp_fin[sl.is_db_fin]))
@@ -1933,7 +1966,7 @@ class UnifiedExactKeyIssuer:
         d.mkdir(parents=True, exist_ok=True)
         self.base_issuer.save(d / "base_model")
         ek_meta = {
-            "schema_version": "v3.2",
+            "schema_version": EXACT_KEY_SCHEMA_VERSION,
             "n_fin_features": len(FIN_FEATURE_NAMES),
             "n_mlp_features": len(MLP_FEATURE_NAMES),
             "n_out_features": len(OUT_FEATURE_NAMES),
@@ -1957,6 +1990,12 @@ class UnifiedExactKeyIssuer:
         d = Path(model_dir)
         base_issuer = CleanSlimStackIssuer.load(d / "base_model")
         ek_meta = json.loads((d / "exact_key_meta.json").read_text())
+        actual_sv = ek_meta.get("schema_version")
+        if actual_sv != EXACT_KEY_SCHEMA_VERSION:
+            raise ValueError(
+                f"[UnifiedExactKeyIssuer.load] Incompatible schema_version in {d}: "
+                f"got {actual_sv!r}, expected {EXACT_KEY_SCHEMA_VERSION!r}."
+            )
         cfg = ExactKeyIssuerConfig.from_dict(ek_meta["cfg"])
         base_by_fold = {fm.fold: fm for fm in base_issuer.folds}
         folds: list[ExactKeyFoldModel] = []

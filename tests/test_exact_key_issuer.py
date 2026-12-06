@@ -555,14 +555,41 @@ def test_v32_plug_su33_and_sdelta_nonzero_in_finalist_features() -> None:
 
 
 def test_v32_db_relative_log_odds_invariant_to_fg_eff() -> None:
-    """P1 #2 regression: relative DB log-odds must be invariant across fg_eff in {0.25, 0.5, 1.0}."""
+    """P1 #2 + Round-2 P1 #1 regression: 5-fold ensemble relative DB log-odds must be invariant across fg_eff in {0.25, 0.5, 1.0}."""
+    from dataclasses import replace
+
+    from casmi.specworld.exact_key_issuer import ExactKeyFoldModel
+
     df, own, folds = _make_synthetic_slate(n_queries=25, seed=77)
     feats = extract_clean_slim_features(df, slim_engines=True)
     cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=16)
     fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=77)
     assert float(np.linalg.norm(fm0.exact_key_model.mlp_w2)) > 0.0
 
-    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+    # Construct a 5-fold ensemble with distinct per-fold weights, MLP parameters, and out_bias
+    # (probability-space averaging would drift with fg_eff due to fold-varying denominators Z_f!).
+    rng = np.random.default_rng(2026)
+    fold_models = [fm0]
+    for f in range(1, 5):
+        ek_f = replace(
+            fm0.exact_key_model,
+            fin_w=fm0.exact_key_model.fin_w + rng.normal(0.0, 0.25, size=fm0.exact_key_model.fin_w.shape),
+            mlp_w1=fm0.exact_key_model.mlp_w1 + rng.normal(0.0, 0.15, size=fm0.exact_key_model.mlp_w1.shape),
+            mlp_w2=fm0.exact_key_model.mlp_w2 + rng.normal(0.0, 0.30, size=fm0.exact_key_model.mlp_w2.shape),
+            out_w=fm0.exact_key_model.out_w + rng.normal(0.0, 0.40, size=fm0.exact_key_model.out_w.shape),
+            out_bias=float(fm0.exact_key_model.out_bias + rng.normal(0.0, 1.5)),
+            nondb_logit_shift=float(-0.2 * f),
+        )
+        fold_models.append(
+            ExactKeyFoldModel(
+                fold=f,
+                base_fold=fm0.base_fold,
+                exact_key_model=ek_f,
+                fit_gate_v31=fm0.fit_gate_v31,
+            )
+        )
+
+    issuer = UnifiedExactKeyIssuer(cfg, fold_models)
     comp = issuer.predict_components(feats)
     ref_diffs: list[np.ndarray] = []
     for fge_val in (1.0, 0.5, 0.25):
@@ -580,6 +607,38 @@ def test_v32_db_relative_log_odds_invariant_to_fg_eff() -> None:
         else:
             for d_ref, d_cur in zip(ref_diffs, cur_diffs, strict=True):
                 np.testing.assert_allclose(d_cur, d_ref, atol=1e-13, rtol=0.0)
+
+
+def test_v32_load_fails_closed_on_schema_version_mismatch(tmp_path: Path) -> None:
+    """Round-2 P1 #2 regression: loading a bundle with missing or mismatched schema_version must raise ValueError."""
+    import json
+
+    import pytest
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=93)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=93)
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+    mdl_dir = tmp_path / "mismatched_schema_model"
+    issuer.save(mdl_dir)
+
+    meta_p = mdl_dir / "exact_key_meta.json"
+    meta = json.loads(meta_p.read_text())
+
+    # 1. Pre-fix schema_version ("v3.2") MUST fail closed
+    meta_old = dict(meta)
+    meta_old["schema_version"] = "v3.2"
+    meta_p.write_text(json.dumps(meta_old))
+    with pytest.raises(ValueError, match="Incompatible schema_version"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
+
+    # 2. Missing schema_version MUST fail closed
+    meta_missing = dict(meta)
+    meta_missing.pop("schema_version", None)
+    meta_p.write_text(json.dumps(meta_missing))
+    with pytest.raises(ValueError, match="Incompatible schema_version"):
+        UnifiedExactKeyIssuer.load(mdl_dir)
 
 
 def test_v32_load_fails_closed_on_legacy_24_feature_bundle(tmp_path: Path) -> None:
