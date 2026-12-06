@@ -269,14 +269,13 @@ def _verify_sdelta_sg_perm_provenance(
             f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_parquet_sha256 {sc_p_sha} != actual {perm_sha}!"
         )
     packed_dir = sd_dir.parent / "sdelta_packed" / "sg_perm"
-    if packed_dir.is_dir():
-        live_packed = _verify_sdelta_packed_provenance(packed_dir, sg_perm_queries_path)
-        for k in ("sg_perm_donor_sha256", "x_npy_sha256", "valid_npy_sha256", "meta_parquet_sha256"):
-            if str(sc_packed[k]).strip() != str(live_packed[k]).strip():
-                raise RuntimeError(
-                    f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_packed_provenance.{k} "
-                    f"{sc_packed[k]} != packed_provenance.{k} {live_packed[k]}!"
-                )
+    live_packed = _verify_sdelta_packed_provenance(packed_dir, sg_perm_queries_path)
+    for k in ("sg_perm_donor_sha256", "x_npy_sha256", "valid_npy_sha256", "meta_parquet_sha256"):
+        if str(sc_packed[k]).strip() != str(live_packed[k]).strip():
+            raise RuntimeError(
+                f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_packed_provenance.{k} "
+                f"{sc_packed[k]} != packed_provenance.{k} {live_packed[k]}!"
+            )
 
     sd_r = (
         pl.read_parquet(right_path)

@@ -139,12 +139,13 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="missing required"):
         mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
 
-    valid_packed_prov = {
-        "sg_perm_donor_sha256": mod._sha256_file(reg_queries),
-        "x_npy_sha256": "a" * 64,
-        "valid_npy_sha256": "b" * 64,
-        "meta_parquet_sha256": "c" * 64,
-    }
+    packed_dir = tmp_path / "sdelta_packed" / "sg_perm"
+    packed_dir.mkdir(parents=True)
+    np.save(packed_dir / "x.npy", np.zeros((2, 8, 44), dtype=np.float16))
+    np.save(packed_dir / "valid.npy", np.ones((2, 8), dtype=np.bool_))
+    pl.DataFrame({"qid": [1, 2], "ik14": ["A", "B"]}).write_parquet(packed_dir / "meta.parquet")
+    mod._write_sdelta_packed_provenance(packed_dir, reg_queries)
+    valid_packed_prov = json.loads((packed_dir / "packed_provenance.json").read_text())
 
     # 3. Mismatched sidecar donor SHA-256 MUST fail closed.
     (sd_dir / "sdelta_provenance.json").write_text(
@@ -379,3 +380,40 @@ def test_cli_merge_forwards_specuni_ckpt_fail_closed(tmp_path: Path, monkeypatch
     )
     with pytest.raises(RuntimeError, match="checkpoint SHA-256 mismatch"):
         mod.main()
+
+
+def test_sdelta_sg_perm_missing_packed_dir_fails_closed(tmp_path: Path) -> None:
+    mod = _load_script_module()
+    sd_dir = tmp_path / "sdelta_scores"
+    sd_dir.mkdir()
+    reg_queries = tmp_path / "queries.parquet"
+    pl.DataFrame({"qid": [1, 2, 3]}).write_parquet(reg_queries)
+
+    right_df = pl.DataFrame(
+        {
+            "qid": [1] * 20,
+            "ik14": [f"IK{i:012d}" for i in range(20)],
+            "sdelta_score": [float(i) * 0.1 for i in range(20)],
+        }
+    )
+    perm_df = right_df.with_columns((pl.col("sdelta_score") + 0.5).alias("sdelta_score"))
+    right_df.write_parquet(sd_dir / "sg_right.parquet")
+    perm_df.write_parquet(sd_dir / "sg_perm.parquet")
+
+    # Even with a structurally valid sdelta_provenance.json, missing sdelta_packed/sg_perm/ MUST fail closed!
+    (sd_dir / "sdelta_provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": mod._sha256_file(reg_queries),
+                "sg_perm_parquet_sha256": mod._sha256_file(sd_dir / "sg_perm.parquet"),
+                "sg_perm_packed_provenance": {
+                    "sg_perm_donor_sha256": mod._sha256_file(reg_queries),
+                    "x_npy_sha256": "a" * 64,
+                    "valid_npy_sha256": "b" * 64,
+                    "meta_parquet_sha256": "c" * 64,
+                },
+            }
+        )
+    )
+    with pytest.raises(RuntimeError, match="missing packed provenance sidecar"):
+        mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
