@@ -1284,6 +1284,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             use_latent_ce=v9o or bool(getattr(args, "use_latent_ce", False)),
             use_prec_iso_obs=v9o or bool(getattr(args, "use_prec_iso_obs", False)),
             ce_drop_prob=float(getattr(args, "ce_drop_prob", 0.40 if v9o else 0.0)),
+            bag_ce_drop_prob=float(getattr(args, "bag_ce_drop_prob", 0.0)),
             ce_drop_head1_only=bool(getattr(args, "ce_drop_head1_only", False)),
             ce_aux_weight=float(getattr(args, "ce_aux_weight", 0.15 if v9o else 0.0)),
             use_grammar_free_nl=bool(getattr(args, "use_grammar_free_nl", False)),
@@ -1664,6 +1665,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     bag_has_truth=meta["bag_has_truth"][:B_cur],
                     active=torch.ones(B_cur, dtype=torch.bool, device=device),
                     truth_inst_mask=meta["inst_is_truth"],
+                    ll_fwd_perm=perm_out.get("ll_fwd_perm") if perm_out else None,
                     r_cross_perm=perm_out["r_cross_perm"] if perm_out else None,
                     s_duel_perm=perm_out["s_duel_perm"] if perm_out else None,
                     A_neural_perm=perm_out["A_neural_perm"] if perm_out else None,
@@ -1674,6 +1676,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     l2sp_weight=l2sp_weight,
                     bilat_gen_weight=float(getattr(args, "bilat_gen_weight", 0.25)),
                     s3_perm_weight=args.s3_perm_weight * perm_ramp,
+                    fwd_perm_weight=float(getattr(args, "fwd_perm_weight", 0.0)) * perm_ramp,
                     p_sd_floor=0.05,
                     var_weight=1.0,
                     aux_rcross0_weight=(cfg.recycle_aux_w if cfg.use_recycle else 0.0),
@@ -1681,6 +1684,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     recip_partner_idx=meta.get("recip_partner_idx"),
                     recip_mate_bag=meta.get("recip_mate_bag"),
                     recip_weight=recip_weight,
+                    detach_fwd_from_list=bool(getattr(args, "detach_fwd_from_list", True)),
                 )
             loss_out.total.backward()
             torch.nn.utils.clip_grad_norm_(trainable_params, 2.0)
@@ -1700,6 +1704,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     "abs": round(float(loss_out.l_absent.item()), 4),
                     "bilat": round(float(loss_out.l_bilat_gen.item()), 4),
                     "rc_perm": round(float(loss_out.l_rcross_perm.item()), 4),
+                    "fwd_perm": round(float(loss_out.l_fwd_perm.item()), 4) if loss_out.l_fwd_perm is not None else 0.0,
                     "duel_null": round(float(loss_out.l_duel_null.item()), 4),
                     "duel_gate": round(float(loss_out.l_duel_gate.item()), 4),
                     "ce_aux": round(float(loss_out.l_ce_aux.item()), 4) if loss_out.l_ce_aux is not None else 0.0,
@@ -2662,6 +2667,8 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--min-lr", type=float, default=-1.0, help="Cosine floor LR (<0 uses 0.05 * lr)")
     sp_2a.add_argument("--warmup-steps", type=int, default=-1, help="Linear warmup steps (<0 uses min(400, total_steps // 10))")
     sp_2a.add_argument("--s3-perm-weight", type=float, default=0.25)
+    sp_2a.add_argument("--fwd-perm-weight", type=float, default=0.0, help="Shift-invariant SwapGuard anti-prior weight on Head-1 ll_fwd_perm")
+    sp_2a.add_argument("--detach-fwd-from-list", action=argparse.BooleanOptionalAction, default=True, help="Detach Head-1 ll_fwd from L_list & L_recip (False enables true end-to-end Forward-v6b fine-tuning)")
     sp_2a.add_argument("--perm-ramp-start", type=int, default=400)
     sp_2a.add_argument("--perm-ramp-steps", type=int, default=800)
     sp_2a.add_argument("--freeze-bottom-gnn", type=int, default=0)
@@ -2715,6 +2722,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--use-latent-ce", action="store_true")
     sp_2a.add_argument("--use-prec-iso-obs", action="store_true")
     sp_2a.add_argument("--ce-drop-prob", type=float, default=0.0)
+    sp_2a.add_argument("--bag-ce-drop-prob", type=float, default=0.0, help="Training-only whole-bag 0%-CE dropout probability")
     sp_2a.add_argument("--ce-drop-head1-only", action="store_true")
     sp_2a.add_argument("--ce-aux-weight", type=float, default=0.0)
     sp_2a.add_argument("--p-max", type=int, default=160)

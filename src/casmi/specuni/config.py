@@ -114,6 +114,7 @@ class SpecUniConfig:
     use_latent_ce: bool = False  # Amortized latent CE_eff inference from per-scan observable breakdown statistics
     use_prec_iso_obs: bool = False  # Zero-init Precursor & M+1/M+2 Isotope + BPI summary in spec trunk & duel head
     ce_drop_prob: float = 0.0  # Training-only CE=NaN dropout probability on known-CE scans
+    bag_ce_drop_prob: float = 0.0  # Training-only whole-bag 0%-CE dropout probability (masks ALL scans in dropped bags)
     ce_drop_head1_only: bool = False  # Apply CE dropout only to Head-1 (keep MultiScanBagEncoder s_ce intact)
     ce_aux_weight: float = 0.0  # Auxiliary Huber loss weight supervising latent CE_hat against calibrated CE_eff
 

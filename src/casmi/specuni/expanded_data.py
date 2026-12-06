@@ -1395,6 +1395,9 @@ def build_libopen2_tanimoto_hard_index(
         columns=["mol_id", "key", "smiles", "formula"],
     )
     clean_st = st.join(sm.select("mol_id").unique(), on="mol_id", how="inner")
+    # Drop any owner whose key hits the expanded V4 + opaque-H2 (including train_ik14s aliases) embargo
+    clean_st = clean_st.filter(~pl.col("key").is_in(blk_list))
+    sm = sm.join(clean_st.select("mol_id"), on="mol_id", how="inner")
     owner_keys_set = set(clean_st["key"].drop_nulls().to_list())
     v4_leak_owners = len(owner_keys_set & v4_only_keys)
     h2_leak_owners = len(owner_keys_set & h2_drop_keys)
@@ -1829,6 +1832,9 @@ class LibOpen2RecipBagSource:
             columns=["mol_id", "key", "smiles", "formula", "mass", "n_heavy"],
         )
         clean_st = st.join(sm.select("mol_id").unique(), on="mol_id", how="inner")
+        # Drop any owner whose key hits the expanded V4 + opaque-H2 (including train_ik14s aliases) embargo
+        clean_st = clean_st.filter(~pl.col("key").is_in(blk_list))
+        sm = sm.join(clean_st.select("mol_id"), on="mol_id", how="inner")
 
         # Hard zero-exposure audit on owners
         owner_keys_set = set(clean_st["key"].drop_nulls().to_list())

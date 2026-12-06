@@ -23,6 +23,7 @@ class SpecUniLossOut(NamedTuple):
     l_l2sp: torch.Tensor
     l_ce_aux: torch.Tensor | None = None
     l_recip: torch.Tensor | None = None
+    l_fwd_perm: torch.Tensor | None = None
 
 
 def listwise_present_loss(
@@ -141,6 +142,7 @@ def r_cross_swapguard_loss(
     var_weight: float = 1.0,
     truth_contrast_weight: float = 1.0,
     cov_weight: float = 0.5,
+    off_weight: float = 0.25,
 ) -> torch.Tensor:
     """Scale-normalized SwapGuard anti-prior loss (`s3_r_iso_perm_loss` with `p_sd_floor=0.05, var_weight=1.0, z_clip=0.0`)."""
     if r_perm is None or r_perm.shape[0] == 0:
@@ -168,10 +170,14 @@ def r_cross_swapguard_loss(
     p_var = (torch.where(cv, (r_p - p_mean).square(), 0.0).sum(dim=-1, keepdim=True) / cnt_c).clamp(min=0.0)
     p_sd = torch.sqrt(p_var + 1e-8).detach().clamp(min=float(p_sd_floor))
 
-    # 1. Scale-normalized variance & offset
+    # 1. Scale-normalized variance & optional zero-offset (off_weight=0.0 keeps shift-invariance for log-likelihoods)
     dev_sq = torch.where(cv, ((r_p - p_mean) / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
-    off_sq = torch.where(cv, (r_p / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
-    l_var = torch.where(act, dev_sq + 0.25 * off_sq, 0.0).sum() / act.float().sum().clamp(min=1.0)
+    if float(off_weight) > 0.0:
+        off_sq = torch.where(cv, (r_p / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
+        var_term = dev_sq + float(off_weight) * off_sq
+    else:
+        var_term = dev_sq
+    l_var = torch.where(act, var_term, 0.0).sum() / act.float().sum().clamp(min=1.0)
 
     # 2. Scale-normalized truth-vs-decoy contrast under wrong spectrum
     t_idx_p = truth_idx[idx]
@@ -364,6 +370,7 @@ def compute_specuni_loss(
     active: torch.Tensor,
     truth_inst_mask: torch.Tensor | None = None,
     # Wrong-spectrum SwapGuard pass outputs (optional)
+    ll_fwd_perm: torch.Tensor | None = None,
     r_cross_perm: torch.Tensor | None = None,
     s_duel_perm: torch.Tensor | None = None,
     A_neural_perm: torch.Tensor | None = None,
@@ -375,6 +382,7 @@ def compute_specuni_loss(
     absent_weight: float = 0.25,
     bilat_gen_weight: float = 0.25,
     s3_perm_weight: float = 0.25,
+    fwd_perm_weight: float = 0.0,
     p_sd_floor: float = 0.05,
     var_weight: float = 1.0,
     duel_null_weight: float = 1.0,
@@ -437,6 +445,22 @@ def compute_specuni_loss(
     l_duel_null, l_duel_gate = specduel_foreign_null_loss(
         s_duel_perm, A_neural_perm, cv_p, out.bag_spec_gate, bag_spec_gate_perm, cand_valid
     )
+    #   (c) Optional shift-invariant SwapGuard anti-prior loss directly on Head-1 ll_fwd (off_weight=0.0)
+    if float(fwd_perm_weight) > 0.0 and ll_fwd_perm is not None:
+        l_fwd_perm = r_cross_swapguard_loss(
+            out.ll_fwd,
+            ll_fwd_perm,
+            cv_p,
+            truth_idx,
+            bag_has_truth,
+            active,
+            perm_target_idx=perm_target_idx,
+            p_sd_floor=p_sd_floor,
+            var_weight=var_weight,
+            off_weight=0.0,
+        )
+    else:
+        l_fwd_perm = out.score.new_zeros((), dtype=torch.float32)
 
     if out.rel_logit is not None and out.rel_logit.numel() > 0:
         l_rel = out.rel_logit.float().square().mean()
@@ -474,6 +498,7 @@ def compute_specuni_loss(
         + float(absent_weight) * l_absent
         + float(bilat_gen_weight) * l_bilat_gen
         + float(s3_perm_weight) * l_rcross_perm
+        + float(fwd_perm_weight) * l_fwd_perm
         + float(duel_null_weight) * (l_duel_null + l_duel_gate)
         + float(rel_weight) * l_rel
         + float(l2sp_weight) * l_l2sp
@@ -492,4 +517,5 @@ def compute_specuni_loss(
         l_l2sp=l_l2sp,
         l_ce_aux=l_ce_aux,
         l_recip=l_recip,
+        l_fwd_perm=l_fwd_perm,
     )
