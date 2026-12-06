@@ -115,7 +115,12 @@ def main() -> None:
     ap.add_argument("--c1-scores-dir", type=Path, default=None)
     ap.add_argument("--precomputed-base-model-dir", type=Path, default=None, help="Optional saved CleanSlimStackIssuer dir to skip base LGBM refit during fast ablations")
     ap.add_argument("--base-oof-cache", type=Path, default=None, help="Optional npz cache for 5-fold inner OOF base predictions during fast ablations")
-    ap.add_argument("--beta-db-phys", type=float, default=0.55)
+    ap.add_argument("--beta-db-phys", type=float, default=0.75)
+    ap.add_argument("--prior-exp-alpha", type=float, default=1.00)
+    ap.add_argument("--prior-sig-tau", type=float, default=1.40)
+    ap.add_argument("--r1-nd-phys-floor", type=float, default=-0.15)
+    ap.add_argument("--fg-ctrl-q-lo", type=float, default=0.90)
+    ap.add_argument("--no-query-prior-trust", action="store_true")
     ap.add_argument("--mlp-hidden", type=int, default=32)
     ap.add_argument("--db-cls-upweight", type=float, default=3.0)
     ap.add_argument("--disagree-upweight", type=float, default=1.5)
@@ -205,6 +210,11 @@ def main() -> None:
         cfg = ExactKeyIssuerConfig(
             base_cfg=base_cfg,
             beta_db_phys=args.beta_db_phys,
+            prior_exp_alpha=args.prior_exp_alpha,
+            prior_sig_tau=args.prior_sig_tau,
+            r1_nd_phys_floor=args.r1_nd_phys_floor,
+            fg_ctrl_q_lo=args.fg_ctrl_q_lo,
+            apply_query_prior_trust=not args.no_query_prior_trust,
             mlp_hidden=args.mlp_hidden,
             db_cls_upweight=args.db_cls_upweight,
             disagree_upweight=args.disagree_upweight,

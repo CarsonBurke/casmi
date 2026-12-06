@@ -456,3 +456,52 @@ def test_oof_cache_saved_inside_precomputed_base_dir_reloads_cleanly(tmp_path: P
     )
     assert fp_after == fp_before
     assert len(load_base_oof_cache(cache_p, fp_after)) == 5
+
+
+def test_v32_rival_prior_decoupled_from_fg_eff_and_zero_anchored() -> None:
+    """Issuer v3.2: rival-specific DB gaps are 0.0 ULP decoupled from fg_eff (>0) and strictly zero-anchored."""
+    df, _, _ = _make_synthetic_slate(n_queries=10)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    rng = np.random.default_rng(19)
+    u_phys = rng.normal(0.0, 1.0, size=n)
+    u_full = rng.normal(0.0, 2.0, size=n)
+    u_nd = rng.normal(0.0, 1.0, size=n)
+    j_row = rng.normal(0.0, 0.5, size=n)
+    p_abs = np.full(nq, 0.3, dtype=np.float64)
+    sa_log = np.zeros(nq, dtype=np.float64)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+
+    sl_hi = build_query_finalist_slates(feats, u_phys, u_full, u_nd, j_row, np.full(nq, 1.0), p_abs, sa_log, cfg)
+    sl_mid = build_query_finalist_slates(feats, u_phys, u_full, u_nd, j_row, np.full(nq, 0.25), p_abs, sa_log, cfg)
+
+    i_sig = FIN_FEATURE_NAMES.index("db_rival_sig_gap")
+    i_exp = FIN_FEATURE_NAMES.index("db_rival_exp_gap")
+    i_phys = FIN_FEATURE_NAMES.index("db_phys_gap")
+    for s1, s2 in zip(sl_hi, sl_mid, strict=True):
+        assert s1.keys == s2.keys
+        if bool(s1.is_db_fin.any()):
+            for col in (i_sig, i_exp, i_phys):
+                v1 = s1.x_fin[s1.is_db_fin, col]
+                v2 = s2.x_fin[s2.is_db_fin, col]
+                # 0.0 ULP decoupled from fg_eff when fg_eff > 0!
+                np.testing.assert_array_equal(v1, v2)
+                # Strictly zero-anchored at #1 DB finalist!
+                assert float(np.max(v1)) == 0.0
+                assert float(np.min(v1)) <= 0.0
+
+
+def test_v32_specuni_prefix_resolution() -> None:
+    """Issuer v3.2: extra physics sensor resolution prefers su33_ -> su32_ -> su31_."""
+    from casmi.specworld.exact_key_issuer import _resolve_extra_sensor
+
+    a31 = np.array([1.0, 2.0])
+    a32 = np.array([3.0, 4.0])
+    a33 = np.array([5.0, 6.0])
+    np.testing.assert_array_equal(_resolve_extra_sensor({"su31_score": a31}, "su31_score"), a31)
+    np.testing.assert_array_equal(_resolve_extra_sensor({"su31_score": a31, "su32_score": a32}, "su31_score"), a32)
+    np.testing.assert_array_equal(
+        _resolve_extra_sensor({"su31_score": a31, "su33_score": a33}, "su31_score"),
+        a33,
+    )

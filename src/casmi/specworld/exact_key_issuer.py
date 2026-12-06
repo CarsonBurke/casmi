@@ -164,8 +164,12 @@ CORE_SENSOR_SPECS: tuple[tuple[str, float], ...] = (
 
 # Linear base feature specs: (name, lower_bound, upper_bound) in natural physical units
 FIN_FEATURE_SPECS: tuple[tuple[str, float | None, float | None], ...] = (
-    # Group A: DB unified exact-key score (0.0 at #1 DB, negative for weaker DB rivals, 0.0 on non-DB)
-    ("db_unified_gap", 0.50, 3.00),
+    # Group A: Zero-anchored rival-specific DB physics & physics-gated prior trust
+    # (0.0 at each score's #1 DB finalist, <= 0.0 for weaker DB rivals, 0.0 on non-DB;
+    # decoupled from query-wide `fg_eff`, preserving the exact DB-vs-non-DB zero point!)
+    ("db_rival_sig_gap", 0.50, 3.00),
+    ("db_rival_exp_gap", 0.0, 2.00),
+    ("db_phys_gap", 0.25, 3.00),
     ("db_c1_t2_ok", 0.0, 0.65),
     ("is_multi_db_nd", 0.0, 1.50),
     # Group B: Shared equal-evidence per-sensor pure-physics leads (100% present on DB, SA_edit, SA_wri)
@@ -201,13 +205,18 @@ MLP_FEATURE_NAMES: tuple[str, ...] = (
     "is_db_f",
     "is_edit_f",
     "is_wri_f",
-    "db_unified_gap",
+    "db_rival_sig_gap",
+    "db_rival_exp_gap",
+    "db_phys_gap",
+    "is_db_top_phys",
+    "is_db_top_full",
+    "u_phys_top1_margin",
+    "top_full_phys_gap",
     "nd_within_gap",
     "phys_gap_db",
     "nd_gap_db",
     "phys_margin_2nd",
     "nd_margin_2nd",
-    "db_prior_adv_near",
     "abs_fit_j",
     "sa_arbiter_logit_q",
     "fwd6_lce_lead_db",
@@ -220,6 +229,7 @@ OUT_FEATURE_NAMES: tuple[str, ...] = (
     "max_abs_fit_j",
     "max_db_abs_fit_j",
     "max_nd_abs_fit_j",
+    "fg_eff_q",
     "p_absent_db",
     "top1_minus_top2_phys",
     "top1_minus_top2_nd",
@@ -234,21 +244,27 @@ OUT_FEATURE_NAMES: tuple[str, ...] = (
 
 @dataclass
 class ExactKeyIssuerConfig:
-    """Configuration for Issuer v3.1 Unified Exact-Key Finalist Posterior."""
+    """Configuration for Issuer v3.2 Unified Exact-Key Finalist Posterior (Rival-Specific Prior Trust)."""
 
     base_cfg: CleanSlimIssuerConfig
     k_db_phys: int = 8
     k_db_full: int = 8
     k_edit_sa: int = 4
     k_wri_sa: int = 4
-    beta_db_phys: float = 0.55
+    beta_db_phys: float = 0.75
+    prior_exp_alpha: float = 1.00
+    prior_sig_beta: float = 3.00
+    prior_sig_tau: float = 1.40
+    prior_phys_scale: float = 2.50
+    apply_query_prior_trust: bool = True
     r1_nd_phys_floor: float = -0.15
     r1_nd_jdiff_floor: float = 0.80
     fg_sharp_knee: float = 1.00
     use_base4_fit_gate: bool = True
+    fg_ctrl_q_lo: float = 0.90
     mlp_hidden: int = 32
     l2_fin: float = 6.0
-    l2_mlp: float = 45.0
+    l2_mlp: float = 80.0
     l2_out: float = 6.0
     db_cls_upweight: float = 3.0
     np_upweight: float = 2.5
@@ -279,6 +295,8 @@ def _fit_base4_fit_gate(
     row_decoy_tr_mask: np.ndarray,
     cfg: CleanSlimIssuerConfig,
     seed: int,
+    *,
+    ctrl_q_lo: float = 0.925,
 ) -> FitGateV2Model:
     """Fit `FitGateV2Model` strictly on domain-stable `base4` sensors (`s1u_v5`, `e2e_v2`, `fwd6_expl`, `e2e_v10`)."""
     orig_sensors = feats.fit_sensor_raws
@@ -291,7 +309,7 @@ def _fit_base4_fit_gate(
             row_decoy_tr_mask=row_decoy_tr_mask,
             q_lo=cfg.fg_q_lo,
             q_hi=cfg.fg_q_hi,
-            ctrl_q_lo=max(cfg.fg_ctrl_q_lo, 0.925),
+            ctrl_q_lo=float(ctrl_q_lo),
             ctrl_q_hi=max(cfg.fg_ctrl_q_hi, 0.992),
             ctrl_shift=cfg.fg_ctrl_shift,
             ctrl_min_width=cfg.fg_ctrl_min_width,
@@ -368,6 +386,18 @@ def _row_abs_fit_j(feats: CleanSlimFeatures, fit_gate_models: Sequence[Any]) -> 
     return j_acc
 
 
+def _resolve_extra_sensor(fit_sensor_raws: Mapping[str, np.ndarray], sname: str) -> np.ndarray | None:
+    """Resolve extra physics sensor, preferring newer SpecUni prefixes (su33_ -> su32_ -> su31_)."""
+    if sname.startswith("su31_"):
+        suffix = sname[len("su31_") :]
+        for pref in ("su33_", "su32_", "su31_"):
+            arr = fit_sensor_raws.get(f"{pref}{suffix}")
+            if arr is not None:
+                return arr
+        return None
+    return fit_sensor_raws.get(sname)
+
+
 def _sensor_raw_arrays(feats: CleanSlimFeatures) -> dict[str, np.ndarray]:
     out: dict[str, np.ndarray] = {
         "fwd6_lce": feats.raw_fwd6_lce,
@@ -378,7 +408,7 @@ def _sensor_raw_arrays(feats: CleanSlimFeatures) -> dict[str, np.ndarray]:
         "fh_logp": feats.fh_logp_rel,
     }
     for sname, _ in EXTRA_SENSOR_SPECS:
-        arr = feats.fit_sensor_raws.get(sname)
+        arr = _resolve_extra_sensor(feats.fit_sensor_raws, sname)
         if arr is not None:
             out[sname] = arr
     return out
@@ -391,6 +421,7 @@ def _sa_arbiter_logits(
     u_nd: np.ndarray,
     fold_models: Sequence[CleanSlimFoldModel],
 ) -> np.ndarray:
+    """Return raw ensemble Stage-A arbiter logits (without v2.3's `sa_logit_shift`, matching inner calibration)."""
     nq = len(feats.unique_qids)
     if nq == 0 or not fold_models:
         return np.zeros(nq, dtype=np.float64)
@@ -402,10 +433,10 @@ def _sa_arbiter_logits(
             x_use = _align_feature_matrix(
                 x_sa, SA_ARBITER_FEATURE_NAMES, fm.sa_arbiter_model.feature_names, context=f"fold{fm.fold}.sa_arbiter"
             )
-            acc += (fm.sa_arbiter_model.predict_logit(x_use) + float(fm.sa_logit_shift)) * inv_m
+            acc += fm.sa_arbiter_model.predict_logit(x_use) * inv_m
         else:
             raw = np.asarray(fm.sa_arbiter_model.predict(x_sa.astype(np.float32), raw_score=True), dtype=np.float64)
-            acc += (raw + float(fm.sa_logit_shift)) * inv_m
+            acc += raw * inv_m
     return acc
 
 
@@ -580,27 +611,50 @@ def build_query_finalist_slates(
             top_db_f_i = int(db_pos[min(range(len(db_pos)), key=lambda i: (-f_uf[db_pos[i]], fin_keys[db_pos[i]]))])
             max_up_db = float(f_up[top_db_p_i])
             uf_at_top_phys = float(f_uf[top_db_p_i])
+            second_up_db = float(np.partition(f_up[db_pos], -2)[-2]) if len(db_pos) >= 2 else (max_up_db - 1.0)
+            u_phys_top1_margin_q = float(np.clip(max_up_db - second_up_db, 0.0, 4.0))
+            top_full_phys_gap_q = float(np.clip(f_up[top_db_f_i] - max_up_db, -4.0, 0.0))
             max_un_db = float(np.max(f_un[db_pos]))
             max_j_db = float(np.max(f_j[db_pos]))
             has_disagree = top_db_p_i != top_db_f_i
+            is_db_top_phys = np.zeros(m, dtype=np.float64)
+            is_db_top_phys[top_db_p_i] = 1.0
+            is_db_top_full = np.zeros(m, dtype=np.float64)
+            is_db_top_full[top_db_f_i] = 1.0
         else:
             max_up_db = max_up_all
             uf_at_top_phys = 0.0
+            u_phys_top1_margin_q = 0.0
+            top_full_phys_gap_q = 0.0
             max_un_db = max_un_all
             max_j_db = -2.0
             has_disagree = False
+            is_db_top_phys = np.zeros(m, dtype=np.float64)
+            is_db_top_full = np.zeros(m, dtype=np.float64)
 
         max_j_nd = float(np.max(f_j[~f_is_db])) if has_nd else -2.0
 
-        # Group A: Unified DB score `(1 - fg_sharp) * u_phys + fg_sharp * (u_full_vetoed + beta_db_phys * u_phys)`
-        fg_sharp = min(1.0, fge_q / max(float(cfg.fg_sharp_knee), 1e-3)) if fge_q > 0.0 else 0.0
+        # Group A: Zero-anchored rival-specific DB physics & physics-gated prior trust
+        # (100% DECOUPLED from query-wide `fg_eff`; max over DB is ALWAYS 0.0 so the
+        # DB-vs-non-DB decision boundary has zero shift!)
         db_f = f_is_db.astype(np.float64) * fge_scale
         if has_db:
-            s_db_raw = (1.0 - fg_sharp) * f_up + fg_sharp * (f_uf + float(cfg.beta_db_phys) * f_up)
-            max_s_db = float(np.max(s_db_raw[f_is_db]))
-            db_unified_gap = np.where(f_is_db, np.clip(s_db_raw - max_s_db, -8.0, 0.0), 0.0)
+            p_scale = max(float(cfg.prior_phys_scale), 1e-3)
+            pg_raw = f_up - max_up_db  # <= 0 on DB
+            pd_raw = np.clip((f_uf - uf_at_top_phys) - p_scale * pg_raw, -6.0, 6.0)
+            g_sig = _sigmoid(float(cfg.prior_sig_beta) * (pg_raw + float(cfg.prior_sig_tau)))
+            g_exp = np.exp(-float(cfg.prior_exp_alpha) * np.abs(pg_raw))
+            s_db_sig = ((p_scale + float(cfg.beta_db_phys)) * pg_raw + g_sig * pd_raw) / p_scale
+            s_db_exp = ((p_scale + float(cfg.beta_db_phys)) * pg_raw + g_exp * pd_raw) / p_scale
+            max_sig_db = float(np.max(s_db_sig[f_is_db]))
+            max_exp_db = float(np.max(s_db_exp[f_is_db]))
+            db_rival_sig_gap = np.where(f_is_db, np.clip(s_db_sig - max_sig_db, -8.0, 0.0), 0.0)
+            db_rival_exp_gap = np.where(f_is_db, np.clip(s_db_exp - max_exp_db, -8.0, 0.0), 0.0)
+            db_phys_gap = np.where(f_is_db, np.clip(pg_raw, -8.0, 0.0), 0.0)
         else:
-            db_unified_gap = np.zeros(m, dtype=np.float64)
+            db_rival_sig_gap = np.zeros(m, dtype=np.float64)
+            db_rival_exp_gap = np.zeros(m, dtype=np.float64)
+            db_phys_gap = np.zeros(m, dtype=np.float64)
 
         # Group B: Shared equal-evidence per-sensor leads relative to best DB
         phys_gap_top_db = np.clip(f_up - max_up_db, -4.0, 4.0)
@@ -608,9 +662,6 @@ def build_query_finalist_slates(
         phys_margin_2nd = np.clip(f_up - second_up, -4.0, 4.0)
         nd_margin_2nd = np.clip(f_un - second_un, -4.0, 4.0)
         abs_fit_j_gap_top = np.clip(f_j - max_j_all, -4.0, 0.0)
-
-        p_gap_db = np.where(f_is_db, np.maximum(0.0, max_up_db - f_up), 6.0)
-        db_prior_adv_near = db_f * np.clip(f_uf - uf_at_top_phys, -4.0, 4.0) * np.exp(-p_gap_db / 0.70)
 
         sensor_lead_db: dict[str, np.ndarray] = {}
         sensor_best_val: dict[str, float] = {}
@@ -641,7 +692,9 @@ def build_query_finalist_slates(
 
         x_fin = np.column_stack(
             [
-                db_unified_gap,
+                db_rival_sig_gap,
+                db_rival_exp_gap,
+                db_phys_gap,
                 db_f * f_c1_t2,
                 multi_f,
                 abs_fit_j_gap_top,
@@ -674,13 +727,18 @@ def build_query_finalist_slates(
                 f_is_db.astype(np.float64),
                 f_is_edit.astype(np.float64),
                 f_is_wri.astype(np.float64),
-                db_unified_gap,
+                db_rival_sig_gap,
+                db_rival_exp_gap,
+                db_phys_gap,
+                is_db_top_phys,
+                is_db_top_full,
+                np.full(m, u_phys_top1_margin_q, dtype=np.float64),
+                np.full(m, top_full_phys_gap_q, dtype=np.float64),
                 nd_within_gap,
                 phys_gap_top_db,
                 nd_gap_top_db,
                 phys_margin_2nd,
                 nd_margin_2nd,
-                db_prior_adv_near,
                 f_j,
                 np.full(m, sa_logit_q, dtype=np.float64),
                 sensor_lead_db["fwd6_lce"],
@@ -695,6 +753,7 @@ def build_query_finalist_slates(
                 max_j_all,
                 max_j_db,
                 max_j_nd,
+                fge_q,
                 p_ab_q,
                 float(np.clip(max_up_all - second_up, 0.0, 5.0)),
                 float(np.clip(max_un_all - second_un, 0.0, 5.0)),
@@ -948,7 +1007,8 @@ def fit_unified_exact_key_model(
     lin_bounds.extend([(None, None)] * (d_out + 1))
 
     th_lin0 = np.zeros(d_fin + d_out + 1, dtype=np.float64)
-    th_lin0[0] = 1.0
+    th_lin0[FIN_FEATURE_NAMES.index("db_rival_sig_gap")] = 1.2
+    th_lin0[FIN_FEATURE_NAMES.index("db_phys_gap")] = 0.5
     th_lin0[FIN_FEATURE_NAMES.index("nd_within_gap")] = 1.0
     th_lin0[FIN_FEATURE_NAMES.index("nd_both_deficit")] = 1.5
     res_lin = minimize(
@@ -1108,7 +1168,7 @@ def _eval_exact_key_inner_mrr(
             continue
         cls = q_to_cls.get(sl.qid, "C2")
         pool = q_to_pool.get(sl.qid, "lib")
-        w_q = 4.0 if (pool == "np" and cls in ("C1", "C2")) else (2.5 if cls in ("C1", "C2") else 1.0)
+        w_q = 5.0 if (pool == "np" and cls in ("C1", "C2")) else (3.5 if cls in ("C1", "C2") else 1.0)
         lp_fin, _ = model.predict_query(
             sl.x_fin,
             sl.x_out,
@@ -1188,6 +1248,7 @@ def train_exact_key_fold(
             m_tr_all & feats.is_db & (row_y == 0),
             cfg.base_cfg,
             seed=seed + val_fold,
+            ctrl_q_lo=cfg.fg_ctrl_q_lo,
         )
     else:
         fg_v31 = base_fm.fit_gate_model if isinstance(base_fm.fit_gate_model, FitGateV2Model) else None
@@ -1337,6 +1398,7 @@ def train_exact_key_fold(
             m_tr_in & feats.is_db & (row_y == 0),
             cfg.base_cfg,
             seed=seed + val_fold * 60 + 11,
+            ctrl_q_lo=cfg.fg_ctrl_q_lo,
         )
         j_row_cal = _row_abs_fit_j(feats, [fg_cal])
         _, fg_eff_cal = fg_cal.predict_fg_eff(feats)
@@ -1369,7 +1431,7 @@ def train_exact_key_fold(
         in_tr_w = [_q_weight(sl) for sl in in_tr_sl]
         in_va_sl = [sl for sl, qf in zip(cal_slates, q_folds.tolist(), strict=True) if qf == inner_fold]
 
-        for cand_l2m in (60.0, 120.0, 240.0):
+        for cand_l2m in (120.0, 240.0, 480.0):
             m_cand = fit_unified_exact_key_model(
                 in_tr_sl,
                 q_to_truth,
@@ -1380,7 +1442,7 @@ def train_exact_key_fold(
                 mlp_hidden=cfg.mlp_hidden,
                 seed=seed + val_fold * 100 + 7,
             )
-            for cand_sh in (-0.8, -0.5, -0.3, -0.1, 0.0):
+            for cand_sh in (-0.9, -0.6, -0.4, -0.2):
                 sc_in = _eval_exact_key_inner_mrr(
                     in_va_sl,
                     m_cand,
@@ -1503,7 +1565,7 @@ class UnifiedExactKeyIssuer:
             is_db_q = feats.is_db[idx]
             if bool(is_db_q.any()):
                 db_idx = idx[is_db_q]
-                if pt_arr is not None:
+                if self.cfg.apply_query_prior_trust and pt_arr is not None:
                     pt_q = float(pt_arr[qi])
                     if pt_q < 1.0:
                         u_full_vetoed[db_idx] = u_phys[db_idx] + pt_q * (u_full_vetoed[db_idx] - u_phys[db_idx])
@@ -1703,7 +1765,7 @@ class UnifiedExactKeyIssuer:
                         if blocked.any():
                             lp_fin = np.where(blocked, np.minimum(lp_fin, best_db_lp - 2.00), lp_fin)
                         nd_pos = np.flatnonzero(~sl.is_db_fin)
-                        if float(np.max(sl.nd_gap_db_fin[nd_pos])) < 0.0 and len(nd_pos) > 2:
+                        if (float(np.max(sl.nd_gap_db_fin[nd_pos])) < 0.0 or float(np.max(sl.phys_gap_db_fin[nd_pos])) < 0.0) and len(nd_pos) > 2:
                             nd_ord = sorted(nd_pos.tolist(), key=lambda i: (-float(lp_fin[i]), sl.keys[i]))
                             for tail_i in nd_ord[2:]:
                                 lp_fin[tail_i] = min(lp_fin[tail_i], min_db_lp - 0.50)
