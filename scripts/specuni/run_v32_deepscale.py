@@ -67,6 +67,7 @@ from casmi.specuni.train import (  # noqa: E402
     _PrefetchBatches,
 )
 from casmi.specuni.train import main as train_main  # noqa: E402
+from casmi.v8_unify.serve_specuni import _split_heavy_bags_by_frags  # noqa: E402
 from scripts.specuni.run_v30_libopen2_recip_c1v4 import (  # noqa: E402
     V6B_RUN_DIR,
     _compute_z_perm_true,
@@ -83,6 +84,206 @@ RUNS = ROOT / "runs"
 DEFAULT_DOMAIN_WEIGHTS = "timstof=0.65,qtof=1.50,orbitrap=2.70,itft=1.30"
 
 
+def _score_panel_cap120k(
+    model: SpecUni,
+    qdf: pl.DataFrame,
+    cdf: pl.DataFrame,
+    sp_dir: Path,
+    pk_dir: Path,
+    device: torch.device,
+    *,
+    id_col: str = "bag_id",
+    batch_queries: int = 1,
+    chunk_k: int = 24,
+    dmode: str = "ABC",
+    max_frags_per_unit: int = 120_000,
+    mask_zero_ce: bool = False,
+    overflow_stats: dict[str, int] | None = None,
+) -> pl.DataFrame:
+    """Score a panel with optional `_split_heavy_bags_by_frags(max_frags_per_unit)` so FP16 VRAM stays <= 4.5 GiB."""
+    if max_frags_per_unit <= 0:
+        return score_specuni_panel(
+            model,
+            qdf,
+            cdf,
+            sp_dir,
+            pk_dir,
+            device,
+            id_col=id_col,
+            batch_queries=batch_queries,
+            chunk_k=chunk_k,
+            denoise_mode=dmode,
+            mask_zero_ce=mask_zero_ce,
+            overflow_stats=overflow_stats,
+        )
+    norm_df, heavy_chunks = _split_heavy_bags_by_frags(cdf, pk_dir, id_col, max_frags_per_unit=max_frags_per_unit)
+    parts: list[pl.DataFrame] = []
+    if not norm_df.is_empty():
+        parts.append(
+            score_specuni_panel(
+                model,
+                qdf,
+                norm_df,
+                sp_dir,
+                pk_dir,
+                device,
+                id_col=id_col,
+                batch_queries=batch_queries,
+                chunk_k=chunk_k,
+                denoise_mode=dmode,
+                mask_zero_ce=mask_zero_ce,
+                overflow_stats=overflow_stats,
+            )
+        )
+    for ch in heavy_chunks:
+        parts.append(
+            score_specuni_panel(
+                model,
+                qdf,
+                ch,
+                sp_dir,
+                pk_dir,
+                device,
+                id_col=id_col,
+                batch_queries=1,
+                chunk_k=chunk_k,
+                denoise_mode=dmode,
+                mask_zero_ce=mask_zero_ce,
+                overflow_stats=overflow_stats,
+            )
+        )
+    return pl.concat(parts, how="vertical_relaxed") if len(parts) > 1 else parts[0]
+
+
+def _eval_k64_closed_kuhn_swapguard(
+    model: SpecUni,
+    scored_right_df: pl.DataFrame,
+    device: torch.device,
+    *,
+    dmode: str,
+    chunk_k: int = 24,
+    max_frags_per_unit: int = 120_000,
+) -> dict:
+    """Closed-Kuhn acquisition-matched derangement SwapGuard on NP500-k64 with >=80% (400/500) coverage floor."""
+    from scipy.stats import spearmanr as _spearmanr
+
+    from casmi.e2s.kpack import PackedSpectra as _PackedSpectra
+
+    tdir = DATA / "tmp/verifier_20261122/np500/table"
+    qdf = pl.read_parquet(tdir / "queries.parquet").sort("qid")
+    tdf = pl.read_parquet(tdir / "table.parquet").filter(pl.col("pool") == "db")
+    prop = pl.read_parquet(tdir / "scores/kin2.parquet")
+    sc_col = "score" if "score" in prop.columns else [c for c in prop.columns if c not in ("qid", "ik14", "row", "key")][0]
+    jcols = [c for c in ("qid", "row", "ik14") if c in tdf.columns and c in prop.columns]
+    sub = (
+        tdf.join(prop.select(*jcols, pl.col(sc_col).alias("_prop")), on=jcols, how="inner")
+        .with_columns(pl.col("_prop").rank(method="ordinal", descending=True).over("qid").alias("_prk"))
+        .filter(pl.col("_prk") <= 64)
+    )
+    sp_store = _PackedSpectra.load(tdir / "spectra")
+    sp_col = qdf["spectra"].to_list()
+    dom_arr = np.asarray(sp_store.domain_id) if sp_store.domain_id is not None else None
+    add_arr = np.asarray(sp_store.adduct_id) if sp_store.adduct_id is not None else None
+    acq_sigs: list[tuple[int, int]] = []
+    for ss in sp_col:
+        s0 = int(ss[0]) if ss else -1
+        d_id = int(dom_arr[s0]) if (dom_arr is not None and 0 <= s0 < len(dom_arr)) else -1
+        a_id = int(add_arr[s0]) if (add_arr is not None and 0 <= s0 < len(add_arr)) else -1
+        acq_sigs.append((d_id, a_id))
+    tmap = dict(
+        tdf.filter(pl.col("is_true"))
+        .select(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String))
+        .unique("qid", keep="first")
+        .iter_rows()
+    )
+    tkeys = [tmap.get(int(q), "") for q in qdf["qid"].to_list()]
+    perm_sp_col, matched_mask = build_acquisition_matched_derangement(sp_col, acq_sigs, truth_keys=tkeys, seed=20261205)
+    qdf_perm = (
+        qdf.with_columns(pl.Series("spectra", perm_sp_col), pl.Series("_matched", matched_mask))
+        .filter(pl.col("_matched"))
+        .drop("_matched")
+    )
+    n_total = int(qdf.height)
+    n_matched = int(qdf_perm.height)
+    ov_k64: dict[str, int] = {}
+    rhos_64: list[float] = []
+    head_k64: dict = {}
+    if n_matched == 0:
+        k64_right = k64_perm = k64_rho = k64_z = float("nan")
+        k64_nonfin = 0
+        h1_r = h1_p = float("nan")
+    else:
+        matched_ids = qdf_perm["qid"].implode()
+        sub_perm = sub.filter(pl.col("qid").is_in(matched_ids))
+        df_perm = _score_panel_cap120k(
+            model,
+            qdf_perm,
+            sub_perm,
+            tdir / "spectra",
+            tdir / "packed",
+            device,
+            id_col="qid",
+            batch_queries=1,
+            chunk_k=chunk_k,
+            dmode=dmode,
+            max_frags_per_unit=max_frags_per_unit,
+            overflow_stats=ov_k64,
+        )
+        df_right = scored_right_df.filter(pl.col("qid").is_in(matched_ids))
+        rp = df_right.select("qid", "ik14", pl.col("specuni_score").alias("sc_r")).join(
+            df_perm.select("qid", "ik14", pl.col("specuni_score").alias("sc_p")), on=["qid", "ik14"], how="inner"
+        )
+        for _q, g in rp.group_by("qid"):
+            if g.height >= 10:
+                a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
+                if np.isfinite(a).all() and np.isfinite(b).all() and np.std(a) > 1e-8 and np.std(b) > 1e-8:
+                    rhos_64.append(float(_spearmanr(a, b).statistic))
+        k64_right = round(mrr25_denom(df_right, "qid", "is_true", "specuni_score", n_matched), 5)
+        k64_perm = round(mrr25_denom(df_perm, "qid", "is_true", "specuni_score", n_matched), 5)
+        k64_rho = round(float(np.median(rhos_64)), 5) if rhos_64 else float("nan")
+        k64_z = round(_compute_z_perm_true(df_perm, "specuni_score", "qid"), 5)
+        k64_nonfin = _count_non_finite(df_perm, "specuni_score") + _count_non_finite(df_right, "specuni_score")
+        for col in ("specuni_ll_fwd", "specuni_r_cross", "specuni_s_duel", "specuni_score"):
+            if col in df_right.columns and col in df_perm.columns:
+                head_k64[col] = {
+                    "right": round(mrr25_denom(df_right, "qid", "is_true", col, n_matched), 5),
+                    "perm": round(mrr25_denom(df_perm, "qid", "is_true", col, n_matched), 5),
+                    "z_perm_true": round(_compute_z_perm_true(df_perm, col, "qid"), 5),
+                }
+        h1_r = head_k64.get("specuni_ll_fwd", {}).get("right", float("nan"))
+        h1_p = head_k64.get("specuni_ll_fwd", {}).get("perm", float("nan"))
+    min_comp = max(10, int(0.80 * n_total))
+    return {
+        "protocol": "closed_kuhn_acquisition_matched_derangement",
+        "right": k64_right,
+        "perm": k64_perm,
+        "median_rho": k64_rho,
+        "n_total_queries": n_total,
+        "n_matched_queries": n_matched,
+        "n_comparable_queries": len(rhos_64),
+        "min_comparable_required": min_comp,
+        "z_perm_true": k64_z,
+        "head_k64": head_k64,
+        "head1_fwd_right": h1_r,
+        "head1_fwd_perm": h1_p,
+        "n_non_finite": k64_nonfin,
+        "overflow_stats": ov_k64,
+        "gate_pass": bool(
+            n_matched > 0
+            and len(rhos_64) >= min_comp
+            and np.isfinite(k64_right)
+            and np.isfinite(k64_perm)
+            and np.isfinite(k64_rho)
+            and np.isfinite(k64_z)
+            and k64_perm <= 0.100
+            and k64_rho <= 0.100
+            and k64_z <= 0.020
+            and k64_nonfin == 0
+            and _overflow_remaining_total(ov_k64) == 0
+        ),
+    }
+
+
 def _eval_k128_swapguard(
     model: SpecUni,
     scored_np500: pl.DataFrame,
@@ -90,6 +291,7 @@ def _eval_k128_swapguard(
     *,
     dmode: str,
     chunk_k: int = 24,
+    max_frags_per_unit: int = 120_000,
 ) -> dict:
     from scipy.stats import spearmanr as _spearmanr
 
@@ -145,9 +347,19 @@ def _eval_k128_swapguard(
     else:
         matched_ids = qdf_np_perm["bag_id"].implode()
         cdf_np_perm = cdf_np.filter(pl.col("bag_id").is_in(matched_ids))
-        df_np_k128_perm = score_specuni_panel(
-            model, qdf_np_perm, cdf_np_perm, np_in_sg / "read-table/spectra", np_in_sg / "read-table/packed",
-            device, id_col="bag_id", batch_queries=1, chunk_k=chunk_k, denoise_mode=dmode, overflow_stats=ov_k128,
+        df_np_k128_perm = _score_panel_cap120k(
+            model,
+            qdf_np_perm,
+            cdf_np_perm,
+            np_in_sg / "read-table/spectra",
+            np_in_sg / "read-table/packed",
+            device,
+            id_col="bag_id",
+            batch_queries=1,
+            chunk_k=chunk_k,
+            dmode=dmode,
+            max_frags_per_unit=max_frags_per_unit,
+            overflow_stats=ov_k128,
         )
         df_np_k128_right = scored_np500.filter(pl.col("bag_id").is_in(matched_ids))
         rp_128 = df_np_k128_right.select("bag_id", "ik14", pl.col("specuni_score").alias("sc_r")).join(
@@ -547,10 +759,12 @@ def run_gate(
     *,
     tag: str = "v32",
     chunk_k: int = 24,
+    max_frags_per_unit: int = 120_000,
     fast_mid_check: bool = False,
     export_issuer_dir: Path | None = None,
+    allow_diagnostic_export: bool = False,
 ) -> dict:
-    """Comprehensive standalone pure-physics evaluation (H1, Zero-CE H1, NP500, W1 Strict, k64 & k128 SwapGuard, T4 FP16 VRAM)."""
+    """Comprehensive standalone pure-physics evaluation (H1, Zero-CE H1, NP500, W1 Strict, closed-Kuhn k64 & k128 SwapGuard, T4 FP16 cap120k VRAM)."""
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     _enable_cuda_fast_math(device)
@@ -562,48 +776,40 @@ def run_gate(
     model.eval()
     dmode = str(getattr(cfg, "denoise_mode", "ABC"))
 
-    # 1. SwapGuard NP500-k64 (exact 500/500 registered table_perm donors)
-    sg = _eval_swapguard(model, out_dir, device, batch_queries=2, chunk_k=chunk_k, use_tta=False, denoise_mode=dmode)
-    z_perm_true = _compute_z_perm_true(sg["perm_df"], "specuni_score", "qid")
-    z_perm_heads = {
-        col: round(_compute_z_perm_true(sg["perm_df"], col, "qid"), 5)
-        for col in ("specuni_ll_fwd", "specuni_r_cross", "specuni_s_duel", "specuni_score")
-        if col in sg["perm_df"].columns
+    # 1a. Registered NP500-k64 table & table_perm (issuer-alignment export only)
+    sg_reg = _eval_swapguard(model, out_dir, device, batch_queries=1, chunk_k=chunk_k, use_tta=False, denoise_mode=dmode)
+    z_reg = _compute_z_perm_true(sg_reg["perm_df"], "specuni_score", "qid")
+    sg_reg_rep = {
+        "role": "issuer_alignment_export_only",
+        "right": round(float(sg_reg["right"]), 5),
+        "perm": round(float(sg_reg["perm"]), 5),
+        "median_rho": round(float(sg_reg["median_rho"]), 5),
+        "z_perm_true": round(z_reg, 5),
+        "head1_fwd_right": round(float(sg_reg["head1_fwd_right"]), 5),
+        "head1_fwd_perm": round(float(sg_reg["head1_fwd_perm"]), 5),
+        "n_non_finite": _count_non_finite(sg_reg["right_df"], "specuni_score") + _count_non_finite(sg_reg["perm_df"], "specuni_score"),
     }
-    head_k64 = {}
-    for col in ("specuni_ll_fwd", "specuni_r_cross", "specuni_s_duel", "specuni_score"):
-        if col in sg["right_df"].columns and col in sg["perm_df"].columns:
-            head_k64[col] = {
-                "right": round(mrr25_denom(sg["right_df"], "qid", "is_true", col, 500), 5),
-                "perm": round(mrr25_denom(sg["perm_df"], "qid", "is_true", col, 500), 5),
-                "z_perm_true": round(_compute_z_perm_true(sg["perm_df"], col, "qid"), 5),
-            }
-    sg_rep = {
-        "right": round(float(sg["right"]), 5),
-        "perm": round(float(sg["perm"]), 5),
-        "median_rho": round(float(sg["median_rho"]), 5),
-        "z_perm_true": round(z_perm_true, 5),
-        "z_perm_heads": z_perm_heads,
-        "head_k64": head_k64,
-        "head1_fwd_right": round(float(sg["head1_fwd_right"]), 5),
-        "head1_fwd_perm": round(float(sg["head1_fwd_perm"]), 5),
-        "n_non_finite": _count_non_finite(sg["right_df"], "specuni_score") + _count_non_finite(sg["perm_df"], "specuni_score"),
-        "gate_pass": bool(
-            np.isfinite(sg["perm"])
-            and np.isfinite(sg["median_rho"])
-            and np.isfinite(z_perm_true)
-            and sg["perm"] <= 0.100
-            and sg["median_rho"] <= 0.100
-            and z_perm_true <= 0.020
-            and (_count_non_finite(sg["right_df"], "specuni_score") + _count_non_finite(sg["perm_df"], "specuni_score")) == 0
-        ),
-    }
-    sg["right_df"].write_parquet(out_dir / f"{tag}_sg_right.parquet")
-    sg["perm_df"].write_parquet(out_dir / f"{tag}_sg_perm.parquet")
-    print(f"[v32 {tag} SG k64] {json.dumps(sg_rep)}", flush=True)
+    sg_reg["right_df"].write_parquet(out_dir / f"{tag}_sg_right.parquet")
+    sg_reg["perm_df"].write_parquet(out_dir / f"{tag}_sg_perm.parquet")
 
-    # 2. H1-k128 (normal + Zero-CE) & NP500-k128 (normal + Zero-CE) + live T4 FP16 peak VRAM
-    res: dict = {"tag": tag, "ckpt": str(ckpt_path), "chunk_k": chunk_k, "swapguard_k64": sg_rep, "panels": {}, "t4_vram_gib": {}}
+    # 1b. Primary Gate: Closed-Kuhn acquisition-matched derangement k64 SwapGuard (>=400/500 comparable floor)
+    sg_rep = _eval_k64_closed_kuhn_swapguard(
+        model, sg_reg["right_df"], device, dmode=dmode, chunk_k=chunk_k, max_frags_per_unit=max_frags_per_unit
+    )
+    print(f"[v32 {tag} SG k64 closed-Kuhn] {json.dumps(sg_rep)}", flush=True)
+    print(f"[v32 {tag} SG k64 registered (issuer export only)] {json.dumps(sg_reg_rep)}", flush=True)
+
+    # 2. H1-k128 (normal + Zero-CE) & NP500-k128 (normal + Zero-CE) + live T4 FP16 cap120k peak VRAM
+    res: dict = {
+        "tag": tag,
+        "ckpt": str(ckpt_path),
+        "chunk_k": chunk_k,
+        "max_frags_per_unit": max_frags_per_unit,
+        "swapguard_k64": sg_rep,
+        "swapguard_k64_registered_table_perm": sg_reg_rep,
+        "panels": {},
+        "t4_vram_gib": {},
+    }
     scored: dict[str, pl.DataFrame] = {}
     for pname, p_in_rel, p_ev_rel in (
         ("h1", "wide-donors/h1-k128-input", "eval/h1-k128"),
@@ -626,9 +832,19 @@ def run_gate(
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
         t_p0 = time.monotonic()
-        df_n = score_specuni_panel(
-            model, qdf, cdf, p_in / "read-table/spectra", p_in / "read-table/packed",
-            device, id_col="bag_id", batch_queries=1, chunk_k=chunk_k, denoise_mode=dmode, overflow_stats=ov,
+        df_n = _score_panel_cap120k(
+            model,
+            qdf,
+            cdf,
+            p_in / "read-table/spectra",
+            p_in / "read-table/packed",
+            device,
+            id_col="bag_id",
+            batch_queries=1,
+            chunk_k=chunk_k,
+            dmode=dmode,
+            max_frags_per_unit=max_frags_per_unit,
+            overflow_stats=ov,
         )
         p_wall = time.monotonic() - t_p0
         peak_res = torch.cuda.max_memory_reserved(device) / (1024**3) if device.type == "cuda" else 0.0
@@ -642,9 +858,19 @@ def run_gate(
         scored[pname] = df_n
 
         # Zero-CE check
-        df_z = score_specuni_panel(
-            model, qdf, cdf, p_in / "read-table/spectra", p_in / "read-table/packed",
-            device, id_col="bag_id", batch_queries=1, chunk_k=chunk_k, denoise_mode=dmode, mask_zero_ce=True,
+        df_z = _score_panel_cap120k(
+            model,
+            qdf,
+            cdf,
+            p_in / "read-table/spectra",
+            p_in / "read-table/packed",
+            device,
+            id_col="bag_id",
+            batch_queries=1,
+            chunk_k=chunk_k,
+            dmode=dmode,
+            max_frags_per_unit=max_frags_per_unit,
+            mask_zero_ce=True,
         )
         df_z.write_parquet(out_dir / f"{tag}_{pname}_zeroce.parquet")
 
@@ -664,7 +890,9 @@ def run_gate(
         print(f"[v32 {tag} {pname}] {json.dumps(res['panels'][pname])} vram={res['t4_vram_gib'][pname]}", flush=True)
 
     # 3. k128 SwapGuard (closed-Kuhn acquisition-matched derangement)
-    res["swapguard_k128"] = _eval_k128_swapguard(model, scored["np500"], device, dmode=dmode, chunk_k=chunk_k)
+    res["swapguard_k128"] = _eval_k128_swapguard(
+        model, scored["np500"], device, dmode=dmode, chunk_k=chunk_k, max_frags_per_unit=max_frags_per_unit
+    )
     print(f"[v32 {tag} SG k128] {json.dumps(res['swapguard_k128'])}", flush=True)
 
     if fast_mid_check:
@@ -673,7 +901,7 @@ def run_gate(
         print(f"[v32 {tag} MID REPORT]", json.dumps(res, indent=2), flush=True)
         return res
 
-    # 4. W1 Strict (2,736 queries) NoRAG + live T4 FP16 peak VRAM
+    # 4. W1 Strict (2,736 queries) NoRAG + live T4 FP16 cap120k peak VRAM
     w1_in = DATA / "tmp/iso_rag_20261125/wide-donors/w1-input"
     w1_pk = DATA / "tmp/iso_unified_20261124/w1-packed"
     w1_b = pl.read_parquet(w1_in / "bags.parquet")
@@ -683,9 +911,19 @@ def run_gate(
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
     t_w0 = time.monotonic()
-    w1_sc = score_specuni_panel(
-        model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed",
-        device, id_col="bag_id", batch_queries=1, chunk_k=chunk_k, denoise_mode=dmode, overflow_stats=ov_w1,
+    w1_sc = _score_panel_cap120k(
+        model,
+        w1_b,
+        w1_c,
+        w1_pk / "spectra",
+        w1_pk / "packed",
+        device,
+        id_col="bag_id",
+        batch_queries=1,
+        chunk_k=chunk_k,
+        dmode=dmode,
+        max_frags_per_unit=max_frags_per_unit,
+        overflow_stats=ov_w1,
     )
     w1_wall = time.monotonic() - t_w0
     res["t4_vram_gib"]["w1"] = {
@@ -704,8 +942,27 @@ def run_gate(
     }
     print(f"[v32 {tag} w1] norag={json.dumps(w1_sl)} ll_fwd={json.dumps(w1_fwd_sl)} vram={res['t4_vram_gib']['w1']}", flush=True)
 
-    # 5. Export pure-physics parquets for Clean Slim-Stack Issuer v2.1
-    if export_issuer_dir is not None:
+    # 5. Compute honest gates BEFORE exporting issuer parquets
+    all_n_nan = sum(int(res["panels"][p]["n_nan"]) for p in ("h1", "np500", "w1"))
+    all_ov_rem = sum(_overflow_remaining_total(res["panels"][p].get("overflow_stats")) for p in ("h1", "np500", "w1"))
+    max_vram = max(float(res["t4_vram_gib"][p]["peak_alloc_gib"]) for p in ("h1", "np500", "w1"))
+    res["max_fp16_alloc_gib"] = round(max_vram, 3)
+    res["stage1_promotion_pass"] = bool(
+        sg_rep["gate_pass"]
+        and res["swapguard_k128"]["gate_pass"]
+        and all_n_nan == 0
+        and all_ov_rem == 0
+        and abs(res["panels"]["h1"]["zeroce_drop"]) <= 0.005
+        and max_vram <= 4.5
+        and res["panels"]["h1"]["norag"] > 0.29677
+        and res["panels"]["w1"]["norag"]["strict_2736"] > 0.40944
+        and res["panels"]["np500"]["norag"] > 0.63873
+    )
+    res["beats_v30_h1_ceiling"] = bool(res["panels"]["h1"]["norag"] > 0.31110)
+    res["overall_gate_pass"] = bool(res["stage1_promotion_pass"] and res["beats_v30_h1_ceiling"])
+
+    # 6. Export pure-physics parquets (gated on stage1_promotion_pass unless allow_diagnostic_export=True)
+    if export_issuer_dir is not None and (res["stage1_promotion_pass"] or allow_diagnostic_export):
         export_issuer_dir.mkdir(parents=True, exist_ok=True)
         col_map = {
             "specuni_score": "su32_score",
@@ -717,10 +974,10 @@ def run_gate(
         def _export_one(df_in: pl.DataFrame, out_name: str, qid_col: str = "qid") -> None:
             qcol = qid_col if qid_col in df_in.columns else "bag_id"
             keep = [pl.col(qcol).cast(pl.Int64).alias("qid")]
-            if "metric_key" in df_in.columns:
-                keep.append(pl.col("metric_key").cast(pl.String))
             if "ik14" in df_in.columns:
                 keep.append(pl.col("ik14").cast(pl.String))
+            if "metric_key" in df_in.columns:
+                keep.append(pl.col("metric_key").cast(pl.String))
             for src_c, dst_c in col_map.items():
                 if src_c in df_in.columns:
                     keep.append(pl.col(src_c).cast(pl.Float64).alias(dst_c))
@@ -729,12 +986,17 @@ def run_gate(
         _export_one(w1_sc, "w1.parquet", qid_col="qid")
         _export_one(scored["h1"], "h1.parquet", qid_col="qid")
         _export_one(scored["np500"], "np500.parquet", qid_col="qid")
-        _export_one(sg["right_df"], "sg_right.parquet", qid_col="qid")
-        _export_one(sg["perm_df"], "sg_perm.parquet", qid_col="qid")
+        _export_one(sg_reg["right_df"], "sg_right.parquet", qid_col="qid")
+        _export_one(sg_reg["perm_df"], "sg_perm.parquet", qid_col="qid")
         res["export_issuer_dir"] = str(export_issuer_dir)
-        print(f"[v32 {tag}] Exported Clean Slim-Stack Issuer v2.1 plug-in parquets to {export_issuer_dir}", flush=True)
+        res["export_mode"] = "promoted_stage1" if res["stage1_promotion_pass"] else "diagnostic_only"
+        print(f"[v32 {tag}] Exported Clean Slim-Stack Issuer v2.1 plug-in parquets ({res['export_mode']}) to {export_issuer_dir}", flush=True)
+    elif export_issuer_dir is not None:
+        res["export_issuer_dir"] = None
+        res["export_mode"] = "blocked_by_gate"
+        print(f"[v32 {tag}] Blocked Issuer export because stage1_promotion_pass=False", flush=True)
 
-    # 6. Paired comparison vs v31 Stage 1 and v30 clean baseline if parquets exist
+    # 7. Paired comparison vs v31 Stage 1 if parquets exist
     v31_dir = DATA / "tmp/specuni_v31_fullcorpus_20261205/gate_v31_s1_8000"
     if (v31_dir / "v31_s1_8000_h1.parquet").is_file():
         res["vs_v31_s1"] = {}
@@ -757,21 +1019,6 @@ def run_gate(
                 "boot": paired_family_bootstrap(ma, mb, fams),
             }
 
-    all_n_nan = sum(int(res["panels"][p]["n_nan"]) for p in ("h1", "np500", "w1"))
-    all_ov_rem = sum(_overflow_remaining_total(res["panels"][p].get("overflow_stats")) for p in ("h1", "np500", "w1"))
-    max_vram = max(float(res["t4_vram_gib"][p]["peak_alloc_gib"]) for p in ("h1", "np500", "w1"))
-    res["max_fp16_alloc_gib"] = round(max_vram, 3)
-    res["overall_gate_pass"] = bool(
-        sg_rep["gate_pass"]
-        and res["swapguard_k128"]["gate_pass"]
-        and all_n_nan == 0
-        and all_ov_rem == 0
-        and abs(res["panels"]["h1"]["zeroce_drop"]) <= 0.005
-        and max_vram <= 4.5
-        and res["panels"]["h1"]["norag"] > 0.31110
-        and res["panels"]["w1"]["norag"]["strict_2736"] > 0.40944
-        and res["panels"]["np500"]["norag"] > 0.63873
-    )
     res["elapsed_s"] = round(time.monotonic() - t0, 1)
     (out_dir / f"{tag}_gate_report.json").write_text(json.dumps(res, indent=2) + "\n")
     print(f"[v32 {tag} GATE REPORT]", json.dumps(res, indent=2), flush=True)
@@ -818,6 +1065,8 @@ def main() -> None:
     ap.add_argument("--s2-l2sp-weight", type=float, default=1500.0)
     ap.add_argument("--s2-bilat-gen-weight", type=float, default=0.30)
     ap.add_argument("--eval-chunk-k", type=int, default=24)
+    ap.add_argument("--max-frags-per-unit", type=int, default=120000)
+    ap.add_argument("--allow-diagnostic-export", action="store_true")
     ap.add_argument("--prefetch-workers", type=int, default=min(4, max(2, grant())))
     ap.add_argument("--profile-steps", type=int, default=50)
     ap.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=True)
@@ -972,6 +1221,7 @@ def main() -> None:
                 device,
                 tag=args.gate_tag,
                 chunk_k=int(args.eval_chunk_k),
+                max_frags_per_unit=int(args.max_frags_per_unit),
                 fast_mid_check=True,
             )
         elif st == "gate":
@@ -982,8 +1232,10 @@ def main() -> None:
                 device,
                 tag=args.gate_tag,
                 chunk_k=int(args.eval_chunk_k),
+                max_frags_per_unit=int(args.max_frags_per_unit),
                 fast_mid_check=False,
                 export_issuer_dir=args.export_issuer_dir,
+                allow_diagnostic_export=bool(args.allow_diagnostic_export),
             )
         else:
             raise ValueError(f"Unknown stage: {st}")

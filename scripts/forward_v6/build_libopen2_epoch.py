@@ -285,6 +285,73 @@ def write_packed_spectra_fast(
     return PackedSpectra.load(out)
 
 
+def filter_clean_libopen2_structures(
+    st: pl.DataFrame,
+    h2_drop: np.ndarray,
+    blk_owners: set[int] | frozenset[int],
+    blocked_keys: set[str] | frozenset[str],
+    *,
+    workers: int = 1,
+) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Filter `library_open_v2/structures.parquet` with full `casmi.chem.metric_keys()` + `train_ik14s` opaque-H2 closure."""
+    from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
+
+    if st.height != len(h2_drop):
+        raise RuntimeError(f"structures.parquet height {st.height} != mask len {len(h2_drop)}")
+    if not np.array_equal(st["mol_id"].to_numpy(), np.arange(st.height)):
+        raise RuntimeError("library_open_v2 structures.parquet mol_id is not 0..N-1 aligned")
+
+    st_flagged = st.with_columns(pl.Series("h2_drop", h2_drop))
+    dropped_df = st_flagged.filter(pl.col("h2_drop"))
+
+    # Full opaque-H2 alias closure: dropped keys + train_ik14s aliases + canonical metric_keys(smiles)
+    h2_alias_keys: set[str] = {str(k) for k in dropped_df["key"].drop_nulls().to_list() if k}
+    if "train_ik14s" in dropped_df.columns:
+        aliases = (
+            dropped_df.select("train_ik14s")
+            .explode("train_ik14s", empty_as_null=True)["train_ik14s"]
+            .drop_nulls()
+            .to_list()
+        )
+        h2_alias_keys.update(str(k) for k in aliases if k)
+    dropped_smiles = [str(s) for s in dropped_df["smiles"].drop_nulls().to_list() if s]
+    if dropped_smiles:
+        h2_alias_keys.update(k for k in canonical_metric_keys_for_smiles(dropped_smiles, workers=workers) if k)
+
+    full_blocked = set(blocked_keys) | h2_alias_keys
+    blocked_list = sorted(full_blocked)
+
+    st_pre = st_flagged.filter(
+        (~pl.col("h2_drop"))
+        & (~pl.col("mol_id").is_in(list(blk_owners)))
+        & pl.col("key").is_not_null()
+        & (pl.col("key").str.len_bytes() == 14)
+        & pl.col("smiles").is_not_null()
+        & (pl.col("smiles") != "")
+        & pl.col("mass").is_finite()
+        & (pl.col("mass") > 0.0)
+        & (~pl.col("key").is_in(blocked_list))
+    )
+
+    # Also drop any surviving owner whose canonical metric_key(smiles) or train_ik14s hits full_blocked
+    surv_smiles = st_pre["smiles"].to_list()
+    surv_mkeys = canonical_metric_keys_for_smiles(surv_smiles, workers=workers)
+    keep_mask = np.asarray([bool(mk) and (mk not in full_blocked) for mk in surv_mkeys], dtype=np.bool_)
+    if "train_ik14s" in st_pre.columns:
+        for i, al in enumerate(st_pre["train_ik14s"].to_list()):
+            if keep_mask[i] and al and any(str(a) in full_blocked for a in al if a):
+                keep_mask[i] = False
+
+    n_alias_dropped = int((~keep_mask).sum())
+    st_clean = st_pre.filter(pl.Series(keep_mask)).select(["mol_id", "key", "smiles", "mass", "h2_drop"])
+    stats = {
+        "n_h2_alias_keys": int(len(h2_alias_keys)),
+        "n_alias_dropped_post_mask": n_alias_dropped,
+        "n_clean_owners": int(st_clean.height),
+    }
+    return st_clean, stats
+
+
 def collect_v4_h2_clean_libopen2(data_root: Path) -> tuple[pl.DataFrame, dict]:
     """Collect strictly V4+H2-clean HR singly-charged scans from `data/library_open_v2`."""
     repo_root = data_root.parent
@@ -355,23 +422,13 @@ def collect_v4_h2_clean_libopen2(data_root: Path) -> tuple[pl.DataFrame, dict]:
     all_blocked = blk | v4_bk | znp_k | h1_k | np500_k | w1_k | ef_k | pf_k | gf_k
     blocked_list = sorted(all_blocked)
 
-    st = pl.read_parquet(st_path, columns=["mol_id", "key", "smiles", "mass"])
-    if st.height != len(h2_drop):
-        raise RuntimeError(f"structures.parquet height {st.height} != mask len {len(h2_drop)}")
-    if not np.array_equal(st["mol_id"].to_numpy(), np.arange(st.height)):
-        raise RuntimeError("library_open_v2 structures.parquet mol_id is not 0..N-1 aligned")
-
-    st_clean = st.with_columns(pl.Series("h2_drop", h2_drop)).filter(
-        (~pl.col("h2_drop"))
-        & (~pl.col("mol_id").is_in(list(blk_owners)))
-        & pl.col("key").is_not_null()
-        & (pl.col("key").str.len_bytes() == 14)
-        & pl.col("smiles").is_not_null()
-        & (pl.col("smiles") != "")
-        & pl.col("mass").is_finite()
-        & (pl.col("mass") > 0.0)
-        & (~pl.col("key").is_in(blocked_list))
+    st_schema = pl.read_parquet_schema(st_path)
+    read_cols = ["mol_id", "key", "smiles", "mass"] + (["train_ik14s"] if "train_ik14s" in st_schema else [])
+    st = pl.read_parquet(st_path, columns=read_cols)
+    st_clean, alias_stats = filter_clean_libopen2_structures(
+        st, h2_drop, blk_owners, all_blocked, workers=max(1, grant())
     )
+    print(f"[build_epoch] opaque-H2 + V4 alias-closure filter: {json.dumps(alias_stats)}", flush=True)
 
     store = SpectrumStore(lib_dir / "spectra_store")
     meta = store.meta.with_row_index("scan_id")

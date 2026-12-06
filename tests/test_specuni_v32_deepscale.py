@@ -174,3 +174,38 @@ def test_su32_allowlist_in_clean_slim_issuer() -> None:
     for col in ("su32_score", "su32_ll_fwd", "su32_r_cross", "su32_s_duel"):
         assert is_allowed_extra_physics_col(col, slim_engines=True)
     assert not is_allowed_extra_physics_col("su32_prior_leak", slim_engines=True)
+
+
+def test_build_libopen2_epoch_h2_alias_closure(monkeypatch) -> None:
+    from pathlib import Path
+
+    import numpy as np
+    import polars as pl
+
+    repo_root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(repo_root))
+    from scripts.forward_v6.build_libopen2_epoch import filter_clean_libopen2_structures
+
+    # Row 0: H2-dropped (ketone tautomer of 2-pyridone) with train_ik14s alias "ALIASKEY000001"
+    # Row 1: Not masked by h2_drop, different key, but key matches Row 0's train_ik14s -> MUST BE DROPPED
+    # Row 2: Not masked by h2_drop, different key, but SMILES is enol tautomer (same canonical metric_key as Row 0) -> MUST BE DROPPED
+    # Row 3: Clean unrelated molecule (caffeine) -> MUST SURVIVE
+    st = pl.DataFrame(
+        {
+            "mol_id": [0, 1, 2, 3],
+            "key": ["H2DROPKEY00000", "ALIASKEY000001", "TAUTKEY0000002", "RYYVLZVUVIJVGH"],
+            "smiles": [
+                "O=c1cccc[nH]1",  # 2-pyridone (ketone)
+                "CCO",  # ethanol, but key collides with H2 train_ik14s alias
+                "Oc1ccccn1",  # 2-hydroxypyridine (enol tautomer of 2-pyridone!)
+                "Cn1cnc2c1c(=O)n(C)c(=O)n2C",  # caffeine
+            ],
+            "mass": [95.037, 46.042, 95.037, 194.080],
+            "train_ik14s": [["ALIASKEY000001"], [], [], []],
+        }
+    )
+    h2_drop = np.asarray([True, False, False, False], dtype=np.bool_)
+    clean, stats = filter_clean_libopen2_structures(st, h2_drop, set(), set(), workers=1)
+    assert clean["mol_id"].to_list() == [3]
+    assert stats["n_clean_owners"] == 1
+    assert stats["n_alias_dropped_post_mask"] >= 1
