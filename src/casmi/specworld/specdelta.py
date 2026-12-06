@@ -1967,25 +1967,32 @@ def issuer_swapguard_metrics(
     id_col: str = "qid",
     *,
     n_panel_total: int,
+    expected_perm_keys: pl.DataFrame | None = None,
 ) -> dict:
     """Strict SwapGuard evaluator for the published permuted-formula Issuer `sg_perm` slate.
 
-    Unlike fixed-candidate `np500_perm` (where `rand_mrr` is 0.112-0.128), the Issuer's
-    permuted-formula DB slate contains truth in only ~50% of queries (~250/500), so the
-    absolute gate `perm_mrr <= 0.095` applies directly alongside:
-      - `med_rho <= 0.100` (common-candidate Spearman rho vs `right_df`)
-      - `z_perm_true <= 0.020` (on queries where truth is present in `perm_df`)
-      - `n_comparable_rho >= max(10, int(0.80 * n_panel_total))`
-      - `n_comparable_z >= max(10, int(0.80 * n_with_truth_in_perm))`
+    Requires exact 100% finite `(id_col, ik14)` coverage against `expected_perm_keys`
+    when provided (failing closed `pass_strict=False` if even 1 row is missing or non-finite),
+    and gates on `perm_mrr - rand_mrr <= 0.015`, `med_rho <= 0.100`, `z_perm_true <= 0.020`,
+    `n_comparable_rho >= 80% * n_panel_total`, and `n_comparable_z >= 80% * n_with_truth_in_perm`.
     """
     from scipy.stats import spearmanr
 
     panel_total = int(n_panel_total)
+    p_fin = perm_df.filter(pl.col(col).is_finite())
+    all_finite = p_fin.height == perm_df.height
+    scored_key_set = {(int(q), str(ik)) for q, ik in p_fin.select(id_col, "ik14").unique().iter_rows()}
+    if expected_perm_keys is not None:
+        exp_key_set = {(int(q), str(ik)) for q, ik in expected_perm_keys.select(id_col, "ik14").unique().iter_rows()}
+        roster_complete = all_finite and (scored_key_set == exp_key_set)
+    else:
+        exp_key_set = scored_key_set
+        roster_complete = all_finite
     r_agg = right_df.group_by([id_col, "ik14"]).agg(
         pl.col(col).max().alias("r"),
         pl.col("is_true").any().alias("r_true"),
     )
-    p_agg = perm_df.group_by([id_col, "ik14"]).agg(
+    p_agg = p_fin.group_by([id_col, "ik14"]).agg(
         pl.col(col).max().alias("p"),
         pl.col("is_true").any().alias("is_true"),
     )
@@ -2045,7 +2052,8 @@ def issuer_swapguard_metrics(
     min_comp_z = max(10, int(0.80 * n_with_truth_in_perm))
     perm_excess = p_mrr - rand_mrr
     passed = (
-        np.isfinite(p_mrr)
+        roster_complete
+        and np.isfinite(p_mrr)
         and np.isfinite(rand_mrr)
         and np.isfinite(med_rho)
         and np.isfinite(z_perm_true)
@@ -2058,6 +2066,9 @@ def issuer_swapguard_metrics(
     return {
         "n_panel_total": panel_total,
         "n_total": n_matched,
+        "n_expected_perm_keys": len(exp_key_set),
+        "n_scored_finite_perm_keys": len(scored_key_set),
+        "roster_complete": bool(roster_complete),
         "n_with_truth_in_perm": n_with_truth_in_perm,
         "n_comparable_rho": len(rhos),
         "n_comparable_z": len(z_trues),

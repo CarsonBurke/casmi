@@ -572,7 +572,12 @@ def main() -> None:
             .drop("_is_true")
         )
         issuer_sg_res = issuer_swapguard_metrics(
-            sg64_r_p, sg_perm_eval, "sdelta_score", id_col="qid", n_panel_total=n_np_primary
+            sg64_r_p,
+            sg_perm_eval,
+            "sdelta_score",
+            id_col="qid",
+            n_panel_total=n_np_primary,
+            expected_perm_keys=sg_perm_slate.select("qid", "ik14").unique(),
         )
         report["sg_perm_issuer_stats"] = sg_perm_st
         report["np500_k128"]["swapguard_issuer_sg_perm_score"] = issuer_sg_res

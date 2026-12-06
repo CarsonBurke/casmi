@@ -796,6 +796,20 @@ def test_p1_audit_fixes_k64_rescore_primary_export_and_ik14_join(tmp_path) -> No
     assert isg["perm_mrr"] == pytest.approx(0.5)
     assert isg["pass_strict"] is False
 
+    # 7. Truncating permuted scores to half the authoritative roster MUST fail closed (`roster_complete=False`, `pass_strict=False`)
+    ip_good = pl.DataFrame(
+        [(q, f"K{k}", (q < 10 and k == 0), float(k)) for q in range(20) for k in range(4)],
+        schema=["qid", "ik14", "is_true", "s"],
+        orient="row",
+    )
+    full_keys = ip_good.select("qid", "ik14").unique()
+    isg_trunc = issuer_swapguard_metrics(
+        ir_df, ip_good.head(ip_good.height // 2), "s", id_col="qid", n_panel_total=20, expected_perm_keys=full_keys
+    )
+    assert isg_trunc["roster_complete"] is False
+    assert isg_trunc["pass_strict"] is False
+
+
 
 
 
