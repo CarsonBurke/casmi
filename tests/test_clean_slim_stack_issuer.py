@@ -2270,5 +2270,72 @@ def test_score_equal_sawri_e2e_live_scan_set_sha_check(tmp_path: Path) -> None:
         _verify_live_pack_scan_set_sha256(tmp_path, {"packed_scan_set_sha256": "0" * 64}, "sg_perm")
 
 
+def test_score_equal_sawri_e2e_live_scan_set_rejects_missing_or_nonhex(tmp_path: Path) -> None:
+    """Round-3 P1 #1: `_verify_live_pack_scan_set_sha256` fails closed on missing, None, or non-64-hex expected SHA."""
+    from scripts.specworld.score_equal_sawri_e2e import _verify_live_pack_scan_set_sha256
+
+    pl.DataFrame({"qid": [1], "spectra": [[10]]}).write_parquet(tmp_path / "queries.parquet")
+    for bad_meta in ({}, {"packed_scan_set_sha256": None}, {"packed_scan_set_sha256": "not-a-hex-sha"}):
+        with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+            _verify_live_pack_scan_set_sha256(tmp_path, bad_meta, "sg_perm")
+
+
+def test_verify_e2e_eq_provenance_requires_64hex_and_verified_only(tmp_path: Path) -> None:
+    """Round-3 P1 #2: require 64-hex SHA-256 and only return exact hash-verified canonical panel parquets."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_SHA256,
+        _sha256_file,
+        _verified_e2e_eq_parquet,
+        _verify_e2e_eq_provenance,
+    )
+
+    pq = tmp_path / "w1.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]}).write_parquet(pq)
+    # Create an unverified alias file in the same dir; _verified_e2e_eq_parquet MUST NOT return it!
+    (tmp_path / "w1_enriched.parquet").write_bytes(b"unverified")
+    h = _sha256_file(pq)
+    base_prov = {
+        "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+        "max_scans_per_bag": 16,
+        "sg_perm_packed_scan_set_sha256": "a" * 64,
+        "per_slate_sha256": {"w1": h},
+    }
+    prov_p = tmp_path / "provenance.json"
+    prov_p.write_text(json.dumps(base_prov))
+    verified = _verify_e2e_eq_provenance(tmp_path, panels=("w1",))
+    assert _verified_e2e_eq_parquet(verified, "w1") == [pq.resolve()]
+    assert _verified_e2e_eq_parquet(verified, "c3np") == []
+
+    # Reject non-64-hex sg_perm_packed_scan_set_sha256
+    prov_p.write_text(json.dumps({**base_prov, "sg_perm_packed_scan_set_sha256": "short_not_hex"}))
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _verify_e2e_eq_provenance(tmp_path, panels=("w1",))
+
+
+def test_coalesce_sawri_excludes_pass2_rows_with_writer_flag(tmp_path: Path) -> None:
+    """Round-3 P1 #3: Pass-2 rows (`is_pass2_c3` / `is_gc_v3`) carrying `is_wri_stagea=True` never get `coalesce_sawri` fill."""
+    df = _make_synthetic_slate(n_q=1, n_db=1, n_nd=1, n_p2=1, seed=443).with_columns(
+        pl.when(pl.col("is_db")).then(pl.lit(4.0)).otherwise(pl.lit(None)).alias("e2e_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(3.0)).otherwise(pl.lit(None)).alias("e2e_v2_score"),
+        pl.lit(True).alias("is_wri_stagea"),
+        pl.lit(False).alias("is_edit_stagea"),
+    )
+    plug = df.select(
+        "qid",
+        "ik14",
+        pl.lit(1.0).alias("e2e_v10_eq_score"),
+        pl.lit(1.0).alias("e2e_v2_eq_score"),
+    )
+    p = tmp_path / "e2e_eq_p2.parquet"
+    plug.write_parquet(p)
+
+    out, _ = attach_extra_physics_parquets(df, [p], slim_engines=True, e2e_eq_mode="coalesce_sawri")
+    # Pass-2 row with is_wri_stagea=True MUST remain null; Stage-A SA_wri row gets anchor-shifted fill (4.0)!
+    assert out.filter(pl.col("is_pass2_c3"))["e2e_score"].item() is None
+    assert np.isclose(float(out.filter((~pl.col("is_db")) & pl.col("is_stagea"))["e2e_score"].item()), 4.0)
+
+
 
 

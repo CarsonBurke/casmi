@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import sys
 import time
 from pathlib import Path
@@ -456,9 +457,14 @@ def _sha256_file(path: Path) -> str:
 
 
 _REGISTERED_SG_PERM_SHA256 = "cab797b9f42891ebbdafcca8685f88de3fd74533b2a12e29b009871e820a5071"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_E2E_EQ_VERIFIED_PANELS: tuple[str, ...] = ("w1", "h1", "np500", "sg_right", "sg_perm")
 
 
-def _verify_e2e_eq_provenance(e2e_eq_dir: Path, panels: tuple[str, ...] = ("w1", "h1", "np500", "sg_right", "sg_perm")) -> dict[str, Any]:
+def _verify_e2e_eq_provenance(
+    e2e_eq_dir: Path,
+    panels: tuple[str, ...] = _E2E_EQ_VERIFIED_PANELS,
+) -> dict[str, Any]:
     """Fail-closed SHA-256 verification of `e2e_eq_dir` parquets against `provenance.json`."""
     prov_path = e2e_eq_dir / "provenance.json"
     if not prov_path.is_file():
@@ -466,10 +472,11 @@ def _verify_e2e_eq_provenance(e2e_eq_dir: Path, panels: tuple[str, ...] = ("w1",
     if not prov_path.is_file():
         raise RuntimeError(f"[e2e_eq] FAIL-CLOSED: missing provenance.json in {e2e_eq_dir}!")
     prov = json.loads(prov_path.read_text())
-    if prov.get("sg_perm_donor_sha256") != _REGISTERED_SG_PERM_SHA256:
+    donor_sha = prov.get("sg_perm_donor_sha256")
+    if not isinstance(donor_sha, str) or not _SHA256_HEX_RE.fullmatch(donor_sha) or donor_sha != _REGISTERED_SG_PERM_SHA256:
         raise RuntimeError(
-            f"[e2e_eq] FAIL-CLOSED: sg_perm_donor_sha256 mismatch "
-            f"({prov.get('sg_perm_donor_sha256')} != {_REGISTERED_SG_PERM_SHA256})!"
+            f"[e2e_eq] FAIL-CLOSED: sg_perm_donor_sha256 mismatch/invalid "
+            f"({donor_sha!r} != {_REGISTERED_SG_PERM_SHA256})!"
         )
     ms = prov.get("max_scans_per_bag")
     if ms is None or isinstance(ms, bool) or not isinstance(ms, int) or ms <= 0:
@@ -477,22 +484,34 @@ def _verify_e2e_eq_provenance(e2e_eq_dir: Path, panels: tuple[str, ...] = ("w1",
             f"[e2e_eq] FAIL-CLOSED: {prov_path} invalid max_scans_per_bag={ms!r} (must be positive int)!"
         )
     scan_sha = prov.get("sg_perm_packed_scan_set_sha256")
-    if not isinstance(scan_sha, str) or not scan_sha.strip() or scan_sha.strip().lower() == "none":
+    if not isinstance(scan_sha, str) or not _SHA256_HEX_RE.fullmatch(scan_sha):
         raise RuntimeError(
-            f"[e2e_eq] FAIL-CLOSED: {prov_path} missing/invalid sg_perm_packed_scan_set_sha256={scan_sha!r}!"
+            f"[e2e_eq] FAIL-CLOSED: {prov_path} missing/invalid 64-hex sg_perm_packed_scan_set_sha256={scan_sha!r}!"
         )
     slate_hashes = prov.get("per_slate_sha256") or {}
+    verified_paths: dict[str, Path] = {}
     for panel in panels:
         pq = e2e_eq_dir / f"{panel}.parquet"
         if not pq.is_file():
             raise RuntimeError(f"[e2e_eq] FAIL-CLOSED: missing required parquet {pq}!")
-        exp_h = str(slate_hashes.get(panel, "")).strip()
+        exp_h = slate_hashes.get(panel)
         live_h = _sha256_file(pq)
-        if not exp_h or live_h != exp_h:
+        if not isinstance(exp_h, str) or not _SHA256_HEX_RE.fullmatch(exp_h) or live_h != exp_h:
             raise RuntimeError(
-                f"[e2e_eq] FAIL-CLOSED: {pq} SHA-256 mismatch (live={live_h} != provenance={exp_h})!"
+                f"[e2e_eq] FAIL-CLOSED: {pq} SHA-256 mismatch (live={live_h} != provenance={exp_h!r})!"
             )
+        verified_paths[panel] = pq.resolve()
+    prov["_verified_paths"] = verified_paths
     return prov
+
+
+def _verified_e2e_eq_parquet(e2e_eq_prov: dict[str, Any] | None, panel: str) -> list[Path]:
+    """Return ONLY the hash-verified canonical `<panel>.parquet` from `e2e_eq_dir` (never unverified aliases!)."""
+    if not e2e_eq_prov:
+        return []
+    vp = e2e_eq_prov.get("_verified_paths") or {}
+    p = vp.get(panel)
+    return [p] if isinstance(p, Path) else []
 
 
 def _find_plugin_parquets(plugin_dir: Path | None, panel_aliases: tuple[str, ...]) -> list[Path]:
@@ -639,27 +658,28 @@ def main() -> None:
         need_e2e_eq = e2e_eq_mode != "none"
         if need_e2e_eq and e2e_eq_dir is None and extra_phys_dir is None:
             raise ValueError("--e2e-eq-mode requires --e2e-eq-dir or --extra-physics-dir")
+        e2e_eq_prov: dict[str, Any] | None = None
         if need_e2e_eq:
             verify_dir = e2e_eq_dir if e2e_eq_dir is not None else extra_phys_dir
             assert verify_dir is not None
-            _verify_e2e_eq_provenance(verify_dir)
+            e2e_eq_prov = _verify_e2e_eq_provenance(verify_dir)
 
-        def _panel_plugs(aliases: tuple[str, ...]) -> list[Path]:
-            p1 = _find_plugin_parquets(extra_phys_dir, aliases)
-            p2 = _find_plugin_parquets(e2e_eq_dir, aliases) if e2e_eq_dir is not None else []
+        def _panel_plugs(panel_key: str, aliases: tuple[str, ...]) -> list[Path]:
+            p1 = _find_plugin_parquets(extra_phys_dir, aliases) if (extra_phys_dir is not None and (e2e_eq_dir is not None or not need_e2e_eq)) else []
+            p2 = _verified_e2e_eq_parquet(e2e_eq_prov, panel_key) if need_e2e_eq else []
             return p1 + [p for p in p2 if p not in p1]
 
-        w1_plug = _panel_plugs(("w1", "w1_full_mixed", "w1_enriched"))
-        h1_plug = _panel_plugs(("h1", "h1_mixed", "h1_enriched"))
-        np_plug = _panel_plugs(("np500", "np500_mixed", "np500_enriched"))
-        c3_plug = _panel_plugs(("c3np", "w1_c3np_dbonly_mixed", "c3np_enriched"))
-        zd_plug = _panel_plugs(("z_np_dbdecoys", "znp", "znp_enriched"))
-        ze_plug = _panel_plugs(("z_np_emptydb", "z_np_emptydb_mixed"))
-        sgr_plug = _panel_plugs(("sg_right", "sg_right_enriched"))
-        sgp_plug = _panel_plugs(("sg_perm", "sg_perm_enriched"))
-        c3_has_e2e = bool(_find_plugin_parquets(e2e_eq_dir, ("c3np", "w1_c3np_dbonly_mixed", "c3np_enriched"))) if e2e_eq_dir is not None else bool(c3_plug)
-        zd_has_e2e = bool(_find_plugin_parquets(e2e_eq_dir, ("z_np_dbdecoys", "znp", "znp_enriched"))) if e2e_eq_dir is not None else bool(zd_plug)
-        ze_has_e2e = bool(_find_plugin_parquets(e2e_eq_dir, ("z_np_emptydb", "z_np_emptydb_mixed"))) if e2e_eq_dir is not None else bool(ze_plug)
+        w1_plug = _panel_plugs("w1", ("w1", "w1_full_mixed", "w1_enriched"))
+        h1_plug = _panel_plugs("h1", ("h1", "h1_mixed", "h1_enriched"))
+        np_plug = _panel_plugs("np500", ("np500", "np500_mixed", "np500_enriched"))
+        c3_plug = _panel_plugs("c3np", ("c3np", "w1_c3np_dbonly_mixed", "c3np_enriched"))
+        zd_plug = _panel_plugs("z_np_dbdecoys", ("z_np_dbdecoys", "znp", "znp_enriched"))
+        ze_plug = _panel_plugs("z_np_emptydb", ("z_np_emptydb", "z_np_emptydb_mixed"))
+        sgr_plug = _panel_plugs("sg_right", ("sg_right", "sg_right_enriched"))
+        sgp_plug = _panel_plugs("sg_perm", ("sg_perm", "sg_perm_enriched"))
+        c3_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "c3np"))
+        zd_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "z_np_dbdecoys"))
+        ze_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "z_np_emptydb"))
 
         sub_f6v2 = bool(args.substitute_fwd6v2)
         w1_df, extra_cols = attach_extra_physics_parquets(

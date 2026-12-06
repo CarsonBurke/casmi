@@ -24,6 +24,7 @@ import gc
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -96,14 +97,21 @@ def _scan_set_sha256(q_sub: pl.DataFrame) -> str:
     return h.hexdigest()
 
 
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
 def _verify_live_pack_scan_set_sha256(pack_dir: Path, p_meta: dict[str, Any], panel: str) -> str:
-    """Hash live `<pack_dir>/queries.parquet` and fail closed if it disagrees with `prep_meta.json`."""
+    """Hash live `<pack_dir>/queries.parquet` and fail closed if `prep_meta.json` lacks a valid 64-hex SHA-256 or disagrees."""
     q_pq = pack_dir / "queries.parquet"
     if not q_pq.is_file():
         raise RuntimeError(f"[score {panel}] FAIL-CLOSED: missing live packed queries {q_pq}!")
-    live_sha = _scan_set_sha256(pl.read_parquet(q_pq, columns=["qid", "spectra"]))
     rec_sha = p_meta.get("packed_scan_set_sha256")
-    if rec_sha is not None and str(rec_sha).strip() != live_sha:
+    if not isinstance(rec_sha, str) or not _SHA256_RE.fullmatch(rec_sha):
+        raise RuntimeError(
+            f"[score {panel}] FAIL-CLOSED: prep_meta.json missing/invalid 64-hex packed_scan_set_sha256={rec_sha!r}!"
+        )
+    live_sha = _scan_set_sha256(pl.read_parquet(q_pq, columns=["qid", "spectra"]))
+    if rec_sha != live_sha:
         raise RuntimeError(
             f"[score {panel}] FAIL-CLOSED: live packed queries.parquet scan-set SHA-256 "
             f"{live_sha} != prep_meta {rec_sha}!"
