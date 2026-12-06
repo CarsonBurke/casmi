@@ -2030,6 +2030,116 @@ class CleanSlimStackIssuer:
         sa_nd_r1_queries = 0
         p2_r1_queries = 0
 
+        def _score_query_slate(
+            s_db_in: np.ndarray | None,
+            *,
+            nv: int,
+            idx: np.ndarray,
+            is_db_q: np.ndarray,
+            is_nd_sa_q: np.ndarray,
+            p2_elig: np.ndarray,
+            has_db: bool,
+            has_nd_sa: bool,
+            has_c1_hi: bool,
+            fge_q: float,
+            pi_sa_q: float,
+            p_ab_q: float,
+            s_p2_q: np.ndarray,
+            p2_fwd6_margin: np.ndarray,
+        ) -> tuple[np.ndarray, bool, bool]:
+            lk_out = np.full(nv, -1e6, dtype=np.float64)
+            best_db_lp = -1e6
+            sa_r1 = False
+            p2_r1 = False
+            if has_db and s_db_in is not None:
+                if has_nd_sa:
+                    pi_eff = float(np.clip(fge_q * pi_sa_q, 1e-4, 0.995))
+                    if has_c1_hi:
+                        pi_eff = min(pi_eff, 0.01)
+                    lp_db = math.log(1.0 - pi_eff) + _log_softmax_1d(s_db_in / max(t_db, 0.1))
+                    lk_out[is_db_q] = lp_db
+                    best_db_lp = float(np.max(lp_db))
+
+                    s_nd_q = u_nd_sa[idx[is_nd_sa_q]].astype(np.float64)
+                    snd_max = float(np.max(s_nd_q))
+                    jdiff_q = float(snd_max - np.max(u_nd_sa[idx[is_db_q]]))
+                    lp_nd_bayes = math.log(pi_eff) + _log_softmax_1d(s_nd_q / max(t_nd, 0.1))
+                    if jdiff_q < 0.85 or has_c1_hi:
+                        lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 2.00)
+                    elif jdiff_q >= self.cfg.sa_r1_jdiff_thr and pi_eff >= self.cfg.sa_r1_pi_floor:
+                        lp_nd = (
+                            best_db_lp
+                            + 0.55 * (jdiff_q - (self.cfg.sa_r1_jdiff_thr - 0.10))
+                            + (s_nd_q - snd_max) / max(t_nd, 0.25)
+                        )
+                    else:
+                        lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 1e-3)
+                        k_ch_cap = 4
+                        if len(lp_nd) > k_ch_cap:
+                            nd_rows = idx[is_nd_sa_q]
+                            top_ch = sorted(
+                                range(len(lp_nd)),
+                                key=lambda j: (-float(lp_nd[j]), feats.metric_keys[int(nd_rows[j])]),
+                            )[:k_ch_cap]
+                            keep_ch = np.zeros(len(lp_nd), dtype=np.bool_)
+                            keep_ch[top_ch] = True
+                            db_tail_floor = float(np.min(lp_db)) - 1.0
+                            lp_nd = np.where(keep_ch, lp_nd, np.minimum(lp_nd, db_tail_floor))
+                    lk_out[is_nd_sa_q] = lp_nd
+                    if float(np.max(lp_nd)) > best_db_lp:
+                        sa_r1 = True
+                else:
+                    lp_db = _log_softmax_1d(s_db_in / max(t_db, 0.1))
+                    lk_out[is_db_q] = lp_db
+                    best_db_lp = float(np.max(lp_db))
+            elif has_nd_sa:
+                s_nd_q = u_nd_sa[idx[is_nd_sa_q]].astype(np.float64)
+                lk_out[is_nd_sa_q] = _log_softmax_1d(s_nd_q / max(t_nd, 0.1))
+
+            if p2_elig.any():
+                s_p2_e = s_p2_q[p2_elig]
+                if not has_db:
+                    if has_nd_sa:
+                        pi_p2_empty = 0.25
+                        lk_out[is_nd_sa_q] = lk_out[is_nd_sa_q] + math.log(1.0 - pi_p2_empty)
+                        lk_out[p2_elig] = math.log(pi_p2_empty) + _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
+                    else:
+                        lk_out[p2_elig] = _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
+                else:
+                    max_p2_m = float(np.max(p2_fwd6_margin[p2_elig]))
+                    if has_nd_sa:
+                        pi_p2 = float(
+                            np.clip(
+                                0.35 * p_ab_q * _sigmoid(1.5 * (max_p2_m - 0.35)),
+                                0.005,
+                                0.35,
+                            )
+                        )
+                    else:
+                        pi_p2 = float(
+                            np.clip(
+                                0.90 * _sigmoid(1.8 * (p_ab_q - 0.28) + 1.8 * (max_p2_m + 0.30)),
+                                self.cfg.p2_min_pi,
+                                self.cfg.p2_max_pi,
+                            )
+                        )
+                    lp_p2 = math.log(pi_p2) + _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
+                    if not has_nd_sa:
+                        lk_out[is_db_q] = lk_out[is_db_q] + math.log(1.0 - pi_p2)
+                        best_db_lp = float(np.max(lk_out[is_db_q]))
+                    allow_p2_r1 = (
+                        (not has_c1_hi)
+                        and (p_ab_q >= self.cfg.p2_r1_open_thr)
+                        and (max_p2_m >= self.cfg.p2_r1_margin_thr)
+                        and (not has_nd_sa or p_ab_q >= 0.72)
+                    )
+                    if not allow_p2_r1:
+                        lp_p2 = _cap_below_monotonic(lp_p2, best_db_lp - 1e-3)
+                    lk_out[p2_elig] = lp_p2
+                    if float(np.max(lp_p2)) > best_db_lp:
+                        p2_r1 = True
+            return lk_out, sa_r1, p2_r1
+
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
             qid = int(feats.unique_qids[qi])
             idx = feats.q_order[b:e]
@@ -2137,7 +2247,7 @@ class CleanSlimStackIssuer:
 
             # Assemble final scores `lk` on this query's canonical mixed slate
             lk = np.full(nv, -1e6, dtype=np.float64)
-            lp_db_pre_t2: np.ndarray | None = None
+            lk_pre_t2: np.ndarray | None = None
 
             if physics_only or (has_db and fge_q == 0.0):
                 # Pure-physics / SwapGuard-killed path: strictly `u_phys` on DB (0.0 ULP algebraic
@@ -2156,8 +2266,11 @@ class CleanSlimStackIssuer:
                     if p2_elig.any():
                         lk[p2_elig] = s_p2_q[p2_elig]
             else:
-                # Calibrated Open-Support Bayesian Interleaving
-                best_db_lp = -1e6
+                # Calibrated Open-Support Bayesian Interleaving (shared helper guarantees 100% identical
+                # Stage-A + Pass-2 dependence on `best_db_lp` for both post-boost and counterfactual arms)
+                s_db_q: np.ndarray | None = None
+                s_db_pre_t2: np.ndarray | None = None
+                t2_applied = False
                 if has_db:
                     s_db_q = score_db[idx[is_db_q]].astype(np.float64).copy()
                     # Physics veto: when a high-prob C1 candidate is strongly contradicted by u_phys
@@ -2166,122 +2279,32 @@ class CleanSlimStackIssuer:
                     if c1_vetoed_q[is_db_q].any():
                         s_db_q = np.where(c1_vetoed_q[is_db_q], u_phys[idx[is_db_q]], s_db_q)
                     s_db_pre_t2 = s_db_q.copy()
-                    # Gentle Tier-2 C1 boost (physics-consistent, never steals from strong physics winner)
                     t2_applied = bool(c1_t2_q[is_db_q].any())
                     if t2_applied:
                         s_db_q = s_db_q + self.cfg.c1_t2_boost * c1_t2_q[is_db_q].astype(np.float64)
 
-                    if has_nd_sa:
-                        # Calibrated Bayesian log-softmax interleaving + prior-free `jdiff_q` Rank-1 guard!
-                        pi_eff = float(np.clip(fge_q * pi_sa_q, 1e-4, 0.995))
-                        if has_c1_hi:
-                            pi_eff = min(pi_eff, 0.01)
-                        lp_db = math.log(1.0 - pi_eff) + _log_softmax_1d(s_db_q / max(t_db, 0.1))
-                        if t2_applied and self.cfg.c1_t2_boost > 0.0:
-                            lp_db_pre_t2 = math.log(1.0 - pi_eff) + _log_softmax_1d(s_db_pre_t2 / max(t_db, 0.1))
-                        lk[is_db_q] = lp_db
-                        best_db_lp = float(np.max(lp_db))
-
-                        s_nd_q = u_nd_sa[idx[is_nd_sa_q]].astype(np.float64)
-                        snd_max = float(np.max(s_nd_q))
-                        jdiff_q = float(snd_max - np.max(u_nd_sa[idx[is_db_q]]))
-                        # Proper Bayesian log-softmax interleaving + prior-free `jdiff_q` Rank-1 guard:
-                        #   - `jdiff_q < 0.85`: keep non-DB decoys cleanly in the tail (preserves W1_EnvNP_DB, W1 C2, H1, NP500!)
-                        #   - `jdiff_q >= sa_r1_jdiff_thr and pi_eff >= sa_r1_pi_floor`: top-1 anchored promotion
-                        #     so genuine W1 C3 hits are not penalized by N_nd=80 vs N_db=35 softmax entropy!
-                        #   - intermediate `jdiff_q`: genuine Bayesian log-softmax capped strictly below DB Rank-1
-                        #     (NEVER floods Ranks 2..21 with weak non-DB decoys!).
-                        lp_nd_bayes = math.log(pi_eff) + _log_softmax_1d(s_nd_q / max(t_nd, 0.1))
-                        if jdiff_q < 0.85 or has_c1_hi:
-                            lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 2.00)
-                        elif jdiff_q >= self.cfg.sa_r1_jdiff_thr and pi_eff >= self.cfg.sa_r1_pi_floor:
-                            lp_nd = (
-                                best_db_lp
-                                + 0.55 * (jdiff_q - (self.cfg.sa_r1_jdiff_thr - 0.10))
-                                + (s_nd_q - snd_max) / max(t_nd, 0.25)
-                            )
-                        else:
-                            # Intermediate jdiff: monotonic shift below DB Rank-1 AND cap at most
-                            # top `K_ch = 4` challengers in the top-25 window so narrow-spread
-                            # challengers can NEVER crowd out DB ranks 2..25!
-                            lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 1e-3)
-                            k_ch_cap = 4
-                            if len(lp_nd) > k_ch_cap:
-                                nd_rows = idx[is_nd_sa_q]
-                                top_ch = sorted(
-                                    range(len(lp_nd)),
-                                    key=lambda j: (-float(lp_nd[j]), feats.metric_keys[int(nd_rows[j])]),
-                                )[:k_ch_cap]
-                                keep_ch = np.zeros(len(lp_nd), dtype=np.bool_)
-                                keep_ch[top_ch] = True
-                                db_tail_floor = float(np.min(lp_db)) - 1.0
-                                lp_nd = np.where(keep_ch, lp_nd, np.minimum(lp_nd, db_tail_floor))
-                        lk[is_nd_sa_q] = lp_nd
-                        if float(np.max(lp_nd)) > best_db_lp:
-                            sa_nd_r1_queries += 1
-                    else:
-                        # No Stage-A Non-DB (e.g. C3np_DB, z_np_DB): log-softmax DB with (1 - pi_p2)
-                        lp_db = _log_softmax_1d(s_db_q / max(t_db, 0.1))
-                        if t2_applied and self.cfg.c1_t2_boost > 0.0:
-                            lp_db_pre_t2 = _log_softmax_1d(s_db_pre_t2 / max(t_db, 0.1))
-                        lk[is_db_q] = lp_db
-                        best_db_lp = float(np.max(lp_db))
-                elif has_nd_sa:
-                    # Empty-DB Stage-A-only query: score eligible Stage-A non-DB candidates directly!
-                    s_nd_q = u_nd_sa[idx[is_nd_sa_q]].astype(np.float64)
-                    lk[is_nd_sa_q] = _log_softmax_1d(s_nd_q / max(t_nd, 0.1))
-
-                # Eligible Pass-2 interleaving
-                if p2_elig.any():
-                    s_p2_e = s_p2_q[p2_elig]
-                    if not has_db:
-                        if has_nd_sa:
-                            pi_p2_empty = 0.25
-                            lk[is_nd_sa_q] = lk[is_nd_sa_q] + math.log(1.0 - pi_p2_empty)
-                            lk[p2_elig] = math.log(pi_p2_empty) + _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
-                        else:
-                            lk[p2_elig] = _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
-                    else:
-                        max_p2_m = float(np.max(p2_fwd6_margin[p2_elig]))
-                        # Pass-2 channel mass driven by DB-only absence probability + apples-to-apples fwd6 margin
-                        if has_nd_sa:
-                            # On full mixed slates (W1/H1/NP500), Pass-2 is strictly secondary unless strong absence + margin
-                            pi_p2 = float(
-                                np.clip(
-                                    0.35 * p_ab_q * _sigmoid(1.5 * (max_p2_m - 0.35)),
-                                    0.005,
-                                    0.35,
-                                )
-                            )
-                        else:
-                            # On DB+Pass2 slates (C3np_DB, z_np_DB), Pass-2 is the ONLY open-support channel!
-                            pi_p2 = float(
-                                np.clip(
-                                    0.90 * _sigmoid(1.8 * (p_ab_q - 0.28) + 1.8 * (max_p2_m + 0.30)),
-                                    self.cfg.p2_min_pi,
-                                    self.cfg.p2_max_pi,
-                                )
-                            )
-                        lp_p2 = math.log(pi_p2) + _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1))
-                        # Scale DB log-probs by log(1 - pi_p2) when no Stage-A non-DB
-                        if not has_nd_sa:
-                            lk[is_db_q] = lk[is_db_q] + math.log(1.0 - pi_p2)
-                            if lp_db_pre_t2 is not None:
-                                lp_db_pre_t2 = lp_db_pre_t2 + math.log(1.0 - pi_p2)
-                            best_db_lp = float(np.max(lk[is_db_q]))
-
-                        # Strict Rank-1 protection for Pass-2 (guarantees 0 R1 theft on H1, <=1 on NP500!)
-                        allow_p2_r1 = (
-                            (not has_c1_hi)
-                            and (p_ab_q >= self.cfg.p2_r1_open_thr)
-                            and (max_p2_m >= self.cfg.p2_r1_margin_thr)
-                            and (not has_nd_sa or p_ab_q >= 0.72)
-                        )
-                        if not allow_p2_r1:
-                            lp_p2 = _cap_below_monotonic(lp_p2, best_db_lp - 1e-3)
-                        lk[p2_elig] = lp_p2
-                        if float(np.max(lp_p2)) > best_db_lp:
-                            p2_r1_queries += 1
+                slate_kw = {
+                    "nv": nv,
+                    "idx": idx,
+                    "is_db_q": is_db_q,
+                    "is_nd_sa_q": is_nd_sa_q,
+                    "p2_elig": p2_elig,
+                    "has_db": has_db,
+                    "has_nd_sa": has_nd_sa,
+                    "has_c1_hi": has_c1_hi,
+                    "fge_q": fge_q,
+                    "pi_sa_q": pi_sa_q,
+                    "p_ab_q": p_ab_q,
+                    "s_p2_q": s_p2_q,
+                    "p2_fwd6_margin": p2_fwd6_margin,
+                }
+                lk, sa_r1_f, p2_r1_f = _score_query_slate(s_db_q, **slate_kw)
+                if sa_r1_f:
+                    sa_nd_r1_queries += 1
+                if p2_r1_f:
+                    p2_r1_queries += 1
+                if (not has_c1_hi) and t2_applied and self.cfg.c1_t2_boost > 0.0 and s_db_pre_t2 is not None:
+                    lk_pre_t2, _, _ = _score_query_slate(s_db_pre_t2, **slate_kw)
 
             # Atomic physics-verified C1 promotion (`0` SwapGuard FP!)
             c1_r1_affected = False
@@ -2296,19 +2319,9 @@ class CleanSlimStackIssuer:
             # Canonical `metric_key` dedupe BEFORE capping at Top-`k`, with deterministic
             # `(-score, metric_key)` tie-breaking identical to `_eval_scores_mrr_at_25`.
             order = sorted(range(nv), key=lambda j: (-float(lk[j]), feats.metric_keys[int(idx[j])]))
-            if (
-                (not c1_r1_affected)
-                and (not physics_only)
-                and (fge_q > 0.0)
-                and (self.cfg.c1_t2_boost > 0.0)
-                and has_db
-                and (lp_db_pre_t2 is not None)
-                and bool(c1_t2_q[is_db_q].any())
-            ):
+            if (not c1_r1_affected) and (lk_pre_t2 is not None):
                 # Compare full-slate Rank-1 (DB + Stage-A non-DB + Pass-2) with vs without Tier-2 C1 boost
                 # using the exact `(-score, metric_key)` tie-breaker (catches direct AND indirect flips!).
-                lk_pre_t2 = lk.copy()
-                lk_pre_t2[is_db_q] = lp_db_pre_t2
                 pre_best_j = min(range(nv), key=lambda j: (-float(lk_pre_t2[j]), feats.metric_keys[int(idx[j])]))
                 if feats.metric_keys[int(idx[order[0]])] != feats.metric_keys[int(idx[pre_best_j])]:
                     c1_r1_affected = True

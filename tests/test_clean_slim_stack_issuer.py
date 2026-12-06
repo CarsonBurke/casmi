@@ -498,6 +498,32 @@ def test_c1_boosted_r1_counts_tier2_flips_and_physics_veto_zeroes_boost() -> Non
     assert iss_i1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_P2_0"
     assert aud_i1["c1_boosted_r1_queries"] == 1
 
+    # Stage-A -> Pass-2 indirect flip: Tier-2 boost on DB_1 lowers `best_db_lp`, which shifts Stage-A `lp_nd`
+    # below unboosted Pass-2 `Q1_P2_0` (only caught when counterfactual calls `_score_query_slate` identically!)
+    df_sa = _make_synthetic_slate(n_q=1, n_db=3, n_nd=1, n_p2=2, seed=61).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).when(pl.col("metric_key") == "Q1_ND_0").then(8.0).when(pl.col("metric_key") == "Q1_P2_0").then(6.0).otherwise(-5.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.80).when(pl.col("metric_key") == "Q1_DB_1").then(0.79).when(pl.col("metric_key") == "Q1_ND_0").then(0.95).when(pl.col("metric_key") == "Q1_P2_0").then(0.90).otherwise(0.05).alias("fwd6_explained"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).when(pl.col("metric_key") == "Q1_ND_0").then(8.0).otherwise(-5.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0).when(pl.col("metric_key") == "Q1_DB_1").then(4.9).when(pl.col("metric_key") == "Q1_ND_0").then(8.0).otherwise(-5.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(0.70).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(5.0).otherwise(0.0).alias("c1_max_n_matched"),
+        pl.when(pl.col("metric_key") == "Q1_DB_1").then(True).otherwise(False).alias("c1_verified"),
+    )
+    feats_sa = extract_clean_slim_features(df_sa, slim_engines=True)
+    issuer_sa = _make_stub_issuer(feats_sa, fg_bias=+6.0, abs_bias=+2.0)
+    issuer_sa.folds[0].sa_arbiter_model.bias = 2.5
+    comp_sa = issuer_sa.predict_components(feats_sa)
+    gap_sa = max(0.0, float(comp_sa["score_db"][0] - comp_sa["score_db"][1]))
+    jt_sa = float(comp_sa["u_nondb_sa"][3] - max(comp_sa["u_nondb_sa"][:3])) - 0.5
+    object.__setattr__(issuer_sa, "cfg", CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=0.0, sa_r1_jdiff_thr=jt_sa, sa_r1_pi_floor=0.10))
+    iss_sa0, _, _, aud_sa0 = issuer_sa.issue_top25(df_sa, k=25)
+    assert iss_sa0.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_ND_0"
+    assert aud_sa0["c1_boosted_r1_queries"] == 0
+    object.__setattr__(issuer_sa, "cfg", CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=gap_sa * 0.99, sa_r1_jdiff_thr=jt_sa, sa_r1_pi_floor=0.10))
+    iss_sa1, _, _, aud_sa1 = issuer_sa.issue_top25(df_sa, k=25)
+    assert iss_sa1.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_P2_0"
+    assert aud_sa1["c1_boosted_r1_queries"] == 1
+
 
 def test_extra_physics_plugin_interface(tmp_path: Path) -> None:
     df = _make_synthetic_slate(n_q=2, n_db=4, n_nd=1, n_p2=0, seed=31)
