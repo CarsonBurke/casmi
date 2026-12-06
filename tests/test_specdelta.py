@@ -469,24 +469,33 @@ def test_sodium_adduct_carrier_mass_matching() -> None:
 
 
 def test_promote_verified_artifacts_atomic_rollback_on_failure(tmp_path) -> None:
-    """If any export write fails during staging, live best.pt & export parquets stay untouched and staging is cleaned."""
+    """Verify immutable generation staging + single atomic symlink flip (`current -> generations/gen_*`)."""
+    import os
+
     import polars as pl
 
     from casmi.specworld.specdelta import promote_verified_artifacts
 
-    run_dir = tmp_path / "run"
-    exp_dir = tmp_path / "export"
-    run_dir.mkdir()
-    exp_dir.mkdir()
-    cand_pt = run_dir / "candidate.pt"
-    best_pt = run_dir / "best.pt"
-    rep_p = run_dir / "eval_report.json"
-    cand_pt.write_bytes(b"NEW_WEIGHTS")
-    best_pt.write_bytes(b"OLD_WEIGHTS")
-    live_h1 = exp_dir / "h1.parquet"
-    pl.DataFrame({"qid": [1], "ik14": ["OLD"], "sdelta_score": [0.1]}).write_parquet(live_h1)
-
+    out_dir = tmp_path / "run"
+    out_dir.mkdir()
+    cand_pt = out_dir / "candidate.pt"
+    cand_pt.write_bytes(b"OLD_WEIGHTS")
+    df_old = pl.DataFrame({"qid": [1], "ik14": ["OLD"], "sdelta_score": [0.1]})
     df_new = pl.DataFrame({"qid": [1], "ik14": ["NEW"], "sdelta_score": [0.9]})
+
+    # 1. Publish generation 1
+    gen1 = promote_verified_artifacts(
+        cand_pt, out_dir,
+        {"h1.parquet": df_old, "np500.parquet": df_old},
+        ["sdelta_score"], {"promoted": True},
+    )
+    cur = out_dir / "current"
+    assert cur.is_symlink() and cur.resolve() == gen1.resolve()
+    assert (cur / "best.pt").read_bytes() == b"OLD_WEIGHTS"
+    assert pl.read_parquet(cur / "export/h1.parquet")["ik14"].to_list() == ["OLD"]
+
+    # 2. Failure during generation 2 staging leaves `current` pointing to gen1 untouched and cleans gen2!
+    cand_pt.write_bytes(b"NEW_WEIGHTS")
 
     def _boom_on_second(df: pl.DataFrame, dst) -> None:
         if dst.name == "np500.parquet":
@@ -495,49 +504,33 @@ def test_promote_verified_artifacts_atomic_rollback_on_failure(tmp_path) -> None
 
     with pytest.raises(OSError, match="simulated disk full"):
         promote_verified_artifacts(
-            cand_pt, best_pt, exp_dir, rep_p,
+            cand_pt, out_dir,
             {"h1.parquet": df_new, "np500.parquet": df_new},
             ["sdelta_score"], {"promoted": True},
             write_parquet_fn=_boom_on_second,
         )
-    # Existing live artifacts untouched and staging directory cleaned up!
-    assert best_pt.read_bytes() == b"OLD_WEIGHTS"
-    assert pl.read_parquet(live_h1)["ik14"].to_list() == ["OLD"]
-    assert not any(tmp_path.glob(".*_staging_*"))
-    assert not any(tmp_path.glob(".*_backup_*"))
+    assert cur.resolve() == gen1.resolve()
+    assert (cur / "best.pt").read_bytes() == b"OLD_WEIGHTS"
+    assert pl.read_parquet(cur / "export/h1.parquet")["ik14"].to_list() == ["OLD"]
+    assert len(list((out_dir / "generations").iterdir())) == 1
 
-    # Inject failure on the 2nd os.replace (after h1.parquet was already replaced!): must restore h1.parquet!
-    import os
+    # 3. Clean generation 2 switches `current` atomically in EXACTLY ONE os.replace call!
+    replace_calls = {"n": 0}
 
-    calls = {"n": 0}
-
-    def _boom_on_second_replace(src, dst) -> None:
-        calls["n"] += 1
-        if calls["n"] == 2:
-            raise OSError("simulated replace failure")
+    def _counting_replace(src, dst) -> None:
+        replace_calls["n"] += 1
         os.replace(src, dst)
 
-    with pytest.raises(OSError, match="simulated replace failure"):
-        promote_verified_artifacts(
-            cand_pt, best_pt, exp_dir, rep_p,
-            {"h1.parquet": df_new, "np500.parquet": df_new},
-            ["sdelta_score"], {"promoted": True},
-            replace_fn=_boom_on_second_replace,
-        )
-    assert best_pt.read_bytes() == b"OLD_WEIGHTS"
-    assert pl.read_parquet(live_h1)["ik14"].to_list() == ["OLD"]
-    assert not (exp_dir / "np500.parquet").exists()
-    assert not any(tmp_path.glob(".*_staging_*"))
-    assert not any(tmp_path.glob(".*_backup_*"))
-
-    # Happy path promotes cleanly
-    promote_verified_artifacts(
-        cand_pt, best_pt, exp_dir, rep_p,
+    gen2 = promote_verified_artifacts(
+        cand_pt, out_dir,
         {"h1.parquet": df_new, "np500.parquet": df_new},
         ["sdelta_score"], {"promoted": True},
+        replace_fn=_counting_replace,
     )
-    assert best_pt.read_bytes() == b"NEW_WEIGHTS"
-    assert pl.read_parquet(live_h1)["ik14"].to_list() == ["NEW"]
-    assert rep_p.is_file()
+    assert replace_calls["n"] == 1
+    assert cur.resolve() == gen2.resolve()
+    assert (cur / "best.pt").read_bytes() == b"NEW_WEIGHTS"
+    assert pl.read_parquet(cur / "export/h1.parquet")["ik14"].to_list() == ["NEW"]
+    assert (cur / "eval_report.json").is_file()
 
 

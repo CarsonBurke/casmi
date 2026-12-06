@@ -1374,69 +1374,58 @@ def swapguard_metrics(
 
 def promote_verified_artifacts(
     cand_ckpt_path: Path,
-    best_ckpt_path: Path,
-    export_dir: Path,
-    report_path: Path,
+    out_dir: Path,
     export_tables: dict[str, pl.DataFrame],
     export_cols: list[str],
     report: dict,
     *,
     write_parquet_fn=None,
     replace_fn=None,
-) -> None:
-    """Stage all export parquets + report into `export_staging` before promoting `best.pt`
-    and live export parquets with full backup-and-restore rollback on any mid-swap error."""
+) -> Path:
+    """Write all verified artifacts (`best.pt`, `eval_report.json`, and `export/*.parquet`) into ONE
+    immutable versioned generation dir `out_dir/generations/gen_<ts_ns>/` on the same filesystem,
+    then publish by flipping ONE atomic symlink `out_dir/current -> generations/gen_<ts_ns>`.
+
+    On any error prior to the atomic symlink flip, cleans up the incomplete generation dir and
+    leaves any previous `out_dir/current` generation completely untouched.
+    """
     import os
     import shutil
+    import time
 
     do_replace = replace_fn if replace_fn is not None else os.replace
-    staging_dir = export_dir.parent / f".{export_dir.name}_staging_{os.getpid()}"
-    backup_dir = export_dir.parent / f".{export_dir.name}_backup_{os.getpid()}"
-    for d in (staging_dir, backup_dir):
-        if d.exists():
-            shutil.rmtree(d, ignore_errors=True)
-        d.mkdir(parents=True, exist_ok=True)
-    staged_ckpt = best_ckpt_path.parent / f".{best_ckpt_path.name}.tmp.{os.getpid()}"
-    staged_report = report_path.parent / f".{report_path.name}.tmp.{os.getpid()}"
-    replaced_log: list[tuple[Path, Path | None]] = []
+    gen_name = f"gen_{time.time_ns()}_{os.getpid()}"
+    gen_dir = out_dir / "generations" / gen_name
+    gen_export = gen_dir / "export"
+    gen_export.mkdir(parents=True, exist_ok=True)
+    tmp_link = out_dir / f".current.tmp.{os.getpid()}"
+    current_link = out_dir / "current"
+    rel_target = Path("generations") / gen_name
+
     try:
-        staged_parquets: dict[str, Path] = {}
         for name, df_in in export_tables.items():
             out_df = df_in.group_by(["qid", "ik14"]).agg([pl.col(c).max().alias(c) for c in export_cols])
-            dst = staging_dir / name
+            dst = gen_export / name
             if write_parquet_fn is not None:
                 write_parquet_fn(out_df, dst)
             else:
                 out_df.write_parquet(dst)
-            staged_parquets[name] = dst
 
-        shutil.copy2(cand_ckpt_path, staged_ckpt)
-        staged_report.write_text(json.dumps(report, indent=2) + "\n")
+        shutil.copy2(cand_ckpt_path, gen_dir / "best.pt")
+        gen_report = dict(report)
+        gen_report["generation"] = gen_name
+        gen_report["ckpt"] = str(current_link / "best.pt")
+        gen_report["export_dir"] = str(current_link / "export")
+        (gen_dir / "eval_report.json").write_text(json.dumps(gen_report, indent=2) + "\n")
 
-        # All writes succeeded: promote with backup-and-restore rollback if any replace raises!
-        export_dir.mkdir(parents=True, exist_ok=True)
-        swaps: list[tuple[Path, Path]] = [(src, export_dir / name) for name, src in staged_parquets.items()]
-        swaps.append((staged_ckpt, best_ckpt_path))
-        swaps.append((staged_report, report_path))
-
-        for idx, (src, dst) in enumerate(swaps):
-            bak: Path | None = None
-            if dst.exists():
-                bak = backup_dir / f"bak_{idx}_{dst.name}"
-                shutil.copy2(dst, bak)
-            do_replace(src, dst)
-            replaced_log.append((dst, bak))
+        if tmp_link.exists() or tmp_link.is_symlink():
+            tmp_link.unlink()
+        os.symlink(rel_target, tmp_link)
+        # Single atomic POSIX symlink flip!
+        do_replace(tmp_link, current_link)
+        return gen_dir
     except Exception:
-        # Restore every already-replaced live file in reverse order
-        for dst, bak in reversed(replaced_log):
-            if bak is not None and bak.exists():
-                os.replace(bak, dst)
-            else:
-                dst.unlink(missing_ok=True)
-        for p in (staged_ckpt, staged_report):
-            if p.exists():
-                p.unlink(missing_ok=True)
+        if tmp_link.exists() or tmp_link.is_symlink():
+            tmp_link.unlink(missing_ok=True)
+        shutil.rmtree(gen_dir, ignore_errors=True)
         raise
-    finally:
-        shutil.rmtree(staging_dir, ignore_errors=True)
-        shutil.rmtree(backup_dir, ignore_errors=True)

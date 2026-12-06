@@ -298,7 +298,6 @@ def main() -> None:
 
         ema_model.load_state_dict(best_state)
         cand_ckpt_path = args.out_dir / "candidate.pt"
-        best_ckpt_path = args.out_dir / "best.pt"
         torch.save(
             {
                 "config": cfg.__dict__,
@@ -402,16 +401,12 @@ def main() -> None:
             (args.out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
             raise RuntimeError("sdelta_score failed k64/k128 strict SwapGuard; refusing to promote best.pt or export!")
 
-        report["ckpt"] = str(best_ckpt_path)
         report["promoted"] = True
-        report["export_dir"] = str(args.export_dir)
         export_cols = ["sdelta_score"]
         report["exported_cols"] = export_cols
-        promote_verified_artifacts(
+        gen_dir = promote_verified_artifacts(
             cand_ckpt_path,
-            best_ckpt_path,
-            args.export_dir,
-            args.out_dir / "eval_report.json",
+            args.out_dir,
             {
                 "h1.parquet": h1_df,
                 "np500.parquet": np_df,
@@ -422,6 +417,9 @@ def main() -> None:
             export_cols,
             report,
         )
+        report["generation_dir"] = str(gen_dir)
+        report["ckpt"] = str(args.out_dir / "current/best.pt")
+        report["export_dir"] = str(args.out_dir / "current/export")
 
     print("[SpecDelta v1 EVAL REPORT]", json.dumps(report, indent=2), flush=True)
 
