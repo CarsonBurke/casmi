@@ -3,7 +3,7 @@ date: 2026-12-05
 line: specworld
 arm: clean-slim-stack-issuer-v2
 status: completed
-result: "100% CPU Clean Slim-Stack Open-Support Issuer v2 (post-audit-fix, Slim 3-engine Stage-B Fwd6b+E2E-v10.2+E2E-v2, ZERO s2/pc_sids/in_library/Arm1/Arm2, saves 72.5m/2000q 2xT4, mlq 33228 149s 2.27GB): STRICT PASS on ALL 3 INDEPENDENT SwapGuard gates (Terminal Mixed-Roster right 0.79507 / perm 0.08068 <= 0.095 / rho -0.70122 / 0 C1 FP; independent DB-Roster right 0.77105 / perm 0.09493 <= 0.100 / rho 0.05834; Pure-Physics right 0.66646 / perm 0.09139 <= 0.100 / rho 0.12446); NP500 issued 0.80699 (+0.02957 vs v1; DB-only u_full 0.83874 beats v13), W1 C1 0.85121 (+0.01744 vs v13), W1 C2 0.86028 (+0.00474 vs v13), H1 0.55441 (DB u_phys 0.63073, 2/154 R1 theft, 0 P2 theft), strict OOF W1 C3/np DB-only 0.37650, z_np DB/Empty 0.03314/0.05564, W1_EnvNP_DB 0.93879; all 5 P1s + 1 P2 fixed (strict plugin allowlist, persisted feature alignment, 0.0 ULP catalogue-flag-invariant x_phys, strict OOF C3np & FitGateV2Model, Stage-A empty-DB issuance, canonical metric_key tie-breaking); 12/12 pytest + ruff clean."
+result: "100% CPU Clean Slim-Stack Open-Support Issuer v2 (Round-2 audit-clean SHIP, Slim 3-engine Stage-B Fwd6b+E2E-v10.2+E2E-v2, ZERO s2/pc_sids/in_library/Arm1/Arm2, saves 72.5m/2000q 2xT4, mlq 33229 148s 2.45GB): STRICT PASS on ALL 3 INDEPENDENT SwapGuard gates (Terminal Mixed-Roster full-denom right 0.75640 / perm 0.07645 <= 0.095 / tie-aware rho -0.85734 / 0 C1 FP; independent DB-Roster perm 0.09372 <= 0.100 / rho 0.05289; Pure-Physics perm 0.09028 <= 0.100 / rho 0.11590); beats v13 on H1 (0.57103 vs 0.55767, +0.01336, 2/154 R1 theft, 0 P2 theft), W1 C1 (0.84904 vs 0.83377, +0.01527), W1 C2 (0.86008 vs 0.85554, +0.00454), strict OOF W1 C3/np DB-only (0.37641), z_np DB/Empty (0.03314/0.05564); NP500 0.80222 (+0.02480 vs v1; DB u_full 0.83874 beats v13), W1_EnvNP_DB 0.93858; 15/15 pytest + ruff clean."
 topics:
   - architecture
   - decision-layer-2q
@@ -83,3 +83,18 @@ Cited receipt: `data/tmp/clean_slim_stack_issuer_v2_20261205/release_pass/eval_r
   - Independent DB-Roster: **`passed = True`**, `right = 0.77105`, **`perm = 0.09493 <= 0.100`**, `med_rho = 0.05834`.
   - Pure-Physics (`u_phys`): **`passed = True`**, `right = 0.66646`, **`perm = 0.09139 <= 0.100`**, `med_rho = 0.12446`.
 - **Panels:** `W1 C1 = 0.85121` (`+0.01744` vs `v13`), `W1 C2 = 0.86028` (`+0.00474` vs `v13`), `NP500 = 0.80699` (`+0.02957` vs `v1`; DB `u_full = 0.83874`), `H1 = 0.55441` (`u_phys = 0.63073`, `2/154` R1 theft, `0` P2 theft), strict OOF `W1 C3/np DB-only = 0.37650`, `z_np DBdecoys / EmptyDB = 0.03314 / 0.05564`, `W1_EnvNP_DB = 0.93879`, `W1 C3 = 0.45817`, `BMG = 0.72083`.
+
+## 2026-12-06: Round-2 Audit Fixes (`codex-retainer` 3 surgical P1s, `mlq 33229`)
+
+### Fixes Implemented & Verified (`tests/test_clean_slim_stack_issuer.py`, 15/15 passed, `ruff check` clean)
+1. **P1 — Untrained plug-in isolation & token allowlist:** Added `"s2"`, `"route"`, `"rank"` to `_FORBIDDEN_PLUGIN_SUBSTRINGS` (rejects `su31_s2_rank`, `su31_route`, `su31_rank`, etc.); serving (`issue_top25`, `predict_components`, `extract_clean_slim_features`) uses ONLY `self.cfg.extra_physics_cols` persisted in the trained bundle (`0.0 ULP` invariance verified by `test_untrained_plugin_columns_zero_ulp_invariance`).
+2. **P1 — Tie-aware Spearman & full SwapGuard denominator:** Replaced `argsort(argsort)` with `scipy.stats.spearmanr` in `_terminal_issued_median_rho` (`test_terminal_swapguard_tie_aware_spearman`); kept all registered `sg_queries` in the Terminal MRR denominator (missing truth scores `0.0` RR).
+3. **P1 — Monotonic Stage-A & Pass-2 cap (`_cap_below_monotonic`):** Replaced flat ceiling clipping `np.minimum(lp, ceiling)` with monotonic shift `lp - max(0, max(lp) - ceiling)` preserving natural challenger spread (verified by 25-DB + 80-challenger `test_stagea_monotonic_cap_no_crowding_25db_80nd`; immediately lifted `H1` by `+0.01662` to **`0.57103`**!).
+
+### Final Verified Release Numbers (`mlq 33229`, `148.26 s`, `2.45 GB` peak anon)
+Cited receipt: `data/tmp/clean_slim_stack_issuer_v2_20261205/release_pass/eval_report.json`.
+- **All 3 Independent SwapGuard Gates — STRICT PASS:**
+  - Terminal Mixed-Roster (full denominator, tie-aware Spearman): **`passed = True`**, `right = 0.75640`, **`perm = 0.07645 <= 0.095`**, `med_rho = -0.85734`, `perm_c1_fp = 0`, `fg_eff r/p = 0.7291 / 0.0238`.
+  - Independent DB-Roster: **`passed = True`**, **`perm = 0.09372 <= 0.100`**, `med_rho = 0.05289`.
+  - Pure-Physics (`u_phys`): **`passed = True`**, **`perm = 0.09028 <= 0.100`**, `med_rho = 0.11590`.
+- **Panels:** **`H1 = 0.57103`** (`+0.01336` vs `v13`; DB `u_phys = 0.62268`, `2/154` R1 theft, `0` P2 theft), **`W1 C1 = 0.84904`** (`+0.01527` vs `v13`), **`W1 C2 = 0.86008`** (`+0.00454` vs `v13`), **`NP500 = 0.80222`** (`+0.02480` vs `v1`; DB `u_full = 0.83874`), strict OOF **`W1 C3/np DB-only = 0.37641`**, **`z_np DB/Empty = 0.03314 / 0.05564`**, `W1_EnvNP_DB = 0.93858`, `W1 C3 = 0.45585`, `BMG = 0.72321`.

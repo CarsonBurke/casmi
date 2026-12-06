@@ -22,6 +22,7 @@ from typing import Any
 
 import numpy as np
 import polars as pl
+from scipy.stats import spearmanr
 
 from casmi import compile_cache, usage
 from casmi.specworld.clean_slim_issuer import (
@@ -140,13 +141,11 @@ def _terminal_issued_median_rho(iss_r: pl.DataFrame, iss_p: pl.DataFrame) -> flo
             continue
         rv = np.array([rm.get(k, 26) for k in keys], dtype=np.float64)
         pv = np.array([pm.get(k, 26) for k in keys], dtype=np.float64)
-        rr_v = np.argsort(np.argsort(rv)).astype(np.float64)
-        pp_v = np.argsort(np.argsort(pv)).astype(np.float64)
-        rr_c = rr_v - rr_v.mean()
-        pp_c = pp_v - pp_v.mean()
-        den = math.sqrt(float(np.sum(rr_c * rr_c) * np.sum(pp_c * pp_c)))
-        if den > 1e-12:
-            rhos.append(float(np.sum(rr_c * pp_c) / den))
+        if np.std(rv) <= 1e-12 or np.std(pv) <= 1e-12:
+            continue
+        rho_val = float(spearmanr(rv, pv).statistic)
+        if math.isfinite(rho_val):
+            rhos.append(rho_val)
     return round(float(np.median(rhos)), 5) if rhos else 0.0
 
 
@@ -242,10 +241,17 @@ def _run_terminal_swapguard(
     ev_db = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r_db, sc_p_db)
 
     # Terminal Mixed-Roster MRR@25 & median Spearman rho on ACTUAL Top-25 issued keys!
-    sg_own = (
+    # Keep ALL registered `sg_queries` in the denominator (truth absent from right roster => 0.0 RR).
+    sg_truth = (
         sg_r_db.filter(pl.col("is_true").fill_null(False))
         .select(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String).alias("truth_key"))
         .unique("qid", keep="first")
+    )
+    sg_own = (
+        sg_queries.select(pl.col("qid").cast(pl.Int64))
+        .unique("qid", keep="first")
+        .join(sg_truth, on="qid", how="left", maintain_order="left")
+        .with_columns(pl.col("truth_key").fill_null("__ABSENT_TRUTH__"))
     )
     rr_r_mix, _ = _eval_issued_df_mrr(iss_r, sg_own)
     rr_p_mix, _ = _eval_issued_df_mrr(iss_p, sg_own)

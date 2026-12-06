@@ -585,3 +585,91 @@ def test_deterministic_canonical_metric_key_tie_breaking() -> None:
     iss_b, _, _, _ = issuer.issue_top25(df_b, k=25)
     assert iss_a["metric_key"].to_list() == ["KEY_A", "KEY_B", "KEY_C", "KEY_D"]
     assert iss_b["metric_key"].to_list() == ["KEY_A", "KEY_B", "KEY_C", "KEY_D"]
+
+
+def test_untrained_plugin_columns_zero_ulp_invariance(tmp_path: Path) -> None:
+    # Forbidden substrings anywhere in the column name must be rejected
+    for bad_col in ("su31_s2_rank", "su31_route", "su31_prior_v1", "su31_rank", "sm_phys_s2", "su31_ana_lib"):
+        assert not is_allowed_extra_physics_col(bad_col), f"Expected {bad_col} to be rejected"
+
+    df = _make_synthetic_slate(n_q=3, n_db=6, n_nd=2, n_p2=0, seed=83)
+    plug_p = tmp_path / "untrained_plug.parquet"
+    pl.DataFrame(
+        {
+            "qid": df["qid"],
+            "metric_key": df["metric_key"],
+            "su31_score": np.linspace(-5.0, 5.0, df.height),
+            "sm_phys_score": np.linspace(5.0, -5.0, df.height),
+            "su31_s2_rank": np.ones(df.height),
+        }
+    ).write_parquet(plug_p)
+
+    # Model trained WITHOUT extra_physics_cols must be 0.0 ULP invariant when untrained parquets are passed
+    f_base = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(f_base, fg_bias=+6.0)
+    iss1, _, sc1, _ = issuer.issue_top25(df, k=25)
+    iss2, _, sc2, _ = issuer.issue_top25(df, k=25, extra_physics_parquets=[plug_p])
+    np.testing.assert_array_equal(sc1, sc2)
+    assert iss1["metric_key"].to_list() == iss2["metric_key"].to_list()
+
+
+def test_stagea_monotonic_cap_no_crowding_25db_80nd() -> None:
+    df = _make_synthetic_slate(n_q=1, n_db=25, n_nd=80, n_p2=0, seed=89)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0)
+
+    # Construct components where DB has descending scores and 80 challengers have intermediate jdiff_q = 1.0
+    # and high pi_sa_nondb = 0.90 so raw Bayesian lp_nd would exceed best_db_lp for multiple challengers
+    n = len(feats.qids)
+    u_phys = np.zeros(n, dtype=np.float64)
+    u_full = np.zeros(n, dtype=np.float64)
+    u_nd = np.zeros(n, dtype=np.float64)
+    db_pos = np.flatnonzero(feats.is_db)
+    nd_pos = np.flatnonzero((~feats.is_db) & feats.is_stagea)
+    u_full[db_pos] = np.linspace(5.0, 0.2, len(db_pos))
+    u_phys[db_pos] = u_full[db_pos]
+    u_nd[db_pos] = np.linspace(2.0, 0.0, len(db_pos))
+    # 80 challengers: max is 3.0 (jdiff_q = 3.0 - 2.0 = 1.0, in [0.85, 1.45)), spread smoothly down
+    u_nd[nd_pos] = np.linspace(3.0, -3.0, len(nd_pos))
+
+    comp = {
+        "u_phys": u_phys,
+        "u_full": u_full,
+        "u_nondb_sa": u_nd,
+        "fit_gate": np.array([1.0]),
+        "fg_eff": np.array([1.0]),
+        "prior_trust": np.array([1.0]),
+        "fg_row": np.ones(n),
+        "score_db": u_full,
+        "p_absent_db": np.array([0.5]),
+        "p_sa_nondb": np.array([0.95]),
+        "sa_temp_db": np.array([0.75]),
+        "sa_temp_nd": np.array([0.50]),
+    }
+    iss, _, _, _ = issuer.issue_top25_from_components(feats, comp, k=25)
+    assert iss.height == 25
+    # Rank 1 must be DB, challengers must NOT tie at a flat ceiling, and DB ranks 2..25 must NOT be crowded out!
+    assert bool(iss["is_db"][0]) is True
+    nd_scores = iss.filter(~pl.col("is_db"))["score"].to_numpy()
+    if len(nd_scores) >= 2:
+        assert np.unique(np.round(nd_scores, 8)).size == len(nd_scores), "Challengers flattened into ties!"
+    n_db_in_top25 = int(iss["is_db"].sum())
+    assert n_db_in_top25 >= 5, f"DB ranks 2..25 were crowded out by challengers (only {n_db_in_top25}/25 DB)"
+
+
+def test_terminal_swapguard_tie_aware_spearman() -> None:
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts/specworld/train_eval_clean_slim_issuer.py"
+    spec = importlib.util.spec_from_file_location("train_eval_clean_slim_issuer_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _terminal_issued_median_rho = mod._terminal_issued_median_rho
+
+    # Two disjoint Top-3 lists -> both have 3 tied missing keys (rank 26); tie-aware Spearman must be invariant to key names
+    iss_r1 = pl.DataFrame({"qid": [1, 1, 1], "metric_key": ["A", "B", "C"], "rank": [1, 2, 3]})
+    iss_p1 = pl.DataFrame({"qid": [1, 1, 1], "metric_key": ["D", "E", "F"], "rank": [1, 2, 3]})
+    iss_r2 = pl.DataFrame({"qid": [1, 1, 1], "metric_key": ["Z", "Y", "X"], "rank": [1, 2, 3]})
+    iss_p2 = pl.DataFrame({"qid": [1, 1, 1], "metric_key": ["C", "B", "A"], "rank": [1, 2, 3]})
+    assert _terminal_issued_median_rho(iss_r1, iss_p1) == _terminal_issued_median_rho(iss_r2, iss_p2)

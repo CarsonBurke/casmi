@@ -96,6 +96,7 @@ _FORBIDDEN_PLUGIN_SUBSTRINGS: tuple[str, ...] = (
     "ana_lib",
     "ana_uni",
     "n_routes",
+    "route",
     "is_true",
     "pc_sids",
     "in_library",
@@ -106,6 +107,8 @@ _FORBIDDEN_PLUGIN_SUBSTRINGS: tuple[str, ...] = (
     "u_member",
     "c1_",
     "c2_",
+    "s2",
+    "rank",
 )
 
 
@@ -203,6 +206,15 @@ def flat_top_deadband(fit_gate: np.ndarray, *, lo: float = 0.15, hi: float = 0.4
 def _sigmoid(x: np.ndarray) -> np.ndarray:
     xc = np.clip(x, -35.0, 35.0)
     return 1.0 / (1.0 + np.exp(-xc))
+
+
+def _cap_below_monotonic(lp: np.ndarray, ceiling: float) -> np.ndarray:
+    """Shift log-scores down monotonically so max(lp) <= ceiling without flattening spread into ties."""
+    if len(lp) == 0:
+        return lp
+    mx = float(np.max(lp))
+    shift = max(0.0, mx - float(ceiling))
+    return lp - shift if shift > 0.0 else lp
 
 
 def _log_softmax_1d(x: np.ndarray) -> np.ndarray:
@@ -555,15 +567,16 @@ def extract_clean_slim_features(
         engines.extend(FULL_STAGEB_EXTRA_ENGINES)
 
     seen_eng_cols = {c[1] for c in engines}
-    for pname, pcol, pweight in PLUGIN_SPECMASTER_PHYSICS:
-        if pcol not in seen_eng_cols and pcol in df.columns:
-            engines.append((pname, pcol, None, None, pweight))
-            seen_eng_cols.add(pcol)
+    plugin_spec_by_col = {pcol: (pname, pweight) for pname, pcol, pweight in PLUGIN_SPECMASTER_PHYSICS}
     for col in extra_physics_cols:
         if not is_allowed_extra_physics_col(col, slim_engines=slim_engines):
             raise ValueError(f"[extract_clean_slim_features] Disallowed extra_physics_col: {col!r}")
         if col not in seen_eng_cols:
-            engines.append((f"plug_{col}", col, None, None, 0.25))
+            if col in plugin_spec_by_col:
+                pname, pweight = plugin_spec_by_col[col]
+                engines.append((pname, col, None, None, pweight))
+            else:
+                engines.append((f"plug_{col}", col, None, None, 0.25))
             seen_eng_cols.add(col)
 
     phys_cols: list[np.ndarray] = []
@@ -1787,10 +1800,14 @@ class CleanSlimStackIssuer:
                 + 0.300 * feats.x_phys[:, i_s1u].astype(np.float64)
                 + 0.105 * feats.x_phys[:, i_e2].astype(np.float64)
             )
+            trained_extra_z = {
+                f"{col}__z" if col in {p[1] for p in PLUGIN_SPECMASTER_PHYSICS} else f"plug_{col}__z"
+                for col in self.cfg.extra_physics_cols
+            }
             extra_z_cols = [
                 feats.x_phys[:, i].astype(np.float64)
                 for i, nm in enumerate(pnames)
-                if nm.endswith("__z") and nm not in ("e2e_v10__z", "fwd6_lce__z", "e2e_v2__z", "s1u_v5__z")
+                if nm in trained_extra_z
             ]
             if extra_z_cols:
                 sg_phys_cons = 0.75 * sg_phys_cons + 0.25 * np.mean(extra_z_cols, axis=0)
@@ -1927,16 +1944,20 @@ class CleanSlimStackIssuer:
              Rank-1 protection (`0` R1 theft on H1, `<= 1` on NP500).
           5. Canonical `metric_key` dedupe BEFORE capping at Top-`k`.
         """
-        df_use, attached_cols = attach_extra_physics_parquets(
-            df,
-            extra_physics_parquets=extra_physics_parquets,
-            slim_engines=self.cfg.slim_engines,
-        )
-        all_extra = tuple(dict.fromkeys(list(self.cfg.extra_physics_cols) + list(attached_cols)))
+        # Only attach/use the exact `extra_physics_cols` persisted in this trained bundle
+        # so untrained plug-in columns can NEVER alter `u_phys`, `fit_gate`, or issued scores!
+        if self.cfg.extra_physics_cols:
+            df_use, _ = attach_extra_physics_parquets(
+                df,
+                extra_physics_parquets=extra_physics_parquets,
+                slim_engines=self.cfg.slim_engines,
+            )
+        else:
+            df_use = df
         feats = extract_clean_slim_features(
             df_use,
             slim_engines=self.cfg.slim_engines,
-            extra_physics_cols=all_extra,
+            extra_physics_cols=self.cfg.extra_physics_cols,
             c1_gate_thr=self.cfg.c1_t2_thr,
             c1_hi_thr=self.cfg.c1_hi_thr,
             c1_min_peaks=self.cfg.c1_min_peaks,
@@ -2117,7 +2138,7 @@ class CleanSlimStackIssuer:
                         #     (NEVER floods Ranks 2..21 with weak non-DB decoys!).
                         lp_nd_bayes = math.log(pi_eff) + _log_softmax_1d(s_nd_q / max(t_nd, 0.1))
                         if jdiff_q < 0.85 or has_c1_hi:
-                            lp_nd = np.minimum(lp_nd_bayes, best_db_lp - 2.00)
+                            lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 2.00)
                         elif jdiff_q >= self.cfg.sa_r1_jdiff_thr and pi_eff >= self.cfg.sa_r1_pi_floor:
                             lp_nd = (
                                 best_db_lp
@@ -2125,7 +2146,7 @@ class CleanSlimStackIssuer:
                                 + (s_nd_q - snd_max) / max(t_nd, 0.25)
                             )
                         else:
-                            lp_nd = np.minimum(lp_nd_bayes, best_db_lp - 1e-3)
+                            lp_nd = _cap_below_monotonic(lp_nd_bayes, best_db_lp - 1e-3)
                         lk[is_nd_sa_q] = lp_nd
                         if float(np.max(lp_nd)) > best_db_lp:
                             sa_nd_r1_queries += 1
@@ -2184,7 +2205,7 @@ class CleanSlimStackIssuer:
                             and (not has_nd_sa or p_ab_q >= 0.72)
                         )
                         if not allow_p2_r1:
-                            lp_p2 = np.minimum(lp_p2, best_db_lp - 1e-3)
+                            lp_p2 = _cap_below_monotonic(lp_p2, best_db_lp - 1e-3)
                         lk[p2_elig] = lp_p2
                         if float(np.max(lp_p2)) > best_db_lp:
                             p2_r1_queries += 1
