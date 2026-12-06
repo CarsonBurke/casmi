@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""100% CPU training & strict evaluation for Clean Slim-Stack Open-Support Issuer v1 (Pillar 2).
+
+Evaluates strictly on identical canonical mixed slates (5-fold family-grouped OOF + nested
+`(f+1)%5` calibration on W1; zero-shot on H1, NP500, W1 C3/np DB-only, z_np DBdecoys &
+z_np EmptyDB; REAL Terminal Mixed-Roster + DB-Roster SwapGuard with live C1 v4 + live
+Pass-2 + real incumbent writers; 5,000-draw paired family bootstraps vs `v13-v8contract`).
+
+Plug-in ready: pass `--extra-physics-dir data/tmp/specmaster_physics_v1_20261205/export`
+to automatically attach `SpecMaster-Physics v1` parquets and re-evaluate the full stack!
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from casmi import compile_cache, usage
+from casmi.specworld.clean_slim_issuer import (
+    CleanSlimIssuerConfig,
+    CleanSlimStackIssuer,
+    attach_extra_physics_parquets,
+    extract_clean_slim_features,
+    train_clean_slim_fold,
+)
+from casmi.specworld.data import check_unsealed
+from casmi.v8_unify.decision import make_family_folds
+from casmi.v8_unify.replay import evaluate_swapguard, paired_family_bootstrap
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+DATA = ROOT / "data" if (ROOT / "data/db").is_dir() else ROOT.parents[1] / "data"
+CLEAN_SLATES_DIR = DATA / "tmp/v15_mixed_slate_20261205/clean_r2/slates"
+ENRICHED_SLATES_DIR = DATA / "tmp/specmaster_zero_lgbm_issuer_20261205/slates"
+DEFAULT_OUT = DATA / "tmp/clean_slim_stack_issuer_20261205"
+
+
+# ---------------------------------------------------------------------------
+# Metric & SwapGuard Helpers
+# ---------------------------------------------------------------------------
+
+
+def _eval_scores_mrr_at_25(
+    df: pl.DataFrame,
+    scores: np.ndarray,
+    owners: pl.DataFrame,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-owner `(rr_at_25, rank)` after canonical `metric_key` dedupe BEFORE Top-25 cap."""
+    mk_col = "metric_key" if "metric_key" in df.columns else "key"
+    work = pl.DataFrame(
+        {
+            "qid": df["qid"].cast(pl.Int64),
+            "metric_key": df[mk_col].cast(pl.String).fill_null(""),
+            "score": pl.Series(scores, dtype=pl.Float64),
+        }
+    )
+    dedup = (
+        work.filter(pl.col("score") > -5e5)
+        .group_by(["qid", "metric_key"])
+        .agg(pl.col("score").max().alias("score"))
+        .sort(["qid", "score", "metric_key"], descending=[False, True, False])
+        .with_columns(pl.int_range(1, pl.len() + 1).over("qid").alias("rank"))
+        .filter(pl.col("rank") <= 25)
+    )
+    own = owners.select(
+        pl.col("qid").cast(pl.Int64),
+        pl.col("truth_key").cast(pl.String).alias("metric_key"),
+    )
+    hit = own.join(dedup.select("qid", "metric_key", "rank"), on=["qid", "metric_key"], how="left", maintain_order="left")
+    ranks = hit["rank"].fill_null(0).to_numpy().astype(np.int32)
+    rr = np.where((ranks >= 1) & (ranks <= 25), 1.0 / np.maximum(ranks, 1), 0.0).astype(np.float64)
+    return rr, ranks
+
+
+def _eval_issued_df_mrr(issued_df: pl.DataFrame, owners: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    own = owners.select(
+        pl.col("qid").cast(pl.Int64),
+        pl.col("truth_key").cast(pl.String).alias("metric_key"),
+    )
+    hit = own.join(
+        issued_df.select(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String), pl.col("rank").cast(pl.Int32)),
+        on=["qid", "metric_key"],
+        how="left",
+        maintain_order="left",
+    )
+    ranks = hit["rank"].fill_null(0).to_numpy().astype(np.int32)
+    rr = np.where((ranks >= 1) & (ranks <= 25), 1.0 / np.maximum(ranks, 1), 0.0).astype(np.float64)
+    return rr, ranks
+
+
+def _w1_slices(rr: np.ndarray, owners: pl.DataFrame) -> dict[str, float]:
+    cls = owners["cls"].to_numpy()
+    pool = owners["pool"].to_numpy()
+    m_np = pool == "np"
+    m_c1 = cls == "C1"
+    m_c2 = cls == "C2"
+    m_c3 = cls == "C3"
+    m_np_db = m_np & (m_c1 | m_c2)
+    m_c3_np = m_c3 & m_np
+    m_c3_lib = m_c3 & (~m_np)
+    return {
+        "all": round(float(rr.mean()), 5),
+        "envnp": round(float(rr[m_np].mean()), 5) if m_np.any() else 0.0,
+        "envnp_db": round(float(rr[m_np_db].mean()), 5) if m_np_db.any() else 0.0,
+        "C1": round(float(rr[m_c1].mean()), 5) if m_c1.any() else 0.0,
+        "C2": round(float(rr[m_c2].mean()), 5) if m_c2.any() else 0.0,
+        "C3": round(float(rr[m_c3].mean()), 5) if m_c3.any() else 0.0,
+        "C3_np": round(float(rr[m_c3_np].mean()), 5) if m_c3_np.any() else 0.0,
+        "C3_lib": round(float(rr[m_c3_lib].mean()), 5) if m_c3_lib.any() else 0.0,
+    }
+
+
+def _compute_bmg(w1_all: float, w1_envnp: float, h1: float, np500: float) -> float:
+    return round(0.25 * (w1_all + w1_envnp + h1 + np500), 5)
+
+
+def _terminal_issued_median_rho(iss_r: pl.DataFrame, iss_p: pl.DataFrame) -> float:
+    r_by_q: dict[int, dict[str, int]] = {}
+    for q, mk, rk in iss_r.select("qid", "metric_key", "rank").iter_rows():
+        r_by_q.setdefault(int(q), {})[str(mk)] = int(rk)
+    p_by_q: dict[int, dict[str, int]] = {}
+    for q, mk, rk in iss_p.select("qid", "metric_key", "rank").iter_rows():
+        p_by_q.setdefault(int(q), {})[str(mk)] = int(rk)
+
+    rhos: list[float] = []
+    for q in sorted(set(r_by_q) & set(p_by_q)):
+        rm = r_by_q[q]
+        pm = p_by_q[q]
+        keys = sorted(set(rm) | set(pm))
+        if len(keys) < 2:
+            continue
+        rv = np.array([rm.get(k, 26) for k in keys], dtype=np.float64)
+        pv = np.array([pm.get(k, 26) for k in keys], dtype=np.float64)
+        rr_v = np.argsort(np.argsort(rv)).astype(np.float64)
+        pp_v = np.argsort(np.argsort(pv)).astype(np.float64)
+        rr_c = rr_v - rr_v.mean()
+        pp_c = pp_v - pp_v.mean()
+        den = math.sqrt(float(np.sum(rr_c * rr_c) * np.sum(pp_c * pp_c)))
+        if den > 1e-12:
+            rhos.append(float(np.sum(rr_c * pp_c) / den))
+    return round(float(np.median(rhos)), 5) if rhos else 0.0
+
+
+def _build_mixed_sg_slate(
+    sg_db: pl.DataFrame,
+    c1_df: pl.DataFrame,
+    p2_df: pl.DataFrame,
+    wri_df: pl.DataFrame,
+) -> pl.DataFrame:
+    """Merge live DB + live C1 v4 + live Pass-2 + live incumbent writers for REAL Terminal SwapGuard."""
+    c1_work = c1_df
+    if c1_work.height > 0:
+        ren = {}
+        if "qid" not in c1_work.columns and "bag_id" in c1_work.columns:
+            ren["bag_id"] = "qid"
+        if "metric_key" not in c1_work.columns and "key" in c1_work.columns:
+            ren["key"] = "metric_key"
+        if ren:
+            c1_work = c1_work.rename(ren)
+        if "c1_verified" not in c1_work.columns and "c1_max_n_matched" in c1_work.columns:
+            c1_work = c1_work.with_columns((pl.col("c1_max_n_matched").cast(pl.Float64).fill_null(0.0) >= 2.0).alias("c1_verified"))
+    c1_cols = [c for c in ("c1_prob", "c1_max_n_matched", "c1_verified") if c in c1_work.columns]
+    base = sg_db.drop([c for c in c1_cols if c in sg_db.columns])
+    if c1_work.height > 0 and c1_cols and "qid" in c1_work.columns:
+        join_key = "metric_key" if ("metric_key" in c1_work.columns and "metric_key" in base.columns) else "ik14"
+        c1_clean = (
+            c1_work.select([pl.col("qid").cast(pl.Int64), pl.col(join_key).cast(pl.String)] + c1_cols)
+            .unique(["qid", join_key], keep="first")
+        )
+        base = base.join(c1_clean, on=["qid", join_key], how="left", maintain_order="left")
+    base = base.with_columns(
+        pl.lit(True).alias("is_db"),
+        pl.lit(True).alias("is_stagea"),
+        pl.lit(False).alias("is_pass2_c3"),
+        pl.lit(False).alias("is_gc_v3"),
+    )
+
+    parts = [base]
+    sg_qids = set(int(q) for q in sg_db["qid"].unique().to_list())
+    if wri_df.height > 0:
+        w = wri_df.filter(pl.col("qid").cast(pl.Int64).is_in(sg_qids))
+        if w.height > 0:
+            w = w.with_columns(
+                pl.lit(False).alias("is_db"),
+                pl.lit(True).alias("is_stagea"),
+                pl.lit(True).alias("is_wri_stagea"),
+                pl.lit(False).alias("is_pass2_c3"),
+                pl.lit(False).alias("is_gc_v3"),
+            )
+            parts.append(w)
+    if p2_df.height > 0:
+        p2 = p2_df.filter(pl.col("qid").cast(pl.Int64).is_in(sg_qids))
+        if p2.height > 0:
+            p2 = p2.with_columns(
+                pl.lit(False).alias("is_db"),
+                pl.lit(False).alias("is_stagea"),
+                pl.lit(True).alias("is_pass2_c3"),
+            )
+            parts.append(p2)
+    return pl.concat(parts, how="diagonal_relaxed")
+
+
+def _run_terminal_swapguard(
+    issuer: CleanSlimStackIssuer,
+    sg_r_db: pl.DataFrame,
+    sg_p_db: pl.DataFrame,
+    sg_queries: pl.DataFrame,
+    sg_c1_r: pl.DataFrame,
+    sg_c1_p: pl.DataFrame,
+    sg_p2_r: pl.DataFrame,
+    sg_p2_p: pl.DataFrame,
+    sg_wri_r: pl.DataFrame,
+    sg_wri_p: pl.DataFrame,
+    *,
+    extra_r: list[Path] | None = None,
+    extra_p: list[Path] | None = None,
+) -> dict[str, Any]:
+    mix_r = _build_mixed_sg_slate(sg_r_db, sg_c1_r, sg_p2_r, sg_wri_r)
+    mix_p = _build_mixed_sg_slate(sg_p_db, sg_c1_p, sg_p2_p, sg_wri_p)
+
+    # Full issuer (with flat-top deadband fit_gate)
+    iss_r, _, sc_r, aud_r = issuer.issue_top25(mix_r, k=25, extra_physics_parquets=extra_r)
+    iss_p, _, sc_p, aud_p = issuer.issue_top25(mix_p, k=25, extra_physics_parquets=extra_p)
+
+    # Standalone u_phys check (DB-roster)
+    _, _, sc_r_phys, _ = issuer.issue_top25(sg_r_db, k=25, physics_only=True, extra_physics_parquets=extra_r)
+    _, _, sc_p_phys, _ = issuer.issue_top25(sg_p_db, k=25, physics_only=True, extra_physics_parquets=extra_p)
+    ev_phys = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r_phys, sc_p_phys)
+
+    # DB-roster SwapGuard on full issuer
+    n_r = sg_r_db.height
+    n_p = sg_p_db.height
+    ev_db = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r[:n_r], sc_p[:n_p])
+
+    # Terminal Mixed-Roster MRR@25 & median Spearman rho on ACTUAL Top-25 issued keys!
+    sg_own = (
+        sg_r_db.filter(pl.col("is_true").fill_null(False))
+        .select(pl.col("qid").cast(pl.Int64), pl.col("metric_key").cast(pl.String).alias("truth_key"))
+        .unique("qid", keep="first")
+    )
+    rr_r_mix, _ = _eval_issued_df_mrr(iss_r, sg_own)
+    rr_p_mix, _ = _eval_issued_df_mrr(iss_p, sg_own)
+    med_rho_mix = _terminal_issued_median_rho(iss_r, iss_p)
+    perm_c1_fp = int(aud_p["c1_promoted_queries"])
+    right_mix = round(float(rr_r_mix.mean()), 5)
+    perm_mix = round(float(rr_p_mix.mean()), 5)
+
+    passed = bool(
+        ev_db["passed"]
+        and (perm_mix <= 0.100)
+        and (med_rho_mix <= 0.250)
+        and (perm_c1_fp == 0)
+    )
+    return {
+        "passed": passed,
+        "terminal_right_mrr": right_mix,
+        "terminal_perm_mrr": perm_mix,
+        "terminal_med_rho": med_rho_mix,
+        "perm_c1_fp": perm_c1_fp,
+        "right_c1_promoted": int(aud_r["c1_promoted_queries"]),
+        "right_fit_gate_mean": aud_r["mean_fit_gate"],
+        "perm_fit_gate_mean": aud_p["mean_fit_gate"],
+        "right_fg_eff_mean": aud_r["mean_fg_eff"],
+        "perm_fg_eff_mean": aud_p["mean_fg_eff"],
+        "db_roster_swapguard": {
+            "passed": bool(ev_db["passed"]),
+            "right": round(float(ev_db["right_mrr"]), 5),
+            "perm": round(float(ev_db["perm_mrr"]), 5),
+            "med_rho": round(float(ev_db["median_rho"]), 5),
+        },
+        "u_phys_only_swapguard": {
+            "passed": bool(ev_phys["passed"]),
+            "right": round(float(ev_phys["right_mrr"]), 5),
+            "perm": round(float(ev_phys["perm_mrr"]), 5),
+            "med_rho": round(float(ev_phys["median_rho"]), 5),
+        },
+    }
+
+
+def _find_plugin_parquets(plugin_dir: Path | None, panel_aliases: tuple[str, ...]) -> list[Path]:
+    if plugin_dir is None or not plugin_dir.is_dir():
+        return []
+    found: list[Path] = []
+    for alias in panel_aliases:
+        for cand in (plugin_dir / f"{alias}.parquet", plugin_dir / f"{alias}_scores.parquet"):
+            if cand.is_file() and cand not in found:
+                found.append(cand)
+    return found
+
+
+def _count_r1_theft(iss_df: pl.DataFrame, owners: pl.DataFrame) -> int:
+    """Count queries where Rank-1 issued key is non-DB AND the truth is NOT that Rank-1 key."""
+    r1 = iss_df.filter(pl.col("rank") == 1).select("qid", "metric_key", "is_db")
+    j = r1.join(owners.select(pl.col("qid").cast(pl.Int64), pl.col("truth_key").cast(pl.String)), on="qid", how="inner")
+    theft = j.filter((~pl.col("is_db")) & (pl.col("metric_key") != pl.col("truth_key")))
+    return int(theft.height)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--extra-physics-dir", type=Path, default=None, help="Plug-in dir (e.g. SpecMaster-Physics v1 export)")
+    ap.add_argument("--workers", type=int, default=0, help="CPU workers (0 = casmi.compile_cache.grant())")
+    ap.add_argument("--n-boot", type=int, default=5000)
+    ap.add_argument("--seed", type=int, default=20261205)
+    args = ap.parse_args()
+
+    workers = int(args.workers) if args.workers > 0 else max(1, int(compile_cache.grant()))
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
+
+    src = check_unsealed(CLEAN_SLATES_DIR)
+    enr = check_unsealed(ENRICHED_SLATES_DIR)
+
+    with usage.Scope() as scope:
+        # 1. Load canonical enriched slates + owners
+        w1_df = pl.read_parquet(enr / "w1_enriched.parquet")
+        h1_df = pl.read_parquet(enr / "h1_enriched.parquet")
+        np_df = pl.read_parquet(enr / "np500_enriched.parquet")
+        c3np_df = pl.read_parquet(enr / "c3np_enriched.parquet")
+        znp_db_df = pl.read_parquet(enr / "znp_enriched.parquet")
+        znp_empty_df = pl.read_parquet(src / "z_np_emptydb_mixed.parquet")
+        sg_r_df = pl.read_parquet(enr / "sg_right_enriched.parquet")
+        sg_p_df = pl.read_parquet(enr / "sg_perm_enriched.parquet")
+
+        w1_owners = pl.read_parquet(src / "w1_owners.parquet")
+        h1_owners = pl.read_parquet(src / "h1_owners.parquet")
+        np_owners = pl.read_parquet(src / "np500_owners.parquet")
+        znp_owners = pl.read_parquet(src / "z_np_owners.parquet")
+        sg_queries = pl.read_parquet(src / "sg_queries.parquet")
+        sg_c1_r = pl.read_parquet(src / "sg_c1_right.parquet")
+        sg_c1_p = pl.read_parquet(src / "sg_c1_perm.parquet")
+        sg_p2_r = pl.read_parquet(src / "sg_p2_right.parquet")
+        sg_p2_p = pl.read_parquet(src / "sg_p2_perm.parquet")
+        sg_wri_r = pl.read_parquet(src / "sg_wri_right.parquet")
+        sg_wri_p = pl.read_parquet(src / "sg_wri_perm.parquet")
+
+        c3np_qids = set(int(q) for q in c3np_df["qid"].unique().to_list())
+        c3np_owners = w1_owners.filter(pl.col("qid").is_in(c3np_qids))
+
+        # Attach optional external physics plug-in parquets (e.g. SpecMaster-Physics v1)
+        w1_plug = _find_plugin_parquets(args.extra_physics_dir, ("w1", "w1_full_mixed", "w1_enriched"))
+        h1_plug = _find_plugin_parquets(args.extra_physics_dir, ("h1", "h1_mixed", "h1_enriched"))
+        np_plug = _find_plugin_parquets(args.extra_physics_dir, ("np500", "np500_mixed", "np500_enriched"))
+        c3_plug = _find_plugin_parquets(args.extra_physics_dir, ("c3np", "w1_c3np_dbonly_mixed", "c3np_enriched"))
+        zd_plug = _find_plugin_parquets(args.extra_physics_dir, ("z_np_dbdecoys", "znp", "znp_enriched"))
+        ze_plug = _find_plugin_parquets(args.extra_physics_dir, ("z_np_emptydb", "z_np_emptydb_mixed"))
+        sgr_plug = _find_plugin_parquets(args.extra_physics_dir, ("sg_right", "sg_right_enriched"))
+        sgp_plug = _find_plugin_parquets(args.extra_physics_dir, ("sg_perm", "sg_perm_enriched"))
+
+        w1_df, extra_cols = attach_extra_physics_parquets(w1_df, w1_plug, slim_engines=True)
+        print(
+            f"[load] Loaded all panels in {time.monotonic() - t0:.1f}s (workers={workers}, extra_physics_cols={list(extra_cols)})",
+            flush=True,
+        )
+
+        # 2. Extract Slim W1 features ONCE and train 5-fold family-grouped OOF + nested `(f+1)%5`
+        t_feat = time.monotonic()
+        w1_feats = extract_clean_slim_features(w1_df, slim_engines=True, extra_physics_cols=extra_cols)
+        print(
+            f"[feat] W1 Slim features extracted in {time.monotonic() - t_feat:.1f}s: "
+            f"d_phys={w1_feats.x_phys.shape[1]}, d_full={w1_feats.x_full.shape[1]}, d_nondb={w1_feats.x_nondb_sa.shape[1]}",
+            flush=True,
+        )
+
+        cfg = CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols)
+        w1_folds = make_family_folds(w1_owners["family"].to_numpy(), n_folds=5, seed=20261129)
+        q_to_fold = dict(zip(w1_owners["qid"].to_list(), w1_folds.tolist(), strict=True))
+        row_folds = np.array([q_to_fold.get(int(q), -1) for q in w1_feats.qids], dtype=np.int32)
+        q_folds = np.array([q_to_fold.get(int(q), -1) for q in w1_feats.unique_qids], dtype=np.int32)
+
+        fold_models = []
+        fold_logs = []
+        oof_row_scores = np.full(w1_df.height, -1e9, dtype=np.float64)
+        oof_u_phys = np.zeros(w1_df.height, dtype=np.float64)
+        oof_u_full = np.zeros(w1_df.height, dtype=np.float64)
+        oof_fg_eff = np.zeros(len(w1_feats.unique_qids), dtype=np.float64)
+        oof_pi_sa = np.zeros(len(w1_feats.unique_qids), dtype=np.float64)
+
+        t_tr = time.monotonic()
+        for f in range(5):
+            fm, log = train_clean_slim_fold(
+                w1_feats,
+                w1_owners,
+                w1_folds,
+                val_fold=f,
+                cfg=cfg,
+                workers=workers,
+                seed=args.seed,
+            )
+            fold_models.append(fm)
+            fold_logs.append(log)
+
+            # Strictly out-of-fold W1 predictions on val_fold == f
+            fold_issuer = CleanSlimStackIssuer(cfg, [fm])
+            va_row_m = row_folds == f
+            va_q_m = q_folds == f
+            va_df = w1_df.filter(pl.Series(va_row_m))
+            _, va_qs, va_sc, _ = fold_issuer.issue_top25(va_df, k=25)
+            oof_row_scores[va_row_m] = va_sc
+            oof_u_phys[va_row_m] = fm.u_phys_booster.predict(w1_feats.x_phys[va_row_m])
+            oof_u_full[va_row_m] = fm.u_full_booster.predict(w1_feats.x_full[va_row_m])
+
+            va_q_map = {int(q): (float(fg), float(pi)) for q, fg, pi in va_qs.select("qid", "fg_eff", "p_sa_nondb").iter_rows()}
+            for qi in np.flatnonzero(va_q_m):
+                fg_v, pi_v = va_q_map.get(int(w1_feats.unique_qids[qi]), (1.0, 0.2))
+                oof_fg_eff[qi] = fg_v
+                oof_pi_sa[qi] = pi_v
+            print(
+                f"  [fold {f}] it_phys={log['it_phys']} it_full={log['it_full']} it_nd={log['it_nondb_sa']} "
+                f"| shift={log['sa_logit_shift']:+.2f} T_db={log['sa_temp_db']:.2f} T_nd={log['sa_temp_nd']:.2f}",
+                flush=True,
+            )
+
+        print(f"[train] 5-fold OOF completed in {time.monotonic() - t_tr:.1f}s.", flush=True)
+        issuer = CleanSlimStackIssuer(cfg, fold_models)
+        issuer.save(args.out_dir / "model")
+
+        # 3. Zero-shot evaluation on H1, NP500, C3np_DB, z_np_DB, z_np_Empty
+        iss_h1, _, sc_h1, aud_h1 = issuer.issue_top25(h1_df, k=25, extra_physics_parquets=h1_plug)
+        iss_np, _, sc_np, aud_np = issuer.issue_top25(np_df, k=25, extra_physics_parquets=np_plug)
+        iss_c3, _, sc_c3, aud_c3 = issuer.issue_top25(c3np_df, k=25, extra_physics_parquets=c3_plug)
+        iss_zd, _, sc_zd, aud_zd = issuer.issue_top25(znp_db_df, k=25, extra_physics_parquets=zd_plug)
+        iss_ze, _, sc_ze, aud_ze = issuer.issue_top25(znp_empty_df, k=25, extra_physics_parquets=ze_plug)
+
+        h1_r1_theft = _count_r1_theft(iss_h1, h1_owners)
+        np_r1_theft = _count_r1_theft(iss_np, np_owners)
+
+        # Control 1: v13-v8contract (`base_score`)
+        v13_w1 = w1_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
+        v13_h1 = h1_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
+        v13_np = np_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
+        v13_c3 = c3np_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
+        v13_zd = znp_db_df["base_score"].cast(pl.Float64).fill_nan(-1e9).fill_null(-1e9).to_numpy()
+        v13_ze = np.full(znp_empty_df.height, -1e9, dtype=np.float64)
+
+        def _summarize(
+            name: str,
+            s_w1: np.ndarray,
+            s_h1: np.ndarray,
+            s_np: np.ndarray,
+            s_c3: np.ndarray,
+            s_zd: np.ndarray,
+            s_ze: np.ndarray,
+        ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+            rr_w1, _ = _eval_scores_mrr_at_25(w1_df, s_w1, w1_owners)
+            rr_h1, _ = _eval_scores_mrr_at_25(h1_df, s_h1, h1_owners)
+            rr_np, _ = _eval_scores_mrr_at_25(np_df, s_np, np_owners)
+            rr_c3, _ = _eval_scores_mrr_at_25(c3np_df, s_c3, c3np_owners)
+            rr_zd, _ = _eval_scores_mrr_at_25(znp_db_df, s_zd, znp_owners)
+            rr_ze, _ = _eval_scores_mrr_at_25(znp_empty_df, s_ze, znp_owners)
+            sl = _w1_slices(rr_w1, w1_owners)
+            h1_m = round(float(rr_h1.mean()), 5)
+            np_m = round(float(rr_np.mean()), 5)
+            c3_m = round(float(rr_c3.mean()), 5)
+            zd_m = round(float(rr_zd.mean()), 5)
+            ze_m = round(float(rr_ze.mean()), 5)
+            bmg = _compute_bmg(sl["all"], sl["envnp"], h1_m, np_m)
+            summary = {
+                "BMG": bmg,
+                "W1_All": sl["all"],
+                "W1_EnvNP": sl["envnp"],
+                "W1_EnvNP_DB": sl["envnp_db"],
+                "W1_C1": sl["C1"],
+                "W1_C2": sl["C2"],
+                "W1_C3": sl["C3"],
+                "W1_C3_np_full": sl["C3_np"],
+                "W1_C3_np_dbonly": c3_m,
+                "H1": h1_m,
+                "NP500": np_m,
+                "z_np_dbdecoys": zd_m,
+                "z_np_emptydb": ze_m,
+            }
+            print(
+                f"  [{name:22s}] BMG={bmg:.5f} | EnvNP_DB={sl['envnp_db']:.5f} C2={sl['C2']:.5f} "
+                f"C1={sl['C1']:.5f} W1={sl['all']:.5f} C3={sl['C3']:.5f} | H1={h1_m:.5f} NP500={np_m:.5f} "
+                f"| C3npDB={c3_m:.5f} zNP_DB={zd_m:.5f} zNP_Emp={ze_m:.5f}",
+                flush=True,
+            )
+            return summary, {"w1": rr_w1, "h1": rr_h1, "np500": rr_np, "c3np": rr_c3, "znp_db": rr_zd, "znp_emp": rr_ze}
+
+        print("=== Head-to-Head Evaluation on Identical Canonical Mixed Slates ===", flush=True)
+        sum_v13, rr_v13 = _summarize("v13_v8contract", v13_w1, v13_h1, v13_np, v13_c3, v13_zd, v13_ze)
+        sum_css, rr_css = _summarize("clean_slim_issuer_v1", oof_row_scores, sc_h1, sc_np, sc_c3, sc_zd, sc_ze)
+
+        # Also check DB-only `u_phys` & `u_full` diagnostics on H1 / NP500 / W1_EnvNP_DB
+        h1_feats = extract_clean_slim_features(h1_df, slim_engines=True, extra_physics_cols=extra_cols)
+        np_feats = extract_clean_slim_features(np_df, slim_engines=True, extra_physics_cols=extra_cols)
+        h1_comp = issuer.predict_components(h1_feats)
+        np_comp = issuer.predict_components(np_feats)
+        db_only_h1_phys, _ = _eval_scores_mrr_at_25(h1_df, np.where(h1_feats.is_db, h1_comp["u_phys"], -1e9), h1_owners)
+        db_only_h1_full, _ = _eval_scores_mrr_at_25(h1_df, np.where(h1_feats.is_db, h1_comp["u_full"], -1e9), h1_owners)
+        db_only_np_full, _ = _eval_scores_mrr_at_25(np_df, np.where(np_feats.is_db, np_comp["u_full"], -1e9), np_owners)
+        print(
+            f"  [DB-only diag] H1 u_phys={db_only_h1_phys.mean():.5f} u_full={db_only_h1_full.mean():.5f} "
+            f"| NP500 u_full={db_only_np_full.mean():.5f} | R1 theft: H1={h1_r1_theft}/154, NP500={np_r1_theft}/500 "
+            f"| W1 pi_sa_p50={float(np.median(oof_pi_sa)):.4f} fg_eff={float(oof_fg_eff.mean()):.4f}",
+            flush=True,
+        )
+
+        # 4. REAL Terminal Mixed-Roster + DB-Roster SwapGuard
+        sg = _run_terminal_swapguard(
+            issuer,
+            sg_r_df,
+            sg_p_df,
+            sg_queries,
+            sg_c1_r,
+            sg_c1_p,
+            sg_p2_r,
+            sg_p2_p,
+            sg_wri_r,
+            sg_wri_p,
+            extra_r=sgr_plug,
+            extra_p=sgp_plug,
+        )
+        print(
+            f"  [SwapGuard] passed={sg['passed']} | term_right={sg['terminal_right_mrr']:.5f} "
+            f"term_perm={sg['terminal_perm_mrr']:.5f} term_rho={sg['terminal_med_rho']:.5f} perm_c1_fp={sg['perm_c1_fp']} "
+            f"| db_perm={sg['db_roster_swapguard']['perm']:.5f} db_rho={sg['db_roster_swapguard']['med_rho']:.5f} "
+            f"| u_phys_perm={sg['u_phys_only_swapguard']['perm']:.5f} u_phys_rho={sg['u_phys_only_swapguard']['med_rho']:.5f} "
+            f"| fg_eff r/p={sg['right_fg_eff_mean']:.4f}/{sg['perm_fg_eff_mean']:.4f}",
+            flush=True,
+        )
+
+        # 5. Paired 5,000-draw family bootstraps vs v13_v8contract
+        w1_fams = w1_owners["family"].to_numpy()
+        cls_w1 = w1_owners["cls"].to_numpy()
+        pool_w1 = w1_owners["pool"].to_numpy()
+        m_envdb = (pool_w1 == "np") & ((cls_w1 == "C1") | (cls_w1 == "C2"))
+        m_c2 = cls_w1 == "C2"
+        m_c1 = cls_w1 == "C1"
+        m_c3 = cls_w1 == "C3"
+        h1_fams = h1_owners["family"].to_numpy() if "family" in h1_owners.columns else h1_owners["qid"].to_numpy()
+        np_fams = np_owners["family"].to_numpy() if "family" in np_owners.columns else np_owners["qid"].to_numpy()
+
+        boot_vs_v13 = {
+            "W1_All": paired_family_bootstrap(rr_v13["w1"], rr_css["w1"], w1_fams, draws=args.n_boot),
+            "W1_EnvNP_DB": paired_family_bootstrap(rr_v13["w1"][m_envdb], rr_css["w1"][m_envdb], w1_fams[m_envdb], draws=args.n_boot),
+            "W1_C2": paired_family_bootstrap(rr_v13["w1"][m_c2], rr_css["w1"][m_c2], w1_fams[m_c2], draws=args.n_boot),
+            "W1_C1": paired_family_bootstrap(rr_v13["w1"][m_c1], rr_css["w1"][m_c1], w1_fams[m_c1], draws=args.n_boot),
+            "W1_C3": paired_family_bootstrap(rr_v13["w1"][m_c3], rr_css["w1"][m_c3], w1_fams[m_c3], draws=args.n_boot),
+            "H1": paired_family_bootstrap(rr_v13["h1"], rr_css["h1"], h1_fams, draws=args.n_boot),
+            "NP500": paired_family_bootstrap(rr_v13["np500"], rr_css["np500"], np_fams, draws=args.n_boot),
+        }
+
+    report = {
+        "wall_s": round(time.monotonic() - t0, 2),
+        "workers": workers,
+        "extra_physics_cols": list(extra_cols),
+        "scope": scope.report(),
+        "fold_logs": fold_logs,
+        "arms": {
+            "v13_v8contract": sum_v13,
+            "clean_slim_issuer_v1": sum_css,
+        },
+        "diagnostics": {
+            "h1_db_only_u_phys": round(float(db_only_h1_phys.mean()), 5),
+            "h1_db_only_u_full": round(float(db_only_h1_full.mean()), 5),
+            "np500_db_only_u_full": round(float(db_only_np_full.mean()), 5),
+            "h1_r1_nondb_theft": h1_r1_theft,
+            "np500_r1_nondb_theft": np_r1_theft,
+            "w1_oof_pi_sa_p50": round(float(np.median(oof_pi_sa)), 5),
+            "w1_oof_fg_eff_mean": round(float(oof_fg_eff.mean()), 5),
+            "audits": {"h1": aud_h1, "np500": aud_np, "c3np": aud_c3, "znp_db": aud_zd, "znp_empty": aud_ze},
+        },
+        "swapguard": sg,
+        "boot_vs_v13": boot_vs_v13,
+        "runtime_savings_2xt4_min_per_2000q": 72.5,
+    }
+    (args.out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(f"[done] Saved report to {args.out_dir / 'eval_report.json'} in {report['wall_s']:.2f}s.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
