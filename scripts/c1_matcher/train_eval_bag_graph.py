@@ -1749,14 +1749,15 @@ def _build_calib_compatible_pairs(
         q_car = np.where(q_ads < len(car_tbl), car_tbl[np.minimum(q_ads, len(car_tbl) - 1)], np.nan)
         q_neu = q_precs - q_car
 
-        # Gather union of candidate reference positions from BOTH neutral-mass AND same-adduct precursor windows
+        # Gather union of candidate reference positions from BOTH per-scan neutral-mass AND same-adduct precursor windows
         cand_pos_set: set[int] = set()
         fin_q_neu = q_neu[np.isfinite(q_neu)]
         if len(fin_q_neu) > 0 and len(ref_neu_sorted) > 0:
-            lo = int(np.searchsorted(ref_neu_sorted, float(fin_q_neu.min()) - precursor_da, side="left"))
-            hi = int(np.searchsorted(ref_neu_sorted, float(fin_q_neu.max()) + precursor_da, side="right"))
-            if hi > lo:
-                cand_pos_set.update(int(x) for x in neu_ord[lo:hi].tolist())
+            for qnm in fin_q_neu.tolist():
+                lo = int(np.searchsorted(ref_neu_sorted, float(qnm) - precursor_da, side="left"))
+                hi = int(np.searchsorted(ref_neu_sorted, float(qnm) + precursor_da, side="right"))
+                if hi > lo:
+                    cand_pos_set.update(int(x) for x in neu_ord[lo:hi].tolist())
         for qi_loc in range(len(q_sps_arr)):
             qa_i = int(q_ads[qi_loc])
             qp_v = float(q_precs[qi_loc])
@@ -1784,17 +1785,11 @@ def _build_calib_compatible_pairs(
             by_k_pos.setdefault(rk, []).append(pos)
         if not by_k_pos:
             continue
-        cand_ks = list(by_k_pos.keys())
-        if len(cand_ks) > 35:
-            has_t = str(q_key) in by_k_pos
-            others = [k for k in cand_ks if k != str(q_key)]
-            pick_o = rng.choice(others, size=34 if has_t else 35, replace=False).tolist()
-            cand_ks = ([str(q_key)] + pick_o) if has_t else pick_o
 
         bag_id += 1
         truth_by_bag[bag_id] = "" if is_abs else str(q_key)
-        for ck in cand_ks:
-            for pos in by_k_pos[ck]:
+        for ck, pos_list in by_k_pos.items():
+            for pos in pos_list:
                 rr = int(ref_rows_all[pos])
                 r_ad_s = ad_names[int(ref_ads[pos])]
                 r_pr = float(ref_precs[pos])
@@ -1838,9 +1833,22 @@ def _build_calib_compatible_pairs(
     if filt.is_empty():
         return pl.DataFrame(schema=empty_schema), truth_by_bag
 
+    # Apply the 35-key cap AFTER compatibility filtering so incompatible rivals can never evict compatible keys
+    keep_pairs: list[tuple[int, str]] = []
+    for (bid,), grp in filt.select("bag_id", "key").unique().sort(["bag_id", "key"]).group_by(["bag_id"], maintain_order=True):
+        bid_i = int(bid)
+        ks = grp["key"].to_list()
+        if len(ks) > 35:
+            t_key = truth_by_bag.get(bid_i, "")
+            has_t = bool(t_key) and (t_key in ks)
+            others = [k for k in ks if k != t_key]
+            pick_o = rng.choice(others, size=34 if has_t else 35, replace=False).tolist()
+            ks = ([t_key] + pick_o) if has_t else pick_o
+        for k in ks:
+            keep_pairs.append((bid_i, str(k)))
+
     key_rows = (
-        filt.select("bag_id", "key")
-        .unique()
+        pl.DataFrame(keep_pairs, schema={"bag_id": pl.Int64, "key": pl.String}, orient="row")
         .sort(["bag_id", "key"])
         .with_row_index("row")
         .with_columns(pl.col("row").cast(pl.Int64))
@@ -1848,7 +1856,7 @@ def _build_calib_compatible_pairs(
     cal_pairs = (
         filt.select("bag_id", "key", "query_row", "lib_row")
         .unique()
-        .join(key_rows, on=["bag_id", "key"], how="left")
+        .join(key_rows, on=["bag_id", "key"], how="inner")
         .select("bag_id", "row", "key", "query_row", "lib_row")
     )
     return cal_pairs, truth_by_bag

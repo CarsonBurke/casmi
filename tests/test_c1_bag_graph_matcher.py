@@ -1642,4 +1642,56 @@ def test_p1_same_adduct_dimer_pair_parity_serving_and_calibration(tmp_path: Path
     assert cal_pairs.select("query_row", "lib_row").to_dicts() == [{"query_row": 0, "lib_row": 1}]
 
 
+def test_p1_calib_filter_before_35_key_cap_no_eviction_by_incompatible_rivals(tmp_path: Path) -> None:
+    """P1: Filtering runs BEFORE the 35-key cap so 100 incompatible 300 Da rivals in a [200, 400] Da span never evict 200/400 Da keys."""
+    import sys
+
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from scripts.c1_matcher.train_eval_bag_graph import _build_calib_compatible_pairs
+
+    # Query bag spans neutral masses 200 Da and 400 Da; 100 incompatible rivals sit at 300 Da;
+    # two compatible non-truth candidates sit at 200 Da and 400 Da.
+    scans = [
+        {"mol_id": 0, "lib": "qlib", "adduct": "[M+H]+", "pmz": 200.100 + PROTON, "mz": [100.05, 150.08], "inten": [1.0, 0.7]},
+        {"mol_id": 0, "lib": "qlib", "adduct": "[M+H]+", "pmz": 400.200 + PROTON, "mz": [120.05, 250.10], "inten": [1.0, 0.7]},
+        {"mol_id": 1, "lib": "rlib", "adduct": "[M+H]+", "pmz": 200.100 + PROTON, "mz": [100.05, 150.08], "inten": [1.0, 0.7]},
+        {"mol_id": 2, "lib": "rlib", "adduct": "[M+H]+", "pmz": 400.200 + PROTON, "mz": [120.05, 250.10], "inten": [1.0, 0.7]},
+    ]
+    ref_rows = [2, 3]
+    ref_keys = ["COMPAT200AAAAA", "COMPAT400AAAAA"]
+    ref_libs = ["rlib", "rlib"]
+    for i in range(100):
+        scans.append(
+            {
+                "mol_id": 100 + i,
+                "lib": "rlib",
+                "adduct": "[M+H]+",
+                "pmz": 300.150 + PROTON,
+                "mz": [110.05, 210.09],
+                "inten": [1.0, 0.6],
+            }
+        )
+        ref_rows.append(4 + i)
+        ref_keys.append(f"RIVAL{i:09d}")
+        ref_libs.append("rlib")
+
+    store = _make_store(tmp_path, "calib_35cap_span", scans)
+    val_groups = pl.DataFrame({"key": ["QUERYBAGAAAAAA"], "lib_canon": ["qlib"], "spectra": [[0, 1]]})
+    clean_ref = pl.DataFrame({"spec_row": ref_rows, "key": ref_keys, "lib_canon": ref_libs})
+    cal_pairs, _ = _build_calib_compatible_pairs(
+        val_groups,
+        clean_ref,
+        store,
+        np.arange(len(scans), dtype=np.int64),
+        absent_keys={"QUERYBAGAAAAAA"},
+        precursor_da=0.05,
+        rng=np.random.default_rng(42),
+    )
+    assert set(cal_pairs["key"].to_list()) == {"COMPAT200AAAAA", "COMPAT400AAAAA"}
+    assert cal_pairs.select("query_row", "lib_row").sort(["query_row", "lib_row"]).to_dicts() == [
+        {"query_row": 0, "lib_row": 2},
+        {"query_row": 1, "lib_row": 3},
+    ]
 
