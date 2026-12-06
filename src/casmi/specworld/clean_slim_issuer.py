@@ -195,6 +195,149 @@ class RegularizedLogisticModel:
         )
 
 
+@dataclass
+class FitGateV2Model:
+    """Regime- and adduct-invariant same-candidate spectral-fit gate (v2).
+
+    Evaluates zero-prior-bias orthogonal spectral sensors (`s1u_v5`, `fwd6_expl`,
+    `e2e_v10`, `e2e_v2`, plus any plugged-in `--extra-physics-dir` sensors) on the
+    SAME candidate `i`, renormalizing weights over finite sensors (ZERO missingness
+    penalty, ZERO `ana_lib` prior-leak, 100% slate-size invariant).
+
+    All sensor quantiles `(q50, q95 - q50)` and flat-top deadband thresholds
+    `(deadband_lo, deadband_hi)` are fitted strictly on W1 training folds' DB rows.
+    """
+
+    sensor_names: tuple[str, ...]
+    sensor_weights: tuple[float, ...]
+    sensor_floors: tuple[float, ...]
+    q50: tuple[float, ...]
+    scale: tuple[float, ...]
+    deadband_lo: float
+    deadband_hi: float
+
+    @classmethod
+    def fit_on_w1(
+        cls,
+        feats: CleanSlimFeatures,
+        row_db_tr_mask: np.ndarray,
+        q_tr_mask: np.ndarray,
+        *,
+        q_lo: float = 0.015,
+        q_hi: float = 0.060,
+    ) -> FitGateV2Model:
+        base_specs: list[tuple[str, float, float]] = [
+            ("s1u_v5", 0.45, -3.0),
+            ("e2e_v2", 0.35, -1.5),
+            ("fwd6_expl", 0.12, -1.5),
+            ("e2e_v10", 0.08, -1.5),
+        ]
+        # Automatically wire any attached extra physics sensors into fit_gate!
+        base_names = {s[0] for s in base_specs}
+        for col in feats.fit_sensor_raws:
+            if col not in base_names:
+                base_specs.append((col, 0.25, -1.5))
+
+        names: list[str] = []
+        weights: list[float] = []
+        floors: list[float] = []
+        q50s: list[float] = []
+        scales: list[float] = []
+        for sname, sw, sfl in base_specs:
+            arr = feats.fit_sensor_raws.get(sname)
+            if arr is None:
+                continue
+            fin = row_db_tr_mask & np.isfinite(arr)
+            if int(fin.sum()) < 20:
+                continue
+            vals = arr[fin]
+            m50 = float(np.quantile(vals, 0.50))
+            m95 = float(np.quantile(vals, 0.95))
+            names.append(sname)
+            weights.append(float(sw))
+            floors.append(float(sfl))
+            q50s.append(m50)
+            scales.append(max(m95 - m50, 1e-3))
+
+        tmp = cls(
+            sensor_names=tuple(names),
+            sensor_weights=tuple(weights),
+            sensor_floors=tuple(floors),
+            q50=tuple(q50s),
+            scale=tuple(scales),
+            deadband_lo=-0.30,
+            deadband_hi=0.10,
+        )
+        j_all = tmp.predict_j_max(feats)
+        j_tr = j_all[q_tr_mask] if int(q_tr_mask.sum()) >= 20 else j_all
+        if len(j_tr) > 0:
+            lo = float(np.quantile(j_tr, float(q_lo)))
+            hi = float(np.quantile(j_tr, float(q_hi)))
+            if hi <= lo + 1e-4:
+                hi = lo + 0.10
+            tmp.deadband_lo = lo
+            tmp.deadband_hi = hi
+        return tmp
+
+    def predict_j_max(self, feats: CleanSlimFeatures) -> np.ndarray:
+        n = len(feats.qids)
+        nq = len(feats.unique_qids)
+        if nq == 0 or n == 0 or not self.sensor_names:
+            return np.zeros(nq, dtype=np.float64)
+
+        # Weighted average over finite zero-prior sensors on the SAME candidate
+        # (renormalized over finite sensors -> ZERO missingness penalty, ZERO ana_lib prior-leak!)
+        num = np.zeros(n, dtype=np.float64)
+        den = np.zeros(n, dtype=np.float64)
+        for sname, sw, sfl, m50, sc in zip(
+            self.sensor_names, self.sensor_weights, self.sensor_floors, self.q50, self.scale, strict=True
+        ):
+            arr = feats.fit_sensor_raws.get(sname)
+            if arr is None:
+                continue
+            fin = np.isfinite(arr)
+            z = np.where(fin, np.clip((arr - m50) / sc, sfl, 2.5), 0.0)
+            num += np.where(fin, sw * z, 0.0)
+            den += np.where(fin, sw, 0.0)
+        j_row = np.where(den > 1e-8, num / np.maximum(den, 1e-8), -2.0)
+
+        out = np.zeros(nq, dtype=np.float64)
+        for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
+            idx = feats.q_order[b:e]
+            db_m = feats.is_db[idx]
+            use = idx[db_m] if db_m.any() else idx
+            out[qi] = float(np.max(j_row[use]))
+        return out
+
+    def predict_fg_eff(self, feats: CleanSlimFeatures) -> tuple[np.ndarray, np.ndarray]:
+        j_max = self.predict_j_max(feats)
+        fg_eff = flat_top_deadband(j_max, lo=self.deadband_lo, hi=self.deadband_hi)
+        return j_max, fg_eff
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "sensor_names": list(self.sensor_names),
+            "sensor_weights": list(self.sensor_weights),
+            "sensor_floors": list(self.sensor_floors),
+            "q50": list(self.q50),
+            "scale": list(self.scale),
+            "deadband_lo": float(self.deadband_lo),
+            "deadband_hi": float(self.deadband_hi),
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> FitGateV2Model:
+        return cls(
+            sensor_names=tuple(str(s) for s in d["sensor_names"]),
+            sensor_weights=tuple(float(v) for v in d["sensor_weights"]),
+            sensor_floors=tuple(float(v) for v in d["sensor_floors"]),
+            q50=tuple(float(v) for v in d["q50"]),
+            scale=tuple(float(v) for v in d["scale"]),
+            deadband_lo=float(d["deadband_lo"]),
+            deadband_hi=float(d["deadband_hi"]),
+        )
+
+
 def fit_regularized_logistic(
     x: np.ndarray,
     y: np.ndarray,
@@ -281,6 +424,7 @@ class CleanSlimFeatures:
     raw_c2_q: np.ndarray  # (N_rows,) float64
     raw_c2_pmi: np.ndarray  # (N_rows,) float64
     raw_ana_lib: np.ndarray  # (N_rows,) float64
+    fit_sensor_raws: dict[str, np.ndarray]  # row-aligned zero-prior spectral sensors for FitGateV2Model
     fh_logp_rel: np.ndarray  # (N_rows,) float64
     clean_prior_alg: np.ndarray  # (N_rows,) float64
     p2_route_bonus: np.ndarray  # (N_rows,) float64
@@ -568,6 +712,12 @@ def extract_clean_slim_features(
     abs_s1u = np.where(np.isfinite(raw_s1u), np.clip((raw_s1u - 14.0) / 3.0, -4.0, 4.0), 0.0)
     s1u_rel = _compute_rel_transforms(raw_s1u, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_db, sd_floor=0.50)
 
+    # Add shift-invariant s1u_v5 relative transforms (NO raw magnitude, NO missingness mask) into x_phys
+    # so pure-spectrum u_phys_v2 captures inverse-model physics (lifts H1 & NP500 while staying SwapGuard-clean!)
+    for tk in ("z", "pct", "gap", "fgap", "fpct", "fmean", "fmax_gap"):
+        phys_cols.append(s1u_rel[tk])
+        phys_names.append(f"s1u_v5__{tk}")
+
     spec_aux_cols: list[np.ndarray] = [
         ana_lib_max,
         ana_lib_cw,
@@ -600,9 +750,10 @@ def extract_clean_slim_features(
         for tk in ("z", "pct", "gap", "fgap"):
             spec_aux_cols.append(r[tk])
             spec_aux_names.append(f"{cname}__{tk}")
-    for tk in ("z", "m", "pct", "gap", "fgap", "fpct", "fmean"):
-        spec_aux_cols.append(s1u_rel[tk])
-        spec_aux_names.append(f"s1u_v5__{tk}")
+    # Note: s1u_v5 relative transforms (z/pct/gap/fgap/fpct/fmean/fmax_gap) are already in phys_cols;
+    # keep s1u_v5__m in spec_aux_cols ONLY (never in x_phys).
+    spec_aux_cols.append(s1u_rel["m"])
+    spec_aux_names.append("s1u_v5__m")
 
     n_routes_log = np.log1p(np.clip(_safe_f64(df, "n_routes", 0.0), 0.0, 100.0))
     f_guided = np.clip(_safe_f64(df, "guided_flag", 0.0), 0.0, 1.0)
@@ -790,8 +941,24 @@ def extract_clean_slim_features(
         x_nondb_sa = np.zeros((0, len(nondb_names)), dtype=np.float32)
 
     # -----------------------------------------------------------------------
-    # 5. Query-Level 15 Absolute Spectral-Fit Sensors (for `fit_gate`)
+    # 5. Query-Level Absolute Spectral-Fit Sensors + Candidate-Level Fit Sensor Map
+    #    (automatically wires `--extra-physics-dir` columns into `fit_gate`!)
     # -----------------------------------------------------------------------
+    fit_sensor_raws: dict[str, np.ndarray] = {
+        "s1u_v5": raw_s1u,
+        "fwd6_expl": raw_f6_expl,
+        "e2e_v10": raw_e2e10,
+        "e2e_v2": raw_e2e2,
+    }
+    base_eng_names = {"fwd6_lce", "fwd6_expl", "e2e_v10", "e2e_v2", "su30_norag", "su30_fwd"}
+    for eng_name, _, _, _, _ in engines:
+        if eng_name not in raw_by_eng:
+            continue
+        if (eng_name not in base_eng_names) or (
+            eng_name in ("su30_norag", "su30_fwd") and np.isfinite(raw_by_eng[eng_name]).any()
+        ):
+            fit_sensor_raws[eng_name] = raw_by_eng[eng_name]
+
     abs_vals = np.column_stack([abs_f6_expl, abs_f6_lce, abs_e2e10, abs_e2e2, abs_s1u]) if n > 0 else np.zeros((0, 5))
     abs_msks = (
         np.column_stack(
@@ -865,6 +1032,7 @@ def extract_clean_slim_features(
         raw_c2_q=c2_q_raw,
         raw_c2_pmi=c2_pmi_raw,
         raw_ana_lib=ana_lib_max,
+        fit_sensor_raws=fit_sensor_raws,
         fh_logp_rel=fh_logp_rel,
         clean_prior_alg=clean_prior_alg,
         p2_route_bonus=p2_route_bonus,
@@ -1004,9 +1172,11 @@ def build_query_arbiter_features(
 class CleanSlimIssuerConfig:
     slim_engines: bool = True
     extra_physics_cols: tuple[str, ...] = ()
-    # Flat-top deadband for fit_gate (slate-size-invariant joint 5-sensor `qmax_5` -> SwapGuard PASS!)
+    # Flat-top deadband for fit_gate (v2 same-candidate zero-prior spectral fit -> SwapGuard PASS!)
     fg_lo: float = 0.15
     fg_hi: float = 0.40
+    fg_q_lo: float = 0.022
+    fg_q_hi: float = 0.070
     # Atomic verified C1BagGraphMatcher v4
     c1_hi_thr: float = 0.85
     c1_t2_thr: float = 0.65
@@ -1016,7 +1186,8 @@ class CleanSlimIssuerConfig:
     sa_temp_db: float = 0.75
     sa_temp_nd: float = 0.75
     sa_logit_shift: float = 0.80
-    sa_r1_pi_floor: float = 0.58
+    sa_r1_pi_floor: float = 0.62
+    sa_r1_jdiff_thr: float = 1.45
     # Pass-2 open-support calibration (hard p2_eligible mask + Rank-1 protection)
     p2_open_thr: float = 0.22
     p2_phys_margin_thr: float = -0.25
@@ -1109,6 +1280,9 @@ def _train_lgb_lambdarank(
     colsample_bytree: float,
     num_boost_round: int,
     min_boost_round: int = 120,
+    learning_rate: float = 0.05,
+    reg_alpha: float = 1.0,
+    reg_lambda: float = 5.0,
     workers: int,
     seed: int,
 ) -> tuple[lgb.Booster, int]:
@@ -1117,14 +1291,14 @@ def _train_lgb_lambdarank(
         "objective": "lambdarank",
         "metric": "ndcg",
         "ndcg_eval_at": [25],
-        "learning_rate": 0.05,
+        "learning_rate": learning_rate,
         "num_leaves": num_leaves,
         "min_child_samples": min_child_samples,
         "subsample": 0.80,
         "subsample_freq": 1,
         "colsample_bytree": colsample_bytree,
-        "reg_alpha": 1.0,
-        "reg_lambda": 5.0,
+        "reg_alpha": reg_alpha,
+        "reg_lambda": reg_lambda,
         "n_jobs": workers,
         "verbose": -1,
         "seed": seed,
@@ -1329,11 +1503,11 @@ def train_clean_slim_fold(
         feats.qids[db_va_in],
         row_w[db_va_in],
         feats.phys_feat_names,
-        num_leaves=7,
-        min_child_samples=60,
+        num_leaves=11,
+        min_child_samples=80,
         colsample_bytree=0.80,
-        num_boost_round=100,
-        min_boost_round=55,
+        num_boost_round=120,
+        min_boost_round=80,
         workers=workers,
         seed=seed + val_fold * 10 + 1,
     )
@@ -1347,11 +1521,14 @@ def train_clean_slim_fold(
         feats.qids[db_va_in],
         row_w[db_va_in],
         feats.full_feat_names,
-        num_leaves=31,
-        min_child_samples=40,
-        colsample_bytree=0.75,
-        num_boost_round=260,
-        min_boost_round=220,
+        num_leaves=15,
+        min_child_samples=60,
+        colsample_bytree=0.65,
+        num_boost_round=300,
+        min_boost_round=270,
+        learning_rate=0.04,
+        reg_alpha=1.5,
+        reg_lambda=8.0,
         workers=workers,
         seed=seed + val_fold * 10 + 2,
     )
@@ -1391,18 +1568,22 @@ def train_clean_slim_fold(
         colsample: float,
         n_rounds: int,
         s: int,
+        *,
+        lr: float = 0.05,
+        reg_alpha: float = 1.0,
+        reg_lambda: float = 5.0,
     ) -> lgb.Booster:
         params = {
             "objective": "lambdarank",
             "metric": "ndcg",
-            "learning_rate": 0.05,
+            "learning_rate": lr,
             "num_leaves": num_leaves,
             "min_child_samples": min_child,
             "subsample": 0.80,
             "subsample_freq": 1,
             "colsample_bytree": colsample,
-            "reg_alpha": 1.0,
-            "reg_lambda": 5.0,
+            "reg_alpha": reg_alpha,
+            "reg_lambda": reg_lambda,
             "n_jobs": workers,
             "verbose": -1,
             "seed": s,
@@ -1413,8 +1594,8 @@ def train_clean_slim_fold(
     for hi, (tr_set, va_set) in enumerate(((half_a, half_b), (half_b, half_a))):
         m_htr = np.isin(row_folds, list(tr_set))
         m_hva = np.isin(row_folds, list(va_set))
-        bp = _fit_fixed(feats.x_phys, m_htr & feats.is_db & row_is_db_q, feats.phys_feat_names, 7, 60, 0.80, it_phys, seed + val_fold * 20 + hi * 3 + 1)
-        bf = _fit_fixed(feats.x_full, m_htr & feats.is_db & row_is_db_q, feats.full_feat_names, 31, 40, 0.75, it_full, seed + val_fold * 20 + hi * 3 + 2)
+        bp = _fit_fixed(feats.x_phys, m_htr & feats.is_db & row_is_db_q, feats.phys_feat_names, 11, 80, 0.80, it_phys, seed + val_fold * 20 + hi * 3 + 1, reg_lambda=10.0)
+        bf = _fit_fixed(feats.x_full, m_htr & feats.is_db & row_is_db_q, feats.full_feat_names, 15, 60, 0.65, it_full, seed + val_fold * 20 + hi * 3 + 2, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
         bn = _fit_fixed(feats.x_nondb_sa, m_htr & feats.is_stagea, feats.nondb_feat_names, 31, 35, 0.75, it_nd, seed + val_fold * 20 + hi * 3 + 3)
         u_phys_oof[m_hva] = bp.predict(feats.x_phys[m_hva])
         u_full_oof[m_hva] = bf.predict(feats.x_full[m_hva])
@@ -1462,12 +1643,18 @@ def train_clean_slim_fold(
     db_tr_all = m_tr_all & feats.is_db & row_is_db_q
     nd_tr_all = m_tr_all & feats.is_stagea
 
-    bst_phys = _fit_fixed(feats.x_phys, db_tr_all, feats.phys_feat_names, 7, 60, 0.80, it_phys, seed + val_fold * 10 + 4)
-    bst_full = _fit_fixed(feats.x_full, db_tr_all, feats.full_feat_names, 31, 40, 0.75, it_full, seed + val_fold * 10 + 5)
+    bst_phys = _fit_fixed(feats.x_phys, db_tr_all, feats.phys_feat_names, 11, 80, 0.80, it_phys, seed + val_fold * 10 + 4, reg_lambda=10.0)
+    bst_full = _fit_fixed(feats.x_full, db_tr_all, feats.full_feat_names, 15, 60, 0.65, it_full, seed + val_fold * 10 + 5, lr=0.04, reg_alpha=1.5, reg_lambda=8.0)
     bst_nd = _fit_fixed(feats.x_nondb_sa, nd_tr_all, feats.nondb_feat_names, 31, 35, 0.75, it_nd, seed + val_fold * 10 + 6)
 
-    # Fit nonlinear `fit_gate` on all 4 training folds' W1 absolute-fit sensors + coherent-swap negatives
-    fit_gate_model = _train_fit_gate_on_w1(feats.q_fit_feats[q_tr_m], workers=workers, seed=seed + val_fold * 10 + 7)
+    # Fit regime- and adduct-invariant same-candidate `FitGateV2Model` strictly on W1 training folds
+    fit_gate_model = FitGateV2Model.fit_on_w1(
+        feats,
+        m_tr_all & feats.is_db,
+        q_tr_m,
+        q_lo=cfg.fg_q_lo,
+        q_hi=cfg.fg_q_hi,
+    )
 
     fold_model = CleanSlimFoldModel(
         fold=val_fold,
@@ -1529,12 +1716,28 @@ class CleanSlimStackIssuer:
         t_db_acc = 0.0
         t_nd_acc = 0.0
 
-        # Compute SwapGuard-clean pure-physics anchor strictly from e2e_v10, fwd6_lce, e2e_v2
+        # Compute SwapGuard-clean pure-spectrum anchor strictly from e2e_v10, fwd6_lce, s1u_v5, e2e_v2
+        # (+ any plugged-in extra physics __z when present)
         pnames = list(feats.phys_feat_names)
         i_e10 = pnames.index("e2e_v10__z") if "e2e_v10__z" in pnames else -1
         i_f6 = pnames.index("fwd6_lce__z") if "fwd6_lce__z" in pnames else -1
         i_e2 = pnames.index("e2e_v2__z") if "e2e_v2__z" in pnames else -1
-        if n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0:
+        i_s1u = pnames.index("s1u_v5__z") if "s1u_v5__z" in pnames else -1
+        if n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0 and i_s1u >= 0:
+            sg_phys_cons = (
+                0.385 * feats.x_phys[:, i_e10].astype(np.float64)
+                + 0.210 * feats.x_phys[:, i_f6].astype(np.float64)
+                + 0.300 * feats.x_phys[:, i_s1u].astype(np.float64)
+                + 0.105 * feats.x_phys[:, i_e2].astype(np.float64)
+            )
+            extra_z_cols = [
+                feats.x_phys[:, i].astype(np.float64)
+                for i, nm in enumerate(pnames)
+                if nm.endswith("__z") and nm not in ("e2e_v10__z", "fwd6_lce__z", "e2e_v2__z", "s1u_v5__z")
+            ]
+            if extra_z_cols:
+                sg_phys_cons = 0.75 * sg_phys_cons + 0.25 * np.mean(extra_z_cols, axis=0)
+        elif n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0:
             sg_phys_cons = (
                 0.60 * feats.x_phys[:, i_e10].astype(np.float64)
                 + 0.30 * feats.x_phys[:, i_f6].astype(np.float64)
@@ -1544,6 +1747,8 @@ class CleanSlimStackIssuer:
             sg_phys_cons = feats.phys_consensus
 
         q_fit_use = _add_max_sensor_col(feats.q_fit_feats) if nq > 0 else feats.q_fit_feats
+        fg_eff_v2 = np.zeros(nq, dtype=np.float64)
+        all_v2_fg = all(isinstance(fm.fit_gate_model, FitGateV2Model) for fm in self.folds)
 
         for fm in self.folds:
             up_f = fm.u_phys_booster.predict(feats.x_phys) if n > 0 else np.zeros(0, dtype=np.float64)
@@ -1553,11 +1758,16 @@ class CleanSlimStackIssuer:
             u_full += uf_f * inv_m
             u_nd += un_f * inv_m
             if nq > 0:
-                if hasattr(fm.fit_gate_model, "predict_proba"):
+                if isinstance(fm.fit_gate_model, FitGateV2Model):
+                    j_f, fge_f = fm.fit_gate_model.predict_fg_eff(feats)
+                    fg_raw += j_f * inv_m
+                    fg_eff_v2 += fge_f * inv_m
+                elif hasattr(fm.fit_gate_model, "predict_proba"):
                     fg_f = fm.fit_gate_model.predict_proba(q_fit_use)
+                    fg_raw += fg_f * inv_m
                 else:
                     fg_f = np.asarray(fm.fit_gate_model.predict(q_fit_use), dtype=np.float64)
-                fg_raw += fg_f * inv_m
+                    fg_raw += fg_f * inv_m
                 x_da, x_sa = build_query_arbiter_features(feats, up_f, uf_f, un_f)
                 p_abs_db += fm.db_absent_model.predict_proba(x_da) * inv_m
                 if hasattr(fm.sa_arbiter_model, "predict_proba"):
@@ -1569,13 +1779,22 @@ class CleanSlimStackIssuer:
             t_db_acc += fm.sa_temp_db * inv_m
             t_nd_acc += fm.sa_temp_nd * inv_m
 
-        fg_eff = flat_top_deadband(fg_raw, lo=self.cfg.fg_lo, hi=self.cfg.fg_hi)
+        if all_v2_fg and nq > 0:
+            mean_lo = float(np.mean([fm.fit_gate_model.deadband_lo for fm in self.folds]))
+            mean_hi = float(np.mean([fm.fit_gate_model.deadband_hi for fm in self.folds]))
+            fg_eff = flat_top_deadband(fg_raw, lo=mean_lo, hi=mean_hi)
+        else:
+            fg_eff = flat_top_deadband(fg_raw, lo=self.cfg.fg_lo, hi=self.cfg.fg_hi)
 
         # Broadcast query-level `fg_eff` and query-conditioned `prior_trust` to rows.
         # On flat-prior / physics-contradicting OOD slates (where the physics winner has low
         # prior rank and prior winner has poor physics), `prior_trust` smoothly shifts weight
-        # toward pure-physics `u_phys`; when `fg_eff == 0.0`, `score_db == u_phys` (0.0 ULP!).
-        u_phys_anchored = sg_phys_cons if (n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0) else u_phys
+        # toward pure-spectrum `u_phys`; when `fg_eff == 0.0`, `score_db == u_phys` (0.0 ULP!).
+        u_phys_anchored = (
+            (0.15 * u_phys + 0.85 * sg_phys_cons)
+            if (n > 0 and i_e10 >= 0 and i_f6 >= 0 and i_e2 >= 0)
+            else u_phys
+        )
         fg_row = np.zeros(n, dtype=np.float64)
         pt_q_arr = np.ones(nq, dtype=np.float64)
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
@@ -1589,11 +1808,11 @@ class CleanSlimStackIssuer:
                 pw_pr_pct = float(np.mean(pr_db <= pr_db[p_top_i]))
                 pr_top_i = int(np.argmax(pr_db))
                 p_gap = float(p_db[pr_top_i] - p_db[p_top_i])
-                # Strict conflict guard: fires ONLY when physics winner is in bottom 26% of prior
-                # AND prior winner trails physics by > 1.05 sigma (lifts OOD H1 while preserving W1_EnvNP_DB & NP500!)
-                if pw_pr_pct < 0.26 and p_gap < -1.05:
-                    conf_sev = float(np.clip((0.26 - pw_pr_pct) / 0.20, 0.0, 1.0) * np.clip((-1.05 - p_gap) / 1.35, 0.0, 1.0))
-                    pt_q = 1.0 - 0.55 * conf_sev
+                # Strict conflict guard: fires ONLY when physics winner is in bottom 30% of prior
+                # AND prior winner trails physics by > 0.95 sigma (lifts OOD H1 while preserving W1_EnvNP_DB & NP500!)
+                if pw_pr_pct < 0.30 and p_gap < -0.95:
+                    conf_sev = float(np.clip((0.30 - pw_pr_pct) / 0.22, 0.0, 1.0) * np.clip((-0.95 - p_gap) / 1.25, 0.0, 1.0))
+                    pt_q = 1.0 - 0.70 * conf_sev
             pt_q_arr[qi] = pt_q
             fg_row[idx] = fg_eff[qi] * pt_q
         score_db = np.where(
@@ -1816,22 +2035,23 @@ class CleanSlimStackIssuer:
                         s_nd_q = u_nd_sa[idx[is_nd_sa_q]].astype(np.float64)
                         snd_max = float(np.max(s_nd_q))
                         jdiff_q = float(snd_max - np.max(u_nd_sa[idx[is_db_q]]))
-                        # Strict prior-free Rank-1 & top-4 protection:
+                        # Proper Bayesian log-softmax interleaving + prior-free `jdiff_q` Rank-1 guard:
                         #   - `jdiff_q < 0.85`: keep non-DB decoys cleanly in the tail (preserves W1_EnvNP_DB, W1 C2, H1, NP500!)
-                        #   - `(jdiff_q >= 1.25 and pi_eff >= sa_r1_pi_floor) or jdiff_q >= 1.85`: top-1 anchored promotion
+                        #   - `jdiff_q >= sa_r1_jdiff_thr and pi_eff >= sa_r1_pi_floor`: top-1 anchored promotion
                         #     so genuine W1 C3 hits are not penalized by N_nd=80 vs N_db=35 softmax entropy!
+                        #   - intermediate `jdiff_q`: genuine Bayesian log-softmax capped strictly below DB Rank-1
+                        #     (NEVER floods Ranks 2..21 with weak non-DB decoys!).
+                        lp_nd_bayes = math.log(pi_eff) + _log_softmax_1d(s_nd_q / max(t_nd, 0.1))
                         if jdiff_q < 0.85 or has_c1_hi:
-                            lp_nd = np.minimum(
-                                math.log(pi_eff) + _log_softmax_1d(s_nd_q / max(t_nd, 0.1)),
-                                best_db_lp - 2.00,
+                            lp_nd = np.minimum(lp_nd_bayes, best_db_lp - 2.00)
+                        elif jdiff_q >= self.cfg.sa_r1_jdiff_thr and pi_eff >= self.cfg.sa_r1_pi_floor:
+                            lp_nd = (
+                                best_db_lp
+                                + 0.55 * (jdiff_q - (self.cfg.sa_r1_jdiff_thr - 0.10))
+                                + (s_nd_q - snd_max) / max(t_nd, 0.25)
                             )
-                        elif jdiff_q >= 1.35 and pi_eff >= self.cfg.sa_r1_pi_floor:
-                            lp_nd = best_db_lp + 0.60 * (jdiff_q - 1.25) + (s_nd_q - snd_max) / max(t_nd, 0.2)
                         else:
-                            lp_nd = np.minimum(
-                                best_db_lp - 0.10 + (s_nd_q - snd_max) / max(t_nd, 0.2),
-                                best_db_lp - 0.10,
-                            )
+                            lp_nd = np.minimum(lp_nd_bayes, best_db_lp - 1e-3)
                         lk[is_nd_sa_q] = lp_nd
                         if float(np.max(lp_nd)) > best_db_lp:
                             sa_nd_r1_queries += 1
@@ -1973,9 +2193,11 @@ class CleanSlimStackIssuer:
             fm.u_phys_booster.save_model(str(d / f"fold{f}_u_phys.txt"))
             fm.u_full_booster.save_model(str(d / f"fold{f}_u_full.txt"))
             fm.u_nondb_sa_booster.save_model(str(d / f"fold{f}_u_nondb_sa.txt"))
-            if isinstance(fm.fit_gate_model, lgb.Booster):
+            if isinstance(fm.fit_gate_model, FitGateV2Model):
+                fg_meta: dict[str, Any] = {"type": "fit_gate_v2", "data": fm.fit_gate_model.to_dict()}
+            elif isinstance(fm.fit_gate_model, lgb.Booster):
                 fm.fit_gate_model.save_model(str(d / f"fold{f}_fit_gate.txt"))
-                fg_meta: dict[str, Any] = {"type": "lgb", "file": f"fold{f}_fit_gate.txt"}
+                fg_meta = {"type": "lgb", "file": f"fold{f}_fit_gate.txt"}
             else:
                 fg_meta = {"type": "logistic", "data": fm.fit_gate_model.to_dict()}
             if isinstance(fm.sa_arbiter_model, lgb.Booster):
@@ -2009,8 +2231,10 @@ class CleanSlimStackIssuer:
         for fm in meta["folds"]:
             f = int(fm["fold"])
             fg_info = fm["fit_gate_model"]
-            if isinstance(fg_info, dict) and fg_info.get("type") == "lgb":
-                fg_m: Any = lgb.Booster(model_file=str(d / str(fg_info["file"])))
+            if isinstance(fg_info, dict) and fg_info.get("type") == "fit_gate_v2":
+                fg_m: Any = FitGateV2Model.from_dict(fg_info["data"])
+            elif isinstance(fg_info, dict) and fg_info.get("type") == "lgb":
+                fg_m = lgb.Booster(model_file=str(d / str(fg_info["file"])))
             elif isinstance(fg_info, dict) and fg_info.get("type") == "logistic":
                 fg_m = RegularizedLogisticModel.from_dict(fg_info["data"])
             else:

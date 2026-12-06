@@ -14,6 +14,7 @@ from casmi.specworld.clean_slim_issuer import (
     CleanSlimFoldModel,
     CleanSlimIssuerConfig,
     CleanSlimStackIssuer,
+    FitGateV2Model,
     RegularizedLogisticModel,
     attach_extra_physics_parquets,
     extract_clean_slim_features,
@@ -404,4 +405,49 @@ def test_extra_physics_plugin_interface(tmp_path: Path) -> None:
     assert attached == ("sm_phys_score",)
     feats = extract_clean_slim_features(df_enr, slim_engines=True, extra_physics_cols=attached)
     assert "sm_phys_score__z" in feats.phys_feat_names
+    assert "sm_phys_score" in feats.fit_sensor_raws
     assert_clean_feature_names(feats.phys_feat_names, slim_engines=True)
+
+
+def test_fit_gate_v2_wires_extra_physics_and_is_prior_invariant(tmp_path: Path) -> None:
+    df = _make_synthetic_slate(n_q=10, n_db=6, n_nd=2, n_p2=0, seed=41)
+    plug_p = tmp_path / "specuni_v31.parquet"
+    pl.DataFrame(
+        {
+            "qid": df["qid"],
+            "metric_key": df["metric_key"],
+            "su31_phys": np.linspace(-2.0, 3.0, df.height),
+        }
+    ).write_parquet(plug_p)
+
+    df_enr, attached = attach_extra_physics_parquets(df, [plug_p], slim_engines=True)
+    assert attached == ("su31_phys",)
+    feats = extract_clean_slim_features(df_enr, slim_engines=True, extra_physics_cols=attached)
+    assert "plug_su31_phys" in feats.fit_sensor_raws
+
+    fg = FitGateV2Model.fit_on_w1(
+        feats,
+        feats.is_db,
+        np.ones(len(feats.unique_qids), dtype=np.bool_),
+        q_lo=0.05,
+        q_hi=0.20,
+    )
+    assert "plug_su31_phys" in fg.sensor_names
+    assert "ana_lib" not in fg.sensor_names
+
+    # JSON round-trip preserves exact j_max and fg_eff
+    fg_rt = FitGateV2Model.from_dict(fg.to_dict())
+    j1, e1 = fg.predict_fg_eff(feats)
+    j2, e2 = fg_rt.predict_fg_eff(feats)
+    np.testing.assert_array_equal(j1, j2)
+    np.testing.assert_array_equal(e1, e2)
+
+    # Zero-ULP invariance to priors and ana_lib (no prior-correlated SwapGuard leak!)
+    df_pert = df_enr.with_columns(
+        (pl.col("pc_synonyms") * 50.0 + 100.0).alias("pc_synonyms"),
+        (pl.col("ana_lib_max") * 0.05).alias("ana_lib_max"),
+    )
+    feats_pert = extract_clean_slim_features(df_pert, slim_engines=True, extra_physics_cols=attached)
+    j_pert, e_pert = fg.predict_fg_eff(feats_pert)
+    np.testing.assert_array_equal(j1, j_pert)
+    np.testing.assert_array_equal(e1, e_pert)

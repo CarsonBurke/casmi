@@ -490,7 +490,7 @@ def main() -> None:
 
         print("=== Head-to-Head Evaluation on Identical Canonical Mixed Slates ===", flush=True)
         sum_v13, rr_v13 = _summarize("v13_v8contract", v13_w1, v13_h1, v13_np, v13_c3, v13_zd, v13_ze)
-        sum_css, rr_css = _summarize("clean_slim_issuer_v1", oof_row_scores, sc_h1, sc_np, sc_c3, sc_zd, sc_ze)
+        sum_css, rr_css = _summarize("clean_slim_issuer_v2", oof_row_scores, sc_h1, sc_np, sc_c3, sc_zd, sc_ze)
 
         # Also check DB-only `u_phys` & `u_full` diagnostics on H1 / NP500 / W1_EnvNP_DB
         h1_feats = extract_clean_slim_features(h1_df, slim_engines=True, extra_physics_cols=extra_cols)
@@ -560,7 +560,7 @@ def main() -> None:
         "fold_logs": fold_logs,
         "arms": {
             "v13_v8contract": sum_v13,
-            "clean_slim_issuer_v1": sum_css,
+            "clean_slim_issuer_v2": sum_css,
         },
         "diagnostics": {
             "h1_db_only_u_phys": round(float(db_only_h1_phys.mean()), 5),
