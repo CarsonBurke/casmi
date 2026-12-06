@@ -43,6 +43,7 @@ from casmi.specworld.data import check_unsealed  # noqa: E402
 from casmi.specworld.specdelta import (  # noqa: E402
     N_PAIR_FEATURES,
     PROTON_MASS,
+    _decode_mkey,
     build_consensus_from_packed,
     canonical_keys_for_candidates,
     encode_packed_spectra_specembed,
@@ -51,6 +52,7 @@ from casmi.specworld.specdelta import (  # noqa: E402
     merge_peaks_sorted,
     score_candidate_against_analogs,
     score_unsorted_cand_against_analogs,
+    select_query_only_top_m_analogs,
     wl_atom_hashes,
 )
 from scripts.specworld.specdelta_phase1_diag import (  # noqa: E402
@@ -373,31 +375,17 @@ def prepack_training_corpus(
         top_i[b0:b1] = bi
     print(f"[Prep Train] SpecEmbed-v3 top-{top_n} retrieval done in {time.monotonic()-t0:.1f}s", flush=True)
 
-    # Select top-M polarity-matched non-exact analogs per owner
+    # Select top-M polarity-matched analogs strictly from query spectrum ONLY (EXACT same contract as eval;
+    # NEVER pre-exclude owner before filling top-M! Per-candidate masking happens strictly at scoring time.)
     owner_is_neg = np.array([se_pos_row[i] < 0 for i in sel_se_idx], dtype=np.bool_)
     owner_analogs: list[list[tuple[int, float]]] = []
     uniq_ana_se: set[int] = set()
     for qi in range(n_sel):
-        ok_key = sel_keys[qi]
         is_neg = bool(owner_is_neg[qi])
-        sel_a: list[tuple[int, float]] = []
-        seen_k = {ok_key}  # STRICT: exclude exact owner key!
-        for j in range(top_n):
-            li = int(top_i[qi, j])
-            sim = float(top_v[qi, j])
-            if sim < -1e5:
-                continue
-            ak = se_keys_list[li]
-            if ak in seen_k:
-                continue
-            r_pol = int(se_neg_row[li] if is_neg else se_pos_row[li])
-            if r_pol < 0:
-                continue
-            seen_k.add(ak)
-            sel_a.append((li, sim))
+        pol_rows = se_neg_row if is_neg else se_pos_row
+        sel_a = select_query_only_top_m_analogs(top_i[qi], top_v[qi], se_keys_list, pol_rows, top_m)
+        for li, _ in sel_a:
             uniq_ana_se.add(li)
-            if len(sel_a) >= top_m:
-                break
         owner_analogs.append(sel_a)
 
     # Resolve all unique retrieved analogs to mol_cache rows (ZERO RDKit!)
@@ -414,7 +402,7 @@ def prepack_training_corpus(
     rival_smis = mc_idx_df["smiles"].to_list()
     rival_mkeys = metric_keys(rival_smis, workers=n_threads)
     rival_mc_to_mkey: dict[int, str] = {
-        int(r): str(mk or "")[:14]
+        int(r): _decode_mkey(mk)
         for r, mk in zip(mc_idx_df["row"].to_list(), rival_mkeys.tolist(), strict=True)
     }
     clean_rival_mc, n_embargo_dropped = filter_embargoed_mc_rows(raw_rival_mc, rival_mc_to_mkey, forbid)

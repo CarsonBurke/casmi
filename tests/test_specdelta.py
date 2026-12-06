@@ -262,32 +262,51 @@ def test_upstream_mu_cons_perturbation_zero_ulp_shift_align() -> None:
 
 
 def test_embargo_hard_rivals_and_canonical_keto_enol_keys() -> None:
-    """Verify live embargo filtering of cached hard-rival rows and canonical keto/enol key resolution."""
+    """Verify live embargo filtering via real `metric_keys()` (bytes->str decode) and canonical keto/enol parity."""
     import polars as pl
 
-    from casmi.specworld.specdelta import canonical_keys_for_candidates, filter_embargoed_mc_rows
+    from casmi.chem import metric_keys
+    from casmi.specworld.specdelta import (
+        _decode_mkey,
+        canonical_keys_for_candidates,
+        filter_embargoed_mc_rows,
+        select_query_only_top_m_analogs,
+    )
 
-    # 1. Keto/enol tautomer parity (acetone vs propen-2-ol -> identical canonical metric_key)
+    # 1. Real `metric_keys()` returns bytes; `_decode_mkey` & `canonical_keys_for_candidates` must decode cleanly
+    raw_mks = metric_keys(["CC(=O)C", "CC(O)=C", "c1ccccc1"])
+    decoded = [_decode_mkey(k) for k in raw_mks.tolist()]
+    assert decoded[0] == "CSCPPACGZOOCGX" and decoded[1] == "CSCPPACGZOOCGX"
+    assert not decoded[0].startswith("b'")
+
     df_taut = pl.DataFrame({"smiles": ["CC(=O)C", "CC(O)=C"]})
     ks = canonical_keys_for_candidates(df_taut)
-    assert ks[0] == ks[1] and len(ks[0]) == 14
+    assert ks == ["CSCPPACGZOOCGX", "CSCPPACGZOOCGX"]
 
     # 2. Fail-closed when only raw ik14 is present (no metric_key/key/smiles)
     with pytest.raises(ValueError, match="refusing unsafe raw 'ik14' fallback"):
         canonical_keys_for_candidates(pl.DataFrame({"ik14": ["AAAAAAAAAAAAAA"]}))
 
-    # 3. Live embargo filtering on cached hard-rival rows
+    # 3. Live embargo filtering on cached hard-rival rows using REAL `metric_keys()` output!
     mc_rows = np.array([[10, 20, 30, -1], [20, 40, 50, 60]], dtype=np.int64)
-    lut = {10: "CLEANKEY000001", 20: "FORBIDH2000001", 30: "CLEANKEY000002", 40: "FORBIDV4000001", 50: "CLEANKEY000003"}
-    forbid = {"FORBIDH2000001", "FORBIDV4000001"}
+    # Row 20 is acetone (embargoed via real decoded metric_key!), Row 40 is enol tautomer (also embargoed!)
+    lut = {10: decoded[2], 20: decoded[0], 30: "CLEANKEY000002", 40: decoded[1], 50: "CLEANKEY000003"}
+    forbid = {"CSCPPACGZOOCGX"}
     filtered, n_drop = filter_embargoed_mc_rows(mc_rows, lut, forbid)
-    # Row 20 dropped twice, row 40 dropped once, row 60 (missing from lut) dropped once -> 4 total
-    assert n_drop == 4
+    assert n_drop == 4  # row 20 (x2), row 40 (x1), row 60 missing (x1)
     assert filtered.tolist() == [[10, -1, 30, -1], [-1, -1, 50, -1]]
+
+    # 4. Query-only top-M selection parity: never pre-removes owner key at rank 0
+    top_i = np.array([0, 1, 2, 3], dtype=np.int64)
+    top_v = np.array([0.99, 0.85, 0.80, 0.75], dtype=np.float32)
+    bank_keys = ["CSCPPACGZOOCGX", "KEY00000000001", "KEY00000000002", "KEY00000000003"]
+    pol_rows = np.array([10, 20, 30, 40], dtype=np.int64)
+    sel = select_query_only_top_m_analogs(top_i, top_v, bank_keys, pol_rows, top_m=2)
+    assert [idx for idx, _ in sel] == [0, 1]
 
 
 def test_swapguard_strict_derangement_and_fail_closed_metrics() -> None:
-    """Verify 1-to-1 acquisition-matched disjoint-scan SwapGuard derangement and fail-closed NaN metrics."""
+    """Verify closed 1-to-1 derangement (preserving 2-cycles), full-panel 80% denominator, and fail-closed NaNs."""
     import math
 
     import polars as pl
@@ -299,28 +318,28 @@ def test_swapguard_strict_derangement_and_fail_closed_metrics() -> None:
         swapguard_metrics as _swapguard_metrics,
     )
 
-    # Two strata: stratum A (4 bags, bags 0&1 share scan 100!) and stratum B (3 bags) + singleton C (1 bag)
+    # Stratum A: bags 0&1 share scan 100, bags 2&3 disjoint; Stratum B: 2-cycle (10,11) + dead-end (12 shares scan with both 10 & 11); Singleton C: 99
     bags = pl.DataFrame(
         {
             "bag_id": [0, 1, 2, 3, 10, 11, 12, 99],
-            "spectra": [[100, 101], [100, 102], [103], [104], [200], [201], [202], [300]],
+            "spectra": [[100, 101], [100, 102], [103], [104], [200], [201], [200, 201], [300]],
             "truth_formula": ["C10H10O", "C10H10O", "C11H12O", "C12H14O", "C20H20O2", "C21H22O2", "C22H24O2", "C30H30O3"],
             "pool": ["np", "np", "np", "np", "pub", "pub", "pub", "solo"],
             "adducts": [["[M+H]+"]] * 8,
         }
     )
     pmap = _build_matched_swapguard_perm(bags)
-    # Singleton stratum bag 99 must NOT be matched (zero cross-stratum swap)
-    assert 99 not in pmap
-    # All 7 bags in strata A & B must be matched 1-to-1 with zero donor reuse!
-    assert set(pmap.keys()) == {0, 1, 2, 3, 10, 11, 12}
-    donor_tuples = [tuple(v) for v in pmap.values()]
-    assert len(set(donor_tuples)) == len(donor_tuples), "Donor reuse detected!"
+    # Singleton 99 and dead-end 12 must NOT be matched; valid 2-cycle (10 <-> 11) MUST survive!
+    assert 99 not in pmap and 12 not in pmap
+    assert set(pmap.keys()) == {0, 1, 2, 3, 10, 11}
+    # Closed bijection: set(donors) == set(targets)!
+    scans_to_bid = {tuple(r[1]): int(r[0]) for r in bags.select("bag_id", "spectra").iter_rows()}
+    donors_set = {scans_to_bid[tuple(v)] for v in pmap.values()}
+    assert donors_set == set(pmap.keys()), "Derangement is not a closed bijection!"
 
     scan_by_bid = {int(r[0]): set(r[1]) for r in bags.select("bag_id", "spectra").iter_rows()}
     pool_by_bid = {int(r[0]): str(r[1]) for r in bags.select("bag_id", "pool").iter_rows()}
     form_by_bid = {int(r[0]): str(r[1]) for r in bags.select("bag_id", "truth_formula").iter_rows()}
-    scans_to_bid = {tuple(r[1]): int(r[0]) for r in bags.select("bag_id", "spectra").iter_rows()}
     for bid, d_scans in pmap.items():
         d_bid = scans_to_bid[tuple(d_scans)]
         assert d_bid != bid
@@ -328,7 +347,7 @@ def test_swapguard_strict_derangement_and_fail_closed_metrics() -> None:
         assert form_by_bid[d_bid] != form_by_bid[bid]
         assert scan_by_bid[bid].isdisjoint(set(d_scans))
 
-    # Fail-closed metrics: constant/empty scores must produce NaN and pass_strict=False (never 0.0!)
+    # Fail-closed metrics: constant scores -> NaN & pass_strict=False
     const_df = pl.DataFrame(
         {
             "bag_id": [0, 0, 0, 1, 1, 1],
@@ -340,5 +359,18 @@ def test_swapguard_strict_derangement_and_fail_closed_metrics() -> None:
     res = _swapguard_metrics(const_df, const_df, "s")
     assert math.isnan(res["med_rho"]) and math.isnan(res["z_perm_true"])
     assert res["pass_strict"] is False
+
+    # Full-panel 80% coverage denominator: if perm_df covers only 10 of 20 panel bags, pass_strict MUST be False!
+    rows_r, rows_p = [], []
+    for b in range(20):
+        for k in range(4):
+            rows_r.append((b, f"K{k}", k == 0, float(3 - k)))
+            if b < 10:  # only 50% of panel matched!
+                rows_p.append((b, f"K{k}", k == 0, float(k)))
+    df_r = pl.DataFrame(rows_r, schema=["bag_id", "ik14", "is_true", "s"], orient="row")
+    df_p = pl.DataFrame(rows_p, schema=["bag_id", "ik14", "is_true", "s"], orient="row")
+    res_cov = _swapguard_metrics(df_r, df_p, "s")
+    assert res_cov["n_panel_total"] == 20 and res_cov["n_total"] == 10
+    assert res_cov["pass_strict"] is False
 
 

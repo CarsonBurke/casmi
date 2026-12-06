@@ -122,18 +122,54 @@ def load_v4_h2_embargo_keys(data_root: Path, *, verify_sha256: bool = True) -> t
     return forbid, {"mask_sha256": mask_sha, "structures_sha256": struct_sha}
 
 
+def _decode_mkey(k: object) -> str:
+    """Decode canonical 14-char metric key from `bytes`/`np.bytes_`/`str`/`None`."""
+    if k is None:
+        return ""
+    if isinstance(k, (bytes, bytearray, np.bytes_)):
+        return bytes(k).decode("ascii")[:14]
+    return str(k)[:14]
+
+
 def canonical_keys_for_candidates(cands_df: pl.DataFrame, *, workers: int = 1) -> list[str]:
     """Resolve canonical 14-char metric keys for candidate rows. Fail closed (NEVER fall back to raw ik14)."""
     if "metric_key" in cands_df.columns:
-        return [str(k or "")[:14] for k in cands_df["metric_key"].to_list()]
+        return [_decode_mkey(k) for k in cands_df["metric_key"].to_list()]
     if "key" in cands_df.columns:
-        return [str(k or "")[:14] for k in cands_df["key"].to_list()]
+        return [_decode_mkey(k) for k in cands_df["key"].to_list()]
     if "smiles" in cands_df.columns:
         mks = metric_keys(cands_df["smiles"].to_list(), workers=workers)
-        return [str(k or "")[:14] for k in mks.tolist()]
+        return [_decode_mkey(k) for k in mks.tolist()]
     raise ValueError(
         "Candidates table lacks canonical 'metric_key'/'key' and 'smiles'; refusing unsafe raw 'ik14' fallback."
     )
+
+
+def select_query_only_top_m_analogs(
+    top_indices: np.ndarray,
+    top_sims: np.ndarray,
+    bank_keys: list[str],
+    pol_rows: np.ndarray,
+    top_m: int,
+) -> list[tuple[int, float]]:
+    """Select top-`M` polarity-matched analogs strictly from query spectrum ONLY (never pre-excluding owner)."""
+    sel_a: list[tuple[int, float]] = []
+    seen_k: set[str] = set()
+    for j in range(len(top_indices)):
+        li = int(top_indices[j])
+        sim = float(top_sims[j])
+        if sim < -1e5:
+            continue
+        ak = bank_keys[li]
+        if ak in seen_k:
+            continue
+        if int(pol_rows[li]) < 0:
+            continue
+        seen_k.add(ak)
+        sel_a.append((li, sim))
+        if len(sel_a) >= top_m:
+            break
+    return sel_a
 
 
 def filter_embargoed_mc_rows(
@@ -1065,19 +1101,17 @@ def expected_rr25_canonical(
     return tot_rr / float(max(1, denom))
 
 
-def build_matched_swapguard_perm(bags_df: pl.DataFrame) -> dict[int, list[int]]:
+def build_matched_swapguard_perm(bags_df: pl.DataFrame, *, seed: int = 20261205) -> dict[int, list[int]]:
     """Build a strict closed 1-to-1 acquisition-matched disjoint-scan derangement over bags.
 
-    Invariants enforced by construction & assertion:
-      - Zero donor reuse (strict 1-to-1 bijection within each acquisition stratum)
+    Uses iterative 0-degree + single-lowest-degree pruning Kuhn matching so valid 2-cycles
+    survive and `set(donors[S]) == set(S)` (closed bijection) holds strictly in every stratum:
+      - Zero donor reuse (closed 1-to-1 bijection within each acquisition stratum)
       - Zero self-swaps (`donor_bag != target_bag`)
       - Zero cross-stratum swaps (matched by `(pool, adducts)` acquisition stratum when present)
       - Zero shared scan IDs (`set(scans_target).isdisjoint(set(scans_donor))`)
       - Strictly different formula (or `|mass_target - mass_donor| > 1.0` when formula unavailable)
     """
-    from scipy.sparse import csr_matrix
-    from scipy.sparse.csgraph import maximum_bipartite_matching
-
     bids = [int(x) for x in bags_df["bag_id"].to_list()]
     scans = [[int(s) for s in sl] for sl in bags_df["spectra"].to_list()]
     scan_sets = [frozenset(sl) for sl in scans]
@@ -1098,76 +1132,111 @@ def build_matched_swapguard_perm(bags_df: pl.DataFrame) -> dict[int, list[int]]:
         sk = (pools[i], adducts_k[i])
         strata.setdefault(sk, []).append(i)
 
+    def _valid_edge(ia: int, ib: int) -> bool:
+        if ia == ib:
+            return False
+        fa, fb = forms[ia], forms[ib]
+        if fa and fb:
+            if fa == fb:
+                return False
+        elif abs(masses[ia] - masses[ib]) <= 1.0:
+            return False
+        return scan_sets[ia].isdisjoint(scan_sets[ib])
+
+    def _dfs(u: int, visited: set[int], adj_map: dict[int, list[int]], m_right: dict[int, int]) -> bool:
+        for v in adj_map[u]:
+            if v in visited:
+                continue
+            visited.add(v)
+            if v not in m_right or _dfs(m_right[v], visited, adj_map, m_right):
+                m_right[v] = u
+                return True
+        return False
+
+    rng = np.random.default_rng(seed)
     perm_map: dict[int, list[int]] = {}
     used_donors: set[int] = set()
 
     for _, idxs in sorted(strata.items(), key=lambda kv: str(kv[0])):
-        m = len(idxs)
-        if m < 2:
-            continue
-        shift = max(1, m // 3)
-        rows_g: list[int] = []
-        cols_g: list[int] = []
-        for a in range(m):
-            ia = idxs[a]
-            fa = forms[ia]
-            ma = masses[ia]
-            sa = scan_sets[ia]
-            added = 0
-            for off in range(1, m):
-                b = (a + shift + off) % m
-                if b == a:
-                    continue
-                ib = idxs[b]
-                fb = forms[ib]
-                mb = masses[ib]
-                if fa and fb:
-                    if fa == fb:
-                        continue
-                elif abs(ma - mb) <= 1.0:
-                    continue
-                if not sa.isdisjoint(scan_sets[ib]):
-                    continue
-                rows_g.append(a)
-                cols_g.append(b)
-                added += 1
-                if added >= 64:
-                    break
-        if not rows_g:
-            continue
-        graph = csr_matrix((np.ones(len(rows_g), dtype=np.int8), (rows_g, cols_g)), shape=(m, m))
-        match = maximum_bipartite_matching(graph, perm_type="column")
-        for a in range(m):
-            b = int(match[a])
-            if b < 0:
-                continue
-            ia = idxs[a]
-            ib = idxs[b]
-            assert ia != ib
-            assert ib not in used_donors, "Donor reuse detected in SwapGuard derangement!"
-            assert scan_sets[ia].isdisjoint(scan_sets[ib]), "Shared scan detected in SwapGuard derangement!"
-            if forms[ia] and forms[ib]:
-                assert forms[ia] != forms[ib], "Same-formula swap detected in SwapGuard derangement!"
-            used_donors.add(ib)
-            perm_map[bids[ia]] = list(scans[ib])
+        active = list(idxs)
+        rng.shuffle(active)
+        while len(active) >= 2:
+            # Step A: prune vertices with 0 valid in/out neighbors in `active`
+            changed = True
+            while changed and len(active) >= 2:
+                adj: dict[int, list[int]] = {}
+                in_deg: dict[int, int] = {i: 0 for i in active}
+                for i in active:
+                    nbrs = [j for j in active if _valid_edge(i, j)]
+                    rng.shuffle(nbrs)
+                    adj[i] = nbrs
+                    for j in nbrs:
+                        in_deg[j] += 1
+                keep = [i for i in active if len(adj[i]) > 0 and in_deg[i] > 0]
+                changed = len(keep) < len(active)
+                active = keep
+            if len(active) < 2:
+                break
+
+            match_right: dict[int, int] = {}
+            for u in active:
+                _dfs(u, set(), adj, match_right)
+
+            left_matched = set(match_right.values())
+            right_matched = set(match_right.keys())
+            both = left_matched & right_matched
+            if len(both) == len(active):
+                # Closed bijection achieved: set(donors[S]) == set(S)!
+                stratum_targets: set[int] = set()
+                stratum_donors: set[int] = set()
+                for v, u in match_right.items():
+                    assert u != v
+                    assert v not in used_donors, "Donor reuse detected in SwapGuard derangement!"
+                    assert scan_sets[u].isdisjoint(scan_sets[v]), "Shared scan detected in SwapGuard derangement!"
+                    if forms[u] and forms[v]:
+                        assert forms[u] != forms[v], "Same-formula swap detected in SwapGuard derangement!"
+                    used_donors.add(v)
+                    stratum_targets.add(u)
+                    stratum_donors.add(v)
+                    perm_map[bids[u]] = list(scans[v])
+                assert stratum_targets == stratum_donors, "Stratum derangement is not closed!"
+                break
+
+            # Drop only ONE unmatched vertex (lowest degree first) so valid 2-/3-cycles survive!
+            unmatched = [x for x in active if x not in both]
+            unmatched.sort(key=lambda x: len(adj[x]))
+            drop_v = unmatched[0]
+            active = [x for x in active if x != drop_v]
 
     return perm_map
 
 
-def swapguard_metrics(right_df: pl.DataFrame, perm_df: pl.DataFrame, col: str, id_col: str = "bag_id") -> dict:
+def swapguard_metrics(
+    right_df: pl.DataFrame,
+    perm_df: pl.DataFrame,
+    col: str,
+    id_col: str = "bag_id",
+    *,
+    n_panel_total: int | None = None,
+) -> dict:
     """Strict matched-subset fail-closed SwapGuard evaluator.
 
-    Computes both `right_mrr` and `perm_mrr` on the EXACT same matched `id_col` subset,
+    Computes `right_mrr` and `perm_mrr` on the EXACT same matched `id_col` subset,
     returns `float('nan')` when comparable sets are empty (never defaults to 0.0), and
-    enforces `n_comparable >= max(10, int(0.80 * n_total))` inside `pass_strict`.
+    enforces `n_comparable_rho >= max(10, int(0.80 * n_panel_total))` using the FULL
+    panel query count (not the shrunken matched intersection!).
     """
     from scipy.stats import spearmanr
 
+    panel_total = int(n_panel_total) if n_panel_total is not None else int(right_df[id_col].n_unique())
+    panel_with_truth = int(right_df.group_by(id_col).agg(pl.col("is_true").any().alias("_t"))["_t"].sum())
     matched_ids = right_df.select(id_col).unique().join(perm_df.select(id_col).unique(), on=id_col, how="inner")
-    n_total = int(matched_ids.height)
-    if n_total == 0:
+    n_matched = int(matched_ids.height)
+    if n_matched == 0 or panel_total == 0:
         return {
-            "n_total": 0,
+            "n_panel_total": panel_total,
+            "n_total": n_matched,
+            "n_with_truth": 0,
             "n_comparable_rho": 0,
             "n_comparable_z": 0,
             "right_mrr": float("nan"),
@@ -1179,8 +1248,8 @@ def swapguard_metrics(right_df: pl.DataFrame, perm_df: pl.DataFrame, col: str, i
 
     r_sub = right_df.join(matched_ids, on=id_col, how="semi")
     p_sub = perm_df.join(matched_ids, on=id_col, how="semi")
-    r_mrr = expected_rr25_canonical(r_sub, id_col, "is_true", col, n_total)
-    p_mrr = expected_rr25_canonical(p_sub, id_col, "is_true", col, n_total)
+    r_mrr = expected_rr25_canonical(r_sub, id_col, "is_true", col, n_matched)
+    p_mrr = expected_rr25_canonical(p_sub, id_col, "is_true", col, n_matched)
 
     j = r_sub.select(id_col, "ik14", "is_true", r=pl.col(col)).join(
         p_sub.select(id_col, "ik14", p=pl.col(col)), on=[id_col, "ik14"], how="inner"
@@ -1205,8 +1274,8 @@ def swapguard_metrics(right_df: pl.DataFrame, perm_df: pl.DataFrame, col: str, i
 
     med_rho = float(np.median(rhos)) if rhos else float("nan")
     z_perm_true = float(np.mean(z_trues)) if z_trues else float("nan")
-    min_comp_rho = max(10, int(0.80 * n_total))
-    min_comp_z = max(10, int(0.80 * n_with_truth))
+    min_comp_rho = max(10, int(0.80 * panel_total))
+    min_comp_z = max(10, int(0.80 * panel_with_truth))
     passed = (
         np.isfinite(p_mrr)
         and np.isfinite(med_rho)
@@ -1218,7 +1287,8 @@ def swapguard_metrics(right_df: pl.DataFrame, perm_df: pl.DataFrame, col: str, i
         and z_perm_true <= 0.020
     )
     return {
-        "n_total": n_total,
+        "n_panel_total": panel_total,
+        "n_total": n_matched,
         "n_with_truth": n_with_truth,
         "n_comparable_rho": len(rhos),
         "n_comparable_z": len(z_trues),

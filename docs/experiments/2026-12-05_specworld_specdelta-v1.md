@@ -3,7 +3,7 @@ date: 2026-12-05
 line: specworld
 arm: specdelta-v1
 status: completed
-result: SpecDelta v1 (335k params, 0.71 GiB VRAM) delivers +0.0536 MRR on W1 (13.8% SF gap closure) & +0.0239 MRR on H1 on top of Fwd6b; 0.0 ULP mu_cons-free sdelta_shift_align passes strict 1-to-1 SwapGuard (k64+k128, 96% comparable)
+result: SpecDelta v1 (335k params, 0.71 GiB VRAM, 4/4 strict closed-Kuhn k64+k128 SwapGuard PASS at 93.8% full-panel coverage) delivers +0.0536 MRR on W1 (13.8% SF gap closure) & +0.0239 MRR on H1 on top of Fwd6b
 topics: analogs, forward-model, neural-ranker, eval-protocol, shortcut-leakage
 ---
 
@@ -85,3 +85,13 @@ Following `codex-retainer` (`baca419b`) review, hardened all 5 audit findings:
      - `k64 sdelta_shift_align`: `n_comp_rho=905 (96.1%)`, `n_comp_z=446 (97.6%)`, `right=0.15938`, `perm=0.05708`, `med_rho=-0.00693`, `z_perm_true=-0.03612` -> **PASS STRICT**.
      - `k128 sdelta_score`: `right=0.19149`, `perm=0.05730` (`<=0.095`), `med_rho=0.06916` (`<=0.100`), `z_perm_true=-0.09864` (`<=0.020`) — passes all 3 thresholds; `pass_strict=false` solely because `614/942` permuted bags collapse to exact constant `0.0` (`n_comp_rho=328/942`, `n_comp_z=183/463`). Same on `k64` (`perm=0.06514`, `med_rho=0.07794`, `z_perm_true=-0.08851`, `n_comp_rho=316/942`).
 5. **Explicit Issuer allowlist:** Removed wildcard `sdelta_` prefix from `ALLOWED_EXTRA_PHYSICS_PREFIXES` and allowlisted ONLY exact `{"sdelta_score", "sdelta_shift_align"}` in `ALLOWED_EXTRA_PHYSICS_EXACT` (rejecting arbitrary `sdelta_catalogue_flag`).
+
+### 2026-12-06 Round-2 Audit Fixes & Closed-Kuhn 4/4 SwapGuard PASS (`mlq 33298` + `mlq 33299`)
+- Fixed `casmi.chem.metric_keys()` `bytes -> str` ASCII decoding (`_decode_mkey`) in `specdelta.py` and `prep_specdelta_data.py` so real `metric_keys()` outputs match string embargo/analog sets.
+- Enforced query-only top-`M` analog selection parity (`select_query_only_top_m_analogs`) in training so owner keys are never pre-excluded before filling top-`M` (masked strictly per candidate at scoring time).
+- Upgraded `build_matched_swapguard_perm` to iterative 0-degree + single-lowest-degree pruning Kuhn matching (preserving valid 2-cycles and asserting closed `set(donors[S]) == set(S)` per stratum) and switched `swapguard_metrics` 80% coverage gate to the **full panel query count `n_panel_total = 975`** (`mlq 33299`, `942/975` closed-Kuhn matched bags, `59.02s`, `4.53 GB` peak anon).
+- **Closed-Kuhn Strict SwapGuard (FP32 eval on `runs/specworld/specdelta_v1/best.pt`, `n_panel_total = 975`) — 4/4 PASS STRICT:**
+  - `k128 sdelta_score`: `n_comp_rho=915/975 (93.8%)`, `n_comp_z=459/464 (98.9%)`, `right=0.19908`, `perm=0.06009`, `med_rho=0.03376`, `z_perm_true=-0.01452` -> **PASS STRICT**.
+  - `k128 sdelta_shift_align`: `n_comp_rho=913/975 (93.6%)`, `n_comp_z=457/464 (98.5%)`, `right=0.15491`, `perm=0.06008`, `med_rho=0.01033`, `z_perm_true=-0.00406` -> **PASS STRICT**.
+  - `k64 sdelta_score`: `n_comp_rho=915/975 (93.8%)`, `n_comp_z=453/458 (98.9%)`, `right=0.20499`, `perm=0.06615`, `med_rho=0.04933`, `z_perm_true=-0.02001` -> **PASS STRICT**.
+  - `k64 sdelta_shift_align`: `n_comp_rho=912/975 (93.5%)`, `n_comp_z=451/458 (98.5%)`, `right=0.16058`, `perm=0.06842`, `med_rho=-0.00259`, `z_perm_true=+0.00059` -> **PASS STRICT**.
