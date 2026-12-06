@@ -2383,15 +2383,16 @@ def main() -> None:
         perm_bags.rename({"bag_id": "qid"}),
         lib_store,
         store,
-        open_structs,
-        precursor_da=0.02,
+        clean_open_structs,
+        precursor_da=0.05 if args.v5_mode else args.precursor_da,
         quarantine=True,
         exclude_same_lib=True,
+        exclude_keys=h2_blocked_keys,
         allow_cross_polarity=True,
     )
     sg_w1_c1 = score_candidate_pairs_bag_graph(
         sg_w1_pairs, lib_store, store, ema, device,
-        ref_structures=open_structs, mol_store=ms_obj, mol_cache_obj=mc_obj, use_fp16=True,
+        ref_structures=clean_open_structs, mol_store=ms_obj, mol_cache_obj=mc_obj, use_fp16=True,
     )
     sg_w1_strict = sg_w1_c1.filter(pl.col("bag_id").is_in(list(strict_bag_set)))
     sg_w1_res = {}

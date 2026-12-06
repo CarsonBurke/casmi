@@ -467,6 +467,13 @@ def test_c1_boosted_r1_counts_tier2_flips_and_physics_veto_zeroes_boost() -> Non
     assert iss_t.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_A"
     assert aud_t["c1_boosted_r1_queries"] == 1
 
+    # Zero tier-2 boost (`c1_t2_boost=0.0`) on an already Rank-1 candidate MUST NOT flag a C1 boost flip!
+    df_z = df_tie.with_columns(pl.when(pl.col("metric_key") == "Q1_DB_A").then(8.0).otherwise(pl.col("fwd6_lce_bilat")).alias("fwd6_lce_bilat"))
+    issuer_z = _make_stub_issuer(extract_clean_slim_features(df_z, slim_engines=True), fg_bias=+6.0, abs_bias=-4.0)
+    object.__setattr__(issuer_z, "cfg", CleanSlimIssuerConfig(slim_engines=True, c1_phys_confirm_thr=0.80, c1_t2_boost=0.0))
+    _, _, _, aud_z = issuer_z.issue_top25(df_z, k=25)
+    assert aud_z["c1_boosted_r1_queries"] == 0
+
 
 def test_extra_physics_plugin_interface(tmp_path: Path) -> None:
     df = _make_synthetic_slate(n_q=2, n_db=4, n_nd=1, n_p2=0, seed=31)

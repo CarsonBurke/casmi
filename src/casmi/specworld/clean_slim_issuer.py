@@ -2300,7 +2300,7 @@ class CleanSlimStackIssuer:
                     )
                     pre_best_mk = feats.metric_keys[int(idx[db_positions[pre_best_k]])]
                     post_best_mk = feats.metric_keys[int(idx[top_idx])]
-                    if post_best_mk != pre_best_mk or bool(c1_t2_q[top_idx]):
+                    if post_best_mk != pre_best_mk:
                         c1_r1_affected = True
             if c1_r1_affected:
                 c1_boosted_r1_queries += 1
