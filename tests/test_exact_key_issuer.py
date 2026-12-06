@@ -12,7 +12,9 @@ from casmi.specworld.clean_slim_issuer import (
     extract_clean_slim_features,
 )
 from casmi.specworld.exact_key_issuer import (
+    BASE4_FIT_SENSORS,
     FIN_FEATURE_NAMES,
+    MLP_FEATURE_NAMES,
     OUT_FEATURE_NAMES,
     ExactKeyIssuerConfig,
     UnifiedExactKeyIssuer,
@@ -110,9 +112,11 @@ def _make_synthetic_slate(n_queries: int = 25, seed: int = 20261206) -> tuple[pl
 
 def test_exact_key_feature_schema_clean() -> None:
     banned = ("s2", "pc_sids", "in_library", "truth", "label")
-    for nm in FIN_FEATURE_NAMES + OUT_FEATURE_NAMES:
+    for nm in FIN_FEATURE_NAMES + MLP_FEATURE_NAMES + OUT_FEATURE_NAMES:
         low = nm.lower()
         assert not any(b in low for b in banned), f"Banned token in feature {nm}"
+    assert "p_absent_db" not in FIN_FEATURE_NAMES
+    assert "p_absent_db" not in MLP_FEATURE_NAMES
 
 
 def test_exact_key_probability_conservation_and_outside_finalists() -> None:
@@ -183,10 +187,18 @@ def test_exact_key_invariances_swapguard_and_roundtrip(tmp_path: Path) -> None:
     np.testing.assert_array_equal(sc_zero[feats.is_db], comp["u_phys"][feats.is_db])
     np.testing.assert_array_equal(sc_phys[feats.is_db], comp["u_phys"][feats.is_db])
 
-    # 4. Save/Load round-trip identity (0.0 ULP!)
+    # 4. Save/Load round-trip identity (0.0 ULP!) + base4 FitGateV2 isolation
+    assert fm0.fit_gate_v31 is not None
+    assert set(fm0.fit_gate_v31.sensor_names).issubset(BASE4_FIT_SENSORS)
+    assert "su31_ll_fwd" not in fm0.fit_gate_v31.sensor_names
+    assert fm0.exact_key_model.mlp_w1.shape == (len(MLP_FEATURE_NAMES), cfg.mlp_hidden)
+    assert float(np.linalg.norm(fm0.exact_key_model.mlp_w2)) > 0.0
+
     mdl_dir = tmp_path / "v3_model"
     issuer.save(mdl_dir)
     loaded = UnifiedExactKeyIssuer.load(mdl_dir)
+    assert loaded.folds[0].fit_gate_v31 is not None
+    assert loaded.folds[0].fit_gate_v31.sensor_names == fm0.fit_gate_v31.sensor_names
     iss_load, _, sc_load, _ = loaded.issue_top25(df, k=25)
     assert iss_orig["metric_key"].to_list() == iss_load["metric_key"].to_list()
     np.testing.assert_array_equal(sc_orig, sc_load)

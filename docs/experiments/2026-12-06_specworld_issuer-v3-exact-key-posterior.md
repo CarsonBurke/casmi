@@ -53,3 +53,19 @@ Key diagnostic findings:
 ### Verification
 - `pytest tests/test_exact_key_issuer.py tests/test_clean_slim_stack_issuer.py -q`: `47 passed in 5.26s` (strict probability conservation `sum P(k) + P(OUTSIDE) == 1.0`, `0.0 ULP` duplicate/row-order/SwapGuard reduction/save-load roundtrip, float32/64 dtype invariance, `0.0 ULP` zero val-fold leakage).
 - `ruff check src/casmi/specworld/exact_key_issuer.py scripts/specworld/train_eval_exact_key_issuer.py tests/test_exact_key_issuer.py`: `All checks passed!`.
+
+### 2026-12-06 Addendum — `Issuer v3.1` (`base4_only` `FitGateV2Model` + 2-Layer SiLU Residual MLP, `mlq 33610`, `385 s`, `2.91 GB` anon)
+- **Fix #1 (`base4_only` `FitGateV2Model`):** Diagnosed that excluding domain-shifting `su31_ll_fwd` from `FitGateV2Model` (keeping `s1u_v5`, `e2e_v2`, `fwd6_expl`, `e2e_v10`) lifts `NP500 mean_fg_eff` from `0.860 (39 zeros)` to `0.917 (23 zeros)` while keeping `sg_perm <= 0.039`; raising `ctrl_q_lo` to `0.925` keeps `db_perm = 0.09913 <= 0.100` (3/3 SwapGuard PASS).
+- **Fix #2 (2-Layer SiLU Residual MLP, `H=32`, L2-regularized via nested inner fold `(60, 120, 240)`):** Initialized at the exact convex `v3.0` optimum and trained jointly via L-BFGS-B with exact analytic backpropagation over `{F_q, OUTSIDE_FINALISTS}`.
+- Receipt: `data/tmp/issuer_v3_exact_key_20261206/eval_v31_ship_54f9009/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet}`.
+
+| Arm | `BMG` | `W1_All` | `EnvNP_DB` | `W1_C1` | `W1_C2` | `W1_C3` | `H1` | `NP500` | `C3npDB` | `SwapGuard` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `v13_v8contract` (legacy `s2`) | 0.75330 | 0.74071 | 0.95447 | 0.83377 | 0.85554 | 0.58353 | 0.55767 | 0.83368 | 0.00000 | N/A |
+| `v2.3` (`eval_armG_r3_final`) | 0.74164 | **0.75293** | **0.95159** | **0.86153** | **0.86553** | 0.59613 | 0.54027 | 0.80024 | 0.40104 | PASS (3/3) |
+| `Issuer v3.0` (`mlq 33607`, linear) | **0.74262** | 0.74408 | 0.93551 | 0.84472 | 0.85884 | 0.58583 | **0.57054** | 0.79730 | 0.40008 | PASS (3/3) |
+| **`Issuer v3.1` (`mlq 33610`, base4+MLP)** | 0.73949 | 0.74990 | 0.93546 | 0.84816 | 0.86054 | **0.59714** | 0.54309 | **0.80753** | 0.39856 | **PASS (3/3)** |
+
+- **SwapGuard (`mlq 33610`, 3/3 STRICT PASS):** Terminal `right 0.76335 / perm 0.07781 / common_rho 0.08075 (429/500) / perm_c1_fp 0`; DB-Roster `perm 0.09913 / rho 0.08116`; Pure-Physics `perm 0.09413 / rho 0.10720`.
+- **`protocol_panel` vs exact `.526` `v8`:** raw `W1_2750` `0.73535 -> 0.74608 (+0.01073)`; `all_instruments` `host_med = +0.00009 [-0.01481, +0.01504]`; `timsTOF` `host_med = -0.00649 [-0.02957, +0.01941]` (`panel_gate_pass = false`).
+- **Takeaway:** `base4_only` FitGate + Residual MLP lifted `W1_All` by `+0.00582 -> 0.74990`, `W1_C3` by `+0.01131 -> 0.59714` (beating `v2.3`!), and `NP500` by `+0.01023 -> 0.80753` (beating `v2.3` by `+0.00729`!), while trading back `H1` (`0.57054 -> 0.54309`) because the W1-trained MLP boosted non-DB R1 calls (`12 -> 21` on `H1`). Both linear (`--mlp-hidden 0`) and Residual MLP (`--mlp-hidden 32`) modes are cleanly supported in `UnifiedExactKeyIssuer`.

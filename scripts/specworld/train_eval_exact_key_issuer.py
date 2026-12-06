@@ -113,6 +113,7 @@ def main() -> None:
     ap.add_argument("--precomputed-base-model-dir", type=Path, default=None, help="Optional saved CleanSlimStackIssuer dir to skip base LGBM refit during fast ablations")
     ap.add_argument("--base-oof-cache", type=Path, default=None, help="Optional npz cache for 5-fold inner OOF base predictions during fast ablations")
     ap.add_argument("--beta-db-phys", type=float, default=0.55)
+    ap.add_argument("--mlp-hidden", type=int, default=32)
     ap.add_argument("--db-cls-upweight", type=float, default=3.0)
     ap.add_argument("--disagree-upweight", type=float, default=1.5)
     ap.add_argument("--np-upweight", type=float, default=2.5)
@@ -201,6 +202,7 @@ def main() -> None:
         cfg = ExactKeyIssuerConfig(
             base_cfg=base_cfg,
             beta_db_phys=args.beta_db_phys,
+            mlp_hidden=args.mlp_hidden,
             db_cls_upweight=args.db_cls_upweight,
             disagree_upweight=args.disagree_upweight,
             np_upweight=args.np_upweight,
@@ -245,8 +247,9 @@ def main() -> None:
             _, _, va_sc, _ = fold_issuer.issue_top25(va_df, k=25)
             oof_row_scores[va_row_m] = va_sc
             print(
-                f"  [fold {f}] ek_l2={log['ek_best_l2']} shift={log['ek_nondb_shift']:+.2f} "
-                f"ek_inner_mrr={log['ek_inner_mrr']:.5f} out_bias={log['ek_out_bias']:+.3f}",
+                f"  [fold {f}] ek_l2_mlp={log['ek_best_l2']} shift={log['ek_nondb_shift']:+.2f} "
+                f"ek_inner_mrr={log['ek_inner_mrr']:.5f} out_bias={log['ek_out_bias']:+.3f} "
+                f"mlp_w2={log.get('ek_mlp_w2_norm', 0.0):.3f}",
                 flush=True,
             )
 

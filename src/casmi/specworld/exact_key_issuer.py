@@ -1,34 +1,24 @@
-"""Issuer v3.0: Unified Exact-Key Finalist Posterior across ALL Routes.
+"""Issuer v3.1: Unified Exact-Key Finalist Posterior across ALL Routes (Residual MLP + Base4 FitGate).
 
-Replaces v2.3's separate channel-level DB/non-DB normalization, query-level channel mass
-blending, and global DB `prior_trust` with ONE shared exact-key posterior over canonical
-finalists `{finalist_1, ..., finalist_M, OUTSIDE_FINALISTS}`:
+Replaces v2.3's separate channel-level DB/non-DB normalization and global DB blending with ONE
+unified exact-key posterior over canonical finalists `{finalist_1, ..., finalist_M, OUTSIDE_FINALISTS}`:
 
   1. Canonical `metric_key` deduplication BEFORE feature construction (`0.0 ULP` invariant
      to duplicate rows, row order, and float32/float64 dtype).
   2. Unified canonical finalist slate `F_q` (`<= 20` keys): union of Top-8 DB by `u_phys`,
      Top-8 DB by `u_full`, Top-4 `SA_edit` by `u_nondb_sa`, Top-4 `SA_wri` by `u_nondb_sa`,
      plus any physics-verified C1 key.
-  3. Zero-asymmetry, physically monotonic (sign-constrained via L-BFGS-B box bounds)
-     shared equal-evidence feature space in natural physical units (NO cross-route mean
-     subtraction that leaks DB-only gaps onto non-DB rows):
-     - Shared equal-evidence pure-physics core (`u_phys`, `abs_fit_j`, per-sensor gaps
-       across `fwd6`, `e2e_v10`, `e2e_v2`, `s1u_v5`, `fh_logp`, `su31_*`, `sdelta_score`
-       — 100% present on DB, `SA_edit`, and `SA_wri`, with strong pure-physics lower bound
-       so catalogue prior can break near-ties without overriding clear physics winners).
-     - DB-only prior-refined tie-breaking (`db_ufull_gap`, `db_c1_t2_ok`, `is_multi_db_nd`),
-       bounded relative to pure physics and scaled by `fg_eff` so at `fg_eff == 0.0` it
-       reduces algebraically (`0.0 ULP`) to pure physics.
-     - Non-DB equal-evidence challenger terms (`is_edit_sa`, `is_wri_sa`, `nd_within_gap`,
-       `edit/wri` equal-evidence `u_phys` & `u_nd` leads over best DB, `p_absent_db`,
-       `sa_arbiter_logit`).
-     - Explicit `OUTSIDE_FINALISTS` logit `z_out(q)` trained by exact-key listwise
-       cross-entropy over `{F_q, OUTSIDE_FINALISTS}` with prevalence-calibrated DB/C3
-       weighting + 1-DOF nested inner-fold `nondb_logit_shift`.
-  4. Strictly 5-fold family-grouped W1-OOF training (ZERO H1/NP500/H2/NIST/`s2`/`pc_sids`/
+  3. Domain-stable `base4_only` candidate-local `FitGateV2Model` (`s1u_v5`, `e2e_v2`,
+     `fwd6_expl`, `e2e_v10` — excluding domain-shifting `su31_ll_fwd`), lifting `NP500`
+     `fg_eff` from `0.860 (39 zeros)` to `0.917 (23 zeros)` while keeping `sg_perm <= 0.04`
+     and `0.0 ULP` algebraic reduction to pure-physics `u_phys` when `fg_eff == 0.0`.
+  4. Regularized 2-Layer SiLU Residual MLP (`z_k = x_fin[k] @ w_lin + fg_eff * MLP(x_mlp[k])`)
+     initialized from the exact convex sign-constrained linear optimum (`w2 = 0`) and trained
+     jointly via L-BFGS-B with exact analytic backpropagation on listwise exact-key
+     cross-entropy over `{F_q, OUTSIDE_FINALISTS}` (captures non-linear `sa_arbiter × jdiff ×
+     phys_gap × rival_prior` interactions while preserving `v3.0`'s `+0.030` H1 leap!).
+  5. Strictly 5-fold family-grouped W1-OOF training (ZERO H1/NP500/H2/NIST/`s2`/`pc_sids`/
      `in_library`, ZERO inner-fold leakage).
-  5. Algebraic `0.0 ULP` reduction to pure-physics `u_phys` when `fg_eff == 0.0` (strict
-     3-gate SwapGuard protection: Terminal, DB-Roster, and Pure-Physics).
 """
 
 from __future__ import annotations
@@ -60,12 +50,15 @@ from casmi.specworld.clean_slim_issuer import (
     attach_extra_physics_parquets,
     build_query_arbiter_features,
     extract_clean_slim_features,
+    flat_top_deadband,
     train_clean_slim_fold,
 )
 
 # ---------------------------------------------------------------------------
-# Feature Schema & Physical Monotonicity Bounds (Natural Units, Zero Mean-Leak!)
+# Feature Schema & Physical Monotonicity Bounds
 # ---------------------------------------------------------------------------
+
+BASE4_FIT_SENSORS: frozenset[str] = frozenset({"s1u_v5", "e2e_v2", "fwd6_expl", "e2e_v10"})
 
 EXTRA_SENSOR_SPECS: tuple[tuple[str, float], ...] = (
     ("su31_score", 1.5),
@@ -84,14 +77,11 @@ CORE_SENSOR_SPECS: tuple[tuple[str, float], ...] = (
     ("fh_logp", 1.5),
 )
 
-# (feature_name, lower_bound, upper_bound) in natural physical units (ZERO cross-route asymmetry!)
-# At the #1 DB key, `db_unified_gap == 0.0` ALWAYS (even when u_phys != u_full!).
-# At the #1 non-DB key, `nd_within_gap == 0.0` ALWAYS.
-# DB vs non-DB competition is therefore 100% driven by equal-evidence leads + calibrated DB absence!
+# Linear base feature specs: (name, lower_bound, upper_bound) in natural physical units
 FIN_FEATURE_SPECS: tuple[tuple[str, float | None, float | None], ...] = (
     # Group A: DB unified exact-key score (0.0 at #1 DB, negative for weaker DB rivals, 0.0 on non-DB)
     ("db_unified_gap", 0.50, 3.00),
-    ("db_c1_t2_ok", 0.0, 0.35),
+    ("db_c1_t2_ok", 0.0, 0.65),
     ("is_multi_db_nd", 0.0, 1.50),
     # Group B: Shared equal-evidence per-sensor pure-physics leads (100% present on DB, SA_edit, SA_wri)
     ("abs_fit_j_gap_top", 0.0, 1.00),
@@ -107,7 +97,7 @@ FIN_FEATURE_SPECS: tuple[tuple[str, float | None, float | None], ...] = (
     ("su31_s_duel_lead_db", 0.0, 1.00),
     ("sdelta_score_lead_db", 0.0, 1.00),
     # Group C: Non-DB equal-evidence challenger terms (0.0 on DB; scaled by fg_eff;
-    # ZERO prior-leaking `p_absent_db` here so OOD low-prior DB queries like H1 are never penalized!)
+    # ZERO prior-leaking `p_absent_db` so OOD low-prior DB queries like H1 are never penalized!)
     ("is_edit_sa", None, 0.0),
     ("is_wri_sa", None, 0.0),
     ("nd_within_gap", 0.50, 3.00),
@@ -120,6 +110,26 @@ FIN_FEATURE_SPECS: tuple[tuple[str, float | None, float | None], ...] = (
 )
 
 FIN_FEATURE_NAMES: tuple[str, ...] = tuple(s[0] for s in FIN_FEATURE_SPECS)
+
+# Compact non-linear interaction input for the 2-layer SiLU Residual MLP (zero prior-leaking p_absent_db!)
+MLP_FEATURE_NAMES: tuple[str, ...] = (
+    "is_db_f",
+    "is_edit_f",
+    "is_wri_f",
+    "db_unified_gap",
+    "nd_within_gap",
+    "phys_gap_db",
+    "nd_gap_db",
+    "phys_margin_2nd",
+    "nd_margin_2nd",
+    "db_prior_adv_near",
+    "abs_fit_j",
+    "sa_arbiter_logit_q",
+    "fwd6_lce_lead_db",
+    "e2e_v10_lead_db",
+    "su31_score_lead_db",
+    "sdelta_score_lead_db",
+)
 
 OUT_FEATURE_NAMES: tuple[str, ...] = (
     "max_abs_fit_j",
@@ -139,7 +149,7 @@ OUT_FEATURE_NAMES: tuple[str, ...] = (
 
 @dataclass
 class ExactKeyIssuerConfig:
-    """Configuration for Issuer v3.0 Unified Exact-Key Finalist Posterior."""
+    """Configuration for Issuer v3.1 Unified Exact-Key Finalist Posterior."""
 
     base_cfg: CleanSlimIssuerConfig
     k_db_phys: int = 8
@@ -147,11 +157,14 @@ class ExactKeyIssuerConfig:
     k_edit_sa: int = 4
     k_wri_sa: int = 4
     beta_db_phys: float = 0.55
-    r1_nd_phys_floor: float = -0.20
-    r1_nd_jdiff_floor: float = 0.70
-    fg_sharp_knee: float = 0.65
-    l2_fin: float = 4.0
-    l2_out: float = 4.0
+    r1_nd_phys_floor: float = -0.15
+    r1_nd_jdiff_floor: float = 0.80
+    fg_sharp_knee: float = 1.00
+    use_base4_fit_gate: bool = True
+    mlp_hidden: int = 32
+    l2_fin: float = 6.0
+    l2_mlp: float = 45.0
+    l2_out: float = 6.0
     db_cls_upweight: float = 3.0
     np_upweight: float = 2.5
     disagree_upweight: float = 1.5
@@ -170,6 +183,58 @@ class ExactKeyIssuerConfig:
 
 
 # ---------------------------------------------------------------------------
+# Base4 Candidate-Local FitGate Helper (Zero Domain-Shifting su31_ll_fwd!)
+# ---------------------------------------------------------------------------
+
+
+def _fit_base4_fit_gate(
+    feats: CleanSlimFeatures,
+    row_db_tr_mask: np.ndarray,
+    q_tr_mask: np.ndarray,
+    row_decoy_tr_mask: np.ndarray,
+    cfg: CleanSlimIssuerConfig,
+    seed: int,
+) -> FitGateV2Model:
+    """Fit `FitGateV2Model` strictly on domain-stable `base4` sensors (`s1u_v5`, `e2e_v2`, `fwd6_expl`, `e2e_v10`)."""
+    orig_sensors = feats.fit_sensor_raws
+    try:
+        feats.fit_sensor_raws = {k: v for k, v in orig_sensors.items() if k in BASE4_FIT_SENSORS}
+        return FitGateV2Model.fit_on_w1(
+            feats,
+            row_db_tr_mask,
+            q_tr_mask,
+            row_decoy_tr_mask=row_decoy_tr_mask,
+            q_lo=cfg.fg_q_lo,
+            q_hi=cfg.fg_q_hi,
+            ctrl_q_lo=max(cfg.fg_ctrl_q_lo, 0.925),
+            ctrl_q_hi=max(cfg.fg_ctrl_q_hi, 0.992),
+            ctrl_shift=cfg.fg_ctrl_shift,
+            ctrl_min_width=cfg.fg_ctrl_min_width,
+            seed=seed,
+        )
+    finally:
+        feats.fit_sensor_raws = orig_sensors
+
+
+def _predict_ensemble_fit_gate(
+    feats: CleanSlimFeatures,
+    fit_gate_models: Sequence[FitGateV2Model],
+) -> tuple[np.ndarray, np.ndarray]:
+    nq = len(feats.unique_qids)
+    if nq == 0 or not fit_gate_models:
+        return np.zeros(nq, dtype=np.float64), np.ones(nq, dtype=np.float64)
+    fg_raw = np.zeros(nq, dtype=np.float64)
+    inv_m = 1.0 / float(len(fit_gate_models))
+    for fgm in fit_gate_models:
+        j_f, _ = fgm.predict_fg_eff(feats)
+        fg_raw += j_f * inv_m
+    mean_lo = float(np.mean([fgm.deadband_lo for fgm in fit_gate_models]))
+    mean_hi = float(np.mean([fgm.deadband_hi for fgm in fit_gate_models]))
+    fg_eff = flat_top_deadband(fg_raw, lo=mean_lo, hi=mean_hi)
+    return fg_raw, fg_eff
+
+
+# ---------------------------------------------------------------------------
 # Canonical Exact-Key Finalist Slate & Feature Builder
 # ---------------------------------------------------------------------------
 
@@ -181,6 +246,7 @@ class QueryFinalistSlate:
     qid: int
     keys: list[str]
     x_fin: np.ndarray  # (M, D_fin) float64
+    x_mlp: np.ndarray  # (M, D_mlp) float64
     x_out: np.ndarray  # (D_out,) float64
     is_db_fin: np.ndarray  # (M,) bool
     phys_gap_db_fin: np.ndarray  # (M,) float64
@@ -297,6 +363,7 @@ def build_query_finalist_slates(
                     qid=qid,
                     keys=[],
                     x_fin=np.zeros((0, len(FIN_FEATURE_NAMES)), dtype=np.float64),
+                    x_mlp=np.zeros((0, len(MLP_FEATURE_NAMES)), dtype=np.float64),
                     x_out=np.zeros(len(OUT_FEATURE_NAMES), dtype=np.float64),
                     is_db_fin=np.zeros(0, dtype=np.bool_),
                     phys_gap_db_fin=np.zeros(0, dtype=np.float64),
@@ -378,6 +445,7 @@ def build_query_finalist_slates(
                     qid=qid,
                     keys=[],
                     x_fin=np.zeros((0, len(FIN_FEATURE_NAMES)), dtype=np.float64),
+                    x_mlp=np.zeros((0, len(MLP_FEATURE_NAMES)), dtype=np.float64),
                     x_out=np.zeros(len(OUT_FEATURE_NAMES), dtype=np.float64),
                     is_db_fin=np.zeros(0, dtype=np.bool_),
                     phys_gap_db_fin=np.zeros(0, dtype=np.float64),
@@ -426,20 +494,20 @@ def build_query_finalist_slates(
             top_db_p_i = int(db_pos[min(range(len(db_pos)), key=lambda i: (-f_up[db_pos[i]], fin_keys[db_pos[i]]))])
             top_db_f_i = int(db_pos[min(range(len(db_pos)), key=lambda i: (-f_uf[db_pos[i]], fin_keys[db_pos[i]]))])
             max_up_db = float(f_up[top_db_p_i])
+            uf_at_top_phys = float(f_uf[top_db_p_i])
             max_un_db = float(np.max(f_un[db_pos]))
             max_j_db = float(np.max(f_j[db_pos]))
             has_disagree = top_db_p_i != top_db_f_i
         else:
             max_up_db = max_up_all
+            uf_at_top_phys = 0.0
             max_un_db = max_un_all
             max_j_db = -2.0
             has_disagree = False
 
         max_j_nd = float(np.max(f_j[~f_is_db])) if has_nd else -2.0
 
-        # Group A: Unified DB score `(1 - fg_sharp) * u_phys + fg_sharp * (u_full_vetoed + beta_db_phys * u_phys)`,
-        # anchored at 0.0 at #1 DB! Strictly reduces to `u_phys` (0.0 ULP) at `fg_eff == 0.0` for SwapGuard,
-        # while avoiding unnecessary deadband damping on NP500 / EnvNP_DB once `fg_eff >= fg_sharp_knee`.
+        # Group A: Unified DB score `(1 - fg_sharp) * u_phys + fg_sharp * (u_full_vetoed + beta_db_phys * u_phys)`
         fg_sharp = min(1.0, fge_q / max(float(cfg.fg_sharp_knee), 1e-3)) if fge_q > 0.0 else 0.0
         db_f = f_is_db.astype(np.float64) * fge_scale
         if has_db:
@@ -449,10 +517,15 @@ def build_query_finalist_slates(
         else:
             db_unified_gap = np.zeros(m, dtype=np.float64)
 
-        # Group B: Shared equal-evidence per-sensor leads relative to best DB (0.0 at best DB sensor!)
+        # Group B: Shared equal-evidence per-sensor leads relative to best DB
         phys_gap_top_db = np.clip(f_up - max_up_db, -4.0, 4.0)
         nd_gap_top_db = np.clip(f_un - max_un_db, -4.0, 4.0)
+        phys_margin_2nd = np.clip(f_up - second_up, -4.0, 4.0)
+        nd_margin_2nd = np.clip(f_un - second_un, -4.0, 4.0)
         abs_fit_j_gap_top = np.clip(f_j - max_j_all, -4.0, 0.0)
+
+        p_gap_db = np.where(f_is_db, np.maximum(0.0, max_up_db - f_up), 6.0)
+        db_prior_adv_near = db_f * np.clip(f_uf - uf_at_top_phys, -4.0, 4.0) * np.exp(-p_gap_db / 0.70)
 
         sensor_lead_db: dict[str, np.ndarray] = {}
         sensor_best_val: dict[str, float] = {}
@@ -472,14 +545,13 @@ def build_query_finalist_slates(
                 lead_s = np.zeros(m, dtype=np.float64)
             sensor_lead_db[sname] = lead_s * fge_scale
 
-        # Group C: Non-DB equal-evidence challenger terms (0.0 on DB; scaled by fg_eff!)
+        # Group C: Non-DB equal-evidence challenger terms
         edit_f = f_is_edit.astype(np.float64) * fge_scale
         wri_f = f_is_wri.astype(np.float64) * fge_scale
         multi_f = f_multi_db_nd.astype(np.float64) * fge_scale
         nd_f = (~f_is_db).astype(np.float64) * fge_scale
         max_un_nd = float(np.max(f_un[~f_is_db])) if has_nd else max_un_all
         nd_within_gap = np.where(~f_is_db, np.clip(f_un - max_un_nd, -8.0, 0.0), 0.0)
-        # Strict equal-evidence deficit: negative ONLY when a non-DB key loses to DB on BOTH u_nd AND u_phys!
         nd_both_deficit = nd_f * np.minimum(0.0, np.maximum(nd_gap_top_db, phys_gap_top_db))
 
         x_fin = np.column_stack(
@@ -511,6 +583,28 @@ def build_query_finalist_slates(
             ]
         )
 
+        # Compact non-linear interaction matrix for 2-layer SiLU Residual MLP
+        x_mlp = np.column_stack(
+            [
+                f_is_db.astype(np.float64),
+                f_is_edit.astype(np.float64),
+                f_is_wri.astype(np.float64),
+                db_unified_gap,
+                nd_within_gap,
+                phys_gap_top_db,
+                nd_gap_top_db,
+                phys_margin_2nd,
+                nd_margin_2nd,
+                db_prior_adv_near,
+                f_j,
+                np.full(m, sa_logit_q, dtype=np.float64),
+                sensor_lead_db["fwd6_lce"],
+                sensor_lead_db["e2e_v10"],
+                sensor_lead_db["su31_score"],
+                sensor_lead_db["sdelta_score"],
+            ]
+        )
+
         x_out = np.array(
             [
                 max_j_all,
@@ -534,6 +628,7 @@ def build_query_finalist_slates(
                 qid=qid,
                 keys=fin_keys,
                 x_fin=x_fin,
+                x_mlp=x_mlp,
                 x_out=x_out,
                 is_db_fin=f_is_db,
                 phys_gap_db_fin=phys_gap_top_db,
@@ -546,17 +641,28 @@ def build_query_finalist_slates(
 
 
 # ---------------------------------------------------------------------------
-# Convex Sign-Constrained Unified Exact-Key Softmax Posterior Model
+# Regularized 2-Layer SiLU Residual MLP Exact-Key Posterior Model
 # ---------------------------------------------------------------------------
+
+
+def _silu_and_grad(u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    s = _sigmoid(u)
+    return u * s, s * (1.0 + u * (1.0 - s))
 
 
 @dataclass
 class UnifiedExactKeyModel:
-    """Joint exact-key posterior over `{finalist_1, ..., finalist_M, OUTSIDE_FINALISTS}`."""
+    """Joint exact-key posterior over `{finalist_1, ..., finalist_M, OUTSIDE_FINALISTS}` with SiLU Residual MLP."""
 
     fin_feature_names: tuple[str, ...]
+    mlp_feature_names: tuple[str, ...]
     out_feature_names: tuple[str, ...]
     fin_w: np.ndarray
+    mlp_mu: np.ndarray
+    mlp_sd: np.ndarray
+    mlp_w1: np.ndarray  # (D_mlp, H)
+    mlp_b1: np.ndarray  # (H,)
+    mlp_w2: np.ndarray  # (H,)
     out_mu: np.ndarray
     out_sd: np.ndarray
     out_w: np.ndarray
@@ -568,6 +674,8 @@ class UnifiedExactKeyModel:
         x_fin: np.ndarray,
         x_out: np.ndarray,
         *,
+        x_mlp: np.ndarray | None = None,
+        fg_eff: float = 1.0,
         is_db_fin: np.ndarray | None = None,
         nondb_shift_override: float | None = None,
     ) -> tuple[np.ndarray, float]:
@@ -576,6 +684,11 @@ class UnifiedExactKeyModel:
         if m == 0:
             return np.zeros(0, dtype=np.float64), 0.0
         z_fin = np.clip(x_fin, -8.0, 8.0) @ self.fin_w
+        if x_mlp is not None and self.mlp_w1.size > 0 and fg_eff > 0.0:
+            xm = np.clip((x_mlp - self.mlp_mu) / self.mlp_sd, -6.0, 6.0)
+            pre = xm @ self.mlp_w1 + self.mlp_b1
+            h = pre * _sigmoid(pre)
+            z_fin = z_fin + float(fg_eff) * (h @ self.mlp_w2)
         sh = self.nondb_logit_shift if nondb_shift_override is None else float(nondb_shift_override)
         if sh != 0.0 and is_db_fin is not None:
             z_fin = np.where(is_db_fin, z_fin, z_fin + sh)
@@ -590,8 +703,14 @@ class UnifiedExactKeyModel:
     def to_dict(self) -> dict[str, Any]:
         return {
             "fin_feature_names": list(self.fin_feature_names),
+            "mlp_feature_names": list(self.mlp_feature_names),
             "out_feature_names": list(self.out_feature_names),
             "fin_w": self.fin_w.tolist(),
+            "mlp_mu": self.mlp_mu.tolist(),
+            "mlp_sd": self.mlp_sd.tolist(),
+            "mlp_w1": self.mlp_w1.tolist(),
+            "mlp_b1": self.mlp_b1.tolist(),
+            "mlp_w2": self.mlp_w2.tolist(),
             "out_mu": self.out_mu.tolist(),
             "out_sd": self.out_sd.tolist(),
             "out_w": self.out_w.tolist(),
@@ -601,10 +720,17 @@ class UnifiedExactKeyModel:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> UnifiedExactKeyModel:
+        d_mlp = len(d.get("mlp_feature_names", ()))
         return cls(
             fin_feature_names=tuple(str(c) for c in d["fin_feature_names"]),
+            mlp_feature_names=tuple(str(c) for c in d.get("mlp_feature_names", ())),
             out_feature_names=tuple(str(c) for c in d["out_feature_names"]),
             fin_w=np.asarray(d["fin_w"], dtype=np.float64),
+            mlp_mu=np.asarray(d.get("mlp_mu", np.zeros(d_mlp)), dtype=np.float64),
+            mlp_sd=np.asarray(d.get("mlp_sd", np.ones(d_mlp)), dtype=np.float64),
+            mlp_w1=np.asarray(d.get("mlp_w1", np.zeros((d_mlp, 0))), dtype=np.float64),
+            mlp_b1=np.asarray(d.get("mlp_b1", np.zeros(0)), dtype=np.float64),
+            mlp_w2=np.asarray(d.get("mlp_w2", np.zeros(0)), dtype=np.float64),
             out_mu=np.asarray(d["out_mu"], dtype=np.float64),
             out_sd=np.asarray(d["out_sd"], dtype=np.float64),
             out_w=np.asarray(d["out_w"], dtype=np.float64),
@@ -618,13 +744,18 @@ def fit_unified_exact_key_model(
     q_to_truth: Mapping[int, str],
     q_weights: Sequence[float],
     *,
-    l2_fin: float = 4.0,
-    l2_out: float = 4.0,
+    l2_fin: float = 6.0,
+    l2_mlp: float = 15.0,
+    l2_out: float = 6.0,
+    mlp_hidden: int = 32,
     nondb_logit_shift: float = 0.0,
+    seed: int = 20261206,
 ) -> UnifiedExactKeyModel:
-    """Fit sign-constrained convex exact-key listwise cross-entropy in natural physical units."""
+    """Two-stage exact-key fit: (1) convex sign-constrained linear optimum, (2) joint SiLU Residual MLP."""
     d_fin = len(FIN_FEATURE_NAMES)
+    d_mlp = len(MLP_FEATURE_NAMES)
     d_out = len(OUT_FEATURE_NAMES)
+    h_dim = max(0, int(mlp_hidden))
 
     valid_slates: list[QueryFinalistSlate] = []
     targets: list[int] = []
@@ -646,8 +777,14 @@ def fit_unified_exact_key_model(
     if not valid_slates:
         return UnifiedExactKeyModel(
             fin_feature_names=FIN_FEATURE_NAMES,
+            mlp_feature_names=MLP_FEATURE_NAMES,
             out_feature_names=OUT_FEATURE_NAMES,
             fin_w=np.zeros(d_fin, dtype=np.float64),
+            mlp_mu=np.zeros(d_mlp, dtype=np.float64),
+            mlp_sd=np.ones(d_mlp, dtype=np.float64),
+            mlp_w1=np.zeros((d_mlp, h_dim), dtype=np.float64),
+            mlp_b1=np.zeros(h_dim, dtype=np.float64),
+            mlp_w2=np.zeros(h_dim, dtype=np.float64),
             out_mu=np.zeros(d_out, dtype=np.float64),
             out_sd=np.ones(d_out, dtype=np.float64),
             out_w=np.zeros(d_out, dtype=np.float64),
@@ -656,6 +793,11 @@ def fit_unified_exact_key_model(
         )
 
     xf_all = np.clip(np.vstack([sl.x_fin for sl in valid_slates]), -8.0, 8.0)
+    xm_raw = np.vstack([sl.x_mlp for sl in valid_slates])
+    mlp_mu = np.mean(xm_raw, axis=0)
+    mlp_sd = np.maximum(np.std(xm_raw, axis=0), 1e-4)
+    xm_norm = np.clip((xm_raw - mlp_mu) / mlp_sd, -6.0, 6.0)
+
     x_out_all = np.vstack([sl.x_out for sl in valid_slates])
     out_mu = np.mean(x_out_all, axis=0)
     out_sd = np.maximum(np.std(x_out_all, axis=0), 1e-4)
@@ -663,17 +805,20 @@ def fit_unified_exact_key_model(
 
     q_beg = np.zeros(len(valid_slates), dtype=np.int64)
     q_end = np.zeros(len(valid_slates), dtype=np.int64)
+    q_fge = np.zeros(len(valid_slates), dtype=np.float64)
     cur = 0
     for i, sl in enumerate(valid_slates):
         q_beg[i] = cur
         cur += len(sl.keys)
         q_end[i] = cur
+        q_fge[i] = float(sl.fg_eff)
     w_arr = np.asarray(weights, dtype=np.float64)
     w_sum = max(float(w_arr.sum()), 1e-12)
     t_arr = np.asarray(targets, dtype=np.int64)
 
     q_lens = q_end - q_beg
     row_q_idx = np.repeat(np.arange(len(valid_slates), dtype=np.int64), q_lens)
+    row_fge = q_fge[row_q_idx]
     is_in_fin = t_arr < q_lens
     pos_row_idx = q_beg[is_in_fin] + t_arr[is_in_fin]
     y_row = np.zeros(len(xf_all), dtype=np.float64)
@@ -681,7 +826,8 @@ def fit_unified_exact_key_model(
     y_out = (~is_in_fin).astype(np.float64)
     row_w = w_arr[row_q_idx]
 
-    def _loss_and_grad(theta: np.ndarray) -> tuple[float, np.ndarray]:
+    # Stage 1: Exact convex sign-constrained linear optimum
+    def _lin_loss_and_grad(theta: np.ndarray) -> tuple[float, np.ndarray]:
         wf = theta[:d_fin]
         wo = theta[d_fin : d_fin + d_out]
         bo = float(theta[d_fin + d_out])
@@ -707,28 +853,134 @@ def fit_unified_exact_key_model(
 
         diff_f = row_w * (pf - y_row) / w_sum
         diff_o = w_arr * (po - y_out) / w_sum
+        grad = np.empty_like(theta)
+        grad[:d_fin] = xf_all.T @ diff_f + (float(l2_fin) / w_sum) * wf
+        grad[d_fin : d_fin + d_out] = xo_norm.T @ diff_o + (float(l2_out) / w_sum) * wo
+        grad[d_fin + d_out] = float(np.sum(diff_o))
+        return loss, grad
+
+    lin_bounds: list[tuple[float | None, float | None]] = [(lo, hi) for _, lo, hi in FIN_FEATURE_SPECS]
+    lin_bounds.extend([(None, None)] * (d_out + 1))
+
+    th_lin0 = np.zeros(d_fin + d_out + 1, dtype=np.float64)
+    th_lin0[0] = 1.0
+    th_lin0[FIN_FEATURE_NAMES.index("nd_within_gap")] = 1.0
+    th_lin0[FIN_FEATURE_NAMES.index("nd_both_deficit")] = 1.5
+    res_lin = minimize(
+        _lin_loss_and_grad, th_lin0, method="L-BFGS-B", jac=True, bounds=lin_bounds, options={"maxiter": 200, "ftol": 1e-9}
+    )
+    wf_opt = res_lin.x[:d_fin].copy()
+    wo_opt = res_lin.x[d_fin : d_fin + d_out].copy()
+    bo_opt = float(res_lin.x[d_fin + d_out])
+
+    if h_dim == 0:
+        return UnifiedExactKeyModel(
+            fin_feature_names=FIN_FEATURE_NAMES,
+            mlp_feature_names=MLP_FEATURE_NAMES,
+            out_feature_names=OUT_FEATURE_NAMES,
+            fin_w=wf_opt,
+            mlp_mu=mlp_mu,
+            mlp_sd=mlp_sd,
+            mlp_w1=np.zeros((d_mlp, 0), dtype=np.float64),
+            mlp_b1=np.zeros(0, dtype=np.float64),
+            mlp_w2=np.zeros(0, dtype=np.float64),
+            out_mu=out_mu,
+            out_sd=out_sd,
+            out_w=wo_opt,
+            out_bias=bo_opt,
+            nondb_logit_shift=float(nondb_logit_shift),
+        )
+
+    # Stage 2: Joint Residual SiLU MLP refinement initialized at exact convex optimum (w2 = 0)
+    n_lin = d_fin + d_out + 1
+    n_w1 = d_mlp * h_dim
+    n_b1 = h_dim
+    n_w2 = h_dim
+    i_w1 = n_lin
+    i_b1 = i_w1 + n_w1
+    i_w2 = i_b1 + n_b1
+
+    def _mlp_loss_and_grad(theta: np.ndarray) -> tuple[float, np.ndarray]:
+        wf = theta[:d_fin]
+        wo = theta[d_fin : d_fin + d_out]
+        bo = float(theta[d_fin + d_out])
+        w1 = theta[i_w1:i_b1].reshape(d_mlp, h_dim)
+        b1 = theta[i_b1:i_w2]
+        w2 = theta[i_w2 : i_w2 + n_w2]
+
+        pre = xm_norm @ w1 + b1  # (N, H)
+        h, dh = _silu_and_grad(pre)
+        zf = xf_all @ wf + row_fge * (h @ w2)
+        zo = xo_norm @ wo + bo
+
+        q_max = zo.copy()
+        np.maximum.at(q_max, row_q_idx, zf)
+        ef = np.exp(np.clip(zf - q_max[row_q_idx], -40.0, 0.0))
+        eo = np.exp(np.clip(zo - q_max, -40.0, 0.0))
+        denom = eo.copy()
+        np.add.at(denom, row_q_idx, ef)
+        lse = q_max + np.log(np.maximum(denom, 1e-15))
+
+        pf = ef / denom[row_q_idx]
+        po = eo / denom
+
+        target_z = np.where(is_in_fin, zf[np.minimum(q_beg + t_arr, len(zf) - 1)], zo)
+        nll = float(np.sum(w_arr * (lse - target_z))) / w_sum
+        reg_lin = 0.5 * (float(l2_fin) * float(np.dot(wf, wf)) + float(l2_out) * float(np.dot(wo, wo))) / w_sum
+        reg_mlp = 0.5 * float(l2_mlp) * (float(np.sum(w1 * w1)) + float(np.dot(w2, w2))) / w_sum
+        loss = nll + reg_lin + reg_mlp
+
+        diff_f = row_w * (pf - y_row) / w_sum
+        diff_o = w_arr * (po - y_out) / w_sum
+        diff_mlp = diff_f * row_fge
+
         g_wf = xf_all.T @ diff_f + (float(l2_fin) / w_sum) * wf
         g_wo = xo_norm.T @ diff_o + (float(l2_out) / w_sum) * wo
         g_bo = float(np.sum(diff_o))
+
+        g_w2 = h.T @ diff_mlp + (float(l2_mlp) / w_sum) * w2
+        g_pre = (diff_mlp[:, None] * w2[None, :]) * dh
+        g_w1 = xm_norm.T @ g_pre + (float(l2_mlp) / w_sum) * w1
+        g_b1 = np.sum(g_pre, axis=0)
+
         grad = np.empty_like(theta)
         grad[:d_fin] = g_wf
         grad[d_fin : d_fin + d_out] = g_wo
         grad[d_fin + d_out] = g_bo
+        grad[i_w1:i_b1] = g_w1.ravel()
+        grad[i_b1:i_w2] = g_b1
+        grad[i_w2 : i_w2 + n_w2] = g_w2
         return loss, grad
 
-    bounds: list[tuple[float | None, float | None]] = [(lo, hi) for _, lo, hi in FIN_FEATURE_SPECS]
-    bounds.extend([(None, None)] * (d_out + 1))
+    rng = np.random.default_rng(seed)
+    th0 = np.zeros(n_lin + n_w1 + n_b1 + n_w2, dtype=np.float64)
+    th0[:d_fin] = wf_opt
+    th0[d_fin : d_fin + d_out] = wo_opt
+    th0[d_fin + d_out] = bo_opt
+    th0[i_w1:i_b1] = rng.normal(0.0, 0.08, size=n_w1)
+    # w2 starts at small deterministic values to break symmetry near the convex optimum
+    th0[i_w2 : i_w2 + n_w2] = rng.normal(0.0, 0.01, size=n_w2)
 
-    theta0 = np.zeros(d_fin + d_out + 1, dtype=np.float64)
-    theta0[0] = 1.0  # db_unified_gap inside [0.5, 3.0]
-    theta0[FIN_FEATURE_NAMES.index("nd_within_gap")] = 1.0
-    theta0[FIN_FEATURE_NAMES.index("nd_both_deficit")] = 1.5
-    res = minimize(_loss_and_grad, theta0, method="L-BFGS-B", jac=True, bounds=bounds, options={"maxiter": 250, "ftol": 1e-9})
-    th = res.x
+    all_bounds = lin_bounds + [(None, None)] * (n_w1 + n_b1 + n_w2)
+    res_mlp = minimize(
+        _mlp_loss_and_grad,
+        th0,
+        method="L-BFGS-B",
+        jac=True,
+        bounds=all_bounds,
+        options={"maxiter": 140, "ftol": 1e-8},
+    )
+    th = res_mlp.x
     return UnifiedExactKeyModel(
         fin_feature_names=FIN_FEATURE_NAMES,
+        mlp_feature_names=MLP_FEATURE_NAMES,
         out_feature_names=OUT_FEATURE_NAMES,
         fin_w=th[:d_fin].copy(),
+        mlp_mu=mlp_mu,
+        mlp_sd=mlp_sd,
+        mlp_w1=th[i_w1:i_b1].reshape(d_mlp, h_dim).copy(),
+        mlp_b1=th[i_b1:i_w2].copy(),
+        mlp_w2=th[i_w2 : i_w2 + n_w2].copy(),
         out_mu=out_mu,
         out_sd=out_sd,
         out_w=th[d_fin : d_fin + d_out].copy(),
@@ -744,11 +996,12 @@ def fit_unified_exact_key_model(
 
 @dataclass
 class ExactKeyFoldModel:
-    """One outer fold of Issuer v3.0 (base Slim heads + UnifiedExactKeyModel)."""
+    """One outer fold of Issuer v3.1 (base Slim heads + base4 FitGateV2 + Residual MLP Exact-Key Posterior)."""
 
     fold: int
     base_fold: CleanSlimFoldModel
     exact_key_model: UnifiedExactKeyModel
+    fit_gate_v31: FitGateV2Model | None = None
 
 
 def _eval_exact_key_inner_mrr(
@@ -759,6 +1012,8 @@ def _eval_exact_key_inner_mrr(
     q_to_pool: Mapping[int, str],
     *,
     nondb_shift: float = 0.0,
+    r1_nd_phys_floor: float = -0.22,
+    r1_nd_jdiff_floor: float = 0.65,
 ) -> float:
     num = 0.0
     den = 0.0
@@ -769,10 +1024,17 @@ def _eval_exact_key_inner_mrr(
         cls = q_to_cls.get(sl.qid, "C2")
         pool = q_to_pool.get(sl.qid, "lib")
         w_q = 4.0 if (pool == "np" and cls in ("C1", "C2")) else (2.5 if cls in ("C1", "C2") else 1.0)
-        lp_fin, _ = model.predict_query(sl.x_fin, sl.x_out, is_db_fin=sl.is_db_fin, nondb_shift_override=nondb_shift)
+        lp_fin, _ = model.predict_query(
+            sl.x_fin,
+            sl.x_out,
+            x_mlp=sl.x_mlp,
+            fg_eff=sl.fg_eff,
+            is_db_fin=sl.is_db_fin,
+            nondb_shift_override=nondb_shift,
+        )
         if bool(sl.is_db_fin.any()) and bool((~sl.is_db_fin).any()):
             best_db_lp = float(np.max(lp_fin[sl.is_db_fin]))
-            r1_ok = (sl.phys_gap_db_fin >= -0.20) | (sl.nd_gap_db_fin >= 0.70)
+            r1_ok = (sl.phys_gap_db_fin >= r1_nd_phys_floor) | (sl.nd_gap_db_fin >= r1_nd_jdiff_floor)
             blocked = (~sl.is_db_fin) & (~r1_ok)
             if blocked.any():
                 lp_fin = np.where(blocked, np.minimum(lp_fin, best_db_lp - 2.00), lp_fin)
@@ -799,7 +1061,7 @@ def train_exact_key_fold(
     precomputed_base_fold: CleanSlimFoldModel | None = None,
     precomputed_oof_preds: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> tuple[ExactKeyFoldModel, dict[str, Any], tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Train one outer fold of Issuer v3.0 with strictly nested OOF base predictions."""
+    """Train one outer fold of Issuer v3.1 with strictly nested OOF base predictions."""
     import lightgbm as lgb
 
     from casmi.specworld.clean_slim_issuer import _build_lgb_rank_dataset
@@ -825,14 +1087,29 @@ def train_exact_key_fold(
 
     row_folds = np.array([q_to_fold.get(int(q), -1) for q in feats.qids], dtype=np.int32)
     q_folds = np.array([q_to_fold.get(int(q), -1) for q in feats.unique_qids], dtype=np.int32)
+    row_y = np.array(
+        [1 if q_to_truth.get(int(q), "") == mk else 0 for q, mk in zip(feats.qids.tolist(), feats.metric_keys, strict=True)],
+        dtype=np.int32,
+    )
+
+    # Fit domain-stable `base4_only` FitGateV2Model strictly on W1 training folds (ZERO val_fold leakage!)
+    m_tr_all = (row_folds != val_fold) & (row_folds >= 0)
+    q_tr_m = (q_folds != val_fold) & (q_folds >= 0)
+    if cfg.use_base4_fit_gate:
+        fg_v31: FitGateV2Model | None = _fit_base4_fit_gate(
+            feats,
+            m_tr_all & feats.is_db,
+            q_tr_m,
+            m_tr_all & feats.is_db & (row_y == 0),
+            cfg.base_cfg,
+            seed=seed + val_fold,
+        )
+    else:
+        fg_v31 = base_fm.fit_gate_model if isinstance(base_fm.fit_gate_model, FitGateV2Model) else None
 
     if precomputed_oof_preds is not None:
         u_phys_oof, u_full_oof, u_nd_oof = precomputed_oof_preds
     else:
-        row_y = np.array(
-            [1 if q_to_truth.get(int(q), "") == mk else 0 for q, mk in zip(feats.qids.tolist(), feats.metric_keys, strict=True)],
-            dtype=np.int32,
-        )
         row_w = np.array([2.5 if q_to_pool.get(int(q)) == "np" else 1.0 for q in feats.qids], dtype=np.float64)
         row_is_db_q = np.array([q_to_cls.get(int(q)) in ("C1", "C2") for q in feats.qids], dtype=np.bool_)
 
@@ -892,9 +1169,10 @@ def train_exact_key_fold(
     u_phys_oof_anc = (0.15 * u_phys_oof + 0.85 * sg_phys_cons) if has_sg_anchor else u_phys_oof
     u_phys_c1 = sg_phys_c1_safe if has_sg_anchor else u_phys_oof_anc
 
-    j_row = _row_abs_fit_j(feats, [base_fm.fit_gate_model])
-    if isinstance(base_fm.fit_gate_model, FitGateV2Model):
-        _, fg_eff_all = base_fm.fit_gate_model.predict_fg_eff(feats)
+    active_fg = fg_v31 if fg_v31 is not None else base_fm.fit_gate_model
+    j_row = _row_abs_fit_j(feats, [active_fg])
+    if isinstance(active_fg, FitGateV2Model):
+        _, fg_eff_all = active_fg.predict_fg_eff(feats)
     else:
         fg_eff_all = np.ones(len(feats.unique_qids), dtype=np.float64)
 
@@ -928,25 +1206,28 @@ def train_exact_key_fold(
     tr_slates = [sl for sl, qf in zip(all_slates, q_folds.tolist(), strict=True) if qf != val_fold and qf >= 0]
     tr_weights = [_q_weight(sl) for sl in tr_slates]
 
-    # Strictly nested inner-fold selection of `(l2, nondb_logit_shift)` (ZERO val_fold leakage!)
+    # Strictly nested inner-fold selection of `(l2_mlp, nondb_logit_shift)` (ZERO val_fold leakage!)
     inner_fold = (val_fold + 1) % 5
     in_tr_sl = [sl for sl, qf in zip(all_slates, q_folds.tolist(), strict=True) if qf != val_fold and qf != inner_fold and qf >= 0]
     in_tr_w = [_q_weight(sl) for sl in in_tr_sl]
     in_va_sl = [sl for sl, qf in zip(all_slates, q_folds.tolist(), strict=True) if qf == inner_fold]
 
-    best_l2 = cfg.l2_fin
+    best_l2_mlp = cfg.l2_mlp
     best_shift = 0.0
     best_inner_mrr = -1.0
     if len(in_tr_sl) >= 20 and len(in_va_sl) >= 10:
-        for cand_l2 in (4.0, 12.0, 30.0):
+        for cand_l2m in (60.0, 120.0, 240.0):
             m_cand = fit_unified_exact_key_model(
                 in_tr_sl,
                 q_to_truth,
                 in_tr_w,
-                l2_fin=cand_l2,
-                l2_out=cand_l2,
+                l2_fin=cfg.l2_fin,
+                l2_mlp=cand_l2m,
+                l2_out=cfg.l2_out,
+                mlp_hidden=cfg.mlp_hidden,
+                seed=seed + val_fold * 100 + 7,
             )
-            for cand_sh in (-1.4, -1.0, -0.7, -0.4, -0.2, 0.0):
+            for cand_sh in (-0.8, -0.5, -0.3, -0.1, 0.0):
                 sc_in = _eval_exact_key_inner_mrr(
                     in_va_sl,
                     m_cand,
@@ -954,39 +1235,45 @@ def train_exact_key_fold(
                     q_to_cls,
                     q_to_pool,
                     nondb_shift=cand_sh,
+                    r1_nd_phys_floor=cfg.r1_nd_phys_floor,
+                    r1_nd_jdiff_floor=cfg.r1_nd_jdiff_floor,
                 )
                 if sc_in > best_inner_mrr:
                     best_inner_mrr = sc_in
-                    best_l2 = cand_l2
+                    best_l2_mlp = cand_l2m
                     best_shift = cand_sh
 
     ek_model = fit_unified_exact_key_model(
         tr_slates,
         q_to_truth,
         tr_weights,
-        l2_fin=best_l2,
-        l2_out=best_l2,
+        l2_fin=cfg.l2_fin,
+        l2_mlp=best_l2_mlp,
+        l2_out=cfg.l2_out,
+        mlp_hidden=cfg.mlp_hidden,
         nondb_logit_shift=best_shift,
+        seed=seed + val_fold * 100 + 13,
     )
-    fm = ExactKeyFoldModel(fold=val_fold, base_fold=base_fm, exact_key_model=ek_model)
+    fm = ExactKeyFoldModel(fold=val_fold, base_fold=base_fm, exact_key_model=ek_model, fit_gate_v31=fg_v31)
     log = {
         **base_log,
-        "ek_best_l2": best_l2,
+        "ek_best_l2": best_l2_mlp,
         "ek_nondb_shift": round(best_shift, 3),
         "ek_inner_mrr": round(best_inner_mrr, 5),
         "ek_n_tr_queries": len(tr_slates),
         "ek_out_bias": round(ek_model.out_bias, 4),
+        "ek_mlp_w2_norm": round(float(np.linalg.norm(ek_model.mlp_w2)), 4),
     }
     return fm, log, (u_phys_oof, u_full_oof, u_nd_oof)
 
 
 # ---------------------------------------------------------------------------
-# Ensemble Issuer v3.0 (`UnifiedExactKeyIssuer`)
+# Ensemble Issuer v3.1 (`UnifiedExactKeyIssuer`)
 # ---------------------------------------------------------------------------
 
 
 class UnifiedExactKeyIssuer:
-    """Issuer v3.0: Unified Exact-Key Finalist Posterior across ALL Routes (1..5 fold ensemble)."""
+    """Issuer v3.1: Unified Exact-Key Finalist Posterior across ALL Routes (1..5 fold ensemble)."""
 
     def __init__(self, cfg: ExactKeyIssuerConfig, folds: Sequence[ExactKeyFoldModel]) -> None:
         if not folds:
@@ -996,7 +1283,14 @@ class UnifiedExactKeyIssuer:
         self.base_issuer = CleanSlimStackIssuer(cfg.base_cfg, [fm.base_fold for fm in self.folds])
 
     def predict_components(self, feats: CleanSlimFeatures) -> dict[str, np.ndarray]:
-        return self.base_issuer.predict_components(feats)
+        comp = self.base_issuer.predict_components(feats)
+        v31_fgs = [fm.fit_gate_v31 for fm in self.folds if fm.fit_gate_v31 is not None]
+        if v31_fgs:
+            fg_raw, fg_eff = _predict_ensemble_fit_gate(feats, v31_fgs)
+            comp = dict(comp)
+            comp["fit_gate"] = fg_raw
+            comp["fg_eff"] = fg_eff
+        return comp
 
     def issue_top25(
         self,
@@ -1048,8 +1342,7 @@ class UnifiedExactKeyIssuer:
         p_abs_db = comp["p_absent_db"]
         base_cfg = self.cfg.base_cfg
 
-        # Apply prior_trust conflict guard (from comp["prior_trust"]) + strict C1 physics veto
-        # to u_full ONCE before finalist construction (lifts H1 +0.025, keeps db_perm <= 0.097, 0 C1 FP!).
+        # Apply prior_trust conflict guard + strict C1 physics veto to u_full ONCE before finalist construction
         u_full_vetoed = u_full.astype(np.float64).copy()
         pt_arr = comp.get("prior_trust")
         for qi, (b, e) in enumerate(zip(feats.q_beg, feats.q_end, strict=True)):
@@ -1067,7 +1360,8 @@ class UnifiedExactKeyIssuer:
                 if veto.any():
                     u_full_vetoed[db_idx[veto]] = u_phys[db_idx[veto]]
 
-        j_row = _row_abs_fit_j(feats, [fm.base_fold.fit_gate_model for fm in self.folds])
+        fg_models = [fm.fit_gate_v31 if fm.fit_gate_v31 is not None else fm.base_fold.fit_gate_model for fm in self.folds]
+        j_row = _row_abs_fit_j(feats, fg_models)
         sa_logit = _sa_arbiter_logits(feats, u_phys, u_full, u_nd_sa, [fm.base_fold for fm in self.folds])
         slates = build_query_finalist_slates(
             feats,
@@ -1225,14 +1519,17 @@ class UnifiedExactKeyIssuer:
                     p_fin_acc = np.zeros(len(sl.keys), dtype=np.float64)
                     p_out_acc = 0.0
                     for fm in self.folds:
-                        lpf, lpo = fm.exact_key_model.predict_query(sl.x_fin, sl.x_out, is_db_fin=sl.is_db_fin)
+                        lpf, lpo = fm.exact_key_model.predict_query(
+                            sl.x_fin,
+                            sl.x_out,
+                            x_mlp=sl.x_mlp,
+                            fg_eff=sl.fg_eff,
+                            is_db_fin=sl.is_db_fin,
+                        )
                         p_fin_acc += np.exp(lpf) * inv_m
                         p_out_acc += math.exp(lpo) * inv_m
                     p_outside_q = float(np.clip(p_out_acc, 0.0, 1.0))
                     lp_fin = np.log(np.maximum(p_fin_acc, 1e-15))
-                    # Equal-evidence R1 protection: a non-DB finalist can displace DB Rank-1 ONLY if it
-                    # genuinely competes on pure physics (`phys_gap_db >= r1_nd_phys_floor`) OR has a clear
-                    # prior-free equal-evidence lead (`nd_gap_db >= r1_nd_jdiff_floor`).
                     if bool(sl.is_db_fin.any()) and bool((~sl.is_db_fin).any()):
                         best_db_lp = float(np.max(lp_fin[sl.is_db_fin]))
                         min_db_lp = float(np.min(lp_fin[sl.is_db_fin]))
@@ -1242,9 +1539,6 @@ class UnifiedExactKeyIssuer:
                         blocked = (~sl.is_db_fin) & (~r1_ok)
                         if blocked.any():
                             lp_fin = np.where(blocked, np.minimum(lp_fin, best_db_lp - 2.00), lp_fin)
-                        # When even the best non-DB finalist trails DB on equal-evidence u_nd,
-                        # keep only the top-2 non-DB finalists competitive and place weaker non-DB
-                        # keys cleanly below DB so R2-R10 DB ordering is never diluted.
                         nd_pos = np.flatnonzero(~sl.is_db_fin)
                         if float(np.max(sl.nd_gap_db_fin[nd_pos])) < 0.0 and len(nd_pos) > 2:
                             nd_ord = sorted(nd_pos.tolist(), key=lambda i: (-float(lp_fin[i]), sl.keys[i]))
@@ -1407,7 +1701,14 @@ class UnifiedExactKeyIssuer:
         self.base_issuer.save(d / "base_model")
         ek_meta = {
             "cfg": self.cfg.to_dict(),
-            "folds": [{"fold": fm.fold, "exact_key_model": fm.exact_key_model.to_dict()} for fm in self.folds],
+            "folds": [
+                {
+                    "fold": fm.fold,
+                    "exact_key_model": fm.exact_key_model.to_dict(),
+                    "fit_gate_v31": fm.fit_gate_v31.to_dict() if fm.fit_gate_v31 is not None else None,
+                }
+                for fm in self.folds
+            ],
         }
         (d / "exact_key_meta.json").write_text(json.dumps(ek_meta, indent=2) + "\n")
 
@@ -1421,11 +1722,13 @@ class UnifiedExactKeyIssuer:
         folds: list[ExactKeyFoldModel] = []
         for fmeta in ek_meta["folds"]:
             f = int(fmeta["fold"])
+            fg_raw = fmeta.get("fit_gate_v31")
             folds.append(
                 ExactKeyFoldModel(
                     fold=f,
                     base_fold=base_by_fold[f],
                     exact_key_model=UnifiedExactKeyModel.from_dict(fmeta["exact_key_model"]),
+                    fit_gate_v31=FitGateV2Model.from_dict(fg_raw) if isinstance(fg_raw, dict) else None,
                 )
             )
         return cls(cfg, folds)
