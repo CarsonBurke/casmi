@@ -235,6 +235,7 @@ def main() -> None:
             owner_labels=owner_labels,
             config_payload=cfg.to_dict(),
             seed=int(args.seed),
+            precomputed_base_model_dir=args.precomputed_base_model_dir,
         )
 
         oof_cache_in: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}

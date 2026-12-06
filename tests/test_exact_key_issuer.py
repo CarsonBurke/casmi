@@ -390,3 +390,39 @@ def test_oof_cache_fail_closed_on_truth_label_or_config_mutation(tmp_path: Path)
     fp_mut_cfg = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, owner_labels=owners_a, config_payload=cfg_b, seed=42)
     with pytest.raises(ValueError, match="Provenance mismatch"):
         load_base_oof_cache(cache_p, fp_mut_cfg)
+
+
+def test_oof_cache_fail_closed_on_precomputed_base_mode(tmp_path: Path) -> None:
+    """Round-5 P1 regression: fresh base fitting vs precomputed_base_model_dir (or modified base fold files) must raise ValueError."""
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import (
+        load_base_oof_cache,
+        oof_cache_fingerprint,
+        save_base_oof_cache,
+    )
+
+    qids = np.array([1, 2], dtype=np.int64)
+    mks = ["K0", "K1"]
+    rfolds = np.array([0, 1], dtype=np.int32)
+
+    base_dir = tmp_path / "base_model"
+    base_dir.mkdir()
+    (base_dir / "fold0_u_phys.txt").write_text("tree_v1")
+
+    fp_fresh = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, precomputed_base_model_dir=None)
+    fp_pre = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, precomputed_base_model_dir=base_dir)
+    assert fp_fresh != fp_pre
+
+    dummy = {f"{p}{f}": np.zeros(2, dtype=np.float64) for f in range(5) for p in ("p", "f", "n")}
+    cache_p = tmp_path / "oof_cache.npz"
+    save_base_oof_cache(cache_p, dummy, fp_fresh)
+    assert len(load_base_oof_cache(cache_p, fp_fresh)) == 5
+
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_pre)
+
+    # Mutating a file inside precomputed_base_model_dir also invalidates its fingerprint
+    (base_dir / "fold0_u_phys.txt").write_text("tree_v2")
+    fp_pre_v2 = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, precomputed_base_model_dir=base_dir)
+    assert fp_pre_v2 != fp_pre
