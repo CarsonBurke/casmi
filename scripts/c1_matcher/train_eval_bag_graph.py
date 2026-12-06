@@ -84,6 +84,7 @@ from casmi.v8_unify.serve_c1_matcher import (
     _infer_physical_high_res_kernel,
     build_live_c1_pairs,
     build_same_precursor_derangement,
+    filter_compatible_precursor_pairs,
     filter_h2_alias_closure,
     load_c1_matcher_checkpoint,
     score_live_c1_pairs,
@@ -1676,6 +1677,183 @@ def _eval_val_v4(model: C1BagGraphMatcher, ds: _GPUBagGraphDataset, batch_size: 
     }
 
 
+def _build_calib_compatible_pairs(
+    val_groups: pl.DataFrame,
+    clean_ref_df: pl.DataFrame,
+    store: SpectrumStore,
+    components: np.ndarray,
+    absent_keys: set[str],
+    *,
+    precursor_da: float,
+    rng: np.random.Generator,
+) -> tuple[pl.DataFrame, dict[int, str]]:
+    """Build live-parity calibration pairs using the EXACT shared `filter_compatible_precursor_pairs` rule.
+
+    Preserves same-adduct dimers/multimers (where monomer neutral mass is NaN) identically to
+    `serve_c1_matcher.build_live_c1_pairs` by indexing BOTH neutral-mass AND per-adduct precursor m/z
+    and filtering candidate pairs through `filter_compatible_precursor_pairs`.
+    """
+    empty_schema = {
+        "bag_id": pl.Int64,
+        "row": pl.Int64,
+        "key": pl.String,
+        "query_row": pl.Int64,
+        "lib_row": pl.Int64,
+    }
+    ad_names = list(store.adducts.names)
+    car_tbl, _ = build_adduct_carrier_table(ad_names)
+    ad_all_st = np.asarray(store.adduct_id, dtype=np.int64)
+    pmz_all_st = np.asarray(store.precursor_mz, dtype=np.float64)
+
+    ref_rows_all = clean_ref_df["spec_row"].to_numpy().astype(np.int64)
+    ref_keys_all = clean_ref_df["key"].to_numpy()
+    ref_libs_all = clean_ref_df["lib_canon"].to_numpy()
+    ref_precs = pmz_all_st[ref_rows_all]
+    ref_ads = ad_all_st[ref_rows_all]
+    ref_valid = (ref_ads >= 0) & (ref_ads < len(ad_names)) & np.isfinite(ref_precs) & (ref_precs > 0.0)
+    ref_rows_all = ref_rows_all[ref_valid]
+    ref_keys_all = ref_keys_all[ref_valid]
+    ref_libs_all = ref_libs_all[ref_valid]
+    ref_precs = ref_precs[ref_valid]
+    ref_ads = ref_ads[ref_valid]
+    ref_comps = components[ref_rows_all]
+    ref_car = np.where(ref_ads < len(car_tbl), car_tbl[np.minimum(ref_ads, len(car_tbl) - 1)], np.nan)
+    ref_neu = ref_precs - ref_car
+
+    # Index 1: finite monomer neutral mass (for cross-adduct + same-adduct neutral matching)
+    neu_mask = np.isfinite(ref_neu)
+    neu_idx = np.flatnonzero(neu_mask)
+    neu_ord = neu_idx[np.argsort(ref_neu[neu_idx])]
+    ref_neu_sorted = ref_neu[neu_ord]
+
+    # Index 2: per-adduct precursor_mz (handles same-adduct dimers/multimers where neutral mass is NaN!)
+    by_ad_idx: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    for ad_i in np.unique(ref_ads).tolist():
+        loc = np.flatnonzero(ref_ads == ad_i)
+        o_p = loc[np.argsort(ref_precs[loc])]
+        by_ad_idx[int(ad_i)] = (o_p, ref_precs[o_p])
+
+    raw_rows: list[tuple[int, str, int, int, str, str, float, float, float, float]] = []
+    truth_by_bag: dict[int, str] = {}
+    bag_id = 0
+    for q_key, q_lib, q_sps in val_groups.iter_rows():
+        q_sps_arr = np.unique(np.asarray(q_sps, dtype=np.int64))
+        q_ads = ad_all_st[q_sps_arr]
+        q_precs = pmz_all_st[q_sps_arr]
+        q_ok = (q_ads >= 0) & (q_ads < len(ad_names)) & np.isfinite(q_precs) & (q_precs > 0.0)
+        q_sps_arr = q_sps_arr[q_ok]
+        q_ads = q_ads[q_ok]
+        q_precs = q_precs[q_ok]
+        if len(q_sps_arr) == 0:
+            continue
+        q_car = np.where(q_ads < len(car_tbl), car_tbl[np.minimum(q_ads, len(car_tbl) - 1)], np.nan)
+        q_neu = q_precs - q_car
+
+        # Gather union of candidate reference positions from BOTH neutral-mass AND same-adduct precursor windows
+        cand_pos_set: set[int] = set()
+        fin_q_neu = q_neu[np.isfinite(q_neu)]
+        if len(fin_q_neu) > 0 and len(ref_neu_sorted) > 0:
+            lo = int(np.searchsorted(ref_neu_sorted, float(fin_q_neu.min()) - precursor_da, side="left"))
+            hi = int(np.searchsorted(ref_neu_sorted, float(fin_q_neu.max()) + precursor_da, side="right"))
+            if hi > lo:
+                cand_pos_set.update(int(x) for x in neu_ord[lo:hi].tolist())
+        for qi_loc in range(len(q_sps_arr)):
+            qa_i = int(q_ads[qi_loc])
+            qp_v = float(q_precs[qi_loc])
+            ad_entry = by_ad_idx.get(qa_i)
+            if ad_entry is not None:
+                o_p, p_sorted = ad_entry
+                lo_p = int(np.searchsorted(p_sorted, qp_v - precursor_da, side="left"))
+                hi_p = int(np.searchsorted(p_sorted, qp_v + precursor_da, side="right"))
+                if hi_p > lo_p:
+                    cand_pos_set.update(int(x) for x in o_p[lo_p:hi_p].tolist())
+        if not cand_pos_set:
+            continue
+
+        q_comps = set(components[q_sps_arr].tolist())
+        is_abs = str(q_key) in absent_keys
+        by_k_pos: dict[str, list[int]] = {}
+        for pos in sorted(cand_pos_set):
+            rk = str(ref_keys_all[pos])
+            if is_abs and rk == str(q_key):
+                continue
+            if str(ref_libs_all[pos]) == str(q_lib):
+                continue
+            if int(ref_comps[pos]) in q_comps:
+                continue
+            by_k_pos.setdefault(rk, []).append(pos)
+        if not by_k_pos:
+            continue
+        cand_ks = list(by_k_pos.keys())
+        if len(cand_ks) > 35:
+            has_t = str(q_key) in by_k_pos
+            others = [k for k in cand_ks if k != str(q_key)]
+            pick_o = rng.choice(others, size=34 if has_t else 35, replace=False).tolist()
+            cand_ks = ([str(q_key)] + pick_o) if has_t else pick_o
+
+        bag_id += 1
+        truth_by_bag[bag_id] = "" if is_abs else str(q_key)
+        for ck in cand_ks:
+            for pos in by_k_pos[ck]:
+                rr = int(ref_rows_all[pos])
+                r_ad_s = ad_names[int(ref_ads[pos])]
+                r_pr = float(ref_precs[pos])
+                r_nm = float(ref_neu[pos])
+                for qi_loc in range(len(q_sps_arr)):
+                    raw_rows.append(
+                        (
+                            bag_id,
+                            ck,
+                            int(q_sps_arr[qi_loc]),
+                            rr,
+                            ad_names[int(q_ads[qi_loc])],
+                            r_ad_s,
+                            float(q_precs[qi_loc]),
+                            r_pr,
+                            float(q_neu[qi_loc]),
+                            r_nm,
+                        )
+                    )
+
+    if not raw_rows:
+        return pl.DataFrame(schema=empty_schema), truth_by_bag
+
+    raw_df = pl.DataFrame(
+        raw_rows,
+        schema={
+            "bag_id": pl.Int64,
+            "key": pl.String,
+            "query_row": pl.Int64,
+            "lib_row": pl.Int64,
+            "q_adduct": pl.String,
+            "r_adduct": pl.String,
+            "q_prec": pl.Float64,
+            "r_prec": pl.Float64,
+            "q_neu": pl.Float64,
+            "r_neu": pl.Float64,
+        },
+        orient="row",
+    )
+    filt = filter_compatible_precursor_pairs(raw_df, precursor_da=precursor_da)
+    if filt.is_empty():
+        return pl.DataFrame(schema=empty_schema), truth_by_bag
+
+    key_rows = (
+        filt.select("bag_id", "key")
+        .unique()
+        .sort(["bag_id", "key"])
+        .with_row_index("row")
+        .with_columns(pl.col("row").cast(pl.Int64))
+    )
+    cal_pairs = (
+        filt.select("bag_id", "key", "query_row", "lib_row")
+        .unique()
+        .join(key_rows, on=["bag_id", "key"], how="left")
+        .select("bag_id", "row", "key", "query_row", "lib_row")
+    )
+    return cal_pairs, truth_by_bag
+
+
 def _fit_live_parity_calibration_v4(
     model: C1BagGraphMatcher,
     val_df: pl.DataFrame,
@@ -1690,128 +1868,33 @@ def _fit_live_parity_calibration_v4(
     precursor_da: float = 0.02,
     seed: int = 20261205,
 ) -> dict:
-    """Fit 2-param Platt/temperature calibration on LIVE-PARITY V4+H2-clean `selection-scans` vs full 311k clean library.
-
-    Why: tiny self-vs-self `val_df` bags (670 keys) have a ~20% positive base rate vs live ~5-6%, which
-    inflates `cal_bias` upward. Matching `selection-scans` (50% C1-present, 50% C2/C3-absent) against the
-    entire 311k V4+H2-clean library (`v4_leak_check=0, h2_mask_leak_check=0`) reproduces the exact live
-    isobaric rival density & base rate with ZERO eval-panel exposure!
-    """
+    """Fit 2-param Platt/temperature calibration on LIVE-PARITY V4+H2-clean `selection-scans` vs full 311k clean library."""
     rng = np.random.default_rng(seed)
-    # Build query bags per selection key (grouped by key & canonical lib, mimicking live queries)
     val_groups = (
         val_df.group_by(["key", "lib_canon"])
         .agg(pl.col("spec_row").cast(pl.Int64).alias("spectra"))
         .sort(["key", "lib_canon"])
     )
-    # Also include keys that have >= 2 independent components as C1-present; mask half to simulate C2/C3-absent!
     all_val_keys = sorted(val_df["key"].unique().to_list())
     rng.shuffle(all_val_keys)
     n_absent = len(all_val_keys) // 2
     absent_keys = set(all_val_keys[:n_absent])
 
-    # Build clean reference pool = fit_df U val_df (100% V4+H2-clean!)
     clean_ref_df = pl.concat([fit_df, val_df], how="vertical")
     ref_scan_set = set(clean_ref_df["spec_row"].to_list())
     ref_keys_allowed = set(clean_ref_df["key"].unique().to_list())
 
-    # Precompute neutral mass index over clean reference pool for fast 20-mDa matching
-    car_tbl, pol_tbl = build_adduct_carrier_table(store.adducts.names)
-    ref_rows_all = clean_ref_df["spec_row"].to_numpy().astype(np.int64)
-    ref_keys_all = clean_ref_df["key"].to_numpy()
-    ref_libs_all = clean_ref_df["lib_canon"].to_numpy()
-    ref_ads = store.adduct_id[ref_rows_all]
-    ref_ok = (ref_ads >= 0) & (ref_ads < len(car_tbl))
-    ref_car = np.where(ref_ok, car_tbl[np.maximum(ref_ads, 0)], np.nan)
-    ref_neu = store.precursor_mz[ref_rows_all] - ref_car
-    ref_valid = ref_ok & np.isfinite(ref_neu) & (ref_neu > 50.0)
-    ref_rows_all = ref_rows_all[ref_valid]
-    ref_keys_all = ref_keys_all[ref_valid]
-    ref_libs_all = ref_libs_all[ref_valid]
-    ref_neu = ref_neu[ref_valid]
-
-    ord_r = np.argsort(ref_neu)
-    ref_neu = ref_neu[ord_r]
-    ref_rows_all = ref_rows_all[ord_r]
-    ref_keys_all = ref_keys_all[ord_r]
-    ref_libs_all = ref_libs_all[ord_r]
-    ref_comps_all = components[ref_rows_all]
-
-    # Build live-parity (bag_id, row, key, query_row, lib_row) pairs with EXACT serve_c1_matcher.py:584
-    # per-scan precursor/neutral-mass compatibility filtering and NO pre-capping before score_candidate_pairs_bag_graph!
-    ad_all_st = np.asarray(store.adduct_id, dtype=np.int64)
-    pmz_all_st = np.asarray(store.precursor_mz, dtype=np.float64)
-    ref_ads_sorted = ad_all_st[ref_rows_all]
-    ref_precs_sorted = pmz_all_st[ref_rows_all]
-
-    pair_rows: list[tuple[int, int, str, int, int]] = []
-    truth_by_bag: dict[int, str] = {}
-    bag_id = 0
-    for q_key, q_lib, q_sps in val_groups.iter_rows():
-        q_sps_arr = np.unique(np.asarray(q_sps, dtype=np.int64))
-        q_ads = ad_all_st[q_sps_arr]
-        q_ok = (q_ads >= 0) & (q_ads < len(car_tbl))
-        q_sps_arr = q_sps_arr[q_ok]
-        if len(q_sps_arr) == 0:
-            continue
-        q_precs = pmz_all_st[q_sps_arr]
-        q_ads_ok = ad_all_st[q_sps_arr]
-        q_neu = q_precs - car_tbl[q_ads_ok]
-        fin = np.isfinite(q_neu) & (q_neu > 50.0) & np.isfinite(q_precs) & (q_precs > 0.0)
-        q_sps_arr = q_sps_arr[fin]
-        q_precs = q_precs[fin]
-        q_ads_ok = q_ads_ok[fin]
-        q_neu = q_neu[fin]
-        if len(q_sps_arr) == 0:
-            continue
-        lo = int(np.searchsorted(ref_neu, float(q_neu.min()) - precursor_da, side="left"))
-        hi = int(np.searchsorted(ref_neu, float(q_neu.max()) + precursor_da, side="right"))
-        if hi <= lo:
-            continue
-        q_comps = set(components[q_sps_arr].tolist())
-        is_abs = str(q_key) in absent_keys
-        # Group exact-compatible (qr, rr) pairs by key (matching serve_c1_matcher.py:584!)
-        by_k_pairs: dict[str, list[tuple[int, int]]] = {}
-        for j in range(lo, hi):
-            rk = str(ref_keys_all[j])
-            if is_abs and rk == str(q_key):
-                continue
-            if str(ref_libs_all[j]) == str(q_lib):
-                continue
-            if int(ref_comps_all[j]) in q_comps:
-                continue
-            rr = int(ref_rows_all[j])
-            r_ad = int(ref_ads_sorted[j])
-            r_pr = float(ref_precs_sorted[j])
-            r_nm = float(ref_neu[j])
-            for qi_loc in range(len(q_sps_arr)):
-                q_ad = int(q_ads_ok[qi_loc])
-                q_pr = float(q_precs[qi_loc])
-                q_nm = float(q_neu[qi_loc])
-                if ((q_ad == r_ad) and abs(q_pr - r_pr) <= precursor_da) or (abs(q_nm - r_nm) <= precursor_da):
-                    by_k_pairs.setdefault(rk, []).append((int(q_sps_arr[qi_loc]), rr))
-        if not by_k_pairs:
-            continue
-        cand_ks = list(by_k_pairs.keys())
-        if len(cand_ks) > 35:
-            has_t = str(q_key) in by_k_pairs
-            others = [k for k in cand_ks if k != str(q_key)]
-            pick_o = rng.choice(others, size=34 if has_t else 35, replace=False).tolist()
-            cand_ks = ([str(q_key)] + pick_o) if has_t else pick_o
-        bag_id += 1
-        truth_by_bag[bag_id] = "" if is_abs else str(q_key)
-        for ri, ck in enumerate(cand_ks):
-            for qr, rr in by_k_pairs[ck]:
-                pair_rows.append((bag_id, ri, ck, qr, rr))
-
-    if not pair_rows:
-        return {"cal_temp": 1.0, "cal_bias": 0.0, "pre_ece": 0.0, "post_ece": 0.0, "n_cal_cands": 0}
-
-    cal_pairs = pl.DataFrame(
-        pair_rows,
-        schema={"bag_id": pl.Int64, "row": pl.Int64, "key": pl.String, "query_row": pl.Int64, "lib_row": pl.Int64},
-        orient="row",
+    cal_pairs, truth_by_bag = _build_calib_compatible_pairs(
+        val_groups,
+        clean_ref_df,
+        store,
+        components,
+        absent_keys,
+        precursor_da=precursor_da,
+        rng=rng,
     )
+    if cal_pairs.is_empty():
+        return {"cal_temp": 1.0, "cal_bias": 0.0, "pre_ece": 0.0, "post_ece": 0.0, "n_cal_cands": 0}
     # Temporarily reset cal buffers while scoring raw logits
     with torch.no_grad():
         model.cal_temp.fill_(1.0)
@@ -1857,7 +1940,7 @@ def _fit_live_parity_calibration_v4(
         model.cal_bias.fill_(cal_bias)
     return {
         "mode": "live_parity_v4h2clean_selection",
-        "n_cal_bags": int(bag_id),
+        "n_cal_bags": int(len(truth_by_bag)),
         "n_cal_cands": int(cal_df.height),
         "n_cal_pos": int(y_np.sum()),
         "cal_pos_rate": round(float(y_np.mean()), 4),

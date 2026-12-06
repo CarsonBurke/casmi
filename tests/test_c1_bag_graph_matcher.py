@@ -1454,7 +1454,7 @@ def test_p1_h2_alias_closure_rejects_train_ik14s_and_canonical_smiles() -> None:
 
 
 def test_p1_same_precursor_derangement_swapguard(tmp_path: Path) -> None:
-    """P1 #2: derangement swaps within 0.05 Da, rejects identical scan lists, and separates matched vs fallback bags."""
+    """P1 #2: derangement swaps within 0.05 Da, rejects overlapping scan sets ([0,1] vs [0,2]), and separates matched vs fallback."""
     from casmi.v8_unify.serve_c1_matcher import build_same_precursor_derangement
 
     store = _make_store(
@@ -1462,16 +1462,18 @@ def test_p1_same_precursor_derangement_swapguard(tmp_path: Path) -> None:
         "sg_derange",
         [
             {"mol_id": 0, "pmz": 300.100 + PROTON, "mz": [100.0, 200.0], "inten": [1.0, 0.5]},
-            {"mol_id": 1, "pmz": 300.110 + PROTON, "mz": [110.0, 210.0], "inten": [1.0, 0.5]},
-            {"mol_id": 2, "pmz": 500.200 + PROTON, "mz": [150.0, 250.0], "inten": [1.0, 0.5]},
-            {"mol_id": 3, "pmz": 700.300 + PROTON, "mz": [160.0, 260.0], "inten": [1.0, 0.5]},
+            {"mol_id": 1, "pmz": 300.105 + PROTON, "mz": [105.0, 205.0], "inten": [1.0, 0.5]},
+            {"mol_id": 2, "pmz": 300.110 + PROTON, "mz": [110.0, 210.0], "inten": [1.0, 0.5]},
+            {"mol_id": 3, "pmz": 300.115 + PROTON, "mz": [115.0, 215.0], "inten": [1.0, 0.5]},
+            {"mol_id": 4, "pmz": 500.200 + PROTON, "mz": [150.0, 250.0], "inten": [1.0, 0.5]},
+            {"mol_id": 5, "pmz": 700.300 + PROTON, "mz": [160.0, 260.0], "inten": [1.0, 0.5]},
         ],
     )
-    # Bags 10 & 11 share identical scan list [0] (MUST NOT be paired with each other!);
-    # Bag 20 has scan [1] (within 0.05 Da of [0], pairs with 10 -> matched!);
-    # Bags 30 & 40 are isolated at 500 Da & 700 Da -> fallback (sg_matched_precursor == False)!
+    # Bag 10 ([0, 1]) & Bag 11 ([0, 2]) OVERLAP on scan 0 -> MUST NOT be paired with each other!
+    # Bag 20 ([3]) is disjoint and within 0.05 Da -> pairs with Bag 10 (matched!);
+    # Bag 11 ([0, 2]) has no disjoint 0.05 Da partner left -> fallback alongside isolated 30 & 40!
     bags = pl.DataFrame(
-        {"bag_id": [10, 11, 20, 30, 40], "spectra": [[0], [0], [1], [2], [3]]}
+        {"bag_id": [10, 11, 20, 30, 40], "spectra": [[0, 1], [0, 2], [3], [4], [5]]}
     )
     perm, stats = build_same_precursor_derangement(bags, store, id_col="bag_id", precursor_da=0.05)
     assert stats["n_fixed_points"] == 0
@@ -1479,10 +1481,13 @@ def test_p1_same_precursor_derangement_swapguard(tmp_path: Path) -> None:
     assert stats["n_unmatched_fallback"] == 3
     matched_df = perm.filter(pl.col("sg_matched_precursor"))
     assert matched_df.height == 2
-    orig_map = {int(b): list(s) for b, s in bags.iter_rows()}
+    orig_map = {int(b): set(int(x) for x in s) for b, s in bags.iter_rows()}
     for bid, new_sps in matched_df.select("bag_id", "spectra").iter_rows():
-        assert list(new_sps) != orig_map[int(bid)], "Matched derangement must never assign identical scan list!"
-        assert abs(float(store.precursor_mz[orig_map[int(bid)][0]]) - float(store.precursor_mz[new_sps[0]])) <= 0.05
+        assert orig_map[int(bid)].isdisjoint(set(int(x) for x in new_sps)), (
+            "Matched derangement must have strictly disjoint scan sets!"
+        )
+        orig_r = min(orig_map[int(bid)])
+        assert abs(float(store.precursor_mz[orig_r]) - float(store.precursor_mz[new_sps[0]])) <= 0.05
 
 
 def test_p1_equal_intensity_peak_cap_zero_ulp_invariance(tmp_path: Path) -> None:
@@ -1589,6 +1594,52 @@ def test_p1_quarantine_active_only_uses_full_queries_df(tmp_path: Path, monkeypa
         cands, queries_df, qstore, rstore, ref_structs, quarantine=True, quarantine_active_only=True
     )
     assert seen_q[-1] == [0, 1], f"Expected full queries_df scan rows [0, 1], got {seen_q[-1]}"
+
+
+def test_p1_same_adduct_dimer_pair_parity_serving_and_calibration(tmp_path: Path) -> None:
+    """P1 #3b: Same-adduct dimer ([2M+H]+, neutral_mass=NaN, |pmz_q - pmz_r| <= 0.05) matches identically in serving & calib."""
+    import sys
+
+    from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs
+
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from scripts.c1_matcher.train_eval_bag_graph import _build_calib_compatible_pairs
+
+    # [2M+H]+ dimer has n_mol=2 -> monomer neutral_mass is NaN/None; same-adduct |pmz_q - pmz_r| = 0.02 <= 0.05
+    store = _make_store(
+        tmp_path,
+        "dimer_parity",
+        [
+            {"mol_id": 10, "lib": "qlib", "adduct": "[2M+H]+", "pmz": 601.200, "mz": [150.05, 301.10], "inten": [1.0, 0.8]},
+            {"mol_id": 10, "lib": "rlib", "adduct": "[2M+H]+", "pmz": 601.220, "mz": [150.05, 301.10], "inten": [0.9, 1.0]},
+            {"mol_id": 10, "lib": "rlib", "adduct": "[2M+H]+", "pmz": 601.500, "mz": [150.05, 301.10], "inten": [0.9, 1.0]},
+        ],
+    )
+    ref_structs = pl.DataFrame({"mol_id": [10], "key": ["DIMERKEYAAAAAA"]})
+    cands = pl.DataFrame({"qid": [1], "metric_key": ["DIMERKEYAAAAAA"]})
+    queries_df = pl.DataFrame({"qid": [1], "spectra": [[0]]})
+
+    serve_pairs, _ = build_live_c1_pairs(
+        cands, queries_df, store, store, ref_structs, precursor_da=0.05, quarantine=False, exclude_same_lib=True
+    )
+    assert serve_pairs.height == 1
+    assert serve_pairs.select("query_row", "lib_row").to_dicts() == [{"query_row": 0, "lib_row": 1}]
+
+    val_groups = pl.DataFrame({"key": ["DIMERKEYAAAAAA"], "lib_canon": ["qlib"], "spectra": [[0]]})
+    clean_ref = pl.DataFrame({"spec_row": [0, 1, 2], "key": ["DIMERKEYAAAAAA"] * 3, "lib_canon": ["qlib", "rlib", "rlib"]})
+    cal_pairs, _ = _build_calib_compatible_pairs(
+        val_groups,
+        clean_ref,
+        store,
+        np.array([0, 1, 2], dtype=np.int64),
+        absent_keys=set(),
+        precursor_da=0.05,
+        rng=np.random.default_rng(0),
+    )
+    assert cal_pairs.height == 1
+    assert cal_pairs.select("query_row", "lib_row").to_dicts() == [{"query_row": 0, "lib_row": 1}]
 
 
 

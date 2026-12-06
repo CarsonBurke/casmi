@@ -282,6 +282,33 @@ def score_live_c1_pairs(
     )
 
 
+def filter_compatible_precursor_pairs(
+    df: pl.DataFrame,
+    *,
+    precursor_da: float = 0.05,
+) -> pl.DataFrame:
+    """Shared exact same-adduct precursor OR neutral-mass compatibility filter for serving & calibration.
+
+    Handles same-adduct dimers/multimers (where monomer `q_neu`/`r_neu` is null/NaN) identically
+    across both `build_live_c1_pairs` and `_fit_live_parity_calibration_v4`.
+    """
+    return df.filter(
+        (
+            pl.col("q_adduct").is_not_null()
+            & pl.col("r_adduct").is_not_null()
+            & (pl.col("q_adduct") == pl.col("r_adduct"))
+            & pl.col("q_prec").is_finite()
+            & pl.col("r_prec").is_finite()
+            & ((pl.col("q_prec") - pl.col("r_prec")).abs() <= precursor_da)
+        )
+        | (
+            pl.col("q_neu").is_finite()
+            & pl.col("r_neu").is_finite()
+            & ((pl.col("q_neu") - pl.col("r_neu")).abs() <= precursor_da)
+        )
+    )
+
+
 def _adduct_neutral_offsets(adducts: pl.Series) -> dict[str, float]:
     """Map singly charged monomer adduct names to `neutral_mass(0)` offsets (`prec + offset = neutral_mass`)."""
     out: dict[str, float] = {}
@@ -580,13 +607,9 @@ def build_live_c1_pairs(
     )
 
     join_keys = ["key"] if allow_cross_polarity else ["key", "mode"]
-    matched = (
-        cand_keys.join(q_df, on="bag_id", how="inner")
-        .join(ref_df, on=join_keys, how="inner")
-        .filter(
-            ((pl.col("q_adduct") == pl.col("r_adduct")) & ((pl.col("q_prec") - pl.col("r_prec")).abs() <= precursor_da))
-            | ((pl.col("q_neu") - pl.col("r_neu")).abs() <= precursor_da)
-        )
+    matched = filter_compatible_precursor_pairs(
+        cand_keys.join(q_df, on="bag_id", how="inner").join(ref_df, on=join_keys, how="inner"),
+        precursor_da=precursor_da,
     )
     if exclude_same_lib:
         matched = matched.filter(
@@ -1541,13 +1564,13 @@ def build_same_precursor_derangement(
     ad_all = np.asarray(qstore.adduct_id, dtype=np.int64)
     pmz_all = np.asarray(qstore.precursor_mz, dtype=np.float64)
 
-    items: list[tuple[int, float, int, str, tuple[int, ...]]] = []  # (pol, neutral_mass, bag_id, truth_key, scan_sig)
+    items: list[tuple[int, float, int, str, frozenset[int]]] = []  # (pol, neutral_mass, bag_id, truth_key, scan_set)
     for bid_raw, sps in bags_df.select(id_col, "spectra").iter_rows():
         bid = int(bid_raw)
         rows = np.asarray([int(x) for x in sps if x is not None], dtype=np.int64)
         if len(rows) == 0:
             continue
-        scan_sig = tuple(sorted(set(int(x) for x in rows.tolist())))
+        scan_set = frozenset(int(x) for x in rows.tolist())
         ads = ad_all[rows]
         ok = (ads >= 0) & (ads < len(car_tbl))
         if not ok.any():
@@ -1562,18 +1585,18 @@ def build_same_precursor_derangement(
         pols = pol_tbl[ads_ok[fin]]
         dom_pol = 1 if int((pols >= 0).sum()) >= int((pols < 0).sum()) else -1
         tk = str(truth_keys.get(bid, "")) if truth_keys is not None else ""
-        items.append((dom_pol, nm, bid, tk, scan_sig))
+        items.append((dom_pol, nm, bid, tk, scan_set))
 
     items.sort(key=lambda t: (t[0], t[1], t[2]))
     shift_map: dict[int, int] = {}
     matched_dst_ids: set[int] = set()
     n_compat_swaps = 0
 
-    # Group by polarity and form disjoint pairs / 3-cycles strictly within `precursor_da`
-    # Rejecting identical scan lists across distinct bag IDs!
-    by_pol: dict[int, list[tuple[float, int, str, tuple[int, ...]]]] = {}
-    for pol, nm, bid, tk, sig in items:
-        by_pol.setdefault(pol, []).append((nm, bid, tk, sig))
+    # Group by polarity and form disjoint pairs / 3-cycles strictly within `precursor_da`,
+    # requiring strictly DISJOINT scan sets (`scan_set_a.isdisjoint(scan_set_b)`)!
+    by_pol: dict[int, list[tuple[float, int, str, frozenset[int]]]] = {}
+    for pol, nm, bid, tk, sset in items:
+        by_pol.setdefault(pol, []).append((nm, bid, tk, sset))
 
     for _pol, arr in by_pol.items():
         n = len(arr)
@@ -1582,8 +1605,8 @@ def build_same_precursor_derangement(
         for i in range(n):
             if used[i]:
                 continue
-            nm_i, bid_i, tk_i, sig_i = arr[i]
-            # Find nearest unused neighbor j > i within precursor_da (different truth_key & different scan list)
+            nm_i, bid_i, tk_i, sset_i = arr[i]
+            # Find nearest unused neighbor j > i within precursor_da (different truth_key & strictly disjoint scans)
             best_j = -1
             for j in range(i + 1, n):
                 if arr[j][0] - nm_i > precursor_da:
@@ -1592,7 +1615,7 @@ def build_same_precursor_derangement(
                     continue
                 if tk_i and arr[j][2] and arr[j][2] == tk_i:
                     continue
-                if sig_i == arr[j][3]:
+                if not sset_i.isdisjoint(arr[j][3]):
                     continue
                 best_j = j
                 break
@@ -1605,7 +1628,7 @@ def build_same_precursor_derangement(
                 if all(
                     abs(nm_i - arr[m][0]) <= precursor_da
                     and (not tk_i or arr[m][2] != tk_i)
-                    and sig_i != arr[m][3]
+                    and sset_i.isdisjoint(arr[m][3])
                     for m in last_c
                 ):
                     used[i] = True
