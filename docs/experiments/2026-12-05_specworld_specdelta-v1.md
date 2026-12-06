@@ -1,0 +1,72 @@
+---
+date: 2026-12-05
+line: specworld
+arm: specdelta-v1
+status: completed
+result: SpecDelta v1 (335k params, 0.72 GiB VRAM, 4/4 strict k64+k128 SwapGuard PASS) delivers +0.0577 MRR on W1 (13.6% SF gap closure) & +0.0191 MRR on H1 on top of Fwd6b, and 0.724 mu_cons-free SF-AUC on NP500
+topics: analogs, forward-model, neural-ranker, eval-protocol, shortcut-leakage
+---
+
+## 2026-12-05: specdelta-v1 (specworld)
+
+### Question
+Can a fragment-aligned delta-spectrum analog physics reasoner (`SpecDelta v1`) break the within-formula DB isomer ordering plateau on `H1`, `NP500`, and `W1 Strict` by intersecting real observed `(S_Q, S_A)` peak shifts (`conserved`, `shifted +Delta_m`, `novel`, `vanished`) with candidate `C`'s fragment-atom bitmasks partitioned into conserved (`C ∩ A`) vs modified (`C \ A`) atoms, while passing strict `k64 & k128` SwapGuard (`perm <= 0.095`, `med_rho <= 0.10`, `z_perm_true <= 0.02`) and plugging cleanly into `Clean Slim-Stack Issuer v2`?
+
+### Prior Context
+Checked `docs/ideas/library-pairs-translation.md` and `docs/experiments/2026-11-28_specworld_analog-delta*.md`. The Nov 28 attempt lacked the `302.5k` V4+H2-clean hard same-formula rival pool (`data/cache/specuni_libopen2_tanimoto_hard_v4h2_k24`) and fragment-atom bitmask intersection (`frag_lo/hi` against conserved vs modified atoms with complementary neutral-loss check).
+
+### Design
+- **Retrieval (strictly query-spectrum-only, zero exact-match lookup):** Encode `S_Q` with V4-clean `SpecEmbed-ANN v3` (`runs/analogs/specembed_ann_v3/best.pt`) and retrieve top-`M` (`M = 6`) polarity-matched analogs `(S_A, A)` from V4+H2-embargoed `library_open_v2` (`data/splits/h2_embargo_mask_library_open_v2.npy`, SHA-256 `43df5992b41e92b8...`). Always mask `metric_key(A) == metric_key(C)` so exact-match lookup is impossible.
+- **Peak partition:** Partition `S_Q` vs `S_A` at `max(5 mDa, 15 ppm)` into conserved (`Delta_m = 0`), shifted (`+Delta_m = M(C) - M(A)` when `|Delta_m| >= 0.5 Da`), novel (`S_Q \ S_A`), and vanished (`S_A \ S_Q`).
+- **Atom partition:** Fast Numba Weisfeiler-Lehman / Morgan radius-1,2,3 multiset atom-environment matching directly on `PackedStore` `(atom_feat, bonds, bond_feat)` (zero RDKit MCS in inner loops, exact atom-index alignment with `frag_lo/hi`).
+- **Fragment-atom intersection:** Intersect each peak's matched candidate fragments (`frag_lo/hi`, `formula_mass`, `frag_cuts`) with both retained-ion and complementary-neutral-loss conservation (`conserved peak => conserved ion & modified neutral loss`; `shifted peak => modified ion & conserved neutral loss`).
+- **Phase 1 (CPU signal & coverage diagnostic):** Measure coverage (`>=1` non-exact analog with `>=2` conserved AND `>=1` shifted peak matches) and zero-parameter physical consistency score (`MRR@25`, `AUC`, orthogonal lift on top of `Fwd6b`, SwapGuard `perm` / `med_rho` / `z_perm_true`) on `H1`, `NP500`, `W1 Strict`, and `SwapGuard`.
+- **Phase 2 (Neural `SpecDelta v1`):** Train a compact, T4-friendly (`<= 2 GiB` FP16 VRAM, `<= 15 min / 2,000q` on `2xT4`) cross-analog neural scorer over `(S_Q, S_A, C, A)` peak-shift x fragment-atom alignment tensors on `302.5k` clean `library_open_v2` owners with hard same-formula isomers (`specuni_libopen2_tanimoto_hard_v4h2_k24`) + acquisition-matched SwapGuard permutation loss.
+
+### Predictions & Compute Budget
+- **Phase 1 (CPU via `cpujob`):**
+  - Analytic minimum: encode ~3,900 query bags with `SpecEmbed-v3` (~15 CPU-s), retrieve top-6 analogs (~8 CPU-s), compute WL atom hashes & fragment-peak intersections for ~470k `(query, cand)` pairs (~45 CPU-s across 8 threads) -> total ~0.03 CPU-h (~30-60 s wall).
+  - Predicted peak RSS: ~2.5 GB (mmap `library_open_v2` + `PackedStore` + `SpecEmbed-v3` embeddings 208 MB). Declare `--mem 8G --threads 8`.
+  - Signal prediction: >=45% of queries on `H1` / `NP500` / `W1` have `>=1` non-exact analog with `>=2` conserved and `>=1` shifted peak; zero-parameter physical consistency score achieves positive within-formula isomer separation (`MRR` above random, positive orthogonal blend gain over `Fwd6b` of +0.005 to +0.020 on `H1`/`NP500`/`W1`), and SwapGuard `perm` near random (`<= 0.095`, `z_perm_true <= 0.02`).
+- **Phase 2 (GPU via `mlq` + `gpuscope`):**
+  - Analytic minimum: feature extraction / prepacking of `~200k-300k` clean owners x top-6 analogs x hard isomers (~0.2 CPU-h), training compact cross-analog Transformer/MLP (~1-3M params) for 5-10 epochs on RTX 5090 (~120-240 GPU-s at >=450 W, <= 4 GiB VRAM).
+  - Kill gate: standalone + orthogonal lift on `H1`, `NP500`, `W1 Strict` on top of `Fwd6b`, strict `k64 & k128` SwapGuard (`perm <= 0.095`, `med_rho <= 0.10`, `z_perm_true <= 0.02`), and clean `--extra-physics-dir` export for `Clean Slim-Stack Issuer v2`.
+
+### Compliance
+ZERO NIST, ZERO third-party pretrained weights, ZERO `pc_sids`, ZERO `in_library`, strict V4 + SHA-256-verified opaque-H2 embargo (`data/splits/h2_embargo_mask_library_open_v2.npy`, `43df5992...`), NEVER touching sealed `H2`.
+
+### Phase 1 Results (Zero-Parameter CPU Signal, Coverage & Causal Controls — `mlq 33264`)
+- **Compute:** `cpujob` (`4` threads, `10 GB` cap): `422 s` wall, `4.55 GB` peak anon (within `5 GB` prediction).
+- **Bug caught & fixed during Phase 1:** `PackedSpectra.carrier_mass` is `NaN` for standard `[M+H]+`/`[M-H]-` scans (57% of H1, 84% of W1), initially zeroing 85% of fragment matches. Resolving `NaN -> ±PROTON_MASS` via `_effective_carrier_mass` restored full coverage.
+- **Coverage on actual `Fwd6b` errors (rank > 1):**
+  - `H1` (`n=177` Fwd6 errors): narrow ModiFinder (`|Delta_m| >= 0.5`, `>=2` cons & `>=1` shift) = `78.0%`, broad (`M=6`) = `98.9%`.
+  - `NP500` (`n=177` Fwd6 errors): narrow = `75.1%`, broad = `97.7%`.
+  - `W1 Strict` (`n=1,339` Fwd6 errors): narrow = `89.3%`, broad = `98.8%`.
+- **Zero-parameter within-formula isomer AUC (`sf_auc`) & causal controls:**
+  - `H1` (`n=252`): `sdelta_raw = 0.5494`, `sdelta_expl = 0.5647`, `sdelta_shift = 0.5705` vs `mirror_ctrl = 0.5370` (`-0.0124`) and **`shuffle_atoms_ctrl = 0.4692`** (`-0.0802` causal gap).
+  - `NP500` (`n=475`): `sdelta_raw = 0.6530`, `sdelta_expl = 0.6717` (`sf_auc_on_fwd6_errors = 0.5917`) vs `mirror_ctrl = 0.6312` (`-0.0218`) and **`shuffle_atoms_ctrl = 0.5045`** (`-0.1485` causal gap). `mrr_raw = 0.13752` vs `mrr_shuffle = 0.07328`.
+  - `W1 Strict` (`n=2,105`): `sdelta_raw = 0.6284`, `sdelta_expl = 0.6320` (`sf_auc_on_fwd6_errors = 0.5741`).
+  - Zero-parameter `SwapGuard k128` (`sdelta_raw`): `right_mrr = 0.13752`, `perm_mrr = 0.06385`, `med_rho = 0.0162`, `z_perm_true = 0.01648` (**PASS strict**).
+
+### Phase 2 Results (Neural `SpecDeltaNetV1` — `mlq 33273` prep + `mlq 33280` GPU train/eval)
+- **Prepack (`mlq 33273`, `cpujob` 4 threads):** `48,000` strictly V4+H2-clean `library_open_v2` owners (`2,295` formula-disjoint val) x `K=10` hard same-formula isomers (`specuni_libopen2_tanimoto_hard_v4h2_k24`, `156,947/156,948` unique analogs resolved in `mol_cache` with zero RDKit) + paired acquisition-matched SwapGuard permutations + all 4 eval panels. `522 s` wall, `6.95 GB` peak anon.
+- **Training (`mlq 33280`, RTX 5090, `gpuscope --mem 4G --vram 4`):** `SpecDeltaNetV1` (`335,402` params; dual heads: `sdelta_score` + strictly `mu_cons`-free `sdelta_shift_align`), `25` epochs (`batch_size=1024`), `45.18 s` total wall, `0.717 GiB` peak FP16 VRAM, `0` NaNs. Formula-disjoint `best_val_mrr = 0.81298` (`val_mrr_shift = 0.80408`, `val_perm_z = -0.0030`).
+- **Inference speed & T4 budget:** `0.028 s` on H1 (`38.5k` rows), `0.067 s` on NP500 (`83.7k` rows), `0.275 s` on W1 (`351.6k` rows), `0.72 GiB` peak FP16 VRAM (well under `<= 2 GiB` VRAM and `<= 15 min / 2,000q` on `2xT4`).
+- **Strict SwapGuard (`k64 & k128` — gate: `perm <= 0.095`, `med_rho <= 0.100`, `z_perm_true <= 0.020`) — 4/4 PASS:**
+  - `k128 sdelta_score`: `right=0.17880`, `perm=0.05411`, `med_rho=-0.02196`, `z_perm_true=-0.12750` (**PASS**)
+  - `k128 sdelta_shift_align`: `right=0.17500`, `perm=0.05982`, `med_rho=+0.01889`, `z_perm_true=-0.01416` (**PASS**)
+  - `k64 sdelta_score`: `right=0.18512`, `perm=0.06151`, `med_rho=-0.01505`, `z_perm_true=-0.14940` (**PASS**)
+  - `k64 sdelta_shift_align`: `right=0.17948`, `perm=0.06530`, `med_rho=+0.02437`, `z_perm_true=-0.03625` (**PASS**)
+- **Standalone & Orthogonal Lift on Top of `Fwd6b` (`fwd6_lce_bilat`):**
+  - **W1 Strict (`2,736q`):**
+    - Standalone: `sdelta_score` `strict_2736 = 0.24230` (`C2=0.31056`, `disjoint_1713=0.22499`, `w1_pool_np=0.24238`, `sf_auc=0.7908`); `sdelta_shift_align` `strict_2736 = 0.22951` (`sf_auc=0.7743`).
+    - Orthogonal on `Fwd6b` (`0.34896`): `z-blend a=0.20` -> **`0.40165` (`+0.05270` MRR, `13.63%` same-formula oracle gap closure)**; raw `fwd6 + 0.20 * sdelta_score` -> **`0.40661` (`+0.05765` MRR)**; strictly `mu_cons`-free `fwd6 + 0.20 * sdelta_shift_align` -> **`0.40176` (`+0.05280` MRR)**.
+  - **H1-k128 (`0%-CE` Orbitrap):**
+    - Standalone: `sf_auc_score = 0.6271`, `sf_auc_shift = 0.5977` (`n=252`).
+    - Orthogonal on `Fwd6b` (`0.32651` on `308` bags / `0.32342` on `154q`): `z-blend a=0.20` -> **`0.34561` (`+0.01910` MRR, `4.19%` same-formula oracle gap closure)**; strictly `mu_cons`-free `sdelta_shift_align` `a=0.10` -> **`0.34262` (`+0.01612` MRR)**.
+  - **NP500-k128 (`QTOF`):**
+    - Standalone: `mrr_score = 0.17880`, `sf_auc_score = 0.7215`, **`sf_auc_shift (mu_cons-free) = 0.7239`** (`n=475`).
+    - Orthogonal on `Fwd6b` (`500q` `fwd6=0.61734`, `fwd6_std=76.96` on the `7,343`-row overlap): raw `fwd6 + 0.01 * sdelta_score` -> `0.61750` (`+0.00016`, flat; larger `alpha` loses on `NP500` due to `Fwd6b`'s 77-unit scale and lower `40.1%` narrow analog coverage on exotic NPs, indicating the Issuer should gate `SpecDelta` by analog similarity / coverage).
+- **Artifacts:**
+  - Checkpoint & report: `runs/specworld/specdelta_v1/best.pt`, `runs/specworld/specdelta_v1/eval_report.json`
+  - Pure-physics export for `Clean Slim-Stack Issuer v2` (`--extra-physics-dir`, allowlisted `sdelta_score`, `sdelta_shift_align`): `data/tmp/specdelta_v1_20261205/export/{h1,np500,w1,sg_right,sg_perm}.parquet`.

@@ -1,0 +1,628 @@
+"""Prepack Training (clean library_open_v2 hard isomers + paired SwapGuard perms)
+and Eval Panel (H1-k128, NP500-k128, NP500-perm, W1 Strict) `(M=6, 26)` feature
+tensors for SpecDelta v1.
+
+Zero RDKit on training corpus (reads `mol_cache` directly), strict V4 + SHA-256-verified
+opaque-H2 embargo (`data/splits/h2_embargo_mask_library_open_v2.npy`), strict
+`metric_key(A) != metric_key(C)` masking, formula-disjoint 95/5 train/val split.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+from rdkit import RDLogger
+
+_WT_ROOT = Path(__file__).resolve().parents[2]
+_DATA_ROOT = _WT_ROOT if (_WT_ROOT / "data/library_open_v2").exists() else _WT_ROOT.parents[1]
+if str(_WT_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_WT_ROOT / "src"))
+if str(_WT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_WT_ROOT))
+
+from casmi import usage  # noqa: E402
+from casmi.analogs_embed import (  # noqa: E402
+    load_specembed_checkpoint,
+    validate_specembed_index_compatibility,
+)
+from casmi.compile_cache import grant  # noqa: E402
+from casmi.e2s.kpack import PackedSpectra, PackedStore  # noqa: E402
+from casmi.molstore import mol_cache  # noqa: E402
+from casmi.spectra import SpectrumStore  # noqa: E402
+from casmi.specworld.data import check_unsealed  # noqa: E402
+from casmi.specworld.specdelta import (  # noqa: E402
+    N_PAIR_FEATURES,
+    PROTON_MASS,
+    build_consensus_from_packed,
+    encode_packed_spectra_specembed,
+    load_v4_h2_embargo_keys,
+    merge_peaks_sorted,
+    score_candidate_against_analogs,
+    score_unsorted_cand_against_analogs,
+    wl_atom_hashes,
+    wl_hashes_from_smiles,
+)
+from scripts.specworld.specdelta_phase1_diag import (  # noqa: E402
+    LibraryAnalogBank,
+    _build_matched_swapguard_perm,
+    _topk_cpu,
+)
+
+RDLogger.DisableLog("rdApp.*")
+
+DATA = _DATA_ROOT / "data"
+SE3_CKPT = _DATA_ROOT / "runs/analogs/specembed_ann_v3/best.pt"
+LIB_SE3_DIR = DATA / "cache/specembed_ann_v3_library_open_v2"
+HARD_DIR = DATA / "cache/specuni_libopen2_tanimoto_hard_v4h2_k24"
+
+
+def _formula_is_val(formula: str) -> bool:
+    h = int(hashlib.blake2b(formula.encode("utf-8"), digest_size=4).hexdigest(), 16)
+    return (h % 20) == 0  # deterministic 5% formula-disjoint validation split
+
+
+def prepack_eval_panel(
+    panel_name: str,
+    se_model: torch.nn.Module,
+    bank: LibraryAnalogBank,
+    bags_df: pl.DataFrame,
+    cands_df: pl.DataFrame,
+    spectra_dir: Path,
+    packed_dir: Path,
+    out_dir: Path,
+    *,
+    top_m: int = 6,
+    perm_spectra_map: dict[int, list[int]] | None = None,
+    n_threads: int = 4,
+) -> dict:
+    t0 = time.monotonic()
+    mol_store = PackedStore(check_unsealed(packed_dir), sort_formulas=True)
+    spectra = PackedSpectra.load(check_unsealed(spectra_dir))
+
+    row_col = "mol_row" if "mol_row" in cands_df.columns else "row"
+    key_col = "key" if "key" in cands_df.columns else "ik14"
+    has_true = "is_true" in cands_df.columns
+    has_qid = "qid" in cands_df.columns
+    has_form = "formula" in cands_df.columns
+    sel = list(
+        dict.fromkeys(
+            ["bag_id", row_col, "ik14", key_col]
+            + (["is_true"] if has_true else [])
+            + (["qid"] if has_qid else [])
+            + (["formula"] if has_form else [])
+        )
+    )
+
+    cand_groups: dict[int, tuple[list[int], list[str], list[str], list[bool], list[int], list[str]]] = {}
+    for kt, grp in cands_df.select(sel).group_by("bag_id", maintain_order=False):
+        bid = int(kt[0])
+        mrows = [int(x) for x in grp[row_col].to_list()]
+        iks = [str(x) for x in grp["ik14"].to_list()]
+        keys = [str(x)[:14] for x in grp[key_col].to_list()]
+        trs = [bool(x) for x in grp["is_true"].to_list()] if has_true else [False] * len(mrows)
+        qids = [int(x) for x in grp["qid"].to_list()] if has_qid else [bid] * len(mrows)
+        forms = [str(x) for x in grp["formula"].to_list()] if has_form else [""] * len(mrows)
+        cand_groups[bid] = (mrows, iks, keys, trs, qids, forms)
+
+    active_bids: list[int] = []
+    scan_lists: list[list[int]] = []
+    for row in bags_df.select("bag_id", "spectra").iter_rows():
+        bid = int(row[0])
+        if bid not in cand_groups:
+            continue
+        scans = (
+            list(perm_spectra_map[bid])
+            if (perm_spectra_map is not None and bid in perm_spectra_map)
+            else [int(s) for s in row[1]]
+        )
+        if not scans:
+            continue
+        active_bids.append(bid)
+        scan_lists.append(scans)
+
+    z_q_t, q_is_neg = encode_packed_spectra_specembed(
+        se_model, scan_lists, spectra, torch.device("cpu"), batch_size=2048, use_fp16=False
+    )
+    top_v, top_i = _topk_cpu(z_q_t.numpy(), bank.emb, bank.blocked, top_n=max(16, top_m * 3))
+
+    q_analogs: list[list[tuple[int, float, str]]] = []
+    uniq_analogs: set[tuple[int, bool]] = set()
+    for qi in range(len(active_bids)):
+        is_neg = bool(q_is_neg[qi])
+        sel_a: list[tuple[int, float, str]] = []
+        seen_k: set[str] = set()
+        for j in range(top_i.shape[1]):
+            li = int(top_i[qi, j])
+            sim = float(top_v[qi, j])
+            if sim < -1e5:
+                continue
+            ak = bank.keys[li]
+            if ak in seen_k:
+                continue
+            r_pol = int(bank.neg_row[li] if is_neg else bank.pos_row[li])
+            if r_pol < 0:
+                continue
+            seen_k.add(ak)
+            sel_a.append((li, sim, ak))
+            uniq_analogs.add((li, is_neg))
+            if len(sel_a) >= top_m:
+                break
+        q_analogs.append(sel_a)
+
+    for li, is_neg in uniq_analogs:
+        bank.get_wl(li)
+        bank.get_peaks(li, is_neg)
+
+    total_rows = sum(len(cand_groups[b][0]) for b in active_bids)
+    x_all = np.zeros((total_rows, top_m, N_PAIR_FEATURES), dtype=np.float16)
+    v_all = np.zeros((total_rows, top_m), dtype=np.bool_)
+    bag_offsets = np.zeros(len(active_bids) + 1, dtype=np.int64)
+    for qi, bid in enumerate(active_bids):
+        bag_offsets[qi + 1] = bag_offsets[qi] + len(cand_groups[bid][0])
+
+    meta_bid = np.empty(total_rows, dtype=np.int64)
+    meta_qid = np.empty(total_rows, dtype=np.int64)
+    meta_true = np.empty(total_rows, dtype=np.bool_)
+    meta_ik: list[str] = [""] * total_rows
+    meta_form: list[str] = [""] * total_rows
+
+    def _work(qi: int) -> None:
+        bid = active_bids[qi]
+        mrows, iks, keys, trs, qids, forms = cand_groups[bid]
+        mz_q, w_q, pmz_q, c_mass, _ = build_consensus_from_packed(spectra, scan_lists[qi], max_peaks=64)
+        is_neg = bool(q_is_neg[qi])
+        analogs = q_analogs[qi]
+        m_cnt = len(analogs)
+
+        ana_sim = np.zeros(m_cnt, dtype=np.float32)
+        ana_mass = np.zeros(m_cnt, dtype=np.float64)
+        ana_keys: list[str] = []
+        p_mzs, p_ws, a_hs = [], [], []
+        p_off = np.zeros(m_cnt + 1, dtype=np.int32)
+        a_off = np.zeros(m_cnt + 1, dtype=np.int32)
+        for m, (li, sim, ak) in enumerate(analogs):
+            ana_sim[m] = np.float32(sim)
+            ana_keys.append(ak)
+            wl = bank.get_wl(li)
+            pmz_a, pw_a = bank.get_peaks(li, is_neg)
+            if wl is not None:
+                h_a, mass_a = wl
+                ana_mass[m] = mass_a
+                a_hs.append(h_a)
+                a_off[m + 1] = a_off[m] + h_a.shape[0]
+            else:
+                ana_mass[m] = bank.masses[li]
+                a_off[m + 1] = a_off[m]
+            p_mzs.append(pmz_a)
+            p_ws.append(pw_a)
+            p_off[m + 1] = p_off[m] + pmz_a.shape[0]
+
+        ana_mz_cat = np.concatenate(p_mzs) if (p_mzs and p_off[-1] > 0) else np.empty(0, dtype=np.float64)
+        ana_w_cat = np.concatenate(p_ws) if (p_ws and p_off[-1] > 0) else np.empty(0, dtype=np.float32)
+        ana_h_cat = np.concatenate(a_hs, axis=0) if (a_hs and a_off[-1] > 0) else np.empty((0, 4), dtype=np.uint64)
+
+        o0 = int(bag_offsets[qi])
+        for ci in range(len(mrows)):
+            idx = o0 + ci
+            meta_bid[idx] = bid
+            meta_qid[idx] = qids[ci]
+            meta_true[idx] = trs[ci]
+            meta_ik[idx] = iks[ci]
+            meta_form[idx] = forms[ci]
+
+            mr = mrows[ci]
+            ckey = keys[ci]
+            if mr < 0 or mr >= len(mol_store.status) or mol_store.status[mr] == 2 or m_cnt == 0:
+                continue
+            ana_valid = np.array([0 if ana_keys[m] == ckey else 1 for m in range(m_cnt)], dtype=np.uint8)
+            a0, a1 = int(mol_store.atom_off[mr]), int(mol_store.atom_off[mr + 1])
+            b0, b1 = int(mol_store.bond_off[mr]), int(mol_store.bond_off[mr + 1])
+            f0, f1 = int(mol_store.frag_off[mr]), int(mol_store.frag_off[mr + 1])
+            u0, u1 = int(mol_store.formula_off[mr]), int(mol_store.formula_off[mr + 1])
+            f_mass = mol_store.formula_mass[u0:u1]
+            cand_mass = float(f_mass[-1]) if len(f_mass) > 0 else 0.0
+
+            feats = score_candidate_against_analogs(
+                mz_q, w_q, pmz_q, c_mass, cand_mass,
+                mol_store.atom_feat[a0:a1], mol_store.bonds[b0:b1], mol_store.bond_feat[b0:b1],
+                mol_store.frag_lo[f0:f1], mol_store.frag_hi[f0:f1], mol_store.frag_cuts[f0:f1],
+                mol_store.frag_formula[f0:f1], f_mass,
+                ana_valid, ana_sim, ana_mass, ana_mz_cat, ana_w_cat, p_off, ana_h_cat, a_off,
+                False, 0,
+            )
+            x_all[idx, :m_cnt] = feats.astype(np.float16)
+            v_all[idx, :m_cnt] = ana_valid.astype(np.bool_)
+
+    with ThreadPoolExecutor(max_workers=n_threads) as ex:
+        list(ex.map(_work, range(len(active_bids))))
+
+    p_dir = out_dir / "eval" / panel_name
+    p_dir.mkdir(parents=True, exist_ok=True)
+    np.save(p_dir / "x.npy", x_all)
+    np.save(p_dir / "valid.npy", v_all)
+    pl.DataFrame(
+        {"bag_id": meta_bid, "qid": meta_qid, "ik14": meta_ik, "formula": meta_form, "is_true": meta_true}
+    ).write_parquet(p_dir / "meta.parquet")
+    return {"panel": panel_name, "n_bags": len(active_bids), "n_rows": total_rows, "wall_s": round(time.monotonic() - t0, 2)}
+
+
+def prepack_training_corpus(
+    out_dir: Path,
+    *,
+    n_owners: int = 48_000,
+    k_cands: int = 10,
+    top_m: int = 6,
+    n_threads: int = 4,
+) -> dict:
+    """Prepack V4+H2-clean `library_open_v2` owners + hard same-formula rivals + paired SwapGuard perms."""
+    t0 = time.monotonic()
+    forbid, sha_info = load_v4_h2_embargo_keys(DATA, verify_sha256=True)
+    validate_specembed_index_compatibility(check_unsealed(LIB_SE3_DIR), se_ckpt_path=check_unsealed(SE3_CKPT))
+
+    # Load hard-negative cache (302,541 strictly V4+H2-clean owners)
+    hard_owners = np.load(check_unsealed(HARD_DIR / "owner_mol_id.npy"))
+    hard_mc = np.load(check_unsealed(HARD_DIR / "hard_mc_rows.npy"), mmap_mode="r")
+
+    # Map library_open_v2 structures & SpecEmbed-v3 keys
+    se_keys = pl.read_parquet(check_unsealed(LIB_SE3_DIR / "keys.parquet"))
+    lib_struct = pl.read_parquet(
+        check_unsealed(DATA / "library_open_v2/structures.parquet"),
+        columns=["mol_id", "smiles", "key", "formula", "mass"],
+    )
+    se_df = se_keys.join(
+        lib_struct.select("mol_id", "smiles", "formula", "mass"), on="mol_id", how="left", maintain_order="left"
+    )
+    se_keys_list = [str(k)[:14] for k in se_df["key"].to_list()]
+    se_smiles = [str(s or "") for s in se_df["smiles"].to_list()]
+    se_mol_ids = se_df["mol_id"].to_numpy().astype(np.int64)
+    se_masses = se_df["mass"].fill_null(0.0).to_numpy().astype(np.float64)
+    se_pos_row = se_df["pos_lib_row"].fill_null(-1).to_numpy().astype(np.int64)
+    se_neg_row = se_df["neg_lib_row"].fill_null(-1).to_numpy().astype(np.int64)
+    se_rep_row = se_df["rep_lib_row"].fill_null(-1).to_numpy().astype(np.int64)
+    se_blocked = np.array(
+        [(k in forbid) or (not s) or (m <= 0.0) for k, s, m in zip(se_keys_list, se_smiles, se_masses, strict=True)],
+        dtype=np.bool_,
+    )
+    assert not bool(np.any(~se_blocked & np.array([k in forbid for k in se_keys_list], dtype=np.bool_)))
+    mol_to_se: dict[int, int] = {int(mid): i for i, mid in enumerate(se_mol_ids)}
+
+    # Open mol_cache once and resolve owner mc_rows
+    mc = mol_cache(DATA / "cache")
+    cols = mc.columns()
+    mc_status = cols["status"]
+    mc_atom_feat = cols["atom_feat"]
+    mc_atom_off = cols["atom_off"]
+    mc_bonds = cols["bonds"]
+    mc_bond_feat = cols["bond_feat"]
+    mc_bond_off = cols["bond_off"]
+    mc_frag_lo = cols["frag_lo"]
+    mc_frag_hi = cols["frag_hi"]
+    mc_frag_cuts = cols["frag_cuts"]
+    mc_frag_formula = cols["frag_formula"]
+    mc_frag_off = cols["frag_off"]
+    mc_formula_mass = cols["formula_mass"]
+    mc_formula_off = cols["formula_off"]
+
+    # Map all clean owners in hard_owners to se_idx & mc_row
+    # Filter to owners with >= 4 hard rivals, valid se_idx, not blocked, valid pos or neg scan
+    cand_owner_indices: list[int] = []
+    for oi, mid in enumerate(hard_owners):
+        se_i = mol_to_se.get(int(mid), -1)
+        if se_i < 0 or se_blocked[se_i]:
+            continue
+        if se_pos_row[se_i] < 0 and se_neg_row[se_i] < 0:
+            continue
+        if int((hard_mc[oi, : k_cands - 1] >= 0).sum()) < 4:
+            continue
+        cand_owner_indices.append(oi)
+
+    rng = np.random.default_rng(20261205)
+    if len(cand_owner_indices) > n_owners:
+        sel_pos = rng.choice(len(cand_owner_indices), size=n_owners, replace=False)
+        sel_pos.sort()
+        cand_owner_indices = [cand_owner_indices[p] for p in sel_pos]
+
+    n_sel = len(cand_owner_indices)
+    sel_se_idx = np.array([mol_to_se[int(hard_owners[oi])] for oi in cand_owner_indices], dtype=np.int64)
+    sel_smiles = [se_smiles[i] for i in sel_se_idx]
+    sel_formulas = [str(se_df["formula"][int(i)] or "") for i in sel_se_idx]
+    sel_keys = [se_keys_list[i] for i in sel_se_idx]
+    sel_is_val = np.array([_formula_is_val(f) for f in sel_formulas], dtype=np.bool_)
+
+    # Resolve owner smiles -> mol_cache rows
+    found_own = mc.found(pl.Series("smiles", list(set(sel_smiles)), dtype=pl.String))
+    smi_to_mc: dict[str, int] = dict(zip(found_own["smiles"].to_list(), found_own["row"].to_list(), strict=True))
+    sel_owner_mc = np.array([smi_to_mc.get(s, -1) for s in sel_smiles], dtype=np.int64)
+
+    # Filter out any missing/status==2 owners
+    keep = np.array(
+        [i for i in range(n_sel) if sel_owner_mc[i] >= 0 and mc_status[sel_owner_mc[i]] != 2], dtype=np.int64
+    )
+    cand_owner_indices = [cand_owner_indices[i] for i in keep]
+    sel_se_idx = sel_se_idx[keep]
+    sel_formulas = [sel_formulas[i] for i in keep]
+    sel_keys = [sel_keys[i] for i in keep]
+    sel_is_val = sel_is_val[keep]
+    sel_owner_mc = sel_owner_mc[keep]
+    n_sel = len(keep)
+    print(f"[Prep Train] Selected {n_sel} clean owners (val={int(sel_is_val.sum())})", flush=True)
+
+    # Retrieve top-18 non-exact analogs for all n_sel owners using precomputed SpecEmbed-v3 embeddings!
+    emb = np.load(check_unsealed(LIB_SE3_DIR / "embeddings.npy"), mmap_mode="r")
+    z_owners = np.asarray(emb[sel_se_idx], dtype=np.float32)
+    # Chunked top-K in batches of 4096 owners to bound RAM (< 2 GB)
+    top_n = max(16, top_m * 3)
+    top_v = np.empty((n_sel, top_n), dtype=np.float32)
+    top_i = np.empty((n_sel, top_n), dtype=np.int64)
+    for b0 in range(0, n_sel, 4096):
+        b1 = min(b0 + 4096, n_sel)
+        bv, bi = _topk_cpu(z_owners[b0:b1], emb, se_blocked, top_n=top_n, chunk=65536)
+        top_v[b0:b1] = bv
+        top_i[b0:b1] = bi
+    print(f"[Prep Train] SpecEmbed-v3 top-{top_n} retrieval done in {time.monotonic()-t0:.1f}s", flush=True)
+
+    # Select top-M polarity-matched non-exact analogs per owner
+    owner_is_neg = np.array([se_pos_row[i] < 0 for i in sel_se_idx], dtype=np.bool_)
+    owner_analogs: list[list[tuple[int, float]]] = []
+    uniq_ana_se: set[int] = set()
+    for qi in range(n_sel):
+        ok_key = sel_keys[qi]
+        is_neg = bool(owner_is_neg[qi])
+        sel_a: list[tuple[int, float]] = []
+        seen_k = {ok_key}  # STRICT: exclude exact owner key!
+        for j in range(top_n):
+            li = int(top_i[qi, j])
+            sim = float(top_v[qi, j])
+            if sim < -1e5:
+                continue
+            ak = se_keys_list[li]
+            if ak in seen_k:
+                continue
+            r_pol = int(se_neg_row[li] if is_neg else se_pos_row[li])
+            if r_pol < 0:
+                continue
+            seen_k.add(ak)
+            sel_a.append((li, sim))
+            uniq_ana_se.add(li)
+            if len(sel_a) >= top_m:
+                break
+        owner_analogs.append(sel_a)
+
+    # Resolve all unique retrieved analogs to mol_cache rows (ZERO RDKit!)
+    uniq_ana_smis = list({se_smiles[li] for li in uniq_ana_se if se_smiles[li]})
+    found_ana = mc.found(pl.Series("smiles", uniq_ana_smis, dtype=pl.String))
+    ana_smi_to_mc: dict[str, int] = dict(zip(found_ana["smiles"].to_list(), found_ana["row"].to_list(), strict=True))
+    ana_se_to_mc: dict[int, int] = {li: ana_smi_to_mc.get(se_smiles[li], -1) for li in uniq_ana_se}
+    print(f"[Prep Train] Resolved {sum(v >= 0 for v in ana_se_to_mc.values())}/{len(uniq_ana_se)} unique analogs in mol_cache", flush=True)
+
+    # Build acquisition-matched SwapGuard permutation index (same polarity, different formula)
+    perm_idx = np.zeros(n_sel, dtype=np.int64)
+    for qi in range(n_sel):
+        fi = sel_formulas[qi]
+        ni = owner_is_neg[qi]
+        chosen = (qi + 1) % n_sel
+        for off in range(1, min(n_sel, 256)):
+            j = (qi + off) % n_sel
+            if owner_is_neg[j] == ni and sel_formulas[j] != fi:
+                chosen = j
+                break
+        perm_idx[qi] = chosen
+
+    lib_store = SpectrumStore(check_unsealed(DATA / "library_open_v2/spectra_store"))
+
+    def _get_lib_peaks(se_i: int, is_neg: bool) -> tuple[np.ndarray, np.ndarray, float]:
+        r = int(se_neg_row[se_i] if is_neg else se_pos_row[se_i])
+        if r < 0:
+            r = int(se_rep_row[se_i])
+        if r < 0 or r >= len(lib_store):
+            return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float32), 0.0
+        lo = int(lib_store.peak_off[r])
+        hi = int(lib_store.peak_off[r + 1])
+        mz = np.asarray(lib_store.mz[lo:hi], dtype=np.float64)
+        inten = np.asarray(lib_store.intensity[lo:hi], dtype=np.float32)
+        pmz = float(lib_store.precursor_mz[r]) if np.isfinite(lib_store.precursor_mz[r]) else 0.0
+        mz_c, w_c = merge_peaks_sorted(mz, np.sqrt(np.maximum(inten, 0.0)), max_peaks=64)
+        return mz_c, w_c, pmz
+
+    x_real = np.zeros((n_sel, k_cands, top_m, N_PAIR_FEATURES), dtype=np.float16)
+    v_real = np.zeros((n_sel, k_cands, top_m), dtype=np.bool_)
+    x_perm = np.zeros((n_sel, k_cands, top_m, N_PAIR_FEATURES), dtype=np.float16)
+    v_perm = np.zeros((n_sel, k_cands, top_m), dtype=np.bool_)
+    cand_valid = np.zeros((n_sel, k_cands), dtype=np.bool_)
+
+    def _pack_analogs_for(src_qi: int):
+        is_neg = bool(owner_is_neg[src_qi])
+        analogs = owner_analogs[src_qi]
+        m_cnt = len(analogs)
+        ana_sim = np.zeros(m_cnt, dtype=np.float32)
+        ana_mass = np.zeros(m_cnt, dtype=np.float64)
+        ana_mc_rows = np.full(m_cnt, -1, dtype=np.int64)
+        p_mzs, p_ws, a_hs = [], [], []
+        p_off = np.zeros(m_cnt + 1, dtype=np.int32)
+        a_off = np.zeros(m_cnt + 1, dtype=np.int32)
+        for m, (li, sim) in enumerate(analogs):
+            ana_sim[m] = np.float32(sim)
+            ana_mass[m] = se_masses[li]
+            amr = ana_se_to_mc.get(li, -1)
+            ana_mc_rows[m] = amr
+            if amr >= 0 and mc_status[amr] != 2:
+                aa0, aa1 = int(mc_atom_off[amr]), int(mc_atom_off[amr + 1])
+                ab0, ab1 = int(mc_bond_off[amr]), int(mc_bond_off[amr + 1])
+                ha = wl_atom_hashes(mc_atom_feat[aa0:aa1], mc_bonds[ab0:ab1], mc_bond_feat[ab0:ab1])
+                a_hs.append(ha)
+                a_off[m + 1] = a_off[m] + ha.shape[0]
+            else:
+                a_off[m + 1] = a_off[m]
+            pmz_a, pw_a, _ = _get_lib_peaks(li, is_neg)
+            p_mzs.append(pmz_a)
+            p_ws.append(pw_a)
+            p_off[m + 1] = p_off[m] + pmz_a.shape[0]
+        ana_mz_cat = np.concatenate(p_mzs) if (p_mzs and p_off[-1] > 0) else np.empty(0, dtype=np.float64)
+        ana_w_cat = np.concatenate(p_ws) if (p_ws and p_off[-1] > 0) else np.empty(0, dtype=np.float32)
+        ana_h_cat = np.concatenate(a_hs, axis=0) if (a_hs and a_off[-1] > 0) else np.empty((0, 4), dtype=np.uint64)
+        return m_cnt, ana_sim, ana_mass, ana_mc_rows, ana_mz_cat, ana_w_cat, p_off, ana_h_cat, a_off
+
+    def _work_owner(qi: int) -> None:
+        oi = cand_owner_indices[qi]
+        c_mcs = [int(sel_owner_mc[qi])]
+        for rj in range(k_cands - 1):
+            rmr = int(hard_mc[oi, rj])
+            if rmr >= 0 and rmr < len(mc_status) and mc_status[rmr] != 2:
+                c_mcs.append(rmr)
+
+        # Score against BOTH real spectrum (qi) and permuted spectrum (perm_idx[qi])
+        for mode, src_qi, x_dst, v_dst in (
+            (0, qi, x_real, v_real),
+            (1, int(perm_idx[qi]), x_perm, v_perm),
+        ):
+            is_neg = bool(owner_is_neg[src_qi])
+            c_mass = -PROTON_MASS if is_neg else PROTON_MASS
+            mz_q, w_q, pmz_q = _get_lib_peaks(int(sel_se_idx[src_qi]), is_neg)
+            if mz_q.shape[0] == 0:
+                continue
+            m_cnt, ana_sim, ana_mass, ana_mc_rows, ana_mz_cat, ana_w_cat, p_off, ana_h_cat, a_off = _pack_analogs_for(src_qi)
+            if m_cnt == 0:
+                continue
+            for ci, cmr in enumerate(c_mcs):
+                if mode == 0:
+                    cand_valid[qi, ci] = True
+                # STRICT exact-match masking: mask any analog with same mol_cache row (or identical graph+mass)
+                ana_valid = np.array([0 if (ana_mc_rows[m] == cmr or ana_mc_rows[m] < 0) else 1 for m in range(m_cnt)], dtype=np.uint8)
+                a0, a1 = int(mc_atom_off[cmr]), int(mc_atom_off[cmr + 1])
+                b0, b1 = int(mc_bond_off[cmr]), int(mc_bond_off[cmr + 1])
+                f0, f1 = int(mc_frag_off[cmr]), int(mc_frag_off[cmr + 1])
+                u0, u1 = int(mc_formula_off[cmr]), int(mc_formula_off[cmr + 1])
+                feats = score_unsorted_cand_against_analogs(
+                    mz_q, w_q, pmz_q, c_mass,
+                    mc_atom_feat[a0:a1], mc_bonds[b0:b1], mc_bond_feat[b0:b1],
+                    mc_frag_lo[f0:f1], mc_frag_hi[f0:f1], mc_frag_cuts[f0:f1],
+                    mc_frag_formula[f0:f1], mc_formula_mass[u0:u1],
+                    ana_valid, ana_sim, ana_mass, ana_mz_cat, ana_w_cat, p_off, ana_h_cat, a_off,
+                )
+                # Also mask any analog that matched as identical structure (mu_cons >= 0.999 and |Delta_m| < 0.001)
+                for m in range(m_cnt):
+                    if ana_valid[m] and feats[m, 3] >= 0.999 and feats[m, 1] < 1e-5:
+                        ana_valid[m] = 0
+                        feats[m] = 0.0
+                x_dst[qi, ci, :m_cnt] = feats.astype(np.float16)
+                v_dst[qi, ci, :m_cnt] = ana_valid.astype(np.bool_)
+
+    with ThreadPoolExecutor(max_workers=n_threads) as ex:
+        list(ex.map(_work_owner, range(n_sel)))
+
+    t_dir = out_dir / "train"
+    t_dir.mkdir(parents=True, exist_ok=True)
+    np.save(t_dir / "x_real.npy", x_real)
+    np.save(t_dir / "v_real.npy", v_real)
+    np.save(t_dir / "x_perm.npy", x_perm)
+    np.save(t_dir / "v_perm.npy", v_perm)
+    np.save(t_dir / "cand_valid.npy", cand_valid)
+    np.save(t_dir / "is_val.npy", sel_is_val)
+    return {
+        "n_owners": n_sel,
+        "n_val": int(sel_is_val.sum()),
+        "k_cands": k_cands,
+        "top_m": top_m,
+        "embargo_sha": sha_info,
+        "wall_s": round(time.monotonic() - t0, 2),
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--out-dir", type=Path, default=DATA / "tmp/specdelta_v1_20261205/packed")
+    ap.add_argument("--n-owners", type=int, default=48_000)
+    ap.add_argument("--k-cands", type=int, default=10)
+    ap.add_argument("--top-m", type=int, default=6)
+    ap.add_argument("--skip-train", action="store_true")
+    ap.add_argument("--skip-eval", action="store_true")
+    args = ap.parse_args()
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    n_threads = max(1, min(4, grant()))
+    print(f"[SpecDelta Prep] threads={n_threads}, n_owners={args.n_owners}, k={args.k_cands}, m={args.top_m}", flush=True)
+
+    summary: dict = {}
+    with usage.Scope() as scope:
+        if not args.skip_train:
+            summary["train"] = prepack_training_corpus(
+                args.out_dir, n_owners=args.n_owners, k_cands=args.k_cands, top_m=args.top_m, n_threads=n_threads
+            )
+            print("[Prep Train DONE]", json.dumps(summary["train"]), flush=True)
+
+        if not args.skip_eval:
+            se_model, _ = load_specembed_checkpoint(check_unsealed(SE3_CKPT), torch.device("cpu"))
+            se_model.eval()
+            bank = LibraryAnalogBank(DATA)
+            summary["eval"] = {}
+
+            # H1-k128
+            h1_in = check_unsealed(DATA / "tmp/iso_rag_20261125/wide-donors/h1-k128-input")
+            h1_ev = check_unsealed(DATA / "tmp/iso_unified_20261124/eval/h1-k128")
+            h1_b = pl.read_parquet(h1_in / "bags.parquet")
+            h1_c = pl.read_parquet(h1_in / "lists_s3.parquet")
+            h1_lbl = pl.read_parquet(h1_ev / "bags.parquet")
+            if "is_true" not in h1_c.columns and "truth_key" in h1_lbl.columns:
+                h1_c = h1_c.join(h1_lbl.select("bag_id", "truth_key"), on="bag_id", how="left").with_columns(
+                    (pl.col("key") == pl.col("truth_key")).fill_null(False).alias("is_true")
+                )
+            summary["eval"]["h1"] = prepack_eval_panel(
+                "h1", se_model, bank, h1_b, h1_c,
+                h1_in / "read-table/spectra", h1_in / "read-table/packed",
+                args.out_dir, top_m=args.top_m, n_threads=n_threads,
+            )
+
+            # NP500-k128 + SwapGuard perm
+            np_in = check_unsealed(DATA / "tmp/iso_rag_20261125/wide-donors/np500-k128-input")
+            np_ev = check_unsealed(DATA / "tmp/iso_unified_20261124/eval/np500-k128")
+            np_b = pl.read_parquet(np_in / "bags.parquet")
+            np_c = pl.read_parquet(np_in / "lists_s3.parquet")
+            np_lbl = pl.read_parquet(np_ev / "bags.parquet")
+            if "is_true" not in np_c.columns and "truth_key" in np_lbl.columns:
+                np_c = np_c.join(np_lbl.select("bag_id", "truth_key"), on="bag_id", how="left").with_columns(
+                    (pl.col("key") == pl.col("truth_key")).fill_null(False).alias("is_true")
+                )
+            summary["eval"]["np500"] = prepack_eval_panel(
+                "np500", se_model, bank, np_b, np_c,
+                np_in / "read-table/spectra", np_in / "read-table/packed",
+                args.out_dir, top_m=args.top_m, n_threads=n_threads,
+            )
+            perm_map = _build_matched_swapguard_perm(np_lbl if "truth_formula" in np_lbl.columns else np_b)
+            summary["eval"]["np500_perm"] = prepack_eval_panel(
+                "np500_perm", se_model, bank, np_b, np_c,
+                np_in / "read-table/spectra", np_in / "read-table/packed",
+                args.out_dir, top_m=args.top_m, perm_spectra_map=perm_map, n_threads=n_threads,
+            )
+
+            # W1 Strict
+            w1_in = check_unsealed(DATA / "tmp/iso_rag_20261125/wide-donors/w1-input")
+            w1_pk = check_unsealed(DATA / "tmp/iso_unified_20261124/w1-packed")
+            w1_b = pl.read_parquet(w1_in / "bags.parquet")
+            w1_c = pl.read_parquet(w1_in / "lists_s3.parquet")
+            from scripts.w1_autopsy.inputs import load as w1_load
+
+            pack = w1_load(DATA, include_v3=True)
+            truth_keys = pack.rows.filter(pl.col("is_true")).select("bag_id", "ik14").unique().with_columns(pl.lit(True).alias("is_true"))
+            w1_c = w1_c.join(truth_keys, on=["bag_id", "ik14"], how="left").with_columns(pl.col("is_true").fill_null(False))
+            summary["eval"]["w1"] = prepack_eval_panel(
+                "w1", se_model, bank, w1_b, w1_c,
+                w1_pk / "spectra", w1_pk / "packed",
+                args.out_dir, top_m=args.top_m, n_threads=n_threads,
+            )
+            print("[Prep Eval DONE]", json.dumps(summary["eval"]), flush=True)
+
+    (args.out_dir / "prep_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print("[SpecDelta Prep ALL DONE]", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -96,3 +96,23 @@ no resolved exact-key advantage (+.00333 [−.00132, +.00812]). Arm A was
 offered this signed evidence as an input to its frozen Forward-v4
 residual. The incremental value of that input remains unmeasured.
 [Near-first record](../experiments/2026-11-28_specworld_analog-delta-near-first.md).
+
+### 2026-12-05: SpecDelta v1 — Fragment-Aligned Delta-Spectrum Analog Physics Reasoner
+
+Failure locus: none (shipped; NP500 blend needs similarity gating)
+
+Intersected query-only `SpecEmbed-ANN v3` top-6 V4+H2-clean `library_open_v2` analogs
+(strictly masking `metric_key(A) == metric_key(C)`) with candidate fragment-atom bitmasks
+(`PackedStore` `frag_lo/hi`) partitioned by Numba WL radius-0..3 multiset atom conservation
+(zero RDKit MCS, exact atom-index alignment). Phase 1 zero-parameter diagnostic confirmed
+75-89% narrow (98-99% broad) coverage on actual `Fwd6b` errors and causal fragment-atom
+localization (`NP500` `sf_auc=0.653` vs `0.505` shuffled-atom control; `H1` `0.549` vs `0.469`).
+Phase 2 neural `SpecDeltaNetV1` (`335k` params, `0.72 GiB` FP16 VRAM, trained on `48k` clean
+hard same-formula isomer bags + paired SwapGuard permutation loss) passed all 4 strict
+`k64 & k128` SwapGuard gates (`perm <= 0.065`, `med_rho <= 0.024`, `z_perm_true <= -0.014`)
+and delivered `+0.0577` MRR on `W1` (`13.6%` SF oracle gap closure; `+0.0528` from the
+strictly `mu_cons`-free `sdelta_shift_align` head alone) and `+0.0191` MRR on `H1` on top
+of `Fwd6b`, with `0.724` `mu_cons`-free `sf_auc` on `NP500` (`+0.00016` uncalibrated blend
+on `NP500` where `Fwd6b` has 77-unit scale and lower 40% narrow analog coverage).
+Exported pure-physics `sdelta_score` and `sdelta_shift_align` for `Clean Slim-Stack Issuer v2`.
+[SpecDelta v1 record](../experiments/2026-12-05_specworld_specdelta-v1.md).
