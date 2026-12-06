@@ -96,6 +96,7 @@ ALLOWED_EXTRA_PHYSICS_PREFIXES: tuple[str, ...] = (
     "su31_",
     "su32_",
     "su33_",
+    "fwd6v2_",
     "specuni_",
     "specmaster_phys_",
     "phys_plug_",
@@ -151,12 +152,62 @@ def _align_feature_matrix(
     return x[:, cols]
 
 
+_FWD6V2_SUB_MAP: tuple[tuple[str, str], ...] = (
+    ("fwd6v2_lce_bilat", "fwd6_lce_bilat"),
+    ("fwd6v2_explained", "fwd6_explained"),
+)
+_FWD6V2_SUB_SRCS: frozenset[str] = frozenset(src for src, _ in _FWD6V2_SUB_MAP)
+
+
+def _apply_fwd6v2_substitution(out: pl.DataFrame, *, context: str) -> pl.DataFrame:
+    """Fail-closed substitution of `fwd6v2_*` into `fwd6_*` on Stage-A (`~is_pass2`) rows;
+    only Pass-2 rows may fall back to legacy `fwd6_*` via coalesce."""
+    p2_cols = [c for c in ("is_pass2_c3", "is_gc_v3", "is_pass2") if c in out.columns]
+    if p2_cols:
+        raw_p2_expr = pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in p2_cols])
+        sa_cols = [c for c in ("is_db", "is_stagea") if c in out.columns]
+        if sa_cols:
+            explicit_sa_expr = pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in sa_cols])
+            is_p2_expr = raw_p2_expr & (~explicit_sa_expr)
+        else:
+            is_p2_expr = raw_p2_expr
+    else:
+        is_p2_expr = pl.lit(False)
+    is_stagea_expr = ~is_p2_expr
+
+    sub_exprs: list[pl.Expr] = []
+    for src_col, dst_col in _FWD6V2_SUB_MAP:
+        if src_col not in out.columns:
+            raise ValueError(f"[{context}] FAIL-CLOSED: substitute_fwd6v2=True requires {src_col}!")
+        n_bad_stagea = int(
+            out.filter(is_stagea_expr)
+            .select((pl.col(src_col).is_null() | (~pl.col(src_col).cast(pl.Float64).is_finite())).sum())
+            .item()
+        )
+        if n_bad_stagea > 0:
+            raise ValueError(
+                f"[{context}] FAIL-CLOSED: substitute_fwd6v2=True found "
+                f"{n_bad_stagea} Stage-A (~is_pass2) rows with null/non-finite {src_col}!"
+            )
+        if dst_col in out.columns:
+            sub_exprs.append(
+                pl.when(is_p2_expr)
+                .then(pl.coalesce(pl.col(src_col).cast(pl.Float64), pl.col(dst_col).cast(pl.Float64)))
+                .otherwise(pl.col(src_col).cast(pl.Float64))
+                .alias(dst_col)
+            )
+        else:
+            sub_exprs.append(pl.col(src_col).cast(pl.Float64).alias(dst_col))
+    return out.with_columns(sub_exprs)
+
+
 def attach_extra_physics_parquets(
     df: pl.DataFrame,
     extra_physics_parquets: Sequence[Path | str] | None = None,
     *,
     slim_engines: bool = True,
     allowed_cols: Sequence[str] | None = None,
+    substitute_fwd6v2: bool = False,
 ) -> tuple[pl.DataFrame, tuple[str, ...]]:
     """Join optional external physics score parquet(s) (e.g. SpecMaster-Physics v1 / SpecUni v31 export).
 
@@ -166,17 +217,29 @@ def attach_extra_physics_parquets(
     Uses a strict allowlist of pure-physics column names/prefixes and forbids overwriting
     built-in non-plugin columns. When `allowed_cols` is provided (e.g. from a trained model's
     `cfg.extra_physics_cols`), only columns in `allowed_cols` are attached.
+    When `substitute_fwd6v2=True`, `fwd6v2_lce_bilat` and `fwd6v2_explained` (when present)
+    replace legacy `fwd6_lce_bilat` and `fwd6_explained` via coalesce (preserving Pass-2 rows
+    where `fwd6v2_*` is null) instead of duplicating them as extra columns.
     Returns `(enriched_df, attached_physics_col_names)`.
     """
     if not extra_physics_parquets:
+        if substitute_fwd6v2:
+            raise ValueError(
+                "[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True requires extra_physics_parquets!"
+            )
         return df, ()
 
     allowed_set = set(allowed_cols) if allowed_cols is not None else None
     out = df
     attached: list[str] = []
+    loaded_any = False
     for p_raw in extra_physics_parquets:
         p = Path(p_raw)
         if not p.is_file():
+            if substitute_fwd6v2:
+                raise ValueError(
+                    f"[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True missing parquet {p}!"
+                )
             continue
         ext = pl.read_parquet(p)
         if ext.height == 0 or "qid" not in ext.columns:
@@ -189,10 +252,15 @@ def attach_extra_physics_parquets(
             for c in ext.columns
             if ext.schema[c].is_numeric()
             and is_allowed_extra_physics_col(c, slim_engines=slim_engines)
-            and (allowed_set is None or c in allowed_set)
+            and (
+                allowed_set is None
+                or c in allowed_set
+                or (substitute_fwd6v2 and c in _FWD6V2_SUB_SRCS)
+            )
         ]
         if not num_cols:
             continue
+        loaded_any = True
         assert_clean_feature_names(num_cols, slim_engines=slim_engines, context="extra_physics_plugin")
         ext_clean = (
             ext.select([pl.col("qid").cast(pl.Int64), pl.col(join_key).cast(pl.String)] + [pl.col(c).cast(pl.Float64) for c in num_cols])
@@ -205,6 +273,17 @@ def attach_extra_physics_parquets(
         for c in num_cols:
             if c not in attached:
                 attached.append(c)
+
+    if substitute_fwd6v2:
+        if not loaded_any:
+            raise ValueError(
+                "[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True loaded no extra_physics_parquets!"
+            )
+        out = _apply_fwd6v2_substitution(out, context="attach_extra_physics_parquets")
+        drop_sub = [c for c in _FWD6V2_SUB_SRCS if allowed_set is None or c not in allowed_set]
+        if drop_sub:
+            out = out.drop(drop_sub)
+            attached = [c for c in attached if c not in drop_sub]
     return out, tuple(attached)
 
 
@@ -1615,6 +1694,7 @@ def build_query_arbiter_features(
 class CleanSlimIssuerConfig:
     slim_engines: bool = True
     extra_physics_cols: tuple[str, ...] = ()
+    substitute_fwd6v2: bool = False
     # Flat-top deadband for fit_gate (v2.1 W1-OOF shifted-spectrum control calibration)
     fg_lo: float = 0.15
     fg_hi: float = 0.40
@@ -2458,13 +2538,16 @@ class CleanSlimStackIssuer:
         # Only attach/use the exact `extra_physics_cols` persisted in this trained bundle
         # so untrained plug-in columns (even predeclared slots like `su30_norag`) can NEVER
         # alter `u_phys`, `fit_gate`, or issued scores!
-        if self.cfg.extra_physics_cols:
+        if extra_physics_parquets and (self.cfg.extra_physics_cols or self.cfg.substitute_fwd6v2):
             df_use, _ = attach_extra_physics_parquets(
                 df,
                 extra_physics_parquets=extra_physics_parquets,
                 slim_engines=self.cfg.slim_engines,
                 allowed_cols=self.cfg.extra_physics_cols,
+                substitute_fwd6v2=self.cfg.substitute_fwd6v2,
             )
+        elif self.cfg.substitute_fwd6v2:
+            df_use = _apply_fwd6v2_substitution(df, context="issue_top25")
         else:
             df_use = df
         feats = extract_clean_slim_features(
