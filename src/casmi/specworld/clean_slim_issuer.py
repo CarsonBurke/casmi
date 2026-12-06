@@ -164,7 +164,13 @@ def _apply_fwd6v2_substitution(out: pl.DataFrame, *, context: str) -> pl.DataFra
     only Pass-2 rows may fall back to legacy `fwd6_*` via coalesce."""
     p2_cols = [c for c in ("is_pass2_c3", "is_gc_v3", "is_pass2") if c in out.columns]
     if p2_cols:
-        is_p2_expr = pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in p2_cols])
+        raw_p2_expr = pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in p2_cols])
+        sa_cols = [c for c in ("is_db", "is_stagea") if c in out.columns]
+        if sa_cols:
+            explicit_sa_expr = pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in sa_cols])
+            is_p2_expr = raw_p2_expr & (~explicit_sa_expr)
+        else:
+            is_p2_expr = raw_p2_expr
     else:
         is_p2_expr = pl.lit(False)
     is_stagea_expr = ~is_p2_expr

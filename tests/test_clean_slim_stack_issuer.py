@@ -2041,4 +2041,22 @@ def test_issue_top25_substitute_fwd6v2_fail_closed_without_sidecar() -> None:
     assert iss.height > 0
 
 
+def test_substitute_fwd6v2_stagea_precedence_over_gc_v3_flag(tmp_path: Path) -> None:
+    """Round-5 P1: `is_db=True, is_gc_v3=True` with null `fwd6v2_*` MUST fail closed (Stage-A beats Pass-2 flags)."""
+    df = _make_synthetic_slate(n_q=1, n_db=2, n_nd=1, n_p2=1, seed=419).with_columns(
+        pl.when(pl.col("is_db")).then(pl.lit(True)).otherwise(pl.col("is_gc_v3")).alias("is_gc_v3")
+    )
+    # Omit 1 DB row (which also has is_gc_v3=True) from plug parquet -> must raise ValueError!
+    non_first = df.slice(1, df.height - 1).select(
+        "qid",
+        "ik14",
+        pl.lit(6.0).alias("fwd6v2_lce_bilat"),
+        pl.lit(0.80).alias("fwd6v2_explained"),
+    )
+    p = tmp_path / "plug_gc.parquet"
+    non_first.write_parquet(p)
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, [p], slim_engines=True, substitute_fwd6v2=True)
+
+
 
