@@ -1423,19 +1423,25 @@ def test_v6_end_to_end_scoring_invariance_and_zero_floor(tmp_path: Path) -> None
 
 
 def test_p1_h2_alias_closure_rejects_train_ik14s_and_canonical_smiles() -> None:
-    """P1 #1: filter_h2_alias_closure rejects surviving owners colliding via train_ik14s OR canonical metric_keys."""
+    """P1 #1: fixed-point filter_h2_alias_closure rejects 3-owner chains (A -> B -> C) via metric_keys & train_ik14s."""
     from casmi.v8_unify.serve_c1_matcher import filter_h2_alias_closure
 
+    # 3-owner chain:
     # Row 0 (masked H2): tautomer A of 2-pyridone ("O=c1cccc[nH]1")
-    # Row 1 (unmasked!): tautomer B of 2-pyridone ("Oc1ccccn1") with DIFFERENT stored key -> MUST be dropped by metric_keys!
-    # Row 2 (unmasked!): different SMILES ("CCO") but train_ik14s hits row 0's key -> MUST be dropped by train_ik14s!
+    # Row 1 (unmasked!): tautomer B ("Oc1ccccn1", shares canonical metric_key with Row 0) + introduces alias "BRIDGEKEYYYYYY"
+    # Row 2 (unmasked!): different SMILES ("CCO"), NO direct hit to Row 0, but train_ik14s hits "BRIDGEKEYYYYYY" from Row 1!
     # Row 3 (unmasked!): clean molecule ("c1ccccc1") -> MUST survive!
     st = pl.DataFrame(
         {
             "mol_id": [0, 1, 2, 3],
-            "key": ["H2MASKEDKEYAAA", "FAKEALTKEYBBBB", "ALIASCOLLIDECC", "CLEANBENZENEDD"],
+            "key": ["H2MASKEDKEYAAA", "FAKEALTKEYBBBB", "CHAIN3KEYCCCCC", "CLEANBENZENEDD"],
             "smiles": ["O=c1cccc[nH]1", "Oc1ccccn1", "CCO", "c1ccccc1"],
-            "train_ik14s": [["H2MASKEDKEYAAA"], ["FAKEALTKEYBBBB"], ["H2MASKEDKEYAAA"], ["CLEANBENZENEDD"]],
+            "train_ik14s": [
+                ["H2MASKEDKEYAAA"],
+                ["FAKEALTKEYBBBB", "BRIDGEKEYYYYYY"],
+                ["BRIDGEKEYYYYYY"],
+                ["CLEANBENZENEDD"],
+            ],
         }
     )
     h2_drop = np.array([True, False, False, False], dtype=np.bool_)
@@ -1444,11 +1450,11 @@ def test_p1_h2_alias_closure_rejects_train_ik14s_and_canonical_smiles() -> None:
     assert stats["n_alias_dropped_post_mask"] == 2
     assert clean["mol_id"].to_list() == [3]
     assert {0, 1, 2}.issubset(h2_mids)
-    assert "H2MASKEDKEYAAA" in h2_keys
+    assert "BRIDGEKEYYYYYY" in h2_keys
 
 
 def test_p1_same_precursor_derangement_swapguard(tmp_path: Path) -> None:
-    """P1 #2: build_same_precursor_derangement swaps bags within 0.05 Da with 0 fixed points."""
+    """P1 #2: derangement swaps within 0.05 Da, rejects identical scan lists, and separates matched vs fallback bags."""
     from casmi.v8_unify.serve_c1_matcher import build_same_precursor_derangement
 
     store = _make_store(
@@ -1457,22 +1463,26 @@ def test_p1_same_precursor_derangement_swapguard(tmp_path: Path) -> None:
         [
             {"mol_id": 0, "pmz": 300.100 + PROTON, "mz": [100.0, 200.0], "inten": [1.0, 0.5]},
             {"mol_id": 1, "pmz": 300.110 + PROTON, "mz": [110.0, 210.0], "inten": [1.0, 0.5]},
-            {"mol_id": 2, "pmz": 300.120 + PROTON, "mz": [120.0, 220.0], "inten": [1.0, 0.5]},
-            {"mol_id": 3, "pmz": 500.200 + PROTON, "mz": [150.0, 250.0], "inten": [1.0, 0.5]},
-            {"mol_id": 4, "pmz": 500.205 + PROTON, "mz": [160.0, 260.0], "inten": [1.0, 0.5]},
+            {"mol_id": 2, "pmz": 500.200 + PROTON, "mz": [150.0, 250.0], "inten": [1.0, 0.5]},
+            {"mol_id": 3, "pmz": 700.300 + PROTON, "mz": [160.0, 260.0], "inten": [1.0, 0.5]},
         ],
     )
-    bags = pl.DataFrame({"bag_id": [10, 20, 30, 40, 50], "spectra": [[0], [1], [2], [3], [4]]})
+    # Bags 10 & 11 share identical scan list [0] (MUST NOT be paired with each other!);
+    # Bag 20 has scan [1] (within 0.05 Da of [0], pairs with 10 -> matched!);
+    # Bags 30 & 40 are isolated at 500 Da & 700 Da -> fallback (sg_matched_precursor == False)!
+    bags = pl.DataFrame(
+        {"bag_id": [10, 11, 20, 30, 40], "spectra": [[0], [0], [1], [2], [3]]}
+    )
     perm, stats = build_same_precursor_derangement(bags, store, id_col="bag_id", precursor_da=0.05)
     assert stats["n_fixed_points"] == 0
-    assert stats["n_same_precursor_deranged"] == 5
-    # Verify every swapped bag changed its spectra AND stayed within 0.05 Da!
-    orig_map = {int(b): int(s[0]) for b, s in bags.iter_rows()}
-    perm_map = {int(b): int(s[0]) for b, s in perm.iter_rows()}
-    for bid, orig_row in orig_map.items():
-        new_row = perm_map[bid]
-        assert new_row != orig_row
-        assert abs(float(store.precursor_mz[orig_row]) - float(store.precursor_mz[new_row])) <= 0.05
+    assert stats["n_same_precursor_deranged"] == 2
+    assert stats["n_unmatched_fallback"] == 3
+    matched_df = perm.filter(pl.col("sg_matched_precursor"))
+    assert matched_df.height == 2
+    orig_map = {int(b): list(s) for b, s in bags.iter_rows()}
+    for bid, new_sps in matched_df.select("bag_id", "spectra").iter_rows():
+        assert list(new_sps) != orig_map[int(bid)], "Matched derangement must never assign identical scan list!"
+        assert abs(float(store.precursor_mz[orig_map[int(bid)][0]]) - float(store.precursor_mz[new_sps[0]])) <= 0.05
 
 
 def test_p1_equal_intensity_peak_cap_zero_ulp_invariance(tmp_path: Path) -> None:
@@ -1503,32 +1513,38 @@ def test_p1_equal_intensity_peak_cap_zero_ulp_invariance(tmp_path: Path) -> None
 
 
 def test_p1_v6_pure_stratified_parity_no_match_cherrypicking(tmp_path: Path) -> None:
-    """P1 #3: v6 serving uses pure deterministic stratified selection independent of match-count cherry-picking."""
+    """P1 #3: v6 serving & uncapped multi-scan calibration (10 q-scans > s_q_max=8, 14 r-scans > s_r_max=12) match 0.0 ULP."""
     pmz = 350.150 + PROTON
-    # 1 query scan + 14 ref scans (> s_r_max=12): scan 14 matches strongly, scans 1..13 have varied CEs.
-    scans = [{"mol_id": 0, "pmz": pmz, "ce": 30.0, "mz": [120.05, 180.08, 240.11], "inten": [1.0, 0.8, 0.6]}]
-    for i in range(14):
-        # Scan i=13 has exact match, others have 1 peak match
-        mzs = [120.05, 180.08, 240.11] if i == 13 else [120.05, 130.0 + i, 210.0 + i]
-        scans.append({"mol_id": 1, "pmz": pmz, "ce": 10.0 + 5.0 * i, "mz": mzs, "inten": [1.0, 0.7, 0.5]})
+    # 10 query scans (> s_q_max=8) + 14 ref scans (> s_r_max=12)
+    scans = []
+    for qi in range(10):
+        scans.append({"mol_id": 0, "pmz": pmz, "ce": 12.0 + 6.0 * qi, "mz": [120.05, 180.08, 240.11], "inten": [1.0, 0.8, 0.6]})
+    for ri in range(14):
+        mzs = [120.05, 180.08, 240.11] if ri == 13 else [120.05, 130.0 + ri, 210.0 + ri]
+        scans.append({"mol_id": 1, "pmz": pmz, "ce": 10.0 + 5.0 * ri, "mz": mzs, "inten": [1.0, 0.7, 0.5]})
     store = _make_store(tmp_path, "v6_parity", scans)
     ref_structs = pl.DataFrame({"mol_id": [1], "key": ["PARITYKEYAAAAA"], "formula": ["C20H22N2O4"], "mass": [350.15]})
+    q_all = list(range(10))
+    r_all = list(range(10, 24))
     pairs = pl.DataFrame(
         {
-            "bag_id": [1] * 14,
-            "row": [0] * 14,
-            "key": ["PARITYKEYAAAAA"] * 14,
-            "query_row": [0] * 14,
-            "lib_row": list(range(1, 15)),
+            "bag_id": [1] * (len(q_all) * len(r_all)),
+            "row": [0] * (len(q_all) * len(r_all)),
+            "key": ["PARITYKEYAAAAA"] * (len(q_all) * len(r_all)),
+            "query_row": [q for q in q_all for _ in r_all],
+            "lib_row": [r for _ in q_all for r in r_all],
         }
     )
-    # Pre-stratify to 12 scans using select_stratified_scans (exact calibration/training selector)
-    r_all = np.arange(1, 15, dtype=np.int64)
-    sel_12 = select_stratified_scans(
-        r_all, np.ones(14, dtype=np.int8), np.zeros(14, dtype=np.int8),
-        np.array([10.0 + 5.0 * i for i in range(14)], dtype=np.float32), 12
+    # Pre-stratify BOTH query (8) & ref (12) using select_stratified_scans
+    sel_q8 = select_stratified_scans(
+        np.asarray(q_all, dtype=np.int64), np.ones(10, dtype=np.int8), np.zeros(10, dtype=np.int8),
+        np.array([12.0 + 6.0 * qi for qi in range(10)], dtype=np.float32), 8
     )
-    pairs_pre = pairs.filter(pl.col("lib_row").is_in(sel_12.tolist()))
+    sel_r12 = select_stratified_scans(
+        np.asarray(r_all, dtype=np.int64), np.ones(14, dtype=np.int8), np.zeros(14, dtype=np.int8),
+        np.array([10.0 + 5.0 * ri for ri in range(14)], dtype=np.float32), 12
+    )
+    pairs_pre = pairs.filter(pl.col("query_row").is_in(sel_q8.tolist()) & pl.col("lib_row").is_in(sel_r12.tolist()))
 
     cfg = C1BagGraphConfig.v6(d_model=64, n_heads=4, d_ff=128, p_max=16)
     torch.manual_seed(11)
@@ -1536,7 +1552,7 @@ def test_p1_v6_pure_stratified_parity_no_match_cherrypicking(tmp_path: Path) -> 
     dev = torch.device("cpu")
     out_full = score_candidate_pairs_bag_graph(pairs, store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
     out_pre = score_candidate_pairs_bag_graph(pairs_pre, store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
-    # Exact bit-for-bit equality proving serving selects the exact same stratified 12 scans as train/calib!
+    # Exact 0.0 ULP equality on uncapped multi-scan query (10->8) x ref (14->12) bag!
     assert float(out_full["c1_logit"][0]) == float(out_pre["c1_logit"][0])
 
 

@@ -209,13 +209,30 @@ def main() -> None:
         w1_sg_pairs, lib_store, ref_store, model, device,
         ref_structures=clean_structs, mol_store=ms_obj, mol_cache_obj=mc_obj, use_fp16=True,
     )
+    matched_qids = set(
+        w1_perm_bags.filter(pl.col("sg_matched_precursor"))["qid"].to_list()
+    )
+    w1_sg_matched_pairs = w1_sg_pairs.filter(pl.col("bag_id").is_in(list(matched_qids)))
+    w1_sg_matched_sc = w1_sg_sc.filter(pl.col("bag_id").is_in(list(matched_qids)))
+    w1_sg_unmatched_sc = w1_sg_sc.filter(~pl.col("bag_id").is_in(list(matched_qids)))
     summary["w1_perm_2736q"] = {
         "derangement": w1_perm_stats,
-        "n_perm_pairs": int(w1_sg_pairs.height),
-        "n_perm_bags_scored": int(w1_sg_sc["bag_id"].n_unique()) if not w1_sg_sc.is_empty() else 0,
-        **{
-            f"fp_ge_{int(t*100)}": int(w1_sg_sc.filter((pl.col("c1_prob") >= t) & (pl.col("c1_max_n_matched") >= 2))["bag_id"].n_unique())
-            for t in (0.50, 0.65, 0.80, 0.85)
+        "matched_only": {
+            "n_matched_bags": int(len(matched_qids)),
+            "n_perm_pairs": int(w1_sg_matched_pairs.height),
+            "n_perm_bags_scored": int(w1_sg_matched_sc["bag_id"].n_unique()) if not w1_sg_matched_sc.is_empty() else 0,
+            **{
+                f"fp_ge_{int(t*100)}": int(w1_sg_matched_sc.filter((pl.col("c1_prob") >= t) & (pl.col("c1_max_n_matched") >= 2))["bag_id"].n_unique())
+                for t in (0.50, 0.65, 0.80, 0.85)
+            },
+        },
+        "unmatched_fallback": {
+            "n_fallback_bags": int(w1_perm_bags.height - len(matched_qids)),
+            "n_perm_bags_scored": int(w1_sg_unmatched_sc["bag_id"].n_unique()) if not w1_sg_unmatched_sc.is_empty() else 0,
+            **{
+                f"fp_ge_{int(t*100)}": int(w1_sg_unmatched_sc.filter((pl.col("c1_prob") >= t) & (pl.col("c1_max_n_matched") >= 2))["bag_id"].n_unique())
+                for t in (0.50, 0.65, 0.80, 0.85)
+            },
         },
     }
     print(f"[W1 Perm SG 2736q] {summary['w1_perm_2736q']}", flush=True)

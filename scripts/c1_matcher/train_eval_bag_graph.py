@@ -1737,51 +1737,41 @@ def _fit_live_parity_calibration_v4(
     ref_libs_all = ref_libs_all[ord_r]
     ref_comps_all = components[ref_rows_all]
 
-    # Build live-parity (bag_id, row, key, query_row, lib_row) pairs with exact serving scan-selection parity
-    ak_tbl = build_adduct_kind_table(store.adducts.names)
-    ce_all_st = scalar_ce_from_store(store)
+    # Build live-parity (bag_id, row, key, query_row, lib_row) pairs with EXACT serve_c1_matcher.py:584
+    # per-scan precursor/neutral-mass compatibility filtering and NO pre-capping before score_candidate_pairs_bag_graph!
     ad_all_st = np.asarray(store.adduct_id, dtype=np.int64)
-    sq_cap = int(model.cfg.s_q_max)
-    sr_cap = int(model.cfg.s_r_max)
-
-    def _cal_stratify(rows_in: list[int] | np.ndarray, k_cap: int) -> np.ndarray:
-        arr = np.unique(np.asarray(rows_in, dtype=np.int64))
-        if len(arr) <= k_cap:
-            return arr
-        ads = ad_all_st[arr]
-        pols = np.zeros(len(arr), dtype=np.int8)
-        aks = np.full(len(arr), 5, dtype=np.int8)
-        valid_a = (ads >= 0) & (ads < len(pol_tbl))
-        if valid_a.any():
-            pols[valid_a] = pol_tbl[ads[valid_a]]
-            aks[valid_a] = ak_tbl[ads[valid_a]]
-        ces = ce_all_st[arr]
-        eff = np.where(np.isfinite(ces) & (ces > 0.0), ces, 50.0)
-        return select_stratified_scans(arr, pols, aks, eff, k_cap)
+    pmz_all_st = np.asarray(store.precursor_mz, dtype=np.float64)
+    ref_ads_sorted = ad_all_st[ref_rows_all]
+    ref_precs_sorted = pmz_all_st[ref_rows_all]
 
     pair_rows: list[tuple[int, int, str, int, int]] = []
     truth_by_bag: dict[int, str] = {}
     bag_id = 0
     for q_key, q_lib, q_sps in val_groups.iter_rows():
-        q_sps_arr = _cal_stratify(q_sps, sq_cap)
-        q_ads = store.adduct_id[q_sps_arr]
+        q_sps_arr = np.unique(np.asarray(q_sps, dtype=np.int64))
+        q_ads = ad_all_st[q_sps_arr]
         q_ok = (q_ads >= 0) & (q_ads < len(car_tbl))
         q_sps_arr = q_sps_arr[q_ok]
         if len(q_sps_arr) == 0:
             continue
-        q_neu = store.precursor_mz[q_sps_arr] - car_tbl[store.adduct_id[q_sps_arr]]
-        q_neu = q_neu[np.isfinite(q_neu) & (q_neu > 50.0)]
-        if len(q_neu) == 0:
+        q_precs = pmz_all_st[q_sps_arr]
+        q_ads_ok = ad_all_st[q_sps_arr]
+        q_neu = q_precs - car_tbl[q_ads_ok]
+        fin = np.isfinite(q_neu) & (q_neu > 50.0) & np.isfinite(q_precs) & (q_precs > 0.0)
+        q_sps_arr = q_sps_arr[fin]
+        q_precs = q_precs[fin]
+        q_ads_ok = q_ads_ok[fin]
+        q_neu = q_neu[fin]
+        if len(q_sps_arr) == 0:
             continue
-        nm = float(np.median(q_neu))
-        lo = int(np.searchsorted(ref_neu, nm - precursor_da, side="left"))
-        hi = int(np.searchsorted(ref_neu, nm + precursor_da, side="right"))
+        lo = int(np.searchsorted(ref_neu, float(q_neu.min()) - precursor_da, side="left"))
+        hi = int(np.searchsorted(ref_neu, float(q_neu.max()) + precursor_da, side="right"))
         if hi <= lo:
             continue
         q_comps = set(components[q_sps_arr].tolist())
         is_abs = str(q_key) in absent_keys
-        # Group matching ref scans by key (cap at 35 candidate keys per bag, keeping truth if present)
-        by_k: dict[str, list[int]] = {}
+        # Group exact-compatible (qr, rr) pairs by key (matching serve_c1_matcher.py:584!)
+        by_k_pairs: dict[str, list[tuple[int, int]]] = {}
         for j in range(lo, hi):
             rk = str(ref_keys_all[j])
             if is_abs and rk == str(q_key):
@@ -1790,22 +1780,29 @@ def _fit_live_parity_calibration_v4(
                 continue
             if int(ref_comps_all[j]) in q_comps:
                 continue
-            by_k.setdefault(rk, []).append(int(ref_rows_all[j]))
-        if not by_k:
+            rr = int(ref_rows_all[j])
+            r_ad = int(ref_ads_sorted[j])
+            r_pr = float(ref_precs_sorted[j])
+            r_nm = float(ref_neu[j])
+            for qi_loc in range(len(q_sps_arr)):
+                q_ad = int(q_ads_ok[qi_loc])
+                q_pr = float(q_precs[qi_loc])
+                q_nm = float(q_neu[qi_loc])
+                if ((q_ad == r_ad) and abs(q_pr - r_pr) <= precursor_da) or (abs(q_nm - r_nm) <= precursor_da):
+                    by_k_pairs.setdefault(rk, []).append((int(q_sps_arr[qi_loc]), rr))
+        if not by_k_pairs:
             continue
-        cand_ks = list(by_k.keys())
+        cand_ks = list(by_k_pairs.keys())
         if len(cand_ks) > 35:
-            has_t = str(q_key) in by_k
+            has_t = str(q_key) in by_k_pairs
             others = [k for k in cand_ks if k != str(q_key)]
             pick_o = rng.choice(others, size=34 if has_t else 35, replace=False).tolist()
             cand_ks = ([str(q_key)] + pick_o) if has_t else pick_o
         bag_id += 1
         truth_by_bag[bag_id] = "" if is_abs else str(q_key)
         for ri, ck in enumerate(cand_ks):
-            r_list = _cal_stratify(by_k[ck], sr_cap).tolist()
-            for qr in q_sps_arr.tolist():
-                for rr in r_list:
-                    pair_rows.append((bag_id, ri, ck, qr, rr))
+            for qr, rr in by_k_pairs[ck]:
+                pair_rows.append((bag_id, ri, ck, qr, rr))
 
     if not pair_rows:
         return {"cal_temp": 1.0, "cal_bias": 0.0, "pre_ece": 0.0, "post_ece": 0.0, "n_cal_cands": 0}
@@ -2551,11 +2548,27 @@ def main() -> None:
         ref_structures=clean_open_structs, mol_store=ms_obj, mol_cache_obj=mc_obj, use_fp16=True,
     )
     sg_w1_strict = sg_w1_c1.filter(pl.col("bag_id").is_in(list(strict_bag_set)))
-    sg_w1_res = {}
+    w1_matched_bids = set(perm_bags.filter(pl.col("sg_matched_precursor"))["bag_id"].to_list()) & strict_bag_set
+    sg_w1_matched = sg_w1_strict.filter(pl.col("bag_id").is_in(list(w1_matched_bids)))
+    sg_w1_fallback = sg_w1_strict.filter(~pl.col("bag_id").is_in(list(w1_matched_bids)))
+    sg_w1_res = {
+        "derangement": perm_derange_stats,
+        "matched_only": {"n_bags": int(len(w1_matched_bids)), "sweeps": {}},
+        "unmatched_fallback": {"n_bags": int(strict_q.height - len(w1_matched_bids)), "sweeps": {}},
+    }
     for nm_s, p_t, w_t, mp, _, _, _ in sweeps:
-        sb = compute_c1_fusion_boost(sg_w1_strict, prob_thresh=p_t, weight=w_t, min_peaks=mp, id_col="key")
-        fp_b = sb.filter(pl.col("_boost") > 0.0)["bag_id"].n_unique() if not sb.is_empty() else 0
-        sg_w1_res[nm_s] = {"fp_bags": int(fp_b), "fp_pct": round(100.0 * fp_b / strict_q.height, 4)}
+        sb_m = compute_c1_fusion_boost(sg_w1_matched, prob_thresh=p_t, weight=w_t, min_peaks=mp, id_col="key")
+        fp_m = sb_m.filter(pl.col("_boost") > 0.0)["bag_id"].n_unique() if not sb_m.is_empty() else 0
+        sg_w1_res["matched_only"]["sweeps"][nm_s] = {
+            "fp_bags": int(fp_m),
+            "fp_pct": round(100.0 * fp_m / max(1, len(w1_matched_bids)), 4),
+        }
+        sb_f = compute_c1_fusion_boost(sg_w1_fallback, prob_thresh=p_t, weight=w_t, min_peaks=mp, id_col="key")
+        fp_f = sb_f.filter(pl.col("_boost") > 0.0)["bag_id"].n_unique() if not sb_f.is_empty() else 0
+        sg_w1_res["unmatched_fallback"]["sweeps"][nm_s] = {
+            "fp_bags": int(fp_f),
+            "fp_pct": round(100.0 * fp_f / max(1, strict_q.height - len(w1_matched_bids)), 4),
+        }
     print(f"[SwapGuard W1 2,736q] {sg_w1_res}", flush=True)
 
     # NP500 + NP500-Permuted SwapGuard + H1 (0%-CE Orbitrap) zero-exposure audit (save parquets for full-stack v13 OOF!)
