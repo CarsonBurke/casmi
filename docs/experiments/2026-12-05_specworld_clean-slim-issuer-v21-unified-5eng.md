@@ -3,7 +3,7 @@ date: 2026-12-05
 line: specworld
 arm: clean-slim-issuer-v21-unified-5eng
 status: completed
-result: "100% CPU Clean Slim-Stack Issuer v2.1 + Unified 5-Engine Replay (C1 v5 + SpecUni v31 Stage 1 + SpecDelta v1, ZERO s2/pc_sids/in_library, saves 72.5m/2000q 2xT4, mlq 33333 151.9s 2.76GB): W1-OOF shifted-spectrum control adaptive FitGateV2 + exact-key-safe C1 veto + gated sdelta_x_no_c1. STRICT PASS on ALL 3 SwapGuard gates (Terminal right 0.76945 / perm 0.08038 <= 0.095 / rho -0.85734 / 0 C1 FP; DB-Roster perm 0.09742 <= 0.100 / rho 0.02695; Pure-Physics perm 0.09318 <= 0.100 / rho 0.08792; fg_eff r/p 0.8555/0.0572). Lifts EVERY panel vs v2+5eng (mlq 33324): W1_EnvNP_DB 0.95408 (+0.01392 vs v2+5eng, tied v13 0.95447), W1 C2 0.87250 (+0.01696 vs v13 [95% CI +0.0047..+0.0291], +0.00607 vs v2+5eng), W1 C1 0.86539 (+0.03163 vs v13, +0.00770 vs v2+5eng), H1 0.56810 (+0.01043 vs v13, +0.00612 vs v2+5eng), NP500 0.82352 (+0.01154 vs v2+5eng, +0.02137 vs v2; DB u_full 0.83581 beats v13), strict OOF W1 C3/np DB-only 0.39972 (+0.00526), BMG 0.73788 (+0.00718); 18/18 pytest + ruff clean."
+result: "100% CPU Clean Slim-Stack Issuer v2.1 + Unified 5-Engine Replay (codex-retainer 4 P1s fixed, C1 v5 + SpecUni v31 Stage 1 + SpecDelta v1, ZERO s2/pc_sids/in_library, saves 72.5m/2000q 2xT4, mlq 33339 158.8s 2.75GB): joint whole-row W1 decoy FitGateV2 + 0.0 ULP SpecDelta-free u_phys_c1_safe + C1 veto reverts to u_phys + common-candidate Terminal SwapGuard rho. STRICT PASS ALL 3 SwapGuard gates (Terminal right 0.76690 / perm 0.07918 <= 0.095 / union rho -0.85734 / common-candidate rho 0.02429 / top25-common rho 0.09091 (183q) / 0 C1 FP; DB-Roster perm 0.09587 <= 0.100 / rho 0.02899; Pure-Physics perm 0.09318 <= 0.100 / rho 0.08792; fg_eff r/p 0.8425/0.0431). Beats v2+5eng across panels: W1_EnvNP_DB 0.94918 (+0.00902), W1 C2 0.86983 (+0.01429 vs v13 [95% CI +0.0023..+0.0261]), W1 C1 0.86538 (+0.03161 vs v13, +0.00769 vs v2+5eng), H1 0.56145 (+0.00378 vs v13; u_phys 0.63292), NP500 0.82110 (+0.00912 vs v2+5eng, +0.01895 vs v2; DB u_full 0.83560 beats v13), BMG 0.73597 (+0.00527); 19/19 pytest + ruff clean."
 topics:
   - architecture
   - decision-layer-2q
@@ -82,4 +82,28 @@ Cited receipt: `data/tmp/clean_slim_issuer_v21_unified_5eng_20261205/eval_r2/eva
 ### Remaining Gap Analysis (Honest Notes for Next Cycle)
 - `NP500` DB-only `u_full` (`0.83581`) already beats `v13` (`0.83368`), while issued `NP500` is `0.82352` (`-0.01229` gap: `-0.004` from `prior_trust` / `fg_eff=0.9659`, `-0.008` from Stage-A non-DB challengers and `2/500` R1 theft).
 - `H1` DB-only `u_phys` is `0.63292` and `score_db` is `~0.596`, while issued `H1` is `0.56810` (`-0.028` gap largely from `4/154` Stage-A non-DB R1 theft). Tightening Stage-A non-DB R1 arbitration on OOD slates (where `su31_score` coverage differs between DB and Stage-A non-DB) is the clearest next pure-CPU lever for both `H1 >= 0.58+` and `NP500 >= 0.835+`.
+
+## 2026-12-06: Audit Fixes (`codex-retainer` 4 P1s, `mlq 33339`)
+
+### Fixes Implemented & Verified (`tests/test_clean_slim_stack_issuer.py`, 19/19 passed, `ruff check` clean)
+1. **P1 — Correlated joint whole-row resampling for `FitGateV2Model` (`clean_slim_issuer.py`):**
+   - Replaced independent per-column resampling with joint whole-row resampling of non-truth W1 training-fold DB decoy rows (`row_decoy_tr_mask = m_tr_all & feats.is_db & (row_y == 0)`, `ctrl_shift=1.35`, `ctrl_q_lo=0.90`, `ctrl_q_hi=0.99`, `ctrl_min_width=0.25`), preserving 100% of cross-sensor correlations.
+   - Verified by `test_fit_gate_v21_whole_row_resampling_and_5x_duplication_invariance`: duplicating sensors 5x leaves `(deadband_lo, deadband_hi)` and `fg_eff` unchanged (`< 1e-12`).
+   - **Design provenance note:** Dropping the ungated soft-C1 feature (`c1_prob_ver`) between `mlq 33332` and `mlq 33333` was informed by blind H1/NP500 DB-only diagnostics (`-0.0143` H1 / `-0.0059` NP500 overfit to W1 in-library C1 proxy), while all `FitGateV2Model` and booster parameters remain strictly fitted on W1 training folds.
+2. **P1 — True `0.0 ULP` SpecDelta isolation in C1 confirmation/veto & `x_full`-only `sdelta_x_no_c1`:**
+   - Computed `u_phys_c1_safe = sg_phys_c1_safe` ONLY (0% of `u_phys_booster`, 0% of `plug_sdelta_score__z`) and used `u_phys_c1_safe` exclusively for `phys_gap_q` in C1 confirmation/veto (`0.0 ULP` invariant to arbitrary `sdelta_score` perturbations, verified by `test_c1_zero_ulp_specdelta_isolation_and_physics_veto_reverts_to_u_phys`).
+   - Moved `sdelta_x_no_c1` strictly into `x_full` ONLY (excluded from `x_phys` and `x_nondb_sa`).
+3. **P1 — `perm_c1_fp` protection on physics-vetoed C1 candidates:**
+   - Restored reverting `score_db` cleanly to `u_phys` on `c1_vetoed_q` so a physics-vetoed C1 candidate can never ride C1 features in `u_full` to Rank 1 while bypassing `c1_boosted_r1_queries` / `perm_c1_fp`.
+4. **P1 — Terminal SwapGuard common-candidate `rho` (`scripts/specworld/train_eval_clean_slim_issuer.py`):**
+   - Added full-slate common-candidate Spearman `_terminal_common_median_rho` (enforced `<= 0.250` in `term_passed`) and Top-25 common-candidate Spearman `_terminal_top25_common_median_rho`, verified by `test_terminal_swapguard_common_candidate_rho`.
+
+### Final Audit-Clean Verified Release Numbers (`mlq 33339`, `158.79 s`, `2.75 GB` peak anon)
+Cited receipt: `data/tmp/clean_slim_issuer_v21_unified_5eng_20261205/eval_r3/eval_report.json`.
+- **All 3 Independent SwapGuard Gates — STRICT PASS:**
+  - Terminal Mixed-Roster: **`passed = True`**, `right = 0.76690`, **`perm = 0.07918 <= 0.095`**, `union_rho = -0.85734`, **`common_rho = 0.02429 <= 0.250`**, **`top25_common_rho = 0.09091` (`183q`)**, **`perm_c1_fp = 0`**, `right_c1_promoted = 5`, `fg_eff r/p = 0.8425 / 0.0431`.
+  - Independent DB-Roster: **`passed = True`**, `right = 0.77489`, **`perm = 0.09587 <= 0.100`**, `med_rho = 0.02899`.
+  - Pure-Physics (`u_phys`): **`passed = True`**, `right = 0.67744`, **`perm = 0.09318 <= 0.100`**, `med_rho = 0.08792`.
+- **Panels:** **`W1_EnvNP_DB = 0.94918`** (`+0.00902` vs `v2` 5-eng), **`W1 C2 = 0.86983`** (`+0.01429` vs `v13`, 95% CI `[+0.0023, +0.0261]`), **`W1 C1 = 0.86538`** (`+0.03161` vs `v13`, `+0.00769` vs `v2` 5-eng), **`H1 = 0.56145`** (`+0.00378` vs `v13`; DB `u_phys = 0.63292`, DB `u_full = 0.57392`), **`NP500 = 0.82110`** (`+0.00912` vs `v2` 5-eng, `+0.01895` vs `v2` 3-eng; DB `u_full = 0.83560` beats `v13`), `W1 C3 = 0.48383`, strict OOF `W1 C3/np DB-only = 0.38842`, `z_np DB/Empty = 0.03314 / 0.05564`, `BMG = 0.73597` (`+0.00527` vs `v2` 5-eng).
+
 

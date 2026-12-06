@@ -149,6 +149,89 @@ def _terminal_issued_median_rho(iss_r: pl.DataFrame, iss_p: pl.DataFrame) -> flo
     return round(float(np.median(rhos)), 5) if rhos else float("nan")
 
 
+def _terminal_common_median_rho(
+    mix_r: pl.DataFrame,
+    mix_p: pl.DataFrame,
+    sc_r: np.ndarray,
+    sc_p: np.ndarray,
+) -> float:
+    """Full-slate common-candidate tie-aware Spearman rho on terminal mixed-roster scores.
+
+    Computes per-query Spearman rho strictly over `metric_key` candidates present in BOTH
+    `mix_r` and `mix_p` (deduped by max terminal score per `(qid, metric_key)`), matching
+    DB-Roster SwapGuard so disjoint Top-25 lists cannot trivially pass `rho` without
+    verifying common-candidate rank decorrelation.
+    """
+    mk_r = "metric_key" if "metric_key" in mix_r.columns else "key"
+    mk_p = "metric_key" if "metric_key" in mix_p.columns else "key"
+    r_by_q: dict[int, dict[str, float]] = {}
+    for q, mk, sc in zip(
+        mix_r["qid"].cast(pl.Int64).to_list(),
+        mix_r[mk_r].cast(pl.String).fill_null("").to_list(),
+        np.asarray(sc_r, dtype=np.float64).tolist(),
+        strict=True,
+    ):
+        if not mk or sc <= -5e5:
+            continue
+        qm = r_by_q.setdefault(int(q), {})
+        if mk not in qm or sc > qm[mk]:
+            qm[mk] = sc
+    p_by_q: dict[int, dict[str, float]] = {}
+    for q, mk, sc in zip(
+        mix_p["qid"].cast(pl.Int64).to_list(),
+        mix_p[mk_p].cast(pl.String).fill_null("").to_list(),
+        np.asarray(sc_p, dtype=np.float64).tolist(),
+        strict=True,
+    ):
+        if not mk or sc <= -5e5:
+            continue
+        qm = p_by_q.setdefault(int(q), {})
+        if mk not in qm or sc > qm[mk]:
+            qm[mk] = sc
+
+    rhos: list[float] = []
+    for q in sorted(set(r_by_q) & set(p_by_q)):
+        rm = r_by_q[q]
+        pm = p_by_q[q]
+        common = sorted(set(rm) & set(pm))
+        if len(common) < 2:
+            continue
+        rv = np.array([rm[k] for k in common], dtype=np.float64)
+        pv = np.array([pm[k] for k in common], dtype=np.float64)
+        if np.std(rv) <= 1e-12 or np.std(pv) <= 1e-12:
+            continue
+        rho_val = float(spearmanr(rv, pv).statistic)
+        if math.isfinite(rho_val):
+            rhos.append(rho_val)
+    return round(float(np.median(rhos)), 5) if rhos else float("nan")
+
+
+def _terminal_top25_common_median_rho(iss_r: pl.DataFrame, iss_p: pl.DataFrame) -> tuple[float, int]:
+    """Median tie-aware Spearman rho over queries with >= 2 common issued Top-25 keys."""
+    r_by_q: dict[int, dict[str, int]] = {}
+    for q, mk, rk in iss_r.select("qid", "metric_key", "rank").iter_rows():
+        r_by_q.setdefault(int(q), {})[str(mk)] = int(rk)
+    p_by_q: dict[int, dict[str, int]] = {}
+    for q, mk, rk in iss_p.select("qid", "metric_key", "rank").iter_rows():
+        p_by_q.setdefault(int(q), {})[str(mk)] = int(rk)
+
+    rhos: list[float] = []
+    for q in sorted(set(r_by_q) & set(p_by_q)):
+        rm = r_by_q[q]
+        pm = p_by_q[q]
+        common = sorted(set(rm) & set(pm))
+        if len(common) < 2:
+            continue
+        rv = np.array([rm[k] for k in common], dtype=np.float64)
+        pv = np.array([pm[k] for k in common], dtype=np.float64)
+        if np.std(rv) <= 1e-12 or np.std(pv) <= 1e-12:
+            continue
+        rho_val = float(spearmanr(rv, pv).statistic)
+        if math.isfinite(rho_val):
+            rhos.append(rho_val)
+    return (round(float(np.median(rhos)), 5), len(rhos)) if rhos else (float("nan"), 0)
+
+
 def _build_mixed_sg_slate(
     sg_db: pl.DataFrame,
     c1_df: pl.DataFrame,
@@ -266,19 +349,31 @@ def _run_terminal_swapguard(
     rr_r_mix, _ = _eval_issued_df_mrr(iss_r, sg_own)
     rr_p_mix, _ = _eval_issued_df_mrr(iss_p, sg_own)
     med_rho_mix = _terminal_issued_median_rho(iss_r, iss_p)
+    med_rho_common = _terminal_common_median_rho(mix_r, mix_p, sc_r, sc_p)
+    top25_common_rho, top25_common_n = _terminal_top25_common_median_rho(iss_r, iss_p)
     perm_c1_fp = int(aud_p.get("c1_boosted_r1_queries", aud_p["c1_promoted_queries"]))
     right_mix = round(float(rr_r_mix.mean()), 5)
     perm_mix = round(float(rr_p_mix.mean()), 5)
 
-    # Strict 3-gate aggregate: Terminal Mixed-Roster (<= 0.095, finite rho <= 0.250, 0 C1 FP)
-    # AND DB-Roster (<= 0.100, rho <= 0.250) AND Pure-Physics (<= 0.100, rho <= 0.250)
-    term_passed = bool((perm_mix <= 0.095) and math.isfinite(med_rho_mix) and (med_rho_mix <= 0.250) and (perm_c1_fp == 0))
+    # Strict 3-gate aggregate: Terminal Mixed-Roster (<= 0.095, finite union & common-candidate
+    # rho <= 0.250, 0 C1 FP) AND DB-Roster (<= 0.100, rho <= 0.250) AND Pure-Physics (<= 0.100, rho <= 0.250)
+    term_passed = bool(
+        (perm_mix <= 0.095)
+        and math.isfinite(med_rho_mix)
+        and (med_rho_mix <= 0.250)
+        and math.isfinite(med_rho_common)
+        and (med_rho_common <= 0.250)
+        and (perm_c1_fp == 0)
+    )
     passed = bool(term_passed and ev_db["passed"] and ev_phys["passed"])
     return {
         "passed": passed,
         "terminal_right_mrr": right_mix,
         "terminal_perm_mrr": perm_mix,
         "terminal_med_rho": med_rho_mix,
+        "terminal_med_rho_common": med_rho_common,
+        "terminal_top25_common_rho": top25_common_rho if math.isfinite(top25_common_rho) else None,
+        "terminal_top25_common_queries": top25_common_n,
         "perm_c1_fp": perm_c1_fp,
         "right_c1_promoted": int(aud_r["c1_promoted_queries"]),
         "right_fit_gate_mean": aud_r["mean_fit_gate"],
@@ -628,7 +723,8 @@ def main() -> None:
         )
         print(
             f"  [SwapGuard] passed={sg['passed']} | term_right={sg['terminal_right_mrr']:.5f} "
-            f"term_perm={sg['terminal_perm_mrr']:.5f} term_rho={sg['terminal_med_rho']:.5f} perm_c1_fp={sg['perm_c1_fp']} "
+            f"term_perm={sg['terminal_perm_mrr']:.5f} term_rho={sg['terminal_med_rho']:.5f} "
+            f"term_rho_common={sg['terminal_med_rho_common']:.5f} perm_c1_fp={sg['perm_c1_fp']} "
             f"| db_perm={sg['db_roster_swapguard']['perm']:.5f} db_rho={sg['db_roster_swapguard']['med_rho']:.5f} "
             f"| u_phys_perm={sg['u_phys_only_swapguard']['perm']:.5f} u_phys_rho={sg['u_phys_only_swapguard']['med_rho']:.5f} "
             f"| fg_eff r/p={sg['right_fg_eff_mean']:.4f}/{sg['perm_fg_eff_mean']:.4f}",

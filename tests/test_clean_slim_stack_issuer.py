@@ -871,9 +871,13 @@ def test_terminal_swapguard_tie_aware_spearman() -> None:
     assert math.isnan(_terminal_issued_median_rho(empty_df, empty_df))
 
 
-def test_fit_gate_v21_adaptive_deadband_tightens_with_more_sensors(tmp_path: Path) -> None:
-    """Verify v2.1 W1-OOF shifted-spectrum control deadband automatically lowers when
-    stronger orthogonal extra physics sensors are attached, while remaining deterministic."""
+def test_fit_gate_v21_whole_row_resampling_and_5x_duplication_invariance(tmp_path: Path) -> None:
+    """Verify v2.1 FitGateV2Model joint whole-row resampling of non-truth W1 training DB decoys:
+    1. Automatically lowers deadband when genuinely orthogonal extra physics sensors are attached.
+    2. Duplicating sensors 5x (identical correlated copies) leaves deadband & gate activation
+       UNCHANGED (proves cross-sensor correlations are preserved; independent resampling would shrink!).
+    3. Strictly respects `row_decoy_tr_mask` (truth rows excluded from decoy null pool).
+    """
     df = _make_synthetic_slate(n_q=12, n_db=8, n_nd=0, n_p2=0, seed=71)
     rng = np.random.default_rng(72)
     plug_p = tmp_path / "extra_5eng.parquet"
@@ -894,9 +898,11 @@ def test_fit_gate_v21_adaptive_deadband_tightens_with_more_sensors(tmp_path: Pat
     feats_ext = extract_clean_slim_features(df_ext, slim_engines=True, extra_physics_cols=attached)
 
     q_tr = np.ones(len(feats_base.unique_qids), dtype=np.bool_)
-    fg_base = FitGateV2Model.fit_on_w1(feats_base, feats_base.is_db, q_tr, seed=123)
-    fg_ext = FitGateV2Model.fit_on_w1(feats_ext, feats_ext.is_db, q_tr, seed=123)
-    fg_ext_2 = FitGateV2Model.fit_on_w1(feats_ext, feats_ext.is_db, q_tr, seed=123)
+    dec_mask = feats_base.is_db.copy()
+    dec_mask[::8] = False  # exclude 1 truth row per query
+    fg_base = FitGateV2Model.fit_on_w1(feats_base, feats_base.is_db, q_tr, row_decoy_tr_mask=dec_mask, seed=123)
+    fg_ext = FitGateV2Model.fit_on_w1(feats_ext, feats_ext.is_db, q_tr, row_decoy_tr_mask=dec_mask, seed=123)
+    fg_ext_2 = FitGateV2Model.fit_on_w1(feats_ext, feats_ext.is_db, q_tr, row_decoy_tr_mask=dec_mask, seed=123)
 
     assert fg_ext.deadband_lo == fg_ext_2.deadband_lo
     assert fg_ext.deadband_hi == fg_ext_2.deadband_hi
@@ -904,51 +910,93 @@ def test_fit_gate_v21_adaptive_deadband_tightens_with_more_sensors(tmp_path: Pat
     assert fg_ext.deadband_hi < fg_base.deadband_hi
     assert (fg_ext.deadband_hi - fg_ext.deadband_lo) >= 0.25 - 1e-9
 
+    # 5x sensor duplication invariance: replace all sensors with 5 identical copies of the same
+    # sensor array -> under joint whole-row resampling, deadband & fg_eff MUST be 100% unchanged!
+    s_raw = rng.normal(0.0, 1.5, df.height)
+    feats_1x = extract_clean_slim_features(df, slim_engines=True)
+    feats_1x.fit_sensor_raws = {"plug_dup_0": s_raw.copy(), "plug_dup_a": s_raw.copy()}
+    feats_5x = extract_clean_slim_features(df, slim_engines=True)
+    feats_5x.fit_sensor_raws = {f"plug_dup_{i}": s_raw.copy() for i in range(10)}
+    fg_1x = FitGateV2Model.fit_on_w1(feats_1x, feats_1x.is_db, q_tr, row_decoy_tr_mask=dec_mask, seed=123)
+    fg_5x = FitGateV2Model.fit_on_w1(feats_5x, feats_5x.is_db, q_tr, row_decoy_tr_mask=dec_mask, seed=123)
+    assert abs(fg_1x.deadband_lo - fg_5x.deadband_lo) < 1e-12
+    assert abs(fg_1x.deadband_hi - fg_5x.deadband_hi) < 1e-12
+    j1, e1 = fg_1x.predict_fg_eff(feats_1x)
+    j5, e5 = fg_5x.predict_fg_eff(feats_5x)
+    np.testing.assert_allclose(j1, j5, atol=1e-12)
+    np.testing.assert_allclose(e1, e5, atol=1e-12)
 
-def test_c1_exact_key_safe_phys_gap_and_non_punishing_veto(tmp_path: Path) -> None:
-    """Verify v2.1 C1 safeguards:
-    1. Exact-key-masked `sdelta_score` low on a true C1 match does not trigger a false physics veto
-       because `u_phys_c1_safe` excludes `plug_sdelta_score__z`.
-    2. A physics-vetoed C1 candidate does not promote or get Tier-2 boost, and its `score_db`
-       is never punished below `u_full`.
+
+def test_c1_zero_ulp_specdelta_isolation_and_physics_veto_reverts_to_u_phys(tmp_path: Path) -> None:
+    """Verify v2.1 audit-clean C1 safeguards:
+    1. `sdelta_x_no_c1` lives strictly in `x_full` ONLY (excluded from `x_phys` and `x_nondb_sa`).
+    2. `u_phys_c1_safe` has exact 0.0 ULP SpecDelta isolation (0% of `u_phys_booster` and 0% of
+       `plug_sdelta_score__z`), so arbitrary `sdelta_score` perturbations cannot affect C1 confirmation/veto.
+    3. A physics-vetoed C1 candidate reverts its `score_db` cleanly to `u_phys` so it can NEVER
+       ride C1 features in `u_full` to Rank 1 while bypassing `perm_c1_fp`.
     """
-    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=81)
-    # Candidate Q1_DB_0 has high u_full (+3.0), moderate C1 (0.70), and low u_phys (-2.0 vs +2.0 for Q1_DB_1)
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=2, n_p2=0, seed=81)
     df = df.with_columns(
-        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.70).otherwise(0.0).alias("c1_prob"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.92).otherwise(0.0).alias("c1_prob"),
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(4.0).otherwise(0.0).alias("c1_max_n_matched"),
         pl.when(pl.col("metric_key") == "Q1_DB_0").then(True).otherwise(False).alias("c1_verified"),
     )
-    feats = extract_clean_slim_features(df, slim_engines=True)
-    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-4.0)
-    comp = issuer.predict_components(feats)
-    # Craft explicit u_phys / u_full where Q1_DB_0 is physics-vetoed (gap 4.0 > 1.25) but wins u_full (+3.0 vs +1.0)
-    comp_v = dict(comp)
-    comp_v["u_phys"] = np.array([-2.0, 2.0, -1.0, -1.0], dtype=np.float64)
-    comp_v["u_phys_c1_safe"] = np.array([-2.0, 2.0, -1.0, -1.0], dtype=np.float64)
-    comp_v["u_full"] = np.array([3.0, 1.0, 0.0, 0.0], dtype=np.float64)
+    # 1 & 2: Exact 0.0 ULP isolation of `u_phys_c1_safe` from extreme `sdelta_score` perturbations
+    plug_a = tmp_path / "sdelta_a.parquet"
+    plug_b = tmp_path / "sdelta_b.parquet"
+    pl.DataFrame({"qid": df["qid"], "metric_key": df["metric_key"], "sdelta_score": [-50.0, 50.0, 0.0, 0.0, 0.0, 0.0]}).write_parquet(plug_a)
+    pl.DataFrame({"qid": df["qid"], "metric_key": df["metric_key"], "sdelta_score": [50.0, -50.0, 10.0, -10.0, 5.0, -5.0]}).write_parquet(plug_b)
+    df_a, att_a = attach_extra_physics_parquets(df, [plug_a], slim_engines=True)
+    df_b, att_b = attach_extra_physics_parquets(df, [plug_b], slim_engines=True)
+    feats_a = extract_clean_slim_features(df_a, slim_engines=True, extra_physics_cols=att_a)
+    feats_b = extract_clean_slim_features(df_b, slim_engines=True, extra_physics_cols=att_b)
+    assert "sdelta_x_no_c1" in feats_a.full_feat_names
+    assert "sdelta_x_no_c1" not in feats_a.phys_feat_names
+    assert "sdelta_x_no_c1" not in feats_a.nondb_feat_names
+
+    issuer_sd = _make_stub_issuer(feats_a, fg_bias=+6.0, abs_bias=-4.0)
+    object.__setattr__(issuer_sd, "cfg", CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=att_a))
+    comp_a = issuer_sd.predict_components(feats_a)
+    comp_b = issuer_sd.predict_components(feats_b)
+    np.testing.assert_array_equal(comp_a["u_phys_c1_safe"], comp_b["u_phys_c1_safe"])
+
+    # 3: Physics-vetoed C1 candidate MUST revert to `u_phys` (cannot ride `u_full` C1 features to R1!)
+    comp_v = dict(comp_a)
+    comp_v["u_phys"] = np.array([-2.0, 2.0, -1.0, -1.0, -3.0, -3.0], dtype=np.float64)
+    comp_v["u_phys_c1_safe"] = np.array([-2.0, 2.0, -1.0, -1.0, -3.0, -3.0], dtype=np.float64)
+    comp_v["u_full"] = np.array([5.0, 1.0, 0.0, 0.0, -3.0, -3.0], dtype=np.float64)
     comp_v["score_db"] = comp_v["u_full"].copy()
     comp_v["fg_eff"] = np.array([1.0], dtype=np.float64)
-    iss, _, _, aud = issuer.issue_top25_from_components(feats, comp_v, k=25)
-    # Must NOT promote or boost C1, AND must NOT punish Q1_DB_0 below its u_full (+3.0)
-    assert aud["c1_promoted_queries"] == 0
-    assert aud["c1_boosted_r1_queries"] == 0
-    assert iss.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_0"
+    iss_v, _, _, aud_v = issuer_sd.issue_top25_from_components(feats_a, comp_v, k=25)
+    assert aud_v["c1_promoted_queries"] == 0
+    assert aud_v["c1_boosted_r1_queries"] == 0
+    assert iss_v.filter(pl.col("rank") == 1)["metric_key"].to_list()[0] == "Q1_DB_1"
 
-    # Now verify `u_phys_c1_safe` ignores `plug_sdelta_score__z` so exact-key masking cannot veto a C1 match!
-    plug_p = tmp_path / "sdelta.parquet"
-    pl.DataFrame(
-        {
-            "qid": df["qid"],
-            "metric_key": df["metric_key"],
-            "sdelta_score": [-10.0, 10.0, 0.0, 0.0],
-        }
-    ).write_parquet(plug_p)
-    df_sd, attached = attach_extra_physics_parquets(df, [plug_p], slim_engines=True)
-    feats_sd = extract_clean_slim_features(df_sd, slim_engines=True, extra_physics_cols=attached)
-    assert "sdelta_x_no_c1" in feats_sd.full_feat_names
-    assert "sdelta_x_no_c1" not in feats_sd.phys_feat_names
-    issuer_sd = _make_stub_issuer(feats_sd, fg_bias=+6.0, abs_bias=-4.0)
-    object.__setattr__(issuer_sd, "cfg", CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=attached))
-    comp_sd = issuer_sd.predict_components(feats_sd)
-    assert comp_sd["u_phys_c1_safe"][0] > comp_sd["u_phys"][0]
+
+def test_terminal_swapguard_common_candidate_rho() -> None:
+    """Verify full-slate common-candidate Spearman rho catches identical rank order even when
+    Top-25 issued sets are completely disjoint (where union-Top25 rho is trivially negative!)."""
+    import importlib.util
+    import math
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts/specworld/train_eval_clean_slim_issuer.py"
+    spec = importlib.util.spec_from_file_location("train_eval_clean_slim_issuer_mod2", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    mix_r = pl.DataFrame({"qid": [1, 1, 1, 1], "metric_key": ["A", "B", "C", "D"]})
+    mix_p = pl.DataFrame({"qid": [1, 1, 1, 1], "metric_key": ["A", "B", "C", "D"]})
+    # Identical ordering on common candidates -> full-slate common rho MUST be +1.0!
+    sc_r = np.array([4.0, 3.0, 2.0, 1.0])
+    sc_p = np.array([40.0, 30.0, 20.0, 10.0])
+    assert mod._terminal_common_median_rho(mix_r, mix_p, sc_r, sc_p) == 1.0
+
+    # Disjoint Top-25 issued lists return (NaN, 0) for top25_common_rho
+    iss_r = pl.DataFrame({"qid": [1, 1], "metric_key": ["A", "B"], "rank": [1, 2]})
+    iss_p = pl.DataFrame({"qid": [1, 1], "metric_key": ["C", "D"], "rank": [1, 2]})
+    rho_t25, n_t25 = mod._terminal_top25_common_median_rho(iss_r, iss_p)
+    assert math.isnan(rho_t25) and n_t25 == 0
+    # Overlapping Top-25 issued lists with identical order return +1.0
+    rho_same, n_same = mod._terminal_top25_common_median_rho(iss_r, iss_r)
+    assert rho_same == 1.0 and n_same == 1
