@@ -100,7 +100,21 @@ PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
 }
 
 FALLBACK_SMILES = "CCO"
+# 25 distinct valid canonical fallback SMILES so post-padding rows ALWAYS have 25 unique SMILES.
+FALLBACK_SMILES_POOL: tuple[str, ...] = tuple("C" * (i + 2) + "O" for i in range(25))
 MAX_RANK = 25
+
+
+def _decode_ik14(val: Any) -> str:
+    """Safely decode bytes/np.bytes_/str InChIKey-14 without producing \"b'...\" corruption."""
+    if val is None:
+        return ""
+    if isinstance(val, (bytes, bytearray, np.bytes_)):
+        return bytes(val).decode("ascii", errors="ignore").strip()[:14]
+    s = str(val).strip()
+    if s.startswith("b'") and s.endswith("'"):
+        s = s[2:-1]
+    return s[:14]
 
 
 @dataclass(frozen=True)
@@ -314,11 +328,11 @@ def prepare_v15_stagea_slate(
     uniq_smis = clean_slots["smiles"].drop_nulls().unique().to_list()
     if uniq_smis:
         mkeys_arr = chem_metric_keys(uniq_smis, workers=min(int(workers), 4))
-        smi_to_mk = dict(zip(uniq_smis, [str(k or "")[:14] for k in mkeys_arr], strict=True))
+        smi_to_mk = dict(zip(uniq_smis, [_decode_ik14(k) for k in mkeys_arr], strict=True))
     else:
         smi_to_mk = {}
     mk_list = [
-        smi_to_mk.get(str(s or ""), "") or str(ik or "")[:14]
+        smi_to_mk.get(str(s or ""), "") or _decode_ik14(ik)
         for s, ik in zip(clean_slots["smiles"].to_list(), clean_slots["ik14"].to_list(), strict=True)
     ]
     clean_slots = clean_slots.with_columns(pl.Series("metric_key", mk_list, dtype=pl.String))
@@ -451,24 +465,46 @@ def _apply_intact_top32_duel(
     top_k: int = 32,
     overflow_stats: dict[str, int],
 ) -> pl.DataFrame:
-    """Re-score Top-`top_k` finalists of heavy chunked queries intact so axial duel sees all finalists."""
+    """Replace chunk-dependent `s_duel` on `heavy_qids` with a single intact Top-`top_k` finalist duel pass.
+
+    Matches `scripts/specworld/score_equal_stagea_physics.py:908-964` exactly:
+    selects Top-`top_k` finalists per heavy query strictly by exact chunk-independent
+    `score_no_duel = specuni_score - specuni_s_duel` (deterministic tie-break by `ik14` ascending),
+    runs ONE intact forward pass per heavy query, and sets non-finalists outside Top-`top_k` to
+    `specuni_score = score_no_duel` and `specuni_s_duel = NaN` so ZERO rows ever carry
+    chunk-dependent duel scores.
+    """
     if not heavy_qids:
         return scored_df
     hset = set(int(q) for q in heavy_qids)
-    top_keys = (
-        scored_df.filter(pl.col("qid").is_in(list(hset)))
-        .sort(["qid", "specuni_score", "ik14"], descending=[False, True, False])
-        .group_by("qid", maintain_order=True)
-        .head(int(top_k))
-        .select("qid", "ik14")
+    unsplit = scored_df.filter(~pl.col("qid").is_in(list(hset)))
+    heavy_base = scored_df.filter(pl.col("qid").is_in(list(hset)))
+
+    ranked = (
+        heavy_base.with_columns(
+            (pl.col("specuni_score").cast(pl.Float64) - pl.col("specuni_s_duel").cast(pl.Float64)).alias("_no_duel")
+        )
+        .sort(["qid", "_no_duel", "ik14"], descending=[False, True, False])
+        .with_columns(pl.int_range(1, pl.len() + 1).over("qid").alias("_rk"))
     )
-    sub_cdf = cdf.join(top_keys, on=["qid", "ik14"], how="semi")
-    if sub_cdf.is_empty():
-        return scored_df
-    intact = score_specuni_panel(
+    fin_keys = ranked.filter(pl.col("_rk") <= int(top_k)).select("qid", "ik14")
+    non_fin = (
+        ranked.filter(pl.col("_rk") > int(top_k))
+        .with_columns(
+            pl.col("_no_duel").alias("specuni_score"),
+            pl.lit(float("nan")).cast(pl.Float64).alias("specuni_s_duel"),
+        )
+        .drop("_no_duel", "_rk")
+    )
+
+    fin_cdf = cdf.join(fin_keys, on=["qid", "ik14"], how="inner")
+    fin_qdf = qdf.filter(pl.col("qid").is_in(list(hset)))
+    if fin_cdf.is_empty():
+        return pl.concat([unsplit, non_fin], how="vertical_relaxed")
+    fin_scored = score_specuni_panel(
         model,
-        qdf,
-        sub_cdf,
+        fin_qdf,
+        fin_cdf,
         spec_dir,
         spec_dir,
         device,
@@ -478,19 +514,11 @@ def _apply_intact_top32_duel(
         denoise_mode=dmode,
         store=gs,
         overflow_stats=overflow_stats,
-    ).select(
-        pl.col("qid").cast(pl.Int64),
-        pl.col("ik14").cast(pl.String),
-        pl.col("specuni_score").alias("_d_score"),
-        pl.col("specuni_s_duel").alias("_d_duel"),
     )
-    return (
-        scored_df.join(intact, on=["qid", "ik14"], how="left")
-        .with_columns(
-            pl.coalesce([pl.col("_d_score"), pl.col("specuni_score")]).alias("specuni_score"),
-            pl.coalesce([pl.col("_d_duel"), pl.col("specuni_s_duel")]).alias("specuni_s_duel"),
-        )
-        .drop("_d_score", "_d_duel")
+    common_cols = [c for c in scored_df.columns if c in fin_scored.columns]
+    return pl.concat(
+        [unsplit.select(common_cols), fin_scored.select(common_cols), non_fin.select(common_cols)],
+        how="vertical_relaxed",
     )
 
 
@@ -716,7 +744,7 @@ def _score_specdelta_v2_and_se3_live(
         columns=["mol_id", "smiles", "mass", "key"],
     )
     bank_df = se_keys.join(lib_struct.select("mol_id", "smiles", "mass"), on="mol_id", how="left", maintain_order="left")
-    bank_keys = [str(k)[:14] for k in bank_df["key"].to_list()]
+    bank_keys = [_decode_ik14(k) for k in bank_df["key"].to_list()]
     bank_smis = [str(s or "") for s in bank_df["smiles"].to_list()]
     bank_masses = bank_df["mass"].fill_null(0.0).to_numpy().astype(np.float64)
     pos_row = bank_df["pos_lib_row"].fill_null(-1).to_numpy().astype(np.int64)
@@ -756,7 +784,7 @@ def _score_specdelta_v2_and_se3_live(
             continue
         mrows = [smi_to_mc.get(str(s or ""), -1) for s in grp["smiles"].to_list()]
         iks = [str(x) for x in grp["ik14"].to_list()]
-        mkeys = [str(x)[:14] for x in grp["metric_key"].to_list()]
+        mkeys = [_decode_ik14(x) for x in grp["metric_key"].to_list()]
         smis = [str(x or "") for x in grp["smiles"].to_list()]
         forms = [str(x or "") for x in grp["formula"].to_list()]
         cand_groups[qid] = (mrows, iks, mkeys, smis, forms)
@@ -1109,14 +1137,20 @@ def _score_e2e_equal_live(
         pl.col("score").cast(pl.Float64).alias("e2e_v2_eq_score"),
     )
     merged = (
-        slate.select("qid", "ik14", "is_db")
+        slate.select("qid", "ik14", "is_db", "is_edit_stagea")
         .join(d10, on=["qid", "ik14"], how="left")
         .join(d2, on=["qid", "ik14"], how="left")
         .with_columns(
-            pl.when(pl.col("is_db")).then(pl.col("e2e_v10_eq_score")).otherwise(None).alias("e2e_score"),
-            pl.when(pl.col("is_db")).then(pl.col("e2e_v2_eq_score")).otherwise(None).alias("e2e_v2_score"),
+            pl.when(pl.col("is_db") | pl.col("is_edit_stagea"))
+            .then(pl.col("e2e_v10_eq_score"))
+            .otherwise(None)
+            .alias("e2e_score"),
+            pl.when(pl.col("is_db") | pl.col("is_edit_stagea"))
+            .then(pl.col("e2e_v2_eq_score"))
+            .otherwise(None)
+            .alias("e2e_v2_score"),
         )
-        .drop("is_db")
+        .drop("is_db", "is_edit_stagea")
     )
     return merged, {
         "wall_s": round(time.monotonic() - t0, 2),
@@ -1578,29 +1612,47 @@ def issue_v15_top25_and_submission(
             smis = [str(s) for s in grp["smiles"].to_list() if s]
             mol_to_smiles[mid] = smis[:MAX_RANK]
 
-    # Read sample_submission.csv to preserve exact molecule_id order & header.
+    # Read sample_submission.csv to preserve exact molecule_id order & competition 2-column header.
     with check_unsealed(sample_submission_path).open("r", newline="") as fh:
         reader = csv.reader(fh)
         header = next(reader)
         sample_ids = [row[0] for row in reader if row]
 
-    expected_header = ["molecule_id"] + [f"smiles_{i}" for i in range(1, MAX_RANK + 1)]
+    expected_header = ["molecule_id", "smiles"]
     if header != expected_header:
         raise ValueError(f"[issue_v15_top25] Unexpected sample_submission header: {header} != {expected_header}")
 
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     n_fallback_rows = 0
+    n_dup_post_pad = 0
     with out_csv.open("w", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(expected_header)
         for mid in sample_ids:
-            preds = list(mol_to_smiles.get(mid, ()))
-            if not preds:
+            raw_preds = list(mol_to_smiles.get(mid, ()))
+            if not raw_preds:
                 n_fallback_rows += 1
-                preds = [FALLBACK_SMILES]
-            while len(preds) < MAX_RANK:
-                preds.append(preds[-1])
-            writer.writerow([mid, *preds[:MAX_RANK]])
+            # Deduplicate predictions and pad to 25 using distinct canonical fallback SMILES (ZERO post-padding dupes!).
+            preds: list[str] = []
+            seen: set[str] = set()
+            for s in raw_preds:
+                if s and s not in seen:
+                    seen.add(s)
+                    preds.append(s)
+                    if len(preds) >= MAX_RANK:
+                        break
+            for fb in FALLBACK_SMILES_POOL:
+                if len(preds) >= MAX_RANK:
+                    break
+                if fb not in seen:
+                    seen.add(fb)
+                    preds.append(fb)
+            if len(preds) != MAX_RANK or len(set(preds)) != MAX_RANK:
+                n_dup_post_pad += 1
+            writer.writerow([mid, ";".join(preds[:MAX_RANK])])
+
+    if n_dup_post_pad > 0:
+        raise RuntimeError(f"[issue_v15_top25] FAIL-CLOSED: {n_dup_post_pad} rows had duplicate/incomplete post-padding SMILES!")
 
     csv_sha = sha256_file(out_csv)
     csv_bytes = int(out_csv.stat().st_size)
@@ -1611,11 +1663,13 @@ def issue_v15_top25_and_submission(
         "submission_csv": str(out_csv.resolve()),
         "submission_sha256": csv_sha,
         "submission_bytes": csv_bytes,
+        "submission_format": "molecule_id,smiles(25;semicolon)",
         "n_sample_rows": len(sample_ids),
         "n_scored_qids": int(scored_df["qid"].n_unique()),
         "n_fallback_rows": n_fallback_rows,
         "nan_scores": n_nan,
         "duplicate_metric_keys": n_dup,
+        "duplicate_smiles_post_padding": n_dup_post_pad,
         "issuer_wall_s": issuer_wall_s,
         "issuer_diag": issuer_diag,
         "provenance": dict(provenance),

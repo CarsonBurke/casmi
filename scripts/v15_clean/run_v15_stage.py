@@ -214,6 +214,12 @@ def main(argv: list[str] | None = None) -> int:
 
     excl_g = parse_exclude_keys_global_file(args.exclude_keys_global) if args.exclude_keys_global else None
     excl_q = parse_per_qid_exclude_keys_file(args.per_qid_exclude_keys) if args.per_qid_exclude_keys else None
+    prov["reference_library"] = {
+        "c1_corpus_dir": str(check_unsealed(args.c1_corpus_dir).resolve()),
+        "embargo_mode": "offline_embargoed" if (excl_g or excl_q) else "kaggle_live_open_library",
+        "exclude_keys_global_count": len(excl_g) if excl_g else 0,
+        "per_qid_exclude_keys_count": len(excl_q) if excl_q else 0,
+    }
 
     shard_tels: dict[str, Any] = {}
     if len(devices) == 1:

@@ -438,6 +438,10 @@ def validate_and_publish_stage_b(
         raise RuntimeError(f"FAIL-CLOSED: Stage-B reported nan_scores={rec.get('nan_scores')}")
     if int(rec.get("duplicate_metric_keys", -1)) != 0:
         raise RuntimeError(f"FAIL-CLOSED: Stage-B reported duplicate_metric_keys={rec.get('duplicate_metric_keys')}")
+    if int(rec.get("duplicate_smiles_post_padding", -1)) != 0:
+        raise RuntimeError(
+            f"FAIL-CLOSED: Stage-B reported duplicate_smiles_post_padding={rec.get('duplicate_smiles_post_padding')}"
+        )
 
     with sample_path.open("r", newline="") as fh:
         s_rows = list(csv.reader(fh))
@@ -445,14 +449,25 @@ def validate_and_publish_stage_b(
         c_rows = list(csv.reader(fh))
     if not s_rows or not c_rows:
         raise RuntimeError("FAIL-CLOSED: empty sample or candidate CSV")
-    if c_rows[0] != s_rows[0]:
-        raise RuntimeError(f"FAIL-CLOSED: CSV header mismatch: {c_rows[0]} != {s_rows[0]}")
+    if s_rows[0] != ["molecule_id", "smiles"] or c_rows[0] != ["molecule_id", "smiles"]:
+        raise RuntimeError(
+            f"FAIL-CLOSED: CSV header must be ['molecule_id', 'smiles']: sample={s_rows[0]} cand={c_rows[0]}"
+        )
     if len(c_rows) != len(s_rows):
         raise RuntimeError(f"FAIL-CLOSED: CSV row count mismatch: {len(c_rows)} != {len(s_rows)}")
     s_ids = [r[0] for r in s_rows[1:]]
     c_ids = [r[0] for r in c_rows[1:]]
     if c_ids != s_ids:
         raise RuntimeError("FAIL-CLOSED: molecule_id order mismatch vs sample_submission.csv")
+    for row_i, row in enumerate(c_rows[1:], start=1):
+        if len(row) != 2:
+            raise RuntimeError(f"FAIL-CLOSED: row {row_i} has {len(row)} columns (expected 2)")
+        parts = [p.strip() for p in row[1].split(";")]
+        if len(parts) != MAX_RANK or any(not p for p in parts) or len(set(parts)) != MAX_RANK:
+            raise RuntimeError(
+                f"FAIL-CLOSED: row {row_i} ({row[0]}) must have {MAX_RANK} unique non-empty semicolon-delimited SMILES "
+                f"(got len={len(parts)}, unique={len(set(parts))})"
+            )
 
     atomic_publish(
         stage_b_csv,

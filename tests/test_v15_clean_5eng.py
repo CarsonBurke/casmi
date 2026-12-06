@@ -17,8 +17,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from casmi.chem import metric_keys as chem_metric_keys  # noqa: E402
 from casmi.v15_clean.serve import (  # noqa: E402
+    FALLBACK_SMILES_POOL,
     FORBIDDEN_V15_COLS,
+    _decode_ik14,
     assert_no_forbidden_v15_cols,
     prepare_v15_stagea_slate,
     sha256_file,
@@ -211,12 +214,12 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(b"v7ok")
 
-    # Synthetic sample_submission.csv
+    # Synthetic sample_submission.csv (real Kaggle competition 2-column format: molecule_id,smiles)
     sample = comp / "sample_submission.csv"
     with sample.open("w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["molecule_id"] + [f"smiles_{i}" for i in range(1, 26)])
-        w.writerow(["mol_1"] + ["CCO"] * 25)
+        w.writerow(["molecule_id", "smiles"])
+        w.writerow(["mol_1", ";".join(["CCO"] * 25)])
 
     rep = km.run_commit_stub_preflight(input_root=inp, work_root=work, allow_custom_sample=True)
     assert rep["status"] == "ok"
@@ -233,16 +236,20 @@ def test_validate_and_publish_stage_b_fail_closed(tmp_path: Path) -> None:
     out = tmp_path / "out.csv"
     rec_p = tmp_path / "receipt.json"
 
-    hdr = ["molecule_id"] + [f"smiles_{i}" for i in range(1, 26)]
-    for p in (sample, cand):
-        with p.open("w", newline="") as fh:
-            w = csv.writer(fh)
-            w.writerow(hdr)
-            w.writerow(["m1"] + ["CCO"] * 25)
+    # Real Kaggle 2-column competition format: molecule_id,smiles (25 semicolon-delimited unique SMILES)
+    with sample.open("w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["molecule_id", "smiles"])
+        w.writerow(["m1", ";".join(["CCO"] * 25)])
+    with cand.open("w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["molecule_id", "smiles"])
+        w.writerow(["m1", ";".join(FALLBACK_SMILES_POOL)])
 
     rec = {
         "nan_scores": 0,
         "duplicate_metric_keys": 0,
+        "duplicate_smiles_post_padding": 0,
         "submission_sha256": sha256_file(cand),
         "submission_bytes": int(cand.stat().st_size),
     }
@@ -254,10 +261,54 @@ def test_validate_and_publish_stage_b_fail_closed(tmp_path: Path) -> None:
     assert sha256_file(out) == rec["submission_sha256"]
 
     # Non-zero nan_scores fails closed
-    rec_bad = dict(rec, nan_scores=1)
-    rec_p.write_text(json.dumps(rec_bad))
+    rec_p.write_text(json.dumps(dict(rec, nan_scores=1)))
     with pytest.raises(RuntimeError, match="nan_scores"):
         km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
+
+    # Duplicate post-padding SMILES in candidate CSV fails closed
+    dup_cand = tmp_path / "dup.csv"
+    with dup_cand.open("w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["molecule_id", "smiles"])
+        w.writerow(["m1", ";".join(["CCO"] * 25)])
+    rec_p.write_text(
+        json.dumps(dict(rec, submission_sha256=sha256_file(dup_cand), submission_bytes=int(dup_cand.stat().st_size)))
+    )
+    with pytest.raises(RuntimeError, match="unique non-empty semicolon-delimited"):
+        km.validate_and_publish_stage_b(stage_b_csv=dup_cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
+
+
+def test_decode_ik14_handles_real_metric_keys_bytes() -> None:
+    raw = chem_metric_keys(["CCO", "CCCO"], workers=1)
+    decoded = [_decode_ik14(k) for k in raw]
+    assert decoded[0] == "LFQSCWFLJHTTHZ"
+    for k in decoded:
+        assert len(k) == 14
+        assert not k.startswith("b'")
+        assert k.isalpha() and k.isupper()
+
+
+def test_two_shard_split_and_merge_parity() -> None:
+    rows = [
+        {
+            "qid": q,
+            "ik14": f"KEY{q:02d}{i:09d}",
+            "smiles": "C" * (i + 2) + "O",
+            "written": False,
+            "member": True,
+            "generated": False,
+            "release": float(10 - i),
+        }
+        for q in range(1, 9)
+        for i in range(4)
+    ]
+    slate = prepare_v15_stagea_slate(pl.DataFrame(rows), k_db=64, k_edit=16, k_wri=16, workers=1)
+    uniq_q = sorted(int(q) for q in slate["qid"].unique().to_list())
+    sh0 = slate.filter(pl.col("qid").is_in(uniq_q[0::2]))
+    sh1 = slate.filter(pl.col("qid").is_in(uniq_q[1::2]))
+    assert set(sh0["qid"].unique().to_list()).isdisjoint(set(sh1["qid"].unique().to_list()))
+    merged = pl.concat([sh0, sh1], how="vertical_relaxed").sort(["qid", "ik14"])
+    assert merged.equals(slate.sort(["qid", "ik14"]))
 
 
 def test_zero_missing_transitive_imports_on_repo() -> None:
