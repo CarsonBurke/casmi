@@ -82,6 +82,28 @@ PAIR_FEATURE_NAMES: tuple[str, ...] = (
     "exact_delta_score",
 )
 
+N_PAIR_FEATURES_V2 = 44
+PAIR_FEATURE_NAMES_V2: tuple[str, ...] = PAIR_FEATURE_NAMES + (
+    "n_nl_cons_peaks",
+    "n_nl_shift_peaks",
+    "w_nl_cons_explained",
+    "w_nl_shift_explained",
+    "nl_cons_comp_centered_sum",
+    "nl_shift_comp_centered_sum",
+    "nl_cons_comp_centered_mean",
+    "nl_shift_comp_centered_mean",
+    "nl_cons_comp_contra",
+    "nl_shift_comp_contra",
+    "vanish_strong_weight",
+    "vanish_zero_contra_pos",
+    "vanish_mod_support",
+    "vanish_strong_contra",
+    "vanish_shift_expl_w",
+    "vanish_shift_contra",
+    "cons_comp_mod_sum",
+    "exact_delta_score_v2",
+)
+
 
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -1016,6 +1038,558 @@ def score_unsorted_cand_against_analogs(
     )
 
 
+# ---------------------------------------------------------------------------
+# SpecDelta v2 Physics Kernel (44-dim: Ion + Neutral-Loss Delta + Vanished Contradictions)
+# ---------------------------------------------------------------------------
+
+
+@njit(cache=True, nogil=True)
+def score_candidate_analog_pair_v2(
+    mz_q: np.ndarray,
+    w_q: np.ndarray,
+    pmz_q: float,
+    c_mass: float,
+    mz_a: np.ndarray,
+    w_a: np.ndarray,
+    pmz_a: float,
+    delta_m: float,
+    sim_se3: float,
+    n_atoms: int,
+    atom_cons: np.ndarray,
+    atom_mod: np.ndarray,
+    frag_lo: np.ndarray,
+    frag_hi: np.ndarray,
+    frag_cuts: np.ndarray,
+    frag_formula: np.ndarray,
+    formula_mass: np.ndarray,
+    ppm: float = 15.0,
+    abs_tol: float = 0.005,
+    mu_cons_override: float = -1.0,
+) -> np.ndarray:
+    """Compute the 44-dim SpecDelta v2 physics vector for one `(S_Q, C, S_A, A)` tuple.
+
+    Extends v1's 26 ion-shift features with:
+      - Neutral-loss delta alignment (`NL_Q == NL_A` & `NL_Q - NL_A == +Delta_m`)
+        intersected with exact complementary neutral-loss atom conservation `comp_cons(C \\ F)`.
+      - Strong & shifted vanished-peak / predicted-but-absent ion contradictions at
+        both `mz_A` (`Delta_m=0`) and `mz_A + Delta_m`.
+    """
+    feat = np.zeros(N_PAIR_FEATURES_V2, dtype=np.float32)
+    feat[0] = np.float32(sim_se3)
+    feat[1] = np.float32(min(abs(delta_m), 500.0) / 100.0)
+    is_shifted_analog = abs(delta_m) >= 0.5
+    feat[2] = np.float32(1.0 if is_shifted_analog else 0.0)
+
+    if n_atoms <= 0 or mz_q.shape[0] == 0 or mz_a.shape[0] == 0 or formula_mass.shape[0] == 0:
+        return feat
+
+    total_cons = 0.0
+    for i in range(n_atoms):
+        total_cons += float(atom_cons[i])
+    mu_cons = float(mu_cons_override) if mu_cons_override >= 0.0 else total_cons / float(n_atoms)
+    mu_mod = 1.0 - mu_cons
+    feat[3] = np.float32(mu_cons)
+
+    # Precompute per-formula min-cut, retained-ion conservation, and complementary neutral-loss conservation
+    u_cnt = formula_mass.shape[0]
+    f_cnt = frag_lo.shape[0]
+    u_min_cut = np.full(u_cnt, 127, dtype=np.int8)
+    u_cons_sum = np.zeros(u_cnt, dtype=np.float64)
+    u_comp_sum = np.zeros(u_cnt, dtype=np.float64)
+    u_cons_cnt = np.zeros(u_cnt, dtype=np.int32)
+
+    for f in range(f_cnt):
+        u = int(frag_formula[f])
+        if u < 0 or u >= u_cnt:
+            continue
+        cuts = int(frag_cuts[f])
+        if cuts > u_min_cut[u]:
+            continue
+        lo_m = frag_lo[f]
+        hi_m = frag_hi[f]
+        cnt = 0
+        csum = 0.0
+        m = lo_m
+        while m != np.uint64(0):
+            lsb = m & (~m + np.uint64(1))
+            idx = _popcount64(lsb - np.uint64(1))
+            if idx < n_atoms:
+                csum += float(atom_cons[idx])
+                cnt += 1
+            m ^= lsb
+        m = hi_m
+        while m != np.uint64(0):
+            lsb = m & (~m + np.uint64(1))
+            idx = 64 + _popcount64(lsb - np.uint64(1))
+            if idx < n_atoms:
+                csum += float(atom_cons[idx])
+                cnt += 1
+            m ^= lsb
+        if cnt == 0:
+            continue
+        f_cons = csum / float(cnt)
+        rem = n_atoms - cnt
+        f_comp = (total_cons - csum) / float(rem) if rem > 0 else mu_cons
+        if cuts < u_min_cut[u]:
+            u_min_cut[u] = np.int8(cuts)
+            u_cons_sum[u] = f_cons
+            u_comp_sum[u] = f_comp
+            u_cons_cnt[u] = 1
+        else:
+            u_cons_sum[u] += f_cons
+            u_comp_sum[u] += f_comp
+            u_cons_cnt[u] += 1
+
+    # Build ascending analog neutral-loss array in O(pa_cnt) (mz_a is sorted ascending)
+    pa_cnt = mz_a.shape[0]
+    has_nl = (pmz_q > 0.0) and (pmz_a > 0.0)
+    nl_a_asc = np.empty(pa_cnt, dtype=np.float64)
+    if has_nl:
+        for i in range(pa_cnt):
+            nl_a_asc[i] = pmz_a - float(mz_a[pa_cnt - 1 - i])
+
+    a_matched = np.zeros(pa_cnt, dtype=np.uint8)
+
+    n_cons_pk = 0
+    n_shift_pk = 0
+    w_cons_tot = 0.0
+    w_shift_tot = 0.0
+    w_cons_expl = 0.0
+    w_shift_expl = 0.0
+    w_novel_expl = 0.0
+
+    cons_cent_sum = 0.0
+    shift_cent_sum = 0.0
+    novel_mod_cent_sum = 0.0
+    cons_raw_sum = 0.0
+    shift_raw_sum = 0.0
+    cons_contra = 0.0
+    shift_contra = 0.0
+    cons_cut_sum = 0.0
+    shift_cut_sum = 0.0
+
+    # V2 neutral-loss & complementary accumulators
+    n_nl_cons_pk = 0
+    n_nl_shift_pk = 0
+    w_nl_cons_expl = 0.0
+    w_nl_shift_expl = 0.0
+    nl_cons_comp_cent_sum = 0.0
+    nl_shift_comp_cent_sum = 0.0
+    nl_cons_comp_contra = 0.0
+    nl_shift_comp_contra = 0.0
+    cons_comp_mod_sum = 0.0
+
+    pq_cnt = mz_q.shape[0]
+    for p in range(pq_cnt):
+        mz = float(mz_q[p])
+        wq = float(w_q[p])
+        if pmz_q > 0.0 and abs(mz - pmz_q) <= 0.5:
+            continue
+
+        tol = abs_tol
+        ppm_tol = mz * ppm * 1e-6
+        if ppm_tol > tol:
+            tol = ppm_tol
+
+        ic = _find_nearest_peak(mz_a, mz, tol)
+        is_c = ic >= 0
+        w_ac = float(w_a[ic]) if is_c else 0.0
+        if is_c:
+            a_matched[ic] = 1
+
+        is_s = False
+        w_as = 0.0
+        if is_shifted_analog:
+            ish = _find_nearest_peak(mz_a, mz - delta_m, tol)
+            if ish >= 0:
+                is_s = True
+                w_as = float(w_a[ish])
+                a_matched[ish] = 1
+
+        is_n = (not is_c) and (not is_s)
+
+        # Neutral-loss delta matching (`NL_Q == NL_A` and `NL_Q - NL_A == +Delta_m`)
+        is_nlc = False
+        w_anlc = 0.0
+        is_nls = False
+        w_anls = 0.0
+        if has_nl:
+            nl_q = pmz_q - mz
+            if nl_q > 0.5:
+                j_nlc = _find_nearest_peak(nl_a_asc, nl_q, tol)
+                if j_nlc >= 0:
+                    orig_a = pa_cnt - 1 - j_nlc
+                    if pmz_a - float(mz_a[orig_a]) > 0.5:
+                        is_nlc = True
+                        w_anlc = float(w_a[orig_a])
+                if is_shifted_analog:
+                    j_nls = _find_nearest_peak(nl_a_asc, nl_q - delta_m, tol)
+                    if j_nls >= 0:
+                        orig_a = pa_cnt - 1 - j_nls
+                        if pmz_a - float(mz_a[orig_a]) > 0.5:
+                            is_nls = True
+                            w_anls = float(w_a[orig_a])
+
+        pw_c = np.sqrt(wq * w_ac) if is_c else 0.0
+        pw_s = np.sqrt(wq * w_as) if is_s else 0.0
+        pw_nlc = np.sqrt(wq * w_anlc) if is_nlc else 0.0
+        pw_nls = np.sqrt(wq * w_anls) if is_nls else 0.0
+
+        if is_c:
+            n_cons_pk += 1
+            w_cons_tot += pw_c
+        if is_s:
+            n_shift_pk += 1
+            w_shift_tot += pw_s
+        if is_nlc:
+            n_nl_cons_pk += 1
+        if is_nls:
+            n_nl_shift_pk += 1
+
+        # Match peak against candidate C's sorted formula_mass (dh in {-2, -1, 0, +1, +2})
+        best_cut = 127
+        best_cons_acc = 0.0
+        best_comp_acc = 0.0
+        best_cons_n = 0
+        for dh in range(-2, 3):
+            target_neutral = mz - c_mass - float(dh) * H_MASS
+            if target_neutral <= 0.0:
+                continue
+            lo = 0
+            hi = u_cnt
+            t_lo = target_neutral - tol
+            while lo < hi:
+                mid = (lo + hi) >> 1
+                if formula_mass[mid] < t_lo:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            t_hi = target_neutral + tol
+            while lo < u_cnt and formula_mass[lo] <= t_hi:
+                cnt_u = u_cons_cnt[lo]
+                if cnt_u > 0:
+                    cu = int(u_min_cut[lo])
+                    f_cons = u_cons_sum[lo] / float(cnt_u)
+                    f_comp = u_comp_sum[lo] / float(cnt_u)
+                    if cu < best_cut:
+                        best_cut = cu
+                        best_cons_acc = f_cons
+                        best_comp_acc = f_comp
+                        best_cons_n = 1
+                    elif cu == best_cut:
+                        best_cons_acc += f_cons
+                        best_comp_acc += f_comp
+                        best_cons_n += 1
+                lo += 1
+
+        if best_cons_n > 0:
+            pk_cons = best_cons_acc / float(best_cons_n)
+            pk_mod = 1.0 - pk_cons
+            d_cons = pk_cons - mu_cons
+            d_mod = pk_mod - mu_mod
+
+            pk_comp_cons = best_comp_acc / float(best_cons_n)
+            d_comp_cons = pk_comp_cons - mu_cons
+            d_comp_mod = -d_comp_cons
+
+            if is_c:
+                w_cons_expl += pw_c
+                cons_cent_sum += pw_c * d_cons
+                cons_raw_sum += pw_c * pk_cons
+                if d_mod > 0.0:
+                    cons_contra += pw_c * d_mod
+                cons_cut_sum += pw_c * float(best_cut)
+                cons_comp_mod_sum += pw_c * d_comp_mod
+            if is_s:
+                w_shift_expl += pw_s
+                shift_cent_sum += pw_s * d_mod
+                shift_raw_sum += pw_s * pk_mod
+                if d_cons > 0.0:
+                    shift_contra += pw_s * d_cons
+                shift_cut_sum += pw_s * float(best_cut)
+            if is_n:
+                w_novel_expl += wq
+                novel_mod_cent_sum += wq * d_mod
+            if is_nlc:
+                w_nl_cons_expl += pw_nlc
+                nl_cons_comp_cent_sum += pw_nlc * d_comp_cons
+                if d_comp_mod > 0.0:
+                    nl_cons_comp_contra += pw_nlc * d_comp_mod
+            if is_nls:
+                w_nl_shift_expl += pw_nls
+                nl_shift_comp_cent_sum += pw_nls * d_comp_mod
+                if d_comp_cons > 0.0:
+                    nl_shift_comp_contra += pw_nls * d_comp_cons
+
+    # Vanished-peak / predicted-but-absent ion contradictions at BOTH mz_A (Delta_m=0) and mz_A + Delta_m
+    vanish_w = 0.0
+    vanish_strong_w = 0.0
+    w_vanish_expl = 0.0
+    vanish_cent_contra = 0.0
+    vanish_zero_contra_pos = 0.0
+    vanish_mod_support = 0.0
+    vanish_strong_contra = 0.0
+    vanish_shift_expl_w = 0.0
+    vanish_shift_contra = 0.0
+
+    for a in range(pa_cnt):
+        if a_matched[a] != 0:
+            continue
+        mza = float(mz_a[a])
+        # Skip intact analog precursor ion
+        if pmz_a > 0.0 and abs(mza - pmz_a) <= 0.5:
+            continue
+        wa = float(w_a[a])
+        vanish_w += wa
+        if wa >= 0.05:
+            vanish_strong_w += wa
+
+        # 1. Check at Delta_m = 0 (`mz_A`): does C predict a CONSERVED fragment here?
+        tol_a = abs_tol
+        ppm_a = mza * ppm * 1e-6
+        if ppm_a > tol_a:
+            tol_a = ppm_a
+        best_cut_a = 127
+        best_cons_acc_a = 0.0
+        best_cons_n_a = 0
+        for dh in range(-2, 3):
+            target_neutral = mza - c_mass - float(dh) * H_MASS
+            if target_neutral <= 0.0:
+                continue
+            lo = 0
+            hi = u_cnt
+            t_lo = target_neutral - tol_a
+            while lo < hi:
+                mid = (lo + hi) >> 1
+                if formula_mass[mid] < t_lo:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            t_hi = target_neutral + tol_a
+            while lo < u_cnt and formula_mass[lo] <= t_hi:
+                cnt_u = u_cons_cnt[lo]
+                if cnt_u > 0:
+                    cu = int(u_min_cut[lo])
+                    f_cons = u_cons_sum[lo] / float(cnt_u)
+                    if cu < best_cut_a:
+                        best_cut_a = cu
+                        best_cons_acc_a = f_cons
+                        best_cons_n_a = 1
+                    elif cu == best_cut_a:
+                        best_cons_acc_a += f_cons
+                        best_cons_n_a += 1
+                lo += 1
+        if best_cons_n_a > 0:
+            pk_cons_a = best_cons_acc_a / float(best_cons_n_a)
+            d_va = pk_cons_a - mu_cons
+            w_vanish_expl += wa
+            vanish_cent_contra += wa * d_va
+            vanish_strong_contra += (wa * wa) * d_va
+            if d_va > 0.0:
+                vanish_zero_contra_pos += wa * d_va
+            else:
+                vanish_mod_support += wa * (-d_va)
+
+        # 2. Check at +Delta_m (`mz_A + Delta_m`): does C predict a shifted fragment with conserved NL?
+        if is_shifted_analog:
+            mza_sh = mza + delta_m
+            if mza_sh > 0.5 and (pmz_q <= 0.0 or abs(mza_sh - pmz_q) > 0.5):
+                tol_sh = abs_tol
+                ppm_sh = mza_sh * ppm * 1e-6
+                if ppm_sh > tol_sh:
+                    tol_sh = ppm_sh
+                best_cut_sh = 127
+                best_comp_acc_sh = 0.0
+                best_n_sh = 0
+                for dh in range(-2, 3):
+                    target_neutral = mza_sh - c_mass - float(dh) * H_MASS
+                    if target_neutral <= 0.0:
+                        continue
+                    lo = 0
+                    hi = u_cnt
+                    t_lo = target_neutral - tol_sh
+                    while lo < hi:
+                        mid = (lo + hi) >> 1
+                        if formula_mass[mid] < t_lo:
+                            lo = mid + 1
+                        else:
+                            hi = mid
+                    t_hi = target_neutral + tol_sh
+                    while lo < u_cnt and formula_mass[lo] <= t_hi:
+                        cnt_u = u_cons_cnt[lo]
+                        if cnt_u > 0:
+                            cu = int(u_min_cut[lo])
+                            f_comp = u_comp_sum[lo] / float(cnt_u)
+                            if cu < best_cut_sh:
+                                best_cut_sh = cu
+                                best_comp_acc_sh = f_comp
+                                best_n_sh = 1
+                            elif cu == best_cut_sh:
+                                best_comp_acc_sh += f_comp
+                                best_n_sh += 1
+                        lo += 1
+                if best_n_sh > 0:
+                    pk_comp_sh = best_comp_acc_sh / float(best_n_sh)
+                    vanish_shift_expl_w += wa
+                    vanish_shift_contra += wa * (pk_comp_sh - mu_cons)
+
+    feat[4] = np.float32(n_cons_pk)
+    feat[5] = np.float32(n_shift_pk)
+    feat[6] = np.float32(w_cons_tot)
+    feat[7] = np.float32(w_shift_tot)
+    feat[8] = np.float32(w_cons_expl)
+    feat[9] = np.float32(w_shift_expl)
+    feat[10] = np.float32(w_novel_expl)
+    feat[11] = np.float32(cons_cent_sum / (w_cons_expl + 1e-6))
+    feat[12] = np.float32(shift_cent_sum / (w_shift_expl + 1e-6))
+    feat[13] = np.float32(cons_cent_sum)
+    feat[14] = np.float32(shift_cent_sum)
+    feat[15] = np.float32(novel_mod_cent_sum)
+    feat[16] = np.float32(cons_raw_sum / (w_cons_expl + 1e-6))
+    feat[17] = np.float32(shift_raw_sum / (w_shift_expl + 1e-6))
+    feat[18] = np.float32(cons_contra)
+    feat[19] = np.float32(shift_contra)
+    feat[20] = np.float32(cons_cut_sum / (w_cons_expl + 1e-6))
+    feat[21] = np.float32(shift_cut_sum / (w_shift_expl + 1e-6))
+    feat[22] = np.float32(vanish_w)
+    feat[23] = np.float32(w_vanish_expl)
+    feat[24] = np.float32(vanish_cent_contra)
+    feat[25] = np.float32(cons_cent_sum + shift_cent_sum + 0.25 * novel_mod_cent_sum - 0.50 * vanish_cent_contra)
+
+    # V2 features (26..43)
+    feat[26] = np.float32(n_nl_cons_pk)
+    feat[27] = np.float32(n_nl_shift_pk)
+    feat[28] = np.float32(w_nl_cons_expl)
+    feat[29] = np.float32(w_nl_shift_expl)
+    feat[30] = np.float32(nl_cons_comp_cent_sum)
+    feat[31] = np.float32(nl_shift_comp_cent_sum)
+    feat[32] = np.float32(nl_cons_comp_cent_sum / (w_nl_cons_expl + 1e-6))
+    feat[33] = np.float32(nl_shift_comp_cent_sum / (w_nl_shift_expl + 1e-6))
+    feat[34] = np.float32(nl_cons_comp_contra)
+    feat[35] = np.float32(nl_shift_comp_contra)
+    feat[36] = np.float32(vanish_strong_w)
+    feat[37] = np.float32(vanish_zero_contra_pos)
+    feat[38] = np.float32(vanish_mod_support)
+    feat[39] = np.float32(vanish_strong_contra)
+    feat[40] = np.float32(vanish_shift_expl_w)
+    feat[41] = np.float32(vanish_shift_contra)
+    feat[42] = np.float32(cons_comp_mod_sum)
+    feat[43] = np.float32(
+        cons_cent_sum
+        + shift_cent_sum
+        + 0.50 * (nl_cons_comp_cent_sum + nl_shift_comp_cent_sum)
+        + 0.25 * novel_mod_cent_sum
+        + 0.25 * cons_comp_mod_sum
+        - 0.50 * vanish_cent_contra
+        - 0.25 * vanish_shift_contra
+    )
+    return feat
+
+
+@njit(cache=True, nogil=True)
+def score_candidate_against_analogs_v2(
+    mz_q: np.ndarray,
+    w_q: np.ndarray,
+    pmz_q: float,
+    c_mass: float,
+    cand_mass: float,
+    hashes_c: np.ndarray,
+    cand_frag_lo: np.ndarray,
+    cand_frag_hi: np.ndarray,
+    cand_frag_cuts: np.ndarray,
+    cand_frag_formula: np.ndarray,
+    cand_formula_mass: np.ndarray,
+    ana_valid: np.ndarray,
+    ana_sim: np.ndarray,
+    ana_mass: np.ndarray,
+    ana_pmz: np.ndarray,
+    ana_mz: np.ndarray,
+    ana_w: np.ndarray,
+    ana_peak_off: np.ndarray,
+    ana_hashes: np.ndarray,
+    ana_atom_off: np.ndarray,
+    mirror_shift: bool = False,
+    shuffle_atoms_seed: int = 0,
+) -> np.ndarray:
+    """Compute `(M, 44)` SpecDelta v2 physics features using precomputed `hashes_c`."""
+    m_cnt = ana_valid.shape[0]
+    out = np.zeros((m_cnt, N_PAIR_FEATURES_V2), dtype=np.float32)
+    n_atoms = hashes_c.shape[0]
+    if n_atoms == 0 or mz_q.shape[0] == 0:
+        return out
+    for m in range(m_cnt):
+        if ana_valid[m] == 0:
+            continue
+        p0 = ana_peak_off[m]
+        p1 = ana_peak_off[m + 1]
+        a0 = ana_atom_off[m]
+        a1 = ana_atom_off[m + 1]
+        if p1 <= p0 or a1 <= a0:
+            continue
+        atom_cons, atom_mod = atom_conservation_scores(hashes_c, ana_hashes[a0:a1])
+        if shuffle_atoms_seed != 0 and n_atoms > 1:
+            st = np.uint64(shuffle_atoms_seed + m * 1000003 + n_atoms * 97)
+            for idx in range(n_atoms - 1, 0, -1):
+                st = _splitmix64(st)
+                j = int(st % np.uint64(idx + 1))
+                tc = atom_cons[idx]
+                atom_cons[idx] = atom_cons[j]
+                atom_cons[j] = tc
+                tm = atom_mod[idx]
+                atom_mod[idx] = atom_mod[j]
+                atom_mod[j] = tm
+        delta_m = cand_mass - float(ana_mass[m])
+        if mirror_shift:
+            delta_m = -delta_m
+        pmz_a = float(ana_pmz[m])
+        if pmz_a <= 0.0 and ana_mass[m] > 0.0:
+            pmz_a = float(ana_mass[m]) + c_mass
+        out[m] = score_candidate_analog_pair_v2(
+            mz_q,
+            w_q,
+            pmz_q,
+            c_mass,
+            ana_mz[p0:p1],
+            ana_w[p0:p1],
+            pmz_a,
+            delta_m,
+            float(ana_sim[m]),
+            n_atoms,
+            atom_cons,
+            atom_mod,
+            cand_frag_lo,
+            cand_frag_hi,
+            cand_frag_cuts,
+            cand_frag_formula,
+            cand_formula_mass,
+        )
+    return out
+
+
+@njit(cache=True, nogil=True)
+def prepare_sorted_cand_formulas(
+    cand_frag_formula: np.ndarray,
+    cand_formula_mass_unsorted: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Sort `cand_formula_mass_unsorted` once and remap `cand_frag_formula`."""
+    u_cnt = cand_formula_mass_unsorted.shape[0]
+    if u_cnt == 0:
+        return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64), 0.0
+    order = np.argsort(cand_formula_mass_unsorted)
+    inv = np.empty(u_cnt, dtype=np.int32)
+    f_mass = np.empty(u_cnt, dtype=np.float64)
+    for i in range(u_cnt):
+        o = int(order[i])
+        inv[o] = np.int32(i)
+        f_mass[i] = cand_formula_mass_unsorted[o]
+    f_cnt = cand_frag_formula.shape[0]
+    f_form = np.empty(f_cnt, dtype=np.int32)
+    for f in range(f_cnt):
+        u = int(cand_frag_formula[f])
+        f_form[f] = inv[u] if (0 <= u < u_cnt) else np.int32(-1)
+    return f_form, f_mass, float(f_mass[u_cnt - 1])
+
+
 @torch.no_grad()
 def encode_packed_spectra_specembed(
     model: torch.nn.Module,
@@ -1300,6 +1874,12 @@ def swapguard_metrics(
     """
     from scipy.stats import spearmanr
 
+    # Exclude non-primary / truth_masked bags (whose MRR is identically 0.0 and would halve perm_mrr!)
+    if "variant" in right_df.columns:
+        right_df = right_df.filter(pl.col("variant") == "primary")
+    if "variant" in perm_df.columns:
+        perm_df = perm_df.filter(pl.col("variant") == "primary")
+
     panel_total = int(n_panel_total)
     panel_with_truth = int(right_df.group_by(id_col).agg(pl.col("is_true").any().alias("_t"))["_t"].sum())
     matched_ids = right_df.select(id_col).unique().join(perm_df.select(id_col).unique(), on=id_col, how="inner")
@@ -1322,6 +1902,10 @@ def swapguard_metrics(
     p_sub = perm_df.join(matched_ids, on=id_col, how="semi")
     r_mrr = expected_rr25_canonical(r_sub, id_col, "is_true", col, n_matched)
     p_mrr = expected_rr25_canonical(p_sub, id_col, "is_true", col, n_matched)
+    # Exact mathematical expected RR@25 under uniform random ranking on the exact same matched primary bags
+    rand_mrr = expected_rr25_canonical(
+        p_sub.with_columns(pl.lit(0.0).alias("_rand_const")), id_col, "is_true", "_rand_const", n_matched
+    )
 
     j = r_sub.select(id_col, "ik14", "is_true", r=pl.col(col)).join(
         p_sub.select(id_col, "ik14", p=pl.col(col)), on=[id_col, "ik14"], how="inner"
@@ -1348,13 +1932,15 @@ def swapguard_metrics(
     z_perm_true = float(np.mean(z_trues)) if z_trues else float("nan")
     min_comp_rho = max(10, int(0.80 * panel_total))
     min_comp_z = max(10, int(0.80 * panel_with_truth))
+    perm_excess = p_mrr - rand_mrr
     passed = (
         np.isfinite(p_mrr)
+        and np.isfinite(rand_mrr)
         and np.isfinite(med_rho)
         and np.isfinite(z_perm_true)
         and len(rhos) >= min_comp_rho
         and len(z_trues) >= min_comp_z
-        and p_mrr <= 0.095
+        and perm_excess <= 0.015
         and med_rho <= 0.100
         and z_perm_true <= 0.020
     )
@@ -1366,6 +1952,130 @@ def swapguard_metrics(
         "n_comparable_z": len(z_trues),
         "right_mrr": round(r_mrr, 5),
         "perm_mrr": round(p_mrr, 5),
+        "rand_mrr": round(rand_mrr, 5),
+        "perm_excess_over_rand": round(perm_excess, 5),
+        "med_rho": round(med_rho, 5) if np.isfinite(med_rho) else float("nan"),
+        "z_perm_true": round(z_perm_true, 5) if np.isfinite(z_perm_true) else float("nan"),
+        "pass_strict": bool(passed),
+    }
+
+
+def issuer_swapguard_metrics(
+    right_df: pl.DataFrame,
+    perm_df: pl.DataFrame,
+    col: str,
+    id_col: str = "qid",
+    *,
+    n_panel_total: int,
+    expected_perm_keys: pl.DataFrame | None = None,
+) -> dict:
+    """Strict SwapGuard evaluator for the published permuted-formula Issuer `sg_perm` slate.
+
+    Requires exact 100% finite `(id_col, ik14)` coverage against `expected_perm_keys`
+    when provided (failing closed `pass_strict=False` if even 1 row is missing or non-finite),
+    and gates on `perm_mrr - rand_mrr <= 0.015`, `med_rho <= 0.100`, `z_perm_true <= 0.020`,
+    `n_comparable_rho >= 80% * n_panel_total`, and `n_comparable_z >= 80% * n_with_truth_in_perm`.
+    """
+    from scipy.stats import spearmanr
+
+    panel_total = int(n_panel_total)
+    p_fin = perm_df.filter(pl.col(col).is_finite())
+    all_finite = p_fin.height == perm_df.height
+    scored_key_set = {(int(q), str(ik)) for q, ik in p_fin.select(id_col, "ik14").unique().iter_rows()}
+    if expected_perm_keys is not None:
+        exp_key_set = {(int(q), str(ik)) for q, ik in expected_perm_keys.select(id_col, "ik14").unique().iter_rows()}
+        roster_complete = all_finite and (scored_key_set == exp_key_set)
+    else:
+        exp_key_set = scored_key_set
+        roster_complete = all_finite
+    r_agg = right_df.group_by([id_col, "ik14"]).agg(
+        pl.col(col).max().alias("r"),
+        pl.col("is_true").any().alias("r_true"),
+    )
+    p_agg = p_fin.group_by([id_col, "ik14"]).agg(
+        pl.col(col).max().alias("p"),
+        pl.col("is_true").any().alias("is_true"),
+    )
+    matched_ids = r_agg.select(id_col).unique().join(p_agg.select(id_col).unique(), on=id_col, how="inner")
+    n_matched = int(matched_ids.height)
+    if n_matched == 0 or panel_total == 0:
+        return {
+            "n_panel_total": panel_total,
+            "n_total": n_matched,
+            "n_with_truth_in_perm": 0,
+            "n_comparable_rho": 0,
+            "n_comparable_z": 0,
+            "right_mrr": float("nan"),
+            "perm_mrr": float("nan"),
+            "med_rho": float("nan"),
+            "z_perm_true": float("nan"),
+            "pass_strict": False,
+        }
+
+    r_sub = r_agg.join(matched_ids, on=id_col, how="semi")
+    p_sub = p_agg.join(matched_ids, on=id_col, how="semi")
+    r_mrr = expected_rr25_canonical(r_sub.rename({"r": col, "r_true": "is_true"}), id_col, "is_true", col, n_matched)
+    p_mrr = expected_rr25_canonical(p_sub.rename({"p": col}), id_col, "is_true", col, n_matched)
+    # Exact mathematical expected RR@25 under uniform random ranking on the published Issuer sg_perm slate
+    rand_mrr = expected_rr25_canonical(
+        p_sub.with_columns(pl.lit(0.0).alias("_rand_const")), id_col, "is_true", "_rand_const", n_matched
+    )
+
+    # Common-candidate Spearman rho between right and perm
+    j = r_sub.select(id_col, "ik14", "r").join(p_sub.select(id_col, "ik14", "p"), on=[id_col, "ik14"], how="inner")
+    rhos: list[float] = []
+    for _, grp in j.group_by(id_col, maintain_order=False):
+        rv = grp["r"].to_numpy()
+        pv = grp["p"].to_numpy()
+        if len(rv) >= 3 and np.std(rv) > 1e-8 and np.std(pv) > 1e-8:
+            rho = float(spearmanr(rv, pv).statistic)
+            if np.isfinite(rho):
+                rhos.append(rho)
+
+    # z_perm_true strictly over perm queries where truth is present in the permuted-formula slate
+    z_trues: list[float] = []
+    n_with_truth_in_perm = 0
+    for _, grp in p_sub.group_by(id_col, maintain_order=False):
+        tr = grp["is_true"].to_numpy()
+        if not tr.any():
+            continue
+        n_with_truth_in_perm += 1
+        pv = grp["p"].to_numpy()
+        if len(pv) >= 2 and np.std(pv) > 1e-8:
+            z = float((pv[tr].max() - pv.mean()) / pv.std())
+            if np.isfinite(z):
+                z_trues.append(z)
+
+    med_rho = float(np.median(rhos)) if rhos else float("nan")
+    z_perm_true = float(np.mean(z_trues)) if z_trues else float("nan")
+    min_comp_rho = max(10, int(0.80 * panel_total))
+    min_comp_z = max(10, int(0.80 * n_with_truth_in_perm))
+    perm_excess = p_mrr - rand_mrr
+    passed = (
+        roster_complete
+        and np.isfinite(p_mrr)
+        and np.isfinite(rand_mrr)
+        and np.isfinite(med_rho)
+        and np.isfinite(z_perm_true)
+        and len(rhos) >= min_comp_rho
+        and len(z_trues) >= min_comp_z
+        and perm_excess <= 0.015
+        and med_rho <= 0.100
+        and z_perm_true <= 0.020
+    )
+    return {
+        "n_panel_total": panel_total,
+        "n_total": n_matched,
+        "n_expected_perm_keys": len(exp_key_set),
+        "n_scored_finite_perm_keys": len(scored_key_set),
+        "roster_complete": bool(roster_complete),
+        "n_with_truth_in_perm": n_with_truth_in_perm,
+        "n_comparable_rho": len(rhos),
+        "n_comparable_z": len(z_trues),
+        "right_mrr": round(r_mrr, 5),
+        "perm_mrr": round(p_mrr, 5),
+        "rand_mrr": round(rand_mrr, 5),
+        "perm_excess_over_rand": round(perm_excess, 5),
         "med_rho": round(med_rho, 5) if np.isfinite(med_rho) else float("nan"),
         "z_perm_true": round(z_perm_true, 5) if np.isfinite(z_perm_true) else float("nan"),
         "pass_strict": bool(passed),
@@ -1404,6 +2114,9 @@ def promote_verified_artifacts(
 
     try:
         for name, df_in in export_tables.items():
+            # Guard against leaking `truth_masked` / non-primary bag variants into qid-grouped exports!
+            if "variant" in df_in.columns:
+                df_in = df_in.filter(pl.col("variant") == "primary")
             out_df = df_in.group_by(["qid", "ik14"]).agg([pl.col(c).max().alias(c) for c in export_cols])
             dst = gen_export / name
             if write_parquet_fn is not None:

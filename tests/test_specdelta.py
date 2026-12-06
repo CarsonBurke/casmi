@@ -538,3 +538,280 @@ def test_promote_verified_artifacts_atomic_rollback_on_failure(tmp_path) -> None
     assert "current" not in rep_d["export_dir"] and str(gen2.resolve()) in rep_d["export_dir"]
 
 
+def test_v2_neutral_loss_delta_and_vanished_contradictions() -> None:
+    """Verify SpecDelta v2 44-dim neutral-loss delta alignment and vanished-peak contradictions."""
+    from casmi.specworld.specdelta import (
+        N_PAIR_FEATURES_V2,
+        score_candidate_against_analogs_v2,
+    )
+
+    smi_a = "O=C(c1ccccc1)c1ccc(O)cc1"
+    smi_c1 = "Cc1cc(O)ccc1C(=O)c1ccccc1"  # methyl on Ring 2 (+14.01565)
+    smi_c2 = "Cc1ccc(C(=O)c2ccc(O)cc2)cc1"  # methyl on Ring 1 (+14.01565)
+
+    rec_a, _, _, mass_a = _pack_mol(smi_a)
+    rec_c1, ff1, fm1, mass_c1 = _pack_mol(smi_c1)
+    rec_c2, ff2, fm2, mass_c2 = _pack_mol(smi_c2)
+    h_a = wl_atom_hashes(rec_a.atom_feat, rec_a.bonds, rec_a.bond_feat)
+    h_c1 = wl_atom_hashes(rec_c1.atom_feat, rec_c1.bonds, rec_c1.bond_feat)
+    h_c2 = wl_atom_hashes(rec_c2.atom_feat, rec_c2.bonds, rec_c2.bond_feat)
+
+    delta_m = mass_c1 - mass_a
+    pmz_a = mass_a + PROTON_MASS
+    pmz_q = mass_c1 + PROTON_MASS
+
+    # Analog A has Ring 1 ion (105.0335 -> NL is Ring 2) and Ring 2 ion (121.0284 -> NL is Ring 1)
+    # Query C1 has conserved Ring 1 ion (105.0335 -> shifted NL = Ring 2 + CH2) and shifted Ring 2 ion (135.0441 -> conserved NL = Ring 1)
+    mz_a = np.array([105.03349, 121.02841], dtype=np.float64)
+    w_a = np.array([0.5, 0.5], dtype=np.float32)
+    mz_q = np.array([105.03349, 121.02841 + delta_m], dtype=np.float64)
+    w_q = np.array([0.6, 0.4], dtype=np.float32)
+
+    def _run_v2(rec, h_c, ff, fm, mass, mz_q_in, w_q_in):
+        return score_candidate_against_analogs_v2(
+            mz_q_in, w_q_in, pmz_q, PROTON_MASS, mass,
+            h_c, rec.frag_lo, rec.frag_hi, rec.frag_cuts, ff, fm,
+            np.array([1], dtype=np.uint8), np.array([0.85], dtype=np.float32),
+            np.array([mass_a], dtype=np.float64), np.array([pmz_a], dtype=np.float64),
+            mz_a, w_a, np.array([0, len(mz_a)], dtype=np.int32),
+            h_a, np.array([0, h_a.shape[0]], dtype=np.int32), False, 0,
+        )[0]
+
+    f1 = _run_v2(rec_c1, h_c1, ff1, fm1, mass_c1, mz_q, w_q)
+    f2 = _run_v2(rec_c2, h_c2, ff2, fm2, mass_c2, mz_q, w_q)
+    assert f1.shape == (N_PAIR_FEATURES_V2,)
+    # Both conserved NL (index 26) and shifted NL (index 27) must match!
+    assert f1[26] == pytest.approx(1.0)
+    assert f1[27] == pytest.approx(1.0)
+    # C1 has positive complementary-NL alignment on BOTH conserved NL (idx 30) and shifted NL (idx 31), beating C2!
+    assert f1[30] > f2[30], f"Expected C1 nl_cons_comp_centered_sum > C2: {f1[30]} vs {f2[30]}"
+    assert f1[31] > f2[31], f"Expected C1 nl_shift_comp_centered_sum > C2: {f1[31]} vs {f2[31]}"
+    assert f1[43] > f2[43] and f1[43] > 0.0 and f2[43] < 0.0
+
+    # Vanished peak test: 121.0284 vanished completely (neither at 121.0284 nor at 135.0441)
+    mz_q_van = np.array([105.03349], dtype=np.float64)
+    w_q_van = np.array([1.0], dtype=np.float32)
+    fv1 = _run_v2(rec_c1, h_c1, ff1, fm1, mass_c1, mz_q_van, w_q_van)
+    fv2 = _run_v2(rec_c2, h_c2, ff2, fm2, mass_c2, mz_q_van, w_q_van)
+    assert fv1[36] == pytest.approx(0.5)  # strong vanished peak weight >= 0.05
+    # C2 left Ring 2 intact -> higher zero-shift contradiction (idx 37 & 39), lower modified-site vanish support (idx 38)
+    assert fv2[37] > fv1[37], f"Expected C2 vanish_zero_contra_pos > C1: {fv2[37]} vs {fv1[37]}"
+    assert fv1[38] > fv2[38], f"Expected C1 vanish_mod_support > C2: {fv1[38]} vs {fv2[38]}"
+    assert fv2[39] > fv1[39], f"Expected C2 vanish_strong_contra > C1: {fv2[39]} vs {fv1[39]}"
+
+
+def test_v2_sibling_contrast_permutation_equivariance_and_mu_cons_invariance() -> None:
+    """Verify SpecDeltaNetV2 permutation equivariance over K siblings, exact zero masking, and 0.0 ULP mu_cons invariance."""
+    import torch
+
+    from casmi.specworld.specdelta import N_PAIR_FEATURES_V2, score_candidate_analog_pair_v2
+    from casmi.specworld.specdelta_model import SpecDeltaNetV2, SpecDeltaV2Config
+
+    torch.manual_seed(42)
+    # Default config param count should be in the compact ~2.0-2.8M range
+    full_model = SpecDeltaNetV2(SpecDeltaV2Config())
+    assert 2_000_000 <= full_model.param_count() <= 2_900_000
+
+    model = SpecDeltaNetV2(
+        SpecDeltaV2Config(d_model=64, n_heads=4, n_analog_layers=2, n_sibling_layers=1, ffn_dim=96, d_shift=32)
+    ).eval()
+
+    x = torch.randn(2, 6, 8, N_PAIR_FEATURES_V2)
+    valid = torch.ones(2, 6, 8, dtype=torch.bool)
+    cand_valid = torch.ones(2, 6, dtype=torch.bool)
+    cand_valid[0, 5] = False  # padded candidate slot
+    valid[1, 3, :] = False    # candidate with 0 valid analogs
+
+    sf, ss = model(x, valid, cand_valid)
+    assert sf.shape == (2, 6) and ss.shape == (2, 6)
+    assert torch.isfinite(sf).all() and torch.isfinite(ss).all()
+    assert float(sf[0, 5].item()) == 0.0 and float(ss[0, 5].item()) == 0.0
+    assert float(sf[1, 3].item()) == 0.0 and float(ss[1, 3].item()) == 0.0
+
+    # Permutation equivariance over K siblings!
+    perm = torch.tensor([3, 0, 5, 2, 4, 1], dtype=torch.long)
+    sf_p, ss_p = model(x[:, perm], valid[:, perm], cand_valid[:, perm])
+    assert torch.allclose(sf_p, sf[:, perm], atol=1e-5, rtol=1e-5)
+    assert torch.allclose(ss_p, ss[:, perm], atol=1e-5, rtol=1e-5)
+
+    # Upstream mu_cons perturbation MUST leave sdelta_shift_align 0.0 ULP invariant!
+    smi_a = "O=C(c1ccccc1)c1ccc(O)cc1"
+    smi_c1 = "Cc1cc(O)ccc1C(=O)c1ccccc1"
+    rec_a, _, _, mass_a = _pack_mol(smi_a)
+    rec_c1, ff1, fm1, mass_c1 = _pack_mol(smi_c1)
+    h_a = wl_atom_hashes(rec_a.atom_feat, rec_a.bonds, rec_a.bond_feat)
+    h_c = wl_atom_hashes(rec_c1.atom_feat, rec_c1.bonds, rec_c1.bond_feat)
+    ac, am = atom_conservation_scores(h_c, h_a)
+    mz_a = np.array([105.03349, 121.02841], dtype=np.float64)
+    w_a = np.array([0.5, 0.5], dtype=np.float32)
+    delta_m = mass_c1 - mass_a
+    mz_q = np.array([105.03349, 121.02841 + delta_m], dtype=np.float64)
+    w_q = np.array([0.7, 0.3], dtype=np.float32)
+
+    f_lo = score_candidate_analog_pair_v2(
+        mz_q, w_q, mass_c1 + PROTON_MASS, PROTON_MASS, mz_a, w_a, mass_a + PROTON_MASS, delta_m, 0.85,
+        rec_c1.atom_feat.shape[0], ac, am, rec_c1.frag_lo, rec_c1.frag_hi, rec_c1.frag_cuts, ff1, fm1,
+        mu_cons_override=0.15,
+    )
+    f_hi = score_candidate_analog_pair_v2(
+        mz_q, w_q, mass_c1 + PROTON_MASS, PROTON_MASS, mz_a, w_a, mass_a + PROTON_MASS, delta_m, 0.85,
+        rec_c1.atom_feat.shape[0], ac, am, rec_c1.frag_lo, rec_c1.frag_hi, rec_c1.frag_cuts, ff1, fm1,
+        mu_cons_override=0.85,
+    )
+    assert f_lo[30] != f_hi[30] and f_lo[43] != f_hi[43]
+    v = torch.ones(1, 1, 1, dtype=torch.bool)
+    cv = torch.ones(1, 1, dtype=torch.bool)
+    _, s_lo = model(torch.from_numpy(f_lo).view(1, 1, 1, N_PAIR_FEATURES_V2), v, cv)
+    _, s_hi = model(torch.from_numpy(f_hi).view(1, 1, 1, N_PAIR_FEATURES_V2), v, cv)
+    assert torch.allclose(s_lo, s_hi, atol=0.0, rtol=0.0)
+
+
+def test_p1_audit_fixes_k64_rescore_primary_export_and_ik14_join(tmp_path) -> None:
+    """Regression tests for codex-retainer P1 fixes:
+    1. `score_prepacked_eval_v2(keep_bag_ik_keys=...)` rescores the filtered sibling slate BEFORE attention.
+    2. `promote_verified_artifacts` filters out `variant == 'truth_masked'` rows (never .max() across variants).
+    3. `attach_extra_physics_parquets` joins on `('qid', 'ik14')` when both have `ik14`, recovering tautomer scores.
+    """
+    import sys
+    from pathlib import Path
+
+    import polars as pl
+    import torch
+
+    from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
+    from casmi.specworld.specdelta import N_PAIR_FEATURES_V2, promote_verified_artifacts
+    from casmi.specworld.specdelta_model import SpecDeltaNetV2, SpecDeltaV2Config
+
+    repo_root = str(Path(__file__).resolve().parents[1])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from scripts.specworld.train_eval_specdelta_v2 import score_prepacked_eval_v2
+
+    # 1. k64 slate rescoring differs from post-filtering k128 sibling-contrast logits
+    p_dir = tmp_path / "panel"
+    p_dir.mkdir()
+    torch.manual_seed(7)
+    rng = np.random.default_rng(7)
+    x = rng.normal(size=(4, 4, N_PAIR_FEATURES_V2)).astype(np.float16)
+    v = np.ones((4, 4), dtype=np.bool_)
+    np.save(p_dir / "x.npy", x)
+    np.save(p_dir / "valid.npy", v)
+    pl.DataFrame(
+        {
+            "bag_id": [1, 1, 1, 1],
+            "qid": [10, 10, 10, 10],
+            "ik14": ["A", "B", "C", "D"],
+            "formula": ["C10H10O"] * 4,
+            "is_true": [True, False, False, False],
+        }
+    ).write_parquet(p_dir / "meta.parquet")
+
+    m = SpecDeltaNetV2(
+        SpecDeltaV2Config(d_model=32, n_heads=2, n_analog_layers=1, n_sibling_layers=1, ffn_dim=32, d_shift=16)
+    ).eval()
+    df_all, _ = score_prepacked_eval_v2(m, p_dir, torch.device("cpu"))
+    df_sub, _ = score_prepacked_eval_v2(m, p_dir, torch.device("cpu"), keep_bag_ik_keys={(1, "A"), (1, "B")})
+    assert df_sub.height == 2 and set(df_sub["ik14"].to_list()) == {"A", "B"}
+    # Scores on {A, B} alone MUST differ from {A, B} inside {A, B, C, D} (true sibling-contrast rescoring!)
+    s_all_ab = df_all.filter(pl.col("ik14").is_in(["A", "B"])).sort("ik14")["sdelta_score"].to_numpy()
+    s_sub_ab = df_sub.sort("ik14")["sdelta_score"].to_numpy()
+    assert not np.allclose(s_all_ab, s_sub_ab, atol=1e-6)
+
+    # 2. promote_verified_artifacts drops truth_masked rows rather than taking .max() across variants
+    out_dir = tmp_path / "pub"
+    out_dir.mkdir()
+    cand_pt = out_dir / "cand.pt"
+    cand_pt.write_bytes(b"W")
+    df_var = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "ik14": ["K1", "K1"],
+            "variant": ["primary", "truth_masked"],
+            "sdelta_score": [0.25, 9.99],
+        }
+    )
+    gen = promote_verified_artifacts(cand_pt, out_dir, {"np500.parquet": df_var}, ["sdelta_score"], {"promoted": True})
+    exp = pl.read_parquet(gen / "export/np500.parquet")
+    assert exp.height == 1 and exp["sdelta_score"][0] == pytest.approx(0.25)
+
+    # 3. attach_extra_physics_parquets joins on (qid, ik14) when both have ik14 (preserving ik14 != metric_key tautomers)
+    ext_p = tmp_path / "ext.parquet"
+    pl.DataFrame({"qid": [1, 1], "ik14": ["TAUT_RAW_A", "STD_B"], "sdelta_score": [1.5, -0.5]}).write_parquet(ext_p)
+    slate = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "ik14": ["TAUT_RAW_A", "STD_B"],
+            "metric_key": ["CANON_KEY_A", "STD_B"],
+        }
+    )
+    enriched, cols = attach_extra_physics_parquets(slate, [ext_p])
+    assert cols == ("sdelta_score",)
+    assert enriched["sdelta_score"].to_list() == [1.5, -0.5]
+
+    # 4. swapguard_metrics MUST exclude truth_masked bags from the MRR denominator (never halve perm_mrr!)
+    from casmi.specworld.specdelta import swapguard_metrics
+
+    sg_rows = []
+    for b in range(12):
+        # 12 primary bags (truth ranked #1 -> perm_mrr = 1.0!) + 12 truth_masked bags (no truth -> 0.0!)
+        for k in range(4):
+            sg_rows.append((b, f"K{k}", k == 0, "primary", float(3 - k)))
+            sg_rows.append((100 + b, f"K{k}", False, "truth_masked", float(3 - k)))
+    df_sg = pl.DataFrame(sg_rows, schema=["bag_id", "ik14", "is_true", "variant", "s"], orient="row")
+    sg_res = swapguard_metrics(df_sg, df_sg, "s", n_panel_total=12)
+    assert sg_res["n_total"] == 12
+    assert sg_res["perm_mrr"] == pytest.approx(1.0)
+    assert sg_res["rand_mrr"] == pytest.approx(0.52083, abs=1e-4)
+    assert sg_res["pass_strict"] is False
+
+    # 5. Primary-only Kuhn matching gives strictly distinct primary donors (`set(donors) == set(targets)`)
+    from casmi.specworld.specdelta import build_matched_swapguard_perm, issuer_swapguard_metrics
+
+    bags_mix = pl.DataFrame(
+        {
+            "bag_id": [0, 1, 2, 10, 11, 12],
+            "variant": ["primary", "primary", "primary", "truth_masked", "truth_masked", "truth_masked"],
+            "spectra": [[10], [20], [30], [10], [20], [30]],
+            "truth_formula": ["C10H10O", "C11H12O", "C12H14O", "C10H10O", "C11H12O", "C12H14O"],
+            "pool": ["np"] * 6,
+            "adducts": [["[M+H]+"]] * 6,
+        }
+    )
+    pmap_prim = build_matched_swapguard_perm(bags_mix.filter(pl.col("variant") == "primary"))
+    assert set(pmap_prim.keys()) == {0, 1, 2}
+    donor_scans = [tuple(v) for v in pmap_prim.values()]
+    assert len(set(donor_scans)) == 3  # 0 donor reuse across primary targets!
+
+    # 6. Pre-promotion issuer_swapguard_metrics fails closed on high perm_mrr even when only ~50% have truth
+    r_rows, p_rows = [], []
+    for q in range(20):
+        for k in range(4):
+            r_rows.append((q, f"K{k}", k == 0, float(3 - k)))
+            # Only 10/20 perm queries contain truth, and all 10 rank truth #1 -> perm_mrr = 0.50 > 0.095 -> FAIL!
+            p_rows.append((q, f"K{k}", (q < 10 and k == 0), float(3 - k)))
+    ir_df = pl.DataFrame(r_rows, schema=["qid", "ik14", "is_true", "s"], orient="row")
+    ip_df = pl.DataFrame(p_rows, schema=["qid", "ik14", "is_true", "s"], orient="row")
+    isg = issuer_swapguard_metrics(ir_df, ip_df, "s", id_col="qid", n_panel_total=20)
+    assert isg["n_with_truth_in_perm"] == 10
+    assert isg["perm_mrr"] == pytest.approx(0.5)
+    assert isg["pass_strict"] is False
+
+    # 7. Truncating permuted scores to half the authoritative roster MUST fail closed (`roster_complete=False`, `pass_strict=False`)
+    ip_good = pl.DataFrame(
+        [(q, f"K{k}", (q < 10 and k == 0), float(k)) for q in range(20) for k in range(4)],
+        schema=["qid", "ik14", "is_true", "s"],
+        orient="row",
+    )
+    full_keys = ip_good.select("qid", "ik14").unique()
+    isg_trunc = issuer_swapguard_metrics(
+        ir_df, ip_good.head(ip_good.height // 2), "s", id_col="qid", n_panel_total=20, expected_perm_keys=full_keys
+    )
+    assert isg_trunc["roster_complete"] is False
+    assert isg_trunc["pass_strict"] is False
+
+
+
+
+
+
+
