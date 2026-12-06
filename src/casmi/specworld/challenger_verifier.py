@@ -202,11 +202,14 @@ def compute_incumbent_context(
     anb_col = "ana_lib_cos_tan" if "ana_lib_cos_tan" in cols else ("ana_lib_max" if "ana_lib_max" in cols else None)
 
     ctx: dict[int, dict[str, float]] = {}
+    mk_col = "metric_key" if "metric_key" in cols else ("key" if "key" in cols else None)
     for (qid,), grp in db_df.group_by(["qid"], maintain_order=False):
         q = int(qid)
         rk = grp[use_rank_col].cast(pl.Float64).fill_nan(None).to_numpy()
         valid_rk = np.where(np.isfinite(rk), rk, -1e9)
-        order = np.argsort(-valid_rk)
+        # P2 #6: deterministic tie-breaking by canonical metric_key ascending (matching issue_top25!)
+        mks_q = [str(m or "") for m in grp[mk_col].cast(pl.String).to_list()] if mk_col is not None else [""] * grp.height
+        order = sorted(range(grp.height), key=lambda idx: (-float(valid_rk[idx]), mks_q[idx]))
         top1 = int(order[0])
         top2 = int(order[1]) if len(order) >= 2 else top1
 
@@ -485,6 +488,20 @@ def calibrate_thresholds_nested(
     c3_qids = [q for q, idxs in q_to_rows.items() if not bool(val_is_db_present[idxs[0]])]
     n_db = max(1, len(db_qids))
 
+    # P1 #5: calibrate strictly on the actual ELIGIBLE challenger that issuance can promote!
+    r1_eff_expl = max(float(base_cfg.r1_min_abs_expl), float(base_cfg.swapguard_min_abs_expl))
+    r2_eff_expl = max(float(base_cfg.r2_min_abs_expl), float(base_cfg.swapguard_min_abs_expl))
+
+    def _best_eligible_idx(idxs: list[int], min_dz: float, min_expl: float) -> int | None:
+        elig = [
+            i
+            for i in idxs
+            if float(val_d_fwd6_z[i]) >= min_dz and float(val_abs_expl[i]) >= min_expl
+        ]
+        if not elig:
+            return None
+        return max(elig, key=lambda i: (float(val_probs[i]), float(val_d_fwd6_z[i])))
+
     best_r1 = 0.99
     best_r1_score = -1e9
     r1_grid = (0.70, 0.78, 0.84, 0.88, 0.92, 0.95, 0.97, 0.99)
@@ -494,25 +511,16 @@ def calibrate_thresholds_nested(
             idxs = q_to_rows[q]
             if float(val_c1_prob[idxs[0]]) >= base_cfg.c1_lock_thresh:
                 continue
-            top_i = idxs[int(np.argmax(val_probs[idxs]))]
-            if (
-                val_probs[top_i] >= r1_t
-                and val_d_fwd6_z[top_i] >= base_cfg.r1_min_d_fwd6_z
-                and val_abs_expl[top_i] >= base_cfg.r1_min_abs_expl
-            ):
+            top_i = _best_eligible_idx(idxs, base_cfg.r1_min_d_fwd6_z, r1_eff_expl)
+            if top_i is not None and float(val_probs[top_i]) >= r1_t:
                 db_thefts += 1
         if db_thefts / n_db > max_db_r1_theft_rate:
             continue
         c3_r1_hits = 0
         for q in c3_qids:
             idxs = q_to_rows[q]
-            top_i = idxs[int(np.argmax(val_probs[idxs]))]
-            if (
-                val_probs[top_i] >= r1_t
-                and val_d_fwd6_z[top_i] >= base_cfg.r1_min_d_fwd6_z
-                and val_abs_expl[top_i] >= base_cfg.r1_min_abs_expl
-                and bool(val_is_true[top_i])
-            ):
+            top_i = _best_eligible_idx(idxs, base_cfg.r1_min_d_fwd6_z, r1_eff_expl)
+            if top_i is not None and float(val_probs[top_i]) >= r1_t and bool(val_is_true[top_i]):
                 c3_r1_hits += 1
         score = float(c3_r1_hits) - 10.0 * float(db_thefts)
         if score > best_r1_score:
@@ -529,24 +537,15 @@ def calibrate_thresholds_nested(
         db_r2_entries = 0
         for q in c3_qids:
             idxs = q_to_rows[q]
-            top_i = idxs[int(np.argmax(val_probs[idxs]))]
-            if (
-                val_probs[top_i] >= r2_t
-                and val_d_fwd6_z[top_i] >= base_cfg.r2_min_d_fwd6_z
-                and val_abs_expl[top_i] >= base_cfg.r2_min_abs_expl
-                and bool(val_is_true[top_i])
-            ):
+            top_i = _best_eligible_idx(idxs, base_cfg.r2_min_d_fwd6_z, r2_eff_expl)
+            if top_i is not None and float(val_probs[top_i]) >= r2_t and bool(val_is_true[top_i]):
                 c3_r2_hits += 1
         for q in db_qids:
             idxs = q_to_rows[q]
             if float(val_c1_prob[idxs[0]]) >= base_cfg.c1_lock_thresh:
                 continue
-            top_i = idxs[int(np.argmax(val_probs[idxs]))]
-            if (
-                val_probs[top_i] >= r2_t
-                and val_d_fwd6_z[top_i] >= base_cfg.r2_min_d_fwd6_z
-                and val_abs_expl[top_i] >= base_cfg.r2_min_abs_expl
-            ):
+            top_i = _best_eligible_idx(idxs, base_cfg.r2_min_d_fwd6_z, r2_eff_expl)
+            if top_i is not None and float(val_probs[top_i]) >= r2_t:
                 db_r2_entries += 1
         # Reward C3 Rank-2 rescues while penalizing unnecessary DB-present mid-rank clutter
         score = 0.5 * float(c3_r2_hits) - 0.06 * float(db_r2_entries)
@@ -590,8 +589,9 @@ def train_oof_challenger_verifier(
     mks = [str(k or "") for k in cand_df["metric_key"].cast(pl.String).to_list()]
     folds = np.array([int(qid_to_fold.get(int(q), 0)) for q in qids.tolist()], dtype=np.int32)
     is_db_pres = np.array([int(q) in db_present_qids for q in qids.tolist()], dtype=bool)
+    # P1 #2: never force a challenger matching the true key to negative even on C1/C2
     is_true = np.array(
-        [(not is_db_pres[i]) and (mks[i] != "") and (mks[i] == str(truth_key_by_qid.get(int(qids[i]), ""))) for i in range(len(qids))],
+        [(mks[i] != "") and (mks[i] == str(truth_key_by_qid.get(int(qids[i]), ""))) for i in range(len(qids))],
         dtype=bool,
     )
     y_all = is_true.astype(np.float64)
@@ -783,8 +783,9 @@ def issue_top25_with_challenger_verifier(
         novel = [c for c in c_list if c["mk"] not in db_mks]
 
         if not db_list:
-            # Empty DB: emit Top-K challengers directly
-            chosen = novel[: min(k, use_cfg.max_total_slots_empty_db)]
+            # Empty DB: apply SwapGuard absolute-fit floor before emitting Top-K challengers!
+            fit_novel = [c for c in novel if c["expl"] >= use_cfg.swapguard_min_abs_expl]
+            chosen = fit_novel[: min(k, use_cfg.max_total_slots_empty_db)]
             if chosen:
                 n_queries_with_cand += 1
                 n_r1_promos += 1
@@ -892,3 +893,64 @@ def issue_top25_with_challenger_verifier(
         "n_tail_entries": n_tail_entries,
     }
     return issued_df, telemetry
+
+
+def issue_top25_oof_by_fold(
+    db_df: pl.DataFrame,
+    cand_df: pl.DataFrame,
+    oof_probs: np.ndarray,
+    incumbent_ctx: Mapping[int, Mapping[str, float]],
+    fold_models: Sequence[ChallengerVerifierModel],
+    qid_to_fold: Mapping[int, int],
+    *,
+    rank_col: str = "base_score",
+    k: int = 25,
+) -> tuple[pl.DataFrame, dict[str, Any]]:
+    """Strictly per-outer-fold OOF issuance: each outer fold `f` uses ONLY `fold_models[f].cfg`."""
+    all_qids = set()
+    if not db_df.is_empty():
+        all_qids.update(int(q) for q in db_df["qid"].unique().to_list())
+    if not cand_df.is_empty():
+        all_qids.update(int(q) for q in cand_df["qid"].unique().to_list())
+
+    n_folds = len(fold_models)
+    qids_by_fold: dict[int, set[int]] = {f: set() for f in range(n_folds)}
+    for q in all_qids:
+        f = int(qid_to_fold.get(q, 0)) % n_folds
+        qids_by_fold[f].add(q)
+
+    cand_q_arr = cand_df["qid"].cast(pl.Int64).to_numpy() if not cand_df.is_empty() else np.empty(0, dtype=np.int64)
+    parts: list[pl.DataFrame] = []
+    agg_tel = {
+        "n_queries": 0,
+        "n_queries_with_challenger": 0,
+        "n_r1_promotions": 0,
+        "n_r2_entries": 0,
+        "n_tail_entries": 0,
+    }
+    for f in range(n_folds):
+        f_qids = sorted(qids_by_fold[f])
+        if not f_qids:
+            continue
+        f_set = qids_by_fold[f]
+        db_f = db_df.filter(pl.col("qid").cast(pl.Int64).is_in(f_qids)) if not db_df.is_empty() else db_df
+        if not cand_df.is_empty():
+            c_mask = np.isin(cand_q_arr, f_qids)
+            cand_f = cand_df.filter(pl.Series(c_mask))
+            probs_f = oof_probs[c_mask]
+        else:
+            cand_f = cand_df
+            probs_f = np.empty(0, dtype=np.float64)
+        ctx_f = {q: incumbent_ctx[q] for q in f_set if q in incumbent_ctx}
+        iss_f, tel_f = issue_top25_with_challenger_verifier(
+            db_f, cand_f, probs_f, ctx_f, cfg=fold_models[f].cfg, rank_col=rank_col, k=k
+        )
+        parts.append(iss_f)
+        for tk in agg_tel:
+            agg_tel[tk] += int(tel_f[tk])
+
+    if not parts:
+        return pl.DataFrame(
+            schema={"qid": pl.Int64, "metric_key": pl.String, "rank": pl.Int32, "is_challenger": pl.Boolean}
+        ), agg_tel
+    return pl.concat(parts, how="vertical").sort(["qid", "rank"]), agg_tel

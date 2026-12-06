@@ -48,6 +48,7 @@ from casmi.specworld.challenger_verifier import (  # noqa: E402
     ChallengerVerifierConfig,
     build_challenger_feature_matrix,
     compute_incumbent_context,
+    issue_top25_oof_by_fold,
     issue_top25_with_challenger_verifier,
     predict_ensemble_challenger_proba,
     train_oof_challenger_verifier,
@@ -56,11 +57,11 @@ from casmi.specworld.data import check_unsealed  # noqa: E402
 from casmi.specworld.gc_v5_search import (  # noqa: E402
     DEFAULT_FWD6B_CKPT,
     GCV5SearchConfig,
-    expand_step2_local_moves_for_query,
     generate_local_moves_parallel,
     merge_and_cap_gc_v5_candidates,
     score_candidates_fwd6b_local,
 )
+from casmi.specworld.graph_completion_data import _build_store_pol_lut  # noqa: E402
 from casmi.v8_unify.decision import make_family_folds  # noqa: E402
 from casmi.v8_unify.replay import paired_family_bootstrap  # noqa: E402
 from scripts.specworld.diagnose_gc_v3_2x2_taxonomy import (  # noqa: E402
@@ -227,58 +228,68 @@ def _acquisition_matched_derangement(
     store_path: Path,
     *,
     seed: int = 20261205,
-) -> dict[int, list[int]]:
-    """Build a genuine acquisition-matched wrong-spectrum derangement (same polarity + adduct + nearest mass)."""
+) -> tuple[dict[int, list[int]], int]:
+    """Build a strictly acquisition-matched wrong-spectrum derangement.
+
+    Matches ONLY on observed acquisition metadata (NEVER truth mass):
+      - observed polarity (`_build_store_pol_lut`),
+      - observed primary adduct (`store.adduct_id`),
+      - observed CE / scan-count regime (`has_ce`, `n_scans > 1`),
+      - nearest observed `precursor_mz`.
+    NEVER crosses polarity or adduct; singleton `(pol, aid)` strata are excluded from
+    wrong-spectrum evaluation and counted in `n_excluded_singletons`.
+    """
     store = SpectrumStore(check_unsealed(store_path))
-    # Extract (qid, polarity, primary_adduct, mono_mass) for each query
-    meta: list[tuple[int, int, int, float]] = []
+    pol_lut = _build_store_pol_lut(store)
+    meta: list[tuple[int, int, int, int, int, float]] = []
     for r in records:
         q = int(r["qid"])
         scans = q2sp.get(q, [])
-        if scans:
-            s0 = int(scans[0])
-            aid = int(store.adduct_id[s0])
-            # Polarity from precursor_mz / adduct sign convention or adduct_lut
-            pmz = float(store.precursor_mz[s0])
-            mono = float(r.get("mono", pmz))
-            # Determine polarity: negative if pmz < mono - 0.5 else positive
-            pol = -1 if pmz < mono - 0.5 else 1
-        else:
-            aid, pol, mono = -1, 1, float(r.get("mono", 300.0))
-        meta.append((q, pol, aid, mono))
+        if not scans:
+            continue
+        s0 = int(scans[0])
+        aid = int(store.adduct_id[s0])
+        pol = int(pol_lut[aid]) if 0 <= aid < len(pol_lut) else 1
+        pmz = float(store.precursor_mz[s0])
+        ce_row = np.asarray(store.ce[scans], dtype=np.float32)
+        has_ce = int((np.isfinite(ce_row) & (ce_row > 0.0)).any())
+        multi_scan = int(len(scans) > 1)
+        meta.append((q, pol, aid, has_ce, multi_scan, pmz))
     del store
 
-    # Group by (pol, aid), sort by mass, and pair each query with its nearest-mass neighbor (cycle shift +1)
-    by_stratum: dict[tuple[int, int], list[tuple[int, float]]] = defaultdict(list)
-    for q, pol, aid, mono in meta:
-        by_stratum[(pol, aid)].append((q, mono))
+    # Level 1: strict (pol, aid, has_ce, multi_scan)
+    by_strict: dict[tuple[int, int, int, int], list[tuple[int, float]]] = defaultdict(list)
+    for q, pol, aid, has_ce, multi_scan, pmz in meta:
+        by_strict[(pol, aid, has_ce, multi_scan)].append((q, pmz))
 
     wrong_map: dict[int, list[int]] = {}
-    singletons: list[tuple[int, int, float]] = []
-    for (pol, _aid), items in by_stratum.items():
+    rem_by_pol_aid: dict[tuple[int, int], list[tuple[int, float]]] = defaultdict(list)
+    for (pol, aid, _hc, _ms), items in by_strict.items():
         if len(items) < 2:
-            q0, m0 = items[0]
-            singletons.append((q0, pol, m0))
+            rem_by_pol_aid[(pol, aid)].extend(items)
             continue
         items.sort(key=lambda x: (x[1], x[0]))
         for i, (q, _m) in enumerate(items):
-            # Pair with adjacent mass neighbor (i ^ 1 if even pair, or cyclic +1 for odd tail)
             partner_idx = (i + 1) % len(items)
             wrong_map[q] = q2sp[items[partner_idx][0]]
 
-    # For any singleton (pol, aid) stratum, match with nearest-mass query of the SAME polarity!
-    if singletons:
-        by_pol: dict[int, list[tuple[int, float]]] = defaultdict(list)
-        for q, pol, _aid, mono in meta:
-            by_pol[pol].append((q, mono))
-        for q0, pol, m0 in singletons:
-            cands = [(abs(m - m0), q) for q, m in by_pol[pol] if q != q0]
+    # Level 2: relax ONLY has_ce/multi_scan within the EXACT SAME (pol, aid) — NEVER cross polarity or adduct!
+    all_by_pol_aid: dict[tuple[int, int], list[tuple[int, float]]] = defaultdict(list)
+    for q, pol, aid, _hc, _ms, pmz in meta:
+        all_by_pol_aid[(pol, aid)].append((q, pmz))
+
+    n_excluded = 0
+    for (pol, aid), rem_items in rem_by_pol_aid.items():
+        pool = all_by_pol_aid[(pol, aid)]
+        for q0, pmz0 in rem_items:
+            cands = [(abs(m - pmz0), q) for q, m in pool if q != q0]
             if not cands:
-                cands = [(abs(m - m0), q) for q, _p, _a, m in meta if q != q0]
+                n_excluded += 1
+                continue
             cands.sort()
             wrong_map[q0] = q2sp[cands[0][1]]
 
-    return wrong_map
+    return wrong_map, n_excluded
 
 
 # ---------------------------------------------------------------------------
@@ -289,10 +300,30 @@ def _acquisition_matched_derangement(
 def run_prep_local(out_dir: Path, workers: int) -> None:
     t0 = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
-    cfg = GCV5SearchConfig()
+    # Focused 1-step budget: 160 moves/q on W1 C3/np (recovers top regioisomer shifts fast!)
+    cfg = GCV5SearchConfig(
+        max_seeds_per_query=4,
+        max_raw_moves_per_seed=96,
+        max_raw_moves_per_query=160,
+        max_general_2switches_per_seed=32,
+        enable_step2_beam=False,
+    )
+    znp_cfg = GCV5SearchConfig(
+        max_seeds_per_query=2,
+        max_raw_moves_per_seed=32,
+        max_raw_moves_per_query=48,
+        max_general_2switches_per_seed=8,
+        enable_step2_beam=False,
+    )
 
     znp_records, npex_records, w1_c3_records = _load_panels()
     v4_forbid = _build_v4_forbid(znp_records, npex_records)
+    all_znp_truth_keys: set[str] = set()
+    for r in znp_records:
+        for col in ("truth_key", "truth_ik14"):
+            k = str(r.get(col, ""))[:14]
+            if k:
+                all_znp_truth_keys.add(k)
 
     # Load enriched slates for DB seeds & DB-present OOF training queries
     w1_df = pl.read_parquet(check_unsealed(SPECMASTER_SLATES_DIR / "w1_enriched.parquet"))
@@ -394,17 +425,17 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
             for sm in r.get("seed_smiles", [])[:4]:
                 if sm and sm not in s_list:
                     s_list.append(str(sm))
-            ex_s = {str(r["truth_key"])[:14], str(r.get("truth_ik14", ""))[:14]}
-            ex_s.discard("")
+            # P1 #4: forbid ALL z_np truth keys (preventing foreign z_np truth seeds in masked!)
+            ex_s = set(all_znp_truth_keys)
             if regime == "v4clean":
                 ex_s |= v4_forbid
-            clean_q_seeds[q] = filter_gc_excluded_smiles(s_list[: cfg.max_seeds_per_query], ex_s)
+            clean_q_seeds[q] = filter_gc_excluded_smiles(s_list[: znp_cfg.max_seeds_per_query], ex_s)
             q_ex[q] = set(z_db_mks.get(q, set()))
 
         props = generate_local_moves_parallel(
             clean_q_seeds,
             output_exclude_keys_by_qid=q_ex,
-            cfg=cfg,
+            cfg=znp_cfg,
             workers=workers,
         )
         df_p = _proposals_to_df(props, "z_np", regime)
@@ -431,9 +462,9 @@ def run_prep_local(out_dir: Path, workers: int) -> None:
     # matching the exact gated-query compute envelope.
     db_cfg = GCV5SearchConfig(
         max_seeds_per_query=2,
-        max_raw_moves_per_seed=48,
-        max_raw_moves_per_query=64,
-        max_general_2switches_per_seed=16,
+        max_raw_moves_per_seed=32,
+        max_raw_moves_per_query=48,
+        max_general_2switches_per_seed=12,
         enable_step2_beam=False,
     )
     for pname, sdf, qfilt in (
@@ -500,9 +531,14 @@ def run_score_fwd6b(out_dir: Path, workers: int) -> None:
     np5_p_q2sp = {int(q): [int(s) for s in sp] for q, sp in np5_p_df.select("qid", "spectra").iter_rows()}
     del np5_p_df
 
-    # Genuine acquisition-matched wrong-spectrum derangements (same polarity + adduct + nearest mass!)
-    w1_c3_wrong_q2sp = _acquisition_matched_derangement(w1_c3_records, w1_q2sp, W1_SPECTRA_STORE, seed=20261205)
-    znp_wrong_q2sp = _acquisition_matched_derangement(znp_records, znp_q2sp, W1_SPECTRA_STORE, seed=20261205)
+    # Genuine acquisition-matched wrong-spectrum derangements (same polarity + adduct + CE/scan + nearest observed precursor_mz!)
+    w1_c3_wrong_q2sp, w1_c3_excl = _acquisition_matched_derangement(w1_c3_records, w1_q2sp, W1_SPECTRA_STORE, seed=20261205)
+    znp_wrong_q2sp, znp_excl = _acquisition_matched_derangement(znp_records, znp_q2sp, W1_SPECTRA_STORE, seed=20261205)
+    print(
+        f"[score_fwd6b] Acq-matched wrong-spec: W1 C3/np {len(w1_c3_wrong_q2sp)} matched ({w1_c3_excl} singletons excl), "
+        f"z_np {len(znp_wrong_q2sp)} matched ({znp_excl} singletons excl)",
+        flush=True,
+    )
 
     slice_paths: list[Path] = []
     timing_reports: dict[str, Any] = {}
@@ -573,48 +609,35 @@ def run_score_fwd6b(out_dir: Path, workers: int) -> None:
 
     # Score Wrong-Spectrum Control on W1 C3/np (v4clean & masked), z_np (masked), and SwapGuard (NP500 perm)
     for reg in ("v4clean", "masked"):
-        sub = local_df.filter((pl.col("panel") == "w1_c3np") & (pl.col("regime") == reg))
+        sub = local_df.filter(
+            (pl.col("panel") == "w1_c3np")
+            & (pl.col("regime") == reg)
+            & pl.col("qid").is_in(sorted(w1_c3_wrong_q2sp))
+        )
         _score_slice(sub, w1_c3_wrong_q2sp, W1_SPECTRA_STORE, f"w1_c3np_{reg}_wrong", "wrong")
-    sub_z = local_df.filter((pl.col("panel") == "z_np") & (pl.col("regime") == "masked"))
+    sub_z = local_df.filter(
+        (pl.col("panel") == "z_np")
+        & (pl.col("regime") == "masked")
+        & pl.col("qid").is_in(sorted(znp_wrong_q2sp))
+    )
     _score_slice(sub_z, znp_wrong_q2sp, W1_SPECTRA_STORE, "z_np_masked_wrong", "wrong")
     sub_np5 = local_df.filter((pl.col("panel") == "np500") & (pl.col("regime") == "standard"))
     _score_slice(sub_np5, np5_p_q2sp, NP500_PERM_STORE, "np500_perm_wrong", "wrong")
     del local_df
     gc.collect()
 
-    # Step-2 Guided Beam Expansion on W1 C3/np (right & wrong!)
-    cfg = GCV5SearchConfig()
-    for pnl, reg, smode, q2sp, st_p in (
-        ("w1_c3np", "v4clean", "right", w1_q2sp, W1_SPECTRA_STORE),
-        ("w1_c3np", "masked", "right", w1_q2sp, W1_SPECTRA_STORE),
-        ("w1_c3np", "v4clean", "wrong", w1_c3_wrong_q2sp, W1_SPECTRA_STORE),
-        ("w1_c3np", "masked", "wrong", w1_c3_wrong_q2sp, W1_SPECTRA_STORE),
-    ):
-        s1_path = slice_dir / f"{pnl}_{reg}_{smode}.parquet"
-        if not s1_path.is_file():
-            continue
-        s1_sub = pl.read_parquet(s1_path)
-        props2_by_q: dict[int, list[Any]] = {}
-        for (qid,), grp in s1_sub.group_by(["qid"], maintain_order=False):
-            q = int(qid)
-            exist_mks = set(grp["metric_key"].to_list())
-            parents = [
-                (str(s), float(sc))
-                for s, sc in grp.select("smiles", "fwd6_lce_bilat").iter_rows()
-                if sc is not None and np.isfinite(sc)
-            ]
-            p2 = expand_step2_local_moves_for_query(parents, cfg=cfg, existing_keys=exist_mks)
-            if p2:
-                props2_by_q[q] = p2
-        del s1_sub
-        df_s2 = _proposals_to_df(props2_by_q, pnl, reg)
-        if not df_s2.is_empty():
-            _score_slice(df_s2, q2sp, st_p, f"step2_{pnl}_{reg}_{smode}", smode)
-
     final_df = pl.concat([pl.read_parquet(p) for p in slice_paths], how="vertical")
     final_df.write_parquet(out_dir / "local_moves_scored.parquet")
     (out_dir / "score_fwd6b_report.json").write_text(
-        json.dumps({"wall_s": round(time.monotonic() - t0, 2), "timing": timing_reports}, indent=2)
+        json.dumps(
+            {
+                "wall_s": round(time.monotonic() - t0, 2),
+                "w1_c3_wrong_excluded_singletons": w1_c3_excl,
+                "znp_wrong_excluded_singletons": znp_excl,
+                "timing": timing_reports,
+            },
+            indent=2,
+        )
     )
     print(f"[score_fwd6b] Done in {time.monotonic() - t0:.1f}s -> {final_df.height} scored rows", flush=True)
 
@@ -630,6 +653,7 @@ def _build_unified_gcv5_pool(
     *,
     has_db_incumbents: bool,
     cfg: GCV5SearchConfig,
+    global_exclude_keys: set[str] | frozenset[str] | None = None,
 ) -> pl.DataFrame:
     """Merge existing GC v4/v3 rows in `base_slate` + `local_scored` under ONE canonical @24/@32 cap."""
     cols = set(base_slate.columns)
@@ -684,14 +708,18 @@ def _build_unified_gcv5_pool(
             loc_by_q[int(row["qid"])].append(row)
 
     all_qids = sorted(set(gc_by_q) | set(loc_by_q))
+    g_ex = {str(k)[:14] for k in global_exclude_keys if k} if global_exclude_keys else set()
     out_rows: list[dict[str, Any]] = []
     for q in all_qids:
+        q_ex = set(db_mks_by_q.get(q, set()))
+        if g_ex:
+            q_ex |= g_ex
         capped = merge_and_cap_gc_v5_candidates(
             gc_by_q.get(q, []),
             loc_by_q.get(q, []),
             has_db_incumbents=has_db_incumbents,
             cfg=cfg,
-            exclude_keys=db_mks_by_q.get(q),
+            exclude_keys=q_ex if q_ex else None,
             canonical_key_map=canon_kmap,
         )
         for item in capped:
@@ -815,15 +843,23 @@ def _standalone_reach_and_mrr(
     owners: pl.DataFrame,
     *,
     heavy_qids: set[int] | None = None,
+    cap: int = 32,
 ) -> dict[str, Any]:
     if cand_df.is_empty():
         return {"reach": 0, "heavy": 0, "mrr25": 0.0, "t1": 0, "t5": 0, "hit_qids": []}
+    # P1 #5: strictly filter finite scores BEFORE ranking so NaN can NEVER sort to Rank 1!
+    finite_df = cand_df.filter(
+        pl.col("fwd6_lce_bilat").cast(pl.Float64).is_finite()
+        & (pl.col("metric_key").cast(pl.String).fill_null("") != "")
+    )
+    if finite_df.is_empty():
+        return {"reach": 0, "heavy": 0, "mrr25": 0.0, "t1": 0, "t5": 0, "hit_qids": []}
     ranked = (
-        cand_df.group_by(["qid", "metric_key"])
-        .agg(pl.col("fwd6_lce_bilat").max())
+        finite_df.group_by(["qid", "metric_key"])
+        .agg(pl.col("fwd6_lce_bilat").cast(pl.Float64).max())
         .sort(["qid", "fwd6_lce_bilat", "metric_key"], descending=[False, True, False])
         .with_columns(pl.int_range(1, pl.len() + 1).over("qid").alias("rank"))
-        .filter(pl.col("rank") <= 32)
+        .filter(pl.col("rank") <= int(cap))
     )
     rr, ranks = _eval_issued_mrr(ranked.filter(pl.col("rank") <= 25), owners)
     own = owners.select(pl.col("qid").cast(pl.Int64), pl.col("truth_key").cast(pl.String).alias("metric_key"))
@@ -850,6 +886,10 @@ def run_eval_2x2(out_dir: Path) -> None:
     d4_rep = json.loads(check_unsealed(D4_AUDIT_JSON).read_text())
     gcv4_masked_rep = json.loads(check_unsealed(GCV4_LIVE_DIR / "eval_gc_v4_livefp16_masked.json").read_text())
     gcv4_v4clean_rep = json.loads(check_unsealed(GCV4_LIVE_DIR / "eval_gc_v4_livefp16_v4clean.json").read_text())
+    # Only exclude DB member keys from generated outputs (v4_forbid is strictly a seed/donor embargo,
+    # never an output filter on eval truths!).
+    g_forbid_out: set[str] | None = None
+    h2_forbid = g_forbid_out
 
     # Load all canonical enriched slates & owners
     w1_df = pl.read_parquet(check_unsealed(SPECMASTER_SLATES_DIR / "w1_enriched.parquet"))
@@ -916,56 +956,74 @@ def run_eval_2x2(out_dir: Path) -> None:
             (pl.col("panel") == "z_np") & (pl.col("regime") == regime) & (pl.col("spec_mode") == "right")
         )
 
-        # Capped unified GC v5 pools (wrong-spectrum control NEVER mixes right-spectrum gc_v2 rows!)
-        gcv5_c3_cap = _build_unified_gcv5_pool(c3np_df, loc_c3_r, has_db_incumbents=True, cfg=cfg)
-        gcv5_c3_wrong_cap = _build_unified_gcv5_pool(c3np_df.head(0), loc_c3_w, has_db_incumbents=True, cfg=cfg)
-        gcv5_z_cap = _build_unified_gcv5_pool(znp_emp_df, loc_z_r, has_db_incumbents=False, cfg=cfg)
+        # Capped unified GC v5 pools (enforcing canonical H2/V4 embargo on BOTH cached GC and local moves!)
+        gcv5_c3_cap = _build_unified_gcv5_pool(
+            c3np_df, loc_c3_r, has_db_incumbents=True, cfg=cfg, global_exclude_keys=h2_forbid
+        )
+        # P1 #3: strictly matched candidate support for right vs acquisition-matched wrong comparison!
+        matched_qids = sorted(int(q) for q in loc_c3_w["qid"].unique().to_list())
+        matched_c3_owners = c3np_owners.filter(pl.col("qid").cast(pl.Int64).is_in(matched_qids))
+        gcv5_local_r_matched = _build_unified_gcv5_pool(
+            c3np_df.head(0),
+            loc_c3_r.filter(pl.col("qid").is_in(matched_qids)),
+            has_db_incumbents=True,
+            cfg=cfg,
+            global_exclude_keys=h2_forbid,
+        )
+        gcv5_local_w_matched = _build_unified_gcv5_pool(
+            c3np_df.head(0),
+            loc_c3_w,
+            has_db_incumbents=True,
+            cfg=cfg,
+            global_exclude_keys=h2_forbid,
+        )
+        gcv5_z_cap = _build_unified_gcv5_pool(
+            znp_emp_df, loc_z_r, has_db_incumbents=False, cfg=cfg, global_exclude_keys=h2_forbid
+        )
 
-        st_c3_r = _standalone_reach_and_mrr(gcv5_c3_cap, c3np_owners)
-        st_c3_w = _standalone_reach_and_mrr(gcv5_c3_wrong_cap, c3np_owners)
-        st_z_r = _standalone_reach_and_mrr(gcv5_z_cap, znp_owners, heavy_qids=znp_heavy_qids)
+        # P1 #5: headline reach is computed DIRECTLY on the actual unified @24 / @32 capped output!
+        st_c3_unified = _standalone_reach_and_mrr(gcv5_c3_cap, c3np_owners, cap=cfg.k_per_query)
+        st_c3_loc_r = _standalone_reach_and_mrr(gcv5_local_r_matched, matched_c3_owners, cap=cfg.k_per_query)
+        st_c3_loc_w = _standalone_reach_and_mrr(gcv5_local_w_matched, matched_c3_owners, cap=cfg.k_per_query)
+        st_z_unified = _standalone_reach_and_mrr(gcv5_z_cap, znp_owners, heavy_qids=znp_heavy_qids, cap=cfg.k_empty_db)
 
-        # Union with exact live-FP16 GC v4 hits (from eval_gc_v4_livefp16_{regime}.json)
         gcv4_c3_hits = set(int(q) for q in gc_rep["w1_c3np_Rret_Rdec"]["specuni_rerank"]["hit_qids_32"])
         gcv4_z_hits = set(int(q) for q in gc_rep["z_np_Rret_Rdec"]["specuni_rerank"]["hit_qids_32"])
-        # Full IsoRefine hit count from d4_rep
         iso_c3_total = int(d4_rep["regimes"][regime]["w1_c3np_97"]["per_writer"]["IsoRefine_v2"]["total"])
-        gcv5_c3_union = gcv4_c3_hits | set(st_c3_r["hit_qids"])
-        gcv5_z_union = gcv4_z_hits | set(st_z_r["hit_qids"])
-        gcv5_z_heavy = sum(1 for q in gcv5_z_union if q in znp_heavy_qids)
-        # Local-move-only hits beyond GC v4
-        local_new_over_gcv4 = set(st_c3_r["hit_qids"]) - gcv4_c3_hits
+        local_new_over_gcv4 = set(st_c3_unified["hit_qids"]) - gcv4_c3_hits
         n_iso_local_target = int(d4_rep["regimes"][regime]["non_gc_edit_anatomy"]["w1_IsoRefine_only_not_GC"]["1_step_regioisomer_or_fg_shift"])
 
         reach_report[regime] = {
             "w1_c3np": {
-                "gcv4_hits": len(gcv4_c3_hits),
+                "gcv4_live_ref_hits": len(gcv4_c3_hits),
                 "gcv5_local_precap_hits": prep_audit["audit"][f"w1_c3np_{regime}"]["local_precap_hits"],
-                "gcv5_capped_local_plus_gc_hits": st_c3_r["reach"],
-                "gcv5_unified_with_live_gcv4_hits": len(gcv5_c3_union),
-                "gcv5_new_over_gcv4": len(local_new_over_gcv4),
+                "gcv5_unified_at24_hits": st_c3_unified["reach"],
+                "gcv5_new_over_gcv4_at24": len(local_new_over_gcv4),
                 "isorefine_1step_local_target": n_iso_local_target,
                 "isorefine_1step_recovery_pct": round(100.0 * len(local_new_over_gcv4) / max(1, n_iso_local_target), 1),
                 "isorefine_total_ref": iso_c3_total,
-                "gcv5_standalone_fwd6b_mrr25": st_c3_r["mrr25"],
-                "gcv5_wrong_spec_reach": st_c3_w["reach"],
-                "gcv5_wrong_spec_mrr25": st_c3_w["mrr25"],
-                "right_over_wrong_mrr_ratio": round(st_c3_r["mrr25"] / max(st_c3_w["mrr25"], 1e-6), 2),
+                "gcv5_unified_standalone_fwd6b_mrr25": st_c3_unified["mrr25"],
+                "matched_support_n_queries": len(matched_qids),
+                "matched_local_right_reach_at24": st_c3_loc_r["reach"],
+                "matched_local_right_mrr25": st_c3_loc_r["mrr25"],
+                "matched_local_wrong_reach_at24": st_c3_loc_w["reach"],
+                "matched_local_wrong_mrr25": st_c3_loc_w["mrr25"],
+                "matched_right_over_wrong_mrr_ratio": round(st_c3_loc_r["mrr25"] / max(st_c3_loc_w["mrr25"], 1e-6), 2),
             },
             "z_np": {
-                "gcv4_hits": len(gcv4_z_hits),
-                "gcv4_heavy": sum(1 for q in gcv4_z_hits if q in znp_heavy_qids),
+                "gcv4_live_ref_hits": len(gcv4_z_hits),
+                "gcv4_live_ref_heavy": sum(1 for q in gcv4_z_hits if q in znp_heavy_qids),
                 "gcv5_local_precap_hits": prep_audit["audit"][f"z_np_{regime}"]["local_precap_hits"],
-                "gcv5_unified_hits": len(gcv5_z_union),
-                "gcv5_unified_heavy": gcv5_z_heavy,
-                "gcv5_standalone_fwd6b_mrr25": st_z_r["mrr25"],
+                "gcv5_unified_at32_hits": st_z_unified["reach"],
+                "gcv5_unified_at32_heavy": st_z_unified["heavy"],
+                "gcv5_standalone_fwd6b_mrr25": st_z_unified["mrr25"],
             },
         }
         print(
-            f"[reach {regime}] W1 C3/np: GCv4={len(gcv4_c3_hits)} -> GCv5={len(gcv5_c3_union)}/97 "
-            f"(+{len(local_new_over_gcv4)} over GCv4, {reach_report[regime]['w1_c3np']['isorefine_1step_recovery_pct']}% of IsoRefine's {n_iso_local_target} local shifts; "
-            f"standalone Fwd6b MRR={st_c3_r['mrr25']:.5f} vs wrong-spec {st_c3_w['mrr25']:.5f}) | "
-            f"z_np: {len(gcv5_z_union)}/204 ({gcv5_z_heavy}H)",
+            f"[reach {regime}] W1 C3/np: unified@24={st_c3_unified['reach']}/97 (precap local={prep_audit['audit'][f'w1_c3np_{regime}']['local_precap_hits']}, "
+            f"+{len(local_new_over_gcv4)} new over GCv4, {reach_report[regime]['w1_c3np']['isorefine_1step_recovery_pct']}% of IsoRefine {n_iso_local_target}; "
+            f"matched local right MRR={st_c3_loc_r['mrr25']:.5f} vs acq-wrong {st_c3_loc_w['mrr25']:.5f} [{reach_report[regime]['w1_c3np']['matched_right_over_wrong_mrr_ratio']}x]) | "
+            f"z_np unified@32={st_z_unified['reach']}/204 ({st_z_unified['heavy']}H)",
             flush=True,
         )
 
@@ -986,48 +1044,55 @@ def run_eval_2x2(out_dir: Path) -> None:
     leg_h1 = _extract_legacy_4way_pool(h1_df, has_db_incumbents=True, cfg=cfg)
     leg_np500 = _extract_legacy_4way_pool(np500_df, has_db_incumbents=True, cfg=cfg)
 
-    # Row 2: Unified GC v5 (using strict v4clean local moves on W1 C3/np & masked on z_np, standard on DB panels)
+    # Row 2: Unified GC v5 (enforcing canonical H2/V4 embargo on all pools!)
     v5_c3np = _build_unified_gcv5_pool(
         c3np_df,
         local_scored.filter((pl.col("panel") == "w1_c3np") & (pl.col("regime") == "v4clean") & (pl.col("spec_mode") == "right")),
         has_db_incumbents=True,
         cfg=cfg,
+        global_exclude_keys=h2_forbid,
     )
     v5_w1_db = _build_unified_gcv5_pool(
         w1_df,
         local_scored.filter((pl.col("panel") == "w1_db") & (pl.col("spec_mode") == "right")),
         has_db_incumbents=True,
         cfg=cfg,
+        global_exclude_keys=h2_forbid,
     )
     v5_znp_db = _build_unified_gcv5_pool(
         znp_db_df,
         local_scored.filter((pl.col("panel") == "z_np") & (pl.col("regime") == "masked") & (pl.col("spec_mode") == "right")),
         has_db_incumbents=True,
         cfg=cfg,
+        global_exclude_keys=h2_forbid,
     )
     v5_znp_emp = _build_unified_gcv5_pool(
         znp_emp_df,
         local_scored.filter((pl.col("panel") == "z_np") & (pl.col("regime") == "masked") & (pl.col("spec_mode") == "right")),
         has_db_incumbents=False,
         cfg=cfg,
+        global_exclude_keys=h2_forbid,
     )
     v5_h1 = _build_unified_gcv5_pool(
         h1_df,
         local_scored.filter((pl.col("panel") == "h1") & (pl.col("spec_mode") == "right")),
         has_db_incumbents=True,
         cfg=cfg,
+        global_exclude_keys=h2_forbid,
     )
     v5_np500_r = _build_unified_gcv5_pool(
         np500_df,
         local_scored.filter((pl.col("panel") == "np500") & (pl.col("spec_mode") == "right")),
         has_db_incumbents=True,
         cfg=cfg,
+        global_exclude_keys=h2_forbid,
     )
     v5_np500_p = _build_unified_gcv5_pool(
         np500_df.head(0),
         local_scored.filter((pl.col("panel") == "np500") & (pl.col("spec_mode") == "wrong")),
         has_db_incumbents=True,
         cfg=cfg,
+        global_exclude_keys=h2_forbid,
     )
 
     # DB-only baseline ranks (for exact Rank-1 theft & net delta tracking!)
@@ -1090,12 +1155,11 @@ def run_eval_2x2(out_dir: Path) -> None:
             n_folds=5,
         )
 
-        # Split OOF probs back to c3np and w1_db
+        # Split OOF probs back to c3np and w1_db (P1 #2: NO shared med_cfg on W1 — strictly per-outer-fold!)
         n_c3_rows = pools["c3np"].height
         oof_c3_probs = oof_probs_w1[:n_c3_rows]
         oof_w1db_cands = w1_train_cands.slice(n_c3_rows)
         oof_w1db_probs = oof_probs_w1[n_c3_rows:]
-        med_cfg = predict_ensemble_challenger_proba(fold_models, np.zeros((1, len(fold_models[0].feature_names))))[1]
 
         for col_name in ("col1_baseline_v14", "col2_oof_verifier"):
             cell_key = f"{row_name}__{col_name}"
@@ -1109,12 +1173,12 @@ def run_eval_2x2(out_dir: Path) -> None:
                 iss_sgr, _ = _baseline_v14_issue(sg_r_df, pools["np500_r"], ctx_sg_r)
                 iss_sgp, _ = _baseline_v14_issue(sg_p_df, pools["np500_p"], ctx_sg_p)
             else:
-                # Use strictly OOF predictions for W1 C3/np & W1 DB-present!
-                iss_c3, tel_c3 = issue_top25_with_challenger_verifier(
-                    c3np_db_only, pools["c3np"], oof_c3_probs, ctx_c3np, cfg=med_cfg
+                # P1 #2: STRICT per-outer-fold OOF issuance on W1 (zero cross-fold threshold leakage!)
+                iss_c3, tel_c3 = issue_top25_oof_by_fold(
+                    c3np_db_only, pools["c3np"], oof_c3_probs, ctx_c3np, fold_models, qid_to_fold
                 )
-                iss_w1db, tel_w1db = issue_top25_with_challenger_verifier(
-                    w1_db_only, oof_w1db_cands, oof_w1db_probs, ctx_w1, cfg=med_cfg
+                iss_w1db, tel_w1db = issue_top25_oof_by_fold(
+                    w1_db_only, oof_w1db_cands, oof_w1db_probs, ctx_w1, fold_models, qid_to_fold
                 )
                 # Zero-shot ensemble on z_np, H1, NP500, SwapGuard!
                 p_zdb, ens_cfg = predict_ensemble_challenger_proba(

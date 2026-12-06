@@ -243,3 +243,145 @@ def test_verifier_oof_isolation_c1_lock_and_swapguard_null() -> None:
     assert tel_wrong["n_r2_entries"] == 0
     assert tel_wrong["n_tail_entries"] == 0
     assert int(issued_wrong["is_challenger"].sum()) == 0
+
+
+def test_p1_1_acetone_enol_canonical_dedupe_single_slot() -> None:
+    """P1 #1 regression: acetone and its enol tautomer MUST collapse into ONE canonical slot (never 2!)."""
+    acetone_smi = "CC(=O)C"
+    enol_smi = "C=C(O)C"
+    canon_mk = metric_key(acetone_smi)
+    assert metric_key(enol_smi) == canon_mk
+
+    merged = merge_and_cap_gc_v5_candidates(
+        gc_v4_rows=[{"smiles": acetone_smi, "fwd6_lce_bilat": 5.0}],
+        local_move_rows=[{"smiles": enol_smi, "fwd6_lce_bilat": 9.0}],
+        has_db_incumbents=True,
+    )
+    assert len(merged) == 1
+    assert merged[0]["metric_key"] == canon_mk
+    assert merged[0]["gc_v5_rank_score"] == 9.0
+    assert merged[0]["in_gc_v4"] is True
+    assert merged[0]["in_local_move"] is True
+
+
+def test_p1_2_outer_fold_oof_issuance_isolation() -> None:
+    """P1 #2 regression: changing fold 1's calibrated config has 0.0 effect on fold 0's issued Top-25."""
+    from casmi.specworld.challenger_verifier import ChallengerVerifierModel, issue_top25_oof_by_fold
+
+    db_df = pl.DataFrame(
+        {
+            "qid": [0, 0, 1, 1],
+            "metric_key": ["DB_A0", "DB_B0", "DB_A1", "DB_B1"],
+            "base_score": [5.0, 4.0, 5.0, 4.0],
+            "fwd6_lce_bilat": [2.0, 1.0, 2.0, 1.0],
+            "fwd6_explained": [0.3, 0.2, 0.3, 0.2],
+        }
+    )
+    cand_df = pl.DataFrame(
+        {
+            "qid": [0, 1],
+            "metric_key": ["CAND_0", "CAND_1"],
+            "fwd6_lce_bilat": [6.0, 6.0],
+            "fwd6_explained": [0.65, 0.65],
+        }
+    )
+    ctx = compute_incumbent_context(db_df)
+    probs = np.array([0.88, 0.88], dtype=np.float64)
+    qid_to_fold = {0: 0, 1: 1}
+
+    def _mk_model(r1_t: float) -> ChallengerVerifierModel:
+        cfg = ChallengerVerifierConfig(r1_prob_thresh=r1_t, r1_min_d_fwd6_z=1.0, r1_min_abs_expl=0.3)
+        n_f = len(cfg.feature_names)
+        return ChallengerVerifierModel(
+            feature_names=cfg.feature_names,
+            mean=(0.0,) * n_f,
+            std=(1.0,) * n_f,
+            weights=(0.0,) * n_f,
+            bias=0.0,
+            cfg=cfg,
+        )
+
+    iss_a, _ = issue_top25_oof_by_fold(db_df, cand_df, probs, ctx, [_mk_model(0.85), _mk_model(0.95)], qid_to_fold)
+    iss_b, _ = issue_top25_oof_by_fold(db_df, cand_df, probs, ctx, [_mk_model(0.85), _mk_model(0.50)], qid_to_fold)
+
+    # Fold 0 output is identical; Fold 1 changed from DB_A1 at rank 1 to CAND_1 at rank 1!
+    assert iss_a.filter(pl.col("qid") == 0).equals(iss_b.filter(pl.col("qid") == 0))
+    assert iss_a.filter((pl.col("qid") == 1) & (pl.col("rank") == 1))["metric_key"].to_list() == ["DB_A1"]
+    assert iss_b.filter((pl.col("qid") == 1) & (pl.col("rank") == 1))["metric_key"].to_list() == ["CAND_1"]
+
+
+def test_p1_5_eligible_calibration_empty_db_swapguard_and_nan_guard() -> None:
+    """P1 #5 regression: eligible-challenger calibration, Empty-DB SwapGuard floor, and NaN rank guard."""
+    import importlib.util
+    from pathlib import Path
+
+    from casmi.specworld.challenger_verifier import calibrate_thresholds_nested
+
+    script_p = Path(__file__).resolve().parents[1] / "scripts/specworld/eval_gc_v5_2x2.py"
+    spec = importlib.util.spec_from_file_location("eval_gc_v5_2x2_mod", script_p)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _standalone_reach_and_mrr = mod._standalone_reach_and_mrr
+
+    # 1. Eligible-challenger calibration: row 0 has higher prob (0.99) but FAILS d_fwd6_z (-1.0);
+    #    row 1 has lower prob (0.90) but PASSES eligibility and IS a DB theft -> must reject r1_t <= 0.90!
+    cal = calibrate_thresholds_nested(
+        val_probs=np.array([0.99, 0.90]),
+        val_d_fwd6_z=np.array([-1.0, 2.0]),
+        val_abs_expl=np.array([0.80, 0.80]),
+        val_c1_prob=np.array([0.0, 0.0]),
+        val_qids=np.array([10, 10]),
+        val_is_true=np.array([False, False]),
+        val_is_db_present=np.array([True, True]),
+        base_cfg=ChallengerVerifierConfig(r1_min_d_fwd6_z=1.40, r1_min_abs_expl=0.40),
+        max_db_r1_theft_rate=0.0,
+    )
+    assert cal.r1_prob_thresh > 0.90
+
+    # 2. Empty-DB SwapGuard floor: low explained fraction (< 0.10) emits 0 rows!
+    emp_db = pl.DataFrame(schema={"qid": pl.Int64, "metric_key": pl.String, "base_score": pl.Float64})
+    cand_bad = pl.DataFrame(
+        {"qid": [1, 1], "metric_key": ["C1", "C2"], "fwd6_lce_bilat": [5.0, 4.0], "fwd6_explained": [0.03, 0.05]}
+    )
+    iss_emp, tel_emp = issue_top25_with_challenger_verifier(
+        emp_db, cand_bad, np.array([0.95, 0.90]), {}, cfg=ChallengerVerifierConfig(swapguard_min_abs_expl=0.10)
+    )
+    assert iss_emp.height == 0
+    assert tel_emp["n_r1_promotions"] == 0
+
+    # 3. NaN truth score NEVER sorts to Rank 1 in _standalone_reach_and_mrr!
+    nan_df = pl.DataFrame(
+        {"qid": [7, 7], "metric_key": ["TRUTH_MK", "OTHER_MK"], "fwd6_lce_bilat": [float("nan"), -5.0]}
+    )
+    own = pl.DataFrame({"qid": [7], "truth_key": ["TRUTH_MK"]})
+    res = _standalone_reach_and_mrr(nan_df, own, cap=24)
+    assert res["reach"] == 0
+    assert res["t1"] == 0
+
+
+def test_p2_6_incumbent_tie_breaking_matches_issuance() -> None:
+    """P2 #6 regression: tied base_score incumbents break identically by canonical metric_key ascending."""
+    df_a = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "metric_key": ["MK_ZZZ", "MK_AAA"],
+            "base_score": [5.0, 5.0],
+            "fwd6_lce_bilat": [10.0, 2.0],
+            "fwd6_explained": [0.8, 0.4],
+        }
+    )
+    df_b = df_a.reverse()
+    ctx_a = compute_incumbent_context(df_a)
+    ctx_b = compute_incumbent_context(df_b)
+    # Both must pick MK_AAA (canonical ascending) as top1 -> f6_m1 == 2.0!
+    assert ctx_a[1]["f6_m1"] == 2.0
+    assert ctx_b[1]["f6_m1"] == 2.0
+
+    empty_c = pl.DataFrame(
+        schema={"qid": pl.Int64, "metric_key": pl.String, "fwd6_lce_bilat": pl.Float64, "fwd6_explained": pl.Float64}
+    )
+    iss_a, _ = issue_top25_with_challenger_verifier(df_a, empty_c, np.empty(0), ctx_a)
+    iss_b, _ = issue_top25_with_challenger_verifier(df_b, empty_c, np.empty(0), ctx_b)
+    assert iss_a.filter(pl.col("rank") == 1)["metric_key"].to_list() == ["MK_AAA"]
+    assert iss_b.filter(pl.col("rank") == 1)["metric_key"].to_list() == ["MK_AAA"]

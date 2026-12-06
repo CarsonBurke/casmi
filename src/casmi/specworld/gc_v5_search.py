@@ -640,9 +640,9 @@ def generate_local_moves_from_seed(
     )
 
     ex_cache = _local_cache if _local_cache is not None else {}
-    ex_set = set(exclude_keys) if exclude_keys else set()
-    # Always exclude the seed itself (canonically)
-    seed_ik14, seed_mk, _ = _smiles_exclusion_keys(
+    ex_set = {str(k)[:14] for k in exclude_keys if k} if exclude_keys else set()
+    # Always exclude the seed itself (canonically); _smiles_exclusion_keys returns (mk14, ik14, hint14)
+    seed_mk, seed_ik14, _ = _smiles_exclusion_keys(
         seed_smiles,
         canonical_key_map=canonical_key_map,
         raw_key_map=raw_key_map,
@@ -660,7 +660,7 @@ def generate_local_moves_from_seed(
         smi = to_smiles(cand_g)
         if not smi:
             continue
-        ik14, mk, raw_k = _smiles_exclusion_keys(
+        mk, ik14, raw_k = _smiles_exclusion_keys(
             smi,
             canonical_key_map=canonical_key_map,
             raw_key_map=raw_key_map,
@@ -1001,7 +1001,7 @@ def merge_and_cap_gc_v5_candidates(
         else GraphCompletionServeConfig(k_per_query=use_cfg.k_per_query, k_empty_db=use_cfg.k_empty_db)
     )
     k_cap = resolve_gc_query_cap(has_db_incumbents=bool(has_db_incumbents), cfg=s_cfg)
-    ex_set = set(exclude_keys) if exclude_keys else set()
+    ex_set = {str(k)[:14] for k in exclude_keys if k} if exclude_keys else set()
     ex_cache: dict[str, tuple[str, str, str]] = {}
 
     merged_by_mk: dict[str, dict[str, Any]] = {}
@@ -1011,7 +1011,7 @@ def merge_and_cap_gc_v5_candidates(
             smi = str(r.get("smiles") or "").strip()
             if not smi:
                 continue
-            ik14, mk, raw_k = _smiles_exclusion_keys(
+            mk, ik14, raw_k = _smiles_exclusion_keys(
                 smi,
                 canonical_key_map=canonical_key_map,
                 raw_key_map=raw_key_map,
