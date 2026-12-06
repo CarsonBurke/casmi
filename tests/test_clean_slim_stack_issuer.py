@@ -1604,15 +1604,20 @@ def test_v23_r1_guard_tiebreak_phys_elig_row_order_invariant() -> None:
 
 def test_fit_gate_v2_ignores_nondb_writer_rows_and_excludes_s_duel(tmp_path: Path) -> None:
     """Verify `FitGateV2Model`:
-    1. Excludes zero-sum relative `*_s_duel` sensors from `sensor_names` while wiring absolute `su31_score`/`sdelta_score`.
-    2. Evaluates `predict_j_max` strictly over DB rows (`feats.is_db`) so a high-scoring non-DB `SA_wri`
-       candidate (e.g. `sg_wri_perm` generated from a permuted spectrum) has 0.0 ULP effect on `fit_gate`.
+    1. Excludes `*_s_duel`, `*_ll_fwd`, and `sdelta_score` from `sensor_names` while wiring absolute
+       `su31_score` and `su31_r_cross`.
+    2. Evaluates `predict_j_max` strictly over DB-anchored rows (`is_db | is_edit_sa`) so a high-scoring
+       de novo `SA_wri` candidate (e.g. `sg_wri_perm` generated from a permuted spectrum) has 0.0 ULP effect.
     """
-    df = _make_synthetic_slate(n_q=6, n_db=6, n_nd=4, n_p2=0, seed=311)
+    df = _make_synthetic_slate(n_q=6, n_db=6, n_nd=4, n_p2=0, seed=311).with_columns(
+        pl.when(~pl.col("is_db")).then(pl.lit(True)).otherwise(pl.lit(False)).alias("is_wri_stagea")
+    )
     plug = df.select(
         pl.col("qid"),
         pl.col("ik14"),
         pl.when(pl.col("is_db")).then(pl.lit(-5.0)).otherwise(pl.lit(15.0)).alias("su31_score"),
+        pl.when(pl.col("is_db")).then(pl.lit(0.1)).otherwise(pl.lit(9.0)).alias("su31_r_cross"),
+        pl.when(pl.col("is_db")).then(pl.lit(-3.0)).otherwise(pl.lit(4.0)).alias("su31_ll_fwd"),
         pl.when(pl.col("is_db")).then(pl.lit(-2.0)).otherwise(pl.lit(12.0)).alias("sdelta_score"),
         pl.when(pl.col("is_db")).then(pl.lit(0.5)).otherwise(pl.lit(5.0)).alias("su31_s_duel"),
     )
@@ -1625,13 +1630,12 @@ def test_fit_gate_v2_ignores_nondb_writer_rows_and_excludes_s_duel(tmp_path: Pat
     fg = FitGateV2Model.fit_on_w1(feats_with_wri, feats_with_wri.is_db, q_tr, seed=7)
 
     assert "plug_su31_score" in fg.sensor_names
-    assert "plug_sdelta_score" in fg.sensor_names
-    assert all(not nm.endswith("_s_duel") for nm in fg.sensor_names)
+    assert all(not nm.endswith(("_s_duel", "_ll_fwd", "_r_cross", "sdelta_score")) for nm in fg.sensor_names)
 
-    # Corrupt non-DB rows to extreme +999 scores -> predict_j_max MUST be 0.0 ULP identical!
+    # Corrupt SA_wri rows to extreme +999 scores -> predict_j_max MUST be 0.0 ULP identical!
     df_ext_hi = df_ext.with_columns(
-        pl.when(~pl.col("is_db")).then(pl.lit(999.0)).otherwise(pl.col("su31_score")).alias("su31_score"),
-        pl.when(~pl.col("is_db")).then(pl.lit(999.0)).otherwise(pl.col("sdelta_score")).alias("sdelta_score"),
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(999.0)).otherwise(pl.col("su31_score")).alias("su31_score"),
+        pl.when(pl.col("is_wri_stagea")).then(pl.lit(999.0)).otherwise(pl.col("su31_r_cross")).alias("su31_r_cross"),
     )
     feats_hi = extract_clean_slim_features(df_ext_hi, slim_engines=True, extra_physics_cols=ecols)
     j1 = fg.predict_j_max(feats_with_wri)
