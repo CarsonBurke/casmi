@@ -353,8 +353,38 @@ def test_zero_missing_transitive_imports_on_repo() -> None:
 def test_h2_embargo_mask_fails_closed_on_wrong_sha256(tmp_path: Path) -> None:
     bad_mask = tmp_path / "bad_mask.npy"
     np.save(bad_mask, np.array([True, False], dtype=np.bool_))
-    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+    with pytest.raises(ValueError, match="H2 embargo mask SHA-256 mismatch"):
         load_h2_embargo_alias_closure_keys(bad_mask, tmp_path, workers=1)
+
+    # Real pinned mask + wrong structures.parquet SHA-256 must also fail closed!
+    real_mask = REPO_ROOT / "../../data/splits/h2_embargo_mask_library_open_v2.npy"
+    if not real_mask.is_file():
+        real_mask = REPO_ROOT / "data/splits/h2_embargo_mask_library_open_v2.npy"
+    if real_mask.is_file():
+        pl.DataFrame({"mol_id": [0], "key": ["AAAAAAAAAAAAAA"], "smiles": ["CCO"]}).write_parquet(
+            tmp_path / "structures.parquet"
+        )
+        with pytest.raises(ValueError, match="structures.parquet SHA-256 mismatch"):
+            load_h2_embargo_alias_closure_keys(real_mask, tmp_path, workers=1)
+
+
+def test_h2_embargo_two_pass_surviving_alias_closure(tmp_path: Path) -> None:
+    """Surviving unmasked row sharing canonical metric_key(smiles) with a masked row gets its stored key blocked."""
+    mask_p = tmp_path / "mask.npy"
+    np.save(mask_p, np.array([True, False, False], dtype=np.bool_))
+    pl.DataFrame(
+        {
+            "mol_id": [0, 1, 2],
+            "key": ["MASKEDKEY00001", "SURVIVINGALIAS", "UNRELATEDKEY01"],
+            # Row 0 (masked) and Row 1 (surviving) are both ethanol (same canonical metric_key!)
+            "smiles": ["CCO", "OCC", "CCCCCO"],
+            "train_ik14s": [["MASKEDKEY00001"], ["SURVIVINGALIAS"], ["UNRELATEDKEY01"]],
+        }
+    ).write_parquet(tmp_path / "structures.parquet")
+    keys, _ = load_h2_embargo_alias_closure_keys(mask_p, tmp_path, workers=1, verify_pinned_sha256=False)
+    assert "MASKEDKEY00001" in keys
+    assert "SURVIVINGALIAS" in keys
+    assert "UNRELATEDKEY01" not in keys
 
 
 def test_run_v15_stage_parser_exists() -> None:

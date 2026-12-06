@@ -108,6 +108,7 @@ PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
 }
 
 PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
+PINNED_LIB2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
 
 FALLBACK_SMILES = "CCO"
 # 25 distinct valid canonical fallback SMILES so post-padding rows ALWAYS have 25 unique SMILES.
@@ -174,31 +175,46 @@ def load_h2_embargo_alias_closure_keys(
     c1_corpus_dir: Path,
     *,
     workers: int = 4,
+    verify_pinned_sha256: bool = True,
 ) -> tuple[set[str], str]:
-    """Fail-closed loader for the pinned opaque H2 embargo mask (`library_open_v2`) full alias closure.
+    """Fail-closed loader for the pinned opaque H2 embargo mask (`library_open_v2`) 2-pass alias closure.
 
-    Verifies `sha256(mask_path) == PINNED_H2_EMBARGO_MASK_SHA256`, then computes the full
-    tautomer-canonical `casmi.chem.metric_keys()` + `train_ik14s` alias closure of masked
-    `library_open_v2` owners (matching `filter_clean_libopen2_structures()`).
+    Verifies pinned SHA-256 digests of BOTH `mask_path` (`PINNED_H2_EMBARGO_MASK_SHA256`) and
+    `c1_corpus_dir/structures.parquet` (`PINNED_LIB2_STRUCTURES_SHA256`), computes the full
+    tautomer-canonical `casmi.chem.metric_keys()` + `train_ik14s` alias closure of masked owners,
+    and runs a 2nd pass over surviving unmasked rows so any surviving row whose canonical
+    `metric_key(smiles)` or `train_ik14s` hits the closure also has its stored `key` blocked.
     """
     mp = Path(mask_path)
     if not mp.is_file():
         raise FileNotFoundError(f"[h2_embargo] Missing H2 embargo mask: {mp}")
     obs_sha = sha256_file(mp)
-    if obs_sha != PINNED_H2_EMBARGO_MASK_SHA256:
+    if verify_pinned_sha256 and obs_sha != PINNED_H2_EMBARGO_MASK_SHA256:
         raise ValueError(
             f"[h2_embargo] FAIL-CLOSED: H2 embargo mask SHA-256 mismatch: "
             f"observed={obs_sha} expected={PINNED_H2_EMBARGO_MASK_SHA256} ({mp})"
         )
-    h2_drop = np.asarray(np.load(mp), dtype=np.bool_)
     st_path = check_unsealed(c1_corpus_dir / "structures.parquet")
+    if not st_path.is_file():
+        raise FileNotFoundError(f"[h2_embargo] Missing library structures.parquet: {st_path}")
+    st_sha = sha256_file(st_path)
+    if verify_pinned_sha256 and st_sha != PINNED_LIB2_STRUCTURES_SHA256:
+        raise ValueError(
+            f"[h2_embargo] FAIL-CLOSED: library_open_v2/structures.parquet SHA-256 mismatch: "
+            f"observed={st_sha} expected={PINNED_LIB2_STRUCTURES_SHA256} ({st_path})"
+        )
+    h2_drop = np.asarray(np.load(mp, allow_pickle=False), dtype=np.bool_)
     st = pl.read_parquet(st_path)
     if st.height != len(h2_drop):
         raise RuntimeError(f"[h2_embargo] FAIL-CLOSED: structures.parquet height {st.height} != mask len {len(h2_drop)}")
     if "mol_id" in st.columns and not np.array_equal(st["mol_id"].to_numpy(), np.arange(st.height)):
         raise RuntimeError("[h2_embargo] FAIL-CLOSED: library_open_v2 structures.parquet mol_id is not 0..N-1 aligned")
 
-    dropped = st.with_columns(pl.Series("_h2_drop", h2_drop)).filter(pl.col("_h2_drop"))
+    st_flagged = st.with_columns(pl.Series("_h2_drop", h2_drop))
+    dropped = st_flagged.filter(pl.col("_h2_drop"))
+    surviving = st_flagged.filter(~pl.col("_h2_drop"))
+
+    # Pass 1: masked owners -> stored key + train_ik14s + canonical metric_keys(smiles)
     alias_keys: set[str] = {_decode_ik14(k) for k in dropped["key"].drop_nulls().to_list() if k}
     if "train_ik14s" in dropped.columns:
         exploded = (
@@ -212,6 +228,28 @@ def load_h2_embargo_alias_closure_keys(
     if dropped_smis:
         alias_keys.update(_decode_ik14(k) for k in chem_metric_keys(dropped_smis, workers=min(int(workers), 4)) if k)
     alias_keys.discard("")
+
+    # Pass 2: surviving unmasked rows whose canonical metric_key(smiles) or train_ik14s hits
+    # `alias_keys` must ALSO have their stored `key` (and aliases) added to `alias_keys`!
+    if surviving.height > 0 and alias_keys:
+        surv_keys = [_decode_ik14(k) for k in surviving["key"].to_list()]
+        surv_smis = [str(s or "") for s in surviving["smiles"].to_list()]
+        surv_mkeys = [
+            _decode_ik14(k) for k in chem_metric_keys(surv_smis, workers=min(int(workers), 4))
+        ]
+        surv_train_al = surviving["train_ik14s"].to_list() if "train_ik14s" in surviving.columns else [None] * surviving.height
+        extra: set[str] = set()
+        for sk, mk, al in zip(surv_keys, surv_mkeys, surv_train_al, strict=True):
+            al_dec = [_decode_ik14(a) for a in (al or ()) if a]
+            if (mk and mk in alias_keys) or any(a in alias_keys for a in al_dec):
+                if sk:
+                    extra.add(sk)
+                if mk:
+                    extra.add(mk)
+                extra.update(al_dec)
+        alias_keys.update(extra)
+        alias_keys.discard("")
+
     return alias_keys, obs_sha
 
 
