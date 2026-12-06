@@ -31,6 +31,7 @@ from scripts.forward_v6.build_libopen2_epoch import (  # noqa: E402
     I_H,
     I_O,
     count_edges_exact_cpu,
+    filter_clean_libopen2_structures,
     write_packed_spectra_fast,
 )
 from scripts.forward_v6.train_v6 import build_v6_scan_weights  # noqa: E402
@@ -188,3 +189,32 @@ def test_v6_scan_weights_and_dropin_checkpoint(tmp_path: Path) -> None:
     ckpt_p = tmp_path / "dummy_v6.pt"
     torch.save({"config": {"format": "casmi-forward-v5-physics-v1", "model": cfg.__dict__}, "weights": {}}, ckpt_p)
     assert is_forward_v5_checkpoint(ckpt_p)
+
+
+def test_filter_clean_libopen2_structures_enforces_h2_alias_closure() -> None:
+    """Opaque-H2 alias closure must drop both tautomer canonical metric_key aliases and train_ik14s aliases."""
+    # 2-pyridone vs 2-hydroxypyridine share canonical metric_key() despite different raw InChIKey14s
+    st = pl.DataFrame(
+        {
+            "mol_id": [0, 1, 2, 3],
+            "key": ["UBQKCCHYAOITMY", "FAKEKEYTWO0001", "FAKEKEYTHREE02", "BSYNRYMUTXBXSQ"],
+            "smiles": [
+                "O=c1cccc[nH]1",        # mol 0: dropped by h2_drop
+                "Oc1ccccn1",            # mol 1: tautomer of mol 0 (h2_drop=False, raw key differs!)
+                "CCO",                  # mol 2: clean smiles, but train_ik14s hits mol 0's alias
+                "CC(=O)Oc1ccccc1C(=O)O",  # mol 3: genuinely clean aspirin
+            ],
+            "mass": [95.037, 95.037, 46.042, 180.042],
+            "train_ik14s": [
+                ["UBQKCCHYAOITMY", "ALIASFROMH2000"],
+                ["FAKEKEYTWO0001"],
+                ["FAKEKEYTHREE02", "ALIASFROMH2000"],
+                ["BSYNRYMUTXBXSQ"],
+            ],
+        }
+    )
+    h2_drop = np.array([True, False, False, False], dtype=np.bool_)
+    st_clean, stats = filter_clean_libopen2_structures(st, h2_drop, set(), set(), workers=1)
+    assert st_clean["mol_id"].to_list() == [3]
+    assert stats["n_alias_dropped_post_mask"] == 2
+    assert stats["n_clean_owners"] == 1

@@ -475,15 +475,45 @@ def collect_v4_h2_clean_libopen2(data_root: Path) -> tuple[pl.DataFrame, dict]:
     if disallowed:
         raise RuntimeError(f"Disallowed libraries present in filtered library_open_v2: {sorted(disallowed)}")
 
-    # Hard zero-exposure assertions
+    # Hard zero-exposure assertions (including independent post-join opaque-H2 alias closure check)
+    from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
+
     retained_keys = set(scans_df["key"].unique().to_list())
     v4_leaks = len(retained_keys & all_blocked)
     h2_leaks = int(h2_drop[scans_df["mol_id"].to_numpy()].sum())
     copy_leaks = int(scan_veto[scans_df["scan_id"].to_numpy()].sum())
     owner_leaks = len(set(scans_df["mol_id"].unique().to_list()) & blk_owners)
-    if v4_leaks or h2_leaks or copy_leaks or owner_leaks:
+
+    dropped_st = st.filter(pl.Series(h2_drop))
+    h2_alias_keys: set[str] = {str(k) for k in dropped_st["key"].drop_nulls().to_list() if k}
+    if "train_ik14s" in dropped_st.columns:
+        h2_alias_keys.update(
+            str(k)
+            for k in dropped_st.select("train_ik14s")
+            .explode("train_ik14s", empty_as_null=True)["train_ik14s"]
+            .drop_nulls()
+            .to_list()
+            if k
+        )
+    dropped_smis = [str(s) for s in dropped_st["smiles"].drop_nulls().to_list() if s]
+    if dropped_smis:
+        h2_alias_keys.update(k for k in canonical_metric_keys_for_smiles(dropped_smis, workers=max(1, grant())) if k)
+    full_blocked_check = all_blocked | h2_alias_keys
+
+    surv_mol_ids = set(scans_df["mol_id"].unique().to_list())
+    surv_st = st.filter(pl.col("mol_id").is_in(list(surv_mol_ids)))
+    surv_mkeys = canonical_metric_keys_for_smiles(surv_st["smiles"].to_list(), workers=max(1, grant()))
+    alias_leaks = sum(1 for k in surv_st["key"].to_list() if str(k) in full_blocked_check)
+    alias_leaks += sum(1 for mk in surv_mkeys if (not mk) or (mk in full_blocked_check))
+    if "train_ik14s" in surv_st.columns:
+        for al in surv_st["train_ik14s"].to_list():
+            if al and any(str(a) in full_blocked_check for a in al if a):
+                alias_leaks += 1
+
+    if v4_leaks or h2_leaks or copy_leaks or owner_leaks or alias_leaks:
         raise RuntimeError(
-            f"EXPOSURE VIOLATION: v4={v4_leaks}, h2={h2_leaks}, copy={copy_leaks}, owner={owner_leaks}"
+            f"EXPOSURE VIOLATION: v4={v4_leaks}, h2={h2_leaks}, copy={copy_leaks}, "
+            f"owner={owner_leaks}, h2_alias_closure={alias_leaks}"
         )
 
     audit_info = {
@@ -495,6 +525,8 @@ def collect_v4_h2_clean_libopen2(data_root: Path) -> tuple[pl.DataFrame, dict]:
         "v4_strict_receipt": v4_rec,
         "v4_leak_check": 0,
         "h2_mask_leak_check": 0,
+        "h2_alias_closure_leak_check": 0,
+        "h2_alias_closure_stats": alias_stats,
         "copy_scan_leak_check": 0,
         "owner_leak_check": 0,
         "allowed_libs_verified": sorted(seen_libs),
@@ -555,6 +587,7 @@ def open_libopen2_epoch(path: Path) -> LibOpen2Epoch:
     if (
         audit["v4_leak_check"] != 0
         or audit["h2_mask_leak_check"] != 0
+        or audit.get("h2_alias_closure_leak_check", 0) != 0
         or audit["copy_scan_leak_check"] != 0
         or audit["owner_leak_check"] != 0
     ):
@@ -888,6 +921,8 @@ def build_epoch(
         "compressed_gib": round(manifest["storage"]["compressed_bytes"] / 2**30, 3),
         "v4_leak_check": audit_info["v4_leak_check"],
         "h2_mask_leak_check": audit_info["h2_mask_leak_check"],
+        "h2_alias_closure_leak_check": audit_info["h2_alias_closure_leak_check"],
+        "h2_alias_closure_stats": audit_info["h2_alias_closure_stats"],
         "usage": scope.report(),
         "seconds": round(time.monotonic() - t0, 2),
     }

@@ -276,6 +276,11 @@ def run_v6(
         "audit": {
             "v4_leak_check": epoch.manifest["audit"]["v4_leak_check"],
             "h2_mask_leak_check": epoch.manifest["audit"]["h2_mask_leak_check"],
+            **(
+                {"h2_alias_closure_leak_check": epoch.manifest["audit"]["h2_alias_closure_leak_check"]}
+                if "h2_alias_closure_leak_check" in epoch.manifest["audit"]
+                else {}
+            ),
             "copy_scan_leak_check": epoch.manifest["audit"]["copy_scan_leak_check"],
             "owner_leak_check": epoch.manifest["audit"]["owner_leak_check"],
             "h2_mask_sha256": epoch.manifest["audit"]["h2_mask_sha256"],
