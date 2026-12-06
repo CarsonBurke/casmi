@@ -1145,3 +1145,55 @@ def test_v22_pass2_tail_never_displaces_stagea_in_top25() -> None:
     assert float(np.max(sc[p2_mask])) < float(np.min(sc[sa_mask]))
     # Top-25 must contain all 20 DB + 5 Stage-A rows and 0 Pass-2 rows!
     assert int(iss["is_pass2"].sum()) == 0
+
+
+def test_v22_duplicate_winning_db_row_bit_identical() -> None:
+    """Duplicating the winning DB row on a serving slate with Pass-2 candidates must leave
+    `issue_top25` ranks and scores bit-for-bit invariant (zero log(2) dilution or margin collapse)."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=3, seed=131).with_columns(
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("is_db")).then(1.0)
+        .otherwise(4.5).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.85)
+        .when(pl.col("is_db")).then(0.30)
+        .otherwise(0.80).alias("fwd6_explained"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("is_db")).then(0.5)
+        .otherwise(0.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(5.0)
+        .when(pl.col("is_db")).then(0.5)
+        .otherwise(0.0).alias("e2e_v2_score"),
+    )
+    dup_win = df.filter(pl.col("metric_key") == "Q1_DB_0")
+    df_dup = pl.concat([df, dup_win], how="vertical")
+
+    feats_base = extract_clean_slim_features(df, slim_engines=True)
+    feats_dup = extract_clean_slim_features(df_dup, slim_engines=True)
+
+    # Constant-per-row-feature booster so any difference comes purely from issuance / DB normalization / arbiter!
+    class _FixedScoreBooster:
+        def __init__(self, key_scores: dict[str, float], keys: list[str]) -> None:
+            self._s = np.array([key_scores[k] for k in keys], dtype=np.float64)
+
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            return self._s[: len(x)].copy()
+
+    kmap = {"Q1_DB_0": 3.0, "Q1_DB_1": 0.5, "Q1_DB_2": 0.2, "Q1_DB_3": 0.0, "Q1_P2_0": 0.0, "Q1_P2_1": 0.0, "Q1_P2_2": 0.0}
+    issuer_base = _make_stub_issuer(feats_base, fg_bias=+6.0, abs_bias=-0.10)
+    issuer_dup = _make_stub_issuer(feats_dup, fg_bias=+6.0, abs_bias=-0.10)
+    for iss_obj, f_obj in ((issuer_base, feats_base), (issuer_dup, feats_dup)):
+        iss_obj.folds[0].u_phys_booster = _FixedScoreBooster(kmap, f_obj.metric_keys)
+        iss_obj.folds[0].u_full_booster = _FixedScoreBooster(kmap, f_obj.metric_keys)
+        # Give db_absent_model a strong negative weight on db_u_full_margin so margin collapse would trigger Pass-2!
+        iss_obj.folds[0].db_absent_model.coef[0] = -2.5
+
+    comp_base = issuer_base.predict_components(feats_base)
+    comp_dup = issuer_dup.predict_components(feats_dup)
+    assert float(comp_base["p_absent_db"][0]) == float(comp_dup["p_absent_db"][0])
+
+    iss_base, _, _, _ = issuer_base.issue_top25_from_components(feats_base, comp_base, k=25)
+    iss_dup, _, _, _ = issuer_dup.issue_top25_from_components(feats_dup, comp_dup, k=25)
+    assert iss_base.filter(pl.col("rank") == 1)["metric_key"].to_list() == ["Q1_DB_0"]
+    assert iss_base["metric_key"].to_list() == iss_dup["metric_key"].to_list()
+    assert iss_base["rank"].to_list() == iss_dup["rank"].to_list()
+    assert np.array_equal(iss_base["score"].to_numpy(), iss_dup["score"].to_numpy())

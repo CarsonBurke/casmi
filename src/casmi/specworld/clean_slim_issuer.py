@@ -238,6 +238,36 @@ def _log_softmax_1d(x: np.ndarray) -> np.ndarray:
     return (x - mx) - math.log(max(float(ex.sum()), 1e-12))
 
 
+def _dedup_by_key_max(vals: np.ndarray, keys: Sequence[str]) -> tuple[list[str], np.ndarray]:
+    """Aggregate row scores by canonical `metric_key` (`max` per key) in deterministic sorted key order."""
+    by_key: dict[str, float] = {}
+    for v, k in zip(vals.tolist(), keys, strict=True):
+        fv = float(v)
+        prev = by_key.get(k)
+        if prev is None or fv > prev:
+            by_key[k] = fv
+    ukeys = sorted(by_key.keys())
+    return ukeys, np.array([by_key[k] for k in ukeys], dtype=np.float64)
+
+
+def _dedup_log_softmax_1d(scores: np.ndarray, keys: Sequence[str], temp: float) -> np.ndarray:
+    """Compute log-softmax strictly over deduplicated canonical `metric_key`s (`max` per key)
+    before mapping back to rows, so duplicate DB rows never dilute `best_db_lp` or shift ranks."""
+    t = max(float(temp), 0.1)
+    if len(scores) <= 1:
+        return _log_softmax_1d(scores / t)
+    ukeys, uvals = _dedup_by_key_max(scores, keys)
+    if len(ukeys) == len(scores):
+        return _log_softmax_1d(scores / t)
+    ulp = _log_softmax_1d(uvals / t)
+    key_to_max = dict(zip(ukeys, uvals.tolist(), strict=True))
+    key_to_lp = dict(zip(ukeys, ulp.tolist(), strict=True))
+    return np.array(
+        [key_to_lp[k] + (float(s) - key_to_max[k]) / t for s, k in zip(scores.tolist(), keys, strict=True)],
+        dtype=np.float64,
+    )
+
+
 @dataclass
 class RegularizedLogisticModel:
     """Low-DOF L2-regularized logistic regression (pure NumPy/SciPy, JSON-serializable)."""
@@ -1251,15 +1281,18 @@ def build_query_arbiter_features(
         nd_idx = idx[(~feats.is_db[idx]) & feats.is_stagea[idx]]
 
         if len(db_idx) > 0:
-            _, db_marg, db_ent = _top1_margin_ent(u_full[db_idx])
-            _, db_pmarg, _ = _top1_margin_ent(u_phys[db_idx])
+            db_keys = [feats.metric_keys[int(r)] for r in db_idx]
+            u_db_keys, uf_db_uniq = _dedup_by_key_max(u_full[db_idx], db_keys)
+            _, up_db_uniq = _dedup_by_key_max(u_phys[db_idx], db_keys)
+            _, db_marg, db_ent = _top1_margin_ent(uf_db_uniq)
+            _, db_pmarg, _ = _top1_margin_ent(up_db_uniq)
             db_f6 = _safe_max(feats.raw_fwd6_lce[db_idx], -5.0)
             db_f6e = _safe_max(feats.raw_fwd6_expl[db_idx], 0.0)
             db_e10 = _safe_max(feats.raw_e2e10[db_idx], -5.0)
             db_ana = _safe_max(feats.raw_ana_lib[db_idx], 0.0)
             db_c1 = float(np.max(np.where(feats.c1_verified_hi[db_idx] | feats.c1_verified_t2[db_idx], feats.c1_prob_raw[db_idx], 0.0)))
             db_c1_hi = 1.0 if feats.c1_verified_hi[db_idx].any() else 0.0
-            log_ndb = math.log1p(float(len(db_idx)))
+            log_ndb = math.log1p(float(len(u_db_keys)))
         else:
             db_marg, db_ent, db_pmarg = 0.0, 1.0, 0.0
             db_f6, db_f6e, db_e10 = -5.0, 0.0, -5.0
@@ -2160,11 +2193,12 @@ class CleanSlimStackIssuer:
             sa_r1 = False
             p2_r1 = False
             if has_db and s_db_in is not None:
+                db_keys_q = [feats.metric_keys[int(r)] for r in idx[is_db_q]]
                 if has_nd_sa:
                     pi_eff = float(np.clip(fge_q * pi_sa_q, 1e-4, 0.995))
                     if has_c1_hi:
                         pi_eff = min(pi_eff, 0.01)
-                    lp_db = math.log(1.0 - pi_eff) + _log_softmax_1d(s_db_in / max(t_db, 0.1))
+                    lp_db = math.log(1.0 - pi_eff) + _dedup_log_softmax_1d(s_db_in, db_keys_q, t_db)
                     lk_out[is_db_q] = lp_db
                     best_db_lp = float(np.max(lp_db))
 
@@ -2208,7 +2242,7 @@ class CleanSlimStackIssuer:
                     if float(np.max(lp_nd)) > best_db_lp:
                         sa_r1 = True
                 else:
-                    lp_db = _log_softmax_1d(s_db_in / max(t_db, 0.1))
+                    lp_db = _dedup_log_softmax_1d(s_db_in, db_keys_q, t_db)
                     lk_out[is_db_q] = lp_db
                     best_db_lp = float(np.max(lp_db))
             elif has_nd_sa:
@@ -2351,13 +2385,18 @@ class CleanSlimStackIssuer:
                     z_ana = np.zeros(nv, dtype=np.float64)
                 s_p2_q = z_lce + 0.55 * z_expl + 0.45 * p2_fh + 1.15 * z_ana + p2_rb
 
-                # Apples-to-apples fwd6_lce margin vs best DB row
+                # Apples-to-apples fwd6_lce margin vs best DB row (deduped by canonical metric_key!)
                 if has_db:
-                    db_lce = feats.raw_fwd6_lce[idx[is_db_q]]
-                    db_lce_fin = db_lce[np.isfinite(db_lce)]
-                    if len(db_lce_fin) > 0:
-                        db_max_lce = float(np.max(db_lce_fin))
-                        db_sd_lce = max(float(np.std(db_lce_fin)), 1.50)
+                    db_rows_q = idx[is_db_q]
+                    db_lce = feats.raw_fwd6_lce[db_rows_q]
+                    fin_m = np.isfinite(db_lce)
+                    if fin_m.any():
+                        _, db_lce_uniq = _dedup_by_key_max(
+                            db_lce[fin_m],
+                            [feats.metric_keys[int(r)] for r in db_rows_q[fin_m]],
+                        )
+                        db_max_lce = float(np.max(db_lce_uniq))
+                        db_sd_lce = max(float(np.std(db_lce_uniq)), 1.50)
                         p2_fwd6_margin = np.where(
                             np.isfinite(p2_lce),
                             np.clip((p2_lce - db_max_lce) / db_sd_lce, -6.0, 6.0),

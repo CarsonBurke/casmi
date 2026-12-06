@@ -3,7 +3,7 @@ date: 2026-12-06
 line: specworld
 arm: clean-slim-issuer-v22-arbitration
 status: completed
-result: "100% CPU 3-Counterfactual Arbitration Audit & Clean Slim-Stack Issuer v2.2 on frozen 5-engine tape (C1 v5 + SpecUni v31 Stage 1 + SpecDelta v2, ZERO s2/pc_sids/in_library, mlq 33424, 158.8s, 525.1 CPU-s, 2.73 GB anon peak): 4 pure W1-OOF arbitration fixes (c1_veto_revert_gap=2.25, Pass-2 tail-gating when has_nd_sa=True & fge>0, sa_low_ch_cap=4 in jdiff<0.85, prior_trust disagreement guard) STRICTLY IMPROVED EVERY PANEL SIMULTANEOUSLY vs v2.1 with ZERO DB-vs-C3 trade-off: W1_EnvNP_DB 0.95062->0.95427 (+0.00365, vs v13 0.95447), W1 C2 0.87328->0.87521 (+0.00193, +0.01968 vs v13 [95% CI +0.0082..+0.0313]), W1 C1 0.87324 (+0.03947 vs v13 [95% CI +0.0039..+0.0771]), W1 C3 0.48257->0.48299 (+0.00042), W1 C3/np 0.69156->0.69268 (+0.00112), W1 C3/np DB-only 0.38682, H1 0.55076->0.55709 (+0.00633, vs v13 0.55767), NP500 0.82448->0.82560 (+0.00112, R1 theft 4->2/500, p2_entered_top25 1433->274), BMG 0.73392->0.73675 (+0.00283). ALL 3 SwapGuard gates STRICT PASS (term_perm 0.07895<=0.095, common_rho 0.02959 [429/500=85.8%], perm_c1_fp 0; db_perm 0.09426<=0.100; u_phys_perm 0.09340<=0.100). 21/21 pytest + ruff clean."
+result: "100% CPU 3-Counterfactual Arbitration Audit & Clean Slim-Stack Issuer v2.2 on frozen 5-engine tape (C1 v5 + SpecUni v31 Stage 1 + SpecDelta v2, ZERO s2/pc_sids/in_library, post-P1 parity mlq 33434, 158.2s, 2.58 GB anon peak): 4 pure W1-OOF arbitration fixes + deterministic/deduplicated key-level DB normalization (c1_veto_revert_gap=2.25, Pass-2 tail-gating below min(DB, Stage-A) when has_nd_sa=True & fge>0, sa_low_ch_cap=4 in jdiff<0.85, prior_trust key-deduped disagreement guard, DB key-deduped log-softmax/arbiter/lce) STRICTLY IMPROVED EVERY PANEL SIMULTANEOUSLY vs v2.1 with ZERO DB-vs-C3 trade-off: W1_EnvNP_DB 0.95062->0.95427 (+0.00365, vs v13 0.95447), W1 C2 0.87328->0.87521 (+0.00193, +0.01968 vs v13), W1 C1 0.87324 (+0.03947 vs v13), W1 C3 0.48257->0.48296 (+0.00039), W1 C3/np DB-only 0.38682, H1 0.55076->0.55709 (+0.00633, vs v13 0.55767), NP500 0.82448->0.82560 (+0.00112, R1 theft 4->2/500), BMG 0.73392->0.73674 (+0.00282). ALL 3 SwapGuard gates STRICT PASS (term_perm 0.07895<=0.095, common_rho 0.02959 [429/500=85.8%], perm_c1_fp 0; db_perm 0.09426<=0.100; u_phys_perm 0.09340<=0.100). 24/24 pytest + ruff clean."
 topics:
   - architecture
   - decision-layer-2q
@@ -100,4 +100,12 @@ Based on the attribution, we will implement ONE clean, principled W1-OOF fix (`I
   - DB-Roster: `right = 0.78110`, `perm = 0.09426 <= 0.100`, `med_rho = 0.03322`.
   - Pure-Physics: `right = 0.68572`, `perm = 0.09340 <= 0.100`, `med_rho = 0.09292`.
 - **Tests & Lint:** `21/21` `pytest tests/test_clean_slim_stack_issuer.py` passed (`mlq 33430`, 3.21s, 0.51 GB peak anon), `ruff check` clean.
+
+### 2026-12-06 Post-Audit Hardening & Parity Verification (`codex-retainer` Rounds 1-3, `mlq 33434`)
+- Hardened `prior_trust` (per-`metric_key` max aggregation + `(-score, metric_key)` tie-break), Pass-2 tail ceiling (`min(min_db, min_sa) - 1e-3`), and pre-normalization DB canonical `metric_key` deduplication (`_dedup_log_softmax_1d`, `build_query_arbiter_features`, and `db_lce` std in `p2_fwd6_margin`) so exact duplicate DB rows are bit-for-bit invariant.
+- **Post-fix full eval (`mlq 33434`, `158.19s`, `2.58 GB` peak anon, receipt `data/tmp/clean_slim_issuer_v22_arbitration_20261206/eval_v22_r4/eval_report.json`):**
+  - `W1_EnvNP_DB = 0.95427`, `W1 C2 = 0.87521`, `W1 C1 = 0.87324`, `W1 C3 = 0.48296`, `W1_All = 0.71151`, `H1 = 0.55709`, `NP500 = 0.82560`, `BMG = 0.73674`, `W1 C3/np DB-only = 0.38682`, `z_np_dbdecoys = 0.03314`, `z_np_emptydb = 0.05564`.
+  - **SwapGuard (ALL 3 GATES STRICT PASS, bit-identical to `mlq 33424`):** Terminal `right 0.77021 / perm 0.07895 <= 0.095 / union_rho -0.85173 / common_rho 0.02959 / perm_c1_fp 0`; DB-Roster `perm 0.09426 <= 0.100 / rho 0.03322`; Pure-Physics `perm 0.09340 <= 0.100 / rho 0.09292`.
+- **Tests & Lint:** `24/24` `pytest tests/test_clean_slim_stack_issuer.py` passed (`mlq 33433`, 2.94s, 0.52 GB peak anon), `ruff check` clean.
+
 
