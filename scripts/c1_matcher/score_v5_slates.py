@@ -143,6 +143,7 @@ def main() -> None:
         clean_structs,
         precursor_da=args.precursor_da,
         quarantine=True,
+        quarantine_active_only=True,
         exclude_same_lib=True,
         exclude_keys=h2_blocked_keys,
         allow_cross_polarity=True,
@@ -193,7 +194,7 @@ def main() -> None:
     w1_perm_bags = w1_bags.with_columns(qid=pl.col("qid").replace_strict(shift_map))
     w1_sg_pairs, _ = build_live_c1_pairs(
         w1_df, w1_perm_bags, lib_store, ref_store, clean_structs,
-        precursor_da=args.precursor_da, quarantine=True, exclude_same_lib=True,
+        precursor_da=args.precursor_da, quarantine=True, quarantine_active_only=True, exclude_same_lib=True,
         exclude_keys=h2_blocked_keys, allow_cross_polarity=True, allow_inferred_high_res=allow_inf_hr,
     )
     w1_sg_sc = score_candidate_pairs_bag_graph(

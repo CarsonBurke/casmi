@@ -80,6 +80,7 @@ def load_c1_matcher_checkpoint(
         model_bg.eval()
         meta = {
             "arch": "c1_bag_graph",
+            "arch_version": int(getattr(cfg_bg, "arch_version", 4)),
             "ckpt": str(p),
             "params": int(sum(param.numel() for param in model_bg.parameters())),
             "cal_temp": round(float(model_bg.cal_temp.item()), 4),

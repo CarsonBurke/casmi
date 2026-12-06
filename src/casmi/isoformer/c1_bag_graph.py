@@ -72,19 +72,26 @@ H_MASS = float(MONOISOTOPIC["H"])
 DEFAULT_P_MAX_V4 = 64
 DEFAULT_S_Q_MAX = 8
 DEFAULT_S_R_MAX = 8
+DEFAULT_S_R_MAX_V6 = 12
 
 IDF_N_BINS = 40000
 IDF_BIN_DA = 0.05  # covers 0 .. 2000 Da at 0.05 Da resolution (160 KB buffer)
 
 SCAN_PEAK_DIM = 10
+SCAN_PEAK_DIM_V6 = 14  # 10 base + 4 base-peak-swap-invariant intensity features
 SCAN_CTX_DIM = 12
 PAIR_BIAS_DIM_V4 = 18
 PAIR_CTX_DIM_V4 = PAIR_CTX_DIM + 6  # 34
+PAIR_CTX_DIM_V6 = PAIR_CTX_DIM + 14  # 42 (+8 sub-ppm coherence, int-corr, matched/unmatched IDF, sqrt-cos, log-nm)
 COMP_PEAK_DIM = 19  # 10 base + 4 cross-scan repro + 5 candidate graph-frag support
+COMP_PEAK_DIM_V6 = 23  # 14 v6 scan_peak + 4 cross-scan repro + 5 candidate graph-frag support
 COMP_BIAS_DIM = 16
 MOL_FEAT_DIM = 24  # 17 formula + 7 MolStore graph topology
 GRAPH_VERIF_DIM = 14
 GRID_STAT_DIM = 12
+GRID_STAT_DIM_V6 = 18  # 12 base + 6 info-content/coherence/contradiction stats
+COMP_REL_DIM = 6
+COMP_REL_DIM_V6 = 10  # 6 base + 4 Bayes LSE / IDF-cos margin / unm-Q margin / log-nm
 
 _ADDUCT_KIND_IDX = {name: i for i, name in enumerate(ADDUCT_KINDS)}
 _ELEM_TEN = ("C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I")
@@ -743,12 +750,20 @@ def _extract_one_scan_v4(
         sum_rel = 0.0
         sum_rel_nl = 0.0
         for rk in range(n_take):
+            rel_rk = -neg_fv[ord_f[rk]]
+            sum_rel += rel_rk
+        sqrt_sum_rel = math.sqrt(max(sum_rel, 1e-12))
+        med_rel = -neg_fv[ord_f[n_take // 2]]
+        log_med_rel = math.log(max(med_rel, 1e-6))
+        cum_rel = 0.0
+        d_pk = peak_feat.shape[2]
+        for rk in range(n_take):
             idx = ord_f[rk]
             m_f = fm[idx]
             rel_f = -neg_fv[idx]
             nl_f = max(0.0, pmz - m_f) if pmz_ok else 0.0
-            sum_rel += rel_f
             sum_rel_nl += rel_f * nl_f
+            cum_rel += rel_f
             peak_mask[s_idx, out_pos] = True
             peak_mz[s_idx, out_pos] = np.float32(m_f)
             peak_nl[s_idx, out_pos] = np.float32(nl_f)
@@ -762,6 +777,12 @@ def _extract_one_scan_v4(
             peak_feat[s_idx, out_pos, 7] = np.float32(m_f - math.floor(m_f))
             peak_feat[s_idx, out_pos, 8] = np.float32(_lookup_idf(m_f, mz_idf, bin_da))
             peak_feat[s_idx, out_pos, 9] = np.float32(_lookup_idf(nl_f, nl_idf, bin_da))
+            if d_pk >= 14:
+                peak_feat[s_idx, out_pos, 10] = np.float32(math.sqrt(max(rel_f, 0.0)) / sqrt_sum_rel)
+                peak_feat[s_idx, out_pos, 11] = np.float32(1.0 - float(rk) / float(max(n_take, 1)))
+                lr_med = (math.log(max(rel_f, 1e-6)) - log_med_rel) / 5.0
+                peak_feat[s_idx, out_pos, 12] = np.float32(max(-2.0, min(2.0, lr_med)))
+                peak_feat[s_idx, out_pos, 13] = np.float32(min(cum_rel / max(sum_rel, 1e-12), 1.0))
             out_pos += 1
 
         if sum_rel > 0.0:
@@ -791,9 +812,10 @@ def _extract_scans_v4_kernel(
     bin_da: float,
     p_max: int,
     min_rel: float,
+    scan_peak_dim: int = SCAN_PEAK_DIM,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n_s = len(scan_rows)
-    peak_feat = np.zeros((n_s, p_max, SCAN_PEAK_DIM), dtype=np.float32)
+    peak_feat = np.zeros((n_s, p_max, scan_peak_dim), dtype=np.float32)
     peak_mz = np.zeros((n_s, p_max), dtype=np.float32)
     peak_nl = np.zeros((n_s, p_max), dtype=np.float32)
     peak_mask = np.zeros((n_s, p_max), dtype=np.bool_)
@@ -843,6 +865,7 @@ def extract_scans_v4(
     p_max: int = DEFAULT_P_MAX_V4,
     min_rel: float = 0.001,
     bin_da: float = IDF_BIN_DA,
+    scan_peak_dim: int = SCAN_PEAK_DIM,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Extract SpecDenoise ABC top-`p_max` peaks + IDF + physical scan context for unique `scan_rows`."""
     rows_i = np.ascontiguousarray(scan_rows, dtype=np.int64)
@@ -865,6 +888,7 @@ def extract_scans_v4(
         float(bin_da),
         int(p_max),
         float(min_rel),
+        int(scan_peak_dim),
     )
 
 
@@ -935,6 +959,57 @@ def select_stratified_scans(
         if not progressed:
             break
     return np.sort(np.asarray(chosen, dtype=np.int64))
+
+
+def select_matched_stratified_scans(
+    scan_ids: np.ndarray,
+    pols: np.ndarray,
+    akinds: np.ndarray,
+    eff_ces: np.ndarray,
+    match_scores: np.ndarray,
+    match_counts: np.ndarray,
+    max_scans: int,
+    *,
+    k_best: int = 6,
+) -> np.ndarray:
+    """Similarity-guided stratified scan selection (C1 Matcher v6).
+
+    Locks in the top-`k_best` highest-similarity matched scans FIRST (guaranteeing that the
+    best-matching CE / instrument / adduct reference scans are NEVER dropped when a molecule
+    has 10..300 reference scans), then fills the remaining `max_scans - k_best` slots via
+    stratified `(pol, akind, eff_ce)` spread so multi-CE / multi-mode contradictions remain visible.
+
+    Strictly permutation-invariant w.r.t. input ordering of `scan_ids`.
+    """
+    n = len(scan_ids)
+    if n <= max_scans:
+        return np.sort(scan_ids)
+    # Canonicalize by scan_id first for deterministic tie-breaking
+    ord_id = np.argsort(scan_ids)
+    sids = scan_ids[ord_id]
+    p_s = pols[ord_id]
+    ak_s = akinds[ord_id]
+    ec_s = eff_ces[ord_id]
+    sc_s = match_scores[ord_id]
+    mc_s = match_counts[ord_id]
+
+    k_top = min(max(0, int(k_best)), max_scans)
+    if k_top > 0:
+        # Rank descending by (match_score, match_count), ascending by scan_id
+        rank_ord = np.lexsort((sids, -mc_s, -sc_s))
+        top_idx = rank_ord[:k_top]
+        keep_mask = np.zeros(n, dtype=np.bool_)
+        keep_mask[top_idx] = True
+        rem_idx = np.flatnonzero(~keep_mask)
+        top_sids = sids[top_idx]
+        n_rem_want = max_scans - len(top_sids)
+        if n_rem_want > 0 and len(rem_idx) > 0:
+            rem_sids = select_stratified_scans(
+                sids[rem_idx], p_s[rem_idx], ak_s[rem_idx], ec_s[rem_idx], n_rem_want
+            )
+            return np.sort(np.concatenate([top_sids, rem_sids]))
+        return np.sort(top_sids)
+    return select_stratified_scans(sids, p_s, ak_s, ec_s, max_scans)
 
 
 # ---------------------------------------------------------------------------
@@ -1197,6 +1272,10 @@ def _build_one_bag_composite(
     w_g3 = 0.0
     has_g = f1 > f0
 
+    d_scan = s_feat.shape[2]
+    rep_off = d_scan
+    g_off = d_scan + 4
+
     for ci in range(n_cl):
         idx = cl_rep[ci]
         si = raw_scan[idx]
@@ -1211,34 +1290,34 @@ def _build_one_bag_composite(
         out_mz[ci] = np.float32(m)
         out_mz_eq[ci] = np.float32(me)
         out_nl[ci] = np.float32(nl)
-        for d_i in range(SCAN_PEAK_DIM):
+        for d_i in range(d_scan):
             out_feat[ci, d_i] = s_feat[loc, pi, d_i]
         out_feat[ci, 6] = np.float32(float(ci) / float(p_out))
-        out_feat[ci, 10] = cl_mz_repro[ci]
-        out_feat[ci, 11] = cl_nl_repro[ci]
-        out_feat[ci, 12] = cl_max_rel[ci]
-        out_feat[ci, 13] = cl_ce_span[ci]
+        out_feat[ci, rep_off] = cl_mz_repro[ci]
+        out_feat[ci, rep_off + 1] = cl_nl_repro[ci]
+        out_feat[ci, rep_off + 2] = cl_max_rel[ci]
+        out_feat[ci, rep_off + 3] = cl_ce_span[ci]
 
         if has_g and isp == 0:
             g1, g2, g3, gacc, gh = _query_graph_frag_hit(
                 m, nl, float(s_car[loc]), int(s_pol[loc]), parent_mass, f_masses, f_cuts, f0, f1
             )
-            out_feat[ci, 14] = np.float32(g1)
-            out_feat[ci, 15] = np.float32(g2)
-            out_feat[ci, 16] = np.float32(g3)
-            out_feat[ci, 17] = np.float32(gacc)
-            out_feat[ci, 18] = np.float32(gh)
+            out_feat[ci, g_off] = np.float32(g1)
+            out_feat[ci, g_off + 1] = np.float32(g2)
+            out_feat[ci, g_off + 2] = np.float32(g3)
+            out_feat[ci, g_off + 3] = np.float32(gacc)
+            out_feat[ci, g_off + 4] = np.float32(gh)
             w = float(cl_max_rel[ci])
             w_tot += w
             w_g1 += w * g1
             w_g2 += w * g2
             w_g3 += w * g3
         elif has_g and isp == 1:
-            out_feat[ci, 14] = np.float32(1.0)
-            out_feat[ci, 15] = np.float32(1.0)
-            out_feat[ci, 16] = np.float32(1.0)
-            out_feat[ci, 17] = np.float32(1.0)
-            out_feat[ci, 18] = np.float32(1.0)
+            out_feat[ci, g_off] = np.float32(1.0)
+            out_feat[ci, g_off + 1] = np.float32(1.0)
+            out_feat[ci, g_off + 2] = np.float32(1.0)
+            out_feat[ci, g_off + 3] = np.float32(1.0)
+            out_feat[ci, g_off + 4] = np.float32(1.0)
 
     if w_tot > 0.0:
         return w_g1 / w_tot, w_g2 / w_tot, w_g3 / w_tot
@@ -1279,13 +1358,19 @@ def build_cand_bag_composites_and_verif_kernel(
 ]:
     """Build unified `(Q_comp, R_comp)` peak sets + 14-dim graph-verification summaries for all candidates."""
     n_c = len(cand_q_cnt)
-    q_cfeat = np.zeros((n_c, p_comp, COMP_PEAK_DIM), dtype=np.float32)
+    d_scan = q_s_feat.shape[2]
+    d_comp = d_scan + 9
+    rel_col = d_scan + 2
+    g1_col = d_scan + 4
+    g2_col = d_scan + 5
+
+    q_cfeat = np.zeros((n_c, p_comp, d_comp), dtype=np.float32)
     q_cmz = np.zeros((n_c, p_comp), dtype=np.float32)
     q_cmz_eq = np.zeros((n_c, p_comp), dtype=np.float32)
     q_cnl = np.zeros((n_c, p_comp), dtype=np.float32)
     q_cmask = np.zeros((n_c, p_comp), dtype=np.bool_)
 
-    r_cfeat = np.zeros((n_c, p_comp, COMP_PEAK_DIM), dtype=np.float32)
+    r_cfeat = np.zeros((n_c, p_comp, d_comp), dtype=np.float32)
     r_cmz = np.zeros((n_c, p_comp), dtype=np.float32)
     r_cmz_eq = np.zeros((n_c, p_comp), dtype=np.float32)
     r_cnl = np.zeros((n_c, p_comp), dtype=np.float32)
@@ -1360,7 +1445,7 @@ def build_cand_bag_composites_and_verif_kernel(
         for j in range(p_comp):
             if not r_cmask[ci, j] or r_cfeat[ci, j, 5] > 0.5:
                 continue
-            wr = math.sqrt(float(r_cfeat[ci, j, 12])) * (0.2 + float(r_cfeat[ci, j, 8]))
+            wr = math.sqrt(float(r_cfeat[ci, j, rel_col])) * (0.2 + float(r_cfeat[ci, j, 8]))
             r_norm2 += wr * wr
 
         for i in range(p_comp):
@@ -1369,7 +1454,7 @@ def build_cand_bag_composites_and_verif_kernel(
             qm = float(q_cmz[ci, i])
             qme = float(q_cmz_eq[ci, i])
             qnl = float(q_cnl[ci, i])
-            qrel = float(q_cfeat[ci, i, 12])
+            qrel = float(q_cfeat[ci, i, rel_col])
             qidf = max(float(q_cfeat[ci, i, 8]), float(q_cfeat[ci, i, 9]))
             wq = math.sqrt(qrel) * (0.2 + float(q_cfeat[ci, i, 8]))
             q_norm2 += wq * wq
@@ -1385,29 +1470,29 @@ def build_cand_bag_composites_and_verif_kernel(
                     or abs(qme - float(r_cmz_eq[ci, j])) <= tol
                     or abs(qnl - float(r_cnl[ci, j])) <= tol
                 ):
-                    sc = float(r_cfeat[ci, j, 12])
+                    sc = float(r_cfeat[ci, j, rel_col])
                     if sc > best_sc:
                         best_sc = sc
                         best_j = j
 
             if best_j >= 0:
                 r_matched[best_j] = 1
-                wr = math.sqrt(float(r_cfeat[ci, best_j, 12])) * (0.2 + float(r_cfeat[ci, best_j, 8]))
+                wr = math.sqrt(float(r_cfeat[ci, best_j, rel_col])) * (0.2 + float(r_cfeat[ci, best_j, 8]))
                 dot_idf += wq * wr
-                g1_both = float(q_cfeat[ci, i, 14]) * float(r_cfeat[ci, best_j, 14])
-                g2_both = float(q_cfeat[ci, i, 15]) * float(r_cfeat[ci, best_j, 15])
-                m_1cut_idf += math.sqrt(qrel * float(r_cfeat[ci, best_j, 12])) * qidf * g1_both
-                m_2cut_idf += math.sqrt(qrel * float(r_cfeat[ci, best_j, 12])) * qidf * g2_both
+                g1_both = float(q_cfeat[ci, i, g1_col]) * float(r_cfeat[ci, best_j, g1_col])
+                g2_both = float(q_cfeat[ci, i, g2_col]) * float(r_cfeat[ci, best_j, g2_col])
+                m_1cut_idf += math.sqrt(qrel * float(r_cfeat[ci, best_j, rel_col])) * qidf * g1_both
+                m_2cut_idf += math.sqrt(qrel * float(r_cfeat[ci, best_j, rel_col])) * qidf * g2_both
             else:
                 unm_q_int_tot += qrel
                 unm_q_idf += qrel * qidf
-                if hg and float(q_cfeat[ci, i, 15]) < 0.5:
+                if hg and float(q_cfeat[ci, i, g2_col]) < 0.5:
                     unm_q_1cut_miss += qrel
 
         for j in range(p_comp):
             if not r_cmask[ci, j] or r_cfeat[ci, j, 5] > 0.5 or r_matched[j] != 0:
                 continue
-            rrel = float(r_cfeat[ci, j, 12])
+            rrel = float(r_cfeat[ci, j, rel_col])
             ridf = max(float(r_cfeat[ci, j, 8]), float(r_cfeat[ci, j, 9]))
             unm_r_idf += rrel * ridf
 
@@ -1520,6 +1605,206 @@ def _compute_pair_idf_and_prec_extra_kernel(
     return out
 
 
+@njit(parallel=True, cache=True)
+def _compute_pair_v6_extra_kernel(
+    qa_loc: np.ndarray,
+    rb_loc: np.ndarray,
+    delta_car: np.ndarray,
+    has_car: np.ndarray,
+    q_mz: np.ndarray,
+    q_nl: np.ndarray,
+    q_feat: np.ndarray,
+    q_mask: np.ndarray,
+    q_ctx: np.ndarray,
+    r_mz: np.ndarray,
+    r_nl: np.ndarray,
+    r_feat: np.ndarray,
+    r_mask: np.ndarray,
+    r_ctx: np.ndarray,
+) -> np.ndarray:
+    """Compute 14 extra physical pair_ctx dims for C1 Matcher v6:
+    [0..5]:  idf_cos_dir, idf_cos_nl, idf_cos_mod, prec_surv_diff, q_ps, r_ps
+    [6..13]: med_ppm_drift, ppm_coherence (drift-corrected sub-ppm MAD), matched_int_log_corr,
+             log1p(sum_matched_idf), log1p(unm_q_intense_idf), log1p(unm_r_intense_idf),
+             sqrt_cos_mod, log1p(n_matched_v6)/4.0.
+    """
+    n = len(qa_loc)
+    p = q_mz.shape[1]
+    out = np.zeros((n, 14), dtype=np.float32)
+
+    for t in prange(n):
+        qi = qa_loc[t]
+        ri = rb_loc[t]
+        qps = float(q_ctx[qi, 9])
+        rps = float(r_ctx[ri, 9])
+        out[t, 3] = np.float32(abs(qps - rps))
+        out[t, 4] = np.float32(qps)
+        out[t, 5] = np.float32(rps)
+
+        qn2 = 0.0
+        rn2 = 0.0
+        qn2_s = 0.0
+        rn2_s = 0.0
+        for j in range(p):
+            if not r_mask[ri, j] or r_feat[ri, j, 5] > 0.5:
+                continue
+            rv = float(r_feat[ri, j, 4])
+            ws = math.sqrt(max(rv, 0.0))
+            wr = ws * (0.2 + float(r_feat[ri, j, 8]))
+            rn2 += wr * wr
+            rn2_s += ws * ws
+        for i in range(p):
+            if not q_mask[qi, i] or q_feat[qi, i, 5] > 0.5:
+                continue
+            qv = float(q_feat[qi, i, 4])
+            ws = math.sqrt(max(qv, 0.0))
+            wq = ws * (0.2 + float(q_feat[qi, i, 8]))
+            qn2 += wq * wq
+            qn2_s += ws * ws
+        if qn2 <= 1e-12 or rn2 <= 1e-12:
+            continue
+        denom = math.sqrt(qn2 * rn2)
+        denom_s = math.sqrt(max(qn2_s * rn2_s, 1e-12))
+        dc = float(delta_car[t])
+        hc = bool(has_car[t])
+
+        d_dir = 0.0
+        d_nl = 0.0
+        d_mod = 0.0
+        d_sqrt_mod = 0.0
+        sum_m_idf = 0.0
+        unm_q_idf = 0.0
+        unm_r_idf = 0.0
+        r_hit = np.zeros(p, dtype=np.uint8)
+        ppm_buf = np.empty(p, dtype=np.float64)
+        lq_buf = np.empty(p, dtype=np.float64)
+        lr_buf = np.empty(p, dtype=np.float64)
+        n_m = 0
+
+        for i in range(p):
+            if not q_mask[qi, i] or q_feat[qi, i, 5] > 0.5:
+                continue
+            qm = float(q_mz[qi, i])
+            qnl = float(q_nl[qi, i])
+            qv = float(q_feat[qi, i, 4])
+            qidf = max(float(q_feat[qi, i, 8]), float(q_feat[qi, i, 9]))
+            wqs = math.sqrt(max(qv, 0.0))
+            wq = wqs * (0.2 + float(q_feat[qi, i, 8]))
+            tol = max(0.020, 20.0 * 1e-6 * max(qm, 100.0))
+            b_dir = 0.0
+            b_nl = 0.0
+            b_mod = 0.0
+            b_smod = 0.0
+            best_j = -1
+            best_err_ppm = 0.0
+            for j in range(p):
+                if not r_mask[ri, j] or r_feat[ri, j, 5] > 0.5:
+                    continue
+                rm = float(r_mz[ri, j])
+                rnl = float(r_nl[ri, j])
+                rv = float(r_feat[ri, j, 4])
+                wrs = math.sqrt(max(rv, 0.0))
+                wr = wrs * (0.2 + float(r_feat[ri, j, 8]))
+                h_d = abs(qm - rm) <= tol
+                h_n = abs(qnl - rnl) <= tol
+                h_c = hc and (abs((qm - dc) - rm) <= tol)
+                if h_d and wr > b_dir:
+                    b_dir = wr
+                if h_n and wr > b_nl:
+                    b_nl = wr
+                if (h_d or h_n or h_c) and wr > b_mod:
+                    b_mod = wr
+                    b_smod = wrs
+                    best_j = j
+                    den_m = max(qm, 100.0)
+                    if h_d:
+                        best_err_ppm = (qm - rm) / den_m * 1e6
+                    elif h_c:
+                        best_err_ppm = ((qm - dc) - rm) / den_m * 1e6
+                    else:
+                        best_err_ppm = (qnl - rnl) / den_m * 1e6
+            d_dir += wq * b_dir
+            d_nl += wq * b_nl
+            d_mod += wq * b_mod
+            d_sqrt_mod += wqs * b_smod
+            if best_j >= 0:
+                r_hit[best_j] = 1
+                sum_m_idf += qidf
+                ppm_buf[n_m] = best_err_ppm
+                lq_buf[n_m] = math.log(max(qv, 1e-5))
+                lr_buf[n_m] = math.log(max(float(r_feat[ri, best_j, 4]), 1e-5))
+                n_m += 1
+            elif qv >= 0.08:
+                unm_q_idf += qv * qidf
+
+        for j in range(p):
+            if not r_mask[ri, j] or r_feat[ri, j, 5] > 0.5 or r_hit[j] != 0:
+                continue
+            rv = float(r_feat[ri, j, 4])
+            if rv >= 0.08:
+                ridf = max(float(r_feat[ri, j, 8]), float(r_feat[ri, j, 9]))
+                unm_r_idf += rv * ridf
+
+        out[t, 0] = np.float32(min(d_dir / denom, 1.0))
+        out[t, 1] = np.float32(min(d_nl / denom, 1.0))
+        out[t, 2] = np.float32(min(d_mod / denom, 1.0))
+
+        # Systematic drift-corrected sub-ppm coherence + log-intensity correlation
+        if n_m >= 1:
+            # Insertion sort ppm_buf[:n_m] (n_m <= 64) for exact median & MAD
+            for a_i in range(1, n_m):
+                kv = ppm_buf[a_i]
+                b_i = a_i - 1
+                while b_i >= 0 and ppm_buf[b_i] > kv:
+                    ppm_buf[b_i + 1] = ppm_buf[b_i]
+                    b_i -= 1
+                ppm_buf[b_i + 1] = kv
+            med_ppm = ppm_buf[n_m // 2]
+            out[t, 6] = np.float32(max(-2.0, min(2.0, med_ppm / 25.0)))
+            if n_m >= 2:
+                mad_buf = np.empty(n_m, dtype=np.float64)
+                for a_i in range(n_m):
+                    mad_buf[a_i] = abs(ppm_buf[a_i] - med_ppm)
+                for a_i in range(1, n_m):
+                    kv = mad_buf[a_i]
+                    b_i = a_i - 1
+                    while b_i >= 0 and mad_buf[b_i] > kv:
+                        mad_buf[b_i + 1] = mad_buf[b_i]
+                        b_i -= 1
+                    mad_buf[b_i + 1] = kv
+                mad_ppm = mad_buf[n_m // 2]
+                out[t, 7] = np.float32(math.exp(-((mad_ppm / 3.0) ** 2)))
+            else:
+                out[t, 7] = np.float32(math.exp(-((abs(med_ppm) / 5.0) ** 2)))
+
+            if n_m >= 3:
+                mq = 0.0
+                mr = 0.0
+                for a_i in range(n_m):
+                    mq += lq_buf[a_i]
+                    mr += lr_buf[a_i]
+                mq /= float(n_m)
+                mr /= float(n_m)
+                cov = 0.0
+                vq = 0.0
+                vr = 0.0
+                for a_i in range(n_m):
+                    dq = lq_buf[a_i] - mq
+                    dr = lr_buf[a_i] - mr
+                    cov += dq * dr
+                    vq += dq * dq
+                    vr += dr * dr
+                if vq > 1e-9 and vr > 1e-9:
+                    out[t, 8] = np.float32(max(-1.0, min(1.0, cov / math.sqrt(vq * vr))))
+
+        out[t, 9] = np.float32(math.log1p(sum_m_idf))
+        out[t, 10] = np.float32(math.log1p(unm_q_idf))
+        out[t, 11] = np.float32(math.log1p(unm_r_idf))
+        out[t, 12] = np.float32(min(d_sqrt_mod / denom_s, 1.0))
+        out[t, 13] = np.float32(math.log1p(float(n_m)) / 4.0)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 6. Neural Architecture: C1BagGraphMatcher (~4.3M params, < 1.0 GiB FP16)
 # ---------------------------------------------------------------------------
@@ -1548,10 +1833,12 @@ class C1BagGraphConfig:
     mol_feat_dim: int = MOL_FEAT_DIM
     graph_verif_dim: int = GRAPH_VERIF_DIM
     grid_stat_dim: int = GRID_STAT_DIM
+    comp_rel_dim: int = COMP_REL_DIM
     n_grid_seeds: int = 2
     suppress_only: bool = True
     idf_n_bins: int = IDF_N_BINS
     idf_bin_da: float = IDF_BIN_DA
+    arch_version: int = 4
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -1560,7 +1847,44 @@ class C1BagGraphConfig:
     def from_dict(cls, data: dict) -> C1BagGraphConfig:
         d = dict(data)
         d.setdefault("suppress_only", True)
+        d.setdefault("comp_rel_dim", COMP_REL_DIM)
+        d.setdefault("arch_version", 4)
         return cls(**d)
+
+    @classmethod
+    def v6(cls, **overrides: Any) -> C1BagGraphConfig:
+        """Factory for C1 Matcher v6 (root-cause upgrade: s_r=12, base-peak-invariant, sub-ppm coherence, Bayes comp)."""
+        base: dict[str, Any] = {
+            "d_model": 256,
+            "n_heads": 8,
+            "n_self_layers": 2,
+            "n_cross_layers": 2,
+            "n_comp_cross_layers": 2,
+            "n_grid_layers": 2,
+            "n_comp_layers": 2,
+            "d_ff": 512,
+            "dropout": 0.10,
+            "p_max": DEFAULT_P_MAX_V4,
+            "s_q_max": DEFAULT_S_Q_MAX,
+            "s_r_max": DEFAULT_S_R_MAX_V6,
+            "scan_peak_dim": SCAN_PEAK_DIM_V6,
+            "scan_ctx_dim": SCAN_CTX_DIM,
+            "pair_bias_dim": PAIR_BIAS_DIM_V4,
+            "pair_ctx_dim": PAIR_CTX_DIM_V6,
+            "comp_peak_dim": COMP_PEAK_DIM_V6,
+            "comp_bias_dim": COMP_BIAS_DIM,
+            "mol_feat_dim": MOL_FEAT_DIM,
+            "graph_verif_dim": GRAPH_VERIF_DIM,
+            "grid_stat_dim": GRID_STAT_DIM_V6,
+            "comp_rel_dim": COMP_REL_DIM_V6,
+            "n_grid_seeds": 2,
+            "suppress_only": True,
+            "idf_n_bins": IDF_N_BINS,
+            "idf_bin_da": IDF_BIN_DA,
+            "arch_version": 6,
+        }
+        base.update(overrides)
+        return cls(**base)
 
 
 def _compute_pairwise_mass_features_v4(
@@ -1680,14 +2004,17 @@ def _compute_composite_pair_bias_features(
         any_match = torch.maximum(torch.maximum(f_mz_25, f_me_25), f_nl_25)
 
         # Graph-fragment & IDF & cross-scan reproducibility joint evidence on matched pairs
-        qg1 = q_cfeat[..., 14].float().unsqueeze(2)
-        rg1 = r_cfeat[..., 14].float().unsqueeze(1)
-        qg2 = q_cfeat[..., 15].float().unsqueeze(2)
-        rg2 = r_cfeat[..., 15].float().unsqueeze(1)
+        d_cf = q_cfeat.shape[-1]
+        g_off = d_cf - 5
+        rep_off = d_cf - 9
+        qg1 = q_cfeat[..., g_off].float().unsqueeze(2)
+        rg1 = r_cfeat[..., g_off].float().unsqueeze(1)
+        qg2 = q_cfeat[..., g_off + 1].float().unsqueeze(2)
+        rg2 = r_cfeat[..., g_off + 1].float().unsqueeze(1)
         qidf = torch.maximum(q_cfeat[..., 8].float(), q_cfeat[..., 9].float()).unsqueeze(2)
         ridf = torch.maximum(r_cfeat[..., 8].float(), r_cfeat[..., 9].float()).unsqueeze(1)
-        qrep = torch.maximum(q_cfeat[..., 10].float(), q_cfeat[..., 11].float()).unsqueeze(2)
-        rrep = torch.maximum(r_cfeat[..., 10].float(), r_cfeat[..., 11].float()).unsqueeze(1)
+        qrep = torch.maximum(q_cfeat[..., rep_off].float(), q_cfeat[..., rep_off + 1].float()).unsqueeze(2)
+        rrep = torch.maximum(r_cfeat[..., rep_off].float(), r_cfeat[..., rep_off + 1].float()).unsqueeze(1)
 
         f_g1_match = any_match * qg1 * rg1
         f_g2_match = any_match * qg2 * rg2
@@ -1915,7 +2242,7 @@ class C1BagGraphMatcher(nn.Module):
         self.comp_bag_scale = nn.Parameter(torch.tensor(0.3))
 
         # Stage 3: Within-Bag Competitive Set Self-Attention (2 layers, suppress_only=True)
-        self.comp_in_proj = nn.Linear(6, d)
+        self.comp_in_proj = nn.Linear(self.cfg.comp_rel_dim, d)
         self.comp_blocks = nn.ModuleList(
             [
                 _SDPASelfAttnBlock(d, self.cfg.n_heads, self.cfg.d_ff, self.cfg.dropout)
@@ -2085,6 +2412,7 @@ class C1BagGraphMatcher(nn.Module):
         compat_add_mf: torch.Tensor,      # (B_c,)
         compat_ce_mf: torch.Tensor,       # (B_c,)
         has_any_peak_match: torch.Tensor, # (B_c,) bool
+        extra_grid_stats: torch.Tensor | None = None,  # (B_c, 6) for v6
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """2D Axial Scan-Grid Transformer + Bag-Composite Graph Fusion -> `(cand_emb, marg_logit, max_pair_logit)`."""
         b, sq, sr, d = grid_emb.shape
@@ -2158,6 +2486,13 @@ class C1BagGraphMatcher(nn.Module):
             ],
             dim=-1,
         )
+        if self.cfg.grid_stat_dim > 12:
+            n_ex = self.cfg.grid_stat_dim - 12
+            if extra_grid_stats is not None:
+                ex_s = extra_grid_stats.to(flat_l.dtype)
+            else:
+                ex_s = torch.zeros((b, n_ex), dtype=flat_l.dtype, device=stats.device)
+            stats = torch.cat([stats, ex_s], dim=-1)
 
         bag_in = torch.cat([pooled.reshape(b, -1), comp_bag_emb, g_emb, stats.to(dtype)], dim=-1)
         cand_emb = self.bag_proj(bag_in)
@@ -2183,6 +2518,7 @@ class C1BagGraphMatcher(nn.Module):
         q_1cut_frac: torch.Tensor,
         cand_mask: torch.Tensor,
         has_any_peak_match: torch.Tensor | None = None,
+        extra_comp_feats: torch.Tensor | None = None,  # (B_q, C, 3): [best_idf_cos, min_unm_q_idf, log1p_max_nm]
     ) -> torch.Tensor:
         """2-layer permutation-equivariant competitive suppression over `(B_q, C, d)` candidates."""
         bq, c_max, _ = cand_emb.shape
@@ -2210,17 +2546,62 @@ class C1BagGraphMatcher(nn.Module):
         margin = torch.where(n_active > 1, marg_logit - other_max, torch.zeros_like(marg_logit))
         g1_margin = torch.where(n_active > 1, q_1cut_frac.to(marg_logit.dtype) - other_g1, torch.zeros_like(marg_logit))
 
-        rel_feats = torch.stack(
-            [
-                marg_logit.clamp(-15.0, 15.0) * 0.2,
-                margin.clamp(-15.0, 15.0) * 0.2,
-                max_pair_logit.clamp(-15.0, 15.0) * 0.2,
-                comp_bag_logit.clamp(-15.0, 15.0) * 0.2,
-                g1_margin.clamp(-1.0, 1.0),
-                is_sole,
-            ],
-            dim=-1,
-        ).to(dtype)
+        rel_list = [
+            marg_logit.clamp(-15.0, 15.0) * 0.2,
+            margin.clamp(-15.0, 15.0) * 0.2,
+            max_pair_logit.clamp(-15.0, 15.0) * 0.2,
+            comp_bag_logit.clamp(-15.0, 15.0) * 0.2,
+            g1_margin.clamp(-1.0, 1.0),
+            is_sole,
+        ]
+        if self.cfg.comp_rel_dim > 6:
+            # Exact Bayes log-sum-exp of OTHER active candidates' marginal logits
+            eye_c = torch.eye(c_max, device=cand_emb.device, dtype=torch.bool).unsqueeze(0)
+            other_act = active.unsqueeze(1) & (~eye_c)
+            other_l = marg_logit.float().unsqueeze(1).expand(bq, c_max, c_max)
+            other_l = torch.where(other_act, other_l, torch.full_like(other_l, -1e4))
+            has_other_c = other_act.any(dim=-1)
+            lse_other = torch.where(
+                has_other_c, torch.logsumexp(other_l, dim=-1), torch.zeros_like(marg_logit.float())
+            ).to(marg_logit.dtype)
+            if extra_comp_feats is not None:
+                ex_c = extra_comp_feats.to(marg_logit.dtype)
+                idf_c = ex_c[..., 0]
+                unm_q = ex_c[..., 1]
+                log_nm = ex_c[..., 2]
+            else:
+                idf_c = torch.zeros_like(marg_logit)
+                unm_q = torch.zeros_like(marg_logit)
+                log_nm = torch.zeros_like(marg_logit)
+
+            if c_max >= 2:
+                act_idf = torch.where(active, idf_c, neg_inf)
+                i2_val, i2_idx = torch.topk(act_idf, k=2, dim=-1)
+                i_top1 = torch.arange(c_max, device=cand_emb.device).unsqueeze(0) == i2_idx[:, 0:1]
+                other_idf = torch.where(i_top1, i2_val[:, 1:2], i2_val[:, 0:1])
+                idf_margin = torch.where(n_active > 1, idf_c - other_idf, torch.zeros_like(idf_c))
+
+                # Lower unm_q is better; compute best rival's unm_q minus self unm_q
+                pos_inf = torch.full_like(unm_q, 1e4)
+                act_unm = torch.where(active, unm_q, pos_inf)
+                u2_val, u2_idx = torch.topk(-act_unm, k=2, dim=-1)
+                u_top1 = torch.arange(c_max, device=cand_emb.device).unsqueeze(0) == u2_idx[:, 0:1]
+                other_unm = -torch.where(u_top1, u2_val[:, 1:2], u2_val[:, 0:1])
+                unm_margin = torch.where(n_active > 1, other_unm - unm_q, torch.zeros_like(unm_q))
+            else:
+                idf_margin = torch.zeros_like(idf_c)
+                unm_margin = torch.zeros_like(unm_q)
+
+            rel_list.extend(
+                [
+                    (marg_logit - lse_other).clamp(-15.0, 15.0) * 0.2,
+                    idf_margin.clamp(-1.0, 1.0),
+                    unm_margin.clamp(-2.0, 2.0),
+                    log_nm.clamp(0.0, 2.0),
+                ]
+            )
+
+        rel_feats = torch.stack(rel_list, dim=-1).to(dtype)
 
         h = (cand_emb + self.comp_in_proj(rel_feats)) * active.unsqueeze(-1).to(dtype)
         has_any = active.any(dim=-1, keepdim=True)
@@ -2395,6 +2776,8 @@ def score_candidate_pairs_bag_graph(
     sq_max = model.cfg.s_q_max
     sr_max = model.cfg.s_r_max
     d = model.cfg.d_model
+    is_v6 = int(getattr(model.cfg, "arch_version", 4)) >= 6
+    scan_pk_dim = int(getattr(model.cfg, "scan_peak_dim", SCAN_PEAK_DIM))
     mz_idf_np = model.mz_idf.detach().float().cpu().numpy()
     nl_idf_np = model.nl_idf.detach().float().cpu().numpy()
 
@@ -2474,6 +2857,7 @@ def score_candidate_pairs_bag_graph(
     max_pair_logits = np.full(n_cands, ZERO_MATCH_FLOOR, dtype=np.float32)
     comp_bag_logits = np.full(n_cands, ZERO_MATCH_FLOOR, dtype=np.float32)
     q_1cut_fracs = np.zeros(n_cands, dtype=np.float32)
+    extra_comp_all = np.zeros((n_cands, 3), dtype=np.float32)
     comp_logits = np.full(n_cands, ZERO_MATCH_FLOOR, dtype=np.float32)
     comp_probs = np.zeros(n_cands, dtype=np.float32)
     has_graph_all = np.zeros(n_cands, dtype=np.bool_)
@@ -2522,19 +2906,39 @@ def score_candidate_pairs_bag_graph(
             ak_t: np.ndarray,
             ce_arr: np.ndarray,
             k_cap: int,
+            row_best_cos: dict[int, float] | None = None,
+            row_best_nm: dict[int, int] | None = None,
         ) -> np.ndarray:
             if len(all_rows) <= k_cap:
                 return np.sort(np.asarray(all_rows, dtype=np.int64))
             if not matched_rows:
                 return _stratify(all_rows, ad_arr, pol_t, ak_t, ce_arr, k_cap)
             if len(matched_rows) >= k_cap:
+                if is_v6 and row_best_cos is not None and row_best_nm is not None:
+                    arr = np.asarray(matched_rows, dtype=np.int64)
+                    ad_ids = ad_arr[arr]
+                    pols = np.zeros(len(arr), dtype=np.int8)
+                    aks = np.full(len(arr), 5, dtype=np.int8)
+                    if len(pol_t) > 0:
+                        valid_ad = (ad_ids >= 0) & (ad_ids < len(pol_t))
+                        if valid_ad.any():
+                            pols[valid_ad] = pol_t[ad_ids[valid_ad]]
+                            aks[valid_ad] = ak_t[ad_ids[valid_ad]]
+                    ces = ce_arr[arr]
+                    eff = np.where(np.isfinite(ces) & (ces > 0.0), ces, 50.0)
+                    sc_arr = np.array([row_best_cos.get(int(r), 0.0) for r in arr.tolist()], dtype=np.float64)
+                    nm_arr = np.array([row_best_nm.get(int(r), 0) for r in arr.tolist()], dtype=np.int64)
+                    return select_matched_stratified_scans(
+                        arr, pols, aks, eff, sc_arr, nm_arr, k_cap, k_best=0
+                    )
                 return _stratify(matched_rows, ad_arr, pol_t, ak_t, ce_arr, k_cap)
             m_set = set(matched_rows)
             unmatched = [r for r in all_rows if r not in m_set]
             extra = _stratify(unmatched, ad_arr, pol_t, ak_t, ce_arr, k_cap - len(matched_rows))
             return np.sort(np.concatenate([np.asarray(matched_rows, dtype=np.int64), extra]))
 
-        # Stratified S_q <= 8 and S_r <= 8 scan selection per active candidate (prioritizing matched-pair scans)
+        # Stratified S_q <= 8 and S_r <= 8/12 scan selection per active candidate (v6: similarity-guided!)
+        all_cos_mod = pair_ctx_28[:, 2]
         act_q_scans: list[np.ndarray] = []
         act_r_scans: list[np.ndarray] = []
         act_grid_pids: list[np.ndarray] = []  # (Sq, Sr) int64 (-1 where pair absent)
@@ -2547,15 +2951,37 @@ def score_candidate_pairs_bag_graph(
             p_ids = pids_all[ci]
             m_q_set: set[int] = set()
             m_r_set: set[int] = set()
+            q_bcos: dict[int, float] = {}
+            q_bnm: dict[int, int] = {}
+            r_bcos: dict[int, float] = {}
+            r_bnm: dict[int, int] = {}
             for qv, rv, pv in zip(p_qs, p_rs, p_ids, strict=True):
-                if int(n_matched[int(pv)]) > 0:
-                    m_q_set.add(int(qv))
-                    m_r_set.add(int(rv))
+                pvi = int(pv)
+                nm_v = int(n_matched[pvi])
+                if nm_v > 0:
+                    qvi = int(qv)
+                    rvi = int(rv)
+                    m_q_set.add(qvi)
+                    m_r_set.add(rvi)
+                    if is_v6:
+                        cv = float(all_cos_mod[pvi])
+                        if cv > q_bcos.get(qvi, -1.0):
+                            q_bcos[qvi] = cv
+                        if nm_v > q_bnm.get(qvi, -1):
+                            q_bnm[qvi] = nm_v
+                        if cv > r_bcos.get(rvi, -1.0):
+                            r_bcos[rvi] = cv
+                        if nm_v > r_bnm.get(rvi, -1):
+                            r_bnm[rvi] = nm_v
             qs = _stratify_matched_first(
-                qrows_all[ci], sorted(m_q_set), q_ad_store, q_pol_tbl, q_ak_tbl, q_ce_store, sq_max
+                qrows_all[ci], sorted(m_q_set), q_ad_store, q_pol_tbl, q_ak_tbl, q_ce_store, sq_max,
+                row_best_cos=q_bcos if is_v6 else None,
+                row_best_nm=q_bnm if is_v6 else None,
             )
             rs = _stratify_matched_first(
-                rrows_all[ci], sorted(m_r_set), r_ad_store, r_pol_tbl, r_ak_tbl, r_ce_store, sr_max
+                rrows_all[ci], sorted(m_r_set), r_ad_store, r_pol_tbl, r_ak_tbl, r_ce_store, sr_max,
+                row_best_cos=r_bcos if is_v6 else None,
+                row_best_nm=r_bnm if is_v6 else None,
             )
             act_q_scans.append(qs)
             act_r_scans.append(rs)
@@ -2600,7 +3026,7 @@ def score_candidate_pairs_bag_graph(
         if same_store:
             u_scans = np.unique(np.concatenate([*act_q_scans, *act_r_scans]))
             s_feat, s_mz, s_nl, s_mask, s_ctx, s_pol, s_car, s_eff = extract_scans_v4(
-                u_scans, qstore, mz_idf_np, nl_idf_np, p_max=p_max
+                u_scans, qstore, mz_idf_np, nl_idf_np, p_max=p_max, scan_peak_dim=scan_pk_dim
             )
             s_emb = np.empty((len(u_scans), p_max, d), dtype=emb_np_dtype)
             s_z = np.empty((len(u_scans), d), dtype=np.float32)
@@ -2626,10 +3052,10 @@ def score_candidate_pairs_bag_graph(
             uq_scans = np.unique(np.concatenate(act_q_scans))
             ur_scans = np.unique(np.concatenate(act_r_scans))
             q_feat_tbl, q_mz_tbl, q_nl_tbl, q_mask_tbl, q_ctx_tbl, q_pol_tbl_s, q_car_tbl_s, q_eff_tbl = extract_scans_v4(
-                uq_scans, qstore, mz_idf_np, nl_idf_np, p_max=p_max
+                uq_scans, qstore, mz_idf_np, nl_idf_np, p_max=p_max, scan_peak_dim=scan_pk_dim
             )
             r_feat_tbl, r_mz_tbl, r_nl_tbl, r_mask_tbl, r_ctx_tbl, r_pol_tbl_s, r_car_tbl_s, r_eff_tbl = extract_scans_v4(
-                ur_scans, rstore, mz_idf_np, nl_idf_np, p_max=p_max
+                ur_scans, rstore, mz_idf_np, nl_idf_np, p_max=p_max, scan_peak_dim=scan_pk_dim
             )
             q_emb_tbl = np.empty((len(uq_scans), p_max, d), dtype=emb_np_dtype)
             q_z_tbl = np.empty((len(uq_scans), d), dtype=np.float32)
@@ -2660,13 +3086,20 @@ def score_candidate_pairs_bag_graph(
         qa_loc = np.searchsorted(uq_scans, qa_act).astype(np.int32)
         rb_loc = np.searchsorted(ur_scans, rb_act).astype(np.int32)
 
-        # 34-dim pair_ctx = 28 base + 6 IDF/prec_surv features
-        extra_6 = _compute_pair_idf_and_prec_extra_kernel(
-            qa_loc, rb_loc, delta_car_act, has_car_act,
-            q_mz_tbl, q_nl_tbl, q_feat_tbl, q_mask_tbl, q_ctx_tbl,
-            r_mz_tbl, r_nl_tbl, r_feat_tbl, r_mask_tbl, r_ctx_tbl,
-        )
-        pair_ctx_act = np.concatenate([pair_ctx_28[active_pids], extra_6], axis=1)
+        # 34-dim (v4/v5) or 42-dim (v6) pair_ctx
+        if is_v6:
+            extra_p = _compute_pair_v6_extra_kernel(
+                qa_loc, rb_loc, delta_car_act, has_car_act,
+                q_mz_tbl, q_nl_tbl, q_feat_tbl, q_mask_tbl, q_ctx_tbl,
+                r_mz_tbl, r_nl_tbl, r_feat_tbl, r_mask_tbl, r_ctx_tbl,
+            )
+        else:
+            extra_p = _compute_pair_idf_and_prec_extra_kernel(
+                qa_loc, rb_loc, delta_car_act, has_car_act,
+                q_mz_tbl, q_nl_tbl, q_feat_tbl, q_mask_tbl, q_ctx_tbl,
+                r_mz_tbl, r_nl_tbl, r_feat_tbl, r_mask_tbl, r_ctx_tbl,
+            )
+        pair_ctx_act = np.concatenate([pair_ctx_28[active_pids], extra_p], axis=1)
 
         # Stage 1A: Encode deduplicated scan pairs
         n_act_pairs = len(qa_act)
@@ -2747,6 +3180,7 @@ def score_candidate_pairs_bag_graph(
             g_sa_b = np.zeros((bs, sq_b, sr_b), dtype=np.bool_)
             qz_b = np.zeros((bs, sq_b, d), dtype=np.float32)
             rz_b = np.zeros((bs, sr_b, d), dtype=np.float32)
+            ex_gstat_b = np.zeros((bs, 6), dtype=np.float32) if is_v6 else None
 
             for i in range(bs):
                 ai = a0 + i
@@ -2772,6 +3206,14 @@ def score_candidate_pairs_bag_graph(
                     g_msk_b[i, :kq, :kr] = valid_mask
                     g_sp_b[i, :kq, :kr] = sub_sp
                     g_sa_b[i, :kq, :kr] = sub_sa
+                    if is_v6 and ex_gstat_b is not None:
+                        ep_sub = extra_p[loc]
+                        ex_gstat_b[i, 0] = float(ep_sub[:, 13].max())  # log1p(max_nm)/4
+                        ex_gstat_b[i, 1] = float(ep_sub[:, 2].max())   # best_idf_cos
+                        ex_gstat_b[i, 2] = float(ep_sub[:, 7].max())   # best_ppm_coherence
+                        ex_gstat_b[i, 3] = float(ep_sub[:, 8].max())   # best_int_corr
+                        ex_gstat_b[i, 4] = float(ep_sub[:, 10].min())  # min_unm_q_idf
+                        ex_gstat_b[i, 5] = float(ep_sub[:, 11].min())  # min_unm_r_idf
 
             with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
                 cb_e, cb_l, gm_e = model.encode_bag_composite(
@@ -2803,12 +3245,21 @@ def score_candidate_pairs_bag_graph(
                     torch.from_numpy(compat_add_mf[c_idx]).to(device, non_blocking=True),
                     torch.from_numpy(compat_ce_mf[c_idx]).to(device, non_blocking=True),
                     torch.from_numpy(grid_has_pk[a0:a1]).to(device, non_blocking=True),
+                    extra_grid_stats=(
+                        torch.from_numpy(ex_gstat_b).to(device, non_blocking=True)
+                        if (is_v6 and ex_gstat_b is not None)
+                        else None
+                    ),
                 )
             cand_embs[c_idx] = ce_t.float().cpu().numpy()
             marg_logits[c_idx] = ml_t.float().cpu().numpy()
             max_pair_logits[c_idx] = mpl_t.float().cpu().numpy()
             comp_bag_logits[c_idx] = cb_l.float().cpu().numpy()
             q_1cut_fracs[c_idx] = verif_b[:, 0]
+            if is_v6 and ex_gstat_b is not None:
+                extra_comp_all[c_idx, 0] = ex_gstat_b[:, 1]  # best_idf_cos
+                extra_comp_all[c_idx, 1] = ex_gstat_b[:, 4]  # min_unm_q_idf
+                extra_comp_all[c_idx, 2] = ex_gstat_b[:, 0]  # log1p(max_nm)/4
 
         # Stage 3: Within-bag competitive set self-attention (strictly gated by post-stratification `grid_has_pk`)
         bag_ids = grouped["bag_id"].to_numpy()
@@ -2829,6 +3280,7 @@ def score_candidate_pairs_bag_graph(
             mpl_q = np.full((bs, c_max), ZERO_MATCH_FLOOR, dtype=np.float32)
             cbl_q = np.full((bs, c_max), ZERO_MATCH_FLOOR, dtype=np.float32)
             g1_q = np.zeros((bs, c_max), dtype=np.float32)
+            exc_q = np.zeros((bs, c_max, 3), dtype=np.float32) if is_v6 else None
             cm_q = np.zeros((bs, c_max), dtype=np.bool_)
             hp_q = np.zeros((bs, c_max), dtype=np.bool_)
             for i, qi in enumerate(aq_slice):
@@ -2840,6 +3292,8 @@ def score_candidate_pairs_bag_graph(
                 mpl_q[i, :k] = max_pair_logits[s:e]
                 cbl_q[i, :k] = comp_bag_logits[s:e]
                 g1_q[i, :k] = q_1cut_fracs[s:e]
+                if is_v6 and exc_q is not None:
+                    exc_q[i, :k] = extra_comp_all[s:e]
                 cm_q[i, :k] = True
                 hp_q[i, :k] = has_pk_all[s:e]
             with torch.amp.autocast("cuda", enabled=amp, dtype=torch.float16):
@@ -2851,6 +3305,11 @@ def score_candidate_pairs_bag_graph(
                     torch.from_numpy(g1_q).to(device, non_blocking=True),
                     torch.from_numpy(cm_q).to(device, non_blocking=True),
                     has_any_peak_match=torch.from_numpy(hp_q).to(device, non_blocking=True),
+                    extra_comp_feats=(
+                        torch.from_numpy(exc_q).to(device, non_blocking=True)
+                        if (is_v6 and exc_q is not None)
+                        else None
+                    ),
                 )
                 cp_t = model.calibrated_prob(cl_t)
             cl_np = cl_t.float().cpu().numpy()

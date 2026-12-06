@@ -1284,3 +1284,141 @@ def test_v5_pinned_64char_h2_embargo_digests() -> None:
         digests[rel] = vals
     assert digests["scripts/c1_matcher/score_v5_slates.py"] == digests["scripts/c1_matcher/train_eval_bag_graph.py"]
 
+
+def test_v6_similarity_guided_scan_selection_and_invariance() -> None:
+    """v6 similarity-guided stratified selection locks in top-k_best scans and is strictly permutation-invariant."""
+    from casmi.isoformer.c1_bag_graph import select_matched_stratified_scans
+
+    n = 30
+    sids = np.arange(100, 100 + n, dtype=np.int64)
+    pols = np.ones(n, dtype=np.int8)
+    aks = np.zeros(n, dtype=np.int8)
+    ces = np.linspace(10.0, 80.0, n, dtype=np.float32)
+    scores = np.full(n, 0.25, dtype=np.float64)
+    counts = np.full(n, 5, dtype=np.int64)
+    # Plant 4 high-similarity scans at arbitrary positions
+    best_idx = [3, 11, 19, 27]
+    for k, idx in enumerate(best_idx):
+        scores[idx] = 0.90 + 0.02 * k
+        counts[idx] = 25 + k
+
+    sel1 = select_matched_stratified_scans(sids, pols, aks, ces, scores, counts, max_scans=12, k_best=6)
+    assert len(sel1) == 12
+    for idx in best_idx:
+        assert int(sids[idx]) in set(sel1.tolist()), "Top-scoring ref scan must NEVER be dropped!"
+
+    # Strictly permutation-invariant w.r.t. input order
+    rng = np.random.default_rng(42)
+    perm = rng.permutation(n)
+    sel2 = select_matched_stratified_scans(
+        sids[perm], pols[perm], aks[perm], ces[perm], scores[perm], counts[perm], max_scans=12, k_best=6
+    )
+    assert np.array_equal(sel1, sel2)
+
+
+def test_v6_sub_ppm_coherence_under_systematic_drift(tmp_path: Path) -> None:
+    """v6 _compute_pair_v6_extra_kernel detects tight sub-ppm coherence even under +10 ppm systematic drift."""
+    from casmi.isoformer.c1_bag_graph import (
+        SCAN_PEAK_DIM_V6,
+        _compute_pair_v6_extra_kernel,
+    )
+
+    pmz = 400.2000 + PROTON
+    base_mzs = np.array([120.0450, 165.0700, 210.0950, 255.1200, 310.1450], dtype=np.float64)
+    intens = np.array([1.0, 0.8, 0.6, 0.4, 0.2], dtype=np.float32)
+    # Scan 0: reference; Scan 1: +10 ppm systematic offset; Scan 2: random +/- 12 ppm scatter
+    shifted_mzs = base_mzs * (1.0 + 10.0e-6)
+    noisy_mzs = base_mzs * (1.0 + np.array([-15e-6, -7e-6, 0.0, 8e-6, 16e-6]))
+
+    store = _make_store(
+        tmp_path,
+        "v6_ppm",
+        [
+            {"mol_id": 1, "pmz": pmz, "ce": 20.0, "mz": base_mzs.tolist(), "inten": intens.tolist()},
+            {"mol_id": 1, "pmz": pmz, "ce": 20.0, "mz": shifted_mzs.tolist(), "inten": intens.tolist()},
+            {"mol_id": 2, "pmz": pmz, "ce": 20.0, "mz": noisy_mzs.tolist(), "inten": intens.tolist()},
+        ],
+    )
+    mz_idf = np.full(40000, 0.8, dtype=np.float32)
+    nl_idf = np.full(40000, 0.8, dtype=np.float32)
+    s_feat, s_mz, s_nl, s_mask, s_ctx, _, _, _ = extract_scans_v4(
+        np.array([0, 1, 2], dtype=np.int64), store, mz_idf, nl_idf, p_max=16, scan_peak_dim=SCAN_PEAK_DIM_V6
+    )
+    assert s_feat.shape == (3, 16, SCAN_PEAK_DIM_V6)
+
+    ex = _compute_pair_v6_extra_kernel(
+        np.array([1, 2], dtype=np.int32),
+        np.array([0, 0], dtype=np.int32),
+        np.zeros(2, dtype=np.float32),
+        np.ones(2, dtype=np.bool_),
+        s_mz, s_nl, s_feat, s_mask, s_ctx,
+        s_mz, s_nl, s_feat, s_mask, s_ctx,
+    )
+    assert ex.shape == (2, 14)
+    # Pair 0 (+10 ppm systematic drift) has near-1.0 drift-corrected coherence; Pair 1 (random scatter) is low!
+    assert float(ex[0, 7]) > 0.90, f"Expected high sub-ppm coherence under systematic drift, got {ex[0, 7]}"
+    assert float(ex[1, 7]) < 0.25, f"Expected low sub-ppm coherence under random scatter, got {ex[1, 7]}"
+
+
+def test_v6_end_to_end_scoring_invariance_and_zero_floor(tmp_path: Path) -> None:
+    """C1 Matcher v6: finite outputs, M=1 comp==marg, ZERO_MATCH_FLOOR on 0-peak decoys, 0.0 ULP scan/peak invariance."""
+    pmz = 300.1000 + PROTON
+    q_mzs = [110.0500, 155.0750, 210.1000, 260.1250]
+    q_ins = [0.9, 1.0, 0.6, 0.4]
+    store = _make_store(
+        tmp_path,
+        "v6_e2e",
+        [
+            {"mol_id": 1, "pmz": pmz, "ce": 20.0, "mz": q_mzs, "inten": q_ins},
+            {"mol_id": 1, "pmz": pmz, "ce": 40.0, "mz": q_mzs[::-1], "inten": [0.5, 0.8, 1.0, 0.3]},
+            {"mol_id": 2, "pmz": pmz, "ce": 20.0, "mz": [110.0502, 155.0751, 210.1003, 260.1252], "inten": [0.8, 1.0, 0.5, 0.4]},
+            {"mol_id": 3, "pmz": pmz, "ce": 20.0, "mz": [95.0100, 141.0300, 189.0500], "inten": [1.0, 0.7, 0.5]},
+        ],
+    )
+    ref_structs = pl.DataFrame(
+        {
+            "mol_id": [2, 3],
+            "key": ["KEYMATCHAAAAAA", "KEYZEROBBBBBBB"],
+            "formula": ["C16H20N2O4", "C16H20N2O4"],
+            "mass": [300.1000, 300.1000],
+        }
+    )
+    pairs = pl.DataFrame(
+        {
+            "bag_id": [1, 1, 1, 1],
+            "row": [0, 0, 1, 1],
+            "key": ["KEYMATCHAAAAAA", "KEYMATCHAAAAAA", "KEYZEROBBBBBBB", "KEYZEROBBBBBBB"],
+            "query_row": [0, 1, 0, 1],
+            "lib_row": [2, 2, 3, 3],
+        }
+    )
+    cfg = C1BagGraphConfig.v6(d_model=64, n_heads=4, d_ff=128, p_max=16)
+    torch.manual_seed(7)
+    model = C1BagGraphMatcher(cfg).eval()
+    dev = torch.device("cpu")
+
+    out1 = score_candidate_pairs_bag_graph(pairs, store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
+    out2 = score_candidate_pairs_bag_graph(pairs.reverse(), store, store, model, dev, ref_structures=ref_structs, use_fp16=False)
+
+    assert out1.height == 2
+    r_match = out1.filter(pl.col("key") == "KEYMATCHAAAAAA")
+    r_zero = out1.filter(pl.col("key") == "KEYZEROBBBBBBB")
+    # 0-matched-peak decoy strictly floored
+    assert float(r_zero["c1_prob"][0]) == 0.0
+    assert float(r_zero["c1_logit"][0]) == ZERO_MATCH_FLOOR
+    # Sole active candidate: comp_logit == marg_logit
+    assert abs(float(r_match["c1_logit"][0]) - float(r_match["c1_marg_logit"][0])) < 1e-5
+    # Exact 0.0 ULP invariance to pair row permutation
+    assert float(out1.filter(pl.col("key") == "KEYMATCHAAAAAA")["c1_logit"][0]) == float(
+        out2.filter(pl.col("key") == "KEYMATCHAAAAAA")["c1_logit"][0]
+    )
+
+    # Checkpoint round-trip via load_c1_matcher_checkpoint
+    ckpt_p = tmp_path / "v6_test.pt"
+    torch.save({"cfg": cfg.to_dict(), "state_dict": model.state_dict()}, ckpt_p)
+    loaded, meta = load_c1_matcher_checkpoint(ckpt_p, dev)
+    assert meta["arch_version"] == 6
+    out3 = score_candidate_pairs_bag_graph(pairs, store, store, loaded, dev, ref_structures=ref_structs, use_fp16=False)
+    assert float(out3.filter(pl.col("key") == "KEYMATCHAAAAAA")["c1_logit"][0]) == float(r_match["c1_logit"][0])
+
+
