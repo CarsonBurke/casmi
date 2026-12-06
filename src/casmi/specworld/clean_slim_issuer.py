@@ -254,13 +254,12 @@ def _dedup_by_key_max(vals: np.ndarray, keys: Sequence[str]) -> tuple[list[str],
 
 def _dedup_log_softmax_1d(scores: np.ndarray, keys: Sequence[str], temp: float) -> np.ndarray:
     """Compute log-softmax strictly over deduplicated canonical `metric_key`s (`max` per key)
-    before mapping back to rows, so duplicate DB rows never dilute `best_db_lp` or shift ranks."""
+    in canonical-key-sorted order before mapping back to rows, so duplicate rows and input
+    row ordering have exact 0.0 ULP effect (no floating-point summation-order drift)."""
     t = max(float(temp), 0.1)
     if len(scores) <= 1:
         return _log_softmax_1d(scores / t)
     ukeys, uvals = _dedup_by_key_max(scores, keys)
-    if len(ukeys) == len(scores):
-        return _log_softmax_1d(scores / t)
     ulp = _log_softmax_1d(uvals / t)
     key_to_lp = dict(zip(ukeys, ulp.tolist(), strict=True))
     return np.array([key_to_lp[k] for k in keys], dtype=np.float64)

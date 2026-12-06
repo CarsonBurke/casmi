@@ -1,0 +1,458 @@
+"""Unit tests for Issuer v3.0 (Unified Exact-Key Finalist Posterior across ALL Routes)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from casmi.specworld.clean_slim_issuer import (
+    CleanSlimIssuerConfig,
+    extract_clean_slim_features,
+)
+from casmi.specworld.exact_key_issuer import (
+    BASE4_FIT_SENSORS,
+    FIN_FEATURE_NAMES,
+    MLP_FEATURE_NAMES,
+    OUT_FEATURE_NAMES,
+    ExactKeyIssuerConfig,
+    UnifiedExactKeyIssuer,
+    build_query_finalist_slates,
+    fit_unified_exact_key_model,
+    train_exact_key_fold,
+)
+
+
+def _make_synthetic_slate(n_queries: int = 25, seed: int = 20261206) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    rows: list[dict] = []
+    owners: list[dict] = []
+    for q in range(n_queries):
+        cls = "C3" if q % 5 == 0 else ("C1" if q % 7 == 0 else "C2")
+        pool = "np" if q % 3 == 0 else "lib"
+        truth_mk = f"Q{q}_ND0" if cls == "C3" else f"Q{q}_DB0"
+        owners.append({"qid": q, "truth_key": truth_mk, "cls": cls, "pool": pool, "family": f"fam_{q}"})
+
+        # 6 DB candidates + 3 SA_edit + 2 SA_wri
+        for j in range(6):
+            mk = f"Q{q}_DB{j}"
+            is_t = mk == truth_mk
+            boost = 2.0 if is_t else 0.0
+            rows.append(
+                {
+                    "qid": q,
+                    "metric_key": mk,
+                    "ik14": mk,
+                    "smiles": f"C{q}O{j}",
+                    "formula": "C10H12O2" if j < 4 else "C9H10O3",
+                    "is_db": True,
+                    "is_stagea": True,
+                    "is_edit_stagea": False,
+                    "is_wri_stagea": False,
+                    "is_pass2_c3": False,
+                    "is_gc_v3": False,
+                    "is_true": is_t,
+                    "fwd6_lce_bilat": float(boost + rng.normal(0.0, 0.5)),
+                    "fwd6_explained": float(np.clip(0.75 + 0.15 * is_t + rng.normal(0.0, 0.05), 0.05, 0.99)),
+                    "e2e_score": float(boost + rng.normal(0.0, 0.5)),
+                    "e2e_v2_score": float(boost + rng.normal(0.0, 0.5)),
+                    "s1u_v5": float(boost + rng.normal(0.0, 0.5)),
+                    "fh_logp": float(-0.2 * j),
+                    "fh_prob": float(max(0.05, 0.8 - 0.1 * j)),
+                    "fh_rank": float(j + 1),
+                    "abs_ppm": 1.2,
+                    "prior": float(0.8 - 0.1 * j),
+                    "ana_lib_max": float(0.6 if is_t else 0.2),
+                    "c1_prob": 0.92 if (cls == "C1" and is_t) else 0.05,
+                    "c1_max_n_matched": 3.0 if (cls == "C1" and is_t) else 0.0,
+                    "c1_verified": bool(cls == "C1" and is_t),
+                }
+            )
+        for j in range(5):
+            mk = f"Q{q}_ND{j}"
+            is_t = mk == truth_mk
+            is_wri = j >= 3
+            boost = 2.5 if is_t else -0.5
+            rows.append(
+                {
+                    "qid": q,
+                    "metric_key": mk,
+                    "ik14": mk,
+                    "smiles": f"N{q}C{j}",
+                    "formula": "C10H12O2",
+                    "is_db": False,
+                    "is_stagea": True,
+                    "is_edit_stagea": not is_wri,
+                    "is_wri_stagea": is_wri,
+                    "is_pass2_c3": False,
+                    "is_gc_v3": False,
+                    "is_true": is_t,
+                    "fwd6_lce_bilat": float(boost + rng.normal(0.0, 0.5)),
+                    "fwd6_explained": float(np.clip(0.70 + 0.20 * is_t + rng.normal(0.0, 0.05), 0.05, 0.99)),
+                    "e2e_score": float(boost + rng.normal(0.0, 0.5)),
+                    "e2e_v2_score": float(boost + rng.normal(0.0, 0.5)),
+                    "s1u_v5": float(boost + rng.normal(0.0, 0.5)),
+                    "fh_logp": float(-0.1 * j),
+                    "fh_prob": 0.7,
+                    "fh_rank": 1.0,
+                    "abs_ppm": 1.0,
+                    "prior": 0.0,
+                    "ana_lib_max": float(0.7 if is_t else 0.1),
+                    "c1_prob": 0.0,
+                    "c1_max_n_matched": 0.0,
+                    "c1_verified": False,
+                }
+            )
+    df = pl.DataFrame(rows)
+    own_df = pl.DataFrame(owners)
+    folds = np.array([q % 5 for q in range(n_queries)], dtype=np.int32)
+    return df, own_df, folds
+
+
+def test_exact_key_feature_schema_clean() -> None:
+    banned = ("s2", "pc_sids", "in_library", "truth", "label")
+    for nm in FIN_FEATURE_NAMES + MLP_FEATURE_NAMES + OUT_FEATURE_NAMES:
+        low = nm.lower()
+        assert not any(b in low for b in banned), f"Banned token in feature {nm}"
+    assert "p_absent_db" not in FIN_FEATURE_NAMES
+    assert "p_absent_db" not in MLP_FEATURE_NAMES
+
+
+def test_exact_key_probability_conservation_and_outside_finalists() -> None:
+    df, own, _ = _make_synthetic_slate(n_queries=15)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    rng = np.random.default_rng(7)
+    u_phys = rng.normal(0.0, 1.0, size=n)
+    u_full = rng.normal(0.0, 1.0, size=n)
+    u_nd = rng.normal(0.0, 1.0, size=n)
+    j_row = rng.normal(0.0, 0.5, size=n)
+    fg_eff = np.ones(nq, dtype=np.float64)
+    p_abs = np.full(nq, 0.3, dtype=np.float64)
+    sa_log = np.zeros(nq, dtype=np.float64)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+
+    slates = build_query_finalist_slates(feats, u_phys, u_full, u_nd, j_row, fg_eff, p_abs, sa_log, cfg)
+    q2t = dict(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
+    # Force 3 queries to have truth outside finalists -> tests OUTSIDE_FINALISTS target!
+    q2t[0] = "MISSING_OUTSIDE_0"
+    q2t[1] = "MISSING_OUTSIDE_1"
+    q2t[2] = "MISSING_OUTSIDE_2"
+
+    mdl = fit_unified_exact_key_model(slates, q2t, [1.0] * len(slates), l2_fin=2.0, l2_out=2.0)
+    for sl in slates:
+        lp_fin, lp_out = mdl.predict_query(sl.x_fin, sl.x_out, is_db_fin=sl.is_db_fin)
+        total_p = float(np.sum(np.exp(lp_fin)) + np.exp(lp_out))
+        assert abs(total_p - 1.0) < 1e-11
+        assert 0.0 < float(np.exp(lp_out)) < 1.0
+
+
+def test_exact_key_invariances_swapguard_and_roundtrip(tmp_path: Path) -> None:
+    df, own, folds = _make_synthetic_slate(n_queries=25)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+
+    fm0, log0, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=42)
+    assert log0["ek_n_tr_queries"] > 0
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+
+    # 1. Row-order invariance (0.0 ULP!)
+    iss_orig, _, sc_orig, _ = issuer.issue_top25(df, k=25)
+    df_rev = df.reverse()
+    iss_rev, _, _, _ = issuer.issue_top25(df_rev, k=25)
+    assert iss_orig["metric_key"].to_list() == iss_rev["metric_key"].to_list()
+    np.testing.assert_array_equal(iss_orig["score"].to_numpy(), iss_rev["score"].to_numpy())
+
+    # 2. Duplicate-row invariance (0.0 ULP!)
+    df_dup = pl.concat([df, df.head(15)], how="vertical")
+    iss_dup, _, _, _ = issuer.issue_top25(df_dup, k=25)
+    assert iss_orig["metric_key"].to_list() == iss_dup["metric_key"].to_list()
+    np.testing.assert_array_equal(iss_orig["score"].to_numpy(), iss_dup["score"].to_numpy())
+
+    # 2b. Float32/Float64 dtype invariance
+    f64_cols = [c for c, dt in df.schema.items() if dt == pl.Float64]
+    df_f32 = df.with_columns([pl.col(c).cast(pl.Float32) for c in f64_cols])
+    iss_f32, _, _, _ = issuer.issue_top25(df_f32, k=25)
+    assert iss_orig["metric_key"].to_list() == iss_f32["metric_key"].to_list()
+    np.testing.assert_allclose(iss_orig["score"].to_numpy(), iss_f32["score"].to_numpy(), atol=1e-5, rtol=1e-5)
+
+    # 3. Algebraic 0.0 ULP SwapGuard pure-physics reduction when fg_eff == 0.0
+    comp = issuer.predict_components(feats)
+    comp_zero = dict(comp)
+    comp_zero["fg_eff"] = np.zeros_like(comp["fg_eff"])
+    _, _, sc_zero, _ = issuer.issue_top25_from_components(feats, comp_zero, k=25)
+    _, _, sc_phys, _ = issuer.issue_top25_from_components(feats, comp, k=25, physics_only=True)
+    np.testing.assert_array_equal(sc_zero[feats.is_db], comp["u_phys"][feats.is_db])
+    np.testing.assert_array_equal(sc_phys[feats.is_db], comp["u_phys"][feats.is_db])
+
+    # 4. Save/Load round-trip identity (0.0 ULP!) + base4 FitGateV2 isolation
+    assert fm0.fit_gate_v31 is not None
+    assert set(fm0.fit_gate_v31.sensor_names).issubset(BASE4_FIT_SENSORS)
+    assert "su31_ll_fwd" not in fm0.fit_gate_v31.sensor_names
+    assert fm0.exact_key_model.mlp_w1.shape == (len(MLP_FEATURE_NAMES), cfg.mlp_hidden)
+    assert float(np.linalg.norm(fm0.exact_key_model.mlp_w2)) > 0.0
+
+    mdl_dir = tmp_path / "v3_model"
+    issuer.save(mdl_dir)
+    loaded = UnifiedExactKeyIssuer.load(mdl_dir)
+    assert loaded.folds[0].fit_gate_v31 is not None
+    assert loaded.folds[0].fit_gate_v31.sensor_names == fm0.fit_gate_v31.sensor_names
+    iss_load, _, sc_load, _ = loaded.issue_top25(df, k=25)
+    assert iss_orig["metric_key"].to_list() == iss_load["metric_key"].to_list()
+    np.testing.assert_array_equal(sc_orig, sc_load)
+
+
+def test_zero_val_fold_leakage() -> None:
+    df, own, folds = _make_synthetic_slate(n_queries=25)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+
+    fm_a, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=123)
+
+    # Corrupt ALL labels in val_fold == 0 -> trained model MUST be 0.0 ULP identical!
+    own_mut = own.with_columns(
+        pl.when(pl.Series(folds == 0))
+        .then(pl.lit("CORRUPTED_VAL_TRUTH"))
+        .otherwise(pl.col("truth_key"))
+        .alias("truth_key")
+    )
+    fm_b, _, _ = train_exact_key_fold(feats, own_mut, folds, val_fold=0, cfg=cfg, workers=1, seed=123)
+    np.testing.assert_array_equal(fm_a.exact_key_model.fin_w, fm_b.exact_key_model.fin_w)
+    np.testing.assert_array_equal(fm_a.exact_key_model.out_w, fm_b.exact_key_model.out_w)
+    assert fm_a.exact_key_model.out_bias == fm_b.exact_key_model.out_bias
+    assert fm_a.exact_key_model.nondb_logit_shift == fm_b.exact_key_model.nondb_logit_shift
+
+
+def test_empty_db_duplicate_pass2_zero_ulp_invariance() -> None:
+    """P1 #2 regression: duplicating a Pass-2 candidate on an empty-DB slate must have 0.0 ULP score effect."""
+    df, own, folds = _make_synthetic_slate(n_queries=25)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    fm0, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=42)
+    issuer = UnifiedExactKeyIssuer(cfg, [fm0])
+
+    # Build an empty-DB slate with ONLY Pass-2 candidates
+    p2_rows = [
+        {
+            "qid": 999,
+            "metric_key": f"P2_KEY_{j}",
+            "ik14": f"P2_KEY_{j}",
+            "smiles": f"C10H12O{j}",
+            "formula": "C10H12O2",
+            "is_db": False,
+            "is_stagea": False,
+            "is_edit_stagea": False,
+            "is_wri_stagea": False,
+            "is_pass2_c3": True,
+            "is_gc_v3": False,
+            "is_true": j == 0,
+            "fwd6_lce_bilat": float(3.0 - 0.8 * j),
+            "fwd6_explained": float(0.85 - 0.10 * j),
+            "e2e_score": float(2.0 - 0.5 * j),
+            "e2e_v2_score": float(1.5 - 0.5 * j),
+            "s1u_v5": float(1.0 - 0.3 * j),
+            "fh_logp": -0.1 * j,
+            "fh_prob": 0.7,
+            "fh_rank": 1.0,
+            "abs_ppm": 1.0,
+            "prior": 0.0,
+            "ana_lib_max": float(0.6 - 0.1 * j),
+            "c1_prob": 0.0,
+            "c1_max_n_matched": 0.0,
+            "c1_verified": False,
+        }
+        for j in range(4)
+    ]
+    df_empty = pl.DataFrame(p2_rows)
+    df_empty_dup = pl.concat([df_empty, df_empty.head(1)], how="vertical")
+
+    iss_orig, _, _, _ = issuer.issue_top25(df_empty, k=25)
+    iss_dup, _, _, _ = issuer.issue_top25(df_empty_dup, k=25)
+    assert iss_orig["metric_key"].to_list() == iss_dup["metric_key"].to_list()
+    np.testing.assert_array_equal(iss_orig["score"].to_numpy(), iss_dup["score"].to_numpy())
+
+
+def test_oof_cache_fail_closed_on_row_shuffle(tmp_path: Path) -> None:
+    """P1 regression: OOF cache loader must fail closed on row-shuffled or missing-fingerprint caches."""
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import (
+        load_base_oof_cache,
+        oof_cache_fingerprint,
+        save_base_oof_cache,
+    )
+
+    qids = np.array([1, 1, 2, 2], dtype=np.int64)
+    mks = ["K0", "K1", "K2", "K3"]
+    rfolds = np.array([0, 0, 1, 1], dtype=np.int32)
+    fp = oof_cache_fingerprint(qids, mks, rfolds, Path("/tmp/export"))
+
+    dummy = {f"{p}{f}": np.zeros(4, dtype=np.float64) for f in range(5) for p in ("p", "f", "n")}
+    cache_p = tmp_path / "oof_cache.npz"
+    save_base_oof_cache(cache_p, dummy, fp)
+
+    loaded = load_base_oof_cache(cache_p, fp)
+    assert len(loaded) == 5
+
+    # Row-shuffled same-length arrays MUST fail closed with ValueError!
+    fp_shuf = oof_cache_fingerprint(qids[::-1], list(reversed(mks)), rfolds[::-1], Path("/tmp/export"))
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_shuf)
+
+    # Missing fingerprint cache MUST fail closed with ValueError!
+    legacy_p = tmp_path / "legacy_cache.npz"
+    np.savez_compressed(legacy_p, **dummy)
+    with pytest.raises(ValueError, match="Missing required provenance fingerprint"):
+        load_base_oof_cache(legacy_p, fp)
+
+
+def test_oof_cache_fail_closed_on_same_key_swap_and_parquet_replace(tmp_path: Path) -> None:
+    """Round-3 P1 regression: swapping two rows sharing (qid, metric_key, fold) OR replacing the parquet at the same path must raise ValueError."""
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import (
+        load_base_oof_cache,
+        oof_cache_fingerprint,
+        save_base_oof_cache,
+    )
+
+    pq_path = tmp_path / "w1.parquet"
+    pq_path.write_bytes(b"parquet-v1-bytes")
+
+    qids = np.array([1, 1, 2], dtype=np.int64)
+    mks = ["SAME_KEY", "SAME_KEY", "OTHER_KEY"]
+    smis = ["CCO", "COC", "CCC"]
+    rfolds = np.array([0, 0, 1], dtype=np.int32)
+    x_phys = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=np.float32)
+
+    fp = oof_cache_fingerprint(
+        qids, mks, rfolds, tmp_path, smiles=smis, feature_arrays=(x_phys,), extra_physics_parquets=(pq_path,)
+    )
+    dummy = {f"{p}{f}": np.zeros(3, dtype=np.float64) for f in range(5) for p in ("p", "f", "n")}
+    cache_p = tmp_path / "oof_cache.npz"
+    save_base_oof_cache(cache_p, dummy, fp)
+    assert len(load_base_oof_cache(cache_p, fp)) == 5
+
+    # Swap rows 0 & 1 which share identical (qid=1, metric_key="SAME_KEY", fold=0) but differ in SMILES & scores
+    fp_swap = oof_cache_fingerprint(
+        qids,
+        mks,
+        rfolds,
+        tmp_path,
+        smiles=["COC", "CCO", "CCC"],
+        feature_arrays=(x_phys[[1, 0, 2]],),
+        extra_physics_parquets=(pq_path,),
+    )
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_swap)
+
+    # Replace parquet bytes at the exact same path -> must invalidate cache!
+    pq_path.write_bytes(b"parquet-v2-bytes-replaced")
+    fp_rep = oof_cache_fingerprint(
+        qids, mks, rfolds, tmp_path, smiles=smis, feature_arrays=(x_phys,), extra_physics_parquets=(pq_path,)
+    )
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_rep)
+
+
+def test_oof_cache_fail_closed_on_truth_label_or_config_mutation(tmp_path: Path) -> None:
+    """Round-4 P1 regression: mutating ONLY W1 truth labels or config flags must raise ValueError."""
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import (
+        load_base_oof_cache,
+        oof_cache_fingerprint,
+        save_base_oof_cache,
+    )
+
+    qids = np.array([1, 1, 2], dtype=np.int64)
+    mks = ["K0", "K1", "K2"]
+    rfolds = np.array([0, 0, 1], dtype=np.int32)
+    owners_a = [(1, "K0", "C2", "np"), (2, "K2", "C3", "lib")]
+    owners_b = [(1, "K1", "C2", "np"), (2, "K2", "C3", "lib")]
+    cfg_a = {"use_base4_fit_gate": True, "fg_ctrl_q_lo": 0.925}
+    cfg_b = {"use_base4_fit_gate": False, "fg_ctrl_q_lo": 0.900}
+
+    fp_a = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, owner_labels=owners_a, config_payload=cfg_a, seed=42)
+    dummy = {f"{p}{f}": np.zeros(3, dtype=np.float64) for f in range(5) for p in ("p", "f", "n")}
+    cache_p = tmp_path / "oof_cache.npz"
+    save_base_oof_cache(cache_p, dummy, fp_a)
+    assert len(load_base_oof_cache(cache_p, fp_a)) == 5
+
+    # Mutate ONLY W1 truth_key -> MUST fail closed!
+    fp_mut_truth = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, owner_labels=owners_b, config_payload=cfg_a, seed=42)
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_mut_truth)
+
+    # Mutate ONLY config flags -> MUST fail closed!
+    fp_mut_cfg = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, owner_labels=owners_a, config_payload=cfg_b, seed=42)
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_mut_cfg)
+
+
+def test_oof_cache_fail_closed_on_precomputed_base_mode(tmp_path: Path) -> None:
+    """Round-5 P1 regression: fresh base fitting vs precomputed_base_model_dir (or modified base fold files) must raise ValueError."""
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import (
+        load_base_oof_cache,
+        oof_cache_fingerprint,
+        save_base_oof_cache,
+    )
+
+    qids = np.array([1, 2], dtype=np.int64)
+    mks = ["K0", "K1"]
+    rfolds = np.array([0, 1], dtype=np.int32)
+
+    base_dir = tmp_path / "base_model"
+    base_dir.mkdir()
+    (base_dir / "fold0_u_phys.txt").write_text("tree_v1")
+
+    fp_fresh = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, precomputed_base_model_dir=None)
+    fp_pre = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, precomputed_base_model_dir=base_dir)
+    assert fp_fresh != fp_pre
+
+    dummy = {f"{p}{f}": np.zeros(2, dtype=np.float64) for f in range(5) for p in ("p", "f", "n")}
+    cache_p = tmp_path / "oof_cache.npz"
+    save_base_oof_cache(cache_p, dummy, fp_fresh)
+    assert len(load_base_oof_cache(cache_p, fp_fresh)) == 5
+
+    with pytest.raises(ValueError, match="Provenance mismatch"):
+        load_base_oof_cache(cache_p, fp_pre)
+
+    # Mutating a file inside precomputed_base_model_dir also invalidates its fingerprint
+    (base_dir / "fold0_u_phys.txt").write_text("tree_v2")
+    fp_pre_v2 = oof_cache_fingerprint(qids, mks, rfolds, tmp_path, precomputed_base_model_dir=base_dir)
+    assert fp_pre_v2 != fp_pre
+
+
+def test_oof_cache_saved_inside_precomputed_base_dir_reloads_cleanly(tmp_path: Path) -> None:
+    """Round-6 P1 regression: saving the OOF cache inside precomputed_base_model_dir must not self-invalidate on reload."""
+    from casmi.specworld.exact_key_issuer import (
+        load_base_oof_cache,
+        oof_cache_fingerprint,
+        save_base_oof_cache,
+    )
+
+    qids = np.array([1, 2], dtype=np.int64)
+    mks = ["K0", "K1"]
+    rfolds = np.array([0, 1], dtype=np.int32)
+
+    base_dir = tmp_path / "base_model"
+    base_dir.mkdir()
+    (base_dir / "fold0_u_phys.txt").write_text("tree_v1")
+    cache_p = base_dir / "my_custom_oof.npz"
+
+    fp_before = oof_cache_fingerprint(
+        qids, mks, rfolds, tmp_path, precomputed_base_model_dir=base_dir, cache_path=cache_p
+    )
+    dummy = {f"{p}{f}": np.zeros(2, dtype=np.float64) for f in range(5) for p in ("p", "f", "n")}
+    save_base_oof_cache(cache_p, dummy, fp_before)
+
+    fp_after = oof_cache_fingerprint(
+        qids, mks, rfolds, tmp_path, precomputed_base_model_dir=base_dir, cache_path=cache_p
+    )
+    assert fp_after == fp_before
+    assert len(load_base_oof_cache(cache_p, fp_after)) == 5
