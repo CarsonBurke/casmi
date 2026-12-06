@@ -1829,3 +1829,133 @@ def test_verify_sg_perm_vs_right_fail_closed() -> None:
         verify_sg_perm_vs_right(r, r, "s", min_diff_frac=0.99)
 
 
+def test_score_fwd6v2_reuse_existing_fail_closed(tmp_path: Path) -> None:
+    """P1 #1: Fail-closed cache reuse requires matching ckpt_sha256, sg_perm_donor_sha256, and live parquet SHA-256."""
+    import json
+
+    from scripts.specworld.score_equal_stagea_fwd6v2 import _can_reuse_existing_slate, _sha256_file
+
+    scores_dir = tmp_path / "fwd6v2_scores"
+    scores_dir.mkdir(parents=True)
+    p = scores_dir / "h1.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["K1"], "fwd6v2_lce_bilat": [1.0]}).write_parquet(p)
+    h_p = _sha256_file(p)
+
+    # Missing provenance.json: False when reuse_existing=False, RuntimeError when reuse_existing=True
+    assert not _can_reuse_existing_slate(tmp_path, "h1", p, ckpt_sha="ck1", sg_perm_sha="dn1", reuse_existing=False)
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _can_reuse_existing_slate(tmp_path, "h1", p, ckpt_sha="ck1", sg_perm_sha="dn1", reuse_existing=True)
+
+    # Matching provenance.json -> True
+    prov = {"ckpt_sha256": "ck1", "sg_perm_donor_sha256": "dn1", "per_slate_sha256": {"h1": h_p}}
+    (tmp_path / "provenance.json").write_text(json.dumps(prov))
+    assert _can_reuse_existing_slate(tmp_path, "h1", p, ckpt_sha="ck1", sg_perm_sha="dn1", reuse_existing=True)
+
+    # Mismatched ckpt_sha256 -> False / FAIL-CLOSED
+    assert not _can_reuse_existing_slate(tmp_path, "h1", p, ckpt_sha="ck_other", sg_perm_sha="dn1", reuse_existing=False)
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _can_reuse_existing_slate(tmp_path, "h1", p, ckpt_sha="ck_other", sg_perm_sha="dn1", reuse_existing=True)
+
+    # Tampered parquet on disk -> False / FAIL-CLOSED
+    pl.DataFrame({"qid": [1], "ik14": ["K1"], "fwd6v2_lce_bilat": [2.0]}).write_parquet(p)
+    assert not _can_reuse_existing_slate(tmp_path, "h1", p, ckpt_sha="ck1", sg_perm_sha="dn1", reuse_existing=False)
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        _can_reuse_existing_slate(tmp_path, "h1", p, ckpt_sha="ck1", sg_perm_sha="dn1", reuse_existing=True)
+
+
+def test_merge_triple_input_provenance_fail_closed(tmp_path: Path) -> None:
+    """P1 #2: Triple merge verifies live SHA-256 of every fwd6v2, su33, and sdelta input parquet."""
+    import json
+
+    from scripts.specworld.score_equal_stagea_fwd6v2 import (
+        EXPECTED_SG_PERM_SHA256,
+        _sha256_file,
+        _verify_triple_input_provenance,
+    )
+
+    panels = ("sg_right", "sg_perm")
+    fwd_dir = tmp_path / "fwd"
+    su_dir = tmp_path / "su"
+    sd_dir = tmp_path / "sd"
+    (fwd_dir / "fwd6v2_scores").mkdir(parents=True)
+    (su_dir / "su33_scores").mkdir(parents=True)
+    sd_dir.mkdir(parents=True)
+
+    fwd_h, su_h, sd_h = {}, {}, {}
+    for p in panels:
+        fp = fwd_dir / "fwd6v2_scores" / f"{p}.parquet"
+        sp = su_dir / "su33_scores" / f"{p}.parquet"
+        dp = sd_dir / f"{p}.parquet"
+        pl.DataFrame({"qid": [1], "ik14": ["K1"], "fwd6v2_lce_bilat": [1.0]}).write_parquet(fp)
+        pl.DataFrame({"qid": [1], "ik14": ["K1"], "su33_score": [1.0]}).write_parquet(sp)
+        pl.DataFrame({"qid": [1], "ik14": ["K1"], "sdelta_score": [1.0]}).write_parquet(dp)
+        fwd_h[p], su_h[p], sd_h[p] = _sha256_file(fp), _sha256_file(sp), _sha256_file(dp)
+
+    (fwd_dir / "provenance.json").write_text(
+        json.dumps({"sg_perm_donor_sha256": EXPECTED_SG_PERM_SHA256, "per_slate_sha256": fwd_h})
+    )
+    (su_dir / "su33_provenance.json").write_text(
+        json.dumps({"specuni_ckpt_sha256": "su_ck", "parquet_sha256": su_h})
+    )
+    (su_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "specuni_provenance": {"specuni_ckpt_sha256": "su_ck", "parquet_sha256": su_h},
+                "sdelta_sg_perm_provenance": {
+                    "sdelta_scores_dir": str(sd_dir),
+                    "sg_perm_donor_sha256": EXPECTED_SG_PERM_SHA256,
+                    "sg_perm_parquet_sha256": sd_h["sg_perm"],
+                },
+            }
+        )
+    )
+    (sd_dir / "sdelta_provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": EXPECTED_SG_PERM_SHA256,
+                "sg_perm_parquet_sha256": sd_h["sg_perm"],
+                "sg_right_parquet_sha256": sd_h["sg_right"],
+            }
+        )
+    )
+
+    # All hashes match -> succeeds
+    _verify_triple_input_provenance(fwd_dir, su_dir, panels=panels)
+
+    # Tamper su33 parquet -> FAIL-CLOSED
+    pl.DataFrame({"qid": [1], "ik14": ["K1"], "su33_score": [9.0]}).write_parquet(su_dir / "su33_scores" / "sg_perm.parquet")
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED su33_scores/sg_perm.parquet"):
+        _verify_triple_input_provenance(fwd_dir, su_dir, panels=panels)
+
+
+def test_substitute_fwd6v2_fail_closed_on_missing_stagea(tmp_path: Path) -> None:
+    """P1 #3: `substitute_fwd6v2=True` raises ValueError if ANY Stage-A (~is_pass2) row lacks finite fwd6v2_*."""
+    df = _make_synthetic_slate(n_q=2, n_db=3, n_nd=2, n_p2=2, seed=409)
+    stagea = df.filter(~pl.col("is_pass2_c3"))
+
+    # Case 1: Drop 1 Stage-A row from plug parquet -> null on Stage-A -> must raise ValueError!
+    plug_missing = stagea.slice(0, stagea.height - 1).select(
+        "qid",
+        "ik14",
+        pl.lit(5.0).alias("fwd6v2_lce_bilat"),
+        pl.lit(0.75).alias("fwd6v2_explained"),
+    )
+    p_miss = tmp_path / "miss.parquet"
+    plug_missing.write_parquet(p_miss)
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, [p_miss], slim_engines=True, substitute_fwd6v2=True)
+
+    # Case 2: NaN on 1 Stage-A row -> must raise ValueError!
+    plug_nan = stagea.select(
+        "qid",
+        "ik14",
+        pl.lit(5.0).alias("fwd6v2_lce_bilat"),
+        pl.when(pl.int_range(0, pl.len()) == 0).then(pl.lit(float("nan"))).otherwise(0.75).alias("fwd6v2_explained"),
+    )
+    p_nan = tmp_path / "nan.parquet"
+    plug_nan.write_parquet(p_nan)
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        attach_extra_physics_parquets(df, [p_nan], slim_engines=True, substitute_fwd6v2=True)
+
+
+

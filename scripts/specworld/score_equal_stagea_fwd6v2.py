@@ -126,6 +126,144 @@ def verify_sg_perm_vs_right(
     }
 
 
+def _can_reuse_existing_slate(
+    out_dir: Path,
+    panel: str,
+    out_path: Path,
+    *,
+    ckpt_sha: str,
+    sg_perm_sha: str,
+    reuse_existing: bool = False,
+) -> bool:
+    """Fail-closed cache reuse check: only reuse `out_path` if `provenance.json` matches
+    current `ckpt_sha256`, `sg_perm_donor_sha256`, and the live parquet SHA-256 on disk.
+    If `reuse_existing=True`, any missing or mismatched provenance raises RuntimeError."""
+    if not out_path.is_file():
+        if reuse_existing:
+            raise RuntimeError(f"[score_fwd6v2] FAIL-CLOSED --reuse-existing: missing slate parquet {out_path}")
+        return False
+    prov_path = out_dir / "provenance.json"
+    if not prov_path.is_file():
+        if reuse_existing:
+            raise RuntimeError(f"[score_fwd6v2] FAIL-CLOSED --reuse-existing: missing {prov_path}")
+        return False
+    try:
+        prov = json.loads(prov_path.read_text())
+    except Exception as exc:
+        if reuse_existing:
+            raise RuntimeError(f"[score_fwd6v2] FAIL-CLOSED --reuse-existing: unreadable {prov_path}: {exc}") from exc
+        return False
+
+    rec_ckpt = prov.get("ckpt_sha256")
+    rec_donor = prov.get("sg_perm_donor_sha256")
+    rec_slate = (prov.get("per_slate_sha256") or {}).get(panel)
+    live_slate = _sha256_file(out_path)
+    mismatches: list[str] = []
+    if rec_ckpt != ckpt_sha:
+        mismatches.append(f"ckpt_sha256 ({rec_ckpt} != {ckpt_sha})")
+    if rec_donor != sg_perm_sha:
+        mismatches.append(f"sg_perm_donor_sha256 ({rec_donor} != {sg_perm_sha})")
+    if rec_slate != live_slate:
+        mismatches.append(f"per_slate_sha256[{panel}] ({rec_slate} != {live_slate})")
+    if mismatches:
+        if reuse_existing:
+            raise RuntimeError(
+                f"[score_fwd6v2] FAIL-CLOSED --reuse-existing provenance mismatch for {panel}: {', '.join(mismatches)}"
+            )
+        return False
+    return True
+
+
+def _verify_triple_input_provenance(
+    fwd6v2_dir: Path,
+    su33_sdelta_dir: Path,
+    panels: tuple[str, ...] = PANELS,
+) -> tuple[dict[str, Any], dict[str, Any], Path, dict[str, Any]]:
+    """Fail-closed SHA-256 verification of ALL input parquets before building the triple export."""
+    fwd_prov_path = fwd6v2_dir / "provenance.json"
+    if not fwd_prov_path.is_file():
+        raise RuntimeError(f"[merge_triple] FAIL-CLOSED: missing {fwd_prov_path}")
+    fwd_prov = json.loads(fwd_prov_path.read_text())
+    if fwd_prov.get("sg_perm_donor_sha256") != EXPECTED_SG_PERM_SHA256:
+        raise RuntimeError(
+            f"[merge_triple] FAIL-CLOSED fwd6v2 sg_perm_donor_sha256 mismatch: "
+            f"{fwd_prov.get('sg_perm_donor_sha256')} != {EXPECTED_SG_PERM_SHA256}"
+        )
+    fwd_hashes = fwd_prov.get("per_slate_sha256") or {}
+    fwd_scores_dir = fwd6v2_dir / "fwd6v2_scores"
+    for panel in panels:
+        p_path = fwd_scores_dir / f"{panel}.parquet"
+        if not p_path.is_file():
+            raise RuntimeError(f"[merge_triple] FAIL-CLOSED: missing fwd6v2 input {p_path}")
+        exp_h = fwd_hashes.get(panel)
+        live_h = _sha256_file(p_path)
+        if not exp_h or live_h != exp_h:
+            raise RuntimeError(
+                f"[merge_triple] FAIL-CLOSED fwd6v2_scores/{panel}.parquet SHA-256 mismatch: {live_h} != {exp_h}"
+            )
+
+    su_prov_path = su33_sdelta_dir / "provenance.json"
+    su33_sidecar_path = su33_sdelta_dir / "su33_provenance.json"
+    if not su_prov_path.is_file() or not su33_sidecar_path.is_file():
+        raise RuntimeError(
+            f"[merge_triple] FAIL-CLOSED: missing provenance in {su33_sdelta_dir} "
+            f"(need provenance.json & su33_provenance.json)"
+        )
+    su_prov = json.loads(su_prov_path.read_text())
+    su33_sidecar = json.loads(su33_sidecar_path.read_text())
+    su_spec = su_prov.get("specuni_provenance") or {}
+    if su_spec.get("specuni_ckpt_sha256") != su33_sidecar.get("specuni_ckpt_sha256"):
+        raise RuntimeError("[merge_triple] FAIL-CLOSED: su33 provenance ckpt SHA-256 mismatch vs sidecar!")
+    su33_hashes = su33_sidecar.get("parquet_sha256") or {}
+    su33_scores_dir = su33_sdelta_dir / "su33_scores"
+    for panel in panels:
+        p_path = su33_scores_dir / f"{panel}.parquet"
+        if not p_path.is_file():
+            raise RuntimeError(f"[merge_triple] FAIL-CLOSED: missing su33 input {p_path}")
+        exp_h = su33_hashes.get(panel)
+        live_h = _sha256_file(p_path)
+        if not exp_h or live_h != exp_h:
+            raise RuntimeError(
+                f"[merge_triple] FAIL-CLOSED su33_scores/{panel}.parquet SHA-256 mismatch: {live_h} != {exp_h}"
+            )
+
+    sd_meta = su_prov.get("sdelta_sg_perm_provenance") or {}
+    sdelta_scores_dir = Path(sd_meta["sdelta_scores_dir"])
+    sd_prov_path = sdelta_scores_dir / "sdelta_provenance.json"
+    if not sd_prov_path.is_file():
+        raise RuntimeError(f"[merge_triple] FAIL-CLOSED: missing {sd_prov_path}")
+    sd_prov = json.loads(sd_prov_path.read_text())
+    if sd_meta.get("sg_perm_donor_sha256") != EXPECTED_SG_PERM_SHA256 or sd_prov.get("sg_perm_donor_sha256") != EXPECTED_SG_PERM_SHA256:
+        raise RuntimeError("[merge_triple] FAIL-CLOSED: sdelta sg_perm_donor_sha256 mismatch!")
+    sd_perm_path = sdelta_scores_dir / "sg_perm.parquet"
+    if not sd_perm_path.is_file():
+        raise RuntimeError(f"[merge_triple] FAIL-CLOSED: missing {sd_perm_path}")
+    live_sd_perm = _sha256_file(sd_perm_path)
+    if live_sd_perm != sd_prov.get("sg_perm_parquet_sha256") or live_sd_perm != sd_meta.get("sg_perm_parquet_sha256"):
+        raise RuntimeError(
+            f"[merge_triple] FAIL-CLOSED sdelta sg_perm.parquet SHA-256 mismatch: "
+            f"live={live_sd_perm}, sidecar={sd_prov.get('sg_perm_parquet_sha256')}, prov={sd_meta.get('sg_perm_parquet_sha256')}"
+        )
+    if "sg_right_parquet_sha256" in sd_prov:
+        sd_right_path = sdelta_scores_dir / "sg_right.parquet"
+        live_sd_right = _sha256_file(sd_right_path)
+        if live_sd_right != sd_prov["sg_right_parquet_sha256"]:
+            raise RuntimeError(
+                f"[merge_triple] FAIL-CLOSED sdelta sg_right.parquet SHA-256 mismatch: "
+                f"{live_sd_right} != {sd_prov['sg_right_parquet_sha256']}"
+            )
+    if isinstance(sd_prov.get("parquet_sha256"), dict):
+        for panel in panels:
+            exp_h = sd_prov["parquet_sha256"].get(panel)
+            if exp_h is not None:
+                live_h = _sha256_file(sdelta_scores_dir / f"{panel}.parquet")
+                if live_h != exp_h:
+                    raise RuntimeError(
+                        f"[merge_triple] FAIL-CLOSED sdelta_scores/{panel}.parquet SHA-256 mismatch: {live_h} != {exp_h}"
+                    )
+    return fwd_prov, su_prov, sdelta_scores_dir, sd_prov
+
+
 def run_score_fwd6v2(
     out_dir: Path,
     ckpt_path: Path = DEFAULT_CKPT,
@@ -134,6 +272,7 @@ def run_score_fwd6v2(
     workers: int = 4,
     pair_budget: int = 512_000,
     force: bool = False,
+    reuse_existing: bool = False,
 ) -> dict[str, Any]:
     """Score Forward-v6b-v2-AliasClean in FP16 across all 5 Stage-A panels with fail-closed provenance."""
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -184,9 +323,17 @@ def run_score_fwd6v2(
                     f"got {len(panel_qids)}, diff={len(panel_qids ^ reg_sg_perm_qids)}"
                 )
 
-        if out_path.is_file() and not force:
+        can_reuse = (not force) and _can_reuse_existing_slate(
+            out_dir,
+            panel,
+            out_path,
+            ckpt_sha=ckpt_sha,
+            sg_perm_sha=sg_perm_sha,
+            reuse_existing=reuse_existing,
+        )
+        if can_reuse:
             out_df = pl.read_parquet(out_path)
-            rep: dict[str, Any] = {"skipped": True}
+            rep: dict[str, Any] = {"skipped": True, "provenance_verified": True}
             wall_p = round(time.monotonic() - tp, 2)
         else:
             q_to_sp, q_store, _ = _load_panel_spectrum_store(panel)
@@ -298,13 +445,13 @@ def run_merge_triple_export(
     triple_out_dir: Path = DEFAULT_TRIPLE_OUT_DIR,
 ) -> dict[str, Any]:
     """Build unified 100.000% Embargo-Clean Triple-Engine Export (`fwd6v2_*` + `su33_*` + `sdelta_score`)."""
+    fwd_prov, su_prov, sdelta_scores_dir, sd_prov = _verify_triple_input_provenance(
+        fwd6v2_dir, su33_sdelta_dir, panels=PANELS
+    )
     fwd_scores_dir = fwd6v2_dir / "fwd6v2_scores"
-    su_exp_dir = su33_sdelta_dir / "export"
+    su33_scores_dir = su33_sdelta_dir / "su33_scores"
     out_exp_dir = triple_out_dir / "export"
     out_exp_dir.mkdir(parents=True, exist_ok=True)
-
-    fwd_prov = json.loads((fwd6v2_dir / "provenance.json").read_text())
-    su_prov = json.loads((su33_sdelta_dir / "provenance.json").read_text())
 
     core_cols = (
         "su33_score",
@@ -323,13 +470,14 @@ def run_merge_triple_export(
     for panel in PANELS:
         cands = _load_stagea_candidates(panel)
         f_df = pl.read_parquet(fwd_scores_dir / f"{panel}.parquet").unique(["qid", "ik14"], keep="first")
-        s_df = pl.read_parquet(su_exp_dir / f"{panel}.parquet").unique(["qid", "ik14"], keep="first")
-        merged = s_df.join(f_df, on=["qid", "ik14"], how="inner")
+        su_df = pl.read_parquet(su33_scores_dir / f"{panel}.parquet").unique(["qid", "ik14"], keep="first")
+        sd_df = pl.read_parquet(sdelta_scores_dir / f"{panel}.parquet").unique(["qid", "ik14"], keep="first")
+        merged = su_df.join(sd_df, on=["qid", "ik14"], how="inner").join(f_df, on=["qid", "ik14"], how="inner")
 
         if merged.height != cands.height:
             raise RuntimeError(
                 f"[merge_triple] FAIL-CLOSED {panel}: merged={merged.height} != cands={cands.height} "
-                f"(su33_sd={s_df.height}, fwd6v2={f_df.height})"
+                f"(su33={su_df.height}, sdelta={sd_df.height}, fwd6v2={f_df.height})"
             )
 
         chk = cands.select("qid", "ik14", "bucket").join(merged, on=["qid", "ik14"], how="left")
@@ -381,6 +529,8 @@ def run_merge_triple_export(
             "sg_perm_donor_sha256": fwd_prov["sg_perm_donor_sha256"],
         },
         "su33_sdelta_provenance": su_prov,
+        "sdelta_sidecar_provenance": sd_prov,
+        "input_hashes_verified": True,
         "sg_perm_vs_right_checks": sg_checks,
         "per_slate_sha256": per_slate_sha256,
         "per_slate_summary": per_slate_summary,
@@ -401,6 +551,11 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--pair-budget", type=int, default=512_000)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument(
+        "--reuse-existing",
+        action="store_true",
+        help="Fail-closed reuse of existing fwd6v2 parquets only if provenance.json hashes match",
+    )
     args = ap.parse_args()
 
     workers = int(args.workers) if args.workers > 0 else max(1, int(compile_cache.grant()))
@@ -414,6 +569,7 @@ def main() -> None:
                 workers=workers,
                 pair_budget=args.pair_budget,
                 force=args.force,
+                reuse_existing=args.reuse_existing,
             )
         if args.stage in ("merge_triple", "all"):
             run_merge_triple_export(

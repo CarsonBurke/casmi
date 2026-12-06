@@ -185,6 +185,7 @@ def attach_extra_physics_parquets(
     allowed_set = set(allowed_cols) if allowed_cols is not None else None
     out = df
     attached: list[str] = []
+    loaded_any = False
     for p_raw in extra_physics_parquets:
         p = Path(p_raw)
         if not p.is_file():
@@ -208,6 +209,7 @@ def attach_extra_physics_parquets(
         ]
         if not num_cols:
             continue
+        loaded_any = True
         assert_clean_feature_names(num_cols, slim_engines=slim_engines, context="extra_physics_plugin")
         ext_clean = (
             ext.select([pl.col("qid").cast(pl.Int64), pl.col(join_key).cast(pl.String)] + [pl.col(c).cast(pl.Float64) for c in num_cols])
@@ -217,28 +219,49 @@ def attach_extra_physics_parquets(
         if drop_old:
             out = out.drop(drop_old)
         out = out.join(ext_clean, on=["qid", join_key], how="left", maintain_order="left")
-        substituted: set[str] = set()
-        if substitute_fwd6v2:
-            sub_exprs: list[pl.Expr] = []
-            for src_col, dst_col in _FWD6V2_SUB_MAP:
-                if src_col in out.columns:
-                    if dst_col in out.columns:
-                        sub_exprs.append(
-                            pl.coalesce(pl.col(src_col).cast(pl.Float64), pl.col(dst_col).cast(pl.Float64)).alias(dst_col)
-                        )
-                    else:
-                        sub_exprs.append(pl.col(src_col).cast(pl.Float64).alias(dst_col))
-                    substituted.add(src_col)
-            if sub_exprs:
-                out = out.with_columns(sub_exprs)
-            drop_sub = [c for c in substituted if allowed_set is None or c not in allowed_set]
-            if drop_sub:
-                out = out.drop(drop_sub)
         for c in num_cols:
-            if c in substituted and (allowed_set is None or c not in allowed_set):
-                continue
             if c not in attached:
                 attached.append(c)
+
+    if substitute_fwd6v2 and loaded_any:
+        if "is_pass2_c3" in out.columns:
+            is_p2_expr = pl.col("is_pass2_c3").cast(pl.Boolean).fill_null(False)
+        elif "is_pass2" in out.columns:
+            is_p2_expr = pl.col("is_pass2").cast(pl.Boolean).fill_null(False)
+        else:
+            is_p2_expr = pl.lit(False)
+        is_stagea_expr = ~is_p2_expr
+
+        sub_exprs: list[pl.Expr] = []
+        for src_col, dst_col in _FWD6V2_SUB_MAP:
+            if src_col not in out.columns:
+                raise ValueError(
+                    f"[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True requires {src_col}!"
+                )
+            n_bad_stagea = int(
+                out.filter(is_stagea_expr)
+                .select((pl.col(src_col).is_null() | (~pl.col(src_col).cast(pl.Float64).is_finite())).sum())
+                .item()
+            )
+            if n_bad_stagea > 0:
+                raise ValueError(
+                    f"[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True found "
+                    f"{n_bad_stagea} Stage-A (~is_pass2) rows with null/non-finite {src_col}!"
+                )
+            if dst_col in out.columns:
+                sub_exprs.append(
+                    pl.when(is_p2_expr)
+                    .then(pl.coalesce(pl.col(src_col).cast(pl.Float64), pl.col(dst_col).cast(pl.Float64)))
+                    .otherwise(pl.col(src_col).cast(pl.Float64))
+                    .alias(dst_col)
+                )
+            else:
+                sub_exprs.append(pl.col(src_col).cast(pl.Float64).alias(dst_col))
+        out = out.with_columns(sub_exprs)
+        drop_sub = [c for c in _FWD6V2_SUB_SRCS if allowed_set is None or c not in allowed_set]
+        if drop_sub:
+            out = out.drop(drop_sub)
+            attached = [c for c in attached if c not in drop_sub]
     return out, tuple(attached)
 
 
