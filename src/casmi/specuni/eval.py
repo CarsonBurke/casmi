@@ -27,11 +27,23 @@ from casmi.specuni.train import _build_adduct_map, _enable_cuda_fast_math, _mayb
 
 
 def mrr25_per_query(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str) -> pl.DataFrame:
-    """Return `(q_col, mrr25)` per query in `df` (exact tie-aware ordinal rank, 0 if >25 or no truth)."""
+    """Return `(q_col, mrr25)` per query in `df` (exact tie-aware ordinal rank, 0 if >25, no truth, or non-finite truth).
+
+    Fail-closed non-finite handling: any `null`, `NaN`, or `+/-inf` score is strictly ranked below all finite scores
+    and a non-finite truth score always receives `RR = 0.0` (never beats a finite rival).
+    """
+    sc = pl.col(sc_col).cast(pl.Float64)
+    is_fin = sc.is_not_null() & sc.is_finite()
+    sc_safe = pl.when(is_fin).then(sc).otherwise(pl.lit(float("-inf")))
     r = df.with_columns(
-        pl.col(sc_col).fill_null(-1e9).rank(method="ordinal", descending=True).over(q_col).alias("_rk")
+        is_fin.alias("_is_fin"),
+        sc_safe.rank(method="ordinal", descending=True).over(q_col).alias("_rk"),
     )
-    t = r.filter(pl.col(t_col)).group_by(q_col).agg(pl.col("_rk").min().alias("_rk"))
+    t = (
+        r.filter(pl.col(t_col) & pl.col("_is_fin"))
+        .group_by(q_col)
+        .agg(pl.col("_rk").min().alias("_rk"))
+    )
     q_all = df.select(q_col).unique()
     out = q_all.join(t, on=q_col, how="left").with_columns(
         pl.when(pl.col("_rk").is_not_null() & (pl.col("_rk") <= 25))
@@ -45,6 +57,68 @@ def mrr25_per_query(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str) -> pl
 def mrr25_denom(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str, denom: int) -> float:
     pq = mrr25_per_query(df, q_col, t_col, sc_col)
     return float(pq["mrr25"].sum()) / float(max(1, denom))
+
+
+def build_acquisition_matched_derangement(
+    spectra_lists: list[list[int]],
+    acq_sigs: list[tuple[int, int]],
+    *,
+    truth_keys: list[str] | None = None,
+    seed: int = 20261205,
+) -> list[list[int]]:
+    """Build an acquisition-matched, strictly disjoint-scan derangement (NEVER naive circular shift).
+
+    Pairs each query `i` with a donor `j != i` from the same `(domain_id, adduct_id)` acquisition bucket
+    whose scan set is strictly disjoint from `spectra_lists[i]` (and distinct `truth_key` when provided).
+    Falls back to a global disjoint-scan donor only if an acquisition bucket has size < 2 or no disjoint mate.
+    """
+    n = len(spectra_lists)
+    if n < 2:
+        raise ValueError(f"Need >= 2 queries for a derangement, got {n}")
+    scan_sets = [set(int(s) for s in sp) for sp in spectra_lists]
+    rng = np.random.default_rng(seed)
+
+    buckets: dict[tuple[int, int], list[int]] = {}
+    for i, sig in enumerate(acq_sigs):
+        buckets.setdefault(sig, []).append(i)
+
+    donor_of = [-1] * n
+    for _sig, idxs in buckets.items():
+        if len(idxs) < 2:
+            continue
+        perm = list(idxs)
+        rng.shuffle(perm)
+        for pos, i in enumerate(idxs):
+            chosen = -1
+            for off in range(1, len(perm) + 1):
+                j = perm[(pos + off) % len(perm)]
+                if j == i:
+                    continue
+                if truth_keys is not None and truth_keys[j] == truth_keys[i]:
+                    continue
+                if scan_sets[i].isdisjoint(scan_sets[j]):
+                    chosen = j
+                    break
+            if chosen >= 0:
+                donor_of[i] = chosen
+
+    all_perm = list(range(n))
+    rng.shuffle(all_perm)
+    for i in range(n):
+        if donor_of[i] >= 0:
+            continue
+        for j in all_perm:
+            if j == i:
+                continue
+            if truth_keys is not None and truth_keys[j] == truth_keys[i]:
+                continue
+            if scan_sets[i].isdisjoint(scan_sets[j]):
+                donor_of[i] = j
+                break
+        if donor_of[i] < 0:
+            raise RuntimeError(f"Unable to find a disjoint-scan SwapGuard donor for query index {i}")
+
+    return [list(spectra_lists[j]) for j in donor_of]
 
 
 def paired_family_bootstrap(

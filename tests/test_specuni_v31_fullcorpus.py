@@ -121,3 +121,152 @@ def test_l2sp_scaling_matches_frag_attr_v1() -> None:
     anchors = _L2SPAnchors([(p, ref)])
     loss = 1500.0 * compute_l2sp(anchors)
     assert abs(float(loss.item()) - 1.5e-3) < 1e-7
+
+
+def test_validate_tanimoto_hard_cache_fail_closed() -> None:
+    """P1-1: Cached Tanimoto hard index must fail closed on v4_blocked_sha256 mismatch, blocked kh, or out-of-pool row."""
+    import pytest
+
+    from casmi.specuni.expanded_data import validate_tanimoto_hard_cache
+
+    good_meta = {
+        "v4_leak_check": 0,
+        "h2_mask_leak_check": 0,
+        "v4_blocked_sha256": "abc123",
+        "h2_embargo_mask_sha256": "h2def",
+    }
+    hr = np.array([[10, 11, -1]], dtype=np.int64)
+    hk = np.array([[100, 101, 0]], dtype=np.int64)
+
+    # Clean passes
+    validate_tanimoto_hard_cache(
+        good_meta,
+        live_v4_blocked_sha256="abc123",
+        live_h2_mask_sha256="h2def",
+        hard_mc_rows=hr,
+        hard_kh=hk,
+        live_blocked_kh={999},
+        live_pool_mc_rows={10, 11, 12},
+    )
+    # Stale v4_blocked_sha256 fails closed
+    with pytest.raises(RuntimeError, match="v4_sha"):
+        validate_tanimoto_hard_cache(
+            good_meta,
+            live_v4_blocked_sha256="DIFFERENT",
+            live_h2_mask_sha256="h2def",
+            hard_mc_rows=hr,
+            hard_kh=hk,
+            live_blocked_kh={999},
+        )
+    # Live blocked key_hash inside cached hard_kh fails closed
+    with pytest.raises(RuntimeError, match="blocked key_hash"):
+        validate_tanimoto_hard_cache(
+            good_meta,
+            live_v4_blocked_sha256="abc123",
+            live_h2_mask_sha256="h2def",
+            hard_mc_rows=hr,
+            hard_kh=hk,
+            live_blocked_kh={101},
+        )
+    # Out-of-pool mol_cache_row fails closed
+    with pytest.raises(RuntimeError, match="outside live clean pool"):
+        validate_tanimoto_hard_cache(
+            good_meta,
+            live_v4_blocked_sha256="abc123",
+            live_h2_mask_sha256="h2def",
+            hard_mc_rows=hr,
+            hard_kh=hk,
+            live_blocked_kh={999},
+            live_pool_mc_rows={10},
+        )
+
+
+def test_pinned_h2_embargo_mask_rejects_tampered_digest_and_includes_train_ik14s(tmp_path) -> None:
+    """P1-2: Pinned H2 digest check cannot be bypassed by editing sidecar JSON; train_ik14s aliases are included."""
+    import hashlib
+    import json
+
+    import pytest
+
+    from casmi.specuni import expanded_data as ed
+
+    (tmp_path / "data/library_open_v2").mkdir(parents=True)
+    (tmp_path / "data/splits").mkdir(parents=True)
+    st_p = tmp_path / "data/library_open_v2/structures.parquet"
+    mask_p = tmp_path / "data/splits/h2_embargo_mask_library_open_v2.npy"
+    meta_p = tmp_path / "data/splits/h2_embargo_mask_library_open_v2.json"
+
+    pl.DataFrame(
+        {
+            "key": ["KEY_KEEP", "KEY_DROP"],
+            "train_ik14s": [["ALIAS_KEEP"], ["ALIAS_DROP_1", "ALIAS_DROP_2"]],
+        }
+    ).write_parquet(st_p)
+    np.save(mask_p, np.array([False, True], dtype=np.bool_))
+    st_sha = hashlib.sha256(st_p.read_bytes()).hexdigest()
+    mask_sha = hashlib.sha256(mask_p.read_bytes()).hexdigest()
+    meta_p.write_text(
+        json.dumps(
+            {
+                "library_structures_sha256": st_sha,
+                "mask_sha256": mask_sha,
+                "n_library_rows": 2,
+            }
+        )
+    )
+    # Even though sidecar JSON matches the fake files, pinned repo digests MUST reject them!
+    with pytest.raises(RuntimeError, match="SHA mismatch"):
+        ed.load_h2_embargo_keys(tmp_path)
+
+    # When pinned constants match, train_ik14s aliases MUST be included in drop_keys!
+    orig_st, orig_mk = ed.PINNED_LIB2_STRUCTURES_SHA256, ed.PINNED_H2_EMBARGO_MASK_SHA256
+    try:
+        ed.PINNED_LIB2_STRUCTURES_SHA256 = st_sha
+        ed.PINNED_H2_EMBARGO_MASK_SHA256 = mask_sha
+        drop_keys, _rec = ed.load_h2_embargo_keys(tmp_path)
+        assert drop_keys == frozenset({"KEY_DROP", "ALIAS_DROP_1", "ALIAS_DROP_2"})
+    finally:
+        ed.PINNED_LIB2_STRUCTURES_SHA256 = orig_st
+        ed.PINNED_H2_EMBARGO_MASK_SHA256 = orig_mk
+
+
+def test_acquisition_matched_derangement_disjoint_and_same_bucket() -> None:
+    """P1-3: k128 SwapGuard derangement preserves (domain, adduct) buckets with strictly disjoint scans."""
+    from casmi.specuni.eval import build_acquisition_matched_derangement
+
+    spectra_lists = [[0, 1], [2, 3], [4, 5], [10, 11], [12, 13], [14, 15]]
+    acq_sigs = [(1, 0), (1, 0), (1, 0), (2, 1), (2, 1), (2, 1)]
+    tkeys = ["K0", "K1", "K2", "K3", "K4", "K5"]
+    perm = build_acquisition_matched_derangement(spectra_lists, acq_sigs, truth_keys=tkeys, seed=7)
+    assert len(perm) == len(spectra_lists)
+    for i, (orig, swapped) in enumerate(zip(spectra_lists, perm, strict=True)):
+        assert set(orig).isdisjoint(set(swapped))
+        # Matched back to same acquisition bucket
+        j = spectra_lists.index(swapped)
+        assert j != i
+        assert acq_sigs[j] == acq_sigs[i]
+
+
+def test_mrr25_non_finite_truth_never_beats_finite_rival() -> None:
+    """P1-4: NaN / +inf / -inf / null truth scores MUST receive RR=0.0 and never outrank finite rivals."""
+    from casmi.specuni.eval import mrr25_per_query
+
+    df = pl.DataFrame(
+        {
+            "bag_id": [1, 1, 2, 2, 3, 3, 4, 4, 5, 5],
+            "is_true": [True, False, True, False, True, False, True, False, True, False],
+            "sc": [
+                float("nan"), -1e6,
+                float("inf"), -1e6,
+                float("-inf"), -1e6,
+                None, -1e6,
+                -10.0, float("nan"),
+            ],
+        }
+    )
+    out = dict(mrr25_per_query(df, "bag_id", "is_true", "sc").iter_rows())
+    assert out[1] == 0.0
+    assert out[2] == 0.0
+    assert out[3] == 0.0
+    assert out[4] == 0.0
+    assert out[5] == 1.0

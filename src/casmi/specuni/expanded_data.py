@@ -1171,13 +1171,21 @@ def _sha256_file_fast(path: Path) -> str:
     return h.hexdigest()
 
 
-def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
-    """Load strictly blind opaque H2 embargo keys from `h2_embargo_mask_library_open_v2.npy`.
+PINNED_LIB2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
+PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
 
-    Verifies SHA-256 digests of both `structures.parquet` and the embargo mask; NEVER touches sealed H2.
-    """
-    import polars as pl
 
+def _v4_blocked_closure_sha256(blocked_keys: frozenset[str] | set[str]) -> str:
+    """Deterministic SHA-256 digest of a blocked metric_key closure."""
+    h = hashlib.sha256()
+    for k in sorted(blocked_keys):
+        h.update(k.encode("utf-8"))
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def load_verified_h2_library_embargo_mask(root: Path = ROOT) -> tuple[np.ndarray, dict]:
+    """Load and pin-verify `h2_embargo_mask_library_open_v2.npy` against repo-pinned SHA-256 digests."""
     from casmi.specworld.data import check_unsealed
 
     data = Path(root) / "data"
@@ -1188,28 +1196,57 @@ def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
     mask_meta = json.loads(meta_path.read_text())
     st_sha = _sha256_file_fast(st_path)
     mask_sha = _sha256_file_fast(mask_path)
-    if st_sha != mask_meta["library_structures_sha256"]:
+    if st_sha != PINNED_LIB2_STRUCTURES_SHA256 or st_sha != mask_meta["library_structures_sha256"]:
         raise RuntimeError(
-            f"library_open_v2/structures.parquet SHA mismatch: {st_sha} != {mask_meta['library_structures_sha256']}"
+            f"library_open_v2/structures.parquet SHA mismatch: got {st_sha}, "
+            f"pinned={PINNED_LIB2_STRUCTURES_SHA256}, meta={mask_meta['library_structures_sha256']}"
         )
-    if mask_sha != mask_meta["mask_sha256"]:
-        raise RuntimeError(f"h2_embargo_mask SHA mismatch: {mask_sha} != {mask_meta['mask_sha256']}")
+    if mask_sha != PINNED_H2_EMBARGO_MASK_SHA256 or mask_sha != mask_meta["mask_sha256"]:
+        raise RuntimeError(
+            f"h2_embargo_mask SHA mismatch: got {mask_sha}, "
+            f"pinned={PINNED_H2_EMBARGO_MASK_SHA256}, meta={mask_meta['mask_sha256']}"
+        )
 
     h2_drop = np.load(mask_path, allow_pickle=False)
     if h2_drop.dtype != np.bool_ or len(h2_drop) != int(mask_meta["n_library_rows"]):
         raise RuntimeError(f"Unexpected H2 embargo mask shape/dtype: {h2_drop.shape}, {h2_drop.dtype}")
-
-    st = pl.read_parquet(st_path, columns=["key"])
-    if st.height != len(h2_drop):
-        raise RuntimeError(f"structures.parquet height {st.height} != mask len {len(h2_drop)}")
-    drop_keys = frozenset(
-        str(k) for k in st.with_columns(pl.Series("_d", h2_drop)).filter(pl.col("_d"))["key"].drop_nulls().to_list()
-    )
-    receipt = {
+    return h2_drop, {
         "library_structures_sha256": st_sha,
         "h2_embargo_mask_sha256": mask_sha,
         "n_library_rows": int(len(h2_drop)),
         "n_h2_drop_rows": int(h2_drop.sum()),
+    }
+
+
+def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
+    """Load strictly blind opaque H2 embargo keys (including `train_ik14s` aliases) from pinned mask.
+
+    Verifies pinned SHA-256 digests of both `structures.parquet` and the embargo mask; NEVER touches sealed H2.
+    """
+    import polars as pl
+
+    from casmi.specworld.data import check_unsealed
+
+    h2_drop, base_rec = load_verified_h2_library_embargo_mask(root)
+    st_path = check_unsealed(Path(root) / "data/library_open_v2/structures.parquet")
+    schema_cols = set(pl.read_parquet_schema(st_path).keys())
+    read_cols = ["key"] + (["train_ik14s"] if "train_ik14s" in schema_cols else [])
+    st = pl.read_parquet(st_path, columns=read_cols)
+    if st.height != len(h2_drop):
+        raise RuntimeError(f"structures.parquet height {st.height} != mask len {len(h2_drop)}")
+    dropped_df = st.with_columns(pl.Series("_d", h2_drop)).filter(pl.col("_d"))
+    drop_set: set[str] = {str(k) for k in dropped_df["key"].drop_nulls().to_list()}
+    if "train_ik14s" in dropped_df.columns:
+        aliases = (
+            dropped_df.select("train_ik14s")
+            .explode("train_ik14s", empty_as_null=True)["train_ik14s"]
+            .drop_nulls()
+            .to_list()
+        )
+        drop_set.update(str(k) for k in aliases if k)
+    drop_keys = frozenset(drop_set)
+    receipt = {
+        **base_rec,
         "n_h2_drop_keys": int(len(drop_keys)),
     }
     return drop_keys, receipt
@@ -1583,6 +1620,7 @@ def build_libopen2_tanimoto_hard_index(
         "fp_bitorder": "big",
         "v4_leak_check": 0,
         "h2_mask_leak_check": 0,
+        "v4_blocked_sha256": _v4_blocked_closure_sha256(all_blocked),
         "h2_embargo_mask_sha256": blk_receipt["h2_embargo_mask_sha256"],
         "n_owners": int(len(own_mids)),
         "n_owners_with_fp": int(np.count_nonzero(own_pop > 0)),
@@ -1598,6 +1636,39 @@ def build_libopen2_tanimoto_hard_index(
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     return meta
+
+
+def validate_tanimoto_hard_cache(
+    th_meta: dict,
+    *,
+    live_v4_blocked_sha256: str,
+    live_h2_mask_sha256: str,
+    hard_mc_rows: np.ndarray,
+    hard_kh: np.ndarray,
+    live_blocked_kh: set[int],
+    live_pool_mc_rows: set[int] | None = None,
+) -> None:
+    """Fail-closed validation of cached Tanimoto hard-rival index against live V4+H2 embargo closure & pool."""
+    if (
+        int(th_meta.get("v4_leak_check", -1)) != 0
+        or int(th_meta.get("h2_mask_leak_check", -1)) != 0
+        or str(th_meta.get("h2_embargo_mask_sha256", "")) != str(live_h2_mask_sha256)
+        or str(th_meta.get("v4_blocked_sha256", "")) != str(live_v4_blocked_sha256)
+    ):
+        raise RuntimeError(
+            f"Tanimoto hard index failed live V4+H2 embargo digest check: "
+            f"cached v4_sha={th_meta.get('v4_blocked_sha256')!r} vs live={live_v4_blocked_sha256!r}, "
+            f"cached h2_sha={th_meta.get('h2_embargo_mask_sha256')!r} vs live={live_h2_mask_sha256!r}"
+        )
+    valid = hard_mc_rows >= 0
+    if np.any(valid):
+        khs_valid = hard_kh[valid]
+        if any(int(kh) in live_blocked_kh for kh in np.unique(khs_valid).tolist()):
+            raise RuntimeError("Cached Tanimoto hard index contains a live V4/H2-blocked key_hash!")
+        if live_pool_mc_rows is not None:
+            rows_u = np.unique(hard_mc_rows[valid]).tolist()
+            if any(int(r) not in live_pool_mc_rows for r in rows_u):
+                raise RuntimeError("Cached Tanimoto hard index contains mol_cache_row outside live clean pool!")
 
 
 class LibOpen2RecipBagSource:
@@ -1932,23 +2003,26 @@ class LibOpen2RecipBagSource:
         hard_kh_arr: np.ndarray | None = None
         th_meta: dict | None = None
         if use_tanimoto_hard:
+            live_v4_sha = _v4_blocked_closure_sha256(all_blocked)
+            live_blocked_kh = set(_hash_keys_array(sorted(all_blocked)).tolist())
             th_dir = (
                 Path(tanimoto_hard_dir)
                 if tanimoto_hard_dir is not None
                 else (root / DEFAULT_LIBOPEN2_TANIMOTO_HARD_DIR)
             )
-            if not (th_dir / "hard_mc_rows.npy").is_file() or not (th_dir / "meta.json").is_file():
+            need_build = not (th_dir / "hard_mc_rows.npy").is_file() or not (th_dir / "meta.json").is_file()
+            if not need_build:
+                th_meta = json.loads((th_dir / "meta.json").read_text())
+                if (
+                    str(th_meta.get("v4_blocked_sha256", "")) != live_v4_sha
+                    or str(th_meta.get("h2_embargo_mask_sha256", "")) != str(blk_receipt["h2_embargo_mask_sha256"])
+                ):
+                    need_build = True
+            if need_build:
                 th_meta = build_libopen2_tanimoto_hard_index(
                     root=root, out_dir=th_dir, epoch_cache_dir=ep_dir
                 )
-            else:
-                th_meta = json.loads((th_dir / "meta.json").read_text())
-            if (
-                int(th_meta.get("v4_leak_check", -1)) != 0
-                or int(th_meta.get("h2_mask_leak_check", -1)) != 0
-                or str(th_meta.get("h2_embargo_mask_sha256", "")) != str(blk_receipt["h2_embargo_mask_sha256"])
-            ):
-                raise RuntimeError(f"Tanimoto hard index failed embargo receipt check: {th_meta}")
+            assert th_meta is not None
             th_mids = np.load(th_dir / "owner_mol_id.npy")
             if len(th_mids) != len(own_mids) or not np.array_equal(th_mids, own_mids):
                 raise RuntimeError(
@@ -1960,6 +2034,14 @@ class LibOpen2RecipBagSource:
             ok_hr[ok_hr] &= mc_status[hard_mc_raw[ok_hr]] == 0
             hard_mc_raw = np.where(ok_hr, hard_mc_raw, -1)
             hard_kh_arr = np.where(ok_hr, hard_kh_arr, 0)
+            validate_tanimoto_hard_cache(
+                th_meta,
+                live_v4_blocked_sha256=live_v4_sha,
+                live_h2_mask_sha256=str(blk_receipt["h2_embargo_mask_sha256"]),
+                hard_mc_rows=hard_mc_raw,
+                hard_kh=hard_kh_arr,
+                live_blocked_kh=live_blocked_kh,
+            )
 
         # 5. Build ONE unified zero-copy GatheredStore(mol_cache(), unified_mc_rows)
         mc_parts = [own_mc_rows, d_mc_rows, db_mc_rows]

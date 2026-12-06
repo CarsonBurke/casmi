@@ -164,7 +164,7 @@ def test_h2_embargo_keys_sha_verified() -> None:
     drop_keys, rec = load_h2_embargo_keys(ROOT)
     assert rec["h2_embargo_mask_sha256"].startswith("43df5992b41e92b8")
     assert rec["n_h2_drop_rows"] == 72052
-    assert len(drop_keys) == 72052
+    assert len(drop_keys) >= 72052
 
 
 def test_p1_1_sidecar_embargo_manifest_fail_closed(tmp_path: Path) -> None:
