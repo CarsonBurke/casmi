@@ -2390,6 +2390,16 @@ def main() -> None:
         exclude_keys=h2_blocked_keys,
         allow_cross_polarity=True,
     )
+    if not sg_w1_pairs.is_empty():
+        q_arr_sg = sg_w1_pairs["query_row"].to_numpy()
+        r_arr_sg = sg_w1_pairs["lib_row"].to_numpy()
+        in_base_sg = r_arr_sg < n_lib_base
+        same_comp_sg = np.zeros(len(q_arr_sg), dtype=bool)
+        same_comp_sg[in_base_sg] = base_components[q_arr_sg[in_base_sg]] == base_components[r_arr_sg[in_base_sg]]
+        if same_comp_sg.any():
+            sg_w1_pairs = sg_w1_pairs.filter(pl.Series(~same_comp_sg))
+        if cw_anti is not None:
+            sg_w1_pairs = sg_w1_pairs.join(cw_anti, on=["query_row", "lib_row"], how="anti")
     sg_w1_c1 = score_candidate_pairs_bag_graph(
         sg_w1_pairs, lib_store, store, ema, device,
         ref_structures=clean_open_structs, mol_store=ms_obj, mol_cache_obj=mc_obj, use_fp16=True,

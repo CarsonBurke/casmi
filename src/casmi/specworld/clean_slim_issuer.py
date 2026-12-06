@@ -2137,6 +2137,7 @@ class CleanSlimStackIssuer:
 
             # Assemble final scores `lk` on this query's canonical mixed slate
             lk = np.full(nv, -1e6, dtype=np.float64)
+            lp_db_pre_t2: np.ndarray | None = None
 
             if physics_only or (has_db and fge_q == 0.0):
                 # Pure-physics / SwapGuard-killed path: strictly `u_phys` on DB (0.0 ULP algebraic
@@ -2176,6 +2177,8 @@ class CleanSlimStackIssuer:
                         if has_c1_hi:
                             pi_eff = min(pi_eff, 0.01)
                         lp_db = math.log(1.0 - pi_eff) + _log_softmax_1d(s_db_q / max(t_db, 0.1))
+                        if t2_applied and self.cfg.c1_t2_boost > 0.0:
+                            lp_db_pre_t2 = math.log(1.0 - pi_eff) + _log_softmax_1d(s_db_pre_t2 / max(t_db, 0.1))
                         lk[is_db_q] = lp_db
                         best_db_lp = float(np.max(lp_db))
 
@@ -2219,6 +2222,8 @@ class CleanSlimStackIssuer:
                     else:
                         # No Stage-A Non-DB (e.g. C3np_DB, z_np_DB): log-softmax DB with (1 - pi_p2)
                         lp_db = _log_softmax_1d(s_db_q / max(t_db, 0.1))
+                        if t2_applied and self.cfg.c1_t2_boost > 0.0:
+                            lp_db_pre_t2 = _log_softmax_1d(s_db_pre_t2 / max(t_db, 0.1))
                         lk[is_db_q] = lp_db
                         best_db_lp = float(np.max(lp_db))
                 elif has_nd_sa:
@@ -2261,6 +2266,8 @@ class CleanSlimStackIssuer:
                         # Scale DB log-probs by log(1 - pi_p2) when no Stage-A non-DB
                         if not has_nd_sa:
                             lk[is_db_q] = lk[is_db_q] + math.log(1.0 - pi_p2)
+                            if lp_db_pre_t2 is not None:
+                                lp_db_pre_t2 = lp_db_pre_t2 + math.log(1.0 - pi_p2)
                             best_db_lp = float(np.max(lk[is_db_q]))
 
                         # Strict Rank-1 protection for Pass-2 (guarantees 0 R1 theft on H1, <=1 on NP500!)
@@ -2289,19 +2296,22 @@ class CleanSlimStackIssuer:
             # Canonical `metric_key` dedupe BEFORE capping at Top-`k`, with deterministic
             # `(-score, metric_key)` tie-breaking identical to `_eval_scores_mrr_at_25`.
             order = sorted(range(nv), key=lambda j: (-float(lk[j]), feats.metric_keys[int(idx[j])]))
-            if (not c1_r1_affected) and (not physics_only) and (fge_q > 0.0) and has_db and bool(c1_t2_q[is_db_q].any()):
-                # Use the EXACT same `(-score, metric_key)` deterministic tie-breaker for pre- and post-boost Rank-1!
-                top_idx = order[0]
-                if bool(c1_t2_q[top_idx]):
-                    db_positions = np.flatnonzero(is_db_q)
-                    pre_best_k = min(
-                        range(len(db_positions)),
-                        key=lambda k_db: (-float(s_db_pre_t2[k_db]), feats.metric_keys[int(idx[db_positions[k_db]])]),
-                    )
-                    pre_best_mk = feats.metric_keys[int(idx[db_positions[pre_best_k]])]
-                    post_best_mk = feats.metric_keys[int(idx[top_idx])]
-                    if post_best_mk != pre_best_mk:
-                        c1_r1_affected = True
+            if (
+                (not c1_r1_affected)
+                and (not physics_only)
+                and (fge_q > 0.0)
+                and (self.cfg.c1_t2_boost > 0.0)
+                and has_db
+                and (lp_db_pre_t2 is not None)
+                and bool(c1_t2_q[is_db_q].any())
+            ):
+                # Compare full-slate Rank-1 (DB + Stage-A non-DB + Pass-2) with vs without Tier-2 C1 boost
+                # using the exact `(-score, metric_key)` tie-breaker (catches direct AND indirect flips!).
+                lk_pre_t2 = lk.copy()
+                lk_pre_t2[is_db_q] = lp_db_pre_t2
+                pre_best_j = min(range(nv), key=lambda j: (-float(lk_pre_t2[j]), feats.metric_keys[int(idx[j])]))
+                if feats.metric_keys[int(idx[order[0]])] != feats.metric_keys[int(idx[pre_best_j])]:
+                    c1_r1_affected = True
             if c1_r1_affected:
                 c1_boosted_r1_queries += 1
             seen_keys: set[str] = set()
