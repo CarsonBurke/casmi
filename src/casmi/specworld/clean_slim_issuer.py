@@ -81,7 +81,14 @@ _KEY_COLS: frozenset[str] = frozenset({"qid", "metric_key", "key", "ik14", "smil
 
 # Strict allowlist for external pure-physics plug-in columns (zero metadata/prior/leak columns!)
 ALLOWED_EXTRA_PHYSICS_EXACT: frozenset[str] = frozenset(
-    {"sm_phys_score", "sm_phys_fwd", "sm_phys_inv", "su30_norag", "su30_fwd"}
+    {
+        "sm_phys_score",
+        "sm_phys_fwd",
+        "sm_phys_inv",
+        "su30_norag",
+        "su30_fwd",
+        "sdelta_score",
+    }
 )
 ALLOWED_EXTRA_PHYSICS_PREFIXES: tuple[str, ...] = (
     "sm_phys_",

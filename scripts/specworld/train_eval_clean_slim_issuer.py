@@ -413,15 +413,16 @@ def main() -> None:
         c3np_qids = set(int(q) for q in c3np_df["qid"].unique().to_list())
         c3np_owners = w1_owners.filter(pl.col("qid").is_in(c3np_qids))
 
-        # Attach optional external physics plug-in parquets (e.g. SpecMaster-Physics v1)
-        w1_plug = _find_plugin_parquets(args.extra_physics_dir, ("w1", "w1_full_mixed", "w1_enriched"))
-        h1_plug = _find_plugin_parquets(args.extra_physics_dir, ("h1", "h1_mixed", "h1_enriched"))
-        np_plug = _find_plugin_parquets(args.extra_physics_dir, ("np500", "np500_mixed", "np500_enriched"))
-        c3_plug = _find_plugin_parquets(args.extra_physics_dir, ("c3np", "w1_c3np_dbonly_mixed", "c3np_enriched"))
-        zd_plug = _find_plugin_parquets(args.extra_physics_dir, ("z_np_dbdecoys", "znp", "znp_enriched"))
-        ze_plug = _find_plugin_parquets(args.extra_physics_dir, ("z_np_emptydb", "z_np_emptydb_mixed"))
-        sgr_plug = _find_plugin_parquets(args.extra_physics_dir, ("sg_right", "sg_right_enriched"))
-        sgp_plug = _find_plugin_parquets(args.extra_physics_dir, ("sg_perm", "sg_perm_enriched"))
+        # Attach optional external physics plug-in parquets (resolve symlink ONCE so all panels pin one generation!)
+        extra_phys_dir = Path(args.extra_physics_dir).resolve() if args.extra_physics_dir is not None else None
+        w1_plug = _find_plugin_parquets(extra_phys_dir, ("w1", "w1_full_mixed", "w1_enriched"))
+        h1_plug = _find_plugin_parquets(extra_phys_dir, ("h1", "h1_mixed", "h1_enriched"))
+        np_plug = _find_plugin_parquets(extra_phys_dir, ("np500", "np500_mixed", "np500_enriched"))
+        c3_plug = _find_plugin_parquets(extra_phys_dir, ("c3np", "w1_c3np_dbonly_mixed", "c3np_enriched"))
+        zd_plug = _find_plugin_parquets(extra_phys_dir, ("z_np_dbdecoys", "znp", "znp_enriched"))
+        ze_plug = _find_plugin_parquets(extra_phys_dir, ("z_np_emptydb", "z_np_emptydb_mixed"))
+        sgr_plug = _find_plugin_parquets(extra_phys_dir, ("sg_right", "sg_right_enriched"))
+        sgp_plug = _find_plugin_parquets(extra_phys_dir, ("sg_perm", "sg_perm_enriched"))
 
         w1_df, extra_cols = attach_extra_physics_parquets(w1_df, w1_plug, slim_engines=True)
         print(
