@@ -116,3 +116,8 @@ of `Fwd6b`, with `0.724` `mu_cons`-free `sf_auc` on `NP500` (`+0.00016` uncalibr
 on `NP500` where `Fwd6b` has 77-unit scale and lower 40% narrow analog coverage).
 Exported pure-physics `sdelta_score` and `sdelta_shift_align` for `Clean Slim-Stack Issuer v2`.
 [SpecDelta v1 record](../experiments/2026-12-05_specworld_specdelta-v1.md).
+### 2026-12-06: `GC v6-FullCorpus` — `14.70M` 3-band stratified + same-formula regioisomer N^2 pairs on `711.7k` clean owners
+
+Failure locus: implementation
+
+Scaled `GraphCompletionDecoder` (`17.41M` params, `9.84M` cumulative graphs) on `14.70M` V4+H2-clean N^2 pairs (`13.30M` 3-band stratified cross-formula `Tan in [0.28, 0.95]` + `1.40M` same-formula regioisomers `Tan in [0.45, 0.97]`). Crushed `GC v4` on every held-val metric (`val_mean_v4 0.97703` vs `0.99775`, `wrong_core_wb 0.03087` vs `0.05235` [-41.0%], `spec_gap_real_regio_wb +0.01185`) and lifted live-FP16 standalone `W1 C3/np` by `+8..+9` hits (`50/97` masked, `46/97` v4clean vs `GC v4`'s `41/97`, `40/97`; `0` leaks, `100%` FP16 valid), yet missed the `masked z_np` kill gate (`32-33/204 [15-16H]` vs `GC v4`'s `39/204 [19H]`, `0` foreign) because `wrong_bond_weight=6.0` shifted donor-bond logits down relative to fixed `rewrite_thresholds` and non-AR 12-round pair decoding still produced `0/204` `empty_only` hits on heavy `z_np` without a retrieved compatible core. [GC v6 record](../experiments/2026-12-05_specworld_gc-v6-fullcorpus-n2.md).

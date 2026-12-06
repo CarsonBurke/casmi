@@ -50,6 +50,15 @@ ATOM_BUCKETS_V3: tuple[tuple[int, int, int, int], ...] = (
     (73, 96, 96, 36),
 )
 
+# High-utilization RTX 5090 buckets for 17.4M-param GC v6 (`d_model=256, d_pair=256, n_layers=8`, <=20 GiB VRAM!)
+ATOM_BUCKETS_V6: tuple[tuple[int, int, int, int], ...] = (
+    (2, 20, 20, 384),
+    (21, 35, 36, 192),
+    (36, 50, 52, 96),
+    (51, 72, 72, 48),
+    (73, 96, 96, 24),
+)
+
 
 @njit(cache=True)
 def _mix64(x: np.uint64) -> np.uint64:
@@ -909,7 +918,31 @@ def corrupt_and_align_graph(
     n = len(atom_z)
     if force_mode is None:
         u_mode = float(rng.random())
-        if curriculum == "v4":
+        if curriculum == "v6b":
+            if u_mode < 0.40:
+                mode = "xform_incompat" if (external_incompat is not None and len(external_incompat[0]) >= 3) else "wrong_core_synth"
+            elif u_mode < 0.55:
+                mode = "ring_del"
+            elif u_mode < 0.70:
+                mode = "low_keep"
+            elif u_mode < 0.80:
+                mode = "xform_mcs" if (external_core is not None and 2 <= len(external_core) < n) else "low_keep"
+            elif u_mode < 0.90:
+                mode = "wrong_core_synth"
+            else:
+                mode = "empty"
+        elif curriculum == "v6":
+            if u_mode < 0.55:
+                mode = "xform_incompat" if (external_incompat is not None and len(external_incompat[0]) >= 3) else "wrong_core_synth"
+            elif u_mode < 0.70:
+                mode = "xform_mcs" if (external_core is not None and 2 <= len(external_core) < n) else "low_keep"
+            elif u_mode < 0.80:
+                mode = "low_keep"
+            elif u_mode < 0.90:
+                mode = "wrong_core_synth"
+            else:
+                mode = "empty"
+        elif curriculum == "v4":
             if u_mode < 0.25:
                 mode = "xform_incompat" if (external_incompat is not None and len(external_incompat[0]) >= 3) else "wrong_core_synth"
             elif u_mode < 0.40:
@@ -1370,6 +1403,75 @@ def verify_xform_neighbor_store(
     return nbr_idx, nbr_cnt
 
 
+def verify_same_form_neighbor_store(
+    prep_dir: Path,
+    same_form_nbr_dir: Path,
+    split: np.ndarray,
+    n_mols: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Load and verify same-formula regioisomer training neighbor arrays (fail-closed on digests & split==0)."""
+    sd = Path(same_form_nbr_dir)
+    idx_p = sd / "same_form_nbr_idx.npy"
+    cnt_p = sd / "same_form_nbr_cnt.npy"
+    man_p = sd / "manifest.json"
+    for req_p in (idx_p, cnt_p, man_p):
+        if not req_p.is_file():
+            raise FileNotFoundError(f"same-form neighbor store missing required file: {req_p}")
+
+    manifest = json.loads(man_p.read_text())
+    if not isinstance(manifest, dict):
+        raise ValueError(f"same-form neighbor manifest is not a JSON object: {man_p}")
+
+    expected_digests = compute_prep_molecule_split_digests(prep_dir)
+    for k_dig, exp_val in expected_digests.items():
+        got_val = manifest.get(k_dig)
+        if not got_val:
+            raise ValueError(f"same-form neighbor manifest {man_p} missing required digest `{k_dig}`")
+        if str(got_val) != exp_val:
+            raise ValueError(
+                f"same-form neighbor manifest {k_dig} mismatch for {sd}: "
+                f"expected {exp_val[:16]}..., got {str(got_val)[:16]}..."
+            )
+
+    rec_idx_sha = manifest.get("idx_sha256")
+    if not rec_idx_sha or str(rec_idx_sha) != _sha256_file_hex(idx_p):
+        raise ValueError(f"same_form_nbr_idx.npy SHA-256 missing or mismatch against {man_p}")
+    rec_cnt_sha = manifest.get("cnt_sha256")
+    if not rec_cnt_sha or str(rec_cnt_sha) != _sha256_file_hex(cnt_p):
+        raise ValueError(f"same_form_nbr_cnt.npy SHA-256 missing or mismatch against {man_p}")
+
+    nbr_idx = np.load(idx_p, mmap_mode="r")
+    nbr_cnt = np.load(cnt_p, mmap_mode="r")
+    if nbr_idx.ndim != 2 or nbr_idx.shape[0] != n_mols:
+        raise ValueError(f"same_form_nbr_idx shape {nbr_idx.shape} != ({n_mols}, K)")
+    if nbr_cnt.ndim != 1 or nbr_cnt.shape[0] != n_mols:
+        raise ValueError(f"same_form_nbr_cnt shape {nbr_cnt.shape} != ({n_mols},)")
+
+    k = int(nbr_idx.shape[1])
+    cnt_arr = np.asarray(nbr_cnt, dtype=np.int64)
+    idx_arr = np.asarray(nbr_idx, dtype=np.int64)
+    split_arr = np.asarray(split)
+    if (cnt_arr < 0).any() or (cnt_arr > k).any():
+        raise ValueError(f"same_form_nbr_cnt has out-of-range counts (expected in [0, {k}])")
+
+    non_train_mask = split_arr != 0
+    if bool(non_train_mask.any()) and (
+        int(cnt_arr[non_train_mask].sum()) != 0 or bool((idx_arr[non_train_mask] >= 0).any())
+    ):
+        raise ValueError("same-form neighbor store assigns neighbors to non-train (split != 0) rows")
+
+    nonneg_mask = idx_arr >= 0
+    if bool(nonneg_mask.any()):
+        all_nbrs = idx_arr[nonneg_mask]
+        if bool((all_nbrs >= n_mols).any()):
+            raise ValueError("same_form_nbr_idx contains out-of-bounds neighbor indices")
+        bad_all = int((split_arr[all_nbrs] != 0).sum())
+        if bad_all > 0:
+            raise ValueError(f"same_form_nbr_idx leaks {bad_all} non-train (split != 0) neighbors")
+
+    return nbr_idx, nbr_cnt
+
+
 @dataclass
 class PreparedGraphStore:
     """Memory-mapped reader for `prep_graph_completion_data.py` output + spectra & Morgan2 stores."""
@@ -1379,6 +1481,7 @@ class PreparedGraphStore:
     distill_dir: Path | None = None
     fp_path: Path | None = None
     xform_nbr_dir: Path | None = None
+    same_form_nbr_dir: Path | None = None
 
     def __post_init__(self) -> None:
         d = Path(self.prep_dir)
@@ -1417,6 +1520,15 @@ class PreparedGraphStore:
             self.xform_nbr_idx, self.xform_nbr_cnt = verify_xform_neighbor_store(
                 d,
                 Path(self.xform_nbr_dir),
+                self.split,
+                len(self.n_heavy),
+            )
+        self.same_form_nbr_idx = None
+        self.same_form_nbr_cnt = None
+        if self.same_form_nbr_dir is not None:
+            self.same_form_nbr_idx, self.same_form_nbr_cnt = verify_same_form_neighbor_store(
+                d,
+                Path(self.same_form_nbr_dir),
                 self.split,
                 len(self.n_heavy),
             )
@@ -1537,7 +1649,13 @@ class PreparedGraphStore:
         return core if len(core) >= 2 else None
 
     def _sample_xform_incompat_core(
-        self, m: int, rng: np.random.Generator
+        self,
+        m: int,
+        rng: np.random.Generator,
+        *,
+        keep_lo: float = 0.68,
+        keep_hi: float = 0.96,
+        allow_full_prob: float = 0.20,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
         if self.xform_nbr_idx is None or self.xform_nbr_cnt is None:
             return None
@@ -1553,12 +1671,47 @@ class PreparedGraphStore:
             raise ValueError(
                 f"Loaded xform neighbor d_idx={d_idx} for row m={m} is not in train split (split={int(self.split[d_idx])})"
             )
-        ta0, ta1 = int(self.atom_off[m]), int(self.atom_off[m + 1])
-        tb0, tb1 = int(self.bond_off[m]), int(self.bond_off[m + 1])
-        da0, da1 = int(self.atom_off[d_idx]), int(self.atom_off[d_idx + 1])
-        db0, db1 = int(self.bond_off[d_idx]), int(self.bond_off[d_idx + 1])
-        keep_frac = float(rng.uniform(0.68, 0.96))
-        allow_full = bool(rng.random() < 0.20)
+        return self.align_donor_pair(
+            m,
+            d_idx,
+            keep_frac=float(rng.uniform(keep_lo, keep_hi)),
+            allow_full=bool(rng.random() < allow_full_prob),
+        )
+
+    def _sample_same_form_regio_core(
+        self, m: int, rng: np.random.Generator
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        if self.same_form_nbr_idx is None or self.same_form_nbr_cnt is None:
+            return None
+        if int(self.split[m]) != 0:
+            raise ValueError(f"Refusing to sample same-form training neighbor for non-train row m={m} (split={int(self.split[m])})")
+        cnt = int(self.same_form_nbr_cnt[m])
+        if cnt <= 0:
+            return None
+        d_idx = int(self.same_form_nbr_idx[m, int(rng.integers(cnt))])
+        if d_idx < 0 or d_idx >= len(self.split):
+            return None
+        if int(self.split[d_idx]) != 0:
+            raise ValueError(
+                f"Loaded same-form neighbor d_idx={d_idx} for row m={m} is not in train split (split={int(self.split[d_idx])})"
+            )
+        allow_full = bool(rng.random() < 0.70)
+        keep_frac = 1.0 if allow_full else float(rng.uniform(0.70, 0.96))
+        return self.align_donor_pair(m, d_idx, keep_frac=keep_frac, allow_full=allow_full)
+
+    def align_donor_pair(
+        self,
+        target_m: int,
+        donor_m: int,
+        *,
+        keep_frac: float = 1.0,
+        allow_full: bool = True,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        """Align real donor molecule `donor_m` to target molecule `target_m` via WL-2 incompatible core."""
+        ta0, ta1 = int(self.atom_off[target_m]), int(self.atom_off[target_m + 1])
+        tb0, tb1 = int(self.bond_off[target_m]), int(self.bond_off[target_m + 1])
+        da0, da1 = int(self.atom_off[donor_m]), int(self.atom_off[donor_m + 1])
+        db0, db1 = int(self.bond_off[donor_m]), int(self.bond_off[donor_m + 1])
         t_ord, d_bm, d_qv = align_incompatible_donor_core(
             np.asarray(self.atom_z[ta0:ta1]),
             np.asarray(self.atom_q[ta0:ta1]),
@@ -1570,8 +1723,8 @@ class PreparedGraphStore:
             np.asarray(self.atom_ring[da0:da1]),
             np.asarray(self.bond_uv[db0:db1]),
             np.asarray(self.bond_order[db0:db1]),
-            keep_frac,
-            allow_full,
+            float(keep_frac),
+            bool(allow_full),
         )
         return (t_ord, d_bm, d_qv) if (len(t_ord) >= 3 and _is_connected_bmat(d_bm, len(t_ord))) else None
 
@@ -1587,6 +1740,7 @@ class PreparedGraphStore:
         curriculum: str = "v2",
         spec_drop_prob: float = 0.0,
         pin_memory: bool = False,
+        explicit_donor_map: dict[int, int] | None = None,
     ) -> dict[str, torch.Tensor]:
         """Materialize one static-shape `(B, pad_n, max_peaks)` batch dict (zero RDKit!)."""
         b = len(mol_indices)
@@ -1617,18 +1771,64 @@ class PreparedGraphStore:
         pmass = np.zeros((b,), dtype=np.float32)
         fvec = np.zeros((b, len(ELEMENTS)), dtype=np.float32)
 
-        use_xform_mcs = (curriculum in ("v3", "v4")) and (not deterministic) and (force_mode is None or force_mode in ("xform_mcs", "xform_incompat"))
+        use_xform_mcs = (curriculum in ("v3", "v4", "v6", "v6b")) and (not deterministic) and (force_mode is None or force_mode in ("xform_mcs", "xform_incompat", "same_form_regio"))
         for i, m in enumerate(mol_indices.tolist()):
             a0, a1 = int(self.atom_off[m]), int(self.atom_off[m + 1])
             b0, b1 = int(self.bond_off[m]), int(self.bond_off[m + 1])
             na = a1 - a0
-            # Only run WL-2 alignment when this sample draws from `xform_mcs` / `xform_incompat`!
+            # Only run WL-2 alignment when this sample draws from `xform_mcs` / `xform_incompat` / `same_form_regio`!
             ext_core: np.ndarray | None = None
             ext_incompat: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
             fm_i = force_mode
             if use_xform_mcs and force_mode is None:
                 u_m = float(rng.random())
-                if curriculum == "v4":
+                if curriculum == "v6b":
+                    if u_m < 0.25:
+                        ext_incompat = self._sample_xform_incompat_core(
+                            m, rng, keep_lo=0.45, keep_hi=0.96, allow_full_prob=0.25
+                        )
+                        fm_i = "xform_incompat" if ext_incompat is not None else "wrong_core_synth"
+                    elif u_m < 0.40:
+                        ext_incompat = self._sample_same_form_regio_core(m, rng)
+                        if ext_incompat is None:
+                            ext_incompat = self._sample_xform_incompat_core(
+                                m, rng, keep_lo=0.55, keep_hi=0.96, allow_full_prob=0.25
+                            )
+                        fm_i = "xform_incompat" if ext_incompat is not None else "wrong_core_synth"
+                    elif u_m < 0.55:
+                        fm_i = "ring_del"
+                    elif u_m < 0.70:
+                        fm_i = "low_keep"
+                    elif u_m < 0.80:
+                        ext_core = self._sample_xform_mcs_core(m, rng)
+                        fm_i = "xform_mcs" if ext_core is not None else "low_keep"
+                    elif u_m < 0.90:
+                        fm_i = "wrong_core_synth"
+                    else:
+                        fm_i = "empty"
+                elif curriculum == "v6":
+                    if u_m < 0.35:
+                        ext_incompat = self._sample_xform_incompat_core(
+                            m, rng, keep_lo=0.45, keep_hi=0.96, allow_full_prob=0.25
+                        )
+                        fm_i = "xform_incompat" if ext_incompat is not None else "wrong_core_synth"
+                    elif u_m < 0.55:
+                        ext_incompat = self._sample_same_form_regio_core(m, rng)
+                        if ext_incompat is None:
+                            ext_incompat = self._sample_xform_incompat_core(
+                                m, rng, keep_lo=0.55, keep_hi=0.96, allow_full_prob=0.25
+                            )
+                        fm_i = "xform_incompat" if ext_incompat is not None else "wrong_core_synth"
+                    elif u_m < 0.70:
+                        ext_core = self._sample_xform_mcs_core(m, rng)
+                        fm_i = "xform_mcs" if ext_core is not None else "low_keep"
+                    elif u_m < 0.80:
+                        fm_i = "low_keep"
+                    elif u_m < 0.90:
+                        fm_i = "wrong_core_synth"
+                    else:
+                        fm_i = "empty"
+                elif curriculum == "v4":
                     if u_m < 0.25:
                         ext_incompat = self._sample_xform_incompat_core(m, rng)
                         fm_i = "xform_incompat" if ext_incompat is not None else "wrong_core_synth"
@@ -1667,6 +1867,11 @@ class PreparedGraphStore:
                 ext_incompat = self._sample_xform_incompat_core(m, rng)
                 if ext_incompat is None:
                     fm_i = "wrong_core_synth"
+            elif force_mode == "real_regio" and explicit_donor_map is not None:
+                d_idx = explicit_donor_map.get(int(m), -1)
+                if d_idx >= 0 and int(self.split[d_idx]) == 0:
+                    ext_incompat = self.align_donor_pair(m, d_idx, keep_frac=1.0, allow_full=True)
+                fm_i = "xform_incompat" if ext_incompat is not None else "wrong_core_synth"
 
             g = corrupt_and_align_graph(
                 np.asarray(self.atom_z[a0:a1]),
@@ -1798,10 +2003,22 @@ class BucketedCompletionStream:
         target_b_probs = (
             bucket_probs
             if bucket_probs is not None
-            else ((0.14, 0.30, 0.30, 0.20, 0.06) if curriculum in ("v3", "v4") else (0.18, 0.34, 0.28, 0.16, 0.04))
+            else (
+                (0.12, 0.28, 0.30, 0.22, 0.08)
+                if curriculum in ("v6", "v6b")
+                else ((0.14, 0.30, 0.30, 0.20, 0.06) if curriculum in ("v3", "v4") else (0.18, 0.34, 0.28, 0.16, 0.04))
+            )
         )
         self._target_b_probs = target_b_probs
-        base_buckets = ATOM_BUCKETS_V3 if (curriculum in ("v3", "v4") and batch_sizes is None) else ATOM_BUCKETS
+        if batch_sizes is None:
+            if curriculum in ("v6", "v6b"):
+                base_buckets = ATOM_BUCKETS_V6
+            elif curriculum in ("v3", "v4"):
+                base_buckets = ATOM_BUCKETS_V3
+            else:
+                base_buckets = ATOM_BUCKETS
+        else:
+            base_buckets = ATOM_BUCKETS
 
         for bi, (lo, hi, pad_n, def_bs) in enumerate(base_buckets):
             bs = batch_sizes[bi] if batch_sizes is not None else def_bs

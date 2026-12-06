@@ -2782,3 +2782,113 @@ def test_retainer_r4_p1_db_incumbents_independent_of_usable_donors_eval_and_prob
     probe_res = [_build_v4_jobs_worker(it) for it in probe_items]
     assert probe_res[0]["quotas"] == [16, 8] and [j[2] for j in probe_res[0]["jobs"]] == [16, 8]
     assert probe_res[1]["quotas"] == [21, 11] and [j[2] for j in probe_res[1]["jobs"]] == [21, 11]
+
+
+def test_gc_v6_checkpoint_version_policy_and_wrong_bond_weight() -> None:
+    """GC v6 checkpoints resolve to v6 core-rewrite + CFG policy and fail closed on v3 mode."""
+    from casmi.specworld.gc_serve import (
+        GraphCompletionServeConfig,
+        detect_gc_checkpoint_version,
+        resolve_gc_serve_policy,
+    )
+
+    ck_v6 = {
+        "version": "v6",
+        "curriculum": "v6",
+        "enable_core_rewrite": True,
+        "cfg_drop_prob": 0.12,
+        "config": GraphCompletionConfig(
+            d_model=256,
+            d_pair=256,
+            n_layers=8,
+            n_heads=8,
+            triangle_rank=48,
+            spec_layers=6,
+            spec_heads=8,
+            wrong_bond_weight=6.0,
+        ).to_dict(),
+    }
+    assert detect_gc_checkpoint_version(ck_v6) == "v6"
+    pol = resolve_gc_serve_policy(ck_v6, GraphCompletionServeConfig())
+    assert pol.ckpt_version == "v6"
+    assert pol.donor_policy == "v4"
+    assert pol.allow_core_rewrite is True
+    assert pol.cfg_scales == (0.5, 0.0)
+    assert pol.fallback_cos_gate == 0.62
+
+    with pytest.raises(ValueError, match="serve_mode='v3'"):
+        resolve_gc_serve_policy(ck_v6, GraphCompletionServeConfig(serve_mode="v3"))
+    with pytest.raises(ValueError, match="allow_core_rewrite=False"):
+        resolve_gc_serve_policy(ck_v6, GraphCompletionServeConfig(allow_core_rewrite=False))
+
+    # Conflicting v6 metadata fails closed
+    bad_ck = dict(ck_v6, enable_core_rewrite=False)
+    with pytest.raises(ValueError, match="Conflicting"):
+        detect_gc_checkpoint_version(bad_ck)
+
+    # Config roundtrip preserves wrong_bond_weight=6.0
+    cfg_rt = GraphCompletionConfig.from_dict(ck_v6["config"])
+    assert cfg_rt.wrong_bond_weight == 6.0
+    assert cfg_rt.d_model == 256 and cfg_rt.n_layers == 8
+
+
+def test_gc_v6_same_form_neighbor_store_fail_closed(tmp_path: Path) -> None:
+    """verify_same_form_neighbor_store rejects stale digests, bad SHA-256, and split!=0 leaks."""
+    import hashlib
+    import json
+
+    from casmi.specworld.graph_completion_data import (
+        compute_prep_molecule_split_digests,
+        verify_same_form_neighbor_store,
+    )
+
+    prep = tmp_path / "prep"
+    prep.mkdir()
+    n = 4
+    split = np.asarray([0, 0, 0, 1], dtype=np.uint8)
+    np.save(prep / "mol_split.npy", split)
+    np.save(prep / "mol_formula.npy", np.zeros((n, 16), dtype=np.int16))
+    np.save(prep / "mol_mass.npy", np.full((n,), 100.0, dtype=np.float32))
+    np.save(prep / "mol_n_heavy.npy", np.full((n,), 6, dtype=np.uint8))
+    np.save(prep / "mol_source.npy", np.zeros((n,), dtype=np.uint8))
+    np.save(prep / "mol_is_np.npy", np.ones((n,), dtype=np.bool_))
+    np.save(prep / "mol_real_idx.npy", np.arange(n, dtype=np.int32))
+    np.save(prep / "mol_dist_idx.npy", np.full((n,), -1, dtype=np.int32))
+    np.save(prep / "mol_key.npy", np.asarray(["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC", "DDDDDDDDDDDDDD"], dtype="U14"))
+    np.save(prep / "mol_atom_off.npy", np.asarray([0, 2, 4, 6, 8], dtype=np.int64))
+    np.save(prep / "mol_atom_z.npy", np.full((8,), 6, dtype=np.uint8))
+    np.save(prep / "mol_atom_q.npy", np.zeros((8,), dtype=np.int8))
+    np.save(prep / "mol_atom_h.npy", np.full((8,), 3, dtype=np.uint8))
+    np.save(prep / "mol_atom_v.npy", np.full((8,), 4, dtype=np.uint8))
+    np.save(prep / "mol_atom_ring.npy", np.zeros((8,), dtype=np.uint8))
+    np.save(prep / "mol_bond_off.npy", np.asarray([0, 1, 2, 3, 4], dtype=np.int64))
+    np.save(prep / "mol_bond_uv.npy", np.asarray([[0, 1], [0, 1], [0, 1], [0, 1]], dtype=np.uint8))
+    np.save(prep / "mol_bond_order.npy", np.ones((4,), dtype=np.uint8))
+    np.save(prep / "mol_bond_flags.npy", np.zeros((4,), dtype=np.uint8))
+
+    sf_dir = tmp_path / "same_form"
+    sf_dir.mkdir()
+    idx = np.asarray([[1, -1], [0, -1], [-1, -1], [-1, -1]], dtype=np.int32)
+    cnt = np.asarray([1, 1, 0, 0], dtype=np.uint8)
+    np.save(sf_dir / "same_form_nbr_idx.npy", idx)
+    np.save(sf_dir / "same_form_nbr_cnt.npy", cnt)
+    digs = compute_prep_molecule_split_digests(prep)
+    man = {
+        **digs,
+        "idx_sha256": hashlib.file_digest((sf_dir / "same_form_nbr_idx.npy").open("rb"), "sha256").hexdigest(),
+        "cnt_sha256": hashlib.file_digest((sf_dir / "same_form_nbr_cnt.npy").open("rb"), "sha256").hexdigest(),
+    }
+    (sf_dir / "manifest.json").write_text(json.dumps(man))
+
+    # Clean store loads
+    r_idx, r_cnt = verify_same_form_neighbor_store(prep, sf_dir, split, n)
+    assert int(r_cnt[0]) == 1 and int(r_idx[0, 0]) == 1
+
+    # Leak: pointing a train row to split==1 row fails closed
+    bad_idx = idx.copy()
+    bad_idx[0, 0] = 3
+    np.save(sf_dir / "same_form_nbr_idx.npy", bad_idx)
+    man["idx_sha256"] = hashlib.file_digest((sf_dir / "same_form_nbr_idx.npy").open("rb"), "sha256").hexdigest()
+    (sf_dir / "manifest.json").write_text(json.dumps(man))
+    with pytest.raises(ValueError, match="leaks"):
+        verify_same_form_neighbor_store(prep, sf_dir, split, n)
