@@ -231,12 +231,20 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
     is_stagea_expr, is_p2_expr = _stagea_pass2_exprs(out)
 
     is_wri_cols = [c for c in ("is_wri_stagea", "is_wri_sa") if c in out.columns]
-    is_wri_expr = (
+    raw_wri_expr = (
         pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in is_wri_cols])
         if is_wri_cols
         else pl.lit(False)
     )
     is_db_expr = pl.col("is_db").cast(pl.Boolean).fill_null(False) if "is_db" in out.columns else pl.lit(True)
+    is_edit_cols = [c for c in ("is_edit_sa", "is_edit_stagea") if c in out.columns]
+    is_edit_expr = (
+        pl.any_horizontal([pl.col(c).cast(pl.Boolean).fill_null(False) for c in is_edit_cols])
+        if is_edit_cols
+        else pl.lit(False)
+    )
+    # Strict route precedence: a DB or SA_edit row carrying a writer flag NEVER receives coalesce_sawri fill!
+    is_wri_expr = raw_wri_expr & (~is_db_expr) & (~is_edit_expr)
     mk_col = "metric_key" if "metric_key" in out.columns else ("ik14" if "ik14" in out.columns else None)
 
     exprs: list[pl.Expr] = []

@@ -96,6 +96,21 @@ def _scan_set_sha256(q_sub: pl.DataFrame) -> str:
     return h.hexdigest()
 
 
+def _verify_live_pack_scan_set_sha256(pack_dir: Path, p_meta: dict[str, Any], panel: str) -> str:
+    """Hash live `<pack_dir>/queries.parquet` and fail closed if it disagrees with `prep_meta.json`."""
+    q_pq = pack_dir / "queries.parquet"
+    if not q_pq.is_file():
+        raise RuntimeError(f"[score {panel}] FAIL-CLOSED: missing live packed queries {q_pq}!")
+    live_sha = _scan_set_sha256(pl.read_parquet(q_pq, columns=["qid", "spectra"]))
+    rec_sha = p_meta.get("packed_scan_set_sha256")
+    if rec_sha is not None and str(rec_sha).strip() != live_sha:
+        raise RuntimeError(
+            f"[score {panel}] FAIL-CLOSED: live packed queries.parquet scan-set SHA-256 "
+            f"{live_sha} != prep_meta {rec_sha}!"
+        )
+    return live_sha
+
+
 def _panel_pack_sources(panel: str) -> tuple[Path, Path, Path, Path | None]:
     """Return `(queries_parquet, spectra_dir, spectra_store_dir, raw_peaks_npy_or_None)`."""
     if panel == "w1":
@@ -561,8 +576,7 @@ def cmd_score(
             max_scans_per_bag = int(p_meta["max_scans_per_bag"])
         if "n_capped_bags" in p_meta:
             per_slate_capped_bags[panel] = int(p_meta["n_capped_bags"])
-        if "packed_scan_set_sha256" in p_meta:
-            per_slate_packed_scan_set_sha256[panel] = str(p_meta["packed_scan_set_sha256"])
+        per_slate_packed_scan_set_sha256[panel] = _verify_live_pack_scan_set_sha256(pack_dir, p_meta, panel)
 
         out_pq = export_dir / f"{panel}.parquet"
         cnt_s = _ensure_edges_counted(pack_dir, BACKBONE_CKPT)

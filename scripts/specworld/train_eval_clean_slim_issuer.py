@@ -471,9 +471,15 @@ def _verify_e2e_eq_provenance(e2e_eq_dir: Path, panels: tuple[str, ...] = ("w1",
             f"[e2e_eq] FAIL-CLOSED: sg_perm_donor_sha256 mismatch "
             f"({prov.get('sg_perm_donor_sha256')} != {_REGISTERED_SG_PERM_SHA256})!"
         )
-    if prov.get("max_scans_per_bag") is None or not str(prov.get("sg_perm_packed_scan_set_sha256", "")).strip():
+    ms = prov.get("max_scans_per_bag")
+    if ms is None or isinstance(ms, bool) or not isinstance(ms, int) or ms <= 0:
         raise RuntimeError(
-            f"[e2e_eq] FAIL-CLOSED: {prov_path} missing required max_scans_per_bag / sg_perm_packed_scan_set_sha256!"
+            f"[e2e_eq] FAIL-CLOSED: {prov_path} invalid max_scans_per_bag={ms!r} (must be positive int)!"
+        )
+    scan_sha = prov.get("sg_perm_packed_scan_set_sha256")
+    if not isinstance(scan_sha, str) or not scan_sha.strip() or scan_sha.strip().lower() == "none":
+        raise RuntimeError(
+            f"[e2e_eq] FAIL-CLOSED: {prov_path} missing/invalid sg_perm_packed_scan_set_sha256={scan_sha!r}!"
         )
     slate_hashes = prov.get("per_slate_sha256") or {}
     for panel in panels:
@@ -633,8 +639,10 @@ def main() -> None:
         need_e2e_eq = e2e_eq_mode != "none"
         if need_e2e_eq and e2e_eq_dir is None and extra_phys_dir is None:
             raise ValueError("--e2e-eq-mode requires --e2e-eq-dir or --extra-physics-dir")
-        if need_e2e_eq and e2e_eq_dir is not None:
-            _verify_e2e_eq_provenance(e2e_eq_dir)
+        if need_e2e_eq:
+            verify_dir = e2e_eq_dir if e2e_eq_dir is not None else extra_phys_dir
+            assert verify_dir is not None
+            _verify_e2e_eq_provenance(verify_dir)
 
         def _panel_plugs(aliases: tuple[str, ...]) -> list[Path]:
             p1 = _find_plugin_parquets(extra_phys_dir, aliases)
