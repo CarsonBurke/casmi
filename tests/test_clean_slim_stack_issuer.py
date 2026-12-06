@@ -2254,7 +2254,7 @@ def test_verify_e2e_eq_provenance_rejects_bad_max_scans_or_none_scan_sha(tmp_pat
         {"sg_perm_packed_scan_set_sha256": "None"},
     ):
         prov_p.write_text(json.dumps({**base_prov, **bad_patch}))
-        with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        with pytest.raises((RuntimeError, ValueError), match="FAIL-CLOSED"):
             _verify_e2e_eq_provenance(tmp_path, panels=("sg_perm",))
 
 
@@ -2388,7 +2388,6 @@ def test_verify_e2e_eq_provenance_rejects_zero_scan_sha_and_live_pack_mismatch(t
 
     from scripts.specworld.train_eval_clean_slim_issuer import (
         _REGISTERED_SG_PERM_SHA256,
-        _scan_set_sha256_file,
         _sha256_file,
         _verify_e2e_eq_provenance,
     )
@@ -2407,18 +2406,11 @@ def test_verify_e2e_eq_provenance_rejects_zero_scan_sha_and_live_pack_mismatch(t
     with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
         _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))
 
-    # With non-16 max_scans_per_bag and live packs/sg_perm/queries.parquet, exact live hash passes and tampered hash fails closed
+    # With live packs/sg_perm/queries.parquet mismatched against registered cap-16 digest -> MUST fail closed!
     pack_sg = tmp_path / "packs/sg_perm"
     pack_sg.mkdir(parents=True)
     pl.DataFrame({"qid": [1], "spectra": [[10, 20]]}).write_parquet(pack_sg / "queries.parquet")
-    live_h = _scan_set_sha256_file(pack_sg / "queries.parquet")
-    (exp_dir / "provenance.json").write_text(
-        json.dumps({**base, "max_scans_per_bag": 8, "sg_perm_packed_scan_set_sha256": live_h})
-    )
-    assert _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))["sg_perm_packed_scan_set_sha256"] == live_h
-    (exp_dir / "provenance.json").write_text(
-        json.dumps({**base, "max_scans_per_bag": 8, "sg_perm_packed_scan_set_sha256": "f" * 64})
-    )
+    (exp_dir / "provenance.json").write_text(json.dumps({**base, "sg_perm_packed_scan_set_sha256": "f" * 64}))
     with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
         _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))
 
@@ -2513,6 +2505,39 @@ def test_resolve_panel_plugin_parquets_rejects_cross_panel_verified_alias(tmp_pa
         _resolve_panel_plugin_parquets(
             other_dir, eq_dir, prov, need_e2e_eq=True, panel_key="sg_perm", aliases=("sg_perm",)
         )
+
+
+def test_verify_e2e_eq_provenance_rejects_non16_max_scans(tmp_path: Path) -> None:
+    """Round-6 P1: declaring `max_scans_per_bag=8` with matching live sidecar digest MUST raise ValueError."""
+    import json
+
+    from scripts.specworld.train_eval_clean_slim_issuer import (
+        _REGISTERED_SG_PERM_SHA256,
+        _scan_set_sha256_file,
+        _sha256_file,
+        _verify_e2e_eq_provenance,
+    )
+
+    exp_dir = tmp_path / "export"
+    exp_dir.mkdir()
+    pq = exp_dir / "sg_perm.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "e2e_v10_eq_score": [1.0], "e2e_v2_eq_score": [1.0]}).write_parquet(pq)
+    pack_sg = tmp_path / "packs/sg_perm"
+    pack_sg.mkdir(parents=True)
+    pl.DataFrame({"qid": [1], "spectra": [[10, 20]]}).write_parquet(pack_sg / "queries.parquet")
+    live_h = _scan_set_sha256_file(pack_sg / "queries.parquet")
+    (exp_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": _REGISTERED_SG_PERM_SHA256,
+                "max_scans_per_bag": 8,
+                "sg_perm_packed_scan_set_sha256": live_h,
+                "per_slate_sha256": {"sg_perm": _sha256_file(pq)},
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        _verify_e2e_eq_provenance(exp_dir, panels=("sg_perm",))
 
 
 

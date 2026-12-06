@@ -490,26 +490,21 @@ def _verify_e2e_eq_provenance(
             f"({donor_sha!r} != {_REGISTERED_SG_PERM_SHA256})!"
         )
     ms = prov.get("max_scans_per_bag")
-    if ms is None or isinstance(ms, bool) or not isinstance(ms, int) or ms <= 0:
-        raise RuntimeError(
-            f"[e2e_eq] FAIL-CLOSED: {prov_path} invalid max_scans_per_bag={ms!r} (must be positive int)!"
+    if ms is None or isinstance(ms, bool) or not isinstance(ms, int) or ms != 16:
+        raise ValueError(
+            f"[e2e_eq] FAIL-CLOSED: {prov_path} invalid max_scans_per_bag={ms!r} (must be exact 16)!"
         )
     scan_sha = prov.get("sg_perm_packed_scan_set_sha256")
     if not isinstance(scan_sha, str) or not _SHA256_HEX_RE.fullmatch(scan_sha):
         raise RuntimeError(
             f"[e2e_eq] FAIL-CLOSED: {prov_path} missing/invalid 64-hex sg_perm_packed_scan_set_sha256={scan_sha!r}!"
         )
-    live_sg_perm_q = e2e_eq_dir.parent / "packs/sg_perm/queries.parquet"
-    if ms == 16:
-        if scan_sha != _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256:
-            raise RuntimeError(
-                f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs registered cap-16 digest "
-                f"({scan_sha} != {_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256})!"
-            )
-    elif not live_sg_perm_q.is_file():
+    if scan_sha != _REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256:
         raise RuntimeError(
-            f"[e2e_eq] FAIL-CLOSED: non-16 max_scans_per_bag={ms} requires live {live_sg_perm_q} for verification!"
+            f"[e2e_eq] FAIL-CLOSED: sg_perm_packed_scan_set_sha256 mismatch vs registered cap-16 digest "
+            f"({scan_sha} != {_REGISTERED_SG_PERM_CAPPED16_SCAN_SHA256})!"
         )
+    live_sg_perm_q = e2e_eq_dir.parent / "packs/sg_perm/queries.parquet"
     if live_sg_perm_q.is_file():
         live_scan_sha = _scan_set_sha256_file(live_sg_perm_q)
         if scan_sha != live_scan_sha:
