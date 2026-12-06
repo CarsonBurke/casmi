@@ -514,6 +514,11 @@ def main() -> None:
         action="store_true",
         help="Allow SA_wri rows with finite SpecDelta+SpecUni (has_core_phys) to use delta_u_phys R1 gating without s1u_v5",
     )
+    ap.add_argument(
+        "--substitute-fwd6v2",
+        action="store_true",
+        help="Substitute legacy fwd6_lce_bilat/fwd6_explained with embargo-clean fwd6v2_* from extra-physics parquets",
+    )
     ap.add_argument("--workers", type=int, default=0, help="CPU workers (0 = casmi.compile_cache.grant())")
     ap.add_argument("--n-boot", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=20261205)
@@ -575,9 +580,13 @@ def main() -> None:
         sgr_plug = _find_plugin_parquets(extra_phys_dir, ("sg_right", "sg_right_enriched"))
         sgp_plug = _find_plugin_parquets(extra_phys_dir, ("sg_perm", "sg_perm_enriched"))
 
-        w1_df, extra_cols = attach_extra_physics_parquets(w1_df, w1_plug, slim_engines=True)
+        sub_f6v2 = bool(args.substitute_fwd6v2)
+        w1_df, extra_cols = attach_extra_physics_parquets(
+            w1_df, w1_plug, slim_engines=True, substitute_fwd6v2=sub_f6v2
+        )
         print(
-            f"[load] Loaded all panels in {time.monotonic() - t0:.1f}s (workers={workers}, extra_physics_cols={list(extra_cols)})",
+            f"[load] Loaded all panels in {time.monotonic() - t0:.1f}s "
+            f"(workers={workers}, substitute_fwd6v2={sub_f6v2}, extra_physics_cols={list(extra_cols)})",
             flush=True,
         )
 
@@ -593,6 +602,7 @@ def main() -> None:
         cfg = CleanSlimIssuerConfig(
             slim_engines=True,
             extra_physics_cols=extra_cols,
+            substitute_fwd6v2=sub_f6v2,
             sa_phys_elig_require_s1u=(not bool(args.allow_sawri_phys_gate)),
         )
         w1_folds = make_family_folds(w1_owners["family"].to_numpy(), n_folds=5, seed=20261129)
@@ -743,13 +753,17 @@ def main() -> None:
 
         # Also check DB-only `u_phys` & `u_full` diagnostics on H1 / NP500 / W1_EnvNP_DB (with extra_physics attached!)
         h1_diag_df, _ = (
-            attach_extra_physics_parquets(h1_df, h1_plug, slim_engines=True, allowed_cols=extra_cols)
-            if extra_cols
+            attach_extra_physics_parquets(
+                h1_df, h1_plug, slim_engines=True, allowed_cols=extra_cols, substitute_fwd6v2=sub_f6v2
+            )
+            if (extra_cols or sub_f6v2)
             else (h1_df, ())
         )
         np_diag_df, _ = (
-            attach_extra_physics_parquets(np_df, np_plug, slim_engines=True, allowed_cols=extra_cols)
-            if extra_cols
+            attach_extra_physics_parquets(
+                np_df, np_plug, slim_engines=True, allowed_cols=extra_cols, substitute_fwd6v2=sub_f6v2
+            )
+            if (extra_cols or sub_f6v2)
             else (np_df, ())
         )
         h1_feats = extract_clean_slim_features(h1_diag_df, slim_engines=True, extra_physics_cols=extra_cols)
@@ -816,6 +830,7 @@ def main() -> None:
         "wall_s": round(time.monotonic() - t0, 2),
         "workers": workers,
         "extra_physics_cols": list(extra_cols),
+        "substitute_fwd6v2": sub_f6v2,
         "scope": scope.report(),
         "fold_logs": fold_logs,
         "arms": {

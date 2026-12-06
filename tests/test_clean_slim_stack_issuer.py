@@ -1768,3 +1768,64 @@ def test_v23_sa_phys_elig_require_s1u_flag(tmp_path: Path) -> None:
     assert hcp_free is True
     assert dp_req == dp_free == 1.5
 
+
+def test_fwd6v2_allowlist_and_substitute_preserves_pass2(tmp_path: Path) -> None:
+    """Verify `fwd6v2_` prefix is allowlisted and `substitute_fwd6v2=True` replaces legacy
+    `fwd6_lce_bilat`/`fwd6_explained` on Stage-A rows while coalescing Pass-2 rows and keeping
+    `fwd6v2_lce_stock` as an extra physics column without duplicating substituted columns."""
+    from casmi.specworld.clean_slim_issuer import is_allowed_extra_physics_col
+
+    assert is_allowed_extra_physics_col("fwd6v2_lce_bilat")
+    assert is_allowed_extra_physics_col("fwd6v2_explained")
+    assert is_allowed_extra_physics_col("fwd6v2_lce_stock")
+    assert not is_allowed_extra_physics_col("fwd6v2_prior_rank")
+
+    df = _make_synthetic_slate(n_q=2, n_db=3, n_nd=2, n_p2=2, seed=401)
+    stagea = df.filter(pl.col("is_db") | pl.col("is_stagea"))
+    plug = stagea.select(
+        "qid",
+        "ik14",
+        pl.lit(9.25).alias("fwd6v2_lce_bilat"),
+        pl.lit(0.88).alias("fwd6v2_explained"),
+        pl.lit(8.50).alias("fwd6v2_lce_stock"),
+        pl.lit(1.25).alias("su33_score"),
+    )
+    plug_path = tmp_path / "triple.parquet"
+    plug.write_parquet(plug_path)
+
+    # Without substitution: all 4 columns attached as extra physics
+    df_add, cols_add = attach_extra_physics_parquets(df, [plug_path], slim_engines=True, substitute_fwd6v2=False)
+    assert set(cols_add) == {"fwd6v2_lce_bilat", "fwd6v2_explained", "fwd6v2_lce_stock", "su33_score"}
+    assert df_add.height == df.height
+
+    # With substitution: legacy fwd6_lce_bilat & fwd6_explained replaced on Stage-A, preserved on Pass-2,
+    # and only fwd6v2_lce_stock + su33_score remain in attached extra columns.
+    df_sub, cols_sub = attach_extra_physics_parquets(df, [plug_path], slim_engines=True, substitute_fwd6v2=True)
+    assert set(cols_sub) == {"fwd6v2_lce_stock", "su33_score"}
+    assert "fwd6v2_lce_bilat" not in df_sub.columns
+    assert "fwd6v2_explained" not in df_sub.columns
+
+    sa_mask = (df_sub["is_db"] | df_sub["is_stagea"]).to_numpy()
+    p2_mask = ~sa_mask
+    np.testing.assert_allclose(df_sub["fwd6_lce_bilat"].to_numpy()[sa_mask], 9.25)
+    np.testing.assert_allclose(df_sub["fwd6_explained"].to_numpy()[sa_mask], 0.88)
+    np.testing.assert_array_equal(
+        df_sub["fwd6_lce_bilat"].to_numpy()[p2_mask],
+        df["fwd6_lce_bilat"].to_numpy()[p2_mask],
+    )
+
+
+def test_verify_sg_perm_vs_right_fail_closed() -> None:
+    """Verify SwapGuard permutation diff check passes at >99% diff and fails closed on identical scores."""
+    from scripts.specworld.score_equal_stagea_fwd6v2 import verify_sg_perm_vs_right
+
+    r = pl.DataFrame({"qid": [1] * 200, "ik14": [f"K{i:03d}" for i in range(200)], "s": [float(i) for i in range(200)]})
+    p_good = r.with_columns((pl.col("s") + 1.5).alias("s"))
+    res = verify_sg_perm_vs_right(r, p_good, "s", min_diff_frac=0.99)
+    assert res["diff_frac"] == 1.0
+    assert res["n_common_rows"] == 200
+
+    with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+        verify_sg_perm_vs_right(r, r, "s", min_diff_frac=0.99)
+
+

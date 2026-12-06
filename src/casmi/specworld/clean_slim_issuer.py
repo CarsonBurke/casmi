@@ -96,6 +96,7 @@ ALLOWED_EXTRA_PHYSICS_PREFIXES: tuple[str, ...] = (
     "su31_",
     "su32_",
     "su33_",
+    "fwd6v2_",
     "specuni_",
     "specmaster_phys_",
     "phys_plug_",
@@ -157,6 +158,7 @@ def attach_extra_physics_parquets(
     *,
     slim_engines: bool = True,
     allowed_cols: Sequence[str] | None = None,
+    substitute_fwd6v2: bool = False,
 ) -> tuple[pl.DataFrame, tuple[str, ...]]:
     """Join optional external physics score parquet(s) (e.g. SpecMaster-Physics v1 / SpecUni v31 export).
 
@@ -166,10 +168,19 @@ def attach_extra_physics_parquets(
     Uses a strict allowlist of pure-physics column names/prefixes and forbids overwriting
     built-in non-plugin columns. When `allowed_cols` is provided (e.g. from a trained model's
     `cfg.extra_physics_cols`), only columns in `allowed_cols` are attached.
+    When `substitute_fwd6v2=True`, `fwd6v2_lce_bilat` and `fwd6v2_explained` (when present)
+    replace legacy `fwd6_lce_bilat` and `fwd6_explained` via coalesce (preserving Pass-2 rows
+    where `fwd6v2_*` is null) instead of duplicating them as extra columns.
     Returns `(enriched_df, attached_physics_col_names)`.
     """
     if not extra_physics_parquets:
         return df, ()
+
+    _FWD6V2_SUB_MAP = (
+        ("fwd6v2_lce_bilat", "fwd6_lce_bilat"),
+        ("fwd6v2_explained", "fwd6_explained"),
+    )
+    _FWD6V2_SUB_SRCS = frozenset(src for src, _ in _FWD6V2_SUB_MAP)
 
     allowed_set = set(allowed_cols) if allowed_cols is not None else None
     out = df
@@ -189,7 +200,11 @@ def attach_extra_physics_parquets(
             for c in ext.columns
             if ext.schema[c].is_numeric()
             and is_allowed_extra_physics_col(c, slim_engines=slim_engines)
-            and (allowed_set is None or c in allowed_set)
+            and (
+                allowed_set is None
+                or c in allowed_set
+                or (substitute_fwd6v2 and c in _FWD6V2_SUB_SRCS)
+            )
         ]
         if not num_cols:
             continue
@@ -202,7 +217,26 @@ def attach_extra_physics_parquets(
         if drop_old:
             out = out.drop(drop_old)
         out = out.join(ext_clean, on=["qid", join_key], how="left", maintain_order="left")
+        substituted: set[str] = set()
+        if substitute_fwd6v2:
+            sub_exprs: list[pl.Expr] = []
+            for src_col, dst_col in _FWD6V2_SUB_MAP:
+                if src_col in out.columns:
+                    if dst_col in out.columns:
+                        sub_exprs.append(
+                            pl.coalesce(pl.col(src_col).cast(pl.Float64), pl.col(dst_col).cast(pl.Float64)).alias(dst_col)
+                        )
+                    else:
+                        sub_exprs.append(pl.col(src_col).cast(pl.Float64).alias(dst_col))
+                    substituted.add(src_col)
+            if sub_exprs:
+                out = out.with_columns(sub_exprs)
+            drop_sub = [c for c in substituted if allowed_set is None or c not in allowed_set]
+            if drop_sub:
+                out = out.drop(drop_sub)
         for c in num_cols:
+            if c in substituted and (allowed_set is None or c not in allowed_set):
+                continue
             if c not in attached:
                 attached.append(c)
     return out, tuple(attached)
@@ -1616,6 +1650,7 @@ def build_query_arbiter_features(
 class CleanSlimIssuerConfig:
     slim_engines: bool = True
     extra_physics_cols: tuple[str, ...] = ()
+    substitute_fwd6v2: bool = False
     # Flat-top deadband for fit_gate (v2.1 W1-OOF shifted-spectrum control calibration)
     fg_lo: float = 0.15
     fg_hi: float = 0.40
@@ -2459,12 +2494,13 @@ class CleanSlimStackIssuer:
         # Only attach/use the exact `extra_physics_cols` persisted in this trained bundle
         # so untrained plug-in columns (even predeclared slots like `su30_norag`) can NEVER
         # alter `u_phys`, `fit_gate`, or issued scores!
-        if self.cfg.extra_physics_cols:
+        if self.cfg.extra_physics_cols or self.cfg.substitute_fwd6v2:
             df_use, _ = attach_extra_physics_parquets(
                 df,
                 extra_physics_parquets=extra_physics_parquets,
                 slim_engines=self.cfg.slim_engines,
                 allowed_cols=self.cfg.extra_physics_cols,
+                substitute_fwd6v2=self.cfg.substitute_fwd6v2,
             )
         else:
             df_use = df
