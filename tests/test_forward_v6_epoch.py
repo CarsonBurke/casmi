@@ -28,10 +28,12 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts.forward_v6.build_libopen2_epoch import (  # noqa: E402
+    FORMAT,
     I_H,
     I_O,
     count_edges_exact_cpu,
     filter_clean_libopen2_structures,
+    open_libopen2_epoch,
     write_packed_spectra_fast,
 )
 from scripts.forward_v6.train_v6 import build_v6_scan_weights  # noqa: E402
@@ -218,3 +220,38 @@ def test_filter_clean_libopen2_structures_enforces_h2_alias_closure() -> None:
     assert st_clean["mol_id"].to_list() == [3]
     assert stats["n_alias_dropped_post_mask"] == 2
     assert stats["n_clean_owners"] == 1
+
+
+def test_open_libopen2_epoch_fails_closed_without_h2_alias_closure_check(tmp_path: Path) -> None:
+    """`open_libopen2_epoch` must fail closed with RuntimeError if `h2_alias_closure_leak_check` is missing or non-zero."""
+    import json
+
+    import pytest
+
+    from casmi.omni.startup import STEP_CODEC
+
+    base_manifest = {
+        "format": FORMAT,
+        "codec": list(STEP_CODEC),
+        "audit": {
+            "v4_leak_check": 0,
+            "h2_mask_leak_check": 0,
+            "copy_scan_leak_check": 0,
+            "owner_leak_check": 0,
+        },
+    }
+    ep_missing = tmp_path / "epoch_missing"
+    ep_missing.mkdir()
+    (ep_missing / "manifest.json").write_text(json.dumps(base_manifest))
+    with pytest.raises(RuntimeError, match="h2_alias_closure_leak_check"):
+        open_libopen2_epoch(ep_missing)
+
+    ep_nonzero = tmp_path / "epoch_nonzero"
+    ep_nonzero.mkdir()
+    bad_manifest = {
+        **base_manifest,
+        "audit": {**base_manifest["audit"], "h2_alias_closure_leak_check": 1},
+    }
+    (ep_nonzero / "manifest.json").write_text(json.dumps(bad_manifest))
+    with pytest.raises(RuntimeError, match="h2_alias_closure_leak_check"):
+        open_libopen2_epoch(ep_nonzero)

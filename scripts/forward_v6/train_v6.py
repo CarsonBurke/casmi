@@ -208,6 +208,11 @@ def run_v6(
     scan_meta_path = epoch_root / "scan_meta.parquet"
 
     epoch = open_libopen2_epoch(epoch_dir)
+    audit = epoch.manifest.get("audit", {})
+    if "h2_alias_closure_leak_check" not in audit or audit["h2_alias_closure_leak_check"] != 0:
+        raise RuntimeError(
+            f"refusing to train on epoch without verified h2_alias_closure_leak_check == 0: {epoch_dir}"
+        )
     sidecar = PeakFeatureSidecar.open(feat_dir, packed_spec_dir)
     per_epoch = len(epoch)
     scans = int(epoch.roster.shape[0])
@@ -274,18 +279,14 @@ def run_v6(
         "scan_weighting": weight_info,
         "epoch_tape": epoch.receipt,
         "audit": {
-            "v4_leak_check": epoch.manifest["audit"]["v4_leak_check"],
-            "h2_mask_leak_check": epoch.manifest["audit"]["h2_mask_leak_check"],
-            **(
-                {"h2_alias_closure_leak_check": epoch.manifest["audit"]["h2_alias_closure_leak_check"]}
-                if "h2_alias_closure_leak_check" in epoch.manifest["audit"]
-                else {}
-            ),
-            "copy_scan_leak_check": epoch.manifest["audit"]["copy_scan_leak_check"],
-            "owner_leak_check": epoch.manifest["audit"]["owner_leak_check"],
-            "h2_mask_sha256": epoch.manifest["audit"]["h2_mask_sha256"],
-            "library_structures_sha256": epoch.manifest["audit"]["library_structures_sha256"],
-            "v4_blocked_keys_sha256": epoch.manifest["audit"]["v4_blocked_keys_sha256"],
+            "v4_leak_check": audit["v4_leak_check"],
+            "h2_mask_leak_check": audit["h2_mask_leak_check"],
+            "h2_alias_closure_leak_check": audit["h2_alias_closure_leak_check"],
+            "copy_scan_leak_check": audit["copy_scan_leak_check"],
+            "owner_leak_check": audit["owner_leak_check"],
+            "h2_mask_sha256": audit["h2_mask_sha256"],
+            "library_structures_sha256": audit["library_structures_sha256"],
+            "v4_blocked_keys_sha256": audit["v4_blocked_keys_sha256"],
         },
         "fit_scans": scans,
         "fit_owners": int(epoch.manifest["totals"]["owners"]),
@@ -559,7 +560,7 @@ def run_v6(
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--epoch-root", type=Path, default=Path("data/cache/forward_v6_libopen2_epoch_v1"))
+    p.add_argument("--epoch-root", type=Path, default=Path("data/cache/forward_v6_libopen2_epoch_v2"))
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
     p.add_argument("--stop-epoch", type=int, default=None)

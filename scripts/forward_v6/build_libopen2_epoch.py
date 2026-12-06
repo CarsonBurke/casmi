@@ -584,14 +584,18 @@ def open_libopen2_epoch(path: Path) -> LibOpen2Epoch:
     if manifest["format"] != FORMAT or manifest["codec"] != list(STEP_CODEC):
         raise ValueError(f"incompatible libopen2 positive epoch at {path}")
     audit = manifest["audit"]
+    if "h2_alias_closure_leak_check" not in audit or audit["h2_alias_closure_leak_check"] != 0:
+        raise RuntimeError(
+            f"epoch manifest missing or non-zero h2_alias_closure_leak_check at {path}: "
+            f"{audit.get('h2_alias_closure_leak_check')!r}"
+        )
     if (
         audit["v4_leak_check"] != 0
         or audit["h2_mask_leak_check"] != 0
-        or audit.get("h2_alias_closure_leak_check", 0) != 0
         or audit["copy_scan_leak_check"] != 0
         or audit["owner_leak_check"] != 0
     ):
-        raise ValueError("epoch audit reports non-zero leakage")
+        raise RuntimeError("epoch audit reports non-zero leakage")
     outputs = manifest["outputs"]
     if set(outputs) != set(OUTPUTS):
         raise ValueError("positive epoch missing an output seal")
@@ -934,7 +938,7 @@ def build_epoch(
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--data", type=Path, default=Path("data"))
-    ap.add_argument("--out", type=Path, default=Path("data/cache/forward_v6_libopen2_epoch_v1"))
+    ap.add_argument("--out", type=Path, default=Path("data/cache/forward_v6_libopen2_epoch_v2"))
     ap.add_argument("--tmp", type=Path, default=Path("data/tmp/forward_v6_20261204/epoch_build_tmp"))
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--pair-limit", type=int, default=1_000_000)
