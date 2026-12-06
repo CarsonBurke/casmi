@@ -6,6 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -19,6 +20,94 @@ def _load_script_module():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _write_dummy_su_parquets(out_dir: Path, pfx_tag: str, panels: tuple[str, ...]) -> None:
+    su_dir = out_dir / f"{pfx_tag}_scores"
+    su_dir.mkdir(parents=True, exist_ok=True)
+    for i, p in enumerate(panels):
+        pl.DataFrame(
+            {
+                "qid": [1],
+                "ik14": [f"IK{i:012d}"],
+                f"{pfx_tag}_score": [float(i)],
+                f"{pfx_tag}_ll_fwd": [float(i)],
+                f"{pfx_tag}_r_cross": [0.0],
+                f"{pfx_tag}_s_duel": [0.0],
+            }
+        ).write_parquet(su_dir / f"{p}.parquet")
+
+
+def test_fresh_score_su31_creates_sidecar_without_preexisting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_script_module()
+    out_dir = tmp_path / "fresh_out"
+    out_dir.mkdir()
+    ckpt = tmp_path / "su33_dummy.pt"
+    ckpt.write_bytes(b"fresh-su33-checkpoint-bytes")
+
+    class _DummyCfg:
+        denoise_mode = "ABC"
+
+    class _DummyModel:
+        def __init__(self, _cfg):
+            pass
+
+        def to(self, _dev):
+            return self
+
+        def eval(self):
+            return self
+
+        def load_state_dict(self, _sd, strict=True):
+            assert strict
+
+    class _DummyMC:
+        def found(self, s: pl.Series) -> pl.DataFrame:
+            return pl.DataFrame({"smiles": s.to_list(), "row": list(range(len(s)))})
+
+    class _DummyGS:
+        def __init__(self, _ms, uniq_mc):
+            self.frag_off = np.arange(len(uniq_mc) + 1, dtype=np.int64)
+
+    monkeypatch.setattr(mod.torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(mod.torch, "load", lambda *_a, **_kw: {"config": {}, "model": {}})
+    monkeypatch.setattr(mod, "SpecUniConfig", lambda **_kw: _DummyCfg())
+    monkeypatch.setattr(mod, "SpecUni", _DummyModel)
+    monkeypatch.setattr(mod, "mol_cache", lambda *_a, **_kw: _DummyMC())
+    monkeypatch.setattr(mod, "MolStore", lambda mc: mc)
+    monkeypatch.setattr(mod, "GatheredStore", _DummyGS)
+    monkeypatch.setattr(
+        mod,
+        "_load_stagea_candidates",
+        lambda _p: pl.DataFrame({"qid": [1], "ik14": ["AAAAAAAAAAAAAA"], "smiles": ["C"]}),
+    )
+    monkeypatch.setattr(
+        mod,
+        "_load_panel_queries_and_spectra",
+        lambda _p: (pl.DataFrame({"qid": [1], "spectra": [[0]]}), tmp_path),
+    )
+    monkeypatch.setattr(
+        mod,
+        "score_specuni_panel",
+        lambda _m, _q, cdf, *_a, **_kw: cdf.select("qid", "ik14").with_columns(
+            pl.lit(1.0).alias("specuni_score"),
+            pl.lit(0.5).alias("specuni_ll_fwd"),
+            pl.lit(0.5).alias("specuni_r_cross"),
+            pl.lit(0.0).alias("specuni_s_duel"),
+        ),
+    )
+
+    assert not (out_dir / "su33_provenance.json").exists()
+    rep = mod.run_score_su31(out_dir, ckpt_path=ckpt, prefix="su33_")
+    prov_path = out_dir / "su33_provenance.json"
+    assert prov_path.is_file()
+    prov = json.loads(prov_path.read_text())
+    expected_sha = mod._sha256_file(ckpt)
+    assert rep["specuni_ckpt_sha256"] == expected_sha
+    assert prov["specuni_ckpt_sha256"] == expected_sha
+    assert set(prov["parquet_sha256"].keys()) == set(mod.PANELS)
+    for p in mod.PANELS:
+        assert prov["parquet_sha256"][p] == mod._sha256_file(out_dir / "su33_scores" / f"{p}.parquet")
 
 
 def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
@@ -35,20 +124,20 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
             "sdelta_score": [float(i) * 0.1 for i in range(20)],
         }
     )
+    perm_df = right_df.with_columns((pl.col("sdelta_score") + 0.5).alias("sdelta_score"))
     right_df.write_parquet(sd_dir / "sg_right.parquet")
+    perm_df.write_parquet(sd_dir / "sg_perm.parquet")
 
-    # 1. Silent substitution of sg_right into sg_perm MUST fail closed.
-    right_df.write_parquet(sd_dir / "sg_perm.parquet")
-    with pytest.raises(RuntimeError, match="possible sg_right substitution"):
+    # 1. Missing sdelta_provenance.json MUST fail closed (never fail open).
+    with pytest.raises(RuntimeError, match="missing sdelta provenance sidecar"):
         mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
 
-    # 2. Distinct permuted scores pass (>95% different).
-    perm_df = right_df.with_columns((pl.col("sdelta_score") + 0.5).alias("sdelta_score"))
-    perm_df.write_parquet(sd_dir / "sg_perm.parquet")
-    prov = mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
-    assert prov["sdelta_perm_vs_right_diff_frac"] == 1.0
-    assert prov["sg_perm_donor_sha256"] == mod._sha256_file(reg_queries)
-    assert prov["sidecar_verified"] is False
+    # 2. Sidecar missing sg_perm_parquet_sha256 MUST fail closed.
+    (sd_dir / "sdelta_provenance.json").write_text(
+        json.dumps({"sg_perm_donor_sha256": mod._sha256_file(reg_queries)})
+    )
+    with pytest.raises(RuntimeError, match="missing required"):
+        mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
 
     # 3. Mismatched sidecar donor SHA-256 MUST fail closed.
     (sd_dir / "sdelta_provenance.json").write_text(
@@ -62,7 +151,7 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="sg_perm_donor_sha256"):
         mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
 
-    # 4. Matching sidecar passes and marks sidecar_verified=True.
+    # 4. Matching sidecar + distinct permuted scores passes with sidecar_verified=True.
     (sd_dir / "sdelta_provenance.json").write_text(
         json.dumps(
             {
@@ -73,12 +162,27 @@ def test_sdelta_sg_perm_provenance_fail_closed(tmp_path: Path) -> None:
     )
     prov_ok = mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
     assert prov_ok["sidecar_verified"] is True
+    assert prov_ok["sdelta_perm_vs_right_diff_frac"] == 1.0
+
+    # 5. Silent substitution of sg_right into sg_perm MUST fail closed even if sidecar matches.
+    right_df.write_parquet(sd_dir / "sg_perm.parquet")
+    (sd_dir / "sdelta_provenance.json").write_text(
+        json.dumps(
+            {
+                "sg_perm_donor_sha256": mod._sha256_file(reg_queries),
+                "sg_perm_parquet_sha256": mod._sha256_file(sd_dir / "sg_perm.parquet"),
+            }
+        )
+    )
+    with pytest.raises(RuntimeError, match="possible sg_right substitution"):
+        mod._verify_sdelta_sg_perm_provenance(sd_dir, reg_queries)
 
 
 def test_rescore_heavy_duel_ckpt_sha256_fail_closed(tmp_path: Path) -> None:
     mod = _load_script_module()
     out_dir = tmp_path / "run_out"
     out_dir.mkdir()
+    _write_dummy_su_parquets(out_dir, "su33", mod.PANELS)
     ckpt_a = tmp_path / "ckpt_a.pt"
     ckpt_b = tmp_path / "ckpt_b.pt"
     ckpt_a.write_bytes(b"checkpoint-A-bytes")
@@ -88,7 +192,7 @@ def test_rescore_heavy_duel_ckpt_sha256_fail_closed(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="missing provenance sidecar"):
         mod.run_rescore_heavy_duel(out_dir, ckpt_path=ckpt_a, prefix="su33_")
 
-    # 2. Write sidecar bound to ckpt_a.
+    # 2. Write sidecar bound to ckpt_a + all 5 parquets.
     sha_a = mod._sha256_file(ckpt_a)
     mod._write_specuni_provenance(out_dir, "su33", ckpt_a, sha_a)
     assert mod._verify_specuni_ckpt_provenance(out_dir, "su33", ckpt_a) == sha_a
@@ -96,3 +200,30 @@ def test_rescore_heavy_duel_ckpt_sha256_fail_closed(tmp_path: Path) -> None:
     # 3. Calling rescore_heavy_duel with a different checkpoint MUST fail closed.
     with pytest.raises(RuntimeError, match="checkpoint SHA-256 mismatch"):
         mod.run_rescore_heavy_duel(out_dir, ckpt_path=ckpt_b, prefix="su33_")
+
+
+def test_rescore_heavy_duel_parquet_sha256_fail_closed(tmp_path: Path) -> None:
+    mod = _load_script_module()
+    out_dir = tmp_path / "run_out"
+    out_dir.mkdir()
+    _write_dummy_su_parquets(out_dir, "su33", mod.PANELS)
+    ckpt_a = tmp_path / "ckpt_a.pt"
+    ckpt_a.write_bytes(b"checkpoint-A-bytes")
+
+    sha_a = mod._sha256_file(ckpt_a)
+    mod._write_specuni_provenance(out_dir, "su33", ckpt_a, sha_a)
+
+    # Mutate one scored parquet after provenance was written -> MUST fail closed!
+    pl.DataFrame(
+        {
+            "qid": [1],
+            "ik14": ["TAMPERED000000"],
+            "su33_score": [99.0],
+            "su33_ll_fwd": [99.0],
+            "su33_r_cross": [0.0],
+            "su33_s_duel": [0.0],
+        }
+    ).write_parquet(out_dir / "su33_scores" / "sg_perm.parquet")
+
+    with pytest.raises(RuntimeError, match="parquet SHA-256 mismatch for sg_perm"):
+        mod.run_rescore_heavy_duel(out_dir, ckpt_path=ckpt_a, prefix="su33_")

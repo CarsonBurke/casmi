@@ -97,13 +97,22 @@ def _write_specuni_provenance(
     pfx_tag: str,
     ckpt_path: Path,
     ckpt_sha256: str,
+    panels: tuple[str, ...] = PANELS,
 ) -> Path:
-    """Write `<out_dir>/<pfx_tag>_provenance.json` binding scored outputs to exact checkpoint SHA-256."""
+    """Write `<out_dir>/<pfx_tag>_provenance.json` binding checkpoint + per-slate parquet SHA-256s."""
+    su_dir = out_dir / f"{pfx_tag}_scores"
+    parquet_sha256: dict[str, str] = {}
+    for p in panels:
+        pq = su_dir / f"{p}.parquet"
+        if not pq.is_file():
+            raise RuntimeError(f"[provenance] FAIL-CLOSED: missing scored parquet {pq} while writing provenance!")
+        parquet_sha256[p] = _sha256_file(pq)
     prov_path = out_dir / f"{pfx_tag}_provenance.json"
     prov = {
         "prefix": f"{pfx_tag}_",
         "specuni_ckpt": str(ckpt_path.resolve()),
         "specuni_ckpt_sha256": ckpt_sha256,
+        "parquet_sha256": parquet_sha256,
     }
     prov_path.write_text(json.dumps(prov, indent=2) + "\n")
     return prov_path
@@ -113,8 +122,9 @@ def _verify_specuni_ckpt_provenance(
     out_dir: Path,
     pfx_tag: str,
     ckpt_path: Path,
+    panels: tuple[str, ...] = PANELS,
 ) -> str:
-    """Fail-closed check that `rescore_heavy_duel` uses the exact checkpoint SHA-256 from `score_su31`."""
+    """Fail-closed check that `rescore_heavy_duel` matches the exact checkpoint + per-slate parquet SHA-256s."""
     prov_path = out_dir / f"{pfx_tag}_provenance.json"
     if not prov_path.is_file():
         raise RuntimeError(
@@ -131,6 +141,23 @@ def _verify_specuni_ckpt_provenance(
             f"[rescore_heavy_duel] FAIL-CLOSED: checkpoint SHA-256 mismatch: "
             f"requested {req_sha} ({ckpt_path}) != recorded {recorded_sha} ({prov_path})!"
         )
+    recorded_parquets = prov.get("parquet_sha256")
+    if not isinstance(recorded_parquets, dict):
+        raise RuntimeError(f"[rescore_heavy_duel] FAIL-CLOSED: {prov_path} missing `parquet_sha256` map!")
+    su_dir = out_dir / f"{pfx_tag}_scores"
+    for p in panels:
+        rec_p_sha = str(recorded_parquets.get(p, "")).strip()
+        if not rec_p_sha:
+            raise RuntimeError(f"[rescore_heavy_duel] FAIL-CLOSED: {prov_path} missing `parquet_sha256[{p!r}]`!")
+        pq = su_dir / f"{p}.parquet"
+        if not pq.is_file():
+            raise RuntimeError(f"[rescore_heavy_duel] FAIL-CLOSED: missing scored parquet {pq}!")
+        cur_p_sha = _sha256_file(pq)
+        if cur_p_sha != rec_p_sha:
+            raise RuntimeError(
+                f"[rescore_heavy_duel] FAIL-CLOSED: parquet SHA-256 mismatch for {p}: "
+                f"actual {cur_p_sha} ({pq}) != recorded {rec_p_sha} ({prov_path})!"
+            )
     return req_sha
 
 
@@ -140,30 +167,37 @@ def _verify_sdelta_sg_perm_provenance(
     *,
     min_diff_frac: float = 0.95,
 ) -> dict:
-    """Fail-closed check that `sdelta_scores/sg_perm.parquet` comes from registered `table_perm` donors
-    and is NOT a silent copy/substitution of `sg_right` scores."""
+    """Fail-closed check that `sdelta_scores/sg_perm.parquet` has a verified `sdelta_provenance.json`
+    sidecar matching registered `table_perm/queries.parquet` and is NOT a silent substitution of `sg_right`."""
     perm_path = sd_dir / "sg_perm.parquet"
     right_path = sd_dir / "sg_right.parquet"
     if not perm_path.is_file() or not right_path.is_file():
         raise RuntimeError(f"[merge] FAIL-CLOSED: missing sdelta sg_perm/sg_right parquet in {sd_dir}!")
 
+    sidecar_path = sd_dir / "sdelta_provenance.json"
+    if not sidecar_path.is_file():
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: missing sdelta provenance sidecar {sidecar_path}; "
+            "cannot verify sg_perm donor provenance!"
+        )
+    sc = json.loads(sidecar_path.read_text())
+    sc_q_sha = str(sc.get("sg_perm_donor_sha256", "")).strip()
+    sc_p_sha = str(sc.get("sg_perm_parquet_sha256", "")).strip()
+    if not sc_q_sha or not sc_p_sha:
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: {sidecar_path} missing required `sg_perm_donor_sha256` or `sg_perm_parquet_sha256`!"
+        )
+
     reg_sha = _sha256_file(sg_perm_queries_path)
     perm_sha = _sha256_file(perm_path)
-    sidecar_path = sd_dir / "sdelta_provenance.json"
-    sidecar_verified = False
-    if sidecar_path.is_file():
-        sc = json.loads(sidecar_path.read_text())
-        sc_q_sha = str(sc.get("sg_perm_donor_sha256", "")).strip()
-        sc_p_sha = str(sc.get("sg_perm_parquet_sha256", "")).strip()
-        if sc_q_sha != reg_sha:
-            raise RuntimeError(
-                f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_donor_sha256 {sc_q_sha} != registered {reg_sha}!"
-            )
-        if sc_p_sha and sc_p_sha != perm_sha:
-            raise RuntimeError(
-                f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_parquet_sha256 {sc_p_sha} != actual {perm_sha}!"
-            )
-        sidecar_verified = True
+    if sc_q_sha != reg_sha:
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_donor_sha256 {sc_q_sha} != registered {reg_sha}!"
+        )
+    if sc_p_sha != perm_sha:
+        raise RuntimeError(
+            f"[merge] FAIL-CLOSED: sdelta sidecar sg_perm_parquet_sha256 {sc_p_sha} != actual {perm_sha}!"
+        )
 
     sd_r = (
         pl.read_parquet(right_path)
@@ -190,7 +224,7 @@ def _verify_sdelta_sg_perm_provenance(
         "sg_perm_parquet_sha256": perm_sha,
         "sdelta_perm_vs_right_diff_frac": round(diff_frac, 6),
         "n_common_rows": int(joined.height),
-        "sidecar_verified": sidecar_verified,
+        "sidecar_verified": True,
     }
 
 
@@ -619,7 +653,6 @@ def run_score_su31(
     t0 = time.monotonic()
     pfx = prefix if prefix.endswith("_") else f"{prefix}_"
     pfx_tag = pfx.rstrip("_")
-    ckpt_sha256 = _verify_specuni_ckpt_provenance(out_dir, pfx_tag, check_unsealed(ckpt_path))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
@@ -992,6 +1025,7 @@ def run_rescore_heavy_duel(
         "total_wall_s": round(time.monotonic() - t0, 2),
     }
     (out_dir / "rescore_heavy_duel_report.json").write_text(json.dumps(rep, indent=2) + "\n")
+    _write_specuni_provenance(out_dir, pfx_tag, ckpt_path, ckpt_sha256)
     return rep
 
 
