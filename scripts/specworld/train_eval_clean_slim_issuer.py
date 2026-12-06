@@ -234,15 +234,27 @@ def _count_c1_counterfactual_r1_flips(
     k: int = 25,
     extra_physics_parquets: list[Path] | None = None,
 ) -> int:
-    """Count queries where zeroing ALL C1 columns (`c1_prob`, `c1_max_n_matched`, `c1_verified`)
-    changes the Rank-1 issued `metric_key` (catches tier-1, tier-2, AND learned `u_full` C1 flips!)."""
+    """Count queries where zeroing ALL C1 columns (`c1_prob`, `c1_max_n_matched`, `c1_verified`,
+    and all rich C1 v5 auxiliary columns) changes the Rank-1 issued `metric_key`
+    (catches tier-1, tier-2, continuous C1xPhysics, AND learned `u_full` C1 flips!)."""
     zero_exprs: list[pl.Expr] = []
-    if "c1_prob" in mix_df.columns:
-        zero_exprs.append(pl.lit(0.0).cast(pl.Float64).alias("c1_prob"))
-    if "c1_max_n_matched" in mix_df.columns:
-        zero_exprs.append(pl.lit(0.0).cast(pl.Float64).alias("c1_max_n_matched"))
-    if "c1_verified" in mix_df.columns:
-        zero_exprs.append(pl.lit(False).cast(pl.Boolean).alias("c1_verified"))
+    for col in (
+        "c1_prob",
+        "c1_max_n_matched",
+        "c1_match_frac",
+        "c1_compat_pol_match_frac",
+        "c1_compat_add_match_frac",
+        "c1_compat_ce_match_frac",
+        "c1_n_pairs",
+    ):
+        if col in mix_df.columns:
+            zero_exprs.append(pl.lit(0.0).cast(pl.Float64).alias(col))
+    for col in ("c1_logit", "c1_marg_logit", "c1_max_pair_logit"):
+        if col in mix_df.columns:
+            zero_exprs.append(pl.lit(None).cast(pl.Float64).alias(col))
+    for col in ("c1_verified", "c1_has_graph"):
+        if col in mix_df.columns:
+            zero_exprs.append(pl.lit(False).cast(pl.Boolean).alias(col))
     mix_noc1 = mix_df.with_columns(zero_exprs) if zero_exprs else mix_df
     iss_noc1, _, _, _ = issuer.issue_top25(mix_noc1, k=k, extra_physics_parquets=extra_physics_parquets)
 
@@ -316,13 +328,25 @@ def _build_mixed_sg_slate(
             c1_work = c1_work.rename(ren)
         if "c1_verified" not in c1_work.columns and "c1_max_n_matched" in c1_work.columns:
             c1_work = c1_work.with_columns((pl.col("c1_max_n_matched").cast(pl.Float64).fill_null(0.0) >= 2.0).alias("c1_verified"))
-    c1_cols = [c for c in ("c1_prob", "c1_max_n_matched", "c1_verified") if c in c1_work.columns]
-    base = sg_db.drop([c for c in c1_cols if c in sg_db.columns])
+    _rich_c1_cols = (
+        "c1_prob",
+        "c1_max_n_matched",
+        "c1_verified",
+        "c1_marg_logit",
+        "c1_max_pair_logit",
+        "c1_match_frac",
+        "c1_compat_pol_match_frac",
+        "c1_compat_add_match_frac",
+        "c1_compat_ce_match_frac",
+    )
+    c1_cols = [c for c in _rich_c1_cols if c in c1_work.columns]
+    base = sg_db.drop([c for c in _rich_c1_cols if c in sg_db.columns])
     if c1_work.height > 0 and c1_cols and "qid" in c1_work.columns:
         join_key = "metric_key" if ("metric_key" in c1_work.columns and "metric_key" in base.columns) else "ik14"
         c1_clean = (
             c1_work.select([pl.col("qid").cast(pl.Int64), pl.col(join_key).cast(pl.String)] + c1_cols)
-            .unique(["qid", join_key], keep="first")
+            .group_by(["qid", join_key])
+            .agg([pl.col(c).max().alias(c) for c in c1_cols])
         )
         base = base.join(c1_clean, on=["qid", join_key], how="left", maintain_order="left")
     base = base.with_columns(
@@ -538,7 +562,18 @@ def _override_c1_scores(df: pl.DataFrame, c1_path: Path) -> pl.DataFrame:
         c1 = c1.rename(ren)
     if "c1_verified" not in c1.columns and "c1_max_n_matched" in c1.columns:
         c1 = c1.with_columns((pl.col("c1_max_n_matched").cast(pl.Float64).fill_null(0.0) >= 2.0).alias("c1_verified"))
-    c1_cols = [c for c in ("c1_prob", "c1_max_n_matched", "c1_verified") if c in c1.columns]
+    _rich_c1_cols = (
+        "c1_prob",
+        "c1_max_n_matched",
+        "c1_verified",
+        "c1_marg_logit",
+        "c1_max_pair_logit",
+        "c1_match_frac",
+        "c1_compat_pol_match_frac",
+        "c1_compat_add_match_frac",
+        "c1_compat_ce_match_frac",
+    )
+    c1_cols = [c for c in _rich_c1_cols if c in c1.columns]
     if not c1_cols or "qid" not in c1.columns:
         return df
     join_key = "metric_key" if ("metric_key" in c1.columns and "metric_key" in df.columns) else "ik14"
@@ -547,20 +582,20 @@ def _override_c1_scores(df: pl.DataFrame, c1_path: Path) -> pl.DataFrame:
     c1_clean = (
         c1.select([pl.col("qid").cast(pl.Int64), pl.col(join_key).cast(pl.String)] + c1_cols)
         .group_by(["qid", join_key])
-        .agg(
-            pl.col("c1_prob").max().alias("c1_prob"),
-            pl.col("c1_max_n_matched").max().alias("c1_max_n_matched"),
-            pl.col("c1_verified").max().alias("c1_verified"),
-        )
+        .agg([pl.col(c).max().alias(c) for c in c1_cols])
     )
-    out = df.drop([c for c in c1_cols if c in df.columns]).join(
+    out = df.drop([c for c in _rich_c1_cols if c in df.columns]).join(
         c1_clean, on=["qid", join_key], how="left", maintain_order="left"
     )
-    return out.with_columns(
+    fill_exprs: list[pl.Expr] = [
         pl.col("c1_prob").fill_null(0.0),
         pl.col("c1_max_n_matched").fill_null(0),
         pl.col("c1_verified").fill_null(False),
-    )
+    ]
+    for fc in ("c1_match_frac", "c1_compat_pol_match_frac", "c1_compat_add_match_frac", "c1_compat_ce_match_frac"):
+        if fc in out.columns:
+            fill_exprs.append(pl.col(fc).fill_null(0.0))
+    return out.with_columns(fill_exprs)
 
 
 def main() -> None:
