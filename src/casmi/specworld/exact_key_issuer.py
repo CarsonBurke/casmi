@@ -1881,8 +1881,8 @@ class UnifiedExactKeyIssuer:
                                 p2_r1_queries += 1
 
             if has_c1_hi:
-                max_lk = float(np.max(lk))
-                lk = np.where(c1_hi_q, max_lk + 10.0 + feats.c1_prob_raw[idx] - 0.15 * phys_gap_q, lk)
+                c1_anchor = float(np.max(lk[is_db_q])) if has_db else float(np.max(lk))
+                lk = np.where(c1_hi_q, c1_anchor + 20.0 + feats.c1_prob_raw[idx] - 0.15 * phys_gap_q, lk)
                 c1_promoted_queries += 1
                 c1_boosted_r1_queries += 1
 

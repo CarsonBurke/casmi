@@ -749,6 +749,114 @@ def test_v32_db_tail_gap_invariant_to_fg_eff_24db_keys() -> None:
             np.testing.assert_allclose(gaps, ref_db_gaps, atol=1e-12, rtol=0.0)
 
 
+def test_v32_c1_promoted_db_gap_invariant_to_fg_eff() -> None:
+    """Round-4 P1 regression: C1-promoted DB key anchors strictly to max(db_scores), keeping promoted DB finalist-to-tail gaps invariant across fg_eff in {0.25, 0.5, 1.0} even when a non-DB candidate outscores DB before promotion."""
+    from dataclasses import replace
+
+    from casmi.specworld.exact_key_issuer import ExactKeyFoldModel
+
+    df, own, folds = _make_synthetic_slate(n_queries=25, seed=77)
+    feats_tr = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True), mlp_hidden=16)
+    fm0, _, _ = train_exact_key_fold(feats_tr, own, folds, val_fold=0, cfg=cfg, workers=1, seed=77)
+
+    rng = np.random.default_rng(2028)
+    fold_models = [fm0]
+    for f in range(1, 5):
+        ek_f = replace(
+            fm0.exact_key_model,
+            fin_w=fm0.exact_key_model.fin_w + rng.normal(0.0, 0.25, size=fm0.exact_key_model.fin_w.shape),
+            mlp_w2=fm0.exact_key_model.mlp_w2 + rng.normal(0.0, 0.30, size=fm0.exact_key_model.mlp_w2.shape),
+            out_bias=float(fm0.exact_key_model.out_bias + rng.normal(0.0, 1.0)),
+        )
+        fold_models.append(
+            ExactKeyFoldModel(fold=f, base_fold=fm0.base_fold, exact_key_model=ek_f, fit_gate_v31=fm0.fit_gate_v31)
+        )
+    issuer = UnifiedExactKeyIssuer(cfg, fold_models)
+
+    # 20 DB keys (key 0 is C1-promoted) + 2 very high-scoring non-DB keys that outscore DB pre-promotion
+    rows = []
+    for j in range(20):
+        rows.append(
+            {
+                "qid": 888,
+                "metric_key": f"C1_DB_{j:02d}",
+                "ik14": f"C1_DB_{j:02d}",
+                "smiles": f"C{j+5}H{2*j+10}O",
+                "formula": "C10H12O2",
+                "is_db": True,
+                "is_stagea": True,
+                "is_edit_stagea": False,
+                "is_wri_stagea": False,
+                "is_pass2_c3": False,
+                "is_gc_v3": False,
+                "is_true": j == 0,
+                "fwd6_lce_bilat": float(1.0 - 0.20 * j),
+                "fwd6_explained": float(max(0.10, 0.70 - 0.02 * j)),
+                "e2e_score": float(1.0 - 0.20 * j),
+                "e2e_v2_score": float(1.0 - 0.20 * j),
+                "s1u_v5": float(1.0 - 0.15 * j),
+                "fh_logp": -0.05 * j,
+                "fh_prob": 0.7,
+                "fh_rank": 1.0,
+                "abs_ppm": 1.0,
+                "prior": float(max(0.05, 0.8 - 0.03 * j)),
+                "ana_lib_max": 0.4,
+                "c1_prob": 0.96 if j == 0 else 0.02,
+                "c1_max_n_matched": 4.0 if j == 0 else 0.0,
+                "c1_verified": j == 0,
+            }
+        )
+    for j in range(2):
+        rows.append(
+            {
+                "qid": 888,
+                "metric_key": f"HIGH_ND_{j:02d}",
+                "ik14": f"HIGH_ND_{j:02d}",
+                "smiles": f"N{j+5}C10O",
+                "formula": "C10H12O2",
+                "is_db": False,
+                "is_stagea": True,
+                "is_edit_stagea": j == 0,
+                "is_wri_stagea": j == 1,
+                "is_pass2_c3": False,
+                "is_gc_v3": False,
+                "is_true": False,
+                "fwd6_lce_bilat": 6.0,
+                "fwd6_explained": 0.98,
+                "e2e_score": 6.0,
+                "e2e_v2_score": 6.0,
+                "s1u_v5": 6.0,
+                "fh_logp": 0.0,
+                "fh_prob": 0.95,
+                "fh_rank": 1.0,
+                "abs_ppm": 0.5,
+                "prior": 0.0,
+                "ana_lib_max": 0.9,
+                "c1_prob": 0.0,
+                "c1_max_n_matched": 0.0,
+                "c1_verified": False,
+            }
+        )
+    df_c1 = pl.DataFrame(rows)
+    feats_c1 = extract_clean_slim_features(df_c1, slim_engines=True)
+    comp_c1 = issuer.predict_components(feats_c1)
+
+    ref_db_gaps = None
+    for fge_val in (1.0, 0.5, 0.25):
+        c_mod = dict(comp_c1)
+        c_mod["fg_eff"] = np.full_like(comp_c1["fg_eff"], fge_val)
+        iss_c1, _, sc, aud = issuer.issue_top25_from_components(feats_c1, c_mod, k=25)
+        assert aud["c1_promoted_queries"] == 1
+        assert iss_c1.filter(pl.col("rank") == 1)["metric_key"][0] == "C1_DB_00"
+        db_sc = sc[feats_c1.is_db]
+        gaps = db_sc - db_sc[0]
+        if ref_db_gaps is None:
+            ref_db_gaps = gaps
+        else:
+            np.testing.assert_allclose(gaps, ref_db_gaps, atol=1e-12, rtol=0.0)
+
+
 def test_v32_load_fails_closed_on_legacy_24_feature_bundle(tmp_path: Path) -> None:
     """P1 #3 regression: loading a legacy 24-feature v3.1 bundle must raise ValueError at load() time."""
     import json
