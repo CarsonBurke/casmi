@@ -1369,3 +1369,25 @@ def test_v22_c1_vetoed_enol_never_beats_nonvetoed_keto_smiles() -> None:
     assert iss_k["metric_key"].to_list() == iss_e["metric_key"].to_list()
     assert iss_k["smiles"].to_list() == iss_e["smiles"].to_list()
     assert np.allclose(iss_k["score"].to_numpy(), iss_e["score"].to_numpy(), atol=1e-12, rtol=0.0)
+
+
+def test_v22_identical_physics_smiles_different_catalogue_row_order_invariant() -> None:
+    """Reversing two rows with identical `metric_key`, identical physics, and identical SMILES
+    differing ONLY in catalogue/prior counts must leave Rank 1, scores, and SMILES invariant."""
+    df = _make_synthetic_slate(n_q=1, n_db=5, n_nd=0, n_p2=0, seed=191)
+    dup_hi_prior = df.filter(pl.col("metric_key") == "Q1_DB_0").with_columns(
+        pl.lit(5000.0).alias("pc_synonyms"),
+        pl.lit(2000.0).alias("pc_literature"),
+        pl.lit(500.0).alias("pc_n_cids"),
+        pl.lit(True).alias("in_coconut"),
+    )
+    df_a = pl.concat([df, dup_hi_prior], how="vertical")
+    df_b = df_a.reverse()
+
+    fa = extract_clean_slim_features(df_a, slim_engines=True)
+    issuer = _make_stub_issuer(fa, fg_bias=+6.0, abs_bias=-4.0)
+    iss_a, _, _, _ = issuer.issue_top25(df_a, k=25)
+    iss_b, _, _, _ = issuer.issue_top25(df_b, k=25)
+    assert iss_a["metric_key"].to_list() == iss_b["metric_key"].to_list()
+    assert iss_a["smiles"].to_list() == iss_b["smiles"].to_list()
+    assert np.allclose(iss_a["score"].to_numpy(), iss_b["score"].to_numpy(), atol=1e-12, rtol=0.0)

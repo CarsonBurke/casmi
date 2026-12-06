@@ -683,8 +683,51 @@ def extract_clean_slim_features(
             _rk_seen.add(cname)
             _rk_col_names.append(cname)
     _rk_cols = [np.nan_to_num(_safe_f64(df, c, -1e9), nan=-1e9) for c in _rk_col_names]
+    # Remaining aux/prior/C1/C2/route columns read by `x_full`/`x_nondb_sa` (used ONLY for
+    # `anchor_db`/`anchor_nd_sa` tie-breaking AFTER `(all_physics_cols..., smiles)` so
+    # `anchor_all`/`x_phys` remains 0.0 ULP invariant to catalogue/prior columns!).
+    _aux_tie_names = (
+        "ana_lib_max",
+        "ana_lib_cos_tan",
+        "ana_uni_max",
+        "c1_prob",
+        "c1_max_n_matched",
+        "c1_verified",
+        "n_routes",
+        "guided_flag",
+        "abs_ppm",
+        "pc_literature",
+        "pc_synonyms",
+        "pc_patents",
+        "pc_n_cids",
+        "coconut_organisms",
+        "lotus_organisms",
+        "in_coconut",
+        "in_lotus",
+        "in_hmdb",
+        "in_chebi",
+        "in_lipidmaps",
+        "in_npatlas",
+        "np_likeness",
+        "q",
+        "pmi",
+        "prior",
+        "fh_gap",
+        "fh_rank",
+        "in_3way",
+        "in_gc_v3",
+        "in_gc_v2",
+        "is_multi_route",
+    )
+    _rk_aux_cols: list[np.ndarray] = []
+    for cname in _aux_tie_names:
+        if cname in df.columns and cname not in _rk_seen:
+            if df.schema[cname] == pl.Boolean:
+                _rk_aux_cols.append(_safe_bool(df, cname, False).astype(np.float64))
+            else:
+                _rk_aux_cols.append(np.nan_to_num(_safe_f64(df, cname, -1e9), nan=-1e9))
 
-    def _canonical_rep_mask(subset: np.ndarray | None) -> np.ndarray:
+    def _canonical_rep_mask(subset: np.ndarray | None, *, include_aux: bool = False) -> np.ndarray:
         rep = np.zeros(n, dtype=np.bool_)
         for b, e in zip(q_beg, q_end, strict=True):
             idx = q_order[b:e]
@@ -693,7 +736,14 @@ def extract_clean_slim_features(
             for r in sub_idx:
                 ri = int(r)
                 mk = mkeys[ri]
-                rk = tuple(float(arr[ri]) for arr in _rk_cols) + (smis[ri],)
+                if include_aux and _rk_aux_cols:
+                    rk = (
+                        tuple(float(arr[ri]) for arr in _rk_cols)
+                        + (smis[ri],)
+                        + tuple(float(arr[ri]) for arr in _rk_aux_cols)
+                    )
+                else:
+                    rk = tuple(float(arr[ri]) for arr in _rk_cols) + (smis[ri],)
                 prev = best_by_key.get(mk)
                 if prev is None or rk > prev[0]:
                     best_by_key[mk] = (rk, ri)
@@ -702,11 +752,11 @@ def extract_clean_slim_features(
         return rep
 
     # Anchor pure-physics `x_phys` strictly over unique canonical keys across ALL rows in each query
-    # (0.0 ULP invariant to catalogue flags and duplicate rows!).
+    # (0.0 ULP invariant to catalogue flags, priors, and duplicate rows!).
     # Anchor DB-specific aux/prior features (`x_full`) on unique canonical Stage-A DB rows.
-    anchor_all = _canonical_rep_mask(None)
-    anchor_db = _canonical_rep_mask(is_db & is_stagea)
-    anchor_nd_sa = _canonical_rep_mask((~is_db) & is_stagea)
+    anchor_all = _canonical_rep_mask(None, include_aux=False)
+    anchor_db = _canonical_rep_mask(is_db & is_stagea, include_aux=True)
+    anchor_nd_sa = _canonical_rep_mask((~is_db) & is_stagea, include_aux=True)
 
     phys_cols: list[np.ndarray] = []
     phys_names: list[str] = []
