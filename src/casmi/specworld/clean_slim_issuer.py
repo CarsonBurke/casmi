@@ -2002,12 +2002,13 @@ class CleanSlimStackIssuer:
                 p_db = u_phys_anchored[db_idx]
                 f_db = u_full[db_idx]
                 pr_db = feats.clean_prior_alg[db_idx]
-                p_top_i = int(np.argmax(p_db))
-                f_top_i = int(np.argmax(f_db))
+                db_keys = [feats.metric_keys[int(r)] for r in db_idx]
+                p_top_i = min(range(len(db_idx)), key=lambda j: (-float(p_db[j]), db_keys[j]))
+                f_top_i = min(range(len(db_idx)), key=lambda j: (-float(f_db[j]), db_keys[j]))
                 # Only damp u_full toward u_phys when both heads actually disagree at Rank 1!
-                if p_top_i != f_top_i:
+                if db_keys[p_top_i] != db_keys[f_top_i]:
                     pw_pr_pct = float(np.mean(pr_db <= pr_db[p_top_i]))
-                    pr_top_i = int(np.argmax(pr_db))
+                    pr_top_i = min(range(len(db_idx)), key=lambda j: (-float(pr_db[j]), db_keys[j]))
                     p_gap = float(p_db[pr_top_i] - p_db[p_top_i])
                     # Strict conflict guard: fires ONLY when physics winner is in bottom 30% of prior
                     # AND prior winner trails physics by > 0.95 sigma (lifts OOD H1 while preserving W1_EnvNP_DB & NP500!)
@@ -2228,7 +2229,9 @@ class CleanSlimStackIssuer:
                                 best_db_lp - 1e-3,
                             )
                         else:
-                            tail_ceil = float(np.min(lk_out[is_db_q])) - 0.50
+                            min_db = float(np.min(lk_out[is_db_q]))
+                            min_sa = float(np.min(lk_out[is_nd_sa_q]))
+                            tail_ceil = min(min_db, min_sa) - 1e-3
                             lp_p2 = _cap_below_monotonic(
                                 _log_softmax_1d(s_p2_e / max(self.cfg.p2_temp, 0.1)),
                                 tail_ceil,

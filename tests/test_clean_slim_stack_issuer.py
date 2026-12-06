@@ -1082,3 +1082,57 @@ def test_v22_arbitration_invariants() -> None:
     db_min = float(np.min(sc[feats.is_db]))
     nd_above_tail = int((sc[(~feats.is_db) & feats.is_stagea] > db_min - 0.5).sum())
     assert nd_above_tail <= issuer.cfg.sa_low_ch_cap
+
+
+def test_v22_prior_trust_tiebreak_row_order_invariant() -> None:
+    """Reversing 4 tied DB rows must leave `prior_trust` and Rank-1 `metric_key` bit-identical."""
+    df = _make_synthetic_slate(n_q=1, n_db=4, n_nd=0, n_p2=0, seed=111).with_columns(
+        pl.when(pl.col("metric_key").is_in(["Q1_DB_0", "Q1_DB_1"])).then(6.0).otherwise(-2.0).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("metric_key").is_in(["Q1_DB_0", "Q1_DB_1"])).then(6.0).otherwise(-2.0).alias("e2e_score"),
+        pl.when(pl.col("metric_key").is_in(["Q1_DB_0", "Q1_DB_1"])).then(6.0).otherwise(-2.0).alias("e2e_v2_score"),
+        pl.when(pl.col("metric_key").is_in(["Q1_DB_0", "Q1_DB_1"])).then(18.0).otherwise(10.0).alias("s1u_v5"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.0).otherwise(500.0).alias("pc_synonyms"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(0.0).otherwise(500.0).alias("pc_literature"),
+        pl.when(pl.col("metric_key") == "Q1_DB_0").then(False).otherwise(True).alias("in_coconut"),
+    )
+    df_rev = df.reverse()
+    feats_fwd = extract_clean_slim_features(df, slim_engines=True)
+    feats_rev = extract_clean_slim_features(df_rev, slim_engines=True)
+
+    # Constant u_full tie across all 4 DB rows so raw argmax would flip under reversal, while (-score, metric_key) stays identical!
+    class _ConstFullBooster:
+        def predict(self, x: np.ndarray) -> np.ndarray:
+            return np.zeros(len(x), dtype=np.float64)
+
+    issuer_fwd = _make_stub_issuer(feats_fwd, fg_bias=+6.0, abs_bias=-4.0)
+    issuer_rev = _make_stub_issuer(feats_rev, fg_bias=+6.0, abs_bias=-4.0)
+    issuer_fwd.folds[0].u_full_booster = _ConstFullBooster()
+    issuer_rev.folds[0].u_full_booster = _ConstFullBooster()
+
+    comp_fwd = issuer_fwd.predict_components(feats_fwd)
+    comp_rev = issuer_rev.predict_components(feats_rev)
+    assert float(comp_fwd["prior_trust"][0]) == float(comp_rev["prior_trust"][0])
+
+    iss_fwd, _, _, _ = issuer_fwd.issue_top25_from_components(feats_fwd, comp_fwd, k=25)
+    iss_rev, _, _, _ = issuer_rev.issue_top25_from_components(feats_rev, comp_rev, k=25)
+    assert iss_fwd.filter(pl.col("rank") == 1)["metric_key"].to_list() == iss_rev.filter(pl.col("rank") == 1)["metric_key"].to_list()
+
+
+def test_v22_pass2_tail_never_displaces_stagea_in_top25() -> None:
+    """With 20 DB + 10 Stage-A + 5 zero-margin Pass-2 rows, Pass-2 tail must sit below BOTH DB and Stage-A."""
+    df = _make_synthetic_slate(n_q=1, n_db=20, n_nd=10, n_p2=5, seed=121).with_columns(
+        pl.when(pl.col("is_db")).then(3.0).when(pl.col("is_stagea")).then(1.5).otherwise(2.5).alias("fwd6_lce_bilat"),
+        pl.when(pl.col("is_db")).then(0.75).when(pl.col("is_stagea")).then(0.60).otherwise(0.65).alias("fwd6_explained"),
+    )
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    # p_ab_q moderate (<0.72) so Pass-2 takes the tail branch while p2_elig is True!
+    issuer = _make_stub_issuer(feats, fg_bias=+6.0, abs_bias=-0.2)
+    comp = issuer.predict_components(feats)
+    iss, _, sc, _ = issuer.issue_top25_from_components(feats, comp, k=25)
+
+    p2_mask = feats.is_pass2
+    sa_mask = (~feats.is_db) & feats.is_stagea
+    assert float(np.max(sc[p2_mask])) < float(np.min(sc[feats.is_db]))
+    assert float(np.max(sc[p2_mask])) < float(np.min(sc[sa_mask]))
+    # Top-25 must contain all 20 DB + 5 Stage-A rows and 0 Pass-2 rows!
+    assert int(iss["is_pass2"].sum()) == 0
