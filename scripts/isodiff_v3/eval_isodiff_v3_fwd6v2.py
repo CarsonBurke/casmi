@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""Gate 1, Gate 2, & Stage-A Finalist Export for `IsoDiff-v3-Fwd6v2`.
+
+Scores Top-K (`K=16` default) Stage-A finalists (`DB + SA_edit + SA_wri`) across all 5 canonical
+slates (`w1`, `h1`, `np500`, `sg_right`, `sg_perm`) using 100% H2-alias-clean `IsoDiff-v3-Fwd6v2`
+in FP16 micro-batches, measuring:
+  - Gate 1: Standalone Top-K MRR & Pairwise AUC vs frozen `Forward-v6b-v2` LCE across
+            `W1 ALL`, `W1 C2`, `W1 C3`, `W1 EnvNP`, `W1 0%-CE`, `H1`, `NP500` (ALL/DP/Na+/0%-CE),
+            PLUS exact rescue rate on `W1 C2` all-5-engine misses!
+  - Gate 2: Standalone SwapGuard (`sg_right` vs registered `sg_perm`: `perm_mrr`, `med_rho`,
+            `|delta|` suppression ratio, `diff_frac > 0.99`).
+  - `2xT4` FP16 Serving Contract: Peak FP16 VRAM and projected `2,000q` wall time.
+  - Gate 3 Export: Writes `{w1,h1,np500,sg_right,sg_perm}.parquet` (`isodiff_v3_{delta,score,gate}`)
+            and merges them with `equal_stagea_su33_sdelta_v2_20261206/export` for `Issuer v3.2 + 5-Eng`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+import torch
+from scipy.stats import spearmanr
+
+_WT_ROOT = Path(__file__).resolve().parents[2]
+_DATA_ROOT = _WT_ROOT if (_WT_ROOT / "data/db").is_dir() else _WT_ROOT.parents[1]
+if str(_WT_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_WT_ROOT / "src"))
+if str(_WT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_WT_ROOT))
+
+from casmi import usage  # noqa: E402
+from casmi.e2s.kpack import GatheredStore  # noqa: E402
+from casmi.isodiff_v3.fwd6v2 import DEFAULT_EPOCH_V2_REL, DEFAULT_FWD6V2_REL  # noqa: E402
+from casmi.isodiff_v3.infer_fwd6v2 import IsoDiffV3Fwd6v2Scorer, load_isodiff_v3_fwd6v2  # noqa: E402
+from casmi.molstore import MolStore, mol_cache  # noqa: E402
+from casmi.specduel.infer import build_full_spectra  # noqa: E402
+from casmi.specworld.data import check_unsealed  # noqa: E402
+from scripts.isodiff_v2.eval_isodiff_v2 import _cap_scans, _pairwise_auc  # noqa: E402
+from scripts.specworld.score_equal_stagea_fwd6v2 import (  # noqa: E402
+    DEFAULT_SU33_SDELTA_DIR,
+    EXPECTED_SG_PERM_SHA256,
+    _load_panel_spectrum_store,
+    verify_sg_perm_vs_right,
+)
+from scripts.specworld.score_equal_stagea_physics import (  # noqa: E402
+    CLEAN_SLATES_DIR,
+    ENRICHED_SLATES_DIR,
+    PANELS,
+    _load_stagea_candidates,
+)
+
+DATA = _DATA_ROOT / "data"
+RUNS = _DATA_ROOT / "runs"
+FWD6V2_SCORES_DIR = DATA / "tmp/equal_stagea_fwd6v2_20261206/fwd6v2_scores"
+E2E_EQ_DIR = DATA / "tmp/equal_sawri_e2e_20261206/export"
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _standalone_metrics(df: pl.DataFrame, score_cols: tuple[str, ...] = ("fwd6_ll", "isodiff_v3_delta", "isodiff_v3_score")) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for col in score_cols:
+        if col not in df.columns:
+            continue
+        aucs, mrrs, t1s = [], [], []
+        for _, g in df.group_by("qid", maintain_order=True):
+            t = g["is_true"].to_numpy().astype(bool)
+            if not t.any() or t.all():
+                continue
+            sc = g[col].to_numpy().astype(np.float64)
+            auc = _pairwise_auc(sc, t)
+            if auc is not None:
+                aucs.append(auc)
+            order = np.lexsort((g["ik14"].to_numpy(), -np.where(np.isfinite(sc), sc, -1e18)))
+            rk = int(np.flatnonzero(t[order])[0]) + 1
+            mrrs.append(1.0 / rk)
+            t1s.append(1.0 if rk == 1 else 0.0)
+        out[col] = {
+            "n_comp": len(mrrs),
+            "pair_auc": round(float(np.mean(aucs)), 5) if aucs else float("nan"),
+            "mrr": round(float(np.mean(mrrs)), 5) if mrrs else float("nan"),
+            "top1": round(float(np.mean(t1s)), 5) if t1s else float("nan"),
+        }
+    return out
+
+
+def _score_stagea_panel(
+    panel: str,
+    scorer: IsoDiffV3Fwd6v2Scorer,
+    mc,
+    mol_store: MolStore,
+    *,
+    top_k: int = 16,
+    max_scans: int = 16,
+) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, Any]]:
+    """Score Top-K Stage-A finalists on `panel`, returning `(full_scores_df, topk_scored_df, timing)`."""
+    t0 = time.monotonic()
+    stagea = _load_stagea_candidates(panel)  # (qid, ik14, smiles, ...)
+    # Join fwd6v2_lce_bilat to select purely physics-ranked Top-K finalists per query
+    fwd6_p = FWD6V2_SCORES_DIR / f"{panel}.parquet"
+    if not fwd6_p.is_file():
+        raise FileNotFoundError(f"Missing fwd6v2 scores parquet: {fwd6_p}")
+    fwd6_df = pl.read_parquet(fwd6_p, columns=["qid", "ik14", "fwd6v2_lce_bilat"])
+    work = stagea.join(fwd6_df, on=["qid", "ik14"], how="left")
+    if work["fwd6v2_lce_bilat"].null_count() > 0:
+        work = work.with_columns(pl.col("fwd6v2_lce_bilat").fill_null(-1e9))
+
+    # Select Top-K per query strictly by fwd6v2_lce_bilat (tie-broken by ik14 -> deterministic & zero-prior)
+    work = work.with_row_index("__rid")
+    topk_df = (
+        work.sort(["qid", "fwd6v2_lce_bilat", "ik14"], descending=[False, True, False])
+        .group_by("qid", maintain_order=True)
+        .head(top_k)
+    )
+
+    # Map unique SMILES in topk_df to MolStore indices via mol_cache (zero RDKit!)
+    uniq_smis = topk_df["smiles"].drop_nulls().unique().to_list()
+    found = mc.found(pl.Series("smiles", uniq_smis, dtype=pl.String))
+    uniq_mc = np.sort(found["row"].unique().to_numpy().astype(np.int64))
+    ms_to_local = {int(r): loc_i for loc_i, r in enumerate(uniq_mc)}
+    smi_to_ms_idx = dict(zip(found["smiles"].to_list(), found["row"].to_list(), strict=True))
+    gathered = GatheredStore(mol_store, uniq_mc)
+
+    q_to_sps, raw_store, q_path = _load_panel_spectrum_store(panel)
+    if panel == "sg_perm":
+        actual_sg_sha = _sha256_file(q_path)
+        if actual_sg_sha != EXPECTED_SG_PERM_SHA256:
+            raise RuntimeError(f"FAIL-CLOSED sg_perm donor SHA mismatch: {actual_sg_sha} != {EXPECTED_SG_PERM_SHA256}")
+
+    qids_present = topk_df["qid"].unique(maintain_order=True).to_list()
+    q_scans = {int(q): _cap_scans(q_to_sps.get(int(q), []), raw_store, max_scans=max_scans) for q in qids_present}
+    unique_scans = np.array(sorted({s for sc in q_scans.values() for s in sc}), dtype=np.int64)
+    packed_spectra = build_full_spectra(raw_store, unique_scans)
+    scan_to_slot = {int(s): i for i, s in enumerate(unique_scans.tolist())}
+
+    # Prepare bags
+    bags: list[tuple[np.ndarray, np.ndarray]] = []
+    bag_rids: list[np.ndarray] = []
+    bag_qids: list[int] = []
+    for (qid,), grp in topk_df.group_by("qid", maintain_order=True):
+        q_int = int(qid)
+        rids = grp["__rid"].to_numpy()
+        smis = grp["smiles"].to_list()
+        loc_rows = [ms_to_local[int(smi_to_ms_idx[s])] for s in smis if smi_to_ms_idx.get(s) is not None and int(smi_to_ms_idx[s]) in ms_to_local]
+        keep_mask = [smi_to_ms_idx.get(s) is not None and int(smi_to_ms_idx[s]) in ms_to_local for s in smis]
+        rids_ok = rids[np.asarray(keep_mask, dtype=bool)]
+        sc_slots = np.asarray([scan_to_slot[s] for s in q_scans.get(q_int, []) if s in scan_to_slot], dtype=np.int64)
+        if len(loc_rows) >= 2 and len(sc_slots) >= 1:
+            bags.append((np.asarray(loc_rows, dtype=np.int64), sc_slots))
+            bag_rids.append(rids_ok)
+            bag_qids.append(q_int)
+
+    t_gpu0 = time.monotonic()
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    bag_outs = scorer.score_bags(gathered, packed_spectra, bags, max_k=top_k)
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    gpu_s = time.monotonic() - t_gpu0
+
+    n_all = work.height
+    iso_delta = np.zeros(n_all, dtype=np.float64)
+    iso_score = work["fwd6v2_lce_bilat"].to_numpy().astype(np.float64).copy()
+    iso_gate = np.zeros(n_all, dtype=np.float64)
+    fwd6_ll = work["fwd6v2_lce_bilat"].to_numpy().astype(np.float64).copy()
+
+    # Fill scored Top-K rows
+    qid_to_gate: dict[int, float] = {}
+    for q_int, rids_ok, out in zip(bag_qids, bag_rids, bag_outs, strict=True):
+        iso_delta[rids_ok] = out["delta_score"]
+        iso_score[rids_ok] = out["scores"]
+        iso_gate[rids_ok] = out["gate"]
+        fwd6_ll[rids_ok] = out["LL"]
+        qid_to_gate[q_int] = out["gate"]
+
+    full_out = work.select("qid", "ik14").with_columns(
+        pl.Series("isodiff_v3_delta", iso_delta, dtype=pl.Float64),
+        pl.Series("isodiff_v3_score", iso_score, dtype=pl.Float64),
+        pl.Series("isodiff_v3_gate", iso_gate, dtype=pl.Float64),
+    )
+
+    topk_rids = topk_df["__rid"].to_numpy()
+    topk_eval = topk_df.select("qid", "ik14").with_columns(
+        pl.Series("fwd6_ll", fwd6_ll[topk_rids], dtype=pl.Float64),
+        pl.Series("isodiff_v3_delta", iso_delta[topk_rids], dtype=pl.Float64),
+        pl.Series("isodiff_v3_score", iso_score[topk_rids], dtype=pl.Float64),
+        pl.Series("isodiff_v3_gate", iso_gate[topk_rids], dtype=pl.Float64),
+    )
+
+    timing = {
+        "panel": panel,
+        "n_rows_all": int(n_all),
+        "n_queries": int(len(qids_present)),
+        "n_bags_scored": int(len(bags)),
+        "gpu_s": round(gpu_s, 2),
+        "wall_s": round(time.monotonic() - t0, 2),
+        "proj_2000q_2xt4_min": round((gpu_s / max(1, len(qids_present))) * 2000.0 * 2.5 / 60.0, 3),
+    }
+    return full_out, topk_eval, timing
+
+
+def _eval_w1_c2_all5_misses(w1_ev: pl.DataFrame, w1_own: pl.DataFrame) -> dict[str, Any]:
+    """Measure exact IsoDiff-v3-Fwd6v2 rescue rate on W1 C2 queries missed at Rank 1 by ALL 5 pointwise engines."""
+    su33_df = pl.read_parquet(DEFAULT_SU33_SDELTA_DIR / "export/w1.parquet")
+    e2e_df = pl.read_parquet(E2E_EQ_DIR / "w1.parquet")
+    fwd6_df = pl.read_parquet(FWD6V2_SCORES_DIR / "w1.parquet", columns=["qid", "ik14", "fwd6v2_lce_bilat"])
+
+    w1_c2_qids = w1_own.filter(pl.col("cls") == "C2")["qid"].unique().to_list()
+    df = (
+        w1_ev.filter(pl.col("qid").is_in(w1_c2_qids))
+        .join(fwd6_df, on=["qid", "ik14"], how="left")
+        .join(su33_df.select("qid", "ik14", "su33_score", "sdelta_score"), on=["qid", "ik14"], how="left")
+        .join(e2e_df.select("qid", "ik14", "e2e_v10_eq_score", "e2e_v2_eq_score"), on=["qid", "ik14"], how="left")
+    )
+
+    engines = ("fwd6v2_lce_bilat", "su33_score", "sdelta_score", "e2e_v10_eq_score", "e2e_v2_eq_score")
+    n_all5_miss = 0
+    rescued_delta_r1 = 0
+    rescued_score_r1 = 0
+    mrr_fwd6, mrr_delta, mrr_score = [], [], []
+    for _, g in df.group_by("qid", maintain_order=True):
+        t = g["is_true"].to_numpy().astype(bool)
+        if not t.any() or t.all():
+            continue
+        ik = g["ik14"].to_numpy()
+        # Check if ALL 5 pointwise engines miss Rank 1
+        all_missed = True
+        for eng in engines:
+            sc = g[eng].to_numpy().astype(np.float64)
+            order = np.lexsort((ik, -np.where(np.isfinite(sc), sc, -1e18)))
+            if t[order[0]]:
+                all_missed = False
+                break
+        if not all_missed:
+            continue
+        n_all5_miss += 1
+        for col, acc in (("fwd6_ll", mrr_fwd6), ("isodiff_v3_delta", mrr_delta), ("isodiff_v3_score", mrr_score)):
+            sc = g[col].to_numpy().astype(np.float64)
+            order = np.lexsort((ik, -np.where(np.isfinite(sc), sc, -1e18)))
+            rk = int(np.flatnonzero(t[order])[0]) + 1
+            acc.append(1.0 / rk)
+            if col == "isodiff_v3_delta" and rk == 1:
+                rescued_delta_r1 += 1
+            if col == "isodiff_v3_score" and rk == 1:
+                rescued_score_r1 += 1
+
+    return {
+        "n_w1_c2_all5_misses_in_top16": n_all5_miss,
+        "rescued_r1_delta": rescued_delta_r1,
+        "rescued_r1_delta_pct": round(100.0 * rescued_delta_r1 / max(1, n_all5_miss), 2),
+        "rescued_r1_score": rescued_score_r1,
+        "rescued_r1_score_pct": round(100.0 * rescued_score_r1 / max(1, n_all5_miss), 2),
+        "mrr_fwd6_on_misses": round(float(np.mean(mrr_fwd6)), 5) if mrr_fwd6 else 0.0,
+        "mrr_delta_on_misses": round(float(np.mean(mrr_delta)), 5) if mrr_delta else 0.0,
+        "mrr_score_on_misses": round(float(np.mean(mrr_score)), 5) if mrr_score else 0.0,
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--ckpt", type=Path, required=True)
+    ap.add_argument("--forward-v6", type=Path, default=_DATA_ROOT / DEFAULT_FWD6V2_REL)
+    ap.add_argument("--epoch-v2", type=Path, default=_DATA_ROOT / DEFAULT_EPOCH_V2_REL)
+    ap.add_argument("--out-dir", type=Path, required=True)
+    ap.add_argument("--top-k", type=int, default=16)
+    ap.add_argument("--max-scans", type=int, default=16)
+    args = ap.parse_args()
+
+    out_dir = check_unsealed(args.out_dir)
+    scores_dir = out_dir / "isodiff_scores"
+    merged_dir = out_dir / "merged_export"
+    scores_dir.mkdir(parents=True, exist_ok=True)
+    merged_dir.mkdir(parents=True, exist_ok=True)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    t0 = time.monotonic()
+
+    with usage.Scope() as scope:
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
+        model, prov = load_isodiff_v3_fwd6v2(args.ckpt, args.forward_v6, device, epoch_v2_dir=args.epoch_v2)
+        scorer = IsoDiffV3Fwd6v2Scorer(model, device, amp_dtype=(torch.float16 if device.type == "cuda" else None))
+        mc = mol_cache(DATA / "cache")
+        ms = MolStore(mc)
+
+        timings = {}
+        topk_by_panel: dict[str, pl.DataFrame] = {}
+        full_by_panel: dict[str, pl.DataFrame] = {}
+        per_slate_sha: dict[str, str] = {}
+
+        for panel in PANELS:
+            print(f"[eval] Scoring {panel} (Top-{args.top_k})...", flush=True)
+            full_df, topk_df, tm = _score_stagea_panel(panel, scorer, mc, ms, top_k=args.top_k, max_scans=args.max_scans)
+            p_out = scores_dir / f"{panel}.parquet"
+            full_df.write_parquet(p_out)
+            per_slate_sha[panel] = _sha256_file(p_out)
+            full_by_panel[panel] = full_df
+            topk_by_panel[panel] = topk_df
+            timings[panel] = tm
+            print(f"  [{panel}] {json.dumps(tm)}", flush=True)
+
+            # Merge with equal_stagea_su33_sdelta_v2_20261206/export for Gate 3 Issuer v3.2 + 5-Eng!
+            base_p = DEFAULT_SU33_SDELTA_DIR / "export" / f"{panel}.parquet"
+            if base_p.is_file():
+                base_df = pl.read_parquet(base_p)
+                merged = base_df.join(full_df, on=["qid", "ik14"], how="left")
+                if merged["isodiff_v3_delta"].null_count() > 0:
+                    raise RuntimeError(f"FAIL-CLOSED null isodiff_v3_delta after merge on {panel}!")
+                merged.write_parquet(merged_dir / f"{panel}.parquet")
+
+        peak_vram_gib = round(torch.cuda.max_memory_reserved(device) / 2**30, 3) if device.type == "cuda" else 0.0
+
+        # Gate 1: Standalone Top-K metrics across W1, H1, NP500
+        gate1: dict[str, Any] = {}
+        for panel, own_name, enr_name in (
+            ("w1", "w1_owners.parquet", "w1_enriched.parquet"),
+            ("h1", "h1_owners.parquet", "h1_enriched.parquet"),
+            ("np500", "np500_owners.parquet", "np500_enriched.parquet"),
+        ):
+            own_df = pl.read_parquet(CLEAN_SLATES_DIR / own_name)
+            enr_df = pl.read_parquet(ENRICHED_SLATES_DIR / enr_name, columns=["qid", "ik14", "metric_key"]).unique(["qid", "ik14"])
+            ev = (
+                topk_by_panel[panel]
+                .join(enr_df, on=["qid", "ik14"], how="left")
+                .join(own_df.select("qid", "truth_key"), on="qid", how="left")
+                .with_columns((pl.col("metric_key") == pl.col("truth_key")).fill_null(False).alias("is_true"))
+            )
+            gate1[panel] = _standalone_metrics(ev)
+            if panel == "w1":
+                for cls_v in sorted(own_df["cls"].unique().to_list()):
+                    qset = own_df.filter(pl.col("cls") == cls_v)["qid"].to_list()
+                    gate1[f"w1_{cls_v.lower()}"] = _standalone_metrics(ev.filter(pl.col("qid").is_in(qset)))
+                gate1["w1_c2_all5_misses"] = _eval_w1_c2_all5_misses(ev, own_df)
+
+        # Gate 2: Standalone SwapGuard (`sg_right` vs `sg_perm`)
+        sg_diff = verify_sg_perm_vs_right(full_by_panel["sg_right"], full_by_panel["sg_perm"], "isodiff_v3_score")
+        np_own = pl.read_parquet(CLEAN_SLATES_DIR / "np500_owners.parquet").select("qid", "truth_key")
+        np_enr = pl.read_parquet(ENRICHED_SLATES_DIR / "np500_enriched.parquet", columns=["qid", "ik14", "metric_key"]).unique(["qid", "ik14"])
+        sg_r_ev = (
+            topk_by_panel["sg_right"]
+            .join(np_enr, on=["qid", "ik14"], how="left")
+            .join(np_own, on="qid", how="left")
+            .with_columns((pl.col("metric_key") == pl.col("truth_key")).fill_null(False).alias("is_true"))
+        )
+        sg_p_ev = (
+            topk_by_panel["sg_perm"]
+            .join(np_enr, on=["qid", "ik14"], how="left")
+            .join(np_own, on="qid", how="left")
+            .with_columns((pl.col("metric_key") == pl.col("truth_key")).fill_null(False).alias("is_true"))
+        )
+
+        # Spearman rho between sg_right and sg_perm delta_score per query
+        rhos = []
+        r_abs, p_abs = [], []
+        sg_join = full_by_panel["sg_right"].join(full_by_panel["sg_perm"], on=["qid", "ik14"], how="inner", suffix="_p")
+        for _, g in sg_join.group_by("qid"):
+            dr = g["isodiff_v3_delta"].to_numpy()
+            dp = g["isodiff_v3_delta_p"].to_numpy()
+            nz = (np.abs(dr) > 1e-9) | (np.abs(dp) > 1e-9)
+            if nz.sum() >= 3:
+                r_abs.append(float(np.abs(dr[nz]).mean()))
+                p_abs.append(float(np.abs(dp[nz]).mean()))
+                if np.std(dr[nz]) > 1e-9 and np.std(dp[nz]) > 1e-9:
+                    rho = float(spearmanr(dr[nz], dp[nz]).statistic)
+                    if np.isfinite(rho):
+                        rhos.append(rho)
+        gate2 = {
+            "sg_right_standalone": _standalone_metrics(sg_r_ev),
+            "sg_perm_standalone": _standalone_metrics(sg_p_ev),
+            "standalone_med_rho": round(float(np.median(rhos)), 5) if rhos else 0.0,
+            "right_mean_abs_delta": round(float(np.mean(r_abs)), 5) if r_abs else 0.0,
+            "perm_mean_abs_delta": round(float(np.mean(p_abs)), 5) if p_abs else 0.0,
+            "suppression_ratio": round(float(np.mean(r_abs)) / max(1e-6, float(np.mean(p_abs))), 2) if r_abs else 0.0,
+            "diff_check": sg_diff,
+        }
+
+        report = {
+            "ckpt": str(args.ckpt),
+            "top_k": args.top_k,
+            "peak_fp16_vram_gib": peak_vram_gib,
+            "wall_s": round(time.monotonic() - t0, 2),
+            "provenance": prov,
+            "per_slate_sha256": per_slate_sha,
+            "timings": timings,
+            "gate1_standalone": gate1,
+            "gate2_swapguard": gate2,
+            "usage": scope.report(),
+        }
+        (out_dir / "eval_report.json").write_text(json.dumps(report, indent=2) + "\n")
+        print(f"[EVAL DONE] peak_fp16_vram={peak_vram_gib} GiB | wall={report['wall_s']}s", flush=True)
+        print(json.dumps({"gate1": gate1, "gate2": gate2, "timings": timings}, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()
