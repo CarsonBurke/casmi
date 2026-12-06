@@ -14,13 +14,15 @@ Serves `UnifiedExactKeyIssuer v3.2` (`v32_5eng_coalesce_sawri`) over Stage-A can
   6. Aux: Stage1-Unified v5 (`s1u_v5`) + FormulaHead (`fh_logp`, `fh_prob`, `fh_rank`, `abs_ppm`)
 
 Strict invariants & scope:
-  - Stage-A (`w1.py`) is the exact Stage-A candidate generator matching offline `mlq 33648`;
-    Stage-B scoring, route capping, and `UnifiedExactKeyIssuer v3.2` use ZERO `s2`, ZERO
-    `pc_sids`, ZERO `in_library`, and ZERO `release` (enforced fail-closed).
+  - Stage-A (`w1.py` + `writer_work`) generates the exact Stage-A candidate shortlist (using
+    Stage-A's `s` score, matching offline `mlq 33648`). Stage-B's 5 physics engines and
+    `UnifiedExactKeyIssuer v3.2` drop and never read `s2`, `pc_sids`, `in_library`, or
+    `release` as model features; live Stage-B scores `Forward-v6b-v2` and equal-evidence `E2E`
+    directly without legacy `v6b-v1`/`E2E-legacy` passes (validated by 10/10 Top-1 H1 parity).
   - On Kaggle live test inference, `library_open_v2` is the competition-allowed NIST-free open
     reference library (`embargo_mode: "kaggle_live_open_library"`, zero competition test leakage);
-    offline benchmark evaluations (H1/H2) pass explicit `--exclude-keys-global` (`embargo_mode:
-    "offline_embargoed"`).
+    offline H1/H2 evaluations pass explicit `--exclude-keys-global` or `--h2-embargo-mask`
+    (`embargo_mode: "offline_embargoed"` / `"h2_alias_closure_verified"`).
   - ZERO NIST, ZERO third-party weights, ZERO sealed `H2` inspection.
   - Sequential per-engine execution with `torch.cuda.empty_cache()` so peak FP16 VRAM stays
     well below `14.5 GiB` per Tesla T4.
@@ -105,6 +107,8 @@ PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
     "se3": "0fed3e62e52a814366c5ab829a2a3f6a3c694bab9c3ab3821704cd70fc6b7edc",
 }
 
+PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
+
 FALLBACK_SMILES = "CCO"
 # 25 distinct valid canonical fallback SMILES so post-padding rows ALWAYS have 25 unique SMILES.
 FALLBACK_SMILES_POOL: tuple[str, ...] = tuple("C" * (i + 2) + "O" for i in range(25))
@@ -163,6 +167,52 @@ def sha256_file(path: Path) -> str:
         while chunk := fh.read(1 << 20):
             h.update(chunk)
     return h.hexdigest()
+
+
+def load_h2_embargo_alias_closure_keys(
+    mask_path: Path,
+    c1_corpus_dir: Path,
+    *,
+    workers: int = 4,
+) -> tuple[set[str], str]:
+    """Fail-closed loader for the pinned opaque H2 embargo mask (`library_open_v2`) full alias closure.
+
+    Verifies `sha256(mask_path) == PINNED_H2_EMBARGO_MASK_SHA256`, then computes the full
+    tautomer-canonical `casmi.chem.metric_keys()` + `train_ik14s` alias closure of masked
+    `library_open_v2` owners (matching `filter_clean_libopen2_structures()`).
+    """
+    mp = Path(mask_path)
+    if not mp.is_file():
+        raise FileNotFoundError(f"[h2_embargo] Missing H2 embargo mask: {mp}")
+    obs_sha = sha256_file(mp)
+    if obs_sha != PINNED_H2_EMBARGO_MASK_SHA256:
+        raise ValueError(
+            f"[h2_embargo] FAIL-CLOSED: H2 embargo mask SHA-256 mismatch: "
+            f"observed={obs_sha} expected={PINNED_H2_EMBARGO_MASK_SHA256} ({mp})"
+        )
+    h2_drop = np.asarray(np.load(mp), dtype=np.bool_)
+    st_path = check_unsealed(c1_corpus_dir / "structures.parquet")
+    st = pl.read_parquet(st_path)
+    if st.height != len(h2_drop):
+        raise RuntimeError(f"[h2_embargo] FAIL-CLOSED: structures.parquet height {st.height} != mask len {len(h2_drop)}")
+    if "mol_id" in st.columns and not np.array_equal(st["mol_id"].to_numpy(), np.arange(st.height)):
+        raise RuntimeError("[h2_embargo] FAIL-CLOSED: library_open_v2 structures.parquet mol_id is not 0..N-1 aligned")
+
+    dropped = st.with_columns(pl.Series("_h2_drop", h2_drop)).filter(pl.col("_h2_drop"))
+    alias_keys: set[str] = {_decode_ik14(k) for k in dropped["key"].drop_nulls().to_list() if k}
+    if "train_ik14s" in dropped.columns:
+        exploded = (
+            dropped.select("train_ik14s")
+            .explode("train_ik14s", empty_as_null=True)["train_ik14s"]
+            .drop_nulls()
+            .to_list()
+        )
+        alias_keys.update(_decode_ik14(k) for k in exploded if k)
+    dropped_smis = [str(s) for s in dropped["smiles"].drop_nulls().to_list() if s]
+    if dropped_smis:
+        alias_keys.update(_decode_ik14(k) for k in chem_metric_keys(dropped_smis, workers=min(int(workers), 4)) if k)
+    alias_keys.discard("")
+    return alias_keys, obs_sha
 
 
 def assert_no_forbidden_v15_cols(cols: Sequence[str], *, context: str = "v15_clean") -> None:

@@ -38,6 +38,7 @@ from casmi.v8_unify.release_contract import (  # noqa: E402
 from casmi.v15_clean.serve import (  # noqa: E402
     V15ServingConfig,
     issue_v15_top25_and_submission,
+    load_h2_embargo_alias_closure_keys,
     prepare_v15_stagea_slate,
     score_v15_shard_live,
     verify_v15_checkpoint_provenance,
@@ -106,6 +107,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--limit-queries", type=int, default=0, help="If >0, score only the first N queries (rehearsal mode)")
     ap.add_argument("--exclude-keys-global", type=Path, default=None)
     ap.add_argument("--per-qid-exclude-keys", type=Path, default=None)
+    ap.add_argument(
+        "--h2-embargo-mask",
+        type=Path,
+        default=None,
+        help="Optional pinned opaque H2 embargo mask (.npy); fail-closed SHA-256 verified and expanded to full alias closure",
+    )
 
     # Internal shard-worker flags (for 2xT4 multi-GPU dispatch)
     ap.add_argument("--_shard-slate", type=Path, default=None, help=argparse.SUPPRESS)
@@ -153,6 +160,9 @@ def _run_shard_worker(args: argparse.Namespace) -> None:
     slate = pl.read_parquet(args._shard_slate)
     qdf = read_queries(check_unsealed(args.queries)).with_columns(pl.col("qid").cast(pl.Int64))
     excl_g = parse_exclude_keys_global_file(args.exclude_keys_global) if args.exclude_keys_global else None
+    if args.h2_embargo_mask is not None:
+        h2_keys, _ = load_h2_embargo_alias_closure_keys(args.h2_embargo_mask, args.c1_corpus_dir, workers=cfg.workers)
+        excl_g = set(excl_g or ()) | h2_keys
     excl_q = parse_per_qid_exclude_keys_file(args.per_qid_exclude_keys) if args.per_qid_exclude_keys else None
     dev_str = str(args._shard_device or "0")
     device = torch.device(f"cuda:{dev_str}" if torch.cuda.is_available() and dev_str != "cpu" else "cpu")
@@ -213,10 +223,22 @@ def main(argv: list[str] | None = None) -> int:
         devices = ["0"]
 
     excl_g = parse_exclude_keys_global_file(args.exclude_keys_global) if args.exclude_keys_global else None
+    h2_mask_sha: str | None = None
+    if args.h2_embargo_mask is not None:
+        h2_keys, h2_mask_sha = load_h2_embargo_alias_closure_keys(
+            args.h2_embargo_mask, args.c1_corpus_dir, workers=cfg.workers
+        )
+        excl_g = set(excl_g or ()) | h2_keys
     excl_q = parse_per_qid_exclude_keys_file(args.per_qid_exclude_keys) if args.per_qid_exclude_keys else None
+    embargo_mode = (
+        "h2_alias_closure_verified"
+        if h2_mask_sha is not None
+        else ("offline_embargoed" if (excl_g or excl_q) else "kaggle_live_open_library")
+    )
     prov["reference_library"] = {
         "c1_corpus_dir": str(check_unsealed(args.c1_corpus_dir).resolve()),
-        "embargo_mode": "offline_embargoed" if (excl_g or excl_q) else "kaggle_live_open_library",
+        "embargo_mode": embargo_mode,
+        "h2_embargo_mask_sha256": h2_mask_sha,
         "exclude_keys_global_count": len(excl_g) if excl_g else 0,
         "per_qid_exclude_keys_count": len(excl_q) if excl_q else 0,
     }
@@ -295,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
                 cmd.extend(["--exclude-keys-global", str(args.exclude_keys_global)])
             if args.per_qid_exclude_keys:
                 cmd.extend(["--per-qid-exclude-keys", str(args.per_qid_exclude_keys)])
+            if args.h2_embargo_mask:
+                cmd.extend(["--h2-embargo-mask", str(args.h2_embargo_mask)])
             env = dict(os.environ)
             env["CUDA_VISIBLE_DEVICES"] = dev_s
             procs.append((si, subprocess.Popen(cmd, env=env), sh_out_p, sh_tel_p))

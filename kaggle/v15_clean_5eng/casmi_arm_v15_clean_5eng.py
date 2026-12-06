@@ -1,10 +1,13 @@
 """Kaggle submission kernel for `v15-clean-5eng` (Clean 5-Engine Equal-Evidence Flagship).
 
-Serves `UnifiedExactKeyIssuer v3.2` (`v32_5eng_coalesce_sawri`) over Stage-A (`fsi-fix` `w1.py`,
-the exact Stage-A candidate generator matching offline `mlq 33648`) with 5 clean live FP16 engines
-+ lightweight aux sensors on `2xT4` (Stage-B scoring & Issuer v3.2 use ZERO `s2`/`pc_sids`/
-`in_library`/`release`; `library_open_v2` is the competition-allowed NIST-free open reference
-library for live test inference, with explicit `--exclude-keys-global` embargo for offline eval):
+Serves `UnifiedExactKeyIssuer v3.2` (`v32_5eng_coalesce_sawri`) over Stage-A (`fsi-fix` `w1.py` +
+`writer_work`, generating the exact Stage-A shortlist via `s` matching offline `mlq 33648`) with 5
+clean live FP16 physics engines + aux sensors on `2xT4`. Stage-B's 5 engines and `UnifiedExactKeyIssuer
+v3.2` drop and never read `s2`, `pc_sids`, `in_library`, or `release` as model features; live Stage-B
+scores `Forward-v6b-v2` and equal-evidence `E2E` directly without legacy `v6b-v1`/`E2E-legacy` passes
+(validated by 10/10 Top-1 H1 parity). `library_open_v2` is the competition-allowed NIST-free open
+reference library for live test inference (`kaggle_live_open_library`), with explicit
+`--exclude-keys-global` / `--h2-embargo-mask` embargo for offline H1/H2 evaluation:
   - Engine 1: Forward-v6b-v2-AliasClean (`ema_best.pt`)
   - Engine 2: SpecUni v33-AliasClean (`ema_stage2a.pt`, `cap120k + chunk_k=24` + intact Top-32 duel)
   - Engine 3: SpecDelta v2 (`best.pt`) + SpecEmbed-v3 open-library analog bank

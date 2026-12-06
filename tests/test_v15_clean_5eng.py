@@ -23,6 +23,7 @@ from casmi.v15_clean.serve import (  # noqa: E402
     FORBIDDEN_V15_COLS,
     _decode_ik14,
     assert_no_forbidden_v15_cols,
+    load_h2_embargo_alias_closure_keys,
     prepare_v15_stagea_slate,
     sha256_file,
 )
@@ -347,6 +348,13 @@ def test_two_shard_split_and_merge_parity() -> None:
 def test_zero_missing_transitive_imports_on_repo() -> None:
     missing = verify_zero_missing_transitive_imports(REPO_ROOT)
     assert missing == [], f"Missing transitive casmi imports: {missing}"
+
+
+def test_h2_embargo_mask_fails_closed_on_wrong_sha256(tmp_path: Path) -> None:
+    bad_mask = tmp_path / "bad_mask.npy"
+    np.save(bad_mask, np.array([True, False], dtype=np.bool_))
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        load_h2_embargo_alias_closure_keys(bad_mask, tmp_path, workers=1)
 
 
 def test_run_v15_stage_parser_exists() -> None:
