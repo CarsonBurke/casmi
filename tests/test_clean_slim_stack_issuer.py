@@ -2022,4 +2022,23 @@ def test_substitute_fwd6v2_fail_closed_on_missing_parquets(tmp_path: Path) -> No
         attach_extra_physics_parquets(df, [tmp_path / "does_not_exist.parquet"], slim_engines=True, substitute_fwd6v2=True)
 
 
+def test_issue_top25_substitute_fwd6v2_fail_closed_without_sidecar() -> None:
+    """Round-3 P1: `issue_top25` with `substitute_fwd6v2=True` fails closed on legacy-only df when no sidecar is passed."""
+    df = _make_synthetic_slate(n_q=2, n_db=3, n_nd=2, n_p2=1, seed=413)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    issuer = _make_stub_issuer(feats)
+    object.__setattr__(issuer, "cfg", CleanSlimIssuerConfig(slim_engines=True, substitute_fwd6v2=True))
+
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        issuer.issue_top25(df, k=25, extra_physics_parquets=None)
+
+    # Pre-attached finite fwd6v2_* on Stage-A rows succeeds without sidecar
+    df_pre = df.with_columns(
+        pl.when(~pl.col("is_pass2_c3")).then(pl.lit(7.5)).otherwise(pl.lit(None)).alias("fwd6v2_lce_bilat"),
+        pl.when(~pl.col("is_pass2_c3")).then(pl.lit(0.85)).otherwise(pl.lit(None)).alias("fwd6v2_explained"),
+    )
+    iss, _, _, _ = issuer.issue_top25(df_pre, k=25, extra_physics_parquets=None)
+    assert iss.height > 0
+
+
 

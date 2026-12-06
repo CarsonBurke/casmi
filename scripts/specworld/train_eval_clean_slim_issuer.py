@@ -637,7 +637,9 @@ def main() -> None:
             va_row_m = row_folds == f
             va_q_m = q_folds == f
             va_df = w1_df.filter(pl.Series(va_row_m))
-            _, va_qs, va_sc, _ = fold_issuer.issue_top25(va_df, k=25)
+            _, va_qs, va_sc, _ = fold_issuer.issue_top25(
+                va_df, k=25, extra_physics_parquets=w1_plug if sub_f6v2 else None
+            )
             oof_row_scores[va_row_m] = va_sc
             oof_u_phys[va_row_m] = fm.u_phys_booster.predict(w1_feats.x_phys[va_row_m])
             oof_u_full[va_row_m] = fm.u_full_booster.predict(w1_feats.x_full[va_row_m])

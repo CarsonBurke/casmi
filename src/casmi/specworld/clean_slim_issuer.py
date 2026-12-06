@@ -152,6 +152,50 @@ def _align_feature_matrix(
     return x[:, cols]
 
 
+_FWD6V2_SUB_MAP: tuple[tuple[str, str], ...] = (
+    ("fwd6v2_lce_bilat", "fwd6_lce_bilat"),
+    ("fwd6v2_explained", "fwd6_explained"),
+)
+_FWD6V2_SUB_SRCS: frozenset[str] = frozenset(src for src, _ in _FWD6V2_SUB_MAP)
+
+
+def _apply_fwd6v2_substitution(out: pl.DataFrame, *, context: str) -> pl.DataFrame:
+    """Fail-closed substitution of `fwd6v2_*` into `fwd6_*` on Stage-A (`~is_pass2`) rows;
+    only Pass-2 rows may fall back to legacy `fwd6_*` via coalesce."""
+    if "is_pass2_c3" in out.columns:
+        is_p2_expr = pl.col("is_pass2_c3").cast(pl.Boolean).fill_null(False)
+    elif "is_pass2" in out.columns:
+        is_p2_expr = pl.col("is_pass2").cast(pl.Boolean).fill_null(False)
+    else:
+        is_p2_expr = pl.lit(False)
+    is_stagea_expr = ~is_p2_expr
+
+    sub_exprs: list[pl.Expr] = []
+    for src_col, dst_col in _FWD6V2_SUB_MAP:
+        if src_col not in out.columns:
+            raise ValueError(f"[{context}] FAIL-CLOSED: substitute_fwd6v2=True requires {src_col}!")
+        n_bad_stagea = int(
+            out.filter(is_stagea_expr)
+            .select((pl.col(src_col).is_null() | (~pl.col(src_col).cast(pl.Float64).is_finite())).sum())
+            .item()
+        )
+        if n_bad_stagea > 0:
+            raise ValueError(
+                f"[{context}] FAIL-CLOSED: substitute_fwd6v2=True found "
+                f"{n_bad_stagea} Stage-A (~is_pass2) rows with null/non-finite {src_col}!"
+            )
+        if dst_col in out.columns:
+            sub_exprs.append(
+                pl.when(is_p2_expr)
+                .then(pl.coalesce(pl.col(src_col).cast(pl.Float64), pl.col(dst_col).cast(pl.Float64)))
+                .otherwise(pl.col(src_col).cast(pl.Float64))
+                .alias(dst_col)
+            )
+        else:
+            sub_exprs.append(pl.col(src_col).cast(pl.Float64).alias(dst_col))
+    return out.with_columns(sub_exprs)
+
+
 def attach_extra_physics_parquets(
     df: pl.DataFrame,
     extra_physics_parquets: Sequence[Path | str] | None = None,
@@ -179,12 +223,6 @@ def attach_extra_physics_parquets(
                 "[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True requires extra_physics_parquets!"
             )
         return df, ()
-
-    _FWD6V2_SUB_MAP = (
-        ("fwd6v2_lce_bilat", "fwd6_lce_bilat"),
-        ("fwd6v2_explained", "fwd6_explained"),
-    )
-    _FWD6V2_SUB_SRCS = frozenset(src for src, _ in _FWD6V2_SUB_MAP)
 
     allowed_set = set(allowed_cols) if allowed_cols is not None else None
     out = df
@@ -236,40 +274,7 @@ def attach_extra_physics_parquets(
             raise ValueError(
                 "[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True loaded no extra_physics_parquets!"
             )
-        if "is_pass2_c3" in out.columns:
-            is_p2_expr = pl.col("is_pass2_c3").cast(pl.Boolean).fill_null(False)
-        elif "is_pass2" in out.columns:
-            is_p2_expr = pl.col("is_pass2").cast(pl.Boolean).fill_null(False)
-        else:
-            is_p2_expr = pl.lit(False)
-        is_stagea_expr = ~is_p2_expr
-
-        sub_exprs: list[pl.Expr] = []
-        for src_col, dst_col in _FWD6V2_SUB_MAP:
-            if src_col not in out.columns:
-                raise ValueError(
-                    f"[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True requires {src_col}!"
-                )
-            n_bad_stagea = int(
-                out.filter(is_stagea_expr)
-                .select((pl.col(src_col).is_null() | (~pl.col(src_col).cast(pl.Float64).is_finite())).sum())
-                .item()
-            )
-            if n_bad_stagea > 0:
-                raise ValueError(
-                    f"[attach_extra_physics_parquets] FAIL-CLOSED: substitute_fwd6v2=True found "
-                    f"{n_bad_stagea} Stage-A (~is_pass2) rows with null/non-finite {src_col}!"
-                )
-            if dst_col in out.columns:
-                sub_exprs.append(
-                    pl.when(is_p2_expr)
-                    .then(pl.coalesce(pl.col(src_col).cast(pl.Float64), pl.col(dst_col).cast(pl.Float64)))
-                    .otherwise(pl.col(src_col).cast(pl.Float64))
-                    .alias(dst_col)
-                )
-            else:
-                sub_exprs.append(pl.col(src_col).cast(pl.Float64).alias(dst_col))
-        out = out.with_columns(sub_exprs)
+        out = _apply_fwd6v2_substitution(out, context="attach_extra_physics_parquets")
         drop_sub = [c for c in _FWD6V2_SUB_SRCS if allowed_set is None or c not in allowed_set]
         if drop_sub:
             out = out.drop(drop_sub)
@@ -2537,6 +2542,8 @@ class CleanSlimStackIssuer:
                 allowed_cols=self.cfg.extra_physics_cols,
                 substitute_fwd6v2=self.cfg.substitute_fwd6v2,
             )
+        elif self.cfg.substitute_fwd6v2:
+            df_use = _apply_fwd6v2_substitution(df, context="issue_top25")
         else:
             df_use = df
         feats = extract_clean_slim_features(
