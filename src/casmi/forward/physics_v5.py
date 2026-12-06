@@ -1014,8 +1014,9 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         pair_spec: torch.Tensor,
         *,
         scale_precomputed: bool = False,
+        presorted: bool = False,
     ) -> torch.Tensor:
-        gb = gather(torch.cat((gamma_k, beta_k), dim=-1), pair_spec)
+        gb = gather(torch.cat((gamma_k, beta_k), dim=-1), pair_spec, presorted=presorted)
         gk, bk = gb.chunk(2, dim=-1)
         scale = gk if scale_precomputed else (1.0 + torch.tanh(gk))
         mod = h_in * scale + bk

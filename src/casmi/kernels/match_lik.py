@@ -297,6 +297,7 @@ def compact_match_exact(
                 match_tup, cur_edges, e_ov, h_ov, extra_e = _packed_match_fallback(
                     batch, cur_edges, min_edges_bucket
                 )
+                n_e = int(match_tup[1]["edges"].item()) if len(match_tup) == 2 else int(match_tup[5][0].item())
                 hit_retries += 1
                 edge_retries += extra_e
             return (
@@ -304,6 +305,7 @@ def compact_match_exact(
                 cur_edges,
                 cur_hits,
                 {
+                    "edges": int(n_e),
                     "edge_overflow_retries": edge_retries,
                     "hit_overflow_retries": hit_retries,
                     "edge_overflow_remaining": e_ov,
@@ -320,6 +322,7 @@ def compact_match_exact(
 
     if h_ov > 0:
         match_tup, cur_edges, e_ov, h_ov, extra_e = _packed_match_fallback(batch, cur_edges, min_edges_bucket)
+        n_e = int(match_tup[1]["edges"].item()) if len(match_tup) == 2 else int(match_tup[5][0].item())
         hit_retries += 1
         edge_retries += extra_e
 
@@ -328,6 +331,7 @@ def compact_match_exact(
         cur_edges,
         cur_hits,
         {
+            "edges": int(n_e),
             "edge_overflow_retries": edge_retries,
             "hit_overflow_retries": hit_retries,
             "edge_overflow_remaining": e_ov,
