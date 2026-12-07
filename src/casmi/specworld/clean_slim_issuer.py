@@ -976,15 +976,17 @@ def verify_isodiff_provenance(
             f"[isodiff] FAIL-CLOSED: {prov_path} missing/invalid 64-hex checkpoint_sha256={ckpt_sha!r}!"
         )
     ckpt_raw = prov.get("checkpoint_path")
-    if isinstance(ckpt_raw, str) and ckpt_raw:
-        ckpt_p = Path(ckpt_raw)
-        if ckpt_p.is_file():
-            live_ckpt_sha = _sha256_file(ckpt_p)
-            if live_ckpt_sha != ckpt_sha:
-                raise RuntimeError(
-                    f"[isodiff] FAIL-CLOSED: checkpoint SHA-256 mismatch for {ckpt_p} "
-                    f"(live={live_ckpt_sha} != provenance={ckpt_sha})!"
-                )
+    if not isinstance(ckpt_raw, str) or not ckpt_raw:
+        raise RuntimeError(f"[isodiff] FAIL-CLOSED: {prov_path} missing required checkpoint_path!")
+    ckpt_p = Path(ckpt_raw)
+    if not ckpt_p.is_file():
+        raise RuntimeError(f"[isodiff] FAIL-CLOSED: checkpoint_path is missing or unreadable: {ckpt_p}!")
+    live_ckpt_sha = _sha256_file(ckpt_p)
+    if live_ckpt_sha != ckpt_sha:
+        raise RuntimeError(
+            f"[isodiff] FAIL-CLOSED: checkpoint SHA-256 mismatch for {ckpt_p} "
+            f"(live={live_ckpt_sha} != provenance={ckpt_sha})!"
+        )
     slate_hashes = prov.get("per_slate_sha256") or {}
     verified_paths: dict[str, Path] = {}
     for panel in panels:
@@ -1066,18 +1068,29 @@ def attach_isodiff_parquets(
                 raise ValueError(f"[isodiff] FAIL-CLOSED: non-finite isodiff_v3_delta on scored rows in {p}!")
         agg_df = work.group_by(["qid", jkey]).agg([pl.col(c).max().alias(c) for c in present])
         if out.height > 0 and min_roster_overlap > 0.0:
-            df_qids = out.select(pl.col("qid").cast(pl.Int64)).unique()
+            if "is_db" in out.columns or "is_stagea" in out.columns:
+                m_fin_roster = (
+                    (pl.col("is_db").cast(pl.Boolean).fill_null(False) if "is_db" in out.columns else pl.lit(False))
+                    | (pl.col("is_stagea").cast(pl.Boolean).fill_null(False) if "is_stagea" in out.columns else pl.lit(False))
+                )
+                roster_src = out.filter(m_fin_roster)
+            else:
+                roster_src = out
+            df_qids = roster_src.select(pl.col("qid").cast(pl.Int64)).unique()
             scored_in_q = agg_df.join(df_qids, on="qid", how="inner")
-            if scored_in_q.height > 0:
-                df_roster = out.select(pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)).unique()
-                matched_n = scored_in_q.join(df_roster, on=["qid", jkey], how="inner").height
-                overlap = float(matched_n) / float(scored_in_q.height)
-                if overlap < float(min_roster_overlap):
-                    raise ValueError(
-                        f"[isodiff] FAIL-CLOSED: finalist-roster mismatch for {p}: "
-                        f"only {matched_n}/{scored_in_q.height} ({overlap:.1%}) scored (qid, {jkey}) rows exist in target slate "
-                        f"(min required {min_roster_overlap:.1%})!"
-                    )
+            if scored_in_q.height == 0:
+                raise ValueError(
+                    f"[isodiff] FAIL-CLOSED: zero overlapping qids between {p} and target finalist roster!"
+                )
+            df_roster = roster_src.select(pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)).unique()
+            matched_n = scored_in_q.join(df_roster, on=["qid", jkey], how="inner").height
+            overlap = float(matched_n) / float(scored_in_q.height)
+            if overlap < float(min_roster_overlap):
+                raise ValueError(
+                    f"[isodiff] FAIL-CLOSED: finalist-roster mismatch for {p}: "
+                    f"only {matched_n}/{scored_in_q.height} ({overlap:.1%}) scored (qid, {jkey}) rows exist in target finalist roster "
+                    f"(min required {min_roster_overlap:.1%})!"
+                )
         out = out.drop([c for c in present if c in out.columns]).join(
             agg_df,
             on=["qid", jkey],

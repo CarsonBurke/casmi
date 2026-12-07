@@ -1896,6 +1896,32 @@ def test_v34_r3_load_rejects_zero_or_nonfinite_normalization_scales(tmp_path: Pa
         with pytest.raises(ValueError, match="non-positive scale"):
             UnifiedExactKeyIssuer.load(mdir)
 
+    # 5. Malformed finite tensor shapes in exact_key_model and fit_gate_v31 must fail closed
+    meta = json.loads(orig_text)
+    meta["folds"][0]["exact_key_model"]["mlp_w1"] = meta["folds"][0]["exact_key_model"]["mlp_w1"][:-1]
+    meta_p.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="Invalid tensor shape"):
+        UnifiedExactKeyIssuer.load(mdir)
+
+    meta = json.loads(orig_text)
+    meta["folds"][0]["exact_key_model"]["mlp_b1"] = meta["folds"][0]["exact_key_model"]["mlp_b1"][:-1]
+    meta_p.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="Invalid tensor shape"):
+        UnifiedExactKeyIssuer.load(mdir)
+
+    meta = json.loads(orig_text)
+    meta["folds"][0]["exact_key_model"]["mlp_w2"] = meta["folds"][0]["exact_key_model"]["mlp_w2"][:-1]
+    meta_p.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="Invalid tensor shape"):
+        UnifiedExactKeyIssuer.load(mdir)
+
+    meta = json.loads(orig_text)
+    if meta["folds"][0].get("fit_gate_v31") is not None:
+        meta["folds"][0]["fit_gate_v31"]["scale"] = meta["folds"][0]["fit_gate_v31"]["scale"][:-1]
+        meta_p.write_text(json.dumps(meta))
+        with pytest.raises(ValueError, match="Invalid vector shape"):
+            UnifiedExactKeyIssuer.load(mdir)
+
 
 def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Path) -> None:
     """Retainer P1 #3: verify_isodiff_provenance and attach_isodiff_parquets fail closed on missing/tampered provenance or mismatched finalist roster."""
@@ -1972,3 +1998,58 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
     ).write_parquet(mismatch_pq)
     with pytest.raises(ValueError, match="finalist-roster mismatch"):
         attach_isodiff_parquets(df, [mismatch_pq], verify_provenance=False)
+
+    # 6. Zero overlapping qids -> fails closed
+    disjoint_q_pq = tmp_path / "disjoint_q.parquet"
+    pl.DataFrame(
+        {
+            "qid": [999999],
+            "ik14": ["SOME_KEY"],
+            "isodiff_v3_delta": [0.5],
+            "isodiff_v3_gate": [0.9],
+        }
+    ).write_parquet(disjoint_q_pq)
+    with pytest.raises(ValueError, match="zero overlapping qids"):
+        attach_isodiff_parquets(df, [disjoint_q_pq], verify_provenance=False)
+
+    # 7. Missing/unreadable checkpoint_path -> fails closed
+    prov_missing_ckpt = dict(prov)
+    prov_missing_ckpt["checkpoint_path"] = str(tmp_path / "does_not_exist.pt")
+    prov_p.write_text(json.dumps(prov_missing_ckpt))
+    with pytest.raises(RuntimeError, match="checkpoint_path is missing or unreadable"):
+        verify_isodiff_provenance(iso_dir)
+
+    # 8. issue_top25() with require_isodiff_provenance=True and no sidecar -> fails closed
+    df_t, own_t, folds_t = _make_synthetic_slate(n_queries=15, seed=147)
+    feats_t = extract_clean_slim_features(df_t, slim_engines=True)
+    cfg_req = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True),
+        require_isodiff_provenance=True,
+        oof_it_phys=15,
+        oof_it_full=15,
+        oof_it_nd=15,
+    )
+    fm_t, _, _ = train_exact_key_fold(feats_t, own_t, folds_t, val_fold=0, cfg=cfg_req, workers=1, seed=147)
+    iss_req = UnifiedExactKeyIssuer(cfg_req, [fm_t])
+    with pytest.raises(ValueError, match="require_isodiff_provenance=True requires verified isodiff_parquets"):
+        iss_req.issue_top25(df_t, k=10, isodiff_parquets=None)
+
+
+def test_v34_r3_fixed_oof_boosting_rounds_independent_of_base_log() -> None:
+    """Retainer P1 #1 (fcf19603): outer OOF base boosters use cfg.oof_it_* fixed deterministic rounds, never early-stopped base_log counts."""
+    df, own, folds = _make_synthetic_slate(n_queries=15, seed=148)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True),
+        oof_it_phys=12,
+        oof_it_full=12,
+        oof_it_nd=12,
+    )
+    # Run once from scratch and once reusing precomputed_base_fold (where base_log has NO it_phys/it_full/it_nd!):
+    # outer OOF predictions must be 0.0 ULP identical because both use fixed cfg.oof_it_*!
+    fm1, _, oof1 = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=148)
+    _, _, oof2 = train_exact_key_fold(
+        feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=148, precomputed_base_fold=fm1.base_fold
+    )
+    for a, b in zip(oof1, oof2, strict=True):
+        np.testing.assert_array_equal(a, b)

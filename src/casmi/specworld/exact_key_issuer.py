@@ -39,6 +39,7 @@ from casmi.specworld.clean_slim_issuer import (
     _E2E_EQ_SCORE_COLS,
     _VALID_E2E_EQ_MODES,
     DB_ABSENT_FEATURE_NAMES,
+    ISODIFF_FINALIST_COLS,
     SA_ARBITER_FEATURE_NAMES,
     CleanSlimFeatures,
     CleanSlimFoldModel,
@@ -361,6 +362,9 @@ class ExactKeyIssuerConfig:
     use_continuous_c1: bool = True
     use_isodiff_finalist: bool = True
     require_isodiff_provenance: bool = False
+    oof_it_phys: int = 100
+    oof_it_full: int = 270
+    oof_it_nd: int = 220
 
     def __post_init__(self) -> None:
         if self.e2e_eq_mode not in _VALID_E2E_EQ_MODES:
@@ -1831,9 +1835,10 @@ def train_exact_key_fold(
         u_full_oof = np.zeros(len(feats.qids), dtype=np.float64)
         u_nd_oof = np.zeros(len(feats.qids), dtype=np.float64)
 
-        it_phys = int(base_log.get("it_phys", 100))
-        it_full = int(base_log.get("it_full", 270))
-        it_nd = int(base_log.get("it_nondb_sa", 210))
+        # Fixed deterministic boosting rounds (never read early-stopped `base_log` counts from inner fold!)
+        it_phys = int(cfg.oof_it_phys)
+        it_full = int(cfg.oof_it_full)
+        it_nd = int(cfg.oof_it_nd)
         for hi, (tr_set, va_set) in enumerate(((half_a, half_b), (half_b, half_a))):
             m_htr = np.isin(row_folds, list(tr_set))
             m_hva = np.isin(row_folds, list(va_set))
@@ -1957,7 +1962,7 @@ def train_exact_key_fold(
     best_shift = 0.0
     best_inner_mrr = -1.0
     if int(q_tr_in_m.sum()) >= 20 and int(q_in_m.sum()) >= 10 and len(tr_in_folds) >= 2:
-        cal_it_phys, cal_it_full, cal_it_nd = 100, 270, 220
+        cal_it_phys, cal_it_full, cal_it_nd = int(cfg.oof_it_phys), int(cfg.oof_it_full), int(cfg.oof_it_nd)
         u_phys_cal = np.zeros(len(feats.qids), dtype=np.float64)
         u_full_cal = np.zeros(len(feats.qids), dtype=np.float64)
         u_nd_cal = np.zeros(len(feats.qids), dtype=np.float64)
@@ -2175,12 +2180,17 @@ class UnifiedExactKeyIssuer:
                 df_use = _apply_fwd6v2_substitution(df_use, context="issue_top25")
             if need_e2e_eq:
                 df_use = _apply_e2e_eq(df_use, mode=self.cfg.base_cfg.e2e_eq_mode, context="issue_top25")
-        if isodiff_parquets:
-            df_use = attach_isodiff_parquets(
-                df_use,
-                isodiff_parquets,
-                verify_provenance=self.cfg.require_isodiff_provenance,
-            )
+        if self.cfg.require_isodiff_provenance:
+            if not isodiff_parquets:
+                raise ValueError(
+                    "[isodiff] FAIL-CLOSED: require_isodiff_provenance=True requires verified isodiff_parquets in issue_top25()!"
+                )
+            inline_iso = [c for c in ISODIFF_FINALIST_COLS if c in df_use.columns]
+            if inline_iso:
+                df_use = df_use.drop(inline_iso)
+            df_use = attach_isodiff_parquets(df_use, isodiff_parquets, verify_provenance=True)
+        elif isodiff_parquets:
+            df_use = attach_isodiff_parquets(df_use, isodiff_parquets, verify_provenance=False)
         feats = extract_clean_slim_features(
             df_use,
             slim_engines=self.cfg.base_cfg.slim_engines,
@@ -2638,11 +2648,23 @@ class UnifiedExactKeyIssuer:
                     f"[UnifiedExactKeyIssuer.load] Incompatible OUTSIDE feature schema in {d} "
                     f"(fold {f}): got {len(ek_mdl.out_w)} features, expected {len(OUT_FEATURE_NAMES)}."
                 )
-            # Fail-closed normalization-scale & finiteness validation (rejects sd <= 0 or non-finite params that would emit NaN logits!)
+            # Fail-closed exact tensor shape, normalization-scale & finiteness validation
+            # (rejects malformed matrices, sd <= 0, or non-finite params that would emit NaN logits!)
+            d_fin = len(FIN_FEATURE_NAMES)
+            d_mlp = len(MLP_FEATURE_NAMES)
+            d_out = len(OUT_FEATURE_NAMES)
+            h_dim = int(ek_mdl.mlp_w1.shape[1]) if ek_mdl.mlp_w1.ndim == 2 else -1
             if (
-                len(ek_mdl.mlp_sd) != len(MLP_FEATURE_NAMES)
-                or len(ek_mdl.out_sd) != len(OUT_FEATURE_NAMES)
-                or len(ek_mdl.out_mu) != len(OUT_FEATURE_NAMES)
+                ek_mdl.fin_w.shape != (d_fin,)
+                or ek_mdl.mlp_mu.shape != (d_mlp,)
+                or ek_mdl.mlp_sd.shape != (d_mlp,)
+                or ek_mdl.mlp_w1.shape != (d_mlp, h_dim)
+                or h_dim < 0
+                or ek_mdl.mlp_b1.shape != (h_dim,)
+                or ek_mdl.mlp_w2.shape != (h_dim,)
+                or ek_mdl.out_mu.shape != (d_out,)
+                or ek_mdl.out_sd.shape != (d_out,)
+                or ek_mdl.out_w.shape != (d_out,)
                 or not (
                     bool(np.all(np.isfinite(ek_mdl.fin_w)))
                     and bool(np.all(np.isfinite(ek_mdl.mlp_mu)))
@@ -2660,7 +2682,7 @@ class UnifiedExactKeyIssuer:
                 )
             ):
                 raise ValueError(
-                    f"[UnifiedExactKeyIssuer.load] Invalid/non-finite parameters or non-positive normalization scale "
+                    f"[UnifiedExactKeyIssuer.load] Invalid tensor shape, non-finite parameters, or non-positive normalization scale "
                     f"in exact_key_model ({d}, fold {f})!"
                 )
             fg_mdl: FitGateV2Model | None = None
@@ -2670,18 +2692,29 @@ class UnifiedExactKeyIssuer:
                         f"[UnifiedExactKeyIssuer.load] Invalid fit_gate_v31 payload in {d} (fold {f}): expected dict or None."
                     )
                 fg_mdl = FitGateV2Model.from_dict(fg_raw)
+                n_s = len(fg_mdl.sensor_names)
                 fg_scale = np.asarray(fg_mdl.scale, dtype=np.float64)
-                if not (
-                    bool(np.all(np.isfinite(fg_scale)))
-                    and bool(np.all(fg_scale > 0.0))
-                    and bool(np.all(np.isfinite(np.asarray(fg_mdl.q50, dtype=np.float64))))
-                    and bool(np.all(np.isfinite(np.asarray(fg_mdl.sensor_weights, dtype=np.float64))))
-                    and bool(np.all(np.isfinite(np.asarray(fg_mdl.sensor_floors, dtype=np.float64))))
-                    and math.isfinite(fg_mdl.deadband_lo)
-                    and math.isfinite(fg_mdl.deadband_hi)
+                fg_q50 = np.asarray(fg_mdl.q50, dtype=np.float64)
+                fg_weights = np.asarray(fg_mdl.sensor_weights, dtype=np.float64)
+                fg_floors = np.asarray(fg_mdl.sensor_floors, dtype=np.float64)
+                if (
+                    n_s <= 0
+                    or fg_scale.shape != (n_s,)
+                    or fg_q50.shape != (n_s,)
+                    or fg_weights.shape != (n_s,)
+                    or fg_floors.shape != (n_s,)
+                    or not (
+                        bool(np.all(np.isfinite(fg_scale)))
+                        and bool(np.all(fg_scale > 0.0))
+                        and bool(np.all(np.isfinite(fg_q50)))
+                        and bool(np.all(np.isfinite(fg_weights)))
+                        and bool(np.all(np.isfinite(fg_floors)))
+                        and math.isfinite(fg_mdl.deadband_lo)
+                        and math.isfinite(fg_mdl.deadband_hi)
+                    )
                 ):
                     raise ValueError(
-                        f"[UnifiedExactKeyIssuer.load] Invalid/non-finite parameters or non-positive scale "
+                        f"[UnifiedExactKeyIssuer.load] Invalid vector shape, non-finite parameters, or non-positive scale "
                         f"in fit_gate_v31 ({d}, fold {f})!"
                     )
             c1_mdl: RegularizedLogisticModel | None = None
