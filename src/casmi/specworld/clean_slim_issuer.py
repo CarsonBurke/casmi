@@ -101,6 +101,7 @@ ALLOWED_EXTRA_PHYSICS_PREFIXES: tuple[str, ...] = (
     "su32_",
     "su34_",
     "su33_",
+    "su34_",
     "fwd6v2_",
     "isodiff_v3_",
     "specuni_",
@@ -329,7 +330,14 @@ def verify_e2e_eq_parquet_paths(
         )
 
 
-def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame:
+def _apply_e2e_eq(
+    out: pl.DataFrame,
+    *,
+    mode: str,
+    context: str,
+    allow_partial_stagea: bool = False,
+    max_null_frac: float = 0.10,
+) -> pl.DataFrame:
     """Fail-closed application of equal-evidence `e2e_v10_eq_score` & `e2e_v2_eq_score` on Stage-A.
 
     - `mode == "coalesce"`: fills ONLY missing (`null` or non-finite) `e2e_score` / `e2e_v2_score`,
@@ -369,6 +377,7 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
 
     exprs: list[pl.Expr] = []
     shift_joins: list[tuple[str, pl.DataFrame]] = []
+    n_stagea_total = int(out.filter(is_stagea_expr).height)
     for src_col, dst_col in _E2E_EQ_MAP:
         if src_col not in out.columns:
             raise ValueError(f"[{context}] FAIL-CLOSED: e2e_eq_mode={mode!r} requires {src_col}!")
@@ -378,18 +387,27 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
             .item()
         )
         if n_bad_stagea > 0:
-            raise ValueError(
-                f"[{context}] FAIL-CLOSED: e2e_eq_mode={mode!r} found "
-                f"{n_bad_stagea} Stage-A (~is_pass2) rows with null/non-finite {src_col}!"
-            )
+            if not allow_partial_stagea:
+                raise ValueError(
+                    f"[{context}] FAIL-CLOSED: e2e_eq_mode={mode!r} found "
+                    f"{n_bad_stagea} Stage-A (~is_pass2) rows with null/non-finite {src_col}!"
+                )
+            bad_frac = float(n_bad_stagea) / float(max(1, n_stagea_total))
+            if n_stagea_total > 0 and (n_bad_stagea >= n_stagea_total or bad_frac > float(max_null_frac)):
+                raise ValueError(
+                    f"[{context}] FAIL-CLOSED: e2e_eq_mode={mode!r} (allow_partial_stagea=True) found "
+                    f"{n_bad_stagea}/{n_stagea_total} ({bad_frac:.1%}) Stage-A rows with null/non-finite {src_col} "
+                    f"(limit <= {float(max_null_frac):.1%})!"
+                )
         src_f = pl.col(src_col).cast(pl.Float64)
+        src_fin = src_f.is_not_null() & src_f.is_finite()
         if dst_col in out.columns:
             dst_f = pl.col(dst_col).cast(pl.Float64)
             dst_fin = dst_f.is_not_null() & dst_f.is_finite()
             if mode in ("coalesce_anchored", "coalesce_sawri"):
                 # Deduplicate DB anchors by canonical `(qid, metric_key)` BEFORE computing median shift
                 # so duplicating or reordering any DB row has exact 0.0 ULP effect on filled scores!
-                anch_df = out.filter(is_db_expr & dst_fin & src_f.is_not_null() & src_f.is_finite())
+                anch_df = out.filter(is_db_expr & dst_fin & src_fin)
                 sh_col = f"__e2e_shift_{dst_col}"
                 if anch_df.height > 0:
                     if mk_col is not None:
@@ -417,24 +435,30 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
                 shift_joins.append((sh_col, sh_df))
                 src_aligned = src_f + pl.col(sh_col).fill_null(0.0)
                 if mode == "coalesce_sawri":
-                    exprs.append(pl.when(is_wri_expr & (~dst_fin)).then(src_aligned).otherwise(dst_f).alias(dst_col))
+                    exprs.append(
+                        pl.when(is_wri_expr & (~dst_fin) & src_fin).then(src_aligned).otherwise(dst_f).alias(dst_col)
+                    )
                 else:
-                    exprs.append(pl.when(dst_fin).then(dst_f).otherwise(src_aligned).alias(dst_col))
+                    exprs.append(
+                        pl.when(dst_fin).then(dst_f).when(src_fin).then(src_aligned).otherwise(dst_f).alias(dst_col)
+                    )
             elif mode == "coalesce":
-                exprs.append(pl.when(dst_fin).then(dst_f).otherwise(src_f).alias(dst_col))
+                exprs.append(pl.when(dst_fin).then(dst_f).when(src_fin).then(src_f).otherwise(dst_f).alias(dst_col))
             else:
                 exprs.append(
                     pl.when(is_p2_expr)
-                    .then(pl.when(src_f.is_not_null() & src_f.is_finite()).then(src_f).otherwise(dst_f))
-                    .otherwise(src_f)
+                    .then(pl.when(src_fin).then(src_f).otherwise(dst_f))
+                    .otherwise(pl.when(src_fin).then(src_f).otherwise(dst_f))
                     .alias(dst_col)
                 )
         else:
             if mode == "coalesce_sawri":
                 # Strictly SA_wri-only when legacy column is absent (never populate DB or SA_edit rows!)
-                exprs.append(pl.when(is_wri_expr).then(src_f).otherwise(pl.lit(None, dtype=pl.Float64)).alias(dst_col))
+                exprs.append(
+                    pl.when(is_wri_expr & src_fin).then(src_f).otherwise(pl.lit(None, dtype=pl.Float64)).alias(dst_col)
+                )
             else:
-                exprs.append(src_f.alias(dst_col))
+                exprs.append(pl.when(src_fin).then(src_f).otherwise(pl.lit(None, dtype=pl.Float64)).alias(dst_col))
 
     if mode == "substitute":
         for tta_col in ("e2e_tta_score", "e2e_tta_stock"):
@@ -944,6 +968,182 @@ class CleanSlimFeatures:
     nondb_feat_names: tuple[str, ...]
     fit_feat_names: tuple[str, ...]
     extra_physics_cols: tuple[str, ...] = ()
+    c1_n_matched: np.ndarray | None = None  # (N_rows,) float64
+    c1_marg_logit: np.ndarray | None = None  # (N_rows,) float64 (NaN if absent)
+    c1_max_pair_logit: np.ndarray | None = None  # (N_rows,) float64 (NaN if absent)
+    c1_match_frac: np.ndarray | None = None  # (N_rows,) float64
+    c1_compat_pol: np.ndarray | None = None  # (N_rows,) float64
+    c1_compat_add: np.ndarray | None = None  # (N_rows,) float64
+    c1_compat_ce: np.ndarray | None = None  # (N_rows,) float64
+    n_scans: np.ndarray | None = None  # (N_rows,) float64
+    isodiff_delta: np.ndarray | None = None  # (N_rows,) float64 (NaN when gate <= 0 or absent)
+    isodiff_gate: np.ndarray | None = None  # (N_rows,) float64 (0.0 when absent/unscored)
+    isodiff_score: np.ndarray | None = None  # (N_rows,) float64 (NaN when gate <= 0 or absent)
+
+
+ISODIFF_FINALIST_COLS: tuple[str, ...] = ("isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score")
+ISODIFF_VERIFIED_PANELS: tuple[str, ...] = ("w1", "h1", "np500", "sg_right", "sg_perm")
+
+
+def verify_isodiff_provenance(
+    isodiff_dir: Path,
+    panels: tuple[str, ...] = ISODIFF_VERIFIED_PANELS,
+) -> dict[str, Any]:
+    """Fail-closed SHA-256 verification of `isodiff_dir` sidecars and checkpoint against `provenance.json`."""
+    prov_path = isodiff_dir / "provenance.json"
+    if not prov_path.is_file():
+        prov_path = isodiff_dir.parent / "provenance.json"
+    if not prov_path.is_file():
+        raise RuntimeError(f"[isodiff] FAIL-CLOSED: missing provenance.json in {isodiff_dir}!")
+    prov = json.loads(prov_path.read_text())
+    if prov.get("swapguard_passed") is not True:
+        raise RuntimeError(
+            f"[isodiff] FAIL-CLOSED: {prov_path} requires swapguard_passed=True (got {prov.get('swapguard_passed')!r})!"
+        )
+    ckpt_sha = prov.get("checkpoint_sha256")
+    if not isinstance(ckpt_sha, str) or not _SHA256_HEX_RE.fullmatch(ckpt_sha):
+        raise RuntimeError(
+            f"[isodiff] FAIL-CLOSED: {prov_path} missing/invalid 64-hex checkpoint_sha256={ckpt_sha!r}!"
+        )
+    ckpt_raw = prov.get("checkpoint_path")
+    if not isinstance(ckpt_raw, str) or not ckpt_raw:
+        raise RuntimeError(f"[isodiff] FAIL-CLOSED: {prov_path} missing required checkpoint_path!")
+    ckpt_p = Path(ckpt_raw)
+    if not ckpt_p.is_file():
+        raise RuntimeError(f"[isodiff] FAIL-CLOSED: checkpoint_path is missing or unreadable: {ckpt_p}!")
+    live_ckpt_sha = _sha256_file(ckpt_p)
+    if live_ckpt_sha != ckpt_sha:
+        raise RuntimeError(
+            f"[isodiff] FAIL-CLOSED: checkpoint SHA-256 mismatch for {ckpt_p} "
+            f"(live={live_ckpt_sha} != provenance={ckpt_sha})!"
+        )
+    slate_hashes = prov.get("per_slate_sha256") or {}
+    verified_paths: dict[str, Path] = {}
+    for panel in panels:
+        pq = isodiff_dir / f"{panel}.parquet"
+        if not pq.is_file():
+            raise RuntimeError(f"[isodiff] FAIL-CLOSED: missing required parquet {pq}!")
+        exp_h = slate_hashes.get(panel)
+        live_h = _sha256_file(pq)
+        if not isinstance(exp_h, str) or not _SHA256_HEX_RE.fullmatch(exp_h) or live_h != exp_h:
+            raise RuntimeError(
+                f"[isodiff] FAIL-CLOSED: {pq} SHA-256 mismatch (live={live_h} != provenance={exp_h!r})!"
+            )
+        verified_paths[panel] = pq.resolve()
+    prov["_verified_paths"] = verified_paths
+    return prov
+
+
+def attach_isodiff_parquets(
+    df: pl.DataFrame,
+    isodiff_parquets: Sequence[Path | str] | None = None,
+    *,
+    verify_provenance: bool = False,
+    min_roster_overlap: float = 0.90,
+) -> pl.DataFrame:
+    """Left-join Top-K IsoDiff-v3 finalist columns (`isodiff_v3_delta/gate/score`) strictly for exact-key posterior use.
+
+    Never duplicates rows and never adds columns to 96-row base LGBM `extra_physics_cols`.
+    Enforces optional provenance SHA-256 verification and fail-closed finalist-roster alignment.
+    """
+    if not isodiff_parquets:
+        return df
+    verified_dirs: dict[Path, set[Path]] = {}
+    out = df.drop([c for c in ISODIFF_FINALIST_COLS if c in df.columns])
+    for raw_p in isodiff_parquets:
+        p = Path(raw_p).resolve()
+        if not p.is_file():
+            if verify_provenance:
+                raise FileNotFoundError(f"[isodiff] FAIL-CLOSED: missing isodiff parquet {p}")
+            continue
+        if verify_provenance:
+            parent = p.parent
+            if parent not in verified_dirs:
+                prov = verify_isodiff_provenance(parent)
+                verified_dirs[parent] = set(prov["_verified_paths"].values())
+            if p not in verified_dirs[parent]:
+                raise RuntimeError(f"[isodiff] FAIL-CLOSED: unverified isodiff parquet {p}!")
+        idf = pl.read_parquet(p)
+        if "qid" not in idf.columns and "bag_id" in idf.columns:
+            idf = idf.rename({"bag_id": "qid"})
+        if "qid" not in idf.columns:
+            continue
+        present = [c for c in ISODIFF_FINALIST_COLS if c in idf.columns]
+        if not present:
+            continue
+        if "metric_key" in idf.columns and "metric_key" in out.columns:
+            jkey = "metric_key"
+        elif "ik14" in idf.columns and "ik14" in out.columns:
+            jkey = "ik14"
+        else:
+            continue
+        # Only aggregate finite scored rows (`isodiff_v3_gate > 0`) when gate is present so
+        # unscored 0.0 rows never shadow a scored duplicate of the same `(qid, jkey)`.
+        work = idf.select(
+            [pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)] + [pl.col(c).cast(pl.Float64) for c in present]
+        )
+        if "isodiff_v3_gate" in present:
+            bad_gate = work.filter(
+                pl.col("isodiff_v3_gate").is_not_null()
+                & ((~pl.col("isodiff_v3_gate").is_finite()) | (pl.col("isodiff_v3_gate") < 0.0) | (pl.col("isodiff_v3_gate") > 1.0 + 1e-6))
+            )
+            if bad_gate.height > 0:
+                raise ValueError(f"[isodiff] FAIL-CLOSED: invalid/non-finite isodiff_v3_gate in {p} ({bad_gate.height} rows)!")
+            work = work.filter(pl.col("isodiff_v3_gate").is_finite() & (pl.col("isodiff_v3_gate") > 0.0))
+        if work.height == 0:
+            if verify_provenance:
+                raise ValueError(
+                    f"[isodiff] FAIL-CLOSED: zero active scored rows (all-zero isodiff_v3_gate) in {p}!"
+                )
+            continue
+        if "isodiff_v3_delta" in present:
+            bad_delta = work.filter(~pl.col("isodiff_v3_delta").is_finite())
+            if bad_delta.height > 0:
+                raise ValueError(f"[isodiff] FAIL-CLOSED: non-finite isodiff_v3_delta on scored rows in {p}!")
+        agg_df = work.group_by(["qid", jkey]).agg([pl.col(c).max().alias(c) for c in present])
+        if out.height > 0 and min_roster_overlap > 0.0:
+            if "is_db" in out.columns or "is_stagea" in out.columns:
+                m_fin_roster = (
+                    (pl.col("is_db").cast(pl.Boolean).fill_null(False) if "is_db" in out.columns else pl.lit(False))
+                    | (pl.col("is_stagea").cast(pl.Boolean).fill_null(False) if "is_stagea" in out.columns else pl.lit(False))
+                )
+                roster_src = out.filter(m_fin_roster)
+            else:
+                roster_src = out
+            df_qids = roster_src.select(pl.col("qid").cast(pl.Int64)).unique()
+            scored_in_q = agg_df.join(df_qids, on="qid", how="inner")
+            if scored_in_q.height == 0:
+                raise ValueError(
+                    f"[isodiff] FAIL-CLOSED: zero overlapping qids between {p} and target finalist roster!"
+                )
+            df_roster = roster_src.select(pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)).unique()
+            matched_rows = scored_in_q.join(df_roster, on=["qid", jkey], how="inner")
+            matched_n = matched_rows.height
+            matched_qids = matched_rows.select("qid").unique().height
+            overlap = float(matched_n) / float(scored_in_q.height)
+            qid_cov = float(matched_qids) / float(max(df_qids.height, 1))
+            # Mixed Stage-A slates must match >= min_roster_overlap (default 90%) on BOTH row overlap
+            # and target-query coverage; DB-only subsets (e.g. `sg_r_db`) naturally omit non-DB rows.
+            has_nondb_rows = (
+                bool((~roster_src["is_db"].cast(pl.Boolean).fill_null(True)).any())
+                if "is_db" in roster_src.columns
+                else True
+            )
+            eff_min_overlap = float(min_roster_overlap) if has_nondb_rows else min(float(min_roster_overlap), 0.50)
+            if overlap < eff_min_overlap or qid_cov < eff_min_overlap:
+                raise ValueError(
+                    f"[isodiff] FAIL-CLOSED: finalist-roster mismatch for {p}: "
+                    f"row_overlap={matched_n}/{scored_in_q.height} ({overlap:.1%}), "
+                    f"qid_coverage={matched_qids}/{df_qids.height} ({qid_cov:.1%}) "
+                    f"(min required {eff_min_overlap:.1%})!"
+                )
+        out = out.drop([c for c in present if c in out.columns]).join(
+            agg_df,
+            on=["qid", jkey],
+            how="left",
+            maintain_order="left",
+        )
+    return out
 
 
 FIT_GATE_FEATURE_NAMES: tuple[str, ...] = tuple(
@@ -961,6 +1161,7 @@ def extract_clean_slim_features(
     c1_gate_thr: float = 0.65,
     c1_hi_thr: float = 0.85,
     c1_min_peaks: int = 2,
+    c1_in_u_full: bool = True,
 ) -> CleanSlimFeatures:
     """Extract strictly leak-free Slim features from a canonical mixed slate.
 
@@ -1084,7 +1285,7 @@ def extract_clean_slim_features(
         "in_gc_v2",
         "is_multi_route",
     )
-    _aux_seen = set(_rk_seen) | set(_KEY_COLS) | set(BANNED_LEGACY_AND_LEAK_COLUMNS)
+    _aux_seen = set(_rk_seen) | set(_KEY_COLS) | set(BANNED_LEGACY_AND_LEAK_COLUMNS) | set(ISODIFF_FINALIST_COLS)
     _rk_aux_cols: list[np.ndarray] = []
     for cname in _aux_tie_names:
         if cname in df.columns and cname not in _aux_seen:
@@ -1344,6 +1545,22 @@ def extract_clean_slim_features(
     c1_verified_t2 = c1_ver & (c1_prob_raw >= float(c1_gate_thr)) & (~c1_verified_hi)
     c1_high_conf = np.where(c1_verified_hi, c1_log_odds, 0.0)
     c1_has_2p = c1_ver.astype(np.float64)
+    c1_marg_logit_arr = _safe_f64(df, "c1_marg_logit", np.nan)
+    c1_max_pair_logit_arr = _safe_f64(df, "c1_max_pair_logit", np.nan)
+    c1_match_frac_arr = np.clip(_safe_f64(df, "c1_match_frac", 0.0), 0.0, 1.0)
+    c1_compat_pol_arr = np.clip(_safe_f64(df, "c1_compat_pol_match_frac", 0.0), 0.0, 1.0)
+    c1_compat_add_arr = np.clip(_safe_f64(df, "c1_compat_add_match_frac", 0.0), 0.0, 1.0)
+    c1_compat_ce_arr = np.clip(_safe_f64(df, "c1_compat_ce_match_frac", 0.0), 0.0, 1.0)
+    n_scans_arr = np.clip(_safe_f64(df, "n_scans", 1.0), 1.0, 100.0)
+    # Top-K IsoDiff-v3 finalist sidecar arrays (strictly excluded from 96-row base LGBM x_phys/x_full/x_nondb_sa!).
+    # Only rows with finite `isodiff_v3_gate > 0` and finite `isodiff_v3_delta` are treated as scored.
+    iso_gate_raw = _safe_f64(df, "isodiff_v3_gate", 0.0)
+    iso_delta_raw = _safe_f64(df, "isodiff_v3_delta", np.nan)
+    iso_score_raw = _safe_f64(df, "isodiff_v3_score", np.nan)
+    iso_scored_mask = np.isfinite(iso_gate_raw) & (iso_gate_raw > 0.0) & np.isfinite(iso_delta_raw)
+    isodiff_gate_arr = np.where(iso_scored_mask, np.clip(iso_gate_raw, 0.0, 1.0), 0.0)
+    isodiff_delta_arr = np.where(iso_scored_mask, iso_delta_raw, np.nan)
+    isodiff_score_arr = np.where(iso_scored_mask & np.isfinite(iso_score_raw), iso_score_raw, np.nan)
 
     ana_phys_syn = np.clip(ana_lib_max - 0.40, 0.0, 0.60) * np.clip(phys_consensus, -2.0, 4.0)
 
@@ -1362,10 +1579,6 @@ def extract_clean_slim_features(
         ana_lib_cw,
         ana_uni_max,
         ana_phys_syn,
-        c1_prob_gated,
-        c1_log_odds,
-        c1_high_conf,
-        c1_has_2p,
         abs_s1u,
     ]
     spec_aux_names: list[str] = [
@@ -1373,18 +1586,19 @@ def extract_clean_slim_features(
         "ana_lib_cos_tan",
         "ana_uni_max",
         "ana_phys_syn",
-        "c1_prob_gated",
-        "c1_log_odds_gated",
-        "c1_high_conf",
-        "c1_has_2peaks",
         "s1u_v5_scaled",
     ]
-    for cname, arr in (
+    if c1_in_u_full:
+        spec_aux_cols.extend([c1_prob_gated, c1_log_odds, c1_high_conf, c1_has_2p])
+        spec_aux_names.extend(["c1_prob_gated", "c1_log_odds_gated", "c1_high_conf", "c1_has_2peaks"])
+    rel_aux_pairs: list[tuple[str, np.ndarray]] = [
         ("ana_lib_max", ana_lib_max),
         ("ana_lib_cos_tan", ana_lib_cw),
         ("ana_uni_max", ana_uni_max),
-        ("c1_prob_gated", c1_prob_gated),
-    ):
+    ]
+    if c1_in_u_full:
+        rel_aux_pairs.append(("c1_prob_gated", c1_prob_gated))
+    for cname, arr in rel_aux_pairs:
         r = _compute_rel_transforms(arr, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_db, sd_floor=0.05)
         for tk in ("z", "pct", "gap", "fgap"):
             spec_aux_cols.append(r[tk])
@@ -1393,7 +1607,7 @@ def extract_clean_slim_features(
     # strictly in `x_full` ONLY (NEVER in `x_phys`, NEVER in `x_nondb_sa`).
     full_only_cols: list[np.ndarray] = []
     full_only_names: list[str] = []
-    if "plug_sdelta_score__z" in phys_names:
+    if c1_in_u_full and "plug_sdelta_score__z" in phys_names:
         sd_z = phys_cols[phys_names.index("plug_sdelta_score__z")]
         full_only_cols.append(sd_z * (1.0 - c1_prob_gated))
         full_only_names.append("sdelta_x_no_c1")
@@ -1706,6 +1920,17 @@ def extract_clean_slim_features(
         nondb_feat_names=tuple(nondb_names),
         fit_feat_names=FIT_GATE_FEATURE_NAMES,
         extra_physics_cols=tuple(extra_physics_cols),
+        c1_n_matched=c1_nm,
+        c1_marg_logit=c1_marg_logit_arr,
+        c1_max_pair_logit=c1_max_pair_logit_arr,
+        c1_match_frac=c1_match_frac_arr,
+        c1_compat_pol=c1_compat_pol_arr,
+        c1_compat_add=c1_compat_add_arr,
+        c1_compat_ce=c1_compat_ce_arr,
+        n_scans=n_scans_arr,
+        isodiff_delta=isodiff_delta_arr,
+        isodiff_gate=isodiff_gate_arr,
+        isodiff_score=isodiff_score_arr,
     )
 
 
@@ -1973,6 +2198,7 @@ class CleanSlimIssuerConfig:
     extra_physics_cols: tuple[str, ...] = ()
     substitute_fwd6v2: bool = False
     e2e_eq_mode: str = "none"
+    c1_in_u_full: bool = True
     # Flat-top deadband for fit_gate (v2.1 W1-OOF shifted-spectrum control calibration)
     fg_lo: float = 0.15
     fg_hi: float = 0.40

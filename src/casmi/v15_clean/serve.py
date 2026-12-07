@@ -113,6 +113,7 @@ _CLEAN_DB_NUMERIC_PRIOR_COLS: frozenset[str] = frozenset(
 PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
     "fwd6b_v2": "e3d842649a52747ed55ae1cbc44ea41c45b80884555c0a3cd0d19f7d5a69c3c5",
     "specuni_v33": "c5d79bb7e35a7efe52efb0834e10d50bafe5cb4b8ed1adb6460d3bc0ead04616",
+    "specuni_v34": "2b18863cc689d31a236dc898ba9cbd605bb44b884a2c802dadf1180081e951ce",
     "specdelta_v2": "16680fb3eba711022f41bacb41be0b532e3fabd31009df61cec31187528684ff",
     "e2e_v10": "ec1d899a2f73d7b87c76b337c007c48dfac2b7e447c9ab0a5010732db42f6b73",
     "e2e_v2": "2e3d231af810e8a3e41dc7779963981f3e129407c8e59138e4fe409716c00b86",
@@ -120,6 +121,7 @@ PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
     "c1_v6": "36f590dd74a68220d547ba2544d900be592d6df2d05ee7b0698630b8e5941b4c",
     "s1u_v5": "111b595656e68c0dbf41972e97b35f02d52d8cf1331cdc809e1a19603e12a6d3",
     "se3": "0fed3e62e52a814366c5ab829a2a3f6a3c694bab9c3ab3821704cd70fc6b7edc",
+    "isodiff_v3": "9ac3f1d3c5603d9a884b7b122acf3e85a5f85a84089fff99a981f0f911de9f23",
 }
 
 PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
@@ -161,6 +163,8 @@ class V15ServingConfig:
     fh_writer_ckpt: Path
     fh_index_dir: Path
     issuer_model_dir: Path
+    isodiff_v3_ckpt: Path | None = None
+    isodiff_top_k: int = 16
     s1u_adducts_path: Path | None = None
     db_structures_path: Path | None = None
     curated_flags_path: Path | None = None
@@ -172,6 +176,7 @@ class V15ServingConfig:
     specuni_chunk_k: int = 24
     specuni_batch_queries: int = 8
     specuni_top_k_duel: int = 32
+    specuni_col_prefix: str = "auto"  # "auto" -> "su34_" if v34 ckpt else "su33_"; or explicit "su33_"/"su34_"
     fwd6b_pair_budget: int = 256_000
     sdelta_top_m: int = 8
     use_fp16: bool = True
@@ -292,10 +297,11 @@ def assert_no_forbidden_v15_cols(cols: Sequence[str], *, context: str = "v15_cle
 
 
 def verify_v15_checkpoint_provenance(cfg: V15ServingConfig) -> dict[str, Any]:
-    """Verify existence & pinned SHA-256 digests of all active `v15-clean-5eng` checkpoints."""
+    """Verify existence & pinned SHA-256 digests of all active `v15/v16` checkpoints."""
+    su_key = "specuni_v34" if _resolve_specuni_col_prefix(cfg.specuni_v33_ckpt, cfg.specuni_col_prefix) == "su34_" else "specuni_v33"
     paths: dict[str, Path] = {
         "fwd6b_v2": cfg.fwd6b_v2_ckpt,
-        "specuni_v33": cfg.specuni_v33_ckpt,
+        su_key: cfg.specuni_v33_ckpt,
         "specdelta_v2": cfg.specdelta_v2_ckpt,
         "e2e_v10": cfg.e2e_v10_ckpt,
         "e2e_v2": cfg.e2e_v2_ckpt,
@@ -304,6 +310,8 @@ def verify_v15_checkpoint_provenance(cfg: V15ServingConfig) -> dict[str, Any]:
         "s1u_v5": cfg.s1u_v5_ckpt,
         "se3": cfg.se3_ckpt,
     }
+    if cfg.isodiff_v3_ckpt is not None:
+        paths["isodiff_v3"] = cfg.isodiff_v3_ckpt
     prov: dict[str, dict[str, Any]] = {}
     for name, p in paths.items():
         p_ok = check_unsealed(p)
@@ -681,6 +689,13 @@ def _apply_intact_top32_duel(
     )
 
 
+def _resolve_specuni_col_prefix(ckpt_path: Path, configured_prefix: str = "auto") -> str:
+    """Resolve SpecUni output column prefix (`su34_` for v34 checkpoints, `su33_` for v33)."""
+    if configured_prefix and configured_prefix != "auto":
+        return str(configured_prefix)
+    return "su34_" if "v34" in str(ckpt_path).lower() else "su33_"
+
+
 def _score_specuni_v33_live(
     ckpt_path: Path,
     slate: pl.DataFrame,
@@ -694,8 +709,10 @@ def _score_specuni_v33_live(
     chunk_k: int = 24,
     batch_queries: int = 8,
     top_k_duel: int = 32,
+    col_prefix: str = "auto",
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score `SpecUni v33-AliasClean` in FP16 with `cap120k + chunk_k=24` + intact Top-32 duel."""
+    """Score `SpecUni v33/v34` in FP16 with `cap120k + chunk_k=24` + intact Top-32 duel."""
+    pref = _resolve_specuni_col_prefix(ckpt_path, col_prefix)
     t0 = time.monotonic()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -772,6 +789,27 @@ def _score_specuni_v33_live(
             pl.col("_cid").cast(pl.Int64).replace_strict(cid_to_qid).alias("qid")
         ).drop("_cid")
         parts.append(ch_scored)
+    if not parts:
+        del model, gs
+        peak_gib = _clear_cuda(device)
+        empty_su = pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "ik14": pl.String,
+                f"{pref}score": pl.Float64,
+                f"{pref}ll_fwd": pl.Float64,
+                f"{pref}r_cross": pl.Float64,
+                f"{pref}s_duel": pl.Float64,
+            }
+        )
+        return empty_su, {
+            "wall_s": round(time.monotonic() - t0, 2),
+            "peak_vram_gib": peak_gib,
+            "n_rows": 0,
+            "n_heavy_qids": 0,
+            "col_prefix": pref,
+            "overflow_stats": ov,
+        }
     scored = pl.concat(parts, how="vertical_relaxed") if len(parts) > 1 else parts[0]
     heavy_qids: list[int] = []
     if heavy_chunks:
@@ -793,10 +831,10 @@ def _score_specuni_v33_live(
     out_df = scored.select(
         pl.col("qid").cast(pl.Int64),
         pl.col("ik14").cast(pl.String),
-        pl.col("specuni_score").cast(pl.Float64).alias("su33_score"),
-        pl.col("specuni_ll_fwd").cast(pl.Float64).alias("su33_ll_fwd"),
-        pl.col("specuni_r_cross").cast(pl.Float64).alias("su33_r_cross"),
-        pl.col("specuni_s_duel").cast(pl.Float64).alias("su33_s_duel"),
+        pl.col("specuni_score").cast(pl.Float64).alias(f"{pref}score"),
+        pl.col("specuni_ll_fwd").cast(pl.Float64).alias(f"{pref}ll_fwd"),
+        pl.col("specuni_r_cross").cast(pl.Float64).alias(f"{pref}r_cross"),
+        pl.col("specuni_s_duel").cast(pl.Float64).alias(f"{pref}s_duel"),
     )
     del model, gs, scored
     peak_gib = _clear_cuda(device)
@@ -806,6 +844,7 @@ def _score_specuni_v33_live(
         "peak_vram_gib": peak_gib,
         "n_rows": int(out_df.height),
         "n_heavy_qids": len(heavy_qids),
+        "col_prefix": pref,
         "overflow_stats": ov,
     }
 
@@ -977,6 +1016,25 @@ def _score_specdelta_v2_and_se3_live(
         cand_groups[qid] = (mrows, iks, mkeys, smis, forms)
 
     active_qids = sorted(cand_groups.keys())
+    if not active_qids:
+        del se_model
+        peak_gib = _clear_cuda(device)
+        empty_sd = pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "ik14": pl.String,
+                "sdelta_score": pl.Float64,
+                "ana_lib_max": pl.Float64,
+                "ana_lib_cos_tan": pl.Float64,
+                "ana_uni_max": pl.Float64,
+            }
+        )
+        return empty_sd, {
+            "wall_s": round(time.monotonic() - t0, 2),
+            "peak_vram_gib": peak_gib,
+            "n_rows": 0,
+            "n_unique_analogs": 0,
+        }
     scan_lists = [q_scans_map[q] for q in active_qids]
 
     z_q_t, q_is_neg = encode_packed_spectra_specembed(
@@ -1269,6 +1327,23 @@ def _score_e2e_equal_live(
     bb_cfg = omni.network_config(bb_ckpt, None)
     adducts = tuple(torch.load(bb_ckpt, map_location="cpu", mmap=True, weights_only=False)["omni"]["adducts"])
     tbl_ok = pl.read_parquet(pack_dir / "table.parquet", columns=["qid", "row", "ok"]).filter("ok")
+    if tbl_ok.is_empty():
+        empty_e2e = slate.select(
+            pl.col("qid").cast(pl.Int64),
+            pl.col("ik14").cast(pl.String),
+        ).with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("e2e_v10_eq_score"),
+            pl.lit(None, dtype=pl.Float64).alias("e2e_v2_eq_score"),
+            pl.lit(None, dtype=pl.Float64).alias("e2e_score"),
+            pl.lit(None, dtype=pl.Float64).alias("e2e_v2_score"),
+        )
+        return empty_e2e, {
+            "wall_s": round(time.monotonic() - t0, 2),
+            "peak_vram_gib": 0.0,
+            "n_rows": int(empty_e2e.height),
+            "max_scans": int(max_scans),
+            "n_tbl_ok": 0,
+        }
     q_pq = pl.read_parquet(pack_dir / "queries.parquet", columns=["qid", "spectra"])
     rs_pairs = tbl_ok.select("qid", "row").join(q_pq, on="qid", validate="m:1").explode("spectra", empty_as_null=False)
     omni.count(
@@ -1575,6 +1650,173 @@ def _score_formula_head_live(
     }
 
 
+def _score_isodiff_v3_live(
+    isodiff_ckpt: Path,
+    fwd6b_v2_ckpt: Path,
+    scored_slate: pl.DataFrame,
+    queries_df: pl.DataFrame,
+    store: SpectrumStore,
+    mc: Any,
+    ms: MolStore,
+    device: torch.device,
+    *,
+    top_k: int = 16,
+    max_scans: int = 16,
+    use_fp16: bool = True,
+    _scorer_override: Any = None,
+) -> tuple[pl.DataFrame, dict[str, Any]]:
+    """Score live Forward-v6b-v2 Top-`top_k` finalists with `IsoDiff-v3-Fwd6v2` in FP16.
+
+    Matches `scripts/isodiff_v3/eval_isodiff_v3_fwd6v2.py` exactly:
+      - Uses `GatheredStore(ms, uniq_mc)` + `build_full_spectra(store, unique_scans)`
+      - Emits uncentered `isodiff_v3_score = fwd6v2_lce_bilat + isodiff_v3_delta`
+    """
+    from casmi.specduel.infer import build_full_spectra
+
+    t0 = time.monotonic()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
+    score_col = "fwd6v2_lce_bilat" if "fwd6v2_lce_bilat" in scored_slate.columns else "fwd6_lce_bilat"
+    top_df = (
+        scored_slate.select(
+            pl.col("qid").cast(pl.Int64),
+            pl.col("ik14").cast(pl.String),
+            pl.col("smiles").cast(pl.String),
+            pl.col(score_col).cast(pl.Float64).fill_null(-1e9).alias("_rank_sc"),
+        )
+        .unique(["qid", "ik14"], keep="first")
+        .sort(["qid", "_rank_sc", "ik14"], descending=[False, True, False], nulls_last=True)
+        .group_by("qid", maintain_order=True)
+        .head(int(top_k))
+    )
+    if top_df.is_empty():
+        empty = pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "ik14": pl.String,
+                "isodiff_v3_delta": pl.Float64,
+                "isodiff_v3_score": pl.Float64,
+                "isodiff_v3_gate": pl.Float64,
+            }
+        )
+        return empty, {"wall_s": 0.0, "peak_vram_gib": 0.0, "n_scored_rows": 0, "n_bags": 0}
+
+    uniq_smis = top_df["smiles"].drop_nulls().unique().to_list()
+    found = mc.found(pl.Series("smiles", uniq_smis, dtype=pl.String))
+    uniq_mc = np.sort(found["row"].unique().to_numpy().astype(np.int64))
+    ms_to_local = {int(r): loc_i for loc_i, r in enumerate(uniq_mc)}
+    smi_to_ms_idx = dict(zip(found["smiles"].to_list(), found["row"].to_list(), strict=True))
+    gathered = GatheredStore(ms, uniq_mc)
+
+    from casmi.isodiff_v3.infer_fwd6v2 import select_isodiff_scans
+
+    npk_arr = np.diff(store.peak_off)
+    modes_arr = np.array(
+        [1 if str(m).lower().startswith("pos") else -1 for m in store.meta["mode"].to_list()],
+        dtype=np.int8,
+    )
+    q_to_spectra: dict[int, list[int]] = {}
+    for q, sps in queries_df.select("qid", "spectra").iter_rows():
+        if sps:
+            sel = select_isodiff_scans(
+                [int(s) for s in sps],
+                store,
+                max_scans=int(max_scans),
+                _npk=npk_arr,
+                _modes=modes_arr,
+            )
+            if sel:
+                q_to_spectra[int(q)] = sel
+    qids_present = top_df["qid"].unique(maintain_order=True).to_list()
+    unique_scans = np.array(
+        sorted({s for q in qids_present for s in q_to_spectra.get(int(q), ())}),
+        dtype=np.int64,
+    )
+    if len(unique_scans) == 0:
+        empty = pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "ik14": pl.String,
+                "isodiff_v3_delta": pl.Float64,
+                "isodiff_v3_score": pl.Float64,
+                "isodiff_v3_gate": pl.Float64,
+            }
+        )
+        return empty, {"wall_s": 0.0, "peak_vram_gib": 0.0, "n_scored_rows": 0, "n_bags": 0}
+    packed_spectra = build_full_spectra(store, unique_scans)
+    scan_to_slot = {int(s): i for i, s in enumerate(unique_scans.tolist())}
+
+    if _scorer_override is not None:
+        model = None
+        prov: dict[str, Any] = {"mock": True}
+        scorer = _scorer_override
+    else:
+        from casmi.isodiff_v3.infer_fwd6v2 import IsoDiffV3Fwd6v2Scorer, load_isodiff_v3_fwd6v2
+
+        model, prov = load_isodiff_v3_fwd6v2(check_unsealed(isodiff_ckpt), check_unsealed(fwd6b_v2_ckpt), device)
+        amp_dtype = torch.float16 if (use_fp16 and device.type == "cuda") else None
+        scorer = IsoDiffV3Fwd6v2Scorer(model, device, amp_dtype=amp_dtype)
+
+    bags: list[tuple[np.ndarray, np.ndarray]] = []
+    bag_meta: list[tuple[int, list[str], list[float]]] = []
+    for (qv,), grp in top_df.group_by("qid", maintain_order=True):
+        qi = int(qv)
+        sps = [scan_to_slot[s] for s in q_to_spectra.get(qi, ()) if s in scan_to_slot]
+        iks = grp["ik14"].to_list()
+        smis = grp["smiles"].to_list()
+        base_scs = grp["_rank_sc"].to_list()
+        loc_rows: list[int] = []
+        iks_ok: list[str] = []
+        base_ok: list[float] = []
+        for ik, s, bsc in zip(iks, smis, base_scs, strict=True):
+            ms_idx = smi_to_ms_idx.get(s)
+            if ms_idx is not None and int(ms_idx) in ms_to_local:
+                loc_rows.append(ms_to_local[int(ms_idx)])
+                iks_ok.append(str(ik))
+                base_ok.append(float(bsc))
+        if len(loc_rows) >= 2 and sps:
+            bags.append((np.asarray(loc_rows, dtype=np.int64), np.asarray(sps, dtype=np.int64)))
+            bag_meta.append((qi, iks_ok, base_ok))
+
+    results = scorer.score_bags(gathered, packed_spectra, bags, max_k=int(top_k)) if bags else []
+    out_q: list[int] = []
+    out_ik: list[str] = []
+    out_d: list[float] = []
+    out_s: list[float] = []
+    out_g: list[float] = []
+    for (qi, iks_ok, base_ok), res in zip(bag_meta, results, strict=True):
+        dl = np.asarray(res["delta_score"], dtype=np.float64)
+        gt = float(res["gate"])
+        for j, (ik, bsc) in enumerate(zip(iks_ok, base_ok, strict=True)):
+            out_q.append(qi)
+            out_ik.append(ik)
+            out_d.append(float(dl[j]))
+            # Match `eval_isodiff_v3_fwd6v2.py:196` exact uncentered scale: `fwd6v2_lce_bilat + delta_score`!
+            out_s.append(float(bsc) + float(dl[j]))
+            out_g.append(gt)
+
+    del scorer, model, gathered, packed_spectra
+    peak_gib = _clear_cuda(device)
+    iso_df = pl.DataFrame(
+        {
+            "qid": pl.Series(out_q, dtype=pl.Int64),
+            "ik14": pl.Series(out_ik, dtype=pl.String),
+            "isodiff_v3_delta": pl.Series(out_d, dtype=pl.Float64),
+            "isodiff_v3_score": pl.Series(out_s, dtype=pl.Float64),
+            "isodiff_v3_gate": pl.Series(out_g, dtype=pl.Float64),
+        }
+    )
+    return iso_df, {
+        "wall_s": round(time.monotonic() - t0, 2),
+        "peak_vram_gib": peak_gib,
+        "n_scored_rows": int(iso_df.height),
+        "n_bags": len(bags),
+        "top_k": int(top_k),
+        "provenance": prov,
+    }
+
+
 def score_v15_shard_live(
     cfg: V15ServingConfig,
     slate: pl.DataFrame,
@@ -1668,7 +1910,8 @@ def score_v15_shard_live(
         "detail": rep6,
     }
 
-    # 2. Engine 2: SpecUni v33-AliasClean (`cap120k + chunk_k=24` + intact Top-32 duel)
+    # 2. Engine 2: SpecUni v33/v34 (`cap120k + chunk_k=24` + intact Top-32 duel)
+    su_pref = _resolve_specuni_col_prefix(cfg.specuni_v33_ckpt, cfg.specuni_col_prefix)
     su33_df, su33_tel = _score_specuni_v33_live(
         cfg.specuni_v33_ckpt,
         slate,
@@ -1681,9 +1924,10 @@ def score_v15_shard_live(
         chunk_k=int(cfg.specuni_chunk_k),
         batch_queries=int(cfg.specuni_batch_queries),
         top_k_duel=int(cfg.specuni_top_k_duel),
+        col_prefix=su_pref,
     )
     scored = scored.join(su33_df, on=["qid", "ik14"], how="left")
-    telemetry["specuni_v33"] = su33_tel
+    telemetry["specuni_v34" if su_pref == "su34_" else "specuni_v33"] = su33_tel
 
     # 3. Engine 3: SpecDelta v2 + SpecEmbed-v3 open-library analogs
     sd_df, sd_tel = _score_specdelta_v2_and_se3_live(
@@ -1840,6 +2084,30 @@ def score_v15_shard_live(
     scored = scored.join(fh_df, on=["qid", "ik14"], how="left")
     telemetry["formula_head"] = fh_tel
 
+    # 7. Optional Engine 6: Live IsoDiff-v3-Fwd6v2 Top-16 finalist arbitrator (v16 full-stack)
+    if cfg.isodiff_v3_ckpt is not None:
+        iso_df, iso_tel = _score_isodiff_v3_live(
+            cfg.isodiff_v3_ckpt,
+            cfg.fwd6b_v2_ckpt,
+            scored,
+            queries_df,
+            store,
+            mc,
+            ms,
+            device,
+            top_k=int(cfg.isodiff_top_k),
+            max_scans=int(cfg.e2e_max_scans),
+            use_fp16=cfg.use_fp16,
+        )
+        scored = scored.drop([c for c in ("isodiff_v3_delta", "isodiff_v3_score", "isodiff_v3_gate") if c in scored.columns]).join(
+            iso_df, on=["qid", "ik14"], how="left"
+        ).with_columns(
+            pl.col("isodiff_v3_delta").fill_null(0.0),
+            pl.col("isodiff_v3_gate").fill_null(0.0),
+            pl.coalesce([pl.col("isodiff_v3_score"), pl.col("fwd6v2_lce_bilat")]).alias("isodiff_v3_score"),
+        )
+        telemetry["isodiff_v3"] = iso_tel
+
     assert_no_forbidden_v15_cols(scored.columns, context="score_v15_shard_live:out")
     peak_overall = max(
         (float(v.get("peak_vram_gib", 0.0)) for v in telemetry.values() if isinstance(v, dict)),
@@ -1870,7 +2138,50 @@ def issue_v15_top25_and_submission(
     assert_no_forbidden_v15_cols(scored_df.columns, context="issue_v15_top25:in")
 
     issuer = UnifiedExactKeyIssuer.load(check_unsealed(issuer_model_dir))
-    df_eq = _apply_e2e_eq(scored_df, mode=issuer.cfg.base_cfg.e2e_eq_mode, context="v15_live_issue")
+    if issuer.cfg.require_isodiff_provenance:
+        req_iso = {"isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score"}
+        missing_iso = sorted(req_iso - set(scored_df.columns))
+        if missing_iso:
+            raise ValueError(
+                f"[issue_v15_top25] FAIL-CLOSED: issuer bundle requires IsoDiff-v3 evidence "
+                f"(require_isodiff_provenance=True), missing columns: {missing_iso}!"
+            )
+        n_active_iso = int(
+            scored_df.filter(
+                pl.col("isodiff_v3_gate").cast(pl.Float64).is_finite()
+                & (pl.col("isodiff_v3_gate").cast(pl.Float64) > 0.0)
+                & pl.col("isodiff_v3_delta").cast(pl.Float64).is_finite()
+            ).height
+        )
+        if scored_df.height > 0 and n_active_iso == 0:
+            raise ValueError(
+                "[issue_v15_top25] FAIL-CLOSED: issuer bundle requires active IsoDiff-v3 evidence "
+                "(require_isodiff_provenance=True), but scored_df has 0 active isodiff_v3_gate > 0 rows!"
+            )
+    n_null_e2e_eq_stagea = 0
+    if issuer.cfg.base_cfg.e2e_eq_mode != "none":
+        is_sa_col = (
+            pl.col("is_stagea").cast(pl.Boolean).fill_null(True)
+            if "is_stagea" in scored_df.columns
+            else pl.lit(True)
+        )
+        sa_sub = scored_df.filter(is_sa_col)
+        for _sc in ("e2e_v10_eq_score", "e2e_v2_eq_score"):
+            if _sc in sa_sub.columns:
+                n_null_e2e_eq_stagea = max(
+                    n_null_e2e_eq_stagea,
+                    int(
+                        sa_sub.select(
+                            (pl.col(_sc).is_null() | (~pl.col(_sc).cast(pl.Float64).is_finite())).sum()
+                        ).item()
+                    ),
+                )
+    df_eq = _apply_e2e_eq(
+        scored_df,
+        mode=issuer.cfg.base_cfg.e2e_eq_mode,
+        context="v15_live_issue",
+        allow_partial_stagea=True,
+    )
     feats = extract_clean_slim_features(
         df_eq,
         slim_engines=issuer.cfg.base_cfg.slim_engines,
@@ -1878,6 +2189,7 @@ def issue_v15_top25_and_submission(
         c1_gate_thr=issuer.cfg.base_cfg.c1_t2_thr,
         c1_hi_thr=issuer.cfg.base_cfg.c1_hi_thr,
         c1_min_peaks=issuer.cfg.base_cfg.c1_min_peaks,
+        c1_in_u_full=issuer.cfg.base_cfg.c1_in_u_full,
     )
     comp = issuer.predict_components(feats)
     top25_df, _, row_scores, issuer_diag = issuer.issue_top25_from_components(feats, comp, k=MAX_RANK)
@@ -1956,6 +2268,7 @@ def issue_v15_top25_and_submission(
         "n_sample_rows": len(sample_ids),
         "n_scored_qids": int(scored_df["qid"].n_unique()),
         "n_fallback_rows": n_fallback_rows,
+        "n_null_e2e_eq_stagea": n_null_e2e_eq_stagea,
         "nan_scores": n_nan,
         "duplicate_metric_keys": n_dup,
         "duplicate_smiles_post_padding": n_dup_post_pad,

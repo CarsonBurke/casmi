@@ -115,6 +115,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fh-writer-ckpt", type=Path, required=True)
     ap.add_argument("--fh-index-dir", type=Path, required=True)
     ap.add_argument("--issuer-model-dir", type=Path, required=True)
+    ap.add_argument("--isodiff-v3-ckpt", "--isodiff-v3", dest="isodiff_v3_ckpt", type=Path, default=None)
+    ap.add_argument("--isodiff-top-k", type=int, default=16)
     ap.add_argument("--db-structures", type=Path, default=None)
     ap.add_argument("--curated-flags", type=Path, default=None)
 
@@ -168,6 +170,8 @@ def _make_cfg(args: argparse.Namespace) -> V15ServingConfig:
         fh_writer_ckpt=args.fh_writer_ckpt,
         fh_index_dir=args.fh_index_dir,
         issuer_model_dir=args.issuer_model_dir,
+        isodiff_v3_ckpt=args.isodiff_v3_ckpt,
+        isodiff_top_k=int(args.isodiff_top_k),
         db_structures_path=args.db_structures,
         curated_flags_path=args.curated_flags,
         k_db=int(args.k_db),
@@ -357,8 +361,14 @@ def main(argv: list[str] | None = None) -> int:
                 cmd.extend(["--per-qid-exclude-keys", str(args.per_qid_exclude_keys)])
             if args.h2_embargo_mask:
                 cmd.extend(["--h2-embargo-mask", str(args.h2_embargo_mask)])
+            if args.isodiff_v3_ckpt:
+                cmd.extend(["--isodiff-v3-ckpt", str(args.isodiff_v3_ckpt), "--isodiff-top-k", str(cfg.isodiff_top_k)])
+            sh_numba = sh_dir / "numba"
+            sh_numba.mkdir(parents=True, exist_ok=True)
             env = dict(os.environ)
             env["CUDA_VISIBLE_DEVICES"] = dev_s
+            env["CASMI_NUMBA_CACHE"] = str(sh_numba)
+            env["NUMBA_CACHE_DIR"] = str(sh_numba)
             procs.append((si, subprocess.Popen(cmd, env=env), sh_out_p, sh_tel_p))
 
         scored_parts: list[pl.DataFrame] = []

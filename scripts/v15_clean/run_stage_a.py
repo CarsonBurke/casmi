@@ -99,22 +99,49 @@ def _verify_manifest(root: Path, what: str, *, streamed: frozenset[str] = frozen
             raise ValueError(f"[{what}] Size mismatch for {rel}")
 
 
+class _HashingReader:
+    """Single-pass streaming file wrapper that computes SHA-256 while tarfile reads."""
+
+    def __init__(self, fh) -> None:
+        self._fh = fh
+        self._h = hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._fh.read(size)
+        if data:
+            self._h.update(data)
+        return data
+
+    def drain_and_hexdigest(self) -> str:
+        while self.read(1 << 20):
+            pass
+        return self._h.hexdigest()
+
+
 def _unpack_confined_tar(archive: Path, expected_sha256: str, out: Path, *, allow_root: Path) -> None:
+    """Single-pass streaming confined tar unpack + SHA-256 verification (avoids 3x gcsfuse reads)."""
     _assert_confined(archive, allow_root, context="unpack:archive")
-    if _sha256_file(archive) != expected_sha256:
-        raise ValueError(f"Archive SHA-256 mismatch: {archive}")
     out.mkdir(parents=True, exist_ok=True)
     out_res = out.resolve()
-    with tarfile.open(archive, "r:*") as tf:
-        for member in tf.getmembers():
-            parts = PurePosixPath(member.name).parts
-            if member.name.startswith("/") or any(p == ".." for p in parts):
-                raise ValueError(f"Unsafe tar member: {member.name!r}")
-            if member.issym() or member.islnk():
-                raise ValueError(f"Refusing link tar member: {member.name!r}")
-            dest = (out / member.name).resolve()
-            dest.relative_to(out_res)
-        tf.extractall(out, filter="data")
+    try:
+        with archive.open("rb") as raw_fh:
+            reader = _HashingReader(raw_fh)
+            with tarfile.open(fileobj=reader, mode="r|*") as tf:
+                for member in tf:
+                    parts = PurePosixPath(member.name).parts
+                    if member.name.startswith("/") or any(p == ".." for p in parts):
+                        raise ValueError(f"Unsafe tar member: {member.name!r}")
+                    if member.issym() or member.islnk():
+                        raise ValueError(f"Refusing link tar member: {member.name!r}")
+                    dest = (out / member.name).resolve()
+                    dest.relative_to(out_res)
+                    tf.extract(member, out, filter="data")
+            got_sha = reader.drain_and_hexdigest()
+        if got_sha != expected_sha256:
+            raise ValueError(f"Archive SHA-256 mismatch: {archive} ({got_sha} != {expected_sha256})")
+    except Exception:
+        shutil.rmtree(out, ignore_errors=True)
+        raise
 
 
 def _install_runtime(runtime_marker: Path | None, tree: Path) -> None:
@@ -222,26 +249,99 @@ def _mount_isomers(isomers_marker: Path | None, tree: Path) -> None:
 
 
 def _harden_test_parquet(test: Path, out: Path, *, src_root: Path | None = None) -> Path:
+    """Port of `v13` battle-tested `harden()` for arbitrary hidden test.parquet edge cases."""
     import polars as pl
 
+    added_sys_path = False
     if src_root is not None and str(src_root) not in sys.path:
         sys.path.insert(0, str(src_root))
-    from casmi.chem import parse_adduct
+        added_sys_path = True
+    try:
+        from casmi.chem import parse_adduct
+    finally:
+        if added_sys_path and sys.path and sys.path[0] == str(src_root):
+            sys.path.pop(0)
 
-    df = pl.read_parquet(test)
-    missing = [c for c in SCHEMA if c not in df.columns]
-    if missing:
-        raise ValueError(f"test.parquet missing required columns: {missing}")
+    def parses(adduct: object) -> bool:
+        try:
+            return isinstance(adduct, str) and parse_adduct(adduct) is not None
+        except Exception:  # noqa: BLE001
+            return False
 
-    # Guard against null/unparseable adducts so `casmi.data.test_set` never crashes on a malformed hidden scan.
-    raw_adds = df["adduct"].to_list()
-    valid_mask = [bool(a is not None and str(a).strip() and parse_adduct(str(a).strip()) is not None) for a in raw_adds]
-    n_dropped = len(valid_mask) - sum(valid_mask)
-    if n_dropped > 0:
-        stamp(f"hardened test.parquet: dropped {n_dropped}/{len(valid_mask)} scan rows with null/unparseable adduct")
-        df = df.filter(pl.Series("_valid_adduct", valid_mask, dtype=pl.Boolean))
+    types = {"str": pl.String, "float": pl.Float64, "list": pl.List(pl.Float64)}
+    t = pl.read_parquet(test)
+    changes: dict[str, int] = {}
+    for name, kind in SCHEMA.items():
+        dtype = types[kind]
+        if name not in t.columns:
+            t = t.with_columns(pl.lit(None, dtype).alias(name))
+            changes[f"column {name} added"] = t.height
+        elif (was := t.schema[name]) != dtype:
+            column = pl.col(name)
+            if kind == "list" and not isinstance(t.schema[name], pl.List):
+                column = (
+                    pl.when(column.is_null())
+                    .then(None)
+                    .otherwise(pl.concat_list(column.cast(pl.Float64, strict=False)))
+                )
+            t = t.with_columns(column.cast(dtype, strict=False).alias(name))
+            changes[f"column {name} cast from {was}"] = t.height
+    t = t.select(*SCHEMA, *(c for c in t.columns if c not in SCHEMA))
+    readable = pl.Series([parses(a) for a in t["adduct"].to_list()], dtype=pl.Boolean)
+    keep = t.select(
+        pl.col("molecule_id").is_not_null()
+        & pl.lit(readable)
+        & (pl.col("precursor_mz").is_finite() & (pl.col("precursor_mz") > 0)).fill_null(False)
+    )[:, 0]
+    if not keep.all():
+        changes["rows dropped (no molecule id, an adduct that does not parse, or no precursor)"] = int((~keep).sum())
+        t = t.filter(keep)
+    mz, inten = pl.col("ms2_mzs"), pl.col("ms2_normalized_intensities")
+    whole = (
+        mz.is_not_null()
+        & inten.is_not_null()
+        & (mz.list.len() == inten.list.len())
+        & mz.list.eval(pl.element().is_finite().fill_null(False)).list.all()
+        & inten.list.eval(pl.element().is_finite().fill_null(False)).list.all()
+    )
+    broken = t.select(~whole)[:, 0]
+    if broken.any():
+        changes["peak lists made whole (null, unequal lengths, or null or non-finite values)"] = int(broken.sum())
+        rows = t.with_row_index("_row").with_columns(
+            mz.fill_null(pl.lit([], pl.List(pl.Float64))), inten.fill_null(pl.lit([], pl.List(pl.Float64)))
+        )
+        n = pl.min_horizontal(mz.list.len(), inten.list.len())
+        peaks = (
+            rows.select("_row", mz.list.head(n), inten.list.head(n))
+            .explode("ms2_mzs", "ms2_normalized_intensities", empty_as_null=True)
+            .filter(pl.col("ms2_mzs").is_finite() & pl.col("ms2_normalized_intensities").is_finite())
+            .group_by("_row")
+            .agg("ms2_mzs", "ms2_normalized_intensities")
+        )
+        t = (
+            rows.drop("ms2_mzs", "ms2_normalized_intensities")
+            .join(peaks, on="_row", how="left", maintain_order="left")
+            .with_columns(mz.fill_null(pl.lit([], pl.List(pl.Float64))), inten.fill_null(pl.lit([], pl.List(pl.Float64))))
+            .sort("_row")
+            .drop("_row")
+            .select(t.columns)
+        )
+    sid = pl.col("spectrum_id")
+    if t["spectrum_id"].null_count() or t["spectrum_id"].is_duplicated().any():
+        changes["spectrum ids made unique"] = int(t["spectrum_id"].null_count() + t["spectrum_id"].is_duplicated().sum())
+        t = t.with_columns(sid.fill_null(pl.format("spectrum-{}", pl.int_range(pl.len()))))
+        t = t.with_columns(
+            pl.when(pl.int_range(pl.len()).over(sid) > 0)
+            .then(pl.format("{}~{}", sid, pl.int_range(pl.len()).over(sid)))
+            .otherwise(sid)
+            .alias("spectrum_id")
+        )
+    if not changes:
+        stamp("test set read as given")
+        return test
     out.parent.mkdir(parents=True, exist_ok=True)
-    df.write_parquet(out)
+    t.write_parquet(out)
+    stamp(f"test set hardened ({t.height} rows kept): {json.dumps(changes)}")
     return out
 
 
@@ -283,6 +383,34 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--rerun", action="store_true", help="True on competition scoring reruns")
     return ap
+
+
+def _validate_stage_a_fallback_events(events: list[dict], *, n_test: int) -> tuple[list[dict], int]:
+    """Fail closed on any stage-wide Stage-A fallback/exception; allow only bounded per-query fallbacks."""
+    fb_events = [e for e in events if e.get("event") in ("fell_back", "raised")]
+    max_sa_fallbacks = max(5, int(0.05 * max(0, int(n_test))))
+    total_affected = 0
+    for ev in fb_events:
+        # Must carry an explicit per-query affected count or per-query ID; otherwise treat as stage-wide and fail closed!
+        explicit_count: int | None = None
+        for k in ("n_affected_queries", "affected_queries", "n_queries"):
+            v = ev.get(k)
+            if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                explicit_count = int(v)
+                break
+        if explicit_count is None and (ev.get("qid") is not None or ev.get("molecule_id") is not None):
+            explicit_count = 1
+        if explicit_count is None:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-A: stage-wide fallback/exception event (no explicit per-query count): {ev}"
+            )
+        total_affected += explicit_count
+    if total_affected > max_sa_fallbacks:
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-A: w1.py recorded {total_affected} affected fallback queries "
+            f"(limit <= {max_sa_fallbacks} for n_test={n_test}): {fb_events[:20]}"
+        )
+    return fb_events, total_affected
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -344,9 +472,13 @@ def main(argv: list[str] | None = None) -> int:
     stamp(f"Launching Stage-A w1.py (mode={mode}, workers={args.workers})...")
     subprocess.run(w1_cmd, check=True, cwd=args.tree, env=base_env)
 
-    fallbacks = [e["stage"] for e in _events(ledger) if e.get("event") in ("fell_back", "raised")]
+    n_test_sample = max(0, sum(1 for line in args.sample.read_text().splitlines() if line.strip()) - 1) if args.sample.is_file() else 0
+    fallbacks, n_fallback_queries = _validate_stage_a_fallback_events(_events(ledger), n_test=n_test_sample)
     if fallbacks:
-        raise RuntimeError(f"FAIL-CLOSED Stage-A: w1.py recorded fallback/exception events: {fallbacks}")
+        stamp(
+            f"Stage-A accepted {n_fallback_queries} bounded per-query fallbacks "
+            f"across {len(fallbacks)} events (limit={max(5, int(0.05 * n_test_sample))})"
+        )
 
     queries_p = args.tree / "data/test/queries.parquet"
     spectra_p = args.tree / "data/test/spectra_store"
@@ -366,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
         "db_structures": str(args.tree / "data/db/structures.parquet") if (args.tree / "data/db/structures.parquet").is_file() else "",
         "ledger": str(ledger),
         "stage_a_fallbacks": fallbacks,
+        "stage_a_fallback_queries": n_fallback_queries,
     }
     args.out_receipt.parent.mkdir(parents=True, exist_ok=True)
     args.out_receipt.write_text(json.dumps(rec, indent=2) + "\n")
