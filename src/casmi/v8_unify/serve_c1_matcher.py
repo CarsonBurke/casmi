@@ -787,6 +787,19 @@ def score_c1_matcher_live(
                 if not np.isfinite(arr_c).all():
                     raise RuntimeError(f"C1 matcher produced non-finite {chk_col} values")
 
+    _extra_c1_agg = [
+        pl.col(c).max().alias(c)
+        for c in (
+            "c1_logit",
+            "c1_marg_logit",
+            "c1_max_pair_logit",
+            "c1_match_frac",
+            "c1_compat_pol_match_frac",
+            "c1_compat_add_match_frac",
+            "c1_compat_ce_match_frac",
+        )
+        if c in c1_df.columns
+    ]
     c1_boost = (
         c1_df.with_columns(
             pl.when((pl.col("c1_max_n_matched") >= min_peaks) & (pl.col("c1_prob") >= prob_thresh))
@@ -799,6 +812,7 @@ def score_c1_matcher_live(
             pl.col("_c1_boost").max().alias("_c1_boost"),
             pl.col("c1_prob").max().alias("c1_prob"),
             pl.col("c1_max_n_matched").max().alias("c1_max_n_matched"),
+            *_extra_c1_agg,
         )
         .with_columns(pl.col("bag_id").cast(pl.Int64).alias("qid"), pl.col("key").cast(pl.String).alias("__c1_key"))
     )

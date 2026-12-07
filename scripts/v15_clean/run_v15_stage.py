@@ -413,6 +413,7 @@ def main(argv: list[str] | None = None) -> int:
         out_receipt=args.out_receipt,
         secondary_issuer_model_dir=cfg.secondary_issuer_model_dir,
         secondary_issuer_weight=cfg.secondary_issuer_weight,
+        require_c1_blend=(cfg.c1_v7_ckpt is not None),
     )
     total_wall = round(time.monotonic() - t0, 2)
     rec["total_stage_b_wall_s"] = total_wall

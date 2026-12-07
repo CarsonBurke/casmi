@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
 from casmi.specworld.data import check_unsealed  # noqa: E402
 from casmi.specworld.exact_key_issuer import UnifiedExactKeyIssuer  # noqa: E402
 from casmi.v8_unify.decision import make_family_folds  # noqa: E402
+from casmi.v15_clean.serve import blend_multi_issuer_log_posteriors  # noqa: E402
 from scripts.specworld.train_eval_clean_slim_issuer import (  # noqa: E402
     CLEAN_SLATES_DIR,
     ENRICHED_SLATES_DIR,
@@ -29,9 +30,7 @@ from scripts.specworld.train_eval_clean_slim_issuer import (  # noqa: E402
     _count_r1_theft,
     _eval_scores_mrr_at_25,
     _override_c1_scores,
-    _resolve_panel_plugin_parquets,
     _run_terminal_swapguard,
-    _verified_e2e_eq_parquet,
     _w1_slices,
 )
 from scripts.specworld.train_eval_exact_key_issuer import (  # noqa: E402
@@ -106,31 +105,31 @@ def _score_member_panel(
 def _blend_log_posteriors(
     log_ps: list[np.ndarray],
     weights: list[float],
+    df: pl.DataFrame,
     *,
     mode: str = "linear_prob",
 ) -> np.ndarray:
-    """Blend per-row log-posteriors across ensemble members.
+    """Exact per-query canonical-`metric_key`-deduplicated `log_softmax` late posterior ensemble."""
+    return blend_multi_issuer_log_posteriors(
+        log_ps,
+        weights,
+        qids=df["qid"].to_numpy(),
+        metric_keys=df["metric_key"].to_list(),
+        mode=mode,
+    )
 
-    `linear_prob`: log(sum_m w_m * exp(lk_m)) (exact Bayesian posterior mixture).
-    `log_pool`:    sum_m w_m * lk_m (geometric mean / log-opinion pool).
-    """
-    ws = np.asarray(weights, dtype=np.float64)
-    ws = ws / ws.sum()
-    if mode == "log_pool":
-        out = np.zeros_like(log_ps[0], dtype=np.float64)
-        for w, lp in zip(ws, log_ps, strict=True):
-            out += w * np.where(lp > -1e8, lp, -40.0)
-        return out
-    probs = np.zeros_like(log_ps[0], dtype=np.float64)
-    for w, lp in zip(ws, log_ps, strict=True):
-        valid = lp > -1e8
-        p = np.zeros_like(lp, dtype=np.float64)
-        p[valid] = np.exp(np.clip(lp[valid], -60.0, 20.0))
-        probs += w * p
-    out = np.full_like(probs, -1e9, dtype=np.float64)
-    pos = probs > 0.0
-    out[pos] = np.log(np.maximum(probs[pos], 1e-300))
-    return out
+
+def _is_c1_counterfactual_zeroed(df: pl.DataFrame) -> bool:
+    """Detect when `_count_c1_counterfactual_r1_flips` has zeroed C1 columns so we never reload C1 sidecars."""
+    if df.is_empty() or "c1_prob" not in df.columns:
+        return False
+    max_p = float(df["c1_prob"].cast(pl.Float64).fill_null(0.0).max() or 0.0)
+    max_nm = (
+        int(df["c1_max_n_matched"].cast(pl.Int64).fill_null(0).max() or 0)
+        if "c1_max_n_matched" in df.columns
+        else 0
+    )
+    return max_p == 0.0 and max_nm == 0
 
 
 class _LateEnsembleSwapGuardAdapter:
@@ -170,15 +169,17 @@ class _LateEnsembleSwapGuardAdapter:
         elif df.height in self.panel_by_height:
             panel = self.panel_by_height[df.height]
 
+        c1_zeroed_cf = _is_c1_counterfactual_zeroed(df)
         lps: list[np.ndarray] = []
         auds: list[dict[str, Any]] = []
         for m, sp in zip(self.models, self.specs, strict=True):
-            df_c1 = _panel_df_with_c1(df, sp.c1_scores_dir, panel)
+            # Genuine SwapGuard counterfactual: NEVER reload C1 sidecars when caller zeroed C1!
+            df_c1 = df if c1_zeroed_cf else _panel_df_with_c1(df, sp.c1_scores_dir, panel)
             plugs = _panel_plugs(sp, panel)
             _, _, sc, aud = m.issue_top25(df_c1, k=25, physics_only=physics_only, extra_physics_parquets=plugs)
             lps.append(sc)
             auds.append(aud)
-        blended = _blend_log_posteriors(lps, self.weights, mode=self.mode)
+        blended = _blend_log_posteriors(lps, self.weights, df, mode=self.mode)
         ws = np.asarray(self.weights, dtype=np.float64)
         ws = ws / ws.sum()
         agg_aud = {
@@ -408,9 +409,9 @@ def main() -> None:
 
     # Arm 9A: 2-way 50/50 Late Posterior Ensemble (v16 + v17 Arm 4)
     w_9a = [0.5, 0.5]
-    s_w1_9a = _blend_log_posteriors([w1_lps[1], w1_lps[2]], w_9a, mode="linear_prob")
-    s_h1_9a = _blend_log_posteriors([h1_lps[1], h1_lps[2]], w_9a, mode="linear_prob")
-    s_np_9a = _blend_log_posteriors([np_lps[1], np_lps[2]], w_9a, mode="linear_prob")
+    s_w1_9a = _blend_log_posteriors([w1_lps[1], w1_lps[2]], w_9a, w1_df, mode="linear_prob")
+    s_h1_9a = _blend_log_posteriors([h1_lps[1], h1_lps[2]], w_9a, h1_df, mode="linear_prob")
+    s_np_9a = _blend_log_posteriors([np_lps[1], np_lps[2]], w_9a, np_df, mode="linear_prob")
     ad_9a = _LateEnsembleSwapGuardAdapter([models[1], models[2]], [specs[1], specs[2]], w_9a, panel_by_h, mode="linear_prob")
     _eval_and_save(
         "Arm 9A (2-way 50/50 Linear Posterior: v16 SU34 + v17 Arm4 SU35.1)",
@@ -422,9 +423,9 @@ def main() -> None:
 
     # Arm 9B: 3-way 1/3 Late Posterior Ensemble (v15 + v16 + v17 Arm 4)
     w_9b = [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]
-    s_w1_9b = _blend_log_posteriors(w1_lps, w_9b, mode="linear_prob")
-    s_h1_9b = _blend_log_posteriors(h1_lps, w_9b, mode="linear_prob")
-    s_np_9b = _blend_log_posteriors(np_lps, w_9b, mode="linear_prob")
+    s_w1_9b = _blend_log_posteriors(w1_lps, w_9b, w1_df, mode="linear_prob")
+    s_h1_9b = _blend_log_posteriors(h1_lps, w_9b, h1_df, mode="linear_prob")
+    s_np_9b = _blend_log_posteriors(np_lps, w_9b, np_df, mode="linear_prob")
     ad_9b = _LateEnsembleSwapGuardAdapter(models, specs, w_9b, panel_by_h, mode="linear_prob")
     _eval_and_save(
         "Arm 9B (3-way 1/3 Linear Posterior: v15 SU33 + v16 SU34 + v17 Arm4 SU35.1)",
@@ -439,9 +440,9 @@ def main() -> None:
         ("Diag 9A-logpool (50/50 v16+Arm4)", [1, 2], w_9a),
         ("Diag 9B-logpool (1/3 v15+v16+Arm4)", [0, 1, 2], w_9b),
     ]:
-        sw = _blend_log_posteriors([w1_lps[i] for i in idx_list], ws, mode="log_pool")
-        sh = _blend_log_posteriors([h1_lps[i] for i in idx_list], ws, mode="log_pool")
-        sn = _blend_log_posteriors([np_lps[i] for i in idx_list], ws, mode="log_pool")
+        sw = _blend_log_posteriors([w1_lps[i] for i in idx_list], ws, w1_df, mode="log_pool")
+        sh = _blend_log_posteriors([h1_lps[i] for i in idx_list], ws, h1_df, mode="log_pool")
+        sn = _blend_log_posteriors([np_lps[i] for i in idx_list], ws, np_df, mode="log_pool")
         rw, _ = _eval_scores_mrr_at_25(w1_df, sw, w1_owners)
         rh, _ = _eval_scores_mrr_at_25(h1_df, sh, h1_owners)
         rn, _ = _eval_scores_mrr_at_25(np_df, sn, np_owners)

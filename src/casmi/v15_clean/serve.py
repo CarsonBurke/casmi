@@ -1858,6 +1858,27 @@ def _score_isodiff_v3_live(
     }
 
 
+RICH_C1_SUFFIXES: tuple[str, ...] = (
+    "prob",
+    "max_n_matched",
+    "verified",
+    "marg_logit",
+    "max_pair_logit",
+    "match_frac",
+    "compat_pol_match_frac",
+    "compat_add_match_frac",
+    "compat_ce_match_frac",
+)
+
+_C1_LOGIT_SUFFIXES: tuple[str, ...] = ("marg_logit", "max_pair_logit")
+_C1_FRAC_SUFFIXES: tuple[str, ...] = (
+    "match_frac",
+    "compat_pol_match_frac",
+    "compat_add_match_frac",
+    "compat_ce_match_frac",
+)
+
+
 def blend_c1_calibrated_logits(
     p_primary: np.ndarray,
     p_secondary: np.ndarray,
@@ -1885,29 +1906,127 @@ def blend_c1_calibrated_logits(
     return out
 
 
+def _blend_optional_c1_float(a: np.ndarray, b: np.ndarray, *, weight_secondary: float = 0.5) -> np.ndarray:
+    """Blend optional C1 float arrays (e.g. marg_logit/max_pair_logit), preserving NaN where both unscored."""
+    aa = np.asarray(a, dtype=np.float64)
+    bb = np.asarray(b, dtype=np.float64)
+    w = float(weight_secondary)
+    fa = np.isfinite(aa)
+    fb = np.isfinite(bb)
+    out = np.full_like(aa, np.nan, dtype=np.float64)
+    both = fa & fb
+    if np.any(both):
+        out[both] = (1.0 - w) * aa[both] + w * bb[both]
+    only_a = fa & ~fb
+    if np.any(only_a):
+        out[only_a] = aa[only_a]
+    only_b = ~fa & fb
+    if np.any(only_b):
+        out[only_b] = bb[only_b]
+    return out
+
+
 def blend_late_issuer_log_posteriors(
     log_p_primary: np.ndarray,
     log_p_secondary: np.ndarray,
     *,
+    qids: np.ndarray | Sequence[int] | None = None,
+    metric_keys: Sequence[str] | None = None,
     weight_secondary: float = 0.5,
 ) -> np.ndarray:
-    """Exact Bayesian linear posterior mixture `log((1 - w) * P_1 + w * P_2)` for Arm 9A."""
-    lp1 = np.asarray(log_p_primary, dtype=np.float64)
-    lp2 = np.asarray(log_p_secondary, dtype=np.float64)
-    w = float(weight_secondary)
-    p1 = np.zeros_like(lp1, dtype=np.float64)
-    p2 = np.zeros_like(lp2, dtype=np.float64)
-    v1 = lp1 > -1e8
-    v2 = lp2 > -1e8
-    if np.any(v1):
-        p1[v1] = np.exp(np.clip(lp1[v1], -60.0, 20.0))
-    if np.any(v2):
-        p2[v2] = np.exp(np.clip(lp2[v2], -60.0, 20.0))
-    p_ens = (1.0 - w) * p1 + w * p2
-    out = np.full_like(p_ens, -1e9, dtype=np.float64)
-    pos = p_ens > 0.0
-    if np.any(pos):
-        out[pos] = np.log(np.maximum(p_ens[pos], 1e-300))
+    """Exact per-query canonical-`metric_key`-deduplicated, `log_softmax`-normalized 50/50 posterior mixture.
+
+    For each query `q` and each member `m`, deduplicates rows by canonical `metric_key`
+    (`max(log_p)` among valid rows `> -1e8`), normalizes via exact `log_softmax`
+    (`lp - logsumexp(lp)`) so `sum_k P_m(k | q) == 1.0` strictly per query (100% invariant
+    to arbitrary per-query additive offsets), then computes `log((1 - w) * P_1 + w * P_2)`.
+    """
+    return blend_multi_issuer_log_posteriors(
+        [np.asarray(log_p_primary, dtype=np.float64), np.asarray(log_p_secondary, dtype=np.float64)],
+        [1.0 - float(weight_secondary), float(weight_secondary)],
+        qids=qids,
+        metric_keys=metric_keys,
+    )
+
+
+def blend_multi_issuer_log_posteriors(
+    log_ps: Sequence[np.ndarray],
+    weights: Sequence[float],
+    *,
+    qids: np.ndarray | Sequence[int] | None = None,
+    metric_keys: Sequence[str] | None = None,
+    mode: str = "linear_prob",
+) -> np.ndarray:
+    """Per-query canonical-`metric_key`-deduplicated `log_softmax` late posterior ensemble."""
+    n = len(log_ps[0])
+    ws = np.asarray(weights, dtype=np.float64)
+    ws = ws / ws.sum()
+    if qids is None or metric_keys is None:
+        # Single-group fallback when caller passes a single query without qid/key arrays
+        q_arr = np.zeros(n, dtype=np.int64)
+        k_list = [str(i) for i in range(n)]
+    else:
+        q_arr = np.asarray(qids, dtype=np.int64)
+        k_list = [str(k) for k in metric_keys]
+
+    out = np.full(n, -1e9, dtype=np.float64)
+    # Group row indices by qid
+    q_to_rows: dict[int, list[int]] = {}
+    for idx, q in enumerate(q_arr.tolist()):
+        q_to_rows.setdefault(int(q), []).append(idx)
+
+    for rows in q_to_rows.values():
+        # Per-member deduplicated max log_p per canonical metric_key -> exact log_softmax simplex
+        union_keys: list[str] = []
+        seen_k: set[str] = set()
+        per_member_prob: list[dict[str, float]] = []
+        per_member_logp: list[dict[str, float]] = []
+        for lp in log_ps:
+            best_k: dict[str, float] = {}
+            for r in rows:
+                v = float(lp[r])
+                if v <= -1e8 or not np.isfinite(v):
+                    continue
+                mk = k_list[r]
+                prev = best_k.get(mk)
+                if prev is None or v > prev:
+                    best_k[mk] = v
+            if not best_k:
+                per_member_prob.append({})
+                per_member_logp.append({})
+                continue
+            ks = list(best_k.keys())
+            vals = np.array([best_k[mk] for mk in ks], dtype=np.float64)
+            mx = float(np.max(vals))
+            lse = mx + float(np.log(np.sum(np.exp(np.clip(vals - mx, -700.0, 0.0)))))
+            norm_lp = vals - lse
+            probs = np.exp(np.clip(norm_lp, -700.0, 0.0))
+            per_member_prob.append({mk: float(p) for mk, p in zip(ks, probs, strict=True)})
+            per_member_logp.append({mk: float(lv) for mk, lv in zip(ks, norm_lp, strict=True)})
+            for mk in ks:
+                if mk not in seen_k:
+                    seen_k.add(mk)
+                    union_keys.append(mk)
+
+        if not union_keys:
+            continue
+        ens_lp: dict[str, float] = {}
+        if mode == "log_pool":
+            for mk in union_keys:
+                s = 0.0
+                for w, lp_map in zip(ws, per_member_logp, strict=True):
+                    s += float(w) * float(lp_map.get(mk, -40.0))
+                ens_lp[mk] = s
+        else:
+            for mk in union_keys:
+                p_mix = 0.0
+                for w, p_map in zip(ws, per_member_prob, strict=True):
+                    p_mix += float(w) * float(p_map.get(mk, 0.0))
+                ens_lp[mk] = float(np.log(max(p_mix, 1e-300))) if p_mix > 0.0 else -1e9
+        for r in rows:
+            mk = k_list[r]
+            if mk in ens_lp:
+                out[r] = ens_lp[mk]
     return out
 
 
@@ -1917,10 +2036,8 @@ def _attach_c1_scores_to_slate(
     *,
     col_prefix: str = "c1_",
 ) -> pl.DataFrame:
-    """Join `score_c1_matcher_live` output onto `scored` via canonical `metric_key` then `ik14`."""
-    p_col = f"{col_prefix}prob"
-    pk_col = f"{col_prefix}max_n_matched"
-    v_col = f"{col_prefix}verified"
+    """Join ALL `C1JointModel` columns from `score_c1_matcher_live` via canonical `metric_key` then `ik14`."""
+    target_cols = [f"{col_prefix}{s}" for s in RICH_C1_SUFFIXES]
     if c1_df.height > 0:
         c1_key_col = "key" if "key" in c1_df.columns else ("__c1_key" if "__c1_key" in c1_df.columns else "ik14")
         c1_ver_expr = (
@@ -1928,51 +2045,56 @@ def _attach_c1_scores_to_slate(
             if "c1_verified" in c1_df.columns
             else ((pl.col("c1_prob").cast(pl.Float64) >= 0.65) & (pl.col("c1_max_n_matched").cast(pl.Int32) >= 2))
         )
-        c1_join = c1_df.select(
+        sel_exprs: list[pl.Expr] = [
             pl.col("qid").cast(pl.Int64),
             pl.col(c1_key_col).cast(pl.String).alias("__c1_k"),
-            pl.col("c1_prob").cast(pl.Float64),
-            pl.col("c1_max_n_matched").cast(pl.Int32),
-            c1_ver_expr.alias("c1_verified"),
-        ).unique(["qid", "__c1_k"], keep="first")
-        c1_mk = c1_join.rename(
-            {
-                "__c1_k": "metric_key",
-                "c1_prob": "_c1_prob_mk",
-                "c1_max_n_matched": "_c1_peaks_mk",
-                "c1_verified": "_c1_ver_mk",
-            }
-        )
-        c1_ik = c1_join.rename(
-            {
-                "__c1_k": "ik14",
-                "c1_prob": "_c1_prob_ik",
-                "c1_max_n_matched": "_c1_peaks_ik",
-                "c1_verified": "_c1_ver_ik",
-            }
-        )
+            pl.col("c1_prob").cast(pl.Float64).alias("prob"),
+            pl.col("c1_max_n_matched").cast(pl.Int32).alias("max_n_matched"),
+            c1_ver_expr.alias("verified"),
+        ]
+        for s in _C1_LOGIT_SUFFIXES:
+            src_c = f"c1_{s}"
+            if src_c in c1_df.columns:
+                sel_exprs.append(pl.col(src_c).cast(pl.Float64).alias(s))
+            else:
+                sel_exprs.append(pl.lit(float("nan"), dtype=pl.Float64).alias(s))
+        for s in _C1_FRAC_SUFFIXES:
+            src_c = f"c1_{s}"
+            if src_c in c1_df.columns:
+                sel_exprs.append(pl.col(src_c).cast(pl.Float64).alias(s))
+            else:
+                sel_exprs.append(pl.lit(0.0, dtype=pl.Float64).alias(s))
+        c1_join = c1_df.select(sel_exprs).unique(["qid", "__c1_k"], keep="first")
+        mk_ren = {"__c1_k": "metric_key", **{s: f"_c1mk_{s}" for s in RICH_C1_SUFFIXES}}
+        ik_ren = {"__c1_k": "ik14", **{s: f"_c1ik_{s}" for s in RICH_C1_SUFFIXES}}
+        c1_mk = c1_join.rename(mk_ren)
+        c1_ik = c1_join.rename(ik_ren)
+        drop_tmp = [f"_c1mk_{s}" for s in RICH_C1_SUFFIXES] + [f"_c1ik_{s}" for s in RICH_C1_SUFFIXES]
         out = (
-            scored.drop([c for c in (p_col, pk_col, v_col) if c in scored.columns])
+            scored.drop([c for c in target_cols if c in scored.columns])
             .join(c1_mk, on=["qid", "metric_key"], how="left")
             .join(c1_ik, on=["qid", "ik14"], how="left")
-            .with_columns(
-                pl.coalesce(["_c1_prob_mk", "_c1_prob_ik"]).alias(p_col),
-                pl.coalesce(["_c1_peaks_mk", "_c1_peaks_ik"]).alias(pk_col),
-                pl.coalesce(["_c1_ver_mk", "_c1_ver_ik"]).alias(v_col),
-            )
-            .drop("_c1_prob_mk", "_c1_peaks_mk", "_c1_ver_mk", "_c1_prob_ik", "_c1_peaks_ik", "_c1_ver_ik")
+            .with_columns([pl.coalesce([f"_c1mk_{s}", f"_c1ik_{s}"]).alias(f"{col_prefix}{s}") for s in RICH_C1_SUFFIXES])
+            .drop(drop_tmp)
         )
     else:
-        out = scored.with_columns(
-            pl.lit(0.0, dtype=pl.Float64).alias(p_col),
-            pl.lit(0, dtype=pl.Int32).alias(pk_col),
-            pl.lit(False, dtype=pl.Boolean).alias(v_col),
-        )
-    return out.with_columns(
-        pl.col(p_col).fill_null(0.0),
-        pl.col(pk_col).fill_null(0),
-        pl.col(v_col).fill_null(False),
-    )
+        lit_exprs: list[pl.Expr] = [
+            pl.lit(0.0, dtype=pl.Float64).alias(f"{col_prefix}prob"),
+            pl.lit(0, dtype=pl.Int32).alias(f"{col_prefix}max_n_matched"),
+            pl.lit(False, dtype=pl.Boolean).alias(f"{col_prefix}verified"),
+            *[pl.lit(float("nan"), dtype=pl.Float64).alias(f"{col_prefix}{s}") for s in _C1_LOGIT_SUFFIXES],
+            *[pl.lit(0.0, dtype=pl.Float64).alias(f"{col_prefix}{s}") for s in _C1_FRAC_SUFFIXES],
+        ]
+        out = scored.drop([c for c in target_cols if c in scored.columns]).with_columns(lit_exprs)
+
+    fill_exprs: list[pl.Expr] = [
+        pl.col(f"{col_prefix}prob").fill_null(0.0),
+        pl.col(f"{col_prefix}max_n_matched").fill_null(0),
+        pl.col(f"{col_prefix}verified").fill_null(False),
+        *[pl.col(f"{col_prefix}{s}").fill_null(float("nan")) for s in _C1_LOGIT_SUFFIXES],
+        *[pl.col(f"{col_prefix}{s}").fill_null(0.0) for s in _C1_FRAC_SUFFIXES],
+    ]
+    return out.with_columns(fill_exprs)
 
 
 def score_v15_shard_live(
@@ -2221,11 +2343,25 @@ def score_v15_shard_live(
             scored["_c1_v7_max_n_matched"].to_numpy().astype(np.int32),
         )
         ver_blend = (p_blend >= 0.65) & (pk_blend >= 2)
-        scored = scored.with_columns(
+        blend_exprs: list[pl.Expr] = [
             pl.Series("c1_blend_prob", p_blend, dtype=pl.Float64),
             pl.Series("c1_blend_max_n_matched", pk_blend, dtype=pl.Int32),
             pl.Series("c1_blend_verified", ver_blend, dtype=pl.Boolean),
-        ).drop("_c1_v7_prob", "_c1_v7_max_n_matched", "_c1_v7_verified")
+        ]
+        for s in _C1_LOGIT_SUFFIXES:
+            b_arr = _blend_optional_c1_float(
+                scored[f"c1_{s}"].to_numpy(),
+                scored[f"_c1_v7_{s}"].to_numpy(),
+                weight_secondary=0.5,
+            )
+            blend_exprs.append(pl.Series(f"c1_blend_{s}", b_arr, dtype=pl.Float64))
+        for s in _C1_FRAC_SUFFIXES:
+            b_arr = 0.5 * (
+                scored[f"c1_{s}"].to_numpy().astype(np.float64)
+                + scored[f"_c1_v7_{s}"].to_numpy().astype(np.float64)
+            )
+            blend_exprs.append(pl.Series(f"c1_blend_{s}", b_arr, dtype=pl.Float64))
+        scored = scored.with_columns(blend_exprs).drop([f"_c1_v7_{s}" for s in RICH_C1_SUFFIXES])
         telemetry["c1_v7"] = {
             "wall_s": round(time.monotonic() - t5b, 2),
             "peak_vram_gib": peak_c1_v7,
@@ -2310,6 +2446,7 @@ def issue_v15_top25_and_submission(
     out_receipt: Path | None = None,
     secondary_issuer_model_dir: Path | None = None,
     secondary_issuer_weight: float = 0.5,
+    require_c1_blend: bool = False,
 ) -> dict[str, Any]:
     """Run CPU `UnifiedExactKeyIssuer` (or `v17 Arm 9A` 2-way late posterior ensemble) and emit `submission.csv` + receipt."""
     t0 = time.monotonic()
@@ -2380,20 +2517,28 @@ def issue_v15_top25_and_submission(
     secondary_diag: dict[str, Any] | None = None
     ensemble_mode = "single_issuer"
     if secondary_issuer_model_dir is not None:
-        df_sec = scored_df
-        if "c1_blend_prob" in scored_df.columns:
-            swap_exprs = [pl.col("c1_blend_prob").alias("c1_prob")]
-            if "c1_blend_max_n_matched" in scored_df.columns:
-                swap_exprs.append(pl.col("c1_blend_max_n_matched").alias("c1_max_n_matched"))
-            if "c1_blend_verified" in scored_df.columns:
-                swap_exprs.append(pl.col("c1_blend_verified").alias("c1_verified"))
-            df_sec = scored_df.with_columns(swap_exprs)
+        req_blend_cols = [f"c1_blend_{s}" for s in RICH_C1_SUFFIXES]
+        present_blend = [c for c in req_blend_cols if c in scored_df.columns]
+        if require_c1_blend or present_blend:
+            missing_blend = [c for c in req_blend_cols if c not in scored_df.columns]
+            if missing_blend:
+                raise ValueError(
+                    f"[issue_v15_top25] FAIL-CLOSED: secondary issuer requires complete C1 v6+v7 blend "
+                    f"columns, missing: {missing_blend} (never silently fall back to c1_v6!)"
+                )
+            df_sec = scored_df.with_columns([pl.col(f"c1_blend_{s}").alias(f"c1_{s}") for s in RICH_C1_SUFFIXES])
+        else:
+            df_sec = scored_df
         _, sec_scores, secondary_diag, n_null_sec = _run_one_issuer(
             secondary_issuer_model_dir, df_sec, tag="secondary"
         )
         n_null_e2e_eq_stagea = max(n_null_e2e_eq_stagea, n_null_sec)
         row_scores = blend_late_issuer_log_posteriors(
-            row_scores, sec_scores, weight_secondary=float(secondary_issuer_weight)
+            row_scores,
+            sec_scores,
+            qids=scored_df["qid"].to_numpy(),
+            metric_keys=scored_df["metric_key"].to_list(),
+            weight_secondary=float(secondary_issuer_weight),
         )
         ensemble_mode = "late_linear_posterior"
         if scored_df.height > 0:
