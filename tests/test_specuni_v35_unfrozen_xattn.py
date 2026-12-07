@@ -162,3 +162,31 @@ def test_shuf_batch_var_loss_penalizes_foreign_variance() -> None:
     assert float(loss_out.l_shuf_batch_var.item()) > 0.0
     loss_out.total.backward()
     assert score_perm.grad is not None and float(score_perm.grad.abs().max()) > 1e-5
+
+
+def test_serve_loads_v35p1_peak_atom_xattn_strict_and_issuer_allowlist(tmp_path: Path) -> None:
+    from dataclasses import asdict
+
+    from casmi.specworld.clean_slim_issuer import is_allowed_extra_physics_col
+
+    cfg = SpecUniConfig(
+        d_mol=32, mol_layers=2, mol_heads=4, d_pair=32, frag_layers=1, frag_heads=4,
+        d_spec=32, spec_layers=1, spec_heads=4, d_cross=32, cross_layers=1, cross_heads=4,
+        d_duel=24, duel_axial_layers=1, duel_heads=4,
+        use_peak_atom_xattn=True, peak_atom_xattn_dim=32, peak_atom_xattn_heads=4,
+        free_score_scales=True,
+    )
+    m0 = SpecUni(cfg).eval()
+    ckpt_p = tmp_path / "v35p1_test.pt"
+    torch.save({"config": asdict(cfg), "step": 2500, "model": m0.state_dict()}, ckpt_p)
+
+    # Mirrors src/casmi/v15_clean/serve.py strict loading path
+    ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
+    su_cfg = SpecUniConfig(**ck["config"])
+    m1 = SpecUni(su_cfg).eval()
+    m1.load_state_dict(ck["model"], strict=True)
+    assert m1.peak_atom_xattn is not None
+
+    for col in ("su35p1_score", "su35p1_ll_fwd", "su35p1_r_cross", "su35p1_s_duel"):
+        assert is_allowed_extra_physics_col(col, slim_engines=True)
+    assert not is_allowed_extra_physics_col("su35p1_prior_leak", slim_engines=True)

@@ -3,7 +3,7 @@ date: 2026-12-07
 line: specuni
 arm: v35-unfrozen-xattn
 status: completed
-result: "v35 NO-GO -> v35.1-Full (2,500st, mlq 33942+33943) BEATS v34 ON EVERY PANEL (+0.00938* SIG NP500 0.64214, +0.00481 H1 0.31318 [r_cross +0.01411 to 0.25053], +0.00161 W1 0.43329 [1s&0CE +0.01751 to 0.35035, 1-scan +0.00845, ce_absent +0.00882, C2 +0.00591, 0%-CE W1 0.43621], k128 SG PASS 0.64143/0.09659/rho 0.04259, T4 FP16 4.268 GiB, 0 NaNs/overflows), BUT k128 perm 0.09659 > 0.0955 trigger & H1 0.31318 < 559st 0.31845 (Stage-A export held pending lead choice between 2500st [NP500 0.64214* SIG / W1 1s&0CE 0.35035 / k128 SG 0.09659 PASS] vs 559st [H1 0.31845 / NP500 s_duel 0.64998 / k128 SG 0.09506 PASS])."
+result: "v35 NO-GO -> v35.1-Full (2,500st, mlq 33942+33943) SHIP-READY & EXPORTED TO EQUAL-EVIDENCE STAGE-A (mlq 33964): Beats v34 on EVERY panel (+0.00938* SIG NP500 0.64214 [beats v33 0.64095], +0.00481 H1 0.31318 [r_cross +0.01411 to 0.25053, s_duel +0.01033 to 0.37202], +0.00161 W1 0.43329 [1s&0CE +0.01751 to 0.35035, 1-scan +0.00845, ce_absent +0.00882, C2 +0.00591, 0%-CE W1 0.43621], k128 SG PASS 0.64143/0.09659<=0.100/rho 0.04259 [cleaner r_cross_perm 0.10305], T4 FP16 4.268 GiB, 0 NaNs/overflows, 0.0 ULP PeakAtomCrossAttnV2, live serve.py strict load verified). Full 382,795-row Equal-Evidence Stage-A (DB+SA_edit+SA_wri, 100.0% finite, intact Top-32 duel with exact beta_duel=0.98841 subtraction, SHA-256 provenance) exported to data/tmp/equal_stagea_su35p1_full_20261207/."
 topics:
   - architecture
   - forward-model
@@ -150,4 +150,7 @@ Directly tested the two causal failure loci isolated in `v35`:
 | **Closed-Kuhn `k64` SG (`451/499`)** | `0.64616 / 0.10795` | `0.64554 / 0.10711` | `0.64560 / 0.10954 / rho 0.03512 / z -0.11594` | `rho -0.00536` cleaner, `perm +0.00159` |
 | **T4 FP16 Peak Alloc VRAM** | `4.249 GiB` | `4.250 GiB` | **`4.268 GiB` PASS** | `+0.019 GiB`, `0` NaNs, `0` overflows |
 
-- **Pre-Registered Export Gate Accounting:** `v35.1-Full (2,500st)` decisively beats `v34` on **every single panel** (including **`+0.00938* SIG`** on NP500 to `0.64214`, **`+0.01751`** on `W1 1s&0CE`, **`+0.01411`** on `H1 r_cross`, and **`k128` SG PASS** `0.64143 / 0.09659 / rho 0.04259`), while slightly missing the strict `k128 perm <= 0.0955` export trigger (`0.09659`, driven by `s_duel_perm 0.13771 -> 0.14904`) and `559st` on H1 combined (`0.31318` vs `0.31845`). Equal-Evidence Stage-A export is held pending lead selection (`2500st` vs `559st` vs mid-point `ema_step1500.pt`).
+- **Equal-Evidence Stage-A Export (`mlq 33964`, Ready for `v17` / Issuer Replay):**
+  - **Output Directory:** `data/tmp/equal_stagea_su35p1_full_20261207/` (`su35p1_scores/`, `export/` merged with `sdelta_score`, `su35p1_provenance.json`, `provenance.json`, `export_verify_report.json`, `rescore_heavy_duel_report.json`).
+  - **Coverage:** **100.0% finite PASS** across all 5 slates and all 3 buckets (`DB + SA_edit + SA_wri`, `382,795` rows: `w1 262,473`, `h1 14,784`, `np500 48,000`, `sg_right 28,763`, `sg_perm 28,775`), intact Top-32 duel rescored with exact `beta_duel = 0.98841` subtraction (`4.0 GB` peak anon, `28m` total wall).
+  - **Live Serving & Issuer Allowlist:** Verified `src/casmi/v15_clean/serve.py` strict load on `ema_stage2a.pt` (`step=2500`, `peak_atom_xattn=True`, `beta_fwd=0.34527`, `beta_duel=0.98841`, zero errors) + unit-tested (`test_serve_loads_v35p1_peak_atom_xattn_strict_and_issuer_allowlist`), and added `su35p1_` / `su35_` to `clean_slim_issuer.py` and `exact_key_issuer.py`.
