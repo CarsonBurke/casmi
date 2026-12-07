@@ -2379,10 +2379,11 @@ class LibOpen2RecipBagSource:
         """Interleave Top-24 big-endian Morgan2-2048 Tanimoto hard same-formula rivals for `owner_oids`."""
         if self.hard_rows is None or n_want <= 0 or not owner_oids:
             return 0
-        # Build interleaved candidate list: top-ranked hardest first (half), then shuffled remaining top-24
+        # Build interleaved candidate list: top-ranked hardest scaffold-preserving near-isomers first (top-8),
+        # then shuffled remaining top-24 so high-Tanimoto (Tan >= 0.70) rivals dominate mixed-slate discrimination.
         cand_pairs: list[tuple[int, int]] = []
         k_width = int(self.hard_rows.shape[1])
-        top_k_fixed = min(4, k_width)
+        top_k_fixed = min(8, k_width)
         for j in range(top_k_fixed):
             for oid in owner_oids:
                 r = int(self.hard_rows[oid, j])

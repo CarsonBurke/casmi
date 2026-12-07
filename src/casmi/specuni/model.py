@@ -2230,9 +2230,15 @@ class SpecUni(nn.Module):
             self.absent_mlp = None
 
         # 6. Unified score combination weights:
-        #    beta_fwd = 1.0 + softplus(raw) >= 1.0 (init 1.0 so step 0 == Forward-v5-v3!)
-        #    beta_ion = softplus(raw) (init 0.35)
-        self.beta_fwd_raw = nn.Parameter(torch.tensor(-15.0))
+        #    When free_score_scales=True (v34+): beta_fwd = softplus(raw) init 0.35 (no >=1.0 floor!)
+        #    and learnable beta_duel = softplus(raw) init 1.0 so s_duel is never drowned by ll_fwd + r_cross.
+        #    Legacy (free_score_scales=False): beta_fwd = 1.0 + softplus(raw) >= 1.0, beta_duel = 1.0.
+        if bool(getattr(cfg, "free_score_scales", False)):
+            self.beta_fwd_raw = nn.Parameter(torch.tensor(math.log(math.expm1(0.35))))
+            self.beta_duel_raw: nn.Parameter | None = nn.Parameter(torch.tensor(math.log(math.expm1(1.0))))
+        else:
+            self.beta_fwd_raw = nn.Parameter(torch.tensor(-15.0))
+            self.beta_duel_raw = None
         self.beta_ion_raw = nn.Parameter(torch.tensor(math.log(math.exp(0.35) - 1.0)))
         self._head1_frozen = False
         self._latent_ce_frozen = False
@@ -2263,7 +2269,15 @@ class SpecUni(nn.Module):
 
     @property
     def beta_fwd(self) -> torch.Tensor:
+        if bool(getattr(self.cfg, "free_score_scales", False)):
+            return F.softplus(self.beta_fwd_raw)
         return 1.0 + F.softplus(self.beta_fwd_raw)
+
+    @property
+    def beta_duel(self) -> torch.Tensor:
+        if self.beta_duel_raw is not None:
+            return F.softplus(self.beta_duel_raw)
+        return self.beta_fwd_raw.new_ones(())
 
     @property
     def beta_ion(self) -> torch.Tensor:
@@ -4945,8 +4959,13 @@ class SpecUni(nn.Module):
         *,
         s_bilat: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Unified score: `beta_fwd * LL_fwd + beta_ion * LL_ion + r_cross + s_duel (+ s_bilat)`."""
-        sc = self.beta_fwd * ll_fwd.float() + self.beta_ion * ll_ion.float() + r_cross.float() + s_duel.float()
+        """Unified score: `beta_fwd * LL_fwd + beta_ion * LL_ion + r_cross + beta_duel * s_duel (+ s_bilat)`."""
+        sc = (
+            self.beta_fwd * ll_fwd.float()
+            + self.beta_ion * ll_ion.float()
+            + r_cross.float()
+            + self.beta_duel * s_duel.float()
+        )
         if s_bilat is not None:
             sc = sc + s_bilat.float()
         return torch.where(cand_valid, sc, torch.zeros_like(sc))
