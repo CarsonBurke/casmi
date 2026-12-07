@@ -2653,3 +2653,49 @@ def test_apply_e2e_eq_partial_stagea_status2_live_tolerance_and_10pct_fail_close
             provenance={},
             shard_telemetry={},
         )
+
+
+def test_v17_dual_prefix_extra_physics_ingestion_and_resolution(tmp_path: Path) -> None:
+    """v17: dual-column extra-physics parquet (su33_* + su35p1_* + sdelta_score) ingests all columns cleanly and resolves su35p1_s_duel first."""
+    from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
+    from casmi.specworld.exact_key_issuer import _resolve_extra_sensor
+
+    df, _, _ = _make_synthetic_slate(n_queries=6, seed=170)
+    rng = np.random.default_rng(170)
+    n = df.height
+    dual_p = tmp_path / "dual_su33_su35p1.parquet"
+    pl.DataFrame(
+        {
+            "qid": df["qid"],
+            "ik14": df["ik14"],
+            "su33_score": rng.normal(0.0, 1.0, size=n),
+            "su33_ll_fwd": rng.normal(-2.0, 1.0, size=n),
+            "su33_r_cross": rng.normal(1.0, 0.5, size=n),
+            "su33_s_duel": rng.normal(0.0, 0.4, size=n),
+            "su35p1_score": rng.normal(0.1, 1.0, size=n),
+            "su35p1_ll_fwd": rng.normal(-2.0, 1.0, size=n),
+            "su35p1_r_cross": rng.normal(0.9, 0.5, size=n),
+            "su35p1_s_duel": rng.normal(0.2, 0.4, size=n),
+            "sdelta_score": rng.normal(0.0, 1.0, size=n).astype(np.float32),
+        }
+    ).write_parquet(dual_p)
+
+    df_enr, extra_cols = attach_extra_physics_parquets(df, [dual_p], slim_engines=True)
+    expected = (
+        "su33_score",
+        "su33_ll_fwd",
+        "su33_r_cross",
+        "su33_s_duel",
+        "su35p1_score",
+        "su35p1_ll_fwd",
+        "su35p1_r_cross",
+        "su35p1_s_duel",
+        "sdelta_score",
+    )
+    assert extra_cols == expected
+    feats = extract_clean_slim_features(df_enr, slim_engines=True, extra_physics_cols=extra_cols)
+    assert any("su33_score" in nm for nm in feats.phys_feat_names)
+    assert any("su35p1_score" in nm for nm in feats.phys_feat_names)
+    resolved = _resolve_extra_sensor(feats.fit_sensor_raws, "su31_s_duel")
+    assert resolved is not None
+    np.testing.assert_allclose(resolved, df_enr["su35p1_s_duel"].to_numpy(), rtol=0.0, atol=1e-12)
