@@ -306,6 +306,37 @@ def _score_fixed_roster_under_panel_spectra(
     }
 
 
+def _validate_reuse_report(
+    prior_rep: dict[str, Any],
+    *,
+    ckpt_sha256: str,
+    top_k: int,
+    max_scans: int,
+    fwd6_input_sha256: dict[str, str],
+) -> None:
+    """Fail-closed cache-key validation for `--reuse-from` (verifies ckpt SHA-256, top_k, max_scans, fwd6 inputs)."""
+    rec_ckpt_sha = prior_rep.get("ckpt_sha256")
+    if not isinstance(rec_ckpt_sha, str) or rec_ckpt_sha != ckpt_sha256:
+        raise RuntimeError(
+            f"FAIL-CLOSED --reuse-from checkpoint SHA-256 mismatch: prior={rec_ckpt_sha!r} != live={ckpt_sha256!r}"
+        )
+    if int(prior_rep.get("top_k", -1)) != int(top_k):
+        raise RuntimeError(
+            f"FAIL-CLOSED --reuse-from top_k mismatch: prior={prior_rep.get('top_k')!r} != live={top_k}"
+        )
+    if int(prior_rep.get("max_scans", -1)) != int(max_scans):
+        raise RuntimeError(
+            f"FAIL-CLOSED --reuse-from max_scans mismatch: prior={prior_rep.get('max_scans')!r} != live={max_scans}"
+        )
+    rec_fwd = prior_rep.get("fwd6v2_input_sha256") or {}
+    for panel, live_h in fwd6_input_sha256.items():
+        if rec_fwd.get(panel) != live_h:
+            raise RuntimeError(
+                f"FAIL-CLOSED --reuse-from fwd6v2 input SHA-256 mismatch on {panel}: "
+                f"prior={rec_fwd.get(panel)!r} != live={live_h!r}"
+            )
+
+
 def _eval_w1_c2_all5_misses(w1_ev: pl.DataFrame, w1_own: pl.DataFrame) -> dict[str, Any]:
     """Measure exact IsoDiff-v3-Fwd6v2 rescue rate on W1 C2 queries missed at Rank 1 by ALL 5 pointwise engines."""
     su33_df = pl.read_parquet(DEFAULT_SU33_SDELTA_DIR / "export/w1.parquet")
@@ -401,14 +432,19 @@ def main() -> None:
         full_by_panel: dict[str, pl.DataFrame] = {}
         per_slate_sha: dict[str, str] = {}
 
+        ckpt_sha256 = _sha256_file(args.ckpt)
+        fwd6_input_sha256 = {panel: _sha256_file(FWD6V2_SCORES_DIR / f"{panel}.parquet") for panel in PANELS}
         prior_rep = None
         if args.reuse_from is not None:
             rep_p = check_unsealed(args.reuse_from) / "eval_report.json"
             prior_rep = json.loads(rep_p.read_text())
-            if str(Path(prior_rep["ckpt"]).resolve()) != str(args.ckpt.resolve()):
-                raise RuntimeError("FAIL-CLOSED --reuse-from checkpoint mismatch!")
-            if int(prior_rep.get("top_k", -1)) != int(args.top_k):
-                raise RuntimeError("FAIL-CLOSED --reuse-from top_k mismatch!")
+            _validate_reuse_report(
+                prior_rep,
+                ckpt_sha256=ckpt_sha256,
+                top_k=args.top_k,
+                max_scans=args.max_scans,
+                fwd6_input_sha256=fwd6_input_sha256,
+            )
 
         for panel in PANELS:
             reused = False
@@ -614,7 +650,9 @@ def main() -> None:
             "passed": sg_passed,
         }
 
-        # Fail-closed: ONLY write raw isodiff_scores/ AND merged_export/ AFTER SwapGuard passes!
+        # Fail-closed: ONLY write raw isodiff_scores/, merged_export/, fixed-roster parquet, & provenance.json AFTER SwapGuard passes!
+        merged_per_slate_sha: dict[str, str] = {}
+        fixed_roster_perm_sha: str | None = None
         if sg_passed:
             for panel in PANELS:
                 p_out = scores_dir / f"{panel}.parquet"
@@ -626,7 +664,39 @@ def main() -> None:
                     merged = base_df.join(full_by_panel[panel], on=["qid", "ik14"], how="left")
                     if merged["isodiff_v3_delta"].null_count() > 0:
                         raise RuntimeError(f"FAIL-CLOSED null isodiff_v3_delta after merge on {panel}!")
-                    merged.write_parquet(merged_dir / f"{panel}.parquet")
+                    m_out = merged_dir / f"{panel}.parquet"
+                    merged.write_parquet(m_out)
+                    merged_per_slate_sha[panel] = _sha256_file(m_out)
+
+            fixed_out = out_dir / "sg_fixed_roster_perm.parquet"
+            fixed_perm_df.write_parquet(fixed_out)
+            fixed_roster_perm_sha = _sha256_file(fixed_out)
+
+            prov_out = {
+                "format": "casmi-isodiff-v3-fwd6v2-provenance-v1",
+                "swapguard_passed": True,
+                "checkpoint_path": str(args.ckpt.resolve()),
+                "checkpoint_sha256": ckpt_sha256,
+                "forward_v6_checkpoint_path": prov["ckpt_path"],
+                "forward_v6_checkpoint_sha256": prov["ckpt_sha256"],
+                "top_k": int(args.top_k),
+                "max_scans": int(args.max_scans),
+                "fwd6v2_input_sha256": fwd6_input_sha256,
+                "per_slate_sha256": per_slate_sha,
+                "merged_per_slate_sha256": merged_per_slate_sha,
+                "fixed_roster_perm_parquet_sha256": fixed_roster_perm_sha,
+                "gate2_summary": {
+                    "sg_right_full_mrr25": sg_right_full_mrr25,
+                    "sg_perm_full_mrr25": sg_perm_full_mrr25,
+                    "standalone_med_rho": indep_rho["med_rho"],
+                    "fixed_roster_med_rho": fixed_rho["med_rho"],
+                    "fixed_roster_n_comparable_qids": fixed_rho["n_comparable_qids"],
+                    "fixed_roster_suppression_ratio": fixed_rho["suppression_ratio"],
+                    "n_active_isodiff_right": n_active_right,
+                    "n_active_isodiff_perm": n_active_perm,
+                },
+            }
+            (out_dir / "provenance.json").write_text(json.dumps(prov_out, indent=2) + "\n")
         else:
             print(
                 f"[SWAPGUARD FAIL] Skipping ALL parquet exports: perm_full_mrr25={sg_perm_full_mrr25:.5f}, "
@@ -635,12 +705,17 @@ def main() -> None:
             )
 
         report = {
-            "ckpt": str(args.ckpt),
+            "ckpt": str(args.ckpt.resolve()),
+            "ckpt_sha256": ckpt_sha256,
             "top_k": args.top_k,
+            "max_scans": args.max_scans,
+            "fwd6v2_input_sha256": fwd6_input_sha256,
             "peak_fp16_vram_gib": peak_vram_gib,
             "wall_s": round(time.monotonic() - t0, 2),
             "provenance": prov,
             "per_slate_sha256": per_slate_sha,
+            "merged_per_slate_sha256": merged_per_slate_sha,
+            "fixed_roster_perm_parquet_sha256": fixed_roster_perm_sha,
             "timings": timings,
             "gate1_standalone": gate1,
             "gate2_swapguard": gate2,

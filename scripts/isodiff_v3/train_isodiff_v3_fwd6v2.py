@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -138,6 +138,43 @@ class _PowerMonitor:
         }
 
 
+def _filter_blocked_wrong_scans(
+    wrong_offsets: np.ndarray,
+    wrong_scans: np.ndarray,
+    donor_qids: np.ndarray,
+    donor_keys: np.ndarray,
+    h2_blocked: set[str],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Rebuild CSR (wrong_offsets, wrong_scans) and donor_qids dropping any H2-blocked or unmapped donor.
+
+    Preserves exact CSR slices for all non-blocked owners without shifting subsequent owners' slices.
+    """
+    n_owners = len(donor_keys)
+    if len(wrong_offsets) != n_owners + 1 or len(donor_qids) != n_owners:
+        raise ValueError(
+            f"wrong_scans shape mismatch: offsets={len(wrong_offsets)} qids={len(donor_qids)} keys={n_owners}"
+        )
+    new_offsets = np.zeros(n_owners + 1, dtype=wrong_offsets.dtype)
+    new_qids = donor_qids.copy()
+    kept_slices: list[np.ndarray] = []
+    n_cleared = 0
+    cursor = 0
+    for oi in range(n_owners):
+        lo = int(wrong_offsets[oi])
+        hi = int(wrong_offsets[oi + 1])
+        if hi > lo:
+            dk = str(donor_keys[oi])
+            if (not dk) or (dk in h2_blocked):
+                new_qids[oi] = -1
+                n_cleared += 1
+            else:
+                kept_slices.append(wrong_scans[lo:hi])
+                cursor += hi - lo
+        new_offsets[oi + 1] = cursor
+    new_scans = np.concatenate(kept_slices) if kept_slices else np.empty(0, dtype=wrong_scans.dtype)
+    return new_offsets, new_scans, new_qids, n_cleared
+
+
 def open_h2_clean_v4_feeds(
     specs: tuple[IsoDiffTileShape, ...],
     h2_blocked: set[str],
@@ -165,6 +202,8 @@ def open_h2_clean_v4_feeds(
     held_keys_set: set[str] = set()
     n_owners_blocked = 0
     n_rivals_blocked = 0
+    n_wrong_donors_cleared = 0
+    fold_donor_keys: list[np.ndarray] = []
 
     for fold in range(4):
         folder = check_unsealed(DEFAULT_MINED / f"fold-{fold}")
@@ -174,6 +213,20 @@ def open_h2_clean_v4_feeds(
         draws, acqs = _open_bank_direct(bdir)
         if not np.array_equal(owners["qid"].to_numpy(), draws.qids):
             raise ValueError(f"fold {fold}: owners/draws qid mismatch")
+
+        # Fail-closed H2-alias embargo filter on prepacked fallback `wrong_scans` donors
+        dk_path = check_unsealed(bdir / "acquisitions/donor_keys.npy")
+        if not dk_path.is_file():
+            raise FileNotFoundError(
+                f"[IsoDiff-v3-Fwd6v2] FAIL-CLOSED missing donor_keys.npy for fold-{fold}: {dk_path}"
+            )
+        donor_keys = np.load(dk_path)
+        new_wo, new_ws, new_dq, n_wd_cleared = _filter_blocked_wrong_scans(
+            acqs.wrong_offsets, acqs.wrong_scans, acqs.donor_qids, donor_keys, h2_blocked
+        )
+        acqs = replace(acqs, wrong_offsets=new_wo, wrong_scans=new_ws, donor_qids=new_dq)
+        n_wrong_donors_cleared += n_wd_cleared
+        fold_donor_keys.append(donor_keys)
 
         held = plateau_roles(owners["component_key"].to_numpy()) if fold == 0 else np.zeros(len(owners), bool)
         if fold == 0:
@@ -242,32 +295,41 @@ def open_h2_clean_v4_feeds(
             flush=True,
         )
 
-    # Dynamic post-filter leak check across ALL surviving eligible owners, rivals, and formula_groups peers!
+    # Dynamic post-filter leak check across ALL surviving eligible owners, rivals, formula_groups peers,
+    # AND fallback `wrong_scans` donor owners!
     leak_owners = 0
     leak_rivals = 0
     leak_peers = 0
-    for feed in feeds:
+    leak_wrong_donors = 0
+    for feed, donor_keys in zip(feeds, fold_donor_keys, strict=True):
         el_mask = feed.hard_proposals[:, 0] >= 0
         if el_mask.any():
             el_keys = feed.truth_keys[el_mask]
             leak_owners += sum(1 for k in el_keys if str(k) in h2_blocked)
+        # Re-verify zero H2-blocked or unmapped fallback wrong_scans donors remain across ALL owners
+        has_wrong = np.diff(feed.acqs.wrong_offsets) > 0
+        for oi in np.flatnonzero(has_wrong).tolist():
+            dk = str(donor_keys[oi])
+            if (not dk) or (dk in h2_blocked):
+                leak_wrong_donors += 1
         hp = feed.hard_proposals
         vhp = hp >= 0
         if vhp.any():
             leak_rivals += sum(1 for k in feed.proposal_keys[hp[vhp]] if str(k) in h2_blocked)
         for idxs in feed.formula_groups.values():
             leak_peers += sum(1 for k in feed.truth_keys[idxs] if str(k) in h2_blocked)
-    total_leaks = leak_owners + leak_rivals + leak_peers
+    total_leaks = leak_owners + leak_rivals + leak_peers + leak_wrong_donors
     if total_leaks != 0:
         raise RuntimeError(
             f"[IsoDiff-v3-Fwd6v2] FAIL-CLOSED post-filter H2 leak detected: "
-            f"owners={leak_owners}, rivals={leak_rivals}, peers={leak_peers}"
+            f"owners={leak_owners}, rivals={leak_rivals}, peers={leak_peers}, wrong_donors={leak_wrong_donors}"
         )
 
     audit = {
         "n_h2_blocked_keys": len(h2_blocked),
         "n_owners_dropped": n_owners_blocked,
         "n_rivals_dropped": n_rivals_blocked,
+        "n_wrong_donors_cleared": n_wrong_donors_cleared,
         "h2_alias_leak_check": total_leaks,
     }
     return JoinedIsoDiffV3Feed(feeds), audit

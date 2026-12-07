@@ -261,12 +261,15 @@ def build_h2_alias_blocked_keys(
 
     seed_blocked: set[str] = set()
     v4_bk_path = check_unsealed(data_root / "tmp/omni_np_v4_20261125/corpus/blocked-keys.parquet")
-    if v4_bk_path.is_file():
-        seed_blocked.update(
-            str(k)
-            for k in pl.read_parquet(v4_bk_path, columns=["metric_key"])["metric_key"].drop_nulls().to_list()
-            if k
+    if not v4_bk_path.is_file():
+        raise FileNotFoundError(
+            f"[IsoDiff-v3-Fwd6v2] FAIL-CLOSED missing required V4 blocked-keys seed file: {v4_bk_path}"
         )
+    seed_blocked.update(
+        str(k)
+        for k in pl.read_parquet(v4_bk_path, columns=["metric_key"])["metric_key"].drop_nulls().to_list()
+        if k
+    )
 
     return _expand_h2_alias_closure(keys_col, aliases_col, canon_col, h2_drop, seed_blocked=seed_blocked)
 

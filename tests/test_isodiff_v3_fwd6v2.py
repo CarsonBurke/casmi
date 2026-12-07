@@ -426,3 +426,84 @@ def test_canonical_first_3owner_tautomer_chain_closure():
     blocked = _expand_h2_alias_closure(keys_col, aliases_col, canon_col, h2_drop)
     assert {"K0", "C01", "K1", "A12", "K2"}.issubset(blocked)
     assert "K3" not in blocked and "C3" not in blocked
+
+
+def _load_script_module(rel_path: str, mod_name: str):
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(mod_name, root / rel_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_reuse_from_rejects_stale_checkpoint_or_params():
+    """Regression test (P1 #2): --reuse-from must fail closed on stale ckpt SHA-256, max_scans, or fwd6 input digest."""
+    mod = _load_script_module("scripts/isodiff_v3/eval_isodiff_v3_fwd6v2.py", "_eval_isodiff_v3_fwd6v2_test")
+    _validate_reuse_report = mod._validate_reuse_report
+
+    base_rep = {
+        "ckpt_sha256": "a" * 64,
+        "top_k": 16,
+        "max_scans": 16,
+        "fwd6v2_input_sha256": {"w1": "b" * 64, "h1": "c" * 64},
+    }
+    # Valid match passes
+    _validate_reuse_report(
+        base_rep,
+        ckpt_sha256="a" * 64,
+        top_k=16,
+        max_scans=16,
+        fwd6_input_sha256={"w1": "b" * 64, "h1": "c" * 64},
+    )
+    # Stale checkpoint SHA rejected
+    with pytest.raises(RuntimeError, match="checkpoint SHA-256 mismatch"):
+        _validate_reuse_report(
+            base_rep,
+            ckpt_sha256="d" * 64,
+            top_k=16,
+            max_scans=16,
+            fwd6_input_sha256={"w1": "b" * 64, "h1": "c" * 64},
+        )
+    # Changed max_scans rejected
+    with pytest.raises(RuntimeError, match="max_scans mismatch"):
+        _validate_reuse_report(
+            base_rep,
+            ckpt_sha256="a" * 64,
+            top_k=16,
+            max_scans=8,
+            fwd6_input_sha256={"w1": "b" * 64, "h1": "c" * 64},
+        )
+    # Changed fwd6 input digest rejected
+    with pytest.raises(RuntimeError, match="fwd6v2 input SHA-256 mismatch"):
+        _validate_reuse_report(
+            base_rep,
+            ckpt_sha256="a" * 64,
+            top_k=16,
+            max_scans=16,
+            fwd6_input_sha256={"w1": "e" * 64, "h1": "c" * 64},
+        )
+
+
+def test_filter_blocked_wrong_scans_csr_preserves_neighbors():
+    """Regression test (P1 #3): filtering H2-blocked wrong_scans donors rebuilds CSR without shifting neighbors."""
+    import numpy as np
+
+    mod = _load_script_module("scripts/isodiff_v3/train_isodiff_v3_fwd6v2.py", "_train_isodiff_v3_fwd6v2_test")
+    _filter_blocked_wrong_scans = mod._filter_blocked_wrong_scans
+
+    # 4 owners: owner 0 clean [10, 11], owner 1 H2-blocked [20, 21, 22], owner 2 empty [], owner 3 clean [30]
+    wo = np.array([0, 2, 5, 5, 6], dtype=np.int64)
+    ws = np.array([10, 11, 20, 21, 22, 30], dtype=np.int64)
+    dq = np.array([100, 200, -1, 300], dtype=np.int64)
+    dk = np.array(["CLEAN0", "H2BLOCK", "", "CLEAN3"])
+
+    new_wo, new_ws, new_dq, n_cleared = _filter_blocked_wrong_scans(wo, ws, dq, dk, {"H2BLOCK"})
+    assert n_cleared == 1
+    assert np.array_equal(new_ws[new_wo[0] : new_wo[1]], np.array([10, 11]))
+    assert len(new_ws[new_wo[1] : new_wo[2]]) == 0
+    assert len(new_ws[new_wo[2] : new_wo[3]]) == 0
+    assert np.array_equal(new_ws[new_wo[3] : new_wo[4]], np.array([30]))
+    assert np.array_equal(new_dq, np.array([100, -1, -1, 300]))
