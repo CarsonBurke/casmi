@@ -1444,7 +1444,11 @@ def run_stage2a(args: argparse.Namespace) -> None:
         new_prefix_list.append("frag_tree_bias.")
     if cfg.use_peak_residual_duel:
         new_prefix_list.append("duel_head.peak_residual_duel.")
-    new_prefixes = tuple(new_prefix_list)
+    override_new = str(getattr(args, "new_only_prefixes", "") or "").strip()
+    if override_new:
+        new_prefixes = tuple(p.strip() for p in override_new.split(",") if p.strip())
+    else:
+        new_prefixes = tuple(new_prefix_list)
     param_groups = build_specuni_param_groups(
         model,
         base_lr=args.lr,
@@ -2715,6 +2719,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--perm-ramp-start", type=int, default=400)
     sp_2a.add_argument("--perm-ramp-steps", type=int, default=800)
     sp_2a.add_argument("--freeze-bottom-gnn", type=int, default=0)
+    sp_2a.add_argument("--new-only-prefixes", type=str, default="", help="Comma-separated module prefixes receiving full base_lr when warm-starting (overrides default new_prefix_list)")
     sp_2a.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False, help="Freeze Head-1 (forward_v5) completely (eval + no_grad + bit-identical EMA)")
     sp_2a.add_argument("--freeze-latent-ce", action=argparse.BooleanOptionalAction, default=False, help="With --freeze-head1, also freeze pretrained latent_ce_est so Head-1 runs 100% under no_grad + Fused Energy Triton")
     sp_2a.add_argument("--prefetch-workers", type=int, default=4, help="CPU prefetch worker threads for Stage-2a batch packing")

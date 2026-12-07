@@ -258,7 +258,7 @@ def _build_train_cli(
         "--domain-weights", str(args.domain_weights),
         "--grad-checkpoint-layers" if args.grad_checkpoint_layers else "--no-grad-checkpoint-layers",
         "--checkpoint-energies" if args.checkpoint_energies else "--no-checkpoint-energies",
-        "--no-freeze-head1",
+        "--freeze-head1" if args.freeze_head1 else "--no-freeze-head1",
         "--freeze-latent-ce",
         "--freeze-bottom-gnn", str(args.freeze_bottom_gnn),
         "--detach-fwd-from-list",
@@ -266,10 +266,10 @@ def _build_train_cli(
         "--head-lr-scale", str(args.head_lr_scale),
         "--backbone-lr-scale", str(args.backbone_lr_scale),
         "--cascade-lr-scale", str(args.cascade_lr_scale),
-        "--l2sp-weight", str(args.l2sp_weight),
-        "--bilat-gen-weight", str(args.bilat_gen_weight),
+        "--l2sp-weight", str(0.0 if args.freeze_head1 else args.l2sp_weight),
+        "--bilat-gen-weight", str(0.0 if args.freeze_head1 else args.bilat_gen_weight),
         "--s3-perm-weight", str(args.perm_weight),
-        "--fwd-perm-weight", str(args.fwd_perm_weight),
+        "--fwd-perm-weight", str(0.0 if args.freeze_head1 else args.fwd_perm_weight),
         "--shuf-batch-var-weight", str(args.shuf_batch_var_weight),
         "--aux-rcross-weight", str(args.aux_rcross_weight),
         "--aux-duel-weight", str(args.aux_duel_weight),
@@ -283,6 +283,8 @@ def _build_train_cli(
         "--compile" if args.compile else "--no-compile",
         "--seed", str(args.seed),
     ]
+    if args.new_only_prefixes:
+        cli.extend(["--new-only-prefixes", str(args.new_only_prefixes)])
     if args.init_ckpt is not None:
         cli.extend(["--init-ckpt", str(args.init_ckpt)])
     return cli
@@ -605,7 +607,9 @@ def main() -> None:
     ap.add_argument("--peak-atom-xattn-heads", type=int, default=4)
     ap.add_argument("--peak-atom-xattn-topk", type=int, default=48)
     ap.add_argument("--peak-atom-xattn-gate-init", type=float, default=0.05)
+    ap.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False)
     ap.add_argument("--freeze-bottom-gnn", type=int, default=3)
+    ap.add_argument("--new-only-prefixes", type=str, default="")
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--head-lr-scale", type=float, default=1.0)
     ap.add_argument("--backbone-lr-scale", type=float, default=0.10)
@@ -691,10 +695,14 @@ def main() -> None:
             s2a_wall = time.monotonic() - t_s2a
             gpu_sum = sampler.summary(skip_first_s=min(90.0, s2a_wall * 0.25))
             ema_p = args.s2a_dir / "ema_stage2a.pt"
-            if not ema_p.is_file() and (args.s2a_dir / "ckpt_last.pt").is_file():
-                # Export EMA snapshot cleanly if stopped early by wall budget
-                ck_last = torch.load(args.s2a_dir / "ckpt_last.pt", map_location="cpu", weights_only=False)
-                torch.save({"config": ck_last["config"], "step": ck_last["step"], "model": ck_last["ema"]}, ema_p)
+            ckpt_last_p = args.s2a_dir / "ckpt_last.pt"
+            if ckpt_last_p.is_file():
+                # Always sync ema_stage2a.pt to latest ckpt_last.pt EMA if stopped early by wall budget
+                ck_last = torch.load(ckpt_last_p, map_location="cpu", weights_only=False)
+                if (not ema_p.is_file()) or (
+                    int(torch.load(ema_p, map_location="cpu", weights_only=False).get("step", -1)) < int(ck_last["step"])
+                ):
+                    torch.save({"config": ck_last["config"], "step": ck_last["step"], "model": ck_last["ema"]}, ema_p)
             if ema_p.is_file():
                 move_rep = _check_weight_movement(args.init_ckpt, ema_p, freeze_bottom_gnn=int(args.freeze_bottom_gnn))
                 prov_out = {

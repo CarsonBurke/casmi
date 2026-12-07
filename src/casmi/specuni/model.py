@@ -1623,7 +1623,9 @@ class SpecUniDuelHead(nn.Module):
                 cand_valid=bag_cand_valid,
             )
         if peak_xattn_duel is not None:
-            Z = Z + peak_xattn_duel.float() * bag_cand_valid[:, :, None].float()
+            px_d = peak_xattn_duel.float()
+            px_d = (px_d - _masked_mean_k(px_d, bag_cand_valid, dim=1)) * bag_cand_valid[:, :, None].float()
+            Z = Z + px_d
         LL = _seg_sum(ll_weight_g[:, None] * ll_diff, group_bag, B, presorted=presorted)
         LL = (LL - _masked_mean_k(LL, bag_cand_valid, dim=1)) * bag_cand_valid.float()
         abs_mass_bag = _seg_sum(alpha_g[:, None] * abs_mass_diff, group_bag, B, presorted=presorted)

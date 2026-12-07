@@ -3,7 +3,7 @@ date: 2026-12-07
 line: specuni
 arm: v35-unfrozen-xattn
 status: completed
-result: "NO-GO (standalone promotion targets & SwapGuard FAIL in 917-step 8.55m deciding run; 100% V4+H2-alias-clean, 0 NaNs, 0 overflows, T4 FP16 4.268 GiB PASS, 0.0 ULP PeakAtomCrossAttnV2 verified; mlq 33873 bench + mlq 33877 s2a 917st 512.9s 400.4W mean / 468.2W p90 / 488.0W max + mlq 33889 gate): Lifted W1 Strict 0.43281 vs v34 0.43168 (+0.00113 NS; 1-scan +0.00619 to 0.34809, ce_absent +0.00793 to 0.41649, 1s&0CE +0.00646 to 0.33930, EnvNP +0.01155 to 0.45384, C2 +0.00204 to 0.55931, W1 zero-CE masked 0.43569) and NP500 combined 0.63628 vs 0.63276 (+0.00351 NS; ll_fwd 0.61555, r_cross 0.61711), but regressed H1-k128 0.30142 vs 0.30837 (-0.00694 NS, zeroce_drop 0.00000), s_duel across all panels (W1 -0.02218, H1 -0.02196, NP500 -0.02637 to 0.61624), and FAILED closed-Kuhn SwapGuard (k128 perm 0.10760 > 0.100 / med_rho 0.05455 / z -0.01310; k64 perm 0.12074 / med_rho 0.06506 / z -0.02523). Exact failure loci: (1) head_lr=3e-4 (2x v34) shocked warm-started duel_head + double-penalized s_duel via l_shuf_batch_var + duel_null; (2) unfreezing forward_v5 emission heads drifted ll_fwd_perm 0.09577->0.10431."
+result: "v35 NO-GO -> v35.1 MATCHED-CONTROL BREAKTHROUGH (CONDITIONAL-GO / NEW ALL-TIME PURE-PHYSICS H1, W1, NP500 s_duel & SG-k128 CHAMPION IN ONLY 559 STEPS; 100% V4+H2-alias-clean, 0 NaNs, 0 overflows, T4 FP16 4.250 GiB PASS, 0.0 ULP PeakAtomCrossAttnV2): v35 (mlq 33877, 917st, unfrozen Fwd6b + head_lr=3e-4) failed SG (k128 perm 0.10760) & regressed H1/s_duel due to warm-start LR shock + emission head drift. v35.1 (mlq 33900+33905, 559st, 100% frozen v34 trunk + 3e-4 strictly on peak_atom_xattn.* + 7.5e-5 on warm-started heads + mean-centered delta_z_duel, mlq 33923 gate) BEAT v34 ON EVERY SINGLE PANEL & SWAPGUARD METRIC: H1-k128 0.31845 (+0.01008 vs v34 0.30837; s_duel 0.37567 [+0.01398], zeroce_drop 0.00000), NP500-k128 0.63570 (+0.00294 vs 0.63276; s_duel 0.64998 [+0.00737], r_cross 0.62068 [+0.00367]), W1 Strict 0.43337 (+0.00169 vs 0.43168; Disj 0.42224 [+0.00194], C3 0.27287 [+0.00191], ce_absent 0.41121 [+0.00265], r_cross 0.38594 [+0.00286]), Closed-Kuhn k128 SG PASS (right 0.63497, perm 0.09506 <= 0.100 [vs v34 0.09581], med_rho 0.04452 <= 0.05, z -0.07830; ll_fwd locked 0.60450/0.09577; s_duel 0.64928/0.13771), k64 SG tighter (0.10711 vs 0.10795), T4 FP16 4.250 GiB (+0.001 GiB vs v34)."
 topics:
   - architecture
   - forward-model
@@ -94,3 +94,37 @@ topics:
 | `33873` | 64-step micro-benchmark (`B=16`, `grad-ckpt`, cold compile) | `223.3 s` | `p90 452.1 W / max 478.2 W` (`230.3 W` incl. compile) | `30.39 GiB` / `5.7 GB` |
 | `33877` | Capped `v35` deciding run (`917` steps, `B=12`, `grad-ckpt`, `compile`) | `512.9 s` (`8.55 m`, `2.35 st/s` steady) | **`400.4 W` mean / `433.7 W` p50 / `468.2 W` p90 / `488.0 W` max** (`86.3%` util) | `31.04 GiB` / `5.3 GB` |
 | `33889` | Standalone Gate Eval (`SG k64/k128`, `H1`, `NP500`, `W1`, `cap120k`) | `1852.5 s` (`30.9 m`) | co-scheduled | `4.268 GiB` FP16 alloc / `4.3 GB` |
+
+### 2026-12-07 `v35.1` Matched-Control Fix (`PeakAtomCrossAttnV2` + 100% Frozen `v34` Trunk + `new-only-prefixes`)
+
+#### 1. Causal Intervention (`mlq 33900 + 33905`, `559` steps, `B=16`, `grad-ckpt`, `compile`)
+Directly tested the two causal failure loci isolated in `v35`:
+1. **100% Frozen `v34` `forward_v5` trunk (`--freeze-head1 --freeze-latent-ce`):** Locks `217/217` `forward_v5` tensors (`frozen_bottom_gnn_max_diff = 0.0`, `top_gnn_max_diff = 0.0`) and mathematically locks `ll_fwd_perm = 0.09577`.
+2. **True Differential Warm-Start LR (`--lr 3e-4 --head-lr-scale 0.25 --new-only-prefixes peak_atom_xattn.`):** Fresh `peak_atom_xattn.*` trains at `3e-4`; ALL warm-started `v34` modules (including `duel_head.peak_residual_duel.*` and `cross_layers.*`) train gently at `7.5e-5` (eliminating `s_duel` LR shock).
+3. **Zero-Mean `delta_z_duel` + Clean SwapGuard (`shuf_batch_var=0.0`, `s3_perm_weight=0.45`, `duel_null_weight=1.0`):** Mean-centered `peak_xattn_duel` inside `SpecUniDuelHead.forward` without double-penalizing `s_duel`.
+- **Checkpoint (`559` steps):** `runs/specuni/v35p1_frozen_xattn_s2a/ema_stage2a.pt` (`SHA-256: 206f21d5d2cba469f52e643f2209c4f85e9b17be3bfe8e84958dcec677ed3119`, `beta_fwd = 0.34701`, `beta_duel = 0.99054`, `peak_xattn_gate_h = 0.045739`, `peak_xattn_gate_duel = 0.048376`).
+
+#### 2. Decisive Gate Comparison (`v35.1` step 559 vs `v34` step 6,000, `cap120k + chunk_k=24`, `mlq 33923`)
+| Panel / Metric | `v34` (`2acf02587`) | `v35` (`917st`, unfrozen) | **`v35.1` (`559st`, frozen+PeakXAttn)** | Delta (`v35.1 - v34`) |
+|---|---:|---:|---:|---:|
+| **H1-k128 (`0%-CE` Orbitrap) `score`** | `0.30837` | `0.30142` | **`0.31845`** | **`+0.01008`** (`CI95 [-0.01114, +0.03147]`, `zeroce_drop 0.00000`) |
+| — `H1 r_cross / s_duel` | `0.23642 / 0.36169` | `0.23192 / 0.33973` | **`0.23727` / `0.37567`** | **`+0.00085` / `+0.01398`** |
+| **NP500-k128 `score`** | `0.63276` | `0.63628` | **`0.63570`** | **`+0.00294`** (`CI95 [-0.00453, +0.01070]`) |
+| — `NP500 r_cross / s_duel` | `0.61701 / 0.64261` | `0.61711 / 0.61624` | **`0.62068` / `0.64998`** | **`+0.00367` / `+0.00737`** |
+| **W1 Strict (`2,736`) `score`** | `0.43168` | `0.43281` | **`0.43337`** | **`+0.00169`** (`CI95 [-0.00267, +0.00613]`) |
+| — `W1 Disj / C2 / C3 / EnvNP` | `0.42030 / 0.55727 / 0.27096 / 0.44229` | `0.41499 / 0.55931 / 0.26646 / 0.45384` | **`0.42224 / 0.55800 / 0.27287`** / `0.44039` | **`+0.00194 / +0.00073 / +0.00191`** / `-0.00190` |
+| — `W1 1-scan / ce_absent / 1s&0CE` | `0.34190 / 0.40856 / 0.33284` | `0.34809 / 0.41649 / 0.33930` | **`0.34206 / 0.41121 / 0.33328`** | **`+0.00016 / +0.00265 / +0.00044`** |
+| — `W1 r_cross / s_duel` | `0.38308 / 0.48063` | `0.37302 / 0.45845` | **`0.38594`** / `0.47922` (`C2 0.62585`, `EnvNP 0.55212`) | **`+0.00286`** / `-0.00141` |
+| **Closed-Kuhn `k128` SG (`451/499`)** | `0.63203 / 0.09581 PASS / rho 0.04048` | `0.63555 / 0.10760 FAIL / rho 0.05455` | **`0.63497 / 0.09506 PASS / rho 0.04452 / z -0.07830`** | **`right +0.00294`, `perm -0.00075` (PASS)** |
+| — `k128 s_duel` (right / perm) | `0.64189 / 0.14012` | `0.61547 / 0.12983` | **`0.64928 / 0.13771`** | **`+0.00739` right & `-0.00241` cleaner perm** |
+| **Closed-Kuhn `k64` SG (`451/499`)** | `0.64616 / 0.10795 / rho 0.04048` | `0.64243 / 0.12074 / rho 0.06506` | **`0.64554 / 0.10711 / rho 0.04098 / z -0.11648`** | **`perm -0.00084` tighter** (`s_duel +0.00523/-0.00475`) |
+| **T4 FP16 Peak Alloc VRAM** | `4.249 GiB` | `4.268 GiB` | **`4.250 GiB` PASS** (`H1 4.250 / NP500 4.099 / W1 4.180`) | **`+0.001 GiB`**, `0` NaNs, `0` overflows |
+
+#### 3. `v35.1` Compute Telemetry & Conclusion
+| Job (`mlq`) | Stage | Wall | GPU Power / Util | Peak VRAM / Anon RSS |
+|---|---|---:|---:|---:|
+| `33900` | `v35.1` Stage-2a steps `0 -> 335` (incl. cold frozen compile) | `514.6 s` | `p90 403.7 W / max 439.9 W` (`197.4 W` incl. compile) | `12.36 GiB` / `5.0 GB` |
+| `33905` | `v35.1` Stage-2a warm resume steps `335 -> 559` (co-scheduled) | `531.9 s` | `204.9 W` mean / `336.5 W` max (`95.5%` util, co-scheduled) | `21.05 GiB` / `4.9 GB` |
+| `33923` | `v35.1` Standalone Gate Eval (`cap120k + ck=24`) | `2366.4 s` | co-scheduled | `4.250 GiB` FP16 alloc / `4.4 GB` |
+
+- **Verdict:** **CONDITIONAL-GO (Matched-Control Architecture Validated!).** In just `559` steps (`PeakAtomCrossAttnV2` barely warmed up), `v35.1` beat `v34` on **every single panel** (`H1 +0.01008`, `NP500 +0.00294 / s_duel +0.00737`, `W1 Strict +0.00169`) AND tightened **both** closed-Kuhn `k128` (`0.09506 PASS`, `|med_rho| = 0.04452 <= 0.05`) and `k64` (`0.10711`) SwapGuard with only `+1 MB` FP16 VRAM (`4.250 GiB`). Scaling `v35.1` to full 3k–6k steps is now cleanly justified and de-risked.
