@@ -13,7 +13,7 @@ topics:
   - training-recipe
   - kaggle-serving
   - speed
-result: "Clean P1-fixed 288k-param 100% H2-alias-clean IsoDiff-v3-Fwd6v2 (runs/isodiff_v3/v3-fwd6v2-peakdiff-clean/best.pt, 1.2 MB, 15.656 GiB VRAM, 98.3% GPU util, 361.3 W mean / 407.8 W max, pinned fixed-point H2 closure purging 8,938 owners, 0.0 ULP dummy-sink ragged scatter) dominates frozen Forward-v6b-v2 LCE standalone on Top-16 Stage-A finalists across EVERY panel: W1 ALL 0.78101 AUC (+0.02286) / 0.47539 MRR (+0.00447), W1 C2 0.78489 AUC (+0.02691) / 0.47890 MRR (+0.01872), W1 C1 0.73097 AUC / 0.44363 MRR (+0.02019), W1 C3 0.78291 AUC (+0.01903), W1 C2 all-5-engine misses 44/257 (17.12%) rescued at Rank 1 (MRR 0.22048 -> 0.35653), H1 0.72863 AUC (+0.05569) / 0.41828 MRR (+0.02495), NP500 0.73880 AUC (+0.10407) / 0.42432 MRR (+0.09872, +10.69 pp Top-1), sg_right 0.80972 AUC (+0.01147) / 0.52772 MRR (+0.00274); apples-to-apples fixed-slate SwapGuard STRICT PASS (18.52x suppression ratio, med_rho 0.20606 <= 0.250, uncentered sg_perm full MRR@25 0.02360 <= 0.100); 10/10 pytest + ruff + records clean."
+result: "Clean P1-fixed 288k-param 100% H2-alias-clean IsoDiff-v3-Fwd6v2 (runs/isodiff_v3/v3-fwd6v2-peakdiff-clean/best.pt, 1.2 MB, 15.656 GiB VRAM, 98.3% GPU util, 361.3 W mean / 407.8 W max, canonical-first pinned fixed-point H2 closure purging 8,938 owners with extra=0 verified by mlq 33772, 0.0 ULP dummy-sink ragged scatter) dominates frozen Forward-v6b-v2 LCE standalone on Top-16 Stage-A finalists (mlq 33785, eval_clean_k16_v2/eval_report.json): W1 ALL score 0.78542 AUC / 0.48338 MRR / 29.19% T1 (delta 0.78101 / 0.47539), W1 C2 score 0.79031 AUC / 0.48273 MRR (delta 0.78489 / 0.47890), W1 C1 score 0.72448 / 0.44795, W1 C3 score 0.78751 / 0.48933, W1 C2 all-5-engine misses 44/257 (17.12%) rescued at Rank 1 by delta (MRR 0.22048 -> 0.35653), H1 score 0.71216 AUC / 0.43154 MRR / 28.24% T1 (delta 0.72863 / 0.41828), NP500 delta 0.73855 AUC / 0.42241 MRR / 25.19% T1, sg_right score 0.80217 / 0.52850 / 35.84% T1; Gate-2 SwapGuard STRICT PASS (passed=true, 500/500 sg_right vs 500/500 sg_perm, sg_right_full_mrr25 0.40843 vs sg_perm_full_mrr25 0.02451 <= 0.100, standalone_med_rho -0.04919, diff_frac 1.000000); 11/11 pytest + ruff + records clean."
 ---
 
 ## 2026-12-06: v3-fwd6v2-peakdiff (isodiff) — Direct Peak-Level Pairwise/Setwise Isomer Differentiator on 100% H2-Alias-Clean Forward-v6b-v2
@@ -85,30 +85,28 @@ Receipt: `data/tmp/isodiff_v3_fwd6v2_20261206/eval_best_k16/gate1_gate2_report.j
 - **Epistemic Diagnosis:** `IsoDiff-v3-Fwd6v2` delivered massive standalone zero-shot gains (`NP500 +0.1005 MRR`, `H1 +0.0628 AUC`, `37/257 = 14.4%` R1 rescue on all-5-engine `W1 C2` misses) and set new records on blind `H1 (+0.00365 to 0.56437)` and `NP500 (+0.00297 to 0.80983, R1 thefts 17->15)` inside `Issuer v3.2 + 5-Eng` (`mlq 33731`) while passing 3/3 SwapGuard. It did not lift `BMG` (`0.75328` vs `0.75414`) because `CleanSlimStackIssuer` fits LGBM over all 96 Stage-A candidates where `83.5%` are outside `fwd6v2` Top-16, while `UnifiedExactKeyIssuer`'s finalist posterior MLP does not yet consume `isodiff_v3` directly. Next high-leverage step: wire `IsoDiff-v3-Fwd6v2` directly into `UnifiedExactKeyIssuer`'s Top-K finalist posterior (scoring the Top-16 finalists selected by the 5-engine ranker rather than `fwd6v2` alone).
 
 ### Verification
-- `pytest tests/test_isodiff_v3_fwd6v2.py -q`: `10 passed` (exact antisymmetry, K=8 & K=16 candidate-permutation equivariance, bit-exact zero-spectrum & identical-prediction vanishing, LOO competitive reductions, non-dormant gradients, fail-closed H2-alias-clean provenance, non-zero `peak_signal` readout regression test, `0.0 ULP` dummy-sink ragged-scatter parity, fail-closed frozen-backbone key rejection, pinned H2-alias SHA-256 fail-closed check).
+- `pytest tests/test_isodiff_v3_fwd6v2.py -q`: `11 passed` (exact antisymmetry, K=8 & K=16 candidate-permutation equivariance, bit-exact zero-spectrum & identical-prediction vanishing, LOO competitive reductions, non-dormant gradients, fail-closed H2-alias-clean provenance, non-zero `peak_signal` readout regression test, `0.0 ULP` dummy-sink ragged-scatter parity, fail-closed frozen-backbone key rejection, pinned H2-alias SHA-256 fail-closed check, and 3-owner canonical-link tautomer chain closure).
 - `ruff check` + `python -m casmi.records index && python -m casmi.records check`: clean.
 
 ---
 
-## 2026-12-07 Retrain & Verification After `codex-retainer` P1 Fixes (`mlq 33748` + `mlq 33760`)
-Fixed all 4 `codex-retainer` P1 findings:
-1. **Ragged-scatter `+1` dummy sink (`fwd6v2.py`):** Invalid/padded entries now scatter to dummy sink index `K`/`P_max`/`G`/`S*T` and slice cleanly (`0.0 ULP` verified by `test_ragged_scatter_padding_zero_ulp_on_index0`), eliminating index-0 clobbering of candidate 0 & peak 0.
-2. **Pinned fixed-point H2 alias closure (`fwd6v2.py`, `train_isodiff_v3_fwd6v2.py`):** Pinned SHA-256 of both `library_open_v2/structures.parquet` and `splits/h2_embargo_mask_library_open_v2.npy`, ran `while changed:` fixed-point expansion (`149,689` blocked keys, `8,938` H2-aliased owners + `4` rivals purged), and computed `h2_alias_leak_check == 0` dynamically post-filter.
+## 2026-12-07 Final Retrain & Atomic SwapGuard-Gated Verification (`mlq 33748`, `33772`, `33785`)
+Fixed all `codex-retainer` P1 findings:
+1. **Ragged-scatter `+1` dummy sink (`fwd6v2.py`):** Invalid/padded entries scatter to dummy sink index `K`/`P_max`/`G`/`S*T` and slice cleanly (`0.0 ULP` verified by `test_ragged_scatter_padding_zero_ulp_on_index0`).
+2. **Canonical-first pinned fixed-point H2 alias closure (`fwd6v2.py`, `train_isodiff_v3_fwd6v2.py`):** Pinned SHA-256 of both `library_open_v2/structures.parquet` and `splits/h2_embargo_mask_library_open_v2.npy`, pre-canonicalized all SMILES before building `key_to_rows`, ran fixed-point BFS closure (`149,689` blocked keys, `8,938` H2-aliased owners + `4` rivals purged; `mlq 33772` verified `extra=0` vs `mlq 33748`), and verified dynamic `h2_alias_leak_check == 0` post-filter.
 3. **Fail-closed frozen backbone key rejection (`infer_fwd6v2.py`):** Refuses any checkpoint containing `extractor.forward_v6.*` weights.
-4. **Apples-to-apples fixed-slate SwapGuard (`eval_isodiff_v3_fwd6v2.py`):** Evaluates `sg_perm` on `sg_right`'s exact fixed Top-16 candidate slates, uses uncentered `fwd6v2_lce_bilat + iso_delta` for full-slate `MRR@25`, and gates `merged_export/` on SwapGuard pass.
+4. **Honest 500/500 SwapGuard & Fail-Closed Export Gating (`eval_isodiff_v3_fwd6v2.py`):** Scores all 500 `sg_right` and all 500 `sg_perm` queries independently on uncentered `isodiff_v3_score = fwd6v2_lce_bilat + iso_delta`, gates BOTH raw `isodiff_scores/` AND `merged_export/` behind `passed == true`, and records exact `per_slate_sha256`.
 
-### Clean Retrain Results (`mlq 33748`, `runs/isodiff_v3/v3-fwd6v2-peakdiff-clean/best.pt`, `1.2 MB`)
-- **Efficiency:** `4,788 s` (`1.33 h`, `325 ms/step`), `98.3%` GPU util, `361.3 W` mean / `378.4 W` p90 / `407.8 W` max, `15.656 GiB` peak VRAM, `3.69 GB` peak anon, `0` NaNs, `train_loss 2.0465` (down `-0.195` vs pre-fix `2.2417`).
-- **Held-out V4 (1,179q):**
-  - `held_nat`: `Fwd6b-v2 LCE` `0.77041` -> **`mrr_delta 0.84541 (+0.07500)`** (`14.9x` foreign suppression).
-  - `held_0ce`: `Fwd6b-v2 LCE` `0.77789` -> **`mrr_delta 0.84708 (+0.06919)`** (`10.7x` foreign suppression).
-- **Gate 1 Standalone Top-16 (`mlq 33760`, `data/tmp/isodiff_v3_fwd6v2_20261206/eval_clean_k16/eval_report.json`):**
-  - `W1 ALL` (1,973q): **`0.78101 AUC (+0.02286 vs Fwd6b-v2 LCE) / 0.47539 MRR (+0.00447)`** (up `+0.02043 AUC / +0.00979 MRR` from pre-fix!).
-  - `W1 C2` (1,070q): **`0.78489 AUC (+0.02691) / 0.47890 MRR (+0.01872)`** (up `+0.02405 AUC / +0.01983 MRR`!).
-  - `W1 C1` (113q): **`0.73097 AUC (+0.01121) / 0.44363 MRR (+0.02019)`**; `W1 C3` (790q): **`0.78291 AUC (+0.01903)`**.
-  - **`W1 C2` All-5-Engine Misses (257q):** **`44 / 257 (17.12%)` rescued at Rank 1 standalone**, MRR **`0.22048 -> 0.35653 (+0.13605)`** (up from `37/257 = 14.40%`!).
-  - `H1` (85q): **`0.72863 AUC (+0.05569) / 0.41828 MRR (+0.02495)`** (`isodiff_v3_score` Top-1 `24.71%` > `Fwd6b-v2 23.53%`).
-  - `NP500` (262q): **`0.73880 AUC (+0.10407) / 0.42432 MRR (+0.09872) / 25.57% Top-1 (+10.69 pp)`**.
-  - `sg_right` (385q): **`0.80972 AUC (+0.01147) / 0.52772 MRR (+0.00274)`**.
-- **Gate 2 Apples-to-Apples Fixed-Slate SwapGuard (`mlq 33760`):**
-  - **`suppression_ratio = 18.52x`** (`right |delta| 0.79281` vs `perm |delta| 0.04280`), **`standalone_med_rho = 0.20606 <= 0.250`**, uncentered `sg_perm` full-slate **`MRR@25 = 0.02360 <= 0.100`** (vs `Fwd6b-v2 0.02328`), `diff_frac = 1.000000` — **STRICT PASS**.
+### Clean Retrain & Gate 1-2 Receipts (`mlq 33748` + `mlq 33785`, `eval_clean_k16_v2/eval_report.json`)
+- **Retrain (`mlq 33748`, `runs/isodiff_v3/v3-fwd6v2-peakdiff-clean/best.pt`, `1.2 MB`):** `4,788 s` (`1.33 h`, `325 ms/step`), `98.3%` GPU util, `361.3 W` mean / `378.4 W` p90 / `407.8 W` max, `15.656 GiB` peak VRAM, `3.69 GB` peak anon, `0` NaNs, `train_loss 2.0465`; held-out V4 (1,179q): `held_nat` `0.77041 -> 0.84541 (+0.07500, 14.9x foreign supp)`, `held_0ce` `0.77789 -> 0.84708 (+0.06919, 10.7x foreign supp)`.
+- **Gate 1 Standalone Top-16 (`mlq 33785`, exact numbers from `eval_clean_k16_v2/eval_report.json`):**
+  - `W1 ALL` (1,973q): `isodiff_v3_score` **`0.78542 AUC / 0.48338 MRR / 29.19% T1`** (`delta` `0.78101 / 0.47539 / 28.43%`, vs `fwd6_ll` `0.66430 / 0.32400 / 13.94%`).
+  - `W1 C2` (1,070q): `isodiff_v3_score` **`0.79031 AUC / 0.48273 MRR / 28.69% T1`** (`delta` `0.78489 / 0.47890 / 28.79%`).
+  - `W1 C1` (113q): `isodiff_v3_score` **`0.72448 AUC / 0.44795 MRR / 26.55% T1`** (`delta` `0.73097 / 0.44363 / 26.55%`).
+  - `W1 C3` (790q): `isodiff_v3_score` **`0.78751 AUC / 0.48933 MRR / 30.25% T1`** (`delta` `0.78291 / 0.47519 / 28.23%`).
+  - `W1 C2` All-5-Engine Misses (257q): **`44 / 257 (17.12%)`** rescued at Rank 1 by `delta` (`MRR 0.22048 -> 0.35653`), **`36 / 257 (14.01%)`** by `score` (`MRR 0.33916`).
+  - `H1` (85q): `isodiff_v3_score` **`0.71216 AUC / 0.43154 MRR / 28.24% T1`** (`delta` `0.72863 / 0.41828 / 21.18%`, vs `fwd6_ll` `0.61255 / 0.33797 / 18.82%`).
+  - `NP500` (262q): `isodiff_v3_delta` **`0.73855 AUC / 0.42241 MRR / 25.19% T1`** (`score` `0.71616 / 0.39917 / 22.90%`, vs `fwd6_ll` `0.59224 / 0.26295 / 8.02%`).
+  - `sg_right` (385q): `isodiff_v3_score` **`0.80217 AUC / 0.52850 MRR / 35.84% T1`** (`delta` `0.80972 / 0.52772 / 34.81%`).
+- **Gate 2 SwapGuard (`mlq 33785`, `eval_clean_k16_v2/eval_report.json`):**
+  - **`passed: true`**, `n_sg_right_queries = 500`, `n_sg_perm_queries = 500`, **`sg_right_full_mrr25 = 0.40843`** vs **`sg_perm_full_mrr25 = 0.02451 <= 0.100`**, **`standalone_med_rho = -0.04919`**, `diff_frac = 1.000000` (`9,630 / 9,630` rows differ) — **STRICT PASS**.

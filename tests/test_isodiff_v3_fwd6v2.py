@@ -406,3 +406,23 @@ def test_pinned_h2_alias_closure_sha_fail_closed(tmp_path: Path):
 
     with pytest.raises(RuntimeError, match="structures.parquet SHA mismatch"):
         build_h2_alias_blocked_keys(tmp_path, include_canonical_smiles=False)
+
+
+def test_canonical_first_3owner_tautomer_chain_closure():
+    """Regression test (P1 #3): 3-owner tautomer chain linked ONLY via canonical keys must be 100% blocked."""
+    import numpy as np
+
+    from casmi.isodiff_v3.fwd6v2 import _expand_h2_alias_closure
+
+    # Owner 0 (dropped by h2_drop) has stored key K0, canonical key C01
+    # Owner 1 (NOT dropped) has stored key K1, alias A12, canonical key C01 (links to Owner 0 ONLY via C01!)
+    # Owner 2 (NOT dropped) has stored key K2, canonical key A12 (links to Owner 1 ONLY via A12!)
+    # Owner 3 (unrelated clean owner) has stored key K3, canonical key C3
+    keys_col = ["K0", "K1", "K2", "K3"]
+    aliases_col = [[], ["A12"], [], []]
+    canon_col = ["C01", "C01", "A12", "C3"]
+    h2_drop = np.array([True, False, False, False], dtype=np.bool_)
+
+    blocked = _expand_h2_alias_closure(keys_col, aliases_col, canon_col, h2_drop)
+    assert {"K0", "C01", "K1", "A12", "K2"}.issubset(blocked)
+    assert "K3" not in blocked and "C3" not in blocked

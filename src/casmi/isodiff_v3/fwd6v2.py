@@ -156,17 +156,68 @@ def verify_fwd6v2_provenance(
     return prov
 
 
+def _expand_h2_alias_closure(
+    keys_col: list[str | None],
+    aliases_col: list[list[str] | None] | None,
+    canon_col: list[str | None] | None,
+    h2_drop: np.ndarray,
+    seed_blocked: set[str] | None = None,
+) -> set[str]:
+    """Canonical-first fixed-point BFS alias closure over stored `key`, `train_ik14s`, and canonical `metric_keys(smiles)`.
+
+    Indexing ALL rows' canonical SMILES keys BEFORE building `key_to_rows` guarantees that any
+    multi-hop tautomer chain linked solely through canonical keys is 100% closed.
+    """
+    n = len(keys_col)
+    row_keys: list[tuple[str, ...]] = []
+    key_to_rows: dict[str, list[int]] = {}
+    for idx in range(n):
+        ks: list[str] = []
+        if keys_col[idx]:
+            ks.append(str(keys_col[idx]))
+        if aliases_col is not None and aliases_col[idx]:
+            for a in aliases_col[idx]:
+                if a:
+                    ks.append(str(a))
+        if canon_col is not None and canon_col[idx]:
+            ks.append(str(canon_col[idx]))
+        uniq_ks = tuple(dict.fromkeys(ks))
+        row_keys.append(uniq_ks)
+        for k in uniq_ks:
+            key_to_rows.setdefault(k, []).append(idx)
+
+    blocked: set[str] = set(seed_blocked) if seed_blocked else set()
+    dropped_rows: set[int] = set(np.flatnonzero(h2_drop).tolist())
+    for idx in dropped_rows:
+        blocked.update(row_keys[idx])
+
+    frontier: set[str] = set(blocked)
+    while frontier:
+        next_frontier: set[str] = set()
+        for k in frontier:
+            for idx in key_to_rows.get(k, ()):
+                if idx not in dropped_rows:
+                    dropped_rows.add(idx)
+                    for rk in row_keys[idx]:
+                        if rk not in blocked:
+                            blocked.add(rk)
+                            next_frontier.add(rk)
+        frontier = next_frontier
+    return blocked
+
+
 def build_h2_alias_blocked_keys(
     data_root: Path,
     *,
     workers: int = 4,
     include_canonical_smiles: bool = True,
 ) -> set[str]:
-    """Build pinned, fixed-point opaque H2 alias closure + V4 blocked key set without reading sealed H2.
+    """Build pinned, canonical-first fixed-point opaque H2 alias closure + V4 blocked key set without reading sealed H2.
 
     Verifies pinned SHA-256 of BOTH `library_open_v2/structures.parquet` AND
-    `splits/h2_embargo_mask_library_open_v2.npy`, then runs a `while changed:` fixed-point
-    alias closure over stored `key`, `train_ik14s`, and canonical `metric_keys(smiles)`.
+    `splits/h2_embargo_mask_library_open_v2.npy`, pre-canonicalizes all SMILES before building
+    the reverse index, and runs a fixed-point alias closure over stored `key`, `train_ik14s`,
+    and canonical `metric_keys(smiles)`.
     """
     lib_dir = check_unsealed(data_root / "library_open_v2")
     st_path = lib_dir / "structures.parquet"
@@ -201,78 +252,23 @@ def build_h2_alias_blocked_keys(
 
     keys_col = st["key"].to_list()
     aliases_col = st["train_ik14s"].to_list() if "train_ik14s" in st.columns else None
-    smiles_col = st["smiles"].to_list() if "smiles" in st.columns else None
+    canon_col: list[str | None] | None = None
+    if include_canonical_smiles and "smiles" in st.columns:
+        from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
 
-    # Seed blocked set from h2_drop rows + V4 blocked keys
-    blocked: set[str] = set()
+        smiles_col = [str(s) if s else "" for s in st["smiles"].to_list()]
+        canon_col = canonical_metric_keys_for_smiles(smiles_col, workers=max(1, int(workers)))
+
+    seed_blocked: set[str] = set()
     v4_bk_path = check_unsealed(data_root / "tmp/omni_np_v4_20261125/corpus/blocked-keys.parquet")
     if v4_bk_path.is_file():
-        blocked.update(
+        seed_blocked.update(
             str(k)
             for k in pl.read_parquet(v4_bk_path, columns=["metric_key"])["metric_key"].drop_nulls().to_list()
             if k
         )
 
-    dropped_rows: set[int] = set(np.flatnonzero(h2_drop).tolist())
-    # Build key -> row indices map for fast fixed-point expansion
-    key_to_rows: dict[str, list[int]] = {}
-    for idx, k in enumerate(keys_col):
-        if k:
-            key_to_rows.setdefault(str(k), []).append(idx)
-    if aliases_col is not None:
-        for idx, al in enumerate(aliases_col):
-            if al:
-                for a in al:
-                    if a:
-                        key_to_rows.setdefault(str(a), []).append(idx)
-
-    # Seed blocked keys from initial dropped rows
-    for idx in dropped_rows:
-        if keys_col[idx]:
-            blocked.add(str(keys_col[idx]))
-        if aliases_col is not None and aliases_col[idx]:
-            for a in aliases_col[idx]:
-                if a:
-                    blocked.add(str(a))
-
-    # True fixed-point alias closure (`while changed:`): expand through stored key, train_ik14s, AND canonical metric_keys(smiles)!
-    canonical_done_rows: set[int] = set()
-    changed = True
-    while changed:
-        changed = False
-        # 1) Pull in any row whose key or train_ik14s hits `blocked`
-        new_rows: list[int] = []
-        for k in list(blocked):
-            for idx in key_to_rows.get(k, ()):
-                if idx not in dropped_rows:
-                    dropped_rows.add(idx)
-                    new_rows.append(idx)
-                    if keys_col[idx] and str(keys_col[idx]) not in blocked:
-                        blocked.add(str(keys_col[idx]))
-                        changed = True
-                    if aliases_col is not None and aliases_col[idx]:
-                        for a in aliases_col[idx]:
-                            if a and str(a) not in blocked:
-                                blocked.add(str(a))
-                                changed = True
-
-        # 2) Compute canonical metric_keys(smiles) for newly added dropped rows
-        if include_canonical_smiles and smiles_col is not None:
-            todo_rows = [idx for idx in dropped_rows if idx not in canonical_done_rows]
-            if todo_rows:
-                from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
-
-                todo_smis = [str(smiles_col[idx]) for idx in todo_rows if smiles_col[idx]]
-                canonical_done_rows.update(todo_rows)
-                if todo_smis:
-                    for mk in canonical_metric_keys_for_smiles(todo_smis, workers=max(1, int(workers))):
-                        if mk and str(mk) not in blocked:
-                            blocked.add(str(mk))
-                            changed = True
-        if new_rows:
-            changed = True
-
-    return blocked
+    return _expand_h2_alias_closure(keys_col, aliases_col, canon_col, h2_drop, seed_blocked=seed_blocked)
 
 
 def load_verified_fwd6v2(

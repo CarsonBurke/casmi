@@ -312,18 +312,13 @@ def main() -> None:
         full_by_panel: dict[str, pl.DataFrame] = {}
         per_slate_sha: dict[str, str] = {}
 
-        sg_right_topk_pairs: pl.DataFrame | None = None
         for panel in PANELS:
             print(f"[eval] Scoring {panel} (Top-{args.top_k})...", flush=True)
-            fixed_pairs = sg_right_topk_pairs if panel == "sg_perm" else None
+            # Score every panel independently using its OWN spectrum-conditioned fwd6v2 Top-K
+            # (zero leaking of sg_right's Top-K into sg_perm, and 100% of all 500 sg_perm queries scored!)
             full_df, topk_df, tm = _score_stagea_panel(
-                panel, scorer, mc, ms, top_k=args.top_k, max_scans=args.max_scans, fixed_topk_pairs=fixed_pairs
+                panel, scorer, mc, ms, top_k=args.top_k, max_scans=args.max_scans
             )
-            if panel == "sg_right":
-                sg_right_topk_pairs = topk_df.select("qid", "ik14")
-            p_out = scores_dir / f"{panel}.parquet"
-            full_df.write_parquet(p_out)
-            per_slate_sha[panel] = _sha256_file(p_out)
             full_by_panel[panel] = full_df
             topk_by_panel[panel] = topk_df
             timings[panel] = tm
@@ -386,35 +381,42 @@ def main() -> None:
                     if np.isfinite(rho):
                         rhos.append(rho)
         sg_perm_metrics = _standalone_metrics(sg_p_ev)
-        # Full-slate MRR@25 across all 500 sg_perm queries (matches official SwapGuard contract <= 0.100)
-        sg_p_full = (
-            full_by_panel["sg_perm"]
-            .join(np_enr, on=["qid", "ik14"], how="left")
-            .join(np_own, on=["qid", "truth_key" if False else "qid"], how="left")
-            if False
-            else full_by_panel["sg_perm"]
-            .join(np_enr, on=["qid", "ik14"], how="left")
-            .join(np_own, on="qid", how="left")
-            .with_columns((pl.col("metric_key") == pl.col("truth_key")).fill_null(False).alias("is_true"))
-        )
-        full_rrs = []
-        for _, g in sg_p_full.group_by("qid", maintain_order=True):
-            t = g["is_true"].to_numpy().astype(bool)
-            if not t.any():
-                full_rrs.append(0.0)
-                continue
-            sc = g["isodiff_v3_score"].to_numpy().astype(np.float64)
-            order = np.lexsort((g["ik14"].to_numpy(), -np.where(np.isfinite(sc), sc, -1e18)))
-            rk = int(np.flatnonzero(t[order])[0]) + 1
-            full_rrs.append(1.0 / rk if rk <= 25 else 0.0)
-        sg_perm_full_mrr25 = round(float(np.mean(full_rrs)), 5)
+        # Full-slate MRR@25 across ALL 500 sg_right and ALL 500 sg_perm queries (apples-to-apples 100% coverage!)
+        def _full_slate_mrr25(panel_name: str, col: str) -> tuple[float, int]:
+            df_f = (
+                full_by_panel[panel_name]
+                .join(np_enr, on=["qid", "ik14"], how="left")
+                .join(np_own, on="qid", how="left")
+                .with_columns((pl.col("metric_key") == pl.col("truth_key")).fill_null(False).alias("is_true"))
+            )
+            rrs = []
+            for _, g in df_f.group_by("qid", maintain_order=True):
+                t = g["is_true"].to_numpy().astype(bool)
+                if not t.any():
+                    rrs.append(0.0)
+                    continue
+                sc = g[col].to_numpy().astype(np.float64)
+                order = np.lexsort((g["ik14"].to_numpy(), -np.where(np.isfinite(sc), sc, -1e18)))
+                rk = int(np.flatnonzero(t[order])[0]) + 1
+                rrs.append(1.0 / rk if rk <= 25 else 0.0)
+            return round(float(np.mean(rrs)), 5), len(rrs)
+
+        sg_right_full_mrr25, n_sg_right_q = _full_slate_mrr25("sg_right", "isodiff_v3_score")
+        sg_perm_full_mrr25, n_sg_perm_q = _full_slate_mrr25("sg_perm", "isodiff_v3_score")
         med_rho_val = round(float(np.median(rhos)), 5) if rhos else 0.0
-        sg_passed = (sg_perm_full_mrr25 <= 0.100) and (abs(med_rho_val) <= 0.250)
+        sg_passed = (
+            (n_sg_right_q == 500)
+            and (n_sg_perm_q == 500)
+            and (sg_perm_full_mrr25 <= 0.100)
+            and (abs(med_rho_val) <= 0.250)
+        )
         gate2 = {
             "sg_right_standalone": _standalone_metrics(sg_r_ev),
-            "sg_perm_standalone_fixed_topk": sg_perm_metrics,
+            "sg_perm_standalone": sg_perm_metrics,
+            "sg_right_full_mrr25": sg_right_full_mrr25,
             "sg_perm_full_mrr25": sg_perm_full_mrr25,
-            "apples_to_apples_n_bags": int(sg_p_ev["qid"].n_unique()),
+            "n_sg_right_queries": n_sg_right_q,
+            "n_sg_perm_queries": n_sg_perm_q,
             "standalone_med_rho": med_rho_val,
             "right_mean_abs_delta": round(float(np.mean(r_abs)), 5) if rhos else 0.0,
             "perm_mean_abs_delta": round(float(np.mean(p_abs)), 5) if rhos else 0.0,
@@ -423,9 +425,12 @@ def main() -> None:
             "passed": sg_passed,
         }
 
-        # Fail-closed: ONLY write merged Gate-3 exports after SwapGuard passes!
+        # Fail-closed: ONLY write raw isodiff_scores/ AND merged_export/ AFTER SwapGuard passes!
         if sg_passed:
             for panel in PANELS:
+                p_out = scores_dir / f"{panel}.parquet"
+                full_by_panel[panel].write_parquet(p_out)
+                per_slate_sha[panel] = _sha256_file(p_out)
                 base_p = DEFAULT_SU33_SDELTA_DIR / "export" / f"{panel}.parquet"
                 if base_p.is_file():
                     base_df = pl.read_parquet(base_p)
@@ -435,7 +440,8 @@ def main() -> None:
                     merged.write_parquet(merged_dir / f"{panel}.parquet")
         else:
             print(
-                f"[SWAPGUARD FAIL] Skipping merged_export write: perm_full_mrr25={sg_perm_full_mrr25:.5f}, med_rho={med_rho_val:.5f}",
+                f"[SWAPGUARD FAIL] Skipping ALL parquet exports: perm_full_mrr25={sg_perm_full_mrr25:.5f}, "
+                f"med_rho={med_rho_val:.5f}, n_right={n_sg_right_q}, n_perm={n_sg_perm_q}",
                 flush=True,
             )
 
