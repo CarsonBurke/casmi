@@ -281,4 +281,58 @@ def test_expand_h2_alias_closure_fixed_point() -> None:
     assert n_iters >= 2
 
 
+def test_v15_clean_serve_intact_top32_duel_uses_beta_duel(tmp_path: Path) -> None:
+    import math
+
+    import polars as pl
+
+    from casmi.specuni.config import SpecUniConfig
+    from casmi.specuni.model import SpecUni
+    from casmi.v15_clean.serve import _apply_intact_top32_duel
+
+    cfg = SpecUniConfig(d_cross=32, cross_layers=1, duel_axial_layers=1, d_duel=32, free_score_scales=True)
+    model = SpecUni(cfg).eval()
+    target_bd = 0.991578
+    with torch.no_grad():
+        assert model.beta_duel_raw is not None
+        model.beta_duel_raw.fill_(math.log(math.expm1(target_bd)))
+
+    ll = torch.tensor([[3.5, -1.2, 0.7]])
+    ion = torch.tensor([[0.4, 0.1, -0.2]])
+    rc = torch.tensor([[1.8, -0.9, 0.3]])
+    sd = torch.tensor([[2.5, -1.7, 0.9]])
+    cv = torch.tensor([[True, True, True]])
+
+    sc_full = model.combine_scores(ll, ion, rc, sd, cv)[0].detach().tolist()
+    sc_no_duel = model.combine_scores(ll, ion, rc, torch.zeros_like(sd), cv)[0].detach().numpy()
+    ik14s = ["IK_A", "IK_B", "IK_C"]
+    scored_df = pl.DataFrame(
+        {
+            "qid": [101, 101, 101],
+            "ik14": ik14s,
+            "specuni_score": sc_full,
+            "specuni_s_duel": sd[0].detach().tolist(),
+        }
+    )
+    cdf = pl.DataFrame({"qid": [101, 101, 101], "ik14": ik14s})
+    qdf = pl.DataFrame({"qid": [101]})
+
+    out = _apply_intact_top32_duel(
+        model,
+        scored_df,
+        cdf,
+        qdf,
+        tmp_path,
+        None,  # type: ignore[arg-type]
+        torch.device("cpu"),
+        heavy_qids=[101],
+        dmode="ABC",
+        top_k=0,
+        overflow_stats={},
+    ).sort("ik14")
+    assert np.allclose(out["specuni_score"].to_numpy(), sc_no_duel, atol=1e-6)
+    assert out["specuni_s_duel"].is_nan().all()
+
+
+
 
