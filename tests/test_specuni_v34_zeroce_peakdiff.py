@@ -229,3 +229,56 @@ def test_mutually_exclusive_ce_drop_mask_rate_within_bounds() -> None:
     assert 0.46 <= none_dropped_frac <= 0.56
 
 
+def test_score_no_duel_subtracts_exact_beta_duel() -> None:
+    import math
+
+    import polars as pl
+
+    from casmi.specuni.config import SpecUniConfig
+    from casmi.specuni.model import SpecUni
+    from scripts.specworld.score_equal_stagea_physics import _compute_score_no_duel
+
+    cfg = SpecUniConfig(d_cross=32, cross_layers=1, duel_axial_layers=1, d_duel=32, free_score_scales=True)
+    model = SpecUni(cfg).eval()
+    target_bd = 0.991578
+    with torch.no_grad():
+        assert model.beta_duel_raw is not None
+        model.beta_duel_raw.fill_(math.log(math.expm1(target_bd)))
+
+    ll = torch.tensor([[3.5, -1.2, 0.7]])
+    ion = torch.tensor([[0.4, 0.1, -0.2]])
+    rc = torch.tensor([[1.8, -0.9, 0.3]])
+    sd = torch.tensor([[2.5, -1.7, 0.9]])
+    cv = torch.tensor([[True, True, True]])
+
+    sc_full = model.combine_scores(ll, ion, rc, sd, cv)
+    sc_no_duel = model.combine_scores(ll, ion, rc, torch.zeros_like(sd), cv)
+    df = pl.DataFrame(
+        {
+            "specuni_score": sc_full[0].detach().tolist(),
+            "specuni_s_duel": sd[0].detach().tolist(),
+        }
+    )
+    recovered = _compute_score_no_duel(df, beta_duel=float(model.beta_duel.item())).to_numpy()
+    expected = sc_no_duel[0].detach().numpy()
+    assert np.allclose(recovered, expected, atol=1e-6), f"mismatch: {recovered} vs {expected}"
+
+    # Verify legacy beta_duel=1.0 would have left a ~0.008422 * s_duel error
+    wrong = _compute_score_no_duel(df, beta_duel=1.0).to_numpy()
+    assert float(np.max(np.abs(wrong - expected))) > 0.015
+
+
+def test_expand_h2_alias_closure_fixed_point() -> None:
+    from casmi.specuni.expanded_data import expand_h2_alias_closure
+
+    keys = ["K_A", "K_C", "K_D", "K_E"]
+    aliases = [["K_B"], ["K_B"], ["K_C"], ["K_F"]]
+    mask = np.array([True, False, False, False], dtype=np.bool_)
+
+    closure, n_iters = expand_h2_alias_closure(keys, aliases, mask)
+    assert closure == frozenset({"K_A", "K_B", "K_C", "K_D"})
+    assert "K_E" not in closure and "K_F" not in closure
+    assert n_iters >= 2
+
+
+

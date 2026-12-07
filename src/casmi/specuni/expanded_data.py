@@ -1219,8 +1219,56 @@ def load_verified_h2_library_embargo_mask(root: Path = ROOT) -> tuple[np.ndarray
     }
 
 
+def expand_h2_alias_closure(
+    keys: list[str | None],
+    train_ik14s_col: list[list[str] | None] | None,
+    initial_drop_mask: np.ndarray,
+) -> tuple[frozenset[str], int]:
+    """Compute the full canonical fixed-point H2 alias closure across all rows.
+
+    Seeds `drop_set` from `key` + `train_ik14s` of masked rows, then iteratively expands through
+    any surviving row whose `key` or any alias in `train_ik14s` intersects `drop_set` until
+    convergence (fixed point).
+    """
+    n_rows = len(keys)
+    row_groups: list[tuple[str, ...]] = []
+    drop_set: set[str] = set()
+    for i in range(n_rows):
+        g: list[str] = []
+        k = keys[i]
+        if k:
+            g.append(str(k))
+        if train_ik14s_col is not None:
+            als = train_ik14s_col[i]
+            if als:
+                for a in als:
+                    if a:
+                        g.append(str(a))
+        if not g:
+            continue
+        if bool(initial_drop_mask[i]):
+            drop_set.update(g)
+        elif len(g) > 1:
+            row_groups.append(tuple(g))
+
+    n_iters = 0
+    while True:
+        prev = len(drop_set)
+        next_groups: list[tuple[str, ...]] = []
+        for g in row_groups:
+            if any(x in drop_set for x in g):
+                drop_set.update(g)
+            else:
+                next_groups.append(g)
+        row_groups = next_groups
+        n_iters += 1
+        if len(drop_set) == prev:
+            break
+    return frozenset(drop_set), n_iters
+
+
 def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
-    """Load strictly blind opaque H2 embargo keys (including `train_ik14s` aliases) from pinned mask.
+    """Load strictly blind opaque H2 embargo keys (full canonical fixed-point `train_ik14s` closure).
 
     Verifies pinned SHA-256 digests of both `structures.parquet` and the embargo mask; NEVER touches sealed H2.
     """
@@ -1231,24 +1279,18 @@ def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
     h2_drop, base_rec = load_verified_h2_library_embargo_mask(root)
     st_path = check_unsealed(Path(root) / "data/library_open_v2/structures.parquet")
     schema_cols = set(pl.read_parquet_schema(st_path).keys())
-    read_cols = ["key"] + (["train_ik14s"] if "train_ik14s" in schema_cols else [])
+    has_aliases = "train_ik14s" in schema_cols
+    read_cols = ["key"] + (["train_ik14s"] if has_aliases else [])
     st = pl.read_parquet(st_path, columns=read_cols)
     if st.height != len(h2_drop):
         raise RuntimeError(f"structures.parquet height {st.height} != mask len {len(h2_drop)}")
-    dropped_df = st.with_columns(pl.Series("_d", h2_drop)).filter(pl.col("_d"))
-    drop_set: set[str] = {str(k) for k in dropped_df["key"].drop_nulls().to_list()}
-    if "train_ik14s" in dropped_df.columns:
-        aliases = (
-            dropped_df.select("train_ik14s")
-            .explode("train_ik14s", empty_as_null=True)["train_ik14s"]
-            .drop_nulls()
-            .to_list()
-        )
-        drop_set.update(str(k) for k in aliases if k)
-    drop_keys = frozenset(drop_set)
+    keys_list = st["key"].to_list()
+    aliases_list = st["train_ik14s"].to_list() if has_aliases else None
+    drop_keys, n_iters = expand_h2_alias_closure(keys_list, aliases_list, h2_drop)
     receipt = {
         **base_rec,
         "n_h2_drop_keys": int(len(drop_keys)),
+        "h2_alias_closure_iters": int(n_iters),
     }
     return drop_keys, receipt
 
