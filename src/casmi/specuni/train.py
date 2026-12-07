@@ -750,6 +750,8 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
     model._head2_post = torch.compile(model._head2_post, dynamic=True)  # type: ignore[method-assign]
     if model.atom_peak is not None:
         model.atom_peak = torch.compile(model.atom_peak, dynamic=True)  # type: ignore[assignment]
+    if model.peak_atom_xattn is not None:
+        model.peak_atom_xattn = torch.compile(model.peak_atom_xattn, dynamic=True)  # type: ignore[assignment]
     for i in range(len(model.cross_layers)):
         model.cross_layers[i] = torch.compile(model.cross_layers[i], dynamic=True)  # type: ignore[assignment]
     if model.recycle_layer is not None:
@@ -1310,6 +1312,12 @@ def run_stage2a(args: argparse.Namespace) -> None:
             atom_peak_dim=int(getattr(args, "atom_peak_dim", 128)),
             atom_peak_heads=int(getattr(args, "atom_peak_heads", 4)),
             atom_peak_gate_init=float(getattr(args, "atom_peak_gate_init", 0.0)),
+            use_peak_atom_xattn=bool(getattr(args, "use_peak_atom_xattn", False)),
+            peak_atom_xattn_layers=int(getattr(args, "peak_atom_xattn_layers", 2)),
+            peak_atom_xattn_dim=int(getattr(args, "peak_atom_xattn_dim", 128)),
+            peak_atom_xattn_heads=int(getattr(args, "peak_atom_xattn_heads", 4)),
+            peak_atom_xattn_topk=int(getattr(args, "peak_atom_xattn_topk", 48)),
+            peak_atom_xattn_gate_init=float(getattr(args, "peak_atom_xattn_gate_init", 0.05)),
             use_peak_duel=bool(getattr(args, "use_peak_duel", False)),
             peak_duel_dim=int(getattr(args, "peak_duel_dim", 64)),
             use_bilat_unmatched=bool(getattr(args, "use_bilat_unmatched", False)),
@@ -1426,6 +1434,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
         )
     if cfg.use_atom_peak:
         new_prefix_list.append("atom_peak.")
+    if cfg.use_peak_atom_xattn:
+        new_prefix_list.append("peak_atom_xattn.")
     if cfg.use_peak_duel:
         new_prefix_list.append("duel_head.peak_duel.")
     if cfg.use_bilat_unmatched:
@@ -1684,6 +1694,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     bag_has_truth=meta["bag_has_truth"][:B_cur],
                     active=torch.ones(B_cur, dtype=torch.bool, device=device),
                     truth_inst_mask=meta["inst_is_truth"],
+                    score_perm=perm_out.get("score_perm") if perm_out else None,
                     ll_fwd_perm=perm_out.get("ll_fwd_perm") if perm_out else None,
                     r_cross_perm=perm_out["r_cross_perm"] if perm_out else None,
                     s_duel_perm=perm_out["s_duel_perm"] if perm_out else None,
@@ -1696,6 +1707,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     bilat_gen_weight=float(getattr(args, "bilat_gen_weight", 0.25)),
                     s3_perm_weight=args.s3_perm_weight * perm_ramp,
                     fwd_perm_weight=float(getattr(args, "fwd_perm_weight", 0.0)) * perm_ramp,
+                    shuf_batch_var_weight=float(getattr(args, "shuf_batch_var_weight", 0.0)) * perm_ramp,
                     p_sd_floor=0.05,
                     var_weight=1.0,
                     aux_rcross_weight=float(getattr(args, "aux_rcross_weight", 0.35)),
@@ -1726,6 +1738,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     "bilat": round(float(loss_out.l_bilat_gen.item()), 4),
                     "rc_perm": round(float(loss_out.l_rcross_perm.item()), 4),
                     "fwd_perm": round(float(loss_out.l_fwd_perm.item()), 4) if loss_out.l_fwd_perm is not None else 0.0,
+                    "shuf_var": round(float(loss_out.l_shuf_batch_var.item()), 4) if loss_out.l_shuf_batch_var is not None else 0.0,
                     "duel_null": round(float(loss_out.l_duel_null.item()), 4),
                     "duel_gate": round(float(loss_out.l_duel_gate.item()), 4),
                     "ce_aux": round(float(loss_out.l_ce_aux.item()), 4) if loss_out.l_ce_aux is not None else 0.0,
@@ -2697,6 +2710,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--intensity-warp-gamma-hi", type=float, default=1.6, help="Max power-law intensity warp exponent gamma")
     sp_2a.add_argument("--free-score-scales", action=argparse.BooleanOptionalAction, default=False, help="Remove >=1.0 beta_fwd floor (softplus init 0.35) and add learnable beta_duel (init 1.0)")
     sp_2a.add_argument("--fwd-perm-weight", type=float, default=0.0, help="Shift-invariant SwapGuard anti-prior weight on Head-1 ll_fwd_perm")
+    sp_2a.add_argument("--shuf-batch-var-weight", type=float, default=0.0, help="Cross-batch foreign-spectrum invariance regularizer weight on unified score_perm")
     sp_2a.add_argument("--detach-fwd-from-list", action=argparse.BooleanOptionalAction, default=True, help="Detach Head-1 ll_fwd from L_list & L_recip (False enables true end-to-end Forward-v6b fine-tuning)")
     sp_2a.add_argument("--perm-ramp-start", type=int, default=400)
     sp_2a.add_argument("--perm-ramp-steps", type=int, default=800)
@@ -2727,6 +2741,12 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--atom-peak-dim", type=int, default=128)
     sp_2a.add_argument("--atom-peak-heads", type=int, default=4)
     sp_2a.add_argument("--atom-peak-gate-init", type=float, default=0.0, help="Initial LayerScale value for AtomPeak res_gate (default 0.0)")
+    sp_2a.add_argument("--use-peak-atom-xattn", action="store_true", help="Enable SpecUni v35 2-layer Zero-Prior-Bypass Peak-to-Atom Cross-Attention")
+    sp_2a.add_argument("--peak-atom-xattn-layers", type=int, default=2)
+    sp_2a.add_argument("--peak-atom-xattn-dim", type=int, default=128)
+    sp_2a.add_argument("--peak-atom-xattn-heads", type=int, default=4)
+    sp_2a.add_argument("--peak-atom-xattn-topk", type=int, default=48)
+    sp_2a.add_argument("--peak-atom-xattn-gate-init", type=float, default=0.05)
     sp_2a.add_argument("--use-peak-duel", action="store_true", help="Enable PeakDuel per-peak competitive differential in SpecUniDuelHead")
     sp_2a.add_argument("--peak-duel-dim", type=int, default=64)
     sp_2a.add_argument("--use-bilat-unmatched", action="store_true", help="Enable bilateral unexplained-peak penalty log(1 - unmatched_obs + eps)")

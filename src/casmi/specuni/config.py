@@ -141,6 +141,14 @@ class SpecUniConfig:
     use_peak_duel: bool = False
     peak_duel_dim: int = 64
 
+    # SpecUni v35-Unfrozen-PeakXAttn: 2-Layer Peak-to-Atom Cross-Attention over Top-K peaks (m/z, log_int, neutral_loss, unexplained residual)
+    use_peak_atom_xattn: bool = False
+    peak_atom_xattn_layers: int = 2
+    peak_atom_xattn_dim: int = 128
+    peak_atom_xattn_heads: int = 4
+    peak_atom_xattn_topk: int = 48
+    peak_atom_xattn_gate_init: float = 0.05
+
     # SpecUni v26-PhysicsUpgrade (all default False for 100% v1..v25 checkpoint backward compatibility)
     use_bilat_unmatched: bool = False  # Explicit bilateral unexplained-peak penalty log(1 - unmatched_obs + eps)
     use_zeroce_multice_head1: bool = False  # Eval-only Head-1 Multi-CE {10,20,40,60} eV Bayesian TTA when CE=NaN/0

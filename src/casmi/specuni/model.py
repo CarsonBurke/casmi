@@ -850,6 +850,211 @@ class AtomPeakCrossAttn(nn.Module):
         return (delta_h * mask_bc[..., None]).to(attn_out.dtype)
 
 
+class PeakAtomCrossAttnV2(nn.Module):
+    """2-Layer Zero-Prior-Bypass Peak-to-Atom Cross-Attention over Top-K observed & unexplained MS/MS peaks.
+
+    Design guarantees (SpecUni v35-Unfrozen-PeakXAttn):
+      1. Atoms query Top-K observed MS/MS peaks encoded with `(m/z, log_int, neutral_loss = pmz - mz, qp)`
+         modulated by candidate-specific unexplained Head-1 residuals `(1 - resp, w_norm*(1 - resp), 1 - supp)`.
+      2. Zero static-atom bypass: `u` accumulates strictly peak-retrieved context (`ctx`), preventing static
+         molecular complexity priors from leaking into SwapGuard when the GNN trunk is unfrozen.
+      3. Exact `0.0 ULP` candidate-permutation equivariance (no cross-candidate reduction inside the block).
+      4. Feeds BOTH `h_base` (`r_cross` / `h_cand`) and `SpecUniDuelHead`'s `Z` (`s_duel`).
+      5. T4-safe FP16 via fused `F.scaled_dot_product_attention` with QK RMSNorm and Top-K peak cap (`K <= 48`).
+    """
+
+    def __init__(
+        self,
+        d_mol: int,
+        d_spec: int,
+        d_cross: int,
+        d_duel: int,
+        d_ap: int = 128,
+        n_layers: int = 2,
+        n_heads: int = 4,
+        topk: int = 48,
+        dropout: float = 0.10,
+        gate_init: float = 0.05,
+    ):
+        super().__init__()
+        assert d_ap % n_heads == 0, f"peak_atom_xattn_dim ({d_ap}) must be divisible by heads ({n_heads})"
+        self.d_ap = int(d_ap)
+        self.n_layers = int(n_layers)
+        self.n_heads = int(n_heads)
+        self.d_head = self.d_ap // self.n_heads
+        self.topk = int(topk)
+        self.dropout = float(dropout)
+
+        self.atom_ln = nn.LayerNorm(d_mol)
+        self.atom_in = nn.Linear(d_mol, self.d_ap, bias=False)
+        self.spec_ln = nn.LayerNorm(d_spec)
+        self.qp_proj = nn.Linear(d_spec, self.d_ap, bias=False)
+        self.peak_phys_in = nn.Sequential(
+            nn.LayerNorm(4),
+            nn.Linear(4, self.d_ap),
+            nn.SiLU(),
+            nn.Linear(self.d_ap, self.d_ap),
+        )
+
+        self.q_lns = nn.ModuleList([nn.LayerNorm(self.d_ap) for _ in range(self.n_layers)])
+        self.q_projs = nn.ModuleList([nn.Linear(self.d_ap, self.d_ap, bias=False) for _ in range(self.n_layers)])
+        self.kv_projs = nn.ModuleList([nn.Linear(self.d_ap, 2 * self.d_ap, bias=False) for _ in range(self.n_layers)])
+        self.unexpl_v_projs = nn.ModuleList([nn.Linear(3, self.d_ap, bias=False) for _ in range(self.n_layers)])
+        self.unexpl_bias_projs = nn.ModuleList([nn.Linear(3, self.n_heads) for _ in range(self.n_layers)])
+        self.w_bias_scales = nn.ParameterList(
+            [nn.Parameter(torch.full((self.n_heads,), 0.25)) for _ in range(self.n_layers)]
+        )
+        self.o_projs = nn.ModuleList([nn.Linear(self.d_ap, self.d_ap, bias=False) for _ in range(self.n_layers)])
+        self.u_lns = nn.ModuleList([nn.LayerNorm(self.d_ap) for _ in range(self.n_layers)])
+        self.ffn_lns = nn.ModuleList([nn.LayerNorm(self.d_ap) for _ in range(self.n_layers)])
+        self.ffns = nn.ModuleList(
+            [
+                nn.Sequential(
+                    nn.Linear(self.d_ap, 2 * self.d_ap),
+                    nn.SiLU(),
+                    nn.Linear(2 * self.d_ap, self.d_ap),
+                )
+                for _ in range(self.n_layers)
+            ]
+        )
+        for p_bias in self.unexpl_bias_projs:
+            nn.init.zeros_(p_bias.weight)
+            nn.init.zeros_(p_bias.bias)
+
+        self.atom_pool_q = nn.Linear(self.d_ap, 2)
+        self.out_h = nn.Sequential(nn.LayerNorm(2 * self.d_ap), nn.Linear(2 * self.d_ap, d_cross))
+        self.out_duel = nn.Sequential(nn.LayerNorm(2 * self.d_ap), nn.Linear(2 * self.d_ap, d_duel))
+        nn.init.normal_(self.out_h[-1].weight, std=0.02)
+        nn.init.zeros_(self.out_h[-1].bias)
+        nn.init.normal_(self.out_duel[-1].weight, std=0.02)
+        nn.init.zeros_(self.out_duel[-1].bias)
+        self.res_gate_h = nn.Parameter(torch.full((d_cross,), float(gate_init)))
+        self.res_gate_duel = nn.Parameter(torch.full((d_duel,), float(gate_init)))
+
+    def forward(
+        self,
+        *,
+        mol_atoms: torch.Tensor,  # (N_mol, A, d_mol)
+        mol_atom_valid: torch.Tensor,  # (N_mol, A) bool
+        qp: torch.Tensor,  # (B_q, P, d_spec)
+        peak_mz: torch.Tensor,  # (B_q, P)
+        precursor_mz: torch.Tensor,  # (B_q,)
+        w: torch.Tensor,  # (B_q, P)
+        peak_valid: torch.Tensor,  # (B_q, P) bool
+        resp_p: torch.Tensor,  # (B_q, C, P) detached Head-1 responsibility
+        supp_p: torch.Tensor,  # (B_q, C, P) detached Head-1 hard 2-cut support
+        cand_mol: torch.Tensor,  # (B_q, C) int64
+        cand_valid: torch.Tensor,  # (B_q, C) bool
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        B_q, C = cand_mol.shape
+        N_mol, A, _ = mol_atoms.shape
+        P = int(qp.shape[1])
+        H, Dh = self.n_heads, self.d_head
+        dev = qp.device
+        act_dtype = torch.get_autocast_dtype(dev.type) if torch.is_autocast_enabled(dev.type) else self.atom_in.weight.dtype
+
+        # 1. Top-K peak selection (100% candidate-independent, zero host sync)
+        K_p = min(self.topk, P)
+        if K_p < P:
+            w_score = torch.where(peak_valid, w.float().clamp(min=0.0), torch.full_like(w.float(), -1.0))
+            _, top_idx = torch.topk(w_score, k=K_p, dim=-1, largest=True, sorted=True)  # (B_q, K_p)
+            qp_k = qp.gather(1, top_idx[..., None].expand(-1, -1, qp.shape[-1]))
+            mz_k = peak_mz.gather(1, top_idx)
+            pmz_k = precursor_mz.gather(1, top_idx) if precursor_mz.ndim == 2 else precursor_mz[:, None]
+            w_k = w.gather(1, top_idx)
+            pv_k = peak_valid.gather(1, top_idx)
+            top_idx_c = top_idx[:, None, :].expand(B_q, C, K_p)
+            resp_k = resp_p.detach().gather(2, top_idx_c)
+            supp_k = supp_p.detach().gather(2, top_idx_c)
+        else:
+            qp_k, mz_k, w_k, pv_k = qp, peak_mz, w, peak_valid
+            pmz_k = precursor_mz if precursor_mz.ndim == 2 else precursor_mz[:, None]
+            resp_k, supp_k = resp_p.detach(), supp_p.detach()
+
+        # 2. Explicit peak physics features (m/z, log_int, neutral_loss, nl_pos) + unexplained residuals
+        with torch.autocast(dev.type, enabled=False):
+            pv_f = pv_k.float()
+            w_pos = w_k.float().clamp(min=0.0) * pv_f
+            w_norm = w_pos / w_pos.sum(dim=-1, keepdim=True).clamp(min=1e-6)  # (B_q, K_p)
+            log_w_raw = torch.log(w_norm.clamp(min=1e-5))  # (B_q, K_p)
+            mz_f = mz_k.float()
+            pmz_f = pmz_k.float()
+            nl_da = (pmz_f - mz_f).clamp(-50.0, 1000.0)
+            peak_phys = torch.stack(
+                (
+                    (mz_f / 500.0).clamp(0.0, 4.0) * pv_f,
+                    (log_w_raw / 10.0) * pv_f,
+                    (nl_da / 500.0) * pv_f,
+                    (nl_da > 0.5).float() * pv_f,
+                ),
+                dim=-1,
+            )  # (B_q, K_p, 4)
+
+            unexpl_soft = (1.0 - resp_k.float().clamp(0.0, 1.0)) * pv_f[:, None, :]
+            unexpl_w = (w_norm[:, None, :] * unexpl_soft * 5.0).clamp(0.0, 5.0)
+            unexpl_hard = (1.0 - supp_k.float().clamp(0.0, 1.0)) * pv_f[:, None, :]
+            unexpl_feat_f = torch.stack((unexpl_soft, unexpl_w, unexpl_hard), dim=-1)  # (B_q, C, K_p, 3)
+
+            any_p = pv_k.any(dim=-1, keepdim=True)  # (B_q, 1)
+            safe_p = pv_k | (~any_p & (torch.arange(K_p, device=dev)[None, :] == 0))
+
+        peak_base = self.peak_phys_in(peak_phys.to(act_dtype)) + self.qp_proj(self.spec_ln(qp_k.to(act_dtype)))
+        unexpl_feat = unexpl_feat_f.to(act_dtype)
+
+        # 3. Project unique atoms ONCE at O(N_mol), gather to (B_q, C, A, d_ap)
+        h_atom_mol = self.atom_in(self.atom_ln(mol_atoms.to(act_dtype)))  # (N_mol, A, d_ap)
+        cm_safe = cand_mol.clamp(0, max(0, N_mol - 1))
+        h0 = h_atom_mol[cm_safe]  # (B_q, C, A, d_ap)
+
+        # 4. 2-layer Zero-Prior-Bypass Atom-to-Peak Cross-Attention (Fused SDPA, T4-safe FP16)
+        drop_p = self.dropout if self.training else 0.0
+        neg_val = _neg_mask(act_dtype)
+        u: torch.Tensor | None = None
+        for li in range(self.n_layers):
+            q_src = self.q_lns[li](h0) if u is None else self.q_lns[li](h0 + u)
+            q = self.q_projs[li](q_src).view(B_q * C, A, H, Dh).transpose(1, 2)
+            k_b, v_b = self.kv_projs[li](peak_base).chunk(2, dim=-1)  # (B_q, K_p, d_ap)
+            k = k_b[:, None, :, :].expand(B_q, C, K_p, self.d_ap).reshape(B_q * C, K_p, H, Dh).transpose(1, 2)
+            v_cand = v_b[:, None, :, :] + self.unexpl_v_projs[li](unexpl_feat)
+            v = v_cand.reshape(B_q * C, K_p, H, Dh).transpose(1, 2)
+
+            q = F.rms_norm(q, (Dh,)).to(v.dtype)
+            k = F.rms_norm(k, (Dh,)).to(v.dtype)
+
+            base_bias = self.w_bias_scales[li][None, :, None].float() * log_w_raw[:, None, :]  # (B_q, H, K_p)
+            unexpl_bias = self.unexpl_bias_projs[li](unexpl_feat).permute(0, 1, 3, 2).float()  # (B_q, C, H, K_p)
+            bias = (base_bias[:, None, :, :] + unexpl_bias).masked_fill(~safe_p[:, None, None, :], neg_val).to(v.dtype)
+            attn_bias = bias.reshape(B_q * C, H, 1, K_p)
+
+            ctx = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias, dropout_p=drop_p)
+            ctx = self.o_projs[li](ctx.transpose(1, 2).reshape(B_q, C, A, self.d_ap))
+            u = self.u_lns[li](ctx) if u is None else self.u_lns[li](u + ctx)
+            u = u + self.ffns[li](self.ffn_lns[li](u))
+
+        assert u is not None
+        # 5. 2-head masked attention pooling over valid atoms A (0.0 ULP permutation-equivariant)
+        a_valid = mol_atom_valid[cm_safe]  # (B_q, C, A)
+        any_a = a_valid.any(dim=-1, keepdim=True)  # (B_q, C, 1)
+        safe_a = a_valid | (~any_a & (torch.arange(A, device=dev)[None, None, :] == 0))
+        with torch.autocast(dev.type, enabled=False):
+            pool_logits = self.atom_pool_q(u.to(self.atom_pool_q.weight.dtype)).float()  # (B_q, C, A, 2)
+            pool_logits = pool_logits.masked_fill(~safe_a[..., None], -1e9)
+            pool_w = torch.softmax(pool_logits, dim=-2) * a_valid[..., None].float()
+            pooled = torch.einsum("bcah,bcad->bchd", pool_w, u.float()).reshape(B_q, C, 2 * self.d_ap)
+            mask_bc = (cand_valid & any_p & any_a.squeeze(-1)).float()[..., None]
+            delta_h = (
+                self.out_h(pooled.to(self.out_h[0].weight.dtype)).float()
+                * self.res_gate_h.float()[None, None, :]
+                * mask_bc
+            )
+            delta_z_duel = (
+                self.out_duel(pooled.to(self.out_duel[0].weight.dtype)).float()
+                * self.res_gate_duel.float()[None, None, :]
+                * mask_bc
+            )
+        return delta_h.to(u.dtype), delta_z_duel
+
+
 class SpecUniDuelHead(nn.Module):
     """Head 3: Spectrum-gated antisymmetric pairwise arbitrator over detached O[p,k], U[g,j,k], and h_cand diffs.
 
@@ -1030,6 +1235,7 @@ class SpecUniDuelHead(nn.Module):
         peak_duel_qp: torch.Tensor | None = None,
         peak_duel_w: torch.Tensor | None = None,
         peak_duel_pv: torch.Tensor | None = None,
+        peak_xattn_duel: torch.Tensor | None = None,
         chunk_k: int = 32,
         presorted: bool = False,
         n_scans_cap: int | None = None,
@@ -1416,6 +1622,8 @@ class SpecUniDuelHead(nn.Module):
                 pv_in=peak_duel_pv,
                 cand_valid=bag_cand_valid,
             )
+        if peak_xattn_duel is not None:
+            Z = Z + peak_xattn_duel.float() * bag_cand_valid[:, :, None].float()
         LL = _seg_sum(ll_weight_g[:, None] * ll_diff, group_bag, B, presorted=presorted)
         LL = (LL - _masked_mean_k(LL, bag_cand_valid, dim=1)) * bag_cand_valid.float()
         abs_mass_bag = _seg_sum(alpha_g[:, None] * abs_mass_diff, group_bag, B, presorted=presorted)
@@ -2072,6 +2280,23 @@ class SpecUni(nn.Module):
                 gate_init=cfg.atom_peak_gate_init,
             )
             if cfg.use_atom_peak
+            else None
+        )
+        # SpecUni v35-Unfrozen-PeakXAttn: 2-Layer Zero-Prior-Bypass Peak-to-Atom Cross-Attention over Top-K peaks
+        self.peak_atom_xattn: PeakAtomCrossAttnV2 | None = (
+            PeakAtomCrossAttnV2(
+                d_mol=cfg.d_mol,
+                d_spec=cfg.d_spec,
+                d_cross=d,
+                d_duel=cfg.d_duel,
+                d_ap=cfg.peak_atom_xattn_dim,
+                n_layers=cfg.peak_atom_xattn_layers,
+                n_heads=cfg.peak_atom_xattn_heads,
+                topk=cfg.peak_atom_xattn_topk,
+                dropout=cfg.dropout,
+                gate_init=cfg.peak_atom_xattn_gate_init,
+            )
+            if cfg.use_peak_atom_xattn
             else None
         )
 
@@ -4568,6 +4793,23 @@ class SpecUni(nn.Module):
                 cand_valid=cand_valid,
             )
             h_base = h_base + delta_ap.to(h_base.dtype)
+        self._last_peak_xattn_duel: torch.Tensor | None = None
+        if self.peak_atom_xattn is not None:
+            delta_h_px, delta_z_px = self.peak_atom_xattn(
+                mol_atoms=mol_atoms,
+                mol_atom_valid=mol_atom_valid,
+                qp=qp,
+                peak_mz=mz,
+                precursor_mz=pmz,
+                w=w,
+                peak_valid=peak_valid,
+                resp_p=phys_res_peak[..., 2],
+                supp_p=phys_res_peak[..., 3],
+                cand_mol=cand_mol,
+                cand_valid=cand_valid,
+            )
+            h_base = h_base + delta_h_px.to(h_base.dtype)
+            self._last_peak_xattn_duel = delta_z_px
         h = h_base
         lib_out: LibraryReadoutOut | None = None
         if self.lib_readout is not None and library is not None:
@@ -5295,6 +5537,7 @@ class SpecUni(nn.Module):
             peak_duel_qp=qp if (self.duel_head.peak_duel is not None or self.duel_head.peak_residual_duel is not None) else None,
             peak_duel_w=w_in if (self.duel_head.peak_duel is not None or self.duel_head.peak_residual_duel is not None) else None,
             peak_duel_pv=pv_in if (self.duel_head.peak_duel is not None or self.duel_head.peak_residual_duel is not None) else None,
+            peak_xattn_duel=getattr(self, "_last_peak_xattn_duel", None),
             chunk_k=chunk_k,
             presorted=presorted,
             n_scans_cap=int(sv_in.shape[1]),

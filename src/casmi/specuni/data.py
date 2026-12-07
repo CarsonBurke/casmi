@@ -1186,7 +1186,8 @@ def pack_bags_to_raw(
 def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
     """Create strictly foreign wrong-spectrum bags by pairing each bag's candidates with a non-matching bag's scans.
 
-    Excludes any donor bag whose:
+    Prefers acquisition-matched foreign spectra (matching single-scan vs multi-scan and adduct/polarity when
+    available), falling back to any non-colliding foreign bag. Excludes any donor bag whose:
       1. `recip_group` matches the target bag (same reciprocal isomer pair),
       2. truth `row` appears anywhere in the target bag's candidate `rows`, OR
       3. true owner `truth_kh` / `truth_key` appears anywhere in the target bag's `cand_khs` / `cand_keys`
@@ -1202,7 +1203,12 @@ def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
         rows_i = set(int(r) for r in bags[i]["rows"])
         khs_i = set(bags[i]["cand_khs"]) if "cand_khs" in bags[i] else None
         keys_i = set(bags[i]["cand_keys"]) if "cand_keys" in bags[i] else None
-        src_spec_bag = None
+        is_1scan_i = len(bags[i].get("spectra") or ()) <= 1
+        adduct_i = bags[i].get("adduct", None)
+        pol_i = adduct_i[-1] if isinstance(adduct_i, str) and adduct_i else None
+
+        best_bag = None
+        best_score = -1
         for off in range(1, B):
             j = (i + off) % B
             rg_j = bags[j].get("recip_group", None)
@@ -1217,9 +1223,22 @@ def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
             tkey_j = bags[j].get("truth_key", None)
             if keys_i is not None and tkey_j is not None and tkey_j in keys_i:
                 continue
-            src_spec_bag = bags[j]
-            break
-        if src_spec_bag is None:
+            # Prefer acquisition-matched foreign spectra (polarity/adduct + 1-scan vs multi-scan)
+            sc = 0
+            if (len(bags[j].get("spectra") or ()) <= 1) == is_1scan_i:
+                sc += 1
+            adduct_j = bags[j].get("adduct", None)
+            if adduct_i is not None and adduct_j is not None:
+                if adduct_i == adduct_j:
+                    sc += 2
+                elif pol_i is not None and isinstance(adduct_j, str) and adduct_j and adduct_j[-1] == pol_i:
+                    sc += 1
+            if sc > best_score:
+                best_score = sc
+                best_bag = bags[j]
+                if sc >= 3:
+                    break
+        if best_bag is None:
             continue
         out.append(
             {
@@ -1227,7 +1246,7 @@ def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
                 "qid": bags[i].get("qid", i),
                 "rows": bags[i]["rows"],
                 "formula_ids": bags[i]["formula_ids"],
-                "spectra": src_spec_bag["spectra"],
+                "spectra": best_bag["spectra"],
                 "truth_idx": bags[i].get("truth_idx", -1),
                 "bag_has_truth": bags[i].get("bag_has_truth", False),
                 "perm_src_bag_idx": int(i),
@@ -1373,12 +1392,23 @@ def _sample_ce_drop_mask(
 
     bs_r = bag_scans[:B_r].long().clamp(0, max(0, Su_n - 1))
     sv_r = bag_s_valid[:B_r].bool()
-    scan_coin = torch.rand(bs_r.shape, device=device) < 0.50
-    drop_bs = sv_r & (full_bag[:, None] | (partial_bag[:, None] & scan_coin))
-
-    bag_drop_cnt = torch.zeros(Su_n, dtype=torch.int32, device=device)
-    bag_drop_cnt.scatter_add_(0, bs_r.reshape(-1), drop_bs.to(torch.int32).reshape(-1))
-    return bag_drop_cnt > 0
+    B_s = int(bs_r.shape[1])
+    # Deduplicate shared unique scans by first-owning right bag (fixes v34 P2 shared-scan OR inflation!)
+    flat_u = bs_r.reshape(-1)
+    flat_v = sv_r.reshape(-1)
+    flat_b = torch.arange(B_r, device=device, dtype=torch.long)[:, None].expand(B_r, B_s).reshape(-1)
+    first_owner = torch.full((Su_n,), B_r, dtype=torch.long, device=device)
+    first_owner.scatter_reduce_(
+        0,
+        flat_u,
+        torch.where(flat_v, flat_b, torch.full_like(flat_b, B_r)),
+        reduce="amin",
+        include_self=True,
+    )
+    has_owner = first_owner < B_r
+    owner_safe = first_owner.clamp(0, max(0, B_r - 1))
+    scan_coin_u = torch.rand(Su_n, device=device) < 0.50
+    return has_owner & (full_bag[owner_safe] | (partial_bag[owner_safe] & scan_coin_u))
 
 
 def _apply_spec_bag_ce_dropout(
@@ -1939,6 +1969,7 @@ def run_unified_step_from_raw(
             ),
         )
         perm_out = {
+            "score_perm": out_all.score[B_r : B_r + B_p],
             "ll_fwd_perm": out_all.ll_fwd[B_r : B_r + B_p],
             "r_cross_perm": out_all.r_cross[B_r : B_r + B_p],
             "s_duel_perm": out_all.s_duel[B_r : B_r + B_p],
