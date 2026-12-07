@@ -1229,3 +1229,238 @@ def test_v17_swapguard_excludes_rejected_truth_and_rho() -> None:
     assert ev["right_mrr"] == pytest.approx(0.5)
     assert ev["perm_mrr"] == pytest.approx(0.25)
     assert ev["median_rho"] == pytest.approx(-1.0)
+
+
+def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v18 Arm C2: specuni_v36 SHA-256 pin, su36_ prefix, per-regime beta_duel subtraction in serve.py, and 0.0 ULP live-vs-offline parity."""
+    from types import SimpleNamespace
+
+    import torch
+
+    from casmi.specuni.model import RegimeScoreScales
+    from casmi.specworld.clean_slim_issuer import CleanSlimIssuerConfig, extract_clean_slim_features
+    from casmi.specworld.exact_key_issuer import (
+        ExactKeyIssuerConfig,
+        UnifiedExactKeyIssuer,
+        train_exact_key_fold,
+    )
+    from casmi.v15_clean import serve as serve_mod
+    from casmi.v15_clean.serve import (
+        PINNED_V15_CHECKPOINT_SHA256,
+        RICH_C1_SUFFIXES,
+        _apply_intact_top32_duel,
+        _blend_optional_c1_float,
+        _compute_heavy_qid_beta_duel,
+        _resolve_specuni_col_prefix,
+        blend_c1_calibrated_logits,
+        blend_late_issuer_log_posteriors,
+        issue_v15_top25_and_submission,
+    )
+    from tests.test_exact_key_issuer import _make_synthetic_slate
+
+    # 1. Pinned SHA-256 + prefix resolution + backwards compatibility
+    assert (
+        PINNED_V15_CHECKPOINT_SHA256["specuni_v36"]
+        == "b8aba7d0083df6ea3cf681c9f70f2aabebab73e3b7ac59ce96294d43f07628ce"
+    )
+    assert _resolve_specuni_col_prefix(Path("runs/specuni/v36_regime_aware_s2a/ema_stage2a.pt")) == "su36_"
+    assert _resolve_specuni_col_prefix(Path("runs/specuni/v35p1_frozen_xattn_s2a/ema_stage2a.pt")) == "su35p1_"
+    assert _resolve_specuni_col_prefix(Path("runs/specuni/v34_zeroce_peakdiff/ema_stage2a.pt")) == "su34_"
+    assert _resolve_specuni_col_prefix(Path("runs/specuni/v33_alias_clean_stage1/ema_stage2a.pt")) == "su33_"
+
+    # 2. Per-regime beta_duel[regime_id] * s_duel subtraction in live serve.py across all 4 regimes
+    beta_regime = RegimeScoreScales()
+    with torch.no_grad():
+        # Distinct per-regime beta_duel values across regimes 0..3:
+        # 0=(has_ce=T, multi=T), 1=(has_ce=T, multi=F), 2=(has_ce=F, multi=T), 3=(has_ce=F, multi=F)
+        beta_regime.beta_duel_raw.copy_(torch.tensor([0.2, 0.8, 1.4, 2.1], dtype=torch.float32))
+    expected_bd = torch.nn.functional.softplus(beta_regime.beta_duel_raw).detach().cpu().numpy().astype(np.float64)
+    fake_model = SimpleNamespace(beta_duel=torch.tensor(0.5), beta_regime=beta_regime)
+    fake_ce = np.array([20.0, 40.0, 0.0, float("nan")], dtype=np.float32)
+    monkeypatch.setattr(serve_mod.PackedSpectra, "load", staticmethod(lambda _d: SimpleNamespace(ce=fake_ce)))
+
+    qdf_reg = pl.DataFrame(
+        {
+            "qid": [10, 11, 12, 13],
+            "spectra": [[0, 1], [0], [2, 3], [2]],  # regimes 0, 1, 2, 3
+        }
+    )
+    default_bd, by_qid = _compute_heavy_qid_beta_duel(fake_model, qdf_reg, tmp_path, {10, 11, 12, 13})  # type: ignore[arg-type]
+    assert default_bd == pytest.approx(0.5)
+    assert by_qid is not None
+    for qid_v, rid in [(10, 0), (11, 1), (12, 2), (13, 3)]:
+        assert by_qid[qid_v] == pytest.approx(float(expected_bd[rid]), abs=1e-12)
+
+    # Verify _apply_intact_top32_duel uses exact per-regime beta_duel[rid] for non-finalist score_no_duel (top_k=1)
+    scored_reg = pl.DataFrame(
+        {
+            "qid": [10, 10, 13, 13],
+            "ik14": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC", "DDDDDDDDDDDDDD"],
+            "specuni_score": [5.0, 3.0, 5.0, 3.0],
+            "specuni_s_duel": [0.5, 1.0, 0.5, 1.0],
+        }
+    )
+    cdf_reg = scored_reg.select("qid", "ik14")
+    monkeypatch.setattr(
+        serve_mod,
+        "score_specuni_panel",
+        lambda _m, _q, fin_cdf, *_a, **_kw: fin_cdf.with_columns(
+            pl.lit(9.0).alias("specuni_score"), pl.lit(0.25).alias("specuni_s_duel")
+        ),
+    )
+    out_reg = _apply_intact_top32_duel(
+        fake_model,  # type: ignore[arg-type]
+        scored_reg,
+        cdf_reg,
+        qdf_reg,
+        tmp_path,
+        None,  # type: ignore[arg-type]
+        torch.device("cpu"),
+        heavy_qids=[10, 13],
+        dmode="none",
+        top_k=1,
+        overflow_stats={},
+    )
+    nf = {
+        (int(r["qid"]), str(r["ik14"])): (float(r["specuni_score"]), float(r["specuni_s_duel"]))
+        for r in out_reg.filter(pl.col("specuni_s_duel").is_nan()).iter_rows(named=True)
+    }
+    assert nf[(10, "BBBBBBBBBBBBBB")][0] == pytest.approx(3.0 - float(expected_bd[0]) * 1.0, abs=1e-12)
+    assert nf[(13, "DDDDDDDDDDDDDD")][0] == pytest.approx(3.0 - float(expected_bd[3]) * 1.0, abs=1e-12)
+
+    # 3. v18 Arm C2 live-vs-offline 0.0 ULP parity:
+    #    Primary = SU36 + C1 v6, Secondary = SU35.1 + C1 v6+v7 blend -> 50/50 normalized simplex
+    df_syn, own, folds = _make_synthetic_slate(n_queries=15, seed=182)
+    rng = np.random.default_rng(182)
+    n = df_syn.height
+    c1_p6 = rng.uniform(0.01, 0.90, size=n)
+    c1_p7 = rng.uniform(0.01, 0.90, size=n)
+    c1_k6 = rng.integers(0, 5, size=n, dtype=np.int32)
+    c1_k7 = rng.integers(0, 5, size=n, dtype=np.int32)
+    c1_m6 = rng.normal(0.0, 2.0, size=n)
+    c1_m7 = rng.normal(0.0, 2.0, size=n)
+    c1_mp6 = rng.normal(0.0, 2.0, size=n)
+    c1_mp7 = rng.normal(0.0, 2.0, size=n)
+    c1_mf = rng.uniform(0.0, 1.0, size=n)
+    c1_cp = rng.uniform(0.0, 1.0, size=n)
+    c1_ca = rng.uniform(0.0, 1.0, size=n)
+    c1_cc = rng.uniform(0.0, 1.0, size=n)
+    p_blend = blend_c1_calibrated_logits(c1_p6, c1_p7, weight_secondary=0.5)
+    pk_blend = np.maximum(c1_k6, c1_k7)
+    df_live = df_syn.with_columns(
+        pl.Series("su36_score", rng.normal(0.15, 1.0, size=n), dtype=pl.Float64),
+        pl.Series("su36_ll_fwd", rng.normal(-2.0, 1.0, size=n), dtype=pl.Float64),
+        pl.Series("su36_r_cross", rng.normal(0.95, 0.5, size=n), dtype=pl.Float64),
+        pl.Series("su36_s_duel", rng.normal(0.2, 0.4, size=n), dtype=pl.Float64),
+        pl.Series("su35p1_score", rng.normal(0.1, 1.0, size=n), dtype=pl.Float64),
+        pl.Series("su35p1_ll_fwd", rng.normal(-2.0, 1.0, size=n), dtype=pl.Float64),
+        pl.Series("su35p1_r_cross", rng.normal(0.9, 0.5, size=n), dtype=pl.Float64),
+        pl.Series("su35p1_s_duel", rng.normal(0.1, 0.4, size=n), dtype=pl.Float64),
+        pl.Series("c1_prob", c1_p6, dtype=pl.Float64),
+        pl.Series("c1_max_n_matched", c1_k6, dtype=pl.Int32),
+        pl.Series("c1_verified", (c1_k6 >= 2), dtype=pl.Boolean),
+        pl.Series("c1_marg_logit", c1_m6, dtype=pl.Float64),
+        pl.Series("c1_max_pair_logit", c1_mp6, dtype=pl.Float64),
+        pl.Series("c1_match_frac", c1_mf, dtype=pl.Float64),
+        pl.Series("c1_compat_pol_match_frac", c1_cp, dtype=pl.Float64),
+        pl.Series("c1_compat_add_match_frac", c1_ca, dtype=pl.Float64),
+        pl.Series("c1_compat_ce_match_frac", c1_cc, dtype=pl.Float64),
+        pl.Series("c1_blend_prob", p_blend, dtype=pl.Float64),
+        pl.Series("c1_blend_max_n_matched", pk_blend, dtype=pl.Int32),
+        pl.Series("c1_blend_verified", (pk_blend >= 2), dtype=pl.Boolean),
+        pl.Series("c1_blend_marg_logit", _blend_optional_c1_float(c1_m6, c1_m7), dtype=pl.Float64),
+        pl.Series("c1_blend_max_pair_logit", _blend_optional_c1_float(c1_mp6, c1_mp7), dtype=pl.Float64),
+        pl.Series("c1_blend_match_frac", c1_mf, dtype=pl.Float64),
+        pl.Series("c1_blend_compat_pol_match_frac", c1_cp, dtype=pl.Float64),
+        pl.Series("c1_blend_compat_add_match_frac", c1_ca, dtype=pl.Float64),
+        pl.Series("c1_blend_compat_ce_match_frac", c1_cc, dtype=pl.Float64),
+    )
+
+    cols_su36 = ("su36_score", "su36_ll_fwd", "su36_r_cross", "su36_s_duel")
+    cols_su35 = ("su35p1_score", "su35p1_ll_fwd", "su35p1_r_cross", "su35p1_s_duel")
+
+    cfg_pri = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=cols_su36, c1_in_u_full=False),
+        mlp_hidden=8,
+    )
+    feats_pri = extract_clean_slim_features(df_live, slim_engines=True, extra_physics_cols=cols_su36, c1_in_u_full=False)
+    fm_pri, _, _ = train_exact_key_fold(feats_pri, own, folds, val_fold=0, cfg=cfg_pri, workers=1, seed=181)
+    iss_pri = UnifiedExactKeyIssuer(cfg_pri, [fm_pri])
+    dir_pri = tmp_path / "iss_v18_armA"
+    iss_pri.save(dir_pri)
+
+    df_sec_off = df_live.with_columns([pl.col(f"c1_blend_{s}").alias(f"c1_{s}") for s in RICH_C1_SUFFIXES])
+    cfg_sec = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=cols_su35, c1_in_u_full=False),
+        mlp_hidden=8,
+    )
+    feats_sec = extract_clean_slim_features(df_sec_off, slim_engines=True, extra_physics_cols=cols_su35, c1_in_u_full=False)
+    fm_sec, _, _ = train_exact_key_fold(feats_sec, own, folds, val_fold=0, cfg=cfg_sec, workers=1, seed=182)
+    iss_sec = UnifiedExactKeyIssuer(cfg_sec, [fm_sec])
+    dir_sec = tmp_path / "iss_v17_arm4"
+    iss_sec.save(dir_sec)
+
+    # Offline reference 50/50 normalized late posterior ensemble
+    _, _, lp1_off, _ = iss_pri.issue_top25(df_live, k=25)
+    _, _, lp2_off, _ = iss_sec.issue_top25(df_sec_off, k=25)
+    lp_ens_off = blend_late_issuer_log_posteriors(
+        lp1_off,
+        lp2_off,
+        qids=df_live["qid"].to_numpy(),
+        metric_keys=df_live["metric_key"].to_list(),
+        weight_secondary=0.5,
+    )
+    ref_top25 = (
+        df_live.select("qid", "metric_key", "smiles")
+        .with_columns(pl.Series("score", lp_ens_off, dtype=pl.Float64))
+        .filter(pl.col("score") > -5e5)
+        .sort(["qid", "score", "metric_key", "smiles"], descending=[False, True, False, False])
+        .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
+        .with_columns(pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Int32).alias("rank"))
+        .filter(pl.col("rank") <= 25)
+    )
+
+    # Capture live blended row_scores via wrapper to assert 0.0 ULP exact match
+    live_blended: list[np.ndarray] = []
+    orig_blend = serve_mod.blend_late_issuer_log_posteriors
+
+    def _spy_blend(*a: object, **kw: object) -> np.ndarray:
+        res = orig_blend(*a, **kw)
+        live_blended.append(res.copy())
+        return res
+
+    monkeypatch.setattr(serve_mod, "blend_late_issuer_log_posteriors", _spy_blend)
+
+    qids = sorted(int(q) for q in df_live["qid"].unique().to_list())
+    qid_to_mid = {q: f"MOL_{q}" for q in qids}
+    sample_csv = tmp_path / "sample_submission.csv"
+    sample_csv.write_text("molecule_id,smiles\n" + "".join(f"MOL_{q},CCO\n" for q in qids))
+
+    out_csv = tmp_path / "sub_v18_armc2.csv"
+    rec = issue_v15_top25_and_submission(
+        df_live,
+        issuer_model_dir=dir_pri,
+        secondary_issuer_model_dir=dir_sec,
+        secondary_issuer_weight=0.5,
+        require_c1_blend=True,
+        sample_submission_path=sample_csv,
+        out_csv=out_csv,
+        qid_to_molecule_id=qid_to_mid,
+        provenance={"test": True},
+        shard_telemetry={},
+        out_receipt=tmp_path / "receipt_v18_armc2.json",
+    )
+    assert rec["ensemble_mode"] == "late_linear_posterior"
+    assert rec["nan_scores"] == 0
+    assert rec["duplicate_metric_keys"] == 0
+    assert len(live_blended) == 1
+    np.testing.assert_array_equal(live_blended[0], lp_ens_off)  # 0.0 ULP exact bit-for-bit parity!
+
+    lines = out_csv.read_text().strip().splitlines()[1:]
+    live_map = {line.split(",", 1)[0]: line.split(",", 1)[1].split(";") for line in lines}
+    for (qv,), grp in ref_top25.sort(["qid", "rank"]).group_by("qid", maintain_order=True):
+        ref_smis = [str(s) for s in grp["smiles"].to_list() if s]
+        mid = qid_to_mid[int(qv)]
+        assert live_map[mid][: len(ref_smis)] == ref_smis
