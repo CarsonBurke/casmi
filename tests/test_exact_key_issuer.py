@@ -1336,7 +1336,7 @@ def test_v33_c1_joint_model_roundtrip_and_schema_v33_fail_closed(tmp_path: Path)
 
     from casmi.specworld.exact_key_issuer import EXACT_KEY_SCHEMA_VERSION
 
-    assert EXACT_KEY_SCHEMA_VERSION.startswith("v3.3")
+    assert EXACT_KEY_SCHEMA_VERSION.startswith("v3.4")
     df, own, folds = _make_synthetic_slate(n_queries=25, seed=135)
     truth_set = set(zip(own["qid"].to_list(), own["truth_key"].to_list(), strict=True))
     seen_neg_q: set[int] = set()
@@ -1606,3 +1606,214 @@ def test_v33_r2_train_serve_c1_context_zero_ulp_parity() -> None:
             assert st.x_fin[i_t, idx_ev] == ss.x_fin[i_s, idx_ev]
             checked += 1
     assert checked == 40
+
+
+def test_v34_isodiff_zero_ulp_base_lgbm_invariance(tmp_path: Path) -> None:
+    """Issuer v3.4: attaching IsoDiff-v3 sidecar leaves 96-row base LGBM matrices (x_phys/x_full/x_nondb_sa/phys_consensus) 0.0 ULP identical."""
+    from casmi.specworld.clean_slim_issuer import attach_isodiff_parquets
+
+    df, _, _ = _make_synthetic_slate(n_queries=8, seed=140)
+    iso_p = tmp_path / "iso.parquet"
+    iso_rows = []
+    for i, (q, ik) in enumerate(zip(df["qid"].to_list(), df["ik14"].to_list(), strict=True)):
+        scored = (i % 3) != 0
+        iso_rows.append(
+            {
+                "qid": int(q),
+                "ik14": str(ik),
+                "isodiff_v3_delta": float((i % 5) - 2.0) if scored else 0.0,
+                "isodiff_v3_score": float(2.0 - (i % 5)) if scored else -25.0,
+                "isodiff_v3_gate": 0.85 if scored else 0.0,
+            }
+        )
+    pl.DataFrame(iso_rows).write_parquet(iso_p)
+
+    feats_base = extract_clean_slim_features(df, slim_engines=True)
+    df_iso = attach_isodiff_parquets(df, [iso_p])
+    feats_iso = extract_clean_slim_features(df_iso, slim_engines=True)
+
+    np.testing.assert_array_equal(feats_base.x_phys, feats_iso.x_phys)
+    np.testing.assert_array_equal(feats_base.x_full, feats_iso.x_full)
+    np.testing.assert_array_equal(feats_base.x_nondb_sa, feats_iso.x_nondb_sa)
+    np.testing.assert_array_equal(feats_base.phys_consensus, feats_iso.phys_consensus)
+    assert feats_iso.isodiff_gate is not None and bool((feats_iso.isodiff_gate > 0.0).any())
+    assert feats_iso.isodiff_delta is not None and bool(np.isfinite(feats_iso.isodiff_delta).any())
+    assert bool(np.isnan(feats_iso.isodiff_delta[feats_iso.isodiff_gate == 0.0]).all())
+
+
+def test_v34_isodiff_db_fg_eff_invariance_and_unscored_neutral_anchor() -> None:
+    """Issuer v3.4: db_isodiff_gap/db_isodiff_score_gap are zero-anchored, 0.0 ULP invariant to fg_eff > 0, and anchor unscored DB finalists at neutral mean (no -20 cliff, never beating winners)."""
+    from casmi.specworld.exact_key_issuer import build_query_finalist_slates
+
+    df, _, _ = _make_synthetic_slate(n_queries=4, seed=141)
+    # For each query, mark first 3 DB rows as IsoDiff-scored (+2.0, 0.0, -2.0) and remaining DB rows as unscored (gate=0.0, score=-25.0)
+    deltas, scores, gates = [], [], []
+    db_seen: dict[int, int] = {}
+    for q, is_db in zip(df["qid"].to_list(), df["is_db"].to_list(), strict=True):
+        if is_db:
+            c = db_seen.get(q, 0)
+            db_seen[q] = c + 1
+            if c == 0:
+                deltas.append(2.0)
+                scores.append(3.0)
+                gates.append(0.90)
+            elif c == 1:
+                deltas.append(0.0)
+                scores.append(0.0)
+                gates.append(0.90)
+            elif c == 2:
+                deltas.append(-2.0)
+                scores.append(-3.0)
+                gates.append(0.90)
+            else:
+                deltas.append(0.0)
+                scores.append(-25.0)
+                gates.append(0.0)
+        else:
+            deltas.append(2.5)
+            scores.append(3.5)
+            gates.append(0.90)
+    df_iso = df.with_columns(
+        pl.Series("isodiff_v3_delta", deltas, dtype=pl.Float64),
+        pl.Series("isodiff_v3_score", scores, dtype=pl.Float64),
+        pl.Series("isodiff_v3_gate", gates, dtype=pl.Float64),
+    )
+    feats = extract_clean_slim_features(df_iso, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    u_p = feats.raw_fwd6_lce.copy()
+    sl_hi = build_query_finalist_slates(feats, u_p, u_p, u_p, np.zeros(n), np.ones(nq), np.full(nq, 0.2), np.zeros(nq), cfg)
+    sl_lo = build_query_finalist_slates(feats, u_p, u_p, u_p, np.zeros(n), np.full(nq, 0.3), np.full(nq, 0.2), np.zeros(nq), cfg)
+
+    idx_dg = FIN_FEATURE_NAMES.index("db_isodiff_gap")
+    idx_sg = FIN_FEATURE_NAMES.index("db_isodiff_score_gap")
+    idx_dl = FIN_FEATURE_NAMES.index("isodiff_delta_lead_db")
+    for sh, sl in zip(sl_hi, sl_lo, strict=True):
+        if not sh.keys or not bool(sh.is_db_fin.any()):
+            continue
+        for ci in (idx_dg, idx_sg):
+            v_db = sh.x_fin[sh.is_db_fin, ci]
+            assert float(np.max(v_db)) == 0.0
+            assert float(np.min(v_db)) <= 0.0
+            np.testing.assert_array_equal(sh.x_fin[sh.is_db_fin, ci], sl.x_fin[sl.is_db_fin, ci])
+            if bool((~sh.is_db_fin).any()):
+                assert np.all(sh.x_fin[~sh.is_db_fin, ci] == 0.0)
+        # Check unscored DB finalists sit strictly between winner (0.0) and loser (min < neutral)
+        v_db_d = sh.x_fin[sh.is_db_fin, idx_dg]
+        if len(v_db_d) >= 4:
+            # Neutral mean sits strictly between 0.0 (winner) and min (loser), never -25 cliff
+            mid_vals = [v for v in v_db_d.tolist() if float(np.min(v_db_d)) < v < 0.0]
+            assert len(mid_vals) >= 1
+        # Non-DB IsoDiff lead is positive when non-DB beats best DB and scales with fg_eff
+        if bool((~sh.is_db_fin).any()):
+            assert float(np.max(sh.x_fin[~sh.is_db_fin, idx_dl])) > 0.0
+            np.testing.assert_allclose(sh.x_fin[~sh.is_db_fin, idx_dl] * 0.3, sl.x_fin[~sl.is_db_fin, idx_dl], rtol=1e-12)
+
+
+def test_v34_isodiff_duplicate_order_invariance_and_fingerprint_schema_fail_closed(tmp_path: Path) -> None:
+    """Issuer v3.4: duplicate/reversed rows are 0.0 ULP invariant, oof_cache_fingerprint binds isodiff_parquets, and load() rejects v3.3_r2."""
+    import json
+
+    import pytest
+
+    from casmi.specworld.exact_key_issuer import (
+        EXACT_KEY_SCHEMA_VERSION,
+        build_query_finalist_slates,
+        oof_cache_fingerprint,
+    )
+
+    assert EXACT_KEY_SCHEMA_VERSION == "v3.4_r2"
+    df, own, folds = _make_synthetic_slate(n_queries=15, seed=142)
+    df_iso = df.with_columns(
+        pl.Series("isodiff_v3_delta", np.linspace(-1.5, 1.5, df.height)),
+        pl.Series("isodiff_v3_score", np.linspace(-2.0, 2.0, df.height)),
+        pl.Series("isodiff_v3_gate", np.full(df.height, 0.85)),
+    )
+    # Duplicate first 3 rows with unscored (gate=0.0) and reverse order
+    dup_unscored = df_iso.head(3).with_columns(
+        pl.lit(0.0).alias("isodiff_v3_delta"),
+        pl.lit(-30.0).alias("isodiff_v3_score"),
+        pl.lit(0.0).alias("isodiff_v3_gate"),
+    )
+    df_rev = pl.concat([df_iso, dup_unscored]).reverse()
+
+    f1 = extract_clean_slim_features(df_iso, slim_engines=True)
+    f2 = extract_clean_slim_features(df_rev, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    sl1 = build_query_finalist_slates(
+        f1, f1.raw_fwd6_lce, f1.raw_fwd6_lce, f1.raw_fwd6_lce, np.zeros(len(f1.qids)), np.ones(len(f1.unique_qids)), np.zeros(len(f1.unique_qids)), np.zeros(len(f1.unique_qids)), cfg
+    )
+    sl2 = build_query_finalist_slates(
+        f2, f2.raw_fwd6_lce, f2.raw_fwd6_lce, f2.raw_fwd6_lce, np.zeros(len(f2.qids)), np.ones(len(f2.unique_qids)), np.zeros(len(f2.unique_qids)), np.zeros(len(f2.unique_qids)), cfg
+    )
+    for a, b in zip(sl1, sl2, strict=True):
+        assert a.keys == b.keys
+        np.testing.assert_array_equal(a.x_fin, b.x_fin)
+        np.testing.assert_array_equal(a.x_mlp, b.x_mlp)
+
+    # oof_cache_fingerprint must change when isodiff parquet bytes change
+    p1 = tmp_path / "iso1.parquet"
+    p2 = tmp_path / "iso2.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "isodiff_v3_delta": [0.5], "isodiff_v3_gate": [0.8]}).write_parquet(p1)
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "isodiff_v3_delta": [0.9], "isodiff_v3_gate": [0.8]}).write_parquet(p2)
+    fp1 = oof_cache_fingerprint(f1.qids, f1.metric_keys, np.zeros(len(f1.qids), dtype=np.int32), None, isodiff_dir=tmp_path, isodiff_parquets=[p1])
+    fp2 = oof_cache_fingerprint(f1.qids, f1.metric_keys, np.zeros(len(f1.qids), dtype=np.int32), None, isodiff_dir=tmp_path, isodiff_parquets=[p2])
+    assert fp1 != fp2
+
+    # Save/load roundtrip + fail-closed rejection of v3.3_r2
+    fm, _, _ = train_exact_key_fold(f1, own, folds, val_fold=0, cfg=cfg, workers=1, seed=142)
+    iss = UnifiedExactKeyIssuer(cfg, [fm])
+    mdir = tmp_path / "v34_model"
+    iss.save(mdir)
+    iss_re = UnifiedExactKeyIssuer.load(mdir)
+    _, _, sc1, _ = iss.issue_top25(df_iso, k=10)
+    _, _, sc2, _ = iss_re.issue_top25(df_iso, k=10)
+    np.testing.assert_array_equal(sc1, sc2)
+
+    meta_p = mdir / "exact_key_meta.json"
+    meta = json.loads(meta_p.read_text())
+    meta["schema_version"] = "v3.3_r2"
+    meta_p.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="Incompatible schema_version"):
+        UnifiedExactKeyIssuer.load(mdir)
+
+
+def test_v34_r2_su33_s_duel_best_s1u_centering_and_c1_in_u_full_invariance() -> None:
+    """Issuer v3.4_r2: db_su33_duel_gap is zero-anchored & fg_eff invariant, best_s1u_v5 is centered (non-constant), and c1_in_u_full=False leaves x_full 0.0 ULP invariant to C1."""
+    from casmi.specworld.exact_key_issuer import OUT_FEATURE_NAMES, build_query_finalist_slates
+
+    df, _, _ = _make_synthetic_slate(n_queries=6, seed=143)
+    df_s = df.with_columns(
+        pl.Series("su33_score", np.linspace(2.0, -1.0, df.height)),
+        pl.Series("su33_s_duel", np.linspace(2.5, -1.5, df.height)),
+        pl.Series("s1u_v5", [8.0 if q % 2 == 0 else 18.0 for q in df["qid"].to_list()], dtype=pl.Float64),
+    )
+    extra_cols = ("su33_score", "su33_s_duel")
+    feats = extract_clean_slim_features(df_s, slim_engines=True, extra_physics_cols=extra_cols)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols))
+    n = len(feats.qids)
+    nq = len(feats.unique_qids)
+    u_p = feats.raw_fwd6_lce.copy()
+    sl_hi = build_query_finalist_slates(feats, u_p, u_p, u_p, np.zeros(n), np.ones(nq), np.full(nq, 0.2), np.zeros(nq), cfg)
+    sl_lo = build_query_finalist_slates(feats, u_p, u_p, u_p, np.zeros(n), np.full(nq, 0.25), np.full(nq, 0.2), np.zeros(nq), cfg)
+
+    idx_duel = FIN_FEATURE_NAMES.index("db_su33_duel_gap")
+    idx_s1u = OUT_FEATURE_NAMES.index("best_s1u_v5")
+    s1u_vals = []
+    for sh, sl in zip(sl_hi, sl_lo, strict=True):
+        if not sh.keys or not bool(sh.is_db_fin.any()):
+            continue
+        v_db = sh.x_fin[sh.is_db_fin, idx_duel]
+        assert float(np.max(v_db)) == 0.0
+        assert float(np.min(v_db)) < 0.0
+        np.testing.assert_array_equal(v_db, sl.x_fin[sl.is_db_fin, idx_duel])
+        s1u_vals.append(float(sh.x_out[idx_s1u]))
+    # best_s1u_v5 must distinguish s1u=8.0 (-2.0) vs s1u=18.0 (+1.333), never constant 5.0!
+    assert min(s1u_vals) < -1.5 and max(s1u_vals) > 1.0
+
+    # c1_in_u_full=False: x_full must be 0.0 ULP invariant to changing C1 columns
+    df_c1_mut = df_s.with_columns(pl.lit(0.95).alias("c1_prob"), pl.lit(40.0).alias("c1_max_n_matched"), pl.lit(True).alias("c1_verified"))
+    f_no1 = extract_clean_slim_features(df_s, slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False)
+    f_no2 = extract_clean_slim_features(df_c1_mut, slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False)
+    np.testing.assert_array_equal(f_no1.x_full, f_no2.x_full)

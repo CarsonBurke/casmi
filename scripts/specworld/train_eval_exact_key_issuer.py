@@ -29,9 +29,10 @@ from casmi.specworld.clean_slim_issuer import (  # noqa: E402
     CleanSlimIssuerConfig,
     CleanSlimStackIssuer,
     attach_extra_physics_parquets,
+    attach_isodiff_parquets,
     extract_clean_slim_features,
 )
-from casmi.specworld.data import check_unsealed  # noqa: E402
+from casmi.specworld.data import SpectrumStore, check_unsealed  # noqa: E402
 from casmi.specworld.exact_key_issuer import (  # noqa: E402
     FIN_FEATURE_NAMES,
     OUT_FEATURE_NAMES,
@@ -52,6 +53,7 @@ from scripts.specworld.train_eval_clean_slim_issuer import (  # noqa: E402
     _compute_bmg,
     _count_r1_theft,
     _eval_scores_mrr_at_25,
+    _find_plugin_parquets,
     _override_c1_scores,
     _resolve_panel_plugin_parquets,
     _run_terminal_swapguard,
@@ -110,11 +112,90 @@ def _run_protocol_panel_vs_v8(
     return res
 
 
+def _compute_critical_slices(
+    w1_owners: pl.DataFrame,
+    rr_w1: np.ndarray,
+    np_owners: pl.DataFrame,
+    rr_np: np.ndarray,
+) -> dict[str, Any]:
+    """Compute critical sparse/0%-CE diagnostic slices on W1 C2 and NP500."""
+    out: dict[str, Any] = {}
+    panel_p = PROTOCOL_PANEL_DIR / "w1_protocol_cells.parquet"
+    if panel_p.is_file():
+        pc = pl.read_parquet(panel_p).select(
+            pl.col("qid").cast(pl.Int64),
+            pl.col("scans").cast(pl.Int32),
+            pl.col("has_ce").cast(pl.Boolean),
+            pl.col("query_mass").cast(pl.Float64),
+            pl.col("instrument").list.contains("timstof").fill_null(False).alias("is_timstof"),
+        )
+        w1_j = w1_owners.select(pl.col("qid").cast(pl.Int64), pl.col("cls").cast(pl.String)).join(
+            pc, on="qid", how="left", maintain_order="left"
+        )
+        is_c2 = (w1_j["cls"] == "C2").to_numpy()
+        is_1scan = (w1_j["scans"].fill_null(0) == 1).to_numpy()
+        is_ce0 = (~w1_j["has_ce"].fill_null(True)).to_numpy()
+        is_heavy = (w1_j["query_mass"].fill_null(0.0) >= 550.0).to_numpy()
+        is_ts = w1_j["is_timstof"].fill_null(False).to_numpy()
+        for name, mask in (
+            ("w1_c2_1scan", is_c2 & is_1scan),
+            ("w1_c2_ce0", is_c2 & is_ce0),
+            ("w1_c2_1scan_ce0", is_c2 & is_1scan & is_ce0),
+            ("w1_all_1scan", is_1scan),
+            ("w1_all_ce0", is_ce0),
+            ("w1_heavy_550", is_heavy),
+            ("w1_heavy_550_timstof", is_heavy & is_ts),
+        ):
+            n_m = int(mask.sum())
+            out[name] = {"n": n_m, "mrr": round(float(rr_w1[mask].mean()), 5) if n_m > 0 else 0.0}
+
+    np_q_p = DATA / "tmp/verifier_20261122/np500/table/queries.parquet"
+    np_st_p = DATA / "bench/np-series/input-v1/input/spectra_store"
+    if np_q_p.is_file() and np_st_p.is_dir():
+        qdf = pl.read_parquet(check_unsealed(np_q_p)).with_columns(pl.col("qid").cast(pl.Int64))
+        st = SpectrumStore(check_unsealed(np_st_p))
+        adducts = st.meta["adduct"].to_list()
+        modes = st.meta["mode"].to_list()
+        ce_arr = st.ce
+        q_to_flags: dict[int, tuple[bool, bool, bool]] = {}
+        for qid, sps in qdf.select("qid", "spectra").iter_rows():
+            has_na = any("Na" in str(adducts[s]) for s in sps)
+            has_neg = any(str(modes[s]).lower().startswith("neg") for s in sps)
+            ce_pres = any(np.isfinite(ce_arr[s]).any() and (np.nan_to_num(ce_arr[s], nan=0.0) > 0).any() for s in sps)
+            q_to_flags[int(qid)] = (has_na, has_neg, ce_pres)
+        qids_np = np_owners["qid"].to_list()
+        na_m = np.array([q_to_flags.get(int(q), (False, False, True))[0] for q in qids_np], dtype=bool)
+        neg_m = np.array([q_to_flags.get(int(q), (False, False, True))[1] for q in qids_np], dtype=bool)
+        ce_m = np.array([q_to_flags.get(int(q), (False, False, True))[2] for q in qids_np], dtype=bool)
+        for name, mask in (
+            ("np500_ce_absent", ~ce_m),
+            ("np500_ce_present", ce_m),
+            ("np500_has_na", na_m),
+            ("np500_has_neg", neg_m),
+        ):
+            n_m = int(mask.sum())
+            out[name] = {"n": n_m, "mrr": round(float(rr_np[mask].mean()), 5) if n_m > 0 else 0.0}
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--extra-physics-dir", type=Path, default=None)
     ap.add_argument("--c1-scores-dir", type=Path, default=None)
+    ap.add_argument(
+        "--isodiff-scores-dir",
+        type=Path,
+        default=None,
+        help="Optional Top-K IsoDiff-v3 scores dir (w1/h1/np500/sg_right/sg_perm.parquet) wired strictly into finalist posterior",
+    )
+    ap.add_argument("--no-continuous-c1", action="store_true", help="Disable continuous C1JointModel (v3.2 ablation)")
+    ap.add_argument("--no-isodiff-finalist", action="store_true", help="Disable IsoDiff-v3 Top-K finalist features")
+    ap.add_argument(
+        "--no-c1-in-u-full",
+        action="store_true",
+        help="Exclude legacy c1_* features from 96-row u_full LGBM so C1JointModel owns C1 cleanly without double-counting",
+    )
     ap.add_argument(
         "--e2e-eq-dir",
         type=Path,
@@ -190,6 +271,7 @@ def main() -> None:
 
         extra_phys_dir = Path(args.extra_physics_dir).resolve() if args.extra_physics_dir is not None else None
         e2e_eq_dir = Path(args.e2e_eq_dir).resolve() if args.e2e_eq_dir is not None else None
+        isodiff_dir = Path(args.isodiff_scores_dir).resolve() if args.isodiff_scores_dir is not None else None
         e2e_eq_mode = str(args.e2e_eq_mode)
         if e2e_eq_dir is not None and e2e_eq_mode == "none":
             e2e_eq_mode = "coalesce"
@@ -220,6 +302,12 @@ def main() -> None:
         ze_plug = _panel_plugs("z_np_emptydb", ("z_np_emptydb", "z_np_emptydb_mixed"))
         sgr_plug = _panel_plugs("sg_right", ("sg_right", "sg_right_enriched"))
         sgp_plug = _panel_plugs("sg_perm", ("sg_perm", "sg_perm_enriched"))
+        w1_iso = _find_plugin_parquets(isodiff_dir, ("w1", "w1_full_mixed", "w1_enriched"))
+        h1_iso = _find_plugin_parquets(isodiff_dir, ("h1", "h1_mixed", "h1_enriched"))
+        np_iso = _find_plugin_parquets(isodiff_dir, ("np500", "np500_mixed", "np500_enriched"))
+        c3_iso = _find_plugin_parquets(isodiff_dir, ("c3np", "w1_c3np_dbonly_mixed", "w1"))
+        sgr_iso = _find_plugin_parquets(isodiff_dir, ("sg_right", "sg_right_enriched"))
+        sgp_iso = _find_plugin_parquets(isodiff_dir, ("sg_perm", "sg_perm_enriched"))
         c3_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "c3np"))
         zd_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "z_np_dbdecoys"))
         ze_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "z_np_emptydb"))
@@ -227,17 +315,23 @@ def main() -> None:
         w1_df, extra_cols = attach_extra_physics_parquets(
             w1_df, w1_plug, slim_engines=True, e2e_eq_mode=e2e_eq_mode
         )
+        if w1_iso:
+            w1_df = attach_isodiff_parquets(w1_df, w1_iso)
         print(
             f"[load] Loaded all panels in {time.monotonic() - t0:.1f}s "
-            f"(workers={workers}, e2e_eq_mode={e2e_eq_mode}, extra_physics_cols={list(extra_cols)})",
+            f"(workers={workers}, e2e_eq_mode={e2e_eq_mode}, extra_physics_cols={list(extra_cols)}, "
+            f"isodiff_parquets={[p.name for p in w1_iso]})",
             flush=True,
         )
 
         t_feat = time.monotonic()
-        w1_feats = extract_clean_slim_features(w1_df, slim_engines=True, extra_physics_cols=extra_cols)
+        c1_in_u_full = not bool(args.no_c1_in_u_full)
+        w1_feats = extract_clean_slim_features(
+            w1_df, slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=c1_in_u_full
+        )
         print(
             f"[feat] W1 Slim features extracted in {time.monotonic() - t_feat:.1f}s "
-            f"(d_phys={w1_feats.x_phys.shape[1]}, d_full={w1_feats.x_full.shape[1]}, d_nd={w1_feats.x_nondb_sa.shape[1]})",
+            f"(d_phys={w1_feats.x_phys.shape[1]}, d_full={w1_feats.x_full.shape[1]}, d_nd={w1_feats.x_nondb_sa.shape[1]}, c1_in_u_full={c1_in_u_full})",
             flush=True,
         )
 
@@ -253,7 +347,12 @@ def main() -> None:
             base_cfg = pre_iss.cfg
             print(f"[base] Reusing precomputed base folds from {args.precomputed_base_model_dir}", flush=True)
         else:
-            base_cfg = CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols, e2e_eq_mode=e2e_eq_mode)
+            base_cfg = CleanSlimIssuerConfig(
+                slim_engines=True,
+                extra_physics_cols=extra_cols,
+                e2e_eq_mode=e2e_eq_mode,
+                c1_in_u_full=c1_in_u_full,
+            )
 
         cfg = ExactKeyIssuerConfig(
             base_cfg=base_cfg,
@@ -268,6 +367,8 @@ def main() -> None:
             disagree_upweight=args.disagree_upweight,
             np_upweight=args.np_upweight,
             e2e_eq_mode=e2e_eq_mode,
+            use_continuous_c1=not args.no_continuous_c1,
+            use_isodiff_finalist=not args.no_isodiff_finalist,
         )
 
         w1_folds = make_family_folds(w1_owners["family"].to_numpy(), n_folds=5, seed=20261129)
@@ -295,6 +396,8 @@ def main() -> None:
             e2e_eq_dir=e2e_eq_dir,
             e2e_eq_mode=e2e_eq_mode,
             e2e_eq_parquets=verified_e2e_parquets,
+            isodiff_dir=isodiff_dir,
+            isodiff_parquets=w1_iso,
             owner_labels=owner_labels,
             config_payload=cfg.to_dict(),
             seed=int(args.seed),
@@ -333,7 +436,10 @@ def main() -> None:
             va_row_m = row_folds == f
             va_df = w1_df.filter(pl.Series(va_row_m))
             _, _, va_sc, _ = fold_issuer.issue_top25(
-                va_df, k=25, extra_physics_parquets=w1_plug if need_e2e_eq else None
+                va_df,
+                k=25,
+                extra_physics_parquets=w1_plug if need_e2e_eq else None,
+                isodiff_parquets=w1_iso if w1_iso else None,
             )
             oof_row_scores[va_row_m] = va_sc
             print(
@@ -374,12 +480,17 @@ def main() -> None:
                     c3np_df.filter(pl.Series(m_c3_f)),
                     k=25,
                     extra_physics_parquets=c3_plug,
+                    isodiff_parquets=c3_iso if c3_iso else None,
                 )
                 sc_c3[m_c3_f] = sc_c3_f
 
         # Blind panels (zero-shot)
-        iss_h1, _, sc_h1, aud_h1 = issuer.issue_top25(h1_df, k=25, extra_physics_parquets=h1_plug)
-        iss_np, _, sc_np, aud_np = issuer.issue_top25(np_df, k=25, extra_physics_parquets=np_plug)
+        iss_h1, _, sc_h1, aud_h1 = issuer.issue_top25(
+            h1_df, k=25, extra_physics_parquets=h1_plug, isodiff_parquets=h1_iso if h1_iso else None
+        )
+        iss_np, _, sc_np, aud_np = issuer.issue_top25(
+            np_df, k=25, extra_physics_parquets=np_plug, isodiff_parquets=np_iso if np_iso else None
+        )
         if need_e2e_eq and not zd_has_e2e:
             sc_zd = np.full(znp_db_df.height, -1e9, dtype=np.float64)
             aud_zd: dict[str, Any] = {"n_queries": int(znp_owners.height), "z_np_skipped_no_sidecar": True}
@@ -450,18 +561,33 @@ def main() -> None:
             flush=True,
         )
 
-        # Save W1 OOF RR
+        # Save W1 OOF RR, H1 RR, NP500 RR
         pl.DataFrame({"qid": w1_owners["qid"].cast(pl.Int64), "rr": pl.Series(rr_v3["w1"], dtype=pl.Float64)}).write_parquet(
             args.out_dir / "w1_oof_rr.parquet"
         )
+        pl.DataFrame({"qid": h1_owners["qid"].cast(pl.Int64), "rr": pl.Series(rr_v3["h1"], dtype=pl.Float64)}).write_parquet(
+            args.out_dir / "h1_rr.parquet"
+        )
+        pl.DataFrame({"qid": np_owners["qid"].cast(pl.Int64), "rr": pl.Series(rr_v3["np500"], dtype=pl.Float64)}).write_parquet(
+            args.out_dir / "np500_rr.parquet"
+        )
+
+        # Critical sparse / 0%-CE slice reads (W1 C2 1-scan, W1 C2 0%-CE, NP500 ce_absent)
+        crit_slices = _compute_critical_slices(w1_owners, rr_v3["w1"], np_owners, rr_v3["np500"])
+        if crit_slices:
+            parts = [f"{k}={v['mrr']:.5f} (n={v['n']})" for k, v in crit_slices.items()]
+            print("  [critical slices] " + " | ".join(parts), flush=True)
 
         # Official protocol_panel vs .526 v8
         pp = _run_protocol_panel_vs_v8(w1_owners, rr_v3["w1"], args.out_dir)
         if pp is not None:
+            ts_bm = pp["timstof_only"].get("block_means") or []
+            heavy_ts_d = float(ts_bm[5]) if len(ts_bm) > 5 else float("nan")
             print(
                 f"  [protocol_panel vs .526 v8] raw_W1_2750={pp['raw_w1_2750_cand']:.5f} ({pp['raw_w1_2750_delta']:+.5f}) "
                 f"| timsTOF host_med={pp['timstof_only']['host_median_scenario_delta']:+.5f} "
                 f"ci95=[{pp['timstof_only']['host_median_scenario_ci95'][0]:+.5f}, {pp['timstof_only']['host_median_scenario_ci95'][1]:+.5f}] "
+                f"(heavy>=550={heavy_ts_d:+.5f}) "
                 f"| ALL host_med={pp['all_instruments']['host_median_scenario_delta']:+.5f} "
                 f"ci95=[{pp['all_instruments']['host_median_scenario_ci95'][0]:+.5f}, {pp['all_instruments']['host_median_scenario_ci95'][1]:+.5f}]",
                 flush=True,
@@ -481,6 +607,8 @@ def main() -> None:
             sg_wri_p,
             extra_r=sgr_plug,
             extra_p=sgp_plug,
+            isodiff_r=sgr_iso if sgr_iso else None,
+            isodiff_p=sgp_iso if sgp_iso else None,
         )
         print(
             f"  [SwapGuard] passed={sg['passed']} | term_right={sg['terminal_right_mrr']:.5f} "
@@ -514,11 +642,13 @@ def main() -> None:
         "workers": workers,
         "e2e_eq_mode": e2e_eq_mode,
         "e2e_eq_dir": str(e2e_eq_dir) if e2e_eq_dir is not None else None,
+        "isodiff_scores_dir": str(isodiff_dir) if isodiff_dir is not None else None,
         "e2e_eq_per_slate_sha256": (e2e_eq_prov or {}).get("per_slate_sha256"),
         "cfg": cfg.to_dict(),
         "scope": scope.report(),
         "fold_logs": fold_logs,
         "arms": {"v13_v8contract": sum_v13, "issuer_v3_exact_key": sum_v3},
+        "critical_slices": crit_slices,
         "diagnostics": {
             "h1_r1_theft": h1_r1_theft,
             "np500_r1_theft": np_r1_theft,

@@ -950,6 +950,58 @@ class CleanSlimFeatures:
     c1_compat_add: np.ndarray | None = None  # (N_rows,) float64
     c1_compat_ce: np.ndarray | None = None  # (N_rows,) float64
     n_scans: np.ndarray | None = None  # (N_rows,) float64
+    isodiff_delta: np.ndarray | None = None  # (N_rows,) float64 (NaN when gate <= 0 or absent)
+    isodiff_gate: np.ndarray | None = None  # (N_rows,) float64 (0.0 when absent/unscored)
+    isodiff_score: np.ndarray | None = None  # (N_rows,) float64 (NaN when gate <= 0 or absent)
+
+
+ISODIFF_FINALIST_COLS: tuple[str, ...] = ("isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score")
+
+
+def attach_isodiff_parquets(
+    df: pl.DataFrame,
+    isodiff_parquets: Sequence[Path | str] | None = None,
+) -> pl.DataFrame:
+    """Left-join Top-K IsoDiff-v3 finalist columns (`isodiff_v3_delta/gate/score`) strictly for exact-key posterior use.
+
+    Never duplicates rows and never adds columns to 96-row base LGBM `extra_physics_cols`.
+    """
+    if not isodiff_parquets:
+        return df
+    out = df.drop([c for c in ISODIFF_FINALIST_COLS if c in df.columns])
+    for raw_p in isodiff_parquets:
+        p = Path(raw_p)
+        if not p.is_file():
+            continue
+        idf = pl.read_parquet(p)
+        if "qid" not in idf.columns and "bag_id" in idf.columns:
+            idf = idf.rename({"bag_id": "qid"})
+        if "qid" not in idf.columns:
+            continue
+        present = [c for c in ISODIFF_FINALIST_COLS if c in idf.columns]
+        if not present:
+            continue
+        if "metric_key" in idf.columns and "metric_key" in out.columns:
+            jkey = "metric_key"
+        elif "ik14" in idf.columns and "ik14" in out.columns:
+            jkey = "ik14"
+        else:
+            continue
+        # Only aggregate finite scored rows (`isodiff_v3_gate > 0`) when gate is present so
+        # unscored 0.0 rows never shadow a scored duplicate of the same `(qid, jkey)`.
+        work = idf.select([pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)] + [pl.col(c).cast(pl.Float64) for c in present])
+        if "isodiff_v3_gate" in present:
+            work = work.filter(pl.col("isodiff_v3_gate").is_finite() & (pl.col("isodiff_v3_gate") > 0.0))
+        if work.height == 0:
+            continue
+        agg_df = work.group_by(["qid", jkey]).agg([pl.col(c).max().alias(c) for c in present])
+        out = out.drop([c for c in present if c in out.columns]).join(
+            agg_df,
+            on=["qid", jkey],
+            how="left",
+            maintain_order="left",
+        )
+    return out
 
 
 FIT_GATE_FEATURE_NAMES: tuple[str, ...] = tuple(
@@ -967,6 +1019,7 @@ def extract_clean_slim_features(
     c1_gate_thr: float = 0.65,
     c1_hi_thr: float = 0.85,
     c1_min_peaks: int = 2,
+    c1_in_u_full: bool = True,
 ) -> CleanSlimFeatures:
     """Extract strictly leak-free Slim features from a canonical mixed slate.
 
@@ -1090,7 +1143,7 @@ def extract_clean_slim_features(
         "in_gc_v2",
         "is_multi_route",
     )
-    _aux_seen = set(_rk_seen) | set(_KEY_COLS) | set(BANNED_LEGACY_AND_LEAK_COLUMNS)
+    _aux_seen = set(_rk_seen) | set(_KEY_COLS) | set(BANNED_LEGACY_AND_LEAK_COLUMNS) | set(ISODIFF_FINALIST_COLS)
     _rk_aux_cols: list[np.ndarray] = []
     for cname in _aux_tie_names:
         if cname in df.columns and cname not in _aux_seen:
@@ -1357,6 +1410,15 @@ def extract_clean_slim_features(
     c1_compat_add_arr = np.clip(_safe_f64(df, "c1_compat_add_match_frac", 0.0), 0.0, 1.0)
     c1_compat_ce_arr = np.clip(_safe_f64(df, "c1_compat_ce_match_frac", 0.0), 0.0, 1.0)
     n_scans_arr = np.clip(_safe_f64(df, "n_scans", 1.0), 1.0, 100.0)
+    # Top-K IsoDiff-v3 finalist sidecar arrays (strictly excluded from 96-row base LGBM x_phys/x_full/x_nondb_sa!).
+    # Only rows with finite `isodiff_v3_gate > 0` and finite `isodiff_v3_delta` are treated as scored.
+    iso_gate_raw = _safe_f64(df, "isodiff_v3_gate", 0.0)
+    iso_delta_raw = _safe_f64(df, "isodiff_v3_delta", np.nan)
+    iso_score_raw = _safe_f64(df, "isodiff_v3_score", np.nan)
+    iso_scored_mask = np.isfinite(iso_gate_raw) & (iso_gate_raw > 0.0) & np.isfinite(iso_delta_raw)
+    isodiff_gate_arr = np.where(iso_scored_mask, np.clip(iso_gate_raw, 0.0, 1.0), 0.0)
+    isodiff_delta_arr = np.where(iso_scored_mask, iso_delta_raw, np.nan)
+    isodiff_score_arr = np.where(iso_scored_mask & np.isfinite(iso_score_raw), iso_score_raw, np.nan)
 
     ana_phys_syn = np.clip(ana_lib_max - 0.40, 0.0, 0.60) * np.clip(phys_consensus, -2.0, 4.0)
 
@@ -1375,10 +1437,6 @@ def extract_clean_slim_features(
         ana_lib_cw,
         ana_uni_max,
         ana_phys_syn,
-        c1_prob_gated,
-        c1_log_odds,
-        c1_high_conf,
-        c1_has_2p,
         abs_s1u,
     ]
     spec_aux_names: list[str] = [
@@ -1386,18 +1444,19 @@ def extract_clean_slim_features(
         "ana_lib_cos_tan",
         "ana_uni_max",
         "ana_phys_syn",
-        "c1_prob_gated",
-        "c1_log_odds_gated",
-        "c1_high_conf",
-        "c1_has_2peaks",
         "s1u_v5_scaled",
     ]
-    for cname, arr in (
+    if c1_in_u_full:
+        spec_aux_cols.extend([c1_prob_gated, c1_log_odds, c1_high_conf, c1_has_2p])
+        spec_aux_names.extend(["c1_prob_gated", "c1_log_odds_gated", "c1_high_conf", "c1_has_2peaks"])
+    rel_aux_pairs: list[tuple[str, np.ndarray]] = [
         ("ana_lib_max", ana_lib_max),
         ("ana_lib_cos_tan", ana_lib_cw),
         ("ana_uni_max", ana_uni_max),
-        ("c1_prob_gated", c1_prob_gated),
-    ):
+    ]
+    if c1_in_u_full:
+        rel_aux_pairs.append(("c1_prob_gated", c1_prob_gated))
+    for cname, arr in rel_aux_pairs:
         r = _compute_rel_transforms(arr, q_order, q_beg, q_end, qf_order, qf_beg, qf_end, anchor_db, sd_floor=0.05)
         for tk in ("z", "pct", "gap", "fgap"):
             spec_aux_cols.append(r[tk])
@@ -1406,7 +1465,7 @@ def extract_clean_slim_features(
     # strictly in `x_full` ONLY (NEVER in `x_phys`, NEVER in `x_nondb_sa`).
     full_only_cols: list[np.ndarray] = []
     full_only_names: list[str] = []
-    if "plug_sdelta_score__z" in phys_names:
+    if c1_in_u_full and "plug_sdelta_score__z" in phys_names:
         sd_z = phys_cols[phys_names.index("plug_sdelta_score__z")]
         full_only_cols.append(sd_z * (1.0 - c1_prob_gated))
         full_only_names.append("sdelta_x_no_c1")
@@ -1724,6 +1783,9 @@ def extract_clean_slim_features(
         c1_compat_add=c1_compat_add_arr,
         c1_compat_ce=c1_compat_ce_arr,
         n_scans=n_scans_arr,
+        isodiff_delta=isodiff_delta_arr,
+        isodiff_gate=isodiff_gate_arr,
+        isodiff_score=isodiff_score_arr,
     )
 
 
@@ -1991,6 +2053,7 @@ class CleanSlimIssuerConfig:
     extra_physics_cols: tuple[str, ...] = ()
     substitute_fwd6v2: bool = False
     e2e_eq_mode: str = "none"
+    c1_in_u_full: bool = True
     # Flat-top deadband for fit_gate (v2.1 W1-OOF shifted-spectrum control calibration)
     fg_lo: float = 0.15
     fg_hi: float = 0.40

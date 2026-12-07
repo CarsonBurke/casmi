@@ -233,6 +233,7 @@ def _count_c1_counterfactual_r1_flips(
     *,
     k: int = 25,
     extra_physics_parquets: list[Path] | None = None,
+    isodiff_parquets: list[Path] | None = None,
 ) -> int:
     """Count queries where zeroing ALL C1 columns (`c1_prob`, `c1_max_n_matched`, `c1_verified`,
     and all rich C1 v5 auxiliary columns) changes the Rank-1 issued `metric_key`
@@ -256,7 +257,10 @@ def _count_c1_counterfactual_r1_flips(
         if col in mix_df.columns:
             zero_exprs.append(pl.lit(False).cast(pl.Boolean).alias(col))
     mix_noc1 = mix_df.with_columns(zero_exprs) if zero_exprs else mix_df
-    iss_noc1, _, _, _ = issuer.issue_top25(mix_noc1, k=k, extra_physics_parquets=extra_physics_parquets)
+    issue_kw: dict[str, Any] = {"k": k, "extra_physics_parquets": extra_physics_parquets}
+    if isodiff_parquets:
+        issue_kw["isodiff_parquets"] = isodiff_parquets
+    iss_noc1, _, _, _ = issuer.issue_top25(mix_noc1, **issue_kw)
 
     r1_c1 = {int(q): str(mk) for q, mk in iss_with_c1.filter(pl.col("rank") == 1).select("qid", "metric_key").iter_rows()}
     r1_no = {int(q): str(mk) for q, mk in iss_noc1.filter(pl.col("rank") == 1).select("qid", "metric_key").iter_rows()}
@@ -395,22 +399,31 @@ def _run_terminal_swapguard(
     *,
     extra_r: list[Path] | None = None,
     extra_p: list[Path] | None = None,
+    isodiff_r: list[Path] | None = None,
+    isodiff_p: list[Path] | None = None,
 ) -> dict[str, Any]:
     mix_r = _build_mixed_sg_slate(sg_r_db, sg_c1_r, sg_p2_r, sg_wri_r)
     mix_p = _build_mixed_sg_slate(sg_p_db, sg_c1_p, sg_p2_p, sg_wri_p)
 
+    kw_r: dict[str, Any] = {"k": 25, "extra_physics_parquets": extra_r}
+    kw_p: dict[str, Any] = {"k": 25, "extra_physics_parquets": extra_p}
+    if isodiff_r:
+        kw_r["isodiff_parquets"] = isodiff_r
+    if isodiff_p:
+        kw_p["isodiff_parquets"] = isodiff_p
+
     # Full issuer (with flat-top deadband fit_gate)
-    iss_r, _, sc_r, aud_r = issuer.issue_top25(mix_r, k=25, extra_physics_parquets=extra_r)
-    iss_p, _, sc_p, aud_p = issuer.issue_top25(mix_p, k=25, extra_physics_parquets=extra_p)
+    iss_r, _, sc_r, aud_r = issuer.issue_top25(mix_r, **kw_r)
+    iss_p, _, sc_p, aud_p = issuer.issue_top25(mix_p, **kw_p)
 
     # Standalone u_phys check (DB-roster)
-    _, _, sc_r_phys, _ = issuer.issue_top25(sg_r_db, k=25, physics_only=True, extra_physics_parquets=extra_r)
-    _, _, sc_p_phys, _ = issuer.issue_top25(sg_p_db, k=25, physics_only=True, extra_physics_parquets=extra_p)
+    _, _, sc_r_phys, _ = issuer.issue_top25(sg_r_db, physics_only=True, **kw_r)
+    _, _, sc_p_phys, _ = issuer.issue_top25(sg_p_db, physics_only=True, **kw_p)
     ev_phys = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r_phys, sc_p_phys)
 
     # Independent DB-roster SwapGuard: run full issuer directly on the DB-only roster (never slice mixed scores!)
-    _, _, sc_r_db, _ = issuer.issue_top25(sg_r_db, k=25, extra_physics_parquets=extra_r)
-    _, _, sc_p_db, _ = issuer.issue_top25(sg_p_db, k=25, extra_physics_parquets=extra_p)
+    _, _, sc_r_db, _ = issuer.issue_top25(sg_r_db, **kw_r)
+    _, _, sc_p_db, _ = issuer.issue_top25(sg_p_db, **kw_p)
     ev_db = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r_db, sc_p_db)
 
     # Terminal Mixed-Roster MRR@25 & median Spearman rho on ACTUAL Top-25 issued keys!
@@ -441,7 +454,9 @@ def _run_terminal_swapguard(
     med_rho_mix = _terminal_issued_median_rho(iss_r, iss_p)
     med_rho_common, n_common_comparable = _terminal_common_median_rho(mix_r, mix_p, sc_r, sc_p)
     top25_common_rho, top25_common_n = _terminal_top25_common_median_rho(iss_r, iss_p)
-    c1_cf_r1_flips = _count_c1_counterfactual_r1_flips(issuer, mix_p, iss_p, k=25, extra_physics_parquets=extra_p)
+    c1_cf_r1_flips = _count_c1_counterfactual_r1_flips(
+        issuer, mix_p, iss_p, k=25, extra_physics_parquets=extra_p, isodiff_parquets=isodiff_p
+    )
     perm_c1_fp = max(int(aud_p.get("c1_boosted_r1_queries", aud_p["c1_promoted_queries"])), c1_cf_r1_flips)
     right_mix = round(float(rr_r_mix.mean()), 5)
     perm_mix = round(float(rr_p_mix.mean()), 5)
