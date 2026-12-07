@@ -970,6 +970,10 @@ def verify_isodiff_provenance(
     if not prov_path.is_file():
         raise RuntimeError(f"[isodiff] FAIL-CLOSED: missing provenance.json in {isodiff_dir}!")
     prov = json.loads(prov_path.read_text())
+    if prov.get("swapguard_passed") is not True:
+        raise RuntimeError(
+            f"[isodiff] FAIL-CLOSED: {prov_path} requires swapguard_passed=True (got {prov.get('swapguard_passed')!r})!"
+        )
     ckpt_sha = prov.get("checkpoint_sha256")
     if not isinstance(ckpt_sha, str) or not _SHA256_HEX_RE.fullmatch(ckpt_sha):
         raise RuntimeError(
@@ -1061,6 +1065,10 @@ def attach_isodiff_parquets(
                 raise ValueError(f"[isodiff] FAIL-CLOSED: invalid/non-finite isodiff_v3_gate in {p} ({bad_gate.height} rows)!")
             work = work.filter(pl.col("isodiff_v3_gate").is_finite() & (pl.col("isodiff_v3_gate") > 0.0))
         if work.height == 0:
+            if verify_provenance:
+                raise ValueError(
+                    f"[isodiff] FAIL-CLOSED: zero active scored rows (all-zero isodiff_v3_gate) in {p}!"
+                )
             continue
         if "isodiff_v3_delta" in present:
             bad_delta = work.filter(~pl.col("isodiff_v3_delta").is_finite())
@@ -1083,21 +1091,24 @@ def attach_isodiff_parquets(
                     f"[isodiff] FAIL-CLOSED: zero overlapping qids between {p} and target finalist roster!"
                 )
             df_roster = roster_src.select(pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)).unique()
-            matched_n = scored_in_q.join(df_roster, on=["qid", jkey], how="inner").height
+            matched_rows = scored_in_q.join(df_roster, on=["qid", jkey], how="inner")
+            matched_n = matched_rows.height
+            matched_qids = matched_rows.select("qid").unique().height
             overlap = float(matched_n) / float(scored_in_q.height)
-            # Mixed Stage-A slates must match >= min_roster_overlap (default 90%); DB-only subsets
-            # (e.g. DB-roster SwapGuard `sg_r_db`) scored by a mixed Stage-A sidecar naturally
-            # omit the ~35-40% non-DB rows, so require >= 50% (still rejecting any mismatched sidecar!).
+            qid_cov = float(matched_qids) / float(max(df_qids.height, 1))
+            # Mixed Stage-A slates must match >= min_roster_overlap (default 90%) on BOTH row overlap
+            # and target-query coverage; DB-only subsets (e.g. `sg_r_db`) naturally omit non-DB rows.
             has_nondb_rows = (
                 bool((~roster_src["is_db"].cast(pl.Boolean).fill_null(True)).any())
                 if "is_db" in roster_src.columns
                 else True
             )
             eff_min_overlap = float(min_roster_overlap) if has_nondb_rows else min(float(min_roster_overlap), 0.50)
-            if overlap < eff_min_overlap:
+            if overlap < eff_min_overlap or qid_cov < eff_min_overlap:
                 raise ValueError(
                     f"[isodiff] FAIL-CLOSED: finalist-roster mismatch for {p}: "
-                    f"only {matched_n}/{scored_in_q.height} ({overlap:.1%}) scored (qid, {jkey}) rows exist in target finalist roster "
+                    f"row_overlap={matched_n}/{scored_in_q.height} ({overlap:.1%}), "
+                    f"qid_coverage={matched_qids}/{df_qids.height} ({qid_cov:.1%}) "
                     f"(min required {eff_min_overlap:.1%})!"
                 )
         out = out.drop([c for c in present if c in out.columns]).join(

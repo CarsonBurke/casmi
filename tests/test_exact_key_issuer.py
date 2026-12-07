@@ -1964,6 +1964,7 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
     # 2. Valid provenance.json -> passes verify & attach
     prov_p = iso_dir / "provenance.json"
     prov = {
+        "swapguard_passed": True,
         "checkpoint_path": str(ckpt),
         "checkpoint_sha256": ckpt_sha,
         "per_slate_sha256": slate_hashes,
@@ -1973,6 +1974,18 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
     assert verified["checkpoint_sha256"] == ckpt_sha
     attached = attach_isodiff_parquets(df, [iso_dir / "w1.parquet"], verify_provenance=True)
     assert "isodiff_v3_delta" in attached.columns
+
+    # 2a. swapguard_passed missing or False -> fails closed
+    for bad_sg in (False, None, "true"):
+        prov_bad_sg = dict(prov)
+        if bad_sg is None:
+            prov_bad_sg.pop("swapguard_passed")
+        else:
+            prov_bad_sg["swapguard_passed"] = bad_sg
+        prov_p.write_text(json.dumps(prov_bad_sg))
+        with pytest.raises(RuntimeError, match="swapguard_passed=True"):
+            verify_isodiff_provenance(iso_dir)
+    prov_p.write_text(json.dumps(prov))
 
     # 2b. DB-only subset of a mixed Stage-A sidecar passes (>= 50% overlap), while wrong DB-only sidecar fails
     db_only_df = df.filter(pl.col("is_db"))
@@ -2016,6 +2029,43 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
     ).write_parquet(disjoint_q_pq)
     with pytest.raises(ValueError, match="zero overlapping qids"):
         attach_isodiff_parquets(df, [disjoint_q_pq], verify_provenance=False)
+
+    # 6b. Partial qid coverage (only 1 of 6 target queries present) -> fails closed via qid_coverage denominator!
+    first_q = int(df["qid"][0])
+    partial_df = df.filter(pl.col("qid") == first_q)
+    partial_pq = tmp_path / "partial_q.parquet"
+    pl.DataFrame(
+        {
+            "qid": partial_df["qid"].cast(pl.Int64),
+            "ik14": partial_df["ik14"].cast(pl.String),
+            "isodiff_v3_delta": np.ones(partial_df.height),
+            "isodiff_v3_gate": np.full(partial_df.height, 0.9),
+        }
+    ).write_parquet(partial_pq)
+    with pytest.raises(ValueError, match="qid_coverage="):
+        attach_isodiff_parquets(df, [partial_pq], verify_provenance=False)
+
+    # 6c. All-zero isodiff_v3_gate with verify_provenance=True -> fails closed!
+    zero_dir = tmp_path / "zero_iso"
+    zero_dir.mkdir()
+    z_hashes: dict[str, str] = {}
+    for panel in ISODIFF_VERIFIED_PANELS:
+        zpq = zero_dir / f"{panel}.parquet"
+        pl.DataFrame(
+            {
+                "qid": df["qid"].cast(pl.Int64),
+                "ik14": df["ik14"].cast(pl.String),
+                "isodiff_v3_delta": np.zeros(df.height),
+                "isodiff_v3_score": np.zeros(df.height),
+                "isodiff_v3_gate": np.zeros(df.height),
+            }
+        ).write_parquet(zpq)
+        z_hashes[panel] = hashlib.sha256(zpq.read_bytes()).hexdigest()
+    (zero_dir / "provenance.json").write_text(
+        json.dumps({"swapguard_passed": True, "checkpoint_path": str(ckpt), "checkpoint_sha256": ckpt_sha, "per_slate_sha256": z_hashes})
+    )
+    with pytest.raises(ValueError, match="zero active scored rows"):
+        attach_isodiff_parquets(df, [zero_dir / "w1.parquet"], verify_provenance=True)
 
     # 7. Missing/unreadable checkpoint_path -> fails closed
     prov_missing_ckpt = dict(prov)
