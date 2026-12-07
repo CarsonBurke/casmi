@@ -68,3 +68,9 @@ All 4 `v3.4` arms pass all 3 SwapGuard gates at standard `fg_ctrl_q_lo = 0.900` 
 - Receipts: `data/tmp/issuer_v34_v16_fusion_20261206/{arm1_v34_isodiff_c1v5,arm2_v34_isodiff_c1v6,arm3_v34r2_c1v6,arm4_v34r2_c1v6_noc1ufull}/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet,h1_rr.parquet,np500_rr.parquet}` (`mlq 33742, 33743, 33750, 33751`).
 - `pytest tests/test_exact_key_issuer.py -q`: `35 passed in 8.81s`.
 - `ruff check` & `python -m casmi.records check`: clean.
+
+### 2026-12-07 `codex-retainer` (`baca419b`) Post-Fix Addendum (`schema_version='v3.4_r3'`)
+1. **Strict 3-way disjoint OOF meta-models with ZERO in-sample fallback (`_compute_disjoint_oof_meta_preds`):** Outer `tr_folds` and inner `tr_in_folds` now fit `db_absent_model` and `sa_arbiter_model` strictly on peer folds whose upstream base-booster predictions never used the evaluated fold, with exact neutral `(0.5, 0.0)` when a fold cannot be fit (never falling back in-sample to `base_fm`).
+2. **Fail-closed normalization-scale validation in `UnifiedExactKeyIssuer.load()`:** Rejects any bundle with non-positive (`sd <= 0`) or non-finite normalization scales/parameters in `exact_key_model` (`mlp_sd`, `out_sd`, weights, biases) or `fit_gate_v31` (`scale`, `q50`, weights, deadband).
+3. **Fail-closed `IsoDiff-v3` provenance & finalist-roster verification (`verify_isodiff_provenance`, `attach_isodiff_parquets`):** Verifies `provenance.json` (`checkpoint_sha256` + `per_slate_sha256` across all 5 panels) and enforces finalist-roster alignment (`min_roster_overlap=0.90`) + gate/delta finiteness before attaching.
+- **Verification:** `38/38 pytest tests/test_exact_key_issuer.py`, `ruff check`, and `python -m casmi.records check` all clean.

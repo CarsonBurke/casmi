@@ -31,6 +31,7 @@ from casmi.specworld.clean_slim_issuer import (  # noqa: E402
     attach_extra_physics_parquets,
     attach_isodiff_parquets,
     extract_clean_slim_features,
+    verify_isodiff_provenance,
 )
 from casmi.specworld.data import SpectrumStore, check_unsealed  # noqa: E402
 from casmi.specworld.exact_key_issuer import (  # noqa: E402
@@ -53,7 +54,6 @@ from scripts.specworld.train_eval_clean_slim_issuer import (  # noqa: E402
     _compute_bmg,
     _count_r1_theft,
     _eval_scores_mrr_at_25,
-    _find_plugin_parquets,
     _override_c1_scores,
     _resolve_panel_plugin_parquets,
     _run_terminal_swapguard,
@@ -302,12 +302,23 @@ def main() -> None:
         ze_plug = _panel_plugs("z_np_emptydb", ("z_np_emptydb", "z_np_emptydb_mixed"))
         sgr_plug = _panel_plugs("sg_right", ("sg_right", "sg_right_enriched"))
         sgp_plug = _panel_plugs("sg_perm", ("sg_perm", "sg_perm_enriched"))
-        w1_iso = _find_plugin_parquets(isodiff_dir, ("w1", "w1_full_mixed", "w1_enriched"))
-        h1_iso = _find_plugin_parquets(isodiff_dir, ("h1", "h1_mixed", "h1_enriched"))
-        np_iso = _find_plugin_parquets(isodiff_dir, ("np500", "np500_mixed", "np500_enriched"))
-        c3_iso = _find_plugin_parquets(isodiff_dir, ("c3np", "w1_c3np_dbonly_mixed", "w1"))
-        sgr_iso = _find_plugin_parquets(isodiff_dir, ("sg_right", "sg_right_enriched"))
-        sgp_iso = _find_plugin_parquets(isodiff_dir, ("sg_perm", "sg_perm_enriched"))
+        isodiff_prov: dict[str, Any] | None = None
+        if isodiff_dir is not None:
+            isodiff_prov = verify_isodiff_provenance(isodiff_dir)
+            iso_vp = isodiff_prov["_verified_paths"]
+            w1_iso = [iso_vp["w1"]]
+            h1_iso = [iso_vp["h1"]]
+            np_iso = [iso_vp["np500"]]
+            c3_iso = [iso_vp["w1"]]
+            sgr_iso = [iso_vp["sg_right"]]
+            sgp_iso = [iso_vp["sg_perm"]]
+        else:
+            w1_iso = []
+            h1_iso = []
+            np_iso = []
+            c3_iso = []
+            sgr_iso = []
+            sgp_iso = []
         c3_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "c3np"))
         zd_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "z_np_dbdecoys"))
         ze_has_e2e = bool(_verified_e2e_eq_parquet(e2e_eq_prov, "z_np_emptydb"))
@@ -316,7 +327,7 @@ def main() -> None:
             w1_df, w1_plug, slim_engines=True, e2e_eq_mode=e2e_eq_mode
         )
         if w1_iso:
-            w1_df = attach_isodiff_parquets(w1_df, w1_iso)
+            w1_df = attach_isodiff_parquets(w1_df, w1_iso, verify_provenance=True)
         print(
             f"[load] Loaded all panels in {time.monotonic() - t0:.1f}s "
             f"(workers={workers}, e2e_eq_mode={e2e_eq_mode}, extra_physics_cols={list(extra_cols)}, "
@@ -369,6 +380,7 @@ def main() -> None:
             e2e_eq_mode=e2e_eq_mode,
             use_continuous_c1=not args.no_continuous_c1,
             use_isodiff_finalist=not args.no_isodiff_finalist,
+            require_isodiff_provenance=bool(isodiff_dir is not None),
         )
 
         w1_folds = make_family_folds(w1_owners["family"].to_numpy(), n_folds=5, seed=20261129)
@@ -643,6 +655,8 @@ def main() -> None:
         "e2e_eq_mode": e2e_eq_mode,
         "e2e_eq_dir": str(e2e_eq_dir) if e2e_eq_dir is not None else None,
         "isodiff_scores_dir": str(isodiff_dir) if isodiff_dir is not None else None,
+        "isodiff_checkpoint_sha256": (isodiff_prov or {}).get("checkpoint_sha256"),
+        "isodiff_per_slate_sha256": (isodiff_prov or {}).get("per_slate_sha256"),
         "e2e_eq_per_slate_sha256": (e2e_eq_prov or {}).get("per_slate_sha256"),
         "cfg": cfg.to_dict(),
         "scope": scope.report(),

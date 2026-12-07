@@ -956,23 +956,81 @@ class CleanSlimFeatures:
 
 
 ISODIFF_FINALIST_COLS: tuple[str, ...] = ("isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score")
+ISODIFF_VERIFIED_PANELS: tuple[str, ...] = ("w1", "h1", "np500", "sg_right", "sg_perm")
+
+
+def verify_isodiff_provenance(
+    isodiff_dir: Path,
+    panels: tuple[str, ...] = ISODIFF_VERIFIED_PANELS,
+) -> dict[str, Any]:
+    """Fail-closed SHA-256 verification of `isodiff_dir` sidecars and checkpoint against `provenance.json`."""
+    prov_path = isodiff_dir / "provenance.json"
+    if not prov_path.is_file():
+        prov_path = isodiff_dir.parent / "provenance.json"
+    if not prov_path.is_file():
+        raise RuntimeError(f"[isodiff] FAIL-CLOSED: missing provenance.json in {isodiff_dir}!")
+    prov = json.loads(prov_path.read_text())
+    ckpt_sha = prov.get("checkpoint_sha256")
+    if not isinstance(ckpt_sha, str) or not _SHA256_HEX_RE.fullmatch(ckpt_sha):
+        raise RuntimeError(
+            f"[isodiff] FAIL-CLOSED: {prov_path} missing/invalid 64-hex checkpoint_sha256={ckpt_sha!r}!"
+        )
+    ckpt_raw = prov.get("checkpoint_path")
+    if isinstance(ckpt_raw, str) and ckpt_raw:
+        ckpt_p = Path(ckpt_raw)
+        if ckpt_p.is_file():
+            live_ckpt_sha = _sha256_file(ckpt_p)
+            if live_ckpt_sha != ckpt_sha:
+                raise RuntimeError(
+                    f"[isodiff] FAIL-CLOSED: checkpoint SHA-256 mismatch for {ckpt_p} "
+                    f"(live={live_ckpt_sha} != provenance={ckpt_sha})!"
+                )
+    slate_hashes = prov.get("per_slate_sha256") or {}
+    verified_paths: dict[str, Path] = {}
+    for panel in panels:
+        pq = isodiff_dir / f"{panel}.parquet"
+        if not pq.is_file():
+            raise RuntimeError(f"[isodiff] FAIL-CLOSED: missing required parquet {pq}!")
+        exp_h = slate_hashes.get(panel)
+        live_h = _sha256_file(pq)
+        if not isinstance(exp_h, str) or not _SHA256_HEX_RE.fullmatch(exp_h) or live_h != exp_h:
+            raise RuntimeError(
+                f"[isodiff] FAIL-CLOSED: {pq} SHA-256 mismatch (live={live_h} != provenance={exp_h!r})!"
+            )
+        verified_paths[panel] = pq.resolve()
+    prov["_verified_paths"] = verified_paths
+    return prov
 
 
 def attach_isodiff_parquets(
     df: pl.DataFrame,
     isodiff_parquets: Sequence[Path | str] | None = None,
+    *,
+    verify_provenance: bool = False,
+    min_roster_overlap: float = 0.90,
 ) -> pl.DataFrame:
     """Left-join Top-K IsoDiff-v3 finalist columns (`isodiff_v3_delta/gate/score`) strictly for exact-key posterior use.
 
     Never duplicates rows and never adds columns to 96-row base LGBM `extra_physics_cols`.
+    Enforces optional provenance SHA-256 verification and fail-closed finalist-roster alignment.
     """
     if not isodiff_parquets:
         return df
+    verified_dirs: dict[Path, set[Path]] = {}
     out = df.drop([c for c in ISODIFF_FINALIST_COLS if c in df.columns])
     for raw_p in isodiff_parquets:
-        p = Path(raw_p)
+        p = Path(raw_p).resolve()
         if not p.is_file():
+            if verify_provenance:
+                raise FileNotFoundError(f"[isodiff] FAIL-CLOSED: missing isodiff parquet {p}")
             continue
+        if verify_provenance:
+            parent = p.parent
+            if parent not in verified_dirs:
+                prov = verify_isodiff_provenance(parent)
+                verified_dirs[parent] = set(prov["_verified_paths"].values())
+            if p not in verified_dirs[parent]:
+                raise RuntimeError(f"[isodiff] FAIL-CLOSED: unverified isodiff parquet {p}!")
         idf = pl.read_parquet(p)
         if "qid" not in idf.columns and "bag_id" in idf.columns:
             idf = idf.rename({"bag_id": "qid"})
@@ -989,12 +1047,37 @@ def attach_isodiff_parquets(
             continue
         # Only aggregate finite scored rows (`isodiff_v3_gate > 0`) when gate is present so
         # unscored 0.0 rows never shadow a scored duplicate of the same `(qid, jkey)`.
-        work = idf.select([pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)] + [pl.col(c).cast(pl.Float64) for c in present])
+        work = idf.select(
+            [pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)] + [pl.col(c).cast(pl.Float64) for c in present]
+        )
         if "isodiff_v3_gate" in present:
+            bad_gate = work.filter(
+                pl.col("isodiff_v3_gate").is_not_null()
+                & ((~pl.col("isodiff_v3_gate").is_finite()) | (pl.col("isodiff_v3_gate") < 0.0) | (pl.col("isodiff_v3_gate") > 1.0 + 1e-6))
+            )
+            if bad_gate.height > 0:
+                raise ValueError(f"[isodiff] FAIL-CLOSED: invalid/non-finite isodiff_v3_gate in {p} ({bad_gate.height} rows)!")
             work = work.filter(pl.col("isodiff_v3_gate").is_finite() & (pl.col("isodiff_v3_gate") > 0.0))
         if work.height == 0:
             continue
+        if "isodiff_v3_delta" in present:
+            bad_delta = work.filter(~pl.col("isodiff_v3_delta").is_finite())
+            if bad_delta.height > 0:
+                raise ValueError(f"[isodiff] FAIL-CLOSED: non-finite isodiff_v3_delta on scored rows in {p}!")
         agg_df = work.group_by(["qid", jkey]).agg([pl.col(c).max().alias(c) for c in present])
+        if out.height > 0 and min_roster_overlap > 0.0:
+            df_qids = out.select(pl.col("qid").cast(pl.Int64)).unique()
+            scored_in_q = agg_df.join(df_qids, on="qid", how="inner")
+            if scored_in_q.height > 0:
+                df_roster = out.select(pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)).unique()
+                matched_n = scored_in_q.join(df_roster, on=["qid", jkey], how="inner").height
+                overlap = float(matched_n) / float(scored_in_q.height)
+                if overlap < float(min_roster_overlap):
+                    raise ValueError(
+                        f"[isodiff] FAIL-CLOSED: finalist-roster mismatch for {p}: "
+                        f"only {matched_n}/{scored_in_q.height} ({overlap:.1%}) scored (qid, {jkey}) rows exist in target slate "
+                        f"(min required {min_roster_overlap:.1%})!"
+                    )
         out = out.drop([c for c in present if c in out.columns]).join(
             agg_df,
             on=["qid", jkey],

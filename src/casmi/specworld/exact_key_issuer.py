@@ -173,7 +173,7 @@ def load_base_oof_cache(
 # ---------------------------------------------------------------------------
 
 BASE4_FIT_SENSORS: frozenset[str] = frozenset({"s1u_v5", "e2e_v2", "fwd6_expl", "e2e_v10"})
-EXACT_KEY_SCHEMA_VERSION: str = "v3.4_r2"
+EXACT_KEY_SCHEMA_VERSION: str = "v3.4_r3"
 
 # The 5 orthogonal physics engines used for cross-engine DB consensus & non-DB agreement
 FIVE_PHYSICS_ENGINES: tuple[tuple[str, float], ...] = (
@@ -360,6 +360,7 @@ class ExactKeyIssuerConfig:
     c1_joint_l2: float = 0.02
     use_continuous_c1: bool = True
     use_isodiff_finalist: bool = True
+    require_isodiff_provenance: bool = False
 
     def __post_init__(self) -> None:
         if self.e2e_eq_mode not in _VALID_E2E_EQ_MODES:
@@ -1687,6 +1688,45 @@ def _eval_exact_key_inner_mrr(
     return num / max(den, 1e-12)
 
 
+def _compute_disjoint_oof_meta_preds(
+    x_da: np.ndarray,
+    x_sa: np.ndarray,
+    q_is_c3: np.ndarray,
+    q_w_arb: np.ndarray,
+    q_folds: np.ndarray,
+    disjoint_pairs: Sequence[tuple[int, Sequence[int]]],
+    *,
+    min_train_queries: int = 10,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute strictly non-overlapping OOF `(p_abs, sa_logit)` with ZERO in-sample fallback.
+
+    Each `(eval_fold, meta_train_folds)` pair must satisfy `eval_fold not in meta_train_folds`
+    AND `meta_train_folds` must only contain folds whose upstream base-booster predictions never
+    used `eval_fold`. Any fold that cannot be fit (too few queries or single class) remains at
+    exact neutral `(0.5, 0.0)` — never falling back to an in-sample model!
+    """
+    nq = len(q_folds)
+    p_abs = np.full(nq, 0.5, dtype=np.float64)
+    sa_logit = np.zeros(nq, dtype=np.float64)
+    for f_eval, f_train_list in disjoint_pairs:
+        if f_eval in f_train_list:
+            raise ValueError(f"[_compute_disjoint_oof_meta_preds] In-sample fold overlap: {f_eval} in {f_train_list}")
+        if not f_train_list:
+            continue
+        m_tr = np.isin(q_folds, list(f_train_list))
+        m_va = q_folds == int(f_eval)
+        if int(m_tr.sum()) < int(min_train_queries) or not bool(m_va.any()):
+            continue
+        y_tr = q_is_c3[m_tr]
+        if float(y_tr.sum()) < 1.0 or float(len(y_tr) - y_tr.sum()) < 1.0:
+            continue
+        da_m = fit_regularized_logistic(x_da[m_tr], y_tr, DB_ABSENT_FEATURE_NAMES, sample_weight=q_w_arb[m_tr], l2=0.10)
+        sa_m = fit_regularized_logistic(x_sa[m_tr], y_tr, SA_ARBITER_FEATURE_NAMES, sample_weight=q_w_arb[m_tr], l2=0.10)
+        p_abs[m_va] = da_m.predict_proba(x_da[m_va])
+        sa_logit[m_va] = sa_m.predict_logit(x_sa[m_va])
+    return p_abs, sa_logit
+
+
 def train_exact_key_fold(
     feats: CleanSlimFeatures,
     w1_owners: pl.DataFrame,
@@ -1815,27 +1855,31 @@ def train_exact_key_fold(
     else:
         fg_eff_all = np.ones(len(feats.unique_qids), dtype=np.float64)
 
-    # Strict leave-one-fold-out OOF meta-predictions for `db_absent_model` and `sa_arbiter_model`
-    # within the 4 outer training folds (ZERO in-sample meta-leakage into UnifiedExactKeyModel!).
+    # Strict 3-way disjoint OOF meta-predictions for `db_absent_model` and `sa_arbiter_model`
+    # with ZERO in-sample fallback and ZERO cross-fold upstream booster overlap:
+    #   - Base OOF predictions `u_*_oof` on `half_a` (`tr_folds[:2]`) were produced by boosters
+    #     trained strictly on `half_b` (`tr_folds[2:]`), and vice versa.
+    #   - Therefore, for each `f_ex in half_a`, fitting meta models strictly on `half_a \ {f_ex}`
+    #     guarantees three pairwise-disjoint fold sets: `{f_ex}`, `half_a \ {f_ex}`, and `half_b`!
+    #   - Any fold that cannot be fit stays at exact neutral `(0.5, 0.0)` (NEVER in-sample `base_fm`).
+    #   - Only held-out `val_fold` (never seen by `base_fm`) uses `base_fm`.
     q_is_c3 = np.array([1.0 if q_to_cls.get(int(q)) == "C3" else 0.0 for q in feats.unique_qids], dtype=np.float64)
     q_w_arb = np.array([2.0 if q_to_pool.get(int(q)) == "np" else 1.0 for q in feats.unique_qids], dtype=np.float64)
     x_da_all, x_sa_all = build_query_arbiter_features(feats, u_phys_oof_anc, u_full_oof, u_nd_oof)
-    p_abs_all = base_fm.db_absent_model.predict_proba(x_da_all)
-    sa_logit_all = _sa_arbiter_logits(feats, u_phys_oof_anc, u_full_oof, u_nd_oof, [base_fm])
-    for f_ex in tr_folds:
-        m_q_tr_ex = (q_folds != val_fold) & (q_folds != f_ex) & (q_folds >= 0)
-        m_q_va_ex = q_folds == f_ex
-        if int(m_q_tr_ex.sum()) >= 10 and bool(m_q_va_ex.any()):
-            y_ex = q_is_c3[m_q_tr_ex]
-            if float(y_ex.sum()) >= 1.0 and float(len(y_ex) - y_ex.sum()) >= 1.0:
-                da_ex = fit_regularized_logistic(
-                    x_da_all[m_q_tr_ex], y_ex, DB_ABSENT_FEATURE_NAMES, sample_weight=q_w_arb[m_q_tr_ex], l2=0.10
-                )
-                sa_ex = fit_regularized_logistic(
-                    x_sa_all[m_q_tr_ex], y_ex, SA_ARBITER_FEATURE_NAMES, sample_weight=q_w_arb[m_q_tr_ex], l2=0.10
-                )
-                p_abs_all[m_q_va_ex] = da_ex.predict_proba(x_da_all[m_q_va_ex])
-                sa_logit_all[m_q_va_ex] = sa_ex.predict_logit(x_sa_all[m_q_va_ex])
+    outer_half_a = list(tr_folds[:2])
+    outer_half_b = list(tr_folds[2:])
+    outer_disjoint_pairs: list[tuple[int, list[int]]] = [
+        (f_ex, [f for f in outer_half_a if f != f_ex]) for f_ex in outer_half_a
+    ] + [
+        (f_ex, [f for f in outer_half_b if f != f_ex]) for f_ex in outer_half_b
+    ]
+    p_abs_all, sa_logit_all = _compute_disjoint_oof_meta_preds(
+        x_da_all, x_sa_all, q_is_c3, q_w_arb, q_folds, outer_disjoint_pairs
+    )
+    m_q_val = q_folds == val_fold
+    if bool(m_q_val.any()):
+        p_abs_all[m_q_val] = base_fm.db_absent_model.predict_proba(x_da_all[m_q_val])
+        sa_logit_all[m_q_val] = _sa_arbiter_logits(feats, u_phys_oof_anc, u_full_oof, u_nd_oof, [base_fm])[m_q_val]
 
     # Fit strictly leak-free leave-one-fold-out C1xPhysics Joint Models on booster-free pure-physics
     # slates (ZERO label-trained booster dependence in finalist construction, ZERO in-sample fallback!):
@@ -1951,29 +1995,27 @@ def train_exact_key_fold(
         _, fg_eff_cal = fg_cal.predict_fg_eff(feats)
 
         x_da_cal, x_sa_cal = build_query_arbiter_features(feats, u_phys_cal_anc, u_full_cal, u_nd_cal)
-        db_abs_cal = fit_regularized_logistic(
-            x_da_cal[q_tr_in_m], q_is_c3[q_tr_in_m], DB_ABSENT_FEATURE_NAMES, sample_weight=q_w_arb[q_tr_in_m], l2=0.10
+        # Strict 3-way disjoint OOF within `tr_in_folds` (ZERO in-sample fallback, ZERO booster overlap!):
+        # `in_b` (`tr_in_folds[1:]`) predictions came strictly from boosters trained on `in_a` (`{tr_in_folds[0]}`),
+        # so peers within `in_b` are 3-way disjoint; `tr_in_folds[0]` stays neutral `(0.5, 0.0)`.
+        # Held-out `inner_fold` (`q_in_m`) is scored by `db_abs_cal`/`sa_arb_cal` trained strictly on `tr_in_folds`.
+        in_b_list = list(tr_in_folds[1:])
+        inner_disjoint_pairs: list[tuple[int, list[int]]] = [
+            (f_ex, [f for f in in_b_list if f != f_ex]) for f_ex in in_b_list
+        ]
+        p_abs_cal, sa_logit_cal = _compute_disjoint_oof_meta_preds(
+            x_da_cal, x_sa_cal, q_is_c3, q_w_arb, q_folds, inner_disjoint_pairs
         )
-        sa_arb_cal = fit_regularized_logistic(
-            x_sa_cal[q_tr_in_m], q_is_c3[q_tr_in_m], SA_ARBITER_FEATURE_NAMES, sample_weight=q_w_arb[q_tr_in_m], l2=0.10
-        )
-        p_abs_cal = db_abs_cal.predict_proba(x_da_cal)
-        sa_logit_cal = sa_arb_cal.predict_logit(x_sa_cal)
-        # Strict leave-one-fold-out OOF within the 3 inner training folds (`tr_in_folds`)!
-        for f_ex in tr_in_folds:
-            m_q_itr = q_tr_in_m & (q_folds != f_ex)
-            m_q_iva = q_folds == f_ex
-            if int(m_q_itr.sum()) >= 10 and bool(m_q_iva.any()):
-                y_iex = q_is_c3[m_q_itr]
-                if float(y_iex.sum()) >= 1.0 and float(len(y_iex) - y_iex.sum()) >= 1.0:
-                    da_iex = fit_regularized_logistic(
-                        x_da_cal[m_q_itr], y_iex, DB_ABSENT_FEATURE_NAMES, sample_weight=q_w_arb[m_q_itr], l2=0.10
-                    )
-                    sa_iex = fit_regularized_logistic(
-                        x_sa_cal[m_q_itr], y_iex, SA_ARBITER_FEATURE_NAMES, sample_weight=q_w_arb[m_q_itr], l2=0.10
-                    )
-                    p_abs_cal[m_q_iva] = da_iex.predict_proba(x_da_cal[m_q_iva])
-                    sa_logit_cal[m_q_iva] = sa_iex.predict_logit(x_sa_cal[m_q_iva])
+        y_cal_tr = q_is_c3[q_tr_in_m]
+        if bool(q_in_m.any()) and int(q_tr_in_m.sum()) >= 10 and float(y_cal_tr.sum()) >= 1.0 and float(len(y_cal_tr) - y_cal_tr.sum()) >= 1.0:
+            db_abs_cal = fit_regularized_logistic(
+                x_da_cal[q_tr_in_m], y_cal_tr, DB_ABSENT_FEATURE_NAMES, sample_weight=q_w_arb[q_tr_in_m], l2=0.10
+            )
+            sa_arb_cal = fit_regularized_logistic(
+                x_sa_cal[q_tr_in_m], y_cal_tr, SA_ARBITER_FEATURE_NAMES, sample_weight=q_w_arb[q_tr_in_m], l2=0.10
+            )
+            p_abs_cal[q_in_m] = db_abs_cal.predict_proba(x_da_cal[q_in_m])
+            sa_logit_cal[q_in_m] = sa_arb_cal.predict_logit(x_sa_cal[q_in_m])
 
         # Strictly 3-fold isolated leave-one-fold-out C1JointModel on booster-free pure-physics slates:
         # ZERO inner_fold or val_fold labels, ZERO booster coupling, and fail-closed neutral 0.0 on empty fit!
@@ -2134,7 +2176,11 @@ class UnifiedExactKeyIssuer:
             if need_e2e_eq:
                 df_use = _apply_e2e_eq(df_use, mode=self.cfg.base_cfg.e2e_eq_mode, context="issue_top25")
         if isodiff_parquets:
-            df_use = attach_isodiff_parquets(df_use, isodiff_parquets)
+            df_use = attach_isodiff_parquets(
+                df_use,
+                isodiff_parquets,
+                verify_provenance=self.cfg.require_isodiff_provenance,
+            )
         feats = extract_clean_slim_features(
             df_use,
             slim_engines=self.cfg.base_cfg.slim_engines,
@@ -2592,6 +2638,52 @@ class UnifiedExactKeyIssuer:
                     f"[UnifiedExactKeyIssuer.load] Incompatible OUTSIDE feature schema in {d} "
                     f"(fold {f}): got {len(ek_mdl.out_w)} features, expected {len(OUT_FEATURE_NAMES)}."
                 )
+            # Fail-closed normalization-scale & finiteness validation (rejects sd <= 0 or non-finite params that would emit NaN logits!)
+            if (
+                len(ek_mdl.mlp_sd) != len(MLP_FEATURE_NAMES)
+                or len(ek_mdl.out_sd) != len(OUT_FEATURE_NAMES)
+                or len(ek_mdl.out_mu) != len(OUT_FEATURE_NAMES)
+                or not (
+                    bool(np.all(np.isfinite(ek_mdl.fin_w)))
+                    and bool(np.all(np.isfinite(ek_mdl.mlp_mu)))
+                    and bool(np.all(np.isfinite(ek_mdl.mlp_sd)))
+                    and bool(np.all(ek_mdl.mlp_sd > 0.0))
+                    and bool(np.all(np.isfinite(ek_mdl.mlp_w1)))
+                    and bool(np.all(np.isfinite(ek_mdl.mlp_b1)))
+                    and bool(np.all(np.isfinite(ek_mdl.mlp_w2)))
+                    and bool(np.all(np.isfinite(ek_mdl.out_mu)))
+                    and bool(np.all(np.isfinite(ek_mdl.out_sd)))
+                    and bool(np.all(ek_mdl.out_sd > 0.0))
+                    and bool(np.all(np.isfinite(ek_mdl.out_w)))
+                    and math.isfinite(ek_mdl.out_bias)
+                    and math.isfinite(ek_mdl.nondb_logit_shift)
+                )
+            ):
+                raise ValueError(
+                    f"[UnifiedExactKeyIssuer.load] Invalid/non-finite parameters or non-positive normalization scale "
+                    f"in exact_key_model ({d}, fold {f})!"
+                )
+            fg_mdl: FitGateV2Model | None = None
+            if fg_raw is not None:
+                if not isinstance(fg_raw, dict):
+                    raise ValueError(
+                        f"[UnifiedExactKeyIssuer.load] Invalid fit_gate_v31 payload in {d} (fold {f}): expected dict or None."
+                    )
+                fg_mdl = FitGateV2Model.from_dict(fg_raw)
+                fg_scale = np.asarray(fg_mdl.scale, dtype=np.float64)
+                if not (
+                    bool(np.all(np.isfinite(fg_scale)))
+                    and bool(np.all(fg_scale > 0.0))
+                    and bool(np.all(np.isfinite(np.asarray(fg_mdl.q50, dtype=np.float64))))
+                    and bool(np.all(np.isfinite(np.asarray(fg_mdl.sensor_weights, dtype=np.float64))))
+                    and bool(np.all(np.isfinite(np.asarray(fg_mdl.sensor_floors, dtype=np.float64))))
+                    and math.isfinite(fg_mdl.deadband_lo)
+                    and math.isfinite(fg_mdl.deadband_hi)
+                ):
+                    raise ValueError(
+                        f"[UnifiedExactKeyIssuer.load] Invalid/non-finite parameters or non-positive scale "
+                        f"in fit_gate_v31 ({d}, fold {f})!"
+                    )
             c1_mdl: RegularizedLogisticModel | None = None
             if c1_raw is not None:
                 if not isinstance(c1_raw, dict):
@@ -2623,7 +2715,7 @@ class UnifiedExactKeyIssuer:
                     fold=f,
                     base_fold=base_by_fold[f],
                     exact_key_model=ek_mdl,
-                    fit_gate_v31=FitGateV2Model.from_dict(fg_raw) if isinstance(fg_raw, dict) else None,
+                    fit_gate_v31=fg_mdl,
                     c1_joint_model=c1_mdl,
                 )
             )

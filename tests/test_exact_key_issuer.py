@@ -1723,7 +1723,7 @@ def test_v34_isodiff_duplicate_order_invariance_and_fingerprint_schema_fail_clos
         oof_cache_fingerprint,
     )
 
-    assert EXACT_KEY_SCHEMA_VERSION == "v3.4_r2"
+    assert EXACT_KEY_SCHEMA_VERSION == "v3.4_r3"
     df, own, folds = _make_synthetic_slate(n_queries=15, seed=142)
     df_iso = df.with_columns(
         pl.Series("isodiff_v3_delta", np.linspace(-1.5, 1.5, df.height)),
@@ -1817,3 +1817,158 @@ def test_v34_r2_su33_s_duel_best_s1u_centering_and_c1_in_u_full_invariance() -> 
     f_no1 = extract_clean_slim_features(df_s, slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False)
     f_no2 = extract_clean_slim_features(df_c1_mut, slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False)
     np.testing.assert_array_equal(f_no1.x_full, f_no2.x_full)
+
+
+def test_v34_r3_oof_meta_models_zero_insample_fallback_and_disjoint_folds() -> None:
+    """Retainer P1 #1: _compute_disjoint_oof_meta_preds rejects in-sample fold overlap and emits exact neutral (0.5, 0.0) when a fold cannot be fit."""
+    import pytest
+
+    from casmi.specworld.clean_slim_issuer import DB_ABSENT_FEATURE_NAMES, SA_ARBITER_FEATURE_NAMES
+    from casmi.specworld.exact_key_issuer import _compute_disjoint_oof_meta_preds
+
+    rng = np.random.default_rng(144)
+    nq = 60
+    x_da = rng.normal(0.0, 1.0, size=(nq, len(DB_ABSENT_FEATURE_NAMES)))
+    x_sa = rng.normal(0.0, 1.0, size=(nq, len(SA_ARBITER_FEATURE_NAMES)))
+    q_folds = np.array([i % 4 for i in range(nq)], dtype=np.int32)
+    # Fold 0 & 1 have both classes; fold 2 has ONLY class 0 (so fold 3 trained on fold 2 must stay neutral!)
+    q_is_c3 = np.where(q_folds == 2, 0.0, ((np.arange(nq) // 4) % 2).astype(np.float64))
+    q_w = np.ones(nq, dtype=np.float64)
+
+    # Disjoint pairs: (0, [1]), (1, [0]), (2, [3]), (3, [2])
+    p_abs, sa_lg = _compute_disjoint_oof_meta_preds(
+        x_da, x_sa, q_is_c3, q_w, q_folds, [(0, [1]), (1, [0]), (2, [3]), (3, [2])]
+    )
+    # Fold 3 trained on single-class fold 2 -> MUST stay exact neutral (0.5, 0.0), NEVER in-sample!
+    np.testing.assert_array_equal(p_abs[q_folds == 3], np.full((q_folds == 3).sum(), 0.5))
+    np.testing.assert_array_equal(sa_lg[q_folds == 3], np.zeros((q_folds == 3).sum()))
+    # Fold 0 trained on two-class fold 1 -> fitted non-neutral predictions
+    assert float(np.std(sa_lg[q_folds == 0])) > 1e-4
+
+    # In-sample overlap must raise ValueError fail-closed
+    with pytest.raises(ValueError, match="In-sample fold overlap"):
+        _compute_disjoint_oof_meta_preds(x_da, x_sa, q_is_c3, q_w, q_folds, [(0, [0, 1])])
+
+
+def test_v34_r3_load_rejects_zero_or_nonfinite_normalization_scales(tmp_path: Path) -> None:
+    """Retainer P1 #2: UnifiedExactKeyIssuer.load() fails closed on sd <= 0 or non-finite normalization scales."""
+    import json
+
+    import pytest
+
+    df, own, folds = _make_synthetic_slate(n_queries=15, seed=145)
+    feats = extract_clean_slim_features(df, slim_engines=True)
+    cfg = ExactKeyIssuerConfig(base_cfg=CleanSlimIssuerConfig(slim_engines=True))
+    fm, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=145)
+    iss = UnifiedExactKeyIssuer(cfg, [fm])
+    mdir = tmp_path / "v34_r3_model"
+    iss.save(mdir)
+
+    meta_p = mdir / "exact_key_meta.json"
+    orig_text = meta_p.read_text()
+
+    # 1. Mutate mlp_sd[0] -> 0.0
+    meta = json.loads(orig_text)
+    meta["folds"][0]["exact_key_model"]["mlp_sd"][0] = 0.0
+    meta_p.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="non-positive normalization scale"):
+        UnifiedExactKeyIssuer.load(mdir)
+
+    # 2. Mutate out_sd[0] -> 0.0
+    meta = json.loads(orig_text)
+    meta["folds"][0]["exact_key_model"]["out_sd"][0] = 0.0
+    meta_p.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="non-positive normalization scale"):
+        UnifiedExactKeyIssuer.load(mdir)
+
+    # 3. Mutate out_sd[0] -> NaN
+    meta = json.loads(orig_text)
+    meta["folds"][0]["exact_key_model"]["out_sd"][0] = float("nan")
+    meta_p.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="non-positive normalization scale"):
+        UnifiedExactKeyIssuer.load(mdir)
+
+    # 4. Mutate fit_gate_v31.scale[0] -> 0.0
+    meta = json.loads(orig_text)
+    if meta["folds"][0].get("fit_gate_v31") is not None:
+        meta["folds"][0]["fit_gate_v31"]["scale"][0] = 0.0
+        meta_p.write_text(json.dumps(meta))
+        with pytest.raises(ValueError, match="non-positive scale"):
+            UnifiedExactKeyIssuer.load(mdir)
+
+
+def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Path) -> None:
+    """Retainer P1 #3: verify_isodiff_provenance and attach_isodiff_parquets fail closed on missing/tampered provenance or mismatched finalist roster."""
+    import hashlib
+    import json
+
+    import pytest
+
+    from casmi.specworld.clean_slim_issuer import (
+        ISODIFF_VERIFIED_PANELS,
+        attach_isodiff_parquets,
+        verify_isodiff_provenance,
+    )
+
+    df, _, _ = _make_synthetic_slate(n_queries=6, seed=146)
+    iso_dir = tmp_path / "isodiff_scores"
+    iso_dir.mkdir()
+    ckpt = tmp_path / "best.pt"
+    ckpt.write_bytes(b"fake-isodiff-checkpoint-bytes")
+    ckpt_sha = hashlib.sha256(ckpt.read_bytes()).hexdigest()
+
+    slate_hashes: dict[str, str] = {}
+    for panel in ISODIFF_VERIFIED_PANELS:
+        pq = iso_dir / f"{panel}.parquet"
+        pl.DataFrame(
+            {
+                "qid": df["qid"].cast(pl.Int64),
+                "ik14": df["ik14"].cast(pl.String),
+                "isodiff_v3_delta": np.linspace(-1.0, 1.0, df.height),
+                "isodiff_v3_score": np.linspace(-1.0, 1.0, df.height),
+                "isodiff_v3_gate": np.full(df.height, 0.85),
+            }
+        ).write_parquet(pq)
+        slate_hashes[panel] = hashlib.sha256(pq.read_bytes()).hexdigest()
+
+    # 1. Missing provenance.json -> fails closed
+    with pytest.raises(RuntimeError, match="missing provenance.json"):
+        verify_isodiff_provenance(iso_dir)
+
+    # 2. Valid provenance.json -> passes verify & attach
+    prov_p = iso_dir / "provenance.json"
+    prov = {
+        "checkpoint_path": str(ckpt),
+        "checkpoint_sha256": ckpt_sha,
+        "per_slate_sha256": slate_hashes,
+    }
+    prov_p.write_text(json.dumps(prov))
+    verified = verify_isodiff_provenance(iso_dir)
+    assert verified["checkpoint_sha256"] == ckpt_sha
+    attached = attach_isodiff_parquets(df, [iso_dir / "w1.parquet"], verify_provenance=True)
+    assert "isodiff_v3_delta" in attached.columns
+
+    # 3. Tampered checkpoint bytes -> fails closed
+    ckpt.write_bytes(b"tampered-checkpoint-bytes")
+    with pytest.raises(RuntimeError, match="checkpoint SHA-256 mismatch"):
+        verify_isodiff_provenance(iso_dir)
+    ckpt.write_bytes(b"fake-isodiff-checkpoint-bytes")
+
+    # 4. Tampered parquet bytes -> fails closed
+    bad_pq = iso_dir / "w1.parquet"
+    pl.DataFrame({"qid": [1], "ik14": ["ZZZ"], "isodiff_v3_delta": [0.1], "isodiff_v3_gate": [0.8]}).write_parquet(bad_pq)
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
+        verify_isodiff_provenance(iso_dir)
+
+    # 5. Mismatched finalist roster -> fails closed even without provenance check
+    mismatch_pq = tmp_path / "mismatch.parquet"
+    pl.DataFrame(
+        {
+            "qid": df["qid"].cast(pl.Int64),
+            "ik14": [f"WRONG_KEY_{i}" for i in range(df.height)],
+            "isodiff_v3_delta": np.ones(df.height),
+            "isodiff_v3_gate": np.full(df.height, 0.9),
+        }
+    ).write_parquet(mismatch_pq)
+    with pytest.raises(ValueError, match="finalist-roster mismatch"):
+        attach_isodiff_parquets(df, [mismatch_pq], verify_provenance=False)
