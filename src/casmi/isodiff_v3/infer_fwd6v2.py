@@ -60,6 +60,19 @@ def load_isodiff_v3_fwd6v2(
         forward_v6_ckpt, device, epoch_v2_dir=epoch_v2_dir, expected_sha256=expected_fwd6_sha256
     )
     state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    # FAIL-CLOSED: reject any legacy/superseded checkpoint lacking wrong_scans donor embargo audit or with nonzero leaks!
+    meta = state.get("meta") if isinstance(state.get("meta"), dict) else {}
+    data_audit = meta.get("data_audit") if "data_audit" in meta else state.get("data_audit")
+    if (
+        not isinstance(data_audit, dict)
+        or "n_wrong_donors_cleared" not in data_audit
+        or int(data_audit.get("h2_alias_leak_check", -1)) != 0
+    ):
+        raise RuntimeError(
+            "FAIL-CLOSED: IsoDiffV3Fwd6v2 checkpoint failed data_audit provenance check "
+            f"(requires 'n_wrong_donors_cleared' and h2_alias_leak_check == 0; got {data_audit!r})"
+        )
+    prov["data_audit"] = data_audit
     cfg_d = state.get("config", {}).get("model", {})
     cfg = IsoDiffV3Fwd6v2Config(**cfg_d)
     model = IsoDiffV3Fwd6v2(fwd6, cfg).to(device).eval()

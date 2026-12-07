@@ -214,7 +214,15 @@ def open_h2_clean_v4_feeds(
         if not np.array_equal(owners["qid"].to_numpy(), draws.qids):
             raise ValueError(f"fold {fold}: owners/draws qid mismatch")
 
-        # Fail-closed H2-alias embargo filter on prepacked fallback `wrong_scans` donors
+        held = plateau_roles(owners["component_key"].to_numpy()) if fold == 0 else np.zeros(len(owners), bool)
+        if fold == 0:
+            held_keys_set = set(owners.filter(held)["truth_key"].to_list())
+
+        # Pass held_keys_set | h2_blocked into BOTH wrong_scans donor filter AND IsoDiffV3FoldFeed
+        # so NO rival or fallback wrong_scans donor can be an H2 alias or a held-val molecule!
+        blocked_for_rivals = held_keys_set | h2_blocked
+
+        # Fail-closed H2-alias + held-val embargo filter on prepacked fallback `wrong_scans` donors
         dk_path = check_unsealed(bdir / "acquisitions/donor_keys.npy")
         if not dk_path.is_file():
             raise FileNotFoundError(
@@ -222,18 +230,11 @@ def open_h2_clean_v4_feeds(
             )
         donor_keys = np.load(dk_path)
         new_wo, new_ws, new_dq, n_wd_cleared = _filter_blocked_wrong_scans(
-            acqs.wrong_offsets, acqs.wrong_scans, acqs.donor_qids, donor_keys, h2_blocked
+            acqs.wrong_offsets, acqs.wrong_scans, acqs.donor_qids, donor_keys, blocked_for_rivals
         )
         acqs = replace(acqs, wrong_offsets=new_wo, wrong_scans=new_ws, donor_qids=new_dq)
         n_wrong_donors_cleared += n_wd_cleared
         fold_donor_keys.append(donor_keys)
-
-        held = plateau_roles(owners["component_key"].to_numpy()) if fold == 0 else np.zeros(len(owners), bool)
-        if fold == 0:
-            held_keys_set = set(owners.filter(held)["truth_key"].to_list())
-
-        # Pass held_keys_set | h2_blocked into IsoDiffV3FoldFeed so NO rival can be an H2 alias!
-        blocked_for_rivals = held_keys_set | h2_blocked
         phys = owners.select("qid").join(members, on="qid", how="left", validate="1:1", maintain_order="left")
         acqs = _rebind_physical_domains(acqs, phys, owners, raw_domains)
         is_pub = (
@@ -306,11 +307,11 @@ def open_h2_clean_v4_feeds(
         if el_mask.any():
             el_keys = feed.truth_keys[el_mask]
             leak_owners += sum(1 for k in el_keys if str(k) in h2_blocked)
-        # Re-verify zero H2-blocked or unmapped fallback wrong_scans donors remain across ALL owners
+        # Re-verify zero H2-blocked, held-val, or unmapped fallback wrong_scans donors remain across ALL owners
         has_wrong = np.diff(feed.acqs.wrong_offsets) > 0
         for oi in np.flatnonzero(has_wrong).tolist():
             dk = str(donor_keys[oi])
-            if (not dk) or (dk in h2_blocked):
+            if (not dk) or (dk in h2_blocked) or (dk in held_keys_set):
                 leak_wrong_donors += 1
         hp = feed.hard_proposals
         vhp = hp >= 0

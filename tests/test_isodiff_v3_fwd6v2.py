@@ -383,12 +383,27 @@ def test_reject_frozen_backbone_keys_in_ckpt(tmp_path: Path):
         {
             "format": "casmi-isodiff-v3-fwd6v2",
             "config": {"model": asdict(cfg)},
+            "meta": {"data_audit": {"n_wrong_donors_cleared": 0, "h2_alias_leak_check": 0}},
             "weights": {"extractor.forward_v6.mol.weight": torch.zeros(1)},
         },
         bad_ckpt,
     )
     with pytest.raises(RuntimeError, match="must not contain frozen backbone keys"):
         load_isodiff_v3_fwd6v2(bad_ckpt, real_ckpt, torch.device("cpu"))
+
+    # Also verify legacy checkpoint missing wrong_scans donor embargo audit fails closed!
+    legacy_ckpt = tmp_path / "legacy_no_wrong_donor_audit.pt"
+    torch.save(
+        {
+            "format": "casmi-isodiff-v3-fwd6v2",
+            "config": {"model": asdict(cfg)},
+            "meta": {"data_audit": {"h2_alias_leak_check": 0}},
+            "weights": {},
+        },
+        legacy_ckpt,
+    )
+    with pytest.raises(RuntimeError, match="failed data_audit provenance check"):
+        load_isodiff_v3_fwd6v2(legacy_ckpt, real_ckpt, torch.device("cpu"))
 
 
 def test_pinned_h2_alias_closure_sha_fail_closed(tmp_path: Path):
@@ -494,14 +509,14 @@ def test_filter_blocked_wrong_scans_csr_preserves_neighbors():
     mod = _load_script_module("scripts/isodiff_v3/train_isodiff_v3_fwd6v2.py", "_train_isodiff_v3_fwd6v2_test")
     _filter_blocked_wrong_scans = mod._filter_blocked_wrong_scans
 
-    # 4 owners: owner 0 clean [10, 11], owner 1 H2-blocked [20, 21, 22], owner 2 empty [], owner 3 clean [30]
-    wo = np.array([0, 2, 5, 5, 6], dtype=np.int64)
-    ws = np.array([10, 11, 20, 21, 22, 30], dtype=np.int64)
-    dq = np.array([100, 200, -1, 300], dtype=np.int64)
-    dk = np.array(["CLEAN0", "H2BLOCK", "", "CLEAN3"])
+    # 4 owners: owner 0 clean [10, 11], owner 1 H2-blocked [20, 21, 22], owner 2 held-val donor [25], owner 3 clean [30]
+    wo = np.array([0, 2, 5, 6, 7], dtype=np.int64)
+    ws = np.array([10, 11, 20, 21, 22, 25, 30], dtype=np.int64)
+    dq = np.array([100, 200, 250, 300], dtype=np.int64)
+    dk = np.array(["CLEAN0", "H2BLOCK", "HELDVAL0", "CLEAN3"])
 
-    new_wo, new_ws, new_dq, n_cleared = _filter_blocked_wrong_scans(wo, ws, dq, dk, {"H2BLOCK"})
-    assert n_cleared == 1
+    new_wo, new_ws, new_dq, n_cleared = _filter_blocked_wrong_scans(wo, ws, dq, dk, {"H2BLOCK"} | {"HELDVAL0"})
+    assert n_cleared == 2
     assert np.array_equal(new_ws[new_wo[0] : new_wo[1]], np.array([10, 11]))
     assert len(new_ws[new_wo[1] : new_wo[2]]) == 0
     assert len(new_ws[new_wo[2] : new_wo[3]]) == 0

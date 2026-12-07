@@ -672,31 +672,51 @@ def main() -> None:
             fixed_perm_df.write_parquet(fixed_out)
             fixed_roster_perm_sha = _sha256_file(fixed_out)
 
-            prov_out = {
-                "format": "casmi-isodiff-v3-fwd6v2-provenance-v1",
-                "swapguard_passed": True,
-                "checkpoint_path": str(args.ckpt.resolve()),
-                "checkpoint_sha256": ckpt_sha256,
-                "forward_v6_checkpoint_path": prov["ckpt_path"],
-                "forward_v6_checkpoint_sha256": prov["ckpt_sha256"],
-                "top_k": int(args.top_k),
-                "max_scans": int(args.max_scans),
-                "fwd6v2_input_sha256": fwd6_input_sha256,
-                "per_slate_sha256": per_slate_sha,
-                "merged_per_slate_sha256": merged_per_slate_sha,
-                "fixed_roster_perm_parquet_sha256": fixed_roster_perm_sha,
-                "gate2_summary": {
-                    "sg_right_full_mrr25": sg_right_full_mrr25,
-                    "sg_perm_full_mrr25": sg_perm_full_mrr25,
-                    "standalone_med_rho": indep_rho["med_rho"],
-                    "fixed_roster_med_rho": fixed_rho["med_rho"],
-                    "fixed_roster_n_comparable_qids": fixed_rho["n_comparable_qids"],
-                    "fixed_roster_suppression_ratio": fixed_rho["suppression_ratio"],
-                    "n_active_isodiff_right": n_active_right,
-                    "n_active_isodiff_perm": n_active_perm,
-                },
-            }
-            (out_dir / "provenance.json").write_text(json.dumps(prov_out, indent=2) + "\n")
+            # Fail-closed: certified provenance.json requires fresh uncached scoring (no --reuse-from)
+            # AND verified clean checkpoint data_audit (with wrong_scans donor embargo & 0 H2 leaks).
+            ckpt_data_audit = prov.get("data_audit")
+            if (
+                not isinstance(ckpt_data_audit, dict)
+                or "n_wrong_donors_cleared" not in ckpt_data_audit
+                or int(ckpt_data_audit.get("h2_alias_leak_check", -1)) != 0
+            ):
+                raise RuntimeError(
+                    "FAIL-CLOSED: cannot certify provenance.json without verified wrong_scans donor embargo audit "
+                    f"(got {ckpt_data_audit!r})"
+                )
+            if args.reuse_from is not None:
+                print(
+                    "[PROVENANCE SKIP] --reuse-from is diagnostic-only; rerun fresh without --reuse-from "
+                    "to publish certified provenance.json.",
+                    flush=True,
+                )
+            else:
+                prov_out = {
+                    "format": "casmi-isodiff-v3-fwd6v2-provenance-v1",
+                    "swapguard_passed": True,
+                    "checkpoint_path": str(args.ckpt.resolve()),
+                    "checkpoint_sha256": ckpt_sha256,
+                    "forward_v6_checkpoint_path": prov["ckpt_path"],
+                    "forward_v6_checkpoint_sha256": prov["ckpt_sha256"],
+                    "data_audit": ckpt_data_audit,
+                    "top_k": int(args.top_k),
+                    "max_scans": int(args.max_scans),
+                    "fwd6v2_input_sha256": fwd6_input_sha256,
+                    "per_slate_sha256": per_slate_sha,
+                    "merged_per_slate_sha256": merged_per_slate_sha,
+                    "fixed_roster_perm_parquet_sha256": fixed_roster_perm_sha,
+                    "gate2_summary": {
+                        "sg_right_full_mrr25": sg_right_full_mrr25,
+                        "sg_perm_full_mrr25": sg_perm_full_mrr25,
+                        "standalone_med_rho": indep_rho["med_rho"],
+                        "fixed_roster_med_rho": fixed_rho["med_rho"],
+                        "fixed_roster_n_comparable_qids": fixed_rho["n_comparable_qids"],
+                        "fixed_roster_suppression_ratio": fixed_rho["suppression_ratio"],
+                        "n_active_isodiff_right": n_active_right,
+                        "n_active_isodiff_perm": n_active_perm,
+                    },
+                }
+                (out_dir / "provenance.json").write_text(json.dumps(prov_out, indent=2) + "\n")
         else:
             print(
                 f"[SWAPGUARD FAIL] Skipping ALL parquet exports: perm_full_mrr25={sg_perm_full_mrr25:.5f}, "
