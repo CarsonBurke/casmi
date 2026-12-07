@@ -2148,7 +2148,7 @@ def issue_v15_top25_and_submission(
     assert_no_forbidden_v15_cols(scored_df.columns, context="issue_v15_top25:in")
 
     issuer = UnifiedExactKeyIssuer.load(check_unsealed(issuer_model_dir))
-    if issuer.cfg.require_isodiff_provenance:
+    if getattr(issuer.cfg, "require_isodiff_provenance", False):
         req_iso = {"isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score"}
         missing_iso = sorted(req_iso - set(scored_df.columns))
         if missing_iso:

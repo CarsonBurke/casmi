@@ -2632,10 +2632,14 @@ class UnifiedExactKeyIssuer:
         base_issuer = CleanSlimStackIssuer.load(d / "base_model")
         ek_meta = json.loads((d / "exact_key_meta.json").read_text())
         actual_sv = ek_meta.get("schema_version")
+        if actual_sv == "v3.2_r3":
+            from casmi.specworld.exact_key_issuer_v32 import UnifiedExactKeyIssuer as _UnifiedExactKeyIssuerV32
+
+            return _UnifiedExactKeyIssuerV32.load(d)  # type: ignore[return-value]
         if actual_sv != EXACT_KEY_SCHEMA_VERSION:
             raise ValueError(
                 f"[UnifiedExactKeyIssuer.load] Incompatible schema_version in {d}: "
-                f"got {actual_sv!r}, expected {EXACT_KEY_SCHEMA_VERSION!r}."
+                f"got {actual_sv!r}, expected {EXACT_KEY_SCHEMA_VERSION!r} (or 'v3.2_r3')."
             )
         cfg = ExactKeyIssuerConfig.from_dict(ek_meta["cfg"])
         base_by_fold = {fm.fold: fm for fm in base_issuer.folds}
