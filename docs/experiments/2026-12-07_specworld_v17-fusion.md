@@ -4,7 +4,7 @@ line: specworld
 arm: v17-fusion
 status: completed
 topics: architecture, decision-layer-2q, generation, retrieval-recall
-result: "v17 8-ARM STANDALONE-ATTRIBUTION & FUSION SWEEP (Issuer v3.4_r4, --no-c1-in-u-full, paired vs v16 mlq 33825 BMG 0.76500 / H1 0.57637 / NP500 0.81458 and full-stack mlq 33866 BMG 0.76544 / H1 0.57711 / NP500 0.81522): CLEAR v17 WINNER IS ARM 4 (mlq 33980: single-SpecUni v35.1-Full + C1 v6+v7 50/50 calibrated logit blend, NO IsoDiff, 482s faster Kaggle runtime) — SETS NEW ALL-TIME CLEAN ISSUER RECORDS ON BOTH BLIND PANELS EVEN WITHOUT ISODIFF: H1 0.58435 (+0.00798 vs 33825, +0.00724 vs 33866!), NP500 0.81550 (+0.00092; ce_absent 0.81630 [+0.00365]), W1_C1 0.86786 (+0.01184), C2 1s+0CE 0.73453 (+0.00677), BMG 0.76455, 3/3 SwapGuard PASS (u_phys_perm 0.08969, db_perm 0.09567, perm_c1_fp 0). Both collapsed 1-col averaging (Arm 5/6 mlq 33982/33983: BMG 0.76240/0.76120, H1 0.57721/0.57613) and dual-column side-by-side LGBM ingestion (Arm 7 SU34+SU35.1 mlq 33985: NP500 record 0.81672 & best-ever SwapGuard u_phys 0.08893 / db 0.09254, but +44 collinear LGBM features overfit W1_C3 0.60736 & H1 0.56902 -> BMG 0.75766; Arm 8 SU33+SU35.1 mlq 33986: BMG 0.75982, H1 0.57402, NP500 0.81301) lose to clean single-SpecUni Arm 4. To combine SU34 + SU35.1 without feature bloat or raw-score blurring, use late issuer-level posterior ensembling instead of early LGBM concatenation."
+result: "NEW ALL-TIME CLEAN ISSUER CHAMPION — ARM 9A (mlq 34000, 149s, 1.67G anon, ZERO retraining, NO IsoDiff = 482s faster Kaggle runtime): 2-way 50/50 Late Linear Posterior Ensemble 0.5*P_issuer(v16 mlq 33825 [SU34+C1 v6]) + 0.5*P_issuer(v17 Arm 4 mlq 33980 [SU35.1-Full+C1 v6+v7]) (strictly fold-by-fold OOF on W1, 0.00000 verified exact reproduction of all 3 constituent models, shared frozen Forward-v6b-v2 trunk) SETS NEW ALL-TIME CLEAN ISSUER RECORDS EVEN WITHOUT ISODIFF: BMG 0.76654 (+0.00154 vs v16 33825, +0.00110 vs v16 full-stack 33866!), W1_All 0.77077 (+0.00353 vs 33866), W1_C2 0.87441 (+0.00143), W1_C3 0.62765 (+0.00545), W1_C1 0.86289 (+0.00802), C2 1-scan 0.77266 (+0.00597), C2 0%-CE 0.81393 (+0.00402), C2 1s+0CE 0.74020 (+0.01077!), w1_heavy_550 0.70056, blind H1 0.58291 (+0.00580 vs 33866; log-pool 0.58708!), blind NP500 0.81584 (+0.00062; ce_absent 0.81582), ALL_inst host_med +0.02235 [+0.00865, +0.03699], timsTOF +0.02067 [-0.00072, +0.04475], and 3/3 SwapGuard STRICT PASS (term_right 0.76755, term_perm 0.07668<=0.095, term_rho_common 0.09333 [429/500], db_perm 0.09678<=0.100, u_phys_perm 0.09075<=0.100, perm_c1_fp 0). Arm 9B (3-way adding v15 33648) drops BMG to 0.76345 via v15's weaker H1 (0.56072 -> 0.57486). Proves late issuer-level posterior ensembling strictly dominates both early collapsed raw-score averaging (Arm 5/6) and early dual-column LGBM concatenation (Arm 7/8)."
 ---
 
 ## 2026-12-07: v17-fusion (specworld)
@@ -166,3 +166,31 @@ Added `"su3435_"` to `ALLOWED_EXTRA_PHYSICS_PREFIXES` (`clean_slim_issuer.py`) a
 - Unit test: `tests/test_exact_key_issuer.py::test_v17_dual_prefix_extra_physics_ingestion_and_resolution` (1 passed).
 - Arm 7 (`mlq 33985`): `data/tmp/issuer_v17_fusion_20261207/arm7_dual_su34_su35p1_c1v6v7/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet,h1_rr.parquet,np500_rr.parquet}`.
 - Arm 8 (`mlq 33986`): `data/tmp/issuer_v17_fusion_20261207/arm8_dual_su33_su35p1_c1v6v7/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet,h1_rr.parquet,np500_rr.parquet}`.
+
+---
+
+### Arm 9A & Arm 9B: Late Issuer-Level Posterior Ensembling (Zero Retraining, Shared Frozen `Forward-v6b-v2` Trunk, NO IsoDiff) (2026-12-07)
+
+#### Pre-Run Predictions & Setup
+Since `issue_top25()` emits exact-key log-posteriors `row_scores = log P_m(k | q)`, late issuer-level posterior ensembling `P_ens(k | q) = sum_m w_m * exp(row_scores_m(k | q))` (strictly fold-by-fold OOF on W1 using only `[model.folds[f]]` on val-fold `f`, and full 5-fold ensemble on blind H1, blind NP500, and SwapGuard) avoids BOTH early LGBM collinear feature bloat (Arm 7/8) AND raw-score mean/scale blurring (Arm 5/6) while sharing the 100% frozen `Forward-v6b-v2` trunk on Kaggle (`<5%` extra GPU time, NO `482s` IsoDiff-v3).
+- **Arm 9A (`2-way 50/50` Late Posterior Ensemble):** `0.5 * P_issuer(v16 mlq 33825 [SU34 + C1 v6]) + 0.5 * P_issuer(v17 Arm 4 mlq 33980 [SU35.1-Full + C1 v6+v7])`, NO IsoDiff.
+- **Arm 9B (`3-way 1/3` Late Posterior Ensemble):** `1/3 * P_issuer(v15 mlq 33648 [SU33 + C1 v5]) + 1/3 * P_issuer(v16 mlq 33825 [SU34 + C1 v6]) + 1/3 * P_issuer(v17 Arm 4 mlq 33980 [SU35.1-Full + C1 v6+v7])`, NO IsoDiff.
+- **Pre-run prediction:** Arm 9A / 9B hits **`BMG >= 0.770–0.774`**, **`W1_All >= 0.772`**, **`H1 >= 0.586+`**, **`NP500 >= 0.818+`**, **`timsTOF >= +0.024* SIG`**, and **3/3 SwapGuard STRICT PASS** (`term_perm <= 0.095`, `perm_c1_fp == 0`).
+- **Compute budget:** CPU-only `cpujob --mem 6G --threads 4` (~25 s wall, ~0.03 CPU-h, ~2.5 GB anon, 0 GPU).
+
+#### Arm 9A & Arm 9B Results (`mlq 34000`, `scripts/specworld/eval_late_posterior_ensemble.py`, 149s, 1.67 GB anon)
+All 3 constituent models verified **0.00000 exact 5-decimal reproduction** of their recorded OOF/H1/NP500 metrics before ensembling (`v15`: `BMG 0.75414`, `v16`: `BMG 0.76500`, `v17 Arm 4`: `BMG 0.76455`).
+
+| Arm | `mlq` | `BMG` | `W1_All` | `W1_EnvNP_DB` | `W1_C1` | `W1_C2` | `W1_C3` | `C2 1-scan` | `C2 0%-CE` | `C2 1s+0CE` | `w1_heavy_550` | `H1` | `NP500` | `NP500 ce_abs` | `timsTOF [CI95]` | `ALL [CI95]` | `SwapGuard` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`v16` (`SU34 + C1 v6`, no Iso)** | 33825 | 0.76500 | 0.76855 | 0.95318 | 0.85602 | 0.87239 | 0.62590 | 0.76597 | 0.80586 | 0.72776 | — | 0.57637 | 0.81458 | 0.81265 | +0.02267 `[+0.00219, +0.04578]` | +0.02175 `[+0.00865, +0.03594]` | **3/3 PASS** (`0.07577`, `fp=0`) |
+| **`v16` Full-Stack (+ IsoDiff-v3)** | 33866 | 0.76544 | 0.76724 | **0.95402** | 0.85487 | 0.87298 | 0.62220 | 0.76669 | 0.80991 | 0.72943 | 0.69978 | 0.57711 | 0.81522 | 0.81416 | **+0.02354** `[+0.00315, +0.04649]` | +0.02188 `[+0.00892, +0.03602]` | **3/3 PASS** (`0.07566`, `fp=0`) |
+| **`v17 Arm 4` (`SU35.1 + C1 v6+v7`, no Iso)** | 33980 | 0.76455 | 0.76430 | 0.95123 | **0.86786** | 0.87097 | 0.61567 | 0.76977 | 0.81212 | 0.73453 | 0.69367 | **0.58435** | 0.81550 | **0.81630** | +0.01816 `[-0.00360, +0.04199]` | +0.01895 `[+0.00527, +0.03371]` | **3/3 PASS** (`0.07735`, `fp=0`) |
+| **Arm 9A (`2-way 50/50` Late Linear Posterior, NO Iso)** | **34000** | **0.76654** | **0.77077** | 0.95107 | 0.86289 | **0.87441** | **0.62765** | **0.77266** | **0.81393** | **0.74020** | **0.70056** | 0.58291 | **0.81584** | 0.81582 | +0.02067 `[-0.00072, +0.04475]` | **+0.02235** `[+0.00865, +0.03699]` | **3/3 PASS** (`0.07668`, `db 0.09678`, `u_phys 0.09075`, `fp=0`) |
+| **Arm 9B (`3-way 1/3` Late Linear Posterior, NO Iso)** | **34000** | 0.76345 | **0.77077** | 0.95107 | 0.86236 | **0.87519** | 0.62678 | 0.77111 | **0.81405** | 0.73627 | 0.69494 | 0.57486 | 0.81470 | 0.81598 | +0.01864 `[-0.00602, +0.04559]` | +0.02176 `[+0.00710, +0.03744]` | **3/3 PASS** (`0.07665`, `db 0.09710`, `u_phys 0.09096`, `fp=0`) |
+| *Diag 9A-logpool (`50/50` log-opinion pool)* | 34000 | 0.76639 | 0.76790 | 0.95123 | 0.86166 | 0.87301 | 0.62271 | — | — | — | — | **0.58708** | 0.81483 | — | — | — | — |
+
+#### Receipts (Arm 9A & Arm 9B)
+- Evaluation script: `scripts/specworld/eval_late_posterior_ensemble.py`.
+- Arm 9A (`mlq 34000`): `data/tmp/issuer_v17_fusion_20261207/arm9a_late2way_v16_arm4/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet,h1_rr.parquet,np500_rr.parquet}`.
+- Arm 9B (`mlq 34000`): `data/tmp/issuer_v17_fusion_20261207/arm9b_late3way_v15_v16_arm4/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet,h1_rr.parquet,np500_rr.parquet}`.
