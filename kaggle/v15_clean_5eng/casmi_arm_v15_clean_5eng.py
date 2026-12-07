@@ -407,6 +407,9 @@ def validate_v15_release_bundle(
     n_hashed = 0
     for rel, rec in files_map.items():
         p = _assert_confined_relpath(v15_root, str(rel), context=f"manifest:{rel}")
+        if str(rel) == "dataset-metadata.json" and not p.is_file():
+            # Kaggle strips upload-only dataset-metadata.json when mounting datasets under /kaggle/input.
+            continue
         if not p.is_file():
             raise FileNotFoundError(f"Manifest file missing: {p}")
         obs_sz = int(p.stat().st_size)
