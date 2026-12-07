@@ -172,6 +172,7 @@ class V15ServingConfig:
     specuni_chunk_k: int = 24
     specuni_batch_queries: int = 8
     specuni_top_k_duel: int = 32
+    specuni_col_prefix: str = "auto"  # "auto" -> "su34_" if v34 ckpt else "su33_"; or explicit "su33_"/"su34_"
     fwd6b_pair_budget: int = 256_000
     sdelta_top_m: int = 8
     use_fp16: bool = True
@@ -681,6 +682,13 @@ def _apply_intact_top32_duel(
     )
 
 
+def _resolve_specuni_col_prefix(ckpt_path: Path, configured_prefix: str = "auto") -> str:
+    """Resolve SpecUni output column prefix (`su34_` for v34 checkpoints, `su33_` for v33)."""
+    if configured_prefix and configured_prefix != "auto":
+        return str(configured_prefix)
+    return "su34_" if "v34" in str(ckpt_path).lower() else "su33_"
+
+
 def _score_specuni_v33_live(
     ckpt_path: Path,
     slate: pl.DataFrame,
@@ -694,8 +702,10 @@ def _score_specuni_v33_live(
     chunk_k: int = 24,
     batch_queries: int = 8,
     top_k_duel: int = 32,
+    col_prefix: str = "auto",
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score `SpecUni v33-AliasClean` in FP16 with `cap120k + chunk_k=24` + intact Top-32 duel."""
+    """Score `SpecUni v33/v34` in FP16 with `cap120k + chunk_k=24` + intact Top-32 duel."""
+    pref = _resolve_specuni_col_prefix(ckpt_path, col_prefix)
     t0 = time.monotonic()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -793,10 +803,10 @@ def _score_specuni_v33_live(
     out_df = scored.select(
         pl.col("qid").cast(pl.Int64),
         pl.col("ik14").cast(pl.String),
-        pl.col("specuni_score").cast(pl.Float64).alias("su33_score"),
-        pl.col("specuni_ll_fwd").cast(pl.Float64).alias("su33_ll_fwd"),
-        pl.col("specuni_r_cross").cast(pl.Float64).alias("su33_r_cross"),
-        pl.col("specuni_s_duel").cast(pl.Float64).alias("su33_s_duel"),
+        pl.col("specuni_score").cast(pl.Float64).alias(f"{pref}score"),
+        pl.col("specuni_ll_fwd").cast(pl.Float64).alias(f"{pref}ll_fwd"),
+        pl.col("specuni_r_cross").cast(pl.Float64).alias(f"{pref}r_cross"),
+        pl.col("specuni_s_duel").cast(pl.Float64).alias(f"{pref}s_duel"),
     )
     del model, gs, scored
     peak_gib = _clear_cuda(device)
@@ -806,6 +816,7 @@ def _score_specuni_v33_live(
         "peak_vram_gib": peak_gib,
         "n_rows": int(out_df.height),
         "n_heavy_qids": len(heavy_qids),
+        "col_prefix": pref,
         "overflow_stats": ov,
     }
 
@@ -1668,7 +1679,8 @@ def score_v15_shard_live(
         "detail": rep6,
     }
 
-    # 2. Engine 2: SpecUni v33-AliasClean (`cap120k + chunk_k=24` + intact Top-32 duel)
+    # 2. Engine 2: SpecUni v33/v34 (`cap120k + chunk_k=24` + intact Top-32 duel)
+    su_pref = _resolve_specuni_col_prefix(cfg.specuni_v33_ckpt, cfg.specuni_col_prefix)
     su33_df, su33_tel = _score_specuni_v33_live(
         cfg.specuni_v33_ckpt,
         slate,
@@ -1681,9 +1693,10 @@ def score_v15_shard_live(
         chunk_k=int(cfg.specuni_chunk_k),
         batch_queries=int(cfg.specuni_batch_queries),
         top_k_duel=int(cfg.specuni_top_k_duel),
+        col_prefix=su_pref,
     )
     scored = scored.join(su33_df, on=["qid", "ik14"], how="left")
-    telemetry["specuni_v33"] = su33_tel
+    telemetry["specuni_v34" if su_pref == "su34_" else "specuni_v33"] = su33_tel
 
     # 3. Engine 3: SpecDelta v2 + SpecEmbed-v3 open-library analogs
     sd_df, sd_tel = _score_specdelta_v2_and_se3_live(
@@ -1878,6 +1891,7 @@ def issue_v15_top25_and_submission(
         c1_gate_thr=issuer.cfg.base_cfg.c1_t2_thr,
         c1_hi_thr=issuer.cfg.base_cfg.c1_hi_thr,
         c1_min_peaks=issuer.cfg.base_cfg.c1_min_peaks,
+        c1_in_u_full=issuer.cfg.base_cfg.c1_in_u_full,
     )
     comp = issuer.predict_components(feats)
     top25_df, _, row_scores, issuer_diag = issuer.issue_top25_from_components(feats, comp, k=MAX_RANK)

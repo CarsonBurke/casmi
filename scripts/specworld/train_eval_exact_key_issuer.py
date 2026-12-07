@@ -11,6 +11,7 @@ C1 + live Pass-2 + real incumbent writers; 5,000-draw paired family bootstraps v
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import time
@@ -28,6 +29,7 @@ from casmi import compile_cache, usage  # noqa: E402
 from casmi.specworld.clean_slim_issuer import (  # noqa: E402
     CleanSlimIssuerConfig,
     CleanSlimStackIssuer,
+    _sha256_file,
     attach_extra_physics_parquets,
     attach_isodiff_parquets,
     extract_clean_slim_features,
@@ -178,6 +180,68 @@ def _compute_critical_slices(
     return out
 
 
+_REQUIRED_C1_OVERRIDE_FILES: tuple[tuple[str, str], ...] = (
+    ("w1", "w1_c1_scores.parquet"),
+    ("h1", "h1_c1_scores.parquet"),
+    ("np500", "np500_c1_scores.parquet"),
+    ("sg_right", "sg_c1_right.parquet"),
+    ("sg_perm", "sg_c1_perm.parquet"),
+)
+
+
+def _collect_c1_override_provenance(c1_scores_dir: Path) -> dict[str, Any]:
+    """Fail-closed validation and SHA-256 provenance collection for `--c1-scores-dir`."""
+    c1d = Path(c1_scores_dir)
+    if not c1d.is_dir():
+        raise FileNotFoundError(f"[c1] FAIL-CLOSED: --c1-scores-dir does not exist: {c1d}")
+    c1d = check_unsealed(c1d).resolve()
+    per_slate_sha256: dict[str, str] = {}
+    for panel, fname in _REQUIRED_C1_OVERRIDE_FILES:
+        fp = c1d / fname
+        if not fp.is_file():
+            raise FileNotFoundError(f"[c1] FAIL-CLOSED: missing required C1 override parquet {fp}")
+        per_slate_sha256[panel] = _sha256_file(fp)
+    out: dict[str, Any] = {
+        "c1_scores_dir": str(c1d),
+        "per_slate_sha256": per_slate_sha256,
+    }
+    summary_p = c1d / "score_summary.json"
+    if summary_p.is_file():
+        out["score_summary_sha256"] = _sha256_file(summary_p)
+        with contextlib.suppress(Exception):
+            sm = json.loads(summary_p.read_text())
+            ckpt_raw = sm.get("ckpt")
+            if isinstance(ckpt_raw, str) and ckpt_raw:
+                out["checkpoint_path"] = ckpt_raw
+                ckpt_p = Path(ckpt_raw)
+                if ckpt_p.is_file():
+                    out["checkpoint_sha256"] = _sha256_file(ckpt_p)
+    return out
+
+
+def _collect_extra_physics_provenance(extra_phys_dir: Path) -> dict[str, Any]:
+    """Collect SHA-256 provenance for all panel parquets and metadata JSONs in `--extra-physics-dir`."""
+    epd = Path(extra_phys_dir).resolve()
+    per_slate_sha256: dict[str, str] = {}
+    for panel in ("w1", "h1", "np500", "sg_right", "sg_perm"):
+        fp = epd / f"{panel}.parquet"
+        if fp.is_file():
+            per_slate_sha256[panel] = _sha256_file(fp)
+    out: dict[str, Any] = {
+        "extra_physics_dir": str(epd),
+        "per_slate_sha256": per_slate_sha256,
+    }
+    for cand_name in ("su34_provenance.json", "provenance.json"):
+        for cand_dir in (epd, epd.parent):
+            cand_p = cand_dir / cand_name
+            if cand_p.is_file():
+                out[f"{cand_name}_sha256"] = _sha256_file(cand_p)
+                with contextlib.suppress(Exception):
+                    out[cand_name] = json.loads(cand_p.read_text())
+                break
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
@@ -255,18 +319,18 @@ def main() -> None:
         sg_queries = pl.read_parquet(src / "sg_queries.parquet")
         sg_c1_r = pl.read_parquet(src / "sg_c1_right.parquet")
         sg_c1_p = pl.read_parquet(src / "sg_c1_perm.parquet")
-        if args.c1_scores_dir is not None and args.c1_scores_dir.is_dir():
-            c1d = check_unsealed(args.c1_scores_dir)
+        c1_prov: dict[str, Any] | None = None
+        if args.c1_scores_dir is not None:
+            c1_prov = _collect_c1_override_provenance(args.c1_scores_dir)
+            c1d = Path(c1_prov["c1_scores_dir"])
             w1_df = _override_c1_scores(w1_df, c1d / "w1_c1_scores.parquet")
             h1_df = _override_c1_scores(h1_df, c1d / "h1_c1_scores.parquet")
             np_df = _override_c1_scores(np_df, c1d / "np500_c1_scores.parquet")
             c3np_df = _override_c1_scores(c3np_df, c1d / "w1_c1_scores.parquet")
             sg_r_df = _override_c1_scores(sg_r_df, c1d / "sg_c1_right.parquet")
             sg_p_df = _override_c1_scores(sg_p_df, c1d / "sg_c1_perm.parquet")
-            if (c1d / "sg_c1_right.parquet").is_file():
-                sg_c1_r = pl.read_parquet(c1d / "sg_c1_right.parquet")
-            if (c1d / "sg_c1_perm.parquet").is_file():
-                sg_c1_p = pl.read_parquet(c1d / "sg_c1_perm.parquet")
+            sg_c1_r = pl.read_parquet(c1d / "sg_c1_right.parquet")
+            sg_c1_p = pl.read_parquet(c1d / "sg_c1_perm.parquet")
         sg_p2_r = pl.read_parquet(src / "sg_p2_right.parquet")
         sg_p2_p = pl.read_parquet(src / "sg_p2_perm.parquet")
         sg_wri_r = pl.read_parquet(src / "sg_wri_right.parquet")
@@ -276,6 +340,7 @@ def main() -> None:
         c3np_owners = w1_owners.filter(pl.col("qid").is_in(c3np_qids))
 
         extra_phys_dir = Path(args.extra_physics_dir).resolve() if args.extra_physics_dir is not None else None
+        extra_phys_prov = _collect_extra_physics_provenance(extra_phys_dir) if extra_phys_dir is not None else None
         e2e_eq_dir = Path(args.e2e_eq_dir).resolve() if args.e2e_eq_dir is not None else None
         isodiff_dir = Path(args.isodiff_scores_dir).resolve() if args.isodiff_scores_dir is not None else None
         e2e_eq_mode = str(args.e2e_eq_mode)
@@ -661,6 +726,8 @@ def main() -> None:
         "workers": workers,
         "e2e_eq_mode": e2e_eq_mode,
         "e2e_eq_dir": str(e2e_eq_dir) if e2e_eq_dir is not None else None,
+        "extra_physics_provenance": extra_phys_prov,
+        "c1_provenance": c1_prov,
         "isodiff_scores_dir": str(isodiff_dir) if isodiff_dir is not None else None,
         "isodiff_checkpoint_sha256": (isodiff_prov or {}).get("checkpoint_sha256"),
         "isodiff_per_slate_sha256": (isodiff_prov or {}).get("per_slate_sha256"),

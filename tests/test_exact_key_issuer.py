@@ -2108,3 +2108,113 @@ def test_v34_r3_fixed_oof_boosting_rounds_independent_of_base_log() -> None:
     )
     for a, b in zip(oof1, oof2, strict=True):
         np.testing.assert_array_equal(a, b)
+
+
+def test_v34_r4_live_vs_offline_serving_parity_su34_and_no_c1_in_u_full(tmp_path: Path) -> None:
+    """Retainer P1 #1 (b018e3b6): live serve.py supports su34_* & c1_in_u_full=False with exact Top-25 parity vs offline Issuer v3.4_r4."""
+    import csv
+
+    from casmi.v15_clean.serve import _resolve_specuni_col_prefix, issue_v15_top25_and_submission
+
+    assert _resolve_specuni_col_prefix(Path("runs/specuni/v34_zeroce_peakdiff_s2a/ema_stage2a.pt")) == "su34_"
+    assert _resolve_specuni_col_prefix(Path("runs/specuni/v33_aliasclean/best.pt")) == "su33_"
+    assert _resolve_specuni_col_prefix(Path("runs/specuni/v34_zeroce/best.pt"), "su33_") == "su33_"
+
+    df, own, folds = _make_synthetic_slate(n_queries=15, seed=149)
+    df_s = df.with_columns(
+        pl.Series("su34_score", np.linspace(2.0, -1.0, df.height)),
+        pl.Series("su34_s_duel", np.linspace(1.5, -1.5, df.height)),
+        pl.Series("sdelta_score", np.linspace(1.0, -1.0, df.height)),
+    )
+    extra_cols = ("su34_score", "su34_s_duel", "sdelta_score")
+    feats = extract_clean_slim_features(df_s, slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False)
+    cfg = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False),
+        oof_it_phys=12,
+        oof_it_full=12,
+        oof_it_nd=12,
+    )
+    fm, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=149)
+    iss = UnifiedExactKeyIssuer(cfg, [fm])
+    mdir = tmp_path / "v34_r4_model"
+    iss.save(mdir)
+
+    # Offline top-25 predictions
+    off_top25, _, _, _ = iss.issue_top25(df_s, k=25)
+    off_by_q: dict[int, list[str]] = {}
+    for (qv,), grp in off_top25.sort(["qid", "rank"]).group_by("qid", maintain_order=True):
+        off_by_q[int(qv)] = [str(s) for s in grp["smiles"].to_list()]
+
+    # Live serving entry point (`issue_v15_top25_and_submission`)
+    qids = sorted(off_by_q.keys())
+    qid_to_mid = {q: f"MOL_{q:04d}" for q in qids}
+    sample_csv = tmp_path / "sample_submission.csv"
+    with sample_csv.open("w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["molecule_id", "smiles"])
+        for q in qids:
+            w.writerow([qid_to_mid[q], "C"])
+    out_csv = tmp_path / "submission.csv"
+    rec = issue_v15_top25_and_submission(
+        df_s,
+        issuer_model_dir=mdir,
+        sample_submission_path=sample_csv,
+        out_csv=out_csv,
+        qid_to_molecule_id=qid_to_mid,
+        provenance={"test": True},
+        shard_telemetry={},
+    )
+    assert rec["nan_scores"] == 0
+    assert rec["duplicate_metric_keys"] == 0
+    with out_csv.open("r", newline="") as fh:
+        rows = list(csv.reader(fh))[1:]
+    for mid, smis_str in rows:
+        q = int(mid.split("_")[1])
+        live_smis = smis_str.split(";")
+        off_smis = off_by_q[q]
+        assert live_smis[: len(off_smis)] == off_smis
+
+
+def test_v34_r4_fail_closed_c1_override_and_input_provenance(tmp_path: Path) -> None:
+    """Retainer P1 #2 (b018e3b6): missing C1 override dir/files fail closed, and SpecUni + C1 SHA-256 provenance is captured."""
+    import hashlib
+    import json
+
+    import pytest
+
+    from scripts.specworld.train_eval_exact_key_issuer import (
+        _REQUIRED_C1_OVERRIDE_FILES,
+        _collect_c1_override_provenance,
+        _collect_extra_physics_provenance,
+    )
+
+    # 1. Missing C1 dir -> FileNotFoundError
+    with pytest.raises(FileNotFoundError, match="--c1-scores-dir does not exist"):
+        _collect_c1_override_provenance(tmp_path / "no_such_c1_dir")
+
+    # 2. Incomplete C1 dir -> FileNotFoundError
+    c1_dir = tmp_path / "c1_v6"
+    c1_dir.mkdir()
+    with pytest.raises(FileNotFoundError, match="missing required C1 override parquet"):
+        _collect_c1_override_provenance(c1_dir)
+
+    # 3. Complete C1 dir + score_summary.json -> captures all 5 hashes + ckpt hash
+    ckpt_p = tmp_path / "c1_best.pt"
+    ckpt_p.write_bytes(b"c1-v6-ckpt")
+    for _, fname in _REQUIRED_C1_OVERRIDE_FILES:
+        pl.DataFrame({"qid": [1], "key": ["A"], "c1_prob": [0.5]}).write_parquet(c1_dir / fname)
+    (c1_dir / "score_summary.json").write_text(json.dumps({"ckpt": str(ckpt_p)}))
+    c1_prov = _collect_c1_override_provenance(c1_dir)
+    assert set(c1_prov["per_slate_sha256"].keys()) == {"w1", "h1", "np500", "sg_right", "sg_perm"}
+    assert c1_prov["checkpoint_sha256"] == hashlib.sha256(b"c1-v6-ckpt").hexdigest()
+
+    # 4. Extra physics dir -> captures all 5 SpecUni hashes + su34_provenance.json
+    ep_root = tmp_path / "su34_run"
+    ep_dir = ep_root / "export"
+    ep_dir.mkdir(parents=True)
+    for panel in ("w1", "h1", "np500", "sg_right", "sg_perm"):
+        pl.DataFrame({"qid": [1], "ik14": ["A"], "su34_score": [1.0]}).write_parquet(ep_dir / f"{panel}.parquet")
+    (ep_root / "su34_provenance.json").write_text(json.dumps({"prefix": "su34_"}))
+    ep_prov = _collect_extra_physics_provenance(ep_dir)
+    assert set(ep_prov["per_slate_sha256"].keys()) == {"w1", "h1", "np500", "sg_right", "sg_perm"}
+    assert ep_prov["su34_provenance.json"]["prefix"] == "su34_"
