@@ -361,6 +361,7 @@ def validate_v15_release_bundle(
     *,
     v7_root: Path,
     full_hash: bool = False,
+    allow_missing_corpus: bool = False,
 ) -> dict:
     """Validate `casmi-v15-clean-5eng` + `casmi-package-v7` integrity, confinement, and manifest."""
     if v15_header.get("schema_version") != "casmi_v15_clean_5eng_v1":
@@ -384,6 +385,18 @@ def validate_v15_release_bundle(
         d = _assert_confined_relpath(v15_root, rel, context=f"v15:{k}")
         if not d.is_dir():
             raise FileNotFoundError(f"Missing required v15 directory: {d}")
+
+    c1_corpus_rel = str(v15_header.get("c1_corpus_relpath") or "")
+    if not allow_missing_corpus:
+        if not c1_corpus_rel:
+            raise ValueError("FAIL-CLOSED: c1_corpus_relpath is empty (refusing --skip-corpus release bundle)")
+        c1_dir = _assert_confined_relpath(v15_root, c1_corpus_rel, context="v15:c1_corpus_relpath")
+        if not c1_dir.is_dir():
+            raise FileNotFoundError(f"FAIL-CLOSED: missing required c1_corpus directory: {c1_dir}")
+        for req_sub in ("structures.parquet", "spectra_store/adducts.txt"):
+            sub_p = _assert_confined_relpath(v15_root, f"{c1_corpus_rel}/{req_sub}", context=f"v15:c1_corpus:{req_sub}")
+            if not sub_p.is_file() or sub_p.stat().st_size <= 0:
+                raise FileNotFoundError(f"FAIL-CLOSED: missing/empty required c1_corpus file: {sub_p}")
 
     issuer_meta_rel = f"{v15_header['issuer_model_relpath']}/exact_key_meta.json"
     if issuer_meta_rel not in files_map:
@@ -508,6 +521,7 @@ def run_commit_stub_preflight(
     input_root: Path,
     work_root: Path,
     allow_custom_sample: bool = False,
+    allow_missing_corpus: bool = False,
 ) -> dict:
     """Fast (<60s) quota-protected commit-stub preflight verifying bundle, syntax, and CLI parity."""
     t0 = time.monotonic()
@@ -541,7 +555,13 @@ def run_commit_stub_preflight(
                     "refusing to run stub on unexpected input"
                 )
 
-        bundle_stats = validate_v15_release_bundle(v15_root, v15_header, v7_root=v7_root, full_hash=False)
+        bundle_stats = validate_v15_release_bundle(
+            v15_root,
+            v15_header,
+            v7_root=v7_root,
+            full_hash=False,
+            allow_missing_corpus=allow_missing_corpus,
+        )
 
         # Syntax-compile + parse-only argparse CLI compatibility check on BOTH Stage-A and Stage-B scripts
         stage_a_script = _assert_confined_relpath(v15_root, str(v15_header["run_stage_a_relpath"]), context="stub:stage_a")
@@ -610,6 +630,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--commit-stub", action="store_true", help="Force fast quota-protected preflight stub")
     ap.add_argument("--allow-custom-sample", action="store_true", help="Allow non-visible sample_submission.csv in local tests")
+    ap.add_argument("--allow-missing-corpus", action="store_true", help="Allow empty c1_corpus_relpath in local stub tests only")
     args = ap.parse_args(argv)
 
     rerun = _parse_rerun_flag()
@@ -619,6 +640,7 @@ def main(argv: list[str] | None = None) -> int:
             input_root=INPUT,
             work_root=WORK,
             allow_custom_sample=bool(args.allow_custom_sample),
+            allow_missing_corpus=bool(args.allow_missing_corpus),
         )
         return 0
 

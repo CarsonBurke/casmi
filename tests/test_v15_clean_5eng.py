@@ -206,6 +206,8 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
         "s1u_v5/adducts.txt",
         "se3/best.pt",
         "se3_cache/meta.json",
+        "c1_corpus/structures.parquet",
+        "c1_corpus/spectra_store/adducts.txt",
         "db/curated_flags.parquet",
         "issuer_v32/exact_key_meta.json",
     ):
@@ -229,7 +231,7 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
         "s1u_adducts_relpath": "s1u_v5/adducts.txt",
         "se3_relpath": "se3/best.pt",
         "se3_cache_relpath": "se3_cache",
-        "c1_corpus_relpath": "",
+        "c1_corpus_relpath": "c1_corpus",
         "curated_flags_relpath": "db/curated_flags.parquet",
         "pass2_enabled": False,
     }
@@ -264,6 +266,12 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
     assert rep["pass2_enabled"] is False
     assert (work / "submission.csv").is_file()
     assert (work / "commit_stub_receipt.json").is_file()
+
+    # Empty c1_corpus_relpath MUST fail closed unless allow_missing_corpus=True!
+    bad_header = dict(header, c1_corpus_relpath="")
+    with pytest.raises(ValueError, match="c1_corpus_relpath"):
+        km.validate_v15_release_bundle(v15, bad_header, v7_root=v7, full_hash=False)
+    km.validate_v15_release_bundle(v15, bad_header, v7_root=v7, full_hash=False, allow_missing_corpus=True)
 
 
 def test_validate_and_publish_stage_b_fail_closed(tmp_path: Path) -> None:
@@ -587,3 +595,62 @@ def test_run_stage_a_skips_assets_models_and_mounts_isomers(tmp_path: Path) -> N
     rsa._mount_isomers(marker, tree)
     assert (tree / "data/e2s/isomers/meta.json").is_symlink()
     assert (tree / "data/e2s/isomers/fp.npy").is_symlink()
+
+
+def test_run_stage_a_harden_test_parquet_drops_bad_adducts(tmp_path: Path) -> None:
+    """`_harden_test_parquet` must drop null/unparseable adducts before `test_set.py` runs."""
+    import scripts.v15_clean.run_stage_a as rsa
+
+    raw_p = tmp_path / "test.parquet"
+    out_p = tmp_path / "hardened.parquet"
+    pl.DataFrame(
+        {
+            "molecule_id": ["m1", "m2", "m3", "m4"],
+            "spectrum_id": ["s1", "s2", "s3", "s4"],
+            "ms2_mzs": [[100.0], [100.0], [100.0], [100.0]],
+            "ms2_normalized_intensities": [[1.0], [1.0], [1.0], [1.0]],
+            "base_peak_intensity": [1000.0, 1000.0, 1000.0, 1000.0],
+            "adduct": ["[M+H]+", None, "NOT_AN_ADDUCT", "[M-H]-"],
+            "ionization_mode": ["positive", "positive", "positive", "negative"],
+            "instrument_type": ["Orbitrap", "Orbitrap", "Orbitrap", "Orbitrap"],
+            "precursor_mz": [200.1, 200.1, 200.1, 198.1],
+            "collision_energy_orig": ["30", "30", "30", "30"],
+            "collision_energy_ev": [[30.0], [30.0], [30.0], [30.0]],
+            "collision_energy_orig_units": ["eV", "eV", "eV", "eV"],
+        }
+    ).write_parquet(raw_p)
+
+    rsa._harden_test_parquet(raw_p, out_p, src_root=REPO_ROOT / "src")
+    hardened = pl.read_parquet(out_p)
+    assert hardened["molecule_id"].to_list() == ["m1", "m4"]
+    assert hardened["adduct"].to_list() == ["[M+H]+", "[M-H]-"]
+
+
+def test_prepare_stagea_18_raw_aliases_do_not_displace_next_key() -> None:
+    """18 distinct raw ik14 aliases of 1 canonical key must NOT displace the next distinct key."""
+    rows = [
+        {
+            "qid": 1,
+            "ik14": f"RAWALIAS{i:06d}",
+            "smiles": "CCO",
+            "written": False,
+            "member": True,
+            "generated": False,
+            "f0": float(100 - i),
+        }
+        for i in range(18)
+    ]
+    rows.append(
+        {
+            "qid": 1,
+            "ik14": "DISTINCTKEY001",
+            "smiles": "CCCO",
+            "written": False,
+            "member": True,
+            "generated": False,
+            "f0": 1.0,
+        }
+    )
+    slate = prepare_v15_stagea_slate(pl.DataFrame(rows), k_db=2, k_edit=2, k_wri=2, workers=1)
+    assert slate.height == 2
+    assert set(slate["ik14"].to_list()) == {"RAWALIAS000000", "DISTINCTKEY001"}

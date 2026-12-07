@@ -221,13 +221,25 @@ def _mount_isomers(isomers_marker: Path | None, tree: Path) -> None:
     stamp(f"isomers catalogue mounted: {len(files)} files -> {dst_dir}")
 
 
-def _harden_test_parquet(test: Path, out: Path) -> Path:
+def _harden_test_parquet(test: Path, out: Path, *, src_root: Path | None = None) -> Path:
     import polars as pl
+
+    if src_root is not None and str(src_root) not in sys.path:
+        sys.path.insert(0, str(src_root))
+    from casmi.chem import parse_adduct
 
     df = pl.read_parquet(test)
     missing = [c for c in SCHEMA if c not in df.columns]
     if missing:
         raise ValueError(f"test.parquet missing required columns: {missing}")
+
+    # Guard against null/unparseable adducts so `casmi.data.test_set` never crashes on a malformed hidden scan.
+    raw_adds = df["adduct"].to_list()
+    valid_mask = [bool(a is not None and str(a).strip() and parse_adduct(str(a).strip()) is not None) for a in raw_adds]
+    n_dropped = len(valid_mask) - sum(valid_mask)
+    if n_dropped > 0:
+        stamp(f"hardened test.parquet: dropped {n_dropped}/{len(valid_mask)} scan rows with null/unparseable adduct")
+        df = df.filter(pl.Series("_valid_adduct", valid_mask, dtype=pl.Boolean))
     out.parent.mkdir(parents=True, exist_ok=True)
     df.write_parquet(out)
     return out
@@ -294,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     ledger = args.tree / "ledger.jsonl"
     ledger.unlink(missing_ok=True)
 
-    hardened = _harden_test_parquet(args.test, args.tree / "hardened/test.parquet")
+    hardened = _harden_test_parquet(args.test, args.tree / "hardened/test.parquet", src_root=args.tree / "src")
     cache_root = args.tree / "cache"
     cache_root.mkdir(parents=True, exist_ok=True)
     base_env = {

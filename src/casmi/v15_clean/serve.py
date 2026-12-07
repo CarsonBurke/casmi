@@ -427,44 +427,6 @@ def _select_stagea_top_k(
     return out
 
 
-def _route_flags_and_order(df: pl.DataFrame) -> pl.DataFrame:
-    """Attach clean route booleans (`is_db`, `is_edit_stagea`, `is_wri_stagea`) and `_v15_ord`."""
-    df = df.with_columns(
-        pl.col("qid").cast(pl.Int64),
-        pl.col("ik14").cast(pl.String),
-        pl.col("smiles").cast(pl.String),
-    )
-    is_wri_raw = (
-        pl.col("written").cast(pl.Boolean).fill_null(False)
-        if "written" in df.columns
-        else pl.lit(False)
-    )
-    is_mem_raw = (
-        pl.col("member").cast(pl.Boolean).fill_null(False)
-        if "member" in df.columns
-        else ~is_wri_raw
-    )
-    is_gen_raw = (
-        pl.col("generated").cast(pl.Boolean).fill_null(False)
-        if "generated" in df.columns
-        else pl.lit(False)
-    )
-    is_db_expr = (~is_wri_raw) & is_mem_raw
-    is_edit_expr = (~is_wri_raw) & (~is_mem_raw)
-    is_wri_expr = is_wri_raw | (is_gen_raw & (~is_db_expr) & (~is_edit_expr))
-    avail_rank_cols = [pl.col(c).cast(pl.Float64) for c in ("s", "q", "f0") if c in df.columns]
-    rank_expr = pl.coalesce(avail_rank_cols).fill_null(-1e9) if avail_rank_cols else pl.lit(0.0)
-    return df.with_columns(
-        is_db_expr.alias("is_db"),
-        pl.lit(True).alias("is_stagea"),
-        is_wri_expr.alias("is_wri_stagea"),
-        is_edit_expr.alias("is_edit_stagea"),
-        pl.lit(False).alias("is_pass2_c3"),
-        pl.lit(False).alias("is_gc_v3"),
-        rank_expr.alias("_v15_ord"),
-    )
-
-
 def prepare_v15_stagea_slate(
     slots_df: pl.DataFrame,
     *,
@@ -481,28 +443,8 @@ def prepare_v15_stagea_slate(
     drop_forb = [c for c in slots_df.columns if c.lower() in FORBIDDEN_V15_COLS]
     clean_slots = slots_df.drop(drop_forb) if drop_forb else slots_df
 
-    # Pre-trim each route to a generous `2 * cap` window (after `(qid, ik14)` dedup) BEFORE running
-    # RDKit tautomer canonicalization (`chem_metric_keys`), avoiding wasted cold-cache RDKit work on
-    # deep tail candidates while preserving exact tautomer dedup before the final `k_db/k_edit/k_wri` caps.
-    flagged = _route_flags_and_order(clean_slots)
-    pre_parts: list[pl.DataFrame] = []
-    for mask_col, cap in (("is_db", k_db), ("is_edit_stagea", k_edit), ("is_wri_stagea", k_wri)):
-        sub = (
-            flagged.filter(pl.col(mask_col))
-            .sort(["qid", "_v15_ord", "ik14"], descending=[False, True, False])
-            .unique(["qid", "ik14"], keep="first", maintain_order=True)
-            .group_by("qid", maintain_order=True)
-            .head(max(int(cap) * 2, int(cap) + 16))
-        )
-        if sub.height > 0:
-            pre_parts.append(sub)
-    if pre_parts:
-        clean_slots = pl.concat(pre_parts, how="vertical_relaxed").drop("_v15_ord")
-    else:
-        clean_slots = flagged.head(0).drop("_v15_ord")
-
-    # Compute canonical tautomer-free stereo-free metric_key BEFORE route capping so
-    # upstream duplicates never displace unique keys in any of the 64/16/16 route caps!
+    # Compute canonical tautomer-free stereo-free metric_key on unique SMILES BEFORE route capping so
+    # upstream raw aliases of one key can NEVER displace distinct keys in any 64/16/16 route cap!
     uniq_smis = clean_slots["smiles"].drop_nulls().unique().to_list()
     if uniq_smis:
         mkeys_arr = chem_metric_keys(uniq_smis, workers=min(int(workers), 4))
