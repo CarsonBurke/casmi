@@ -190,3 +190,53 @@ def test_serve_loads_v35p1_peak_atom_xattn_strict_and_issuer_allowlist(tmp_path:
     for col in ("su35p1_score", "su35p1_ll_fwd", "su35p1_r_cross", "su35p1_s_duel"):
         assert is_allowed_extra_physics_col(col, slim_engines=True)
     assert not is_allowed_extra_physics_col("su35p1_prior_leak", slim_engines=True)
+
+
+def test_regime_score_scales_four_regimes_and_zero_ulp_perm_invariance() -> None:
+    from casmi.specuni.model import compute_bag_regime_id
+
+    # 4 bags covering all 4 (has_ce, is_multiscan) regimes:
+    #   0: ce_present & multi_scan, 1: ce_present & 1_scan, 2: ce_absent & multi_scan, 3: ce_absent & 1_scan
+    s_ce = torch.tensor(
+        [
+            [[20.0, float("nan")], [40.0, float("nan")]],
+            [[30.0, float("nan")], [float("nan"), float("nan")]],
+            [[float("nan"), float("nan")], [0.0, float("nan")]],
+            [[float("nan"), float("nan")], [float("nan"), float("nan")]],
+        ],
+        dtype=torch.float32,
+    )
+    sv_in = torch.tensor([[True, True], [True, False], [True, True], [True, False]], dtype=torch.bool)
+    rid = compute_bag_regime_id(s_ce, sv_in)
+    assert rid.tolist() == [0, 1, 2, 3]
+
+    cfg = SpecUniConfig(
+        d_mol=32, mol_layers=2, mol_heads=4, d_pair=32, frag_layers=1, frag_heads=4,
+        d_spec=32, spec_layers=1, spec_heads=4, d_cross=32, cross_layers=1, cross_heads=4,
+        d_duel=24, duel_axial_layers=1, duel_heads=4,
+        use_regime_score_scales=True,
+    )
+    m = SpecUni(cfg).eval()
+    assert m.beta_regime is not None
+    bf, bd = m.beta_regime(rid)
+    assert abs(float(bf[0, 0]) - 1.0) < 1e-5
+    assert all(abs(float(bf[i, 0]) - 0.40) < 1e-5 for i in (1, 2, 3))
+    assert all(abs(float(bd[i, 0]) - 1.0) < 1e-5 for i in range(4))
+
+    B, C = 4, 6
+    ll = torch.randn(B, C)
+    ion = torch.zeros(B, C)
+    rc = torch.randn(B, C)
+    sd = torch.randn(B, C)
+    cv = torch.ones(B, C, dtype=torch.bool)
+    perm = torch.randperm(C)
+
+    sc1 = m.combine_scores(ll, ion, rc, sd, cv, regime_id=rid)
+    sc2 = m.combine_scores(ll[:, perm], ion[:, perm], rc[:, perm], sd[:, perm], cv[:, perm], regime_id=rid)
+    # Exact 0.0 ULP candidate-permutation equivariance + distinct regime scaling
+    assert torch.equal(sc1[:, perm], sc2)
+    assert not torch.allclose(bf[0], bf[2])
+
+    sc1.sum().backward()
+    assert m.beta_regime.beta_fwd_raw.grad is not None and float(m.beta_regime.beta_fwd_raw.grad.abs().min()) > 1e-4
+    assert m.beta_regime.beta_duel_raw.grad is not None and float(m.beta_regime.beta_duel_raw.grad.abs().min()) > 1e-4

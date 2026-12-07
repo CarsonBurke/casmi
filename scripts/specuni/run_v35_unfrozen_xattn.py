@@ -239,6 +239,7 @@ def _build_train_cli(
         "--intensity-warp-gamma-lo", str(args.intensity_warp_gamma_lo),
         "--intensity-warp-gamma-hi", str(args.intensity_warp_gamma_hi),
         "--free-score-scales",
+        "--use-regime-score-scales" if args.use_regime_score_scales else "--no-use-regime-score-scales",
         "--p-max", str(args.p_max),
         "--use-mass-self-cal",
         "--use-atom-peak",
@@ -609,6 +610,7 @@ def main() -> None:
     ap.add_argument("--peak-atom-xattn-topk", type=int, default=48)
     ap.add_argument("--peak-atom-xattn-gate-init", type=float, default=0.05)
     ap.add_argument("--freeze-head1", action=argparse.BooleanOptionalAction, default=False)
+    ap.add_argument("--use-regime-score-scales", action=argparse.BooleanOptionalAction, default=False)
     ap.add_argument("--freeze-bottom-gnn", type=int, default=3)
     ap.add_argument("--new-only-prefixes", type=str, default="")
     ap.add_argument("--lr", type=float, default=3e-4)
