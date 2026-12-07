@@ -461,6 +461,8 @@ def _score_df_per_scan(
 ) -> np.ndarray:
     """Compute per-scan `max`/`mean`/`lse`/`colbert` (+ formula) scores for every row in `df`."""
     q_arr = df[id_col].to_numpy()
+    if len(q_arr) == 0:
+        return np.empty(0, dtype=np.float32)
     r_arr = df[row_col].to_numpy()
     scores = np.empty(len(q_arr), dtype=np.float32)
     ord_q = np.argsort(q_arr, kind="mergesort")

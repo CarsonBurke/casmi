@@ -395,6 +395,7 @@ def score_specuni_panel(
     id_col: str = "qid",
     batch_queries: int = 4,
     chunk_k: int = 32,
+    max_frags: int = 160_000,
     s_max: int = 12,
     library_sidecar: LibrarySidecar | None = None,
     c1_store: C1CandidateStore | None = None,
@@ -479,7 +480,7 @@ def score_specuni_panel(
             ordered_bags,
             store.frag_off if hasattr(store, "frag_off") else None,
             max_bags=batch_queries,
-            max_frags=160_000,
+            max_frags=int(max_frags),
         )
 
     def _pack_chunk(ch: list[dict]):
@@ -771,6 +772,7 @@ def score_specuni_panel_multi(
     id_col: str = "qid",
     batch_queries: int = 4,
     chunk_k: int = 32,
+    max_frags: int = 160_000,
     s_max: int = 12,
     library_sidecar: LibrarySidecar | None = None,
     c1_stores: Sequence[C1CandidateStore | None] | None = None,

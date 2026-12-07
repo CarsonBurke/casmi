@@ -537,7 +537,7 @@ def build_live_c1_pairs(
             chk_rows = ref_filt["lib_row"].to_numpy().astype(np.int64)[chk_idx]
             inferred_hr = _infer_physical_high_res_kernel(
                 chk_rows,
-                np.asarray(ref_store.mz, dtype=np.float32),
+                np.asarray(ref_store.mz),
                 np.asarray(ref_store.peak_off, dtype=np.int64),
             )
             hr_keep = hr_meta.copy()

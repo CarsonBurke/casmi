@@ -1548,3 +1548,197 @@ def test_v18_p1_rejected_scan_regime_id_uses_kept_scans_in_live_and_offline(
     assert by_qid_live_fb[77] == pytest.approx(float(bd_vec[3]), abs=1e-12)
     assert by_qid_off_fb[77] == pytest.approx(float(bd_vec[3]), abs=1e-12)
     assert by_qid_live_fb[77] != pytest.approx(float(bd_vec[0]), abs=1e-3)
+
+
+def test_v15p3_score_e2e_equal_live_unpackable_salt_and_empty_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exact Kaggle v15.1/v15.2 crash repro: >128-atom unpackable SMILES, disconnected salt, and empty-spectra query."""
+    from casmi.isoformer.serve import select_slate
+    from casmi.omni import evaluate as omni_eval
+    from casmi.spectra import SpectrumStore
+    from casmi.v15_clean import serve as serve_mod
+
+    # 1. Build a minimal real SpectrumStore (spectrum 0 has 3 valid peaks; spectrum 1 has 0 peaks).
+    store_dir = tmp_path / "spectra_store"
+    store_dir.mkdir(parents=True)
+    np.save(store_dir / "mz.npy", np.array([45.0335, 47.0491, 61.0284], dtype=np.float64))
+    np.save(store_dir / "intensity.npy", np.array([100.0, 50.0, 25.0], dtype=np.float32))
+    np.save(store_dir / "peak_off.npy", np.array([0, 3, 3], dtype=np.int64))
+    np.save(store_dir / "ce.npy", np.array([20.0, 20.0], dtype=np.float32))
+    (store_dir / "adducts.txt").write_text("[M+H]+")
+    pl.DataFrame(
+        {
+            "mol_id": pl.Series([0, 1], dtype=pl.Int64),
+            "precursor_mz": pl.Series([47.0491, 61.0648], dtype=pl.Float64),
+            "adduct_id": pl.Series([0, 0], dtype=pl.Int32),
+            "lib_id": pl.Series([0, 0], dtype=pl.Int32),
+            "domain_id": pl.Series([0, 0], dtype=pl.Int32),
+            "high_res": pl.Series([True, True], dtype=pl.Boolean),
+            "adduct": pl.Series(["[M+H]+", "[M+H]+"], dtype=pl.String),
+            "mode": pl.Series(["pos", "pos"], dtype=pl.String),
+            "n_peaks": pl.Series([3, 0], dtype=pl.Int32),
+            "lib": pl.Series(["synth", "synth"], dtype=pl.String),
+            "domain": pl.Series(["synth", "synth"], dtype=pl.String),
+        }
+    ).write_parquet(store_dir / "meta.parquet")
+    spectra_store = SpectrumStore(store_dir)
+
+    # 2. Synthetic slate containing:
+    #    - qid=1 (measured): valid ethanol ("CCO"), >128-atom unpackable ("C"*140 -> ok=False, row=-1),
+    #      and disconnected salt ("CCO.[Na+]")
+    #    - qid=2 (empty spectra): valid propanol ("CCCO"), must be excluded from slate_ok.parquet!
+    slate = pl.DataFrame(
+        {
+            "qid": pl.Series([1, 1, 1, 1, 2], dtype=pl.Int64),
+            "ik14": ["VALID_ETHANOL1", "UNPACKABLE_140", "INVALID_SMILES", "DISCONN_SALT01", "EMPTY_Q_PROP01"],
+            "smiles": ["CCO", "C" * 140, "NOT_A_SMILES", "CCO.[Na+]", "CCCO"],
+            "formula": ["C2H6O", "C140H282", "C", "C2H6NaO", "C3H8O"],
+            "is_db": [True, True, True, True, True],
+            "is_edit_stagea": [False, False, False, False, False],
+        }
+    )
+    queries_df = pl.DataFrame(
+        {
+            "qid": pl.Series([1, 2], dtype=pl.Int64),
+            "spectra": pl.Series([[0], []], dtype=pl.List(pl.Int64)),
+        }
+    )
+
+    bb_ckpt = tmp_path / "bb.pt"
+    torch.save({"omni": {"adducts": ("[M+H]+",)}}, bb_ckpt)
+    v10_ckpt = tmp_path / "e2e_v10.pt"
+    v2_ckpt = tmp_path / "e2e_v2.pt"
+    v10_ckpt.write_bytes(b"v10")
+    v2_ckpt.write_bytes(b"v2")
+
+    monkeypatch.setattr(omni_eval, "network_config", lambda _p, _d: {})
+    monkeypatch.setattr(omni_eval, "count", lambda *_args, **_kwargs: None)
+
+    seen_slates: list[Path | None] = []
+    seen_rows_counts: list[int] = []
+
+    def _fake_score_packed(
+        ckpt: Path,
+        table: Path,
+        output: Path,
+        *,
+        slate: Path | None = None,
+        max_candidates: int = 128,
+        fp_sidecar: Path | None = None,
+        **_kwargs,
+    ) -> dict:
+        seen_slates.append(slate)
+        assert slate is not None and slate.is_file(), "score_packed MUST receive slate_ok.parquet"
+        t = pl.read_parquet(table / "table.parquet", columns=["qid", "ik14", "formula", "row", "ok"])
+        q = pl.read_parquet(table / "queries.parquet", columns=["qid", "spectra"])
+        # Run the REAL select_slate from casmi.isoformer.serve to prove 0 crashes!
+        rows, _cells, _cands = select_slate(t, q, pl.read_parquet(slate), False, max_candidates=max_candidates)
+        assert rows["ok"].all()
+        assert (rows["row"] >= 0).all()
+        assert fp_sidecar is not None and (fp_sidecar / "row_to_local.npy").is_file()
+        r2l = np.load(fp_sidecar / "row_to_local.npy")
+        assert (r2l[rows["row"].to_numpy()] >= 0).all()
+        seen_rows_counts.append(rows.height)
+        val = 1.25 if ckpt == v10_ckpt else 2.5
+        rows.select("qid", "ik14").with_columns(pl.lit(val, dtype=pl.Float64).alias("score")).write_parquet(output)
+        return {}
+
+    monkeypatch.setattr(serve_mod, "score_packed", _fake_score_packed)
+
+    out_df, tel = serve_mod._score_e2e_equal_live(
+        v10_ckpt,
+        v2_ckpt,
+        bb_ckpt,
+        slate,
+        queries_df,
+        spectra_store,
+        tmp_path / "work",
+        torch.device("cpu"),
+        max_scans=16,
+        workers=1,
+        use_fp16=False,
+    )
+
+    assert len(seen_slates) == 2
+    slate_ok_p = tmp_path / "work/e2e_pack/slate_ok.parquet"
+    assert seen_slates == [slate_ok_p, slate_ok_p]
+    assert slate_ok_p.is_file()
+
+    # Verify table.parquet actually had ok=False for >128-atom & invalid SMILES, and slate_ok excluded them + qid=2!
+    packed_tbl = pl.read_parquet(tmp_path / "work/e2e_pack/packed/table.parquet")
+    row_140 = packed_tbl.filter(pl.col("ik14") == "UNPACKABLE_140")
+    assert row_140.height == 1
+    assert not bool(row_140["ok"][0])
+    row_bad = packed_tbl.filter(pl.col("ik14") == "INVALID_SMILES")
+    assert row_bad.height == 1
+    assert not bool(row_bad["ok"][0])
+
+    slate_ok = pl.read_parquet(slate_ok_p)
+    assert slate_ok.schema["qid"] == packed_tbl.schema["qid"]
+    assert "UNPACKABLE_140" not in set(slate_ok["ik14"].to_list())
+    assert "INVALID_SMILES" not in set(slate_ok["ik14"].to_list())
+    assert 2 not in set(slate_ok["qid"].to_list())
+    assert "VALID_ETHANOL1" in set(slate_ok["ik14"].to_list())
+    assert seen_rows_counts == [slate_ok.height, slate_ok.height]
+
+    # Output frame preserves all 5 slate rows: valid rows get scores, excluded rows get null.
+    assert out_df.height == 5
+    by_ik = {r["ik14"]: r for r in out_df.iter_rows(named=True)}
+    assert by_ik["VALID_ETHANOL1"]["e2e_v10_eq_score"] == pytest.approx(1.25)
+    assert by_ik["VALID_ETHANOL1"]["e2e_v2_eq_score"] == pytest.approx(2.5)
+    assert by_ik["UNPACKABLE_140"]["e2e_v10_eq_score"] is None
+    assert by_ik["INVALID_SMILES"]["e2e_v10_eq_score"] is None
+    assert by_ik["EMPTY_Q_PROP01"]["e2e_v10_eq_score"] is None
+    assert tel["n_rows"] == 5
+
+
+def test_v15p3_defensive_hardening_guards() -> None:
+    """Verify P1/P2 fixes: empty q_arr guard, float64 high-res kernel, T4 batch_queries=4, max_frags threading."""
+    import inspect
+
+    from casmi.specuni.eval import score_specuni_panel
+    from casmi.stage1_unified.eval import _score_df_per_scan
+    from casmi.v8_unify.serve_c1_matcher import _infer_physical_high_res_kernel
+
+    # 1. Empty q_arr guard in stage1_unified._score_df_per_scan
+    empty_df = pl.DataFrame(schema={"qid": pl.Int64, "row": pl.Int64})
+    res = _score_df_per_scan(empty_df, "qid", "row", {}, torch.zeros((0, 4)), None, {}, 0.07)
+    assert res.shape == (0,) and res.dtype == np.float32
+
+    # 2. _infer_physical_high_res_kernel accepts float64 directly without float32 copy
+    mz64 = np.array([100.1234, 150.5678, 100.0, 150.0], dtype=np.float64)
+    off = np.array([0, 2, 4], dtype=np.int64)
+    hr = _infer_physical_high_res_kernel(np.array([0, 1], dtype=np.int64), mz64, off)
+    assert hr.tolist() == [True, False]
+
+    # 3. score_specuni_panel accepts max_frags & run_v15_stage defaults --specuni-batch-queries to 4
+    sig = inspect.signature(score_specuni_panel)
+    assert "max_frags" in sig.parameters
+    args = build_parser().parse_args(
+        [
+            "--writer-work", "/tmp/w",
+            "--queries", "/tmp/q",
+            "--spectra-store", "/tmp/s",
+            "--sample-submission", "/tmp/ss",
+            "--out-csv", "/tmp/o.csv",
+            "--out-receipt", "/tmp/r.json",
+            "--work-dir", "/tmp/wd",
+            "--fwd6b-v2-ckpt", "/tmp/1",
+            "--specuni-v33-ckpt", "/tmp/2",
+            "--specdelta-v2-ckpt", "/tmp/3",
+            "--e2e-v10-ckpt", "/tmp/4",
+            "--e2e-v2-ckpt", "/tmp/5",
+            "--e2e-backbone-ckpt", "/tmp/6",
+            "--c1-v6-ckpt", "/tmp/7",
+            "--s1u-v5-ckpt", "/tmp/8",
+            "--se3-ckpt", "/tmp/9",
+            "--se3-cache-dir", "/tmp/10",
+            "--c1-corpus-dir", "/tmp/11",
+            "--fh-writer-ckpt", "/tmp/12",
+            "--fh-index-dir", "/tmp/13",
+            "--issuer-model-dir", "/tmp/14",
+        ]
+    )
+    assert args.specuni_batch_queries == 4
+
