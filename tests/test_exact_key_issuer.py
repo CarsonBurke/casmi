@@ -1723,7 +1723,7 @@ def test_v34_isodiff_duplicate_order_invariance_and_fingerprint_schema_fail_clos
         oof_cache_fingerprint,
     )
 
-    assert EXACT_KEY_SCHEMA_VERSION == "v3.4_r3"
+    assert EXACT_KEY_SCHEMA_VERSION == "v3.4_r4"
     df, own, folds = _make_synthetic_slate(n_queries=15, seed=142)
     df_iso = df.with_columns(
         pl.Series("isodiff_v3_delta", np.linspace(-1.5, 1.5, df.height)),

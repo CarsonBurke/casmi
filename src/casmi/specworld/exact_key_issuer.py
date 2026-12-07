@@ -174,7 +174,7 @@ def load_base_oof_cache(
 # ---------------------------------------------------------------------------
 
 BASE4_FIT_SENSORS: frozenset[str] = frozenset({"s1u_v5", "e2e_v2", "fwd6_expl", "e2e_v10"})
-EXACT_KEY_SCHEMA_VERSION: str = "v3.4_r3"
+EXACT_KEY_SCHEMA_VERSION: str = "v3.4_r4"
 
 # The 5 orthogonal physics engines used for cross-engine DB consensus & non-DB agreement
 FIVE_PHYSICS_ENGINES: tuple[tuple[str, float], ...] = (
@@ -234,6 +234,7 @@ FIN_FEATURE_SPECS: tuple[tuple[str, float | None, float | None], ...] = (
     ("db_isodiff_gap", 0.0, 2.50),
     ("db_isodiff_score_gap", 0.0, 2.00),
     ("db_c1_joint_ev", 0.0, 6.00),
+    ("db_c1_cal_prob", 0.0, 6.00),
     ("is_multi_db_nd", 0.0, 1.50),
     # Group B: Shared equal-evidence per-sensor pure-physics leads (100% present on DB, SA_edit, SA_wri)
     ("abs_fit_j_gap_top", 0.0, 1.00),
@@ -288,6 +289,7 @@ MLP_FEATURE_NAMES: tuple[str, ...] = (
     "best_fwd6_expl_q",
     "log_n_scans_q",
     "db_c1_joint_ev",
+    "db_c1_cal_prob",
     "is_db_top_phys",
     "is_db_top_full",
     "u_phys_top1_margin",
@@ -1016,9 +1018,11 @@ def build_query_finalist_slates(
                 x_c1, f_c1_active, q_c1_models, allow_fallback=allow_c1_fb
             )
             db_c1_joint_ev = np.where(f_c1_active, np.clip(np.maximum(0.0, c1_j_logit - float(cfg.c1_ev_offset)), 0.0, 6.0), 0.0)
+            db_c1_cal_prob = np.where(f_c1_active & (c1_j_prob >= 0.25), c1_j_prob, 0.0)
         else:
             c1_j_prob = np.zeros(m, dtype=np.float64)
             db_c1_joint_ev = np.zeros(m, dtype=np.float64)
+            db_c1_cal_prob = np.zeros(m, dtype=np.float64)
 
         # Group A4: Top-K IsoDiff-v3 Finalist Arbitration (strictly inside finalist posterior,
         # zero 96-row LGBM truncation mismatch, zero-anchored <= 0.0 on DB & 0.0 ULP fg_eff invariant!).
@@ -1138,6 +1142,7 @@ def build_query_finalist_slates(
                 db_isodiff_gap,
                 db_isodiff_score_gap,
                 db_c1_joint_ev,
+                db_c1_cal_prob,
                 multi_f,
                 abs_fit_j_gap_top,
                 sensor_lead_db["fwd6_lce"],
@@ -1189,6 +1194,7 @@ def build_query_finalist_slates(
                 np.full(m, best_fwd6_expl_q, dtype=np.float64),
                 np.full(m, log_n_scans_q, dtype=np.float64),
                 db_c1_joint_ev,
+                db_c1_cal_prob,
                 is_db_top_phys,
                 is_db_top_full,
                 np.full(m, u_phys_top1_margin_q, dtype=np.float64),

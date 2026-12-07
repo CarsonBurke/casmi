@@ -197,6 +197,12 @@ def main() -> None:
         help="Exclude legacy c1_* features from 96-row u_full LGBM so C1JointModel owns C1 cleanly without double-counting",
     )
     ap.add_argument(
+        "--c1-ev-offset",
+        type=float,
+        default=0.0,
+        help="Logit offset for continuous db_c1_joint_ev = max(0, c1_j_logit - c1_ev_offset) (e.g. -0.80 activates from p>=0.31)",
+    )
+    ap.add_argument(
         "--e2e-eq-dir",
         type=Path,
         default=None,
@@ -381,6 +387,7 @@ def main() -> None:
             use_continuous_c1=not args.no_continuous_c1,
             use_isodiff_finalist=not args.no_isodiff_finalist,
             require_isodiff_provenance=bool(isodiff_dir is not None),
+            c1_ev_offset=float(args.c1_ev_offset),
         )
 
         w1_folds = make_family_folds(w1_owners["family"].to_numpy(), n_folds=5, seed=20261129)
