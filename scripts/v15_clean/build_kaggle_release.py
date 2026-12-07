@@ -178,12 +178,14 @@ def build_v15_release(
     specuni_v33_ckpt: Path,
     specdelta_v2_ckpt: Path,
     e2e_v2_ckpt: Path,
-    c1_v5_ckpt: Path,
+    c1_v6_ckpt: Path,
     s1u_v5_ckpt: Path,
     se3_ckpt: Path,
     se3_cache_dir: Path,
     c1_corpus_dir: Path,
     issuer_model_dir: Path,
+    curated_flags_path: Path | None = None,
+    s1u_adducts_path: Path | None = None,
     dataset_slug: str = DATASET_SLUG,
     link_mode: str = "copy",
     skip_corpus: bool = False,
@@ -216,7 +218,7 @@ def build_v15_release(
         "specuni_v33": (specuni_v33_ckpt, "specuni_v33/ema_stage2a.pt"),
         "specdelta_v2": (specdelta_v2_ckpt, "specdelta_v2/best.pt"),
         "e2e_v2": (e2e_v2_ckpt, "e2e_v2/best.pt"),
-        "c1_v5": (c1_v5_ckpt, "c1_v5/best.pt"),
+        "c1_v6": (c1_v6_ckpt, "c1_v6/best.pt"),
         "s1u_v5": (s1u_v5_ckpt, "s1u_v5/ema_final.pt"),
         "se3": (se3_ckpt, "se3/best.pt"),
     }
@@ -229,6 +231,23 @@ def build_v15_release(
             raise ValueError(f"[build_v15_release] {name} SHA-256 mismatch: {info['sha256']} != {exp}")
         ckpt_sha[name] = str(info["sha256"])
         _place_file(src, out_dir / rel, link_mode=link_mode)
+
+    # 3b. Stage S1U adduct vocabulary (`s1u_v5/adducts.txt`) & curated DB flags (`db/curated_flags.parquet`).
+    adducts_src = s1u_adducts_path
+    if adducts_src is None:
+        cand_a = _DATA_ROOT / "data/corpus/spectra_store/adducts.txt"
+        cand_b = c1_corpus_dir / "spectra_store/adducts.txt"
+        adducts_src = cand_a if cand_a.is_file() else cand_b
+    assert_safe_staging_path(adducts_src, context="v15_s1u_adducts")
+    if not adducts_src.is_file():
+        raise FileNotFoundError(f"[build_v15_release] Missing S1U adducts.txt: {adducts_src}")
+    _place_file(adducts_src, out_dir / "s1u_v5/adducts.txt", link_mode="copy")
+
+    curated_src = curated_flags_path if curated_flags_path is not None else (_DATA_ROOT / "data/db/curated_flags.parquet")
+    assert_safe_staging_path(curated_src, context="v15_curated_flags")
+    if not curated_src.is_file():
+        raise FileNotFoundError(f"[build_v15_release] Missing curated_flags.parquet: {curated_src}")
+    _place_file(curated_src, out_dir / "db/curated_flags.parquet", link_mode=link_mode)
 
     # 4. Stage SE3 cache (allowlisted)
     assert_safe_staging_path(se3_cache_dir, context="v15_se3_cache")
@@ -263,11 +282,13 @@ def build_v15_release(
         "specuni_v33_relpath": "specuni_v33/ema_stage2a.pt",
         "specdelta_v2_relpath": "specdelta_v2/best.pt",
         "e2e_v2_relpath": "e2e_v2/best.pt",
-        "c1_v5_relpath": "c1_v5/best.pt",
+        "c1_v6_relpath": "c1_v6/best.pt",
         "s1u_v5_relpath": "s1u_v5/ema_final.pt",
+        "s1u_adducts_relpath": "s1u_v5/adducts.txt",
         "se3_relpath": "se3/best.pt",
         "se3_cache_relpath": "se3_cache",
         "c1_corpus_relpath": c1_corpus_rel if not skip_corpus else "",
+        "curated_flags_relpath": "db/curated_flags.parquet",
         "pass2_enabled": False,
         "pass2_checkpoints": {},
         "pinned_checkpoint_sha256": ckpt_sha,
@@ -303,8 +324,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--specuni-v33", type=Path, default=_DATA_ROOT / "runs/specuni/v33_alias_clean_stage1/ema_stage2a.pt")
     ap.add_argument("--specdelta-v2", type=Path, default=_DATA_ROOT / "runs/specworld/specdelta_v2/current/best.pt")
     ap.add_argument("--e2e-v2", type=Path, default=_DATA_ROOT / "runs/isoformer/e2e_v2_10x_zeroce/best.pt")
-    ap.add_argument("--c1-v5", type=Path, default=_DATA_ROOT / "runs/c1_matcher/bag_graph_v5/best.pt")
+    ap.add_argument("--c1-v6", "--c1-v5", dest="c1_v6", type=Path, default=_DATA_ROOT / "runs/c1_matcher/bag_graph_v6/best.pt")
     ap.add_argument("--s1u-v5", type=Path, default=_DATA_ROOT / "runs/stage1_unified/v5/ema_final.pt")
+    ap.add_argument("--s1u-adducts", type=Path, default=None)
+    ap.add_argument("--curated-flags", type=Path, default=_DATA_ROOT / "data/db/curated_flags.parquet")
     ap.add_argument("--se3", type=Path, default=_DATA_ROOT / "runs/analogs/specembed_ann_v3/best.pt")
     ap.add_argument("--se3-cache", type=Path, default=_DATA_ROOT / "data/cache/specembed_ann_v3_library_open_v2")
     ap.add_argument("--c1-corpus", type=Path, default=_DATA_ROOT / "data/library_open_v2")
@@ -324,8 +347,10 @@ def main(argv: list[str] | None = None) -> int:
         specuni_v33_ckpt=args.specuni_v33,
         specdelta_v2_ckpt=args.specdelta_v2,
         e2e_v2_ckpt=args.e2e_v2,
-        c1_v5_ckpt=args.c1_v5,
+        c1_v6_ckpt=args.c1_v6,
         s1u_v5_ckpt=args.s1u_v5,
+        s1u_adducts_path=args.s1u_adducts,
+        curated_flags_path=args.curated_flags,
         se3_ckpt=args.se3,
         se3_cache_dir=args.se3_cache,
         c1_corpus_dir=args.c1_corpus,
