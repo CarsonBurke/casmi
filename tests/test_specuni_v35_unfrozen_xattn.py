@@ -289,3 +289,19 @@ def test_score_no_duel_exact_per_regime_beta_duel() -> None:
 
     for col in ("su36_score", "su36_ll_fwd", "su36_r_cross", "su36_s_duel"):
         assert is_allowed_extra_physics_col(col, slim_engines=True)
+
+    # Verify forward_rag_from_base respects regime_id (no silent fallback to regime 0)
+    out_r0 = m.forward_rag_from_base(
+        h_base=torch.zeros(4, 3, 32), qp=torch.zeros(4, 4, 32), w=torch.ones(4, 4),
+        peak_valid=torch.ones(4, 4, dtype=torch.bool), cand_valid=cv, cand_formula_id=None,
+        ll_fwd=ll, ll_ion=ion, s_duel=sd, explained_bag=torch.zeros(4, 3), unmatched_bag=torch.zeros(4, 3),
+        bag_spec_gate=torch.ones(4), library=None, regime_id=torch.zeros(4, dtype=torch.long),
+    )
+    out_rid = m.forward_rag_from_base(
+        h_base=torch.zeros(4, 3, 32), qp=torch.zeros(4, 4, 32), w=torch.ones(4, 4),
+        peak_valid=torch.ones(4, 4, dtype=torch.bool), cand_valid=cv, cand_formula_id=None,
+        ll_fwd=ll, ll_ion=ion, s_duel=sd, explained_bag=torch.zeros(4, 3), unmatched_bag=torch.zeros(4, 3),
+        bag_spec_gate=torch.ones(4), library=None, regime_id=rid,
+    )
+    assert torch.allclose(out_r0.score[0], out_rid.score[0])
+    assert not torch.allclose(out_r0.score[2], out_rid.score[2])

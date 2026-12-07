@@ -5081,6 +5081,7 @@ class SpecUni(nn.Module):
         s_bilat: torch.Tensor | None = None,  # (B_q, C) cached bilateral unexplained-peak score when use_bilat_unmatched=True
         score_0: torch.Tensor | None = None,  # (B_q, C) detached norag score for C1 readout & FormulaDonorDiffRefiner
         score_0_c1: torch.Tensor | None = None,  # (B_q, C) optional OOS-noised score_0 strictly for C1 calibration
+        regime_id: torch.Tensor | None = None,  # (B_q,) optional 4-regime index for beta_regime
     ) -> SpecUniOut:
         """Fast frozen-trunk Stage-2b / RAG readout directly from cached `h_base` + Head 1/3 outputs."""
         cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, cand_formula_id)) if self.post_cand is not None else None
@@ -5098,7 +5099,9 @@ class SpecUni(nn.Module):
                 if r_gf is not None:
                     rc_nr = rc_nr + r_gf.float()
                 rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
-                score_0 = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat)
+                score_0 = self.combine_scores(
+                    ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id
+                )
         specuni_ctx = None
         if self.lib_readout is not None and library is not None and self.lib_readout.use_c1_readout:
             s0_for_c1 = score_0 if score_0_c1 is None else score_0_c1
@@ -5143,8 +5146,10 @@ class SpecUni(nn.Module):
             if r_gf is not None:
                 r_cross = r_cross + r_gf.float()
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
-            score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
-            score_fwd_detached = self.combine_scores(ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
+            score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id)
+            score_fwd_detached = self.combine_scores(
+                ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id
+            )
             max_lib_sim = self._max_valid_lib_sim(library, cand_valid)
             z_absent, p_absent = self.run_head4_absent(
                 qp, peak_valid, score, cand_valid, explained_bag, unmatched_bag, bag_spec_gate, max_lib_sim=max_lib_sim
@@ -5601,6 +5606,7 @@ class SpecUni(nn.Module):
         bag_spec_gate = duel_out["bag_spec_gate"]
 
         # 5. Optional direct-path FormulaDonorDiffRefiner + unified score
+        regime_id = compute_bag_regime_id(spec_batch["s_ce"], sv_in) if self.beta_regime is not None else None
         if self.regio_refiner is not None and library is not None and lib_out is not None:
             with torch.no_grad():
                 cam_nr = _allow_self(_formula_group_mask(cand_valid, cand_formula_id)) if self.post_cand is not None else None
@@ -5613,13 +5619,14 @@ class SpecUni(nn.Module):
                     if r_gf_cur is not None:
                         rc_nr = rc_nr + r_gf_cur.float()
                     rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
-                    score_0_nr = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat)
+                    score_0_nr = self.combine_scores(
+                        ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id
+                    )
             with torch.autocast(h_base.device.type, enabled=False):
                 r_regio = self.regio_refiner(
                     h_base.float(), score_0_nr, lib_out, library, pv_in, cand_valid, cand_formula_id
                 )
                 r_cross = torch.where(cand_valid, r_cross.float() + r_regio, torch.zeros_like(r_cross, dtype=torch.float32))
-        regime_id = compute_bag_regime_id(spec_batch["s_ce"], sv_in) if self.beta_regime is not None else None
         score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id)
         score_fwd_detached = self.combine_scores(
             ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id
