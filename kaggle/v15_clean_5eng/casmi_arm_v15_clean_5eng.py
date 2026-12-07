@@ -332,7 +332,7 @@ def _build_v15_stage_cmd(
         "--out-receipt", str(out_receipt),
         "--work-dir", str(work_dir),
         "--fwd6b-v2-ckpt", str(_assert_confined_relpath(v15_root, str(v15_header["fwd6b_v2_relpath"]), context="cmd:fwd6b_v2")),
-        "--specuni-v33-ckpt", str(_assert_confined_relpath(v15_root, str(v15_header["specuni_v33_relpath"]), context="cmd:specuni_v33")),
+        "--specuni-v33-ckpt", str(_assert_confined_relpath(v15_root, str(v15_header.get("specuni_relpath") or v15_header["specuni_v33_relpath"]), context="cmd:specuni")),
         "--specdelta-v2-ckpt", str(_assert_confined_relpath(v15_root, str(v15_header["specdelta_v2_relpath"]), context="cmd:specdelta_v2")),
         "--e2e-v10-ckpt", str(_assert_confined_relpath(v7_root, "engines/e2e/ema_fixed.pt", context="cmd:e2e_v10")),
         "--e2e-v2-ckpt", str(_assert_confined_relpath(v15_root, str(v15_header["e2e_v2_relpath"]), context="cmd:e2e_v2")),
@@ -352,6 +352,9 @@ def _build_v15_stage_cmd(
     ]
     if db_structures is not None:
         cmd.extend(["--db-structures", str(db_structures)])
+    isodiff_rel = str(v15_header.get("isodiff_v3_relpath") or "")
+    if isodiff_rel:
+        cmd.extend(["--isodiff-v3-ckpt", str(_assert_confined_relpath(v15_root, isodiff_rel, context="cmd:isodiff_v3"))])
     return cmd
 
 
@@ -379,6 +382,14 @@ def validate_v15_release_bundle(
         p = _assert_confined_relpath(v15_root, rel, context=f"v15:{k}")
         if not p.is_file() or p.stat().st_size <= 0:
             raise FileNotFoundError(f"Missing/empty required v15 file: {p}")
+
+    isodiff_rel = str(v15_header.get("isodiff_v3_relpath") or "")
+    if isodiff_rel:
+        if isodiff_rel not in files_map:
+            raise ValueError(f"Optional v16 file isodiff_v3_relpath={isodiff_rel!r} missing from casmi-release.json")
+        p_iso = _assert_confined_relpath(v15_root, isodiff_rel, context="v15:isodiff_v3_relpath")
+        if not p_iso.is_file() or p_iso.stat().st_size <= 0:
+            raise FileNotFoundError(f"Missing/empty v16 IsoDiff-v3 file: {p_iso}")
 
     for k in V15_REQUIRED_DIR_KEYS:
         rel = str(v15_header.get(k) or "")

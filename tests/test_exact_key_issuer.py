@@ -2320,3 +2320,173 @@ def test_v16_live_wiring_specuni_v34_isodiff_v3_fail_closed_and_parity(tmp_path:
         live_smis = smis_str.split(";")
         off_smis = off_by_q[q]
         assert live_smis[: len(off_smis)] == off_smis
+
+
+def test_v16_live_isodiff_v3_scorer_uncentered_parity_and_cli_forwarding(tmp_path: Path) -> None:
+    """Retainer e9006a79 regression: exercise `_score_isodiff_v3_live` with real GatheredStore + build_full_spectra, verify exact uncentered `fwd6v2_lce_bilat + delta_score` parity, and verify launcher/Stage-B `--isodiff-v3-ckpt` forwarding."""
+    import importlib.util
+
+    import torch
+
+    from casmi.e2s.kpack import GatheredStore, PackedSpectra
+    from casmi.molstore import MolStore, mol_cache
+    from casmi.spectra import SpectrumStore
+    from casmi.v15_clean.serve import _score_isodiff_v3_live
+
+    repo_root = Path(__file__).resolve().parents[1]
+    s_spec = importlib.util.spec_from_file_location(
+        "run_v15_stage_v16test",
+        repo_root / "scripts/v15_clean/run_v15_stage.py",
+    )
+    assert s_spec is not None and s_spec.loader is not None
+    sm = importlib.util.module_from_spec(s_spec)
+    s_spec.loader.exec_module(sm)
+    _make_cfg, build_parser = sm._make_cfg, sm.build_parser
+
+    # 1. Build a minimal real SpectrumStore (2 scans) + MolStore (3 real SMILES)
+    sp_dir = tmp_path / "spectra_store"
+    sp_dir.mkdir(parents=True, exist_ok=True)
+    scans = [
+        {"mz": [50.0, 75.5, 100.1], "inten": [0.2, 0.8, 1.0], "pmz": 120.05, "ce": 20.0},
+        {"mz": [45.0, 88.2], "inten": [0.4, 1.0], "pmz": 120.05, "ce": 40.0},
+    ]
+    mz_parts = [np.asarray(s["mz"], dtype=np.float32) for s in scans]
+    in_parts = [np.asarray(s["inten"], dtype=np.float32) for s in scans]
+    off = np.array([0, len(mz_parts[0]), len(mz_parts[0]) + len(mz_parts[1])], dtype=np.int64)
+    (sp_dir / "adducts.txt").write_text("[M+H]+")
+    np.save(sp_dir / "peak_off.npy", off)
+    np.save(sp_dir / "mz.npy", np.concatenate(mz_parts))
+    np.save(sp_dir / "intensity.npy", np.concatenate(in_parts))
+    np.save(sp_dir / "ce.npy", np.array([s["ce"] for s in scans], dtype=np.float32))
+    pl.DataFrame(
+        {
+            "spec_row": np.arange(2, dtype=np.int64),
+            "spec_id": ["s0", "s1"],
+            "mol_id": np.array([0, 1], dtype=np.int64),
+            "precursor_mz": np.array([120.05, 120.05], dtype=np.float64),
+            "adduct_id": np.zeros(2, dtype=np.int16),
+            "lib_id": np.zeros(2, dtype=np.int8),
+            "domain_id": np.zeros(2, dtype=np.int8),
+            "mode": ["positive", "positive"],
+            "adduct": ["[M+H]+", "[M+H]+"],
+            "lib": ["test", "test"],
+            "high_res": [True, True],
+            "n_peaks": [len(mz_parts[0]), len(mz_parts[1])],
+        }
+    ).write_parquet(sp_dir / "meta.parquet")
+    store = SpectrumStore(sp_dir)
+
+    smis = ["CCO", "CCN", "CCS"]
+    mc = mol_cache(tmp_path / "mol_cache")
+    mc.rows(smis, workers=1)
+    ms = MolStore(mc)
+
+    slate = pl.DataFrame(
+        {
+            "qid": [10, 10, 10, 20, 20],
+            "ik14": ["IK_A", "IK_B", "IK_C", "IK_A", "IK_B"],
+            "smiles": ["CCO", "CCN", "CCS", "CCO", "CCN"],
+            "fwd6v2_lce_bilat": [3.5, 2.0, 1.25, -0.5, -1.75],
+        }
+    )
+    qdf = pl.DataFrame({"qid": [10, 20], "spectra": [[0, 1], [1]]})
+
+    class _MockScorer:
+        def __init__(self) -> None:
+            self.seen_types: tuple[type, type] | None = None
+
+        def score_bags(self, gathered, packed_spectra, bags, max_k: int = 16):
+            self.seen_types = (type(gathered), type(packed_spectra))
+            out = []
+            for mol_rows, _scan_slots in bags:
+                k = len(mol_rows)
+                deltas = np.linspace(0.4, -0.2, k, dtype=np.float64)
+                # Deliberately return a centered `scores` array != base + delta to prove `_score_isodiff_v3_live` uses uncentered `fwd6v2_lce_bilat + delta`!
+                out.append({"delta_score": deltas, "scores": np.zeros(k, dtype=np.float64), "gate": 0.91})
+            return out
+
+    mock = _MockScorer()
+    iso_df, tel = _score_isodiff_v3_live(
+        tmp_path / "iso.pt",
+        tmp_path / "fwd.pt",
+        slate,
+        qdf,
+        store,
+        mc,
+        ms,
+        torch.device("cpu"),
+        top_k=16,
+        _scorer_override=mock,
+    )
+    assert mock.seen_types == (GatheredStore, PackedSpectra)
+    assert tel["n_bags"] == 2
+    assert tel["n_scored_rows"] == 5
+
+    joined = iso_df.join(slate.select("qid", "ik14", "fwd6v2_lce_bilat"), on=["qid", "ik14"], how="inner")
+    assert joined.height == 5
+    np.testing.assert_array_equal(
+        joined["isodiff_v3_score"].to_numpy(),
+        joined["fwd6v2_lce_bilat"].to_numpy() + joined["isodiff_v3_delta"].to_numpy(),
+    )
+    np.testing.assert_allclose(joined["isodiff_v3_gate"].to_numpy(), 0.91, atol=0.0, rtol=0.0)
+
+    # 2. Verify Kaggle launcher `_build_v15_stage_cmd` and `run_v15_stage` CLI forward `--isodiff-v3-ckpt` & `specuni_relpath`
+    repo_root = Path(__file__).resolve().parents[1]
+    k_spec = importlib.util.spec_from_file_location(
+        "casmi_arm_v15_clean_5eng_v16test",
+        repo_root / "kaggle/v15_clean_5eng/casmi_arm_v15_clean_5eng.py",
+    )
+    assert k_spec is not None and k_spec.loader is not None
+    km = importlib.util.module_from_spec(k_spec)
+    k_spec.loader.exec_module(km)
+
+    v15_root = tmp_path / "v15_bundle"
+    v7_root = tmp_path / "v7_bundle"
+    v15_root.mkdir()
+    v7_root.mkdir()
+    header = {
+        "run_stage_relpath": "scripts/v15_clean/run_v15_stage.py",
+        "fwd6b_v2_relpath": "fwd6b_v2/best.pt",
+        "specuni_v33_relpath": "specuni_v33/ema_stage2a.pt",
+        "specuni_relpath": "specuni_v34/ema_stage2a.pt",
+        "specdelta_v2_relpath": "specdelta_v2/best.pt",
+        "e2e_v2_relpath": "e2e_v2/ema_fixed.pt",
+        "c1_v6_relpath": "c1_v6/best.pt",
+        "s1u_v5_relpath": "s1u_v5/best.pt",
+        "s1u_adducts_relpath": "s1u_v5/adducts.json",
+        "se3_relpath": "se3/best.pt",
+        "se3_cache_relpath": "se3/cache",
+        "c1_corpus_relpath": "c1_corpus",
+        "curated_flags_relpath": "curated_flags.parquet",
+        "issuer_model_relpath": "issuer",
+        "isodiff_v3_relpath": "isodiff_v3/best.pt",
+    }
+    cmd = km._build_v15_stage_cmd(
+        v15_root=v15_root,
+        v7_root=v7_root,
+        v15_header=header,
+        writer_work=tmp_path / "writer_work",
+        ranked=tmp_path / "ranked.parquet",
+        queries=tmp_path / "queries.parquet",
+        spectra_store=sp_dir,
+        sample=tmp_path / "sub_sample.csv",
+        out_csv=tmp_path / "sub.csv",
+        out_receipt=tmp_path / "receipt.json",
+        work_dir=tmp_path / "work",
+        db_structures=None,
+        devices="0,1",
+        workers=2,
+    )
+    assert "--isodiff-v3-ckpt" in cmd
+    iso_idx = cmd.index("--isodiff-v3-ckpt")
+    assert cmd[iso_idx + 1] == str((v15_root / "isodiff_v3/best.pt").resolve())
+    su_idx = cmd.index("--specuni-v33-ckpt")
+    assert cmd[su_idx + 1] == str((v15_root / "specuni_v34/ema_stage2a.pt").resolve())
+
+    # Parse through run_v15_stage.py CLI -> V15ServingConfig
+    cli_args = cmd[2:]  # drop [sys.executable, stage_script]
+    parsed = build_parser().parse_args(cli_args)
+    serving_cfg = _make_cfg(parsed)
+    assert serving_cfg.isodiff_v3_ckpt == (v15_root / "isodiff_v3/best.pt").resolve()
+    assert serving_cfg.isodiff_top_k == 16
+    assert serving_cfg.specuni_v33_ckpt == (v15_root / "specuni_v34/ema_stage2a.pt").resolve()

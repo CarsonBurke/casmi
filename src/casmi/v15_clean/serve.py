@@ -1599,17 +1599,22 @@ def _score_isodiff_v3_live(
     scored_slate: pl.DataFrame,
     queries_df: pl.DataFrame,
     store: SpectrumStore,
-    work_dir: Path,
+    mc: Any,
+    ms: MolStore,
     device: torch.device,
     *,
     top_k: int = 16,
     max_scans: int = 16,
     use_fp16: bool = True,
-    workers: int = 4,
+    _scorer_override: Any = None,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score live Forward-v6b-v2 Top-`top_k` finalists with `IsoDiff-v3-Fwd6v2` in FP16."""
-    from casmi.e2s.kpack import PackedSpectra, PackedStore, pack_spectra
-    from casmi.isodiff_v3.infer_fwd6v2 import IsoDiffV3Fwd6v2Scorer, load_isodiff_v3_fwd6v2
+    """Score live Forward-v6b-v2 Top-`top_k` finalists with `IsoDiff-v3-Fwd6v2` in FP16.
+
+    Matches `scripts/isodiff_v3/eval_isodiff_v3_fwd6v2.py` exactly:
+      - Uses `GatheredStore(ms, uniq_mc)` + `build_full_spectra(store, unique_scans)`
+      - Emits uncentered `isodiff_v3_score = fwd6v2_lce_bilat + isodiff_v3_delta`
+    """
+    from casmi.specduel.infer import build_full_spectra
 
     t0 = time.monotonic()
     if device.type == "cuda":
@@ -1621,7 +1626,7 @@ def _score_isodiff_v3_live(
             pl.col("qid").cast(pl.Int64),
             pl.col("ik14").cast(pl.String),
             pl.col("smiles").cast(pl.String),
-            pl.col(score_col).cast(pl.Float64).alias("_rank_sc"),
+            pl.col(score_col).cast(pl.Float64).fill_null(-1e9).alias("_rank_sc"),
         )
         .unique(["qid", "ik14"], keep="first")
         .sort(["qid", "_rank_sc", "ik14"], descending=[False, True, False], nulls_last=True)
@@ -1640,58 +1645,87 @@ def _score_isodiff_v3_live(
         )
         return empty, {"wall_s": 0.0, "peak_vram_gib": 0.0, "n_scored_rows": 0, "n_bags": 0}
 
-    iso_pack_dir = work_dir / "isodiff_v3_pack"
-    iso_pack_dir.mkdir(parents=True, exist_ok=True)
     uniq_smis = top_df["smiles"].drop_nulls().unique().to_list()
-    smi_to_row = {s: i for i, s in enumerate(uniq_smis)}
-    mol_store_dir = iso_pack_dir / "mols"
-    PackedStore.build(uniq_smis, mol_store_dir, workers=max(1, int(workers)))
-    pstore = PackedStore.open(mol_store_dir)
+    found = mc.found(pl.Series("smiles", uniq_smis, dtype=pl.String))
+    uniq_mc = np.sort(found["row"].unique().to_numpy().astype(np.int64))
+    ms_to_local = {int(r): loc_i for loc_i, r in enumerate(uniq_mc)}
+    smi_to_ms_idx = dict(zip(found["smiles"].to_list(), found["row"].to_list(), strict=True))
+    gathered = GatheredStore(ms, uniq_mc)
 
+    capped_qdf = cap_query_spectra_for_pack(queries_df, store, max_scans=int(max_scans))
     q_to_spectra: dict[int, list[int]] = {}
-    for q, sps in queries_df.select("qid", "spectra").iter_rows():
+    for q, sps in capped_qdf.select("qid", "spectra").iter_rows():
         if sps:
-            q_to_spectra[int(q)] = cap_query_spectra_for_pack([int(s) for s in sps], store, max_scans=int(max_scans))
-    needed_sp = sorted({s for sps in q_to_spectra.values() for s in sps})
-    sp_to_slot = {s: i for i, s in enumerate(needed_sp)}
-    spec_pack_dir = iso_pack_dir / "spectra"
-    pack_spectra(store, needed_sp, spec_pack_dir)
-    pspec = PackedSpectra.open(spec_pack_dir)
+            q_to_spectra[int(q)] = [int(s) for s in sps]
+    qids_present = top_df["qid"].unique(maintain_order=True).to_list()
+    unique_scans = np.array(
+        sorted({s for q in qids_present for s in q_to_spectra.get(int(q), ())}),
+        dtype=np.int64,
+    )
+    if len(unique_scans) == 0:
+        empty = pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "ik14": pl.String,
+                "isodiff_v3_delta": pl.Float64,
+                "isodiff_v3_score": pl.Float64,
+                "isodiff_v3_gate": pl.Float64,
+            }
+        )
+        return empty, {"wall_s": 0.0, "peak_vram_gib": 0.0, "n_scored_rows": 0, "n_bags": 0}
+    packed_spectra = build_full_spectra(store, unique_scans)
+    scan_to_slot = {int(s): i for i, s in enumerate(unique_scans.tolist())}
 
-    model, prov = load_isodiff_v3_fwd6v2(check_unsealed(isodiff_ckpt), check_unsealed(fwd6b_v2_ckpt), device)
-    amp_dtype = torch.float16 if (use_fp16 and device.type == "cuda") else None
-    scorer = IsoDiffV3Fwd6v2Scorer(model, device, amp_dtype=amp_dtype)
+    if _scorer_override is not None:
+        model = None
+        prov: dict[str, Any] = {"mock": True}
+        scorer = _scorer_override
+    else:
+        from casmi.isodiff_v3.infer_fwd6v2 import IsoDiffV3Fwd6v2Scorer, load_isodiff_v3_fwd6v2
+
+        model, prov = load_isodiff_v3_fwd6v2(check_unsealed(isodiff_ckpt), check_unsealed(fwd6b_v2_ckpt), device)
+        amp_dtype = torch.float16 if (use_fp16 and device.type == "cuda") else None
+        scorer = IsoDiffV3Fwd6v2Scorer(model, device, amp_dtype=amp_dtype)
 
     bags: list[tuple[np.ndarray, np.ndarray]] = []
-    bag_meta: list[tuple[int, list[str]]] = []
+    bag_meta: list[tuple[int, list[str], list[float]]] = []
     for (qv,), grp in top_df.group_by("qid", maintain_order=True):
         qi = int(qv)
-        sps = [sp_to_slot[s] for s in q_to_spectra.get(qi, ()) if s in sp_to_slot]
+        sps = [scan_to_slot[s] for s in q_to_spectra.get(qi, ()) if s in scan_to_slot]
         iks = grp["ik14"].to_list()
         smis = grp["smiles"].to_list()
-        rows = [smi_to_row[s] for s in smis if s in smi_to_row]
-        if len(rows) == len(iks) and len(rows) >= 2 and sps:
-            bags.append((np.asarray(rows, dtype=np.int64), np.asarray(sps, dtype=np.int64)))
-            bag_meta.append((qi, iks))
+        base_scs = grp["_rank_sc"].to_list()
+        loc_rows: list[int] = []
+        iks_ok: list[str] = []
+        base_ok: list[float] = []
+        for ik, s, bsc in zip(iks, smis, base_scs, strict=True):
+            ms_idx = smi_to_ms_idx.get(s)
+            if ms_idx is not None and int(ms_idx) in ms_to_local:
+                loc_rows.append(ms_to_local[int(ms_idx)])
+                iks_ok.append(str(ik))
+                base_ok.append(float(bsc))
+        if len(loc_rows) >= 2 and sps:
+            bags.append((np.asarray(loc_rows, dtype=np.int64), np.asarray(sps, dtype=np.int64)))
+            bag_meta.append((qi, iks_ok, base_ok))
 
-    results = scorer.score_bags(pstore, pspec, bags) if bags else []
+    results = scorer.score_bags(gathered, packed_spectra, bags, max_k=int(top_k)) if bags else []
     out_q: list[int] = []
     out_ik: list[str] = []
     out_d: list[float] = []
     out_s: list[float] = []
     out_g: list[float] = []
-    for (qi, iks), res in zip(bag_meta, results, strict=True):
-        sc = np.asarray(res["scores"], dtype=np.float64)
+    for (qi, iks_ok, base_ok), res in zip(bag_meta, results, strict=True):
         dl = np.asarray(res["delta_score"], dtype=np.float64)
         gt = float(res["gate"])
-        for j, ik in enumerate(iks):
+        for j, (ik, bsc) in enumerate(zip(iks_ok, base_ok, strict=True)):
             out_q.append(qi)
-            out_ik.append(str(ik))
+            out_ik.append(ik)
             out_d.append(float(dl[j]))
-            out_s.append(float(sc[j]))
+            # Match `eval_isodiff_v3_fwd6v2.py:196` exact uncentered scale: `fwd6v2_lce_bilat + delta_score`!
+            out_s.append(float(bsc) + float(dl[j]))
             out_g.append(gt)
 
-    del scorer, model, pstore, pspec
+    del scorer, model, gathered, packed_spectra
     peak_gib = _clear_cuda(device)
     iso_df = pl.DataFrame(
         {
@@ -1987,12 +2021,12 @@ def score_v15_shard_live(
             scored,
             queries_df,
             store,
-            work_dir,
+            mc,
+            ms,
             device,
             top_k=int(cfg.isodiff_top_k),
             max_scans=int(cfg.e2e_max_scans),
             use_fp16=cfg.use_fp16,
-            workers=min(int(cfg.workers), 4),
         )
         scored = scored.drop([c for c in ("isodiff_v3_delta", "isodiff_v3_score", "isodiff_v3_gate") if c in scored.columns]).join(
             iso_df, on=["qid", "ik14"], how="left"
