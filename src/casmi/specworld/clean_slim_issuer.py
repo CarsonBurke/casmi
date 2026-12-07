@@ -102,6 +102,7 @@ ALLOWED_EXTRA_PHYSICS_PREFIXES: tuple[str, ...] = (
     "su34_",
     "su33_",
     "fwd6v2_",
+    "isodiff_v3_",
     "specuni_",
     "specmaster_phys_",
     "phys_plug_",
