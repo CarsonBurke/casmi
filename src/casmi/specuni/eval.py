@@ -22,7 +22,7 @@ from casmi.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
 from casmi.isoformer.library_data import LibrarySidecar, move_library
 from casmi.specuni.config import SpecUniConfig
 from casmi.specuni.data import ROOT, prepare_shared_chunk_gpu, run_unified_step_from_raw
-from casmi.specuni.model import SpecUni
+from casmi.specuni.model import SpecUni, compute_bag_regime_id
 from casmi.specuni.train import _build_adduct_map, _enable_cuda_fast_math, _maybe_compile_model, _move_to_dev
 
 
@@ -438,6 +438,7 @@ def score_specuni_panel(
         "specuni_s_duel": [],
         "specuni_p_absent": [],
         "specuni_gate": [],
+        "specuni_regime_id": [],
     }
     if want_rag:
         out_rows["specuni_rag"] = []
@@ -532,6 +533,9 @@ def score_specuni_panel(
                 lib_cpu = _apply_c1_gate_exact_eligible(lib_cpu)
             lib_ev = move_library(lib_cpu, device)
 
+        bag_scans_clamped = meta["bag_scans"].long().clamp(0, max(int(raw["s_ce"].shape[0]) - 1, 0))
+        bag_regime_id = compute_bag_regime_id(raw["s_ce"][bag_scans_clamped], meta["bag_s_valid"]).float()
+
         try:
             if use_tta:
                 with torch.autocast(device.type, dtype=torch.float16, enabled=fp16_flag):
@@ -558,6 +562,7 @@ def score_specuni_panel(
                 bag_tensors = [
                     tta_out.p_absent_stock.float(),
                     tta_out.bag_spec_gate.float(),
+                    bag_regime_id,
                 ]
                 if want_rag:
                     bag_tensors.append(tta_out.p_absent_stock.float())
@@ -594,7 +599,7 @@ def score_specuni_panel(
                 else torch.zeros(len(chunk), dtype=torch.float32, device=device)
             )
             pa_t = out_rg.p_absent.float() if (out_rg is not None and out_rg.p_absent is not None) else pa_nr_t
-            b_list = [pa_t, out_nr.bag_spec_gate.float()]
+            b_list = [pa_t, out_nr.bag_spec_gate.float(), bag_regime_id]
             if want_rag:
                 b_list.append(pa_nr_t)
             cand_cpu = torch.stack(c_list, dim=0).to("cpu", non_blocking=non_blocking)
@@ -667,8 +672,9 @@ def score_specuni_panel(
             out_rows["specuni_s_duel"].extend(cand_np[4, b_i, :n_c].tolist())
             out_rows["specuni_p_absent"].extend([float(bag_np[0, b_i])] * n_c)
             out_rows["specuni_gate"].extend([float(bag_np[1, b_i])] * n_c)
+            out_rows["specuni_regime_id"].extend([int(round(float(bag_np[2, b_i])))] * n_c)
             c_idx = 5
-            b_idx = 2
+            b_idx = 3
             if has_rg_item:
                 out_rows["specuni_rag"].extend(cand_np[c_idx, b_i, :n_c].tolist())
                 out_rows["specuni_p_absent_norag"].extend([float(bag_np[b_idx, b_i])] * n_c)

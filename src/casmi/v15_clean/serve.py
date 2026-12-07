@@ -658,19 +658,46 @@ def _compute_heavy_qid_beta_duel(
     qdf: pl.DataFrame,
     spec_dir: Path,
     hq_set: set[int],
+    *,
+    scored_df: pl.DataFrame | None = None,
+    dmode: str = "none",
+    s_max: int | None = None,
 ) -> tuple[float, dict[int, float] | None]:
-    """Return `(default_beta_duel, optional_per_qid_beta_duel)` supporting both scalar and 4-regime `beta_regime`."""
+    """Return `(default_beta_duel, optional_per_qid_beta_duel)` supporting both scalar and 4-regime `beta_regime`.
+
+    Prefers the exact `specuni_regime_id` emitted by `score_specuni_panel` (computed from the exact
+    post-denoise, capped-`s_max` kept scans packed into `SpecUni.forward`), falling back to
+    `denoise_packed_spectra` + `select_diverse_scans` when `specuni_regime_id` is absent.
+    """
     beta_duel = float(model.beta_duel.detach().cpu().item()) if hasattr(model, "beta_duel") else 1.0
     beta_regime = getattr(model, "beta_regime", None)
     if beta_regime is None:
         return beta_duel, None
     bd_vec = torch.nn.functional.softplus(beta_regime.beta_duel_raw).detach().cpu().numpy().astype(np.float64)
-    sp = PackedSpectra.load(spec_dir)
-    ce_all = np.asarray(sp.ce, dtype=np.float32)
+    if scored_df is not None and "specuni_regime_id" in scored_df.columns and "qid" in scored_df.columns:
+        sub = (
+            scored_df.filter(pl.col("qid").is_in(list(hq_set)))
+            .group_by("qid")
+            .agg(pl.col("specuni_regime_id").first().alias("_rid"))
+        )
+        by_qid: dict[int, float] = {
+            int(row["qid"]): float(bd_vec[max(0, min(3, int(row["_rid"])))])
+            for row in sub.iter_rows(named=True)
+            if row["_rid"] is not None
+        }
+        return beta_duel, by_qid
+
+    from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
+    from casmi.specuni.eval import select_diverse_scans
+
+    sp_raw = PackedSpectra.load(spec_dir)
+    sp_den, _, _ = denoise_packed_spectra(sp_raw, DenoiseConfig.from_mode(str(dmode)))
+    ce_all = np.asarray(sp_den.ce, dtype=np.float32)
+    eff_s_max = int(s_max) if s_max is not None else int(getattr(getattr(model, "cfg", None), "s_max", 12))
     q_sub = qdf.filter(pl.col("qid").is_in(list(hq_set))).select("qid", "spectra")
-    by_qid: dict[int, float] = {}
+    by_qid = {}
     for row in q_sub.iter_rows(named=True):
-        sids = list(row["spectra"])
+        sids = select_diverse_scans(list(row["spectra"]), sp_den, eff_s_max)
         is_multi = len(sids) > 1
         has_ce = bool(np.any(np.isfinite(ce_all[sids]) & (ce_all[sids] > 0.0))) if sids else False
         rid = (0 if has_ce else 2) + (0 if is_multi else 1)
@@ -707,7 +734,9 @@ def _apply_intact_top32_duel(
     unsplit = scored_df.filter(~pl.col("qid").is_in(list(hset)))
     heavy_base = scored_df.filter(pl.col("qid").is_in(list(hset)))
 
-    beta_duel, beta_duel_by_qid = _compute_heavy_qid_beta_duel(model, qdf, spec_dir, hset)
+    beta_duel, beta_duel_by_qid = _compute_heavy_qid_beta_duel(
+        model, qdf, spec_dir, hset, scored_df=heavy_base, dmode=dmode
+    )
     if beta_duel_by_qid is not None and "qid" in heavy_base.columns:
         bd_expr = (
             pl.col("qid")

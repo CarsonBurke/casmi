@@ -1279,7 +1279,11 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
     expected_bd = torch.nn.functional.softplus(beta_regime.beta_duel_raw).detach().cpu().numpy().astype(np.float64)
     fake_model = SimpleNamespace(beta_duel=torch.tensor(0.5), beta_regime=beta_regime)
     fake_ce = np.array([20.0, 40.0, 0.0, float("nan")], dtype=np.float32)
-    monkeypatch.setattr(serve_mod.PackedSpectra, "load", staticmethod(lambda _d: SimpleNamespace(ce=fake_ce)))
+    fake_sp = SimpleNamespace(ce=fake_ce, kept=np.ones(4, dtype=bool), adduct_id=None, off=None)
+    monkeypatch.setattr(serve_mod.PackedSpectra, "load", staticmethod(lambda _d: fake_sp))
+    import casmi.specuni.denoise as _den_mod
+
+    monkeypatch.setattr(_den_mod, "denoise_packed_spectra", lambda sp, _cfg: (sp, None, {}))
 
     qdf_reg = pl.DataFrame(
         {
@@ -1464,3 +1468,83 @@ def test_v18_arm_c2_specuni_v36_pin_regime_beta_duel_and_live_parity(
         ref_smis = [str(s) for s in grp["smiles"].to_list() if s]
         mid = qid_to_mid[int(qv)]
         assert live_map[mid][: len(ref_smis)] == ref_smis
+
+
+def test_v18_p1_rejected_scan_regime_id_uses_kept_scans_in_live_and_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1: bag with 1 kept zero-CE scan + 1 rejected positive-CE scan MUST use regime 3 (not 0) in BOTH live & offline."""
+    from types import SimpleNamespace
+
+    import torch
+
+    import casmi.specuni.denoise as den_mod
+    from casmi.specuni.model import RegimeScoreScales, compute_bag_regime_id
+    from casmi.v15_clean import serve as serve_mod
+    from scripts.specworld import score_equal_stagea_physics as off_mod
+
+    beta_regime = RegimeScoreScales()
+    with torch.no_grad():
+        beta_regime.beta_duel_raw.copy_(torch.tensor([0.15, 0.75, 1.35, 2.25], dtype=torch.float32))
+    bd_vec = torch.nn.functional.softplus(beta_regime.beta_duel_raw).detach().cpu().numpy().astype(np.float64)
+    fake_model = SimpleNamespace(
+        beta_duel=torch.tensor(0.5),
+        beta_regime=beta_regime,
+        cfg=SimpleNamespace(s_max=12),
+    )
+
+    # Scan 0: zero-CE (0.0), KEPT=True; Scan 1: positive-CE (35.0), KEPT=False (rejected by denoise)
+    # Raw scans would wrongly see [0, 1] -> has_ce=True, multi=True -> regime 0!
+    # Post-denoise kept scans see [0] -> has_ce=False, multi=False -> regime 3!
+    fake_sp = SimpleNamespace(
+        ce=np.array([0.0, 35.0], dtype=np.float32),
+        kept=np.array([True, False], dtype=bool),
+        adduct_id=None,
+        off=None,
+    )
+    monkeypatch.setattr(serve_mod.PackedSpectra, "load", staticmethod(lambda _d: fake_sp))
+    monkeypatch.setattr(off_mod.PackedSpectra, "load", staticmethod(lambda _d: fake_sp))
+    monkeypatch.setattr(den_mod, "denoise_packed_spectra", lambda sp, _cfg: (sp, None, {}))
+
+    qdf = pl.DataFrame({"qid": [77], "spectra": [[0, 1]]})
+
+    # Verify model's own compute_bag_regime_id on the kept scan [0] emits regime 3
+    rid_model = int(
+        compute_bag_regime_id(
+            torch.tensor([[0.0, 35.0]], dtype=torch.float32),
+            torch.tensor([[True, False]], dtype=torch.bool),
+        ).item()
+    )
+    assert rid_model == 3
+
+    # (a) Direct consumption of emitted `specuni_regime_id == 3` in BOTH live & offline
+    scored_with_rid = pl.DataFrame(
+        {
+            "qid": [77, 77],
+            "ik14": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"],
+            "specuni_score": [5.0, 3.0],
+            "specuni_s_duel": [0.5, 1.0],
+            "specuni_regime_id": [rid_model, rid_model],
+        }
+    )
+    _, by_qid_live = serve_mod._compute_heavy_qid_beta_duel(
+        fake_model, qdf, tmp_path, {77}, scored_df=scored_with_rid, dmode="ABC"  # type: ignore[arg-type]
+    )
+    _, by_qid_off = off_mod._compute_heavy_qid_beta_duel(
+        fake_model, qdf, tmp_path, {77}, scored_df=scored_with_rid, dmode="ABC"  # type: ignore[arg-type]
+    )
+    assert by_qid_live is not None and by_qid_off is not None
+    assert by_qid_live[77] == pytest.approx(float(bd_vec[3]), abs=1e-12)
+    assert by_qid_off[77] == pytest.approx(float(bd_vec[3]), abs=1e-12)
+
+    # (b) Fallback path (without `specuni_regime_id` col) ALSO uses kept scans -> regime 3 (NOT 0!)
+    _, by_qid_live_fb = serve_mod._compute_heavy_qid_beta_duel(
+        fake_model, qdf, tmp_path, {77}, scored_df=scored_with_rid.drop("specuni_regime_id"), dmode="ABC"  # type: ignore[arg-type]
+    )
+    _, by_qid_off_fb = off_mod._compute_heavy_qid_beta_duel(
+        fake_model, qdf, tmp_path, {77}, scored_df=scored_with_rid.drop("specuni_regime_id"), dmode="ABC"  # type: ignore[arg-type]
+    )
+    assert by_qid_live_fb is not None and by_qid_off_fb is not None
+    assert by_qid_live_fb[77] == pytest.approx(float(bd_vec[3]), abs=1e-12)
+    assert by_qid_off_fb[77] == pytest.approx(float(bd_vec[3]), abs=1e-12)
+    assert by_qid_live_fb[77] != pytest.approx(float(bd_vec[0]), abs=1e-3)
