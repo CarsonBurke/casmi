@@ -1236,6 +1236,151 @@ def make_perm_bags(bags: list[dict], b_p: int = 2) -> list[dict]:
     return out
 
 
+def apply_single_scan_bag_dropout(
+    bags: list[dict],
+    prob: float,
+    rng: np.random.Generator,
+) -> list[dict]:
+    """Training-only single-scan bag-dropout: with probability `prob`, reduce multi-scan bags to 1 random scan."""
+    p = float(prob)
+    if p <= 0.0 or not bags:
+        return bags
+    out: list[dict] = []
+    for bag in bags:
+        scans = bag.get("spectra")
+        if scans is not None and len(scans) > 1 and float(rng.random()) < p:
+            pick = int(rng.integers(0, len(scans)))
+            out.append({**bag, "spectra": [scans[pick]]})
+        else:
+            out.append(bag)
+    return out
+
+
+def _apply_intensity_warp_gpu(
+    raw: dict[str, torch.Tensor],
+    shape,
+    spec_batch: dict[str, torch.Tensor] | None,
+    bag_scans: torch.Tensor,
+    bag_s_valid: torch.Tensor,
+    peak_scan_local: torch.Tensor | None,
+    *,
+    prob: float,
+    gamma_lo: float = 0.6,
+    gamma_hi: float = 1.6,
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor] | None]:
+    """Training-only per-unique-scan power-law intensity warp `w -> normalize(w^gamma)` (zero host syncs).
+
+    Applied consistently to `raw['p_w']` (feeding Head-1 `peak_w` & `gpu_peak_features`) AND
+    `spec_batch['w']` / `spec_batch['s_prec_iso']` (feeding Head-2 & Head-3 `PeakResidualDuelBlock`).
+    """
+    if prob <= 0.0 or int(shape.uspectra) <= 0:
+        return raw, spec_batch
+    dev = raw["p_w"].device
+    Su = int(shape.uspectra)
+    s_peaks = raw["s_peaks"].long()
+    up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
+
+    do_warp = torch.rand(Su, device=dev) < float(prob)
+    gamma_rand = float(gamma_lo) + (float(gamma_hi) - float(gamma_lo)) * torch.rand(Su, device=dev)
+    gamma_u = torch.where(do_warp, gamma_rand, torch.ones_like(gamma_rand))
+
+    p_w_orig = raw["p_w"].float()
+    up_pos = up_valid & (p_w_orig > 0.0)
+    up_spec_safe = up_spec.clamp(0, max(0, Su - 1))
+    g_p = gamma_u[up_spec_safe]
+    w_pow = torch.where(up_pos, p_w_orig.clamp(min=1e-7).pow(g_p), torch.zeros_like(p_w_orig))
+
+    scan_sum = torch.zeros(Su, dtype=torch.float32, device=dev)
+    scan_sum.scatter_add_(0, up_spec_safe, w_pow)
+    denom = scan_sum[up_spec_safe].clamp(min=1e-12)
+    w_norm = torch.where(up_pos, w_pow / denom, torch.zeros_like(w_pow))
+
+    raw_out = dict(raw)
+    raw_out["p_w"] = w_norm.to(raw["p_w"].dtype)
+
+    if spec_batch is None or peak_scan_local is None:
+        return raw_out, spec_batch
+
+    sb_out = dict(spec_batch)
+    s_pstart = torch.cumsum(s_peaks, dim=0) - s_peaks
+    p_spos = peak_scan_local[..., 0]
+    p_loc = peak_scan_local[..., 1]
+    p_ok = (p_spos >= 0) & (p_loc >= 0)
+    s_cap = int(bag_scans.shape[1])
+    u_s = bag_scans.gather(1, p_spos.clamp(0, max(0, s_cap - 1))).clamp(0, max(0, Su - 1))
+    g_idx = (s_pstart[u_s] + p_loc.clamp(min=0)).clamp(0, max(0, w_norm.shape[0] - 1))
+    sb_out["w"] = torch.where(p_ok, w_norm[g_idx], torch.zeros_like(sb_out["w"]))
+
+    if "s_prec_iso" in sb_out:
+        from casmi.specuni.model import compute_scan_obs_stats
+
+        _, u_prec_iso = compute_scan_obs_stats(
+            raw_out["p_mz"],
+            raw_out["p_w"],
+            up_pos,
+            up_spec,
+            raw_out["s_pmz"],
+            raw_out["s_charge"],
+            Su,
+            rel_log_bpi=None,
+            presorted=True,
+        )
+        sp_safe = bag_scans.clamp(0, max(0, Su - 1))
+        s_prec_new = torch.where(
+            bag_s_valid[:, :, None],
+            u_prec_iso[sp_safe],
+            torch.zeros_like(sb_out["s_prec_iso"]),
+        )
+        # Preserve relative log-BPI channel (index 5) which is independent of within-scan intensity warp
+        s_prec_new = s_prec_new.clone()
+        s_prec_new[..., 5] = sb_out["s_prec_iso"][..., 5]
+        sb_out["s_prec_iso"] = s_prec_new
+
+    return raw_out, sb_out
+
+
+def _sample_ce_drop_mask(
+    Su_n: int,
+    bag_scans: torch.Tensor,
+    bag_s_valid: torch.Tensor,
+    B_r: int,
+    *,
+    ce_drop_p: float,
+    bag_ce_drop_p: float,
+    device: torch.device,
+) -> torch.Tensor:
+    """Sample consistent per-unique-scan CE=NaN dropout mask without double-OR inflation.
+
+    When `bag_ce_drop_p > 0`, draws ONE mutually-exclusive regime per right bag `u ~ U(0, 1)`:
+      - `u < bag_ce_drop_p`: full-bag `0%-CE` dropout (all scans in bag dropped)
+      - `bag_ce_drop_p <= u < min(1.0, bag_ce_drop_p + ce_drop_p)`: partial-scan CE dropout
+        (each scan in bag independently dropped with prob 0.50)
+      - `u >= bag_ce_drop_p + ce_drop_p`: native CE preserved (0 scans dropped)
+    Example: `bag_ce_drop_p=0.35, ce_drop_p=0.15` -> 35% full-bag 0%-CE, 15% partial-scan,
+    50% native CE preserved => exact 42.5% expected per-scan CE drop (never 75%!).
+    When `bag_ce_drop_p == 0`, falls back to legacy per-scan `rand < ce_drop_p`.
+    """
+    if Su_n <= 0:
+        return torch.zeros(0, dtype=torch.bool, device=device)
+    if bag_ce_drop_p <= 0.0 or B_r <= 0:
+        if ce_drop_p > 0.0:
+            return torch.rand(Su_n, device=device) < float(ce_drop_p)
+        return torch.zeros(Su_n, dtype=torch.bool, device=device)
+
+    u_bag = torch.rand(B_r, device=device)
+    full_bag = u_bag < float(bag_ce_drop_p)
+    partial_bag = (u_bag >= float(bag_ce_drop_p)) & (u_bag < min(1.0, float(bag_ce_drop_p) + float(ce_drop_p)))
+
+    bs_r = bag_scans[:B_r].long().clamp(0, max(0, Su_n - 1))
+    sv_r = bag_s_valid[:B_r].bool()
+    scan_coin = torch.rand(bs_r.shape, device=device) < 0.50
+    drop_bs = sv_r & (full_bag[:, None] | (partial_bag[:, None] & scan_coin))
+
+    bag_drop_cnt = torch.zeros(Su_n, dtype=torch.int32, device=device)
+    bag_drop_cnt.scatter_add_(0, bs_r.reshape(-1), drop_bs.to(torch.int32).reshape(-1))
+    return bag_drop_cnt > 0
+
+
 def _apply_spec_bag_ce_dropout(
     spec_batch: dict[str, torch.Tensor],
     drop_u: torch.Tensor | None,
@@ -1518,6 +1663,27 @@ def run_unified_step_from_raw(
         precomputed_spd_arom = shared_ctx.mol_spd_arom
         nl_static_feat = shared_ctx.nl_static_feat
     else:
+        iw_prob = float(getattr(model.cfg, "intensity_warp_prob", 0.0))
+        if "sb_mz" in meta and "peak_scan_local" in meta:
+            spec_batch = {k[3:]: v for k, v in meta.items() if k.startswith("sb_")}
+            peak_scan_local = meta["peak_scan_local"]
+        else:
+            spec_batch = None
+            peak_scan_local = None
+
+        if model.training and iw_prob > 0.0:
+            raw, spec_batch = _apply_intensity_warp_gpu(
+                raw,
+                shape,
+                spec_batch,
+                meta["bag_scans"],
+                meta["bag_s_valid"],
+                peak_scan_local,
+                prob=iw_prob,
+                gamma_lo=float(getattr(model.cfg, "intensity_warp_gamma_lo", 0.6)),
+                gamma_hi=float(getattr(model.cfg, "intensity_warp_gamma_hi", 1.6)),
+            )
+
         batch, physical = expand(raw, shape)
         if "peak_feat" not in batch:
             s_peaks = raw["s_peaks"].long()
@@ -1550,10 +1716,7 @@ def run_unified_step_from_raw(
             f_cap=meta.get("wl_f_cap"),
             u_cap=meta.get("wl_u_cap"),
         )
-        if "sb_mz" in meta and "peak_scan_local" in meta:
-            spec_batch = {k[3:]: v for k, v in meta.items() if k.startswith("sb_")}
-            peak_scan_local = meta["peak_scan_local"]
-        else:
+        if spec_batch is None or peak_scan_local is None:
             spec_batch, peak_scan_local = build_spec_bag_tensors_gpu(
                 raw, shape, meta["bag_scans"], meta["bag_s_valid"], p_max=model.cfg.p_max, s_max=model.cfg.s_max
             )
@@ -1620,17 +1783,15 @@ def run_unified_step_from_raw(
     bag_ce_drop_p = float(getattr(model.cfg, "bag_ce_drop_prob", 0.0))
     if model.training and (ce_drop_p > 0.0 or bag_ce_drop_p > 0.0):
         Su_n = int(shape.uspectra)
-        if ce_drop_p > 0.0:
-            drop_u = torch.rand(Su_n, device=dev) < ce_drop_p
-        else:
-            drop_u = torch.zeros(Su_n, dtype=torch.bool, device=dev)
-        if bag_ce_drop_p > 0.0 and B_r > 0 and Su_n > 0:
-            drop_bag = torch.rand(B_r, device=dev) < bag_ce_drop_p
-            bs_r = meta["bag_scans"][:B_r].long().clamp(0, max(0, Su_n - 1))
-            sv_r_m = (meta["bag_s_valid"][:B_r].bool() & drop_bag[:, None]).to(torch.int32)
-            bag_drop_cnt = torch.zeros(Su_n, dtype=torch.int32, device=dev)
-            bag_drop_cnt.scatter_add_(0, bs_r.reshape(-1), sv_r_m.reshape(-1))
-            drop_u = drop_u | (bag_drop_cnt > 0)
+        drop_u = _sample_ce_drop_mask(
+            Su_n,
+            meta["bag_scans"],
+            meta["bag_s_valid"],
+            B_r,
+            ce_drop_p=ce_drop_p,
+            bag_ce_drop_p=bag_ce_drop_p,
+            device=dev,
+        )
         ce_orig = batch["ce"]
         i_spec_s = raw["i_spec"].long().clamp(0, max(0, Su_n - 1))
         drop_inst = drop_u[i_spec_s]

@@ -624,7 +624,7 @@ def _apply_intact_top32_duel(
 
     Matches `scripts/specworld/score_equal_stagea_physics.py:908-964` exactly:
     selects Top-`top_k` finalists per heavy query strictly by exact chunk-independent
-    `score_no_duel = specuni_score - specuni_s_duel` (deterministic tie-break by `ik14` ascending),
+    `score_no_duel = specuni_score - beta_duel * specuni_s_duel` (deterministic tie-break by `ik14` ascending),
     runs ONE intact forward pass per heavy query, and sets non-finalists outside Top-`top_k` to
     `specuni_score = score_no_duel` and `specuni_s_duel = NaN` so ZERO rows ever carry
     chunk-dependent duel scores.
@@ -635,9 +635,13 @@ def _apply_intact_top32_duel(
     unsplit = scored_df.filter(~pl.col("qid").is_in(list(hset)))
     heavy_base = scored_df.filter(pl.col("qid").is_in(list(hset)))
 
+    beta_duel = float(model.beta_duel.detach().cpu().item()) if hasattr(model, "beta_duel") else 1.0
     ranked = (
         heavy_base.with_columns(
-            (pl.col("specuni_score").cast(pl.Float64) - pl.col("specuni_s_duel").cast(pl.Float64)).alias("_no_duel")
+            (
+                pl.col("specuni_score").cast(pl.Float64)
+                - beta_duel * pl.col("specuni_s_duel").cast(pl.Float64)
+            ).alias("_no_duel")
         )
         .sort(["qid", "_no_duel", "ik14"], descending=[False, True, False])
         .with_columns(pl.int_range(1, pl.len() + 1).over("qid").alias("_rk"))

@@ -117,6 +117,12 @@ class SpecUniConfig:
     bag_ce_drop_prob: float = 0.0  # Training-only whole-bag 0%-CE dropout probability (masks ALL scans in dropped bags)
     ce_drop_head1_only: bool = False  # Apply CE dropout only to Head-1 (keep MultiScanBagEncoder s_ce intact)
     ce_aux_weight: float = 0.0  # Auxiliary Huber loss weight supervising latent CE_hat against calibrated CE_eff
+    # SpecUni v34-ZeroCE-PeakDiff: training-only cross-instrument power-law intensity warp (gamma in [lo, hi])
+    intensity_warp_prob: float = 0.0
+    intensity_warp_gamma_lo: float = 0.6
+    intensity_warp_gamma_hi: float = 1.6
+    # SpecUni v34-ZeroCE-PeakDiff: remove >=1.0 beta_fwd floor & add learnable beta_duel so s_duel is never drowned
+    free_score_scales: bool = False
 
     # SpecUni v11-grammarfree: Grammar-Free Peak-to-Atom & Neutral-Loss Scoring Channel (default False for 100% compat)
     use_grammar_free_nl: bool = False
