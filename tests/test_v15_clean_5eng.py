@@ -1146,3 +1146,64 @@ def test_v17_arm9a_live_vs_offline_zero_ulp_parity(tmp_path: Path) -> None:
         ref_smis = [str(s) for s in grp["smiles"].to_list() if s]
         mid = qid_to_mid[int(qv)]
         assert live_map[mid][: len(ref_smis)] == ref_smis
+
+
+def test_v17_c1_verified_matches_replay_and_w1_blend_sidecar() -> None:
+    """P1 #1: c1_verified == (max_n_matched >= 2) regardless of c1_prob, matching replay & archived W1 blend sidecar."""
+    from casmi.v15_clean.serve import (
+        _attach_c1_scores_to_slate,
+        _blend_optional_c1_float,
+        blend_c1_calibrated_logits,
+    )
+
+    slate = pl.DataFrame({"qid": [1, 1, 1], "ik14": ["A", "B", "C"], "metric_key": ["A", "B", "C"]})
+    c1_df = pl.DataFrame(
+        {
+            "qid": [1, 1, 1],
+            "__c1_key": ["A", "B", "C"],
+            "c1_prob": [0.20, 0.92, 0.0],
+            "c1_max_n_matched": [3, 1, 0],
+        }
+    )
+    att = _attach_c1_scores_to_slate(slate, c1_df, col_prefix="c1_")
+    # Replay rule (train_eval_clean_slim_issuer.py:579): max_n_matched >= 2 (NOT c1_prob >= 0.65!)
+    assert att["c1_verified"].to_list() == [True, False, False]
+
+    # If archived W1 v6/v7/blend sidecars are present locally, verify exact live blend formula parity
+    repo_root = Path(__file__).resolve().parents[1]
+    data_root = repo_root / "data" if (repo_root / "data/tmp").is_dir() else repo_root.parents[1] / "data"
+    p_v6 = data_root / "tmp/c1_v6_final_20261206/scores_v6_full/w1_c1_scores.parquet"
+    p_v7 = data_root / "tmp/c1_v7_gems_ssl_20261207/scores_v7_full/w1_c1_scores.parquet"
+    p_bl = data_root / "tmp/c1_v6v7_blend_20261207/w1_c1_scores.parquet"
+    if p_v6.is_file() and p_v7.is_file() and p_bl.is_file():
+        d6 = pl.read_parquet(p_v6).sort(["bag_id", "row", "key"]).head(200)
+        d7 = pl.read_parquet(p_v7).sort(["bag_id", "row", "key"]).head(200)
+        db = pl.read_parquet(p_bl).sort(["bag_id", "row", "key"]).head(200)
+        live_p = blend_c1_calibrated_logits(d6["c1_prob"].to_numpy(), d7["c1_prob"].to_numpy(), weight_secondary=0.5)
+        np.testing.assert_allclose(live_p.astype(np.float32), db["c1_prob"].to_numpy(), rtol=0.0, atol=1e-6)
+        live_ml = _blend_optional_c1_float(d6["c1_marg_logit"].to_numpy(), d7["c1_marg_logit"].to_numpy())
+        np.testing.assert_allclose(live_ml.astype(np.float32), db["c1_marg_logit"].to_numpy(), rtol=0.0, atol=1e-6)
+
+
+def test_v17_late_posterior_rejected_keys_and_empty_member_renorm() -> None:
+    """P1 #2: issuer-rejected keys (<= -5e5) stay rejected (-1e6) and empty-support members renormalize to full mass."""
+    from casmi.v15_clean.serve import blend_late_issuer_log_posteriors
+
+    # (a) Query 1: K1/K2 both rejected (<= -5e5) by both members -> stay strictly -1e6; K3/K4 eligible
+    # (b) Query 2: Member 2 has empty eligible support (all <= -5e5) -> Member 1 renormalizes to full mass (sum P == 1.0)
+    qids = np.array([1, 1, 1, 1, 2, 2], dtype=np.int64)
+    mkeys = ["K1", "K2", "K3", "K4", "M1", "M2"]
+    lp1 = np.array([-1e6, -6e5, -0.5, -1.5, -0.2, -1.2], dtype=np.float64)
+    lp2 = np.array([-1e6, -8e5, -1.0, -0.4, -1e6, -1e6], dtype=np.float64)
+
+    ens = blend_late_issuer_log_posteriors(lp1, lp2, qids=qids, metric_keys=mkeys, weight_secondary=0.5)
+    # (a) Rejected keys stay strictly at -1e6 (<= -5e5) and eligible keys form exact simplex sum == 1.0
+    assert ens[0] == -1e6
+    assert ens[1] == -1e6
+    assert abs(np.exp(ens[2]) + np.exp(ens[3]) - 1.0) < 1e-12
+
+    # (b) Empty member 2 on query 2 -> member 1 gets weight 1.0 (exact log_softmax of [-0.2, -1.2])
+    m1_vals = np.array([-0.2, -1.2], dtype=np.float64)
+    expected_q2 = m1_vals - (np.max(m1_vals) + np.log(np.sum(np.exp(m1_vals - np.max(m1_vals)))))
+    np.testing.assert_allclose(ens[4:6], expected_q2, rtol=0.0, atol=1e-12)
+    assert abs(np.exp(ens[4]) + np.exp(ens[5]) - 1.0) < 1e-12

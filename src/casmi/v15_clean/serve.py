@@ -1969,7 +1969,7 @@ def blend_multi_issuer_log_posteriors(
         q_arr = np.asarray(qids, dtype=np.int64)
         k_list = [str(k) for k in metric_keys]
 
-    out = np.full(n, -1e9, dtype=np.float64)
+    out = np.full(n, -1e6, dtype=np.float64)
     # Group row indices by qid
     q_to_rows: dict[int, list[int]] = {}
     for idx, q in enumerate(q_arr.tolist()):
@@ -1977,6 +1977,7 @@ def blend_multi_issuer_log_posteriors(
 
     for rows in q_to_rows.values():
         # Per-member deduplicated max log_p per canonical metric_key -> exact log_softmax simplex
+        # Exclude issuer-rejected candidates (score <= -5e5, matching exact_key_issuer.py:2541)
         union_keys: list[str] = []
         seen_k: set[str] = set()
         per_member_prob: list[dict[str, float]] = []
@@ -1985,7 +1986,7 @@ def blend_multi_issuer_log_posteriors(
             best_k: dict[str, float] = {}
             for r in rows:
                 v = float(lp[r])
-                if v <= -1e8 or not np.isfinite(v):
+                if v <= -5e5 or not np.isfinite(v):
                     continue
                 mk = k_list[r]
                 prev = best_k.get(mk)
@@ -2010,19 +2011,27 @@ def blend_multi_issuer_log_posteriors(
 
         if not union_keys:
             continue
+        # Renormalize member weights strictly over members with non-empty eligible support
+        active_w = [float(w) if p_map else 0.0 for w, p_map in zip(ws, per_member_prob, strict=True)]
+        w_sum = sum(active_w)
+        if w_sum <= 0.0:
+            continue
+        norm_ws = [aw / w_sum for aw in active_w]
         ens_lp: dict[str, float] = {}
         if mode == "log_pool":
             for mk in union_keys:
                 s = 0.0
-                for w, lp_map in zip(ws, per_member_logp, strict=True):
-                    s += float(w) * float(lp_map.get(mk, -40.0))
+                for w, lp_map in zip(norm_ws, per_member_logp, strict=True):
+                    if w > 0.0:
+                        s += w * float(lp_map.get(mk, -40.0))
                 ens_lp[mk] = s
         else:
             for mk in union_keys:
                 p_mix = 0.0
-                for w, p_map in zip(ws, per_member_prob, strict=True):
-                    p_mix += float(w) * float(p_map.get(mk, 0.0))
-                ens_lp[mk] = float(np.log(max(p_mix, 1e-300))) if p_mix > 0.0 else -1e9
+                for w, p_map in zip(norm_ws, per_member_prob, strict=True):
+                    if w > 0.0:
+                        p_mix += w * float(p_map.get(mk, 0.0))
+                ens_lp[mk] = float(np.log(max(p_mix, 1e-300))) if p_mix > 0.0 else -1e6
         for r in rows:
             mk = k_list[r]
             if mk in ens_lp:
@@ -2043,7 +2052,7 @@ def _attach_c1_scores_to_slate(
         c1_ver_expr = (
             pl.col("c1_verified").cast(pl.Boolean)
             if "c1_verified" in c1_df.columns
-            else ((pl.col("c1_prob").cast(pl.Float64) >= 0.65) & (pl.col("c1_max_n_matched").cast(pl.Int32) >= 2))
+            else (pl.col("c1_max_n_matched").cast(pl.Int32).fill_null(0) >= 2)
         )
         sel_exprs: list[pl.Expr] = [
             pl.col("qid").cast(pl.Int64),
@@ -2342,7 +2351,7 @@ def score_v15_shard_live(
             scored["c1_max_n_matched"].to_numpy().astype(np.int32),
             scored["_c1_v7_max_n_matched"].to_numpy().astype(np.int32),
         )
-        ver_blend = (p_blend >= 0.65) & (pk_blend >= 2)
+        ver_blend = pk_blend >= 2
         blend_exprs: list[pl.Expr] = [
             pl.Series("c1_blend_prob", p_blend, dtype=pl.Float64),
             pl.Series("c1_blend_max_n_matched", pk_blend, dtype=pl.Int32),
@@ -2545,6 +2554,7 @@ def issue_v15_top25_and_submission(
             top25_df = (
                 scored_df.select("qid", "metric_key", "smiles", "is_db")
                 .with_columns(pl.Series("score", row_scores, dtype=pl.Float64))
+                .filter(pl.col("score") > -5e5)
                 .sort(["qid", "score", "metric_key", "smiles"], descending=[False, True, False, False])
                 .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
                 .with_columns(pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Int32).alias("rank"))

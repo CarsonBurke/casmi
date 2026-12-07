@@ -191,6 +191,7 @@ class _LateEnsembleSwapGuardAdapter:
         iss_df = (
             df.select("qid", "metric_key", "is_db")
             .with_columns(pl.Series("score", blended, dtype=pl.Float64))
+            .filter(pl.col("score") > -5e5)
             .sort(["qid", "score", "metric_key"], descending=[False, True, False])
             .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
             .with_columns(pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Int32).alias("rank"))
