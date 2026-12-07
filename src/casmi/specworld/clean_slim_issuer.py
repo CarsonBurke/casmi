@@ -1522,8 +1522,11 @@ def extract_clean_slim_features(
 
     _add_raw_gaps("s1u_v5", raw_s1u)
     c2_q_raw = _safe_f64(df, "q", np.nan)
-    c2_pmi_raw = _safe_f64(df, "pmi", np.nan)
     c2_pri_raw = _safe_f64(df, "prior", np.nan)
+    c2_pmi_raw = _safe_f64(df, "pmi", np.nan)
+    _miss_pmi = (~np.isfinite(c2_pmi_raw)) & np.isfinite(c2_q_raw) & np.isfinite(c2_pri_raw)
+    if _miss_pmi.any():
+        c2_pmi_raw = np.where(_miss_pmi, c2_q_raw - c2_pri_raw, c2_pmi_raw)
     c2_cols: list[np.ndarray] = []
     c2_names: list[str] = []
     for cname, arr, scale in (

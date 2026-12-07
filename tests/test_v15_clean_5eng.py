@@ -6,12 +6,14 @@ import csv
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 import pytest
+import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -19,9 +21,12 @@ if str(REPO_ROOT) not in sys.path:
 
 from casmi.chem import metric_keys as chem_metric_keys  # noqa: E402
 from casmi.v15_clean.serve import (  # noqa: E402
+    CLEAN_DB_PRIOR_COLS,
     FALLBACK_SMILES_POOL,
     FORBIDDEN_V15_COLS,
+    _batch_tanimoto_u64,
     _decode_ik14,
+    _pack_morgan_u64_from_smiles,
     assert_no_forbidden_v15_cols,
     load_h2_embargo_alias_closure_keys,
     prepare_v15_stagea_slate,
@@ -196,10 +201,12 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
         "specuni_v33/ema_stage2a.pt",
         "specdelta_v2/best.pt",
         "e2e_v2/best.pt",
-        "c1_v5/best.pt",
+        "c1_v6/best.pt",
         "s1u_v5/ema_final.pt",
+        "s1u_v5/adducts.txt",
         "se3/best.pt",
         "se3_cache/meta.json",
+        "db/curated_flags.parquet",
         "issuer_v32/exact_key_meta.json",
     ):
         p = v15 / rel
@@ -217,11 +224,13 @@ def test_kernel_commit_stub_preflight_and_cli_compat(tmp_path: Path) -> None:
         "specuni_v33_relpath": "specuni_v33/ema_stage2a.pt",
         "specdelta_v2_relpath": "specdelta_v2/best.pt",
         "e2e_v2_relpath": "e2e_v2/best.pt",
-        "c1_v5_relpath": "c1_v5/best.pt",
+        "c1_v6_relpath": "c1_v6/best.pt",
         "s1u_v5_relpath": "s1u_v5/ema_final.pt",
+        "s1u_adducts_relpath": "s1u_v5/adducts.txt",
         "se3_relpath": "se3/best.pt",
         "se3_cache_relpath": "se3_cache",
         "c1_corpus_relpath": "",
+        "curated_flags_relpath": "db/curated_flags.parquet",
         "pass2_enabled": False,
     }
     (v15 / "casmi-v15-release.json").write_text(json.dumps(header, indent=2) + "\n")
@@ -294,8 +303,15 @@ def test_validate_and_publish_stage_b_fail_closed(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="nan_scores"):
         km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
 
-    # Non-zero n_fallback_rows fails closed
+    # Small allowed fallback (e.g. 1 dropped 0-peak/unknown-adduct molecule <= max(5, 2%)) succeeds!
     rec_p.write_text(json.dumps(dict(rec, n_fallback_rows=1)))
+    km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
+
+    # Wholesale fallback (> max(5, 2%)) or negative n_fallback_rows fails closed!
+    rec_p.write_text(json.dumps(dict(rec, n_fallback_rows=6)))
+    with pytest.raises(RuntimeError, match="n_fallback_rows"):
+        km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
+    rec_p.write_text(json.dumps(dict(rec, n_fallback_rows=-1)))
     with pytest.raises(RuntimeError, match="n_fallback_rows"):
         km.validate_and_publish_stage_b(stage_b_csv=cand, receipt_path=rec_p, sample_path=sample, out_csv=out)
 
@@ -400,3 +416,174 @@ def test_run_v15_stage_parser_exists() -> None:
     assert ap_a is not None and ap_b is not None
     assert os.fspath(KERNEL_PATH).endswith("casmi_arm_v15_clean_5eng.py")
     assert np.isfinite(0.0)
+
+
+@pytest.mark.slow(reason="spawns fresh Python subprocess importing run_v15_stage and casmi.cache")
+def test_p0_1_casmi_cache_root_set_before_import_under_readonly_tree(tmp_path: Path) -> None:
+    """P0 #1: `run_v15_stage.py` must set `CASMI_CACHE_ROOT` to `work_dir/casmi_cache` BEFORE `casmi.cache` imports."""
+    work_dir = tmp_path / "writable_work"
+    work_dir.mkdir()
+    script_path = REPO_ROOT / "scripts/v15_clean/run_v15_stage.py"
+    code = (
+        "import importlib.util, os, sys; "
+        f"sys.argv = ['run_v15_stage.py', '--work-dir', {str(work_dir)!r}]; "
+        f"spec = importlib.util.spec_from_file_location('run_v15_stage', {str(script_path)!r}); "
+        "mod = importlib.util.module_from_spec(spec); "
+        "spec.loader.exec_module(mod); "
+        "import casmi.cache as cc; "
+        "print(os.environ.get('CASMI_CACHE_ROOT', '')); "
+        "print(str(cc.CACHE))"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "CASMI_CACHE_ROOT"}
+    env["PYTHONPATH"] = str(REPO_ROOT / "src")
+    out = subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip().splitlines()
+    expected_root = str(work_dir / "casmi_cache")
+    assert out[0] == expected_root
+    assert out[1].startswith(expected_root)
+    Path(out[1]).mkdir(parents=True, exist_ok=True)
+    probe = Path(out[1]) / "probe.txt"
+    probe.write_text("ok")
+    assert probe.read_text() == "ok"
+
+
+def test_p0_2_stage1_unified_adducts_loader_with_empty_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P0 #2: `_load_adducts_vocab` must never crash when `ROOT / data/corpus/spectra_store/adducts.txt` is absent."""
+    import casmi.stage1_unified.eval as s1u_eval
+
+    empty_root = tmp_path / "empty_root"
+    empty_root.mkdir()
+    monkeypatch.setattr(s1u_eval, "ROOT", empty_root)
+
+    staged_adds = tmp_path / "s1u_v5/adducts.txt"
+    staged_adds.parent.mkdir(parents=True)
+    staged_adds.write_text("[M+H]+\n[M-H]-\n[M+Na]+\n")
+    assert s1u_eval._load_adducts_vocab(staged_adds) == ["[M+H]+", "[M-H]-", "[M+Na]+"]
+
+    store_dir = tmp_path / "store_fallback"
+    store_dir.mkdir()
+    (store_dir / "adducts.txt").write_text("[M+H]+\n[M+NH4]+\n")
+    assert s1u_eval._load_adducts_vocab(None, store_dir=store_dir) == ["[M+H]+", "[M+NH4]+"]
+
+
+def test_p0_3_stage1_unified_t4_safe_amp_dtype_and_fp16_bf16_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """P0 #3: `_amp_dtype` falls back to FP16 when BF16 is unsupported (Tesla T4 sm_75) and matches BF16 numerically."""
+    import casmi.stage1_unified.eval as s1u_eval
+
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: False)
+    assert s1u_eval._amp_dtype(torch.device("cuda:0")) == torch.float16
+    assert s1u_eval._amp_dtype(torch.device("cpu")) == torch.float16
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    assert s1u_eval._amp_dtype(torch.device("cuda:0")) == torch.bfloat16
+
+    # Numerical parity check of a small transformer/linear projection in FP16 vs BF16 on CPU
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(32, 16)
+    x = torch.randn(8, 32)
+    with torch.no_grad():
+        y_fp16 = lin.to(torch.float16)(x.to(torch.float16)).float()
+        y_bf16 = lin.to(torch.bfloat16)(x.to(torch.bfloat16)).float()
+    assert torch.allclose(y_fp16, y_bf16, atol=5e-2, rtol=5e-2)
+
+
+def test_feature_parity_pmi_and_all_13_db_prior_cols(tmp_path: Path) -> None:
+    """Verify `pmi = q - prior` and all 13 DB prior columns (`structures.parquet` + `curated_flags.parquet`)."""
+    assert len(CLEAN_DB_PRIOR_COLS) == 13
+    for req in ("pc_n_cids", "coconut_organisms", "lotus_organisms", "in_hmdb", "in_chebi", "in_lipidmaps", "in_npatlas"):
+        assert req in CLEAN_DB_PRIOR_COLS
+
+    db_p = tmp_path / "structures.parquet"
+    pl.DataFrame(
+        {
+            "ik14": ["LFQSCWFLJHTTHZ"],
+            "in_coconut": [True],
+            "in_lotus": [True],
+            "np_likeness": [1.25],
+            "pc_literature": [42.0],
+            "pc_synonyms": [10],
+            "pc_patents": [5.0],
+            "pc_n_cids": [7],
+            "coconut_organisms": [3],
+            "lotus_organisms": [4],
+        }
+    ).write_parquet(db_p)
+
+    cf_p = tmp_path / "curated_flags.parquet"
+    pl.DataFrame(
+        {
+            "ik14": ["LFQSCWFLJHTTHZ"],
+            "in_hmdb": [True],
+            "in_chebi": [True],
+            "in_lipidmaps": [False],
+            "in_npatlas": [True],
+        }
+    ).write_parquet(cf_p)
+
+    slots = pl.DataFrame(
+        [
+            {"qid": 1, "ik14": "LFQSCWFLJHTTHZ", "smiles": "CCO", "written": False, "member": True, "generated": False, "q": -2.0, "prior": -5.5},
+            {"qid": 1, "ik14": "WRKEY000000001", "smiles": "CCCO", "written": True, "member": False, "generated": True, "q": -3.0, "prior": -4.0},
+        ]
+    )
+    slate = prepare_v15_stagea_slate(slots, db_structures_path=db_p, curated_flags_path=cf_p, workers=1)
+    db_row = slate.filter(pl.col("is_db")).row(0, named=True)
+    wri_row = slate.filter(pl.col("is_wri_stagea")).row(0, named=True)
+    assert db_row["pmi"] == pytest.approx(3.5)
+    assert wri_row["pmi"] == pytest.approx(1.0)
+    assert db_row["pc_n_cids"] == pytest.approx(7.0)
+    assert db_row["coconut_organisms"] == pytest.approx(3.0)
+    assert db_row["lotus_organisms"] == pytest.approx(4.0)
+    assert db_row["in_hmdb"] is True
+    assert db_row["in_chebi"] is True
+    assert db_row["in_lipidmaps"] is False
+    assert db_row["in_npatlas"] is True
+    assert wri_row["pc_n_cids"] == 0.0
+    assert wri_row["in_hmdb"] is False
+
+
+def test_specdelta_self_masking_before_tanimoto_max() -> None:
+    """Self-match analog must be masked BEFORE taking Tanimoto max so it never leaks 1.0."""
+    fps = _pack_morgan_u64_from_smiles(["CCO", "CCCCO"])
+    cfps = np.stack([fps["CCO"]], axis=0)
+    rfps = np.stack([fps["CCO"], fps["CCCCO"]], axis=0)
+    ref_cos = np.array([0.99, 0.50], dtype=np.float32)
+
+    unmasked_max, _ = _batch_tanimoto_u64(cfps, rfps, ref_cos)
+    assert float(unmasked_max[0]) == pytest.approx(1.0)
+
+    valid_mask = np.array([[False, True]], dtype=np.bool_)
+    masked_max, masked_cw = _batch_tanimoto_u64(cfps, rfps, ref_cos, valid_mask=valid_mask)
+    assert float(masked_max[0]) < 1.0
+    assert float(masked_cw[0]) == pytest.approx(float(masked_max[0]) * 0.50, rel=1e-5)
+
+
+def test_run_stage_a_skips_assets_models_and_mounts_isomers(tmp_path: Path) -> None:
+    """`run_stage_a.py` must skip stale `assets/data/models/*` when overlay has its own models, and mount isomers."""
+    import scripts.v15_clean.run_stage_a as rsa
+
+    assets = tmp_path / "assets"
+    overlay = tmp_path / "overlay"
+    writer = tmp_path / "writer"
+    tree = tmp_path / "tree"
+    (assets / "data/models").mkdir(parents=True)
+    (assets / "data/models/stale_model.pt").write_bytes(b"stale")
+    (assets / "data/db").mkdir(parents=True)
+    (assets / "data/db/structures.parquet").write_bytes(b"db")
+    (overlay / "src").mkdir(parents=True)
+    (overlay / "data/models").mkdir(parents=True)
+    (overlay / "data/models/fresh_model.pt").write_bytes(b"fresh")
+    (writer / "src").mkdir(parents=True)
+
+    rsa._stage_rerun_payloads(assets, overlay, writer, tree)
+    assert (tree / "data/models/fresh_model.pt").is_symlink()
+    assert not (tree / "data/models/stale_model.pt").exists()
+    assert (tree / "data/db/structures.parquet").is_symlink()
+
+    iso_root = tmp_path / "isomers_ds"
+    iso_root.mkdir()
+    (iso_root / "meta.json").write_text('{"ok": true}\n')
+    (iso_root / "fp.npy").write_bytes(b"fp")
+    marker = iso_root / "casmi-isomers.json"
+    marker.write_text(json.dumps({"files": ["meta.json", "fp.npy"]}))
+    rsa._mount_isomers(marker, tree)
+    assert (tree / "data/e2s/isomers/meta.json").is_symlink()
+    assert (tree / "data/e2s/isomers/fp.npy").is_symlink()

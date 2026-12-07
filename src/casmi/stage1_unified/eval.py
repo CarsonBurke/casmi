@@ -47,6 +47,40 @@ H1_WIDE = ROOT / "data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/h1"
 STAGE1_REF = ROOT / "data/tmp/stage1_ret_20261127"
 
 
+def _amp_dtype(device: torch.device, amp_dtype: torch.dtype | None = None) -> torch.dtype:
+    """Select T4-safe autocast dtype: BF16 when CUDA supports it natively, else FP16."""
+    if amp_dtype is not None:
+        return amp_dtype
+    if device.type == "cuda" and torch.cuda.is_bf16_supported():
+        return torch.bfloat16
+    return torch.float16
+
+
+def _load_adducts_vocab(
+    adducts_path: Path | None = None,
+    *,
+    store_dir: Path | None = None,
+    extra_search_paths: tuple[Path, ...] = (),
+) -> list[str]:
+    """Load corpus adduct vocabulary without assuming `ROOT / data/corpus/spectra_store/adducts.txt` exists."""
+    candidates: list[Path] = []
+    if adducts_path is not None:
+        candidates.append(Path(adducts_path))
+    candidates.extend(Path(p) for p in extra_search_paths)
+    candidates.append(ROOT / "data/corpus/spectra_store/adducts.txt")
+    candidates.append(ROOT / "data/library_open_v2/spectra_store/adducts.txt")
+    if store_dir is not None:
+        candidates.append(Path(store_dir) / "adducts.txt")
+    for cand in candidates:
+        if cand.is_file():
+            lines = [ln.strip() for ln in cand.read_text().splitlines() if ln.strip()]
+            if lines:
+                return lines
+    raise FileNotFoundError(
+        f"Stage1-Unified adduct vocabulary not found; checked {[str(c) for c in candidates]}"
+    )
+
+
 def load_stage1_unified(ckpt_path: Path, device: torch.device) -> Stage1UnifiedModel:
     st = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = Stage1UnifiedConfig(**st["model_config"])
@@ -94,6 +128,7 @@ def encode_scans_packed(
     *,
     max_scans_per_query: int = 32,
     batch_size: int = 256,
+    amp_dtype: torch.dtype | None = None,
 ) -> dict[int, torch.Tensor]:
     """Encode every individual scan for each query from a packed `spectra/` dir -> `{qid: (S_q, D) float32}`."""
     sp_off = np.load(spectra_dir / "off.npy", mmap_mode="r")
@@ -171,7 +206,7 @@ def encode_scans_packed(
                 lc = min(len(ce_raw), MAX_CE_VALUES)
                 ce[bi, :lc] = ce_raw[:lc]
 
-        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        with torch.autocast(device.type, dtype=_amp_dtype(device, amp_dtype), enabled=device.type == "cuda"):
             z_s, z_sf, _ = model.encode_spec_full(
                 torch.from_numpy(mz).to(device),
                 torch.from_numpy(w).to(device),
@@ -201,12 +236,14 @@ def encode_scans_spectrum_store(
     *,
     max_scans_per_query: int = 32,
     batch_size: int = 256,
+    adducts_path: Path | None = None,
+    amp_dtype: torch.dtype | None = None,
 ) -> dict[int, torch.Tensor]:
     """Encode every individual scan for each query from a `SpectrumStore` dir (e.g. H1 wide)."""
     st = SpectrumStore(store_dir)
     meta = pl.read_parquet(store_dir / "meta.parquet")
     sp_pmz = meta["precursor_mz"].to_numpy().astype(np.float64)
-    corpus_adds = (ROOT / "data/corpus/spectra_store/adducts.txt").read_text().splitlines()
+    corpus_adds = _load_adducts_vocab(adducts_path, store_dir=store_dir)
     corpus_add_map = {nm: i for i, nm in enumerate(corpus_adds)}
     local_adds = list(st.adducts.names)
     add_remap = np.array([corpus_add_map.get(nm, -1) for nm in local_adds], dtype=np.int64)
@@ -282,7 +319,7 @@ def encode_scans_spectrum_store(
                 lc = min(len(ce_raw), MAX_CE_VALUES)
                 ce[bi, :lc] = ce_raw[:lc]
 
-        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        with torch.autocast(device.type, dtype=_amp_dtype(device, amp_dtype), enabled=device.type == "cuda"):
             z_s, z_sf, _ = model.encode_spec_full(
                 torch.from_numpy(mz).to(device),
                 torch.from_numpy(w).to(device),
@@ -315,6 +352,7 @@ def encode_molecules_cached(
     chunk_mols: int = 3072,
     graph_rows: int = 1024,
     graph_row_len: int = 136,
+    amp_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, float]:
     """Encode arbitrary `(fp_rows, g_rows)` using `MoleculeTable` + `chunk_plan` -> `(N, D)` fp16 + gpu_s."""
     N = len(fp_rows)
@@ -355,7 +393,7 @@ def encode_molecules_cached(
         if device.type == "cuda":
             torch.cuda.synchronize()
         t0 = time.monotonic()
-        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        with torch.autocast(device.type, dtype=_amp_dtype(device, amp_dtype), enabled=device.type == "cuda"):
             z_m, z_mf, _, _, _ = model.encode_mol(
                 g_feat, g_kind, g_mol, g_bond_pos, g_bond, g_mol_tok, fp_idx, fp_val, fp_row, m,
                 graph_fn=graph_fn, return_formula=True,
@@ -380,6 +418,7 @@ def encode_molecules_packed_eval(
     device: torch.device,
     *,
     chunk: int = 1024,
+    amp_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     pm = PackedEvalMols(packed_dir, fp_sidecar_dir)
     z_m_list = []
@@ -388,7 +427,7 @@ def encode_molecules_packed_eval(
         sub_r = uniq_rows[a : a + chunk]
         g = pm.gather_molecules(sub_r, a_max=80, max_cuts=0, row_len=136)
         n_m = len(sub_r)
-        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        with torch.autocast(device.type, dtype=_amp_dtype(device, amp_dtype), enabled=device.type == "cuda"):
             zm, zmf, _, _, _ = model.encode_mol(
                 torch.from_numpy(g["g_feat"]).to(device),
                 torch.from_numpy(g["g_kind"]).to(device),
@@ -679,7 +718,7 @@ def eval_w1_full_db(
     q_disj = w1_in.queries.filter(pl.col("guarded") & ~pl.col("any_candidate_identity_donor"))
     rq = read_queries(ROOT / "data/splits/queries.parquet")
     store = SpectrumStore(ROOT / "data/corpus/spectra_store")
-    add_vocab = (ROOT / "data/corpus/spectra_store/adducts.txt").read_text().splitlines()
+    add_vocab = _load_adducts_vocab(store_dir=ROOT / "data/corpus/spectra_store")
     q_sp = rq.filter(pl.col("qid").is_in(q_disj["qid"].implode())).select("qid", "spectra", "mass")
     add_rows = []
     for qid, specs, mass in q_sp.iter_rows():
