@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -223,6 +224,88 @@ def _score_stagea_panel(
     return full_out, topk_eval, timing
 
 
+def _score_fixed_roster_under_panel_spectra(
+    roster_df: pl.DataFrame,
+    spectra_panel: str,
+    scorer: IsoDiffV3Fwd6v2Scorer,
+    mc,
+    mol_store: MolStore,
+    *,
+    top_k: int = 16,
+    max_scans: int = 16,
+) -> tuple[pl.DataFrame, dict[str, Any]]:
+    """Score an EXACT fixed `(qid, ik14, smiles)` candidate roster under `spectra_panel`'s spectra.
+
+    Never inner-joins another panel's candidate table and never zero-fills missing candidates:
+    every query in `roster_df` is scored on the exact same candidates for apples-to-apples SwapGuard.
+    """
+    t0 = time.monotonic()
+    work = roster_df.select("qid", "ik14", "smiles").with_row_index("__rid")
+    uniq_smis = work["smiles"].drop_nulls().unique().to_list()
+    found = mc.found(pl.Series("smiles", uniq_smis, dtype=pl.String))
+    uniq_mc = np.sort(found["row"].unique().to_numpy().astype(np.int64))
+    ms_to_local = {int(r): loc_i for loc_i, r in enumerate(uniq_mc)}
+    smi_to_ms_idx = dict(zip(found["smiles"].to_list(), found["row"].to_list(), strict=True))
+    gathered = GatheredStore(mol_store, uniq_mc)
+
+    q_to_sps, raw_store, q_path = _load_panel_spectrum_store(spectra_panel)
+    if spectra_panel == "sg_perm":
+        actual_sg_sha = _sha256_file(q_path)
+        if actual_sg_sha != EXPECTED_SG_PERM_SHA256:
+            raise RuntimeError(f"FAIL-CLOSED sg_perm donor SHA mismatch: {actual_sg_sha} != {EXPECTED_SG_PERM_SHA256}")
+
+    qids_present = work["qid"].unique(maintain_order=True).to_list()
+    q_scans = {int(q): _cap_scans(q_to_sps.get(int(q), []), raw_store, max_scans=max_scans) for q in qids_present}
+    unique_scans = np.array(sorted({s for sc in q_scans.values() for s in sc}), dtype=np.int64)
+    packed_spectra = build_full_spectra(raw_store, unique_scans)
+    scan_to_slot = {int(s): i for i, s in enumerate(unique_scans.tolist())}
+
+    bags: list[tuple[np.ndarray, np.ndarray]] = []
+    bag_rids: list[np.ndarray] = []
+    for (qid,), grp in work.group_by("qid", maintain_order=True):
+        q_int = int(qid)
+        rids = grp["__rid"].to_numpy()
+        smis = grp["smiles"].to_list()
+        loc_rows = [
+            ms_to_local[int(smi_to_ms_idx[s])]
+            for s in smis
+            if smi_to_ms_idx.get(s) is not None and int(smi_to_ms_idx[s]) in ms_to_local
+        ]
+        keep_mask = [smi_to_ms_idx.get(s) is not None and int(smi_to_ms_idx[s]) in ms_to_local for s in smis]
+        rids_ok = rids[np.asarray(keep_mask, dtype=bool)]
+        sc_slots = np.asarray([scan_to_slot[s] for s in q_scans.get(q_int, []) if s in scan_to_slot], dtype=np.int64)
+        if len(loc_rows) >= 2 and len(sc_slots) >= 1:
+            bags.append((np.asarray(loc_rows, dtype=np.int64), sc_slots))
+            bag_rids.append(rids_ok)
+
+    t_gpu0 = time.monotonic()
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    bag_outs = scorer.score_bags(gathered, packed_spectra, bags, max_k=top_k)
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    gpu_s = time.monotonic() - t_gpu0
+
+    n_all = work.height
+    iso_delta = np.full(n_all, np.nan, dtype=np.float64)
+    iso_gate = np.full(n_all, np.nan, dtype=np.float64)
+    for rids_ok, out in zip(bag_rids, bag_outs, strict=True):
+        iso_delta[rids_ok] = out["delta_score"]
+        iso_gate[rids_ok] = out["gate"]
+
+    out_df = work.select("qid", "ik14").with_columns(
+        pl.Series("isodiff_v3_delta", iso_delta, dtype=pl.Float64),
+        pl.Series("isodiff_v3_gate", iso_gate, dtype=pl.Float64),
+    )
+    return out_df, {
+        "n_rows": int(n_all),
+        "n_queries": int(len(qids_present)),
+        "n_bags_scored": int(len(bags)),
+        "gpu_s": round(gpu_s, 2),
+        "wall_s": round(time.monotonic() - t0, 2),
+    }
+
+
 def _eval_w1_c2_all5_misses(w1_ev: pl.DataFrame, w1_own: pl.DataFrame) -> dict[str, Any]:
     """Measure exact IsoDiff-v3-Fwd6v2 rescue rate on W1 C2 queries missed at Rank 1 by ALL 5 pointwise engines."""
     su33_df = pl.read_parquet(DEFAULT_SU33_SDELTA_DIR / "export/w1.parquet")
@@ -288,6 +371,12 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--top-k", type=int, default=16)
     ap.add_argument("--max-scans", type=int, default=16)
+    ap.add_argument(
+        "--reuse-from",
+        type=Path,
+        default=None,
+        help="Optional prior eval dir with verified SHA-256 per-panel parquets to reuse unchanged panels",
+    )
     args = ap.parse_args()
 
     out_dir = check_unsealed(args.out_dir)
@@ -312,17 +401,58 @@ def main() -> None:
         full_by_panel: dict[str, pl.DataFrame] = {}
         per_slate_sha: dict[str, str] = {}
 
+        prior_rep = None
+        if args.reuse_from is not None:
+            rep_p = check_unsealed(args.reuse_from) / "eval_report.json"
+            prior_rep = json.loads(rep_p.read_text())
+            if str(Path(prior_rep["ckpt"]).resolve()) != str(args.ckpt.resolve()):
+                raise RuntimeError("FAIL-CLOSED --reuse-from checkpoint mismatch!")
+            if int(prior_rep.get("top_k", -1)) != int(args.top_k):
+                raise RuntimeError("FAIL-CLOSED --reuse-from top_k mismatch!")
+
         for panel in PANELS:
-            print(f"[eval] Scoring {panel} (Top-{args.top_k})...", flush=True)
-            # Score every panel independently using its OWN spectrum-conditioned fwd6v2 Top-K
-            # (zero leaking of sg_right's Top-K into sg_perm, and 100% of all 500 sg_perm queries scored!)
-            full_df, topk_df, tm = _score_stagea_panel(
-                panel, scorer, mc, ms, top_k=args.top_k, max_scans=args.max_scans
-            )
-            full_by_panel[panel] = full_df
-            topk_by_panel[panel] = topk_df
-            timings[panel] = tm
-            print(f"  [{panel}] {json.dumps(tm)}", flush=True)
+            reused = False
+            if prior_rep is not None:
+                prior_pq = check_unsealed(args.reuse_from) / "isodiff_scores" / f"{panel}.parquet"
+                rec_sha = (prior_rep.get("per_slate_sha256") or {}).get(panel)
+                if prior_pq.is_file() and rec_sha and _sha256_file(prior_pq) == rec_sha:
+                    full_df = pl.read_parquet(prior_pq)
+                    fwd6_df = pl.read_parquet(FWD6V2_SCORES_DIR / f"{panel}.parquet", columns=["qid", "ik14", "fwd6v2_lce_bilat"])
+                    topk_df = (
+                        full_df.join(fwd6_df, on=["qid", "ik14"], how="left")
+                        .with_columns(pl.col("fwd6v2_lce_bilat").fill_null(-1e9))
+                        .sort(["qid", "fwd6v2_lce_bilat", "ik14"], descending=[False, True, False])
+                        .group_by("qid", maintain_order=True)
+                        .head(args.top_k)
+                        .rename({"fwd6v2_lce_bilat": "fwd6_ll"})
+                    )
+                    full_by_panel[panel] = full_df
+                    topk_by_panel[panel] = topk_df
+                    timings[panel] = dict((prior_rep.get("timings") or {}).get(panel) or {"panel": panel, "reused": True})
+                    reused = True
+                    print(f"[eval] Reused SHA-256-verified {panel} ({full_df.height} rows)", flush=True)
+            if not reused:
+                print(f"[eval] Scoring {panel} (Top-{args.top_k})...", flush=True)
+                full_df, topk_df, tm = _score_stagea_panel(
+                    panel, scorer, mc, ms, top_k=args.top_k, max_scans=args.max_scans
+                )
+                full_by_panel[panel] = full_df
+                topk_by_panel[panel] = topk_df
+                timings[panel] = tm
+                print(f"  [{panel}] {json.dumps(tm)}", flush=True)
+
+        # Dedicated Fixed-Roster SwapGuard Control: score sg_right's EXACT Top-16 candidate roster
+        # under sg_perm's donor-permuted spectra (ZERO inner-join dropping, ZERO zero-filling!)
+        sg_right_stagea = _load_stagea_candidates("sg_right").select("qid", "ik14", "smiles").unique(["qid", "ik14"])
+        sg_right_roster = topk_by_panel["sg_right"].select("qid", "ik14", "isodiff_v3_delta", "isodiff_v3_gate").join(
+            sg_right_stagea, on=["qid", "ik14"], how="inner"
+        )
+        print(f"[eval] Running fixed-roster SwapGuard control ({sg_right_roster['qid'].n_unique()}q, {sg_right_roster.height} rows)...", flush=True)
+        fixed_perm_df, fixed_tm = _score_fixed_roster_under_panel_spectra(
+            sg_right_roster, "sg_perm", scorer, mc, ms, top_k=args.top_k, max_scans=args.max_scans
+        )
+        timings["sg_fixed_roster_perm"] = fixed_tm
+        print(f"  [sg_fixed_roster_perm] {json.dumps(fixed_tm)}", flush=True)
 
         peak_vram_gib = round(torch.cuda.max_memory_reserved(device) / 2**30, 3) if device.type == "cuda" else 0.0
 
@@ -365,22 +495,60 @@ def main() -> None:
             .with_columns((pl.col("metric_key") == pl.col("truth_key")).fill_null(False).alias("is_true"))
         )
 
-        # Spearman rho between sg_right and sg_perm delta_score per query
-        rhos = []
-        r_abs, p_abs = [], []
-        sg_join = full_by_panel["sg_right"].join(full_by_panel["sg_perm"], on=["qid", "ik14"], how="inner", suffix="_p")
-        for _, g in sg_join.group_by("qid"):
-            dr = g["isodiff_v3_delta"].to_numpy()
-            dp = g["isodiff_v3_delta_p"].to_numpy()
-            nz = (np.abs(dr) > 1e-9) | (np.abs(dp) > 1e-9)
-            if nz.sum() >= 3:
-                r_abs.append(float(np.abs(dr[nz]).mean()))
-                p_abs.append(float(np.abs(dp[nz]).mean()))
-                if np.std(dr[nz]) > 1e-9 and np.std(dp[nz]) > 1e-9:
-                    rho = float(spearmanr(dr[nz], dp[nz]).statistic)
-                    if np.isfinite(rho):
-                        rhos.append(rho)
+        # Fail-closed finite Spearman correlation helper (NEVER turns empty set into 0.0!)
+        def _pair_rho_stats(df_r: pl.DataFrame, df_p: pl.DataFrame, *, require_finite_both: bool = False) -> dict[str, Any]:
+            rhos_l, r_abs_l, p_abs_l = [], [], []
+            sj = df_r.select("qid", "ik14", "isodiff_v3_delta").join(
+                df_p.select("qid", "ik14", pl.col("isodiff_v3_delta").alias("isodiff_v3_delta_p")),
+                on=["qid", "ik14"],
+                how="inner",
+            )
+            for _, g in sj.group_by("qid"):
+                dr = g["isodiff_v3_delta"].to_numpy()
+                dp = g["isodiff_v3_delta_p"].to_numpy()
+                ok = np.isfinite(dr) & np.isfinite(dp)
+                if not require_finite_both:
+                    ok = ok & ((np.abs(dr) > 1e-9) | (np.abs(dp) > 1e-9))
+                if ok.sum() >= 3:
+                    r_abs_l.append(float(np.abs(dr[ok]).mean()))
+                    p_abs_l.append(float(np.abs(dp[ok]).mean()))
+                    if np.std(dr[ok]) > 1e-9 and np.std(dp[ok]) > 1e-9:
+                        r = float(spearmanr(dr[ok], dp[ok]).statistic)
+                        if math.isfinite(r):
+                            rhos_l.append(r)
+            med_r = round(float(np.median(rhos_l)), 5) if rhos_l else float("nan")
+            r_m = round(float(np.mean(r_abs_l)), 5) if r_abs_l else float("nan")
+            p_m = round(float(np.mean(p_abs_l)), 5) if p_abs_l else float("nan")
+            supp = round(r_m / max(1e-6, p_m), 2) if (math.isfinite(r_m) and math.isfinite(p_m)) else float("nan")
+            return {
+                "n_comparable_qids": len(rhos_l),
+                "med_rho": med_r,
+                "right_mean_abs_delta": r_m,
+                "perm_mean_abs_delta": p_m,
+                "suppression_ratio": supp,
+            }
+
+        indep_rho = _pair_rho_stats(full_by_panel["sg_right"], full_by_panel["sg_perm"], require_finite_both=False)
+        fixed_rho = _pair_rho_stats(sg_right_roster, fixed_perm_df, require_finite_both=True)
+
+        # Explicit active IsoDiff coverage (queries with gate > 0 & non-zero delta)
+        def _count_active_qids(df_s: pl.DataFrame) -> int:
+            act = (
+                df_s.group_by("qid")
+                .agg(
+                    max_g=pl.col("isodiff_v3_gate").max(),
+                    max_d=pl.col("isodiff_v3_delta").abs().max(),
+                )
+                .filter((pl.col("max_g") > 0.0) & (pl.col("max_d") > 1e-9))
+            )
+            return int(act.height)
+
+        n_active_right = _count_active_qids(full_by_panel["sg_right"])
+        n_active_perm = _count_active_qids(full_by_panel["sg_perm"])
+        n_active_fixed_perm = _count_active_qids(fixed_perm_df)
+
         sg_perm_metrics = _standalone_metrics(sg_p_ev)
+
         # Full-slate MRR@25 across ALL 500 sg_right and ALL 500 sg_perm queries (apples-to-apples 100% coverage!)
         def _full_slate_mrr25(panel_name: str, col: str) -> tuple[float, int]:
             df_f = (
@@ -403,12 +571,22 @@ def main() -> None:
 
         sg_right_full_mrr25, n_sg_right_q = _full_slate_mrr25("sg_right", "isodiff_v3_score")
         sg_perm_full_mrr25, n_sg_perm_q = _full_slate_mrr25("sg_perm", "isodiff_v3_score")
-        med_rho_val = round(float(np.median(rhos)), 5) if rhos else 0.0
+        active_cov_right = round(n_active_right / max(1, n_sg_right_q), 5)
+        active_cov_perm = round(n_active_perm / max(1, n_sg_perm_q), 5)
+
+        med_rho_val = float(indep_rho["med_rho"])
+        fixed_med_rho_val = float(fixed_rho["med_rho"])
         sg_passed = (
             (n_sg_right_q == 500)
             and (n_sg_perm_q == 500)
+            and (active_cov_right >= 0.95)
+            and (active_cov_perm >= 0.95)
             and (sg_perm_full_mrr25 <= 0.100)
+            and math.isfinite(med_rho_val)
             and (abs(med_rho_val) <= 0.250)
+            and math.isfinite(fixed_med_rho_val)
+            and (int(fixed_rho["n_comparable_qids"]) >= 400)
+            and (abs(fixed_med_rho_val) <= 0.250)
         )
         gate2 = {
             "sg_right_standalone": _standalone_metrics(sg_r_ev),
@@ -417,10 +595,21 @@ def main() -> None:
             "sg_perm_full_mrr25": sg_perm_full_mrr25,
             "n_sg_right_queries": n_sg_right_q,
             "n_sg_perm_queries": n_sg_perm_q,
-            "standalone_med_rho": med_rho_val,
-            "right_mean_abs_delta": round(float(np.mean(r_abs)), 5) if rhos else 0.0,
-            "perm_mean_abs_delta": round(float(np.mean(p_abs)), 5) if rhos else 0.0,
-            "suppression_ratio": round(float(np.mean(r_abs)) / max(1e-6, float(np.mean(p_abs))), 2) if r_abs else 0.0,
+            "n_active_isodiff_right": n_active_right,
+            "n_active_isodiff_perm": n_active_perm,
+            "n_active_fixed_roster_perm": n_active_fixed_perm,
+            "active_coverage_right": active_cov_right,
+            "active_coverage_perm": active_cov_perm,
+            "standalone_med_rho": indep_rho["med_rho"],
+            "standalone_n_comparable_qids": indep_rho["n_comparable_qids"],
+            "right_mean_abs_delta": indep_rho["right_mean_abs_delta"],
+            "perm_mean_abs_delta": indep_rho["perm_mean_abs_delta"],
+            "suppression_ratio": indep_rho["suppression_ratio"],
+            "fixed_roster_med_rho": fixed_rho["med_rho"],
+            "fixed_roster_n_comparable_qids": fixed_rho["n_comparable_qids"],
+            "fixed_roster_right_mean_abs_delta": fixed_rho["right_mean_abs_delta"],
+            "fixed_roster_perm_mean_abs_delta": fixed_rho["perm_mean_abs_delta"],
+            "fixed_roster_suppression_ratio": fixed_rho["suppression_ratio"],
             "diff_check": sg_diff,
             "passed": sg_passed,
         }
