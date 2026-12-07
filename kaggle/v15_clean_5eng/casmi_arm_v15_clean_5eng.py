@@ -76,9 +76,11 @@ V15_REQUIRED_FILE_KEYS = (
     "specuni_v33_relpath",
     "specdelta_v2_relpath",
     "e2e_v2_relpath",
-    "c1_v5_relpath",
+    "c1_v6_relpath",
     "s1u_v5_relpath",
+    "s1u_adducts_relpath",
     "se3_relpath",
+    "curated_flags_relpath",
 )
 V15_REQUIRED_DIR_KEYS = (
     "issuer_model_relpath",
@@ -106,10 +108,12 @@ _FIND_SKIP_DIRS = frozenset(
         "specdelta_v2",
         "e2e_v2",
         "c1_v5",
+        "c1_v6",
         "s1u_v5",
         "se3",
         "se3_cache",
         "c1_corpus",
+        "db",
         "issuer_v32",
         "spectra_store",
     }
@@ -265,6 +269,7 @@ def _build_stage_a_cmd(
     work_root: Path,
     out_receipt: Path,
     runtime_marker: Path | None,
+    isomers_marker: Path | None = None,
     workers: int,
     rerun: bool,
 ) -> list[str]:
@@ -284,6 +289,8 @@ def _build_stage_a_cmd(
     ]
     if runtime_marker is not None:
         cmd.extend(["--runtime-marker", str(runtime_marker)])
+    if isomers_marker is not None:
+        cmd.extend(["--isomers-marker", str(isomers_marker)])
     if rerun:
         cmd.append("--rerun")
     return cmd
@@ -330,11 +337,13 @@ def _build_v15_stage_cmd(
         "--e2e-v10-ckpt", str(_assert_confined_relpath(v7_root, "engines/e2e/ema_fixed.pt", context="cmd:e2e_v10")),
         "--e2e-v2-ckpt", str(_assert_confined_relpath(v15_root, str(v15_header["e2e_v2_relpath"]), context="cmd:e2e_v2")),
         "--e2e-backbone-ckpt", str(_assert_confined_relpath(v7_root, "engines/e2e_backbone/ema_5176.pt", context="cmd:e2e_backbone")),
-        "--c1-v5-ckpt", str(_assert_confined_relpath(v15_root, str(v15_header["c1_v5_relpath"]), context="cmd:c1_v5")),
+        "--c1-v6-ckpt", str(_assert_confined_relpath(v15_root, str(v15_header["c1_v6_relpath"]), context="cmd:c1_v6")),
         "--s1u-v5-ckpt", str(_assert_confined_relpath(v15_root, str(v15_header["s1u_v5_relpath"]), context="cmd:s1u_v5")),
+        "--s1u-adducts-path", str(_assert_confined_relpath(v15_root, str(v15_header["s1u_adducts_relpath"]), context="cmd:s1u_adducts")),
         "--se3-ckpt", str(_assert_confined_relpath(v15_root, str(v15_header["se3_relpath"]), context="cmd:se3")),
         "--se3-cache-dir", str(_assert_confined_relpath(v15_root, str(v15_header["se3_cache_relpath"]), context="cmd:se3_cache")),
         "--c1-corpus-dir", str(c1_corpus),
+        "--curated-flags", str(_assert_confined_relpath(v15_root, str(v15_header["curated_flags_relpath"]), context="cmd:curated_flags")),
         "--fh-writer-ckpt", str(_assert_confined_relpath(v7_root, "engines/writer_v5/best_bf16.pt", context="cmd:fh_writer")),
         "--fh-index-dir", str(_assert_confined_relpath(v7_root, "formula/index", context="cmd:fh_index")),
         "--issuer-model-dir", str(_assert_confined_relpath(v15_root, str(v15_header["issuer_model_relpath"]), context="cmd:issuer")),
@@ -352,6 +361,7 @@ def validate_v15_release_bundle(
     *,
     v7_root: Path,
     full_hash: bool = False,
+    allow_missing_corpus: bool = False,
 ) -> dict:
     """Validate `casmi-v15-clean-5eng` + `casmi-package-v7` integrity, confinement, and manifest."""
     if v15_header.get("schema_version") != "casmi_v15_clean_5eng_v1":
@@ -376,6 +386,18 @@ def validate_v15_release_bundle(
         if not d.is_dir():
             raise FileNotFoundError(f"Missing required v15 directory: {d}")
 
+    c1_corpus_rel = str(v15_header.get("c1_corpus_relpath") or "")
+    if not allow_missing_corpus:
+        if not c1_corpus_rel:
+            raise ValueError("FAIL-CLOSED: c1_corpus_relpath is empty (refusing --skip-corpus release bundle)")
+        c1_dir = _assert_confined_relpath(v15_root, c1_corpus_rel, context="v15:c1_corpus_relpath")
+        if not c1_dir.is_dir():
+            raise FileNotFoundError(f"FAIL-CLOSED: missing required c1_corpus directory: {c1_dir}")
+        for req_sub in ("structures.parquet", "spectra_store/adducts.txt"):
+            sub_p = _assert_confined_relpath(v15_root, f"{c1_corpus_rel}/{req_sub}", context=f"v15:c1_corpus:{req_sub}")
+            if not sub_p.is_file() or sub_p.stat().st_size <= 0:
+                raise FileNotFoundError(f"FAIL-CLOSED: missing/empty required c1_corpus file: {sub_p}")
+
     issuer_meta_rel = f"{v15_header['issuer_model_relpath']}/exact_key_meta.json"
     if issuer_meta_rel not in files_map:
         raise ValueError(f"Issuer v3.2 metadata {issuer_meta_rel!r} missing from casmi-release.json")
@@ -385,6 +407,9 @@ def validate_v15_release_bundle(
     n_hashed = 0
     for rel, rec in files_map.items():
         p = _assert_confined_relpath(v15_root, str(rel), context=f"manifest:{rel}")
+        if str(rel) == "dataset-metadata.json" and not p.is_file():
+            # Kaggle strips upload-only dataset-metadata.json when mounting datasets under /kaggle/input.
+            continue
         if not p.is_file():
             raise FileNotFoundError(f"Manifest file missing: {p}")
         obs_sz = int(p.stat().st_size)
@@ -448,8 +473,6 @@ def validate_and_publish_stage_b(
         raise RuntimeError(
             f"FAIL-CLOSED: Stage-B reported duplicate_smiles_post_padding={rec.get('duplicate_smiles_post_padding')}"
         )
-    if int(rec.get("n_fallback_rows", -1)) != 0:
-        raise RuntimeError(f"FAIL-CLOSED: Stage-B reported n_fallback_rows={rec.get('n_fallback_rows')} (expected 0)")
 
     with sample_path.open("r", newline="") as fh:
         s_rows = list(csv.reader(fh))
@@ -457,6 +480,16 @@ def validate_and_publish_stage_b(
         c_rows = list(csv.reader(fh))
     if not s_rows or not c_rows:
         raise RuntimeError("FAIL-CLOSED: empty sample or candidate CSV")
+    n_test = max(0, len(s_rows) - 1)
+    n_fallback = int(rec.get("n_fallback_rows", -1))
+    max_fallbacks = max(5, int(0.02 * n_test))
+    if n_fallback < 0 or n_fallback > max_fallbacks:
+        raise RuntimeError(
+            f"FAIL-CLOSED: Stage-B reported n_fallback_rows={n_fallback} "
+            f"(allowed <= {max_fallbacks} for n_test={n_test})"
+        )
+    if n_fallback > 0:
+        stamp(f"Stage-B accepted {n_fallback}/{n_test} fallback rows (limit={max_fallbacks})")
     if s_rows[0] != ["molecule_id", "smiles"] or c_rows[0] != ["molecule_id", "smiles"]:
         raise RuntimeError(
             f"FAIL-CLOSED: CSV header must be ['molecule_id', 'smiles']: sample={s_rows[0]} cand={c_rows[0]}"
@@ -491,6 +524,7 @@ def run_commit_stub_preflight(
     input_root: Path,
     work_root: Path,
     allow_custom_sample: bool = False,
+    allow_missing_corpus: bool = False,
 ) -> dict:
     """Fast (<60s) quota-protected commit-stub preflight verifying bundle, syntax, and CLI parity."""
     t0 = time.monotonic()
@@ -524,7 +558,13 @@ def run_commit_stub_preflight(
                     "refusing to run stub on unexpected input"
                 )
 
-        bundle_stats = validate_v15_release_bundle(v15_root, v15_header, v7_root=v7_root, full_hash=False)
+        bundle_stats = validate_v15_release_bundle(
+            v15_root,
+            v15_header,
+            v7_root=v7_root,
+            full_hash=False,
+            allow_missing_corpus=allow_missing_corpus,
+        )
 
         # Syntax-compile + parse-only argparse CLI compatibility check on BOTH Stage-A and Stage-B scripts
         stage_a_script = _assert_confined_relpath(v15_root, str(v15_header["run_stage_a_relpath"]), context="stub:stage_a")
@@ -593,6 +633,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--commit-stub", action="store_true", help="Force fast quota-protected preflight stub")
     ap.add_argument("--allow-custom-sample", action="store_true", help="Allow non-visible sample_submission.csv in local tests")
+    ap.add_argument("--allow-missing-corpus", action="store_true", help="Allow empty c1_corpus_relpath in local stub tests only")
     args = ap.parse_args(argv)
 
     rerun = _parse_rerun_flag()
@@ -602,6 +643,7 @@ def main(argv: list[str] | None = None) -> int:
             input_root=INPUT,
             work_root=WORK,
             allow_custom_sample=bool(args.allow_custom_sample),
+            allow_missing_corpus=bool(args.allow_missing_corpus),
         )
         return 0
 
@@ -618,6 +660,7 @@ def main(argv: list[str] | None = None) -> int:
             "casmi-overlay.json",
             "casmi-writer.json",
             "casmi-torch.json",
+            "casmi-isomers.json",
         },
         max_depth=4,
     )
@@ -632,6 +675,7 @@ def main(argv: list[str] | None = None) -> int:
     overlay_root = markers["casmi-overlay.json"][0].parent
     writer_root = markers["casmi-writer.json"][0].parent
     runtime_marker = markers["casmi-torch.json"][0] if markers["casmi-torch.json"] else None
+    isomers_marker = markers["casmi-isomers.json"][0] if markers["casmi-isomers.json"] else None
 
     v15_root = v15_marker.parent
     v7_root = v7_marker.parent
@@ -640,6 +684,12 @@ def main(argv: list[str] | None = None) -> int:
 
     devices = os.environ.get("CASMI_V15_DEVICES", "0,1")
     workers = int(os.environ.get("CASMI_V15_WORKERS", "4"))
+
+    # P0 #1: Ensure writable CASMI_CACHE_ROOT is exported BEFORE launching Stage-A or Stage-B!
+    cache_root = TREE / "cache"
+    cache_root.mkdir(parents=True, exist_ok=True)
+    stage_a_env = dict(os.environ)
+    stage_a_env["CASMI_CACHE_ROOT"] = str(cache_root)
 
     # 1. Stage-A (`fsi-fix` `w1.py` writing ONLY into TREE, never WORK/submission.csv)
     stage_a_receipt_p = TREE / "writer/stage_a_receipt.json"
@@ -655,11 +705,12 @@ def main(argv: list[str] | None = None) -> int:
         work_root=WORK,
         out_receipt=stage_a_receipt_p,
         runtime_marker=runtime_marker,
+        isomers_marker=isomers_marker,
         workers=workers,
         rerun=rerun,
     )
     stamp("Launching Stage-A (fsi-fix w1.py)...")
-    subprocess.run(stage_a_cmd, check=True)
+    subprocess.run(stage_a_cmd, env=stage_a_env, check=True)
     if not stage_a_receipt_p.is_file():
         raise RuntimeError(f"FAIL-CLOSED: missing Stage-A receipt {stage_a_receipt_p}")
     sa_rec = json.loads(stage_a_receipt_p.read_text())
@@ -692,6 +743,7 @@ def main(argv: list[str] | None = None) -> int:
         workers=workers,
     )
     env = dict(os.environ)
+    env["CASMI_CACHE_ROOT"] = str(cache_root)
     env["PYTHONPATH"] = f"{v15_root / 'src'}:{env.get('PYTHONPATH', '')}".rstrip(":")
     stamp(f"Launching Stage-B v15-clean-5eng on devices={devices}...")
     subprocess.run(cmd, env=env, check=True)

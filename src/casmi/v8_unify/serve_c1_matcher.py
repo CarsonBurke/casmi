@@ -835,12 +835,20 @@ def score_c1_matcher_live(
 
     n_boosted_rows = int((boost_arr > 0.0).sum())
     n_boosted_qids = int(c1_boost.filter(pl.col("_c1_boost") > 0.0)["qid"].n_unique())
+    n_has_graph = (
+        int(c1_df["c1_has_graph"].cast(pl.Boolean).fill_null(False).sum())
+        if (not c1_df.is_empty() and "c1_has_graph" in c1_df.columns)
+        else 0
+    )
+    frac_has_graph = round(float(n_has_graph) / max(1, int(c1_df.height)), 4) if not c1_df.is_empty() else 0.0
     telemetry = {
         "wall_s": round(time.monotonic() - t0, 3),
         "peak_vram_gib": round(peak_vram_bytes / (1024**3), 4),
         "model": meta,
         **pair_stats,
         "n_cand_bags": int(c1_df.height),
+        "n_has_graph": n_has_graph,
+        "frac_has_graph": frac_has_graph,
         "n_boosted_rows": n_boosted_rows,
         "n_boosted_qids": n_boosted_qids,
         "max_boost": round(float(boost_arr.max()), 4) if n_rows else 0.0,

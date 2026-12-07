@@ -45,6 +45,7 @@ from casmi.specuni.data import (
     DOMAIN_REBALANCE_WEIGHTS,
     ROOT,
     FastBagPacker,
+    apply_single_scan_bag_dropout,
     compute_adduct_bag_weights,
     compute_domain_bag_weights,
     pack_corpus_mols_for_graphormer,
@@ -473,6 +474,7 @@ class _PrefetchBatches:
         libopen2_absent_frac: float = 0.15,
         libopen2_cross_formula_prob: float = 0.40,
         libopen2_tanimoto_hard_frac: float = 0.55,
+        single_scan_drop_prob: float = 0.0,
     ):
         import queue
         import threading
@@ -593,6 +595,8 @@ class _PrefetchBatches:
                                             tanimoto_hard_frac=libopen2_tanimoto_hard_frac,
                                         )
                                     )
+                                if single_scan_drop_prob > 0.0:
+                                    bb_local = apply_single_scan_bag_dropout(bb_local, single_scan_drop_prob, w_rng)
                                 return _pk.pack(bb_local, c_max=c_max, s_max=s_max, perm_b=lo2_perm_b, pin=pin)
 
                             futs.append(self._pool.submit(_sample_and_pack_lo2))
@@ -602,6 +606,8 @@ class _PrefetchBatches:
                                 hn_order = rng.permutation(len(hn_bags))
                                 hn_ptr = 0
                             bb = [_shuffle_bag_cands(hn_bags[int(i)], rng) for i in hn_order[hn_ptr : hn_ptr + batch_bags]]
+                            if single_scan_drop_prob > 0.0:
+                                bb = apply_single_scan_bag_dropout(bb, single_scan_drop_prob, rng)
                             hn_ptr += batch_bags
                             futs.append(
                                 self._pool.submit(hn_packer.pack, bb, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin)
@@ -647,6 +653,8 @@ class _PrefetchBatches:
                                         )
                                     else:
                                         bb_local.append(_shuffle_bag_cands(_bags[idx_val], w_rng))
+                                if single_scan_drop_prob > 0.0:
+                                    bb_local = apply_single_scan_bag_dropout(bb_local, single_scan_drop_prob, w_rng)
                                 return packer.pack(bb_local, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin)
 
                             futs.append(self._pool.submit(_sample_and_pack))
@@ -655,6 +663,8 @@ class _PrefetchBatches:
                                 order = _next_order(rng)
                                 ptr = 0
                             bb = [bags[int(i)] for i in order[ptr : ptr + batch_bags]]
+                            if single_scan_drop_prob > 0.0:
+                                bb = apply_single_scan_bag_dropout(bb, single_scan_drop_prob, rng)
                             ptr += batch_bags
                             futs.append(
                                 self._pool.submit(packer.pack, bb, c_max=c_max, s_max=s_max, perm_b=perm_b, pin=pin)
@@ -1287,6 +1297,10 @@ def run_stage2a(args: argparse.Namespace) -> None:
             bag_ce_drop_prob=float(getattr(args, "bag_ce_drop_prob", 0.0)),
             ce_drop_head1_only=bool(getattr(args, "ce_drop_head1_only", False)),
             ce_aux_weight=float(getattr(args, "ce_aux_weight", 0.15 if v9o else 0.0)),
+            intensity_warp_prob=float(getattr(args, "intensity_warp_prob", 0.0)),
+            intensity_warp_gamma_lo=float(getattr(args, "intensity_warp_gamma_lo", 0.6)),
+            intensity_warp_gamma_hi=float(getattr(args, "intensity_warp_gamma_hi", 1.6)),
+            free_score_scales=bool(getattr(args, "free_score_scales", False)),
             use_grammar_free_nl=bool(getattr(args, "use_grammar_free_nl", False)),
             grammar_free_dim=int(getattr(args, "grammar_free_dim", 128)),
             grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
@@ -1336,6 +1350,10 @@ def run_stage2a(args: argparse.Namespace) -> None:
             else:
                 ck = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
                 sd = ck.get("model", ck)
+                src_free = bool((ck.get("config") or {}).get("free_score_scales", False)) if isinstance(ck, dict) else False
+                if cfg.free_score_scales and not src_free and "beta_fwd_raw" in sd:
+                    # Do NOT inherit legacy -15.0 floor value (dead gradient ~3e-7) when unlocking free_score_scales!
+                    sd = {k: v for k, v in sd.items() if k != "beta_fwd_raw"}
                 cur_sd = model.state_dict()
                 skipped = [k for k, v in sd.items() if k in cur_sd and cur_sd[k].shape != v.shape]
                 if skipped:
@@ -1633,6 +1651,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             libopen2_absent_frac=libopen2_absent_frac,
             libopen2_cross_formula_prob=libopen2_cf_prob,
             libopen2_tanimoto_hard_frac=libopen2_th_frac,
+            single_scan_drop_prob=float(getattr(args, "single_scan_drop_prob", 0.0)),
         ),
         device,
     )
@@ -1679,7 +1698,9 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     fwd_perm_weight=float(getattr(args, "fwd_perm_weight", 0.0)) * perm_ramp,
                     p_sd_floor=0.05,
                     var_weight=1.0,
+                    aux_rcross_weight=float(getattr(args, "aux_rcross_weight", 0.35)),
                     aux_rcross0_weight=(cfg.recycle_aux_w if cfg.use_recycle else 0.0),
+                    aux_duel_weight=float(getattr(args, "aux_duel_weight", 0.20)),
                     ce_aux_weight=cfg.ce_aux_weight,
                     recip_partner_idx=meta.get("recip_partner_idx"),
                     recip_mate_bag=meta.get("recip_mate_bag"),
@@ -1710,6 +1731,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     "ce_aux": round(float(loss_out.l_ce_aux.item()), 4) if loss_out.l_ce_aux is not None else 0.0,
                     "recip": round(float(loss_out.l_recip.item()), 4) if loss_out.l_recip is not None else 0.0,
                     "beta_fwd": round(float(model.beta_fwd.item()), 4),
+                    "beta_duel": round(float(model.beta_duel.item()), 4),
                     "beta_ion": round(float(model.beta_ion.item()), 4),
                     "alpha_gf": round(float(model.grammar_free_nl.alpha_gf.item()), 4) if model.grammar_free_nl is not None else None,
                     "elapsed_s": round(time.monotonic() - t0, 1),
@@ -2667,6 +2689,13 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--min-lr", type=float, default=-1.0, help="Cosine floor LR (<0 uses 0.05 * lr)")
     sp_2a.add_argument("--warmup-steps", type=int, default=-1, help="Linear warmup steps (<0 uses min(400, total_steps // 10))")
     sp_2a.add_argument("--s3-perm-weight", type=float, default=0.25)
+    sp_2a.add_argument("--aux-rcross-weight", type=float, default=0.35)
+    sp_2a.add_argument("--aux-duel-weight", type=float, default=0.20)
+    sp_2a.add_argument("--single-scan-drop-prob", type=float, default=0.0, help="Training-only probability of dropping multi-scan bags down to 1 random scan")
+    sp_2a.add_argument("--intensity-warp-prob", type=float, default=0.0, help="Training-only per-scan power-law intensity warp probability")
+    sp_2a.add_argument("--intensity-warp-gamma-lo", type=float, default=0.6, help="Min power-law intensity warp exponent gamma")
+    sp_2a.add_argument("--intensity-warp-gamma-hi", type=float, default=1.6, help="Max power-law intensity warp exponent gamma")
+    sp_2a.add_argument("--free-score-scales", action=argparse.BooleanOptionalAction, default=False, help="Remove >=1.0 beta_fwd floor (softplus init 0.35) and add learnable beta_duel (init 1.0)")
     sp_2a.add_argument("--fwd-perm-weight", type=float, default=0.0, help="Shift-invariant SwapGuard anti-prior weight on Head-1 ll_fwd_perm")
     sp_2a.add_argument("--detach-fwd-from-list", action=argparse.BooleanOptionalAction, default=True, help="Detach Head-1 ll_fwd from L_list & L_recip (False enables true end-to-end Forward-v6b fine-tuning)")
     sp_2a.add_argument("--perm-ramp-start", type=int, default=400)

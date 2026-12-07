@@ -89,10 +89,25 @@ CLEAN_DB_PRIOR_COLS: tuple[str, ...] = (
     "pc_literature",
     "pc_synonyms",
     "pc_patents",
+    "pc_n_cids",
+    "coconut_organisms",
+    "lotus_organisms",
     "in_hmdb",
     "in_chebi",
     "in_lipidmaps",
     "in_npatlas",
+)
+
+_CLEAN_DB_NUMERIC_PRIOR_COLS: frozenset[str] = frozenset(
+    {
+        "np_likeness",
+        "pc_literature",
+        "pc_synonyms",
+        "pc_patents",
+        "pc_n_cids",
+        "coconut_organisms",
+        "lotus_organisms",
+    }
 )
 
 PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
@@ -102,7 +117,7 @@ PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
     "e2e_v10": "ec1d899a2f73d7b87c76b337c007c48dfac2b7e447c9ab0a5010732db42f6b73",
     "e2e_v2": "2e3d231af810e8a3e41dc7779963981f3e129407c8e59138e4fe409716c00b86",
     "e2e_backbone": "12f3d221af959ad0e904056f213ea2ddd0523d6e5497c43f47c70ae78e310337",
-    "c1_v5": "c16d8114f38d5466e17e4eac0a3ee98b64c494e873452ba5651bbbb34eddfcd6",
+    "c1_v6": "36f590dd74a68220d547ba2544d900be592d6df2d05ee7b0698630b8e5941b4c",
     "s1u_v5": "111b595656e68c0dbf41972e97b35f02d52d8cf1331cdc809e1a19603e12a6d3",
     "se3": "0fed3e62e52a814366c5ab829a2a3f6a3c694bab9c3ab3821704cd70fc6b7edc",
 }
@@ -138,7 +153,7 @@ class V15ServingConfig:
     e2e_v10_ckpt: Path
     e2e_v2_ckpt: Path
     e2e_backbone_ckpt: Path
-    c1_v5_ckpt: Path
+    c1_v6_ckpt: Path
     s1u_v5_ckpt: Path
     se3_ckpt: Path
     se3_cache_dir: Path
@@ -146,13 +161,16 @@ class V15ServingConfig:
     fh_writer_ckpt: Path
     fh_index_dir: Path
     issuer_model_dir: Path
+    s1u_adducts_path: Path | None = None
     db_structures_path: Path | None = None
+    curated_flags_path: Path | None = None
     k_db: int = 64
     k_edit: int = 16
     k_wri: int = 16
     e2e_max_scans: int = 16
     specuni_max_frags_per_unit: int = 120_000
     specuni_chunk_k: int = 24
+    specuni_batch_queries: int = 8
     specuni_top_k_duel: int = 32
     fwd6b_pair_budget: int = 256_000
     sdelta_top_m: int = 8
@@ -282,7 +300,7 @@ def verify_v15_checkpoint_provenance(cfg: V15ServingConfig) -> dict[str, Any]:
         "e2e_v10": cfg.e2e_v10_ckpt,
         "e2e_v2": cfg.e2e_v2_ckpt,
         "e2e_backbone": cfg.e2e_backbone_ckpt,
-        "c1_v5": cfg.c1_v5_ckpt,
+        "c1_v6": cfg.c1_v6_ckpt,
         "s1u_v5": cfg.s1u_v5_ckpt,
         "se3": cfg.se3_ckpt,
     }
@@ -414,6 +432,7 @@ def prepare_v15_stagea_slate(
     *,
     ranked_path: Path | None = None,
     db_structures_path: Path | None = None,
+    curated_flags_path: Path | None = None,
     k_db: int = 64,
     k_edit: int = 16,
     k_wri: int = 16,
@@ -424,8 +443,8 @@ def prepare_v15_stagea_slate(
     drop_forb = [c for c in slots_df.columns if c.lower() in FORBIDDEN_V15_COLS]
     clean_slots = slots_df.drop(drop_forb) if drop_forb else slots_df
 
-    # Compute canonical tautomer-free stereo-free metric_key BEFORE route capping so
-    # upstream duplicates never displace unique keys in any of the 64/16/16 route caps!
+    # Compute canonical tautomer-free stereo-free metric_key on unique SMILES BEFORE route capping so
+    # upstream raw aliases of one key can NEVER displace distinct keys in any 64/16/16 route cap!
     uniq_smis = clean_slots["smiles"].drop_nulls().unique().to_list()
     if uniq_smis:
         mkeys_arr = chem_metric_keys(uniq_smis, workers=min(int(workers), 4))
@@ -458,6 +477,17 @@ def prepare_v15_stagea_slate(
         slate = slate.with_columns(pl.lit("").alias("formula"))
     slate = _fill_missing_formulas_by_smiles(slate)
 
+    # Derive c2 `pmi = q - prior` when `aligned/serve.py` emitted `q` and `prior` without `pmi`.
+    if "q" in slate.columns and "prior" in slate.columns:
+        pmi_calc = pl.col("q").cast(pl.Float64) - pl.col("prior").cast(pl.Float64)
+        if "pmi" in slate.columns:
+            pmi_raw = pl.col("pmi").cast(pl.Float64)
+            slate = slate.with_columns(
+                pl.when(pmi_raw.is_not_null() & pmi_raw.is_finite()).then(pmi_raw).otherwise(pmi_calc).alias("pmi")
+            )
+        else:
+            slate = slate.with_columns(pmi_calc.alias("pmi"))
+
     # Attach clean DB structure priors ONLY (strictly allowlisted, ZERO `pc_sids` / `in_library`!).
     if db_structures_path is not None and db_structures_path.is_file():
         s_schema = set(pl.scan_parquet(db_structures_path).collect_schema().names())
@@ -477,10 +507,34 @@ def prepare_v15_stagea_slate(
                 slate = slate.drop(drop_existing)
             slate = slate.join(pri, on="ik14", how="left")
 
+    # Join curated DB flags (`in_hmdb`, `in_chebi`, `in_lipidmaps`, `in_npatlas`) from `curated_flags.parquet`.
+    eff_curated = curated_flags_path
+    if eff_curated is None and db_structures_path is not None:
+        cand_cf = db_structures_path.parent / "curated_flags.parquet"
+        if cand_cf.is_file():
+            eff_curated = cand_cf
+    if eff_curated is not None and eff_curated.is_file():
+        cf_schema = set(pl.scan_parquet(eff_curated).collect_schema().names())
+        cf_key = "ik14" if "ik14" in cf_schema else ("key" if "key" in cf_schema else None)
+        cf_cols = [c for c in ("in_hmdb", "in_chebi", "in_lipidmaps", "in_npatlas") if c in cf_schema]
+        if cf_key is not None and cf_cols:
+            need_keys_cf = slate.filter(pl.col("is_db")).select(pl.col("ik14")).unique().lazy()
+            cf_df = (
+                pl.scan_parquet(eff_curated)
+                .select([pl.col(cf_key).cast(pl.String).str.slice(0, 14).alias("ik14"), *[pl.col(c) for c in cf_cols]])
+                .join(need_keys_cf, on="ik14", how="semi")
+                .unique("ik14", keep="first")
+                .collect(engine="streaming")
+            )
+            drop_cf = [c for c in cf_cols if c in slate.columns]
+            if drop_cf:
+                slate = slate.drop(drop_cf)
+            slate = slate.join(cf_df, on="ik14", how="left")
+
     # Zero-fill clean DB prior columns on non-DB rows.
     prior_exprs: list[pl.Expr] = []
     for c in CLEAN_DB_PRIOR_COLS:
-        if c in ("np_likeness", "pc_literature", "pc_synonyms", "pc_patents"):
+        if c in _CLEAN_DB_NUMERIC_PRIOR_COLS:
             if c in slate.columns:
                 prior_exprs.append(
                     pl.when(pl.col("is_db")).then(pl.col(c).cast(pl.Float64).fill_null(0.0)).otherwise(0.0).alias(c)
@@ -570,7 +624,7 @@ def _apply_intact_top32_duel(
 
     Matches `scripts/specworld/score_equal_stagea_physics.py:908-964` exactly:
     selects Top-`top_k` finalists per heavy query strictly by exact chunk-independent
-    `score_no_duel = specuni_score - specuni_s_duel` (deterministic tie-break by `ik14` ascending),
+    `score_no_duel = specuni_score - beta_duel * specuni_s_duel` (deterministic tie-break by `ik14` ascending),
     runs ONE intact forward pass per heavy query, and sets non-finalists outside Top-`top_k` to
     `specuni_score = score_no_duel` and `specuni_s_duel = NaN` so ZERO rows ever carry
     chunk-dependent duel scores.
@@ -581,9 +635,13 @@ def _apply_intact_top32_duel(
     unsplit = scored_df.filter(~pl.col("qid").is_in(list(hset)))
     heavy_base = scored_df.filter(pl.col("qid").is_in(list(hset)))
 
+    beta_duel = float(model.beta_duel.detach().cpu().item()) if hasattr(model, "beta_duel") else 1.0
     ranked = (
         heavy_base.with_columns(
-            (pl.col("specuni_score").cast(pl.Float64) - pl.col("specuni_s_duel").cast(pl.Float64)).alias("_no_duel")
+            (
+                pl.col("specuni_score").cast(pl.Float64)
+                - beta_duel * pl.col("specuni_s_duel").cast(pl.Float64)
+            ).alias("_no_duel")
         )
         .sort(["qid", "_no_duel", "ik14"], descending=[False, True, False])
         .with_columns(pl.int_range(1, pl.len() + 1).over("qid").alias("_rk"))
@@ -610,7 +668,7 @@ def _apply_intact_top32_duel(
         spec_dir,
         device,
         id_col="qid",
-        batch_queries=1,
+        batch_queries=max(1, min(4, len(hset))),
         chunk_k=int(top_k),
         denoise_mode=dmode,
         store=gs,
@@ -634,6 +692,7 @@ def _score_specuni_v33_live(
     *,
     max_frags_per_unit: int = 120_000,
     chunk_k: int = 24,
+    batch_queries: int = 8,
     top_k_duel: int = 32,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
     """Score `SpecUni v33-AliasClean` in FP16 with `cap120k + chunk_k=24` + intact Top-32 duel."""
@@ -674,30 +733,45 @@ def _score_specuni_v33_live(
                 spec_dir,
                 device,
                 id_col="qid",
-                batch_queries=1,
+                batch_queries=max(1, int(batch_queries)),
                 chunk_k=int(chunk_k),
                 denoise_mode=dmode,
                 store=gs,
                 overflow_stats=ov,
             )
         )
-    for ch in heavy_chunks:
-        parts.append(
-            score_specuni_panel(
-                model,
-                qdf,
-                ch,
-                spec_dir,
-                spec_dir,
-                device,
-                id_col="qid",
-                batch_queries=1,
-                chunk_k=int(chunk_k),
-                denoise_mode=dmode,
-                store=gs,
-                overflow_stats=ov,
-            )
+    if heavy_chunks:
+        # Score all heavy chunks in ONE `score_specuni_panel` call via synthetic `_cid` bag IDs
+        # so spectra denoising runs once and `split_eval_bags_by_frags` packs chunks efficiently.
+        q_spec_lookup = dict(qdf.select("qid", "spectra").iter_rows())
+        ch_dfs: list[pl.DataFrame] = []
+        ch_q_rows: list[dict[str, Any]] = []
+        cid_to_qid: dict[int, int] = {}
+        for ci, ch in enumerate(heavy_chunks):
+            orig_q = int(ch["qid"][0])
+            cid_to_qid[ci] = orig_q
+            ch_dfs.append(ch.with_columns(pl.lit(ci, dtype=pl.Int64).alias("_cid")))
+            ch_q_rows.append({"_cid": ci, "spectra": q_spec_lookup[orig_q]})
+        ch_cdf_all = pl.concat(ch_dfs, how="vertical_relaxed")
+        ch_qdf_all = pl.DataFrame(ch_q_rows)
+        ch_scored = score_specuni_panel(
+            model,
+            ch_qdf_all,
+            ch_cdf_all,
+            spec_dir,
+            spec_dir,
+            device,
+            id_col="_cid",
+            batch_queries=max(1, int(batch_queries)),
+            chunk_k=int(chunk_k),
+            denoise_mode=dmode,
+            store=gs,
+            overflow_stats=ov,
         )
+        ch_scored = ch_scored.with_columns(
+            pl.col("_cid").cast(pl.Int64).replace_strict(cid_to_qid).alias("qid")
+        ).drop("_cid")
+        parts.append(ch_scored)
     scored = pl.concat(parts, how="vertical_relaxed") if len(parts) > 1 else parts[0]
     heavy_qids: list[int] = []
     if heavy_chunks:
@@ -792,8 +866,18 @@ def _pack_morgan_u64_from_smiles(smiles_list: Sequence[str]) -> dict[str, np.nda
     return out
 
 
-def _batch_tanimoto_u64(cand_fps: np.ndarray, ref_fps: np.ndarray, ref_cos: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Vectorized Morgan Tanimoto max and cosine-weighted max between candidates and retrieved analogs."""
+def _batch_tanimoto_u64(
+    cand_fps: np.ndarray,
+    ref_fps: np.ndarray,
+    ref_cos: np.ndarray,
+    *,
+    valid_mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized Morgan Tanimoto max and cosine-weighted max between candidates and retrieved analogs.
+
+    When `valid_mask` (`(C, M)` bool) is provided, invalid/self-matched pairs are zeroed BEFORE
+    taking the per-candidate maximum.
+    """
     # cand_fps: (C, 32) uint64, ref_fps: (M, 32) uint64, ref_cos: (M,) float32
     if cand_fps.shape[0] == 0 or ref_fps.shape[0] == 0:
         z = np.zeros(cand_fps.shape[0], dtype=np.float32)
@@ -807,6 +891,8 @@ def _batch_tanimoto_u64(cand_fps: np.ndarray, ref_fps: np.ndarray, ref_cos: np.n
     inter = lut[c_u8[:, None, :] & r_u8[None, :, :]].sum(axis=2).astype(np.float32)  # (C, M)
     union = np.maximum(c_pop[:, None] + r_pop[None, :] - inter, 1.0)
     tan = inter / union
+    if valid_mask is not None:
+        tan = np.where(valid_mask, tan, 0.0)
     cos_pos = np.clip(ref_cos.astype(np.float32), 0.0, 1.0)[None, :]
     max_tan = tan.max(axis=1).astype(np.float32)
     cos_tan = (tan * cos_pos).max(axis=1).astype(np.float32)
@@ -900,6 +986,7 @@ def _score_specdelta_v2_and_se3_live(
     top_v, top_i = _topk_cosine_cpu(z_q_t.detach().cpu().numpy(), bank_emb, blocked, top_n=max(24, top_m * 3))
 
     q_analogs: list[list[tuple[int, float, str]]] = []
+    q_uni_analogs: list[list[tuple[int, float, str]]] = []
     uniq_analog_smis: set[str] = set()
     wl_cache: dict[int, tuple[np.ndarray, float] | None] = {}
     peak_cache: dict[tuple[int, bool], tuple[np.ndarray, np.ndarray]] = {}
@@ -909,40 +996,50 @@ def _score_specdelta_v2_and_se3_live(
         is_neg = bool(q_is_neg[qi])
         q_forbid = set(per_qid_exclude_keys.get(qid, ())) if per_qid_exclude_keys else set()
         sel_a: list[tuple[int, float, str]] = []
+        sel_u: list[tuple[int, float, str]] = []
         seen_k: set[str] = set()
+        seen_u: set[str] = set()
         for j in range(top_i.shape[1]):
             li = int(top_i[qi, j])
             sim = float(top_v[qi, j])
             if sim < -1e5:
                 continue
             ak = bank_keys[li]
-            if ak in seen_k or ak in q_forbid:
+            if ak in q_forbid:
+                continue
+            if len(sel_u) < top_m and ak not in seen_u:
+                seen_u.add(ak)
+                sel_u.append((li, sim, ak))
+                uniq_analog_smis.add(bank_smis[li])
+            if ak in seen_k:
                 continue
             r_pol = int(neg_row[li] if is_neg else pos_row[li])
             if r_pol < 0:
                 continue
-            seen_k.add(ak)
-            sel_a.append((li, sim, ak))
-            uniq_analog_smis.add(bank_smis[li])
-            if li not in wl_cache:
-                wl_cache[li] = wl_hashes_from_smiles(bank_smis[li])
-            ck = (li, is_neg)
-            if ck not in peak_cache:
-                r = r_pol if r_pol >= 0 else int(rep_row[li])
-                if r < 0 or r >= len(lib_store):
-                    peak_cache[ck] = (np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float32))
-                    pmz_cache[ck] = 0.0
-                else:
-                    lo = int(lib_store.peak_off[r])
-                    hi = int(lib_store.peak_off[r + 1])
-                    mz = np.asarray(lib_store.mz[lo:hi], dtype=np.float64)
-                    inten = np.asarray(lib_store.intensity[lo:hi], dtype=np.float32)
-                    w = np.sqrt(np.maximum(inten, 0.0))
-                    peak_cache[ck] = merge_peaks_sorted(mz, w, max_peaks=64)
-                    pmz_cache[ck] = float(lib_store.precursor_mz[r]) if hasattr(lib_store, "precursor_mz") else 0.0
-            if len(sel_a) >= top_m:
+            if len(sel_a) < top_m:
+                seen_k.add(ak)
+                sel_a.append((li, sim, ak))
+                uniq_analog_smis.add(bank_smis[li])
+                if li not in wl_cache:
+                    wl_cache[li] = wl_hashes_from_smiles(bank_smis[li])
+                ck = (li, is_neg)
+                if ck not in peak_cache:
+                    r = r_pol if r_pol >= 0 else int(rep_row[li])
+                    if r < 0 or r >= len(lib_store):
+                        peak_cache[ck] = (np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float32))
+                        pmz_cache[ck] = 0.0
+                    else:
+                        lo = int(lib_store.peak_off[r])
+                        hi = int(lib_store.peak_off[r + 1])
+                        mz = np.asarray(lib_store.mz[lo:hi], dtype=np.float64)
+                        inten = np.asarray(lib_store.intensity[lo:hi], dtype=np.float32)
+                        w = np.sqrt(np.maximum(inten, 0.0))
+                        peak_cache[ck] = merge_peaks_sorted(mz, w, max_peaks=64)
+                        pmz_cache[ck] = float(lib_store.precursor_mz[r]) if hasattr(lib_store, "precursor_mz") else 0.0
+            if len(sel_a) >= top_m and len(sel_u) >= top_m:
                 break
         q_analogs.append(sel_a)
+        q_uni_analogs.append(sel_u)
 
     # Morgan fingerprints for analog-Tanimoto (`ana_lib_max`, `ana_lib_cos_tan`, `ana_uni_max`).
     all_fp_smis = list(set(uniq_smis) | uniq_analog_smis)
@@ -957,6 +1054,7 @@ def _score_specdelta_v2_and_se3_live(
     out_form: list[str] = [""] * total_rows
     out_ana_lib_max = np.zeros(total_rows, dtype=np.float32)
     out_ana_lib_cw = np.zeros(total_rows, dtype=np.float32)
+    out_ana_uni_max = np.zeros(total_rows, dtype=np.float32)
 
     offset = 0
     for qi, qid in enumerate(active_qids):
@@ -999,12 +1097,23 @@ def _score_specdelta_v2_and_se3_live(
         ana_w_cat = np.concatenate(p_ws) if (p_ws and p_off[-1] > 0) else np.empty(0, dtype=np.float32)
         ana_h_cat = np.concatenate(a_hs, axis=0) if (a_hs and a_off[-1] > 0) else np.empty((0, 4), dtype=np.uint64)
 
+        cfps = np.stack([fp_map.get(s, zero_fp) for s in smis], axis=0) if n_c > 0 else np.zeros((0, 32), dtype=np.uint64)
+        # Mask self-matches (analog key == candidate metric_key) BEFORE computing Tanimoto!
         if m_cnt > 0 and n_c > 0:
-            cfps = np.stack([fp_map.get(s, zero_fp) for s in smis], axis=0)
             rfps = np.stack(ref_fps_list, axis=0)
-            lm, lcw = _batch_tanimoto_u64(cfps, rfps, ana_sim)
+            lib_valid = np.array([[ana_keys[m] != mkeys[ci] for m in range(m_cnt)] for ci in range(n_c)], dtype=np.bool_)
+            lm, lcw = _batch_tanimoto_u64(cfps, rfps, ana_sim, valid_mask=lib_valid)
             out_ana_lib_max[offset : offset + n_c] = lm
             out_ana_lib_cw[offset : offset + n_c] = lcw
+
+        uni_analogs = q_uni_analogs[qi]
+        if uni_analogs and n_c > 0:
+            u_fps = np.stack([fp_map.get(bank_smis[li], zero_fp) for li, _, _ in uni_analogs], axis=0)
+            u_sim = np.array([sim for _, sim, _ in uni_analogs], dtype=np.float32)
+            u_keys = [ak for _, _, ak in uni_analogs]
+            u_valid = np.array([[u_keys[m] != mkeys[ci] for m in range(len(u_keys))] for ci in range(n_c)], dtype=np.bool_)
+            um, _ = _batch_tanimoto_u64(cfps, u_fps, u_sim, valid_mask=u_valid)
+            out_ana_uni_max[offset : offset + n_c] = um
 
         for ci in range(n_c):
             idx = offset + ci
@@ -1085,7 +1194,7 @@ def _score_specdelta_v2_and_se3_live(
             "sdelta_score": sd_scores,
             "ana_lib_max": out_ana_lib_max,
             "ana_lib_cos_tan": out_ana_lib_cw,
-            "ana_uni_max": out_ana_lib_max,
+            "ana_uni_max": out_ana_uni_max,
         }
     )
     return out_df, {
@@ -1279,9 +1388,12 @@ def _score_s1u_v5_live(
     work_dir: Path,
     device: torch.device,
     *,
+    adducts_path: Path | None = None,
+    c1_corpus_dir: Path | None = None,
+    use_fp16: bool = True,
     workers: int = 4,
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """Score `Stage1-Unified v5` (`s1u_v5`) in FP16 across all Stage-A candidates."""
+    """Score `Stage1-Unified v5` (`s1u_v5`) in T4-safe FP16 across all Stage-A candidates."""
     t0 = time.monotonic()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -1298,6 +1410,18 @@ def _score_s1u_v5_live(
     model = load_stage1_unified(check_unsealed(s1u_ckpt), device)
     model.eval()
 
+    eff_adducts: Path | None = None
+    for cand_add in (
+        adducts_path,
+        s1u_ckpt.parent / "adducts.txt",
+        (c1_corpus_dir / "spectra_store/adducts.txt") if c1_corpus_dir is not None else None,
+        (c1_corpus_dir / "adducts.txt") if c1_corpus_dir is not None else None,
+    ):
+        if cand_add is not None and cand_add.is_file():
+            eff_adducts = cand_add
+            break
+
+    s1u_amp = torch.float16 if (use_fp16 and device.type == "cuda") else None
     qids = sorted(int(q) for q in slate["qid"].unique().to_list())
     q_to_sids = {int(q): list(q_to_spectra[int(q)]) for q in qids if int(q) in q_to_spectra}
     z_q_map = encode_scans_spectrum_store(
@@ -1308,14 +1432,10 @@ def _score_s1u_v5_live(
         device,
         max_scans_per_query=32,
         batch_size=256,
+        adducts_path=eff_adducts,
+        amp_dtype=s1u_amp,
     )
 
-    import os
-
-    cache_dir = work_dir / "s1u_cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    if not os.environ.get("CASMI_CACHE_ROOT"):
-        os.environ["CASMI_CACHE_ROOT"] = str(cache_dir)
     fpc = fp_cache()
     gc_c = graph_cache()
 
@@ -1336,7 +1456,9 @@ def _score_s1u_v5_live(
 
     fps = FingerprintStore.cached(fpc)
     graphs = GraphStore.cached(gc_c)
-    z_m, z_mf, _ = encode_molecules_cached(model, model.encode_mol_graph, fps, graphs, fp_rows, g_rows, device)
+    z_m, z_mf, _ = encode_molecules_cached(
+        model, model.encode_mol_graph, fps, graphs, fp_rows, g_rows, device, amp_dtype=s1u_amp
+    )
 
     r_idx = [smi_to_idx.get(str(s or ""), -1) for s in slate["smiles"].to_list()]
     tmp_df = slate.select("qid", "ik14").with_columns(pl.Series("_m_idx", r_idx, dtype=pl.Int64))
@@ -1557,6 +1679,7 @@ def score_v15_shard_live(
         device,
         max_frags_per_unit=int(cfg.specuni_max_frags_per_unit),
         chunk_k=int(cfg.specuni_chunk_k),
+        batch_queries=int(cfg.specuni_batch_queries),
         top_k_duel=int(cfg.specuni_top_k_duel),
     )
     scored = scored.join(su33_df, on=["qid", "ik14"], how="left")
@@ -1599,13 +1722,23 @@ def score_v15_shard_live(
     scored = scored.join(e2e_df, on=["qid", "ik14"], how="left")
     telemetry["e2e_v10_v2"] = e2e_tel
 
-    # 5. Engine 5: C1BagGraphMatcher v5 against pinned `library_open_v2`
+    # 5. Engine 5: C1BagGraphMatcher v6 against pinned `library_open_v2` (with packed_dir graph store + canonical metric_key join!)
     t5 = time.monotonic()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
+    c1_packed_dir: Path | None = None
+    c1_mat_slate: pl.DataFrame | None = None
+    e2e_pack_dir = work_dir / "e2e_pack/packed"
+    if (e2e_pack_dir / "packed/packed.json").is_file() and (e2e_pack_dir / "table.parquet").is_file():
+        c1_packed_dir = e2e_pack_dir
+        c1_mat_slate = (
+            pl.read_parquet(e2e_pack_dir / "table.parquet", columns=["qid", "ik14", "row"])
+            .with_columns(pl.col("qid").cast(pl.Int64), pl.col("ik14").cast(pl.String))
+            .join(slate.select("qid", "ik14", "metric_key"), on=["qid", "ik14"], how="left")
+        )
     _, c1_df, c1_tel = score_c1_matcher_live(
-        check_unsealed(cfg.c1_v5_ckpt),
-        slate.select("qid", "ik14", "smiles"),
+        check_unsealed(cfg.c1_v6_ckpt),
+        slate.select("qid", "ik14", "metric_key", "smiles"),
         queries_df,
         store,
         check_unsealed(cfg.c1_corpus_dir),
@@ -1616,11 +1749,13 @@ def score_v15_shard_live(
         use_fp16=cfg.use_fp16,
         exclude_keys=exclude_keys,
         per_qid_exclude_keys=per_qid_exclude_keys,
+        packed_dir=c1_packed_dir,
+        mat_slate=c1_mat_slate,
         allow_zero_weight=True,
     )
     peak_c1 = _clear_cuda(device)
     if c1_df.height > 0:
-        c1_key_col = "ik14" if "ik14" in c1_df.columns else ("key" if "key" in c1_df.columns else "__c1_key")
+        c1_key_col = "key" if "key" in c1_df.columns else ("__c1_key" if "__c1_key" in c1_df.columns else "ik14")
         c1_ver_expr = (
             pl.col("c1_verified").cast(pl.Boolean)
             if "c1_verified" in c1_df.columns
@@ -1628,12 +1763,38 @@ def score_v15_shard_live(
         )
         c1_join = c1_df.select(
             pl.col("qid").cast(pl.Int64),
-            pl.col(c1_key_col).cast(pl.String).alias("ik14"),
+            pl.col(c1_key_col).cast(pl.String).alias("__c1_k"),
             pl.col("c1_prob").cast(pl.Float64),
             pl.col("c1_max_n_matched").cast(pl.Int32),
             c1_ver_expr.alias("c1_verified"),
-        ).unique(["qid", "ik14"], keep="first")
-        scored = scored.join(c1_join, on=["qid", "ik14"], how="left")
+        ).unique(["qid", "__c1_k"], keep="first")
+        # Join on canonical `metric_key` first (recovers tautomer C1 matches), falling back to `ik14`.
+        c1_mk = c1_join.rename(
+            {
+                "__c1_k": "metric_key",
+                "c1_prob": "_c1_prob_mk",
+                "c1_max_n_matched": "_c1_peaks_mk",
+                "c1_verified": "_c1_ver_mk",
+            }
+        )
+        c1_ik = c1_join.rename(
+            {
+                "__c1_k": "ik14",
+                "c1_prob": "_c1_prob_ik",
+                "c1_max_n_matched": "_c1_peaks_ik",
+                "c1_verified": "_c1_ver_ik",
+            }
+        )
+        scored = (
+            scored.join(c1_mk, on=["qid", "metric_key"], how="left")
+            .join(c1_ik, on=["qid", "ik14"], how="left")
+            .with_columns(
+                pl.coalesce(["_c1_prob_mk", "_c1_prob_ik"]).alias("c1_prob"),
+                pl.coalesce(["_c1_peaks_mk", "_c1_peaks_ik"]).alias("c1_max_n_matched"),
+                pl.coalesce(["_c1_ver_mk", "_c1_ver_ik"]).alias("c1_verified"),
+            )
+            .drop("_c1_prob_mk", "_c1_peaks_mk", "_c1_ver_mk", "_c1_prob_ik", "_c1_peaks_ik", "_c1_ver_ik")
+        )
     else:
         scored = scored.with_columns(
             pl.lit(0.0, dtype=pl.Float64).alias("c1_prob"),
@@ -1645,7 +1806,7 @@ def score_v15_shard_live(
         pl.col("c1_max_n_matched").fill_null(0),
         pl.col("c1_verified").fill_null(False),
     )
-    telemetry["c1_v5"] = {
+    telemetry["c1_v6"] = {
         "wall_s": round(time.monotonic() - t5, 2),
         "peak_vram_gib": peak_c1,
         "detail": c1_tel,
@@ -1659,6 +1820,9 @@ def score_v15_shard_live(
         spectra_store_dir,
         work_dir,
         device,
+        adducts_path=cfg.s1u_adducts_path,
+        c1_corpus_dir=cfg.c1_corpus_dir,
+        use_fp16=cfg.use_fp16,
         workers=int(cfg.workers),
     )
     scored = scored.join(s1u_df, on=["qid", "ik14"], how="left")

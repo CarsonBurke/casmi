@@ -18,15 +18,38 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
+
+def _bootstrap_casmi_cache_root(argv: list[str] | None = None) -> str:
+    """Ensure `CASMI_CACHE_ROOT` is set to a writable path BEFORE any `casmi.*` import freezes `casmi.cache.CACHE`."""
+    existing = os.environ.get("CASMI_CACHE_ROOT")
+    if existing:
+        return existing
+    args_list = sys.argv[1:] if argv is None else list(argv)
+    work_dir: str | None = None
+    for idx, tok in enumerate(args_list):
+        if tok == "--work-dir" and idx + 1 < len(args_list):
+            work_dir = args_list[idx + 1]
+            break
+        if tok.startswith("--work-dir="):
+            work_dir = tok.split("=", 1)[1]
+            break
+    cache_dir = (Path(work_dir) / "casmi_cache") if work_dir else (Path(tempfile.gettempdir()) / "casmi_cache")
+    os.environ.setdefault("CASMI_CACHE_ROOT", str(cache_dir))
+    return os.environ["CASMI_CACHE_ROOT"]
+
+
+_bootstrap_casmi_cache_root()
+
 # Must precede `import torch` / CUDA initialisation so `casmi.cuda_graph.use_expandable_segments()` succeeds.
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
-import polars as pl
-import torch
+import polars as pl  # noqa: E402
+import torch  # noqa: E402
 
 _REPO_SRC = str(Path(__file__).resolve().parents[2] / "src")
 if _REPO_SRC not in sys.path:
@@ -83,8 +106,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--e2e-v10-ckpt", type=Path, required=True)
     ap.add_argument("--e2e-v2-ckpt", type=Path, required=True)
     ap.add_argument("--e2e-backbone-ckpt", type=Path, required=True)
-    ap.add_argument("--c1-v5-ckpt", type=Path, required=True)
+    ap.add_argument("--c1-v6-ckpt", "--c1-v5-ckpt", dest="c1_v6_ckpt", type=Path, required=True)
     ap.add_argument("--s1u-v5-ckpt", type=Path, required=True)
+    ap.add_argument("--s1u-adducts-path", type=Path, default=None)
     ap.add_argument("--se3-ckpt", type=Path, required=True)
     ap.add_argument("--se3-cache-dir", type=Path, required=True)
     ap.add_argument("--c1-corpus-dir", type=Path, required=True)
@@ -92,6 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fh-index-dir", type=Path, required=True)
     ap.add_argument("--issuer-model-dir", type=Path, required=True)
     ap.add_argument("--db-structures", type=Path, default=None)
+    ap.add_argument("--curated-flags", type=Path, default=None)
 
     # Serving knobs
     ap.add_argument("--devices", type=str, default="0", help="Comma-separated CUDA device indices (e.g. '0,1' on 2xT4)")
@@ -102,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--e2e-max-scans", type=int, default=16)
     ap.add_argument("--specuni-max-frags", type=int, default=120_000)
     ap.add_argument("--specuni-chunk-k", type=int, default=24)
+    ap.add_argument("--specuni-batch-queries", type=int, default=8)
     ap.add_argument("--specuni-top-k-duel", type=int, default=32)
     ap.add_argument("--fwd6b-pair-budget", type=int, default=256_000)
     ap.add_argument("--sdelta-top-m", type=int, default=8)
@@ -133,8 +159,9 @@ def _make_cfg(args: argparse.Namespace) -> V15ServingConfig:
         e2e_v10_ckpt=args.e2e_v10_ckpt,
         e2e_v2_ckpt=args.e2e_v2_ckpt,
         e2e_backbone_ckpt=args.e2e_backbone_ckpt,
-        c1_v5_ckpt=args.c1_v5_ckpt,
+        c1_v6_ckpt=args.c1_v6_ckpt,
         s1u_v5_ckpt=args.s1u_v5_ckpt,
+        s1u_adducts_path=args.s1u_adducts_path,
         se3_ckpt=args.se3_ckpt,
         se3_cache_dir=args.se3_cache_dir,
         c1_corpus_dir=args.c1_corpus_dir,
@@ -142,12 +169,14 @@ def _make_cfg(args: argparse.Namespace) -> V15ServingConfig:
         fh_index_dir=args.fh_index_dir,
         issuer_model_dir=args.issuer_model_dir,
         db_structures_path=args.db_structures,
+        curated_flags_path=args.curated_flags,
         k_db=int(args.k_db),
         k_edit=int(args.k_edit),
         k_wri=int(args.k_wri),
         e2e_max_scans=int(args.e2e_max_scans),
         specuni_max_frags_per_unit=int(args.specuni_max_frags),
         specuni_chunk_k=int(args.specuni_chunk_k),
+        specuni_batch_queries=int(args.specuni_batch_queries),
         specuni_top_k_duel=int(args.specuni_top_k_duel),
         fwd6b_pair_budget=int(args.fwd6b_pair_budget),
         sdelta_top_m=int(args.sdelta_top_m),
@@ -215,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         slots_df,
         ranked_path=args.ranked,
         db_structures_path=args.db_structures,
+        curated_flags_path=args.curated_flags,
         k_db=cfg.k_db,
         k_edit=cfg.k_edit,
         k_wri=cfg.k_wri,
@@ -289,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--e2e-v10-ckpt", str(args.e2e_v10_ckpt),
                 "--e2e-v2-ckpt", str(args.e2e_v2_ckpt),
                 "--e2e-backbone-ckpt", str(args.e2e_backbone_ckpt),
-                "--c1-v5-ckpt", str(args.c1_v5_ckpt),
+                "--c1-v6-ckpt", str(args.c1_v6_ckpt),
                 "--s1u-v5-ckpt", str(args.s1u_v5_ckpt),
                 "--se3-ckpt", str(args.se3_ckpt),
                 "--se3-cache-dir", str(args.se3_cache_dir),
@@ -304,6 +334,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--e2e-max-scans", str(cfg.e2e_max_scans),
                 "--specuni-max-frags", str(cfg.specuni_max_frags_per_unit),
                 "--specuni-chunk-k", str(cfg.specuni_chunk_k),
+                "--specuni-batch-queries", str(cfg.specuni_batch_queries),
                 "--specuni-top-k-duel", str(cfg.specuni_top_k_duel),
                 "--fwd6b-pair-budget", str(cfg.fwd6b_pair_budget),
                 "--sdelta-top-m", str(cfg.sdelta_top_m),
@@ -312,6 +343,10 @@ def main(argv: list[str] | None = None) -> int:
                 "--_shard-tel", str(sh_tel_p),
                 "--_shard-device", "0",
             ]
+            if args.s1u_adducts_path:
+                cmd.extend(["--s1u-adducts-path", str(args.s1u_adducts_path)])
+            if args.curated_flags:
+                cmd.extend(["--curated-flags", str(args.curated_flags)])
             if args.no_fp16:
                 cmd.append("--no-fp16")
             if args.skip_pinned_sha256:

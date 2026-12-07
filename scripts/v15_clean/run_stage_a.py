@@ -176,6 +176,7 @@ def _stage_rerun_payloads(assets: Path, overlay: Path, writer: Path, tree: Path)
     source = tree / "src-writer"
     _copy_tree_confined(writer / "src", source, allow_root=writer)
 
+    own_models = (overlay / "data/models").is_dir()
     for b_root in (assets, overlay):
         d_src = b_root / "data"
         if not d_src.is_dir():
@@ -183,6 +184,9 @@ def _stage_rerun_payloads(assets: Path, overlay: Path, writer: Path, tree: Path)
         for root, dirs, files in os.walk(d_src):
             dirs[:] = sorted(dirs)
             rel_root = Path(root).relative_to(d_src)
+            if b_root == assets and own_models and rel_root.parts and rel_root.parts[0] == "models":
+                dirs[:] = []
+                continue
             for fn in sorted(files):
                 sp = _assert_confined(Path(root) / fn, b_root, context=f"data_link:{fn}")
                 dp = tree / "data" / rel_root / fn
@@ -192,13 +196,50 @@ def _stage_rerun_payloads(assets: Path, overlay: Path, writer: Path, tree: Path)
     return source
 
 
-def _harden_test_parquet(test: Path, out: Path) -> Path:
+def _mount_isomers(isomers_marker: Path | None, tree: Path) -> None:
+    """Mount attached `casmi-isomers.json` (`data/e2s/isomers`) cleanly via confined symlinks."""
+    if isomers_marker is None or not isomers_marker.is_file():
+        return
+    iso_root = isomers_marker.parent
+    _assert_confined(isomers_marker, iso_root, context="isomers:marker")
+    header = json.loads(isomers_marker.read_text())
+    files = list(header.get("files", ()))
+    if not files:
+        return
+    _verify_manifest(iso_root, "isomers catalogue")
+    dst_dir = tree / "data/e2s/isomers"
+    if dst_dir.is_symlink():
+        dst_dir.unlink()
+    elif dst_dir.is_dir():
+        shutil.rmtree(dst_dir)
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for fn in files:
+        sp = _assert_confined(iso_root / fn, iso_root, context=f"isomers:{fn}")
+        if not sp.is_file():
+            raise FileNotFoundError(f"Missing isomers catalogue file: {sp}")
+        (dst_dir / fn).symlink_to(sp)
+    stamp(f"isomers catalogue mounted: {len(files)} files -> {dst_dir}")
+
+
+def _harden_test_parquet(test: Path, out: Path, *, src_root: Path | None = None) -> Path:
     import polars as pl
+
+    if src_root is not None and str(src_root) not in sys.path:
+        sys.path.insert(0, str(src_root))
+    from casmi.chem import parse_adduct
 
     df = pl.read_parquet(test)
     missing = [c for c in SCHEMA if c not in df.columns]
     if missing:
         raise ValueError(f"test.parquet missing required columns: {missing}")
+
+    # Guard against null/unparseable adducts so `casmi.data.test_set` never crashes on a malformed hidden scan.
+    raw_adds = df["adduct"].to_list()
+    valid_mask = [bool(a is not None and str(a).strip() and parse_adduct(str(a).strip()) is not None) for a in raw_adds]
+    n_dropped = len(valid_mask) - sum(valid_mask)
+    if n_dropped > 0:
+        stamp(f"hardened test.parquet: dropped {n_dropped}/{len(valid_mask)} scan rows with null/unparseable adduct")
+        df = df.filter(pl.Series("_valid_adduct", valid_mask, dtype=pl.Boolean))
     out.parent.mkdir(parents=True, exist_ok=True)
     df.write_parquet(out)
     return out
@@ -238,6 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--work-root", type=Path, required=True, help="Kaggle WORK root directory")
     ap.add_argument("--out-receipt", type=Path, required=True, help="Output stage_a_receipt.json path")
     ap.add_argument("--runtime-marker", type=Path, default=None, help="Optional casmi-torch.json marker")
+    ap.add_argument("--isomers-marker", type=Path, default=None, help="Optional casmi-isomers.json marker")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--rerun", action="store_true", help="True on competition scoring reruns")
     return ap
@@ -264,8 +306,15 @@ def main(argv: list[str] | None = None) -> int:
     ledger = args.tree / "ledger.jsonl"
     ledger.unlink(missing_ok=True)
 
-    hardened = _harden_test_parquet(args.test, args.tree / "hardened/test.parquet")
-    base_env = {**os.environ, LEDGER_ENV: str(ledger), "PYTHONPATH": str(args.tree / "src")}
+    hardened = _harden_test_parquet(args.test, args.tree / "hardened/test.parquet", src_root=args.tree / "src")
+    cache_root = args.tree / "cache"
+    cache_root.mkdir(parents=True, exist_ok=True)
+    base_env = {
+        **os.environ,
+        LEDGER_ENV: str(ledger),
+        "PYTHONPATH": str(args.tree / "src"),
+        "CASMI_CACHE_ROOT": os.environ.get("CASMI_CACHE_ROOT") or str(cache_root),
+    }
 
     subprocess.run(
         [sys.executable, "-m", "casmi.data.test_set", "--src", str(hardened)],
@@ -275,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     stamp("test set converted")
     _mount_entropy_reference(w1_header, args.overlay, args.assets, args.tree)
+    _mount_isomers(args.isomers_marker, args.tree)
 
     w1_cmd = [
         sys.executable,
