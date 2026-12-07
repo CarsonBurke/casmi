@@ -451,7 +451,17 @@ def prepare_v15_stagea_slate(
     drop_forb = [c for c in slots_df.columns if c.lower() in FORBIDDEN_V15_COLS]
     clean_slots = slots_df.drop(drop_forb) if drop_forb else slots_df
 
-    # Compute canonical tautomer-free stereo-free metric_key on unique SMILES BEFORE route capping so
+    # Pre-cap each route to 3x the target cap (192/48/48) BEFORE computing canonical RDKit metric_key
+    # so massive un-capped Stage-A tables (millions of raw rows) do not burn 20+ min of CPU RDKit parsing,
+    # while still giving 3x headroom for upstream tautomer/stereo aliases before the final 64/16/16 cap!
+    clean_slots = _select_stagea_top_k(
+        clean_slots,
+        k_db=max(int(k_db) * 3, 192),
+        k_edit=max(int(k_edit) * 3, 48),
+        k_wri=max(int(k_wri) * 3, 48),
+    )
+
+    # Compute canonical tautomer-free stereo-free metric_key on unique SMILES BEFORE final route capping so
     # upstream raw aliases of one key can NEVER displace distinct keys in any 64/16/16 route cap!
     uniq_smis = clean_slots["smiles"].drop_nulls().unique().to_list()
     if uniq_smis:
