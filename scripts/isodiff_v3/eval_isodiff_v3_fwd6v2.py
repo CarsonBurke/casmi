@@ -306,6 +306,17 @@ def _score_fixed_roster_under_panel_spectra(
     }
 
 
+def _clear_stale_provenance(out_dir: Path, reuse_from: Path | None = None) -> None:
+    """Prevent a diagnostic (--reuse-from) or failed rerun from leaving a stale certified provenance.json visible."""
+    prov_p = out_dir / "provenance.json"
+    if reuse_from is not None and prov_p.exists() and out_dir.resolve() == reuse_from.resolve():
+        raise RuntimeError(
+            "FAIL-CLOSED: --reuse-from cannot target an out_dir that already contains a certified provenance.json; "
+            "write diagnostic runs to a separate --out-dir."
+        )
+    prov_p.unlink(missing_ok=True)
+
+
 def _validate_reuse_report(
     prior_rep: dict[str, Any],
     *,
@@ -411,6 +422,7 @@ def main() -> None:
     args = ap.parse_args()
 
     out_dir = check_unsealed(args.out_dir)
+    _clear_stale_provenance(out_dir, args.reuse_from)
     scores_dir = out_dir / "isodiff_scores"
     merged_dir = out_dir / "merged_export"
     scores_dir.mkdir(parents=True, exist_ok=True)

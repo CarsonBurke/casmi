@@ -522,3 +522,24 @@ def test_filter_blocked_wrong_scans_csr_preserves_neighbors():
     assert len(new_ws[new_wo[2] : new_wo[3]]) == 0
     assert np.array_equal(new_ws[new_wo[3] : new_wo[4]], np.array([30]))
     assert np.array_equal(new_dq, np.array([100, -1, -1, 300]))
+
+
+def test_clear_stale_provenance_fail_closed_and_unlinks(tmp_path: Path):
+    """Regression test: diagnostic/rerun eval must never leave a stale provenance.json visible."""
+    mod = _load_script_module("scripts/isodiff_v3/eval_isodiff_v3_fwd6v2.py", "_eval_isodiff_v3_fwd6v2_prov_test")
+    _clear_stale_provenance = mod._clear_stale_provenance
+
+    cert_dir = tmp_path / "cert"
+    cert_dir.mkdir()
+    (cert_dir / "provenance.json").write_text('{"swapguard_passed": true}\n')
+    # In-place --reuse-from targeting a certified dir fails closed and preserves it
+    with pytest.raises(RuntimeError, match="cannot target an out_dir"):
+        _clear_stale_provenance(cert_dir, reuse_from=cert_dir)
+    assert (cert_dir / "provenance.json").is_file()
+
+    # Separate diagnostic/rerun dir unlinks any pre-existing stale provenance.json
+    diag_dir = tmp_path / "diag"
+    diag_dir.mkdir()
+    (diag_dir / "provenance.json").write_text('{"swapguard_passed": true}\n')
+    _clear_stale_provenance(diag_dir, reuse_from=cert_dir)
+    assert not (diag_dir / "provenance.json").exists()
