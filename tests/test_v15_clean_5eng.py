@@ -654,3 +654,122 @@ def test_prepare_stagea_18_raw_aliases_do_not_displace_next_key() -> None:
     slate = prepare_v15_stagea_slate(pl.DataFrame(rows), k_db=2, k_edit=2, k_wri=2, workers=1)
     assert slate.height == 2
     assert set(slate["ik14"].to_list()) == {"RAWALIAS000000", "DISTINCTKEY001"}
+
+
+def test_run_stage_a_harden_test_parquet_full_v13_edge_cases(tmp_path: Path) -> None:
+    """P0 #2 regression: `_harden_test_parquet` handles missing columns, scalar CE -> list, null mol_id/bad pmz, broken peak lists, and null/dup spectrum_ids."""
+    import scripts.v15_clean.run_stage_a as rsa
+
+    raw_p = tmp_path / "fuzzy_test.parquet"
+    out_p = tmp_path / "hardened_fuzzy.parquet"
+    # Deliberately omit `base_peak_intensity`, `ionization_mode`, `instrument_type`, `collision_energy_orig`, `collision_energy_orig_units`
+    # and pass scalar float `collision_energy_ev` + broken peaks + null/dup spectrum_ids + bad rows
+    pl.DataFrame(
+        {
+            "molecule_id": ["m_ok1", "m_ok2", "m_ok3", None, "m_bad_pmz", "m_bad_add"],
+            "spectrum_id": ["dup_id", "dup_id", None, "s_drop1", "s_drop2", "s_drop3"],
+            "ms2_mzs": [
+                [50.0, float("nan"), 100.0],  # non-finite mz -> dropped pair
+                [60.0, 80.0, 90.0],  # unequal len vs inten (len 2) -> truncated to 2
+                None,  # null peaks -> []
+                [100.0],
+                [100.0],
+                [100.0],
+            ],
+            "ms2_normalized_intensities": [
+                [0.5, 0.2, 1.0],
+                [0.4, float("inf")],  # inf intensity -> dropped pair
+                None,
+                [1.0],
+                [1.0],
+                [1.0],
+            ],
+            "adduct": ["[M+H]+", "[M+H]+", "[M-H]-", "[M+H]+", "[M+H]+", "INVALID_ADDUCT"],
+            "precursor_mz": [200.1, 200.2, 198.1, 200.0, -5.0, 200.0],
+            "collision_energy_ev": [30.0, None, 40.0, 20.0, 20.0, 20.0],  # scalar float!
+        }
+    ).write_parquet(raw_p)
+
+    got_p = rsa._harden_test_parquet(raw_p, out_p, src_root=REPO_ROOT / "src")
+    assert got_p == out_p
+    h = pl.read_parquet(out_p)
+    assert list(h.columns[: len(rsa.SCHEMA)]) == list(rsa.SCHEMA.keys())
+    assert h.schema["collision_energy_ev"] == pl.List(pl.Float64)
+    assert h["molecule_id"].to_list() == ["m_ok1", "m_ok2", "m_ok3"]
+    assert h["collision_energy_ev"].to_list() == [[30.0], None, [40.0]]
+    assert h["ms2_mzs"].to_list() == [[50.0, 100.0], [60.0], []]
+    assert h["ms2_normalized_intensities"].to_list() == [[0.5, 1.0], [0.4], []]
+    # spectrum_id must have zero nulls and zero duplicates
+    assert h["spectrum_id"].null_count() == 0
+    assert not h["spectrum_id"].is_duplicated().any()
+
+
+def test_run_stage_a_unpack_confined_tar_single_pass_and_fail_closed(tmp_path: Path) -> None:
+    """P1 #5 regression: single-pass streaming `_unpack_confined_tar` verifies SHA-256 and cleans up on mismatch."""
+    import hashlib
+    import io
+    import tarfile
+
+    import scripts.v15_clean.run_stage_a as rsa
+
+    tar_p = tmp_path / "site.tar.gz"
+    with tarfile.open(tar_p, "w:gz") as tf:
+        payload = b"hello-casmi-runtime"
+        info = tarfile.TarInfo(name="pkg/mod.py")
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+    good_sha = hashlib.sha256(tar_p.read_bytes()).hexdigest()
+
+    out_ok = tmp_path / "out_ok"
+    rsa._unpack_confined_tar(tar_p, good_sha, out_ok, allow_root=tmp_path)
+    assert (out_ok / "pkg/mod.py").read_bytes() == b"hello-casmi-runtime"
+
+    out_bad = tmp_path / "out_bad"
+    with pytest.raises(ValueError, match="Archive SHA-256 mismatch"):
+        rsa._unpack_confined_tar(tar_p, "0" * 64, out_bad, allow_root=tmp_path)
+    assert not out_bad.exists()
+
+
+def test_validate_and_publish_stage_b_5pct_fallback_cap(tmp_path: Path) -> None:
+    """P1 #1 regression: `validate_and_publish_stage_b` allows up to max(5, 5% * n_test) fallback rows."""
+    km = _load_kernel_module()
+    n_test = 200
+    sample_p = tmp_path / "sample.csv"
+    stage_b_p = tmp_path / "stage_b.csv"
+    with sample_p.open("w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["molecule_id", "smiles"])
+        for i in range(n_test):
+            w.writerow([f"M{i:04d}", "C"])
+    with stage_b_p.open("w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["molecule_id", "smiles"])
+        preds = ";".join(FALLBACK_SMILES_POOL[:25])
+        for i in range(n_test):
+            w.writerow([f"M{i:04d}", preds])
+
+    rec_p = tmp_path / "receipt.json"
+    base_rec = {
+        "nan_scores": 0,
+        "duplicate_metric_keys": 0,
+        "duplicate_smiles_post_padding": 0,
+        "submission_sha256": sha256_file(stage_b_p),
+        "submission_bytes": stage_b_p.stat().st_size,
+    }
+    # 9/200 = 4.5% <= 5% (10) -> PASS
+    rec_p.write_text(json.dumps(base_rec | {"n_fallback_rows": 9}))
+    km.validate_and_publish_stage_b(
+        stage_b_csv=stage_b_p,
+        receipt_path=rec_p,
+        sample_path=sample_p,
+        out_csv=tmp_path / "pub.csv",
+    )
+    # 11/200 = 5.5% > 5% (10) -> FAIL-CLOSED
+    rec_p.write_text(json.dumps(base_rec | {"n_fallback_rows": 11}))
+    with pytest.raises(RuntimeError, match="n_fallback_rows=11"):
+        km.validate_and_publish_stage_b(
+            stage_b_csv=stage_b_p,
+            receipt_path=rec_p,
+            sample_path=sample_p,
+            out_csv=tmp_path / "pub2.csv",
+        )

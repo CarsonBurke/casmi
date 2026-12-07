@@ -789,6 +789,27 @@ def _score_specuni_v33_live(
             pl.col("_cid").cast(pl.Int64).replace_strict(cid_to_qid).alias("qid")
         ).drop("_cid")
         parts.append(ch_scored)
+    if not parts:
+        del model, gs
+        peak_gib = _clear_cuda(device)
+        empty_su = pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "ik14": pl.String,
+                f"{pref}score": pl.Float64,
+                f"{pref}ll_fwd": pl.Float64,
+                f"{pref}r_cross": pl.Float64,
+                f"{pref}s_duel": pl.Float64,
+            }
+        )
+        return empty_su, {
+            "wall_s": round(time.monotonic() - t0, 2),
+            "peak_vram_gib": peak_gib,
+            "n_rows": 0,
+            "n_heavy_qids": 0,
+            "col_prefix": pref,
+            "overflow_stats": ov,
+        }
     scored = pl.concat(parts, how="vertical_relaxed") if len(parts) > 1 else parts[0]
     heavy_qids: list[int] = []
     if heavy_chunks:
@@ -995,6 +1016,25 @@ def _score_specdelta_v2_and_se3_live(
         cand_groups[qid] = (mrows, iks, mkeys, smis, forms)
 
     active_qids = sorted(cand_groups.keys())
+    if not active_qids:
+        del se_model
+        peak_gib = _clear_cuda(device)
+        empty_sd = pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "ik14": pl.String,
+                "sdelta_score": pl.Float64,
+                "ana_lib_max": pl.Float64,
+                "ana_lib_cos_tan": pl.Float64,
+                "ana_uni_max": pl.Float64,
+            }
+        )
+        return empty_sd, {
+            "wall_s": round(time.monotonic() - t0, 2),
+            "peak_vram_gib": peak_gib,
+            "n_rows": 0,
+            "n_unique_analogs": 0,
+        }
     scan_lists = [q_scans_map[q] for q in active_qids]
 
     z_q_t, q_is_neg = encode_packed_spectra_specembed(
@@ -1287,6 +1327,23 @@ def _score_e2e_equal_live(
     bb_cfg = omni.network_config(bb_ckpt, None)
     adducts = tuple(torch.load(bb_ckpt, map_location="cpu", mmap=True, weights_only=False)["omni"]["adducts"])
     tbl_ok = pl.read_parquet(pack_dir / "table.parquet", columns=["qid", "row", "ok"]).filter("ok")
+    if tbl_ok.is_empty():
+        empty_e2e = slate.select(
+            pl.col("qid").cast(pl.Int64),
+            pl.col("ik14").cast(pl.String),
+        ).with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("e2e_v10_eq_score"),
+            pl.lit(None, dtype=pl.Float64).alias("e2e_v2_eq_score"),
+            pl.lit(None, dtype=pl.Float64).alias("e2e_score"),
+            pl.lit(None, dtype=pl.Float64).alias("e2e_v2_score"),
+        )
+        return empty_e2e, {
+            "wall_s": round(time.monotonic() - t0, 2),
+            "peak_vram_gib": 0.0,
+            "n_rows": int(empty_e2e.height),
+            "max_scans": int(max_scans),
+            "n_tbl_ok": 0,
+        }
     q_pq = pl.read_parquet(pack_dir / "queries.parquet", columns=["qid", "spectra"])
     rs_pairs = tbl_ok.select("qid", "row").join(q_pq, on="qid", validate="m:1").explode("spectra", empty_as_null=False)
     omni.count(
@@ -1652,11 +1709,25 @@ def _score_isodiff_v3_live(
     smi_to_ms_idx = dict(zip(found["smiles"].to_list(), found["row"].to_list(), strict=True))
     gathered = GatheredStore(ms, uniq_mc)
 
-    capped_qdf = cap_query_spectra_for_pack(queries_df, store, max_scans=int(max_scans))
+    from casmi.isodiff_v3.infer_fwd6v2 import select_isodiff_scans
+
+    npk_arr = np.diff(store.peak_off)
+    modes_arr = np.array(
+        [1 if str(m).lower().startswith("pos") else -1 for m in store.meta["mode"].to_list()],
+        dtype=np.int8,
+    )
     q_to_spectra: dict[int, list[int]] = {}
-    for q, sps in capped_qdf.select("qid", "spectra").iter_rows():
+    for q, sps in queries_df.select("qid", "spectra").iter_rows():
         if sps:
-            q_to_spectra[int(q)] = [int(s) for s in sps]
+            sel = select_isodiff_scans(
+                [int(s) for s in sps],
+                store,
+                max_scans=int(max_scans),
+                _npk=npk_arr,
+                _modes=modes_arr,
+            )
+            if sel:
+                q_to_spectra[int(q)] = sel
     qids_present = top_df["qid"].unique(maintain_order=True).to_list()
     unique_scans = np.array(
         sorted({s for q in qids_present for s in q_to_spectra.get(int(q), ())}),
@@ -2087,7 +2158,30 @@ def issue_v15_top25_and_submission(
                 "[issue_v15_top25] FAIL-CLOSED: issuer bundle requires active IsoDiff-v3 evidence "
                 "(require_isodiff_provenance=True), but scored_df has 0 active isodiff_v3_gate > 0 rows!"
             )
-    df_eq = _apply_e2e_eq(scored_df, mode=issuer.cfg.base_cfg.e2e_eq_mode, context="v15_live_issue")
+    n_null_e2e_eq_stagea = 0
+    if issuer.cfg.base_cfg.e2e_eq_mode != "none":
+        is_sa_col = (
+            pl.col("is_stagea").cast(pl.Boolean).fill_null(True)
+            if "is_stagea" in scored_df.columns
+            else pl.lit(True)
+        )
+        sa_sub = scored_df.filter(is_sa_col)
+        for _sc in ("e2e_v10_eq_score", "e2e_v2_eq_score"):
+            if _sc in sa_sub.columns:
+                n_null_e2e_eq_stagea = max(
+                    n_null_e2e_eq_stagea,
+                    int(
+                        sa_sub.select(
+                            (pl.col(_sc).is_null() | (~pl.col(_sc).cast(pl.Float64).is_finite())).sum()
+                        ).item()
+                    ),
+                )
+    df_eq = _apply_e2e_eq(
+        scored_df,
+        mode=issuer.cfg.base_cfg.e2e_eq_mode,
+        context="v15_live_issue",
+        allow_partial_stagea=True,
+    )
     feats = extract_clean_slim_features(
         df_eq,
         slim_engines=issuer.cfg.base_cfg.slim_engines,
@@ -2174,6 +2268,7 @@ def issue_v15_top25_and_submission(
         "n_sample_rows": len(sample_ids),
         "n_scored_qids": int(scored_df["qid"].n_unique()),
         "n_fallback_rows": n_fallback_rows,
+        "n_null_e2e_eq_stagea": n_null_e2e_eq_stagea,
         "nan_scores": n_nan,
         "duplicate_metric_keys": n_dup,
         "duplicate_smiles_post_padding": n_dup_post_pad,

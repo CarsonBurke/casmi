@@ -2490,3 +2490,166 @@ def test_v16_live_isodiff_v3_scorer_uncentered_parity_and_cli_forwarding(tmp_pat
     assert serving_cfg.isodiff_v3_ckpt == (v15_root / "isodiff_v3/best.pt").resolve()
     assert serving_cfg.isodiff_top_k == 16
     assert serving_cfg.specuni_v33_ckpt == (v15_root / "specuni_v34/ema_stage2a.pt").resolve()
+
+
+def test_isodiff_v3_scan_selector_filters_empty_before_16_cap(tmp_path: Path) -> None:
+    """Retainer c6149ab5 P1: 17 scans (1 empty + 16 valid) must retain all 16 valid scans, matching replay."""
+    import torch
+
+    from casmi.isodiff_v3.infer_fwd6v2 import select_isodiff_scans
+    from casmi.molstore import MolStore, mol_cache
+    from casmi.spectra import SpectrumStore
+    from casmi.v15_clean.serve import _score_isodiff_v3_live
+
+    sp_dir = tmp_path / "spectra_17"
+    sp_dir.mkdir(parents=True, exist_ok=True)
+    # Scan 0 is empty (0 peaks); scans 1..16 are 16 valid scans
+    mz_parts: list[np.ndarray] = [np.zeros(0, dtype=np.float32)]
+    in_parts: list[np.ndarray] = [np.zeros(0, dtype=np.float32)]
+    for i in range(1, 17):
+        mz_parts.append(np.array([50.0 + i, 100.0 + i], dtype=np.float32))
+        in_parts.append(np.array([0.5, 1.0], dtype=np.float32))
+    off = np.zeros(18, dtype=np.int64)
+    for i, m in enumerate(mz_parts):
+        off[i + 1] = off[i] + len(m)
+    (sp_dir / "adducts.txt").write_text("[M+H]+")
+    np.save(sp_dir / "peak_off.npy", off)
+    np.save(sp_dir / "mz.npy", np.concatenate(mz_parts))
+    np.save(sp_dir / "intensity.npy", np.concatenate(in_parts))
+    np.save(sp_dir / "ce.npy", np.array([float(10 + 2 * i) for i in range(17)], dtype=np.float32))
+    pl.DataFrame(
+        {
+            "spec_row": np.arange(17, dtype=np.int64),
+            "spec_id": [f"s{i}" for i in range(17)],
+            "mol_id": np.zeros(17, dtype=np.int64),
+            "precursor_mz": np.full(17, 150.05, dtype=np.float64),
+            "adduct_id": np.zeros(17, dtype=np.int16),
+            "lib_id": np.zeros(17, dtype=np.int8),
+            "domain_id": np.zeros(17, dtype=np.int8),
+            "mode": ["positive"] * 17,
+            "adduct": ["[M+H]+"] * 17,
+            "lib": ["test"] * 17,
+            "high_res": [True] * 17,
+            "n_peaks": [len(m) for m in mz_parts],
+        }
+    ).write_parquet(sp_dir / "meta.parquet")
+    store = SpectrumStore(sp_dir)
+
+    # Empty scan 0 and out-of-range 999 must be filtered BEFORE the 16-scan cap -> all 16 valid scans kept!
+    sel = select_isodiff_scans([0, 999, *range(1, 17)], store, max_scans=16)
+    assert sel == list(range(1, 17))
+    assert len(sel) == 16
+
+    # Verify `_score_isodiff_v3_live` forwards all 16 valid scan slots to the scorer
+    mc = mol_cache(tmp_path / "mc17")
+    mc.rows(["CCO", "CCN"], workers=1)
+    ms = MolStore(mc)
+    slate = pl.DataFrame(
+        {
+            "qid": [1, 1],
+            "ik14": ["A", "B"],
+            "smiles": ["CCO", "CCN"],
+            "fwd6v2_lce_bilat": [2.0, 1.0],
+        }
+    )
+    qdf = pl.DataFrame({"qid": [1], "spectra": [[0, *range(1, 17)]]})
+    seen_n_scans: list[int] = []
+
+    class _ScanCountScorer:
+        def score_bags(self, gathered, packed_spectra, bags, max_k: int = 16):
+            for _m, sc in bags:
+                seen_n_scans.append(len(sc))
+            return [{"delta_score": np.zeros(len(m), dtype=np.float64), "gate": 0.8} for m, _ in bags]
+
+    _score_isodiff_v3_live(
+        tmp_path / "iso.pt",
+        tmp_path / "fwd.pt",
+        slate,
+        qdf,
+        store,
+        mc,
+        ms,
+        torch.device("cpu"),
+        top_k=16,
+        max_scans=16,
+        _scorer_override=_ScanCountScorer(),
+    )
+    assert seen_n_scans == [16]
+
+
+def test_apply_e2e_eq_partial_stagea_status2_live_tolerance_and_10pct_fail_closed(tmp_path: Path) -> None:
+    """P0 #1 regression: live serving survives isolated `status=2` null E2E-eq rows without NaN, while failing closed if >10% are null or allow_partial_stagea=False."""
+    import csv
+
+    import pytest
+
+    from casmi.specworld.clean_slim_issuer import _apply_e2e_eq
+    from casmi.v15_clean.serve import issue_v15_top25_and_submission
+
+    df, own, folds = _make_synthetic_slate(n_queries=12, seed=177)
+    df_eq_base = df.with_columns(
+        pl.col("e2e_score").cast(pl.Float64).alias("e2e_v10_eq_score"),
+        pl.col("e2e_v2_score").cast(pl.Float64).alias("e2e_v2_eq_score"),
+    )
+    cfg = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, e2e_eq_mode="coalesce_sawri"),
+        oof_it_phys=10,
+        oof_it_full=10,
+        oof_it_nd=10,
+    )
+    feats = extract_clean_slim_features(df_eq_base, slim_engines=True)
+    fm, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=177)
+    iss = UnifiedExactKeyIssuer(cfg, [fm])
+    mdir = tmp_path / "e2e_partial_model"
+    iss.save(mdir)
+
+    # Inject 1 null `e2e_v10_eq_score` Stage-A candidate (simulating status=2 RDKit/graph failure)
+    df_one_null = df_eq_base.with_row_index("_ri").with_columns(
+        pl.when(pl.col("_ri") == 0).then(None).otherwise(pl.col("e2e_v10_eq_score")).alias("e2e_v10_eq_score"),
+        pl.when(pl.col("_ri") == 0).then(None).otherwise(pl.col("e2e_v2_eq_score")).alias("e2e_v2_eq_score"),
+    ).drop("_ri")
+
+    # 1. Offline default `allow_partial_stagea=False` MUST still fail closed on 1 null
+    with pytest.raises(ValueError, match="FAIL-CLOSED"):
+        _apply_e2e_eq(df_one_null, mode="coalesce_sawri", context="offline_strict")
+
+    # 2. `allow_partial_stagea=True` preserves finite `e2e_score` (never overwrites with null!)
+    res_ok = _apply_e2e_eq(df_one_null, mode="coalesce_sawri", context="live_ok", allow_partial_stagea=True)
+    assert res_ok["e2e_score"][0] is not None and np.isfinite(res_ok["e2e_score"][0])
+
+    # 3. Live `issue_v15_top25_and_submission` succeeds with nan_scores == 0 and records n_null_e2e_eq_stagea == 1
+    qids = sorted(df_one_null["qid"].unique().to_list())
+    qid_to_mid = {int(q): f"MOL_{int(q):04d}" for q in qids}
+    sample_csv = tmp_path / "sample.csv"
+    with sample_csv.open("w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["molecule_id", "smiles"])
+        for q in qids:
+            w.writerow([qid_to_mid[int(q)], "C"])
+    rec = issue_v15_top25_and_submission(
+        df_one_null,
+        issuer_model_dir=mdir,
+        sample_submission_path=sample_csv,
+        out_csv=tmp_path / "sub_ok.csv",
+        qid_to_molecule_id=qid_to_mid,
+        provenance={},
+        shard_telemetry={},
+    )
+    assert rec["nan_scores"] == 0
+    assert rec["n_null_e2e_eq_stagea"] == 1
+
+    # 4. >10% null Stage-A rows MUST still fail closed even when allow_partial_stagea=True!
+    n_null_bad = max(2, int(0.15 * df_eq_base.height))
+    df_many_null = df_eq_base.with_row_index("_ri").with_columns(
+        pl.when(pl.col("_ri") < n_null_bad).then(None).otherwise(pl.col("e2e_v10_eq_score")).alias("e2e_v10_eq_score"),
+    ).drop("_ri")
+    with pytest.raises(ValueError, match="allow_partial_stagea=True"):
+        issue_v15_top25_and_submission(
+            df_many_null,
+            issuer_model_dir=mdir,
+            sample_submission_path=sample_csv,
+            out_csv=tmp_path / "sub_bad.csv",
+            qid_to_molecule_id=qid_to_mid,
+            provenance={},
+            shard_telemetry={},
+        )

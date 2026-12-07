@@ -363,8 +363,12 @@ def main(argv: list[str] | None = None) -> int:
                 cmd.extend(["--h2-embargo-mask", str(args.h2_embargo_mask)])
             if args.isodiff_v3_ckpt:
                 cmd.extend(["--isodiff-v3-ckpt", str(args.isodiff_v3_ckpt), "--isodiff-top-k", str(cfg.isodiff_top_k)])
+            sh_numba = sh_dir / "numba"
+            sh_numba.mkdir(parents=True, exist_ok=True)
             env = dict(os.environ)
             env["CUDA_VISIBLE_DEVICES"] = dev_s
+            env["CASMI_NUMBA_CACHE"] = str(sh_numba)
+            env["NUMBA_CACHE_DIR"] = str(sh_numba)
             procs.append((si, subprocess.Popen(cmd, env=env), sh_out_p, sh_tel_p))
 
         scored_parts: list[pl.DataFrame] = []

@@ -43,6 +43,41 @@ BATCH_INFER_CAPS = np.array(
     dtype=np.int64,
 )
 BATCH_MAX_BAGS = 24
+
+
+def select_isodiff_scans(
+    sps: list[int],
+    raw_store: Any,
+    max_scans: int = 16,
+    *,
+    _npk: np.ndarray | None = None,
+    _modes: np.ndarray | None = None,
+) -> list[int]:
+    """Select up to `max_scans` valid non-empty scans matching `eval_isodiff_v2.py:_cap_scans` verbatim.
+
+    Filters empty (`n_peaks == 0`) and out-of-range scan IDs BEFORE applying the `max_scans` cap
+    so an empty/invalid scan never consumes a slot of the 16-scan budget.
+    """
+    npk = np.diff(raw_store.peak_off) if _npk is None else _npk
+    n_store = len(raw_store)
+    uniq = list(dict.fromkeys(int(s) for s in sps if 0 <= int(s) < n_store and npk[int(s)] > 0))
+    if len(uniq) <= max_scans:
+        return uniq
+    modes = (
+        np.array([1 if str(m).lower().startswith("pos") else -1 for m in raw_store.meta["mode"].to_list()], dtype=np.int8)
+        if _modes is None
+        else _modes
+    )
+    ce = raw_store.ce
+    keys: list[tuple[int, int, float, int, int]] = []
+    for s in uniq:
+        cr = np.atleast_1d(ce[s])
+        fin = cr[np.isfinite(cr) & (cr > 0.0)]
+        mce = float(fin.mean()) if len(fin) else -1.0
+        keys.append((int(modes[s]), int(raw_store.adduct_id[s]), mce, -int(npk[s]), s))
+    keys.sort()
+    idx = np.linspace(0, len(keys) - 1, max_scans).round().astype(int)
+    return list(dict.fromkeys(keys[i][-1] for i in idx.tolist()))
 BATCH_MAX_GROUPS = 128
 BATCH_GPEAKS_CAP = 12288
 

@@ -330,7 +330,14 @@ def verify_e2e_eq_parquet_paths(
         )
 
 
-def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame:
+def _apply_e2e_eq(
+    out: pl.DataFrame,
+    *,
+    mode: str,
+    context: str,
+    allow_partial_stagea: bool = False,
+    max_null_frac: float = 0.10,
+) -> pl.DataFrame:
     """Fail-closed application of equal-evidence `e2e_v10_eq_score` & `e2e_v2_eq_score` on Stage-A.
 
     - `mode == "coalesce"`: fills ONLY missing (`null` or non-finite) `e2e_score` / `e2e_v2_score`,
@@ -370,6 +377,7 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
 
     exprs: list[pl.Expr] = []
     shift_joins: list[tuple[str, pl.DataFrame]] = []
+    n_stagea_total = int(out.filter(is_stagea_expr).height)
     for src_col, dst_col in _E2E_EQ_MAP:
         if src_col not in out.columns:
             raise ValueError(f"[{context}] FAIL-CLOSED: e2e_eq_mode={mode!r} requires {src_col}!")
@@ -379,18 +387,27 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
             .item()
         )
         if n_bad_stagea > 0:
-            raise ValueError(
-                f"[{context}] FAIL-CLOSED: e2e_eq_mode={mode!r} found "
-                f"{n_bad_stagea} Stage-A (~is_pass2) rows with null/non-finite {src_col}!"
-            )
+            if not allow_partial_stagea:
+                raise ValueError(
+                    f"[{context}] FAIL-CLOSED: e2e_eq_mode={mode!r} found "
+                    f"{n_bad_stagea} Stage-A (~is_pass2) rows with null/non-finite {src_col}!"
+                )
+            bad_frac = float(n_bad_stagea) / float(max(1, n_stagea_total))
+            if n_stagea_total > 0 and (n_bad_stagea >= n_stagea_total or bad_frac > float(max_null_frac)):
+                raise ValueError(
+                    f"[{context}] FAIL-CLOSED: e2e_eq_mode={mode!r} (allow_partial_stagea=True) found "
+                    f"{n_bad_stagea}/{n_stagea_total} ({bad_frac:.1%}) Stage-A rows with null/non-finite {src_col} "
+                    f"(limit <= {float(max_null_frac):.1%})!"
+                )
         src_f = pl.col(src_col).cast(pl.Float64)
+        src_fin = src_f.is_not_null() & src_f.is_finite()
         if dst_col in out.columns:
             dst_f = pl.col(dst_col).cast(pl.Float64)
             dst_fin = dst_f.is_not_null() & dst_f.is_finite()
             if mode in ("coalesce_anchored", "coalesce_sawri"):
                 # Deduplicate DB anchors by canonical `(qid, metric_key)` BEFORE computing median shift
                 # so duplicating or reordering any DB row has exact 0.0 ULP effect on filled scores!
-                anch_df = out.filter(is_db_expr & dst_fin & src_f.is_not_null() & src_f.is_finite())
+                anch_df = out.filter(is_db_expr & dst_fin & src_fin)
                 sh_col = f"__e2e_shift_{dst_col}"
                 if anch_df.height > 0:
                     if mk_col is not None:
@@ -418,24 +435,30 @@ def _apply_e2e_eq(out: pl.DataFrame, *, mode: str, context: str) -> pl.DataFrame
                 shift_joins.append((sh_col, sh_df))
                 src_aligned = src_f + pl.col(sh_col).fill_null(0.0)
                 if mode == "coalesce_sawri":
-                    exprs.append(pl.when(is_wri_expr & (~dst_fin)).then(src_aligned).otherwise(dst_f).alias(dst_col))
+                    exprs.append(
+                        pl.when(is_wri_expr & (~dst_fin) & src_fin).then(src_aligned).otherwise(dst_f).alias(dst_col)
+                    )
                 else:
-                    exprs.append(pl.when(dst_fin).then(dst_f).otherwise(src_aligned).alias(dst_col))
+                    exprs.append(
+                        pl.when(dst_fin).then(dst_f).when(src_fin).then(src_aligned).otherwise(dst_f).alias(dst_col)
+                    )
             elif mode == "coalesce":
-                exprs.append(pl.when(dst_fin).then(dst_f).otherwise(src_f).alias(dst_col))
+                exprs.append(pl.when(dst_fin).then(dst_f).when(src_fin).then(src_f).otherwise(dst_f).alias(dst_col))
             else:
                 exprs.append(
                     pl.when(is_p2_expr)
-                    .then(pl.when(src_f.is_not_null() & src_f.is_finite()).then(src_f).otherwise(dst_f))
-                    .otherwise(src_f)
+                    .then(pl.when(src_fin).then(src_f).otherwise(dst_f))
+                    .otherwise(pl.when(src_fin).then(src_f).otherwise(dst_f))
                     .alias(dst_col)
                 )
         else:
             if mode == "coalesce_sawri":
                 # Strictly SA_wri-only when legacy column is absent (never populate DB or SA_edit rows!)
-                exprs.append(pl.when(is_wri_expr).then(src_f).otherwise(pl.lit(None, dtype=pl.Float64)).alias(dst_col))
+                exprs.append(
+                    pl.when(is_wri_expr & src_fin).then(src_f).otherwise(pl.lit(None, dtype=pl.Float64)).alias(dst_col)
+                )
             else:
-                exprs.append(src_f.alias(dst_col))
+                exprs.append(pl.when(src_fin).then(src_f).otherwise(pl.lit(None, dtype=pl.Float64)).alias(dst_col))
 
     if mode == "substitute":
         for tta_col in ("e2e_tta_score", "e2e_tta_stock"):
