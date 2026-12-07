@@ -14,6 +14,7 @@ Invoked after proven Stage-A (`fsi-fix` `w1.py`):
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import subprocess
@@ -140,7 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--e2e-max-scans", type=int, default=16)
     ap.add_argument("--specuni-max-frags", type=int, default=120_000)
     ap.add_argument("--specuni-chunk-k", type=int, default=24)
-    ap.add_argument("--specuni-batch-queries", type=int, default=8)
+    ap.add_argument("--specuni-batch-queries", type=int, default=4)
     ap.add_argument("--specuni-top-k-duel", type=int, default=32)
     ap.add_argument("--fwd6b-pair-budget", type=int, default=256_000)
     ap.add_argument("--sdelta-top-m", type=int, default=8)
@@ -398,6 +399,9 @@ def main(argv: list[str] | None = None) -> int:
             env["CASMI_NUMBA_CACHE"] = str(sh_numba)
             env["NUMBA_CACHE_DIR"] = str(sh_numba)
             procs.append((si, subprocess.Popen(cmd, env=env), sh_out_p, sh_tel_p))
+
+        del slots_df, slate
+        gc.collect()
 
         scored_parts: list[pl.DataFrame] = []
         for si, proc, sh_out_p, sh_tel_p in procs:

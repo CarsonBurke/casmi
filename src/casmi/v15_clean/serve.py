@@ -78,7 +78,6 @@ from casmi.v8_unify.formula_recall import load_formula_index, score_formula_head
 from casmi.v8_unify.serve_c1_matcher import score_c1_matcher_live
 from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack, score_forward_v5_tta_live
 from casmi.v10_native.formula_v11 import _fill_missing_formulas_by_smiles
-from casmi.writer.specuni_score import pack_cands_and_spectra
 
 FORBIDDEN_V15_COLS: frozenset[str] = frozenset({"s2", "pc_sids", "in_library", "release"})
 
@@ -181,7 +180,7 @@ class V15ServingConfig:
     e2e_max_scans: int = 16
     specuni_max_frags_per_unit: int = 120_000
     specuni_chunk_k: int = 24
-    specuni_batch_queries: int = 8
+    specuni_batch_queries: int = 4
     specuni_top_k_duel: int = 32
     specuni_col_prefix: str = "auto"  # "auto" -> "su36_"/"su35p1_"/"su34_"/"su33_" from ckpt path; or explicit prefix
     fwd6b_pair_budget: int = 256_000
@@ -717,6 +716,7 @@ def _apply_intact_top32_duel(
     heavy_qids: Sequence[int],
     dmode: str,
     top_k: int = 32,
+    max_frags_per_unit: int = 120_000,
     overflow_stats: dict[str, int],
 ) -> pl.DataFrame:
     """Replace chunk-dependent `s_duel` on `heavy_qids` with a single intact Top-`top_k` finalist duel pass.
@@ -779,6 +779,7 @@ def _apply_intact_top32_duel(
         id_col="qid",
         batch_queries=max(1, min(4, len(hset))),
         chunk_k=int(top_k),
+        max_frags=int(max_frags_per_unit),
         denoise_mode=dmode,
         store=gs,
         overflow_stats=overflow_stats,
@@ -817,7 +818,7 @@ def _score_specuni_v33_live(
     *,
     max_frags_per_unit: int = 120_000,
     chunk_k: int = 24,
-    batch_queries: int = 8,
+    batch_queries: int = 4,
     top_k_duel: int = 32,
     col_prefix: str = "auto",
 ) -> tuple[pl.DataFrame, dict[str, Any]]:
@@ -862,6 +863,7 @@ def _score_specuni_v33_live(
                 id_col="qid",
                 batch_queries=max(1, int(batch_queries)),
                 chunk_k=int(chunk_k),
+                max_frags=int(max_frags_per_unit),
                 denoise_mode=dmode,
                 store=gs,
                 overflow_stats=ov,
@@ -891,6 +893,7 @@ def _score_specuni_v33_live(
             id_col="_cid",
             batch_queries=max(1, int(batch_queries)),
             chunk_k=int(chunk_k),
+            max_frags=int(max_frags_per_unit),
             denoise_mode=dmode,
             store=gs,
             overflow_stats=ov,
@@ -935,6 +938,7 @@ def _score_specuni_v33_live(
             heavy_qids=heavy_qids,
             dmode=dmode,
             top_k=int(top_k_duel),
+            max_frags_per_unit=int(max_frags_per_unit),
             overflow_stats=ov,
         )
 
@@ -1354,6 +1358,26 @@ def _score_specdelta_v2_and_se3_live(
             sd_scores[idx_arr] = pred_s.float().cpu().numpy().astype(np.float64)
 
     del sd_model
+    n_uniq_analogs = len(uniq_analog_smis)
+    mol_frag_cache.clear()
+    wl_cache.clear()
+    peak_cache.clear()
+    fp_map.clear()
+    del (
+        bank_df,
+        bank_keys,
+        bank_smis,
+        bank_masses,
+        bank_emb,
+        pos_row,
+        neg_row,
+        rep_row,
+        blocked,
+        lib_struct,
+        se_keys,
+        x_all,
+        v_all,
+    )
     peak_gib = _clear_cuda(device)
     out_df = pl.DataFrame(
         {
@@ -1369,7 +1393,7 @@ def _score_specdelta_v2_and_se3_live(
         "wall_s": round(time.monotonic() - t0, 2),
         "peak_vram_gib": peak_gib,
         "n_rows": int(out_df.height),
-        "n_unique_analogs": len(uniq_analog_smis),
+        "n_unique_analogs": n_uniq_analogs,
     }
 
 
@@ -1436,17 +1460,56 @@ def _score_e2e_equal_live(
     bb_ckpt = check_unsealed(backbone_ckpt)
     bb_cfg = omni.network_config(bb_ckpt, None)
     adducts = tuple(torch.load(bb_ckpt, map_location="cpu", mmap=True, weights_only=False)["omni"]["adducts"])
-    tbl_ok = pl.read_parquet(pack_dir / "table.parquet", columns=["qid", "row", "ok"]).filter("ok")
-    if tbl_ok.is_empty():
+    has_existing_e2e = "e2e_score" in slate.columns and "e2e_v2_score" in slate.columns
+    tbl_raw = pl.read_parquet(pack_dir / "table.parquet")
+    qid_dtype = tbl_raw.schema["qid"]
+    ik14_dtype = tbl_raw.schema["ik14"]
+    q_pq = pl.read_parquet(pack_dir / "queries.parquet", columns=["qid", "spectra"])
+    valid_qids_capped = (
+        capped_q.filter(pl.col("spectra").is_not_null() & (pl.col("spectra").list.len() > 0))
+        .select(pl.col("qid").cast(qid_dtype))
+        .unique()
+    )
+    valid_qids_pack = (
+        q_pq.filter(pl.col("spectra").is_not_null() & (pl.col("spectra").list.len() > 0))
+        .select(pl.col("qid").cast(qid_dtype))
+        .unique()
+    )
+    valid_qids = valid_qids_capped.join(valid_qids_pack, on="qid", how="inner")
+    if "smiles" not in tbl_raw.columns:
+        tbl = tbl_raw.join(
+            slate.select(
+                pl.col("qid").cast(qid_dtype),
+                pl.col("ik14").cast(ik14_dtype),
+                pl.col("smiles").cast(pl.String),
+            ),
+            on=["qid", "ik14"],
+            how="left",
+        )
+    else:
+        tbl = tbl_raw
+    tbl_ok_valid = tbl.filter(
+        pl.col("ok").fill_null(False)
+        & (pl.col("row") >= 0)
+        & pl.col("smiles").is_not_null()
+        & (pl.col("smiles") != "")
+    ).join(valid_qids, on="qid", how="semi")
+    if tbl_ok_valid.is_empty():
+        empty_cols = [
+            pl.lit(None, dtype=pl.Float64).alias("e2e_v10_eq_score"),
+            pl.lit(None, dtype=pl.Float64).alias("e2e_v2_eq_score"),
+        ]
+        if not has_existing_e2e:
+            empty_cols.extend(
+                [
+                    pl.lit(None, dtype=pl.Float64).alias("e2e_score"),
+                    pl.lit(None, dtype=pl.Float64).alias("e2e_v2_score"),
+                ]
+            )
         empty_e2e = slate.select(
             pl.col("qid").cast(pl.Int64),
             pl.col("ik14").cast(pl.String),
-        ).with_columns(
-            pl.lit(None, dtype=pl.Float64).alias("e2e_v10_eq_score"),
-            pl.lit(None, dtype=pl.Float64).alias("e2e_v2_eq_score"),
-            pl.lit(None, dtype=pl.Float64).alias("e2e_score"),
-            pl.lit(None, dtype=pl.Float64).alias("e2e_v2_score"),
-        )
+        ).with_columns(empty_cols)
         return empty_e2e, {
             "wall_s": round(time.monotonic() - t0, 2),
             "peak_vram_gib": 0.0,
@@ -1454,8 +1517,11 @@ def _score_e2e_equal_live(
             "max_scans": int(max_scans),
             "n_tbl_ok": 0,
         }
-    q_pq = pl.read_parquet(pack_dir / "queries.parquet", columns=["qid", "spectra"])
-    rs_pairs = tbl_ok.select("qid", "row").join(q_pq, on="qid", validate="m:1").explode("spectra", empty_as_null=False)
+    rs_pairs = (
+        tbl_ok_valid.select("qid", "row")
+        .join(q_pq.with_columns(pl.col("qid").cast(qid_dtype)), on="qid", validate="m:1")
+        .explode("spectra", empty_as_null=False)
+    )
     omni.count(
         pack_dir,
         bb_cfg,
@@ -1463,13 +1529,11 @@ def _score_e2e_equal_live(
         np.unique(keys_of(rs_pairs["row"], rs_pairs["spectra"])),
         lambda _msg: None,
     )
+    peak_cnt = _clear_cuda(device)
 
-    tbl = pl.read_parquet(pack_dir / "table.parquet").join(
-        slate.select("qid", "ik14", "smiles"), on=["qid", "ik14"], how="left"
-    )
     fp_dir = e2e_dir / "fp_sidecar"
     n_packed = int(json.loads((pack_dir / "packed/packed.json").read_text())["molecules"])
-    uniq_mol = tbl.select("row", "smiles").unique("row").sort("row")
+    uniq_mol = tbl_ok_valid.select("row", "smiles").unique("row").sort("row")
     build_fp_sidecar(
         fp_dir,
         n_packed,
@@ -1481,6 +1545,9 @@ def _score_e2e_equal_live(
     )
     fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
 
+    slate_ok_p = e2e_dir / "slate_ok.parquet"
+    tbl_ok_valid.select("qid", "ik14").write_parquet(slate_ok_p)
+
     bb_sha = sha256_file(bb_ckpt)
 
     # Score E2E-v10.2
@@ -1489,6 +1556,7 @@ def _score_e2e_equal_live(
         check_unsealed(e2e_v10_ckpt),
         pack_dir,
         out_v10,
+        slate=slate_ok_p,
         backbone=bb_ckpt,
         backbone_sha=bb_sha,
         allow_tuned_backbone=True,
@@ -1508,6 +1576,7 @@ def _score_e2e_equal_live(
         check_unsealed(e2e_v2_ckpt),
         pack_dir,
         out_v2,
+        slate=slate_ok_p,
         backbone=bb_ckpt,
         backbone_sha=bb_sha,
         allow_tuned_backbone=True,
@@ -1531,7 +1600,6 @@ def _score_e2e_equal_live(
         pl.col("ik14").cast(pl.String),
         pl.col("score").cast(pl.Float64).alias("e2e_v2_eq_score"),
     )
-    has_existing_e2e = "e2e_score" in slate.columns and "e2e_v2_score" in slate.columns
     if has_existing_e2e:
         # Offline replay parity: preserve existing DB/SA_edit `e2e_score` / `e2e_v2_score` 0.0 ULP
         # untouched and emit ONLY `e2e_v10_eq_score` / `e2e_v2_eq_score` for `coalesce_sawri`!
@@ -1559,7 +1627,7 @@ def _score_e2e_equal_live(
         )
     return merged, {
         "wall_s": round(time.monotonic() - t0, 2),
-        "peak_vram_gib": max(peak_v10, peak_v2),
+        "peak_vram_gib": max(peak_cnt, peak_v10, peak_v2),
         "n_rows": int(merged.height),
         "max_scans": int(max_scans),
     }
@@ -2216,12 +2284,21 @@ def score_v15_shard_live(
     mc.rows(uniq_smis, workers=min(int(cfg.workers), 4))
     ms = MolStore(mc)
 
-    _, spec_dir, _, packed_qdf = pack_cands_and_spectra(
-        slate.select("qid", "ik14", "smiles"),
-        q_to_spectra,
-        store,
-        work_dir / "spec_pack",
-        workers=min(int(cfg.workers), 4),
+    spec_dir = work_dir / "spec_pack" / "spectra"
+    spec_dir.parent.mkdir(parents=True, exist_ok=True)
+    qids_present = sorted(set(int(q) for q in slate["qid"].to_list()))
+    q_scans_clean: dict[int, list[int]] = {}
+    all_spec_ids: set[int] = set()
+    for q in qids_present:
+        scans = list(dict.fromkeys(int(s) for s in q_to_spectra.get(q, ())))
+        if scans:
+            q_scans_clean[q] = scans
+            all_spec_ids.update(scans)
+    spec_ids_arr = np.array(sorted(all_spec_ids), dtype=np.int64)
+    PackedSpectra.write(store, spec_dir, ids=spec_ids_arr, max_peaks=160, features=False)
+    packed_qdf = pl.DataFrame(
+        {"qid": list(q_scans_clean.keys()), "spectra": list(q_scans_clean.values())},
+        schema={"qid": pl.Int64, "spectra": pl.List(pl.Int64)},
     )
     telemetry["prep_mol_and_spec"] = {"wall_s": round(time.monotonic() - t_prep, 2), "n_unique_smiles": len(uniq_smis)}
 
@@ -2449,6 +2526,10 @@ def score_v15_shard_live(
             "peak_vram_gib": peak_c1_v7,
             "detail": c1_v7_tel,
         }
+
+    # Reclaim /tmp disk space from e2e_pack immediately after C1 finishes (before s1u_v5 / formula_head).
+    del c1_packed_dir, c1_mat_slate
+    shutil.rmtree(work_dir / "e2e_pack", ignore_errors=True)
 
     # 6a. Aux: Stage1-Unified v5 (`s1u_v5`)
     s1u_df, s1u_tel = _score_s1u_v5_live(
