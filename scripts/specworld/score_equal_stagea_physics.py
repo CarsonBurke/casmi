@@ -891,16 +891,54 @@ def run_score_su31(
     return rep
 
 
-def _compute_score_no_duel(df: pl.DataFrame, *, beta_duel: float = 1.0) -> pl.Series:
-    """Recover exact chunk-independent non-duel score `specuni_score - beta_duel * specuni_s_duel`."""
+def _compute_score_no_duel(
+    df: pl.DataFrame,
+    *,
+    beta_duel: float = 1.0,
+    beta_duel_by_qid: dict[int, float] | None = None,
+) -> pl.Series:
+    """Recover exact chunk-independent non-duel score `specuni_score - beta_duel[regime] * specuni_s_duel`."""
+    if beta_duel_by_qid is not None and "qid" in df.columns:
+        bd_expr = (
+            pl.col("qid")
+            .cast(pl.Int64)
+            .replace_strict(beta_duel_by_qid, default=float(beta_duel), return_dtype=pl.Float64)
+        )
+    else:
+        bd_expr = pl.lit(float(beta_duel))
     return (
         df.select(
             (
                 pl.col("specuni_score").cast(pl.Float64)
-                - float(beta_duel) * pl.col("specuni_s_duel").cast(pl.Float64)
+                - bd_expr * pl.col("specuni_s_duel").cast(pl.Float64)
             ).alias("_no_duel")
         )["_no_duel"]
     )
+
+
+def _compute_heavy_qid_beta_duel(
+    model: SpecUni,
+    qdf: pl.DataFrame,
+    spec_dir: Path,
+    hq_set: set[int],
+) -> tuple[float, dict[int, float] | None]:
+    """Return `(default_beta_duel, optional_per_qid_beta_duel)` supporting both scalar and 4-regime `beta_regime`."""
+    beta_duel = float(model.beta_duel.detach().cpu().item()) if hasattr(model, "beta_duel") else 1.0
+    beta_regime = getattr(model, "beta_regime", None)
+    if beta_regime is None:
+        return beta_duel, None
+    bd_vec = torch.nn.functional.softplus(beta_regime.beta_duel_raw).detach().cpu().numpy().astype(np.float64)
+    sp = PackedSpectra.load(spec_dir)
+    ce_all = np.asarray(sp.ce, dtype=np.float32)
+    q_sub = qdf.filter(pl.col("qid").is_in(list(hq_set))).select("qid", "spectra")
+    by_qid: dict[int, float] = {}
+    for row in q_sub.iter_rows(named=True):
+        sids = list(row["spectra"])
+        is_multi = len(sids) > 1
+        has_ce = bool(np.any(np.isfinite(ce_all[sids]) & (ce_all[sids] > 0.0))) if sids else False
+        rid = (0 if has_ce else 2) + (0 if is_multi else 1)
+        by_qid[int(row["qid"])] = float(bd_vec[rid])
+    return beta_duel, by_qid
 
 
 def _apply_intact_top32_duel(
@@ -920,9 +958,9 @@ def _apply_intact_top32_duel(
     """Replace chunk-dependent `s_duel` on `heavy_qids` with a single intact Top-`top_k` finalist duel pass.
 
     Selects Top-`top_k` candidates per heavy query strictly by exact chunk-independent
-    `(specuni_ll_fwd + specuni_r_cross)` (deterministic tie-break by `ik14` ascending), runs ONE intact
-    forward pass per heavy query (`<= 32` candidates, zero chunk splitting!), and sets non-finalists
-    outside Top-`top_k` to `specuni_s_duel = NaN` and `specuni_score = specuni_ll_fwd + specuni_r_cross`
+    `(specuni_score - beta_duel[regime] * specuni_s_duel)` (deterministic tie-break by `ik14` ascending),
+    runs ONE intact forward pass per heavy query (`<= 32` candidates, zero chunk splitting!), and sets
+    non-finalists outside Top-`top_k` to `specuni_s_duel = NaN` and `specuni_score = score_no_duel`
     so ZERO rows ever carry chunk-dependent duel scores.
     """
     if not heavy_qids:
@@ -932,11 +970,13 @@ def _apply_intact_top32_duel(
     heavy_base = scored_df.filter(pl.col("qid").is_in(list(hq_set)))
 
     # Select deterministic Top-32 finalists strictly by exact chunk-independent non-duel model score:
-    # `score_no_duel = specuni_score - beta_duel * specuni_s_duel = beta_fwd * ll_fwd + beta_ion * ll_ion + r_cross (+ s_bilat)`
-    # (0.0 ULP exact match to `SpecUni.combine_scores(..., s_duel=0)` -> ZERO scale jump at Top-32 cutoff!).
-    beta_duel = float(model.beta_duel.detach().cpu().item()) if hasattr(model, "beta_duel") else 1.0
+    # `score_no_duel = specuni_score - beta_duel[regime] * specuni_s_duel`
+    # (exact match to `SpecUni.combine_scores(..., s_duel=0, regime_id=r)` -> ZERO scale jump at Top-32 cutoff!).
+    beta_duel, beta_duel_by_qid = _compute_heavy_qid_beta_duel(model, qdf, spec_dir, hq_set)
     ranked = (
-        heavy_base.with_columns(_compute_score_no_duel(heavy_base, beta_duel=beta_duel).alias("_no_duel"))
+        heavy_base.with_columns(
+            _compute_score_no_duel(heavy_base, beta_duel=beta_duel, beta_duel_by_qid=beta_duel_by_qid).alias("_no_duel")
+        )
         .sort(["qid", "_no_duel", "ik14"], descending=[False, True, False])
         .with_columns(pl.int_range(1, pl.len() + 1).over("qid").alias("_rk"))
     )
