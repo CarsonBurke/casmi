@@ -773,3 +773,56 @@ def test_validate_and_publish_stage_b_5pct_fallback_cap(tmp_path: Path) -> None:
             sample_path=sample_p,
             out_csv=tmp_path / "pub2.csv",
         )
+
+
+def test_stage_a_and_b_runtime_env_and_stage_wide_fallback_fail_closed(tmp_path: Path) -> None:
+    """Retainer 40e30aed P1s: Stage-A/B share hardened runtime env vars, and stage-wide Stage-A fallbacks fail closed while bounded per-query fallbacks pass."""
+    import scripts.v15_clean.run_stage_a as rsa
+
+    km = _load_kernel_module()
+
+    # 1. `_build_runtime_env` exports all required hardening env vars for both Stage-A and Stage-B
+    cache_dir = tmp_path / "cache"
+    numba_a = tmp_path / "writer/numba"
+    env_a = km._build_runtime_env(cache_dir, numba_a, base_env={})
+    assert env_a["CASMI_CACHE_ROOT"] == str(cache_dir)
+    assert env_a["CASMI_RECOMPILE_FAIL"] == "0"
+    assert env_a["TORCHINDUCTOR_COMPILE_THREADS"] == "2"
+    assert env_a["NUMBA_CACHE_DIR"] == str(numba_a)
+    assert env_a["CASMI_NUMBA_CACHE"] == str(numba_a)
+    assert env_a["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert numba_a.is_dir()
+
+    numba_b = tmp_path / "work/v15/numba"
+    src_p = tmp_path / "v15/src"
+    env_b = km._build_runtime_env(cache_dir, numba_b, extra_pythonpath=src_p, base_env={"PYTHONPATH": "/orig"})
+    assert env_b["CASMI_RECOMPILE_FAIL"] == "0"
+    assert env_b["PYTHONPATH"] == f"{src_p}:/orig"
+
+    # 2. Stage-wide fallback (no explicit per-query count / qid) MUST fail closed in both run_stage_a and launcher!
+    stage_wide_ev = [{"event": "fell_back", "stage": "writer_v5"}]
+    with pytest.raises(RuntimeError, match="stage-wide fallback"):
+        rsa._validate_stage_a_fallback_events(stage_wide_ev, n_test=200)
+    with pytest.raises(RuntimeError, match="stage-wide fallback"):
+        km.validate_stage_a_receipt({"status": "ok", "stage_a_fallbacks": stage_wide_ev}, n_test=200)
+    with pytest.raises(RuntimeError, match="stage-wide fallback"):
+        km.validate_stage_a_receipt({"status": "ok", "stage_a_fallbacks": ["writer_v5"]}, n_test=200)
+
+    # 3. Explicit per-query fallbacks <= max(5, 5% * 200 = 10) PASS, > 10 FAIL CLOSED
+    ok_evs = [
+        {"event": "fell_back", "stage": "writer_v5", "n_affected_queries": 4},
+        {"event": "raised", "stage": "analog", "qid": 42},
+    ]
+    fbs, n_aff = rsa._validate_stage_a_fallback_events(ok_evs, n_test=200)
+    assert len(fbs) == 2 and n_aff == 5
+    assert km.validate_stage_a_receipt(
+        {"status": "ok", "stage_a_fallbacks": fbs, "stage_a_fallback_queries": n_aff}, n_test=200
+    ) == 5
+
+    too_many_evs = [{"event": "fell_back", "stage": "writer_v5", "n_affected_queries": 11}]
+    with pytest.raises(RuntimeError, match="11 affected fallback queries"):
+        rsa._validate_stage_a_fallback_events(too_many_evs, n_test=200)
+    with pytest.raises(RuntimeError, match="affected fallback queries=11"):
+        km.validate_stage_a_receipt(
+            {"status": "ok", "stage_a_fallbacks": too_many_evs, "stage_a_fallback_queries": 11}, n_test=200
+        )

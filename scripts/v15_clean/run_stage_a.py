@@ -385,6 +385,34 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _validate_stage_a_fallback_events(events: list[dict], *, n_test: int) -> tuple[list[dict], int]:
+    """Fail closed on any stage-wide Stage-A fallback/exception; allow only bounded per-query fallbacks."""
+    fb_events = [e for e in events if e.get("event") in ("fell_back", "raised")]
+    max_sa_fallbacks = max(5, int(0.05 * max(0, int(n_test))))
+    total_affected = 0
+    for ev in fb_events:
+        # Must carry an explicit per-query affected count or per-query ID; otherwise treat as stage-wide and fail closed!
+        explicit_count: int | None = None
+        for k in ("n_affected_queries", "affected_queries", "n_queries"):
+            v = ev.get(k)
+            if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                explicit_count = int(v)
+                break
+        if explicit_count is None and (ev.get("qid") is not None or ev.get("molecule_id") is not None):
+            explicit_count = 1
+        if explicit_count is None:
+            raise RuntimeError(
+                f"FAIL-CLOSED Stage-A: stage-wide fallback/exception event (no explicit per-query count): {ev}"
+            )
+        total_affected += explicit_count
+    if total_affected > max_sa_fallbacks:
+        raise RuntimeError(
+            f"FAIL-CLOSED Stage-A: w1.py recorded {total_affected} affected fallback queries "
+            f"(limit <= {max_sa_fallbacks} for n_test={n_test}): {fb_events[:20]}"
+        )
+    return fb_events, total_affected
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     t0 = time.monotonic()
@@ -444,16 +472,13 @@ def main(argv: list[str] | None = None) -> int:
     stamp(f"Launching Stage-A w1.py (mode={mode}, workers={args.workers})...")
     subprocess.run(w1_cmd, check=True, cwd=args.tree, env=base_env)
 
-    fallbacks = [e["stage"] for e in _events(ledger) if e.get("event") in ("fell_back", "raised")]
     n_test_sample = max(0, sum(1 for line in args.sample.read_text().splitlines() if line.strip()) - 1) if args.sample.is_file() else 0
-    max_sa_fallbacks = max(5, int(0.05 * n_test_sample))
-    if len(fallbacks) > max_sa_fallbacks:
-        raise RuntimeError(
-            f"FAIL-CLOSED Stage-A: w1.py recorded {len(fallbacks)} fallback/exception events "
-            f"(limit <= {max_sa_fallbacks} for n_test={n_test_sample}): {fallbacks[:20]}"
-        )
+    fallbacks, n_fallback_queries = _validate_stage_a_fallback_events(_events(ledger), n_test=n_test_sample)
     if fallbacks:
-        stamp(f"Stage-A accepted {len(fallbacks)} bounded fallback events (limit={max_sa_fallbacks}): {fallbacks[:10]}")
+        stamp(
+            f"Stage-A accepted {n_fallback_queries} bounded per-query fallbacks "
+            f"across {len(fallbacks)} events (limit={max(5, int(0.05 * n_test_sample))})"
+        )
 
     queries_p = args.tree / "data/test/queries.parquet"
     spectra_p = args.tree / "data/test/spectra_store"
@@ -473,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
         "db_structures": str(args.tree / "data/db/structures.parquet") if (args.tree / "data/db/structures.parquet").is_file() else "",
         "ledger": str(ledger),
         "stage_a_fallbacks": fallbacks,
+        "stage_a_fallback_queries": n_fallback_queries,
     }
     args.out_receipt.parent.mkdir(parents=True, exist_ok=True)
     args.out_receipt.write_text(json.dumps(rec, indent=2) + "\n")

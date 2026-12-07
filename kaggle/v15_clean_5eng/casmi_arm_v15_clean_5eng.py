@@ -640,6 +640,66 @@ def run_commit_stub_preflight(
         return rep
 
 
+def _build_runtime_env(
+    cache_root: Path,
+    numba_dir: Path,
+    *,
+    extra_pythonpath: Path | None = None,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build hardened Kaggle runtime environment for both Stage-A and Stage-B subprocesses."""
+    numba_dir.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ if base_env is None else base_env)
+    env["CASMI_CACHE_ROOT"] = str(cache_root)
+    env["CASMI_RECOMPILE_FAIL"] = "0"
+    env["TORCHINDUCTOR_COMPILE_THREADS"] = "2"
+    env["NUMBA_CACHE_DIR"] = str(numba_dir)
+    env["CASMI_NUMBA_CACHE"] = str(numba_dir)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if extra_pythonpath is not None:
+        env["PYTHONPATH"] = f"{extra_pythonpath}:{env.get('PYTHONPATH', '')}".rstrip(":")
+    return env
+
+
+def validate_stage_a_receipt(sa_rec: dict, *, n_test: int) -> int:
+    """Fail closed on stage-wide Stage-A fallbacks; allow only explicit per-query fallbacks <= max(5, 5% * n_test)."""
+    if sa_rec.get("status") != "ok":
+        raise RuntimeError(f"FAIL-CLOSED: Stage-A status != 'ok': {sa_rec}")
+    max_sa_fallbacks = max(5, int(0.05 * max(0, int(n_test))))
+    sa_fallbacks = sa_rec.get("stage_a_fallbacks") or []
+    total_affected = 0
+    if isinstance(sa_fallbacks, list):
+        for ev in sa_fallbacks:
+            if not isinstance(ev, dict):
+                raise RuntimeError(
+                    f"FAIL-CLOSED: Stage-A recorded stage-wide fallback without explicit per-query count: {ev!r}"
+                )
+            explicit_count: int | None = None
+            for k in ("n_affected_queries", "affected_queries", "n_queries"):
+                v = ev.get(k)
+                if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                    explicit_count = int(v)
+                    break
+            if explicit_count is None and (ev.get("qid") is not None or ev.get("molecule_id") is not None):
+                explicit_count = 1
+            if explicit_count is None:
+                raise RuntimeError(
+                    f"FAIL-CLOSED: Stage-A recorded stage-wide fallback without explicit per-query count: {ev}"
+                )
+            total_affected += explicit_count
+    else:
+        raise RuntimeError(f"FAIL-CLOSED: invalid stage_a_fallbacks payload: {sa_fallbacks!r}")
+    reported_q = sa_rec.get("stage_a_fallback_queries")
+    if isinstance(reported_q, int) and not isinstance(reported_q, bool):
+        total_affected = max(total_affected, int(reported_q))
+    if total_affected > max_sa_fallbacks:
+        raise RuntimeError(
+            f"FAIL-CLOSED: Stage-A affected fallback queries={total_affected} > {max_sa_fallbacks} "
+            f"(for n_test={n_test}): {sa_rec}"
+        )
+    return total_affected
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--commit-stub", action="store_true", help="Force fast quota-protected preflight stub")
@@ -696,11 +756,10 @@ def main(argv: list[str] | None = None) -> int:
     devices = os.environ.get("CASMI_V15_DEVICES", "0,1")
     workers = int(os.environ.get("CASMI_V15_WORKERS", "4"))
 
-    # P0 #1: Ensure writable CASMI_CACHE_ROOT is exported BEFORE launching Stage-A or Stage-B!
+    # P0 #1 / P0 #3: Ensure writable CASMI_CACHE_ROOT & hardened runtime env vars are exported for Stage-A AND Stage-B!
     cache_root = TREE / "cache"
     cache_root.mkdir(parents=True, exist_ok=True)
-    stage_a_env = dict(os.environ)
-    stage_a_env["CASMI_CACHE_ROOT"] = str(cache_root)
+    stage_a_env = _build_runtime_env(cache_root, TREE / "writer/numba")
 
     # 1. Stage-A (`fsi-fix` `w1.py` writing ONLY into TREE, never WORK/submission.csv)
     stage_a_receipt_p = TREE / "writer/stage_a_receipt.json"
@@ -726,15 +785,12 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError(f"FAIL-CLOSED: missing Stage-A receipt {stage_a_receipt_p}")
     sa_rec = json.loads(stage_a_receipt_p.read_text())
     n_test_sample = max(0, sum(1 for line in sample_p.read_text().splitlines() if line.strip()) - 1) if sample_p.is_file() else 0
-    max_sa_fallbacks = max(5, int(0.05 * n_test_sample))
-    sa_fallbacks = sa_rec.get("stage_a_fallbacks") or []
-    n_sa_fallbacks = len(sa_fallbacks) if isinstance(sa_fallbacks, list) else int(sa_fallbacks)
-    if sa_rec.get("status") != "ok" or n_sa_fallbacks > max_sa_fallbacks:
-        raise RuntimeError(
-            f"FAIL-CLOSED: Stage-A did not complete cleanly (fallbacks={n_sa_fallbacks} > {max_sa_fallbacks}): {sa_rec}"
-        )
+    n_sa_fallbacks = validate_stage_a_receipt(sa_rec, n_test=n_test_sample)
     if n_sa_fallbacks > 0:
-        stamp(f"Stage-A accepted {n_sa_fallbacks} bounded fallback events (limit={max_sa_fallbacks})")
+        stamp(
+            f"Stage-A accepted {n_sa_fallbacks} bounded per-query fallbacks "
+            f"(limit={max(5, int(0.05 * n_test_sample))})"
+        )
 
     # 2. Stage-B (`v15-clean-5eng` 5-Engine Equal-Evidence FP16 + Issuer v3.2)
     stage_b_work = TREE / "work/v15"
@@ -761,16 +817,7 @@ def main(argv: list[str] | None = None) -> int:
         devices=devices,
         workers=workers,
     )
-    numba_dir = stage_b_work / "numba"
-    numba_dir.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
-    env["CASMI_CACHE_ROOT"] = str(cache_root)
-    env["PYTHONPATH"] = f"{v15_root / 'src'}:{env.get('PYTHONPATH', '')}".rstrip(":")
-    env["CASMI_RECOMPILE_FAIL"] = "0"
-    env["TORCHINDUCTOR_COMPILE_THREADS"] = "2"
-    env["NUMBA_CACHE_DIR"] = str(numba_dir)
-    env["CASMI_NUMBA_CACHE"] = str(numba_dir)
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env = _build_runtime_env(cache_root, stage_b_work / "numba", extra_pythonpath=v15_root / "src")
     stamp(f"Launching Stage-B v15-clean-5eng on devices={devices}...")
     subprocess.run(cmd, env=env, cwd=TREE, check=True)
     rec = validate_and_publish_stage_b(
