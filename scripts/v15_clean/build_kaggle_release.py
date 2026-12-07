@@ -184,6 +184,10 @@ def build_v15_release(
     se3_cache_dir: Path,
     c1_corpus_dir: Path,
     issuer_model_dir: Path,
+    specuni_v35p1_ckpt: Path | None = None,
+    c1_v7_ckpt: Path | None = None,
+    secondary_issuer_model_dir: Path | None = None,
+    secondary_issuer_weight: float = 0.5,
     isodiff_v3_ckpt: Path | None = None,
     curated_flags_path: Path | None = None,
     s1u_adducts_path: Path | None = None,
@@ -205,7 +209,7 @@ def build_v15_release(
     if missing:
         raise RuntimeError(f"[build_v15_release] FAIL-CLOSED: missing transitive imports: {missing[:10]}")
 
-    # 2. Stage Issuer v3.2 model dir (`exact_key_meta.json` + `base_model/*`)
+    # 2. Stage Issuer model dir (`exact_key_meta.json` + `base_model/*`)
     issuer_dst = out_dir / "issuer_v32"
     assert_safe_staging_path(issuer_model_dir, context="v15_issuer_model_dir")
     for f in sorted(issuer_model_dir.rglob("*")):
@@ -213,8 +217,19 @@ def build_v15_release(
             rel = f.relative_to(issuer_model_dir)
             _place_file(f, issuer_dst / rel, link_mode="copy")
 
-    # 3. Stage & verify pinned SHA-256 of the delta checkpoints (supports SpecUni v33 or v34 + optional IsoDiff-v3)
-    su_key = "specuni_v34" if "v34" in str(specuni_v33_ckpt).lower() else "specuni_v33"
+    sec_issuer_rel = ""
+    if secondary_issuer_model_dir is not None:
+        sec_issuer_rel = "issuer_secondary"
+        sec_dst = out_dir / sec_issuer_rel
+        assert_safe_staging_path(secondary_issuer_model_dir, context="v17_secondary_issuer_model_dir")
+        for f in sorted(secondary_issuer_model_dir.rglob("*")):
+            if f.is_file():
+                rel = f.relative_to(secondary_issuer_model_dir)
+                _place_file(f, sec_dst / rel, link_mode="copy")
+
+    # 3. Stage & verify pinned SHA-256 of the delta checkpoints (supports SpecUni v33/v34/v35p1, C1 v7, IsoDiff-v3)
+    low_su = str(specuni_v33_ckpt).lower()
+    su_key = "specuni_v35p1" if "v35p1" in low_su else ("specuni_v34" if "v34" in low_su else "specuni_v33")
     su_rel = f"{su_key}/ema_stage2a.pt"
     ckpts: dict[str, tuple[Path, str]] = {
         "fwd6b_v2": (fwd6b_v2_ckpt, "fwd6b_v2/ema_best.pt"),
@@ -225,6 +240,10 @@ def build_v15_release(
         "s1u_v5": (s1u_v5_ckpt, "s1u_v5/ema_final.pt"),
         "se3": (se3_ckpt, "se3/best.pt"),
     }
+    if specuni_v35p1_ckpt is not None:
+        ckpts["specuni_v35p1"] = (specuni_v35p1_ckpt, "specuni_v35p1/ema_stage2a.pt")
+    if c1_v7_ckpt is not None:
+        ckpts["c1_v7"] = (c1_v7_ckpt, "c1_v7/best.pt")
     if isodiff_v3_ckpt is not None:
         ckpts["isodiff_v3"] = (isodiff_v3_ckpt, "isodiff_v3/best.pt")
     ckpt_sha: dict[str, str] = {}
@@ -283,13 +302,17 @@ def build_v15_release(
         "run_stage_a_relpath": "scripts/v15_clean/run_stage_a.py",
         "run_stage_relpath": "scripts/v15_clean/run_v15_stage.py",
         "issuer_model_relpath": "issuer_v32",
+        "secondary_issuer_model_relpath": sec_issuer_rel,
+        "secondary_issuer_weight": float(secondary_issuer_weight) if sec_issuer_rel else 0.0,
         "fwd6b_v2_relpath": "fwd6b_v2/ema_best.pt",
         "specuni_v33_relpath": su_rel,
         "specuni_relpath": su_rel,
         "specuni_key": su_key,
+        "specuni_v35p1_relpath": "specuni_v35p1/ema_stage2a.pt" if specuni_v35p1_ckpt is not None else "",
         "specdelta_v2_relpath": "specdelta_v2/best.pt",
         "e2e_v2_relpath": "e2e_v2/best.pt",
         "c1_v6_relpath": "c1_v6/best.pt",
+        "c1_v7_relpath": "c1_v7/best.pt" if c1_v7_ckpt is not None else "",
         "s1u_v5_relpath": "s1u_v5/ema_final.pt",
         "s1u_adducts_relpath": "s1u_v5/adducts.txt",
         "se3_relpath": "se3/best.pt",
@@ -330,6 +353,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=_DATA_ROOT / "data/kaggle/casmi-v15-clean-5eng")
     ap.add_argument("--fwd6b-v2", type=Path, default=_DATA_ROOT / "runs/forward/v6b_9p6m_libopen2_zeroce_v2_clean/ema_best.pt")
     ap.add_argument("--specuni-v33", "--specuni-v34", dest="specuni_v33", type=Path, default=_DATA_ROOT / "runs/specuni/v33_alias_clean_stage1/ema_stage2a.pt")
+    ap.add_argument("--specuni-v35p1-ckpt", "--specuni-v35p1", dest="specuni_v35p1", type=Path, default=None)
+    ap.add_argument("--c1-v7-ckpt", "--c1-v7", dest="c1_v7", type=Path, default=None)
+    ap.add_argument("--secondary-issuer-model-dir", "--secondary-issuer-model", dest="secondary_issuer_model", type=Path, default=None)
+    ap.add_argument("--secondary-issuer-weight", type=float, default=0.5)
     ap.add_argument("--isodiff-v3", dest="isodiff_v3", type=Path, default=None)
     ap.add_argument("--specdelta-v2", type=Path, default=_DATA_ROOT / "runs/specworld/specdelta_v2/current/best.pt")
     ap.add_argument("--e2e-v2", type=Path, default=_DATA_ROOT / "runs/isoformer/e2e_v2_10x_zeroce/best.pt")
@@ -364,6 +391,10 @@ def main(argv: list[str] | None = None) -> int:
         se3_cache_dir=args.se3_cache,
         c1_corpus_dir=args.c1_corpus,
         issuer_model_dir=args.issuer_model,
+        specuni_v35p1_ckpt=args.specuni_v35p1,
+        c1_v7_ckpt=args.c1_v7,
+        secondary_issuer_model_dir=args.secondary_issuer_model,
+        secondary_issuer_weight=float(args.secondary_issuer_weight),
         isodiff_v3_ckpt=args.isodiff_v3,
         dataset_slug=args.dataset_slug,
         link_mode=args.link_mode,

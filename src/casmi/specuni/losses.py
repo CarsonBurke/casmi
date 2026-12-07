@@ -24,6 +24,7 @@ class SpecUniLossOut(NamedTuple):
     l_ce_aux: torch.Tensor | None = None
     l_recip: torch.Tensor | None = None
     l_fwd_perm: torch.Tensor | None = None
+    l_shuf_batch_var: torch.Tensor | None = None
 
 
 def listwise_present_loss(
@@ -293,6 +294,13 @@ def build_specuni_param_groups(
 ) -> list[dict]:
     """Parameter groups enforcing layer-wise GNN LR (`bottom_gnn_lr_scale` / `backbone_lr_scale`, `0.05x` on cascade/`item_out`)."""
     if freeze_bottom_gnn_layers > 0:
+        for attr in ("atom_emb", "spd_bias", "bond_bias", "global_tok"):
+            mod_or_p = getattr(model.forward_v5.mol, attr, None)
+            if isinstance(mod_or_p, nn.Parameter):
+                mod_or_p.requires_grad_(False)
+            elif isinstance(mod_or_p, nn.Module):
+                for p in mod_or_p.parameters():
+                    p.requires_grad_(False)
         for idx, layer in enumerate(model.forward_v5.mol.layers):
             if idx < freeze_bottom_gnn_layers:
                 for p in layer.parameters():
@@ -370,6 +378,7 @@ def compute_specuni_loss(
     active: torch.Tensor,
     truth_inst_mask: torch.Tensor | None = None,
     # Wrong-spectrum SwapGuard pass outputs (optional)
+    score_perm: torch.Tensor | None = None,
     ll_fwd_perm: torch.Tensor | None = None,
     r_cross_perm: torch.Tensor | None = None,
     s_duel_perm: torch.Tensor | None = None,
@@ -383,6 +392,7 @@ def compute_specuni_loss(
     bilat_gen_weight: float = 0.25,
     s3_perm_weight: float = 0.25,
     fwd_perm_weight: float = 0.0,
+    shuf_batch_var_weight: float = 0.0,
     p_sd_floor: float = 0.05,
     var_weight: float = 1.0,
     duel_null_weight: float = 1.0,
@@ -462,6 +472,23 @@ def compute_specuni_loss(
     else:
         l_fwd_perm = out.score.new_zeros((), dtype=torch.float32)
 
+    #   (d) Cross-batch foreign-spectrum invariance regularizer on unified score_perm (prevents unfrozen GNN prior leak)
+    if float(shuf_batch_var_weight) > 0.0 and score_perm is not None:
+        l_shuf_batch_var = r_cross_swapguard_loss(
+            out.score,
+            score_perm,
+            cv_p,
+            truth_idx,
+            bag_has_truth,
+            active,
+            perm_target_idx=perm_target_idx,
+            p_sd_floor=p_sd_floor,
+            var_weight=var_weight,
+            off_weight=0.0,
+        )
+    else:
+        l_shuf_batch_var = out.score.new_zeros((), dtype=torch.float32)
+
     if out.rel_logit is not None and out.rel_logit.numel() > 0:
         l_rel = out.rel_logit.float().square().mean()
     else:
@@ -499,6 +526,7 @@ def compute_specuni_loss(
         + float(bilat_gen_weight) * l_bilat_gen
         + float(s3_perm_weight) * l_rcross_perm
         + float(fwd_perm_weight) * l_fwd_perm
+        + float(shuf_batch_var_weight) * l_shuf_batch_var
         + float(duel_null_weight) * (l_duel_null + l_duel_gate)
         + float(rel_weight) * l_rel
         + float(l2sp_weight) * l_l2sp
@@ -518,4 +546,5 @@ def compute_specuni_loss(
         l_ce_aux=l_ce_aux,
         l_recip=l_recip,
         l_fwd_perm=l_fwd_perm,
+        l_shuf_batch_var=l_shuf_batch_var,
     )
