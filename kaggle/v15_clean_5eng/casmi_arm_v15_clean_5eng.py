@@ -105,16 +105,20 @@ _FIND_SKIP_DIRS = frozenset(
         "engines",
         "fwd6b_v2",
         "specuni_v33",
+        "specuni_v34",
+        "specuni_v35p1",
         "specdelta_v2",
         "e2e_v2",
         "c1_v5",
         "c1_v6",
+        "c1_v7",
         "s1u_v5",
         "se3",
         "se3_cache",
         "c1_corpus",
         "db",
         "issuer_v32",
+        "issuer_secondary",
         "spectra_store",
     }
 )
@@ -355,6 +359,23 @@ def _build_v15_stage_cmd(
     isodiff_rel = str(v15_header.get("isodiff_v3_relpath") or "")
     if isodiff_rel:
         cmd.extend(["--isodiff-v3-ckpt", str(_assert_confined_relpath(v15_root, isodiff_rel, context="cmd:isodiff_v3"))])
+    su35p1_rel = str(v15_header.get("specuni_v35p1_relpath") or "")
+    if su35p1_rel:
+        cmd.extend(["--specuni-v35p1-ckpt", str(_assert_confined_relpath(v15_root, su35p1_rel, context="cmd:specuni_v35p1"))])
+    c1_v7_rel = str(v15_header.get("c1_v7_relpath") or "")
+    if c1_v7_rel:
+        cmd.extend(["--c1-v7-ckpt", str(_assert_confined_relpath(v15_root, c1_v7_rel, context="cmd:c1_v7"))])
+    sec_issuer_rel = str(v15_header.get("secondary_issuer_model_relpath") or "")
+    if sec_issuer_rel:
+        sec_w = float(v15_header.get("secondary_issuer_weight", 0.5))
+        cmd.extend(
+            [
+                "--secondary-issuer-model-dir",
+                str(_assert_confined_relpath(v15_root, sec_issuer_rel, context="cmd:secondary_issuer")),
+                "--secondary-issuer-weight",
+                str(sec_w),
+            ]
+        )
     return cmd
 
 
@@ -383,13 +404,27 @@ def validate_v15_release_bundle(
         if not p.is_file() or p.stat().st_size <= 0:
             raise FileNotFoundError(f"Missing/empty required v15 file: {p}")
 
-    isodiff_rel = str(v15_header.get("isodiff_v3_relpath") or "")
-    if isodiff_rel:
-        if isodiff_rel not in files_map:
-            raise ValueError(f"Optional v16 file isodiff_v3_relpath={isodiff_rel!r} missing from casmi-release.json")
-        p_iso = _assert_confined_relpath(v15_root, isodiff_rel, context="v15:isodiff_v3_relpath")
-        if not p_iso.is_file() or p_iso.stat().st_size <= 0:
-            raise FileNotFoundError(f"Missing/empty v16 IsoDiff-v3 file: {p_iso}")
+    for opt_k, opt_label in (
+        ("isodiff_v3_relpath", "v16 IsoDiff-v3"),
+        ("specuni_v35p1_relpath", "v17 SpecUni v35.1-Full"),
+        ("c1_v7_relpath", "v17 C1 v7"),
+    ):
+        opt_rel = str(v15_header.get(opt_k) or "")
+        if opt_rel:
+            if opt_rel not in files_map:
+                raise ValueError(f"Optional {opt_label} file {opt_k}={opt_rel!r} missing from casmi-release.json")
+            p_opt = _assert_confined_relpath(v15_root, opt_rel, context=f"v15:{opt_k}")
+            if not p_opt.is_file() or p_opt.stat().st_size <= 0:
+                raise FileNotFoundError(f"Missing/empty {opt_label} file: {p_opt}")
+
+    sec_issuer_rel = str(v15_header.get("secondary_issuer_model_relpath") or "")
+    if sec_issuer_rel:
+        d_sec = _assert_confined_relpath(v15_root, sec_issuer_rel, context="v15:secondary_issuer_model_relpath")
+        if not d_sec.is_dir():
+            raise FileNotFoundError(f"Missing secondary issuer directory: {d_sec}")
+        sec_meta_rel = f"{sec_issuer_rel}/exact_key_meta.json"
+        if sec_meta_rel not in files_map:
+            raise ValueError(f"Secondary issuer metadata {sec_meta_rel!r} missing from casmi-release.json")
 
     for k in V15_REQUIRED_DIR_KEYS:
         rel = str(v15_header.get(k) or "")

@@ -115,6 +115,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fh-writer-ckpt", type=Path, required=True)
     ap.add_argument("--fh-index-dir", type=Path, required=True)
     ap.add_argument("--issuer-model-dir", type=Path, required=True)
+    ap.add_argument("--specuni-v35p1-ckpt", type=Path, default=None)
+    ap.add_argument("--c1-v7-ckpt", type=Path, default=None)
+    ap.add_argument("--secondary-issuer-model-dir", type=Path, default=None)
+    ap.add_argument("--secondary-issuer-weight", type=float, default=0.5)
     ap.add_argument("--isodiff-v3-ckpt", "--isodiff-v3", dest="isodiff_v3_ckpt", type=Path, default=None)
     ap.add_argument("--isodiff-top-k", type=int, default=16)
     ap.add_argument("--db-structures", type=Path, default=None)
@@ -170,6 +174,10 @@ def _make_cfg(args: argparse.Namespace) -> V15ServingConfig:
         fh_writer_ckpt=args.fh_writer_ckpt,
         fh_index_dir=args.fh_index_dir,
         issuer_model_dir=args.issuer_model_dir,
+        specuni_v35p1_ckpt=args.specuni_v35p1_ckpt,
+        c1_v7_ckpt=args.c1_v7_ckpt,
+        secondary_issuer_model_dir=args.secondary_issuer_model_dir,
+        secondary_issuer_weight=float(args.secondary_issuer_weight),
         isodiff_v3_ckpt=args.isodiff_v3_ckpt,
         isodiff_top_k=int(args.isodiff_top_k),
         db_structures_path=args.db_structures,
@@ -363,6 +371,19 @@ def main(argv: list[str] | None = None) -> int:
                 cmd.extend(["--h2-embargo-mask", str(args.h2_embargo_mask)])
             if args.isodiff_v3_ckpt:
                 cmd.extend(["--isodiff-v3-ckpt", str(args.isodiff_v3_ckpt), "--isodiff-top-k", str(cfg.isodiff_top_k)])
+            if args.specuni_v35p1_ckpt:
+                cmd.extend(["--specuni-v35p1-ckpt", str(args.specuni_v35p1_ckpt)])
+            if args.c1_v7_ckpt:
+                cmd.extend(["--c1-v7-ckpt", str(args.c1_v7_ckpt)])
+            if args.secondary_issuer_model_dir:
+                cmd.extend(
+                    [
+                        "--secondary-issuer-model-dir",
+                        str(args.secondary_issuer_model_dir),
+                        "--secondary-issuer-weight",
+                        str(cfg.secondary_issuer_weight),
+                    ]
+                )
             sh_numba = sh_dir / "numba"
             sh_numba.mkdir(parents=True, exist_ok=True)
             env = dict(os.environ)
@@ -390,6 +411,9 @@ def main(argv: list[str] | None = None) -> int:
         provenance=prov,
         shard_telemetry=shard_tels,
         out_receipt=args.out_receipt,
+        secondary_issuer_model_dir=cfg.secondary_issuer_model_dir,
+        secondary_issuer_weight=cfg.secondary_issuer_weight,
+        require_c1_blend=(cfg.c1_v7_ckpt is not None),
     )
     total_wall = round(time.monotonic() - t0, 2)
     rec["total_stage_b_wall_s"] = total_wall

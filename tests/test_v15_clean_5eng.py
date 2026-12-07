@@ -826,3 +826,406 @@ def test_stage_a_and_b_runtime_env_and_stage_wide_fallback_fail_closed(tmp_path:
         km.validate_stage_a_receipt(
             {"status": "ok", "stage_a_fallbacks": too_many_evs, "stage_a_fallback_queries": 11}, n_test=200
         )
+
+
+def test_v17_arm9a_pinned_sha256_and_cli_forwarding(tmp_path: Path) -> None:
+    """v17 Arm 9A: pinned SHA-256s for specuni_v35p1/c1_v7, prefix resolution, release validation, and full CLI forwarding."""
+    import scripts.v15_clean.run_v15_stage as rvs
+    from casmi.v15_clean.serve import PINNED_V15_CHECKPOINT_SHA256, _resolve_specuni_col_prefix
+
+    assert (
+        PINNED_V15_CHECKPOINT_SHA256["specuni_v35p1"]
+        == "384269cab1c8538d7d4b1ef6348d8e5acefbc1922691c48520bcd54f4dab35d6"
+    )
+    assert (
+        PINNED_V15_CHECKPOINT_SHA256["c1_v7"]
+        == "b185bb751aa44747bb54721b1b9842cea183335ebb68ee4b18e01e8639dd9d74"
+    )
+    assert "specuni_v33" in PINNED_V15_CHECKPOINT_SHA256
+    assert "specuni_v34" in PINNED_V15_CHECKPOINT_SHA256
+    assert "c1_v6" in PINNED_V15_CHECKPOINT_SHA256
+
+    assert _resolve_specuni_col_prefix(Path("runs/specuni/v35p1_frozen_xattn_s2a/ema_stage2a.pt")) == "su35p1_"
+    assert _resolve_specuni_col_prefix(Path("runs/specuni/v34_zeroce/ema_stage2a.pt")) == "su34_"
+    assert _resolve_specuni_col_prefix(Path("runs/specuni/v33_alias/ema_stage2a.pt")) == "su33_"
+
+    km = _load_kernel_module()
+    v15_root = tmp_path / "v15"
+    v7_root = tmp_path / "v7"
+    rel_files = [
+        "scripts/v15_clean/run_stage_a.py",
+        "scripts/v15_clean/run_v15_stage.py",
+        "fwd6b_v2/ema_best.pt",
+        "specuni_v34/ema_stage2a.pt",
+        "specuni_v35p1/ema_stage2a.pt",
+        "specdelta_v2/best.pt",
+        "e2e_v2/best.pt",
+        "c1_v6/best.pt",
+        "c1_v7/best.pt",
+        "s1u_v5/ema_final.pt",
+        "s1u_v5/adducts.txt",
+        "se3/best.pt",
+        "db/curated_flags.parquet",
+        "issuer_v32/exact_key_meta.json",
+        "issuer_secondary/exact_key_meta.json",
+        "se3_cache/meta.json",
+        "c1_corpus/structures.parquet",
+        "c1_corpus/spectra_store/adducts.txt",
+    ]
+    manifest_files: dict[str, dict[str, object]] = {}
+    for rel in rel_files:
+        p = v15_root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"ok")
+        manifest_files[rel] = {"sha256": km._sha256_file(p), "bytes": 2}
+    (v15_root / "casmi-release.json").write_text(json.dumps({"files": manifest_files}))
+    for v7_rel in km.V7_REQUIRED_FILES:
+        p = v7_root / v7_rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"ok")
+
+    header = {
+        "schema_version": "casmi_v15_clean_5eng_v1",
+        "run_stage_a_relpath": "scripts/v15_clean/run_stage_a.py",
+        "run_stage_relpath": "scripts/v15_clean/run_v15_stage.py",
+        "fwd6b_v2_relpath": "fwd6b_v2/ema_best.pt",
+        "specuni_v33_relpath": "specuni_v34/ema_stage2a.pt",
+        "specuni_relpath": "specuni_v34/ema_stage2a.pt",
+        "specuni_v35p1_relpath": "specuni_v35p1/ema_stage2a.pt",
+        "specdelta_v2_relpath": "specdelta_v2/best.pt",
+        "e2e_v2_relpath": "e2e_v2/best.pt",
+        "c1_v6_relpath": "c1_v6/best.pt",
+        "c1_v7_relpath": "c1_v7/best.pt",
+        "s1u_v5_relpath": "s1u_v5/ema_final.pt",
+        "s1u_adducts_relpath": "s1u_v5/adducts.txt",
+        "se3_relpath": "se3/best.pt",
+        "se3_cache_relpath": "se3_cache",
+        "c1_corpus_relpath": "c1_corpus",
+        "curated_flags_relpath": "db/curated_flags.parquet",
+        "issuer_model_relpath": "issuer_v32",
+        "secondary_issuer_model_relpath": "issuer_secondary",
+        "secondary_issuer_weight": 0.5,
+    }
+
+    # 1. Manifest + confinement validation succeeds cleanly for Arm 9A bundle
+    km.validate_v15_release_bundle(v15_root, header, v7_root=v7_root, full_hash=False)
+
+    # 2. Full CLI forwarding: kernel -> parse-only check -> run_v15_stage._make_cfg -> V15ServingConfig
+    cmd = km._build_v15_stage_cmd(
+        v15_root=v15_root,
+        v15_header=header,
+        v7_root=v7_root,
+        writer_work=tmp_path / "ww",
+        ranked=tmp_path / "ranked.parquet",
+        queries=tmp_path / "queries.parquet",
+        spectra_store=tmp_path / "spectra",
+        sample=tmp_path / "sample.csv",
+        out_csv=tmp_path / "sub.csv",
+        out_receipt=tmp_path / "receipt.json",
+        work_dir=tmp_path / "work",
+        db_structures=None,
+        devices="0,1",
+        workers=4,
+    )
+    stage_src = Path(rvs.__file__).read_text()
+    argv = km._verify_stage_cli_compat(cmd, stage_src)
+    parsed = rvs.build_parser().parse_args(argv)
+    cfg = rvs._make_cfg(parsed)
+    assert cfg.specuni_v35p1_ckpt == v15_root / "specuni_v35p1/ema_stage2a.pt"
+    assert cfg.c1_v7_ckpt == v15_root / "c1_v7/best.pt"
+    assert cfg.secondary_issuer_model_dir == v15_root / "issuer_secondary"
+    assert cfg.secondary_issuer_weight == 0.5
+
+    # 3. Missing optional v17 file from casmi-release.json fails closed
+    bad_manifest = {"files": {k: v for k, v in manifest_files.items() if k != "c1_v7/best.pt"}}
+    (v15_root / "casmi-release.json").write_text(json.dumps(bad_manifest))
+    with pytest.raises(ValueError, match="c1_v7_relpath"):
+        km.validate_v15_release_bundle(v15_root, header, v7_root=v7_root, full_hash=False)
+
+
+def test_v17_arm9a_live_vs_offline_zero_ulp_parity(tmp_path: Path) -> None:
+    """v17 Arm 9A: 0.0 ULP parity for ALL C1JointModel cols, fail-closed c1_blend_* guard, and offset-invariant simplex."""
+    from casmi.specworld.clean_slim_issuer import CleanSlimIssuerConfig, extract_clean_slim_features
+    from casmi.specworld.exact_key_issuer import (
+        ExactKeyIssuerConfig,
+        UnifiedExactKeyIssuer,
+        train_exact_key_fold,
+    )
+    from casmi.v15_clean.serve import (
+        RICH_C1_SUFFIXES,
+        _attach_c1_scores_to_slate,
+        _blend_optional_c1_float,
+        blend_c1_calibrated_logits,
+        blend_late_issuer_log_posteriors,
+        issue_v15_top25_and_submission,
+    )
+    from tests.test_exact_key_issuer import _make_synthetic_slate
+
+    # 1. Exact 0.0 ULP calibrated logit blend check (including unscored 0.0 preservation)
+    p6 = np.array([0.0, 0.80, 0.25, 0.90], dtype=np.float64)
+    p7 = np.array([0.0, 0.40, 0.75, 0.90], dtype=np.float64)
+    pb = blend_c1_calibrated_logits(p6, p7, weight_secondary=0.5)
+    assert pb[0] == 0.0
+    exp_l = 0.5 * (np.log(p6[1:] / (1.0 - p6[1:])) + np.log(p7[1:] / (1.0 - p7[1:])))
+    np.testing.assert_array_equal(pb[1:], 1.0 / (1.0 + np.exp(-exp_l)))
+
+    # 2. P1 #3: Per-query normalized 50/50 simplex MUST be invariant to arbitrary per-query additive offsets & duplicate keys!
+    q_s = np.array([1, 1, 1, 2, 2], dtype=np.int64)
+    k_s = ["K1", "K1", "K2", "KA", "KB"]  # K1 duplicated in qid=1
+    lp1_base = np.array([-0.3, -0.8, -1.2, -0.5, -1.5], dtype=np.float64)
+    lp2_base = np.array([-1.1, -1.4, -0.4, -1.2, -0.3], dtype=np.float64)
+    ens_base = blend_late_issuer_log_posteriors(lp1_base, lp2_base, qids=q_s, metric_keys=k_s, weight_secondary=0.5)
+    # Shift member 1 by +100.0 on qid=1 and -25.0 on qid=2, and member 2 by -50.0 on qid=1 and +40.0 on qid=2
+    lp1_shifted = lp1_base + np.array([100.0, 100.0, 100.0, -25.0, -25.0])
+    lp2_shifted = lp2_base + np.array([-50.0, -50.0, -50.0, 40.0, 40.0])
+    ens_shifted = blend_late_issuer_log_posteriors(lp1_shifted, lp2_shifted, qids=q_s, metric_keys=k_s, weight_secondary=0.5)
+    np.testing.assert_allclose(ens_shifted, ens_base, rtol=0.0, atol=1e-12)
+    # Verify exact simplex sum == 1.0 over deduplicated canonical metric_keys per query
+    assert abs(np.exp(ens_base[0]) + np.exp(ens_base[2]) - 1.0) < 1e-12
+    assert ens_base[0] == ens_base[1]  # duplicate K1 rows receive identical canonical ensemble log-prob
+    assert abs(np.exp(ens_base[3]) + np.exp(ens_base[4]) - 1.0) < 1e-12
+
+    # 3. P1 #1: Verify _attach_c1_scores_to_slate emits ALL 9 C1JointModel columns
+    mini_slate = pl.DataFrame({"qid": [1, 1], "ik14": ["IK1", "IK2"], "metric_key": ["MK1", "MK2"]})
+    mini_c1 = pl.DataFrame(
+        {
+            "qid": [1],
+            "__c1_key": ["MK1"],
+            "c1_prob": [0.82],
+            "c1_max_n_matched": [14],
+            "c1_marg_logit": [2.1],
+            "c1_max_pair_logit": [3.4],
+            "c1_match_frac": [0.75],
+            "c1_compat_pol_match_frac": [1.0],
+            "c1_compat_add_match_frac": [0.8],
+            "c1_compat_ce_match_frac": [0.6],
+        }
+    )
+    att = _attach_c1_scores_to_slate(mini_slate, mini_c1, col_prefix="c1_")
+    for s in RICH_C1_SUFFIXES:
+        assert f"c1_{s}" in att.columns
+    assert att["c1_marg_logit"][0] == pytest.approx(2.1)
+    assert np.isnan(att["c1_marg_logit"][1])
+    assert att["c1_compat_add_match_frac"][0] == pytest.approx(0.8)
+    assert att["c1_compat_add_match_frac"][1] == 0.0
+
+    # 4. Train primary (su34_* + c1_v6) and secondary (su35p1_* + c1_v6v7 ALL 9 cols) synthetic issuers
+    df_base, own, folds = _make_synthetic_slate(n_queries=20, seed=171)
+    rng = np.random.default_rng(171)
+    n = df_base.height
+    c1_p6 = np.where(rng.random(n) < 0.15, rng.uniform(0.1, 0.9, size=n), 0.0)
+    c1_p7 = np.where(c1_p6 > 0.0, rng.uniform(0.1, 0.9, size=n), 0.0)
+    c1_pb = blend_c1_calibrated_logits(c1_p6, c1_p7, weight_secondary=0.5)
+    c1_pk = np.where(c1_p6 > 0.0, 12, 0).astype(np.int32)
+    c1_m6 = np.where(c1_p6 > 0.0, rng.normal(1.0, 0.5, size=n), np.nan)
+    c1_m7 = np.where(c1_p6 > 0.0, rng.normal(1.2, 0.5, size=n), np.nan)
+    c1_mp6 = np.where(c1_p6 > 0.0, rng.normal(2.0, 0.8, size=n), np.nan)
+    c1_mp7 = np.where(c1_p6 > 0.0, rng.normal(2.2, 0.8, size=n), np.nan)
+    c1_mf = np.where(c1_p6 > 0.0, rng.uniform(0.2, 1.0, size=n), 0.0)
+    c1_cp = np.where(c1_p6 > 0.0, rng.uniform(0.5, 1.0, size=n), 0.0)
+    c1_ca = np.where(c1_p6 > 0.0, rng.uniform(0.3, 1.0, size=n), 0.0)
+    c1_cc = np.where(c1_p6 > 0.0, rng.uniform(0.2, 1.0, size=n), 0.0)
+
+    df_live = df_base.with_columns(
+        pl.Series("su34_score", rng.normal(0.0, 1.0, size=n)),
+        pl.Series("su34_ll_fwd", rng.normal(-2.0, 1.0, size=n)),
+        pl.Series("su34_r_cross", rng.normal(1.0, 0.5, size=n)),
+        pl.Series("su34_s_duel", rng.normal(0.0, 0.3, size=n)),
+        pl.Series("su35p1_score", rng.normal(0.0, 1.0, size=n)),
+        pl.Series("su35p1_ll_fwd", rng.normal(-2.0, 1.0, size=n)),
+        pl.Series("su35p1_r_cross", rng.normal(0.9, 0.5, size=n)),
+        pl.Series("su35p1_s_duel", rng.normal(0.1, 0.3, size=n)),
+        pl.Series("c1_prob", c1_p6, dtype=pl.Float64),
+        pl.Series("c1_max_n_matched", c1_pk, dtype=pl.Int32),
+        pl.Series("c1_verified", (c1_p6 >= 0.65) & (c1_pk >= 2), dtype=pl.Boolean),
+        pl.Series("c1_marg_logit", c1_m6, dtype=pl.Float64),
+        pl.Series("c1_max_pair_logit", c1_mp6, dtype=pl.Float64),
+        pl.Series("c1_match_frac", c1_mf, dtype=pl.Float64),
+        pl.Series("c1_compat_pol_match_frac", c1_cp, dtype=pl.Float64),
+        pl.Series("c1_compat_add_match_frac", c1_ca, dtype=pl.Float64),
+        pl.Series("c1_compat_ce_match_frac", c1_cc, dtype=pl.Float64),
+        pl.Series("c1_blend_prob", c1_pb, dtype=pl.Float64),
+        pl.Series("c1_blend_max_n_matched", c1_pk, dtype=pl.Int32),
+        pl.Series("c1_blend_verified", (c1_pb >= 0.65) & (c1_pk >= 2), dtype=pl.Boolean),
+        pl.Series("c1_blend_marg_logit", _blend_optional_c1_float(c1_m6, c1_m7), dtype=pl.Float64),
+        pl.Series("c1_blend_max_pair_logit", _blend_optional_c1_float(c1_mp6, c1_mp7), dtype=pl.Float64),
+        pl.Series("c1_blend_match_frac", c1_mf, dtype=pl.Float64),
+        pl.Series("c1_blend_compat_pol_match_frac", c1_cp, dtype=pl.Float64),
+        pl.Series("c1_blend_compat_add_match_frac", c1_ca, dtype=pl.Float64),
+        pl.Series("c1_blend_compat_ce_match_frac", c1_cc, dtype=pl.Float64),
+    )
+
+    cols_1 = ("su34_score", "su34_ll_fwd", "su34_r_cross", "su34_s_duel")
+    cols_2 = ("su35p1_score", "su35p1_ll_fwd", "su35p1_r_cross", "su35p1_s_duel")
+
+    cfg1 = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=cols_1, c1_in_u_full=False),
+        mlp_hidden=8,
+    )
+    feats1 = extract_clean_slim_features(df_live, slim_engines=True, extra_physics_cols=cols_1, c1_in_u_full=False)
+    fm1, _, _ = train_exact_key_fold(feats1, own, folds, val_fold=0, cfg=cfg1, workers=1, seed=171)
+    iss1 = UnifiedExactKeyIssuer(cfg1, [fm1])
+    dir1 = tmp_path / "iss1"
+    iss1.save(dir1)
+
+    df_sec_off = df_live.with_columns([pl.col(f"c1_blend_{s}").alias(f"c1_{s}") for s in RICH_C1_SUFFIXES])
+    cfg2 = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=cols_2, c1_in_u_full=False),
+        mlp_hidden=8,
+    )
+    feats2 = extract_clean_slim_features(df_sec_off, slim_engines=True, extra_physics_cols=cols_2, c1_in_u_full=False)
+    fm2, _, _ = train_exact_key_fold(feats2, own, folds, val_fold=0, cfg=cfg2, workers=1, seed=172)
+    iss2 = UnifiedExactKeyIssuer(cfg2, [fm2])
+    dir2 = tmp_path / "iss2"
+    iss2.save(dir2)
+
+    # Offline reference 50/50 normalized late posterior ensemble
+    _, _, lp1_off, _ = iss1.issue_top25(df_live, k=25)
+    _, _, lp2_off, _ = iss2.issue_top25(df_sec_off, k=25)
+    lp_ens_off = blend_late_issuer_log_posteriors(
+        lp1_off,
+        lp2_off,
+        qids=df_live["qid"].to_numpy(),
+        metric_keys=df_live["metric_key"].to_list(),
+        weight_secondary=0.5,
+    )
+    ref_top25 = (
+        df_live.select("qid", "metric_key", "smiles")
+        .with_columns(pl.Series("score", lp_ens_off, dtype=pl.Float64))
+        .sort(["qid", "score", "metric_key", "smiles"], descending=[False, True, False, False])
+        .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
+        .with_columns(pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Int32).alias("rank"))
+        .filter(pl.col("rank") <= 25)
+    )
+
+    qids = sorted(int(q) for q in df_live["qid"].unique().to_list())
+    qid_to_mid = {q: f"MOL_{q}" for q in qids}
+    sample_csv = tmp_path / "sample_submission.csv"
+    sample_csv.write_text("molecule_id,smiles\n" + "".join(f"MOL_{q},CCO\n" for q in qids))
+
+    # 5. Fail-closed check: missing c1_blend_* MUST raise ValueError when require_c1_blend=True or partial blend cols!
+    with pytest.raises(ValueError, match="missing:"):
+        issue_v15_top25_and_submission(
+            df_live.drop("c1_blend_marg_logit"),
+            issuer_model_dir=dir1,
+            secondary_issuer_model_dir=dir2,
+            secondary_issuer_weight=0.5,
+            require_c1_blend=True,
+            sample_submission_path=sample_csv,
+            out_csv=tmp_path / "sub_bad.csv",
+            qid_to_molecule_id=qid_to_mid,
+            provenance={"test": True},
+            shard_telemetry={},
+        )
+
+    out_csv = tmp_path / "sub_arm9a.csv"
+    rec = issue_v15_top25_and_submission(
+        df_live,
+        issuer_model_dir=dir1,
+        secondary_issuer_model_dir=dir2,
+        secondary_issuer_weight=0.5,
+        require_c1_blend=True,
+        sample_submission_path=sample_csv,
+        out_csv=out_csv,
+        qid_to_molecule_id=qid_to_mid,
+        provenance={"test": True},
+        shard_telemetry={},
+        out_receipt=tmp_path / "receipt.json",
+    )
+    assert rec["ensemble_mode"] == "late_linear_posterior"
+    assert rec["secondary_issuer_weight"] == 0.5
+    assert rec["secondary_issuer_diag"] is not None
+    assert rec["nan_scores"] == 0
+    assert rec["duplicate_metric_keys"] == 0
+    assert rec["duplicate_smiles_post_padding"] == 0
+
+    # Verify exact Top-1..Top-K SMILES match offline reference for every query!
+    lines = out_csv.read_text().strip().splitlines()[1:]
+    live_map = {line.split(",", 1)[0]: line.split(",", 1)[1].split(";") for line in lines}
+    for (qv,), grp in ref_top25.sort(["qid", "rank"]).group_by("qid", maintain_order=True):
+        ref_smis = [str(s) for s in grp["smiles"].to_list() if s]
+        mid = qid_to_mid[int(qv)]
+        assert live_map[mid][: len(ref_smis)] == ref_smis
+
+
+def test_v17_c1_verified_matches_replay_and_w1_blend_sidecar() -> None:
+    """P1 #1: c1_verified == (max_n_matched >= 2) regardless of c1_prob, matching replay & archived W1 blend sidecar."""
+    from casmi.v15_clean.serve import (
+        _attach_c1_scores_to_slate,
+        _blend_optional_c1_float,
+        blend_c1_calibrated_logits,
+    )
+
+    slate = pl.DataFrame({"qid": [1, 1, 1], "ik14": ["A", "B", "C"], "metric_key": ["A", "B", "C"]})
+    c1_df = pl.DataFrame(
+        {
+            "qid": [1, 1, 1],
+            "__c1_key": ["A", "B", "C"],
+            "c1_prob": [0.20, 0.92, 0.0],
+            "c1_max_n_matched": [3, 1, 0],
+        }
+    )
+    att = _attach_c1_scores_to_slate(slate, c1_df, col_prefix="c1_")
+    # Replay rule (train_eval_clean_slim_issuer.py:579): max_n_matched >= 2 (NOT c1_prob >= 0.65!)
+    assert att["c1_verified"].to_list() == [True, False, False]
+
+    # If archived W1 v6/v7/blend sidecars are present locally, verify exact live blend formula parity
+    repo_root = Path(__file__).resolve().parents[1]
+    data_root = repo_root / "data" if (repo_root / "data/tmp").is_dir() else repo_root.parents[1] / "data"
+    p_v6 = data_root / "tmp/c1_v6_final_20261206/scores_v6_full/w1_c1_scores.parquet"
+    p_v7 = data_root / "tmp/c1_v7_gems_ssl_20261207/scores_v7_full/w1_c1_scores.parquet"
+    p_bl = data_root / "tmp/c1_v6v7_blend_20261207/w1_c1_scores.parquet"
+    if p_v6.is_file() and p_v7.is_file() and p_bl.is_file():
+        d6 = pl.read_parquet(p_v6).sort(["bag_id", "row", "key"]).head(200)
+        d7 = pl.read_parquet(p_v7).sort(["bag_id", "row", "key"]).head(200)
+        db = pl.read_parquet(p_bl).sort(["bag_id", "row", "key"]).head(200)
+        live_p = blend_c1_calibrated_logits(d6["c1_prob"].to_numpy(), d7["c1_prob"].to_numpy(), weight_secondary=0.5)
+        np.testing.assert_allclose(live_p.astype(np.float32), db["c1_prob"].to_numpy(), rtol=0.0, atol=1e-6)
+        live_ml = _blend_optional_c1_float(d6["c1_marg_logit"].to_numpy(), d7["c1_marg_logit"].to_numpy())
+        np.testing.assert_allclose(live_ml.astype(np.float32), db["c1_marg_logit"].to_numpy(), rtol=0.0, atol=1e-6)
+
+
+def test_v17_late_posterior_rejected_keys_and_empty_member_renorm() -> None:
+    """P1 #2: issuer-rejected keys (<= -5e5) stay rejected (-1e6) and empty-support members renormalize to full mass."""
+    from casmi.v15_clean.serve import blend_late_issuer_log_posteriors
+
+    # (a) Query 1: K1/K2 both rejected (<= -5e5) by both members -> stay strictly -1e6; K3/K4 eligible
+    # (b) Query 2: Member 2 has empty eligible support (all <= -5e5) -> Member 1 renormalizes to full mass (sum P == 1.0)
+    qids = np.array([1, 1, 1, 1, 2, 2], dtype=np.int64)
+    mkeys = ["K1", "K2", "K3", "K4", "M1", "M2"]
+    lp1 = np.array([-1e6, -6e5, -0.5, -1.5, -0.2, -1.2], dtype=np.float64)
+    lp2 = np.array([-1e6, -8e5, -1.0, -0.4, -1e6, -1e6], dtype=np.float64)
+
+    ens = blend_late_issuer_log_posteriors(lp1, lp2, qids=qids, metric_keys=mkeys, weight_secondary=0.5)
+    # (a) Rejected keys stay strictly at -1e6 (<= -5e5) and eligible keys form exact simplex sum == 1.0
+    assert ens[0] == -1e6
+    assert ens[1] == -1e6
+    assert abs(np.exp(ens[2]) + np.exp(ens[3]) - 1.0) < 1e-12
+
+    # (b) Empty member 2 on query 2 -> member 1 gets weight 1.0 (exact log_softmax of [-0.2, -1.2])
+    m1_vals = np.array([-0.2, -1.2], dtype=np.float64)
+    expected_q2 = m1_vals - (np.max(m1_vals) + np.log(np.sum(np.exp(m1_vals - np.max(m1_vals)))))
+    np.testing.assert_allclose(ens[4:6], expected_q2, rtol=0.0, atol=1e-12)
+    assert abs(np.exp(ens[4]) + np.exp(ens[5]) - 1.0) < 1e-12
+
+
+def test_v17_swapguard_excludes_rejected_truth_and_rho() -> None:
+    """P1: DB-roster & u_phys SwapGuard exclude <= -5e5 rejected rows so rejected truths get RR == 0.0."""
+    from scripts.specworld.train_eval_clean_slim_issuer import _eval_swapguard_excluding_rejected
+
+    q = pl.DataFrame({"qid": [1, 2], "truth_key": ["T1", "T2"]})
+    rows = pl.DataFrame(
+        {
+            "qid": [1, 1, 2, 2],
+            "ik14": ["T1", "D1", "T2", "D2"],
+            "key": ["T1", "D1", "T2", "D2"],
+            "is_true": [True, False, True, False],
+        }
+    )
+    # T1 is rejected (-1e6) on both right & perm -> MUST get RR == 0.0 and be excluded from Spearman rho!
+    ev = _eval_swapguard_excluding_rejected(
+        rows, rows, q, np.array([-1e6, -0.5, -0.2, -1.0]), np.array([-1e6, -0.5, -1.0, -0.2])
+    )
+    assert ev["right_mrr"] == pytest.approx(0.5)
+    assert ev["perm_mrr"] == pytest.approx(0.25)
+    assert ev["median_rho"] == pytest.approx(-1.0)

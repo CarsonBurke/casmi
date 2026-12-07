@@ -114,11 +114,13 @@ PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
     "fwd6b_v2": "e3d842649a52747ed55ae1cbc44ea41c45b80884555c0a3cd0d19f7d5a69c3c5",
     "specuni_v33": "c5d79bb7e35a7efe52efb0834e10d50bafe5cb4b8ed1adb6460d3bc0ead04616",
     "specuni_v34": "2b18863cc689d31a236dc898ba9cbd605bb44b884a2c802dadf1180081e951ce",
+    "specuni_v35p1": "384269cab1c8538d7d4b1ef6348d8e5acefbc1922691c48520bcd54f4dab35d6",
     "specdelta_v2": "16680fb3eba711022f41bacb41be0b532e3fabd31009df61cec31187528684ff",
     "e2e_v10": "ec1d899a2f73d7b87c76b337c007c48dfac2b7e447c9ab0a5010732db42f6b73",
     "e2e_v2": "2e3d231af810e8a3e41dc7779963981f3e129407c8e59138e4fe409716c00b86",
     "e2e_backbone": "12f3d221af959ad0e904056f213ea2ddd0523d6e5497c43f47c70ae78e310337",
     "c1_v6": "36f590dd74a68220d547ba2544d900be592d6df2d05ee7b0698630b8e5941b4c",
+    "c1_v7": "b185bb751aa44747bb54721b1b9842cea183335ebb68ee4b18e01e8639dd9d74",
     "s1u_v5": "111b595656e68c0dbf41972e97b35f02d52d8cf1331cdc809e1a19603e12a6d3",
     "se3": "0fed3e62e52a814366c5ab829a2a3f6a3c694bab9c3ab3821704cd70fc6b7edc",
     "isodiff_v3": "9ac3f1d3c5603d9a884b7b122acf3e85a5f85a84089fff99a981f0f911de9f23",
@@ -163,6 +165,10 @@ class V15ServingConfig:
     fh_writer_ckpt: Path
     fh_index_dir: Path
     issuer_model_dir: Path
+    specuni_v35p1_ckpt: Path | None = None
+    c1_v7_ckpt: Path | None = None
+    secondary_issuer_model_dir: Path | None = None
+    secondary_issuer_weight: float = 0.5
     isodiff_v3_ckpt: Path | None = None
     isodiff_top_k: int = 16
     s1u_adducts_path: Path | None = None
@@ -297,8 +303,13 @@ def assert_no_forbidden_v15_cols(cols: Sequence[str], *, context: str = "v15_cle
 
 
 def verify_v15_checkpoint_provenance(cfg: V15ServingConfig) -> dict[str, Any]:
-    """Verify existence & pinned SHA-256 digests of all active `v15/v16` checkpoints."""
-    su_key = "specuni_v34" if _resolve_specuni_col_prefix(cfg.specuni_v33_ckpt, cfg.specuni_col_prefix) == "su34_" else "specuni_v33"
+    """Verify existence & pinned SHA-256 digests of all active `v15/v16/v17` checkpoints."""
+    su_pref = _resolve_specuni_col_prefix(cfg.specuni_v33_ckpt, cfg.specuni_col_prefix)
+    su_key = (
+        "specuni_v35p1"
+        if su_pref == "su35p1_"
+        else ("specuni_v34" if su_pref == "su34_" else "specuni_v33")
+    )
     paths: dict[str, Path] = {
         "fwd6b_v2": cfg.fwd6b_v2_ckpt,
         su_key: cfg.specuni_v33_ckpt,
@@ -310,6 +321,10 @@ def verify_v15_checkpoint_provenance(cfg: V15ServingConfig) -> dict[str, Any]:
         "s1u_v5": cfg.s1u_v5_ckpt,
         "se3": cfg.se3_ckpt,
     }
+    if cfg.specuni_v35p1_ckpt is not None:
+        paths["specuni_v35p1"] = cfg.specuni_v35p1_ckpt
+    if cfg.c1_v7_ckpt is not None:
+        paths["c1_v7"] = cfg.c1_v7_ckpt
     if cfg.isodiff_v3_ckpt is not None:
         paths["isodiff_v3"] = cfg.isodiff_v3_ckpt
     prov: dict[str, dict[str, Any]] = {}
@@ -347,6 +362,15 @@ def verify_v15_checkpoint_provenance(cfg: V15ServingConfig) -> dict[str, Any]:
         "bytes": int(issuer_meta.stat().st_size),
         "sha256": sha256_file(issuer_meta),
     }
+    if cfg.secondary_issuer_model_dir is not None:
+        sec_meta = check_unsealed(cfg.secondary_issuer_model_dir) / "exact_key_meta.json"
+        if not sec_meta.is_file():
+            raise FileNotFoundError(f"[v15_provenance] Missing secondary Issuer metadata: {sec_meta}")
+        prov["secondary_issuer_meta"] = {
+            "path": str(sec_meta.resolve()),
+            "bytes": int(sec_meta.stat().st_size),
+            "sha256": sha256_file(sec_meta),
+        }
 
     return {
         "engines": prov,
@@ -700,10 +724,17 @@ def _apply_intact_top32_duel(
 
 
 def _resolve_specuni_col_prefix(ckpt_path: Path, configured_prefix: str = "auto") -> str:
-    """Resolve SpecUni output column prefix (`su34_` for v34 checkpoints, `su33_` for v33)."""
+    """Resolve SpecUni output column prefix (`su35p1_`, `su35_`, `su34_`, or `su33_`)."""
     if configured_prefix and configured_prefix != "auto":
         return str(configured_prefix)
-    return "su34_" if "v34" in str(ckpt_path).lower() else "su33_"
+    low = str(ckpt_path).lower()
+    if "v35p1" in low:
+        return "su35p1_"
+    if "v35" in low:
+        return "su35_"
+    if "v34" in low:
+        return "su34_"
+    return "su33_"
 
 
 def _score_specuni_v33_live(
@@ -1827,6 +1858,254 @@ def _score_isodiff_v3_live(
     }
 
 
+RICH_C1_SUFFIXES: tuple[str, ...] = (
+    "prob",
+    "max_n_matched",
+    "verified",
+    "marg_logit",
+    "max_pair_logit",
+    "match_frac",
+    "compat_pol_match_frac",
+    "compat_add_match_frac",
+    "compat_ce_match_frac",
+)
+
+_C1_LOGIT_SUFFIXES: tuple[str, ...] = ("marg_logit", "max_pair_logit")
+_C1_FRAC_SUFFIXES: tuple[str, ...] = (
+    "match_frac",
+    "compat_pol_match_frac",
+    "compat_add_match_frac",
+    "compat_ce_match_frac",
+)
+
+
+def blend_c1_calibrated_logits(
+    p_primary: np.ndarray,
+    p_secondary: np.ndarray,
+    *,
+    weight_secondary: float = 0.5,
+    eps: float = 1e-7,
+) -> np.ndarray:
+    """Exact calibrated logit-space blend of two C1 matchers (`v6 + v7` -> Arm 4 parity).
+
+    Rows where both matchers report `<= 0.0` (unscored) stay strictly `0.0`; scored rows
+    blend calibrated logits `logit(clip(p, eps, 1 - eps))` with `(1 - w) * l1 + w * l2`.
+    """
+    pa = np.asarray(p_primary, dtype=np.float64)
+    pb = np.asarray(p_secondary, dtype=np.float64)
+    w = float(weight_secondary)
+    active = (pa > 0.0) | (pb > 0.0)
+    out = np.zeros_like(pa, dtype=np.float64)
+    if np.any(active):
+        ca = np.clip(pa[active], eps, 1.0 - eps)
+        cb = np.clip(pb[active], eps, 1.0 - eps)
+        la = np.log(ca / (1.0 - ca))
+        lb = np.log(cb / (1.0 - cb))
+        blended_l = (1.0 - w) * la + w * lb
+        out[active] = 1.0 / (1.0 + np.exp(-blended_l))
+    return out
+
+
+def _blend_optional_c1_float(a: np.ndarray, b: np.ndarray, *, weight_secondary: float = 0.5) -> np.ndarray:
+    """Blend optional C1 float arrays (e.g. marg_logit/max_pair_logit), preserving NaN where both unscored."""
+    aa = np.asarray(a, dtype=np.float64)
+    bb = np.asarray(b, dtype=np.float64)
+    w = float(weight_secondary)
+    fa = np.isfinite(aa)
+    fb = np.isfinite(bb)
+    out = np.full_like(aa, np.nan, dtype=np.float64)
+    both = fa & fb
+    if np.any(both):
+        out[both] = (1.0 - w) * aa[both] + w * bb[both]
+    only_a = fa & ~fb
+    if np.any(only_a):
+        out[only_a] = aa[only_a]
+    only_b = ~fa & fb
+    if np.any(only_b):
+        out[only_b] = bb[only_b]
+    return out
+
+
+def blend_late_issuer_log_posteriors(
+    log_p_primary: np.ndarray,
+    log_p_secondary: np.ndarray,
+    *,
+    qids: np.ndarray | Sequence[int] | None = None,
+    metric_keys: Sequence[str] | None = None,
+    weight_secondary: float = 0.5,
+) -> np.ndarray:
+    """Exact per-query canonical-`metric_key`-deduplicated, `log_softmax`-normalized 50/50 posterior mixture.
+
+    For each query `q` and each member `m`, deduplicates rows by canonical `metric_key`
+    (`max(log_p)` among valid rows `> -1e8`), normalizes via exact `log_softmax`
+    (`lp - logsumexp(lp)`) so `sum_k P_m(k | q) == 1.0` strictly per query (100% invariant
+    to arbitrary per-query additive offsets), then computes `log((1 - w) * P_1 + w * P_2)`.
+    """
+    return blend_multi_issuer_log_posteriors(
+        [np.asarray(log_p_primary, dtype=np.float64), np.asarray(log_p_secondary, dtype=np.float64)],
+        [1.0 - float(weight_secondary), float(weight_secondary)],
+        qids=qids,
+        metric_keys=metric_keys,
+    )
+
+
+def blend_multi_issuer_log_posteriors(
+    log_ps: Sequence[np.ndarray],
+    weights: Sequence[float],
+    *,
+    qids: np.ndarray | Sequence[int] | None = None,
+    metric_keys: Sequence[str] | None = None,
+    mode: str = "linear_prob",
+) -> np.ndarray:
+    """Per-query canonical-`metric_key`-deduplicated `log_softmax` late posterior ensemble."""
+    n = len(log_ps[0])
+    ws = np.asarray(weights, dtype=np.float64)
+    ws = ws / ws.sum()
+    if qids is None or metric_keys is None:
+        # Single-group fallback when caller passes a single query without qid/key arrays
+        q_arr = np.zeros(n, dtype=np.int64)
+        k_list = [str(i) for i in range(n)]
+    else:
+        q_arr = np.asarray(qids, dtype=np.int64)
+        k_list = [str(k) for k in metric_keys]
+
+    out = np.full(n, -1e6, dtype=np.float64)
+    # Group row indices by qid
+    q_to_rows: dict[int, list[int]] = {}
+    for idx, q in enumerate(q_arr.tolist()):
+        q_to_rows.setdefault(int(q), []).append(idx)
+
+    for rows in q_to_rows.values():
+        # Per-member deduplicated max log_p per canonical metric_key -> exact log_softmax simplex
+        # Exclude issuer-rejected candidates (score <= -5e5, matching exact_key_issuer.py:2541)
+        union_keys: list[str] = []
+        seen_k: set[str] = set()
+        per_member_prob: list[dict[str, float]] = []
+        per_member_logp: list[dict[str, float]] = []
+        for lp in log_ps:
+            best_k: dict[str, float] = {}
+            for r in rows:
+                v = float(lp[r])
+                if v <= -5e5 or not np.isfinite(v):
+                    continue
+                mk = k_list[r]
+                prev = best_k.get(mk)
+                if prev is None or v > prev:
+                    best_k[mk] = v
+            if not best_k:
+                per_member_prob.append({})
+                per_member_logp.append({})
+                continue
+            ks = list(best_k.keys())
+            vals = np.array([best_k[mk] for mk in ks], dtype=np.float64)
+            mx = float(np.max(vals))
+            lse = mx + float(np.log(np.sum(np.exp(np.clip(vals - mx, -700.0, 0.0)))))
+            norm_lp = vals - lse
+            probs = np.exp(np.clip(norm_lp, -700.0, 0.0))
+            per_member_prob.append({mk: float(p) for mk, p in zip(ks, probs, strict=True)})
+            per_member_logp.append({mk: float(lv) for mk, lv in zip(ks, norm_lp, strict=True)})
+            for mk in ks:
+                if mk not in seen_k:
+                    seen_k.add(mk)
+                    union_keys.append(mk)
+
+        if not union_keys:
+            continue
+        # Renormalize member weights strictly over members with non-empty eligible support
+        active_w = [float(w) if p_map else 0.0 for w, p_map in zip(ws, per_member_prob, strict=True)]
+        w_sum = sum(active_w)
+        if w_sum <= 0.0:
+            continue
+        norm_ws = [aw / w_sum for aw in active_w]
+        ens_lp: dict[str, float] = {}
+        if mode == "log_pool":
+            for mk in union_keys:
+                s = 0.0
+                for w, lp_map in zip(norm_ws, per_member_logp, strict=True):
+                    if w > 0.0:
+                        s += w * float(lp_map.get(mk, -40.0))
+                ens_lp[mk] = s
+        else:
+            for mk in union_keys:
+                p_mix = 0.0
+                for w, p_map in zip(norm_ws, per_member_prob, strict=True):
+                    if w > 0.0:
+                        p_mix += w * float(p_map.get(mk, 0.0))
+                ens_lp[mk] = float(np.log(max(p_mix, 1e-300))) if p_mix > 0.0 else -1e6
+        for r in rows:
+            mk = k_list[r]
+            if mk in ens_lp:
+                out[r] = ens_lp[mk]
+    return out
+
+
+def _attach_c1_scores_to_slate(
+    scored: pl.DataFrame,
+    c1_df: pl.DataFrame,
+    *,
+    col_prefix: str = "c1_",
+) -> pl.DataFrame:
+    """Join ALL `C1JointModel` columns from `score_c1_matcher_live` via canonical `metric_key` then `ik14`."""
+    target_cols = [f"{col_prefix}{s}" for s in RICH_C1_SUFFIXES]
+    if c1_df.height > 0:
+        c1_key_col = "key" if "key" in c1_df.columns else ("__c1_key" if "__c1_key" in c1_df.columns else "ik14")
+        c1_ver_expr = (
+            pl.col("c1_verified").cast(pl.Boolean)
+            if "c1_verified" in c1_df.columns
+            else (pl.col("c1_max_n_matched").cast(pl.Int32).fill_null(0) >= 2)
+        )
+        sel_exprs: list[pl.Expr] = [
+            pl.col("qid").cast(pl.Int64),
+            pl.col(c1_key_col).cast(pl.String).alias("__c1_k"),
+            pl.col("c1_prob").cast(pl.Float64).alias("prob"),
+            pl.col("c1_max_n_matched").cast(pl.Int32).alias("max_n_matched"),
+            c1_ver_expr.alias("verified"),
+        ]
+        for s in _C1_LOGIT_SUFFIXES:
+            src_c = f"c1_{s}"
+            if src_c in c1_df.columns:
+                sel_exprs.append(pl.col(src_c).cast(pl.Float64).alias(s))
+            else:
+                sel_exprs.append(pl.lit(float("nan"), dtype=pl.Float64).alias(s))
+        for s in _C1_FRAC_SUFFIXES:
+            src_c = f"c1_{s}"
+            if src_c in c1_df.columns:
+                sel_exprs.append(pl.col(src_c).cast(pl.Float64).alias(s))
+            else:
+                sel_exprs.append(pl.lit(0.0, dtype=pl.Float64).alias(s))
+        c1_join = c1_df.select(sel_exprs).unique(["qid", "__c1_k"], keep="first")
+        mk_ren = {"__c1_k": "metric_key", **{s: f"_c1mk_{s}" for s in RICH_C1_SUFFIXES}}
+        ik_ren = {"__c1_k": "ik14", **{s: f"_c1ik_{s}" for s in RICH_C1_SUFFIXES}}
+        c1_mk = c1_join.rename(mk_ren)
+        c1_ik = c1_join.rename(ik_ren)
+        drop_tmp = [f"_c1mk_{s}" for s in RICH_C1_SUFFIXES] + [f"_c1ik_{s}" for s in RICH_C1_SUFFIXES]
+        out = (
+            scored.drop([c for c in target_cols if c in scored.columns])
+            .join(c1_mk, on=["qid", "metric_key"], how="left")
+            .join(c1_ik, on=["qid", "ik14"], how="left")
+            .with_columns([pl.coalesce([f"_c1mk_{s}", f"_c1ik_{s}"]).alias(f"{col_prefix}{s}") for s in RICH_C1_SUFFIXES])
+            .drop(drop_tmp)
+        )
+    else:
+        lit_exprs: list[pl.Expr] = [
+            pl.lit(0.0, dtype=pl.Float64).alias(f"{col_prefix}prob"),
+            pl.lit(0, dtype=pl.Int32).alias(f"{col_prefix}max_n_matched"),
+            pl.lit(False, dtype=pl.Boolean).alias(f"{col_prefix}verified"),
+            *[pl.lit(float("nan"), dtype=pl.Float64).alias(f"{col_prefix}{s}") for s in _C1_LOGIT_SUFFIXES],
+            *[pl.lit(0.0, dtype=pl.Float64).alias(f"{col_prefix}{s}") for s in _C1_FRAC_SUFFIXES],
+        ]
+        out = scored.drop([c for c in target_cols if c in scored.columns]).with_columns(lit_exprs)
+
+    fill_exprs: list[pl.Expr] = [
+        pl.col(f"{col_prefix}prob").fill_null(0.0),
+        pl.col(f"{col_prefix}max_n_matched").fill_null(0),
+        pl.col(f"{col_prefix}verified").fill_null(False),
+        *[pl.col(f"{col_prefix}{s}").fill_null(float("nan")) for s in _C1_LOGIT_SUFFIXES],
+        *[pl.col(f"{col_prefix}{s}").fill_null(0.0) for s in _C1_FRAC_SUFFIXES],
+    ]
+    return out.with_columns(fill_exprs)
+
+
 def score_v15_shard_live(
     cfg: V15ServingConfig,
     slate: pl.DataFrame,
@@ -1937,7 +2216,31 @@ def score_v15_shard_live(
         col_prefix=su_pref,
     )
     scored = scored.join(su33_df, on=["qid", "ik14"], how="left")
-    telemetry["specuni_v34" if su_pref == "su34_" else "specuni_v33"] = su33_tel
+    su_tel_key = (
+        "specuni_v35p1"
+        if su_pref == "su35p1_"
+        else ("specuni_v34" if su_pref == "su34_" else "specuni_v33")
+    )
+    telemetry[su_tel_key] = su33_tel
+
+    # 2b. Optional v17 Engine 2b: SpecUni v35.1-Full (`su35p1_*`, PeakAtomCrossAttnV2)
+    if cfg.specuni_v35p1_ckpt is not None:
+        su35_df, su35_tel = _score_specuni_v33_live(
+            cfg.specuni_v35p1_ckpt,
+            slate,
+            packed_qdf,
+            spec_dir,
+            mc,
+            ms,
+            device,
+            max_frags_per_unit=int(cfg.specuni_max_frags_per_unit),
+            chunk_k=int(cfg.specuni_chunk_k),
+            batch_queries=int(cfg.specuni_batch_queries),
+            top_k_duel=int(cfg.specuni_top_k_duel),
+            col_prefix="su35p1_",
+        )
+        scored = scored.join(su35_df, on=["qid", "ik14"], how="left")
+        telemetry["specuni_v35p1"] = su35_tel
 
     # 3. Engine 3: SpecDelta v2 + SpecEmbed-v3 open-library analogs
     sd_df, sd_tel = _score_specdelta_v2_and_se3_live(
@@ -2008,63 +2311,71 @@ def score_v15_shard_live(
         allow_zero_weight=True,
     )
     peak_c1 = _clear_cuda(device)
-    if c1_df.height > 0:
-        c1_key_col = "key" if "key" in c1_df.columns else ("__c1_key" if "__c1_key" in c1_df.columns else "ik14")
-        c1_ver_expr = (
-            pl.col("c1_verified").cast(pl.Boolean)
-            if "c1_verified" in c1_df.columns
-            else ((pl.col("c1_prob").cast(pl.Float64) >= 0.65) & (pl.col("c1_max_n_matched").cast(pl.Int32) >= 2))
-        )
-        c1_join = c1_df.select(
-            pl.col("qid").cast(pl.Int64),
-            pl.col(c1_key_col).cast(pl.String).alias("__c1_k"),
-            pl.col("c1_prob").cast(pl.Float64),
-            pl.col("c1_max_n_matched").cast(pl.Int32),
-            c1_ver_expr.alias("c1_verified"),
-        ).unique(["qid", "__c1_k"], keep="first")
-        # Join on canonical `metric_key` first (recovers tautomer C1 matches), falling back to `ik14`.
-        c1_mk = c1_join.rename(
-            {
-                "__c1_k": "metric_key",
-                "c1_prob": "_c1_prob_mk",
-                "c1_max_n_matched": "_c1_peaks_mk",
-                "c1_verified": "_c1_ver_mk",
-            }
-        )
-        c1_ik = c1_join.rename(
-            {
-                "__c1_k": "ik14",
-                "c1_prob": "_c1_prob_ik",
-                "c1_max_n_matched": "_c1_peaks_ik",
-                "c1_verified": "_c1_ver_ik",
-            }
-        )
-        scored = (
-            scored.join(c1_mk, on=["qid", "metric_key"], how="left")
-            .join(c1_ik, on=["qid", "ik14"], how="left")
-            .with_columns(
-                pl.coalesce(["_c1_prob_mk", "_c1_prob_ik"]).alias("c1_prob"),
-                pl.coalesce(["_c1_peaks_mk", "_c1_peaks_ik"]).alias("c1_max_n_matched"),
-                pl.coalesce(["_c1_ver_mk", "_c1_ver_ik"]).alias("c1_verified"),
-            )
-            .drop("_c1_prob_mk", "_c1_peaks_mk", "_c1_ver_mk", "_c1_prob_ik", "_c1_peaks_ik", "_c1_ver_ik")
-        )
-    else:
-        scored = scored.with_columns(
-            pl.lit(0.0, dtype=pl.Float64).alias("c1_prob"),
-            pl.lit(0, dtype=pl.Int32).alias("c1_max_n_matched"),
-            pl.lit(False, dtype=pl.Boolean).alias("c1_verified"),
-        )
-    scored = scored.with_columns(
-        pl.col("c1_prob").fill_null(0.0),
-        pl.col("c1_max_n_matched").fill_null(0),
-        pl.col("c1_verified").fill_null(False),
-    )
+    scored = _attach_c1_scores_to_slate(scored, c1_df, col_prefix="c1_")
     telemetry["c1_v6"] = {
         "wall_s": round(time.monotonic() - t5, 2),
         "peak_vram_gib": peak_c1,
         "detail": c1_tel,
     }
+
+    # 5b. Optional v17 Engine 5b: C1BagGraphMatcher v7 (GeMS-20M SSL) -> exact 50/50 calibrated logit blend
+    if cfg.c1_v7_ckpt is not None:
+        t5b = time.monotonic()
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
+        _, c1_v7_df, c1_v7_tel = score_c1_matcher_live(
+            check_unsealed(cfg.c1_v7_ckpt),
+            slate.select("qid", "ik14", "metric_key", "smiles"),
+            queries_df,
+            store,
+            check_unsealed(cfg.c1_corpus_dir),
+            device,
+            prob_thresh=0.65,
+            weight=0.0,
+            min_peaks=2,
+            use_fp16=cfg.use_fp16,
+            exclude_keys=exclude_keys,
+            per_qid_exclude_keys=per_qid_exclude_keys,
+            packed_dir=c1_packed_dir,
+            mat_slate=c1_mat_slate,
+            allow_zero_weight=True,
+        )
+        peak_c1_v7 = _clear_cuda(device)
+        scored = _attach_c1_scores_to_slate(scored, c1_v7_df, col_prefix="_c1_v7_")
+        p_blend = blend_c1_calibrated_logits(
+            scored["c1_prob"].to_numpy(),
+            scored["_c1_v7_prob"].to_numpy(),
+            weight_secondary=0.5,
+        )
+        pk_blend = np.maximum(
+            scored["c1_max_n_matched"].to_numpy().astype(np.int32),
+            scored["_c1_v7_max_n_matched"].to_numpy().astype(np.int32),
+        )
+        ver_blend = pk_blend >= 2
+        blend_exprs: list[pl.Expr] = [
+            pl.Series("c1_blend_prob", p_blend, dtype=pl.Float64),
+            pl.Series("c1_blend_max_n_matched", pk_blend, dtype=pl.Int32),
+            pl.Series("c1_blend_verified", ver_blend, dtype=pl.Boolean),
+        ]
+        for s in _C1_LOGIT_SUFFIXES:
+            b_arr = _blend_optional_c1_float(
+                scored[f"c1_{s}"].to_numpy(),
+                scored[f"_c1_v7_{s}"].to_numpy(),
+                weight_secondary=0.5,
+            )
+            blend_exprs.append(pl.Series(f"c1_blend_{s}", b_arr, dtype=pl.Float64))
+        for s in _C1_FRAC_SUFFIXES:
+            b_arr = 0.5 * (
+                scored[f"c1_{s}"].to_numpy().astype(np.float64)
+                + scored[f"_c1_v7_{s}"].to_numpy().astype(np.float64)
+            )
+            blend_exprs.append(pl.Series(f"c1_blend_{s}", b_arr, dtype=pl.Float64))
+        scored = scored.with_columns(blend_exprs).drop([f"_c1_v7_{s}" for s in RICH_C1_SUFFIXES])
+        telemetry["c1_v7"] = {
+            "wall_s": round(time.monotonic() - t5b, 2),
+            "peak_vram_gib": peak_c1_v7,
+            "detail": c1_v7_tel,
+        }
 
     # 6a. Aux: Stage1-Unified v5 (`s1u_v5`)
     s1u_df, s1u_tel = _score_s1u_v5_live(
@@ -2142,67 +2453,113 @@ def issue_v15_top25_and_submission(
     provenance: Mapping[str, Any],
     shard_telemetry: Mapping[str, Any],
     out_receipt: Path | None = None,
+    secondary_issuer_model_dir: Path | None = None,
+    secondary_issuer_weight: float = 0.5,
+    require_c1_blend: bool = False,
 ) -> dict[str, Any]:
-    """Run CPU `UnifiedExactKeyIssuer v3.2` and emit verified `submission.csv` + `v15_stage_receipt.json`."""
+    """Run CPU `UnifiedExactKeyIssuer` (or `v17 Arm 9A` 2-way late posterior ensemble) and emit `submission.csv` + receipt."""
     t0 = time.monotonic()
     assert_no_forbidden_v15_cols(scored_df.columns, context="issue_v15_top25:in")
 
-    issuer = UnifiedExactKeyIssuer.load(check_unsealed(issuer_model_dir))
-    if getattr(issuer.cfg, "require_isodiff_provenance", False):
-        req_iso = {"isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score"}
-        missing_iso = sorted(req_iso - set(scored_df.columns))
-        if missing_iso:
-            raise ValueError(
-                f"[issue_v15_top25] FAIL-CLOSED: issuer bundle requires IsoDiff-v3 evidence "
-                f"(require_isodiff_provenance=True), missing columns: {missing_iso}!"
-            )
-        n_active_iso = int(
-            scored_df.filter(
-                pl.col("isodiff_v3_gate").cast(pl.Float64).is_finite()
-                & (pl.col("isodiff_v3_gate").cast(pl.Float64) > 0.0)
-                & pl.col("isodiff_v3_delta").cast(pl.Float64).is_finite()
-            ).height
-        )
-        if scored_df.height > 0 and n_active_iso == 0:
-            raise ValueError(
-                "[issue_v15_top25] FAIL-CLOSED: issuer bundle requires active IsoDiff-v3 evidence "
-                "(require_isodiff_provenance=True), but scored_df has 0 active isodiff_v3_gate > 0 rows!"
-            )
-    n_null_e2e_eq_stagea = 0
-    if issuer.cfg.base_cfg.e2e_eq_mode != "none":
-        is_sa_col = (
-            pl.col("is_stagea").cast(pl.Boolean).fill_null(True)
-            if "is_stagea" in scored_df.columns
-            else pl.lit(True)
-        )
-        sa_sub = scored_df.filter(is_sa_col)
-        for _sc in ("e2e_v10_eq_score", "e2e_v2_eq_score"):
-            if _sc in sa_sub.columns:
-                n_null_e2e_eq_stagea = max(
-                    n_null_e2e_eq_stagea,
-                    int(
-                        sa_sub.select(
-                            (pl.col(_sc).is_null() | (~pl.col(_sc).cast(pl.Float64).is_finite())).sum()
-                        ).item()
-                    ),
+    def _run_one_issuer(model_dir: Path, df_in: pl.DataFrame, *, tag: str) -> tuple[pl.DataFrame, np.ndarray, dict[str, Any], int]:
+        issuer = UnifiedExactKeyIssuer.load(check_unsealed(model_dir))
+        if getattr(issuer.cfg, "require_isodiff_provenance", False):
+            req_iso = {"isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score"}
+            missing_iso = sorted(req_iso - set(df_in.columns))
+            if missing_iso:
+                raise ValueError(
+                    f"[issue_v15_top25:{tag}] FAIL-CLOSED: issuer bundle requires IsoDiff-v3 evidence "
+                    f"(require_isodiff_provenance=True), missing columns: {missing_iso}!"
                 )
-    df_eq = _apply_e2e_eq(
-        scored_df,
-        mode=issuer.cfg.base_cfg.e2e_eq_mode,
-        context="v15_live_issue",
-        allow_partial_stagea=True,
+            n_active_iso = int(
+                df_in.filter(
+                    pl.col("isodiff_v3_gate").cast(pl.Float64).is_finite()
+                    & (pl.col("isodiff_v3_gate").cast(pl.Float64) > 0.0)
+                    & pl.col("isodiff_v3_delta").cast(pl.Float64).is_finite()
+                ).height
+            )
+            if df_in.height > 0 and n_active_iso == 0:
+                raise ValueError(
+                    f"[issue_v15_top25:{tag}] FAIL-CLOSED: issuer bundle requires active IsoDiff-v3 evidence "
+                    "(require_isodiff_provenance=True), but scored_df has 0 active isodiff_v3_gate > 0 rows!"
+                )
+        n_null_e2e = 0
+        if issuer.cfg.base_cfg.e2e_eq_mode != "none":
+            is_sa_col = (
+                pl.col("is_stagea").cast(pl.Boolean).fill_null(True)
+                if "is_stagea" in df_in.columns
+                else pl.lit(True)
+            )
+            sa_sub = df_in.filter(is_sa_col)
+            for _sc in ("e2e_v10_eq_score", "e2e_v2_eq_score"):
+                if _sc in sa_sub.columns:
+                    n_null_e2e = max(
+                        n_null_e2e,
+                        int(
+                            sa_sub.select(
+                                (pl.col(_sc).is_null() | (~pl.col(_sc).cast(pl.Float64).is_finite())).sum()
+                            ).item()
+                        ),
+                    )
+        df_eq = _apply_e2e_eq(
+            df_in,
+            mode=issuer.cfg.base_cfg.e2e_eq_mode,
+            context=f"v15_live_issue:{tag}",
+            allow_partial_stagea=True,
+        )
+        feats = extract_clean_slim_features(
+            df_eq,
+            slim_engines=issuer.cfg.base_cfg.slim_engines,
+            extra_physics_cols=issuer.cfg.base_cfg.extra_physics_cols,
+            c1_gate_thr=issuer.cfg.base_cfg.c1_t2_thr,
+            c1_hi_thr=issuer.cfg.base_cfg.c1_hi_thr,
+            c1_min_peaks=issuer.cfg.base_cfg.c1_min_peaks,
+            c1_in_u_full=issuer.cfg.base_cfg.c1_in_u_full,
+        )
+        comp = issuer.predict_components(feats)
+        t25, _, r_scores, diag = issuer.issue_top25_from_components(feats, comp, k=MAX_RANK)
+        return t25, r_scores, diag, n_null_e2e
+
+    top25_df, row_scores, issuer_diag, n_null_e2e_eq_stagea = _run_one_issuer(
+        issuer_model_dir, scored_df, tag="primary"
     )
-    feats = extract_clean_slim_features(
-        df_eq,
-        slim_engines=issuer.cfg.base_cfg.slim_engines,
-        extra_physics_cols=issuer.cfg.base_cfg.extra_physics_cols,
-        c1_gate_thr=issuer.cfg.base_cfg.c1_t2_thr,
-        c1_hi_thr=issuer.cfg.base_cfg.c1_hi_thr,
-        c1_min_peaks=issuer.cfg.base_cfg.c1_min_peaks,
-        c1_in_u_full=issuer.cfg.base_cfg.c1_in_u_full,
-    )
-    comp = issuer.predict_components(feats)
-    top25_df, _, row_scores, issuer_diag = issuer.issue_top25_from_components(feats, comp, k=MAX_RANK)
+    secondary_diag: dict[str, Any] | None = None
+    ensemble_mode = "single_issuer"
+    if secondary_issuer_model_dir is not None:
+        req_blend_cols = [f"c1_blend_{s}" for s in RICH_C1_SUFFIXES]
+        present_blend = [c for c in req_blend_cols if c in scored_df.columns]
+        if require_c1_blend or present_blend:
+            missing_blend = [c for c in req_blend_cols if c not in scored_df.columns]
+            if missing_blend:
+                raise ValueError(
+                    f"[issue_v15_top25] FAIL-CLOSED: secondary issuer requires complete C1 v6+v7 blend "
+                    f"columns, missing: {missing_blend} (never silently fall back to c1_v6!)"
+                )
+            df_sec = scored_df.with_columns([pl.col(f"c1_blend_{s}").alias(f"c1_{s}") for s in RICH_C1_SUFFIXES])
+        else:
+            df_sec = scored_df
+        _, sec_scores, secondary_diag, n_null_sec = _run_one_issuer(
+            secondary_issuer_model_dir, df_sec, tag="secondary"
+        )
+        n_null_e2e_eq_stagea = max(n_null_e2e_eq_stagea, n_null_sec)
+        row_scores = blend_late_issuer_log_posteriors(
+            row_scores,
+            sec_scores,
+            qids=scored_df["qid"].to_numpy(),
+            metric_keys=scored_df["metric_key"].to_list(),
+            weight_secondary=float(secondary_issuer_weight),
+        )
+        ensemble_mode = "late_linear_posterior"
+        if scored_df.height > 0:
+            top25_df = (
+                scored_df.select("qid", "metric_key", "smiles", "is_db")
+                .with_columns(pl.Series("score", row_scores, dtype=pl.Float64))
+                .filter(pl.col("score") > -5e5)
+                .sort(["qid", "score", "metric_key", "smiles"], descending=[False, True, False, False])
+                .unique(subset=["qid", "metric_key"], keep="first", maintain_order=True)
+                .with_columns(pl.int_range(1, pl.len() + 1).over("qid").cast(pl.Int32).alias("rank"))
+                .filter(pl.col("rank") <= MAX_RANK)
+            )
 
     n_nan = int(np.sum(~np.isfinite(row_scores)))
     if n_nan > 0:
@@ -2283,7 +2640,10 @@ def issue_v15_top25_and_submission(
         "duplicate_metric_keys": n_dup,
         "duplicate_smiles_post_padding": n_dup_post_pad,
         "issuer_wall_s": issuer_wall_s,
+        "ensemble_mode": ensemble_mode,
+        "secondary_issuer_weight": float(secondary_issuer_weight) if secondary_issuer_model_dir is not None else 0.0,
         "issuer_diag": issuer_diag,
+        "secondary_issuer_diag": secondary_diag,
         "provenance": dict(provenance),
         "shard_telemetry": dict(shard_telemetry),
     }

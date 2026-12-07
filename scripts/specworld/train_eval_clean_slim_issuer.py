@@ -385,6 +385,27 @@ def _build_mixed_sg_slate(
     return pl.concat(parts, how="diagonal_relaxed")
 
 
+def _eval_swapguard_excluding_rejected(
+    sg_r_db: pl.DataFrame,
+    sg_p_db: pl.DataFrame,
+    sg_queries: pl.DataFrame,
+    sc_r: np.ndarray,
+    sc_p: np.ndarray,
+    *,
+    reject_thresh: float = -5e5,
+) -> dict[str, float | bool]:
+    """Run `evaluate_swapguard` excluding issuer-rejected rows (`score <= -5e5`) from BOTH MRR and Spearman rho."""
+    mr = np.isfinite(sc_r) & (sc_r > reject_thresh)
+    mp = np.isfinite(sc_p) & (sc_p > reject_thresh)
+    return evaluate_swapguard(
+        sg_r_db.filter(pl.Series(mr)),
+        sg_p_db.filter(pl.Series(mp)),
+        sg_queries,
+        np.asarray(sc_r, dtype=np.float64)[mr],
+        np.asarray(sc_p, dtype=np.float64)[mp],
+    )
+
+
 def _run_terminal_swapguard(
     issuer: CleanSlimStackIssuer,
     sg_r_db: pl.DataFrame,
@@ -416,15 +437,15 @@ def _run_terminal_swapguard(
     iss_r, _, sc_r, aud_r = issuer.issue_top25(mix_r, **kw_r)
     iss_p, _, sc_p, aud_p = issuer.issue_top25(mix_p, **kw_p)
 
-    # Standalone u_phys check (DB-roster)
+    # Standalone u_phys check (DB-roster, excluding issuer-rejected rows <= -5e5 from MRR & Spearman rho)
     _, _, sc_r_phys, _ = issuer.issue_top25(sg_r_db, physics_only=True, **kw_r)
     _, _, sc_p_phys, _ = issuer.issue_top25(sg_p_db, physics_only=True, **kw_p)
-    ev_phys = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r_phys, sc_p_phys)
+    ev_phys = _eval_swapguard_excluding_rejected(sg_r_db, sg_p_db, sg_queries, sc_r_phys, sc_p_phys)
 
     # Independent DB-roster SwapGuard: run full issuer directly on the DB-only roster (never slice mixed scores!)
     _, _, sc_r_db, _ = issuer.issue_top25(sg_r_db, **kw_r)
     _, _, sc_p_db, _ = issuer.issue_top25(sg_p_db, **kw_p)
-    ev_db = evaluate_swapguard(sg_r_db, sg_p_db, sg_queries, sc_r_db, sc_p_db)
+    ev_db = _eval_swapguard_excluding_rejected(sg_r_db, sg_p_db, sg_queries, sc_r_db, sc_p_db)
 
     # Terminal Mixed-Roster MRR@25 & median Spearman rho on ACTUAL Top-25 issued keys!
     # Build qid -> truth_key from the UNION of right DB, right mixed, and permuted rosters
