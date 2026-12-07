@@ -240,3 +240,52 @@ def test_regime_score_scales_four_regimes_and_zero_ulp_perm_invariance() -> None
     sc1.sum().backward()
     assert m.beta_regime.beta_fwd_raw.grad is not None and float(m.beta_regime.beta_fwd_raw.grad.abs().min()) > 1e-4
     assert m.beta_regime.beta_duel_raw.grad is not None and float(m.beta_regime.beta_duel_raw.grad.abs().min()) > 1e-4
+
+
+def test_score_no_duel_exact_per_regime_beta_duel() -> None:
+    import math
+
+    import numpy as np
+    import polars as pl
+
+    from casmi.specworld.clean_slim_issuer import is_allowed_extra_physics_col
+    from scripts.specworld.score_equal_stagea_physics import _compute_score_no_duel
+
+    cfg = SpecUniConfig(
+        d_mol=32, mol_layers=2, mol_heads=4, d_pair=32, frag_layers=1, frag_heads=4,
+        d_spec=32, spec_layers=1, spec_heads=4, d_cross=32, cross_layers=1, cross_heads=4,
+        d_duel=24, duel_axial_layers=1, duel_heads=4,
+        use_regime_score_scales=True,
+    )
+    m = SpecUni(cfg).eval()
+    assert m.beta_regime is not None
+    # Set 4 distinct per-regime beta_duel values
+    target_bds = [1.12, 0.94, 1.07, 0.85]
+    with torch.no_grad():
+        m.beta_regime.beta_duel_raw.copy_(torch.tensor([math.log(math.expm1(v)) for v in target_bds]))
+
+    rid = torch.tensor([0, 1, 2, 3], dtype=torch.long)
+    ll = torch.randn(4, 3)
+    ion = torch.randn(4, 3)
+    rc = torch.randn(4, 3)
+    sd = torch.randn(4, 3)
+    cv = torch.ones(4, 3, dtype=torch.bool)
+
+    sc_full = m.combine_scores(ll, ion, rc, sd, cv, regime_id=rid)
+    sc_no_duel = m.combine_scores(ll, ion, rc, torch.zeros_like(sd), cv, regime_id=rid)
+
+    qids = [100 + r for r in range(4) for _ in range(3)]
+    df = pl.DataFrame(
+        {
+            "qid": qids,
+            "specuni_score": sc_full.detach().reshape(-1).tolist(),
+            "specuni_s_duel": sd.detach().reshape(-1).tolist(),
+        }
+    )
+    bd_by_qid = {100 + r: target_bds[r] for r in range(4)}
+    recovered = _compute_score_no_duel(df, beta_duel=target_bds[0], beta_duel_by_qid=bd_by_qid).to_numpy()
+    expected = sc_no_duel.detach().reshape(-1).numpy()
+    assert np.allclose(recovered, expected, atol=1e-6), f"Per-regime mismatch: {recovered} vs {expected}"
+
+    for col in ("su36_score", "su36_ll_fwd", "su36_r_cross", "su36_s_duel"):
+        assert is_allowed_extra_physics_col(col, slim_engines=True)

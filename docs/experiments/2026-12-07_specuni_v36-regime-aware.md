@@ -3,7 +3,7 @@ date: 2026-12-07
 line: specuni
 arm: v36-regime-aware
 status: completed
-result: "CONDITIONAL-GO (BEATS v33 ON EVERY PANEL + ALL-TIME CLEANEST k128 SG 0.09223 STRICT PASS & HIGHEST NP500 0.64230 [ce_present +0.01007 vs v35.1] IN 925 STEPS; trails v35.1-Full on W1/H1 due to 925st @ 5e-5 from v33; mlq 34011 572.7s 380.7W mean / 432.0W p90 / 450.1W max, 12.52 GiB VRAM + mlq 34012 gate): NP500-k128 0.64230 (ALL-TIME pure-physics high; ce_present 0.64609 [+0.01007 vs v35.1], 1-scan 0.61964, 1s&0CE 0.63585, ce_absent 0.64016), Closed-Kuhn k128 SG STRICT PASS 0.64158 / perm 0.09223 <= 0.095 (ALL-TIME cleanest; beats v33 0.09254, v34 0.09581, v35.1 0.09659; r_cross perm 0.09671, z -0.09252), k64 SG 0.65477 / 0.10547 (tightest perm & highest right), H1-k128 0.30302 (+0.00997 vs v33 0.29305, zeroce_drop 0.00000), W1 Strict 0.42347 (+0.00937 vs v33 0.41410; 1-scan +0.01302, ce_absent +0.01331, 1s&0CE +0.01544; 0%-CE W1 0.42927), T4 FP16 4.181 GiB PASS, 0 NaNs, 0 overflows. Learned beta_regime_fwd = [0.9907, 0.4007, 0.4024, 0.4040]."
+result: "v36-RegimeAware (925st -> 3,500st, mlq 34018+34019): 925st set ALL-TIME cleanest k128 SG (0.64158/0.09223 STRICT PASS) & highest NP500 (0.64230; ce_present 0.64609 [+0.01007 vs v35.1]); 3,500st (mlq 34018 1485.5s, 368.1W mean/446.6W max, 13.4 GiB VRAM) LIFTED H1 +0.01202 to 0.31504 (beating v34 0.30837 & v35.1-Full 0.31318; s_duel 0.37158) AND W1 +0.00392 to 0.42739 (EnvNP +0.02424 to 0.43845, 1-scan +0.00787 to 0.34160, ce_absent +0.00601 to 0.41037, 1s&0CE +0.00739 to 0.33912; 0%-CE W1 0.43279) while KEEPING k128 SG STRICT PASS (0.63688 / perm 0.09369 <= 0.095, s_duel_perm 0.13666) & T4 FP16 4.181 GiB, with NP500 ce_present 0.64164 (+0.00562 vs v35.1, -0.00236 below 0.644 auto-export trigger; NP500 all 0.63761). Exact per-regime beta_duel[regime]*s_duel subtraction wired into score_equal_stagea_physics.py (shared with serve.py) + unit-tested; Stage-A export held pending lead choice (3500st vs 925st)."
 topics:
   - architecture
   - forward-model
@@ -68,3 +68,23 @@ topics:
 ### Causal Verdict
 - **Confirmed root hypothesis:** Conditioning `beta_fwd(has_ce, is_multiscan)` (`0.9907` on `ce_present & multi_scan`, `0.401–0.404` on `ce_absent / 1_scan`) immediately recovered **`+0.01007`** on `NP500 ce_present` (`0.64609`), set a **new all-time pure-physics `NP500 = 0.64230`** and **all-time cleanest closed-Kuhn `k128` SG (`0.64158 / 0.09223 STRICT PASS <= 0.095`)**, and beat `v33` on **every single panel** (`W1 +0.00937`, `H1 +0.00997`, `NP500 +0.00135`) in just `925` steps.
 - **Why `W1`/`H1` still trailed `v35.1-Full`:** `v36` warm-started from `v33` (`W1 r_cross = 0.35094`, `H1 r_cross = 0.20840`) with gentle `5e-5` head LR for only `925` steps (reaching `W1 r_cross = 0.35785`, `H1 r_cross = 0.21448`), vs `v35.1-Full`'s `6,000 + 2,500` steps (`W1 r_cross = 0.39052`, `H1 r_cross = 0.25053`). Scaling `v36` to 3k–4k steps at `1e-4` head LR (or pairing `v36` + `v35.1-Full` in `v17`) captures both `MultiplexHeavy` and `ExtZeroCE`!
+
+### 2026-12-07 `v36-Full` Convergence Run (`925 -> 3,500` Steps, `mlq 34018` + `34019`)
+
+- **Checkpoint (`3,500` steps, 100% frozen `Forward-v6b-v2-AliasClean`):** `runs/specuni/v36_regime_aware_s2a/ema_stage2a.pt` (`SHA-256: b8aba7d0083df6ea3cf681c9f70f2aabebab73e3b7ac59ce96294d43f07628ce`, learned `beta_regime_fwd = [0.9700, 0.3966, 0.4028, 0.4067]`, `beta_duel[0] = 1.0059`, `peak_xattn_gate_h = 0.0380`, `peak_xattn_gate_duel = 0.0480`).
+- **Telemetry:**
+  - `mlq 34018` (Training, `925 -> 3,500` steps): `1,485.5 s` (`24.8 min`), `368.1 W` mean / `398.4 W` p50 / `430.0 W` p90 / `446.6 W` max (`83.3%` util), `13.40 GiB` peak VRAM, `5.3 GB` anon.
+  - `mlq 34019` (Gate Eval, `cap120k + ck=24`): `1,403.7 s` (`23.4 min`), **`4.181 GiB` T4 FP16 peak alloc** (`0` NaNs, `0` overflows).
+
+| Panel / Metric | `v35.1-Full (2500st)` | `v36 @ 925st` | **`v36-Full @ 3,500st`** | Delta (`3500st - 925st`) |
+|---|---:|---:|---:|---:|
+| **H1-k128 (`0%-CE` Orbitrap)** | `0.31318` | `0.30302` | **`0.31504`** (`s_duel 0.37158`) | **`+0.01202`** (beats `v34` & `v35.1-Full`!) |
+| **W1 Strict (`2,736`)** | `0.43329` | `0.42347` | **`0.42739`** (`0%-CE 0.43279`) | **`+0.00392`** (`EnvNP +0.02424` to `0.43845`!) |
+| — `W1 1-scan / ce_absent / 1s&0CE` | `0.35035 / 0.41738 / 0.35035` | `0.33373 / 0.40436 / 0.33173` | **`0.34160 / 0.41037 / 0.33912`** | **`+0.00787 / +0.00601 / +0.00739`** |
+| **NP500-k128 `score` / `ce_present`** | `0.64214 / 0.63602` | **`0.64230 / 0.64609`** | `0.63761 / 0.64164` | `-0.00469 / -0.00445` (`+0.00562` vs `v35.1` on `ce_present`) |
+| **Closed-Kuhn `k128` SG (`451/499`)** | `0.64143 / 0.09659 PASS` | **`0.64158 / 0.09223 STRICT PASS`** | **`0.63688 / 0.09369 STRICT PASS`** | **STRICT PASS `<= 0.095`** (`s_duel_perm 0.13666`) |
+| **Closed-Kuhn `k64` SG (`451/499`)** | `0.64560 / 0.10954` | **`0.65477 / 0.10547 / rho 0.04923`** | `0.64803 / 0.10717 / rho 0.06296` | `perm +0.00170` |
+| **T4 FP16 Peak Alloc VRAM** | `4.268 GiB` | `4.181 GiB` | **`4.181 GiB` PASS** | `0` NaNs, `0` overflows |
+
+- **Per-Regime `beta_duel` Export & Serving Readiness:** Wired exact per-regime `beta_duel[regime_id] * s_duel` subtraction into `_compute_score_no_duel` + `_apply_intact_top32_duel` (`scripts/specworld/score_equal_stagea_physics.py`, shared directly by `src/casmi/v15_clean/serve.py`), added `su36_` to `clean_slim_issuer.py` and `exact_key_issuer.py`, and verified all 4 regimes to `< 1e-6` in `test_score_no_duel_exact_per_regime_beta_duel`.
+- **Pre-Registered Auto-Export Check:** `v36-Full (3500st)` passed `k128 SG perm <= 0.095` (`0.09369`) and beat `925st` on BOTH `H1` (`+0.01202` to `0.31504`) and `W1` (`+0.00392` to `0.42739`), while `NP500 ce_present` settled at `0.64164` (`-0.00236` shy of the `0.644` auto-export trigger; `925st` held `0.64609`). Stage-A export is held pending lead choice between `3500st` vs `925st` (intermediate `ema_step1500.pt` / `ema_step2000.pt` also preserved).
