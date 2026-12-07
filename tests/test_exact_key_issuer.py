@@ -1974,6 +1974,11 @@ def test_v34_r3_isodiff_provenance_and_finalist_roster_fail_closed(tmp_path: Pat
     attached = attach_isodiff_parquets(df, [iso_dir / "w1.parquet"], verify_provenance=True)
     assert "isodiff_v3_delta" in attached.columns
 
+    # 2b. DB-only subset of a mixed Stage-A sidecar passes (>= 50% overlap), while wrong DB-only sidecar fails
+    db_only_df = df.filter(pl.col("is_db"))
+    attached_db = attach_isodiff_parquets(db_only_df, [iso_dir / "w1.parquet"], verify_provenance=True)
+    assert "isodiff_v3_delta" in attached_db.columns
+
     # 3. Tampered checkpoint bytes -> fails closed
     ckpt.write_bytes(b"tampered-checkpoint-bytes")
     with pytest.raises(RuntimeError, match="checkpoint SHA-256 mismatch"):

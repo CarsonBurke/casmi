@@ -1085,11 +1085,20 @@ def attach_isodiff_parquets(
             df_roster = roster_src.select(pl.col("qid").cast(pl.Int64), pl.col(jkey).cast(pl.String)).unique()
             matched_n = scored_in_q.join(df_roster, on=["qid", jkey], how="inner").height
             overlap = float(matched_n) / float(scored_in_q.height)
-            if overlap < float(min_roster_overlap):
+            # Mixed Stage-A slates must match >= min_roster_overlap (default 90%); DB-only subsets
+            # (e.g. DB-roster SwapGuard `sg_r_db`) scored by a mixed Stage-A sidecar naturally
+            # omit the ~35-40% non-DB rows, so require >= 50% (still rejecting any mismatched sidecar!).
+            has_nondb_rows = (
+                bool((~roster_src["is_db"].cast(pl.Boolean).fill_null(True)).any())
+                if "is_db" in roster_src.columns
+                else True
+            )
+            eff_min_overlap = float(min_roster_overlap) if has_nondb_rows else min(float(min_roster_overlap), 0.50)
+            if overlap < eff_min_overlap:
                 raise ValueError(
                     f"[isodiff] FAIL-CLOSED: finalist-roster mismatch for {p}: "
                     f"only {matched_n}/{scored_in_q.height} ({overlap:.1%}) scored (qid, {jkey}) rows exist in target finalist roster "
-                    f"(min required {min_roster_overlap:.1%})!"
+                    f"(min required {eff_min_overlap:.1%})!"
                 )
         out = out.drop([c for c in present if c in out.columns]).join(
             agg_df,
