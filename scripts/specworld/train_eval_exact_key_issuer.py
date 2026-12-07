@@ -231,7 +231,7 @@ def _collect_extra_physics_provenance(extra_phys_dir: Path) -> dict[str, Any]:
         "extra_physics_dir": str(epd),
         "per_slate_sha256": per_slate_sha256,
     }
-    for cand_name in ("su34_provenance.json", "provenance.json"):
+    for cand_name in ("su36_provenance.json", "su34_provenance.json", "provenance.json"):
         for cand_dir in (epd, epd.parent):
             cand_p = cand_dir / cand_name
             if cand_p.is_file():

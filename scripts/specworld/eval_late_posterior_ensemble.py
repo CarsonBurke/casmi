@@ -5,6 +5,7 @@ official protocol_panel vs .526 v8, and 3/3 SwapGuard.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import time
@@ -331,6 +332,14 @@ def _eval_and_save(
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--suite",
+        choices=("v17", "v18", "v18_champions"),
+        default="v17",
+        help="Ensemble suite to run: v17 (Arm 9A/9B), v18 (Arm C: 50/50 v18 Arm B + v17 Arm 4), or v18_champions (Arm C2 2-way ArmA+Arm4 & Arm D 3-way v16+Arm4+ArmA).",
+    )
+    args = ap.parse_args()
     t0 = time.monotonic()
     enr = check_unsealed(ENRICHED_SLATES_DIR)
     src = check_unsealed(CLEAN_SLATES_DIR)
@@ -375,10 +384,28 @@ def main() -> None:
         e2e_eq_dir=e2e_dir,
         c1_scores_dir=DATA / "tmp/c1_v6v7_blend_20261207",
     )
+    spec_v18_arma = MemberSpec(
+        name="v18_armA_su36_c1v6",
+        model_dir=DATA / "tmp/issuer_v18_su36_fusion_20261207/armA_su36_c1v6/model",
+        extra_physics_dir=DATA / "tmp/equal_stagea_su36_regime_full_20261207/export",
+        e2e_eq_dir=e2e_dir,
+        c1_scores_dir=DATA / "tmp/c1_v6_final_20261206/scores_v6_full",
+    )
+    spec_v18_armb = MemberSpec(
+        name="v18_armB_su36_c1v6v7",
+        model_dir=DATA / "tmp/issuer_v18_su36_fusion_20261207/armB_su36_c1v6v7blend/model",
+        extra_physics_dir=DATA / "tmp/equal_stagea_su36_regime_full_20261207/export",
+        e2e_eq_dir=e2e_dir,
+        c1_scores_dir=DATA / "tmp/c1_v6v7_blend_20261207",
+    )
 
-    specs = [spec_v15, spec_v16, spec_arm4]
+    specs = (
+        [spec_v16, spec_arm4, spec_v18_armb, spec_v18_arma]
+        if args.suite in ("v18", "v18_champions")
+        else [spec_v15, spec_v16, spec_arm4]
+    )
     models = [UnifiedExactKeyIssuer.load(sp.model_dir) for sp in specs]
-    print(f"[load] Loaded 3 saved 5-fold issuers in {time.monotonic() - t0:.1f}s", flush=True)
+    print(f"[load] Loaded {len(specs)} saved 5-fold issuers (suite={args.suite}) in {time.monotonic() - t0:.1f}s", flush=True)
 
     # Score each member strictly OOF on W1, and full 5-fold on H1 / NP500
     w1_lps, h1_lps, np_lps = [], [], []
@@ -405,6 +432,86 @@ def main() -> None:
     sg_c1_r = pl.read_parquet(spec_arm4.c1_scores_dir / "sg_c1_right.parquet")
     sg_c1_p = pl.read_parquet(spec_arm4.c1_scores_dir / "sg_c1_perm.parquet")
     panel_by_h = {sg_r_df.height: "sg_right", sg_p_df.height: "sg_perm"}
+
+    if args.suite == "v18_champions":
+        out_base = DATA / "tmp/issuer_v18_su36_fusion_20261207"
+        # Arm C2: 2-way 50/50 (v18 Arm A [SU36-Full + C1 v6] + v17 Arm 4 [SU35.1-Full + C1 v6+v7])
+        w_2 = [0.5, 0.5]
+        s_w1_c2 = _blend_log_posteriors([w1_lps[3], w1_lps[1]], w_2, w1_df, mode="linear_prob")
+        s_h1_c2 = _blend_log_posteriors([h1_lps[3], h1_lps[1]], w_2, h1_df, mode="linear_prob")
+        s_np_c2 = _blend_log_posteriors([np_lps[3], np_lps[1]], w_2, np_df, mode="linear_prob")
+        ad_c2 = _LateEnsembleSwapGuardAdapter(
+            [models[3], models[1]], [specs[3], specs[1]], w_2, panel_by_h, mode="linear_prob"
+        )
+        _eval_and_save(
+            "v18 Arm C2 (2-way 50/50 Linear Posterior: v18 Arm A [SU36+C1v6] + v17 Arm 4 [SU35.1+C1v6v7])",
+            out_base / "armC2_late2way_su36A_su35p1",
+            s_w1_c2, s_h1_c2, s_np_c2,
+            w1_df, h1_df, np_df, w1_owners, h1_owners, np_owners,
+            ad_c2, sg_r_df, sg_p_df, sg_queries, sg_c1_r, sg_c1_p, sg_p2_r, sg_p2_p, sg_wri_r, sg_wri_p,
+        )
+
+        # Arm D: 3-way 1/3 (v16 [SU34+C1v6] + v17 Arm 4 [SU35.1+C1v6v7] + v18 Arm A [SU36+C1v6])
+        w_3 = [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]
+        s_w1_d = _blend_log_posteriors([w1_lps[0], w1_lps[1], w1_lps[3]], w_3, w1_df, mode="linear_prob")
+        s_h1_d = _blend_log_posteriors([h1_lps[0], h1_lps[1], h1_lps[3]], w_3, h1_df, mode="linear_prob")
+        s_np_d = _blend_log_posteriors([np_lps[0], np_lps[1], np_lps[3]], w_3, np_df, mode="linear_prob")
+        ad_d = _LateEnsembleSwapGuardAdapter(
+            [models[0], models[1], models[3]], [specs[0], specs[1], specs[3]], w_3, panel_by_h, mode="linear_prob"
+        )
+        _eval_and_save(
+            "v18 Arm D (3-way 1/3 Linear Posterior: v16 [SU34] + v17 Arm 4 [SU35.1] + v18 Arm A [SU36])",
+            out_base / "armD_late3way_su34_su35p1_su36A",
+            s_w1_d, s_h1_d, s_np_d,
+            w1_df, h1_df, np_df, w1_owners, h1_owners, np_owners,
+            ad_d, sg_r_df, sg_p_df, sg_queries, sg_c1_r, sg_c1_p, sg_p2_r, sg_p2_p, sg_wri_r, sg_wri_p,
+        )
+        print(f"\n[DONE] Total wall={time.monotonic() - t0:.1f}s", flush=True)
+        return
+
+    if args.suite == "v18":
+        out_base = DATA / "tmp/issuer_v18_su36_fusion_20261207"
+        # Arm C: 2-way 50/50 Late Linear Posterior Ensemble (v18 Arm B [SU36-Full + C1 v6+v7] + v17 Arm 4 [SU35.1-Full + C1 v6+v7])
+        w_armc = [0.5, 0.5]
+        s_w1_c = _blend_log_posteriors([w1_lps[2], w1_lps[1]], w_armc, w1_df, mode="linear_prob")
+        s_h1_c = _blend_log_posteriors([h1_lps[2], h1_lps[1]], w_armc, h1_df, mode="linear_prob")
+        s_np_c = _blend_log_posteriors([np_lps[2], np_lps[1]], w_armc, np_df, mode="linear_prob")
+        ad_c = _LateEnsembleSwapGuardAdapter(
+            [models[2], models[1]], [specs[2], specs[1]], w_armc, panel_by_h, mode="linear_prob"
+        )
+        _eval_and_save(
+            "v18 Arm C (2-way 50/50 Linear Posterior: v18 Arm B [SU36-Full] + v17 Arm 4 [SU35.1-Full])",
+            out_base / "armC_late2way_su36_su35p1",
+            s_w1_c, s_h1_c, s_np_c,
+            w1_df, h1_df, np_df, w1_owners, h1_owners, np_owners,
+            ad_c, sg_r_df, sg_p_df, sg_queries, sg_c1_r, sg_c1_p, sg_p2_r, sg_p2_p, sg_wri_r, sg_wri_p,
+        )
+
+        # Quick diagnostics: log-pool, Arm A+Arm 4, v16+Arm B, and 3-way (SU34+SU35.1+SU36)
+        for lbl, idx_list, ws, md in [
+            ("Diag ArmC-logpool (50/50 SU36+SU35.1)", [2, 1], [0.5, 0.5], "log_pool"),
+            ("Diag 2-way (50/50 v18 ArmA + v17 Arm4)", [3, 1], [0.5, 0.5], "linear_prob"),
+            ("Diag 2-way (50/50 v16 SU34 + v18 ArmB SU36)", [0, 2], [0.5, 0.5], "linear_prob"),
+            ("Diag 2-way (50/50 v16 SU34 + v18 ArmA SU36)", [0, 3], [0.5, 0.5], "linear_prob"),
+            ("Diag 3-way (1/3 SU34 + SU35.1 + SU36 ArmB)", [0, 1, 2], [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0], "linear_prob"),
+            ("Diag 3-way (1/3 SU34 + SU35.1 + SU36 ArmA)", [0, 1, 3], [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0], "linear_prob"),
+        ]:
+            sw = _blend_log_posteriors([w1_lps[i] for i in idx_list], ws, w1_df, mode=md)
+            sh = _blend_log_posteriors([h1_lps[i] for i in idx_list], ws, h1_df, mode=md)
+            sn = _blend_log_posteriors([np_lps[i] for i in idx_list], ws, np_df, mode=md)
+            rw, _ = _eval_scores_mrr_at_25(w1_df, sw, w1_owners)
+            rh, _ = _eval_scores_mrr_at_25(h1_df, sh, h1_owners)
+            rn, _ = _eval_scores_mrr_at_25(np_df, sn, np_owners)
+            sl = _w1_slices(rw, w1_owners)
+            bmg = _compute_bmg(sl["all"], sl["envnp"], round(float(rh.mean()), 5), round(float(rn.mean()), 5))
+            print(
+                f"  [{lbl:46s}] BMG={bmg:.5f} | EnvNP_DB={sl['envnp_db']:.5f} C2={sl['C2']:.5f} C1={sl['C1']:.5f} "
+                f"W1={sl['all']:.5f} C3={sl['C3']:.5f} | H1={rh.mean():.5f} NP500={rn.mean():.5f}",
+                flush=True,
+            )
+
+        print(f"\n[DONE] Total wall={time.monotonic() - t0:.1f}s", flush=True)
+        return
 
     out_base = DATA / "tmp/issuer_v17_fusion_20261207"
 
