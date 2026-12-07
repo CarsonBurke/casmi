@@ -1303,6 +1303,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             intensity_warp_gamma_lo=float(getattr(args, "intensity_warp_gamma_lo", 0.6)),
             intensity_warp_gamma_hi=float(getattr(args, "intensity_warp_gamma_hi", 1.6)),
             free_score_scales=bool(getattr(args, "free_score_scales", False)),
+            use_regime_score_scales=bool(getattr(args, "use_regime_score_scales", False)),
             use_grammar_free_nl=bool(getattr(args, "use_grammar_free_nl", False)),
             grammar_free_dim=int(getattr(args, "grammar_free_dim", 128)),
             grammar_free_heads=int(getattr(args, "grammar_free_heads", 4)),
@@ -1436,6 +1437,8 @@ def run_stage2a(args: argparse.Namespace) -> None:
         new_prefix_list.append("atom_peak.")
     if cfg.use_peak_atom_xattn:
         new_prefix_list.append("peak_atom_xattn.")
+    if cfg.use_regime_score_scales:
+        new_prefix_list.append("beta_regime.")
     if cfg.use_peak_duel:
         new_prefix_list.append("duel_head.peak_duel.")
     if cfg.use_bilat_unmatched:
@@ -1749,6 +1752,11 @@ def run_stage2a(args: argparse.Namespace) -> None:
                     "recip": round(float(loss_out.l_recip.item()), 4) if loss_out.l_recip is not None else 0.0,
                     "beta_fwd": round(float(model.beta_fwd.item()), 4),
                     "beta_duel": round(float(model.beta_duel.item()), 4),
+                    "beta_regime_fwd": (
+                        [round(float(x), 4) for x in F.softplus(model.beta_regime.beta_fwd_raw).detach().cpu().tolist()]
+                        if model.beta_regime is not None
+                        else None
+                    ),
                     "beta_ion": round(float(model.beta_ion.item()), 4),
                     "alpha_gf": round(float(model.grammar_free_nl.alpha_gf.item()), 4) if model.grammar_free_nl is not None else None,
                     "elapsed_s": round(time.monotonic() - t0, 1),
@@ -2713,6 +2721,7 @@ def main(argv: list[str] | None = None) -> None:
     sp_2a.add_argument("--intensity-warp-gamma-lo", type=float, default=0.6, help="Min power-law intensity warp exponent gamma")
     sp_2a.add_argument("--intensity-warp-gamma-hi", type=float, default=1.6, help="Max power-law intensity warp exponent gamma")
     sp_2a.add_argument("--free-score-scales", action=argparse.BooleanOptionalAction, default=False, help="Remove >=1.0 beta_fwd floor (softplus init 0.35) and add learnable beta_duel (init 1.0)")
+    sp_2a.add_argument("--use-regime-score-scales", action=argparse.BooleanOptionalAction, default=False, help="SpecUni v36 4-regime acquisition-conditioned (has_ce, is_multiscan) beta_fwd & beta_duel")
     sp_2a.add_argument("--fwd-perm-weight", type=float, default=0.0, help="Shift-invariant SwapGuard anti-prior weight on Head-1 ll_fwd_perm")
     sp_2a.add_argument("--shuf-batch-var-weight", type=float, default=0.0, help="Cross-batch foreign-spectrum invariance regularizer weight on unified score_perm")
     sp_2a.add_argument("--detach-fwd-from-list", action=argparse.BooleanOptionalAction, default=True, help="Detach Head-1 ll_fwd from L_list & L_recip (False enables true end-to-end Forward-v6b fine-tuning)")

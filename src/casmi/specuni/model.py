@@ -1055,6 +1055,43 @@ class PeakAtomCrossAttnV2(nn.Module):
         return delta_h.to(u.dtype), delta_z_duel
 
 
+class RegimeScoreScales(nn.Module):
+    """Acquisition-conditioned 4-regime `beta_fwd(has_ce, is_multi)` & `beta_duel(has_ce, is_multi)` (SpecUni v36).
+
+    Regimes (100% observable candidate-independent bag metadata, exact 0.0 ULP candidate-permutation invariant):
+      0: `ce_present & multi_scan` -> `beta_fwd` init `1.00` (preserves razor-sharp multi-CE Head-1 `ll_fwd`!)
+      1: `ce_present & 1_scan`     -> `beta_fwd` init `0.40`
+      2: `ce_absent  & multi_scan` -> `beta_fwd` init `0.40`
+      3: `ce_absent  & 1_scan`     -> `beta_fwd` init `0.40`
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        inv100 = math.log(math.expm1(1.00))
+        inv040 = math.log(math.expm1(0.40))
+        self.beta_fwd_raw = nn.Parameter(torch.tensor([inv100, inv040, inv040, inv040], dtype=torch.float32))
+        self.beta_duel_raw = nn.Parameter(torch.tensor([inv100, inv100, inv100, inv100], dtype=torch.float32))
+
+    def forward(self, regime_id: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        r = regime_id.long().clamp(0, 3)
+        bf = F.softplus(self.beta_fwd_raw)[r][:, None]  # (B_q, 1)
+        bd = F.softplus(self.beta_duel_raw)[r][:, None]  # (B_q, 1)
+        return bf, bd
+
+
+def compute_bag_regime_id(s_ce: torch.Tensor, sv_in: torch.Tensor) -> torch.Tensor:
+    """Compute candidate-independent 4-regime index `(B_q,) in {0, 1, 2, 3}` from `(s_ce, sv_in)`.
+
+    0: ce_present & multi_scan, 1: ce_present & 1_scan, 2: ce_absent & multi_scan, 3: ce_absent & 1_scan.
+    """
+    sv = sv_in.bool()
+    is_multi = sv.sum(dim=-1) > 1
+    ce_valid = torch.isfinite(s_ce) & (s_ce > 0.0)
+    scan_has_ce = ce_valid.any(dim=-1) & sv if ce_valid.ndim == 3 else (ce_valid & sv)
+    has_ce = scan_has_ce.any(dim=-1)
+    return (~has_ce).long() * 2 + (~is_multi).long()
+
+
 class SpecUniDuelHead(nn.Module):
     """Head 3: Spectrum-gated antisymmetric pairwise arbitrator over detached O[p,k], U[g,j,k], and h_cand diffs.
 
@@ -2460,10 +2497,16 @@ class SpecUni(nn.Module):
         #    When free_score_scales=True (v34+): beta_fwd = softplus(raw) init 0.35 (no >=1.0 floor!)
         #    and learnable beta_duel = softplus(raw) init 1.0 so s_duel is never drowned by ll_fwd + r_cross.
         #    Legacy (free_score_scales=False): beta_fwd = 1.0 + softplus(raw) >= 1.0, beta_duel = 1.0.
-        if bool(getattr(cfg, "free_score_scales", False)):
-            self.beta_fwd_raw = nn.Parameter(torch.tensor(math.log(math.expm1(0.35))))
+        if bool(getattr(cfg, "use_regime_score_scales", False)):
+            self.beta_regime: RegimeScoreScales | None = RegimeScoreScales()
+            self.beta_fwd_raw = nn.Parameter(torch.tensor(math.log(math.expm1(1.0))))
             self.beta_duel_raw: nn.Parameter | None = nn.Parameter(torch.tensor(math.log(math.expm1(1.0))))
+        elif bool(getattr(cfg, "free_score_scales", False)):
+            self.beta_regime = None
+            self.beta_fwd_raw = nn.Parameter(torch.tensor(math.log(math.expm1(0.35))))
+            self.beta_duel_raw = nn.Parameter(torch.tensor(math.log(math.expm1(1.0))))
         else:
+            self.beta_regime = None
             self.beta_fwd_raw = nn.Parameter(torch.tensor(-15.0))
             self.beta_duel_raw = None
         self.beta_ion_raw = nn.Parameter(torch.tensor(math.log(math.exp(0.35) - 1.0)))
@@ -2496,12 +2539,16 @@ class SpecUni(nn.Module):
 
     @property
     def beta_fwd(self) -> torch.Tensor:
+        if self.beta_regime is not None:
+            return F.softplus(self.beta_regime.beta_fwd_raw[0])
         if bool(getattr(self.cfg, "free_score_scales", False)):
             return F.softplus(self.beta_fwd_raw)
         return 1.0 + F.softplus(self.beta_fwd_raw)
 
     @property
     def beta_duel(self) -> torch.Tensor:
+        if self.beta_regime is not None:
+            return F.softplus(self.beta_regime.beta_duel_raw[0])
         if self.beta_duel_raw is not None:
             return F.softplus(self.beta_duel_raw)
         return self.beta_fwd_raw.new_ones(())
@@ -5034,6 +5081,7 @@ class SpecUni(nn.Module):
         s_bilat: torch.Tensor | None = None,  # (B_q, C) cached bilateral unexplained-peak score when use_bilat_unmatched=True
         score_0: torch.Tensor | None = None,  # (B_q, C) detached norag score for C1 readout & FormulaDonorDiffRefiner
         score_0_c1: torch.Tensor | None = None,  # (B_q, C) optional OOS-noised score_0 strictly for C1 calibration
+        regime_id: torch.Tensor | None = None,  # (B_q,) optional 4-regime index for beta_regime
     ) -> SpecUniOut:
         """Fast frozen-trunk Stage-2b / RAG readout directly from cached `h_base` + Head 1/3 outputs."""
         cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, cand_formula_id)) if self.post_cand is not None else None
@@ -5051,7 +5099,9 @@ class SpecUni(nn.Module):
                 if r_gf is not None:
                     rc_nr = rc_nr + r_gf.float()
                 rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
-                score_0 = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat)
+                score_0 = self.combine_scores(
+                    ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id
+                )
         specuni_ctx = None
         if self.lib_readout is not None and library is not None and self.lib_readout.use_c1_readout:
             s0_for_c1 = score_0 if score_0_c1 is None else score_0_c1
@@ -5096,8 +5146,10 @@ class SpecUni(nn.Module):
             if r_gf is not None:
                 r_cross = r_cross + r_gf.float()
             r_cross = torch.where(cand_valid, r_cross, torch.zeros_like(r_cross))
-            score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
-            score_fwd_detached = self.combine_scores(ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
+            score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id)
+            score_fwd_detached = self.combine_scores(
+                ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id
+            )
             max_lib_sim = self._max_valid_lib_sim(library, cand_valid)
             z_absent, p_absent = self.run_head4_absent(
                 qp, peak_valid, score, cand_valid, explained_bag, unmatched_bag, bag_spec_gate, max_lib_sim=max_lib_sim
@@ -5202,13 +5254,18 @@ class SpecUni(nn.Module):
         cand_valid: torch.Tensor,
         *,
         s_bilat: torch.Tensor | None = None,
+        regime_id: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Unified score: `beta_fwd * LL_fwd + beta_ion * LL_ion + r_cross + beta_duel * s_duel (+ s_bilat)`."""
+        if self.beta_regime is not None and regime_id is not None:
+            bf, bd = self.beta_regime(regime_id)
+        else:
+            bf, bd = self.beta_fwd, self.beta_duel
         sc = (
-            self.beta_fwd * ll_fwd.float()
+            bf * ll_fwd.float()
             + self.beta_ion * ll_ion.float()
             + r_cross.float()
-            + self.beta_duel * s_duel.float()
+            + bd * s_duel.float()
         )
         if s_bilat is not None:
             sc = sc + s_bilat.float()
@@ -5549,6 +5606,7 @@ class SpecUni(nn.Module):
         bag_spec_gate = duel_out["bag_spec_gate"]
 
         # 5. Optional direct-path FormulaDonorDiffRefiner + unified score
+        regime_id = compute_bag_regime_id(spec_batch["s_ce"], sv_in) if self.beta_regime is not None else None
         if self.regio_refiner is not None and library is not None and lib_out is not None:
             with torch.no_grad():
                 cam_nr = _allow_self(_formula_group_mask(cand_valid, cand_formula_id)) if self.post_cand is not None else None
@@ -5561,14 +5619,18 @@ class SpecUni(nn.Module):
                     if r_gf_cur is not None:
                         rc_nr = rc_nr + r_gf_cur.float()
                     rc_nr = torch.where(cand_valid, rc_nr, torch.zeros_like(rc_nr))
-                    score_0_nr = self.combine_scores(ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat)
+                    score_0_nr = self.combine_scores(
+                        ll_fwd, ll_ion, rc_nr, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id
+                    )
             with torch.autocast(h_base.device.type, enabled=False):
                 r_regio = self.regio_refiner(
                     h_base.float(), score_0_nr, lib_out, library, pv_in, cand_valid, cand_formula_id
                 )
                 r_cross = torch.where(cand_valid, r_cross.float() + r_regio, torch.zeros_like(r_cross, dtype=torch.float32))
-        score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
-        score_fwd_detached = self.combine_scores(ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat)
+        score = self.combine_scores(ll_fwd, ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id)
+        score_fwd_detached = self.combine_scores(
+            ll_fwd.detach(), ll_ion, r_cross, s_duel, cand_valid, s_bilat=s_bilat, regime_id=regime_id
+        )
 
         # 6. Head 4: Calibrated p_absent
         max_lib_sim = self._max_valid_lib_sim(library, cand_valid)

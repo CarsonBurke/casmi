@@ -115,6 +115,7 @@ PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
     "specuni_v33": "c5d79bb7e35a7efe52efb0834e10d50bafe5cb4b8ed1adb6460d3bc0ead04616",
     "specuni_v34": "2b18863cc689d31a236dc898ba9cbd605bb44b884a2c802dadf1180081e951ce",
     "specuni_v35p1": "384269cab1c8538d7d4b1ef6348d8e5acefbc1922691c48520bcd54f4dab35d6",
+    "specuni_v36": "b8aba7d0083df6ea3cf681c9f70f2aabebab73e3b7ac59ce96294d43f07628ce",
     "specdelta_v2": "16680fb3eba711022f41bacb41be0b532e3fabd31009df61cec31187528684ff",
     "e2e_v10": "ec1d899a2f73d7b87c76b337c007c48dfac2b7e447c9ab0a5010732db42f6b73",
     "e2e_v2": "2e3d231af810e8a3e41dc7779963981f3e129407c8e59138e4fe409716c00b86",
@@ -182,7 +183,7 @@ class V15ServingConfig:
     specuni_chunk_k: int = 24
     specuni_batch_queries: int = 8
     specuni_top_k_duel: int = 32
-    specuni_col_prefix: str = "auto"  # "auto" -> "su34_" if v34 ckpt else "su33_"; or explicit "su33_"/"su34_"
+    specuni_col_prefix: str = "auto"  # "auto" -> "su36_"/"su35p1_"/"su34_"/"su33_" from ckpt path; or explicit prefix
     fwd6b_pair_budget: int = 256_000
     sdelta_top_m: int = 8
     use_fp16: bool = True
@@ -306,9 +307,13 @@ def verify_v15_checkpoint_provenance(cfg: V15ServingConfig) -> dict[str, Any]:
     """Verify existence & pinned SHA-256 digests of all active `v15/v16/v17` checkpoints."""
     su_pref = _resolve_specuni_col_prefix(cfg.specuni_v33_ckpt, cfg.specuni_col_prefix)
     su_key = (
-        "specuni_v35p1"
-        if su_pref == "su35p1_"
-        else ("specuni_v34" if su_pref == "su34_" else "specuni_v33")
+        "specuni_v36"
+        if su_pref == "su36_"
+        else (
+            "specuni_v35p1"
+            if su_pref == "su35p1_"
+            else ("specuni_v34" if su_pref == "su34_" else "specuni_v33")
+        )
     )
     paths: dict[str, Path] = {
         "fwd6b_v2": cfg.fwd6b_v2_ckpt,
@@ -648,6 +653,58 @@ def _split_heavy_by_frags_store(
     return norm_df, heavy_chunks
 
 
+def _compute_heavy_qid_beta_duel(
+    model: SpecUni,
+    qdf: pl.DataFrame,
+    spec_dir: Path,
+    hq_set: set[int],
+    *,
+    scored_df: pl.DataFrame | None = None,
+    dmode: str = "none",
+    s_max: int | None = None,
+) -> tuple[float, dict[int, float] | None]:
+    """Return `(default_beta_duel, optional_per_qid_beta_duel)` supporting both scalar and 4-regime `beta_regime`.
+
+    Prefers the exact `specuni_regime_id` emitted by `score_specuni_panel` (computed from the exact
+    post-denoise, capped-`s_max` kept scans packed into `SpecUni.forward`), falling back to
+    `denoise_packed_spectra` + `select_diverse_scans` when `specuni_regime_id` is absent.
+    """
+    beta_duel = float(model.beta_duel.detach().cpu().item()) if hasattr(model, "beta_duel") else 1.0
+    beta_regime = getattr(model, "beta_regime", None)
+    if beta_regime is None:
+        return beta_duel, None
+    bd_vec = torch.nn.functional.softplus(beta_regime.beta_duel_raw).detach().cpu().numpy().astype(np.float64)
+    if scored_df is not None and "specuni_regime_id" in scored_df.columns and "qid" in scored_df.columns:
+        sub = (
+            scored_df.filter(pl.col("qid").is_in(list(hq_set)))
+            .group_by("qid")
+            .agg(pl.col("specuni_regime_id").first().alias("_rid"))
+        )
+        by_qid: dict[int, float] = {
+            int(row["qid"]): float(bd_vec[max(0, min(3, int(row["_rid"])))])
+            for row in sub.iter_rows(named=True)
+            if row["_rid"] is not None
+        }
+        return beta_duel, by_qid
+
+    from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
+    from casmi.specuni.eval import select_diverse_scans
+
+    sp_raw = PackedSpectra.load(spec_dir)
+    sp_den, _, _ = denoise_packed_spectra(sp_raw, DenoiseConfig.from_mode(str(dmode)))
+    ce_all = np.asarray(sp_den.ce, dtype=np.float32)
+    eff_s_max = int(s_max) if s_max is not None else int(getattr(getattr(model, "cfg", None), "s_max", 12))
+    q_sub = qdf.filter(pl.col("qid").is_in(list(hq_set))).select("qid", "spectra")
+    by_qid = {}
+    for row in q_sub.iter_rows(named=True):
+        sids = select_diverse_scans(list(row["spectra"]), sp_den, eff_s_max)
+        is_multi = len(sids) > 1
+        has_ce = bool(np.any(np.isfinite(ce_all[sids]) & (ce_all[sids] > 0.0))) if sids else False
+        rid = (0 if has_ce else 2) + (0 if is_multi else 1)
+        by_qid[int(row["qid"])] = float(bd_vec[rid])
+    return beta_duel, by_qid
+
+
 def _apply_intact_top32_duel(
     model: SpecUni,
     scored_df: pl.DataFrame,
@@ -664,11 +721,11 @@ def _apply_intact_top32_duel(
 ) -> pl.DataFrame:
     """Replace chunk-dependent `s_duel` on `heavy_qids` with a single intact Top-`top_k` finalist duel pass.
 
-    Matches `scripts/specworld/score_equal_stagea_physics.py:908-964` exactly:
+    Matches `scripts/specworld/score_equal_stagea_physics.py:894-985` exactly:
     selects Top-`top_k` finalists per heavy query strictly by exact chunk-independent
-    `score_no_duel = specuni_score - beta_duel * specuni_s_duel` (deterministic tie-break by `ik14` ascending),
-    runs ONE intact forward pass per heavy query, and sets non-finalists outside Top-`top_k` to
-    `specuni_score = score_no_duel` and `specuni_s_duel = NaN` so ZERO rows ever carry
+    `score_no_duel = specuni_score - beta_duel[regime_id] * specuni_s_duel` (deterministic tie-break
+    by `ik14` ascending), runs ONE intact forward pass per heavy query, and sets non-finalists outside
+    Top-`top_k` to `specuni_score = score_no_duel` and `specuni_s_duel = NaN` so ZERO rows ever carry
     chunk-dependent duel scores.
     """
     if not heavy_qids:
@@ -677,12 +734,22 @@ def _apply_intact_top32_duel(
     unsplit = scored_df.filter(~pl.col("qid").is_in(list(hset)))
     heavy_base = scored_df.filter(pl.col("qid").is_in(list(hset)))
 
-    beta_duel = float(model.beta_duel.detach().cpu().item()) if hasattr(model, "beta_duel") else 1.0
+    beta_duel, beta_duel_by_qid = _compute_heavy_qid_beta_duel(
+        model, qdf, spec_dir, hset, scored_df=heavy_base, dmode=dmode
+    )
+    if beta_duel_by_qid is not None and "qid" in heavy_base.columns:
+        bd_expr = (
+            pl.col("qid")
+            .cast(pl.Int64)
+            .replace_strict(beta_duel_by_qid, default=float(beta_duel), return_dtype=pl.Float64)
+        )
+    else:
+        bd_expr = pl.lit(float(beta_duel))
     ranked = (
         heavy_base.with_columns(
             (
                 pl.col("specuni_score").cast(pl.Float64)
-                - beta_duel * pl.col("specuni_s_duel").cast(pl.Float64)
+                - bd_expr * pl.col("specuni_s_duel").cast(pl.Float64)
             ).alias("_no_duel")
         )
         .sort(["qid", "_no_duel", "ik14"], descending=[False, True, False])
@@ -724,10 +791,12 @@ def _apply_intact_top32_duel(
 
 
 def _resolve_specuni_col_prefix(ckpt_path: Path, configured_prefix: str = "auto") -> str:
-    """Resolve SpecUni output column prefix (`su35p1_`, `su35_`, `su34_`, or `su33_`)."""
+    """Resolve SpecUni output column prefix (`su36_`, `su35p1_`, `su35_`, `su34_`, or `su33_`)."""
     if configured_prefix and configured_prefix != "auto":
         return str(configured_prefix)
     low = str(ckpt_path).lower()
+    if "v36" in low:
+        return "su36_"
     if "v35p1" in low:
         return "su35p1_"
     if "v35" in low:
@@ -2217,9 +2286,13 @@ def score_v15_shard_live(
     )
     scored = scored.join(su33_df, on=["qid", "ik14"], how="left")
     su_tel_key = (
-        "specuni_v35p1"
-        if su_pref == "su35p1_"
-        else ("specuni_v34" if su_pref == "su34_" else "specuni_v33")
+        "specuni_v36"
+        if su_pref == "su36_"
+        else (
+            "specuni_v35p1"
+            if su_pref == "su35p1_"
+            else ("specuni_v34" if su_pref == "su34_" else "specuni_v33")
+        )
     )
     telemetry[su_tel_key] = su33_tel
 

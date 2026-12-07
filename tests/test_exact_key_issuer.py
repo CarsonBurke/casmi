@@ -2699,3 +2699,34 @@ def test_v17_dual_prefix_extra_physics_ingestion_and_resolution(tmp_path: Path) 
     resolved = _resolve_extra_sensor(feats.fit_sensor_raws, "su31_s_duel")
     assert resolved is not None
     np.testing.assert_allclose(resolved, df_enr["su35p1_s_duel"].to_numpy(), rtol=0.0, atol=1e-12)
+
+
+def test_v18_su36_prefix_extra_physics_ingestion_and_resolution(tmp_path: Path) -> None:
+    """v18: su36_* extra-physics parquet ingests cleanly and resolves su36_s_duel ahead of su35p1_/su34_."""
+    from casmi.specworld.clean_slim_issuer import attach_extra_physics_parquets
+    from casmi.specworld.exact_key_issuer import _resolve_extra_sensor
+
+    df, _, _ = _make_synthetic_slate(n_queries=6, seed=180)
+    rng = np.random.default_rng(180)
+    n = df.height
+    su36_p = tmp_path / "su36_export.parquet"
+    pl.DataFrame(
+        {
+            "qid": df["qid"],
+            "ik14": df["ik14"],
+            "su36_score": rng.normal(0.15, 1.0, size=n),
+            "su36_ll_fwd": rng.normal(-2.0, 1.0, size=n),
+            "su36_r_cross": rng.normal(0.95, 0.5, size=n),
+            "su36_s_duel": rng.normal(0.25, 0.4, size=n),
+            "sdelta_score": rng.normal(0.0, 1.0, size=n).astype(np.float32),
+        }
+    ).write_parquet(su36_p)
+
+    df_enr, extra_cols = attach_extra_physics_parquets(df, [su36_p], slim_engines=True)
+    expected = ("su36_score", "su36_ll_fwd", "su36_r_cross", "su36_s_duel", "sdelta_score")
+    assert extra_cols == expected
+    feats = extract_clean_slim_features(df_enr, slim_engines=True, extra_physics_cols=extra_cols)
+    assert any("su36_score" in nm for nm in feats.phys_feat_names)
+    resolved = _resolve_extra_sensor(feats.fit_sensor_raws, "su31_s_duel")
+    assert resolved is not None
+    np.testing.assert_allclose(resolved, df_enr["su36_s_duel"].to_numpy(), rtol=0.0, atol=1e-12)

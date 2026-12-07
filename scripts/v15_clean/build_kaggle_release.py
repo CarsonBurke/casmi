@@ -227,9 +227,13 @@ def build_v15_release(
                 rel = f.relative_to(secondary_issuer_model_dir)
                 _place_file(f, sec_dst / rel, link_mode="copy")
 
-    # 3. Stage & verify pinned SHA-256 of the delta checkpoints (supports SpecUni v33/v34/v35p1, C1 v7, IsoDiff-v3)
+    # 3. Stage & verify pinned SHA-256 of the delta checkpoints (supports SpecUni v33/v34/v35p1/v36, C1 v7, IsoDiff-v3)
     low_su = str(specuni_v33_ckpt).lower()
-    su_key = "specuni_v35p1" if "v35p1" in low_su else ("specuni_v34" if "v34" in low_su else "specuni_v33")
+    su_key = (
+        "specuni_v36"
+        if "v36" in low_su
+        else ("specuni_v35p1" if "v35p1" in low_su else ("specuni_v34" if "v34" in low_su else "specuni_v33"))
+    )
     su_rel = f"{su_key}/ema_stage2a.pt"
     ckpts: dict[str, tuple[Path, str]] = {
         "fwd6b_v2": (fwd6b_v2_ckpt, "fwd6b_v2/ema_best.pt"),
@@ -352,7 +356,14 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=_DATA_ROOT / "data/kaggle/casmi-v15-clean-5eng")
     ap.add_argument("--fwd6b-v2", type=Path, default=_DATA_ROOT / "runs/forward/v6b_9p6m_libopen2_zeroce_v2_clean/ema_best.pt")
-    ap.add_argument("--specuni-v33", "--specuni-v34", dest="specuni_v33", type=Path, default=_DATA_ROOT / "runs/specuni/v33_alias_clean_stage1/ema_stage2a.pt")
+    ap.add_argument(
+        "--specuni-v33",
+        "--specuni-v34",
+        "--specuni-v36",
+        dest="specuni_v33",
+        type=Path,
+        default=_DATA_ROOT / "runs/specuni/v33_alias_clean_stage1/ema_stage2a.pt",
+    )
     ap.add_argument("--specuni-v35p1-ckpt", "--specuni-v35p1", dest="specuni_v35p1", type=Path, default=None)
     ap.add_argument("--c1-v7-ckpt", "--c1-v7", dest="c1_v7", type=Path, default=None)
     ap.add_argument("--secondary-issuer-model-dir", "--secondary-issuer-model", dest="secondary_issuer_model", type=Path, default=None)

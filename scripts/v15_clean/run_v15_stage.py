@@ -101,7 +101,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 5 Flagship engines + aux + Issuer v3.2
     ap.add_argument("--fwd6b-v2-ckpt", type=Path, required=True)
-    ap.add_argument("--specuni-v33-ckpt", type=Path, required=True)
+    ap.add_argument(
+        "--specuni-v33-ckpt",
+        "--specuni-v34-ckpt",
+        "--specuni-v36-ckpt",
+        dest="specuni_v33_ckpt",
+        type=Path,
+        required=True,
+    )
     ap.add_argument("--specdelta-v2-ckpt", type=Path, required=True)
     ap.add_argument("--e2e-v10-ckpt", type=Path, required=True)
     ap.add_argument("--e2e-v2-ckpt", type=Path, required=True)

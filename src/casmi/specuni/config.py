@@ -123,6 +123,8 @@ class SpecUniConfig:
     intensity_warp_gamma_hi: float = 1.6
     # SpecUni v34-ZeroCE-PeakDiff: remove >=1.0 beta_fwd floor & add learnable beta_duel so s_duel is never drowned
     free_score_scales: bool = False
+    # SpecUni v36-RegimeAware: 4-regime acquisition-conditioned (has_ce, is_multiscan) beta_fwd & beta_duel
+    use_regime_score_scales: bool = False
 
     # SpecUni v11-grammarfree: Grammar-Free Peak-to-Atom & Neutral-Loss Scoring Channel (default False for 100% compat)
     use_grammar_free_nl: bool = False
