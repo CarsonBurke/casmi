@@ -634,7 +634,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--commit-stub", action="store_true", help="Force fast quota-protected preflight stub")
     ap.add_argument("--allow-custom-sample", action="store_true", help="Allow non-visible sample_submission.csv in local tests")
     ap.add_argument("--allow-missing-corpus", action="store_true", help="Allow empty c1_corpus_relpath in local stub tests only")
-    args = ap.parse_args(argv)
+    # parse_known_args: an interactive Kaggle session (Jupyter) passes its own `-f <kernel.json>` argv.
+    args, _ = ap.parse_known_args(argv)
 
     rerun = _parse_rerun_flag()
     stub_required = _parse_commit_stub_required_flag()
