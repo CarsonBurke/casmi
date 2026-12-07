@@ -2220,6 +2220,13 @@ class UnifiedExactKeyIssuer:
         """Issue Top-`k` exact keys using Unified Exact-Key Finalist Posterior + OUTSIDE_FINALISTS."""
         n = len(feats.qids)
         nq = len(feats.unique_qids)
+        if self.cfg.require_isodiff_provenance and n > 0 and (
+            feats.isodiff_gate is None or not bool((feats.isodiff_gate > 0.0).any())
+        ):
+            raise ValueError(
+                "[issue_top25_from_components] FAIL-CLOSED: issuer bundle requires active IsoDiff-v3 evidence "
+                "(require_isodiff_provenance=True), but feats has 0 active isodiff_gate > 0 rows!"
+            )
         row_scores = np.full(n, -1e9, dtype=np.float64)
 
         u_phys = comp["u_phys"]

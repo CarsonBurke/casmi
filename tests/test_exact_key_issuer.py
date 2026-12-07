@@ -2218,3 +2218,105 @@ def test_v34_r4_fail_closed_c1_override_and_input_provenance(tmp_path: Path) -> 
     ep_prov = _collect_extra_physics_provenance(ep_dir)
     assert set(ep_prov["per_slate_sha256"].keys()) == {"w1", "h1", "np500", "sg_right", "sg_perm"}
     assert ep_prov["su34_provenance.json"]["prefix"] == "su34_"
+
+
+def test_v16_live_wiring_specuni_v34_isodiff_v3_fail_closed_and_parity(tmp_path: Path) -> None:
+    """Retainer live-wiring (a4cb4ae3): SpecUni v34 + IsoDiff-v3 pinned digests, fail-closed missing/zero IsoDiff guard, and exact live-vs-offline Top-25 parity."""
+    import csv
+
+    import pytest
+
+    from casmi.v15_clean.serve import PINNED_V15_CHECKPOINT_SHA256, issue_v15_top25_and_submission
+
+    assert PINNED_V15_CHECKPOINT_SHA256["specuni_v34"].startswith("2b18863c")
+    assert len(PINNED_V15_CHECKPOINT_SHA256["specuni_v34"]) == 64
+    assert PINNED_V15_CHECKPOINT_SHA256["isodiff_v3"].startswith("9ac3f1d3")
+    assert len(PINNED_V15_CHECKPOINT_SHA256["isodiff_v3"]) == 64
+
+    df, own, folds = _make_synthetic_slate(n_queries=15, seed=150)
+    df_full = df.with_columns(
+        pl.Series("su34_score", np.linspace(2.0, -1.0, df.height)),
+        pl.Series("su34_s_duel", np.linspace(1.5, -1.5, df.height)),
+        pl.Series("sdelta_score", np.linspace(1.0, -1.0, df.height)),
+        pl.Series("isodiff_v3_delta", np.linspace(-1.0, 1.5, df.height)),
+        pl.Series("isodiff_v3_score", np.linspace(-1.5, 2.0, df.height)),
+        pl.Series("isodiff_v3_gate", np.full(df.height, 0.88)),
+    )
+    extra_cols = ("su34_score", "su34_s_duel", "sdelta_score")
+    feats = extract_clean_slim_features(df_full, slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False)
+    cfg = ExactKeyIssuerConfig(
+        base_cfg=CleanSlimIssuerConfig(slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False),
+        require_isodiff_provenance=True,
+        oof_it_phys=12,
+        oof_it_full=12,
+        oof_it_nd=12,
+    )
+    fm, _, _ = train_exact_key_fold(feats, own, folds, val_fold=0, cfg=cfg, workers=1, seed=150)
+    iss = UnifiedExactKeyIssuer(cfg, [fm])
+    mdir = tmp_path / "v16_model"
+    iss.save(mdir)
+
+    # 1. Offline Top-25 via issue_top25_from_components
+    comp = iss.predict_components(feats)
+    off_top25, _, _, _ = iss.issue_top25_from_components(feats, comp, k=25)
+    off_by_q: dict[int, list[str]] = {}
+    for (qv,), grp in off_top25.sort(["qid", "rank"]).group_by("qid", maintain_order=True):
+        off_by_q[int(qv)] = [str(s) for s in grp["smiles"].to_list()]
+
+    qids = sorted(off_by_q.keys())
+    qid_to_mid = {q: f"MOL_{q:04d}" for q in qids}
+    sample_csv = tmp_path / "sample_submission.csv"
+    with sample_csv.open("w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["molecule_id", "smiles"])
+        for q in qids:
+            w.writerow([qid_to_mid[q], "C"])
+
+    # 2. Fail-closed: missing isodiff_v3_* columns -> ValueError
+    with pytest.raises(ValueError, match="missing columns"):
+        issue_v15_top25_and_submission(
+            df_full.drop("isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score"),
+            issuer_model_dir=mdir,
+            sample_submission_path=sample_csv,
+            out_csv=tmp_path / "bad1.csv",
+            qid_to_molecule_id=qid_to_mid,
+            provenance={},
+            shard_telemetry={},
+        )
+
+    # 3. Fail-closed: all-zero isodiff_v3_gate -> ValueError (both live & issue_top25_from_components)
+    df_zero_iso = df_full.with_columns(pl.lit(0.0).alias("isodiff_v3_gate"), pl.lit(0.0).alias("isodiff_v3_delta"))
+    with pytest.raises(ValueError, match="0 active isodiff_v3_gate"):
+        issue_v15_top25_and_submission(
+            df_zero_iso,
+            issuer_model_dir=mdir,
+            sample_submission_path=sample_csv,
+            out_csv=tmp_path / "bad2.csv",
+            qid_to_molecule_id=qid_to_mid,
+            provenance={},
+            shard_telemetry={},
+        )
+    feats_zero = extract_clean_slim_features(df_zero_iso, slim_engines=True, extra_physics_cols=extra_cols, c1_in_u_full=False)
+    with pytest.raises(ValueError, match="0 active isodiff_gate"):
+        iss.issue_top25_from_components(feats_zero, iss.predict_components(feats_zero), k=25)
+
+    # 4. Live serving with active IsoDiff-v3 + SpecUni v34 + c1_in_u_full=False -> exact Top-25 parity!
+    out_csv = tmp_path / "v16_sub.csv"
+    rec = issue_v15_top25_and_submission(
+        df_full,
+        issuer_model_dir=mdir,
+        sample_submission_path=sample_csv,
+        out_csv=out_csv,
+        qid_to_molecule_id=qid_to_mid,
+        provenance={"v16": True},
+        shard_telemetry={},
+    )
+    assert rec["nan_scores"] == 0
+    assert rec["duplicate_metric_keys"] == 0
+    with out_csv.open("r", newline="") as fh:
+        rows = list(csv.reader(fh))[1:]
+    for mid, smis_str in rows:
+        q = int(mid.split("_")[1])
+        live_smis = smis_str.split(";")
+        off_smis = off_by_q[q]
+        assert live_smis[: len(off_smis)] == off_smis

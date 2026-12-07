@@ -113,6 +113,7 @@ _CLEAN_DB_NUMERIC_PRIOR_COLS: frozenset[str] = frozenset(
 PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
     "fwd6b_v2": "e3d842649a52747ed55ae1cbc44ea41c45b80884555c0a3cd0d19f7d5a69c3c5",
     "specuni_v33": "c5d79bb7e35a7efe52efb0834e10d50bafe5cb4b8ed1adb6460d3bc0ead04616",
+    "specuni_v34": "2b18863cc689d31a236dc898ba9cbd605bb44b884a2c802dadf1180081e951ce",
     "specdelta_v2": "16680fb3eba711022f41bacb41be0b532e3fabd31009df61cec31187528684ff",
     "e2e_v10": "ec1d899a2f73d7b87c76b337c007c48dfac2b7e447c9ab0a5010732db42f6b73",
     "e2e_v2": "2e3d231af810e8a3e41dc7779963981f3e129407c8e59138e4fe409716c00b86",
@@ -120,6 +121,7 @@ PINNED_V15_CHECKPOINT_SHA256: dict[str, str] = {
     "c1_v6": "36f590dd74a68220d547ba2544d900be592d6df2d05ee7b0698630b8e5941b4c",
     "s1u_v5": "111b595656e68c0dbf41972e97b35f02d52d8cf1331cdc809e1a19603e12a6d3",
     "se3": "0fed3e62e52a814366c5ab829a2a3f6a3c694bab9c3ab3821704cd70fc6b7edc",
+    "isodiff_v3": "9ac3f1d3c5603d9a884b7b122acf3e85a5f85a84089fff99a981f0f911de9f23",
 }
 
 PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
@@ -161,6 +163,8 @@ class V15ServingConfig:
     fh_writer_ckpt: Path
     fh_index_dir: Path
     issuer_model_dir: Path
+    isodiff_v3_ckpt: Path | None = None
+    isodiff_top_k: int = 16
     s1u_adducts_path: Path | None = None
     db_structures_path: Path | None = None
     curated_flags_path: Path | None = None
@@ -293,10 +297,11 @@ def assert_no_forbidden_v15_cols(cols: Sequence[str], *, context: str = "v15_cle
 
 
 def verify_v15_checkpoint_provenance(cfg: V15ServingConfig) -> dict[str, Any]:
-    """Verify existence & pinned SHA-256 digests of all active `v15-clean-5eng` checkpoints."""
+    """Verify existence & pinned SHA-256 digests of all active `v15/v16` checkpoints."""
+    su_key = "specuni_v34" if _resolve_specuni_col_prefix(cfg.specuni_v33_ckpt, cfg.specuni_col_prefix) == "su34_" else "specuni_v33"
     paths: dict[str, Path] = {
         "fwd6b_v2": cfg.fwd6b_v2_ckpt,
-        "specuni_v33": cfg.specuni_v33_ckpt,
+        su_key: cfg.specuni_v33_ckpt,
         "specdelta_v2": cfg.specdelta_v2_ckpt,
         "e2e_v10": cfg.e2e_v10_ckpt,
         "e2e_v2": cfg.e2e_v2_ckpt,
@@ -305,6 +310,8 @@ def verify_v15_checkpoint_provenance(cfg: V15ServingConfig) -> dict[str, Any]:
         "s1u_v5": cfg.s1u_v5_ckpt,
         "se3": cfg.se3_ckpt,
     }
+    if cfg.isodiff_v3_ckpt is not None:
+        paths["isodiff_v3"] = cfg.isodiff_v3_ckpt
     prov: dict[str, dict[str, Any]] = {}
     for name, p in paths.items():
         p_ok = check_unsealed(p)
@@ -1586,6 +1593,125 @@ def _score_formula_head_live(
     }
 
 
+def _score_isodiff_v3_live(
+    isodiff_ckpt: Path,
+    fwd6b_v2_ckpt: Path,
+    scored_slate: pl.DataFrame,
+    queries_df: pl.DataFrame,
+    store: SpectrumStore,
+    work_dir: Path,
+    device: torch.device,
+    *,
+    top_k: int = 16,
+    max_scans: int = 16,
+    use_fp16: bool = True,
+    workers: int = 4,
+) -> tuple[pl.DataFrame, dict[str, Any]]:
+    """Score live Forward-v6b-v2 Top-`top_k` finalists with `IsoDiff-v3-Fwd6v2` in FP16."""
+    from casmi.e2s.kpack import PackedSpectra, PackedStore, pack_spectra
+    from casmi.isodiff_v3.infer_fwd6v2 import IsoDiffV3Fwd6v2Scorer, load_isodiff_v3_fwd6v2
+
+    t0 = time.monotonic()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
+    score_col = "fwd6v2_lce_bilat" if "fwd6v2_lce_bilat" in scored_slate.columns else "fwd6_lce_bilat"
+    top_df = (
+        scored_slate.select(
+            pl.col("qid").cast(pl.Int64),
+            pl.col("ik14").cast(pl.String),
+            pl.col("smiles").cast(pl.String),
+            pl.col(score_col).cast(pl.Float64).alias("_rank_sc"),
+        )
+        .unique(["qid", "ik14"], keep="first")
+        .sort(["qid", "_rank_sc", "ik14"], descending=[False, True, False], nulls_last=True)
+        .group_by("qid", maintain_order=True)
+        .head(int(top_k))
+    )
+    if top_df.is_empty():
+        empty = pl.DataFrame(
+            schema={
+                "qid": pl.Int64,
+                "ik14": pl.String,
+                "isodiff_v3_delta": pl.Float64,
+                "isodiff_v3_score": pl.Float64,
+                "isodiff_v3_gate": pl.Float64,
+            }
+        )
+        return empty, {"wall_s": 0.0, "peak_vram_gib": 0.0, "n_scored_rows": 0, "n_bags": 0}
+
+    iso_pack_dir = work_dir / "isodiff_v3_pack"
+    iso_pack_dir.mkdir(parents=True, exist_ok=True)
+    uniq_smis = top_df["smiles"].drop_nulls().unique().to_list()
+    smi_to_row = {s: i for i, s in enumerate(uniq_smis)}
+    mol_store_dir = iso_pack_dir / "mols"
+    PackedStore.build(uniq_smis, mol_store_dir, workers=max(1, int(workers)))
+    pstore = PackedStore.open(mol_store_dir)
+
+    q_to_spectra: dict[int, list[int]] = {}
+    for q, sps in queries_df.select("qid", "spectra").iter_rows():
+        if sps:
+            q_to_spectra[int(q)] = cap_query_spectra_for_pack([int(s) for s in sps], store, max_scans=int(max_scans))
+    needed_sp = sorted({s for sps in q_to_spectra.values() for s in sps})
+    sp_to_slot = {s: i for i, s in enumerate(needed_sp)}
+    spec_pack_dir = iso_pack_dir / "spectra"
+    pack_spectra(store, needed_sp, spec_pack_dir)
+    pspec = PackedSpectra.open(spec_pack_dir)
+
+    model, prov = load_isodiff_v3_fwd6v2(check_unsealed(isodiff_ckpt), check_unsealed(fwd6b_v2_ckpt), device)
+    amp_dtype = torch.float16 if (use_fp16 and device.type == "cuda") else None
+    scorer = IsoDiffV3Fwd6v2Scorer(model, device, amp_dtype=amp_dtype)
+
+    bags: list[tuple[np.ndarray, np.ndarray]] = []
+    bag_meta: list[tuple[int, list[str]]] = []
+    for (qv,), grp in top_df.group_by("qid", maintain_order=True):
+        qi = int(qv)
+        sps = [sp_to_slot[s] for s in q_to_spectra.get(qi, ()) if s in sp_to_slot]
+        iks = grp["ik14"].to_list()
+        smis = grp["smiles"].to_list()
+        rows = [smi_to_row[s] for s in smis if s in smi_to_row]
+        if len(rows) == len(iks) and len(rows) >= 2 and sps:
+            bags.append((np.asarray(rows, dtype=np.int64), np.asarray(sps, dtype=np.int64)))
+            bag_meta.append((qi, iks))
+
+    results = scorer.score_bags(pstore, pspec, bags) if bags else []
+    out_q: list[int] = []
+    out_ik: list[str] = []
+    out_d: list[float] = []
+    out_s: list[float] = []
+    out_g: list[float] = []
+    for (qi, iks), res in zip(bag_meta, results, strict=True):
+        sc = np.asarray(res["scores"], dtype=np.float64)
+        dl = np.asarray(res["delta_score"], dtype=np.float64)
+        gt = float(res["gate"])
+        for j, ik in enumerate(iks):
+            out_q.append(qi)
+            out_ik.append(str(ik))
+            out_d.append(float(dl[j]))
+            out_s.append(float(sc[j]))
+            out_g.append(gt)
+
+    del scorer, model, pstore, pspec
+    peak_gib = _clear_cuda(device)
+    iso_df = pl.DataFrame(
+        {
+            "qid": pl.Series(out_q, dtype=pl.Int64),
+            "ik14": pl.Series(out_ik, dtype=pl.String),
+            "isodiff_v3_delta": pl.Series(out_d, dtype=pl.Float64),
+            "isodiff_v3_score": pl.Series(out_s, dtype=pl.Float64),
+            "isodiff_v3_gate": pl.Series(out_g, dtype=pl.Float64),
+        }
+    )
+    return iso_df, {
+        "wall_s": round(time.monotonic() - t0, 2),
+        "peak_vram_gib": peak_gib,
+        "n_scored_rows": int(iso_df.height),
+        "n_bags": len(bags),
+        "top_k": int(top_k),
+        "provenance": prov,
+    }
+
+
 def score_v15_shard_live(
     cfg: V15ServingConfig,
     slate: pl.DataFrame,
@@ -1853,6 +1979,30 @@ def score_v15_shard_live(
     scored = scored.join(fh_df, on=["qid", "ik14"], how="left")
     telemetry["formula_head"] = fh_tel
 
+    # 7. Optional Engine 6: Live IsoDiff-v3-Fwd6v2 Top-16 finalist arbitrator (v16 full-stack)
+    if cfg.isodiff_v3_ckpt is not None:
+        iso_df, iso_tel = _score_isodiff_v3_live(
+            cfg.isodiff_v3_ckpt,
+            cfg.fwd6b_v2_ckpt,
+            scored,
+            queries_df,
+            store,
+            work_dir,
+            device,
+            top_k=int(cfg.isodiff_top_k),
+            max_scans=int(cfg.e2e_max_scans),
+            use_fp16=cfg.use_fp16,
+            workers=min(int(cfg.workers), 4),
+        )
+        scored = scored.drop([c for c in ("isodiff_v3_delta", "isodiff_v3_score", "isodiff_v3_gate") if c in scored.columns]).join(
+            iso_df, on=["qid", "ik14"], how="left"
+        ).with_columns(
+            pl.col("isodiff_v3_delta").fill_null(0.0),
+            pl.col("isodiff_v3_gate").fill_null(0.0),
+            pl.coalesce([pl.col("isodiff_v3_score"), pl.col("fwd6v2_lce_bilat")]).alias("isodiff_v3_score"),
+        )
+        telemetry["isodiff_v3"] = iso_tel
+
     assert_no_forbidden_v15_cols(scored.columns, context="score_v15_shard_live:out")
     peak_overall = max(
         (float(v.get("peak_vram_gib", 0.0)) for v in telemetry.values() if isinstance(v, dict)),
@@ -1883,6 +2033,26 @@ def issue_v15_top25_and_submission(
     assert_no_forbidden_v15_cols(scored_df.columns, context="issue_v15_top25:in")
 
     issuer = UnifiedExactKeyIssuer.load(check_unsealed(issuer_model_dir))
+    if issuer.cfg.require_isodiff_provenance:
+        req_iso = {"isodiff_v3_delta", "isodiff_v3_gate", "isodiff_v3_score"}
+        missing_iso = sorted(req_iso - set(scored_df.columns))
+        if missing_iso:
+            raise ValueError(
+                f"[issue_v15_top25] FAIL-CLOSED: issuer bundle requires IsoDiff-v3 evidence "
+                f"(require_isodiff_provenance=True), missing columns: {missing_iso}!"
+            )
+        n_active_iso = int(
+            scored_df.filter(
+                pl.col("isodiff_v3_gate").cast(pl.Float64).is_finite()
+                & (pl.col("isodiff_v3_gate").cast(pl.Float64) > 0.0)
+                & pl.col("isodiff_v3_delta").cast(pl.Float64).is_finite()
+            ).height
+        )
+        if scored_df.height > 0 and n_active_iso == 0:
+            raise ValueError(
+                "[issue_v15_top25] FAIL-CLOSED: issuer bundle requires active IsoDiff-v3 evidence "
+                "(require_isodiff_provenance=True), but scored_df has 0 active isodiff_v3_gate > 0 rows!"
+            )
     df_eq = _apply_e2e_eq(scored_df, mode=issuer.cfg.base_cfg.e2e_eq_mode, context="v15_live_issue")
     feats = extract_clean_slim_features(
         df_eq,

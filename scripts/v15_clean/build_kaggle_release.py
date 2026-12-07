@@ -184,6 +184,7 @@ def build_v15_release(
     se3_cache_dir: Path,
     c1_corpus_dir: Path,
     issuer_model_dir: Path,
+    isodiff_v3_ckpt: Path | None = None,
     curated_flags_path: Path | None = None,
     s1u_adducts_path: Path | None = None,
     dataset_slug: str = DATASET_SLUG,
@@ -212,16 +213,20 @@ def build_v15_release(
             rel = f.relative_to(issuer_model_dir)
             _place_file(f, issuer_dst / rel, link_mode="copy")
 
-    # 3. Stage & verify pinned SHA-256 of the 7 delta checkpoints
+    # 3. Stage & verify pinned SHA-256 of the delta checkpoints (supports SpecUni v33 or v34 + optional IsoDiff-v3)
+    su_key = "specuni_v34" if "v34" in str(specuni_v33_ckpt).lower() else "specuni_v33"
+    su_rel = f"{su_key}/ema_stage2a.pt"
     ckpts: dict[str, tuple[Path, str]] = {
         "fwd6b_v2": (fwd6b_v2_ckpt, "fwd6b_v2/ema_best.pt"),
-        "specuni_v33": (specuni_v33_ckpt, "specuni_v33/ema_stage2a.pt"),
+        su_key: (specuni_v33_ckpt, su_rel),
         "specdelta_v2": (specdelta_v2_ckpt, "specdelta_v2/best.pt"),
         "e2e_v2": (e2e_v2_ckpt, "e2e_v2/best.pt"),
         "c1_v6": (c1_v6_ckpt, "c1_v6/best.pt"),
         "s1u_v5": (s1u_v5_ckpt, "s1u_v5/ema_final.pt"),
         "se3": (se3_ckpt, "se3/best.pt"),
     }
+    if isodiff_v3_ckpt is not None:
+        ckpts["isodiff_v3"] = (isodiff_v3_ckpt, "isodiff_v3/best.pt")
     ckpt_sha: dict[str, str] = {}
     for name, (src, rel) in ckpts.items():
         assert_safe_staging_path(src, context=f"v15_ckpt:{name}")
@@ -279,13 +284,16 @@ def build_v15_release(
         "run_stage_relpath": "scripts/v15_clean/run_v15_stage.py",
         "issuer_model_relpath": "issuer_v32",
         "fwd6b_v2_relpath": "fwd6b_v2/ema_best.pt",
-        "specuni_v33_relpath": "specuni_v33/ema_stage2a.pt",
+        "specuni_v33_relpath": su_rel,
+        "specuni_relpath": su_rel,
+        "specuni_key": su_key,
         "specdelta_v2_relpath": "specdelta_v2/best.pt",
         "e2e_v2_relpath": "e2e_v2/best.pt",
         "c1_v6_relpath": "c1_v6/best.pt",
         "s1u_v5_relpath": "s1u_v5/ema_final.pt",
         "s1u_adducts_relpath": "s1u_v5/adducts.txt",
         "se3_relpath": "se3/best.pt",
+        "isodiff_v3_relpath": "isodiff_v3/best.pt" if isodiff_v3_ckpt is not None else "",
         "se3_cache_relpath": "se3_cache",
         "c1_corpus_relpath": c1_corpus_rel if not skip_corpus else "",
         "curated_flags_relpath": "db/curated_flags.parquet",
@@ -321,7 +329,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=_DATA_ROOT / "data/kaggle/casmi-v15-clean-5eng")
     ap.add_argument("--fwd6b-v2", type=Path, default=_DATA_ROOT / "runs/forward/v6b_9p6m_libopen2_zeroce_v2_clean/ema_best.pt")
-    ap.add_argument("--specuni-v33", type=Path, default=_DATA_ROOT / "runs/specuni/v33_alias_clean_stage1/ema_stage2a.pt")
+    ap.add_argument("--specuni-v33", "--specuni-v34", dest="specuni_v33", type=Path, default=_DATA_ROOT / "runs/specuni/v33_alias_clean_stage1/ema_stage2a.pt")
+    ap.add_argument("--isodiff-v3", dest="isodiff_v3", type=Path, default=None)
     ap.add_argument("--specdelta-v2", type=Path, default=_DATA_ROOT / "runs/specworld/specdelta_v2/current/best.pt")
     ap.add_argument("--e2e-v2", type=Path, default=_DATA_ROOT / "runs/isoformer/e2e_v2_10x_zeroce/best.pt")
     ap.add_argument("--c1-v6", "--c1-v5", dest="c1_v6", type=Path, default=_DATA_ROOT / "runs/c1_matcher/bag_graph_v6/best.pt")
@@ -355,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
         se3_cache_dir=args.se3_cache,
         c1_corpus_dir=args.c1_corpus,
         issuer_model_dir=args.issuer_model,
+        isodiff_v3_ckpt=args.isodiff_v3,
         dataset_slug=args.dataset_slug,
         link_mode=args.link_mode,
         skip_corpus=args.skip_corpus,
