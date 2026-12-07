@@ -106,8 +106,13 @@ def _score_stagea_panel(
     *,
     top_k: int = 16,
     max_scans: int = 16,
+    fixed_topk_pairs: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, Any]]:
-    """Score Top-K Stage-A finalists on `panel`, returning `(full_scores_df, topk_scored_df, timing)`."""
+    """Score Top-K Stage-A finalists on `panel`, returning `(full_scores_df, topk_scored_df, timing)`.
+
+    When `fixed_topk_pairs` (columns `qid`, `ik14`) is provided (e.g. for `sg_perm` using `sg_right`'s
+    exact candidate slates), scores the exact same candidate slates for apples-to-apples SwapGuard!
+    """
     t0 = time.monotonic()
     stagea = _load_stagea_candidates(panel)  # (qid, ik14, smiles, ...)
     # Join fwd6v2_lce_bilat to select purely physics-ranked Top-K finalists per query
@@ -119,13 +124,18 @@ def _score_stagea_panel(
     if work["fwd6v2_lce_bilat"].null_count() > 0:
         work = work.with_columns(pl.col("fwd6v2_lce_bilat").fill_null(-1e9))
 
-    # Select Top-K per query strictly by fwd6v2_lce_bilat (tie-broken by ik14 -> deterministic & zero-prior)
     work = work.with_row_index("__rid")
-    topk_df = (
-        work.sort(["qid", "fwd6v2_lce_bilat", "ik14"], descending=[False, True, False])
-        .group_by("qid", maintain_order=True)
-        .head(top_k)
-    )
+    if fixed_topk_pairs is not None:
+        topk_df = work.join(fixed_topk_pairs.select("qid", "ik14").unique(), on=["qid", "ik14"], how="inner").sort(
+            ["qid", "ik14"]
+        )
+    else:
+        # Select Top-K per query strictly by fwd6v2_lce_bilat (tie-broken by ik14 -> deterministic & zero-prior)
+        topk_df = (
+            work.sort(["qid", "fwd6v2_lce_bilat", "ik14"], descending=[False, True, False])
+            .group_by("qid", maintain_order=True)
+            .head(top_k)
+        )
 
     # Map unique SMILES in topk_df to MolStore indices via mol_cache (zero RDKit!)
     uniq_smis = topk_df["smiles"].drop_nulls().unique().to_list()
@@ -178,11 +188,11 @@ def _score_stagea_panel(
     iso_gate = np.zeros(n_all, dtype=np.float64)
     fwd6_ll = work["fwd6v2_lce_bilat"].to_numpy().astype(np.float64).copy()
 
-    # Fill scored Top-K rows
+    # Fill scored Top-K rows on the same uncentered scale as fwd6v2_lce_bilat (zero scale-jump at K=16!)
     qid_to_gate: dict[int, float] = {}
     for q_int, rids_ok, out in zip(bag_qids, bag_rids, bag_outs, strict=True):
         iso_delta[rids_ok] = out["delta_score"]
-        iso_score[rids_ok] = out["scores"]
+        iso_score[rids_ok] = fwd6_ll[rids_ok] + out["delta_score"]
         iso_gate[rids_ok] = out["gate"]
         fwd6_ll[rids_ok] = out["LL"]
         qid_to_gate[q_int] = out["gate"]
@@ -302,9 +312,15 @@ def main() -> None:
         full_by_panel: dict[str, pl.DataFrame] = {}
         per_slate_sha: dict[str, str] = {}
 
+        sg_right_topk_pairs: pl.DataFrame | None = None
         for panel in PANELS:
             print(f"[eval] Scoring {panel} (Top-{args.top_k})...", flush=True)
-            full_df, topk_df, tm = _score_stagea_panel(panel, scorer, mc, ms, top_k=args.top_k, max_scans=args.max_scans)
+            fixed_pairs = sg_right_topk_pairs if panel == "sg_perm" else None
+            full_df, topk_df, tm = _score_stagea_panel(
+                panel, scorer, mc, ms, top_k=args.top_k, max_scans=args.max_scans, fixed_topk_pairs=fixed_pairs
+            )
+            if panel == "sg_right":
+                sg_right_topk_pairs = topk_df.select("qid", "ik14")
             p_out = scores_dir / f"{panel}.parquet"
             full_df.write_parquet(p_out)
             per_slate_sha[panel] = _sha256_file(p_out)
@@ -312,15 +328,6 @@ def main() -> None:
             topk_by_panel[panel] = topk_df
             timings[panel] = tm
             print(f"  [{panel}] {json.dumps(tm)}", flush=True)
-
-            # Merge with equal_stagea_su33_sdelta_v2_20261206/export for Gate 3 Issuer v3.2 + 5-Eng!
-            base_p = DEFAULT_SU33_SDELTA_DIR / "export" / f"{panel}.parquet"
-            if base_p.is_file():
-                base_df = pl.read_parquet(base_p)
-                merged = base_df.join(full_df, on=["qid", "ik14"], how="left")
-                if merged["isodiff_v3_delta"].null_count() > 0:
-                    raise RuntimeError(f"FAIL-CLOSED null isodiff_v3_delta after merge on {panel}!")
-                merged.write_parquet(merged_dir / f"{panel}.parquet")
 
         peak_vram_gib = round(torch.cuda.max_memory_reserved(device) / 2**30, 3) if device.type == "cuda" else 0.0
 
@@ -378,15 +385,59 @@ def main() -> None:
                     rho = float(spearmanr(dr[nz], dp[nz]).statistic)
                     if np.isfinite(rho):
                         rhos.append(rho)
+        sg_perm_metrics = _standalone_metrics(sg_p_ev)
+        # Full-slate MRR@25 across all 500 sg_perm queries (matches official SwapGuard contract <= 0.100)
+        sg_p_full = (
+            full_by_panel["sg_perm"]
+            .join(np_enr, on=["qid", "ik14"], how="left")
+            .join(np_own, on=["qid", "truth_key" if False else "qid"], how="left")
+            if False
+            else full_by_panel["sg_perm"]
+            .join(np_enr, on=["qid", "ik14"], how="left")
+            .join(np_own, on="qid", how="left")
+            .with_columns((pl.col("metric_key") == pl.col("truth_key")).fill_null(False).alias("is_true"))
+        )
+        full_rrs = []
+        for _, g in sg_p_full.group_by("qid", maintain_order=True):
+            t = g["is_true"].to_numpy().astype(bool)
+            if not t.any():
+                full_rrs.append(0.0)
+                continue
+            sc = g["isodiff_v3_score"].to_numpy().astype(np.float64)
+            order = np.lexsort((g["ik14"].to_numpy(), -np.where(np.isfinite(sc), sc, -1e18)))
+            rk = int(np.flatnonzero(t[order])[0]) + 1
+            full_rrs.append(1.0 / rk if rk <= 25 else 0.0)
+        sg_perm_full_mrr25 = round(float(np.mean(full_rrs)), 5)
+        med_rho_val = round(float(np.median(rhos)), 5) if rhos else 0.0
+        sg_passed = (sg_perm_full_mrr25 <= 0.100) and (abs(med_rho_val) <= 0.250)
         gate2 = {
             "sg_right_standalone": _standalone_metrics(sg_r_ev),
-            "sg_perm_standalone": _standalone_metrics(sg_p_ev),
-            "standalone_med_rho": round(float(np.median(rhos)), 5) if rhos else 0.0,
-            "right_mean_abs_delta": round(float(np.mean(r_abs)), 5) if r_abs else 0.0,
-            "perm_mean_abs_delta": round(float(np.mean(p_abs)), 5) if p_abs else 0.0,
+            "sg_perm_standalone_fixed_topk": sg_perm_metrics,
+            "sg_perm_full_mrr25": sg_perm_full_mrr25,
+            "apples_to_apples_n_bags": int(sg_p_ev["qid"].n_unique()),
+            "standalone_med_rho": med_rho_val,
+            "right_mean_abs_delta": round(float(np.mean(r_abs)), 5) if rhos else 0.0,
+            "perm_mean_abs_delta": round(float(np.mean(p_abs)), 5) if rhos else 0.0,
             "suppression_ratio": round(float(np.mean(r_abs)) / max(1e-6, float(np.mean(p_abs))), 2) if r_abs else 0.0,
             "diff_check": sg_diff,
+            "passed": sg_passed,
         }
+
+        # Fail-closed: ONLY write merged Gate-3 exports after SwapGuard passes!
+        if sg_passed:
+            for panel in PANELS:
+                base_p = DEFAULT_SU33_SDELTA_DIR / "export" / f"{panel}.parquet"
+                if base_p.is_file():
+                    base_df = pl.read_parquet(base_p)
+                    merged = base_df.join(full_by_panel[panel], on=["qid", "ik14"], how="left")
+                    if merged["isodiff_v3_delta"].null_count() > 0:
+                        raise RuntimeError(f"FAIL-CLOSED null isodiff_v3_delta after merge on {panel}!")
+                    merged.write_parquet(merged_dir / f"{panel}.parquet")
+        else:
+            print(
+                f"[SWAPGUARD FAIL] Skipping merged_export write: perm_full_mrr25={sg_perm_full_mrr25:.5f}, med_rho={med_rho_val:.5f}",
+                flush=True,
+            )
 
         report = {
             "ckpt": str(args.ckpt),

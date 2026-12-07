@@ -64,6 +64,12 @@ def load_isodiff_v3_fwd6v2(
     cfg = IsoDiffV3Fwd6v2Config(**cfg_d)
     model = IsoDiffV3Fwd6v2(fwd6, cfg).to(device).eval()
     sd = state["weights"] if "weights" in state else state["model"]
+    # FAIL-CLOSED: never allow an IsoDiff checkpoint to overwrite SHA-256-pinned frozen Forward-v6b-v2 weights!
+    forbidden_backbone = [k for k in sd if k.startswith("extractor.forward_v6.")]
+    if forbidden_backbone:
+        raise RuntimeError(
+            f"FAIL-CLOSED: IsoDiffV3Fwd6v2 checkpoint must not contain frozen backbone keys: {forbidden_backbone[:5]}"
+        )
     missing, unexpected = model.load_state_dict(sd, strict=False)
     bad_missing = [k for k in missing if not k.startswith("extractor.forward_v6.")]
     if bad_missing:

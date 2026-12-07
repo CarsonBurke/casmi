@@ -79,6 +79,8 @@ from casmi.specduel.model import (
 from casmi.specworld.data import check_unsealed
 
 EXPECTED_FWD6V2_CKPT_SHA256 = "e3d842649a52747ed55ae1cbc44ea41c45b80884555c0a3cd0d19f7d5a69c3c5"
+PINNED_LIB2_STRUCTURES_SHA256 = "d2f5772f5af56ee992b1450f08f6d3145355da446da659790b0fb83dca5b59cc"
+PINNED_H2_EMBARGO_MASK_SHA256 = "43df5992b41e92b8c7da65bfeb4e248aca35ff7d7d9ada613e0325dc0d31ee70"
 DEFAULT_FWD6V2_REL = Path("runs/forward/v6b_9p6m_libopen2_zeroce_v2_clean/ema_best.pt")
 DEFAULT_EPOCH_V2_REL = Path("data/cache/forward_v6_libopen2_epoch_v2")
 FORMAT_FWD6V2 = "casmi-isodiff-v3-fwd6v2"
@@ -154,12 +156,33 @@ def verify_fwd6v2_provenance(
     return prov
 
 
-def build_h2_alias_blocked_keys(data_root: Path) -> set[str]:
-    """Build opaque H2 alias closure + V4 blocked key set without reading sealed H2."""
+def build_h2_alias_blocked_keys(
+    data_root: Path,
+    *,
+    workers: int = 4,
+    include_canonical_smiles: bool = True,
+) -> set[str]:
+    """Build pinned, fixed-point opaque H2 alias closure + V4 blocked key set without reading sealed H2.
+
+    Verifies pinned SHA-256 of BOTH `library_open_v2/structures.parquet` AND
+    `splits/h2_embargo_mask_library_open_v2.npy`, then runs a `while changed:` fixed-point
+    alias closure over stored `key`, `train_ik14s`, and canonical `metric_keys(smiles)`.
+    """
     lib_dir = check_unsealed(data_root / "library_open_v2")
     st_path = lib_dir / "structures.parquet"
     mask_path = check_unsealed(data_root / "splits/h2_embargo_mask_library_open_v2.npy")
     mask_meta_path = check_unsealed(data_root / "splits/h2_embargo_mask_library_open_v2.json")
+
+    st_sha = _sha256_file(st_path)
+    if st_sha != PINNED_LIB2_STRUCTURES_SHA256:
+        raise RuntimeError(
+            f"[IsoDiff-v3-Fwd6v2] FAIL-CLOSED structures.parquet SHA mismatch: {st_sha} != {PINNED_LIB2_STRUCTURES_SHA256}"
+        )
+    mask_sha = _sha256_file(mask_path)
+    if mask_sha != PINNED_H2_EMBARGO_MASK_SHA256:
+        raise RuntimeError(
+            f"[IsoDiff-v3-Fwd6v2] FAIL-CLOSED h2 embargo mask SHA mismatch: {mask_sha} != {PINNED_H2_EMBARGO_MASK_SHA256}"
+        )
 
     mask_meta = json.loads(mask_meta_path.read_text())
     h2_drop = np.load(mask_path, allow_pickle=False)
@@ -167,22 +190,21 @@ def build_h2_alias_blocked_keys(data_root: Path) -> set[str]:
         raise RuntimeError(f"Unexpected H2 embargo mask shape/dtype: {h2_drop.shape}, {h2_drop.dtype}")
 
     st_schema = pl.read_parquet_schema(st_path)
-    cols = ["key"] + (["train_ik14s"] if "train_ik14s" in st_schema else [])
+    cols = ["key"]
+    if "train_ik14s" in st_schema:
+        cols.append("train_ik14s")
+    if include_canonical_smiles and "smiles" in st_schema:
+        cols.append("smiles")
     st = pl.read_parquet(st_path, columns=cols)
     if st.height != len(h2_drop):
         raise RuntimeError(f"structures.parquet height {st.height} != mask len {len(h2_drop)}")
 
-    dropped = st.filter(pl.Series(h2_drop))
-    blocked: set[str] = {str(k) for k in dropped["key"].drop_nulls().to_list() if k}
-    if "train_ik14s" in dropped.columns:
-        aliases = (
-            dropped.select("train_ik14s")
-            .explode("train_ik14s", empty_as_null=True)["train_ik14s"]
-            .drop_nulls()
-            .to_list()
-        )
-        blocked.update(str(k) for k in aliases if k)
+    keys_col = st["key"].to_list()
+    aliases_col = st["train_ik14s"].to_list() if "train_ik14s" in st.columns else None
+    smiles_col = st["smiles"].to_list() if "smiles" in st.columns else None
 
+    # Seed blocked set from h2_drop rows + V4 blocked keys
+    blocked: set[str] = set()
     v4_bk_path = check_unsealed(data_root / "tmp/omni_np_v4_20261125/corpus/blocked-keys.parquet")
     if v4_bk_path.is_file():
         blocked.update(
@@ -190,6 +212,66 @@ def build_h2_alias_blocked_keys(data_root: Path) -> set[str]:
             for k in pl.read_parquet(v4_bk_path, columns=["metric_key"])["metric_key"].drop_nulls().to_list()
             if k
         )
+
+    dropped_rows: set[int] = set(np.flatnonzero(h2_drop).tolist())
+    # Build key -> row indices map for fast fixed-point expansion
+    key_to_rows: dict[str, list[int]] = {}
+    for idx, k in enumerate(keys_col):
+        if k:
+            key_to_rows.setdefault(str(k), []).append(idx)
+    if aliases_col is not None:
+        for idx, al in enumerate(aliases_col):
+            if al:
+                for a in al:
+                    if a:
+                        key_to_rows.setdefault(str(a), []).append(idx)
+
+    # Seed blocked keys from initial dropped rows
+    for idx in dropped_rows:
+        if keys_col[idx]:
+            blocked.add(str(keys_col[idx]))
+        if aliases_col is not None and aliases_col[idx]:
+            for a in aliases_col[idx]:
+                if a:
+                    blocked.add(str(a))
+
+    # True fixed-point alias closure (`while changed:`): expand through stored key, train_ik14s, AND canonical metric_keys(smiles)!
+    canonical_done_rows: set[int] = set()
+    changed = True
+    while changed:
+        changed = False
+        # 1) Pull in any row whose key or train_ik14s hits `blocked`
+        new_rows: list[int] = []
+        for k in list(blocked):
+            for idx in key_to_rows.get(k, ()):
+                if idx not in dropped_rows:
+                    dropped_rows.add(idx)
+                    new_rows.append(idx)
+                    if keys_col[idx] and str(keys_col[idx]) not in blocked:
+                        blocked.add(str(keys_col[idx]))
+                        changed = True
+                    if aliases_col is not None and aliases_col[idx]:
+                        for a in aliases_col[idx]:
+                            if a and str(a) not in blocked:
+                                blocked.add(str(a))
+                                changed = True
+
+        # 2) Compute canonical metric_keys(smiles) for newly added dropped rows
+        if include_canonical_smiles and smiles_col is not None:
+            todo_rows = [idx for idx in dropped_rows if idx not in canonical_done_rows]
+            if todo_rows:
+                from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
+
+                todo_smis = [str(smiles_col[idx]) for idx in todo_rows if smiles_col[idx]]
+                canonical_done_rows.update(todo_rows)
+                if todo_smis:
+                    for mk in canonical_metric_keys_for_smiles(todo_smis, workers=max(1, int(workers))):
+                        if mk and str(mk) not in blocked:
+                            blocked.add(str(mk))
+                            changed = True
+        if new_rows:
+            changed = True
+
     return blocked
 
 
@@ -665,17 +747,24 @@ class Fwd6v2LatentCEExtractor(nn.Module):
                 rank_in_s = torch.arange(R, device=dev) - spec_starts[row_spec[order]]
                 keep_t = (rank_in_s < T) & (row_unm_p[order] > 1e-6) & spec_v[row_spec[order]]
 
-                top_p = torch.zeros((S, T), dtype=torch.float32, device=dev)
-                top_valid = torch.zeros((S, T), dtype=torch.bool, device=dev)
-                top_row_idx = torch.zeros((S, T), dtype=torch.long, device=dev)
-                top_col_idx = torch.zeros((S, T), dtype=torch.long, device=dev)
+                # Use +1 dummy sink slot so invalid rows NEVER overwrite real slot 0!
+                sink_st = S * T
+                top_p_buf = torch.zeros((sink_st + 1,), dtype=torch.float32, device=dev)
+                top_v_buf = torch.zeros((sink_st + 1,), dtype=torch.bool, device=dev)
+                top_r_buf = torch.zeros((sink_st + 1,), dtype=torch.long, device=dev)
+                top_c_buf = torch.zeros((sink_st + 1,), dtype=torch.long, device=dev)
 
                 flat_slot = row_spec[order] * T + rank_in_s.clamp(0, T - 1)
-                flat_slot_v = torch.where(keep_t, flat_slot, torch.zeros_like(flat_slot))
-                top_p.view(-1).scatter_(0, flat_slot_v, torch.where(keep_t, row_unm_p[order], top_p.view(-1)[flat_slot_v]))
-                top_valid.view(-1).scatter_(0, flat_slot_v, keep_t | top_valid.view(-1)[flat_slot_v])
-                top_row_idx.view(-1).scatter_(0, flat_slot_v, torch.where(keep_t, order, top_row_idx.view(-1)[flat_slot_v]))
-                top_col_idx.view(-1).scatter_(0, flat_slot_v, torch.where(keep_t, row_unm_j[order], top_col_idx.view(-1)[flat_slot_v]))
+                flat_slot_v = torch.where(keep_t, flat_slot, torch.full_like(flat_slot, sink_st))
+                top_p_buf.scatter_(0, flat_slot_v, torch.where(keep_t, row_unm_p[order], torch.zeros_like(row_unm_p)))
+                top_v_buf.scatter_(0, flat_slot_v, keep_t)
+                top_r_buf.scatter_(0, flat_slot_v, torch.where(keep_t, order, torch.zeros_like(order)))
+                top_c_buf.scatter_(0, flat_slot_v, torch.where(keep_t, row_unm_j[order], torch.zeros_like(row_unm_j)))
+
+                top_p = top_p_buf[:sink_st].view(S, T)
+                top_valid = top_v_buf[:sink_st].view(S, T)
+                top_row_idx = top_r_buf[:sink_st].view(S, T)
+                top_col_idx = top_c_buf[:sink_st].view(S, T)
 
                 # Compute exact FP64 m/z ONLY for the selected (S, T) absent rows (25x less work!)
                 shift_c, loss_c, carrier_c = columns(dev, torch.float64)
@@ -1389,40 +1478,38 @@ class IsoDiffV3Fwd6v2(nn.Module):
             raw, shape, hits, ce_drop_inst=ce_drop_inst, exact_match=exact_match, capture_atoms=False
         )
 
-        # Scatter instance-level (S,) tensors into group x candidate (G, K) tensors
+        # Scatter instance-level (S,) tensors into group x candidate (G, K) tensors using +1 dummy sink
+        # so invalid/padded entries NEVER clobber real index 0!
         inst_valid = ext["spec_valid"].bool() & (inst_group >= 0) & (inst_group < G) & (inst_cand >= 0) & (inst_cand < K)
         g_idx = inst_group.clamp(0, G - 1)
         k_idx = inst_cand.clamp(0, K - 1)
+        sink_gk = G * K
         flat_gk = g_idx * K + k_idx
+        idx_v = torch.where(inst_valid, flat_gk, torch.full_like(flat_gk, sink_gk))
 
         def _scatter_gk(src: torch.Tensor, fill: float = 0.0) -> torch.Tensor:
-            out = torch.full((G * K,), fill, dtype=src.dtype, device=dev)
-            iv_f = inst_valid
-            idx_v = torch.where(iv_f, flat_gk, torch.zeros_like(flat_gk))
-            val_v = torch.where(iv_f, src, out[idx_v])
-            out.scatter_(0, idx_v, val_v)
-            return out.view(G, K)
+            out = torch.full((sink_gk + 1,), fill, dtype=src.dtype, device=dev)
+            out.scatter_(0, idx_v, src)
+            return out[:sink_gk].view(G, K)
 
-        group_valid = torch.zeros((G * K,), dtype=torch.bool, device=dev)
-        idx_v = torch.where(inst_valid, flat_gk, torch.zeros_like(flat_gk))
-        group_valid.scatter_(0, idx_v, inst_valid | group_valid[idx_v])
-        group_valid = group_valid.view(G, K) & group_real[:, None]
+        gv_buf = torch.zeros((sink_gk + 1,), dtype=torch.bool, device=dev)
+        gv_buf.scatter_(0, idx_v, inst_valid)
+        group_valid = gv_buf[:sink_gk].view(G, K) & group_real[:, None]
 
         spec_ll = _scatter_gk(ext["spec_ll"])
         bilateral_ll = _scatter_gk(ext["bilateral_ll"])
         explained = _scatter_gk(ext["explained"])
 
-        bilat_5_gk = torch.zeros((G * K, N_LCE_HYPS), dtype=torch.float32, device=dev)
-        b5_src = ext["bilat_5"]
-        b5_val = torch.where(inst_valid[:, None], b5_src, bilat_5_gk[idx_v])
-        bilat_5_gk.scatter_(0, idx_v[:, None].expand(-1, N_LCE_HYPS), b5_val)
-        bilat_5_gk = bilat_5_gk.view(G, K, N_LCE_HYPS)
+        b5_buf = torch.zeros((sink_gk + 1, N_LCE_HYPS), dtype=torch.float32, device=dev)
+        b5_buf.scatter_(0, idx_v[:, None].expand(-1, N_LCE_HYPS), ext["bilat_5"])
+        bilat_5_gk = b5_buf[:sink_gk].view(G, K, N_LCE_HYPS)
 
-        # Group-level representative valid instance index `rep_inst` in [0, S) (NOT raw unique spec id!)
+        # Group-level representative valid instance index `rep_inst` in [0, S) using +1 dummy sink!
         inst_ids = torch.arange(S, dtype=torch.long, device=dev)
-        g_dst = torch.where(inst_valid, g_idx, torch.zeros_like(g_idx))
-        rep_inst = torch.zeros(G, dtype=torch.long, device=dev)
-        rep_inst.scatter_(0, g_dst, torch.where(inst_valid, inst_ids, rep_inst[g_dst]))
+        g_dst = torch.where(inst_valid, g_idx, torch.full_like(g_idx, G))
+        rep_buf = torch.zeros(G + 1, dtype=torch.long, device=dev)
+        rep_buf.scatter_(0, g_dst, inst_ids)
+        rep_inst = rep_buf[:G]
         gs = rep_inst
         has_ce_raw = ext["has_ce"][gs] & group_real
         ce_nat_mean = ext["ce_nat_mean"][gs]
@@ -1458,20 +1545,25 @@ class IsoDiffV3Fwd6v2(nn.Module):
             breakdown_6=ext["breakdown_6"][gs],
         )
 
-        # Scatter top-T absent ions into (G, K, T)
+        # Scatter top-T absent ions into (G, K, T) using +1 dummy sink
         T = self.cfg.top_ions
         de = self.cfg.d_frag_emb
-        top_mz_gk = torch.zeros((G * K, T), dtype=torch.float64, device=dev)
-        top_p_gk = torch.zeros((G * K, T), dtype=torch.float32, device=dev)
-        top_v_gk = torch.zeros((G * K, T), dtype=torch.bool, device=dev)
-        top_e_gk = torch.zeros((G * K, T, de), dtype=torch.float32, device=dev)
+        top_mz_buf = torch.zeros((sink_gk + 1, T), dtype=torch.float64, device=dev)
+        top_p_buf = torch.zeros((sink_gk + 1, T), dtype=torch.float32, device=dev)
+        top_v_buf = torch.zeros((sink_gk + 1, T), dtype=torch.bool, device=dev)
+        top_e_buf = torch.zeros((sink_gk + 1, T, de), dtype=torch.float32, device=dev)
 
-        top_mz_gk.scatter_(0, idx_v[:, None].expand(-1, T), torch.where(inst_valid[:, None], ext["top_mz"], top_mz_gk[idx_v]))
-        top_p_gk.scatter_(0, idx_v[:, None].expand(-1, T), torch.where(inst_valid[:, None], ext["top_p"], top_p_gk[idx_v]))
-        top_v_gk.scatter_(0, idx_v[:, None].expand(-1, T), torch.where(inst_valid[:, None], ext["top_valid"], top_v_gk[idx_v]))
-        top_e_gk.scatter_(0, idx_v[:, None, None].expand(-1, T, de), torch.where(inst_valid[:, None, None], ext["top_e"], top_e_gk[idx_v]))
+        top_mz_buf.scatter_(0, idx_v[:, None].expand(-1, T), ext["top_mz"])
+        top_p_buf.scatter_(0, idx_v[:, None].expand(-1, T), ext["top_p"])
+        top_v_buf.scatter_(0, idx_v[:, None].expand(-1, T), ext["top_valid"])
+        top_e_buf.scatter_(0, idx_v[:, None, None].expand(-1, T, de), ext["top_e"])
 
-        # Pack observed peaks into dense (G, P_max, K) tensors (zero (P_grp, K, K, d) bloat!)
+        top_mz_gk = top_mz_buf[:sink_gk]
+        top_p_gk = top_p_buf[:sink_gk]
+        top_v_gk = top_v_buf[:sink_gk]
+        top_e_gk = top_e_buf[:sink_gk]
+
+        # Pack observed peaks into dense (G, P_max, K) tensors using +1 dummy sinks!
         P = ext["peak_w"].shape[0]
         ps = ext["peak_spec"]
         P_max = int(self.cfg.max_peaks_per_scan)
@@ -1485,40 +1577,41 @@ class IsoDiffV3Fwd6v2(nn.Module):
         g_c = pk_grp.clamp(0, G - 1)
         p_c = pk_local.clamp(0, P_max - 1)
         k_c = pk_cand.clamp(0, K - 1)
+        sink_gpk = G * P_max * K
+        sink_gp = G * P_max
         dst_gpk = (g_c * P_max + p_c) * K + k_c
         dst_gp = g_c * P_max + p_c
+        df_v = torch.where(pk_ok, dst_gpk, torch.full_like(dst_gpk, sink_gpk))
 
         def _scatter_pk_k(src: torch.Tensor) -> torch.Tensor:
-            out = torch.zeros((G * P_max * K,), dtype=src.dtype, device=dev)
-            df_v = torch.where(pk_ok, dst_gpk, torch.zeros_like(dst_gpk))
-            out.scatter_(0, df_v, torch.where(pk_ok, src, out[df_v]))
-            return out.view(G, P_max, K)
+            out = torch.zeros((sink_gpk + 1,), dtype=src.dtype, device=dev)
+            out.scatter_(0, df_v, src)
+            return out[:sink_gpk].view(G, P_max, K)
 
         gain_gk = _scatter_pk_k(ext["peak_gain"])
         resp_gk = _scatter_pk_k(ext["peak_resp"])
         supp_gk = _scatter_pk_k(ext["peak_supp"])
         dmz_gk = _scatter_pk_k(ext["peak_dmz"])
 
-        e_obs_gk = torch.zeros((G * P_max * K, de), dtype=torch.float32, device=dev)
-        df_v = torch.where(pk_ok, dst_gpk, torch.zeros_like(dst_gpk))
-        e_obs_gk.scatter_(0, df_v[:, None].expand(-1, de), torch.where(pk_ok[:, None], ext["peak_e"], e_obs_gk[df_v]))
-        e_obs_gk = e_obs_gk.view(G, P_max, K, de)
+        e_obs_buf = torch.zeros((sink_gpk + 1, de), dtype=torch.float32, device=dev)
+        e_obs_buf.scatter_(0, df_v[:, None].expand(-1, de), ext["peak_e"])
+        e_obs_gk = e_obs_buf[:sink_gpk].view(G, P_max, K, de)
 
-        # Group-level peak metadata from representative instances (where ps == rep_inst[g_c])
+        # Group-level peak metadata from representative instances (where ps == rep_inst[g_c]) using +1 dummy sink!
         is_rep_pk = pk_ok & (ps == rep_inst[g_c])
-        rep_dst = torch.where(is_rep_pk, dst_gp, torch.zeros_like(dst_gp))
-        gpeak_valid = torch.zeros(G * P_max, dtype=torch.bool, device=dev)
-        gpeak_valid.scatter_(0, rep_dst, is_rep_pk | gpeak_valid[rep_dst])
-        gpeak_valid = gpeak_valid.view(G, P_max)
+        rep_dst = torch.where(is_rep_pk, dst_gp, torch.full_like(dst_gp, sink_gp))
+        gpv_buf = torch.zeros(sink_gp + 1, dtype=torch.bool, device=dev)
+        gpv_buf.scatter_(0, rep_dst, is_rep_pk)
+        gpeak_valid = gpv_buf[:sink_gp].view(G, P_max)
 
         def _scatter_gp(src: torch.Tensor) -> torch.Tensor:
             if src.ndim == 1:
-                out = torch.zeros((G * P_max,), dtype=src.dtype, device=dev)
-                out.scatter_(0, rep_dst, torch.where(is_rep_pk, src, out[rep_dst]))
-                return out.view(G, P_max)
-            out = torch.zeros((G * P_max, src.shape[1]), dtype=src.dtype, device=dev)
-            out.scatter_(0, rep_dst[:, None].expand(-1, src.shape[1]), torch.where(is_rep_pk[:, None], src, out[rep_dst]))
-            return out.view(G, P_max, src.shape[1])
+                out = torch.zeros((sink_gp + 1,), dtype=src.dtype, device=dev)
+                out.scatter_(0, rep_dst, src)
+                return out[:sink_gp].view(G, P_max)
+            out = torch.zeros((sink_gp + 1, src.shape[1]), dtype=src.dtype, device=dev)
+            out.scatter_(0, rep_dst[:, None].expand(-1, src.shape[1]), src)
+            return out[:sink_gp].view(G, P_max, src.shape[1])
 
         gp_w = _scatter_gp(ext["peak_w"])
         gp_mz = _scatter_gp(ext["peak_mz"])

@@ -242,11 +242,33 @@ def open_h2_clean_v4_feeds(
             flush=True,
         )
 
+    # Dynamic post-filter leak check across ALL surviving eligible owners, rivals, and formula_groups peers!
+    leak_owners = 0
+    leak_rivals = 0
+    leak_peers = 0
+    for feed in feeds:
+        el_mask = feed.hard_proposals[:, 0] >= 0
+        if el_mask.any():
+            el_keys = feed.truth_keys[el_mask]
+            leak_owners += sum(1 for k in el_keys if str(k) in h2_blocked)
+        hp = feed.hard_proposals
+        vhp = hp >= 0
+        if vhp.any():
+            leak_rivals += sum(1 for k in feed.proposal_keys[hp[vhp]] if str(k) in h2_blocked)
+        for idxs in feed.formula_groups.values():
+            leak_peers += sum(1 for k in feed.truth_keys[idxs] if str(k) in h2_blocked)
+    total_leaks = leak_owners + leak_rivals + leak_peers
+    if total_leaks != 0:
+        raise RuntimeError(
+            f"[IsoDiff-v3-Fwd6v2] FAIL-CLOSED post-filter H2 leak detected: "
+            f"owners={leak_owners}, rivals={leak_rivals}, peers={leak_peers}"
+        )
+
     audit = {
         "n_h2_blocked_keys": len(h2_blocked),
         "n_owners_dropped": n_owners_blocked,
         "n_rivals_dropped": n_rivals_blocked,
-        "h2_alias_leak_check": 0,
+        "h2_alias_leak_check": total_leaks,
     }
     return JoinedIsoDiffV3Feed(feeds), audit
 

@@ -260,3 +260,149 @@ def test_peak_signal_readout_nonzero_and_masked():
     assert torch.equal(pk_supp, torch.tensor([1.0, 1.0, 0.0, 0.0]))
     assert float(pk_gain[2:].abs().max()) == 0.0
     assert float(pk_resp[2:].abs().max()) == 0.0
+
+
+def test_ragged_scatter_padding_zero_ulp_on_index0():
+    """Regression test (P1 #1): adding invalid/padded instances must cause 0.0 ULP change on cand 0 & peak 0."""
+    from types import SimpleNamespace
+
+    from casmi.isodiff_v3.fwd6v2 import IsoDiffV3Fwd6v2
+
+    torch.manual_seed(77)
+    cfg = IsoDiffV3Fwd6v2Config(d_model=32, d_frag_emb=16, n_heads=4, n_axial_layers=1, top_ions=4, max_peaks_per_scan=8, dropout=0.0)
+    # Minimal mock forward_v6 with cfg attributes only
+    mock_fwd = torch.nn.Module()
+    mock_fwd.cfg = SimpleNamespace(d_pair=32, d_model=32)
+    model = IsoDiffV3Fwd6v2(mock_fwd, cfg).eval()
+    with torch.no_grad():
+        model.arbitrator.readout[-1].weight.normal_(0.0, 0.5)
+
+    def _run(n_pad: int):
+        # 1 bag, K=3 candidates, G=1 group, 3 real instances + n_pad invalid padded instances
+        S = 3 + n_pad
+        P_per_inst = 3
+        P = S * P_per_inst
+        T = cfg.top_ions
+        de = cfg.d_frag_emb
+        spec_valid = torch.tensor([True, True, True] + [False] * n_pad, dtype=torch.bool)
+        # Put distinctive non-zero values at instance 0 (cand 0) and zeros/garbage in padded slots!
+        spec_ll = torch.tensor([3.0, 1.0, -1.0] + [99.0] * n_pad, dtype=torch.float32)
+        bilat = torch.tensor([2.5, 0.8, -1.2] + [-99.0] * n_pad, dtype=torch.float32)
+        bilat_5 = bilat[:, None].expand(S, 5).clone()
+        explained = torch.tensor([0.85, 0.60, 0.30] + [0.0] * n_pad, dtype=torch.float32)
+        pk_spec = torch.arange(S, dtype=torch.long).repeat_interleave(P_per_inst)
+        pk_gain = torch.zeros(P, dtype=torch.float32)
+        pk_gain[:9] = torch.tensor([4.5, 2.0, 1.0, 1.0, 3.0, 0.5, 0.2, 0.5, 2.5])
+        pk_gain[9:] = 77.0  # garbage in padded instances!
+        pk_resp = torch.where(pk_gain > 0, torch.full_like(pk_gain, 0.7), torch.zeros_like(pk_gain))
+        pk_supp = (pk_gain > 0).float()
+        pk_keep = torch.ones(P, dtype=torch.bool)
+        pk_w = torch.full((P,), 0.25, dtype=torch.float32)
+        pk_mz = torch.tensor([100.0, 150.0, 200.0] * S, dtype=torch.float32)
+        pk_noise = torch.full((P,), -1.0, dtype=torch.float32)
+        pk_feat = torch.zeros((P, N_PEAK_FEATURES), dtype=torch.float32)
+        pk_e = torch.ones((P, de), dtype=torch.float32) * 0.3
+
+        fake_ext = {
+            "spec_ll": spec_ll,
+            "spec_valid": spec_valid,
+            "bilateral_ll": bilat,
+            "bilat_5": bilat_5,
+            "explained": explained,
+            "breakdown_6": torch.zeros((S, 6), dtype=torch.float32),
+            "has_ce": torch.ones(S, dtype=torch.bool),
+            "ce_nat_mean": torch.full((S,), 30.0),
+            "scan_min_w": torch.full((S,), 0.01),
+            "scan_conc": torch.full((S,), 0.2),
+            "prec_mz": torch.full((S,), 350.0),
+            "spec_charge": torch.ones(S, dtype=torch.float32),
+            "peak_w": pk_w,
+            "peak_mz": pk_mz,
+            "peak_noise": pk_noise,
+            "peak_feat": pk_feat,
+            "peak_gain": pk_gain,
+            "peak_resp": pk_resp,
+            "peak_supp": pk_supp,
+            "peak_dmz": torch.zeros(P, dtype=torch.float32),
+            "peak_e": pk_e,
+            "top_mz": torch.full((S, T), 150.0, dtype=torch.float64),
+            "top_p": torch.full((S, T), 0.1, dtype=torch.float32),
+            "top_valid": torch.ones((S, T), dtype=torch.bool),
+            "top_e": torch.ones((S, T, de), dtype=torch.float32) * 0.2,
+            "atom_e": None,
+            "tok_mol": torch.zeros(1, dtype=torch.long),
+            "tok_kind": torch.zeros(1, dtype=torch.long),
+            "ce_raw": torch.full((S, 3), 30.0, dtype=torch.float32),
+            "peak_spec": pk_spec,
+            "peak_keep": pk_keep,
+        }
+        model.extractor._run_frozen_v6_and_lce = lambda *a, **kw: fake_ext  # type: ignore[method-assign]
+        shape = SimpleNamespace(spectra=S)
+        return model.forward_ragged(
+            {},
+            shape,
+            hits=16,
+            bag_mols=torch.zeros((1, 3), dtype=torch.long),
+            bag_valid=torch.ones((1, 3), dtype=torch.bool),
+            inst_owner=torch.zeros(S, dtype=torch.long),
+            inst_cand=torch.tensor([0, 1, 2] + [0] * n_pad, dtype=torch.long),
+            inst_group=torch.tensor([0, 0, 0] + [1] * n_pad, dtype=torch.long),
+            group_bag=torch.tensor([0], dtype=torch.long),
+            group_spec=torch.tensor([0], dtype=torch.long),
+            group_real=torch.tensor([True], dtype=torch.bool),
+            bag_cand_valid=torch.ones((1, 3), dtype=torch.bool),
+            n_bags=1,
+            gpeaks_cap=16,
+        )
+
+    out_nopad = _run(0)
+    out_padded = _run(5)
+    # Exact 0.0 ULP parity on cand 0, all scores, LL, and bag_spec_gate!
+    assert torch.equal(out_nopad["LL"], out_padded["LL"])
+    assert torch.equal(out_nopad["delta_score"], out_padded["delta_score"])
+    assert torch.equal(out_nopad["scores"], out_padded["scores"])
+    assert torch.equal(out_nopad["bag_spec_gate"], out_padded["bag_spec_gate"])
+    assert float(out_padded["LL"][0, 0].item()) == pytest.approx(2.5, abs=1e-6)
+
+
+def test_reject_frozen_backbone_keys_in_ckpt(tmp_path: Path):
+    """Regression test (P1 #3): load_isodiff_v3_fwd6v2 must refuse checkpoints containing extractor.forward_v6.* keys."""
+    from dataclasses import asdict
+
+    from casmi.isodiff_v3.infer_fwd6v2 import load_isodiff_v3_fwd6v2
+
+    repo_root = Path(__file__).resolve().parents[1]
+    data_root = repo_root if (repo_root / "runs").is_dir() else repo_root.parents[1]
+    real_ckpt = data_root / DEFAULT_FWD6V2_REL
+    if not real_ckpt.is_file():
+        pytest.skip("Forward-v6b-v2 checkpoint not present")
+
+    bad_ckpt = tmp_path / "poisoned.pt"
+    cfg = IsoDiffV3Fwd6v2Config(d_model=32, d_frag_emb=16, n_heads=4, n_axial_layers=1)
+    torch.save(
+        {
+            "format": "casmi-isodiff-v3-fwd6v2",
+            "config": {"model": asdict(cfg)},
+            "weights": {"extractor.forward_v6.mol.weight": torch.zeros(1)},
+        },
+        bad_ckpt,
+    )
+    with pytest.raises(RuntimeError, match="must not contain frozen backbone keys"):
+        load_isodiff_v3_fwd6v2(bad_ckpt, real_ckpt, torch.device("cpu"))
+
+
+def test_pinned_h2_alias_closure_sha_fail_closed(tmp_path: Path):
+    """Regression test (P1 #2): build_h2_alias_blocked_keys fails closed on mismatched SHA-256."""
+    import numpy as np
+    import polars as pl
+
+    from casmi.isodiff_v3.fwd6v2 import build_h2_alias_blocked_keys
+
+    (tmp_path / "library_open_v2").mkdir(parents=True)
+    (tmp_path / "splits").mkdir(parents=True)
+    pl.DataFrame({"key": ["AAAAAAAAAAAAAA"]}).write_parquet(tmp_path / "library_open_v2/structures.parquet")
+    np.save(tmp_path / "splits/h2_embargo_mask_library_open_v2.npy", np.array([True], dtype=np.bool_))
+    (tmp_path / "splits/h2_embargo_mask_library_open_v2.json").write_text(json.dumps({"n_library_rows": 1}))
+
+    with pytest.raises(RuntimeError, match="structures.parquet SHA mismatch"):
+        build_h2_alias_blocked_keys(tmp_path, include_canonical_smiles=False)
