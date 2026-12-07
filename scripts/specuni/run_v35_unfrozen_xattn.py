@@ -263,6 +263,7 @@ def _build_train_cli(
         "--freeze-bottom-gnn", str(args.freeze_bottom_gnn),
         "--detach-fwd-from-list",
         "--lr", str(args.lr),
+        "--min-lr", str(args.min_lr),
         "--head-lr-scale", str(args.head_lr_scale),
         "--backbone-lr-scale", str(args.backbone_lr_scale),
         "--cascade-lr-scale", str(args.cascade_lr_scale),
@@ -611,7 +612,8 @@ def main() -> None:
     ap.add_argument("--freeze-bottom-gnn", type=int, default=3)
     ap.add_argument("--new-only-prefixes", type=str, default="")
     ap.add_argument("--lr", type=float, default=3e-4)
-    ap.add_argument("--head-lr-scale", type=float, default=1.0)
+    ap.add_argument("--min-lr", type=float, default=-1.0)
+    ap.add_argument("--head-lr-scale", type=float, default=0.25)
     ap.add_argument("--backbone-lr-scale", type=float, default=0.10)
     ap.add_argument("--cascade-lr-scale", type=float, default=0.05)
     ap.add_argument("--l2sp-weight", type=float, default=1500.0)
