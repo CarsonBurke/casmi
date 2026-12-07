@@ -1207,3 +1207,25 @@ def test_v17_late_posterior_rejected_keys_and_empty_member_renorm() -> None:
     expected_q2 = m1_vals - (np.max(m1_vals) + np.log(np.sum(np.exp(m1_vals - np.max(m1_vals)))))
     np.testing.assert_allclose(ens[4:6], expected_q2, rtol=0.0, atol=1e-12)
     assert abs(np.exp(ens[4]) + np.exp(ens[5]) - 1.0) < 1e-12
+
+
+def test_v17_swapguard_excludes_rejected_truth_and_rho() -> None:
+    """P1: DB-roster & u_phys SwapGuard exclude <= -5e5 rejected rows so rejected truths get RR == 0.0."""
+    from scripts.specworld.train_eval_clean_slim_issuer import _eval_swapguard_excluding_rejected
+
+    q = pl.DataFrame({"qid": [1, 2], "truth_key": ["T1", "T2"]})
+    rows = pl.DataFrame(
+        {
+            "qid": [1, 1, 2, 2],
+            "ik14": ["T1", "D1", "T2", "D2"],
+            "key": ["T1", "D1", "T2", "D2"],
+            "is_true": [True, False, True, False],
+        }
+    )
+    # T1 is rejected (-1e6) on both right & perm -> MUST get RR == 0.0 and be excluded from Spearman rho!
+    ev = _eval_swapguard_excluding_rejected(
+        rows, rows, q, np.array([-1e6, -0.5, -0.2, -1.0]), np.array([-1e6, -0.5, -1.0, -0.2])
+    )
+    assert ev["right_mrr"] == pytest.approx(0.5)
+    assert ev["perm_mrr"] == pytest.approx(0.25)
+    assert ev["median_rho"] == pytest.approx(-1.0)
