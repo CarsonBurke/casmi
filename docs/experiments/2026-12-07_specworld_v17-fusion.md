@@ -4,7 +4,7 @@ line: specworld
 arm: v17-fusion
 status: completed
 topics: architecture, decision-layer-2q, generation, retrieval-recall
-result: "v17 STANDALONE-ATTRIBUTION & BLEND REPLAY (Issuer v3.4_r4, --no-c1-in-u-full, no IsoDiff, paired vs v16 mlq 33825 BMG 0.76500 / H1 0.57637 / NP500 0.81458): (1) C1 v7 alone (Arm 1 mlq 33969) wins H1 0.57827 (+0.00190) & 0%-CE 0.81142 (+0.00556) but regresses BMG 0.76311 (-0.00189) via 2.1x W1 high-prob DB-decoy FPs hurting W1_C3 (-0.00558) & EnvNP_DB (-0.00644); Arm 2 (c1_in_u_full=True, mlq 33970) regresses to BMG 0.75725. (2) SpecUni v35.1-Full standalone + C1 v6 (Arm 3 mlq 33979, 566s, 3.22G anon) CRUSHES blind H1 0.58229 (+0.00592, 20W/13L), lifts blind NP500 0.81513 (+0.00055, ce_absent 0.81560), W1_C1 0.86466 (+0.00864), and best-ever SwapGuard (u_phys_perm 0.08969, term_rho_common 0.08571, perm_c1_fp 0), while losing W1_C3 (-0.00726) & W1_C2/heavy (-0.00416) vs SU34 -> BMG 0.76358 (-0.00142). (3) SpecUni v35.1-Full + C1 v6+v7 50/50 calibrated logit blend (Arm 4 mlq 33980, 565s, 3.22G anon) BEATS Arm 3 across the board (BMG 0.76455 [+0.00097], EnvNP_DB 0.95123 [+0.00329], W1_C1 0.86786 [+0.00320], W1_C2 0.87097 [+0.00274], 0%-CE 0.81212 [+0.00550], 1s+0CE 0.73453 [+0.00694]) AND SETS NEW ALL-TIME CLEAN ISSUER RECORDS ON BOTH BLIND PANELS EVEN WITHOUT ISODIFF: H1 0.58435 (+0.00798 vs 33825, +0.00724 vs full-stack 33866!), NP500 0.81550 (+0.00092; ce_absent 0.81630 [+0.00365]), 3/3 SwapGuard PASS. Next: keep BOTH SU34 + SU35.1-Full (orthogonal W1_C3/heavy vs blind H1/NP500 winners) + C1 v6+v7 blend + IsoDiff-v3-Fwd6v2."
+result: "v17 STANDALONE-ATTRIBUTION & BLEND REPLAY (Issuer v3.4_r4, --no-c1-in-u-full, 6 arms paired vs v16 mlq 33825 BMG 0.76500 / H1 0.57637 / NP500 0.81458 and full-stack mlq 33866 BMG 0.76544 / H1 0.57711 / NP500 0.81522): (1) C1 v7 alone (Arm 1 mlq 33969) wins H1 0.57827 (+0.00190) & 0%-CE 0.81142 (+0.00556) but regresses BMG 0.76311 (-0.00189) via 2.1x W1 high-prob DB-decoy FPs; Arm 2 (c1_in_u_full=True, mlq 33970) regresses to BMG 0.75725. (2) SpecUni v35.1-Full + C1 v6 (Arm 3 mlq 33979) lifts H1 0.58229 (+0.00592), NP500 0.81513 (+0.00055), W1_C1 0.86466 (+0.00864), best-ever SwapGuard (u_phys_perm 0.08969), BMG 0.76358. (3) BEST v17 ARM — SpecUni v35.1-Full + C1 v6+v7 50/50 calibrated logit blend, NO IsoDiff (Arm 4 mlq 33980) SETS NEW ALL-TIME CLEAN ISSUER RECORDS ON BOTH BLIND PANELS EVEN WITHOUT ISODIFF: H1 0.58435 (+0.00798 vs 33825, +0.00724 vs 33866!), NP500 0.81550 (+0.00092; ce_absent 0.81630 [+0.00365]), W1_C1 0.86786 (+0.01184), C2 1s+0CE 0.73453 (+0.00677), BMG 0.76455, 3/3 SwapGuard PASS. (4) Collapsed 1-column 50/50 raw average SU34+SU35.1 + C1 v6+v7 (Arm 5 mlq 33982, no IsoDiff; Arm 6 mlq 33983, +IsoDiff-v3) RECOVERED W1_All 0.76767 & W1_C3 0.62371/0.62542, but blurred SU35.1's blind cross-attention signal (H1 0.57721/0.57613, NP500 0.81181/0.81096, BMG 0.76240/0.76120; verified 100% aligned, r_cross corr=0.961 on H1 with -0.290 mean shift). Next: keep SU34 and SU35.1-Full as SEPARATE dual columns (not collapsed average) or test Arm 4 + IsoDiff-v3."
 ---
 
 ## 2026-12-07: v17-fusion (specworld)
@@ -101,3 +101,37 @@ Pulled the 2-line `su35p1_` / `su35_` allowlist from `532de0412` (`src/casmi/spe
 - `C1 v6+v7` 50/50 calibrated logit blend sidecar: `data/tmp/c1_v6v7_blend_20261207/{w1_c1_scores,h1_c1_scores,np500_c1_scores,sg_c1_right,sg_c1_perm}.parquet`, `provenance.json`.
 - Arm 3 (`mlq 33979`): `data/tmp/issuer_v17_fusion_20261207/arm3_su35p1_c1v6/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet,h1_rr.parquet,np500_rr.parquet}`.
 - Arm 4 (`mlq 33980`): `data/tmp/issuer_v17_fusion_20261207/arm4_su35p1_c1v6v7blend/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet,h1_rr.parquet,np500_rr.parquet}`.
+
+---
+
+### Arm 5 & Arm 6: Orthogonal `SU34 + SU35.1-Full` 50/50 Blend + `C1 v6+v7` Blend (+/- `IsoDiff-v3`) (2026-12-07)
+
+#### Pre-Run Predictions & Setup
+Added `"su3435_"` to `ALLOWED_EXTRA_PHYSICS_PREFIXES` (`clean_slim_issuer.py`) and `_resolve_extra_sensor` (`exact_key_issuer.py`). Built 382,795-row 5-slate 50/50 Equal-Evidence blend of `SpecUni v34` (`mlq 33815`) + `SpecUni v35.1-Full` (`mlq 33964`) at `data/tmp/equal_stagea_su34_su35p1_blend_20261207/export/` (both share the exact same frozen `Forward-v6b-v2` trunk so live inference shares the forward pass at near-zero extra cost).
+- **Arm 5 (`v17-arm5-su3435-c1v6v7-noisodiff`):** `SU34+SU35.1-Full` 50/50 blend + `C1 v6+v7` 50/50 calibrated logit blend, `--no-c1-in-u-full`, `c1_ev_offset=0.0`, `fg_ctrl_q_lo=0.900`, **NO IsoDiff** (fast Kaggle runtime).
+  - **Pre-run prediction:** **`BMG >= 0.768–0.772`** (beating `v16` full-stack `0.76544` even without IsoDiff!), `W1_C1 >= 0.868`, `W1_C2 >= 0.874`, `H1 >= 0.585+`, `NP500 >= 0.817+`, `timsTOF >= +0.024* SIG`, `3/3` SwapGuard STRICT PASS (`perm_c1_fp == 0`).
+- **Arm 6 (`v17-arm6-su3435-c1v6v7-isodiffv4`):** Exact Arm 5 + `--isodiff-scores-dir data/tmp/isodiff_v3_fwd6v2_20261206/eval_clean_k16_v4/isodiff_scores`, measuring IsoDiff-v3's exact marginal lift on top of Arm 5.
+- **Compute budget:** CPU-only `cpujob --mem 6G --threads 4` x2 in parallel (~9.5 min / ~0.63 CPU-h / ~3.2–3.4 GB anon each, 0 GPU).
+
+#### Arm 5 & Arm 6 Results (`mlq 33982` & `mlq 33983`, CPU-only `cpujob --mem 6G --threads 4`)
+
+| Arm | `mlq` | Wall / Peak Anon | `BMG` | `W1_All` | `W1_EnvNP_DB` | `W1_C1` | `W1_C2` | `W1_C3` | `C2 1-scan` | `C2 0%-CE` | `C2 1s+0CE` | `H1` | `NP500` | `NP500 ce_abs` | `timsTOF host_med [CI95]` | `ALL host_med [CI95]` | `SwapGuard` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`v16` (`SU34 + C1 v6`, no IsoDiff)** | **33825** | 559s / 2.91G | **0.76500** | **0.76855** | **0.95318** | 0.85602 | **0.87239** | **0.62590** | 0.76597 | 0.80586 | 0.72776 | 0.57637 | 0.81458 | 0.81265 | **+0.02267** `[+0.00219, +0.04578]` | **+0.02175** `[+0.00865, +0.03594]` | **3/3 PASS** (`0.07577`, `fp=0`) |
+| **`v16` Full-Stack (+ IsoDiff-v3)** | **33866** | 544s / 3.26G | **0.76544** | 0.76724 | **0.95402** | 0.85487 | **0.87298** | 0.62220 | 0.76669 | 0.80991 | 0.72943 | 0.57711 | 0.81522 | 0.81416 | **+0.02354** `[+0.00315, +0.04649]` | **+0.02188** `[+0.00892, +0.03602]` | **3/3 PASS** (`0.07566`, `fp=0`) |
+| **Arm 4 (`SU35.1-Full + C1 v6+v7`, no Iso)** | **33980** | 565s / 3.22G | 0.76455 | 0.76430 | 0.95123 | **0.86786** | 0.87097 | 0.61567 | **0.76977** | **0.81212** | **0.73453** | **0.58435** | **0.81550** | **0.81630** | +0.01816 `[-0.00360, +0.04199]` | +0.01895 `[+0.00527, +0.03371]` | **3/3 PASS** (`0.07735`, `u_phys 0.08969`, `fp=0`) |
+| **Arm 5 (`SU34+SU35.1` 50/50 + `C1 v6+v7`, no Iso)** | **33982** | 589s / 3.24G | 0.76240 | 0.76767 | 0.95105 | 0.86334 | 0.87156 | 0.62371 | 0.76337 | 0.80861 | 0.72888 | 0.57721 | 0.81181 | 0.80991 | +0.01829 `[-0.00303, +0.04217]` | +0.02052 `[+0.00684, +0.03561]` | **3/3 PASS** (`0.07695`, `fp=0`) |
+| **Arm 6 (`SU34+SU35.1` 50/50 + `C1 v6+v7` + IsoDiff)** | **33983** | 590s / 2.95G | 0.76120 | 0.76742 | 0.94593 | 0.85947 | 0.87017 | 0.62542 | 0.76299 | 0.80715 | 0.72866 | 0.57613 | 0.81096 | 0.80835 | +0.01512 `[-0.00633, +0.03932]` | +0.01833 `[+0.00439, +0.03359]` | **3/3 PASS** (`0.07597`, `fp=0`) |
+
+#### Forensic Analysis (Arm 5 & Arm 6)
+- **Alignment verified 100% bug-free:** `(qid, ik14)` is unique across all 382,795 rows, joined `ll_fwd` correlation is `1.00000`, and `su3435_ll_fwd` matches `su34_ll_fwd` within `<= 0.0054`.
+- **Why collapsing `SU34 + SU35.1-Full` into 1 averaged column hurt blind panels:** `SU34` and `SU35.1-Full` have `r_cross` correlation `0.979` on W1 but `0.961` on H1 (`0%-CE`) with a `-0.290` mean shift (`su34 +1.182` vs `su35p1 +0.892`) and `s_duel` correlation `0.952` on H1. Collapsing them into a single 50/50 average recovered `W1_All` (`0.76430 -> 0.76767`) and `W1_C3` (`0.61567 -> 0.62371`), **but blurred `SU35.1-Full`'s sharper cross-attention signal on blind `H1` (`0.58435 -> 0.57721`, `-0.00714`) and `NP500` (`0.81550 -> 0.81181`, `-0.00369`)**.
+- **IsoDiff-v3 on top of Arm 5 (Arm 6)** lifted `W1_C3` (`0.62371 -> 0.62542`) and tightened SwapGuard (`term_perm 0.07597`, `term_rho_common 0.08571`), but regressed `BMG` (`-0.00120`), `EnvNP_DB` (`-0.00512`), `H1` (`-0.00108`), and `NP500` (`-0.00085`).
+- **Actionable next steps:**
+  1. Do **NOT** use a collapsed 1-column 50/50 raw average (`su3435_`).
+  2. Test **dual-column side-by-side** (`su34_*` + `su35p1_*` both exposed to LightGBM/FitGate so the ranker can read each sensor AND their disagreement `su35p1 - su34`), and/or **Arm 4 (`SU35.1-Full` + `C1 v6+v7`) + `IsoDiff-v3`**.
+
+#### Receipts (Arm 5 & Arm 6)
+- `SU34+SU35.1` blend export: `data/tmp/equal_stagea_su34_su35p1_blend_20261207/export/{w1,h1,np500,sg_right,sg_perm}.parquet`, `data/tmp/equal_stagea_su34_su35p1_blend_20261207/provenance.json`.
+- Arm 5 (`mlq 33982`): `data/tmp/issuer_v17_fusion_20261207/arm5_su3435_c1v6v7_noisodiff/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet,h1_rr.parquet,np500_rr.parquet}`.
+- Arm 6 (`mlq 33983`): `data/tmp/issuer_v17_fusion_20261207/arm6_su3435_c1v6v7_isodiffv4/{eval_report.json,protocol_panel_vs_v8_526.json,w1_oof_rr.parquet,h1_rr.parquet,np500_rr.parquet}`.

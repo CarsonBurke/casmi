@@ -507,10 +507,10 @@ def _row_abs_fit_j(feats: CleanSlimFeatures, fit_gate_models: Sequence[Any]) -> 
 
 
 def _resolve_extra_sensor(fit_sensor_raws: Mapping[str, np.ndarray], sname: str) -> np.ndarray | None:
-    """Resolve extra physics sensor, supporting `plug_` prefix and su35p1_ -> su35_ -> su34_ -> su33_ -> su32_ -> su31_."""
+    """Resolve extra physics sensor, supporting `plug_` prefix and su3435_ -> su35p1_ -> su35_ -> su34_ -> su33_ -> su32_ -> su31_."""
     if sname.startswith("su31_"):
         suffix = sname[len("su31_") :]
-        for pref in ("su35p1_", "su35_", "su34_", "su33_", "su32_", "su31_"):
+        for pref in ("su3435_", "su35p1_", "su35_", "su34_", "su33_", "su32_", "su31_"):
             for key in (f"plug_{pref}{suffix}", f"{pref}{suffix}"):
                 arr = fit_sensor_raws.get(key)
                 if arr is not None:
