@@ -7,39 +7,35 @@ Read this file on every resume, and nothing else by default. **Rewrite it in pla
 - Detail for queue items: docs/v13_vs_v30_detail_diff.md (§ numbers below).
 
 ## Baseline & Primary Gate (committed `be0c9536`, `19dc4cd5b`)
-- **Board:** v13 .529 (top ~.578, pubnb .531), v8 .526, v7-fix .518, v15.9 .495, **v31_f010 (`59690969`) .494** (prereg `.505 [.46,.55]`, `+0.088` vs v30, `+0.063` vs v28, `-0.035` vs v13), **v31_f035 (`59690972`) .488** (`.006` in noise -> keep `f=0.10`), v28 .431, v30 .406. Quota `2026-12-11 UTC`: **3/5 left**.
+- **Board:** v13 .529 (top ~.578, pubnb .531), v8 .526, v7-fix .518, v15.9 .495, **v31_f010 (`59690969`) .494** (`+0.088` vs v30, `+0.063` vs v28, `-0.035` vs v13), **v31_f035 (`59690972`) .488** (keep `f=0.10`), v28 .431, v30 .406. Quota `2026-12-11 UTC`: **3/5 left**.
 - **Pre-registered ZERO-FIT primary gate (`E` grid + Part 6 LOCO):**
-  - **`BoardClassMix_v13cond = 0.85 * MRR(v13_C1 ∪ v13_C2) + 0.15 * MRR(v13_C3 | v13_cond)`** (`eval_f=0.00`) + **`BoardClassMix_exact = 0.85 * C1C2 + 0.15 * C3_238`** (eliminates post-hoc C3_167 artifact): **10/10 (100%)** on `6_clean` (`rho=1.000`, `LOO RMSE=.0186`).
-  - **Like-for-like Stage-1-withheld anchor (`v31_on_v13cond`, Fix-B unblinded `v13_C1=.9125`, `eval_1012_v13cond` w/o `extra_2148`):** **`BCM_v13cond = 0.7069`**, **`BCM_exact = 0.7167`** (`C1C2 .7320` / `C3_238 .6302` / `C3_167 .4714`), **`C2(zp) = 0.4686`**, `sf_no_c1(zp) = 0.5001` -> anchored to **`LB = 0.494`**. (Re-anchored `LB_hat = 0.494 + slope * (BCM - BCM_anchor)`; `BCM_v13cond` & `BCM_exact` agree within `<= 0.001`.)
-  - **Mandatory pure-physics guardrail (`zp` = ALL DB priors zeroed):** **`v13_C2 (zp)`** (`9/9`, `r=.969`, `LOO RMSE=.0174`). All 7 Rule-1 cells remain secondary readouts.
+  - **`BoardClassMix_v13cond = 0.85 * MRR(v13_C1 ∪ v13_C2) + 0.15 * MRR(v13_C3 | v13_cond)`** (`eval_f=0.00`) + **`BoardClassMix_exact = 0.85 * C1C2 + 0.15 * C3_238`**: **10/10** on `6_clean` (`rho=1.000`, `LOO RMSE=.0186`).
+  - **EXACT like-for-like anchor in the `eval_1012_v13cond + extra_2148` Part-5 frame (`v31_anchor`, `mlq 35660`, `f=0.10`):** **`BCM_v13cond = 0.7336`**, **`BCM_exact = 0.7447`** (`C1C2 .7758` [`C1 .9255 / C2 .7630`], `C3 .4946` [`C3_238 .5680 / C3_167 .3900`], `pub .6348`, `lowlit .5158`, `C2(t=0) .6214`) -> **strictly anchored to `LB = 0.494`**. (Matches advisor `56c52efa`'s `d=-2` prediction `.7340` to `0.0004`; supersedes stale `.7069` zero-extra anchor.)
+  - **Mandatory pure-physics guardrail:** `v13_C2(zp)` / `C2(t=0)` (`score - log_pi`). All 7 Rule-1 cells reported with paired family-cluster bootstrap CIs.
 - **Optimum:** `score(key) = logsumexp_{distinct s in key} [log L_E(bag|s) + log pi(s|q) + detached pi(q)]`, where `E` is ONE prior-free per-peak evidence network reading all physics channels and `pi` is a separate low-DOF monotone prior head.
 
-## Build: v32-full (OOF Pretrained Unified E + Reflib v2 + Absence Channels + Stage-1 Union + C3 Fixes)
-**Re-anchored `v32-full` LB prediction (like-for-like to `v31_on_v13cond = .7069 / .494`):**
-- Zero-shot aligned `arm_64L2_100pct_d16_nofrag` already reaches **`BCM_v13cond = 0.7366 (+0.0297 [+0.0122,+0.0464])`**, **`BCM_exact = 0.7457 (+0.0290 [+0.0119,+0.0454])`**, **`C2(zp) = 0.4835 (+0.0149)`**, `sf_no_c1(zp) = 0.5268 (+0.0267)` -> zero-shot `LB_hat = 0.516–0.523` (BEFORE 5-fold fine-tune, `center_s_ret`, `ref_peak_feat/ppm/iso`, or `extra_2148` Part-5 calibration!).
-- **Final 5-fold fine-tuned `v32-full` (w/ `extra_2148` + `center_s_ret` + `zero_init_untrained_pretrain_cols`):** Target **`BCM_v13cond = 0.770–0.790`** (`+0.063–0.083` over like-for-like `v31_on_v13cond .7069`, `+0.033–0.053` over zero-shot) -> **`LB = 0.540–0.560 [0.500, 0.600]`**.
-1. **Done & Verified (`19dc4cd5b`, `b4a708de`..`e9c3ab5f`):**
-   - **Clean 12-Arm OOF `E` Grid Committed on `main` (`19dc4cd5b`, `docs/experiments/2026-12-11_v32_e-grid-same-formula.md`):**
-     - All 12/12 pass strict Rule-5 gates (`tight_0.01Da n=222: .4956–.5070`, `C1_ge070 n=199: .4988–.5128`).
-     - **Winner for `v32-full`:** **`arm_64L2_100pct_d16_nofrag`** (`#1 C2(zp)=.4835`, tied `#1 BCM_v13=.7366 / BCM_exact=.7457`; `d=13 nofrag` close backup `.7375 / .4767`). **`frag_tokens` dropped** (`-0.0098` E-C2 at 64L2).
-     - **207k Scaling Gate:** Pretrain-val `sf_no_c1` was flat (`+.0020`), **but OOD panel `sf_no_c1(zp)` scaled strictly positively & monotonically at BOTH capacities (`+0.0375 [+0.0190,+0.0578]` pooled 25%->100%: `64L2 +.0444`, `128L4 +.0306`)**! Defer 207k CPU slate build to post-`v32-full` background work alongside `v33`.
-     - **Matched-N Instrument:** `np_e180` edges `np_nontims` on `C2(zp)` (`+.0172`), null on `sf_no_c1(zp)`/`BCM`; full 100% corpus beats all 3 restricted arms by `+.047–.058` on `sf_no_c1(zp)`.
-   - **3 Critical Pre-Serve Fixes Landed (`b4a708de`, `39b6c18b`, `c76660ee`, `e9c3ab5f`):**
-     - P0 multi-adduct `cand_adducts` fix (`b4a708de`; clean `eval_1012` & `eval_1012_v13cond` v3 packs built & verified `w1:81020 = +13.666`).
-     - `PeakComparativeConfig.center_s_ret` per-bag valid z-score (fixes `99.26%` of eval/test `Spec2FP-v4 s_ret` clipped flat to `-5.0`!) + `zero_init_untrained_pretrain_cols()` + `K/P`-bucketed fast 5-fold fine-tune (`c76660ee`, `34/34` passed).
-     - `UnifiedEvidenceEnsemble` `drop_phys_cols` Serve==Eval parity (`e9c3ab5f`) + byte-identical vendored `reflib_v2.py` (`39b6c18b`, `28/28` passed; `stage_v32_full.py` 68-file clean closure verified).
-2. **In Flight:**
-   - **Track 234 (`35608 -> {35609, 35610 -> 35611}`):** Clean v3 `extra_2148` pack (`p1_fwd` -> `p2_c3_cpu` -> `p2_gpu_pack`) + Diag B (`v8_heavy3cut_clean` vs `oof_2fold_A/B/mean`).
-3. **Next (immediately after `35611` lands):**
-   - **Train & Ship `v32-full`:** 5-fold OOF fine-tune `arm_64L2_100pct_d16_nofrag` on `eval_1012 + extra_2148` (`--center-s-ret --zero-init-untrained-pretrain-cols --compile --v13cond-pack`) -> Part 5/6 LOCO (`minus_guided`, `C2_theft <= 2.2%`, `v13_C2 >= v13` & `pub >= v13` CI, colleague judge + residual anatomy) -> `stage_v32_full.py` -> Gate 2 (`Serve == Eval >= 0.99` w/ IsoRefine + `sigma_ppm=2.0`) -> Kaggle `2×T4` submit (`3/5` slots open).
-   - **Design `v33` strictly on `v32-full`'s OWN residual errors (toward `0.65–0.70+` LB):** Top levers = (1) Forward-side neutral-loss/rearrangement upgrade + same-formula listwise fine-tune (through frozen `E`, OOF by skeleton fold, motivated by Track 240's leak-free `h2o_loss_norm .579` & `nl_cons_comp_cent .566`) + clean `enveda-np-examples` / fragment isotopes / BPI censoring; (2) 207k OOF pretrain scaling (validated `+0.0375` OOD `sf_no_c1(zp)` slope).
+## Build: v32 (Zero-Shot OOF `E` + `--disable-alt-hyps` + Reflib v2) -> v33 (`Forward-v10`)
+- **Re-anchored `v32` LB prediction (`docs/experiments/2026-12-11_v32_full-5fold-eval-and-anchor.md`, anchored to `35660 = .7336 / .494`):**
+  - **`v32_zeroshot + drop_alt` (`35666`, `arm_64L2_100pct_d16_nofrag`):** **`BCM_v13cond = 0.7563 (+0.0226 [+0.0075,+0.0375])`**, **`BCM_exact = 0.7675 (+0.0229 [+0.0072,+0.0380])`**, `C1C2 = 0.8054` (`C2 = 0.7956 [+0.0326]`), `pub = 0.6819 (+0.0471)`, `np_lowlit = 0.5774 (+0.0616)`, `e180 = 0.7830 (+0.0248)`, `C2(t=0) = 0.6441 (+0.0227)` -> **re-anchored `LB = 0.511–0.517 [0.475, 0.555]`** (`+0.017–0.023` over `v31_f010 = 0.494`; still `~0.012–0.018` below `v13 = 0.529`).
+- **Two Critical Bugs Caught Before Shipping (`35661/35662/35666`):**
+  1. **Alt-precursor-hypothesis theft (`26/26` wrong `pub`, `38/38` wrong overall):** Reverted 30-DOF Part-5 omits `hyp_*` penalties, so `71.7k` `is_alt_precursor_hyp` rows stole `-0.0205` MRR on `pub` (`-0.0071` overall) for `2/1012` truths. **Fix:** `--disable-alt-hyps` (`+0.0058–0.0077 BCM`).
+  2. **Unregularized 10-ep `lr=5e-4` fine-tune (`35640/35662`) forgot 25.5k OOF pretraining:** Regressed `-0.0139 BCM`, `-0.0357 pub`, `-0.0626 np_lowlit` vs zero-shot `35666` (`0.7366` vs `0.7505`) because `extra_2148` is scored by full `v8` and `35640` had no L2-SP anchor. **Fix:** ship zero-shot `E` (+ optional `log_p_ppm`/`log_p_iso` in Part 5 or L2-SP-anchored gentle fine-tune if strictly `> 0.7563`!).
+- **Board C3 Share & `b_c3_prior_shift` Audit (Track 244, `t244_board_c3_em_20261211/report.json`):**
+  - Local `test.parquet` is a verbatim `enveda-180` train placeholder (`1,213/1,213` scans, `0% >= 550 Da`) -> offline EM cannot read hidden board C3 share.
+  - Part-5 actual training C3 share is **`30.28%` raw (`23.19%` reachable)** on `eval_1012 + extra_2148` (NOT `7.5%`). Blind serve-time Saerens EM on `full_9f` fails under NP covariate shift (`-0.226` bias).
+  - Explicit **`b_c3_prior_shift = 0.0`** (`v32_factorised_params_f010.json`, `--b-c3-prior-shift 0.0`, `v31_prior_head_and_loco.py`) is **minimax-optimal (`0.0000` regret at BOTH `15%` and `30%` board C3 share**: `BCM_15 = 0.7563`, `BCM_30 = 0.7071`)**.
+- **In Flight & Ready to Launch:**
+  1. **Quick `v32` check & Kaggle submit (`3/5` slots open):** Test zero-shot `E` + `log_p_ppm`/`log_p_iso` / L2-SP-anchored gentle fine-tune (`drop_alt`), stage winning `v32` (with `07d85d35` `isorefine_serve` closure + `30-DOF` + `max_candidates=608` fixes), pass Gate 2 (`Serve==Eval >= 0.99`), and submit on Kaggle.
+  2. **IMMEDIATELY LAUNCH `v33 Forward-v10` 2-fold OOF (`b52c5425` in `.worktrees/v33-forward-v10`):** `ITEMS=64` (22 NL/rearrangement lanes, `(C,H,N,O)` formula-gated), local-only 12-bit FG reactivity (colleague `764316ae`: `68.7%` of `.162` isomer losses are positional isomers!), `22.37M`, `4-CE`, `L_peak_contrast` (no `L_swapguard`, keep `0.85–0.99` regioisomers), 6-ch per-`(c,p)` posterior attribution. All unit/Triton tests passed; `launch_v10_oof2fold.sh` ready (`~5.0 GPU-h`).
+  3. **Background Priority 1 CPU (`35627..35637`):** `80k` real family-disjoint owner Stage-1 slates + `reflib_v2` C1 features (`data/tmp/pretrain_slates_80k_20261211/`) ready for `Forward-v10` OOF scoring -> **`E-v33`**.
 
 ## Settled (reopen only with new evidence)
-- **Track 240 CPU Residual-AUC (`t240_v33_residual_auc_20261211/report.json`, 183 `ew_sf` losses): NO-GO on standalone `v33-(b1)` WL-SpecDelta & `v33-(a)` 6-ch hand-crafted cleavage provenance:** `(b1)` collapses to `.4536` (manifold leak `.5902`); `(a)` sign-flips & `dc_wmean` leaks `S2=.5683`. Leak-free positive signals: `h2o_loss_norm (.5792)`, `nl_cons_comp_cent (.5656)`.
-- **`DecoySubtractedFragHead` (Top-7) dropped from `v32-full` (`0.0000` delta), provenance UNTESTED at adequate coverage:** molecule-only Top-7 covers only `35.0%` of matched peak weight (`74–94%` of XOR discriminating peaks missed).
-- **KILL `E + Motif` (`MolGraphormer 12M SSL`, T216 Rule 5 FAIL):** Permuted `delta_ll_E` AUROC `0.8155` on `heavy550_notwin` (vs `E_no_pretrain` `0.5082`). Keep strictly prior-free `E`.
-- **REVERT all 5 `v32` Part-5 changes (`A1_clear`, `A1_weights`, `A4_chan_mix`, `A5_heavy_block`, `B8_formula`, T225 0/5 FAIL):** Keep true `v31_base` + nested-OOF `pi(q)` + query-mass `w_E_heavy` bugfix.
-- `Forward-v9` (whole-DB hard negs, no E in loop) flat (`cho_only .262`). Killed: `IonizeBayesNet`, `E2` attn bias, global `beta_lit`, leaving-group SMARTS, `mono_c1 [.65,.98)`, `E1` formula scalars, serve-time legacy ensembles, Stage-1 LightGBM, `QueryNet v1` (`test.parquet delta_share=.045`).
+- **Unregularized 10-ep `lr=5e-4` panel fine-tuning on full-`v8` `extra_2148` (`35640`):** Forgot 25.5k OOF pretraining (`-0.0139 BCM / -0.0357 pub / -0.0626 lowlit` vs zero-shot `35666`). Any panel fine-tune MUST preserve OOF calibration (L2-SP anchor or frozen-E adapter) and beat `0.7563 BCM` / `0.6819 pub`.
+- **Alt-precursor-hypothesis candidates without `hyp_*` penalties:** `38/38` false-positive rank-1 thefts (`26/26` on `pub`, `-0.0205` MRR). Disabled (`--disable-alt-hyps`).
+- **`35569` (`128L4 lr=4e-4` 10ep nofrag):** Held per advisor `56c52efa`; deferred to `v33`.
+- **Track 240 CPU Residual-AUC (`t240_v33_residual_auc_20261211/report.json`):** NO-GO on standalone `v33-(b1)` WL-SpecDelta (`.4536`, manifold leak `.5902`) & `v33-(a)` 6-ch hand-crafted cleavage. Positive leak-free signals (`h2o_loss_norm .579`, `nl_cons_comp_cent .566`) moved into `Forward-v10`.
+- **`DecoySubtractedFragHead` (Top-7):** Dropped from `v32` (`35%` peak coverage); provenance UNTESTED at adequate coverage.
+- **KILL `E + Motif` (`T216` Rule 5 FAIL `.8155`); REVERT `A1/A4/A5/B8` (`T225` 0/5 FAIL); KILL blind serve-time Saerens EM on `full_9f` (`T244` `-0.226` bias); KILL `Forward-v9`, `IonizeBayesNet`, `QueryNet v1`.**
 
 ## Rules (each one was a repeated correction)
 1. Every result reports paired family-cluster bootstrap CIs on **all** of np250, np_lowlit, np_highlit, heavy550, pub, e180 and c3, never a chosen subset.
